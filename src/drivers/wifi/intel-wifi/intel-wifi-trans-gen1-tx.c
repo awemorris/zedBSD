@@ -66,6 +66,19 @@
 /* The station the connection adds for its AP, which every frame goes to. */
 #define IWIFI_GEN1_AP_STATION		0U
 
+/*
+ * The slots a queue that does not aggregate keeps free of data frames, for
+ * the frames of the key handshake that share it.  A data frame is refused
+ * once no more than this many slots are free, so the access point's key
+ * exchange can always be answered while bulk data fills the queue: an eighth
+ * of the queue's 32, as the Linux transport stops a queue's data.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_queue_init: high_mark is an eighth of the window, at least 2;
+ * iwl_trans_pcie_tx: the queue stops below high_mark free entries).
+ */
+#define IWIFI_GEN1_HANDSHAKE_RESERVE	4U
+
 static int iwifi_gen1_command_usable(const struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_data_queue(unsigned queue);
 static int iwifi_gen1_path_validate(const struct intel_wifi_fw_api *api);
@@ -1347,8 +1360,22 @@ iwifi_gen1_path_submit(
 	if (result != INTEL_WIFI_TX_OK)
 		return iwifi_gen1_path_codec_result(result);
 
-	/* Takes the queue's next TFD and points the command at its slot. */
+	/*
+	 * Refuses a data frame on a queue that does not aggregate once only
+	 * the slots kept for the key handshake are free; the caller sees a
+	 * full queue.
+	 */
 	data = iwifi_gen1_data_queue(prepared.queue);
+	if (data >= 0 &&
+	    request->frame_class == INTEL_WIFI_TX_FRAME_DATA &&
+	    !gen1->data[data].aggregate &&
+	    gen1->data[data].used + IWIFI_GEN1_HANDSHAKE_RESERVE >=
+		    INTEL_WIFI_GEN1_DATA_SLOTS - 1U) {
+		kern_memset(&prepared, 0, sizeof(prepared));
+		return INTEL_WIFI_TX_RING_FULL;
+	}
+
+	/* Takes the queue's next TFD and points the command at its slot. */
 	result = drv_intel_wifi_trans_gen1_tx_next(gen1, prepared.queue, &index,
 						   &address);
 	if (result == INTEL_WIFI_TRANS_OK) {

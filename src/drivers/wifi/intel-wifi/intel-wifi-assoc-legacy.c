@@ -236,6 +236,7 @@ static const struct intel_wifi_assoc_link *iwifi_legacy_link(const struct intel_
 static uint8_t iwifi_legacy_phy_widen_chains(const struct intel_wifi_assoc_state *state, const struct intel_wifi_assoc_link *link);
 static int iwifi_legacy_edca_valid(const struct intel_wifi_assoc_edca *categories);
 static enum intel_wifi_assoc_step iwifi_legacy_after_quota(const struct intel_wifi_assoc_state *state);
+static enum intel_wifi_assoc_step iwifi_legacy_flush_step(const struct intel_wifi_assoc_state *state);
 static unsigned iwifi_legacy_bits(uint8_t mask);
 static int iwifi_legacy_address_valid(const uint8_t address[6]);
 static void iwifi_legacy_edca_encode(const struct intel_wifi_assoc_profile *profile, uint8_t *output);
@@ -859,6 +860,93 @@ drv_intel_wifi_assoc_legacy_station_remove_encode(
 
 	/* Succeeded: publishes the length. */
 	*length = INTEL_WIFI_ASSOC_LEGACY_REMOVE_STA_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Encodes the modification that sets or clears a station's drain-flow flag.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * sta.c (iwl_mvm_drain_sta: a modification naming the MAC context and the
+ * station, with the drain-flow flag in the flags and alone in the flag
+ * mask, answered with a station status).
+ */
+int
+drv_intel_wifi_assoc_legacy_station_drain_encode(
+	uint8_t station_id,
+	uint8_t mac_id,
+	uint8_t mac_color,
+	uint8_t drain,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	uint32_t flags;
+
+	/* Refuses missing arguments and numbers out of range. */
+	if (payload == NULL || length == NULL ||
+	    station_id >= INTEL_WIFI_ASSOC_LEGACY_STATIONS ||
+	    mac_id > INTEL_WIFI_ASSOC_LEGACY_AUX_MAC_ID ||
+	    drain > 1U) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_STA_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* The flag is set to drain and cleared to stop draining. */
+	flags = 0U;
+	if (drain)
+		flags = INTEL_WIFI_ASSOC_LEGACY_STA_DRAIN_FLOW;
+
+	/* Writes a modification of the station that changes only that flag. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_STA_SIZE);
+	payload[0] = 1U;
+	iwifi_legacy_put_le32(payload + 4U,
+			      (uint32_t)mac_id |
+			      (uint32_t)mac_color << IWIFI_LEGACY_COLOR_SHIFT);
+	payload[16] = station_id;
+	iwifi_legacy_put_le32(payload + 20U, flags);
+	iwifi_legacy_put_le32(payload + 24U, INTEL_WIFI_ASSOC_LEGACY_STA_DRAIN_FLOW);
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_STA_SIZE;
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Encodes the flush of transmit queues.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * tx.c (iwl_mvm_flush_tx_path: the queue mask and the dump of the FIFO, the
+ * command of a transport without the newer transmit interface).
+ */
+int
+drv_intel_wifi_assoc_legacy_flush_encode(
+	uint32_t queue_mask,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	/* Refuses missing arguments and a mask of no queue or of the command queue. */
+	if (payload == NULL || length == NULL ||
+	    queue_mask == 0U ||
+	    (queue_mask & 1U) != 0U) {
+		return INTEL_WIFI_ASSOC_INVALID;
+	}
+
+	/* Refuses a payload too small for the command. */
+	if (capacity < INTEL_WIFI_ASSOC_LEGACY_FLUSH_SIZE)
+		return INTEL_WIFI_ASSOC_OVERSIZED;
+
+	/* Writes the queues and the dump of the FIFO. */
+	kern_memset(payload, 0, INTEL_WIFI_ASSOC_LEGACY_FLUSH_SIZE);
+	iwifi_legacy_put_le32(payload, queue_mask);
+	iwifi_legacy_put_le16(payload + 4U, (uint16_t)INTEL_WIFI_ASSOC_LEGACY_FLUSH_DUMP_FIFO);
+
+	/* Succeeded: publishes the length. */
+	*length = INTEL_WIFI_ASSOC_LEGACY_FLUSH_SIZE;
 	return INTEL_WIFI_ASSOC_OK;
 }
 
@@ -1602,6 +1690,31 @@ drv_intel_wifi_assoc_legacy_step_encode(
 		queue.aggregate = 1U;
 		result = drv_intel_wifi_assoc_legacy_queue_encode(&queue, payload, capacity, &length);
 		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_DRAIN:
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_UNDRAIN:
+		/* Tells the station to drain its frames, or to stop draining. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_STA_OPCODE;
+		command->response_kind = INTEL_WIFI_ASSOC_RESPONSE_STATION;
+		enable = 0U;
+		if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_DRAIN)
+			enable = 1U;
+		result = drv_intel_wifi_assoc_legacy_station_drain_encode(INTEL_WIFI_ASSOC_LEGACY_STATION_ID,
+									  IWIFI_LEGACY_CONTEXT_ID,
+									  IWIFI_LEGACY_CONTEXT_COLOR,
+									  enable,
+									  payload,
+									  capacity,
+									  &length);
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_TX_FLUSH:
+		/* Flushes the station's two transmit queues. */
+		command->opcode = INTEL_WIFI_ASSOC_LEGACY_FLUSH_OPCODE;
+		result = drv_intel_wifi_assoc_legacy_flush_encode(UINT32_C(1) << INTEL_WIFI_ASSOC_LEGACY_DATA_QUEUE |
+								  UINT32_C(1) << INTEL_WIFI_ASSOC_LEGACY_MANAGEMENT_QUEUE,
+								  payload,
+								  capacity,
+								  &length);
+		break;
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_REMOVE:
 		/* Removes the station. */
 		command->opcode = INTEL_WIFI_ASSOC_LEGACY_REMOVE_STA_OPCODE;
@@ -1747,12 +1860,19 @@ drv_intel_wifi_assoc_legacy_step_next(
 /*
  * Reports the removal of the newest object of state, or STEP_NONE.
  *
+ * Before the first queue is disabled, the station's queues are emptied: the
+ * station drains, the two queues are flushed, the transport waits for them
+ * to empty (before the station stops draining, iwifi_assoc_queue_prepare)
+ * and the station stops draining.  A queue disabled while the firmware
+ * still holds its frames makes the firmware assert.
+ *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
  * mac80211.c (iwl_mvm_bss_info_changed_station on disassociation: the
  * smart FIFO first, then the quota and the MAC context; the station's
  * removal with its time event, iwl_mvm_unassign_vif_chanctx and
- * iwl_mvm_mac_remove_interface) and mvm/sta.c (iwl_mvm_rm_sta: the queues
- * before the station).
+ * iwl_mvm_mac_remove_interface) and mvm/sta.c (iwl_mvm_rm_sta: drain, flush
+ * of the station's queues, the wait for them to empty and undrain, then the
+ * queues before the station).
  */
 enum intel_wifi_assoc_step
 drv_intel_wifi_assoc_legacy_rollback_step(
@@ -1774,6 +1894,7 @@ drv_intel_wifi_assoc_legacy_rollback_step(
 		{IWIFI_LEGACY_RESOURCE_BINDING, INTEL_WIFI_ASSOC_STEP_LEGACY_BINDING_REMOVE},
 		{IWIFI_LEGACY_RESOURCE_PHY, INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_REMOVE},
 		{IWIFI_LEGACY_RESOURCE_MAC, INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE}};
+	enum intel_wifi_assoc_step flush;
 	size_t index;
 
 	/* Nothing to remove without a state. */
@@ -1782,9 +1903,20 @@ drv_intel_wifi_assoc_legacy_rollback_step(
 
 	/* Finds the first object the session still holds. */
 	for (index = 0U; index < sizeof(order) / sizeof(order[0]); index++) {
+		/* An object the session no longer holds. */
+		if ((state->resources & order[index].resource) == 0U)
+			continue;
+
+		/* A queue is disabled only once the queues are empty. */
+		if (order[index].resource == IWIFI_LEGACY_RESOURCE_MANAGEMENT_QUEUE ||
+		    order[index].resource == IWIFI_LEGACY_RESOURCE_DATA_QUEUE) {
+			flush = iwifi_legacy_flush_step(state);
+			if (flush != INTEL_WIFI_ASSOC_STEP_NONE)
+				return flush;
+		}
+
 		/* The newest object left. */
-		if ((state->resources & order[index].resource) != 0U)
-			return order[index].step;
+		return order[index].step;
 	}
 
 	/* Nothing is left. */
@@ -1876,6 +2008,21 @@ drv_intel_wifi_assoc_legacy_step_mark(
 		break;
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_MAC_REMOVE:
 		removed = IWIFI_LEGACY_RESOURCE_MAC;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_DRAIN:
+		/* The station drains; the queues are flushed next. */
+		if (certain)
+			state->legacy.flush_stage = INTEL_WIFI_ASSOC_LEGACY_FLUSH_DRAINING;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_TX_FLUSH:
+		/* The queues are flushed; the transport waits for them next. */
+		if (certain)
+			state->legacy.flush_stage = INTEL_WIFI_ASSOC_LEGACY_FLUSH_FLUSHED;
+		break;
+	case INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_UNDRAIN:
+		/* The station no longer drains; the queues may be disabled. */
+		if (certain)
+			state->legacy.flush_stage = INTEL_WIFI_ASSOC_LEGACY_FLUSH_DONE;
 		break;
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN:
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE:
@@ -2017,6 +2164,35 @@ iwifi_legacy_after_quota(
 
 	/* Otherwise the power table. */
 	return INTEL_WIFI_ASSOC_STEP_LEGACY_POWER;
+}
+
+/*
+ * Reports the next step that empties the station's queues before the first
+ * of them is disabled, or STEP_NONE when they need no more: the station is
+ * gone, no queue was started in the transport, or the emptying is done.
+ */
+static enum intel_wifi_assoc_step
+iwifi_legacy_flush_step(
+	const struct intel_wifi_assoc_state *state)
+{
+	/* Without the station or a started queue there is nothing to empty. */
+	if ((state->resources & IWIFI_LEGACY_RESOURCE_STATION) == 0U ||
+	    state->legacy.queue_started == 0U) {
+		return INTEL_WIFI_ASSOC_STEP_NONE;
+	}
+
+	/* Each stage asks for the command that ends it. */
+	switch (state->legacy.flush_stage) {
+	case INTEL_WIFI_ASSOC_LEGACY_FLUSH_NONE:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_DRAIN;
+	case INTEL_WIFI_ASSOC_LEGACY_FLUSH_DRAINING:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_TX_FLUSH;
+	case INTEL_WIFI_ASSOC_LEGACY_FLUSH_FLUSHED:
+		return INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_UNDRAIN;
+	default:
+		/* The queues are empty, or as empty as the wait could make them. */
+		return INTEL_WIFI_ASSOC_STEP_NONE;
+	}
 }
 
 /*

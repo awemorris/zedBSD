@@ -89,6 +89,14 @@
 #define IWIFI_DIRECT_EVENT_LIMIT 64U
 #define IWIFI_DEFERRED_EVENT_LIMIT 16U
 #define IWIFI_DIRECT_TIMEOUT_US 1000000U
+
+/*
+ * How long the rollback waits for the flushed transmit queues to empty.
+ *
+ * Value referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (IWL_FLUSH_WAIT_MS).
+ */
+#define IWIFI_TX_FLUSH_WAIT_US 2000000U
 #define IWIFI_LIFECYCLE_JOIN_TICKS kern_ms_to_ticks(5000U)
 
 /*
@@ -620,6 +628,14 @@ struct iwifi_pci_controller {
 	 */
 	unsigned firmware_halted;
 
+	/*
+	 * Set while a first-generation rollback runs: a transmit response that
+	 * arrives is retired at once without a report, instead of waiting in
+	 * the deferred queue, which the flush of a full queue would overflow.
+	 * The connection's reports are forgotten by the rollback anyway.
+	 */
+	unsigned tx_retire_unreported;
+
 #if CONFIG_INTEL_WIFI_TEST_NMI
 	/* When the forced NMI is due (0: none armed) and how many fired. */
 	uint64_t test_nmi_deadline;
@@ -865,6 +881,9 @@ static uint64_t iwifi_pci_assoc_clock_us(void *argument);
 static int iwifi_pci_assoc_exchange(void *argument, const struct intel_wifi_assoc_command *command, struct intel_wifi_assoc_reply *reply);
 static int iwifi_pci_assoc_queue_start(void *argument, uint8_t queue, uint16_t *ssn);
 static int iwifi_pci_assoc_queue_stop(void *argument, uint8_t queue);
+static int iwifi_pci_assoc_queues_wait_empty(void *argument);
+static int iwifi_pci_assoc_rollback_run(struct iwifi_pci_controller *controller, uint64_t generation);
+static int iwifi_pci_tx_retire_unreported(struct iwifi_pci_controller *controller, const uint8_t *bytes, const struct intel_wifi_boot_received_event *received);
 static const struct intel_wifi_fw_api *iwifi_pci_running_api(const struct iwifi_pci_controller *controller);
 static struct intel_wifi_command_transaction *iwifi_pci_running_commands(struct iwifi_pci_controller *controller);
 static const struct intel_wifi_protocol_alive *iwifi_pci_running_alive(const struct iwifi_pci_controller *controller);
@@ -929,6 +948,7 @@ static int iwifi_pci_rx_session_tid(const struct iwifi_pci_controller *controlle
 static void iwifi_pci_rx_reorder_describe(struct iwifi_pci_controller *controller, const struct intel_wifi_rx_delivery *mpdu, struct wlan_radio_rx_frame *report);
 static int iwifi_pci_rx_release_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static void iwifi_pci_reports_discard(struct iwifi_pci_controller *controller, uint8_t *reports, size_t size);
+static void iwifi_pci_gen1_stop_log(struct iwifi_pci_controller *controller);
 static void iwifi_pci_counts_log(struct iwifi_pci_controller *controller);
 static int iwifi_net_open(struct net_device *device);
 static int iwifi_pci_open_locked(struct iwifi_pci_controller *controller, int restarting);
@@ -1066,7 +1086,8 @@ static const struct intel_wifi_assoc_ops iwifi_assoc_ops = {
 	.clock_us = iwifi_pci_assoc_clock_us,
 	.exchange = iwifi_pci_assoc_exchange,
 	.queue_start = iwifi_pci_assoc_queue_start,
-	.queue_stop = iwifi_pci_assoc_queue_stop};
+	.queue_stop = iwifi_pci_assoc_queue_stop,
+	.queues_wait_empty = iwifi_pci_assoc_queues_wait_empty};
 
 /*
  * Registers the exact Intel Wi-Fi PCI transport driver.
@@ -2741,6 +2762,9 @@ iwifi_pci_session_stop(
 			result = EIO;
 		else
 			hardware_quiesced = 1;
+
+		/* Says what the device stop left to its reset. */
+		iwifi_pci_gen1_stop_log(controller);
 	}
 
 	/*
@@ -2787,11 +2811,18 @@ iwifi_pci_session_stop(
 			controller->data_ring_allocated = 0U;
 	}
 
-	/* Forgets the connection of a stopped session. */
+	/*
+	 * Forgets the connection of a stopped session, and a recovery that a
+	 * fatal seen during the rollback latched: the stop has done what that
+	 * recovery would do, and it must not run on the next epoch.
+	 */
 	if (result == 0) {
 		iwifi_pci_connection_clear(controller);
 		controller->session_stopped = 1U;
 		controller->firmware_halted = 0U;
+		controller->recovery_pending = 0U;
+		controller->recovery_error = 0;
+		controller->recovery_generation = 0U;
 
 		/*
 		 * A global reset is stronger than a failed per-resource
@@ -2814,6 +2845,37 @@ iwifi_pci_session_stop(
 
 	/* Succeeded: the session is stopped. */
 	return 0;
+}
+
+/*
+ * Logs a first-generation device stop that left its DMA to the reset: the
+ * DMA that did not report idle in time, or a device found already reset.
+ */
+static void
+iwifi_pci_gen1_stop_log(
+	struct iwifi_pci_controller *controller)
+{
+	struct intel_wifi_trans_gen1 *gen1;
+
+	/* Only a first-generation transport records it. */
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 == NULL)
+		return;
+
+	/* A DMA that did not idle was halted by the reset. */
+	if (gen1->stop_idle_timeouts != 0U) {
+		kern_logf("intel-wifi: device stop: DMA not idle (tx=%u rx=%u "
+			  "status=%08x); the reset halted it\n",
+			  (unsigned)((gen1->stop_idle_timeouts &
+				      INTEL_WIFI_GEN1_STOP_IDLE_TX) != 0U),
+			  (unsigned)((gen1->stop_idle_timeouts &
+				      INTEL_WIFI_GEN1_STOP_IDLE_RX) != 0U),
+			  gen1->stop_idle_register);
+	}
+
+	/* A retried stop found the device already reset. */
+	if (gen1->stop_dma_skipped)
+		kern_logf("intel-wifi: device stop: already reset, DMA stop skipped\n");
 }
 
 /* Transfers an incomplete global stop to the independent retirement owner. */
@@ -3398,6 +3460,28 @@ iwifi_pci_receive_event(
 
 			/* Logs the firmware's error tables, which name the cause. */
 			iwifi_pci_firmware_error_dump(controller);
+
+			/*
+			 * The operational firmware is dead, whichever path
+			 * saw it: no command goes to it any more, and the
+			 * poll's recovery stops the device and restarts it.
+			 * A waited command that saw it would otherwise only
+			 * fail, and the stop that follows would send the
+			 * rollback's commands to a firmware that cannot
+			 * answer them.  A boot's own failure is its
+			 * coordinator's to handle.
+			 *
+			 * Procedure referenced: Linux 7.2
+			 * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+			 * (iwl_pcie_irq_handle_error: the error is latched
+			 * for the op mode, which schedules the restart) and
+			 * iwl-trans.c (iwl_trans_send_cmd: every command is
+			 * refused once the firmware is in error).
+			 */
+			if (controller->runtime_active) {
+				controller->firmware_halted = 1U;
+				iwifi_pci_recovery_latch_locked(controller, EIO);
+			}
 
 			/* Reports the failure. */
 			return INTEL_WIFI_BOOT_RECEIVE_IO;
@@ -5735,12 +5819,21 @@ iwifi_pci_direct_command(
 			break;
 		}
 
-		/* Defers a transmit event. */
+		/*
+		 * Defers a transmit event, or retires its frame at once while a
+		 * rollback flushes the queues.
+		 */
 		tx_event = iwifi_pci_tx_event(&decoded);
 		if (tx_event) {
-			result = iwifi_pci_deferred_event_enqueue(
-				controller, controller->runtime_event,
-				&received);
+			if (controller->tx_retire_unreported) {
+				result = iwifi_pci_tx_retire_unreported(
+					controller, controller->runtime_event,
+					&received);
+			} else {
+				result = iwifi_pci_deferred_event_enqueue(
+					controller, controller->runtime_event,
+					&received);
+			}
 			iwifi_pci_scrub(controller->runtime_event,
 					received.length);
 			index++;
@@ -7066,8 +7159,9 @@ iwifi_pci_assoc_exchange(
 		maximum = INTEL_WIFI_ASSOC_QUEUE_RESPONSE_SIZE;
 	} else if (command->response_kind ==
 		   INTEL_WIFI_ASSOC_RESPONSE_IGNORED &&
-		   command->step >= INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST &&
-		   command->step <= INTEL_WIFI_ASSOC_STEP_LEGACY_LAST) {
+		   ((command->step >= INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST &&
+		     command->step <= INTEL_WIFI_ASSOC_STEP_LEGACY_LAST) ||
+		    command->step == INTEL_WIFI_ASSOC_STEP_LEGACY_TX_FLUSH)) {
 		/* An older image's answer that is not read: at most 16 bytes. */
 		maximum = INTEL_WIFI_ASSOC_RESPONSE_MAX;
 	} else if (command->response_kind ==
@@ -7329,10 +7423,14 @@ iwifi_pci_assoc_queue_start(
 
 /*
  * Stops a first-generation transmit queue for the association session's
- * rollback, before the firmware is told to disable it.  The frames it still
- * holds are dropped: their connection ends with the rollback, which also
- * forgets their reports.  Once neither connection queue runs, the data
- * transmit path takes no frame.
+ * rollback, before the firmware is told to disable it.
+ *
+ * The rollback has flushed the queues and waited for them, so the queue is
+ * empty.  A queue that still holds frames is refused, and nothing of it is
+ * cleared: the firmware may still read those descriptors, and disabling the
+ * queue under it makes it assert.  The rollback then fails, and the device
+ * stop that follows resets the device before the frames are dropped.  Once
+ * neither connection queue runs, the data transmit path takes no frame.
  */
 static int
 iwifi_pci_assoc_queue_stop(
@@ -7342,6 +7440,7 @@ iwifi_pci_assoc_queue_stop(
 	uint64_t cookies[INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX];
 	struct iwifi_pci_controller *controller;
 	struct intel_wifi_trans_gen1 *gen1;
+	size_t pending;
 	size_t count;
 	int result;
 
@@ -7353,20 +7452,24 @@ iwifi_pci_assoc_queue_stop(
 	if (gen1 == NULL)
 		return INTEL_WIFI_ASSOC_INVALID;
 
-	/* Stops the queue and drops what it holds. */
+	/* Refuses a queue whose frames the firmware may still read. */
+	pending = drv_intel_wifi_trans_gen1_tx_pending_count(gen1, queue);
+	if (pending != 0U) {
+		kern_logf("intel-wifi: transmit queue %u still holds %u frames; "
+			  "left to the device reset\n",
+			  (unsigned)queue, (unsigned)pending);
+		return INTEL_WIFI_ASSOC_IO;
+	}
+
+	/* Stops the empty queue. */
 	count = 0U;
 	result = drv_intel_wifi_trans_gen1_txq_disable(
 		gen1, queue, cookies, INTEL_WIFI_GEN1_DATA_QUEUE_SLOTS_MAX, &count);
-	if (result != INTEL_WIFI_TRANS_OK) {
+	if (result != INTEL_WIFI_TRANS_OK || count != 0U) {
 		kern_logf("intel-wifi: transmit queue %u stop failed "
 			   "result=%d\n",
 			   (unsigned)queue, result);
 		return INTEL_WIFI_ASSOC_IO;
-	}
-	if (count != 0U) {
-		kern_logf("intel-wifi: transmit queue %u stopped, %u frames "
-			   "dropped\n",
-			   (unsigned)queue, (unsigned)count);
 	}
 
 	/* The path takes no frame once neither connection queue runs. */
@@ -7375,6 +7478,202 @@ iwifi_pci_assoc_queue_stop(
 
 	/* Succeeded: the queue holds nothing more. */
 	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Waits after the rollback's flush until the transport has retired every
+ * frame of the connection's two transmit queues, at most
+ * IWIFI_TX_FLUSH_WAIT_US.
+ *
+ * The flushed frames come back as transmit responses; each retires its frame
+ * without a report (the connection's reports are forgotten).  A notification
+ * is deferred as during a waited command, and an answer to a command sent
+ * without waiting is matched.  A wait that runs out is logged and reported
+ * as TIMEOUT; the rollback goes on, and the queue stop refuses a queue that
+ * still holds frames.
+ *
+ * Procedure referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_trans_pcie_wait_txq_empty: the host's read pointer must reach the
+ * write pointer within the flush wait, and a queue that does not empty is
+ * logged).
+ */
+static int
+iwifi_pci_assoc_queues_wait_empty(
+	void *argument)
+{
+	struct intel_wifi_boot_received_event received;
+	struct iwifi_pci_controller *controller;
+	struct intel_wifi_trans_gen1 *gen1;
+	struct intel_wifi_event decoded;
+	uint64_t deadline_us;
+	uint64_t now_us;
+	size_t data_pending;
+	size_t management_pending;
+	int decode_result;
+	int handled;
+	int tx_event;
+	int result;
+
+	/* Refuses a missing controller and a transport of another generation. */
+	controller = argument;
+	if (controller == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 == NULL)
+		return INTEL_WIFI_ASSOC_INVALID;
+
+	/* Bounds the wait. */
+	result = iwifi_pci_clock_us(controller, &now_us);
+	if (result != 0)
+		return INTEL_WIFI_ASSOC_IO;
+	deadline_us = now_us + IWIFI_TX_FLUSH_WAIT_US;
+
+	/* Takes events until both queues are empty or the time runs out. */
+	for (;;) {
+		/* Both queues empty: the wait is over. */
+		data_pending = drv_intel_wifi_trans_gen1_tx_pending_count(
+			gen1, INTEL_WIFI_TX_LEGACY_DATA_QUEUE);
+		management_pending = drv_intel_wifi_trans_gen1_tx_pending_count(
+			gen1, INTEL_WIFI_TX_LEGACY_MANAGEMENT_QUEUE);
+		if (data_pending == 0U && management_pending == 0U)
+			break;
+
+		/* Receives the next event; the time running out ends the wait. */
+		kern_memset(&received, 0, sizeof(received));
+		result = iwifi_pci_receive_event(
+			controller, deadline_us, controller->runtime_event,
+			sizeof(controller->runtime_event), &received);
+		if (result == INTEL_WIFI_BOOT_RECEIVE_TIMEOUT) {
+			kern_logf("intel-wifi: transmit queues not empty after "
+				  "the flush (data=%u management=%u)\n",
+				  (unsigned)data_pending,
+				  (unsigned)management_pending);
+			return INTEL_WIFI_ASSOC_TIMEOUT;
+		}
+
+		/* A failed receive, a fatal one included, fails the wait. */
+		if (result != INTEL_WIFI_BOOT_RECEIVE_OK)
+			return INTEL_WIFI_ASSOC_IO;
+
+		/* Refuses an event of another epoch or of an invalid size. */
+		if (received.generation != controller->hardware_epoch ||
+		    received.length == 0U ||
+		    received.length > sizeof(controller->runtime_event)) {
+			iwifi_pci_scrub(controller->runtime_event,
+					sizeof(controller->runtime_event));
+			return INTEL_WIFI_ASSOC_IO;
+		}
+
+		/* Refuses an event that does not decode. */
+		decode_result = drv_intel_wifi_event_decode(
+			controller->runtime_event, received.length, &decoded);
+		if (decode_result != INTEL_WIFI_SUCCESS) {
+			iwifi_pci_scrub(controller->runtime_event,
+					received.length);
+			return INTEL_WIFI_ASSOC_IO;
+		}
+
+		/*
+		 * Retires a transmit response's frame, defers a notification and
+		 * matches the answer of a command sent without waiting.
+		 */
+		tx_event = iwifi_pci_tx_event(&decoded);
+		handled = 1;
+		if (tx_event) {
+			result = iwifi_pci_tx_retire_unreported(
+				controller, controller->runtime_event,
+				&received);
+		} else if ((decoded.queue & 0x80U) != 0U) {
+			result = iwifi_pci_deferred_event_enqueue(
+				controller, controller->runtime_event,
+				&received);
+		} else {
+			handled = 0;
+			result = iwifi_pci_cmdq_dispatch(
+				controller, controller->runtime_event,
+				received.length, decoded.queue, decoded.index,
+				&handled);
+		}
+		iwifi_pci_scrub(controller->runtime_event, received.length);
+
+		/* An event that could not be taken fails the wait. */
+		if (result != 0 || !handled)
+			return INTEL_WIFI_ASSOC_IO;
+	}
+
+	/* Succeeded: both queues are empty. */
+	return INTEL_WIFI_ASSOC_OK;
+}
+
+/*
+ * Retires the frame a transmit response names without reporting it, while
+ * a first-generation rollback empties the queues.
+ *
+ * A frame whose completion was to be reported counts as dropped, once: its
+ * flag is cleared, so the end of the connection does not count it again,
+ * and the common layer gives its packet back at the end of the generation.
+ * The transport frees the frame's slot and its cookie.  A response that
+ * retires nothing (stale, repeated, or before a bound connection) is
+ * ignored, as the ordinary dispatch ignores it.
+ */
+static int
+iwifi_pci_tx_retire_unreported(
+	struct iwifi_pci_controller *controller,
+	const uint8_t *bytes,
+	const struct intel_wifi_boot_received_event *received)
+{
+	struct intel_wifi_tx_ring_retired retired;
+	struct intel_wifi_protocol_message message;
+	struct intel_wifi_event decoded;
+	uint8_t *reports;
+	int result;
+
+	/* Nothing to retire without the transmit path. */
+	if (!controller->tx_ring_allocated)
+		return 0;
+
+	/* Decodes the response with the wire family of the older images. */
+	kern_memset(&decoded, 0, sizeof(decoded));
+	kern_memset(&message, 0, sizeof(message));
+	result = iwifi_pci_event_message(bytes, received->length, received,
+					 &decoded, &message);
+	if (result != 0)
+		return result;
+	message.group = decoded.flags &
+			(uint8_t)~INTEL_WIFI_PROTOCOL_COMMAND_FAILED_MASK;
+	message.queue &= 0x7fU;
+
+	/* Retires the frame the response names. */
+	kern_memset(&retired, 0, sizeof(retired));
+	result = drv_intel_wifi_tx_path_complete(&controller->tx_path, &message,
+						 &retired);
+
+	/* A response that retires nothing is ignored. */
+	if (result == INTEL_WIFI_TX_RING_DUPLICATE ||
+	    result == INTEL_WIFI_TX_RING_STALE ||
+	    result == INTEL_WIFI_TX_RING_NOT_READY) {
+		return 0;
+	}
+
+	/* Refuses any other failure than a failed transmission, and logs it. */
+	if (result != INTEL_WIFI_TX_RING_OK &&
+	    result != INTEL_WIFI_TX_RING_TX_FAILED) {
+		kern_logf("intel-wifi: TX response refused during the flush "
+			  "result=%d index=%u\n",
+			  result, (unsigned)message.index);
+		return EIO;
+	}
+
+	/* Counts a frame that owed a report as dropped, once. */
+	reports = iwifi_pci_ring_reports(controller, IWIFI_RING_MANAGEMENT);
+	if (reports[retired.handle.index] != 0U) {
+		reports[retired.handle.index] = 0U;
+		controller->counts.tx_dropped++;
+	}
+
+	/* Succeeded: the frame is retired. */
+	return 0;
 }
 
 /* Maps the association session's results to errno values. */
@@ -7742,19 +8041,49 @@ iwifi_pci_connection_clear(
 	controller->blockack_notice_logged = 0U;
 }
 
-/* Performs the association state machine's finite reverse-order teardown. */
+/*
+ * Performs the association state machine's finite reverse-order teardown.
+ *
+ * On a first-generation device the transmit responses that arrive meanwhile
+ * retire their frames at once: the rollback flushes the queues, and their
+ * responses would overflow the deferred queue of the waited commands.
+ */
 static int
 iwifi_pci_assoc_rollback(
+	struct iwifi_pci_controller *controller,
+	uint64_t generation)
+{
+	struct intel_wifi_trans_gen1 *gen1;
+	int result;
+
+	/* Refuses a missing controller. */
+	if (controller == NULL)
+		return EINVAL;
+
+	/* Retires the responses of a first-generation device during the teardown. */
+	gen1 = drv_intel_wifi_trans_gen1_of(&controller->trans);
+	if (gen1 != NULL)
+		controller->tx_retire_unreported = 1U;
+	result = iwifi_pci_assoc_rollback_run(controller, generation);
+	controller->tx_retire_unreported = 0U;
+
+	/* Reports a teardown that did not finish. */
+	if (result != 0)
+		return result;
+
+	/* Succeeded: the connection is forgotten. */
+	return 0;
+}
+
+/* Runs the teardown of iwifi_pci_assoc_rollback. */
+static int
+iwifi_pci_assoc_rollback_run(
 	struct iwifi_pci_controller *controller,
 	uint64_t generation)
 {
 	uint64_t now;
 	int idle;
 	int result;
-
-	/* Refuses a missing controller. */
-	if (controller == NULL)
-		return EINVAL;
 
 	/* A connection without a session is only forgotten. */
 	if (!controller->association_initialized) {

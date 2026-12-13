@@ -236,7 +236,11 @@ enum intel_wifi_assoc_phase {
  * QoS link: the scheduler's setup of the data queue again, now building
  * aggregates (the queue is still empty: the authentication stage sends on
  * the management queue only); the queue's disable in the rollback undoes
- * it.
+ * it.  Steps 52 to 54 belong to the older images' rollback and empty the
+ * two transmit queues before they are disabled: the station is told to
+ * drain its frames, the firmware to flush the two queues, and, once the
+ * transport has seen them empty (the queues_wait_empty operation), the
+ * station to stop draining.  They create no object.
  */
 enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_NONE = 0,
@@ -290,7 +294,10 @@ enum intel_wifi_assoc_step {
 	INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_ENABLE = 48,
 	INTEL_WIFI_ASSOC_STEP_DATA_QUEUE_REMOVE = 49,
 	INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN = 50,
-	INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE = 51
+	INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE = 51,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_DRAIN = 52,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_TX_FLUSH = 53,
+	INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_UNDRAIN = 54
 };
 
 /* The first and the last step of the older images. */
@@ -450,7 +457,9 @@ struct intel_wifi_assoc_reply {
  * first sequence number the transport gave each of the two transmit
  * queues, and which queues the transport has started (queue_started) and
  * stopped again in the rollback (queue_stopped), one bit per queue: bit 0
- * the data queue, bit 1 the management queue.
+ * the data queue, bit 1 the management queue.  flush_stage is how far the
+ * rollback's emptying of the queues got (INTEL_WIFI_ASSOC_LEGACY_FLUSH_*),
+ * and flush_waited is set once the transport was asked to wait for them.
  */
 struct intel_wifi_assoc_legacy_session {
 	uint8_t phy_layout;
@@ -461,7 +470,19 @@ struct intel_wifi_assoc_legacy_session {
 	uint16_t queue_ssn[2];
 	uint8_t queue_started;
 	uint8_t queue_stopped;
+	uint8_t flush_stage;
+	uint8_t flush_waited;
 };
+
+/*
+ * How far the older images' rollback emptied the transmit queues: not
+ * started, the station draining, the queues flushed, and done (the station
+ * no longer draining).
+ */
+#define INTEL_WIFI_ASSOC_LEGACY_FLUSH_NONE	0U
+#define INTEL_WIFI_ASSOC_LEGACY_FLUSH_DRAINING	1U
+#define INTEL_WIFI_ASSOC_LEGACY_FLUSH_FLUSHED	2U
+#define INTEL_WIFI_ASSOC_LEGACY_FLUSH_DONE	3U
 
 /*
  * One association session: the command set of the image, the current step
@@ -498,15 +519,26 @@ struct intel_wifi_assoc_state {
  * transmit queues the host transport runs.  queue_start starts the
  * transport's queue before the firmware is told to enable it and reports
  * the first sequence number the queue starts at; when it fails, it leaves
- * the queue stopped.  queue_stop stops the transport's queue, dropping what
- * it still holds, before the firmware is told to disable it.  Both return
+ * the queue stopped.  queue_stop stops the transport's queue before the
+ * firmware is told to disable it; it refuses (any other result than
+ * INTEL_WIFI_ASSOC_OK, which fails the rollback) a queue that still holds
+ * frames the firmware may read, since disabling or clearing such a queue
+ * under a live firmware is what the rollback's flush avoids.  Both return
  * INTEL_WIFI_ASSOC_OK on success.
+ *
+ * queues_wait_empty, optional (NULL waits for nothing), waits after the
+ * rollback's flush until the transport has retired every frame of the two
+ * transmit queues, or its own bound runs out.  INTEL_WIFI_ASSOC_OK and
+ * INTEL_WIFI_ASSOC_TIMEOUT both let the rollback go on (queue_stop then
+ * refuses a queue still holding frames); any other result fails the
+ * rollback.
  */
 struct intel_wifi_assoc_ops {
 	uint64_t (*clock_us)(void *argument);
 	int (*exchange)(void *argument, const struct intel_wifi_assoc_command *command, struct intel_wifi_assoc_reply *reply);
 	int (*queue_start)(void *argument, uint8_t queue, uint16_t *ssn);
 	int (*queue_stop)(void *argument, uint8_t queue);
+	int (*queues_wait_empty)(void *argument);
 };
 
 /* Zero-initialize state before first use; an IDLE rollback may be reused. */

@@ -2470,6 +2470,12 @@ iwifi_assoc_step_is_legacy(
 	if (step == INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE)
 		return 1;
 
+	/* So do the steps of their rollback that empty the queues. */
+	if (step == INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_DRAIN ||
+	    step == INTEL_WIFI_ASSOC_STEP_LEGACY_TX_FLUSH ||
+	    step == INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_UNDRAIN)
+		return 1;
+
 	/* Any other step belongs to the newer images. */
 	return 0;
 }
@@ -2544,6 +2550,31 @@ iwifi_assoc_queue_prepare(
 	     state->phase != INTEL_WIFI_ASSOC_PHASE_ROLLBACK) ||
 	    state->active_sequence == 0U ||
 	    now_us >= state->deadline) {
+		return INTEL_WIFI_ASSOC_OK;
+	}
+
+	/*
+	 * The station stops draining only once the transport has waited for
+	 * the flushed queues to empty.  The wait has its own bound, so the
+	 * command it delays gets its full time afterwards.  A wait that runs
+	 * out lets the rollback go on: the queue stop then refuses a queue
+	 * still holding frames, rather than disabling it under the firmware.
+	 */
+	if (state->step == INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_UNDRAIN &&
+	    !state->legacy.flush_waited) {
+		state->legacy.flush_waited = 1U;
+		result = INTEL_WIFI_ASSOC_OK;
+		if (ops->queues_wait_empty != NULL)
+			result = ops->queues_wait_empty(argument);
+		if (result != INTEL_WIFI_ASSOC_OK &&
+		    result != INTEL_WIFI_ASSOC_TIMEOUT) {
+			state->phase = INTEL_WIFI_ASSOC_PHASE_FAILED;
+			state->failure = INTEL_WIFI_ASSOC_ROLLBACK_FAILED;
+			return INTEL_WIFI_ASSOC_ROLLBACK_FAILED;
+		}
+		now_us = ops->clock_us(argument);
+		if (now_us <= UINT64_MAX - INTEL_WIFI_ASSOC_COMMAND_TIMEOUT_US)
+			state->deadline = now_us + INTEL_WIFI_ASSOC_COMMAND_TIMEOUT_US;
 		return INTEL_WIFI_ASSOC_OK;
 	}
 
