@@ -343,7 +343,7 @@ struct fe_type {
 	int array_complete;		/* ARRAY: length known (a VLA is complete with is_vla set) */
 	int is_vla;			/* ARRAY: C99 variable length array */
 	struct fe_expr *vla_length;	/* ARRAY with is_vla: the size expression ([*] in a prototype: NULL) */
-	uint32_t vla_size_vreg;		/* ARRAY with is_vla: IR register holding the byte size, set by irgen (0 none) */
+	uint32_t vla_size_vreg;		/* ARRAY with is_vla: IR register holding the whole array's byte size, plus 1; 0 until irgen evaluates the size at the declaration (irgen writes it through a cast: the node is the function's own) */
 	unsigned param_array_quals;	/* C99 [const 3] in a parameter: qualifiers of the adjusted pointer */
 	int param_array_static;		/* C99 [static 3] in a parameter */
 	const struct fe_func_info *func;	/* FUNCTION */
@@ -535,19 +535,53 @@ int fe_type_is_variably_modified(const struct fe_type *type);
 int fe_type_is_complex(const struct fe_type *type);
 
 /*
- * C99; ZC_STUB until then.
+ * Makes a new variable length array type of element (C99 6.7.5.2).
+ *
+ * element is a complete object type (possibly itself variably modified);
+ * length is the sema'd size expression of integer type, or NULL for the
+ * [*] of a prototype.  Every call makes a new node (array_complete 1,
+ * is_vla 1, vla_length = length, array_length 0, vla_size_vreg 0), so two
+ * declarations never share the run-time size.  The node is unqualified.
+ * The caller has checked the constraints (block scope or prototype scope,
+ * no linkage, not static); this function does not diagnose.  Never NULL.
  */
 const struct fe_type *fe_type_vla(struct fe_ctx *ctx, const struct fe_type *element, struct fe_expr *length);
 
 /*
- * C99: float for float _Complex; ZC_STUB until then.
+ * The real type of a complex type (C99 6.2.5p11-13): float for
+ * float _Complex, double for double _Complex, long double for
+ * long double _Complex, unqualified.  type must be FE_TY_COMPLEX_* (its
+ * qualifiers are ignored); any other kind is an internal error.
  */
 const struct fe_type *fe_type_complex_part(struct fe_ctx *ctx, const struct fe_type *type);
 
 /*
- * C11 _Atomic(T); ZC_STUB until then.
+ * The atomic type _Atomic(type) (C11 6.7.2.4): type with FE_QUAL_ATOMIC
+ * added to its qualifiers (the other qualifiers kept).  type must not be
+ * an array, a function or already atomic; the caller (the specifier or
+ * qualifier parser) has diagnosed those, and this function returns type
+ * unchanged for them.  The size of the result is the size of type; its
+ * alignment is the size when the size is 1, 2, 4, 8 or 16 and otherwise
+ * the alignment of type (fe_type_align applies this rule).
  */
 const struct fe_type *fe_type_atomic(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * The scope of one variable length array declaration (C99 6.8.6.1,
+ * 6.8.4.2): it begins at the declaration and ends at the end of the
+ * enclosing block.  The nodes of a function form a tree through parent;
+ * a jump from a statement whose innermost node is G to a label whose
+ * innermost node is L is allowed exactly when L is NULL or an ancestor of
+ * G or G itself (the jump enters no variable length array's scope), and
+ * the code restores the stack to the position saved before the variable
+ * length array at depth L->depth + 1 (none when the depths are equal).
+ * Allocated in the context's arena by the declaration's parser; lives
+ * until the end of the translation unit.
+ */
+struct fe_vla_scope {
+	const struct fe_vla_scope *parent;	/* the enclosing one, NULL for the outermost */
+	unsigned depth;			/* 1 for the outermost, parent->depth + 1 otherwise */
+};
 
 /*
  * What a declared identifier denotes.
@@ -616,6 +650,7 @@ struct fe_symbol {
 	int used;			/* referenced */
 	int address_taken;		/* & applied, or array/aggregate escaping (sets the slot flag) */
 	int implicit;			/* implicitly declared function (6.3.2.2) */
+	int inline_external;		/* FUNCTION entity, C99 6.7.4p7: some file-scope declaration lacked inline or said extern, so an inline definition is an external definition */
 	uint64_t enum_value;		/* ENUM_CONST: value as int, sign-extended */
 	struct fe_record *record;	/* TAG */
 	struct fe_function *function;	/* FUNCTION entity with a definition: the parsed body, kept until the end of the translation unit */
@@ -625,6 +660,7 @@ struct fe_symbol {
 	uint32_t slot;			/* local auto object: frame slot index + 1; 0 none yet */
 	uint32_t label_block;		/* LABEL: IR block index + 1 */
 	int label_defined;		/* LABEL */
+	const struct fe_vla_scope *vla_scope;	/* LABEL: the innermost variable length array in scope where it is defined, NULL for none (C99 6.8.6.1) */
 	struct fe_symbol *shadowed;	/* same name in the enclosing scope (lookup chain) */
 };
 
@@ -754,6 +790,8 @@ enum fe_builtin {
 	FE_BUILTIN_ATOMIC_FETCH_ADD, FE_BUILTIN_ATOMIC_FETCH_SUB, FE_BUILTIN_ATOMIC_FETCH_AND,
 	FE_BUILTIN_ATOMIC_FETCH_OR, FE_BUILTIN_ATOMIC_FETCH_XOR,
 	FE_BUILTIN_ATOMIC_THREAD_FENCE, FE_BUILTIN_ATOMIC_SIGNAL_FENCE, FE_BUILTIN_ATOMIC_IS_LOCK_FREE,
+	/* C99 complex: __zcc_complex(re, im), the value re + im*i, a constant expression when both are */
+	FE_BUILTIN_COMPLEX,
 	FE_BUILTIN_COUNT
 };
 
@@ -874,6 +912,7 @@ struct fe_stmt {
 	struct fe_switch_info *switch_info;	/* SWITCH */
 	struct fe_scope_record *scope;	/* COMPOUND, FOR (C99): the symbols the block declared (for irgen slot creation) */
 	int has_vla;			/* COMPOUND, FOR: a VLA is declared inside (irgen saves and restores the stack) */
+	const struct fe_vla_scope *vla_scope;	/* GOTO, CASE, DEFAULT, SWITCH: the innermost variable length array in scope at the statement, NULL for none */
 };
 
 /*
@@ -900,6 +939,12 @@ struct fe_function {
 	unsigned breakable_depth;	/* loops + switches */
 	int calls_alloca;
 	int calls_returns_twice;	/* calls setjmp, _setjmp, sigsetjmp, __zed_setjmp or vfork: every local stays in memory */
+	const struct fe_vla_scope *vla_scope;	/* while parsing: the innermost variable length array in scope (set by its declaration, restored at the end of its block), NULL for none */
+	struct fe_string *func_name;	/* C99 6.4.2.2 __func__: the name's string, made by sema on first use (arena), else NULL */
+	int has_static_object;		/* C99 6.7.4p3: the body defines a modifiable object with static storage */
+	struct zc_loc static_object_loc;	/* the first such definition */
+	int refers_internal;		/* C99 6.7.4p3: the body refers to an identifier with internal linkage */
+	struct zc_loc internal_ref_loc;	/* the first such reference */
 };
 
 /*
@@ -976,7 +1021,8 @@ struct fe_const {
 	enum fe_const_kind kind;
 	const struct fe_type *type;
 	uint64_t bits;			/* INT: value wrapped to the type */
-	struct zc_fp fp;		/* FLOAT: rounded to the type's format */
+	struct zc_fp fp;		/* FLOAT: rounded to the type's format; of a complex type, the real part in the part's format */
+	struct zc_fp imag;		/* FLOAT of a complex type (C99 6.2.5p13): the imaginary part in the part's format; unused otherwise */
 	struct fe_symbol *symbol;	/* ADDRESS: object or function */
 	struct fe_string *string;	/* ADDRESS: string literal */
 	int64_t offset;			/* ADDRESS: byte offset */
@@ -1241,6 +1287,9 @@ struct fe_irgen {
 	struct zc_vec break_blocks;	/* struct ir_block *, innermost last */
 	struct zc_vec continue_blocks;	/* struct ir_block *, innermost last */
 	struct fe_switch_info *current_switch;
+	struct zc_vec vla_saves;	/* ir_vreg: the stack position saved before each variable length array in scope, outermost first */
+	struct zc_vec break_vla_depths;	/* unsigned: vla_saves.count when each break scope (loop or switch) began, parallel to break_blocks */
+	struct zc_vec continue_vla_depths;	/* unsigned: vla_saves.count when each loop began, parallel to continue_blocks */
 };
 
 /*
