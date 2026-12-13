@@ -20,6 +20,57 @@ if [ $# -eq 0 ]; then
 	exit 2
 fi
 
-# The script is not written yet.
-echo "build-host-tools: not implemented" >&2
-exit 2
+script_dir=$(cd "$(dirname "$0")" && pwd)
+cc_dir=$(cd "$script_dir/.." && pwd)
+
+outdir=$1
+case $outdir in
+/*) ;;
+*) outdir=$(pwd)/$outdir ;;
+esac
+
+# The host compiler: gcc, or cc when there is no gcc.
+compiler=gcc
+if ! command -v gcc > /dev/null 2>&1; then
+	compiler=cc
+fi
+flags="-std=c89 -pedantic -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O1 -I $cc_dir"
+
+# The files that hold a main; every other program source goes into the library.
+mains="driver/ccd_main.c driver/ccd_c89.c driver/ccd_c99.c driver/ccd_c17.c cpp/pp_main.c as/as_main.c ld/ld_main.c"
+
+mkdir -p "$outdir/obj"
+
+# Compiles every program source of the tools (the manifest's .c files
+# outside tests/) one at a time, in the manifest's order.
+library_objects=
+for source in $(grep '\.c$' "$script_dir/manifest.txt" | grep -v '^tests/'); do
+	object=$outdir/obj/$(echo "$source" | tr / _ | sed 's/\.c$/.o/')
+	if ! $compiler $flags -c "$cc_dir/$source" -o "$object"; then
+		echo "build-host-tools: FAIL (compile of $source)"
+		exit 1
+	fi
+	case " $mains " in
+	*" $source "*) ;;
+	*) library_objects="$library_objects $object" ;;
+	esac
+done
+
+# Collects the objects without a main into one library.
+if ! ar rcs "$outdir/libzcc.a.tmp" $library_objects || ! mv -f "$outdir/libzcc.a.tmp" "$outdir/libzcc.a"; then
+	echo "build-host-tools: FAIL (libzcc.a)"
+	exit 1
+fi
+
+# Links each program from its main and the library.
+for pair in cc:driver_ccd_main.o c89:driver_ccd_c89.o cpp:cpp_pp_main.o as:as_as_main.o ld:ld_ld_main.o; do
+	program=${pair%%:*}
+	object=${pair#*:}
+	if ! $compiler $flags -o "$outdir/$program" "$outdir/obj/$object" "$outdir/libzcc.a"; then
+		echo "build-host-tools: FAIL (link of $program)"
+		exit 1
+	fi
+done
+
+echo "build-host-tools: PASS 5"
+exit 0

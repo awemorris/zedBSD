@@ -9,7 +9,7 @@
 # that their checksum line and exit status agree.  The last line is
 # "run-diff: PASS <seeds>" or "run-diff: FAIL <seeds>".
 #
-# usage: sh run-diff.sh --seeds A-B [--size N] --modes interp-O0,interp-O1[,qemu-ARCH-O0,...] --out DIR [--tools DIR]
+# usage: sh run-diff.sh --seeds A-B [--size N] --modes interp-O0,interp-O1[,qemu-ARCH-O0,...] --out DIR [--tools DIR --sysroot DIR]
 #
 # A mode is one of:
 #
@@ -19,8 +19,8 @@
 #     the status of its last line "ccrun: exit N".
 #
 #   qemu-ARCH-O0, qemu-ARCH-O1: the program is built with the tools'
-#     cc in --tools DIR for ARCH (x86_64, arm64 or riscv64) and run in a
-#     guest.  The guest run is the program named by the environment
+#     cc in --tools DIR for ARCH (x86_64, arm64 or riscv64), statically
+#     against the libraries of --sysroot DIR, and run in a guest.  The guest run is the program named by the environment
 #     variable ZCC_GUEST_RUN, called as "$ZCC_GUEST_RUN ARCH BINARY"; its
 #     standard output is the program's output and its exit status is the
 #     program's.
@@ -38,7 +38,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 tree=$(cd "$script_dir/../../../.." && pwd)
 
-usage="usage: sh run-diff.sh --seeds A-B [--size N] --modes interp-O0,interp-O1[,qemu-ARCH-O0,...] --out DIR [--tools DIR]"
+usage="usage: sh run-diff.sh --seeds A-B [--size N] --modes interp-O0,interp-O1[,qemu-ARCH-O0,...] --out DIR [--tools DIR --sysroot DIR]"
 
 # Refuses a call without arguments with the usage line.
 if [ $# -eq 0 ]; then
@@ -51,6 +51,7 @@ size=3
 modes=
 outdir=
 tools=
+sysroot=
 
 # Reads the options.
 while [ $# -gt 0 ]; do
@@ -60,6 +61,7 @@ while [ $# -gt 0 ]; do
 	--modes) modes=${2:-}; shift 2 ;;
 	--out) outdir=${2:-}; shift 2 ;;
 	--tools) tools=${2:-}; shift 2 ;;
+	--sysroot) sysroot=${2:-}; shift 2 ;;
 	*) echo "$usage" >&2; exit 2 ;;
 	esac
 done
@@ -106,6 +108,10 @@ for mode in $mode_list; do
 	qemu-*-O0|qemu-*-O1)
 		if [ -z "$tools" ] || [ ! -x "$tools/cc" ]; then
 			echo "run-diff: mode $mode needs --tools DIR with a cc" >&2
+			exit 2
+		fi
+		if [ -z "$sysroot" ] || [ ! -d "$sysroot" ]; then
+			echo "run-diff: mode $mode needs --sysroot DIR" >&2
 			exit 2
 		fi
 		if [ -z "${ZCC_GUEST_RUN:-}" ]; then
@@ -165,7 +171,7 @@ run_mode() {
 		rest=${run_mode_name#qemu-}
 		level=${rest##*-}
 		arch=${rest%-*}
-		if timeout "$limit" "$tools/cc" -std=c89 -$level --target "$arch" -o "$work/prog-$run_mode_name" "$run_program" > "$run_raw" 2>&1; then
+		if timeout "$limit" "$tools/cc" -std=c89 -$level -static --target "$arch" --sysroot "$sysroot" -o "$work/prog-$run_mode_name" "$run_program" > "$run_raw" 2>&1; then
 			timeout "$limit" "$ZCC_GUEST_RUN" "$arch" "$work/prog-$run_mode_name" > "$run_result" 2>&1
 			code=$?
 			echo "status $code" >> "$run_result"

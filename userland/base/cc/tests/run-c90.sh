@@ -10,7 +10,8 @@
 # its exit status, the absence of "not ok" lines and its last line.  The
 # last line is "run-c90: PASS n/m" or "run-c90: FAIL <names>".
 #
-# usage: sh run-c90.sh --interp [-O0|-O1] [--target T] [--suite c90|c99|c17] [NAME...] | --qemu ARCH [--static|--dynamic] [-O0|-O1] --tools DIR --out DIR
+# usage: sh run-c90.sh --interp [-O0|-O1] [--target T] [--suite c90|c99|c17] [NAME...]
+#        sh run-c90.sh --qemu ARCH [--static|--dynamic] [-O0|-O1] [--suite S] --tools DIR --sysroot DIR --out DIR [NAME...]
 #
 # The --interp mode runs every program of the suite that has one translation
 # unit (the ones listed in multi.list have two or more, which the
@@ -21,10 +22,21 @@
 # line before is "c90: NAME PASS n" (or "c99:"/"c17:" for the other suites)
 # and no line starts with "not ok".
 #
+# The --qemu mode builds every program of the suite (a program listed in
+# multi.list from all of its NAME-*.c files) with the cross cc in --tools
+# DIR for ARCH against the sysroot, into OUT/bin, and runs each in a guest
+# through the program named by the environment variable ZCC_GUEST_RUN,
+# called as "$ZCC_GUEST_RUN ARCH BINARY [ARGUMENT...]": its standard output
+# is the program's and its exit status the program's.  A program is given
+# the arguments its first comment asks for (program_arguments below).  A
+# program passes when it was built, its status is 0, its last line is
+# "c90: NAME PASS n" and no line starts with "not ok".  The outputs are
+# kept in OUT/log.
+#
 
 set -u
 
-usage="usage: sh run-c90.sh --interp [-O0|-O1] [--target T] [--suite c90|c99|c17] [NAME...] | --qemu ARCH [--static|--dynamic] [-O0|-O1] --tools DIR --out DIR"
+usage="usage: sh run-c90.sh --interp [-O0|-O1] [--target T] [--suite c90|c99|c17] [NAME...] | --qemu ARCH [--static|--dynamic] [-O0|-O1] [--suite S] --tools DIR --sysroot DIR --out DIR [NAME...]"
 
 # Refuses a call without arguments with the usage line.
 if [ $# -eq 0 ]; then
@@ -42,12 +54,20 @@ optimize=-O0
 target=x86_64
 suite=c90
 names=
+link=-static
+tools=
+sysroot=
+outdir=
 
 case $mode in
 --interp) ;;
 --qemu)
-	echo "run-c90: the --qemu mode is not written yet" >&2
-	exit 2
+	if [ $# -lt 1 ]; then
+		echo "$usage" >&2
+		exit 2
+	fi
+	target=$1
+	shift
 	;;
 *)
 	echo "$usage" >&2
@@ -76,6 +96,28 @@ while [ $# -gt 0 ]; do
 		suite=$2
 		shift
 		;;
+	--static|--dynamic)
+		if [ "$mode" != --qemu ]; then
+			echo "$usage" >&2
+			exit 2
+		fi
+		link=
+		if [ "$1" = --static ]; then
+			link=-static
+		fi
+		;;
+	--tools|--sysroot|--out)
+		if [ "$mode" != --qemu ] || [ $# -lt 2 ]; then
+			echo "$usage" >&2
+			exit 2
+		fi
+		case $1 in
+		--tools) tools=$2 ;;
+		--sysroot) sysroot=$2 ;;
+		--out) outdir=$2 ;;
+		esac
+		shift
+		;;
 	-*)
 		echo "$usage" >&2
 		exit 2
@@ -95,11 +137,39 @@ c90|c99|c17) ;;
 	;;
 esac
 
-# Finds the tools: ccrun of the host build, and the suite's programs.
-ccrun=${ZCC_HOST_BIN:-$tree/build/ws425-host/bin}/ccrun
-if [ ! -x "$ccrun" ]; then
-	echo "run-c90: no ccrun at $ccrun (run tests/run-host.sh all first)" >&2
-	exit 2
+# Finds the tools: ccrun of the host build for the interpreter; the cross
+# cc, the sysroot, the output directory and the guest's runner for QEMU.
+if [ "$mode" = --interp ]; then
+	ccrun=${ZCC_HOST_BIN:-$tree/build/ws425-host/bin}/ccrun
+	if [ ! -x "$ccrun" ]; then
+		echo "run-c90: no ccrun at $ccrun (run tests/run-host.sh all first)" >&2
+		exit 2
+	fi
+else
+	case $target in
+	x86_64|arm64|riscv64) ;;
+	*)
+		echo "$usage" >&2
+		exit 2
+		;;
+	esac
+	if [ -z "$tools" ] || [ -z "$sysroot" ] || [ -z "$outdir" ]; then
+		echo "$usage" >&2
+		exit 2
+	fi
+	if [ ! -x "$tools/cc" ]; then
+		echo "run-c90: no cc in $tools" >&2
+		exit 2
+	fi
+	if [ ! -d "$sysroot" ]; then
+		echo "run-c90: no sysroot $sysroot" >&2
+		exit 2
+	fi
+	if [ -z "${ZCC_GUEST_RUN:-}" ]; then
+		echo "run-c90: the --qemu mode needs ZCC_GUEST_RUN" >&2
+		exit 2
+	fi
+	mkdir -p "$outdir/bin" "$outdir/log"
 fi
 
 suite_dir=$script_dir/$suite
@@ -129,8 +199,37 @@ passed=0
 failed=
 skipped=
 
+# Prints the arguments a program is run with: the ones the program's own
+# comment names (c90-5-1-2-2-main checks "one" and "two" in argv).
+program_arguments() {
+	case $1 in
+	c90-5-1-2-2-main) echo "one two" ;;
+	esac
+}
+
+# Builds one program of the suite with the cross cc and runs it in the
+# guest; leaves the output in OUT/log/NAME.out and sets status.
+run_in_guest() {
+	guest_name=$1
+	guest_sources=$suite_dir/$guest_name.c
+	if [ $is_multi -eq 1 ]; then
+		guest_sources=$(ls "$suite_dir/$guest_name"-*.c)
+	fi
+	guest_binary=$outdir/bin/$guest_name
+	guest_log=$outdir/log/$guest_name
+	if ! timeout 120 "$tools/cc" -std=c89 $link $optimize --target "$target" --sysroot "$sysroot" \
+		-o "$guest_binary" $guest_sources > "$guest_log.build" 2>&1; then
+		echo "run-c90: $guest_name: build failed" > "$guest_log.out"
+		cat "$guest_log.build" >> "$guest_log.out"
+		status=none
+		return
+	fi
+	timeout "${ZCC_GUEST_TIMEOUT:-120}" "$ZCC_GUEST_RUN" "$target" "$guest_binary" $(program_arguments "$guest_name") > "$guest_log.out" 2> "$guest_log.err"
+	status=$?
+}
+
 for name in $names; do
-	# A program with two or more translation units is left for the QEMU mode.
+	# A program with two or more translation units runs only in the QEMU mode.
 	is_multi=0
 	if [ -f "$multi_list" ]; then
 		for multi in $(cat "$multi_list"); do
@@ -139,39 +238,53 @@ for name in $names; do
 			fi
 		done
 	fi
-	if [ $is_multi -eq 1 ]; then
+	if [ $is_multi -eq 1 ] && [ "$mode" = --interp ]; then
 		skipped="$skipped $name"
 		continue
 	fi
 
 	total=$((total + 1))
 	source=$suite_dir/$name.c
+	if [ $is_multi -eq 1 ]; then
+		source=$suite_dir/$name-a.c
+	fi
 	if [ ! -f "$source" ]; then
 		echo "run-c90: no program $name"
 		failed="$failed $name"
 		continue
 	fi
 
-	# Runs the program in the interpreter with the tree's headers as system headers.
-	timeout 60 "$ccrun" -std=c89 -nostdinc -isystem "$tree/include/libc" -isystem "$tree/include" \
-		$optimize --target "$target" "$source" > "$work/$name.out" 2> "$work/$name.err"
-	status=$?
-
-	# The last line is ccrun's, the line before it the program's own.
-	last=$(tail -n 1 "$work/$name.out")
-	summary=$(tail -n 2 "$work/$name.out" | head -n 1)
 	bad=0
-	if [ $status -ne 0 ]; then
-		bad=1
+	if [ "$mode" = --interp ]; then
+		# Runs the program in the interpreter with the tree's headers as system headers.
+		timeout 60 "$ccrun" -std=c89 -nostdinc -isystem "$tree/include/libc" -isystem "$tree/include" \
+			$optimize --target "$target" "$source" > "$work/$name.out" 2> "$work/$name.err"
+		status=$?
+
+		# The last line is ccrun's, the line before it the program's own.
+		output=$work/$name.out
+		errors=$work/$name.err
+		last=$(tail -n 1 "$output")
+		summary=$(tail -n 2 "$output" | head -n 1)
+		if [ "$last" != "ccrun: exit 0" ]; then
+			bad=1
+		fi
+	else
+		# Builds the program and runs it in the guest; the last line is the program's own.
+		run_in_guest "$name"
+		output=$outdir/log/$name.out
+		errors=$outdir/log/$name.err
+		last=$(tail -n 1 "$output")
+		summary=$last
 	fi
-	if [ "$last" != "ccrun: exit 0" ]; then
+	if [ "$status" != 0 ]; then
 		bad=1
 	fi
 	case $summary in
 	"$suite: $name PASS "*) ;;
 	*) bad=1 ;;
 	esac
-	if grep -q '^not ok' "$work/$name.out"; then
+	if grep -q '^not ok' "$output"; then
 		bad=1
 	fi
 
@@ -180,8 +293,8 @@ for name in $names; do
 	else
 		failed="$failed $name"
 		echo "run-c90: $name failed (status $status): $last"
-		grep '^not ok' "$work/$name.out" | head -n 5
-		head -n 3 "$work/$name.err"
+		grep '^not ok' "$output" | head -n 5
+		head -n 3 "$errors" 2>/dev/null
 	fi
 done
 
