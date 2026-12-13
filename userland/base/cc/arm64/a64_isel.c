@@ -3585,7 +3585,7 @@ a64_va_take_value(
 		a64_emit2(isel, A64_LDR, cg_opd_reg(result, a64_reg_size(inst->type)), memory);
 }
 
-/* Lowers va_arg: the argument comes from the register save area while it holds one, else from the stack. */
+/* Lowers va_arg: the argument comes from the register save area the list points to while it holds one, else from the stack. */
 static void
 a64_lower_vaarg(
 	struct a64_isel *isel,
@@ -3620,13 +3620,10 @@ a64_lower_vaarg(
 
 	a64_classify(inst->type, inst->agg, &cls);
 
-	/* Only a function with save areas can read the unnamed register arguments. */
-	if (isel->gr_save_slot < 0) {
-		zc_error(isel->diag, &inst->loc, "va_arg in a function that is not variadic");
-		return;
-	}
-
-	/* The va_list, and the object an aggregate goes to, are addressed once for every path. */
+	/*
+	 * The va_list, and the object an aggregate goes to, are addressed once for every path. The list may have been started by another function, so
+	 * only its own fields are used, never the save areas of this function.
+	 */
 	list = a64_address(isel, &inst->a[0], 0, 8);
 	dest = cg_opd_none();
 	if (inst->type == IR_BLK)
