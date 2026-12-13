@@ -2740,6 +2740,15 @@ test_check_dynamic_elf(void)
 		CHECK_I64(run_checker(result.bytes, result.size, "--role program"), 0);
 	release(&result);
 
+	/* A program with zero-filled data and no initialized data: the protected part of the writable load ends on a page, so .bss starts on the next page, past the end of the loaded part; the checker rejects a section header that says a place past the end of the file. */
+	make_shared("libc.so", libc_symbols, 3);
+	build = pie_build();
+	link_text(&result, &build, START_TEXT "call puts@PLT\n\tret\n\t.bss\n\t.p2align 3\n\t.zero 16\n", 1);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0)
+		CHECK_I64(run_checker(result.bytes, result.size, "--role program"), 0);
+	release(&result);
+
 	/* A program that reaches a thread-local symbol of libc.so with the general-dynamic sequence, which is rewritten to initial-exec: its slot has TPOFF64. */
 	make_shared("libc.so", tls_library, 2);
 	build = pie_build();
@@ -2757,6 +2766,59 @@ test_check_dynamic_elf(void)
 	CHECK_I64(result.status, 0);
 	if (result.status == 0)
 		CHECK_I64(run_checker(result.bytes, result.size, "--role shared-library --soname libx.so"), 0);
+	release(&result);
+}
+
+/*
+ * A section with no bytes in the file has its place inside the file in its header, even when
+ * the layout puts it past the end of the loaded part.  A program with a call through the PLT
+ * (so a GOT) and a .bss, and no initialized data: the writable load starts on a page and the
+ * protected part (the dynamic section and the GOT) ends inside it; .bss is on the next page,
+ * which is past the end of the loaded part, so its header names the end of the loaded part
+ * (the largest p_offset + p_filesz of the loads) and keeps its address.
+ */
+static void
+test_nobits_offset_in_file(void)
+{
+	struct linked result;
+	struct build build;
+	struct section_view bss;
+	struct section_view got;
+	struct segment_view load;
+	uint64_t end;
+	unsigned count;
+	unsigned index;
+
+	/* The link. */
+	make_shared("libc.so", libc_symbols, 3);
+	build = pie_build();
+	link_text(&result, &build, START_TEXT "call puts@PLT\n\tret\n\t.bss\n\t.p2align 3\n\t.zero 16\n", 1);
+	CHECK_I64(result.status, 0);
+	if (result.status != 0) {
+		release(&result);
+		return;
+	}
+
+	/* The end of the loaded part from the program headers. */
+	end = 0;
+	count = segment_count(&result, P_LOAD);
+	for (index = 0; index < count; index++) {
+		load = need_segment(&result, P_LOAD, index);
+		if (load.offset + load.filesz > end)
+			end = load.offset + load.filesz;
+	}
+
+	/* The .bss starts on a page after the protected part, and past the end of the loaded part. */
+	bss = need_section(&result, ".bss");
+	got = need_section(&result, ".got");
+	CHECK_U64(bss.type, ZC_SHT_NOBITS);
+	CHECK_U64(bss.size, 16);
+	CHECK_U64(bss.address, round_up(got.address + got.size, PAGE));
+	CHECK(bss.address > end);
+
+	/* Its header says the end of the loaded part, which is inside the file; the address is the layout's. */
+	CHECK_U64(bss.offset, end);
+	CHECK(bss.offset <= result.size);
 	release(&result);
 }
 
@@ -2800,6 +2862,7 @@ main(void)
 	test_pie_headers_symbol();
 	test_dynsym_section_numbers();
 	test_check_dynamic_elf();
+	test_nobits_offset_in_file();
 
 	/* The shared object file the tests made is no longer needed. */
 	remove(shared_path);

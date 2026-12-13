@@ -185,6 +185,8 @@ static int as_read_at_name(struct as_ctx *ctx, struct as_lexer *lex, const char 
 static int as_parse_section_flags(struct as_ctx *ctx, const char *text, size_t length, uint64_t *flags);
 static int as_parse_section_type(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *type);
 static uint32_t as_section_get(struct as_ctx *ctx, const char *name, uint32_t type, uint64_t flags, uint64_t entry_size, int explicit_flags);
+static int as_group_join(struct as_ctx *ctx, uint32_t section, const char *group_name, int comdat);
+static int as_read_group(struct as_ctx *ctx, struct as_lexer *lex, char **group_name, int *comdat);
 static int as_read_symbol_list(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbols, size_t capacity, size_t *count);
 static int as_read_symbol_name(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbol);
 static int as_pad(struct as_ctx *ctx, uint64_t alignment, int has_fill, uint64_t fill, uint64_t max_skip);
@@ -414,6 +416,8 @@ as_dir_section(
 	int64_t size_value;
 	uint32_t type;
 	uint32_t section;
+	char *group_name;
+	int comdat;
 	int explicit_flags;
 	int accepted;
 	int status;
@@ -428,6 +432,8 @@ as_dir_section(
 	flags = 0;
 	type = ZC_SHT_PROGBITS;
 	entry_size = 0;
+	group_name = NULL;
+	comdat = 0;
 	accepted = as_lex_accept(lex, ',');
 	if (accepted) {
 		/* The flags are a string of letters. */
@@ -455,8 +461,11 @@ as_dir_section(
 			}
 		}
 
-		/* The entry size follows for a section of fixed-size entries. */
-		accepted = as_lex_accept(lex, ',');
+		/* The entry size follows for a section of fixed-size entries; with the 'G' flag it is only there for a merging section, since the group's name takes the place. */
+		if ((flags & ZC_SHF_GROUP) == 0 || (flags & ZC_SHF_MERGE) != 0)
+			accepted = as_lex_accept(lex, ',');
+		else
+			accepted = 0;
 		if (accepted) {
 			status = as_read_constant(ctx, lex, &size_value);
 			if (status != 0 || size_value < 0) {
@@ -474,13 +483,32 @@ as_dir_section(
 			free(name);
 			return -1;
 		}
+
+		/* The 'G' flag is followed by the name of the group and, for a COMDAT group, the word comdat. */
+		if ((flags & ZC_SHF_GROUP) != 0) {
+			status = as_read_group(ctx, lex, &group_name, &comdat);
+			if (status != 0) {
+				free(name);
+				return -1;
+			}
+		}
 	}
 
 	/* Finds or makes the section. */
 	section = as_section_get(ctx, name, type, flags, entry_size, explicit_flags);
 	free(name);
-	if (section == ZC_OBJ_NONE)
+	if (section == ZC_OBJ_NONE) {
+		free(group_name);
 		return -1;
+	}
+
+	/* A section with a group joins it. */
+	if (group_name != NULL) {
+		status = as_group_join(ctx, section, group_name, comdat);
+		free(group_name);
+		if (status != 0)
+			return -1;
+	}
 
 	/* .pushsection keeps the section left on the stack. */
 	if (entry->argument == AS_SECTION_PUSH) {
@@ -987,8 +1015,8 @@ as_emit_data_value(
 			}
 		}
 
-		/* Writes the value least significant byte first. */
-		zc_put_le(bytes, (uint64_t)expr->value, size);
+		/* Writes the value in the byte order of the target. */
+		zc_put_endian(bytes, (uint64_t)expr->value, size, ctx->target->big_endian);
 		as_emit_bytes(ctx, bytes, size);
 		return;
 	}
@@ -1029,7 +1057,11 @@ as_dir_data(
 	size = entry->argument;
 	if (size == AS_DATA_WORD) {
 		size = 4;
-		if (ctx->target->arch == ZC_ARCH_X86_64)
+		if (ctx->target->arch == ZC_ARCH_X86_64 ||
+		    ctx->target->arch == ZC_ARCH_I386 ||
+		    ctx->target->arch == ZC_ARCH_PPC32 ||
+		    ctx->target->arch == ZC_ARCH_PPC64 ||
+		    ctx->target->arch == ZC_ARCH_M68K)
 			size = 2;
 	}
 
@@ -1367,6 +1399,121 @@ as_dir_ignore(
 	return 0;
 }
 
+/* Reads what the 'G' flag is followed by: ",group" and optionally ",comdat": 0, or -1 after a diagnostic. */
+static int
+as_read_group(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	char **group_name,
+	int *comdat)
+{
+	char *option;
+	int accepted;
+	int status;
+
+	/* The name of the group follows. */
+	accepted = as_lex_accept(lex, ',');
+	if (!accepted) {
+		zc_error(ctx->diag, &ctx->loc, "the 'G' flag needs the name of a group");
+		return -1;
+	}
+	status = as_read_section_name(ctx, lex, group_name);
+	if (status != 0)
+		return -1;
+
+	/* The word comdat makes the group one of which the linker keeps a single copy. */
+	*comdat = 0;
+	accepted = as_lex_accept(lex, ',');
+	if (!accepted)
+		return 0;
+	status = as_read_section_name(ctx, lex, &option);
+	if (status != 0) {
+		free(*group_name);
+		*group_name = NULL;
+		return -1;
+	}
+	if (strcmp(option, "comdat") != 0) {
+		zc_error(ctx->diag, &ctx->loc, "unknown group option '%s'", option);
+		free(option);
+		free(*group_name);
+		*group_name = NULL;
+		return -1;
+	}
+	free(option);
+	*comdat = 1;
+
+	/* Succeeded: the group and its kind. */
+	return 0;
+}
+
+/*
+ * Puts a section into the group of a name: makes the group's section the first time the name comes, and adds the
+ * section to its members.
+ *
+ * The group section holds the flags word and then the index of each member, in the byte order of the target.  Until the
+ * symbols are written, its sh_info is the assembler's symbol id of the signature; as_finish turns it into the object's.
+ * 0, or -1 after a diagnostic.
+ */
+static int
+as_group_join(
+	struct as_ctx *ctx,
+	uint32_t section,
+	const char *group_name,
+	int comdat)
+{
+	struct zc_obj_section *member;
+	struct zc_obj_section *group;
+	struct as_symbol *signature;
+	uint32_t signature_id;
+	uint32_t group_index;
+	uint32_t index;
+
+	/* The signature of the group is a symbol of the object named like the group. */
+	signature_id = as_symbol_lookup(ctx, group_name, strlen(group_name));
+	signature = zc_vec_at(&ctx->symbols, signature_id - 1);
+	signature->referenced = 1;
+	signature->keep = 1;
+
+	/* Looks for the group of this signature, which an earlier .section made. */
+	group_index = ZC_OBJ_NONE;
+	for (index = 1;
+	     index < ctx->obj->sections.count;
+	     index++) {
+		group = zc_obj_section_at(ctx->obj, index);
+		if (group->type == ZC_SHT_GROUP && group->info == signature_id) {
+			group_index = index;
+			break;
+		}
+	}
+
+	/* The first section of a group makes it: the flags word, 4-byte entries. */
+	if (group_index == ZC_OBJ_NONE) {
+		group_index = zc_obj_add_section(ctx->obj, ".group", ZC_SHT_GROUP, 0, 4, 4);
+		group = zc_obj_section_at(ctx->obj, group_index);
+		group->info = signature_id;
+		zc_buf_put_endian(&group->data, comdat ? ZC_GRP_COMDAT : 0, 4, ctx->target->big_endian);
+		group->size = group->data.length;
+	}
+
+	/* A section belongs to one group only; naming the same group again adds nothing. */
+	member = zc_obj_section_at(ctx->obj, section);
+	if (member->group == group_index)
+		return 0;
+	if (member->group != ZC_OBJ_NONE) {
+		zc_error(ctx->diag, &ctx->loc, "section '%s' is already in another group", member->name);
+		return -1;
+	}
+
+	/* Adds the section to the members; its flags already have the group flag from the 'G' of the directive. */
+	member->group = group_index;
+	group = zc_obj_section_at(ctx->obj, group_index);
+	zc_buf_put_endian(&group->data, section, 4, ctx->target->big_endian);
+	group->size = group->data.length;
+
+	/* Succeeded: the section is a member. */
+	return 0;
+}
+
 /* Reads the flags string of .section. */
 static int
 as_parse_section_flags(
@@ -1406,6 +1553,10 @@ as_parse_section_flags(
 
 		case 'T':
 			result |= ZC_SHF_TLS;
+			break;
+
+		case 'G':
+			result |= ZC_SHF_GROUP;
 			break;
 
 		case 'R':

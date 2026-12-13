@@ -225,7 +225,7 @@ static const struct mt792x_remap_layout mt792x_remap_connac2 = {
  * The first 2 MiB is direct.  The L1 remap register holds address bits
  * 31:16 in its high 16 bits and opens the window at 0x130000; the L1 ranges
  * are the same as connac2's.  Every other address goes through the L2 remap
- * register, whose sequence the connac3 stage adds.
+ * register (mt792x-remap.h).
  *
  * Values referenced: Linux 7.2
  * drivers/net/wireless/mediatek/mt76/mt7925/pci.c (__mt7925_reg_addr,
@@ -595,7 +595,7 @@ static const struct mt792x_device mt792x_devices[] = {
 		(uint8_t)MT792X_BAND_SINGLE,
 		{ 0U, 0U, 0U }
 	},
-	/* The MT7925: connac3, 160 MHz, not enabled until the connac3 stage. */
+	/* The MT7925: connac3, 160 MHz, disabled. */
 	{
 		MT792X_FAMILY_MT7925,
 		MT792X_GEN_CONNAC3,
@@ -635,9 +635,8 @@ static const struct mt792x_device mt792x_devices[] = {
 	},
 	/*
 	 * The MT7927: connac3, advertised at 160 MHz although the chip reaches
-	 * 320, not enabled until the connac3 stage.  Its reset is the combined
-	 * infrastructure sequence, which has no single reset register, so the
-	 * register field is zero.
+	 * 320, disabled.  Its reset is the combined infrastructure sequence,
+	 * which has no single reset register, so the register field is zero.
 	 */
 	{
 		MT792X_FAMILY_MT7927,

@@ -1602,6 +1602,242 @@ test_atomics_sequential(void)
 }
 
 /*
+ * One target of the width and byte order tests: its pointer's IR type name
+ * and byte count, and whether it stores the most significant byte first.
+ */
+struct width_case {
+	const struct zc_target *target;
+	const char *name;
+	const char *pointer;		/* "i32" or "i64" */
+	unsigned size;			/* the bytes of a pointer: 4 or 8 */
+	int big_endian;
+};
+
+/* The room for the text of one program of the width tests. */
+static char expanded[TEXT_SIZE];
+
+/*
+ * Writes into one buffer (valid until the next call) the program template
+ * with its tokens replaced for the target: PTR by the pointer's IR type,
+ * PSZ by the pointer's bytes, PSZ2, PSZ3 and PSZ4 by two, three and four
+ * times that.
+ */
+static const char *
+expand(
+	const char *template_text,
+	const struct width_case *c)
+{
+	static const char *const tokens[] = { "PSZ4", "PSZ3", "PSZ2", "PSZ", "PTR" };
+	char values[5][8];
+	size_t out;
+	size_t token;
+	size_t token_length;
+	const char *value;
+	int matched;
+
+	sprintf(values[0], "%u", c->size * 4);
+	sprintf(values[1], "%u", c->size * 3);
+	sprintf(values[2], "%u", c->size * 2);
+	sprintf(values[3], "%u", c->size);
+	sprintf(values[4], "%s", c->pointer);
+
+	/* Copies the template, writing a token's value where the token stands. */
+	out = 0;
+	while (*template_text != '\0') {
+		matched = 0;
+		for (token = 0;
+		     token < 5;
+		     token++) {
+			token_length = strlen(tokens[token]);
+			if (strncmp(template_text, tokens[token], token_length) == 0) {
+				value = values[token];
+				while (*value != '\0')
+					expanded[out++] = *value++;
+
+				template_text += token_length;
+				matched = 1;
+				break;
+			}
+		}
+
+		if (!matched)
+			expanded[out++] = *template_text++;
+	}
+
+	expanded[out] = '\0';
+	return expanded;
+}
+
+/*
+ * Runs a program (a template; see expand) on a target and checks that it
+ * exits with the code, naming the target and the label otherwise.
+ */
+static void
+expect_exit_on(
+	const struct width_case *c,
+	const char *label,
+	const char *template_text,
+	int code)
+{
+	struct ir_interp_result result;
+	unsigned long before;
+	int started;
+
+	before = check_failures;
+	started = run_text(c->target, NULL, expand(template_text, c), &result);
+	if (!started)
+		return;
+
+	CHECK_I64(result.status, IR_INTERP_EXIT);
+	CHECK_I64(result.exit_code, code);
+	if (check_failures != before)
+		printf("  target: %s case: %s\n  message: %s\n", c->name, label, result.message);
+
+	ir_interp_result_free(&result);
+}
+
+/*
+ * Checks the 32-bit and big endian targets: where the regions are, how wide
+ * a pointer is in memory and in a register, and which byte of a stored
+ * integer, floating value or pointer comes first.  The expected values are
+ * worked out from the byte orders: a most-significant-first target stores
+ * 0x11223344 as 11 22 33 44, a least-significant-first one as 44 33 22 11.
+ */
+static void
+test_pointer_width_and_endian(void)
+{
+	static const struct width_case cases[] = {
+		{ &zc_target_x86_64, "x86_64", "i64", 8, 0 },
+		{ &zc_target_i386, "i386", "i32", 4, 0 },
+		{ &zc_target_ppc32, "ppc32", "i32", 4, 1 },
+		{ &zc_target_m68k, "m68k", "i32", 4, 1 },
+		{ &zc_target_ppc64, "ppc64", "i64", 8, 1 }
+	};
+	static const char *const arguments[] = { "prog", "hello", "x" };
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	const struct width_case *c;
+	size_t index;
+	int big;
+	int started;
+	int wide;
+
+	for (index = 0;
+	     index < ZC_COUNTOF(cases);
+	     index++) {
+		c = &cases[index];
+		big = c->big_endian;
+		wide = c->size == 8;
+
+		/* A 32-bit store: the first byte of 0x11223344 is 0x11 (17) most significant first and 0x44 (68) otherwise; the last is the other. */
+		expect_exit_on(c, "i32 first byte", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i32 [v1+0], 0x11223344 align 4\n  v2 = load.i8 [v1+0] align 1\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", big ? 17 : 68);
+		expect_exit_on(c, "i32 last byte", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i32 [v1+0], 0x11223344 align 4\n  v2 = load.i8 [v1+3] align 1\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", big ? 68 : 17);
+
+		/* A 16-bit store of 0xa1b2: 0xa1 (161) first most significant first, 0xb2 (178) otherwise. */
+		expect_exit_on(c, "i16 first byte", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i16 [v1+0], 0xa1b2 align 2\n  v2 = load.i8 [v1+0] align 1\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", big ? 161 : 178);
+
+		/* A 64-bit store of 0x0102030405060708: byte 0 is 1 or 8, byte 7 the other, and the 32-bit word at 0 is 0x01020304 only most significant first. */
+		expect_exit_on(c, "i64 first byte", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i64 [v1+0], 0x0102030405060708 align 8\n  v2 = load.i8 [v1+0] align 1\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", big ? 1 : 8);
+		expect_exit_on(c, "i64 last byte", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i64 [v1+0], 0x0102030405060708 align 8\n  v2 = load.i8 [v1+7] align 1\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", big ? 8 : 1);
+		expect_exit_on(c, "i64 low word", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i64 [v1+0], 0x0102030405060708 align 8\n  v2 = load.i32 [v1+0] align 4\n  v3 = icmp.eq.i32 v2, 0x01020304\n  ret v3\n}\n", big ? 1 : 0);
+
+		/* Four bytes stored one by one as 1, 2, 3, 4 read back as 0x01020304 (32-bit) and 0x0102 (16-bit) only most significant first. */
+		expect_exit_on(c, "bytes to i32", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i8 [v1+0], 1 align 1\n  store.i8 [v1+1], 2 align 1\n  store.i8 [v1+2], 3 align 1\n  store.i8 [v1+3], 4 align 1\n  v2 = load.i32 [v1+0] align 4\n  v3 = icmp.eq.i32 v2, 0x01020304\n  ret v3\n}\n", big ? 1 : 0);
+		expect_exit_on(c, "bytes to i16", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  store.i8 [v1+0], 1 align 1\n  store.i8 [v1+1], 2 align 1\n  v2 = load.i16 [v1+0] align 2\n  v3 = icmp.eq.i16 v2, 0x0102\n  ret v3\n}\n", big ? 1 : 0);
+
+		/* An initialized object is read the same way: bytes 01 02 03 04 05 06 07 08 are 0x0102030405060708 most significant first and 0x0807060504030201 otherwise. */
+		expect_exit_on(c, "object to i64", "object $buf size 8 align 8 local {\n  bytes 01 02 03 04 05 06 07 08\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = load.i64 [$buf+0] align 8\n  v2 = icmp.eq.i64 v1, 0x0102030405060708\n  ret v2\n}\n", big ? 1 : 0);
+		expect_exit_on(c, "object to i64 reversed", "object $buf size 8 align 8 local {\n  bytes 01 02 03 04 05 06 07 08\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = load.i64 [$buf+0] align 8\n  v2 = icmp.eq.i64 v1, 0x0807060504030201\n  ret v2\n}\n", big ? 0 : 1);
+
+		/* A single-precision 1.0 is 0x3f800000: bytes 3f 80 00 00 (first byte 63) most significant first, 00 00 80 3f (first byte 0, last 63) otherwise; read as an integer it is 0x3f800000 on every target. */
+		expect_exit_on(c, "f32 first byte", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = const.f32 0x3f800000\n  store.f32 [v1+0], v2 align 4\n  v3 = load.i8 [v1+0] align 1\n  v4 = zext.i32.i8 v3\n  ret v4\n}\n", big ? 63 : 0);
+		expect_exit_on(c, "f32 last byte", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = const.f32 0x3f800000\n  store.f32 [v1+0], v2 align 4\n  v3 = load.i8 [v1+3] align 1\n  v4 = zext.i32.i8 v3\n  ret v4\n}\n", big ? 0 : 63);
+		expect_exit_on(c, "f32 as integer", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = const.f32 0x3f800000\n  store.f32 [v1+0], v2 align 4\n  v3 = load.i32 [v1+0] align 4\n  v4 = icmp.eq.i32 v3, 0x3f800000\n  ret v4\n}\n", 1);
+
+		/* A double 2.5 is 0x4004000000000000: the word at 0 is 0x40040000 most significant first and 0 otherwise. */
+		expect_exit_on(c, "f64 high word", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = const.f64 0x4004000000000000\n  store.f64 [v1+0], v2 align 8\n  v3 = load.i32 [v1+0] align 4\n  v4 = icmp.eq.i32 v3, 0x40040000\n  ret v4\n}\n", big ? 1 : 0);
+
+		/* A floating value stored and loaded again keeps its value: 2.5 is 2 as an integer. */
+		expect_exit_on(c, "f64 round trip", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = const.f64 0x4004000000000000\n  store.f64 [v1+0], v2 align 8\n  v3 = load.f64 [v1+0] align 8\n  v4 = fptosi.i32.f64 v3\n  ret v4\n}\n", 2);
+
+		/* A pointer in data is as wide as the target's pointer, holds the address 0x1000000 of the first object, and is stored in the target's byte order: byte 3 is 1 least significant first, the byte 4 bytes before the end is 1 most significant first. */
+		expect_exit_on(c, "pointer in data", "object $count size 4 align 4 global {\n  bytes 2a 00 00 00\n}\nobject $table size PSZ align 8 global {\n  ptr $count+0\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $table+0\n  v2 = load.PTR [v1+0] align PSZ\n  v3 = globaladdr $count+0\n  v4 = icmp.eq.PTR v2, v3\n  v5 = icmp.eq.PTR v3, 0x1000000\n  v6 = and.i32 v4, v5\n  ret v6\n}\n", 1);
+		expect_exit_on(c, "pointer in data, byte 3", "object $count size 4 align 4 global {\n  bytes 2a 00 00 00\n}\nobject $table size PSZ align 8 global {\n  ptr $count+0\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = load.i8 [$table+3] align 1\n  v2 = zext.i32.i8 v1\n  ret v2\n}\n", big ? 0 : 1);
+		expect_exit_on(c, "pointer in data, byte 4 from the end", "object $count size 4 align 4 global {\n  bytes 2a 00 00 00\n}\nobject $table size PSZ align 8 global {\n  ptr $count+0\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = load.i8 [$table+PSZ-4] align 1\n  v2 = zext.i32.i8 v1\n  ret v2\n}\n", big ? 1 : 0);
+
+		/* The regions: a stack slot is in [0x40000000, 0x80000000), the first heap block at 0x90000000 or above (32-bit) or 2^32 or above (64-bit), below the variable-argument area. */
+		expect_exit_on(c, "stack address", "func $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = icmp.uge.PTR v1, 0x40000000\n  v3 = icmp.ult.PTR v1, 0x80000000\n  v4 = and.i32 v2, v3\n  ret v4\n}\n", 1);
+		if (wide)
+			expect_exit_on(c, "heap address", "declare func $malloc\nfunc $main global () -> i32 {\nb0:\n  v1 = call.PTR $malloc(PTR 8)\n  v2 = icmp.uge.PTR v1, 0x100000000\n  v3 = icmp.ult.PTR v1, 0x1000000000\n  v4 = and.i32 v2, v3\n  ret v4\n}\n", 1);
+		else
+			expect_exit_on(c, "heap address", "declare func $malloc\nfunc $main global () -> i32 {\nb0:\n  v1 = call.PTR $malloc(PTR 8)\n  v2 = icmp.uge.PTR v1, 0x90000000\n  v3 = icmp.ult.PTR v1, 0xe0000000\n  v4 = and.i32 v2, v3\n  ret v4\n}\n", 1);
+
+		/* A heap block stores and loads a word of the pointer's width. */
+		expect_exit_on(c, "heap word", "declare func $malloc\nfunc $main global () -> i32 {\nb0:\n  v1 = call.PTR $malloc(PTR 16)\n  store.PTR [v1+PSZ], v1 align PSZ\n  v2 = load.PTR [v1+PSZ] align PSZ\n  v3 = icmp.eq.PTR v2, v1\n  ret v3\n}\n", 1);
+
+		/* Address arithmetic wraps at the pointer's width: buf - 1 + 2 is buf + 1 (byte 2 of 01 02 03 ...). */
+		expect_exit_on(c, "address wrap", "object $buf size 16 align 8 local {\n  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $buf+0\n  v2 = add.PTR v1, -1\n  v3 = add.PTR v2, 2\n  v4 = load.i8 [v3+0] align 1\n  v5 = zext.i32.i8 v4\n  ret v5\n}\n", 2);
+		expect_exit_on(c, "all ones plus one", "func $main global () -> i32 {\nb0:\n  v1 = const.PTR -1\n  v2 = add.PTR v1, 1\n  v3 = icmp.eq.PTR v2, 0\n  ret v3\n}\n", 1);
+
+		/* An access address of base plus offset wraps at 32 bits: $buf + 2^32 is $buf, which a 64-bit target does not do. */
+		if (wide)
+			expect_end(c->target, NULL, "offset past 32 bits", "object $buf size 16 align 8 local {\n  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $buf+0\n  v2 = load.i8 [v1+4294967296] align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+		else
+			expect_exit_on(c, "offset past 32 bits", "object $buf size 16 align 8 local {\n  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $buf+0\n  v2 = load.i8 [v1+4294967296] align 1\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", 1);
+
+		/* A symbol's address plus an offset wraps at the pointer's width too: $buf + 2^32 is $buf on a 32-bit target and past every object on a 64-bit one. */
+		if (wide)
+			expect_end(c->target, NULL, "symbol offset past 32 bits", "object $buf size 16 align 8 local {\n  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10\n}\nfunc $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = globaladdr $buf+4294967296\n  v2 = slotaddr s0\n  memcpy [v2], [v1] size 4 align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+		else
+			expect_exit_on(c, "symbol offset past 32 bits", "object $buf size 16 align 8 local {\n  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10\n}\nfunc $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = globaladdr $buf+4294967296\n  v2 = slotaddr s0\n  memcpy [v2], [v1] size 4 align 1\n  v3 = load.i8 [v2+0] align 1\n  v4 = zext.i32.i8 v3\n  ret v4\n}\n", 1);
+
+		/* Calls: through a function's address, with an aggregate by value, and an aggregate returned. */
+		expect_exit_on(c, "indirect call", "func $double local (i32 v1) -> i32 {\nb0:\n  v2 = add.i32 v1, v1\n  ret v2\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $double+0\n  v2 = call.i32 v1(i32 21)\n  ret v2\n}\n", 42);
+		expect_exit_on(c, "blk by value", "agg A0 size 8 align 4 leaves 0:i32 4:i32\nfunc $modify local (blk A0 s0) -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n  v1 = slotaddr s0\n  store.i32 [v1+0], 99 align 4\n  v2 = load.i32 [v1+4] align 4\n  ret v2\n}\nfunc $main global () -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n  v1 = slotaddr s0\n  store.i32 [v1+0], 5 align 4\n  store.i32 [v1+4], 7 align 4\n  v2 = call.i32 $modify(blk A0 v1)\n  v3 = load.i32 [v1+0] align 4\n  v4 = mul.i32 v3, 10\n  v5 = add.i32 v4, v2\n  ret v5\n}\n", 57);
+		expect_exit_on(c, "blk return", "agg A0 size 8 align 4 leaves 0:i32 4:i32\nfunc $make local (i32 v1) -> blk A0 {\n  slot s0 size 8 align 4 taken\nb0:\n  v2 = slotaddr s0\n  store.i32 [v2+0], v1 align 4\n  v3 = add.i32 v1, 1\n  store.i32 [v2+4], v3 align 4\n  ret v2\n}\nfunc $main global () -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n  v1 = slotaddr s0\n  call.blk $make(i32 40) ret A0 [v1]\n  v2 = load.i32 [v1+0] align 4\n  v3 = load.i32 [v1+4] align 4\n  v4 = add.i32 v2, v3\n  ret v4\n}\n", 81);
+		expect_exit_on(c, "memcpy and memset", "object $buf size 8 align 8 local {\n  bytes 01 02 03 04 05 06 07 08\n}\nfunc $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = globaladdr $buf+0\n  memcpy [v1], [v2] size 8 align 4\n  v3 = add.PTR v1, 4\n  memset [v3], 0xaa size 4 align 1\n  v4 = load.i8 [v1+3] align 1\n  v5 = load.i8 [v1+5] align 1\n  v6 = zext.i32.i8 v4\n  v7 = zext.i32.i8 v5\n  v8 = shl.i32 v6, 8\n  v9 = or.i32 v8, v7\n  ret v9\n}\n", 4 * 256 + 170);
+		expect_exit_on(c, "alloca", "func $main global () -> i32 {\nb0:\n  v1 = alloca 16 align 8\n  store.i8 [v1+15], 9 align 1\n  v2 = load.i8 [v1+15] align 1\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", 9);
+
+		/* A va_list object holds one pointer: a slot of exactly the pointer's size works; the cells read back in order and a copy made after the first read continues from there: 10 + 20 + 20 + 30 = 80. */
+		expect_exit_on(c, "varargs", "func $sum local (i32 v1, ...) -> i32 {\n  slot s0 size PSZ align PSZ taken\n  slot s1 size PSZ align PSZ taken\nb0:\n  v2 = slotaddr s0\n  v8 = slotaddr s1\n  vastart [v2]\n  v3 = vaarg.i32 [v2]\n  vacopy [v8], [v2]\n  v4 = vaarg.i32 [v2]\n  v5 = vaarg.i32 [v8]\n  v9 = vaarg.i32 [v2]\n  vaend [v8]\n  vaend [v2]\n  v6 = add.i32 v3, v4\n  v7 = add.i32 v6, v5\n  v10 = add.i32 v7, v9\n  ret v10\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = call.i32 $sum(i32 0, i32 10, i32 20, i32 30) fixed 1 variadic\n  ret v1\n}\n", 80);
+
+		/* The argument block: argc, an array of argc + 1 pointers each PSZ bytes (the last null) and the strings; argv[1][1] is 'e' (101), the final pointer is null: 101 + 1. */
+		ir_interp_options_init(&options);
+		options.argc = 3;
+		options.argv = arguments;
+		started = run_text(c->target, &options, expand("func $main global (i32 v1, PTR v2) -> i32 {\nb0:\n  v3 = load.PTR [v2+PSZ] align PSZ\n  v4 = load.i8 [v3+1] align 1\n  v5 = zext.i32.i8 v4\n  v6 = load.PTR [v2+PSZ3] align PSZ\n  v7 = icmp.eq.PTR v6, 0\n  v8 = add.i32 v5, v7\n  ret v8\n}\n", c), &result);
+		if (started) {
+			CHECK_I64(result.status, IR_INTERP_EXIT);
+			CHECK_I64(result.exit_code, 102);
+			if (result.status != IR_INTERP_EXIT || result.exit_code != 102)
+				printf("  target: %s case: argv\n  message: %s\n", c->name, result.message);
+
+			ir_interp_result_free(&result);
+		}
+
+		/* The array has exactly argc + 1 pointers: the slot after the final null is outside it. */
+		started = run_text(c->target, &options, expand("func $main global (i32 v1, PTR v2) -> i32 {\nb0:\n  v3 = load.PTR [v2+PSZ4] align PSZ\n  ret 0\n}\n", c), &result);
+		if (started) {
+			CHECK_I64(result.status, IR_INTERP_TRAP);
+			CHECK(strstr(result.message, "load out of bounds") != NULL);
+			ir_interp_result_free(&result);
+		}
+
+		/* printf reads a string and a number from a 32-bit or 64-bit program the same way. */
+		started = run_text(c->target, NULL, expand("declare func $printf\nobject $fmt size 7 align 1 local readonly string {\n  bytes 25 73 20 25 64 0a 00\n}\nobject $word size 3 align 1 local readonly string {\n  bytes 68 69 00\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $fmt+0\n  v2 = globaladdr $word+0\n  v3 = call.i32 $printf(PTR v1, PTR v2, i32 42) fixed 1 variadic\n  ret v3\n}\n", c), &result);
+		if (started) {
+			CHECK_I64(result.status, IR_INTERP_EXIT);
+			CHECK_I64(result.exit_code, 6);
+			CHECK_U64(result.output.length, 6);
+			if (result.output.length == 6)
+				CHECK_MEM(result.output.data, "hi 42\n", 6);
+
+			ir_interp_result_free(&result);
+		}
+	}
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1627,6 +1863,7 @@ main(void)
 	test_entry();
 	test_stack_save_restore();
 	test_atomics_sequential();
+	test_pointer_width_and_endian();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_interp");

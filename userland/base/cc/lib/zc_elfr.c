@@ -6,7 +6,8 @@
  */
 
 /*
- * The ELF reader for relocatable and shared objects.
+ * The ELF reader for relocatable and shared objects, 32 or 64 bits wide,
+ * little or big endian.
  *
  * The bytes are untrusted: every offset and size is checked against the
  * file size before it is used, with overflow-safe arithmetic, and every
@@ -26,16 +27,24 @@
 
 static int check_range(size_t size, uint64_t offset, uint64_t length);
 static const char *string_at(const unsigned char *bytes, uint64_t table_offset, uint64_t table_size, uint32_t offset);
-static int read_section_headers(const unsigned char *bytes, size_t size, const struct zc_elf_ehdr *ehdr, struct zc_elf_shdr **headers, const char *name, struct zc_diag *diag);
-static int read_relocatable(const unsigned char *bytes, size_t size, const struct zc_elf_ehdr *ehdr, const struct zc_elf_shdr *headers, const char *name, struct zc_obj *obj, struct zc_diag *diag);
-static int read_symbols(const unsigned char *bytes, const struct zc_elf_shdr *headers, uint16_t shnum, uint32_t symtab, const char *name, struct zc_obj *obj, struct zc_diag *diag);
-static int read_relocations(const unsigned char *bytes, const struct zc_elf_shdr *headers, uint16_t shnum, uint32_t rela, const char *name, struct zc_obj *obj, struct zc_diag *diag);
-static int read_group(const unsigned char *bytes, const struct zc_elf_shdr *headers, uint16_t shnum, uint32_t group, const char *name, struct zc_obj *obj, struct zc_diag *diag);
-static int read_shared(const unsigned char *bytes, size_t size, const struct zc_elf_shdr *headers, uint16_t shnum, const char *name, struct zc_obj *obj, struct zc_diag *diag);
+static int read_section_headers(const unsigned char *bytes, size_t size, const struct zc_elf_form *form, const struct zc_elf_ehdr *ehdr, struct zc_elf_shdr **headers, const char *name, struct zc_diag *diag);
+static int read_relocatable(const unsigned char *bytes, size_t size, const struct zc_elf_form *form, const struct zc_elf_ehdr *ehdr, const struct zc_elf_shdr *headers, const char *name, struct zc_obj *obj, struct zc_diag *diag);
+static int read_symbols(const unsigned char *bytes, const struct zc_elf_form *form, const struct zc_elf_shdr *headers, uint16_t shnum, uint32_t symtab, const char *name, struct zc_obj *obj, struct zc_diag *diag);
+static int read_relocations(const unsigned char *bytes, const struct zc_elf_form *form, const struct zc_elf_shdr *headers, uint16_t shnum, uint32_t rel, const char *name, struct zc_obj *obj, struct zc_diag *diag);
+static int read_addend(const struct zc_obj *obj, const struct zc_obj_section *target, const struct zc_obj_reloc *reloc, const char *name, uint32_t rel, struct zc_diag *diag, int64_t *addend);
+static int read_group(const unsigned char *bytes, const struct zc_elf_form *form, const struct zc_elf_shdr *headers, uint16_t shnum, uint32_t group, const char *name, struct zc_obj *obj, struct zc_diag *diag);
+static int read_shared(const unsigned char *bytes, size_t size, const struct zc_elf_form *form, const struct zc_elf_shdr *headers, uint16_t shnum, const char *name, struct zc_obj *obj, struct zc_diag *diag);
 static void add_file_symbol(struct zc_obj *obj, const char *name, const struct zc_elf_sym *sym, uint32_t section);
 
 /*
- * Reads an ELF64 relocatable or shared object into obj.
+ * Reads an ELF relocatable or shared object into obj.
+ *
+ * The class and byte order are read from the file and must be those of the
+ * CPU it names.  A target whose objects use REL has REL sections, whose
+ * addends are taken from the contents at each relocation's place (a 4-byte
+ * field is a signed 32-bit value, a narrower one is signed only for the
+ * PC-relative types); the other targets have RELA sections.  The other
+ * form is an error.
  */
 int
 zc_elf_read(
@@ -46,36 +55,45 @@ zc_elf_read(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
+	struct zc_elf_form form;
 	struct zc_elf_ehdr ehdr;
 	struct zc_elf_shdr *headers;
 	const struct zc_target *target;
 	int status;
 
-	/* A file shorter than the file header cannot be an ELF file. */
-	if (size < ZC_EHDR_SIZE) {
+	/* A file shorter than the identification cannot be an ELF file. */
+	if (size < ZC_EI_NIDENT) {
+		zc_error(diag, NULL, "%s: file is too short to be an ELF file", name);
+		return -1;
+	}
+
+	/* Refuses what is not an ELF file: the magic, then the class and the byte order, which say how the rest is laid out. */
+	if (bytes[0] != ZC_ELFMAG0 ||
+	    bytes[1] != ZC_ELFMAG1 ||
+	    bytes[2] != ZC_ELFMAG2 ||
+	    bytes[3] != ZC_ELFMAG3) {
+		zc_error(diag, NULL, "%s: not an ELF file", name);
+		return -1;
+	}
+	if (bytes[ZC_EI_CLASS] != ZC_ELFCLASS32 && bytes[ZC_EI_CLASS] != ZC_ELFCLASS64) {
+		zc_error(diag, NULL, "%s: unsupported ELF class", name);
+		return -1;
+	}
+	if (bytes[ZC_EI_DATA] != ZC_ELFDATA2LSB && bytes[ZC_EI_DATA] != ZC_ELFDATA2MSB) {
+		zc_error(diag, NULL, "%s: unsupported ELF byte order", name);
+		return -1;
+	}
+	form.elf_class = bytes[ZC_EI_CLASS];
+	form.big_endian = (bytes[ZC_EI_DATA] == ZC_ELFDATA2MSB);
+
+	/* The file must hold a file header of that form. */
+	if (size < zc_elf_ehdr_size(&form)) {
 		zc_error(diag, NULL, "%s: file is too short to be an ELF file", name);
 		return -1;
 	}
 
 	/* Decodes the file header; every field is checked before it is used. */
-	zc_elf_get_ehdr(bytes, &ehdr);
-
-	/* Refuses what is not an ELF file of the one kind the tools use: 64-bit, little endian, version 1. */
-	if (ehdr.ident[0] != ZC_ELFMAG0 ||
-	    ehdr.ident[1] != ZC_ELFMAG1 ||
-	    ehdr.ident[2] != ZC_ELFMAG2 ||
-	    ehdr.ident[3] != ZC_ELFMAG3) {
-		zc_error(diag, NULL, "%s: not an ELF file", name);
-		return -1;
-	}
-	if (ehdr.ident[ZC_EI_CLASS] != ZC_ELFCLASS64) {
-		zc_error(diag, NULL, "%s: not a 64-bit ELF file", name);
-		return -1;
-	}
-	if (ehdr.ident[ZC_EI_DATA] != ZC_ELFDATA2LSB) {
-		zc_error(diag, NULL, "%s: not a little-endian ELF file", name);
-		return -1;
-	}
+	zc_elf_get_ehdr_form(&form, bytes, &ehdr);
 	if (ehdr.ident[ZC_EI_VERSION] != ZC_EV_CURRENT || ehdr.version != ZC_EV_CURRENT) {
 		zc_error(diag, NULL, "%s: unsupported ELF version", name);
 		return -1;
@@ -102,6 +120,12 @@ zc_elf_read(
 		return -1;
 	}
 
+	/* The file's class and byte order must be the ones that CPU's files have. */
+	if (target->elf_class != form.elf_class || target->big_endian != form.big_endian) {
+		zc_error(diag, NULL, "%s: the ELF form does not match the CPU", name);
+		return -1;
+	}
+
 	/* Records what the header says about the object. */
 	obj->target = target;
 	obj->elf_type = ehdr.type;
@@ -109,15 +133,15 @@ zc_elf_read(
 
 	/* Reads and checks the section headers. */
 	headers = NULL;
-	status = read_section_headers(bytes, size, &ehdr, &headers, name, diag);
+	status = read_section_headers(bytes, size, &form, &ehdr, &headers, name, diag);
 	if (status != 0)
 		return -1;
 
 	/* Reads the sections, symbols and relocations of a relocatable, or the dynamic symbols of a shared object. */
 	if (ehdr.type == ZC_ET_REL)
-		status = read_relocatable(bytes, size, &ehdr, headers, name, obj, diag);
+		status = read_relocatable(bytes, size, &form, &ehdr, headers, name, obj, diag);
 	else
-		status = read_shared(bytes, size, headers, ehdr.shnum, name, obj, diag);
+		status = read_shared(bytes, size, &form, headers, ehdr.shnum, name, obj, diag);
 	free(headers);
 	if (status != 0)
 		return -1;
@@ -173,6 +197,7 @@ static int
 read_section_headers(
 	const unsigned char *bytes,
 	size_t size,
+	const struct zc_elf_form *form,
 	const struct zc_elf_ehdr *ehdr,
 	struct zc_elf_shdr **headers,
 	const char *name,
@@ -188,8 +213,8 @@ read_section_headers(
 	int power_of_two;
 
 	/* The header table entries must be the size this reader decodes. */
-	if (ehdr->shentsize != ZC_SHDR_SIZE) {
-		zc_error(diag, NULL, "%s: section header size is not %lu", name, (unsigned long)ZC_SHDR_SIZE);
+	if (ehdr->shentsize != zc_elf_shdr_size(form)) {
+		zc_error(diag, NULL, "%s: section header size is not %lu", name, (unsigned long)zc_elf_shdr_size(form));
 		return -1;
 	}
 
@@ -203,7 +228,7 @@ read_section_headers(
 	}
 
 	/* The whole header table must lie inside the file. */
-	table_size = (uint64_t)ehdr->shnum * ZC_SHDR_SIZE;
+	table_size = (uint64_t)ehdr->shnum * zc_elf_shdr_size(form);
 	in_range = check_range(size, ehdr->shoff, table_size);
 	if (in_range == 0) {
 		zc_error(diag, NULL, "%s: section header table is outside the file", name);
@@ -219,7 +244,7 @@ read_section_headers(
 	/* Decodes every section header. */
 	table = zc_xcalloc(ehdr->shnum, sizeof(struct zc_elf_shdr));
 	for (index = 0; index < ehdr->shnum; index++)
-		zc_elf_get_shdr(bytes + ehdr->shoff + (uint64_t)index * ZC_SHDR_SIZE, &table[index]);
+		zc_elf_get_shdr_form(form, bytes + ehdr->shoff + (uint64_t)index * zc_elf_shdr_size(form), &table[index]);
 
 	/* The name table must be a string table that lies inside the file. */
 	names_header = &table[ehdr->shstrndx];
@@ -275,6 +300,7 @@ static int
 read_relocatable(
 	const unsigned char *bytes,
 	size_t size,
+	const struct zc_elf_form *form,
 	const struct zc_elf_ehdr *ehdr,
 	const struct zc_elf_shdr *headers,
 	const char *name,
@@ -300,11 +326,17 @@ read_relocatable(
 	for (index = 1; index < ehdr->shnum; index++) {
 		header = &headers[index];
 
-		/* These forms are not read: the three CPUs use RELA, and the extended symbol indexes are not made. */
-		if (header->type == ZC_SHT_REL) {
-			zc_error(diag, NULL, "%s: REL relocations are not supported", name);
+		/* A file has the relocation form its CPU uses, not the other: REL keeps addends in the contents, RELA in the entries. */
+		if (header->type == ZC_SHT_REL && obj->target->rel_objects == 0) {
+			zc_error(diag, NULL, "%s: REL relocations are not supported for this CPU", name);
 			return -1;
 		}
+		if (header->type == ZC_SHT_RELA && obj->target->rel_objects != 0) {
+			zc_error(diag, NULL, "%s: RELA relocations are not supported for this CPU", name);
+			return -1;
+		}
+
+		/* The extended symbol indexes are not made. */
 		if (header->type == ZC_SHT_SYMTAB_SHNDX) {
 			zc_error(diag, NULL, "%s: extended symbol section indexes are not supported", name);
 			return -1;
@@ -325,6 +357,7 @@ read_relocatable(
 		if (header->type == ZC_SHT_SYMTAB ||
 		    header->type == ZC_SHT_STRTAB ||
 		    header->type == ZC_SHT_RELA ||
+		    header->type == ZC_SHT_REL ||
 		    header->type == ZC_SHT_NOBITS) {
 			section->size = header->size;
 		} else {
@@ -346,7 +379,7 @@ read_relocatable(
 
 	/* Reads the symbols first: relocations and groups name them by number. */
 	if (symtab_count == 1) {
-		status = read_symbols(bytes, headers, ehdr->shnum, symtab, name, obj, diag);
+		status = read_symbols(bytes, form, headers, ehdr->shnum, symtab, name, obj, diag);
 		if (status != 0)
 			return -1;
 	}
@@ -354,12 +387,12 @@ read_relocatable(
 	/* Reads the relocation sections and the groups. */
 	for (index = 1; index < ehdr->shnum; index++) {
 		header = &headers[index];
-		if (header->type == ZC_SHT_RELA) {
-			status = read_relocations(bytes, headers, ehdr->shnum, index, name, obj, diag);
+		if (header->type == ZC_SHT_RELA || header->type == ZC_SHT_REL) {
+			status = read_relocations(bytes, form, headers, ehdr->shnum, index, name, obj, diag);
 			if (status != 0)
 				return -1;
 		} else if (header->type == ZC_SHT_GROUP) {
-			status = read_group(bytes, headers, ehdr->shnum, index, name, obj, diag);
+			status = read_group(bytes, form, headers, ehdr->shnum, index, name, obj, diag);
 			if (status != 0)
 				return -1;
 		}
@@ -373,6 +406,7 @@ read_relocatable(
 static int
 read_symbols(
 	const unsigned char *bytes,
+	const struct zc_elf_form *form,
 	const struct zc_elf_shdr *headers,
 	uint16_t shnum,
 	uint32_t symtab,
@@ -391,7 +425,7 @@ read_symbols(
 
 	/* The table must hold whole entries and name a string table for its names. */
 	header = &headers[symtab];
-	if (header->entsize != ZC_SYM_SIZE || header->size % ZC_SYM_SIZE != 0) {
+	if (header->entsize != zc_elf_sym_size(form) || header->size % zc_elf_sym_size(form) != 0) {
 		zc_error(diag, NULL, "%s: symbol table entries are malformed", name);
 		return -1;
 	}
@@ -402,9 +436,9 @@ read_symbols(
 	strtab = &headers[header->link];
 
 	/* Entry 0 is the null symbol, which obj already has; the rest are added in the file's numbering. */
-	count = header->size / ZC_SYM_SIZE;
+	count = header->size / zc_elf_sym_size(form);
 	for (index = 1; index < count; index++) {
-		zc_elf_get_sym(bytes + header->offset + index * ZC_SYM_SIZE, &sym);
+		zc_elf_get_sym_form(form, bytes + header->offset + index * zc_elf_sym_size(form), &sym);
 
 		/* The name must end inside the string table. */
 		symbol_name = string_at(bytes, strtab->offset, strtab->size, sym.name);
@@ -445,52 +479,69 @@ read_symbols(
 	return 0;
 }
 
-/* Reads one RELA section: 0 or -1. */
+/* Reads one REL or RELA section: 0 or -1. */
 static int
 read_relocations(
 	const unsigned char *bytes,
+	const struct zc_elf_form *form,
 	const struct zc_elf_shdr *headers,
 	uint16_t shnum,
-	uint32_t rela,
+	uint32_t rel,
 	const char *name,
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
 	const struct zc_elf_shdr *header;
+	struct zc_obj_section *target;
 	struct zc_obj_reloc reloc;
 	uint64_t count;
 	uint64_t index;
+	unsigned entry_size;
+	int with_addend;
+	int status;
 
 	/* The section must hold whole entries. */
-	header = &headers[rela];
-	if (header->entsize != ZC_RELA_SIZE || header->size % ZC_RELA_SIZE != 0) {
-		zc_error(diag, NULL, "%s: relocation section %lu entries are malformed", name, (unsigned long)rela);
+	header = &headers[rel];
+	with_addend = (header->type == ZC_SHT_RELA);
+	entry_size = zc_elf_rel_size(form, with_addend);
+	if (header->entsize != entry_size || header->size % entry_size != 0) {
+		zc_error(diag, NULL, "%s: relocation section %lu entries are malformed", name, (unsigned long)rel);
 		return -1;
 	}
 
 	/* Its symbols come from the file's symbol table. */
 	if (header->link >= shnum || headers[header->link].type != ZC_SHT_SYMTAB) {
-		zc_error(diag, NULL, "%s: relocation section %lu does not name the symbol table", name, (unsigned long)rela);
+		zc_error(diag, NULL, "%s: relocation section %lu does not name the symbol table", name, (unsigned long)rel);
 		return -1;
 	}
 
 	/* It applies to a section of the file that has contents to patch. */
 	if (header->info == 0 || header->info >= shnum) {
-		zc_error(diag, NULL, "%s: relocation section %lu applies to a section that does not exist", name, (unsigned long)rela);
+		zc_error(diag, NULL, "%s: relocation section %lu applies to a section that does not exist", name, (unsigned long)rel);
 		return -1;
 	}
-	if (headers[header->info].type == ZC_SHT_NOBITS || headers[header->info].type == ZC_SHT_RELA) {
-		zc_error(diag, NULL, "%s: relocation section %lu applies to a section without contents", name, (unsigned long)rela);
+	if (headers[header->info].type == ZC_SHT_NOBITS ||
+	    headers[header->info].type == ZC_SHT_RELA ||
+	    headers[header->info].type == ZC_SHT_REL) {
+		zc_error(diag, NULL, "%s: relocation section %lu applies to a section without contents", name, (unsigned long)rel);
 		return -1;
 	}
 
 	/* Adds each relocation to its section, after checking its symbol number. */
-	count = header->size / ZC_RELA_SIZE;
+	target = zc_obj_section_at(obj, header->info);
+	count = header->size / entry_size;
 	for (index = 0; index < count; index++) {
-		zc_elf_get_rela(bytes + header->offset + index * ZC_RELA_SIZE, &reloc);
+		zc_elf_get_rel_form(form, bytes + header->offset + index * entry_size, with_addend, &reloc);
 		if (reloc.symbol >= obj->symbols.count) {
-			zc_error(diag, NULL, "%s: relocation %lu of section %lu names a symbol that does not exist", name, (unsigned long)index, (unsigned long)rela);
+			zc_error(diag, NULL, "%s: relocation %lu of section %lu names a symbol that does not exist", name, (unsigned long)index, (unsigned long)rel);
 			return -1;
+		}
+
+		/* A REL entry has no addend of its own: it is read from the contents at the place the relocation patches. */
+		if (with_addend == 0) {
+			status = read_addend(obj, target, &reloc, name, rel, diag, &reloc.addend);
+			if (status != 0)
+				return -1;
 		}
 		zc_obj_add_reloc(obj, header->info, reloc.offset, reloc.type, reloc.symbol, reloc.addend);
 	}
@@ -499,10 +550,56 @@ read_relocations(
 	return 0;
 }
 
+/* Reads the implicit addend of a REL relocation from the target section's contents: 0 or -1. */
+static int
+read_addend(
+	const struct zc_obj *obj,
+	const struct zc_obj_section *target,
+	const struct zc_obj_reloc *reloc,
+	const char *name,
+	uint32_t rel,
+	struct zc_diag *diag,
+	int64_t *addend)
+{
+	uint64_t value;
+	uint64_t sign_bit;
+	unsigned width;
+
+	/* The relocation that patches nothing has no addend; a type that patches no field of the contents is otherwise refused. */
+	width = zc_elf_rel_field_size(obj->target->elf_machine, reloc->type);
+	if (width == 0) {
+		if (reloc->type != 0) {
+			zc_error(diag, NULL, "%s: REL relocation section %lu has a relocation type with no field to read its addend from", name, (unsigned long)rel);
+			return -1;
+		}
+		*addend = 0;
+		return 0;
+	}
+
+	/* The field must lie inside the section's contents. */
+	if (reloc->offset > target->data.length || width > target->data.length - reloc->offset) {
+		zc_error(diag, NULL, "%s: REL relocation section %lu patches a place outside its section", name, (unsigned long)rel);
+		return -1;
+	}
+	value = zc_get_endian(target->data.data + reloc->offset, width, obj->target->big_endian);
+
+	/* A 4-byte field is read as a signed 32-bit value; a narrower one is signed only for the PC-relative types. */
+	if (width < 8 && (width == 4 || zc_elf_rel_field_signed(obj->target->elf_machine, reloc->type) != 0)) {
+		sign_bit = (uint64_t)1 << (width * 8 - 1);
+		if ((value & sign_bit) != 0)
+			value |= ~((sign_bit << 1) - 1);
+	}
+	*addend = (int64_t)value;
+
+	/* Succeeded: the addend. */
+	return 0;
+}
+
 /* Reads one COMDAT group: 0 or -1. */
 static int
 read_group(
 	const unsigned char *bytes,
+	const struct zc_elf_form *form,
 	const struct zc_elf_shdr *headers,
 	uint16_t shnum,
 	uint32_t group,
@@ -535,7 +632,7 @@ read_group(
 	}
 
 	/* The only flag in use is COMDAT. */
-	flags = (uint32_t)zc_get_le(bytes + header->offset, 4);
+	flags = (uint32_t)zc_get_endian(bytes + header->offset, 4, form->big_endian);
 	if ((flags & ~ZC_GRP_COMDAT) != 0) {
 		zc_error(diag, NULL, "%s: group section %lu has unsupported flags", name, (unsigned long)group);
 		return -1;
@@ -544,7 +641,7 @@ read_group(
 	/* Marks each member section as belonging to the group. */
 	count = header->size / 4;
 	for (index = 1; index < count; index++) {
-		member_index = (uint32_t)zc_get_le(bytes + header->offset + index * 4, 4);
+		member_index = (uint32_t)zc_get_endian(bytes + header->offset + index * 4, 4, form->big_endian);
 		if (member_index == 0 || member_index >= shnum || member_index == group) {
 			zc_error(diag, NULL, "%s: group section %lu has a member that is not a section of the file", name, (unsigned long)group);
 			return -1;
@@ -562,6 +659,7 @@ static int
 read_shared(
 	const unsigned char *bytes,
 	size_t size,
+	const struct zc_elf_form *form,
 	const struct zc_elf_shdr *headers,
 	uint16_t shnum,
 	const char *name,
@@ -600,7 +698,7 @@ read_shared(
 
 	/* The table must hold whole entries and name a string table for its names. */
 	dynsym = &headers[dynsym_index];
-	if (dynsym->entsize != ZC_SYM_SIZE || dynsym->size % ZC_SYM_SIZE != 0) {
+	if (dynsym->entsize != zc_elf_sym_size(form) || dynsym->size % zc_elf_sym_size(form) != 0) {
 		zc_error(diag, NULL, "%s: dynamic symbol table entries are malformed", name);
 		return -1;
 	}
@@ -611,9 +709,9 @@ read_shared(
 	strtab = &headers[dynsym->link];
 
 	/* Adds the dynamic symbols; a defined one is placed in the first section number, since only whether it is defined matters. */
-	count = dynsym->size / ZC_SYM_SIZE;
+	count = dynsym->size / zc_elf_sym_size(form);
 	for (index = 1; index < count; index++) {
-		zc_elf_get_sym(bytes + dynsym->offset + index * ZC_SYM_SIZE, &sym);
+		zc_elf_get_sym_form(form, bytes + dynsym->offset + index * zc_elf_sym_size(form), &sym);
 		symbol_name = string_at(bytes, strtab->offset, strtab->size, sym.name);
 		if (symbol_name == NULL) {
 			zc_error(diag, NULL, "%s: name of dynamic symbol %lu is outside the string table", name, (unsigned long)index);
@@ -633,7 +731,7 @@ read_shared(
 
 	/* The dynamic section holds whole entries and names the string table its names are in. */
 	dynamic = &headers[dynamic_index];
-	if (dynamic->entsize != ZC_DYN_SIZE || dynamic->size % ZC_DYN_SIZE != 0) {
+	if (dynamic->entsize != zc_elf_dyn_size(form) || dynamic->size % zc_elf_dyn_size(form) != 0) {
 		zc_error(diag, NULL, "%s: dynamic section entries are malformed", name);
 		return -1;
 	}
@@ -644,10 +742,10 @@ read_shared(
 	strtab = &headers[dynamic->link];
 
 	/* Looks for the shared object's own name, up to the end marker. */
-	count = dynamic->size / ZC_DYN_SIZE;
+	count = dynamic->size / zc_elf_dyn_size(form);
 	for (index = 0; index < count; index++) {
-		tag = zc_get_le(bytes + dynamic->offset + index * ZC_DYN_SIZE, 8);
-		value = zc_get_le(bytes + dynamic->offset + index * ZC_DYN_SIZE + 8, 8);
+		tag = zc_elf_get_dyn_word(form, bytes + dynamic->offset + index * zc_elf_dyn_size(form), 0);
+		value = zc_elf_get_dyn_word(form, bytes + dynamic->offset + index * zc_elf_dyn_size(form), 1);
 		if (tag == ZC_DT_NULL)
 			break;
 		if (tag != ZC_DT_SONAME)

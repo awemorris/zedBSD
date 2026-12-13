@@ -656,9 +656,15 @@ position_allows(
 	if (kind == IR_OPD_VREG)
 		return 1;
 
-	/* A symbol address goes only into the source of a copy of an address. */
+	/*
+	 * A symbol address goes only into the source of a copy of an address.
+	 * The register being replaced was itself set by a copy of a symbol
+	 * address, so in a verified module its type, and the type of this copy,
+	 * is the target's pointer type (I32 or I64), the only widths an
+	 * address can have.
+	 */
 	if (kind == IR_OPD_GLOBAL) {
-		if (inst->op == IR_COPY && index == 0 && inst->type == IR_I64)
+		if (inst->op == IR_COPY && index == 0 && (inst->type == IR_I64 || inst->type == IR_I32))
 			return 1;
 
 		return 0;

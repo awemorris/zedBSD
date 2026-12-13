@@ -2610,6 +2610,37 @@ test_copy_propagate(void)
 
 	fixture_close(&fixture);
 
+	/* The same on a 32-bit target, where the address is an I32: the copy of the symbol address is followed, the call argument and load address keep the register. */
+	opened = fixture_open(&fixture, &zc_target_i386,
+	    "declare func $g\n"
+	    "object $obj size 16 align 8 local zero\n"
+	    "func $f global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = copy.i32 $obj+8\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  call.void $g(i32 v1)\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  ret v2\n"
+	    "}\n", 1);
+	if (opened == 0) {
+		changes = run_pass(&fixture, PASS_COPY);
+		verify_fixture(&fixture);
+		func = test_func(&fixture, "f");
+		if (func != NULL) {
+			block = ir_block_at(func, 0);
+			inst = ir_inst_at(block, 1);
+			CHECK_I64(inst->op, IR_COPY);
+			CHECK_I64(inst->a[0].kind, IR_OPD_GLOBAL);
+			inst = ir_inst_at(block, 2);
+			CHECK_I64(inst->call->args[0].value.kind, IR_OPD_VREG);
+			inst = ir_inst_at(block, 3);
+			CHECK_I64(inst->a[0].kind, IR_OPD_VREG);
+			CHECK_U64(changes, 1);
+		}
+	}
+
+	fixture_close(&fixture);
+
 	/* A floating copy is followed too, and a copy assigned again inside the block starts a new one. */
 	opened = fixture_open(&fixture, &zc_target_x86_64,
 	    "func $f global (f64 v1) -> f64 {\n"
