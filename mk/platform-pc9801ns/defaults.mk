@@ -143,3 +143,6 @@ else
 CONFIG_USERLAND_PROGRAMS          := $(PACKAGE_PROGS)
 CONFIG_USERLAND_SINGLEBINARY      := $(BASE_PROGS)
 endif
+
+# The cc driver's machine flags for this platform, read before the command line.
+ZCC_DEFAULT_TARGET_FLAGS := --target i386 -march=i386 -msoft-float

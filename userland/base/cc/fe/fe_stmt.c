@@ -59,7 +59,7 @@ static struct fe_expr *full_expression(struct fe_ctx *ctx, struct fe_expr *expr)
 static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info);
 static void skip_statement(struct fe_ctx *ctx);
 static void dump_stmt(const struct fe_stmt *stmt, unsigned depth, struct zc_buf *out);
-ZC_STUB_STATIC static int parse_block_item_c99(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals);
+static int parse_block_item_c99(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals);
 ZC_STUB_STATIC static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
@@ -1155,18 +1155,68 @@ dump_stmt(
 	}
 }
 
-/* Parses a block item that may be a declaration after statements (C99 6.8.2) */
-ZC_STUB_STATIC static int
+/*
+ * Parses one block item, a declaration or a statement in any order: 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C99] 6.8.2 (a compound statement is a list of block
+ * items, each a declaration or a statement), 6.8.1 (a label is followed by a
+ * statement, so a declaration after a label is read as a statement and
+ * fails there).
+ *
+ * The objects a declaration makes are appended to locals and become one
+ * declaration item, as in the compound statement of C90.  The caller goes on
+ * after an error.
+ */
+static int
 parse_block_item_c99(
 	struct fe_ctx *ctx,
 	struct zc_vec *items,
 	struct zc_vec *locals)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(items);
-	ZC_UNUSED_PARAMETER(locals);
+	struct fe_stmt *item;
+	struct fe_stmt *decl_stmt;
+	struct fe_local_decl *local;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	unsigned before;
+	unsigned added;
+	unsigned index;
+	int starts_declaration;
 
-	ZC_STUB();
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	errors_before = ctx->diag->error_count;
+
+	/* A declaration is read by the declaration parser; a statement by the statement parser. */
+	starts_declaration = fe_is_declaration_start(ctx);
+	if (starts_declaration != 0) {
+		before = (unsigned)locals->count;
+		fe_parse_block_declaration(ctx, locals);
+		added = (unsigned)locals->count - before;
+
+		/* The objects the declaration made become one declaration item. */
+		if (added != 0) {
+			decl_stmt = fe_stmt_new(ctx, FE_S_DECL, &loc);
+			decl_stmt->decls = zc_arena_alloc(&ctx->arena, (size_t)added * sizeof(struct fe_local_decl), 8);
+			for (index = 0; index < added; index++) {
+				local = zc_vec_at(locals, before + index);
+				decl_stmt->decls[index] = *local;
+			}
+
+			decl_stmt->decl_count = added;
+			*(struct fe_stmt **)zc_vec_push(items) = decl_stmt;
+		}
+	} else {
+		item = fe_parse_statement(ctx);
+		*(struct fe_stmt **)zc_vec_push(items) = item;
+	}
+
+	/* Reports whether the item had an error, which the block recovers from. */
+	if (ctx->diag->error_count != errors_before)
+		return -1;
+
+	/* Succeeded: the item is read. */
 	return 0;
 }
 

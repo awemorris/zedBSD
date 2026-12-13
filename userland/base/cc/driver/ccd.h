@@ -99,7 +99,7 @@ struct ccd_options {
 	enum ccd_mode mode;
 	enum ccd_link_kind link_kind;
 	const struct zc_target *target;	/* --target / -target, or zc_target_default() */
-	unsigned features;		/* ZC_FEAT_* the options choose (-march, -mcpu, -msoft-float); 0 until the defaults are applied */
+	unsigned features;		/* ZC_FEAT_* the options choose (-march, -mcpu, -msoft-float), starting from the target's defaults and the platform's default flags; set by ccd_parse_options */
 	const char *sysroot;		/* --sysroot, "" for the running system's root */
 	const char *output;		/* -o, or NULL */
 	struct zc_vec operands;		/* struct ccd_operand */
@@ -130,6 +130,10 @@ struct ccd_options {
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH */
 	long source_epoch;
 	struct zc_arena arena;		/* strings the parser builds (split -Wl words) */
+	int pic;			/* 1 when the code must be position independent: -fPIC and its kin, or an output that is dynamic; set by ccd_finish_options */
+	int pic_option;			/* 1 after the last of -fPIC -fpic -fPIE -fpie, -1 after the last of -fno-pic -fno-PIC -fno-pie -fno-PIE, 0 when none was given */
+	int link_kind_given;		/* 1 when -static, -shared, -pie or -B chose link_kind; 0 when it is the default */
+	const char *default_flags;	/* the platform's default target options (words separated by spaces), read before the command line; "" for none */
 };
 
 /*
@@ -146,6 +150,34 @@ struct ccd_target_paths {
 	uint64_t stack_size;		/* 0x100000 */
 };
 
+
+/*
+ * Returns the platform's default target options: the words the cc of this
+ * build reads before the command line (the target, the CPU level and the
+ * floating point of the platform's own programs).  "" when the build gives
+ * none.
+ */
+const char *ccd_default_machine_flags(void);
+
+/*
+ * Tells whether a link for target may be dynamic by default (a program that
+ * uses the run-time loader): 1 or 0.
+ */
+int ccd_target_has_dynamic_link(const struct zc_target *target);
+
+/*
+ * Closes the implications between the CPU level bits of features (686 has
+ * 586, 586 has 486) and settles the 68881 of an m68k (a soft-float or a
+ * 68040 has none, anything else has it): returns the closed bits.
+ */
+unsigned ccd_close_features(const struct zc_target *target, unsigned features);
+
+/*
+ * Adds the macros that the CPU level bits of features define (__i486__,
+ * __mc68030__, __HAVE_68881__ and the like) to the predefined macros of
+ * pp_options.  The strings are those of a static table.
+ */
+void ccd_add_feature_macros(struct pp_options *pp_options, const struct zc_target *target, unsigned features);
 
 /*
  * Initializes options for utility with the defaults: link, dynamic, -O1,

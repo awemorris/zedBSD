@@ -255,3 +255,6 @@ CONFIG_USERLAND_PROGRAMS          += \
 	libcrypto-compat \
 	libssl-compat \
 	ca-certificates
+
+# The cc driver's machine flags for this platform, read before the command line.
+ZCC_DEFAULT_TARGET_FLAGS := --target ppc64 -mcpu=970 -mno-altivec

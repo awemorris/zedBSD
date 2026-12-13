@@ -492,3 +492,17 @@ as_INSTALL_DIR := usr/bin
 ld_INSTALL_DIR := usr/bin
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
+
+#
+# The platform's own target options: the platform's defaults.mk names them in
+# ZCC_DEFAULT_TARGET_FLAGS (the target, the CPU level and the floating point
+# its programs are built with), and the driver reads them before the command
+# line, so that a cc built for a platform makes that platform's code unless
+# told otherwise.  A platform that names none builds the driver with no
+# default options.
+#
+ZCC_DEFAULT_TARGET_FLAGS = $(strip $(shell sed -n 's/^ZCC_DEFAULT_TARGET_FLAGS *:= *//p' \
+	'$(REPO_ROOT)/mk/platform-$(PLATFORM)/defaults.mk' 2>/dev/null))
+ifneq ($(ZCC_DEFAULT_TARGET_FLAGS),)
+STANDALONE_PROGRAM_CFLAGS += -DCCD_DEFAULT_MACHINE_FLAGS="\"$(ZCC_DEFAULT_TARGET_FLAGS)\""
+endif

@@ -199,10 +199,15 @@ static int float_syntax(const char *text, size_t length, size_t *mantissa_length
 static int decode_escape(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t limit, uint64_t *value, const struct zc_loc *loc);
 static int decode_literal(struct fe_lexer *lexer, const struct pp_token *pp_token, int wide, struct zc_vec *elements);
 static int decode_utf8(const char **cursor, const char *end, uint64_t *code_point);
+static int read_ucn(const char **cursor, const char *end, uint64_t *code_point, int *forbidden);
+static int ucn_is_forbidden(uint64_t code_point);
+static unsigned encode_utf8(uint64_t code_point, unsigned char bytes[4]);
+static int push_ucn_elements(struct fe_lexer *lexer, const struct zc_loc *loc, int wide, uint64_t limit, uint64_t code_point, struct zc_vec *elements);
+static const char *identifier_spelling(struct fe_lexer *lexer, const struct pp_token *pp_token, size_t *length);
 static uint64_t signed_limit(const struct zc_target *target, enum zc_ctype ctype);
 static uint64_t unsigned_limit(const struct zc_target *target, enum zc_ctype ctype);
-ZC_STUB_STATIC static int parse_hex_float(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
-ZC_STUB_STATIC static int decode_ucn(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t *code_point, const struct zc_loc *loc);
+static int parse_hex_float(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
+static int decode_ucn(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t *code_point, const struct zc_loc *loc);
 ZC_STUB_STATIC static int encode_utf16(uint64_t code_point, struct zc_vec *elements);
 static int keyword_accepted(const struct fe_options *options, enum keyword_level level);
 static void token_begin(struct fe_token *token, const struct pp_token *pp_token, enum fe_token_kind kind);
@@ -712,6 +717,8 @@ lexer_produce(
 	struct pp_token next;
 	struct zc_vec literals;
 	const struct pp_token *literal_array;
+	const char *spelling;
+	size_t spelling_length;
 	enum fe_punct punct;
 	enum fe_keyword keyword;
 	int from_system_header;
@@ -733,7 +740,8 @@ lexer_produce(
 			if ((pp_token.flags & PP_TOKEN_SYSTEM_HEADER) != 0)
 				from_system_header = 1;
 
-			keyword = keyword_lookup(lexer, pp_token.spelling, from_system_header);
+			spelling = identifier_spelling(lexer, &pp_token, &spelling_length);
+			keyword = keyword_lookup(lexer, spelling, from_system_header);
 			if (keyword != FE_KW_NONE) {
 				token_begin(token, &pp_token, FE_T_KEYWORD);
 				token->keyword = keyword;
@@ -741,6 +749,9 @@ lexer_produce(
 				token_begin(token, &pp_token, FE_T_IDENT);
 			}
 
+			/* A name written with universal character names is known by its UTF-8 spelling. */
+			token->spelling = spelling;
+			token->length = spelling_length;
 			return 1;
 
 		case PP_TOKEN_PP_NUMBER:
@@ -1198,7 +1209,10 @@ float_syntax(
  * undefined, and here warns and stands for the character itself).
  *
  * *cursor is just past the backslash and is moved past the escape.  A value
- * above limit is an error.
+ * above limit is an error.  Returns 1 for an escape that stands for one
+ * element, 2 for a universal character name (C99 6.4.3), whose *value is a
+ * code point that the caller encodes for the kind of literal, and 0 after a
+ * diagnostic.
  */
 static int
 decode_escape(
@@ -1319,13 +1333,13 @@ decode_escape(
 
 	/* A universal character name is a C99 feature; C90 has no such escape. */
 	if ((character == 'u' || character == 'U') && lexer->options->standard != FE_STD_C89) {
-		*cursor = text;
+		*cursor = text - 1;
 		status = decode_ucn(lexer, cursor, end, value, loc);
 		if (status == 0)
 			return 0;
 
-		/* Succeeded: the universal character name is decoded. */
-		return 1;
+		/* Succeeded: the universal character name is a code point the caller encodes. */
+		return 2;
 	}
 
 	/* Any other escape is undefined in C90: warns and stands for the character. */
@@ -1345,7 +1359,9 @@ decode_escape(
  *
  * Each element is pushed as a uint64_t.  An escape's value must fit an
  * unsigned char, or in a wide literal a wchar_t.  A source byte of a wide
- * literal is decoded as UTF-8.  Returns 1, or 0 after a diagnostic.
+ * literal is decoded as UTF-8.  A universal character name is one element
+ * in a wide literal and its UTF-8 bytes in a narrow one (the execution
+ * character set is UTF-8).  Returns 1, or 0 after a diagnostic.
  */
 static int
 decode_literal(
@@ -1398,6 +1414,15 @@ decode_literal(
 			status = decode_escape(lexer, &cursor, end, limit, &element, &pp_token->loc);
 			if (status == 0)
 				return 0;
+
+			/* A universal character name becomes the elements of its code point, which is not one element in a narrow literal. */
+			if (status == 2) {
+				status = push_ucn_elements(lexer, &pp_token->loc, wide, limit, element, elements);
+				if (status == 0)
+					return 0;
+
+				continue;
+			}
 		} else if (wide != 0) {
 			status = decode_utf8(&cursor, end, &element);
 			ZC_UNUSED_PARAMETER(status);
@@ -1696,6 +1721,18 @@ convert_integer(
 		is_decimal = 1;
 
 	type = integer_type(lexer->target, lexer->options->standard, value, is_decimal, is_unsigned, long_count, &fits);
+
+	/* A decimal constant too large for every type of its list violates a constraint (C99 6.4.4p2); the later standards warn and take unsigned long long. */
+	if (fits == 0 && lexer->options->standard != FE_STD_C89 && is_decimal != 0 && is_unsigned == 0) {
+		if (lexer->options->pedantic_errors != 0)
+			zc_error(lexer->diag, &pp_token->loc, "integer constant is too large for its type; it is unsigned long long");
+		else
+			zc_warning(lexer->diag, &pp_token->loc, "integer constant is too large for its type; it is unsigned long long");
+
+		type = FE_ICT_ULLONG;
+		fits = 1;
+	}
+
 	if (fits == 0) {
 		zc_error(lexer->diag, &pp_token->loc, "integer constant \"%s\" is too large for its type", text);
 		token_set_zero_int(token);
@@ -1885,23 +1922,107 @@ write_elements(
 		zc_put_endian(bytes + index * element_size, values[index], element_size, big_endian);
 }
 
-/* Converts a hexadecimal floating constant (C99 6.4.4.2) */
-ZC_STUB_STATIC static int
+/*
+ * Converts a hexadecimal floating constant (C99 6.4.4.2): 1, or 0 after a diagnostic.
+ *
+ * Procedure referenced: [C99] 6.4.4.2 paragraphs 1 to 4 (the digits after 0x,
+ * an optional point, the required binary exponent, and the suffix f, F, l or
+ * L that picks float or long double over the default double).
+ *
+ * The suffix letters f and F are hexadecimal digits, so the suffix is only
+ * looked for after the exponent.  A failed conversion leaves an int constant
+ * of value 0.
+ */
+static int
 parse_hex_float(
 	struct fe_lexer *lexer,
 	const struct pp_token *pp_token,
 	struct fe_token *token)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(pp_token);
-	ZC_UNUSED_PARAMETER(token);
+	const char *text;
+	size_t length;
+	size_t index;
+	enum fe_float_const_type type;
+	enum zc_fp_format format;
+	unsigned status;
+	int character;
 
-	ZC_STUB();
-	return 0;
+	token_begin(token, pp_token, FE_T_FLOAT_CONST);
+	text = pp_token->spelling;
+	length = pp_token->length;
+
+	/* Finds the binary exponent letter after the digits and takes the exponent with its sign and digits. */
+	index = 2;
+	while (index < length && text[index] != 'p' && text[index] != 'P')
+		index++;
+
+	if (index < length) {
+		index++;
+		if (index < length && (text[index] == '+' || text[index] == '-'))
+			index++;
+
+		while (index < length && text[index] >= '0' && text[index] <= '9')
+			index++;
+	}
+
+	/* What follows the exponent is the suffix, at most one letter. */
+	type = FE_FCT_DOUBLE;
+	if (index < length) {
+		character = (unsigned char)text[index];
+		if (character == 'f' || character == 'F') {
+			type = FE_FCT_FLOAT;
+		} else if (character == 'l' || character == 'L') {
+			type = FE_FCT_LONG_DOUBLE;
+		} else {
+			zc_error(lexer->diag, &pp_token->loc, "invalid hexadecimal floating constant \"%s\"", text);
+			token_set_zero_int(token);
+			return 0;
+		}
+
+		if (index + 1 != length) {
+			zc_error(lexer->diag, &pp_token->loc, "invalid hexadecimal floating constant \"%s\"", text);
+			token_set_zero_int(token);
+			return 0;
+		}
+	}
+
+	/* The suffix picks the type, and the type the format the value is rounded to. */
+	format = ZC_FP_BINARY64;
+	if (type == FE_FCT_FLOAT)
+		format = ZC_FP_BINARY32;
+	else if (type == FE_FCT_LONG_DOUBLE)
+		format = lexer->target->long_double_format;
+
+	/* Converts the digits and the exponent, which lie between the 0x and the suffix. */
+	status = zc_fp_parse_hex(text + 2, index - 2, format, &token->float_value);
+	if ((status & ZC_FP_INVALID) != 0) {
+		zc_error(lexer->diag, &pp_token->loc, "invalid hexadecimal floating constant \"%s\"", text);
+		token_set_zero_int(token);
+		return 0;
+	}
+
+	/* A value past the type's range is an error, as for a decimal constant. */
+	if ((status & ZC_FP_OVERFLOW) != 0) {
+		zc_error(lexer->diag, &pp_token->loc, "floating constant \"%s\" is out of range", text);
+		token_set_zero_int(token);
+		return 0;
+	}
+
+	token->float_type = type;
+	token->hex_float = 1;
+
+	/* Succeeded: the hexadecimal floating constant has its value and type. */
+	return 1;
 }
 
-/* Decodes a universal character name (C99 6.4.3) */
-ZC_STUB_STATIC static int
+/*
+ * Decodes the universal character name whose letter u or U is at *cursor: 1 with the code point and *cursor past the name, or 0 after a diagnostic.
+ *
+ * Procedure referenced: [C99] 6.4.3 (\\u and four hexadecimal digits, \\U and
+ * eight; paragraph 2: the value shall not be below 00A0 other than 0024,
+ * 0040 and 0060, nor in D800 to DFFF, and not above 10FFFF).
+ */
+static int
 decode_ucn(
 	struct fe_lexer *lexer,
 	const char **cursor,
@@ -1909,14 +2030,265 @@ decode_ucn(
 	uint64_t *code_point,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(cursor);
-	ZC_UNUSED_PARAMETER(end);
-	ZC_UNUSED_PARAMETER(code_point);
-	ZC_UNUSED_PARAMETER(loc);
+	const char *start;
+	char spelling[16];
+	size_t length;
+	int forbidden;
+	int status;
 
-	ZC_STUB();
+	/* The name begins at the backslash before the letter. */
+	start = *cursor - 1;
+
+	/* Reads the digits; a name that is too short is incomplete. */
+	status = read_ucn(cursor, end, code_point, &forbidden);
+	if (status == 0) {
+		zc_error(lexer->diag, loc, "incomplete universal character name");
+		return 0;
+	}
+
+	/* A value the constraint forbids is named as it was written. */
+	if (forbidden != 0) {
+		length = (size_t)(*cursor - start);
+		memcpy(spelling, start, length);
+		spelling[length] = '\0';
+		zc_error(lexer->diag, loc, "universal character name %s is not allowed", spelling);
+		return 0;
+	}
+
+	/* Succeeded: the code point is allowed. */
+	return 1;
+}
+
+/*
+ * Reads the digits of a universal character name whose letter u or U is at *cursor, without any diagnostic: 1, or 0 when the letter or the digits are missing.
+ *
+ * *forbidden is 1 when the value breaks the constraint of [C99] 6.4.3
+ * paragraph 2.  *cursor moves past the name only on success.
+ */
+static int
+read_ucn(
+	const char **cursor,
+	const char *end,
+	uint64_t *code_point,
+	int *forbidden)
+{
+	const char *text;
+	uint64_t value;
+	unsigned digit_count;
+	unsigned index;
+	int digit;
+
+	text = *cursor;
+
+	/* The letter gives the number of digits: u four, U eight. */
+	if (text >= end)
+		return 0;
+
+	if (*text == 'u')
+		digit_count = 4;
+	else if (*text == 'U')
+		digit_count = 8;
+	else
+		return 0;
+
+	if ((size_t)(end - text) < (size_t)digit_count + 1)
+		return 0;
+
+	/* Reads the hexadecimal digits into the value. */
+	value = 0;
+	for (index = 1; index <= digit_count; index++) {
+		digit = hex_digit_value((unsigned char)text[index]);
+		if (digit < 0)
+			return 0;
+
+		value = value * 16 + (uint64_t)digit;
+	}
+
+	/* Succeeded: the code point, and whether the constraint forbids it. */
+	*code_point = value;
+	*forbidden = ucn_is_forbidden(value);
+	*cursor = text + digit_count + 1;
+	return 1;
+}
+
+/*
+ * Tells whether a code point may not be written as a universal character name: 1 or 0.
+ *
+ * Values referenced: [C99] 6.4.3 paragraph 2.
+ */
+static int
+ucn_is_forbidden(
+	uint64_t code_point)
+{
+	/* Below 00A0 only the three characters of the basic set that have no other spelling are allowed. */
+	if (code_point < 0xA0) {
+		if (code_point == 0x24 || code_point == 0x40 || code_point == 0x60)
+			return 0;
+
+		return 1;
+	}
+
+	/* The surrogates are not characters. */
+	if (code_point >= 0xD800 && code_point <= 0xDFFF)
+		return 1;
+
+	/* Nothing above the last Unicode code point. */
+	if (code_point > 0x10FFFF)
+		return 1;
+
+	/* Succeeded: the name is allowed. */
 	return 0;
+}
+
+/*
+ * Writes a code point as UTF-8 and returns the number of bytes, one to four.
+ *
+ * Values referenced: RFC 3629 (the byte layouts of UTF-8).
+ */
+static unsigned
+encode_utf8(
+	uint64_t code_point,
+	unsigned char bytes[4])
+{
+	/* One byte for ASCII. */
+	if (code_point < 0x80) {
+		bytes[0] = (unsigned char)code_point;
+		return 1;
+	}
+
+	/* Two bytes up to 07FF: 110xxxxx 10xxxxxx. */
+	if (code_point < 0x800) {
+		bytes[0] = (unsigned char)(0xC0 | (code_point >> 6));
+		bytes[1] = (unsigned char)(0x80 | (code_point & 0x3F));
+		return 2;
+	}
+
+	/* Three bytes up to FFFF: 1110xxxx 10xxxxxx 10xxxxxx. */
+	if (code_point < 0x10000) {
+		bytes[0] = (unsigned char)(0xE0 | (code_point >> 12));
+		bytes[1] = (unsigned char)(0x80 | ((code_point >> 6) & 0x3F));
+		bytes[2] = (unsigned char)(0x80 | (code_point & 0x3F));
+		return 3;
+	}
+
+	/* Four bytes: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx. */
+	bytes[0] = (unsigned char)(0xF0 | (code_point >> 18));
+	bytes[1] = (unsigned char)(0x80 | ((code_point >> 12) & 0x3F));
+	bytes[2] = (unsigned char)(0x80 | ((code_point >> 6) & 0x3F));
+	bytes[3] = (unsigned char)(0x80 | (code_point & 0x3F));
+	return 4;
+}
+
+/*
+ * Appends the elements a universal character name stands for: 1, or 0 after a diagnostic.
+ *
+ * A wide literal takes the code point as one element, which must fit
+ * wchar_t (limit).  A narrow literal takes its UTF-8 bytes, one element each
+ * (the execution character set is UTF-8, which [C99] 5.2.1.2 leaves to the
+ * implementation).
+ */
+static int
+push_ucn_elements(
+	struct fe_lexer *lexer,
+	const struct zc_loc *loc,
+	int wide,
+	uint64_t limit,
+	uint64_t code_point,
+	struct zc_vec *elements)
+{
+	unsigned char bytes[4];
+	unsigned count;
+	unsigned index;
+	uint64_t *slot;
+
+	/* A wide literal holds the code point in one element. */
+	if (wide != 0) {
+		if (code_point > limit) {
+			zc_error(lexer->diag, loc, "universal character name is out of range for a wide character");
+			return 0;
+		}
+
+		slot = zc_vec_push(elements);
+		*slot = code_point;
+		return 1;
+	}
+
+	/* A narrow literal holds the UTF-8 bytes of the code point. */
+	count = encode_utf8(code_point, bytes);
+	for (index = 0; index < count; index++) {
+		slot = zc_vec_push(elements);
+		*slot = bytes[index];
+	}
+
+	/* Succeeded: the elements are appended. */
+	return 1;
+}
+
+/*
+ * Returns the spelling an identifier is known by, and its length in *length.
+ *
+ * In the later standards a universal character name inside a name stands
+ * for its character, which is spelled in UTF-8 (so é and the UTF-8
+ * bytes of that character are one name).  The converted spelling is interned
+ * in the preprocessor's table, so equal names compare equal by pointer.  No
+ * diagnostic is made: the preprocessor reported a forbidden name already, and
+ * a malformed one was never part of the identifier.
+ */
+static const char *
+identifier_spelling(
+	struct fe_lexer *lexer,
+	const struct pp_token *pp_token,
+	size_t *length)
+{
+	struct zc_buf converted;
+	const char *text;
+	const char *cursor;
+	const char *interned;
+	unsigned char bytes[4];
+	uint64_t code_point;
+	size_t size;
+	size_t index;
+	unsigned count;
+	int forbidden;
+	int status;
+
+	text = pp_token->spelling;
+	size = pp_token->length;
+	*length = size;
+
+	/* C90 has no universal character names, and a name without a backslash has nothing to convert. */
+	if (lexer->options->standard == FE_STD_C89)
+		return text;
+
+	if (memchr(text, '\\', size) == NULL)
+		return text;
+
+	/* Rewrites each universal character name as the UTF-8 bytes of its character. */
+	zc_buf_init(&converted);
+	index = 0;
+	while (index < size) {
+		if (text[index] == '\\') {
+			cursor = text + index + 1;
+			status = read_ucn(&cursor, text + size, &code_point, &forbidden);
+			if (status != 0) {
+				count = encode_utf8(code_point, bytes);
+				zc_buf_append(&converted, bytes, count);
+				index = (size_t)(cursor - text);
+				continue;
+			}
+		}
+
+		zc_buf_putc(&converted, (unsigned char)text[index]);
+		index++;
+	}
+
+	/* Interns the converted spelling. */
+	interned = pp_intern(lexer->pp, (const char *)converted.data, converted.length);
+	*length = converted.length;
+	zc_buf_free(&converted);
+
+	/* Succeeded: the interned UTF-8 spelling. */
+	return interned;
 }
 
 /* Appends a code point as UTF-16 elements (C11 6.4.5) */
