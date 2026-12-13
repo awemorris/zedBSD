@@ -1,0 +1,176 @@
+.TH MT792X 4
+.SH NAME
+mt792x \- MediaTek MT7920, MT7921 and MT7922 PCI Express wireless adapters
+.SH SYNOPSIS
+.B CONFIG_DRIVER_PCI_MT792X=y
+.PP
+The driver needs the PCI bus driver, the network core,
+.BR net (4),
+the Ethernet layer,
+.BR ethernet (4),
+and the Wi-Fi core,
+.BR wifi (4).
+There are no device nodes.
+.SH DESCRIPTION
+The driver supports these MediaTek adapters on the PCI Express bus:
+.TP
+.B MediaTek MT7921
+PCI IDs 14c3:7961 and 14c3:0608, Wi-Fi 6, 2.4 and 5 GHz.
+.TP
+.B MediaTek MT7920
+PCI ID 14c3:7920, Wi-Fi 6, 2.4 and 5 GHz.
+An adapter that shows the MT7921's PCI ID but reports the MT7920 in its
+chip registers is run as an MT7920.
+.TP
+.B MediaTek MT7922
+PCI IDs 14c3:7922, 0b48:7922 and 14c3:0616, Wi-Fi 6E; the driver uses the
+2.4 and 5 GHz bands.
+.PP
+The chip registers decide which adapter it is, not the PCI ID alone.
+The MT7925 and the MT7927 are in the driver's table of devices but are not
+enabled: the driver refuses them with a message and does not touch them.
+.PP
+The adapter has no program of its own and needs the firmware that is
+stored in the root file system, in the directory
+.BR /lib/firmware/mediatek :
+.TP
+.B WIFI_MT7961_patch_mcu_1_2_hdr.bin
+.TP
+.B WIFI_RAM_CODE_MT7961_1.bin
+The patch (92192 bytes) and the program (792036 bytes) of the MT7921.
+.TP
+.B WIFI_MT7961_patch_mcu_1a_2_hdr.bin
+.TP
+.B WIFI_RAM_CODE_MT7961_1a.bin
+The patch (100384 bytes) and the program (802808 bytes) of the MT7920.
+.TP
+.B WIFI_MT7922_patch_mcu_1_1_hdr.bin
+.TP
+.B WIFI_RAM_CODE_MT7922_1.bin
+The patch (137632 bytes) and the program (1003092 bytes) of the MT7922.
+.PP
+The driver accepts a file only when its size and its SHA-256 digest are those
+of the one version it was written for, and refuses any other.
+The files are in the firmware package of the distribution,
+.BR mt792x-firmware ,
+together with the license text of MediaTek's firmware.
+.PP
+The driver is a SoftMAC driver: it gives 802.11 frames to the Wi-Fi core and
+the Wi-Fi core runs the scan, the connection and the WPA2 handshakes; see
+.BR wifi (4)
+for the ioctl requests and the limits of the connection.
+The network interface is named
+.BR wlan0 ,
+.BR wlan1 ,
+and so on, taking the first free name.
+The MTU is 1500.
+.PP
+The adapter's firmware is started once when the interface is created at boot,
+to read the adapter's MAC address; an adapter whose firmware does not start,
+or does not give a usable address, gets no interface.
+The firmware is started again each time the interface is opened (the flag
+.B IFF_UP
+set with
+.BR ifconfig (8)
+or
+.BR wifi (8)),
+and the radio is on only while the interface is open.
+A system sleep is refused while the radio is on, with an error to the
+caller, so the interface has to be closed first.
+.PP
+The firmware scans one channel at a time.
+A scan covers the channels of the 2.4 GHz and the 5 GHz bands that the
+driver's built-in world regulatory rules allow.
+There is no country setting: only channels 1 to 11 of the 2.4 GHz band are
+probed; the other channels of both bands, including the channels that need
+radar detection (52 to 64 and 100 to 144), are listened to only, and an
+access point on them is joined only when it was heard in the scan.
+The 6 GHz band is not used.
+.PP
+The adapter picks the rate of the data frames itself and sends and receives
+HT, VHT and HE frames with aggregation; the width of a link is at most 80 MHz.
+Management frames and the frames of the WPA2 handshake go at the lowest basic
+rate of the band, 1 Mbit/s on the 2.4 GHz band and 6 Mbit/s on the 5 GHz band.
+.PP
+After a fatal error of the firmware, or when the adapter stops sending, the
+driver resets the adapter, ends the connection and starts the firmware again;
+.BR networkd (8)
+then joins the network again.
+After three restarts in a row that fail, the interface is left down.
+.SH FILES
+.TP
+.B /lib/firmware/mediatek/WIFI_RAM_CODE_MT7961_1.bin
+.TP
+.B /lib/firmware/mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin
+.TP
+.B /lib/firmware/mediatek/WIFI_RAM_CODE_MT7961_1a.bin
+.TP
+.B /lib/firmware/mediatek/WIFI_MT7961_patch_mcu_1a_2_hdr.bin
+.TP
+.B /lib/firmware/mediatek/WIFI_RAM_CODE_MT7922_1.bin
+.TP
+.B /lib/firmware/mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin
+The firmware files.
+.SH DIAGNOSTICS
+The messages begin with
+.BR mt792x: .
+The main ones are:
+.TP
+.B pci %s chip 0x%04x not supported
+.TP
+.B pci %s family %s not enabled
+The adapter was left alone: its chip is not in the table, or its family is
+not enabled.
+.TP
+.B pci %s attach failed at %s error=%d
+The controller could not be set up at the named stage.
+.TP
+.B firmware %s refused (size)
+.TP
+.B firmware %s refused (digest)
+.TP
+.B firmware %s not found error=%d
+A firmware file is not the one the driver accepts, or is missing.
+.TP
+.B %s firmware stage=%s result=%d ms=%u
+How each stage of the firmware start ended; a result other than 0 means the
+start failed at that stage.
+.TP
+.B pci %s not published, ...
+The adapter got no interface, for the reason that follows.
+.TP
+.B %s open failed error=%d
+The interface could not be opened.
+.TP
+.B %s fatal cause=%s detail=%d epoch=%llu
+The driver saw a fatal error and is recovering; the cause is one of
+.BR mcu_error ,
+.BR coredump ,
+.BR command_timeout ,
+.BR tx_stall ,
+.BR ring_index ,
+.B dma_busy
+and
+.BR test .
+.TP
+.B %s recovery left the interface down after %u restarts; cycle WiFi to retry
+Three restarts in a row failed.
+.SH BUGS
+Only a network that offers WPA2 with a pre-shared key and CCMP can be joined;
+SAE (WPA3) is not supported, see
+.BR wifi (4).
+.PP
+No country can be set, so the world regulatory rules always apply, and on
+the 5 GHz band the adapter joins only access points it has heard in a scan.
+.PP
+The driver has not been tried on an adapter yet.
+Whether the firmware accepts a connection on a channel that is only listened
+to, and how fast the adapter then runs, is not known.
+.PP
+The width of a link stops at 80 MHz, and there is no power saving.
+.SH SEE ALSO
+.BR wifi (4),
+.BR net (4),
+.BR ethernet (4),
+.BR wifi (8),
+.BR networkd (8)
