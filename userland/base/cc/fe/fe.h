@@ -344,6 +344,7 @@ struct fe_type {
 	int is_vla;			/* ARRAY: C99 variable length array */
 	struct fe_expr *vla_length;	/* ARRAY with is_vla: the size expression ([*] in a prototype: NULL) */
 	uint32_t vla_size_vreg;		/* ARRAY with is_vla: IR register holding the whole array's byte size, plus 1; 0 until irgen evaluates the size at the declaration (irgen writes it through a cast: the node is the function's own) */
+	const struct fe_symbol *vla_typedef;	/* ARRAY with is_vla: the typedef whose declaration owns the node (its size is evaluated at that typedef, C99 6.7.7p3, and only read elsewhere), NULL for a node of an object declarator or a type name (evaluated where it is reached); set by declare */
 	unsigned param_array_quals;	/* C99 [const 3] in a parameter: qualifiers of the adjusted pointer */
 	int param_array_static;		/* C99 [static 3] in a parameter */
 	const struct fe_func_info *func;	/* FUNCTION */

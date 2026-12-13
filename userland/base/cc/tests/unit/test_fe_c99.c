@@ -111,6 +111,20 @@ test_c99_translate_gate(void)
 	CHECK_TODO();
 }
 
+/* Checks c99 qualifiers. */
+static void
+test_c99_qualifiers(void)
+{
+	CHECK_TODO();
+}
+
+/* Checks c99 block items. */
+static void
+test_c99_block_items(void)
+{
+	CHECK_TODO();
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -132,6 +146,8 @@ main(void)
 	test_c99_implicit_int_error();
 	test_c99_implicit_function_error();
 	test_c99_translate_gate();
+	test_c99_qualifiers();
+	test_c99_block_items();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_c99");

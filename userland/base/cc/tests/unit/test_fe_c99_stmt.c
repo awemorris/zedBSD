@@ -102,6 +102,13 @@ test_inline_constraints(void)
 	CHECK_TODO();
 }
 
+/* Checks return and main constraints. */
+static void
+test_return_and_main_constraints(void)
+{
+	CHECK_TODO();
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -122,6 +129,7 @@ main(void)
 	test_inline_external_definition();
 	test_inline_static_unchanged();
 	test_inline_constraints();
+	test_return_and_main_constraints();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_c99_stmt");

@@ -95,6 +95,13 @@ test_vla_typedef_run(void)
 	CHECK_TODO();
 }
 
+/* Checks vla pointer compound assign. */
+static void
+test_vla_pointer_compound_assign(void)
+{
+	CHECK_TODO();
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -114,6 +121,7 @@ main(void)
 	test_vla_break_continue_restore();
 	test_vla_goto_out_restores();
 	test_vla_typedef_run();
+	test_vla_pointer_compound_assign();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_vla_gen");
