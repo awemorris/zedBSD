@@ -168,7 +168,8 @@ static int own_wait(struct mt792x_controller *controller, uint32_t request, uint
 static void pci_publish_one(struct mt792x_controller *controller);
 static int pci_publish(struct mt792x_controller *controller, const uint8_t address[6]);
 static void pci_publish_undo(struct mt792x_controller *controller);
-static void pci_scan_profile(struct wlan_scan_profile *profile);
+static void pci_scan_profile(struct wlan_scan_profile *profile, int active);
+static void pci_scan_profile_activate(struct mt792x_controller *controller);
 static int pci_address_usable(const uint8_t address[6]);
 static void pci_interface_name(const struct mt792x_controller *controller, char *buffer, size_t capacity);
 static int pci_teardown_publication(struct mt792x_controller *controller, struct net_device **device);
@@ -1450,11 +1451,13 @@ pci_interface_name(
 
 /*
  * Builds the WLAN layer's scan profile: the channels of the world table,
- * all measured by the firmware, none probed actively yet.
+ * all measured by the firmware.  Without active, none is probed; with it,
+ * the channels the table allows to be probed are.
  */
 static void
 pci_scan_profile(
-	struct wlan_scan_profile *profile)
+	struct wlan_scan_profile *profile,
+	int active)
 {
 	uint32_t index;
 
@@ -1465,9 +1468,41 @@ pci_scan_profile(
 		return;
 	}
 
-	/* No channel is probed until the radio can send probe requests. */
+	/* Without active, no channel is probed. */
+	if (active != 0)
+		return;
+
 	for (index = 0U; index < profile->channel_count; index++)
 		profile->channels[index].flags &= ~WLAN_SCAN_CHANNEL_ACTIVE_ALLOWED;
+}
+
+/*
+ * Lets the scan probe the channels the world table allows to be probed.
+ *
+ * It runs once the radio can scan, while the station is still down; the
+ * profile the station was attached with only listens.  A profile the station
+ * does not take leaves the scan passive, which still finds the access points.
+ * The lifecycle lock is held.
+ */
+static void
+pci_scan_profile_activate(
+	struct mt792x_controller *controller)
+{
+	struct wlan_scan_profile profile;
+	char name[MT792X_PCI_NAME_MAX];
+	int error;
+
+	/* Builds the profile with the probes. */
+	pci_scan_profile(&profile, 1);
+	if (profile.channel_count == 0U)
+		return;
+
+	/* Replaces the station's profile. */
+	error = wlan_station_scan_profile_update(controller->station, &profile);
+	if (error != 0) {
+		pci_interface_name(controller, name, sizeof(name));
+		kern_logf("mt792x: %s scan profile not updated error=%d\n", name, error);
+	}
 }
 
 /*
@@ -1533,7 +1568,7 @@ pci_publish(
 	station = NULL;
 	error = net_device_set_carrier(device, 0);
 	if (error == 0) {
-		pci_scan_profile(&profile);
+		pci_scan_profile(&profile, 0);
 		error = wlan_station_attach(device, &drv_mt792x_radio_ops, controller,
 					    &profile, &station);
 	}
@@ -1753,6 +1788,10 @@ pci_net_open(
 	error = EIO;
 	if (controller->state == MT792X_STATE_RUNNING)
 		error = pci_open_interface(controller, deadline);
+
+	/* Lets the scan probe now that the firmware runs; the station is still down. */
+	if (error == 0)
+		pci_scan_profile_activate(controller);
 	if (error == 0)
 		error = wlan_station_open(station);
 
