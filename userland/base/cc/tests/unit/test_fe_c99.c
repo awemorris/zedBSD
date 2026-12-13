@@ -36,8 +36,11 @@ static void use_standard(struct fe_test_unit *unit, enum fe_standard standard);
 static struct fe_token take(struct fe_test_unit *unit);
 static void count_diagnostics(const char *source, enum fe_standard standard, unsigned flags, unsigned long *errors, unsigned long *warnings);
 static void check_float_token(const struct fe_token *token, enum fe_float_const_type type, enum zc_fp_format format, uint64_t high, uint64_t low);
+static void check_float_value(const struct fe_token *token, int32_t exponent, uint64_t high, uint64_t low);
 static void check_string_bytes(const char *source, const unsigned char *bytes, size_t count);
 static void check_symbol_exists(struct fe_test_unit *unit, const char *name);
+static int convert_number(struct fe_test_unit *unit, const char *text, struct fe_token *token);
+static int convert_literal(struct fe_test_unit *unit, enum pp_token_kind kind, const char *text, struct fe_token *token);
 
 /*
  * Opens source for reading tokens under standard; pedantic is 0, 1 for
@@ -205,6 +208,24 @@ check_float_token(
 }
 
 /*
+ * Checks that a floating constant token holds exactly the value with this exponent of the leading bit and this 128-bit significand.
+ */
+static void
+check_float_value(
+	const struct fe_token *token,
+	int32_t exponent,
+	uint64_t high,
+	uint64_t low)
+{
+	/* A finite positive value of the exact weight and bits. */
+	CHECK_U64(token->float_value.kind, ZC_FP_FINITE);
+	CHECK_I64(token->float_value.negative, 0);
+	CHECK_I64(token->float_value.exponent, exponent);
+	CHECK_U64(token->float_value.significand_high, high);
+	CHECK_U64(token->float_value.significand_low, low);
+}
+
+/*
  * Checks that the first token of source (C99) is a string literal with exactly these element bytes, terminating zero included.
  */
 static void
@@ -246,6 +267,60 @@ check_symbol_exists(
 	/* Looks the name up by its bytes. */
 	symbol = fe_scope_lookup(&unit->ctx, name);
 	CHECK(symbol != NULL);
+}
+
+/*
+ * Converts the pp-number text with the unit's lexer, as the lexer does for a number token: 1, or 0 after a diagnostic.
+ */
+static int
+convert_number(
+	struct fe_test_unit *unit,
+	const char *text,
+	struct fe_token *token)
+{
+	struct pp_token pp_token;
+	int status;
+
+	/* A preprocessing number of that spelling, with no place. */
+	memset(&pp_token, 0, sizeof(pp_token));
+	pp_token.kind = PP_TOKEN_PP_NUMBER;
+	pp_token.spelling = text;
+	pp_token.length = strlen(text);
+
+	/* Converts it. */
+	status = fe_convert_pp_number(&unit->ctx.lexer, &pp_token, token);
+
+	/* Succeeded: what the converter reported. */
+	return status;
+}
+
+/*
+ * Converts the character constant or string literal text (kind says which) with the unit's lexer: 1, or 0 after a diagnostic.
+ */
+static int
+convert_literal(
+	struct fe_test_unit *unit,
+	enum pp_token_kind kind,
+	const char *text,
+	struct fe_token *token)
+{
+	struct pp_token pp_token;
+	int status;
+
+	/* A preprocessing token of that spelling, with no place. */
+	memset(&pp_token, 0, sizeof(pp_token));
+	pp_token.kind = kind;
+	pp_token.spelling = text;
+	pp_token.length = strlen(text);
+
+	/* A constant and a literal are converted by different functions. */
+	if (kind == PP_TOKEN_CHAR_CONSTANT)
+		status = fe_convert_char_constant(&unit->ctx.lexer, &pp_token, token);
+	else
+		status = fe_convert_string(&unit->ctx.lexer, &pp_token, 1, token);
+
+	/* Succeeded: what the converter reported. */
+	return status;
 }
 
 /*
@@ -424,6 +499,25 @@ test_c99_hex_float_constants(void)
 	token = take(&unit);
 	check_float_token(&token, FE_FCT_DOUBLE, ZC_FP_BINARY64, 0, BITS64(0x40080000, 0x00000000UL));
 
+	/* The suffix picks the format the value is rounded to: 1 + 2^-24 ties to even in float, 1 + 2^-53 in double, 1 + 2^-64 in the x87 long double. */
+	fe_test_close(&unit);
+	status = open_lexer(&unit, "0x1.000001p0f 0x1.000001p0 0x1.00000000000008p0 0x1.00000000000008p0f 0x1.0000000000000001p0L 0x1.0000000000000001p0", FE_STD_C99, 0);
+	if (status != 0)
+		return;
+
+	token = take(&unit);
+	check_float_value(&token, 0, BITS64(0x80000000, 0x00000000UL), 0);
+	token = take(&unit);
+	check_float_value(&token, 0, BITS64(0x80000080, 0x00000000UL), 0);
+	token = take(&unit);
+	check_float_value(&token, 0, BITS64(0x80000000, 0x00000000UL), 0);
+	token = take(&unit);
+	check_float_value(&token, 0, BITS64(0x80000000, 0x00000000UL), 0);
+	token = take(&unit);
+	check_float_value(&token, 0, BITS64(0x80000000, 0x00000000UL), 0);
+	token = take(&unit);
+	check_float_value(&token, 0, BITS64(0x80000000, 0x00000000UL), 0x0);
+
 	/* A decimal floating constant is not marked as hexadecimal. */
 	CHECK_U64(fe_test_error_count(&unit), 0);
 	fe_test_close(&unit);
@@ -492,6 +586,27 @@ test_c99_hex_float_errors(void)
 		CHECK_U64(fe_test_error_count(&unit), 1);
 		fe_test_close(&unit);
 	}
+
+	/* The converter reports 1 for a good constant and 0 after an error, and a failed constant is an int constant of value 0. */
+	status = open_lexer(&unit, "", FE_STD_C99, 0);
+	if (status == 0) {
+		CHECK_I64(convert_number(&unit, "0x1p-2", &token), 1);
+		CHECK_U64(token.kind, FE_T_FLOAT_CONST);
+		CHECK_I64(convert_number(&unit, "0x1.8p1L", &token), 1);
+		CHECK_I64(convert_number(&unit, "0x1p1024", &token), 0);
+		CHECK_U64(token.kind, FE_T_INT_CONST);
+		CHECK_U64(token.int_value, 0);
+		CHECK_I64(convert_number(&unit, "0x1.p", &token), 0);
+		CHECK_U64(token.kind, FE_T_INT_CONST);
+		CHECK_I64(convert_number(&unit, "0x1.8", &token), 0);
+		CHECK_U64(token.kind, FE_T_INT_CONST);
+		CHECK_I64(convert_number(&unit, "0x1p1u", &token), 0);
+		CHECK_U64(token.kind, FE_T_INT_CONST);
+		CHECK_I64(convert_number(&unit, "0x1p1ff", &token), 0);
+		CHECK_U64(token.kind, FE_T_INT_CONST);
+		CHECK_U64(fe_test_error_count(&unit), 5);
+		fe_test_close(&unit);
+	}
 }
 
 /*
@@ -505,6 +620,9 @@ static void
 test_c99_ucn_identifiers(void)
 {
 	struct fe_test_unit unit;
+	struct fe_token token;
+	struct fe_token second;
+	struct fe_token third;
 	int status;
 
 	/* caf followed by the two UTF-8 bytes of U+00E9, and the upper-case spelling of the digits names the same object. */
@@ -513,6 +631,21 @@ test_c99_ucn_identifiers(void)
 		fe_test_parse(&unit);
 		CHECK_U64(fe_test_error_count(&unit), 0);
 		check_symbol_exists(&unit, "caf\xc3\xa9");
+		fe_test_close(&unit);
+	}
+
+	/* The token of the name is the converted spelling, five bytes for caf and U+00E9, and the same token for either case of the digits. */
+	status = open_lexer(&unit, "caf\\u00e9 caf\\u00E9 a\\U0001F600", FE_STD_C99, 0);
+	if (status == 0) {
+		token = take(&unit);
+		CHECK_U64(token.kind, FE_T_IDENT);
+		CHECK_U64(token.length, 5);
+		CHECK_MEM(token.spelling, "caf\xc3\xa9", 5);
+		second = take(&unit);
+		CHECK(second.spelling == token.spelling);
+		third = take(&unit);
+		CHECK_U64(third.length, 5);
+		CHECK_MEM(third.spelling, "a\xf0\x9f\x98\x80", 5);
 		fe_test_close(&unit);
 	}
 
@@ -553,8 +686,10 @@ test_c99_ucn_identifiers(void)
 static void
 test_c99_ucn_identifier_errors(void)
 {
+	struct fe_test_unit unit;
 	unsigned long errors;
 	unsigned long warnings;
+	int status;
 
 	/* U+0041 is a basic character and U+D800 a surrogate. */
 	count_diagnostics("int \\u0041;\n", FE_STD_C99, 0, &errors, &warnings);
@@ -571,6 +706,24 @@ test_c99_ucn_identifier_errors(void)
 	CHECK_U64(errors, 0);
 	count_diagnostics("int x\\uE000;\n", FE_STD_C99, 0, &errors, &warnings);
 	CHECK_U64(errors, 0);
+
+	/* The name is still its converted spelling after the error, so the error does not repeat: U+007F is the byte 7F. */
+	status = open_unit(&unit, "int a\\u007F;\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 1);
+		check_symbol_exists(&unit, "a\x7f");
+		fe_test_close(&unit);
+	}
+
+	/* U+0080 is the first value with two bytes (C2 80). */
+	status = open_unit(&unit, "int a\\u0080;\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 1);
+		check_symbol_exists(&unit, "a\xc2\x80");
+		fe_test_close(&unit);
+	}
 }
 
 /*
@@ -588,6 +741,7 @@ test_c99_ucn_literals(void)
 	static const unsigned char e_acute[] = { 0xc3, 0xa9, 0 };
 	static const unsigned char mixed[] = { 0x41, 0xc3, 0xa9, 0 };
 	static const unsigned char dollar[] = { 0x24, 0 };
+	static const unsigned char nbsp[] = { 0xc2, 0xa0, 0 };
 	static const unsigned char u07ff[] = { 0xdf, 0xbf, 0 };
 	static const unsigned char u0800[] = { 0xe0, 0xa0, 0x80, 0 };
 	static const unsigned char uffff[] = { 0xef, 0xbf, 0xbf, 0 };
@@ -604,6 +758,7 @@ test_c99_ucn_literals(void)
 	check_string_bytes("\"\\u00e9\"", e_acute, 3);
 	check_string_bytes("\"\\x41\\u00e9\"", mixed, 4);
 	check_string_bytes("\"\\u0024\"", dollar, 2);
+	check_string_bytes("\"\\u00A0\"", nbsp, 3);
 	check_string_bytes("\"\\u07ff\"", u07ff, 3);
 	check_string_bytes("\"\\u0800\"", u0800, 4);
 	check_string_bytes("\"\\uffff\"", uffff, 4);
@@ -642,6 +797,23 @@ test_c99_ucn_literals(void)
 		fe_test_close(&unit);
 	}
 
+	/* The converters report 1 for a good literal and 0 after an error, naming the forbidden value as it was written. */
+	status = open_lexer(&unit, "", FE_STD_C99, 0);
+	if (status == 0) {
+		CHECK_I64(convert_literal(&unit, PP_TOKEN_STRING_LITERAL, "\"\\u00e9\"", &token), 1);
+		CHECK_I64(convert_literal(&unit, PP_TOKEN_CHAR_CONSTANT, "'\\u00e9'", &token), 1);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		CHECK_I64(convert_literal(&unit, PP_TOKEN_STRING_LITERAL, "\"\\u0041\"", &token), 0);
+		CHECK(fe_test_diag_contains(&unit, "universal character name \\u0041 is not allowed") != 0);
+		CHECK_I64(convert_literal(&unit, PP_TOKEN_CHAR_CONSTANT, "'\\U0000D800'", &token), 0);
+		CHECK(fe_test_diag_contains(&unit, "universal character name \\U0000D800 is not allowed") != 0);
+		CHECK_I64(convert_literal(&unit, PP_TOKEN_STRING_LITERAL, "\"\\u12g4\"", &token), 0);
+		CHECK(fe_test_diag_contains(&unit, "incomplete universal character name") != 0);
+		CHECK_I64(convert_literal(&unit, PP_TOKEN_STRING_LITERAL, "\"\\u00\"", &token), 0);
+		CHECK_U64(fe_test_error_count(&unit), 4);
+		fe_test_close(&unit);
+	}
+
 	/* The constraint of 6.4.3 holds in literals: U+0041, a surrogate, a value past U+10FFFF and a name cut short. */
 	count_diagnostics("char *s = \"\\u0041\";\n", FE_STD_C99, 0, &errors, &warnings);
 	CHECK_U64(errors, 1);
@@ -652,6 +824,20 @@ test_c99_ucn_literals(void)
 	count_diagnostics("char *s = \"\\u00e\";\n", FE_STD_C99, 0, &errors, &warnings);
 	CHECK_U64(errors, 1);
 	count_diagnostics("char *s = \"\\uE000\";\n", FE_STD_C99, 0, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	count_diagnostics("char *s = \"\\u009F\";\n", FE_STD_C99, 0, &errors, &warnings);
+	CHECK_U64(errors, 1);
+	count_diagnostics("char *s = \"\\u007F\";\n", FE_STD_C99, 0, &errors, &warnings);
+	CHECK_U64(errors, 1);
+	count_diagnostics("char *s = \"\\u0061\";\n", FE_STD_C99, 0, &errors, &warnings);
+	CHECK_U64(errors, 1);
+	count_diagnostics("char *s = \"\\uD800\";\n", FE_STD_C99, 0, &errors, &warnings);
+	CHECK_U64(errors, 1);
+	count_diagnostics("char *s = \"\\uD7FF\";\n", FE_STD_C99, 0, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	count_diagnostics("char *s = \"\\u00A0\";\n", FE_STD_C99, 0, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	count_diagnostics("char *s = \"\\u0040\\u0060\";\n", FE_STD_C99, 0, &errors, &warnings);
 	CHECK_U64(errors, 0);
 
 	/* C90 has no universal character names: the escape is unknown and only warned about. */
@@ -842,9 +1028,17 @@ test_c99_translate_gate(void)
 static void
 test_c99_qualifiers(void)
 {
+	static const char *const forms[] = {
+		"void f(int a[static 3]); int next; int g(void) { return next; }\n",
+		"void f(int a[*]); int next; int g(void) { return next; }\n",
+		"void f(int a[const 3]); int next; int g(void) { return next; }\n",
+		"void f(int a[restrict]); int next; int g(void) { return next; }\n",
+		"void f(int a[3][static 3]); int next; int g(void) { return next; }\n"
+	};
 	struct fe_test_unit unit;
 	unsigned long errors;
 	unsigned long warnings;
+	size_t index;
 	int status;
 
 	/* A repeated qualifier is an error in C90 and not in C99. */
@@ -891,13 +1085,39 @@ test_c99_qualifiers(void)
 		fe_test_close(&unit);
 	}
 
-	/* The forms with a qualifier, static or * in the brackets are not supported yet either. */
-	count_diagnostics("void f(int a[static 3]);\n", FE_STD_C99, 0, &errors, &warnings);
+	/* The forms with a qualifier, static or * in the brackets are not supported yet either, and the declarations after them are read. */
+	for (index = 0; index < sizeof(forms) / sizeof(forms[0]); index++) {
+		status = open_unit(&unit, forms[index], FE_TEST_NO_CODEGEN, FE_STD_C99);
+		if (status == 0) {
+			fe_test_parse(&unit);
+			CHECK_U64(fe_test_error_count(&unit), 1);
+			CHECK(fe_test_diag_contains(&unit, "variable length arrays are not supported yet") != 0);
+			CHECK_STR(fe_test_type_of(&unit, "next"), "int");
+			CHECK(fe_test_function_body(&unit, "g") != NULL);
+			fe_test_close(&unit);
+		}
+	}
+
+	/* A missing bracket and a division by zero are one error each, with the rest of the unit read. */
+	count_diagnostics("int a[3;\nint b;\n", FE_STD_C99, 0, &errors, &warnings);
 	CHECK_U64(errors, 1);
-	count_diagnostics("void f(int a[*]);\n", FE_STD_C99, 0, &errors, &warnings);
+	count_diagnostics("int a[1 / 0];\nint b;\n", FE_STD_C99, 0, &errors, &warnings);
 	CHECK_U64(errors, 1);
-	count_diagnostics("void f(int a[const 3]);\n", FE_STD_C99, 0, &errors, &warnings);
-	CHECK_U64(errors, 1);
+
+	/* The syntax-only mode reads every form without evaluating the length. */
+	status = open_unit(&unit, "int a[4]; int b[]; int c[2][3]; extern int d[N];\n", FE_TEST_SYNTAX_ONLY, FE_STD_C99);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		fe_test_close(&unit);
+	}
+
+	status = open_unit(&unit, "int a[;\n", FE_TEST_SYNTAX_ONLY, FE_STD_C99);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK(fe_test_error_count(&unit) >= 1);
+		fe_test_close(&unit);
+	}
 
 	/* A zero length is still an error. */
 	count_diagnostics("int z[0];\n", FE_STD_C99, 0, &errors, &warnings);

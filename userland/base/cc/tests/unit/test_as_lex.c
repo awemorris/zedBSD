@@ -187,11 +187,12 @@ test_lex_names(void)
 
 	/* The bytes of a UTF-8 sequence belong to a name, at its start and inside it (U+00E9 is C3 A9, U+1F600 is F0 9F 98 80). */
 	as_lex_free(&lex);
-	lex_start(&lex, sink, "caf\xc3\xa9 \xf0\x9f\x98\x80x .L\xc3\xa9 b");
+	lex_start(&lex, sink, "caf\xc3\xa9 \xf0\x9f\x98\x80x .L\xc3\xa9 b \x80_\xff");
 	expect_name(&lex, "caf\xc3\xa9");
 	expect_name(&lex, "\xf0\x9f\x98\x80x");
 	expect_name(&lex, ".L\xc3\xa9");
 	expect_name(&lex, "b");
+	expect_name(&lex, "\x80_\xff");
 	expect_end(&lex);
 	CHECK_U64(lex_diag.error_count, 0);
 
@@ -489,6 +490,9 @@ test_lex_errors(void)
 	expect_one_error("`");
 	expect_one_error("\\");
 	expect_one_error("'");
+
+	/* The byte just below the UTF-8 name bytes is a stray character. */
+	expect_one_error("\x7f");
 
 	/* After a bad number the next tokens are read as usual. */
 	sink = tmpfile();

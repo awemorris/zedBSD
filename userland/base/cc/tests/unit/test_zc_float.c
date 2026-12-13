@@ -2463,6 +2463,24 @@ test_parse_hex(void)
 	check_hex_one("0001P0", ZC_FP_BINARY64, 0, BITS64(0x3ff00000, 0x00000000UL), ZC_FP_EXACT);
 	check_hex_one("0.0p0", ZC_FP_BINARY64, 0, 0, ZC_FP_EXACT);
 
+	/* The leading digit has one to four significant bits: 2 and 3 have two, 4 to 7 three, 8 to f four. */
+	check_hex_one("2p0", ZC_FP_BINARY64, 0, BITS64(0x40000000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("3p0", ZC_FP_BINARY64, 0, BITS64(0x40080000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("4p0", ZC_FP_BINARY64, 0, BITS64(0x40100000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("7p0", ZC_FP_BINARY64, 0, BITS64(0x401c0000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("8p0", ZC_FP_BINARY64, 0, BITS64(0x40200000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("fp0", ZC_FP_BINARY64, 0, BITS64(0x402e0000, 0x00000000UL), ZC_FP_EXACT);
+
+	/* Digits a to f in both cases: 0xa is 10 (1.25 * 8), 0xf.8 is 15.5 (1.9375 * 8). */
+	check_hex_one("ap0", ZC_FP_BINARY64, 0, BITS64(0x40240000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("AP0", ZC_FP_BINARY64, 0, BITS64(0x40240000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("F.8p0", ZC_FP_BINARY64, 0, BITS64(0x402f0000, 0x00000000UL), ZC_FP_EXACT);
+	check_hex_one("f.8P0", ZC_FP_BINARY64, 0, BITS64(0x402f0000, 0x00000000UL), ZC_FP_EXACT);
+
+	/* Long digit strings: 2 - 2^-63 is exact in x87 (all 63 fraction bits set), and 1 + 2^-112 in binary128 (the last fraction bit). */
+	check_hex_one("1.fffffffffffffffep0", ZC_FP_X87_80, 0x3fff, BITS64(0xffffffff, 0xffffffffUL), ZC_FP_EXACT);
+	check_hex_one("1.0000000000000000000000000001p0", ZC_FP_BINARY128, BITS64(0x3fff0000, 0x00000000UL), 1, ZC_FP_EXACT);
+
 	/* The smallest subnormal binary64 is exact; half of it ties to even, which is zero. */
 	check_hex_one("1p-1074", ZC_FP_BINARY64, 0, 1, ZC_FP_EXACT);
 	check_hex_one("1p-1075", ZC_FP_BINARY64, 0, 0, ZC_FP_INEXACT | ZC_FP_UNDERFLOW);

@@ -2422,7 +2422,9 @@ hex_float_mantissa(
 	int digit;
 	int seen_point;
 
+	/* Starts with no digit placed, and the exponent expected at the start until the digits say where they end. */
 	memset(significand, 0, sizeof(*significand));
+	*end = 0;
 	placed = 0;
 	digit_count = 0;
 	seen_point = 0;

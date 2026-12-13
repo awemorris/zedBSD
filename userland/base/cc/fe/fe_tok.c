@@ -2143,7 +2143,7 @@ ucn_is_forbidden(
 /*
  * Writes a code point as UTF-8 and returns the number of bytes, one to four.
  *
- * Values referenced: RFC 3629 section 3 (the table of the byte layouts).
+ * Values referenced: RFC 3629 (the byte layouts of UTF-8).
  */
 static unsigned
 encode_utf8(
