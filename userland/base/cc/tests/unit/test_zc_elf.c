@@ -1264,6 +1264,22 @@ test_form_relocs(void)
 	CHECK_U64(reloc.type, 0x0d);
 	CHECK_I64(reloc.addend, 0);
 
+	/* A type with the high bit set is the whole low byte of r_info: bytes e0 0c 0b 0a read little endian are 0x0a0b0ce0. */
+	memset(bytes, 0, sizeof(bytes));
+	bytes[4] = 0xe0;
+	bytes[5] = 0x0c;
+	bytes[6] = 0x0b;
+	bytes[7] = 0x0a;
+	zc_elf_get_rel_form(&test_forms[0], bytes, 0, &reloc);
+	CHECK_U64(reloc.symbol, 0x0a0b0cUL);
+	CHECK_U64(reloc.type, 0xe0);
+	memset(bytes, 0xee, sizeof(bytes));
+	zc_elf_put_rel_form(&test_forms[0], bytes, 0, &reloc);
+	CHECK(bytes[4] == 0xe0);
+	CHECK(bytes[5] == 0x0c);
+	CHECK(bytes[6] == 0x0b);
+	CHECK(bytes[7] == 0x0a);
+
 	/* An addend that does not fit a signed word is written as its low 32 bits and read back sign-extended. */
 	reloc.addend = (int64_t)2147483647L + 1;
 	memset(bytes, 0xee, sizeof(bytes));
