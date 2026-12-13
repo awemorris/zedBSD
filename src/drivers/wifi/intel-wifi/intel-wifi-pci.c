@@ -12,8 +12,11 @@
  * the row names (the second generation of the AX211, with one image and its
  * PNVM, or the first generation of the 8265, with its initialization and
  * runtime images), runs the firmware epochs and connects the device to the
- * network interface and to the common WLAN layer.  The scan trace switch
- * below adds debug-level scan lines; it is off in the product build.
+ * network interface and to the common WLAN layer.  The data ring refuses a
+ * frame of WLAN_RADIO_TX_YIELD a few slots before it is full, so the frames
+ * of senders that do not send again find room behind a busy TCP connection.
+ * The scan trace switch below adds debug-level scan lines; it is off in the
+ * product build.
  */
 
 #include "intel-wifi-internal.h"
@@ -9762,11 +9765,19 @@ iwifi_pci_tx_submit(
 			ring_was_empty = 1;
 	}
 
-	/* Queues the frame on the ring. */
+	/*
+	 * Queues the frame on the ring.  The data ring keeps its last slots
+	 * from a frame whose sender sends it again: a refusal leaves the ring
+	 * as it was and costs that sender only time.
+	 */
 	if (ring_index == IWIFI_RING_DATA) {
-		result = drv_intel_wifi_tx_ring_submit(&controller->data_ring,
-						       request, now_us,
-						       timeout_us, &handle);
+		result = drv_intel_wifi_tx_ring_admit(&controller->data_ring,
+						      request->yield != 0U);
+		if (result == INTEL_WIFI_TX_RING_OK) {
+			result = drv_intel_wifi_tx_ring_submit(
+				&controller->data_ring, request, now_us,
+				timeout_us, &handle);
+		}
 	} else {
 		result = drv_intel_wifi_tx_path_submit(&controller->tx_path,
 						       request, now_us,
@@ -14157,6 +14168,8 @@ iwifi_radio_frame_transmit(
 		tx.length = request->length;
 		tx.encrypted = request->encrypted;
 		tx.key_index = request->key_index;
+		if ((request->flags & WLAN_RADIO_TX_YIELD) != 0U)
+			tx.yield = 1U;
 		if (controller->selected_metadata.channel > 14U)
 			tx.band_5ghz = 1U;
 		else

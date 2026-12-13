@@ -112,7 +112,15 @@ enum wlan_radio_key_kind {
  * (queue it for the hardware), not when the frame must have been sent.
  * tid is the traffic identifier of a QoS data frame (0-7) and
  * WLAN_TID_NONE for every other frame.
+ *
+ * flags holds WLAN_RADIO_TX_YIELD for a data frame whose sender sends its
+ * packet again when the radio refuses it (PACKET_BUF_TX_RETRIED): a radio
+ * may refuse such a frame (EBUSY) a little before its queue is full, so the
+ * last places stay for frames whose senders do not send again.  A radio
+ * that does not look at flags treats every frame alike.
  */
+#define WLAN_RADIO_TX_YIELD 0x01U
+
 struct wlan_radio_tx_request {
 	uint64_t generation;
 	uint64_t cookie;
@@ -123,7 +131,8 @@ struct wlan_radio_tx_request {
 	uint8_t encrypted;
 	uint8_t key_index;
 	uint8_t tid;
-	uint8_t reserved[5];
+	uint8_t flags;
+	uint8_t reserved[4];
 	const uint8_t *frame;
 	size_t length;
 };
