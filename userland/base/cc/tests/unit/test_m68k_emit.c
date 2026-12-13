@@ -247,6 +247,22 @@ mem_indexed(
 	return cg_opd_mem(base, index, scale, disp, 4);
 }
 
+/* Returns a memory operand with a base register, and an index register of scale 4 when there is one, added to what it names. */
+static struct cg_operand
+with_base(
+	struct cg_operand operand,
+	cg_reg base,
+	cg_reg index)
+{
+	/* The registers are added to the symbol the operand names. */
+	operand.u.mem.base = base;
+	operand.u.mem.index = index;
+	operand.u.mem.scale = 4;
+
+	/* Succeeded: the operand. */
+	return operand;
+}
+
 /*
  * Assembles text for m68k and decodes the code section it makes, instruction by instruction, with the
  * decoder written from the programmer's reference manual.
@@ -532,11 +548,16 @@ test_emit_moves(void)
 		"\tmove.b\t#5, (%a0)",
 		"\tmove.l\t(4,%a0,%d1.l*4), %d0",
 		"\tmove.l\t(-8,%a1,%a2.l*1), %d0",
+		"\tmove.l\t4096, %d0",
+		"\tmove.l\t%d0, 65536",
+		"\tmove.l\t0, %d0",
 		"\tmovea.l\t%d0, %a0",
 		"\tmovea.l\t#5, %a1",
 		"\tmovea.l\t%d0, %sp",
 		"\tmovea.w\t4(%a6), %a1",
 		"\tmovea.l\t4(%a6), %a2",
+		"\tmovea.w\t%d1, %a0",
+		"\tmovea.l\t#5, %a0",
 		"\tmoveq\t#5, %d0",
 		"\tmoveq\t#-128, %d1",
 		"\tlea\t-8(%a6), %a0",
@@ -575,6 +596,9 @@ test_emit_moves(void)
 	add2(block, M68K_MOVE, imm(5), mem(M68K_A0, 0, 1));
 	add2(block, M68K_MOVE, mem_indexed(M68K_A0, M68K_D1, 4, 4), reg4(M68K_D0));
 	add2(block, M68K_MOVE, mem_indexed(M68K_A1, M68K_A2, 1, -8), reg4(M68K_D0));
+	add2(block, M68K_MOVE, cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 4096, 4), reg4(M68K_D0));
+	add2(block, M68K_MOVE, reg4(M68K_D0), cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 65536, 4));
+	add2(block, M68K_MOVE, cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 0, 4), reg4(M68K_D0));
 
 	/* A move into an address register is movea whichever opcode the lowering used; the word source is sign extended. */
 	add2(block, M68K_MOVE, reg4(M68K_D0), reg4(M68K_A0));
@@ -582,6 +606,8 @@ test_emit_moves(void)
 	add2(block, M68K_MOVEA, reg4(M68K_D0), reg4(M68K_A7));
 	add2(block, M68K_MOVEA, mem(M68K_A6, 4, 2), reg4(M68K_A1));
 	add2(block, M68K_MOVEA, mem(M68K_A6, 4, 4), reg4(M68K_A2));
+	add2(block, M68K_MOVEA, reg(M68K_D1, 2), reg4(M68K_A0));
+	add2(block, M68K_MOVEA, cg_opd_imm(5, 2), reg4(M68K_A0));
 	add2(block, M68K_MOVEQ, imm(5), reg4(M68K_D0));
 	add2(block, M68K_MOVEQ, imm(-128), reg4(M68K_D1));
 
@@ -850,6 +876,10 @@ test_emit_control(void)
 		"\tmovem.l\t%d0/%d2/%d4, -12(%a6)",
 		"\tmovem.l\t%a2, -4(%a6)",
 		"\tmovem.l\t%d7/%a2-%a4, -16(%a6)",
+		"\tmovem.l\t%a0, -4(%a6)",
+		"\tmovem.l\t%d7/%a0, -8(%a6)",
+		"\tmovem.l\t%d0-%d1, -8(%a6)",
+		"\tmovem.l\t%d0-%d7/%a0-%a6, -60(%a6)",
 		"\tsuba.l\t#8, %sp",
 		"\tadda.l\t#8, %sp",
 		"\tadda.l\t#0, %sp",
@@ -903,6 +933,10 @@ test_emit_control(void)
 	add2(block, M68K_MOVEM, imm(0x15), mem(M68K_A6, -12, 4));
 	add2(block, M68K_MOVEM, imm(0x400), mem(M68K_A6, -4, 4));
 	add2(block, M68K_MOVEM, imm(0x1c80), mem(M68K_A6, -16, 4));
+	add2(block, M68K_MOVEM, imm(0x100), mem(M68K_A6, -4, 4));
+	add2(block, M68K_MOVEM, imm(0x180), mem(M68K_A6, -8, 4));
+	add2(block, M68K_MOVEM, imm(0x3), mem(M68K_A6, -8, 4));
+	add2(block, M68K_MOVEM, imm(0x7fff), mem(M68K_A6, -60, 4));
 
 	/* The adjustment of the stack pointer, which sets no flag in either direction. */
 	add1(block, M68K_SP_ADJUST, imm(-8));
@@ -913,6 +947,29 @@ test_emit_control(void)
 	add2(block, M68K_BCC, imm(M68K_CC_EQ), cg_opd_block(0));
 	add1(block, M68K_RTS, imm(0));
 	expect_text("control", &fx, expected);
+	fixture_close(&fx);
+}
+
+/* Checks the register list of all sixteen registers: a7 is written as a7 (the decoder names it sp, so it is only assembled). */
+static void
+test_emit_movem_all(void)
+{
+	static const char *const expected[] = {
+		".L@.0:",
+		"\tmovem.l\t%d0-%d7/%a0-%a7, -64(%a6)",
+		"\tmovem.l\t-64(%a6), %d0-%d7/%a0-%a7",
+		"\trts",
+		NULL
+	};
+	struct emit_fixture fx;
+	struct cg_block *block;
+
+	fixture_open(&fx);
+	block = cg_block_new(&fx.func);
+	add2(block, M68K_MOVEM, imm(0xffff), mem(M68K_A6, -64, 4));
+	add2(block, M68K_MOVEM, mem(M68K_A6, -64, 4), imm(0xffff));
+	add1(block, M68K_RTS, imm(0));
+	expect_text_with("movem all", &fx, expected, 0);
 	fixture_close(&fx);
 }
 
@@ -934,6 +991,8 @@ test_emit_symbols(void)
 		"\tlea\tsym_d, %a0",
 		"\tlea\tsym_d+8, %a0",
 		"\tmove.l\t#sym_g, %d0",
+		"\tmove.l\t(sym_d,%a0), %d0",
+		"\tmove.l\t(sym_d+4,%a0,%d1.l*4), %d0",
 		"\trts",
 		NULL
 	};
@@ -960,6 +1019,8 @@ test_emit_symbols(void)
 	add2(block, M68K_LEA, cg_opd_symmem(data, 0, CG_REF_PCREL, 4), reg4(M68K_A0));
 	add2(block, M68K_LEA, cg_opd_symmem(data, 8, CG_REF_PCREL, 4), reg4(M68K_A0));
 	add2(block, M68K_MOVE, cg_opd_sym(fx.call_symbol + 1, 0, CG_REF_PCREL), reg4(M68K_D0));
+	add2(block, M68K_MOVE, with_base(cg_opd_symmem(data, 0, CG_REF_PCREL, 4), M68K_A0, CG_REG_NONE), reg4(M68K_D0));
+	add2(block, M68K_MOVE, with_base(cg_opd_symmem(data, 4, CG_REF_PCREL, 4), M68K_A0, M68K_D1), reg4(M68K_D0));
 	add1(block, M68K_RTS, imm(0));
 	expect_text("symbols", &fx, expected);
 	fixture_close(&fx);
@@ -979,6 +1040,12 @@ test_emit_float(void)
 		"\tfmove.l\t%fp0, %d0",
 		"\tfmove.l\t#5, %fp0",
 		"\tfmove.x\t%fp1, %fp0",
+		"\tfmove.x\t%fp7, %fp0",
+		"\tfmove.d\t%fp7, -8(%a6)",
+		"\tfmove.b\t-8(%a6), %fp0",
+		"\tfmove.w\t-8(%a6), %fp0",
+		"\tfmove.b\t%d0, %fp0",
+		"\tfmove.w\t%d0, %fp0",
 		"\tfmove.l\t%fpcr, %d0",
 		"\tfmove.l\t%d0, %fpcr",
 		"\tfadd.d\t-8(%a6), %fp0",
@@ -1023,6 +1090,12 @@ test_emit_float(void)
 	add2(block, M68K_FMOVE, reg4(M68K_FP0), reg4(M68K_D0));
 	add2(block, M68K_FMOVE, imm(5), reg4(M68K_FP0));
 	add2(block, M68K_FMOVE, reg4(M68K_FP1), reg4(M68K_FP0));
+	add2(block, M68K_FMOVE, reg4(M68K_FP7), reg4(M68K_FP0));
+	add2(block, M68K_FMOVE, reg4(M68K_FP7), mem(M68K_A6, -8, 8));
+	add2(block, M68K_FMOVE, mem(M68K_A6, -8, 1), reg4(M68K_FP0));
+	add2(block, M68K_FMOVE, mem(M68K_A6, -8, 2), reg4(M68K_FP0));
+	add2(block, M68K_FMOVE, reg(M68K_D0, 1), reg4(M68K_FP0));
+	add2(block, M68K_FMOVE, reg(M68K_D0, 2), reg4(M68K_FP0));
 	add2(block, M68K_FMOVE_FPCR, reg4(M68K_FPCR), reg4(M68K_D0));
 	add2(block, M68K_FMOVE_FPCR, reg4(M68K_D0), reg4(M68K_FPCR));
 
@@ -1486,6 +1559,7 @@ main(void)
 	test_emit_arithmetic();
 	test_emit_conditions();
 	test_emit_control();
+	test_emit_movem_all();
 	test_emit_symbols();
 	test_emit_float();
 	test_emit_jump_table();

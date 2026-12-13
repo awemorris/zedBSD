@@ -1164,7 +1164,6 @@ m68k_emit_float(
 	unsigned operation;
 	unsigned predicate;
 	int first_is_float;
-	int second_is_float;
 
 	/* Picks the line by the opcode. */
 	switch (inst->opcode) {
@@ -1174,18 +1173,11 @@ m68k_emit_float(
 		if (inst->op[0].kind == CG_OPD_REG)
 			first_is_float = m68k_is_float_register(inst->op[0].u.reg);
 
-		second_is_float = 0;
-		if (inst->op[1].kind == CG_OPD_REG)
-			second_is_float = m68k_is_float_register(inst->op[1].u.reg);
-
 		other = &inst->op[0];
 		if (first_is_float)
 			other = &inst->op[1];
 
-		suffix = "x";
-		if (!first_is_float || !second_is_float)
-			suffix = m68k_float_suffix(other);
-
+		suffix = m68k_float_suffix(other);
 		m68k_emit_line2(func, module, out, "fmove", NULL, suffix, &inst->op[0], &inst->op[1]);
 		break;
 

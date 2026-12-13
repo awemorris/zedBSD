@@ -690,9 +690,24 @@ test_frame_outgoing_area(void)
 		"0: RTS $0",
 		NULL
 	};
+	static const char *const expected_first[] = {
+		"0: LINK %a6.4, $-16",
+		"0: JSR $g, $16, $0",
+		"0: UNLK %a6.4",
+		"0: RTS $0",
+		NULL
+	};
 	struct frame_fixture fx;
 	struct cg_block *block;
 	uint32_t slot;
+
+	/* A call that is the very first instruction of the function is counted as well. */
+	fixture_open(&fx);
+	block = cg_block_new(&fx.func);
+	add_call(&fx, block, 16);
+	add1(block, M68K_RTS, cg_opd_imm(0, 4));
+	expect_frame("call first", &fx, expected_first);
+	fixture_close(&fx);
 
 	fixture_open(&fx);
 	block = cg_block_new(&fx.func);
