@@ -97,6 +97,7 @@ static int gen_function_entry(struct fe_irgen *gen);
 static void gen_function_exit(struct fe_irgen *gen);
 static int gen_compound(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_local_declaration(struct fe_irgen *gen, const struct fe_local_decl *decl);
+static int gen_initialization(struct fe_irgen *gen, struct fe_symbol *symbol, const struct fe_init *init);
 static int gen_return(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static ir_vreg convert_scalar(struct fe_irgen *gen, struct ir_operand value, const struct fe_type *from, const struct fe_type *to);
 static void branch_to(struct fe_irgen *gen, struct ir_block *target);
@@ -113,7 +114,7 @@ static int gen_label(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_break_continue(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static struct ir_block *label_block(struct fe_irgen *gen, struct fe_symbol *label);
 static void sort_switch_cases(struct ir_switch *table);
-ZC_STUB_STATIC static int gen_compound_literal(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_compound_literal(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 ZC_STUB_STATIC static int gen_vla_declaration(struct fe_irgen *gen, struct fe_symbol *symbol);
 ZC_STUB_STATIC static int gen_vla_sizeof(struct fe_irgen *gen, const struct fe_type *type, struct fe_value *value);
 ZC_STUB_STATIC static void gen_vla_scope_exit(struct fe_irgen *gen, ir_vreg saved_stack);
@@ -3402,7 +3403,43 @@ gen_local_declaration(
 	const struct fe_local_decl *decl)
 {
 	struct fe_symbol *symbol;
-	const struct fe_init *init;
+	int status;
+
+	symbol = decl->symbol;
+
+	/* Only an automatic object has anything to do here. */
+	if (symbol->kind != FE_SYM_OBJECT)
+		return 0;
+
+	if (symbol->linkage != FE_LINK_NONE || symbol->storage == FE_SC_STATIC || symbol->storage == FE_SC_EXTERN)
+		return 0;
+
+	/* The object lives in a slot of its own, which an object with no initializer has to itself. */
+	local_slot(gen, symbol);
+	if (decl->init == NULL)
+		return 0;
+
+	status = gen_initialization(gen, symbol, decl->init);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the object is initialized. */
+	return 0;
+}
+
+/*
+ * Generates the stores of an initializer into the slot of an automatic object.
+ *
+ * The slot is made on first use.  The parts the initializer does not name are
+ * zero, strings are copied, and each scalar part is stored where the
+ * initializer put it, in offset order.
+ */
+static int
+gen_initialization(
+	struct fe_irgen *gen,
+	struct fe_symbol *symbol,
+	const struct fe_init *init)
+{
 	const struct fe_init_item *item;
 	const struct fe_init_string *string;
 	struct fe_value target;
@@ -3421,20 +3458,8 @@ gen_local_declaration(
 	int is_volatile;
 	int status;
 
-	symbol = decl->symbol;
-
-	/* Only an automatic object has anything to do here. */
-	if (symbol->kind != FE_SYM_OBJECT)
-		return 0;
-
-	if (symbol->linkage != FE_LINK_NONE || symbol->storage == FE_SC_STATIC || symbol->storage == FE_SC_EXTERN)
-		return 0;
-
 	/* The object lives in a slot of its own. */
 	slot = local_slot(gen, symbol);
-	init = decl->init;
-	if (init == NULL)
-		return 0;
 
 	base = emit_slot_address(gen, slot);
 	align = fe_type_align(gen->ctx, symbol->type);
@@ -4045,18 +4070,48 @@ sort_switch_cases(
 	}
 }
 
-/* Generates a compound literal's object (C99) */
-ZC_STUB_STATIC static int
+/*
+ * Generates a compound literal inside a function (C99 6.5.2.5).
+ *
+ * The literal's object is automatic: its slot is initialized each time the
+ * expression is evaluated, and the slot is one for the whole function, so a
+ * literal reached again by a loop or a goto reuses the same object (6.5.2.5
+ * example 8).  The value is the address of the slot.
+ */
+static int
 gen_compound_literal(
 	struct fe_irgen *gen,
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_symbol *object;
+	struct ir_operand address;
+	enum ir_type ir_type;
+	unsigned align;
+	uint32_t slot;
+	int is_volatile;
+	int status;
 
-	ZC_STUB();
+	object = expr->literal_object;
+
+	/* A literal outside every function was replaced by the name of its object when it was typed. */
+	if (object == NULL || expr->init == NULL || object->storage == FE_SC_STATIC)
+		zc_internal_error(__FILE__, __LINE__, "a compound literal that is not in a function reached the code generator");
+
+	/* Stores the initial values into the slot. */
+	status = gen_initialization(gen, object, expr->init);
+	if (status != 0)
+		return -1;
+
+	/* The value is the object, as the name of an automatic object is. */
+	slot = local_slot(gen, object);
+	address = emit_slot_address(gen, slot);
+	ir_type = fe_type_ir(gen->ctx, object->type);
+	align = fe_type_align(gen->ctx, object->type);
+	is_volatile = type_is_volatile(object->type);
+	set_address(value, address, ir_type, 0, align, is_volatile);
+
+	/* Succeeded: the address of the object. */
 	return 0;
 }
 

@@ -129,7 +129,7 @@ static int pointers_compatible_ignoring_quals(const struct fe_type *left, const 
 static int qualifiers_contain(unsigned outer, unsigned inner);
 static void mark_address_taken(struct fe_expr *expr);
 static const struct fe_type *implicit_function_type(struct fe_ctx *ctx);
-ZC_STUB_STATIC static struct fe_expr *sema_compound_literal(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_compound_literal(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_generic(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_alignof(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_func_name(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -3285,17 +3285,62 @@ implicit_function_type(
 	return type;
 }
 
-/* Types a compound literal (C99 6.5.2.5) */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Types a compound literal (C99 6.5.2.5).
+ *
+ * The literal is an lvalue of the type its initializer completed.  Outside
+ * every function its object has static storage and internal linkage, and the
+ * object is defined here under a name of its own, ".compound.N" in the order
+ * the literals are met; the expression then names that object, so that its
+ * address is an address constant.  Inside a function the object is automatic
+ * and the code generator initializes it where the expression is evaluated.
+ *
+ * Values referenced: [C99] 6.5.2.5p4 (the type of the literal), p5 (an
+ * lvalue), p6 (static storage outside the body of a function).
+ */
+static struct fe_expr *
 sema_compound_literal(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	struct fe_symbol *object;
+	struct fe_expr *node;
+	struct zc_buf name;
+	unsigned long errors_before;
+	int status;
 
-	ZC_STUB();
-	return NULL;
+	object = expr->literal_object;
+	expr->type = object->type;
+	expr->is_lvalue = 1;
+
+	/* Inside a function the literal is the object of a slot, made when the code is generated. */
+	if (object->storage != FE_SC_STATIC)
+		return expr;
+
+	/* Outside every function the object is data of the module, under a name of its own. */
+	zc_buf_init(&name);
+	zc_buf_printf(&name, ".compound.%lu", ctx->compound_literal_count);
+	ctx->compound_literal_count++;
+	object->name = pp_intern(ctx->pp, (const char *)name.data, name.length);
+	zc_buf_free(&name);
+
+	/* Defines the data unless only the syntax is wanted. */
+	if (ctx->options->syntax_only == 0 && ctx->options->no_codegen == 0) {
+		errors_before = ctx->diag->error_count;
+		status = fe_irgen_object(ctx, object, expr->init);
+		if (status != 0 || ctx->diag->error_count != errors_before) {
+			node = fe_sema_error(ctx, &expr->loc);
+			return node;
+		}
+	}
+
+	/* From here on the expression names the object. */
+	expr->kind = FE_E_IDENT;
+	expr->name = object->name;
+	expr->symbol = object;
+
+	/* Succeeded: the typed literal. */
+	return expr;
 }
 
 /* Selects a _Generic association (C11 6.5.1.1) */
