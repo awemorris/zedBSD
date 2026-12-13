@@ -664,7 +664,9 @@ test_init_target_images(void)
 		{ "static int w[] = L\"ab\";", "w", 12, 12, { 0x61, 0, 0, 0, 0x62, 0, 0, 0, 0, 0, 0, 0 } },
 		{ "static struct { unsigned a:3; unsigned b:5; unsigned c:9; } s = { 5, 17, 300 };", "s", 4, 4, { 0x8d, 0x2c, 1, 0 } },
 		{ "static struct { unsigned a:17; unsigned b:17; } s = { 0x1ffff, 0x15555 };", "s", 8, 8, { 0xff, 0xff, 1, 0, 0x55, 0x55, 1, 0 } },
-		{ "static union { int i; char c[4]; } u = { 0x01020304 };", "u", 4, 4, { 4, 3, 2, 1 } }
+		{ "static union { int i; char c[4]; } u = { 0x01020304 };", "u", 4, 4, { 4, 3, 2, 1 } },
+		{ "struct S { int a; int m; };\nstatic int *pm = &((struct S *)0)->m;", "pm", 4, 4, { 4, 0, 0, 0 } },
+		{ "static char *c = (char *)8 + 1;", "c", 4, 4, { 9, 0, 0, 0 } }
 	};
 	static const struct image_case big32[] = {
 		{ "static int a = 0x01020304;", "a", 4, 4, { 1, 2, 3, 4 } },
@@ -676,7 +678,9 @@ test_init_target_images(void)
 		{ "static char *offs = (char *)0 + 3;", "offs", 4, 4, { 0, 0, 0, 3 } },
 		{ "static int w[] = L\"ab\";", "w", 12, 12, { 0, 0, 0, 0x61, 0, 0, 0, 0x62, 0, 0, 0, 0 } },
 		{ "static struct { unsigned a:3; unsigned b:5; unsigned c:9; } s = { 5, 17, 300 };", "s", 4, 4, { 0xb1, 0x96, 0, 0 } },
-		{ "static union { int i; char c[4]; } u = { 0x01020304 };", "u", 4, 4, { 1, 2, 3, 4 } }
+		{ "static union { int i; char c[4]; } u = { 0x01020304 };", "u", 4, 4, { 1, 2, 3, 4 } },
+		{ "struct S { int a; int m; };\nstatic int *pm = &((struct S *)0)->m;", "pm", 4, 4, { 0, 0, 0, 4 } },
+		{ "static char *c = (char *)8 + 1;", "c", 4, 4, { 0, 0, 0, 9 } }
 	};
 	static const struct image_case ppc32_only[] = {
 		{ "static struct { unsigned a:17; unsigned b:17; } s = { 0x1ffff, 0x15555 };", "s", 8, 8, { 0xff, 0xff, 0x80, 0, 0xaa, 0xaa, 0x80, 0 } }
@@ -688,7 +692,8 @@ test_init_target_images(void)
 	};
 	static const struct image_case ppc64_only[] = {
 		{ "static void *fixed = (void *)0x1000;", "fixed", 8, 8, { 0, 0, 0, 0, 0, 0, 0x10, 0 } },
-		{ "static long a = 0x0102030405060708L;", "a", 8, 8, { 1, 2, 3, 4, 5, 6, 7, 8 } }
+		{ "static long a = 0x0102030405060708L;", "a", 8, 8, { 1, 2, 3, 4, 5, 6, 7, 8 } },
+		{ "struct S { int a; int m; };\nstatic int *pm = &((struct S *)0)->m;", "pm", 8, 8, { 0, 0, 0, 0, 0, 0, 0, 4 } }
 	};
 	static const struct reloc_case names32[] = {
 		{ 0, ".str.", 0 },
