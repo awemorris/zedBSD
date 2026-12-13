@@ -120,14 +120,16 @@ struct mt792x_remap_window {
  * every other address: the L1 field selects the L2 block whose base is
  * l2_window, l2_register (a BAR offset) receives the whole address, and the
  * word is read at l1_window (mt792x-remap.h).  l1_restore nonzero: every
- * remapped access puts the L1 remap register back to the value it held
- * before it, inside the same locked sequence (connac3; the reference
- * driver restores it before its next translated access), so it is never
- * cached; the L2 register is only written, never read or restored (the
- * reference never reads it, and its value matters only while the L1 field
- * selects the L2 block).  Zero: the L1 selection is cached and written
- * only when it changes (connac2).  One instance is constant data owned by
- * the device table.
+ * remapped access, L1 or L2, puts the L1 remap register back to the value
+ * it held before it, inside the same locked sequence (connac3), so it is
+ * never cached.  The reference driver restores L1 before its next
+ * translated access after an L1 access only; after an L2 access it writes
+ * the saved L1 value into the L2 register and leaves L1 selecting the L2
+ * block, which this driver does not copy.  The L2 register is only
+ * written, never read or restored (the reference never reads it, and its
+ * value matters only while the L1 field selects the L2 block).  Zero:
+ * the L1 selection is cached and written only when it changes (connac2).
+ * One instance is constant data owned by the device table.
  */
 struct mt792x_remap_layout {
 	uint32_t bar_size;

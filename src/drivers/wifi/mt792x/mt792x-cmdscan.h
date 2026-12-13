@@ -117,14 +117,14 @@ struct mt792x_channel_info {
  * information elements).  Answer NONE: completion is the scan-done event.
  *
  * Connac3: unified SCAN_REQ, {seq | (band_index << 7) (8 bits), bss_index,
- * le16 count of the TLVs that follow (5; the reference's TLV helper counts
- * the TLVs in these two bytes)}, then the TLVs SCAN_REQ (type 1 and two
- * probes when active, 0 and 0 when passive; function split scan; dwell
- * times 0), SSID (wildcard type bit 0, no SSID entries), BSSID
- * (broadcast), CHANNEL (type "specified", one channel {band 1 for 2.4 GHz
- * or 2 for 5 GHz, number}), MISC (no random address); no IE TLV (as
- * connac2).  Answer kind PAYLOAD; completion is the unified scan-done
- * event.
+ * le16 count of the TLVs that follow (the reference's TLV helper counts
+ * the TLVs in these two bytes; 5 for the TLVs below)}, then the TLVs
+ * SCAN_REQ (type 1 and two probes when active, 0 and 0 when passive;
+ * function split scan; dwell times 0), SSID (wildcard type bit 0, no SSID
+ * entries), BSSID (broadcast), CHANNEL (type "specified", one channel
+ * {band 1 for 2.4 GHz or 2 for 5 GHz, number}), MISC (no random address);
+ * no IE TLV (as connac2).  Answer kind PAYLOAD; completion is the unified
+ * scan-done event.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (mt7925_mcu_hw_scan), mt7925/mcu.h (struct scan_*_tlv)

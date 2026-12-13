@@ -29,15 +29,13 @@
  * answer because the command's sequence number stays parked
  * (mt792x-hw.h, sequence numbers).
  *
- * Connac3 answers: the firmware answers every unified command.  The driver
- * reads the echoed command number and status (answer kind UNI_STATUS) only
- * for the device information, BSS information and station record commands
- * (mt792x-cmdbss.h), as the reference driver does; a connac3 builder of any
- * other unified set command reports answer kind PAYLOAD, so the answer is
- * matched by its sequence number alone and its status is not read.
- *
- * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt7925/mcu.c (mt7925_mcu_parse_response).
+ * Connac3 answers: the firmware answers every unified command whose option
+ * asks for an acknowledgement.  The driver reads the echoed command number
+ * and status (answer kind UNI_STATUS) only for the device information, BSS
+ * information and station record commands (mt792x-cmdbss.h); a connac3
+ * builder of any other unified set command reports answer kind PAYLOAD, so
+ * the answer is matched by its sequence number alone and its status is not
+ * read (see drv_mt792x_cmd_rts_threshold_build() for the source).
  */
 
 #ifndef KERN_DRIVERS_MT792X_CMDFW_H
@@ -242,12 +240,15 @@ int drv_mt792x_cmd_efuse_read_parse(enum mt792x_gen gen, uint32_t offset,
  *
  * Connac3: unified BAND_CONFIG, RTS-threshold tag, band index 0, the length
  * threshold bytes and a packet threshold of 2; answer kind PAYLOAD (see
- * the head of this file; the reference driver waits for the answer).
+ * the head of this file; the reference driver waits for the answer and,
+ * as for every unified command other than device information, BSS
+ * information, station record, offload and suspend, reads neither the
+ * echoed command number nor the status).
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt76_connac_mcu.c (mt76_connac_mcu_set_rts_thresh,
  * mt76_connac2_mcu_fill_message) and mt7925/mcu.c
- * (mt7925_mcu_set_rts_thresh).
+ * (mt7925_mcu_set_rts_thresh, mt7925_mcu_parse_response).
  */
 int drv_mt792x_cmd_rts_threshold_build(enum mt792x_gen gen, uint32_t bytes,
 	uint8_t *out, size_t capacity, size_t *length,

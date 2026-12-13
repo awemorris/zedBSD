@@ -74,9 +74,9 @@ struct mt792x_dev_info {
  * (drv_mt792x_devices_band_index() or a grant's; connac2 always 0) and
  * own_address the station's MAC address; connac3 uses both (BASIC and MLD
  * TLVs), connac2 ignores them.  security is MT792X_BSS_SECURITY_OPEN until
- * the first key of the connection is installed and
- * MT792X_BSS_SECURITY_CCMP from then on (connac3 SEC TLV; connac2 ignores
- * it).
+ * the connection's first key, and MT792X_BSS_SECURITY_CCMP from the BSS
+ * information sent just before that key onward (connac3 SEC TLV; connac2
+ * ignores it).
  */
 struct mt792x_bss_info {
 	uint8_t active;
@@ -204,10 +204,12 @@ int drv_mt792x_cmd_dev_info_build(enum mt792x_gen gen,
  * (1 Mbit/s) on 2.4 GHz, 15 (6 Mbit/s) on 5 GHz, see
  * drv_mt792x_txd_legacy_rate_code()), QBSS (qos), MLD ("no MLD": link id
  * 0xff, group id 0xff, own id bss_index + 32, remap 0xff, own_address),
- * IFS_TIME (slot 9 us valid), HE_BASIC and BSS_COLOR when he; when
- * connected, RLM and then 11V_MBSSID {max indicator 0, index 0,
- * transmitting BSS 0} (the values for an access point outside a
- * multiple-BSSID set, as the reference sends for one).
+ * IFS_TIME (slot 9 us valid), HE_BASIC and BSS_COLOR when he (BSS_COLOR
+ * {enable = 1 when connected and he_bss_color is nonzero, else 0; color =
+ * he_bss_color when connected, else 0}); when connected, RLM and then
+ * 11V_MBSSID {max indicator 0, index 0, transmitting BSS 0} (the values
+ * for an access point outside a multiple-BSSID set, as the reference sends
+ * for one).
  *
  * The connac3 RLM TLV (16 bytes) differs from connac2's: {control =
  * primary, center, center2 0, bandwidth code = width_code, tx streams =
@@ -217,10 +219,16 @@ int drv_mt792x_cmd_dev_info_build(enum mt792x_gen gen,
  * it has no short-slot byte, so the last three fields sit one byte earlier
  * than on connac2.
  *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mt7925.h (MODE_OPEN, MODE_WPA2_PSK), mt7925/mcu.h
+ * (CONNAC3_CIPHER_AES_CCMP, struct bss_rlm_tlv) and mt76_connac_mcu.h
+ * (PHY_TYPE_ERP_INDEX, PHY_TYPE_OFDM_INDEX).
+ *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (mt7925_mcu_add_bss_info_sta and its TLV functions,
- * mt7925_mcu_bss_rlm_tlv, mt7925_mcu_bss_sec_tlv), mt7925/mcu.h (struct
- * bss_rlm_tlv) and mt76_connac_mcu.c (mt76_connac_mcu_add_nested_tlv).
+ * mt7925_mcu_bss_rlm_tlv, mt7925_mcu_bss_sec_tlv,
+ * mt7925_mcu_bss_color_tlv) and mt76_connac_mcu.c
+ * (mt76_connac_mcu_add_nested_tlv).
  */
 int drv_mt792x_cmd_bss_info_build(enum mt792x_gen gen,
 	const struct mt792x_bss_info *info, uint8_t *out, size_t capacity,
@@ -260,7 +268,8 @@ int drv_mt792x_cmd_bss_info_build(enum mt792x_gen gen,
  * has_caps = 0 (state NONE, before association) still reads caps.band
  * (PHY type DSSS | ERP on 2.4 GHz, OFDM on 5 GHz; A-MPDU byte and length
  * 0) and caps.legacy_rates (RA legacy word), so the caller fills those two
- * fields, for example with drv_mt792x_caps_sta_legacy().
+ * fields, for example with drv_mt792x_caps_sta_legacy(); connac3 returns
+ * EINVAL for such a record whose caps.legacy_rates is 0.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (mt7925_mcu_sta_cmd, mt7925_mcu_sta_update and the TLV
