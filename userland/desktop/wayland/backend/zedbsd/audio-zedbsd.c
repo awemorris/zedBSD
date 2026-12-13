@@ -6,8 +6,7 @@
  */
 
 /*
- * The sound output's volume through audiod (ws100-p003, plan/ws100/
- * design.md section 3.3): one connection that says HELLO and SUBSCRIBE,
+ * The sound output's volume through audiod: one connection that says HELLO and SUBSCRIBE,
  * reads audiod's VOLUME_CHANGED reports as they come, and sends
  * DEVICE_VOLUME and FEEDBACK requests.  audiod's protocol is
  * userland/base/audiod/protocol.h.
@@ -38,7 +37,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* audiod's socket (a host test builds with another path; plan/ws100/tests/host-audio.sh). */
+/* audiod's socket (a host test builds with another path). */
 #ifndef AUDIO_SOCKET_PATH
 #define AUDIO_SOCKET_PATH AUDIOD_SOCKET_PATH
 #endif

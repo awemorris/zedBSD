@@ -6,7 +6,7 @@
  */
 
 /*
- * The desktop's view of the network (ws035-p013), over networkd.
+ * The desktop's view of the network, over networkd.
  *
  * A watch is one connection to networkd that asked SUBSCRIBE and stays
  * open: networkd writes the state on it at once and again whenever it
@@ -21,7 +21,7 @@
  * take what it found without waiting, so the caller's loop never stops for
  * the daemon.
  *
- * Fresh scans (ws089-p021) go on a third connection of their own, one
+ * Fresh scans go on a third connection of their own, one
  * frame each way like a request but beside it, so that a person's request
  * never waits behind a scan: while the compositor asks for scans, the
  * daemon is asked for them (WIFI_SCAN_START, renewed before its lease runs
@@ -76,7 +76,7 @@
  * watch is -1 while there is no watch; retry_ms is when one is tried
  * again.  request_fd is -1 while no request is outstanding.
  *
- * The scans' connection (ws089-p021): scan_wanted while the compositor
+ * The scans' connection: scan_wanted while the compositor
  * asks for scans, scan_leased while the daemon was last asked for them
  * (and not told to stop), scan_fd the frame outstanding on it (-1 for
  * none) with its opcode, ID and the time it is given up, scan_list_ms when
@@ -424,7 +424,7 @@ kl_backend_network_request(
 }
 
 /*
- * Asks the daemon for fresh scans, or no longer (ws089-p021).
+ * Asks the daemon for fresh scans, or no longer.
  */
 int
 kl_backend_network_set_scanning(
@@ -462,7 +462,7 @@ kl_backend_network_set_scanning(
 }
 
 /*
- * Sends a wired interface's configuration (ws089-p022) as the request
+ * Sends a wired interface's configuration as the request
  * LAN_CONFIGURE: the interface, a static one's address, netmask and router,
  * and the DNS servers named; the daemon checks the values.
  */
@@ -604,7 +604,7 @@ network_step(
 	if (network->request_fd >= 0)
 		(void)network_read_answer(network, &network->changed);
 
-	/* The scans asked for, beside the request (ws089-p021). */
+	/* The scans asked for, beside the request. */
 	network_scan_step(network, &network->changed);
 }
 
@@ -1313,12 +1313,12 @@ network_parse_state(
 
 	/*
 	 * Reads a state: the interfaces' lines, the Wi-Fi's and the default
-	 * route's.  The connection is the one the default route goes through
-	 * (BUG-189): the Wi-Fi's when the route goes through the radio and the
-	 * Wi-Fi is connected and online, else the other interface it goes
-	 * through.  A daemon that names no route has the connection chosen as
-	 * networkd chooses the route (ws005-p019 B3): the first other interface
-	 * online with an address, else a connected Wi-Fi.
+	 * route's.  The connection is the one the default route goes through:
+	 * the Wi-Fi's when the route goes through the radio and the Wi-Fi is
+	 * connected and online, else the other interface it goes through.  A
+	 * daemon that names no route has the connection chosen as networkd
+	 * chooses the route: the first other interface online with an address,
+	 * else a connected Wi-Fi.
 	 */
 
 	/* A reachable daemon with nothing known yet. */
@@ -1375,7 +1375,7 @@ network_parse_state(
 	/* The wired interface, whichever carries the connection. */
 	(void)snprintf(state->wired, sizeof(state->wired), "%s", wired);
 
-	/* The default route through the radio (the connection's, or the WLAN interface itself, BUG-169): a connected Wi-Fi carries the connection. */
+	/* The default route through the radio (the connection's, or the WLAN interface itself): a connected Wi-Fi carries the connection. */
 	routed = 0;
 	if (route[0] != '\0' && state->wifi_interface[0] != '\0') {
 		differs = strcmp(route, state->wifi_interface);
@@ -1511,7 +1511,7 @@ network_parse_interface(
 		return;
 	}
 
-	/* The WLAN interface while no connection names it is no wired connection either (BUG-169). */
+	/* The WLAN interface while no connection names it is no wired connection either. */
 	differs = strcmp(name, radio);
 	if (radio[0] != '\0' && differs == 0)
 		return;
@@ -1528,7 +1528,7 @@ network_parse_interface(
 /*
  * Reads the Wi-Fi's line, "wifi state=NAME interface=IF ssid=HEX radios=N
  * scan=N radio=IF"; radio (the WLAN interface even while no connection uses
- * it, BUG-169) is copied to the caller's radio, when given.
+ * it) is copied to the caller's radio, when given.
  */
 static void
 network_parse_wifi(

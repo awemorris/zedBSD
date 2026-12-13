@@ -6,7 +6,7 @@
  */
 
 /*
- * The mount table of zedBSD and Linux (ws188-p004, moved from the file
+ * The mount table of zedBSD and Linux (moved from the file
  * manager's mntent/mounts-mntent.c): the mntent table (MOUNTED), each file
  * system with files, the user's mounts before the system's trees (the
  * table is read twice).  The compositor reads it on its machine thread

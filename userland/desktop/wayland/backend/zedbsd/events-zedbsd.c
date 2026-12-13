@@ -6,9 +6,9 @@
  */
 
 /*
- * The system's events on zedBSD (ws132-p003): the compositor's backend
+ * The system's events on zedBSD: the compositor's backend
  * subscribes to /dev/system's POWER, LID, AC, BATTERY, INPUT and USB
- * classes (ws132-p002) and tells the compositor through the host's
+ * classes and tells the compositor through the host's
  * callbacks.
  *
  * The descriptor is opened nonblocking when the backend opens and joins
@@ -19,7 +19,7 @@
  *   - POWER's PRESS: power_button with the button the subject names,
  *     except a power button's release (events_power_release);
  *   - LID: lid_changed with the record's value (1 open, 0 closed);
- *   - a security key that came or went (ws199-p001): an INPUT record of a
+ *   - a security key that came or went: an INPUT record of a
  *     FIDO node (its detail's usage=f1d0:0001), or a USB record of a smart
  *     card slot (smartcardN: the slot, or its card): keys_changed, once a
  *     read;
@@ -67,7 +67,7 @@
 #define EVENTS_INPUT_DIRECTORY	"/dev/input"
 #define EVENTS_EVDEV_PREFIX	"event"
 
-/* A FIDO node's usage in an INPUT record's detail, and a smart card slot's subject (ws199-p001). */
+/* A FIDO node's usage in an INPUT record's detail, and a smart card slot's subject. */
 #define EVENTS_FIDO_USAGE	"usage=f1d0:0001"
 #define EVENTS_CARD_SUBJECT	"smartcard"
 
@@ -76,7 +76,7 @@
 
 /*
  * The time after a power button's press within which the next power
- * button's record is taken as its release (milliseconds, WS182).
+ * button's record is taken as its release (milliseconds).
  */
 #define EVENTS_RELEASE_MS	2000U
 
@@ -518,7 +518,7 @@ events_dispatch(
  * Tells whether a power button's record is the release of the press
  * before it.  The Dell firmware of the Latitude 5320 and 5330 tells the
  * press and the release alike (the EC's query 0x66 runs Notify (PBTN,
- * 0x80) on both edges, WS182 p001), so the record that follows a press
+ * 0x80) on both edges), so the record that follows a press
  * within EVENTS_RELEASE_MS is taken as its release.  A record later than
  * that, or after a release, is a new press.  Returns 1 for a release.
  */

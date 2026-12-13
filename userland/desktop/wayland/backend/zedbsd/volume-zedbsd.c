@@ -6,8 +6,8 @@
  */
 
 /*
- * The removable media on zedBSD (ws132-p004): volumed's list, read from
- * /run/volumed.sock (plan/ws132/phase004/phase.md V2).  The connection says
+ * The removable media on zedBSD: volumed's list, read from
+ * /run/volumed.sock.  The connection says
  * HELLO and keeps the volumes volumed reports (VOLUME and GONE lines, each
  * batch ended by DONE); a mount or an eject is a line with a request
  * number, answered by a RESULT line.  A volumed that is not running is not
