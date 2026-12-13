@@ -498,6 +498,296 @@ as their bring-up is not finished.
   and the WLAN layer logs each scan's summary and the records it dropped.
   Frames the parser or the decoder refused are logged either way.
 
+### 1.2.3 MediaTek MT792x Wi-Fi Driver
+
+[`src/drivers/wifi/mt792x/`](../../src/drivers/wifi/mt792x/)
+(`CONFIG_DRIVER_PCI_MT792X`, interfaces `wlan0`, `wlan1`, ...; manual page
+`mt792x(4)`) is a SoftMAC driver for the PCI Express Wi-Fi 6 and 6E adapters
+of MediaTek's MT792x family (the Wi-Fi 7 chips of the family are planned, see
+the table).  The common WLAN layer (`src/kern/net/wifi/`) runs the scan,
+the connection and the WPA2 handshakes; the driver turns them into firmware
+commands and passes 802.11 frames both ways.  The firmware of these chips has
+no supplicant of its own (Linux's `mt7921` and `mt7925` are SoftMAC drivers
+too), so nothing of the connection is offloaded except what the list below
+names.  The driver is off by default (`CONFIG_DRIVER_PCI_MT792X ?= n`, and no
+platform turns it on) and no adapter has run this code yet: everything below
+is checked by host tests of the pure modules and by builds, not on hardware.
+
+| Chip | PCI IDs | Generation | State | RAM firmware (`/lib/firmware/mediatek/`) |
+| --- | --- | --- | --- | --- |
+| MT7921 | 14c3:7961, 14c3:0608 | connac2 | enabled | `WIFI_RAM_CODE_MT7961_1.bin` |
+| MT7920 | 14c3:7920, or 14c3:7961 whose bound-option bit says MT7920 | connac2 | enabled | `WIFI_RAM_CODE_MT7961_1a.bin` |
+| MT7922 | 14c3:7922, 0b48:7922, 14c3:0616 | connac2 | enabled | `WIFI_RAM_CODE_MT7922_1.bin` |
+| MT7925 | 14c3:7925, 14c3:0717 | connac3 | row present, not enabled | `mt7925/WIFI_RAM_CODE_MT7925_1_1.bin` |
+| MT7927 | 14c3:7927, 14c3:6639, 14c3:0738 | connac3 | row present, not enabled, firmware not pinned | `mt7927/WIFI_RAM_CODE_MT6639_2_1.bin` |
+
+Each chip also loads a ROM patch file of the same family.  "Enabled" means
+attach goes on; for a row that is present but not enabled attach logs
+`mt792x: pci ... family NAME not enabled` and leaves the adapter alone.  A
+chip number the table does not list is refused with `chip 0x.... not
+supported`.  The MT7925 and MT7927 rows exist so that their differences from
+connac2 sit in the device table from the start, but their firmware start, their
+commands and their descriptors are not written yet: planned.
+
+- **Layers.**  Each layer knows only the one below it, and the files that do
+  not touch hardware are pure modules with host tests:
+  - `mt792x-pci.c`: the PCI function, the controller (lifecycle states
+    `ATTACHED`, `PUBLISHED`, `STARTING`, `RUNNING`, `STOPPING`, `RECOVERING`,
+    `STOPPED_FOR_RESTART`, `QUARANTINED`), power ownership, the chip reset,
+    the interrupt, the poll, and the network device and the WLAN station.
+  - `mt792x-radio.c`: the `struct wlan_radio_ops` of the WLAN layer (scan,
+    connection, keys, block ack, close) as MCU commands.
+    `mt792x-txrx.c`: the send path, the receive service and the transmit
+    watchdog.  `mt792x-recover.c`: the fatal latch and the stop order.
+  - `mt792x-fwload.c`: the firmware start.  `mt792x-fwimage.c`: reads a file
+    and accepts it by size and SHA-256.  `mt792x-mcuq.c`: the MCU transport.
+    `mt792x-dma.c`: ring memory and the DMA engine.  `mt792x-mmio.c`:
+    register access.
+  - `mt792x-devices.[ch]`: the device table.  A row gives the family, the
+    generation, the firmware files with their sizes and digests, the ring
+    layout, the interrupt bits, the register remap rules and the reset
+    method; no code compares device numbers.
+  - Pure modules: `remap` (logical register address to BAR offset), `fwfile`
+    (patch and RAM image layout, the CLC tables), `ring` and `token` (ring
+    books and transmit tokens), `report` (the report queue below), `mcu` (the
+    command and event codec), `cmdfw`, `cmdbss` and `cmdscan` (command
+    payloads and answers), `txd` and `rxd` (transmit and receive
+    descriptors), `frame` (802.11 header length, CCMP header), `regd`
+    (regulatory tables) and `caps` (capabilities).  The command builders and
+    descriptor formats branch on the generation passed in; connac3 branches
+    are not implemented (ENOTSUP).  The values in them come from the public
+    behaviour of the Linux `mt76` driver and are cited block by block.
+- **Firmware.**  The files are read from `/lib/firmware/mediatek/` (the
+  package `mt792x-firmware`, which fetches them from one fixed
+  linux-firmware commit, checks size and SHA-256 and installs
+  `LICENCE.mediatek` with them) and are accepted only when their size and
+  SHA-256 are those the device table pins.  Anything else is refused with a
+  log line and the open fails.  The MT7927 row pins no file, so it cannot
+  load one.  The start (`mt792x-fwload.c`), at each open and at each restart
+  after a fatal error, logs `firmware stage=<name> result=<errno> ms=<n>` for
+  each of eight stages: `power` (driver ownership, the subsystem reset, the
+  rings and the DMA engine, the power-on command), `patch` (a lock on the
+  ROM patch; when the chip already holds it the stage is skipped, otherwise
+  the sections are downloaded in 4096-byte pieces and the patch is
+  finished), `ram` (the RAM sections, then the start command), `ready`
+  (the N9 processor reports ready within 1500 ms), `caps` (the NIC
+  capability answer: the MAC address, bands, streams; and the efuse
+  hardware type), `clc` (the country-limit tables of the RAM image that
+  match the hardware type, with the world rules only), `mac` (the MAC and
+  band initialisation, the RTS threshold) and `radio` (MAC enable, the
+  channel domain, the transmit power limits, the receive path, the LED).  A
+  failed start is tried once more; a second failure leaves the chip reset
+  and in firmware ownership.  The MAC address comes from the firmware, so
+  when the adapters are published at boot (after the root file system is
+  up) the driver starts the firmware once, reads the address, stops it, and
+  only then creates `wlan0`; an adapter whose firmware cannot be started or
+  gives no usable address is not published.
+- **Interrupts and locking.**  The adapter uses one message-signalled
+  interrupt, or a legacy line when none is available (log `interrupt msi`
+  or `interrupt intx`).  The handler masks the chip's host interrupts,
+  latches that one arrived and asks for the poll (`net_device_schedule_poll`);
+  on a shared line it answers only when the status register shows a cause or
+  an earlier interrupt is still latched.  Everything else happens in the
+  poll, under the controller's lifecycle lock (a mutex): acknowledge the
+  interrupt, service the receive rings (MCU events, transmit-free notices,
+  frames), hand unsolicited events to the radio, expire the MCU tables,
+  run the watchdogs, run a pending recovery, then drop the lock, deliver the
+  queued reports, and unmask the interrupt.  The kernel has no timer for
+  drivers, so the poll schedules itself again while tokens, asynchronous
+  commands, parked sequence numbers or reports are outstanding; the watchdogs
+  run on those polls.  Two spinlocks sit beside the lifecycle lock: the
+  interrupt latch, which the handler takes alone, and the register window
+  lock inside `mt792x-mmio.c`, which guards the remap window that most chip
+  registers are read through and is taken after the lifecycle lock.
+- **MCU commands.**  Commands go through a ring of the DMA engine and are
+  sent one at a time when the caller needs the answer, with the caller's
+  deadline and a firmware limit of 3 s; while it waits the driver services
+  the receive rings, so answers, events and transmit-free notices keep being
+  consumed.  A command whose caller gave up is kept as an orphan and its late
+  answer is dropped.  Commands that must not block the caller (block-ack
+  setup, the remain-on-channel request, scan start, channel domain, transmit
+  power) go on without waiting and are recorded in a table of eight, their
+  answers matched by sequence number in the poll or during a waited command.
+  The firmware numbers commands with four bits (1 to 15), so a number is
+  not reused while an answer for it may still arrive: the numbers of commands
+  that get no answer, and of expired ones, stay parked for 3 s or until an
+  answer arrives.  If all fifteen are held, the send fails with ENOBUFS.
+  The firmware limit expiring is fatal, except for the remain-on-channel
+  request, whose answer may never come: that case is counted and logged at
+  most once a second.
+- **Reports to the WLAN layer.**  Reports that only latch (scan channel
+  ready and complete, scan error, block-ack state) are made from anywhere.
+  Reports that take the WLAN station's control gate (a received frame, a
+  scanned frame, a transmit completion, a link loss) are only queued by the
+  driver code that finds them, in a queue of 576 entries with 32 slots of
+  4112 bytes for frames, and are delivered by the poll after it has dropped
+  the driver's locks.  A radio operation is called with that gate held, so
+  it never delivers.  A frame is copied from the receive buffer into a slot
+  first, so the receive ring can be rebuilt while it waits.  A slot is not
+  reused before its frame is delivered.
+- **Scan.**  The firmware scans one channel per request (a hardware scan
+  with a dwell time of its own, `WLAN_SCAN_CHANNEL_OFFLOADED_DWELL`) and
+  sends the probe requests of an active scan itself.  Only the channels the
+  world rule set lets the driver probe (2.4 GHz 1 to 11) are scanned
+  actively.  The request names the channel and
+  whether it is scanned actively; the radio reports the channel ready when
+  the command is on the ring and complete when the firmware's scan-done
+  event arrives.  The scan-done event's number is compared with the number
+  of the scan, but a mismatch is accepted when one scan is outstanding
+  (logged once).  Beacons and probe responses come up the data ring as
+  frames and are reported as scanned frames.
+- **Connection.**  `connect_start` creates the station record of the access
+  point and the BSS record, and asks the firmware to stay on the channel for
+  the join (remain-on-channel, at most 1000 ms, asked once); a firmware
+  without the channel-manager feature gets a plain channel switch instead.  The
+  authentication and association frames go out as management frames at the
+  lowest basic rate of the band.  `association_set` returns the channel, then
+  sends the BSS record with the agreed width, the access point's station
+  record with its HT, VHT and HE parameters, the station record of the group
+  address, and, on a QoS link, the EDCA parameters.  Leaving removes the
+  records in the reverse order; when the firmware is already stopped the
+  driver only forgets them.
+- **Keys and CCMP.**  The hardware encrypts and decrypts (CCMP only).  A
+  pairwise or group key is written into the station record of the access
+  point or of the group address.  A key that replaces one already installed
+  is only kept by the driver until `keys_activate`, because the last frame
+  of the old handshake still has to go out under the old key.  A frame to
+  send is handed over with its CCMP header removed and the protect bit set;
+  the hardware inserts its own header and packet number, so the packet
+  number the WLAN layer counts is not on the air (an exception to the WLAN
+  layer's rule that the protocol values of a frame come from the common
+  layer).  On receive, the hardware has decrypted and removed the CCMP header
+  and the MIC; the driver rebuilds the header from the packet number and key
+  index the hardware reports, appends eight bytes where the MIC was, and
+  marks the frame decrypted, so the WLAN layer's replay check and the rest of
+  its receive path work unchanged.
+- **Transmit path.**  A transmit slot is a token: the number is a slot in
+  the low 9 bits and a 6-bit generation above it (a generation runs 1 to 62),
+  and there are 256 slots of 2560 bytes.  The frame is copied to offset 64
+  of its slot's buffer behind a transmit descriptor (32 bytes) and a
+  descriptor of buffer addresses (32 bytes), and the ring descriptor points
+  at that start, so the buffer stays valid for as long as the token does.
+  Management frames go on the management queue and the handshake frames on
+  the queue of their TID's access category, both at the lowest basic rate of
+  the band (1 Mbit/s on 2.4 GHz, 6 Mbit/s on 5 GHz); data frames go at the
+  firmware's own rate.  The rings are small: the data transmit ring has 256
+  descriptors, the MCU ring 64 and the firmware download ring 32.  The frame's
+  802.11 sequence number is set by the WLAN layer and given to the hardware
+  to use.  Admission is bounded by both the ring's free space and the free
+  tokens; when one runs out, the call waits a short time, running the
+  receive service, and then fails with ENOBUFS.
+- **Transmit reclaim.**  A frame's memory is returned in two steps that
+  rely on different hardware signals.  The ring descriptors are returned
+  only up to the DMA index the hardware reports, and only when that index
+  lies between the oldest descriptor not returned yet and the newest one
+  put on the ring; any other value reclaims nothing (it is logged at most
+  once a second, and two in a row are fatal).  The frame's token and
+  buffer are returned only when the hardware names the token in a
+  transmit-free notice: the notice's identifier must name a slot in use whose
+  generation matches, and it returns the token exactly once.  An identifier
+  out of range, of a free slot or of another generation returns nothing and
+  is counted; the free slots are reused first-in first-out, so a late or
+  duplicated notice can name a rented-out slot again only after it has been
+  rented out sixty-two times.  Every frame the WLAN layer waits for (the
+  frames that carry a completion cookie: handshake frames and data) is
+  reported complete from its notice, so the driver registers
+  `WLAN_RADIO_CAP_TX_DONE`; management frames carry no cookie and are not
+  reported.  Whether the notice's status of zero means that the access point
+  acknowledged the frame is not confirmed on hardware.
+- **Receive path.**  A connac2 chip has two event rings (8 and 128
+  descriptors) and a data ring (256 descriptors), all armed from the
+  start; the driver classifies every packet by its descriptor (frame, MCU
+  event, transmit-free notice, transmit status), not by the ring it came
+  from.  A frame goes up when the descriptor shows no FCS error, no length
+  error, nothing the chip translated to Ethernet, no A-MSDU part and no
+  fragment, and, when encrypted, CCMP that the chip decrypted with a packet
+  number (the driver switches the hardware's translation and
+  de-aggregation off).  Anything else is dropped and counted.  When the
+  report queue has no free frame slot, the data ring is left unread for the
+  next poll, while a frame on an event ring is dropped so that an answer
+  behind it is not held up.
+- **Transmit watchdog.**  A fatal error is latched when the data ring holds
+  descriptors but has not advanced for 2.5 s, or when a token has been out
+  for 5 s.  A block-ack setup that waits for its TID to drain has a deadline of its
+  own (the WLAN layer's, else 1 s); missing it fails that setup and is not
+  fatal.
+- **Regulatory.**  The firmware has no country logic, so the driver tells
+  it which channels it may use.  There is no country setting yet; the driver
+  uses the world rule set only (alpha2 `00`, taken from the reference
+  world regulatory domain of Linux, `net/wireless/reg.c`): 2.4 GHz channels 1 to 11 may be probed,
+  12 and 13 only listened on, 14 is off; every 5 GHz channel (36 to 64, 100
+  to 144, 149 to 165) is listen-only; channels 169 to 177 are off; every
+  listed channel is held to 20 dBm.  Channels 52 to 64 and 100 to 144 need
+  radar detection (DFS).  They are enabled in the scan profile, the channel
+  domain and the width rule, but stay listen-only: they are scanned
+  passively and joined only when the access point was heard in a scan, and
+  the WLAN layer ends a connection when the access point announces a channel
+  switch (the channel-switch item of the Intel Wi-Fi driver above; it is a
+  rule of the WLAN layer for every SoftMAC driver).  The driver detects no
+  radar itself, which is the access point's job.  The same table
+  produces the scan profile, the channel domain given to the firmware, the
+  transmit power limits and the link width, so they cannot disagree.  The
+  width an association may use is narrowed until every 20 MHz channel the
+  link covers is allowed at that width, and the radio's own width limit
+  applies on top.  The firmware's country-limit tables are used with the
+  world rules only.  The 6 GHz band is not used.  Whether the firmware
+  starts to authenticate and transfer data on a channel marked listen-only
+  is not confirmed; if it does not, the join of 5 GHz access points needs a
+  different channel domain (not written).
+- **HT, VHT and HE.**  At each open the driver registers WMM, HT on both
+  bands, VHT on 5 GHz and HE on both bands with the WLAN layer from the
+  firmware's NIC capability answer (HE only when the firmware reports it):
+  up to two streams, LDPC, one-stream receive STBC, the smallest A-MSDU, no
+  beamforming, a receive block-ack window of 64, HE-MCS 0 to 11, HE at
+  20 MHz on 2.4 GHz and up to the radio's width on 5 GHz, and no TWT.  The width is limited to 80 MHz: the firmware's
+  answer does not say reliably whether 160 MHz is available, so the driver
+  does not report it, even for the MT7922.  After an association the agreed
+  link (mode, width, the access point's HE capability bytes) is handed to
+  the firmware in its station record; the firmware picks the rate.  The
+  transmit side of a block-ack session is prepared by letting the TID's
+  frames drain (new frames of that TID are refused meanwhile), then telling
+  the firmware to start the session from the next sequence number; the
+  receive side opens a session of the requested window.  Both go as the pair
+  of commands that connac2 needs.  Received frames are reordered by the WLAN
+  layer's own timer, not by the firmware.  The association logs
+  `link ... mode=<legacy|ht|vht|he> agreed_width=<n>`.
+- **Recovery.**  A fatal error is latched from a core-dump event, a firmware
+  limit expiring on a command, a stalled transmit watchdog, two bad DMA
+  indexes in a row, or a DMA engine that does not stop.  The first cause is
+  kept, further commands fail at once (`EIO`) and the poll is scheduled
+  although no interrupt may come.  The poll then follows one order: the
+  host interrupts and the DMA engine are stopped and the wireless subsystem
+  is reset (when the reset cannot be confirmed the adapter is quarantined and
+  a stop is retried every second); the host's state (connection, keys,
+  tokens, rings, parked sequence numbers) is forgotten without sending any
+  command; a link loss is queued with the error `EIO` and delivered by the
+  next flush; then a restart is requested, which runs from the WLAN layer's
+  retirement thread, starts the firmware again and puts the station back to
+  idle.  The connection itself comes back through `networkd`.  After three
+  restarts in a row that fail the interface is left down (`recovery left the
+  interface down after 3 restarts`); a completed scan or a user's open
+  resets the count.  A kernel built with `CONFIG_MT792X_TEST_FATAL=y` asks
+  the firmware to assert 30 s after the keys are in, up to five times; this
+  switch is off in every product build.
+- **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  Station mode
+  only, on 2.4 and 5 GHz; the 6 GHz band, Wi-Fi 7 (EHT), multi-link and
+  320 MHz are not used even by the connac3 chips.  The width stops at
+  80 MHz.  The WLAN layer has no country setting, so the world rule set is
+  fixed.  There is no power saving: the chip stays in driver ownership while
+  the interface is open and goes back to firmware ownership when it is
+  closed.  A system sleep is refused while the interface is open.  Received
+  A-MSDU frames are not accepted, as the WLAN layer cannot take them (the
+  hardware's splitting is switched off).  Not
+  written yet: the connac3 chips (MT7925 and MT7927: a bus with a second
+  remap level, unified command formats, new descriptor layouts, a different
+  reset for the MT7927), which are planned to run as single-link HE
+  stations like the connac2 chips.  Not confirmed on hardware, because no
+  adapter has run the driver: the firmware start order, every command
+  payload, the scan-done number and probe contents, what the transmit-free
+  status means, the hardware's use of the given sequence number, the rate
+  adaptation, aggregation, the recovery and the join of listen-only
+  channels.
+
 ### 1.3 TCP
 
 TCP is [`tcp.c`](../../src/kern/net/tcp.c) with the CUBIC arithmetic in
