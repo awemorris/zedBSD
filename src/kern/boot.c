@@ -71,6 +71,12 @@ static const struct parameter_name parameter_names[KERN_BOOT_PARAMETER_COUNT] = 
 	 * without checking or keeping its value.
 	 */
 	PARAMETER_NAME("logo"),
+	/*
+	 * uefi-runtime= is the boot loader's too: uefi-runtime=off keeps the
+	 * firmware's runtime services where they are.  The kernel passes the
+	 * token over like logo=.
+	 */
+	PARAMETER_NAME("uefi-runtime"),
 #if defined(CONFIG_KERN_DESKTOP_BALANCER) && CONFIG_KERN_DESKTOP_BALANCER
 	PARAMETER_NAME("desktop_balancer"),
 #endif
@@ -289,7 +295,8 @@ kern_boot_parameters_parse(
 		 * A parameter of the boot loader's is neither checked nor kept:
 		 * however the loader's own line has it, the kernel boots.
 		 */
-		if (key == KERN_BOOT_PARAMETER_LOGO) {
+		if (key == KERN_BOOT_PARAMETER_LOGO ||
+		    key == KERN_BOOT_PARAMETER_UEFI_RUNTIME) {
 			position = next;
 			continue;
 		}
