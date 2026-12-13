@@ -45,7 +45,7 @@
 #include "userland/base/bluetoothd/protocol.h"
 #include "userland/desktop/libmms/mms.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
-#include "userland/desktop/libkeiland-backend-zedbsd/daemon-link-zedbsd.h"
+#include "userland/desktop/wayland/backend/zedbsd/daemon-link-zedbsd.h"
 
 #include <errno.h>
 #include <fcntl.h>

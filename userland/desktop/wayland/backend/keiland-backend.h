@@ -11,12 +11,12 @@
  *
  * libkeiland-backend holds every piece of the desktop that differs between
  * zedBSD, Linux and FreeBSD.  This header is the one interface they share:
- * each of userland/desktop/libkeiland-backend-zedbsd, -linux and -freebsd
- * implements it, and only the compositor calls it.  Applications never see
- * it; they reach the system through the compositor's extensions and
- * libkeiland.  Nothing here includes a header of the compositor or of
- * libkeiland, and an implementation reports to the compositor only through
- * the callbacks of struct kl_backend_host.
+ * userland/desktop/wayland/backend/zedbsd, apps/keiland-linux/backend and
+ * apps/keiland-freebsd/backend each implement it, and only the compositor
+ * calls it.  Applications never see it; they reach the system through the
+ * compositor's extensions and libkeiland.  Nothing here includes a header of
+ * the compositor or of libkeiland, and an implementation reports to the
+ * compositor only through the callbacks of struct kl_backend_host.
  *
  * The areas move here one at a time (plan/ws131/design.md section 7): the
  * network first, then the sound, the power, the seat and the session, the

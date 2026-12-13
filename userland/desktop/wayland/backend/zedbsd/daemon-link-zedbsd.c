@@ -10,7 +10,7 @@
  * the thread's loop, the operations handed to it, and its start and stop.
  */
 
-#include "userland/desktop/libkeiland-backend-zedbsd/daemon-link-zedbsd.h"
+#include "userland/desktop/wayland/backend/zedbsd/daemon-link-zedbsd.h"
 
 #include "userland/desktop/wayland/backend/backend-private.h"
 
