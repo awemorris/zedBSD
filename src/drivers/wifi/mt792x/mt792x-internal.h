@@ -197,6 +197,8 @@ struct mt792x_txrx_counts {
 	unsigned rx_undeliverable;
 	unsigned rx_dropped;
 	unsigned rx_data_stops;
+	/* How many event packets' ring descriptor lengths were logged this epoch. */
+	unsigned event_lengths_logged;
 	uint64_t refusal_log_ticks;
 	uint64_t complete_log_ticks;
 	uint8_t high_token_seen;
@@ -244,6 +246,8 @@ struct mt792x_mcuq {
 	unsigned events_malformed;
 	int answer_error;
 	uint64_t ignore_log_ticks;
+	/* How many answers' event header lengths were logged this epoch. */
+	unsigned answers_logged;
 	uint8_t coredump_logged;
 	uint8_t reserved_queue[7];
 };
@@ -312,6 +316,14 @@ struct mt792x_controller {
 	uint8_t irq_established;
 	uint8_t registered;
 	uint8_t driver_data_set;
+	/* Whether the net device is registered, the station attached, a detach under way. */
+	uint8_t net_live;
+	uint8_t station_attached;
+	uint8_t detaching;
+	uint8_t reserved_publish;
+	/* The MCU notice causes the poll acknowledged, and when it last logged one. */
+	unsigned mcu_notices;
+	uint64_t mcu_notice_log_ticks;
 
 	/* Written by mt792x-mmio. */
 	struct mt792x_mmio mmio;

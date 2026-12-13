@@ -31,6 +31,7 @@
 #include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
+#include <kern/net/net-device.h>
 #include <kern/sched.h>
 
 #include "mt792x-cmdfw.h"
@@ -59,6 +60,9 @@
 /* The tid of a slot that belongs to no block-ack preparation. */
 #define MT792X_MCUQ_TID_NONE 0xffU
 
+/* How many answers of an epoch have their event header length logged. */
+#define MT792X_MCUQ_ANSWER_LOG_MAX 4U
+
 static int mcuq_seq_busy(struct mt792x_mcuq *mcuq, uint8_t seq, uint64_t now);
 static int mcuq_seq_pick(struct mt792x_controller *controller, uint64_t now, uint8_t *seq);
 static int mcuq_transmit(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, uint8_t seq, const uint8_t *payload, size_t length);
@@ -73,6 +77,7 @@ static void mcuq_log_hex(const uint8_t *bytes, size_t offset, size_t length);
 static void mcuq_queue_push(struct mt792x_mcuq *mcuq, const uint8_t *packet, size_t length);
 static int mcuq_queue_take(struct mt792x_controller *controller, enum mt792x_mcu_event_kind kind, uint8_t eid, uint8_t *payload, size_t capacity, size_t *length);
 static void mcuq_forget(struct mt792x_mcuq *mcuq);
+static void mcuq_log_answer(struct mt792x_controller *controller, const struct mt792x_mcu_event *event, size_t length);
 
 /*
  * Sends one command and waits for its answer.
@@ -389,6 +394,7 @@ drv_mt792x_mcuq_event(
 
 	/* An answer goes to the command that asked. */
 	if (event.kind == MT792X_MCU_EVENT_ANSWER) {
+		mcuq_log_answer(controller, &event, length);
 		mcuq_answer(controller, &event);
 		return;
 	}
@@ -640,6 +646,9 @@ drv_mt792x_mcuq_start(
 
 	/* Forgets what the old epoch had outstanding. */
 	mcuq_forget(&controller->mcuq);
+
+	/* A new epoch logs its first answers' header lengths again. */
+	controller->mcuq.answers_logged = 0U;
 
 	/* A new epoch has a live firmware to talk to. */
 	controller->mcuq.halted = 0U;
@@ -1242,4 +1251,38 @@ mcuq_forget(
 
 	/* A new epoch may report its own core dump. */
 	mcuq->coredump_logged = 0U;
+}
+
+/*
+ * Logs the event header length of the first few answers of an epoch, with
+ * the length of the packet it came in, so the length field can be compared
+ * with what the receive ring delivered.
+ */
+static void
+mcuq_log_answer(
+	struct mt792x_controller *controller,
+	const struct mt792x_mcu_event *event,
+	size_t length)
+{
+	char name[24];
+
+	/* Only the first answers of an epoch are logged. */
+	if (controller->mcuq.answers_logged >= MT792X_MCUQ_ANSWER_LOG_MAX)
+		return;
+	controller->mcuq.answers_logged++;
+
+	/* Names the interface, or the PCI function before there is one. */
+	if (controller->net_device != NULL && controller->net_device->name[0] != '\0') {
+		kern_snprintf(name, sizeof(name), "%s", controller->net_device->name);
+	} else {
+		kern_snprintf(name, sizeof(name), "%04x:%02x:%02x.%x",
+			      (unsigned)controller->identity.segment,
+			      (unsigned)controller->identity.bus,
+			      (unsigned)controller->identity.device,
+			      (unsigned)controller->identity.function);
+	}
+
+	kern_logf("mt792x: %s event answer %u header len %u eid 0x%02x seq %u packet bytes %u\n",
+		  name, controller->mcuq.answers_logged, (unsigned)event->length,
+		  (unsigned)event->eid, (unsigned)event->seq, (unsigned)length);
 }
