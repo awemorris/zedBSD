@@ -4105,7 +4105,8 @@ test_ld_program_arguments(void)
 	CHECK(target_from_emulation("aarch64elf") == &zc_target_arm64);
 	CHECK(target_from_emulation("aarch64linux") == &zc_target_arm64);
 	CHECK(target_from_emulation("elf64lriscv") == &zc_target_riscv64);
-	CHECK(target_from_emulation("elf_i386") == NULL);
+	CHECK(target_from_emulation("elf_i386") == &zc_target_i386);
+	CHECK(target_from_emulation("elf_i386x") == NULL);
 	CHECK(target_from_emulation("") == NULL);
 
 	/* Two library directories with a few files: first has libfoo.so, libfoo.a, libx.a and a plain file; second has libx.so, libbaz.a. */

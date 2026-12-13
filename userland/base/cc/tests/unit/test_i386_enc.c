@@ -122,13 +122,13 @@ struct condition_case {
 };
 
 /*
- * The assembler core's target for these tests: a copy of an existing target's description under another name.
+ * The assembler core's target for these tests: the i386 target itself.
  * It is filled once by main and lives to the end of the program.
  */
-static struct zc_target test_target;
+static const struct zc_target *test_target;
 
 /*
- * The operation table of these tests: the six hooks of the i386 encoder over the test target.
+ * The operation table of these tests: a copy of the table the assembler finds for i386.
  * It is filled once by main and lives to the end of the program.
  */
 static struct as_target_ops test_ops;
@@ -1129,19 +1129,16 @@ open_diagnostic_stream(void)
 static void
 make_test_ops(void)
 {
-	/* The target is an existing one's description under another name; no test line depends on its fields. */
-	memcpy(&test_target, &zc_target_x86_64, sizeof(test_target));
-	test_target.name = "i386-test";
+	const struct as_target_ops *ops;
 
-	/* The operation table is the six hooks of the encoder. */
-	test_ops.target = &test_target;
-	test_ops.comment_chars = "#";
-	test_ops.instruction = i386_as_instruction;
-	test_ops.apply_fixup = i386_as_apply_fixup;
-	test_ops.modifier = i386_as_modifier;
-	test_ops.directive = i386_as_directive;
-	test_ops.data_reloc = i386_as_data_reloc;
-	test_ops.fill_code = i386_as_fill_code;
+	/* The table is the one the assembler core picks for the i386 CPU, which is the encoder's own. */
+	ops = as_target_ops_for(ZC_ARCH_I386);
+	CHECK(ops == &i386_as_target_ops);
+
+	/* The tests call the hooks through a copy. */
+	test_ops = *ops;
+	test_target = test_ops.target;
+	CHECK(test_target == &zc_target_i386);
 }
 
 /*
@@ -1158,10 +1155,10 @@ assemble_text(
 	/* Starts a fresh diagnostic sink and an empty object for the text. */
 	open_diagnostic_stream();
 	zc_diag_init(diag, "test_i386_enc", diagnostic_stream);
-	zc_obj_init(obj, &test_target);
+	zc_obj_init(obj, test_target);
 
 	/* Assembles the text. */
-	status = as_assemble_ops("test.s", text, strlen(text), &test_target, &test_ops, obj, diag);
+	status = as_assemble_ops("test.s", text, strlen(text), test_target, &test_ops, obj, diag);
 
 	/* Reports whether the assembly succeeded. */
 	return status;

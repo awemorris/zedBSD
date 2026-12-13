@@ -1125,8 +1125,8 @@ static unsigned long rt_refused;
 static struct rt_form rt_forms[RT_FORM_MAX];
 static unsigned rt_form_count;
 
-/* The assembler core's target and operation table for the round trip: a copy of an existing target's description under another name (consulted only for the alignment unit and the comment character) and the six hooks of the encoder. */
-static struct zc_target rt_target;
+/* The assembler core's target and operation table for the round trip: the i386 target and a copy of the table the assembler finds for it. */
+static const struct zc_target *rt_target;
 static struct as_target_ops rt_ops;
 
 /* Where the assembler's messages go: a scratch file nobody reads. */
@@ -1608,19 +1608,14 @@ test_dec_random_bytes(void)
 static void
 make_roundtrip_ops(void)
 {
-	/* The target is an existing one's description under another name; no line of the round trip depends on its fields. */
-	memcpy(&rt_target, &zc_target_x86_64, sizeof(rt_target));
-	rt_target.name = "i386-test";
+	const struct as_target_ops *ops;
 
-	/* The operation table is the six hooks of the encoder. */
-	rt_ops.target = &rt_target;
-	rt_ops.comment_chars = "#";
-	rt_ops.instruction = i386_as_instruction;
-	rt_ops.apply_fixup = i386_as_apply_fixup;
-	rt_ops.modifier = i386_as_modifier;
-	rt_ops.directive = i386_as_directive;
-	rt_ops.data_reloc = i386_as_data_reloc;
-	rt_ops.fill_code = i386_as_fill_code;
+	/* The table is the one the assembler core picks for the i386 CPU. */
+	ops = as_target_ops_for(ZC_ARCH_I386);
+	CHECK(ops == &i386_as_target_ops);
+	rt_ops = *ops;
+	rt_target = rt_ops.target;
+	CHECK(rt_target == &zc_target_i386);
 
 	/* The messages of refused texts go to a scratch file. */
 	rt_diagnostic_stream = tmpfile();
@@ -1648,10 +1643,10 @@ assemble_one(
 
 	/* Starts a fresh diagnostic sink and an empty object for the text. */
 	zc_diag_init(&diag, "test_i386_dec", rt_diagnostic_stream);
-	zc_obj_init(&obj, &rt_target);
+	zc_obj_init(&obj, rt_target);
 
 	/* Assembles the text. */
-	status = as_assemble_ops("test.s", text, strlen(text), &rt_target, &rt_ops, &obj, &diag);
+	status = as_assemble_ops("test.s", text, strlen(text), rt_target, &rt_ops, &obj, &diag);
 	if (status != 0 || diag.error_count != 0) {
 		zc_obj_free(&obj);
 		return -1;

@@ -10,11 +10,13 @@
  * assembly text, the instruction encoder of the assembler and the relocation
  * arithmetic of the linker.
  *
- * This header declares the pure parts: nothing here depends on the code
- * generator's instruction selection or on the linker's core, so the encoder,
- * the calling convention and the relocation arithmetic can be built and
- * tested alone.  The tables that connect them to the driver come with the
- * instruction selection.
+ * The first half of this header declares the pure parts: nothing there
+ * depends on the code generator's instruction selection or on the linker's
+ * core, so the encoder, the calling convention and the relocation arithmetic
+ * can be built and tested alone.  The second half declares the parts that
+ * connect them to the driver: the code generator's table with its instruction
+ * selection, frame and text output, the assembler's table and the linker's
+ * table.
  *
  * Only the 32-bit general registers are allocated.  Floating point is x87
  * (or software helpers when soft_float is set), and x87 values live in frame
@@ -284,5 +286,157 @@ struct i386_reloc_input {
  * that is not handled.
  */
 int i386_reloc_compute(const struct i386_reloc_input *in, uint64_t *value, unsigned *field_size, const char **message);
+
+/*
+ * The tables the target layer registers: the code generator's (i386_isel.c,
+ * for code that may use every general register, and for code that keeps ebx
+ * as the global offset table pointer), the assembler's (i386_enc.c) and the
+ * linker's (i386_reloc.c).
+ */
+struct lk_target_ops;
+extern const struct cg_target_ops i386_cg_target_ops;
+extern const struct cg_target_ops i386_cg_target_ops_pic;
+extern const struct as_target_ops i386_as_target_ops;
+extern const struct lk_target_ops i386_lk_target_ops;
+
+/*
+ * Calling convention of a function (i386_abi.c)
+ */
+
+/*
+ * Places the parameters and the return value of an IR function as a caller
+ * would have placed them: the types are taken from the function's parameter
+ * list and i386_layout_call does the placement.  Software floating point is
+ * in force when the module's features say so.
+ */
+void i386_layout_params(const struct ir_module *module, const struct ir_func *func, struct zc_arena *arena, struct i386_call_layout *layout);
+
+/*
+ * Instruction selection (i386_isel.c)
+ */
+
+/*
+ * Lowers one IR function into MIR with virtual registers: the calling
+ * convention, then each instruction: 0, or -1 after a diagnostic.
+ */
+int i386_lower_function(struct cg_func *out, const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
+
+/*
+ * Reports the uses, definitions, ties, fixed registers, clobbers and
+ * terminator, call and copy flags of one MIR instruction.
+ */
+void i386_operand_info(const struct cg_inst *inst, struct cg_operand_info *info);
+
+/*
+ * Appends the blocks one terminator can reach.
+ */
+void i386_successors(const struct cg_inst *terminator, struct zc_vec *succs);
+
+/*
+ * The state of lowering one IR function into MIR, shared by the integer,
+ * 64-bit pair and floating parts of instruction selection.
+ */
+struct i386_isel {
+	struct cg_func *out;
+	const struct ir_module *module;
+	const struct ir_func *func;
+	struct zc_diag *diag;
+	struct zc_arena *arena;
+	int soft_float;			/* floating-point values travel in general registers and the arithmetic is a call */
+	int pic;			/* ebx holds the global offset table pointer */
+	cg_reg *vreg_map;		/* IR vreg -> cg virtual register, or CG_REG_NONE for a pair or a value in a frame slot */
+	struct cg_pair_map pairs;	/* IR vreg -> the two registers of a 64-bit integer or a soft-float double */
+	int32_t *fp_slot;		/* IR vreg -> the 8-byte slot of a hard-float value, or -1 */
+	int32_t *slot_map;		/* IR slot -> cg slot */
+	unsigned *use_count;		/* IR vreg -> number of uses in the function */
+	uint32_t block_base;		/* MIR block of IR block 0 (1: block 0 is the entry block) */
+	uint32_t current;		/* MIR block being appended to */
+	struct i386_call_layout params;	/* layout of the function's own parameters */
+	cg_reg hidden_return;		/* vreg holding the caller's result address, or CG_REG_NONE */
+	uint64_t max_call_stack;	/* largest outgoing argument area */
+	unsigned jump_table_count;
+	const struct ir_inst **folded_address;	/* IR vreg -> the slotaddr or globaladdr folded into its one load or store, else NULL */
+};
+
+/*
+ * 64-bit integers in register pairs (i386_pair.c)
+ */
+
+/*
+ * Lowers a 64-bit ADD, SUB or NEG: the low halves, then the high halves with
+ * the carry or borrow.
+ */
+void i386_pair_add(struct i386_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a 64-bit SHL, LSHR or ASHR by a constant count.
+ */
+void i386_pair_shift_imm(struct i386_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a 64-bit comparison.  next is the following instruction, for a
+ * comparison fused with its branch.
+ */
+void i386_pair_compare(struct i386_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+
+/*
+ * Lowers a 64-bit SEXT, ZEXT or TRUNC to or from a 32-bit value.
+ */
+void i386_pair_extend(struct i386_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Floating point (i386_x87.c)
+ */
+
+/*
+ * Lowers an x87 arithmetic or negation instruction: the operands are loaded
+ * from their frame slots, the result is stored back and the x87 stack is left
+ * empty.
+ */
+void i386_x87_arith(struct i386_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a floating-point comparison.  next is the following instruction,
+ * for a comparison fused with its branch.
+ */
+void i386_x87_compare(struct i386_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+
+/*
+ * Lowers a conversion between integer and floating point, or between float
+ * and double.
+ */
+void i386_x87_convert(struct i386_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers the negation of a software-floating value: the sign bit of a
+ * float, or of the high word of a double, is flipped.
+ */
+void i386_soft_fneg(struct i386_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Frame and spill code, assembly text (i386_emit.c)
+ */
+
+/*
+ * Appends the load or store of a physical register from or to a spill slot.
+ */
+void i386_spill_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, unsigned reg_class, int32_t slot, int is_load);
+
+/*
+ * Lays out the frame of an allocated function: slot offsets from ebp,
+ * callee-saved saves, the outgoing argument area, prologue and epilogues.
+ */
+void i386_finish_frame(struct cg_func *func);
+
+/*
+ * Writes one function's body as AT&T assembly: block labels, instructions
+ * and jump tables.
+ */
+void i386_emit_body(const struct cg_func *func, const struct ir_module *module, struct zc_buf *out);
+
+/*
+ * Returns the AT&T name of a register accessed with size bytes, without '%'.
+ */
+const char *i386_register_name(cg_reg reg, unsigned size);
 
 #endif
