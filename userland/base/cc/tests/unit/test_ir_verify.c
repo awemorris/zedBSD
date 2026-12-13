@@ -1706,6 +1706,9 @@ test_pointer_type(void)
 	struct fixture f;
 	struct ir_call *call;
 	struct ir_data *data;
+	struct ir_func *aggregate_func;
+	struct ir_agg_leaf leaf;
+	const struct ir_agg *agg;
 	ir_vreg address;
 	ir_vreg saved;
 	ir_vreg wrong;
@@ -1822,6 +1825,24 @@ test_pointer_type(void)
 		ir_inst_at(f.entry, 0)->result = ir_vreg_new(f.func, cases[index].other);
 		finish(&f);
 		CHECK(has_rule(&f, "V7"));
+		fixture_close(&f);
+
+		/* An aggregate function returns its address: a register of the pointer type passes, one of the other width breaks V12. */
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		finish(&f);
+		leaf.offset = 0;
+		leaf.type = IR_I32;
+		agg = ir_agg_new(&f.module, 4, 4, 1, &leaf);
+		table = ir_symbol_get(&f.module, "agg", IR_SYM_FUNCTION);
+		aggregate_func = ir_func_new(&f.module, table, IR_BLK, agg, 0);
+		ir_param_add(aggregate_func, cases[index].pointer, NULL);
+		ir_param_add(aggregate_func, cases[index].other, NULL);
+		ir_builder_init(&f.builder, &f.module, aggregate_func);
+		ir_builder_set_block(&f.builder, ir_block_new(aggregate_func));
+		ir_emit_ret(&f.builder, ir_opd_vreg(1));
+		CHECK(is_clean(&f));
+		ir_inst_at(ir_block_at(aggregate_func, 0), 0)->a[0] = ir_opd_vreg(2);
+		CHECK(has_rule(&f, "V12"));
 		fixture_close(&f);
 
 		/* A symbol address is a value of the pointer type only (V8 for a copy, V12 for a return). */

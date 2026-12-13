@@ -1619,32 +1619,34 @@ static char expanded[TEXT_SIZE];
 /*
  * Writes into one buffer (valid until the next call) the program template
  * with its tokens replaced for the target: PTR by the pointer's IR type,
- * PSZ by the pointer's bytes, PSZ2 and PSZ3 by two and three times that.
+ * PSZ by the pointer's bytes, PSZ2, PSZ3 and PSZ4 by two, three and four
+ * times that.
  */
 static const char *
 expand(
 	const char *template_text,
 	const struct width_case *c)
 {
-	static const char *const tokens[] = { "PSZ3", "PSZ2", "PSZ", "PTR" };
-	char values[4][8];
+	static const char *const tokens[] = { "PSZ4", "PSZ3", "PSZ2", "PSZ", "PTR" };
+	char values[5][8];
 	size_t out;
 	size_t token;
 	size_t token_length;
 	const char *value;
 	int matched;
 
-	sprintf(values[0], "%u", c->size * 3);
-	sprintf(values[1], "%u", c->size * 2);
-	sprintf(values[2], "%u", c->size);
-	sprintf(values[3], "%s", c->pointer);
+	sprintf(values[0], "%u", c->size * 4);
+	sprintf(values[1], "%u", c->size * 3);
+	sprintf(values[2], "%u", c->size * 2);
+	sprintf(values[3], "%u", c->size);
+	sprintf(values[4], "%s", c->pointer);
 
 	/* Copies the template, writing a token's value where the token stands. */
 	out = 0;
 	while (*template_text != '\0') {
 		matched = 0;
 		for (token = 0;
-		     token < 4;
+		     token < 5;
 		     token++) {
 			token_length = strlen(tokens[token]);
 			if (strncmp(template_text, tokens[token], token_length) == 0) {
@@ -1783,6 +1785,12 @@ test_pointer_width_and_endian(void)
 		else
 			expect_exit_on(c, "offset past 32 bits", "object $buf size 16 align 8 local {\n  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $buf+0\n  v2 = load.i8 [v1+4294967296] align 1\n  v3 = zext.i32.i8 v2\n  ret v3\n}\n", 1);
 
+		/* A symbol's address plus an offset wraps at the pointer's width too: $buf + 2^32 is $buf on a 32-bit target and past every object on a 64-bit one. */
+		if (wide)
+			expect_end(c->target, NULL, "symbol offset past 32 bits", "object $buf size 16 align 8 local {\n  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10\n}\nfunc $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = globaladdr $buf+4294967296\n  v2 = slotaddr s0\n  memcpy [v2], [v1] size 4 align 1\n  ret 0\n}\n", IR_INTERP_TRAP, "load out of bounds");
+		else
+			expect_exit_on(c, "symbol offset past 32 bits", "object $buf size 16 align 8 local {\n  bytes 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f 10\n}\nfunc $main global () -> i32 {\n  slot s0 size 8 align 8 taken\nb0:\n  v1 = globaladdr $buf+4294967296\n  v2 = slotaddr s0\n  memcpy [v2], [v1] size 4 align 1\n  v3 = load.i8 [v2+0] align 1\n  v4 = zext.i32.i8 v3\n  ret v4\n}\n", 1);
+
 		/* Calls: through a function's address, with an aggregate by value, and an aggregate returned. */
 		expect_exit_on(c, "indirect call", "func $double local (i32 v1) -> i32 {\nb0:\n  v2 = add.i32 v1, v1\n  ret v2\n}\nfunc $main global () -> i32 {\nb0:\n  v1 = globaladdr $double+0\n  v2 = call.i32 v1(i32 21)\n  ret v2\n}\n", 42);
 		expect_exit_on(c, "blk by value", "agg A0 size 8 align 4 leaves 0:i32 4:i32\nfunc $modify local (blk A0 s0) -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n  v1 = slotaddr s0\n  store.i32 [v1+0], 99 align 4\n  v2 = load.i32 [v1+4] align 4\n  ret v2\n}\nfunc $main global () -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n  v1 = slotaddr s0\n  store.i32 [v1+0], 5 align 4\n  store.i32 [v1+4], 7 align 4\n  v2 = call.i32 $modify(blk A0 v1)\n  v3 = load.i32 [v1+0] align 4\n  v4 = mul.i32 v3, 10\n  v5 = add.i32 v4, v2\n  ret v5\n}\n", 57);
@@ -1804,6 +1812,14 @@ test_pointer_width_and_endian(void)
 			if (result.status != IR_INTERP_EXIT || result.exit_code != 102)
 				printf("  target: %s case: argv\n  message: %s\n", c->name, result.message);
 
+			ir_interp_result_free(&result);
+		}
+
+		/* The array has exactly argc + 1 pointers: the slot after the final null is outside it. */
+		started = run_text(c->target, &options, expand("func $main global (i32 v1, PTR v2) -> i32 {\nb0:\n  v3 = load.PTR [v2+PSZ4] align PSZ\n  ret 0\n}\n", c), &result);
+		if (started) {
+			CHECK_I64(result.status, IR_INTERP_TRAP);
+			CHECK(strstr(result.message, "load out of bounds") != NULL);
 			ir_interp_result_free(&result);
 		}
 
