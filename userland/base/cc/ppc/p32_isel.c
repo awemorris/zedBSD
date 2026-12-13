@@ -1544,7 +1544,10 @@ p32_lower_block(
 		if (inst_number + 1 < inst_count)
 			next = ir_inst_at(block, inst_number + 1);
 
-		isel->fused_compare = NULL;
+		/* The branch after a fused word comparison reads the comparison it follows. */
+		if (inst->op != IR_CBR)
+			isel->fused_compare = NULL;
+
 		if (p32_pair_branch_fused(state, inst, next)) {
 			p32_compare_branch(isel, inst->cond, &inst->a[0], &inst->a[1], p32_ir_block(isel, next->a[1].u.block), p32_ir_block(isel, next->a[2].u.block));
 			inst_number++;
@@ -1590,7 +1593,7 @@ p32_compare_fused(
 	if (next == NULL)
 		return 0;
 
-	if (inst->op != IR_ICMP)
+	if (inst->op != IR_ICMP && inst->op != IR_FCMP)
 		return 0;
 
 	if (next->op != IR_CBR)
