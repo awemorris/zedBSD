@@ -61,10 +61,10 @@ struct lk_target_ops {
 	uint32_t dyn_relative;		/* R_*_RELATIVE */
 	uint32_t dyn_glob_dat;		/* R_*_GLOB_DAT */
 	uint32_t dyn_jump_slot;		/* R_*_JUMP_SLOT */
-	uint32_t dyn_abs64;		/* R_*_64 / ABS64 */
-	uint32_t dyn_tpoff64;		/* initial-exec TLS offset */
-	uint32_t dyn_dtpmod64;
-	uint32_t dyn_dtpoff64;
+	uint32_t dyn_abs64;		/* the absolute address of a pointer's size: R_*_64 / ABS64, and R_386_32 / R_PPC_ADDR32 on the 32-bit targets */
+	uint32_t dyn_tpoff64;		/* initial-exec TLS offset (a pointer's size) */
+	uint32_t dyn_dtpmod64;		/* a pointer's size */
+	uint32_t dyn_dtpoff64;		/* a pointer's size */
 	int64_t tls_dtv_bias;		/* subtracted from DTPOFF constants (stored = offset - bias): 0 on x86_64 and arm64, 0x800 on riscv64 */
 	unsigned char text_fill;	/* byte that pads executable sections (0xcc on x86_64, 0x00 on arm64 and riscv64) */
 };
@@ -112,6 +112,7 @@ struct lk_options {
 	int symbolic_functions;		/* -Bsymbolic-functions: a shared object's functions bind to themselves */
 	int symbolic;			/* -Bsymbolic: every symbol of a shared object binds to itself */
 	int no_relax;			/* --no-relax: keep every GOT load */
+	const struct lk_target_ops *ops;	/* a relocation part to use in place of the target's own (the tests' target without one), or NULL */
 };
 
 
@@ -452,6 +453,11 @@ uint32_t lk_tls_ld_slots(struct lk_ctx *ctx);
 int lk_has_plt_entry(const struct lk_symbol *symbol);
 
 /*
+ * The size of one GOT slot: the target's pointer size.
+ */
+uint64_t lk_got_slot_size(const struct lk_ctx *ctx);
+
+/*
  * After layout.
  */
 uint64_t lk_got_slot_address(const struct lk_ctx *ctx, uint32_t index);
@@ -664,7 +670,7 @@ struct lk_reloc_site *lk_reloc_site_at(struct lk_ctx *ctx, struct lk_input_secti
 uint32_t lk_input_elf_flags(const struct lk_input_section *section);
 
 /*
- * Sizes .got (8 bytes per reserved slot) and .plt (one entry size per
+ * Sizes .got (a pointer's size per reserved slot) and .plt (one entry size per
  * entry), for every kind of output.
  */
 void lk_got_prepare(struct lk_ctx *ctx);
