@@ -23,7 +23,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <signal.h>
 #include <sys/wait.h>
 
 #define CHECK_IMPLEMENTATION
@@ -493,16 +492,6 @@ check_decoded(
 	}
 }
 
-/* The signal handler of the child of a case that must stop: leaves with a status that is not 0. */
-static void
-stop_at_abort(
-	int signal_number)
-{
-	ZC_UNUSED_PARAMETER(signal_number);
-
-	_exit(134);
-}
-
 /* Runs a function that must stop on an internal error, in a child process; checks that the child did not return normally. */
 static void
 expect_stop(
@@ -517,8 +506,8 @@ expect_stop(
 	fflush(stderr);
 	child = fork();
 	if (child == 0) {
-		/* The child keeps its messages to itself, and ends at once, with no core file, when the program aborts. */
-		signal(SIGABRT, stop_at_abort);
+		/* The child keeps its messages to itself, and leaves no core file when the program aborts. */
+		check_child_no_core();
 		if (freopen("/dev/null", "w", stderr) == NULL)
 			_exit(0);
 

@@ -687,6 +687,7 @@ run_dump(
 	child = fork();
 	CHECK(child >= 0);
 	if (child == 0) {
+		check_child_no_core();
 		output_fd = open(output_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		if (output_fd < 0)
 			_exit(125);
