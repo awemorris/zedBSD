@@ -229,6 +229,9 @@ check_standard_example(void)
 	C99_CHECK(sum == 20.0);
 	C99_CHECK(small->values[4] == 8.0);
 
+	/* 6.7.2.1p17: the member before the flexible array member is a separate object that the stores to the elements do not change. */
+	C99_CHECK(small->count == 5);
+
 	/* 6.7.2.1p21: with 10 bytes after the structure, the member behaves as an array of one double, which can be stored to. */
 	tiny = malloc(sizeof(struct wide) + 10);
 	C99_CHECK(tiny != 0);
