@@ -47,7 +47,7 @@ enum zc_ctype {
  */
 struct zc_target {
 	enum zc_arch arch;
-	const char *name;		/* "x86_64", "arm64", "riscv64", "i386", "ppc32", "ppc64", "m68k" */
+	const char *name;		/* "x86_64", "arm64", "riscv64" */
 	unsigned size[ZC_CT_COUNT];	/* bytes */
 	unsigned align[ZC_CT_COUNT];	/* bytes */
 	int char_is_signed;
@@ -97,8 +97,8 @@ extern const struct zc_target zc_target_m68k;
 /*
  * Looks up a target by name: NULL when unknown.
  *
- * Accepts "x86_64", "amd64", "arm64", "aarch64", "riscv64", "i386",
- * "ppc32", "powerpc", "ppc64", "powerpc64" and "m68k", case sensitive.
+ * Accepts "x86_64", "amd64", "arm64", "aarch64" and "riscv64", case
+ * sensitive.
  */
 const struct zc_target *zc_target_find(const char *name);
 
@@ -106,9 +106,8 @@ const struct zc_target *zc_target_find(const char *name);
  * Returns the target this build of the tools runs on.
  *
  * Decided by the predefined macros of the compiler that built the tools
- * (__x86_64__, __aarch64__, __riscv with __riscv_xlen 64, __i386__,
- * __powerpc64__, __powerpc__, __m68k__); NULL when the host CPU has no back
- * end.
+ * (__x86_64__, __aarch64__, __riscv with __riscv_xlen 64); NULL when the
+ * host CPU has no back end.
  */
 const struct zc_target *zc_target_default(void);
 
