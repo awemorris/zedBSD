@@ -90,6 +90,7 @@ static void expect_kind(const struct run_result *result, unsigned index, enum pp
 static void check_undefined(enum pp_standard standard, const char *name);
 static void probe_pragma_token(const char *source, const char *include_dir, struct pp_token *found, char *spelling, size_t size);
 static void tree_setup(void);
+static int define_option_status(enum pp_standard standard, const char *text);
 
 /*
  * Runs config's text through the preprocessor and records what came out.
@@ -387,6 +388,47 @@ probe_pragma_token(
 
 	pp_options_free(&options);
 	fclose(stream);
+}
+
+/*
+ * Defines a macro the way a -D option does and returns the answer of pp_define_option.
+ *
+ * The run reads an empty text; the answer is 0 for a macro that was defined and -1 for a refused definition.
+ */
+static int
+define_option_status(
+	enum pp_standard standard,
+	const char *text)
+{
+	struct pp_options options;
+	struct zc_diag diag;
+	struct pp_state *pp;
+	FILE *stream;
+	int status;
+
+	/* Starts a run of the standard with no target and an empty text. */
+	pp_options_init(&options, NULL);
+	options.standard_dir = NULL;
+	options.standard = standard;
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test", stream);
+	pp = pp_open_memory(&options, "t.c", "\n", 1, &diag);
+	CHECK(pp != NULL);
+
+	/* Defines the macro and keeps the answer. */
+	status = -2;
+	if (pp != NULL) {
+		status = pp_define_option(pp, text, 0);
+		pp_close(pp);
+	}
+
+	/* Releases the run. */
+	pp_options_free(&options);
+	fclose(stream);
+
+	/* Succeeded: the answer of the definition. */
+	return status;
 }
 
 /*
@@ -711,6 +753,12 @@ test_pragma_operator(void)
 	run_standard(PP_STD_C99, "_Pragma \"x\"", &result);
 	CHECK_U64(result.errors, 1);
 
+	/* A text that ends inside the operator is an error whatever came before the end. */
+	run_standard(PP_STD_C99, "_Pragma(", &result);
+	CHECK_U64(result.errors, 1);
+	run_standard(PP_STD_C99, "x _Pragma", &result);
+	expect_text(&result, "x", 1, 0);
+
 	/* In C90 the name is an ordinary identifier. */
 	run_standard(PP_STD_C89, "_Pragma(\"x\")", &result);
 	expect_text(&result, "_Pragma ( \"x\" )", 0, 0);
@@ -930,6 +978,24 @@ test_va_args_misuse(void)
 	/* The dots must end the list. */
 	run_standard(PP_STD_C99, "#define m(..., a) x\n", &result);
 	CHECK_U64(result.errors, 1);
+
+	/* A refused definition leaves the name ordinary, and the option that gave it is told so. */
+	run_standard(PP_STD_C99, "#define m(..., a) x\nm(1, 2)", &result);
+	expect_text(&result, "m ( 1 , 2 )", 1, 0);
+	run_standard(PP_STD_C99, "#define n(...\nn(1)", &result);
+	expect_text(&result, "n ( 1 )", 1, 0);
+	CHECK_I64(define_option_status(PP_STD_C99, "m(..., a)=x"), -1);
+	CHECK_I64(define_option_status(PP_STD_C99, "n(..."), -1);
+	CHECK_I64(define_option_status(PP_STD_C99, "g(a)=__VA_ARGS__"), -1);
+	CHECK_I64(define_option_status(PP_STD_C99, "f(__VA_ARGS__)=x"), -1);
+	CHECK_I64(define_option_status(PP_STD_C99, "v(a, ...)=__VA_ARGS__"), 0);
+	CHECK_I64(define_option_status(PP_STD_C89, "g(a)=__VA_ARGS__"), 0);
+
+	/* A call that lacks more than the dots is a count error only: no missing-dots warning and no argument added for it. */
+	run_standard(PP_STD_C99, "#define q(a, b, ...) a\nq(1)", &result);
+	CHECK_U64(result.errors, 1);
+	CHECK_U64(result.warnings, 0);
+	expect_diagnostic(&result, "takes 3 arguments, but 1 were given");
 }
 
 /* Checks c99 macro examples. */
@@ -1069,6 +1135,21 @@ test_pragma_operator_output(void)
 	    "P(listing on \"..\\\\listing.dir\")\n";
 	run_text(&config, &result);
 	expect_text(&result, "#pragma listing on \"..\\\\listing.dir\"\n", 0, 0);
+
+	/* The escapes the string literal added are taken out again: \" is a quote and \\ a backslash (C99 6.10.9). */
+	config.source = "_Pragma(\"a \\\"b\\\" \\\\ c\")\n";
+	run_text(&config, &result);
+	expect_text(&result, "#pragma a \"b\" \\ c\n", 0, 0);
+
+	/* A text that does not read as tokens keeps the tokens before the fault, quietly: here the quote opens a string that never ends. */
+	config.source = "_Pragma(\"a \\\"b\")\n";
+	run_text(&config, &result);
+	expect_text(&result, "#pragma a\n", 0, 0);
+
+	/* An empty string is a pragma with nothing after the word. */
+	config.source = "a _Pragma(\"\") b\n";
+	run_text(&config, &result);
+	expect_text(&result, "a\n#pragma\nb\n", 0, 0);
 
 	/* The pragma stands on the line of the operator, so the lines before it are kept as they were. */
 	config.source = "a\n\n_Pragma(\"x\")\nb\n";

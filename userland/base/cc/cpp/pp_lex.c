@@ -919,7 +919,10 @@ scan_ucn(
 
 	/* Applies the three prohibitions of the constraint. */
 	forbidden = 0;
-	if (value < 0xA0UL && value != 0x24UL && value != 0x40UL && value != 0x60UL)
+	if (value < 0xA0UL &&
+	    value != 0x24UL &&
+	    value != 0x40UL &&
+	    value != 0x60UL)
 		forbidden = 1;
 	else if (value >= 0xD800UL && value <= 0xDFFFUL)
 		forbidden = 1;
@@ -952,7 +955,9 @@ scan_encoding_prefix(
 	size_t position)
 {
 	/* u8 is a prefix of string literals only. */
-	if (text[position] == 'u' && text[position + 1] == '8' && text[position + 2] == '"')
+	if (text[position] == 'u' &&
+	    text[position + 1] == '8' &&
+	    text[position + 2] == '"')
 		return 2;
 
 	/* u and U prefix both string literals and character constants. */
@@ -1244,7 +1249,9 @@ scan_token(
 	/* In the later standards a universal character name may begin an identifier too (C99 6.4.2.1). */
 	is_start = is_identifier_start(character);
 	after = start;
-	if (!is_start && character == '\\' && pp->options->standard != PP_STD_C89)
+	if (!is_start &&
+	    character == '\\' &&
+	    pp->options->standard != PP_STD_C89)
 		after = scan_ucn(pp, source, start, 1, mode);
 
 	/* Reads an identifier; the later standards may continue it with universal character names. */

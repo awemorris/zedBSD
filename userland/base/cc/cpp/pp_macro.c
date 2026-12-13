@@ -675,7 +675,9 @@ define_from_line(
 	macro->function_like = function_like;
 
 	/* The later standards require white space between an object-like macro's name and its replacement list (C99 6.10.3 paragraph 3). */
-	if (function_like == 0 && count > 1 && pp->options->standard != PP_STD_C89) {
+	if (function_like == 0 &&
+	    count > 1 &&
+	    pp->options->standard != PP_STD_C89) {
 		if ((tokens[1].flags & PP_TOKEN_LEADING_SPACE) == 0) {
 			if (pp->options->pedantic_errors != 0)
 				zc_error(pp->diag, loc, "ISO C99 requires white space after the macro name \"%s\"", macro->name);
@@ -1099,7 +1101,9 @@ collect_arguments(
 			/* The parenthesis that matches the opening one ends the list. */
 			*close_paren = token;
 			finished = 1;
-		} else if (is_comma != 0 && depth == 1 && splits != 0) {
+		} else if (is_comma != 0 &&
+		           depth == 1 &&
+		           splits != 0) {
 			/* A comma outside inner parentheses starts the next argument, until the "..." argument begins. */
 			current = zc_vec_push(arguments);
 			zc_vec_init(current, sizeof(struct pp_token));

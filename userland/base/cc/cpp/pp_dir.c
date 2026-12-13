@@ -1534,7 +1534,9 @@ directive_line(
 		if (status != 0 || number > 2147483647UL || (number == 0 && from_marker == 0)) {
 			zc_error(pp->diag, loc, "line number out of range");
 			valid = 0;
-		} else if (number > 32767UL && pp->options->pedantic != 0 && pp->options->standard == PP_STD_C89) {
+		} else if (number > 32767UL &&
+		           pp->options->pedantic != 0 &&
+		           pp->options->standard == PP_STD_C89) {
 			zc_warning(pp->diag, loc, "line number out of range for C90");
 		}
 	}
@@ -2133,7 +2135,9 @@ apply_pragma_operator(
 
 	/* #pragma once: the file this token was read from is not read again. */
 	is_once = 0;
-	if (count > 0 && tokens[0].kind == PP_TOKEN_IDENTIFIER && tokens[0].spelling == pp->name_pragma_once)
+	if (count > 0 &&
+	    tokens[0].kind == PP_TOKEN_IDENTIFIER &&
+	    tokens[0].spelling == pp->name_pragma_once)
 		is_once = 1;
 	if (is_once != 0 && pp->source != NULL) {
 		if (pp->source->path != NULL)
@@ -2256,7 +2260,9 @@ is_hash(
 		return 1;
 
 	/* The digraph %:. */
-	if (token->length == 2 && token->spelling[0] == '%' && token->spelling[1] == ':')
+	if (token->length == 2 &&
+	    token->spelling[0] == '%' &&
+	    token->spelling[1] == ':')
 		return 1;
 
 	/* Reports that the token is some other punctuator. */
@@ -2373,7 +2379,9 @@ skip_group_line(
 			found_hash = 1;
 
 		/* In the later standards the digraph %: begins a directive as well. */
-		if (character == '%' && text[position + 1] == ':' && pp->options->standard != PP_STD_C89)
+		if (character == '%' &&
+		    text[position + 1] == ':' &&
+		    pp->options->standard != PP_STD_C89)
 			found_hash = 1;
 		break;
 	}
