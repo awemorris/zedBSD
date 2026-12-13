@@ -177,6 +177,7 @@ static struct fe_derive *declarator_last_derive(const struct fe_declarator *decl
 static struct fe_derive *declarator_function(const struct fe_declarator *declarator);
 static void check_alignas(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, enum fe_symbol_kind kind, enum fe_storage storage, const struct zc_loc *loc, const char *name);
 static void check_automatic_alignment(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc, const char *name);
+static int check_thread_local(struct fe_ctx *ctx, enum fe_symbol_kind kind, enum fe_storage storage, int is_function, int at_file_scope, const struct zc_loc *loc, const char *name);
 static struct fe_symbol *declare(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int is_definition, int has_initializer);
 static enum fe_linkage decide_linkage(struct fe_ctx *ctx, enum fe_storage storage, int is_function, const char *name, struct fe_symbol **prior);
 static int redeclare(struct fe_ctx *ctx, struct fe_symbol *prior, struct fe_symbol *entity, const struct fe_type *type, const struct zc_loc *loc);
@@ -828,7 +829,23 @@ parse_declspec(
 			break;
 
 		case FE_KW_THREAD_LOCAL:
-			spec->is_thread_local = 1;
+			/*
+			 * Procedure referenced: [C17] 6.7.1p2 (at most one
+			 * storage-class specifier, except that _Thread_local may
+			 * appear with static or extern, so it cannot be written
+			 * twice).  Where a storage class is not allowed, this one is
+			 * not either.
+			 */
+			if (allow_storage == DECL_STORAGE_NONE) {
+				zc_error(ctx->diag, &loc, "a storage class is not allowed here");
+			} else if (allow_storage == DECL_STORAGE_REGISTER) {
+				zc_error(ctx->diag, &loc, "only 'register' is allowed as a storage class of a parameter");
+			} else if (spec->is_thread_local != 0) {
+				zc_error(ctx->diag, &loc, "duplicate '_Thread_local' in declaration specifiers");
+			} else {
+				spec->is_thread_local = 1;
+			}
+
 			fe_advance(&ctx->lexer);
 			break;
 
@@ -2628,6 +2645,52 @@ check_automatic_alignment(
 		zc_error(ctx->diag, loc, "requested alignment is not supported for the automatic object '%s'", name);
 }
 
+/*
+ * Checks that _Thread_local may be written in the declaration of name: 0 when the declaration is thread local, or -1 after a diagnostic (the declaration is then an ordinary one).
+ *
+ * Procedure referenced: [C17] 6.7.1p2 (_Thread_local may appear only with
+ * static or extern, never with typedef, auto or register), p3 (in the
+ * declaration of an object with block scope it shall also include static or
+ * extern) and p4 (it shall not appear in the declaration of a function).
+ */
+static int
+check_thread_local(
+	struct fe_ctx *ctx,
+	enum fe_symbol_kind kind,
+	enum fe_storage storage,
+	int is_function,
+	int at_file_scope,
+	const struct zc_loc *loc,
+	const char *name)
+{
+	/* A typedef names a type and is no object. */
+	if (kind == FE_SYM_TYPEDEF) {
+		zc_error(ctx->diag, loc, "'_Thread_local' cannot be used in the typedef '%s'", name);
+		return -1;
+	}
+
+	/* A function has no thread storage. */
+	if (is_function != 0) {
+		zc_error(ctx->diag, loc, "'_Thread_local' cannot be used in the declaration of the function '%s'", name);
+		return -1;
+	}
+
+	/* Only static and extern go with it. */
+	if (storage == FE_SC_AUTO || storage == FE_SC_REGISTER) {
+		zc_error(ctx->diag, loc, "'_Thread_local' cannot be combined with auto or register in the declaration of '%s'", name);
+		return -1;
+	}
+
+	/* An object of a block needs static or extern to say it is not automatic. */
+	if (at_file_scope == 0 && storage != FE_SC_STATIC && storage != FE_SC_EXTERN) {
+		zc_error(ctx->diag, loc, "'_Thread_local' in the block-scope declaration of '%s' needs static or extern", name);
+		return -1;
+	}
+
+	/* Succeeded: the object has thread storage duration. */
+	return 0;
+}
+
 /* Declares the identifier of a declarator in the current scope with its linkage. */
 static struct fe_symbol *
 declare(
@@ -2652,6 +2715,7 @@ declare(
 	int is_const;
 	int is_main;
 	int is_vm;
+	int is_thread_local;
 	int at_file_scope;
 	int compatible;
 	int from_system;
@@ -2697,6 +2761,14 @@ declare(
 	    storage == FE_SC_STATIC) {
 		zc_error(ctx->diag, &loc, "function '%s' declared static inside a block", name);
 		storage = FE_SC_NONE;
+	}
+
+	/* _Thread_local goes only with an object that has static or extern (or file scope). */
+	is_thread_local = 0;
+	if (spec->is_thread_local != 0) {
+		status = check_thread_local(ctx, kind, storage, is_function, at_file_scope, &loc, name);
+		if (status == 0)
+			is_thread_local = 1;
 	}
 
 	/* inline is a function specifier. */
@@ -2796,7 +2868,7 @@ declare(
 	symbol->has_initializer = has_initializer;
 	symbol->is_inline = spec->is_inline;
 	symbol->is_noreturn = spec->is_noreturn;
-	symbol->is_thread_local = spec->is_thread_local;
+	symbol->is_thread_local = is_thread_local;
 	symbol->alignas = spec->alignas;
 	symbol->attrs = spec->attrs;
 	merge_attrs(&symbol->attrs, &declarator->attrs);
@@ -2819,6 +2891,12 @@ declare(
 			symbol->entity = entity;
 			if (status != 0)
 				return symbol;
+
+			/* One object is thread local in all its declarations or in none ([C17] 6.7.1p3). */
+			if ((entity->is_thread_local != 0) != (is_thread_local != 0)) {
+				zc_error(ctx->diag, &loc, "'%s' is declared both with and without '_Thread_local'", name);
+				zc_note(ctx->diag, &entity->loc, "previous declaration of '%s' was here", name);
+			}
 
 			/* The attributes of this declaration belong to the entity the whole unit shares, which is what the module's symbol is made from. */
 			fe_builtin_apply_symbol_attrs(ctx, entity, &symbol->attrs);

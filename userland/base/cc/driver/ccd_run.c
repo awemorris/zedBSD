@@ -334,6 +334,11 @@ set_module_options(
 	/* The features start as the target's defaults; the options' are those with the -m words applied. */
 	module->features = options->features;
 	module->pic = options->pic;
+
+	/* Code for a shared object (asked for by an option or by the kind of link) cannot assume it is in the executable. */
+	module->may_be_shared = options->shared_code;
+	if (options->link_kind == CCD_LINK_SHARED)
+		module->may_be_shared = 1;
 }
 
 /* Fe + opt + cg. */

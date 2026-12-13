@@ -37,6 +37,8 @@ enum flag_action {
 	FLAG_NO_PIE,
 	FLAG_PIC,
 	FLAG_NO_PIC,
+	FLAG_PIC_SHARED,
+	FLAG_NO_PIC_SHARED,
 	FLAG_NO_STANDARD_INCLUDES,
 	FLAG_NO_STANDARD_LIBRARIES,
 	FLAG_NO_START_FILES,
@@ -121,6 +123,8 @@ struct parse_state {
 	enum ccd_language language;
 	int only_operands;
 	int no_pie;
+	int fpic;			/* 1 after -fPIC or -fpic, 0 after the last -fno-pic or -fno-PIC or when none was given */
+	int shared_output;		/* 1 once -shared or -G was given */
 	int in_default;			/* 1 while the platform's default flags are being read */
 	const struct zc_target *default_target;	/* the target those flags chose, or NULL */
 	struct zc_vec abis;		/* const char *, the values of -mabi= */
@@ -198,12 +202,12 @@ static const struct flag_entry flag_table[] = {
 	{ "-G", FLAG_SHARED },
 	{ "-pie", FLAG_PIE },
 	{ "-no-pie", FLAG_NO_PIE },
-	{ "-fPIC", FLAG_PIC },
-	{ "-fpic", FLAG_PIC },
+	{ "-fPIC", FLAG_PIC_SHARED },
+	{ "-fpic", FLAG_PIC_SHARED },
 	{ "-fPIE", FLAG_PIC },
 	{ "-fpie", FLAG_PIC },
-	{ "-fno-pic", FLAG_NO_PIC },
-	{ "-fno-PIC", FLAG_NO_PIC },
+	{ "-fno-pic", FLAG_NO_PIC_SHARED },
+	{ "-fno-PIC", FLAG_NO_PIC_SHARED },
 	{ "-fno-pie", FLAG_NO_PIC },
 	{ "-fno-PIE", FLAG_NO_PIC },
 	{ "-nostdinc", FLAG_NO_STANDARD_INCLUDES },
@@ -383,6 +387,19 @@ ccd_parse_options(
 	/* Reads the words in order; a bad word is reported (parse_word counts it in diag) and the next one is read. */
 	for (index = 1; index < argc; index++)
 		parse_word(options, &state, argc, argv, &index, diag);
+
+	/*
+	 * Code that may go into a shared object accesses thread-local storage
+	 * by the general-dynamic model: -fPIC and -fpic (until a later
+	 * -fno-pic or -fno-PIC), and every -shared or -G.
+	 *
+	 * Procedure referenced: [TLS] 4 (the access models of thread-local storage
+	 * and where each may be used: local-exec and initial-exec only in an
+	 * executable, general-dynamic anywhere).
+	 */
+	options->shared_code = 0;
+	if (state.fpic != 0 || state.shared_output != 0)
+		options->shared_code = 1;
 
 	/* -no-pie is only meaningful for a static link, which can come later on the line. */
 	if (state.no_pie != 0 && options->link_kind != CCD_LINK_STATIC)
@@ -866,6 +883,7 @@ apply_flag(
 	case FLAG_SHARED:
 		options->link_kind = CCD_LINK_SHARED;
 		options->link_kind_given = 1;
+		state->shared_output = 1;
 		break;
 	case FLAG_PIE:
 		options->link_kind = CCD_LINK_DYNAMIC;
@@ -879,6 +897,14 @@ apply_flag(
 		break;
 	case FLAG_NO_PIC:
 		options->pic_option = -1;
+		break;
+	case FLAG_PIC_SHARED:
+		options->pic_option = 1;
+		state->fpic = 1;
+		break;
+	case FLAG_NO_PIC_SHARED:
+		options->pic_option = -1;
+		state->fpic = 0;
 		break;
 	case FLAG_NO_STANDARD_INCLUDES:
 		options->no_standard_includes = 1;
