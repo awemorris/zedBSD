@@ -1281,9 +1281,18 @@ p64_lower_inst(
 	case IR_FMUL:
 	case IR_FDIV:
 	case IR_FNEG:
-	case IR_FCMP:
 	case IR_FPEXT:
 	case IR_FPTRUNC:
+		ppc_isel_fp_op(isel, inst);
+		break;
+
+	case IR_FCMP:
+		/* A comparison that the branch right after it reads, and nothing else does, is fused with the branch. */
+		isel->fused_compare = NULL;
+		if (next != NULL && next->op == IR_CBR && next->a[0].kind == IR_OPD_VREG &&
+		    next->a[0].u.vreg == inst->result && isel->use_count[inst->result] == 1)
+			isel->fused_compare = inst;
+
 		ppc_isel_fp_op(isel, inst);
 		break;
 

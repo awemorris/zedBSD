@@ -827,7 +827,18 @@ system variables, `net.tcpstats`, the offloads and the limits) is in
   a timeout, or held back by pacing or TCP small queues), and carries its
   SACK mark (`sacked`), its loss mark (`lost`) and whether it was resent in
   the current recovery (`resent`).  An acknowledgement retires the entries it
-  covers.
+  covers.  A new entry starts with every mark clear: its slot may have held a
+  segment that was resent, lost or SACKed.  A segment is queued only when the
+  windows have room for it: the peer's window over everything after `SND.UNA`,
+  and the congestion window by the measure the sending is held to, which is
+  what was queued after `SND.UNA`, or, while PRR reduces the window (a fast
+  recovery with SACK, a cut for ECN marks), what is in the network
+  (`prr_pipe`) and the entries queued but not sent; then no new data is queued
+  while a hole the loss detection marked lost waits for its resend (RFC 6675's
+  NextSeg resends lost segments before new data).  A writer waiting for room
+  is woken at a low-water mark (half the ring, half the send buffer and a
+  quarter of the window free), or, while PRR runs, as soon as one full segment
+  would be taken, which a recovery checks after it has resent the holes.
 - **One worker, deadlines.**  All timers run in the network worker
   ([`core.c`](../../src/kern/net/core.c)): each pass runs `tcp_timer_run()`,
   polls the devices, takes input, and flushes the delayed acknowledgements;
@@ -1016,7 +1027,15 @@ the reach of the path.  Each step builds and is checked on its own.
   more than SRTT.  Reordering is seen when an acknowledgement newly
   delivers, cumulatively or by SACK and taken in ascending order of end, an
   entry never resent that ends below `rack_fack`; an entry SACKed before and
-  covered later by the cumulative acknowledgement is not newly delivered.
+  covered later by the cumulative acknowledgement is not newly delivered.  It
+  is also taken as seen when a fast recovery's cut is undone: every resend
+  proved needless by D-SACK, or the Eifel detection found that the first
+  resend's segment had arrived (Linux's `tcp_try_undo_partial` notes
+  reordering on the latter; on the former Linux only keeps the wider window
+  longer).  The segments the loss detection took for lost then arrived later
+  than the window allowed.  An undone timeout (F-RTO, Eifel after a timeout)
+  is not a reordering.  Reordering deeper than SRTT still costs resends, since
+  the window never exceeds SRTT.
   When the SACK marks are dropped (a timeout, a peer that reneged),
   `rack_fack` goes back to `SND.UNA`.  Connection state:
   `rack_xmit_us`, `rack_end_seq`, `rack_rtt_us`, `rack_min_rtt_us` (a windowed
@@ -1040,7 +1059,12 @@ the reach of the path.  Each step builds and is checked on its own.
   dropping to ssthresh at once.  The window is ssthresh when recovery ends.
   It applies to a fast recovery, whichever detection started it (RACK with
   RACK on; duplicates or IsLost with RACK off), and to one a repaired probe
-  started; not to a timeout.
+  started; not to a timeout.  New data goes within the same allowance once
+  the holes are resent: the writer is admitted by `prr_pipe` and the unsent
+  entries against the window PRR sets, and woken for each segment's room, so a
+  resend lost again is found by RACK from the segments sent after it (RFC 8985
+  section 6.2) rather than by the timeout (RFC 6675 section 4, NextSeg rules
+  (1) and (2)).
 - **D-SACK undo (RFC 3708, Linux's `undo_retrans`).**  At the start of a
   recovery the window and threshold before the cut are kept (`undo_cwnd`,
   `undo_ssthresh`, `undo_marker`), and `undo_retrans` counts the resends.

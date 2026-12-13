@@ -1585,6 +1585,16 @@ eval_pointer_arithmetic(
 	if (expr->op == FE_P_MINUS && pointer != expr->left)
 		return 0;
 
+	/*
+	 * A pointer to an array of variable length steps by a size known only at run time.
+	 *
+	 * Procedure referenced: [C99] 6.6p6 and 6.7.5.2p4 (an address constant
+	 * is computed from sizes that are constant; the size of a variable
+	 * length array is not).
+	 */
+	if (pointer->type->base->kind == FE_TY_ARRAY && pointer->type->base->is_vla != 0)
+		return 0;
+
 	/* Folds both operands. */
 	status = eval_address(ctx, pointer, value);
 	if (status != 1)
