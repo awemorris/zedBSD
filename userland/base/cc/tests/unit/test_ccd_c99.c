@@ -175,9 +175,10 @@ host_binaries(
 	return host_bin;
 }
 
-/* Parses a command line of c99 given as the fixed words in words; returns the status and sets *saw_message when the diagnostics hold text. */
+/* Parses the words of a command line for utility; returns the status and sets *saw_message when the diagnostics hold text. */
 static int
-parse_c99_line(
+parse_line(
+	enum ccd_utility utility,
 	struct ccd_options *options,
 	char **words,
 	int count,
@@ -194,7 +195,7 @@ parse_c99_line(
 	log = tmpfile();
 	CHECK(log != NULL);
 	zc_diag_init(&diag, "c99", log);
-	ccd_options_init(options, CCD_UTILITY_C99, "c99");
+	ccd_options_init(options, utility, "c99");
 	status = ccd_parse_options(options, count, words, &diag);
 
 	/* Looks for the text in what was written. */
@@ -254,7 +255,7 @@ test_c99_standard_restriction(void)
 		words[0] = (char *)"c99";
 		words[1] = (char *)accepted[index];
 		words[2] = (char *)"a.c";
-		status = parse_c99_line(&options, words, 3, "not accepted", &saw);
+		status = parse_line(CCD_UTILITY_C99, &options, words, 3, "not accepted", &saw);
 		CHECK_I64(status, 0);
 		CHECK_I64(saw, 0);
 		CHECK_I64(options.standard, PP_STD_C99);
@@ -266,18 +267,33 @@ test_c99_standard_restriction(void)
 		words[0] = (char *)"c99";
 		words[1] = (char *)refused[index];
 		words[2] = (char *)"a.c";
-		status = parse_c99_line(&options, words, 3, "is not accepted by c99", &saw);
+		status = parse_line(CCD_UTILITY_C99, &options, words, 3, "is not accepted by c99", &saw);
 		CHECK_I64(status, -1);
 		CHECK_I64(saw, 1);
 		CHECK_I64(options.standard, PP_STD_C99);
 		ccd_options_free(&options);
 	}
 
+	/* The utility of the later revision takes the names of its own revision only, by the same rule. */
+	words[0] = (char *)"c17";
+	words[1] = (char *)"-std=c18";
+	words[2] = (char *)"a.c";
+	status = parse_line(CCD_UTILITY_C17, &options, words, 3, "is not accepted by c17", &saw);
+	CHECK_I64(status, 0);
+	CHECK_I64(saw, 0);
+	CHECK_I64(options.standard, PP_STD_C17);
+	ccd_options_free(&options);
+	words[1] = (char *)"-std=c99";
+	status = parse_line(CCD_UTILITY_C17, &options, words, 3, "is not accepted by c17", &saw);
+	CHECK_I64(status, -1);
+	CHECK_I64(saw, 1);
+	ccd_options_free(&options);
+
 	/* A name nobody knows is a usage error too, with its own message. */
 	words[0] = (char *)"c99";
 	words[1] = (char *)"-std=gnu99";
 	words[2] = (char *)"a.c";
-	status = parse_c99_line(&options, words, 3, "unknown language standard", &saw);
+	status = parse_line(CCD_UTILITY_C99, &options, words, 3, "unknown language standard", &saw);
 	CHECK_I64(status, -1);
 	CHECK_I64(saw, 1);
 	ccd_options_free(&options);
