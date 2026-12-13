@@ -132,7 +132,7 @@ static const struct fe_type *implicit_function_type(struct fe_ctx *ctx);
 ZC_STUB_STATIC static struct fe_expr *sema_compound_literal(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_generic(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_alignof(struct fe_ctx *ctx, struct fe_expr *expr);
-ZC_STUB_STATIC static struct fe_expr *sema_func_name(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_func_name(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_complex_arith(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -1489,6 +1489,15 @@ sema_ident(
 	symbol->used = 1;
 	if (symbol->entity != NULL)
 		symbol->entity->used = 1;
+
+	/* The first reference to an identifier with internal linkage from a function body is kept for the inline rules (C99 6.7.4p3). */
+	if (ctx->function != NULL &&
+	    ctx->function->refers_internal == 0 &&
+	    symbol->linkage == FE_LINK_INTERNAL &&
+	    (symbol->kind == FE_SYM_OBJECT || symbol->kind == FE_SYM_FUNCTION)) {
+		ctx->function->refers_internal = 1;
+		ctx->function->internal_ref_loc = expr->loc;
+	}
 
 	/* Succeeded: the typed name. */
 	return expr;
@@ -3315,17 +3324,53 @@ sema_alignof(
 	return NULL;
 }
 
-/* Types __func__ (C99 6.4.2.2) */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Types __func__ (C99 6.4.2.2).
+ *
+ * The identifier names an array of const char holding the name of the
+ * enclosing function, as if the body began with
+ * static const char __func__[] = "function-name";
+ * The string is made once per function, so every use is the same object.
+ */
+static struct fe_expr *
 sema_func_name(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	struct fe_function *function;
+	struct fe_string *string;
+	unsigned char *bytes;
+	const struct fe_type *element;
+	size_t length;
 
-	ZC_STUB();
-	return NULL;
+	function = ctx->function;
+
+	/* The first use makes the string of the name, with its terminating zero. */
+	if (function->func_name == NULL) {
+		length = strlen(function->symbol->name);
+		bytes = zc_arena_alloc(&ctx->arena, length + 1, 1);
+		memcpy(bytes, function->symbol->name, length);
+		bytes[length] = 0;
+
+		string = zc_arena_alloc(&ctx->arena, sizeof(*string), 8);
+		string->bytes = bytes;
+		string->element_count = length + 1;
+		string->element_size = 1;
+		string->wide = 0;
+		string->char_kind = FE_CHAR_PLAIN;
+		string->big_endian = ctx->target->big_endian;
+		function->func_name = string;
+	}
+
+	/* The node is an lvalue of type const char[n]. */
+	string = function->func_name;
+	element = fe_type_qualified(ctx, ctx->basic[FE_TY_CHAR], FE_QUAL_CONST);
+	expr->string = string;
+	expr->type = fe_type_array(ctx, element, string->element_count, 1);
+	expr->is_lvalue = 1;
+
+	/* Succeeded: the typed predefined identifier. */
+	return expr;
 }
 
 /* Types arithmetic on complex operands (C99 6.3.1.8) */
