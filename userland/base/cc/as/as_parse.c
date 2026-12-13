@@ -27,6 +27,7 @@
 #include "arm64/a64.h"
 #include "riscv64/rv.h"
 #include "i386/i386.h"
+#include "ppc/ppc.h"
 
 /* The longest "#line" number a line marker may carry; a larger one is not taken for a marker. */
 #define AS_LINE_MARKER_MAX 999999999UL
@@ -143,7 +144,11 @@ as_target_ops_for(
 		return &i386_as_target_ops;
 
 	case ZC_ARCH_PPC32:
+		return &p32_as_target_ops;
+
 	case ZC_ARCH_PPC64:
+		return &p64_as_target_ops;
+
 	case ZC_ARCH_M68K:
 		return NULL;
 	}

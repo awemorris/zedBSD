@@ -15,11 +15,12 @@
  * and the text output are shared and take a mode.  The calling conventions
  * and the relocation arithmetic differ and are separate.
  *
- * This header declares the pure parts: nothing here depends on the code
- * generator's instruction selection or on the linker's core, so the encoder,
- * the calling conventions and the relocation arithmetic can be built and
- * tested alone.  The tables that connect them to the driver come with the
- * instruction selection.
+ * The first part of this header declares the pure parts: nothing in it
+ * depends on the code generator's instruction selection or on the linker's
+ * core, so the encoder, the calling conventions and the relocation arithmetic
+ * can be built and tested alone.  The second part, from "The tables the
+ * target layer registers", is the connection to the code generator, the
+ * assembler and the linker.
  *
  * Registers r1..r31 and f0..f31 are numbered below 64 because the register
  * allocator records the used callee-saved registers in a 64-bit mask.  r0 is
@@ -62,6 +63,14 @@ enum ppc_reg {
 /* Register classes (index into the cg_reg_class table). */
 #define PPC_CLASS_GPR	0U
 #define PPC_CLASS_FPR	1U
+
+/*
+ * The callee-saved registers, as the masks of cg_reg_class.callee_saved: r14
+ * to r31 and f14 to f31 (the two classes number their registers by the same
+ * ids).
+ */
+#define PPC_GPR_CALLEE_SAVED	((uint64_t)0x3FFFFU << PPC_R14)
+#define PPC_FPR_CALLEE_SAVED	((uint64_t)0x3FFFFU << PPC_F14)
 
 /*
  * The conditions a compare in a CR field supports: the bit of the field and
@@ -287,8 +296,21 @@ uint32_t p64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 int ppc_as_fill_code(unsigned char *out, size_t size);
 
 /*
- * Field insertion shared by the encoder's fixups and the linker.
+ * Field insertion shared by the encoder's fixups and the linker (ppc_bits.c,
+ * which the assembler, the linker and the compiler all contain).
  */
+
+/*
+ * Writes a 16-bit or a 32-bit value into place, most significant byte first.
+ */
+void ppc_put_be16(unsigned char *place, uint32_t value);
+void ppc_put_be32(unsigned char *place, uint32_t value);
+
+/*
+ * Reads a 16-bit or a 32-bit value from place, most significant byte first.
+ */
+uint32_t ppc_get_be16(const unsigned char *place);
+uint32_t ppc_get_be32(const unsigned char *place);
 
 /*
  * Writes value into the field of the given shape at place, big endian.
@@ -450,5 +472,202 @@ int p64_reloc_compute(const struct ppc_reloc_input *in, uint64_t *value, enum pp
  * The same for the 32-bit relocation types.
  */
 int p32_reloc_compute(const struct ppc_reloc_input *in, uint64_t *value, enum ppc_field *field, const char **message);
+
+/*
+ * The tables the target layer registers: the code generator's (p32_isel.c
+ * and p64_isel.c; the 32-bit one has a second table for position-independent
+ * code, which keeps r30 for the global offset table pointer), the
+ * assembler's (ppc_enc.c) and the linker's (p32_reloc.c and p64_reloc.c).
+ */
+struct lk_target_ops;
+extern const struct cg_target_ops p32_cg_target_ops;
+extern const struct cg_target_ops p32_cg_target_ops_pic;
+extern const struct cg_target_ops p64_cg_target_ops;
+extern const struct as_target_ops p32_as_target_ops;
+extern const struct as_target_ops p64_as_target_ops;
+extern const struct lk_target_ops p32_lk_target_ops;
+extern const struct lk_target_ops p64_lk_target_ops;
+
+/*
+ * Instruction selection, the shared core (ppc_isel.c)
+ */
+
+/*
+ * The state of lowering one IR function into MIR, shared by the shared core
+ * and by the 32-bit and the 64-bit parts of instruction selection.
+ */
+struct ppc_isel {
+	struct cg_func *out;
+	const struct ir_module *module;
+	const struct ir_func *func;
+	struct zc_diag *diag;
+	struct zc_arena *arena;
+	struct ppc_variant variant;	/* the word size and the target the selection works for */
+	int pic;			/* 32-bit only: r30 holds the global offset table pointer */
+	cg_reg *vreg_map;		/* IR vreg -> cg virtual register, or CG_REG_NONE for a pair or a value in a frame slot */
+	struct cg_pair_map pairs;	/* 32-bit only: IR vreg -> the two registers of a 64-bit integer */
+	int32_t *slot_map;		/* IR slot -> cg slot */
+	unsigned *use_count;		/* IR vreg -> number of uses in the function */
+	uint32_t block_base;		/* MIR block of IR block 0 (1: block 0 is the entry block) */
+	uint32_t current;		/* MIR block being appended to */
+	union {
+		struct p32_call_layout p32;
+		struct p64_call_layout p64;
+	} params;			/* layout of the function's own parameters, by the variant */
+	cg_reg hidden_return;		/* vreg holding the caller's result address, or CG_REG_NONE */
+	uint64_t max_call_stack;	/* largest outgoing parameter area */
+	int has_alloca;			/* the function has a dynamic stack allocation: r31 is the frame base */
+	int is_variadic;		/* the function takes a variable argument list: the register parameters are saved */
+	unsigned jump_table_count;
+	const struct ir_inst *fused_compare;	/* the comparison whose result the next conditional branch consumes, or NULL */
+	const struct ir_inst **folded_address;	/* IR vreg -> the address computation folded into its one load or store, else NULL */
+};
+
+/*
+ * Lowers one IR function into MIR with virtual registers: the calling
+ * convention, then each instruction: 0, or -1 after a diagnostic.  One
+ * function for each CPU, over the shared core.
+ */
+int p32_lower_function(struct cg_func *out, const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
+int p64_lower_function(struct cg_func *out, const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
+
+/*
+ * Reports the uses, definitions, ties, fixed registers, clobbers and
+ * terminator, call and copy flags of one MIR instruction.
+ */
+void ppc_operand_info(const struct cg_inst *inst, struct cg_operand_info *info);
+
+/*
+ * Appends the blocks one terminator can reach.
+ */
+void ppc_successors(const struct cg_inst *terminator, struct zc_vec *succs);
+
+/*
+ * Lowers an integer instruction of at most the word size: arithmetic, logic,
+ * shifts, extensions and comparisons (a comparison is remembered in
+ * isel->fused_compare when a conditional branch follows it).
+ */
+void ppc_isel_word_op(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a load or a store.
+ */
+void ppc_isel_load_store(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a branch, conditional or not, and the return.
+ */
+void ppc_isel_branch(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a switch: the range check, the table of block-relative offsets and
+ * the indirect branch.
+ */
+void ppc_isel_switch(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Makes the virtual register hold an integer constant of size bytes: 0 or 1
+ * to 5 instructions by the value.
+ */
+cg_reg ppc_isel_constant(struct ppc_isel *isel, uint64_t value, unsigned size);
+
+/*
+ * Lowers a floating-point arithmetic, comparison, negation, extension or
+ * truncation instruction.
+ */
+void ppc_isel_fp_op(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Instruction selection of the 32-bit CPU (p32_isel.c, p32_fp.c)
+ */
+
+/*
+ * Lowers a 64-bit integer instruction in a register pair: the carry chains
+ * of add, subtract and negate, the halves of the logic, constant shifts,
+ * comparisons and extensions.
+ */
+void p32_isel_pair(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a call: the argument registers, the sixth bit of cr1 of a variable
+ * argument call, the branch and the result.
+ */
+void p32_isel_call(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers the address of a global symbol: the high and low halves, or the slot
+ * of the global offset table in position-independent code.
+ */
+void p32_isel_address(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a conversion between integer and floating point.
+ */
+void p32_fp_convert(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Appends the load or store of a physical register from or to a spill slot.
+ */
+void p32_spill_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, unsigned reg_class, int32_t slot, int is_load);
+
+/*
+ * Lays out the frame of an allocated function: slot offsets, saves of the
+ * callee-saved registers, prologue and epilogues.
+ */
+void p32_finish_frame(struct cg_func *func);
+
+/*
+ * Instruction selection of the 64-bit CPU (p64_isel.c, p64_fp.c)
+ */
+
+/*
+ * Lowers the entry of a function: the global entry that sets r2 from r12,
+ * the local entry and the parameters.
+ */
+void p64_isel_entry(struct ppc_isel *isel);
+
+/*
+ * Lowers a call: the argument registers, the branch with the nop after it, or
+ * the indirect call through r12 with the saving and the restoring of r2.
+ */
+void p64_isel_call(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers the address of a global symbol relative to the TOC pointer.
+ */
+void p64_isel_address(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers a conversion between integer and floating point.
+ */
+void p64_fp_convert(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Appends the load or store of a physical register from or to a spill slot.
+ */
+void p64_spill_code(struct cg_func *func, struct zc_vec *insts, cg_reg reg, unsigned reg_class, int32_t slot, int is_load);
+
+/*
+ * Lays out the frame of an allocated function: slot offsets, saves of the
+ * callee-saved registers, prologue and epilogues.
+ */
+void p64_finish_frame(struct cg_func *func);
+
+/*
+ * Assembly text (ppc_emit.c), shared by both CPUs
+ */
+
+/*
+ * Writes one function's body as assembly: block labels, instructions with
+ * the extended mnemonics, long conditional branches rewritten, and jump
+ * tables.
+ */
+void ppc_emit_body(const struct cg_func *func, const struct ir_module *module, struct zc_buf *out);
+
+/*
+ * Returns the name of a register without the '%' (r3, f1, cr0, lr, ctr,
+ * xer); size is not used.
+ */
+const char *ppc_register_name(cg_reg reg, unsigned size);
 
 #endif

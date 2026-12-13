@@ -11,7 +11,9 @@
  * the place, the start of the global offset table and the addend.  The
  * linker's core, which finds the symbol and writes the field with
  * ppc_field_put, is not involved, so the arithmetic is built and tested
- * alone.
+ * alone.  The table of the linker (p32_lk_target_ops) is the one part that
+ * is not pure: it connects the arithmetic to the linker's core, which finds
+ * the symbols and the place of each relocation.
  *
  * Values referenced: [PPC32ABI] 1.0, 4.13.4 "Relocation Notations" (S, A, P,
  * G, and #lo, #hi and #ha, with "+" and "-" taken as 32-bit modulus
@@ -37,9 +39,26 @@
  */
 
 #include <stdint.h>
+#include <string.h>
 
+#include "lib/zc.h"
 #include "lib/zc_elf.h"
+#include "lib/zc_obj.h"
+#include "ld/ld.h"
 #include "ppc/ppc.h"
+
+/*
+ * The size of one entry of the procedure linkage table: the three
+ * instructions of a call stub (load the slot, move it to the count register,
+ * branch) and a padding word.
+ */
+#define P32_PLT_ENTRY_SIZE	16U
+
+/*
+ * The bias of the offsets in a thread-local block: the one the tree's
+ * run-time linker uses for the dynamic thread vector.
+ */
+#define P32_TLS_DTV_BIAS	0x8000
 
 /*
  * Which 16-bit result of a 32-bit value a half16 relocation writes.
@@ -102,6 +121,41 @@ static int p32_reloc_branch(uint32_t bits, int32_t low, int32_t high, uint64_t *
 
 /* Records the reason of a refusal when the caller wants one. */
 static int p32_reloc_refuse(const char *reason, const char **message);
+
+static int p32_lk_needs_table(uint32_t type);
+static int p32_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int p32_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static void p32_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+
+/*
+ * The relocation part of the 32-bit PowerPC linker.
+ *
+ * Only the relocations that need no table are made, in a static executable:
+ * the absolute, the PC-relative and the half-word types.  The types that
+ * read the global offset table, the thread-local rewrites and the dynamic
+ * outputs are refused with a diagnostic.
+ *
+ * Values referenced: [PPC32ABI] 1.0, 4.13.5 (Table 4-9: R_PPC_ADDR32 1, GLOB_DAT 20, JMP_SLOT 21,
+ * RELATIVE 22; Table 4-36: DTPMOD32 68, TPREL32 73, DTPREL32 78); the thread vector bias 0x8000
+ * is the one the tree's run-time linker uses (src/rtld/rtld.c).  The padding of an executable
+ * section is the zero word, which is an illegal instruction.
+ */
+const struct lk_target_ops p32_lk_target_ops = {
+	&zc_target_ppc32,
+	p32_lk_scan,
+	p32_lk_apply,
+	P32_PLT_ENTRY_SIZE,
+	p32_lk_write_plt_entry,
+	ZC_R_PPC_RELATIVE,
+	ZC_R_PPC_GLOB_DAT,
+	ZC_R_PPC_JMP_SLOT,
+	ZC_R_PPC_ADDR32,
+	ZC_R_PPC_TPREL32,
+	ZC_R_PPC_DTPMOD32,
+	ZC_R_PPC_DTPREL32,
+	P32_TLS_DTV_BIAS,
+	0
+};
 
 /*
  * Computes the value of one 32-bit relocation.
@@ -445,4 +499,117 @@ p32_reloc_refuse(
 		*message = reason;
 
 	return -1;
+}
+
+/*
+ * Tells whether a relocation type reads the global offset table.
+ */
+static int
+p32_lk_needs_table(
+	uint32_t type)
+{
+	/* The four forms of R_PPC_GOT16. */
+	return type == ZC_R_PPC_GOT16 || type == ZC_R_PPC_GOT16_LO || type == ZC_R_PPC_GOT16_HI || type == ZC_R_PPC_GOT16_HA;
+}
+
+/*
+ * Checks that a relocation can be made without the tables of the linker, in a static executable.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+p32_lk_scan(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct ppc_reloc_input input;
+	uint64_t value;
+	enum ppc_field field;
+	const char *message;
+	int status;
+
+	/* Only a static executable is linked for now: a dynamic output needs relocations of its own. */
+	if (ctx->options->kind != LK_OUTPUT_EXEC)
+		return lk_reloc_error(ctx, site, "a dynamic ppc32 output is not supported");
+
+	/* The types that read the table need its address, which this part does not have yet. */
+	if (p32_lk_needs_table(site->reloc->type))
+		return lk_reloc_error(ctx, site, "a global offset table relocation is not supported");
+
+	/* A type the calculation refuses for any value (a thread-local type, a dynamic-only type, an unknown type). */
+	memset(&input, 0, sizeof(input));
+	input.type = site->reloc->type;
+	input.is_static = 1;
+	status = p32_reloc_compute(&input, &value, &field, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* Succeeded: nothing to record. */
+	return 0;
+}
+
+/*
+ * Computes one relocation and writes it into the output image.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+p32_lk_apply(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct ppc_reloc_input input;
+	uint64_t value;
+	enum ppc_field field;
+	unsigned field_size;
+	const char *message;
+	int status;
+
+	/* The inputs of the calculation: the symbol, the place and the addend. */
+	memset(&input, 0, sizeof(input));
+	input.type = site->reloc->type;
+	input.S = site->value;
+	input.P = site->place;
+	input.A = site->reloc->addend;
+	input.is_static = 1;
+
+	/* The calculation, which refuses a value the field cannot hold. */
+	status = p32_reloc_compute(&input, &value, &field, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* The relocation that writes nothing is done. */
+	if (field == PPC_FIELD_NONE)
+		return 0;
+
+	/* The field must lie inside the section it belongs to: a halfword is two bytes, every other field of this part four. */
+	field_size = 4;
+	if (field == PPC_FIELD_HALF16 || field == PPC_FIELD_HALF16DS)
+		field_size = 2;
+	if (site->reloc->offset + field_size > lk_section_size(site->section))
+		return lk_reloc_error(ctx, site, "the %u-byte field extends past the end of the section", field_size);
+
+	/* Stores the field, big endian. */
+	status = ppc_field_put(site->bytes, field, value, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes one entry of the procedure linkage table.
+ */
+static void
+p32_lk_write_plt_entry(
+	unsigned char *entry,
+	uint64_t entry_address,
+	uint64_t got_slot_address)
+{
+	ZC_UNUSED_PARAMETER(entry);
+	ZC_UNUSED_PARAMETER(entry_address);
+	ZC_UNUSED_PARAMETER(got_slot_address);
+
+	ZC_STUB();
 }

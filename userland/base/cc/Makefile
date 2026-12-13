@@ -82,6 +82,18 @@ cc_SRCS := \
 	i386/i386_pair.c \
 	i386/i386_reloc.c \
 	i386/i386_x87.c \
+	ppc/p32_abi.c \
+	ppc/p32_fp.c \
+	ppc/p32_isel.c \
+	ppc/p32_reloc.c \
+	ppc/p64_abi.c \
+	ppc/p64_fp.c \
+	ppc/p64_isel.c \
+	ppc/p64_reloc.c \
+	ppc/ppc_bits.c \
+	ppc/ppc_emit.c \
+	ppc/ppc_enc.c \
+	ppc/ppc_isel.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -168,6 +180,18 @@ c89_SRCS := \
 	i386/i386_pair.c \
 	i386/i386_reloc.c \
 	i386/i386_x87.c \
+	ppc/p32_abi.c \
+	ppc/p32_fp.c \
+	ppc/p32_isel.c \
+	ppc/p32_reloc.c \
+	ppc/p64_abi.c \
+	ppc/p64_fp.c \
+	ppc/p64_isel.c \
+	ppc/p64_reloc.c \
+	ppc/ppc_bits.c \
+	ppc/ppc_emit.c \
+	ppc/ppc_enc.c \
+	ppc/ppc_isel.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -254,6 +278,18 @@ c99_SRCS := \
 	i386/i386_pair.c \
 	i386/i386_reloc.c \
 	i386/i386_x87.c \
+	ppc/p32_abi.c \
+	ppc/p32_fp.c \
+	ppc/p32_isel.c \
+	ppc/p32_reloc.c \
+	ppc/p64_abi.c \
+	ppc/p64_fp.c \
+	ppc/p64_isel.c \
+	ppc/p64_reloc.c \
+	ppc/ppc_bits.c \
+	ppc/ppc_emit.c \
+	ppc/ppc_enc.c \
+	ppc/ppc_isel.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -340,6 +376,18 @@ c17_SRCS := \
 	i386/i386_pair.c \
 	i386/i386_reloc.c \
 	i386/i386_x87.c \
+	ppc/p32_abi.c \
+	ppc/p32_fp.c \
+	ppc/p32_isel.c \
+	ppc/p32_reloc.c \
+	ppc/p64_abi.c \
+	ppc/p64_fp.c \
+	ppc/p64_isel.c \
+	ppc/p64_reloc.c \
+	ppc/ppc_bits.c \
+	ppc/ppc_emit.c \
+	ppc/ppc_enc.c \
+	ppc/ppc_isel.c \
 	as/as_dir.c \
 	as/as_lex.c \
 	as/as_parse.c \
@@ -399,6 +447,8 @@ as_SRCS := \
 	arm64/a64_enc.c \
 	riscv64/rv_enc.c \
 	i386/i386_enc.c \
+	ppc/ppc_bits.c \
+	ppc/ppc_enc.c \
 	arm64/a64_bits.c
 
 ld_SRCS := \
@@ -428,6 +478,9 @@ ld_SRCS := \
 	arm64/a64_reloc.c \
 	riscv64/rv_reloc.c \
 	i386/i386_reloc.c \
+	ppc/p32_reloc.c \
+	ppc/p64_reloc.c \
+	ppc/ppc_bits.c \
 	arm64/a64_bits.c
 
 cc_INSTALL_DIR := usr/bin

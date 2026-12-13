@@ -26,6 +26,7 @@
 #include "x86_64/x64.h"
 #include "riscv64/rv.h"
 #include "i386/i386.h"
+#include "ppc/ppc.h"
 
 static int compile_function(const struct ir_module *module, const struct cg_target_ops *ops, uint32_t symbol, int optimize, struct zc_buf *out, struct zc_diag *diag);
 static void mark_referenced(const struct ir_module *module, unsigned char *referenced);
@@ -60,7 +61,11 @@ cg_target_ops_for(
 		return &i386_cg_target_ops;
 
 	case ZC_ARCH_PPC32:
+		return &p32_cg_target_ops;
+
 	case ZC_ARCH_PPC64:
+		return &p64_cg_target_ops;
+
 	case ZC_ARCH_M68K:
 		return NULL;
 	}
@@ -79,6 +84,10 @@ cg_target_ops_for_module(
 	/* Position-independent i386 code keeps ebx for the global offset table pointer. */
 	if (module->target->arch == ZC_ARCH_I386 && module->pic != 0)
 		return &i386_cg_target_ops_pic;
+
+	/* Position-independent 32-bit PowerPC code keeps r30 for the global offset table pointer. */
+	if (module->target->arch == ZC_ARCH_PPC32 && module->pic != 0)
+		return &p32_cg_target_ops_pic;
 
 	/* The other targets have no variant: the table of the module's CPU. */
 	return cg_target_ops_for(module->target->arch);
