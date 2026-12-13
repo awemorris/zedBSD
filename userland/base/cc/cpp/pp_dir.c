@@ -493,11 +493,12 @@ static char *search_include(struct pp_state *pp, const char *name, int angled, i
 static void set_date_time(struct pp_state *pp);
 static void pop_source(struct pp_state *pp);
 static void install_standard_predefines(struct pp_state *pp);
-ZC_STUB_STATIC static void install_c99_predefines(struct pp_state *pp);
-ZC_STUB_STATIC static int apply_pragma_operator(struct pp_state *pp, const struct pp_token *name);
+static void install_c99_predefines(struct pp_state *pp);
+static int apply_pragma_operator(struct pp_state *pp, const struct pp_token *name);
 static void install_predefines(struct pp_state *pp);
 static void install_builtins(struct pp_state *pp);
 static int is_hash(const struct pp_token *token);
+static int is_single_punctuator(const struct pp_token *token, int character);
 static int is_spelling(const struct pp_token *token, const char *text);
 static enum directive_kind find_directive(const struct pp_token *name);
 static void skip_group_line(struct pp_state *pp, struct pp_source *source);
@@ -683,6 +684,8 @@ pp_open_memory(
 	/* Interns the names the directives compare against. */
 	pp->name_defined = pp_intern(pp, "defined", 7);
 	pp->name_pragma_once = pp_intern(pp, "once", 4);
+	pp->name_va_args = pp_intern(pp, "__VA_ARGS__", 11);
+	pp->name_pragma_operator = pp_intern(pp, "_Pragma", 7);
 
 	/* Runs phases 1 and 2 over the text as the main file. */
 	loaded = pp_source_load(pp, name, text, length, 0, &pp->source);
@@ -741,6 +744,23 @@ pp_next(
 			return 1;
 		if ((token->flags & PP_TOKEN_NO_EXPAND) != 0)
 			return 1;
+
+		/* In the later standards _Pragma is an operator: it is carried out and the next token read instead. */
+		if (pp->options->standard != PP_STD_C89 && token->spelling == pp->name_pragma_operator) {
+			apply_pragma_operator(pp, token);
+			if (pp->stopped)
+				return -1;
+			continue;
+		}
+
+		/* __VA_ARGS__ outside the replacement list of a variadic macro violates a constraint of the later standards (C99 6.10.3 paragraph 5). */
+		if (pp->options->standard != PP_STD_C89 && token->spelling == pp->name_va_args) {
+			if (pp->options->pedantic_errors != 0)
+				zc_error(pp->diag, &token->loc, "__VA_ARGS__ can only appear in the expansion of a variadic macro");
+			else
+				zc_warning(pp->diag, &token->loc, "__VA_ARGS__ can only appear in the expansion of a variadic macro");
+		}
+
 		macro = pp_macro_find(pp, token->spelling);
 		if (macro == NULL)
 			return 1;
@@ -1514,7 +1534,7 @@ directive_line(
 		if (status != 0 || number > 2147483647UL || (number == 0 && from_marker == 0)) {
 			zc_error(pp->diag, loc, "line number out of range");
 			valid = 0;
-		} else if (number > 32767UL && pp->options->pedantic != 0) {
+		} else if (number > 32767UL && pp->options->pedantic != 0 && pp->options->standard == PP_STD_C89) {
 			zc_warning(pp->diag, loc, "line number out of range for C90");
 		}
 	}
@@ -1976,12 +1996,15 @@ pop_source(
 	pp_source_free(source);
 }
 
-/* Installs the macros that depend on the standard: nothing for C89, install_c99_predefines otherwise. */
+/* Installs the macros that depend on the standard: __ZEDBSD_CC__ for all, install_c99_predefines for the later ones. */
 static void
 install_standard_predefines(
 	struct pp_state *pp)
 {
-	/* C90 has no macro of its own beyond the target's. */
+	/* Every standard tells the headers that this compiler reads them. */
+	pp_define_option(pp, "__ZEDBSD_CC__", 0);
+
+	/* C90 has no macro of its own beyond that and the target's. */
 	if (pp->options->standard == PP_STD_C89)
 		return;
 
@@ -1989,26 +2012,159 @@ install_standard_predefines(
 	install_c99_predefines(pp);
 }
 
-/* Installs __STDC_VERSION__, __STDC_HOSTED__ and, for C17, __STDC_UTF_16__ and __STDC_UTF_32__. */
-ZC_STUB_STATIC static void
+/*
+ * Installs __STDC_VERSION__, __STDC_HOSTED__ and, for C17, __STDC_UTF_16__ and __STDC_UTF_32__.
+ *
+ * The macros are defined like command-line ones.  __STDC_NO_COMPLEX__,
+ * __STDC_NO_ATOMICS__, __STDC_NO_THREADS__, __STDC_NO_VLA__ and the Annex
+ * macros are not defined: the compiler supports what they would deny, or
+ * does not claim what they would state.
+ *
+ * Values referenced: C99 6.10.8 (__STDC_VERSION__ 199901L); C17 6.10.8.1
+ * (__STDC_VERSION__ 201710L) and 6.10.8.2 (__STDC_UTF_16__, __STDC_UTF_32__).
+ */
+static void
 install_c99_predefines(
 	struct pp_state *pp)
 {
-	ZC_UNUSED_PARAMETER(pp);
+	/* Names the language edition. */
+	if (pp->options->standard == PP_STD_C17)
+		pp_define_option(pp, "__STDC_VERSION__=201710L", 0);
+	else
+		pp_define_option(pp, "__STDC_VERSION__=199901L", 0);
 
-	ZC_STUB();
+	/* A hosted implementation says so. */
+	pp_define_option(pp, "__STDC_HOSTED__=1", 0);
+
+	/* C17 states that char16_t and char32_t literals are UTF-16 and UTF-32. */
+	if (pp->options->standard == PP_STD_C17) {
+		pp_define_option(pp, "__STDC_UTF_16__=1", 0);
+		pp_define_option(pp, "__STDC_UTF_32__=1", 0);
+	}
 }
 
-/* Destringizes _Pragma ( string ) and handles it as a #pragma line (C99 6.10.9) */
-ZC_STUB_STATIC static int
+/*
+ * Destringizes _Pragma ( string ) and handles it as a #pragma line.
+ *
+ * name is the _Pragma token.  The three tokens after it are read with pp_next,
+ * so a macro that makes the string (the # operator) is expanded first.  Text
+ * that is not ( string-literal ) is an error; the tokens read are dropped.
+ * The string loses its encoding prefix (only L in C99, any in C17) and its
+ * quotes, \" becomes " and \\ becomes \, and the rest is lexed and handled as
+ * the line of a #pragma: once takes effect, and when the run keeps pragma
+ * lines the pragma is pushed back as one token.  Returns 0, or -1 after a
+ * diagnostic.
+ *
+ * Procedure referenced: C99 6.10.9 paragraph 1; C17 6.10.9 paragraph 1.
+ */
+static int
 apply_pragma_operator(
 	struct pp_state *pp,
 	const struct pp_token *name)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(name);
+	struct pp_token open_paren;
+	struct pp_token literal;
+	struct pp_token close_paren;
+	struct pp_token pragma;
+	struct pp_token *tokens;
+	struct zc_buf destringized;
+	struct zc_buf text;
+	const char *spelling;
+	size_t length;
+	size_t index;
+	unsigned count;
+	int status;
+	int is_open;
+	int is_close;
+	int is_once;
 
-	ZC_STUB();
+	/* Reads the opening parenthesis. */
+	status = pp_next(pp, &open_paren);
+	is_open = 0;
+	if (status > 0)
+		is_open = is_single_punctuator(&open_paren, '(');
+	if (is_open == 0) {
+		zc_error(pp->diag, &name->loc, "_Pragma takes a parenthesized string literal");
+		return -1;
+	}
+
+	/* Reads the string literal. */
+	status = pp_next(pp, &literal);
+	if (status <= 0 || literal.kind != PP_TOKEN_STRING_LITERAL) {
+		zc_error(pp->diag, &name->loc, "_Pragma takes a parenthesized string literal");
+		return -1;
+	}
+
+	/* Reads the closing parenthesis. */
+	status = pp_next(pp, &close_paren);
+	is_close = 0;
+	if (status > 0)
+		is_close = is_single_punctuator(&close_paren, ')');
+	if (is_close == 0) {
+		zc_error(pp->diag, &name->loc, "_Pragma takes a parenthesized string literal");
+		return -1;
+	}
+
+	/* Skips the encoding prefix, which ends at the opening quote. */
+	spelling = literal.spelling;
+	length = literal.length;
+	index = 0;
+	while (index < length && spelling[index] != '"')
+		index++;
+
+	/* Takes the characters between the quotes, turning \" into " and \\ into \. */
+	zc_buf_init(&destringized);
+	index++;
+	while (index + 1 < length) {
+		/* A backslash before a quote or a backslash is the escape the string literal added. */
+		if (spelling[index] == '\\' && index + 2 < length) {
+			if (spelling[index + 1] == '"' || spelling[index + 1] == '\\')
+				index++;
+		}
+
+		zc_buf_putc(&destringized, spelling[index]);
+		index++;
+	}
+
+	/* Reads the text as the tokens of a #pragma line; a text that does not lex quietly keeps the tokens read before the fault. */
+	tokens = zc_xmalloc((destringized.length + 1) * sizeof(*tokens));
+	count = 0;
+	pp_lex_spelling(pp, (const char *)destringized.data, destringized.length, 1, tokens, (unsigned)(destringized.length + 1), &count);
+
+	/* #pragma once: the file this token was read from is not read again. */
+	is_once = 0;
+	if (count > 0 && tokens[0].kind == PP_TOKEN_IDENTIFIER && tokens[0].spelling == pp->name_pragma_once)
+		is_once = 1;
+	if (is_once != 0 && pp->source != NULL) {
+		if (pp->source->path != NULL)
+			zc_hash_put(&pp->once_paths, pp->source->path, strlen(pp->source->path), &pp_present_marker);
+	}
+
+	/* Keeps the pragma, as a line of text, for the reader that writes the preprocessed output. */
+	if (pp->keep_pragmas != 0) {
+		zc_buf_init(&text);
+		zc_buf_puts(&text, "#pragma");
+		for (index = 0; index < count; index++) {
+			zc_buf_putc(&text, ' ');
+			zc_buf_append(&text, tokens[index].spelling, tokens[index].length);
+		}
+
+		memset(&pragma, 0, sizeof(pragma));
+		pragma.kind = PP_TOKEN_OTHER;
+		pragma.spelling = pp_intern(pp, (const char *)text.data, text.length);
+		pragma.length = text.length;
+		pragma.loc = name->loc;
+		pragma.flags = PP_TOKEN_LINE_START | PP_TOKEN_PRAGMA;
+		pragma.depth = name->depth;
+		pp_unread(pp, &pragma, 1);
+		zc_buf_free(&text);
+	}
+
+	/* Releases the scratch text and tokens. */
+	free(tokens);
+	zc_buf_free(&destringized);
+
+	/* Succeeded: the operator is carried out. */
 	return 0;
 }
 
@@ -2080,20 +2236,50 @@ install_builtins(
 	}
 }
 
-/* Tells whether a token is the '#' punctuator. */
+/*
+ * Tells whether a token is the '#' punctuator, or its digraph spelling %:.
+ *
+ * The digraph can only come from a lexer that reads digraphs, which the
+ * later standards do (C99 6.4.6 paragraph 3); in C90 the two characters are
+ * separate tokens, so a two-character token here is never mistaken.
+ */
 static int
 is_hash(
 	const struct pp_token *token)
 {
-	/* Only the one-character punctuator '#' begins a directive. */
+	/* Only a punctuator token begins a directive. */
 	if (token->kind != PP_TOKEN_PUNCTUATOR)
 		return 0;
-	if (token->length != 1)
-		return 0;
-	if (token->spelling[0] != '#')
+
+	/* The one-character punctuator '#'. */
+	if (token->length == 1 && token->spelling[0] == '#')
+		return 1;
+
+	/* The digraph %:. */
+	if (token->length == 2 && token->spelling[0] == '%' && token->spelling[1] == ':')
+		return 1;
+
+	/* Reports that the token is some other punctuator. */
+	return 0;
+}
+
+/* Tells whether a token is the one-character punctuator character. */
+static int
+is_single_punctuator(
+	const struct pp_token *token,
+	int character)
+{
+	/* Only a punctuator token can be one. */
+	if (token->kind != PP_TOKEN_PUNCTUATOR)
 		return 0;
 
-	/* Succeeded: the token is '#'. */
+	/* Its spelling must be that one character. */
+	if (token->length != 1)
+		return 0;
+	if (token->spelling[0] != character)
+		return 0;
+
+	/* Succeeded: the token is that punctuator. */
 	return 1;
 }
 
@@ -2184,6 +2370,10 @@ skip_group_line(
 		}
 
 		if (character == '#')
+			found_hash = 1;
+
+		/* In the later standards the digraph %: begins a directive as well. */
+		if (character == '%' && text[position + 1] == ':' && pp->options->standard != PP_STD_C89)
 			found_hash = 1;
 		break;
 	}

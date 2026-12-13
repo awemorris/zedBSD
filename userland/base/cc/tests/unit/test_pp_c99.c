@@ -6,11 +6,28 @@
  */
 
 /*
- * Unit tests of the C99 and C17 preprocessor features (run once those standards are supported).
+ * Unit tests of the C99 and C17 preprocessor features: line comments,
+ * digraphs, universal character names, pp-numbers, variadic macros, the
+ * _Pragma operator, the predefined macros and the encoding prefixes.
+ *
+ * Every expectation is worked out by hand from the text of C99 (the
+ * numbering of N1256: 6.4.3, 6.4.6, 6.4.8, 6.4.9, 6.10.3, 6.10.3.5, 6.10.4,
+ * 6.10.8 and 6.10.9) and, for the prefixes and the C17 values, of C17.  The
+ * tests run a text through pp_open_memory and pp_next (or pp_write_text); a
+ * result is compared as its tokens' spellings joined by one space, with the
+ * number of errors and warnings the run wrote.
+ *
+ * The one test that needs real files writes its header under a fixed name
+ * in the temporary directory.
  */
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
@@ -18,102 +35,909 @@
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
 
+/*
+ * The most tokens one run records, the longest text and diagnostic line a
+ * result keeps, the longest path of the header tree, and the most tokens one
+ * run reads before it is judged not to end.
+ */
+#define RUN_TOKENS_MAX	64
+#define RUN_TEXT_MAX	8192
+#define RUN_DIAG_MAX	512
+#define PATH_MAX_TEST	512
+#define RUN_GUARD	20000
+
+/*
+ * What one run is told: the standard, the text, and the switches of the
+ * preprocessor; write_text asks for the -E output instead of the tokens.
+ */
+struct run_config {
+	enum pp_standard standard;
+	const char *source;
+	const char *include_dir;
+	int pedantic;
+	int pedantic_errors;
+	int assembler;
+	int write_text;
+};
+
+/*
+ * What one run produced: the kinds of the tokens it returned, their
+ * spellings joined by one space (or the -E output), the counts of errors and
+ * warnings, and the text of the diagnostics.
+ */
+struct run_result {
+	enum pp_token_kind kinds[RUN_TOKENS_MAX];
+	unsigned count;
+	char text[RUN_TEXT_MAX];
+	char first_diagnostic[RUN_DIAG_MAX];
+	unsigned long errors;
+	unsigned long warnings;
+	int finished;
+};
+
+/*
+ * The directory the header of the _Pragma test is written under: the
+ * temporary directory and a fixed name, set up once by the test that needs it.
+ */
+static char tree_root[PATH_MAX_TEST];
+
+static void run_text(const struct run_config *config, struct run_result *result);
+static void run_standard(enum pp_standard standard, const char *source, struct run_result *result);
+static void run_output(enum pp_standard standard, const char *source, struct run_result *result);
+static void expect_text(const struct run_result *result, const char *expected, unsigned long errors, unsigned long warnings);
+static void expect_diagnostic(const struct run_result *result, const char *fragment);
+static void expect_kind(const struct run_result *result, unsigned index, enum pp_token_kind expected);
+static void check_undefined(enum pp_standard standard, const char *name);
+static void tree_setup(void);
+
+/*
+ * Runs config's text through the preprocessor and records what came out.
+ */
+static void
+run_text(
+	const struct run_config *config,
+	struct run_result *result)
+{
+	struct pp_options options;
+	struct zc_diag diag;
+	struct pp_state *pp;
+	struct pp_token token;
+	struct zc_buf out;
+	const char **directory;
+	FILE *stream;
+	char *text;
+	size_t length;
+	size_t used;
+	size_t read_count;
+	unsigned guard;
+	int status;
+
+	memset(result, 0, sizeof(*result));
+
+	/* Starts from options with no target and no standard header directory. */
+	pp_options_init(&options, NULL);
+	options.standard_dir = NULL;
+	options.standard = config->standard;
+	options.pedantic = config->pedantic;
+	options.pedantic_errors = config->pedantic_errors;
+	options.assembler = config->assembler;
+	if (config->include_dir != NULL) {
+		directory = zc_vec_push(&options.include_dirs);
+		*directory = config->include_dir;
+	}
+
+	/* Sends the diagnostics to a scratch stream, where they are counted and read back. */
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test", stream);
+
+	/* Opens the text, ended by a new-line, as a file. */
+	length = strlen(config->source);
+	text = zc_xmalloc(length + 2);
+	memcpy(text, config->source, length);
+	if (length == 0 || text[length - 1] != '\n') {
+		text[length] = '\n';
+		length++;
+	}
+
+	text[length] = '\0';
+	pp = pp_open_memory(&options, "t.c", text, length, &diag);
+	free(text);
+	CHECK(pp != NULL);
+
+	/* Reads the run as the -E text when asked. */
+	if (pp != NULL && config->write_text != 0) {
+		zc_buf_init(&out);
+		status = pp_write_text(pp, 0, &out);
+		CHECK_I64(status, 0);
+		CHECK(out.length < sizeof(result->text));
+		if (out.length < sizeof(result->text)) {
+			if (out.length > 0)
+				memcpy(result->text, out.data, out.length);
+			result->text[out.length] = '\0';
+		}
+
+		result->finished = 1;
+		zc_buf_free(&out);
+	}
+
+	/* Otherwise reads token by token, joining the spellings with one space and bounding a run that does not end. */
+	if (pp != NULL && config->write_text == 0) {
+		used = 0;
+		guard = 0;
+		for (;;) {
+			status = pp_next(pp, &token);
+			if (status <= 0) {
+				result->finished = 1;
+				break;
+			}
+
+			guard++;
+			if (guard > RUN_GUARD)
+				break;
+
+			if (result->count < RUN_TOKENS_MAX)
+				result->kinds[result->count] = token.kind;
+			result->count++;
+
+			if (used + token.length + 2 < sizeof(result->text)) {
+				if (used > 0) {
+					result->text[used] = ' ';
+					used++;
+				}
+
+				memcpy(result->text + used, token.spelling, token.length);
+				used += token.length;
+				result->text[used] = '\0';
+			}
+		}
+	}
+
+	/* Records the counts and what the diagnostics wrote. */
+	result->errors = diag.error_count;
+	result->warnings = diag.warning_count;
+	rewind(stream);
+	read_count = fread(result->first_diagnostic, 1, sizeof(result->first_diagnostic) - 1, stream);
+	result->first_diagnostic[read_count] = '\0';
+
+	/* Releases everything. */
+	if (pp != NULL)
+		pp_close(pp);
+	pp_options_free(&options);
+	fclose(stream);
+}
+
+/*
+ * Runs a text under a standard with no other switch.
+ */
+static void
+run_standard(
+	enum pp_standard standard,
+	const char *source,
+	struct run_result *result)
+{
+	struct run_config config;
+
+	/* Zero is the default of every switch. */
+	memset(&config, 0, sizeof(config));
+	config.standard = standard;
+	config.source = source;
+	run_text(&config, result);
+}
+
+/*
+ * Runs a text under a standard and records the -E output.
+ */
+static void
+run_output(
+	enum pp_standard standard,
+	const char *source,
+	struct run_result *result)
+{
+	struct run_config config;
+
+	/* Zero is the default of every switch; the text is written as -E does. */
+	memset(&config, 0, sizeof(config));
+	config.standard = standard;
+	config.source = source;
+	config.write_text = 1;
+	run_text(&config, result);
+}
+
+/*
+ * Checks the joined text of a result and the counts of errors and warnings.
+ */
+static void
+expect_text(
+	const struct run_result *result,
+	const char *expected,
+	unsigned long errors,
+	unsigned long warnings)
+{
+	/* The run must have come to its end. */
+	CHECK_I64(result->finished, 1);
+
+	/* Compares what was read with what the rules give. */
+	CHECK_STR(result->text, expected);
+	CHECK_U64(result->errors, errors);
+	CHECK_U64(result->warnings, warnings);
+}
+
+/*
+ * Checks that the diagnostics of a result contain fragment.
+ */
+static void
+expect_diagnostic(
+	const struct run_result *result,
+	const char *fragment)
+{
+	/* A missing message is one failure. */
+	CHECK(strstr(result->first_diagnostic, fragment) != NULL);
+}
+
+/*
+ * Checks the kind of the token at index in a result.
+ */
+static void
+expect_kind(
+	const struct run_result *result,
+	unsigned index,
+	enum pp_token_kind expected)
+{
+	/* A missing token is one failure, not an invalid read. */
+	CHECK(index < result->count);
+	if (index >= result->count || index >= RUN_TOKENS_MAX)
+		return;
+
+	/* Compares the kind. */
+	CHECK_I64(result->kinds[index], expected);
+}
+
+/*
+ * Checks that a macro name is not defined under a standard: an #ifdef on it is false.
+ */
+static void
+check_undefined(
+	enum pp_standard standard,
+	const char *name)
+{
+	struct run_result result;
+	char source[256];
+
+	/* Writes a text that shows BAD only when the name is defined. */
+	CHECK(strlen(name) + 40 < sizeof(source));
+	sprintf(source, "#ifdef %s\nBAD\n#endif\nGOOD\n", name);
+
+	/* Runs it and expects only GOOD. */
+	run_standard(standard, source, &result);
+	expect_text(&result, "GOOD", 0, 0);
+}
+
+/*
+ * Makes the directory and the header of the _Pragma test under the temporary directory.
+ */
+static void
+tree_setup(void)
+{
+	char path[PATH_MAX_TEST];
+	const char *temporary;
+	const char *contents;
+	size_t length;
+	int status;
+	int error;
+
+	/* The root is a fixed name in the temporary directory. */
+	temporary = getenv("TMPDIR");
+	if (temporary == NULL || temporary[0] == '\0')
+		temporary = "/tmp";
+	length = strlen(temporary);
+	CHECK(length + 40 < sizeof(tree_root));
+	strcpy(tree_root, temporary);
+	strcpy(tree_root + length, "/zcc-test-pp-c99");
+	status = mkdir(tree_root, 0777);
+	if (status != 0)
+		CHECK(errno == EEXIST);
+
+	/* A header that asks, with the operator, to be read only once. */
+	strcpy(path, tree_root);
+	strcat(path, "/once.h");
+	contents = "_Pragma(\"once\")\nONCE\n";
+	error = zc_file_write(path, contents, strlen(contents), 0644);
+	CHECK_I64(error, 0);
+}
+
 /* Checks line comments. */
 static void
 test_line_comments(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+
+	/* A line comment runs to the end of the line, and a block-comment opener inside it means nothing (C99 6.4.9). */
+	run_standard(PP_STD_C99, "a // b /* c\nd", &result);
+	expect_text(&result, "a d", 0, 0);
+
+	/* A pair of slashes inside a block comment is part of the comment. */
+	run_standard(PP_STD_C99, "a /* // */ b", &result);
+	expect_text(&result, "a b", 0, 0);
+
+	/* A line continuation joins the next line to the comment (5.1.1.2 phase 2). */
+	run_standard(PP_STD_C99, "a //\\\nb", &result);
+	expect_text(&result, "a", 0, 0);
+
+	/* A comment before a directive on the next line does not disturb it. */
+	run_standard(PP_STD_C99, "x // c\n#define Y 1\nY", &result);
+	expect_text(&result, "x 1", 0, 0);
+
+	/* C90 has no such comment: the two slashes are two tokens. */
+	run_standard(PP_STD_C89, "a // b", &result);
+	expect_text(&result, "a / / b", 0, 0);
+
+	/* Two slashes written next to each other would start a comment in C99, so the output keeps them apart; C90 needs no space. */
+	run_output(PP_STD_C99, "#define f(x) x\nf(/)f(/)\n", &result);
+	expect_text(&result, "/ /\n", 0, 0);
+	run_output(PP_STD_C89, "#define f(x) x\nf(/)f(/)\n", &result);
+	expect_text(&result, "//\n", 0, 0);
+
+	/* Assembler input keeps the two slashes whatever the standard. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.assembler = 1;
+	config.source = "a // b";
+	run_text(&config, &result);
+	expect_text(&result, "a / / b", 0, 0);
 }
 
 /* Checks digraphs. */
 static void
 test_digraphs(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	unsigned index;
+
+	/* The six digraphs are punctuators that keep their own spelling (C99 6.4.6). */
+	run_standard(PP_STD_C99, "<: :> <% %> %: %:%:", &result);
+	expect_text(&result, "<: :> <% %> %: %:%:", 0, 0);
+	CHECK_U64(result.count, 6);
+	for (index = 0; index < 6; index++)
+		expect_kind(&result, index, PP_TOKEN_PUNCTUATOR);
+
+	/* The longest match gives <: and then a colon. */
+	run_standard(PP_STD_C99, "<::", &result);
+	expect_text(&result, "<: :", 0, 0);
+
+	/* %:% is %: and a percent sign, not the start of %:%:. */
+	run_standard(PP_STD_C99, "x %:%", &result);
+	expect_text(&result, "x %: %", 0, 0);
+
+	/* C90 has no digraphs: the characters are separate tokens. */
+	run_standard(PP_STD_C89, "<:", &result);
+	expect_text(&result, "< :", 0, 0);
+
+	/* Written next to each other, a less-than sign and a colon would run together into a digraph in C99; in C90 they would not. */
+	run_output(PP_STD_C99, "#define f(x) x\nf(<)f(:)\n", &result);
+	expect_text(&result, "< :\n", 0, 0);
+	run_output(PP_STD_C99, "#define f(x) x\nf(%)f(:)\n", &result);
+	expect_text(&result, "% :\n", 0, 0);
+	run_output(PP_STD_C89, "#define f(x) x\nf(<)f(:)\n", &result);
+	expect_text(&result, "<:\n", 0, 0);
 }
 
 /* Checks ucn. */
 static void
 test_ucn(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* A universal character name continues an identifier (C99 6.4.2.1). */
+	run_standard(PP_STD_C99, "caf\\u00e9", &result);
+	expect_text(&result, "caf\\u00e9", 0, 0);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+
+	/* One may begin an identifier, and a long one is eight digits. */
+	run_standard(PP_STD_C99, "\\U0001F600x", &result);
+	expect_text(&result, "\\U0001F600x", 0, 0);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+
+	/* A value below 00A0 (here A) is not allowed, and the token is not split by the error (6.4.3 paragraph 2). */
+	run_standard(PP_STD_C99, "a\\u0041", &result);
+	expect_text(&result, "a\\u0041", 1, 0);
+	CHECK_U64(result.count, 1);
+	expect_diagnostic(&result, "universal character name");
+
+	/* The three characters below 00A0 that are allowed are $, @ and the grave accent. */
+	run_standard(PP_STD_C99, "a\\u0024 b\\u0040 c\\u0060", &result);
+	expect_text(&result, "a\\u0024 b\\u0040 c\\u0060", 0, 0);
+
+	/* A surrogate (D800 to DFFF) is not allowed. */
+	run_standard(PP_STD_C99, "\\uD800", &result);
+	expect_text(&result, "\\uD800", 1, 0);
+	CHECK_U64(result.count, 1);
+
+	/* The ends of the surrogate range: D7FF and E000 are allowed, DFFF is not. */
+	run_standard(PP_STD_C99, "\\uD7FF \\uE000", &result);
+	expect_text(&result, "\\uD7FF \\uE000", 0, 0);
+	run_standard(PP_STD_C99, "\\uDFFF", &result);
+	expect_text(&result, "\\uDFFF", 1, 0);
+
+	/* A value above 10FFFF is not allowed; 10FFFF is. */
+	run_standard(PP_STD_C99, "\\U00110000", &result);
+	expect_text(&result, "\\U00110000", 1, 0);
+	run_standard(PP_STD_C99, "\\U0010FFFF", &result);
+	expect_text(&result, "\\U0010FFFF", 0, 0);
+
+	/* The smallest allowed value is 00A0; 009F is not. */
+	run_standard(PP_STD_C99, "\\u00A0", &result);
+	expect_text(&result, "\\u00A0", 0, 0);
+	run_standard(PP_STD_C99, "\\u009F", &result);
+	expect_text(&result, "\\u009F", 1, 0);
+
+	/* Too few digits is no name at all: a backslash and an identifier. */
+	run_standard(PP_STD_C99, "\\u12", &result);
+	expect_text(&result, "\\ u12", 0, 0);
+	expect_kind(&result, 0, PP_TOKEN_OTHER);
+	expect_kind(&result, 1, PP_TOKEN_IDENTIFIER);
+
+	/* A skipped group is not diagnosed. */
+	run_standard(PP_STD_C99, "#if 0\n\\u0041\n#endif\nok", &result);
+	expect_text(&result, "ok", 0, 0);
+
+	/* C90 has no such names. */
+	run_standard(PP_STD_C89, "a\\u00e9", &result);
+	expect_text(&result, "a \\ u00e9", 0, 0);
 }
 
 /* Checks variadic macros. */
 static void
 test_variadic_macros(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+
+	/* The arguments after the named ones are joined, commas included (C99 6.10.3 paragraph 12). */
+	run_standard(PP_STD_C99, "#define f(a, ...) a:__VA_ARGS__\nf(1, 2, 3)", &result);
+	expect_text(&result, "1 : 2 , 3", 0, 0);
+
+	/* An empty variadic argument is the empty list. */
+	run_standard(PP_STD_C99, "#define f(a, ...) a:__VA_ARGS__\nf(1,)", &result);
+	expect_text(&result, "1 :", 0, 0);
+
+	/* A call without any argument for the dots violates a constraint: a warning even without -pedantic. */
+	run_standard(PP_STD_C99, "#define f(a, ...) a:__VA_ARGS__\nf(1)", &result);
+	expect_text(&result, "1 :", 0, 1);
+	expect_diagnostic(&result, "requires at least one argument");
+
+	/* With -pedantic-errors the same call is an error. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.pedantic_errors = 1;
+	config.source = "#define f(a, ...) a:__VA_ARGS__\nf(1)";
+	run_text(&config, &result);
+	expect_text(&result, "1 :", 1, 0);
+
+	/* The same holds when the named argument is missing too. */
+	run_standard(PP_STD_C99, "#define f(a, ...) a:__VA_ARGS__\nf()", &result);
+	expect_text(&result, ":", 0, 1);
+
+	/* A macro with only the dots takes any list, and none at all. */
+	run_standard(PP_STD_C99, "#define g(...) [__VA_ARGS__]\ng()", &result);
+	expect_text(&result, "[ ]", 0, 0);
+	run_standard(PP_STD_C99, "#define g(...) [__VA_ARGS__]\ng((a,b),c)", &result);
+	expect_text(&result, "[ ( a , b ) , c ]", 0, 0);
+
+	/* The # operator makes one string of the whole list; the white space between tokens is one space where there was some (6.10.3.2). */
+	run_standard(PP_STD_C99, "#define h(...) #__VA_ARGS__\nh(x , y)", &result);
+	expect_text(&result, "\"x , y\"", 0, 0);
+	run_standard(PP_STD_C99, "#define h(...) #__VA_ARGS__\nh(x,y)", &result);
+	expect_text(&result, "\"x,y\"", 0, 0);
+	run_standard(PP_STD_C99, "#define h(...) #__VA_ARGS__\nh(a,   b)", &result);
+	expect_text(&result, "\"a, b\"", 0, 0);
+
+	/* C17 behaves as C99. */
+	run_standard(PP_STD_C17, "#define f(a, ...) a:__VA_ARGS__\nf(1, 2, 3)", &result);
+	expect_text(&result, "1 : 2 , 3", 0, 0);
+
+	/* C90 has no dots in a parameter list. */
+	run_standard(PP_STD_C89, "#define f(a, ...) a\n", &result);
+	CHECK_U64(result.errors, 1);
 }
 
 /* Checks pragma operator. */
 static void
 test_pragma_operator(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+
+	/* The tree holds a header that asks to be read once by the operator (C99 6.10.9). */
+	tree_setup();
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.include_dir = tree_root;
+	config.source = "#include \"once.h\"\n#include \"once.h\"\n";
+	run_text(&config, &result);
+	expect_text(&result, "ONCE", 0, 0);
+
+	/* The L prefix is dropped in C99. */
+	run_standard(PP_STD_C99, "_Pragma(L\"x\")", &result);
+	expect_text(&result, "", 0, 0);
+
+	/* C99 has no u8 prefix: u8 is a name and the operator's argument is not a string. */
+	run_standard(PP_STD_C99, "_Pragma(u8\"x\")", &result);
+	CHECK_U64(result.errors, 1);
+
+	/* C17 drops every encoding prefix. */
+	run_standard(PP_STD_C17, "_Pragma(u8\"x\")", &result);
+	expect_text(&result, "", 0, 0);
+	run_standard(PP_STD_C17, "_Pragma(U\"x\")", &result);
+	expect_text(&result, "", 0, 0);
+	run_standard(PP_STD_C17, "_Pragma(L\"x\")", &result);
+	expect_text(&result, "", 0, 0);
+
+	/* An argument that is no string literal is an error. */
+	run_standard(PP_STD_C99, "_Pragma(x)", &result);
+	CHECK_U64(result.errors, 1);
+	expect_diagnostic(&result, "_Pragma");
+
+	/* So is a missing closing parenthesis. */
+	run_standard(PP_STD_C99, "_Pragma(\"x\"", &result);
+	CHECK_U64(result.errors, 1);
+
+	/* And a missing opening parenthesis. */
+	run_standard(PP_STD_C99, "_Pragma \"x\"", &result);
+	CHECK_U64(result.errors, 1);
+
+	/* In C90 the name is an ordinary identifier. */
+	run_standard(PP_STD_C89, "_Pragma(\"x\")", &result);
+	expect_text(&result, "_Pragma ( \"x\" )", 0, 0);
 }
 
 /* Checks c99 predefines. */
 static void
 test_c99_predefines(void)
 {
-	CHECK_TODO();
+	static const char *const never[] = {
+		"__STDC_NO_COMPLEX__",
+		"__STDC_NO_ATOMICS__",
+		"__STDC_NO_THREADS__",
+		"__STDC_NO_VLA__",
+		"__STDC_IEC_559__",
+		"__STDC_IEC_559_COMPLEX__",
+		"__STDC_LIB_EXT1__",
+		"__STDC_ANALYZABLE__",
+		"__STDC_ISO_10646__",
+		"__STDC_MB_MIGHT_NEQ_WC__"
+	};
+	struct run_result result;
+	unsigned index;
+
+	/* C99 names its edition and says it is hosted (C99 6.10.8). */
+	run_standard(PP_STD_C99, "__STDC_VERSION__ __STDC_HOSTED__", &result);
+	expect_text(&result, "199901L 1", 0, 0);
+
+	/* The UTF macros belong to C17 only. */
+	check_undefined(PP_STD_C99, "__STDC_UTF_16__");
+	check_undefined(PP_STD_C99, "__STDC_UTF_32__");
+
+	/* C17 has its own edition number and the two UTF macros (C17 6.10.8.1 and 6.10.8.2). */
+	run_standard(PP_STD_C17, "__STDC_VERSION__ __STDC_HOSTED__ __STDC_UTF_16__ __STDC_UTF_32__", &result);
+	expect_text(&result, "201710L 1 1 1", 0, 0);
+
+	/* C90 has no edition macro. */
+	check_undefined(PP_STD_C89, "__STDC_VERSION__");
+	check_undefined(PP_STD_C89, "__STDC_HOSTED__");
+
+	/* The macros that would deny a feature, or claim an annex, are never defined. */
+	for (index = 0; index < ZC_COUNTOF(never); index++) {
+		check_undefined(PP_STD_C89, never[index]);
+		check_undefined(PP_STD_C99, never[index]);
+		check_undefined(PP_STD_C17, never[index]);
+	}
 }
 
 /* Checks c17 prefixes. */
 static void
 test_c17_prefixes(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* C17 has three more prefixes for string literals (C17 6.4.5). */
+	run_standard(PP_STD_C17, "u8\"a\" u\"a\" U\"a\"", &result);
+	expect_text(&result, "u8\"a\" u\"a\" U\"a\"", 0, 0);
+	CHECK_U64(result.count, 3);
+	expect_kind(&result, 0, PP_TOKEN_STRING_LITERAL);
+	expect_kind(&result, 1, PP_TOKEN_STRING_LITERAL);
+	expect_kind(&result, 2, PP_TOKEN_STRING_LITERAL);
+
+	/* And two for character constants (C17 6.4.4.4). */
+	run_standard(PP_STD_C17, "u'a' U'a'", &result);
+	expect_text(&result, "u'a' U'a'", 0, 0);
+	CHECK_U64(result.count, 2);
+	expect_kind(&result, 0, PP_TOKEN_CHAR_CONSTANT);
+	expect_kind(&result, 1, PP_TOKEN_CHAR_CONSTANT);
+
+	/* u8 has no character constants in C17: a name and a constant. */
+	run_standard(PP_STD_C17, "u8'a'", &result);
+	expect_text(&result, "u8 'a'", 0, 0);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+	expect_kind(&result, 1, PP_TOKEN_CHAR_CONSTANT);
+
+	/* C99 has none of them: a name and a literal. */
+	run_standard(PP_STD_C99, "u\"a\"", &result);
+	expect_text(&result, "u \"a\"", 0, 0);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+	expect_kind(&result, 1, PP_TOKEN_STRING_LITERAL);
+	run_standard(PP_STD_C99, "u8\"a\"", &result);
+	expect_text(&result, "u8 \"a\"", 0, 0);
+
+	/* L stays a prefix in every standard. */
+	run_standard(PP_STD_C99, "L\"a\" L'a'", &result);
+	expect_text(&result, "L\"a\" L'a'", 0, 0);
+	CHECK_U64(result.count, 2);
+
+	/* A name that only ends in u is not a prefix. */
+	run_standard(PP_STD_C17, "menu\"a\"", &result);
+	expect_text(&result, "menu \"a\"", 0, 0);
 }
 
 /* Checks pp numbers. */
 static void
 test_pp_numbers(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* A sign follows e, E, p and P in a pp-number (C99 6.4.8). */
+	run_standard(PP_STD_C99, "0x1p-2", &result);
+	expect_text(&result, "0x1p-2", 0, 0);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_PP_NUMBER);
+	run_standard(PP_STD_C99, "1e+5", &result);
+	expect_text(&result, "1e+5", 0, 0);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C99, "0x1P+3f", &result);
+	expect_text(&result, "0x1P+3f", 0, 0);
+	CHECK_U64(result.count, 1);
+
+	/* The form is all that counts for a pp-number: 1p-2 is one though it is no number. */
+	run_standard(PP_STD_C99, "1p-2", &result);
+	expect_text(&result, "1p-2", 0, 0);
+	CHECK_U64(result.count, 1);
+
+	/* A sign after any other letter ends the number. */
+	run_standard(PP_STD_C99, "0x1a-2", &result);
+	expect_text(&result, "0x1a - 2", 0, 0);
+
+	/* A universal character name continues the number. */
+	run_standard(PP_STD_C99, "1\\u00e9", &result);
+	expect_text(&result, "1\\u00e9", 0, 0);
+	CHECK_U64(result.count, 1);
+
+	/* C90 has no p in its pp-numbers: the sign ends the number. */
+	run_standard(PP_STD_C89, "0x1p-2", &result);
+	expect_text(&result, "0x1p - 2", 0, 0);
+	CHECK_U64(result.count, 3);
+
+	/* A number followed by a minus sign written next to it would run together in C99 but not in C90, and the output keeps them apart only where they would. */
+	run_output(PP_STD_C99, "#define f(x) x\nf(0x1p)f(-)\n", &result);
+	expect_text(&result, "0x1p -\n", 0, 0);
+	run_output(PP_STD_C89, "#define f(x) x\nf(0x1p)f(-)\n", &result);
+	expect_text(&result, "0x1p-\n", 0, 0);
 }
 
 /* Checks va args misuse. */
 static void
 test_va_args_misuse(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+
+	/* __VA_ARGS__ is no parameter name (C99 6.10.3 paragraph 5). */
+	run_standard(PP_STD_C99, "#define f(__VA_ARGS__) x\n", &result);
+	CHECK_U64(result.errors, 1);
+
+	/* It may not appear in the replacement list of a macro without the dots. */
+	run_standard(PP_STD_C99, "#define g(a) __VA_ARGS__\n", &result);
+	CHECK_U64(result.errors, 1);
+	run_standard(PP_STD_C99, "#define g2 __VA_ARGS__\n", &result);
+	CHECK_U64(result.errors, 1);
+
+	/* A macro with the dots may use it. */
+	run_standard(PP_STD_C99, "#define h(a, ...) a\n", &result);
+	CHECK_U64(result.errors, 0);
+
+	/* Outside a macro it violates a constraint: a warning without -pedantic. */
+	run_standard(PP_STD_C99, "int __VA_ARGS__;", &result);
+	expect_text(&result, "int __VA_ARGS__ ;", 0, 1);
+	expect_diagnostic(&result, "__VA_ARGS__");
+
+	/* With -pedantic-errors it is an error. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.pedantic_errors = 1;
+	config.source = "int __VA_ARGS__;";
+	run_text(&config, &result);
+	expect_text(&result, "int __VA_ARGS__ ;", 1, 0);
+
+	/* In C90 it is an ordinary name. */
+	run_standard(PP_STD_C89, "int __VA_ARGS__;", &result);
+	expect_text(&result, "int __VA_ARGS__ ;", 0, 0);
+	run_standard(PP_STD_C89, "#define g(a) __VA_ARGS__\n", &result);
+	CHECK_U64(result.errors, 0);
+
+	/* An object-like macro needs white space before its replacement list in C99 (6.10.3 paragraph 3). */
+	run_standard(PP_STD_C99, "#define X+1\n", &result);
+	CHECK_U64(result.warnings, 1);
+	CHECK_U64(result.errors, 0);
+	run_standard(PP_STD_C99, "#define X +1\n", &result);
+	CHECK_U64(result.warnings, 0);
+	run_standard(PP_STD_C89, "#define X+1\n", &result);
+	CHECK_U64(result.warnings, 0);
+
+	/* A variadic macro and an ordinary one of the same name differ: a redefinition. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.pedantic_errors = 1;
+	config.source = "#define k(...) a\n#define k(b) a\n";
+	run_text(&config, &result);
+	CHECK_U64(result.errors, 1);
+	expect_diagnostic(&result, "redefined");
+
+	/* The same variadic macro twice is no redefinition. */
+	config.source = "#define k(...) a\n#define k(...) a\n";
+	run_text(&config, &result);
+	CHECK_U64(result.errors, 0);
+
+	/* The dots must end the list. */
+	run_standard(PP_STD_C99, "#define m(..., a) x\n", &result);
+	CHECK_U64(result.errors, 1);
 }
 
 /* Checks c99 macro examples. */
 static void
 test_c99_macro_examples(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+
+	/*
+	 * EXAMPLE 5 of C99 6.10.3.5: empty arguments next to ## give placemarkers.
+	 * The standard prints int j[] = { 123, 45, 67, 89, 10, 11, 12, }; and
+	 * the last call, with three empty arguments, adds nothing.
+	 */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.pedantic = 1;
+	config.source =
+	    "#define t(x,y,z) x ## y ## z\n"
+	    "int j[] = { t(1,2,3), t(,4,5), t(6,,7), t(8,9,),\n"
+	    " t(10,,), t(,11,), t(,,12), t(,,) };\n";
+	run_text(&config, &result);
+	expect_text(&result, "int j [ ] = { 123 , 45 , 67 , 89 , 10 , 11 , 12 , } ;", 0, 0);
+
+	/* EXAMPLE 7 of C99 6.10.3.5: variadic macros and the # operator. */
+	run_standard(PP_STD_C99,
+	    "#define debug(...) fprintf(stderr, __VA_ARGS__)\n"
+	    "#define showlist(...) puts(#__VA_ARGS__)\n"
+	    "#define report(test, ...) ((test)?puts(#test):\\\n"
+	    " printf(__VA_ARGS__))\n"
+	    "debug(\"Flag\");\n"
+	    "debug(\"X = %d\\n\", x);\n"
+	    "showlist(The first, second, and third items.);\n"
+	    "report(x>y, \"x is %d but y is %d\", x, y);\n",
+	    &result);
+	expect_text(&result,
+	    "fprintf ( stderr , \"Flag\" ) ; "
+	    "fprintf ( stderr , \"X = %d\\n\" , x ) ; "
+	    "puts ( \"The first, second, and third items.\" ) ; "
+	    "( ( x > y ) ? puts ( \"x>y\" ) : printf ( \"x is %d but y is %d\" , x , y ) ) ;",
+	    0, 0);
 }
 
 /* Checks digraph directives. */
 static void
 test_digraph_directives(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* %: begins a directive at the start of a line (C99 6.4.6 paragraph 3). */
+	run_standard(PP_STD_C99, "%:define X 1\nX", &result);
+	expect_text(&result, "1", 0, 0);
+
+	/* As # in a replacement list it makes a string. */
+	run_standard(PP_STD_C99, "#define s(x) %:x\ns(a)", &result);
+	expect_text(&result, "\"a\"", 0, 0);
+
+	/* As ## it pastes. */
+	run_standard(PP_STD_C99, "#define p(x,y) x %:%: y\np(a,b)", &result);
+	expect_text(&result, "ab", 0, 0);
+
+	/* The string keeps the digraph's own spelling of its argument. */
+	run_standard(PP_STD_C99, "#define q(x) #x\nq(<:)", &result);
+	expect_text(&result, "\"<:\"", 0, 0);
+
+	/* The directives that end a skipped group may be written with it too. */
+	run_standard(PP_STD_C99, "%:if 0\nno\n%:else\nyes\n%:endif\n", &result);
+	expect_text(&result, "yes", 0, 0);
+
+	/* A digraph that is not at the start of a line is an ordinary token. */
+	run_standard(PP_STD_C99, "a %: b", &result);
+	expect_text(&result, "a %: b", 0, 0);
 }
 
 /* Checks line limit. */
 static void
 test_line_limit(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+
+	/* C99 allows line numbers up to 2147483647 (6.10.4 paragraph 3), so 40000 is no cause for a warning. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.pedantic = 1;
+	config.source = "#line 40000\nx";
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 0);
+	config.source = "#line 2147483647\nx";
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 0);
+
+	/* One more is an error. */
+	config.source = "#line 2147483648\nx";
+	run_text(&config, &result);
+	CHECK_U64(result.errors, 1);
+
+	/* C90 allows only 32767, and says so under -pedantic. */
+	config.standard = PP_STD_C89;
+	config.source = "#line 40000\nx";
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 1);
 }
 
 /* Checks pragma operator output. */
 static void
 test_pragma_operator_output(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+
+	/* The operator becomes a #pragma line of its own in the preprocessed text (C99 6.10.9). */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.write_text = 1;
+	config.source = "a _Pragma(\"foo bar\") b\n";
+	run_text(&config, &result);
+	expect_text(&result, "a\n#pragma foo bar\nb\n", 0, 0);
+
+	/* The example of 6.10.9: the string made by # is destringized, so \" and \\ lose their backslash. */
+	config.source =
+	    "#define P(x) _Pragma(#x)\n"
+	    "P(listing on \"..\\\\listing.dir\")\n";
+	run_text(&config, &result);
+	expect_text(&result, "#pragma listing on \"..\\\\listing.dir\"\n", 0, 0);
+
+	/* C17 drops the u8 prefix of the string. */
+	config.standard = PP_STD_C17;
+	config.source = "_Pragma(u8\"x y\")\n";
+	run_text(&config, &result);
+	expect_text(&result, "#pragma x y\n", 0, 0);
 }
 
 /* Checks zedbsd cc predefine. */
 static void
 test_zedbsd_cc_predefine(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* The headers tell this compiler by the macro in every standard. */
+	run_standard(PP_STD_C89, "__ZEDBSD_CC__", &result);
+	expect_text(&result, "1", 0, 0);
+	run_standard(PP_STD_C99, "__ZEDBSD_CC__", &result);
+	expect_text(&result, "1", 0, 0);
+	run_standard(PP_STD_C17, "__ZEDBSD_CC__", &result);
+	expect_text(&result, "1", 0, 0);
 }
 
 /*

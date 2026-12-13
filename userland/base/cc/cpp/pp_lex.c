@@ -77,19 +77,46 @@ static const char *const punctuators_2[] = {
  */
 static const char punctuators_1[] = "[](){}.&*+-~!/%<>^|?:;=,#";
 
+/*
+ * One digraph and the punctuator it is spelled instead of.
+ *
+ * Values referenced: C99 6.4.6 paragraph 3.
+ */
+struct digraph_entry {
+	const char *text;		/* the digraph as written */
+	const char *standard;		/* the punctuator it stands for */
+};
+
+/*
+ * The six digraphs, the longest first so that %:%: is not read as %: and %:.
+ *
+ * A digraph token keeps its own spelling; only the spelling of the operator
+ * it stands for is reported to scan_digraph's caller.
+ */
+static const struct digraph_entry digraph_table[] = {
+	{ "%:%:", "##" },
+	{ "<:", "[" },
+	{ ":>", "]" },
+	{ "<%", "{" },
+	{ "%>", "}" },
+	{ "%:", "#" }
+};
+
 static void map_add(struct pp_source *source, size_t offset, unsigned long line, unsigned long column);
 static int trigraph_replacement(int third);
 static size_t skip_white(struct pp_state *pp, struct pp_source *source, int *saw_space, int loose);
 static size_t scan_identifier(const char *text, size_t position);
-static size_t scan_pp_number(const char *text, size_t position);
+static size_t scan_pp_number(const char *text, size_t position, int c99);
 static size_t scan_quoted(struct pp_state *pp, struct pp_source *source, size_t position, int quote, int loose, int *terminated);
 static size_t scan_punctuator(const char *text, size_t position);
 static int is_identifier_start(int character);
 static int is_identifier_char(int character);
-ZC_STUB_STATIC static size_t skip_line_comment(const char *text, size_t position);
-ZC_STUB_STATIC static size_t scan_digraph(const char *text, size_t position, const char **spelling);
-ZC_STUB_STATIC static size_t scan_ucn(struct pp_state *pp, struct pp_source *source, size_t position, int in_identifier);
-ZC_STUB_STATIC static size_t scan_encoding_prefix(const char *text, size_t position);
+static size_t skip_line_comment(const char *text, size_t position);
+static size_t scan_digraph(const char *text, size_t position, const char **spelling);
+static size_t scan_ucn(struct pp_state *pp, struct pp_source *source, size_t position, int in_identifier, int mode);
+static size_t scan_encoding_prefix(const char *text, size_t position);
+static size_t ucn_length(const char *text, size_t position);
+static int hex_digit_value(int character);
 static size_t newline_length(const char *text, size_t length, size_t position);
 static size_t clean_text(struct pp_state *pp, struct pp_source *source, const char *text, size_t length, int *ends_in_splice);
 static size_t find_comment_end(const char *text, size_t length, size_t from);
@@ -538,13 +565,22 @@ scan_identifier(
 	return end;
 }
 
-/* Returns the end of the pp-number starting at position (C90 6.1.8) */
+/*
+ * Returns the end of the pp-number starting at position (C90 6.1.8).
+ *
+ * With c99 set, a sign also follows p and P (C99 6.4.8, for hexadecimal
+ * floating constants) and a universal character name continues the number.
+ *
+ * Values referenced: pp-number grammar, C90 3.1.8 and C99 6.4.8.
+ */
 static size_t
 scan_pp_number(
 	const char *text,
-	size_t position)
+	size_t position,
+	int c99)
 {
 	size_t end;
+	size_t ucn;
 	int character;
 	int next;
 	int continues;
@@ -554,13 +590,23 @@ scan_pp_number(
 	if (text[end] == '.')
 		end++;
 
-	/* Extends over digits, identifier characters, periods and the signs after e and E. */
+	/* Extends over digits, identifier characters, periods and the signs after an exponent letter. */
 	for (;;) {
 		character = (unsigned char)text[end];
-		if (character == 'e' || character == 'E') {
+		if (character == 'e' || character == 'E' ||
+		    (c99 && (character == 'p' || character == 'P'))) {
 			next = (unsigned char)text[end + 1];
 			if (next == '+' || next == '-') {
 				end += 2;
+				continue;
+			}
+		}
+
+		/* A well-formed universal character name is part of the number in the later standards. */
+		if (c99 && character == '\\') {
+			ucn = ucn_length(text, end);
+			if (ucn > 0) {
+				end += ucn;
 				continue;
 			}
 		}
@@ -714,61 +760,208 @@ is_identifier_char(
 	return 0;
 }
 
-/* Skips a // comment up to the newline (C99 6.4.9) */
-ZC_STUB_STATIC static size_t
+/*
+ * Skips a // comment and returns the position of the new-line that ends it.
+ *
+ * text[position] and text[position + 1] are the two slashes.  The new-line is
+ * not part of the comment.  Backslash-newline pairs were joined by phase 2,
+ * so a comment continues over them already.
+ *
+ * Procedure referenced: C99 6.4.9 paragraph 2.
+ */
+static size_t
 skip_line_comment(
 	const char *text,
 	size_t position)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(position);
+	size_t end;
 
-	ZC_STUB();
-	return 0;
+	/* Walks past the two slashes to the new-line, or to the terminating NUL of the text. */
+	end = position + 2;
+	while (text[end] != '\n' && text[end] != '\0')
+		end++;
+
+	/* Succeeded: the position of the new-line that ends the comment. */
+	return end;
 }
 
-/* Reads <: :> <% %> %: %:%: as punctuators, keeping the spelling (C99 6.4.6) */
-ZC_STUB_STATIC static size_t
+/*
+ * Reads one of the six digraphs and returns its length, or 0 when none starts at position.
+ *
+ * *spelling gets the punctuator the digraph stands for.
+ */
+static size_t
 scan_digraph(
 	const char *text,
 	size_t position,
 	const char **spelling)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(position);
-	ZC_UNUSED_PARAMETER(spelling);
+	size_t index;
+	int matched;
 
-	ZC_STUB();
+	/* Tries the digraphs in table order, which puts the longest first. */
+	for (index = 0;
+	     index < ZC_COUNTOF(digraph_table);
+	     index++) {
+		matched = matches_at(text, position, digraph_table[index].text);
+		if (matched) {
+			*spelling = digraph_table[index].standard;
+			return strlen(digraph_table[index].text);
+		}
+	}
+
+	/* Reports that no digraph starts here. */
 	return 0;
 }
 
-/* Reads a \u or \U universal character name and checks its range (C99 6.4.3) */
-ZC_STUB_STATIC static size_t
+/* Returns the value of a hexadecimal digit, or -1 for any other character. */
+static int
+hex_digit_value(
+	int character)
+{
+	/* Maps the three ranges of hexadecimal digits to their values. */
+	if (character >= '0' && character <= '9')
+		return character - '0';
+	if (character >= 'a' && character <= 'f')
+		return character - 'a' + 10;
+	if (character >= 'A' && character <= 'F')
+		return character - 'A' + 10;
+
+	/* Reports that the character is no hexadecimal digit. */
+	return -1;
+}
+
+/*
+ * Returns the length of the well-formed universal character name at position, or 0.
+ *
+ * A name is a backslash, u and four hexadecimal digits, or a backslash, U
+ * and eight.  Its value is not looked at.
+ *
+ * Values referenced: universal-character-name grammar, C99 6.4.3.
+ */
+static size_t
+ucn_length(
+	const char *text,
+	size_t position)
+{
+	size_t digits;
+	size_t index;
+	int value;
+
+	/* A universal character name starts with a backslash and u or U. */
+	if (text[position] != '\\')
+		return 0;
+	digits = 0;
+	if (text[position + 1] == 'u')
+		digits = 4;
+	else if (text[position + 1] == 'U')
+		digits = 8;
+	if (digits == 0)
+		return 0;
+
+	/* Every digit position must hold a hexadecimal digit; the NUL ends the text, so the loop stops there. */
+	for (index = 0;
+	     index < digits;
+	     index++) {
+		value = hex_digit_value((unsigned char)text[position + 2 + index]);
+		if (value < 0)
+			return 0;
+	}
+
+	/* Succeeded: the backslash, the letter and the digits. */
+	return 2 + digits;
+}
+
+/*
+ * Reads a \u or \U universal character name and checks its value.
+ *
+ * Returns the position after the name.  Text that is not a well-formed name
+ * gives position back, so that the caller ends its token there.  A name with
+ * a value that C99 6.4.3 does not allow is diagnosed (unless mode asks for
+ * silence) and still read as a whole, so that the token is not split.  The
+ * ranges of Annex D are not checked.  in_identifier is accepted for the
+ * callers' sake: the same constraint applies wherever the name stands.
+ *
+ * Values referenced: C99 6.4.3 paragraph 2: no value below 00A0 other than
+ * 0024, 0040 and 0060, none from D800 to DFFF, none above 10FFFF.
+ */
+static size_t
 scan_ucn(
 	struct pp_state *pp,
 	struct pp_source *source,
 	size_t position,
-	int in_identifier)
+	int in_identifier,
+	int mode)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(source);
-	ZC_UNUSED_PARAMETER(position);
+	const char *text;
+	struct zc_loc loc;
+	char spelling[16];
+	unsigned long value;
+	size_t length;
+	size_t index;
+	int forbidden;
+
 	ZC_UNUSED_PARAMETER(in_identifier);
 
-	ZC_STUB();
-	return 0;
+	text = source->text;
+
+	/* Finds how long the name is; a malformed one is not a name. */
+	length = ucn_length(text, position);
+	if (length == 0)
+		return position;
+
+	/* Reads the digits into the value of the character. */
+	value = 0;
+	for (index = 2;
+	     index < length;
+	     index++)
+		value = value * 16 + (unsigned long)hex_digit_value((unsigned char)text[position + index]);
+
+	/* Applies the three prohibitions of the constraint. */
+	forbidden = 0;
+	if (value < 0xA0UL && value != 0x24UL && value != 0x40UL && value != 0x60UL)
+		forbidden = 1;
+	else if (value >= 0xD800UL && value <= 0xDFFFUL)
+		forbidden = 1;
+	else if (value > 0x10FFFFUL)
+		forbidden = 1;
+
+	/* Diagnoses a forbidden value, naming the name as it was written. */
+	if (forbidden && (mode & (LEX_LOOSE | LEX_QUIET)) == 0) {
+		memcpy(spelling, text + position, length);
+		spelling[length] = '\0';
+		loc = pp_source_loc(source, position);
+		zc_error(pp->diag, &loc, "universal character name %s is not allowed", spelling);
+	}
+
+	/* Succeeded: the position after the name. */
+	return position + length;
 }
 
-/* Reads a u8, u or U literal prefix (C17 6.4.4.4, 6.4.5) */
-ZC_STUB_STATIC static size_t
+/*
+ * Reads a u8, u or U prefix of a string literal or character constant and returns its length, or 0.
+ *
+ * Only a prefix that is followed by the opening quote counts.  u8 has no
+ * character constants in C17.
+ *
+ * Values referenced: C17 6.4.4.4 and 6.4.5 (encoding prefixes).
+ */
+static size_t
 scan_encoding_prefix(
 	const char *text,
 	size_t position)
 {
-	ZC_UNUSED_PARAMETER(text);
-	ZC_UNUSED_PARAMETER(position);
+	/* u8 is a prefix of string literals only. */
+	if (text[position] == 'u' && text[position + 1] == '8' && text[position + 2] == '"')
+		return 2;
 
-	ZC_STUB();
+	/* u and U prefix both string literals and character constants. */
+	if (text[position] == 'u' || text[position] == 'U') {
+		if (text[position + 1] == '"' || text[position + 1] == '\'')
+			return 1;
+	}
+
+	/* Reports that no encoding prefix starts here. */
 	return 0;
 }
 
@@ -1002,6 +1195,7 @@ scan_token(
 	int quote;
 	int terminated;
 	int is_start;
+	int c99;
 
 	text = source->text;
 	length = source->length;
@@ -1047,13 +1241,18 @@ scan_token(
 		}
 	}
 
-	/* Reads an identifier; the later standards may continue it with universal character names. */
+	/* In the later standards a universal character name may begin an identifier too (C99 6.4.2.1). */
 	is_start = is_identifier_start(character);
-	if (is_start) {
-		end = scan_identifier(text, start);
+	after = start;
+	if (!is_start && character == '\\' && pp->options->standard != PP_STD_C89)
+		after = scan_ucn(pp, source, start, 1, mode);
+
+	/* Reads an identifier; the later standards may continue it with universal character names. */
+	if (is_start || after > start) {
+		end = scan_identifier(text, after);
 		if (pp->options->standard != PP_STD_C89) {
 			while (text[end] == '\\' && (text[end + 1] == 'u' || text[end + 1] == 'U')) {
-				after = scan_ucn(pp, source, end, 1);
+				after = scan_ucn(pp, source, end, 1, mode);
 				if (after <= end)
 					break;
 				end = scan_identifier(text, after);
@@ -1067,7 +1266,10 @@ scan_token(
 	if ((character >= '0' && character <= '9') ||
 	    (character == '.' && text[start + 1] >= '0' && text[start + 1] <= '9')) {
 		*kind = PP_TOKEN_PP_NUMBER;
-		end = scan_pp_number(text, start);
+		c99 = 0;
+		if (pp->options->standard != PP_STD_C89)
+			c99 = 1;
+		end = scan_pp_number(text, start, c99);
 		return end;
 	}
 
