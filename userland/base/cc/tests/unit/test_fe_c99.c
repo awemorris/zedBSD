@@ -1035,6 +1035,7 @@ test_c99_qualifiers(void)
 		"void f(int a[restrict]); int next; int g(void) { return next; }\n",
 		"void f(int a[3][static 3]); int next; int g(void) { return next; }\n"
 	};
+	static const unsigned long form_errors[] = { 0, 0, 0, 0, 1 };
 	struct fe_test_unit unit;
 	unsigned long errors;
 	unsigned long warnings;
@@ -1076,22 +1077,20 @@ test_c99_qualifiers(void)
 	count_diagnostics("enum { N = 3 }; int a[N]; int b[sizeof(int)];\n", FE_STD_C99, 0, &errors, &warnings);
 	CHECK_U64(errors, 0);
 
-	/* A length known only at run time needs variable length arrays, which are not supported yet. */
+	/* A length known only at run time is a variable length array. */
 	status = open_unit(&unit, "void f(int n) { int v[n]; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
 	if (status == 0) {
 		fe_test_parse(&unit);
-		CHECK_U64(fe_test_error_count(&unit), 1);
-		CHECK(fe_test_diag_contains(&unit, "not supported yet") != 0);
+		CHECK_U64(fe_test_error_count(&unit), 0);
 		fe_test_close(&unit);
 	}
 
-	/* The forms with a qualifier, static or * in the brackets are not supported yet either, and the declarations after them are read. */
+	/* The forms with a qualifier, static or * in the brackets of a parameter are read, and the declarations after them too. */
 	for (index = 0; index < sizeof(forms) / sizeof(forms[0]); index++) {
 		status = open_unit(&unit, forms[index], FE_TEST_NO_CODEGEN, FE_STD_C99);
 		if (status == 0) {
 			fe_test_parse(&unit);
-			CHECK_U64(fe_test_error_count(&unit), 1);
-			CHECK(fe_test_diag_contains(&unit, "variable length arrays are not supported yet") != 0);
+			CHECK_U64(fe_test_error_count(&unit), form_errors[index]);
 			CHECK_STR(fe_test_type_of(&unit, "next"), "int");
 			CHECK(fe_test_function_body(&unit, "g") != NULL);
 			fe_test_close(&unit);
