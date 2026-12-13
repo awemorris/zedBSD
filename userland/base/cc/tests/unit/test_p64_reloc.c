@@ -153,6 +153,8 @@ static const struct reloc_case value_cases[] = {
 	BAD("rel14 misaligned", ZC_R_PPC64_REL14, 0x1000 + 0x7FFE, 0x1000, 0, 0, 0, "multiple of 4"),
 	/* REL14 with an addend that makes it misaligned: 0x2000 + 1 - 0x1000. */
 	BAD("rel14 addend misaligned", ZC_R_PPC64_REL14, 0x2000, 0x1000, 0, 1, 0, "multiple of 4"),
+	/* REL14 with an aligned addend: 0x2000 - 4 - 0x1000 = 0xFFC. */
+	GOOD("rel14 addend", ZC_R_PPC64_REL14, 0x2000, 0x1000, 0, -4, 0, 0xFFC, PPC_FIELD_LOW14),
 	/* REL14 does not go to the local entry point: the offset 8 stays out, 0x2000 - 0x1000 = 0x1000. */
 	GOOD("rel14 no local entry", ZC_R_PPC64_REL14, 0x2000, 0x1000, 0, 0, 8, 0x1000, PPC_FIELD_LOW14),
 
@@ -212,6 +214,10 @@ static const struct reloc_case value_cases[] = {
 	GOOD("toc16 lo addend", ZC_R_PPC64_TOC16_LO, TOCB, 0, 0, 0x8000, 0, 0x8000, PPC_FIELD_HALF16),
 	GOOD("toc16 hi addend", ZC_R_PPC64_TOC16_HI, TOCB, 0, 0, 0x8000, 0, 0, PPC_FIELD_HALF16),
 	GOOD("toc16 ha addend", ZC_R_PPC64_TOC16_HA, TOCB, 0, 0, 0x8000, 0, 1, PPC_FIELD_HALF16),
+	/* The addend moves the offset: 0x100 + 0x10 = 0x110 (#lo), and 0x18000 gives #hi 1 and #ha (0x18000 + 0x8000) >> 16 = 2. */
+	GOOD("toc16 lo small addend", ZC_R_PPC64_TOC16_LO, TOCB + 0x100, 0, 0, 0x10, 0, 0x110, PPC_FIELD_HALF16),
+	GOOD("toc16 hi big addend", ZC_R_PPC64_TOC16_HI, TOCB, 0, 0, 0x18000, 0, 1, PPC_FIELD_HALF16),
+	GOOD("toc16 ha big addend", ZC_R_PPC64_TOC16_HA, TOCB, 0, 0, 0x18000, 0, 2, PPC_FIELD_HALF16),
 	/* The offset -0x8000: #lo 0x8000, #hi is -0x8000 >> 16 = -1, #ha is (-0x8000 + 0x8000) >> 16 = 0. */
 	GOOD("toc16 lo minus 8000", ZC_R_PPC64_TOC16_LO, TOCB - 0x8000, 0, 0, 0, 0, 0x8000, PPC_FIELD_HALF16),
 	GOOD("toc16 hi minus 8000", ZC_R_PPC64_TOC16_HI, TOCB - 0x8000, 0, 0, 0, 0, NEG(1), PPC_FIELD_HALF16),
@@ -253,6 +259,9 @@ static const struct reloc_case value_cases[] = {
 	GOOD("toc16 ds addend", ZC_R_PPC64_TOC16_DS, TOCB + 0x1000, 0, 0, 4, 0, 0x1004, PPC_FIELD_HALF16DS),
 	/* TOC16_DS of 0x1002 is not a multiple of 4. */
 	BAD("toc16 ds misaligned", ZC_R_PPC64_TOC16_DS, TOCB + 0x1002, 0, 0, 0, 0, "multiple of 4"),
+	/* TOC16_DS of 0x1001 and 0x1003, whose bit 0 is set. */
+	BAD("toc16 ds odd one", ZC_R_PPC64_TOC16_DS, TOCB + 0x1001, 0, 0, 0, 0, "multiple of 4"),
+	BAD("toc16 ds odd three", ZC_R_PPC64_TOC16_DS, TOCB + 0x1003, 0, 0, 0, 0, "multiple of 4"),
 	/* TOC16_DS made misaligned by the addend: 0x1000 + 2. */
 	BAD("toc16 ds addend misaligned", ZC_R_PPC64_TOC16_DS, TOCB + 0x1000, 0, 0, 2, 0, "multiple of 4"),
 	/* TOC16_DS at the top of the range: 0x7FFC. */
@@ -269,6 +278,8 @@ static const struct reloc_case value_cases[] = {
 	GOOD("toc16 lo ds four", ZC_R_PPC64_TOC16_LO_DS, TOCB + 0x12348004U, 0, 0, 0, 0, 0x8004, PPC_FIELD_HALF16DS),
 	/* TOC16_LO_DS of -4: #lo 0xFFFC. */
 	GOOD("toc16 lo ds minus 4", ZC_R_PPC64_TOC16_LO_DS, TOCB - 4, 0, 0, 0, 0, 0xFFFC, PPC_FIELD_HALF16DS),
+	/* TOC16_LO_DS with an addend: 0x1000 + 0x10 = 0x1010. */
+	GOOD("toc16 lo ds addend", ZC_R_PPC64_TOC16_LO_DS, TOCB + 0x1000, 0, 0, 0x10, 0, 0x1010, PPC_FIELD_HALF16DS),
 	/* TOC16_LO_DS of 0: 0. */
 	GOOD("toc16 lo ds zero", ZC_R_PPC64_TOC16_LO_DS, TOCB, 0, 0, 0, 0, 0, PPC_FIELD_HALF16DS),
 	/* TOC16_LO_DS of 0x12348001, 0x12348002 and 0x12348003 are not multiples of 4. */
@@ -433,7 +444,11 @@ static const struct reloc_case value_cases[] = {
 	GOOD("addr16 higher addend", ZC_R_PPC64_ADDR16_HIGHER, Q(0x10000U, 0), 0, 0, -1, 0, 0xFFFF, PPC_FIELD_HALF16),
 	GOOD("addr16 highera addend", ZC_R_PPC64_ADDR16_HIGHERA, Q(0x10000U, 0), 0, 0, -1, 0, 0, PPC_FIELD_HALF16),
 	GOOD("addr16 highest addend", ZC_R_PPC64_ADDR16_HIGHEST, Q(0x10000U, 0), 0, 0, -1, 0, 0, PPC_FIELD_HALF16),
-	GOOD("addr16 highesta addend", ZC_R_PPC64_ADDR16_HIGHESTA, Q(0x10000U, 0), 0, 0, -1, 0, 1, PPC_FIELD_HALF16)
+	GOOD("addr16 highesta addend", ZC_R_PPC64_ADDR16_HIGHESTA, Q(0x10000U, 0), 0, 0, -1, 0, 1, PPC_FIELD_HALF16),
+	/* A positive addend that carries: 0xFFFF0000 + 0x8000 = 0xFFFF8000, and adding 0x8000 again reaches 0x100000000, so #highera is 1 (the subtraction would give 0). */
+	GOOD("addr16 highera carry addend", ZC_R_PPC64_ADDR16_HIGHERA, Q(0, 0xFFFF0000U), 0, 0, 0x8000, 0, 1, PPC_FIELD_HALF16),
+	/* The same one level up: 0x0000FFFFFFFF0000 + 0x8000 = 0x0000FFFFFFFF8000, and adding 0x8000 reaches 0x1000000000000, so #highesta is 1. */
+	GOOD("addr16 highesta carry addend", ZC_R_PPC64_ADDR16_HIGHESTA, Q(0xFFFFU, 0xFFFF0000U), 0, 0, 0x8000, 0, 1, PPC_FIELD_HALF16)
 };
 
 /*
@@ -700,6 +715,64 @@ test_reloc_no_message(void)
 }
 
 /*
+ * Checks the types that read the TOC base with a base whose low half is not 0x8000, so that a sum with the base
+ * differs from the difference with it in the low half, and with a base past 32 bits.
+ *
+ * The base is 0x12345678.  S = 0x12349000 is 0x3988 above it (0x9000 - 0x5678), so TOC16_LO is 0x3988 and, with the
+ * addend 0x10, TOC16_LO_DS is 0x3998 (a multiple of 4).  A GOT slot at 0x12349000 is also 0x3988 above it.  The
+ * base 0x123456789ABC0000 given whole is the value of TOC with the addend 0x10: 0x123456789ABC0010.
+ */
+static void
+test_reloc_other_toc(void)
+{
+	struct ppc_reloc_input input;
+	uint64_t value;
+	enum ppc_field field;
+	const char *message;
+
+	memset(&input, 0, sizeof(input));
+	input.TOC = 0x12345678U;
+	input.S = 0x12349000U;
+	input.G = 0x12349000U;
+	input.is_static = 1;
+
+	/* TOC16_LO and GOT16_LO of 0x3988. */
+	input.type = ZC_R_PPC64_TOC16_LO;
+	CHECK_I64(p64_reloc_compute(&input, &value, &field, &message), 0);
+	CHECK_U64(value, 0x3988);
+	input.type = ZC_R_PPC64_GOT16_LO;
+	CHECK_I64(p64_reloc_compute(&input, &value, &field, &message), 0);
+	CHECK_U64(value, 0x3988);
+
+	/* TOC16_LO_DS with the addend 0x10: 0x3998; GOT16_LO_DS of the slot: 0x3988. */
+	input.type = ZC_R_PPC64_TOC16_LO_DS;
+	input.A = 0x10;
+	CHECK_I64(p64_reloc_compute(&input, &value, &field, &message), 0);
+	CHECK_U64(value, 0x3998);
+	CHECK_I64(field, PPC_FIELD_HALF16DS);
+	input.type = ZC_R_PPC64_GOT16_LO_DS;
+	CHECK_I64(p64_reloc_compute(&input, &value, &field, &message), 0);
+	CHECK_U64(value, 0x3988);
+	CHECK_I64(field, PPC_FIELD_HALF16DS);
+
+	/* HIGHESTA of 0x0000FFFFFFFF0000 + 0x8000 with a zero base: adding 0x8000 again reaches 0x1000000000000, so 1. */
+	input.type = ZC_R_PPC64_ADDR16_HIGHESTA;
+	input.TOC = 0;
+	input.S = Q(0xFFFFU, 0xFFFF0000U);
+	input.A = 0x8000;
+	CHECK_I64(p64_reloc_compute(&input, &value, &field, &message), 0);
+	CHECK_U64(value, 1);
+
+	/* TOC with a base past 32 bits and the addend 0x10. */
+	input.A = 0x10;
+	input.type = ZC_R_PPC64_TOC;
+	input.TOC = Q(0x12345678U, 0x9ABC0000U);
+	CHECK_I64(p64_reloc_compute(&input, &value, &field, &message), 0);
+	CHECK_U64(value, Q(0x12345678U, 0x9ABC0010U));
+	CHECK_I64(field, PPC_FIELD_DWORD64);
+}
+
+/*
  * Checks that the answers go into the field of an instruction the way ppc_field_put writes them.
  *
  * The words are worked out by hand.  bl is opcode 18 with LK set: 0x48000001.  The LI field is bits 6..29 of the
@@ -903,6 +976,7 @@ main(void)
 	test_reloc_values();
 	test_reloc_refused_types();
 	test_reloc_no_message();
+	test_reloc_other_toc();
 	test_reloc_into_fields();
 
 	/* Reports the counts. */
