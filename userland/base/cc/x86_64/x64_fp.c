@@ -93,8 +93,6 @@ static void x64_fp_x87_compare(struct x64_isel *isel, const struct ir_inst *inst
 static void x64_fp_x87_convert(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_fp_x87_truncate_to_int(struct x64_isel *isel, int32_t source_slot, cg_reg result, unsigned size, int is_signed);
 static void x64_fp_store_f80_constant(struct x64_isel *isel, int32_t slot, uint64_t low, uint64_t high);
-ZC_STUB_STATIC static void x64_fp_complex_return(struct x64_isel *isel, const struct ir_inst *inst);
-ZC_STUB_STATIC static void x64_fp_complex_call_result(struct x64_isel *isel, const struct ir_inst *inst);
 static struct cg_inst *x64_fp_append(struct x64_isel *isel, uint32_t opcode, unsigned operand_count);
 static void x64_fp_emit1(struct x64_isel *isel, uint32_t opcode, struct cg_operand first);
 static void x64_fp_emit2(struct x64_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second);
@@ -1357,26 +1355,30 @@ x64_fp_store_f80_constant(
 	x64_fp_emit2(isel, X64_MOV, high_part, cg_opd_imm(x64_fp_sign_extend(high, 2), 2));
 }
 
-/* Lowers the return of a complex value (C99) */
-ZC_STUB_STATIC static void
+/*
+ * Puts a long double _Complex return value on the x87 stack: the imaginary part, then the real part.
+ */
+void
 x64_fp_complex_return(
 	struct x64_isel *isel,
-	const struct ir_inst *inst)
+	const struct cg_operand *object)
 {
 	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	ZC_UNUSED_PARAMETER(object);
 
 	ZC_STUB();
 }
 
-/* Lowers the result of a call returning a complex value (C99) */
-ZC_STUB_STATIC static void
+/*
+ * Stores a long double _Complex call result from the x87 stack: the real part, then the imaginary part.
+ */
+void
 x64_fp_complex_call_result(
 	struct x64_isel *isel,
-	const struct ir_inst *inst)
+	const struct cg_operand *result)
 {
 	ZC_UNUSED_PARAMETER(isel);
-	ZC_UNUSED_PARAMETER(inst);
+	ZC_UNUSED_PARAMETER(result);
 
 	ZC_STUB();
 }

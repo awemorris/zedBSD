@@ -6,11 +6,13 @@
  */
 
 /*
- * The elfdump tool: an ELF64 dump written from the generic ABI and the
- * three psABIs' relocation tables alone, independently of the tools'
- * own ELF reader, so that the tests of the assembler and the linker check
- * their output against a second reading.  It includes none of the tools'
- * headers and reads every field byte by byte.
+ * The elfdump tool: an ELF dump written from the generic ABI and the
+ * psABIs' relocation tables alone, independently of the tools' own ELF
+ * reader, so that the tests of the assembler and the linker check their
+ * output against a second reading.  It includes none of the tools' headers
+ * and reads every field byte by byte.  It reads both classes (ELF32 and
+ * ELF64) in both data encodings (least and most significant byte first),
+ * and both kinds of relocation section (SHT_REL and SHT_RELA).
  *
  * Usage: elfdump [-h] [-S] [-s] [-r] [-l] [-d] [-x NAME] FILE.  The output
  * has one line per item ("header ...", "section ...", "symbol ...",
@@ -24,10 +26,12 @@
  * the hex dump.  The line forms are:
  *
  *   header class=64 data=lsb version=1 type=REL machine=62 entry=0x0 flags=0x0 phnum=0 shnum=8 shstrndx=7
+ *   header class=32 data=msb version=1 type=REL machine=20 entry=0x0 flags=0x0 phnum=0 shnum=8 shstrndx=7
  *   section <index> .text type=PROGBITS flags=AX addr=0x0 size=0x1a align=16 link=0 info=0 entsize=0
  *   symbol 5 "main" value=0x0 size=26 bind=GLOBAL type=FUNC vis=DEFAULT shndx=1
  *   dynsym 1 "foo" value=0x0 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=UNDEF
  *   reloc .rela.text offset=0x7 type=R_X86_64_PLT32(4) symbol="printf" addend=-4
+ *   reloc .rel.text offset=0x7 type=R_386_PC32(2) symbol="printf"
  *   segment LOAD offset=0x0 vaddr=0x400000 paddr=0x400000 filesz=0x1c8 memsz=0x1c8 flags=R align=0x1000
  *   interp "/lib/ld.so"
  *   dynamic NEEDED "libc.so"
@@ -35,7 +39,13 @@
  *   hex .text 0000: 55 48 89 e5
  *
  * "symbol" lines come from a SHT_SYMTAB section and "dynsym" lines from a
- * SHT_DYNSYM section.  A section flag or segment flag word that is zero is
+ * SHT_DYNSYM section.  A "reloc" line of a SHT_REL section has no addend
+ * field, because the entry holds none: the addend is stored in the bytes
+ * the relocation patches, and -x shows those bytes.  The class decides the
+ * field positions and sizes (the Elf32 and Elf64 structures of the generic
+ * ABI differ in the order of the symbol and program header fields, not only
+ * in their widths); the data encoding decides the byte order of every
+ * multi-byte field, including the words of a SysV hash table.  A section flag or segment flag word that is zero is
  * written "0"; the letters of the known bits come first and unknown bits
  * follow as "+0x<mask>".  A relocation whose symbol is a section symbol
  * with no name shows the name of that section.  The section line leaves out
@@ -52,6 +62,39 @@
 
 /* The size in bytes of the ELF64 header (Elf64_Ehdr). */
 #define ED_HEADER_SIZE 64
+
+/* The size in bytes of the ELF32 header (Elf32_Ehdr). */
+#define ED_HEADER_SIZE32 52
+
+/* The size in bytes of one ELF32 section header (Elf32_Shdr). */
+#define ED_SECTION_SIZE32 40
+
+/* The size in bytes of one ELF32 program header (Elf32_Phdr). */
+#define ED_PROGRAM_SIZE32 32
+
+/* The size in bytes of one ELF32 symbol (Elf32_Sym). */
+#define ED_SYMBOL_SIZE32 16
+
+/* The size in bytes of one ELF32 relocation with an addend (Elf32_Rela). */
+#define ED_RELA_SIZE32 12
+
+/* The size in bytes of one ELF32 relocation without an addend (Elf32_Rel). */
+#define ED_REL_SIZE32 8
+
+/* The size in bytes of one ELF32 dynamic entry (Elf32_Dyn). */
+#define ED_DYNAMIC_SIZE32 8
+
+/* The class byte of a 32-bit file (ELFCLASS32). */
+#define ED_ELFCLASS32 1
+
+/* The class byte of a 64-bit file (ELFCLASS64). */
+#define ED_ELFCLASS64 2
+
+/* The data encoding byte of a file with the least significant byte first (ELFDATA2LSB). */
+#define ED_ELFDATA2LSB 1
+
+/* The data encoding byte of a file with the most significant byte first (ELFDATA2MSB). */
+#define ED_ELFDATA2MSB 2
 
 /* The size in bytes of one ELF64 section header (Elf64_Shdr). */
 #define ED_SECTION_SIZE 64
@@ -140,6 +183,18 @@
 /* The dynamic tag of the library search path that follows the environment (DT_RUNPATH). */
 #define ED_DT_RUNPATH 29
 
+/* The machine number of the Intel 80386 (EM_386). */
+#define ED_EM_386 3
+
+/* The machine number of the Motorola 68000 family (EM_68K). */
+#define ED_EM_68K 4
+
+/* The machine number of 32-bit PowerPC (EM_PPC). */
+#define ED_EM_PPC 20
+
+/* The machine number of 64-bit PowerPC (EM_PPC64). */
+#define ED_EM_PPC64 21
+
 /* The machine number of x86-64 (EM_X86_64). */
 #define ED_EM_X86_64 62
 
@@ -206,6 +261,51 @@ struct dump_section {
 };
 
 /*
+ * The sizes in bytes of the entries of one class of ELF file.
+ *
+ * Values referenced: [GABI] the Elf32 and Elf64 structure declarations of
+ * the ELF Header, Sections, Symbol Table, Relocation, Program Header and
+ * Dynamic Section chapters.
+ */
+struct class_layout {
+	uint64_t header_size;
+	uint64_t section_size;
+	uint64_t program_size;
+	uint64_t symbol_size;
+	uint64_t rel_size;
+	uint64_t rela_size;
+	uint64_t dynamic_size;
+	unsigned int word_size;
+};
+
+/*
+ * One symbol of a symbol table, with the fields at the positions of the
+ * class of the file.
+ */
+struct dump_symbol {
+	uint64_t name;
+	uint64_t value;
+	uint64_t size;
+	uint64_t info;
+	uint64_t other;
+	uint64_t shndx;
+};
+
+/*
+ * One program header of the file under dump.
+ */
+struct dump_segment {
+	uint64_t type;
+	uint64_t flags;
+	uint64_t offset;
+	uint64_t vaddr;
+	uint64_t paddr;
+	uint64_t file_size;
+	uint64_t memory_size;
+	uint64_t align;
+};
+
+/*
  * What the command line asked for.
  *
  * Each flag is non-zero when the matching part is dumped; hex_name is the
@@ -235,6 +335,15 @@ static uint64_t image_size;
 
 /* The ELF header of the file under dump, filled by parse_header. */
 static struct dump_header header;
+
+/* The sizes of the entries of the class of the file under dump, filled by parse_header. */
+static struct class_layout layout;
+
+/* Non-zero when the file under dump is a 64-bit (ELFCLASS64) file. */
+static int file_is_64;
+
+/* Non-zero when the file under dump has the most significant byte first (ELFDATA2MSB). */
+static int file_is_msb;
 
 /*
  * The section headers of the file under dump, section_count of them, or
@@ -711,6 +820,319 @@ static const struct name_entry riscv_relocation_names[] = {
 };
 
 /*
+ * The names of the Intel386 relocation types.
+ *
+ * Values referenced: [I386ABI] Table 3.6 (Relocation Types).
+ */
+static const struct name_entry i386_relocation_names[] = {
+	{ 0, "R_386_NONE" },
+	{ 1, "R_386_32" },
+	{ 2, "R_386_PC32" },
+	{ 3, "R_386_GOT32" },
+	{ 4, "R_386_PLT32" },
+	{ 5, "R_386_COPY" },
+	{ 6, "R_386_GLOB_DAT" },
+	{ 7, "R_386_JUMP_SLOT" },
+	{ 8, "R_386_RELATIVE" },
+	{ 9, "R_386_GOTOFF" },
+	{ 10, "R_386_GOTPC" },
+	{ 14, "R_386_TLS_TPOFF" },
+	{ 15, "R_386_TLS_IE" },
+	{ 16, "R_386_TLS_GOTIE" },
+	{ 17, "R_386_TLS_LE" },
+	{ 18, "R_386_TLS_GD" },
+	{ 19, "R_386_TLS_LDM" },
+	{ 20, "R_386_16" },
+	{ 21, "R_386_PC16" },
+	{ 22, "R_386_8" },
+	{ 23, "R_386_PC8" },
+	{ 24, "R_386_TLS_GD_32" },
+	{ 25, "R_386_TLS_GD_PUSH" },
+	{ 26, "R_386_TLS_GD_CALL" },
+	{ 27, "R_386_TLS_GD_POP" },
+	{ 28, "R_386_TLS_LDM_32" },
+	{ 29, "R_386_TLS_LDM_PUSH" },
+	{ 30, "R_386_TLS_LDM_CALL" },
+	{ 31, "R_386_TLS_LDM_POP" },
+	{ 32, "R_386_TLS_LDO_32" },
+	{ 33, "R_386_TLS_IE_32" },
+	{ 34, "R_386_TLS_LE_32" },
+	{ 35, "R_386_TLS_DTPMOD32" },
+	{ 36, "R_386_TLS_DTPOFF32" },
+	{ 37, "R_386_TLS_TPOFF32" },
+	{ 38, "R_386_SIZE32" },
+	{ 39, "R_386_TLS_GOTDESC" },
+	{ 40, "R_386_TLS_DESC_CALL" },
+	{ 41, "R_386_TLS_DESC" },
+	{ 42, "R_386_IRELATIVE" },
+	{ 0, NULL }
+};
+
+/*
+ * The names of the 32-bit PowerPC relocation types.
+ *
+ * Values referenced: [PPCABI] Table 4-8 (Relocation Types).
+ */
+static const struct name_entry ppc_relocation_names[] = {
+	{ 0, "R_PPC_NONE" },
+	{ 1, "R_PPC_ADDR32" },
+	{ 2, "R_PPC_ADDR24" },
+	{ 3, "R_PPC_ADDR16" },
+	{ 4, "R_PPC_ADDR16_LO" },
+	{ 5, "R_PPC_ADDR16_HI" },
+	{ 6, "R_PPC_ADDR16_HA" },
+	{ 7, "R_PPC_ADDR14" },
+	{ 8, "R_PPC_ADDR14_BRTAKEN" },
+	{ 9, "R_PPC_ADDR14_BRNTAKEN" },
+	{ 10, "R_PPC_REL24" },
+	{ 11, "R_PPC_REL14" },
+	{ 12, "R_PPC_REL14_BRTAKEN" },
+	{ 13, "R_PPC_REL14_BRNTAKEN" },
+	{ 14, "R_PPC_GOT16" },
+	{ 15, "R_PPC_GOT16_LO" },
+	{ 16, "R_PPC_GOT16_HI" },
+	{ 17, "R_PPC_GOT16_HA" },
+	{ 18, "R_PPC_PLTREL24" },
+	{ 19, "R_PPC_COPY" },
+	{ 20, "R_PPC_GLOB_DAT" },
+	{ 21, "R_PPC_JMP_SLOT" },
+	{ 22, "R_PPC_RELATIVE" },
+	{ 23, "R_PPC_LOCAL24PC" },
+	{ 24, "R_PPC_UADDR32" },
+	{ 25, "R_PPC_UADDR16" },
+	{ 26, "R_PPC_REL32" },
+	{ 27, "R_PPC_PLT32" },
+	{ 28, "R_PPC_PLTREL32" },
+	{ 29, "R_PPC_PLT16_LO" },
+	{ 30, "R_PPC_PLT16_HI" },
+	{ 31, "R_PPC_PLT16_HA" },
+	{ 32, "R_PPC_SDAREL16" },
+	{ 33, "R_PPC_SECTOFF" },
+	{ 34, "R_PPC_SECTOFF_LO" },
+	{ 35, "R_PPC_SECTOFF_HI" },
+	{ 36, "R_PPC_SECTOFF_HA" },
+	{ 37, "R_PPC_ADDR30" },
+	{ 0, NULL }
+};
+
+/*
+ * The names of the 64-bit PowerPC (ELFv2) relocation types.
+ *
+ * Values referenced: [ELFV2] 3.5.3 Table 3.2 (Relocation Table).
+ */
+static const struct name_entry ppc64_relocation_names[] = {
+	{ 0, "R_PPC64_NONE" },
+	{ 1, "R_PPC64_ADDR32" },
+	{ 2, "R_PPC64_ADDR24" },
+	{ 3, "R_PPC64_ADDR16" },
+	{ 4, "R_PPC64_ADDR16_LO" },
+	{ 5, "R_PPC64_ADDR16_HI" },
+	{ 6, "R_PPC64_ADDR16_HA" },
+	{ 7, "R_PPC64_ADDR14" },
+	{ 10, "R_PPC64_REL24" },
+	{ 11, "R_PPC64_REL14" },
+	{ 14, "R_PPC64_GOT16" },
+	{ 15, "R_PPC64_GOT16_LO" },
+	{ 16, "R_PPC64_GOT16_HI" },
+	{ 17, "R_PPC64_GOT16_HA" },
+	{ 19, "R_PPC64_COPY" },
+	{ 20, "R_PPC64_GLOB_DAT" },
+	{ 21, "R_PPC64_JMP_SLOT" },
+	{ 22, "R_PPC64_RELATIVE" },
+	{ 24, "R_PPC64_UADDR32" },
+	{ 25, "R_PPC64_UADDR16" },
+	{ 26, "R_PPC64_REL32" },
+	{ 27, "R_PPC64_PLT32" },
+	{ 28, "R_PPC64_PLTREL32" },
+	{ 29, "R_PPC64_PLT16_LO" },
+	{ 30, "R_PPC64_PLT16_HI" },
+	{ 31, "R_PPC64_PLT16_HA" },
+	{ 33, "R_PPC64_SECTOFF" },
+	{ 34, "R_PPC64_SECTOFF_LO" },
+	{ 35, "R_PPC64_SECTOFF_HI" },
+	{ 36, "R_PPC64_SECTOFF_HA" },
+	{ 37, "R_PPC64_REL30" },
+	{ 38, "R_PPC64_ADDR64" },
+	{ 39, "R_PPC64_ADDR16_HIGHER" },
+	{ 40, "R_PPC64_ADDR16_HIGHERA" },
+	{ 41, "R_PPC64_ADDR16_HIGHEST" },
+	{ 42, "R_PPC64_ADDR16_HIGHESTA" },
+	{ 43, "R_PPC64_UADDR64" },
+	{ 44, "R_PPC64_REL64" },
+	{ 45, "R_PPC64_PLT64" },
+	{ 46, "R_PPC64_PLTREL64" },
+	{ 47, "R_PPC64_TOC16" },
+	{ 48, "R_PPC64_TOC16_LO" },
+	{ 49, "R_PPC64_TOC16_HI" },
+	{ 50, "R_PPC64_TOC16_HA" },
+	{ 51, "R_PPC64_TOC" },
+	{ 52, "R_PPC64_PLTGOT16" },
+	{ 53, "R_PPC64_PLTGOT16_LO" },
+	{ 54, "R_PPC64_PLTGOT16_HI" },
+	{ 55, "R_PPC64_PLTGOT16_HA" },
+	{ 56, "R_PPC64_ADDR16_DS" },
+	{ 57, "R_PPC64_ADDR16_LO_DS" },
+	{ 58, "R_PPC64_GOT16_DS" },
+	{ 59, "R_PPC64_GOT16_LO_DS" },
+	{ 60, "R_PPC64_PLT16_LO_DS" },
+	{ 61, "R_PPC64_SECTOFF_DS" },
+	{ 62, "R_PPC64_SECTOFF_LO_DS" },
+	{ 63, "R_PPC64_TOC16_DS" },
+	{ 64, "R_PPC64_TOC16_LO_DS" },
+	{ 65, "R_PPC64_PLTGOT16_DS" },
+	{ 66, "R_PPC64_PLTGOT16_LO_DS" },
+	{ 67, "R_PPC64_TLS" },
+	{ 68, "R_PPC64_DTPMOD64" },
+	{ 69, "R_PPC64_TPREL16" },
+	{ 70, "R_PPC64_TPREL16_LO" },
+	{ 71, "R_PPC64_TPREL16_HI" },
+	{ 72, "R_PPC64_TPREL16_HA" },
+	{ 73, "R_PPC64_TPREL64" },
+	{ 74, "R_PPC64_DTPREL16" },
+	{ 75, "R_PPC64_DTPREL16_LO" },
+	{ 76, "R_PPC64_DTPREL16_HI" },
+	{ 77, "R_PPC64_DTPREL16_HA" },
+	{ 78, "R_PPC64_DTPREL64" },
+	{ 79, "R_PPC64_GOT_TLSGD16" },
+	{ 80, "R_PPC64_GOT_TLSGD16_LO" },
+	{ 81, "R_PPC64_GOT_TLSGD16_HI" },
+	{ 82, "R_PPC64_GOT_TLSGD16_HA" },
+	{ 83, "R_PPC64_GOT_TLSLD16" },
+	{ 84, "R_PPC64_GOT_TLSLD16_LO" },
+	{ 85, "R_PPC64_GOT_TLSLD16_HI" },
+	{ 86, "R_PPC64_GOT_TLSLD16_HA" },
+	{ 87, "R_PPC64_GOT_TPREL16_DS" },
+	{ 88, "R_PPC64_GOT_TPREL16_LO_DS" },
+	{ 89, "R_PPC64_GOT_TPREL16_HI" },
+	{ 90, "R_PPC64_GOT_TPREL16_HA" },
+	{ 91, "R_PPC64_GOT_DTPREL16_DS" },
+	{ 92, "R_PPC64_GOT_DTPREL16_LO_DS" },
+	{ 93, "R_PPC64_GOT_DTPREL16_HI" },
+	{ 94, "R_PPC64_GOT_DTPREL16_HA" },
+	{ 95, "R_PPC64_TPREL16_DS" },
+	{ 96, "R_PPC64_TPREL16_LO_DS" },
+	{ 97, "R_PPC64_TPREL16_HIGHER" },
+	{ 98, "R_PPC64_TPREL16_HIGHERA" },
+	{ 99, "R_PPC64_TPREL16_HIGHEST" },
+	{ 100, "R_PPC64_TPREL16_HIGHESTA" },
+	{ 101, "R_PPC64_DTPREL16_DS" },
+	{ 102, "R_PPC64_DTPREL16_LO_DS" },
+	{ 103, "R_PPC64_DTPREL16_HIGHER" },
+	{ 104, "R_PPC64_DTPREL16_HIGHERA" },
+	{ 105, "R_PPC64_DTPREL16_HIGHEST" },
+	{ 106, "R_PPC64_DTPREL16_HIGHESTA" },
+	{ 107, "R_PPC64_TLSGD" },
+	{ 108, "R_PPC64_TLSLD" },
+	{ 109, "R_PPC64_TOCSAVE" },
+	{ 110, "R_PPC64_ADDR16_HIGH" },
+	{ 111, "R_PPC64_ADDR16_HIGHA" },
+	{ 112, "R_PPC64_TPREL16_HIGH" },
+	{ 113, "R_PPC64_TPREL16_HIGHA" },
+	{ 114, "R_PPC64_DTPREL16_HIGH" },
+	{ 115, "R_PPC64_DTPREL16_HIGHA" },
+	{ 116, "R_PPC64_REL24_NOTOC" },
+	{ 117, "R_PPC64_ADDR64_LOCAL" },
+	{ 118, "R_PPC64_ENTRY" },
+	{ 119, "R_PPC64_PLTSEQ" },
+	{ 120, "R_PPC64_PLTCALL" },
+	{ 121, "R_PPC64_PLTSEQ_NOTOC" },
+	{ 122, "R_PPC64_PLTCALL_NOTOC" },
+	{ 123, "R_PPC64_PCREL_OPT" },
+	{ 128, "R_PPC64_D34" },
+	{ 129, "R_PPC64_D34_LO" },
+	{ 130, "R_PPC64_D34_HI30" },
+	{ 131, "R_PPC64_D34_HA30" },
+	{ 132, "R_PPC64_PCREL34" },
+	{ 133, "R_PPC64_GOT_PCREL34" },
+	{ 134, "R_PPC64_PLT_PCREL34" },
+	{ 135, "R_PPC64_PLT_PCREL34_NOTOC" },
+	{ 136, "R_PPC64_ADDR16_HIGHER34" },
+	{ 137, "R_PPC64_ADDR16_HIGHERA34" },
+	{ 138, "R_PPC64_ADDR16_HIGHEST34" },
+	{ 139, "R_PPC64_ADDR16_HIGHESTA34" },
+	{ 140, "R_PPC64_REL16_HIGHER34" },
+	{ 141, "R_PPC64_REL16_HIGHERA34" },
+	{ 142, "R_PPC64_REL16_HIGHEST34" },
+	{ 143, "R_PPC64_REL16_HIGHESTA34" },
+	{ 144, "R_PPC64_D28" },
+	{ 145, "R_PPC64_PCREL28" },
+	{ 146, "R_PPC64_TPREL34" },
+	{ 147, "R_PPC64_DTPREL34" },
+	{ 148, "R_PPC64_GOT_TLSGD_PCREL34" },
+	{ 149, "R_PPC64_GOT_TLSLD_PCREL34" },
+	{ 150, "R_PPC64_GOT_TPREL_PCREL34" },
+	{ 151, "R_PPC64_GOT_DTPREL_PCREL34" },
+	{ 240, "R_PPC64_REL16_HIGH" },
+	{ 241, "R_PPC64_REL16_HIGHA" },
+	{ 242, "R_PPC64_REL16_HIGHER" },
+	{ 243, "R_PPC64_REL16_HIGHERA" },
+	{ 244, "R_PPC64_REL16_HIGHEST" },
+	{ 245, "R_PPC64_REL16_HIGHESTA" },
+	{ 246, "R_PPC64_REL16DX_HA" },
+	{ 248, "R_PPC64_IRELATIVE" },
+	{ 249, "R_PPC64_REL16" },
+	{ 250, "R_PPC64_REL16_LO" },
+	{ 251, "R_PPC64_REL16_HI" },
+	{ 252, "R_PPC64_REL16_HA" },
+	{ 253, "R_PPC64_GNU_VTINHERIT" },
+	{ 254, "R_PPC64_GNU_VTENTRY" },
+	{ 0, NULL }
+};
+
+/*
+ * The names of the Motorola 68000 family relocation types.
+ *
+ * Values referenced: GNU binutils 2.46.1 m68k-elf-as, relocation type numbers in objects
+ * assembled with .reloc (no published psABI text exists for this machine).
+ */
+static const struct name_entry m68k_relocation_names[] = {
+	{ 0, "R_68K_NONE" },
+	{ 1, "R_68K_32" },
+	{ 2, "R_68K_16" },
+	{ 3, "R_68K_8" },
+	{ 4, "R_68K_PC32" },
+	{ 5, "R_68K_PC16" },
+	{ 6, "R_68K_PC8" },
+	{ 7, "R_68K_GOT32" },
+	{ 8, "R_68K_GOT16" },
+	{ 9, "R_68K_GOT8" },
+	{ 10, "R_68K_GOT32O" },
+	{ 11, "R_68K_GOT16O" },
+	{ 12, "R_68K_GOT8O" },
+	{ 13, "R_68K_PLT32" },
+	{ 14, "R_68K_PLT16" },
+	{ 15, "R_68K_PLT8" },
+	{ 16, "R_68K_PLT32O" },
+	{ 17, "R_68K_PLT16O" },
+	{ 18, "R_68K_PLT8O" },
+	{ 19, "R_68K_COPY" },
+	{ 20, "R_68K_GLOB_DAT" },
+	{ 21, "R_68K_JMP_SLOT" },
+	{ 22, "R_68K_RELATIVE" },
+	{ 23, "R_68K_GNU_VTINHERIT" },
+	{ 24, "R_68K_GNU_VTENTRY" },
+	{ 25, "R_68K_TLS_GD32" },
+	{ 26, "R_68K_TLS_GD16" },
+	{ 27, "R_68K_TLS_GD8" },
+	{ 28, "R_68K_TLS_LDM32" },
+	{ 29, "R_68K_TLS_LDM16" },
+	{ 30, "R_68K_TLS_LDM8" },
+	{ 31, "R_68K_TLS_LDO32" },
+	{ 32, "R_68K_TLS_LDO16" },
+	{ 33, "R_68K_TLS_LDO8" },
+	{ 34, "R_68K_TLS_IE32" },
+	{ 35, "R_68K_TLS_IE16" },
+	{ 36, "R_68K_TLS_IE8" },
+	{ 37, "R_68K_TLS_LE32" },
+	{ 38, "R_68K_TLS_LE16" },
+	{ 39, "R_68K_TLS_LE8" },
+	{ 40, "R_68K_TLS_DTPMOD32" },
+	{ 41, "R_68K_TLS_DTPREL32" },
+	{ 42, "R_68K_TLS_TPREL32" },
+	{ 0, NULL }
+};
+
+/*
  * The digits of a number in any base up to sixteen, in lower case.
  */
 static const char digit_characters[] = "0123456789abcdef";
@@ -724,6 +1146,11 @@ static uint64_t read_u8(uint64_t offset);
 static uint64_t read_u16(uint64_t offset);
 static uint64_t read_u32(uint64_t offset);
 static uint64_t read_u64(uint64_t offset);
+static uint64_t read_word(uint64_t offset);
+static void read_symbol(uint64_t base, struct dump_symbol *symbol);
+static void read_segment(uint64_t base, struct dump_segment *segment);
+static uint64_t read_rel_info_symbol(uint64_t info);
+static uint64_t read_rel_info_type(uint64_t info);
 static void parse_header(void);
 static void load_sections(void);
 static const char *section_string(uint64_t table_index, uint64_t name_offset, const char *what);
@@ -1015,7 +1442,7 @@ read_u8(
 }
 
 /*
- * Reads a little-endian 16-bit value of the file.
+ * Reads a 16-bit value of the file in the byte order of its data encoding.
  */
 static uint64_t
 read_u16(
@@ -1026,38 +1453,44 @@ read_u16(
 	/* Refuses a read outside the file. */
 	require_range("offset", offset, 2);
 
-	/* Joins the two bytes, the low byte first. */
-	value = image[offset];
-	value = value | ((uint64_t)image[offset + 1] << 8);
+	/* Joins the two bytes, the most significant first for ELFDATA2MSB and the least significant first otherwise. */
+	if (file_is_msb)
+		value = ((uint64_t)image[offset] << 8) | image[offset + 1];
+	else
+		value = image[offset] | ((uint64_t)image[offset + 1] << 8);
 
 	/* Reports the 16-bit value. */
 	return value;
 }
 
 /*
- * Reads a little-endian 32-bit value of the file.
+ * Reads a 32-bit value of the file in the byte order of its data encoding.
  */
 static uint64_t
 read_u32(
 	uint64_t offset)
 {
 	uint64_t value;
+	unsigned int i;
 
 	/* Refuses a read outside the file. */
 	require_range("offset", offset, 4);
 
-	/* Joins the four bytes, the low byte first. */
-	value = image[offset];
-	value = value | ((uint64_t)image[offset + 1] << 8);
-	value = value | ((uint64_t)image[offset + 2] << 16);
-	value = value | ((uint64_t)image[offset + 3] << 24);
+	/* Joins the four bytes in the byte order of the file. */
+	value = 0;
+	for (i = 0; i < 4; i++) {
+		if (file_is_msb)
+			value = (value << 8) | image[offset + i];
+		else
+			value = value | ((uint64_t)image[offset + i] << (8 * i));
+	}
 
 	/* Reports the 32-bit value. */
 	return value;
 }
 
 /*
- * Reads a little-endian 64-bit value of the file.
+ * Reads a 64-bit value of the file in the byte order of its data encoding.
  */
 static uint64_t
 read_u64(
@@ -1065,31 +1498,173 @@ read_u64(
 {
 	uint64_t low;
 	uint64_t high;
+	uint64_t value;
 
-	/* Reads the two 32-bit halves, the low half first. */
-	low = read_u32(offset);
-	high = read_u32(offset + 4);
+	/* Reads the two 32-bit halves; the half that comes first in the file is the high one for ELFDATA2MSB. */
+	if (file_is_msb) {
+		high = read_u32(offset);
+		low = read_u32(offset + 4);
+	} else {
+		low = read_u32(offset);
+		high = read_u32(offset + 4);
+	}
+
+	/* Joins the halves. */
+	value = low | (high << 32);
 
 	/* Reports the 64-bit value. */
-	return low | (high << 32);
+	return value;
+}
+
+/*
+ * Reads a field that is as wide as an address of the file's class: 4 bytes
+ * in an ELF32 file (Elf32_Addr, Elf32_Off) and 8 bytes in an ELF64 file
+ * (Elf64_Addr, Elf64_Off, Elf64_Xword).
+ */
+static uint64_t
+read_word(
+	uint64_t offset)
+{
+	uint64_t value;
+
+	/* Reads the width of the class. */
+	if (file_is_64)
+		value = read_u64(offset);
+	else
+		value = read_u32(offset);
+
+	/* Reports the value. */
+	return value;
+}
+
+/*
+ * Reads the symbol that starts at the offset, with the field positions of
+ * the class of the file.
+ *
+ * Values referenced: [GABI] Symbol Table: Elf32_Sym has st_name 0,
+ * st_value 4, st_size 8, st_info 12, st_other 13, st_shndx 14; Elf64_Sym
+ * has st_name 0, st_info 4, st_other 5, st_shndx 6, st_value 8, st_size 16.
+ */
+static void
+read_symbol(
+	uint64_t base,
+	struct dump_symbol *symbol)
+{
+	/* Reads the fields of an ELF64 symbol. */
+	if (file_is_64) {
+		symbol->name = read_u32(base);
+		symbol->info = read_u8(base + 4);
+		symbol->other = read_u8(base + 5);
+		symbol->shndx = read_u16(base + 6);
+		symbol->value = read_u64(base + 8);
+		symbol->size = read_u64(base + 16);
+		return;
+	}
+
+	/* Reads the fields of an ELF32 symbol, whose value and size come before the info byte. */
+	symbol->name = read_u32(base);
+	symbol->value = read_u32(base + 4);
+	symbol->size = read_u32(base + 8);
+	symbol->info = read_u8(base + 12);
+	symbol->other = read_u8(base + 13);
+	symbol->shndx = read_u16(base + 14);
+}
+
+/*
+ * Reads the program header that starts at the offset, with the field
+ * positions of the class of the file.
+ *
+ * Values referenced: [GABI] Program Header: Elf32_Phdr has p_type 0,
+ * p_offset 4, p_vaddr 8, p_paddr 12, p_filesz 16, p_memsz 20, p_flags 24,
+ * p_align 28; Elf64_Phdr has p_type 0, p_flags 4, p_offset 8, p_vaddr 16,
+ * p_paddr 24, p_filesz 32, p_memsz 40, p_align 48.
+ */
+static void
+read_segment(
+	uint64_t base,
+	struct dump_segment *segment)
+{
+	/* Reads the fields of an ELF64 program header. */
+	if (file_is_64) {
+		segment->type = read_u32(base);
+		segment->flags = read_u32(base + 4);
+		segment->offset = read_u64(base + 8);
+		segment->vaddr = read_u64(base + 16);
+		segment->paddr = read_u64(base + 24);
+		segment->file_size = read_u64(base + 32);
+		segment->memory_size = read_u64(base + 40);
+		segment->align = read_u64(base + 48);
+		return;
+	}
+
+	/* Reads the fields of an ELF32 program header, whose flags come after the sizes. */
+	segment->type = read_u32(base);
+	segment->offset = read_u32(base + 4);
+	segment->vaddr = read_u32(base + 8);
+	segment->paddr = read_u32(base + 12);
+	segment->file_size = read_u32(base + 16);
+	segment->memory_size = read_u32(base + 20);
+	segment->flags = read_u32(base + 24);
+	segment->align = read_u32(base + 28);
+}
+
+/*
+ * Reports the symbol index of a relocation's r_info.
+ *
+ * Values referenced: [GABI] Relocation: ELF32_R_SYM(i) is i >> 8 and
+ * ELF64_R_SYM(i) is i >> 32.
+ */
+static uint64_t
+read_rel_info_symbol(
+	uint64_t info)
+{
+	/* Takes the bits above the type field of the class. */
+	if (file_is_64)
+		return info >> 32;
+	return info >> 8;
+}
+
+/*
+ * Reports the relocation type of a relocation's r_info.
+ *
+ * Values referenced: [GABI] Relocation: ELF32_R_TYPE(i) is i & 0xff and
+ * ELF64_R_TYPE(i) is i & 0xffffffff.
+ */
+static uint64_t
+read_rel_info_type(
+	uint64_t info)
+{
+	/* Takes the bits of the type field of the class. */
+	if (file_is_64)
+		return info & 0xffffffffUL;
+	return info & 0xff;
 }
 
 /*
  * Checks the identification bytes and reads the fields of the ELF header.
  *
- * Only the 64-bit little-endian form is read; any other form ends the
- * dump.  The counts of program and section headers are settled later, by
- * load_sections, because the extended forms keep the real count in section
- * header 0.
+ * The class and the data encoding come from the identification bytes and
+ * decide how every later field is read.  The counts of program and section
+ * headers are settled later, by load_sections, because the extended forms
+ * keep the real count in section header 0.
+ *
+ * Values referenced: [GABI] ELF Header: e_ident indexes EI_CLASS 4,
+ * EI_DATA 5, EI_VERSION 6; Elf32_Ehdr has e_type 16, e_machine 18,
+ * e_version 20, e_entry 24, e_phoff 28, e_shoff 32, e_flags 36, e_ehsize
+ * 40, e_phentsize 42, e_phnum 44, e_shentsize 46, e_shnum 48, e_shstrndx
+ * 50; Elf64_Ehdr has e_type 16, e_machine 18, e_version 20, e_entry 24,
+ * e_phoff 32, e_shoff 40, e_flags 48, e_ehsize 52, e_phentsize 54, e_phnum
+ * 56, e_shentsize 58, e_shnum 60, e_shstrndx 62.
  */
 static void
 parse_header(void)
 {
 	uint64_t program_entry_size;
 	uint64_t section_entry_size;
+	uint64_t header_size_field;
 
-	/* Requires room for the whole ELF header. */
-	require_range("ELF header", 0, ED_HEADER_SIZE);
+	/* Requires room for the identification bytes and the fields up to the class-dependent part. */
+	require_range("ELF header", 0, ED_HEADER_SIZE32);
 
 	/* Requires the four magic bytes 0x7f, 'E', 'L', 'F'. */
 	if (image[0] != 0x7f ||
@@ -1098,48 +1673,94 @@ parse_header(void)
 	    image[3] != 'F')
 		fail("magic");
 
-	/* Requires the 64-bit class (ELFCLASS64 is 2). */
-	if (image[4] != 2)
+	/* Takes the class: ELFCLASS32 is 1 and ELFCLASS64 is 2. */
+	if (image[4] == ED_ELFCLASS32)
+		file_is_64 = 0;
+	else if (image[4] == ED_ELFCLASS64)
+		file_is_64 = 1;
+	else
 		fail("class");
 
-	/* Requires the little-endian data encoding (ELFDATA2LSB is 1). */
-	if (image[5] != 1)
+	/* Takes the data encoding: ELFDATA2LSB is 1 and ELFDATA2MSB is 2. */
+	if (image[5] == ED_ELFDATA2LSB)
+		file_is_msb = 0;
+	else if (image[5] == ED_ELFDATA2MSB)
+		file_is_msb = 1;
+	else
 		fail("data encoding");
 
 	/* Requires the current identification version (EV_CURRENT is 1). */
 	if (image[6] != 1)
 		fail("identification version");
 
-	/* Reads the fields that follow the identification bytes. */
+	/* Sets the entry sizes of the class. */
+	if (file_is_64) {
+		layout.header_size = ED_HEADER_SIZE;
+		layout.section_size = ED_SECTION_SIZE;
+		layout.program_size = ED_PROGRAM_SIZE;
+		layout.symbol_size = ED_SYMBOL_SIZE;
+		layout.rel_size = ED_REL_SIZE;
+		layout.rela_size = ED_RELA_SIZE;
+		layout.dynamic_size = ED_DYNAMIC_SIZE;
+		layout.word_size = 8;
+	} else {
+		layout.header_size = ED_HEADER_SIZE32;
+		layout.section_size = ED_SECTION_SIZE32;
+		layout.program_size = ED_PROGRAM_SIZE32;
+		layout.symbol_size = ED_SYMBOL_SIZE32;
+		layout.rel_size = ED_REL_SIZE32;
+		layout.rela_size = ED_RELA_SIZE32;
+		layout.dynamic_size = ED_DYNAMIC_SIZE32;
+		layout.word_size = 4;
+	}
+
+	/* Requires room for the whole ELF header of the class. */
+	require_range("ELF header", 0, layout.header_size);
+
+	/* Reads the fields that do not move between the classes. */
 	header.type = read_u16(16);
 	header.machine = read_u16(18);
-	header.entry = read_u64(24);
-	header.program_offset = read_u64(32);
-	header.section_offset = read_u64(40);
-	header.flags = read_u32(48);
 
 	/* Requires the current object file version (EV_CURRENT is 1). */
 	if (read_u32(20) != 1)
 		fail("version");
 
-	/* Requires the header size of the 64-bit class. */
-	if (read_u16(52) != ED_HEADER_SIZE)
+	/* Reads the fields that follow, whose positions depend on the class. */
+	if (file_is_64) {
+		header.entry = read_u64(24);
+		header.program_offset = read_u64(32);
+		header.section_offset = read_u64(40);
+		header.flags = read_u32(48);
+		header_size_field = read_u16(52);
+		program_entry_size = read_u16(54);
+		header.program_count = read_u16(56);
+		section_entry_size = read_u16(58);
+		header.section_count = read_u16(60);
+		header.name_index = read_u16(62);
+	} else {
+		header.entry = read_u32(24);
+		header.program_offset = read_u32(28);
+		header.section_offset = read_u32(32);
+		header.flags = read_u32(36);
+		header_size_field = read_u16(40);
+		program_entry_size = read_u16(42);
+		header.program_count = read_u16(44);
+		section_entry_size = read_u16(46);
+		header.section_count = read_u16(48);
+		header.name_index = read_u16(50);
+	}
+
+	/* Requires the header size of the class. */
+	if (header_size_field != layout.header_size)
 		fail("header size");
 
-	/* Requires the program header entry size of the 64-bit class when a table exists. */
-	program_entry_size = read_u16(54);
-	if (header.program_offset != 0 && program_entry_size != ED_PROGRAM_SIZE)
+	/* Requires the program header entry size of the class when a table exists. */
+	if (header.program_offset != 0 && program_entry_size != layout.program_size)
 		fail("program header size");
 
-	/* Requires the section header entry size of the 64-bit class when a table exists. */
-	section_entry_size = read_u16(58);
-	if (header.section_offset != 0 && section_entry_size != ED_SECTION_SIZE)
+	/* Requires the section header entry size of the class when a table exists. */
+	if (header.section_offset != 0 && section_entry_size != layout.section_size)
 		fail("section header size");
-
-	/* Keeps the counts as written; load_sections replaces the extended ones. */
-	header.program_count = read_u16(56);
-	header.section_count = read_u16(60);
-	header.name_index = read_u16(62);
 }
 
 /*
@@ -1150,6 +1771,12 @@ parse_header(void)
  * size field of section header 0; a name index of SHN_XINDEX means the
  * real index is its link field; a program count of PN_XNUM means the real
  * count is its info field.
+ *
+ * Values referenced: [GABI] Sections: Elf32_Shdr has sh_name 0, sh_type 4,
+ * sh_flags 8, sh_addr 12, sh_offset 16, sh_size 20, sh_link 24, sh_info 28,
+ * sh_addralign 32, sh_entsize 36; Elf64_Shdr has sh_name 0, sh_type 4,
+ * sh_flags 8, sh_addr 16, sh_offset 24, sh_size 32, sh_link 40, sh_info 44,
+ * sh_addralign 48, sh_entsize 56.
  */
 static void
 load_sections(void)
@@ -1157,6 +1784,9 @@ load_sections(void)
 	uint64_t count;
 	uint64_t i;
 	uint64_t base;
+	uint64_t size_position;
+	uint64_t link_position;
+	uint64_t info_position;
 
 	/* Settles a file with no section header table: no sections, no names. */
 	if (header.section_offset == 0) {
@@ -1168,29 +1798,39 @@ load_sections(void)
 	}
 
 	/* Requires room for section header 0, which holds the extended counts. */
-	require_range("section header table", header.section_offset, ED_SECTION_SIZE);
+	require_range("section header table", header.section_offset, layout.section_size);
+
+	/* Finds the sh_size, sh_link and sh_info fields of section header 0. */
+	size_position = header.section_offset + 32;
+	link_position = header.section_offset + 40;
+	info_position = header.section_offset + 44;
+	if (!file_is_64) {
+		size_position = header.section_offset + 20;
+		link_position = header.section_offset + 24;
+		info_position = header.section_offset + 28;
+	}
 
 	/* Takes the real section count from section header 0 when the header's count is 0. */
 	count = header.section_count;
 	if (count == 0)
-		count = read_u64(header.section_offset + 32);
+		count = read_word(size_position);
 
 	/* Refuses an empty table, or one with more entries than the file has room for. */
 	if (count == 0)
 		fail("section header count");
-	if (count > image_size / ED_SECTION_SIZE)
+	if (count > image_size / layout.section_size)
 		fail("section header count");
 
 	/* Requires the whole table to lie inside the file. */
-	require_range("section header table", header.section_offset, count * ED_SECTION_SIZE);
+	require_range("section header table", header.section_offset, count * layout.section_size);
 
-	/* Takes the real name table index from section header 0 when the header's index is SHN_XINDEX. */
+	/* Takes the real name table index from the sh_link of section header 0 when the header's index is SHN_XINDEX. */
 	if (header.name_index == ED_SHN_XINDEX)
-		header.name_index = read_u32(header.section_offset + 40);
+		header.name_index = read_u32(link_position);
 
-	/* Takes the real program header count from section header 0 when the header's count is PN_XNUM. */
+	/* Takes the real program header count from the sh_info of section header 0 when the header's count is PN_XNUM. */
 	if (header.program_count == ED_PN_XNUM)
-		header.program_count = read_u32(header.section_offset + 44);
+		header.program_count = read_u32(info_position);
 
 	/* Requires the name table index to name a section. */
 	if (header.name_index >= count)
@@ -1203,17 +1843,27 @@ load_sections(void)
 
 	/* Reads every section header field by field. */
 	for (i = 0; i < count; i++) {
-		base = header.section_offset + i * ED_SECTION_SIZE;
+		base = header.section_offset + i * layout.section_size;
 		sections[i].name = read_u32(base);
 		sections[i].type = read_u32(base + 4);
-		sections[i].flags = read_u64(base + 8);
-		sections[i].address = read_u64(base + 16);
-		sections[i].offset = read_u64(base + 24);
-		sections[i].size = read_u64(base + 32);
-		sections[i].link = read_u32(base + 40);
-		sections[i].info = read_u32(base + 44);
-		sections[i].align = read_u64(base + 48);
-		sections[i].entry_size = read_u64(base + 56);
+		sections[i].flags = read_word(base + 8);
+		if (file_is_64) {
+			sections[i].address = read_u64(base + 16);
+			sections[i].offset = read_u64(base + 24);
+			sections[i].size = read_u64(base + 32);
+			sections[i].link = read_u32(base + 40);
+			sections[i].info = read_u32(base + 44);
+			sections[i].align = read_u64(base + 48);
+			sections[i].entry_size = read_u64(base + 56);
+		} else {
+			sections[i].address = read_u32(base + 12);
+			sections[i].offset = read_u32(base + 16);
+			sections[i].size = read_u32(base + 20);
+			sections[i].link = read_u32(base + 24);
+			sections[i].info = read_u32(base + 28);
+			sections[i].align = read_u32(base + 32);
+			sections[i].entry_size = read_u32(base + 36);
+		}
 	}
 
 	/* Records the settled count only now that every header was read. */
@@ -1311,9 +1961,9 @@ symbol_table_section(
 		fail(what);
 
 	/* Refuses a table of the wrong entry size, a size that is not whole entries, or a table outside the file. */
-	if (table->entry_size != ED_SYMBOL_SIZE)
+	if (table->entry_size != layout.symbol_size)
 		fail(what);
-	if (table->size % ED_SYMBOL_SIZE != 0)
+	if (table->size % layout.symbol_size != 0)
 		fail(what);
 	require_range(what, table->offset, table->size);
 
@@ -1351,6 +2001,14 @@ relocation_table(
 {
 	/* Chooses the table of the machine the header names. */
 	switch (machine) {
+	case ED_EM_386:
+		return i386_relocation_names;
+	case ED_EM_68K:
+		return m68k_relocation_names;
+	case ED_EM_PPC:
+		return ppc_relocation_names;
+	case ED_EM_PPC64:
+		return ppc64_relocation_names;
 	case ED_EM_X86_64:
 		return x86_64_relocation_names;
 	case ED_EM_AARCH64:
@@ -1683,8 +2341,11 @@ emit_symbol_section(
 static void
 dump_header(void)
 {
-	/* Writes the identification fields, which parse_header required to be these values. */
-	emit_text("header class=64 data=lsb version=1 type=");
+	/* Writes the class and the data encoding the identification bytes gave, and the version, which parse_header required to be 1. */
+	emit_text("header class=");
+	emit_text(file_is_64 ? "64" : "32");
+	emit_text(file_is_msb ? " data=msb" : " data=lsb");
+	emit_text(" version=1 type=");
 
 	/* Writes the file type and the machine number. */
 	emit_named(file_type_names, header.type);
@@ -1786,10 +2447,10 @@ dump_symbol_table(
 	const struct dump_section *table;
 	const char *label;
 	const char *name;
+	struct dump_symbol symbol;
 	uint64_t count;
 	uint64_t i;
 	uint64_t base;
-	uint64_t info;
 
 	/* Checks the table's entry size and bounds. */
 	table = symbol_table_section(index, "symbol table");
@@ -1800,11 +2461,12 @@ dump_symbol_table(
 		label = "dynsym";
 
 	/* Writes the line of each symbol. */
-	count = table->size / ED_SYMBOL_SIZE;
+	count = table->size / layout.symbol_size;
 	for (i = 0; i < count; i++) {
-		/* Looks the symbol's name up in the string table the section links to. */
-		base = table->offset + i * ED_SYMBOL_SIZE;
-		name = section_string(table->link, read_u32(base), "symbol name");
+		/* Reads the symbol and looks its name up in the string table the section links to. */
+		base = table->offset + i * layout.symbol_size;
+		read_symbol(base, &symbol);
+		name = section_string(table->link, symbol.name, "symbol name");
 
 		/* Writes the label, the index and the quoted name. */
 		emit_text(label);
@@ -1815,22 +2477,21 @@ dump_symbol_table(
 
 		/* Writes the value and the size. */
 		emit_label("value");
-		emit_hex(read_u64(base + 8));
+		emit_hex(symbol.value);
 		emit_label("size");
-		emit_dec(read_u64(base + 16));
+		emit_dec(symbol.size);
 
 		/* Writes the binding, the type and the visibility. */
-		info = read_u8(base + 4);
 		emit_label("bind");
-		emit_named(symbol_bind_names, info >> 4);
+		emit_named(symbol_bind_names, symbol.info >> 4);
 		emit_label("type");
-		emit_named(symbol_type_names, info & 0xf);
+		emit_named(symbol_type_names, symbol.info & 0xf);
 		emit_label("vis");
-		emit_named(symbol_visibility_names, read_u8(base + 5) & 3);
+		emit_named(symbol_visibility_names, symbol.other & 3);
 
 		/* Writes the section the symbol is defined in. */
 		emit_label("shndx");
-		emit_symbol_section(index, i, read_u16(base + 6));
+		emit_symbol_section(index, i, symbol.shndx);
 
 		/* Ends the line. */
 		emit_newline();
@@ -1849,9 +2510,9 @@ relocation_symbol_name(
 	uint64_t symbol_index)
 {
 	const struct dump_section *table;
+	struct dump_symbol symbol;
 	const char *name;
 	uint64_t base;
-	uint64_t shndx;
 
 	/* Reports the empty name of symbol 0, which relocations use for "no symbol". */
 	if (symbol_index == 0)
@@ -1861,20 +2522,20 @@ relocation_symbol_name(
 	table = symbol_table_section(table_index, "relocation symbol table");
 
 	/* Refuses a symbol number past the end of the table. */
-	if (symbol_index >= table->size / ED_SYMBOL_SIZE)
+	if (symbol_index >= table->size / layout.symbol_size)
 		fail("relocation symbol");
 
-	/* Looks the symbol's name up in the table's string table. */
-	base = table->offset + symbol_index * ED_SYMBOL_SIZE;
-	name = section_string(table->link, read_u32(base), "symbol name");
+	/* Reads the symbol and looks its name up in the table's string table. */
+	base = table->offset + symbol_index * layout.symbol_size;
+	read_symbol(base, &symbol);
+	name = section_string(table->link, symbol.name, "symbol name");
 
 	/* Shows a nameless section symbol by the name of its section. */
-	shndx = read_u16(base + 6);
 	if (name[0] == '\0' &&
-	    (read_u8(base + 4) & 0xf) == ED_STT_SECTION &&
-	    shndx != 0 &&
-	    shndx < header.section_count)
-		name = section_name(shndx);
+	    (symbol.info & 0xf) == ED_STT_SECTION &&
+	    symbol.shndx != 0 &&
+	    symbol.shndx < header.section_count)
+		name = section_name(symbol.shndx);
 
 	/* Reports the name. */
 	return name;
@@ -1916,9 +2577,9 @@ dump_relocation_section(
 
 	/* Chooses the entry size by the kind of relocation section. */
 	section = &sections[index];
-	entry_size = ED_REL_SIZE;
+	entry_size = layout.rel_size;
 	if (section->type == ED_SHT_RELA)
-		entry_size = ED_RELA_SIZE;
+		entry_size = layout.rela_size;
 
 	/* Refuses a section of the wrong entry size, a size that is not whole entries, or a section outside the file. */
 	if (section->entry_size != entry_size)
@@ -1934,19 +2595,19 @@ dump_relocation_section(
 	section_label = section_name(index);
 	count = section->size / entry_size;
 	for (i = 0; i < count; i++) {
-		/* Reads the place and the packed symbol and type. */
+		/* Reads the place and the packed symbol and type: r_offset then r_info, each a word of the class. */
 		base = section->offset + i * entry_size;
-		info = read_u64(base + 8);
-		type = info & 0xffffffffUL;
+		info = read_word(base + layout.word_size);
+		type = read_rel_info_type(info);
 
 		/* Looks the symbol's name up. */
-		symbol = relocation_symbol_name(section->link, info >> 32);
+		symbol = relocation_symbol_name(section->link, read_rel_info_symbol(info));
 
 		/* Writes the section's name and the place being relocated. */
 		emit_text("reloc ");
 		emit_escaped(section_label);
 		emit_label("offset");
-		emit_hex(read_u64(base));
+		emit_hex(read_word(base));
 
 		/* Writes the type, as its name and number when the machine names it. */
 		type_name = NULL;
@@ -1964,10 +2625,13 @@ dump_relocation_section(
 		emit_label("symbol");
 		emit_quoted(symbol);
 
-		/* Writes the addend of a relocation that has one. */
+		/* Writes the addend of a relocation that has one, as a signed value of the class's word size; a REL entry has none. */
 		if (section->type == ED_SHT_RELA) {
 			emit_label("addend");
-			emit_signed((int64_t)read_u64(base + 16));
+			if (file_is_64)
+				emit_signed((int64_t)read_u64(base + 16));
+			else
+				emit_signed((int64_t)(int32_t)read_u32(base + 8));
 		}
 
 		/* Ends the line. */
@@ -1982,11 +2646,9 @@ dump_relocation_section(
 static void
 dump_segments(void)
 {
+	struct dump_segment segment;
 	uint64_t i;
 	uint64_t base;
-	uint64_t type;
-	uint64_t offset;
-	uint64_t file_size;
 	const char *path;
 	uint64_t position;
 	uint64_t end;
@@ -1998,49 +2660,47 @@ dump_segments(void)
 	/* Requires the table to have an offset, and to lie inside the file. */
 	if (header.program_offset == 0)
 		fail("program header offset");
-	require_range("program header table", header.program_offset, header.program_count * ED_PROGRAM_SIZE);
+	require_range("program header table", header.program_offset, header.program_count * layout.program_size);
 
 	/* Writes the line of each segment. */
 	for (i = 0; i < header.program_count; i++) {
-		/* Reads the type and writes it. */
-		base = header.program_offset + i * ED_PROGRAM_SIZE;
-		type = read_u32(base);
+		/* Reads the program header and writes its type. */
+		base = header.program_offset + i * layout.program_size;
+		read_segment(base, &segment);
 		emit_text("segment ");
-		emit_named(segment_type_names, type);
+		emit_named(segment_type_names, segment.type);
 
 		/* Writes where the segment is in the file and in memory. */
-		offset = read_u64(base + 8);
-		file_size = read_u64(base + 32);
 		emit_label("offset");
-		emit_hex(offset);
+		emit_hex(segment.offset);
 		emit_label("vaddr");
-		emit_hex(read_u64(base + 16));
+		emit_hex(segment.vaddr);
 		emit_label("paddr");
-		emit_hex(read_u64(base + 24));
+		emit_hex(segment.paddr);
 		emit_label("filesz");
-		emit_hex(file_size);
+		emit_hex(segment.file_size);
 		emit_label("memsz");
-		emit_hex(read_u64(base + 40));
+		emit_hex(segment.memory_size);
 
 		/* Writes the permissions and the alignment. */
 		emit_label("flags");
-		emit_flags(segment_flag_letters, read_u32(base + 4));
+		emit_flags(segment_flag_letters, segment.flags);
 		emit_label("align");
-		emit_hex(read_u64(base + 48));
+		emit_hex(segment.align);
 
 		/* Ends the line. */
 		emit_newline();
 
 		/* Writes the interpreter path of an interpreter segment. */
-		if (type == ED_PT_INTERP) {
-			require_range("interpreter path", offset, file_size);
-			position = offset;
-			end = offset + file_size;
+		if (segment.type == ED_PT_INTERP) {
+			require_range("interpreter path", segment.offset, segment.file_size);
+			position = segment.offset;
+			end = segment.offset + segment.file_size;
 			while (position < end && image[position] != 0)
 				position++;
 			if (position >= end)
 				fail("interpreter path");
-			path = (const char *)(image + offset);
+			path = (const char *)(image + segment.offset);
 			emit_text("interp ");
 			emit_quoted(path);
 			emit_newline();
@@ -2085,19 +2745,19 @@ dump_dynamic_section(
 
 	/* Refuses a section of the wrong entry size, a size that is not whole entries, or a section outside the file. */
 	section = &sections[index];
-	if (section->entry_size != ED_DYNAMIC_SIZE)
+	if (section->entry_size != layout.dynamic_size)
 		fail("dynamic entry size");
-	if (section->size % ED_DYNAMIC_SIZE != 0)
+	if (section->size % layout.dynamic_size != 0)
 		fail("dynamic section size");
 	require_range("dynamic section", section->offset, section->size);
 
 	/* Writes the line of each entry until the DT_NULL entry. */
-	count = section->size / ED_DYNAMIC_SIZE;
+	count = section->size / layout.dynamic_size;
 	for (i = 0; i < count; i++) {
-		/* Reads the tag and the value and writes the tag's name. */
-		base = section->offset + i * ED_DYNAMIC_SIZE;
-		tag = read_u64(base);
-		value = read_u64(base + 8);
+		/* Reads the tag and the value, each a word of the class, and writes the tag's name. */
+		base = section->offset + i * layout.dynamic_size;
+		tag = read_word(base);
+		value = read_word(base + layout.word_size);
 		emit_text("dynamic ");
 		emit_named(dynamic_tag_names, tag);
 		emit_text(" ");
@@ -2178,7 +2838,7 @@ hash_lookup(
 
 	/* Follows the chain, at most as long as the table, so a loop cannot hang the tool. */
 	for (steps = 0; index != 0 && steps <= nchain; steps++) {
-		candidate = section_string(symbols->link, read_u32(symbols->offset + index * ED_SYMBOL_SIZE), "symbol name");
+		candidate = section_string(symbols->link, read_u32(symbols->offset + index * layout.symbol_size), "symbol name");
 		different = strcmp(candidate, name);
 
 		/* Reports a hit when the names are the same. */
@@ -2239,12 +2899,12 @@ dump_hash_section(
 
 	/* Checks the linked symbol table and requires it to have one symbol for each chain entry. */
 	symbols = symbol_table_section(section->link, "hash symbol table");
-	if (symbols->size / ED_SYMBOL_SIZE != nchain)
+	if (symbols->size / layout.symbol_size != nchain)
 		fail("hash chain count");
 
 	/* Looks every named symbol up through the table. */
 	for (i = 1; i < nchain; i++) {
-		name = section_string(symbols->link, read_u32(symbols->offset + i * ED_SYMBOL_SIZE), "symbol name");
+		name = section_string(symbols->link, read_u32(symbols->offset + i * layout.symbol_size), "symbol name");
 		if (name[0] != '\0') {
 			/* Refuses a table with no buckets that has named symbols. */
 			if (nbucket == 0)

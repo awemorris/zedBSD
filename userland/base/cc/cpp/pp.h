@@ -265,6 +265,7 @@ struct pp_macro {
 	unsigned body_count;
 	int builtin;			/* PP_BUILTIN_* for __FILE__, __LINE__, __DATE__, __TIME__; 0 for ordinary macros */
 	int system;			/* defined in a system header: its replacement tokens get PP_TOKEN_SYSTEM_HEADER */
+	int variadic;			/* C99 6.10.3: the parameter list ends in "..."; params[param_count - 1] is the interned "__VA_ARGS__" and the last argument collects the rest of the arguments with their commas */
 	struct zc_loc loc;		/* where it was defined; command line has file NULL */
 };
 
@@ -319,6 +320,8 @@ struct pp_state {
 	int ended;			/* END was returned */
 	const char *name_defined;	/* interned "defined" */
 	const char *name_pragma_once;	/* interned "once" */
+	const char *name_va_args;	/* interned "__VA_ARGS__" (C99 6.10.3): allowed only in the replacement list of a variadic macro */
+	const char *name_pragma_operator;	/* interned "_Pragma" (C99 6.10.9): an operator in C99 and C17, an ordinary identifier in C89 */
 };
 
 /*
