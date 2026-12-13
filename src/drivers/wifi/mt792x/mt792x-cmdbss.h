@@ -15,9 +15,8 @@
  * traffic uses a second index reserved for it.  Builders follow the common
  * contract of mt792x-cmdfw.h.  Every builder here answers with the unified
  * result (MT792X_MCU_ANSWER_UNI_STATUS) unless its comment says otherwise.
- * The connac3 layouts are those of the reference mt7925 driver, cited per
- * block in the .c file; the TLV order of each command is the reference's.
- * Pure.
+ * The connac3 layouts are cited per block in the .c file; the TLV order of
+ * each command is the reference's.  Pure.
  */
 
 #ifndef KERN_DRIVERS_MT792X_CMDBSS_H
@@ -74,7 +73,10 @@ struct mt792x_dev_info {
  * (0xffff when unsupported).  band_index is the hardware band
  * (drv_mt792x_devices_band_index() or a grant's; connac2 always 0) and
  * own_address the station's MAC address; connac3 uses both (BASIC and MLD
- * TLVs), connac2 ignores them.
+ * TLVs), connac2 ignores them.  security is MT792X_BSS_SECURITY_OPEN until
+ * the first key of the connection is installed and
+ * MT792X_BSS_SECURITY_CCMP from then on (connac3 SEC TLV; connac2 ignores
+ * it).
  */
 struct mt792x_bss_info {
 	uint8_t active;
@@ -103,7 +105,13 @@ struct mt792x_bss_info {
 	uint8_t band_index;
 	uint8_t reserved2;
 	uint8_t own_address[6];
+	uint8_t security;
+	uint8_t reserved3[3];
 };
+
+/* The values of struct mt792x_bss_info.security. */
+#define MT792X_BSS_SECURITY_OPEN 0U
+#define MT792X_BSS_SECURITY_CCMP 1U
 
 /*
  * One station record: the access point's (group = 0, connection type
@@ -183,20 +191,36 @@ int drv_mt792x_cmd_dev_info_build(enum mt792x_gen gen,
  * the same payload, QoS, HE_BASIC and BSS_COLOR (when he) and RLM (channel
  * and width), which the reference driver sends as separate commands.
  *
- * Connac3 (one command, as the reference sends it): BASIC (band_index,
- * conn_state = !connected, bmc index group_wcid, station index ap_wcid,
- * phymode_ext 0), SEC (open: the reference sends this TLV before any key is
- * known), RATE (basic rate of the band; broadcast and multicast fixed-rate
- * index of the band's lowest mandatory rate: 11 (1 Mbit/s) on 2.4 GHz, 15
- * (6 Mbit/s) on 5 GHz, see drv_mt792x_txd_legacy_rate_code()), QBSS (qos), MLD
- * ("no MLD": link id 0xff, group id 0xff, own id bss_index + 32, remap
- * 0xff, own_address), IFS_TIME (slot 9 us valid), HE_BASIC and BSS_COLOR
- * when he; when connected, RLM and then 11V_MBSSID {max indicator 0, index
- * 0, transmitting BSS 0} (the values for an access point outside a
+ * Connac3 (one command, as the reference sends it): the 4-byte header
+ * {bss_index, 1 reserved, le16 count of the TLVs that follow} (the
+ * reference's TLV helper counts the TLVs in those bytes), then BASIC
+ * (active, band_index, conn_state = !connected, bmc index group_wcid,
+ * station index ap_wcid, phymode as connac2, non-HT basic PHY as a PHY
+ * type index rather than connac2's bit mask: 1 (ERP) on 2.4 GHz, 3 (OFDM)
+ * on 5 GHz, phymode_ext 0, link index bss_index), SEC (security OPEN: mode
+ * 0, status 1, cipher 0; CCMP: mode 7 (WPA2-PSK), status 6, cipher 4;
+ * EINVAL for another value), RATE (basic rate of the band; broadcast and
+ * multicast fixed-rate index of the band's lowest mandatory rate: 11
+ * (1 Mbit/s) on 2.4 GHz, 15 (6 Mbit/s) on 5 GHz, see
+ * drv_mt792x_txd_legacy_rate_code()), QBSS (qos), MLD ("no MLD": link id
+ * 0xff, group id 0xff, own id bss_index + 32, remap 0xff, own_address),
+ * IFS_TIME (slot 9 us valid), HE_BASIC and BSS_COLOR when he; when
+ * connected, RLM and then 11V_MBSSID {max indicator 0, index 0,
+ * transmitting BSS 0} (the values for an access point outside a
  * multiple-BSSID set, as the reference sends for one).
  *
+ * The connac3 RLM TLV (16 bytes) differs from connac2's: {control =
+ * primary, center, center2 0, bandwidth code = width_code, tx streams =
+ * rx streams = tx_streams (a stream count; rx_chains is not used), HT
+ * operation 4 (0 at 20 MHz), secondary offset (1 when primary < center, 3
+ * when primary > center, else 0), band 1 (2.4 GHz) or 2 (5 GHz), 3 pad};
+ * it has no short-slot byte, so the last three fields sit one byte earlier
+ * than on connac2.
+ *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt7925/mcu.c (mt7925_mcu_add_bss_info_sta and its TLV functions).
+ * mt7925/mcu.c (mt7925_mcu_add_bss_info_sta and its TLV functions,
+ * mt7925_mcu_bss_rlm_tlv, mt7925_mcu_bss_sec_tlv), mt7925/mcu.h (struct
+ * bss_rlm_tlv) and mt76_connac_mcu.c (mt76_connac_mcu_add_nested_tlv).
  */
 int drv_mt792x_cmd_bss_info_build(enum mt792x_gen gen,
 	const struct mt792x_bss_info *info, uint8_t *out, size_t capacity,
@@ -225,9 +249,23 @@ int drv_mt792x_cmd_bss_info_build(enum mt792x_gen gen,
  * sends no BASIC for it).  enable = 0: REMOVE (action 0) and MLD_OFF,
  * nothing else.
  *
+ * The connac3 PHY TLV (12 bytes): {basic rate (basic_rates in the band's
+ * own rate order, as connac2), PHY type (as connac2), A-MPDU byte =
+ * (caps.ampdu_exponent & 3) | caps.mpdu_density_code << 2, RTS policy 0,
+ * rcpi 0, maximum A-MPDU length = caps.ampdu_exponent (0..7, the field
+ * connac2 does not have), 1 reserved}.  The exponent is the access
+ * point's VHT exponent when the link has one (struct
+ * wlan_link_capabilities), which is what the reference's maximum of the
+ * HT and VHT exponents gives.  An access point record with enable = 1 and
+ * has_caps = 0 (state NONE, before association) still reads caps.band
+ * (PHY type DSSS | ERP on 2.4 GHz, OFDM on 5 GHz; A-MPDU byte and length
+ * 0) and caps.legacy_rates (RA legacy word), so the caller fills those two
+ * fields, for example with drv_mt792x_caps_sta_legacy().
+ *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (mt7925_mcu_sta_cmd, mt7925_mcu_sta_update and the TLV
- * functions it calls).
+ * functions it calls, mt7925_mcu_sta_phy_tlv) and mt76_connac_mcu.h
+ * (struct sta_rec_phy).
  */
 int drv_mt792x_cmd_sta_rec_build(enum mt792x_gen gen,
 	const struct mt792x_sta_info *info, uint8_t *out, size_t capacity,
@@ -280,12 +318,14 @@ int drv_mt792x_cmd_sta_ba_needs_wtbl(enum mt792x_gen gen);
  * acknowledgement, so waiting for an answer could end in the firmware
  * limit.
  *
- * Connac3: unified EDCA_UPDATE, {bss_index, 3 reserved} then one TLV per
- * access category in the order voice, video, best effort, background
- * (queue numbers 0..3 of the reference), set mask 0x0f, cw_min and cw_max
- * as the exponents ecw, TXOP in 32 us units, AIFSN; answered with the
- * unified result (answer kind UNI_STATUS; the reference waits for it), so
- * the caller sends it with purpose IGNORE.
+ * Connac3: unified EDCA_UPDATE, {bss_index, 1 reserved, le16 TLV count 4
+ * (the reference's TLV helper counts the TLVs in those bytes)} then one
+ * TLV per access category in the order voice, video, best effort,
+ * background (queue numbers 0..3 of the reference), set mask 0x0f, cw_min
+ * and cw_max as the exponents ecw, TXOP in 32 us units, AIFSN; answer kind
+ * PAYLOAD (the reference waits for the answer but reads neither its
+ * command number nor its status, mt792x-cmdfw.h), so the caller sends it
+ * with purpose IGNORE.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7921/mcu.c (mt7921_mcu_set_tx), mt76_connac_mcu.c

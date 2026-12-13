@@ -120,12 +120,14 @@ struct mt792x_remap_window {
  * every other address: the L1 field selects the L2 block whose base is
  * l2_window, l2_register (a BAR offset) receives the whole address, and the
  * word is read at l1_window (mt792x-remap.h).  l1_restore nonzero: every
- * remapped access puts the remap registers back to the values they held
+ * remapped access puts the L1 remap register back to the value it held
  * before it, inside the same locked sequence (connac3; the reference
- * driver restores them before its next translated access), so they are
- * never cached; zero: the L1 selection is cached and written only when it
- * changes (connac2).  One instance is constant data owned by the device
- * table.
+ * driver restores it before its next translated access), so it is never
+ * cached; the L2 register is only written, never read or restored (the
+ * reference never reads it, and its value matters only while the L1 field
+ * selects the L2 block).  Zero: the L1 selection is cached and written
+ * only when it changes (connac2).  One instance is constant data owned by
+ * the device table.
  */
 struct mt792x_remap_layout {
 	uint32_t bar_size;
@@ -303,8 +305,14 @@ uint8_t drv_mt792x_devices_band_index(const struct mt792x_device *row,
 
 /*
  * The mask of hardware band indexes whose received frames belong to the
- * station (bit n for band n): 0x1 for SINGLE and AUTO, 0x3 for DBDC, 0 for
- * NULL or an unknown band_mode.  Pure.
+ * station (bit n for band n): 0x1 for SINGLE, 0x3 for AUTO and DBDC, 0
+ * for NULL or an unknown band_mode.  AUTO accepts both bands because the
+ * firmware chooses the hardware band (a scan or join with the automatic
+ * band index may run on band 1); the reference driver does not filter
+ * received frames by band.  Pure.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mac.c (mt7925_mac_fill_rx).
  */
 uint32_t drv_mt792x_devices_rx_band_mask(const struct mt792x_device *row);
 
