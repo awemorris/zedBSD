@@ -1,6 +1,6 @@
 #!/bin/sh
 # The host packages the native Keiland builds need, and the install after a build:
-# "make keiland-linux" and "make keiland-freebsd" run this before and after the build.
+# apps/keiland-linux/Makefile and apps/keiland-freebsd/Makefile run this before and after the build (their build target).
 #
 #   keiland-prerequisites.sh check linux|freebsd
 #       Lists the packages the build needs that the host's package manager (apt, dnf or yum, pacman; FreeBSD's pkg)
@@ -24,8 +24,8 @@ say() {
 }
 
 # Succeeds when the questions may be asked: a controlling terminal to ask on, and KEILAND_ASK not n.  The terminal
-# is /dev/tty, not the standard input and output: BSD make -j (FreeBSD's make -j8, which BSDmakefile turns into gmake)
-# gives a job neither (T1-498), and GNU make -j gives the standard input to one job only.
+# is /dev/tty, not the standard input and output: a job of FreeBSD's make -j gets neither, and GNU make -j gives
+# the standard input to one job only.
 interactive() {
 	[ "${KEILAND_ASK:-y}" != n ] || return 1
 	# In a subshell: a redirection that fails on a special built-in ends the shell that runs it.
@@ -35,8 +35,8 @@ interactive() {
 
 # Succeeds unless this runs in a process group that is not the terminal's foreground one: a read of /dev/tty there
 # stops the job (SIGTTIN) or fails with EIO (T1-503: FreeBSD's make -j8 runs each job in a process group of its own,
-# "read: read error: Input/output error").  BSDmakefile runs its targets in the foreground (.MAKEFLAGS: -B); this is
-# the guard for any other make that does not.  When ps cannot tell, the questions are asked.
+# "read: read error: Input/output error").  This is the guard
+# for a make that runs the build target in such a group.  When ps cannot tell, the questions are asked.
 foreground() {
 	group=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
 	terminal_group=$(ps -o tpgid= -p $$ 2>/dev/null | tr -d ' ')

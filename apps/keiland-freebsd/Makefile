@@ -5,8 +5,43 @@
 
 # Native FreeBSD Keiland build, independent of the Linux and zedBSD rules.
 # Builds real native libraries and the compositor with FreeBSD seat authority.
+#
+#   gmake -C apps/keiland-freebsd (check the host's packages, build, offer the install)
+#   gmake -C apps/keiland-freebsd install DESTDIR=... (install)
+#   gmake -f apps/keiland-freebsd/Makefile ... (the same from the repository root)
+#
+# Every path below is written from the repository root, so a make started in
+# another directory runs again there with the same goals.
 
-.DEFAULT_GOAL := all
+KEILAND_REPO_ROOT := $(abspath $(dir $(abspath $(lastword $(MAKEFILE_LIST))))../..)
+
+# Started outside the repository root: run the same goals again from the root.
+ifneq ($(CURDIR),$(KEILAND_REPO_ROOT))
+
+# A make already sent here that still is not in the root would loop.
+ifneq ($(KEILAND_FORWARDED),)
+$(error apps/keiland-freebsd/Makefile: the repository root $(KEILAND_REPO_ROOT) is not the current directory $(CURDIR))
+endif
+
+KEILAND_FORWARD_GOALS := $(or $(MAKECMDGOALS),build)
+.PHONY: keiland-forward $(KEILAND_FORWARD_GOALS)
+keiland-forward:
+	@$(MAKE) -C $(KEILAND_REPO_ROOT) -f apps/keiland-freebsd/Makefile KEILAND_FORWARDED=1 $(MAKECMDGOALS)
+$(KEILAND_FORWARD_GOALS): keiland-forward
+	@:
+
+else
+
+.DEFAULT_GOAL := build
+
+# The packages the build needs first, then the build, then the install offered
+# (mk/tools/keiland-prerequisites.sh; KEILAND_ASK=n asks nothing and only prints).
+KEILAND_ASK ?=
+.PHONY: build
+build:
+	@KEILAND_ASK=$(KEILAND_ASK) sh mk/tools/keiland-prerequisites.sh check freebsd
+	$(MAKE) -f apps/keiland-freebsd/Makefile all
+	@KEILAND_ASK=$(KEILAND_ASK) sh mk/tools/keiland-prerequisites.sh offer-install freebsd $(MAKE) -C $(CURDIR) -f apps/keiland-freebsd/Makefile install $(filter-out KEILAND_FORWARDED=%,$(MAKEOVERRIDES))
 
 KEILAND_FREEBSD_BUILD ?= build/keiland-freebsd
 KEILAND_PREFIX ?= /opt/keiland
@@ -105,7 +140,7 @@ KEILAND_FREEBSD_PACKAGES ?= userland/base/libz-compat/Makefile.freebsd \
 	userland/desktop/libwayland/Makefile.freebsd \
 	userland/desktop/libtruetype/Makefile.freebsd \
 	userland/desktop/libvulkan-compat/Makefile.freebsd \
-	userland/desktop/libkeiland-backend-freebsd/Makefile.freebsd \
+	apps/keiland-freebsd/backend/Makefile.freebsd \
 	userland/desktop/libkeiland/Makefile.freebsd \
 	userland/desktop/libpdf/Makefile.freebsd \
 	apps/freedesktop-compat/libseat/Makefile.freebsd \
@@ -211,3 +246,5 @@ header-dependencies: $(KEILAND_FREEBSD_HEADER_DEPS)
 $(KEILAND_FREEBSD_BUILD)/header-check/%.d: %.c | $(KEILAND_FREEBSD_HEADER_COPIES) $(KEILAND_FREEBSD_NATIVE_HEADERS) $(KEILAND_FREEBSD_BUILD)/include/drm
 	@mkdir -p $(dir $@)
 	$(CC) $(KEILAND_FREEBSD_CFLAGS) $(KEILAND_FREEBSD_CPPFLAGS) $(KEILAND_FREEBSD_CPPFLAGS_$(subst /,_,$(dir $<))) -M $< -o $@
+
+endif

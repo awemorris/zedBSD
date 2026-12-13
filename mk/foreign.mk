@@ -3,14 +3,6 @@
 #
 # SPDX-License-Identifier: Zlib
 
-keiland-freebsd:
-	@KEILAND_ASK=$(KEILAND_ASK) sh mk/tools/keiland-prerequisites.sh check freebsd
-	$(MAKE) -f userland/desktop/keiland-freebsd.mk all
-	@KEILAND_ASK=$(KEILAND_ASK) sh mk/tools/keiland-prerequisites.sh offer-install freebsd $(MAKE) -f userland/desktop/keiland-freebsd.mk install $(MAKEOVERRIDES)
-
-keiland-freebsd-install:
-	$(MAKE) -f userland/desktop/keiland-freebsd.mk install
-
 browser-win32:
 	$(MAKE) -f apps/browser-win32/Makefile
 
