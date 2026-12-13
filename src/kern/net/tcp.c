@@ -10038,6 +10038,21 @@ tcp_send_reliable(
 		sequence = endpoint->tcp.send_next;
 		slot = tcp_send_slot(endpoint, endpoint->tcp.send_count);
 		entry = &endpoint->tcp.send_queue[slot];
+
+		/*
+		 * A new entry carries none of the marks of the segment the
+		 * slot held before it (resent, lost, SACKed, probe, the time
+		 * it was sent and its rate sample): a mark left over would
+		 * make the first transmission count as a resend, take its
+		 * round-trip sample out, or end a closed window's backoff.
+		 *
+		 * RFC 6298 section 3: Karn's rule applies to the segment that
+		 * was retransmitted.
+		 * Procedure referenced: Linux 7.2 net/ipv4/tcp.c
+		 * (tcp_skb_entail: a new segment starts with its SACK and
+		 * retransmission marks clear).
+		 */
+		kern_memset(entry, 0, sizeof(*entry));
 		entry->packet = copy;
 		entry->sequence = sequence;
 		entry->advance = advance;
@@ -10045,8 +10060,6 @@ tcp_send_reliable(
 		entry->payload_offset = (uint16_t)(copy->data - copy->storage);
 		entry->flags = flags;
 		entry->fresh = 1;
-		entry->sacked = 0;
-		entry->resent = 0;
 		endpoint->tcp.send_count++;
 		endpoint->tcp.send_unsent++;
 		if (jumbo)
