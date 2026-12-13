@@ -58,6 +58,9 @@
 #define MT792X_MCU_SLOT_SIZE 2112U
 #define MT792X_FWDL_SLOT_SIZE 4096U
 
+/* How many adapters the driver keeps in its registry at once. */
+#define MT792X_CONTROLLER_MAX 4U
+
 /* The lost-token watchdog: a token out this long is a stalled transmitter. */
 #define MT792X_TOKEN_STALL_MS 5000U
 
@@ -132,6 +135,10 @@ struct mt792x_mmio {
 	uint32_t l2_cached;
 	uint8_t l1_valid;
 	uint8_t l2_valid;
+	uint64_t refusal_log_ticks;
+	uint32_t refusal_count;
+	uint8_t refusal_logged;
+	uint8_t reserved_mmio[3];
 };
 
 /*
@@ -254,6 +261,16 @@ struct mt792x_controller {
 	uint32_t irq_mask;
 	uint64_t epoch;
 	struct mt792x_report_queue *reports;
+	struct drv_pci_enable_state enable_state;
+	struct drv_pci_bar original_bar;
+	uint8_t bar_claimed;
+	uint8_t bar_mapped;
+	uint8_t state_saved;
+	uint8_t bar_moved;
+	uint8_t irq_allocated;
+	uint8_t irq_established;
+	uint8_t registered;
+	uint8_t driver_data_set;
 
 	/* Written by mt792x-mmio. */
 	struct mt792x_mmio mmio;

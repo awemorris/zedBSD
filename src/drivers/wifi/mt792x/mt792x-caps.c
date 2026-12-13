@@ -394,6 +394,17 @@ drv_mt792x_caps_sta(
 			if (link->width_code == WLAN_LINK_WIDTH_160)
 				built.he_phy[0] |= CAPS_HE_PHY0_WIDTH_160_IN_5G;
 		}
+
+		/*
+		 * HE PPDUs wider than 20 MHz and MCS 10 and 11 need LDPC, so the
+		 * link's LDPC agreement is passed on as the access point's LDPC
+		 * Coding In Payload bit.
+		 *
+		 * Value(s) referenced: IEEE Std 802.11-2020 HE PHY Capabilities
+		 * (LDPC Coding In Payload).
+		 */
+		if (built.ldpc != 0)
+			built.he_phy[1] |= CAPS_HE_PHY1_LDPC_IN_PAYLOAD;
 	}
 
 	/* Publishes the record. */

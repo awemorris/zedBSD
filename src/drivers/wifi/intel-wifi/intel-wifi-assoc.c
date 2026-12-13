@@ -154,7 +154,7 @@ static int iwifi_assoc_select_next(struct intel_wifi_assoc_state *state, enum in
 static int iwifi_assoc_legacy_advance(struct intel_wifi_assoc_state *state, uint64_t now_us);
 static int iwifi_assoc_set_step(struct intel_wifi_assoc_state *state, enum intel_wifi_assoc_step step, uint64_t now_us);
 static uint32_t iwifi_assoc_next_sequence(uint32_t sequence);
-static int iwifi_assoc_update_valid(const struct intel_wifi_assoc_profile *profile, const struct intel_wifi_assoc_update *update);
+static int iwifi_assoc_update_valid(const struct intel_wifi_assoc_profile *profile, const struct intel_wifi_assoc_update *update, uint8_t station_api);
 static int iwifi_assoc_command_encode(const struct intel_wifi_assoc_state *state, struct intel_wifi_assoc_command *command);
 static void iwifi_assoc_command_base(const struct intel_wifi_assoc_state *state, struct intel_wifi_assoc_command *command);
 static void iwifi_assoc_mac_config_encode(const struct intel_wifi_assoc_state *state, uint32_t action, int associated, struct intel_wifi_assoc_command *command);
@@ -474,20 +474,23 @@ drv_intel_wifi_assoc_begin_update(
 		return INTEL_WIFI_ASSOC_OUT_OF_ORDER;
 
 	/* Refuses an answer the commands cannot carry. */
-	valid = iwifi_assoc_update_valid(&state->profile, update);
+	valid = iwifi_assoc_update_valid(&state->profile, update, state->station_api);
 	if (!valid)
 		return INTEL_WIFI_ASSOC_INVALID;
 
 	/*
 	 * Selects the first command of the stage: the channel's widening when
 	 * the agreed link is wider than 20 MHz, else the interface's
-	 * association.
+	 * association (the older images' station's association).
 	 */
 	first = INTEL_WIFI_ASSOC_STEP_MAC_ASSOCIATE;
 	if (update->link.valid != 0U && update->link.width_code != 0U)
 		first = INTEL_WIFI_ASSOC_STEP_PHY_WIDEN;
-	if (state->station_api == INTEL_WIFI_STATION_API_LEGACY)
+	if (state->station_api == INTEL_WIFI_STATION_API_LEGACY) {
 		first = INTEL_WIFI_ASSOC_STEP_LEGACY_STATION_ASSOCIATE;
+		if (update->link.valid != 0U && update->link.width_code != 0U)
+			first = INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN;
+	}
 	result = iwifi_assoc_set_step(state, first, now_us);
 	if (result != INTEL_WIFI_ASSOC_OK)
 		return result;
@@ -1263,7 +1266,8 @@ iwifi_assoc_next_sequence(
 static int
 iwifi_assoc_update_valid(
 	const struct intel_wifi_assoc_profile *profile,
-	const struct intel_wifi_assoc_update *update)
+	const struct intel_wifi_assoc_update *update,
+	uint8_t station_api)
 {
 	uint64_t dtim_offset;
 	uint32_t interval;
@@ -1277,8 +1281,11 @@ iwifi_assoc_update_valid(
 		return 0;
 	}
 
-	/* Refuses a link the commands cannot carry. */
-	valid = iwifi_assoc_link_valid(&update->link);
+	/* Refuses a link the session's command set cannot carry. */
+	if (station_api == INTEL_WIFI_STATION_API_LEGACY)
+		valid = drv_intel_wifi_assoc_legacy_link_valid(&update->link);
+	else
+		valid = iwifi_assoc_link_valid(&update->link);
 	if (!valid)
 		return 0;
 
@@ -2562,8 +2569,21 @@ iwifi_assoc_step_is_legacy(
 	enum intel_wifi_assoc_step step)
 {
 	/* The older images' steps follow the newer images' ones. */
-	return step >= INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST &&
-	       step <= INTEL_WIFI_ASSOC_STEP_LEGACY_LAST;
+	if (step >= INTEL_WIFI_ASSOC_STEP_LEGACY_FIRST &&
+	    step <= INTEL_WIFI_ASSOC_STEP_LEGACY_LAST) {
+		return 1;
+	}
+
+	/* Their widening of the channel context lies beyond that range. */
+	if (step == INTEL_WIFI_ASSOC_STEP_LEGACY_PHY_WIDEN)
+		return 1;
+
+	/* So does their data queue's setup for aggregation. */
+	if (step == INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE)
+		return 1;
+
+	/* Any other step belongs to the newer images. */
+	return 0;
 }
 
 /*
