@@ -7,8 +7,8 @@
 
 /*
  * The TLS segment and the thread-pointer and module offsets of TLS
- * symbols, for variant II (x86_64, below the thread pointer) and variant I
- * (arm64 and riscv64, above it).
+ * symbols, for variant II (x86_64 and i386, below the thread pointer) and
+ * variant I (arm64, riscv64, PowerPC and m68k, above it).
  *
  * Procedure referenced: [TLS] 0.21, 3.4 "Thread-Local Storage Access Models" and the
  * variant figures of 3.
@@ -30,6 +30,7 @@
 
 static int tls_variant_one(const struct zc_target *target);
 static uint64_t tls_gap(const struct zc_target *target);
+static uint64_t tls_bias(const struct zc_target *target);
 
 /*
  * Decides the TLS segment from .tdata and .tbss and checks it against the kernel's limits (one PT_TLS, at most 1 MiB, alignment at most 4096).
@@ -116,6 +117,7 @@ lk_tls_tp_offset(
 	uint64_t align;
 	uint64_t mask;
 	uint64_t gap;
+	uint64_t bias;
 	uint64_t distance;
 	uint64_t within;
 	uint64_t padding;
@@ -127,13 +129,14 @@ lk_tls_tp_offset(
 	mask = align - 1U;
 	within = address - ctx->tls_address;
 
-	/* Variant I: the thread pointer is followed by the gap, the padding that keeps the template's place modulo its alignment, then the template. */
+	/* Variant I: the thread pointer is followed by the gap, the padding that keeps the template's place modulo its alignment, then the template; PowerPC and m68k put the thread pointer a fixed bias past the block's start, so the offset starts that far below zero. */
 	if (tls_variant_one(ctx->target) != 0) {
 		gap = tls_gap(ctx->target);
+		bias = tls_bias(ctx->target);
 		padding = (ctx->tls_address - gap) & mask;
 
-		/* Succeeded: above the thread pointer. */
-		return (int64_t)(gap + padding + within);
+		/* Succeeded: above the thread pointer, or below it by the bias. */
+		return (int64_t)(gap + padding + within) - (int64_t)bias;
 	}
 
 	/* Variant II: the template ends at the thread pointer, padded so that its start keeps its place modulo its alignment. */
@@ -183,13 +186,13 @@ lk_tls_relaxable(
 	return 1;
 }
 
-/* Arm64 and riscv64. */
+/* Arm64, riscv64, PowerPC and m68k. */
 static int
 tls_variant_one(
 	const struct zc_target *target)
 {
-	/* x86_64 puts the template below the thread pointer; the others above it. */
-	if (target->arch == ZC_ARCH_X86_64)
+	/* x86_64 and i386 put the template below the thread pointer; the others above it. */
+	if (target->arch == ZC_ARCH_X86_64 || target->arch == ZC_ARCH_I386)
 		return 0;
 
 	/* Succeeded: variant I. */
@@ -206,5 +209,25 @@ tls_gap(
 		return 16;
 
 	/* The other targets keep none. */
+	return 0;
+}
+
+/*
+ * 0x7000 on PowerPC and m68k, else 0.
+ *
+ * Their thread pointer is 0x7000 bytes past the start of the static block, which follows the
+ * control block's reserve (include/uapi/tls.h; the thread pointer is set in src/hal/ppc32/task.c and
+ * src/hal/ppc64/task.c, and __m68k_read_tp in src/libc/m68k-read-tp.c; src/kern/elf.c places the block).
+ * The block has no gap there and its address keeps its alignment (the loader refuses a segment that does not).
+ */
+static uint64_t
+tls_bias(
+	const struct zc_target *target)
+{
+	/* The PowerPC ABI and the m68k ABI fix the thread pointer 0x7000 past the block's start. */
+	if (target->arch == ZC_ARCH_PPC32 || target->arch == ZC_ARCH_PPC64 || target->arch == ZC_ARCH_M68K)
+		return 0x7000U;
+
+	/* The other targets' thread pointer is at the block's start (after the gap). */
 	return 0;
 }

@@ -96,8 +96,10 @@ lk_ctx_init(
 	if (common_file == NULL)
 		zc_internal_error(__FILE__, __LINE__, "the common file was not made");
 
-	/* The part of the linker that knows the target's relocations. */
-	ctx->ops = lk_target_ops_for(target->arch);
+	/* The part of the linker that knows the target's relocations (the caller may supply its own). */
+	ctx->ops = options->ops;
+	if (ctx->ops == NULL)
+		ctx->ops = lk_target_ops_for(target->arch);
 	if (ctx->ops == NULL) {
 		zc_error(diag, NULL, "the linker has no support for the target %s", target->name);
 		return -1;

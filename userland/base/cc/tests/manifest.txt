@@ -325,6 +325,7 @@ tests/unit/test_ld_dyn.c
 tests/unit/test_ld_layout.c
 tests/unit/test_ld_rv.c
 tests/unit/test_ld_sym.c
+tests/unit/test_ld_wide.c
 tests/unit/test_ld_x64.c
 tests/unit/test_p32_abi.c
 tests/unit/test_p32_reloc.c

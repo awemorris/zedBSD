@@ -45,6 +45,9 @@
 /* The most one output section or the whole image may span: the limit of a 32-bit PC-relative field. */
 #define LK_EXTENT_MAX		0x7fffffffU
 
+/* The highest address a 32-bit output may reach: every address must fit the 32-bit fields of an ELF32 file. */
+#define LK_ADDRESS32_MAX	0xffffffffU
+
 /* The highest address an x86_64 static executable may reach: its 32-bit absolute relocations are sign-extended. */
 #define LK_X86_64_STATIC_LIMIT	0x80000000U
 
@@ -57,6 +60,7 @@ static uint64_t place_part(struct lk_ctx *ctx, enum lk_section_rank first, enum 
 static void add_segment(struct lk_ctx *ctx, uint32_t type, uint32_t flags, uint64_t vaddr, uint64_t file_size, uint64_t memory_size, uint64_t align);
 static void assign_symbol_addresses(struct lk_ctx *ctx);
 static int check_image_limits(struct lk_ctx *ctx);
+static unsigned word_size(const struct lk_ctx *ctx);
 static int is_identifier(const char *name);
 static struct lk_output_section *find_output(const struct lk_ctx *ctx, const char *name);
 static struct lk_output_section *find_rank(const struct lk_ctx *ctx, enum lk_section_rank rank);
@@ -170,6 +174,7 @@ lk_layout(
 	struct lk_output_section *output;
 	struct lk_output_section *last;
 	struct lk_symbol *entry_symbol;
+	struct zc_elf_form form;
 	uint64_t page;
 	uint64_t address;
 	uint64_t rx_start;
@@ -197,7 +202,8 @@ lk_layout(
 
 	/* The program headers sit right after the ELF header and are the first thing in the image, so their number fixes where everything starts. */
 	ctx->phdr_count = count_program_headers(ctx);
-	ctx->header_size = ZC_EHDR_SIZE + (uint64_t)ZC_PHDR_SIZE * ctx->phdr_count;
+	zc_elf_form_of(ctx->target, &form);
+	ctx->header_size = zc_elf_ehdr_size(&form) + (uint64_t)zc_elf_phdr_size(&form) * ctx->phdr_count;
 	page = ctx->target->page_size;
 	zc_vec_truncate(&ctx->segments, 0);
 
@@ -782,6 +788,12 @@ check_image_limits(
 		return -1;
 	}
 
+	/* An ELF32 output holds every address in 32 bits. */
+	if (ctx->target->elf_class == ZC_ELFCLASS32 && end > LK_ADDRESS32_MAX) {
+		zc_error(ctx->diag, NULL, "the output reaches address 0x%lx, above the 4 GiB of a 32-bit output", (unsigned long)end);
+		return -1;
+	}
+
 	/* A static x86_64 executable's absolute relocations are sign-extended 32-bit fields. */
 	if (ctx->options->kind == LK_OUTPUT_EXEC && ctx->target->arch == ZC_ARCH_X86_64 && end > LK_X86_64_STATIC_LIMIT) {
 		zc_error(ctx->diag, NULL, "the static executable reaches address 0x%lx, above the 2 GiB its absolute relocations can address", (unsigned long)end);
@@ -790,6 +802,19 @@ check_image_limits(
 
 	/* Succeeded: the image fits. */
 	return 0;
+}
+
+/* Returns the size of a word of the output's ELF class: 4 or 8. */
+static unsigned
+word_size(
+	const struct lk_ctx *ctx)
+{
+	/* ELF32 aligns its table on 4 bytes, ELF64 on 8. */
+	if (ctx->target->elf_class == ZC_ELFCLASS32)
+		return 4;
+
+	/* ELF64. */
+	return 8;
 }
 
 /* Tells whether name is a C identifier: 1 or 0. */
@@ -965,16 +990,20 @@ emit_segments(
 	const struct lk_output_section *last;
 	const struct lk_output_section *last_file;
 	enum lk_output_kind kind;
+	struct zc_elf_form form;
 	uint64_t page;
 	uint64_t end;
 	uint64_t file_end;
+	uint64_t table_size;
 
 	kind = ctx->options->kind;
 	page = ctx->target->page_size;
+	zc_elf_form_of(ctx->target, &form);
 
 	/* The table of program headers describes itself. */
+	table_size = (uint64_t)ctx->phdr_count * zc_elf_phdr_size(&form);
 	if (kind != LK_OUTPUT_SHARED)
-		add_segment(ctx, ZC_PT_PHDR, ZC_PF_R, ctx->base + ZC_EHDR_SIZE, ctx->phdr_count * ZC_PHDR_SIZE, ctx->phdr_count * ZC_PHDR_SIZE, 8);
+		add_segment(ctx, ZC_PT_PHDR, ZC_PF_R, ctx->base + zc_elf_ehdr_size(&form), table_size, table_size, word_size(ctx));
 
 	/* The run-time loader's name. */
 	section = find_rank(ctx, LK_RANK_INTERP);

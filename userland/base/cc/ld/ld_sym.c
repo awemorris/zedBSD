@@ -756,7 +756,7 @@ apply_comdat(
 			zc_error(ctx->diag, NULL, "%s: group section %lu is malformed", file->name, (unsigned long)index);
 			return -1;
 		}
-		flags = (uint32_t)zc_get_le(section->data.data, 4);
+		flags = (uint32_t)zc_get_endian(section->data.data, 4, ctx->target->big_endian);
 
 		/* Only COMDAT groups are kept once; any other group is just a set of sections. */
 		if ((flags & ZC_GRP_COMDAT) == 0)
