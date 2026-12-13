@@ -392,9 +392,6 @@
 #define WIDTH_MHZ_80 80U
 #define WIDTH_MHZ_160 160U
 
-/* The bit of the link's HE flags byte that says the access point turned its BSS colour off. */
-#define LINK_HE_COLOR_DISABLED 0x01U
-
 /*
  * The channel switch announcements.
  *
@@ -2678,7 +2675,8 @@ ht_link_vht_coding_fill(
  * two-bit maps; the HE 160 MHz map is used only at 160 MHz, and only when
  * the access point's PHY capabilities announce 160 MHz maps.  The maps of
  * the amendments other than the link's mode stay "not supported", except the
- * HT bitmask, which every amendment link carries.
+ * HT bitmask, which every amendment link carries.  An HE link also keeps the
+ * access point's HE MAC and PHY capability bytes as they arrived.
  */
 static void
 ht_link_mcs_fill(
@@ -2709,6 +2707,10 @@ ht_link_mcs_fill(
 
 	/* An HE link sends with the HE maps both ends agree on. */
 	if (mode == WLAN_LINK_HE) {
+		/* Keeps the access point's HE capability bytes for the driver. */
+		kern_memcpy(link->he_mac_capabilities, peers->he.mac, sizeof(link->he_mac_capabilities));
+		kern_memcpy(link->he_phy_capabilities, peers->he.phy, sizeof(link->he_phy_capabilities));
+
 		link->he_tx_mcs_map_80 = ht_mcs_map_intersect(caps->he_mcs[1], peers->he.mcs[0]);
 		streams = ht_mcs_map_streams(link->he_tx_mcs_map_80);
 
@@ -2773,6 +2775,6 @@ ht_link_aggregation_fill(
 	if (mode == WLAN_LINK_HE) {
 		link->he_bss_color = peers->he_operation.bss_color;
 		if (peers->he_operation.color_disabled != 0U)
-			link->he_flags |= LINK_HE_COLOR_DISABLED;
+			link->he_flags |= WLAN_LINK_HE_COLOR_DISABLED;
 	}
 }
