@@ -29,6 +29,7 @@ static void put_section_headers(struct lk_ctx *ctx, const struct zc_vec *headers
 static uint32_t header_index_of_rank(const struct lk_ctx *ctx, enum lk_section_rank rank);
 static void add_symbol(const struct lk_ctx *ctx, const struct lk_symbol *symbol, struct zc_buf *symtab, struct zc_buf *strtab);
 static int symbol_is_listed(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
+static unsigned word_size(const struct lk_ctx *ctx);
 
 /*
  * Allocates the output image to the end of the last segment's file part and copies the input sections' bytes into it.
@@ -145,6 +146,7 @@ lk_write_output(
 	struct zc_buf shstrtab;
 	struct zc_elf_shdr *header;
 	struct lk_output_section *output;
+	struct zc_elf_form form;
 	uint32_t first_global;
 	uint64_t shoff;
 	size_t index;
@@ -153,6 +155,9 @@ lk_write_output(
 	size_t shstrtab_index;
 	int error;
 	int stripped;
+
+	/* The file's form (class and byte order) comes from the target. */
+	zc_elf_form_of(ctx->target, &form);
 
 	/* One header for each section the output file has, the null header first. */
 	zc_vec_init(&headers, sizeof(struct zc_elf_shdr));
@@ -206,7 +211,7 @@ lk_write_output(
 	first_global = 1;
 	if (stripped == 0) {
 		build_symtab(ctx, &symtab, &strtab, &first_global);
-		zc_buf_align(&ctx->image, 8, 0);
+		zc_buf_align(&ctx->image, word_size(ctx), 0);
 		header = zc_vec_at(&headers, symtab_index);
 		header->offset = ctx->image.length;
 		header->size = symtab.length;
@@ -224,10 +229,10 @@ lk_write_output(
 	header->size = shstrtab.length;
 	zc_buf_append(&ctx->image, shstrtab.data, shstrtab.length);
 
-	/* The section header table closes the file, on an 8-byte boundary. */
-	zc_buf_align(&ctx->image, 8, 0);
+	/* The section header table closes the file, on a word boundary. */
+	zc_buf_align(&ctx->image, word_size(ctx), 0);
 	shoff = ctx->image.length;
-	zc_buf_zero(&ctx->image, headers.count * ZC_SHDR_SIZE);
+	zc_buf_zero(&ctx->image, headers.count * zc_elf_shdr_size(&form));
 	put_section_headers(ctx, &headers, shoff);
 
 	/* The ELF header and the program headers at the start of the image. */
@@ -256,6 +261,7 @@ number_sections(
 {
 	struct lk_output_section *output;
 	struct zc_elf_shdr *header;
+	struct zc_elf_form form;
 	size_t index;
 	size_t count;
 	uint32_t dynsym_index;
@@ -263,6 +269,7 @@ number_sections(
 	uint32_t got_index;
 
 	/* The null section is header 0. */
+	zc_elf_form_of(ctx->target, &form);
 	zc_vec_push(headers);
 	count = 1;
 
@@ -295,8 +302,8 @@ number_sections(
 		header = zc_vec_push(headers);
 		header->type = ZC_SHT_SYMTAB;
 		header->link = (uint32_t)(count + 1);
-		header->addralign = 8;
-		header->entsize = ZC_SYM_SIZE;
+		header->addralign = word_size(ctx);
+		header->entsize = zc_elf_sym_size(&form);
 		header = zc_vec_push(headers);
 		header->type = ZC_SHT_STRTAB;
 		header->addralign = 1;
@@ -345,13 +352,15 @@ build_symtab(
 {
 	const struct lk_file *file;
 	const struct lk_symbol *symbol;
+	struct zc_elf_form form;
 	size_t file_index;
 	size_t index;
 	uint32_t symbol_index;
 	uint32_t count;
 
 	/* The null symbol and the empty name come first. */
-	zc_buf_zero(symtab, ZC_SYM_SIZE);
+	zc_elf_form_of(ctx->target, &form);
+	zc_buf_zero(symtab, zc_elf_sym_size(&form));
 	zc_buf_putc(strtab, 0);
 	count = 1;
 
@@ -423,18 +432,22 @@ put_headers(
 {
 	struct zc_elf_ehdr ehdr;
 	struct zc_elf_phdr phdr;
+	struct zc_elf_form form;
 	const struct lk_segment *segment;
 	const struct lk_file *file;
 	size_t index;
 
-	/* The identification: 64-bit, little-endian, the current version. */
+	/* The identification: the target's class and byte order, the current version. */
+	zc_elf_form_of(ctx->target, &form);
 	memset(&ehdr, 0, sizeof(ehdr));
 	ehdr.ident[0] = ZC_ELFMAG0;
 	ehdr.ident[1] = ZC_ELFMAG1;
 	ehdr.ident[2] = ZC_ELFMAG2;
 	ehdr.ident[3] = ZC_ELFMAG3;
-	ehdr.ident[ZC_EI_CLASS] = ZC_ELFCLASS64;
+	ehdr.ident[ZC_EI_CLASS] = (unsigned char)form.elf_class;
 	ehdr.ident[ZC_EI_DATA] = ZC_ELFDATA2LSB;
+	if (form.big_endian != 0)
+		ehdr.ident[ZC_EI_DATA] = ZC_ELFDATA2MSB;
 	ehdr.ident[ZC_EI_VERSION] = ZC_EV_CURRENT;
 
 	/* The kind of file, the CPU, and where everything is. */
@@ -444,13 +457,13 @@ put_headers(
 	ehdr.machine = ctx->target->elf_machine;
 	ehdr.version = ZC_EV_CURRENT;
 	ehdr.entry = ctx->entry;
-	ehdr.phoff = ZC_EHDR_SIZE;
+	ehdr.phoff = zc_elf_ehdr_size(&form);
 	ehdr.shoff = shoff;
 	ehdr.flags = ctx->target->elf_flags;
-	ehdr.ehsize = ZC_EHDR_SIZE;
-	ehdr.phentsize = ZC_PHDR_SIZE;
+	ehdr.ehsize = (uint16_t)zc_elf_ehdr_size(&form);
+	ehdr.phentsize = (uint16_t)zc_elf_phdr_size(&form);
 	ehdr.phnum = (uint16_t)ctx->segments.count;
-	ehdr.shentsize = ZC_SHDR_SIZE;
+	ehdr.shentsize = (uint16_t)zc_elf_shdr_size(&form);
 	ehdr.shnum = shnum;
 	ehdr.shstrndx = shstrndx;
 
@@ -463,7 +476,7 @@ put_headers(
 			ehdr.flags |= file->object->elf_flags & ZC_EF_RISCV_RVC;
 		}
 	}
-	zc_elf_put_ehdr(ctx->image.data, &ehdr);
+	zc_elf_put_ehdr_form(&form, ctx->image.data, &ehdr);
 
 	/* The program headers follow the ELF header. */
 	for (index = 0; index < ctx->segments.count; index++) {
@@ -476,7 +489,7 @@ put_headers(
 		phdr.filesz = segment->file_size;
 		phdr.memsz = segment->memory_size;
 		phdr.align = segment->align;
-		zc_elf_put_phdr(ctx->image.data + ZC_EHDR_SIZE + index * ZC_PHDR_SIZE, &phdr);
+		zc_elf_put_phdr_form(&form, ctx->image.data + zc_elf_ehdr_size(&form) + index * zc_elf_phdr_size(&form), &phdr);
 	}
 }
 
@@ -488,12 +501,14 @@ put_section_headers(
 	uint64_t shoff)
 {
 	const struct zc_elf_shdr *header;
+	struct zc_elf_form form;
 	size_t index;
 
 	/* Each header at its place in the table. */
+	zc_elf_form_of(ctx->target, &form);
 	for (index = 0; index < headers->count; index++) {
 		header = zc_vec_at(headers, index);
-		zc_elf_put_shdr(ctx->image.data + shoff + index * ZC_SHDR_SIZE, header);
+		zc_elf_put_shdr_form(&form, ctx->image.data + shoff + index * zc_elf_shdr_size(&form), header);
 	}
 }
 
@@ -561,6 +576,7 @@ add_symbol(
 	struct zc_buf *strtab)
 {
 	struct zc_elf_sym entry;
+	struct zc_elf_form form;
 
 	/* The name goes into the string table. */
 	entry.name = (uint32_t)strtab->length;
@@ -581,6 +597,20 @@ add_symbol(
 	entry.size = symbol->size;
 
 	/* Appends the entry. */
-	zc_buf_zero(symtab, ZC_SYM_SIZE);
-	zc_elf_put_sym(symtab->data + symtab->length - ZC_SYM_SIZE, &entry);
+	zc_elf_form_of(ctx->target, &form);
+	zc_buf_zero(symtab, zc_elf_sym_size(&form));
+	zc_elf_put_sym_form(&form, symtab->data + symtab->length - zc_elf_sym_size(&form), &entry);
+}
+
+/* Returns the size of a word of the output's ELF class: 4 or 8. */
+static unsigned
+word_size(
+	const struct lk_ctx *ctx)
+{
+	/* ELF32 tables are aligned on 4 bytes, ELF64 tables on 8. */
+	if (ctx->target->elf_class == ZC_ELFCLASS32)
+		return 4;
+
+	/* ELF64. */
+	return 8;
 }

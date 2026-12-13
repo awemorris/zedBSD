@@ -130,6 +130,7 @@ test_extras() {
 	cg_*) extras="$extras $script_dir/unit/cg_fake.c" ;;
 	as_*) extras="$extras $script_dir/unit/as_toy.c" ;;
 	fe_*) extras="$extras $script_dir/unit/fe_testlib.c" ;;
+	ld_*) extras="$extras $script_dir/unit/lk_fake32.c" ;;
 	esac
 	for decoder in x64dec a64dec rvdec x64run i386dec ppcdec; do
 		if grep -q "\"tests/$decoder.h\"" "$script_dir/unit/test_$1.c"; then

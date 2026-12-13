@@ -242,6 +242,21 @@ test_runtime_lists(void)
 	CHECK(!has_name(zc_target_ppc64.runtime_functions, "__floatdidf"));
 }
 
+/* Checks that arm64 and riscv64 may call the thread-local address function of the general-dynamic model, beside the block helpers and the 24 binary128 helpers. */
+static void
+test_tls_runtime_function(void)
+{
+	/* The list is the two block helpers, the 24 long double helpers and the thread-local address function. */
+	CHECK(has_name(zc_target_arm64.runtime_functions, "__tls_get_addr"));
+	CHECK(has_name(zc_target_riscv64.runtime_functions, "__tls_get_addr"));
+	CHECK_U64(count_names(zc_target_arm64.runtime_functions), 27);
+	CHECK_U64(count_names(zc_target_riscv64.runtime_functions), 27);
+	check_no_duplicates(zc_target_riscv64.runtime_functions);
+
+	/* x86_64 does its own thread-local access by instructions and keeps its two helpers. */
+	CHECK(!has_name(zc_target_x86_64.runtime_functions, "__tls_get_addr"));
+}
+
 /* Checks the lookups by name, by ELF machine number and the default target. */
 static void
 test_lookups(void)
@@ -310,6 +325,7 @@ main(void)
 	test_new_rows();
 	test_existing_rows();
 	test_runtime_lists();
+	test_tls_runtime_function();
 	test_lookups();
 
 	/* Prints the summary line the test runner reads. */
