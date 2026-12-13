@@ -52,6 +52,9 @@ Alder Lake (six controllers)
 .TP
 Tiger Lake-LP (eight controllers)
 0xa0e8, 0xa0e9, 0xa0ea, 0xa0eb, 0xa0c5, 0xa0c6, 0xa0d8 and 0xa0d9.
+.TP
+Lunar Lake-M (six controllers)
+0xa878, 0xa879, 0xa87a, 0xa87b, 0xa850 and 0xa851.
 .PP
 At attach the driver brings the function to the D0 power state, maps its first
 BAR, lets the core out of reset, checks that the core reports the component
@@ -60,7 +63,7 @@ The controller is a master.
 Its speed is chosen for each transfer by the client: at 400 kHz or above the
 fast mode is used, and the standard mode (100 kHz) below it.
 The clock counts are made from the input clock of the chipset generation, 133
-MHz on Alder Lake and 120 MHz on Tiger Lake-LP.
+MHz on Alder Lake, 120 MHz on Tiger Lake-LP and 100 MHz on Lunar Lake-M.
 .PP
 A transfer does not use the interrupt of the controller.
 The driver puts the commands in the transmit FIFO, takes the bytes from the
@@ -101,7 +104,7 @@ The bus of that controller fails its transfers after the resume.
 .BI "lpss-i2c: component type " value " is not an I2C core"
 The function is not a DesignWare I2C core.
 .SH BUGS
-Only the Alder Lake and Tiger Lake-LP chipsets are matched.
+Only the Alder Lake, Tiger Lake-LP and Lunar Lake-M chipsets are matched.
 Only 7-bit addresses are used.
 Transfers are made by polling.
 .SH SEE ALSO
