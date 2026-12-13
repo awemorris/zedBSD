@@ -145,6 +145,11 @@ def create(args: argparse.Namespace) -> None:
             if req is None or not req.is_file():
                 raise SystemExit(f"{variant} requires {name}")
 
+    # The root's PARTUUID is the one zedbsd.cfg names (kernel=rootpart:);
+    # only a GPT gives a partition one.
+    if args.root_partuuid is not None and variant == "bios":
+        raise SystemExit("--root-partuuid needs a GPT (uefi or hybrid)")
+
     if args.output.exists() and not args.force:
         raise SystemExit(f"output exists (use --force): {args.output}")
 
@@ -232,7 +237,8 @@ def create(args: argparse.Namespace) -> None:
             disk_guid = uuid.uuid4()
             esp_part_guid = uuid.uuid4()
             boot_part_guid = uuid.uuid4()
-            root_part_guid = uuid.uuid4()
+            root_part_guid = (args.root_partuuid if args.root_partuuid is not None
+                              else uuid.uuid4())
             swap_part_guid = uuid.uuid4()
             bios_part_guid = uuid.uuid4()
 
@@ -392,6 +398,8 @@ def main() -> None:
     parser.add_argument("--logo", type=Path)
     parser.add_argument("--logo-vert", type=Path)
     parser.add_argument("--ufs-root", type=Path, required=True)
+    parser.add_argument("--root-partuuid", type=uuid.UUID,
+                        help="the root partition's unique GUID (default: a new one)")
     parser.add_argument("--swap-image", "--swapfile", dest="swap_image",
                         type=Path, required=True)
     parser.add_argument("--bootx64", type=Path,

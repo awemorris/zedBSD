@@ -447,6 +447,23 @@ drv_xe_shader_compile(
 }
 
 /*
+ * Compiles one shader IR of a graphics pipeline against the stage before it.
+ */
+int
+drv_xe_shader_compile_stage(
+	const struct drv_gpu_shader_ir *ir,
+	const struct xe_shader_binary *producer,
+	struct xe_shader_binary **out)
+{
+	(void)ir;
+	(void)producer;
+
+	/* XXX unimplemented: no stage is compiled against its producer yet. */
+	*out = NULL;
+	return ENOTSUP;
+}
+
+/*
  * Releases a compiled shader binary and its EU code.
  */
 void

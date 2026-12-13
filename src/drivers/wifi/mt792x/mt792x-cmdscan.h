@@ -167,8 +167,12 @@ struct mt792x_power_channel {
 
 /*
  * The transmit power limits of one band (built from the regulatory table).
- * last is nonzero only on the final command of all bands: the firmware
- * applies the limits after it.
+ * last is nonzero on the final command of each band (the caller splits a
+ * band into commands of at most 8 channels; the firmware takes a band's
+ * table as complete with it).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.c (mt76_connac_mcu_rate_txpower_band, last_msg).
  */
 struct mt792x_power_limits {
 	uint8_t band;
@@ -185,7 +189,7 @@ struct mt792x_power_limits {
  * MT792X_POWER_CHANNEL_MAX, or when the payload would not fit
  * MT792X_MCU_PAYLOAD_MAX (more than 12 channels).  The caller splits a
  * band into commands of at most 8 channels and sets last on the final
- * command of all bands.  No answer.
+ * command of each band.  No answer.
  */
 int drv_mt792x_cmd_tx_power_build(enum mt792x_gen gen,
 	const struct mt792x_power_limits *limits, uint8_t *out, size_t capacity,

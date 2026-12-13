@@ -29,6 +29,23 @@ def fail(message: str) -> None:
     raise SystemExit(f"check-x86-hdd-image: {message}")
 
 
+def root_partuuid_of(config_path: Path) -> uuid.UUID | None:
+    """Return the PARTUUID zedbsd.cfg names the root by when it takes the
+    kernel from the root (kernel=rootpart:), or None when it does not."""
+    lines = config_path.read_text(encoding="ascii").splitlines()
+    if not any(line.startswith("kernel=rootpart:") for line in lines):
+        return None
+    prefix = "rootpart=PARTUUID="
+    roots = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+    if len(roots) != 1:
+        fail("zedbsd.cfg takes the kernel from the root without one rootpart=PARTUUID=")
+    try:
+        return uuid.UUID(roots[0])
+    except ValueError:
+        fail("zedbsd.cfg rootpart=PARTUUID= is not a GUID")
+    return None
+
+
 def extract_fat_file(image_path: Path, offset_bytes: int, name: str) -> bytes:
     with tempfile.TemporaryDirectory() as work:
         out = Path(work) / "extracted"
@@ -95,6 +112,11 @@ def check(args: argparse.Namespace) -> None:
         efi_loader, efi_name = args.bootia32, "BOOTIA32.EFI"
     else:
         efi_loader, efi_name = args.bootx64, "BOOTX64.EFI"
+    # Only the UEFI loader reads the kernel from the root's UFS.
+    root_partuuid = root_partuuid_of(args.zedbsd_config)
+    if root_partuuid is not None and variant != "uefi":
+        fail(f"a {variant} image cannot take the kernel from the root (kernel=rootpart:)")
+
     size = args.image.stat().st_size
     if size % SECTOR:
         fail("image size is not sector-aligned")
@@ -203,6 +225,8 @@ def check(args: argparse.Namespace) -> None:
             name3 = e3[56:128].decode("utf-16le").rstrip("\0")
             if t3 != UFS_ROOT_TYPE or name3 != "zedBSD-root":
                 fail("GPT partition 3 is not UFS root named 'zedBSD-root'")
+            if root_partuuid is not None and uuid.UUID(bytes_le=e3[16:32]) != root_partuuid:
+                fail("GPT partition 3's PARTUUID is not the one zedbsd.cfg names")
 
             # Partition 4: Swap
             e4 = entries[3 * GPT_ENTRY_SIZE:4 * GPT_ENTRY_SIZE]

@@ -43,6 +43,35 @@ $(VARIANT_STAMP):
 	@rm -f $(BUILD)/.variant-*
 	@touch $@
 
+# Where the loader takes the kernel from.  The UEFI image's loader reads the
+# root's /boot/vmunix (kernel=rootpart:), as on a system the installer
+# installed, so that a kernel sysinst puts on the stick is the one started;
+# it finds the root only by its PARTUUID (rootpart=PARTUUID=), which the
+# image's table gives the root partition.  The BIOS loaders read no UFS, so
+# the bios and hybrid images start the BOOT FAT's vmunix.  The FAT keeps its
+# vmunix in every variant, and kernel=vmunix in zedbsd.cfg starts it.
+ifeq ($(filter-out uefi native,$(VARIANT)),)
+KERNEL_ON_ROOT := y
+else
+KERNEL_ON_ROOT := n
+endif
+
+# The root partition's PARTUUID, chosen once for the build directory.
+ROOT_PARTUUID_FILE := $(BUILD)/root-partuuid
+$(ROOT_PARTUUID_FILE):
+	@mkdir -p $(dir $@)
+	$(PYTHON) -c 'import uuid; print(uuid.uuid4())' > $@.tmp
+	mv -f $@.tmp $@
+
+# The kernel in the root's tree, at /boot/vmunix with the mode sysinst gives
+# it, in every variant.  It is put in after the tree is made, as the image's
+# packages are, and the tree is made again from nothing when it changes.
+ROOT_KERNEL := $(BUILD)/rootfs/boot/vmunix
+$(ROOT_KERNEL): $(BUILD)/vmunix $(BUILD)/rootfs/.stamp
+	cp -f $< $(BUILD)/root-kernel.tmp
+	chmod 0644 $(BUILD)/root-kernel.tmp
+	mv -f $(BUILD)/root-kernel.tmp $@
+
 SWAP_MIB ?= 1024
 BOOT_MIB ?= 256
 ROOT_MIB ?= 4096
@@ -62,21 +91,25 @@ $(BOOT_CONFIG_STAMP):
 	@touch $@
 
 ZEDBSD_CONFIG := $(BUILD)/zedbsd.cfg
-$(ZEDBSD_CONFIG): $(ZEDBSD_CONFIG_SRC) $(VARIANT_STAMP) $(BOOT_CONFIG_STAMP) $(PLATFORM_X86_64_DIR)/image.mk
+$(ZEDBSD_CONFIG): $(ZEDBSD_CONFIG_SRC) $(VARIANT_STAMP) $(BOOT_CONFIG_STAMP) $(PLATFORM_X86_64_DIR)/image.mk \
+		$(if $(filter y,$(KERNEL_ON_ROOT)),$(ROOT_PARTUUID_FILE))
 	@mkdir -p $(dir $@)
 	cp $< $@.tmp
 	$(if $(filter y,$(CONFIG_BOOT_SPLASH)),grep -v '^video=' $< > $@.tmp)
+	$(if $(filter y,$(KERNEL_ON_ROOT)),sed -e 's|^kernel=.*|kernel=rootpart:/boot/vmunix|' \
+		-e "s|^rootpart=.*|rootpart=PARTUUID=$$(cat $(ROOT_PARTUUID_FILE))|" $@.tmp > $@.edit && mv -f $@.edit $@.tmp)
 	$(if $(filter y,$(CONFIG_BOOT_SPLASH)),printf '%s\n' logo=logo.ppm >> $@.tmp)
 	$(if $(filter y,$(CONFIG_GRAPHICAL_LOGIN)),printf '%s\n' login=graphical >> $@.tmp)
 	$(if $(filter y,$(CONFIG_QUIET_BOOT)),printf '%s\n' kmsg=quiet >> $@.tmp)
 	mv -f $@.tmp $@
 
 ROOT_IMAGE := $(BUILD)/x86_64-native-root-$(ROOT_MIB)m.ufs
-$(ROOT_IMAGE): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_STAMP) $(IMAGE_HOST)
+$(ROOT_IMAGE): $(BUILD)/rootfs/.stamp $(IMAGE_PACKAGES_STAMP) $(ROOT_KERNEL) $(IMAGE_HOST)
 	@mkdir -p $(dir $@)
 	$(PYTHON) mk/tools/make-rootfs.py --backend $(abspath $(IMAGE_HOST)) --force --profile amd64 --output $@ --tree $(BUILD)/rootfs --size-mib $(ROOT_MIB) --min-inodes $(ROOT_INODES)
 
-COMMON_DEPS := $(BUILD)/vmunix $(ROOT_IMAGE) $(SWAP_IMAGE) $(ZEDBSD_CONFIG)
+COMMON_DEPS := $(BUILD)/vmunix $(ROOT_IMAGE) $(SWAP_IMAGE) $(ZEDBSD_CONFIG) \
+		$(if $(filter y,$(KERNEL_ON_ROOT)),$(ROOT_PARTUUID_FILE))
 ifeq ($(CONFIG_BOOT_SPLASH),y)
 COMMON_DEPS += $(BOOT_LOGO) $(BOOT_LOGO_VERT)
 endif
@@ -97,7 +130,7 @@ VARIANT_DEPS := $(BUILD)/uefi/BOOTX64.EFI \
 endif
 
 $(DISK_IMAGE_ARTIFACT): $(COMMON_DEPS) $(VARIANT_DEPS) $(VARIANT_STAMP) $(BOOT_CONFIG_STAMP) mk/tools/make-x86-hdd-image.py
-	$(PYTHON) mk/tools/make-x86-hdd-image.py --force --variant $(if $(filter native,$(VARIANT)),uefi,$(VARIANT)) --kernel $(BUILD)/vmunix --zedbsd-config $(ZEDBSD_CONFIG) $(if $(filter y,$(CONFIG_BOOT_SPLASH)),--logo $(BOOT_LOGO) --logo-vert $(BOOT_LOGO_VERT)) --ufs-root $(ROOT_IMAGE) --swap-image $(SWAP_IMAGE) $(if $(filter uefi native hybrid,$(VARIANT)),--bootx64 $(BUILD)/uefi/BOOTX64.EFI) $(if $(filter bios,$(VARIANT)),--stage1 $(BUILD)/bootloader/stage1-native.bin) $(if $(filter hybrid,$(VARIANT)),--stage1 $(BUILD)/bootloader/stage1.bin) $(if $(filter bios hybrid,$(VARIANT)),--stage2 $(BUILD)/bootloader/stage2-chain.bin) $(if $(filter bios hybrid,$(VARIANT)),--partition-pbr $(BUILD)/bootloader/partition-pbr.bin) $(if $(filter bios hybrid,$(VARIANT)),--bootzbsd $(BUILD)/bootloader/BOOTZBSD.EXE) --fat-size-mib $(BOOT_MIB) $@
+	$(PYTHON) mk/tools/make-x86-hdd-image.py --force --variant $(if $(filter native,$(VARIANT)),uefi,$(VARIANT)) --kernel $(BUILD)/vmunix --zedbsd-config $(ZEDBSD_CONFIG) $(if $(filter y,$(KERNEL_ON_ROOT)),--root-partuuid $$(cat $(ROOT_PARTUUID_FILE))) $(if $(filter y,$(CONFIG_BOOT_SPLASH)),--logo $(BOOT_LOGO) --logo-vert $(BOOT_LOGO_VERT)) --ufs-root $(ROOT_IMAGE) --swap-image $(SWAP_IMAGE) $(if $(filter uefi native hybrid,$(VARIANT)),--bootx64 $(BUILD)/uefi/BOOTX64.EFI) $(if $(filter bios,$(VARIANT)),--stage1 $(BUILD)/bootloader/stage1-native.bin) $(if $(filter hybrid,$(VARIANT)),--stage1 $(BUILD)/bootloader/stage1.bin) $(if $(filter bios hybrid,$(VARIANT)),--stage2 $(BUILD)/bootloader/stage2-chain.bin) $(if $(filter bios hybrid,$(VARIANT)),--partition-pbr $(BUILD)/bootloader/partition-pbr.bin) $(if $(filter bios hybrid,$(VARIANT)),--bootzbsd $(BUILD)/bootloader/BOOTZBSD.EXE) --fat-size-mib $(BOOT_MIB) $@
 
 .PHONY: image-platform check-disk-image
 image-platform: rootfs-platform $(DISK_IMAGE_ARTIFACT)

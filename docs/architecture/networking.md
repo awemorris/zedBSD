@@ -373,10 +373,14 @@ as their bring-up is not finished.
   WMM, HT on both bands and VHT on 5 GHz (160 MHz, two streams as the NVM
   allows, no beamformee, smallest A-MSDU) with the WLAN layer; receive
   block-ack sessions are not offered yet, so the WLAN layer declines the
-  access point's.  The link the association agrees is narrowed to the
-  width the channel's regulatory word allows (the country answer's under
-  the firmware's regulatory domain) and logged (`intel-wifi: wlan0 link
-  mode=`); the association stage then widens the channel context, sets
+  access point's.  The link the association agrees is narrowed until every
+  20 MHz channel it covers allows its width in the regulatory channel
+  words (the country answer's under the firmware's regulatory domain, else
+  the NVM's) and the regulatory domain allows that width at all, and
+  logged (`intel-wifi: wlan0 link mode=`, with the channel that lowered the
+  width; the regulatory line gives the country, the domain's capability
+  word and how many channels are active, passive, radar or indoor-only);
+  the association stage then widens the channel context, sets
   the link's QoS, EDCA and HT protection and the station's MIMO and
   A-MPDU limits, and adds the data queue.
 - **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  On the AX211
@@ -411,6 +415,20 @@ as their bring-up is not finished.
   generation Intel scheduler): it overwrites that TID's sequence numbers.
   `intel-wifi` registers capabilities on the AX211 (above); the other
   drivers register none.
+- **Channel switches.**  The WLAN layer does not follow an access point to
+  another channel or width.  When a beacon of the joined BSS, or a channel
+  switch action frame from it, announces a switch to another channel (the
+  Channel Switch Announcement or Extended Channel Switch Announcement
+  element), the station ends the connection on its worker's next pass
+  (`wlan: wlan0: channel switch to N announced ...; leaving`), so it stops
+  sending on the channel the access point leaves, and networkd joins again
+  after a scan; until the switch is due, scans do not offer that BSS on its
+  old channel.  A switch to the same channel is ignored unless a beacon
+  asks the stations to stop sending.  The same
+  happens when the access point narrows its channel below the agreed link
+  (its HT or VHT Operation element, a Notify Channel Width or an Operating
+  Mode Notification frame).  A FullMAC radio's firmware handles these
+  itself.
 - **Scan trace.**  `INTEL_WIFI_SCAN_TRACE` in `intel-wifi-pci.c` and
   `WLAN_SCAN_TRACE` in `src/kern/net/wifi/wlan.c` are compile-time switches,
   off in the product build.  On, the driver logs each scan's 2.4 GHz dwell and

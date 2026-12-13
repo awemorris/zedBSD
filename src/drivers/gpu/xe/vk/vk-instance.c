@@ -58,6 +58,13 @@ _Static_assert(XE_VK_HEAP_BYTES >= XE_MAX_RESOURCE_BYTES, "the heap must hold th
  */
 static int xe_instance_token;
 
+/*
+ * What the object table records for a queue of the video decode family
+ * (family 1), so that a submission can tell its queue's family.  Like the
+ * token above it is static and never freed.
+ */
+static int xe_instance_video_queue_token;
+
 static int xe_instance_create(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int xe_instance_enumerate_physical_devices(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int xe_instance_properties(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -1419,6 +1426,27 @@ xe_instance_create_device(
 }
 
 /*
+ * Reports the queue family of a queue: 1 for a queue of the video decode
+ * family, 0 for any other identity, a queue of the graphics family or one
+ * the executor does not know (a submission then runs as before).
+ */
+uint32_t
+drv_xe_vk_queue_family(
+	struct xe_vk_session *session,
+	uint64_t identity)
+{
+	void *token;
+
+	/* The token the queue was recorded with tells its family. */
+	token = drv_xe_vk_object_lookup(session, XE_VK_OBJ_QUEUE, identity);
+	if (token == &xe_instance_video_queue_token)
+		return 1U;
+
+	/* Every other queue is of the graphics family. */
+	return 0U;
+}
+
+/*
  * vkGetDeviceQueue2 as device.c sends it: [device][present][sType DEVICE_QUEUE_INFO_2]
  * [pNext present][sType of the timeline record][pNext = 0][timeline index][flags][family]
  * [index][present][id] -> [present][id].  The command has no result.
@@ -1455,9 +1483,11 @@ xe_instance_get_device_queue2(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* The one family. */
+	/* The family is the graphics family, or the video family of a device that offers it. */
 	token = &xe_instance_token;
-	if (family != 0U)
+	if (family == 1U && session->vk->video != 0)
+		token = &xe_instance_video_queue_token;
+	else if (family != 0U)
 		return EINVAL;
 
 	/* Remembers the queue; a failure to remember it is not reported, and the reply is the same. */

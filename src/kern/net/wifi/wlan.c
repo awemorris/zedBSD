@@ -101,8 +101,18 @@
 #define WLAN_BEACON_ELEMENTS_OFFSET 36U
 #define WLAN_ASSOC_RESPONSE_ELEMENTS_OFFSET 30U
 
-/* The management subtype of an action frame, with the frame control's type bits. */
+/* The management subtypes of an action frame, with the frame control's type bits. */
 #define WLAN_FC_ACTION 0x00d0U
+#define WLAN_FC_ACTION_NO_ACK 0x00e0U
+
+/*
+ * How long a BSS that announced a channel switch is avoided on its old
+ * channel: the beacon intervals the announcement counts down and two more,
+ * but at least two seconds and at most thirty.
+ */
+#define WLAN_CHANNEL_AVOID_MIN_US 2000000ULL
+#define WLAN_CHANNEL_AVOID_MAX_US 30000000ULL
+#define WLAN_CHANNEL_AVOID_EXTRA_INTERVALS 2U
 
 /* The longest a connection may wait for one block-ack request of the driver. */
 #define WLAN_BA_REQUEST_TICKS kern_ms_to_ticks(WLAN_BA_DRIVER_TIMEOUT_MS)
@@ -187,6 +197,44 @@ struct wlan_station_ht {
 	unsigned tx_held_count;
 	uint16_t tx_free[WLAN_TX_HELD_MAX];
 	unsigned tx_free_count;
+};
+
+/*
+ * What the station keeps of the channel its access point announced or
+ * changed, and which BSS it must not join again for a while.
+ *
+ * The receive path only latches what it saw, under the station lock and
+ * with the connection generation, because it does not hold the control gate
+ * and cannot end the connection; the timer, which does hold the gate, looks
+ * at the latches and ends the connection.  switch_* is the last channel
+ * switch announcement of the joined BSS.  operation is the last HT and VHT
+ * Operation of its beacons (operation_generation says whose; zero when
+ * none), kept so that only a beacon that differs makes the timer compare
+ * it with the link.  notice_* is the last Notify Channel Width or Operating
+ * Mode Notification frame.  The avoid_* fields name the BSSID and old
+ * channel of a switch the station left for, until avoid_deadline (zero when
+ * nothing is avoided).
+ */
+struct wlan_ap_operation {
+	uint8_t ht_present;
+	uint8_t vht_present;
+	struct wlan_ht_operation ht;
+	struct wlan_ht_vht_operation vht;
+};
+
+struct wlan_station_channel_watch {
+	int switch_pending;
+	uint64_t switch_generation;
+	struct wlan_channel_switch switch_announced;
+	int operation_pending;
+	uint64_t operation_generation;
+	struct wlan_ap_operation operation;
+	int notice_pending;
+	uint64_t notice_generation;
+	struct wlan_ht_width_notice notice;
+	uint8_t avoid_bssid[6];
+	uint8_t avoid_channel;
+	uint64_t avoid_deadline;
 };
 
 enum wlan_scan_step_state {
@@ -317,6 +365,9 @@ struct wlan_station {
 	unsigned ba_report_first;
 	unsigned ba_report_count;
 
+	/* The channel the access point announced or changed (station lock). */
+	struct wlan_station_channel_watch channel_watch;
+
 	uint64_t scan_generation;
 	uint64_t scan_deadline;
 	uint64_t scan_retry_deadline;
@@ -370,6 +421,14 @@ static uint64_t deadline_local(uint64_t now, uint64_t delta, uint64_t total_dead
 static uint64_t station_beacon_watch_ticks(uint16_t beacon_interval_tu);
 static void station_beacon_watch_refresh_locked(struct wlan_station *station, uint64_t now);
 static int station_beacon_watch_active_locked(const struct wlan_station *station);
+static void station_beacon_channel_read(const uint8_t *frame, size_t length, struct wlan_channel_switch *announced, int *announcement_found, struct wlan_ap_operation *operation);
+static int station_channel_switch_latch_locked(struct wlan_station *station, uint64_t generation, const struct wlan_channel_switch *announced, int from_beacon);
+static int station_operation_latch_locked(struct wlan_station *station, uint64_t generation, const struct wlan_ap_operation *operation);
+static int station_channel_action_frame(struct wlan_station *station, uint64_t generation, const uint8_t *frame, size_t length);
+static int station_channel_watch_timer(struct wlan_station *station);
+static int station_avoid_locked(struct wlan_station *station, const uint8_t bssid[6], uint8_t channel, uint64_t now);
+static void station_avoid_set_locked(struct wlan_station *station, uint8_t count, uint64_t now);
+static void cache_remove_channel_locked(struct wlan_cache_entry *entries, uint32_t *count, const uint8_t bssid[6], uint8_t channel);
 static int deadline_expired(uint64_t now, uint64_t deadline);
 static void wlan_worker_wakeup(void);
 static int bytes_zero(const void *memory, size_t length);
@@ -923,6 +982,10 @@ station_report_scan_record(
 		    normalized.bssid);
 		wake_worker = 1;
 		error = ETIMEDOUT;
+	} else if (station_avoid_locked(station, normalized.bssid,
+	    normalized.channel, now)) {
+		/* A BSS that left its channel is not offered there until the switch is due. */
+		error = 0;
 	} else {
 		error = cache_insert_locked(station, &normalized, elements, now);
 	}
@@ -1173,6 +1236,8 @@ wlan_station_report_frame(
 	const struct wlan_radio_rx_frame *report)
 {
 	struct wlan_bss_record management_bss;
+	struct wlan_channel_switch announced;
+	struct wlan_ap_operation operation;
 	struct wlan_l2_rx_security security;
 	struct wlan_l2_rx_frame_info info;
 	uint8_t ethernet[WLAN_L2_ETHERNET_MAX];
@@ -1182,6 +1247,8 @@ wlan_station_report_frame(
 	unsigned long enabled;
 	uint64_t now;
 	uint32_t elements;
+	int announcement_found;
+	int channel_wake;
 	int loss;
 	int reordered;
 	int result;
@@ -1232,6 +1299,11 @@ wlan_station_report_frame(
 		if (result != 0)
 			return result;
 		if ((frame_control & 0x00f0U) == 0x0080U) {
+			/* Reads the channel switch and the channel operation the beacon carries. */
+			station_beacon_channel_read(report->frame, report->length,
+			    &announced, &announcement_found, &operation);
+			channel_wake = 0;
+
 			result = station_enter(station);
 			if (result != 0)
 				return result;
@@ -1242,6 +1314,16 @@ wlan_station_report_frame(
 			    6U) == 0) {
 				station_beacon_watch_refresh_locked(station,
 				    station_now_locked(station));
+
+				/* Latches an announced switch and a changed operation for the timer. */
+				if (announcement_found) {
+					channel_wake = station_channel_switch_latch_locked(
+					    station, report->generation,
+					    &announced, 1);
+				}
+				if (station_operation_latch_locked(station,
+				    report->generation, &operation))
+					channel_wake = 1;
 				result = 0;
 			} else {
 				result = ESTALE;
@@ -1249,6 +1331,10 @@ wlan_station_report_frame(
 
 			spin_unlock_irqrestore(&station->lock, enabled);
 			station_leave(station);
+
+			/* Wakes the worker so the timer ends the connection soon. */
+			if (channel_wake)
+				wlan_worker_wakeup();
 			if (result == 0)
 				return 0;
 		}
@@ -1341,6 +1427,20 @@ wlan_station_report_frame(
 			result = station_link_lost_controlled(station,
 			    report->generation, loss);
 			goto out;
+		}
+
+		/*
+		 * A channel switch announcement or a width notice from the
+		 * joined BSS is latched for the timer, whatever the radio's
+		 * capabilities.
+		 */
+		if (((frame_control & 0x00fcU) == WLAN_FC_ACTION ||
+		    (frame_control & 0x00fcU) == WLAN_FC_ACTION_NO_ACK)) {
+			if (station_channel_action_frame(station,
+			    report->generation, report->frame, report->length)) {
+				result = 0;
+				goto out;
+			}
 		}
 
 		/*
@@ -2807,6 +2907,10 @@ wlan_work_pending(
 		 */
 		if (station->ba_report_count != 0U)
 			pending = 1;
+		else if (station->channel_watch.switch_pending ||
+		    station->channel_watch.operation_pending ||
+		    station->channel_watch.notice_pending)
+			pending = 1;
 		else if (deadline_expired(now, station->ht_deadline))
 			pending = 1;
 		else if (station->ht_live_generation != 0U &&
@@ -3581,6 +3685,456 @@ station_beacon_watch_active_locked(
 		return 1;
 	if (station->state == WLAN_STATE_FOUR_WAY)
 		return 1;
+	return 0;
+}
+
+/*
+ * Reads the channel switch announcement and the channel operation a beacon
+ * carries.
+ *
+ * announcement_found is set when the beacon announces a switch, and the
+ * operation says which of the HT and VHT Operation elements it carried
+ * (zeroed, so that two readings of the same beacon compare equal).
+ */
+static void
+station_beacon_channel_read(
+	const uint8_t *frame,
+	size_t length,
+	struct wlan_channel_switch *announced,
+	int *announcement_found,
+	struct wlan_ap_operation *operation)
+{
+	struct wlan_ht_elements elements;
+	int error;
+
+	/* Starts with nothing announced and no operation. */
+	*announcement_found = 0;
+	kern_memset(announced, 0, sizeof(*announced));
+	kern_memset(operation, 0, sizeof(*operation));
+
+	/* A beacon without room for elements announces nothing. */
+	if (length <= WLAN_BEACON_ELEMENTS_OFFSET)
+		return;
+
+	/* Looks for a channel switch announcement among the elements. */
+	error = wlan_ht_channel_switch_find(frame + WLAN_BEACON_ELEMENTS_OFFSET,
+	    length - WLAN_BEACON_ELEMENTS_OFFSET, announced);
+	if (error == 0)
+		*announcement_found = 1;
+
+	/* Finds the operation elements of the beacon. */
+	error = wlan_ht_elements_collect(frame + WLAN_BEACON_ELEMENTS_OFFSET,
+	    length - WLAN_BEACON_ELEMENTS_OFFSET, &elements);
+	if (error != 0)
+		return;
+
+	/* Reads the HT Operation element when the beacon has a valid one. */
+	error = wlan_ht_operation_parse(&elements.ht_operation, &operation->ht);
+	if (error == 0)
+		operation->ht_present = 1U;
+
+	/* Reads the VHT Operation element when the beacon has a valid one. */
+	error = wlan_ht_vht_operation_parse(&elements.vht_operation, &operation->vht);
+	if (error == 0)
+		operation->vht_present = 1U;
+}
+
+/*
+ * Latches a channel switch the joined BSS announced; the caller holds the
+ * station lock.
+ *
+ * A switch to the channel the station is already on is ignored unless a
+ * beacon asks the stations to stop sending (mode 1).  An Extended
+ * announcement whose operating class names another band, or no known band,
+ * is a different channel.  Reports 1 when the switch was latched and the
+ * worker should be woken.
+ *
+ * Procedure referenced: Linux 7.2 net/mac80211/mlme.c
+ * (ieee80211_sta_process_chanswitch: a switch to the same channel is
+ * ignored when the mode is 0 or the source is not a beacon).
+ */
+static int
+station_channel_switch_latch_locked(
+	struct wlan_station *station,
+	uint64_t generation,
+	const struct wlan_channel_switch *announced,
+	int from_beacon)
+{
+	unsigned own_band;
+	unsigned band;
+	int same_channel;
+	int error;
+
+	/* Tells whether the announcement names the channel the station is on. */
+	own_band = station_band_of(station->selected.channel);
+	same_channel = 0;
+	if (announced->new_channel == station->selected.channel) {
+		same_channel = 1;
+		if (announced->has_operating_class) {
+			error = wlan_ht_operating_class_band(
+			    announced->operating_class, &band);
+			if (error != 0 || band != own_band)
+				same_channel = 0;
+		}
+	}
+
+	/* A switch to the same channel that does not ask for silence changes nothing. */
+	if (same_channel && (announced->mode == 0U || !from_beacon))
+		return 0;
+
+	/* Keeps the announcement for the timer to act on. */
+	station->channel_watch.switch_pending = 1;
+	station->channel_watch.switch_generation = generation;
+	station->channel_watch.switch_announced = *announced;
+
+	/* Reports that the worker has work. */
+	return 1;
+}
+
+/*
+ * Latches the channel operation of a beacon when it differs from the last
+ * one of the connection; the caller holds the station lock.
+ *
+ * Reports 1 when the timer must compare it with the link.
+ */
+static int
+station_operation_latch_locked(
+	struct wlan_station *station,
+	uint64_t generation,
+	const struct wlan_ap_operation *operation)
+{
+	struct wlan_station_channel_watch *watch;
+
+	/* A beacon without an HT Operation element says nothing about the channel. */
+	if (!operation->ht_present)
+		return 0;
+
+	/* A beacon that repeats the last operation of the connection needs no comparison. */
+	watch = &station->channel_watch;
+	if (watch->operation_generation == generation &&
+	    kern_memcmp(&watch->operation, operation, sizeof(*operation)) == 0)
+		return 0;
+
+	/* Keeps the new operation for the timer to compare with the link. */
+	watch->operation = *operation;
+	watch->operation_generation = generation;
+	watch->operation_pending = 1;
+
+	/* Reports that the worker has work. */
+	return 1;
+}
+
+/*
+ * Latches a channel switch announcement or a width notice that arrived in an
+ * action frame of the joined BSS.
+ *
+ * Reports 1 when the frame was one of those from the joined BSS, whether or
+ * not it changed anything, and 0 for every other frame.
+ */
+static int
+station_channel_action_frame(
+	struct wlan_station *station,
+	uint64_t generation,
+	const uint8_t *frame,
+	size_t length)
+{
+	struct wlan_channel_switch announced;
+	struct wlan_ht_width_notice notice;
+	unsigned long enabled;
+	int announcement_found;
+	int notice_found;
+	int from_bss;
+	int wake;
+	int error;
+
+	/* A frame without both action bytes is neither. */
+	if (length < 26U)
+		return 0;
+
+	/* Parses the frame as each of the two kinds. */
+	announcement_found = 0;
+	error = wlan_ht_channel_switch_action_parse(frame, length, &announced);
+	if (error == 0)
+		announcement_found = 1;
+	notice_found = 0;
+	error = wlan_ht_width_notice_parse(frame, length, &notice);
+	if (error == 0)
+		notice_found = 1;
+
+	/* Any other frame belongs to the engine. */
+	if (!announcement_found && !notice_found)
+		return 0;
+
+	/* Latches it when the joined BSS sent it, leaving other BSSes' frames alone. */
+	wake = 0;
+	enabled = spin_lock_irqsave(&station->lock);
+
+	from_bss = 0;
+	if (generation == station->connection_generation &&
+	    station_beacon_watch_active_locked(station) &&
+	    kern_memcmp(frame + 10, station->selected.bssid, 6U) == 0 &&
+	    kern_memcmp(frame + 16, station->selected.bssid, 6U) == 0)
+		from_bss = 1;
+	if (from_bss && announcement_found) {
+		wake = station_channel_switch_latch_locked(station,
+		    generation, &announced, 0);
+	}
+	if (from_bss && notice_found) {
+		station->channel_watch.notice = notice;
+		station->channel_watch.notice_generation = generation;
+		station->channel_watch.notice_pending = 1;
+		wake = 1;
+	}
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+
+	/* Wakes the worker so the timer ends the connection soon. */
+	if (wake)
+		wlan_worker_wakeup();
+
+	/* Reports whether the frame was ours. */
+	return from_bss;
+}
+
+/*
+ * Tells whether a BSS on a channel is the one the station left for an
+ * announced switch and must not join again yet; the caller holds the station
+ * lock.  An expired avoidance is forgotten.
+ */
+static int
+station_avoid_locked(
+	struct wlan_station *station,
+	const uint8_t bssid[6],
+	uint8_t channel,
+	uint64_t now)
+{
+	struct wlan_station_channel_watch *watch;
+
+	/* Nothing is avoided until a switch is announced. */
+	watch = &station->channel_watch;
+	if (watch->avoid_deadline == 0U)
+		return 0;
+
+	/* The switch is due: the BSS may be joined again, wherever it is. */
+	if (deadline_expired(now, watch->avoid_deadline)) {
+		watch->avoid_deadline = 0U;
+		return 0;
+	}
+
+	/* Only the announcing BSS on its old channel is avoided. */
+	if (channel != watch->avoid_channel)
+		return 0;
+	if (kern_memcmp(bssid, watch->avoid_bssid, 6U) != 0)
+		return 0;
+
+	/* The BSS is on its old channel before the switch is due. */
+	return 1;
+}
+
+/*
+ * Starts avoiding the joined BSS on its channel for the time its
+ * announcement counts down; the caller holds the station lock.
+ */
+static void
+station_avoid_set_locked(
+	struct wlan_station *station,
+	uint8_t count,
+	uint64_t now)
+{
+	struct wlan_station_channel_watch *watch;
+	uint64_t interval_us;
+	uint64_t microseconds;
+
+	/* The countdown is count beacon intervals, and two more for margin. */
+	interval_us = (uint64_t)station->selected.beacon_interval_tu * 1024U;
+	microseconds = ((uint64_t)count + WLAN_CHANNEL_AVOID_EXTRA_INTERVALS) *
+	    interval_us;
+	if (microseconds < WLAN_CHANNEL_AVOID_MIN_US)
+		microseconds = WLAN_CHANNEL_AVOID_MIN_US;
+	if (microseconds > WLAN_CHANNEL_AVOID_MAX_US)
+		microseconds = WLAN_CHANNEL_AVOID_MAX_US;
+
+	/* Remembers the BSS and its channel until the switch is due. */
+	watch = &station->channel_watch;
+	kern_memcpy(watch->avoid_bssid, station->selected.bssid, 6U);
+	watch->avoid_channel = station->selected.channel;
+	watch->avoid_deadline = deadline_after(now, kern_us_to_ticks(microseconds));
+
+	/* Forgets what the scans knew of the BSS on that channel. */
+	cache_remove_channel_locked(station->staging, &station->staging_count,
+	    watch->avoid_bssid, watch->avoid_channel);
+	cache_remove_channel_locked(station->snapshot, &station->snapshot_count,
+	    watch->avoid_bssid, watch->avoid_channel);
+}
+
+/* Removes the records of one BSSID on one channel from a scan cache, keeping the order; the caller holds the station lock. */
+static void
+cache_remove_channel_locked(
+	struct wlan_cache_entry *entries,
+	uint32_t *count,
+	const uint8_t bssid[6],
+	uint8_t channel)
+{
+	uint32_t index;
+	uint32_t kept;
+
+	/* Keeps every record that is not the avoided one. */
+	kept = 0U;
+	for (index = 0U; index < *count; index++) {
+		if (entries[index].bss.channel == channel &&
+		    bssid_compare(entries[index].bss.bssid, bssid) == 0)
+			continue;
+		if (kept != index)
+			entries[kept] = entries[index];
+		kept++;
+	}
+
+	/* Clears the tail the compaction left and shortens the cache. */
+	for (index = kept; index < *count; index++)
+		kern_memset(&entries[index], 0, sizeof(entries[index]));
+	*count = kept;
+}
+
+/*
+ * Ends the connection when its access point announced a channel switch or
+ * narrowed its channel below the link; the caller holds the control gate.
+ *
+ * The receive path only latched what it saw.  An announced switch also
+ * makes the station avoid the BSS on its old channel until the switch is
+ * due.  A narrowed channel is left at once, because the link the station
+ * agreed no longer fits and a join agrees a new one.  A lower stream count
+ * is only logged.  Reports 1 when the connection was ended.
+ */
+static int
+station_channel_watch_timer(
+	struct wlan_station *station)
+{
+	struct wlan_station_channel_watch *watch;
+	struct wlan_ht_operation_change change;
+	struct wlan_channel_switch announced;
+	const struct wlan_ht_operation *ht_operation;
+	const struct wlan_ht_vht_operation *vht_operation;
+	char name[NET_DEVICE_NAME_MAX];
+	unsigned long enabled;
+	uint64_t generation;
+	unsigned link_width;
+	unsigned link_streams;
+	unsigned notice_streams;
+	int switching;
+	int narrowed;
+	int streams_lower;
+	int error;
+
+	switching = 0;
+	narrowed = 0;
+	streams_lower = 0;
+	link_width = 0U;
+	link_streams = 0U;
+	notice_streams = 0U;
+	kern_memset(&change, 0, sizeof(change));
+	kern_memset(&announced, 0, sizeof(announced));
+	kern_memset(name, 0, sizeof(name));
+
+	/* Reads and clears the latches, deciding what they mean for the link. */
+	enabled = spin_lock_irqsave(&station->lock);
+
+	watch = &station->channel_watch;
+	if (!watch->switch_pending && !watch->operation_pending &&
+	    !watch->notice_pending) {
+		spin_unlock_irqrestore(&station->lock, enabled);
+		return 0;
+	}
+	generation = station->connection_generation;
+	if (station->device != NULL)
+		kern_memcpy(name, station->device->name, sizeof(name) - 1U);
+
+	/* An announced switch of the connection's BSS ends it, and the old channel is avoided. */
+	if (watch->switch_pending && watch->switch_generation == generation &&
+	    station_beacon_watch_active_locked(station)) {
+		switching = 1;
+		announced = watch->switch_announced;
+		station_avoid_set_locked(station, announced.count,
+		    station_now_locked(station));
+	}
+
+	/* A changed operation or a width notice is compared with the link the generation agreed. */
+	if (!switching && station_beacon_watch_active_locked(station) &&
+	    station->ht.registered && station->ht.link_valid &&
+	    station->ht.generation == generation) {
+		link_width = station->ht.link.width_code;
+		link_streams = station->ht.link.tx_nss;
+
+		/* Compares the last HT and VHT Operation elements of the beacons. */
+		if (watch->operation_pending &&
+		    watch->operation_generation == generation) {
+			ht_operation = NULL;
+			vht_operation = NULL;
+			if (watch->operation.ht_present)
+				ht_operation = &watch->operation.ht;
+			if (watch->operation.vht_present)
+				vht_operation = &watch->operation.vht;
+			error = wlan_ht_operation_compare(&station->ht.link,
+			    ht_operation, vht_operation, &change);
+			if (error == 0 && change.reason != WLAN_HT_CHANGE_NONE)
+				narrowed = 1;
+		}
+
+		/* Compares the width a notice frame allows. */
+		if (!narrowed && watch->notice_pending &&
+		    watch->notice_generation == generation) {
+			if (watch->notice.width_code < link_width) {
+				change.reason = (uint8_t)WLAN_HT_CHANGE_NARROWED;
+				change.ap_width_code = watch->notice.width_code;
+				narrowed = 1;
+			}
+			if (watch->notice.has_nss &&
+			    watch->notice.rx_nss < link_streams) {
+				streams_lower = 1;
+				notice_streams = watch->notice.rx_nss;
+			}
+		}
+	}
+
+	/* Every latch is consumed whatever it decided. */
+	watch->switch_pending = 0;
+	watch->operation_pending = 0;
+	watch->notice_pending = 0;
+
+	spin_unlock_irqrestore(&station->lock, enabled);
+
+	/* A lower stream count is noted; the firmware's rate control follows it. */
+	if (streams_lower) {
+		kern_logf("wlan: %s: access point receives %u streams (link sends %u)\n",
+		    name, notice_streams, link_streams);
+	}
+
+	/* Ends the connection of an announced switch. */
+	if (switching) {
+		kern_logf("wlan: %s: channel switch to %u announced (count %u mode %u); leaving\n",
+		    name, (unsigned)announced.new_channel,
+		    (unsigned)announced.count, (unsigned)announced.mode);
+		error = station_link_lost_controlled(station, generation, ENETRESET);
+		(void)error;
+		wlan_worker_wakeup();
+		return 1;
+	}
+
+	/* Ends the connection of a narrowed channel; a join agrees a new link. */
+	if (narrowed) {
+		if (change.reason == WLAN_HT_CHANGE_NARROWED) {
+			kern_logf("wlan: %s: access point narrowed its channel (width %u -> %u MHz); leaving\n",
+			    name, 20U << link_width, 20U << change.ap_width_code);
+		} else {
+			kern_logf("wlan: %s: access point moved the centre of its channel to %u; leaving\n",
+			    name, (unsigned)change.ap_center_channel);
+		}
+		error = station_link_lost_controlled(station, generation, ENETRESET);
+		(void)error;
+		wlan_worker_wakeup();
+		return 1;
+	}
+
+	/* Nothing ended the connection. */
 	return 0;
 }
 
@@ -5154,10 +5708,12 @@ station_select_bss_locked(
 	uint32_t *elements)
 {
 	uint32_t index;
+	uint64_t now;
 	int found;
 	const struct wlan_bss_record *candidate;
 
 	found = 0;
+	now = station_now_locked(station);
 
 	/* Prefers the higher RSSI, then the lower BSSID. */
 	for (index = 0; index < station->snapshot_count; index++) {
@@ -5165,6 +5721,11 @@ station_select_bss_locked(
 		if (candidate->ssid_length != ssid_length ||
 		    kern_memcmp(candidate->ssid, ssid, ssid_length) != 0 ||
 		    !bss_security_supported(candidate))
+			continue;
+
+		/* A BSS that announced a switch away from this channel is not chosen on it. */
+		if (station_avoid_locked(station, candidate->bssid,
+		    candidate->channel, now))
 			continue;
 		if (!found || candidate->rssi_dbm > result->rssi_dbm ||
 		    (candidate->rssi_dbm == result->rssi_dbm &&
@@ -6517,6 +7078,10 @@ station_connection_timer(
 	}
 
 	spin_unlock_irqrestore(&station->lock, enabled);
+
+	/* An announced channel switch or a narrowed channel ends the connection. */
+	if (station_channel_watch_timer(station))
+		return;
 
 	/* A live engine runs its own timer. */
 	if (!engine_idle && !engine_failed) {

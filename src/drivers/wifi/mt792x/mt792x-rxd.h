@@ -75,7 +75,16 @@ struct mt792x_rxd_info {
  * the MCU) are frames; 7 is an event, except that a flag (bits 19:16) of 1
  * makes it a frame; 6 is a TX-free notice; 0 a transmit status; the rest
  * OTHER.  rssi_dbm is (RCPI - 220) / 2 of the strongest chain, the RCPIs
- * being bytes 0..3 of the second word of group 3 (connac2).
+ * being bytes 0..3 of the second word of group 3 (connac2); a chain whose
+ * value is 0 dBm or more is not a measurement and is skipped.  The driver
+ * keeps group 5 off (the band setup clears its enable bit, as the reference
+ * driver does); a packet that carries group 5 anyway has it skipped and its
+ * RSSI still taken from group 3 (the reference driver reads the RCPIs from
+ * word 6 of group 5 in that case).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/mac.c (mt7921_mac_fill_rx) and mt792x_mac.c
+ * (mt792x_mac_init_band, group 5 cleared).
  *
  * length is the packet's bytes (the ring descriptor's length).  The
  * descriptor's own length field is not trusted beyond length.  For a frame,
