@@ -103,14 +103,72 @@ struct value_entry {
 /*
  * What the parser carries from one word to the next: the language -x
  * chose, whether "--" ended the options, the words that are only judged
- * once the whole command line is known (-no-pie needs -static, -mabi= needs
- * the target).
+ * once the whole command line is known (-no-pie needs -static, -mabi=,
+ * -march= and -mcpu= need the target).
  */
 struct parse_state {
 	enum ccd_language language;
 	int only_operands;
 	int no_pie;
 	struct zc_vec abis;		/* const char *, the values of -mabi= */
+	struct zc_vec marches;		/* const char *, the values of -march= */
+	struct zc_vec mcpus;		/* const char *, the values of -mcpu= */
+};
+
+/*
+ * What is wrong with the extensions after a "+" of an arm64 -march= or
+ * -mcpu= value.
+ */
+enum arm64_extension_status {
+	ARM64_EXTENSION_OK,
+	ARM64_EXTENSION_MALFORMED,
+	ARM64_EXTENSION_UNSUPPORTED
+};
+
+/*
+ * The architecture names an arm64 -march= value may start with, before any
+ * "+extension".
+ *
+ * Values referenced: the architecture names Armv8-A (Armv8.0-A to
+ * Armv8.9-A) and Armv9-A (Armv9.0-A to Armv9.5-A) of the Arm Architecture
+ * Reference Manual for A-profile architecture, in the lower-case spelling
+ * of the command line.  The code the back end makes is the Armv8.0-A
+ * baseline, which every later level includes.
+ */
+static const char *const arm64_architectures[] = {
+	"armv8-a", "armv8.1-a", "armv8.2-a", "armv8.3-a", "armv8.4-a",
+	"armv8.5-a", "armv8.6-a", "armv8.7-a", "armv8.8-a", "armv8.9-a",
+	"armv9-a", "armv9.1-a", "armv9.2-a", "armv9.3-a", "armv9.4-a",
+	"armv9.5-a"
+};
+
+/*
+ * The CPU names an arm64 -mcpu= value may start with, before any
+ * "+extension".
+ *
+ * Values referenced: the Armv8-A CPUs the Arm Cortex-A and Neoverse
+ * product documentation names (Cortex-A35 to Cortex-A78, Neoverse N1;
+ * Raspberry Pi 4 is a Cortex-A72 and Raspberry Pi 5 a Cortex-A76), and
+ * "generic" for an unnamed Armv8.0-A CPU.  Every one of them runs the
+ * Armv8.0-A baseline the back end makes.
+ */
+static const char *const arm64_cpus[] = {
+	"generic", "cortex-a35", "cortex-a53", "cortex-a55", "cortex-a57",
+	"cortex-a72", "cortex-a73", "cortex-a75", "cortex-a76", "cortex-a77",
+	"cortex-a78", "neoverse-n1"
+};
+
+/*
+ * The CPU names a riscv64 -mcpu= value may be.
+ *
+ * Values referenced: the SiFive U54, U74 and P550 core documentation and
+ * the SpacemiT X60 core (the StarFive JH7110 of the VisionFive 2 has U74
+ * cores), all of which implement RV64GC; "generic-rv64" is an unnamed
+ * RV64GC CPU.  The code the back end makes is RV64G (IMAFD).
+ */
+static const char *const riscv64_cpus[] = {
+	"generic-rv64", "sifive-u54", "sifive-u74", "sifive-p550",
+	"spacemit-x60"
 };
 
 /*
@@ -182,6 +240,13 @@ static int parse_optimize_word(struct ccd_options *options, int argc, char **arg
 static int parse_link_kind_word(struct ccd_options *options, int argc, char **argv, int *index, struct zc_diag *diag);
 static int parse_machine_word(struct parse_state *state, const char *word, struct zc_diag *diag);
 static void check_abis(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
+static void check_cpu_options(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
+static enum arm64_extension_status check_arm64_extensions(const char *text, const char **unsupported);
+static void check_arm64_march(const char *value, struct zc_diag *diag);
+static void check_arm64_mcpu(const char *value, struct zc_diag *diag);
+static void check_riscv64_march(const char *value, struct zc_diag *diag);
+static void check_riscv64_mcpu(const char *value, struct zc_diag *diag);
+static const char *skip_isa_version(const char *text);
 static int read_source_epoch(struct ccd_options *options);
 static int has_prefix(const char *word, const char *prefix);
 
@@ -278,6 +343,8 @@ ccd_parse_options(
 	memset(&state, 0, sizeof(state));
 	state.language = CCD_LANG_BY_SUFFIX;
 	zc_vec_init(&state.abis, sizeof(const char *));
+	zc_vec_init(&state.marches, sizeof(const char *));
+	zc_vec_init(&state.mcpus, sizeof(const char *));
 
 	/* Reads the words in order; a bad word is reported (parse_word counts it in diag) and the next one is read. */
 	for (index = 1; index < argc; index++)
@@ -289,7 +356,12 @@ ccd_parse_options(
 
 	/* -mabi= names the ABI of the target, known once the whole line is read. */
 	check_abis(options, &state, diag);
+
+	/* -march= and -mcpu= are judged against the target of the whole line too. */
+	check_cpu_options(options, &state, diag);
 	zc_vec_free(&state.abis);
+	zc_vec_free(&state.marches);
+	zc_vec_free(&state.mcpus);
 
 	/* The command line had a usage error. */
 	if (diag->error_count != errors_before)
@@ -325,7 +397,11 @@ ccd_finish_options(
 	/* A program built for zedBSD finds the headers in the running system; a cross compiler must be told where the target's files are. */
 	if (options->sysroot == NULL) {
 #if defined(__ZEDBSD__)
-		options->sysroot = "";
+		/* The running system's files are the target's only when the target is the CPU it runs on. */
+		if (options->target == zc_target_default())
+			options->sysroot = "";
+		else
+			zc_error(diag, NULL, "--sysroot is required: the target is not the CPU this system runs on, so its headers and libraries are not the target's");
 #else
 		zc_error(diag, NULL, "--sysroot is required: the headers and libraries of this system are not the target's");
 #endif
@@ -551,7 +627,7 @@ accepted_and_ignored(
 		"-m64", "-mno-red-zone", "-mno-outline-atomics", "-mno-relax"
 	};
 	static const char *const prefixes[] = {
-		"-f", "-W", "-march=", "-mtune=", "-mcpu="
+		"-f", "-W", "-mtune="
 	};
 	size_t index;
 	int comparison;
@@ -564,7 +640,7 @@ accepted_and_ignored(
 			return 1;
 	}
 
-	/* The families: every -f and -W option, and the CPU selection options. */
+	/* The families: every -f and -W option, and the tuning option. */
 	for (index = 0; index < ZC_COUNTOF(prefixes); index++) {
 		matched = has_prefix(word, prefixes[index]);
 		if (matched != 0)
@@ -1030,7 +1106,7 @@ parse_link_kind_word(
 	return 0;
 }
 
-/* Reads a word that starts with -m: -mabi= is kept for the check at the end, -m32 and -msoft-float are refused, the others are accepted. */
+/* Reads a word that starts with -m: -mabi=, -march= and -mcpu= are kept for the check at the end, -m32 and -msoft-float are refused, the others are accepted. */
 static int
 parse_machine_word(
 	struct parse_state *state,
@@ -1038,6 +1114,7 @@ parse_machine_word(
 	struct zc_diag *diag)
 {
 	const char **abi;
+	const char **cpu_value;
 	int matched;
 	int is_m32;
 	int is_soft_float;
@@ -1047,6 +1124,22 @@ parse_machine_word(
 	if (matched != 0) {
 		abi = zc_vec_push(&state->abis);
 		*abi = word + 6;
+		return 0;
+	}
+
+	/* The architecture level is compared with the target's once the target is known. */
+	matched = has_prefix(word, "-march=");
+	if (matched != 0) {
+		cpu_value = zc_vec_push(&state->marches);
+		*cpu_value = word + 7;
+		return 0;
+	}
+
+	/* The CPU name is compared with the target's once the target is known. */
+	matched = has_prefix(word, "-mcpu=");
+	if (matched != 0) {
+		cpu_value = zc_vec_push(&state->mcpus);
+		*cpu_value = word + 6;
 		return 0;
 	}
 
@@ -1099,6 +1192,290 @@ check_abis(
 			continue;
 		zc_error(diag, NULL, "-mabi=%s is not the ABI of the target", abi);
 	}
+}
+
+/*
+ * Checks the -march= and -mcpu= values against the target: arm64 and
+ * riscv64 take only what the code they make runs on; the other targets
+ * take any value and do nothing with it.
+ */
+static void
+check_cpu_options(
+	const struct ccd_options *options,
+	const struct parse_state *state,
+	struct zc_diag *diag)
+{
+	const struct zc_target *target;
+	const char *value;
+	size_t index;
+
+	/* The target of the command line, or the one this tool runs on. */
+	target = options->target;
+	if (target == NULL)
+		target = zc_target_default();
+
+	/* Only arm64 and riscv64 judge the values. */
+	if (target == NULL)
+		return;
+	if (target->arch != ZC_ARCH_ARM64 && target->arch != ZC_ARCH_RISCV64)
+		return;
+
+	/* Each -march= must be an architecture of the target that includes what the code needs. */
+	for (index = 0; index < state->marches.count; index++) {
+		value = *(const char *const *)zc_vec_at(&state->marches, index);
+		if (target->arch == ZC_ARCH_ARM64)
+			check_arm64_march(value, diag);
+		else
+			check_riscv64_march(value, diag);
+	}
+
+	/* Each -mcpu= must name a CPU of the target. */
+	for (index = 0; index < state->mcpus.count; index++) {
+		value = *(const char *const *)zc_vec_at(&state->mcpus, index);
+		if (target->arch == ZC_ARCH_ARM64)
+			check_arm64_mcpu(value, diag);
+		else
+			check_riscv64_mcpu(value, diag);
+	}
+}
+
+/*
+ * Checks the "+extension" words that follow an arm64 name: text is "" or
+ * starts with "+".  Each extension is a non-empty word of lower-case
+ * letters, digits and "-"; "nofp" and "nosimd" are refused because the
+ * ABI passes floating point in the FP/SIMD registers, and *unsupported then
+ * names the one found.
+ */
+static enum arm64_extension_status
+check_arm64_extensions(
+	const char *text,
+	const char **unsupported)
+{
+	const char *start;
+	size_t length;
+
+	/* Each "+word" in turn. */
+	while (text[0] == '+') {
+		text++;
+		start = text;
+		while ((text[0] >= 'a' && text[0] <= 'z') || (text[0] >= '0' && text[0] <= '9') || text[0] == '-')
+			text++;
+		length = (size_t)(text - start);
+
+		/* An empty word or a character that is not part of a word. */
+		if (length == 0)
+			return ARM64_EXTENSION_MALFORMED;
+		if (text[0] != '+' && text[0] != '\0')
+			return ARM64_EXTENSION_MALFORMED;
+
+		/* The extensions that remove the floating-point registers the ABI uses. */
+		if (length == 4 && strncmp(start, "nofp", 4) == 0) {
+			*unsupported = "nofp";
+			return ARM64_EXTENSION_UNSUPPORTED;
+		}
+		if (length == 6 && strncmp(start, "nosimd", 6) == 0) {
+			*unsupported = "nosimd";
+			return ARM64_EXTENSION_UNSUPPORTED;
+		}
+	}
+
+	/* Every extension is one the code can ignore. */
+	return ARM64_EXTENSION_OK;
+}
+
+/* Checks an arm64 -march= value: an Armv8-A or Armv9-A name and extensions that keep the FP/SIMD registers. */
+static void
+check_arm64_march(
+	const char *value,
+	struct zc_diag *diag)
+{
+	enum arm64_extension_status status;
+	const char *unsupported;
+	size_t base_length;
+	size_t index;
+	int comparison;
+
+	/* The name before the first "+" must be an architecture of the table. */
+	base_length = strcspn(value, "+");
+	for (index = 0; index < ZC_COUNTOF(arm64_architectures); index++) {
+		if (strlen(arm64_architectures[index]) != base_length)
+			continue;
+		comparison = strncmp(value, arm64_architectures[index], base_length);
+		if (comparison == 0)
+			break;
+	}
+	if (index == ZC_COUNTOF(arm64_architectures)) {
+		zc_error(diag, NULL, "-march=%s is not an arm64 architecture", value);
+		return;
+	}
+
+	/* The extensions after it. */
+	unsupported = "";
+	status = check_arm64_extensions(value + base_length, &unsupported);
+	if (status == ARM64_EXTENSION_MALFORMED)
+		zc_error(diag, NULL, "-march=%s is not an arm64 architecture: an extension after `+' is empty or malformed", value);
+	if (status == ARM64_EXTENSION_UNSUPPORTED)
+		zc_error(diag, NULL, "-march=%s: +%s is not supported: the arm64 ABI passes floating point in FP/SIMD registers", value, unsupported);
+}
+
+/* Checks an arm64 -mcpu= value: a CPU of the table and extensions that keep the FP/SIMD registers. */
+static void
+check_arm64_mcpu(
+	const char *value,
+	struct zc_diag *diag)
+{
+	enum arm64_extension_status status;
+	const char *unsupported;
+	size_t base_length;
+	size_t index;
+	int comparison;
+
+	/* The name before the first "+" must be a CPU of the table. */
+	base_length = strcspn(value, "+");
+	for (index = 0; index < ZC_COUNTOF(arm64_cpus); index++) {
+		if (strlen(arm64_cpus[index]) != base_length)
+			continue;
+		comparison = strncmp(value, arm64_cpus[index], base_length);
+		if (comparison == 0)
+			break;
+	}
+	if (index == ZC_COUNTOF(arm64_cpus)) {
+		zc_error(diag, NULL, "-mcpu=%s is not a known arm64 CPU", value);
+		return;
+	}
+
+	/* The extensions after it. */
+	unsupported = "";
+	status = check_arm64_extensions(value + base_length, &unsupported);
+	if (status == ARM64_EXTENSION_MALFORMED)
+		zc_error(diag, NULL, "-mcpu=%s is not a known arm64 CPU: an extension after `+' is empty or malformed", value);
+	if (status == ARM64_EXTENSION_UNSUPPORTED)
+		zc_error(diag, NULL, "-mcpu=%s: +%s is not supported: the arm64 ABI passes floating point in FP/SIMD registers", value, unsupported);
+}
+
+/*
+ * Skips the version of a RISC-V ISA extension: digits, and "p" with more
+ * digits when a digit follows the "p"; returns the text after it.
+ */
+static const char *
+skip_isa_version(
+	const char *text)
+{
+	/* The major version; without one there is no version at all. */
+	if (text[0] < '0' || text[0] > '9')
+		return text;
+	while (text[0] >= '0' && text[0] <= '9')
+		text++;
+
+	/* The minor version, which "p" introduces only when a digit follows it. */
+	if (text[0] == 'p' && text[1] >= '0' && text[1] <= '9') {
+		text++;
+		while (text[0] >= '0' && text[0] <= '9')
+			text++;
+	}
+
+	/* The text after the version. */
+	return text;
+}
+
+/*
+ * Checks a riscv64 -march= value: the ISA string of the RISC-V ISA manual
+ * that starts with rv64i or rv64g, whose extensions include M, A, F and D.
+ *
+ * Values referenced: the ISA string naming conventions chapter of the
+ * RISC-V Instruction Set Manual (the rv64 prefix, the base letter i, e or
+ * g, single-letter extensions with optional versions, and "_" separated
+ * multi-letter extensions that start with z, s or x; g is imafd with Zicsr
+ * and Zifencei).  The code the back end makes needs M (multiply and
+ * divide), A (atomics, which the libc objects use), and F and D (floating
+ * point, which the lp64d ABI passes in registers).
+ */
+static void
+check_riscv64_march(
+	const char *value,
+	struct zc_diag *diag)
+{
+	const char *text;
+	int has_m;
+	int has_a;
+	int has_f;
+	int has_d;
+	int comparison;
+
+	/* The architecture is 64 bit, with the I base or the G shorthand; E and every other base is a different architecture. */
+	comparison = strncmp(value, "rv64", 4);
+	if (comparison != 0 || (value[4] != 'i' && value[4] != 'g')) {
+		zc_error(diag, NULL, "-march=%s is not a riscv64 architecture", value);
+		return;
+	}
+	text = value + 4;
+
+	/* G means IMAFD. */
+	has_m = 0;
+	has_a = 0;
+	has_f = 0;
+	has_d = 0;
+	if (text[0] == 'g') {
+		has_m = 1;
+		has_a = 1;
+		has_f = 1;
+		has_d = 1;
+	}
+
+	/* The base letter and its version, then the single-letter extensions, each with an optional version. */
+	text++;
+	text = skip_isa_version(text);
+	while (text[0] >= 'a' && text[0] <= 'z') {
+		if (text[0] == 'm')
+			has_m = 1;
+		if (text[0] == 'a')
+			has_a = 1;
+		if (text[0] == 'f')
+			has_f = 1;
+		if (text[0] == 'd')
+			has_d = 1;
+		text++;
+		text = skip_isa_version(text);
+	}
+
+	/* The multi-letter extensions, each after a "_" and starting with z, s or x. */
+	while (text[0] == '_') {
+		text++;
+		if (text[0] != 'z' && text[0] != 's' && text[0] != 'x') {
+			zc_error(diag, NULL, "-march=%s is not a riscv64 architecture: an extension after `_' is empty or does not start with z, s or x", value);
+			return;
+		}
+		while ((text[0] >= 'a' && text[0] <= 'z') || (text[0] >= '0' && text[0] <= '9'))
+			text++;
+	}
+
+	/* Anything else is not part of an ISA string. */
+	if (text[0] != '\0') {
+		zc_error(diag, NULL, "-march=%s is not a riscv64 architecture", value);
+		return;
+	}
+
+	/* The code needs all four. */
+	if (has_m == 0 || has_a == 0 || has_f == 0 || has_d == 0)
+		zc_error(diag, NULL, "-march=%s lacks the M, A, F and D extensions the riscv64 code needs", value);
+}
+
+/* Checks a riscv64 -mcpu= value: a CPU of the table. */
+static void
+check_riscv64_mcpu(
+	const char *value,
+	struct zc_diag *diag)
+{
+	size_t index;
+	int comparison;
+
+	/* The whole value is the name. */
+	for (index = 0; index < ZC_COUNTOF(riscv64_cpus); index++) {
+		comparison = strcmp(value, riscv64_cpus[index]);
+		if (comparison == 0)
+			return;
+	}
+	zc_error(diag, NULL, "-mcpu=%s is not a known riscv64 CPU", value);
 }
 
 /* Reads SOURCE_DATE_EPOCH into the options; 0 when it is unset or good, -1 when it is not a number of seconds. */

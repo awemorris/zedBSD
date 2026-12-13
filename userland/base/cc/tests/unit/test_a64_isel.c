@@ -1930,6 +1930,83 @@ test_a64_lower_vaarg_hfa(void)
 	expect_function("hfa", ir, "f", expected);
 }
 
+/* Checks lower vaarg passed list: a function that is not variadic reads from a va_list its caller started and passed in, using only the fields of that list. */
+static void
+test_a64_lower_vaarg_passed_list(void)
+{
+	static const char *const int_ir[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  v2 = vaarg.i32 [v1]",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const int_expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: LDR v2.4, [v0+24].4",
+		"1: CMP v2.4, $0",
+		"1: BCOND ge, b4",
+		"1: B b2",
+		"2: ADD v3.4, v2.4, $8",
+		"2: STR v3.4, [v0+24].4",
+		"2: CMP v3.4, $0",
+		"2: BCOND gt, b4",
+		"2: B b3",
+		"3: LDR v4.8, [v0+8].8",
+		"3: SXTW v5.8, v2.4",
+		"3: ADD v6.8, v4.8, v5.8",
+		"3: LDR v1.4, [v6+0].4",
+		"3: B b5",
+		"4: LDR v7.8, [v0+0].8",
+		"4: LDR v1.4, [v7+0].4",
+		"4: ADD v8.8, v7.8, $8",
+		"4: STR v8.8, [v0+0].8",
+		"4: B b5",
+		"5: MOV %x0.4, v1.4",
+		"5: RET mask=1",
+		NULL
+	};
+	static const char *const double_ir[] = {
+		"func $d global (i64 v1) -> void {",
+		"b0:",
+		"  v2 = vaarg.f64 [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const double_expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: LDR v2.4, [v0+28].4",
+		"1: CMP v2.4, $0",
+		"1: BCOND ge, b4",
+		"1: B b2",
+		"2: ADD v3.4, v2.4, $16",
+		"2: STR v3.4, [v0+28].4",
+		"2: CMP v3.4, $0",
+		"2: BCOND gt, b4",
+		"2: B b3",
+		"3: LDR v4.8, [v0+16].8",
+		"3: SXTW v5.8, v2.4",
+		"3: ADD v6.8, v4.8, v5.8",
+		"3: LDR_FP v1.8, [v6+0].8",
+		"3: B b5",
+		"4: LDR v7.8, [v0+0].8",
+		"4: LDR_FP v1.8, [v7+0].8",
+		"4: ADD v8.8, v7.8, $8",
+		"4: STR v8.8, [v0+0].8",
+		"4: B b5",
+		"5: RET mask=0",
+		NULL
+	};
+
+	/* The general-register offset is at +24 and its top at +8; the vector offset is at +28 and its top at +16; the stack pointer is at +0. No save area is stored. */
+	expect_function("passed list int", int_ir, "f", int_expected);
+	expect_function("passed list double", double_ir, "d", double_expected);
+}
+
 /* Checks lower copy const branch: copies of each operand kind, constants, branches on a constant, an unreachable block and the va_list copy and end. */
 static void
 test_a64_lower_copy_const_branch(void)
@@ -4258,6 +4335,7 @@ main(void)
 	test_a64_lower_alloca();
 	test_a64_lower_vastart_vaarg_int();
 	test_a64_lower_vaarg_hfa();
+	test_a64_lower_vaarg_passed_list();
 	test_a64_lower_copy_const_branch();
 	test_a64_lower_entry_params();
 	test_a64_lower_call_stack_args();
