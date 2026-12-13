@@ -258,9 +258,92 @@ struct xe_shader_binary {
 	uint32_t uses_coverage_mask;
 	uint32_t writes_depth;
 	uint32_t writes_sample_mask;
+
+	/*
+	 * Geometry: what the draw programs in 3DSTATE_GS and the URB.  An Xe2
+	 * geometry thread runs sixteen channels, one input primitive each
+	 * (3DSTATE_GS Dispatch Mode keeps its SIMD8 enumerant), and writes its
+	 * output vertices with URB messages through the LSC.
+	 *
+	 *  - vertices_in: the vertices of one input primitive (1 points, 2
+	 *    lines, 3 triangles; 4 and 6 with adjacency).
+	 *  - output_topology: the primitive emitted (3D_Prim_Topo_Type, one of
+	 *    DRV_GPU_IR_OUTPUT_*).
+	 *  - output_vertex_hwords: one output vertex's VUE in 32-byte units.
+	 *  - control_data_hwords: the control data header in 32-byte units,
+	 *    0 when the kernel writes none.
+	 *  - control_data_format: the header's format, 0 cut bits, 1 stream IDs.
+	 *  - urb_entry_size: the output URB entry (the control data header and
+	 *    every output vertex) in 64-byte units, at least 1.
+	 *  - invocations: how many times the shader runs for each input
+	 *    primitive (Vulkan's Invocations, 1 when the shader names none); the
+	 *    draw programs Instance Control as this less one.
+	 *  - uses_primitive_id: nonzero when the kernel reads the input
+	 *    primitive's number (Include Primitive ID).
+	 *  - writes_layer: nonzero when the kernel writes the layer, so the
+	 *    clipper takes the render target array index from the VUE.
+	 *
+	 * The thread's payload carries the input vertices' URB handles (Include
+	 * Vertex Handles), then the input primitive's number when
+	 * uses_primitive_id is set, and no vertex data: the kernel pulls every
+	 * input from the URB through the handles, so the draw programs a vertex
+	 * URB read length and offset of 0.  An invocation's instance number is
+	 * in its output handle's top bits.  The number of vertices a thread
+	 * emits is dynamic: the kernel writes it at the start of its output URB
+	 * entry.  The push data starts at dispatch_grf_start.  The output VUE's
+	 * slots after the header and the position are varying_count and
+	 * varying_locations, as a vertex shader's are.  Every geometry field is
+	 * zero for another stage.
+	 */
+	uint32_t vertices_in;
+	uint32_t output_topology;
+	uint32_t output_vertex_hwords;
+	uint32_t control_data_hwords;
+	uint32_t control_data_format;
+	uint32_t urb_entry_size;
+	uint32_t invocations;
+	uint32_t uses_primitive_id;
+	uint32_t writes_layer;
 };
 
 int drv_xe_shader_compile(const struct drv_gpu_shader_ir *ir, struct xe_shader_binary **out);
+
+/*
+ * Compiles one shader IR of a graphics pipeline into an Xe2 EU binary,
+ * with its inputs placed where the stage before it writes them.
+ *
+ * Input: `ir` is the shader's IR (not NULL); `producer` is the binary of
+ * the pipeline's previous stage -- the vertex shader for a geometry
+ * shader, the geometry shader (or the vertex shader) for a fragment
+ * shader -- whose output VUE (varying_count, varying_locations) decides
+ * where each input is read from, or NULL to place the inputs as
+ * drv_xe_shader_compile() does (by ascending location); `out` not NULL.
+ * An input the producer does not write reads 0 (Vulkan leaves its value
+ * undefined).
+ *
+ * Output: 0 and the binary in `*out`, which the caller frees with
+ * drv_xe_shader_binary_free(); `*out` is NULL on any error.  A geometry
+ * binary carries the geometry fields above.
+ *
+ * Preconditions: none (the IR is checked).
+ *
+ * Errors: ENOTSUP for what this compiler cannot lower (never
+ * approximated): a stage it has no lowering for, values that do not fit
+ * the registers at once, and for geometry an emit to any stream but 0;
+ * EINVAL for inconsistent IR (a producer whose stage cannot come before
+ * this one) or an encoder failure; ENOMEM.
+ *
+ * References: Vulkan 1.3 specification, chapter Geometry Shading
+ * (Geometry Shader Input Primitives, Geometry Shader Output Primitives).
+ * The layout of the output vertex and of the URB entry follows Mesa 25.0.7
+ * src/intel/compiler/brw_compile_gs.cpp (Procedure referenced in the
+ * lowering).
+ *
+ * Untrusted input: the IR comes from a program's SPIR-V through the
+ * front end; every index into it is checked and the lowering ends.
+ */
+int drv_xe_shader_compile_stage(const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *producer, struct xe_shader_binary **out);
+
 void drv_xe_shader_binary_free(struct xe_shader_binary *binary);
 
 #endif /* DRIVERS_GPU_XE_COMPILER_COMPILER_H */

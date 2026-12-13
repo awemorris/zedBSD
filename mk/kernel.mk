@@ -765,6 +765,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/vk/vk-video-hcp.c \
 	src/drivers/gpu/xe/vk/vk-video-mfx.c \
 	src/drivers/gpu/xe/vk/vk-video-wire.c \
+	src/drivers/gpu/xe/vk/vk-video.c \
 	src/drivers/gpu/xe/vk/vk.c
 endif
 
