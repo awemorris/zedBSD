@@ -1230,11 +1230,26 @@ submit_current(
 	    engine->generation, cookie, engine->tx_kind,
 	    engine->tx_destination, engine->tx_frame, engine->tx_length,
 	    engine->step_deadline_ticks);
+
+	/*
+	 * A driver whose transmit queue is full refuses the frame with EBUSY
+	 * for now only.  Nothing is in flight, so no report can come for the
+	 * cookie: the frame waits in the pending state for the step deadline,
+	 * whose timer sends it again within the same retry budget, as a lost
+	 * management frame does.
+	 */
+	if (error == EBUSY) {
+		engine->tx_cookie_active = 0U;
+		return 0;
+	}
+
+	/* Any other refusal fails the connection. */
 	if (error != 0) {
 		error = fail(engine, error);
 		return error;
 	}
 
+	/* Succeeded: the frame is in flight under its cookie. */
 	return 0;
 }
 

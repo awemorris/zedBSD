@@ -96,6 +96,7 @@ lib/zc_str.c
 lib/zc_target.c
 lib/zc_target.h
 lib/zc_vec.c
+m68k/m68k.h
 ppc/p32_abi.c
 ppc/p32_reloc.c
 ppc/p64_abi.c

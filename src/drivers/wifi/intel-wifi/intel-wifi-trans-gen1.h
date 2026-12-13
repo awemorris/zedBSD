@@ -233,6 +233,11 @@ struct intel_wifi_gen1_image {
  * only on a broken device; the device's value is used).  alive_done is set
  * once the transmit side runs on the alive firmware.  load_trace records
  * where the last firmware load got to; a stop leaves it as it is.
+ * stop_idle_timeouts says which DMA of the last stop did not report idle in
+ * time (bit 0 the transmit channels, bit 1 the receive DMA) and
+ * stop_idle_register the status register read last; the reset of the stop
+ * halted that DMA all the same.  stop_dma_skipped is set when the last stop
+ * found the device already reset and so had no DMA to stop.
  */
 struct intel_wifi_trans_gen1 {
 	struct intel_wifi_mmio *mmio;
@@ -275,7 +280,14 @@ struct intel_wifi_trans_gen1 {
 	uint8_t hardware_started;
 	uint8_t rf_disabled;
 	uint8_t failed;
+	uint8_t stop_idle_timeouts;
+	uint8_t stop_dma_skipped;
+	uint32_t stop_idle_register;
 };
+
+/* The DMA of a stop that did not report idle in time (stop_idle_timeouts). */
+#define INTEL_WIFI_GEN1_STOP_IDLE_TX	0x01U
+#define INTEL_WIFI_GEN1_STOP_IDLE_RX	0x02U
 
 /* Prepares the transport of a device on its MMIO layer. */
 int drv_intel_wifi_trans_gen1_init(struct intel_wifi_trans_gen1 *gen1, struct intel_wifi_mmio *mmio, const struct intel_wifi_device *device);
@@ -292,6 +304,12 @@ int drv_intel_wifi_trans_gen1_start_hw(struct intel_wifi_trans_gen1 *gen1);
  * Stops the device: the transmit FIFOs and channels, the receive DMA, the
  * interrupts, then the shared stop (master stop and reset).  Every stage runs
  * even after an earlier one failed; the first failure is reported.
+ *
+ * A DMA that does not report idle in time is not a failure once the shared
+ * stop succeeded, since its reset halts the DMA; stop_idle_timeouts records
+ * it for the log.  A device the shared stop already reset (its clock is not
+ * running, so it cannot be held awake) has no DMA left to stop: a retried
+ * stop skips that stage, sets stop_dma_skipped and runs the rest.
  */
 int drv_intel_wifi_trans_gen1_stop_device(struct intel_wifi_trans_gen1 *gen1);
 

@@ -111,6 +111,7 @@ static int iwifi_gen1_clear_persistence(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_enable_msi(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_stop_tx(struct intel_wifi_trans_gen1 *gen1);
 static int iwifi_gen1_stop_rx(struct intel_wifi_trans_gen1 *gen1);
+static void iwifi_gen1_stop_dma(struct intel_wifi_trans_gen1 *gen1, int *first, int *idle_first);
 static void iwifi_gen1_remember(int *first, int result);
 static int iwifi_gen1_nic_config(struct intel_wifi_trans_gen1 *gen1, uint32_t phy_config);
 static int iwifi_gen1_tx_registers(struct intel_wifi_trans_gen1 *gen1);
@@ -276,12 +277,17 @@ drv_intel_wifi_trans_gen1_start_hw(
  * Stops the device.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
- * (_iwl_trans_pcie_stop_device).
+ * (_iwl_trans_pcie_stop_device: the transmit and receive stops report
+ * nothing to it, and the reset follows them), pcie/gen1_2/tx.c
+ * (iwl_pcie_tx_stop_fh: a channel that does not idle is logged only, and a
+ * device that cannot be held awake has its channels left to the reset) and
+ * pcie/gen1_2/rx.c (iwl_pcie_rx_stop).
  */
 int
 drv_intel_wifi_trans_gen1_stop_device(
 	struct intel_wifi_trans_gen1 *gen1)
 {
+	int idle_first;
 	int first;
 	int result;
 
@@ -289,16 +295,28 @@ drv_intel_wifi_trans_gen1_stop_device(
 	if (gen1 == NULL || gen1->mmio == NULL || gen1->device == NULL)
 		return INTEL_WIFI_TRANS_INVALID;
 	first = INTEL_WIFI_TRANS_OK;
+	idle_first = INTEL_WIFI_TRANS_OK;
 	gen1->last_wait = INTEL_WIFI_GEN1_WAIT_NONE;
+	gen1->stop_idle_timeouts = 0U;
+	gen1->stop_idle_register = 0U;
+	gen1->stop_dma_skipped = 0U;
 
-	/* The transmit side, then the receive side, with the device awake. */
-	result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
-	if (result == INTEL_WIFI_MMIO_OK) {
-		iwifi_gen1_remember(&first, iwifi_gen1_stop_tx(gen1));
-		iwifi_gen1_remember(&first, iwifi_gen1_stop_rx(gen1));
-		result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+	/*
+	 * Stops the transmit side, then the receive side, with the device
+	 * awake.  A device an earlier stop reset has no clock to hold it awake
+	 * by and no DMA running: the stage is skipped, not failed, so that a
+	 * stop retried after a failure can still finish.
+	 */
+	if (!gen1->mmio->apm_ready) {
+		gen1->stop_dma_skipped = 1U;
+	} else {
+		result = drv_intel_wifi_mmio_wake_hold(gen1->mmio);
+		if (result == INTEL_WIFI_MMIO_OK) {
+			iwifi_gen1_stop_dma(gen1, &first, &idle_first);
+			result = drv_intel_wifi_mmio_wake_release(gen1->mmio);
+		}
+		iwifi_gen1_remember(&first, drv_intel_wifi_trans_gen1_from_mmio(result));
 	}
-	iwifi_gen1_remember(&first, drv_intel_wifi_trans_gen1_from_mmio(result));
 
 	/* Interrupts off and acknowledged. */
 	iwifi_gen1_remember(&first,
@@ -310,7 +328,15 @@ drv_intel_wifi_trans_gen1_stop_device(
 
 	/* The shared stop: bus master off, power down, reset. */
 	result = drv_intel_wifi_mmio_stop(gen1->mmio);
-	iwifi_gen1_remember(&first, drv_intel_wifi_trans_gen1_from_mmio(result));
+	result = drv_intel_wifi_trans_gen1_from_mmio(result);
+
+	/*
+	 * A DMA that did not report idle counts as a failure only when the
+	 * reset that would have halted it failed too.
+	 */
+	if (result != INTEL_WIFI_TRANS_OK)
+		iwifi_gen1_remember(&first, idle_first);
+	iwifi_gen1_remember(&first, result);
 
 	/* Reports the first failure; the receive side starts again with the device. */
 	gen1->hardware_started = 0U;
@@ -923,6 +949,42 @@ iwifi_gen1_stop_rx(
 			       INTEL_WIFI_GEN1_RX_IDLE,
 			       IWIFI_GEN1_RX_IDLE_TIMEOUT_US,
 			       INTEL_WIFI_GEN1_WAIT_RX_IDLE);
+}
+
+/*
+ * Stops the transmit and the receive DMA of a device held awake.  A wait for
+ * idle that runs out goes to idle_first and is recorded in
+ * stop_idle_timeouts; any other failure goes to first.
+ */
+static void
+iwifi_gen1_stop_dma(
+	struct intel_wifi_trans_gen1 *gen1,
+	int *first,
+	int *idle_first)
+{
+	int result;
+
+	/* Stops the transmit channels; a channel still busy is noted. */
+	result = iwifi_gen1_stop_tx(gen1);
+	if (result == INTEL_WIFI_TRANS_TIMEOUT) {
+		gen1->stop_idle_timeouts |= INTEL_WIFI_GEN1_STOP_IDLE_TX;
+		gen1->stop_idle_register = gen1->last_register;
+		iwifi_gen1_remember(idle_first, result);
+	} else {
+		iwifi_gen1_remember(first, result);
+	}
+
+	/* Stops the receive DMA; a DMA still busy is noted. */
+	result = iwifi_gen1_stop_rx(gen1);
+	if (result == INTEL_WIFI_TRANS_TIMEOUT) {
+		/* The transmit side's register is kept when both ran out. */
+		if (gen1->stop_idle_timeouts == 0U)
+			gen1->stop_idle_register = gen1->last_register;
+		gen1->stop_idle_timeouts |= INTEL_WIFI_GEN1_STOP_IDLE_RX;
+		iwifi_gen1_remember(idle_first, result);
+	} else {
+		iwifi_gen1_remember(first, result);
+	}
 }
 
 /*
