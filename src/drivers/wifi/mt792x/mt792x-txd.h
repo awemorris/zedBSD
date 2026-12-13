@@ -91,6 +91,8 @@ struct mt792x_txfree_entry {
 
 /*
  * A cursor over one TX-free notice; frame points into the caller's buffer.
+ * header_status and header_count hold the last connac3 "header" word of
+ * the current pair (0 until one is read and after each pair word).
  */
 struct mt792x_txfree_cursor {
 	enum mt792x_gen gen;
@@ -104,13 +106,31 @@ struct mt792x_txfree_cursor {
 	uint8_t pending_second;
 	uint8_t reserved2;
 	uint16_t second_token;
+	uint8_t header_status;
+	uint8_t header_count;
+	uint8_t reserved3[2];
 };
 
 /*
  * Writes a TXD.  The packet format is "cut-through" (the chip fetches the
  * frame through the TXP), the header format 802.11.  Returns 0; EINVAL for
  * NULL, tid above 7, a header length that is odd, zero or above
- * frame_length, sequence above 4095; ENOTSUP for connac3 until it is built.
+ * frame_length, sequence above 4095, or (connac3) rate_code above 63 with
+ * fixed_rate.
+ *
+ * Connac3 words: 0 = frame_length + 32 (bits 15:0), format 0 (24:23),
+ * queue (31:25: the enum mt792x_txq value); 1 = wcid (11:0), band (13:12:
+ * band_index, 0 when band_index is MT792X_BAND_INDEX_AUTO), header format
+ * 2 (15:14), header_length / 2 (20:16), tid (24:21), own_mac_index (30:25),
+ * fixed_rate (31); 2 = frame type (5:4), subtype (3:0); 3 = remaining
+ * tries 15 (15:11), protect (1), multicast (4), BA disabled (28) with
+ * fixed_rate, set_sequence: sequence valid (31) and sequence (27:16);
+ * 4, 5, 7 = 0; 6 = "DAS" (2), MSDU count 1 (9:4), "DIS_MAT" (3),
+ * rate_code (21:16) with fixed_rate.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac3_mac.h (MT_TXD*_*) and mt7925/mac.c
+ * (mt7925_mac_write_txwi, mt7925_mac_write_txwi_80211).
  */
 int drv_mt792x_txd_build(enum mt792x_gen gen,
 	const struct mt792x_txd_request *request, uint8_t txd[MT792X_TXD_SIZE]);
@@ -120,8 +140,12 @@ int drv_mt792x_txd_build(enum mt792x_gen gen,
  * pointer blocks {le32 buf0, le16 len0, le16 len1, le32 buf1}): the first
  * MSDU ID is the token with its valid bit (bit 15), the first buffer the
  * frame's address and length with the last bit (bit 15); everything else
- * 0.  Returns 0; EINVAL for NULL, token 0 or above 0x7fff, length 0 or
- * above 0xfff.
+ * 0.  The same on both generations.  Returns 0; EINVAL for NULL, token 0
+ * or above 0x7fff, length 0 or above 0xfff.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mac.c (mt76_connac_write_hw_txp) and mt7925/pci_mac.c
+ * (mt7925e_tx_prepare_skb).
  */
 int drv_mt792x_txp_build(enum mt792x_gen gen, uint16_t token, uint32_t address,
 	uint16_t length, uint8_t txp[MT792X_TXP_SIZE]);
@@ -152,8 +176,39 @@ int drv_mt792x_txfree_begin(enum mt792x_gen gen, const uint8_t *frame,
  * error: the notice is then short and the caller counts it); EINVAL for
  * NULL.  Token 0x7fff (connac3 "invalid") is
  * skipped.
+ *
+ * Connac3 words after the pair word: bit 31 set: a pair word (wcid bits
+ * 23:12; clears header_status and header_count); bit 30 set: a header word
+ * (status bits 29:28, tries bits 27:24), stored in the cursor, neither
+ * returned nor counted; otherwise two MSDU IDs (bits 14:0 and 29:15), each
+ * returned in turn (0x7fff skipped and not counted) with entry->status =
+ * header_status and entry->tx_count = header_count.  Whether the header's
+ * status means "acknowledged" when 0 is unverified (the reference only
+ * counts it as failed when nonzero).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mac.c (mt7925_mac_tx_free).
  */
 int drv_mt792x_txfree_next(struct mt792x_txfree_cursor *cursor,
 	struct mt792x_txfree_entry *entry);
+
+/*
+ * The rate_code of a fixed-rate frame sent at one legacy rate.  rate_index
+ * is the rate's bit in the legacy rate order of struct
+ * wlan_link_capabilities (0..11: 1, 2, 5.5, 11, 6, 9, 12, 18, 24, 36, 48,
+ * 54 Mbit/s).  Connac2: the rate word (mode bits 9:6, CCK 0 or OFDM 1;
+ * index bits 5:0): 0x0000, 0x0001, 0x0002, 0x0003, 0x004b, 0x004f,
+ * 0x004a, 0x004e, 0x0049, 0x004d, 0x0048, 0x004c.  Connac3: the index of
+ * the fixed-rate table the firmware start fills with the same 12 rates in
+ * the same order from entry 11: 11 + rate_index.  Returns 0xffff for an
+ * unknown generation or a rate_index above 11.  Pure.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mac80211.c (mt76_rates), mt76.h (MT_PHY_TYPE_CCK, MT_PHY_TYPE_OFDM),
+ * mt792x.h (MT792x_BASIC_RATES_TBL) and mt7925/init.c
+ * (mt7925_mac_init_basic_rates).
+ */
+uint16_t drv_mt792x_txd_legacy_rate_code(enum mt792x_gen gen,
+	unsigned int rate_index);
 
 #endif

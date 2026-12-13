@@ -2171,3 +2171,17 @@ edca_info_check(
 	/* Succeeded: the description is in range. */
 	return 0;
 }
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns 0 to say the operation is not available yet.
+ */
+int
+drv_mt792x_cmd_sta_ba_needs_wtbl(
+	enum mt792x_gen gen)
+{
+	(void)gen;
+
+	return 0;
+}

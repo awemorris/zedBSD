@@ -101,6 +101,26 @@ enum mt792x_mcu_event_kind {
 	MT792X_MCU_EVENT_LEGACY_UNSOLICITED = 3
 };
 
+/*
+ * What an unsolicited event means, independent of the generation's event
+ * numbers (drv_mt792x_mcu_event_identify()).
+ */
+enum mt792x_mcu_event_id {
+	MT792X_MCU_EVENT_ID_OTHER = 0,
+	/* The hardware scan of the channel has finished. */
+	MT792X_MCU_EVENT_ID_SCAN_DONE = 1,
+	/* The beacons of a BSS were lost. */
+	MT792X_MCU_EVENT_ID_BEACON_LOSS = 2,
+	/* A remain-on-channel request was granted. */
+	MT792X_MCU_EVENT_ID_ROC_GRANT = 3,
+	/* The firmware crashed and sends its core dump (fatal). */
+	MT792X_MCU_EVENT_ID_CORE_DUMP = 4,
+	/* A firmware debug or log message (counted, dropped). */
+	MT792X_MCU_EVENT_ID_DEBUG = 5,
+	/* A transmit-done or transmit-status report of the MCU (counted). */
+	MT792X_MCU_EVENT_ID_TX_DONE = 6
+};
+
 /* One parsed event; payload points into the caller's frame. */
 struct mt792x_mcu_event {
 	enum mt792x_mcu_event_kind kind;
@@ -176,6 +196,24 @@ int drv_mt792x_mcu_encode(enum mt792x_gen gen,
  */
 int drv_mt792x_mcu_event_parse(enum mt792x_gen gen, const uint8_t *frame,
 	size_t length, struct mt792x_mcu_event *event);
+
+/*
+ * Names an unsolicited event.
+ *
+ * Connac2, kind LEGACY_UNSOLICITED: identifier 0x0d SCAN_DONE, 0x13
+ * BEACON_LOSS, 0xf0 CORE_DUMP, 0x27 DEBUG, 0x0f TX_DONE; kind
+ * UNI_UNSOLICITED: 0x27 ROC_GRANT.  Connac3, kind UNI_UNSOLICITED only:
+ * 0x0e SCAN_DONE, 0x0c BEACON_LOSS, 0x27 ROC_GRANT, 0x0a CORE_DUMP, 0x04
+ * DEBUG (firmware log), 0x2d TX_DONE.  Everything else, an ANSWER, NULL or
+ * an unknown generation: OTHER.  Pure.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.h (event table, unified event table), mt7921/mcu.c
+ * (mt7921_mcu_rx_unsolicited_event, mt7921_mcu_uni_rx_unsolicited_event)
+ * and mt7925/mcu.c (mt7925_mcu_uni_rx_unsolicited_event).
+ */
+enum mt792x_mcu_event_id drv_mt792x_mcu_event_identify(enum mt792x_gen gen,
+	const struct mt792x_mcu_event *event);
 
 /*
  * Reads a command's answer from its event.

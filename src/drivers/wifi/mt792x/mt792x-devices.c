@@ -213,7 +213,10 @@ static const struct mt792x_remap_layout mt792x_remap_connac2 = {
 	},
 	/* l2_register, l2_window */
 	0U,
-	0U
+	0U,
+	/* l1_restore, reserved_restore */
+	0U,
+	{ 0U, 0U, 0U }
 };
 
 /*
@@ -250,7 +253,10 @@ static const struct mt792x_remap_layout mt792x_remap_connac3 = {
 	},
 	/* l2_register, l2_window */
 	MT792X_REG_REMAP_L2_CONNAC3,
-	MT792X_REMAP_L2_BASE_CONNAC3
+	MT792X_REMAP_L2_BASE_CONNAC3,
+	/* l1_restore, reserved_restore */
+	1U,
+	{ 0U, 0U, 0U }
 };
 
 /*
@@ -509,7 +515,9 @@ static const struct mt792x_device mt792x_devices[] = {
 				0x28U, 0x3aU, 0x60U, 0xdbU, 0x93U, 0x35U, 0x66U, 0x79U,
 				0xfeU, 0xcdU, 0x64U, 0x94U, 0xf7U, 0x1cU, 0xeeU, 0x23U
 			}
-		}
+		},
+		(uint8_t)MT792X_BAND_SINGLE,
+		{ 0U, 0U, 0U }
 	},
 	/* The MT7921: connac2, 80 MHz. */
 	{
@@ -545,7 +553,9 @@ static const struct mt792x_device mt792x_devices[] = {
 				0x4fU, 0xf4U, 0xc2U, 0x1dU, 0x61U, 0x7fU, 0xebU, 0x78U,
 				0xcaU, 0xeaU, 0x74U, 0xc0U, 0x40U, 0xb8U, 0x73U, 0xf6U
 			}
-		}
+		},
+		(uint8_t)MT792X_BAND_SINGLE,
+		{ 0U, 0U, 0U }
 	},
 	/* The MT7922: connac2, 160 MHz. */
 	{
@@ -581,7 +591,9 @@ static const struct mt792x_device mt792x_devices[] = {
 				0x19U, 0xb3U, 0x8eU, 0x6aU, 0xeaU, 0x63U, 0x69U, 0xb2U,
 				0xf9U, 0x39U, 0xcdU, 0x0cU, 0x70U, 0x76U, 0x5fU, 0x5aU
 			}
-		}
+		},
+		(uint8_t)MT792X_BAND_SINGLE,
+		{ 0U, 0U, 0U }
 	},
 	/* The MT7925: connac3, 160 MHz, not enabled until the connac3 stage. */
 	{
@@ -617,7 +629,9 @@ static const struct mt792x_device mt792x_devices[] = {
 				0x33U, 0xe8U, 0xa2U, 0xb0U, 0x87U, 0x52U, 0x55U, 0xc9U,
 				0x15U, 0x86U, 0x60U, 0xfaU, 0xd3U, 0xabU, 0xeeU, 0xb3U
 			}
-		}
+		},
+		(uint8_t)MT792X_BAND_AUTO,
+		{ 0U, 0U, 0U }
 	},
 	/*
 	 * The MT7927: connac3, advertised at 160 MHz although the chip reaches
@@ -640,7 +654,9 @@ static const struct mt792x_device mt792x_devices[] = {
 		&mt792x_remap_connac3,
 		MT792X_RINGS_MT7927,
 		{ "mediatek/mt7927/WIFI_RAM_CODE_MT6639_2_1.bin", 0U, { 0U } },
-		{ "mediatek/mt7927/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin", 0U, { 0U } }
+		{ "mediatek/mt7927/WIFI_MT6639_PATCH_MCU_2_1_hdr.bin", 0U, { 0U } },
+		(uint8_t)MT792X_BAND_DBDC,
+		{ 0U, 0U, 0U }
 	}
 };
 
@@ -872,4 +888,34 @@ describe_fail(
 
 	/* The line does not fit the buffer. */
 	return ENOBUFS;
+}
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns MT792X_BAND_INDEX_AUTO to say the operation is not available yet.
+ */
+uint8_t
+drv_mt792x_devices_band_index(
+	const struct mt792x_device *row,
+	uint8_t wlan_band)
+{
+	(void)row;
+	(void)wlan_band;
+
+	return MT792X_BAND_INDEX_AUTO;
+}
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns 0 to say the operation is not available yet.
+ */
+uint32_t
+drv_mt792x_devices_rx_band_mask(
+	const struct mt792x_device *row)
+{
+	(void)row;
+
+	return 0U;
 }
