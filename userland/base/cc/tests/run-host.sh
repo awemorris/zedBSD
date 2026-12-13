@@ -12,13 +12,13 @@
 # Every program source of the tools (not the tests) is compiled with the
 # host compiler under AddressSanitizer and UndefinedBehaviorSanitizer into
 # OUTDIR/libzcc.a, without the seven files that hold a main; the programs
-# cc, c89, cpp, as and ld and the test tools are linked into OUTDIR/bin.
+# cc, c89, c99, c17, cpp, as and ld and the test tools are linked into OUTDIR/bin.
 # Each NAME (with or without the "test_" prefix) is tests/unit/test_NAME.c,
 # linked with libzcc.a and the helpers it includes, run with ZCC_HOST_BIN
 # set to OUTDIR/bin, and judged by its last output line.  The last line of
 # this script is "run-host: PASS (N tests, T todo)" or
 # "run-host: FAIL (F failed)".  "all" runs every test except the deferred
-# ones of the later language standards, and builds every tool.
+# ones (none at present), and builds every tool.
 #
 
 set -u
@@ -56,9 +56,8 @@ case $outdir in
 *) outdir=$(pwd)/$outdir ;;
 esac
 
-# The tests of the C99 and C17 back ends and preprocessor run only once
-# those standards are supported; "all" leaves them out.
-deferred="pp_c99 a64_c17 rv_c17"
+# Tests "all" leaves out (none now: an unwritten test only counts as TODO).
+deferred=""
 
 mains="driver/ccd_main.c driver/ccd_c89.c driver/ccd_c99.c driver/ccd_c17.c cpp/pp_main.c as/as_main.c ld/ld_main.c"
 
@@ -102,6 +101,8 @@ link_program() {
 }
 link_program cc driver_ccd_main.o &&
 link_program c89 driver_ccd_c89.o &&
+link_program c99 driver_ccd_c99.o &&
+link_program c17 driver_ccd_c17.o &&
 link_program cpp cpp_pp_main.o &&
 link_program as as_as_main.o &&
 link_program ld ld_ld_main.o

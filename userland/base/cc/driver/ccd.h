@@ -121,6 +121,7 @@ struct ccd_options {
 	int no_start_files;		/* -nostartfiles or -nostdlib */
 	int no_default_libraries;	/* -nodefaultlibs or -nostdlib */
 	int allow_bool;			/* _Bool accepted as an extension in C89 mode; 1 by default */
+	int shared_code;		/* -fPIC or -fpic last (not cancelled by a later -fno-pic or -fno-PIC), or -G or -shared: the objects may go into a shared object, so a _Thread_local access uses the general-dynamic model (ir_module.may_be_shared); 0 by default */
 	int verbose;			/* -v */
 	enum ccd_dependencies dependencies;
 	int dependency_phony;		/* -MP */
