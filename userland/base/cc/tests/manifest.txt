@@ -372,6 +372,7 @@ tests/unit/test_pp_macro.c
 tests/unit/test_pp_out.c
 tests/unit/test_ppc_dec.c
 tests/unit/test_ppc_enc.c
+tests/unit/test_ppc_isel.c
 tests/unit/test_ppc_link.c
 tests/unit/test_rv_abi.c
 tests/unit/test_rv_c17.c
