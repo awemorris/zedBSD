@@ -13,7 +13,7 @@ typedef __PTRDIFF_TYPE__ ptrdiff_t;
 #ifndef __cplusplus
 typedef __WCHAR_TYPE__ wchar_t;
 #endif
-typedef union { long long integer; double floating; void *pointer; } max_align_t;
+typedef union { long long integer; long double floating; void *pointer; } max_align_t;
 
 #ifndef NULL
 #define NULL ((void *)0)

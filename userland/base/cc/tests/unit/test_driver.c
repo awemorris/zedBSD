@@ -567,7 +567,7 @@ test_parse_traditional(void)
 
 	/* The kinds of link and the flags that change nothing: no operand is made by them. */
 	session_start(&session, CCD_UTILITY_CC);
-	status = session_parse(&session, "-static -fPIC -ffreestanding -fno-builtin -mno-red-zone -m64 -march=x86-64 -mtune=generic -Wextra -Wno-unused a.c");
+	status = session_parse(&session, "-static -fPIC -ffreestanding -fno-builtin -mno-red-zone -m64 --target x86_64 -march=x86-64 -mtune=generic -Wextra -Wno-unused a.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(session.options.link_kind, CCD_LINK_STATIC);
 	CHECK_U64(session.options.operands.count, 1);
@@ -809,6 +809,129 @@ test_usage_errors(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -lm a.c");
 }
 
+/* Checks the CPU options: arm64 and riscv64 take what their code runs on, every other target takes any value. */
+static void
+test_cpu_options(void)
+{
+	struct session session;
+	int status;
+
+	/* Values the arm64 and riscv64 code runs on, in either order against --target, and -mtune= of any value. */
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8.2-a+crypto a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv9-a a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8.9-a a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv9.5-a a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a+crc+aes a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=cortex-a72 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv9-a+sve2-aes+crypto a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=cortex-a76+rcpc+dotprod a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc_sstc a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc_xtheadba a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc_zicsr2p0_zifencei2p0 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64imafdp a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64i9p9mafd a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=cortex-a76+crc a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=generic a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=neoverse-n1 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mtune=anything a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mtune=cortex-a8 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64imafdc a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64g_zba_zbb a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64imafd a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64i2p1mafdc a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64imafdc_zicsr_zifencei a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gcv a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64g2p0 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=sifive-u74 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=generic-rv64 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=spacemit-x60 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mtune=anything a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -march=x86-64 -mcpu=whatever -mtune=x a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -march=rv64gc --target riscv64 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -mcpu=cortex-a72 --target arm64 a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=generic-rv64 -march=rv64gc -march=rv64imafdc a.c");
+
+	/* Values the code does not run on, or that are not of the target at all. */
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=rv64gc a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv7-a a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a+nofp a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a+nosimd a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a+crc+nofp a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a+ a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a++crc a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a+CRC a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a+A a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8.10-a a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv9.6-a a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march= a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-ax a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=cortex-a8 a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=native a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=sifive-u74 a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=cortex-a72+nofp a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=cortex-a72+ a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=cortex-a7 a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcpu=cortex-a72x a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv32gc a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv60gc a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64e a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64imac a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64ima a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64imafc a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64imadc a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64iafdc a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64imfdc a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64i a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=RV64GC a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc_ a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64g__zba a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64g_abc a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc+x a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march= a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64 a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=armv8-a a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=cortex-a72 a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=generic a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=native a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=sifive-u74+c a.c", "CPU");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -march=armv8-a -march=rv64gc a.c", "architecture");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -march=rv64gc -march=rv64ima a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcpu=sifive-u74 -mcpu=nosuch a.c", "CPU");
+
+	/* The message names the option, the value and the target. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target riscv64 -march=rv64imac a.c");
+	CHECK_I64(status, -1);
+	CHECK_I64(session_log_has(&session, "-march=rv64imac"), 1);
+	CHECK_I64(session_log_has(&session, "riscv64"), 1);
+	CHECK_I64(session.diag.error_count, 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target arm64 -mcpu=native a.c");
+	CHECK_I64(status, -1);
+	CHECK_I64(session_log_has(&session, "-mcpu=native"), 1);
+	CHECK_I64(session_log_has(&session, "arm64"), 1);
+	CHECK_I64(session.diag.error_count, 1);
+	session_stop(&session);
+
+	/* Every bad value is reported, not only the first. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target arm64 -march=armv7-a -mcpu=native a.c");
+	CHECK_I64(status, -1);
+	CHECK_I64(session.diag.error_count, 2);
+	session_stop(&session);
+
+	/* The target is not changed and no feature is set by the values. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "--sysroot=/s --target riscv64 -march=rv64gc -mcpu=sifive-u74 a.c");
+	CHECK_I64(status, 0);
+	CHECK(session.options.target == &zc_target_riscv64);
+	CHECK_U64(session.options.features, 0);
+	session_stop(&session);
+}
+
 /* Checks the defaults of c89 and the difference between it and cc. */
 static void
 test_c89_defaults(void)
@@ -912,6 +1035,10 @@ test_sysroot_required(void)
 	CHECK_I64(status, -1);
 	CHECK_I64(session_log_has(&session, "--sysroot is required"), 1);
 	session_stop(&session);
+
+	/* A cross target is refused without --sysroot as well, whatever this host's CPU is. */
+	expect_usage_error(CCD_UTILITY_CC, "--target arm64 -c a.c", "--sysroot is required");
+	expect_usage_error(CCD_UTILITY_CC, "--target riscv64 -c a.c", "--sysroot is required");
 
 	/* With it the command is accepted and the sysroot is kept as given. */
 	session_start(&session, CCD_UTILITY_CC);
@@ -1969,6 +2096,7 @@ main(void)
 	test_parse_operand_order();
 	test_parse_traditional();
 	test_usage_errors();
+	test_cpu_options();
 	test_c89_defaults();
 	test_std_c99_reserved();
 	test_sysroot_required();

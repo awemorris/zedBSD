@@ -7,7 +7,9 @@
 
 /*
  * The irrun tool: reads an IR text file, verifies it and runs it in the
- * interpreter.  Usage: irrun [--target NAME] FILE.ir [ARG...].  The last line
+ * interpreter.  Usage: irrun [--target NAME] [--lower] FILE.ir [ARG...].  With
+ * --lower the operations the target cannot do in instructions are first
+ * rewritten into calls of runtime functions.  The last line
  * of output is "irrun: exit N", "irrun: abort", "irrun: trap MESSAGE" or
  * "irrun: limit MESSAGE"; the exit status is 0 for EXIT, 1 otherwise, and 2
  * when the file cannot be read, parsed or verified.
@@ -59,6 +61,7 @@ main(
 	const struct zc_target *target;
 	const char *text;
 	int first;
+	int lower;
 	int error;
 	int parsed;
 	int verified;
@@ -83,9 +86,16 @@ main(
 		first += 2;
 	}
 
+	/* Takes the optional switch that lowers the module before it runs. */
+	lower = 0;
+	if (argc > first && strcmp(argv[first], "--lower") == 0) {
+		lower = 1;
+		first += 1;
+	}
+
 	/* The file name is required. */
 	if (argc <= first) {
-		fprintf(stderr, "usage: irrun [--target NAME] FILE.ir [ARG...]\n");
+		fprintf(stderr, "usage: irrun [--target NAME] [--lower] FILE.ir [ARG...]\n");
 		return 2;
 	}
 
@@ -117,6 +127,19 @@ main(
 		ir_module_free(&module);
 		zc_buf_free(&contents);
 		return 2;
+	}
+
+	/* Rewrites what the target cannot do in instructions, when asked, and checks the module again. */
+	if (lower != 0) {
+		status = ir_lower_run(&module);
+		if (status == 0)
+			status = ir_verify(&module, &diag);
+
+		if (status != 0) {
+			ir_module_free(&module);
+			zc_buf_free(&contents);
+			return 2;
+		}
 	}
 
 	/* Runs the program with FILE.ir and the arguments as its argv. */
