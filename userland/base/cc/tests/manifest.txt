@@ -335,7 +335,9 @@ tests/unit/test_fe_vla_gen.c
 tests/unit/test_gen_expr.c
 tests/unit/test_i386_abi.c
 tests/unit/test_i386_dec.c
+tests/unit/test_i386_emit.c
 tests/unit/test_i386_enc.c
+tests/unit/test_i386_frame.c
 tests/unit/test_i386_fp.c
 tests/unit/test_i386_isel.c
 tests/unit/test_i386_link.c
