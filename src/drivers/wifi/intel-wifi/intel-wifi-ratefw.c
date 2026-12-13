@@ -13,10 +13,13 @@
  * are known, or for a link without HT, it offers only the access point's
  * legacy rates at 20 MHz.  From the link's capabilities it offers the
  * link's mode, the MCS each stream may use, short guard interval where both
- * ends allow it, and LDPC and STBC where both ends support them.  Until the
- * link is authorized the width stays 20 MHz; the driver sends the
- * configuration again with the link's width once it is.  A-MSDU is never
- * offered (the maximum MPDU length stays 0).
+ * ends allow it, and LDPC and STBC where both ends support them.  An HE
+ * link offers no short guard interval (the firmware picks the guard
+ * interval and LTF size) and takes STBC and LDPC also from the access
+ * point's HE PHY capabilities.  Until the link is authorized the width
+ * stays 20 MHz; the driver sends the configuration again with the link's
+ * width once it is.  A-MSDU is never offered (the maximum MPDU length
+ * stays 0).
  *
  * For VHT and HE the MCS set of a stream is every MCS up to the highest the
  * link's map allows; for HT it is the bitmap of the link's MCS set.
@@ -153,6 +156,9 @@ static uint16_t ratefw_map_he(uint16_t map, unsigned stream);
 
 /* Reads the guard interval and LTF size of an HE rate word; reports a result. */
 static int ratefw_decode_he_guard(uint32_t word, struct intel_wifi_rate *rate);
+
+/* Works out the flags of an HE link: STBC and LDPC, never DCM or STBC at 160 MHz. */
+static uint16_t ratefw_he_flags(const struct wlan_link_capabilities *link, uint8_t chains);
 
 /* Stores a 16-bit little endian value. */
 static void ratefw_put_le16(uint8_t *bytes, uint16_t value);
@@ -322,26 +328,35 @@ drv_intel_wifi_ratefw_config_from_link(
 	else
 		built.mode = INTEL_WIFI_RATEFW_MODE_HE;
 
-	/* Offers the coding both ends support. */
-	if ((link->flags & WLAN_LINK_TX_STBC) != 0U)
-		built.flags |= INTEL_WIFI_RATEFW_FLAG_STBC;
-	if ((link->flags & WLAN_LINK_LDPC) != 0U)
-		built.flags |= INTEL_WIFI_RATEFW_FLAG_LDPC;
-
 	/*
-	 * Offers the short guard interval at the widths the link allows,
-	 * never at a width above the configured one.
+	 * Offers the coding both ends support.  An HE link leaves the guard
+	 * interval and LTF size to the firmware, so it offers no short guard
+	 * interval bit.
 	 */
-	if ((link->flags & WLAN_LINK_SGI_20) != 0U)
-		built.short_gi_widths |= 0x01U;
-	if ((link->flags & WLAN_LINK_SGI_40) != 0U)
-		built.short_gi_widths |= 0x02U;
-	if ((link->flags & WLAN_LINK_SGI_80) != 0U)
-		built.short_gi_widths |= 0x04U;
-	if ((link->flags & WLAN_LINK_SGI_160) != 0U)
-		built.short_gi_widths |= 0x08U;
-	mask = (uint16_t)((1U << (width + 1U)) - 1U);
-	built.short_gi_widths = (uint8_t)(built.short_gi_widths & mask);
+	if (link->mode == WLAN_LINK_HE) {
+		built.flags = ratefw_he_flags(link, chains);
+		built.short_gi_widths = 0U;
+	} else {
+		if ((link->flags & WLAN_LINK_TX_STBC) != 0U)
+			built.flags |= INTEL_WIFI_RATEFW_FLAG_STBC;
+		if ((link->flags & WLAN_LINK_LDPC) != 0U)
+			built.flags |= INTEL_WIFI_RATEFW_FLAG_LDPC;
+
+		/*
+		 * Offers the short guard interval at the widths the link
+		 * allows, never at a width above the configured one.
+		 */
+		if ((link->flags & WLAN_LINK_SGI_20) != 0U)
+			built.short_gi_widths |= 0x01U;
+		if ((link->flags & WLAN_LINK_SGI_40) != 0U)
+			built.short_gi_widths |= 0x02U;
+		if ((link->flags & WLAN_LINK_SGI_80) != 0U)
+			built.short_gi_widths |= 0x04U;
+		if ((link->flags & WLAN_LINK_SGI_160) != 0U)
+			built.short_gi_widths |= 0x08U;
+		mask = (uint16_t)((1U << (width + 1U)) - 1U);
+		built.short_gi_widths = (uint8_t)(built.short_gi_widths & mask);
+	}
 
 	/*
 	 * Fills the MCS sets of the streams in use.  The 160 MHz group is
@@ -704,6 +719,58 @@ ratefw_decode_he_guard(
 	rate->guard_ns = (uint16_t)guard;
 	rate->he_ltf = (uint8_t)ltf;
 	return INTEL_WIFI_RATEFW_OK;
+}
+
+/*
+ * The bits of the access point's HE PHY Capabilities the flags read.
+ *
+ * Values referenced: Linux 7.2 include/linux/ieee80211-he.h
+ * (IEEE80211_HE_PHY_CAP1_LDPC_CODING_IN_PAYLOAD,
+ * IEEE80211_HE_PHY_CAP2_STBC_RX_UNDER_80MHZ).
+ */
+#define RATEFW_HE_PHY_LDPC_BYTE 1U
+#define RATEFW_HE_PHY_LDPC_BIT 0x20U
+#define RATEFW_HE_PHY_STBC_BYTE 2U
+#define RATEFW_HE_PHY_STBC_BIT 0x08U
+
+/*
+ * Works out the flags of an HE link.
+ *
+ * STBC needs both chains and either the common HT/VHT STBC of the link or
+ * the access point's HE STBC reception at 80 MHz and below.  LDPC is
+ * offered when the link has it or the access point's HE PHY decodes it.
+ * STBC at 160 MHz and DCM are never offered: the radio does not claim them.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/
+ * rs-fw.c (rs_fw_get_config_flags: STBC needs two chains, LDPC from the
+ * HT, VHT and HE capabilities; rs_fw_sgi_cw_support gives an HE station no
+ * short guard interval).
+ */
+static uint16_t
+ratefw_he_flags(
+	const struct wlan_link_capabilities *link,
+	uint8_t chains)
+{
+	uint16_t flags;
+
+	flags = 0U;
+
+	/* STBC: two chains, and the link or the access point's HE reception. */
+	if ((chains & INTEL_WIFI_RATEFW_CHAIN_A) != 0U &&
+	    (chains & INTEL_WIFI_RATEFW_CHAIN_B) != 0U &&
+	    ((link->flags & WLAN_LINK_TX_STBC) != 0U ||
+	     (link->he_phy_capabilities[RATEFW_HE_PHY_STBC_BYTE] & RATEFW_HE_PHY_STBC_BIT) != 0U)) {
+		flags |= INTEL_WIFI_RATEFW_FLAG_STBC;
+	}
+
+	/* LDPC: the link or the access point's HE PHY. */
+	if ((link->flags & WLAN_LINK_LDPC) != 0U ||
+	    (link->he_phy_capabilities[RATEFW_HE_PHY_LDPC_BYTE] & RATEFW_HE_PHY_LDPC_BIT) != 0U) {
+		flags |= INTEL_WIFI_RATEFW_FLAG_LDPC;
+	}
+
+	/* Succeeded: the flags of the HE link. */
+	return flags;
 }
 
 /* Stores a 16-bit little endian value. */
