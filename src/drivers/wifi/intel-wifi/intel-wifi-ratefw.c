@@ -16,10 +16,10 @@
  * ends allow it, and LDPC and STBC where both ends support them.  An HE
  * link offers no short guard interval (the firmware picks the guard
  * interval and LTF size) and takes STBC and LDPC also from the access
- * point's HE PHY capabilities.  Until the
- * link is authorized the width stays 20 MHz; the driver sends the
- * configuration again with the link's width once it is.  A-MSDU is never
- * offered (the maximum MPDU length stays 0).
+ * point's HE PHY capabilities.  Until the link is authorized the width
+ * stays 20 MHz; the driver sends the configuration again with the link's
+ * width once it is.  A-MSDU is never offered (the maximum MPDU length
+ * stays 0).
  *
  * For VHT and HE the MCS set of a stream is every MCS up to the highest the
  * link's map allows; for HT it is the bitmap of the link's MCS set.
