@@ -35,6 +35,13 @@
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
+#include "lib/zc.h"
+#include "lib/zc_obj.h"
+#include "lib/zc_target.h"
+#include "ir/ir.h"
+#include "cg/cg.h"
+#include "as/as.h"
+#include "ppc/ppc.h"
 #include "tests/ppcdec.h"
 
 /* The most characters of the text of one instruction, with its terminator. */
@@ -997,25 +1004,25 @@ static const struct dec_vector dec_vectors[] = {
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 20, BI/crbA 3, xo 528, LK 0" },
 	{ 0x4E830421UL, DEC_BOTH, "bcctrl\t20, 3",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 20, BI/crbA 3, xo 528, LK 1" },
-	{ 0x4D800420UL, DEC_BOTH, "bltctr",
+	{ 0x4D800420UL, DEC_BOTH, "bcctr\t12, 0",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 12, BI/crbA 0, xo 528, LK 0" },
-	{ 0x4C800420UL, DEC_BOTH, "bgectr",
+	{ 0x4C800420UL, DEC_BOTH, "bcctr\t4, 0",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 4, BI/crbA 0, xo 528, LK 0" },
-	{ 0x4D810420UL, DEC_BOTH, "bgtctr",
+	{ 0x4D810420UL, DEC_BOTH, "bcctr\t12, 1",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 12, BI/crbA 1, xo 528, LK 0" },
-	{ 0x4C810420UL, DEC_BOTH, "blectr",
+	{ 0x4C810420UL, DEC_BOTH, "bcctr\t4, 1",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 4, BI/crbA 1, xo 528, LK 0" },
-	{ 0x4D820420UL, DEC_BOTH, "beqctr",
+	{ 0x4D820420UL, DEC_BOTH, "bcctr\t12, 2",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 12, BI/crbA 2, xo 528, LK 0" },
-	{ 0x4C820420UL, DEC_BOTH, "bnectr",
+	{ 0x4C820420UL, DEC_BOTH, "bcctr\t4, 2",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 4, BI/crbA 2, xo 528, LK 0" },
-	{ 0x4D830420UL, DEC_BOTH, "bunctr",
+	{ 0x4D830420UL, DEC_BOTH, "bcctr\t12, 3",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 12, BI/crbA 3, xo 528, LK 0" },
-	{ 0x4C830420UL, DEC_BOTH, "bnuctr",
+	{ 0x4C830420UL, DEC_BOTH, "bcctr\t4, 3",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 4, BI/crbA 3, xo 528, LK 0" },
-	{ 0x4D990420UL, DEC_BOTH, "bgtctr\t%cr6",
+	{ 0x4D990420UL, DEC_BOTH, "bcctr\t12, 25",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 12, BI/crbA 25, xo 528, LK 0" },
-	{ 0x4C940420UL, DEC_BOTH, "bgectr\t%cr5",
+	{ 0x4C940420UL, DEC_BOTH, "bcctr\t4, 20",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 4, BI/crbA 20, xo 528, LK 0" },
 	{ 0x4D820421UL, DEC_BOTH, "bcctrl\t12, 2",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 12, BI/crbA 2, xo 528, LK 1" },
@@ -1476,9 +1483,9 @@ static const struct simplified_vector simplified_vectors[] = {
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 20, BI/crbA 1, xo 528, LK 1" },
 	{ 0x4EA00420UL, "bcctr\t21, 0", "bcctr\t21, 0",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 21, BI/crbA 0, xo 528, LK 0" },
-	{ 0x4D820420UL, "beqctr", "beqctr",
+	{ 0x4D820420UL, "bcctr\t12, 2", "bcctr\t12, 2",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 12, BI/crbA 2, xo 528, LK 0" },
-	{ 0x4C8A0420UL, "bnectr\t%cr2", "bnectr\t%cr2",
+	{ 0x4C8A0420UL, "bcctr\t4, 10", "bcctr\t4, 10",
 	  "[PEM32] 8-24 bcctrx: opcd 19, BO/crbD 4, BI/crbA 10, xo 528, LK 0" },
 	{ 0x7C6102A6UL, "mfxer\t%r3", "mfxer\t%r3",
 	  "[PEM32] 8-127 mfspr: opcd 31, rt/rs 3, spr/tbr 1 (field halves swapped: 1||0 = 0x20), xo 339" },
@@ -2118,6 +2125,118 @@ static const struct refused_word refused_words[] = {
 	{ 0, NULL }
 };
 
+/* How many random instructions the round trip of each mode builds. */
+#define ROUNDTRIP_CASES		200000UL
+
+/* How many random words the byte round trip decodes in each mode. */
+#define ROUNDTRIP_WORD_CASES	600000UL
+
+/* How many forms the round trip builds at most. */
+#define RT_FORM_MAX		1024
+
+/* How many failures the round trip prints in full. */
+#define RT_REPORT_LIMIT		12UL
+
+/* How many distinct mnemonics the byte round trip tells apart at most. */
+#define RT_NAME_MAX		512
+
+/* The length of a mnemonic with its record dot, with the terminator. */
+#define RT_NAME_SIZE		16
+
+/*
+ * What kind of operand a form takes at one place.
+ *
+ * Each kind is drawn at random within the range the manual gives the field.
+ */
+enum rt_kind {
+	RTK_NONE,		/* no operand */
+	RTK_R,			/* a general register, any of 0 to 31 */
+	RTK_A,			/* a general register used as rA: r0 is drawn more often */
+	RTK_F,			/* a floating-point register */
+	RTK_CR,			/* a condition register field, written %crN */
+	RTK_SI,			/* a signed 16-bit immediate */
+	RTK_UI,			/* an unsigned 16-bit immediate */
+	RTK_NSI,		/* the value of subi: the negative of a signed 16-bit immediate */
+	RTK_U5,			/* a 5-bit number: shift, mask bound, BO, BI, TO, bit of the condition register */
+	RTK_U6,			/* a 6-bit number: a doubleword shift or mask bound */
+	RTK_U8,			/* an 8-bit mask: the CRM of mtcrf, the FM of mtfsf */
+	RTK_SPR,		/* a special-purpose register number */
+	RTK_L,			/* the L bit of a compare: 0, and 1 in the 64-bit mode */
+	RTK_SYNCL,		/* the L field of sync: 0, and 1 in the 64-bit mode */
+	RTK_MEM,		/* a displacement and a base register */
+	RTK_MEMDS,		/* a displacement that is a multiple of 4 and a base register */
+	RTK_REL14,		/* a conditional branch target: bytes from the instruction, a multiple of 4 */
+	RTK_REL24,		/* an unconditional branch target */
+	RTK_ABS14,		/* an absolute conditional branch target: a signed address, a multiple of 4 */
+	RTK_ABS24		/* an absolute unconditional branch target */
+};
+
+/* Form flags. */
+#define RTF_64		0x01U	/* the instruction exists only in the 64-bit architecture */
+#define RTF_UPDATE_LOAD	0x02U	/* a load with update: rA is not r0 and not rD */
+#define RTF_UPDATE_STORE 0x04U	/* a store with update: rA is not r0 */
+#define RTF_CTR		0x08U	/* bcctr: the BO field does not decrement the count register */
+#define RTF_EXTLWI	0x10U	/* extlwi: n in 1 to 32 and b in 0 to 32 - n */
+
+/*
+ * One form of instruction the round trip builds: a mnemonic as the assembler's
+ * documentation lists it and the kind of each operand in the order written.
+ */
+struct rt_form {
+	char mnemonic[RT_NAME_SIZE];
+	unsigned flags;
+	unsigned char kind[5];
+};
+
+/* The state of the generator that drives the round trips: a fixed seed, so a failure repeats. */
+static uint32_t rt_state;
+
+/* How many instructions were built, how many came back as another text or word, and how many the encoder refused. */
+static unsigned long rt_cases;
+static unsigned long rt_mismatches;
+static unsigned long rt_refused;
+
+/* The forms of the round trip of the mode being run: built from the instruction list of the manual and of the design of the encoder. */
+static struct rt_form rt_forms[RT_FORM_MAX];
+static unsigned rt_form_count;
+
+/* The mode being run: 1 for the 64-bit mode. */
+static int rt_mode64;
+
+/* The assembler core's targets and operation tables for the round trip: copies of an existing target's description under other names and the hooks of the encoder in each mode. */
+static struct zc_target rt_target_32;
+static struct zc_target rt_target_64;
+static struct as_target_ops rt_ops_32;
+static struct as_target_ops rt_ops_64;
+
+/* Where the assembler's messages go: a scratch file nobody reads. */
+static FILE *rt_diagnostic_stream;
+
+/* The primary opcodes the byte round trip draws from, so that every group of the opcode map is reached. */
+static const unsigned char rt_primary_opcodes[] = {
+	2, 3, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30,
+	31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 53, 54, 55,
+	58, 59, 62, 63
+};
+
+/*
+ * The instructions the decoder reads and the encoder does not write, by mnemonic (the record dot left off).  The compiler and the assembly sources of the tree use none of them; the decoder reads the rest of the opcode map of the manuals so that a word outside the compiler's set is still named.  The byte round trip passes a refusal of exactly these names and fails on any other.
+ *
+ * Values referenced: [PEM32] Appendix A Table A-2 and chapter 8, [PEM64] chapter 8 (the instructions).
+ */
+static const char *const decoder_only_names[] = {
+	"lbzu", "lhzu", "lhau", "lwzu", "stbu", "sthu", "lfsu", "lfdu", "stfsu", "stfdu",
+	"lbzux", "lhzux", "lhaux", "lwzux", "ldux", "lwaux", "stbux", "sthux", "stwux", "stdux",
+	"lfsux", "lfdux", "stfsux", "stfdux", "lwax", "lwbrx", "lhbrx", "stwbrx", "sthbrx", "stfiwx",
+	"addic.", "addme", "subfme", "addo", "addco", "addeo", "addmeo", "addzeo", "subfo", "subfco",
+	"subfeo", "subfmeo", "subfzeo", "nego", "mullwo", "mulldo", "divwo", "divwuo", "divdo", "divduo",
+	"eqv", "orc", "nand", "cntlzw", "cntlzd", "rlwnm", "rldcl", "rldcr", "rldimi", "td",
+	"tdi", "crand", "crandc", "crnand", "crorc", "mcrf", "mcrfs", "mcrxr", "mtfsb0", "mtfsb1",
+	"mtfsfi", "eieio", "dcbf", "dcbst", "dcbt", "dcbtst", "dcbz", "icbi", "fmadds", "fmsubs",
+	"fnmadd", "fnmsub", "fnmadds", "fnmsubs", "fsel", "fsqrt", "fsqrts", "fres", "frsqrte", "fctiw",
+	"fctid", "fnabs", "mftb", "mftbu"
+};
+
 /* Forward declarations. */
 static void check_vector(const struct dec_vector *vector);
 static void check_simplified(const struct simplified_vector *vector);
@@ -2130,6 +2249,30 @@ static void test_dec_mode(void);
 static void test_dec_refusals(void);
 static void test_dec_buffer(void);
 static void test_dec_random_words(void);
+static void test_roundtrip_random_64(void);
+static void test_roundtrip_random_32(void);
+static void test_roundtrip_words(void);
+static void make_roundtrip_ops(void);
+static int assemble_word(int mode64, const char *text, uint32_t *word);
+static uint32_t rt_next(void);
+static uint32_t rt_below(uint32_t limit);
+static int64_t rt_range(int64_t minimum, int64_t maximum);
+static struct ppc_asm_operand rt_register(enum ppc_operand_kind kind, unsigned number);
+static struct ppc_asm_operand rt_constant(int64_t value);
+static struct ppc_asm_operand rt_memory(int64_t displacement, unsigned base);
+static unsigned rt_base_register(void);
+static struct ppc_asm_operand rt_operand(unsigned kind);
+static void add_form(const char *mnemonic, unsigned flags, unsigned kind0, unsigned kind1, unsigned kind2, unsigned kind3, unsigned kind4);
+static void add_record_form(const char *mnemonic, unsigned flags, unsigned kind0, unsigned kind1, unsigned kind2, unsigned kind3, unsigned kind4);
+static void build_forms(void);
+static void adjust_operands(const struct rt_form *form, struct ppc_asm_inst *inst);
+static void report_roundtrip(const char *what, const char *text, uint32_t word, const char *other);
+static void run_roundtrip_case(const struct rt_form *form);
+static void run_roundtrip_random(int mode64, uint32_t seed);
+static int is_decoder_only(const char *text);
+static void note_mnemonic(const char *text, char names[][RT_NAME_SIZE], unsigned *count);
+static uint32_t rt_random_word(void);
+static void run_random_roundtrip_words(int mode64, uint32_t seed);
 
 int
 main(void)
@@ -2143,6 +2286,9 @@ main(void)
 	test_dec_refusals();
 	test_dec_buffer();
 	test_dec_random_words();
+	test_roundtrip_random_64();
+	test_roundtrip_random_32();
+	test_roundtrip_words();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ppc_dec");
@@ -2573,4 +2719,1033 @@ test_dec_random_words(void)
 	CHECK(accepted32 >= 50000UL);
 	printf("random words: %lu words, %lu decoded in the 32-bit mode, %lu in the 64-bit mode\n",
 	       count, accepted32, accepted64);
+}
+
+/*
+ * Fills the targets and the operation tables the assembler core is given in the round trips.
+ */
+static void
+make_roundtrip_ops(void)
+{
+	/* The targets are an existing one's description under other names; no line of the round trip depends on its fields. */
+	memcpy(&rt_target_32, &zc_target_x86_64, sizeof(rt_target_32));
+	rt_target_32.name = "ppc32-test";
+	memcpy(&rt_target_64, &zc_target_x86_64, sizeof(rt_target_64));
+	rt_target_64.name = "ppc64-test";
+
+	/* The 32-bit operation table is the hooks of the encoder with the 32-bit mode's instruction and data hooks. */
+	rt_ops_32.target = &rt_target_32;
+	rt_ops_32.comment_chars = "#";
+	rt_ops_32.instruction = p32_as_instruction;
+	rt_ops_32.apply_fixup = ppc_as_apply_fixup;
+	rt_ops_32.modifier = ppc_as_modifier;
+	rt_ops_32.directive = ppc_as_directive;
+	rt_ops_32.data_reloc = p32_as_data_reloc;
+	rt_ops_32.fill_code = ppc_as_fill_code;
+
+	/* The 64-bit table differs in the two hooks that depend on the mode. */
+	rt_ops_64 = rt_ops_32;
+	rt_ops_64.target = &rt_target_64;
+	rt_ops_64.instruction = p64_as_instruction;
+	rt_ops_64.data_reloc = p64_as_data_reloc;
+
+	/* The messages of refused texts go to a scratch file. */
+	rt_diagnostic_stream = tmpfile();
+	if (rt_diagnostic_stream == NULL) {
+		fprintf(stderr, "cannot open a scratch file\n");
+		exit(2);
+	}
+}
+
+/*
+ * Assembles one statement and returns its word: 0, or -1 when the assembler refused it, left a relocation, or did not give exactly four bytes.
+ */
+static int
+assemble_word(
+	int mode64,
+	const char *text,
+	uint32_t *word)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_target *target;
+	const struct as_target_ops *ops;
+	const struct zc_obj_section *section;
+	const unsigned char *data;
+	uint32_t index;
+	int status;
+
+	/* Takes the target and the operation table of the mode. */
+	target = &rt_target_32;
+	ops = &rt_ops_32;
+	if (mode64) {
+		target = &rt_target_64;
+		ops = &rt_ops_64;
+	}
+
+	/* Starts a fresh diagnostic sink and an empty object for the text. */
+	zc_diag_init(&diag, "test_ppc_dec", rt_diagnostic_stream);
+	zc_obj_init(&obj, target);
+
+	/* Assembles the text. */
+	status = as_assemble_ops("test.s", text, strlen(text), target, ops, &obj, &diag);
+	if (status != 0 || diag.error_count != 0) {
+		zc_obj_free(&obj);
+		return -1;
+	}
+
+	/* The instruction is in .text, is one word, and leaves nothing to relocate. */
+	index = zc_obj_find_section(&obj, ".text");
+	section = zc_obj_section_at(&obj, index);
+	if (section->relocs.count != 0 || section->data.length != 4) {
+		zc_obj_free(&obj);
+		return -1;
+	}
+
+	/* The word is big endian. */
+	data = section->data.data;
+	*word = ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) | (uint32_t)data[3];
+	zc_obj_free(&obj);
+
+	/* Succeeded: the word is the encoding. */
+	return 0;
+}
+
+/*
+ * Returns the next number of the generator (a xorshift step; the state is never zero).
+ */
+static uint32_t
+rt_next(void)
+{
+	uint32_t value;
+
+	/* One round of xorshift32. */
+	value = rt_state;
+	value ^= value << 13;
+	value ^= value >> 17;
+	value ^= value << 5;
+	rt_state = value;
+
+	/* The new value. */
+	return value;
+}
+
+/*
+ * Returns a number below limit.
+ */
+static uint32_t
+rt_below(
+	uint32_t limit)
+{
+	/* The high bits are the better ones. */
+	return (rt_next() >> 8) % limit;
+}
+
+/*
+ * Returns a number from minimum to maximum: one time in four an end of the range or a value next to zero, otherwise a uniform draw.
+ */
+static int64_t
+rt_range(
+	int64_t minimum,
+	int64_t maximum)
+{
+	uint32_t draw;
+	int64_t value;
+
+	/* The ends and the small values are where the encodings break. */
+	draw = rt_below(16);
+	if (draw == 0)
+		return minimum;
+	if (draw == 1)
+		return maximum;
+	if (draw == 2 || draw == 3) {
+		value = (int64_t)draw - 2;
+		if (value < minimum)
+			value = minimum;
+		if (value > maximum)
+			value = maximum;
+		return value;
+	}
+
+	/* Otherwise uniform over the range. */
+	return minimum + (int64_t)rt_below((uint32_t)(maximum - minimum + 1));
+}
+
+/*
+ * Returns a register operand of a kind (general, floating-point or a condition register field) and a number.
+ */
+static struct ppc_asm_operand
+rt_register(
+	enum ppc_operand_kind kind,
+	unsigned number)
+{
+	struct ppc_asm_operand operand;
+
+	/* A register has a number and nothing else. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = kind;
+	operand.number = number;
+
+	/* The operand. */
+	return operand;
+}
+
+/*
+ * Returns a constant operand.
+ */
+static struct ppc_asm_operand
+rt_constant(
+	int64_t value)
+{
+	struct ppc_asm_operand operand;
+
+	/* A constant expression. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = PPC_OPD_EXPR;
+	operand.expr.is_constant = 1;
+	operand.expr.value = value;
+
+	/* The operand. */
+	return operand;
+}
+
+/*
+ * Returns a memory operand with a constant displacement.
+ */
+static struct ppc_asm_operand
+rt_memory(
+	int64_t displacement,
+	unsigned base)
+{
+	struct ppc_asm_operand operand;
+
+	/* The displacement is the expression of the operand. */
+	memset(&operand, 0, sizeof(operand));
+	operand.kind = PPC_OPD_MEM;
+	operand.expr.is_constant = 1;
+	operand.expr.value = displacement;
+	operand.base = base;
+
+	/* The operand. */
+	return operand;
+}
+
+/*
+ * Returns a register number for rA: r0 one time in six, since it reads as the value zero in the forms that take a base.
+ */
+static unsigned
+rt_base_register(void)
+{
+	/* r0 is the register with the special meaning. */
+	if (rt_below(6) == 0)
+		return 0;
+
+	/* Any other. */
+	return rt_below(32);
+}
+
+/*
+ * Returns an operand of a kind with a random value in the range the manual gives the field.
+ */
+static struct ppc_asm_operand
+rt_operand(
+	unsigned kind)
+{
+	struct ppc_asm_operand operand;
+	int64_t value;
+
+	/* Chooses the range by the kind. */
+	switch (kind) {
+	case RTK_R:
+		return rt_register(PPC_OPD_GPR, rt_below(32));
+	case RTK_A:
+		return rt_register(PPC_OPD_GPR, rt_base_register());
+	case RTK_F:
+		return rt_register(PPC_OPD_FPR, rt_below(32));
+	case RTK_CR:
+		return rt_register(PPC_OPD_CR, rt_below(8));
+	case RTK_SI:
+		return rt_constant(rt_range(-32768, 32767));
+	case RTK_UI:
+		return rt_constant(rt_range(0, 65535));
+	case RTK_NSI:
+		return rt_constant(rt_range(-32767, 32768));
+	case RTK_U5:
+		return rt_constant((int64_t)rt_below(32));
+	case RTK_U6:
+		return rt_constant((int64_t)rt_below(64));
+	case RTK_U8:
+		return rt_constant(rt_range(0, 255));
+	case RTK_SPR:
+		/* The registers that have a name of their own are drawn often. */
+		if (rt_below(2) == 0) {
+			value = 1;
+			if (rt_below(2) == 0)
+				value = 8 + (int64_t)rt_below(2);
+			return rt_constant(value);
+		}
+		return rt_constant(rt_range(0, 1023));
+	case RTK_L:
+	case RTK_SYNCL:
+		/* The 32-bit architecture has no doubleword compare and no lightweight sync. */
+		value = 0;
+		if (rt_mode64)
+			value = (int64_t)rt_below(2);
+		return rt_constant(value);
+	case RTK_MEM:
+		return rt_memory(rt_range(-32768, 32767), rt_base_register());
+	case RTK_MEMDS:
+		return rt_memory(4 * rt_range(-8192, 8191), rt_base_register());
+	case RTK_REL14:
+		return rt_constant(4 * rt_range(-8192, 8191));
+	case RTK_REL24:
+		return rt_constant(4 * rt_range(-8388608, 8388607));
+	case RTK_ABS14:
+		return rt_constant(4 * rt_range(-8192, 8191));
+	case RTK_ABS24:
+		return rt_constant(4 * rt_range(-8388608, 8388607));
+	default:
+		break;
+	}
+
+	/* No operand. */
+	memset(&operand, 0, sizeof(operand));
+	return operand;
+}
+
+/*
+ * Adds one form to the table of the round trip, unless the mode does not have the instruction.
+ */
+static void
+add_form(
+	const char *mnemonic,
+	unsigned flags,
+	unsigned kind0,
+	unsigned kind1,
+	unsigned kind2,
+	unsigned kind3,
+	unsigned kind4)
+{
+	struct rt_form *form;
+
+	/* The instructions of the 64-bit architecture are not built in the 32-bit mode. */
+	if ((flags & RTF_64) != 0 && !rt_mode64)
+		return;
+
+	/* The table is a fixed size. */
+	if (rt_form_count >= RT_FORM_MAX) {
+		fprintf(stderr, "too many round-trip forms\n");
+		exit(2);
+	}
+	form = &rt_forms[rt_form_count];
+	rt_form_count++;
+
+	/* The mnemonic, the flags and the kinds. */
+	strcpy(form->mnemonic, mnemonic);
+	form->flags = flags;
+	form->kind[0] = (unsigned char)kind0;
+	form->kind[1] = (unsigned char)kind1;
+	form->kind[2] = (unsigned char)kind2;
+	form->kind[3] = (unsigned char)kind3;
+	form->kind[4] = (unsigned char)kind4;
+}
+
+/*
+ * Adds a form and the same form with the record bit, written with a dot after the mnemonic.
+ */
+static void
+add_record_form(
+	const char *mnemonic,
+	unsigned flags,
+	unsigned kind0,
+	unsigned kind1,
+	unsigned kind2,
+	unsigned kind3,
+	unsigned kind4)
+{
+	char dotted[RT_NAME_SIZE];
+
+	/* Without and with the dot. */
+	add_form(mnemonic, flags, kind0, kind1, kind2, kind3, kind4);
+	strcpy(dotted, mnemonic);
+	strcat(dotted, ".");
+	add_form(dotted, flags, kind0, kind1, kind2, kind3, kind4);
+}
+
+/*
+ * Builds the forms of the round trip in the mode being run, from the instruction list of the encoder's documentation and the operand order of each instruction's page of the manual.
+ *
+ * Values referenced: [PEM32] chapter 8 (the operands of each instruction in the order the assembler syntax gives them) and Appendix F (the extended mnemonics), [PEM64] chapter 8.
+ */
+static void
+build_forms(void)
+{
+	static const char *const arith3[] = {
+		"add", "addc", "adde", "subf", "subfc", "subfe", "mullw", "mulhw", "mulhwu", "divw", "divwu"
+	};
+	static const char *const arith3_64[] = { "mulld", "mulhd", "mulhdu", "divd", "divdu" };
+	static const char *const arith2[] = { "addze", "subfze", "neg" };
+	static const char *const logical3[] = { "and", "andc", "or", "xor", "nor", "slw", "srw", "sraw" };
+	static const char *const logical3_64[] = { "sld", "srd", "srad" };
+	static const char *const extend2[] = { "extsb", "extsh" };
+	static const char *const immediate_signed[] = { "addi", "addis", "addic", "subfic", "mulli" };
+	static const char *const immediate_logical[] = { "andi.", "andis.", "ori", "oris", "xori", "xoris" };
+	static const char *const memory_integer[] = { "lbz", "lhz", "lha", "lwz", "stb", "sth", "stw" };
+	static const char *const memory_float[] = { "lfs", "lfd", "stfs", "stfd" };
+	static const char *const indexed_integer[] = { "lbzx", "lhzx", "lhax", "lwzx", "stbx", "sthx", "stwx", "lwarx", "stwcx." };
+	static const char *const indexed_integer_64[] = { "ldx", "stdx", "ldarx", "stdcx." };
+	static const char *const indexed_float[] = { "lfsx", "lfdx", "stfsx", "stfdx" };
+	static const char *const float3[] = { "fadd", "fadds", "fsub", "fsubs", "fdiv", "fdivs" };
+	static const char *const float_c[] = { "fmul", "fmuls" };
+	static const char *const float4[] = { "fmadd", "fmsub" };
+	static const char *const float2[] = { "fneg", "fabs", "fmr", "frsp", "fctiwz" };
+	static const char *const float2_64[] = { "fctidz", "fcfid" };
+	static const char *const cr_logical[] = { "creqv", "crxor", "crnor", "cror" };
+	static const char *const compare_names[] = { "cmpw", "cmplw" };
+	static const char *const compare_immediate[] = { "cmpwi", "cmplwi" };
+	static const char *const compare_names_64[] = { "cmpd", "cmpld" };
+	static const char *const compare_immediate_64[] = { "cmpdi", "cmpldi" };
+	static const char *const conditions[8] = { "blt", "bgt", "beq", "bun", "bge", "ble", "bne", "bnu" };
+	static const char *const named_register[] = { "mflr", "mfctr", "mfxer" };
+	static const char *const named_register_to[] = { "mtlr", "mtctr", "mtxer" };
+	static const char *const shift_names[] = { "slwi", "srwi", "clrlwi", "clrrwi", "rotlwi" };
+	static const char *const shift_names_64[] = { "sldi", "srdi", "clrldi", "clrrdi" };
+	char name[RT_NAME_SIZE];
+	unsigned index;
+
+	/* Starts empty. */
+	rt_form_count = 0;
+
+	/* The XO and X forms with three registers, then two, each with and without the record bit. */
+	for (index = 0;
+	     index < ZC_COUNTOF(arith3);
+	     index++)
+		add_record_form(arith3[index], 0, RTK_R, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(arith3_64);
+	     index++)
+		add_record_form(arith3_64[index], RTF_64, RTK_R, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(arith2);
+	     index++)
+		add_record_form(arith2[index], 0, RTK_R, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(logical3);
+	     index++)
+		add_record_form(logical3[index], 0, RTK_R, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(logical3_64);
+	     index++)
+		add_record_form(logical3_64[index], RTF_64, RTK_R, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(extend2);
+	     index++)
+		add_record_form(extend2[index], 0, RTK_R, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_record_form("extsw", RTF_64, RTK_R, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_record_form("srawi", 0, RTK_R, RTK_R, RTK_U5, RTK_NONE, RTK_NONE);
+	add_record_form("sradi", RTF_64, RTK_R, RTK_R, RTK_U6, RTK_NONE, RTK_NONE);
+
+	/* The rotates. */
+	add_record_form("rlwinm", 0, RTK_R, RTK_R, RTK_U5, RTK_U5, RTK_U5);
+	add_record_form("rlwimi", 0, RTK_R, RTK_R, RTK_U5, RTK_U5, RTK_U5);
+	add_record_form("rldicl", RTF_64, RTK_R, RTK_R, RTK_U6, RTK_U6, RTK_NONE);
+	add_record_form("rldicr", RTF_64, RTK_R, RTK_R, RTK_U6, RTK_U6, RTK_NONE);
+	add_record_form("rldic", RTF_64, RTK_R, RTK_R, RTK_U6, RTK_U6, RTK_NONE);
+
+	/* The D forms with an immediate. */
+	for (index = 0;
+	     index < ZC_COUNTOF(immediate_signed);
+	     index++)
+		add_form(immediate_signed[index], 0, RTK_R, RTK_A, RTK_SI, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(immediate_logical);
+	     index++)
+		add_form(immediate_logical[index], 0, RTK_R, RTK_R, RTK_UI, RTK_NONE, RTK_NONE);
+	add_form("cmpi", 0, RTK_CR, RTK_L, RTK_R, RTK_SI, RTK_NONE);
+	add_form("cmpli", 0, RTK_CR, RTK_L, RTK_R, RTK_UI, RTK_NONE);
+	add_form("cmp", 0, RTK_CR, RTK_L, RTK_R, RTK_R, RTK_NONE);
+	add_form("cmpl", 0, RTK_CR, RTK_L, RTK_R, RTK_R, RTK_NONE);
+
+	/* The loads and stores: displacement and base, the update store, the doubleword forms, and the indexed forms. */
+	for (index = 0;
+	     index < ZC_COUNTOF(memory_integer);
+	     index++)
+		add_form(memory_integer[index], 0, RTK_R, RTK_MEM, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("stwu", RTF_UPDATE_STORE, RTK_R, RTK_MEM, RTK_NONE, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(memory_float);
+	     index++)
+		add_form(memory_float[index], 0, RTK_F, RTK_MEM, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("ld", RTF_64, RTK_R, RTK_MEMDS, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("lwa", RTF_64, RTK_R, RTK_MEMDS, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("std", RTF_64, RTK_R, RTK_MEMDS, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("ldu", RTF_64 | RTF_UPDATE_LOAD, RTK_R, RTK_MEMDS, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("stdu", RTF_64 | RTF_UPDATE_STORE, RTK_R, RTK_MEMDS, RTK_NONE, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(indexed_integer);
+	     index++)
+		add_form(indexed_integer[index], 0, RTK_R, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(indexed_integer_64);
+	     index++)
+		add_form(indexed_integer_64[index], RTF_64, RTK_R, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(indexed_float);
+	     index++)
+		add_form(indexed_float[index], 0, RTK_F, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+
+	/* The condition register, the special registers, the barriers and the system call. */
+	add_form("mfcr", 0, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("mtcrf", 0, RTK_U8, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("mfspr", 0, RTK_R, RTK_SPR, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("mtspr", 0, RTK_SPR, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("sync", 0, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("sync", 0, RTK_SYNCL, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("lwsync", RTF_64, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("isync", 0, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("sc", 0, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(cr_logical);
+	     index++)
+		add_form(cr_logical[index], 0, RTK_U5, RTK_U5, RTK_U5, RTK_NONE, RTK_NONE);
+	add_form("tw", 0, RTK_U5, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	add_form("twi", 0, RTK_U5, RTK_R, RTK_SI, RTK_NONE, RTK_NONE);
+
+	/* The branches: relative and absolute, with and without link, and to a register. */
+	add_form("b", 0, RTK_REL24, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("bl", 0, RTK_REL24, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("ba", 0, RTK_ABS24, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("bla", 0, RTK_ABS24, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("bc", 0, RTK_U5, RTK_U5, RTK_REL14, RTK_NONE, RTK_NONE);
+	add_form("bcl", 0, RTK_U5, RTK_U5, RTK_REL14, RTK_NONE, RTK_NONE);
+	add_form("bca", 0, RTK_U5, RTK_U5, RTK_ABS14, RTK_NONE, RTK_NONE);
+	add_form("bcla", 0, RTK_U5, RTK_U5, RTK_ABS14, RTK_NONE, RTK_NONE);
+	add_form("bclr", 0, RTK_U5, RTK_U5, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("bclrl", 0, RTK_U5, RTK_U5, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("bcctr", RTF_CTR, RTK_U5, RTK_U5, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("bcctrl", RTF_CTR, RTK_U5, RTK_U5, RTK_NONE, RTK_NONE, RTK_NONE);
+
+	/* The floating-point instructions. */
+	for (index = 0;
+	     index < ZC_COUNTOF(float3);
+	     index++)
+		add_record_form(float3[index], 0, RTK_F, RTK_F, RTK_F, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(float_c);
+	     index++)
+		add_record_form(float_c[index], 0, RTK_F, RTK_F, RTK_F, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(float4);
+	     index++)
+		add_record_form(float4[index], 0, RTK_F, RTK_F, RTK_F, RTK_F, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(float2);
+	     index++)
+		add_record_form(float2[index], 0, RTK_F, RTK_F, RTK_NONE, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(float2_64);
+	     index++)
+		add_record_form(float2_64[index], RTF_64, RTK_F, RTK_F, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("fcmpu", 0, RTK_CR, RTK_F, RTK_F, RTK_NONE, RTK_NONE);
+	add_form("fcmpo", 0, RTK_CR, RTK_F, RTK_F, RTK_NONE, RTK_NONE);
+	add_record_form("mffs", 0, RTK_F, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_record_form("mtfsf", 0, RTK_U8, RTK_F, RTK_NONE, RTK_NONE, RTK_NONE);
+
+	/* The extended mnemonics: loads of constants, moves, subtraction, no-operation and trap. */
+	add_form("li", 0, RTK_R, RTK_SI, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("lis", 0, RTK_R, RTK_SI, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("la", 0, RTK_R, RTK_MEM, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_record_form("mr", 0, RTK_R, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_record_form("not", 0, RTK_R, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_record_form("sub", 0, RTK_R, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	add_form("subi", 0, RTK_R, RTK_A, RTK_NSI, RTK_NONE, RTK_NONE);
+	add_form("subis", 0, RTK_R, RTK_A, RTK_NSI, RTK_NONE, RTK_NONE);
+	add_form("nop", 0, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("trap", 0, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("crset", 0, RTK_U5, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("crclr", 0, RTK_U5, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+
+	/* The extended mnemonics: the rotates and shifts by a count. */
+	for (index = 0;
+	     index < ZC_COUNTOF(shift_names);
+	     index++)
+		add_record_form(shift_names[index], 0, RTK_R, RTK_R, RTK_U5, RTK_NONE, RTK_NONE);
+	add_record_form("extlwi", RTF_EXTLWI, RTK_R, RTK_R, RTK_U5, RTK_U5, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(shift_names_64);
+	     index++)
+		add_record_form(shift_names_64[index], RTF_64, RTK_R, RTK_R, RTK_U6, RTK_NONE, RTK_NONE);
+
+	/* The extended mnemonics: the compares, with the condition register field left out and written. */
+	for (index = 0;
+	     index < ZC_COUNTOF(compare_names);
+	     index++) {
+		add_form(compare_names[index], 0, RTK_R, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE);
+		add_form(compare_names[index], 0, RTK_CR, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	}
+	add_form(compare_immediate[0], 0, RTK_R, RTK_SI, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form(compare_immediate[0], 0, RTK_CR, RTK_R, RTK_SI, RTK_NONE, RTK_NONE);
+	add_form(compare_immediate[1], 0, RTK_R, RTK_UI, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form(compare_immediate[1], 0, RTK_CR, RTK_R, RTK_UI, RTK_NONE, RTK_NONE);
+	for (index = 0;
+	     index < ZC_COUNTOF(compare_names_64);
+	     index++) {
+		add_form(compare_names_64[index], RTF_64, RTK_R, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE);
+		add_form(compare_names_64[index], RTF_64, RTK_CR, RTK_R, RTK_R, RTK_NONE, RTK_NONE);
+	}
+	add_form(compare_immediate_64[0], RTF_64, RTK_R, RTK_SI, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form(compare_immediate_64[0], RTF_64, RTK_CR, RTK_R, RTK_SI, RTK_NONE, RTK_NONE);
+	add_form(compare_immediate_64[1], RTF_64, RTK_R, RTK_UI, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form(compare_immediate_64[1], RTF_64, RTK_CR, RTK_R, RTK_UI, RTK_NONE, RTK_NONE);
+
+	/* The extended mnemonics: the conditional branches by the bit they test, and the branches to a register. */
+	for (index = 0;
+	     index < ZC_COUNTOF(conditions);
+	     index++) {
+		add_form(conditions[index], 0, RTK_REL14, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+		add_form(conditions[index], 0, RTK_CR, RTK_REL14, RTK_NONE, RTK_NONE, RTK_NONE);
+		strcpy(name, conditions[index]);
+		strcat(name, "lr");
+		add_form(name, 0, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+		add_form(name, 0, RTK_CR, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	}
+	add_form("blr", 0, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("bctr", 0, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	add_form("bctrl", 0, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+
+	/* The extended mnemonics of the special registers. */
+	for (index = 0;
+	     index < ZC_COUNTOF(named_register);
+	     index++) {
+		add_form(named_register[index], 0, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+		add_form(named_register_to[index], 0, RTK_R, RTK_NONE, RTK_NONE, RTK_NONE, RTK_NONE);
+	}
+}
+
+/*
+ * Makes the operands of an instruction satisfy the rules a field alone does not show: the invalid forms of the update loads and stores, the branch to the count register that does not decrement it, and the bounds of extlwi.
+ */
+static void
+adjust_operands(
+	const struct rt_form *form,
+	struct ppc_asm_inst *inst)
+{
+	unsigned *base;
+	unsigned target;
+
+	/* Finds the base register of an update form: the second operand's base, or the second register of an indexed form. */
+	base = NULL;
+	if ((form->flags & (RTF_UPDATE_LOAD | RTF_UPDATE_STORE)) != 0) {
+		if (inst->op[1].kind == PPC_OPD_MEM)
+			base = &inst->op[1].base;
+		else
+			base = &inst->op[1].number;
+	}
+
+	/* The base of an update form is not r0, and for a load it is not the target either. */
+	if (base != NULL) {
+		target = inst->op[0].number;
+		while (*base == 0 || ((form->flags & RTF_UPDATE_LOAD) != 0 && *base == target))
+			*base = (*base + 1) % 32;
+	}
+
+	/* The count register is not decremented: BO has its bit of value 4 set. */
+	if ((form->flags & RTF_CTR) != 0)
+		inst->op[0].expr.value |= 4;
+
+	/* extlwi takes n from 1 to 32, and b so that n + b is at most 32. */
+	if ((form->flags & RTF_EXTLWI) != 0) {
+		inst->op[2].expr.value = 1 + (int64_t)rt_below(32);
+		inst->op[3].expr.value = (int64_t)rt_below((uint32_t)(33 - inst->op[2].expr.value));
+	}
+}
+
+/*
+ * Prints one round-trip failure in full, until the limit; the failures after that are only counted.
+ */
+static void
+report_roundtrip(
+	const char *what,
+	const char *text,
+	uint32_t word,
+	const char *other)
+{
+	/* Past the limit the failure is counted and not printed. */
+	if (rt_mismatches + rt_refused > RT_REPORT_LIMIT)
+		return;
+
+	/* The kind of failure, the text, the word and what came back. */
+	fprintf(stderr, "roundtrip (%d-bit): %s: [%s] word %08lX other [%s]\n",
+		rt_mode64 ? 64 : 32, what, text, (unsigned long)word, other);
+}
+
+/*
+ * Builds one instruction of a form with random operands, and sends it round: text, word, text again, word again.
+ */
+static void
+run_roundtrip_case(
+	const struct rt_form *form)
+{
+	struct ppc_asm_inst inst;
+	char text[TEXT_SIZE];
+	char decoded[TEXT_SIZE];
+	uint32_t word;
+	uint32_t again;
+	unsigned index;
+	enum ppc_mode mode;
+	int status;
+
+	/* Builds the instruction with random operands of the form's kinds. */
+	rt_cases++;
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = form->mnemonic;
+	for (index = 0;
+	     index < 5 && form->kind[index] != RTK_NONE;
+	     index++) {
+		inst.op[index] = rt_operand(form->kind[index]);
+		inst.operand_count = index + 1;
+	}
+	adjust_operands(form, &inst);
+
+	/* Writes its canonical text. */
+	mode = PPC_MODE_32;
+	if (rt_mode64)
+		mode = PPC_MODE_64;
+	status = ppc_format_inst(&inst, mode, text, sizeof(text));
+	if (status != 0) {
+		rt_mismatches++;
+		report_roundtrip("the formatter refused", form->mnemonic, 0, "");
+		return;
+	}
+
+	/* Assembles the text; a refusal of a form the encoder documents is a failure of its own. */
+	word = 0;
+	status = assemble_word(rt_mode64, text, &word);
+	if (status != 0) {
+		rt_refused++;
+		report_roundtrip("the assembler refused", text, 0, "");
+		return;
+	}
+
+	/* The decoder reads the word back. */
+	decoded[0] = '\0';
+	status = ppcdec_decode(word, rt_mode64, decoded, sizeof(decoded));
+	if (status != 0) {
+		rt_mismatches++;
+		report_roundtrip("the decoder refused", text, word, "");
+		return;
+	}
+
+	/* Its text is the text that was assembled. */
+	if (strcmp(decoded, text) != 0) {
+		rt_mismatches++;
+		report_roundtrip("the decoder wrote another text", text, word, decoded);
+		return;
+	}
+
+	/* Assembling the decoder's text gives the same word again. */
+	again = 0;
+	status = assemble_word(rt_mode64, decoded, &again);
+	if (status != 0 || again != word) {
+		rt_mismatches++;
+		report_roundtrip("the second assembly differs", decoded, again, text);
+		return;
+	}
+}
+
+/*
+ * Runs the round trip of instructions in one mode.
+ *
+ * Instructions with random operands are built from the table of forms with a generator of a fixed seed, written as canonical text, assembled, decoded, and assembled again.  The decoder's text must be the text that was assembled and the second assembly must give the same word.
+ */
+static void
+run_roundtrip_random(
+	int mode64,
+	uint32_t seed)
+{
+	unsigned long case_index;
+
+	/* Seeds the generator, builds the forms of the mode, and sets up the assembler. */
+	rt_state = seed;
+	rt_mode64 = mode64;
+	rt_cases = 0;
+	rt_mismatches = 0;
+	rt_refused = 0;
+	if (rt_diagnostic_stream == NULL)
+		make_roundtrip_ops();
+	build_forms();
+	CHECK(rt_form_count >= 200);
+
+	/* Runs each form in turn until enough instructions have been built. */
+	for (case_index = 0;
+	     case_index < ROUNDTRIP_CASES + rt_form_count;
+	     case_index++)
+		run_roundtrip_case(&rt_forms[case_index % rt_form_count]);
+
+	/* Every instruction must come back; the count is printed so that a run that built too few is seen. */
+	printf("test_roundtrip_random_%d: %lu instructions of %u forms, %lu mismatches, %lu refused by the assembler\n",
+		mode64 ? 64 : 32, rt_cases, rt_form_count, rt_mismatches, rt_refused);
+	CHECK(rt_cases >= ROUNDTRIP_CASES);
+	CHECK_U64(rt_mismatches, 0);
+	CHECK_U64(rt_refused, 0);
+}
+
+/*
+ * Checks the round trip of instructions in the 64-bit mode.
+ */
+static void
+test_roundtrip_random_64(void)
+{
+	/* The 64-bit mode has every form. */
+	run_roundtrip_random(1, 0x2545F491UL);
+}
+
+/*
+ * Checks the round trip of instructions in the 32-bit mode.
+ */
+static void
+test_roundtrip_random_32(void)
+{
+	/* The 32-bit mode has the forms of the 32-bit architecture. */
+	run_roundtrip_random(0, 0x1B873593UL);
+}
+
+/*
+ * Tells whether the text is of an instruction the encoder does not write: its mnemonic, without the record dot, is in the table of those.
+ */
+static int
+is_decoder_only(
+	const char *text)
+{
+	char name[RT_NAME_SIZE];
+	size_t length;
+	size_t index;
+
+	/* The mnemonic is the text up to the tab, and a record form is named by its mnemonic without the dot unless the dot is part of the name. */
+	length = strcspn(text, "\t");
+	if (length >= sizeof(name))
+		length = sizeof(name) - 1;
+	memcpy(name, text, length);
+	name[length] = '\0';
+
+	/* Looks the name up, with the dot and then without it. */
+	for (index = 0;
+	     index < ZC_COUNTOF(decoder_only_names);
+	     index++) {
+		if (strcmp(name, decoder_only_names[index]) == 0)
+			return 1;
+	}
+	if (length > 0 && name[length - 1] == '.') {
+		name[length - 1] = '\0';
+		for (index = 0;
+		     index < ZC_COUNTOF(decoder_only_names);
+		     index++) {
+			if (strcmp(name, decoder_only_names[index]) == 0)
+				return 1;
+		}
+	}
+
+	/* The encoder is expected to write this one. */
+	return 0;
+}
+
+/*
+ * Notes the mnemonic of a decoded text, so that the run shows how many instructions its random words reached.
+ */
+static void
+note_mnemonic(
+	const char *text,
+	char names[][RT_NAME_SIZE],
+	unsigned *count)
+{
+	char name[RT_NAME_SIZE];
+	size_t length;
+	unsigned index;
+
+	/* The mnemonic is the text up to the tab. */
+	length = strcspn(text, "\t");
+	if (length >= sizeof(name))
+		length = sizeof(name) - 1;
+	memcpy(name, text, length);
+	name[length] = '\0';
+
+	/* Already seen. */
+	for (index = 0;
+	     index < *count;
+	     index++) {
+		if (strcmp(names[index], name) == 0)
+			return;
+	}
+
+	/* A new one, if there is room. */
+	if (*count < RT_NAME_MAX) {
+		strcpy(names[*count], name);
+		(*count)++;
+	}
+}
+
+/*
+ * Draws a random word for the byte round trip: some fields of a random word cleared, so that a useful share decodes, and the primary opcode taken from the opcode map half the time, so that every group is reached.
+ */
+static uint32_t
+rt_random_word(void)
+{
+	uint32_t word;
+	uint32_t choice;
+
+	/* A random word, with half of them in an opcode of the map. */
+	word = rt_next();
+	choice = rt_next();
+	if ((choice & 0x20U) != 0)
+		word = (word & 0x03FFFFFFUL) | ((uint32_t)rt_primary_opcodes[rt_below((uint32_t)sizeof(rt_primary_opcodes))] << 26);
+
+	/* The groups of bits that are reserved in many layouts are cleared by turns. */
+	if ((choice & 1U) != 0)
+		word &= ~(uint32_t)0x00000001UL;
+	if ((choice & 2U) != 0)
+		word &= ~(uint32_t)0x0000F800UL;
+	if ((choice & 4U) != 0)
+		word &= ~(uint32_t)0x001F0000UL;
+	if ((choice & 8U) != 0)
+		word &= ~(uint32_t)0x03E00000UL;
+	if ((choice & 16U) != 0)
+		word &= ~(uint32_t)0x000007C0UL;
+
+	/* The word. */
+	return word;
+}
+
+/*
+ * Runs the byte round trip in one mode: random words that decode are assembled again.
+ */
+static void
+run_random_roundtrip_words(
+	int mode64,
+	uint32_t seed)
+{
+	char names[RT_NAME_MAX][RT_NAME_SIZE];
+	char refused[RT_NAME_MAX][RT_NAME_SIZE];
+	char text[TEXT_SIZE];
+	char decoded[TEXT_SIZE];
+	unsigned long case_index;
+	unsigned long accepted;
+	unsigned long identical;
+	unsigned long different;
+	unsigned long failures;
+	unsigned long refusals;
+	unsigned name_count;
+	unsigned refused_count;
+	uint32_t word;
+	uint32_t assembled;
+	uint32_t again;
+	int status;
+
+	/* Seeds the generator. */
+	rt_state = seed;
+	rt_mode64 = mode64;
+	if (rt_diagnostic_stream == NULL)
+		make_roundtrip_ops();
+	accepted = 0;
+	identical = 0;
+	different = 0;
+	failures = 0;
+	refusals = 0;
+	name_count = 0;
+	refused_count = 0;
+
+	/* Takes each random word in turn. */
+	for (case_index = 0;
+	     case_index < ROUNDTRIP_WORD_CASES;
+	     case_index++) {
+		word = rt_random_word();
+
+		/* Most words are outside the instruction set. */
+		text[0] = '\0';
+		status = ppcdec_decode(word, mode64, text, sizeof(text));
+		if (status != 0)
+			continue;
+		accepted++;
+		note_mnemonic(text, names, &name_count);
+
+		/* The decoder's text assembles. */
+		assembled = 0;
+		status = assemble_word(mode64, text, &assembled);
+		if (status != 0) {
+			/* The instructions the encoder does not write are counted; a refusal of any other is a failure. */
+			if (is_decoder_only(text)) {
+				refusals++;
+				continue;
+			}
+			failures++;
+			note_mnemonic(text, refused, &refused_count);
+			if (failures <= RT_REPORT_LIMIT)
+				fprintf(stderr, "roundtrip words (%d-bit): the assembler refused [%s] decoded from %08lX\n",
+					mode64 ? 64 : 32, text, (unsigned long)word);
+			continue;
+		}
+
+		/* The word it gives decodes to the same text. */
+		decoded[0] = '\0';
+		status = ppcdec_decode(assembled, mode64, decoded, sizeof(decoded));
+		if (status != 0 || strcmp(decoded, text) != 0) {
+			failures++;
+			if (failures <= RT_REPORT_LIMIT)
+				fprintf(stderr, "roundtrip words (%d-bit): [%s] assembles to %08lX that decodes to [%s]\n",
+					mode64 ? 64 : 32, text, (unsigned long)assembled, decoded);
+			continue;
+		}
+
+		/* The text assembles to the same word every time. */
+		again = 0;
+		status = assemble_word(mode64, decoded, &again);
+		if (status != 0 || again != assembled) {
+			failures++;
+			if (failures <= RT_REPORT_LIMIT)
+				fprintf(stderr, "roundtrip words (%d-bit): [%s] assembles to a different word the second time\n",
+					mode64 ? 64 : 32, text);
+			continue;
+		}
+
+		/* The decoded word is the word the encoder writes. */
+		if (assembled == word) {
+			identical++;
+			continue;
+		}
+		different++;
+		if (different <= RT_REPORT_LIMIT)
+			fprintf(stderr, "roundtrip words (%d-bit): [%s] from %08lX is written %08lX\n",
+				mode64 ? 64 : 32, text, (unsigned long)word, (unsigned long)assembled);
+	}
+
+	/* The mnemonics the encoder refused, for the scope of the encoder. */
+	if (refused_count != 0) {
+		fprintf(stderr, "roundtrip words (%d-bit): mnemonics the assembler refused:", mode64 ? 64 : 32);
+		for (case_index = 0;
+		     case_index < refused_count;
+		     case_index++)
+			fprintf(stderr, " %s", refused[case_index]);
+		fprintf(stderr, "\n");
+	}
+
+	/* The counts. */
+	printf("test_roundtrip_words_%d: %lu of %lu words decoded in %u mnemonics: %lu written back identically, %lu written as another word, %lu not written by the encoder, %lu failures\n",
+		mode64 ? 64 : 32, accepted, ROUNDTRIP_WORD_CASES, name_count, identical, different, refusals, failures);
+	CHECK(accepted > ROUNDTRIP_WORD_CASES / 40);
+	CHECK(name_count >= 100);
+	CHECK(refusals > 0);
+	CHECK_U64(failures, 0);
+	CHECK_U64(different, 0);
+}
+
+/*
+ * Checks that the words the decoder reads come back through the assembler in both modes.
+ */
+static void
+test_roundtrip_words(void)
+{
+	/* The 64-bit mode reads every instruction. */
+	run_random_roundtrip_words(1, 0x2545F491UL);
+
+	/* The 32-bit mode reads those of the 32-bit architecture. */
+	run_random_roundtrip_words(0, 0x1B873593UL);
 }

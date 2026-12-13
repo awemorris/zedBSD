@@ -40,7 +40,8 @@
  *               the CR field is written first as "%crN, " when it is not 0
  *   blt bgt beq bun / bge ble bne bnu     bc with BO = 12 (bit set) or
  *               BO = 4 (bit clear), LK = 0 and AA = 0; the same for bclr
- *               and bcctr (beqlr, beqctr and so on); the CR field is
+ *               (beqlr and so on), but not for bcctr, whose conditional
+ *               forms are written as "bcctr BO, BI"; the CR field is
  *               written first when it is not 0
  *   blr, bctr, bctrl     bclr, bcctr with BO = 20 and BI = 0
  *   mflr mtlr mfctr mtctr mfxer mtxer    mfspr, mtspr with spr 8, 9, 1
@@ -139,7 +140,7 @@ enum ppcdec_shape {
 	PPCDEC_S_B,		/* target; b, bl, ba, bla */
 	PPCDEC_S_BC,		/* BO, BI, target and the conditional mnemonics */
 	PPCDEC_S_BCLR,		/* BO, BI and blr and the conditional mnemonics */
-	PPCDEC_S_BCCTR,		/* BO, BI and bctr, bctrl and the conditional mnemonics */
+	PPCDEC_S_BCCTR,		/* BO, BI and bctr, bctrl */
 	PPCDEC_S_SC,		/* no operands, the word is exactly 0x44000002 */
 	PPCDEC_S_CRLOG,		/* crbD, crbA, crbB; crset and crclr */
 	PPCDEC_S_MCRF,		/* crfD, crfS */
@@ -1548,7 +1549,6 @@ ppcdec_shape_branch(
 	int64_t offset;
 	const char *base_name;
 	const char *name;
-	const char *suffix;
 
 	/* The fields every branch uses: BO (bits 6-10), BI (bits 11-15), AA (bit 30) and LK (bit 31). */
 	bo = ppcdec_field(word, 6, 10);
@@ -1618,15 +1618,12 @@ ppcdec_shape_branch(
 			return -1;
 		if (row->shape == PPCDEC_S_BCCTR && (bo & 4U) == 0)
 			return -1;
-		if (row->shape == PPCDEC_S_BCLR) {
+		if (row->shape == PPCDEC_S_BCLR)
 			base_name = "bclr";
-			suffix = "lr";
-		} else {
+		else
 			base_name = "bcctr";
-			suffix = "ctr";
-		}
 
-		/* Chooses between the unconditional, the one-bit conditional and the basic forms. */
+		/* Chooses between the unconditional, the one-bit conditional (the branch to the link register only) and the basic forms. */
 		if (bo == 20 && bi == 0 && link == 0) {
 			if (row->shape == PPCDEC_S_BCLR)
 				ppcdec_put_name(text, "blr", NULL, 0);
@@ -1634,12 +1631,12 @@ ppcdec_shape_branch(
 				ppcdec_put_name(text, "bctr", NULL, 0);
 		} else if (bo == 20 && bi == 0 && link == 1 && row->shape == PPCDEC_S_BCCTR) {
 			ppcdec_put_name(text, "bctrl", NULL, 0);
-		} else if (link == 0 && (bo == 12 || bo == 4)) {
+		} else if (row->shape == PPCDEC_S_BCLR && link == 0 && (bo == 12 || bo == 4)) {
 			if (bo == 12)
 				name = ppcdec_branch_true[bit];
 			else
 				name = ppcdec_branch_false[bit];
-			ppcdec_put_name(text, name, suffix, 0);
+			ppcdec_put_name(text, name, "lr", 0);
 			if (field != 0)
 				ppcdec_operand_cr(text, field);
 		} else {
