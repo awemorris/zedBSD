@@ -21,8 +21,8 @@
  * compositor's kl_backend_seat_device_let_go, and the primary node's pause
  * at kl_backend_seat_paused_done.
  */
-#include "userland/desktop/libkeiland-backend-linux/seat-linux.h"
-#include "userland/desktop/libkeiland-backend-linux/dbus-linux.h"
+#include "apps/keiland-linux/backend/seat-linux.h"
+#include "apps/keiland-linux/backend/dbus-linux.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>

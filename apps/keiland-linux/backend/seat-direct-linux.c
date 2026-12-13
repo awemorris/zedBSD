@@ -9,7 +9,7 @@
  * The direct root seat on Linux (libkeiland-backend since ws131-p006): the
  * development seat, without logind and without calling any DRM ioctl.
  */
-#include "userland/desktop/libkeiland-backend-linux/seat-linux.h"
+#include "apps/keiland-linux/backend/seat-linux.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>

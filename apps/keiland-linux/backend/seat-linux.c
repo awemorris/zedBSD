@@ -17,7 +17,7 @@
  * each property changed is restored at close, partial opens too.
  */
 
-#include "userland/desktop/libkeiland-backend-linux/seat-linux.h"
+#include "apps/keiland-linux/backend/seat-linux.h"
 
 #include <errno.h>
 #include <linux/kd.h>
