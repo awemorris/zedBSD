@@ -90,7 +90,7 @@
 #define MT792X_TXRX_MANAGEMENT_HEADER 24U
 #define MT792X_TXRX_BSSID_OFFSET 16U
 
-static void txrx_request_build(const struct mt792x_controller *controller, const uint8_t *frame, size_t length, size_t header_length, uint8_t tid, int fixed_rate, struct mt792x_txd_request *request);
+static void txrx_request_build(const struct mt792x_controller *controller, const uint8_t *frame, size_t length, size_t header_length, uint8_t tid, int fixed_rate, int protect, struct mt792x_txd_request *request);
 static enum mt792x_txq txrx_queue_of(uint8_t tid);
 static uint16_t txrx_rate_word(const struct mt792x_connection *connection);
 static unsigned txrx_ring_service(struct mt792x_controller *controller, enum mt792x_rx_role role, unsigned limit);
@@ -111,10 +111,12 @@ static void txrx_report_deliver(struct wlan_station *station, struct net_device 
  * room for the transmit descriptor and the buffer pointer block, both are
  * written, and the data ring's descriptor for the buffer is queued.  Frames
  * go to the connection's access point; the descriptor's queue, rate and
- * sequence come from the frame itself.  A frame whose chip encryption is
- * wanted is refused: protecting a frame is not built yet.  A step that fails
- * after the token was taken gives the token back.  The lifecycle lock is
- * held.
+ * sequence come from the frame itself.  A frame the chip is to encrypt
+ * (protect) is copied without its CCMP header and its descriptor asks for
+ * the protection: the chip builds the header from its own packet number and
+ * adds the integrity code, so the length the chip is given is the frame's
+ * length less the header's 8 bytes.  A step that fails after the token was
+ * taken gives the token back.  The lifecycle lock is held.
  */
 int
 drv_mt792x_txrx_send(
@@ -131,16 +133,13 @@ drv_mt792x_txrx_send(
 	uint8_t *buffer;
 	uint64_t address;
 	size_t header_length;
+	size_t chip_length;
 	uint16_t token;
 	uint16_t slot;
 	int error;
 
 	/* Refuses a missing argument. */
 	if (controller == NULL || frame == NULL || owner == NULL)
-		return EINVAL;
-
-	/* A frame to be protected cannot be built yet. */
-	if (protect != 0)
 		return EINVAL;
 
 	/* The frame goes to the connection's access point. */
@@ -180,11 +179,24 @@ drv_mt792x_txrx_send(
 
 	/* Copies the frame after the room for the descriptor and the pointer block. */
 	kern_memset(buffer, 0, MT792X_TXRX_FRAME_OFFSET);
-	kern_memcpy(buffer + MT792X_TXRX_FRAME_OFFSET, frame, length);
+	chip_length = length;
+	if (protect != 0) {
+		/* The chip adds the CCMP header, so the frame goes in without it. */
+		error = drv_mt792x_frame_ccmp_strip(frame, length,
+						    buffer + MT792X_TXRX_FRAME_OFFSET,
+						    MT792X_TX_TOKEN_BUFFER_SIZE - MT792X_TXRX_FRAME_OFFSET,
+						    &chip_length);
+		if (error != 0) {
+			(void)drv_mt792x_token_release(&controller->tokens, token, &given_back);
+			return EINVAL;
+		}
+	} else {
+		kern_memcpy(buffer + MT792X_TXRX_FRAME_OFFSET, frame, length);
+	}
 
 	/* Describes the frame to the chip. */
-	txrx_request_build(controller, frame, length, header_length, queued.tid,
-			   fixed_rate, &request);
+	txrx_request_build(controller, frame, chip_length, header_length, queued.tid,
+			   fixed_rate, protect, &request);
 
 	/* Writes the transmit descriptor at the start of the buffer. */
 	error = drv_mt792x_txd_build(controller->row->gen, &request, buffer);
@@ -196,7 +208,7 @@ drv_mt792x_txrx_send(
 	/* Writes the buffer pointer block, which names the token and the frame. */
 	error = drv_mt792x_txp_build(controller->row->gen, token,
 				     (uint32_t)(address + MT792X_TXRX_FRAME_OFFSET),
-				     (uint16_t)length, buffer + MT792X_TXD_SIZE);
+				     (uint16_t)chip_length, buffer + MT792X_TXD_SIZE);
 	if (error != 0) {
 		(void)drv_mt792x_token_release(&controller->tokens, token, &given_back);
 		return EINVAL;
@@ -963,6 +975,7 @@ txrx_request_build(
 	size_t header_length,
 	uint8_t tid,
 	int fixed_rate,
+	int protect,
 	struct mt792x_txd_request *request)
 {
 	uint16_t sequence_control;
@@ -983,6 +996,10 @@ txrx_request_build(
 		request->queue = MT792X_TXQ_ALT;
 	else
 		request->queue = txrx_queue_of(request->tid);
+
+	/* The chip encrypts a protected frame with the record's key. */
+	if (protect != 0)
+		request->protect = 1U;
 
 	/* A frame to a group address says so. */
 	if ((frame[MT792X_TXRX_ADDRESS1_OFFSET] & 0x01U) != 0U)
