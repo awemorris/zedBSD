@@ -3,7 +3,7 @@ id: apps.videoplayer.fullscreen
 title: Video Player を F11・Alt+Enter・double click で全画面にし、Esc で戻す
 status: active
 areas: [videoplayer, compositor]
-paths: [userland/desktop/videoplayer/main.c, userland/desktop/wayland/protocol.c, userland/desktop/wayland/scanout.c, userland/desktop/wayland/content-type.c, userland/desktop/libkeiland-backend-zedbsd/scanout-zedbsd.c]
+paths: [userland/desktop/videoplayer/main.c, userland/desktop/wayland/protocol.c, userland/desktop/wayland/scanout.c, userland/desktop/wayland/content-type.c, userland/desktop/wayland/backend/zedbsd/scanout-zedbsd.c]
 machine: either
 human: look
 since: ws122-p005a

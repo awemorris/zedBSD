@@ -3,7 +3,7 @@ id: apps.settings.bluetooth-pair
 title: Settings の Bluetooth の頁で電源・一覧・scan・pairing・削除ができ、pairing の問いは compositor の窓で答える
 status: draft
 areas: [settings, compositor, bluetooth]
-paths: [userland/desktop/settings/page-bluetooth.c, userland/desktop/wayland/bluetooth-shell.c, userland/desktop/wayland/bluetooth-ask.c, userland/desktop/libkeiland/system/system.c, userland/desktop/libkeiland-backend-zedbsd/bluetooth-zedbsd.c, userland/base/bluetoothd/main.c]
+paths: [userland/desktop/settings/page-bluetooth.c, userland/desktop/wayland/bluetooth-shell.c, userland/desktop/wayland/bluetooth-ask.c, userland/desktop/libkeiland/system/system.c, userland/desktop/wayland/backend/zedbsd/bluetooth-zedbsd.c, userland/base/bluetoothd/main.c]
 machine: qemu
 human: look
 since: ws143-p006

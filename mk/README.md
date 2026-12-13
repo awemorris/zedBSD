@@ -110,7 +110,7 @@ For what each stage builds, and what happens on a platform that has no file for 
 | `toolchain.mk` | Reads both the LLVM and GCC definitions and selects the fetch target | the `Makefile`s of `platform-macppc32` and `platform-macppc64` (`platform-mac68k` reads `toolchain-gcc/gcc.mk` directly) |
 | `build-jobs.mk` | The number of jobs allowed to nested build tools | the toolchain mk files, `platform-vf2/libc.mk`, `userland/base/noct/Makefile` |
 | `cross-env.mk` | A cross environment for building third-party software | the top-level `Makefile`, `userland.mk` |
-| `foreign.mk` | Targets for the host, such as Keiland | the top-level `Makefile` |
+| `foreign.mk` | Targets for the host, such as the Windows apps | the top-level `Makefile` |
 
 ### 3.1 Options and the kernel
 
@@ -178,10 +178,10 @@ The target triple is decided by `ARCHITECTURE` (`x86_64-unknown-zedbsd`, `i386-u
 `aarch64-unknown-zedbsd`, `riscv64-unknown-zedbsd` and `armv7-unknown-zedbsd-eabihf`). `userland.mk` also reads this
 file, and the ports tree uses the same cross environment.
 
-**`foreign.mk`** has targets for the host side, not for building a zedBSD platform: `keiland-linux`,
-`keiland-linux-install`, `keiland-freebsd` and `keiland-freebsd-install` (build and install the Keiland desktop on a Linux
-or FreeBSD host; `mk/tools/keiland-prerequisites.sh` checks whether the host's packages are sufficient), and
-`browser-win32` and `terminal-win32` for Windows.
+**`foreign.mk`** has targets for the host side, not for building a zedBSD platform: `browser-win32` and
+`terminal-win32` (Windows). The Keiland desktop's Linux and FreeBSD builds are not part of the zedBSD build: they are
+`apps/keiland-linux/Makefile` and `apps/keiland-freebsd/Makefile` (`mk/tools/keiland-prerequisites.sh` checks whether the
+host's packages are sufficient).
 
 ### 3.3 libc, userland, rootfs and tracking
 
@@ -410,7 +410,7 @@ parentheses.
 | Tool | Contents |
 |---|---|
 | `gen-cross-toolchain.sh`, `gen-meson-cross.sh` | Called by `cross-env.mk`. They generate the compiler wrappers and the CMake and Meson files |
-| `keiland-prerequisites.sh` | Called by `foreign.mk`. It checks the host's packages |
+| `keiland-prerequisites.sh` | Called by `apps/keiland-linux/Makefile` and `apps/keiland-freebsd/Makefile`. It checks the host's packages |
 | `gen-removed-files.py` | From the packages' records, builds the "list of moved files" that `sysinst prune-moved` uses |
 | `installer-manifest.py`, `installer-units.py`, `installer-live.py`, `installer-root-size.py` | Split the installer's image into units and assemble it |
 | `tr.py` | Keiland's translation catalogs |
