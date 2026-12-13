@@ -222,6 +222,18 @@ void
 tcp_timer_run(void);
 
 /*
+ * Asks the network worker for another pass of tcp_timer_run() before it
+ * sleeps: an acknowledgement made an immediate resend or output due.
+ * Safe from any context; the flag is cleared when the pass starts.
+ */
+void
+tcp_timer_pass_request(void);
+
+/* Tells whether a pass was asked for since the last one started. */
+int
+tcp_timer_pass_wanted(void);
+
+/*
  * Sends the acknowledgements TCP delayed for the end of a batch of input
  * (each connection that took a single segment since it last sent): the
  * network worker calls it when it has taken every packet that had arrived.
