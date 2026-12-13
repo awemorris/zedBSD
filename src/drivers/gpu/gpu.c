@@ -43,6 +43,7 @@
 #include <uapi/errno.h>
 #include <limits.h>
 #include <stddef.h>
+#include "gpu-console.h"
 #include "gpu-display-flags.h"
 #include "gpu-image-check.h"
 
@@ -59,6 +60,15 @@
 
 /* How many names a platform may hand its boot framebuffer over under. */
 #define GPU_BOOT_FRAMEBUFFER_NAMES	6U
+
+/*
+ * How long no display lease may be held before the text console is given
+ * the display back, in milliseconds.  A client handing the display on (the
+ * greeter to the session and back) is without a lease for far less, so the
+ * console does not flash between them; a display left with no client for
+ * this long is shown by the console again.
+ */
+#define GPU_CONSOLE_RETURN_DELAY_MS	2000U
 
 #ifndef CONFIG_GPU_JOB_RESERVATION_MS
 #define CONFIG_GPU_JOB_RESERVATION_MS 10000U
@@ -173,6 +183,14 @@ struct drv_gpu_device {
 	 * GPU_DISPLAY_EVENT_OVERLAY_LOST.
 	 */
 	uint64_t overlay_lost;
+
+	/*
+	 * How many walks of the text console's return are asking this device
+	 * whether the boot framebuffer is its own now (the registry lock
+	 * protects it).  Unregister reports EBUSY while it is not zero, so the
+	 * device's private data stays valid through the question.
+	 */
+	unsigned console_calls;
 };
 
 /* The display commit ABI's sizes are the same for every userspace word size. */
@@ -410,8 +428,10 @@ struct gpu_session {
 /*
  * Holds registered instances in ascending device-number order.
  *
- *  - The lifecycle gate protects linkage, withdrawn devices stay here while
- *    sessions retain backend ownership.
+ *  - The lifecycle gate serializes the changes of linkage; a change also
+ *    takes the registry lock, so the list can be walked under the registry
+ *    lock alone.  Withdrawn devices stay here while sessions retain backend
+ *    ownership.
  *  - A successful unregister frees the ID.
  */
 static struct drv_gpu_device *gpu_devices;
@@ -531,12 +551,45 @@ static struct spinlock gpu_import_log_lock = {
 };
 
 /*
- * Whether a driver accepted the first image a client flipped to a display,
- * which ends the text console's use of the framebuffer for good: 0 until
- * then, 1 after.  Changed once by compare-and-swap, by the caller that
- * then tells the console.
+ * Where the text console stands and when it may come back.
+ *
+ * The first image a client flips to a display moves the console off the
+ * boot framebuffer.  When no display lease is held for the delay, and the
+ * display drivers agree that the boot framebuffer is shown as it was, the
+ * console draws on it again.  gpu_console_lock protects the state, the
+ * calls to the text console and the walk of the devices; the flip fast path
+ * reads the console's place without it (see gpu-console.h).
  */
-static int gpu_console_ended;
+static struct mutex gpu_console_lock;
+static struct gpu_console_state gpu_console;
+
+/*
+ * Wakes the worker that gives the display back: a lease ended with the
+ * console off the display (the wake itself), or a driver reported the boot
+ * framebuffer may be shown again (gpu_console_pokes, which the worker
+ * compares with the count it saw).  The wait lock protects the count and
+ * the sleep; it is taken with interrupts off, since a driver may report
+ * from an interrupt handler.
+ */
+static struct spinlock gpu_console_wait_lock = {
+	{ 0 }, LOCK_RANK_DEVICE, "GPU console wait", 0, 0
+};
+static struct wait_queue gpu_console_waitq;
+static unsigned gpu_console_pokes;
+
+/*
+ * The worker thread that gives the display back, made when the first lease
+ * ends with the console off the display; it lives for the rest of the boot.
+ * gpu_console_lock protects it.
+ */
+static struct thread *gpu_console_worker;
+
+/*
+ * Whether the console's mutex and wait queue exist: 0 until the first
+ * device registers, 1 after.  Stored with a release, read with an acquire,
+ * by a driver that reports from an interrupt handler.
+ */
+static int gpu_console_ready;
 
 /*
  * The name prefixes under which the platforms hand the screen the firmware
@@ -561,10 +614,19 @@ static void gpu_device_release(void *argument);
 static int gpu_open(struct file *file);
 static int gpu_close(struct file *file);
 static int gpu_ioctl(struct file *file, unsigned long command, uintptr_t argument);
+static void gpu_console_setup(void);
 static void gpu_console_end(unsigned long command);
+static int gpu_console_take(void);
+static void gpu_console_put(unsigned count);
+static void gpu_console_kick(void);
+static void gpu_console_worker_main(void *argument);
+static void gpu_console_return_locked(void);
+static int gpu_console_return_now(void);
+static void gpu_console_log_stay(unsigned verdict, const struct gpu_console_answer *answer);
 #if CONFIG_KERN_DESKTOP_BALANCER
 static void gpu_note_balancer(unsigned long command);
 #endif
+static unsigned gpu_boot_framebuffer_read(struct kern_boot_framebuffer *screen);
 static unsigned gpu_boot_framebuffer_range(struct kern_text_range *range);
 static int gpu_poll(struct file *file, short events, short *revents);
 static void gpu_session_drop(struct gpu_session *session);
@@ -930,6 +992,7 @@ drv_gpu_register(
 	struct drv_gpu_device **position;
 	struct drv_gpu_device *device;
 	unsigned number;
+	unsigned long irq;
 	int acquired;
 	int error;
 
@@ -949,6 +1012,9 @@ drv_gpu_register(
 	acquired = atomic_try_acquire_zero(&gpu_lifecycle);
 	if (acquired == 0)
 		return EBUSY;
+
+	/* The text console's lock and wait queue exist before any open can reach them. */
+	gpu_console_setup();
 
 	/* Reuses the lowest vacant number without a fixed-size device array. */
 	number = 0;
@@ -1020,9 +1086,14 @@ drv_gpu_register(
 		return error;
 	}
 
-	/* Keeps the registered instance until its owner completes unregister. */
+	/* Keeps the registered instance until its owner completes unregister; a walk under the registry lock sees the list whole. */
+	irq = spin_lock_irqsave(&gpu_registry_lock);
+
 	device->next = *position;
 	*position = device;
+
+	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
 	*result = device;
 	atomic_store_release(&gpu_lifecycle, 0);
 
@@ -1041,6 +1112,7 @@ drv_gpu_unregister(
 	struct cdev *node;
 	unsigned sessions;
 	unsigned shares;
+	unsigned calls;
 	unsigned long irq;
 	int acquired;
 	int error;
@@ -1077,6 +1149,7 @@ drv_gpu_unregister(
 	device->online = 0;
 	sessions = device->sessions;
 	shares = device->shares;
+	calls = device->console_calls;
 
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
@@ -1104,8 +1177,8 @@ drv_gpu_unregister(
 	/* Wakes retained files so poll can report device removal. */
 	poll_notify();
 
-	/* The owner must retain backend state until every close has finished. */
-	if (sessions != 0 || shares != 0) {
+	/* The owner must retain backend state until every close has finished and no console walk asks it. */
+	if (sessions != 0 || shares != 0 || calls != 0) {
 		atomic_store_release(&gpu_lifecycle, 0);
 		return EBUSY;
 	}
@@ -1124,14 +1197,47 @@ drv_gpu_unregister(
 		return error;
 	}
 
-	/* Releases registration ownership and makes this number reusable. */
+	/* Releases registration ownership and makes this number reusable; a walk under the registry lock sees the list whole. */
+	irq = spin_lock_irqsave(&gpu_registry_lock);
+
 	*position = device->next;
 	device->next = NULL;
+
+	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
 	gpu_device_release(device);
 	atomic_store_release(&gpu_lifecycle, 0);
 
 	/* Succeeded: the owner may free its operations and private state. */
 	return 0;
+}
+
+/*
+ * Tells the display core that a display driver says the boot framebuffer
+ * may be shown again now, so the worker asks the drivers again.
+ */
+void
+drv_gpu_console_ready(
+	struct drv_gpu_device *device)
+{
+	unsigned long irq;
+
+	(void)device;
+
+	/* A driver that reports before any device registered has nobody to wake. */
+	if (__atomic_load_n(&gpu_console_ready, __ATOMIC_ACQUIRE) == 0)
+		return;
+
+	/* The report is counted and the worker woken, with nothing else taken. */
+	irq = spin_lock_irqsave(&gpu_console_wait_lock);
+
+	gpu_console_pokes++;
+	waitq_wake_all(&gpu_console_waitq);
+
+	spin_unlock_irqrestore(&gpu_console_wait_lock, irq);
+
+	/* Succeeded: the worker will ask the drivers once the delay has passed. */
+	return;
 }
 
 /*
@@ -2067,6 +2173,7 @@ gpu_close(
 	struct drv_gpu_device *device;
 	struct gpu_resource *resource;
 	unsigned withdrawn;
+	unsigned claims;
 	unsigned long irq;
 	int error;
 
@@ -2079,7 +2186,12 @@ gpu_close(
 	file->f_data = NULL;
 	device = session->device;
 
-	/* The leases the close gives back give the keyboard back to the text console. */
+	/*
+	 * The leases the close gives back give the keyboard back to the text
+	 * console; the count is kept to tell the display core once the driver
+	 * has ended them.
+	 */
+	claims = session->display_claims;
 	while (session->display_claims != 0U) {
 		session->display_claims--;
 		tty_console_input_unhold();
@@ -2155,6 +2267,15 @@ gpu_close(
 	/* Finishes backend cleanup before releasing the device removal barrier (a reset may have left none). */
 	if (session->backend != NULL)
 		device->ops->close(device->private_data, session->backend);
+
+	/*
+	 * The driver ended the leases in its close (or a reset left none), and
+	 * the session still keeps the device from being removed: the display
+	 * core counts them gone and may plan the console's return.
+	 */
+	if (claims != 0U)
+		gpu_console_put(claims);
+
 	gpu_session_drop(session);
 
 	/* Succeeded: no resource is retained by this open description. */
@@ -2346,7 +2467,7 @@ gpu_ioctl(
 		kern_logf("gpu: ioctl G%lu (cmd 0x%lx) -> error %d\n",
 			command & 0xffUL, command, error);
 
-	/* A flip the driver accepted ends the console's use of the framebuffer, once, with nothing held. */
+	/* A flip the driver accepted moves the text console off the framebuffer, once, with nothing held. */
 	if (error == 0)
 		gpu_console_end(command);
 
@@ -2391,52 +2512,93 @@ gpu_note_balancer(
 #endif
 
 /*
- * Ends the text console's use of the framebuffer after the first flip of
- * all: an image a client presented or committed to a display and a driver
- * accepted.  The console's characters reach its serial line and the log
- * from then on.  Called in thread context with nothing held, after the
- * request has finished with the driver.
+ * Creates the text console's lock and wait queue, once, and registers the
+ * function that gives the display back on request.
+ *
+ * The first registration of a device calls it with the lifecycle gate held,
+ * before any open can reach the console's path.
+ */
+static void
+gpu_console_setup(
+	void)
+{
+	/* Only the first device sets up. */
+	if (__atomic_load_n(&gpu_console_ready, __ATOMIC_ACQUIRE) != 0)
+		return;
+
+	/* The mutex that serializes every decision about the console, and the worker's queue. */
+	(void)mutex_init(&gpu_console_lock, LOCK_RANK_DEVICE, "GPU console");
+	waitq_init(&gpu_console_waitq, "GPU console return");
+
+	/* The text console asks the display core to give the display back through this. */
+	kern_text_set_return(gpu_console_return_now);
+
+	/* Publishes the lock and the queue to a driver that reports from an interrupt handler. */
+	__atomic_store_n(&gpu_console_ready, 1, __ATOMIC_RELEASE);
+
+	/* Succeeded: the console's path is ready. */
+	return;
+}
+
+/*
+ * Moves the text console off the display at a flip that a driver accepted,
+ * once.  The console's characters reach its serial line and the log from
+ * then on, until the display comes back.  Called in thread context with
+ * nothing held, after the request has finished with the driver.
  */
 static void
 gpu_console_end(
 	unsigned long command)
 {
 	struct kern_text_range range;
+	unsigned place;
 	unsigned count;
-	int expected;
-	int swapped;
+	unsigned kind;
+	int moved;
 	int error;
 
-	/* Only the requests that flip an image to a display. */
-	if (command != GPU_PRESENT &&
-	    command != GPU_DISPLAY_PRESENT &&
-	    command != GPU_DISPLAY_PRESENT_SYNC &&
-	    command != GPU_DISPLAY_COMMIT)
-		return;
-
-	/* Every later flip finds the console ended already. */
-	if (__atomic_load_n(&gpu_console_ended, __ATOMIC_ACQUIRE) != 0)
-		return;
-
-	/* The first caller to mark it tells the console. */
-	expected = 0;
-	swapped = __atomic_compare_exchange_n(&gpu_console_ended, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-	if (!swapped)
-		return;
-
-	/*
-	 * The console stops drawing on the display and gives up its mappings of
-	 * the boot framebuffer, whose range it judges what it left against.
-	 */
-	count = gpu_boot_framebuffer_range(&range);
-	if (count != 0U) {
-		error = kern_text_end(&range, count);
+	/* Only the requests that flip an image to a display; a flip with no lease is told apart. */
+	if (command == GPU_PRESENT) {
+		kind = GPU_CONSOLE_FLIP_UNLEASED;
+	} else if (command == GPU_DISPLAY_PRESENT ||
+		   command == GPU_DISPLAY_PRESENT_SYNC ||
+		   command == GPU_DISPLAY_COMMIT) {
+		kind = GPU_CONSOLE_FLIP_LEASED;
 	} else {
-		error = kern_text_end(NULL, 0U);
+		return;
 	}
 
+	/* Every flip after the console left finds it off the display, with no lock taken. */
+	place = __atomic_load_n(&gpu_console.console, __ATOMIC_ACQUIRE);
+	if (place != GPU_CONSOLE_DRAWING)
+		return;
+
+	/* The first flip decides, under the console's lock, whether the console leaves and tells it. */
+	mutex_lock(&gpu_console_lock);
+
+	moved = drv_gpu_console_flip(&gpu_console, kind);
+	error = 0;
+	if (moved != 0) {
+		/*
+		 * The console stops drawing on the display and gives up its
+		 * mappings of the boot framebuffer, whose range it judges what it
+		 * left against.
+		 */
+		count = gpu_boot_framebuffer_range(&range);
+		if (count != 0U) {
+			error = kern_text_leave(&range, count);
+		} else {
+			error = kern_text_leave(NULL, 0U);
+		}
+
+		/* A board whose console cannot leave is off the display for good. */
+		drv_gpu_console_left(&gpu_console, error);
+	}
+
+	mutex_unlock(&gpu_console_lock);
+
 	/* A board with no display console (ENOTSUP) has nothing to stop; anything else left is told and the flip goes on. */
-	if (error != 0 && error != ENOTSUP)
+	if (moved != 0 && error != 0 && error != ENOTSUP)
 		kern_logf("gpu: the text console could not leave the boot framebuffer (%d)\n", error);
 
 	/* Succeeded: the console no longer draws on the display. */
@@ -2444,32 +2606,444 @@ gpu_console_end(
 }
 
 /*
+ * Counts one display lease before the driver is asked to claim.
+ *
+ * Returns 0, or EOVERFLOW when the count cannot grow.
+ */
+static int
+gpu_console_take(
+	void)
+{
+	int error;
+
+	/* The count is not zero from here on, so no return of the console can start. */
+	mutex_lock(&gpu_console_lock);
+
+	error = drv_gpu_console_reserve(&gpu_console);
+
+	mutex_unlock(&gpu_console_lock);
+
+	/* Reports why the lease could not be counted. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the lease is counted. */
+	return 0;
+}
+
+/*
+ * Counts count display leases as ended, after the driver ended them, and
+ * starts the wait for the console's return when none is left.
+ */
+static void
+gpu_console_put(
+	unsigned count)
+{
+	struct thread *worker;
+	uint64_t now;
+	unsigned underflow_told;
+	unsigned worker_told;
+	unsigned wake;
+	int worker_error;
+	int error;
+
+	/* The count falls, and a return is planned when it reaches zero with the console off the display. */
+	mutex_lock(&gpu_console_lock);
+
+	now = sched_ticks();
+	wake = (unsigned)drv_gpu_console_give(&gpu_console, count, now);
+
+	/* A count that fell below zero is a core bug, told once. */
+	underflow_told = 0U;
+	if (gpu_console.underflow != 0U)
+		underflow_told = (unsigned)drv_gpu_console_log_once(&gpu_console, GPU_CONSOLE_LOG_UNDERFLOW);
+
+	/* The thread that returns the console after the delay is made the first time it is needed. */
+	worker_told = 0U;
+	worker_error = 0;
+	if (wake != 0U && gpu_console_worker == NULL) {
+		error = kthread_create(gpu_console_worker_main, NULL, SCHED_PRIORITY_DEFAULT, &worker);
+		if (error == 0) {
+			/* Makes it runnable: kthread_create leaves a new thread stopped. */
+			gpu_console_worker = worker;
+			thread_start(worker);
+		} else {
+			/* Nobody can return the console after the delay; only a request does, and that is told once. */
+			wake = 0U;
+			worker_error = error;
+			worker_told = (unsigned)drv_gpu_console_log_once(&gpu_console, GPU_CONSOLE_LOG_NO_WORKER);
+		}
+	}
+
+	mutex_unlock(&gpu_console_lock);
+
+	/* The lines, outside the lock. */
+	if (underflow_told != 0U)
+		kern_logf("gpu: more display leases ended than were counted\n");
+	if (worker_told != 0U)
+		kern_logf("gpu: the text console comes back only on request (%d)\n", worker_error);
+
+	/* The worker looks again. */
+	if (wake != 0U)
+		gpu_console_kick();
+
+	/* Succeeded: the count is told. */
+	return;
+}
+
+/*
+ * Wakes the worker that returns the console, so that it looks at the state again.
+ */
+static void
+gpu_console_kick(
+	void)
+{
+	unsigned long irq;
+
+	/* The wake and the worker's decision to sleep meet under the wait lock. */
+	irq = spin_lock_irqsave(&gpu_console_wait_lock);
+
+	waitq_wake_all(&gpu_console_waitq);
+
+	spin_unlock_irqrestore(&gpu_console_wait_lock, irq);
+
+	/* Succeeded: the worker will look again. */
+	return;
+}
+
+/*
+ * Returns the text console to the display after the delay.
+ *
+ * It sleeps until a return is waiting and due, asks the display drivers,
+ * and restarts the console when they agree.  A claim during the wait takes
+ * the return back (the count is no longer zero), and a driver's report
+ * that the boot framebuffer may be shown again arms it.
+ */
+static void
+gpu_console_worker_main(
+	void *argument)
+{
+	uint64_t observed;
+	uint64_t deadline;
+	uint64_t delay;
+	uint64_t wait;
+	uint64_t now;
+	unsigned long irq;
+	unsigned pokes;
+	unsigned seen;
+
+	(void)argument;
+
+	/* The delay is the same for every wait. */
+	delay = kern_ms_to_ticks(GPU_CONSOLE_RETURN_DELAY_MS);
+	seen = 0U;
+	while (1) {
+		/*
+		 * The queue's state and the drivers' reports are read before the
+		 * decision: whatever changes after it wakes the sleep below.
+		 */
+		irq = spin_lock_irqsave(&gpu_console_wait_lock);
+
+		observed = waitq_sequence(&gpu_console_waitq);
+		pokes = gpu_console_pokes;
+
+		spin_unlock_irqrestore(&gpu_console_wait_lock, irq);
+
+		/* The decision, with the state held still. */
+		mutex_lock(&gpu_console_lock);
+
+		/* A driver said the display may be shown again. */
+		if (pokes != seen) {
+			seen = pokes;
+			(void)drv_gpu_console_poke(&gpu_console);
+		}
+
+		/* How long until the display has been without a lease for the delay. */
+		now = sched_ticks();
+		wait = drv_gpu_console_due(&gpu_console, now, delay);
+
+		/* The delay has passed: asks the drivers and restarts the console. */
+		if (wait == 0U) {
+			gpu_console_return_locked();
+			mutex_unlock(&gpu_console_lock);
+			continue;
+		}
+
+		mutex_unlock(&gpu_console_lock);
+
+		/* Sleeps until something changes, or until the delay is over. */
+		deadline = 0U;
+		if (wait != GPU_CONSOLE_NOT_DUE)
+			deadline = now + wait;
+
+		irq = spin_lock_irqsave(&gpu_console_wait_lock);
+
+		(void)waitq_sleep(&gpu_console_waitq, &gpu_console_wait_lock, observed, deadline, 0U);
+
+		spin_unlock_irqrestore(&gpu_console_wait_lock, irq);
+	}
+}
+
+/*
+ * Asks the display drivers whether the boot framebuffer is shown again as
+ * it was, and gives the console back to it when exactly one says so.  The
+ * caller holds gpu_console_lock with no lease counted and the console off
+ * the display; the answer, whatever it is, ends the waiting return.
+ */
+static void
+gpu_console_return_locked(
+	void)
+{
+	struct gpu_console_answer answers[GPU_CONSOLE_DEVICES_MAX];
+	struct drv_gpu_device *asked[GPU_CONSOLE_DEVICES_MAX];
+	const struct drv_gpu_display_ops *display;
+	struct kern_boot_framebuffer boot;
+	struct drv_gpu_device *device;
+	unsigned long irq;
+	unsigned verdict;
+	unsigned chosen;
+	unsigned found;
+	unsigned many;
+	unsigned count;
+	unsigned index;
+	int error;
+
+	/* A claim or a flip since the plan took the return back. */
+	if (drv_gpu_console_can_return(&gpu_console) == 0) {
+		gpu_console.pending = 0U;
+		return;
+	}
+
+	/* The screen the console drew on; with none handed over there is nothing to compare. */
+	found = gpu_boot_framebuffer_read(&boot);
+
+	/* The display devices, each kept from being removed while it is asked. */
+	count = 0U;
+	many = 0U;
+	irq = spin_lock_irqsave(&gpu_registry_lock);
+
+	device = gpu_devices;
+	while (found != 0U && device != NULL) {
+		/* A device with no display has nothing to say about the screen. */
+		if (device->ops->display == NULL) {
+			device = device->next;
+			continue;
+		}
+
+		/* More devices than the walk holds. */
+		if (count == GPU_CONSOLE_DEVICES_MAX) {
+			many = 1U;
+			break;
+		}
+
+		/* A device offline or failed is not asked: it is taken as busy. */
+		kern_memset(&answers[count], 0, sizeof(answers[count]));
+		answers[count].number = device->number;
+		answers[count].has_op = 1U;
+		asked[count] = NULL;
+		if (device->online == 0U || device->error != 0) {
+			answers[count].error = EBUSY;
+		} else {
+			device->console_calls++;
+			asked[count] = device;
+		}
+
+		count++;
+		device = device->next;
+	}
+
+	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* Each device asked, with no lock of the registry held. */
+	for (index = 0U; index < count; index++) {
+		/* An answer already given for a device not asked. */
+		if (asked[index] == NULL)
+			continue;
+
+		/* A driver with no way to say it stays off the display. */
+		display = asked[index]->ops->display;
+		if (display->console_surface == NULL) {
+			answers[index].has_op = 0U;
+			continue;
+		}
+
+		/* The driver says whether the boot framebuffer is its own and shown as it was. */
+		answers[index].error = display->console_surface(asked[index]->private_data, &answers[index].surface);
+	}
+
+	/* The devices may be removed again. */
+	irq = spin_lock_irqsave(&gpu_registry_lock);
+
+	for (index = 0U; index < count; index++) {
+		/* Only a device that was asked counted the question. */
+		if (asked[index] != NULL)
+			asked[index]->console_calls--;
+	}
+
+	spin_unlock_irqrestore(&gpu_registry_lock, irq);
+
+	/* The decision from the answers. */
+	chosen = 0U;
+	if (found == 0U) {
+		verdict = drv_gpu_console_verdict(answers, 0U, NULL, &chosen);
+	} else if (many != 0U) {
+		verdict = GPU_CONSOLE_STAY_TOO_MANY;
+	} else {
+		verdict = drv_gpu_console_verdict(answers, count, &boot, &chosen);
+	}
+
+	/* Only one driver owns the screen and shows it as it was: the console draws on it again. */
+	if (verdict == GPU_CONSOLE_RESTART) {
+		error = kern_text_restart(&boot);
+		drv_gpu_console_returned(&gpu_console, error);
+		if (error == 0) {
+			kern_logf("gpu: the text console draws on the display again (gpu%u answered)\n", answers[chosen].number);
+			return;
+		}
+
+		/* The restart failed: told once, and the console stays off the display. */
+		if (drv_gpu_console_log_once(&gpu_console, GPU_CONSOLE_STAY_RESTART) != 0)
+			kern_logf("gpu: the text console could not draw on the display again (%d)\n", error);
+		return;
+	}
+
+	/* The console stays off the display, with the reason told once and no return waiting. */
+	gpu_console.pending = 0U;
+	if (drv_gpu_console_log_once(&gpu_console, verdict) != 0)
+		gpu_console_log_stay(verdict, &answers[chosen]);
+
+	/* Succeeded: the answer is recorded. */
+	return;
+}
+
+/*
+ * Tells why the text console stays off the display.
+ *
+ * answer is the device the reason is about (the first one for a reason with
+ * no device).
+ */
+static void
+gpu_console_log_stay(
+	unsigned verdict,
+	const struct gpu_console_answer *answer)
+{
+	/* One line for the reason. */
+	switch (verdict) {
+	case GPU_CONSOLE_STAY_NO_BOOT:
+		kern_logf("gpu: the text console stays off the display (no boot framebuffer was handed over)\n");
+		break;
+	case GPU_CONSOLE_STAY_NO_OP:
+		kern_logf("gpu: the text console stays off the display (gpu%u cannot say whether the boot framebuffer is shown again)\n",
+			  answer->number);
+		break;
+	case GPU_CONSOLE_STAY_BUSY:
+		kern_logf("gpu: the text console stays off the display (gpu%u does not show the boot framebuffer as it was, %d)\n",
+			  answer->number, answer->error);
+		break;
+	case GPU_CONSOLE_STAY_NOBODY:
+		kern_logf("gpu: the text console stays off the display (no display device owns the boot framebuffer)\n");
+		break;
+	case GPU_CONSOLE_STAY_AMBIGUOUS:
+		kern_logf("gpu: the text console stays off the display (more than one display device claims the boot framebuffer)\n");
+		break;
+	case GPU_CONSOLE_STAY_MISMATCH:
+		kern_logf("gpu: the text console stays off the display (gpu%u shows another screen than the boot framebuffer)\n",
+			  answer->number);
+		break;
+	case GPU_CONSOLE_STAY_TOO_MANY:
+		kern_logf("gpu: the text console stays off the display (more than %u display devices)\n", GPU_CONSOLE_DEVICES_MAX);
+		break;
+	default:
+		kern_logf("gpu: the text console stays off the display (%u)\n", verdict);
+		break;
+	}
+
+	/* Succeeded: the reason is told. */
+	return;
+}
+
+/*
+ * Gives the display back to the console on request, without waiting for
+ * the delay (the text console's give-back function).
+ *
+ * Returns 0 when the console draws on the display afterwards, EBUSY when it
+ * does not (a lease is held, the drivers did not agree, or it left for
+ * good).
+ */
+static int
+gpu_console_return_now(
+	void)
+{
+	unsigned place;
+	int may_return;
+
+	/* The decision and the return are one step under the console's lock. */
+	mutex_lock(&gpu_console_lock);
+
+	/* Only a display with no lease and a console off it is asked about. */
+	may_return = drv_gpu_console_can_return(&gpu_console);
+	if (may_return != 0)
+		gpu_console_return_locked();
+
+	place = gpu_console.console;
+
+	mutex_unlock(&gpu_console_lock);
+
+	/* The console draws: it never left, or it is back. */
+	if (place == GPU_CONSOLE_DRAWING)
+		return 0;
+
+	/* Reports that the console is not on the display. */
+	return EBUSY;
+}
+
+/*
+ * Reads the boot framebuffer the platform handed over, under whichever of
+ * its names it used.  Returns 1 with the screen filled, or 0 when the
+ * platform handed none over.
+ */
+static unsigned
+gpu_boot_framebuffer_read(
+	struct kern_boot_framebuffer *screen)
+{
+	unsigned index;
+	int error;
+
+	/* Tries each platform's name; the first one handed over is the screen. */
+	for (index = 0; index < GPU_BOOT_FRAMEBUFFER_NAMES; index++) {
+		error = kern_boot_framebuffer(gpu_boot_framebuffer_names[index], screen);
+		if (error != 0 || screen->size == 0U)
+			continue;
+
+		/* Succeeded: the screen. */
+		return 1U;
+	}
+
+	/* No screen was handed over. */
+	return 0U;
+}
+
+/*
  * Reads the physical range of the boot framebuffer the platform handed
- * over, under whichever of its names it used.  Returns 1 with the range
- * filled, or 0 when the platform handed none over.
+ * over.  Returns 1 with the range filled, or 0 when the platform handed
+ * none over.
  */
 static unsigned
 gpu_boot_framebuffer_range(
 	struct kern_text_range *range)
 {
 	struct kern_boot_framebuffer screen;
-	unsigned index;
-	int error;
+	unsigned found;
 
-	/* Tries each platform's name; the first one handed over is the screen. */
-	for (index = 0; index < GPU_BOOT_FRAMEBUFFER_NAMES; index++) {
-		error = kern_boot_framebuffer(gpu_boot_framebuffer_names[index], &screen);
-		if (error != 0 || screen.size == 0U)
-			continue;
+	/* The screen, under whichever name the platform used. */
+	found = gpu_boot_framebuffer_read(&screen);
+	if (found == 0U)
+		return 0U;
 
-		/* Succeeded: the screen's bytes. */
-		range->physical = screen.physical_base;
-		range->bytes = screen.size;
-		return 1U;
-	}
-
-	/* No screen was handed over. */
-	return 0U;
+	/* Succeeded: the screen's bytes. */
+	range->physical = screen.physical_base;
+	range->bytes = screen.size;
+	return 1U;
 }
 
 /*
@@ -5618,14 +6192,27 @@ gpu_display_ioctl(
 		    request.claim.lease != 0)
 			return EINVAL;
 
-		/* Acquires exclusive native ownership before exposing the new lease identity. */
-		error = ops->claim(device->private_data, session->backend, &request.claim);
+		/*
+		 * Counts the lease before the driver is asked, so that the text
+		 * console cannot come back between the driver's claim and the
+		 * count; a claim that fails gives the count back.
+		 */
+		error = gpu_console_take();
 		if (error != 0)
 			return error;
 
+		/* Acquires exclusive native ownership before exposing the new lease identity. */
+		error = ops->claim(device->private_data, session->backend, &request.claim);
+		if (error != 0) {
+			gpu_console_put(1U);
+			return error;
+		}
+
 		/* A successful ownership transition must return a usable nonzero release identity. */
-		if (request.claim.lease == 0)
+		if (request.claim.lease == 0) {
+			gpu_console_put(1U);
 			return EIO;
+		}
 
 		/* Publishes the acquired lease with the core's trusted ABI header. */
 		request.claim.version = GPU_ABI_VERSION;
@@ -5638,6 +6225,7 @@ gpu_display_ioctl(
 			rollback.size = sizeof(rollback);
 			rollback.lease = request.claim.lease;
 			(void)ops->release(device->private_data, session->backend, &rollback);
+			gpu_console_put(1U);
 			return error;
 		}
 
@@ -5660,10 +6248,11 @@ gpu_display_ioctl(
 		if (error != 0)
 			return error;
 
-		/* The keyboard goes back to the text console with the display. */
+		/* The keyboard goes back to the text console with the display, and the lease is no longer counted. */
 		if (session->display_claims != 0U) {
 			session->display_claims--;
 			tty_console_input_unhold();
+			gpu_console_put(1U);
 		}
 
 		/* Succeeded: the native display no longer retains the released lease. */

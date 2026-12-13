@@ -114,11 +114,12 @@ static unsigned text_framebuffer_height;
 static int text_splash_ended;
 
 /*
- * Whether the console has left the display for good (a GPU flipped its
- * first image there): nothing is drawn on the surface again, by a write,
- * a resume, a reveal or a fatal stop, while the cells keep following the
- * characters.  Set once under text_lock and read atomically, also by a
- * fatal stop that draws without the lock.
+ * Whether the console has left the display (a GPU flipped its first image
+ * there): nothing is drawn on the surface, by a write, a resume, a reveal
+ * or a fatal stop, while the cells keep following the characters.  Set by
+ * the end and cleared by a restart (the display core gave the display back),
+ * under text_lock and read atomically, also by a fatal stop that draws
+ * without the lock.
  */
 static int text_ended;
 
@@ -525,7 +526,8 @@ static const struct kern_text_ops pcat_text_ops = {
 	.reveal = drv_pcat_text_reveal,
 	.reveal_fatal = drv_pcat_text_reveal_fatal,
 	.progress = drv_pcat_text_progress,
-	.end = drv_pcat_text_end
+	.end = drv_pcat_text_end,
+	.restart = drv_pcat_text_restart
 };
 
 /*
@@ -1067,7 +1069,7 @@ drv_pcat_text_reveal_fatal(
 }
 
 /*
- * Ends the console's use of the display for good: it stops drawing on its
+ * Ends the console's use of the display: it stops drawing on its
  * surface (and the splash with it), keeps its cells following the
  * characters (which the serial mirror still carries), takes the kernel's
  * character path over from the HAL's early console if it had not yet, and
@@ -1132,6 +1134,84 @@ drv_pcat_text_end(
 		return EBUSY;
 
 	/* Succeeded: nothing of the text layer draws on the display or keeps memory in the ranges. */
+	return 0;
+}
+
+/*
+ * Draws the console on the display again, after the display core gave the
+ * boot framebuffer back.
+ *
+ * The surface must be the one the console drew on (the backend compares it).
+ * The new mapping is made black before anything draws on it, outside the
+ * text lock, because the fill of a whole screen takes long and the lock
+ * keeps interrupts off; no writer draws on it while text_ended is set.  The
+ * lock then covers only the switch to the mapping and the redraw of the
+ * cells.  A quiet console draws nothing (the cells wait for a reveal), the
+ * splash and the graphics paths stay ended.  Returns 0 (also for a console
+ * that never left), ENOTSUP when this surface cannot come back, or what the
+ * backend returns.  Thread context; it may sleep.
+ */
+int
+drv_pcat_text_restart(
+	const struct kern_boot_framebuffer *surface)
+{
+	volatile uint32_t *mapped;
+	unsigned long irq;
+	unsigned height;
+	unsigned stride;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* Reads what the black fill needs, and refuses a surface that is not pixels. */
+	irq = spin_lock_irqsave(&text_lock);
+
+	/* A console that has not left draws already. */
+	if (!text_ended) {
+		spin_unlock_irqrestore(&text_lock, irq);
+		return 0;
+	}
+
+	/* Text memory has no framebuffer to map again. */
+	if (text_surface != TEXT_SURFACE_FRAMEBUFFER || text_columns == 0U || text_rows == 0U) {
+		spin_unlock_irqrestore(&text_lock, irq);
+		return ENOTSUP;
+	}
+
+	stride = text_stride;
+	height = text_framebuffer_height;
+
+	spin_unlock_irqrestore(&text_lock, irq);
+
+	/* The backend maps the screen again, if it is the one the console drew on. */
+	error = drv_pcat_graphics_restart(surface, &mapped);
+	if (error != 0)
+		return error;
+
+	/* The whole screen black, in the mapping nobody draws on yet. */
+	count = (size_t)stride * height;
+	for (index = 0; index < count; index++)
+		mapped[index] = 0U;
+
+	/* Switches to the new mapping, then draws the cells again. */
+	irq = spin_lock_irqsave(&text_lock);
+
+	/*
+	 * The mapping is in place before the mark that lets a fatal stop draw
+	 * (it reads the mark first, then the mapping).
+	 */
+	text_pixels = mapped;
+	__atomic_store_n(&text_ended, 0, __ATOMIC_RELEASE);
+	text_ready = 1;
+
+	/* The cells and the cursor; a quiet console draws nothing here. */
+	redraw_locked();
+	draw_cell_locked(text_cursor_row, text_cursor_column, text_cursor_visible);
+	kern_io_write_barrier();
+
+	spin_unlock_irqrestore(&text_lock, irq);
+
+	/* Succeeded: the console draws on the display again. */
 	return 0;
 }
 

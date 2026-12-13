@@ -190,7 +190,8 @@ static const struct drv_gpu_display_ops xe_bootfb_ops = {
 	NULL,
 	NULL,
 	NULL,
-	xe_bootfb_edid
+	xe_bootfb_edid,
+	NULL
 };
 
 /*

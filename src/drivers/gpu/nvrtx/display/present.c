@@ -133,7 +133,8 @@ const struct drv_gpu_display_ops nvrtx_display_ops = {
 	NULL,
 	NULL,
 	NULL,
-	present_edid
+	present_edid,
+	NULL
 };
 
 static uint32_t present_refresh(const struct nvrtx_display_state *display);

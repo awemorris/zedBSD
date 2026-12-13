@@ -153,6 +153,7 @@ static const struct drv_gpu_display_ops present_display_ops = {
 	NULL,
 	NULL,
 	present_refresh_arm,
+	NULL,
 	NULL
 };
 

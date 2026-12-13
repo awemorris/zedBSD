@@ -20,6 +20,7 @@
 
 struct kern_text_range;
 struct kern_text_snapshot;
+struct kern_boot_framebuffer;
 
 /* Light grey on black, the default text attribute. */
 #define DRV_PCAT_TEXT_ATTRIB_NORMAL	0x07U
@@ -46,10 +47,16 @@ void drv_pcat_text_reveal(void);
 void drv_pcat_text_reveal_fatal(void);
 void drv_pcat_text_progress(int end);
 /*
- * Ends the console's use of the display for good (the board's end op of
- * kern_text_end()).
+ * Ends the console's use of the display (the board's end op of
+ * kern_text_end() and kern_text_leave()).
  */
 int drv_pcat_text_end(const struct kern_text_range *ranges, unsigned count);
+
+/*
+ * Draws on the display again on the screen surface, which must be the one
+ * the console drew on before it ended (the board's restart op).
+ */
+int drv_pcat_text_restart(const struct kern_boot_framebuffer *surface);
 
 int drv_pcat_text_snapshot(struct kern_text_snapshot *snapshot);
 
