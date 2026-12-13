@@ -155,8 +155,8 @@ zbl6_uefi_runtime_envelope_valid(
 	if (runtime == NULL || memory == NULL || allocations == NULL)
 		return 0;
 
-	/* Refuses a record without a system table or with a reserved field set. */
-	if (runtime->system_table == 0 || runtime->reserved != 0)
+	/* Refuses a record without a system table or whose status says the services stayed. */
+	if (runtime->system_table == 0 || runtime->status != 0)
 		return 0;
 
 	/* Refuses a descriptor too small for its fields, unaligned, or a count of none. */

@@ -24,6 +24,7 @@
  * disp(%ebx) needs.
  */
 
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -85,18 +86,120 @@ static const char i386_reloc_message_dynamic[] = "relocation type is made only b
  */
 static const char i386_reloc_message_unknown[] = "relocation type is not handled";
 
+/*
+ * The name of the function the thread-local sequences call to find a block, in the form the ABI spells it (the
+ * argument is passed in a register), and the name of the same function with its argument on the stack.  The linker
+ * removes the call when it rewrites a sequence, so either name stands for the function.
+ */
+#define I386_TLS_GET_ADDR_REGISTER	"___tls_get_addr"
+#define I386_TLS_GET_ADDR_STACK		"__tls_get_addr"
+
+/*
+ * How an initial-exec instruction (a move, an add or a subtract of a slot's word) becomes the same operation on an
+ * immediate: the bytes that replace its opcode and, when length is 2, its ModRM byte.  The register it names moves
+ * from the ModRM reg field to the r/m field.
+ */
+struct i386_ie_form {
+	unsigned char opcode;
+	unsigned char modrm;
+	unsigned length;	/* how many bytes before the field the new form covers: 1 (opcode only) or 2 */
+};
+
+/*
+ * The bytes that read the thread pointer: movl %gs:0, %eax.
+ *
+ * 65 is the GS segment prefix, A1 the MOV eax, moffs32 opcode, and the four zero bytes that follow are an absolute
+ * offset of 0 inside the GS segment.
+ */
+static const unsigned char i386_load_thread_pointer[6] = {
+	0x65, 0xa1, 0x00, 0x00, 0x00, 0x00
+};
+
+/*
+ * The text of a relocation number the table of names does not know, "R_386_<n>".
+ *
+ * It is made by i386_reloc_name and used by the diagnostic that asked for it, so a single buffer is enough.
+ */
+static char i386_unknown_name[32];
+
+/*
+ * The relocation types the linker names in its diagnostics, in the form the psABI spells them.
+ */
+static const struct {
+	uint32_t type;
+	const char *name;
+} i386_reloc_names[] = {
+	{ ZC_R_386_NONE, "R_386_NONE" },
+	{ ZC_R_386_32, "R_386_32" },
+	{ ZC_R_386_PC32, "R_386_PC32" },
+	{ ZC_R_386_GOT32, "R_386_GOT32" },
+	{ ZC_R_386_PLT32, "R_386_PLT32" },
+	{ ZC_R_386_COPY, "R_386_COPY" },
+	{ ZC_R_386_GLOB_DAT, "R_386_GLOB_DAT" },
+	{ ZC_R_386_JUMP_SLOT, "R_386_JUMP_SLOT" },
+	{ ZC_R_386_RELATIVE, "R_386_RELATIVE" },
+	{ ZC_R_386_GOTOFF, "R_386_GOTOFF" },
+	{ ZC_R_386_GOTPC, "R_386_GOTPC" },
+	{ ZC_R_386_TLS_TPOFF, "R_386_TLS_TPOFF" },
+	{ ZC_R_386_TLS_IE, "R_386_TLS_IE" },
+	{ ZC_R_386_TLS_GOTIE, "R_386_TLS_GOTIE" },
+	{ ZC_R_386_TLS_LE, "R_386_TLS_LE" },
+	{ ZC_R_386_TLS_GD, "R_386_TLS_GD" },
+	{ ZC_R_386_TLS_LDM, "R_386_TLS_LDM" },
+	{ ZC_R_386_16, "R_386_16" },
+	{ ZC_R_386_PC16, "R_386_PC16" },
+	{ ZC_R_386_8, "R_386_8" },
+	{ ZC_R_386_PC8, "R_386_PC8" },
+	{ ZC_R_386_TLS_GD_32, "R_386_TLS_GD_32" },
+	{ ZC_R_386_TLS_GD_PUSH, "R_386_TLS_GD_PUSH" },
+	{ ZC_R_386_TLS_GD_CALL, "R_386_TLS_GD_CALL" },
+	{ ZC_R_386_TLS_GD_POP, "R_386_TLS_GD_POP" },
+	{ ZC_R_386_TLS_LDM_32, "R_386_TLS_LDM_32" },
+	{ ZC_R_386_TLS_LDM_PUSH, "R_386_TLS_LDM_PUSH" },
+	{ ZC_R_386_TLS_LDM_CALL, "R_386_TLS_LDM_CALL" },
+	{ ZC_R_386_TLS_LDM_POP, "R_386_TLS_LDM_POP" },
+	{ ZC_R_386_TLS_LDO_32, "R_386_TLS_LDO_32" },
+	{ ZC_R_386_TLS_IE_32, "R_386_TLS_IE_32" },
+	{ ZC_R_386_TLS_LE_32, "R_386_TLS_LE_32" },
+	{ ZC_R_386_TLS_DTPMOD32, "R_386_TLS_DTPMOD32" },
+	{ ZC_R_386_TLS_DTPOFF32, "R_386_TLS_DTPOFF32" },
+	{ ZC_R_386_TLS_TPOFF32, "R_386_TLS_TPOFF32" },
+	{ ZC_R_386_SIZE32, "R_386_SIZE32" },
+	{ ZC_R_386_TLS_GOTDESC, "R_386_TLS_GOTDESC" },
+	{ ZC_R_386_TLS_DESC_CALL, "R_386_TLS_DESC_CALL" },
+	{ ZC_R_386_TLS_DESC, "R_386_TLS_DESC" },
+	{ ZC_R_386_IRELATIVE, "R_386_IRELATIVE" }
+};
+
 /* The two passes of the linker's relocation part and the writing of a PLT entry. */
 static int i386_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int i386_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static void i386_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+static const char *i386_reloc_name(uint32_t type);
+static int i386_field_in_section(const struct lk_reloc_site *site, unsigned before, unsigned after);
+static int i386_write_field(struct lk_ctx *ctx, const struct lk_reloc_site *site, uint64_t value, unsigned size);
+static int i386_needs_symbol(struct lk_ctx *ctx, const struct lk_reloc_site *site);
+static int i386_is_tls_relocation(uint32_t type);
+static int i386_check_thread_local(struct lk_ctx *ctx, const struct lk_reloc_site *site);
+static int i386_gd_sequence(struct lk_ctx *ctx, const struct lk_reloc_site *site, uint32_t *call_index, unsigned *before);
+static int i386_ldm_sequence(struct lk_ctx *ctx, const struct lk_reloc_site *site, uint32_t *call_index);
+static int i386_tls_call(struct lk_ctx *ctx, const struct lk_reloc_site *site, const char *kind, uint32_t *call_index);
+static int i386_ie_form(const struct lk_reloc_site *site, struct i386_ie_form *form);
+static void i386_ie_rewrite(unsigned char *field, const struct i386_ie_form *form, uint32_t value);
+static void i386_rewrite_gd_to_le(unsigned char *start, uint32_t offset);
+static void i386_rewrite_ld_to_le(unsigned char *start);
+static int i386_scan_tls(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int i386_apply_tls(struct lk_ctx *ctx, struct lk_reloc_site *site);
 
 /*
  * The relocation part of i386 for the linker.
  *
- * Only the relocations that need no table (the 32-, 16- and 8-bit absolute
- * and PC-relative types and the PLT type of a static link) are made, in a
- * static executable; the tables, the thread-local rewrites and the dynamic
- * outputs are refused with a diagnostic.
+ * A static executable is linked: the absolute and PC-relative types, the
+ * types that read the global offset table (a slot per symbol, filled with
+ * the symbol's address) and every thread-local model, which becomes
+ * local-exec (the sequences are rewritten around their fields; a slot holds
+ * the offset only for an initial-exec load of an unfamiliar form).  A
+ * dynamic output is refused with a diagnostic.
  *
  * Values referenced: [I386ABI] 1.0, 4.4.1 (Table 4.9: R_386_RELATIVE 8, GLOB_DAT 6, JMP_SLOT 7, 32 1,
  * TLS_TPOFF 14, TLS_DTPMOD32 35, TLS_DTPOFF32 36) and 4.4.3 (the PLT entry is 16 bytes).
@@ -333,7 +436,7 @@ i386_reloc_narrow(
 }
 
 /*
- * Checks that a relocation can be made without the tables of the linker, in a static executable.
+ * Checks that a relocation can be made in a static executable and records what it needs.
  *
  * Returns 0, or -1 after a diagnostic.
  */
@@ -346,26 +449,76 @@ i386_lk_scan(
 	uint64_t value;
 	unsigned field_size;
 	const char *message;
+	uint32_t type;
 	int status;
 
 	/* Only a static executable is linked for now: a dynamic output needs relocations of its own. */
 	if (ctx->options->kind != LK_OUTPUT_EXEC)
 		return lk_reloc_error(ctx, site, "a dynamic i386 output is not supported");
 
-	/* A type that needs the global offset table or a rewrite is refused by the calculation, given the static form. */
+	/* A thread-local symbol belongs to the thread-local relocations, and they to it. */
+	status = i386_check_thread_local(ctx, site);
+	if (status != 0)
+		return -1;
+
+	/* Each kind of relocation reserves what it needs. */
+	type = site->reloc->type;
+	switch (type) {
+	case ZC_R_386_NONE:
+		/* Does nothing, so it uses no symbol: both passes skip it. */
+		lk_reloc_consume(ctx, site->section, site->reloc_index);
+		return 0;
+
+	case ZC_R_386_32:
+	case ZC_R_386_PC32:
+	case ZC_R_386_PLT32:
+	case ZC_R_386_16:
+	case ZC_R_386_PC16:
+	case ZC_R_386_8:
+	case ZC_R_386_PC8:
+		/* The absolute and place-relative kinds need nothing: a static executable has no run-time relocation and no PLT. */
+		return 0;
+
+	case ZC_R_386_GOT32:
+		/* The offset of the symbol's slot: the slot must exist, and its symbol must be named. */
+		status = i386_needs_symbol(ctx, site);
+		if (status != 0)
+			return -1;
+		lk_got_slot(ctx, site->symbol);
+		return 0;
+
+	case ZC_R_386_GOTOFF:
+	case ZC_R_386_GOTPC:
+		/* The distance to the start of the table: the table must exist. */
+		ctx->got_referenced = 1;
+		return 0;
+
+	case ZC_R_386_TLS_IE:
+	case ZC_R_386_TLS_GOTIE:
+	case ZC_R_386_TLS_LE:
+	case ZC_R_386_TLS_GD:
+	case ZC_R_386_TLS_LDM:
+	case ZC_R_386_TLS_LDO_32:
+	case ZC_R_386_TLS_IE_32:
+	case ZC_R_386_TLS_LE_32:
+		/* The thread-local kinds. */
+		status = i386_scan_tls(ctx, site);
+		return status;
+
+	default:
+		break;
+	}
+
+	/* Every other type is refused for the reason the arithmetic gives (a dynamic-only type, a rewrite this link does not know, an unknown number). */
 	memset(&input, 0, sizeof(input));
-	input.type = site->reloc->type;
+	input.type = type;
 	input.is_static = 1;
 	status = i386_reloc_compute(&input, &value, &field_size, &message);
 	if (status != 0)
-		return lk_reloc_error(ctx, site, "%s", message);
+		return lk_reloc_error(ctx, site, "%s (%s)", message, i386_reloc_name(type));
 
-	/* The types that read the table need its address, which this part does not have yet. */
-	if (site->reloc->type == ZC_R_386_GOT32 || site->reloc->type == ZC_R_386_GOTOFF || site->reloc->type == ZC_R_386_GOTPC)
-		return lk_reloc_error(ctx, site, "a global offset table relocation is not supported");
-
-	/* Succeeded: nothing to record. */
-	return 0;
+	/* The arithmetic knows the type but this part does not handle it. */
+	return lk_reloc_error(ctx, site, "unsupported relocation %s", i386_reloc_name(type));
 }
 
 /*
@@ -382,15 +535,40 @@ i386_lk_apply(
 	uint64_t value;
 	unsigned field_size;
 	const char *message;
+	uint32_t type;
 	int status;
+
+	/* The thread-local kinds rewrite instructions or use the thread pointer's offset. */
+	type = site->reloc->type;
+	switch (type) {
+	case ZC_R_386_TLS_IE:
+	case ZC_R_386_TLS_GOTIE:
+	case ZC_R_386_TLS_LE:
+	case ZC_R_386_TLS_GD:
+	case ZC_R_386_TLS_LDM:
+	case ZC_R_386_TLS_LDO_32:
+	case ZC_R_386_TLS_IE_32:
+	case ZC_R_386_TLS_LE_32:
+		status = i386_apply_tls(ctx, site);
+		return status;
+
+	default:
+		break;
+	}
 
 	/* The inputs of the calculation: the symbol, the place and the addend. */
 	memset(&input, 0, sizeof(input));
-	input.type = site->reloc->type;
+	input.type = type;
 	input.S = site->value;
 	input.P = site->place;
 	input.A = site->reloc->addend;
 	input.is_static = 1;
+
+	/* The kinds that name the global offset table read the address of its start, and GOT32 the address of the symbol's slot. */
+	if (type == ZC_R_386_GOT32 || type == ZC_R_386_GOTOFF || type == ZC_R_386_GOTPC)
+		input.GOT = lk_got_address(ctx);
+	if (type == ZC_R_386_GOT32)
+		input.G = lk_got_slot_address(ctx, lk_symbol_got_index(site->symbol));
 
 	/* The calculation, which refuses a value the field cannot hold. */
 	status = i386_reloc_compute(&input, &value, &field_size, &message);
@@ -401,15 +579,9 @@ i386_lk_apply(
 	if (field_size == 0)
 		return 0;
 
-	/* The field must lie inside the section it belongs to. */
-	if (site->reloc->offset + field_size > lk_section_size(site->section))
-		return lk_reloc_error(ctx, site, "the %u-byte field extends past the end of the section", field_size);
-
-	/* Stores the low bytes, least significant first. */
-	zc_put_le(site->bytes, value, field_size);
-
-	/* Succeeded. */
-	return 0;
+	/* Writes the field. */
+	status = i386_write_field(ctx, site, value, field_size);
+	return status;
 }
 
 /*
@@ -426,4 +598,614 @@ i386_lk_write_plt_entry(
 	ZC_UNUSED_PARAMETER(got_slot_address);
 
 	ZC_STUB();
+}
+
+/*
+ * The text of a relocation type for a diagnostic: "R_386_PC32"; "R_386_<n>" for a number the table does not list.
+ */
+static const char *
+i386_reloc_name(
+	uint32_t type)
+{
+	size_t index;
+
+	/* The numbers the psABI names. */
+	for (index = 0;
+	     index < ZC_COUNTOF(i386_reloc_names);
+	     index++) {
+		if (i386_reloc_names[index].type == type)
+			return i386_reloc_names[index].name;
+	}
+
+	/* Any other number is written as it is. */
+	sprintf(i386_unknown_name, "R_386_%lu", (unsigned long)type);
+	return i386_unknown_name;
+}
+
+/*
+ * Tells whether the bytes [offset - before, offset + after) of the relocation's field lie inside its section: 1 or 0.
+ */
+static int
+i386_field_in_section(
+	const struct lk_reloc_site *site,
+	unsigned before,
+	unsigned after)
+{
+	uint64_t offset;
+	uint64_t size;
+
+	/* The bytes before the field start at or after the section's start. */
+	offset = site->reloc->offset;
+	if (offset < before)
+		return 0;
+
+	/* The bytes from the field on end at or before the section's end. */
+	size = lk_section_size(site->section);
+	if (offset > size)
+		return 0;
+	if (size - offset < after)
+		return 0;
+
+	/* All the bytes are in the section. */
+	return 1;
+}
+
+/*
+ * Writes a relocated field of size bytes, least significant first, after checking that it lies inside its section.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_write_field(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site,
+	uint64_t value,
+	unsigned size)
+{
+	int inside;
+
+	/* The field must lie inside the section it belongs to. */
+	inside = i386_field_in_section(site, 0, size);
+	if (inside == 0)
+		return lk_reloc_error(ctx, site, "the %u-byte field extends past the end of the section", size);
+
+	/* Stores the low bytes, least significant first. */
+	zc_put_le(site->bytes, value, size);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * The relocation must name a symbol.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_needs_symbol(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site)
+{
+	/* Symbol number 0 names none. */
+	if (site->symbol != NULL)
+		return 0;
+
+	/* The kind computes from a symbol's place. */
+	return lk_reloc_error(ctx, site, "%s needs a symbol", i386_reloc_name(site->reloc->type));
+}
+
+/*
+ * Tells whether a relocation type belongs to the thread-local models: 1 or 0.
+ */
+static int
+i386_is_tls_relocation(
+	uint32_t type)
+{
+	/* The models of [TLS] 4. */
+	switch (type) {
+	case ZC_R_386_TLS_IE:
+	case ZC_R_386_TLS_GOTIE:
+	case ZC_R_386_TLS_LE:
+	case ZC_R_386_TLS_GD:
+	case ZC_R_386_TLS_LDM:
+	case ZC_R_386_TLS_GD_32:
+	case ZC_R_386_TLS_GD_PUSH:
+	case ZC_R_386_TLS_GD_CALL:
+	case ZC_R_386_TLS_GD_POP:
+	case ZC_R_386_TLS_LDM_32:
+	case ZC_R_386_TLS_LDM_PUSH:
+	case ZC_R_386_TLS_LDM_CALL:
+	case ZC_R_386_TLS_LDM_POP:
+	case ZC_R_386_TLS_LDO_32:
+	case ZC_R_386_TLS_IE_32:
+	case ZC_R_386_TLS_LE_32:
+	case ZC_R_386_TLS_GOTDESC:
+	case ZC_R_386_TLS_DESC_CALL:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* An ordinary relocation. */
+	return 0;
+}
+
+/*
+ * Checks that a thread-local symbol is named only by the thread-local relocations, and they only name such a symbol.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_check_thread_local(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site)
+{
+	const struct lk_symbol *symbol;
+	uint32_t type;
+	int symbol_is_tls;
+	int reloc_is_tls;
+
+	/* A relocation with no symbol, or one against a name with no definition here, says nothing about the symbol. */
+	symbol = site->symbol;
+	if (symbol == NULL)
+		return 0;
+	if (symbol->state != LK_SYM_DEFINED)
+		return 0;
+
+	/* A symbol is thread-local by its type, or by the section it names (a section's own symbol). */
+	symbol_is_tls = 0;
+	if (symbol->type == ZC_STT_TLS)
+		symbol_is_tls = 1;
+	if (symbol->section != NULL && (symbol->section->section->flags & ZC_SHF_TLS) != 0)
+		symbol_is_tls = 1;
+
+	/* The local-dynamic model names the module, and any symbol will do; a relocation that does nothing has no use for the symbol. */
+	type = site->reloc->type;
+	if (type == ZC_R_386_TLS_LDM)
+		return 0;
+	if (type == ZC_R_386_NONE)
+		return 0;
+	reloc_is_tls = i386_is_tls_relocation(type);
+
+	/* A thread-local model against an ordinary symbol. */
+	if (reloc_is_tls != 0 && symbol_is_tls == 0)
+		return lk_reloc_error(ctx, site, "%s against the symbol `%s', which is not thread-local", i386_reloc_name(type), symbol->name);
+
+	/* An ordinary relocation against a thread-local symbol. */
+	if (reloc_is_tls == 0 && symbol_is_tls != 0)
+		return lk_reloc_error(ctx, site, "%s against the thread-local symbol `%s'", i386_reloc_name(type), symbol->name);
+
+	/* They agree. */
+	return 0;
+}
+
+/*
+ * Checks the general-dynamic sequence around a field and finds the relocation of its call.
+ *
+ * Two forms are made by the compilers: leal x@tlsgd(,%ebx,1), %eax (8D 04 1D, then the field) and
+ * leal x@tlsgd(%ebx), %eax (8D 83, then the field) with a nop after the call.  Both go on with
+ * call ___tls_get_addr@PLT: E8 and its 4-byte field, whose relocation is at the field's offset + 5.
+ * Either form is 12 bytes; *before is how many of them precede the field (3 or 2).
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_gd_sequence(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site,
+	uint32_t *call_index,
+	unsigned *before)
+{
+	static const unsigned char scaled[3] = { 0x8d, 0x04, 0x1d };
+	static const unsigned char based[2] = { 0x8d, 0x83 };
+	const unsigned char *bytes;
+	int inside;
+	int status;
+
+	/* The scaled form: the lea's 3 bytes, the field and the 5-byte call. */
+	bytes = site->bytes;
+	*before = 0;
+	inside = i386_field_in_section(site, 3, 9);
+	if (inside != 0 && memcmp(bytes - 3, scaled, sizeof(scaled)) == 0)
+		*before = 3;
+
+	/* The based form: the lea's 2 bytes, the field, the 5-byte call and a nop. */
+	if (*before == 0) {
+		inside = i386_field_in_section(site, 2, 10);
+		if (inside != 0 && memcmp(bytes - 2, based, sizeof(based)) == 0 && bytes[9] == 0x90)
+			*before = 2;
+	}
+	if (*before == 0)
+		return lk_reloc_error(ctx, site, "unrecognized TLS GD sequence");
+
+	/* The call follows the field. */
+	if (bytes[4] != 0xe8)
+		return lk_reloc_error(ctx, site, "unrecognized TLS GD sequence");
+
+	/* The call's field has its own relocation, against ___tls_get_addr. */
+	status = i386_tls_call(ctx, site, "GD", call_index);
+	return status;
+}
+
+/*
+ * Checks the local-dynamic sequence around a field and finds the relocation of its call.
+ *
+ * The sequence is leal x@tlsldm(%ebx), %eax (8D 83, then the field) and call ___tls_get_addr@PLT: 11 bytes,
+ * whose call's field has a relocation at the field's offset + 5.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_ldm_sequence(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site,
+	uint32_t *call_index)
+{
+	static const unsigned char based[2] = { 0x8d, 0x83 };
+	const unsigned char *bytes;
+	int inside;
+	int status;
+
+	/* The sequence runs from 2 bytes before the field to 9 bytes after it. */
+	bytes = site->bytes;
+	inside = i386_field_in_section(site, 2, 9);
+	if (inside == 0)
+		return lk_reloc_error(ctx, site, "unrecognized TLS LD sequence: it does not fit in the section");
+
+	/* leal x@tlsldm(%ebx), %eax before the field, and the call's opcode after it. */
+	if (memcmp(bytes - 2, based, sizeof(based)) != 0)
+		return lk_reloc_error(ctx, site, "unrecognized TLS LD sequence");
+	if (bytes[4] != 0xe8)
+		return lk_reloc_error(ctx, site, "unrecognized TLS LD sequence");
+
+	/* The call's field has its own relocation, against ___tls_get_addr. */
+	status = i386_tls_call(ctx, site, "LD", call_index);
+	return status;
+}
+
+/*
+ * Finds the relocation of the call of a general-dynamic or local-dynamic sequence and checks that it calls ___tls_get_addr.
+ *
+ * kind is "GD" or "LD" for the diagnostics.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_tls_call(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site,
+	const char *kind,
+	uint32_t *call_index)
+{
+	const struct zc_obj_reloc *call;
+	const char *name;
+
+	/* The call's displacement is the 4 bytes after its opcode, which follows this field. */
+	call = lk_reloc_at(site->section, site->reloc->offset + 5U, call_index);
+	if (call == NULL)
+		return lk_reloc_error(ctx, site, "unrecognized TLS %s sequence: the call has no relocation", kind);
+
+	/* The relocation of a call to a function: PC-relative, through the PLT or not. */
+	if (call->type != ZC_R_386_PLT32 && call->type != ZC_R_386_PC32)
+		return lk_reloc_error(ctx, site, "unrecognized TLS %s sequence: the call has a relocation of another kind", kind);
+
+	/* It names the function that finds the block. */
+	if (call->symbol == 0)
+		return lk_reloc_error(ctx, site, "unrecognized TLS %s sequence: the call is not to " I386_TLS_GET_ADDR_REGISTER, kind);
+	name = site->section->file->symbols[call->symbol]->name;
+	if (strcmp(name, I386_TLS_GET_ADDR_REGISTER) != 0 && strcmp(name, I386_TLS_GET_ADDR_STACK) != 0)
+		return lk_reloc_error(ctx, site, "unrecognized TLS %s sequence: the call is not to " I386_TLS_GET_ADDR_REGISTER, kind);
+
+	/* The sequence is the one the compiler writes. */
+	return 0;
+}
+
+/*
+ * Tells whether the instruction around an initial-exec field is a move, an add or a subtract of the slot's word, and how it becomes the same
+ * operation on an immediate.
+ *
+ * The absolute type (TLS_IE) names the slot by an absolute address (ModRM mod 00 r/m 101, or the A1 form of a load into eax);
+ * the others name it by a 32-bit displacement from a register (mod 10, any base but the SIB escape 100).
+ * Returns 1 with *form filled, or 0.
+ */
+static int
+i386_ie_form(
+	const struct lk_reloc_site *site,
+	struct i386_ie_form *form)
+{
+	unsigned char opcode;
+	unsigned char modrm;
+	unsigned char reg;
+	uint32_t type;
+	int inside;
+
+	/* The short form of a load into eax: A1 and an absolute address; it becomes movl $imm, %eax (B8). */
+	type = site->reloc->type;
+	if (type == ZC_R_386_TLS_IE) {
+		inside = i386_field_in_section(site, 1, 4);
+		if (inside != 0 && site->bytes[-1] == 0xa1) {
+			form->length = 1;
+			form->opcode = 0xb8;
+			form->modrm = 0;
+			return 1;
+		}
+	}
+
+	/* The opcode and the ModRM byte come right before the field. */
+	inside = i386_field_in_section(site, 2, 4);
+	if (inside == 0)
+		return 0;
+	opcode = site->bytes[-2];
+	modrm = site->bytes[-1];
+
+	/* The slot's address mode. */
+	if (type == ZC_R_386_TLS_IE) {
+		if ((modrm & 0xc7) != 0x05)
+			return 0;
+	} else {
+		if ((modrm & 0xc0) != 0x80)
+			return 0;
+		if ((modrm & 0x07) == 0x04)
+			return 0;
+	}
+
+	/* The register the instruction names stays the register of the new form, which names it in the r/m field. */
+	reg = (unsigned char)((modrm >> 3) & 0x07);
+	form->length = 2;
+
+	/* 8B is MOV r32, r/m32 and becomes C7 /0 (MOV r/m32, imm32); 03 is ADD r32, r/m32 and becomes 81 /0; 2B is SUB r32, r/m32 and becomes 81 /5. */
+	switch (opcode) {
+	case 0x8b:
+		form->opcode = 0xc7;
+		form->modrm = (unsigned char)(0xc0 | reg);
+		return 1;
+
+	case 0x03:
+		form->opcode = 0x81;
+		form->modrm = (unsigned char)(0xc0 | reg);
+		return 1;
+
+	case 0x2b:
+		form->opcode = 0x81;
+		form->modrm = (unsigned char)(0xe8 | reg);
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Some other instruction: the slot stays. */
+	return 0;
+}
+
+/*
+ * Rewrites an initial-exec instruction to the same operation on the immediate value.
+ */
+static void
+i386_ie_rewrite(
+	unsigned char *field,
+	const struct i386_ie_form *form,
+	uint32_t value)
+{
+	/* The replaced opcode, and the ModRM byte when the form has one. */
+	if (form->length == 1) {
+		field[-1] = form->opcode;
+	} else {
+		field[-2] = form->opcode;
+		field[-1] = form->modrm;
+	}
+
+	/* The immediate takes the place of the slot's address. */
+	zc_put_le(field, value, 4);
+}
+
+/*
+ * Rewrites a general-dynamic sequence of 12 bytes to local-exec.
+ *
+ * The sequence becomes movl %gs:0, %eax (65 A1 and a zero address) and subl $offset, %eax (81 E8: 81 /5 with
+ * register eax), where offset is the positive distance below the thread pointer.
+ */
+static void
+i386_rewrite_gd_to_le(
+	unsigned char *start,
+	uint32_t offset)
+{
+	/* The thread pointer is loaded into eax. */
+	memcpy(start, i386_load_thread_pointer, sizeof(i386_load_thread_pointer));
+
+	/* The symbol's address is the thread pointer less the distance. */
+	start[6] = 0x81;
+	start[7] = 0xe8;
+	zc_put_le(start + 8, offset, 4);
+}
+
+/*
+ * Rewrites a local-dynamic sequence of 11 bytes to local-exec.
+ *
+ * The sequence becomes the load of the thread pointer into eax, a nop and leal 0(%esi,%eiz), %esi
+ * (8D 74 26 00: ModRM 74 selects a SIB byte and a one-byte displacement, SIB 26 has base esi and no index, the
+ * displacement is 0), which pad it to the length of the original sequence.
+ */
+static void
+i386_rewrite_ld_to_le(
+	unsigned char *start)
+{
+	/* The thread pointer is loaded into eax. */
+	memcpy(start, i386_load_thread_pointer, sizeof(i386_load_thread_pointer));
+
+	/* The padding. */
+	start[6] = 0x90;
+	start[7] = 0x8d;
+	start[8] = 0x74;
+	start[9] = 0x26;
+	start[10] = 0x00;
+}
+
+/*
+ * Records the needs of a thread-local relocation of a static executable.
+ *
+ * Every access becomes local-exec: the sequences are rewritten, and only an initial-exec load of an unfamiliar form keeps a
+ * slot of the global offset table.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_scan_tls(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct i386_ie_form form;
+	struct lk_symbol *symbol;
+	uint32_t type;
+	uint32_t call_index;
+	unsigned before;
+	int relaxable;
+	int rewritable;
+	int status;
+
+	/* Every model but the local-dynamic one (which names the module only) needs a symbol this executable defines. */
+	type = site->reloc->type;
+	symbol = site->symbol;
+	if (type != ZC_R_386_TLS_LDM) {
+		status = i386_needs_symbol(ctx, site);
+		if (status != 0)
+			return -1;
+		relaxable = lk_tls_relaxable(ctx, symbol);
+		if (relaxable == 0)
+			return lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(symbol));
+	}
+
+	/* Each model has its own rules. */
+	switch (type) {
+	case ZC_R_386_TLS_LE:
+	case ZC_R_386_TLS_LE_32:
+	case ZC_R_386_TLS_LDO_32:
+		/* A constant offset from the thread pointer: nothing to reserve. */
+		return 0;
+
+	case ZC_R_386_TLS_GD:
+		/* The sequence becomes a fixed offset, so its call is not made. */
+		status = i386_gd_sequence(ctx, site, &call_index, &before);
+		if (status != 0)
+			return -1;
+		if (site->reloc->addend != 0)
+			return lk_reloc_error(ctx, site, "unexpected addend in TLS sequence");
+		lk_reloc_consume(ctx, site->section, call_index);
+		return 0;
+
+	case ZC_R_386_TLS_LDM:
+		/* An executable keeps its own block at a fixed offset: the sequence is rewritten. */
+		status = i386_ldm_sequence(ctx, site, &call_index);
+		if (status != 0)
+			return -1;
+		if (site->reloc->addend != 0)
+			return lk_reloc_error(ctx, site, "unexpected addend in TLS sequence");
+		lk_reloc_consume(ctx, site->section, call_index);
+		return 0;
+
+	case ZC_R_386_TLS_IE:
+	case ZC_R_386_TLS_GOTIE:
+	case ZC_R_386_TLS_IE_32:
+		/* The load becomes a constant when it has a usual form. */
+		rewritable = i386_ie_form(site, &form);
+		if (rewritable != 0)
+			return 0;
+
+		/* The slot of the offset holds the negative one; the positive offset of IE_32 has no slot. */
+		if (type == ZC_R_386_TLS_IE_32)
+			return lk_reloc_error(ctx, site, "unrecognized instruction of %s", i386_reloc_name(type));
+		lk_tls_ie_slot(ctx, symbol);
+		return 0;
+
+	default:
+		break;
+	}
+
+	/* Not a kind this part knows; the caller sent a wrong number. */
+	zc_internal_error(__FILE__, __LINE__, "a relocation that is not thread-local reached the TLS scan");
+	return -1;
+}
+
+/*
+ * Applies a thread-local relocation of a static executable, rewriting the instructions around it when it relaxes.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_apply_tls(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct i386_ie_form form;
+	uint32_t type;
+	uint32_t call_index;
+	uint64_t value;
+	uint64_t slot;
+	int64_t offset;
+	unsigned before;
+	int rewritable;
+	int status;
+
+	/* The symbol's offset from the thread pointer, below it, plus the addend: what a local-exec field holds. */
+	type = site->reloc->type;
+	offset = 0;
+	if (type != ZC_R_386_TLS_LDM)
+		offset = lk_tls_tp_offset(ctx, site->value);
+
+	/* Each model computes its own field. */
+	switch (type) {
+	case ZC_R_386_TLS_LE:
+	case ZC_R_386_TLS_LDO_32:
+		/* The offset from the thread pointer plus the addend (the local-dynamic base is the thread pointer itself once rewritten). */
+		value = (uint64_t)(offset + site->reloc->addend);
+		status = i386_write_field(ctx, site, value, 4);
+		return status;
+
+	case ZC_R_386_TLS_LE_32:
+		/* The same distance counted downward from the thread pointer, plus the addend. */
+		value = (uint64_t)(-offset + site->reloc->addend);
+		status = i386_write_field(ctx, site, value, 4);
+		return status;
+
+	case ZC_R_386_TLS_GD:
+		/* The 12 bytes become the thread pointer minus the distance. */
+		status = i386_gd_sequence(ctx, site, &call_index, &before);
+		if (status != 0)
+			return -1;
+		i386_rewrite_gd_to_le(site->bytes - before, (uint32_t)(0U - (uint32_t)offset));
+		return 0;
+
+	case ZC_R_386_TLS_LDM:
+		/* The 11 bytes become the load of the thread pointer. */
+		status = i386_ldm_sequence(ctx, site, &call_index);
+		if (status != 0)
+			return -1;
+		i386_rewrite_ld_to_le(site->bytes - 2);
+		return 0;
+
+	case ZC_R_386_TLS_IE:
+	case ZC_R_386_TLS_GOTIE:
+	case ZC_R_386_TLS_IE_32:
+		/* A load of the usual form becomes an immediate: the slot would hold the offset (the distance below the thread pointer, for IE_32). */
+		rewritable = i386_ie_form(site, &form);
+		if (rewritable != 0) {
+			value = (uint64_t)(offset + site->reloc->addend);
+			if (type == ZC_R_386_TLS_IE_32)
+				value = (uint64_t)(-offset + site->reloc->addend);
+			i386_ie_rewrite(site->bytes, &form, (uint32_t)value);
+			return 0;
+		}
+
+		/* Otherwise the field points at the slot that holds the offset: by its address, or by its distance from the table's start. */
+		slot = lk_got_slot_address(ctx, lk_symbol_tls_ie_index(site->symbol));
+		value = slot + (uint64_t)site->reloc->addend;
+		if (type == ZC_R_386_TLS_GOTIE)
+			value = slot + (uint64_t)site->reloc->addend - lk_got_address(ctx);
+		status = i386_write_field(ctx, site, value, 4);
+		return status;
+
+	default:
+		break;
+	}
+
+	/* Not a kind this part knows; the caller sent a wrong number. */
+	zc_internal_error(__FILE__, __LINE__, "a relocation that is not thread-local reached the TLS apply");
+	return -1;
 }

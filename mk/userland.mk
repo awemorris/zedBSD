@@ -34,7 +34,6 @@ ALL_PROGRAM_MAKEFILES := $(sort \
 	$(wildcard userland/base/*/*/Makefile) \
 	$(wildcard userland/desktop/*/Makefile) \
 	$(wildcard userland/desktop/*/*/Makefile) \
-	$(wildcard userland/packages/*/Makefile) \
 	$(wildcard userland/x11/*/Makefile) \
 	$(wildcard userland/tests/*/Makefile))
 ALL_PROGRAM_MAKEFILES := $(filter-out %/build-%/Makefile,$(ALL_PROGRAM_MAKEFILES))
@@ -65,12 +64,6 @@ SUBMAKE_CONFIG := \
 	STANDALONE_STATIC="$(CONFIG_USERLAND_STATIC)" \
 	STANDALONE_SINGLEBINARY="$(strip $(CONFIG_USERLAND_SINGLEBINARY))" \
 	KERN_MANPAGES="$(KERN_MANPAGES)"
-
-# What a package built from an upstream release (userland/packages/) is told
-# besides: the programs this build selects, the platform's defaults among
-# them.  Its lists of what it puts in the root name a file only when its
-# package is selected (userland/packages/external.mk).
-EXTERNAL_SUBMAKE_CONFIG = USER_PROGRAMS="$(CONFIG_USERLAND_PROGRAMS)"
 
 # "yes | make firmware-licenses" settles the license of every selected
 # firmware package before a build (CI and scripts).  Each package asks in its
@@ -108,26 +101,13 @@ _ALL_SRCS_$(1) := $$(wildcard $(1)* $(1)*/* $(1)*/*/*)
 _DIR_NAMES_$(1) := $$(patsubst %/.,%,$$(wildcard $$(addsuffix /.,$$(_ALL_SRCS_$(1)))))
 _PKG_SRCS_$(1) := $$(filter-out $$(_CHILD_SRCS_$(1)) $$(_DIR_NAMES_$(1)),$$(_ALL_SRCS_$(1)))
 
-# A package built from an upstream release is made again also when the
-# rules all of them share change (userland/packages/external.mk).
-$$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp: $$(_PKG_SRCS_$(1)) userland/base/package.mk $$(PACKAGE_CONFIG_STAMP) \
-	$(if $(filter userland/packages/%,$(1)),userland/packages/external.mk)
-	@case "$(1)" in \
-		userland/packages/*) \
-			$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) $$(EXTERNAL_SUBMAKE_CONFIG) ;; \
-		*) \
-			$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(AS)" LD="$$(LD)" RANLIB="$$(RANLIB)" NM="$$(NM)" OBJCOPY="$$(OBJCOPY)" OBJDUMP="$$(OBJDUMP)" READELF="$$(READELF)" STRIP="$$(STRIP)" ;; \
-	esac
+$$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp: $$(_PKG_SRCS_$(1)) userland/base/package.mk $$(PACKAGE_CONFIG_STAMP)
+	@$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(AS)" LD="$$(LD)" RANLIB="$$(RANLIB)" NM="$$(NM)" OBJCOPY="$$(OBJCOPY)" OBJDUMP="$$(OBJDUMP)" READELF="$$(READELF)" STRIP="$$(STRIP)"
 	@mkdir -p $$(dir $$@) && touch $$@
 
 .PHONY: $(1) $(patsubst %/,%,$(1))
 $(1) $(patsubst %/,%,$(1)): $$(BUILD)/packages/$(notdir $(patsubst %/,%,$(1)))/.stamp
-	@case "$(1)" in \
-		userland/packages/*) \
-			$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) $$(EXTERNAL_SUBMAKE_CONFIG) ;; \
-		*) \
-			$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(AS)" LD="$$(LD)" RANLIB="$$(RANLIB)" NM="$$(NM)" OBJCOPY="$$(OBJCOPY)" OBJDUMP="$$(OBJDUMP)" READELF="$$(READELF)" STRIP="$$(STRIP)" ;; \
-	esac
+	@$$(MAKE) -C $(1) $$(SUBMAKE_CONFIG) CC="$$(CC)" CPPFLAGS="$$(USER_CPPFLAGS)" CFLAGS="$$(USER_CFLAGS)" AS="$$(AS)" LD="$$(LD)" RANLIB="$$(RANLIB)" NM="$$(NM)" OBJCOPY="$$(OBJCOPY)" OBJDUMP="$$(OBJDUMP)" READELF="$$(READELF)" STRIP="$$(STRIP)"
 endef
 
 $(foreach d,$(ALL_PROGRAM_DIRS),$(eval $(call PROGRAM_RULE,$(d))))
@@ -229,33 +209,3 @@ $(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stam
 $(BUILD)/packages/klsudo/.stamp:           $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
 $(BUILD)/packages/gzip/.stamp $(BUILD)/packages/gunzip/.stamp $(BUILD)/packages/zcat/.stamp: $(BUILD)/packages/libz-compat/.stamp
 $(BUILD)/packages/overlay-probe/.stamp:    $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libwayland/.stamp
-
-#
-# External Packages
-#
-
-# The packages built from upstream release tarballs (userland/packages/)
-# share one set of cross entry points per build directory, the ones cross-env
-# writes (mk/cross-env.mk).  They are made once, before any of those
-# packages' own makes, so that two packages made at the same time do not
-# write them at the same time.
-# The root build's own make has finished the sysroot before this make runs,
-# so the entry points follow it without cross-env's recursion.
-include mk/cross-env.mk
-
-EXTERNAL_PROGRAM_DIRS := $(filter userland/packages/%,$(ALL_PROGRAM_DIRS))
-EXTERNAL_PROGRAM_STAMPS := $(foreach d,$(EXTERNAL_PROGRAM_DIRS),$(BUILD)/packages/$(notdir $(patsubst %/,%,$(d)))/.stamp)
-
-.PHONY: packages-cross-toolchain
-packages-cross-toolchain: $(CROSS_ENV_MESON_STAMP)
-	@:
-
-$(EXTERNAL_PROGRAM_STAMPS): | packages-cross-toolchain
-
-# A package's own make builds an external package it builds against when
-# that package's stage is missing (external.mk), so the other package's own
-# make has to be finished by then; otherwise the two makes fetch, extract
-# and build the same tree at the same time.  These follow the packages'
-# EXT_<name>_DEPENDS and the stages their Makefiles name.
-$(BUILD)/packages/emacs/.stamp:         $(BUILD)/packages/curses/.stamp
-$(BUILD)/packages/chromium/.stamp:      $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libwayland/.stamp

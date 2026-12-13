@@ -1596,20 +1596,86 @@ command_order(
 	return 0;
 }
 
-/* Makes the next boot take one entry, once. */
+/*
+ * Makes the next boot take one entry, once, or with -d takes the setting
+ * back.
+ *
+ * The entry must exist, decode as a load option and be active: a firmware
+ * that finds BootNext naming a missing or inactive entry drops it and
+ * boots by BootOrder, so such a number is refused rather than stored.
+ * BootNext is read back after the write.  Deleting it by writing no data
+ * is how UEFI removes a variable; a BootNext that is not set is already
+ * what -d asks for.
+ *
+ * Values referenced: UEFI Specification 3.3 (BootNext: a variable of one
+ * UINT16 naming the entry to boot once, which the firmware deletes before
+ * it starts the entry), 8.2 (SetVariable with a data size of zero deletes
+ * the variable).
+ */
 static int
 command_next(
 	const char *operand)
 {
+	static uint8_t option[LOAD_OPTION_MAX];
+	struct boot_entry entry;
 	uint8_t next[2];
+	uint8_t stored[2];
 	unsigned number;
+	size_t size;
 	int error;
+
+	/* Takes BootNext back for -d. */
+	if (strcmp(operand, "-d") == 0) {
+		error = variable_set("BootNext", NULL, 0);
+		if (error != 0 && error != ENOENT) {
+			fprintf(stderr, "efiboot: BootNext: %s\n", strerror(error));
+			return error;
+		}
+
+		/* Confirms the firmware no longer holds it. */
+		error = variable_get("BootNext", stored, sizeof(stored), &size);
+		if (error == 0) {
+			fprintf(stderr, "efiboot: BootNext: still set after the delete\n");
+			return EIO;
+		}
+		if (error != ENOENT) {
+			fprintf(stderr, "efiboot: BootNext: %s\n", strerror(error));
+			return error;
+		}
+
+		/* Succeeded: BootNext is not set. */
+		return 0;
+	}
 
 	/* Reads the entry's number. */
 	error = number_parse(operand, &number);
 	if (error != 0) {
 		fprintf(stderr, "efiboot: %s: not a boot entry number\n", operand);
 		return error;
+	}
+
+	/* Refuses an entry that does not exist. */
+	error = entry_read(number, option, sizeof(option), &size);
+	if (error == ENOENT) {
+		fprintf(stderr, "efiboot: Boot%04X: no such boot entry\n", number);
+		return error;
+	}
+	if (error != 0) {
+		fprintf(stderr, "efiboot: Boot%04X: %s\n", number, strerror(error));
+		return error;
+	}
+
+	/* Refuses an entry that is not a load option. */
+	error = entry_describe(option, size, &entry);
+	if (error != 0) {
+		fprintf(stderr, "efiboot: Boot%04X: not a valid load option\n", number);
+		return error;
+	}
+
+	/* Refuses an entry the firmware would not start. */
+	if ((entry.attributes & LOAD_OPTION_ACTIVE) == 0) {
+		fprintf(stderr, "efiboot: Boot%04X: not active\n", number);
+		return EINVAL;
 	}
 
 	/* Stores BootNext. */
@@ -1621,7 +1687,19 @@ command_next(
 		return error;
 	}
 
-	/* Succeeded. */
+	/* Reads it back, to know the firmware kept what was written. */
+	size = 0;
+	error = variable_get("BootNext", stored, sizeof(stored), &size);
+	if (error != 0) {
+		fprintf(stderr, "efiboot: BootNext: read back: %s\n", strerror(error));
+		return error;
+	}
+	if (size != sizeof(stored) || stored[0] != next[0] || stored[1] != next[1]) {
+		fprintf(stderr, "efiboot: BootNext: the firmware did not keep Boot%04X\n", number);
+		return EIO;
+	}
+
+	/* Succeeded: BootNext holds the entry's number. */
 	return 0;
 }
 
@@ -1637,5 +1715,6 @@ usage(
 		"       efiboot delete XXXX\n"
 		"       efiboot order XXXX[,XXXX...]\n"
 		"       efiboot next XXXX\n"
+		"       efiboot next -d\n"
 		"       efiboot prune [-l label]\n");
 }

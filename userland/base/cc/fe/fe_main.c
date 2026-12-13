@@ -542,10 +542,13 @@ finish_object(
  *
  * A function with internal linkage that nothing refers to is left out, which
  * keeps unused static and static inline functions from costing code.  A
- * function that is inline in the sense of the later standards and has
- * external linkage means different things to different compilers, so it is
- * refused.  A static inline function is marked discardable, so the linker
- * drops it when no other part of the program refers to it.
+ * function that is inline in the sense of C90 and has external linkage means
+ * different things to different compilers, so it is refused.  In C99 and C17
+ * an inline definition of an external function is not generated (its calls
+ * refer to the external definition, C99 6.7.4p7), and a function that has an
+ * external declaration too is an ordinary external definition.  A static
+ * inline function is marked discardable, so the linker drops it when no other
+ * part of the program refers to it.
  */
 static int
 emit_functions(
@@ -572,12 +575,21 @@ emit_functions(
 		if (entity->function->symbol != NULL && entity->function->symbol->is_inline != 0)
 			is_inline = 1;
 
-		/* An inline definition with external linkage has no meaning shared by every compiler. */
-		if (is_inline != 0 && entity->linkage == FE_LINK_EXTERNAL) {
+		/* C90 has no meaning of inline for an external function that every compiler shares. */
+		if (ctx->options->standard == FE_STD_C89 &&
+		    is_inline != 0 &&
+		    entity->linkage == FE_LINK_EXTERNAL) {
 			zc_error(ctx->diag, &entity->loc, "non-static inline function '%s' is not supported", entity->name);
 			failed = 1;
 			continue;
 		}
+
+		/* An inline definition provides no external definition; calls go to the definition of another unit (C99 6.7.4p7). */
+		if (ctx->options->standard != FE_STD_C89 &&
+		    is_inline != 0 &&
+		    entity->linkage == FE_LINK_EXTERNAL &&
+		    entity->inline_external == 0)
+			continue;
 
 		/* A function that only this unit can call and nothing calls is not generated. */
 		if (entity->linkage == FE_LINK_INTERNAL &&
