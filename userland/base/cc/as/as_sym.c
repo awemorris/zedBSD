@@ -1304,6 +1304,7 @@ as_emit_one_symbol(
 	symbol_index = zc_obj_add_symbol(ctx->obj, symbol->name, binding, symbol->type, section, value, symbol->size);
 	written = zc_obj_symbol_at(ctx->obj, symbol_index);
 	written->visibility = symbol->visibility;
+	written->other = symbol->other;
 
 	/* Remembers where the symbol went, for the relocations that name it. */
 	symbol->obj_index = symbol_index;
@@ -1389,8 +1390,14 @@ as_resolve_fixup(
 			return -1;
 		}
 
-		/* The difference is the distance from the place to the first symbol, as a PC-relative relocation. */
-		relocation_type = ctx->ops->data_reloc(fixup->size, 1, 0);
+		/*
+		 * The difference is the distance from the place to the first symbol, as a PC-relative relocation.  A PowerPC
+		 * instruction chose its own type (the half modifiers make REL16_LO, _HI and _HA); a data value takes the one of its size.
+		 */
+		relocation_type = fixup->reloc_type;
+		if ((fixup->flags & AS_FIXUP_DATA) != 0 || !fixup->pc_relative ||
+		    (ctx->target->arch != ZC_ARCH_PPC32 && ctx->target->arch != ZC_ARCH_PPC64))
+			relocation_type = ctx->ops->data_reloc(fixup->size, 1, 0);
 		if (relocation_type == 0) {
 			zc_error(ctx->diag, &pending->loc, "no relocation for this data size");
 			return -1;
