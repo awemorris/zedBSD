@@ -371,6 +371,7 @@ tests/unit/test_m68k_reloc.c
 tests/unit/test_m68k_roundtrip.c
 tests/unit/test_p32_abi.c
 tests/unit/test_p32_fp.c
+tests/unit/test_p32_frame.c
 tests/unit/test_p32_isel.c
 tests/unit/test_p32_reloc.c
 tests/unit/test_p64_abi.c

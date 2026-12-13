@@ -1803,20 +1803,20 @@ test_text_branch(void)
 	expect_function("branch", ir, "f", expected);
 }
 
-/* Checks the operations that have no lowering: dynamic stack allocation and the atomics are refused with a report. */
+/* Checks the operations that have no lowering: the atomics are refused with a report. */
 static void
 test_text_refused(void)
 {
-	static const char *const alloca_ir[] = {
+	static const char *const atomic_ir[] = {
 		"func $f global (i32 v1) -> i32 {",
 		"b0:",
-		"  v2 = alloca v1 align 8",
-		"  ret v1",
+		"  v2 = atomic.load.i32 [v1] seq_cst",
+		"  ret v2",
 		"}",
 		NULL
 	};
 
-	expect_refusal("alloca", alloca_ir, "f", "ppc32 has no lowering");
+	expect_refusal("atomic", atomic_ir, "f", "ppc32 has no lowering");
 }
 
 /*
@@ -4272,21 +4272,20 @@ test_semantic_aggregate(void)
 	}
 }
 
-/* Checks that the operations that have no lowering are refused, and that a module of the position-independent kind is. */
+/* Checks that the operations that have no lowering are refused. */
 static void
 test_semantic_refusals(void)
 {
-	static const char *const stack_ir[] = {
+	static const char *const fence_ir[] = {
 		"func $f global (i32 v1) -> i32 {",
 		"b0:",
-		"  v2 = stacksave",
-		"  stackrestore v2",
+		"  fence seq_cst",
 		"  ret v1",
 		"}",
 		NULL
 	};
 
-	expect_refusal("stacksave", stack_ir, "f", "ppc32 has no lowering");
+	expect_refusal("fence", fence_ir, "f", "ppc32 has no lowering");
 }
 
 int
