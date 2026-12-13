@@ -8,7 +8,7 @@
 /*
  * The MT792x receive descriptor.
  *
- * Declared in mt792x-rxd.h.  Only connac2 is built.
+ * Declared in mt792x-rxd.h.  Both generations are built.
  */
 
 #include <stddef.h>
@@ -115,7 +115,51 @@
 #define RCPI_OFFSET 220U
 #define RSSI_UNKNOWN (-128)
 
+/*
+ * The connac3 receive descriptor: eight base words (32 bytes), and the
+ * groups in the order 4, 1, 2, 3, 5 of 16, 16, 16, 16 and 96 bytes.
+ *
+ * Word 0: the same packet type and flag as connac2; a packet whose bits
+ * 31:16, masked with 0x380f, are 0x3801 is a frame whatever its type.
+ * Word 1: the station (bits 11:0), the group-present bits (bits 16 to 20
+ * for groups 1 to 5), the key index (bits 22:21), the cipher mismatch bits
+ * (bits 23 and 24), the ICV error bit (bit 25) and the band index (bits
+ * 28:27).  Word 2: the header translated bit (bit 7), the header offset
+ * (bits 15:13, in 2-byte units), the security mode (bits 20:16), the A-MSDU
+ * error bit (bit 23), the maximum length error bit (bit 24), the fragment
+ * bit (bit 27) and the non-A-MPDU bit (bit 30).  Word 3: the channel (bits
+ * 15:8) and the FCS error bit (bit 24).  Word 4: the payload format (bits
+ * 1:0).  Group 3's fourth word holds the four chains' power indicators.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac3_mac.h (MT_RXD0_* to MT_RXD4_*, MT_PRXV_RCPI*) and
+ * mt7925/mac.c (mt7925_mac_fill_rx, mt7925_queue_rx_skb).
+ */
+#define C3_BASE_BYTES 32U
+#define C3_GROUP_BYTES 16U
+#define C3_GROUP_5_BYTES 96U
+#define C3_SIGNAL_WORD_OFFSET 12U
+#define C3_SW_TYPE_SHIFT 16U
+#define C3_SW_TYPE_MASK 0x380fU
+#define C3_SW_TYPE_FRAME 0x3801U
+#define C3_RXD1_WCID_MASK 0x0fffU
+#define C3_RXD1_GROUP_1 0x00010000UL
+#define C3_RXD1_GROUP_2 0x00020000UL
+#define C3_RXD1_GROUP_3 0x00040000UL
+#define C3_RXD1_GROUP_4 0x00080000UL
+#define C3_RXD1_GROUP_5 0x00100000UL
+#define C3_RXD1_KEY_SHIFT 21U
+#define C3_RXD1_BAND_SHIFT 27U
+#define C3_RXD1_BAND_MASK 0x03U
+#define C3_RXD2_HEADER_TRANSLATED 0x00000080UL
+#define C3_RXD2_HEADER_OFFSET_SHIFT 13U
+#define C3_RXD2_HEADER_OFFSET_MASK 0x07U
+#define C3_RXD2_SECURITY_SHIFT 16U
+#define C3_RXD3_FCS_ERROR 0x01000000UL
+
 static enum mt792x_rx_kind rxd_classify(uint32_t word0);
+static enum mt792x_rx_kind rxd3_classify(uint32_t word0);
+static int rxd3_parse(const uint8_t *packet, size_t length, struct mt792x_rxd_info *info);
 static int32_t rxd_rcpi_to_dbm(uint8_t rcpi);
 static int rxd_group_fits(size_t position, size_t size, size_t length);
 
@@ -123,7 +167,7 @@ static int rxd_group_fits(size_t position, size_t size, size_t length);
  * Classifies a receive packet and parses a frame's descriptor.
  *
  * *info is cleared first, so a packet that is not a frame has every field 0
- * except its kind and -128 for the signal.  Only connac2 is built.
+ * except its kind and -128 for the signal.
  */
 int
 drv_mt792x_rxd_parse(
@@ -150,10 +194,6 @@ drv_mt792x_rxd_parse(
 	/* Refuses a value that names no generation. */
 	if (gen != MT792X_GEN_CONNAC2 && gen != MT792X_GEN_CONNAC3)
 		return EINVAL;
-
-	/* Refuses a generation whose descriptor is not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
 
 	/* Starts from an empty description. */
 	info->kind = MT792X_RX_OTHER;
@@ -183,11 +223,18 @@ drv_mt792x_rxd_parse(
 
 	/* Classifies the packet by its first word. */
 	word0 = mt792x_le32_load(packet);
-	info->kind = rxd_classify(word0);
+	if (gen == MT792X_GEN_CONNAC3)
+		info->kind = rxd3_classify(word0);
+	else
+		info->kind = rxd_classify(word0);
 
 	/* Only a received frame has more to parse. */
 	if (info->kind != MT792X_RX_FRAME)
 		return 0;
+
+	/* Connac3 has its own base and groups. */
+	if (gen == MT792X_GEN_CONNAC3)
+		return rxd3_parse(packet, length, info);
 
 	/* Refuses a frame shorter than the base descriptor. */
 	if (length < BASE_BYTES)
@@ -306,6 +353,21 @@ int
 drv_mt792x_rxd_deliverable(
 	const struct mt792x_rxd_info *info)
 {
+	/* Band 0 only. */
+	return drv_mt792x_rxd_deliverable_bands(info, 1U);
+}
+
+/*
+ * Tells whether a parsed frame may go to the WLAN layer, with the bands it
+ * may come from given as a mask.
+ *
+ * It returns 0 for NULL.
+ */
+int
+drv_mt792x_rxd_deliverable_bands(
+	const struct mt792x_rxd_info *info,
+	uint32_t band_mask)
+{
 	/* Refuses a missing description. */
 	if (info == NULL)
 		return 0;
@@ -320,8 +382,10 @@ drv_mt792x_rxd_deliverable(
 	if (info->length_error != 0)
 		return 0;
 
-	/* Refuses a frame of the second band, which this driver does not use. */
-	if (info->band_index != 0)
+	/* Refuses a frame of a band the driver does not take. */
+	if (info->band_index >= 32U)
+		return 0;
+	if (((band_mask >> info->band_index) & 1U) == 0)
 		return 0;
 
 	/* Refuses a frame whose header the chip translated to Ethernet. */
@@ -419,17 +483,139 @@ rxd_group_fits(
 }
 
 /*
- * Stands in for the real definition until the module is written.
- *
- * It returns 0 to say the operation is not available yet.
+ * Classifies a connac3 packet: as connac2, and a packet whose software
+ * type bits say "frame" is a frame whatever its type.
  */
-int
-drv_mt792x_rxd_deliverable_bands(
-	const struct mt792x_rxd_info *info,
-	uint32_t band_mask)
+static enum mt792x_rx_kind
+rxd3_classify(
+	uint32_t word0)
 {
-	(void)info;
-	(void)band_mask;
+	/* The software type bits of bits 31:16 mark a frame. */
+	if (((word0 >> C3_SW_TYPE_SHIFT) & C3_SW_TYPE_MASK) == C3_SW_TYPE_FRAME)
+		return MT792X_RX_FRAME;
 
+	/* The others are told by the packet type and flag. */
+	return rxd_classify(word0);
+}
+
+/* Parses the descriptor of a connac3 frame; info is cleared and kind is FRAME. */
+static int
+rxd3_parse(
+	const uint8_t *packet,
+	size_t length,
+	struct mt792x_rxd_info *info)
+{
+	uint32_t word1;
+	uint32_t word2;
+	uint32_t word3;
+	uint32_t word4;
+	size_t position;
+	int32_t strongest;
+	int32_t signal;
+	unsigned int chain;
+
+	/* Refuses a frame shorter than the base descriptor. */
+	if (length < C3_BASE_BYTES)
+		return EINVAL;
+
+	/* Reads the base words that carry the frame's flags. */
+	word1 = mt792x_le32_load(packet + 4);
+	word2 = mt792x_le32_load(packet + 8);
+	word3 = mt792x_le32_load(packet + 12);
+	word4 = mt792x_le32_load(packet + 16);
+
+	/* Takes the station, the channel and the band. */
+	info->wcid = (uint16_t)(word1 & C3_RXD1_WCID_MASK);
+	info->channel = (uint8_t)((word3 >> RXD3_CHANNEL_SHIFT) & 0xffU);
+	info->band_index = (uint8_t)((word1 >> C3_RXD1_BAND_SHIFT) & C3_RXD1_BAND_MASK);
+
+	/* Takes what the chip did to the frame and what it found wrong with it. */
+	info->cipher = (uint8_t)((word2 >> C3_RXD2_SECURITY_SHIFT) & RXD1_SECURITY_MASK);
+	info->key_index = (uint8_t)((word1 >> C3_RXD1_KEY_SHIFT) & RXD1_KEY_MASK);
+	if (info->cipher != 0 && (word1 & (RXD1_CIPHER_MISMATCH | RXD1_CIPHER_LENGTH_MISMATCH)) == 0)
+		info->decrypted = 1;
+	if ((word1 & RXD1_ICV_ERROR) != 0)
+		info->integrity_error = 1;
+	if ((word3 & C3_RXD3_FCS_ERROR) != 0)
+		info->fcs_error = 1;
+	if ((word2 & (RXD2_LENGTH_ERROR | RXD2_AMSDU_ERROR)) != 0)
+		info->length_error = 1;
+	if ((word2 & C3_RXD2_HEADER_TRANSLATED) != 0)
+		info->header_translated = 1;
+	if ((word2 & RXD2_FRAGMENT) != 0)
+		info->fragment = 1;
+	if ((word2 & RXD2_NON_AMPDU) != 0)
+		info->non_ampdu = 1;
+	if ((word4 & RXD4_PAYLOAD_FORMAT_MASK) != 0)
+		info->amsdu = 1;
+
+	/* Skips group 4, which is not read. */
+	position = C3_BASE_BYTES;
+	if ((word1 & C3_RXD1_GROUP_4) != 0) {
+		if (!rxd_group_fits(position, C3_GROUP_BYTES, length))
+			return EINVAL;
+		position += C3_GROUP_BYTES;
+	}
+
+	/* Reads group 1: the packet number of a decrypted CCMP frame. */
+	if ((word1 & C3_RXD1_GROUP_1) != 0) {
+		if (!rxd_group_fits(position, C3_GROUP_BYTES, length))
+			return EINVAL;
+
+		/* Byte 0 is the least significant byte of the 48-bit packet number. */
+		if (info->decrypted != 0 && info->cipher == MT792X_RX_CIPHER_CCMP) {
+			info->packet_number = (uint64_t)packet[position];
+			info->packet_number |= (uint64_t)packet[position + 1] << 8;
+			info->packet_number |= (uint64_t)packet[position + 2] << 16;
+			info->packet_number |= (uint64_t)packet[position + 3] << 24;
+			info->packet_number |= (uint64_t)packet[position + 4] << 32;
+			info->packet_number |= (uint64_t)packet[position + 5] << 40;
+			info->has_packet_number = 1;
+		}
+		position += C3_GROUP_BYTES;
+	}
+
+	/* Skips group 2, which is not read. */
+	if ((word1 & C3_RXD1_GROUP_2) != 0) {
+		if (!rxd_group_fits(position, C3_GROUP_BYTES, length))
+			return EINVAL;
+		position += C3_GROUP_BYTES;
+	}
+
+	/* Reads group 3: the strongest of the four chains' signal. */
+	if ((word1 & C3_RXD1_GROUP_3) != 0) {
+		if (!rxd_group_fits(position, C3_GROUP_BYTES, length))
+			return EINVAL;
+
+		/* Keeps the strongest chain that holds a measurement. */
+		strongest = RSSI_UNKNOWN;
+		for (chain = 0; chain < CHAIN_COUNT; chain++) {
+			signal = rxd_rcpi_to_dbm(packet[position + C3_SIGNAL_WORD_OFFSET + chain]);
+			if (signal < 0 && signal > strongest)
+				strongest = signal;
+		}
+		info->rssi_dbm = strongest;
+		position += C3_GROUP_BYTES;
+	}
+
+	/* Skips group 5, which is not read. */
+	if ((word1 & C3_RXD1_GROUP_5) != 0) {
+		if (!rxd_group_fits(position, C3_GROUP_5_BYTES, length))
+			return EINVAL;
+		position += C3_GROUP_5_BYTES;
+	}
+
+	/* The header offset field moves the frame on by 2 bytes a unit. */
+	position += 2U * (size_t)((word2 >> C3_RXD2_HEADER_OFFSET_SHIFT) & C3_RXD2_HEADER_OFFSET_MASK);
+
+	/* Refuses a packet that leaves no byte for the frame. */
+	if (position >= length)
+		return EINVAL;
+
+	/* Publishes where the 802.11 frame is. */
+	info->frame_offset = position;
+	info->frame_length = length - position;
+
+	/* Succeeded: the frame is located and described. */
 	return 0;
 }

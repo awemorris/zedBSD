@@ -8,9 +8,9 @@
 /*
  * The MT792x scan, channel and regulatory command builders and parsers.
  *
- * Declared in mt792x-cmdscan.h.  Only the connac2 layouts are built: a
- * builder given connac3 answers ENOTSUP, and a parser of an event of
- * connac3 answers ENOTSUP too.
+ * Declared in mt792x-cmdscan.h.  Both generations are built, except the
+ * channel switch and the connac2 CLC rule, which connac3 does not have: a
+ * builder of those given connac3 answers ENOTSUP.
  */
 
 #include <stddef.h>
@@ -237,12 +237,155 @@
 #define POWER_OFFSET_ALPHA2 8U
 
 /*
- * The beacon loss event: the BSS index, a reason byte and 2 pad bytes.
+ * The beacon loss event: the BSS index, a reason byte and 2 pad bytes.  The
+ * connac3 event starts with the BSS index and 3 pad bytes, then a
+ * tag-length-value.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt76_connac_mcu.h (struct mt76_connac_beacon_loss_event).
+ * mt76_connac_mcu.h (struct mt76_connac_beacon_loss_event) and
+ * mt7925/mt7925.h (struct mt7925_uni_beacon_loss_event).
  */
 #define BEACON_LOSS_BYTES 4U
+
+/*
+ * The connac3 scan request: the unified command SCAN_REQ.  The payload is a
+ * 4-byte header (the scan number with the band index in bit 7, the BSS
+ * index, the le16 count of tag-length-values) and five tag-length-values in
+ * this order: the request (20 bytes), the SSID list (368: 4 + 4 + 10 slots
+ * of 36), the BSSID (16), the channel list (136: 4 + 4 + 64 slots of 2) and
+ * the miscellaneous values (12).  The reference's helper that appends a
+ * tag-length-value counts it in header bytes 2..3, so the request has 5 there
+ * (no probe information element is appended); the cancellation is a plain
+ * structure with no count.  The cancellation is the header and one 8-byte
+ * tag-length-value.  Every length counts its own 4-byte tag-length header.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.h (struct scan_hdr_tlv, struct scan_req_tlv, struct
+ * scan_ssid_tlv, struct scan_bssid_tlv, struct scan_chan_info_tlv, struct
+ * scan_misc_tlv, UNI_SCAN_*), mt7925/mcu.c (mt7925_mcu_hw_scan,
+ * mt7925_mcu_cancel_hw_scan), mt76_connac_mcu.c
+ * (mt76_connac_mcu_add_nested_tlv) and mt76_connac_mcu.h
+ * (MCU_UNI_CMD_SCAN_REQ, SCAN_FUNC_SPLIT_SCAN, struct
+ * mt76_connac_mcu_scan_channel).
+ */
+#define COMMAND_UNI_SCAN 0x16U
+#define SCAN3_HEADER_BYTES 4U
+#define SCAN3_TAG_REQUEST 1U
+#define SCAN3_TAG_CANCEL 2U
+#define SCAN3_TAG_SSID 10U
+#define SCAN3_TAG_BSSID 11U
+#define SCAN3_TAG_CHANNEL 12U
+#define SCAN3_TAG_MISC 14U
+#define SCAN3_REQUEST_BYTES 20U
+#define SCAN3_SSID_BYTES 368U
+#define SCAN3_BSSID_BYTES 16U
+#define SCAN3_CHANNEL_BYTES 136U
+#define SCAN3_MISC_BYTES 12U
+#define SCAN3_CANCEL_BYTES 8U
+#define SCAN3_OFFSET_REQUEST SCAN3_HEADER_BYTES
+#define SCAN3_OFFSET_SSID (SCAN3_OFFSET_REQUEST + SCAN3_REQUEST_BYTES)
+#define SCAN3_OFFSET_BSSID (SCAN3_OFFSET_SSID + SCAN3_SSID_BYTES)
+#define SCAN3_OFFSET_CHANNEL (SCAN3_OFFSET_BSSID + SCAN3_BSSID_BYTES)
+#define SCAN3_OFFSET_MISC (SCAN3_OFFSET_CHANNEL + SCAN3_CHANNEL_BYTES)
+#define SCAN3_PAYLOAD_BYTES (SCAN3_OFFSET_MISC + SCAN3_MISC_BYTES)
+#define SCAN3_CANCEL_PAYLOAD_BYTES (SCAN3_HEADER_BYTES + SCAN3_CANCEL_BYTES)
+#define SCAN3_TLV_COUNT 5U
+#define SCAN3_BAND_SHIFT 7U
+#define SCAN3_SSID_WILDCARD 0x01U
+#define SCAN3_DONE_TAG_BASIC 0U
+
+/*
+ * The connac3 channel domain: the unified command SET_DOMAIN_INFO.  An
+ * 8-byte header (the country in 4 bytes, the bandwidth codes of the 2.4, 5
+ * and 6 GHz bands, a pad byte) is followed by one tag-length-value (tag 2,
+ * length 8 + 8 per channel) {n_2g, n_5g, n_6g, pad} and the channels {le16
+ * number, le16 pad, le32 flags}.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_mcu_set_channel_domain) and mt76_connac_mcu.h
+ * (MCU_UNI_CMD_SET_DOMAIN_INFO).
+ */
+#define COMMAND_UNI_DOMAIN 0x15U
+#define DOMAIN3_HEADER_BYTES 16U
+#define DOMAIN3_TAG_CHANNELS 2U
+#define DOMAIN3_OFFSET_TAG 8U
+#define DOMAIN3_OFFSET_COUNT_2GHZ 12U
+#define DOMAIN3_OFFSET_COUNT_5GHZ 13U
+
+/*
+ * The connac3 CLC rule: the unified command SET_POWER_LIMIT with tag 3.  An
+ * 84-byte header (4 reserved, tag, length, version, pad, the segment length,
+ * the table index, the environment, the ACPI byte, a pad byte, the country
+ * and the rule type in 2 bytes each, 64 reserved) and then the segment.  The
+ * tag-length-value length is the whole header less the 4 reserved bytes plus
+ * the segment.  The environment is "indoor" (1).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (__mt7925_mcu_set_clc) and mt76_connac_mcu.h
+ * (MCU_UNI_CMD_SET_POWER_LIMIT).
+ */
+#define COMMAND_UNI_POWER_LIMIT 0x2cU
+#define CLC3_HEADER_BYTES 84U
+#define CLC3_TAG 3U
+#define CLC3_OFFSET_TAG 4U
+#define CLC3_OFFSET_VERSION 8U
+#define CLC3_OFFSET_SIZE 10U
+#define CLC3_OFFSET_INDEX 12U
+#define CLC3_OFFSET_ENVIRONMENT 13U
+#define CLC3_OFFSET_ALPHA2 16U
+#define CLC3_OFFSET_TYPE 18U
+
+/*
+ * The connac3 transmit power limit command: the unified command
+ * SET_POWER_LIMIT with tag 1.  A 52-byte header (4 reserved, tag, length,
+ * version, pad, 2 reserved, the channel count, the band, the "last message"
+ * mark, the limit type, the country in 4 bytes, 32 pad) and per channel 450
+ * bytes: the channel number and 449 signed limits in half dBm.  The length
+ * counts the whole header.  A limit byte the driver does not set holds 127
+ * ("no limit").  The bytes it sets, counted from the first limit byte: CCK
+ * 0..3 (2.4 GHz only), OFDM 4..11, HT 44..60, VHT 10 bytes at 61 + 12i for i
+ * = 0..3, HE 109..192 and EHT 193..448.  The band numbers are 1 (2.4 GHz)
+ * and 2 (5 GHz).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_mcu_rate_txpower_band, mt7925_mcu_build_sku) and
+ * mt7925/mcu.h (struct mt7925_tx_power_limit_tlv, struct mt7925_sku_tlv,
+ * MT_CONNAC3_SKU_POWER_LIMIT) and mt76.h (struct mt76_power_limits).
+ */
+#define POWER3_HEADER_BYTES 52U
+#define POWER3_CHANNEL_BYTES 450U
+#define POWER3_LIMITS 449U
+#define POWER3_TAG 1U
+#define POWER3_OFFSET_TAG 4U
+#define POWER3_OFFSET_COUNT 12U
+#define POWER3_OFFSET_BAND 13U
+#define POWER3_OFFSET_LAST 14U
+#define POWER3_OFFSET_ALPHA2 16U
+#define POWER3_NO_LIMIT 127U
+#define POWER3_CCK_FIRST 0U
+#define POWER3_CCK_COUNT 4U
+#define POWER3_OFDM_FIRST 4U
+#define POWER3_OFDM_COUNT 8U
+#define POWER3_HT_FIRST 44U
+#define POWER3_HT_COUNT 17U
+#define POWER3_VHT_FIRST 61U
+#define POWER3_VHT_STEP 12U
+#define POWER3_VHT_COUNT 10U
+#define POWER3_VHT_GROUPS 4U
+#define POWER3_HE_FIRST 109U
+#define POWER3_HE_COUNT 84U
+#define POWER3_EHT_FIRST 193U
+#define POWER3_EHT_COUNT 256U
+
+/*
+ * The connac3 ROC grant carries the DBDC band the firmware chose in the
+ * byte at offset 18 of the event payload.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mt7925.h (struct mt7925_roc_grant_tlv) and mt7925/mcu.c
+ * (mt7925_mcu_roc_iter).
+ */
+#define ROC_GRANT_OFFSET_BAND 18U
 
 static int cmdscan_check_arguments(enum mt792x_gen gen, const uint8_t *out, const size_t *length, const struct mt792x_mcu_command *command);
 static int cmdscan_check_room(size_t capacity, size_t needed);
@@ -250,6 +393,13 @@ static void cmdscan_describe(struct mt792x_mcu_command *command, enum mt792x_mcu
 static void cmdscan_zero(uint8_t *bytes, size_t length);
 static int cmdscan_firmware_band(uint8_t band, uint8_t *firmware_band);
 static unsigned int cmdscan_count_bits(uint8_t value);
+static enum mt792x_mcu_answer cmdscan_uni_answer(enum mt792x_gen gen);
+static int scan3_build(const struct mt792x_scan_request *request, uint8_t firmware_band, uint8_t *out, size_t *length, struct mt792x_mcu_command *command);
+static int scan3_done_parse(const uint8_t *payload, size_t length, uint8_t *seq);
+static void scan3_tlv(uint8_t *out, size_t offset, uint16_t tag, uint16_t length);
+static void power3_entry(const struct mt792x_power_channel *channel, uint8_t firmware_band, uint8_t *out);
+static void power3_fill(uint8_t *limits, size_t first, size_t count, uint8_t value);
+static void domain3_header(uint8_t *out, unsigned int count_2ghz, unsigned int count_5ghz, size_t total);
 
 /*
  * Builds the hardware scan of one channel.
@@ -277,10 +427,6 @@ drv_mt792x_cmd_scan_build(
 	if (request == NULL)
 		return EINVAL;
 
-	/* Refuses a generation whose scan command is not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
 	/* Refuses a scan number above 7 bits and a channel number 0. */
 	if (request->seq > SCAN_SEQUENCE_MAX)
 		return EINVAL;
@@ -291,6 +437,14 @@ drv_mt792x_cmd_scan_build(
 	error = cmdscan_firmware_band(request->band, &firmware_band);
 	if (error != 0)
 		return error;
+
+	/* Builds the unified request of connac3. */
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = cmdscan_check_room(capacity, SCAN3_PAYLOAD_BYTES);
+		if (error != 0)
+			return error;
+		return scan3_build(request, firmware_band, out, length, command);
+	}
 
 	/* Refuses a destination that cannot hold the request. */
 	error = cmdscan_check_room(capacity, SCAN_PAYLOAD_BYTES);
@@ -351,13 +505,22 @@ drv_mt792x_cmd_scan_cancel_build(
 	if (error != 0)
 		return error;
 
-	/* Refuses a generation whose scan command is not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
 	/* Refuses a scan number above 7 bits. */
 	if (seq > SCAN_SEQUENCE_MAX)
 		return EINVAL;
+
+	/* Builds the unified cancellation of connac3. */
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = cmdscan_check_room(capacity, SCAN3_CANCEL_PAYLOAD_BYTES);
+		if (error != 0)
+			return error;
+		cmdscan_zero(out, SCAN3_CANCEL_PAYLOAD_BYTES);
+		out[0] = seq;
+		scan3_tlv(out, SCAN3_HEADER_BYTES, SCAN3_TAG_CANCEL, SCAN3_CANCEL_BYTES);
+		cmdscan_describe(command, MT792X_MCU_UNI, COMMAND_UNI_SCAN, 0, 0, MT792X_MCU_ANSWER_PAYLOAD);
+		*length = SCAN3_CANCEL_PAYLOAD_BYTES;
+		return 0;
+	}
 
 	/* Refuses a destination that cannot hold the payload. */
 	error = cmdscan_check_room(capacity, SCAN_CANCEL_BYTES);
@@ -397,9 +560,9 @@ drv_mt792x_cmd_scan_done_parse(
 	if (length < 1U)
 		return EINVAL;
 
-	/* Refuses a generation whose event layout is not read here. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
+	/* Looks for the basic tag-length-value of a connac3 event. */
+	if (gen == MT792X_GEN_CONNAC3)
+		return scan3_done_parse(payload, length, seq);
 
 	/* Reports the 7-bit scan number. */
 	*seq = (uint8_t)(payload[0] & SCAN_SEQUENCE_MAX);
@@ -434,10 +597,6 @@ drv_mt792x_cmd_roc_build(
 	if (request == NULL)
 		return EINVAL;
 
-	/* Refuses a generation whose request is not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
 	/* Refuses a channel number 0 and a band that is not one of the two. */
 	if (request->channel == 0)
 		return EINVAL;
@@ -467,8 +626,8 @@ drv_mt792x_cmd_roc_build(
 	mt792x_le32_store(out + ROC_TLV_OFFSET + 16U, request->duration_ms);
 	out[ROC_TLV_OFFSET + 20U] = ROC_DBDC_AUTOMATIC;
 
-	/* Names the command: the unified result answers it. */
-	cmdscan_describe(command, MT792X_MCU_UNI, COMMAND_UNI_ROC, 0, 0, MT792X_MCU_ANSWER_UNI_STATUS);
+	/* Names the command: the unified result answers it (connac3: the sequence alone). */
+	cmdscan_describe(command, MT792X_MCU_UNI, COMMAND_UNI_ROC, 0, 0, cmdscan_uni_answer(gen));
 	*length = ROC_ACQUIRE_BYTES;
 
 	/* Succeeded: the acquire request is built. */
@@ -497,10 +656,6 @@ drv_mt792x_cmd_roc_abort_build(
 	if (error != 0)
 		return error;
 
-	/* Refuses a generation whose request is not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
 	/* Refuses a destination that cannot hold the request. */
 	error = cmdscan_check_room(capacity, ROC_ABORT_BYTES);
 	if (error != 0)
@@ -514,8 +669,8 @@ drv_mt792x_cmd_roc_abort_build(
 	out[ROC_TLV_OFFSET + 5U] = token;
 	out[ROC_TLV_OFFSET + 6U] = ROC_DBDC_AUTOMATIC;
 
-	/* Names the command: the unified result answers it. */
-	cmdscan_describe(command, MT792X_MCU_UNI, COMMAND_UNI_ROC, 0, 0, MT792X_MCU_ANSWER_UNI_STATUS);
+	/* Names the command: the unified result answers it (connac3: the sequence alone). */
+	cmdscan_describe(command, MT792X_MCU_UNI, COMMAND_UNI_ROC, 0, 0, cmdscan_uni_answer(gen));
 	*length = ROC_ABORT_BYTES;
 
 	/* Succeeded: the abort request is built. */
@@ -544,10 +699,6 @@ drv_mt792x_cmd_roc_grant_parse(
 		return EINVAL;
 	if (gen != MT792X_GEN_CONNAC2 && gen != MT792X_GEN_CONNAC3)
 		return EINVAL;
-
-	/* Refuses a generation whose event layout is not read here. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
 
 	/* Refuses a payload too short for the grant tag-length-value. */
 	if (length < ROC_GRANT_BYTES)
@@ -662,6 +813,7 @@ drv_mt792x_cmd_domain_build(
 	unsigned int band;
 	unsigned int count_2ghz;
 	unsigned int count_5ghz;
+	size_t header;
 	size_t position;
 	size_t total;
 
@@ -671,10 +823,6 @@ drv_mt792x_cmd_domain_build(
 		return error;
 	if (domain == NULL)
 		return EINVAL;
-
-	/* Refuses a generation whose command is not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
 
 	/* Refuses more channels than the domain holds. */
 	if (domain->count > MT792X_DOMAIN_CHANNEL_MAX)
@@ -696,23 +844,30 @@ drv_mt792x_cmd_domain_build(
 	}
 
 	/* Refuses a destination that cannot hold the payload. */
-	total = DOMAIN_HEADER_BYTES + (size_t)domain->count * DOMAIN_CHANNEL_BYTES;
+	header = DOMAIN_HEADER_BYTES;
+	if (gen == MT792X_GEN_CONNAC3)
+		header = DOMAIN3_HEADER_BYTES;
+	total = header + (size_t)domain->count * DOMAIN_CHANNEL_BYTES;
 	error = cmdscan_check_room(capacity, total);
 	if (error != 0)
 		return error;
 
-	/* Clears the payload, then writes the header. */
+	/* Clears the payload, then writes the header of the generation. */
 	cmdscan_zero(out, total);
 	out[0] = (uint8_t)domain->alpha2[0];
 	out[1] = (uint8_t)domain->alpha2[1];
 	out[DOMAIN_OFFSET_BANDWIDTH_2GHZ] = DOMAIN_BANDWIDTH_2GHZ;
 	out[DOMAIN_OFFSET_BANDWIDTH_5GHZ] = DOMAIN_BANDWIDTH_WIDE;
 	out[DOMAIN_OFFSET_BANDWIDTH_6GHZ] = DOMAIN_BANDWIDTH_WIDE;
-	out[DOMAIN_OFFSET_COUNT_2GHZ] = (uint8_t)count_2ghz;
-	out[DOMAIN_OFFSET_COUNT_5GHZ] = (uint8_t)count_5ghz;
+	if (gen == MT792X_GEN_CONNAC3) {
+		domain3_header(out, count_2ghz, count_5ghz, total);
+	} else {
+		out[DOMAIN_OFFSET_COUNT_2GHZ] = (uint8_t)count_2ghz;
+		out[DOMAIN_OFFSET_COUNT_5GHZ] = (uint8_t)count_5ghz;
+	}
 
 	/* Writes the channels band by band, 2.4 GHz first. */
-	position = DOMAIN_HEADER_BYTES;
+	position = header;
 	for (band = 0; band < 2U; band++) {
 		for (index = 0; index < domain->count; index++) {
 			if (domain->channels[index].band != band)
@@ -724,8 +879,11 @@ drv_mt792x_cmd_domain_build(
 		}
 	}
 
-	/* Names the command: no answer. */
-	cmdscan_describe(command, MT792X_MCU_CE, COMMAND_CE_DOMAIN, 0, 0, MT792X_MCU_ANSWER_NONE);
+	/* Names the command: connac2 has no answer, connac3 answers by sequence. */
+	if (gen == MT792X_GEN_CONNAC3)
+		cmdscan_describe(command, MT792X_MCU_UNI, COMMAND_UNI_DOMAIN, 0, 0, MT792X_MCU_ANSWER_PAYLOAD);
+	else
+		cmdscan_describe(command, MT792X_MCU_CE, COMMAND_CE_DOMAIN, 0, 0, MT792X_MCU_ANSWER_NONE);
 	*length = total;
 
 	/* Succeeded: the domain command is built. */
@@ -832,16 +990,17 @@ drv_mt792x_cmd_tx_power_build(
 	if (limits == NULL)
 		return EINVAL;
 
-	/* Refuses a generation whose command is not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
 	/* Refuses an empty list and one longer than a power command holds. */
 	if (limits->count == 0)
 		return EINVAL;
+	if (gen == MT792X_GEN_CONNAC3 && limits->count > MT792X_POWER_CHANNEL_MAX_CONNAC3)
+		return EINVAL;
 	if (limits->count > MT792X_POWER_CHANNEL_MAX)
 		return EINVAL;
-	total = POWER_HEADER_BYTES + (size_t)limits->count * POWER_CHANNEL_BYTES;
+	if (gen == MT792X_GEN_CONNAC3)
+		total = POWER3_HEADER_BYTES + (size_t)limits->count * POWER3_CHANNEL_BYTES;
+	else
+		total = POWER_HEADER_BYTES + (size_t)limits->count * POWER_CHANNEL_BYTES;
 	if (total > MT792X_MCU_PAYLOAD_MAX)
 		return EINVAL;
 
@@ -849,6 +1008,29 @@ drv_mt792x_cmd_tx_power_build(
 	error = cmdscan_firmware_band(limits->band, &firmware_band);
 	if (error != 0)
 		return error;
+
+	/* Builds the unified command of connac3. */
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = cmdscan_check_room(capacity, total);
+		if (error != 0)
+			return error;
+		cmdscan_zero(out, total);
+		scan3_tlv(out, POWER3_OFFSET_TAG, POWER3_TAG, (uint16_t)total);
+		out[POWER3_OFFSET_COUNT] = limits->count;
+		out[POWER3_OFFSET_BAND] = firmware_band;
+		if (limits->last != 0)
+			out[POWER3_OFFSET_LAST] = 1;
+		out[POWER3_OFFSET_ALPHA2] = (uint8_t)'0';
+		out[POWER3_OFFSET_ALPHA2 + 1U] = (uint8_t)'0';
+		position = POWER3_HEADER_BYTES;
+		for (index = 0; index < limits->count; index++) {
+			power3_entry(&limits->channels[index], firmware_band, out + position);
+			position += POWER3_CHANNEL_BYTES;
+		}
+		cmdscan_describe(command, MT792X_MCU_UNI, COMMAND_UNI_POWER_LIMIT, 0, 0, MT792X_MCU_ANSWER_PAYLOAD);
+		*length = total;
+		return 0;
+	}
 
 	/* Refuses a destination that cannot hold the command. */
 	error = cmdscan_check_room(capacity, total);
@@ -884,8 +1066,8 @@ drv_mt792x_cmd_tx_power_build(
 /*
  * Tests whether an event is the loss of the beacons of one BSS.
  *
- * The beacon loss event is a legacy event whose payload starts with the
- * index of the BSS it is about.
+ * The beacon loss event is a legacy event (connac3: a unified one) whose
+ * payload starts with the index of the BSS it is about.
  */
 int
 drv_mt792x_cmd_beacon_loss_match(
@@ -893,19 +1075,25 @@ drv_mt792x_cmd_beacon_loss_match(
 	const struct mt792x_mcu_event *event,
 	uint8_t bss_index)
 {
-	/* A missing event, an unread generation or an empty payload is no match. */
+	/* A missing event, an unknown generation or an empty payload is no match. */
 	if (event == NULL)
 		return 0;
-	if (gen != MT792X_GEN_CONNAC2)
+	if (gen != MT792X_GEN_CONNAC2 && gen != MT792X_GEN_CONNAC3)
 		return 0;
 	if (event->payload == NULL)
 		return 0;
 	if (event->payload_length < BEACON_LOSS_BYTES)
 		return 0;
 
-	/* Another event is no match. */
-	if (event->eid != MT792X_EVENT_BEACON_LOST)
+	/* Another event is no match: connac3's is unified, connac2's legacy. */
+	if (gen == MT792X_GEN_CONNAC3) {
+		if (event->kind != MT792X_MCU_EVENT_UNI_UNSOLICITED)
+			return 0;
+		if (event->eid != MT792X_EVENT_BEACON_LOST_UNI)
+			return 0;
+	} else if (event->eid != MT792X_EVENT_BEACON_LOST) {
 		return 0;
+	}
 
 	/* Another BSS's beacon loss is no match. */
 	if (event->payload[0] != bss_index)
@@ -1030,9 +1218,10 @@ cmdscan_count_bits(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Reads the DBDC band of a ROC grant.
  *
- * It returns ENOSYS to say the operation is not available yet.
+ * The grant is checked as drv_mt792x_cmd_roc_grant_parse() checks it; the
+ * band is the byte at offset 18 of the payload.
  */
 int
 drv_mt792x_cmd_roc_grant_band_parse(
@@ -1041,18 +1230,31 @@ drv_mt792x_cmd_roc_grant_band_parse(
 	size_t length,
 	uint8_t *band_index)
 {
-	(void)gen;
-	(void)payload;
-	(void)length;
-	(void)band_index;
+	int error;
+	uint8_t token;
+	uint32_t duration_ms;
 
-	return ENOSYS;
+	/* Refuses a missing destination; the grant itself is checked below. */
+	if (band_index == NULL)
+		return EINVAL;
+
+	/* Refuses a payload that is not a grant. */
+	error = drv_mt792x_cmd_roc_grant_parse(gen, payload, length, &token, &duration_ms);
+	if (error != 0)
+		return error;
+
+	/* Reports the band the firmware chose. */
+	*band_index = payload[ROC_GRANT_OFFSET_BAND];
+
+	/* Succeeded: the band is read. */
+	return 0;
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Builds one connac3 CLC rule.
  *
- * It returns ENOSYS to say the operation is not available yet.
+ * The header names the table, the version and the rule's country and type;
+ * the segment's bytes follow unchanged.  The firmware answers by sequence.
  */
 int
 drv_mt792x_cmd_clc3_build(
@@ -1068,17 +1270,236 @@ drv_mt792x_cmd_clc3_build(
 	size_t *length,
 	struct mt792x_mcu_command *command)
 {
-	(void)gen;
-	(void)table_index;
-	(void)version;
-	(void)alpha2;
-	(void)type;
-	(void)segment;
-	(void)segment_length;
-	(void)out;
-	(void)capacity;
-	(void)length;
-	(void)command;
+	int error;
+	size_t index;
+	size_t total;
 
-	return ENOSYS;
+	/* Refuses a missing pointer or an unknown generation. */
+	error = cmdscan_check_arguments(gen, out, length, command);
+	if (error != 0)
+		return error;
+	if (alpha2 == NULL || type == NULL)
+		return EINVAL;
+	if (segment == NULL && segment_length != 0)
+		return EINVAL;
+
+	/* Refuses a generation that has no such rule. */
+	if (gen != MT792X_GEN_CONNAC3)
+		return ENOTSUP;
+
+	/* Refuses a segment that would make the command longer than one command holds. */
+	if (segment_length > MT792X_MCU_PAYLOAD_MAX - CLC3_HEADER_BYTES)
+		return EINVAL;
+
+	/* Refuses a destination that cannot hold the command. */
+	total = CLC3_HEADER_BYTES + segment_length;
+	error = cmdscan_check_room(capacity, total);
+	if (error != 0)
+		return error;
+
+	/* Clears the header, then writes the tag, its length and the table. */
+	cmdscan_zero(out, CLC3_HEADER_BYTES);
+	scan3_tlv(out, CLC3_OFFSET_TAG, CLC3_TAG, (uint16_t)(total - CLC3_OFFSET_TAG));
+	out[CLC3_OFFSET_VERSION] = version;
+	mt792x_le16_store(out + CLC3_OFFSET_SIZE, (uint16_t)segment_length);
+	out[CLC3_OFFSET_INDEX] = table_index;
+	out[CLC3_OFFSET_ENVIRONMENT] = CLC_ENVIRONMENT_INDOOR;
+
+	/* Writes the rule's country and type. */
+	out[CLC3_OFFSET_ALPHA2] = (uint8_t)alpha2[0];
+	out[CLC3_OFFSET_ALPHA2 + 1U] = (uint8_t)alpha2[1];
+	out[CLC3_OFFSET_TYPE] = type[0];
+	out[CLC3_OFFSET_TYPE + 1U] = type[1];
+
+	/* Copies the segment's bytes after the header. */
+	for (index = 0; index < segment_length; index++)
+		out[CLC3_HEADER_BYTES + index] = segment[index];
+
+	/* Names the command: the sequence alone matches the answer. */
+	cmdscan_describe(command, MT792X_MCU_UNI, COMMAND_UNI_POWER_LIMIT, 0, 0, MT792X_MCU_ANSWER_PAYLOAD);
+	*length = total;
+
+	/* Succeeded: the rule command is built. */
+	return 0;
+}
+
+/*
+ * The answer kind of a unified command: connac3's firmware answers only a
+ * few unified commands with the command number and a status (the BSS, the
+ * station and the device information, and two others this module does not
+ * build), so everything else is matched by its sequence number alone.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_mcu_parse_response).
+ */
+static enum mt792x_mcu_answer
+cmdscan_uni_answer(
+	enum mt792x_gen gen)
+{
+	/* Connac3 matches by sequence. */
+	if (gen == MT792X_GEN_CONNAC3)
+		return MT792X_MCU_ANSWER_PAYLOAD;
+
+	/* Connac2 reads the unified result. */
+	return MT792X_MCU_ANSWER_UNI_STATUS;
+}
+
+/* Writes the tag and the length of a tag-length-value at offset. */
+static void
+scan3_tlv(
+	uint8_t *out,
+	size_t offset,
+	uint16_t tag,
+	uint16_t length)
+{
+	/* Both are little-endian 16-bit fields. */
+	mt792x_le16_store(out + offset, tag);
+	mt792x_le16_store(out + offset + 2U, length);
+}
+
+/* Builds the connac3 scan request; the destination is known to hold it. */
+static int
+scan3_build(
+	const struct mt792x_scan_request *request,
+	uint8_t firmware_band,
+	uint8_t *out,
+	size_t *length,
+	struct mt792x_mcu_command *command)
+{
+	unsigned int index;
+
+	/* Clears the payload, then writes the header: the number and the band index. */
+	cmdscan_zero(out, SCAN3_PAYLOAD_BYTES);
+	out[0] = (uint8_t)(request->seq | ((request->band_index & 1U) << SCAN3_BAND_SHIFT));
+	out[1] = request->bss_index;
+	mt792x_le16_store(out + 2, SCAN3_TLV_COUNT);
+
+	/* The request: an active scan sends two probes, a passive one none; split scan. */
+	scan3_tlv(out, SCAN3_OFFSET_REQUEST, SCAN3_TAG_REQUEST, SCAN3_REQUEST_BYTES);
+	if (request->active != 0) {
+		out[SCAN3_OFFSET_REQUEST + 4U] = SCAN_TYPE_ACTIVE;
+		out[SCAN3_OFFSET_REQUEST + 5U] = SCAN_PROBES_ACTIVE;
+	}
+	out[SCAN3_OFFSET_REQUEST + 6U] = SCAN_FUNCTION_SPLIT;
+
+	/* The SSID list: the wildcard and no entries. */
+	scan3_tlv(out, SCAN3_OFFSET_SSID, SCAN3_TAG_SSID, SCAN3_SSID_BYTES);
+	out[SCAN3_OFFSET_SSID + 4U] = SCAN3_SSID_WILDCARD;
+
+	/* The BSSID: broadcast. */
+	scan3_tlv(out, SCAN3_OFFSET_BSSID, SCAN3_TAG_BSSID, SCAN3_BSSID_BYTES);
+	for (index = 0; index < SCAN_BSSID_BYTES; index++)
+		out[SCAN3_OFFSET_BSSID + 4U + index] = 0xff;
+
+	/* The channel list: one specified channel. */
+	scan3_tlv(out, SCAN3_OFFSET_CHANNEL, SCAN3_TAG_CHANNEL, SCAN3_CHANNEL_BYTES);
+	out[SCAN3_OFFSET_CHANNEL + 4U] = SCAN_CHANNEL_TYPE_SPECIFIED;
+	out[SCAN3_OFFSET_CHANNEL + 5U] = 1;
+	out[SCAN3_OFFSET_CHANNEL + 8U] = firmware_band;
+	out[SCAN3_OFFSET_CHANNEL + 9U] = request->channel;
+
+	/* The miscellaneous values: no random address. */
+	scan3_tlv(out, SCAN3_OFFSET_MISC, SCAN3_TAG_MISC, SCAN3_MISC_BYTES);
+
+	/* Names the command: the sequence alone matches the answer; the scan-done event ends the scan. */
+	cmdscan_describe(command, MT792X_MCU_UNI, COMMAND_UNI_SCAN, 0, 0, MT792X_MCU_ANSWER_PAYLOAD);
+	*length = SCAN3_PAYLOAD_BYTES;
+
+	/* Succeeded: the request is built. */
+	return 0;
+}
+
+/*
+ * Reads a connac3 scan-done event: 4 bytes, then tag-length-values.  Only an
+ * event with the basic one completes the scan.
+ */
+static int
+scan3_done_parse(
+	const uint8_t *payload,
+	size_t length,
+	uint8_t *seq)
+{
+	size_t position;
+	uint16_t tag;
+	uint16_t tlv_length;
+
+	/* Refuses a payload shorter than the 4 fixed bytes. */
+	if (length < SCAN3_HEADER_BYTES)
+		return EINVAL;
+
+	/* Walks the tag-length-values; a bad length ends the walk. */
+	position = SCAN3_HEADER_BYTES;
+	while (length - position >= 4U) {
+		tag = mt792x_le16_load(payload + position);
+		tlv_length = mt792x_le16_load(payload + position + 2U);
+		if (tlv_length < 4U || tlv_length > length - position)
+			break;
+
+		/* The basic one names the scan that finished. */
+		if (tag == SCAN3_DONE_TAG_BASIC) {
+			*seq = (uint8_t)(payload[0] & SCAN_SEQUENCE_MAX);
+			return 0;
+		}
+		position += tlv_length;
+	}
+
+	/* No basic tag-length-value: the scan has not finished. */
+	return ENOENT;
+}
+
+/* Writes the 8-byte header and the channel tag-length-value header of a connac3 domain. */
+static void
+domain3_header(
+	uint8_t *out,
+	unsigned int count_2ghz,
+	unsigned int count_5ghz,
+	size_t total)
+{
+	/* The caller wrote the country and the bandwidths; this writes the channel tag-length-value. */
+	scan3_tlv(out, DOMAIN3_OFFSET_TAG, DOMAIN3_TAG_CHANNELS, (uint16_t)(total - DOMAIN3_OFFSET_TAG));
+	out[DOMAIN3_OFFSET_COUNT_2GHZ] = (uint8_t)count_2ghz;
+	out[DOMAIN3_OFFSET_COUNT_5GHZ] = (uint8_t)count_5ghz;
+}
+
+/* Sets count limit bytes from first. */
+static void
+power3_fill(
+	uint8_t *limits,
+	size_t first,
+	size_t count,
+	uint8_t value)
+{
+	size_t index;
+
+	/* Writes the value. */
+	for (index = 0; index < count; index++)
+		limits[first + index] = value;
+}
+
+/* Writes one channel's 450 bytes of a connac3 power command. */
+static void
+power3_entry(
+	const struct mt792x_power_channel *channel,
+	uint8_t firmware_band,
+	uint8_t *out)
+{
+	uint8_t value;
+	unsigned int group;
+	uint8_t *limits;
+
+	/* The channel number, then 127 ("no limit") in every limit byte. */
+	out[0] = channel->channel;
+	limits = out + 1;
+	value = (uint8_t)channel->limit_half_dbm;
+	power3_fill(limits, 0, POWER3_LIMITS, POWER3_NO_LIMIT);
+
+	/* CCK exists on 2.4 GHz only; OFDM, HT, VHT, HE and EHT follow the channel's limit. */
+	if (firmware_band == FIRMWARE_BAND_2GHZ)
+		power3_fill(limits, POWER3_CCK_FIRST, POWER3_CCK_COUNT, value);
+	power3_fill(limits, POWER3_OFDM_FIRST, POWER3_OFDM_COUNT, value);
+	power3_fill(limits, POWER3_HT_FIRST, POWER3_HT_COUNT, value);
+	for (group = 0; group < POWER3_VHT_GROUPS; group++)
+		power3_fill(limits, POWER3_VHT_FIRST + group * POWER3_VHT_STEP, POWER3_VHT_COUNT, value);
+	power3_fill(limits, POWER3_HE_FIRST, POWER3_HE_COUNT, value);
+	power3_fill(limits, POWER3_EHT_FIRST, POWER3_EHT_COUNT, value);
 }

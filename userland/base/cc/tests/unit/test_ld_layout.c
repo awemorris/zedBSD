@@ -663,6 +663,47 @@ header_field(
 	return image_u(fixture, shoff + (uint64_t)index * 64U + field_offset, size);
 }
 
+/* Returns the end of the loaded part of the output file as the image's own program headers say it: the largest p_offset + p_filesz of the PT_LOAD headers. */
+static uint64_t
+loaded_end(
+	struct fixture *fixture)
+{
+	uint64_t phoff;
+	uint64_t count;
+	uint64_t end;
+	uint64_t index;
+	uint64_t entry;
+
+	/* e_phoff is at 32, e_phnum at 56; each program header is 56 bytes (p_type at 0, p_offset at 8, p_filesz at 32). */
+	phoff = image_u(fixture, 32, 8);
+	count = image_u(fixture, 56, 2);
+	end = 0;
+	for (index = 0; index < count; index++) {
+		entry = phoff + index * 56U;
+		if (image_u(fixture, entry, 4) != ZC_PT_LOAD)
+			continue;
+		if (image_u(fixture, entry + 8U, 8) + image_u(fixture, entry + 32U, 8) > end)
+			end = image_u(fixture, entry + 8U, 8) + image_u(fixture, entry + 32U, 8);
+	}
+
+	/* The end. */
+	return end;
+}
+
+/* Checks that no section header of the output file says a place past the end of the file; sh_offset is at 24 in the header. */
+static void
+check_header_offsets_inside(
+	struct fixture *fixture)
+{
+	unsigned count;
+	unsigned index;
+
+	/* Every header, the null one included. */
+	count = header_count(fixture);
+	for (index = 0; index < count; index++)
+		CHECK(header_field(fixture, index, 24, 8) <= fixture->ctx.image.length);
+}
+
 /*
  * Decides whether the kernel's program loader accepts the file as a
  * static executable, from the conditions of its validate_and_load: the
@@ -1184,11 +1225,11 @@ test_tbss_no_advance(void)
 	CHECK_U64(address_of(&fixture, ".tbss"), 0x402010);
 	CHECK_U64(address_of(&fixture, ".data"), 0x402008);
 
-	/* The sections' types, flags and alignments, and where .tbss would be in the file. */
+	/* The sections' types, flags and alignments, and where .tbss is said to be in the file: its place would be 0x2010, past the end of the loaded part (the writable load ends at 0x200c), so the header says the end of the loaded part. */
 	check_output(&fixture, ".tdata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 8);
 	check_output(&fixture, ".tbss", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 16);
 	check_output(&fixture, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 4);
-	CHECK_U64(header_field(&fixture, header_find(&fixture, ".tbss"), 24, 8), 0x2010);
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".tbss"), 24, 8), 0x200c);
 	CHECK_U64(header_field(&fixture, header_find(&fixture, ".tdata"), 24, 8), 0x2000);
 
 	/* The template: the segment is where .tdata starts. */
@@ -2913,6 +2954,188 @@ test_pie_relro_layout(void)
 	free_object(object);
 }
 
+/* Checks the file offset a section header gives to a section with no bytes in the file. */
+static void
+test_nobits_header_offset(void)
+{
+	struct fixture fixture;
+	struct zc_obj *object;
+	struct zc_obj *objects[1];
+	struct lk_output_section *interp;
+	struct lk_output_section *bss;
+	uint32_t text;
+	unsigned bss_header;
+	uint64_t length;
+	unsigned delta;
+	int status;
+
+	/*
+	 * A position-independent output with .text (16), .rodata (5), .init_array (8)
+	 * and .bss (16), no .data.  The six program headers (PHDR, LOAD R, LOAD R X,
+	 * LOAD R W, GNU_RELRO, GNU_STACK) take 0x190 bytes: .rodata at 0x190 to 0x195,
+	 * .text on the page 0x1000 to 0x1010.  The writable load starts at 0x2000 with
+	 * .init_array to 0x2008.  The protected part ends there, and what follows
+	 * starts on the next page: .bss at 0x3000 to 0x3010.  The writable load has
+	 * 8 bytes in the file, so the loaded part ends at 0x2000 + 8 = 0x2008; .bss
+	 * would be at the file offset 0x3000 (its address, the base being 0), past
+	 * that end, so its header says 0x2008.
+	 */
+	object = new_object();
+	text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
+	add_section(object, ".rodata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 1, 5, 0x20);
+	add_section(object, ".init_array", ZC_SHT_INIT_ARRAY, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x30);
+	add_section(object, ".bss", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 16, 0);
+	add_global(object, "_start", ZC_STT_FUNC, text, 0);
+	add_reference(object, "_DYNAMIC");
+	add_reference(object, "_GLOBAL_OFFSET_TABLE_");
+	start(&fixture, LK_OUTPUT_PIE);
+	status = link_one(&fixture, object);
+	CHECK_I64(status, 0);
+	CHECK_U64(fixture.ctx.segments.count, 6);
+	CHECK_U64(address_of(&fixture, ".bss"), 0x3000);
+	check_segment(&fixture, 1, ZC_PT_LOAD, ZC_PF_R, 0, 0, 0x195, 0x195, PAGE);
+	check_segment(&fixture, 2, ZC_PT_LOAD, ZC_PF_R | ZC_PF_X, 0x1000, 0x1000, 16, 16, PAGE);
+	check_segment(&fixture, 3, ZC_PT_LOAD, ZC_PF_R | ZC_PF_W, 0x2000, 0x2000, 8, 0x1010, PAGE);
+	check_segment(&fixture, 4, ZC_PT_GNU_RELRO, ZC_PF_R, 0x2000, 0x2000, 8, 8, 1);
+
+	/* The header of .bss: its address is unchanged, its offset is the end of the loaded part, and the layout's own offset is unchanged. */
+	bss = output_named(&fixture, ".bss");
+	CHECK(bss != NULL);
+	bss_header = header_find(&fixture, ".bss");
+	CHECK(bss_header != 0);
+	CHECK_U64(loaded_end(&fixture), 0x2008);
+	CHECK_U64(header_field(&fixture, bss_header, 16, 8), 0x3000);
+	CHECK_U64(header_field(&fixture, bss_header, 24, 8), 0x2008);
+	CHECK_U64(header_field(&fixture, bss_header, 24, 8), loaded_end(&fixture));
+	CHECK_U64(header_field(&fixture, bss_header, 32, 8), 16);
+	CHECK_U64(header_field(&fixture, bss_header, 4, 4), ZC_SHT_NOBITS);
+	if (bss != NULL)
+		CHECK_U64(bss->offset, 0x3000);
+
+	/* The sections with bytes keep the offset of the layout. */
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".rodata"), 24, 8), 0x190);
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".text"), 24, 8), 0x1000);
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".init_array"), 24, 8), 0x2000);
+
+	/* No header names a place past the end of the file, and the file is longer than the loaded part. */
+	check_header_offsets_inside(&fixture);
+	CHECK(fixture.ctx.image.length > 0x2008);
+	stop(&fixture);
+	free_object(object);
+
+	/*
+	 * A static executable with .data (8) and .bss (32) after it: .data at 0x402000
+	 * (file offset 0x2000), .bss right after at 0x402008 (file offset 0x2008).
+	 * The writable load has 8 bytes in the file, so the loaded part ends at 0x2008,
+	 * which is where .bss would be: nothing past the end, nothing moves.
+	 */
+	object = standard_object();
+	start(&fixture, LK_OUTPUT_EXEC);
+	status = link_one(&fixture, object);
+	check_clean_and_accepted(&fixture, status);
+	bss_header = header_find(&fixture, ".bss");
+	CHECK(bss_header != 0);
+	CHECK_U64(address_of(&fixture, ".bss"), 0x402008);
+	CHECK_U64(loaded_end(&fixture), 0x2008);
+	CHECK_U64(header_field(&fixture, bss_header, 16, 8), 0x402008);
+	CHECK_U64(header_field(&fixture, bss_header, 24, 8), 0x2008);
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".data"), 24, 8), 0x2000);
+	check_header_offsets_inside(&fixture);
+	stop(&fixture);
+	free_object(object);
+
+	/*
+	 * A section with no bytes whose place is inside the file keeps it: .tdata (8,
+	 * align 8), .tbss (16, align 8) and .data (8, align 8) in a static executable.
+	 * .tdata at 0x402000 to 0x402008; .tbss takes no room, so it is at 0x402008
+	 * and .data is there too, to 0x402010.  The writable load has 0x10 bytes in
+	 * the file, ending at 0x2010, so .tbss (file offset 0x2008) is inside it.
+	 */
+	object = new_object();
+	text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
+	add_section(object, ".tdata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 8, 8, 0x40);
+	add_section(object, ".tbss", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 8, 16, 0);
+	add_section(object, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x50);
+	add_global(object, "_start", ZC_STT_FUNC, text, 0);
+	start(&fixture, LK_OUTPUT_EXEC);
+	status = link_one(&fixture, object);
+	check_clean_and_accepted(&fixture, status);
+	CHECK_U64(address_of(&fixture, ".tbss"), 0x402008);
+	CHECK_U64(address_of(&fixture, ".data"), 0x402008);
+	CHECK_U64(loaded_end(&fixture), 0x2010);
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".tbss"), 24, 8), 0x2008);
+	CHECK_U64(header_field(&fixture, header_find(&fixture, ".data"), 24, 8), 0x2008);
+	stop(&fixture);
+	free_object(object);
+
+	/*
+	 * A section the linker builds with size 0 and a place beyond the loaded part: the
+	 * layout puts the empty .interp at 0x190 in this link; it is moved before the
+	 * file is made, which no layout would do, to see what the header says.  The
+	 * loaded part ends where the image ends once it is made (the check on the
+	 * program headers confirms it).  One byte before that end the place is inside
+	 * the file and stays; at the end and one byte past it the header says the end.
+	 */
+	for (delta = 0; delta < 3; delta++) {
+		object = new_object();
+		text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
+		add_section(object, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x20);
+		add_global(object, "_start", ZC_STT_FUNC, text, 0);
+		start(&fixture, LK_OUTPUT_PIE);
+		fixture.dynamic_parts = 2;
+		objects[0] = object;
+		status = run_link_without_relocations(&fixture, objects, 1, STAGE_LAYOUT);
+		CHECK_I64(status, 0);
+		interp = output_named(&fixture, ".interp");
+		CHECK(interp != NULL);
+		if (interp != NULL) {
+			CHECK_U64(interp->size, 0);
+			CHECK_U64(interp->offset, 0x190);
+			status = lk_image_prepare(&fixture.ctx);
+			CHECK_I64(status, 0);
+			length = fixture.ctx.image.length;
+			interp->offset = length - 1U + delta;
+			status = lk_write_output(&fixture.ctx);
+			CHECK_I64(status, 0);
+			CHECK_U64(loaded_end(&fixture), length);
+			if (delta == 0)
+				CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 24, 8), length - 1U);
+			else
+				CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 24, 8), length);
+			CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 32, 8), 0);
+			check_header_offsets_inside(&fixture);
+		}
+		stop(&fixture);
+		free_object(object);
+	}
+
+	/* The same past the end by far: the end of the loaded part. */
+	object = new_object();
+	text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
+	add_section(object, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 8, 8, 0x20);
+	add_global(object, "_start", ZC_STT_FUNC, text, 0);
+	start(&fixture, LK_OUTPUT_PIE);
+	fixture.dynamic_parts = 2;
+	objects[0] = object;
+	status = run_link_without_relocations(&fixture, objects, 1, STAGE_LAYOUT);
+	CHECK_I64(status, 0);
+	interp = output_named(&fixture, ".interp");
+	CHECK(interp != NULL);
+	if (interp != NULL) {
+		interp->offset = 0x9000;
+		status = lk_image_prepare(&fixture.ctx);
+		CHECK_I64(status, 0);
+		length = fixture.ctx.image.length;
+		status = lk_write_output(&fixture.ctx);
+		CHECK_I64(status, 0);
+		CHECK_U64(loaded_end(&fixture), length);
+		CHECK_U64(header_field(&fixture, header_find(&fixture, ".interp"), 24, 8), length);
+		check_header_offsets_inside(&fixture);
+	}
+	stop(&fixture);
+	free_object(object);
+}
+
 /* Checks the layout of a position-independent output with the sections it builds itself: interpreter, dynamic tables, PLT, dynamic section and GOT. */
 static void
 test_dynamic_layout(void)
@@ -4224,6 +4447,7 @@ main(void)
 	test_ld_program_usage();
 	test_lk_link_stages();
 	test_pie_relro_layout();
+	test_nobits_header_offset();
 	test_dynamic_layout();
 	test_symbols_without_data();
 	test_custom_section_names();

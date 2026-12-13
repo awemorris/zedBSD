@@ -32,13 +32,31 @@ cg_pair_map_init(
 	unsigned reg_class,
 	int (*is_pair)(enum ir_type type))
 {
-	ZC_UNUSED_PARAMETER(map);
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(ir);
-	ZC_UNUSED_PARAMETER(reg_class);
-	ZC_UNUSED_PARAMETER(is_pair);
+	struct cg_pair *entry;
+	const enum ir_type *type;
+	ir_vreg vreg;
 
-	ZC_STUB();
+	/* The table has one entry for every IR register, so it is indexed by the register itself; index 0 is no register. */
+	zc_vec_init(&map->pairs, sizeof(struct cg_pair));
+	map->reg_class = reg_class;
+	entry = zc_vec_push(&map->pairs);
+	entry->low = CG_REG_NONE;
+	entry->high = CG_REG_NONE;
+
+	/* Gives each register of a pair type its two halves, the low one first, in the order of the registers. */
+	for (vreg = 1;
+	     vreg <= ir->vreg_count;
+	     vreg++) {
+		type = zc_vec_at(&ir->vreg_types, vreg);
+		entry = zc_vec_push(&map->pairs);
+		entry->low = CG_REG_NONE;
+		entry->high = CG_REG_NONE;
+		if (!is_pair(*type))
+			continue;
+
+		entry->low = cg_vreg_new(func, reg_class);
+		entry->high = cg_vreg_new(func, reg_class);
+	}
 }
 
 /*
@@ -48,9 +66,7 @@ void
 cg_pair_map_free(
 	struct cg_pair_map *map)
 {
-	ZC_UNUSED_PARAMETER(map);
-
-	ZC_STUB();
+	zc_vec_free(&map->pairs);
 }
 
 /*
@@ -61,15 +77,17 @@ cg_pair_of(
 	const struct cg_pair_map *map,
 	ir_vreg vreg)
 {
-	struct cg_pair pair;
+	const struct cg_pair *entry;
 
-	ZC_UNUSED_PARAMETER(map);
-	ZC_UNUSED_PARAMETER(vreg);
+	/* A register outside the table, or one that holds no pair, is a bug of the caller. */
+	if (vreg >= map->pairs.count)
+		zc_internal_error(__FILE__, __LINE__, "pair of a register that does not exist");
+	entry = zc_vec_at(&map->pairs, vreg);
+	if (entry->low == CG_REG_NONE)
+		zc_internal_error(__FILE__, __LINE__, "pair of a register that is not a pair");
 
-	ZC_STUB();
-	pair.low = CG_REG_NONE;
-	pair.high = CG_REG_NONE;
-	return pair;
+	/* Succeeded: both halves. */
+	return *entry;
 }
 
 /*
@@ -80,11 +98,17 @@ cg_pair_is(
 	const struct cg_pair_map *map,
 	ir_vreg vreg)
 {
-	ZC_UNUSED_PARAMETER(map);
-	ZC_UNUSED_PARAMETER(vreg);
+	const struct cg_pair *entry;
 
-	ZC_STUB();
-	return 0;
+	/* A register outside the table is not a pair. */
+	if (vreg >= map->pairs.count)
+		return 0;
+	entry = zc_vec_at(&map->pairs, vreg);
+	if (entry->low == CG_REG_NONE)
+		return 0;
+
+	/* Succeeded: the register has two halves. */
+	return 1;
 }
 
 /*
@@ -96,9 +120,12 @@ cg_pair_offsets(
 	int64_t *low,
 	int64_t *high)
 {
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(low);
-	ZC_UNUSED_PARAMETER(high);
-
-	ZC_STUB();
+	/* The half at the lower address is the low one on a little-endian target and the high one on a big-endian target. */
+	if (target->big_endian) {
+		*low = 4;
+		*high = 0;
+		return;
+	}
+	*low = 0;
+	*high = 4;
 }

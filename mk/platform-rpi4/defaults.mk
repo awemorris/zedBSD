@@ -77,6 +77,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	bt \
 	cal \
 	cat \
+	cc \
 	cflow \
 	chgrp \
 	chmod \
