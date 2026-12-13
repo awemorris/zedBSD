@@ -372,13 +372,13 @@ show_log(
 	fseek(log, 0, SEEK_END);
 }
 
-/* Parses IR text into a fresh module of the ppc32 target; the lines end with NULL. */
+/* Parses IR text into a fresh module of the ppc32 target. */
 static void
-fixture_parse(
+fixture_parse_text(
 	struct fixture *fx,
-	const char *const *lines)
+	const char *text,
+	size_t length)
 {
-	struct zc_buf text;
 	int status;
 
 	/* Starts the diagnostics, the module and the arena of the machine function. */
@@ -389,15 +389,27 @@ fixture_parse(
 	ir_module_init(&fx->module, &zc_target_ppc32, &fx->diag);
 
 	/* Reads the text. */
-	zc_buf_init(&text);
-	join_lines(&text, lines);
-	status = ir_parse((const char *)text.data, text.length, "case.ir", &fx->module);
-	zc_buf_free(&text);
+	status = ir_parse(text, length, "case.ir", &fx->module);
 	CHECK_I64(status, 0);
 	if (status == 0)
 		fx->parsed = 1;
 	else
 		show_log(fx->log);
+}
+
+/* Parses IR text given as lines that end with NULL. */
+static void
+fixture_parse(
+	struct fixture *fx,
+	const char *const *lines)
+{
+	struct zc_buf text;
+
+	/* Joins the lines and reads them. */
+	zc_buf_init(&text);
+	join_lines(&text, lines);
+	fixture_parse_text(fx, (const char *)text.data, text.length);
+	zc_buf_free(&text);
 }
 
 /* Finds the IR function of the given name. */
@@ -1555,6 +1567,31 @@ test_text_pair_switch(void)
 	expect_function("pair switch", ir, "f", expected);
 }
 
+/* Checks an unconditional branch between blocks, which the core makes and this lowering numbers. */
+static void
+test_text_branch(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  br b1",
+		"b1:",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: MR v0.4, %r3.4",
+		"0: B b1",
+		"1: B b2",
+		"2: MR %r3.4, v0.4",
+		"2: BLR mask=1",
+		NULL
+	};
+
+	expect_function("branch", ir, "f", expected);
+}
+
 /* Checks the operations that have no lowering: dynamic stack allocation and the atomics are refused with a report. */
 static void
 test_text_refused(void)
@@ -1569,6 +1606,2233 @@ test_text_refused(void)
 	};
 
 	expect_refusal("alloca", alloca_ir, "f", "ppc32 has no lowering");
+}
+
+/*
+ * A small machine that runs the MIR the lowering makes, written from the
+ * descriptions of the instructions in the PowerPC books.  The registers are
+ * 32 bits wide.  The carry bit of the exception register is kept apart, so
+ * that an instruction in between that destroys it is seen; the result of an
+ * add-extended or a subtract-extended depends on it.  The fields of an
+ * instruction (a 16-bit immediate, a rotate count, a displacement) are
+ * checked against the range its encoding has.
+ */
+
+/* The address of the first byte of the machine's memory, and its size. */
+#define GUEST_BASE		0x20000U
+#define GUEST_SIZE		0x10000U
+
+/* The frame of the function (r1) and the frame of its caller, whose parameter area is 8 bytes above its start. */
+#define FRAME_ADDRESS		0x2a000U
+#define CALLER_ADDRESS		0x2a400U
+
+/* Where the frame slots are: slot n is at SLOTS_ADDRESS + SLOT_SPACING * n. */
+#define SLOTS_ADDRESS		0x2c000U
+#define SLOT_SPACING		0x200U
+
+/* The address of symbol n is SYMBOLS_ADDRESS + SYMBOL_SPACING * n, plus the offset of the operand. */
+#define SYMBOLS_ADDRESS		0x30000U
+#define SYMBOL_SPACING		0x1000U
+
+/* The most instructions one run may execute, and the most calls it may record. */
+#define RUN_LIMIT		200000U
+#define CALL_LIMIT		8U
+
+/* What one call of a function outside the function under test saw. */
+struct call_record {
+	uint32_t gpr[8];
+	uint64_t fpr[8];
+	uint32_t stack[16];
+	int cr6;
+	uint32_t target;
+	int named;
+};
+
+/* The state of one run. */
+struct machine {
+	uint32_t *regs;
+	size_t reg_count;
+	uint64_t *fregs;
+	int lt;
+	int gt;
+	int eq;
+	int ca;
+	int cr6;
+	uint8_t memory[GUEST_SIZE];
+	const struct ir_module *module;
+	const struct cg_func *func;
+	struct call_record calls[CALL_LIMIT];
+	unsigned call_count;
+	uint32_t result_high;
+	uint32_t result_low;
+	uint64_t result_float;
+	char error[160];
+};
+
+/* Returns the next pseudo-random number (xorshift64). */
+static uint64_t
+next_random(
+	uint64_t *state)
+{
+	uint64_t value;
+
+	value = *state;
+	value ^= value << 13;
+	value ^= value >> 7;
+	value ^= value << 17;
+	*state = value;
+
+	/* Succeeded: the number. */
+	return value;
+}
+
+/* Sign-extends the low 32 bits of a value. */
+static int64_t
+sx32(
+	uint64_t value)
+{
+	uint32_t low;
+
+	low = (uint32_t)(value & 0xffffffffU);
+	if ((low & 0x80000000U) != 0)
+		return (int64_t)low - ((int64_t)1 << 32);
+
+	/* Succeeded: a non-negative value. */
+	return (int64_t)low;
+}
+
+/* Reads a register. */
+static uint32_t
+reg_get(
+	const struct machine *m,
+	cg_reg reg)
+{
+	if (reg >= m->reg_count)
+		return 0;
+
+	/* Succeeded: the value. */
+	return m->regs[reg];
+}
+
+/* Writes a register. */
+static void
+reg_put(
+	struct machine *m,
+	cg_reg reg,
+	uint32_t value)
+{
+	if (reg >= m->reg_count) {
+		strcpy(m->error, "register out of range");
+		return;
+	}
+
+	m->regs[reg] = value;
+}
+
+/* Returns the value of a register or immediate operand. */
+static uint32_t
+opd_get(
+	const struct machine *m,
+	const struct cg_inst *inst,
+	unsigned position)
+{
+	if (inst->op[position].kind == CG_OPD_REG)
+		return reg_get(m, inst->op[position].u.reg);
+
+	/* Succeeded: an immediate. */
+	return (uint32_t)inst->op[position].u.imm;
+}
+
+/* Returns the address of a symbol operand. */
+static uint32_t
+symbol_address(
+	const struct cg_operand *operand)
+{
+	return SYMBOLS_ADDRESS + SYMBOL_SPACING * (uint32_t)(operand->u.sym.symbol - 1) + (uint32_t)operand->u.sym.addend;
+}
+
+/* Returns the effective address of a memory operand. */
+static uint32_t
+effective_address(
+	const struct machine *m,
+	const struct cg_operand *operand)
+{
+	uint32_t base;
+
+	/* A frame slot has an address chosen at the start of the run; any other base is a register. */
+	if (operand->u.mem.slot >= 0)
+		base = SLOTS_ADDRESS + SLOT_SPACING * (uint32_t)operand->u.mem.slot;
+	else
+		base = reg_get(m, operand->u.mem.base);
+
+	/* Succeeded: the address, modulo the word. */
+	return base + (uint32_t)operand->u.mem.disp;
+}
+
+/* Returns the index in the memory of an address and size, or -1 when it is outside. */
+static long
+guest_index(
+	uint32_t address,
+	unsigned size)
+{
+	if (address < GUEST_BASE || (uint64_t)address + size > (uint64_t)GUEST_BASE + GUEST_SIZE)
+		return -1;
+
+	/* Succeeded: the offset. */
+	return (long)(address - GUEST_BASE);
+}
+
+/* Reads size bytes at an address, big endian. */
+static uint64_t
+guest_read(
+	struct machine *m,
+	uint32_t address,
+	unsigned size)
+{
+	uint64_t value;
+	long index;
+	unsigned number;
+
+	index = guest_index(address, size);
+	if (index < 0) {
+		sprintf(m->error, "load outside the memory at %lx", (unsigned long)address);
+		return 0;
+	}
+
+	value = 0;
+	for (number = 0;
+	     number < size;
+	     number++)
+		value = (value << 8) | m->memory[index + (long)number];
+
+	/* Succeeded: the value. */
+	return value;
+}
+
+/* Writes size bytes at an address, big endian. */
+static void
+guest_write(
+	struct machine *m,
+	uint32_t address,
+	unsigned size,
+	uint64_t value)
+{
+	long index;
+	unsigned number;
+
+	index = guest_index(address, size);
+	if (index < 0) {
+		sprintf(m->error, "store outside the memory at %lx", (unsigned long)address);
+		return;
+	}
+
+	for (number = 0;
+	     number < size;
+	     number++)
+		m->memory[index + (long)number] = (uint8_t)(value >> (8 * (size - 1 - number)));
+}
+
+/* Returns the mask of the bits start to end, numbered from the most significant bit of 32 (wrapping when start is above end). */
+static uint32_t
+mask_bits(
+	unsigned start,
+	unsigned end)
+{
+	uint32_t mask;
+	unsigned number;
+
+	mask = 0;
+	for (number = 0;
+	     number < 32;
+	     number++) {
+		if (start <= end) {
+			if (number >= start && number <= end)
+				mask |= (uint32_t)1 << (31 - number);
+		} else {
+			if (number >= start || number <= end)
+				mask |= (uint32_t)1 << (31 - number);
+		}
+	}
+
+	/* Succeeded: the mask. */
+	return mask;
+}
+
+/* Rotates a 32-bit value left. */
+static uint32_t
+rotate32(
+	uint32_t value,
+	unsigned count)
+{
+	count &= 31U;
+	if (count == 0)
+		return value;
+
+	/* Succeeded: the rotated value. */
+	return (value << count) | (value >> (32 - count));
+}
+
+/* Sets cr0 from a comparison of two values: signed or unsigned. */
+static void
+compare_values(
+	struct machine *m,
+	uint32_t left,
+	uint32_t right,
+	int is_signed)
+{
+	if (is_signed) {
+		m->lt = sx32(left) < sx32(right);
+		m->gt = sx32(left) > sx32(right);
+	} else {
+		m->lt = left < right;
+		m->gt = left > right;
+	}
+
+	m->eq = left == right;
+}
+
+/* Tells whether the condition holds for cr0. */
+static int
+condition_holds(
+	const struct machine *m,
+	int64_t condition)
+{
+	switch (condition) {
+	case PPC_CC_LT: return m->lt;
+	case PPC_CC_GE: return !m->lt;
+	case PPC_CC_GT: return m->gt;
+	case PPC_CC_LE: return !m->gt;
+	case PPC_CC_EQ: return m->eq;
+	case PPC_CC_NE: return !m->eq;
+	default: return 0;
+	}
+}
+
+/* Checks that an immediate or a displacement of an instruction fits the field it is written in; returns 0, or -1 with the error set. */
+static int
+check_fields(
+	struct machine *m,
+	const struct cg_inst *inst)
+{
+	int64_t value;
+	unsigned position;
+	int is_signed16;
+	int is_unsigned16;
+
+	is_signed16 = 0;
+	is_unsigned16 = 0;
+	position = 2;
+	switch (inst->opcode) {
+	case PPC_LI:
+		position = 1;
+		is_signed16 = 1;
+		break;
+
+	case PPC_ADDI:
+		if (inst->op[1].kind != CG_OPD_MEM && inst->op[2].kind == CG_OPD_IMM)
+			is_signed16 = 1;
+		break;
+
+	case PPC_ADDIS:
+	case PPC_SUBFIC:
+	case PPC_MULLI:
+		is_signed16 = 1;
+		break;
+
+	case PPC_LIS:
+		position = 1;
+		if (inst->op[1].kind == CG_OPD_IMM)
+			is_signed16 = 1;
+		break;
+
+	case PPC_CMPI:
+		position = 1;
+		is_signed16 = 1;
+		break;
+
+	case PPC_ORI:
+	case PPC_ORIS:
+	case PPC_XORI:
+	case PPC_XORIS:
+	case PPC_ANDI_DOT:
+		is_unsigned16 = 1;
+		break;
+
+	case PPC_CMPLI:
+		position = 1;
+		is_unsigned16 = 1;
+		break;
+
+	default:
+		break;
+	}
+
+	/* A field of 16 signed or unsigned bits. */
+	if (is_signed16 || is_unsigned16) {
+		if (inst->op[position].kind != CG_OPD_IMM) {
+			strcpy(m->error, "immediate field is no immediate");
+			return -1;
+		}
+
+		value = inst->op[position].u.imm;
+		if (is_signed16 && (value < -32768 || value > 32767)) {
+			sprintf(m->error, "%s immediate %ld out of 16 signed bits", opcode_name(inst->opcode), (long)value);
+			return -1;
+		}
+
+		if (is_unsigned16 && (value < 0 || value > 65535)) {
+			sprintf(m->error, "%s immediate %ld out of 16 unsigned bits", opcode_name(inst->opcode), (long)value);
+			return -1;
+		}
+	}
+
+	/* The rotate fields. */
+	if (inst->opcode == PPC_RLWINM || inst->opcode == PPC_RLWIMI) {
+		if (inst->op[2].u.imm < 0 || inst->op[2].u.imm > 31 || (inst->op[3].u.imm >> 8) > 31 || (inst->op[3].u.imm & 255) > 31) {
+			strcpy(m->error, "rotate field out of range");
+			return -1;
+		}
+	}
+
+	if (inst->opcode == PPC_SRAI) {
+		if (inst->op[2].u.imm < 0 || inst->op[2].u.imm > 31) {
+			strcpy(m->error, "srai count out of range");
+			return -1;
+		}
+	}
+
+	/* The displacement of a load or a store: 16 signed bits. */
+	if (inst->opcode == PPC_LOAD || inst->opcode == PPC_STORE) {
+		position = inst->opcode == PPC_LOAD ? 1 : 0;
+		value = inst->op[position].u.mem.disp;
+		if (value < -32768 || value > 32767) {
+			sprintf(m->error, "displacement %ld out of 16 signed bits", (long)value);
+			return -1;
+		}
+	}
+
+	/* Succeeded: every field fits. */
+	return 0;
+}
+
+/* Records a call of a function outside the function under test (what the argument registers and the parameter area hold) and gives the registers its results. */
+static void
+record_call(
+	struct machine *m,
+	uint32_t target)
+{
+	struct call_record *record;
+	unsigned number;
+
+	if (m->call_count >= CALL_LIMIT) {
+		strcpy(m->error, "too many calls");
+		return;
+	}
+
+	record = &m->calls[m->call_count];
+	m->call_count++;
+	record->target = target;
+	record->cr6 = m->cr6;
+	for (number = 0;
+	     number < 8;
+	     number++) {
+		record->gpr[number] = reg_get(m, PPC_R3 + number);
+		record->fpr[number] = m->fregs[PPC_F1 + number];
+	}
+
+	for (number = 0;
+	     number < 16;
+	     number++)
+		record->stack[number] = (uint32_t)guest_read(m, reg_get(m, PPC_R1) + 8 + 4 * number, 4);
+
+	/* The call destroys the registers the convention leaves to the callee, so that a value kept in one of them is seen to be lost. */
+	for (number = 0;
+	     number < 8;
+	     number++)
+		reg_put(m, PPC_R3 + number, 0xdead0000U + number);
+
+	reg_put(m, PPC_R11, 0xdead0011U);
+	reg_put(m, PPC_R12, 0xdead0012U);
+	reg_put(m, PPC_R0, 0xdead0000U);
+	m->ca = 0;
+
+	/* The results. */
+	reg_put(m, PPC_R3, m->result_high);
+	reg_put(m, PPC_R4, m->result_low);
+	m->fregs[PPC_F1] = m->result_float;
+}
+
+/* Executes one MIR instruction other than a control transfer: returns 0, or -1 with the error set. */
+static int
+execute_data(
+	struct machine *m,
+	const struct cg_inst *inst)
+{
+	uint32_t a;
+	uint32_t b;
+	uint32_t result;
+	uint64_t sum;
+	uint32_t count;
+	const char *name;
+	unsigned long length;
+	unsigned long position;
+	uint32_t destination;
+
+	/* The fields of the instruction must fit the encoding. */
+	if (check_fields(m, inst) != 0)
+		return -1;
+
+	/* Executes by the opcode. */
+	switch (inst->opcode) {
+	case PPC_LI:
+		reg_put(m, inst->op[0].u.reg, (uint32_t)inst->op[1].u.imm);
+		break;
+
+	case PPC_LIS:
+		if (inst->op[1].kind == CG_OPD_SYM)
+			reg_put(m, inst->op[0].u.reg, ((symbol_address(&inst->op[1]) + 0x8000U) >> 16) << 16);
+		else
+			reg_put(m, inst->op[0].u.reg, (uint32_t)inst->op[1].u.imm << 16);
+		break;
+
+	case PPC_ADDI:
+		if (inst->op[1].kind == CG_OPD_MEM)
+			reg_put(m, inst->op[0].u.reg, effective_address(m, &inst->op[1]));
+		else if (inst->op[2].kind == CG_OPD_SYM)
+			reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + (uint32_t)(((int32_t)(symbol_address(&inst->op[2]) & 0xffffU) ^ 0x8000) - 0x8000));
+		else
+			reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + (uint32_t)inst->op[2].u.imm);
+		break;
+
+	case PPC_ADDIS:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + ((uint32_t)inst->op[2].u.imm << 16));
+		break;
+
+	case PPC_ADD:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + opd_get(m, inst, 2));
+		break;
+
+	case PPC_ADDC:
+	case PPC_ADDE:
+	case PPC_ADDZE:
+		a = opd_get(m, inst, 1);
+		b = 0;
+		if (inst->opcode != PPC_ADDZE)
+			b = opd_get(m, inst, 2);
+
+		sum = (uint64_t)a + b;
+		if (inst->opcode != PPC_ADDC)
+			sum += (uint64_t)(m->ca ? 1 : 0);
+
+		reg_put(m, inst->op[0].u.reg, (uint32_t)sum);
+		m->ca = (int)(sum >> 32);
+		break;
+
+	case PPC_SUBF:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 2) - opd_get(m, inst, 1));
+		break;
+
+	case PPC_SUBFC:
+	case PPC_SUBFE:
+	case PPC_SUBFZE:
+		/* The result is the complement of the first operand plus the second and the carry in (1 for subfc). */
+		a = ~opd_get(m, inst, 1);
+		b = 0;
+		if (inst->opcode != PPC_SUBFZE)
+			b = opd_get(m, inst, 2);
+
+		sum = (uint64_t)a + b;
+		if (inst->opcode == PPC_SUBFC)
+			sum += 1;
+		else
+			sum += (uint64_t)(m->ca ? 1 : 0);
+
+		reg_put(m, inst->op[0].u.reg, (uint32_t)sum);
+		m->ca = (int)(sum >> 32);
+		break;
+
+	case PPC_SUBFIC:
+		sum = (uint64_t)(~opd_get(m, inst, 1)) + (uint32_t)inst->op[2].u.imm + 1;
+		reg_put(m, inst->op[0].u.reg, (uint32_t)sum);
+		m->ca = (int)(sum >> 32);
+		break;
+
+	case PPC_NEG:
+		reg_put(m, inst->op[0].u.reg, (uint32_t)0 - opd_get(m, inst, 1));
+		break;
+
+	case PPC_AND:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) & opd_get(m, inst, 2));
+		break;
+
+	case PPC_OR:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) | opd_get(m, inst, 2));
+		break;
+
+	case PPC_XOR:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) ^ opd_get(m, inst, 2));
+		break;
+
+	case PPC_NOR:
+		reg_put(m, inst->op[0].u.reg, ~(opd_get(m, inst, 1) | opd_get(m, inst, 2)));
+		break;
+
+	case PPC_ANDI_DOT:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) & (uint32_t)inst->op[2].u.imm);
+		break;
+
+	case PPC_ORI:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) | (uint32_t)inst->op[2].u.imm);
+		break;
+
+	case PPC_ORIS:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) | ((uint32_t)inst->op[2].u.imm << 16));
+		break;
+
+	case PPC_XORI:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) ^ (uint32_t)inst->op[2].u.imm);
+		break;
+
+	case PPC_XORIS:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) ^ ((uint32_t)inst->op[2].u.imm << 16));
+		break;
+
+	case PPC_MULL:
+	case PPC_MULLI:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) * opd_get(m, inst, 2));
+		break;
+
+	case PPC_SL:
+	case PPC_SR:
+	case PPC_SRA:
+		/* slw, srw, sraw: the count is the low 6 bits, and 32 or more shifts everything out. */
+		a = opd_get(m, inst, 1);
+		count = opd_get(m, inst, 2) & 0x3fU;
+		if (inst->opcode == PPC_SL)
+			result = count >= 32 ? 0 : (a << count);
+		else if (inst->opcode == PPC_SR)
+			result = count >= 32 ? 0 : (a >> count);
+		else
+			result = count >= 32 ? (uint32_t)(sx32(a) < 0 ? -1 : 0) : (uint32_t)(sx32(a) >> count);
+
+		reg_put(m, inst->op[0].u.reg, result);
+		break;
+
+	case PPC_SRAI:
+		a = opd_get(m, inst, 1);
+		count = (uint32_t)inst->op[2].u.imm;
+		reg_put(m, inst->op[0].u.reg, (uint32_t)(sx32(a) >> count));
+		m->ca = (sx32(a) < 0 && count != 0 && (a & (((uint32_t)1 << count) - 1)) != 0) ? 1 : 0;
+		break;
+
+	case PPC_RLWINM:
+		result = rotate32(opd_get(m, inst, 1), (unsigned)inst->op[2].u.imm) & mask_bits((unsigned)(inst->op[3].u.imm >> 8), (unsigned)(inst->op[3].u.imm & 255));
+		reg_put(m, inst->op[0].u.reg, result);
+		break;
+
+	case PPC_RLWIMI:
+		b = mask_bits((unsigned)(inst->op[3].u.imm >> 8), (unsigned)(inst->op[3].u.imm & 255));
+		result = (rotate32(opd_get(m, inst, 1), (unsigned)inst->op[2].u.imm) & b) | (reg_get(m, inst->op[0].u.reg) & ~b);
+		reg_put(m, inst->op[0].u.reg, result);
+		break;
+
+	case PPC_EXTSB:
+		reg_put(m, inst->op[0].u.reg, (uint32_t)(((int32_t)(opd_get(m, inst, 1) & 0xffU) ^ 0x80) - 0x80));
+		break;
+
+	case PPC_EXTSH:
+		reg_put(m, inst->op[0].u.reg, (uint32_t)(((int32_t)(opd_get(m, inst, 1) & 0xffffU) ^ 0x8000) - 0x8000));
+		break;
+
+	case PPC_MR:
+		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1));
+		break;
+
+	case PPC_FMR:
+		m->fregs[inst->op[0].u.reg] = m->fregs[inst->op[1].u.reg];
+		break;
+
+	case PPC_CMP:
+		compare_values(m, opd_get(m, inst, 0), opd_get(m, inst, 1), 1);
+		break;
+
+	case PPC_CMPL:
+		compare_values(m, opd_get(m, inst, 0), opd_get(m, inst, 1), 0);
+		break;
+
+	case PPC_CMPI:
+		compare_values(m, opd_get(m, inst, 0), (uint32_t)inst->op[1].u.imm, 1);
+		break;
+
+	case PPC_CMPLI:
+		compare_values(m, opd_get(m, inst, 0), (uint32_t)inst->op[1].u.imm, 0);
+		break;
+
+	case PPC_SETCC:
+		reg_put(m, inst->op[0].u.reg, condition_holds(m, inst->op[2].u.imm) ? 1U : 0U);
+		break;
+
+	case PPC_LOAD:
+		reg_put(m, inst->op[0].u.reg, (uint32_t)guest_read(m, effective_address(m, &inst->op[1]), inst->op[1].size));
+		break;
+
+	case PPC_STORE:
+		guest_write(m, effective_address(m, &inst->op[0]), inst->op[0].size, opd_get(m, inst, 1));
+		break;
+
+	case PPC_LFD:
+		m->fregs[inst->op[0].u.reg] = guest_read(m, effective_address(m, &inst->op[1]), 8);
+		break;
+
+	case PPC_STFD:
+		guest_write(m, effective_address(m, &inst->op[0]), 8, m->fregs[inst->op[1].u.reg]);
+		break;
+
+	case PPC_CR6_SET:
+		m->cr6 = 1;
+		break;
+
+	case PPC_CR6_CLEAR:
+		m->cr6 = 0;
+		break;
+
+	case PPC_MTCTR:
+		reg_put(m, PPC_CTR, opd_get(m, inst, 0));
+		break;
+
+	case PPC_BCTRL:
+		record_call(m, reg_get(m, PPC_CTR));
+		break;
+
+	case PPC_BL:
+		/* The library functions the lowering may call, and any other function is recorded. */
+		name = ir_symbol_at(m->module, inst->op[0].u.sym.symbol - 1)->name;
+		if (strcmp(name, "memcpy") == 0) {
+			destination = reg_get(m, PPC_R3);
+			length = (unsigned long)reg_get(m, PPC_R5);
+			for (position = 0;
+			     position < length;
+			     position++)
+				guest_write(m, destination + (uint32_t)position, 1, guest_read(m, reg_get(m, PPC_R4) + (uint32_t)position, 1));
+		} else if (strcmp(name, "memset") == 0) {
+			destination = reg_get(m, PPC_R3);
+			length = (unsigned long)reg_get(m, PPC_R5);
+			for (position = 0;
+			     position < length;
+			     position++)
+				guest_write(m, destination + (uint32_t)position, 1, reg_get(m, PPC_R4) & 0xffU);
+		} else {
+			record_call(m, inst->op[0].u.sym.symbol - 1);
+		}
+		break;
+
+	default:
+		sprintf(m->error, "no semantics for %s", opcode_name(inst->opcode));
+		return -1;
+	}
+
+	/* Succeeded unless an access went wrong. */
+	if (m->error[0] != '\0')
+		return -1;
+
+	return 0;
+}
+
+/*
+ * Runs a lowered function until it returns: 0 with the registers r3 and r4
+ * in the machine, or -1 with the error text set.
+ */
+static int
+run_function(
+	struct machine *m)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned long steps;
+
+	block_number = 0;
+	inst_number = 0;
+	steps = 0;
+
+	/* Executes instructions one at a time, following branches. */
+	for (;;) {
+		steps++;
+		if (steps > RUN_LIMIT) {
+			strcpy(m->error, "step limit");
+			return -1;
+		}
+
+		block = cg_block_at(m->func, block_number);
+		if (inst_number >= cg_inst_count(block)) {
+			strcpy(m->error, "fell off the end of a block");
+			return -1;
+		}
+
+		inst = cg_inst_at(block, inst_number);
+		switch (inst->opcode) {
+		case PPC_B:
+			block_number = inst->op[0].u.block;
+			inst_number = 0;
+			break;
+
+		case PPC_BC:
+			if (condition_holds(m, inst->op[1].u.imm)) {
+				block_number = inst->op[2].u.block;
+				inst_number = 0;
+			} else {
+				inst_number++;
+			}
+			break;
+
+		case PPC_BLR:
+			return 0;
+
+		default:
+			if (execute_data(m, inst) != 0)
+				return -1;
+
+			inst_number++;
+			break;
+		}
+	}
+}
+
+/* The machine every run uses; it is large, so it is not on the stack. */
+static struct machine the_machine;
+
+/* The values every 64-bit operation is tried with: the edges of the halves, of the sign and of the carry. */
+static const uint64_t edge_values[] = {
+	0, 1, 2, 3, 31, 32, 63, 0x7f, 0x80, 0xff, 0x100, 0x7fff, 0x8000, 0xffff, 0x10000,
+	0x7fffffffU, 0x80000000U, 0xffffffffU, 0xfffffffeU,
+	Q(1, 0), Q(1, 1), Q(1, 0xffffffffU), Q(2, 0x80000000U), Q(0x7fffffffU, 0xffffffffU),
+	Q(0x80000000U, 0), Q(0x80000000U, 1), Q(0xffffffffU, 0), Q(0xffffffffU, 0xffffffffU),
+	Q(0xfffffffeU, 0xffffffffU), Q(0x12345678U, 0x9abcdef0U), Q(0xfedcba98U, 0x76543210U),
+	Q(0x7fffffffU, 0), Q(0x80000000U, 0xffffffffU), Q(0x00010000U, 0x0000ffffU)
+};
+
+#define EDGE_COUNT	(sizeof(edge_values) / sizeof(edge_values[0]))
+
+/* The constants an operand of an operation is tried as. */
+static const uint64_t immediate_values[] = {
+	0, 1, 0xff, 0xffff, 0x10000, 0x7fffffffU, 0x80000000U, 0xffffffffU,
+	Q(1, 0), Q(0x12345678U, 0x9abcdef0U), Q(0xffffffffU, 0xfffffffeU), Q(0x80000000U, 0)
+};
+
+#define IMMEDIATE_COUNT	(sizeof(immediate_values) / sizeof(immediate_values[0]))
+
+/* Writes a 64-bit constant as an IR hexadecimal literal. */
+static void
+format_constant(
+	char *text,
+	uint64_t value)
+{
+	sprintf(text, "0x%lx%08lx", (unsigned long)(value >> 32), (unsigned long)(value & 0xffffffffU));
+}
+
+/* Writes a 64-bit value as hexadecimal text for a failure report. */
+static void
+format_hex(
+	char *text,
+	uint64_t value)
+{
+	sprintf(text, "0x%lx%08lx", (unsigned long)(value >> 32), (unsigned long)(value & 0xffffffffU));
+}
+
+/* Starts a run: clears the machine, sets r1 and the frames, and gives the registers of the function their start. */
+static void
+machine_start(
+	struct machine *m,
+	const struct fixture *fx)
+{
+	free(m->regs);
+	free(m->fregs);
+	memset(m, 0, sizeof(*m));
+	m->reg_count = (size_t)CG_VREG_BASE + fx->func.vreg_count + 8;
+	m->regs = calloc(m->reg_count, sizeof(uint32_t));
+	m->fregs = calloc(m->reg_count, sizeof(uint64_t));
+	m->module = &fx->module;
+	m->func = &fx->func;
+
+	/* The stack pointer, and at its start the back chain: the caller's stack pointer. */
+	m->regs[PPC_R1] = FRAME_ADDRESS;
+	guest_write(m, FRAME_ADDRESS, 4, CALLER_ADDRESS);
+}
+
+/* Sets the first argument registers of a run, and the words of the caller's parameter area. */
+static void
+machine_arguments(
+	struct machine *m,
+	const uint32_t *registers,
+	unsigned register_count,
+	const uint32_t *stack,
+	unsigned stack_count)
+{
+	unsigned number;
+
+	for (number = 0;
+	     number < register_count;
+	     number++)
+		m->regs[PPC_R3 + number] = registers[number];
+
+	for (number = 0;
+	     number < stack_count;
+	     number++)
+		guest_write(m, CALLER_ADDRESS + 8 + 4 * number, 4, stack[number]);
+}
+
+/* Runs the lowered function of a fixture and reports a machine error; returns 0 when it returned. */
+static int
+machine_run(
+	struct machine *m,
+	const char *name)
+{
+	int status;
+
+	status = run_function(m);
+	if (status != 0)
+		printf("  in case %s: machine error: %s\n", name, m->error);
+
+	CHECK_I64(status, 0);
+	return status;
+}
+
+/* Lowers the function f of an IR text; returns 1 when it is ready to run. */
+static int
+prepare(
+	struct fixture *fx,
+	const char *text)
+{
+	fixture_parse_text(fx, text, strlen(text));
+	if (fx->parsed)
+		fixture_lower(fx, "f");
+
+	return fx->lowered;
+}
+
+/* Lowers the function f of IR text given as lines; returns 1 when it is ready to run. */
+static int
+prepare_lines(
+	struct fixture *fx,
+	const char *const *lines)
+{
+	fixture_parse(fx, lines);
+	if (fx->parsed)
+		fixture_lower(fx, "f");
+
+	return fx->lowered;
+}
+
+/* Runs a function of two 64-bit parameters and returns its 64-bit result. */
+static uint64_t
+run_pair(
+	struct fixture *fx,
+	const char *name,
+	uint64_t first,
+	uint64_t second)
+{
+	struct machine *m;
+	uint32_t registers[4];
+
+	m = &the_machine;
+	machine_start(m, fx);
+	registers[0] = (uint32_t)(first >> 32);
+	registers[1] = (uint32_t)first;
+	registers[2] = (uint32_t)(second >> 32);
+	registers[3] = (uint32_t)second;
+	machine_arguments(m, registers, 4, NULL, 0);
+	if (machine_run(m, name) != 0)
+		return 0;
+
+	/* Succeeded: r3 is the high word and r4 the low word. */
+	return ((uint64_t)m->regs[PPC_R3] << 32) | m->regs[PPC_R4];
+}
+
+/* Checks a 64-bit result against the expected one, naming the case and the inputs. */
+static void
+check_pair(
+	const char *name,
+	uint64_t first,
+	uint64_t second,
+	uint64_t actual,
+	uint64_t expected)
+{
+	char text[3][32];
+
+	if (actual == expected) {
+		CHECK(1);
+		return;
+	}
+
+	format_hex(text[0], first);
+	format_hex(text[1], second);
+	format_hex(text[2], actual);
+	printf("  in case %s on %s, %s: got %s, expected 0x%lx%08lx\n", name, text[0], text[1], text[2], (unsigned long)(expected >> 32), (unsigned long)(expected & 0xffffffffU));
+	CHECK_U64(actual, expected);
+}
+
+/* Returns the result of a 64-bit operation computed by C. */
+static uint64_t
+apply_binary(
+	const char *op,
+	uint64_t a,
+	uint64_t b)
+{
+	if (strcmp(op, "add") == 0)
+		return a + b;
+
+	if (strcmp(op, "sub") == 0)
+		return a - b;
+
+	if (strcmp(op, "and") == 0)
+		return a & b;
+
+	if (strcmp(op, "or") == 0)
+		return a | b;
+
+	/* Succeeded: the only other one is xor. */
+	return a ^ b;
+}
+
+/* The operations of two operands of 64 bits. */
+static const char *const binary_ops[] = { "add", "sub", "and", "or", "xor" };
+
+/* Runs one binary function over every pair of edge values and compares with C. */
+static void
+run_binary_function(
+	struct fixture *fx,
+	const char *name,
+	const char *op,
+	int first_constant,
+	uint64_t first_value,
+	int second_constant,
+	uint64_t second_value)
+{
+	unsigned a_number;
+	unsigned b_number;
+	uint64_t a;
+	uint64_t b;
+	uint64_t left;
+	uint64_t right;
+
+	for (a_number = 0;
+	     a_number < EDGE_COUNT;
+	     a_number++) {
+		for (b_number = 0;
+		     b_number < EDGE_COUNT;
+		     b_number++) {
+			a = edge_values[a_number];
+			b = edge_values[b_number];
+			left = first_constant ? first_value : a;
+			right = second_constant ? second_value : b;
+			check_pair(name, a, b, run_pair(fx, name, a, b), apply_binary(op, left, right));
+		}
+	}
+}
+
+/* Checks add, subtract, and, or and xor of 64-bit values: two registers, a constant either side, and the result in a register that is also an operand. */
+static void
+test_semantic_binary(void)
+{
+	char text[1024];
+	char constant[40];
+	char name[96];
+	struct fixture fx;
+	unsigned op_number;
+	unsigned number;
+
+	for (op_number = 0;
+	     op_number < sizeof(binary_ops) / sizeof(binary_ops[0]);
+	     op_number++) {
+		/* Two registers. */
+		sprintf(text, "func $f global (i64 v1, i64 v2) -> i64 {\nb0:\n  v3 = %s.i64 v1, v2\n  ret v3\n}\n", binary_ops[op_number]);
+		sprintf(name, "%s registers", binary_ops[op_number]);
+		if (prepare(&fx, text))
+			run_binary_function(&fx, name, binary_ops[op_number], 0, 0, 0, 0);
+
+		fixture_close(&fx);
+
+		/* The result is also the first operand, and the second. */
+		sprintf(text, "func $f global (i64 v1, i64 v2) -> i64 {\nb0:\n  v3 = copy.i64 v1\n  v3 = %s.i64 v3, v2\n  ret v3\n}\n", binary_ops[op_number]);
+		sprintf(name, "%s alias first", binary_ops[op_number]);
+		if (prepare(&fx, text))
+			run_binary_function(&fx, name, binary_ops[op_number], 0, 0, 0, 0);
+
+		fixture_close(&fx);
+		sprintf(text, "func $f global (i64 v1, i64 v2) -> i64 {\nb0:\n  v3 = copy.i64 v2\n  v3 = %s.i64 v1, v3\n  ret v3\n}\n", binary_ops[op_number]);
+		sprintf(name, "%s alias second", binary_ops[op_number]);
+		if (prepare(&fx, text))
+			run_binary_function(&fx, name, binary_ops[op_number], 0, 0, 0, 0);
+
+		fixture_close(&fx);
+
+		/* The same register twice. */
+		sprintf(text, "func $f global (i64 v1, i64 v2) -> i64 {\nb0:\n  v3 = %s.i64 v1, v1\n  ret v3\n}\n", binary_ops[op_number]);
+		sprintf(name, "%s same register", binary_ops[op_number]);
+		if (prepare(&fx, text)) {
+			for (number = 0;
+			     number < EDGE_COUNT;
+			     number++)
+				check_pair(name, edge_values[number], 0, run_pair(&fx, name, edge_values[number], 0), apply_binary(binary_ops[op_number], edge_values[number], edge_values[number]));
+		}
+
+		fixture_close(&fx);
+
+		/* A constant second, then a constant first. */
+		for (number = 0;
+		     number < IMMEDIATE_COUNT;
+		     number++) {
+			format_constant(constant, immediate_values[number]);
+			sprintf(text, "func $f global (i64 v1, i64 v2) -> i64 {\nb0:\n  v3 = %s.i64 v1, %s\n  ret v3\n}\n", binary_ops[op_number], constant);
+			sprintf(name, "%s register, %s", binary_ops[op_number], constant);
+			if (prepare(&fx, text))
+				run_binary_function(&fx, name, binary_ops[op_number], 0, 0, 1, immediate_values[number]);
+
+			fixture_close(&fx);
+			sprintf(text, "func $f global (i64 v1, i64 v2) -> i64 {\nb0:\n  v3 = %s.i64 %s, v2\n  ret v3\n}\n", binary_ops[op_number], constant);
+			sprintf(name, "%s %s, register", binary_ops[op_number], constant);
+			if (prepare(&fx, text))
+				run_binary_function(&fx, name, binary_ops[op_number], 1, immediate_values[number], 0, 0);
+
+			fixture_close(&fx);
+		}
+	}
+}
+
+/* Checks negate and not of 64-bit values, with the result in the operand's own register too. */
+static void
+test_semantic_unary(void)
+{
+	static const char *const ops[2] = { "neg", "not" };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	unsigned op_number;
+	unsigned number;
+	unsigned form;
+	uint64_t expected;
+
+	for (op_number = 0;
+	     op_number < 2;
+	     op_number++) {
+		for (form = 0;
+		     form < 2;
+		     form++) {
+			if (form == 0)
+				sprintf(text, "func $f global (i64 v1) -> i64 {\nb0:\n  v2 = %s.i64 v1\n  ret v2\n}\n", ops[op_number]);
+			else
+				sprintf(text, "func $f global (i64 v1) -> i64 {\nb0:\n  v2 = copy.i64 v1\n  v2 = %s.i64 v2\n  ret v2\n}\n", ops[op_number]);
+
+			sprintf(name, "%s form %u", ops[op_number], form);
+			if (prepare(&fx, text)) {
+				for (number = 0;
+				     number < EDGE_COUNT;
+				     number++) {
+					expected = op_number == 0 ? (uint64_t)0 - edge_values[number] : ~edge_values[number];
+					check_pair(name, edge_values[number], 0, run_pair(&fx, name, edge_values[number], 0), expected);
+				}
+			}
+
+			fixture_close(&fx);
+		}
+	}
+}
+
+/* Checks every constant shift of a 64-bit value, every count from 0 to 63, with the result in the operand's own register too. */
+static void
+test_semantic_shifts(void)
+{
+	static const char *const ops[3] = { "shl", "lshr", "ashr" };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	unsigned op_number;
+	unsigned count;
+	unsigned number;
+	unsigned form;
+	uint64_t value;
+	uint64_t expected;
+
+	for (op_number = 0;
+	     op_number < 3;
+	     op_number++) {
+		for (count = 0;
+		     count < 64;
+		     count++) {
+			for (form = 0;
+			     form < 2;
+			     form++) {
+				if (form == 0)
+					sprintf(text, "func $f global (i64 v1) -> i64 {\nb0:\n  v2 = %s.i64 v1, %u\n  ret v2\n}\n", ops[op_number], count);
+				else
+					sprintf(text, "func $f global (i64 v1) -> i64 {\nb0:\n  v2 = copy.i64 v1\n  v2 = %s.i64 v2, %u\n  ret v2\n}\n", ops[op_number], count);
+
+				sprintf(name, "%s by %u form %u", ops[op_number], count, form);
+				if (!prepare(&fx, text)) {
+					fixture_close(&fx);
+					continue;
+				}
+
+				for (number = 0;
+				     number < EDGE_COUNT;
+				     number++) {
+					value = edge_values[number];
+					if (op_number == 0)
+						expected = value << count;
+					else if (op_number == 1)
+						expected = value >> count;
+					else
+						expected = (uint64_t)((int64_t)value >> count);
+
+					check_pair(name, value, 0, run_pair(&fx, name, value, 0), expected);
+				}
+
+				fixture_close(&fx);
+			}
+		}
+	}
+}
+
+/* The conditions of an integer comparison, in the order of enum ir_cond. */
+static const char *const condition_texts[10] = {
+	"eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge"
+};
+
+/* Returns what C says a condition of an integer comparison gives. */
+static int
+apply_condition(
+	unsigned condition,
+	uint64_t a,
+	uint64_t b)
+{
+	switch (condition) {
+	case 0: return a == b;
+	case 1: return a != b;
+	case 2: return (int64_t)a < (int64_t)b;
+	case 3: return (int64_t)a <= (int64_t)b;
+	case 4: return (int64_t)a > (int64_t)b;
+	case 5: return (int64_t)a >= (int64_t)b;
+	case 6: return a < b;
+	case 7: return a <= b;
+	case 8: return a > b;
+	default: return a >= b;
+	}
+}
+
+/* Runs a comparison function over every pair of edge values. */
+static void
+run_compare_function(
+	struct fixture *fx,
+	const char *name,
+	unsigned condition,
+	int first_constant,
+	uint64_t first_value,
+	int second_constant,
+	uint64_t second_value)
+{
+	unsigned a_number;
+	unsigned b_number;
+	uint64_t a;
+	uint64_t b;
+	uint64_t left;
+	uint64_t right;
+	struct machine *m;
+	uint32_t registers[4];
+	char texts[2][32];
+
+	m = &the_machine;
+	for (a_number = 0;
+	     a_number < EDGE_COUNT;
+	     a_number++) {
+		for (b_number = 0;
+		     b_number < EDGE_COUNT;
+		     b_number++) {
+			a = edge_values[a_number];
+			b = edge_values[b_number];
+			left = first_constant ? first_value : a;
+			right = second_constant ? second_value : b;
+			machine_start(m, fx);
+			registers[0] = (uint32_t)(a >> 32);
+			registers[1] = (uint32_t)a;
+			registers[2] = (uint32_t)(b >> 32);
+			registers[3] = (uint32_t)b;
+			machine_arguments(m, registers, 4, NULL, 0);
+			if (machine_run(m, name) != 0)
+				return;
+
+			if (m->regs[PPC_R3] != (uint32_t)apply_condition(condition, left, right)) {
+				format_hex(texts[0], a);
+				format_hex(texts[1], b);
+				printf("  in case %s on %s, %s: got %lu\n", name, texts[0], texts[1], (unsigned long)m->regs[PPC_R3]);
+			}
+
+			CHECK_U64(m->regs[PPC_R3], (uint32_t)apply_condition(condition, left, right));
+		}
+	}
+}
+
+/* Checks every comparison of 64-bit values: as a value and as a branch, two registers or a constant either side. */
+static void
+test_semantic_compare(void)
+{
+	char text[1024];
+	char constant[40];
+	char name[96];
+	struct fixture fx;
+	unsigned condition;
+	unsigned number;
+	unsigned fused;
+	unsigned form;
+	const char *body;
+
+	for (condition = 0;
+	     condition < 10;
+	     condition++) {
+		for (fused = 0;
+		     fused < 2;
+		     fused++) {
+			body = "  ret v3\n}\n";
+			if (fused)
+				body = "  cbr v3, b1, b2\nb1:\n  ret 1\nb2:\n  ret 0\n}\n";
+
+			/* Two registers. */
+			sprintf(text, "func $f global (i64 v1, i64 v2) -> i32 {\nb0:\n  v3 = icmp.%s.i64 v1, v2\n%s", condition_texts[condition], body);
+			sprintf(name, "%s registers fused %u", condition_texts[condition], fused);
+			if (prepare(&fx, text))
+				run_compare_function(&fx, name, condition, 0, 0, 0, 0);
+
+			fixture_close(&fx);
+
+			/* The same register on both sides. */
+			sprintf(text, "func $f global (i64 v1, i64 v2) -> i32 {\nb0:\n  v3 = icmp.%s.i64 v1, v1\n%s", condition_texts[condition], body);
+			sprintf(name, "%s same register fused %u", condition_texts[condition], fused);
+			if (prepare(&fx, text)) {
+				for (number = 0;
+				     number < EDGE_COUNT;
+				     number++) {
+					run_pair(&fx, name, edge_values[number], 0);
+					CHECK_U64(the_machine.regs[PPC_R3], (uint32_t)apply_condition(condition, edge_values[number], edge_values[number]));
+				}
+			}
+
+			fixture_close(&fx);
+
+			/* A constant on one side. */
+			for (number = 0;
+			     number < IMMEDIATE_COUNT;
+			     number++) {
+				for (form = 0;
+				     form < 2;
+				     form++) {
+					format_constant(constant, immediate_values[number]);
+					if (form == 0)
+						sprintf(text, "func $f global (i64 v1, i64 v2) -> i32 {\nb0:\n  v3 = icmp.%s.i64 v1, %s\n%s", condition_texts[condition], constant, body);
+					else
+						sprintf(text, "func $f global (i64 v1, i64 v2) -> i32 {\nb0:\n  v3 = icmp.%s.i64 %s, v2\n%s", condition_texts[condition], constant, body);
+
+					sprintf(name, "%s %s form %u fused %u", condition_texts[condition], constant, form, fused);
+					if (prepare(&fx, text)) {
+						if (form == 0)
+							run_compare_function(&fx, name, condition, 0, 0, 1, immediate_values[number]);
+						else
+							run_compare_function(&fx, name, condition, 1, immediate_values[number], 0, 0);
+					}
+
+					fixture_close(&fx);
+				}
+			}
+		}
+	}
+}
+
+/* Runs the function of a fixture with the first argument registers given, and returns r3 and r4 as one 64-bit value. */
+static uint64_t
+run_words(
+	struct fixture *fx,
+	const char *name,
+	const uint32_t *registers,
+	unsigned register_count)
+{
+	struct machine *m;
+
+	m = &the_machine;
+	machine_start(m, fx);
+	machine_arguments(m, registers, register_count, NULL, 0);
+	if (machine_run(m, name) != 0)
+		return 0;
+
+	/* Succeeded: r3 is the high word and r4 the low word. */
+	return ((uint64_t)m->regs[PPC_R3] << 32) | m->regs[PPC_R4];
+}
+
+/* Checks the extensions and the truncations between 64-bit values and narrower integers, with random bits above the narrow values. */
+static void
+test_semantic_convert(void)
+{
+	static const unsigned widths[3] = { 8, 16, 32 };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	unsigned width_number;
+	unsigned width;
+	unsigned op;
+	unsigned number;
+	uint64_t state;
+	uint32_t registers[2];
+	uint64_t value;
+	uint64_t expected;
+	uint64_t mask;
+	uint64_t actual;
+
+	state = Q(0x9e3779b9U, 0x7f4a7c15U);
+	for (width_number = 0;
+	     width_number < 3;
+	     width_number++) {
+		width = widths[width_number];
+		mask = ((uint64_t)1 << width) - 1;
+
+		/* An extension of a narrow register to 64 bits, signed and unsigned. */
+		for (op = 0;
+		     op < 2;
+		     op++) {
+			sprintf(text, "func $f global (i%u v1) -> i64 {\nb0:\n  v2 = %s.i64.i%u v1\n  ret v2\n}\n", width, op == 0 ? "sext" : "zext", width);
+			sprintf(name, "%s from %u", op == 0 ? "sext" : "zext", width);
+			if (prepare(&fx, text)) {
+				for (number = 0;
+				     number < 200;
+				     number++) {
+					registers[0] = (uint32_t)next_random(&state);
+					value = registers[0] & mask;
+					if (op == 0 && (value & ((uint64_t)1 << (width - 1))) != 0)
+						expected = value | ~mask;
+					else
+						expected = value;
+
+					actual = run_words(&fx, name, registers, 1);
+					check_pair(name, registers[0], 0, actual, expected);
+				}
+			}
+
+			fixture_close(&fx);
+		}
+
+		/* A truncation of 64 bits to a narrow value, which the return extends by the sign. */
+		sprintf(text, "func $f global (i64 v1) -> i%u {\nb0:\n  v2 = trunc.i%u.i64 v1\n  ret v2\n}\n", width, width);
+		sprintf(name, "trunc to %u", width);
+		if (prepare(&fx, text)) {
+			for (number = 0;
+			     number < EDGE_COUNT;
+			     number++) {
+				registers[0] = (uint32_t)(edge_values[number] >> 32);
+				registers[1] = (uint32_t)edge_values[number];
+				actual = run_words(&fx, name, registers, 2) >> 32;
+				value = edge_values[number] & mask;
+				if (width < 32 && (value & ((uint64_t)1 << (width - 1))) != 0)
+					value |= ~mask & 0xffffffffU;
+
+				check_pair(name, edge_values[number], 0, actual, value);
+			}
+		}
+
+		fixture_close(&fx);
+	}
+}
+
+/* Checks the loads and stores of 64-bit values: the bytes in memory are the high word first, at offsets that need the 16-bit field and past it. */
+static void
+test_semantic_memory(void)
+{
+	static const int64_t offsets[] = { 0, 1, 3, 4, 7, 100, -8, 32760, -32768, 40000, -40000 };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	uint32_t registers[3];
+	uint32_t base;
+	unsigned offset_number;
+	unsigned number;
+	uint64_t value;
+	uint64_t stored;
+
+	m = &the_machine;
+	for (offset_number = 0;
+	     offset_number < sizeof(offsets) / sizeof(offsets[0]);
+	     offset_number++) {
+		sprintf(text, "func $f global (i32 v1, i64 v2) -> i64 {\nb0:\n  store.i64 [v1%+ld], v2 align 1\n  v3 = load.i64 [v1%+ld] align 1\n  ret v3\n}\n", (long)offsets[offset_number], (long)offsets[offset_number]);
+		sprintf(name, "memory offset %ld", (long)offsets[offset_number]);
+		if (!prepare(&fx, text)) {
+			fixture_close(&fx);
+			continue;
+		}
+
+		base = offsets[offset_number] >= 0 ? 0x22000U : 0x2e000U;
+		for (number = 0;
+		     number < EDGE_COUNT;
+		     number++) {
+			value = edge_values[number];
+			machine_start(m, &fx);
+			registers[0] = base;
+			registers[1] = (uint32_t)(value >> 32);
+			registers[2] = (uint32_t)value;
+			machine_arguments(m, registers, 1, NULL, 0);
+			m->regs[PPC_R5] = registers[1];
+			m->regs[PPC_R6] = registers[2];
+			if (machine_run(m, name) != 0)
+				continue;
+
+			/* The memory holds the high word at the lower address. */
+			stored = guest_read(m, base + (uint32_t)offsets[offset_number], 4) << 32;
+			stored |= guest_read(m, base + (uint32_t)offsets[offset_number] + 4, 4);
+			check_pair(name, value, 0, stored, value);
+			check_pair(name, value, 0, ((uint64_t)m->regs[PPC_R3] << 32) | m->regs[PPC_R4], value);
+		}
+
+		fixture_close(&fx);
+	}
+}
+
+/* Checks the constants: a constant, a copy of a constant and a returned constant. */
+static void
+test_semantic_constant(void)
+{
+	static const char *const forms[3] = {
+		"func $f global () -> i64 {\nb0:\n  v1 = const.i64 %s\n  ret v1\n}\n",
+		"func $f global () -> i64 {\nb0:\n  v1 = copy.i64 %s\n  ret v1\n}\n",
+		"func $f global () -> i64 {\nb0:\n  ret %s\n}\n"
+	};
+	char text[256];
+	char constant[40];
+	char name[64];
+	struct fixture fx;
+	unsigned form;
+	unsigned number;
+	uint32_t none[1];
+
+	none[0] = 0;
+	for (form = 0;
+	     form < 3;
+	     form++) {
+		for (number = 0;
+		     number < EDGE_COUNT;
+		     number++) {
+			format_constant(constant, edge_values[number]);
+			sprintf(text, forms[form], constant);
+			sprintf(name, "constant form %u %s", form, constant);
+			if (prepare(&fx, text))
+				check_pair(name, 0, 0, run_words(&fx, name, none, 0), edge_values[number]);
+
+			fixture_close(&fx);
+		}
+	}
+}
+
+/* Checks a switch on a 64-bit value: each case, the values between, and the default. */
+static void
+test_semantic_switch(void)
+{
+	static const uint64_t cases[] = { 0, 5, 0x7fffffffU, Q(1, 0), Q(0x80000000U, 0), Q(0xffffffffU, 0xffffffffU) };
+	static const char text[] =
+		"func $f global (i64 v1) -> i32 {\n"
+		"b0:\n"
+		"  switch.i64 v1 [0: b1, 5: b2, 0x7fffffff: b3, 0x100000000: b4, 0x8000000000000000: b5, 0xffffffffffffffff: b6] default b7\n"
+		"b1:\n  ret 10\nb2:\n  ret 11\nb3:\n  ret 12\nb4:\n  ret 13\nb5:\n  ret 14\nb6:\n  ret 15\nb7:\n  ret 99\n}\n";
+	struct fixture fx;
+	unsigned number;
+	unsigned other;
+	uint64_t value;
+	uint32_t expected;
+	uint32_t registers[2];
+	uint64_t actual;
+
+	if (prepare(&fx, text)) {
+		for (number = 0;
+		     number < EDGE_COUNT + sizeof(cases) / sizeof(cases[0]);
+		     number++) {
+			value = number < EDGE_COUNT ? edge_values[number] : cases[number - EDGE_COUNT];
+			expected = 99;
+			for (other = 0;
+			     other < sizeof(cases) / sizeof(cases[0]);
+			     other++) {
+				if (cases[other] == value)
+					expected = 10 + other;
+			}
+
+			registers[0] = (uint32_t)(value >> 32);
+			registers[1] = (uint32_t)value;
+			actual = run_words(&fx, "switch", registers, 2);
+			check_pair("switch", value, 0, actual >> 32, expected);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks the address of a symbol: lis and addi together make the address of the symbol plus the offset. */
+static void
+test_semantic_symbol(void)
+{
+	static const char text[] =
+		"declare object $a\n"
+		"declare object $g\n"
+		"func $f global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = globaladdr $g+40000\n"
+		"  ret v1\n"
+		"}\n";
+	struct fixture fx;
+	uint32_t none[1];
+	uint32_t symbol;
+
+	none[0] = 0;
+	if (prepare(&fx, text)) {
+		symbol = ir_symbol_find(&fx.module, "g");
+		check_pair("symbol", 0, 0, run_words(&fx, "symbol", none, 0) >> 32, SYMBOLS_ADDRESS + SYMBOL_SPACING * symbol + 40000);
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks the argument registers of a call and the result: an odd-even pair, a gap that holds 0, and a 64-bit result in r3 and r4. */
+static void
+test_semantic_call(void)
+{
+	static const char text[] =
+		"declare func $g\n"
+		"func $f global (i32 v1, i64 v2, i32 v3, i64 v4) -> i64 {\n"
+		"b0:\n"
+		"  v5 = call.i64 $g(i32 v1, i64 v2, i32 v3, i64 v4)\n"
+		"  ret v5\n"
+		"}\n";
+	struct fixture fx;
+	struct machine *m;
+	uint32_t registers[8];
+	const struct call_record *record;
+
+	if (!prepare(&fx, text)) {
+		fixture_close(&fx);
+		return;
+	}
+
+	m = &the_machine;
+	machine_start(m, &fx);
+	registers[0] = 0x11111111U;
+	registers[1] = 0xdeadbeefU;
+	registers[2] = 0x22222222U;
+	registers[3] = 0x33333333U;
+	registers[4] = 0x44444444U;
+	registers[5] = 0xdeadbeefU;
+	registers[6] = 0x55555555U;
+	registers[7] = 0x66666666U;
+	machine_arguments(m, registers, 8, NULL, 0);
+	m->result_high = 0xabcdef01U;
+	m->result_low = 0x23456789U;
+	if (machine_run(m, "call") == 0) {
+		CHECK_U64(m->call_count, 1);
+		record = &m->calls[0];
+
+		/* The words are where the convention puts them, and the gaps (r4 and r8) are zero. */
+		CHECK_U64(record->gpr[0], 0x11111111U);
+		CHECK_U64(record->gpr[1], 0);
+		CHECK_U64(record->gpr[2], 0x22222222U);
+		CHECK_U64(record->gpr[3], 0x33333333U);
+		CHECK_U64(record->gpr[4], 0x44444444U);
+		CHECK_U64(record->gpr[5], 0);
+		CHECK_U64(record->gpr[6], 0x55555555U);
+		CHECK_U64(record->gpr[7], 0x66666666U);
+
+		/* The result comes back as it was. */
+		CHECK_U64(m->regs[PPC_R3], 0xabcdef01U);
+		CHECK_U64(m->regs[PPC_R4], 0x23456789U);
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks the stack: parameters read through the back chain and arguments stored in the parameter area, in the order the convention places them. */
+static void
+test_semantic_stack(void)
+{
+	static const char text[] =
+		"declare func $g\n"
+		"func $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, i32 v8, i32 v9, i64 v10) -> void {\n"
+		"b0:\n"
+		"  call.void $g(i32 v9, i64 v10, i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7)\n"
+		"  ret\n"
+		"}\n";
+	struct fixture fx;
+	struct machine *m;
+	uint32_t registers[8];
+	uint32_t stack[4];
+	const struct call_record *record;
+	unsigned number;
+
+	if (!prepare(&fx, text)) {
+		fixture_close(&fx);
+		return;
+	}
+
+	m = &the_machine;
+	machine_start(m, &fx);
+	for (number = 0;
+	     number < 8;
+	     number++)
+		registers[number] = 0x1000U + number;
+
+	/* v9 at the start of the parameter area, then v10 aligned to 8. */
+	stack[0] = 0x2009U;
+	stack[1] = 0xdeadbeefU;
+	stack[2] = 0x30000001U;
+	stack[3] = 0x30000002U;
+	machine_arguments(m, registers, 8, stack, 4);
+	if (machine_run(m, "stack") == 0) {
+		CHECK_U64(m->call_count, 1);
+		record = &m->calls[0];
+		CHECK_U64(record->gpr[0], 0x2009U);
+		CHECK_U64(record->gpr[1], 0);
+		CHECK_U64(record->gpr[2], 0x30000001U);
+		CHECK_U64(record->gpr[3], 0x30000002U);
+		CHECK_U64(record->gpr[4], 0x1000U);
+		CHECK_U64(record->gpr[5], 0x1001U);
+		CHECK_U64(record->gpr[6], 0x1002U);
+		CHECK_U64(record->gpr[7], 0x1003U);
+		CHECK_U64(record->stack[0], 0x1004U);
+		CHECK_U64(record->stack[1], 0x1005U);
+		CHECK_U64(record->stack[2], 0x1006U);
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks cr6: set when a floating register carries an argument of a variable argument call, cleared when none does, and the floating argument itself. */
+static void
+test_semantic_call_variadic(void)
+{
+	static const char with_float[] =
+		"declare func $g\n"
+		"func $f global (i32 v1, f64 v2) -> void {\n"
+		"b0:\n"
+		"  call.void $g(i32 v1, f64 v2) fixed 1 variadic\n"
+		"  ret\n"
+		"}\n";
+	static const char without_float[] =
+		"declare func $g\n"
+		"func $f global (i32 v1) -> void {\n"
+		"b0:\n"
+		"  call.void $g(i32 v1) fixed 1 variadic\n"
+		"  ret\n"
+		"}\n";
+	struct fixture fx;
+	struct machine *m;
+	uint32_t registers[1];
+
+	m = &the_machine;
+	registers[0] = 77;
+	if (prepare(&fx, with_float)) {
+		machine_start(m, &fx);
+		machine_arguments(m, registers, 1, NULL, 0);
+		m->fregs[PPC_F1] = Q(0x40091eb8U, 0x51eb851fU);
+		m->cr6 = 0;
+		if (machine_run(m, "variadic with float") == 0) {
+			CHECK_U64(m->call_count, 1);
+			CHECK_U64(m->calls[0].cr6, 1);
+			CHECK_U64(m->calls[0].gpr[0], 77);
+			CHECK_U64(m->calls[0].fpr[0], Q(0x40091eb8U, 0x51eb851fU));
+		}
+	}
+
+	fixture_close(&fx);
+	if (prepare(&fx, without_float)) {
+		machine_start(m, &fx);
+		machine_arguments(m, registers, 1, NULL, 0);
+		m->cr6 = 1;
+		if (machine_run(m, "variadic without float") == 0) {
+			CHECK_U64(m->call_count, 1);
+			CHECK_U64(m->calls[0].cr6, 0);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks that a narrow argument is widened by the signedness of its C type, and that a call through a pointer reaches the pointer. */
+static void
+test_semantic_call_widening(void)
+{
+	static const char text[] =
+		"declare func $g\n"
+		"func $f global (i8 v1, i16 v2, i8 v3, i16 v4) -> void {\n"
+		"b0:\n"
+		"  call.void $g(i8 v1, i16 v2, i8 v3, i16 v4)\n"
+		"  ret\n"
+		"}\n";
+	static const char indirect[] =
+		"func $f global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = call.i32 v1(i32 v1)\n"
+		"  ret v2\n"
+		"}\n";
+	struct fixture fx;
+	struct machine *m;
+	struct ir_inst *call;
+	uint32_t registers[4];
+	uint64_t state;
+	unsigned number;
+
+	state = Q(0x1234567U, 0x89abcdefU);
+	m = &the_machine;
+	fixture_parse_text(&fx, text, strlen(text));
+	if (fx.parsed) {
+		/* The parser leaves the signedness unset, so the test sets it before the lowering: signed, signed, unsigned, unsigned. */
+		fx.ir = fixture_function(&fx, "f");
+		call = (struct ir_inst *)ir_inst_at(ir_block_at(fx.ir, 0), 0);
+		call->call->args[0].ext = IR_EXT_SIGN;
+		call->call->args[1].ext = IR_EXT_SIGN;
+		call->call->args[2].ext = IR_EXT_ZERO;
+		call->call->args[3].ext = IR_EXT_ZERO;
+		fixture_lower(&fx, "f");
+		for (number = 0;
+		     fx.lowered && number < 100;
+		     number++) {
+			registers[0] = (uint32_t)next_random(&state);
+			registers[1] = (uint32_t)next_random(&state);
+			registers[2] = (uint32_t)next_random(&state);
+			registers[3] = (uint32_t)next_random(&state);
+			machine_start(m, &fx);
+			machine_arguments(m, registers, 4, NULL, 0);
+			if (machine_run(m, "widening") != 0)
+				break;
+
+			CHECK_U64(m->calls[0].gpr[0], (uint32_t)(((int32_t)(registers[0] & 0xffU) ^ 0x80) - 0x80));
+			CHECK_U64(m->calls[0].gpr[1], (uint32_t)(((int32_t)(registers[1] & 0xffffU) ^ 0x8000) - 0x8000));
+			CHECK_U64(m->calls[0].gpr[2], registers[2] & 0xffU);
+			CHECK_U64(m->calls[0].gpr[3], registers[3] & 0xffffU);
+		}
+	}
+
+	fixture_close(&fx);
+	if (prepare(&fx, indirect)) {
+		registers[0] = 0x12345670U;
+		machine_start(m, &fx);
+		machine_arguments(m, registers, 1, NULL, 0);
+		m->result_high = 5;
+		if (machine_run(m, "indirect") == 0) {
+			CHECK_U64(m->call_count, 1);
+			CHECK_U64(m->calls[0].target, 0x12345670U);
+			CHECK_U64(m->calls[0].gpr[0], 0x12345670U);
+			CHECK_U64(m->regs[PPC_R3], 5);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
+/*
+ * Checks the fetch of variable arguments: a word, a 64-bit value in an odd-even
+ * pair, the overflow area after the registers (a 64-bit value aligned to 8),
+ * and a double from the floating registers and then the overflow area.
+ */
+static void
+test_semantic_vaarg(void)
+{
+	static const char *const mixed[] = {
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  v3 = vaarg.i32 [v2]",
+		"  v4 = vaarg.i64 [v2]",
+		"  v5 = vaarg.i32 [v2]",
+		"  v6 = vaarg.i64 [v2]",
+		"  v7 = vaarg.i32 [v2]",
+		"  v8 = vaarg.i64 [v2]",
+		"  v9 = vaarg.i32 [v2]",
+		"  store.i32 [v1+0], v3 align 4",
+		"  store.i64 [v1+8], v4 align 8",
+		"  store.i32 [v1+16], v5 align 4",
+		"  store.i64 [v1+24], v6 align 8",
+		"  store.i32 [v1+32], v7 align 4",
+		"  store.i64 [v1+40], v8 align 8",
+		"  store.i32 [v1+48], v9 align 4",
+		"  vaend [v2]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const edge[] = {
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  v3 = vaarg.i32 [v2]",
+		"  v4 = vaarg.i32 [v2]",
+		"  v5 = vaarg.i32 [v2]",
+		"  v6 = vaarg.i32 [v2]",
+		"  v7 = vaarg.i32 [v2]",
+		"  v8 = vaarg.i32 [v2]",
+		"  v9 = vaarg.i64 [v2]",
+		"  v10 = vaarg.i32 [v2]",
+		"  store.i32 [v1+0], v3 align 4",
+		"  store.i32 [v1+4], v4 align 4",
+		"  store.i32 [v1+8], v5 align 4",
+		"  store.i32 [v1+12], v6 align 4",
+		"  store.i32 [v1+16], v7 align 4",
+		"  store.i32 [v1+20], v8 align 4",
+		"  store.i64 [v1+24], v9 align 8",
+		"  store.i32 [v1+32], v10 align 4",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const doubles[] = {
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  v3 = vaarg.f64 [v2]",
+		"  v4 = vaarg.f64 [v2]",
+		"  v5 = vaarg.f64 [v2]",
+		"  v6 = vaarg.f64 [v2]",
+		"  v7 = vaarg.f64 [v2]",
+		"  v8 = vaarg.f64 [v2]",
+		"  v9 = vaarg.f64 [v2]",
+		"  v10 = vaarg.f64 [v2]",
+		"  v11 = vaarg.f64 [v2]",
+		"  store.f64 [v1+0], v3 align 8",
+		"  store.f64 [v1+8], v4 align 8",
+		"  store.f64 [v1+16], v5 align 8",
+		"  store.f64 [v1+24], v6 align 8",
+		"  store.f64 [v1+32], v7 align 8",
+		"  store.f64 [v1+40], v8 align 8",
+		"  store.f64 [v1+48], v9 align 8",
+		"  store.f64 [v1+56], v10 align 8",
+		"  store.f64 [v1+64], v11 align 8",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const aggregate[] = {
+		"agg A0 size 12 align 4",
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  vaarg.blk A0 [v2], [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	struct machine *m;
+	uint32_t registers[8];
+	uint32_t stack[8];
+	uint32_t out;
+	unsigned number;
+
+	m = &the_machine;
+	out = 0x24000U;
+
+	/* A word in r4, a pair in r5 and r6, a word in r7, a pair in r9 and r10 (r8 is skipped by the alignment), then the overflow area. */
+	if (prepare_lines(&fx, mixed)) {
+		machine_start(m, &fx);
+		registers[0] = out;
+		registers[1] = 0xa1a1a1a1U;
+		registers[2] = 0xb2b2b2b2U;
+		registers[3] = 0xc3c3c3c3U;
+		registers[4] = 0xd4d4d4d4U;
+		registers[5] = 0xdeadbeefU;
+		registers[6] = 0xe5e5e5e5U;
+		registers[7] = 0xf6f6f6f6U;
+		stack[0] = 0x11000001U;
+		stack[1] = 0xdeadbeefU;
+		stack[2] = 0x22000002U;
+		stack[3] = 0x33000003U;
+		stack[4] = 0x44000004U;
+		machine_arguments(m, registers, 8, stack, 5);
+		if (machine_run(m, "vaarg mixed") == 0) {
+			CHECK_U64(guest_read(m, out + 0, 4), 0xa1a1a1a1U);
+			CHECK_U64(guest_read(m, out + 8, 4), 0xb2b2b2b2U);
+			CHECK_U64(guest_read(m, out + 12, 4), 0xc3c3c3c3U);
+			CHECK_U64(guest_read(m, out + 16, 4), 0xd4d4d4d4U);
+			CHECK_U64(guest_read(m, out + 24, 4), 0xe5e5e5e5U);
+			CHECK_U64(guest_read(m, out + 28, 4), 0xf6f6f6f6U);
+			CHECK_U64(guest_read(m, out + 32, 4), 0x11000001U);
+			CHECK_U64(guest_read(m, out + 40, 4), 0x22000002U);
+			CHECK_U64(guest_read(m, out + 44, 4), 0x33000003U);
+			CHECK_U64(guest_read(m, out + 48, 4), 0x44000004U);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Six words fill r4 to r9; a 64-bit value then does not fit in r10 alone, so it and the next word are in the overflow area. */
+	if (prepare_lines(&fx, edge)) {
+		machine_start(m, &fx);
+		registers[0] = out;
+		for (number = 1;
+		     number < 7;
+		     number++)
+			registers[number] = 0x10000000U * number + number;
+
+		registers[7] = 0xdeadbeefU;
+		stack[0] = 0x71000001U;
+		stack[1] = 0x72000002U;
+		stack[2] = 0x73000003U;
+		machine_arguments(m, registers, 8, stack, 3);
+		if (machine_run(m, "vaarg edge") == 0) {
+			for (number = 0;
+			     number < 6;
+			     number++)
+				CHECK_U64(guest_read(m, out + 4 * number, 4), registers[number + 1]);
+
+			CHECK_U64(guest_read(m, out + 24, 4), 0x71000001U);
+			CHECK_U64(guest_read(m, out + 28, 4), 0x72000002U);
+			CHECK_U64(guest_read(m, out + 32, 4), 0x73000003U);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Eight doubles come from f1 to f8, the ninth from the overflow area. */
+	if (prepare_lines(&fx, doubles)) {
+		machine_start(m, &fx);
+		registers[0] = out;
+		machine_arguments(m, registers, 1, NULL, 0);
+		for (number = 0;
+		     number < 8;
+		     number++)
+			m->fregs[PPC_F1 + number] = Q(0x40000000U + number, 0x11111111U * number);
+
+		guest_write(m, CALLER_ADDRESS + 8, 4, 0x40100000U);
+		guest_write(m, CALLER_ADDRESS + 12, 4, 0x99999999U);
+		if (machine_run(m, "vaarg doubles") == 0) {
+			for (number = 0;
+			     number < 8;
+			     number++)
+				CHECK_U64(guest_read(m, out + 8 * number, 8), Q(0x40000000U + number, 0x11111111U * number));
+
+			CHECK_U64(guest_read(m, out + 64, 8), Q(0x40100000U, 0x99999999U));
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* An aggregate is passed by the address of a copy, which is copied to the destination. */
+	if (prepare_lines(&fx, aggregate)) {
+		machine_start(m, &fx);
+		for (number = 0;
+		     number < 12;
+		     number++)
+			guest_write(m, 0x25000U + number, 1, 0x30U + number);
+
+		registers[0] = out;
+		registers[1] = 0x25000U;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "vaarg aggregate") == 0) {
+			for (number = 0;
+			     number < 12;
+			     number++)
+				CHECK_U64(guest_read(m, out + number, 1), 0x30U + number);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
+/* Fills a range of the machine's memory with a pattern of distinct bytes. */
+static void
+fill_pattern(
+	struct machine *m,
+	uint32_t address,
+	unsigned size,
+	unsigned seed)
+{
+	unsigned number;
+
+	for (number = 0;
+	     number < size;
+	     number++)
+		guest_write(m, address + number, 1, (seed + 7 * number) & 0xffU);
+}
+
+/* Checks the aggregates: arguments copied for the callee (inline and by the library), small results stored byte for byte, small results loaded in r3 and r4, large results copied to the caller's buffer, and parameters copied before any register is lost. */
+static void
+test_semantic_aggregate(void)
+{
+	static const unsigned small_sizes[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	static const unsigned small_aligns[] = { 1, 2, 1, 4, 1, 2, 1, 8 };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	uint32_t registers[4];
+	unsigned number;
+	unsigned size;
+	unsigned align;
+	unsigned byte;
+	uint32_t word_high;
+	uint32_t word_low;
+	uint32_t copy;
+
+	m = &the_machine;
+
+	/* An aggregate argument is copied to a slot, and the callee gets its address. */
+	for (size = 12; size <= 40; size += 28) {
+		sprintf(text, "agg A0 size %u align 4\ndeclare func $g\nfunc $f global (i32 v1) -> void {\nb0:\n  call.void $g(blk A0 v1)\n  ret\n}\n", size);
+		sprintf(name, "aggregate argument %u", size);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			fill_pattern(m, 0x25000U, size, 0x40);
+			registers[0] = 0x25000U;
+			machine_arguments(m, registers, 1, NULL, 0);
+			if (machine_run(m, name) == 0) {
+				CHECK_U64(m->call_count, 1);
+				copy = m->calls[0].gpr[0];
+				CHECK(copy != 0x25000U);
+				for (byte = 0;
+				     byte < size;
+				     byte++)
+					CHECK_U64(guest_read(m, copy + byte, 1), (0x40U + 7 * byte) & 0xffU);
+			}
+		}
+
+		fixture_close(&fx);
+	}
+
+	for (number = 0;
+	     number < sizeof(small_sizes) / sizeof(small_sizes[0]);
+	     number++) {
+		size = small_sizes[number];
+		align = small_aligns[number];
+
+		/* A small result is stored with exactly its bytes, and the bytes after them are left. */
+		sprintf(text, "agg A0 size %u align %u\ndeclare func $g\nfunc $f global (i32 v1) -> void {\nb0:\n  call.blk $g() ret A0 [v1]\n  ret\n}\n", size, align);
+		sprintf(name, "small result stored %u/%u", size, align);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				guest_write(m, 0x25000U + byte, 1, 0xaaU);
+
+			registers[0] = 0x25000U;
+			machine_arguments(m, registers, 1, NULL, 0);
+			m->result_high = 0x01020304U;
+			m->result_low = 0x05060708U;
+			if (machine_run(m, name) == 0) {
+				for (byte = 0;
+				     byte < 16;
+				     byte++) {
+					if (byte < size)
+						CHECK_U64(guest_read(m, 0x25000U + byte, 1), byte + 1);
+					else
+						CHECK_U64(guest_read(m, 0x25000U + byte, 1), 0xaaU);
+				}
+			}
+		}
+
+		fixture_close(&fx);
+
+		/* A small result is returned as the first bytes of a doubleword in r3 and r4, the rest zero. */
+		sprintf(text, "agg A0 size %u align %u\nfunc $f global (i32 v1) -> blk A0 {\nb0:\n  ret v1\n}\n", size, align);
+		sprintf(name, "small result returned %u/%u", size, align);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			fill_pattern(m, 0x25000U, 16, 0x51);
+			registers[0] = 0x25000U;
+			machine_arguments(m, registers, 1, NULL, 0);
+			if (machine_run(m, name) == 0) {
+				word_high = 0;
+				word_low = 0;
+				for (byte = 0;
+				     byte < size;
+				     byte++) {
+					if (byte < 4)
+						word_high |= (uint32_t)((0x51U + 7 * byte) & 0xffU) << (24 - 8 * byte);
+					else
+						word_low |= (uint32_t)((0x51U + 7 * byte) & 0xffU) << (24 - 8 * (byte - 4));
+				}
+
+				CHECK_U64(m->regs[PPC_R3], word_high);
+				if (size > 4)
+					CHECK_U64(m->regs[PPC_R4], word_low);
+			}
+		}
+
+		fixture_close(&fx);
+	}
+
+	/* A large result is copied to the buffer whose address came in r3, and the address is returned. */
+	for (size = 12; size <= 40; size += 28) {
+		sprintf(text, "agg A0 size %u align 4\nfunc $f global (i32 v1) -> blk A0 {\nb0:\n  ret v1\n}\n", size);
+		sprintf(name, "large result %u", size);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			fill_pattern(m, 0x25000U, size, 0x61);
+			for (byte = 0;
+			     byte < size + 4;
+			     byte++)
+				guest_write(m, 0x26000U + byte, 1, 0xaaU);
+
+			registers[0] = 0x26000U;
+			registers[1] = 0x25000U;
+			machine_arguments(m, registers, 2, NULL, 0);
+			if (machine_run(m, name) == 0) {
+				CHECK_U64(m->regs[PPC_R3], 0x26000U);
+				for (byte = 0;
+				     byte < size;
+				     byte++)
+					CHECK_U64(guest_read(m, 0x26000U + byte, 1), (0x61U + 7 * byte) & 0xffU);
+
+				CHECK_U64(guest_read(m, 0x26000U + size, 1), 0xaaU);
+			}
+		}
+
+		fixture_close(&fx);
+	}
+
+	/* An aggregate parameter is copied into its slot, even by the library, without losing the parameter after it. */
+	for (size = 12; size <= 40; size += 28) {
+		sprintf(text, "agg A0 size %u align 4\nfunc $f global (blk A0 s0, i32 v1) -> i32 {\n  slot s0 size %u align 4 taken\nb0:\n  ret v1\n}\n", size, size);
+		sprintf(name, "aggregate parameter %u", size);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			fill_pattern(m, 0x25000U, size, 0x71);
+			registers[0] = 0x25000U;
+			registers[1] = 0x0badcafeU;
+			machine_arguments(m, registers, 2, NULL, 0);
+			if (machine_run(m, name) == 0) {
+				CHECK_U64(m->regs[PPC_R3], 0x0badcafeU);
+				for (byte = 0;
+				     byte < size;
+				     byte++)
+					CHECK_U64(guest_read(m, SLOTS_ADDRESS + byte, 1), (0x71U + 7 * byte) & 0xffU);
+			}
+		}
+
+		fixture_close(&fx);
+	}
+}
+
+/* Checks that the operations that have no lowering are refused, and that a module of the position-independent kind is. */
+static void
+test_semantic_refusals(void)
+{
+	static const char *const stack_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = stacksave",
+		"  stackrestore v2",
+		"  ret v1",
+		"}",
+		NULL
+	};
+
+	expect_refusal("stacksave", stack_ir, "f", "ppc32 has no lowering");
 }
 
 int
@@ -1592,7 +3856,41 @@ main(void)
 	test_text_aggregate();
 	test_text_variadic();
 	test_text_pair_switch();
+	test_text_branch();
 	test_text_refused();
+	test_semantic_refusals();
 
+	/* The meaning of the MIR, by running it. */
+	test_semantic_binary();
+	test_semantic_unary();
+	test_semantic_shifts();
+	test_semantic_compare();
+	test_semantic_convert();
+	test_semantic_memory();
+	test_semantic_constant();
+	test_semantic_switch();
+	test_semantic_symbol();
+	test_semantic_call();
+	test_semantic_stack();
+	test_semantic_call_variadic();
+	test_semantic_call_widening();
+	test_semantic_vaarg();
+	test_semantic_aggregate();
+
+	/* No instruction reads more than two registers of a class, which is what the spill code of the allocator relies on. */
+	CHECK(most_uses_in_one_class <= 2);
+
+	/* Every operation the lowering handles was met in a test: the 64-bit operations, the memory, the calls and the variable arguments. */
+	CHECK(covered_operations[IR_ADD] && covered_operations[IR_SUB] && covered_operations[IR_NEG]);
+	CHECK(covered_operations[IR_AND] && covered_operations[IR_OR] && covered_operations[IR_XOR] && covered_operations[IR_NOT]);
+	CHECK(covered_operations[IR_SHL] && covered_operations[IR_LSHR] && covered_operations[IR_ASHR]);
+	CHECK(covered_operations[IR_ICMP] && covered_operations[IR_SEXT] && covered_operations[IR_ZEXT] && covered_operations[IR_TRUNC]);
+	CHECK(covered_operations[IR_LOAD] && covered_operations[IR_STORE] && covered_operations[IR_COPY] && covered_operations[IR_CONST]);
+	CHECK(covered_operations[IR_SLOTADDR] && covered_operations[IR_GLOBALADDR] && covered_operations[IR_CALL]);
+	CHECK(covered_operations[IR_VASTART] && covered_operations[IR_VAARG] && covered_operations[IR_SWITCH] && covered_operations[IR_RET]);
+	CHECK(covered_operations[IR_CBR] && covered_operations[IR_BR]);
+
+	free(the_machine.regs);
+	free(the_machine.fregs);
 	return check_report("test_p32_isel");
 }
