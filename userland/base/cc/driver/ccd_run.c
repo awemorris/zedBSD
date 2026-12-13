@@ -49,6 +49,7 @@ static enum ccd_language operand_language(const struct ccd_operand *operand);
 static int process_operand(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct ccd_operand *operand, int single_file, struct zc_vec *link_objects, struct zc_diag *diag);
 static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
 static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, struct zc_diag *diag);
+static void set_module_options(const struct ccd_options *options, struct ir_module *module);
 static int assemble_text(const struct ccd_options *options, const char *name, const struct zc_buf *assembly, struct zc_obj *obj, struct zc_diag *diag);
 static int write_object(const struct zc_obj *obj, const char *path, struct zc_diag *diag);
 static int write_dependencies(const struct ccd_options *options, struct pp_state *pp, const char *source, const char *object_path, struct zc_diag *diag);
@@ -274,6 +275,7 @@ open_preprocessor(
 
 	/* Starts the options for the target, which also fills in the target's predefined macros. */
 	pp_options_init(pp_options, options->target);
+	ccd_add_feature_macros(pp_options, options->target, options->features);
 	pp_options->standard = options->standard;
 	pp_options->standard_dir = paths->include_dir;
 	pp_options->no_standard_includes = options->no_standard_includes;
@@ -316,6 +318,17 @@ open_preprocessor(
 	return pp;
 }
 
+/* Gives a module the CPU features and the position independence the options chose. */
+static void
+set_module_options(
+	const struct ccd_options *options,
+	struct ir_module *module)
+{
+	/* The features start as the target's defaults; the options' are those with the -m words applied. */
+	module->features = options->features;
+	module->pic = options->pic;
+}
+
 /* Fe + opt + cg. */
 static int
 compile_to_assembly(
@@ -346,6 +359,7 @@ compile_to_assembly(
 
 	/* Translates the source into IR; the unit stops here when it had an error. */
 	ir_module_init(&module, options->target, diag);
+	set_module_options(options, &module);
 	status = fe_translate(&fe, pp, &module, diag);
 	if (status != 0 || diag->error_count != errors_before) {
 		ir_module_free(&module);
