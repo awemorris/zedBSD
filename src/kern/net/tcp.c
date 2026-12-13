@@ -1393,6 +1393,7 @@ static int tcp_rack_detect_locked(struct tcp_endpoint *endpoint, int dsack);
 static void tcp_rack_dsack_locked(struct tcp_endpoint *endpoint, int dsack);
 static uint32_t tcp_rack_reo_wnd_locked(const struct tcp_endpoint *endpoint);
 static int tcp_rack_timer_locked(struct tcp_endpoint *endpoint, uint64_t now);
+static int tcp_recovery_oldest_due_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_tlp_arm_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_tlp_take_locked(struct tcp_endpoint *endpoint, uint64_t now, uint8_t *payload, uint32_t *sequence, uint8_t *flags, size_t *length);
 static void tcp_tlp_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, uint32_t previous_unacknowledged, int sack_new, int dsack);
@@ -15515,6 +15516,7 @@ tcp_segment_input(
 	int dsack_any;
 	int sack_lost;
 	int oldest_lost;
+	struct tcp_pending *oldest;
 	int limited_wake;
 	int frto_output;
 	int eifel_output;
@@ -16415,14 +16417,26 @@ tcp_segment_input(
 			if (endpoint->tcp.recovery == 0 && sack_new > 0)
 				oldest_lost = tcp_sack_oldest_lost_locked(endpoint);
 
-			/* Marks the loss that the SACK blocks show. */
-			if (oldest_lost)
+			/*
+			 * Marks the loss that the SACK blocks show: the oldest segment
+			 * is lost for the recovery that follows, as RACK would mark it.
+			 */
+			if (oldest_lost) {
 				sack_lost = 1;
+				oldest = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+				oldest->lost = 1;
+				oldest->resent = 0;
+				tcp_rate_lost_locked(endpoint, oldest);
+			}
 		}
 
 		/* Enough SACKed data below the oldest segment starts a recovery. */
 		if (sack_lost && endpoint->tcp.recovery == 0)
 			tcp_recovery_enter_locked(endpoint, 0);
+
+		/* A loss found in a recovery that runs, of the oldest segment, has it resent at once. */
+		if (endpoint->tcp.sack_on != 0 && !acknowledges_old)
+			(void)tcp_recovery_oldest_due_locked(endpoint, sched_ticks());
 
 		/*
 		 * ECN's feedback (RFC 3168, RFC 9768), from an acknowledgement
@@ -18626,7 +18640,60 @@ tcp_rack_timer_locked(
 	if (endpoint->tcp.recovery == 0)
 		tcp_recovery_enter_locked(endpoint, 0);
 
+	/* The oldest segment, when the timer found it lost, goes in this pass whether the recovery began just now or before. */
+	(void)tcp_recovery_oldest_due_locked(endpoint, now);
+
 	/* Succeeded: the lost ones are to go. */
+	return 1;
+}
+
+/*
+ * Schedules the oldest segment's resend at once when a fast recovery runs
+ * and a loss detection has found it lost but it has not gone again in this
+ * recovery.  RFC 6675 section 5 step (4.3) has the first segment of a
+ * recovery sent whatever the window allows, and RFC 8985 section 6.2 step 5
+ * has every segment found lost sent again; the SACK resends leave the oldest
+ * to the timer's path (its backoff, its Karn and Eifel bookkeeping), so the
+ * path has to be asked for it whichever detection marked the oldest and
+ * whenever it did, at the recovery's start or later.  A resend the device
+ * refused keeps its wait, which this does not shorten.  Reports whether a
+ * resend is now due; the caller holds the socket lock.
+ *
+ * Procedure referenced: Linux 7.2 net/ipv4/tcp_input.c
+ * (tcp_cwnd_reduction: the window is left to take one retransmission on
+ * entering a recovery; tcp_xmit_recovery: the queue's lost segments go).
+ */
+static int
+tcp_recovery_oldest_due_locked(
+	struct tcp_endpoint *endpoint,
+	uint64_t now)
+{
+	const struct tcp_pending *oldest;
+
+	/* Only a fast recovery: a timeout's recovery resends in sequence from the oldest by itself. */
+	if (endpoint->tcp.recovery == 0 || endpoint->tcp.recovery_by_timeout != 0)
+		return 0;
+
+	/* A data segment sent, and not yet delivered, held, or sent again in this recovery. */
+	if (tcp_sent_count_locked(endpoint) == 0)
+		return 0;
+	oldest = &endpoint->tcp.send_queue[endpoint->tcp.send_first];
+	if (oldest->length == 0 || oldest->sacked != 0 || oldest->lost == 0 || oldest->resent != 0)
+		return 0;
+
+	/*
+	 * The resend is of a loss, even when a window probe's is pending:
+	 * only a loss's resend marks the segment sent again in this
+	 * recovery, and a probe's would be asked for once more.
+	 */
+	if (endpoint->tcp.retransmit_immediate == 0)
+		endpoint->tcp.counters.immediate_resends++;
+	endpoint->tcp.retransmit_immediate = TCP_IMMEDIATE_LOSS;
+
+	/* Due now, unless the device refused the last try and the wait for it holds. */
+	if (endpoint->tcp.retransmit_refused == 0 && endpoint->tcp.retransmit_deadline > now)
+		endpoint->tcp.retransmit_deadline = now;
+
 	return 1;
 }
 
