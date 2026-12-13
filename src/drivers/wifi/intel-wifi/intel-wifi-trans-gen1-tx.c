@@ -1484,6 +1484,23 @@ iwifi_gen1_path_submit(
 		return INTEL_WIFI_TX_RING_FULL;
 	}
 
+	/*
+	 * Refuses a frame whose sender sends it again on a queue that
+	 * aggregates, once INTEL_WIFI_TX_RING_YIELD_RESERVE slots short of the
+	 * full queue, as the AX210-generation ring does: the last slots stay for
+	 * the senders that do not send again.  A queue that does not aggregate
+	 * holds 31 frames and keeps its handshake slots already; a reserve of
+	 * that size would halve it, so it keeps the one rule above.
+	 */
+	if (data >= 0 &&
+	    request->yield != 0U &&
+	    gen1->data[data].aggregate &&
+	    (size_t)gen1->data[data].used + INTEL_WIFI_TX_RING_YIELD_RESERVE >=
+		    (size_t)gen1->data[data].slot_count - 1U) {
+		kern_memset(&prepared, 0, sizeof(prepared));
+		return INTEL_WIFI_TX_RING_FULL;
+	}
+
 	/* Takes the queue's next TFD and points the command at its slot. */
 	result = drv_intel_wifi_trans_gen1_tx_next(gen1, prepared.queue, &index,
 						   &address);

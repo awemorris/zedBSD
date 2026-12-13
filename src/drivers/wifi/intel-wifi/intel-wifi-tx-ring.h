@@ -57,6 +57,26 @@
 #define INTEL_WIFI_TX_RING_TB_SIZE_MAX 4092U
 
 /*
+ * The slots at the end of the ring that a frame of a sender which sends
+ * again after a refusal (WLAN_RADIO_TX_YIELD) may not take.
+ *
+ * Nothing queues frames in front of the ring, so a refusal is final for a
+ * sender that does not send again (an echo reply, a datagram, a neighbour's
+ * answer), while TCP keeps a refused segment and hands it over again on its
+ * next pass.  One TCP connection alone would keep every slot taken; refusing
+ * its frames once INTEL_WIFI_TX_RING_INFLIGHT_LIMIT less this many are in
+ * flight leaves these slots to the other senders.  Sixteen leaves more than
+ * three aggregates of 64 frames to TCP, so its rate does not depend on them.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/tx.c
+ * (iwl_queue_init: the high mark; iwl_trans_pcie_tx: the queue stops with
+ * fewer free entries than it, before it is full).  There the frames behind
+ * a stopped queue wait in mac80211's queues, which zedBSD does not have, so
+ * the ring refuses only the frames of senders that send again.
+ */
+#define INTEL_WIFI_TX_RING_YIELD_RESERVE 16U
+
+/*
  * The size of the invalid command a free descriptor points at.
  *
  * The command is the 8-byte wide command header of the write-pointer
@@ -266,6 +286,18 @@ drv_intel_wifi_tx_ring_queue_add_complete(
 	uint64_t connection_generation,
 	const struct intel_wifi_protocol_message *message,
 	const struct intel_wifi_protocol_pending_command *pending);
+
+/*
+ * Tells whether the ring takes one more frame: OK, or FULL once the
+ * in-flight limit is reached, and for yield (1, a frame of
+ * WLAN_RADIO_TX_YIELD) once INTEL_WIFI_TX_RING_YIELD_RESERVE slots short of
+ * it.  INVALID for a missing ring or a yield other than 0 or 1.  Reads the
+ * frame count only and changes nothing.
+ */
+int
+drv_intel_wifi_tx_ring_admit(
+	const struct intel_wifi_frame_ring *ring,
+	int yield);
 
 int
 drv_intel_wifi_tx_ring_submit(

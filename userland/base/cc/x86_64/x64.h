@@ -112,6 +112,7 @@ struct x64_classification {
 	enum x64_class classes[2];
 	int in_memory;			/* class MEMORY */
 	int is_x87;			/* long double: X87 + X87UP; an argument in memory, a result in st(0) */
+	int is_complex_x87;		/* long double _Complex: COMPLEX_X87; an argument in memory, a result with the real part in st(0) and the imaginary part in st(1) */
 };
 
 /*
@@ -135,6 +136,7 @@ struct x64_arg_loc {
 	uint64_t stack_size;		/* bytes reserved, a multiple of 8 */
 	int by_hidden_pointer;		/* return value only: MEMORY class, caller passes the address in rdi */
 	int in_x87;			/* return value only: st(0) */
+	int in_x87_pair;		/* return value only: long double _Complex, the real part in st(0) and the imaginary part in st(1) */
 };
 
 /*
@@ -344,5 +346,25 @@ struct x64_isel {
  * fused with its branch.
  */
 void x64_fp_lower(struct x64_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
+
+/*
+ * Puts a long double _Complex return value on the x87 stack ([X64] 3.2.3,
+ * returning of values, rule 8): loads the imaginary part (16 bytes into
+ * object) and then the real part (offset 0), so st(0) is the real part and
+ * st(1) the imaginary part.  object is the memory operand of the value's
+ * first byte (size ignored).  Called by the lowering of IR_RET when the
+ * return layout has in_x87_pair.
+ */
+void x64_fp_complex_return(struct x64_isel *isel, const struct cg_operand *object);
+
+/*
+ * Takes a long double _Complex call result off the x87 stack: stores st(0)
+ * as the real part at offset 0 of result and then the new st(0) as the
+ * imaginary part at offset 16, popping both, so the x87 stack is empty
+ * afterwards even when nobody uses the result.  result is the memory
+ * operand of the result object.  Called by the lowering of IR_CALL when the
+ * call layout's return has in_x87_pair.
+ */
+void x64_fp_complex_call_result(struct x64_isel *isel, const struct cg_operand *result);
 
 #endif

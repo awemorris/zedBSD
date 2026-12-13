@@ -381,6 +381,34 @@ drv_intel_wifi_tx_ring_queue_add_complete(
 }
 
 /*
+ * Tells whether the ring takes one more frame, keeping the last slots from
+ * the frames of senders that send again after a refusal.
+ */
+int
+drv_intel_wifi_tx_ring_admit(
+	const struct intel_wifi_frame_ring *ring,
+	int yield)
+{
+	unsigned limit;
+
+	/* Refuses a missing ring and a flag other than 0 or 1. */
+	if (ring == NULL || (yield != 0 && yield != 1))
+		return INTEL_WIFI_TX_RING_INVALID;
+
+	/* A yielding frame stops short of the limit by the reserve. */
+	limit = INTEL_WIFI_TX_RING_INFLIGHT_LIMIT;
+	if (yield)
+		limit -= INTEL_WIFI_TX_RING_YIELD_RESERVE;
+
+	/* Refuses a frame once the ring holds that many. */
+	if (ring->pending_count >= limit)
+		return INTEL_WIFI_TX_RING_FULL;
+
+	/* Succeeded: the ring takes the frame. */
+	return INTEL_WIFI_TX_RING_OK;
+}
+
+/*
  * Places one frame in the next slot and rings the queue's doorbell.
  */
 int

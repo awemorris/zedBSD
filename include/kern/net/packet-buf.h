@@ -118,6 +118,17 @@
 #define PACKET_BUF_FRAGS_MAX		64U
 
 /*
+ * A packet whose sender sends it again when the device refuses it (in a
+ * packet's flags): the sender keeps what a refusal (ENOBUFS, EBUSY) gave
+ * back and hands it to the device again later, so a refusal costs it only
+ * time.  A device whose transmit queue has no queue in front of it may
+ * refuse such a packet a little before the queue is full, keeping the
+ * last places for the packets of senders that do not send again (an echo
+ * reply, a datagram, a neighbour's answer), which a refusal loses.
+ */
+#define PACKET_BUF_TX_RETRIED		0x00000020U
+
+/*
  * The values of a received packet's ECN field: not ECN-capable, ECT(1),
  * ECT(0), and Congestion Experienced.
  *
