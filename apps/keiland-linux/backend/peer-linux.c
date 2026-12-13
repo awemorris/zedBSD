@@ -6,8 +6,8 @@
  */
 
 /*
- * The peer of a connection on Linux: SO_PEERCRED's user (keiland-backend.h,
- * WS135) and process (WS191).
+ * The peer of a connection on Linux: SO_PEERCRED's user and process
+ * (keiland-backend.h).
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"

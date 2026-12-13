@@ -6,8 +6,7 @@
  */
 
 /*
- * The seat on FreeBSD: seatd through libseat (libkeiland-backend since
- * ws131-p006).
+ * The seat on FreeBSD: seatd through libseat (libkeiland-backend).
  *
  * The seat is the native service's (LIBSEAT_BACKEND=seatd; the noop
  * provider is never chosen): it activates the session, opens the primary

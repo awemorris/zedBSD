@@ -6,9 +6,9 @@
  */
 
 /*
- * The account where the backend does not offer it yet (ws160-p002): Linux
+ * The account where the backend does not offer it yet: Linux
  * and FreeBSD.  A password change and the administration of the accounts
- * (ws089-p026) answer ENOTSUP.
+ * answer ENOTSUP.
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"

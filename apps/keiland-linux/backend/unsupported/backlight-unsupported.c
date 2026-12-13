@@ -6,9 +6,9 @@
  */
 
 /*
- * The backlight where the backend does not offer it yet (ws113-p013):
- * Linux (sysfs /sys/class/backlight) and FreeBSD (backlight(9)) come with
- * ws113-p010.  Every call answers ENOTSUP, and nothing is opened.
+ * The backlight where the backend does not offer it yet: Linux
+ * (sysfs /sys/class/backlight) and FreeBSD (backlight(9)) come later.
+ * Every call answers ENOTSUP, and nothing is opened.
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
