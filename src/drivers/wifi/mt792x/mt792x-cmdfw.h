@@ -19,6 +19,12 @@
  *   Returns 0; EINVAL for a NULL pointer or an input outside its range;
  *   ENOBUFS when capacity is too small (nothing written); ENOTSUP for a
  *   generation the command is not built for.
+ *
+ * An answer kind of NONE means only that the driver does not wait for an
+ * answer.  The firmware may still send one: it acknowledges every EXT
+ * command (the command header asks for it), and the transport drops such an
+ * answer because the command's sequence number stays parked
+ * (mt792x-hw.h, sequence numbers).
  */
 
 #ifndef KERN_DRIVERS_MT792X_CMDFW_H
@@ -78,9 +84,13 @@ int drv_mt792x_cmd_patch_lock_build(enum mt792x_gen gen, int take,
 
 /*
  * Opens the download of one section or region at address, length bytes,
- * mode word (drv_mt792x_fwfile_*_mode()).  The command is PATCH_START or
- * TARGET_ADDRESS by drv_mt792x_fwfile_download_start(); answer: payload
- * (the reference driver checks only that one arrives).
+ * mode word (drv_mt792x_fwfile_*_mode()).  The command is PATCH_START when
+ * address is one of the patch addresses (0x200000, 0x900000) and
+ * TARGET_ADDRESS otherwise: the connac2 rule of
+ * drv_mt792x_fwfile_download_start(), which this builder applies itself
+ * from address (it does not call that function).  Connac3 is not built
+ * here (ENOTSUP).  Answer: payload (the reference driver checks only that
+ * one arrives).
  */
 int drv_mt792x_cmd_download_open_build(enum mt792x_gen gen, uint32_t address,
 	uint32_t length, uint32_t mode, uint8_t *out, size_t capacity,
@@ -133,7 +143,9 @@ int drv_mt792x_cmd_mac_enable_build(enum mt792x_gen gen, int enable,
 /*
  * The radio LED control (connac2: EXT ID_RADIO_ON_OFF_CTRL with one of the
  * MT792X_LED_* values; it does not switch the radio).  Open sends
- * CONTROL_ENABLE then ON, close sends OFF.  No answer.
+ * CONTROL_ENABLE then ON, close sends OFF.  Answer kind NONE (the
+ * firmware's acknowledgement of this EXT command is dropped by its parked
+ * sequence number, see above).
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7921/mt7921.h (EXT_CMD_RADIO_*) and mt7921/mcu.c
@@ -159,7 +171,17 @@ int drv_mt792x_cmd_efuse_read_build(enum mt792x_gen gen, uint32_t offset,
 int drv_mt792x_cmd_efuse_read_parse(enum mt792x_gen gen, uint32_t offset,
 	const uint8_t *payload, size_t length, uint8_t *value);
 
-/* The RTS threshold of band 0 in bytes.  No answer. */
+/*
+ * The RTS threshold of band 0 in bytes (connac2: EXT PROTECT_CTRL).  Answer
+ * kind NONE: the driver does not wait, although the reference driver waits
+ * for the firmware's acknowledgement of this EXT command; that answer
+ * arrives with the command's sequence number and the transport drops it
+ * (see above).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.c (mt76_connac_mcu_set_rts_thresh,
+ * mt76_connac2_mcu_fill_message).
+ */
 int drv_mt792x_cmd_rts_threshold_build(enum mt792x_gen gen, uint32_t bytes,
 	uint8_t *out, size_t capacity, size_t *length,
 	struct mt792x_mcu_command *command);
