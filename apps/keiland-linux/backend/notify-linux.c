@@ -6,8 +6,7 @@
  */
 
 /*
- * The notifications of the Linux desktop's programs (ws156-p006,
- * plan/ws156/phase001/phase.md section 11): the backend serves
+ * The notifications of the Linux desktop's programs: the backend serves
  * org.freedesktop.Notifications (the Desktop Notifications Specification
  * 1.2) on the user's session bus and hands what GTK, Qt and libnotify
  * programs post to the compositor's own notifications.

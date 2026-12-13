@@ -6,11 +6,11 @@
  */
 
 /*
- * The sound's playback streams on Linux and FreeBSD (keiland-backend.h,
- * WS191 p004, plan/ws191/design.md section 6.4): a stream's ring is a
- * memfd sealed against shrinking and growing (a client that shrank it
- * would fault the compositor), and a pump thread of its own carries the
- * frames from the ring to the system's sound device (pump.h).
+ * The sound's playback streams on Linux and FreeBSD (keiland-backend.h):
+ * a stream's ring is a memfd sealed against shrinking and growing (a
+ * client that shrank it would fault the compositor), and a pump thread of
+ * its own carries the frames from the ring to the system's sound device
+ * (pump.h).
  *
  * The compositor's thread and the pump meet only under the stream's lock:
  * the controls go to the pump as commands (with a byte on the wake pipe),

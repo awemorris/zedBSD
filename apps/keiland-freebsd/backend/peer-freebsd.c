@@ -7,7 +7,7 @@
 
 /*
  * The process at the other end of a connection on FreeBSD: LOCAL_PEERCRED's
- * record, whose cr_pid FreeBSD 13 and later fill (keiland-backend.h, WS191).
+ * record, whose cr_pid FreeBSD 13 and later fill (keiland-backend.h).
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"

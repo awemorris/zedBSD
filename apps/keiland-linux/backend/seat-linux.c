@@ -6,7 +6,7 @@
  */
 
 /*
- * The seat on Linux (libkeiland-backend since ws131-p006): logind's or the
+ * The seat on Linux (libkeiland-backend): logind's or the
  * direct root seat, and the virtual terminal.
  *
  * The seat is chosen once at open: KEILAND_SEAT=logind or direct, or,

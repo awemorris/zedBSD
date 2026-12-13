@@ -6,13 +6,13 @@
  */
 
 /*
- * The sound's playback streams on FreeBSD (keiland-backend.h, WS191
- * p004): the pump (apps/keiland-freebsd/backend/audio/pump.c) writes to OSS's
- * /dev/dsp, which sound(4) mixes and converts to the device's rate.  The
- * device is opened without blocking with a few short fragments (about
- * 40 ms of latency).  A format the device does not take is written as
- * 16-bit (the pump converts).  A stop leaves what the device holds to play
- * out (OSS cannot pause a stream it plays); a flush drops it.
+ * The sound's playback streams on FreeBSD (keiland-backend.h): the pump
+ * (apps/keiland-freebsd/backend/audio/pump.c) writes to OSS's /dev/dsp,
+ * which sound(4) mixes and converts to the device's rate.  The device is
+ * opened without blocking with a few short fragments (about 40 ms of
+ * latency).  A format the device does not take is written as 16-bit (the
+ * pump converts).  A stop leaves what the device holds to play out (OSS
+ * cannot pause a stream it plays); a flush drops it.
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"

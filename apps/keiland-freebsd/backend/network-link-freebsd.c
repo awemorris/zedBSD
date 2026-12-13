@@ -171,7 +171,7 @@ kl_backend_network_get_links(
 	/* Releases the snapshot after copying all public fields. */
 	freeifaddrs(addresses);
 
-	/* Each radio, as net80211 answers it (BUG-284). */
+	/* Each radio, as net80211 answers it. */
 	for (index = 0; index < count; index++) {
 		wireless = kwpa_wireless(links[index].name);
 		if (wireless)

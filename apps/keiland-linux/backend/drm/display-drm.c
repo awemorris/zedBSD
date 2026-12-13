@@ -6,8 +6,8 @@
  */
 
 /*
- * The display on Linux and FreeBSD (libkeiland-backend since ws131-p008;
- * from the compositor's os-linux.c and os-freebsd.c): the seat's primary
+ * The display on Linux and FreeBSD (libkeiland-backend; from the
+ * compositor's os-linux.c and os-freebsd.c): the seat's primary
  * node handed to Vulkan through VK_EXT_acquire_drm_display, and the
  * default socket in the user's runtime directory.
  */

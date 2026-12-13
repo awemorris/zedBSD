@@ -6,7 +6,7 @@
  */
 
 /*
- * The mount table of FreeBSD (ws188-p004, moved from the file manager's
+ * The mount table of FreeBSD (moved from the file manager's
  * freebsd/mounts-freebsd.c): the kernel's list of mounts (getfsstat,
  * without asking the file systems for fresh statistics), each file system
  * with files, the user's mounts before the system's trees.  The compositor
