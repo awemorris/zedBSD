@@ -173,6 +173,37 @@ struct mt792x_rx_ring {
 };
 
 /*
+ * What the receive-ring service counted and when it last logged (written by
+ * mt792x-txrx).
+ *
+ * The three txfree_* counters are the TX-free entries whose token the
+ * table refused, by reason; complete_lost counts completions the report
+ * queue had no entry for.  rx_errors counts receive descriptors and
+ * packets that could not be read, rx_other the packets of a kind the driver
+ * ignores, rx_undeliverable the frames the chip or the WLAN layer cannot
+ * take (damaged, translated, aggregated), rx_dropped the frames lost for
+ * lack of a frame slot or a report entry, and rx_data_stops how many times
+ * a data ring stopped for lack of a frame slot.  high_token_seen is set
+ * once a token above 0x1fff has come back.  A log tick of 0 means the line
+ * was never written.
+ */
+struct mt792x_txrx_counts {
+	unsigned txfree_range;
+	unsigned txfree_unused;
+	unsigned txfree_stale;
+	unsigned complete_lost;
+	unsigned rx_errors;
+	unsigned rx_other;
+	unsigned rx_undeliverable;
+	unsigned rx_dropped;
+	unsigned rx_data_stops;
+	uint64_t refusal_log_ticks;
+	uint64_t complete_log_ticks;
+	uint8_t high_token_seen;
+	uint8_t reserved_counts[7];
+};
+
+/*
  * One command whose answer is outstanding outside the waited path: an async
  * command, or a waited command whose caller gave up before the firmware's
  * limit (purpose MT792X_MCU_PURPOSE_ORPHAN; its answer is dropped).
@@ -290,6 +321,7 @@ struct mt792x_controller {
 	struct mt792x_rx_ring rx[MT792X_RING_RX_COUNT];
 	struct mt792x_token_table tokens;
 	struct drv_dma_buffer token_buffers;
+	struct mt792x_txrx_counts txrx_counts;
 
 	/* Written by mt792x-mcuq. */
 	struct mt792x_mcuq mcuq;
