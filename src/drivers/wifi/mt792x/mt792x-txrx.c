@@ -51,6 +51,9 @@
  */
 #define MT792X_TXRX_HIGH_TOKEN 0x1fffU
 
+/* How many event packets of an epoch have their ring descriptor length logged. */
+#define MT792X_TXRX_EVENT_LOG_MAX 4U
+
 /* How often a line of a repeated kind is logged, in milliseconds. */
 #define MT792X_TXRX_LOG_MS 1000U
 
@@ -74,6 +77,7 @@ static enum mt792x_report_kind txrx_frame_kind(const struct mt792x_controller *c
 static void txrx_reclaim_all(struct mt792x_controller *controller);
 static int txrx_log_due(uint64_t *last_ticks);
 static const char *txrx_interface(const struct mt792x_controller *controller);
+static void txrx_report_deliver(struct wlan_station *station, struct net_device *net_device, const struct mt792x_report *report, const uint8_t *frame);
 
 /*
  * Stands in for the real definition until the module is written.
@@ -143,17 +147,137 @@ drv_mt792x_txrx_poll(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Delivers the queued reports to the WLAN layer.
  *
- * It returns 0.
+ * One report at a time: the lifecycle lock is taken to take it, dropped to
+ * hand it over (the WLAN entry points take the station's control gate), and
+ * taken again to release its frame slot.  A second caller finds the flush
+ * running and leaves it to the first.  After a link loss the restart is
+ * requested when the recovery asked for one.  Returns how many reports
+ * were delivered.
  */
 unsigned
 drv_mt792x_txrx_report_flush(
 	struct mt792x_controller *controller)
 {
-	(void)controller;
+	struct mt792x_report report;
+	struct wlan_station *station;
+	struct net_device *net_device;
+	const uint8_t *frame;
+	unsigned delivered;
+	int restart;
+	int error;
 
-	return 0;
+	/* Does nothing for a controller without a report queue. */
+	if (controller == NULL)
+		return 0;
+	if (controller->reports == NULL)
+		return 0;
+
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Leaves the queue to the flush that is already running. */
+	if (controller->reporting != 0U) {
+		mutex_unlock(&controller->lifecycle_lock);
+		return 0;
+	}
+	controller->reporting = 1U;
+
+	/* Takes the reports in order. */
+	delivered = 0;
+	for (;;) {
+		error = drv_mt792x_report_take(controller->reports, &report, &frame);
+		if (error != 0)
+			break;
+
+		station = controller->station;
+		net_device = controller->net_device;
+
+		/* The WLAN layer is called with no driver lock held. */
+		mutex_unlock(&controller->lifecycle_lock);
+		txrx_report_deliver(station, net_device, &report, frame);
+		mutex_lock(&controller->lifecycle_lock);
+
+		/* The frame slot may be used again. */
+		(void)drv_mt792x_report_release(controller->reports, &report);
+		delivered++;
+
+		/* A link loss is followed by the restart the recovery asked for. */
+		restart = 0;
+		if (report.kind == MT792X_REPORT_LINK_LOSS &&
+		    controller->restart_pending != 0U) {
+			controller->restart_pending = 0U;
+			restart = 1;
+		}
+
+		if (restart != 0 && station != NULL) {
+			mutex_unlock(&controller->lifecycle_lock);
+			wlan_station_restart_request(station);
+			mutex_lock(&controller->lifecycle_lock);
+		}
+	}
+
+	controller->reporting = 0U;
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports how many were delivered. */
+	return delivered;
+}
+
+/*
+ * Hands one report to the WLAN layer.  Results such as a stale generation
+ * are the WLAN layer's to act on; nothing here depends on them.
+ */
+static void
+txrx_report_deliver(
+	struct wlan_station *station,
+	struct net_device *net_device,
+	const struct mt792x_report *report,
+	const uint8_t *frame)
+{
+	struct wlan_radio_rx_frame received;
+
+	/* A report with nowhere to go is dropped. */
+	if (station == NULL)
+		return;
+
+	switch (report->kind) {
+	case MT792X_REPORT_FRAME:
+		kern_memset(&received, 0, sizeof(received));
+		received.generation = report->generation;
+		received.key_generation = report->key_generation;
+		received.packet_number = report->packet_number;
+		received.frame = frame;
+		received.length = report->length;
+		received.rssi_dbm = report->rssi_dbm;
+		received.channel = report->channel;
+		received.cipher = report->cipher;
+		received.decrypted = report->decrypted;
+		received.key_index = report->key_index;
+		received.integrity_error = report->integrity_error;
+		(void)wlan_station_report_frame(station, &received);
+		break;
+	case MT792X_REPORT_SCAN_FRAME:
+		(void)wlan_station_report_scan_frame(station, report->generation,
+						     frame, report->length,
+						     report->rssi_dbm, report->channel);
+		break;
+	case MT792X_REPORT_TX_COMPLETE:
+		(void)wlan_station_report_tx_complete(station, report->generation,
+						      report->cookie,
+						      report->acknowledged,
+						      report->error);
+		break;
+	case MT792X_REPORT_LINK_LOSS:
+		/* The carrier goes down before the WLAN layer hears of it. */
+		if (net_device != NULL)
+			(void)net_device_set_carrier(net_device, 0);
+		(void)wlan_station_report_link_loss(station, report->generation,
+						    report->error);
+		break;
+	default:
+		break;
+	}
 }
 
 /*
@@ -197,6 +321,9 @@ drv_mt792x_txrx_forget(
 		error = drv_mt792x_token_drain_next(&controller->tokens, &token,
 						    &owner);
 	} while (error == 0);
+
+	/* The next epoch logs its first events' lengths again. */
+	controller->txrx_counts.event_lengths_logged = 0U;
 
 	/* Ends the preparations that waited for those tokens. */
 	for (tid = 0;
@@ -332,6 +459,15 @@ txrx_packet(
 	/* Sends the packet to the owner of its kind. */
 	switch (info.kind) {
 	case MT792X_RX_EVENT:
+		/* Logs the first events' ring descriptor lengths of the epoch. */
+		if (controller->txrx_counts.event_lengths_logged < MT792X_TXRX_EVENT_LOG_MAX) {
+			controller->txrx_counts.event_lengths_logged++;
+			kern_logf("mt792x: %s event packet %u ring descriptor length %u\n",
+				  txrx_interface(controller),
+				  controller->txrx_counts.event_lengths_logged,
+				  (unsigned)length);
+		}
+
 		/* An MCU event goes whole, descriptor included, to the transport. */
 		drv_mt792x_mcuq_event(controller, packet, length);
 		break;
