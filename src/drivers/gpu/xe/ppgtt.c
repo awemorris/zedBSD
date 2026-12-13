@@ -23,9 +23,17 @@
  * to the empty one and leaves the tables, which go with the space.  The
  * GPU learns of a changed entry by a TLB invalidation through the GuC,
  * which the submission asks for.
+ *
+ * The GPU's walk of the tables does not snoop the CPU's caches (graphics
+ * 12.70 and later), so every entry written is flushed to memory at once.
+ *
+ * Fact referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_bo.c (PPGTT PTE
+ * lookups are non-coherent from Xe_LPG on; page tables are mapped
+ * write-combining there).
  */
 
 #include "xe.h"
+#include "session.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
@@ -142,6 +150,7 @@ drv_xe_ppgtt_map(
 			return error;
 
 		*entry = entry_value;
+		drv_xe_cpu_flush(entry, sizeof(*entry));
 	}
 
 	/* Succeeded: the run is mapped. */
@@ -169,6 +178,7 @@ drv_xe_ppgtt_unmap(
 			continue;
 
 		*entry = ppgtt->empty_entry[0];
+		drv_xe_cpu_flush(entry, sizeof(*entry));
 	}
 }
 
@@ -298,6 +308,7 @@ xe_ppgtt_walk(
 						    &pointer);
 			entries = table->page.buffer.address;
 			entries[index] = pointer;
+			drv_xe_cpu_flush(&entries[index], sizeof(entries[index]));
 			table->children[index] = child;
 		}
 
@@ -323,4 +334,7 @@ xe_ppgtt_fill(
 	entries = page->buffer.address;
 	for (index = 0U; index < XE_TABLE_ENTRIES; index++)
 		entries[index] = entry;
+
+	/* The GPU reads the table from memory, not the CPU's caches. */
+	drv_xe_cpu_flush(entries, XE_TABLE_ENTRIES * sizeof(*entries));
 }
