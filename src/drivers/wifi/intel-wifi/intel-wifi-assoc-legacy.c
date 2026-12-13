@@ -1581,10 +1581,15 @@ drv_intel_wifi_assoc_legacy_step_encode(
 	case INTEL_WIFI_ASSOC_STEP_LEGACY_DATA_QUEUE_AGGREGATE:
 		/* Sets the started data queue up again so that it builds aggregates. */
 		link = iwifi_legacy_link(state);
+
+		/* Only an agreed QoS link has traffic to aggregate. */
 		if (link == NULL || link->qos == 0U)
 			return INTEL_WIFI_ASSOC_INVALID;
+
+		/* The setup names the first sequence number of a started queue. */
 		if ((state->legacy.queue_started & 0x01U) == 0U)
 			return INTEL_WIFI_ASSOC_INVALID;
+
 		command->opcode = INTEL_WIFI_ASSOC_LEGACY_QUEUE_OPCODE;
 		kern_memset(&queue, 0, sizeof(queue));
 		queue.queue = INTEL_WIFI_ASSOC_LEGACY_DATA_QUEUE;
