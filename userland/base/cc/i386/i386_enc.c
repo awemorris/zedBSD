@@ -645,6 +645,20 @@ static const char *const i386_unsupported_segment_names[] = {
 };
 
 /*
+ * The assembler part of i386.
+ */
+const struct as_target_ops i386_as_target_ops = {
+	&zc_target_i386,
+	"#",
+	i386_as_instruction,
+	i386_as_apply_fixup,
+	i386_as_modifier,
+	i386_as_directive,
+	i386_as_data_reloc,
+	i386_as_fill_code
+};
+
+/*
  * Encodes one parsed instruction.
  *
  * The bytes are laid out as prefixes, opcode, then the ModRM, SIB,
