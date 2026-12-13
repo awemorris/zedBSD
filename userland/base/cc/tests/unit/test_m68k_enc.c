@@ -2851,7 +2851,11 @@ test_enc_forms(void)
 	static const char *const sets[] = {
 		"st", "sf", "shi", "sls", "scc", "scs", "sne", "seq", "svc", "svs", "spl", "smi", "sge", "slt", "sgt", "sle"
 	};
+	struct m68k_asm_inst inst;
+	struct m68k_encoded encoded;
+	const char *message;
 	unsigned index;
+	int status;
 
 	/* The instructions with a data register source and destination. */
 	for (index = 0;
@@ -2917,27 +2921,19 @@ test_enc_forms(void)
 	check_form("rts", M68K_SIZE_NONE, M68K_SIZE_W, 0, op_none(), op_none(), 0, 0);
 	check_form("illegal", M68K_SIZE_NONE, M68K_SIZE_W, 0, op_none(), op_none(), 0, 0);
 
-	/* An address register operand that is valid where it is written, with a garbage number where none is read. */
-	{
-		struct m68k_asm_inst inst;
-		struct m68k_encoded encoded;
-		const char *message;
-		int status;
-
-		/* The number field of an absolute address, a PC-relative operand and an immediate value is not read. */
-		make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_ABS_L, 99, 4), op_kind(M68K_OPD_ABS_W, 99, 4));
-		status = m68k_encode(&inst, &encoded, &message);
-		CHECK_I64(status, 0);
-		make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_PC_DISP, 99, 4), op_dreg(0));
-		status = m68k_encode(&inst, &encoded, &message);
-		CHECK_I64(status, 0);
-		make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_IMM, 99, 4), op_dreg(0));
-		status = m68k_encode(&inst, &encoded, &message);
-		CHECK_I64(status, 0);
-		make_inst(&inst, "move", M68K_SIZE_L, 2, op_index(M68K_OPD_PC_INDEX, 99, 4, 1, 2, 1), op_dreg(0));
-		status = m68k_encode(&inst, &encoded, &message);
-		CHECK_I64(status, 0);
-	}
+	/* The number field of an absolute address, a PC-relative operand and an immediate value is not read. */
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_ABS_L, 99, 4), op_kind(M68K_OPD_ABS_W, 99, 4));
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_PC_DISP, 99, 4), op_dreg(0));
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_IMM, 99, 4), op_dreg(0));
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	make_inst(&inst, "move", M68K_SIZE_L, 2, op_index(M68K_OPD_PC_INDEX, 99, 4, 1, 2, 1), op_dreg(0));
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
 }
 
 /* Checks that text the encoder cannot take is refused with an error. */
