@@ -33,9 +33,9 @@
  * unused bit of an extension word), an addressing mode the instruction does
  * not allow, and a byte string that ends inside an instruction.
  *
- * Sources: [M68KPRM] section 8 (the operation code map and the instruction
- * formats), section 2 (the addressing modes, the brief and full extension
- * words), sections 4 and 5 (the instruction pages, with the addressing mode
+ * Sources: [M68KPRM] chapter 8 (the operation code map and the instruction
+ * formats), chapter 2 (the addressing modes, the brief and full extension
+ * words), chapters 4 and 5 (the instruction pages, with the addressing mode
  * tables), and [MC68040UM] 9.6.1 for the instructions the 68040 does not
  * implement.
  */

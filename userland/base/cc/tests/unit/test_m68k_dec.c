@@ -10,8 +10,8 @@
  *
  * The decoder is written from the programmer's reference manual alone.  Its
  * tests are of five kinds.  The worked vectors give bytes worked out by hand
- * from the instruction formats of the manual (section 8, the effective
- * address fields of section 2 and the extension words of 2.1 and 2.5) and the
+ * from the instruction formats of the manual (chapter 8, the effective
+ * address fields of chapter 2 and the extension words of 2.1 and 2.5) and the
  * text they must decode to.  The short forms are encodings that mean the same
  * as a more common one.  The refusal tests give byte strings outside the
  * subset, every proper prefix of every worked vector (which must be refused
