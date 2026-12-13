@@ -838,6 +838,8 @@ test_local_entry(void)
  *   32  TPREL16_LO       tv8 + 4       = -0x6ff4     = 0x900c
  *   34  TPREL16          section .tdata + 8 = -0x6ff8 = 0x9008
  *   36  TPREL16_HA       tb0 + 0x10    = -0x6fe0     = ha 0
+ *   38  TPREL16_HA       tbfar + 0xeff0 = 0x18000   = ha 2
+ *   40  DTPREL16_HA      tbfar + 0xeff0 = 0x17000   = ha 1 (the high halves of the two differ here)
  */
 static void
 test_tls_offsets(void)
@@ -867,6 +869,8 @@ test_tls_offsets(void)
 	zc_obj_add_reloc(test.object, test.text, 32, ZC_R_PPC64_TPREL16_LO, test.tv8, 4);
 	zc_obj_add_reloc(test.object, test.text, 34, ZC_R_PPC64_TPREL16, test.tsec, 8);
 	zc_obj_add_reloc(test.object, test.text, 36, ZC_R_PPC64_TPREL16_HA, test.tb0, 0x10);
+	zc_obj_add_reloc(test.object, test.text, 38, ZC_R_PPC64_TPREL16_HA, test.tbfar, 0xeff0);
+	zc_obj_add_reloc(test.object, test.text, 40, ZC_R_PPC64_DTPREL16_HA, test.tbfar, 0xeff0);
 	facts = zc_xmalloc(sizeof(*facts));
 	link_ok(&test, facts);
 	check_template(facts);
@@ -892,6 +896,8 @@ test_tls_offsets(void)
 	CHECK_U64(get16(code + 32), 0x900c);
 	CHECK_U64(get16(code + 34), 0x9008);
 	CHECK_U64(get16(code + 36), 0);
+	CHECK_U64(get16(code + 38), 2);
+	CHECK_U64(get16(code + 40), 1);
 	CHECK_U64(facts->has_got, 0);
 	free(facts);
 	free_object(&test);
@@ -1032,6 +1038,42 @@ test_general_dynamic_reversed(void)
 	facts = zc_xmalloc(sizeof(*facts));
 	link_ok(&test, facts);
 	CHECK_MEM(facts->bytes + TEXT_OFFSET, expected, sizeof(expected));
+	free(facts);
+	free_object(&test);
+}
+
+/*
+ * A general-dynamic sequence that ends exactly at the end of the section is whole: the call is the second to last
+ * word and its nop the last (the section is TEXT_SIZE bytes, the call at TEXT_SIZE - 8).
+ */
+static void
+test_general_dynamic_at_end(void)
+{
+	unsigned char text[TEXT_SIZE];
+	struct test_object test;
+	struct output_facts *facts;
+	const unsigned char *code;
+
+	/* The call and its nop at the end, and the two instructions before them anywhere. */
+	memset(text, 0, sizeof(text));
+	put32(text + 0, 0x3c620000UL);
+	put32(text + 4, 0x38630000UL);
+	put32(text + TEXT_SIZE - 8U, 0x48000001UL);
+	put32(text + TEXT_SIZE - 4U, 0x60000000UL);
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_PPC64_GOT_TLSGD16_HA, test.tv0, 0);
+	zc_obj_add_reloc(test.object, test.text, 6, ZC_R_PPC64_GOT_TLSGD16_LO, test.tv0, 0);
+	zc_obj_add_reloc(test.object, test.text, TEXT_SIZE - 8U, ZC_R_PPC64_TLSGD, test.tv0, 0);
+	zc_obj_add_reloc(test.object, test.text, TEXT_SIZE - 8U, ZC_R_PPC64_REL24, test.get_addr, 0);
+	facts = zc_xmalloc(sizeof(*facts));
+	link_ok(&test, facts);
+
+	/* The first two words are the nop and addis r3, r13, 0, the last two the nop and addi r3, r3, 0x9000. */
+	code = facts->bytes + TEXT_OFFSET;
+	CHECK_U64(get32(code + 0), 0x60000000UL);
+	CHECK_U64(get32(code + 4), 0x3c6d0000UL);
+	CHECK_U64(get32(code + TEXT_SIZE - 8U), 0x60000000UL);
+	CHECK_U64(get32(code + TEXT_SIZE - 4U), 0x38639000UL);
 	free(facts);
 	free_object(&test);
 }
@@ -1386,6 +1428,7 @@ main(void)
 	test_tls_refused();
 	test_general_dynamic();
 	test_general_dynamic_reversed();
+	test_general_dynamic_at_end();
 	test_local_dynamic();
 	test_initial_exec();
 	test_initial_exec_forms();
