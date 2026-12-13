@@ -1,0 +1,71 @@
+name: Build the disk image
+description: >-
+  What every platform's build does: the platform's defaults alone, the
+  build machine's packages, the pinned toolchain from its cache, the
+  firmware licenses, and the disk image, compressed and uploaded as the
+  artifact image-PLATFORM.  The job checks the repository out first.
+  CONFIGMK is left in the job's environment for the steps after this one.
+  The steps run as a workflow's run steps do when they name no shell
+  (bash -e, without pipefail), which "yes | make" needs.
+
+inputs:
+  platform:
+    description: The PLATFORM of the build (mk/platform-PLATFORM).
+    required: true
+  artifact:
+    description: The name of the compressed image (zedbsd-PLATFORM.img.gz).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The platform's defaults.mk alone: an empty file in place of the
+    # developer's config.mk.
+    - name: Build with the platform's defaults
+      shell: bash -e {0}
+      run: |
+        : > "$RUNNER_TEMP/defaults-only.mk"
+        echo "CONFIGMK=$RUNNER_TEMP/defaults-only.mk" >> "$GITHUB_ENV"
+
+    - name: Set up dependencies
+      shell: bash -e {0}
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          build-essential cmake curl device-tree-compiler dosfstools e2fsprogs git grub-common gzip \
+          mtools nasm ninja-build patch python3 xz-utils
+
+    - name: Install the pinned toolchain from its cache
+      shell: bash -e {0}
+      env:
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        make PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" toolchain-cached
+        make PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" toolchain
+
+    - name: Accept the firmware licenses
+      shell: bash -e {0}
+      env:
+        PLATFORM: ${{ inputs.platform }}
+      run: yes | make PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" firmware-licenses
+
+    - name: Build the disk image
+      shell: bash -e {0}
+      env:
+        PLATFORM: ${{ inputs.platform }}
+      run: make -j4 PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" disk
+
+    - name: Compress the disk image
+      shell: bash -e {0}
+      env:
+        PLATFORM: ${{ inputs.platform }}
+        ARTIFACT: ${{ inputs.artifact }}
+      run: |
+        mkdir -p artifacts
+        gzip -9 -c "build/$PLATFORM/hdd-image.img" > "artifacts/$ARTIFACT"
+
+    - name: Upload the disk image
+      uses: actions/upload-artifact@v4
+      with:
+        name: image-${{ inputs.platform }}
+        path: artifacts/${{ inputs.artifact }}
