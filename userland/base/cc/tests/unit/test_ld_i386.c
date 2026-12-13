@@ -599,15 +599,19 @@ test_initial_exec_rewrite(void)
  *   0  8d 83 [GOTIE tv0]   lea eax, [ebx+disp]  -> field = slot 0 - GOT        (the table's start in ebx)
  *   6  8d 05 [IE tv4]      lea eax, [abs]       -> field = slot 1 (the absolute address of the slot)
  *  12  8b 83 [GOTIE tb0]   mov eax, [ebx+disp] -> rewritten to c7 c0 imm, no slot
- * Slot 0 holds -12 and slot 1 holds -8, the offsets of tv0 and tv4.
+ *  18  8b 84 [GOTIE tv4]   ModRM 84 announces a SIB byte, so the field is not the displacement -> slot 1 (shared with the IE of tv4)
+ *  24  8b 85 [IE tb0]      mov eax, [ebp+disp] is not the absolute form of IE -> slot 2, by its absolute address
+ * Slot 0 holds -12, slot 1 -8 and slot 2 -4, the offsets of tv0, tv4 and tb0.
  */
 static void
 test_initial_exec_slot(void)
 {
-	static const unsigned char instructions[18] = {
+	static const unsigned char instructions[30] = {
 		0x8d, 0x83, 0xaa, 0xaa, 0xaa, 0xaa,
 		0x8d, 0x05, 0xaa, 0xaa, 0xaa, 0xaa,
-		0x8b, 0x83, 0xaa, 0xaa, 0xaa, 0xaa
+		0x8b, 0x83, 0xaa, 0xaa, 0xaa, 0xaa,
+		0x8b, 0x84, 0xaa, 0xaa, 0xaa, 0xaa,
+		0x8b, 0x85, 0xaa, 0xaa, 0xaa, 0xaa
 	};
 	struct test_object test;
 	struct output_facts *facts;
@@ -618,15 +622,18 @@ test_initial_exec_slot(void)
 	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_386_TLS_GOTIE, test.tv0, 0);
 	zc_obj_add_reloc(test.object, test.text, 8, ZC_R_386_TLS_IE, test.tv4, 0);
 	zc_obj_add_reloc(test.object, test.text, 14, ZC_R_386_TLS_GOTIE, test.tb0, 0);
+	zc_obj_add_reloc(test.object, test.text, 20, ZC_R_386_TLS_GOTIE, test.tv4, 0);
+	zc_obj_add_reloc(test.object, test.text, 26, ZC_R_386_TLS_IE, test.tb0, 0);
 	facts = zc_xmalloc(sizeof(*facts));
 	link_ok(&test, facts);
 	check_template(facts);
 
-	/* The table holds the two slots, with the offsets from the thread pointer. */
-	CHECK_U64(facts->got_size, 8);
-	CHECK(facts->got_offset + 8U <= facts->length);
+	/* The table holds the three slots, with the offsets from the thread pointer. */
+	CHECK_U64(facts->got_size, 12);
+	CHECK(facts->got_offset + 12U <= facts->length);
 	CHECK_U64(get32(facts->bytes + facts->got_offset), 0xfffffff4UL);
 	CHECK_U64(get32(facts->bytes + facts->got_offset + 4U), 0xfffffff8UL);
+	CHECK_U64(get32(facts->bytes + facts->got_offset + 8U), 0xfffffffcUL);
 
 	/* The fields point at the slots. */
 	code = facts->bytes + TEXT_OFFSET;
@@ -641,6 +648,14 @@ test_initial_exec_slot(void)
 	CHECK_U64(code[12], 0xc7);
 	CHECK_U64(code[13], 0xc0);
 	CHECK_U64(get32(code + 14), 0xfffffffcUL);
+
+	/* The two forms that only look like a load of the slot are left as they are, with fields that point at the slots. */
+	CHECK_U64(code[18], 0x8b);
+	CHECK_U64(code[19], 0x84);
+	CHECK_U64(get32(code + 20), 4);
+	CHECK_U64(code[24], 0x8b);
+	CHECK_U64(code[25], 0x85);
+	CHECK_U64(get32(code + 26), (uint32_t)(facts->got_address + 8U));
 	free(facts);
 	free_object(&test);
 }
@@ -775,6 +790,13 @@ test_tls_refused(void)
 	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_386_TLS_LDM, 0, 0);
 	zc_obj_add_reloc(test.object, test.text, 7, ZC_R_386_PLT32, test.get_addr, -4);
 	link_refused(&test, "unrecognized TLS LD sequence");
+	free_object(&test);
+
+	/* A local-dynamic sequence with an addend on its field. */
+	make_object(&test, ldm, sizeof(ldm));
+	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_386_TLS_LDM, 0, 4);
+	zc_obj_add_reloc(test.object, test.text, 7, ZC_R_386_PLT32, test.get_addr, -4);
+	link_refused(&test, "unexpected addend in TLS sequence");
 	free_object(&test);
 
 	/* A local-dynamic sequence whose call names another function. */
