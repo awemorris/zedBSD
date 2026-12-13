@@ -101,7 +101,10 @@ enum intel_wifi_rx_result {
 /*
  * One decoded received frame with its radio information and protection.
  *
- * The frame pointer refers to the caller-owned output buffer.
+ * The frame pointer refers to the caller-owned output buffer.  reorder is
+ * the descriptor's reorder word (the receive block-ack session, the frame's
+ * and the next expected sequence number) when reorder_valid is set; the
+ * 8000 family's frame notification has none.
  */
 struct intel_wifi_rx_delivery {
 	const uint8_t *frame;
@@ -110,12 +113,14 @@ struct intel_wifi_rx_delivery {
 	uint64_t tsf;
 	uint32_t air_start_clock;
 	uint32_t status;
+	uint32_t reorder;
 	int32_t rssi_dbm;
 	uint8_t channel;
 	uint8_t cipher;
 	uint8_t decrypted;
 	uint8_t key_index;
 	uint8_t tsf_valid;
+	uint8_t reorder_valid;
 };
 
 int

@@ -152,6 +152,60 @@
 #define IWIFI_BLOCKACK_LOG_INTERVAL_MS 1000U
 
 /*
+ * The states of the receive block-ack session of one TID in the firmware.
+ *
+ * IDLE: none.  OPENING: the open command is on the ring and its answer,
+ * which names the session, has not arrived.  OPEN: the firmware keeps the
+ * session under the number the answer named.  CLOSING: the session was
+ * stopped before its answer arrived; the answer's session is closed as soon
+ * as it is known, and the TID takes no new session until then.
+ */
+#define IWIFI_RX_SESSION_IDLE 0U
+#define IWIFI_RX_SESSION_OPENING 1U
+#define IWIFI_RX_SESSION_OPEN 2U
+#define IWIFI_RX_SESSION_CLOSING 3U
+
+/*
+ * The receive block-ack session of one TID of the connection: its state,
+ * the firmware's number of it while OPEN, whether a frame of it was handed
+ * on yet, and its window.
+ */
+struct iwifi_pci_rx_session {
+	uint8_t state;
+	uint8_t session;
+	uint8_t seen;
+	uint8_t reserved;
+	uint16_t window;
+};
+
+/* The largest receive window the driver offers, the HT one. */
+#define IWIFI_RX_SESSION_WINDOW_MAX 64U
+
+/*
+ * What one connection carried, logged when it ends: the frames the driver
+ * accepted with a completion to report, the completions it reported, and
+ * the frames it dropped without one when a queue or the connection went
+ * away (the common layer gives those back at the end of the generation);
+ * the block-ack notices, the frames they retired and the notices dropped;
+ * the receive sessions opened, the received frames handed on with the
+ * firmware's reorder word, and the releases of the firmware's timer and of
+ * a block-ack request.
+ */
+struct iwifi_pci_traffic_counts {
+	uint64_t tx_accepted;
+	uint64_t tx_completed;
+	uint64_t tx_dropped;
+	uint64_t notice_count;
+	uint64_t notice_retired;
+	uint64_t notice_dropped;
+	uint64_t rx_reordered;
+	uint32_t rx_sessions;
+	uint32_t rx_releases;
+	uint32_t rx_request_releases;
+	uint32_t reserved;
+};
+
+/*
  * At most one log line a second about a queue position the driver refuses
  * to retire up to, and at most one about a TX response that names a frame
  * its position has not passed yet.
@@ -693,6 +747,22 @@ struct iwifi_pci_controller {
 	/* The clock tick before which no dropped block-ack notice is logged. */
 	uint64_t blockack_log_ticks;
 
+	/*
+	 * The epoch's image takes receive block-ack sessions in the layout
+	 * the driver encodes.  Set when the epoch starts, cleared when it
+	 * ends.
+	 */
+	unsigned rx_session_enabled;
+
+	/*
+	 * The receive block-ack session of each TID of the current
+	 * connection, and the current connection's counts; whether its first
+	 * block-ack notice was logged.  Cleared with the connection.
+	 */
+	struct iwifi_pci_rx_session rx_session[WLAN_TID_DATA_COUNT];
+	struct iwifi_pci_traffic_counts counts;
+	unsigned blockack_notice_logged;
+
 	/* The clock tick before which no refused queue position is logged. */
 	uint64_t tx_position_log_ticks;
 
@@ -849,6 +919,17 @@ static uint64_t *iwifi_pci_ring_progress(struct iwifi_pci_controller *controller
 static int iwifi_pci_data_ring_idle(const struct iwifi_pci_controller *controller);
 static void iwifi_pci_ratefw_notice(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
 static int iwifi_pci_connection_rx_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_rx_delivery *mpdu, uint16_t frame_control);
+static int iwifi_radio_rx_ba_start(void *context, uint64_t generation, uint8_t tid, uint16_t start_sequence, uint16_t window, uint64_t deadline_ticks);
+static int iwifi_radio_rx_ba_stop(void *context, uint64_t generation, uint8_t tid);
+static int iwifi_pci_rx_session_send(struct iwifi_pci_controller *controller, uint8_t tid, int open, uint8_t session, uint16_t start_sequence, uint16_t window);
+static int iwifi_pci_rx_session_answer(struct iwifi_pci_controller *controller, const struct intel_wifi_cmdq_entry *answered, int completed, size_t answer_length);
+static void iwifi_pci_rx_session_report(struct iwifi_pci_controller *controller, uint64_t generation, uint8_t tid, int error);
+static void iwifi_pci_rx_sessions_close(struct iwifi_pci_controller *controller);
+static int iwifi_pci_rx_session_tid(const struct iwifi_pci_controller *controller, uint8_t session, uint8_t *tid);
+static void iwifi_pci_rx_reorder_describe(struct iwifi_pci_controller *controller, const struct intel_wifi_rx_delivery *mpdu, struct wlan_radio_rx_frame *report);
+static int iwifi_pci_rx_release_dispatch(struct iwifi_pci_controller *controller, const struct intel_wifi_protocol_message *message);
+static void iwifi_pci_reports_discard(struct iwifi_pci_controller *controller, uint8_t *reports, size_t size);
+static void iwifi_pci_counts_log(struct iwifi_pci_controller *controller);
 static int iwifi_net_open(struct net_device *device);
 static int iwifi_pci_open_locked(struct iwifi_pci_controller *controller, int restarting);
 static int iwifi_pci_transport_select(struct iwifi_pci_controller *controller);
@@ -937,7 +1018,9 @@ static const struct wlan_radio_ops iwifi_radio_ops = {
 	.quiesce = iwifi_radio_quiesce,
 	.stop_retry = iwifi_radio_stop_retry,
 	.restart = iwifi_radio_restart,
-	.link_capabilities_set = iwifi_radio_link_capabilities_set};
+	.link_capabilities_set = iwifi_radio_link_capabilities_set,
+	.rx_ba_start = iwifi_radio_rx_ba_start,
+	.rx_ba_stop = iwifi_radio_rx_ba_stop};
 
 /* The network device operations of the AX211 interface. */
 static const struct net_device_ops iwifi_net_ops = {
@@ -4859,6 +4942,25 @@ iwifi_pci_runtime_event_dispatch(
 	}
 
 	/*
+	 * Hands a second-generation release of held frames (the firmware's
+	 * timer, or a block-ack request of the access point) to the receive
+	 * sessions.
+	 */
+	if (!legacy &&
+	    message.group == INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC &&
+	    (message.opcode == INTEL_WIFI_BLOCKACK_RELEASE_OPCODE ||
+	     message.opcode == INTEL_WIFI_BLOCKACK_REQUEST_RELEASE_OPCODE) &&
+	    (decoded.queue & 0x80U) != 0U) {
+		/* Reports a failed dispatch. */
+		result = iwifi_pci_rx_release_dispatch(controller, &message);
+		if (result != 0)
+			return result;
+
+		/* Succeeded. */
+		return 0;
+	}
+
+	/*
 	 * Matches the answer of a command sent without waiting; a ring the
 	 * answer finds untrusted is a failed dispatch.
 	 */
@@ -5898,6 +6000,7 @@ iwifi_pci_cmdq_epoch_start(
 	drv_intel_wifi_cmdq_init(&controller->cmdq, controller->hardware_epoch);
 	controller->ratefw_enabled = 0U;
 	controller->ratefw_generation = 0U;
+	controller->rx_session_enabled = 0U;
 	controller->tx_progress_us = 0U;
 
 	/* The older images send every command waited for. */
@@ -5933,6 +6036,10 @@ iwifi_pci_cmdq_epoch_start(
 	 * association, through commands that are not waited for.
 	 */
 	controller->ratefw_enabled = 1U;
+
+	/* Receive sessions take the same commands, in the encoded layout. */
+	if (api->rx_session_layout == INTEL_WIFI_BLOCKACK_SESSION_LAYOUT)
+		controller->rx_session_enabled = 1U;
 }
 
 /* Forgets the commands sent without waiting when their epoch ends. */
@@ -5945,9 +6052,15 @@ iwifi_pci_cmdq_epoch_end(
 	iwifi_pci_scrub(controller->cmdq_answer,
 			sizeof(controller->cmdq_answer));
 
-	/* Forgets the epoch's rate control and the ring's progress. */
+	/*
+	 * Forgets the epoch's rate control, its receive sessions (the
+	 * firmware that kept them is gone) and the ring's progress.
+	 */
 	controller->ratefw_enabled = 0U;
 	controller->ratefw_generation = 0U;
+	controller->rx_session_enabled = 0U;
+	iwifi_pci_scrub(controller->rx_session,
+			sizeof(controller->rx_session));
 	controller->tx_progress_us = 0U;
 }
 
@@ -6078,6 +6191,7 @@ iwifi_pci_cmdq_dispatch(
 	struct intel_wifi_cmdq_entry answered;
 	size_t answer_length;
 	unsigned count;
+	int session_result;
 	int completed;
 	int matched;
 
@@ -6114,8 +6228,6 @@ iwifi_pci_cmdq_dispatch(
 		commands, bytes, length, controller->hardware_epoch,
 		controller->cmdq_answer, sizeof(controller->cmdq_answer),
 		&answer_length);
-	iwifi_pci_scrub(controller->cmdq_answer,
-			sizeof(controller->cmdq_answer));
 
 	/*
 	 * A refusal by the firmware or an answer of the wrong shape still
@@ -6125,11 +6237,26 @@ iwifi_pci_cmdq_dispatch(
 	    completed != INTEL_WIFI_COMMAND_FIRMWARE_FAILED &&
 	    completed != INTEL_WIFI_COMMAND_MALFORMED &&
 	    completed != INTEL_WIFI_COMMAND_VERSION_MISMATCH) {
+		iwifi_pci_scrub(controller->cmdq_answer,
+				sizeof(controller->cmdq_answer));
 		kern_logf("intel-wifi: answer of command kind=%u not "
 			  "retired (%d)\n",
 			  (unsigned)answered.kind, completed);
 		return EIO;
 	}
+
+	/* A receive session command reads its answer before it is cleared. */
+	session_result = 0;
+	if (matched != INTEL_WIFI_CMDQ_STALE &&
+	    (answered.followup == INTEL_WIFI_CMDQ_FOLLOWUP_SESSION_BOUND ||
+	     answered.followup == INTEL_WIFI_CMDQ_FOLLOWUP_SESSION_RELEASED)) {
+		session_result = iwifi_pci_rx_session_answer(
+			controller, &answered, completed, answer_length);
+	}
+	iwifi_pci_scrub(controller->cmdq_answer,
+			sizeof(controller->cmdq_answer));
+	if (session_result != 0)
+		return session_result;
 
 	/* The answer of an ended connection's command runs no followup. */
 	if (matched == INTEL_WIFI_CMDQ_STALE)
@@ -6358,15 +6485,20 @@ iwifi_pci_ratefw_widen(
  * while it is still down.
  *
  * Only a second-generation image whose firmware chooses the rate and a
- * controller with its data ring offer them.  Receive block-ack sessions,
- * the firmware's reorder word and transmit completion tracking are not
- * offered yet.  A failure leaves the station without them: it associates
- * as before, with legacy rates.
+ * controller with its data ring offer them.  The firmware reorders the
+ * frames of a receive block-ack session and tells how far each may be
+ * released; receive sessions are offered only by an image whose session
+ * command the driver encodes.  Every data frame's completion is reported
+ * once (by its TX response, a block-ack notice or the watchdog) or left to
+ * the end of its connection, so the common layer may hold the packets until
+ * then and the network device tells TCP so.  A failure leaves the station
+ * without them: it associates as before, with legacy rates.
  */
 static void
 iwifi_pci_capabilities_register(
 	struct iwifi_pci_controller *controller)
 {
+	const struct intel_wifi_fw_api *api;
 	struct intel_wifi_caps_input input;
 	struct wlan_radio_capabilities capabilities;
 	int result;
@@ -6389,6 +6521,8 @@ iwifi_pci_capabilities_register(
 	if (controller->model->family == INTEL_WIFI_FAMILY_AX210)
 		input.max_width_mhz = IWIFI_MAX_WIDTH_AX210_MHZ;
 	input.firmware_rate_control = 1U;
+	input.firmware_reorder = 1U;
+	input.tx_done = 1U;
 	kern_memset(&capabilities, 0, sizeof(capabilities));
 	result = drv_intel_wifi_caps_build(&input, &capabilities);
 	if (result != INTEL_WIFI_CAPS_OK) {
@@ -6398,10 +6532,14 @@ iwifi_pci_capabilities_register(
 		return;
 	}
 
-	/* Receive block-ack sessions are not set up yet: declines them. */
-	capabilities.flags &= ~(WLAN_RADIO_CAP_RX_BA |
-				WLAN_RADIO_CAP_REORDER_FIRMWARE);
-	capabilities.rx_ba_window_max = 0U;
+	/* An image without the session command declines every session. */
+	api = iwifi_pci_running_api(controller);
+	if (api == NULL ||
+	    api->rx_session_layout != INTEL_WIFI_BLOCKACK_SESSION_LAYOUT) {
+		capabilities.flags &= ~(WLAN_RADIO_CAP_RX_BA |
+					WLAN_RADIO_CAP_REORDER_FIRMWARE);
+		capabilities.rx_ba_window_max = 0U;
+	}
 
 	/* Hands the description to the station. */
 	result = wlan_station_capabilities_set(controller->station,
@@ -6413,13 +6551,19 @@ iwifi_pci_capabilities_register(
 		return;
 	}
 
-	/* Succeeded: the next connections may agree HT and VHT links. */
+	/*
+	 * Succeeded: the next connections may agree HT and VHT links, and
+	 * TCP may bound what it queues in the device.
+	 */
 	controller->capabilities_registered = 1U;
+	if ((capabilities.flags & WLAN_RADIO_CAP_TX_DONE) != 0U)
+		controller->net_device->capabilities |= NET_DEVICE_CAP_TX_DONE;
 	kern_logf("intel-wifi: radio capabilities registered ht=%x vht=%x "
-		  "width=%u\n",
+		  "width=%u flags=%x rx-window=%u\n",
 		  (unsigned)capabilities.band[WLAN_BAND_5GHZ].ht_capability_info,
 		  (unsigned)capabilities.band[WLAN_BAND_5GHZ].vht_capability_info,
-		  (unsigned)input.max_width_mhz);
+		  (unsigned)input.max_width_mhz, (unsigned)capabilities.flags,
+		  (unsigned)capabilities.rx_ba_window_max);
 }
 
 /*
@@ -7128,8 +7272,9 @@ iwifi_pci_assoc_exchange(
 		result = drv_intel_wifi_tx_ring_reset(&controller->data_ring, 1);
 		if (result != INTEL_WIFI_TX_RING_OK)
 			return INTEL_WIFI_ASSOC_IO;
-		iwifi_pci_scrub(controller->data_report_completion,
-				sizeof(controller->data_report_completion));
+		iwifi_pci_reports_discard(
+			controller, controller->data_report_completion,
+			sizeof(controller->data_report_completion));
 	}
 
 	/* Succeeded: *reply holds the answer. */
@@ -7541,6 +7686,13 @@ iwifi_pci_connection_clear(
 	controller->ratefw_log_ticks = 0U;
 	controller->ratefw_widened = 0U;
 
+	/*
+	 * Forgets the receive sessions, whose closes are on the ring if the
+	 * firmware still keeps them.
+	 */
+	iwifi_pci_scrub(controller->rx_session,
+			sizeof(controller->rx_session));
+
 	/* Forgets the connection's link. */
 	controller->link_generation = 0U;
 	iwifi_pci_scrub(&controller->link, sizeof(controller->link));
@@ -7576,12 +7728,18 @@ iwifi_pci_connection_clear(
 			sizeof(controller->retired_group_key_remove));
 	iwifi_pci_scrub(&controller->tx_queue_config,
 			sizeof(controller->tx_queue_config));
-	iwifi_pci_scrub(controller->tx_report_completion,
-			sizeof(controller->tx_report_completion));
+	iwifi_pci_reports_discard(controller, controller->tx_report_completion,
+				  sizeof(controller->tx_report_completion));
 	iwifi_pci_scrub(&controller->data_queue_config,
 			sizeof(controller->data_queue_config));
-	iwifi_pci_scrub(controller->data_report_completion,
-			sizeof(controller->data_report_completion));
+	iwifi_pci_reports_discard(controller,
+				  controller->data_report_completion,
+				  sizeof(controller->data_report_completion));
+
+	/* Logs what the connection carried and starts the counts over. */
+	iwifi_pci_counts_log(controller);
+	iwifi_pci_scrub(&controller->counts, sizeof(controller->counts));
+	controller->blockack_notice_logged = 0U;
 }
 
 /* Performs the association state machine's finite reverse-order teardown. */
@@ -7617,6 +7775,9 @@ iwifi_pci_assoc_rollback(
 	/* Refuses another connection's generation. */
 	if (generation != 0U && generation != controller->connection_generation)
 		return ESTALE;
+
+	/* Closes the receive sessions before the station they belong to goes. */
+	iwifi_pci_rx_sessions_close(controller);
 
 	/* Removes every key the firmware may hold. */
 	if (controller->keys_initialized) {
@@ -8407,12 +8568,14 @@ iwifi_pci_tx_submit(
 	if (ring_was_empty)
 		*progress = now_us;
 
-	/* Records whether the frame's completion is reported. */
+	/* Records whether the frame's completion is reported, and counts it. */
 	reports = iwifi_pci_ring_reports(controller, ring_index);
-	if (report_completion != 0)
+	if (report_completion != 0) {
 		reports[handle.index] = 1U;
-	else
+		controller->counts.tx_accepted++;
+	} else {
 		reports[handle.index] = 0U;
+	}
 
 	/* Succeeded: the frame is queued. */
 	return 0;
@@ -8496,6 +8659,7 @@ iwifi_pci_tx_report(
 	/* A frame without reporting is retired. */
 	if (!report_completion)
 		return 0;
+	controller->counts.tx_completed++;
 
 	/* Logs a failed transmission. */
 	if (result == INTEL_WIFI_TX_RING_TX_FAILED) {
@@ -8948,6 +9112,23 @@ iwifi_pci_blockack_dispatch(
 							 retire,
 							 IWIFI_BLOCKACK_RETIRE_MAX);
 
+	/*
+	 * Logs the shape of the connection's first notice: its length must
+	 * hold the fixed part and every queue entry it announces.
+	 */
+	controller->counts.notice_count++;
+	if (!controller->blockack_notice_logged) {
+		controller->blockack_notice_logged = 1U;
+		kern_logf("intel-wifi: first block-ack notice length=%u "
+			  "entries=%u peers=%u sent=%u acknowledged=%u "
+			  "decode=%d\n",
+			  (unsigned)message->payload_length,
+			  (unsigned)notice.entry_count,
+			  (unsigned)notice.peer_tid_count,
+			  (unsigned)notice.sent, (unsigned)notice.acknowledged,
+			  decoded);
+	}
+
 	/* Retires each entry's ring up to its position. */
 	known = 1;
 	if (decoded == INTEL_WIFI_BLOCKACK_OK) {
@@ -8978,6 +9159,7 @@ iwifi_pci_blockack_dispatch(
 				controller, ring_index, retire[entry].index,
 				hardware_generation[ring_index],
 				connection_generation[ring_index], &count);
+			controller->counts.notice_retired += count;
 			if (result != 0)
 				return result;
 		}
@@ -8986,6 +9168,7 @@ iwifi_pci_blockack_dispatch(
 	/* A notice that is understood entirely needs no log. */
 	if (decoded == INTEL_WIFI_BLOCKACK_OK && known)
 		return 0;
+	controller->counts.notice_dropped++;
 
 	/* Logs a dropped notice or entry at most once a second. */
 	now_ticks = clock_ticks();
@@ -9001,6 +9184,650 @@ iwifi_pci_blockack_dispatch(
 
 	/* Succeeded: what could be retired is retired. */
 	return 0;
+}
+
+/*
+ * Asks the firmware to open the receive block-ack session of a TID the
+ * access point asked for, without waiting for the answer.
+ *
+ * The answer names the firmware's session; it is tied to the TID and
+ * reported to the common layer when it arrives (iwifi_pci_rx_session_answer).
+ * The answer's own deadline bounds the wait, as for every command sent
+ * without waiting.  A TID whose previous session is still being opened or
+ * closed takes no new one (EBUSY).
+ */
+static int
+iwifi_radio_rx_ba_start(
+	void *context,
+	uint64_t generation,
+	uint8_t tid,
+	uint16_t start_sequence,
+	uint16_t window,
+	uint64_t deadline_ticks)
+{
+	struct iwifi_pci_controller *controller;
+	int result;
+
+	/* The answer's own deadline bounds the request. */
+	(void)deadline_ticks;
+
+	/* Refuses a missing controller. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+
+	/* Refuses an unset generation, a TID, sequence or window out of range. */
+	if (generation == 0U ||
+	    tid >= WLAN_TID_DATA_COUNT ||
+	    start_sequence >= 4096U ||
+	    window == 0U ||
+	    window > IWIFI_RX_SESSION_WINDOW_MAX) {
+		return EINVAL;
+	}
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Refuses a stopped runtime, another connection and a busy TID. */
+	if (!controller->runtime_active ||
+	    controller->close_pending ||
+	    controller->recovery_pending ||
+	    controller->recovery_running) {
+		result = ENETDOWN;
+	} else if (controller->connection_generation != generation) {
+		result = ESTALE;
+	} else if (!controller->rx_session_enabled) {
+		result = EOPNOTSUPP;
+	} else if (controller->rx_session[tid].state !=
+		   IWIFI_RX_SESSION_IDLE) {
+		result = EBUSY;
+	} else {
+		/* Sends the open command and waits for its answer. */
+		result = iwifi_pci_rx_session_send(controller, tid, 1, 0U,
+						   start_sequence, window);
+		if (result == 0) {
+			controller->rx_session[tid].state =
+				IWIFI_RX_SESSION_OPENING;
+			controller->rx_session[tid].window = window;
+			controller->rx_session[tid].seen = 0U;
+		}
+	}
+
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports the failure. */
+	if (result != 0)
+		return result;
+
+	/* Succeeded: the answer is reported when it arrives. */
+	return 0;
+}
+
+/*
+ * Closes the receive block-ack session of a TID in the firmware, without
+ * waiting for the answer.
+ *
+ * An open session is forgotten at once: its frames are handed on without
+ * the reorder word from here on.  A session whose answer has not arrived
+ * is closed when the answer names it.  A failure to send the close is
+ * logged; the firmware then keeps the session until its connection ends.
+ */
+static int
+iwifi_radio_rx_ba_stop(
+	void *context,
+	uint64_t generation,
+	uint8_t tid)
+{
+	struct iwifi_pci_controller *controller;
+	struct iwifi_pci_rx_session *entry;
+	int result;
+
+	/* Refuses a missing controller. */
+	controller = context;
+	if (controller == NULL)
+		return ENODEV;
+
+	/* Refuses an unset generation and a TID out of range. */
+	if (generation == 0U || tid >= WLAN_TID_DATA_COUNT)
+		return EINVAL;
+	mutex_lock(&controller->lifecycle_lock);
+
+	/* Refuses another connection's stop. */
+	result = 0;
+	entry = &controller->rx_session[tid];
+	if (controller->connection_generation != generation) {
+		result = ESTALE;
+	} else if (entry->state == IWIFI_RX_SESSION_OPEN) {
+		/* Forgets the session, then closes it in the firmware. */
+		entry->state = IWIFI_RX_SESSION_IDLE;
+		if (controller->runtime_active &&
+		    controller->rx_session_enabled) {
+			result = iwifi_pci_rx_session_send(controller, tid, 0,
+							   entry->session, 0U,
+							   0U);
+			if (result != 0) {
+				kern_logf("intel-wifi: receive block-ack close "
+					  "tid=%u not sent (%d)\n",
+					  (unsigned)tid, result);
+				result = 0;
+			}
+		}
+	} else if (entry->state == IWIFI_RX_SESSION_OPENING) {
+		/* Closes the session once its answer names it. */
+		entry->state = IWIFI_RX_SESSION_CLOSING;
+	}
+
+	mutex_unlock(&controller->lifecycle_lock);
+
+	/* Reports the failure. */
+	if (result != 0)
+		return result;
+
+	/* Succeeded: the session is gone, or goes when its answer arrives. */
+	return 0;
+}
+
+/*
+ * Puts the command that opens (open 1) or closes (open 0) the receive
+ * session of a TID on the command ring, without waiting; the caller holds
+ * the lifecycle lock.  Opening names the start sequence and the window;
+ * the session number is only logged when closing.
+ */
+static int
+iwifi_pci_rx_session_send(
+	struct iwifi_pci_controller *controller,
+	uint8_t tid,
+	int open,
+	uint8_t session,
+	uint16_t start_sequence,
+	uint16_t window)
+{
+	struct intel_wifi_command_request request;
+	struct intel_wifi_cmdq_entry entry;
+	uint8_t payload[INTEL_WIFI_BLOCKACK_SESSION_SIZE];
+	size_t length;
+	int result;
+
+	/* The session number reaches only the log. */
+	(void)session;
+
+	/* Encodes the command for the access point's station. */
+	length = 0U;
+	if (open) {
+		result = drv_intel_wifi_blockack_session_open_encode(
+			INTEL_WIFI_ASSOC_PEER_SLOT, tid, start_sequence, window,
+			payload, sizeof(payload), &length);
+	} else {
+		result = drv_intel_wifi_blockack_session_close_encode(
+			INTEL_WIFI_ASSOC_PEER_SLOT, tid, payload, sizeof(payload),
+			&length);
+	}
+	if (result != INTEL_WIFI_BLOCKACK_OK)
+		return EINVAL;
+
+	/*
+	 * Describes the command; the open answer carries the session number
+	 * (4 bytes), the close answer at most a status word.
+	 */
+	kern_memset(&request, 0, sizeof(request));
+	request.command.group = INTEL_WIFI_BLOCKACK_SESSION_GROUP;
+	request.command.opcode = INTEL_WIFI_BLOCKACK_SESSION_OPCODE;
+	request.command.version = INTEL_WIFI_BLOCKACK_SESSION_LAYOUT;
+	request.payload = payload;
+	request.payload_length = length;
+	request.response_version = 0U;
+	request.minimum_response_length = 0U;
+	if (open) {
+		request.minimum_response_length =
+			INTEL_WIFI_BLOCKACK_SESSION_ANSWER_SIZE;
+	}
+	request.maximum_response_length = IWIFI_CMDQ_ANSWER_MAX;
+
+	/* Records what the answer is for. */
+	kern_memset(&entry, 0, sizeof(entry));
+	entry.connection_generation = controller->connection_generation;
+	entry.tid = tid;
+	if (open) {
+		entry.kind = INTEL_WIFI_CMDQ_SESSION_OPEN;
+		entry.followup = INTEL_WIFI_CMDQ_FOLLOWUP_SESSION_BOUND;
+	} else {
+		entry.kind = INTEL_WIFI_CMDQ_SESSION_CLOSE;
+		entry.followup = INTEL_WIFI_CMDQ_FOLLOWUP_SESSION_RELEASED;
+	}
+
+	/* Sends the command without waiting. */
+	result = iwifi_pci_cmdq_submit(controller, &request, &entry);
+	iwifi_pci_scrub(payload, sizeof(payload));
+	if (result != 0)
+		return result;
+
+	/* Succeeded: the answer is matched when it arrives. */
+	return 0;
+}
+
+/*
+ * Runs the followup of a receive session command's answer; the caller
+ * holds the lifecycle lock and the answer is still in cmdq_answer.
+ *
+ * An open answer ties the session it names to the TID and reports the
+ * session to the common layer, or reports the refusal.  A session stopped
+ * before its answer arrived, or one whose number another TID already
+ * holds, is closed again.  A refused close is only logged.  Reports EIO
+ * only when the table and the answer disagree beyond repair.
+ */
+static int
+iwifi_pci_rx_session_answer(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_cmdq_entry *answered,
+	int completed,
+	size_t answer_length)
+{
+	struct intel_wifi_protocol_message message;
+	struct iwifi_pci_rx_session *entry;
+	uint8_t number;
+	uint8_t other;
+	int decoded;
+	int result;
+
+	/* An answer of no TID is dropped. */
+	if (answered->tid >= WLAN_TID_DATA_COUNT)
+		return 0;
+	entry = &controller->rx_session[answered->tid];
+
+	/* A close answer only says whether the firmware took it. */
+	if (answered->followup == INTEL_WIFI_CMDQ_FOLLOWUP_SESSION_RELEASED) {
+		if (completed != INTEL_WIFI_COMMAND_OK) {
+			kern_logf("intel-wifi: receive block-ack close tid=%u "
+				  "refused (%d)\n",
+				  (unsigned)answered->tid, completed);
+		}
+		return 0;
+	}
+
+	/* Reads the session number of an accepted open. */
+	number = 0U;
+	decoded = INTEL_WIFI_BLOCKACK_INVALID;
+	if (completed == INTEL_WIFI_COMMAND_OK) {
+		kern_memset(&message, 0, sizeof(message));
+		message.group = INTEL_WIFI_BLOCKACK_SESSION_GROUP;
+		message.opcode = INTEL_WIFI_BLOCKACK_SESSION_OPCODE;
+		message.generation = controller->hardware_epoch;
+		message.payload = controller->cmdq_answer;
+		message.payload_length = answer_length;
+		decoded = drv_intel_wifi_blockack_session_answer_decode(
+			&message, &number);
+	}
+
+	/* A session no longer wanted is closed as soon as it is known. */
+	if (entry->state != IWIFI_RX_SESSION_OPENING) {
+		if (entry->state == IWIFI_RX_SESSION_CLOSING)
+			entry->state = IWIFI_RX_SESSION_IDLE;
+		if (decoded == INTEL_WIFI_BLOCKACK_OK) {
+			result = iwifi_pci_rx_session_send(
+				controller, answered->tid, 0, number, 0U, 0U);
+			if (result != 0) {
+				kern_logf("intel-wifi: receive block-ack close "
+					  "tid=%u not sent (%d)\n",
+					  (unsigned)answered->tid, result);
+			}
+		}
+		return 0;
+	}
+
+	/* A refused open is reported as such. */
+	if (decoded != INTEL_WIFI_BLOCKACK_OK) {
+		entry->state = IWIFI_RX_SESSION_IDLE;
+		kern_logf("intel-wifi: receive block-ack tid=%u refused "
+			  "(%d/%d)\n",
+			  (unsigned)answered->tid, completed, decoded);
+		iwifi_pci_rx_session_report(controller,
+					    answered->connection_generation,
+					    answered->tid, EIO);
+		return 0;
+	}
+
+	/* A number another TID holds cannot be told apart: closes it again. */
+	for (other = 0U; other < WLAN_TID_DATA_COUNT; other++) {
+		if (other != answered->tid &&
+		    controller->rx_session[other].state ==
+			    IWIFI_RX_SESSION_OPEN &&
+		    controller->rx_session[other].session == number) {
+			break;
+		}
+	}
+	if (other < WLAN_TID_DATA_COUNT) {
+		entry->state = IWIFI_RX_SESSION_IDLE;
+		kern_logf("intel-wifi: receive block-ack tid=%u named session "
+			  "%u of tid=%u; closed\n",
+			  (unsigned)answered->tid, (unsigned)number,
+			  (unsigned)other);
+		(void)iwifi_pci_rx_session_send(controller, answered->tid, 0,
+						number, 0U, 0U);
+		iwifi_pci_rx_session_report(controller,
+					    answered->connection_generation,
+					    answered->tid, EIO);
+		return 0;
+	}
+
+	/* Ties the session to the TID and reports it. */
+	entry->state = IWIFI_RX_SESSION_OPEN;
+	entry->session = number;
+	controller->counts.rx_sessions++;
+	kern_logf("intel-wifi: receive block-ack tid=%u session=%u "
+		  "window=%u\n",
+		  (unsigned)answered->tid, (unsigned)number,
+		  (unsigned)entry->window);
+	iwifi_pci_rx_session_report(controller, answered->connection_generation,
+				    answered->tid, 0);
+
+	/* Succeeded: the answer is consumed. */
+	return 0;
+}
+
+/*
+ * Reports the outcome of a receive session to the common layer; the caller
+ * holds the lifecycle lock, which the report needs not drop: it only
+ * latches the outcome for the network worker.  A report of an ended
+ * connection is dropped.
+ */
+static void
+iwifi_pci_rx_session_report(
+	struct iwifi_pci_controller *controller,
+	uint64_t generation,
+	uint8_t tid,
+	int error)
+{
+	struct wlan_station *station;
+	int result;
+
+	/* A station that is gone takes no report. */
+	station = NULL;
+	result = iwifi_pci_operation_enter_locked(controller, &station);
+	if (result != 0)
+		return;
+
+	/* Latches the outcome. */
+	result = wlan_station_report_rx_ba(station, generation, tid, error);
+	iwifi_pci_operation_leave_locked(controller);
+
+	/* Logs a report the station refused for another reason than its age. */
+	if (result != 0 && result != ESTALE && result != ENODEV) {
+		kern_logf("intel-wifi: receive block-ack tid=%u not reported "
+			  "(%d)\n",
+			  (unsigned)tid, result);
+	}
+}
+
+/*
+ * Closes every receive session of the connection in the firmware before
+ * its keys and station go; the caller holds the lifecycle lock.  A session
+ * whose answer has not arrived is closed when the answer names it.  Without
+ * a running epoch that takes the commands, the sessions are only forgotten.
+ */
+static void
+iwifi_pci_rx_sessions_close(
+	struct iwifi_pci_controller *controller)
+{
+	struct iwifi_pci_rx_session *entry;
+	uint8_t tid;
+	int result;
+
+	/* Closes or marks each TID's session. */
+	for (tid = 0U; tid < WLAN_TID_DATA_COUNT; tid++) {
+		entry = &controller->rx_session[tid];
+		if (entry->state == IWIFI_RX_SESSION_OPENING) {
+			/* Closes the session once its answer names it. */
+			entry->state = IWIFI_RX_SESSION_CLOSING;
+		} else if (entry->state == IWIFI_RX_SESSION_OPEN) {
+			/* Forgets the session, then closes it in the firmware. */
+			entry->state = IWIFI_RX_SESSION_IDLE;
+			if (!controller->runtime_active ||
+			    !controller->rx_session_enabled) {
+				continue;
+			}
+			result = iwifi_pci_rx_session_send(controller, tid, 0,
+							   entry->session, 0U,
+							   0U);
+			if (result != 0) {
+				kern_logf("intel-wifi: receive block-ack close "
+					  "tid=%u not sent (%d)\n",
+					  (unsigned)tid, result);
+			}
+		}
+	}
+}
+
+/*
+ * Finds the TID whose open receive session the firmware numbered session:
+ * 1 with *tid set, or 0 when no TID holds it.
+ */
+static int
+iwifi_pci_rx_session_tid(
+	const struct iwifi_pci_controller *controller,
+	uint8_t session,
+	uint8_t *tid)
+{
+	uint8_t index;
+
+	/* Looks through the open sessions. */
+	for (index = 0U; index < WLAN_TID_DATA_COUNT; index++) {
+		if (controller->rx_session[index].state ==
+			    IWIFI_RX_SESSION_OPEN &&
+		    controller->rx_session[index].session == session) {
+			*tid = index;
+			return 1;
+		}
+	}
+
+	/* No TID holds the session. */
+	return 0;
+}
+
+/*
+ * Attaches the firmware's reorder word to the report of a received frame
+ * that belongs to an open receive session.
+ *
+ * Only an individually addressed QoS data frame that carries data, of the
+ * TID the session is tied to, gets it; any other frame keeps a report
+ * without it and is handed on as it arrives.  Until the first frame of a
+ * session was handed on, a frame the firmware marks as already released is
+ * handed on too, as the firmware's window may start before the session's
+ * first frame.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mld/
+ * agg.c (iwl_mld_reorder: the session's TID check and the old frames
+ * before the first one).
+ */
+static void
+iwifi_pci_rx_reorder_describe(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_rx_delivery *mpdu,
+	struct wlan_radio_rx_frame *report)
+{
+	struct intel_wifi_blockack_reorder reorder;
+	struct iwifi_pci_rx_session *entry;
+	uint8_t frame_tid;
+	uint8_t tid;
+	int found;
+	int result;
+
+	/* Only a frame with the word, in an epoch of receive sessions. */
+	if (!mpdu->reorder_valid || !controller->rx_session_enabled)
+		return;
+
+	/* Only a frame the firmware placed in a session tied to a TID. */
+	kern_memset(&reorder, 0, sizeof(reorder));
+	result = drv_intel_wifi_blockack_reorder_decode(mpdu->reorder,
+							&reorder);
+	if (result != INTEL_WIFI_BLOCKACK_OK || !reorder.in_session)
+		return;
+	found = iwifi_pci_rx_session_tid(controller, reorder.session, &tid);
+	if (!found)
+		return;
+
+	/*
+	 * Only an individually addressed QoS data frame that carries data, of
+	 * the session's TID.
+	 */
+	result = drv_intel_wifi_blockack_frame_tid(mpdu->frame, mpdu->length,
+						   &frame_tid);
+	if (result != INTEL_WIFI_BLOCKACK_OK || frame_tid != tid)
+		return;
+
+	/* Hands on an old frame before the session's first one untouched. */
+	entry = &controller->rx_session[tid];
+	if (reorder.old && !entry->seen)
+		return;
+	entry->seen = 1U;
+
+	/* Describes the frame's place in the session. */
+	report->reorder_flags = WLAN_RADIO_REORDER_VALID;
+	if (reorder.old)
+		report->reorder_flags |= WLAN_RADIO_REORDER_OLD;
+	report->reorder_next = reorder.next_sequence;
+	controller->counts.rx_reordered++;
+}
+
+/*
+ * Hands a release of the firmware to the common layer: every held frame of
+ * the session before the sequence number it names may be delivered.
+ *
+ * A timer release names only the session; a release a block-ack request
+ * caused also names the station and the TID, which must be the session's.
+ * A release of a session the connection does not hold is dropped.  The
+ * release is delivered with the lifecycle lock dropped, as a received
+ * frame is.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mld/
+ * agg.c (iwl_mld_handle_frame_release_notif,
+ * iwl_mld_handle_bar_frame_release_notif).
+ */
+static int
+iwifi_pci_rx_release_dispatch(
+	struct iwifi_pci_controller *controller,
+	const struct intel_wifi_protocol_message *message)
+{
+	struct intel_wifi_blockack_release release;
+	struct wlan_station *station;
+	uint64_t generation;
+	uint8_t tid;
+	int request;
+	int found;
+	int result;
+
+	/* Nothing to release without a connection and its sessions. */
+	if (controller->connection_generation == 0U ||
+	    !controller->rx_session_enabled) {
+		return 0;
+	}
+
+	/* Decodes the release; one that does not decode is dropped. */
+	kern_memset(&release, 0, sizeof(release));
+	request = 0;
+	if (message->opcode == INTEL_WIFI_BLOCKACK_RELEASE_OPCODE) {
+		result = drv_intel_wifi_blockack_release_decode(message,
+								&release);
+	} else {
+		request = 1;
+		result = drv_intel_wifi_blockack_request_release_decode(
+			message, &release);
+	}
+	if (result != INTEL_WIFI_BLOCKACK_OK)
+		return 0;
+
+	/* Finds the session's TID; a request release must name the same. */
+	found = iwifi_pci_rx_session_tid(controller, release.session, &tid);
+	if (!found)
+		return 0;
+	if (request &&
+	    (release.tid != tid ||
+	     release.station != INTEL_WIFI_ASSOC_PEER_SLOT)) {
+		return 0;
+	}
+
+	/* Counts the release. */
+	if (request)
+		controller->counts.rx_request_releases++;
+	else
+		controller->counts.rx_releases++;
+
+	/* A station that is gone takes no release. */
+	station = NULL;
+	result = iwifi_pci_operation_enter_locked(controller, &station);
+	if (result == ENODEV)
+		return 0;
+	if (result != 0)
+		return EIO;
+	generation = controller->connection_generation;
+
+	/* The delivery may enter a radio op: the lock is dropped. */
+	mutex_unlock(&controller->lifecycle_lock);
+	(void)wlan_station_report_rx_release(station, generation, tid,
+					     release.next_sequence);
+	mutex_lock(&controller->lifecycle_lock);
+	iwifi_pci_operation_leave_locked(controller);
+
+	/* Succeeded: what the release allowed is delivered. */
+	return 0;
+}
+
+/*
+ * Counts the frames of a ring whose completion was to be reported and
+ * clears their flags: they go without a report, and the common layer gives
+ * their packets back at the end of the connection.
+ */
+static void
+iwifi_pci_reports_discard(
+	struct iwifi_pci_controller *controller,
+	uint8_t *reports,
+	size_t size)
+{
+	size_t index;
+
+	/* Counts the flagged slots. */
+	for (index = 0U; index < size; index++) {
+		if (reports[index] != 0U)
+			controller->counts.tx_dropped++;
+	}
+
+	/* Clears the flags. */
+	iwifi_pci_scrub(reports, size);
+}
+
+/*
+ * Logs what the connection carried when it ends: the transmit counts (the
+ * accepted frames are the completed ones and the dropped ones), the
+ * block-ack notices and the receive sessions.  A connection that sent
+ * nothing is not logged.
+ */
+static void
+iwifi_pci_counts_log(
+	struct iwifi_pci_controller *controller)
+{
+	const struct iwifi_pci_traffic_counts *counts;
+
+	/* Nothing to log for a connection without traffic, or without a device. */
+	counts = &controller->counts;
+	if ((counts->tx_accepted == 0U && counts->rx_sessions == 0U) ||
+	    controller->net_device == NULL) {
+		return;
+	}
+
+	/* Logs the counts. */
+	kern_logf("intel-wifi: %s tx accepted=%llu completed=%llu "
+		  "dropped=%llu block-ack notices=%llu retired=%llu "
+		  "refused=%llu\n",
+		  controller->net_device->name,
+		  (unsigned long long)counts->tx_accepted,
+		  (unsigned long long)counts->tx_completed,
+		  (unsigned long long)counts->tx_dropped,
+		  (unsigned long long)counts->notice_count,
+		  (unsigned long long)counts->notice_retired,
+		  (unsigned long long)counts->notice_dropped);
+	kern_logf("intel-wifi: %s rx block-ack sessions=%u reordered=%llu "
+		  "releases=%u request-releases=%u\n",
+		  controller->net_device->name, (unsigned)counts->rx_sessions,
+		  (unsigned long long)counts->rx_reordered,
+		  (unsigned)counts->rx_releases,
+		  (unsigned)counts->rx_request_releases);
 }
 
 /*
@@ -9120,6 +9947,7 @@ iwifi_pci_ring_timeout_check(
 	/* Reports the timed-out frame to a station that takes reports. */
 	report_result = 0;
 	if (report_completion) {
+		controller->counts.tx_completed++;
 		/* Reports through an entered operation. */
 		enter_result = iwifi_pci_operation_enter_locked(controller,
 								&station);
@@ -9221,6 +10049,9 @@ iwifi_pci_connection_rx_dispatch(
 		/* Drops a frame of another protection. */
 		return 0;
 	}
+
+	/* Places a frame of a receive session in the firmware's order. */
+	iwifi_pci_rx_reorder_describe(controller, mpdu, &report);
 
 	/* Hands the frame to the station. */
 	station = NULL;
