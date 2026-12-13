@@ -69,13 +69,15 @@ static unsigned binary_level(enum fe_punct punct);
 static struct fe_expr *parse_cast(struct fe_ctx *ctx);
 static struct fe_expr *parse_unary(struct fe_ctx *ctx);
 static struct fe_expr *parse_postfix(struct fe_ctx *ctx);
+static struct fe_expr *parse_postfix_tail(struct fe_ctx *ctx, struct fe_expr *expr);
+static void skip_braces(struct fe_ctx *ctx);
 static struct fe_expr *parse_primary(struct fe_ctx *ctx);
 static struct fe_expr *parse_arguments(struct fe_ctx *ctx, struct fe_expr *callee);
 static struct fe_expr *parse_va_builtin(struct fe_ctx *ctx, enum fe_keyword keyword);
 static struct fe_expr *parse_offsetof(struct fe_ctx *ctx);
 static enum fe_punct compound_operator(enum fe_punct punct);
 static void dump_expr(const struct fe_expr *expr, struct zc_buf *out);
-ZC_STUB_STATIC static struct fe_expr *parse_compound_literal(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
+static struct fe_expr *parse_compound_literal(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
 ZC_STUB_STATIC static struct fe_expr *parse_generic(struct fe_ctx *ctx);
 ZC_STUB_STATIC static struct fe_expr *parse_alignof(struct fe_ctx *ctx);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
@@ -500,10 +502,12 @@ parse_unary(
 	const struct fe_token *token;
 	const struct fe_type *type;
 	struct zc_loc loc;
+	struct zc_loc paren_loc;
 	unsigned long errors_before;
 	enum fe_expr_kind kind;
 	int starts_type;
 	int is_paren;
+	int is_brace;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -571,11 +575,24 @@ parse_unary(
 
 	/* The size of a type is written with a parenthesized type name. */
 	if (starts_type != 0) {
+		token = fe_peek(&ctx->lexer, 0);
+		paren_loc = token->loc;
 		fe_advance(&ctx->lexer);
 
 		errors_before = ctx->diag->error_count;
 		type = fe_parse_type_name(ctx);
 		expect_closing(ctx, FE_P_RPAREN, "the type name of sizeof", errors_before);
+
+		/* A brace after the type name makes the operand a compound literal (C99 6.5.3.4: the operand is a unary expression). */
+		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+		if (is_brace != 0 && ctx->options->standard != FE_STD_C89) {
+			operand = parse_compound_literal(ctx, type, &paren_loc);
+			node = fe_expr_new(ctx, FE_E_SIZEOF_EXPR, &loc);
+			node->left = operand;
+
+			/* Succeeded: the size of the compound literal. */
+			return node;
+		}
 
 		node = fe_expr_new(ctx, FE_E_SIZEOF_TYPE, &loc);
 		node->type_operand = type;
@@ -603,6 +620,26 @@ parse_postfix(
 	struct fe_ctx *ctx)
 {
 	struct fe_expr *expr;
+
+	/* Reads the operand the suffixes apply to, then the suffixes. */
+	expr = parse_primary(ctx);
+	expr = parse_postfix_tail(ctx, expr);
+
+	/* Succeeded: the primary expression with its suffixes. */
+	return expr;
+}
+
+/*
+ * Applies any number of subscripts, calls, member selections and postfix ++ and -- to expr (C90 6.3.2).
+ *
+ * The suffixes follow a primary expression or a compound literal, one after
+ * another, each applying to the result so far.
+ */
+static struct fe_expr *
+parse_postfix_tail(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr)
+{
 	struct fe_expr *node;
 	struct fe_expr *index;
 	const struct fe_token *token;
@@ -610,9 +647,6 @@ parse_postfix(
 	unsigned long errors_before;
 	enum fe_punct punct;
 	enum fe_expr_kind kind;
-
-	/* Reads the operand the suffixes apply to. */
-	expr = parse_primary(ctx);
 
 	/* Applies the suffixes one after another, each to the result so far. */
 	for (;;) {
@@ -1329,20 +1363,126 @@ dump_expr(
 /*
  * Parses what follows the ) of a compound literal (C99 6.5.2.5).
  *
- * Only the later standards reach this; it has no body yet.
+ * The brace list is an initializer for the type, which may be an array of
+ * unknown length that the list completes (6.5.2.5p4).  The literal is an
+ * unnamed object: it has static storage outside every function and
+ * automatic storage inside one (p5), so its initializer is constant in the
+ * first case only.  The postfix operators that follow the literal apply to
+ * it, as to a primary expression.
+ *
+ * Values referenced: [C99] 6.5.2.5p1 (a complete object type or an array of
+ * unknown size, and not a variable length array), 6.5.2.5p3 (constant
+ * initializers at file scope).
  */
-ZC_STUB_STATIC static struct fe_expr *
+static struct fe_expr *
 parse_compound_literal(
 	struct fe_ctx *ctx,
 	const struct fe_type *type,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(loc);
+	struct fe_expr *node;
+	struct fe_symbol *object;
+	struct fe_init *init;
+	int is_static;
+	int is_variable;
 
-	ZC_STUB();
-	return NULL;
+	/* A type that has no object, and a variable length array, cannot be a compound literal; the list is read over. */
+	is_variable = fe_type_is_variably_modified(type);
+	if (type->kind == FE_TY_VOID || type->kind == FE_TY_FUNCTION || is_variable != 0) {
+		if (is_variable != 0)
+			zc_error(ctx->diag, loc, "a compound literal cannot have a variable length array type");
+		else
+			zc_error(ctx->diag, loc, "a compound literal needs a complete object type");
+
+		skip_braces(ctx);
+		node = error_expression(ctx, loc);
+		node = parse_postfix_tail(ctx, node);
+		return node;
+	}
+
+	/* The syntax-only mode has no typing, so the list is read over and kept as a node with no object. */
+	if (ctx->options->syntax_only != 0) {
+		skip_braces(ctx);
+		node = fe_expr_new(ctx, FE_E_COMPOUND_LITERAL, loc);
+		node->type_operand = type;
+		node = parse_postfix_tail(ctx, node);
+		return node;
+	}
+
+	/* The initializer, with the constant rules of static storage outside every function. */
+	is_static = 0;
+	if (ctx->function == NULL)
+		is_static = 1;
+
+	init = fe_init_parse(ctx, type, is_static, loc);
+	if (init == NULL) {
+		node = error_expression(ctx, loc);
+		node = parse_postfix_tail(ctx, node);
+		return node;
+	}
+
+	/* The unnamed object of the completed type. */
+	object = zc_arena_alloc(&ctx->arena, sizeof(*object), 8);
+	memset(object, 0, sizeof(*object));
+	object->kind = FE_SYM_OBJECT;
+	object->type = init->type;
+	object->loc = *loc;
+	object->defined = 1;
+	object->has_initializer = 1;
+	object->used = 1;
+	object->address_taken = 1;
+	if (is_static != 0) {
+		object->storage = FE_SC_STATIC;
+		object->linkage = FE_LINK_INTERNAL;
+	}
+
+	/* The expression is the object, with its initializer. */
+	node = fe_expr_new(ctx, FE_E_COMPOUND_LITERAL, loc);
+	node->type_operand = init->type;
+	node->init = init;
+	node->literal_object = object;
+
+	/* The suffixes that follow apply to the literal. */
+	node = parse_postfix_tail(ctx, node);
+
+	/* Succeeded: the compound literal. */
+	return node;
+}
+
+/* Reads over a list in braces, with any lists nested in it, when the next token opens one. */
+static void
+skip_braces(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	unsigned depth;
+	int is_open;
+
+	/* Only a brace starts a list. */
+	is_open = token_is_punct(ctx, 0, FE_P_LBRACE);
+	if (is_open == 0)
+		return;
+
+	/* Drops tokens up to the brace that closes the first one. */
+	depth = 0;
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind == FE_T_EOF)
+			return;
+
+		if (token->kind == FE_T_PUNCT && token->punct == FE_P_LBRACE)
+			depth++;
+
+		if (token->kind == FE_T_PUNCT && token->punct == FE_P_RBRACE) {
+			depth--;
+			if (depth == 0) {
+				fe_advance(&ctx->lexer);
+				return;
+			}
+		}
+
+		fe_advance(&ctx->lexer);
+	}
 }
 
 /* Parses a _Generic selection (C11 6.5.1.1) */
