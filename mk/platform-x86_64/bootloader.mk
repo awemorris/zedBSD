@@ -51,6 +51,7 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/memory-map.o \
 			   $(BUILD)/uefi/memory-map-v6.o \
 			   $(BUILD)/uefi/runtime-map.o \
+			   $(BUILD)/uefi/runtime-pages.o \
 			   $(BUILD)/uefi/volume-discovery.o \
 			   $(BUILD)/uefi/zedbsd-config.o \
 			   $(BUILD)/uefi/root-config.o \
@@ -100,6 +101,10 @@ $(BUILD)/uefi/memory-map-v6.o: $(UEFI_LOADER)/memory-map-v6.c
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
 
 $(BUILD)/uefi/runtime-map.o: $(UEFI_LOADER)/runtime-map.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/runtime-pages.o: $(UEFI_LOADER)/runtime-pages.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
 

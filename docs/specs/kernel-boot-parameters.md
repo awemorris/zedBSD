@@ -39,6 +39,7 @@ display= display.mode= i915.start= i915.debug= i915.gen9= xe.start= xe.debug=
 dc8200.zerocopy=
 cpuperf= cpuperf.hwp= watchdog= watchdog.stop=
 logo=                  (the boot loader's; passed over unchecked)
+uefi-runtime=          (the boot loader's; passed over unchecked)
 desktop_balancer=      (only in a kernel built with the desktop thread balancer)
 ```
 
@@ -46,6 +47,14 @@ desktop_balancer=      (only in a kernel built with the desktop thread balancer)
 and leaves the token in the line it hands over. The parser knows the name so
 that it is not counted as unknown, and passes it over without checking it,
 keeping it or refusing a second one.
+
+`uefi-runtime=off` also belongs to the amd64 UEFI loader. It keeps the
+firmware's runtime services where they are: the loader does not call
+SetVirtualAddressMap, the handoff carries no runtime services, and the kernel
+boots without UEFI variables (`efiboot` then reports the services as
+unavailable). Any other value is ignored. It is the way out of a firmware whose
+SetVirtualAddressMap stops the machine; the parser passes the token over as it
+does `logo=`.
 
 A driver, or the network stack when it starts, may also read further tokens
 from the loader's raw line (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`,

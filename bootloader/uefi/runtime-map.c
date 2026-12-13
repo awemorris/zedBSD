@@ -15,6 +15,16 @@
  * ranges that touch in physical memory touch in the window and keep one
  * offset between the two, as the firmware's relocation of an image expects.
  *
+ * SetVirtualAddressMap is called on a page table that holds both the
+ * firmware's one-to-one map and the new addresses (see runtime-pages.c):
+ * x86 firmware may touch the new addresses while it is still converting
+ * its pointers, and Linux calls it with both mapped.
+ *
+ * Procedure referenced: Linux 7.2 arch/x86/platform/efi/efi_64.c
+ * (efi_map_region) and arch/x86/platform/efi/efi.c
+ * (__efi_enter_virtual_mode), which map each runtime range at its physical
+ * and its new address before the one SetVirtualAddressMap call.
+ *
  * Values referenced: UEFI Specification 2.10, 7.2 (GetMemoryMap, the
  * runtime attribute and EfiMemoryMappedIO) and 8.4 (SetVirtualAddressMap
  * takes the descriptors of every range with the runtime attribute).
@@ -216,6 +226,13 @@ zbl_uefi_runtime_message(
 	case ZBL6_UEFI_RUNTIME_STATUS_REFUSED:
 		used = append_text(text, capacity, used, "SetVirtualAddressMap REFUSED, status ");
 		used = append_decimal(text, capacity, used, ZBL6_UEFI_RUNTIME_STATUS_DETAIL(status));
+		break;
+	case ZBL6_UEFI_RUNTIME_STATUS_PAGE_TABLE:
+		used = append_text(text, capacity, used, "PAGE TABLE NOT BUILT, reason ");
+		used = append_decimal(text, capacity, used, ZBL6_UEFI_RUNTIME_STATUS_DETAIL(status));
+		break;
+	case ZBL6_UEFI_RUNTIME_STATUS_DISABLED:
+		used = append_text(text, capacity, used, "OFF (uefi-runtime=off)");
 		break;
 	default:
 		used = append_text(text, capacity, used, "NOT MOVED");

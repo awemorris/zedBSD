@@ -21,6 +21,7 @@
 #include "logo.h"
 #include "memory-map.h"
 #include "runtime-map.h"
+#include "runtime-pages.h"
 #include "volume-discovery.h"
 #include "zedbsd-config.h"
 #include "root-config.h"
@@ -89,6 +90,21 @@
 #define DIAGNOSTIC_PIXEL		0x00ffffffU
 
 /*
+ * The small marks of the runtime step: blocks 8x6 pixels at a pitch of 12,
+ * in rows under the progress panel.  The step marks sit in the panel's
+ * second row, the reason a step was skipped and the firmware's status below
+ * the panel.  An unset bit of the status is a dim block, so it can be told
+ * from a block that was never drawn.
+ */
+#define SMALL_MARK_WIDTH		8U
+#define SMALL_MARK_HEIGHT		6U
+#define SMALL_MARK_PITCH		12U
+#define SMALL_MARK_STEP_ROW		30U
+#define SMALL_MARK_REASON_ROW		42U
+#define SMALL_MARK_STATUS_ROW		50U
+#define SMALL_MARK_DIM_PIXEL		0x00404040U
+
+/*
  * What every step of the loader needs: the firmware's tables, whether the
  * console is quiet, and the boot keys.
  *
@@ -104,6 +120,14 @@ struct loader_context {
 
 	/* The boot keys (Ctrl, Shift) read from the firmware while the loader runs. */
 	struct zbl_uefi_boot_keys keys;
+
+	/*
+	 * The pages the temporary runtime page table is built in, allocated
+	 * before ExitBootServices; zero when none are held.  A failure before
+	 * the exit gives them back with the other allocations.
+	 */
+	EFI_PHYSICAL_ADDRESS runtime_pool;
+	UINTN runtime_pool_pages;
 };
 
 /*
@@ -230,6 +254,8 @@ static void console_ascii(struct loader_context *context, const char *string);
 static void console_hex64(struct loader_context *context, const char *label, uint64_t value);
 static void framebuffer_stage(const struct zbl6_framebuffer *framebuffer, unsigned stage);
 static void framebuffer_map_error(const struct zbl6_framebuffer *framebuffer, enum zbl_memory_result result);
+static void framebuffer_small_mark(const struct zbl6_framebuffer *framebuffer, unsigned row_y, unsigned index, uint32_t pixel);
+static void framebuffer_runtime_reason(const struct zbl6_framebuffer *framebuffer, uint32_t status);
 static void __attribute__((noreturn)) halt(void);
 static void console_status(struct loader_context *context, const char *operation, EFI_STATUS status);
 static void __attribute__((noreturn)) fail_status(struct loader_context *context, const char *operation, EFI_STATUS status);
@@ -266,7 +292,7 @@ static void console_kernel_map(struct loader_context *context, const EFI_MEMORY_
 static EFI_STATUS allocate_kernel_at(EFI_BOOT_SERVICES *boot, EFI_PHYSICAL_ADDRESS wanted, UINTN pages);
 static EFI_STATUS place_kernel_at(struct loader_context *context, struct zbl_elf64_plan *plan, EFI_PHYSICAL_ADDRESS wanted, UINTN pages);
 static EFI_STATUS place_kernel(struct loader_context *context, struct zbl_elf64_plan *plan, const struct kernel_placement_policy *policy, EFI_PHYSICAL_ADDRESS *address, UINTN pages);
-static void give_runtime_addresses(const EFI_SYSTEM_TABLE *system, const uint8_t *map, UINTN map_size, UINTN descriptor_size, UINT32 descriptor_version, uint64_t low_base, struct zbl6_handoff_v8_uefi *handoff);
+static void give_runtime_addresses(const EFI_SYSTEM_TABLE *system, const uint8_t *map, UINTN map_size, UINTN descriptor_size, UINT32 descriptor_version, uint64_t low_base, struct zbl6_handoff_v8_uefi *handoff, struct zbl_page_pool *pool, const struct zbl6_framebuffer *marks, int runtime_off);
 static void report_runtime_plan(struct loader_context *context, const uint8_t *map, UINTN map_size, UINTN descriptor_size);
 static void build_bootstrap(uint64_t low_base, const struct zbl_elf64_plan *plan, const struct zbl6_framebuffer *framebuffer, const struct zbl_uefi_framebuffer_mapping *framebuffer_mapping, uint32_t boot_volume_serial, uint8_t partition_scheme, const struct kern_boot_parameter_record *parameters, const struct kern_boot_provenance *provenance);
 static int root_block_read(void *device_context, uint64_t block, uint32_t count, void *buffer);
@@ -322,6 +348,10 @@ efi_main(
 	int low_pages_allocated;
 	int map_allocated;
 	int quiet_boot;
+	int runtime_off;
+	struct zbl_page_pool table_pool;
+	EFI_PHYSICAL_ADDRESS pool_address;
+	const struct zbl6_framebuffer *marks;
 	char logo_path[ZBL_LOGO_PATH_MAX + 1U];
 	int logo_named;
 	int logo_shown;
@@ -340,6 +370,10 @@ efi_main(
 	low_pages_allocated = 0;
 	map_allocated = 0;
 	quiet_boot = 0;
+	runtime_off = 0;
+	table_pool.base = 0;
+	table_pool.pages = 0;
+	table_pool.used = 0;
 
 	/* Refuses a system table without boot services. */
 	if (system == 0 || system->BootServices == 0)
@@ -350,6 +384,8 @@ efi_main(
 	context.system = system;
 	context.boot = system->BootServices;
 	context.quiet_console = 0;
+	context.runtime_pool = 0;
+	context.runtime_pool_pages = 0;
 	boot = context.boot;
 	console_ascii(&context, "A64 UEFI ENTRY\n");
 
@@ -518,6 +554,11 @@ efi_main(
 	if (!framebuffer_present)
 		quiet_boot = 1;
 
+	/* uefi-runtime=off keeps the firmware's runtime services where they are: nothing of the move runs. */
+	runtime_off = zbl_parameter_present(configuration.parameter_record.text,
+					    configuration.parameter_record.length,
+					    "uefi-runtime=off");
+
 	/* Reads the configured kernel into its physical home and closes the volume. */
 	load_kernel(&context, &discovered, &configuration, &plan, &kernel_address, &kernel_pages);
 	console_ascii(&context, "A64 UEFI ELF\n");
@@ -593,6 +634,28 @@ efi_main(
 	/* Reports CR4 as the firmware left it. */
 	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4));
 	console_hex64(&context, "A64 CR4  ", cr4);
+
+	/*
+	 * Takes the pages of the temporary page table SetVirtualAddressMap
+	 * runs on, below 4 GiB so the firmware's identity map reaches them.
+	 * Failing to get them does not stop the boot: the runtime services
+	 * stay where they are.  It happens before the memory map is sized,
+	 * because the allocation changes the map.
+	 */
+	if (!runtime_off) {
+		pool_address = 0xffffffffULL;
+		status = boot->AllocatePages(AllocateMaxAddress,
+					     EfiLoaderData,
+					     ZBL_UEFI_RUNTIME_PAGES_MAX,
+					     &pool_address);
+		if (!EFI_ERROR(status)) {
+			context.runtime_pool = pool_address;
+			context.runtime_pool_pages = ZBL_UEFI_RUNTIME_PAGES_MAX;
+			table_pool.base = (uint8_t *)(uintptr_t)pool_address;
+			table_pool.pages = ZBL_UEFI_RUNTIME_PAGES_MAX;
+			table_pool.used = 0;
+		}
+	}
 
 	/* Asks the firmware for the size of its memory map. */
 	map_size = 0;
@@ -858,13 +921,19 @@ efi_main(
 	handoff->memory.range_count = range_count;
 
 	/* Moves the firmware's runtime services into the kernel's runtime window, when they fit. */
+	marks = 0;
+	if (!quiet_boot)
+		marks = &framebuffer;
 	give_runtime_addresses(system,
 			       (const uint8_t *)map,
 			       map_size,
 			       descriptor_size,
 			       descriptor_version,
 			       low_address,
-			       handoff);
+			       handoff,
+			       &table_pool,
+			       marks,
+			       runtime_off);
 	debug_port("A64 UEFI EXIT\n");
 
 	/* Chooses the transition: a quiet boot enters past the third progress block. */
@@ -1177,6 +1246,83 @@ framebuffer_map_error(
 
 	/* Makes the stores visible before the machine stops. */
 	__asm__ volatile("sfence" : : : "memory");
+}
+
+/*
+ * Draws one small block of a row under the progress panel.
+ *
+ * The runtime step reports each point it passes this way, so a photograph
+ * of a machine that stopped shows how far the step got.  The screen is
+ * written where the firmware mapped it, which is also true on the
+ * temporary page table.
+ */
+static void
+framebuffer_small_mark(
+	const struct zbl6_framebuffer *framebuffer,
+	unsigned row_y,
+	unsigned index,
+	uint32_t pixel)
+{
+	volatile uint32_t *pixels;
+	unsigned origin_x;
+	unsigned x;
+	unsigned y;
+
+	/* Leaves a screen too small for the panel alone, as the progress blocks do. */
+	if (framebuffer->width < DIAGNOSTIC_PANEL_WIDTH ||
+	    framebuffer->height < SMALL_MARK_STATUS_ROW + SMALL_MARK_HEIGHT)
+		return;
+
+	/* Views the framebuffer as pixels. */
+	pixels = (volatile uint32_t *)(uintptr_t)framebuffer->physical_base;
+
+	/* Draws the block in its place in the row. */
+	origin_x = framebuffer->width - DIAGNOSTIC_PANEL_WIDTH;
+	for (y = 0; y < SMALL_MARK_HEIGHT; y++) {
+		for (x = 0; x < SMALL_MARK_WIDTH; x++) {
+			pixels[(uint64_t)(y + row_y) * framebuffer->stride +
+			       origin_x + DIAGNOSTIC_MARGIN +
+			       index * SMALL_MARK_PITCH + x] = pixel;
+		}
+	}
+
+	/* Makes the stores visible before anything else happens. */
+	__asm__ volatile("sfence" : : : "memory");
+}
+
+/*
+ * Shows why the runtime services were not moved.
+ *
+ * One block for each step of the reason code goes under the panel; a
+ * firmware refusal also shows the low eight bits of its status, bit zero
+ * first, a lit block for a set bit and a dim one for a clear bit.
+ */
+static void
+framebuffer_runtime_reason(
+	const struct zbl6_framebuffer *framebuffer,
+	uint32_t status)
+{
+	uint32_t code;
+	uint32_t detail;
+	unsigned index;
+
+	/* Draws one block for each step of the reason code. */
+	code = ZBL6_UEFI_RUNTIME_STATUS_CODE(status);
+	for (index = 0; index < code; index++)
+		framebuffer_small_mark(framebuffer, SMALL_MARK_REASON_ROW, index, DIAGNOSTIC_PIXEL);
+
+	/* Only a refusal by the firmware carries a status to show. */
+	if (code != ZBL6_UEFI_RUNTIME_STATUS_REFUSED)
+		return;
+
+	/* Draws the low eight bits of the firmware's status. */
+	detail = ZBL6_UEFI_RUNTIME_STATUS_DETAIL(status);
+	for (index = 0; index < 8U; index++) {
+		if (((detail >> index) & 1U) != 0U)
+			framebuffer_small_mark(framebuffer, SMALL_MARK_STATUS_ROW, index, DIAGNOSTIC_PIXEL);
+		else
+			framebuffer_small_mark(framebuffer, SMALL_MARK_STATUS_ROW, index, SMALL_MARK_DIM_PIXEL);
+	}
 }
 
 /* Stops the machine. */
@@ -2366,6 +2512,13 @@ fail_boot_allocations(
 {
 	EFI_STATUS cleanup;
 
+	/* Gives the runtime page table's pages back when they were allocated. */
+	if (context->runtime_pool_pages != 0) {
+		cleanup = free_pages(context->boot, context->runtime_pool, context->runtime_pool_pages);
+		if (EFI_ERROR(cleanup))
+			console_status(context, "Free runtime page table", cleanup);
+	}
+
 	/* Gives the pool storage back when it was allocated. */
 	if (pool_allocated) {
 		cleanup = free_pool(context->boot, pool);
@@ -3225,12 +3378,23 @@ build_bootstrap(
  * Gives the firmware's runtime services their addresses in the kernel's
  * runtime window and describes them in the handoff.
  *
- * It runs after ExitBootServices, on the firmware's identity map, where
- * UEFI allows the one SetVirtualAddressMap call of the boot.  The runtime
- * descriptors are copied to the low block and given consecutive parts of
- * the window in map order.  When they do not fit the window or the copy,
- * or the firmware refuses the map, the handoff carries no runtime services
- * and says why in its status, and the boot goes on without them.
+ * It runs after ExitBootServices, where UEFI allows the one
+ * SetVirtualAddressMap call of the boot.  The runtime descriptors are copied
+ * to the low block and given consecutive parts of the window in map order.
+ * The call is made on a copy of the firmware's page table that also maps
+ * the window, with interrupts off, because firmware may touch the new
+ * addresses while it converts its pointers; the firmware's own table is
+ * loaded again afterwards.  When the ranges do not fit the window or the
+ * copy, the temporary table cannot be built, uefi-runtime=off was given, or
+ * the firmware refuses the map, the handoff carries no runtime services and
+ * says why in its status, and the boot goes on without them.
+ *
+ * Procedure referenced: Linux 7.2 arch/x86/platform/efi/efi_64.c
+ * (efi_map_region, efi_set_virtual_address_map) and efi.c
+ * (__efi_enter_virtual_mode): both the physical and the new addresses are
+ * mapped, and the call is made with interrupts off.
+ *
+ * marks, when not null, is the screen the step draws its progress marks on.
  */
 static void
 give_runtime_addresses(
@@ -3240,24 +3404,42 @@ give_runtime_addresses(
 	UINTN descriptor_size,
 	UINT32 descriptor_version,
 	uint64_t low_base,
-	struct zbl6_handoff_v8_uefi *handoff)
+	struct zbl6_handoff_v8_uefi *handoff,
+	struct zbl_page_pool *pool,
+	const struct zbl6_framebuffer *marks,
+	int runtime_off)
 {
 	EFI_RUNTIME_SERVICES *runtime;
 	enum zbl_uefi_runtime_result result;
+	enum zbl_uefi_runtime_pages_result pages_result;
 	uint8_t *copies;
 	UINTN copied_bytes;
 	uint64_t needed;
+	uint64_t cr3_firmware;
+	uint64_t cr3_runtime;
+	uint64_t cr4;
 	uint32_t count;
 	uint32_t detail;
 	uint32_t code;
 	EFI_STATUS status;
 	char message[128];
 
+	/* Leaves the services where they are when the boot parameters ask for it. */
+	if (runtime_off) {
+		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_DISABLED, 0);
+		debug_port("A64 UEFI RUNTIME OFF\n");
+		if (marks != 0)
+			framebuffer_runtime_reason(marks, handoff->runtime.status);
+		return;
+	}
+
 	/* Refuses a firmware whose runtime services cannot be moved. */
 	runtime = system->RuntimeServices;
 	if (runtime == 0 || runtime->SetVirtualAddressMap == 0) {
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_NO_SERVICES, 0);
 		debug_port("A64 UEFI RUNTIME SERVICES MISSING\n");
+		if (marks != 0)
+			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;
 	}
 
@@ -3280,19 +3462,82 @@ give_runtime_addresses(
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE((uint32_t)result, detail);
 		(void)zbl_uefi_runtime_message(handoff->runtime.status, ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE, message, sizeof(message));
 		debug_port(message);
+		if (marks != 0)
+			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;
 	}
+
+	/* Reads the firmware's page table root and paging mode, which the temporary table copies. */
+	__asm__ volatile("movq %%cr3,%0" : "=r"(cr3_firmware));
+	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4));
+
+	/* Builds the temporary page table; without it the call is not made. */
+	pages_result = ZBL_UEFI_RUNTIME_PAGES_POOL;
+	cr3_runtime = 0;
+	if (pool->base != 0) {
+		pages_result = zbl_uefi_runtime_pages_build(cr3_firmware,
+							    cr4,
+							    copies,
+							    copied_bytes,
+							    descriptor_size,
+							    pool,
+							    &cr3_runtime);
+	}
+	if (pages_result != ZBL_UEFI_RUNTIME_PAGES_OK) {
+		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(ZBL6_UEFI_RUNTIME_STATUS_PAGE_TABLE, (uint32_t)pages_result);
+		(void)zbl_uefi_runtime_message(handoff->runtime.status, ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE, message, sizeof(message));
+		debug_port(message);
+		if (marks != 0)
+			framebuffer_runtime_reason(marks, handoff->runtime.status);
+		return;
+	}
+
+	/* Marks that the temporary page table is built. */
+	if (marks != 0)
+		framebuffer_small_mark(marks, SMALL_MARK_STEP_ROW, 0U, DIAGNOSTIC_PIXEL);
+
+	/*
+	 * Switches to the temporary page table with interrupts off, so no
+	 * handler runs on a table the firmware's interrupt code does not
+	 * know.  The interrupt flag is not restored: the transition to the
+	 * kernel clears it again.
+	 */
+	__asm__ volatile("cli" : : : "memory");
+	__asm__ volatile("movq %0,%%cr3" : : "r"(cr3_runtime) : "memory");
+
+	/* Marks that the screen still draws on the temporary table. */
+	if (marks != 0)
+		framebuffer_small_mark(marks, SMALL_MARK_STEP_ROW, 1U, DIAGNOSTIC_PIXEL);
+
+	/* Marks that the firmware is about to be called. */
+	if (marks != 0)
+		framebuffer_small_mark(marks, SMALL_MARK_STEP_ROW, 2U, DIAGNOSTIC_PIXEL);
 
 	/* Moves the runtime services; after a refusal the kernel does not call them. */
 	status = runtime->SetVirtualAddressMap(copied_bytes,
 					       descriptor_size,
 					       descriptor_version,
 					       (EFI_MEMORY_DESCRIPTOR *)copies);
+
+	/* Marks that the firmware returned, whatever it said. */
+	if (marks != 0)
+		framebuffer_small_mark(marks, SMALL_MARK_STEP_ROW, 3U, DIAGNOSTIC_PIXEL);
+
+	/* Goes back to the firmware's own page table, which the rest of the loader runs on. */
+	__asm__ volatile("movq %0,%%cr3" : : "r"(cr3_firmware) : "memory");
+
+	/* Marks that the firmware's page table is back. */
+	if (marks != 0)
+		framebuffer_small_mark(marks, SMALL_MARK_STEP_ROW, 4U, DIAGNOSTIC_PIXEL);
+
+	/* Records a refusal; the kernel then does not call the services. */
 	if (status != EFI_SUCCESS) {
 		code = ZBL6_UEFI_RUNTIME_STATUS_REFUSED;
 		handoff->runtime.status = ZBL6_UEFI_RUNTIME_STATUS_MAKE(code, (uint32_t)(status & 0xffffffU));
 		(void)zbl_uefi_runtime_message(handoff->runtime.status, ZBL6_UEFI_RUNTIME_VIRTUAL_SIZE, message, sizeof(message));
 		debug_port(message);
+		if (marks != 0)
+			framebuffer_runtime_reason(marks, handoff->runtime.status);
 		return;
 	}
 

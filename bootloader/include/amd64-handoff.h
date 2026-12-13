@@ -161,8 +161,10 @@
  * the low eight bits of the runtime part's status.  The upper 24 bits are
  * what the reason adds: the MiB of window the runtime ranges need (window
  * too small) or the low 24 bits of the firmware's status (the firmware
- * refused SetVirtualAddressMap).  A status of zero means the services
- * were moved.
+ * refused SetVirtualAddressMap).  The temporary page table the call needs
+ * could not be built (page table: the detail is the build result), or the
+ * boot parameter uefi-runtime=off asked for the services to stay (disabled).
+ * A status of zero means the services were moved.
  */
 #define ZBL6_UEFI_RUNTIME_STATUS_DESCRIPTOR_SIZE	1U
 #define ZBL6_UEFI_RUNTIME_STATUS_NO_SERVICES		2U
@@ -171,6 +173,8 @@
 #define ZBL6_UEFI_RUNTIME_STATUS_NO_RANGES		5U
 #define ZBL6_UEFI_RUNTIME_STATUS_REFUSED		6U
 #define ZBL6_UEFI_RUNTIME_STATUS_ARGUMENT		7U
+#define ZBL6_UEFI_RUNTIME_STATUS_PAGE_TABLE		8U
+#define ZBL6_UEFI_RUNTIME_STATUS_DISABLED		9U
 #define ZBL6_UEFI_RUNTIME_STATUS_MAKE(code, detail) \
 	(((uint32_t)(code) & 0xffU) | (((uint32_t)(detail) & 0xffffffU) << 8))
 #define ZBL6_UEFI_RUNTIME_STATUS_CODE(status)	((uint32_t)(status) & 0xffU)
