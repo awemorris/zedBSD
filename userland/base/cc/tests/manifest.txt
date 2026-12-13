@@ -105,11 +105,18 @@ m68k/m68k_abi.c
 m68k/m68k_enc.c
 m68k/m68k_reloc.c
 ppc/p32_abi.c
+ppc/p32_fp.c
+ppc/p32_isel.c
 ppc/p32_reloc.c
 ppc/p64_abi.c
+ppc/p64_fp.c
+ppc/p64_isel.c
 ppc/p64_reloc.c
 ppc/ppc.h
+ppc/ppc_bits.c
+ppc/ppc_emit.c
 ppc/ppc_enc.c
+ppc/ppc_isel.c
 riscv64/rv.h
 riscv64/rv_abi.c
 riscv64/rv_emit.c
@@ -357,6 +364,7 @@ tests/unit/test_pp_macro.c
 tests/unit/test_pp_out.c
 tests/unit/test_ppc_dec.c
 tests/unit/test_ppc_enc.c
+tests/unit/test_ppc_link.c
 tests/unit/test_rv_abi.c
 tests/unit/test_rv_c17.c
 tests/unit/test_rv_emit.c
