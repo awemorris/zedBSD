@@ -373,10 +373,14 @@ as their bring-up is not finished.
   WMM, HT on both bands and VHT on 5 GHz (160 MHz, two streams as the NVM
   allows, no beamformee, smallest A-MSDU) with the WLAN layer; receive
   block-ack sessions are not offered yet, so the WLAN layer declines the
-  access point's.  The link the association agrees is narrowed to the
-  width the channel's regulatory word allows (the country answer's under
-  the firmware's regulatory domain) and logged (`intel-wifi: wlan0 link
-  mode=`); the association stage then widens the channel context, sets
+  access point's.  The link the association agrees is narrowed until every
+  20 MHz channel it covers allows its width in the regulatory channel
+  words (the country answer's under the firmware's regulatory domain, else
+  the NVM's) and the regulatory domain allows that width at all, and
+  logged (`intel-wifi: wlan0 link mode=`, with the channel that lowered the
+  width; the regulatory line gives the country, the domain's capability
+  word and how many channels are active, passive, radar or indoor-only);
+  the association stage then widens the channel context, sets
   the link's QoS, EDCA and HT protection and the station's MIMO and
   A-MPDU limits, and adds the data queue.
 - **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  On the AX211
