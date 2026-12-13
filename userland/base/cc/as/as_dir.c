@@ -1504,9 +1504,8 @@ as_group_join(
 		return -1;
 	}
 
-	/* Adds the section to the members. */
+	/* Adds the section to the members; its flags already have the group flag from the 'G' of the directive. */
 	member->group = group_index;
-	member->flags |= ZC_SHF_GROUP;
 	group = zc_obj_section_at(ctx->obj, group_index);
 	zc_buf_put_endian(&group->data, section, 4, ctx->target->big_endian);
 	group->size = group->data.length;
