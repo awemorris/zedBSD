@@ -30,7 +30,8 @@
  * came back is reused only after every slot that was free before it; a
  * stale notice can match again only after its slot has been handed out
  * MT792X_TOKEN_GENERATION_LAST more times, each of those waiting for the
- * slots free ahead of it.  Pure.
+ * slots free ahead of it.  Every function returns EINVAL when a pointer
+ * argument is NULL (those returning a count return 0).  Pure.
  */
 
 #ifndef KERN_DRIVERS_MT792X_TOKEN_H
@@ -137,15 +138,16 @@ int drv_mt792x_token_slot(const struct mt792x_token_table *table,
 /*
  * Takes back the token a TX-free notice named.
  *
- * Checks, in this order: EINVAL for NULL; ERANGE when the number is one
- * this table never hands out (slot at or above count, generation 0 or above
- * MT792X_TOKEN_GENERATION_LAST, or a bit above the 15 bits); ENOENT when
- * the slot is not out (a duplicate notice after the slot came back);
- * ESTALE when the slot is out under another generation (a late notice for
- * an earlier hand-out: the frame now in the slot stays out).  On success it
- * clears the slot's mark before anything else, writes *owner, zeroes the
- * stored owner and puts the slot at the tail of the free queue; the slot's
- * generation is kept.  Returns 0.  On an error nothing changes.
+ * Checks, in this order: EINVAL for a NULL table or owner; ERANGE when the
+ * number is one this table never hands out (slot at or above count,
+ * generation 0 or above MT792X_TOKEN_GENERATION_LAST, or any bit set at or
+ * above bit MT792X_TOKEN_SLOT_BITS + MT792X_TOKEN_GENERATION_BITS);
+ * ENOENT when the slot is not out (a duplicate notice after the slot came
+ * back); ESTALE when the slot is out under another generation (a late
+ * notice for an earlier hand-out: the frame now in the slot stays out).  On
+ * success it clears the slot's mark before anything else, writes *owner,
+ * zeroes the stored owner and puts the slot at the tail of the free queue;
+ * the slot's generation is kept.  Returns 0.  On an error nothing changes.
  */
 int drv_mt792x_token_release(struct mt792x_token_table *table, uint16_t token,
 	struct mt792x_token_owner *owner);

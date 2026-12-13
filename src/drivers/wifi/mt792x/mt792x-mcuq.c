@@ -173,3 +173,41 @@ drv_mt792x_mcuq_reset(
 {
 	(void)controller;
 }
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It does nothing.
+ */
+void
+drv_mt792x_mcuq_start(
+	struct mt792x_controller *controller)
+{
+	(void)controller;
+}
+
+/*
+ * Stands in for the real definition until the module is written.
+ *
+ * It returns ENOSYS to say the operation is not available yet.
+ */
+int
+drv_mt792x_mcuq_wait_event(
+	struct mt792x_controller *controller,
+	enum mt792x_mcu_event_kind kind,
+	uint8_t eid,
+	uint64_t deadline_ticks,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	(void)controller;
+	(void)kind;
+	(void)eid;
+	(void)deadline_ticks;
+	(void)payload;
+	(void)capacity;
+	(void)length;
+
+	return ENOSYS;
+}

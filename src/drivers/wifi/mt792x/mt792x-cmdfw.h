@@ -23,8 +23,8 @@
  * An answer kind of NONE means only that the driver does not wait for an
  * answer.  The firmware may still send one: it acknowledges every EXT
  * command (the command header asks for it), and the transport drops such an
- * answer because the command's sequence number stays parked for
- * MT792X_MCU_SEQ_QUIET_MS (mt792x-hw.h, drv_mt792x_mcuq_send_async()).
+ * answer because the command's sequence number stays parked
+ * (mt792x-hw.h, sequence numbers).
  */
 
 #ifndef KERN_DRIVERS_MT792X_CMDFW_H
@@ -177,6 +177,10 @@ int drv_mt792x_cmd_efuse_read_parse(enum mt792x_gen gen, uint32_t offset,
  * for the firmware's acknowledgement of this EXT command; that answer
  * arrives with the command's sequence number and the transport drops it
  * (see above).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.c (mt76_connac_mcu_set_rts_thresh,
+ * mt76_connac2_mcu_fill_message).
  */
 int drv_mt792x_cmd_rts_threshold_build(enum mt792x_gen gen, uint32_t bytes,
 	uint8_t *out, size_t capacity, size_t *length,

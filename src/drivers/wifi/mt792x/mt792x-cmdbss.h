@@ -200,9 +200,14 @@ int drv_mt792x_cmd_sta_ba_build(enum mt792x_gen gen,
 /*
  * The EDCA command (connac2: CE SET_EDCA_PARMS; connac3: unified EDCA).
  * Contention windows are sent as 2^ecw - 1, TXOP in 32 us units.  Answer
- * kind NONE: the reference driver sends it without waiting, and a CE
- * command does not ask the firmware for an acknowledgement, so waiting for
- * an answer could end in the firmware limit.
+ * kind NONE: the reference driver sends it without waiting, and the
+ * header of a CE set command does not ask the firmware for an
+ * acknowledgement, so waiting for an answer could end in the firmware
+ * limit.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/mcu.c (mt7921_mcu_set_tx) and mt76_connac_mcu.c
+ * (mt76_connac2_mcu_fill_message).
  */
 int drv_mt792x_cmd_edca_build(enum mt792x_gen gen,
 	const struct mt792x_edca_info *info, uint8_t *out, size_t capacity,

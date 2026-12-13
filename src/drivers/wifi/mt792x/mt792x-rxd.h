@@ -82,6 +82,10 @@ struct mt792x_rxd_info {
  * RSSI still taken from group 3 (the reference driver reads the RCPIs from
  * word 6 of group 5 in that case).
  *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/mac.c (mt7921_mac_fill_rx) and mt792x_mac.c
+ * (mt792x_mac_init_band, group 5 cleared).
+ *
  * length is the packet's bytes (the ring descriptor's length).  The
  * descriptor's own length field is not trusted beyond length.  For a frame,
  * each present group is skipped by its size (connac2: group 4 and 1 four

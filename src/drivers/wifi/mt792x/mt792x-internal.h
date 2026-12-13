@@ -64,12 +64,14 @@
 /*
  * The MCU transport limits: async slots, queued unsolicited events, the
  * firmware's answer limit (only its expiry is fatal), and how long a
- * sequence number of a command without an answer stays unused.
+ * parked sequence number stays unused (the firmware limit, so a late
+ * answer is never taken for another command's; an answer frees it
+ * earlier).
  */
 #define MT792X_MCU_ASYNC_MAX 8U
 #define MT792X_MCU_EVENT_QUEUE_MAX 16U
 #define MT792X_MCU_TIMEOUT_MS 3000U
-#define MT792X_MCU_SEQ_QUIET_MS 500U
+#define MT792X_MCU_SEQ_QUIET_MS 3000U
 
 /* Whom an async command's answer is for (struct mt792x_mcu_async). */
 #define MT792X_MCU_PURPOSE_IGNORE 0U

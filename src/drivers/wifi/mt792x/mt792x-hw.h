@@ -144,22 +144,37 @@ int drv_mt792x_dma_tx_reclaim(struct mt792x_controller *controller,
  */
 
 /*
- * Sends one command and waits for its answer.  Sequence numbers still held
- * (an outstanding or orphaned command, or a quiet number) are skipped.
- * While waiting it services the rings itself by calling
- * drv_mt792x_txrx_poll() (interrupts may stay masked): events go to
- * drv_mt792x_mcuq_event(), which matches the answer or queues unsolicited
- * events (MT792X_MCU_EVENT_QUEUE_MAX, the oldest dropped and counted);
- * TX-free notices go to the tokens and their completions to the report
- * queue; frames are queued as reports.  Nothing is delivered to the WLAN
- * layer from here, and the queued events are not drained here.
+ * Sequence numbers.  A number is held by the waited command, an async slot,
+ * an orphan, or a parked number: a command sent with answer NONE, or an
+ * async slot of purpose IGNORE that expired, parks its number for
+ * MT792X_MCU_SEQ_QUIET_MS (the firmware limit) so a late answer is never
+ * taken for another command's.  An answer that arrives with a parked
+ * number frees it at once (the firmware has answered; nothing more comes).
+ * The choice of a number compares each parked number's end with the clock
+ * on the spot, so numbers come free without waiting for
+ * drv_mt792x_mcuq_expire().  ENOBUFS when all 15 are held; a caller that
+ * must send (the firmware start) runs drv_mt792x_txrx_poll(), waits briefly
+ * and tries again until its deadline.
+ *
+ * Sends one command and waits for its answer.  Held sequence numbers are
+ * skipped.  While waiting it services the rings itself by calling
+ * drv_mt792x_txrx_poll() (interrupts may stay masked), checks halted after
+ * every call (EIO when set), and waits between calls as the driver's
+ * microsecond wait does (spinning for short waits, yielding for long ones).
+ * Events go to drv_mt792x_mcuq_event(), which matches the answer or queues
+ * unsolicited events (MT792X_MCU_EVENT_QUEUE_MAX, the oldest dropped and
+ * counted); TX-free notices go to the tokens and their completions to the
+ * report queue; frames are queued as reports.  Nothing is delivered to the
+ * WLAN layer from here, and the queued events are not drained here.
  * On the answer: the payload is copied to answer (truncated to capacity),
  * *status holds the answer's status (0 for payload answers), returns 0.
  * When deadline_ticks (the caller's, e.g. a radio method's) passes first:
  * EINPROGRESS; the command is parked as an orphan async slot until its
  * answer (dropped) or the firmware limit; not fatal.  When the firmware
- * limit (MT792X_MCU_TIMEOUT_MS from the send) passes: ETIMEDOUT and
- * MT792X_FATAL_COMMAND_TIMEOUT is latched.  EIO immediately when halted;
+ * limit (MT792X_MCU_TIMEOUT_MS from the send) passes: ETIMEDOUT, and
+ * MT792X_FATAL_COMMAND_TIMEOUT is latched only when the controller is
+ * RUNNING (during the firmware start the caller fails the open instead and
+ * nothing is latched).  EIO immediately when halted;
  * EBUSY when a waited command is already outstanding; ENOBUFS when no
  * sequence number is free.  answer may be NULL.
  */
@@ -172,12 +187,12 @@ int drv_mt792x_mcuq_send_wait(struct mt792x_controller *controller,
  * than NONE takes an async slot with purpose and tid until its answer (given
  * to drv_mt792x_radio_async_done() unless the purpose is IGNORE) or the
  * firmware limit (fatal, except for purpose IGNORE: see
- * drv_mt792x_mcuq_expire()).  A command with answer NONE takes no slot; its
- * sequence number stays unused for MT792X_MCU_SEQ_QUIET_MS, and an answer
- * that arrives with a parked number (the firmware acknowledges EXT commands
- * even when the driver does not wait) is dropped and counted, not treated
- * as unmatched.  EIO when halted; ENOBUFS when the slots or sequence
- * numbers are exhausted.
+ * drv_mt792x_mcuq_expire()).  A command with answer NONE takes no slot and
+ * parks its sequence number (see above); an answer that arrives with a
+ * parked number (the firmware acknowledges EXT commands even when the
+ * driver does not wait) is dropped and counted, not treated as unmatched.
+ * EIO when halted; ENOBUFS when the slots or sequence numbers are
+ * exhausted.
  */
 int drv_mt792x_mcuq_send_async(struct mt792x_controller *controller,
 	const struct mt792x_mcu_command *command, const uint8_t *payload,
@@ -189,10 +204,14 @@ int drv_mt792x_mcuq_send_async(struct mt792x_controller *controller,
 int drv_mt792x_mcuq_scatter(struct mt792x_controller *controller,
 	const uint8_t *bytes, size_t length, uint64_t deadline_ticks);
 /*
- * Hands one event packet from a receive ring to the transport: an answer is
- * matched by sequence number to the waited command, an async slot, an
- * orphan or a parked number (dropped and counted when nothing matches); an
- * unsolicited event is always queued, never handed to the radio here.
+ * Hands one event packet from a receive ring to the transport.  An answer
+ * is matched by sequence number to the waited command, an async slot (the
+ * slot is freed first, then drv_mt792x_radio_async_done() is called unless
+ * the purpose is IGNORE), an orphan or a parked number (dropped and
+ * counted when nothing matches).  A core dump event latches
+ * MT792X_FATAL_COREDUMP at once when the controller is RUNNING (it is not
+ * queued).  Every other unsolicited event is queued, never handed to
+ * drv_mt792x_radio_event() here.
  */
 void drv_mt792x_mcuq_event(struct mt792x_controller *controller,
 	const uint8_t *packet, size_t length);
@@ -205,9 +224,12 @@ void drv_mt792x_mcuq_drain_events(struct mt792x_controller *controller);
 /*
  * Expires async slots at the firmware limit: ETIMEDOUT (and the fatal
  * latch) when one passed it.  A slot of purpose IGNORE that passed the
- * limit is only freed and counted (one log line per second): the reference
- * driver sends those commands without waiting, so a missing answer is not
- * taken as a dead firmware.
+ * limit is only freed, its number parked, and counted (one log line per
+ * second): the reference driver sends those commands without waiting, so a
+ * missing answer is not taken as a dead firmware.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7921/mcu.c (mt7921_mcu_set_roc sends without waiting).
  */
 int drv_mt792x_mcuq_expire(struct mt792x_controller *controller,
 	uint64_t now_ticks);
@@ -215,8 +237,32 @@ int drv_mt792x_mcuq_expire(struct mt792x_controller *controller,
 int drv_mt792x_mcuq_busy(const struct mt792x_controller *controller);
 /* From now on every send fails with EIO at once (the firmware is dead). */
 void drv_mt792x_mcuq_halt(struct mt792x_controller *controller);
-/* Forgets every wait, slot, number and queued event; clears halted. */
+/*
+ * Forgets every wait, slot, number and queued event.  halted is left as it
+ * is: after a fatal latch, sends keep failing until the next firmware epoch
+ * starts (drv_mt792x_mcuq_start()).
+ */
 void drv_mt792x_mcuq_reset(struct mt792x_controller *controller);
+/*
+ * Starts a firmware epoch's transport: forgets as drv_mt792x_mcuq_reset()
+ * does and clears halted.  Only drv_mt792x_fwload_run() calls it, at its
+ * start and before its one retry.
+ */
+void drv_mt792x_mcuq_start(struct mt792x_controller *controller);
+/*
+ * Waits inside a radio method for one unsolicited event of the given kind
+ * and identifier (for example the unified ROC-granted event): services the
+ * rings as drv_mt792x_mcuq_send_wait() does, and takes the oldest queued
+ * event that matches out of the queue (other events stay queued, in order,
+ * for the poll).  It does not call drv_mt792x_radio_event().  Returns 0
+ * with the event's payload copied to payload (truncated to capacity) and
+ * *length; ETIMEDOUT when deadline_ticks passes first (not fatal); EIO
+ * when halted; EINVAL for NULL.  The caller checks the payload (for example
+ * the ROC token) and calls again when it is not the one it waits for.
+ */
+int drv_mt792x_mcuq_wait_event(struct mt792x_controller *controller,
+	enum mt792x_mcu_event_kind kind, uint8_t eid, uint64_t deadline_ticks,
+	uint8_t *payload, size_t capacity, size_t *length);
 
 /*
  * mt792x-fwimage.c: firmware files.
@@ -275,9 +321,15 @@ int drv_mt792x_txrx_send(struct mt792x_controller *controller,
  * transport (drv_mt792x_mcuq_event()), TX-free notices to the tokens.  A
  * notice entry whose token the table refuses (ERANGE, ENOENT or ESTALE from
  * drv_mt792x_token_release()) frees and reports nothing; it is counted by
- * reason and logged at most once per second.  Stops early when the report queue has no frame slot.  Called by the poll
- * and by drv_mt792x_mcuq_send_wait() while it waits.  Returns the packets
- * handled.
+ * reason and logged at most once per second.  The event rings are
+ * serviced first and never stop for a missing frame slot (a frame met on
+ * an event ring with no free slot is dropped and counted).  On a data ring
+ * a frame with no free slot stops that ring only, leaving the frame for a
+ * later call.  A completion report never lacks an entry (the report queue
+ * holds more entries than tokens, frame slots and one link loss together);
+ * if it ever does, the completion is counted and logged.  Called by the
+ * poll and by drv_mt792x_mcuq_send_wait() while it waits.  Returns the
+ * packets handled.
  */
 unsigned drv_mt792x_txrx_poll(struct mt792x_controller *controller,
 	unsigned budget);
@@ -316,12 +368,21 @@ extern const struct wlan_radio_ops drv_mt792x_radio_ops;
  */
 void drv_mt792x_radio_event(struct mt792x_controller *controller,
 	const struct mt792x_mcu_event *event);
-/* The answer (or ETIMEDOUT/EIO) of an async command. */
+/*
+ * The answer (or ETIMEDOUT/EIO) of an async command.  May run inside
+ * drv_mt792x_mcuq_send_wait() (through the ring service) and so inside
+ * any radio method: it sends no command and only updates the connection
+ * copy and makes latching reports.  A block-ack operation sends its two
+ * commands from the radio method, the first with purpose IGNORE and only
+ * the second with the purpose that reports (RX_BA, TX_BA_ON, TX_BA_OFF).
+ */
 void drv_mt792x_radio_async_done(struct mt792x_controller *controller,
 	const struct mt792x_mcu_async *slot, int error, int32_t status);
 /*
  * A transmit completion of a TID with a block-ack preparation pending:
- * reports PREPARED when the TID's last token came back.
+ * reports PREPARED when the TID's last token came back.  Runs inside the
+ * ring service like drv_mt792x_radio_async_done() and likewise sends no
+ * command.
  */
 void drv_mt792x_radio_tid_drained(struct mt792x_controller *controller,
 	uint8_t tid);
@@ -335,7 +396,9 @@ void drv_mt792x_radio_forget(struct mt792x_controller *controller);
 /*
  * Records the first fatal cause, halts the transport and schedules the
  * poll (net_device_schedule_poll) so the recovery runs even when the chip
- * raises no interrupt.  Lock held.
+ * raises no interrupt.  Only while the controller is RUNNING: in any other
+ * state it does nothing (the firmware start reports its own failure).
+ * Lock held.
  */
 void drv_mt792x_recover_latch(struct mt792x_controller *controller,
 	enum mt792x_fatal cause, int detail);
