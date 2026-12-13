@@ -591,9 +591,10 @@ test_refused(void)
 	check_refused(&zc_target_ppc32, LK_OUTPUT_EXEC, ZC_R_PPC_RELATIVE, 0, 0, 0, "dynamic linker");
 	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_RELATIVE, 0, 0, 0, "dynamic linker");
 
-	/* A 32-bit field at the last two bytes of the section reaches past its end. */
+	/* A 32-bit field at the last two bytes of the section reaches past its end, and so does a 64-bit field at the last four. */
 	check_refused(&zc_target_ppc32, LK_OUTPUT_EXEC, ZC_R_PPC_ADDR32, 0, TEXT_SIZE_32 - 2U, 0, "extends past the end");
 	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_ADDR32, 2, TEXT_SIZE_32 - 2U, 0, "extends past the end");
+	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_ADDR64, 2, TEXT_SIZE_32 - 4U, 0, "extends past the end");
 
 	/* The outputs that need dynamic relocations are not made yet, even for a relocation that needs nothing. */
 	check_refused(&zc_target_ppc32, LK_OUTPUT_PIE, ZC_R_PPC_REL32, 0, 0, 0, "dynamic ppc32 output");
