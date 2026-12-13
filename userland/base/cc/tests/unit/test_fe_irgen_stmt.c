@@ -733,14 +733,14 @@ test_irgen_old_style(void)
 	CHECK_I64(status, -1);
 	fe_test_close(&unit);
 
-	/* A standard that is not supported yet (C17) is refused, not read as C90. */
+	/* C17 is translated, not refused. */
 	status = fe_test_open(&unit, "x86_64", "int main(void) { return 0; }", 0);
 	CHECK_I64(status, 0);
 	if (status == 0) {
 		unit.options.standard = FE_STD_C17;
 		status = fe_test_compile(&unit);
-		CHECK_I64(status, -1);
-		CHECK_I64(fe_test_diag_contains(&unit, "only ISO C90"), 1);
+		CHECK_I64(status, 0);
+		CHECK_U64(fe_test_error_count(&unit), 0);
 	}
 
 	fe_test_close(&unit);

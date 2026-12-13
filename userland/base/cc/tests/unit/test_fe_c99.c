@@ -623,6 +623,7 @@ test_c99_ucn_identifiers(void)
 	struct fe_token token;
 	struct fe_token second;
 	struct fe_token third;
+	uint32_t index;
 	int status;
 
 	/* caf followed by the two UTF-8 bytes of U+00E9, and the upper-case spelling of the digits names the same object. */
@@ -673,6 +674,34 @@ test_c99_ucn_identifiers(void)
 		fe_test_parse(&unit);
 		CHECK_U64(fe_test_error_count(&unit), 0);
 		check_symbol_exists(&unit, "a$");
+		fe_test_close(&unit);
+	}
+
+	/* The external name in the module is the UTF-8 spelling whichever name wrote it, so objects link with other compilers' (definition). */
+	status = open_unit(&unit, "int \\u00e9clair = 1;\nextern int \\U000000E9clair;\nint f(void) { return \\U000000e9clair + \\u00E9clair; }\n", 0, FE_STD_C99);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		index = ir_symbol_find(&unit.module, "\xc3\xa9" "clair");
+		CHECK(index != IR_NONE);
+		if (index != IR_NONE)
+			CHECK_I64(ir_symbol_at(&unit.module, index)->defined, 1);
+		CHECK(ir_symbol_find(&unit.module, "\\u00e9clair") == IR_NONE);
+		CHECK(ir_symbol_find(&unit.module, "\\u00E9clair") == IR_NONE);
+		fe_test_close(&unit);
+	}
+
+	/* The same name for a declaration only (a reference to another unit's object). */
+	status = open_unit(&unit, "extern int \\U000000E9clair;\nint f(void) { return \\u00e9clair; }\n", 0, FE_STD_C99);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		index = ir_symbol_find(&unit.module, "\xc3\xa9" "clair");
+		CHECK(index != IR_NONE);
+		if (index != IR_NONE)
+			CHECK_I64(ir_symbol_at(&unit.module, index)->defined, 0);
 		fe_test_close(&unit);
 	}
 }
@@ -982,7 +1011,7 @@ test_c99_implicit_function_error(void)
 }
 
 /*
- * Checks that the front end translates C99 and still refuses C17.
+ * Checks that the front end translates C99 and C17.
  */
 static void
 test_c99_translate_gate(void)
@@ -1007,13 +1036,13 @@ test_c99_translate_gate(void)
 		fe_test_close(&unit);
 	}
 
-	/* C17 is not translated yet. */
+	/* A C17 unit is translated as well. */
 	status = open_unit(&unit, "int main(void) { return 0; }\n", 0, FE_STD_C17);
 	if (status == 0) {
 		status = fe_test_compile(&unit);
-		CHECK_I64(status, -1);
-		CHECK_U64(fe_test_error_count(&unit), 1);
-		CHECK(fe_test_diag_contains(&unit, "only ISO C90 and C99 can be translated") != 0);
+		CHECK_I64(status, 0);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		CHECK(fe_test_diag_contains(&unit, "can be translated") == 0);
 		fe_test_close(&unit);
 	}
 }

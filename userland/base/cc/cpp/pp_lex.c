@@ -117,6 +117,7 @@ static size_t scan_ucn(struct pp_state *pp, struct pp_source *source, size_t pos
 static size_t scan_encoding_prefix(const char *text, size_t position);
 static size_t ucn_length(const char *text, size_t position);
 static int hex_digit_value(int character);
+static const char *intern_identifier(struct pp_state *pp, const char *text, size_t length, size_t *interned_length);
 static size_t newline_length(const char *text, size_t length, size_t position);
 static size_t clean_text(struct pp_state *pp, struct pp_source *source, const char *text, size_t length, int *ends_in_splice);
 static size_t find_comment_end(const char *text, size_t length, size_t from);
@@ -873,6 +874,91 @@ ucn_length(
 }
 
 /*
+ * Interns the spelling of an identifier, with each universal character name
+ * in it written in one form, and sets *interned_length to the length of that
+ * spelling.
+ *
+ * An identifier is the same identifier whichever name designates its
+ * characters, so \u00e9, \u00E9 and \U000000e9 must find the same macro.
+ * The form is \u and four upper-case digits for a value up to FFFF, \U and
+ * eight upper-case digits above.  A spelling without a backslash is interned
+ * as it is.
+ *
+ * Values referenced: C99 6.4.3 paragraph 2 (\UXXXXXXXX and \uXXXX designate
+ * the character whose short identifier is the digits), C99 6.4.2.1.
+ */
+static const char *
+intern_identifier(
+	struct pp_state *pp,
+	const char *text,
+	size_t length,
+	size_t *interned_length)
+{
+	static const char digits[] = "0123456789ABCDEF";
+	struct zc_buf converted;
+	const char *interned;
+	unsigned long value;
+	size_t name;
+	size_t index;
+	size_t count;
+	int shift;
+
+	*interned_length = length;
+
+	/* An identifier without a universal character name keeps its spelling. */
+	if (memchr(text, '\\', length) == NULL)
+		return pp_intern(pp, text, length);
+
+	/* Rewrites each name in the one form; the scanner put only whole names in the identifier. */
+	zc_buf_init(&converted);
+	index = 0;
+	while (index < length) {
+		name = 0;
+		if (text[index] == '\\') {
+			if (index + 1 < length && text[index + 1] == 'u')
+				name = 6;
+			else if (index + 1 < length && text[index + 1] == 'U')
+				name = 10;
+		}
+
+		if (name == 0 || index + name > length) {
+			zc_buf_putc(&converted, (unsigned char)text[index]);
+			index++;
+			continue;
+		}
+
+		/* Reads the value of the name. */
+		value = 0;
+		for (count = 2; count < name; count++)
+			value = value * 16 + (unsigned long)hex_digit_value((unsigned char)text[index + count]);
+
+		/* Writes the short form for a value that fits four digits, the long form otherwise. */
+		zc_buf_putc(&converted, '\\');
+		if (value <= 0xFFFFUL) {
+			zc_buf_putc(&converted, 'u');
+			shift = 12;
+		} else {
+			zc_buf_putc(&converted, 'U');
+			shift = 28;
+		}
+		while (shift >= 0) {
+			zc_buf_putc(&converted, (unsigned char)digits[(value >> shift) & 0xFUL]);
+			shift -= 4;
+		}
+
+		index += name;
+	}
+
+	/* Interns the rewritten spelling. */
+	interned = pp_intern(pp, (const char *)converted.data, converted.length);
+	*interned_length = converted.length;
+	zc_buf_free(&converted);
+
+	/* Succeeded: the spelling in the one form. */
+	return interned;
+}
+
+/*
  * Reads a \u or \U universal character name and checks its value.
  *
  * Returns the position after the name.  Text that is not a well-formed name
@@ -1362,8 +1448,11 @@ lex_next(
 
 	/* Fills the token with its kind, spelling, place and origin. */
 	token->kind = kind;
-	token->spelling = pp_intern(pp, source->text + start, end - start);
 	token->length = end - start;
+	if (kind == PP_TOKEN_IDENTIFIER)
+		token->spelling = intern_identifier(pp, source->text + start, end - start, &token->length);
+	else
+		token->spelling = pp_intern(pp, source->text + start, end - start);
 	token->loc = pp_source_loc(source, start);
 	token->flags = flags;
 	token->hide_set = 0;

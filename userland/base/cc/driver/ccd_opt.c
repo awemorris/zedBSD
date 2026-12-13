@@ -498,10 +498,6 @@ ccd_finish_options(
 	if (options->mode == CCD_MODE_LINK && options->link_kind == CCD_LINK_SHARED && options->output == NULL)
 		zc_error(diag, NULL, "a shared object needs a name: give -o");
 
-	/* The front end translates C89 and C99; C17 is not supported yet. */
-	if (options->standard == PP_STD_C17)
-		zc_error(diag, NULL, "this standard is not supported yet: only C89 and C99 are");
-
 	/* The translation date the build asks for. */
 	status = read_source_epoch(options);
 	if (status != 0)
@@ -898,6 +894,17 @@ apply_flag(
 		options->no_default_libraries = 1;
 		break;
 	case FLAG_ANSI:
+		/* -ansi names C90, which c99 and c17 do not translate (the same reason -std=c89 is refused there). */
+		if (options->utility == CCD_UTILITY_C99) {
+			zc_error(diag, NULL, "-ansi is not accepted by c99: it selects C90");
+			return -1;
+		}
+
+		if (options->utility == CCD_UTILITY_C17) {
+			zc_error(diag, NULL, "-ansi is not accepted by c17: it selects C90");
+			return -1;
+		}
+
 		options->standard = PP_STD_C89;
 		break;
 	case FLAG_PEDANTIC:

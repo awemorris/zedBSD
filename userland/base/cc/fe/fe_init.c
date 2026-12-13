@@ -733,6 +733,7 @@ init_char_array(
 	uint64_t element_size;
 	uint64_t copied;
 	int is_narrow_element;
+	int matches;
 	int is_whole;
 
 	literal = string->string;
@@ -743,24 +744,29 @@ init_char_array(
 	element = type->base;
 	loc = string->loc;
 
-	/* The literal must be narrow for a character array and wide for an array of wchar_t. */
+	/* The literal must be narrow for a character array, and have the prefix of the element type otherwise (C17 6.7.9p14, p15). */
 	is_narrow_element = 0;
 	if (element->kind == FE_TY_CHAR || element->kind == FE_TY_SCHAR || element->kind == FE_TY_UCHAR)
 		is_narrow_element = 1;
 
-	if (literal->char_kind != FE_CHAR_PLAIN && literal->char_kind != FE_CHAR_WIDE) {
-		zc_error(ctx->diag, &loc, "this kind of string literal is not supported in this language version");
-		return -1;
-	}
-
-	if (is_narrow_element != 0 && literal->wide != 0) {
+	if (is_narrow_element != 0 && literal->char_kind != FE_CHAR_PLAIN && literal->char_kind != FE_CHAR_UTF8) {
 		zc_error(ctx->diag, &loc, "a wide string literal cannot initialize an array of char");
 		return -1;
 	}
 
-	if (is_narrow_element == 0 && literal->wide == 0) {
-		zc_error(ctx->diag, &loc, "a narrow string literal cannot initialize an array of wide characters");
-		return -1;
+	if (is_narrow_element == 0) {
+		matches = 0;
+		if (literal->char_kind == FE_CHAR_WIDE)
+			matches = fe_type_compatible_unqualified(element, ctx->wchar_type);
+		else if (literal->char_kind == FE_CHAR_UTF16)
+			matches = fe_type_compatible_unqualified(element, ctx->basic[FE_TY_USHORT]);
+		else if (literal->char_kind == FE_CHAR_UTF32)
+			matches = fe_type_compatible_unqualified(element, ctx->basic[FE_TY_UINT]);
+
+		if (matches == 0) {
+			zc_error(ctx->diag, &loc, "the string literal does not have the prefix of the element type of the array");
+			return -1;
+		}
 	}
 
 	/* How many elements of the literal the array takes. */
@@ -814,10 +820,20 @@ is_char_array(
 	if (element->kind == FE_TY_CHAR || element->kind == FE_TY_SCHAR || element->kind == FE_TY_UCHAR)
 		return 1;
 
-	/* The type of wchar_t takes wide ones. */
+	/* The type of wchar_t takes wide ones, char16_t and char32_t the u and U ones. */
 	is_wide = fe_type_compatible_unqualified(element, ctx->wchar_type);
 	if (is_wide != 0)
 		return 1;
+
+	if (ctx->options->standard != FE_STD_C89) {
+		is_wide = fe_type_compatible_unqualified(element, ctx->basic[FE_TY_USHORT]);
+		if (is_wide != 0)
+			return 1;
+
+		is_wide = fe_type_compatible_unqualified(element, ctx->basic[FE_TY_UINT]);
+		if (is_wide != 0)
+			return 1;
+	}
 
 	/* Any other element type takes no literal. */
 	return 0;
