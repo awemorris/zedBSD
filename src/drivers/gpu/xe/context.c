@@ -27,6 +27,7 @@
  */
 
 #include "xe.h"
+#include "regs.h"
 #include <drivers/gpu/gpu.h>
 #include <kern/clock.h>
 #include <kern/device-io.h>
@@ -56,6 +57,8 @@ static struct xe_context *xe_context_lookup_locked(struct xe_gt *gt, uint32_t id
 static void xe_context_scheduling_done(struct xe_gt *gt, const uint32_t *payload, unsigned words);
 static void xe_context_deregister_done(struct xe_gt *gt, const uint32_t *payload, unsigned words);
 static void xe_context_reset(struct xe_gt *gt, const uint32_t *payload, unsigned words);
+static void xe_context_memory_error(struct xe_gt *gt, const uint32_t *payload, unsigned words);
+static void xe_context_report_fault(struct xe_gt *gt, struct xe_engine *engine, uint32_t id, uint32_t type);
 static void xe_context_unlink_locked(struct xe_context *context);
 
 /*
@@ -737,6 +740,14 @@ drv_xe_submission_event(
 	case XE_GUC_EVENT_CONTEXT_RESET:
 		/* The GuC reset an engine under a context. */
 		xe_context_reset(gt, payload, words);
+		break;
+	case XE_GUC_EVENT_MEMORY_CAT_ERROR:
+		/* The hardware faulted on memory under a context. */
+		xe_context_memory_error(gt, payload, words);
+		break;
+	case XE_GUC_EVENT_STATE_CAPTURE:
+		/* The GuC captured an engine's registers; no capture list is read, so it is only counted. */
+		gt->submission.state_captures++;
 		break;
 	case XE_GUC_EVENT_ENGINE_FAILURE:
 		/* The GuC could not reset an engine; only a GT reset recovers. */
@@ -1551,6 +1562,7 @@ xe_context_reset(
 	struct xe_submission *submission;
 	struct xe_context *context;
 	unsigned count;
+	unsigned faults;
 	unsigned long enabled;
 
 	submission = &gt->submission;
@@ -1566,11 +1578,13 @@ xe_context_reset(
 	enabled = spin_lock_irqsave(&submission->state_lock);
 
 	count = 0U;
+	faults = 0U;
 	context = xe_context_lookup_locked(gt, payload[0]);
 	if (context != NULL) {
 		if (context->error == 0)
 			context->error = EIO;
 
+		faults = context->memory_errors;
 		count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, EIO);
 	}
 
@@ -1585,8 +1599,183 @@ xe_context_reset(
 		return;
 	}
 
-	kern_logf("xe: %s GT: the GuC reset %s under context %u\n", gt->name, context->engine->info->name, (unsigned)payload[0]);
+	kern_logf("xe: %s GT: the GuC reset %s under context %u (%u memory faults)\n",
+	    gt->name,
+	    context->engine->info->name,
+	    (unsigned)payload[0],
+	    faults);
 	xe_context_finish(finished, errors, count);
+}
+
+/*
+ * Fails a context the hardware faulted on memory under, as a reset does:
+ * its unfinished jobs end with EIO and it takes no more work.  The first
+ * fault of a context also logs the engine's registers, which say what the
+ * engine fetched or touched; later faults of the same context are only
+ * counted, as the hardware repeats the fault until the context is gone.
+ * A report that names no known context is logged once and counted.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_submit.c
+ * (xe_guc_exec_queue_memory_cat_error_handler()).
+ */
+static void
+xe_context_memory_error(
+	struct xe_gt *gt,
+	const uint32_t *payload,
+	unsigned words)
+{
+	struct drv_gpu_completion *finished[XE_CONTEXT_JOBS];
+	int errors[XE_CONTEXT_JOBS];
+	struct xe_submission *submission;
+	struct xe_context *context;
+	struct xe_engine *engine;
+	uint32_t type;
+	unsigned count;
+	unsigned first;
+	unsigned long enabled;
+
+	submission = &gt->submission;
+
+	/* The report names the context, and may give the fault's type. */
+	if (words == 0U || words > 2U) {
+		submission->strays++;
+		kern_logf("xe: %s GT: memory fault report of %u words\n", gt->name, words);
+		return;
+	}
+
+	type = XE_GUC_CAT_ERR_TYPE_INVALID;
+	if (words == 2U)
+		type = payload[1];
+
+	/* The GuC could not tell which context faulted: counted, and logged once. */
+	if (payload[0] == XE_GUC_ID_UNKNOWN) {
+		enabled = spin_lock_irqsave(&submission->state_lock);
+
+		first = (submission->memory_unknown == 0U);
+		submission->memory_unknown++;
+
+		spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+		if (first != 0U)
+			kern_logf("xe: %s GT: the GPU faulted on memory under no known context (type 0x%x)\n", gt->name, (unsigned)type);
+		return;
+	}
+
+	/* Counts the fault against its context. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	engine = NULL;
+	first = 0U;
+	context = xe_context_lookup_locked(gt, payload[0]);
+	if (context != NULL) {
+		engine = context->engine;
+		context->memory_errors++;
+		first = (context->memory_errors == 1U);
+	}
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+	/* A report for no context. */
+	if (context == NULL) {
+		submission->strays++;
+		kern_logf("xe: %s GT: memory fault reported for unknown context %u\n", gt->name, (unsigned)payload[0]);
+		return;
+	}
+
+	/* Later faults of the context are only counted; the first failed it. */
+	if (first == 0U)
+		return;
+
+	/* The first fault of the context leaves the engine's registers in the log. */
+	xe_context_report_fault(gt, engine, payload[0], type);
+
+	/* Fails the context if it is still the one the report named, and ends its jobs. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	count = 0U;
+	if (xe_context_lookup_locked(gt, payload[0]) == context) {
+		if (context->error == 0)
+			context->error = EIO;
+
+		count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, EIO);
+	}
+
+	waitq_wake_all(&submission->state_queue);
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+	xe_context_finish(finished, errors, count);
+}
+
+/*
+ * Logs one line of an engine's registers after a memory fault: where the
+ * engine was (the active head, the batch buffer's address), the address
+ * its command streamer faulted on, the instruction it stopped at, which
+ * units were done, the engine's error identity and status, and the ring's
+ * head and tail.  The engine's domain is woken to read them.
+ */
+static void
+xe_context_report_fault(
+	struct xe_gt *gt,
+	struct xe_engine *engine,
+	uint32_t id,
+	uint32_t type)
+{
+	uint32_t base;
+	uint64_t acthd;
+	uint64_t bbaddr;
+	uint64_t fadd;
+	uint32_t ipehr;
+	uint32_t instdone;
+	uint32_t eir;
+	uint32_t esr;
+	uint32_t head;
+	uint32_t tail;
+	int error;
+
+	base = engine->info->mmio_base;
+
+	/* The registers are read with the engine's domain awake. */
+	error = drv_xe_gt_wake(gt, engine->domain);
+	if (error != 0) {
+		kern_logf("xe: %s GT: memory fault under context %u on %s (type 0x%x): the engine's registers were not read: %d\n",
+		    gt->name,
+		    (unsigned)id,
+		    engine->info->name,
+		    (unsigned)type,
+		    error);
+		return;
+	}
+
+	acthd = ((uint64_t)drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_ACTHD_HIGH) << 32) |
+		drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_ACTHD);
+	bbaddr = ((uint64_t)drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_BBADDR_HIGH) << 32) |
+		drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_BBADDR);
+	fadd = ((uint64_t)drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_DMA_FADD_HIGH) << 32) |
+		drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_DMA_FADD);
+	ipehr = drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_IPEHR);
+	instdone = drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_INSTDONE);
+	eir = drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_EIR);
+	esr = drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_ESR);
+	head = drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_HEAD);
+	tail = drv_xe_mmio_read32(&gt->mmio, base + XE_ENGINE_TAIL);
+
+	drv_xe_gt_sleep(gt, engine->domain);
+
+	kern_logf("xe: %s GT: memory fault under context %u on %s (type 0x%x): acthd 0x%llx bbaddr 0x%llx fadd 0x%llx ipehr 0x%08x instdone 0x%08x eir 0x%08x esr 0x%08x head 0x%x tail 0x%x\n",
+	    gt->name,
+	    (unsigned)id,
+	    engine->info->name,
+	    (unsigned)type,
+	    (unsigned long long)acthd,
+	    (unsigned long long)bbaddr,
+	    (unsigned long long)fadd,
+	    (unsigned)ipehr,
+	    (unsigned)instdone,
+	    (unsigned)eir,
+	    (unsigned)esr,
+	    (unsigned)head,
+	    (unsigned)tail);
 }
 
 /* Takes a context off its engine's list; the caller holds the state lock. */

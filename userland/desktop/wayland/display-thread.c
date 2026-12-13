@@ -47,7 +47,7 @@
 #include "cursor-thread.h"
 #include "extras.h"
 
-#include "userland/desktop/libkeiland-backend/keiland-backend-display.h"
+#include "userland/desktop/wayland/backend/keiland-backend-display.h"
 
 #include <errno.h>
 #include <stdio.h>

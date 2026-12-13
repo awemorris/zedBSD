@@ -19,7 +19,7 @@
 #ifndef KWL_NETWORK_INFO_H
 #define KWL_NETWORK_INFO_H
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <stddef.h>
 #include <stdint.h>

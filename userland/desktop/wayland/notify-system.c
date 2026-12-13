@@ -18,7 +18,7 @@
 #include "kwl.h"
 #include "notify.h"
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <keiland/keiland.h>
 

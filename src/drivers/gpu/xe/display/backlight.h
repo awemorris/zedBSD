@@ -31,6 +31,7 @@ struct xe_device;
 #define XE_LIGHT_NONE			0
 #define XE_LIGHT_PWM			1
 #define XE_LIGHT_AUX			2
+#define XE_LIGHT_INTEL			3
 
 /*
  * The VBT's description of the panel's light: whether it names a PWM
@@ -103,6 +104,18 @@ drv_xe_vbt_light(
 	const uint8_t *vbt,
 	size_t size,
 	struct xe_vbt_light *light);
+
+/*
+ * Reads the luminance range in nits from an EDID's HDR static metadata
+ * (the base block and its extensions, length bytes in all).  Returns 0
+ * with the range, or ENOENT when the EDID has none.
+ */
+int
+drv_xe_edid_luminance(
+	const uint8_t *edid,
+	size_t length,
+	uint32_t *min_nits,
+	uint32_t *max_nits);
 
 /* Reports the PWM duty for a percentage between the least duty and the period. */
 uint32_t

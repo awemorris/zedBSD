@@ -159,7 +159,7 @@ zc_elf_write_rel(
 		memset(&sym, 0, sizeof(sym));
 		sym.name = add_string(&strtab, symbol->name);
 		sym.info = (unsigned char)((symbol->binding << 4) | (symbol->type & 0xf));
-		sym.other = (unsigned char)(symbol->visibility & 3);
+		sym.other = (unsigned char)((symbol->visibility & 3) | (symbol->other & 0xfc));
 		sym.shndx = (uint16_t)symbol->section;
 		sym.value = symbol->value;
 		sym.size = symbol->size;

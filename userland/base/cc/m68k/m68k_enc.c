@@ -1106,7 +1106,9 @@ m68k_as_modifier(
 }
 
 /*
- * Handles the directives of this target: none, so every directive is the core's.
+ * Handles the directives of this target: .even, which pads the current section with a zero byte to a
+ * multiple of two (the padding is zero in code too: a no-op word would not fit one byte).  Every other
+ * directive is the core's.
  */
 int
 m68k_as_directive(
@@ -1114,13 +1116,31 @@ m68k_as_directive(
 	const char *name,
 	struct as_lexer *lex)
 {
-	/* Nothing of the statement is read. */
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(name);
+	struct zc_obj_section *section;
+	unsigned char zero;
+	int different;
+
+	/* The statement takes no operand; the core reports any that is left. */
 	ZC_UNUSED_PARAMETER(lex);
 
-	/* 0 means the name is not a directive of this target. */
-	return 0;
+	/* Any other name is not a directive of this target. */
+	different = strcmp(name, "even");
+	if (different != 0)
+		return 0;
+
+	/* The section as a whole must be at least as aligned as the padding. */
+	section = zc_obj_section_at(ctx->obj, ctx->current);
+	if (section->align < 2)
+		section->align = 2;
+
+	/* An odd offset takes one zero byte to reach the next even one. */
+	if ((as_offset(ctx) & 1U) != 0) {
+		zero = 0;
+		as_emit_bytes(ctx, &zero, 1);
+	}
+
+	/* 1 means the statement was handled. */
+	return 1;
 }
 
 /*

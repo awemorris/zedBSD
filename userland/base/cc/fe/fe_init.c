@@ -8,10 +8,14 @@
 /*
  * Initializers (C90 6.5.7): brace elision, string literals for character
  * arrays, unions, bit-fields, the zero rest of an aggregate, and the static
- * data image with pointer relocations.
+ * data image with pointer relocations.  Designations (C99 6.7.8) choose the
+ * element or member an initializer is for.
  *
  * An initializer is flattened into scalar stores in offset order, which
- * serves both the static image and the stores of an automatic object.
+ * serves both the static image and the stores of an automatic object.  A
+ * designation that names a subobject again drops the stores written for it
+ * before, so the flattened stores never hold two values for one byte, except
+ * where a later store of the same size follows an earlier one in list order.
  */
 
 #include <string.h>
@@ -27,8 +31,11 @@
 /* How deep initializer lists may nest before the initializer is refused. */
 #define INIT_DEPTH_LIMIT 64
 
-static int init_object(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int braced, int is_static, int depth);
-static int init_aggregate_list(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int is_static, int depth, int elided);
+/* How many steps one designation may have before it is refused. */
+#define DESIGNATOR_LIMIT 32
+
+static int init_object(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int braced, int is_static, int depth, const struct fe_init_designator *steps, unsigned step_count);
+static int init_aggregate_list(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int is_static, int depth, int elided, const struct fe_init_designator *given, unsigned given_count);
 static int init_scalar(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, const struct fe_member *bitfield, int is_static);
 static int init_char_array(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, struct fe_expr *string);
 static int is_char_array(struct fe_ctx *ctx, const struct fe_type *type);
@@ -50,8 +57,12 @@ static int unbraced_error(struct fe_ctx *ctx, const struct zc_loc *loc, const ch
 static void skip_to_list_end(struct fe_ctx *ctx);
 static void skip_initializer_tail(struct fe_ctx *ctx);
 static void freeze_strings(struct fe_ctx *ctx, struct fe_init *init);
-ZC_STUB_STATIC static int parse_designation(struct fe_ctx *ctx, struct fe_init_designator *steps, unsigned capacity, unsigned *count);
-ZC_STUB_STATIC static int init_flexible(struct fe_ctx *ctx, struct fe_init *init, const struct fe_member *member, uint64_t offset, int is_static);
+static int parse_designation(struct fe_ctx *ctx, struct fe_init_designator *steps, unsigned capacity, unsigned *count);
+static int init_flexible(struct fe_ctx *ctx, struct fe_init *init, const struct fe_member *member, uint64_t offset, int is_static);
+static int starts_designation(struct fe_ctx *ctx, unsigned distance);
+static int resolve_designator(struct fe_ctx *ctx, const struct fe_type *type, const struct fe_init_designator *step, int has_bound, uint64_t *index, unsigned *position, int *through);
+static void clear_range(struct fe_ctx *ctx, struct fe_init *init, uint64_t offset, uint64_t size);
+static void clear_bitfield(struct fe_init *init, uint64_t offset, const struct fe_member *bitfield);
 
 /*
  * Parses an initializer for an object of type and flattens it into scalar stores (C90 6.5.7).
@@ -99,7 +110,7 @@ fe_init_parse(
 	is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 	status = 0;
 	if (is_brace != 0) {
-		status = init_object(ctx, init, type, 0, 1, is_static, 0);
+		status = init_object(ctx, init, type, 0, 1, is_static, 0, NULL, 0);
 	} else if (is_aggregate == 0) {
 		status = init_scalar(ctx, init, type, 0, NULL, is_static);
 	} else {
@@ -199,6 +210,10 @@ fe_init_static(
  * the braces of a sub-aggregate being left out when its list is not braced
  * (C90 6.5.7), in which case it takes as many initializers as it has
  * members and leaves the rest to the aggregate around it.
+ *
+ * step_count steps of a designation are left to resolve inside the object
+ * (C99 6.7.8p6): the initializer after the designation is for a sub-object of
+ * this one, and the object is entered as if its braces were left out.
  */
 static int
 init_object(
@@ -208,13 +223,16 @@ init_object(
 	uint64_t offset,
 	int braced,
 	int is_static,
-	int depth)
+	int depth,
+	const struct fe_init_designator *steps,
+	unsigned step_count)
 {
 	const struct fe_token *token;
 	const struct fe_token *second;
 	int is_aggregate;
 	int is_char;
 	int is_scalar;
+	int is_designation;
 	int status;
 
 	token = fe_peek(&ctx->lexer, 0);
@@ -225,8 +243,19 @@ init_object(
 		return -1;
 	}
 
-	/* A scalar takes one expression, with or without braces. */
+	/* A designation that goes on past this object names a part of it, which only an aggregate has. */
 	is_aggregate = is_aggregate_type(type);
+	if (step_count > 0) {
+		if (is_aggregate == 0) {
+			zc_error(ctx->diag, &steps[0].loc, "a designator names a part of an object that has no parts");
+			return -1;
+		}
+
+		status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 1, steps, step_count);
+		return status;
+	}
+
+	/* A scalar takes one expression, with or without braces. */
 	if (is_aggregate == 0) {
 		is_scalar = fe_type_is_scalar(type);
 		if (is_scalar == 0)
@@ -235,6 +264,16 @@ init_object(
 		if (is_scalar == 0) {
 			zc_error(ctx->diag, &token->loc, "an object of this type cannot be initialized");
 			return -1;
+		}
+
+		/* A designation inside the braces of a scalar names nothing. */
+		if (braced != 0) {
+			is_designation = starts_designation(ctx, 1);
+			if (is_designation != 0) {
+				second = fe_peek(&ctx->lexer, 1);
+				zc_error(ctx->diag, &second->loc, "a designator in the initializer of a scalar object");
+				return -1;
+			}
 		}
 
 		status = init_scalar(ctx, init, type, offset, NULL, is_static);
@@ -263,11 +302,11 @@ init_object(
 	if (braced != 0) {
 		fe_advance(&ctx->lexer);
 		warn_empty_braces(ctx);
-		status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 0);
+		status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 0, NULL, 0);
 		return status;
 	}
 
-	status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 1);
+	status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 1, NULL, 0);
 	return status;
 }
 
@@ -281,6 +320,15 @@ init_object(
  * A structure takes its members in order, skipping unnamed bit-fields and a
  * flexible array member; a union takes its first named member only; an
  * array of unknown length takes as many elements as there are.
+ *
+ * A designation (C99 6.7.8) in the list names the member or element the
+ * initializer after it is for, and the initializers that follow it go on from
+ * the next one (6.7.8p17).  A list whose braces were left out stops at a
+ * designation and leaves it to the list around it, which owns the braces
+ * (6.7.8p20).  given_count steps of a designation that an enclosing list
+ * already read are the designation of the first initializer: the first step
+ * is for this list's own member or element, the rest go deeper.  An array of
+ * unknown length is as long as the largest index plus one (6.7.8p22).
  */
 static int
 init_aggregate_list(
@@ -290,8 +338,12 @@ init_aggregate_list(
 	uint64_t offset,
 	int is_static,
 	int depth,
-	int elided)
+	int elided,
+	const struct fe_init_designator *given,
+	unsigned given_count)
 {
+	struct fe_init_designator own[DESIGNATOR_LIMIT];
+	const struct fe_init_designator *steps;
 	const struct fe_token *token;
 	const struct fe_record *record;
 	const struct fe_member *member;
@@ -302,6 +354,9 @@ init_aggregate_list(
 	uint64_t element_size;
 	uint64_t member_offset;
 	uint64_t index;
+	uint64_t high;
+	uint64_t size;
+	unsigned step_count;
 	unsigned position;
 	unsigned long line;
 	unsigned long column;
@@ -312,6 +367,8 @@ init_aggregate_list(
 	int is_brace;
 	int is_close;
 	int is_comma;
+	int is_designation;
+	int through;
 	int failed;
 	int status;
 
@@ -324,7 +381,10 @@ init_aggregate_list(
 	record = NULL;
 	position = 0;
 	index = 0;
+	high = 0;
 	failed = 0;
+	steps = given;
+	step_count = given_count;
 
 	/* Sets up the walk over the elements or the members. */
 	if (type->kind == FE_TY_ARRAY) {
@@ -345,27 +405,81 @@ init_aggregate_list(
 		if (token->kind == FE_T_EOF)
 			break;
 
-		is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
-		if (is_close != 0)
-			break;
+		/* An initializer that comes after the list is over, or a designation that names where it goes. */
+		if (step_count == 0) {
+			is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
+			if (is_close != 0)
+				break;
+
+			is_designation = starts_designation(ctx, 0);
+			if (is_designation != 0) {
+				if (ctx->options->standard == FE_STD_C89) {
+					zc_error(ctx->diag, &token->loc, "designated initializers require C99");
+					failed = 1;
+					skip_to_list_end(ctx);
+					break;
+				}
+
+				/* The list that owns the braces reads the designation. */
+				if (elided != 0)
+					break;
+
+				status = parse_designation(ctx, own, DESIGNATOR_LIMIT, &step_count);
+				if (status != 0) {
+					step_count = 0;
+					failed = 1;
+					skip_to_list_end(ctx);
+					break;
+				}
+
+				steps = own;
+			}
+		}
 
 		/* Another initializer needs another member. */
 		has_member = 1;
-		if (is_array != 0 && has_bound != 0 && index >= type->array_length)
-			has_member = 0;
+		if (step_count == 0) {
+			if (is_array != 0 && has_bound != 0 && index >= type->array_length)
+				has_member = 0;
 
-		if (is_array == 0 && position >= record->member_count)
-			has_member = 0;
+			if (is_array == 0 && position >= record->member_count)
+				has_member = 0;
+		}
 
 		if (has_member == 0) {
-			zc_error(ctx->diag, &token->loc, "excess elements in initializer");
+			/* The one member nothing initializes is a flexible array member, which has its own report. */
+			if (is_array == 0 && is_union == 0 && record->has_flexible_member != 0) {
+				member = &record->members[record->member_count - 1];
+				init_flexible(ctx, init, member, offset + member->offset, is_static);
+			} else {
+				zc_error(ctx->diag, &token->loc, "excess elements in initializer");
+			}
+
 			failed = 1;
 			skip_to_list_end(ctx);
 			break;
 		}
 
+		/* A designation chooses the element or the member, and a member chosen again in a union replaces the one that was there. */
+		through = 0;
+		if (step_count > 0) {
+			status = resolve_designator(ctx, type, &steps[0], has_bound, &index, &position, &through);
+			if (status != 0) {
+				step_count = 0;
+				failed = 1;
+				skip_to_list_end(ctx);
+				break;
+			}
+
+			if (is_union != 0) {
+				size = fe_type_size(ctx, type, &loc);
+				clear_range(ctx, init, offset, size);
+			}
+		}
+
 		/* The member this initializer is for. */
 		bitfield = NULL;
+		member = NULL;
 		if (is_array != 0) {
 			member_type = type->base;
 			member_offset = offset + index * element_size;
@@ -378,15 +492,34 @@ init_aggregate_list(
 		}
 
 		/* A bit-field is a scalar with a position in its unit; anything else may have braces of its own. */
+		token = fe_peek(&ctx->lexer, 0);
 		line = token->loc.line;
 		column = token->loc.column;
-		if (bitfield != NULL) {
+		if (step_count > 0 && through != 0) {
+			/* The name is a member of an unnamed structure or union, which takes the designation as it is. */
+			status = init_aggregate_list(ctx, init, member_type, member_offset, is_static, depth + 1, 1, steps, step_count);
+		} else if (member != NULL && member->is_flexible != 0) {
+			status = init_flexible(ctx, init, member, member_offset, is_static);
+		} else if (step_count > 1) {
+			/* The rest of the designation goes deeper, with the braces of the member left out. */
+			status = init_object(ctx, init, member_type, member_offset, 0, is_static, depth + 1, steps + 1, step_count - 1);
+		} else if (bitfield != NULL) {
+			if (step_count > 0)
+				clear_bitfield(init, member_offset, bitfield);
+
 			status = init_scalar(ctx, init, member_type, member_offset, bitfield, is_static);
 		} else {
+			/* What the designation names is initialized anew, whatever was written for it before (6.7.8p19). */
+			if (step_count > 0) {
+				size = fe_type_size(ctx, member_type, &loc);
+				clear_range(ctx, init, member_offset, size);
+			}
+
 			is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
-			status = init_object(ctx, init, member_type, member_offset, is_brace, is_static, depth + 1);
+			status = init_object(ctx, init, member_type, member_offset, is_brace, is_static, depth + 1, NULL, 0);
 		}
 
+		step_count = 0;
 		if (status != 0)
 			failed = 1;
 
@@ -397,9 +530,11 @@ init_aggregate_list(
 			break;
 		}
 
-		/* Moves on to the next member. */
+		/* Moves on to the next member, which is the one after the member a designation chose. */
 		if (is_array != 0) {
 			index++;
+			if (index > high)
+				high = index;
 		} else if (is_union != 0) {
 			position = record->member_count;
 		} else {
@@ -422,6 +557,11 @@ init_aggregate_list(
 			if (elided != 0 && is_close != 0)
 				break;
 
+			/* A designation after the comma is for the list that owns the braces, which reads the comma. */
+			is_designation = starts_designation(ctx, 1);
+			if (elided != 0 && is_designation != 0)
+				break;
+
 			fe_advance(&ctx->lexer);
 			continue;
 		}
@@ -440,11 +580,11 @@ init_aggregate_list(
 
 	/* An array of unknown length is as long as its list. */
 	if (is_array != 0 && has_bound == 0 && failed == 0) {
-		if (index == 0) {
+		if (high == 0) {
 			zc_error(ctx->diag, &loc, "an array with no elements in its initializer");
 			failed = 1;
 		} else if (type == init->type) {
-			completed = fe_type_array(ctx, type->base, index, 1);
+			completed = fe_type_array(ctx, type->base, high, 1);
 			init->type = completed;
 		}
 	}
@@ -1358,25 +1498,126 @@ freeze_strings(
 	init->strings.capacity = count;
 }
 
-/* Parses a designation of a C99 initializer (6.7.8) */
-ZC_STUB_STATIC static int
+/*
+ * Parses a designation of a C99 initializer: one or more steps and the '='.
+ *
+ * A step is [ constant-expression ] for an element of an array or .
+ * identifier for a member of a structure or union; the expression is an
+ * integer constant that is not negative.  The steps are stored in steps in
+ * order, and *count gets how many.  A designation with more than capacity
+ * steps, one with no '=' (the older GNU forms are not read), and one with a
+ * step that is not well formed are errors.  Returns 0, or -1 after a
+ * diagnostic.
+ *
+ * Procedure referenced: [C99] 6.7.8 (designation, designator-list,
+ * designator).
+ */
+static int
 parse_designation(
 	struct fe_ctx *ctx,
 	struct fe_init_designator *steps,
 	unsigned capacity,
 	unsigned *count)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(steps);
-	ZC_UNUSED_PARAMETER(capacity);
-	ZC_UNUSED_PARAMETER(count);
+	const struct fe_token *token;
+	struct fe_init_designator *step;
+	struct fe_expr *expr;
+	struct zc_loc loc;
+	uint64_t index;
+	uint64_t size;
+	unsigned used;
+	int is_bracket;
+	int is_dot;
+	int is_signed;
+	int is_negative;
+	int status;
 
-	ZC_STUB();
+	used = 0;
+	*count = 0;
+
+	/* Reads the steps one after another. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		is_bracket = token_is_punct(ctx, 0, FE_P_LBRACKET);
+		is_dot = token_is_punct(ctx, 0, FE_P_DOT);
+		if (is_bracket == 0 && is_dot == 0)
+			break;
+
+		if (used >= capacity) {
+			zc_error(ctx->diag, &loc, "designator too deep");
+			return -1;
+		}
+
+		step = &steps[used];
+		memset(step, 0, sizeof(*step));
+		step->loc = loc;
+		fe_advance(&ctx->lexer);
+
+		/* A member is named by an identifier. */
+		if (is_dot != 0) {
+			token = fe_peek(&ctx->lexer, 0);
+			if (token->kind != FE_T_IDENT) {
+				zc_error(ctx->diag, &token->loc, "expected a member name after '.' in the designation");
+				return -1;
+			}
+
+			step->member = token->spelling;
+			fe_advance(&ctx->lexer);
+			used++;
+			continue;
+		}
+
+		/* An element is chosen by a constant that is not negative. */
+		expr = fe_parse_conditional(ctx);
+		expr = fe_sema_full_expr(ctx, expr);
+		status = fe_const_int(ctx, expr, "the array designator", &index);
+		if (status == 0)
+			return -1;
+
+		/* The sign bit of a signed type that is set makes the index negative. */
+		is_signed = fe_type_is_signed(ctx, expr->type);
+		size = fe_type_size(ctx, expr->type, &loc);
+		is_negative = 0;
+		if (is_signed != 0 && size >= 1 && size <= 8)
+			is_negative = (int)((index >> (size * 8 - 1)) & 1);
+
+		if (is_negative != 0) {
+			zc_error(ctx->diag, &loc, "the array designator is negative");
+			return -1;
+		}
+
+		status = fe_expect_punct(&ctx->lexer, FE_P_RBRACKET, "the array designator");
+		if (status == 0)
+			return -1;
+
+		step->index = index;
+		used++;
+	}
+
+	/* The steps are followed by '='. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_ASSIGN, "the designation");
+	if (status == 0)
+		return -1;
+
+	/* Succeeded: the steps. */
+	*count = used;
 	return 0;
 }
 
-/* Initializes a flexible array member in the GNU form. */
-ZC_STUB_STATIC static int
+/*
+ * Reports an initializer for the flexible array member of a structure.
+ *
+ * A structure with a flexible array member has no storage for its elements
+ * when it is declared, so an initializer for it, with or without a
+ * designation, is an error; the initializer is read over so the list goes on
+ * with what follows it.  Returns -1.
+ *
+ * Values referenced: [C99] 6.7.2.1p16 (the flexible array member has no
+ * storage of its own), 6.7.8p2 (no initializer for an object that is not
+ * contained in the entity being initialized).
+ */
+static int
 init_flexible(
 	struct fe_ctx *ctx,
 	struct fe_init *init,
@@ -1384,12 +1625,220 @@ init_flexible(
 	uint64_t offset,
 	int is_static)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	const struct fe_token *token;
+
 	ZC_UNUSED_PARAMETER(init);
 	ZC_UNUSED_PARAMETER(member);
 	ZC_UNUSED_PARAMETER(offset);
 	ZC_UNUSED_PARAMETER(is_static);
 
-	ZC_STUB();
+	/* Reports it where the initializer starts. */
+	token = fe_peek(&ctx->lexer, 0);
+	zc_error(ctx->diag, &token->loc, "initialization of flexible array member is not allowed");
+
+	/* Reads over the initializer, up to the comma or the brace that ends it. */
+	skip_initializer_tail(ctx);
+
+	/* The initializer is refused. */
+	return -1;
+}
+
+/* Tells whether the token at distance begins a designation, which is '[' or '.': 1 or 0. */
+static int
+starts_designation(
+	struct fe_ctx *ctx,
+	unsigned distance)
+{
+	int is_match;
+
+	/* An initializer expression never begins with either punctuator. */
+	is_match = token_is_punct(ctx, distance, FE_P_LBRACKET);
+	if (is_match != 0)
+		return 1;
+
+	is_match = token_is_punct(ctx, distance, FE_P_DOT);
+	if (is_match != 0)
+		return 1;
+
+	/* Anything else is an initializer. */
 	return 0;
+}
+
+/*
+ * Finds what the first step of a designation names in an array, a structure or a union.
+ *
+ * An array's step is an index, which must be inside a known length; a
+ * structure's or union's step is a member name, found among the members and
+ * then among those of the unnamed structures and unions (*through gets 1
+ * and *position the unnamed member).  Returns 0 with *index or *position
+ * set, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C99] 6.7.8p6, p7 (the designator names a member or
+ * an element of the current object), 6.7.2.1p13 (members of an unnamed
+ * structure or union are members of the containing one).
+ */
+static int
+resolve_designator(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	const struct fe_init_designator *step,
+	int has_bound,
+	uint64_t *index,
+	unsigned *position,
+	int *through)
+{
+	const struct fe_record *record;
+	const struct fe_member *member;
+	const struct fe_member *found;
+	unsigned at;
+	int different;
+
+	*through = 0;
+
+	/* An array is indexed. */
+	if (type->kind == FE_TY_ARRAY) {
+		if (step->member != NULL) {
+			zc_error(ctx->diag, &step->loc, "a member designator in the initializer of an array");
+			return -1;
+		}
+
+		if (has_bound != 0 && step->index >= type->array_length) {
+			zc_error(ctx->diag, &step->loc, "array index in initializer exceeds array bounds");
+			return -1;
+		}
+
+		*index = step->index;
+		return 0;
+	}
+
+	/* A structure or union is searched by name. */
+	if (step->member == NULL) {
+		zc_error(ctx->diag, &step->loc, "an array designator in the initializer of a structure or union");
+		return -1;
+	}
+
+	record = type->record;
+	for (at = 0; at < record->member_count; at++) {
+		member = &record->members[at];
+		if (member->name == NULL)
+			continue;
+
+		different = strcmp(member->name, step->member);
+		if (different == 0) {
+			*position = at;
+			return 0;
+		}
+	}
+
+	/* Then the members of the unnamed structures and unions. */
+	for (at = 0; at < record->member_count; at++) {
+		member = &record->members[at];
+		if (member->is_anonymous == 0 || member->type->record == NULL)
+			continue;
+
+		found = fe_record_find_member(member->type->record, step->member, NULL);
+		if (found != NULL) {
+			*position = at;
+			*through = 1;
+			return 0;
+		}
+	}
+
+	/* No member has the name. */
+	zc_error(ctx->diag, &step->loc, "no member named '%s' in the initializer", step->member);
+	return -1;
+}
+
+/*
+ * Drops every store and string that lies in part or whole in the bytes offset to offset + size.
+ *
+ * What a designation names is initialized anew: the initializers written
+ * before for it or for a part of it have no effect (6.7.8p19).  A store is
+ * measured by its type, or by its unit when it is a bit-field.
+ */
+static void
+clear_range(
+	struct fe_ctx *ctx,
+	struct fe_init *init,
+	uint64_t offset,
+	uint64_t size)
+{
+	struct fe_init_string *strings;
+	const struct fe_init_item *item;
+	struct zc_loc loc;
+	uint64_t end;
+	uint64_t item_size;
+	size_t index;
+	size_t kept;
+
+	/* Nothing is covered by an empty range. */
+	if (size == 0)
+		return;
+
+	memset(&loc, 0, sizeof(loc));
+	end = offset + size;
+
+	/* Keeps the stores that lie outside the range, in order. */
+	kept = 0;
+	for (index = 0; index < init->item_count; index++) {
+		item = &init->items[index];
+		if (item->bit_width != 0)
+			item_size = item->bit_unit;
+		else
+			item_size = fe_type_size(ctx, item->type, &loc);
+
+		if (item->offset < end && item->offset + item_size > offset)
+			continue;
+
+		if (kept != index)
+			init->items[kept] = init->items[index];
+
+		kept++;
+	}
+
+	init->item_count = (unsigned)kept;
+
+	/* The same for the strings of character arrays. */
+	strings = init->strings.items;
+	kept = 0;
+	for (index = 0; index < init->strings.count; index++) {
+		if (strings[index].offset < end && strings[index].offset + strings[index].length > offset)
+			continue;
+
+		if (kept != index)
+			strings[kept] = strings[index];
+
+		kept++;
+	}
+
+	zc_vec_truncate(&init->strings, kept);
+}
+
+/* Drops the stores of one bit-field of the unit at offset: the ones written for it before are replaced. */
+static void
+clear_bitfield(
+	struct fe_init *init,
+	uint64_t offset,
+	const struct fe_member *bitfield)
+{
+	const struct fe_init_item *item;
+	size_t index;
+	size_t kept;
+
+	/* Keeps every store but the ones of the same field. */
+	kept = 0;
+	for (index = 0; index < init->item_count; index++) {
+		item = &init->items[index];
+		if (item->offset == offset &&
+		    item->bit_offset == bitfield->bit_offset &&
+		    item->bit_width == bitfield->bit_width)
+			continue;
+
+		if (kept != index)
+			init->items[kept] = init->items[index];
+
+		kept++;
+	}
+
+	init->item_count = (unsigned)kept;
 }
