@@ -705,10 +705,12 @@ parse_primary(
 	struct fe_ctx *ctx)
 {
 	struct fe_expr *expr;
+	struct fe_symbol *visible;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned long errors_before;
 	enum fe_keyword keyword;
+	int is_func_name;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -716,6 +718,23 @@ parse_primary(
 	/* Chooses by the kind of the current token. */
 	switch (token->kind) {
 	case FE_T_IDENT:
+		/* The predefined identifier of a function body is typed by its own check, unless a declaration of the name is visible (C99 6.4.2.2). */
+		is_func_name = 0;
+		if (ctx->options->standard != FE_STD_C89 && ctx->function != NULL)
+			is_func_name = strcmp(token->spelling, "__func__") == 0;
+
+		if (is_func_name != 0) {
+			visible = fe_scope_lookup(ctx, token->spelling);
+			if (visible != NULL)
+				is_func_name = 0;
+		}
+
+		if (is_func_name != 0) {
+			expr = fe_expr_new(ctx, FE_E_FUNC_NAME, &loc);
+			fe_advance(&ctx->lexer);
+			return expr;
+		}
+
 		/* A name; the semantic pass finds what it denotes. */
 		expr = fe_expr_new(ctx, FE_E_IDENT, &loc);
 		expr->name = token->spelling;

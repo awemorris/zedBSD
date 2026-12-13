@@ -123,8 +123,8 @@ ZC_STUB_STATIC static int gen_atomic_compound(struct fe_irgen *gen, const struct
 ZC_STUB_STATIC static int gen_complex_arith(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 ZC_STUB_STATIC static int gen_complex_compare(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 ZC_STUB_STATIC static int gen_complex_convert(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_func_name(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-ZC_STUB_STATIC static int gen_for_decl(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_func_name(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_for_decl(struct fe_irgen *gen, const struct fe_stmt *stmt);
 
 /*
  * Returns the module symbol of an object or function, creating it on first use.
@@ -4194,31 +4194,62 @@ gen_complex_convert(
 	return 0;
 }
 
-/* Generates the address of __func__'s array. */
-ZC_STUB_STATIC static int
+/*
+ * Generates the address of __func__'s array (C99 6.4.2.2).
+ *
+ * The node holds the string the check made for the function, so every use in
+ * the function names the same object of the module.
+ */
+static int
 gen_func_name(
 	struct fe_irgen *gen,
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct ir_operand address;
+	uint32_t number;
 
-	ZC_STUB();
+	/* The string is a read-only object of the module, made once. */
+	number = fe_irgen_string(gen->ctx, expr->string);
+	address = emit_global_address(gen, number, 0);
+	set_address(value, address, IR_BLK, 0, 1, 0);
+
+	/* Succeeded: the address of the characters. */
 	return 0;
 }
 
-/* Generates a for statement with a declaration (C99) */
-ZC_STUB_STATIC static int
+/*
+ * Generates a for statement with a declaration (C99 6.8.5).
+ *
+ * The declared objects are set up once, and then the loop is the loop of a
+ * for statement whose first clause is empty.
+ */
+static int
 gen_for_decl(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(stmt);
+	struct fe_stmt loop;
+	unsigned index;
+	int status;
 
-	ZC_STUB();
+	/* Each declared object is initialized in order. */
+	for (index = 0;
+	     index < stmt->init_decl->decl_count;
+	     index++) {
+		status = gen_local_declaration(gen, &stmt->init_decl->decls[index]);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The rest is the ordinary loop, over a copy that has no declaration left. */
+	loop = *stmt;
+	loop.init_decl = NULL;
+	status = gen_for(gen, &loop);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the for statement is generated. */
 	return 0;
 }
 
