@@ -1006,6 +1006,41 @@ body_warnings(
 }
 
 /*
+ * Checks that the dump of a wide string literal decodes its elements in the byte order of the target.
+ */
+static void
+test_parse_wide_dump(void)
+{
+	static const char *const targets[] = { "x86_64", "i386", "ppc32", "ppc64", "m68k" };
+	struct fe_test_unit unit;
+	struct zc_buf text;
+	const struct fe_stmt *stmt;
+	unsigned index;
+	int status;
+
+	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
+		status = fe_test_open(&unit, targets[index], "void f(void) { L\"ab\"; }\n", FE_TEST_SYNTAX_ONLY);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		stmt = fe_test_function_body(&unit, "f");
+		CHECK(stmt != NULL);
+		if (stmt != NULL) {
+			zc_buf_init(&text);
+			fe_stmt_dump(stmt, &text);
+			zc_buf_putc(&text, 0);
+			CHECK(strstr((const char *)text.data, "L\"ab\"") != NULL);
+			zc_buf_free(&text);
+		}
+
+		fe_test_close(&unit);
+	}
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1022,6 +1057,7 @@ main(void)
 	test_parse_switch_labels();
 	test_parse_jump_checks();
 	test_parse_decl_after_stmt();
+	test_parse_wide_dump();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_parse");

@@ -377,6 +377,8 @@ check_bad_char(
 	fe_test_close(&unit);
 }
 
+static void check_string_on(const char *target, const char *source, const unsigned char *expected, size_t element_count, unsigned element_size, int wide);
+
 /*
  * Checks that source is one string with the element bytes, count and element size.
  */
@@ -388,12 +390,28 @@ check_string(
 	unsigned element_size,
 	int wide)
 {
+	/* The string is read for x86_64. */
+	check_string_on("x86_64", source, expected, element_count, element_size, wide);
+}
+
+/*
+ * Checks that source is one string of the target with the element bytes, count and element size.
+ */
+static void
+check_string_on(
+	const char *target,
+	const char *source,
+	const unsigned char *expected,
+	size_t element_count,
+	unsigned element_size,
+	int wide)
+{
 	struct fe_test_unit unit;
 	struct fe_token token;
 	unsigned long before;
 
 	before = check_failures;
-	open_source(&unit, "x86_64", source);
+	open_source(&unit, target, source);
 	token = take(&unit);
 
 	/* The token is one string whose elements end with a zero. */
@@ -910,6 +928,9 @@ test_tok_string(void)
 	static const unsigned char abc[] = { 0x61, 0x62, 0x63, 0 };
 	static const unsigned char a_nul_b[] = { 0x61, 0, 0x62, 0 };
 	static const unsigned char wide_ab[] = { 0x61, 0, 0, 0, 0x62, 0, 0, 0, 0, 0, 0, 0 };
+	static const unsigned char wide_ab_big[] = { 0, 0, 0, 0x61, 0, 0, 0, 0x62, 0, 0, 0, 0 };
+	static const unsigned char wide_escape_big[] = { 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0 };
+	static const unsigned char ab_narrow[] = { 0x61, 0x62, 0 };
 	static const unsigned char hex_octal[] = { 0x41, 0x41, 0 };
 	static const unsigned char empty[] = { 0 };
 	static const unsigned char escapes[] = { 7, 8, 12, 10, 13, 9, 11, 92, 63, 39, 34, 0 };
@@ -938,6 +959,13 @@ test_tok_string(void)
 	check_string("L\"\303\251\342\202\254\"", wide_utf8, 3, 4, 1);
 	check_string("L\"\\xffffffff\"", wide_escape, 2, 4, 1);
 	check_string("L\"a\" L\"b\"", wide_ab, 3, 4, 1);
+
+	/* A big endian target writes the most significant byte of each element first; a little endian 32-bit target keeps the order. */
+	check_string_on("ppc32", "L\"ab\"", wide_ab_big, 3, 4, 1);
+	check_string_on("ppc64", "L\"ab\"", wide_ab_big, 3, 4, 1);
+	check_string_on("m68k", "L\"\\xffffffff\"", wide_escape_big, 2, 4, 1);
+	check_string_on("i386", "L\"ab\"", wide_ab, 3, 4, 1);
+	check_string_on("ppc32", "\"ab\"", ab_narrow, 3, 1, 0);
 
 	/* A string is followed by the next token, which is not lost. */
 	open_source(&unit, "x86_64", "\"a\" \"b\" name \"c\" ;");

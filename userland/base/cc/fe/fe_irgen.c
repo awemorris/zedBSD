@@ -1819,7 +1819,7 @@ scale_index(
 	struct ir_operand wide;
 	struct ir_operand scaled;
 
-	/* The index is brought to a 64-bit integer by its own signedness. */
+	/* The index is brought to an integer of the width of a pointer by its own signedness. */
 	wide = convert_operand(gen, index, index_type, gen->ctx->ptrdiff_type);
 
 	/* A size of one needs no multiplication, and a constant index is multiplied now. */

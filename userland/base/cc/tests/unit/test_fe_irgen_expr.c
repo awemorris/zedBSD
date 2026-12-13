@@ -948,7 +948,8 @@ test_irgen_pointer_type(void)
 		"static int g;\n"
 		"int *f(int i) { int a[4]; return i ? a + i : &g; }\n"
 		"int d(int *p, int *q) { return (int)(p - q); }\n"
-		"int *u(int *p, int i) { return p - i; }\n";
+		"int *u(int *p, int i) { return p - i; }\n"
+		"enum { M = -1 };\nint *n(int *p) { return p + M; }\n";
 	static const enum ir_type expected[] = {IR_I64, IR_I64, IR_I64, IR_I32, IR_I32, IR_I64, IR_I32};
 	struct fe_test_unit unit;
 	const struct fe_symbol *symbol;
@@ -1031,6 +1032,21 @@ test_irgen_pointer_type(void)
 		CHECK(inst != NULL);
 		if (inst != NULL)
 			CHECK_U64(inst->type, expected[target]);
+
+		/* p + M with M = -1 adds the offset -4 as an immediate of the pointer's width: 0xfffffffc on a 32-bit target, 2^64 - 4 on a 64-bit one. */
+		symbol = find_function(&unit, "n");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		inst = first_inst(func, IR_ADD);
+		CHECK(inst != NULL);
+		if (inst != NULL) {
+			CHECK_U64(inst->a[1].kind, IR_OPD_IMM);
+			if (expected[target] == IR_I32)
+				CHECK_U64(inst->a[1].u.imm, 0xfffffffcUL);
+			else
+				CHECK_U64(inst->a[1].u.imm, ~(uint64_t)3);
+		}
 
 		fe_test_close(&unit);
 	}

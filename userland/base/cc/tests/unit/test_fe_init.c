@@ -638,6 +638,92 @@ test_init_bitfields(void)
 	check_images("arm64", bitfield_cases, ZC_COUNTOF(bitfield_cases));
 }
 
+/*
+ * The images of static objects on the 32-bit and big endian targets, with every byte worked out by hand.
+ *
+ * A little endian target writes the least significant byte first, a big
+ * endian one the most significant first.  0x01020304 is 04 03 02 01 or 01 02
+ * 03 04; 1.0f is 0x3f800000 and 2.5 is 0x4004000000000000.  The bit-fields
+ * {unsigned a:3; b:5; c:9} holding 5, 17, 300 make the unit 0x12c8d on a
+ * little endian target and 0xb1960000 on a big endian one (m68k: the bytes
+ * b1 96 00).  {unsigned a:17; b:17} holding 0x1ffff and 0x15555 is two units
+ * of 0x0001ffff and 0x00015555 (little endian), of 0xffff8000 and 0xaaaa8000
+ * (big endian) or, on m68k, 6 bytes ff ff d5 55 40 00.
+ */
+static void
+test_init_target_images(void)
+{
+	static const struct image_case little32[] = {
+		{ "static int a = 0x01020304;", "a", 4, 4, { 4, 3, 2, 1 } },
+		{ "static short h = 0x0a0b;", "h", 2, 2, { 0x0b, 0x0a } },
+		{ "static long long q = 0x0102030405060708LL;", "q", 8, 8, { 8, 7, 6, 5, 4, 3, 2, 1 } },
+		{ "static float f = 1.0f;", "f", 4, 4, { 0, 0, 0x80, 0x3f } },
+		{ "static double d = 2.5;", "d", 8, 8, { 0, 0, 0, 0, 0, 0, 4, 0x40 } },
+		{ "static void *fixed = (void *)0x1000;", "fixed", 4, 4, { 0, 0x10, 0, 0 } },
+		{ "static char *offs = (char *)0 + 3;", "offs", 4, 4, { 3, 0, 0, 0 } },
+		{ "static int w[] = L\"ab\";", "w", 12, 12, { 0x61, 0, 0, 0, 0x62, 0, 0, 0, 0, 0, 0, 0 } },
+		{ "static struct { unsigned a:3; unsigned b:5; unsigned c:9; } s = { 5, 17, 300 };", "s", 4, 4, { 0x8d, 0x2c, 1, 0 } },
+		{ "static struct { unsigned a:17; unsigned b:17; } s = { 0x1ffff, 0x15555 };", "s", 8, 8, { 0xff, 0xff, 1, 0, 0x55, 0x55, 1, 0 } },
+		{ "static union { int i; char c[4]; } u = { 0x01020304 };", "u", 4, 4, { 4, 3, 2, 1 } }
+	};
+	static const struct image_case big32[] = {
+		{ "static int a = 0x01020304;", "a", 4, 4, { 1, 2, 3, 4 } },
+		{ "static short h = 0x0a0b;", "h", 2, 2, { 0x0a, 0x0b } },
+		{ "static long long q = 0x0102030405060708LL;", "q", 8, 8, { 1, 2, 3, 4, 5, 6, 7, 8 } },
+		{ "static float f = 1.0f;", "f", 4, 4, { 0x3f, 0x80, 0, 0 } },
+		{ "static double d = 2.5;", "d", 8, 8, { 0x40, 4, 0, 0, 0, 0, 0, 0 } },
+		{ "static void *fixed = (void *)0x1000;", "fixed", 4, 4, { 0, 0, 0x10, 0 } },
+		{ "static char *offs = (char *)0 + 3;", "offs", 4, 4, { 0, 0, 0, 3 } },
+		{ "static int w[] = L\"ab\";", "w", 12, 12, { 0, 0, 0, 0x61, 0, 0, 0, 0x62, 0, 0, 0, 0 } },
+		{ "static struct { unsigned a:3; unsigned b:5; unsigned c:9; } s = { 5, 17, 300 };", "s", 4, 4, { 0xb1, 0x96, 0, 0 } },
+		{ "static union { int i; char c[4]; } u = { 0x01020304 };", "u", 4, 4, { 1, 2, 3, 4 } }
+	};
+	static const struct image_case ppc32_only[] = {
+		{ "static struct { unsigned a:17; unsigned b:17; } s = { 0x1ffff, 0x15555 };", "s", 8, 8, { 0xff, 0xff, 0x80, 0, 0xaa, 0xaa, 0x80, 0 } }
+	};
+	static const struct image_case m68k_only[] = {
+		{ "static struct { unsigned a:17; unsigned b:17; } s = { 0x1ffff, 0x15555 };", "s", 6, 6, { 0xff, 0xff, 0xd5, 0x55, 0x40, 0 } },
+		{ "static struct { unsigned a:3; } s = { 5 };", "s", 2, 2, { 0xa0, 0 } },
+		{ "static struct { char x[3]; unsigned a:9; } s = { { 1, 2, 3 }, 0x1ff };", "s", 6, 6, { 1, 2, 3, 0xff, 0x80, 0 } }
+	};
+	static const struct image_case ppc64_only[] = {
+		{ "static void *fixed = (void *)0x1000;", "fixed", 8, 8, { 0, 0, 0, 0, 0, 0, 0x10, 0 } },
+		{ "static long a = 0x0102030405060708L;", "a", 8, 8, { 1, 2, 3, 4, 5, 6, 7, 8 } }
+	};
+	static const struct reloc_case names32[] = {
+		{ 0, ".str.", 0 },
+		{ 4, ".str.", 0 }
+	};
+	static const struct reloc_case links32[] = {
+		{ 4, "n2", 0 }
+	};
+	static const struct reloc_case members32[] = {
+		{ 0, "t", 8 },
+		{ 4, "t", 0 }
+	};
+	static const struct reloc_case elements32[] = {
+		{ 0, "arr", 8 },
+		{ 4, "arr", 4 }
+	};
+
+	/* The images of the scalars, the bit-fields, the wide string and the fixed addresses. */
+	check_images("i386", little32, ZC_COUNTOF(little32));
+	check_images("ppc32", big32, ZC_COUNTOF(big32));
+	check_images("ppc64", big32 + 1, 4);
+	check_images("m68k", big32, ZC_COUNTOF(big32));
+	check_images("ppc32", ppc32_only, ZC_COUNTOF(ppc32_only));
+	check_images("m68k", m68k_only, ZC_COUNTOF(m68k_only));
+	check_images("ppc64", ppc64_only, ZC_COUNTOF(ppc64_only));
+
+	/* A pointer is 4 bytes: the relocations are 4 bytes apart, and the member offsets and element sizes of the target are in the addends. */
+	check_relocs("i386", "static char *names[] = { \"a\", \"b\" };\n", "names", names32, ZC_COUNTOF(names32));
+	check_relocs("ppc32", "static char *names[] = { \"a\", \"b\" };\n", "names", names32, ZC_COUNTOF(names32));
+	check_relocs("m68k", "static char *names[] = { \"a\", \"b\" };\n", "names", names32, ZC_COUNTOF(names32));
+	check_relocs("i386", "struct N { int v; struct N *next; };\nstatic struct N n2;\nstatic struct N n1 = { 1, &n2 };\n", "n1", links32, ZC_COUNTOF(links32));
+	check_relocs("ppc32", "struct T { char c; int v[2]; };\nstatic struct T t;\nstatic int *pm[2] = { &t.v[1], &t.v[0] - 1 };\n", "pm", members32, ZC_COUNTOF(members32));
+	check_relocs("i386", "static int arr[4];\nstatic int *p1[2] = { &arr[2], arr + 1 };\n", "p1", elements32, ZC_COUNTOF(elements32));
+}
+
 /* Checks init static relocs. */
 static void
 test_init_static_relocs(void)
@@ -953,6 +1039,7 @@ main(void)
 	test_init_unions();
 	test_init_bitfields();
 	test_init_static_relocs();
+	test_init_target_images();
 	test_init_errors();
 	test_init_flexible();
 
