@@ -1169,6 +1169,13 @@ static atomic_uint_t tcp_receive_extra_packets;
 static atomic_uint_t tcp_time_wait_count;
 
 /*
+ * Set when input made an immediate resend or output due and the network
+ * worker should run another pass of tcp_timer_run() before it sleeps;
+ * tcp_timer_run() clears it as a pass starts.  No lock guards it.
+ */
+static atomic_uint_t tcp_pass_wanted;
+
+/*
  * The secret keys of the initial sequence numbers' hash: the first made
  * when TCP starts, from what the random number generator has by then, and
  * the second made once from a seeded generator when the first was made
@@ -2038,6 +2045,28 @@ tcp4_path_mtu_lowered(
 static uint8_t tcp_timer_payload[TCP_SEGMENT_MAX_JUMBO];
 
 /*
+ * Asks the network worker for another pass of tcp_timer_run() before it
+ * sleeps: an acknowledgement made an immediate resend or output due.
+ * Safe from any context; the flag is cleared when the pass starts.
+ */
+void
+tcp_timer_pass_request(
+	void)
+{
+	/* Publishes the request, then keeps the worker from sleeping past it. */
+	atomic_store_release(&tcp_pass_wanted, 1U);
+	net_worker_wakeup();
+}
+
+/* Tells whether a pass was asked for since the last one started. */
+int
+tcp_timer_pass_wanted(
+	void)
+{
+	return atomic_load_acquire(&tcp_pass_wanted) != 0;
+}
+
+/*
  * Retransmits expired segments, abandoning attempts that failed too often.
  *
  * Each pass also sends what the device or the packet pool refused before,
@@ -2096,6 +2125,9 @@ tcp_timer_run(
 	registered = 0;
 	payload = tcp_timer_payload;
 	now = sched_ticks();
+
+	/* A request made from here on asks for the next pass. */
+	atomic_store_release(&tcp_pass_wanted, 0U);
 
 	/* The acknowledgements delayed since the last pass go first. */
 	tcp_ack_flush();
@@ -16550,15 +16582,25 @@ tcp_segment_input(
 		    endpoint->tcp.recovery_by_timeout == 0)
 			sack_resend = 1;
 
+		/*
+		 * An immediate resend this acknowledgement made due (or left
+		 * due) goes out in a pass of the worker now, not at its next
+		 * tick.
+		 */
+		if (endpoint->tcp.retransmit_immediate != 0 &&
+		    endpoint->tcp.retransmit_deadline <= sched_ticks() &&
+		    tcp_sent_count_locked(endpoint) != 0)
+			limited_wake = 1;
+
 		spin_unlock_irqrestore(&endpoint->tcp.inet.socket.lock, socket_irq);
 		if (retired)
 			tcp_discard_free(&retransmit);
 		if (wake)
 			socket_wake_send(&endpoint->tcp.inet.socket);
 
-		/* The worker sends what Limited Transmit lets go. */
+		/* The worker sends what Limited Transmit and an immediate resend let go. */
 		if (limited_wake)
-			net_worker_wakeup();
+			tcp_timer_pass_request();
 
 		/* Resends the holes outside the socket lock. */
 		if (sack_resend)
