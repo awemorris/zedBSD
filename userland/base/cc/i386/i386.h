@@ -78,6 +78,15 @@ enum i386_op {
 };
 
 /*
+ * The operation of I386_FARITH (operand 0, an immediate): st(0) = st(0) op
+ * memory, the memory operand a float or a double by its size.
+ */
+#define I386_FARITH_ADD	0
+#define I386_FARITH_SUB	1
+#define I386_FARITH_MUL	2
+#define I386_FARITH_DIV	3
+
+/*
  * Where one argument or the return value travels.
  */
 struct i386_arg_loc {
