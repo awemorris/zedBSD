@@ -32,8 +32,26 @@ int drv_xe_gfx_query_pool_results(struct xe_vk_session *session, struct i915_wir
 void drv_xe_gfx_query_pool_free(struct xe_vk_session *session, struct xe_gfx_query_pool *pool);
 int drv_xe_gfx_query_execute(struct xe_vk_session *session, const struct xe_gfx_op *op);
 int drv_xe_gfx_query_copy(struct xe_vk_session *session, const struct xe_gfx_op *op);
+
+/*
+ * Finds a result status pool by its wire identity: 0 and the pool in
+ * `*out`, EINVAL for a pool of another type, ENOENT for none (`*out` is
+ * NULL unless 0 is returned).
+ */
 int drv_xe_gfx_query_status_pool(struct xe_vk_session *session, uint64_t pool, struct xe_gfx_query_pool **out);
+
+/*
+ * Tells whether `count` queries from `first` lie within a pool: 0 when
+ * they do, EINVAL when they run past it or the pool is NULL.  (Zero is
+ * the inside, unlike a Boolean "in range".)
+ */
 int drv_xe_gfx_query_in_range(const struct xe_gfx_query_pool *pool, uint32_t first, uint32_t count);
+
+/*
+ * Ends one result status query on the CPU with `status`
+ * (VkQueryResultStatusKHR) and makes it available.  A pool that is not a
+ * result status pool, or a query past it, is left as it is.
+ */
 void drv_xe_gfx_query_status_end(struct xe_gfx_query_pool *pool, uint32_t query, int32_t status);
 
 /*
@@ -43,8 +61,9 @@ void drv_xe_gfx_query_status_end(struct xe_gfx_query_pool *pool, uint32_t query,
  *
  * Input: `pool` is the pool of a query operation, or NULL.
  * Output: 1 for a result status pool, 0 for any other pool or NULL.
- * Preconditions: the pool is live (the submission's forget walk checked
- * the operations).  It reads only the pool's type.
+ * Preconditions: the pool is live: a pool's destroy forgets every
+ * command buffer that names it, and the submission refuses a forgotten
+ * command buffer before it runs.  It reads only the pool's type.
  */
 int drv_xe_gfx_query_pool_is_status(const struct xe_gfx_query_pool *pool);
 

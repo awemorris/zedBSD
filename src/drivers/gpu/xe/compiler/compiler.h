@@ -275,17 +275,25 @@ struct xe_shader_binary {
 	 *  - control_data_format: the header's format, 0 cut bits, 1 stream IDs.
 	 *  - urb_entry_size: the output URB entry (the control data header and
 	 *    every output vertex) in 64-byte units, at least 1.
-	 *  - invocations: the invocations for each input primitive, less one
-	 *    (3DSTATE_GS Instance Control).
+	 *  - invocations: how many times the shader runs for each input
+	 *    primitive (Vulkan's Invocations, 1 when the shader names none); the
+	 *    draw programs Instance Control as this less one.
 	 *  - uses_primitive_id: nonzero when the kernel reads the input
 	 *    primitive's number (Include Primitive ID).
 	 *  - writes_layer: nonzero when the kernel writes the layer, so the
 	 *    clipper takes the render target array index from the VUE.
 	 *
-	 * The output VUE's slots after the header and the position are
-	 * varying_count and varying_locations, as a vertex shader's are, and
-	 * the payload's push data starts at dispatch_grf_start.  Zero for
-	 * another stage.
+	 * The thread's payload carries the input vertices' URB handles (Include
+	 * Vertex Handles), then the input primitive's number when
+	 * uses_primitive_id is set, and no vertex data: the kernel pulls every
+	 * input from the URB through the handles, so the draw programs a vertex
+	 * URB read length and offset of 0.  An invocation's instance number is
+	 * in its output handle's top bits.  The number of vertices a thread
+	 * emits is dynamic: the kernel writes it at the start of its output URB
+	 * entry.  The push data starts at dispatch_grf_start.  The output VUE's
+	 * slots after the header and the position are varying_count and
+	 * varying_locations, as a vertex shader's are.  Every geometry field is
+	 * zero for another stage.
 	 */
 	uint32_t vertices_in;
 	uint32_t output_topology;
@@ -310,6 +318,8 @@ int drv_xe_shader_compile(const struct drv_gpu_shader_ir *ir, struct xe_shader_b
  * shader -- whose output VUE (varying_count, varying_locations) decides
  * where each input is read from, or NULL to place the inputs as
  * drv_xe_shader_compile() does (by ascending location); `out` not NULL.
+ * An input the producer does not write reads 0 (Vulkan leaves its value
+ * undefined).
  *
  * Output: 0 and the binary in `*out`, which the caller frees with
  * drv_xe_shader_binary_free(); `*out` is NULL on any error.  A geometry
@@ -318,14 +328,14 @@ int drv_xe_shader_compile(const struct drv_gpu_shader_ir *ir, struct xe_shader_b
  * Preconditions: none (the IR is checked).
  *
  * Errors: ENOTSUP for what this compiler cannot lower (never
- * approximated): a stage it has no lowering for, an input the producer
- * does not write, and for geometry EndPrimitive, more than one invocation,
- * the primitive ID, the layer and any stream but 0 until those are
- * lowered; EINVAL for inconsistent IR or an encoder failure; ENOMEM.
+ * approximated): a stage it has no lowering for, values that do not fit
+ * the registers at once, and for geometry an emit to any stream but 0;
+ * EINVAL for inconsistent IR (a producer whose stage cannot come before
+ * this one) or an encoder failure; ENOMEM.
  *
  * References: Vulkan 1.3 specification, chapter Geometry Shading
- * (Geometry Shader Input Primitives, Geometry Shader Output Primitives).  The layout of
- * the output vertex and of the URB entry follows Mesa 25.0.7
+ * (Geometry Shader Input Primitives, Geometry Shader Output Primitives).
+ * The layout of the output vertex and of the URB entry follows Mesa 25.0.7
  * src/intel/compiler/brw_compile_gs.cpp (Procedure referenced in the
  * lowering).
  *

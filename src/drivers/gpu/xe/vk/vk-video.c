@@ -117,6 +117,13 @@ struct xe_video_session {
 	struct xe_video_slot slots[XE_VIDEO_MAX_DPB_SLOTS];
 	int reset_done;
 
+	/*
+	 * Nonzero once a run of the session failed: the GPU may still read
+	 * its batch object, so the object is never written again and every
+	 * later submission naming the session is refused.  Never cleared.
+	 */
+	int lost;
+
 	/* The batch object the session's decodes are written into, NULL until the first one, and its cursor. */
 	struct xe_user_object *batch;
 	struct xe_gfx_batch cursor;
@@ -228,12 +235,13 @@ drv_xe_video_record(
 
 /*
  * Frees one recorded video command.
+ *
+ * XXX unimplemented: no record is made yet, so there is none to free.
  */
 void
 drv_xe_video_command_free(
 	struct xe_video_command *command)
 {
-	/* XXX unimplemented: no record is made yet, so there is none to free. */
 	UNUSED_PARAMETER(command);
 }
 
@@ -258,11 +266,12 @@ drv_xe_video_submit(
 
 /*
  * Frees every video session and parameters object a closing node session left.
+ *
+ * XXX unimplemented: no video object is published yet.
  */
 void
 drv_xe_video_objects_release(
 	struct xe_vk_session *session)
 {
-	/* XXX unimplemented: no video object is published yet. */
 	UNUSED_PARAMETER(session);
 }

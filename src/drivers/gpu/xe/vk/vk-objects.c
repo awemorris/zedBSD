@@ -365,7 +365,7 @@ drv_xe_gfx_objects_release(
 		drv_xe_gfx_query_pool_free(session, object);
 	}
 
-	/* The video sessions and parameters objects, after the command buffers that named them and before the memory they are bound to. */
+	/* The video sessions and parameters objects, after the command buffers whose records name them. */
 	drv_xe_video_objects_release(session);
 
 	/* The allocations, which leave the list the blob attach searches. */

@@ -76,8 +76,8 @@ struct xe_video_command;
  * Runs one routed video command and writes its reply.
  *
  * The commands and their replies (the wire is libvulkan's,
- * userland/desktop/libvulkan/video.c; the results are the Vulkan
- * specification's):
+ * userland/desktop/libvulkan/video.c; the results are VkResult values,
+ * chosen as the Vulkan specification names them where it does):
  *
  *  - GPU_OP_GET_PHYSICAL_DEVICE_VIDEO_CAPABILITIES: a profile the decoder
  *    takes (drv_xe_video_read_profile() returns 0) replies VK_SUCCESS and
@@ -95,7 +95,8 @@ struct xe_video_command;
  *    profile replies only the reason drv_xe_video_read_profile() gave.  A
  *    shape whose first record is not a capabilities record, deeper than
  *    XE_VIDEO_MAX_CHAIN, or naming a record the decoder does not answer
- *    (an encode record) is malformed.
+ *    (an encode record) is malformed: the whole shape is checked before
+ *    any of the reply is written.
  *  - GPU_OP_GET_PHYSICAL_DEVICE_VIDEO_FORMAT_PROPERTIES: with a profile
  *    list (chained to the format info) whose every profile the decoder
  *    takes, and a usage within DECODE_DST | DECODE_DPB | TRANSFER_SRC |
@@ -142,17 +143,23 @@ struct xe_video_command;
  *  - GPU_OP_BIND_VIDEO_SESSION_MEMORY: binds every binding of the call or
  *    none.  A binding index past the session's, an unknown memory, an
  *    offset not 4 KiB aligned, a range past the memory or smaller than the
- *    binding's size refuses the call with VK_ERROR_INITIALIZATION_FAILED.
+ *    binding's size, more bindings in the call than the session has, or
+ *    one index named twice in the call refuses the call with
+ *    VK_ERROR_INITIALIZATION_FAILED (the rest of the call is still read).
  *    The memory is kept by its identity and looked up again at each
- *    submission.  Binding an index again replaces it.
- *  - GPU_OP_CREATE_VIDEO_SESSION_PARAMETERS: the session must exist, its
- *    codec's create record be chained, the chain's add be well formed
- *    (add_error 0) and a template, if named, belong to the same session;
- *    else VK_ERROR_INITIALIZATION_FAILED.  The template's sets are copied
- *    (drv_xe_video_parameters_copy()), then the chain's taken with
- *    replace (drv_xe_video_parameters_take()); ENOMEM replies
- *    VK_ERROR_OUT_OF_HOST_MEMORY, any other error
- *    VK_ERROR_INITIALIZATION_FAILED.  The update sequence starts at 0.
+ *    submission.  Binding an index again in a later call replaces it.
+ *  - GPU_OP_CREATE_VIDEO_SESSION_PARAMETERS: in this order, the session
+ *    must exist, its codec's create record be chained, and a template, if
+ *    named, exist and belong to the same session, else
+ *    VK_ERROR_INITIALIZATION_FAILED; a chain whose add is marked
+ *    (add_error) replies VK_ERROR_OUT_OF_HOST_MEMORY for ENOMEM and
+ *    VK_ERROR_INITIALIZATION_FAILED for any other.  The template's sets
+ *    are copied (drv_xe_video_parameters_copy()), the chain's taken with
+ *    replace (drv_xe_video_parameters_take()) and the object published;
+ *    ENOMEM from any of them replies VK_ERROR_OUT_OF_HOST_MEMORY, any
+ *    other error VK_ERROR_INITIALIZATION_FAILED, and nothing is kept.  The
+ *    update sequence starts at 0.  A session that cannot be published
+ *    likewise replies VK_ERROR_OUT_OF_HOST_MEMORY.
  *  - GPU_OP_UPDATE_VIDEO_SESSION_PARAMETERS: the object must exist, the
  *    update's sequence count be the object's plus one and the chain's add
  *    be well formed; the sets are taken without replace.  A refused update
@@ -203,8 +210,8 @@ int drv_xe_video_dispatch(struct xe_vk_session *session, uint32_t opcode, struct
  * GPU_OP_CMD_CONTROL_VIDEO_CODING: [flags]; GPU_OP_CMD_DECODE_VIDEO:
  * [flags][buffer][offset][range][resource][present]{setup slot}[count]
  * [array]{reference slot}, with the codec's picture record (H.264 or
- * H.265) chained to it.  Every structure is preceded by its presence word
- * and type and followed by its chain.  A begin keeps at most
+ * H.265) chained to it.  The command's structure starts with its presence
+ * word, its type and its chain, then its fields.  A begin keeps at most
  * XE_VIDEO_MAX_BEGIN_SLOTS slots and a decode XE_VIDEO_MAX_REFERENCES
  * references; one past them is read and dropped and marks the record
  * oversize, which refuses its submission (drv_xe_video_record_slots()).
@@ -250,39 +257,60 @@ void drv_xe_video_command_free(struct xe_video_command *command);
  * `lists[i]` points to the array of `counts[i]` operations of one command
  * buffer, in submission order.  Only the video coding commands and the
  * queries run on the video family: a query reset outside a coding scope
- * (a result status pool's runs on the CPU, drv_xe_gfx_query_execute()),
- * and one result status query begun and ended within a scope
- * (drv_xe_gfx_query_pool_is_status()).  First the whole submission is
- * checked and its slot transitions simulated on a copy of the sessions'
- * state: any other operation, a query out of those rules or past its
- * pool, an oversize record, a coding scope not begun and ended within one
- * command buffer, a decode outside a scope, a decode before
- * the session's first reset, a session or parameters object that is
- * unknown or not the begin's, a session not fully bound, a reference to an
- * inactive slot or a picture that is not the slot's refuses the
- * submission with VK_ERROR_DEVICE_LOST before anything runs.  Then the
- * operations run in order: a control with the reset flag deactivates
- * every slot; each decode is checked against what the decoder takes (the
- * sets of drv_xe_video_mfx_check_sets() and drv_xe_video_h265_check(),
- * slices inside the bitstream range, pictures large enough) and skipped
- * with a log line when it does not, still activating its setup slot; a
- * decode that passes is resolved, built (drv_xe_video_mfx_build() or
- * drv_xe_video_hcp_build()) into the session's own batch object and run
- * on XE_SESSION_VIDEO, waiting for it to end.  A result-status query the
- * begin's scope named is written with drv_xe_gfx_query_status_end():
- * VK_QUERY_RESULT_STATUS_COMPLETE_KHR for a decode that ran,
- * VK_QUERY_RESULT_STATUS_ERROR_KHR for one that was skipped.
+ * and within its pool (drv_xe_gfx_query_in_range() returns 0; the reset
+ * runs at once through drv_xe_gfx_query_execute(), a result status pool's
+ * on the CPU), and one result status query
+ * (drv_xe_gfx_query_pool_is_status()) begun and ended within a scope,
+ * around at most one decode.
  *
+ * First the whole submission is checked and its slot transitions
+ * simulated on a copy of the sessions' state.  Each of these refuses the
+ * submission with VK_ERROR_DEVICE_LOST before anything runs: any other
+ * operation; a query out of the rules above; an oversize record; a coding
+ * scope not begun and ended within one command buffer; more than
+ * XE_VIDEO_SUBMIT_SESSIONS (4) sessions named; a decode outside a scope or
+ * before the session's first reset; a session or parameters object that
+ * is unknown, a parameters object of another session or codec; a session
+ * marked lost; a session not fully bound -- every binding's memory is
+ * looked up again and must have its storage, with the bound range inside
+ * both the memory's size and its storage; a slot index past the session's
+ * DPB slots; a reference to an inactive slot or to a picture that is not
+ * the slot's; a picture view (output or reference) that is unknown or
+ * whose image was destroyed; a bitstream buffer that is unknown, unbound
+ * or whose range runs past it.
+ *
+ * Then the operations run in order.  A control with the reset flag
+ * deactivates every slot.  Each decode is checked against what the decoder
+ * takes and skipped, with a log line, when it does not: the sets
+ * (drv_xe_video_mfx_check_sets(), drv_xe_video_h265_check()), the slices
+ * found in the bitstream range (read on the CPU after
+ * drv_xe_gfx_memory_flush() of the range, as the memory may be uncached),
+ * and the pictures: each output and reference image must be an NV12
+ * picture in Tile4 (planar, not linear) with a decode usage, large enough
+ * for the coded extent.  A decode's setup slot, skipped or not, becomes
+ * active with its picture when the picture is a reference and inactive
+ * when it is not.  A decode that passes is resolved, built
+ * (drv_xe_video_mfx_build() or drv_xe_video_hcp_build()) into the
+ * session's own batch object and run on XE_SESSION_VIDEO, waiting for it
+ * to end.  A run that fails (any error, EIO and ETIMEDOUT included) marks
+ * the session lost: the GPU may still read its batch object, which is
+ * never written again, and every later submission naming the session is
+ * refused.  The result status query around a decode is ended with
+ * drv_xe_gfx_query_status_end(): VK_QUERY_RESULT_STATUS_COMPLETE_KHR for a
+ * decode that ran, VK_QUERY_RESULT_STATUS_ERROR_KHR for one that was
+ * skipped.
+
  * Input: `session` not NULL; `lists` and `counts` hold `list_count`
  * entries (both may be NULL when it is 0); every operation was recorded by
  * the command buffer part.
  *
  * Output: the VkResult of the submission as an unsigned word: 0
  * (VK_SUCCESS) once every operation ran or was skipped,
- * VK_ERROR_DEVICE_LOST for a refused submission or a run that failed or
- * timed out (EIO, ETIMEDOUT), VK_ERROR_OUT_OF_DEVICE_MEMORY when the
- * batch object cannot be made (ENOSPC), VK_ERROR_OUT_OF_HOST_MEMORY for
- * ENOMEM.  A refused submission changes no slot.
+ * VK_ERROR_DEVICE_LOST for a refused submission or a failed run,
+ * VK_ERROR_OUT_OF_DEVICE_MEMORY when the batch object cannot be made
+ * (ENOSPC), VK_ERROR_OUT_OF_HOST_MEMORY for ENOMEM.  A refused submission
+ * changes no slot; a run's failure stops the submission after the slots
+ * the operations before it moved.
  *
  * Preconditions: as drv_xe_video_dispatch(); the caller routed here only
  * a submission on a queue of family 1 (drv_xe_vk_queue_family()).  Sleeps.
@@ -309,9 +337,11 @@ uint32_t drv_xe_video_submit(struct xe_vk_session *session, const struct xe_gfx_
  *
  * Preconditions: called from drv_xe_gfx_objects_release(), after the
  * command pools (whose operations hold records naming these objects) and
- * before the allocations are freed, so a session's batch object is
- * destroyed while the node session's address space still holds it.  Every
- * submission has finished by its reply, so no engine reads them.
+ * before the allocations; the node session's address space is still
+ * there.  A session's batch object is destroyed with
+ * drv_xe_gfx_object_destroy(), which keeps the pages of an object whose
+ * translations could not be proven gone, so the batch of a lost session
+ * (one whose run timed out and may still be read) is never reused.
  */
 void drv_xe_video_objects_release(struct xe_vk_session *session);
 
