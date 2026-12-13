@@ -457,13 +457,13 @@ static const struct mt792x_pci_id mt792x_pci_ids[] = {
  * The device table, one row per chip of the family.
  *
  * Rows are searched by family and by chip number.  Only the connac2 rows are
- * enabled; the connac3 rows carry the values their stage needs and a
- * firmware size of zero, so attach refuses them.  The firmware sizes and
- * digests of the connac2 rows are zero until the firmware package pins
- * them, and loading a row with size zero is refused.  Every row advertises
- * LDPC and one-stream receive STBC; the firmware's answer can only narrow
- * them.  The widest channel a row may advertise is 80 MHz for the MT7920 and
- * MT7921 and 160 MHz for the others.
+ * enabled; the MT7927 row carries a firmware size of zero (its files are
+ * not pinned), and loading a row with size zero is refused.  The sizes and
+ * SHA-256 digests of the other rows are those of the files of the
+ * linux-firmware release 20260410 that the firmware package installs.
+ * Every row advertises LDPC and one-stream receive STBC; the firmware's
+ * answer can only narrow them.  The widest channel a row may advertise is
+ * 80 MHz for the MT7920 and MT7921 and 160 MHz for the others.
  *
  * Values referenced: Linux 7.2
  * drivers/net/wireless/mediatek/mt76/mt792x.h (the MT792x firmware and patch
@@ -490,8 +490,26 @@ static const struct mt792x_device mt792x_devices[] = {
 		MT792X_WFSYS_RESET_CONNAC2,
 		&mt792x_remap_connac2,
 		MT792X_RINGS_CONNAC2,
-		{ "mediatek/WIFI_RAM_CODE_MT7961_1a.bin", 0U, { 0U } },
-		{ "mediatek/WIFI_MT7961_patch_mcu_1a_2_hdr.bin", 0U, { 0U } }
+		{
+			"mediatek/WIFI_RAM_CODE_MT7961_1a.bin",
+			802808U,
+			{
+				0x3eU, 0xdeU, 0xc7U, 0x4fU, 0xfeU, 0x34U, 0x1bU, 0x91U,
+				0x7eU, 0x7fU, 0xa4U, 0xddU, 0xb2U, 0xb6U, 0x88U, 0x51U,
+				0x41U, 0x1fU, 0x24U, 0x16U, 0x55U, 0x5fU, 0x10U, 0x61U,
+				0x9aU, 0x59U, 0x00U, 0xfaU, 0x4bU, 0x14U, 0x1eU, 0x6cU
+			}
+		},
+		{
+			"mediatek/WIFI_MT7961_patch_mcu_1a_2_hdr.bin",
+			100384U,
+			{
+				0xa7U, 0x66U, 0xc4U, 0xe3U, 0x98U, 0x15U, 0xe5U, 0x54U,
+				0xc8U, 0x0cU, 0xe5U, 0xb1U, 0x59U, 0x60U, 0x95U, 0xffU,
+				0x28U, 0x3aU, 0x60U, 0xdbU, 0x93U, 0x35U, 0x66U, 0x79U,
+				0xfeU, 0xcdU, 0x64U, 0x94U, 0xf7U, 0x1cU, 0xeeU, 0x23U
+			}
+		}
 	},
 	/* The MT7921: connac2, 80 MHz. */
 	{
@@ -508,8 +526,26 @@ static const struct mt792x_device mt792x_devices[] = {
 		MT792X_WFSYS_RESET_CONNAC2,
 		&mt792x_remap_connac2,
 		MT792X_RINGS_CONNAC2,
-		{ "mediatek/WIFI_RAM_CODE_MT7961_1.bin", 0U, { 0U } },
-		{ "mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin", 0U, { 0U } }
+		{
+			"mediatek/WIFI_RAM_CODE_MT7961_1.bin",
+			792036U,
+			{
+				0xb9U, 0x42U, 0x17U, 0xa9U, 0x51U, 0x51U, 0x8aU, 0x9cU,
+				0x14U, 0x09U, 0x57U, 0x65U, 0xf3U, 0x67U, 0xbcU, 0x5dU,
+				0xd7U, 0x69U, 0x8fU, 0x2dU, 0xc0U, 0x33U, 0x94U, 0x1dU,
+				0x6fU, 0x18U, 0xfcU, 0x2eU, 0xbdU, 0x6aU, 0x2aU, 0xb9U
+			}
+		},
+		{
+			"mediatek/WIFI_MT7961_patch_mcu_1_2_hdr.bin",
+			92192U,
+			{
+				0xa2U, 0x76U, 0xc0U, 0x6cU, 0x2bU, 0x77U, 0x2aU, 0xdbU,
+				0x50U, 0xb8U, 0x66U, 0x39U, 0xd3U, 0x3cU, 0x82U, 0x82U,
+				0x4fU, 0xf4U, 0xc2U, 0x1dU, 0x61U, 0x7fU, 0xebU, 0x78U,
+				0xcaU, 0xeaU, 0x74U, 0xc0U, 0x40U, 0xb8U, 0x73U, 0xf6U
+			}
+		}
 	},
 	/* The MT7922: connac2, 160 MHz. */
 	{
@@ -526,8 +562,26 @@ static const struct mt792x_device mt792x_devices[] = {
 		MT792X_WFSYS_RESET_CONNAC2,
 		&mt792x_remap_connac2,
 		MT792X_RINGS_CONNAC2,
-		{ "mediatek/WIFI_RAM_CODE_MT7922_1.bin", 0U, { 0U } },
-		{ "mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin", 0U, { 0U } }
+		{
+			"mediatek/WIFI_RAM_CODE_MT7922_1.bin",
+			1003092U,
+			{
+				0x12U, 0x26U, 0xf5U, 0xb3U, 0x05U, 0x31U, 0xb2U, 0xf0U,
+				0x27U, 0x89U, 0x7aU, 0x4aU, 0x49U, 0x9fU, 0xb7U, 0x7cU,
+				0x31U, 0xf4U, 0xa3U, 0x90U, 0x25U, 0xc9U, 0x8eU, 0x5aU,
+				0x98U, 0x96U, 0x76U, 0x9aU, 0xaaU, 0x78U, 0x1fU, 0xdaU
+			}
+		},
+		{
+			"mediatek/WIFI_MT7922_patch_mcu_1_1_hdr.bin",
+			137632U,
+			{
+				0x6dU, 0x04U, 0x98U, 0x8fU, 0x5fU, 0x44U, 0xfcU, 0x41U,
+				0xe9U, 0x40U, 0x4aU, 0x49U, 0x22U, 0x91U, 0xa7U, 0xa5U,
+				0x19U, 0xb3U, 0x8eU, 0x6aU, 0xeaU, 0x63U, 0x69U, 0xb2U,
+				0xf9U, 0x39U, 0xcdU, 0x0cU, 0x70U, 0x76U, 0x5fU, 0x5aU
+			}
+		}
 	},
 	/* The MT7925: connac3, 160 MHz, not enabled until the connac3 stage. */
 	{
@@ -544,8 +598,26 @@ static const struct mt792x_device mt792x_devices[] = {
 		MT792X_WFSYS_RESET_CONNAC3,
 		&mt792x_remap_connac3,
 		MT792X_RINGS_MT7925,
-		{ "mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin", 0U, { 0U } },
-		{ "mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin", 0U, { 0U } }
+		{
+			"mediatek/mt7925/WIFI_RAM_CODE_MT7925_1_1.bin",
+			1246968U,
+			{
+				0xf1U, 0x56U, 0xcaU, 0x10U, 0x08U, 0xbcU, 0x1fU, 0x37U,
+				0xc1U, 0x10U, 0xe3U, 0x02U, 0x84U, 0x50U, 0x81U, 0x9fU,
+				0x3eU, 0x6fU, 0x52U, 0x26U, 0xd4U, 0xc5U, 0x7aU, 0x36U,
+				0x58U, 0x2dU, 0xc9U, 0x5cU, 0x5aU, 0x21U, 0x45U, 0x1dU
+			}
+		},
+		{
+			"mediatek/mt7925/WIFI_MT7925_PATCH_MCU_1_1_hdr.bin",
+			197792U,
+			{
+				0x8bU, 0x68U, 0xc7U, 0x3dU, 0x37U, 0x5cU, 0xffU, 0x6dU,
+				0xc2U, 0x1aU, 0x2dU, 0xd2U, 0xf2U, 0x9dU, 0x6fU, 0x36U,
+				0x33U, 0xe8U, 0xa2U, 0xb0U, 0x87U, 0x52U, 0x55U, 0xc9U,
+				0x15U, 0x86U, 0x60U, 0xfaU, 0xd3U, 0xabU, 0xeeU, 0xb3U
+			}
+		}
 	},
 	/*
 	 * The MT7927: connac3, advertised at 160 MHz although the chip reaches
