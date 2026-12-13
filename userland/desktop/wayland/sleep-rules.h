@@ -24,7 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 /* How long the lock screen (or black) has to show its two frames before the request is sent (ms). */
 #define KWL_SLEEP_LOCK_MS		500U

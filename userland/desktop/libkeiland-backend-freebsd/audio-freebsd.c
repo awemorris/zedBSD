@@ -10,7 +10,7 @@
  * Each subscription owns one mixer descriptor and refreshes through ordinary ticks.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>

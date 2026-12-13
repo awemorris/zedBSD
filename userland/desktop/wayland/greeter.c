@@ -81,7 +81,7 @@
 #include "lock-keypad.h"
 #include "lock-swipe.h"
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "include/kern/os-name.h"
 
 #include <keiland/keiland.h>

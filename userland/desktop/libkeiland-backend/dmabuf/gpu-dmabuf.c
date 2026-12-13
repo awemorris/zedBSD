@@ -11,7 +11,7 @@
  * buffers, keiland-backend-gpu.h; WS131 p009).  The compositor's wire objects and device are the
  * protocol host's, which every public call is given.
  */
-#include "userland/desktop/libkeiland-backend/keiland-backend-gpu.h"
+#include "userland/desktop/wayland/backend/keiland-backend-gpu.h"
 #include <inttypes.h>
 #include <errno.h>
 #include <fcntl.h>

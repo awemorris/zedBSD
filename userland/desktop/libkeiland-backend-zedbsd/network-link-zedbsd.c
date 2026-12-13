@@ -28,7 +28,7 @@
  * the Router Advertisements; both are queries anyone may make.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include "userland/base/net/netconf.h"
 #include "userland/base/net/wifi-store.h"

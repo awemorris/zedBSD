@@ -18,7 +18,7 @@
  * disks' bytes, the GPUs' busy time.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <stdio.h>
 #include <stdlib.h>

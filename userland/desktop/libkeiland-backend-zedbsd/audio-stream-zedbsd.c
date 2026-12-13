@@ -19,7 +19,7 @@
  * kl_backend_audio_stream_next as it comes.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include "userland/base/audiod/protocol.h"
 

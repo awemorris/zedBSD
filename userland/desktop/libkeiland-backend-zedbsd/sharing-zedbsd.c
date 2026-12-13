@@ -19,7 +19,7 @@
  * read from the world-readable public key files.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include "userland/base/common/sha256.h"
 

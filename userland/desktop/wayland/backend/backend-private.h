@@ -15,8 +15,8 @@
 #ifndef KL_BACKEND_PRIVATE_H
 #define KL_BACKEND_PRIVATE_H
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
-#include "userland/desktop/libkeiland-backend/keiland-backend-evdev.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend-evdev.h"
 
 #include <pthread.h>
 

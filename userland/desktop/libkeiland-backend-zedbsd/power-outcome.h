@@ -14,7 +14,7 @@
 #ifndef KL_BACKEND_POWER_OUTCOME_H
 #define KL_BACKEND_POWER_OUTCOME_H
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 int kl_backend_power_parse_outcome(const char *line, struct kl_backend_power_outcome *outcome);
 

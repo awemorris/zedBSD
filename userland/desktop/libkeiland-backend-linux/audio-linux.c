@@ -9,7 +9,7 @@
  * Tracks ALSA mixer controls directly, without alsa-lib or PCM playback.
  * One subscription owns a nonblocking control fd and reconnects after loss.
  */
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <sound/asound.h>

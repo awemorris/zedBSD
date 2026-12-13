@@ -10,7 +10,7 @@
  * machine/users.c reads them with this system's group of administrators.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 /*
  * Reads the people's accounts: Linux's administrators are sudo's members

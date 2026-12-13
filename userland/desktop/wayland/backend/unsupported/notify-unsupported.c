@@ -12,7 +12,7 @@
  * Keiland's programs post through the compositor's own protocol there.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <errno.h>
 #include <stddef.h>

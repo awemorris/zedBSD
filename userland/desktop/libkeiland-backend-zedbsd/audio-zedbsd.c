@@ -22,7 +22,7 @@
  * headers' length.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include "userland/desktop/libkeiland-backend-zedbsd/daemon-link-zedbsd.h"
 
 #include "userland/base/audiod/protocol.h"

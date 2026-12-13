@@ -18,7 +18,7 @@
  * (no session_answer follows on Linux).  The power source is not read.
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 #include "userland/desktop/libkeiland-backend-linux/dbus-linux.h"
 
 #include <errno.h>

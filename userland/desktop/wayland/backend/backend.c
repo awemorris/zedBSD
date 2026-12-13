@@ -15,7 +15,7 @@
  * the compositor read it before; the poll is the seat's (ws131-p006).
  */
 
-#include "userland/desktop/libkeiland-backend/backend-private.h"
+#include "userland/desktop/wayland/backend/backend-private.h"
 
 #include <errno.h>
 #include <poll.h>

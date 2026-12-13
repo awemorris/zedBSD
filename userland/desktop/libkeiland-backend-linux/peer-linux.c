@@ -10,7 +10,7 @@
  * WS135) and process (WS191).
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <errno.h>
 #include <sys/socket.h>

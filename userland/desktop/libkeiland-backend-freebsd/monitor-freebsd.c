@@ -27,7 +27,7 @@
  * kl_backend: the compositor samples on a thread of its own.
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <sys/types.h>
 #include <sys/devicestat.h>

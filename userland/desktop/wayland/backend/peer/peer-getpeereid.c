@@ -10,7 +10,7 @@
  * FreeBSD; keiland-backend.h, WS135).
  */
 
-#include "userland/desktop/libkeiland-backend/keiland-backend.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <errno.h>
 #include <sys/types.h>
