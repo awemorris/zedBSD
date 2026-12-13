@@ -10,10 +10,15 @@
  * optionally optimizes it, and prints it (--emit-ir), checks only the
  * syntax (-fsyntax-only) or runs main in the interpreter.
  *
- * Usage: ccrun [-O0|-O1] [-std=c89] [-pedantic] [-pedantic-errors] [-nostdinc]
+ * Usage: ccrun [-O0|-O1] [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc]
  *              [-I DIR]... [-isystem DIR]... [-D NAME[=VALUE]]... [-U NAME]...
  *              [--target x86_64|arm64|riscv64] [--emit-ir] [--lower] [-fsyntax-only]
  *              FILE.c [ARG...]
+ *
+ * -std= takes the names the driver takes: c89, c90 and iso9899:1990 (the
+ * default), c99 and iso9899:1999, c17, c18 and iso9899:2017.  C99 and C17
+ * define __STRICT_ANSI__ as the driver does, so the C library's headers show
+ * the same names as under cc.
  *
  * --lower rewrites the operations the target cannot do in instructions into
  * calls of runtime functions (after -O1) before the module is printed or
@@ -54,6 +59,7 @@ struct command_line {
 	int pedantic;
 	int pedantic_errors;
 	int no_standard_includes;
+	enum pp_standard standard;	/* -std= */
 	struct zc_vec defines;		/* struct pp_define */
 	struct zc_vec include_dirs;	/* const char * */
 	struct zc_vec system_dirs;	/* const char * */
@@ -62,6 +68,7 @@ struct command_line {
 
 static void usage(void);
 static int parse_arguments(int argc, char **argv, struct command_line *command);
+static int find_standard(const char *name, enum pp_standard *standard);
 static int read_word_argument(int argc, char **argv, int *index, size_t prefix_length, const char **argument);
 static void apply_command_line(const struct command_line *command, struct pp_options *options);
 static const char *message_text(const char *message);
@@ -103,6 +110,11 @@ main(
 	fe_options_init(&fe_options);
 	fe_options.pedantic = command.pedantic;
 	fe_options.pedantic_errors = command.pedantic_errors;
+	fe_options.standard = FE_STD_C89;
+	if (command.standard == PP_STD_C99)
+		fe_options.standard = FE_STD_C99;
+	if (command.standard == PP_STD_C17)
+		fe_options.standard = FE_STD_C17;
 	if (command.syntax_only != 0)
 		fe_options.no_codegen = 1;
 
@@ -180,7 +192,7 @@ main(
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: ccrun [-O0|-O1] [-std=c89] [-pedantic] [-pedantic-errors] [-nostdinc] [-I DIR]... [-isystem DIR]...\n");
+	fprintf(stderr, "usage: ccrun [-O0|-O1] [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc] [-I DIR]... [-isystem DIR]...\n");
 	fprintf(stderr, "             [-D NAME[=VALUE]]... [-U NAME]... [--target x86_64|arm64|riscv64] [--emit-ir] [-fsyntax-only] FILE.c [ARG...]\n");
 }
 
@@ -210,6 +222,7 @@ parse_arguments(
 	zc_vec_init(&command->include_dirs, sizeof(const char *));
 	zc_vec_init(&command->system_dirs, sizeof(const char *));
 	command->target = &zc_target_x86_64;
+	command->standard = PP_STD_C89;
 
 	/* Reads the words of the command line until the file. */
 	for (index = 1;
@@ -272,17 +285,11 @@ parse_arguments(
 			continue;
 		}
 
-		/* The language: only C90 can be translated. */
+		/* The language, by the driver's names. */
 		same = strncmp(word, "-std=", 5);
 		if (same == 0) {
-			same = strcmp(word + 5, "c89");
-			if (same != 0)
-				same = strcmp(word + 5, "c90");
-
-			if (same != 0)
-				same = strcmp(word + 5, "ansi");
-
-			if (same != 0) {
+			status = find_standard(word + 5, &command->standard);
+			if (status != 0) {
 				fprintf(stderr, "ccrun: unsupported standard %s\n", word + 5);
 				return -1;
 			}
@@ -399,6 +406,46 @@ read_word_argument(
 	return 0;
 }
 
+/*
+ * Finds the standard named by -std=NAME.
+ *
+ * Returns 0 and sets *standard for a known name, -1 for any other.
+ */
+static int
+find_standard(
+	const char *name,
+	enum pp_standard *standard)
+{
+	static const struct {
+		const char *name;
+		enum pp_standard standard;
+	} names[] = {
+		{ "c89", PP_STD_C89 },
+		{ "c90", PP_STD_C89 },
+		{ "ansi", PP_STD_C89 },
+		{ "iso9899:1990", PP_STD_C89 },
+		{ "c99", PP_STD_C99 },
+		{ "iso9899:1999", PP_STD_C99 },
+		{ "c17", PP_STD_C17 },
+		{ "c18", PP_STD_C17 },
+		{ "iso9899:2017", PP_STD_C17 }
+	};
+	size_t index;
+	int comparison;
+
+	/* Looks the name up in the table. */
+	for (index = 0; index < ZC_COUNTOF(names); index++) {
+		comparison = strcmp(name, names[index].name);
+		if (comparison == 0) {
+			*standard = names[index].standard;
+			return 0;
+		}
+	}
+
+	/* Not a name the driver takes. */
+	return -1;
+}
+
 /* Makes the preprocessor's options from what the command line said. */
 static void
 apply_command_line(
@@ -411,7 +458,14 @@ apply_command_line(
 
 	/* Starts the options for the target, which also fills in the target's predefined macros. */
 	pp_options_init(options, command->target);
-	options->standard = PP_STD_C89;
+	options->standard = command->standard;
+
+	/* C99 and C17 are the strict modes, as under the driver. */
+	if (command->standard != PP_STD_C89) {
+		define = zc_vec_push(&options->predefines);
+		define->undefine = 0;
+		define->text = "__STRICT_ANSI__=1";
+	}
 	options->no_standard_includes = command->no_standard_includes;
 	options->pedantic = command->pedantic;
 	options->pedantic_errors = command->pedantic_errors;

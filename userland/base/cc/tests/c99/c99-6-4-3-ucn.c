@@ -32,18 +32,18 @@
 #include "c99check.h"
 
 /* A macro whose name starts with a universal character name. */
-#define éclair 5
+#define \u00e9clair 5
 
 /* The token pasting operator applied to an identifier and a universal character name. */
 #define JOIN(left, right) left ## right
 
 /* A structure with a member whose name holds a universal character name. */
 struct named {
-	int café;
+	int caf\u00e9;
 };
 
 /* An object whose name holds a universal character name, with static storage duration. */
-static int déjà = 12;
+static int d\u00e9j\u00e0 = 12;
 
 /* Checks the identifiers that hold universal character names. */
 static void check_identifiers(void);
@@ -55,7 +55,7 @@ static void check_strings(void);
 static void check_wide(void);
 
 /* Returns the value of a function whose name holds a universal character name. */
-static int résumé(int value);
+static int r\u00e9sum\u00e9(int value);
 
 /*
  * Runs the checks of this program.
@@ -81,43 +81,43 @@ main(void)
 static void
 check_identifiers(void)
 {
-	int café;
-	int cafè;
-	int été;
-	int JOIN(caf, é_joined);
+	int caf\u00e9;
+	int caf\u00e8;
+	int \u00e9t\u00e9;
+	int JOIN(caf, \u00e9_joined);
 	struct named record;
 
 	/* 6.4.2.1 and 6.4.3: a universal character name allowed by Annex D may be inside an identifier. */
-	café = 3;
-	C99_CHECK(café == 3);
+	caf\u00e9 = 3;
+	C99_CHECK(caf\u00e9 == 3);
 
 	/* 6.4.3p2: the hexadecimal digits of the name may be written in either case. */
-	C99_CHECK(café == 3);
+	C99_CHECK(caf\u00E9 == 3);
 
 	/* 6.4.3p2: the name of eight digits designates the same character as the one of four digits. */
 	C99_CHECK(caf\U000000e9 == 3);
 	C99_CHECK(caf\U000000E9 == 3);
 
 	/* 6.4.2.1p2: identifiers that differ in a character are different, and the character is the one the name designates. */
-	cafè = 4;
-	C99_CHECK(cafè == 4);
-	C99_CHECK(café == 3);
+	caf\u00e8 = 4;
+	C99_CHECK(caf\u00e8 == 4);
+	C99_CHECK(caf\u00e9 == 3);
 
 	/* 6.4.2.1p1: the name may be the first character of an identifier. */
-	été = 7;
-	C99_CHECK(été == 7);
+	\u00e9t\u00e9 = 7;
+	C99_CHECK(\u00e9t\u00e9 == 7);
 	C99_CHECK(\U000000e9t\U000000e9 == 7);
 
 	/* 6.10.3.3: the pasting of an identifier and a name makes an identifier with that character. */
-	JOIN(caf, é_joined) = 9;
-	C99_CHECK(café_joined == 9);
+	JOIN(caf, \u00e9_joined) = 9;
+	C99_CHECK(caf\u00e9_joined == 9);
 
 	/* 6.4.2.1: an identifier with names is usable for a member, a function, an object with static storage and a macro. */
-	record.café = 21;
-	C99_CHECK(record.café == 21);
-	C99_CHECK(résumé(4) == 8);
-	C99_CHECK(déjà == 12);
-	C99_CHECK(éclair == 5);
+	record.caf\u00e9 = 21;
+	C99_CHECK(record.caf\u00e9 == 21);
+	C99_CHECK(r\u00e9sum\u00e9(4) == 8);
+	C99_CHECK(d\u00e9j\u00e0 == 12);
+	C99_CHECK(\u00e9clair == 5);
 	C99_CHECK(\U000000e9clair == 5);
 }
 
@@ -130,12 +130,12 @@ check_strings(void)
 	const char *beyond;
 
 	/* Gives the pointers the string literals. */
-	accent = "é";
-	around = "aéb";
+	accent = "\u00e9";
+	around = "a\u00e9b";
 	beyond = "\U0001F600";
 
 	/* Implementation: U+00E9 is the two bytes C3 A9 of UTF-8, followed by the terminating null character. */
-	C99_CHECK(sizeof("é") == 3);
+	C99_CHECK(sizeof("\u00e9") == 3);
 	C99_CHECK((unsigned char)accent[0] == 0xC3);
 	C99_CHECK((unsigned char)accent[1] == 0xA9);
 	C99_CHECK(accent[2] == '\0');
@@ -145,7 +145,7 @@ check_strings(void)
 	C99_CHECK((unsigned char)"\U000000E9"[1] == 0xA9);
 
 	/* 6.4.5: the characters around the name are kept in order. */
-	C99_CHECK(sizeof("aéb") == 5);
+	C99_CHECK(sizeof("a\u00e9b") == 5);
 	C99_CHECK(around[0] == 'a');
 	C99_CHECK((unsigned char)around[1] == 0xC3);
 	C99_CHECK((unsigned char)around[2] == 0xA9);
@@ -160,14 +160,14 @@ check_strings(void)
 	C99_CHECK((unsigned char)beyond[3] == 0x80);
 
 	/* 6.4.5: adjacent string literals are joined, and the names are in the joined string. */
-	C99_CHECK(sizeof("é" "x") == 4);
-	C99_CHECK(sizeof("x" "é" "y") == 5);
+	C99_CHECK(sizeof("\u00e9" "x") == 4);
+	C99_CHECK(sizeof("x" "\u00e9" "y") == 5);
 
 	/* 6.4.3p2: the names of the characters U+0024, U+0040 and U+0060 are allowed, and designate the basic characters. */
-	C99_CHECK(sizeof("$") == 2);
-	C99_CHECK("$"[0] == '$');
-	C99_CHECK("@"[0] == '@');
-	C99_CHECK("`"[0] == '`');
+	C99_CHECK(sizeof("\u0024") == 2);
+	C99_CHECK("\u0024"[0] == '$');
+	C99_CHECK("\u0040"[0] == '@');
+	C99_CHECK("\u0060"[0] == '`');
 }
 
 /* Checks the universal character names in wide characters and wide strings. */
@@ -177,17 +177,17 @@ check_wide(void)
 	const wchar_t *wide_text;
 
 	/* Gives the pointer the wide string literal. */
-	wide_text = L"aéà";
+	wide_text = L"a\u00e9\u00e0";
 
 	/* Implementation: the value of a wide character is the code point of ISO 10646. */
-	C99_CHECK(L'é' == 0xE9);
+	C99_CHECK(L'\u00e9' == 0xE9);
 	C99_CHECK(L'\U000000e9' == 0xE9);
-	C99_CHECK(L'à' == 0xE0);
-	C99_CHECK(L'$' == L'$');
-	C99_CHECK(L'@' == L'@');
+	C99_CHECK(L'\u00e0' == 0xE0);
+	C99_CHECK(L'\u0024' == L'$');
+	C99_CHECK(L'\u0040' == L'@');
 
 	/* 6.4.5: a wide string literal has one element for each character and one for the terminating null. */
-	C99_CHECK(sizeof(L"aéà") == 4 * sizeof(wchar_t));
+	C99_CHECK(sizeof(L"a\u00e9\u00e0") == 4 * sizeof(wchar_t));
 	C99_CHECK(wide_text[0] == L'a');
 	C99_CHECK(wide_text[1] == 0xE9);
 	C99_CHECK(wide_text[2] == 0xE0);
@@ -202,7 +202,7 @@ check_wide(void)
 
 /* Returns the value of a function whose name holds a universal character name. */
 static int
-résumé(
+r\u00e9sum\u00e9(
 	int value)
 {
 	/* Doubles the value. */
