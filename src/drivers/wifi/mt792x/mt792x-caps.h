@@ -97,14 +97,13 @@ int drv_mt792x_caps_radio(const struct mt792x_device *row,
  *
  * band is the link's band (from its primary channel: 1..14 is 2.4 GHz).
  * width_code is the link's after regulatory narrowing (the caller passes the
- * narrowed link).  The link does not carry the access point's HE capability
- * bytes, so for an HE link the HE MCS maps are copied, he_phy[0] gets the
- * channel width bits of width_code, he_phy[1] gets LDPC Coding In Payload
- * (0x20, IEEE Std 802.11-2020 HE PHY Capabilities) when the link has
- * WLAN_LINK_LDPC, and every other he_mac and he_phy byte is 0, so the
- * firmware uses no DCM, STBC or A-MPDU length extension toward the access
- * point.  Returns 0; EINVAL for NULL, an unknown mode or a band the radio
- * does not have.
+ * narrowed link).  For an HE link the HE MCS maps are copied, he_mac is the
+ * link's he_mac_capabilities (the access point's HE MAC Capabilities
+ * Information) and he_phy its he_phy_capabilities, except that the channel
+ * width bits of he_phy[0] are replaced by those of width_code, so the
+ * regulatory narrowing holds (IEEE Std 802.11-2020 HE Capabilities).  For a
+ * link of another mode he_mac and he_phy are 0.  Returns 0; EINVAL for
+ * NULL, an unknown mode or a band the radio does not have.
  */
 int drv_mt792x_caps_sta(const struct mt792x_nic_caps *nic,
 	const struct wlan_link_capabilities *link, struct mt792x_sta_caps *out);
