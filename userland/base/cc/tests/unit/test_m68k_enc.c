@@ -2856,13 +2856,13 @@ test_enc_hooks(void)
 	CHECK_U64(test_ops.modifier("GOT"), 0);
 	CHECK_U64(test_ops.modifier(""), 0);
 
-	/* No directive is this target's: the core handles them all and no error is written. */
+	/* Only .even is this target's (test_as_m68k_tree assembles it): the core handles the others and no error is written. */
 	open_diagnostic_stream();
 	zc_diag_init(&diag, "test_m68k_enc", diagnostic_stream);
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.diag = &diag;
 	count = (unsigned)diag.error_count;
-	CHECK_I64(test_ops.directive(&ctx, "even", NULL), 0);
+	CHECK_I64(test_ops.directive(&ctx, "balign", NULL), 0);
 	CHECK_I64(test_ops.directive(&ctx, "text", NULL), 0);
 	CHECK_I64(test_ops.directive(&ctx, "", NULL), 0);
 	CHECK_U64(diag.error_count, count);
