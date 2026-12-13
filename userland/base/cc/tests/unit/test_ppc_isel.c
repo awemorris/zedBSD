@@ -63,6 +63,8 @@ static unsigned most_uses_in_one_class;
 /* The number of the next scratch function name, so that every case has its own. */
 static unsigned function_counter;
 
+static unsigned count_opcode(const struct cg_func *func, uint32_t opcode);
+
 /* Returns the name of a machine opcode. */
 static const char *
 opcode_name(
@@ -431,6 +433,8 @@ struct fixture {
 	int32_t *slot_map;
 	unsigned *use_count;
 	const struct ir_inst **folded;
+	int pairs_ready;
+	uint64_t call_stack_start;
 };
 
 /* The way the tests make the address of a symbol: a constant that names the symbol, so that the text and the run both see it. */
@@ -658,6 +662,18 @@ lower_instruction(
 	return 0;
 }
 
+/* Tells whether an IR type lives in a pair of registers on the 32-bit CPU. */
+static int
+is_pair_type(
+	enum ir_type type)
+{
+	if (type == IR_I64)
+		return 1;
+
+	/* Succeeded: every other type has a register of its own. */
+	return 0;
+}
+
 /* Frees what a fixture holds. */
 static void
 fixture_free(
@@ -667,6 +683,9 @@ fixture_free(
 	free(fx->slot_map);
 	free(fx->use_count);
 	free((void *)fx->folded);
+	if (fx->pairs_ready)
+		cg_pair_map_free(&fx->isel.pairs);
+
 	if (fx->lowered || fx->parsed)
 		cg_func_free(&fx->out);
 
@@ -887,7 +906,14 @@ fixture_lower(
 	fx->isel.folded_address = fx->folded;
 	fx->isel.symbol_address = test_symbol_address;
 	fx->isel.hidden_return = CG_REG_NONE;
+	fx->isel.max_call_stack = fx->call_stack_start;
 	fx->isel.block_base = 1;
+
+	/* A 64-bit value on the 32-bit CPU lives in two registers, the low half first. */
+	if (fx->word == 4) {
+		cg_pair_map_init(&fx->isel.pairs, &fx->out, fx->ir, PPC_CLASS_GPR, is_pair_type);
+		fx->pairs_ready = 1;
+	}
 
 	/* The entry block jumps to the first IR block, which is block 1; every IR block n is block n + 1. */
 	entry = cg_block_new(&fx->out);
@@ -1247,6 +1273,121 @@ condition_holds(
 	}
 }
 
+/* Checks that an immediate or a displacement of an instruction fits the field it is written in; returns 0, or -1 with the error set. */
+static int
+check_fields(
+	struct machine *m,
+	const struct cg_inst *inst)
+{
+	int64_t value;
+	unsigned position;
+	unsigned count;
+	int is_signed16;
+	int is_unsigned16;
+
+	is_signed16 = 0;
+	is_unsigned16 = 0;
+	position = 2;
+	switch (inst->opcode) {
+	case PPC_LI:
+	case PPC_LIS:
+		position = 1;
+		is_signed16 = 1;
+		break;
+
+	case PPC_ADDI:
+		if (inst->op[1].kind != CG_OPD_MEM)
+			is_signed16 = 1;
+		break;
+
+	case PPC_ADDIS:
+	case PPC_SUBFIC:
+	case PPC_MULLI:
+		is_signed16 = 1;
+		break;
+
+	case PPC_CMPI:
+		position = 1;
+		is_signed16 = 1;
+		break;
+
+	case PPC_ORI:
+	case PPC_ORIS:
+	case PPC_XORI:
+	case PPC_XORIS:
+	case PPC_ANDI_DOT:
+		is_unsigned16 = 1;
+		break;
+
+	case PPC_CMPLI:
+		position = 1;
+		is_unsigned16 = 1;
+		break;
+
+	default:
+		break;
+	}
+
+	/* A field of 16 signed or unsigned bits. */
+	if (is_signed16 || is_unsigned16) {
+		if (inst->op[position].kind != CG_OPD_IMM) {
+			strcpy(m->error, "immediate field is no immediate");
+			return -1;
+		}
+
+		value = inst->op[position].u.imm;
+		if (is_signed16 && (value < -32768 || value > 32767)) {
+			sprintf(m->error, "%s immediate %ld out of 16 signed bits", opcode_name(inst->opcode), (long)value);
+			return -1;
+		}
+
+		if (is_unsigned16 && (value < 0 || value > 65535)) {
+			sprintf(m->error, "%s immediate %ld out of 16 unsigned bits", opcode_name(inst->opcode), (long)value);
+			return -1;
+		}
+	}
+
+	/* The rotate fields. */
+	if (inst->opcode == PPC_RLWINM) {
+		if (inst->op[2].u.imm < 0 || inst->op[2].u.imm > 31 || (inst->op[3].u.imm >> 8) > 31 || (inst->op[3].u.imm & 255) > 31) {
+			strcpy(m->error, "rlwinm field out of range");
+			return -1;
+		}
+	}
+
+	if (inst->opcode == PPC_RLDICL || inst->opcode == PPC_RLDICR) {
+		if (inst->op[2].u.imm < 0 || inst->op[2].u.imm > 63 || inst->op[3].u.imm < 0 || inst->op[3].u.imm > 63) {
+			strcpy(m->error, "rotate field out of range");
+			return -1;
+		}
+	}
+
+	if (inst->opcode == PPC_SRAI) {
+		if (inst->op[2].u.imm < 0 || inst->op[2].u.imm >= (int64_t)(inst->op[0].size * 8)) {
+			strcpy(m->error, "srai count out of range");
+			return -1;
+		}
+	}
+
+	/* The displacement of a load or a store: 16 signed bits, a multiple of 4 for a doubleword. */
+	if (inst->opcode == PPC_LOAD || inst->opcode == PPC_STORE) {
+		count = inst->opcode == PPC_LOAD ? 1 : 0;
+		value = inst->op[count].u.mem.disp;
+		if (value < -32768 || value > 32767) {
+			sprintf(m->error, "displacement %ld out of 16 signed bits", (long)value);
+			return -1;
+		}
+
+		if (inst->op[count].size == 8 && (value & 3) != 0) {
+			sprintf(m->error, "doubleword displacement %ld is not a multiple of 4", (long)value);
+			return -1;
+		}
+	}
+
+	/* Succeeded: every field fits. */
+	return 0;
+}
+
 /* Executes one MIR instruction other than a control transfer: returns 0, or -1 with the error set. */
 static int
 execute_data(
@@ -1267,6 +1408,10 @@ execute_data(
 	size = 8;
 	if (inst->operand_count > 0 && inst->op[0].kind == CG_OPD_REG)
 		size = inst->op[0].size;
+
+	/* The fields of the instruction must fit the encoding. */
+	if (check_fields(m, inst) != 0)
+		return -1;
 
 	/* Executes by the opcode. */
 	switch (inst->opcode) {
@@ -2610,7 +2755,7 @@ test_ppc_semantic_block(void)
 	     word += 4) {
 		pointer_type = word == 8 ? "i64" : "i32";
 		for (kind = 0;
-		     kind < 3;
+		     kind < 4;
 		     kind++) {
 			for (size = 1;
 			     size <= 70;
@@ -2627,8 +2772,10 @@ test_ppc_semantic_block(void)
 						sprintf(text, "func $%s global (%s v1, %s v2) -> void {\nb0:\n  memcpy [v1], [v2] size %u align %u\n  ret\n}\n", name, pointer_type, pointer_type, size, align);
 					else if (kind == 1)
 						sprintf(text, "func $%s global (%s v1, i32 v2) -> void {\nb0:\n  memset [v1], v2 size %u align %u\n  ret\n}\n", name, pointer_type, size, align);
+					else if (kind == 3)
+						sprintf(text, "func $%s global (%s v1, %s v2) -> void {\n  slot s0 size 80 align 8 taken\nb0:\n  v3 = slotaddr s0\n  memcpy [v3], [v2] size %u align %u\n  v4 = slotaddr s0\n  memcpy [v1], [v4] size %u align %u\n  ret\n}\n", name, pointer_type, pointer_type, size, align, size, align);
 					else
-						sprintf(text, "func $%s global (%s v1) -> void {\nb0:\n  memset [v1], 165 size %u align %u\n  ret\n}\n", name, pointer_type, size, align);
+						sprintf(text, "func $%s global (%s v1) -> void {\nb0:\n  memset [v1], 421 size %u align %u\n  ret\n}\n", name, pointer_type, size, align);
 
 					fixture_parse_text(&fx, word, text, strlen(text));
 					if (fx.parsed)
@@ -2651,12 +2798,12 @@ test_ppc_semantic_block(void)
 						m.memory[0x800 + number] = (uint8_t)(number * 7 + 3);
 					}
 
-					if (kind == 0) {
+					if (kind == 0 || kind == 3) {
 						machine_param(&m, &fx, 0, destination);
 						machine_param(&m, &fx, 1, source);
 					} else if (kind == 1) {
 						machine_param(&m, &fx, 0, destination);
-						machine_param(&m, &fx, 1, 0x5c);
+						machine_param(&m, &fx, 1, 0xc5);
 					} else {
 						machine_param(&m, &fx, 0, destination);
 					}
@@ -2670,12 +2817,12 @@ test_ppc_semantic_block(void)
 						     number++) {
 							expected = 0xaa;
 							if (number < size) {
-								if (kind == 0)
+								if (kind == 0 || kind == 3)
 									expected = (unsigned char)(number * 7 + 3);
 								else if (kind == 1)
-									expected = 0x5c;
+									expected = 0xc5;
 								else
-									expected = 165;
+									expected = 0xa5;
 							}
 
 							CHECK_U64(m.memory[0x200 + number], expected);
@@ -2741,14 +2888,20 @@ test_ppc_semantic_switch(void)
 	static const uint64_t negative[] = { 0, 1, 2, 0xfffffffdU, 0xfffffffeU, 0xffffffffU };
 	static const uint64_t big[] = { Q(1, 0), Q(1, 1), Q(1, 2), Q(1, 3), Q(1, 5) };
 	static const uint64_t table_of_one[] = { 9 };
+	static const uint64_t from_one[] = { 1, 2, 3, 4, 6 };
+	static const uint64_t edge_table[] = { 0, 4, 8, 11 };
+	static const uint64_t edge_chain[] = { 0, 4, 8, 13 };
+	static const uint64_t three_dense[] = { 1, 2, 3 };
 	struct sets {
 		const uint64_t *values;
 		unsigned count;
 		unsigned min_bits;
+		unsigned tables;
 	};
 	static const struct sets all_sets[] = {
-		{ dense, 6, 8 }, { shifted, 6, 8 }, { high, 5, 8 }, { sparse, 4, 8 }, { few, 3, 8 },
-		{ wide, 9, 32 }, { negative, 6, 32 }, { big, 5, 64 }, { table_of_one, 1, 8 }
+		{ dense, 6, 8, 1 }, { shifted, 6, 8, 1 }, { high, 5, 8, 1 }, { sparse, 4, 8, 0 }, { few, 3, 8, 0 },
+		{ wide, 9, 32, 0 }, { negative, 6, 32, 0 }, { big, 5, 64, 1 }, { table_of_one, 1, 8, 0 },
+		{ from_one, 5, 8, 1 }, { edge_table, 4, 8, 1 }, { edge_chain, 4, 8, 0 }, { three_dense, 3, 8, 0 }
 	};
 	static const unsigned widths[] = { 8, 16, 32, 64 };
 	struct fixture fx;
@@ -2798,6 +2951,9 @@ test_ppc_semantic_switch(void)
 					fixture_free(&fx);
 					continue;
 				}
+
+				/* A switch of enough cases close together is a table, any other a chain. */
+				CHECK_U64(count_opcode(&fx.out, PPC_JMP_TABLE), all_sets[set_number].tables);
 
 				/* The probes: every case value and its neighbours, and a few far values. */
 				probe_count = 0;
@@ -3603,6 +3759,388 @@ test_ppc_text_block(void)
 	expect_function("block word 4", 4, ir32, expected32);
 }
 
+/* Counts the instructions of an opcode in a machine function. */
+static unsigned
+count_opcode(
+	const struct cg_func *func,
+	uint32_t opcode)
+{
+	const struct cg_block *block;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned count;
+
+	count = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			if (cg_inst_at(block, inst_number)->opcode == opcode)
+				count++;
+		}
+	}
+
+	/* Succeeded: the count. */
+	return count;
+}
+
+/* Checks the choices between an immediate form and a register at the edges of the immediate fields, and the shifts at the width. */
+static void
+test_ppc_text_edges(void)
+{
+	static const char *const ir64[] = {
+		"func $f global (i32 v1, i64 v2, i8 v3) -> void {",
+		"b0:",
+		"  v4 = add.i32 v1, 0",
+		"  v5 = add.i32 v1, -32768",
+		"  v6 = add.i64 v2, 0x7fff0000",
+		"  v7 = sub.i32 32768, v1",
+		"  v8 = sub.i32 32767, v1",
+		"  v9 = mul.i32 v1, 32768",
+		"  v10 = mul.i32 v1, 32767",
+		"  v11 = or.i32 v1, 0xffffffff",
+		"  v12 = and.i32 v1, 0xaaaa",
+		"  v13 = shl.i32 v1, 32",
+		"  v14 = icmp.slt.i32 v1, 32768",
+		"  v15 = icmp.slt.i32 v1, 32767",
+		"  v16 = icmp.ult.i32 v1, 0x10000",
+		"  v17 = icmp.ult.i32 v1, 0xffff",
+		"  v18 = icmp.eq.i32 v1, 0xffff",
+		"  v19 = icmp.eq.i32 v1, 0x8000",
+		"  v20 = const.i64 0x7fffffff",
+		"  v21 = copy.i8 200",
+		"  v22 = shl.i64 v2, 64",
+		"  v23 = sub.i32 v1, 0",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected64[] = {
+		"1: MR v3.4, v0.4",
+		"1: ADDI v4.4, v0.4, $-32768",
+		"1: ADDIS v5.8, v1.8, $32767",
+		"1: LIS v23.4, $0",
+		"1: ORI v23.4, v23.4, $32768",
+		"1: SUBF v6.4, v0.4, v23.4",
+		"1: SUBFIC v7.4, v0.4, $32767",
+		"1: LIS v24.4, $0",
+		"1: ORI v24.4, v24.4, $32768",
+		"1: MULL v8.4, v0.4, v24.4",
+		"1: MULLI v9.4, v0.4, $32767",
+		"1: ORIS v25.4, v0.4, $65535",
+		"1: ORI v10.4, v25.4, $65535",
+		"1: ANDI_DOT v11.4, v0.4, $43690",
+		"1: LI v12.4, $0",
+		"1: LIS v26.4, $0",
+		"1: ORI v26.4, v26.4, $32768",
+		"1: CMP v0.4, v26.4",
+		"1: SETCC v13.4, cr0.lt",
+		"1: CMPI v0.4, $32767",
+		"1: SETCC v14.4, cr0.lt",
+		"1: LIS v27.4, $1",
+		"1: CMPL v0.4, v27.4",
+		"1: SETCC v15.4, cr0.lt",
+		"1: CMPLI v0.4, $65535",
+		"1: SETCC v16.4, cr0.lt",
+		"1: CMPLI v0.4, $65535",
+		"1: SETCC v17.4, cr0.eq",
+		"1: CMPLI v0.4, $32768",
+		"1: SETCC v18.4, cr0.eq",
+		"1: LIS v19.8, $32767",
+		"1: ORI v19.8, v19.8, $65535",
+		"1: LI v20.4, $-56",
+		"1: LI v21.8, $0",
+		"1: MR v22.4, v0.4",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	expect_function("edges word 8", 8, ir64, expected64);
+}
+
+/* Checks the displacements at the edges of the 16-bit field and of the doubleword form, and a constant address. */
+static void
+test_ppc_text_memory_edges(void)
+{
+	static const char *const ir64[] = {
+		"func $f global (i64 v1) -> void {",
+		"b0:",
+		"  v2 = load.i8 [v1+32767] align 1",
+		"  v3 = load.i8 [v1+32768] align 1",
+		"  v4 = load.i8 [v1-32768] align 1",
+		"  v5 = load.i8 [v1-32769] align 1",
+		"  v6 = load.i32 [v1+32764] align 4",
+		"  v7 = load.i32 [v1+32765] align 1",
+		"  v8 = load.i64 [v1+32764] align 4",
+		"  v9 = load.i64 [v1+4] align 4",
+		"  v10 = load.i64 [v1+2] align 4",
+		"  v11 = load.i32 [65536+4] align 4",
+		"  store.i8 [v1+0], 200 align 1",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected64[] = {
+		"1: LOAD v1.4, [v0+32767].1",
+		"1: ADDIS v12.8, v0.8, $1",
+		"1: ADDI v11.8, v12.8, $-32768",
+		"1: LOAD v2.4, [v11+0].1",
+		"1: LOAD v3.4, [v0-32768].1",
+		"1: ADDIS v14.8, v0.8, $-1",
+		"1: ADDI v13.8, v14.8, $32767",
+		"1: LOAD v4.4, [v13+0].1",
+		"1: LOAD v5.4, [v0+32764].4",
+		"1: ADDI v15.8, v0.8, $32765",
+		"1: LOAD v6.4, [v15+0].4",
+		"1: ADDI v16.8, v0.8, $32764",
+		"1: LOAD v7.8, [v16+0].8",
+		"1: LOAD v8.8, [v0+4].8",
+		"1: ADDI v17.8, v0.8, $2",
+		"1: LOAD v9.8, [v17+0].8",
+		"1: LIS v18.8, $1",
+		"1: LOAD v10.4, [v18+4].4",
+		"1: LI v19.4, $-56",
+		"1: STORE [v0+0].1, v19.4",
+		"1: BLR mask=0",
+		NULL
+	};
+
+	expect_function("memory edges word 8", 8, ir64, expected64);
+}
+
+/* Checks the edge of the inline block copy and fill, and that a call is noted in the function and in the parameter area. */
+static void
+test_ppc_text_block_edges(void)
+{
+	static const char *const ir64[] = {
+		"func $f global (i64 v1, i64 v2, i32 v3) -> void {",
+		"b0:",
+		"  memcpy [v1], [v2] size 32 align 8",
+		"  memcpy [v1], [v2] size 33 align 8",
+		"  memset [v1], 421 size 3 align 1",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const expected64[] = {
+		"1: LOAD v3.8, [v1+0].8",
+		"1: STORE [v0+0].8, v3.8",
+		"1: LOAD v4.8, [v1+8].8",
+		"1: STORE [v0+8].8, v4.8",
+		"1: LOAD v5.8, [v1+16].8",
+		"1: STORE [v0+16].8, v5.8",
+		"1: LOAD v6.8, [v1+24].8",
+		"1: STORE [v0+24].8, v6.8",
+		"1: MR %r3.8, v0.8",
+		"1: MR %r4.8, v1.8",
+		"1: LI %r5.8, $33",
+		"1: BL $memcpy call, {gpr=3 fpr=0}",
+		"1: NOP_AFTER_CALL",
+		"1: LI v7.4, $165",
+		"1: STORE [v0+0].1, v7.4",
+		"1: LI v8.4, $165",
+		"1: STORE [v0+1].1, v8.4",
+		"1: LI v9.4, $165",
+		"1: STORE [v0+2].1, v9.4",
+		"1: BLR mask=0",
+		NULL
+	};
+	struct fixture fx;
+	char text[256];
+	const char *pointer_type;
+	unsigned word;
+
+	expect_function("block edges word 8", 8, ir64, expected64);
+
+	/* The function knows it makes a call; the 64-bit CPU also reserves the parameter area. */
+	for (word = 4;
+	     word <= 8;
+	     word += 4) {
+		pointer_type = word == 8 ? "i64" : "i32";
+		sprintf(text, "func $f global (%s v1, %s v2) -> void {\nb0:\n  memcpy [v1], [v2] size 32 align 4\n  ret\n}\n", pointer_type, pointer_type);
+		fixture_parse_text(&fx, word, text, strlen(text));
+		if (fx.parsed)
+			fixture_lower(&fx, "f");
+
+		if (fx.lowered) {
+			CHECK_I64(fx.out.has_calls, 0);
+			CHECK_U64(fx.isel.max_call_stack, 0);
+		}
+
+		fixture_free(&fx);
+
+		sprintf(text, "func $f global (%s v1, %s v2) -> void {\nb0:\n  memcpy [v1], [v2] size 33 align 4\n  ret\n}\n", pointer_type, pointer_type);
+		fixture_parse_text(&fx, word, text, strlen(text));
+		if (fx.parsed)
+			fixture_lower(&fx, "f");
+
+		if (fx.lowered) {
+			CHECK_I64(fx.out.has_calls, 1);
+			CHECK_U64(fx.isel.max_call_stack, word == 8 ? 64 : 0);
+		}
+
+		fixture_free(&fx);
+
+		/* A larger area that the function already needs stays, a smaller one grows to the area of the call. */
+		fixture_parse_text(&fx, word, text, strlen(text));
+		fx.call_stack_start = 200;
+		if (fx.parsed)
+			fixture_lower(&fx, "f");
+
+		if (fx.lowered)
+			CHECK_U64(fx.isel.max_call_stack, 200);
+
+		fixture_free(&fx);
+
+		fixture_parse_text(&fx, word, text, strlen(text));
+		fx.call_stack_start = 8;
+		if (fx.parsed)
+			fixture_lower(&fx, "f");
+
+		if (fx.lowered)
+			CHECK_U64(fx.isel.max_call_stack, word == 8 ? 64 : 8);
+
+		fixture_free(&fx);
+	}
+}
+
+/* Checks a constant condition with bits above the low byte, the return of a 64-bit pair, a dense switch of three cases and that a fused branch consumes the comparison. */
+static void
+test_ppc_text_special(void)
+{
+	static const char *const constant_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  cbr 256, b1, b2",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const constant_expected[] = {
+		"1: B b2",
+		"2: LI v1.4, $1",
+		"2: MR %r3.4, v1.4",
+		"2: BLR mask=1",
+		"3: LI v2.4, $0",
+		"3: MR %r3.4, v2.4",
+		"3: BLR mask=1",
+		NULL
+	};
+	static const char *const imm_switch_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  switch.i8 0x1ff [7: b2, 255: b1] default b3",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"}",
+		NULL
+	};
+	static const char *const imm_switch_expected[] = {
+		"1: B b2",
+		"2: LI v0.4, $1",
+		"2: MR %r3.4, v0.4",
+		"2: BLR mask=1",
+		"3: LI v1.4, $2",
+		"3: MR %r3.4, v1.4",
+		"3: BLR mask=1",
+		"4: LI v2.4, $3",
+		"4: MR %r3.4, v2.4",
+		"4: BLR mask=1",
+		NULL
+	};
+	static const char *const pair_ir[] = {
+		"func $f global (i64 v1) -> i64 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const pair_expected[] = {
+		"1: MR %r3.4, v1.4",
+		"1: MR %r4.4, v0.4",
+		"1: BLR mask=3",
+		NULL
+	};
+	static const char *const chain_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  switch.i32 v1 [1: b1, 2: b2, 3: b3] default b4",
+		"b1:",
+		"  ret 1",
+		"b2:",
+		"  ret 2",
+		"b3:",
+		"  ret 3",
+		"b4:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const chain_expected[] = {
+		"1: CMPI v0.4, $1",
+		"1: BC cr0.eq, b2",
+		"1: B b6",
+		"2: LI v1.4, $1",
+		"2: MR %r3.4, v1.4",
+		"2: BLR mask=1",
+		"3: LI v2.4, $2",
+		"3: MR %r3.4, v2.4",
+		"3: BLR mask=1",
+		"4: LI v3.4, $3",
+		"4: MR %r3.4, v3.4",
+		"4: BLR mask=1",
+		"5: LI v4.4, $0",
+		"5: MR %r3.4, v4.4",
+		"5: BLR mask=1",
+		"6: CMPI v0.4, $2",
+		"6: BC cr0.eq, b3",
+		"6: B b7",
+		"7: CMPI v0.4, $3",
+		"7: BC cr0.eq, b4",
+		"7: B b5",
+		NULL
+	};
+	static const char *const fused_ir[] = {
+		"func $f global (i32 v1, i32 v2) -> i32 {",
+		"b0:",
+		"  v3 = icmp.eq.i32 v1, v2",
+		"  cbr v3, b1, b1",
+		"b1:",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+
+	expect_function("constant branch", 4, constant_ir, constant_expected);
+	expect_function("constant switch", 4, imm_switch_ir, imm_switch_expected);
+	expect_function("pair return", 4, pair_ir, pair_expected);
+	expect_function("dense chain", 4, chain_ir, chain_expected);
+
+	/* The branch consumes the comparison it was fused with. */
+	fixture_parse(&fx, 8, fused_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		CHECK(fx.isel.fused_compare == NULL);
+		CHECK_U64(count_opcode(&fx.out, PPC_SETCC), 0);
+		CHECK_U64(count_opcode(&fx.out, PPC_BC), 1);
+	}
+
+	fixture_free(&fx);
+}
+
 /* Checks a symbol that is an operand of a load and a copy: the CPU's own code makes its address in a register. */
 static void
 test_ppc_text_symbol_operand(void)
@@ -4090,6 +4628,10 @@ main(void)
 	test_ppc_text_switch();
 	test_ppc_text_block();
 	test_ppc_text_symbol_operand();
+	test_ppc_text_edges();
+	test_ppc_text_memory_edges();
+	test_ppc_text_block_edges();
+	test_ppc_text_special();
 
 	/* The description of every opcode and the successors. */
 	test_ppc_operand_info();
