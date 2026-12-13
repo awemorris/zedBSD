@@ -29,7 +29,8 @@ enum amd64_apic_policy_result {
 	AMD64_APIC_POLICY_INVALID_MADT_BASE,
 	AMD64_APIC_POLICY_BASE_MISMATCH,
 	AMD64_APIC_POLICY_ID_RANGE,
-	AMD64_APIC_POLICY_ID_MISMATCH
+	AMD64_APIC_POLICY_ID_MISMATCH,
+	AMD64_APIC_POLICY_MODE_MISMATCH
 };
 
 struct amd64_apic_policy_input {
@@ -41,12 +42,18 @@ struct amd64_apic_policy_input {
 	uint64_t xapic_disable_status;
 	uint32_t expected_apic_id;
 	int lock_status_valid;
+	uint32_t x2apic_id;
+	int x2apic_id_valid;
 };
 
 enum amd64_apic_policy_result amd64_apic_policy_evaluate(
 	const struct amd64_apic_policy_input *input, uint32_t *apic_id);
 const char *amd64_apic_policy_result_name(
 	enum amd64_apic_policy_result result);
+bool amd64_apic_policy_accepted(
+	enum amd64_apic_policy_result result);
+uint32_t amd64_x2apic_msr(unsigned offset);
+uint64_t amd64_x2apic_icr(uint32_t destination, uint32_t low);
 
 enum amd64_pit_poll_result {
 	AMD64_PIT_POLL_WAIT = 0,
