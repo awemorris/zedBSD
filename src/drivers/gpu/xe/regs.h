@@ -495,6 +495,32 @@
 #define XE_RENDER_UNIT_COMPUTE		0x00000001U
 
 /*
+ * The engine registers read to report a memory fault, by offset from the
+ * engine's base: the ring's tail and head, the active head with its upper
+ * half, the batch buffer's address with its upper half, the faulting
+ * address of the command streamer's fetch with its upper half, the
+ * instruction pointer's header and the done bits of the engine's units,
+ * and the error identity and status.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/xe/regs/xe_engine_regs.h
+ * (RING_TAIL, RING_HEAD, RING_ACTHD, RING_ACTHD_UDW, RING_BBADDR,
+ * RING_BBADDR_UDW, RING_DMA_FADD, RING_DMA_FADD_UDW, RING_IPEHR,
+ * RING_INSTDONE, RING_EIR, RING_ESR).
+ */
+#define XE_ENGINE_TAIL			0x030U
+#define XE_ENGINE_HEAD			0x034U
+#define XE_ENGINE_ACTHD_HIGH		0x05cU
+#define XE_ENGINE_DMA_FADD_HIGH		0x060U
+#define XE_ENGINE_IPEHR			0x068U
+#define XE_ENGINE_INSTDONE		0x06cU
+#define XE_ENGINE_ACTHD			0x074U
+#define XE_ENGINE_DMA_FADD		0x078U
+#define XE_ENGINE_EIR			0x0b0U
+#define XE_ENGINE_ESR			0x0b8U
+#define XE_ENGINE_BBADDR		0x140U
+#define XE_ENGINE_BBADDR_HIGH		0x168U
+
+/*
  * The bits of an engine's interrupt the driver takes under the GuC: the
  * user interrupt (bit 0) and the pipe control notify (bit 4), both in the
  * low half of an engine's field, and the copy engines' field pairs.

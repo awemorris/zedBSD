@@ -6,7 +6,7 @@
  */
 
 /*
- * The display of libkeiland-backend (ws131-p008): the primary display node
+ * The display of libkeiland-backend: the primary display node
  * and the Vulkan display's acquisition and release.
  *
  * The compositor composes with Vulkan into a VK_KHR_display swapchain.  On

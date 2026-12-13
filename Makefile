@@ -131,7 +131,7 @@ rootfs: vmunix userland
 disk: vmunix rootfs firmware bootloader
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile image-platform $(EXPORT_LIST)
 
-# Foreign targets. (targets: keiland-linux, keiland-linux-install, keiland-freebsd, keiland-freebsd-install)
+# Foreign targets. (targets: browser-win32, terminal-win32)
 include mk/foreign.mk
 
 # Cross targets.

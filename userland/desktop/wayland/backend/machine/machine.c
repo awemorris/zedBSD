@@ -6,8 +6,7 @@
  */
 
 /*
- * The system's names as Settings' About shows them (ws188-p002, moved
- * from Settings' about.c of ws089-p027): the version's name (PRETTY_NAME
+ * The system's names as Settings' About shows them: the version's name (PRETTY_NAME
  * of /etc/os-release, or of /usr/lib/os-release when /etc has none), the
  * kernel and the architecture (uname), the processor's name (the CPU's own
  * brand string, on x86), how many processors are online, and the

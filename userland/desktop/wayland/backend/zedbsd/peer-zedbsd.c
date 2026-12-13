@@ -7,7 +7,7 @@
 
 /*
  * The process at the other end of a connection on zedBSD: SO_PEERCRED's
- * record (keiland-backend.h, WS191).
+ * record (keiland-backend.h).
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"

@@ -6,8 +6,7 @@
  */
 
 /*
- * The zedBSD side of the GPU buffers (libkeiland-backend, keiland-backend-gpu.h;
- * WS103, WS131 p009).
+ * The zedBSD side of the GPU buffers (libkeiland-backend, keiland-backend-gpu.h).
  *
  * On zedBSD a client's GPU buffer is a kernel image capability fd with the
  * kernel's description of the image (struct gpu_image_descriptor, 64 bytes,

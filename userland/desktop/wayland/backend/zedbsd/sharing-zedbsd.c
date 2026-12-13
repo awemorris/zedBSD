@@ -6,7 +6,7 @@
  */
 
 /*
- * Sharing on zedBSD (ws089-p025): the Remote Login (sshd) through
+ * Sharing on zedBSD: the Remote Login (sshd) through
  * sessiond's SERVICE request on the session's descriptor (sessiond's
  * service.c: root or a member of wheel, sshd only), answered by
  *

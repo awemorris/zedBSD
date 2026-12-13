@@ -3,7 +3,7 @@ id: apps.settings.users-page
 title: Users の頁に自分の account と利用者の一覧
 status: active
 areas: [settings, accounts]
-paths: [userland/desktop/settings/page-users.c, userland/desktop/settings/page-users-password.c, userland/desktop/settings/page-users-admin.c, userland/desktop/settings/machine.c, userland/desktop/libkeiland-backend/machine/users.c]
+paths: [userland/desktop/settings/page-users.c, userland/desktop/settings/page-users-password.c, userland/desktop/settings/page-users-admin.c, userland/desktop/settings/machine.c, userland/desktop/wayland/backend/machine/users.c]
 machine: either
 human: look
 since: ws160-p002

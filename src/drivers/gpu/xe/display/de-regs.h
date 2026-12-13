@@ -138,8 +138,9 @@
 /*
  * A pipe's first universal plane (the next pipe's 4 KiB further): its
  * control, stride, position, size, surface, offset and the surface it
- * scans out now.  The control's enable, its pixel format (bits 27:23,
- * 4 for 32-bit XRGB), the RGB order (set: R in the low byte), the
+ * scans out now.  The control's enable, its pixel format (bits 27:23;
+ * 32-bit XRGB is 8 there, the value 4 of the older field at bits
+ * 27:24), the RGB order (set: R in the low byte), the
  * decompression enable, the tiling (bits 12:10: linear 0, Tile4 5), the
  * asynchronous flip and the rotation (bits 1:0).  The stride counts
  * 64-byte units for a linear surface and 128-byte tiles for a tiled one;
@@ -166,7 +167,7 @@
 #define XE_DE_PLANE_LIVE		0x701acU
 #define XE_DE_PLANE_ENABLE		0x80000000U
 #define XE_DE_PLANE_FORMAT_MASK		0x0f800000U
-#define XE_DE_PLANE_FORMAT_XRGB		0x02000000U
+#define XE_DE_PLANE_FORMAT_XRGB		0x04000000U
 #define XE_DE_PLANE_RGB_ORDER		0x00100000U
 #define XE_DE_PLANE_DECOMPRESS		0x00008000U
 #define XE_DE_PLANE_TILING_MASK		0x00001c00U

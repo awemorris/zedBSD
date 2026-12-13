@@ -7,7 +7,7 @@
 
 /*
  * Handles zedBSD's GPU buffer protocol and imports kernel image capabilities
- * (libkeiland-backend's GPU buffers, keiland-backend-gpu.h; WS131 p009).
+ * (libkeiland-backend's GPU buffers, keiland-backend-gpu.h).
  * The request retains its fd; Vulkan consumes a duplicate on a successful
  * dedicated import.  The compositor adopts the image and its memory through
  * the protocol host it lends.
@@ -166,9 +166,9 @@ kl_backend_gpu_request(
 	error = kwl_gpu_buffer_decode(bytes + 8U, length, &limits, &layout);
 
 	/*
-	 * Window mode's Vulkan image, made once for the buffer's lifetime (design
-	 * D2).  Its memory is imported for that image alone, and libvulkan checks
-	 * the description against the kernel's record of the fd (WS103).
+	 * Window mode's Vulkan image, made once for the buffer's lifetime.
+	 * Its memory is imported for that image alone, and libvulkan checks
+	 * the description against the kernel's record of the fd.
 	 */
 	if (error == 0)
 		error = buffer_import(host, buffer, &layout, descriptor);
@@ -192,7 +192,7 @@ kl_backend_gpu_request(
 		return EPROTO;
 	}
 
-	/* The machine log counts the imports (plan/ws099/tests/import-launch.sh reads the prefix). */
+	/* The machine log counts the imports. */
 	printf("KWL IMPORT client=%llu buffer=%u width=%u height=%u bytes=%llu\n", (unsigned long long)host->client_number(factory), host->resource_id(buffer), layout.width, layout.height, (unsigned long long)layout.allocation_bytes);
 
 	/* Succeeded: the wl_buffer owns its independently imported resource. */
@@ -478,7 +478,7 @@ factory_fence(
 		return EPROTO;
 	}
 
-	/* Names the fence when the per-frame lines were asked for (a present's own fence is at its first generation, ws103-p005). */
+	/* Names the fence when the per-frame lines were asked for (a present's own fence is at its first generation). */
 	logging = host->log_frames(factory);
 	if (logging)
 		printf("KWL ACQUIRE_FENCE client=%llu surface=%u generation=%llu\n", (unsigned long long)host->client_number(factory), host->resource_id(surface), (unsigned long long)generation);
