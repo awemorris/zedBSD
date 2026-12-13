@@ -39,6 +39,17 @@ static void pad_to(struct zc_buf *out, size_t base, uint64_t align);
 /*
  * Writes the object as an ELF relocatable file appended to out.
  *
+ * The class and byte order of the file are the target's.  For a target
+ * whose objects use REL, the relocation sections are .rel and the addends
+ * are written into a copy of the section's contents at the place each
+ * relocation patches (zc_elf_rel_field_size gives the width); an addend a
+ * field cannot hold, or a type without a field given a nonzero addend, is an
+ * error.  A section of type GROUP is written as a COMDAT group of the sections whose group
+ * field names it and of their relocation sections, signed by the symbol in
+ * its info; the members get SHF_GROUP.  A group without a signature symbol,
+ * a section whose group is not a group section, and a value that does not
+ * fit a 32-bit file are errors.
+ *
  * File offsets are counted from where the image starts in out, so the image
  * is the same wherever out already holds bytes.
  */

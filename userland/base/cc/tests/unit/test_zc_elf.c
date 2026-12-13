@@ -2457,7 +2457,7 @@ i386_expected(unsigned char *image)
 	t_putx(image + 80, 4, 4, 0);
 	t_putx(image + 84, 0x202, 4, 0);
 
-	/* .symtab: the null symbol, then f (global function in section 1, size 8) and g (undefined global). */
+	/* .symtab: the null symbol, then f (global function in the first section, size 8) and g (undefined global). */
 	put_sym32(image + 88 + 16, 0, 1, 0, 8, 0x12, 1);
 	put_sym32(image + 88 + 32, 0, 3, 0, 0, 0x10, 0);
 
@@ -2673,7 +2673,7 @@ test_write_elf64_msb(void)
 	CHECK_U64(t_getx(image + 80, 8, 1), ((uint64_t)1 << 32) | 10);
 	CHECK_U64(t_getx(image + 88, 8, 1), UINT64_MAX - 3);
 
-	/* The symbol g: name 1, info 0x10, section 0, value 8, size 8. */
+	/* The symbol g: name 1, info 0x10, undefined, value 8, size 8. */
 	CHECK_U64(t_getx(image + 120, 4, 1), 1);
 	CHECK_U64(image[124], 0x10);
 	CHECK_U64(t_getx(image + 126, 2, 1), 0);
@@ -2702,7 +2702,7 @@ make_group_object(struct zc_obj *obj, const struct zc_target *target)
 	uint32_t text_b;
 	uint32_t signature;
 
-	/* The group section first, so that it is section 1; its signature is symbol 1. */
+	/* The group section first, so that it is the first section; its signature is symbol 1. */
 	zc_obj_init(obj, target);
 	group = zc_obj_add_section(obj, ".group", ZC_SHT_GROUP, 0, 4, 4);
 	text_a = zc_obj_add_section(obj, ".text.a", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 0);
@@ -2777,7 +2777,7 @@ check_group_write(const struct zc_target *target)
 	CHECK_U64(t_getx(header + shdr_size * 4 + 8, 4, big), ZC_SHF_INFO_LINK | ZC_SHF_GROUP);
 	CHECK_U64(t_getx(header + shdr_size * 5 + 8, 4, big), 0);
 
-	/* The reader gives the same group back: members 2, 3 and the relocation section 4 point at section 1; the signature is symbol 1. */
+	/* The reader gives the same group back: members 2, 3 and the relocation section 4 point at the first section; the signature is symbol 1. */
 	zc_obj_init(&read_back, NULL);
 	status = zc_elf_read(image, out.length, "group.o", target, &read_back, &diag);
 	CHECK(status == 0);

@@ -38,6 +38,13 @@ static void add_file_symbol(struct zc_obj *obj, const char *name, const struct z
 
 /*
  * Reads an ELF relocatable or shared object into obj.
+ *
+ * The class and byte order are read from the file and must be those of the
+ * CPU it names.  A target whose objects use REL has REL sections, whose
+ * addends are taken from the contents at each relocation's place (a 4-byte
+ * field is a signed 32-bit value, a narrower one is signed only for the
+ * PC-relative types); the other targets have RELA sections.  The other
+ * form is an error.
  */
 int
 zc_elf_read(
