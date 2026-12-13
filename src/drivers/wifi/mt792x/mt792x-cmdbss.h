@@ -191,7 +191,9 @@ int drv_mt792x_cmd_dev_info_build(enum mt792x_gen gen,
  * (6 Mbit/s) on 5 GHz, see drv_mt792x_txd_legacy_rate_code()), QBSS (qos), MLD
  * ("no MLD": link id 0xff, group id 0xff, own id bss_index + 32, remap
  * 0xff, own_address), IFS_TIME (slot 9 us valid), HE_BASIC and BSS_COLOR
- * when he, RLM when connected.
+ * when he; when connected, RLM and then 11V_MBSSID {max indicator 0, index
+ * 0, transmitting BSS 0} (the values for an access point outside a
+ * multiple-BSSID set, as the reference sends for one).
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt7925/mcu.c (mt7925_mcu_add_bss_info_sta and its TLV functions).
