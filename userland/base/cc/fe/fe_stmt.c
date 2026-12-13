@@ -55,6 +55,8 @@ static struct fe_stmt *parse_for(struct fe_ctx *ctx);
 static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
 static struct fe_stmt *parse_labeled(struct fe_ctx *ctx);
 static struct fe_stmt *parse_label_body(struct fe_ctx *ctx);
+static int for_symbol_is_allowed(const struct fe_symbol *symbol);
+static int check_for_declaration(struct fe_ctx *ctx, const struct zc_loc *loc, unsigned count);
 static struct fe_stmt *parse_expression_statement(struct fe_ctx *ctx);
 static struct fe_expr *full_expression(struct fe_ctx *ctx, struct fe_expr *expr);
 static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info);
@@ -1306,6 +1308,7 @@ check_for_declaration(
 	const struct fe_symbol *symbol;
 	size_t index;
 	size_t total;
+	int is_allowed;
 	int allowed;
 
 	allowed = 1;
@@ -1315,12 +1318,14 @@ check_for_declaration(
 	for (index = 0; index < total; index++) {
 		entry = zc_hash_entry_at(&ctx->scope->ordinary, index);
 		symbol = entry->value;
-		if (for_symbol_is_allowed(symbol) == 0)
+		is_allowed = for_symbol_is_allowed(symbol);
+		if (is_allowed == 0)
 			allowed = 0;
 	}
 
 	/* A tag is not an object. */
-	if (zc_hash_count(&ctx->scope->tags) != 0)
+	total = zc_hash_count(&ctx->scope->tags);
+	if (total != 0)
 		allowed = 0;
 
 	/* A declaration with no object declares nothing the loop can use. */

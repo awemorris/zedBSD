@@ -2378,6 +2378,7 @@ declare(
 	enum fe_storage storage;
 	int is_function;
 	int is_const;
+	int is_main;
 	int at_file_scope;
 	int compatible;
 	int from_system;
@@ -2431,10 +2432,11 @@ declare(
 	}
 
 	/* The later standards forbid inline in a declaration of main in a hosted environment (C99 6.7.4p4). */
-	if (spec->is_inline != 0 &&
-	    is_function != 0 &&
-	    ctx->options->standard != FE_STD_C89 &&
-	    strcmp(name, "main") == 0)
+	is_main = 0;
+	if (spec->is_inline != 0 && is_function != 0 && ctx->options->standard != FE_STD_C89)
+		is_main = strcmp(name, "main") == 0;
+
+	if (is_main != 0)
 		zc_error(ctx->diag, &loc, "'main' cannot be declared inline");
 
 	/* The same scope may not declare a name twice, except for names with linkage. */
