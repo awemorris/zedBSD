@@ -130,8 +130,8 @@ static int qualifiers_contain(unsigned outer, unsigned inner);
 static void mark_address_taken(struct fe_expr *expr);
 static const struct fe_type *implicit_function_type(struct fe_ctx *ctx);
 static struct fe_expr *sema_compound_literal(struct fe_ctx *ctx, struct fe_expr *expr);
-ZC_STUB_STATIC static struct fe_expr *sema_generic(struct fe_ctx *ctx, struct fe_expr *expr);
-ZC_STUB_STATIC static struct fe_expr *sema_alignof(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_generic(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_alignof(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_func_name(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_complex_arith(struct fe_ctx *ctx, struct fe_expr *expr);
 static int is_number(const struct fe_type *type);
@@ -3436,30 +3436,230 @@ sema_compound_literal(
 	return expr;
 }
 
-/* Selects a _Generic association (C11 6.5.1.1) */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Returns the type a _Generic controlling expression is matched with: the
+ * type it would have after the lvalue conversion, the array to pointer
+ * conversion or the function to pointer conversion (C17 6.5.1.1p2).
+ *
+ * The expression is not evaluated, so the conversions are only worked out on
+ * the type; no node is made and no object is marked as having its address
+ * taken.
+ */
+static const struct fe_type *
+generic_control_type(
+	struct fe_ctx *ctx,
+	const struct fe_expr *controlling)
+{
+	const struct fe_type *type;
+	const struct fe_type *pointer;
+
+	type = controlling->type;
+
+	/* An array becomes a pointer to its element, a function a pointer to the function. */
+	if (type->kind == FE_TY_ARRAY) {
+		pointer = fe_type_pointer(ctx, type->base);
+		return pointer;
+	}
+
+	if (type->kind == FE_TY_FUNCTION) {
+		pointer = fe_type_pointer(ctx, type);
+		return pointer;
+	}
+
+	/* The lvalue conversion drops the qualifiers of the object (C17 6.3.2.1p2). */
+	return type->unqualified;
+}
+
+/*
+ * Checks the associations of a _Generic selection against each other.
+ *
+ * Procedure referenced: [C17] 6.5.1.1p2 (at most one default; each type name
+ * is a complete object type that is not variably modified; no two type names
+ * are compatible).
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+check_generic_associations(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr)
+{
+	const struct fe_generic_assoc *assoc;
+	const struct fe_generic_assoc *other;
+	unsigned index;
+	unsigned later;
+	unsigned defaults;
+	int failed;
+	int is_complete;
+	int is_variable;
+	int same;
+
+	failed = 0;
+	defaults = 0;
+	for (index = 0; index < expr->assoc_count; index++) {
+		assoc = &expr->assocs[index];
+
+		/* default names no type; a second one is refused. */
+		if (assoc->type == NULL) {
+			defaults++;
+			if (defaults == 2) {
+				zc_error(ctx->diag, &assoc->expr->loc, "a _Generic selection has more than one default association");
+				failed = 1;
+			}
+
+			continue;
+		}
+
+		/* The type is a complete object type that is not variably modified. */
+		is_complete = fe_type_is_complete(assoc->type);
+		is_variable = fe_type_is_variably_modified(assoc->type);
+		if (is_complete == 0 || is_variable != 0) {
+			zc_error(ctx->diag, &assoc->expr->loc, "the type of a _Generic association must be a complete object type that is not variably modified");
+			failed = 1;
+			continue;
+		}
+
+		/* No later association may have a compatible type. */
+		for (later = index + 1; later < expr->assoc_count; later++) {
+			other = &expr->assocs[later];
+			if (other->type == NULL)
+				continue;
+
+			same = fe_type_compatible(assoc->type, other->type);
+			if (same != 0) {
+				zc_error(ctx->diag, &other->expr->loc, "two _Generic associations have compatible types");
+				failed = 1;
+			}
+		}
+	}
+
+	/* Succeeded when every association is acceptable. */
+	if (failed != 0)
+		return -1;
+
+	return 0;
+}
+
+/*
+ * Selects a _Generic association (C17 6.5.1.1).
+ *
+ * Procedure referenced: [C17] 6.5.1.1p2 to p4 (the controlling expression is
+ * not evaluated; the result expression is the association whose type is
+ * compatible with the controlling type, else default; the selection has the
+ * type, the value and the lvalue-ness of the result expression).
+ *
+ * Every association expression is typed, so a mistake in one is reported,
+ * but only the chosen one is kept: the node is replaced by it, so no later
+ * pass sees the selection and nothing else is evaluated.
+ */
+static struct fe_expr *
 sema_generic(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	struct fe_expr *controlling;
+	struct fe_expr *chosen;
+	struct fe_expr *node;
+	struct fe_generic_assoc *assoc;
+	const struct fe_type *control_type;
+	struct fe_generic_assoc *default_assoc;
+	struct fe_generic_assoc *match;
+	unsigned index;
+	int failed;
+	int same;
+	int status;
 
-	ZC_STUB();
-	return NULL;
+	/* The controlling expression is typed but not evaluated. */
+	controlling = fe_sema_expr(ctx, expr->left);
+	expr->left = controlling;
+	failed = is_error_node(ctx, controlling);
+
+	/* Every association expression is typed, the unchosen ones too. */
+	for (index = 0; index < expr->assoc_count; index++) {
+		assoc = &expr->assocs[index];
+		assoc->expr = fe_sema_expr(ctx, assoc->expr);
+	}
+
+	/* The association types are checked against each other. */
+	status = check_generic_associations(ctx, expr);
+	if (status != 0)
+		failed = 1;
+
+	if (failed != 0) {
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	/* The first association of a compatible type is the one; default is the fallback. */
+	control_type = generic_control_type(ctx, controlling);
+	match = NULL;
+	default_assoc = NULL;
+	for (index = 0; index < expr->assoc_count; index++) {
+		assoc = &expr->assocs[index];
+		if (assoc->type == NULL) {
+			default_assoc = assoc;
+			continue;
+		}
+
+		same = fe_type_compatible(assoc->type, control_type);
+		if (same != 0 && match == NULL)
+			match = assoc;
+	}
+
+	if (match == NULL)
+		match = default_assoc;
+
+	if (match == NULL) {
+		report_operand(ctx, &expr->loc, "no _Generic association matches the type of the controlling expression", control_type);
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	/* Succeeded: the selection is the chosen expression. */
+	chosen = match->expr;
+	return chosen;
 }
 
-/* Types and folds _Alignof. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Types and folds _Alignof (C17 6.5.3.4).
+ *
+ * Procedure referenced: [C17] 6.5.3.4p1 (_Alignof is not applied to a
+ * function type or an incomplete type) and p3 (the alignment of an array is
+ * that of its element type).
+ *
+ * The node becomes an unsigned long constant, so no later pass meets it.
+ */
+static struct fe_expr *
 sema_alignof(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	struct fe_expr *node;
+	const struct fe_type *type;
+	unsigned align;
+	int is_complete;
 
-	ZC_STUB();
-	return NULL;
+	/* Only a complete object type has an alignment. */
+	type = expr->type_operand;
+	is_complete = fe_type_is_complete(type);
+	if (is_complete == 0) {
+		report_operand(ctx, &expr->loc, "_Alignof is applied to a function or an incomplete type", type);
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	/* The node becomes the constant. */
+	align = fe_type_align(ctx, type);
+	expr->kind = FE_E_INT;
+	expr->type = ctx->size_type;
+	expr->int_type = FE_ICT_ULONG;
+	expr->int_value = align;
+	expr->is_lvalue = 0;
+	expr->left = NULL;
+	expr->type_operand = NULL;
+
+	/* Succeeded: the alignment as a constant. */
+	return expr;
 }
 
 /*

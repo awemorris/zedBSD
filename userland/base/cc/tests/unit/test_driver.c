@@ -620,7 +620,7 @@ test_parse_traditional(void)
 	CHECK_I64(session_operand(&session, 4)->language, CCD_LANG_PREPROCESSED);
 	session_stop(&session);
 
-	/* The language standard: c89 and its names, and -ansi; the later ones are recorded (finish refuses them). */
+	/* The language standard: c89 and its names, and -ansi; the later ones are recorded. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "-std=c99 -std=c89 a.c");
 	CHECK_I64(status, 0);
@@ -983,14 +983,14 @@ test_c89_defaults(void)
 	session_stop(&session);
 }
 
-/* Checks that C99 is accepted and C17, which the front end cannot translate yet, is refused with its own message. */
+/* Checks that the finish of the options accepts C99 and C17, which the front end translates. */
 static void
-test_std_c99_reserved(void)
+test_std_c99_c17_accepted(void)
 {
 	struct session session;
 	int status;
 
-	/* cc takes -std=c99 and the finish accepts it: the front end translates C99. */
+	/* cc takes -std=c99 and the finish accepts it. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "--sysroot=/s -std=c99 a.c");
 	CHECK_I64(status, 0);
@@ -998,17 +998,56 @@ test_std_c99_reserved(void)
 	CHECK_I64(status, 0);
 	session_stop(&session);
 
-	/* cc takes -std=c17 in the parse, and the finish says it is not supported yet. */
+	/* cc takes -std=c17 and the finish accepts it too. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "--sysroot=/s -std=c17 a.c");
 	CHECK_I64(status, 0);
 	status = ccd_finish_options(&session.options, &session.diag);
-	CHECK_I64(status, -1);
-	CHECK_I64(session_log_has(&session, "not supported yet"), 1);
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C17);
 	session_stop(&session);
+
+	/* The c17 and c99 utilities finish with their own standard. */
+	expect_accepted(CCD_UTILITY_C17, "--sysroot=/s a.c");
+	expect_accepted(CCD_UTILITY_C99, "--sysroot=/s a.c");
+	expect_accepted(CCD_UTILITY_C17, "--sysroot=/s -std=c18 a.c");
 
 	/* C89 in any of its names is supported. */
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -std=c90 a.c");
+}
+
+/* Checks that c99 and c17 refuse -ansi, which selects C90, as they refuse -std=c89, and that cc and c89 take it. */
+static void
+test_ansi_refused_by_later_utilities(void)
+{
+	struct session session;
+	int status;
+
+	/* c99 and c17 are usage errors with their own message. */
+	session_start(&session, CCD_UTILITY_C99);
+	status = session_parse(&session, "-ansi a.c");
+	CHECK_I64(status, -1);
+	CHECK_I64(session_log_has(&session, "-ansi is not accepted by c99"), 1);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_C17);
+	status = session_parse(&session, "-ansi a.c");
+	CHECK_I64(status, -1);
+	CHECK_I64(session_log_has(&session, "-ansi is not accepted by c17"), 1);
+	session_stop(&session);
+
+	/* The refusal does not depend on the place of the option. */
+	session_start(&session, CCD_UTILITY_C17);
+	status = session_parse(&session, "-c a.c -ansi");
+	CHECK_I64(status, -1);
+	session_stop(&session);
+
+	/* cc and c89 still take it and select C90. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-std=c17 -ansi a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C89);
+	session_stop(&session);
+	expect_accepted(CCD_UTILITY_C89, "--sysroot=/s -ansi a.c");
 }
 
 /* Checks that a cross driver (built without __ZEDBSD__) needs --sysroot, and that --target is decided. */
@@ -2832,7 +2871,8 @@ main(void)
 	test_usage_errors();
 	test_cpu_options();
 	test_c89_defaults();
-	test_std_c99_reserved();
+	test_std_c99_c17_accepted();
+	test_ansi_refused_by_later_utilities();
 	test_sysroot_required();
 	test_target_paths();
 	test_find_library();

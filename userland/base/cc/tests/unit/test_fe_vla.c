@@ -1082,6 +1082,67 @@ test_vla_compatibility(void)
 }
 
 /*
+ * Checks the compatibility of arrays whose own length is constant and whose element has a variable length.
+ *
+ * Values referenced: [C99] 6.7.5.2p6 (for two array types to be compatible,
+ * if both size specifiers are integer constant expressions they have the same
+ * value; the outer array of int c[3][n] has the constant size 3 although its
+ * type is a variable length array type by 6.7.5.2p4).
+ */
+static void
+test_vla_compatibility_outer(void)
+{
+	struct fe_test_unit unit;
+	const struct fe_stmt *body;
+	const struct fe_symbol *c;
+	const struct fe_symbol *d;
+	const struct fe_symbol *e;
+	const struct fe_symbol *g;
+	const struct fe_symbol *h;
+	int status;
+
+	/* The pointer to int[3][n] is not the pointer to int[4][6], but is to int[3][6]. */
+	CHECK_U64(count_warnings("void f(int n) { int c[3][n]; int (*p)[4][6] = &c; }\n", FE_STD_C99), 1);
+	CHECK_U64(count_warnings("void f(int n) { int c[3][n]; int (*p)[3][6] = &c; }\n", FE_STD_C99), 0);
+	CHECK_U64(count_warnings("void f(int n) { int c[3][n]; int (*p)[3][n] = &c; }\n", FE_STD_C99), 0);
+
+	/* Two declarations of a function with such a parameter must agree on the constant outer size. */
+	CHECK_U64(count_errors("void g(int n, int (*a)[3][n]);\nvoid g(int n, int (*a)[4][6]);\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("void g(int n, int (*a)[3][n]);\nvoid g(int n, int (*a)[3][6]);\n", FE_STD_C99), 0);
+
+	status = open_standard(&unit, "void f(int n) { int c[3][n]; int d[4][6]; int e[3][6]; int g[4][n]; int h[n][n]; }\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	body = fe_test_function_body(&unit, "f");
+	c = find_local(body, "c");
+	d = find_local(body, "d");
+	e = find_local(body, "e");
+	g = find_local(body, "g");
+	h = find_local(body, "h");
+	CHECK(c != NULL && d != NULL && e != NULL && g != NULL && h != NULL);
+	if (c != NULL && d != NULL && e != NULL && g != NULL && h != NULL) {
+		/* The constant outer sizes 3 and 4 differ, whatever the elements are. */
+		CHECK_I64(fe_type_compatible(c->type, d->type), 0);
+		CHECK_I64(fe_type_compatible(d->type, c->type), 0);
+		CHECK_I64(fe_type_compatible(c->type, g->type), 0);
+
+		/* The same constant outer size and a variable element is compatible with the constant element. */
+		CHECK_I64(fe_type_compatible(c->type, e->type), 1);
+		CHECK_I64(fe_type_compatible(e->type, c->type), 1);
+
+		/* An outer size that is not constant is not compared. */
+		CHECK_I64(fe_type_compatible(h->type, d->type), 1);
+		CHECK_I64(fe_type_compatible(h->type, c->type), 1);
+	}
+
+	fe_test_close(&unit);
+}
+
+/*
  * Checks a typedef of variably modified type.
  *
  * Values referenced: [C99] 6.7.7p3 (the size of a typedef's variable
@@ -1493,6 +1554,7 @@ main(void)
 	test_vla_initializer_error();
 	test_vla_sizeof_kind();
 	test_vla_compatibility();
+	test_vla_compatibility_outer();
 	test_vla_typedef();
 	test_vla_goto_into_scope();
 	test_vla_switch_into_scope();
