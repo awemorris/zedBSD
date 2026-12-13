@@ -184,6 +184,37 @@ const struct cg_target_ops p32_cg_target_ops_pic = {
 #define P32_GPR_ARGUMENTS		8U
 #define P32_FPR_ARGUMENTS		8U
 
+/* The range of a signed 16-bit displacement. */
+#define P32_DISP_MIN			(-32768)
+#define P32_DISP_MAX			32767
+
+/* Where a function that calls another saves the link register: in the header of its caller's frame. */
+#define P32_LR_SAVE_OFFSET		4
+
+/* The most callee-saved registers a function saves: r14 to r31 and f14 to f31. */
+#define P32_SAVED_LIMIT			36U
+
+/* The largest frame the prologue builds with one store-with-update: a multiple of 16 that the signed 16-bit displacement reaches. */
+#define P32_FRAME_SMALL			32752U
+
+/* The largest frame size and displacement the frame layout supports: each is made of a high and a low half of 16 bits. */
+#define P32_FRAME_LIMIT			0x70000000UL
+
+/*
+ * What the frame of an allocated function holds, found by reading the function.
+ */
+struct p32_frame {
+	cg_reg saved[P32_SAVED_LIMIT];		/* the callee-saved registers to save: floating ones first, each in register order, then general ones */
+	uint64_t save_offset[P32_SAVED_LIMIT];	/* where each is saved, from the bottom of the frame */
+	unsigned saved_count;
+	int has_calls;				/* the function calls another, so it saves the link register */
+	int uses_frame_pointer;			/* r1 moves (dynamic allocation), so slots are addressed from r31 */
+	int reads_stack_pointer;		/* an instruction reads memory through r1, as the entry does to find the caller's frame */
+	uint64_t outgoing;			/* the bytes at the bottom: the header and the largest parameter area of a call, a multiple of 16 */
+	uint64_t size;				/* the bytes the prologue takes from r1, a multiple of 16, or 0 when there is no frame */
+	cg_reg base;				/* the register the slots are addressed from */
+};
+
 /*
  * The state of lowering one function for the 32-bit CPU: what the shared core
  * keeps, then what only this CPU needs.  The core gets a pointer to the first
@@ -194,6 +225,7 @@ struct p32_isel {
 	ir_vreg spare_base;		/* the first stand-in register */
 	uint32_t ir_slot_count;		/* the function's own slots; the slot of the aggregate argument being copied follows */
 	int32_t save_slot;		/* the slot that holds r3..r10 and f1..f8 of a variable argument function, or -1 */
+	cg_reg entry_base;		/* the caller's stack pointer read at the entry of a variable argument function that moves r1, or CG_REG_NONE */
 	struct ir_inst folded_slot;	/* the stand-in for a slot address bound to the destination stand-in */
 };
 
@@ -292,6 +324,18 @@ static void p32_vaarg_word(struct p32_isel *state, cg_reg list, cg_reg address, 
 static void p32_vaarg_pair(struct p32_isel *state, cg_reg list, cg_reg address, uint32_t join);
 static void p32_vaarg_float(struct p32_isel *state, cg_reg list, cg_reg address, uint32_t join);
 static void p32_lower_unsupported(struct p32_isel *state, const struct ir_inst *inst);
+static void p32_frame_scan(const struct cg_func *func, struct p32_frame *frame, uint64_t *area_need, int *has_slots);
+static void p32_frame_note_register(uint64_t *named, cg_reg reg);
+static void p32_frame_fix_displacements(struct cg_func *func);
+static uint32_t p32_frame_put(struct cg_block *block, uint32_t position, uint32_t opcode, struct cg_operand first, struct cg_operand second, struct cg_operand third);
+static uint32_t p32_frame_put_save(struct cg_block *block, uint32_t position, cg_reg reg, cg_reg base, int64_t disp, int is_load);
+static void p32_frame_insert_prologue(struct cg_func *func, const struct p32_frame *frame);
+static uint32_t p32_frame_insert_epilogue(struct cg_block *block, uint32_t position, const struct p32_frame *frame);
+static int64_t p32_displacement_high(int64_t displacement);
+static int p32_displacement_fits(int64_t displacement);
+static void p32_lower_alloca(struct p32_isel *state, const struct ir_inst *inst);
+static void p32_lower_stacksave(struct p32_isel *state, const struct ir_inst *inst);
+static void p32_lower_stackrestore(struct p32_isel *state, const struct ir_inst *inst);
 
 /*
  * Lowers one IR function into MIR with virtual registers.
@@ -329,6 +373,7 @@ p32_lower_function(
 	isel->is_variadic = func->variadic;
 	isel->symbol_address = p32_symbol_address;
 	state.save_slot = -1;
+	state.entry_base = CG_REG_NONE;
 	errors_before = diag->error_count;
 
 	/* Position-independent code needs the global offset table pointer, which this selection does not make. */
@@ -470,7 +515,7 @@ p32_isel_call(
 	uint32_t symbol;
 	unsigned count;
 	unsigned number;
-	unsigned packed;
+	uint64_t packed;
 	int defined[P32_GPR_ARGUMENTS];
 
 	state = p32_state(isel);
@@ -542,7 +587,7 @@ p32_isel_call(
 	}
 
 	/* The call reads the argument registers its packed operand counts. */
-	packed = layout.gpr_used | (layout.fpr_used << 4);
+	packed = layout.gpr_used | (layout.fpr_used << 4) | ((uint64_t)layout.param_bytes << 8);
 	if (call->callee.kind == IR_OPD_GLOBAL) {
 		symbol = call->callee.u.global.symbol;
 		branch = p32_append(isel, PPC_BL, 2);
@@ -579,6 +624,9 @@ p32_isel_address(
 
 /*
  * Appends the load or store of a physical register from or to a spill slot.
+ *
+ * A floating-point register is spilled as a double, whatever the value in it
+ * was made from, so a single survives unchanged.
  */
 void
 p32_spill_code(
@@ -589,26 +637,647 @@ p32_spill_code(
 	int32_t slot,
 	int is_load)
 {
-	ZC_UNUSED_PARAMETER(func);
-	ZC_UNUSED_PARAMETER(insts);
-	ZC_UNUSED_PARAMETER(reg);
-	ZC_UNUSED_PARAMETER(reg_class);
-	ZC_UNUSED_PARAMETER(slot);
-	ZC_UNUSED_PARAMETER(is_load);
+	struct cg_inst *inst;
+	uint32_t load_opcode;
+	uint32_t store_opcode;
+	unsigned size;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(func);
+
+	/* The two classes differ in the instruction that moves the register and in how many bytes it takes. */
+	load_opcode = PPC_LOAD;
+	store_opcode = PPC_STORE;
+	size = 4;
+	if (reg_class == PPC_CLASS_FPR) {
+		load_opcode = PPC_LFD;
+		store_opcode = PPC_STFD;
+		size = 8;
+	}
+
+	/* A load reads the slot into the register; a store writes the register to the slot. */
+	inst = zc_vec_push(insts);
+	memset(inst, 0, sizeof(*inst));
+	inst->operand_count = 2;
+	if (is_load) {
+		inst->opcode = load_opcode;
+		inst->op[0] = cg_opd_reg(reg, size);
+		inst->op[1] = cg_opd_slot((uint32_t)slot, 0, size);
+	} else {
+		inst->opcode = store_opcode;
+		inst->op[0] = cg_opd_slot((uint32_t)slot, 0, size);
+		inst->op[1] = cg_opd_reg(reg, size);
+	}
 }
 
 /*
  * Lays out the frame of an allocated function: slots, saves, prologue and epilogues.
+ *
+ * From the stack pointer upward: the header and the largest parameter area of a call
+ * (the outgoing area, a multiple of 16 bytes so that a dynamic allocation above it is
+ * aligned), the callee-saved registers the function uses (floating ones first, 8 bytes
+ * each, then general ones, 4 bytes each), then the slots.  The frame is a multiple of 16
+ * bytes.  Above it, in the caller's frame, are the link register save word and the
+ * parameter area the caller gave this function, which the entry reaches through the back chain.
+ *
+ * A function that calls nothing, saves nothing, has no slot and never reads memory through
+ * r1 has no frame.  A function that reads the word at r1 (the entry that fetches the caller's
+ * stack pointer) has one even so, since only the store-with-update of the prologue puts the
+ * caller's stack pointer there.  A function that moves r1 for a dynamic allocation addresses its
+ * slots from r31, set to r1 after the prologue, and gives the frame back by adding its size to
+ * r31 (the back chain of the old frame may have been overwritten by the allocation).  A frame
+ * too large for one store-with-update is made with the size in a register.
+ *
+ * Values referenced: [PPCABI] 3 "The Stack Frame" (the back chain at the stack pointer, the
+ * link register save word at 4 of the caller's frame, a frame size that is a multiple of 16)
+ * and "Function Prologue and Epilogue".
  */
 void
 p32_finish_frame(
 	struct cg_func *func)
 {
-	ZC_UNUSED_PARAMETER(func);
+	struct p32_frame frame;
+	struct cg_block *block;
+	struct cg_inst *inst;
+	uint64_t area_need;
+	uint64_t cursor;
+	uint64_t slots_end;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned max_align;
+	unsigned number;
+	int has_slots;
+	int frame_needed;
 
-	ZC_STUB();
+	/* Finds the registers to save and what the calls and the slots need. */
+	memset(&frame, 0, sizeof(frame));
+	p32_frame_scan(func, &frame, &area_need, &has_slots);
+
+	/* A function with nothing to keep in memory, no call and no read through r1 needs no frame. */
+	frame_needed = 0;
+	if (frame.has_calls || frame.saved_count != 0 || has_slots || frame.uses_frame_pointer || frame.reads_stack_pointer)
+		frame_needed = 1;
+
+	/* Sizes the frame: the outgoing area, then the saves, then the slots, rounded up to 16 bytes. */
+	frame.base = PPC_R1;
+	if (frame.uses_frame_pointer)
+		frame.base = PPC_R31;
+
+	frame.outgoing = 0;
+	frame.size = 0;
+	if (frame_needed) {
+		frame.outgoing = cg_align_up(P32_LINKAGE_BYTES + area_need, 16);
+		cursor = frame.outgoing;
+		for (number = 0;
+		     number < frame.saved_count;
+		     number++) {
+			frame.save_offset[number] = cursor;
+			if (frame.saved[number] >= PPC_F0)
+				cursor += 8;
+			else
+				cursor += 4;
+		}
+
+		slots_end = cg_frame_assign(func, cursor, &max_align);
+		if (max_align > 16)
+			zc_internal_error(__FILE__, __LINE__, "slot aligned more than the stack");
+
+		frame.size = cg_align_up(slots_end, 16);
+		if (frame.size > P32_FRAME_LIMIT)
+			zc_internal_error(__FILE__, __LINE__, "frame too large");
+	}
+
+	/* Names every slot by its base register and a displacement. */
+	cg_frame_resolve_slots(func, frame.base, 0);
+
+	/* A dynamic allocation starts above the outgoing area: the text output adds its size to r1. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode == PPC_ALLOCA_ADDR && inst->operand_count == 1) {
+				inst->operand_count = 2;
+				inst->op[1] = cg_opd_imm((int64_t)frame.outgoing, 8);
+			}
+		}
+	}
+
+	/* Adds the epilogues first, so that the prologue's insertion at the top of block 0 cannot move the returns they look for. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		inst_number = 0;
+		while (inst_number < cg_inst_count(block)) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode == PPC_BLR)
+				inst_number = p32_frame_insert_epilogue(block, inst_number, &frame);
+
+			inst_number++;
+		}
+	}
+
+	p32_frame_insert_prologue(func, &frame);
+
+	/* Rewrites the accesses whose displacement an instruction cannot hold, the prologue and the epilogues included. */
+	p32_frame_fix_displacements(func);
+}
+
+/*
+ * Reads the allocated function to find what its frame must hold.
+ *
+ * It finds the registers to save (the callee-saved ones the allocation used, the ones
+ * an instruction names, and r31 when r1 moves), whether the function calls or reads
+ * through r1, how large a parameter area its calls need, and whether it has any slot.
+ *
+ * The packed operand of a call carries the size of its parameter area from bit 8 up.
+ */
+static void
+p32_frame_scan(
+	const struct cg_func *func,
+	struct p32_frame *frame,
+	uint64_t *area_need,
+	int *has_slots)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	const struct cg_slot *slot;
+	uint64_t named;
+	uint64_t mask;
+	uint64_t packed;
+	uint64_t area;
+	uint32_t block_number;
+	uint32_t inst_number;
+	uint32_t slot_number;
+	unsigned position;
+	unsigned reg;
+	int alloca_seen;
+
+	/* Looks at every instruction: calls and the registers it names. */
+	named = 0;
+	area = 0;
+	alloca_seen = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+
+			/* A call: its parameter area is the size in its packed operand. */
+			if (inst->opcode == PPC_BL || inst->opcode == PPC_BCTRL) {
+				if (inst->opcode == PPC_BL)
+					packed = (uint64_t)inst->op[1].u.imm;
+				else
+					packed = (uint64_t)inst->op[0].u.imm;
+
+				frame->has_calls = 1;
+				if ((packed >> 8) > area)
+					area = packed >> 8;
+			}
+
+			if (inst->opcode == PPC_ALLOCA_ADDR)
+				alloca_seen = 1;
+
+			/* A register an instruction names is in use even when the allocation did not record it. */
+			for (position = 0;
+			     position < inst->operand_count;
+			     position++) {
+				if (inst->op[position].kind == CG_OPD_REG) {
+					p32_frame_note_register(&named, inst->op[position].u.reg);
+				} else if (inst->op[position].kind == CG_OPD_MEM) {
+					p32_frame_note_register(&named, inst->op[position].u.mem.base);
+					p32_frame_note_register(&named, inst->op[position].u.mem.index);
+					if (inst->op[position].u.mem.slot < 0 && inst->op[position].u.mem.base == PPC_R1)
+						frame->reads_stack_pointer = 1;
+				}
+			}
+		}
+	}
+
+	/* The function's own flag for a call, which the lowering sets. */
+	if (func->has_calls)
+		frame->has_calls = 1;
+
+	/* Whether there is any slot with a place in the frame. */
+	*has_slots = 0;
+	mask = func->used_callee_saved | named;
+	for (slot_number = 0;
+	     slot_number < cg_slot_count(func);
+	     slot_number++) {
+		slot = cg_slot_at(func, slot_number);
+		if (slot->size != 0)
+			*has_slots = 1;
+	}
+
+	/* r1 moves in a function with a dynamic allocation, so r31 keeps the frame base. */
+	if (func->needs_frame_pointer || alloca_seen) {
+		frame->uses_frame_pointer = 1;
+		mask |= (uint64_t)1 << PPC_R31;
+	}
+
+	/* Only the callee-saved registers are saved, floating ones first so that their 8 bytes are aligned. */
+	mask &= PPC_GPR_CALLEE_SAVED | PPC_FPR_CALLEE_SAVED;
+	frame->saved_count = 0;
+	for (reg = PPC_F14;
+	     reg <= PPC_F31;
+	     reg++) {
+		if ((mask & ((uint64_t)1 << reg)) != 0) {
+			frame->saved[frame->saved_count] = reg;
+			frame->saved_count++;
+		}
+	}
+
+	for (reg = PPC_R14;
+	     reg <= PPC_R31;
+	     reg++) {
+		if ((mask & ((uint64_t)1 << reg)) != 0) {
+			frame->saved[frame->saved_count] = reg;
+			frame->saved_count++;
+		}
+	}
+
+	*area_need = area;
+}
+
+/* Marks a register in a mask of the registers 0 to 63, when it is one of them. */
+static void
+p32_frame_note_register(
+	uint64_t *named,
+	cg_reg reg)
+{
+	/* The registers above 63 (r0, the link register, the fields of the condition register) are never saved. */
+	if (reg != CG_REG_NONE && reg < 64)
+		*named |= (uint64_t)1 << reg;
+}
+
+/*
+ * Returns the high half of a displacement that does not fit 16 bits: what is
+ * added to the base so that the low half, a signed 16-bit value, finishes
+ * the address.
+ */
+static int64_t
+p32_displacement_high(
+	int64_t displacement)
+{
+	uint64_t biased;
+	int64_t high;
+
+	/* Adds the bias that makes the shift round down, and the 0x8000 that makes the low half signed. */
+	biased = (uint64_t)displacement + (uint64_t)0x80000000UL + (uint64_t)0x8000UL;
+	high = (int64_t)(biased >> 16) - 0x8000;
+
+	/* Succeeded: the high half. */
+	return high;
+}
+
+/* Tells whether a displacement fits the signed 16-bit field of a load, a store or an add: 1 or 0. */
+static int
+p32_displacement_fits(
+	int64_t displacement)
+{
+	/* The field holds -32768 to 32767. */
+	if (displacement < P32_DISP_MIN)
+		return 0;
+
+	if (displacement > P32_DISP_MAX)
+		return 0;
+
+	/* Succeeded: it fits. */
+	return 1;
+}
+
+/*
+ * Inserts one instruction before a position of a block; returns the position
+ * after it.
+ *
+ * Operands that are none are not counted.
+ */
+static uint32_t
+p32_frame_put(
+	struct cg_block *block,
+	uint32_t position,
+	uint32_t opcode,
+	struct cg_operand first,
+	struct cg_operand second,
+	struct cg_operand third)
+{
+	struct cg_inst *inst;
+	unsigned count;
+
+	/* The operands are used from the first up to the last that is given. */
+	count = 0;
+	if (first.kind != CG_OPD_NONE)
+		count = 1;
+
+	if (second.kind != CG_OPD_NONE)
+		count = 2;
+
+	if (third.kind != CG_OPD_NONE)
+		count = 3;
+
+	/* Inserts the instruction and sets its operands. */
+	inst = cg_insert(block, position, opcode, count, NULL);
+	inst->op[0] = first;
+	inst->op[1] = second;
+	inst->op[2] = third;
+
+	/* Succeeded: the position after the new instruction. */
+	return position + 1;
+}
+
+/*
+ * Inserts the load or the store of a callee-saved register from or to a
+ * place at base plus displacement, before a position of a block; returns the position after it.
+ */
+static uint32_t
+p32_frame_put_save(
+	struct cg_block *block,
+	uint32_t position,
+	cg_reg reg,
+	cg_reg base,
+	int64_t disp,
+	int is_load)
+{
+	struct cg_operand memory;
+	struct cg_operand value;
+	uint32_t opcode;
+	uint32_t next;
+
+	/* A floating-point register is a doubleword moved with the floating-point instructions; a general one is a word. */
+	if (reg >= PPC_F0 && reg <= PPC_F31) {
+		memory = cg_opd_mem(base, CG_REG_NONE, 1, disp, 8);
+		value = cg_opd_reg(reg, 8);
+		if (is_load)
+			opcode = PPC_LFD;
+		else
+			opcode = PPC_STFD;
+	} else {
+		memory = cg_opd_mem(base, CG_REG_NONE, 1, disp, 4);
+		value = cg_opd_reg(reg, 4);
+		if (is_load)
+			opcode = PPC_LOAD;
+		else
+			opcode = PPC_STORE;
+	}
+
+	/* A load names the register first and a store the place. */
+	if (is_load)
+		next = p32_frame_put(block, position, opcode, value, memory, cg_opd_none());
+	else
+		next = p32_frame_put(block, position, opcode, memory, value, cg_opd_none());
+
+	/* Succeeded: the position after the instruction. */
+	return next;
+}
+
+/*
+ * Inserts the prologue at the top of block 0.
+ *
+ * It saves the link register in the caller's frame (when the function calls), takes the
+ * frame from r1 with the back chain written, saves the callee-saved registers and sets
+ * r31 to the frame base (when slots are addressed from it).  A frame that one
+ * store-with-update cannot reach is taken by subtracting the size, held in r11,
+ * from r1 and writing the old r1, kept in r12, as the back chain.
+ *
+ * Values referenced: [PPCABI] 3 "Function Prologue and Epilogue" (mflr r0, stw r0 4(r1), stwu r1 -N(r1)).
+ */
+static void
+p32_frame_insert_prologue(
+	struct cg_func *func,
+	const struct p32_frame *frame)
+{
+	struct cg_block *block;
+	struct cg_operand r0;
+	struct cg_operand r1;
+	struct cg_operand r11;
+	struct cg_operand r12;
+	uint32_t position;
+	unsigned number;
+
+	block = cg_block_at(func, 0);
+	r0 = cg_opd_reg(PPC_R0, 4);
+	r1 = cg_opd_reg(PPC_R1, 4);
+	r11 = cg_opd_reg(PPC_R11, 4);
+	r12 = cg_opd_reg(PPC_R12, 4);
+	position = 0;
+
+	/* Saves the return address where the function's caller keeps room for it. */
+	if (frame->has_calls) {
+		position = p32_frame_put(block, position, PPC_MFLR, r0, cg_opd_none(), cg_opd_none());
+		position = p32_frame_put(block, position, PPC_STORE, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, P32_LR_SAVE_OFFSET, 4), r0, cg_opd_none());
+	}
+
+	/* Takes the frame, with the old r1 written at the new one as the back chain. */
+	if (frame->size != 0 && frame->size <= P32_FRAME_SMALL) {
+		position = p32_frame_put(block, position, PPC_STU, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, -(int64_t)frame->size, 4), r1, cg_opd_none());
+	} else if (frame->size != 0) {
+		/* The size is built in r11 from its two halves and subtracted from r1. */
+		position = p32_frame_put(block, position, PPC_MR, r12, r1, cg_opd_none());
+		position = p32_frame_put(block, position, PPC_LIS, r11, cg_opd_imm((int64_t)(frame->size >> 16), 8), cg_opd_none());
+		position = p32_frame_put(block, position, PPC_ORI, r11, r11, cg_opd_imm((int64_t)(frame->size & 0xFFFFU), 8));
+		position = p32_frame_put(block, position, PPC_SUBF, r1, r11, r1);
+		position = p32_frame_put(block, position, PPC_STORE, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, 0, 4), r12, cg_opd_none());
+	}
+
+	/* Saves the callee-saved registers the function uses, above the outgoing area. */
+	for (number = 0;
+	     number < frame->saved_count;
+	     number++)
+		position = p32_frame_put_save(block, position, frame->saved[number], PPC_R1, (int64_t)frame->save_offset[number], 0);
+
+	/* The frame base register takes r1 once r1 has its final value. */
+	if (frame->uses_frame_pointer)
+		position = p32_frame_put(block, position, PPC_MR, cg_opd_reg(PPC_R31, 4), r1, cg_opd_none());
+}
+
+/*
+ * Inserts the epilogue before the return at a position of a block; returns
+ * the position of the return after the insertion.
+ *
+ * It restores the callee-saved registers, gives the frame back (from the frame
+ * base by adding the size, which also lets r31 be restored last since the slots
+ * are addressed from it), and restores the link register from the caller's
+ * frame.
+ */
+static uint32_t
+p32_frame_insert_epilogue(
+	struct cg_block *block,
+	uint32_t position,
+	const struct p32_frame *frame)
+{
+	struct cg_operand r0;
+	struct cg_operand r1;
+	cg_reg base;
+	unsigned number;
+	unsigned frame_register_number;
+	int has_frame_register;
+
+	r0 = cg_opd_reg(PPC_R0, 4);
+	r1 = cg_opd_reg(PPC_R1, 4);
+	base = PPC_R1;
+	if (frame->uses_frame_pointer)
+		base = PPC_R31;
+
+	/* Restores the saved registers from where they were saved, r31 last because it is the base. */
+	has_frame_register = 0;
+	frame_register_number = 0;
+	for (number = 0;
+	     number < frame->saved_count;
+	     number++) {
+		if (frame->uses_frame_pointer && frame->saved[number] == PPC_R31) {
+			has_frame_register = 1;
+			frame_register_number = number;
+			continue;
+		}
+
+		position = p32_frame_put_save(block, position, frame->saved[number], base, (int64_t)frame->save_offset[number], 1);
+	}
+
+	/*
+	 * Gives the frame back: r1 is the frame base plus the size, from r31 when r1 moved.  The back chain
+	 * is not read, since a dynamic allocation may have left it overwritten (the block can reach into the
+	 * header of the frame it was taken from).
+	 */
+	if (frame->size != 0)
+		position = p32_frame_put(block, position, PPC_ADDI, r1, cg_opd_mem(base, CG_REG_NONE, 1, (int64_t)frame->size, 4), cg_opd_none());
+
+	/* r31 comes back last: it is the base of the load, which has gone with r1. */
+	if (has_frame_register)
+		position = p32_frame_put_save(block, position, PPC_R31, PPC_R31, (int64_t)frame->save_offset[frame_register_number], 1);
+
+	/* The return address is in the caller's frame, which r1 now points at. */
+	if (frame->has_calls) {
+		position = p32_frame_put(block, position, PPC_LOAD, r0, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, P32_LR_SAVE_OFFSET, 4), cg_opd_none());
+		position = p32_frame_put(block, position, PPC_MTLR, r0, cg_opd_none(), cg_opd_none());
+	}
+
+	/* Succeeded: where the return is now. */
+	return position;
+}
+
+/*
+ * Rewrites the memory operands whose displacement does not fit 16 bits, and
+ * the addresses of memory, into forms that do.
+ *
+ * An address of memory (ADDI with a memory operand) becomes an add of the
+ * displacement to the base, in two when the displacement needs 32 bits.
+ * Any other access gets the high half of the displacement added to the base
+ * in a register first: the destination of a load of a general register, and
+ * r11 (or r12 when r11 is the value being stored) otherwise, which are the
+ * scratch registers nothing else holds across a memory access.
+ */
+static void
+p32_frame_fix_displacements(
+	struct cg_func *func)
+{
+	struct cg_block *block;
+	struct cg_inst *inst;
+	struct cg_inst *added;
+	struct cg_mem *mem;
+	int64_t displacement;
+	int64_t high;
+	int64_t low;
+	uint32_t block_number;
+	uint32_t inst_number;
+	cg_reg base;
+	cg_reg temporary;
+	unsigned position;
+	int is_store;
+
+	/* Looks at every instruction that has a memory operand. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		inst_number = 0;
+		while (inst_number < cg_inst_count(block)) {
+			inst = cg_inst_at(block, inst_number);
+
+			/* Finds the memory operand: the second of a load and an address, the first of a store. */
+			position = CG_MAX_OPERANDS;
+			is_store = 0;
+			if (inst->opcode == PPC_LOAD || inst->opcode == PPC_LFS || inst->opcode == PPC_LFD)
+				position = 1;
+
+			if (inst->opcode == PPC_ADDI && inst->operand_count == 2)
+				position = 1;
+
+			if (inst->opcode == PPC_STORE || inst->opcode == PPC_STU || inst->opcode == PPC_STFS || inst->opcode == PPC_STFD) {
+				position = 0;
+				is_store = 1;
+			}
+
+			if (position == CG_MAX_OPERANDS) {
+				inst_number++;
+				continue;
+			}
+
+			/* Every slot has been named by a register by now. */
+			mem = &inst->op[position].u.mem;
+			if (inst->op[position].kind != CG_OPD_MEM || mem->slot >= 0 || mem->symbol != 0)
+				zc_internal_error(__FILE__, __LINE__, "memory operand that is not resolved");
+
+			displacement = mem->disp;
+
+			/* A displacement that fits needs no change, except that an address of memory becomes a plain add. */
+			if (p32_displacement_fits(displacement)) {
+				if (inst->opcode == PPC_ADDI) {
+					base = mem->base;
+					inst->operand_count = 3;
+					inst->op[1] = cg_opd_reg(base, 4);
+					inst->op[2] = cg_opd_imm(displacement, 8);
+				}
+
+				inst_number++;
+				continue;
+			}
+
+			/* A displacement of more than 32 bits is a frame too large. */
+			high = p32_displacement_high(displacement);
+			low = displacement - high * 65536;
+			if (high < -32768 || high > 32767)
+				zc_internal_error(__FILE__, __LINE__, "displacement too large");
+
+			base = mem->base;
+
+			/* An address of memory is the base plus the high half, plus the low half. */
+			if (inst->opcode == PPC_ADDI) {
+				temporary = inst->op[0].u.reg;
+				inst->opcode = PPC_ADDIS;
+				inst->operand_count = 3;
+				inst->op[1] = cg_opd_reg(base, 4);
+				inst->op[2] = cg_opd_imm(high, 8);
+				added = cg_insert(block, inst_number + 1, PPC_ADDI, 3, NULL);
+				added->op[0] = cg_opd_reg(temporary, 4);
+				added->op[1] = cg_opd_reg(temporary, 4);
+				added->op[2] = cg_opd_imm(low, 8);
+				inst_number += 2;
+				continue;
+			}
+
+			/* The register that holds base plus the high half: a loaded register itself, else a scratch register that is not the stored one. */
+			temporary = PPC_R11;
+			if (inst->opcode == PPC_LOAD)
+				temporary = inst->op[0].u.reg;
+
+			if (is_store && inst->op[1].kind == CG_OPD_REG && inst->op[1].u.reg == PPC_R11)
+				temporary = PPC_R12;
+
+			mem->base = temporary;
+			mem->disp = low;
+			added = cg_insert(block, inst_number, PPC_ADDIS, 3, NULL);
+			added->op[0] = cg_opd_reg(temporary, 4);
+			added->op[1] = cg_opd_reg(base, 4);
+			added->op[2] = cg_opd_imm(high, 8);
+			inst_number += 2;
+		}
+	}
 }
 
 /* Tells whether a type lives in a register pair: only a 64-bit integer does. */
@@ -1430,10 +2099,16 @@ p32_lower_entry(
 			needs_base = 1;
 	}
 
+	/* A variable argument function that moves r1 finds its unnamed arguments from the caller's stack pointer taken here, since the word at r1 may be overwritten by then. */
+	if (func->variadic && func->calls_alloca)
+		needs_base = 1;
+
 	base = CG_REG_NONE;
 	if (needs_base) {
 		base = p32_new_gpr(isel);
 		p32_emit2(isel, PPC_LOAD, p32_reg(base), cg_opd_mem(PPC_R1, CG_REG_NONE, 1, 0, 4));
+		if (func->variadic && func->calls_alloca)
+			state->entry_base = base;
 	}
 
 	/* Copies each parameter from its place. */
@@ -1739,6 +2414,18 @@ p32_lower_inst(
 		p32_lower_vaarg(state, inst);
 		break;
 
+	case IR_ALLOCA:
+		p32_lower_alloca(state, inst);
+		break;
+
+	case IR_STACKSAVE:
+		p32_lower_stacksave(state, inst);
+		break;
+
+	case IR_STACKRESTORE:
+		p32_lower_stackrestore(state, inst);
+		break;
+
 	case IR_VACOPY:
 		/* The two va_list objects are structures of 12 bytes. */
 		p32_run_block_copy(state, &inst->a[0], &inst->a[1], P32_VA_LIST_SIZE, 4);
@@ -1965,7 +2652,103 @@ p32_lower_pair_switch(
 	p32_jump(isel, p32_ir_block(isel, table->default_block));
 }
 
-/* Reports an operation this lowering has no form for: dynamic stack allocation and the atomics. */
+/*
+ * Lowers a stack allocation: the size rounded up to 16 is taken from r1 with the back chain
+ * copied to the new r1, and the block starts above the outgoing arguments.
+ *
+ * The block is above the header and the outgoing area of the new r1, where the frame layout
+ * adds their size to ALLOCA_ADDR, so a call after the allocation cannot overwrite it.  The block
+ * may cover the header of the frame r1 had, so only the word at the new r1 is a back chain.
+ */
+static void
+p32_lower_alloca(
+	struct p32_isel *state,
+	const struct ir_inst *inst)
+{
+	struct ppc_isel *isel;
+	cg_reg result;
+	cg_reg total;
+	cg_reg size_reg;
+	cg_reg back_chain;
+	uint64_t extra;
+	unsigned align;
+	unsigned bits;
+
+	isel = &state->base;
+	result = isel->vreg_map[inst->result];
+	align = inst->align;
+	if (align == 0)
+		align = 1;
+
+	/* A block aligned more than the stack is over-allocated and its address rounded up. */
+	extra = 0;
+	if (align > 16)
+		extra = align;
+
+	/* A constant size is rounded up now, any other by adding 15 and clearing the low four bits. */
+	if (inst->a[0].kind == IR_OPD_IMM) {
+		total = ppc_isel_constant(isel, cg_align_up((uint64_t)inst->a[0].u.imm + extra, 16) & 0xFFFFFFFFUL, 4);
+	} else {
+		size_reg = p32_value(isel, &inst->a[0]);
+		total = p32_new_gpr(isel);
+		p32_add_constant(isel, total, size_reg, (int64_t)(15 + extra));
+		p32_emit4(isel, PPC_RLWINM, p32_reg(total), p32_reg(total), p32_imm(0), p32_imm(27));
+	}
+
+	/* Moves r1 down by the size, and writes the back chain at the new r1. */
+	back_chain = p32_new_gpr(isel);
+	p32_emit2(isel, PPC_LOAD, p32_reg(back_chain), cg_opd_mem(PPC_R1, CG_REG_NONE, 1, 0, 4));
+	p32_emit3(isel, PPC_SUBF, p32_reg(PPC_R1), p32_reg(total), p32_reg(PPC_R1));
+	p32_emit2(isel, PPC_STORE, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, 0, 4), p32_reg(back_chain));
+
+	/* The block starts above the outgoing arguments of the frame, where the frame layout adds their size. */
+	p32_emit1(isel, PPC_ALLOCA_ADDR, p32_reg(result));
+	if (align > 16) {
+		p32_add_constant(isel, result, result, (int64_t)(align - 1));
+		bits = 0;
+		while (((unsigned)1 << bits) < align)
+			bits++;
+
+		p32_emit4(isel, PPC_RLWINM, p32_reg(result), p32_reg(result), p32_imm(0), p32_imm(31 - (int64_t)bits));
+	}
+
+	/* The frame is addressed from r31 because r1 moves. */
+	isel->out->needs_frame_pointer = 1;
+	isel->has_alloca = 1;
+}
+
+/* Lowers the save of the stack position: r1 as it is. */
+static void
+p32_lower_stacksave(
+	struct p32_isel *state,
+	const struct ir_inst *inst)
+{
+	struct ppc_isel *isel;
+
+	/* The position is r1 itself. */
+	isel = &state->base;
+	p32_move(isel, isel->vreg_map[inst->result], PPC_R1);
+	isel->out->needs_frame_pointer = 1;
+	isel->has_alloca = 1;
+}
+
+/* Lowers the restore of a stack position: r1 is set back to it, which frees the blocks allocated since. */
+static void
+p32_lower_stackrestore(
+	struct p32_isel *state,
+	const struct ir_inst *inst)
+{
+	struct ppc_isel *isel;
+	cg_reg position;
+
+	isel = &state->base;
+	position = p32_value(isel, &inst->a[0]);
+	p32_move(isel, PPC_R1, position);
+	isel->out->needs_frame_pointer = 1;
+	isel->has_alloca = 1;
+}
+
+/* Reports an operation this lowering has no form for: the atomics. */
 static void
 p32_lower_unsupported(
 	struct p32_isel *state,
@@ -2914,9 +3697,13 @@ p32_lower_vastart(
 	counts = ppc_isel_constant(isel, (uint64_t)((layout->gpr_used << 24) | (layout->fpr_used << 16)), 4);
 	p32_emit2(isel, PPC_STORE, cg_opd_mem(list, CG_REG_NONE, 1, P32_VA_GPR_OFFSET, 4), p32_reg(counts));
 
-	/* The first stack argument is after the named ones in the caller's parameter area, found through the back chain. */
-	back_chain = p32_new_gpr(isel);
-	p32_emit2(isel, PPC_LOAD, p32_reg(back_chain), cg_opd_mem(PPC_R1, CG_REG_NONE, 1, 0, 4));
+	/* The first stack argument is after the named ones in the caller's parameter area, found through the back chain (or the value the entry kept). */
+	back_chain = state->entry_base;
+	if (back_chain == CG_REG_NONE) {
+		back_chain = p32_new_gpr(isel);
+		p32_emit2(isel, PPC_LOAD, p32_reg(back_chain), cg_opd_mem(PPC_R1, CG_REG_NONE, 1, 0, 4));
+	}
+
 	overflow = p32_new_gpr(isel);
 	p32_add_constant(isel, overflow, back_chain, (int64_t)P32_LINKAGE_BYTES + (int64_t)layout->param_bytes);
 	p32_emit2(isel, PPC_STORE, cg_opd_mem(list, CG_REG_NONE, 1, P32_VA_OVERFLOW_OFFSET, 4), p32_reg(overflow));

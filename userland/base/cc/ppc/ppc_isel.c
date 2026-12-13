@@ -32,7 +32,7 @@
  *   SETCC d, crfield, cond   BC crfield, cond, block
  *   LOAD d, mem              STORE mem, s            (the access size is the mem's)
  *   ADDI d, mem              the address of a frame slot or of base + disp
- *   BL symbol, packed        BCTRL packed            packed = argument GPRs | argument FPRs << 4
+ *   BL symbol, packed        BCTRL packed            packed = argument GPRs | argument FPRs << 4 | bytes of the parameter area << 8 (the frame layout reads the last)
  *   BLR mask                 mask = r3 (1) | r4 (2) | f1 (4) | f2 (8) | ... | f8 (512) are read by the return
  *   JMP_TABLE index, table   followed by one JT_TARGET block for each entry
  *   FADD, FSUB, FMUL, FDIV d, a, b       size 4 is the single form (fadds), size 8 the double form
