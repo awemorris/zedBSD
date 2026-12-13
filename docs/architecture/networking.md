@@ -1168,7 +1168,13 @@ network configuration without manual user intervention.
   to 5 minutes.
   After a firmware failure the driver's recovery stops the device first, sends
   no command to the failed firmware, and only then reports the lost link; the
-  association itself is made again by `networkd`.
+  association itself is made again by `networkd`. This holds for the older
+  two-image devices (the Intel 8265) as for the newer ones: a failure found
+  while the driver waits for a command's answer starts the same recovery, and
+  a device stop whose DMA does not report idle in time still succeeds once the
+  reset has halted it. The restarted firmware keeps nothing of the earlier
+  scan, so the WLAN layer forgets its scan results when the driver gives it
+  the new epoch's scan profile, and the next join waits for a new scan.
 - **Diagnostics**:
   The daemon's diagnostic lines go to syslog (`/var/log/messages`). The record
   of each client admission stays on the standard error it was started with.
