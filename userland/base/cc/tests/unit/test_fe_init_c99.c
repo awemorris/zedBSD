@@ -54,6 +54,7 @@ static const struct ir_symbol *find_symbol(const struct fe_test_unit *unit, cons
 static void check_images(const struct image_case *cases, size_t count);
 static const struct fe_init *local_init(const struct fe_test_unit *unit, const char *function, unsigned item);
 static void check_value(const char *source, int expected);
+static void check_item_count(const char *source, unsigned expected);
 
 /*
  * Opens source for a translation under standard: 0, or -1.
@@ -215,6 +216,35 @@ check_value(
 		printf("  in the source: %s\n", source);
 }
 
+/* Checks that the automatic object of the first declaration of f in source has an initializer of expected stores. */
+static void
+check_item_count(
+	const char *source,
+	unsigned expected)
+{
+	struct fe_test_unit unit;
+	const struct fe_init *init;
+	unsigned long before;
+	int status;
+
+	before = check_failures;
+	status = open_standard(&unit, source, FE_TEST_NO_CODEGEN, FE_STD_C99);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	init = local_init(&unit, "f", 0);
+	CHECK(init != NULL);
+	if (init != NULL)
+		CHECK_U64(init->item_count, expected);
+
+	if (check_failures != before)
+		printf("  in the source: %s\n", source);
+
+	fe_test_close(&unit);
+}
+
 /* Finds the module symbol called name of a translated unit, or NULL. */
 static const struct ir_symbol *
 find_symbol(
@@ -353,6 +383,31 @@ test_designation_parse(void)
 	CHECK_U64(errors, 1);
 	CHECK_I64(found, 1);
 
+	/* Each size of signed integer is negative by its own sign bit: -128, -32768, -2^31 and -2^63 have no other bit set. */
+	errors = count_errors_with("int a[3] = { [(signed char)-128] = 0 };\n", FE_STD_C99, 0, NULL, "negative", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = count_errors_with("int a[3] = { [(short)-32768] = 0 };\n", FE_STD_C99, 0, NULL, "negative", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = count_errors_with("int a[3] = { [-2147483647 - 1] = 0 };\n", FE_STD_C99, 0, NULL, "negative", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = count_errors_with("int a[3] = { [-9223372036854775807L - 1] = 0 };\n", FE_STD_C99, 0, NULL, "negative", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+
+	/* An unsigned index, and a signed one with the sign bit of a smaller size set, is large and not negative: it is beyond the bounds. */
+	errors = count_errors_with("int a[3] = { [4294967295U] = 0 };\n", FE_STD_C99, 0, NULL, "exceeds", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+	errors = count_errors_with("int a[3] = { [2147483648] = 0 };\n", FE_STD_C99, 0, NULL, "exceeds", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
+
+	/* A designator list that stops before its closing bracket. */
+	CHECK_U64(count_errors("int a[3] = { [1 = 0 };\n", FE_STD_C99), 1);
+
 	/* A designator list of 32 steps is read; one of 33 is too deep. */
 	at = 0;
 	at += (size_t)sprintf(deep + at, "int a[1] = { ");
@@ -489,10 +544,19 @@ test_designated_override(void)
 		{ "struct P { int a, b; } t[1] = { [0].b = 5, [0] = { 1 } };\n", "t", 8, { { 0, 4, 1 } } },
 		{ "int h[3] = { [0] = 1, [1] = 2, [0] = 3, 4 };\n", "h", 12, { { 0, 4, 3 }, { 4, 4, 4 } } },
 		{ "struct { char s[4]; int n; } r = { .s = \"ab\", .n = 1, .s = \"c\" };\n", "r", 8, { { 0, 1, 0x63 }, { 4, 4, 1 } } },
-		{ "struct { char s[4]; int n; } q = { .s[1] = 'z', .s = \"ab\" };\n", "q", 8, { { 0, 1, 0x61 }, { 1, 1, 0x62 } } }
+		{ "struct { char s[4]; int n; } q = { .s[1] = 'z', .s = \"ab\" };\n", "q", 8, { { 0, 1, 0x61 }, { 1, 1, 0x62 } } },
+		{ "int h2[3] = { [0] = 1, [1] = 2, [2] = 3, [0] = 9 };\n", "h2", 12, { { 0, 4, 9 }, { 4, 4, 2 }, { 8, 4, 3 } } },
+		{ "int h3[3] = { [0] = 1, [1] = 2, [1] = 3 };\n", "h3", 12, { { 0, 4, 1 }, { 4, 4, 3 } } },
+		{ "struct { char a[4]; char b[4]; } m = { .a = \"x\", .b = \"y\", .a = \"z\" };\n", "m", 8, { { 0, 1, 0x7a }, { 4, 1, 0x79 } } },
+		{ "struct { char a[2]; char b[2]; } n = { .a = \"x\", .b = \"y\", .b = \"z\" };\n", "n", 4, { { 0, 1, 0x78 }, { 2, 1, 0x7a } } }
 	};
 
 	check_images(cases, ZC_COUNTOF(cases));
+
+	/* In an automatic object the stores of what was named again are gone: one store is left for it, whatever its size. */
+	check_item_count("void f(void) { int a[3] = { [0] = 1, [0] = 2 }; }\n", 1);
+	check_item_count("void f(void) { char d[4] = { [2] = 'x', [2] = 'y' }; }\n", 1);
+	check_item_count("void f(void) { struct P { int a, b; } t[1] = { [0] = { 1, 2 }, [0].b = 5 }; }\n", 2);
 }
 
 /*
@@ -578,7 +642,8 @@ test_designated_anonymous_member(void)
 {
 	static const struct image_case cases[] = {
 		{ "struct { int k; union { int a; float f; }; } s = { .f = 1.0f, .k = 3 };\n", "s", 8, { { 0, 4, 3 }, { 4, 4, 0x3f800000 } } },
-		{ "struct { int k; struct { short p, q; }; int z; } t = { .q = 2, 9 };\n", "t", 12, { { 6, 2, 2 }, { 8, 4, 9 } } }
+		{ "struct { int k; struct { short p, q; }; int z; } t = { .q = 2, 9 };\n", "t", 12, { { 6, 2, 2 }, { 8, 4, 9 } } },
+		{ "struct { union { int a; float f; }; int k; } u = { .f = 1.0f, .k = 5 };\n", "u", 8, { { 0, 4, 0x3f800000 }, { 4, 4, 5 } } }
 	};
 	unsigned long errors;
 	unsigned long warnings;
@@ -614,13 +679,20 @@ test_designator_errors(void)
 	CHECK_I64(found, 1);
 
 	/* A designator for a scalar. */
-	CHECK_U64(count_errors("int i = { .x = 1 };\n", FE_STD_C99), 1);
+	errors = count_errors_with("int i = { .x = 1 };\n", FE_STD_C99, 0, NULL, "scalar object", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
 	CHECK_U64(count_errors("int a[2] = { [0].x = 1 };\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("int a[2] = { [0][1] = 1 };\n", FE_STD_C99), 1);
 
 	/* A member designator for an array and an index designator for a structure. */
 	CHECK_U64(count_errors("int a[2] = { .x = 1 };\n", FE_STD_C99), 1);
 	CHECK_U64(count_errors("struct { int x; } s = { [0] = 1 };\n", FE_STD_C99), 1);
+
+	/* The members of a named structure member are not members of the structure. */
+	errors = count_errors_with("struct { struct { int p; } in; } s = { .p = 1 };\n", FE_STD_C99, 0, NULL, "no member named 'p'", &found);
+	CHECK_U64(errors, 1);
+	CHECK_I64(found, 1);
 
 	/* A static initializer must still be constant. */
 	CHECK_U64(count_errors("int n;\nstruct { int x; } s = { .x = n };\n", FE_STD_C99), 1);
@@ -707,6 +779,15 @@ test_compound_literal_file_scope(void)
 			}
 		}
 
+		fe_test_close(&unit);
+	}
+
+	/* Without code generation no data is made for the literal. */
+	status = open_standard(&unit, "int *p = (int []){ 2, 4 };\n", FE_TEST_NO_CODEGEN, FE_STD_C99);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		CHECK(find_symbol(&unit, ".compound.0") == NULL);
 		fe_test_close(&unit);
 	}
 
@@ -828,6 +909,10 @@ test_compound_literal_errors(void)
 
 	/* The syntax-only mode reads the list over, with any suffixes after it. */
 	errors = count_errors_with("int f(void) { return ((int[]){ 1, 2 })[1] + sizeof (int[]){ 3 }; }\n", FE_STD_C99, FE_TEST_SYNTAX_ONLY, NULL, NULL, NULL);
+	CHECK_U64(errors, 0);
+	errors = count_errors_with("int f(void) { return (int[]){ 1, 2 }[1]; }\n", FE_STD_C99, FE_TEST_SYNTAX_ONLY, NULL, NULL, NULL);
+	CHECK_U64(errors, 0);
+	errors = count_errors_with("struct S { int x, y; };\nint f(void) { return (struct S){ 1, 2 }.y; }\n", FE_STD_C99, FE_TEST_SYNTAX_ONLY, NULL, NULL, NULL);
 	CHECK_U64(errors, 0);
 
 	/* C90 reads the brace after the cast as an expression that is missing. */
