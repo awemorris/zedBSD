@@ -33,6 +33,7 @@
  */
 static const char *const lk_synthetic_names[] = {
 	"_GLOBAL_OFFSET_TABLE_",
+	".TOC.",
 	"_DYNAMIC",
 	"__ehdr_start",
 	"__preinit_array_start",
@@ -1045,6 +1046,10 @@ define_synthetic(
 	if (strcmp(name, "_DYNAMIC") == 0 && ctx->options->kind == LK_OUTPUT_EXEC)
 		return;
 
+	/* The TOC base is a notion of the 64-bit PowerPC ABI only. */
+	if (strcmp(name, ".TOC.") == 0 && ctx->target->arch != ZC_ARCH_PPC64)
+		return;
+
 	/* "__start_X" and "__stop_X" name the ends of a section X, so X has to exist. */
 	section_name = NULL;
 	if (strncmp(name, LK_START_PREFIX, strlen(LK_START_PREFIX)) == 0)
@@ -1068,8 +1073,8 @@ define_synthetic(
 	symbol->value = 0;
 	symbol->size = 0;
 
-	/* The table of the GOT exists whenever the symbol that names it does. */
-	if (strcmp(name, "_GLOBAL_OFFSET_TABLE_") == 0)
+	/* The table of the GOT exists whenever the symbol that names it, or the TOC base inside it, does. */
+	if (strcmp(name, "_GLOBAL_OFFSET_TABLE_") == 0 || strcmp(name, ".TOC.") == 0)
 		ctx->got_referenced = 1;
 }
 

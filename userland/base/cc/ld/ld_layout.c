@@ -42,6 +42,9 @@
 /* SHF_EXCLUDE: the linker leaves out a section that has it (a processor-specific flag of [GABI] 4). */
 #define LK_SHF_EXCLUDE		0x80000000U
 
+/* Where the 64-bit PowerPC TOC base (.TOC.) lies in .got: [ELFV2] 3.3 puts it 0x8000 bytes in, so signed 16-bit offsets reach 32 KiB each way. */
+#define LK_TOC_BASE_OFFSET	0x8000U
+
 /* The most one output section or the whole image may span: the limit of a 32-bit PC-relative field. */
 #define LK_EXTENT_MAX		0x7fffffffU
 
@@ -1073,6 +1076,12 @@ place_synthetic(
 		section = find_rank(ctx, LK_RANK_GOT);
 		if (section == NULL)
 			data_start_place(ctx, &section, &value);
+	} else if (strcmp(name, ".TOC.") == 0) {
+		/* The TOC base of the 64-bit PowerPC ABI lies 0x8000 bytes into the table, so that signed 16-bit offsets reach 64 KiB around it. */
+		section = find_rank(ctx, LK_RANK_GOT);
+		if (section == NULL)
+			data_start_place(ctx, &section, &value);
+		value += LK_TOC_BASE_OFFSET;
 	} else if (strcmp(name, "_DYNAMIC") == 0) {
 		section = find_rank(ctx, LK_RANK_DYNAMIC);
 		if (section == NULL)

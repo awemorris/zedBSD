@@ -354,6 +354,7 @@ tests/unit/test_ld_dyn_wide.c
 tests/unit/test_ld_i386.c
 tests/unit/test_ld_layout.c
 tests/unit/test_ld_m68k.c
+tests/unit/test_ld_p64.c
 tests/unit/test_ld_rv.c
 tests/unit/test_ld_sym.c
 tests/unit/test_ld_wide.c
@@ -361,6 +362,7 @@ tests/unit/test_ld_x64.c
 tests/unit/test_m68k_abi.c
 tests/unit/test_m68k_dec.c
 tests/unit/test_m68k_enc.c
+tests/unit/test_m68k_fp.c
 tests/unit/test_m68k_isel.c
 tests/unit/test_m68k_link.c
 tests/unit/test_m68k_reloc.c

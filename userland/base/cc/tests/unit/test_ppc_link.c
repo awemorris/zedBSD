@@ -575,17 +575,15 @@ test_refused(void)
 	check_refused(&zc_target_ppc32, LK_OUTPUT_EXEC, ZC_R_PPC_REL24, 1, 0, 0, "out of range");
 	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_REL24, 1, 0, 0, "out of range");
 
-	/* The types that need the global offset table or the TOC are not made yet. */
+	/* The types that need the global offset table or the TOC are not made yet by the 32-bit part (the 64-bit part makes them: test_ld_p64). */
 	check_refused(&zc_target_ppc32, LK_OUTPUT_EXEC, ZC_R_PPC_GOT16, 0, 0, 0, "global offset table");
 	check_refused(&zc_target_ppc32, LK_OUTPUT_EXEC, ZC_R_PPC_GOT16_HA, 0, 0, 0, "global offset table");
-	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_TOC16_HA, 0, 0, 0, "TOC or global offset table");
-	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_TOC16_LO_DS, 0, 0, 0, "TOC or global offset table");
-	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_GOT16_HA, 0, 0, 0, "TOC or global offset table");
-	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_TOC, 0, 0, 0, "TOC or global offset table");
 
-	/* The thread-local types need a rewrite of the instructions. */
+	/* The 32-bit thread-local types need a rewrite of the instructions. */
 	check_refused(&zc_target_ppc32, LK_OUTPUT_EXEC, ZC_R_PPC_TPREL16_LO, 0, 0, 0, "thread-local");
-	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_TPREL16_LO, 0, 0, 0, "thread-local");
+
+	/* The 64-bit part refuses a thread-local type it does not make: the module index, which only a dynamic linker knows. */
+	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_DTPMOD64, 0, 0, 0, "thread-local");
 
 	/* A type only a dynamic linker writes. */
 	check_refused(&zc_target_ppc32, LK_OUTPUT_EXEC, ZC_R_PPC_RELATIVE, 0, 0, 0, "dynamic linker");
