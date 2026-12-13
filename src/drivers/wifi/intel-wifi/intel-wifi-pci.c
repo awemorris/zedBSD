@@ -243,6 +243,17 @@ struct iwifi_pci_traffic_counts {
 #define IWIFI_MAX_WIDTH_OTHER_MHZ 80U
 
 /*
+ * The bit of the country answer's capability word that forbids 802.11ax in
+ * the whole regulatory domain, in the layout of answer version 6 (the version
+ * the driver decodes the word of).
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/intel/iwlwifi/iwl-nvm-parse.c (enum
+ * iwl_reg_capa_flags_v2: REG_CAPA_V2_11AX_DISABLED, bit 10; iwl_get_reg_capa).
+ */
+#define IWIFI_REGULATORY_11AX_FORBIDDEN 0x0400U
+
+/*
  * How many times in a row a recovery may restart the epoch by itself before
  * the interface is left down for the user to cycle.  A scan that
  * completes resets the count.
@@ -6523,6 +6534,18 @@ iwifi_pci_capabilities_register(
 	input.firmware_rate_control = 1U;
 	input.firmware_reorder = 1U;
 	input.tx_done = 1U;
+
+	/*
+	 * Describes the HE capabilities when the NVM allows 802.11ax and the
+	 * regulatory domain does not forbid it.  A domain word that does not
+	 * apply (the regulatory domain is not the firmware's) forbids nothing.
+	 */
+	if (input.nvm->standard_11ax != 0U &&
+	    (controller->regulatory_capability_valid == 0U ||
+	     (controller->regulatory_capability &
+	      IWIFI_REGULATORY_11AX_FORBIDDEN) == 0U)) {
+		input.describe_he = 1U;
+	}
 	kern_memset(&capabilities, 0, sizeof(capabilities));
 	result = drv_intel_wifi_caps_build(&input, &capabilities);
 	if (result != INTEL_WIFI_CAPS_OK) {
@@ -6559,11 +6582,13 @@ iwifi_pci_capabilities_register(
 	if ((capabilities.flags & WLAN_RADIO_CAP_TX_DONE) != 0U)
 		controller->net_device->capabilities |= NET_DEVICE_CAP_TX_DONE;
 	kern_logf("intel-wifi: radio capabilities registered ht=%x vht=%x "
-		  "width=%u flags=%x rx-window=%u\n",
+		  "width=%u flags=%x rx-window=%u he=%u\n",
 		  (unsigned)capabilities.band[WLAN_BAND_5GHZ].ht_capability_info,
 		  (unsigned)capabilities.band[WLAN_BAND_5GHZ].vht_capability_info,
 		  (unsigned)input.max_width_mhz, (unsigned)capabilities.flags,
-		  (unsigned)capabilities.rx_ba_window_max);
+		  (unsigned)capabilities.rx_ba_window_max,
+		  (unsigned)((capabilities.band[WLAN_BAND_5GHZ].flags &
+			      WLAN_BAND_CAP_HE) != 0U));
 }
 
 /*
@@ -6879,6 +6904,18 @@ iwifi_pci_link_update(
 		assoc_link->ampdu_exponent = link->ampdu_exponent;
 		if (assoc_link->ampdu_exponent > 7U)
 			assoc_link->ampdu_exponent = 7U;
+	}
+
+	/*
+	 * Carries the access point's HE parameters of an HE link: its BSS
+	 * colour (6 bits) and whether the colour is disabled.  Another link
+	 * carries none.
+	 */
+	if (link->mode == WLAN_LINK_HE) {
+		assoc_link->he = 1U;
+		assoc_link->he_bss_color = (uint8_t)(link->he_bss_color & 0x3fU);
+		assoc_link->he_color_disabled =
+			(uint8_t)((link->he_flags & WLAN_LINK_HE_COLOR_DISABLED) != 0U);
 	}
 
 	/* A link without QoS needs no EDCA and no data queue. */
