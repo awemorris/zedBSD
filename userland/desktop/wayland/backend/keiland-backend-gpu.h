@@ -6,8 +6,7 @@
  */
 
 /*
- * The GPU buffers between the Keiland compositor and its operating system
- * (WS131 p009, plan/ws131/design.md section 3.5).
+ * The GPU buffers between the Keiland compositor and its operating system.
  *
  * libkeiland-backend owns the protocol of the clients' GPU buffers: the
  * global's name and version, the requests' decoding, the checks of a

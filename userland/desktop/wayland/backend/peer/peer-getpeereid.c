@@ -7,7 +7,7 @@
 
 /*
  * The peer of a connection where the system has getpeereid (zedBSD and
- * FreeBSD; keiland-backend.h, WS135).
+ * FreeBSD; keiland-backend.h).
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"

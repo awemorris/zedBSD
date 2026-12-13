@@ -6,10 +6,8 @@
  */
 
 /*
- * The phone on zedBSD (ws197-p004a, plan/ws197/phase004/phase.md section
- * 5): bluetoothd's PHONE lines on /run/bluetoothd.sock.  ws197-p005
- * (plan/ws197/phase005/phase.md section 6.2) adds the pages of the
- * phone's contacts and calls (PHONE CONTACT with its reduced vCard, PHONE
+ * The phone on zedBSD: bluetoothd's PHONE lines on /run/bluetoothd.sock,
+ * with the pages of the phone's contacts and calls (PHONE CONTACT with its reduced vCard, PHONE
  * CALL-LOG with no text) and the contacts' state.
  *
  * Three connections, none waited for:
@@ -90,7 +88,7 @@
 #define PHONE_RESULTS_MAX	48U
 #define PHONE_SENTS_MAX		32U
 
-/* The most changes of calls kept until they are taken (ws197-p006). */
+/* The most changes of calls kept until they are taken. */
 #define PHONE_CALLS_MAX		16U
 
 /* What a request is. */
@@ -225,7 +223,7 @@ struct phone_follow {
 	unsigned events_refused;
 	unsigned events_busy;
 
-	/* What waits to be taken, and the hands-free unit's state (ws197-p006). */
+	/* What waits to be taken, and the hands-free unit's state. */
 	struct phone_kept kept;
 	struct kl_backend_phone_hf hf;
 
@@ -655,7 +653,7 @@ kl_backend_phone_send(
 }
 
 /*
- * Sends an MMS (ws197-p010): bluetoothd pushes its MIME body, read whole
+ * Sends an MMS: bluetoothd pushes its MIME body, read whole
  * by the link's thread from the caller's regular file, to the phone's
  * outbox as a bMessage of type MMS.  One MMS waits at a time.
  */
@@ -769,8 +767,7 @@ kl_backend_phone_link_set(
 
 	/*
 	 * The line.  Off names no profiles: bluetoothd keeps the record's as
-	 * they are, where an empty profiles= would clear them (ws197-p005
-	 * review-3 minor 7).
+	 * they are, where an empty profiles= would clear them.
 	 */
 	if (on) {
 		(void)snprintf(line, sizeof(line), "PHONE LINK %s on profiles=%s\n", address, letters);
@@ -885,7 +882,7 @@ kl_backend_phone_take_sent(
 }
 
 /*
- * Asks something of the calls (ws197-p006): bluetoothd's PHONE DIAL,
+ * Asks something of the calls: bluetoothd's PHONE DIAL,
  * ANSWER, HANGUP, HOLD, DTMF, VOLUME or VOICE, answered DONE or ERROR.
  */
 int
@@ -936,7 +933,7 @@ kl_backend_phone_call_ask(
 }
 
 /*
- * Takes the oldest change of a call (ws197-p006).
+ * Takes the oldest change of a call.
  */
 int
 kl_backend_phone_take_call(
@@ -962,7 +959,7 @@ kl_backend_phone_take_call(
 }
 
 /*
- * Copies the hands-free unit's state as last told (ws197-p006).
+ * Copies the hands-free unit's state as last told.
  */
 void
 kl_backend_phone_get_hf(
@@ -2078,14 +2075,14 @@ phone_events_line(
 		return;
 	}
 
-	/* A call's change (ws197-p006). */
+	/* A call's change. */
 	same = strncmp(line, "PHONE CALL ", 11U);
 	if (same == 0) {
 		phone_call_line(phone, line);
 		return;
 	}
 
-	/* The hands-free unit's state (ws197-p006). */
+	/* The hands-free unit's state. */
 	same = strncmp(line, "PHONE HF ", 9U);
 	if (same == 0) {
 		phone_hf_line(phone, line);
@@ -2103,9 +2100,9 @@ phone_events_line(
 }
 
 /*
- * Takes PHONE CALL index=N state=W dir=in|out number="..." name="..."
- * (ws197-p006): a change of a call, kept for the caller (the oldest goes
- * when the ring is full).
+ * Takes PHONE CALL index=N state=W dir=in|out number="..." name="...": a
+ * change of a call, kept for the caller (the oldest goes when the ring is
+ * full).
  */
 static void
 phone_call_line(
@@ -2157,7 +2154,7 @@ phone_call_line(
 
 /*
  * Takes PHONE HF state=W why=W service=N signal=N battery=N roam=N
- * speaker=N voice=N hold=N (ws197-p006): the hands-free unit's state.
+ * speaker=N voice=N hold=N: the hands-free unit's state.
  */
 static void
 phone_hf_line(
@@ -2330,7 +2327,7 @@ phone_answer_done(
 
 		/*
 		 * Whether there is a record is known once SHOW answered without
-		 * a failure (ws197-p005 review-3 R2): until then a record not
+		 * a failure: until then a record not
 		 * seen is not read as none, which would forget the phone's copy.
 		 */
 		if (connection->answer.error == 0)
@@ -2855,7 +2852,7 @@ phone_state_line(
 	state->can_send = phone_field_number(line, "send=");
 	state->notify = phone_field_number(line, "notify=");
 
-	/* The contacts (ws197-p005). */
+	/* The contacts. */
 	phone_contacts_line(phone, line);
 
 	/* Why the link or the messages stopped, or nothing. */
@@ -2891,7 +2888,7 @@ phone_contacts_line(
 	int same;
 	int found;
 
-	/* The state: off unless the line says otherwise (a bluetoothd before ws197-p005 says nothing). */
+	/* The state: off unless the line says otherwise (an older bluetoothd says nothing). */
 	state = &phone->state;
 	(void)phone_field(line, "contacts=", value, sizeof(value));
 	state->contacts = KL_BACKEND_PHONE_MESSAGES_OFF;
@@ -3020,7 +3017,7 @@ phone_field(
 	/*
 	 * The field, at the start of the line or after a space, never inside
 	 * a quoted value: a name or a text of the phone's could otherwise pose
-	 * as a field (" length=5" in a contact's name, ws197-p005 review M1).
+	 * as a field (" length=5" in a contact's name).
 	 */
 	value[0] = '\0';
 	length = strlen(name);
@@ -3143,7 +3140,7 @@ phone_field_number(
 	return (unsigned)number;
 }
 
-/* Gives the errno value of bluetoothd's word of a failure (section 3.5). */
+/* Gives the errno value of bluetoothd's word of a failure. */
 static int
 phone_error(
 	const char *word)

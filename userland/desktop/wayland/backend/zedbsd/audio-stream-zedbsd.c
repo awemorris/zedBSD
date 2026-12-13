@@ -6,13 +6,12 @@
  */
 
 /*
- * The sound's playback streams through audiod (keiland-backend.h, WS191,
- * plan/ws191/design.md): one connection to audiod for each stream, as an
- * application of its own had before.  The connection says HELLO, makes
- * one playback stream and hands its shared memory over as the ring; the
- * controls go to audiod as its requests, and its answers and events come
- * back as the stream's reports.  audiod's protocol is
- * userland/base/audiod/protocol.h.
+ * The sound's playback streams through audiod (keiland-backend.h): one
+ * connection to audiod for each stream, as an application of its own had
+ * before.  The connection says HELLO, makes one playback stream and hands
+ * its shared memory over as the ring; the controls go to audiod as its
+ * requests, and its answers and events come back as the stream's reports.
+ * audiod's protocol is userland/base/audiod/protocol.h.
  *
  * Nothing waits: the socket does not block, and every step (the
  * connection, the greeting, the stream, the answers) is taken by
@@ -35,7 +34,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-/* audiod's socket (a host test builds with another path; plan/ws191/tests/host-audio-stream.sh). */
+/* audiod's socket (a host test builds with another path). */
 #ifndef AUDIO_SOCKET_PATH
 #define AUDIO_SOCKET_PATH AUDIOD_SOCKET_PATH
 #endif

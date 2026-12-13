@@ -7,7 +7,7 @@
 
 /*
  * sessiond's answer to "POWER suspend" read into a sleep's outcome
- * (power-outcome.c, ws052-p011).  It knows nothing of the backend's state
+ * (power-outcome.c).  It knows nothing of the backend's state
  * or descriptors, so the host tests run it alone.
  */
 

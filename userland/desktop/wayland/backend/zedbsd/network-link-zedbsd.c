@@ -6,7 +6,7 @@
  */
 
 /*
- * The network's details for Settings (ws089-p003, KL_VERSION 11):
+ * The network's details for Settings (KL_VERSION 11):
  * the interfaces as the kernel reports them (their addresses, hardware
  * addresses and the bytes they carried), the DNS servers of
  * /etc/resolv.conf, and the keys of the Wi-Fi networks the user saves.
@@ -17,7 +17,7 @@
  * the saved networks changed.  Nothing here speaks to the daemon or waits
  * for it.
  *
- * A wired interface (ws089-p022: not the loopback, not a radio "wlan...")
+ * A wired interface (not the loopback, not a radio "wlan...")
  * also says how it is configured, as net.conf names it (an interface it
  * does not name takes DHCP, as networkd's wired policy gives it), and the
  * router of the default route through it.
@@ -347,10 +347,10 @@ link_read(
 	/* The IPv6 addresses. */
 	link_inet6(descriptor, link);
 
-	/* A radio: the kernel answers its Wi-Fi status, or says it has Wi-Fi but cannot answer now (BUG-284). */
+	/* A radio: the kernel answers its Wi-Fi status, or says it has Wi-Fi but cannot answer now. */
 	link->wireless = link_wireless(descriptor, name);
 
-	/* The bytes received and sent, and the link's speed the driver last heard (BUG-222). */
+	/* The bytes received and sent, and the link's speed the driver last heard. */
 	error = link_request(descriptor, name, SIOCGIFSTATS, &request);
 	if (error == 0) {
 		link->received_bytes = request.ifr_data.ifi_ibytes;
@@ -363,7 +363,7 @@ link_read(
 }
 
 /*
- * Tells whether an interface is a radio (BUG-284): the kernel's Wi-Fi
+ * Tells whether an interface is a radio: the kernel's Wi-Fi
  * status request (a query anyone may make) succeeds, or fails otherwise
  * than "not supported" (a Wi-Fi interface stopping); any other interface
  * answers EOPNOTSUPP.  Returns 1 or 0.
@@ -449,7 +449,7 @@ link_address(
 
 /*
  * Gives each wired interface of the list how it is configured and the
- * router of the default route through it (ws089-p022).
+ * router of the default route through it.
  */
 static void
 link_wired(

@@ -6,7 +6,7 @@
  */
 
 /*
- * The printers (ws145-p003, plan/ws145/design.md section 4; keiland-backend.h):
+ * The printers (keiland-backend.h):
  * the same on every system.
  *
  * The settings file holds the printers, a line each, the next number and
@@ -30,7 +30,7 @@
  * be sent waits in a queue.  The jobs not ended are at most 16; the last
  * 16 ended are kept for the lists.
  *
- * The daemon's life (ws177-p023, design §4 and §5.1): a job whose JOB line
+ * The daemon's life: a job whose JOB line
  * went but that the daemon had not accepted when it ended is sent again to
  * a new daemon, twice at most; one accepted fails ("daemon"), one being
  * cancelled is cancelled.  A daemon that ends three times in ten seconds
@@ -161,7 +161,7 @@ enum print_change_kind {
 };
 
 /*
- * A change to the settings file, made by the writer thread (ws177-p024):
+ * A change to the settings file, made by the writer thread:
  * what is asked (its request, 0 for the backend's own, the printer and the
  * fields), then what came of it (the errno value, whether the file was
  * written, the printer's number, and the table as the file holds it after).
@@ -810,7 +810,7 @@ kl_backend_print_set_default(
 
 /*
  * Changes a printer's name and its IPP path or LPD queue ("" keeps each):
- * the writer thread writes them in the settings file (ws177-p025).
+ * the writer thread writes them in the settings file.
  */
 int
 kl_backend_print_edit(

@@ -183,7 +183,7 @@ $(KEILAND_FREEBSD_BUILD)/bin/keiland-desktop: userland/desktop/wayland/keiland-d
 KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_BUILD)/bin/keiland-desktop
 KEILAND_FREEBSD_INSTALL += bin/keiland-desktop
 
-# Bundled gradients are generated outside git (PNG, ws138-p002); the default picture is the generated Dawn (2026-10-08 user), the tree's Birch-Lake.png (U3's default) is in the catalogue.
+# Bundled gradients are generated outside git (PNG); the default picture is the generated Dawn; the tree's Birch-Lake.png is in the catalogue.
 KEILAND_FREEBSD_WALLPAPER_NAMES := Aurora Dawn Lagoon Meadow Twilight
 KEILAND_FREEBSD_WALLPAPERS := $(addprefix $(KEILAND_FREEBSD_BUILD)/share/keiland/wallpapers/,$(addsuffix .png,$(KEILAND_FREEBSD_WALLPAPER_NAMES)))
 $(KEILAND_FREEBSD_WALLPAPERS) &: userland/desktop/wallpapers/generate.py
@@ -191,17 +191,17 @@ $(KEILAND_FREEBSD_WALLPAPERS) &: userland/desktop/wallpapers/generate.py
 KEILAND_FREEBSD_WALLPAPER ?= $(KEILAND_FREEBSD_BUILD)/share/keiland/wallpapers/Dawn.png
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpaper.png,$(KEILAND_FREEBSD_WALLPAPER)))
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Birch-Lake.png,userland/desktop/wallpapers/Birch-Lake.png))
-# The compositor's own landscape is offered in the catalogue too (ws099-p019, 2026-10-05 user).
+# The compositor's own landscape is offered in the catalogue too.
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Lakeside.png,userland/desktop/wallpapers/Lakeside.png))
 KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_WALLPAPERS)
 KEILAND_FREEBSD_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,$(filter-out Dawn,$(KEILAND_FREEBSD_WALLPAPER_NAMES))))
 
 # The Japanese dictionary is in the tree (userland/desktop/ime/dict/SKK-JISYO.ja, one file of the supplement and
-# REmacs's dictionary since ws095-p017); the copyright holder's WS095 D1 relicensing places it under the project license.
+# REmacs's dictionary); the copyright holder's relicensing places it under the project license.
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/ime/ja/SKK-JISYO.ja,userland/desktop/ime/dict/SKK-JISYO.ja))
-# The catalogs of the desktop's translations (WS158): share/keiland/locale/LANGUAGE/DOMAIN.tr.
+# The catalogs of the desktop's translations: share/keiland/locale/LANGUAGE/DOMAIN.tr.
 $(foreach catalog,$(sort $(wildcard userland/desktop/locale/*/*.tr)),$(eval $(call KEILAND_FREEBSD_DATA,share/keiland/locale/$(patsubst userland/desktop/locale/%,%,$(catalog)),$(catalog))))
-# The SKK engine's dictionaries (WS154): REmacs's two, copied apart into userland/desktop/ime/skk-dict, under zlib.
+# The SKK engine's dictionaries: REmacs's two, copied apart into userland/desktop/ime/skk-dict, under zlib.
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/ime/skk/SKK-JISYO.X,userland/desktop/ime/skk-dict/SKK-JISYO.X))
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/ime/skk/SKK-JISYO.remacs,userland/desktop/ime/skk-dict/SKK-JISYO.remacs))
 
@@ -211,8 +211,8 @@ libraries: $(filter %.a %.so %.so.1,$(KEILAND_FREEBSD_ALL))
 
 # FreeBSD install has no GNU -D; create each destination directory explicitly.
 # Libraries and headers an earlier Keiland installed that are part of another now: the widgets joined libkeiland
-# (WS131 p012) and their headers <keiland.h> (WS131 p023), and the headers that moved to their own directories,
-# <keiland/keiland.h> and <truetype/truetype.h> (WS131 p026).  An install over an earlier one removes them, so that
+# and their headers <keiland.h>, and the headers that moved to their own directories,
+# <keiland/keiland.h> and <truetype/truetype.h>.  An install over an earlier one removes them, so that
 # nothing loads or includes a stale copy.
 KEILAND_FREEBSD_RETIRED := lib/libkeiui.so include/keiland-ui.h include/keiui.h include/keiland.h include/truetype.h
 
