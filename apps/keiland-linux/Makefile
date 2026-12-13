@@ -35,6 +35,7 @@ $(KEILAND_FORWARD_GOALS): keiland-forward
 
 else
 
+# Started in the repository root: the goals are run here, and a make without a goal builds.
 .DEFAULT_GOAL := build
 
 # The packages the build needs first, then the build, then the install offered

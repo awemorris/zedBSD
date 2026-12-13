@@ -6,9 +6,8 @@
  */
 
 /*
- * The input devices on Linux and FreeBSD (libkeiland-backend since
- * ws131-p007): evdev nodes opened through the seat, with monotonic event
- * timestamps.
+ * The input devices on Linux and FreeBSD (libkeiland-backend): evdev nodes
+ * opened through the seat, with monotonic event timestamps.
  */
 #include "userland/desktop/wayland/backend/backend-private.h"
 #include "userland/desktop/wayland/backend/keiland-backend-evdev.h"
@@ -435,7 +434,7 @@ read_capabilities(
 		return errno;
 
 	/*
-	 * Its properties (WS217, decision D11: a touch pad is a pointer, a pen
+	 * Its properties (a touch pad is a pointer, a pen
 	 * on the display is direct); a kernel without EVIOCGPROP leaves them
 	 * empty, as the zedBSD backend does.
 	 */

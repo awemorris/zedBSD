@@ -34,9 +34,9 @@ interactive() {
 }
 
 # Succeeds unless this runs in a process group that is not the terminal's foreground one: a read of /dev/tty there
-# stops the job (SIGTTIN) or fails with EIO (T1-503: FreeBSD's make -j8 runs each job in a process group of its own,
-# "read: read error: Input/output error").  This is the guard
-# for a make that runs the build target in such a group.  When ps cannot tell, the questions are asked.
+# stops the job (SIGTTIN) or fails with EIO ("read: read error: Input/output error"), as happens when a parallel make
+# runs each job in a process group of its own.  This is the guard for a make that runs the build target in such a
+# group.  When ps cannot tell, the questions are asked.
 foreground() {
 	group=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
 	terminal_group=$(ps -o tpgid= -p $$ 2>/dev/null | tr -d ' ')

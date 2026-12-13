@@ -8,7 +8,7 @@
 /*
  * Implements the small D-Bus client the Linux backend needs: the
  * authenticated, fd-carrying calls of the seat and the power on the system
- * bus, and on the session bus the notification server's side (ws156-p006):
+ * bus, and on the session bus the notification server's side:
  * method calls received and answered, signals sent.
  */
 #include "dbus-linux.h"

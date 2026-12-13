@@ -7,9 +7,9 @@
 
 /*
  * Owns the bounded bus connections of the Linux backend: the system bus of
- * the seat and the power (libkeiland-backend, ws131-p006), the session
- * bus of the notifications (ws156-p006), which also answers method calls,
- * and the system bus of Bluetooth (ws143-p007), whose calls are not waited
+ * the seat and the power (libkeiland-backend), the session
+ * bus of the notifications, which also answers method calls,
+ * and the system bus of Bluetooth, whose calls are not waited
  * for and whose agent answers BlueZ later.
  */
 #ifndef KL_BACKEND_DBUS_LINUX_H

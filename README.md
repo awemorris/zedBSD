@@ -301,21 +301,23 @@ Supported hardware:
 ```sh
 git clone https://github.com/awemorris/zedBSD.git
 cd zedBSD
-make keiland-linux
-make keiland-linux-install
+make -C apps/keiland-linux
+sudo make -C apps/keiland-linux install
+sudo make -C apps/keiland-linux install-session
 ```
 
-`make keiland-linux` first checks with the package manager (apt,
+`make -C apps/keiland-linux` first checks with the package manager (apt,
 dnf/yum, or pacman) that the packages the build needs are
 installed. When some are missing, it lists them and, on a terminal,
 offers to install them with sudo; otherwise it prints the command and
 stops. After a successful build, it offers to install Keiland
-immediately, which makes `make keiland-linux-install`
+immediately, which makes the `install` step above
 unnecessary. With `KEILAND_ASK=n`, it asks nothing and only
 prints. The package names are in
-[userland/desktop/README.linux.md](userland/desktop/README.linux.md).
+[apps/keiland-linux/README.md](apps/keiland-linux/README.md).
 
-Then restart your display manager (e.g., GDM).
+`install-session` registers the Keiland session with GDM. Then restart
+your display manager (e.g., GDM) and choose **Keiland** at the login screen.
 
 To run Keiland manually, type:
 
@@ -330,14 +332,15 @@ To run Keiland manually, type:
 ```sh
 git clone https://github.com/awemorris/zedBSD.git
 cd zedBSD
-make keiland-freebsd
-make keiland-freebsd-install
+gmake -C apps/keiland-freebsd
+sudo gmake -C apps/keiland-freebsd install
 ```
 
-As on Linux, `make keiland-freebsd` checks the needed packages with
+The FreeBSD build needs GNU make (`gmake`). As on Linux,
+`gmake -C apps/keiland-freebsd` checks the needed packages with
 `pkg`, offers to install the missing ones, and offers to install
 Keiland after a successful build
-([userland/desktop/README.freebsd.md](userland/desktop/README.freebsd.md)).
+([apps/keiland-freebsd/README.md](apps/keiland-freebsd/README.md)).
 
 To run Keiland manually, type:
 

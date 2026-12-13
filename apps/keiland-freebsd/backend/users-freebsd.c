@@ -6,7 +6,7 @@
  */
 
 /*
- * The people's accounts as Settings lists them (ws188-p002): the shared
+ * The people's accounts as Settings lists them: the shared
  * machine/users.c reads them with this system's group of administrators.
  */
 
