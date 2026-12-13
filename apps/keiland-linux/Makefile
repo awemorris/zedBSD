@@ -133,7 +133,7 @@ KEILAND_LINUX_PACKAGES ?= userland/base/libz-compat/Makefile.linux \
 	userland/desktop/libpng-compat/Makefile.linux \
 	userland/desktop/libjpeg-compat/Makefile.linux \
 	userland/desktop/libgif-compat/Makefile.linux \
-	userland/desktop/linux-compat/Makefile.linux \
+	apps/keiland-linux/compat/Makefile.linux \
 	userland/desktop/libwayland/Makefile.linux \
 	userland/desktop/libtruetype/Makefile.linux \
 	userland/desktop/libvulkan-compat/Makefile.linux \
