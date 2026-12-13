@@ -144,10 +144,20 @@ int
 drv_intel_wifi_ratetable_validate(
 	const struct intel_wifi_fw_api *api)
 {
-	UNUSED_PARAMETER(api);
+	/* Refuses a missing description. */
+	if (api == NULL)
+		return INTEL_WIFI_RATETABLE_INVALID;
 
-	/* Not written yet: refuses the request. */
-	return INTEL_WIFI_RATETABLE_UNSUPPORTED;
+	/* Refuses an image that does not leave rate control to the host. */
+	if (api->rate_control != INTEL_WIFI_RATE_CONTROL_HOST)
+		return INTEL_WIFI_RATETABLE_UNSUPPORTED;
+
+	/* Refuses another layout of the rate table command. */
+	if (api->ratetable_layout != INTEL_WIFI_RATETABLE_LAYOUT)
+		return INTEL_WIFI_RATETABLE_UNSUPPORTED;
+
+	/* Succeeded: the image speaks the table layout this module encodes. */
+	return INTEL_WIFI_RATETABLE_OK;
 }
 
 /*
