@@ -2160,7 +2160,15 @@ test_elfdump_elf64_msb(void)
 	CHECK_I64(status, 0);
 	CHECK_STR(output, "reloc .rela.text offset=0x0 type=R_PPC64_REL16_HA(252) symbol=\"ext\" addend=-8\n");
 
+	/* Keeps all 64 bits of an ELF64 r_offset: 0x100000008 does not fit in 32 bits. */
+	build_ppc64_object();
+	e64(128, WIDE(1, 8));
+	run_image("-r", image_length, output, sizeof(output), &status);
+	CHECK_I64(status, 0);
+	CHECK_STR(output, "reloc .rela.text offset=0x100000008 type=R_PPC64_REL24(10) symbol=\"ext\" addend=-8\n");
+
 	/* Keeps the whole 32 bits of an ELF64 type in info: the symbol is the high half, the type the low half. */
+	build_ppc64_object();
 	e64(136, WIDE(1, 70000));
 	run_image("-r", image_length, output, sizeof(output), &status);
 	CHECK_I64(status, 0);
