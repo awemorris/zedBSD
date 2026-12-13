@@ -367,9 +367,9 @@ as their bring-up is not finished.
 - **Transmit rate.**  The firmware API selection (`intel-wifi-fwapi`)
   records who picks the rate: the AX211 image chooses it itself
   (`intel-wifi-ratefw`), the 8265, 9260 and 9560 images leave it to the
-  host (a rate table, not yet driven).  After each association the AX211
-  is told what the agreed link allows (amendment, streams, MCS sets,
-  coding; `intel-wifi-caps` describes the radio, below) at 20 MHz, and the
+  host (a rate table, driven on the 8265 as described below).  After each
+  association the AX211 is told what the agreed link allows (amendment,
+  streams, MCS sets, coding; `intel-wifi-caps` describes the radio, below) at 20 MHz, and the
   link's full width once the keys are set; without a link, the access
   point's legacy rates of the band (from the Supported Rates elements of
   the scan, without CCK on 5 GHz) at 20 MHz.  Once the firmware accepts the
@@ -377,6 +377,23 @@ as their bring-up is not finished.
   management and EAPOL frames, and data before that answer, keep the basic
   rate.  The firmware's rate changes are logged (`intel-wifi: firmware
   rate`, at most once a second, not for a change of antenna alone).
+  On the 8265 the host chooses the rate (`intel-wifi-ratectl`).  After the
+  association stage the driver starts a rate control for the connection
+  (the agreed link's rates at 20 MHz, or the access point's legacy rates of
+  the band without a link) and sends its table of sixteen steps for the
+  access point's station without waiting for the answer; the connection's
+  data frames keep the basic rate until the firmware accepts the table, and
+  then go from the station's table.  The link's full width (up to 80 MHz) is
+  added once the keys are active.  Every transmit response of data queue 4
+  that names the current table's colour is counted (the rate it started at,
+  the retries, the outcome); a response of an older table or of a frame that
+  did not go from the table is not.  Each poll advances the rate control,
+  which sends a new table (with the next colour) when its best rates change.
+  One table awaits its answer at a time: a newer one is held in the command
+  table and replaces an older held one, and a table that finds no room is
+  sent again by the next poll.  The best rate is logged when it changes
+  (`intel-wifi: wlan0 ratectl best=`, at most once a second).  The rate
+  control ends with the connection or the firmware epoch.
 - **HT and VHT (AX211).**  When the interface opens, the AX211 registers
   WMM, HT on both bands and VHT on 5 GHz (160 MHz, two streams as the NVM
   allows, no beamformee, smallest A-MSDU) with the WLAN layer, and receive
@@ -423,12 +440,12 @@ as their bring-up is not finished.
 - **Limits.**  Only WPA2-PSK with CCMP (no SAE; `wifi(4)`).  On the AX211
   data goes at HT, VHT or HE rates with aggregation both ways.  The 8265
   registers its capabilities and connects with HT and VHT links (up to
-  80 MHz, narrowed to the regulatory width), but until its
-  rate control exists every frame is still sent at the lowest basic rate of
-  the band (1 Mbit/s CCK on 2.4 GHz, 6 Mbit/s OFDM on 5 GHz), so its
-  throughput is low.  On a QoS link the 8265 sends the QoS data of TID 0 on
-  data queue 4, set up as an aggregation queue at the end of the
-  association stage, and the driver (its transport), not the WLAN layer,
+  80 MHz, narrowed to the regulatory width) and sends its data at the rates
+  its host rate control chooses; management frames, EAPOL and data before
+  the firmware accepts the first table go at the lowest basic rate of the
+  band (1 Mbit/s CCK on 2.4 GHz, 6 Mbit/s OFDM on 5 GHz).  On a QoS link
+  the 8265 sends the QoS data of TID 0 on data queue 4, set up as an
+  aggregation queue at the end of the association stage, and the driver (its transport), not the WLAN layer,
   numbers that queue's QoS data for the whole connection (the exception
   that `wlan.h` allows a first-generation Intel scheduler); EAPOL,
   management frames and QoS Null go on queue 5.  Receive block-ack
