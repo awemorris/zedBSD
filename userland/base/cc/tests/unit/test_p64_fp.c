@@ -762,6 +762,31 @@ machine_run(
 			m->gpr[hardware(op[0].u.reg)] = m->gpr[hardware(op[1].u.reg)];
 			break;
 
+		case PPC_LIS:
+			m->gpr[hardware(op[0].u.reg)] = (uint64_t)(op[1].u.imm * 65536);
+			break;
+
+		case PPC_ORI:
+			m->gpr[hardware(op[0].u.reg)] = m->gpr[hardware(op[1].u.reg)] | (uint64_t)op[2].u.imm;
+			break;
+
+		case PPC_ORIS:
+			m->gpr[hardware(op[0].u.reg)] = m->gpr[hardware(op[1].u.reg)] | ((uint64_t)op[2].u.imm << 16);
+			break;
+
+		case PPC_RLDICR:
+			/* Rotates left and keeps the bits from the most significant to bit me. */
+			shift = (unsigned)op[2].u.imm;
+			value = m->gpr[hardware(op[1].u.reg)];
+			if (shift != 0)
+				value = (value << shift) | (value >> (64 - shift));
+
+			if (op[3].u.imm != 63)
+				value &= ~(((uint64_t)1 << (63 - (unsigned)op[3].u.imm)) - 1);
+
+			m->gpr[hardware(op[0].u.reg)] = value;
+			break;
+
 		case PPC_ADDI:
 			m->gpr[hardware(op[0].u.reg)] = m->gpr[hardware(op[1].u.reg)] + (uint64_t)op[2].u.imm;
 			break;
@@ -1114,6 +1139,52 @@ test_run_float_to_integer(void)
 	}
 }
 
+/* Checks the conversions of constants on the machine: the constant is made in its extended form, signed or unsigned by the conversion, whatever its width. */
+static void
+test_run_constants(void)
+{
+	static const struct {
+		const char *ir;
+		double expected;
+	} cases[] = {
+		{ "func $f global () -> f64 {\nb0:\n  v1 = sitofp.f64.i8 -56\n  ret v1\n}\n", -56.0 },
+		{ "func $f global () -> f64 {\nb0:\n  v1 = uitofp.f64.i8 200\n  ret v1\n}\n", 200.0 },
+		{ "func $f global () -> f64 {\nb0:\n  v1 = sitofp.f64.i16 -300\n  ret v1\n}\n", -300.0 },
+		{ "func $f global () -> f64 {\nb0:\n  v1 = uitofp.f64.i16 65535\n  ret v1\n}\n", 65535.0 },
+		{ "func $f global () -> f64 {\nb0:\n  v1 = sitofp.f64.i32 -2147483647\n  ret v1\n}\n", -2147483647.0 },
+		{ "func $f global () -> f64 {\nb0:\n  v1 = uitofp.f64.i32 4294967295\n  ret v1\n}\n", 4294967295.0 },
+		{ "func $f global () -> f64 {\nb0:\n  v1 = uitofp.f64.i32 -1\n  ret v1\n}\n", 4294967295.0 },
+		{ "func $f global () -> f64 {\nb0:\n  v1 = sitofp.f64.i64 -4503599627370497\n  ret v1\n}\n", -4503599627370497.0 },
+		{ "func $f global () -> f32 {\nb0:\n  v1 = uitofp.f32.i16 40000\n  ret v1\n}\n", 40000.0 }
+	};
+	struct fixture fx;
+	struct zc_buf text;
+	uint64_t bits;
+	double result;
+	unsigned number;
+
+	/* Each function has no argument and returns the converted constant in f1. */
+	for (number = 0;
+	     number < sizeof(cases) / sizeof(cases[0]);
+	     number++) {
+		if (fixture_prepare(&fx, cases[number].ir) != 0) {
+			fixture_free(&fx);
+			continue;
+		}
+
+		bits = call_function(&fx, 0, 1, 0);
+		memcpy(&result, &bits, sizeof(result));
+		CHECK(result == cases[number].expected);
+		if (result != cases[number].expected)
+			printf("  in constant case %u: got %.17g, expected %.17g\n", number, result, cases[number].expected);
+
+		fixture_free(&fx);
+	}
+
+	zc_buf_init(&text);
+	zc_buf_free(&text);
+}
+
 /* Runs a function with two conversions on the machine: both integers are in memory at the end, in two slots, so neither overwrote the other. */
 static void
 test_run_two_conversions(void)
@@ -1181,6 +1252,7 @@ main(void)
 	test_separate_slots();
 	test_run_integer_to_float();
 	test_run_float_to_integer();
+	test_run_constants();
 	test_run_two_conversions();
 	return check_report("test_p64_fp");
 }

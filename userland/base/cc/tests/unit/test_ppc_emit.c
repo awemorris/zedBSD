@@ -1583,6 +1583,182 @@ test_far_branch_chain(void)
 	fixture_close(&fx);
 }
 
+/* Checks that the far form is decided for each branch alone: a branch that reaches stays one when a later block's first branch is far. */
+static void
+test_far_branch_flags(void)
+{
+	struct emit_fixture fx;
+	struct cg_block *block;
+	struct zc_buf text;
+	static uint32_t words[CODE_WORDS_MAX];
+	char near_line[64];
+	char far_line[96];
+	unsigned number;
+
+	/* Block 0: a branch to block 1 (the next block, in reach); block 1: a branch to block 3 over 8200 words of block 2 (out of reach). */
+	fixture_open(&fx, 0);
+	block = cg_block_new(&fx.func);
+	add(block, PPC_BC, imm(0), imm(PPC_CC_EQ), cg_opd_block(1), cg_opd_none());
+	add(block, PPC_B, cg_opd_block(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+	block = cg_block_new(&fx.func);
+	add(block, PPC_BC, imm(0), imm(PPC_CC_LT), cg_opd_block(3), cg_opd_none());
+	add(block, PPC_B, cg_opd_block(2), cg_opd_none(), cg_opd_none(), cg_opd_none());
+	block = cg_block_new(&fx.func);
+	for (number = 0;
+	     number < 8200;
+	     number++)
+		add(block, PPC_LI, reg(PPC_R3, 4), imm(0), cg_opd_none(), cg_opd_none());
+
+	add(block, PPC_B, cg_opd_block(3), cg_opd_none(), cg_opd_none(), cg_opd_none());
+	block = cg_block_new(&fx.func);
+	add(block, PPC_BLR, imm(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+	write_function(&fx, &text);
+	sprintf(near_line, "\tbeq\t.L%u.1\n", (unsigned)fx.function_symbol);
+	sprintf(far_line, "\tbge\t.+8\n\tb\t.L%u.3\n", (unsigned)fx.function_symbol);
+	CHECK(strstr((const char *)text.data, near_line) != NULL);
+	CHECK(strstr((const char *)text.data, far_line) != NULL);
+	check_assembles("far flags", (const char *)text.data, fx.target, 0, words, CODE_WORDS_MAX);
+	zc_buf_free(&text);
+	fixture_close(&fx);
+}
+
+/* Checks that a far branch counts as two words in the distance of the branch over it: a branch that reaches only when the far one is two words. */
+static void
+test_far_branch_size(void)
+{
+	struct emit_fixture fx;
+	struct cg_block *block;
+	struct zc_buf text;
+	static uint32_t words[CODE_WORDS_MAX];
+	char near_line[64];
+	unsigned filler;
+	unsigned number;
+	int is_near;
+
+	/*
+	 * Block 0 has a branch at word 0 to block 3; block 1 has a branch at word 1 to block 4, which is further than the reach (block 3 has
+	 * ten words), so it is far and two words; block 2 is the filler.  Block 3 starts at word 3 + filler: the first branch reaches
+	 * for a filler of 8188 and not for 8189.
+	 */
+	for (filler = 8188;
+	     filler <= 8189;
+	     filler++) {
+		fixture_open(&fx, 0);
+		block = cg_block_new(&fx.func);
+		add(block, PPC_BC, imm(0), imm(PPC_CC_EQ), cg_opd_block(3), cg_opd_none());
+		add(block, PPC_B, cg_opd_block(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		block = cg_block_new(&fx.func);
+		add(block, PPC_BC, imm(0), imm(PPC_CC_NE), cg_opd_block(4), cg_opd_none());
+		add(block, PPC_B, cg_opd_block(2), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		block = cg_block_new(&fx.func);
+		for (number = 0;
+		     number < filler;
+		     number++)
+			add(block, PPC_LI, reg(PPC_R3, 4), imm(0), cg_opd_none(), cg_opd_none());
+
+		block = cg_block_new(&fx.func);
+		for (number = 0;
+		     number < 10;
+		     number++)
+			add(block, PPC_LI, reg(PPC_R3, 4), imm(0), cg_opd_none(), cg_opd_none());
+
+		block = cg_block_new(&fx.func);
+		add(block, PPC_BLR, imm(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		write_function(&fx, &text);
+		sprintf(near_line, "\tbeq\t.L%u.3\n", (unsigned)fx.function_symbol);
+		is_near = (strstr((const char *)text.data, near_line) != NULL);
+		CHECK_I64(is_near, filler == 8188);
+		check_assembles("far size", (const char *)text.data, fx.target, 0, words, CODE_WORDS_MAX);
+		zc_buf_free(&text);
+		fixture_close(&fx);
+	}
+}
+
+/*
+ * Checks that the words of the expansions count in the distance of a branch: the value of a condition
+ * is two words (three when the condition is a negative one), a jump through a table is ten words on
+ * the 32-bit CPU and eleven on the 64-bit one, and each entry of the table is one.
+ */
+static void
+test_far_branch_counts(void)
+{
+	struct emit_fixture fx;
+	struct cg_block *block;
+	struct zc_buf text;
+	static uint32_t words[CODE_WORDS_MAX];
+	char label[32];
+	char far_label[64];
+	unsigned filler;
+	unsigned reach;
+	unsigned number;
+	int is_64;
+	int is_far;
+
+	/* Block 1 holds a value of a condition (2 words), a negative one (3 words) and the filler; the branch at word 0 reaches block 2 at 8191 words at most. */
+	for (filler = 8185;
+	     filler <= 8186;
+	     filler++) {
+		fixture_open(&fx, 0);
+		block = cg_block_new(&fx.func);
+		add(block, PPC_BC, imm(0), imm(PPC_CC_EQ), cg_opd_block(2), cg_opd_none());
+		add(block, PPC_B, cg_opd_block(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		block = cg_block_new(&fx.func);
+		add(block, PPC_SETCC, reg(PPC_R3, 4), imm(0), imm(PPC_CC_LT), cg_opd_none());
+		add(block, PPC_SETCC, reg(PPC_R3, 4), imm(1), imm(PPC_CC_GE), cg_opd_none());
+		for (number = 0;
+		     number < filler;
+		     number++)
+			add(block, PPC_LI, reg(PPC_R3, 4), imm(0), cg_opd_none(), cg_opd_none());
+
+		add(block, PPC_B, cg_opd_block(2), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		block = cg_block_new(&fx.func);
+		add(block, PPC_BLR, imm(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		write_function(&fx, &text);
+		sprintf(far_label, "\tbne\t.+8\n\tb\t.L%u.2\n", (unsigned)fx.function_symbol);
+		is_far = (strstr((const char *)text.data, far_label) != NULL);
+		CHECK_I64(is_far, filler == 8186);
+		check_assembles("setcc counts", (const char *)text.data, fx.target, 0, words, CODE_WORDS_MAX);
+		zc_buf_free(&text);
+		fixture_close(&fx);
+	}
+
+	/* Block 1 is a jump through a table of two entries, then block 2 is the filler and block 3 one word; the branch at word 0 goes to block 4. */
+	for (is_64 = 0;
+	     is_64 <= 1;
+	     is_64++) {
+		for (reach = 0;
+		     reach <= 1;
+		     reach++) {
+			filler = 8177 - (unsigned)is_64 + reach;
+			fixture_open(&fx, is_64);
+			block = cg_block_new(&fx.func);
+			add(block, PPC_BC, imm(0), imm(PPC_CC_EQ), cg_opd_block(4), cg_opd_none());
+			add(block, PPC_B, cg_opd_block(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+			block = cg_block_new(&fx.func);
+			add(block, PPC_JMP_TABLE, reg(PPC_R3, 4), imm(0), cg_opd_none(), cg_opd_none());
+			add(block, PPC_JT_TARGET, cg_opd_block(2), cg_opd_none(), cg_opd_none(), cg_opd_none());
+			add(block, PPC_JT_TARGET, cg_opd_block(3), cg_opd_none(), cg_opd_none(), cg_opd_none());
+			block = cg_block_new(&fx.func);
+			for (number = 0;
+			     number < filler;
+			     number++)
+				add(block, PPC_LI, reg(PPC_R3, 4), imm(0), cg_opd_none(), cg_opd_none());
+
+			block = cg_block_new(&fx.func);
+			add(block, PPC_LI, reg(PPC_R3, 4), imm(0), cg_opd_none(), cg_opd_none());
+			block = cg_block_new(&fx.func);
+			add(block, PPC_BLR, imm(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+			write_function(&fx, &text);
+			sprintf(label, "\tbeq\t.L%u.4\n", (unsigned)fx.function_symbol);
+			is_far = (strstr((const char *)text.data, label) == NULL);
+			CHECK_I64(is_far, reach);
+			check_assembles("table counts", (const char *)text.data, fx.target, 0, words, CODE_WORDS_MAX);
+			zc_buf_free(&text);
+			fixture_close(&fx);
+		}
+	}
+}
+
 int
 main(void)
 {
@@ -1600,5 +1776,8 @@ main(void)
 	test_table_jump();
 	test_far_branches();
 	test_far_branch_chain();
+	test_far_branch_flags();
+	test_far_branch_size();
+	test_far_branch_counts();
 	return check_report("test_ppc_emit");
 }

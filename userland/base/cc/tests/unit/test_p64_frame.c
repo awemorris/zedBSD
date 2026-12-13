@@ -410,6 +410,37 @@ test_no_frame(void)
 	fixture_close(&fx);
 }
 
+/* A register that is not saved does not make a frame, even when an instruction names r0 or the displacement of an access has to be rewritten. */
+static void
+test_unsaved_registers(void)
+{
+	static const char *const expected[] = {
+		"0: MR %r0.8, %r3.8",
+		"0: LOAD %r3.4, [%r5-32768].4",
+		"0: LOAD %r3.4, [%r5+32767].4",
+		"0: ADDIS %r3.8, %r5.8, $1",
+		"0: LOAD %r3.4, [%r3-32768].4",
+		"0: ADDIS %r3.8, %r5.8, $-1",
+		"0: LOAD %r3.4, [%r3+32767].4",
+		"0: BLR $1",
+		NULL
+	};
+	struct frame_fixture fx;
+	struct cg_block *block;
+
+	/* The displacements at the edge of 16 bits are kept, and the ones one past it add the high half to the base first: 32768 is 1 * 65536 - 32768, and -32769 is -1 * 65536 + 32767. */
+	fixture_open(&fx);
+	block = cg_block_at(&fx.func, 0);
+	add(block, PPC_MR, r8(PPC_R0), r8(PPC_R3), cg_opd_none());
+	add(block, PPC_LOAD, rs(PPC_R3, 4), at(PPC_R5, -32768, 4), cg_opd_none());
+	add(block, PPC_LOAD, rs(PPC_R3, 4), at(PPC_R5, 32767, 4), cg_opd_none());
+	add(block, PPC_LOAD, rs(PPC_R3, 4), at(PPC_R5, 32768, 4), cg_opd_none());
+	add(block, PPC_LOAD, rs(PPC_R3, 4), at(PPC_R5, -32769, 4), cg_opd_none());
+	add_return(block);
+	expect_frame("unsaved registers", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* A leaf function with a slot has a frame of the 32-byte header and the slot, and no link register save. */
 static void
 test_leaf_with_slot(void)
@@ -494,6 +525,20 @@ test_outgoing_area(void)
 		"0: BLR $1",
 		NULL
 	};
+	static const char *const expected_growing[] = {
+		"0: MFLR %r0.8",
+		"0: STORE [%r1+16].8, %r0.8",
+		"0: STU [%r1-144].8, %r1.8",
+		"0: BL $sym1, $16386",
+		"0: NOP_AFTER_CALL",
+		"0: BL $sym1, $26626",
+		"0: NOP_AFTER_CALL",
+		"0: ADDI %r1.8, %r1.8, $144",
+		"0: LOAD %r0.8, [%r1+16].8",
+		"0: MTLR %r0.8",
+		"0: BLR $1",
+		NULL
+	};
 	static const char *const expected_indirect[] = {
 		"0: MFLR %r0.8",
 		"0: STORE [%r1+16].8, %r0.8",
@@ -524,6 +569,15 @@ test_outgoing_area(void)
 	add(block, PPC_BCTRL, imm(2 + (72 << 8)), cg_opd_none(), cg_opd_none());
 	add_return(block);
 	expect_frame("outgoing largest", &fx, expected_largest);
+	fixture_close(&fx);
+
+	/* A call with a larger area after a smaller one, less than twice as large: 32 + 104 = 136, rounded up to 144. */
+	fixture_open(&fx);
+	block = cg_block_at(&fx.func, 0);
+	add_call(block, 2 + (64 << 8));
+	add_call(block, 2 + (104 << 8));
+	add_return(block);
+	expect_frame("outgoing growing", &fx, expected_growing);
 	fixture_close(&fx);
 
 	/* An indirect call with a 72-byte area: 32 + 72 = 104, rounded up to 112. */
@@ -1395,6 +1449,7 @@ int
 main(void)
 {
 	test_no_frame();
+	test_unsaved_registers();
 	test_leaf_with_slot();
 	test_call_frame();
 	test_outgoing_area();
