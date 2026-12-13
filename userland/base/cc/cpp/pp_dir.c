@@ -119,56 +119,95 @@ static const char *const month_names[12] = {
 
 /*
  * The predefined macros every target has, "name=value" strings in the order
- * they are installed, ending in NULL.  The names are those of the C type
- * sizes, limits and integer types the library headers need; all three
- * targets are LP64 and little endian.  The values are the psABI type
- * sizes of each target (all the same here) and the ranges derived from them.
+ * they are installed, ending in NULL.  They hold what does not depend on the
+ * width of long and pointers, the byte order or the long double format: the
+ * system's marks, the sizes of the types that have the same size on every
+ * target, the 8-, 16- and 32-bit integer types and limits and the
+ * character types.  The rest comes from the tables below, chosen by
+ * pp_options_init.
  */
 static const char *const pp_common_predefines[] = {
 	"__ZEDBSD__=1",
 	"__ELF__=1",
 	"__unix__=1",
 	"__unix=1",
-	"__LP64__=1",
-	"_LP64=1",
 	"__CHAR_BIT__=8",
 	"__SIZEOF_SHORT__=2",
 	"__SIZEOF_INT__=4",
-	"__SIZEOF_LONG__=8",
 	"__SIZEOF_LONG_LONG__=8",
-	"__SIZEOF_POINTER__=8",
 	"__SIZEOF_FLOAT__=4",
 	"__SIZEOF_DOUBLE__=8",
-	"__SIZEOF_LONG_DOUBLE__=16",
-	"__SIZEOF_SIZE_T__=8",
-	"__SIZEOF_PTRDIFF_T__=8",
 	"__SIZEOF_WCHAR_T__=4",
 	"__ORDER_LITTLE_ENDIAN__=1234",
 	"__ORDER_BIG_ENDIAN__=4321",
-	"__BYTE_ORDER__=__ORDER_LITTLE_ENDIAN__",
 	"__INT8_TYPE__=signed char",
 	"__INT16_TYPE__=short",
 	"__INT32_TYPE__=int",
-	"__INT64_TYPE__=long int",
 	"__UINT8_TYPE__=unsigned char",
 	"__UINT16_TYPE__=unsigned short",
 	"__UINT32_TYPE__=unsigned int",
-	"__UINT64_TYPE__=unsigned long int",
 	"__INT_LEAST8_TYPE__=signed char",
 	"__INT_LEAST16_TYPE__=short",
 	"__INT_LEAST32_TYPE__=int",
-	"__INT_LEAST64_TYPE__=long int",
 	"__UINT_LEAST8_TYPE__=unsigned char",
 	"__UINT_LEAST16_TYPE__=unsigned short",
 	"__UINT_LEAST32_TYPE__=unsigned int",
-	"__UINT_LEAST64_TYPE__=unsigned long int",
 	"__INT_FAST8_TYPE__=signed char",
 	"__INT_FAST16_TYPE__=short",
 	"__INT_FAST32_TYPE__=int",
-	"__INT_FAST64_TYPE__=long int",
 	"__UINT_FAST8_TYPE__=unsigned char",
 	"__UINT_FAST16_TYPE__=unsigned short",
 	"__UINT_FAST32_TYPE__=unsigned int",
+	"__CHAR16_TYPE__=unsigned short",
+	"__CHAR32_TYPE__=unsigned int",
+	"__INT8_MAX__=127",
+	"__INT16_MAX__=32767",
+	"__INT32_MAX__=2147483647",
+	"__UINT8_MAX__=255",
+	"__UINT16_MAX__=65535",
+	"__UINT32_MAX__=4294967295U",
+	"__INT_LEAST8_MAX__=127",
+	"__INT_LEAST16_MAX__=32767",
+	"__INT_LEAST32_MAX__=2147483647",
+	"__UINT_LEAST8_MAX__=255",
+	"__UINT_LEAST16_MAX__=65535",
+	"__UINT_LEAST32_MAX__=4294967295U",
+	"__INT_FAST8_MAX__=127",
+	"__INT_FAST16_MAX__=32767",
+	"__INT_FAST32_MAX__=2147483647",
+	"__UINT_FAST8_MAX__=255",
+	"__UINT_FAST16_MAX__=65535",
+	"__UINT_FAST32_MAX__=4294967295U",
+	"__SIG_ATOMIC_MAX__=2147483647",
+	"__SIG_ATOMIC_MIN__=(-2147483647-1)",
+	"__INT8_C_SUFFIX__=",
+	"__INT16_C_SUFFIX__=",
+	"__INT32_C_SUFFIX__=",
+	"__UINT8_C_SUFFIX__=",
+	"__UINT16_C_SUFFIX__=",
+	"__UINT32_C_SUFFIX__=U",
+	"__FLT_EVAL_METHOD__=0",
+	NULL
+};
+
+/*
+ * The predefined macros of a target whose long and pointers are 64 bits wide
+ * (LP64): the 64-bit types are long int, and size_t and ptrdiff_t have the
+ * width of a pointer.  Values are the psABI type sizes and the ranges
+ * derived from them.
+ */
+static const char *const pp_lp64_predefines[] = {
+	"__LP64__=1",
+	"_LP64=1",
+	"__SIZEOF_LONG__=8",
+	"__SIZEOF_POINTER__=8",
+	"__SIZEOF_SIZE_T__=8",
+	"__SIZEOF_PTRDIFF_T__=8",
+	"__INT64_TYPE__=long int",
+	"__UINT64_TYPE__=unsigned long int",
+	"__INT_LEAST64_TYPE__=long int",
+	"__UINT_LEAST64_TYPE__=unsigned long int",
+	"__INT_FAST64_TYPE__=long int",
 	"__UINT_FAST64_TYPE__=unsigned long int",
 	"__INTPTR_TYPE__=long int",
 	"__UINTPTR_TYPE__=unsigned long int",
@@ -176,31 +215,11 @@ static const char *const pp_common_predefines[] = {
 	"__UINTMAX_TYPE__=unsigned long int",
 	"__SIZE_TYPE__=unsigned long int",
 	"__PTRDIFF_TYPE__=long int",
-	"__CHAR16_TYPE__=unsigned short",
-	"__CHAR32_TYPE__=unsigned int",
-	"__INT8_MAX__=127",
-	"__INT16_MAX__=32767",
-	"__INT32_MAX__=2147483647",
 	"__INT64_MAX__=9223372036854775807L",
-	"__UINT8_MAX__=255",
-	"__UINT16_MAX__=65535",
-	"__UINT32_MAX__=4294967295U",
 	"__UINT64_MAX__=18446744073709551615UL",
-	"__INT_LEAST8_MAX__=127",
-	"__INT_LEAST16_MAX__=32767",
-	"__INT_LEAST32_MAX__=2147483647",
 	"__INT_LEAST64_MAX__=9223372036854775807L",
-	"__UINT_LEAST8_MAX__=255",
-	"__UINT_LEAST16_MAX__=65535",
-	"__UINT_LEAST32_MAX__=4294967295U",
 	"__UINT_LEAST64_MAX__=18446744073709551615UL",
-	"__INT_FAST8_MAX__=127",
-	"__INT_FAST16_MAX__=32767",
-	"__INT_FAST32_MAX__=2147483647",
 	"__INT_FAST64_MAX__=9223372036854775807L",
-	"__UINT_FAST8_MAX__=255",
-	"__UINT_FAST16_MAX__=65535",
-	"__UINT_FAST32_MAX__=4294967295U",
 	"__UINT_FAST64_MAX__=18446744073709551615UL",
 	"__INTPTR_MAX__=9223372036854775807L",
 	"__INTMAX_MAX__=9223372036854775807L",
@@ -209,19 +228,72 @@ static const char *const pp_common_predefines[] = {
 	"__UINTPTR_MAX__=18446744073709551615UL",
 	"__UINTMAX_MAX__=18446744073709551615UL",
 	"__SIZE_MAX__=18446744073709551615UL",
-	"__SIG_ATOMIC_MAX__=2147483647",
-	"__SIG_ATOMIC_MIN__=(-2147483647-1)",
-	"__INT8_C_SUFFIX__=",
-	"__INT16_C_SUFFIX__=",
-	"__INT32_C_SUFFIX__=",
 	"__INT64_C_SUFFIX__=L",
-	"__UINT8_C_SUFFIX__=",
-	"__UINT16_C_SUFFIX__=",
-	"__UINT32_C_SUFFIX__=U",
 	"__UINT64_C_SUFFIX__=UL",
 	"__INTMAX_C_SUFFIX__=L",
 	"__UINTMAX_C_SUFFIX__=UL",
-	"__FLT_EVAL_METHOD__=0",
+	NULL
+};
+
+/*
+ * The predefined macros of a target whose long and pointers are 32 bits wide
+ * (ILP32: i386, ppc32 and m68k): the 64-bit types are long long int, and
+ * size_t, ptrdiff_t, intptr_t and the pointer-sized limits are int.
+ */
+static const char *const pp_ilp32_predefines[] = {
+	"__ILP32__=1",
+	"_ILP32=1",
+	"__SIZEOF_LONG__=4",
+	"__SIZEOF_POINTER__=4",
+	"__SIZEOF_SIZE_T__=4",
+	"__SIZEOF_PTRDIFF_T__=4",
+	"__INT64_TYPE__=long long int",
+	"__UINT64_TYPE__=long long unsigned int",
+	"__INT_LEAST64_TYPE__=long long int",
+	"__UINT_LEAST64_TYPE__=long long unsigned int",
+	"__INT_FAST64_TYPE__=long long int",
+	"__UINT_FAST64_TYPE__=long long unsigned int",
+	"__INTPTR_TYPE__=int",
+	"__UINTPTR_TYPE__=unsigned int",
+	"__INTMAX_TYPE__=long long int",
+	"__UINTMAX_TYPE__=long long unsigned int",
+	"__SIZE_TYPE__=unsigned int",
+	"__PTRDIFF_TYPE__=int",
+	"__INT64_MAX__=9223372036854775807LL",
+	"__UINT64_MAX__=18446744073709551615ULL",
+	"__INT_LEAST64_MAX__=9223372036854775807LL",
+	"__UINT_LEAST64_MAX__=18446744073709551615ULL",
+	"__INT_FAST64_MAX__=9223372036854775807LL",
+	"__UINT_FAST64_MAX__=18446744073709551615ULL",
+	"__INTPTR_MAX__=2147483647",
+	"__INTMAX_MAX__=9223372036854775807LL",
+	"__PTRDIFF_MAX__=2147483647",
+	"__LONG_MAX__=2147483647L",
+	"__UINTPTR_MAX__=4294967295U",
+	"__UINTMAX_MAX__=18446744073709551615ULL",
+	"__SIZE_MAX__=4294967295U",
+	"__INT64_C_SUFFIX__=LL",
+	"__UINT64_C_SUFFIX__=ULL",
+	"__INTMAX_C_SUFFIX__=LL",
+	"__UINTMAX_C_SUFFIX__=ULL",
+	NULL
+};
+
+/*
+ * The predefined macros of a little endian target.
+ */
+static const char *const pp_little_endian_predefines[] = {
+	"__BYTE_ORDER__=__ORDER_LITTLE_ENDIAN__",
+	NULL
+};
+
+/*
+ * The predefined macros of a big endian target.
+ */
+static const char *const pp_big_endian_predefines[] = {
+	"__BYTE_ORDER__=__ORDER_BIG_ENDIAN__",
+	"__BIG_ENDIAN__=1",
+	"_BIG_ENDIAN=1",
 	NULL
 };
 
@@ -241,6 +313,7 @@ static const char *const pp_x86_64_predefines[] = {
 	"__WCHAR_TYPE__=int",
 	"__WCHAR_MAX__=2147483647",
 	"__WCHAR_MIN__=(-2147483647-1)",
+	"__SIZEOF_LONG_DOUBLE__=16",
 	"__LDBL_MANT_DIG__=64",
 	"__LDBL_DIG__=18",
 	"__LDBL_DECIMAL_DIG__=21",
@@ -296,6 +369,7 @@ static const char *const pp_riscv64_predefines[] = {
  * significant digits.
  */
 static const char *const pp_binary128_predefines[] = {
+	"__SIZEOF_LONG_DOUBLE__=16",
 	"__LDBL_MANT_DIG__=113",
 	"__LDBL_DIG__=33",
 	"__LDBL_DECIMAL_DIG__=36",
@@ -307,6 +381,97 @@ static const char *const pp_binary128_predefines[] = {
 	"__LDBL_MIN__=3.36210314311209350626267781732175260e-4932L",
 	"__LDBL_EPSILON__=1.92592994438723585305597794258492732e-34L",
 	"__LDBL_DENORM_MIN__=6.47517511943802511092443895822764655e-4966L",
+	NULL
+};
+
+/*
+ * The long double parameters of the targets whose long double is IEEE
+ * binary64, the same as double (i386, ppc32, ppc64 and m68k): a 53-bit
+ * significand, emin = -1022 and emax = 1023.  The decimal values are
+ * 2^1024 * (1 - 2^-53), 2^-1022, 2^-52 and 2^-1074 rounded to 21
+ * significant digits.
+ */
+static const char *const pp_binary64_ldbl_predefines[] = {
+	"__SIZEOF_LONG_DOUBLE__=8",
+	"__LDBL_MANT_DIG__=53",
+	"__LDBL_DIG__=15",
+	"__LDBL_DECIMAL_DIG__=17",
+	"__LDBL_MIN_EXP__=(-1021)",
+	"__LDBL_MAX_EXP__=1024",
+	"__LDBL_MIN_10_EXP__=(-307)",
+	"__LDBL_MAX_10_EXP__=308",
+	"__LDBL_MAX__=1.79769313486231570815e+308L",
+	"__LDBL_MIN__=2.22507385850720138309e-308L",
+	"__LDBL_EPSILON__=2.22044604925031308085e-16L",
+	"__LDBL_DENORM_MIN__=4.94065645841246544177e-324L",
+	NULL
+};
+
+/*
+ * The type of wchar_t of the targets where it is the signed int: i386,
+ * ppc32, ppc64 and m68k.
+ */
+static const char *const pp_int_wchar_predefines[] = {
+	"__WCHAR_TYPE__=int",
+	"__WCHAR_MAX__=2147483647",
+	"__WCHAR_MIN__=(-2147483647-1)",
+	NULL
+};
+
+/*
+ * The predefined macros of i386 only: the CPU's marks.  "i386" itself is not
+ * defined, since it is a name a C89 program may use.
+ */
+static const char *const pp_i386_predefines[] = {
+	"__i386__=1",
+	"__i386=1",
+	NULL
+};
+
+/*
+ * The predefined macros of ppc32 and ppc64 both: the CPU's marks and
+ * unsigned char.  No mark of a CPU model is defined.
+ */
+static const char *const pp_ppc_predefines[] = {
+	"__powerpc__=1",
+	"__powerpc=1",
+	"__ppc__=1",
+	"__PPC__=1",
+	"_ARCH_PPC=1",
+	"__CHAR_UNSIGNED__=1",
+	NULL
+};
+
+/*
+ * The predefined macros of ppc32 only.  KERN_USER_ABI_PPC32 selects the
+ * 32-bit layout of the structures in the system headers.
+ */
+static const char *const pp_ppc32_predefines[] = {
+	"KERN_USER_ABI_PPC32=1",
+	NULL
+};
+
+/*
+ * The predefined macros of ppc64 only: the 64-bit marks and the ELFv2
+ * calling convention.
+ */
+static const char *const pp_ppc64_predefines[] = {
+	"__powerpc64__=1",
+	"__ppc64__=1",
+	"__PPC64__=1",
+	"_ARCH_PPC64=1",
+	"_CALL_ELF=2",
+	NULL
+};
+
+/*
+ * The predefined macros of m68k only: the CPU's marks, which show the
+ * instructions of the 68020 and later.
+ */
+static const char *const pp_m68k_predefines[] = {
+	"__m68k__=1",
+	"__mc68000__=1",
+	"__mc68020__=1",
 	NULL
 };
 
@@ -381,15 +546,45 @@ pp_options_init(
 	/* Adds the macros every target has. */
 	push_predefines(options, pp_common_predefines);
 
+	/* Adds the macros that depend on the width of long and pointers. */
+	if (target->size[ZC_CT_POINTER] == 8)
+		push_predefines(options, pp_lp64_predefines);
+	else
+		push_predefines(options, pp_ilp32_predefines);
+
+	/* Adds the byte order. */
+	if (target->big_endian)
+		push_predefines(options, pp_big_endian_predefines);
+	else
+		push_predefines(options, pp_little_endian_predefines);
+
+	/* Adds the long double parameters of the formats that are not part of a CPU's own table. */
+	if (target->long_double_format == ZC_FP_BINARY128)
+		push_predefines(options, pp_binary128_predefines);
+	else if (target->long_double_format == ZC_FP_BINARY64)
+		push_predefines(options, pp_binary64_ldbl_predefines);
+
 	/* Adds the macros of the target's own CPU. */
 	if (target->arch == ZC_ARCH_X86_64) {
 		push_predefines(options, pp_x86_64_predefines);
 	} else if (target->arch == ZC_ARCH_ARM64) {
 		push_predefines(options, pp_arm64_predefines);
-		push_predefines(options, pp_binary128_predefines);
 	} else if (target->arch == ZC_ARCH_RISCV64) {
 		push_predefines(options, pp_riscv64_predefines);
-		push_predefines(options, pp_binary128_predefines);
+	} else if (target->arch == ZC_ARCH_I386) {
+		push_predefines(options, pp_i386_predefines);
+		push_predefines(options, pp_int_wchar_predefines);
+	} else if (target->arch == ZC_ARCH_PPC32) {
+		push_predefines(options, pp_ppc_predefines);
+		push_predefines(options, pp_ppc32_predefines);
+		push_predefines(options, pp_int_wchar_predefines);
+	} else if (target->arch == ZC_ARCH_PPC64) {
+		push_predefines(options, pp_ppc_predefines);
+		push_predefines(options, pp_ppc64_predefines);
+		push_predefines(options, pp_int_wchar_predefines);
+	} else if (target->arch == ZC_ARCH_M68K) {
+		push_predefines(options, pp_m68k_predefines);
+		push_predefines(options, pp_int_wchar_predefines);
 	}
 }
 
