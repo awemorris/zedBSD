@@ -1676,6 +1676,7 @@ screen_license(
 	size_t done;
 	size_t length;
 	size_t end;
+	size_t limit;
 	unsigned flags;
 	int baseline;
 	int lines;
@@ -1767,7 +1768,10 @@ screen_license(
 		end = done;
 		while (end < app->license_length && app->license_text[end] != '\n')
 			end++;
-		length = end - done;
+		limit = end;
+		if (limit > done && app->license_text[limit - 1U] == '\r')
+			limit--;
+		length = limit - done;
 		if (length >= sizeof(piece))
 			length = sizeof(piece) - 1U;
 		memcpy(piece, app->license_text + done, length);
@@ -1780,11 +1784,13 @@ screen_license(
 				fitted = length;
 			(void)kl_text_draw(&app->text, &app->canvas, x, baseline, piece, fitted, SCREEN_TEXT_SMALL, 0, theme->text_secondary);
 			done += fitted;
-			while (done < end && app->license_text[done] == ' ')
+			while (done < limit && app->license_text[done] == ' ')
 				done++;
 		}
 
 		/* The end of the text's line is passed. */
+		if (done >= limit)
+			done = end;
 		if (done == end && done < app->license_length)
 			done++;
 		baseline += metrics.height + 2;

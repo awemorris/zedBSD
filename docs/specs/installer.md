@@ -90,7 +90,7 @@ One record per line, TAB-separated; an empty list is `-`.
 | `unit` | NAME, LABEL, GROUP (`base`, `desktop`, `firmware`, `package`), VERSION, TAR-BYTES, BYTES (unpacked), ENTRIES, SHA-256, DEPENDENCIES (space-separated unit names) |
 | `boot` | NAME, PLACE, BYTES, SHA-256 |
 | `setid` | UNIT, PATH, MODE |
-| `license` | UNIT, PACKAGE, PATH of the licence text in its unit |
+| `license` | UNIT, PACKAGE, PATH of the licence text in its unit (a package's `WHENCE`, the list of origins it shares with the others, is not one) |
 | `item` | ID, PARENT, DEFAULT (`required`, `on`, `off`), LABEL, UNITS |
 
 Dependencies come from the packages' requirements; one on a package inside the
