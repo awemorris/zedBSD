@@ -141,6 +141,10 @@ enum xe_gfx_op_kind {
 	XE_GFX_OP_RESOLVE_IMAGE,
 	XE_GFX_OP_DISPATCH,
 	XE_GFX_OP_DISPATCH_INDIRECT,
+	XE_GFX_OP_VIDEO_BEGIN,
+	XE_GFX_OP_VIDEO_CONTROL,
+	XE_GFX_OP_VIDEO_DECODE,
+	XE_GFX_OP_VIDEO_END,
 	XE_GFX_OP_SET_DEPTH_BIAS,
 	XE_GFX_OP_CLEAR_DEPTH_IMAGE,
 	XE_GFX_OP_DRAW_INDIRECT,
@@ -152,6 +156,9 @@ enum xe_gfx_op_kind {
 
 /* An occlusion query pool (vk-fence.c). */
 struct xe_gfx_query_pool;
+
+/* A recorded video command (vk-video.c). */
+struct xe_video_command;
 
 /*
  * One VkDeviceMemory.
@@ -908,6 +915,9 @@ struct xe_gfx_op {
 
 		/* The pipeline a bind names. */
 		struct xe_gfx_pipeline *pipeline;
+
+		/* A video coding command: its record, owned by the operation (vk-video.c). */
+		struct xe_video_command *video;
 
 		/* A vertex buffer bind. */
 		struct {
