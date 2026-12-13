@@ -632,6 +632,17 @@ test_variadic_macros(void)
 	run_standard(PP_STD_C99, "#define h(...) #__VA_ARGS__\nh(a,   b)", &result);
 	expect_text(&result, "\"a, b\"", 0, 0);
 
+	/* An empty argument is defined by C99, so -pedantic says nothing of it there, and C90 says so. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C89;
+	config.pedantic = 1;
+	config.source = "#define e(a) a\ne()";
+	run_text(&config, &result);
+	expect_text(&result, "", 0, 1);
+	config.standard = PP_STD_C99;
+	run_text(&config, &result);
+	expect_text(&result, "", 0, 0);
+
 	/* C17 behaves as C99. */
 	run_standard(PP_STD_C17, "#define f(a, ...) a:__VA_ARGS__\nf(1, 2, 3)", &result);
 	expect_text(&result, "1 : 2 , 3", 0, 0);
@@ -987,6 +998,12 @@ test_digraph_directives(void)
 	/* The directives that end a skipped group may be written with it too. */
 	run_standard(PP_STD_C99, "%:if 0\nno\n%:else\nyes\n%:endif\n", &result);
 	expect_text(&result, "yes", 0, 0);
+
+	/* A line in a skipped group that merely starts with a percent sign is no directive, and neither is the digraph in C90. */
+	run_standard(PP_STD_C99, "#if 0\n%endif\nX\n#endif\n", &result);
+	expect_text(&result, "", 0, 0);
+	run_standard(PP_STD_C89, "#if 0\n%:endif\nX\n#endif\n", &result);
+	expect_text(&result, "", 0, 0);
 
 	/* A digraph that is not at the start of a line is an ordinary token. */
 	run_standard(PP_STD_C99, "a %: b", &result);
