@@ -87,21 +87,9 @@ ROOTFS_PACKAGE_LINKS ?= \
 
 include userland/desktop/wallpapers/Makefile
 
-# What the selected packages built from upstream releases put in the root.
-# Their lists are in their own Makefiles, which only their own makes read,
-# so each make writes them beside the package's stamp as records: the
-# --file, --subtree and --mode items, and the links
-# (userland/packages/external.mk).  The root reads the records of the
-# packages this build selects, and not one an earlier build left for a
-# package it does not.
-ROOTFS_PACKAGE_RECORD_DIRS := $(foreach d,$(filter userland/packages/%,$(PROGRAM_DIRS)),\
-	$(BUILD)/packages/$(notdir $(patsubst %/,%,$(d))))
-ROOTFS_PACKAGE_FILE_RECORDS := $(addsuffix /rootfs-files,$(ROOTFS_PACKAGE_RECORD_DIRS))
-ROOTFS_PACKAGE_LINK_RECORDS := $(addsuffix /rootfs-links,$(ROOTFS_PACKAGE_RECORD_DIRS))
-
 # The links of the commands to the single program (userland/base/crunch).
 ifneq ($(strip $(CONFIG_USERLAND_SINGLEBINARY)),)
-ROOTFS_PACKAGE_LINK_RECORDS += $(BUILD)/packages/crunch/rootfs-links
+ROOTFS_PACKAGE_LINK_RECORDS := $(BUILD)/packages/crunch/rootfs-links
 endif
 
 ROOTFS_CONFIG_STAMP := \
@@ -199,13 +187,8 @@ $(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk \
 		if [ -f "$$(ROOTFS_CONFIG_STAMP)" ]; then \
 			cfg_items="$$$$($$(PYTHON) -c 'with open("$$(ROOTFS_CONFIG_STAMP)") as f: d=dict(p.split("=",1) for p in f.read().strip().split(";") if "=" in p); print(d.get("data","") + " " + d.get("files","") + " " + d.get("platform_files",""))')"; \
 		fi; \
-		package_items=""; \
-		for record in $$(ROOTFS_PACKAGE_FILE_RECORDS); do \
-			test -f "$$$$record" || continue; \
-			package_items="$$$$package_items $$$$(cat "$$$$record")"; \
-		done; \
 		for pass in file mode; do \
-			set -- $$$$cfg_items $(3) $$(PACKAGE_FILES) $$$$package_items $$(ROOTFS_EXTRA_FILES); while test $$$$# -gt 0; do \
+			set -- $$$$cfg_items $(3) $$(PACKAGE_FILES) $$(ROOTFS_EXTRA_FILES); while test $$$$# -gt 0; do \
 				option=$$$$1; specification=$$$$2; shift 2; \
 				path=$$$${specification%%=*}; value=$$$${specification#*=}; \
 				path=$$$${path#/}; \

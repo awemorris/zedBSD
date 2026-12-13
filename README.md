@@ -476,7 +476,6 @@ Other targets: `vmunix` (the kernel), `userland`, `rootfs`, `bootloader`,
 | `userland/comp/`     | Compilers                                        |
 | `userland/desktop/`  | Keiland programs                                 |
 | `userland/firmware/` | Optional per-device firmware packages            |
-| `userland/packages/` | Third-party packages (`/usr`)                    |
 | `platform/`          | Target Makefiles and tools                       |
 | `vendor/`            | External programs                                |
 | `tools/`             | Development scripts                              |
