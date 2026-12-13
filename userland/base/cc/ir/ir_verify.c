@@ -33,7 +33,7 @@ static int verify_symbol(const struct ir_module *module, uint32_t index, struct 
 static int verify_data(const struct ir_module *module, const struct ir_symbol *symbol, struct zc_diag *diag);
 static int verify_block(const struct ir_module *module, const struct ir_func *func, const struct ir_block *block, struct zc_diag *diag);
 static int verify_inst(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
-static int verify_operand_type(const struct ir_func *func, const struct ir_inst *inst, unsigned position, enum ir_type expected, struct zc_diag *diag);
+static int verify_operand_type(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, unsigned position, enum ir_type expected, struct zc_diag *diag);
 static int verify_call(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_slot_uses(const struct ir_func *func, struct zc_diag *diag);
 static int verify_defined_somewhere(const struct ir_func *func, struct zc_diag *diag);
@@ -46,11 +46,11 @@ static int verify_result(const struct ir_func *func, const struct ir_inst *inst,
 static int verify_type_class(const struct ir_inst *inst, enum ir_type type, int want_float, struct zc_diag *diag);
 static int verify_float_format(const struct ir_module *module, const struct ir_inst *inst, enum ir_type type, struct zc_diag *diag);
 static int verify_conversion(const struct ir_inst *inst, struct zc_diag *diag);
-static int verify_switch(const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
+static int verify_switch(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_orders(const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_references(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_alignment(const struct ir_inst *inst, int zero_allowed, struct zc_diag *diag);
-static int verify_return(const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
+static int verify_return(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_params(const struct ir_func *func, struct zc_diag *diag);
 static enum ir_type vreg_type_of(const struct ir_func *func, ir_vreg vreg);
 static unsigned order_rank(enum ir_memory_order order);
@@ -357,11 +357,13 @@ verify_inst(
 	struct zc_diag *diag)
 {
 	int problems;
+	enum ir_type pointer;
 	enum ir_type type;
 	enum ir_type from;
 	unsigned expected_cond_low;
 	unsigned expected_cond_high;
 
+	pointer = ir_pointer_type(module);
 	problems = 0;
 	type = inst->type;
 	from = inst->from_type;
@@ -390,7 +392,7 @@ verify_inst(
 		}
 
 		problems += verify_result(func, inst, type, diag);
-		problems += verify_operand_type(func, inst, 0, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, type, diag);
 		break;
 
 	case IR_CONST:
@@ -405,12 +407,12 @@ verify_inst(
 
 	case IR_SLOTADDR:
 		/* V7 and V6: the address of a slot that exists. */
-		problems += verify_result(func, inst, IR_I64, diag);
+		problems += verify_result(func, inst, pointer, diag);
 		break;
 
 	case IR_GLOBALADDR:
 		/* V7 and V8: the address of a symbol, written as a GLOBAL operand. */
-		problems += verify_result(func, inst, IR_I64, diag);
+		problems += verify_result(func, inst, pointer, diag);
 		if (inst->a[0].kind != IR_OPD_GLOBAL) {
 			report_format(diag, &inst->loc, "V8", "globaladdr needs a symbol operand");
 			problems++;
@@ -434,8 +436,8 @@ verify_inst(
 		/* V8: integer arithmetic reads two operands of the operation's integer type. */
 		problems += verify_type_class(inst, type, 0, diag);
 		problems += verify_result(func, inst, type, diag);
-		problems += verify_operand_type(func, inst, 0, type, diag);
-		problems += verify_operand_type(func, inst, 1, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, type, diag);
+		problems += verify_operand_type(module, func, inst, 1, type, diag);
 		break;
 
 	case IR_NEG:
@@ -443,7 +445,7 @@ verify_inst(
 		/* V8: a unary integer operation reads one operand of its type. */
 		problems += verify_type_class(inst, type, 0, diag);
 		problems += verify_result(func, inst, type, diag);
-		problems += verify_operand_type(func, inst, 0, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, type, diag);
 		break;
 
 	case IR_FADD:
@@ -453,15 +455,15 @@ verify_inst(
 		/* V8: floating arithmetic reads two floating operands of its type. */
 		problems += verify_type_class(inst, type, 1, diag);
 		problems += verify_result(func, inst, type, diag);
-		problems += verify_operand_type(func, inst, 0, type, diag);
-		problems += verify_operand_type(func, inst, 1, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, type, diag);
+		problems += verify_operand_type(module, func, inst, 1, type, diag);
 		break;
 
 	case IR_FNEG:
 		/* V8: a floating negation reads one floating operand. */
 		problems += verify_type_class(inst, type, 1, diag);
 		problems += verify_result(func, inst, type, diag);
-		problems += verify_operand_type(func, inst, 0, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, type, diag);
 		break;
 
 	case IR_ICMP:
@@ -481,8 +483,8 @@ verify_inst(
 		}
 
 		problems += verify_result(func, inst, IR_I32, diag);
-		problems += verify_operand_type(func, inst, 0, type, diag);
-		problems += verify_operand_type(func, inst, 1, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, type, diag);
+		problems += verify_operand_type(module, func, inst, 1, type, diag);
 		break;
 
 	case IR_SEXT:
@@ -497,7 +499,7 @@ verify_inst(
 		/* V10 and V8: the widths run the right way, the operand has the from type, the result the to type. */
 		problems += verify_conversion(inst, diag);
 		problems += verify_result(func, inst, type, diag);
-		problems += verify_operand_type(func, inst, 0, from, diag);
+		problems += verify_operand_type(module, func, inst, 0, from, diag);
 		break;
 
 	case IR_LOAD:
@@ -508,7 +510,7 @@ verify_inst(
 		}
 
 		problems += verify_result(func, inst, type, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
 		problems += verify_alignment(inst, 1, diag);
 		break;
 
@@ -520,16 +522,16 @@ verify_inst(
 		}
 
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
-		problems += verify_operand_type(func, inst, 1, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
+		problems += verify_operand_type(module, func, inst, 1, type, diag);
 		problems += verify_alignment(inst, 1, diag);
 		break;
 
 	case IR_MEMCPY:
 		/* V18, V8 and V4: a copy of at least one byte between two addresses. */
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
-		problems += verify_operand_type(func, inst, 1, IR_I64, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
+		problems += verify_operand_type(module, func, inst, 1, pointer, diag);
 		if (inst->size < 1) {
 			report_format(diag, &inst->loc, "V18", "memcpy of size 0");
 			problems++;
@@ -541,8 +543,8 @@ verify_inst(
 	case IR_MEMSET:
 		/* V18, V8 and V4: a fill of at least one byte at an address with an I32 byte. */
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
-		problems += verify_operand_type(func, inst, 1, IR_I32, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
+		problems += verify_operand_type(module, func, inst, 1, IR_I32, diag);
 		if (inst->size < 1) {
 			report_format(diag, &inst->loc, "V18", "memset of size 0");
 			problems++;
@@ -552,43 +554,43 @@ verify_inst(
 		break;
 
 	case IR_ALLOCA:
-		/* V8 and V4: a block of a given I64 size and alignment. */
-		problems += verify_result(func, inst, IR_I64, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
+		/* V8 and V4: a block of a given pointer-sized size and alignment. */
+		problems += verify_result(func, inst, pointer, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
 		problems += verify_alignment(inst, 0, diag);
 		break;
 
 	case IR_STACKSAVE:
-		/* V7: a saved stack position is an I64. */
-		problems += verify_result(func, inst, IR_I64, diag);
+		/* V7: a saved stack position is a pointer-typed register. */
+		problems += verify_result(func, inst, pointer, diag);
 		break;
 
 	case IR_STACKRESTORE:
-		/* V19: the position restored is a register that holds an I64. */
+		/* V19: the position restored is a register that holds a pointer-typed value. */
 		problems += verify_result(func, inst, IR_VOID, diag);
 		if (inst->a[0].kind != IR_OPD_VREG) {
 			report_format(diag, &inst->loc, "V19", "stackrestore needs a register");
 			problems++;
 		} else {
-			problems += verify_operand_type(func, inst, 0, IR_I64, diag);
+			problems += verify_operand_type(module, func, inst, 0, pointer, diag);
 		}
 
 		break;
 
 	case IR_ATOMIC_LOAD:
-		/* V20 and V21: an atomic read of an integer through an I64 address. */
+		/* V20 and V21: an atomic read of an integer through a pointer-typed address. */
 		problems += verify_type_class(inst, type, 0, diag);
 		problems += verify_result(func, inst, type, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
 		problems += verify_orders(inst, diag);
 		break;
 
 	case IR_ATOMIC_STORE:
-		/* V20 and V21: an atomic write of an integer through an I64 address. */
+		/* V20 and V21: an atomic write of an integer through a pointer-typed address. */
 		problems += verify_type_class(inst, type, 0, diag);
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
-		problems += verify_operand_type(func, inst, 1, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
+		problems += verify_operand_type(module, func, inst, 1, type, diag);
 		problems += verify_orders(inst, diag);
 		break;
 
@@ -596,8 +598,8 @@ verify_inst(
 		/* V20, V21 and V22: an atomic read-modify-write with one of the six operations. */
 		problems += verify_type_class(inst, type, 0, diag);
 		problems += verify_result(func, inst, type, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
-		problems += verify_operand_type(func, inst, 1, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
+		problems += verify_operand_type(module, func, inst, 1, type, diag);
 		if ((unsigned)inst->rmw_op > (unsigned)IR_RMW_XOR) {
 			report_format(diag, &inst->loc, "V22", "read-modify-write operation %u is unknown", (unsigned)inst->rmw_op);
 			problems++;
@@ -610,9 +612,9 @@ verify_inst(
 		/* V20 and V21: a compare-exchange gives an I32 and reads two addresses and a value. */
 		problems += verify_type_class(inst, type, 0, diag);
 		problems += verify_result(func, inst, IR_I32, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
-		problems += verify_operand_type(func, inst, 1, IR_I64, diag);
-		problems += verify_operand_type(func, inst, 2, type, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
+		problems += verify_operand_type(module, func, inst, 1, pointer, diag);
+		problems += verify_operand_type(module, func, inst, 2, type, diag);
 		problems += verify_orders(inst, diag);
 		break;
 
@@ -629,7 +631,7 @@ verify_inst(
 	case IR_VASTART:
 		/* V13 and V8: va_start only in a variadic function, on an address. */
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
 		if (!func->variadic) {
 			report_format(diag, &inst->loc, "V13", "%s: vastart in a function that is not variadic", func_name(module, func));
 			problems++;
@@ -639,10 +641,10 @@ verify_inst(
 
 	case IR_VAARG:
 		/* V8: a scalar fetch gives a register; an aggregate fetch copies to an address. */
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
 		if (type == IR_BLK) {
 			problems += verify_result(func, inst, IR_VOID, diag);
-			problems += verify_operand_type(func, inst, 1, IR_I64, diag);
+			problems += verify_operand_type(module, func, inst, 1, pointer, diag);
 			if (inst->agg == NULL) {
 				report_format(diag, &inst->loc, "V8", "vaarg of an aggregate without a layout");
 				problems++;
@@ -663,14 +665,14 @@ verify_inst(
 	case IR_VACOPY:
 		/* V8: both va_list objects are addresses. */
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
-		problems += verify_operand_type(func, inst, 1, IR_I64, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
+		problems += verify_operand_type(module, func, inst, 1, pointer, diag);
 		break;
 
 	case IR_VAEND:
 		/* V8: the va_list object is an address. */
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I64, diag);
+		problems += verify_operand_type(module, func, inst, 0, pointer, diag);
 		break;
 
 	case IR_BR:
@@ -686,7 +688,7 @@ verify_inst(
 	case IR_CBR:
 		/* V8: the branch reads an I32 condition and names two blocks. */
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_operand_type(func, inst, 0, IR_I32, diag);
+		problems += verify_operand_type(module, func, inst, 0, IR_I32, diag);
 		if (inst->a[1].kind != IR_OPD_BLOCK || inst->a[2].kind != IR_OPD_BLOCK) {
 			report_format(diag, &inst->loc, "V8", "cbr needs two block operands");
 			problems++;
@@ -697,13 +699,13 @@ verify_inst(
 	case IR_SWITCH:
 		/* V14: the switch table is checked on its own. */
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_switch(func, inst, diag);
+		problems += verify_switch(module, func, inst, diag);
 		break;
 
 	case IR_RET:
 		/* V12: the returned value suits the function's return type. */
 		problems += verify_result(func, inst, IR_VOID, diag);
-		problems += verify_return(func, inst, diag);
+		problems += verify_return(module, func, inst, diag);
 		break;
 
 	case IR_UNREACHABLE:
@@ -719,6 +721,7 @@ verify_inst(
 /* Checks that operand position has the expected type (V8, V9, V6). */
 static int
 verify_operand_type(
+	const struct ir_module *module,
 	const struct ir_func *func,
 	const struct ir_inst *inst,
 	unsigned position,
@@ -728,7 +731,9 @@ verify_operand_type(
 	const struct ir_operand *operand;
 	enum ir_type actual;
 	int integer_expected;
+	enum ir_type pointer;
 
+	pointer = ir_pointer_type(module);
 	operand = &inst->a[position];
 	integer_expected = ir_type_is_int(expected);
 
@@ -765,8 +770,8 @@ verify_operand_type(
 		break;
 
 	case IR_OPD_GLOBAL:
-		/* V8: the address of a symbol is a 64-bit value. */
-		if (expected != IR_I64) {
+		/* V8: the address of a symbol has the target's pointer type. */
+		if (expected != pointer) {
 			report_format(diag, &inst->loc, "V8", "%s: operand %u is a symbol address where %s is needed", ir_op_name(inst->op), position, ir_type_name(expected));
 			return 1;
 		}
@@ -797,8 +802,10 @@ verify_call(
 	struct ir_inst probe;
 	unsigned index;
 	int problems;
+	enum ir_type pointer;
 	uint32_t symbol_count;
 
+	pointer = ir_pointer_type(module);
 	call = inst->call;
 	problems = 0;
 	symbol_count = ir_symbol_count(module);
@@ -821,7 +828,7 @@ verify_call(
 	else
 		problems += verify_result(func, inst, call->ret_type, diag);
 
-	/* V11: the callee is a function symbol at offset 0, or an I64 register. */
+	/* V11: the callee is a function symbol at offset 0, or a pointer-typed register. */
 	if (call->callee.kind == IR_OPD_GLOBAL) {
 		if (call->callee.u.global.symbol >= symbol_count) {
 			report_format(diag, &inst->loc, "V6", "call names a missing symbol");
@@ -848,7 +855,7 @@ verify_call(
 		probe.op = IR_CALL;
 		probe.loc = inst->loc;
 		probe.a[0] = call->callee;
-		problems += verify_operand_type(func, &probe, 0, IR_I64, diag);
+		problems += verify_operand_type(module, func, &probe, 0, pointer, diag);
 	} else {
 		report_format(diag, &inst->loc, "V11", "call needs a symbol or a register as the callee");
 		problems++;
@@ -886,10 +893,10 @@ verify_call(
 				problems += verify_agg(func, arg->agg, diag);
 			}
 
-			problems += verify_operand_type(func, &probe, 0, IR_I64, diag);
+			problems += verify_operand_type(module, func, &probe, 0, pointer, diag);
 		} else {
 			problems += verify_float_format(module, inst, arg->type, diag);
-			problems += verify_operand_type(func, &probe, 0, arg->type, diag);
+			problems += verify_operand_type(module, func, &probe, 0, arg->type, diag);
 		}
 	}
 
@@ -906,7 +913,7 @@ verify_call(
 		probe.op = IR_CALL;
 		probe.loc = inst->loc;
 		probe.a[0] = call->ret_address;
-		problems += verify_operand_type(func, &probe, 0, IR_I64, diag);
+		problems += verify_operand_type(module, func, &probe, 0, pointer, diag);
 	}
 
 	/* Reports how many rules the call breaks. */
@@ -1452,6 +1459,7 @@ verify_conversion(
 /* Checks a switch: value type, case values and case blocks (V14). */
 static int
 verify_switch(
+	const struct ir_module *module,
 	const struct ir_func *func,
 	const struct ir_inst *inst,
 	struct zc_diag *diag)
@@ -1473,7 +1481,7 @@ verify_switch(
 		return 1;
 	}
 
-	problems += verify_operand_type(func, inst, 0, inst->type, diag);
+	problems += verify_operand_type(module, func, inst, 0, inst->type, diag);
 
 	/* V14: a switch has a table. */
 	if (table == NULL) {
@@ -1660,6 +1668,7 @@ verify_alignment(
 /* Checks the value a return gives against the function's return type (V12). */
 static int
 verify_return(
+	const struct ir_module *module,
 	const struct ir_func *func,
 	const struct ir_inst *inst,
 	struct zc_diag *diag)
@@ -1668,7 +1677,9 @@ verify_return(
 	enum ir_type actual;
 	const struct ir_operand *operand;
 	int integer_expected;
+	enum ir_type pointer;
 
+	pointer = ir_pointer_type(module);
 	operand = &inst->a[0];
 
 	/* A void function returns no value. */
@@ -1684,7 +1695,7 @@ verify_return(
 	/* An aggregate is returned by the address of the aggregate; a scalar by a value of its type. */
 	expected = func->ret_type;
 	if (func->ret_type == IR_BLK)
-		expected = IR_I64;
+		expected = pointer;
 
 	integer_expected = ir_type_is_int(expected);
 
@@ -1704,7 +1715,7 @@ verify_return(
 		return 0;
 
 	case IR_OPD_GLOBAL:
-		if (expected != IR_I64) {
+		if (expected != pointer) {
 			report_format(diag, &inst->loc, "V12", "return of an address from a function that returns %s", ir_type_name(func->ret_type));
 			return 1;
 		}
@@ -1725,7 +1736,7 @@ verify_return(
 	}
 
 	/* Succeeded unless the register is out of range, which the operand check reports. */
-	return verify_operand_type(func, inst, 0, expected, diag);
+	return verify_operand_type(module, func, inst, 0, expected, diag);
 }
 
 /* Checks the parameters of a function: their registers and slots exist and agree (V6). */

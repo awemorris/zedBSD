@@ -1682,6 +1682,198 @@ test_v24_discardable(void)
 }
 
 /*
+ * Checks that every address, and the result of every address-producing
+ * operation, has the target's pointer type: I64 on the 64-bit targets and
+ * I32 on the 32-bit ones, and that a register of the other width is rejected.
+ */
+static void
+test_pointer_type(void)
+{
+	struct pointer_case {
+		const struct zc_target *target;
+		enum ir_type pointer;
+		enum ir_type other;
+	};
+	static const struct pointer_case cases[] = {
+		{ &zc_target_x86_64, IR_I64, IR_I32 },
+		{ &zc_target_arm64, IR_I64, IR_I32 },
+		{ &zc_target_riscv64, IR_I64, IR_I32 },
+		{ &zc_target_ppc64, IR_I64, IR_I32 },
+		{ &zc_target_i386, IR_I32, IR_I64 },
+		{ &zc_target_ppc32, IR_I32, IR_I64 },
+		{ &zc_target_m68k, IR_I32, IR_I64 }
+	};
+	struct fixture f;
+	struct ir_call *call;
+	struct ir_data *data;
+	ir_vreg address;
+	ir_vreg saved;
+	ir_vreg wrong;
+	uint32_t table;
+	size_t index;
+
+	for (index = 0;
+	     index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		/* The parameter register 1 is an I32: an address on the 32-bit targets only. */
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		CHECK_I64(ir_pointer_type(&f.module), cases[index].pointer);
+
+		/* Every address operation with pointer-typed operands passes. */
+		address = ir_emit_slotaddr(&f.builder, ir_slot_new(f.func, 16, 8, NULL));
+			ir_emit_store(&f.builder, IR_I32, ir_opd_vreg(address), 4, ir_opd_imm(7), 4, 0);
+		ir_emit_load(&f.builder, IR_I32, ir_opd_vreg(address), 4, 4, 0);
+		wrong = ir_emit_globaladdr(&f.builder, f.function, 8);
+		ir_emit_copy(&f.builder, cases[index].pointer, ir_opd_global(f.function, 0));
+		ir_emit_memcpy(&f.builder, ir_opd_vreg(address), ir_opd_vreg(wrong), 8, 4);
+		ir_emit_memset(&f.builder, ir_opd_vreg(address), ir_opd_imm(0), 8, 4);
+		saved = ir_emit_stacksave(&f.builder);
+		ir_emit_alloca(&f.builder, ir_opd_imm(16), 16);
+		ir_emit_stackrestore(&f.builder, ir_opd_vreg(saved));
+		call = ir_call_new(&f.module, 0);
+		call->callee = ir_opd_vreg(wrong);
+		call->ret_type = IR_VOID;
+		ir_emit_call(&f.builder, call);
+		finish(&f);
+		CHECK(is_clean(&f));
+		fixture_close(&f);
+
+		/* A load through a register of the other width breaks V8. */
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		wrong = ir_emit_const(&f.builder, cases[index].other, 8, 0);
+		ir_emit_load(&f.builder, IR_I32, ir_opd_vreg(wrong), 0, 4, 0);
+		finish(&f);
+		CHECK(has_rule(&f, "V8"));
+		fixture_close(&f);
+
+		/* The same for a store, a memcpy source, a memset and a call's callee. */
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		wrong = ir_emit_const(&f.builder, cases[index].other, 8, 0);
+		ir_emit_store(&f.builder, IR_I32, ir_opd_vreg(wrong), 0, ir_opd_imm(1), 4, 0);
+		finish(&f);
+		CHECK(has_rule(&f, "V8"));
+		fixture_close(&f);
+
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		address = ir_emit_slotaddr(&f.builder, ir_slot_new(f.func, 16, 8, NULL));
+		wrong = ir_emit_const(&f.builder, cases[index].other, 8, 0);
+		ir_emit_memcpy(&f.builder, ir_opd_vreg(address), ir_opd_vreg(wrong), 8, 4);
+		finish(&f);
+		CHECK(has_rule(&f, "V8"));
+		fixture_close(&f);
+
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		wrong = ir_emit_const(&f.builder, cases[index].other, 8, 0);
+		ir_emit_memset(&f.builder, ir_opd_vreg(wrong), ir_opd_imm(0), 8, 4);
+		finish(&f);
+		CHECK(has_rule(&f, "V8"));
+		fixture_close(&f);
+
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		wrong = ir_emit_const(&f.builder, cases[index].other, 8, 0);
+		call = ir_call_new(&f.module, 0);
+		call->callee = ir_opd_vreg(wrong);
+		call->ret_type = IR_VOID;
+		ir_emit_call(&f.builder, call);
+		finish(&f);
+		CHECK(has_rule(&f, "V8"));
+		fixture_close(&f);
+
+		/* The size of an alloca and the position a restore reads are pointer-typed too. */
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		wrong = ir_emit_const(&f.builder, cases[index].other, 16, 0);
+		ir_emit_alloca(&f.builder, ir_opd_vreg(wrong), 16);
+		finish(&f);
+		CHECK(has_rule(&f, "V8"));
+		fixture_close(&f);
+
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		ir_emit_stacksave(&f.builder);
+		wrong = ir_emit_const(&f.builder, cases[index].other, 0, 0);
+		ir_emit_stackrestore(&f.builder, ir_opd_vreg(wrong));
+		finish(&f);
+		CHECK(has_rule(&f, "V8"));
+		fixture_close(&f);
+
+		/* A result register of another width than the pointer breaks V7 (slotaddr, globaladdr, alloca, stacksave). */
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		ir_emit_slotaddr(&f.builder, ir_slot_new(f.func, 16, 8, NULL));
+		ir_inst_at(f.entry, 0)->result = ir_vreg_new(f.func, cases[index].other);
+		finish(&f);
+		CHECK(has_rule(&f, "V7"));
+		fixture_close(&f);
+
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		ir_emit_globaladdr(&f.builder, f.function, 0);
+		ir_inst_at(f.entry, 0)->result = ir_vreg_new(f.func, cases[index].other);
+		finish(&f);
+		CHECK(has_rule(&f, "V7"));
+		fixture_close(&f);
+
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		ir_emit_alloca(&f.builder, ir_opd_imm(16), 16);
+		ir_inst_at(f.entry, 0)->result = ir_vreg_new(f.func, cases[index].other);
+		finish(&f);
+		CHECK(has_rule(&f, "V7"));
+		fixture_close(&f);
+
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		ir_emit_stacksave(&f.builder);
+		ir_inst_at(f.entry, 0)->result = ir_vreg_new(f.func, cases[index].other);
+		finish(&f);
+		CHECK(has_rule(&f, "V7"));
+		fixture_close(&f);
+
+		/* A symbol address is a value of the pointer type only (V8 for a copy, V12 for a return). */
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		ir_emit_copy(&f.builder, cases[index].other, ir_opd_global(f.function, 0));
+		finish(&f);
+		CHECK(has_rule(&f, "V8"));
+		fixture_close(&f);
+
+		fixture_open(&f, cases[index].target, cases[index].pointer, 0);
+		ir_emit_ret(&f.builder, ir_opd_global(f.function, 0));
+		CHECK(is_clean(&f));
+		fixture_close(&f);
+
+		fixture_open(&f, cases[index].target, cases[index].other, 0);
+		ir_emit_ret(&f.builder, ir_opd_global(f.function, 0));
+		CHECK(has_rule(&f, "V12"));
+		fixture_close(&f);
+	}
+
+	/* The register 1 (an I32) is an address on the 32-bit targets and not on the 64-bit ones. */
+	fixture_open(&f, &zc_target_i386, IR_I32, 0);
+	ir_emit_load(&f.builder, IR_I32, ir_opd_vreg(1), 0, 4, 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_x86_64, IR_I32, 0);
+	ir_emit_load(&f.builder, IR_I32, ir_opd_vreg(1), 0, 4, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V8"));
+	fixture_close(&f);
+
+	/* A data relocation is as wide as the pointer: one in a 4-byte object fits on a 32-bit target only. */
+	fixture_open(&f, &zc_target_i386, IR_I32, 0);
+	table = ir_symbol_get(&f.module, "t", IR_SYM_OBJECT);
+	data = ir_data_new(&f.module, table, 4, 4);
+	ir_data_add_reloc(&f.module, data, 0, f.function, 0);
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_x86_64, IR_I32, 0);
+	table = ir_symbol_get(&f.module, "t", IR_SYM_OBJECT);
+	data = ir_data_new(&f.module, table, 4, 4);
+	ir_data_add_reloc(&f.module, data, 0, f.function, 0);
+	finish(&f);
+	CHECK(has_rule(&f, "V3"));
+	fixture_close(&f);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1714,6 +1906,7 @@ main(void)
 	test_v22_rmw_op();
 	test_v23_thread_local();
 	test_v24_discardable();
+	test_pointer_type();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_verify");
