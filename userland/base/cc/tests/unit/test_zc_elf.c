@@ -2777,7 +2777,7 @@ check_group_write(const struct zc_target *target)
 	CHECK_U64(t_getx(header + shdr_size * 4 + 8, 4, big), ZC_SHF_INFO_LINK | ZC_SHF_GROUP);
 	CHECK_U64(t_getx(header + shdr_size * 5 + 8, 4, big), 0);
 
-	/* The reader gives the same group back: members 2, 3 and the relocation section 4 point at the first section; the signature is symbol 1. */
+	/* The reader gives the same group back: members 2, 3 and the fourth section (the relocation one) point at the first section; the signature is symbol 1. */
 	zc_obj_init(&read_back, NULL);
 	status = zc_elf_read(image, out.length, "group.o", target, &read_back, &diag);
 	CHECK(status == 0);
