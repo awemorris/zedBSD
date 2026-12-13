@@ -167,12 +167,19 @@ print_operand(
 	operand = &inst->op[position];
 
 	/* The condition of a branch or a set, the packed mask of a rotate, the mask of a return and the packed registers of a call are not plain numbers. */
+	/* The CR field is not written when it is cr0, which every compare of this CPU writes. */
 	if (operand->kind == CG_OPD_IMM && inst->opcode == PPC_BC && position == 1) {
+		if (inst->op[0].u.imm != 0)
+			zc_buf_printf(out, "cr%ld.", (long)inst->op[0].u.imm);
+
 		zc_buf_puts(out, condition_names[operand->u.imm & 7]);
 		return;
 	}
 
 	if (operand->kind == CG_OPD_IMM && inst->opcode == PPC_SETCC && position == 2) {
+		if (inst->op[1].u.imm != 0)
+			zc_buf_printf(out, "cr%ld.", (long)inst->op[1].u.imm);
+
 		zc_buf_puts(out, condition_names[operand->u.imm & 7]);
 		return;
 	}
@@ -858,6 +865,100 @@ test_text_compare_value(void)
 	expect_function("compare_value", ir, "f", expected);
 }
 
+/* Checks the immediates of the compare of a half against a constant: the signed form at the edge of 16 bits, the unsigned form at the edge, and a constant made in a register. */
+static void
+test_text_compare_constants(void)
+{
+	static const char *const signed_edge_ir[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  v2 = icmp.slt.i64 v1, 0xffff80000000ffff",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const signed_edge_expected[] = {
+		"0: MR v1.4, %r3.4",
+		"0: MR v0.4, %r4.4",
+		"0: B b1",
+		"1: CMPI v1.4, $-32768",
+		"1: BC lt, b2",
+		"1: BC gt, b3",
+		"1: B b5",
+		"2: LI v2.4, $1",
+		"2: B b4",
+		"3: LI v2.4, $0",
+		"3: B b4",
+		"4: MR %r3.4, v2.4",
+		"4: BLR mask=1",
+		"5: CMPLI v0.4, $65535",
+		"5: BC lt, b2",
+		"5: B b3",
+		NULL
+	};
+	static const char *const unsigned_ir[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  v2 = icmp.ult.i64 v1, 0x0000800000010000",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const unsigned_expected[] = {
+		"0: MR v1.4, %r3.4",
+		"0: MR v0.4, %r4.4",
+		"0: B b1",
+		"1: CMPLI v1.4, $32768",
+		"1: BC lt, b2",
+		"1: BC gt, b3",
+		"1: B b5",
+		"2: LI v2.4, $1",
+		"2: B b4",
+		"3: LI v2.4, $0",
+		"3: B b4",
+		"4: MR %r3.4, v2.4",
+		"4: BLR mask=1",
+		"5: LIS v3.4, $1",
+		"5: CMPL v0.4, v3.4",
+		"5: BC lt, b2",
+		"5: B b3",
+		NULL
+	};
+	static const char *const register_ir[] = {
+		"func $f global (i64 v1) -> i32 {",
+		"b0:",
+		"  v2 = icmp.sgt.i64 v1, 0x0000800000000000",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const register_expected[] = {
+		"0: MR v1.4, %r3.4",
+		"0: MR v0.4, %r4.4",
+		"0: B b1",
+		"1: LIS v3.4, $0",
+		"1: ORI v3.4, v3.4, $32768",
+		"1: CMP v1.4, v3.4",
+		"1: BC gt, b2",
+		"1: BC lt, b3",
+		"1: B b5",
+		"2: LI v2.4, $1",
+		"2: B b4",
+		"3: LI v2.4, $0",
+		"3: B b4",
+		"4: MR %r3.4, v2.4",
+		"4: BLR mask=1",
+		"5: CMPLI v0.4, $0",
+		"5: BC gt, b2",
+		"5: B b3",
+		NULL
+	};
+
+	expect_function("compare signed edge", signed_edge_ir, "f", signed_edge_expected);
+	expect_function("compare unsigned", unsigned_ir, "f", unsigned_expected);
+	expect_function("compare in a register", register_ir, "f", register_expected);
+}
+
 /* Checks the conversions between 64-bit and narrower integers. */
 static void
 test_text_convert(void)
@@ -1200,6 +1301,34 @@ test_text_symbol(void)
 	expect_function("symbol", ir, "f", expected);
 }
 
+/* Checks a 64-bit load through the address of a symbol: the address is made once for the two words. */
+static void
+test_text_symbol_pair(void)
+{
+	static const char *const ir[] = {
+		"declare object $g",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = load.i64 [$g+4] align 4",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: LIS v3.4, $g+0 pcrel",
+		"1: ADDI v2.4, v3.4, $g+0 pcrel",
+		"1: LOAD v1.4, [v2+4].4",
+		"1: LOAD v0.4, [v2+8].4",
+		"1: MR %r3.4, v1.4",
+		"1: MR %r4.4, v0.4",
+		"1: BLR mask=3",
+		NULL
+	};
+
+	expect_function("symbol pair", ir, "f", expected);
+}
+
 /* Checks the aggregates: an argument copied to a slot of the caller, a small result stored by the pieces its alignment allows, and a parameter copied from the pointer. */
 static void
 test_text_aggregate(void)
@@ -1318,6 +1447,84 @@ test_text_aggregate(void)
 		NULL
 	};
 
+	static const char *const two_ir[] = {
+		"agg A0 size 12 align 4",
+		"declare func $g",
+		"func $f global (i32 v1, i32 v2) -> void {",
+		"b0:",
+		"  call.void $g(blk A0 v1, blk A0 v2)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const two_expected[] = {
+		"0: MR v0.4, %r3.4",
+		"0: MR v1.4, %r4.4",
+		"0: B b1",
+		"1: LOAD v2.4, [v0+0].4",
+		"1: STORE [s0+0].4, v2.4",
+		"1: LOAD v3.4, [v0+4].4",
+		"1: STORE [s0+4].4, v3.4",
+		"1: LOAD v4.4, [v0+8].4",
+		"1: STORE [s0+8].4, v4.4",
+		"1: ADDI v5.4, [s0+0].4",
+		"1: LOAD v6.4, [v1+0].4",
+		"1: STORE [s1+0].4, v6.4",
+		"1: LOAD v7.4, [v1+4].4",
+		"1: STORE [s1+4].4, v7.4",
+		"1: LOAD v8.4, [v1+8].4",
+		"1: STORE [s1+8].4, v8.4",
+		"1: ADDI v9.4, [s1+0].4",
+		"1: MR %r3.4, v5.4",
+		"1: MR %r4.4, v9.4",
+		"1: BL $g+0 call, {gpr=2 fpr=0}",
+		"1: BLR mask=0",
+		NULL
+	};
+	static const char *const tiny_ir[] = {
+		"agg A0 size 3 align 1",
+		"func $f global (i32 v1) -> blk A0 {",
+		"  slot s0 size 3 align 1 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const tiny_expected[] = {
+		"0: MR v0.4, %r3.4",
+		"0: B b1",
+		"1: ADDI v1.4, [s0+0].4",
+		"1: LOAD v2.4, [v1+0].1",
+		"1: RLWINM v3.4, v2.4, $24, mb=0 me=31",
+		"1: LOAD v4.4, [v1+1].1",
+		"1: RLWINM v5.4, v4.4, $16, mb=0 me=31",
+		"1: OR v6.4, v3.4, v5.4",
+		"1: LOAD v7.4, [v1+2].1",
+		"1: RLWINM v8.4, v7.4, $8, mb=0 me=31",
+		"1: OR v9.4, v6.4, v8.4",
+		"1: MR %r3.4, v9.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const constant_ir[] = {
+		"func $f global () -> i64 {",
+		"b0:",
+		"  ret 0x100000002",
+		"}",
+		NULL
+	};
+	static const char *const constant_expected[] = {
+		"0: B b1",
+		"1: LI %r3.4, $1",
+		"1: LI %r4.4, $2",
+		"1: BLR mask=3",
+		NULL
+	};
+
+	expect_function("two aggregate arguments", two_ir, "f", two_expected);
+	expect_function("tiny result", tiny_ir, "f", tiny_expected);
+	expect_function("returned constant", constant_ir, "f", constant_expected);
 	expect_function("aggregate call", call_ir, "f", call_expected);
 	expect_function("aggregate parameter", parameter_ir, "f", parameter_expected);
 	expect_function("small result", small_result_ir, "f", small_result_expected);
@@ -1620,7 +1827,7 @@ test_text_refused(void)
 
 /* The address of the first byte of the machine's memory, and its size. */
 #define GUEST_BASE		0x20000U
-#define GUEST_SIZE		0x10000U
+#define GUEST_SIZE		0x20000U
 
 /* The frame of the function (r1) and the frame of its caller, whose parameter area is 8 bytes above its start. */
 #define FRAME_ADDRESS		0x2a000U
@@ -2288,6 +2495,15 @@ execute_data(
 		guest_write(m, effective_address(m, &inst->op[0]), 8, m->fregs[inst->op[1].u.reg]);
 		break;
 
+	case PPC_LFS:
+		/* The test keeps the four bytes of a single as they are; no arithmetic is done on them. */
+		m->fregs[inst->op[0].u.reg] = guest_read(m, effective_address(m, &inst->op[1]), 4);
+		break;
+
+	case PPC_STFS:
+		guest_write(m, effective_address(m, &inst->op[0]), 4, m->fregs[inst->op[1].u.reg]);
+		break;
+
 	case PPC_CR6_SET:
 		m->cr6 = 1;
 		break;
@@ -2417,7 +2633,8 @@ static const uint64_t edge_values[] = {
 /* The constants an operand of an operation is tried as. */
 static const uint64_t immediate_values[] = {
 	0, 1, 0xff, 0xffff, 0x10000, 0x7fffffffU, 0x80000000U, 0xffffffffU,
-	Q(1, 0), Q(0x12345678U, 0x9abcdef0U), Q(0xffffffffU, 0xfffffffeU), Q(0x80000000U, 0)
+	Q(1, 0), Q(0x12345678U, 0x9abcdef0U), Q(0xffffffffU, 0xfffffffeU), Q(0x80000000U, 0),
+	Q(0x8000, 0), Q(0xffff, 0xffff), Q(0xffff8000U, 0x8000), Q(0x7fff, 0xffffU)
 };
 
 #define IMMEDIATE_COUNT	(sizeof(immediate_values) / sizeof(immediate_values[0]))
@@ -2966,6 +3183,46 @@ run_words(
 	return ((uint64_t)m->regs[PPC_R3] << 32) | m->regs[PPC_R4];
 }
 
+/* Checks the comparison of two constants of 64 bits: both are made in registers. */
+static void
+test_semantic_compare_constants(void)
+{
+	static const uint64_t values[] = { 0, 5, Q(1, 0), Q(0x80000000U, 0), Q(0xffffffffU, 0xffffffffU) };
+	char text[256];
+	char first[40];
+	char second[40];
+	char name[160];
+	struct fixture fx;
+	unsigned condition;
+	unsigned a;
+	unsigned b;
+	uint32_t none[1];
+
+	none[0] = 0;
+	for (condition = 0;
+	     condition < 10;
+	     condition++) {
+		for (a = 0;
+		     a < sizeof(values) / sizeof(values[0]);
+		     a++) {
+			for (b = 0;
+			     b < sizeof(values) / sizeof(values[0]);
+			     b++) {
+				format_constant(first, values[a]);
+				format_constant(second, values[b]);
+				sprintf(text, "func $f global () -> i32 {\nb0:\n  v1 = icmp.%s.i64 %s, %s\n  ret v1\n}\n", condition_texts[condition], first, second);
+				sprintf(name, "compare constants %s %s %s", condition_texts[condition], first, second);
+				if (prepare(&fx, text)) {
+					run_words(&fx, name, none, 0);
+					CHECK_U64(the_machine.regs[PPC_R3], (uint32_t)apply_condition(condition, values[a], values[b]));
+				}
+
+				fixture_close(&fx);
+			}
+		}
+	}
+}
+
 /* Checks the extensions and the truncations between 64-bit values and narrower integers, with random bits above the narrow values. */
 static void
 test_semantic_convert(void)
@@ -3304,6 +3561,125 @@ test_semantic_stack(void)
 	fixture_close(&fx);
 }
 
+/* Checks a very long argument list: a parameter and an argument whose place is past the reach of a 16-bit displacement. */
+static void
+test_semantic_long_list(void)
+{
+	enum { COUNT = 8200 };
+	char *text;
+	char piece[64];
+	struct fixture fx;
+	struct machine *m;
+	uint32_t *stack;
+	unsigned number;
+	uint32_t registers[1];
+
+	m = &the_machine;
+	text = malloc((size_t)COUNT * 40 + 256);
+	stack = malloc(sizeof(uint32_t) * COUNT);
+
+	/* The last parameter is read from 32772(r1 of the caller). */
+	strcpy(text, "func $f global (");
+	for (number = 1;
+	     number <= COUNT;
+	     number++) {
+		sprintf(piece, "%si32 v%u", number == 1 ? "" : ", ", number);
+		strcat(text, piece);
+	}
+
+	sprintf(piece, ") -> i32 {\nb0:\n  ret v%u\n}\n", (unsigned)COUNT);
+	strcat(text, piece);
+	if (prepare(&fx, text)) {
+		machine_start(m, &fx);
+		for (number = 0;
+		     number < COUNT - 8;
+		     number++)
+			stack[number] = 0x50000000U + number;
+
+		machine_arguments(m, NULL, 0, stack, COUNT - 8);
+		if (machine_run(m, "long parameter list") == 0)
+			CHECK_U64(m->regs[PPC_R3], 0x50000000U + COUNT - 9);
+	}
+
+	fixture_close(&fx);
+
+	/* The last argument of a call is stored at 32772(r1). */
+	strcpy(text, "declare func $g\nfunc $f global (i32 v1) -> void {\nb0:\n  call.void $g(");
+	for (number = 1;
+	     number <= COUNT;
+	     number++) {
+		sprintf(piece, "%si32 %u", number == 1 ? "" : ", ", 1000 + number);
+		strcat(text, piece);
+	}
+
+	strcat(text, ")\n  ret\n}\n");
+	if (prepare(&fx, text)) {
+		machine_start(m, &fx);
+		registers[0] = 1;
+		machine_arguments(m, registers, 1, NULL, 0);
+		if (machine_run(m, "long argument list") == 0) {
+			for (number = 0;
+			     number < COUNT - 8;
+			     number++)
+				CHECK_U64(guest_read(m, FRAME_ADDRESS + 8 + 4 * number, 4), 1000 + 9 + number);
+		}
+	}
+
+	fixture_close(&fx);
+	free(text);
+	free(stack);
+}
+
+/* Checks the floating values past f8: parameters read from the stack, arguments stored there, a float on the stack in 4 bytes, and the result in f1. */
+static void
+test_semantic_float_stack(void)
+{
+	static const char text[] =
+		"declare func $g\n"
+		"func $f global (f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f64 v9, f32 v10, f32 v11) -> f64 {\n"
+		"b0:\n"
+		"  call.void $g(f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f64 v9, f32 v10, f32 v11)\n"
+		"  ret v9\n"
+		"}\n";
+	struct fixture fx;
+	struct machine *m;
+	uint32_t stack[4];
+	unsigned number;
+
+	if (!prepare(&fx, text)) {
+		fixture_close(&fx);
+		return;
+	}
+
+	m = &the_machine;
+	machine_start(m, &fx);
+	for (number = 0;
+	     number < 8;
+	     number++)
+		m->fregs[PPC_F1 + number] = Q(0x3ff00000U + number, 0x01010101U * number);
+
+	stack[0] = 0x40240000U;
+	stack[1] = 0x12345678U;
+	stack[2] = 0x41200000U;
+	stack[3] = 0x42280000U;
+	machine_arguments(m, NULL, 0, stack, 4);
+	if (machine_run(m, "float stack") == 0) {
+		CHECK_U64(m->call_count, 1);
+		for (number = 0;
+		     number < 8;
+		     number++)
+			CHECK_U64(m->calls[0].fpr[number], Q(0x3ff00000U + number, 0x01010101U * number));
+
+		CHECK_U64(m->calls[0].stack[0], 0x40240000U);
+		CHECK_U64(m->calls[0].stack[1], 0x12345678U);
+		CHECK_U64(m->calls[0].stack[2], 0x41200000U);
+		CHECK_U64(m->calls[0].stack[3], 0x42280000U);
+		CHECK_U64(m->fregs[PPC_F1], Q(0x40240000U, 0x12345678U));
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks cr6: set when a floating register carries an argument of a variable argument call, cleared when none does, and the floating argument itself. */
 static void
 test_semantic_call_variadic(void)
@@ -3514,6 +3890,20 @@ test_semantic_vaarg(void)
 		"}",
 		NULL
 	};
+	static const char *const named_float[] = {
+		"func $f global (i32 v1, f64 v2, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v3 = slotaddr s0",
+		"  vastart [v3]",
+		"  v4 = vaarg.f64 [v3]",
+		"  v5 = vaarg.f64 [v3]",
+		"  store.f64 [v1+0], v4 align 8",
+		"  store.f64 [v1+8], v5 align 8",
+		"  ret",
+		"}",
+		NULL
+	};
 	static const char *const aggregate[] = {
 		"agg A0 size 12 align 4",
 		"func $f global (i32 v1, ...) -> void {",
@@ -3621,6 +4011,22 @@ test_semantic_vaarg(void)
 
 	fixture_close(&fx);
 
+	/* A named double takes f1, so the first double fetched is f2. */
+	if (prepare_lines(&fx, named_float)) {
+		machine_start(m, &fx);
+		registers[0] = out;
+		machine_arguments(m, registers, 1, NULL, 0);
+		m->fregs[PPC_F1] = Q(0x3ff00000U, 1);
+		m->fregs[PPC_F2] = Q(0x40000000U, 2);
+		m->fregs[PPC_F3] = Q(0x40080000U, 3);
+		if (machine_run(m, "vaarg named float") == 0) {
+			CHECK_U64(guest_read(m, out + 0, 8), Q(0x40000000U, 2));
+			CHECK_U64(guest_read(m, out + 8, 8), Q(0x40080000U, 3));
+		}
+	}
+
+	fixture_close(&fx);
+
 	/* An aggregate is passed by the address of a copy, which is copied to the destination. */
 	if (prepare_lines(&fx, aggregate)) {
 		machine_start(m, &fx);
@@ -3679,6 +4085,50 @@ test_semantic_aggregate(void)
 	uint32_t copy;
 
 	m = &the_machine;
+
+	/* The slot of the copy of an aggregate is aligned to a word whatever the aggregate's own alignment. */
+	if (prepare(&fx, "agg A0 size 5 align 1\ndeclare func $g\nfunc $f global (i32 v1) -> void {\nb0:\n  call.blk $g() ret A0 [v1]\n  ret\n}\n")) {
+		CHECK_U64(cg_slot_count(&fx.func), 0);
+	}
+
+	fixture_close(&fx);
+	if (prepare(&fx, "agg A0 size 5 align 1\ndeclare func $g\nfunc $f global (i32 v1) -> void {\nb0:\n  call.void $g(blk A0 v1)\n  ret\n}\n")) {
+		CHECK_U64(cg_slot_count(&fx.func), 1);
+		CHECK(cg_slot_at(&fx.func, 0)->align >= 4);
+		CHECK_U64(cg_slot_at(&fx.func, 0)->size, 5);
+	}
+
+	fixture_close(&fx);
+	if (prepare(&fx, "agg A0 size 6 align 2\ndeclare func $g\nfunc $f global (i32 v1) -> void {\nb0:\n  call.void $g(blk A0 v1)\n  ret\n}\n")) {
+		CHECK_U64(cg_slot_count(&fx.func), 1);
+		CHECK(cg_slot_at(&fx.func, 0)->align >= 4);
+	}
+
+	fixture_close(&fx);
+
+	/* A large result is written by the callee into the buffer whose address is the first argument; the caller stores nothing there. */
+	if (prepare(&fx, "agg A0 size 12 align 4\ndeclare func $g\nfunc $f global (i32 v1) -> void {\nb0:\n  call.blk $g() ret A0 [v1]\n  ret\n}\n")) {
+		machine_start(m, &fx);
+		for (byte = 0;
+		     byte < 16;
+		     byte++)
+			guest_write(m, 0x25000U + byte, 1, 0xaaU);
+
+		registers[0] = 0x25000U;
+		machine_arguments(m, registers, 1, NULL, 0);
+		m->result_high = 0x01020304U;
+		m->result_low = 0x05060708U;
+		if (machine_run(m, "large result of a call") == 0) {
+			CHECK_U64(m->call_count, 1);
+			CHECK_U64(m->calls[0].gpr[0], 0x25000U);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x25000U + byte, 1), 0xaaU);
+		}
+	}
+
+	fixture_close(&fx);
 
 	/* An aggregate argument is copied to a slot, and the callee gets its address. */
 	for (size = 12; size <= 40; size += 28) {
@@ -3844,6 +4294,7 @@ main(void)
 	test_text_shifts();
 	test_text_compare_branch();
 	test_text_compare_value();
+	test_text_compare_constants();
 	test_text_convert();
 	test_text_pair_memory();
 	test_text_folded_slot();
@@ -3853,6 +4304,7 @@ main(void)
 	test_text_float();
 	test_text_call_indirect();
 	test_text_symbol();
+	test_text_symbol_pair();
 	test_text_aggregate();
 	test_text_variadic();
 	test_text_pair_switch();
@@ -3865,6 +4317,7 @@ main(void)
 	test_semantic_unary();
 	test_semantic_shifts();
 	test_semantic_compare();
+	test_semantic_compare_constants();
 	test_semantic_convert();
 	test_semantic_memory();
 	test_semantic_constant();
@@ -3872,6 +4325,8 @@ main(void)
 	test_semantic_symbol();
 	test_semantic_call();
 	test_semantic_stack();
+	test_semantic_long_list();
+	test_semantic_float_stack();
 	test_semantic_call_variadic();
 	test_semantic_call_widening();
 	test_semantic_vaarg();

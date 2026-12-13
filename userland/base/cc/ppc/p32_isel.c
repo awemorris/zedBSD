@@ -180,9 +180,7 @@ const struct cg_target_ops p32_cg_target_ops_pic = {
 struct p32_isel {
 	struct ppc_isel base;
 	ir_vreg spare_base;		/* the first stand-in register */
-	uint32_t ir_slot_count;		/* the function's own slots; the slots of copied aggregate arguments follow */
-	uint32_t extra_slot_total;	/* how many copied aggregate arguments the function's calls make */
-	uint32_t extra_slot_used;	/* how many of them have their slot */
+	uint32_t ir_slot_count;		/* the function's own slots; the slot of the aggregate argument being copied follows */
 	int32_t save_slot;		/* the slot that holds r3..r10 and f1..f8 of a variable argument function, or -1 */
 	struct ir_inst folded_slot;	/* the stand-in for a slot address bound to the destination stand-in */
 };
@@ -224,6 +222,7 @@ static uint32_t p32_new_block(struct ppc_isel *isel);
 static uint32_t p32_ir_block(const struct ppc_isel *isel, uint32_t block);
 static int64_t p32_sext32(uint32_t value);
 static void p32_move(struct ppc_isel *isel, cg_reg dest, cg_reg source);
+static struct cg_operand p32_stack_memory(struct ppc_isel *isel, cg_reg base, int64_t offset, unsigned size);
 static void p32_load_small(struct ppc_isel *isel, cg_reg dest, int64_t value);
 static void p32_add_constant(struct ppc_isel *isel, cg_reg dest, cg_reg source, int64_t value);
 static void p32_branch(struct ppc_isel *isel, enum ppc_cond condition, uint32_t block);
@@ -814,6 +813,34 @@ p32_move(
 	p32_emit2(isel, PPC_MR, p32_reg(dest), p32_reg(source));
 }
 
+/*
+ * Returns the memory operand of size bytes at base plus offset.
+ *
+ * The displacement of a load or a store is 16 signed bits, so a place that is
+ * farther (a parameter far into a very long argument list) is reached through
+ * a register that holds the sum.
+ */
+static struct cg_operand
+p32_stack_memory(
+	struct ppc_isel *isel,
+	cg_reg base,
+	int64_t offset,
+	unsigned size)
+{
+	cg_reg sum;
+
+	/* A place the displacement reaches. */
+	if (offset >= -32768 && offset + (int64_t)size - 1 <= 32767)
+		return cg_opd_mem(base, CG_REG_NONE, 1, offset, size);
+
+	/* Any other is the sum in a register. */
+	sum = p32_new_gpr(isel);
+	p32_add_constant(isel, sum, base, offset);
+
+	/* Succeeded: the memory operand on the sum. */
+	return cg_opd_mem(sum, CG_REG_NONE, 1, 0, size);
+}
+
 /* Loads a value of 16 signed bits. */
 static void
 p32_load_small(
@@ -1226,9 +1253,6 @@ p32_count_uses(
 					p32_note_use(isel->use_count, &inst->call->args[number].value);
 					if (inst->call->args[number].value.kind == IR_OPD_VREG)
 						bad_use[inst->call->args[number].value.u.vreg]++;
-
-					if (inst->call->args[number].type == IR_BLK)
-						state->extra_slot_total++;
 				}
 			}
 
@@ -1272,7 +1296,7 @@ p32_map_registers(
 
 	/* Makes the maps; a register that lives in a pair has no entry in the register map. */
 	isel->vreg_map = zc_arena_alloc(isel->arena, ((size_t)func->vreg_count + 1 + P32_SPARE_COUNT) * sizeof(cg_reg), sizeof(cg_reg));
-	isel->slot_map = zc_arena_alloc(isel->arena, ((size_t)state->ir_slot_count + state->extra_slot_total + 1) * sizeof(int32_t), sizeof(int32_t));
+	isel->slot_map = zc_arena_alloc(isel->arena, ((size_t)state->ir_slot_count + 1) * sizeof(int32_t), sizeof(int32_t));
 
 	/* Gives the 64-bit values their two halves. */
 	cg_pair_map_init(&isel->pairs, isel->out, func, PPC_CLASS_GPR, p32_is_pair);
@@ -1337,6 +1361,7 @@ p32_lower_entry(
 	cg_reg base;
 	cg_reg first;
 	struct cg_pair pair;
+	struct cg_operand memory;
 	struct ir_operand destination;
 	struct ir_operand source;
 	unsigned count;
@@ -1411,9 +1436,10 @@ p32_lower_entry(
 		/* An aggregate comes as a pointer to the caller's copy, which is copied into the slot after all the registers are read. */
 		if (param->type == IR_BLK) {
 			pointers[number] = p32_new_gpr(isel);
-			if (loc->on_stack)
-				p32_emit2(isel, PPC_LOAD, p32_reg(pointers[number]), cg_opd_mem(base, CG_REG_NONE, 1, offset, 4));
-			else
+			if (loc->on_stack) {
+				memory = p32_stack_memory(isel, base, offset, 4);
+				p32_emit2(isel, PPC_LOAD, p32_reg(pointers[number]), memory);
+			} else
 				p32_move(isel, pointers[number], loc->reg);
 
 			continue;
@@ -1423,8 +1449,10 @@ p32_lower_entry(
 		if (param->type == IR_I64) {
 			pair = cg_pair_of(&isel->pairs, param->vreg);
 			if (loc->on_stack) {
-				p32_emit2(isel, PPC_LOAD, p32_reg(pair.high), cg_opd_mem(base, CG_REG_NONE, 1, offset, 4));
-				p32_emit2(isel, PPC_LOAD, p32_reg(pair.low), cg_opd_mem(base, CG_REG_NONE, 1, offset + 4, 4));
+				memory = p32_stack_memory(isel, base, offset, 4);
+				p32_emit2(isel, PPC_LOAD, p32_reg(pair.high), memory);
+				memory = p32_stack_memory(isel, base, offset + 4, 4);
+				p32_emit2(isel, PPC_LOAD, p32_reg(pair.low), memory);
 			} else {
 				p32_move(isel, pair.high, loc->reg);
 				p32_move(isel, pair.low, loc->reg + 1);
@@ -1438,10 +1466,11 @@ p32_lower_entry(
 			size = ir_type_size(param->type);
 			first = isel->vreg_map[param->vreg];
 			if (loc->on_stack) {
+				memory = p32_stack_memory(isel, base, offset, size);
 				if (param->type == IR_F32)
-					p32_emit2(isel, PPC_LFS, cg_opd_reg(first, size), cg_opd_mem(base, CG_REG_NONE, 1, offset, size));
+					p32_emit2(isel, PPC_LFS, cg_opd_reg(first, size), memory);
 				else
-					p32_emit2(isel, PPC_LFD, cg_opd_reg(first, size), cg_opd_mem(base, CG_REG_NONE, 1, offset, size));
+					p32_emit2(isel, PPC_LFD, cg_opd_reg(first, size), memory);
 			} else {
 				p32_emit2(isel, PPC_FMR, cg_opd_reg(first, size), cg_opd_reg(PPC_F0 + loc->reg, size));
 			}
@@ -1451,10 +1480,12 @@ p32_lower_entry(
 
 		/* Any other scalar is one word. */
 		first = isel->vreg_map[param->vreg];
-		if (loc->on_stack)
-			p32_emit2(isel, PPC_LOAD, p32_reg(first), cg_opd_mem(base, CG_REG_NONE, 1, offset, 4));
-		else
+		if (loc->on_stack) {
+			memory = p32_stack_memory(isel, base, offset, 4);
+			p32_emit2(isel, PPC_LOAD, p32_reg(first), memory);
+		} else {
 			p32_move(isel, first, loc->reg);
+		}
 	}
 
 	/* An aggregate parameter is rebuilt in its slot; the caller's copy is not ours to keep. */
@@ -2676,8 +2707,7 @@ p32_prepare_argument(
 			align = 4;
 
 		slot = cg_slot_new(isel->out, arg->agg->size, align);
-		ir_slot = state->ir_slot_count + state->extra_slot_used;
-		state->extra_slot_used++;
+		ir_slot = state->ir_slot_count;
 		isel->slot_map[ir_slot] = (int32_t)slot;
 		destination = p32_bind_slot(state, ir_slot);
 		source = p32_address_operand(state, &arg->value);
@@ -2723,6 +2753,7 @@ p32_place_argument(
 	const struct p32_argument_value *value,
 	int *defined)
 {
+	struct cg_operand memory;
 	int64_t offset;
 	unsigned size;
 
@@ -2732,10 +2763,11 @@ p32_place_argument(
 	if (arg->type == IR_F32 || arg->type == IR_F64) {
 		size = ir_type_size(arg->type);
 		if (loc->on_stack) {
+			memory = p32_stack_memory(isel, PPC_R1, offset, size);
 			if (arg->type == IR_F32)
-				p32_emit2(isel, PPC_STFS, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, offset, size), cg_opd_reg(value->first, size));
+				p32_emit2(isel, PPC_STFS, memory, cg_opd_reg(value->first, size));
 			else
-				p32_emit2(isel, PPC_STFD, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, offset, size), cg_opd_reg(value->first, size));
+				p32_emit2(isel, PPC_STFD, memory, cg_opd_reg(value->first, size));
 		} else {
 			p32_emit2(isel, PPC_FMR, cg_opd_reg(PPC_F0 + loc->reg, size), cg_opd_reg(value->first, size));
 		}
@@ -2746,8 +2778,10 @@ p32_place_argument(
 	/* A 64-bit value is the high word in the lower register or at the lower address. */
 	if (arg->type == IR_I64) {
 		if (loc->on_stack) {
-			p32_emit2(isel, PPC_STORE, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, offset, 4), p32_reg(value->first));
-			p32_emit2(isel, PPC_STORE, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, offset + 4, 4), p32_reg(value->second));
+			memory = p32_stack_memory(isel, PPC_R1, offset, 4);
+			p32_emit2(isel, PPC_STORE, memory, p32_reg(value->first));
+			memory = p32_stack_memory(isel, PPC_R1, offset + 4, 4);
+			p32_emit2(isel, PPC_STORE, memory, p32_reg(value->second));
 		} else {
 			p32_move(isel, loc->reg, value->first);
 			p32_move(isel, loc->reg + 1, value->second);
@@ -2760,7 +2794,8 @@ p32_place_argument(
 
 	/* Any other value, and the address of an aggregate, is one word. */
 	if (loc->on_stack) {
-		p32_emit2(isel, PPC_STORE, cg_opd_mem(PPC_R1, CG_REG_NONE, 1, offset, 4), p32_reg(value->first));
+		memory = p32_stack_memory(isel, PPC_R1, offset, 4);
+		p32_emit2(isel, PPC_STORE, memory, p32_reg(value->first));
 	} else {
 		p32_move(isel, loc->reg, value->first);
 		defined[loc->reg - 3] = 1;
