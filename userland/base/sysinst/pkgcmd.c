@@ -118,6 +118,7 @@ pkgcmd_run(
 	char **argv)
 {
 	struct pkg_conf conf;
+	struct su_prune_options prune;
 	const struct pkg_command *command;
 	size_t index;
 	int difference;
@@ -158,6 +159,16 @@ pkgcmd_run(
 	error = command->run(&conf, argc, argv);
 	if (error != 0)
 		return 1;
+
+	/* What a package change makes obsolete is removed, for the base system's own root only. */
+	if (command->writes) {
+		difference = strcmp(conf.root, su_prune_root());
+		if (difference == 0) {
+			memset(&prune, 0, sizeof(prune));
+			prune.root = su_prune_root();
+			(void)su_prune_obsolete(&prune);
+		}
+	}
 
 	/* Succeeded: the command is done. */
 	return 0;

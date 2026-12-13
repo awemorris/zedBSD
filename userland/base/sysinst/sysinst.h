@@ -58,6 +58,7 @@
 #define SYSINST_MOVED_LIST	"/usr/share/zedbsd/moved-paths"
 #define SYSINST_MOVED_CONFIGS	"/usr/share/zedbsd/moved-configs"
 #define SYSINST_REMOVED_LIST	"/usr/share/zedbsd/removed-files"
+#define SYSINST_OBSOLETE_LIST	"/usr/share/zedbsd/obsolete-files"
 #define SYSINST_MOVED_STAMP	SYSINST_DB_DIR "/moved-paths.sha256"
 
 /* Recorded system version (from /var/db/sysinst/version). */
@@ -120,6 +121,7 @@ void sysinst_usage(void);
 
 /* prune.c */
 int su_prune_moved(const struct su_prune_options *options);
+int su_prune_obsolete(const struct su_prune_options *options);
 int su_prune_main(int argc, char **argv);
 
 /* version.c */
@@ -230,6 +232,7 @@ struct su_upgrade {
 
 int su_base_upgrade(const struct su_upgrade *request);
 int su_base_after(int prune, int packages, int placed, int failed);
+int su_defaults_run(int dry_run, unsigned *installed);
 void su_base_keep_kernel_record(int root_fd);
 int su_kernel_status(void);
 int su_kernel_previous(void);

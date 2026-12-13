@@ -18,6 +18,7 @@
 
 #include "userland/base/common/account.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -36,6 +37,10 @@
 
 /* The suffix of the file a replacement is written to before its rename. */
 #define TARGET_TEMPORARY	".installer-helper"
+
+/* The most the list of the image's packages may hold, and the longest package name. */
+#define TARGET_IMAGE_PACKAGES_MAX	8192U
+#define TARGET_PACKAGE_NAME_MAX	65U
 
 /* The room an edit may add to the text it reads. */
 #define TARGET_EDIT_SLACK	1024U
@@ -880,6 +885,95 @@ target_sshd_set(
 		return error;
 
 	/* Succeeded: sshd refuses root. */
+	return 0;
+}
+
+/*
+ * Records the packages the installed system's image has by default as
+ * handled: the names in its /usr/share/zedbsd/image-packages are written to
+ * /var/db/sysinst/image-packages.done, so that a later upgrade of the root
+ * file system does not put back one the person takes off.  A system with no
+ * list has nothing to record.  A line that is not a package name is left out.
+ * Returns 0 or an errno value.
+ */
+int
+target_image_packages_done(
+	int root)
+{
+	static const char *const directories[] = { "var", "var/db", "var/db/sysinst" };
+	char text[TARGET_IMAGE_PACKAGES_MAX];
+	char done[TARGET_IMAGE_PACKAGES_MAX];
+	struct target_line line;
+	size_t length;
+	size_t offset;
+	size_t used;
+	size_t i;
+	size_t j;
+	int valid;
+	int fd;
+	int error;
+
+	/* The list the image was made with. */
+	error = target_file_read(root, TARGET_IMAGE_PACKAGES, text, sizeof(text), &length);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+
+	/* Each line that is a package name, kept as a line. */
+	used = 0;
+	offset = 0;
+	while (target_next_line(text, length, &offset, &line) == 0) {
+		valid = line.length > 0U && line.length < TARGET_PACKAGE_NAME_MAX;
+		if (valid && (line.text[0] == '-' || line.text[0] == '.'))
+			valid = 0;
+		for (j = 0;
+		     valid && j < line.length;
+		     j++) {
+			if (!isalnum((unsigned char)line.text[j]) && strchr("._+-", line.text[j]) == NULL)
+				valid = 0;
+		}
+		if (!valid)
+			continue;
+		if (used + line.length + 1U > sizeof(done))
+			return EFBIG;
+		memcpy(done + used, line.text, line.length);
+		used += line.length;
+		done[used] = '\n';
+		used++;
+	}
+
+	/* The directory the record is in. */
+	for (i = 0;
+	     i < sizeof(directories) / sizeof(directories[0]);
+	     i++) {
+		error = mkdirat(root, directories[i], 0755);
+		if (error != 0 && errno != EEXIST)
+			return errno;
+	}
+
+	/* The record, written whole under another name and put in its place. */
+	(void)unlinkat(root, TARGET_IMAGE_PACKAGES_DONE ".new", 0);
+	fd = openat(root, TARGET_IMAGE_PACKAGES_DONE ".new", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return errno;
+	error = target_write_all(fd, done, used);
+	if (error == 0 && fsync(fd) != 0)
+		error = errno;
+	if (close(fd) != 0 && error == 0)
+		error = errno;
+	if (error != 0) {
+		(void)unlinkat(root, TARGET_IMAGE_PACKAGES_DONE ".new", 0);
+		return error;
+	}
+	error = renameat(root, TARGET_IMAGE_PACKAGES_DONE ".new", root, TARGET_IMAGE_PACKAGES_DONE);
+	if (error != 0) {
+		error = errno;
+		(void)unlinkat(root, TARGET_IMAGE_PACKAGES_DONE ".new", 0);
+		return error;
+	}
+
+	/* Succeeded: the default packages are recorded. */
 	return 0;
 }
 

@@ -356,7 +356,12 @@ The `settings` step:
 - with OpenSSH, makes every non-comment `PermitRootLogin` line of
   `sshd_config` read `PermitRootLogin no`;
 - records the units and versions in `/var/db/installer/units` and each unit's
-  files in `/var/db/installer/UNIT.files`.
+  files in `/var/db/installer/UNIT.files`;
+- records the packages the image has by default (the names in the new root's
+  `/usr/share/zedbsd/image-packages`) in `/var/db/sysinst/image-packages.done`,
+  so that a later upgrade of the root file system does not put back one that
+  the person takes off. A root with no list has no record, and a failure to
+  write it is only logged.
 
 Settings of the running system are not copied to the target.
 
