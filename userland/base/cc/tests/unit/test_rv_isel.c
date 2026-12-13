@@ -3763,7 +3763,30 @@ test_rv_operand_info_every_opcode(void)
 	CHECK_U64(list_has(info.implicit_defs, RV_F10), 1);
 	CHECK_U64(list_has(info.implicit_defs, RV_F11), 1);
 
+	/* The general-dynamic thread-local sequence is a call: the same caller-saved registers are destroyed, it reads nothing and writes the result registers. */
+	memset(&inst, 0, sizeof(inst));
+	inst.opcode = RV_TLS_GD;
+	inst.operand_count = 1;
+	inst.op[0] = cg_opd_sym(3, 0, CG_REF_TLS_GD);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(list_length(info.implicit_uses), 0);
+	CHECK_U64(list_length(info.clobbers), 36);
+	for (number = 0;
+	     number < 36;
+	     number++)
+		CHECK_U64(list_has(info.clobbers, expected_clobbers[number]), 1);
+
+	CHECK_U64(list_length(info.implicit_defs), 4);
+	CHECK_U64(list_has(info.implicit_defs, RV_X10), 1);
+	CHECK_U64(list_has(info.implicit_defs, RV_X11), 1);
+	CHECK_U64(list_has(info.implicit_defs, RV_F10), 1);
+	CHECK_U64(list_has(info.implicit_defs, RV_F11), 1);
+
 	/* A call with integer registers only, or with floating registers only, reads just those. */
+	memset(&inst, 0, sizeof(inst));
+	inst.opcode = RV_CALL;
+	inst.operand_count = 2;
+	inst.op[0] = cg_opd_sym(3, 0, CG_REF_CALL);
 	inst.op[1] = cg_opd_imm(3, 8);
 	ask_operand_info(&inst, &info);
 	CHECK_U64(list_length(info.implicit_uses), 3);

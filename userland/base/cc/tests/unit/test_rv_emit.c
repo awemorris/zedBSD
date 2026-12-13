@@ -2327,6 +2327,19 @@ stop_swap_address_immediate(void)
 	write_body(&fx, &actual);
 }
 
+/* The body of a case that must stop: a compare-and-swap whose old value is not a register. */
+static void
+stop_swap_result_immediate(void)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+
+	/* The old value's register is missing. */
+	fixture_open(&fx);
+	add4(fx.block, RV_CAS, imm(1), reg(TX_A1), reg(TX_A2), reg(TX_A3));
+	write_body(&fx, &actual);
+}
+
 /* The body of a case that must stop: a compare-and-swap whose expected value is not a register. */
 static void
 stop_swap_expected_immediate(void)
@@ -2390,6 +2403,7 @@ test_rv_emit_refusals(void)
 	expect_stop("atomic with an immediate address", stop_atomic_address_immediate);
 	expect_stop("atomic with an immediate value", stop_atomic_value_immediate);
 	expect_stop("atomic with a register ordering", stop_atomic_ordering_register);
+	expect_stop("swap with an immediate old value", stop_swap_result_immediate);
 	expect_stop("swap with an immediate address", stop_swap_address_immediate);
 	expect_stop("swap with an immediate expected value", stop_swap_expected_immediate);
 	expect_stop("swap with an immediate new value", stop_swap_new_immediate);
