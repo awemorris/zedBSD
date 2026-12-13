@@ -224,13 +224,11 @@ m68k_aggregate_is_one_float(
 	if ((agg->flags & IR_AGG_UNION) != 0)
 		return 0;
 
-	/* It must be exactly one scalar at the start. */
+	/* It must be exactly one scalar. */
 	if (agg->leaf_count != 1 || agg->leaves == NULL)
 		return 0;
-	if (agg->leaves[0].offset != 0)
-		return 0;
 
-	/* A float and a double are the cases, and the struct must not be larger than the scalar. */
+	/* A float and a double are the cases, and the struct must not be larger than the scalar (so the scalar is at offset 0). */
 	if (agg->leaves[0].type == IR_F32 && agg->size == 4)
 		return 1;
 	if (agg->leaves[0].type == IR_F64 && agg->size == 8)

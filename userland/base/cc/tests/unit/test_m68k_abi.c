@@ -417,6 +417,7 @@ test_aggregate_results(void)
 		{"union float hard", 4, 2, IR_AGG_UNION, 1, leaf_float, 0, 1, 0, 0},
 		{"union double hard", 8, 2, IR_AGG_UNION, 1, leaf_double, 0, 2, 0, 0},
 		{"float padded to 8 hard", 8, 8, 0, 1, leaf_float, 0, 2, 0, 0},
+		{"double padded to 16 hard", 16, 8, 0, 1, leaf_double, 0, 0, 0, 1},
 		{"two floats hard", 8, 2, 0, 2, leaf_two_floats, 0, 2, 0, 0},
 		{"float and char hard", 6, 2, 0, 2, leaf_float_char, 0, 0, 0, 1},
 		{"one int hard", 4, 2, 0, 1, leaf_int, 0, 1, 0, 0},
