@@ -21,6 +21,7 @@
 #include "lib/zc_obj.h"
 
 static void init_section(struct zc_obj_section *section, const char *name, uint32_t type, uint64_t flags, uint64_t align, uint64_t entry_size);
+static int form_is_32(const struct zc_elf_form *form);
 
 /*
  * Initializes an empty object for target (NULL until zc_elf_read fills it).
@@ -504,10 +505,9 @@ zc_elf_form_of(
 	const struct zc_target *target,
 	struct zc_elf_form *form)
 {
-	ZC_UNUSED_PARAMETER(target);
-	ZC_UNUSED_PARAMETER(form);
-
-	ZC_STUB();
+	/* The target's table fixes both. */
+	form->elf_class = target->elf_class;
+	form->big_endian = target->big_endian;
 }
 
 /*
@@ -517,10 +517,13 @@ unsigned
 zc_elf_ehdr_size(
 	const struct zc_elf_form *form)
 {
-	ZC_UNUSED_PARAMETER(form);
+	int is_32;
 
-	ZC_STUB();
-	return 0;
+	/* Picks the 32-bit or the 64-bit size. */
+	is_32 = form_is_32(form);
+	if (is_32)
+		return ZC_EHDR32_SIZE;
+	return ZC_EHDR_SIZE;
 }
 
 /*
@@ -530,10 +533,13 @@ unsigned
 zc_elf_shdr_size(
 	const struct zc_elf_form *form)
 {
-	ZC_UNUSED_PARAMETER(form);
+	int is_32;
 
-	ZC_STUB();
-	return 0;
+	/* Picks the 32-bit or the 64-bit size. */
+	is_32 = form_is_32(form);
+	if (is_32)
+		return ZC_SHDR32_SIZE;
+	return ZC_SHDR_SIZE;
 }
 
 /*
@@ -543,10 +549,13 @@ unsigned
 zc_elf_phdr_size(
 	const struct zc_elf_form *form)
 {
-	ZC_UNUSED_PARAMETER(form);
+	int is_32;
 
-	ZC_STUB();
-	return 0;
+	/* Picks the 32-bit or the 64-bit size. */
+	is_32 = form_is_32(form);
+	if (is_32)
+		return ZC_PHDR32_SIZE;
+	return ZC_PHDR_SIZE;
 }
 
 /*
@@ -556,10 +565,13 @@ unsigned
 zc_elf_sym_size(
 	const struct zc_elf_form *form)
 {
-	ZC_UNUSED_PARAMETER(form);
+	int is_32;
 
-	ZC_STUB();
-	return 0;
+	/* Picks the 32-bit or the 64-bit size. */
+	is_32 = form_is_32(form);
+	if (is_32)
+		return ZC_SYM32_SIZE;
+	return ZC_SYM_SIZE;
 }
 
 /*
@@ -570,11 +582,20 @@ zc_elf_rel_size(
 	const struct zc_elf_form *form,
 	int with_addend)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(with_addend);
+	int is_32;
 
-	ZC_STUB();
-	return 0;
+	/* ELF32: Rel is two words, Rela three. */
+	is_32 = form_is_32(form);
+	if (is_32) {
+		if (with_addend)
+			return ZC_RELA32_SIZE;
+		return ZC_REL32_SIZE;
+	}
+
+	/* ELF64: Rel is two doublewords, Rela three. */
+	if (with_addend)
+		return ZC_RELA_SIZE;
+	return ZC_REL64_SIZE;
 }
 
 /*
@@ -584,10 +605,13 @@ unsigned
 zc_elf_dyn_size(
 	const struct zc_elf_form *form)
 {
-	ZC_UNUSED_PARAMETER(form);
+	int is_32;
 
-	ZC_STUB();
-	return 0;
+	/* Picks the 32-bit or the 64-bit size. */
+	is_32 = form_is_32(form);
+	if (is_32)
+		return ZC_DYN32_SIZE;
+	return ZC_DYN_SIZE;
 }
 
 /*
@@ -599,11 +623,49 @@ zc_elf_get_ehdr_form(
 	const unsigned char *bytes,
 	struct zc_elf_ehdr *ehdr)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(ehdr);
+	int big;
+	int is_32;
 
-	ZC_STUB();
+	/* ELF64 little endian is the existing reader. */
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+	if (!is_32 && !big) {
+		zc_elf_get_ehdr(bytes, ehdr);
+		return;
+	}
+
+	/* The identification bytes are copied as they are. */
+	memcpy(ehdr->ident, bytes, ZC_EI_NIDENT);
+	ehdr->type = (uint16_t)zc_get_endian(bytes + 16, 2, big);
+	ehdr->machine = (uint16_t)zc_get_endian(bytes + 18, 2, big);
+	ehdr->version = (uint32_t)zc_get_endian(bytes + 20, 4, big);
+
+	/* ELF32: the address and offset fields are words and the rest follows without padding. */
+	if (is_32) {
+		ehdr->entry = zc_get_endian(bytes + 24, 4, big);
+		ehdr->phoff = zc_get_endian(bytes + 28, 4, big);
+		ehdr->shoff = zc_get_endian(bytes + 32, 4, big);
+		ehdr->flags = (uint32_t)zc_get_endian(bytes + 36, 4, big);
+		ehdr->ehsize = (uint16_t)zc_get_endian(bytes + 40, 2, big);
+		ehdr->phentsize = (uint16_t)zc_get_endian(bytes + 42, 2, big);
+		ehdr->phnum = (uint16_t)zc_get_endian(bytes + 44, 2, big);
+		ehdr->shentsize = (uint16_t)zc_get_endian(bytes + 46, 2, big);
+		ehdr->shnum = (uint16_t)zc_get_endian(bytes + 48, 2, big);
+		ehdr->shstrndx = (uint16_t)zc_get_endian(bytes + 50, 2, big);
+		return;
+	}
+
+	/* ELF64 big endian: the Elf64_Ehdr offsets. */
+	ehdr->entry = zc_get_endian(bytes + 24, 8, big);
+	ehdr->phoff = zc_get_endian(bytes + 32, 8, big);
+	ehdr->shoff = zc_get_endian(bytes + 40, 8, big);
+	ehdr->flags = (uint32_t)zc_get_endian(bytes + 48, 4, big);
+	ehdr->ehsize = (uint16_t)zc_get_endian(bytes + 52, 2, big);
+	ehdr->phentsize = (uint16_t)zc_get_endian(bytes + 54, 2, big);
+	ehdr->phnum = (uint16_t)zc_get_endian(bytes + 56, 2, big);
+	ehdr->shentsize = (uint16_t)zc_get_endian(bytes + 58, 2, big);
+	ehdr->shnum = (uint16_t)zc_get_endian(bytes + 60, 2, big);
+	ehdr->shstrndx = (uint16_t)zc_get_endian(bytes + 62, 2, big);
 }
 
 /*
@@ -615,11 +677,49 @@ zc_elf_put_ehdr_form(
 	unsigned char *bytes,
 	const struct zc_elf_ehdr *ehdr)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(ehdr);
+	int big;
+	int is_32;
 
-	ZC_STUB();
+	/* ELF64 little endian is the existing writer. */
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+	if (!is_32 && !big) {
+		zc_elf_put_ehdr(bytes, ehdr);
+		return;
+	}
+
+	/* The identification bytes are copied as they are. */
+	memcpy(bytes, ehdr->ident, ZC_EI_NIDENT);
+	zc_put_endian(bytes + 16, ehdr->type, 2, big);
+	zc_put_endian(bytes + 18, ehdr->machine, 2, big);
+	zc_put_endian(bytes + 20, ehdr->version, 4, big);
+
+	/* ELF32: the address and offset fields are words (the caller has checked the range). */
+	if (is_32) {
+		zc_put_endian(bytes + 24, ehdr->entry, 4, big);
+		zc_put_endian(bytes + 28, ehdr->phoff, 4, big);
+		zc_put_endian(bytes + 32, ehdr->shoff, 4, big);
+		zc_put_endian(bytes + 36, ehdr->flags, 4, big);
+		zc_put_endian(bytes + 40, ehdr->ehsize, 2, big);
+		zc_put_endian(bytes + 42, ehdr->phentsize, 2, big);
+		zc_put_endian(bytes + 44, ehdr->phnum, 2, big);
+		zc_put_endian(bytes + 46, ehdr->shentsize, 2, big);
+		zc_put_endian(bytes + 48, ehdr->shnum, 2, big);
+		zc_put_endian(bytes + 50, ehdr->shstrndx, 2, big);
+		return;
+	}
+
+	/* ELF64 big endian: the Elf64_Ehdr offsets. */
+	zc_put_endian(bytes + 24, ehdr->entry, 8, big);
+	zc_put_endian(bytes + 32, ehdr->phoff, 8, big);
+	zc_put_endian(bytes + 40, ehdr->shoff, 8, big);
+	zc_put_endian(bytes + 48, ehdr->flags, 4, big);
+	zc_put_endian(bytes + 52, ehdr->ehsize, 2, big);
+	zc_put_endian(bytes + 54, ehdr->phentsize, 2, big);
+	zc_put_endian(bytes + 56, ehdr->phnum, 2, big);
+	zc_put_endian(bytes + 58, ehdr->shentsize, 2, big);
+	zc_put_endian(bytes + 60, ehdr->shnum, 2, big);
+	zc_put_endian(bytes + 62, ehdr->shstrndx, 2, big);
 }
 
 /*
@@ -631,11 +731,41 @@ zc_elf_get_shdr_form(
 	const unsigned char *bytes,
 	struct zc_elf_shdr *shdr)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(shdr);
+	int big;
+	int is_32;
 
-	ZC_STUB();
+	/* ELF64 little endian is the existing reader. */
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+	if (!is_32 && !big) {
+		zc_elf_get_shdr(bytes, shdr);
+		return;
+	}
+
+	/* ELF32: ten words, in the order of the Elf32_Shdr declaration. */
+	shdr->name = (uint32_t)zc_get_endian(bytes + 0, 4, big);
+	shdr->type = (uint32_t)zc_get_endian(bytes + 4, 4, big);
+	if (is_32) {
+		shdr->flags = zc_get_endian(bytes + 8, 4, big);
+		shdr->addr = zc_get_endian(bytes + 12, 4, big);
+		shdr->offset = zc_get_endian(bytes + 16, 4, big);
+		shdr->size = zc_get_endian(bytes + 20, 4, big);
+		shdr->link = (uint32_t)zc_get_endian(bytes + 24, 4, big);
+		shdr->info = (uint32_t)zc_get_endian(bytes + 28, 4, big);
+		shdr->addralign = zc_get_endian(bytes + 32, 4, big);
+		shdr->entsize = zc_get_endian(bytes + 36, 4, big);
+		return;
+	}
+
+	/* ELF64 big endian: the Elf64_Shdr offsets. */
+	shdr->flags = zc_get_endian(bytes + 8, 8, big);
+	shdr->addr = zc_get_endian(bytes + 16, 8, big);
+	shdr->offset = zc_get_endian(bytes + 24, 8, big);
+	shdr->size = zc_get_endian(bytes + 32, 8, big);
+	shdr->link = (uint32_t)zc_get_endian(bytes + 40, 4, big);
+	shdr->info = (uint32_t)zc_get_endian(bytes + 44, 4, big);
+	shdr->addralign = zc_get_endian(bytes + 48, 8, big);
+	shdr->entsize = zc_get_endian(bytes + 56, 8, big);
 }
 
 /*
@@ -647,11 +777,41 @@ zc_elf_put_shdr_form(
 	unsigned char *bytes,
 	const struct zc_elf_shdr *shdr)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(shdr);
+	int big;
+	int is_32;
 
-	ZC_STUB();
+	/* ELF64 little endian is the existing writer. */
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+	if (!is_32 && !big) {
+		zc_elf_put_shdr(bytes, shdr);
+		return;
+	}
+
+	/* ELF32: ten words, in the order of the Elf32_Shdr declaration. */
+	zc_put_endian(bytes + 0, shdr->name, 4, big);
+	zc_put_endian(bytes + 4, shdr->type, 4, big);
+	if (is_32) {
+		zc_put_endian(bytes + 8, shdr->flags, 4, big);
+		zc_put_endian(bytes + 12, shdr->addr, 4, big);
+		zc_put_endian(bytes + 16, shdr->offset, 4, big);
+		zc_put_endian(bytes + 20, shdr->size, 4, big);
+		zc_put_endian(bytes + 24, shdr->link, 4, big);
+		zc_put_endian(bytes + 28, shdr->info, 4, big);
+		zc_put_endian(bytes + 32, shdr->addralign, 4, big);
+		zc_put_endian(bytes + 36, shdr->entsize, 4, big);
+		return;
+	}
+
+	/* ELF64 big endian: the Elf64_Shdr offsets. */
+	zc_put_endian(bytes + 8, shdr->flags, 8, big);
+	zc_put_endian(bytes + 16, shdr->addr, 8, big);
+	zc_put_endian(bytes + 24, shdr->offset, 8, big);
+	zc_put_endian(bytes + 32, shdr->size, 8, big);
+	zc_put_endian(bytes + 40, shdr->link, 4, big);
+	zc_put_endian(bytes + 44, shdr->info, 4, big);
+	zc_put_endian(bytes + 48, shdr->addralign, 8, big);
+	zc_put_endian(bytes + 56, shdr->entsize, 8, big);
 }
 
 /*
@@ -663,11 +823,38 @@ zc_elf_get_phdr_form(
 	const unsigned char *bytes,
 	struct zc_elf_phdr *phdr)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(phdr);
+	int big;
+	int is_32;
 
-	ZC_STUB();
+	/* ELF64 little endian is the existing reader. */
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+	if (!is_32 && !big) {
+		zc_elf_get_phdr(bytes, phdr);
+		return;
+	}
+	phdr->type = (uint32_t)zc_get_endian(bytes + 0, 4, big);
+
+	/* ELF32: flags come after memsz, unlike ELF64. */
+	if (is_32) {
+		phdr->offset = zc_get_endian(bytes + 4, 4, big);
+		phdr->vaddr = zc_get_endian(bytes + 8, 4, big);
+		phdr->paddr = zc_get_endian(bytes + 12, 4, big);
+		phdr->filesz = zc_get_endian(bytes + 16, 4, big);
+		phdr->memsz = zc_get_endian(bytes + 20, 4, big);
+		phdr->flags = (uint32_t)zc_get_endian(bytes + 24, 4, big);
+		phdr->align = zc_get_endian(bytes + 28, 4, big);
+		return;
+	}
+
+	/* ELF64 big endian: the Elf64_Phdr offsets. */
+	phdr->flags = (uint32_t)zc_get_endian(bytes + 4, 4, big);
+	phdr->offset = zc_get_endian(bytes + 8, 8, big);
+	phdr->vaddr = zc_get_endian(bytes + 16, 8, big);
+	phdr->paddr = zc_get_endian(bytes + 24, 8, big);
+	phdr->filesz = zc_get_endian(bytes + 32, 8, big);
+	phdr->memsz = zc_get_endian(bytes + 40, 8, big);
+	phdr->align = zc_get_endian(bytes + 48, 8, big);
 }
 
 /*
@@ -679,11 +866,38 @@ zc_elf_put_phdr_form(
 	unsigned char *bytes,
 	const struct zc_elf_phdr *phdr)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(phdr);
+	int big;
+	int is_32;
 
-	ZC_STUB();
+	/* ELF64 little endian is the existing writer. */
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+	if (!is_32 && !big) {
+		zc_elf_put_phdr(bytes, phdr);
+		return;
+	}
+	zc_put_endian(bytes + 0, phdr->type, 4, big);
+
+	/* ELF32: flags come after memsz, unlike ELF64. */
+	if (is_32) {
+		zc_put_endian(bytes + 4, phdr->offset, 4, big);
+		zc_put_endian(bytes + 8, phdr->vaddr, 4, big);
+		zc_put_endian(bytes + 12, phdr->paddr, 4, big);
+		zc_put_endian(bytes + 16, phdr->filesz, 4, big);
+		zc_put_endian(bytes + 20, phdr->memsz, 4, big);
+		zc_put_endian(bytes + 24, phdr->flags, 4, big);
+		zc_put_endian(bytes + 28, phdr->align, 4, big);
+		return;
+	}
+
+	/* ELF64 big endian: the Elf64_Phdr offsets. */
+	zc_put_endian(bytes + 4, phdr->flags, 4, big);
+	zc_put_endian(bytes + 8, phdr->offset, 8, big);
+	zc_put_endian(bytes + 16, phdr->vaddr, 8, big);
+	zc_put_endian(bytes + 24, phdr->paddr, 8, big);
+	zc_put_endian(bytes + 32, phdr->filesz, 8, big);
+	zc_put_endian(bytes + 40, phdr->memsz, 8, big);
+	zc_put_endian(bytes + 48, phdr->align, 8, big);
 }
 
 /*
@@ -695,11 +909,34 @@ zc_elf_get_sym_form(
 	const unsigned char *bytes,
 	struct zc_elf_sym *sym)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(sym);
+	int big;
+	int is_32;
 
-	ZC_STUB();
+	/* ELF64 little endian is the existing reader. */
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+	if (!is_32 && !big) {
+		zc_elf_get_sym(bytes, sym);
+		return;
+	}
+	sym->name = (uint32_t)zc_get_endian(bytes + 0, 4, big);
+
+	/* ELF32: value and size come before info, other and shndx, unlike ELF64. */
+	if (is_32) {
+		sym->value = zc_get_endian(bytes + 4, 4, big);
+		sym->size = zc_get_endian(bytes + 8, 4, big);
+		sym->info = bytes[12];
+		sym->other = bytes[13];
+		sym->shndx = (uint16_t)zc_get_endian(bytes + 14, 2, big);
+		return;
+	}
+
+	/* ELF64 big endian: the Elf64_Sym offsets. */
+	sym->info = bytes[4];
+	sym->other = bytes[5];
+	sym->shndx = (uint16_t)zc_get_endian(bytes + 6, 2, big);
+	sym->value = zc_get_endian(bytes + 8, 8, big);
+	sym->size = zc_get_endian(bytes + 16, 8, big);
 }
 
 /*
@@ -711,11 +948,34 @@ zc_elf_put_sym_form(
 	unsigned char *bytes,
 	const struct zc_elf_sym *sym)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(sym);
+	int big;
+	int is_32;
 
-	ZC_STUB();
+	/* ELF64 little endian is the existing writer. */
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+	if (!is_32 && !big) {
+		zc_elf_put_sym(bytes, sym);
+		return;
+	}
+	zc_put_endian(bytes + 0, sym->name, 4, big);
+
+	/* ELF32: value and size come before info, other and shndx, unlike ELF64. */
+	if (is_32) {
+		zc_put_endian(bytes + 4, sym->value, 4, big);
+		zc_put_endian(bytes + 8, sym->size, 4, big);
+		bytes[12] = sym->info;
+		bytes[13] = sym->other;
+		zc_put_endian(bytes + 14, sym->shndx, 2, big);
+		return;
+	}
+
+	/* ELF64 big endian: the Elf64_Sym offsets. */
+	bytes[4] = sym->info;
+	bytes[5] = sym->other;
+	zc_put_endian(bytes + 6, sym->shndx, 2, big);
+	zc_put_endian(bytes + 8, sym->value, 8, big);
+	zc_put_endian(bytes + 16, sym->size, 8, big);
 }
 
 /*
@@ -730,12 +990,36 @@ zc_elf_get_rel_form(
 	int with_addend,
 	struct zc_obj_reloc *reloc)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(with_addend);
-	ZC_UNUSED_PARAMETER(reloc);
+	int big;
+	int is_32;
+	uint64_t info;
+	uint64_t addend;
 
-	ZC_STUB();
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+
+	/* ELF32: r_info = symbol << 8 | type, and the addend is a signed word. */
+	if (is_32) {
+		info = zc_get_endian(bytes + 4, 4, big);
+		reloc->offset = zc_get_endian(bytes + 0, 4, big);
+		reloc->symbol = (uint32_t)(info >> 8);
+		reloc->type = (uint32_t)(info & 0xffU);
+		reloc->addend = 0;
+		if (with_addend) {
+			addend = zc_get_endian(bytes + 8, 4, big);
+			reloc->addend = (int64_t)(int32_t)(uint32_t)addend;
+		}
+		return;
+	}
+
+	/* ELF64: r_info = symbol << 32 | type, and the addend is a signed doubleword. */
+	info = zc_get_endian(bytes + 8, 8, big);
+	reloc->offset = zc_get_endian(bytes + 0, 8, big);
+	reloc->symbol = (uint32_t)(info >> 32);
+	reloc->type = (uint32_t)(info & 0xffffffffU);
+	reloc->addend = 0;
+	if (with_addend)
+		reloc->addend = (int64_t)zc_get_endian(bytes + 16, 8, big);
 }
 
 /*
@@ -748,16 +1032,36 @@ zc_elf_put_rel_form(
 	int with_addend,
 	const struct zc_obj_reloc *reloc)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(with_addend);
-	ZC_UNUSED_PARAMETER(reloc);
+	int big;
+	int is_32;
+	uint64_t info;
 
-	ZC_STUB();
+	is_32 = form_is_32(form);
+	big = form->big_endian;
+
+	/* ELF32: r_info = symbol << 8 | type (the type is one byte; the caller has checked the range). */
+	if (is_32) {
+		info = ((uint64_t)reloc->symbol << 8) | (uint64_t)(reloc->type & 0xffU);
+		zc_put_endian(bytes + 0, reloc->offset, 4, big);
+		zc_put_endian(bytes + 4, info, 4, big);
+		if (with_addend)
+			zc_put_endian(bytes + 8, (uint64_t)reloc->addend, 4, big);
+		return;
+	}
+
+	/* ELF64: r_info = symbol << 32 | type. */
+	info = ((uint64_t)reloc->symbol << 32) | (uint64_t)reloc->type;
+	zc_put_endian(bytes + 0, reloc->offset, 8, big);
+	zc_put_endian(bytes + 8, info, 8, big);
+	if (with_addend)
+		zc_put_endian(bytes + 16, (uint64_t)reloc->addend, 8, big);
 }
 
 /*
  * Reads a dynamic entry's tag (field 0) or value (field 1).
+ *
+ * An ELF32 tag is a signed word and is sign-extended, so that casting the
+ * result to int64_t gives the tag.
  */
 uint64_t
 zc_elf_get_dyn_word(
@@ -765,12 +1069,24 @@ zc_elf_get_dyn_word(
 	const unsigned char *bytes,
 	unsigned field)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(field);
+	uint64_t word;
+	int is_32;
 
-	ZC_STUB();
-	return 0;
+	/* Only the tag and the value exist. */
+	if (field > 1)
+		zc_internal_error(__FILE__, __LINE__, "dynamic entry field out of range");
+
+	/* ELF32: two words; the tag is signed. */
+	is_32 = form_is_32(form);
+	if (is_32) {
+		word = zc_get_endian(bytes + 4 * field, 4, form->big_endian);
+		if (field == 0)
+			word = (uint64_t)(int64_t)(int32_t)(uint32_t)word;
+		return word;
+	}
+
+	/* ELF64: two doublewords. */
+	return zc_get_endian(bytes + 8 * field, 8, form->big_endian);
 }
 
 /*
@@ -783,28 +1099,80 @@ zc_elf_put_dyn(
 	int64_t tag,
 	uint64_t value)
 {
-	ZC_UNUSED_PARAMETER(form);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(tag);
-	ZC_UNUSED_PARAMETER(value);
+	int is_32;
 
-	ZC_STUB();
+	/* ELF32: two words. */
+	is_32 = form_is_32(form);
+	if (is_32) {
+		zc_put_endian(bytes + 0, (uint64_t)tag, 4, form->big_endian);
+		zc_put_endian(bytes + 4, value, 4, form->big_endian);
+		return;
+	}
+
+	/* ELF64: two doublewords. */
+	zc_put_endian(bytes + 0, (uint64_t)tag, 8, form->big_endian);
+	zc_put_endian(bytes + 8, value, 8, form->big_endian);
 }
 
 /*
  * Returns the width in bytes of the field a REL relocation of this machine patches, where its implicit
  * addend is stored; 0 when the type has no field or is unknown.
+ *
+ * Only the Intel386 has REL objects.  A type that patches a word is 4, the 16- and 8-bit types 2 and 1;
+ * the types that only mark an instruction (the TLS call, push and pop markers), COPY, NONE and unknown
+ * numbers have no field.
+ *
+ * Values referenced: [I386ABI] 3.3.1 "Relocation Types", Table 3.6 (Name and Value) and the field and
+ * calculation columns: R_386_32 word32, R_386_PC32 word32, R_386_GOT32, R_386_PLT32, R_386_GOTOFF,
+ * R_386_GOTPC word32; R_386_16 half16 and R_386_8 byte8 with their PC forms.
  */
 unsigned
 zc_elf_rel_field_size(
 	uint16_t machine,
 	uint32_t type)
 {
-	ZC_UNUSED_PARAMETER(machine);
-	ZC_UNUSED_PARAMETER(type);
+	/* Other machines use RELA and keep the addend in the entry. */
+	if (machine != ZC_EM_386)
+		return 0;
 
-	ZC_STUB();
-	return 0;
+	/* The width of the word, half word or byte the type patches. */
+	switch (type) {
+	case ZC_R_386_32:
+	case ZC_R_386_PC32:
+	case ZC_R_386_GOT32:
+	case ZC_R_386_PLT32:
+	case ZC_R_386_GLOB_DAT:
+	case ZC_R_386_JUMP_SLOT:
+	case ZC_R_386_RELATIVE:
+	case ZC_R_386_GOTOFF:
+	case ZC_R_386_GOTPC:
+	case ZC_R_386_TLS_TPOFF:
+	case ZC_R_386_TLS_IE:
+	case ZC_R_386_TLS_GOTIE:
+	case ZC_R_386_TLS_LE:
+	case ZC_R_386_TLS_GD:
+	case ZC_R_386_TLS_LDM:
+	case ZC_R_386_TLS_GD_32:
+	case ZC_R_386_TLS_LDM_32:
+	case ZC_R_386_TLS_LDO_32:
+	case ZC_R_386_TLS_IE_32:
+	case ZC_R_386_TLS_LE_32:
+	case ZC_R_386_TLS_DTPMOD32:
+	case ZC_R_386_TLS_DTPOFF32:
+	case ZC_R_386_TLS_TPOFF32:
+	case ZC_R_386_SIZE32:
+	case ZC_R_386_TLS_GOTDESC:
+	case ZC_R_386_IRELATIVE:
+		return 4;
+	case ZC_R_386_16:
+	case ZC_R_386_PC16:
+		return 2;
+	case ZC_R_386_8:
+	case ZC_R_386_PC8:
+		return 1;
+	default:
+		return 0;
+	}
 }
 
 /*
@@ -815,9 +1183,37 @@ zc_elf_rel_field_signed(
 	uint16_t machine,
 	uint32_t type)
 {
-	ZC_UNUSED_PARAMETER(machine);
-	ZC_UNUSED_PARAMETER(type);
+	/* Other machines use RELA and keep the addend in the entry. */
+	if (machine != ZC_EM_386)
+		return 0;
 
-	ZC_STUB();
+	/* The types whose value is relative to the place or to the GOT's address. */
+	switch (type) {
+	case ZC_R_386_PC32:
+	case ZC_R_386_PLT32:
+	case ZC_R_386_GOTPC:
+	case ZC_R_386_PC16:
+	case ZC_R_386_PC8:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Tells whether the form is ELF32; any class but ELFCLASS32 and ELFCLASS64 is an internal error.
+ */
+static int
+form_is_32(
+	const struct zc_elf_form *form)
+{
+	/* The two classes ELF defines. */
+	if (form->elf_class == ZC_ELFCLASS32)
+		return 1;
+	if (form->elf_class == ZC_ELFCLASS64)
+		return 0;
+
+	/* A form is made from a target's table; anything else is a caller's mistake. */
+	zc_internal_error(__FILE__, __LINE__, "unknown ELF class");
 	return 0;
 }

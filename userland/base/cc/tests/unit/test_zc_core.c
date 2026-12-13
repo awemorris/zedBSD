@@ -413,6 +413,132 @@ test_buf_le(void)
 	zc_buf_free(&buf);
 }
 
+/* Checks the byte-order-selected readers and writers against bytes written out by hand. */
+static void
+test_endian(void)
+{
+	static const unsigned char bytes8[8] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
+	static const unsigned char big8[8] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08 };
+	static const unsigned char little8[8] = { 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01 };
+	static const unsigned sizes[4] = { 1, 2, 4, 8 };
+	struct zc_buf buf;
+	unsigned char out[8];
+	unsigned char guard[16];
+	uint64_t value;
+	uint64_t expected_big;
+	unsigned index;
+	unsigned size;
+	unsigned byte;
+	unsigned long round;
+
+	/* The bytes 01..08 read as the numbers written beside them, in big endian. */
+	CHECK_U64(zc_get_endian(bytes8, 1, 1), 0x01);
+	CHECK_U64(zc_get_endian(bytes8, 2, 1), 0x0102);
+	CHECK_U64(zc_get_endian(bytes8, 4, 1), 0x01020304UL);
+	value = ((uint64_t)0x01020304UL << 32) | (uint64_t)0x05060708UL;
+	CHECK_U64(zc_get_endian(bytes8, 8, 1), value);
+
+	/* The same bytes in little endian are the existing reader's. */
+	CHECK_U64(zc_get_endian(bytes8, 1, 0), 0x01);
+	CHECK_U64(zc_get_endian(bytes8, 2, 0), 0x0201);
+	CHECK_U64(zc_get_endian(bytes8, 4, 0), 0x04030201UL);
+	value = ((uint64_t)0x08070605UL << 32) | (uint64_t)0x04030201UL;
+	CHECK_U64(zc_get_endian(bytes8, 8, 0), value);
+
+	/* Writing 0x0102030405060708 big endian gives the bytes 01..08, narrower widths keep the low bytes. */
+	value = ((uint64_t)0x01020304UL << 32) | (uint64_t)0x05060708UL;
+	memset(out, 0xee, sizeof(out));
+	zc_put_endian(out, value, 8, 1);
+	CHECK_MEM(out, big8, 8);
+	memset(out, 0xee, sizeof(out));
+	zc_put_endian(out, value, 4, 1);
+	CHECK(out[0] == 0x05);
+	CHECK(out[1] == 0x06);
+	CHECK(out[2] == 0x07);
+	CHECK(out[3] == 0x08);
+	CHECK(out[4] == 0xee);
+	memset(out, 0xee, sizeof(out));
+	zc_put_endian(out, value, 2, 1);
+	CHECK(out[0] == 0x07);
+	CHECK(out[1] == 0x08);
+	CHECK(out[2] == 0xee);
+	memset(out, 0xee, sizeof(out));
+	zc_put_endian(out, value, 1, 1);
+	CHECK(out[0] == 0x08);
+	CHECK(out[1] == 0xee);
+
+	/* Little endian gives 08..01. */
+	memset(out, 0xee, sizeof(out));
+	zc_put_endian(out, value, 8, 0);
+	CHECK_MEM(out, little8, 8);
+
+	/* A buffer append and patch in each order. */
+	zc_buf_init(&buf);
+	zc_buf_put_endian(&buf, 0xa1b2c3d4UL, 4, 1);
+	zc_buf_put_endian(&buf, 0xa1b2c3d4UL, 4, 0);
+	CHECK_U64(buf.length, 8);
+	CHECK(buf.data[0] == 0xa1);
+	CHECK(buf.data[1] == 0xb2);
+	CHECK(buf.data[2] == 0xc3);
+	CHECK(buf.data[3] == 0xd4);
+	CHECK(buf.data[4] == 0xd4);
+	CHECK(buf.data[5] == 0xc3);
+	CHECK(buf.data[6] == 0xb2);
+	CHECK(buf.data[7] == 0xa1);
+	zc_buf_patch_endian(&buf, 2, 0xbeef, 2, 1);
+	CHECK(buf.data[1] == 0xb2);
+	CHECK(buf.data[2] == 0xbe);
+	CHECK(buf.data[3] == 0xef);
+	CHECK(buf.data[4] == 0xd4);
+	zc_buf_patch_endian(&buf, 4, 0xbeef, 2, 0);
+	CHECK(buf.data[3] == 0xef);
+	CHECK(buf.data[4] == 0xef);
+	CHECK(buf.data[5] == 0xbe);
+	CHECK(buf.data[6] == 0xb2);
+	CHECK_U64(buf.length, 8);
+	zc_buf_free(&buf);
+
+	/* Reversing: an even count, an odd count, one byte, none. */
+	memcpy(guard, bytes8, 8);
+	zc_bytes_reverse(guard, 8);
+	CHECK_MEM(guard, little8, 8);
+	memcpy(guard, bytes8, 8);
+	zc_bytes_reverse(guard, 5);
+	CHECK(guard[0] == 0x05);
+	CHECK(guard[1] == 0x04);
+	CHECK(guard[2] == 0x03);
+	CHECK(guard[3] == 0x02);
+	CHECK(guard[4] == 0x01);
+	CHECK(guard[5] == 0x06);
+	zc_bytes_reverse(guard, 1);
+	CHECK(guard[0] == 0x05);
+	zc_bytes_reverse(guard, 0);
+	CHECK(guard[0] == 0x05);
+	CHECK(guard[1] == 0x04);
+
+	/* A round trip of random values at each width in each order; the big-endian bytes are the little-endian bytes reversed. */
+	random_seed();
+	for (round = 0; round < 1000; round++) {
+		value = random_next();
+		for (index = 0; index < 4; index++) {
+			size = sizes[index];
+
+			/* The value kept to size bytes. */
+			expected_big = value;
+			if (size < 8)
+				expected_big = value & (((uint64_t)1 << (8 * size)) - 1);
+
+			zc_put_endian(out, value, size, 1);
+			CHECK_U64(zc_get_endian(out, size, 1), expected_big);
+			zc_put_endian(guard, value, size, 0);
+			CHECK_U64(zc_get_endian(guard, size, 0), expected_big);
+			zc_bytes_reverse(guard, size);
+			for (byte = 0; byte < size; byte++)
+				CHECK(out[byte] == guard[byte]);
+		}
+	}
+}
+
 /* Checks buf align. */
 static void
 test_buf_align(void)
@@ -998,6 +1124,7 @@ main(void)
 	test_buf_append_growth();
 	test_buf_printf();
 	test_buf_le();
+	test_endian();
 	test_buf_align();
 	test_vec_push_at();
 	test_hash_insert_order();
