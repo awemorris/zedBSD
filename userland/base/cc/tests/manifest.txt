@@ -295,6 +295,7 @@ tests/unit/test_as_expr.c
 tests/unit/test_as_i386_tree.c
 tests/unit/test_as_lex.c
 tests/unit/test_as_line.c
+tests/unit/test_as_m68k_tree.c
 tests/unit/test_as_main.c
 tests/unit/test_as_pipeline.c
 tests/unit/test_as_sym.c
