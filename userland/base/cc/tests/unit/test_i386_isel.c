@@ -1200,8 +1200,54 @@ test_lower_globals(void)
 		"1: RET mask=1",
 		NULL
 	};
+	static const char *const address_used_twice_ir[] = {
+		"declare func $g",
+		"func $f global () -> i32 {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  store.i32 [v1+0], 5 align 4",
+		"  call.void $g(i32 v1)",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const address_used_twice_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV [v0+0].4, $5",
+		"1: MOV [%esp+0].4, v0.4",
+		"1: CALL $g+0 call, {stack=16}",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const address_defined_twice_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"  slot s0 size 8 align 4 taken",
+		"  slot s1 size 8 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  v2 = slotaddr s1",
+		"  v3 = load.i32 [v2+0] align 4",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const address_defined_twice_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: LEA v1.4, [s0+0].4",
+		"1: LEA v1.4, [s1+0].4",
+		"1: MOV v2.4, [v1+0].4",
+		"1: MOV %eax.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
 
 	expect_function_with("symbols", symbols_ir, "f", 0, 0, symbols_expected);
+	expect_function_with("address used twice", address_used_twice_ir, "f", 0, 0, address_used_twice_expected);
+	expect_function_with("address defined twice", address_defined_twice_ir, "f", 0, 0, address_defined_twice_expected);
 }
 
 /* Checks lower calls: calls: arguments in the outgoing area, a direct call and an indirect one, and the result from eax. */
