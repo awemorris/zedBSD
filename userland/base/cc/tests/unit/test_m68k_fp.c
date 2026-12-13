@@ -121,6 +121,9 @@ print_operand(
 	/* The operation of an arithmetic instruction and the predicate of a branch or a set are names, not plain numbers. */
 	if (operand->kind == CG_OPD_IMM && inst->opcode == M68K_FARITH && position == 0) {
 		zc_buf_puts(out, arith_names[operand->u.imm & 3]);
+		if (operand->size != 4)
+			zc_buf_printf(out, ".%u", operand->size);
+
 		return;
 	}
 
@@ -143,6 +146,10 @@ print_operand(
 
 	case CG_OPD_IMM:
 		zc_buf_printf(out, "$%ld", (long)operand->u.imm);
+
+		/* An immediate is a long unless the instruction says otherwise, and then the width is written. */
+		if (operand->size != 4)
+			zc_buf_printf(out, ".%u", operand->size);
 		break;
 
 	case CG_OPD_MEM:
