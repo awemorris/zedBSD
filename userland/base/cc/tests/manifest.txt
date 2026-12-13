@@ -306,6 +306,7 @@ tests/unit/test_i386_enc.c
 tests/unit/test_i386_reloc.c
 tests/unit/test_ir_core.c
 tests/unit/test_ir_interp.c
+tests/unit/test_ir_lower.c
 tests/unit/test_ir_opt.c
 tests/unit/test_ir_text.c
 tests/unit/test_ir_verify.c
