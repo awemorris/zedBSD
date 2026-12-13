@@ -47,7 +47,8 @@ jobs:
       # The installer's network install takes the system from the release's
       # asset zedbsd-system-x86_64.tar: ustar, not compressed, of what
       # mk/tools/installer-units.py writes (index, boot/ and units/), with the
-      # image's loader, kernel and logo.  The image's root is cut into two
+      # image's loader, kernel and logo; the root's /boot (the image's kernel)
+      # is left to those boot lines.  The image's root is cut into two
       # units: firmware, the files under /lib/firmware and the licences of
       # the firmware packages (their registrations in userland/firmware),
       # which the installer asks the person to agree to or leave out; and
@@ -64,7 +65,7 @@ jobs:
           test -n "$version"
           mtime=$(git log -1 --format=%ct)
           firmware=$(sed -n 's/.*call USERLAND_PACKAGE,\([^,]*\),.*/\1/p' userland/firmware/*/Makefile)
-          (cd "$build/rootfs" && find . -mindepth 1 ! -path ./.stamp \( -type f -o -type l \) \
+          (cd "$build/rootfs" && find . -mindepth 1 ! -path ./.stamp ! -path './boot/*' \( -type f -o -type l \) \
             -printf '%P\tbase\t-\t%y\t%m\n') |
             awk -F '\t' -v OFS='\t' -v names="$firmware" '
               BEGIN { count = split(names, name, " "); for (i = 1; i <= count; i++) licence["usr/share/licenses/" name[i]] = 1 }

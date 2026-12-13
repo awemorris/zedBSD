@@ -43,11 +43,16 @@ configuration file. See the exact
 [parameter contract](../specs/kernel-boot-parameters.md).
 
 UEFI may execute the loader from an ESP while reading configuration and kernel
-from another FAT partition; the amd64 native image does so, with only the loader
-on the ESP and `vmunix`, `zedbsd.cfg` and the logo on a FAT32 partition of the
-Basic Data type labelled `ZEDBSD`. A system the installer installed instead has
-the loader and `zedbsd.cfg` on its ESP and the kernel and logo in `/boot` of its
-UFS root. The FAT the configuration came from is
+from another FAT partition; the amd64 UEFI image does so, with only the loader
+on the ESP and `zedbsd.cfg`, the logo and a copy of the kernel (`vmunix`) on a
+FAT32 partition of the Basic Data type labelled `BOOT`. Its `zedbsd.cfg` starts
+the kernel in `/boot/vmunix` of the image's UFS root
+(`kernel=rootpart:/boot/vmunix`, with `rootpart=PARTUUID=` naming the root), so
+a kernel `sysinst` installs on the stick is the one started; changing the line to
+`kernel=vmunix` starts the FAT's copy, which the stick keeps as it was written.
+The bios and hybrid images start the FAT's `vmunix`. A system the installer
+installed has the loader and `zedbsd.cfg` on its ESP and the kernel and logo in
+`/boot` of its UFS root. The FAT the configuration came from is
 `boot0` and is shown at `/boot/boot0`; the ESP the firmware started the loader
 from is shown at `/boot/efi` (the same mount twice when one partition is both).
 After boot, inspect:
