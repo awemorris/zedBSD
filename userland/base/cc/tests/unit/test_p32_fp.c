@@ -1054,7 +1054,35 @@ test_text_to_float(void)
 		NULL
 	};
 
+	static const char *const byte_ir[] = {
+		"func $f global (i8 v1) -> f32 {",
+		"b0:",
+		"  v2 = sitofp.f32.i8 v1",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const byte_expected[] = {
+		"0: MR v0.4, %r3.4",
+		"0: B b1",
+		"1: EXTSB v2.4, v0.4",
+		"1: LIS v3.4, $17200",
+		"1: STORE [s0+0].4, v3.4",
+		"1: XORIS v4.4, v2.4, $32768",
+		"1: STORE [s0+4].4, v4.4",
+		"1: LFD v5.8, [s0+0].8",
+		"1: LIS v6.4, $-32768",
+		"1: STORE [s0+4].4, v6.4",
+		"1: LFD v7.8, [s0+0].8",
+		"1: FSUB v8.8, v5.8, v7.8",
+		"1: FRSP v1.4, v8.8",
+		"1: FMR %f1.4, v1.4",
+		"1: BLR mask=4",
+		NULL
+	};
+
 	expect_function("signed to double", signed_ir, "f", signed_expected);
+	expect_function("signed byte to float", byte_ir, "f", byte_expected);
 	expect_function("unsigned to float", unsigned_ir, "f", unsigned_expected);
 	expect_function("narrow to double", narrow_ir, "f", narrow_expected);
 }
@@ -1725,6 +1753,7 @@ check_fields(
 	struct machine *m,
 	const struct cg_inst *inst)
 {
+	const struct cg_slot *slot;
 	int64_t value;
 	unsigned position;
 	int is_signed16;
@@ -1795,6 +1824,24 @@ check_fields(
 		if (value < -32768 || value > 32767) {
 			sprintf(m->error, "displacement %ld out of 16 signed bits", (long)value);
 			return -1;
+		}
+	}
+
+	/* An access to a frame slot lies inside the slot, and the slot is aligned for the access. */
+	for (position = 0;
+	     position < inst->operand_count;
+	     position++) {
+		if (inst->op[position].kind == CG_OPD_MEM && inst->op[position].u.mem.slot >= 0) {
+			slot = cg_slot_at(m->func, (uint32_t)inst->op[position].u.mem.slot);
+			if (inst->op[position].u.mem.disp < 0 || (uint64_t)inst->op[position].u.mem.disp + inst->op[position].size > slot->size) {
+				strcpy(m->error, "access outside its slot");
+				return -1;
+			}
+
+			if (slot->align < inst->op[position].size || inst->op[position].u.mem.disp % (int64_t)inst->op[position].size != 0) {
+				strcpy(m->error, "access not aligned in its slot");
+				return -1;
+			}
 		}
 	}
 
@@ -2730,6 +2777,50 @@ test_semantic_compare(void)
 	}
 }
 
+/* Checks a comparison whose result a later block reads while the branch right after it tests another value: it is not fused, and its value must still be made. */
+static void
+test_semantic_compare_other_branch(void)
+{
+	struct fixture fx;
+	uint64_t floating[2];
+	uint32_t general[1];
+	uint32_t general_result;
+	uint64_t floating_result;
+	unsigned first;
+	unsigned second;
+	unsigned flag;
+	double a;
+	double b;
+	uint32_t expected;
+
+	if (prepare(&fx, "func $f global (f64 v1, f64 v2, i32 v3) -> i32 {\nb0:\n  v4 = fcmp.flt.f64 v1, v2\n  cbr v3, b1, b2\nb1:\n  ret v4\nb2:\n  ret 5\n}\n")) {
+		for (first = 0;
+		     first < double_count;
+		     first++) {
+			for (second = 0;
+			     second < double_count;
+			     second += 3) {
+				for (flag = 0;
+				     flag < 2;
+				     flag++) {
+					a = double_of(double_values[first]);
+					b = double_of(double_values[second]);
+					floating[0] = bits_of(a);
+					floating[1] = bits_of(b);
+					general[0] = flag;
+					if (run_with(&fx, "compare other branch", general, 1, floating, 2, &general_result, &floating_result) != 0)
+						break;
+
+					expected = flag ? (uint32_t)(a < b) : 5U;
+					CHECK_U64(general_result, expected);
+				}
+			}
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks that a comparison of words that a branch reads still gives the right branch (the register form and the immediate form). */
 static void
 test_semantic_word_compare_branch(void)
@@ -3136,6 +3227,7 @@ main(void)
 	test_semantic_arith();
 	test_semantic_unary();
 	test_semantic_compare();
+	test_semantic_compare_other_branch();
 	test_semantic_word_compare_branch();
 	test_semantic_to_float();
 	test_semantic_constant_to_float();
