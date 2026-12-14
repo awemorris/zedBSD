@@ -14,7 +14,7 @@
 #define KERN_BOOTLOADER_AMD64_KERNEL_IMAGE_H
 
 /*
- * The kernel is linked at one fixed virtual address (platform/amd64/vmunix.ld)
+ * The kernel is linked at one fixed virtual address (mk/platform-x86_64/vmunix.ld)
  * inside the one-GiB bootstrap window that the loader and the HAL both map at
  * AMD64_KERNEL_LINK_VIRT_BASE.  The physical address it is linked for is only
  * the preferred placement: a loader may put the image at any other physical
@@ -37,10 +37,11 @@
 #define AMD64_KERNEL_LINK_PHYS_START	0x00200000ULL		/* vmunix.ld __kernel_phys_start */
 
 /*
- * Largest image any placement supports: eight 2 MiB W^X leaf tables in
- * src/hal/amd64/space.c.  platform/amd64/vmunix.ld asserts the same literal.
+ * Largest image any placement supports: sixteen 2 MiB W^X leaf tables in
+ * src/hal/x86_64/space.c.  mk/platform-x86_64/vmunix.ld and
+ * mk/platform-intelmid64/vmunix.ld assert the same literal.
  */
-#define AMD64_KERNEL_MAX_BYTES		0x01000000ULL
+#define AMD64_KERNEL_MAX_BYTES		0x02000000ULL
 
 /* The loader maps the placed image with 2 MiB pages in its bootstrap tables. */
 #define AMD64_KERNEL_PHYS_ALIGN		0x00200000ULL
