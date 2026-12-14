@@ -24,6 +24,22 @@ The item lists (every function, utility and header) come from the index
 pages of that edition. The option or margin code of an item is read from the
 synopsis of its reference page.
 
+## Revisions after the survey
+
+The survey was made at commit `a8a987eb1a`. The interfaces that the tree gained or changed afterwards were read again at commit `99462ad4d5`, and the source references (`file:line`) of every row that has one were looked up again in that tree. A row that was revised says so by its Evidence, which now names the check that was run. The other rows are as of the survey commit; the environment variables, the shell, the utilities and the kernel system calls were not read again.
+
+| Area | Rows revised |
+| --- | --- |
+| Formatted input and output | the `printf` family (`%a`, the `L` length for the 64-bit and 113-bit forms of `long double`, `hh`, `h`, `%n`, `%n$`, `*m$`, the `'` flag, `%C`, `%S`), the `scanf` conversions `%C`, `%S`, `m` and `%n$`, `fmemopen`, `open_memstream`, `open_wmemstream` |
+| Numbers and text | `a64l`, `l64a`, `strfmon`, `strfmon_l`, `wordexp`, `wordfree`, the complex functions that the tree defines (`creal`, `cimag`, `conj`, `cproj`, `cabs`, `carg`, `cexp`, `clog`, `cpow`, `csqrt` and their `f` and `l` forms) |
+| Time and accounting | `strptime`, `getdate`, `getdate_err`, `fmtmsg`, `getutxid`, `pututxline`, `getlogin`, `getlogin_r`, `nftw`, `syslog` |
+| Storage and security | `crypt`, `dbm_open`, `dbm_store`, `shm_open`, `shm_unlink` |
+| Limits and environment | `sysconf`, `pathconf`, `fpathconf`, `confstr`, `<limits.h>`, `getenv`, `setenv`, `unsetenv`, `putenv`, `uselocale`, the POSIX locale (`mbrtowc`, `wcrtomb`, `btowc`, `wctob`, `isw*`, `tow*`, `wcwidth`) |
+| Threads | `pthread_mutexattr_getpshared`, `pthread_condattr_getpshared`, `pthread_rwlockattr_getpshared`, `pthread_barrierattr_getpshared` |
+| Headers | the names of `<pthread.h>`, `<signal.h>`, `<stdlib.h>`, `<sys/mman.h>` and `<unistd.h>`, `<stdio.h>`, `<wchar.h>`, `<monetary.h>`, `<wordexp.h>`, `<complex.h>`, `<iso646.h>`, `<tgmath.h>` |
+
+The revised rows were run in host tests (depth `H`): the source files of the C library compiled for the host, renamed, and driven with expected values worked out from the standard (an exact rational computation for the floating-point output). A fake file system or database stands in where a function opens files. **None of these rows was run on a target machine**; where a row says "not run on a target" the gap is that, not a failure. The 113-bit `long double` of arm64 and riscv64 was run on the host only, because the machines at hand are x86_64.
+
 ## Scope
 
 The whole standard: the Base requirements, the X/Open System Interfaces
@@ -145,6 +161,7 @@ therefore lists the items of all stages.
   `<search.h>` functions, `basename`, the formatter behind `printf`, and
   others); the Bessel and `lgamma` functions and the `ilogb` error cases were
   run from the compiled objects of `src/libc/math`.
+- Host tests of the revised rows: see [Revisions after the survey](#revisions-after-the-survey).
 - Guest checks are short and run in QEMU only; they are used where reading
   the source cannot decide. This survey made none.
 

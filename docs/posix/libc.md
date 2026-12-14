@@ -4,7 +4,7 @@ POSIX.1-2024 system interfaces: the C library
 Status: survey (see [the survey overview](README.md) for the columns, status values and depth)
 
 System interfaces that the C library implements without a dedicated system call: strings, stdio, mathematics, locale, wide characters, regular expressions, time conversion, name resolution and the like.
-Source tree compared: the zedBSD tree at commit `a8a987eb1a`. Spec: XSH, the function index of Issue 8.
+Source tree compared: the zedBSD tree at commit `a8a987eb1a` (rows read again since: see [Revisions after the survey](README.md#revisions-after-the-survey)). Spec: XSH, the function index of Issue 8.
 
 ## How the rows were produced
 
@@ -14,10 +14,10 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 
 | Function | Hdr | Code | Status | Depth | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| `CMPLX` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `CMPLXF` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `CMPLXL` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `a64l` | stdlib.h | XSI | partial | H | src/libc/random.c: converts up to six characters into 36 bits; the standard limits the value to 32 bits (`a64l("zzzzzz")` returns 68719476735, 4294967295 expected); run against a reference implementation |
+| `CMPLX` | complex.h | Base | supported | P | defined as a macro in `<complex.h>` |
+| `CMPLXF` | complex.h | Base | supported | P | defined as a macro in `<complex.h>` |
+| `CMPLXL` | complex.h | Base | supported | P | defined as a macro in `<complex.h>` |
+| `a64l` | stdlib.h | XSI | supported | H | `src/libc/random.c:171`: converts up to six characters into a 32-bit value and sign-extends it to `long` (`a64l("zzzzzz")` is -1 where `long` has more than 32 bits); checked in a host test against values computed by hand |
 | `abs` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `acos` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/atrig.c:323`) |
 | `acosf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/atrig.c:438`) |
@@ -26,16 +26,16 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `acoshl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:891`) |
 | `acosl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:778`) |
 | `aligned_alloc` | stdlib.h | Base | supported | P | declared, defined in libc |
-| `alphasort` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6037`) |
-| `asctime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7820`) |
-| `asctime_r` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7782`) |
+| `alphasort` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5517`) |
+| `asctime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7300`) |
+| `asctime_r` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7262`) |
 | `asin` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/atrig.c:266`) |
 | `asinf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/atrig.c:418`) |
 | `asinh` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/hyperbolic.c:221`) |
 | `asinhf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/hyperbolic.c:426`) |
 | `asinhl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:875`) |
 | `asinl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:762`) |
-| `asprintf` | stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
+| `asprintf` | stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
 | `assert` | assert.h | Base | supported | P | defined as a macro in the header |
 | `at_quick_exit` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `atan` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/atrig.c:93`) |
@@ -47,7 +47,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `atanhf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/hyperbolic.c:462`) |
 | `atanhl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:907`) |
 | `atanl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:794`) |
-| `atexit` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/stdlib-extra.c:68`) |
+| `atexit` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/stdlib-extra.c:128`) |
 | `atof` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `atoi` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `atol` | stdlib.h | Base | supported | P | declared, defined in libc |
@@ -84,73 +84,73 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `be16toh` | endian.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:474`) |
 | `be32toh` | endian.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:479`) |
 | `be64toh` | endian.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:484`) |
-| `bind_textdomain_codeset` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:519`) |
-| `bindtextdomain` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:476`) |
+| `bind_textdomain_codeset` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:548`) |
+| `bindtextdomain` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:505`) |
 | `bsearch` | stdlib.h | Base | supported | P | declared, defined in libc |
-| `btowc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1197`) |
+| `btowc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1267`). In the POSIX locale (`MB_CUR_MAX` 1) the values 0 to 0xff are 256 single-byte characters, and the wide character has the value of the byte; a UTF-8 locale has only ASCII as single-byte characters; checked in a host test |
 | `c16rtomb` | uchar.h | Base | supported | P | declared, defined in libc |
 | `c32rtomb` | uchar.h | Base | supported | P | declared, defined in libc |
-| `cabs` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cabsf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cabsl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cacos` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cacosf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cacosh` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cacoshf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cacoshl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cacosl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
+| `cabs` | complex.h | Base | supported | H | `src/libc/math/complex.c:121`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `cabsf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:115`: as `cabs`, in `float` |
+| `cabsl` | complex.h | Base | partial | H | `src/libc/math/complex-long-double.c:116`: narrows the parts to `double`, calls `cabs` and widens the result, so the precision and the range are those of `double` (a value beyond the range of `double` becomes an infinity or zero) |
+| `cacos` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `cacosf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `cacosh` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `cacoshf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `cacoshl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `cacosl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
 | `calloc` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/heap.c:1272`) |
-| `carg` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cargf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cargl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `casin` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `casinf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `casinh` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `casinhf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `casinhl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `casinl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `catan` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `catanf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `catanh` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `catanhf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `catanhl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `catanl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
+| `carg` | complex.h | Base | supported | H | `src/libc/math/complex.c:145`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `cargf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:141`: as `carg`, in `float` |
+| `cargl` | complex.h | Base | partial | H | `src/libc/math/complex-long-double.c:142`: narrows the parts to `double`, calls `carg` and widens the result, so the precision and the range are those of `double` (a value beyond the range of `double` becomes an infinity or zero) |
+| `casin` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `casinf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `casinh` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `casinhf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `casinhl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `casinl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `catan` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `catanf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `catanh` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `catanhf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `catanhl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `catanl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
 | `catclose` | nl_types.h | Base | supported | P | declared, defined in libc (`src/libc/catalog.c:322`) |
 | `catgets` | nl_types.h | Base | supported | P | declared, defined in libc (`src/libc/catalog.c:283`) |
 | `catopen` | nl_types.h | Base | supported | P | declared, defined in libc (`src/libc/catalog.c:225`) |
 | `cbrt` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/cbrt-hypot.c:47`) |
 | `cbrtf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/cbrt-hypot.c:187`) |
 | `cbrtl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:923`) |
-| `ccos` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ccosf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ccosh` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ccoshf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ccoshl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ccosl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
+| `ccos` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ccosf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ccosh` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ccoshf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ccoshl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ccosl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
 | `ceil` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/rounding.c:86`) |
 | `ceilf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:53`) |
 | `ceill` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:371`) |
-| `cexp` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cexpf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cexpl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
+| `cexp` | complex.h | Base | supported | H | `src/libc/math/complex.c:207`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `cexpf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:167`: as `cexp`, in `float` |
+| `cexpl` | complex.h | Base | partial | H | `src/libc/math/complex-long-double.c:168`: narrows the parts to `double`, calls `cexp` and widens the result, so the precision and the range are those of `double` (a value beyond the range of `double` becomes an infinity or zero) |
 | `cfgetispeed` | termios.h | Base | supported | P | declared, defined in libc (`src/libc/termios.c:213`) |
 | `cfgetospeed` | termios.h | Base | supported | P | declared, defined in libc (`src/libc/termios.c:224`) |
 | `cfsetispeed` | termios.h | Base | supported | P | declared, defined in libc (`src/libc/termios.c:235`) |
 | `cfsetospeed` | termios.h | Base | supported | P | declared, defined in libc (`src/libc/termios.c:256`) |
-| `cimag` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cimagf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cimagl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
+| `cimag` | complex.h | Base | supported | H | `src/libc/math/complex.c:80`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `cimagf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:42`: as `cimag`, in `float` |
+| `cimagl` | complex.h | Base | supported | H | `src/libc/math/complex-long-double.c:43`: works on the `long double` parts |
 | `clearerr` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:264`) |
-| `clock` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:8286`); kernel call `times` |
-| `clog` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `clogf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `clogl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `closedir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6179`) |
+| `clock` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7766`); kernel call `times` |
+| `clog` | complex.h | Base | supported | H | `src/libc/math/complex.c:331`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `clogf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:199`: as `clog`, in `float` |
+| `clogl` | complex.h | Base | partial | H | `src/libc/math/complex-long-double.c:200`: narrows the parts to `double`, calls `clog` and widens the result, so the precision and the range are those of `double` (a value beyond the range of `double` becomes an infinity or zero) |
+| `closedir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5659`) |
 | `closelog` | syslog.h | XSI | supported | R | src/libc/syslog.c |
-| `confstr` | unistd.h | Base | partial | R | src/libc/posix.c `confstr_value`: 17 of the 39 `_CS_*` names; the `_CS_POSIX_V7_*` names (obsolescent) and `_CS_V7_ENV` are missing |
-| `conj` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `conjf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `conjl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
+| `confstr` | unistd.h | Base | supported | H | `src/libc/sysconf.c:491`: handles all 33 `_CS_*` names; the names of the compilation environments (`_CS_POSIX_V7_*`, `_CS_POSIX_V8_*`) give the empty string, so `getconf POSIX_V8_THREADS_CFLAGS` (which prints `-pthread`) and `confstr(_CS_POSIX_V8_THREADS_CFLAGS)` (empty) disagree. Checked in a host test |
+| `conj` | complex.h | Base | supported | H | `src/libc/math/complex.c:96`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `conjf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:58`: as `conj`, in `float` |
+| `conjl` | complex.h | Base | supported | H | `src/libc/math/complex-long-double.c:59`: works on the `long double` parts |
 | `copysign` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:138`) |
 | `copysignf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:157`) |
 | `copysignl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:96`) |
@@ -160,34 +160,34 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `coshf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/hyperbolic.c:386`) |
 | `coshl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:843`) |
 | `cosl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:730`) |
-| `cpow` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cpowf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cpowl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cproj` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cprojf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `cprojl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `creal` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `crealf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `creall` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `crypt` | unistd.h | XSI | partial | R | src/libc/crypt.c: only a `$6$` (SHA-512) setting is accepted; the two-character salt that the standard describes fails with `EINVAL`; the first two bytes of the result are `$6`, not the salt |
-| `csin` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `csinf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `csinh` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `csinhf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `csinhl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `csinl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `csqrt` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `csqrtf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `csqrtl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ctan` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ctanf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ctanh` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ctanhf` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ctanhl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
-| `ctanl` | complex.h | Base | missing | P | missing: header `<complex.h>` does not exist |
+| `cpow` | complex.h | Base | supported | H | `src/libc/math/complex.c:584`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `cpowf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:263`: as `cpow`, in `float` |
+| `cpowl` | complex.h | Base | partial | H | `src/libc/math/complex-long-double.c:264`: narrows the parts to `double`, calls `cpow` and widens the result, so the precision and the range are those of `double` (a value beyond the range of `double` becomes an infinity or zero) |
+| `cproj` | complex.h | Base | supported | H | `src/libc/math/complex.c:171`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `cprojf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:84`: as `cproj`, in `float` |
+| `cprojl` | complex.h | Base | supported | H | `src/libc/math/complex-long-double.c:85`: works on the `long double` parts |
+| `creal` | complex.h | Base | supported | H | `src/libc/math/complex.c:64`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `crealf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:26`: as `creal`, in `float` |
+| `creall` | complex.h | Base | supported | H | `src/libc/math/complex-long-double.c:27`: works on the `long double` parts |
+| `crypt` | unistd.h | XSI | supported | H | `src/libc/crypt.c:87`: a setting that begins with `$6$` selects SHA-512 (with `rounds=`); a setting that begins with two characters of `./0-9A-Za-z` selects the traditional DES crypt (the first 8 bytes of the key; the result is the two salt characters and 11 characters); any other setting fails with `EINVAL`. The DES core (src/libc/des.c) is shared with `encrypt` and `setkey`. Checked in a host test against known DES results |
+| `csin` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `csinf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `csinh` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `csinhf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `csinhl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `csinl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `csqrt` | complex.h | Base | supported | H | `src/libc/math/complex.c:443`: checked in a host test against the special values of C17 Annex G and against finite values computed with 300-bit arithmetic |
+| `csqrtf` | complex.h | Base | supported | H | `src/libc/math/complex-float.c:231`: as `csqrt`, in `float` |
+| `csqrtl` | complex.h | Base | partial | H | `src/libc/math/complex-long-double.c:232`: narrows the parts to `double`, calls `csqrt` and widens the result, so the precision and the range are those of `double` (a value beyond the range of `double` becomes an infinity or zero) |
+| `ctan` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ctanf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ctanh` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ctanhf` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ctanhl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
+| `ctanl` | complex.h | Base | partial | P | declared in `<complex.h>`, not defined in the C library: a program that calls it fails to link |
 | `ctermid` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/termios.c:353`) |
-| `ctime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7856`) |
-| `ctime_r` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7837`) |
+| `ctime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7336`) |
+| `ctime_r` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7317`) |
 | `daylight` | time.h | XSI | supported | R | set by `tzset()` |
 | `dbm_clearerr` | ndbm.h | XSI | supported | R | src/libc/ndbm.c |
 | `dbm_close` | ndbm.h | XSI | supported | R | src/libc/ndbm.c |
@@ -196,16 +196,16 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `dbm_fetch` | ndbm.h | XSI | supported | R | src/libc/ndbm.c |
 | `dbm_firstkey` | ndbm.h | XSI | supported | R | src/libc/ndbm.c: iterates in insertion order |
 | `dbm_nextkey` | ndbm.h | XSI | supported | R | src/libc/ndbm.c |
-| `dbm_open` | ndbm.h | XSI | partial | R | src/libc/ndbm.c: the `mode` argument is ignored (files get the default mode); the database is kept whole in memory; the file format is private (`ZDBM`) and not compatible with other implementations; no locking |
-| `dbm_store` | ndbm.h | XSI | partial | R | src/libc/ndbm.c: every store rewrites the whole `.pag` file (O(n) per call); no locking between processes |
-| `dcgettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:873`) |
-| `dcgettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:866`) |
-| `dcngettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:911`) |
-| `dcngettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:903`) |
-| `dgettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:879`) |
-| `dgettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:885`) |
-| `difftime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7770`) |
-| `dirfd` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6249`) |
+| `dbm_open` | ndbm.h | XSI | supported | H | `src/libc/ndbm.c:141`: follows the rules of `open`: `O_RDONLY`, `O_WRONLY` and `O_RDWR` (a write-only database is read too), `O_CREAT` with the mode (the umask applies), `O_EXCL` (a file this call created is removed again when the other one exists), `O_TRUNC`, `O_CLOEXEC`; `O_SYNC` and `O_DSYNC` are not passed to `open`, because every store ends with `fsync`; other flags are ignored. The database is read whole into memory, and the file format is private (`ZDBM`), not compatible with other implementations. A lock between processes is not implemented (the standard says these functions do not protect against access by several users). Run in a host test against a fake file system; not run on a target |
+| `dbm_store` | ndbm.h | XSI | supported | H | `src/libc/ndbm.c:276`: writes the whole database to a temporary file, gives it the mode of the `.pag` file and renames it over `.pag`, so the mode is kept and the owner becomes the last writer; the cost of a store grows with the size of the database. No locking between processes: concurrent writers can lose each other's changes, which the standard allows |
+| `dcgettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:900`) |
+| `dcgettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:893`) |
+| `dcngettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:938`) |
+| `dcngettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:930`) |
+| `dgettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:906`) |
+| `dgettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:912`) |
+| `difftime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7250`) |
+| `dirfd` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5729`) |
 | `dirname` | libgen.h | XSI | supported | H | src/libc/libgen.c: same test as `basename()`; `dirname("//")` returns `/`, which is allowed |
 | `div` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `dladdr` | dlfcn.h | Base | supported | P | declared, defined in libc (`src/libc/dlfcn.c:190`) |
@@ -213,12 +213,12 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `dlerror` | dlfcn.h | Base | supported | P | declared, defined in libc (`src/libc/dlfcn.c:261`) |
 | `dlopen` | dlfcn.h | Base | supported | P | declared, defined in libc (`src/libc/dlfcn.c:38`) |
 | `dlsym` | dlfcn.h | Base | supported | P | declared, defined in libc (`src/libc/dlfcn.c:113`) |
-| `dngettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:919`) |
-| `dngettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:926`) |
-| `dprintf` | stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
+| `dngettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:946`) |
+| `dngettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:953`) |
+| `dprintf` | stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
 | `drand48` | stdlib.h | XSI | supported | H | src/libc/random48.c: identical to a reference LCG over `srand48`, `seed48`, `lcong48` sequences (16 values) |
-| `duplocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:394`) |
-| `encrypt` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/xsi-crypto.c:86`) |
+| `duplocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:429`) |
+| `encrypt` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/xsi-crypto.c:55`) |
 | `endgrent` | grp.h | XSI | supported | R | src/libc/account.c |
 | `endhostent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2074`) |
 | `endnetent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2599`) |
@@ -235,12 +235,12 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `erff` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/erf.c:152`) |
 | `erfl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:956`) |
 | `errno` | errno.h | Base | supported | P | defined as a macro in the header |
-| `execl` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4378`) |
-| `execle` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4397`) |
-| `execlp` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4416`) |
-| `execv` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4325`) |
-| `execvp` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4342`) |
-| `exit` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:8414`) |
+| `execl` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:3894`) |
+| `execle` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:3913`) |
+| `execlp` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:3932`) |
+| `execv` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:3841`) |
+| `execvp` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:3858`) |
+| `exit` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7894`) |
 | `exp` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/exp.c:155`) |
 | `exp2` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/exp.c:205`) |
 | `exp2f` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/exp.c:362`) |
@@ -253,12 +253,12 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `fabs` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:116`) |
 | `fabsf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:127`) |
 | `fabsl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:78`) |
-| `fclose` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6529`) |
+| `fclose` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6009`) |
 | `fdim` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:462`) |
 | `fdimf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:489`) |
 | `fdiml` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:222`) |
-| `fdopen` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6377`) |
-| `fdopendir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5930`) |
+| `fdopen` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5857`) |
+| `fdopendir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5410`) |
 | `feclearexcept` | fenv.h | Base | supported | P | declared, defined in libc (`src/libc/fenv.c:26`) |
 | `fegetenv` | fenv.h | Base | supported | P | declared, defined in libc (`src/libc/fenv.c:35`) |
 | `fegetexceptflag` | fenv.h | Base | supported | P | declared, defined in libc (`src/libc/fenv.c:44`) |
@@ -272,16 +272,16 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `fesetround` | fenv.h | Base | supported | P | declared, defined in libc (`src/libc/fenv.c:103`) |
 | `fetestexcept` | fenv.h | Base | supported | P | declared, defined in libc (`src/libc/fenv.c:112`) |
 | `feupdateenv` | fenv.h | Base | supported | P | declared, defined in libc (`src/libc/fenv.c:121`) |
-| `fflush` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6573`) |
+| `fflush` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6053`) |
 | `ffs` | strings.h | XSI | supported | R | src/libc/string-extra.c |
 | `ffsl` | strings.h | XSI | supported | R | src/libc/string-extra.c |
 | `ffsll` | strings.h | XSI | supported | R | src/libc/string-extra.c |
 | `fgetc` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:227`) |
 | `fgetpos` | stdio.h | Base | supported | P | declared, defined in libc |
-| `fgets` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6851`) |
-| `fgetwc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:366`) |
+| `fgets` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6331`) |
+| `fgetwc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:569`) |
 | `fgetws` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
-| `fileno` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5784`) |
+| `fileno` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5264`) |
 | `flockfile` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:31`) |
 | `floor` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/rounding.c:68`) |
 | `floorf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:37`) |
@@ -292,54 +292,54 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `fmax` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:394`) |
 | `fmaxf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:428`) |
 | `fmaxl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:205`) |
-| `fmemopen` | stdio.h | Base | missing | P | not declared and not defined |
+| `fmemopen` | stdio.h | Base | supported | H | `src/libc/memstream.c:126`: `r`, `w`, `a` with at most one `b` and one `+`; other modes fail with `EINVAL`; a null `buf` allocates `size` bytes; a size of 0 is `EINVAL`; the stream is unbuffered, a write past the buffer fails with `ENOSPC`, and a seek past it fails with `EINVAL`. After a read, a write on an `a+` stream goes to the end, but `ftell` then counts from the earlier position. Checked in a host test (473 checks over the three functions); the target run is not done |
 | `fmin` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:326`) |
 | `fminf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:360`) |
 | `fminl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:188`) |
 | `fmod` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/remainder.c:55`) |
 | `fmodf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:182`) |
 | `fmodl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:499`) |
-| `fmtmsg` | fmtmsg.h | XSI | partial | R | src/libc/fmtmsg.c: when both `MM_PRINT` and `MM_CONSOLE` fail it returns `MM_NOMSG|MM_NOCON` and never `MM_NOTOK`; `MSGVERB` is matched with `strstr` (a keyword inside another word counts); the severity is only the four standard names |
+| `fmtmsg` | fmtmsg.h | XSI | supported | H | `src/libc/fmtmsg.c:84`: returns `MM_OK`, `MM_NOMSG` (only standard error failed), `MM_NOCON` (only the console failed) or `MM_NOTOK` (every requested output failed); `MSGVERB` is read as a colon-separated list of the keywords `label`, `severity`, `text`, `action` and `tag` (an unset, empty or malformed value selects every component); the severities are the four standard names (`MM_NOSEV` and other values have none); the console is `/dev/console`. Checked in a host test with a fake console |
 | `fnmatch` | fnmatch.h | Base | supported | P | declared, defined in libc (`src/libc/fnmatch.c:184`) |
-| `fopen` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6303`) |
-| `fpathconf` | unistd.h | Base | partial | R | same table as `pathconf()`: 10 of the 23 `_PC_*` names |
+| `fopen` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5783`) |
+| `fpathconf` | unistd.h | Base | supported | H | `src/libc/sysconf.c:450`: the same table as `pathconf()` |
 | `fpclassify` | math.h | Base | supported | P | defined as a macro in the header |
-| `fprintf` | stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
+| `fprintf` | stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
 | `fputc` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:219`) |
 | `fputs` | stdio.h | Base | supported | P | declared, defined in libc |
-| `fputwc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:350`) |
+| `fputwc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:553`) |
 | `fputws` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
-| `fread` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6613`) |
+| `fread` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6093`) |
 | `free` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/heap.c:1292`) |
 | `freeaddrinfo` | sys/socket.h, netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:301`) |
-| `freelocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:421`) |
-| `freopen` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7461`) |
+| `freelocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:456`) |
+| `freopen` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6941`) |
 | `frexp` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:614`) |
 | `frexpf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:645`) |
 | `frexpl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:271`) |
-| `fscanf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:261`) |
-| `fseek` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6892`) |
-| `fseeko` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6999`) |
+| `fscanf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:298`) |
+| `fseek` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6372`) |
+| `fseeko` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6479`) |
 | `fsetpos` | stdio.h | Base | supported | P | declared, defined in libc |
-| `ftell` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6963`) |
-| `ftello` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7025`) |
+| `ftell` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6443`) |
+| `ftello` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6505`) |
 | `ftok` | sys/ipc.h | XSI | supported | R | src/libc/xsi-process.c: combines the project byte, the device and the inode |
 | `ftrylockfile` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:63`) |
 | `funlockfile` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:86`) |
-| `fwide` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:336`) |
-| `fwprintf` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
-| `fwrite` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6723`) |
+| `fwide` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:539`) |
+| `fwprintf` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (the wide formats are converted to byte formats first, `src/libc/wide-extra.c`; `%n` counts wide characters, but the stream forms return a byte count and the width and precision of a conversion were not checked against the wide-character rules) |
+| `fwrite` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6203`) |
 | `fwscanf` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
 | `gai_strerror` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:320`) |
 | `getaddrinfo` | sys/socket.h, netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:225`) |
-| `getc` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6801`) |
+| `getc` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6281`) |
 | `getc_unlocked` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:238`) |
 | `getchar` | stdio.h | Base | supported | P | declared, defined in libc |
 | `getchar_unlocked` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:244`) |
-| `getdate` | time.h | XSI | partial | R | src/libc/time-extra.c: `getdate_err` 3 (template file not a regular file) and 8 (invalid input) are never set; fields the template does not give are taken from the current time without the standard's rules for a day name or a time only |
-| `getdate_err` | time.h | XSI | partial | R | src/libc/time-extra.c: the values 3 and 8 are never set (see `getdate()`) |
+| `getdate` | time.h | XSI | supported | H | `src/libc/getdate.c:78`: reads the templates of the file that `DATEMSK` names; sets `getdate_err` 1 to 4 for the file, 7 when no template matches and 8 for an invalid result; 5 (read error) and 6 (memory) are set but a host test could not provoke them. Where the standard is silent, a year alone is January 1 of that year and a day alone is that day of the current month; a blank line of the file is not a template. Checked in a host test |
+| `getdate_err` | time.h | XSI | supported | H | `src/libc/getdate.c:43`: set by `getdate()` (see there) |
 | `getdelim` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/openbsd.c:577`) |
-| `getenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:382`) |
+| `getenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/environment.c:98`) |
 | `getgrent` | grp.h | XSI | supported | R | src/libc/account.c |
 | `getgrgid` | grp.h | Base | supported | P | declared, defined in libc (`src/libc/account.c:282`) |
 | `getgrgid_r` | grp.h | Base | supported | P | declared, defined in libc (`src/libc/account.c:237`) |
@@ -347,16 +347,16 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `getgrnam_r` | grp.h | Base | supported | P | declared, defined in libc (`src/libc/account.c:213`) |
 | `gethostent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2091`) |
 | `gethostid` | unistd.h | XSI | supported | R | src/libc/xsi-process.c: reads `/etc/hostid`, otherwise a hash of the host name |
-| `gethostname` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5207`) |
+| `gethostname` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4687`) |
 | `getline` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/openbsd.c:648`) |
-| `getlocalename_l` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:334`) |
-| `getlogin` | unistd.h | Base | partial | R | src/libc/posix.c returns the constant string `root` and does not consult the controlling terminal or `utmpx` |
-| `getlogin_r` | unistd.h | Base | partial | R | src/libc/posix.c copies the constant string `root` |
+| `getlocalename_l` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:369`) |
+| `getlogin` | unistd.h | Base | supported | H | `src/libc/getlogin.c:45`: the first of the descriptors 0, 1 and 2 that is a terminal gives the line (the part of its `ttyname_r` path after the last slash); the name is the `ut_user` of the last `USER_PROCESS` record of that line in `/var/run/utmp`, read with a descriptor of its own, so the position of `getutxent` is not moved. It fails with `ENOTTY` when none of the three is a terminal and with `ENOENT` when the line has no user; the result is a static string that the next call overwrites (it is not thread-safe, which the standard allows). `login`, `getty`, `sshd` and the desktop session daemon write the records. Checked in a host test with a fake database; not run on a target |
+| `getlogin_r` | unistd.h | Base | supported | H | `src/libc/getlogin.c:69`: the first of the descriptors 0, 1 and 2 that is a terminal gives the line (the part of its `ttyname_r` path after the last slash); the name is the `ut_user` of the last `USER_PROCESS` record of that line in `/var/run/utmp`, read with a descriptor of its own, so the position of `getutxent` is not moved. It fails with `ENOTTY` when none of the three is a terminal and with `ENOENT` when the line has no user; a null buffer is `EINVAL` and a buffer that is too small is `ERANGE`. `login`, `getty`, `sshd` and the desktop session daemon write the records. Checked in a host test with a fake database; not run on a target |
 | `getnameinfo` | sys/socket.h, netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:370`) |
 | `getnetbyaddr` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2632`) |
 | `getnetbyname` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2618`) |
 | `getnetent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2608`) |
-| `getopt` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:271`) |
+| `getopt` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:255`) |
 | `getprotobyname` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2463`) |
 | `getprotobynumber` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2477`) |
 | `getprotoent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2453`) |
@@ -368,18 +368,18 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `getservbyname` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:1786`) |
 | `getservbyport` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:1800`) |
 | `getservent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:1710`) |
-| `getsubopt` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/stdlib-extra.c:508`) |
-| `gettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:891`) |
-| `gettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:897`) |
+| `getsubopt` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/stdlib-extra.c:716`) |
+| `gettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:918`) |
+| `gettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:924`) |
 | `getutxent` | utmpx.h | XSI | supported | R | src/libc/utmpx.c |
-| `getutxid` | utmpx.h | XSI | partial | R | src/libc/utmpx.c: compares only `ut_id` (and the type for `BOOT_TIME`); the standard also matches `OLD_TIME` and `NEW_TIME` by type |
+| `getutxid` | utmpx.h | XSI | supported | H | `src/libc/utmpx.c:156`: reads forward from the current position to the next record that matches the key: a key of type `BOOT_TIME`, `OLD_TIME` or `NEW_TIME` matches a record of the same type, and a key of type `INIT_PROCESS`, `LOGIN_PROCESS`, `USER_PROCESS` or `DEAD_PROCESS` matches a record of one of those four types with the same `ut_id`; any other key matches nothing |
 | `getutxline` | utmpx.h | XSI | supported | R | src/libc/utmpx.c: matches `LOGIN_PROCESS` and `USER_PROCESS` by line |
 | `getwc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
 | `getwchar` | wchar.h | Base | supported | P | declared, defined in libc |
 | `glob` | glob.h | Base | supported | P | declared, defined in libc (`src/libc/openbsd-glob.c:635`) |
 | `globfree` | glob.h | Base | supported | P | declared, defined in libc (`src/libc/openbsd-glob.c:722`) |
-| `gmtime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7565`) |
-| `gmtime_r` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7517`) |
+| `gmtime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7045`) |
+| `gmtime_r` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6997`) |
 | `hcreate` | search.h | XSI | supported | H | src/libc/search.c: enter, find, re-enter (keeps the first datum) and destroy gave the reference result |
 | `hdestroy` | search.h | XSI | supported | H | same test as `hcreate()` |
 | `hsearch` | search.h | XSI | supported | H | same test as `hcreate()` |
@@ -415,19 +415,19 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `initstate` | stdlib.h | XSI | supported | H | src/libc/random.c: a state of 256 bytes gives the reference sequence; a state smaller than 8 bytes fails with `EINVAL` |
 | `insque` | search.h | XSI | supported | H | src/libc/search.c: queue insert and remove gave the reference result |
 | `isalnum` | ctype.h | Base | supported | P | declared, defined in libc |
-| `isalnum_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1827`) |
+| `isalnum_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1928`) |
 | `isalpha` | ctype.h | Base | supported | P | declared, defined in libc |
-| `isalpha_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1845`) |
-| `isatty` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5134`) |
+| `isalpha_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1946`) |
+| `isatty` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4650`) |
 | `isblank` | ctype.h | Base | supported | P | declared, defined in libc |
-| `isblank_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1863`) |
+| `isblank_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1964`) |
 | `iscntrl` | ctype.h | Base | supported | P | declared, defined in libc |
-| `iscntrl_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1881`) |
+| `iscntrl_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1982`) |
 | `isdigit` | ctype.h | Base | supported | P | declared, defined in libc |
-| `isdigit_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1899`) |
+| `isdigit_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2000`) |
 | `isfinite` | math.h | Base | supported | P | defined as a macro in the header |
 | `isgraph` | ctype.h | Base | supported | P | declared, defined in libc |
-| `isgraph_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1917`) |
+| `isgraph_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2018`) |
 | `isgreater` | math.h | Base | supported | P | defined as a macro in the header |
 | `isgreaterequal` | math.h | Base | supported | P | defined as a macro in the header |
 | `isinf` | math.h | Base | supported | P | defined as a macro in the header |
@@ -435,52 +435,52 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `islessequal` | math.h | Base | supported | P | defined as a macro in the header |
 | `islessgreater` | math.h | Base | supported | P | defined as a macro in the header |
 | `islower` | ctype.h | Base | supported | P | declared, defined in libc |
-| `islower_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1935`) |
+| `islower_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2036`) |
 | `isnan` | math.h | Base | supported | P | defined as a macro in the header |
 | `isnormal` | math.h | Base | supported | P | defined as a macro in the header |
 | `isprint` | ctype.h | Base | supported | P | declared, defined in libc |
-| `isprint_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1953`) |
+| `isprint_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2054`) |
 | `ispunct` | ctype.h | Base | supported | P | declared, defined in libc |
-| `ispunct_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1971`) |
+| `ispunct_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2072`) |
 | `isspace` | ctype.h | Base | supported | P | declared, defined in libc |
-| `isspace_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1989`) |
+| `isspace_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2090`) |
 | `isunordered` | math.h | Base | supported | P | defined as a macro in the header |
 | `isupper` | ctype.h | Base | supported | P | declared, defined in libc |
-| `isupper_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2007`) |
-| `iswalnum` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswalnum_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2043`) |
-| `iswalpha` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswalpha_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1359`) |
-| `iswblank` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswblank_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1368`) |
-| `iswcntrl` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswcntrl_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1377`) |
-| `iswctype` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:299`) |
-| `iswctype_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1458`) |
-| `iswdigit` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswdigit_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1386`) |
-| `iswgraph` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswgraph_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1395`) |
-| `iswlower` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswlower_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1404`) |
-| `iswprint` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswprint_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1413`) |
-| `iswpunct` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswpunct_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1422`) |
-| `iswspace` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswspace_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1431`) |
-| `iswupper` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswupper_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1440`) |
-| `iswxdigit` | wctype.h | Base | supported | P | declared, defined in libc |
-| `iswxdigit_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1449`) |
+| `isupper_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2108`) |
+| `iswalnum` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswalnum_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2144`) |
+| `iswalpha` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswalpha_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1460`) |
+| `iswblank` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswblank_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1469`) |
+| `iswcntrl` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswcntrl_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1478`) |
+| `iswctype` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:502`) |
+| `iswctype_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1559`) |
+| `iswdigit` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswdigit_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1487`) |
+| `iswgraph` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswgraph_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1496`) |
+| `iswlower` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswlower_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1505`) |
+| `iswprint` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswprint_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1514`) |
+| `iswpunct` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswpunct_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1523`) |
+| `iswspace` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswspace_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1532`) |
+| `iswupper` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswupper_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1541`) |
+| `iswxdigit` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswxdigit_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1550`) |
 | `isxdigit` | ctype.h | Base | supported | P | declared, defined in libc |
-| `isxdigit_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2025`) |
+| `isxdigit_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2126`) |
 | `j0` | math.h | XSI | supported | H | src/libc/math/bessel.c: equal to a reference to 9 digits at 13 arguments (0, small, large, negative) |
 | `j1` | math.h | XSI | supported | H | same test as `j0()` |
 | `jn` | math.h | XSI | supported | H | same test as `j0()` (n = 3) |
 | `jrand48` | stdlib.h | XSI | supported | H | same test as `drand48()` |
 | `kill_dependency` | stdatomic.h | Base | supported | P | defined as a macro in the header |
-| `l64a` | stdlib.h | XSI | partial | H | src/libc/random.c: encodes 36 bits (`l64a(0x123456789)` returns six characters); the standard uses only the low 32 bits of the argument; run against a reference implementation |
+| `l64a` | stdlib.h | XSI | supported | H | `src/libc/random.c:215`: encodes the low 32 bits of the argument (`l64a(0x100000000)` is the empty string, `l64a(1)` is `/`); checked in a host test against values computed by hand |
 | `labs` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `lcong48` | stdlib.h | XSI | supported | H | same test as `drand48()` |
 | `ldexp` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:736`) |
@@ -502,9 +502,9 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `llround` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/rounding.c:229`) |
 | `llroundf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:166`) |
 | `llroundl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:483`) |
-| `localeconv` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:969`) |
-| `localtime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7711`) |
-| `localtime_r` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7661`) |
+| `localeconv` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:996`) |
+| `localtime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7191`) |
+| `localtime_r` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7141`) |
 | `lockf` | unistd.h | XSI | supported | R | src/libc/posix.c: wraps `fcntl` record locks; `F_TEST` reports `EACCES` |
 | `log` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/log.c:138`) |
 | `log10` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/log.c:184`) |
@@ -521,7 +521,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `logbl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:255`) |
 | `logf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/log.c:265`) |
 | `logl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:633`) |
-| `longjmp` | setjmp.h | Base | supported | P | declared, defined in libc (`src/libc/setjmp.c:19`) |
+| `longjmp` | setjmp.h | Base | supported | P | declared, defined in libc (`src/libc/setjmp.c:69`) |
 | `lrand48` | stdlib.h | XSI | supported | H | same test as `drand48()` |
 | `lrint` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/rounding.c:154`) |
 | `lrintf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:118`) |
@@ -532,13 +532,13 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `lsearch` | search.h | XSI | supported | H | src/libc/search.c: gave the reference result |
 | `malloc` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/heap.c:1262`) |
 | `mblen` | stdlib.h | Base | supported | P | declared, defined in libc |
-| `mbrlen` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1154`) |
+| `mbrlen` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1185`) |
 | `mbrtoc16` | uchar.h | Base | supported | P | declared, defined in libc |
 | `mbrtoc32` | uchar.h | Base | supported | P | declared, defined in libc |
-| `mbrtowc` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1074`) |
-| `mbsinit` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1068`) |
-| `mbsnrtowcs` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1503`) |
-| `mbsrtowcs` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1211`) |
+| `mbrtowc` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1109`). In the POSIX locale (`MB_CUR_MAX` 1) the values 0 to 0xff are 256 single-byte characters, and the wide character has the value of the byte; a UTF-8 locale has only ASCII as single-byte characters; checked in a host test |
+| `mbsinit` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1095`) |
+| `mbsnrtowcs` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1604`) |
+| `mbsrtowcs` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1312`) |
 | `mbstowcs` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `mbtowc` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `memccpy` | string.h | XSI | supported | R | src/libc/string-extra.c: stops after the first copy of the byte |
@@ -551,7 +551,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `mkdtemp` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/openbsd.c:139`) |
 | `mkostemp` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/tempnam.c:65`) |
 | `mkstemp` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/tempnam.c:71`) |
-| `mktime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7728`) |
+| `mktime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7208`) |
 | `modf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:820`) |
 | `modff` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:854`) |
 | `modfl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:119`) |
@@ -562,56 +562,56 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `nearbyint` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/rounding.c:138`) |
 | `nearbyintf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:102`) |
 | `nearbyintl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:419`) |
-| `newlocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:355`) |
+| `newlocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:390`) |
 | `nextafter` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:204`) |
 | `nextafterf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:233`) |
 | `nextafterl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:154`) |
 | `nexttoward` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:263`) |
 | `nexttowardf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:295`) |
 | `nexttowardl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:171`) |
-| `nftw` | ftw.h | XSI | partial | R | src/libc/ftw.c: `FTW_CHDIR` is accepted but the process never changes directory; the `fd_limit` argument is ignored (allowed); a path of 256 bytes or more fails with `ENAMETOOLONG` because `PATH_MAX` is 256 |
-| `ngettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:933`) |
-| `ngettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:939`) |
-| `nl_langinfo` | langinfo.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1022`) |
-| `nl_langinfo_l` | langinfo.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1639`) |
+| `nftw` | ftw.h | XSI | supported | H | `src/libc/ftw.c:66`: with `FTW_CHDIR` the process changes its working directory to each directory while it reports the files in it and returns to the starting directory at the end (one more descriptor is held for that); `FTW_PHYS`, `FTW_DEPTH`, `FTW_MOUNT` and `FTW_XDEV` are handled; the `fd_limit` argument is checked but not used (allowed); a path of 256 bytes or more fails with `ENAMETOOLONG` because `PATH_MAX` is 256; a symbolic-link loop is not detected without `FTW_PHYS` |
+| `ngettext` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:960`) |
+| `ngettext_l` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:966`) |
+| `nl_langinfo` | langinfo.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1049`) |
+| `nl_langinfo_l` | langinfo.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1740`) |
 | `nrand48` | stdlib.h | XSI | supported | H | same test as `drand48()` |
 | `ntohl` | arpa/inet.h | Base | supported | P | declared, defined in libc (`src/libc/socket.c:754`) |
 | `ntohs` | arpa/inet.h | Base | supported | P | declared, defined in libc (`src/libc/socket.c:719`) |
-| `open_memstream` | stdio.h, wchar.h | Base | missing | P | not declared and not defined |
-| `open_wmemstream` | stdio.h, wchar.h | Base | missing | P | not declared and not defined |
-| `opendir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5898`) |
+| `open_memstream` | stdio.h, wchar.h | Base | supported | H | `src/libc/memstream.c:265`: the buffer grows; `*bufp` and `*sizep` are current after `fflush` and `fclose`; the size does not count the terminating null byte. Checked in a host test; the target run is not done |
+| `open_wmemstream` | stdio.h, wchar.h | Base | supported | H | `src/libc/memstream.c:326`: as `open_memstream`, counted in wide characters (the multibyte form that stdio passes is converted back with `mbrtowc`); `ftell` counts bytes, not wide characters, once a character outside ASCII was written; `fseek` takes wide characters. Checked in a host test; the target run is not done |
+| `opendir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5378`) |
 | `openlog` | syslog.h | XSI | supported | R | src/libc/syslog.c: sends datagrams to `/run/log`; `LOG_PID`, `LOG_CONS`, `LOG_NDELAY`, `LOG_PERROR` honored; messages dropped when the daemon is behind are counted |
 | `optarg` | unistd.h | Base | supported | P | declared, defined in libc |
 | `opterr` | unistd.h | Base | supported | P | declared, defined in libc |
 | `optind` | unistd.h | Base | supported | P | declared, defined in libc |
 | `optopt` | unistd.h | Base | supported | P | declared, defined in libc |
-| `pathconf` | unistd.h | Base | partial | R | src/libc/posix.c `path_limit`: 10 of the 23 `_PC_*` names; `FILESIZEBITS`, `SYMLINK_MAX`, `REC_*`, `ALLOC_SIZE_MIN`, `ASYNC_IO`, `SYNC_IO`, `PRIO_IO`, `TIMESTAMP_RESOLUTION` and `2_SYMLINKS` are missing |
-| `pclose` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6495`) |
+| `pathconf` | unistd.h | Base | supported | H | `src/libc/sysconf.c:404`: handles all 23 `_PC_*` names; `_PC_FILESIZEBITS` is the smaller of the file system's value and the bits of `off_t`, `_PC_SYMLINK_MAX` is 120 (the least over the file systems), `_PC_TIMESTAMP_RESOLUTION` is one day in nanoseconds on FAT and 1 elsewhere, and `errno` is restored after a successful call. Checked in a host test |
+| `pclose` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5975`) |
 | `perror` | stdio.h | Base | supported | P | declared, defined in libc |
-| `popen` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6415`) |
+| `popen` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5895`) |
 | `posix_memalign` | stdlib.h | ADV | supported | R | src/libc/stdlib-extra.c |
-| `posix_spawn_file_actions_addchdir` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3817`) |
-| `posix_spawn_file_actions_addclose` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3725`) |
-| `posix_spawn_file_actions_adddup2` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3751`) |
-| `posix_spawn_file_actions_addfchdir` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3849`) |
-| `posix_spawn_file_actions_addopen` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3779`) |
-| `posix_spawn_file_actions_destroy` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3709`) |
-| `posix_spawn_file_actions_init` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3693`) |
-| `posix_spawnattr_destroy` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:4002`) |
-| `posix_spawnattr_init` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3986`) |
+| `posix_spawn_file_actions_addchdir` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3333`) |
+| `posix_spawn_file_actions_addclose` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3241`) |
+| `posix_spawn_file_actions_adddup2` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3267`) |
+| `posix_spawn_file_actions_addfchdir` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3365`) |
+| `posix_spawn_file_actions_addopen` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3295`) |
+| `posix_spawn_file_actions_destroy` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3225`) |
+| `posix_spawn_file_actions_init` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3209`) |
+| `posix_spawnattr_destroy` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3518`) |
+| `posix_spawnattr_init` | spawn.h | SPN | supported | P | declared, defined in libc (`src/libc/posix.c:3502`) |
 | `pow` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/pow.c:54`) |
 | `powf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/pow.c:157`) |
 | `powl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:697`) |
-| `printf` | stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
+| `printf` | stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
 | `psiginfo` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:672`) |
 | `psignal` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:657`) |
 | `putc` | stdio.h | Base | supported | P | declared, defined in libc |
 | `putc_unlocked` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:250`) |
 | `putchar` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:156`) |
 | `putchar_unlocked` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:256`) |
-| `putenv` | stdlib.h | XSI | supported | R | src/libc/posix.c: the caller's string becomes the entry; `EINVAL` without `=` |
+| `putenv` | stdlib.h | XSI | supported | R | `src/libc/environment.c:276`: the caller's string becomes the entry; `EINVAL` without `=` or with an empty name |
 | `puts` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/stdio.c:162`) |
-| `pututxline` | utmpx.h | XSI | partial | R | src/libc/utmpx.c: searches from the start of the file, not backward from the current position; locks the file for the write |
+| `pututxline` | utmpx.h | XSI | supported | H | `src/libc/utmpx.c:227`: searches as `getutxid` does, forward from the current position (the record that the last read returned is tried first), replaces the matching record or appends one, locks the file for the write and calls `fsync`. A record before the current position is not found, so a caller that wants the whole file searched calls `setutxent` first |
 | `putwc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
 | `putwchar` | wchar.h | Base | supported | P | declared, defined in libc |
 | `qsort` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/sort.c:98`) |
@@ -619,8 +619,8 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `quick_exit` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `rand` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/strto.c:165`) |
 | `random` | stdlib.h | XSI | supported | H | src/libc/random.c: output equals a reference additive-feedback generator for three seeds |
-| `readdir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5972`); kernel call `getdents` |
-| `readdir_r` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6006`) |
+| `readdir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5452`); kernel call `getdents` |
+| `readdir_r` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5486`) |
 | `realloc` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/heap.c:1282`) |
 | `reallocarray` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `realpath` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/realpath.c:20`) |
@@ -636,10 +636,10 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `remquo` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/remainder.c:118`) |
 | `remquof` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:216`) |
 | `remquol` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:533`) |
-| `rename` | stdio.h, fcntl.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:2169`); kernel call `rename` |
-| `renameat` | stdio.h, fcntl.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:2187`); kernel call `renameat` |
+| `rename` | stdio.h, fcntl.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:1685`); kernel call `rename` |
+| `renameat` | stdio.h, fcntl.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:1703`); kernel call `renameat` |
 | `rewind` | stdio.h | Base | supported | P | declared, defined in libc |
-| `rewinddir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6202`) |
+| `rewinddir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5682`) |
 | `rint` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/rounding.c:121`) |
 | `rintf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:85`) |
 | `rintl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:403`) |
@@ -652,33 +652,33 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `scalbn` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:662`) |
 | `scalbnf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/classify.c:699`) |
 | `scalbnl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:288`) |
-| `scandir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6054`) |
-| `scanf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:299`) |
-| `secure_getenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:412`) |
+| `scandir` | dirent.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5534`) |
+| `scanf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:336`) |
+| `secure_getenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:359`) |
 | `seed48` | stdlib.h | XSI | supported | H | same test as `drand48()` |
 | `seekdir` | dirent.h | XSI | supported | R | src/libc/posix.c: `lseek` on the directory descriptor; `readdir` reads one record per call from the kernel so the offset is exact |
-| `setbuf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7383`) |
-| `setenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:428`) |
+| `setbuf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6863`) |
+| `setenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/environment.c:132`); the environment array grows as variables are set, with no fixed limit (a string that `getenv` returned stays valid, because no function frees a replaced string) |
 | `setgrent` | grp.h | XSI | supported | R | src/libc/account.c: reads `/etc/group` |
 | `sethostent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2061`) |
 | `setjmp` | setjmp.h | Base | supported | P | defined as a macro in the header |
-| `setkey` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/xsi-crypto.c:68`) |
-| `setlocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:294`) |
+| `setkey` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/xsi-crypto.c:32`) |
+| `setlocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:329`) |
 | `setlogmask` | syslog.h | XSI | supported | R | src/libc/syslog.c |
 | `setnetent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2590`) |
 | `setprotoent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:2435`) |
 | `setpwent` | pwd.h | XSI | supported | R | src/libc/account.c: reads `/etc/passwd` |
 | `setservent` | netdb.h | Base | supported | P | declared, defined in libc (`src/libc/resolver.c:1674`) |
 | `setstate` | stdlib.h | XSI | supported | R | src/libc/random.c: validates the header word of the state; `EINVAL` on a bad one |
-| `setutxent` | utmpx.h | XSI | supported | R | src/libc/utmpx.c: the database is `/var/run/utmpx` |
-| `setvbuf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7317`) |
+| `setutxent` | utmpx.h | XSI | supported | R | `src/libc/utmpx.c:76`: the database is `/var/run/utmp` (`_PATH_UTMP`) |
+| `setvbuf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6797`) |
 | `sig2str` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:555`) |
 | `sigaddset` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:330`) |
 | `sigdelset` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:350`) |
 | `sigemptyset` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:292`) |
 | `sigfillset` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:311`) |
 | `sigismember` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:370`) |
-| `siglongjmp` | setjmp.h | Base | supported | P | declared, defined in libc (`src/libc/setjmp.c:31`) |
+| `siglongjmp` | setjmp.h | Base | supported | P | declared, defined in libc (`src/libc/setjmp.c:91`) |
 | `signal` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:269`) |
 | `signbit` | math.h | Base | supported | P | defined as a macro in the header |
 | `signgam` | math.h | XSI | supported | H | src/libc/math/gamma.c: set by `lgamma()` (-1 for a negative gamma) |
@@ -689,16 +689,16 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `sinhf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/hyperbolic.c:366`) |
 | `sinhl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:827`) |
 | `sinl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:714`) |
-| `sleep` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:3491`) |
-| `snprintf` | stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
-| `sprintf` | stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
+| `sleep` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:3007`) |
+| `snprintf` | stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
+| `sprintf` | stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
 | `sqrt` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/sqrt.c:71`) |
 | `sqrtf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/sqrt.c:109`) |
 | `sqrtl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:569`) |
 | `srand` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `srand48` | stdlib.h | XSI | supported | H | same test as `drand48()` |
 | `srandom` | stdlib.h | XSI | supported | H | src/libc/random.c: same test as `random()` |
-| `sscanf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:202`) |
+| `sscanf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:239`) |
 | `stderr` | stdio.h | Base | supported | P | declared, defined in libc |
 | `stdin` | stdio.h | Base | supported | P | declared, defined in libc |
 | `stdout` | stdio.h | Base | supported | P | declared, defined in libc |
@@ -710,18 +710,18 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `strcat` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:506`) |
 | `strchr` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:523`) |
 | `strcmp` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:461`) |
-| `strcoll` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1036`) |
-| `strcoll_l` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1303`) |
+| `strcoll` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1063`) |
+| `strcoll_l` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1404`) |
 | `strcpy` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:484`) |
 | `strcspn` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:43`) |
 | `strdup` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:562`) |
 | `strerror` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:573`) |
 | `strerror_l` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:655`) |
 | `strerror_r` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:598`) |
-| `strfmon` | monetary.h | Base | missing | P | missing: header `<monetary.h>` does not exist |
-| `strfmon_l` | monetary.h | Base | missing | P | missing: header `<monetary.h>` does not exist |
-| `strftime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:8266`) |
-| `strftime_l` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7873`) |
+| `strfmon` | monetary.h | Base | supported | H | `src/libc/strfmon.c:192`: the conversions `%i` and `%n` with the flags `=f`, `^`, `+`, `(`, `!`, `-`, the field width, the left precision `#n` and the right precision `.p`; the values of `LC_MONETARY` are read with `nl_langinfo`, not `localeconv`. A fraction-digits value that the locale leaves unset is 2; a conversion that does not fit fails with `E2BIG`. Checked in a host test with a table of locales |
+| `strfmon_l` | monetary.h | Base | supported | H | `src/libc/strfmon.c:217`: as `strfmon`, with the `LC_MONETARY` of the given locale (read with `nl_langinfo_l`) |
+| `strftime` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7746`) |
+| `strftime_l` | time.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:7353`) |
 | `strlcat` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:225`) |
 | `strlcpy` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:214`) |
 | `strlen` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:443`) |
@@ -733,7 +733,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `strndup` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:196`) |
 | `strnlen` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:452`) |
 | `strpbrk` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:51`) |
-| `strptime` | time.h | XSI | partial | H | src/libc/time-extra.c, compared with a reference: no `%s`; no `0` or `+` flag and no field width (`%3Y` fails); no sign for `%C`, `%y`, `%Y`, `%G`, `%g`; `%Z` accepts any letters and does not set `tm_isdst`; `%U`, `%V`, `%W`, `%G`, `%g` are parsed and ignored (allowed) |
+| `strptime` | time.h | XSI | supported | H | `src/libc/strptime.c:186`: `%s`; the `0` and `+` flags and a field width (the width is the most bytes a conversion reads); a sign before `%C %y %Y %G %g`; `%Z` sets `tm_isdst` for the two names of the local zone and accepts any other run of letters without setting it; `%U`, `%V`, `%W`, `%G` and `%g` are parsed and ignored (allowed); a negative century combines with a two-digit year as `century * 100 - year` (the standard does not say). Checked in a host test |
 | `strrchr` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:535`) |
 | `strsignal` | string.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:820`) |
 | `strspn` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:35`) |
@@ -749,13 +749,13 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `strtoul` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/strto.c:125`) |
 | `strtoull` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/strto.c:92`) |
 | `strtoumax` | inttypes.h | Base | supported | P | declared, defined in libc |
-| `strxfrm` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1042`) |
-| `strxfrm_l` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1312`) |
+| `strxfrm` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1069`) |
+| `strxfrm_l` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1413`) |
 | `swab` | unistd.h | XSI | supported | R | src/libc/xsi-crypto.c: swaps pairs, ignores a trailing odd byte and a non-positive count |
 | `swprintf` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
 | `swscanf` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
-| `sysconf` | unistd.h | Base | partial | R | src/libc/posix.c: handles 35 of the 130 `_SC_*` names of the standard; an unknown name sets `EINVAL`, and `HOST_NAME_MAX`, `LINE_MAX`, `NGROUPS_MAX`, `ATEXIT_MAX`, `TZNAME_MAX`, `SYMLOOP_MAX` and the feature-test names (`_SC_ASYNCHRONOUS_IO`, `_SC_BARRIERS`, `_SC_MAPPED_FILES`, `_SC_SPAWN`, ...) are among those not handled |
-| `syslog` | syslog.h | XSI | partial | R | src/libc/syslog.c: the `%m` conversion (required) is not provided by the C library's formatter (src/libc/format.c); other behavior as `openlog()` |
+| `sysconf` | unistd.h | Base | supported | H | `src/libc/sysconf.c:60`: handles all 113 names of the `sysconf` table of the standard (`_SC_PAGESIZE` is another name of `_SC_PAGE_SIZE`); a name outside the table sets `EINVAL`; an option that is not provided and a limit with no bound (`_SC_ATEXIT_MAX`, `_SC_CHILD_MAX`, `_SC_AIO_MAX`, `_SC_THREAD_THREADS_MAX`, ...) return -1 and leave `errno`. The option values are those of the `_POSIX_*` macros, which `<unistd.h>` still defines as in [options](options.md). Checked in a host test (477 checks) |
+| `syslog` | syslog.h | XSI | supported | R | `src/libc/syslog.c:191`: `%m` is replaced by the text of `errno` as it was at the call (a `%` in that text is doubled; the expansion is in `src/libc/syslog-expand.c`); other behavior as `openlog()`. The expansion was checked in a host test; sending through the log socket was not run |
 | `system` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `tan` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/trig.c:97`) |
 | `tanf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/trig.c:145`) |
@@ -767,7 +767,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `tcsetwinsize` | termios.h | Base | supported | P | declared, defined in libc (`src/libc/termios.c:121`) |
 | `tdelete` | search.h | XSI | supported | H | same test as `tsearch()` |
 | `telldir` | dirent.h | XSI | supported | R | same as `seekdir()` |
-| `textdomain` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:562`) |
+| `textdomain` | libintl.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:591`) |
 | `tfind` | search.h | XSI | supported | H | same test as `tsearch()` |
 | `tgamma` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/gamma.c:115`) |
 | `tgammaf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/gamma.c:234`) |
@@ -777,74 +777,74 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `tmpfile` | stdio.h | Base | supported | P | declared, defined in libc |
 | `tmpnam` | stdio.h | Base | supported | P | declared, defined in libc |
 | `tolower` | ctype.h | Base | supported | P | declared, defined in libc |
-| `tolower_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1350`) |
+| `tolower_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1451`) |
 | `toupper` | ctype.h | Base | supported | P | declared, defined in libc |
-| `toupper_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1341`) |
-| `towctrans` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:329`) |
-| `towctrans_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2079`) |
-| `towlower` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:263`) |
-| `towlower_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1476`) |
-| `towupper` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:273`) |
-| `towupper_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1467`) |
+| `toupper_l` | ctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1442`) |
+| `towctrans` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:532`) |
+| `towctrans_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2180`) |
+| `towlower` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:442`); in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff have no case partner; checked in a host test |
+| `towlower_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1577`) |
+| `towupper` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:464`); in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff have no case partner; checked in a host test |
+| `towupper_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1568`) |
 | `trunc` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/rounding.c:32`) |
 | `truncf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:21`) |
 | `truncl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:339`) |
 | `tsearch` | search.h | XSI | supported | H | src/libc/search.c: insert, duplicate, find, delete and in-order walk equal the reference |
-| `ttyname` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5415`) |
-| `ttyname_r` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5433`) |
+| `ttyname` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4895`) |
+| `ttyname_r` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4913`) |
 | `twalk` | search.h | XSI | supported | H | same test as `tsearch()` |
 | `tzname` | time.h | XSI | supported | R | set by `tzset()` |
 | `tzset` | time.h | XSI | supported | R | src/libc/posix.c: parses a POSIX `TZ` string with the `Mm.w.d`, `Jn` and `n` rules and a US default rule; there is no time zone database, so `TZ=Asia/Tokyo` is read as UTC |
-| `ungetc` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6818`) |
+| `ungetc` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6298`) |
 | `ungetwc` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
-| `unsetenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:503`) |
-| `uselocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:428`) |
+| `unsetenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/environment.c:233`) |
+| `uselocale` | locale.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:463`); works without the thread library, where the locale of the single thread is one variable |
 | `va_arg` | stdarg.h | Base | supported | P | defined as a macro in the header |
 | `va_copy` | stdarg.h | Base | supported | P | defined as a macro in the header |
 | `va_end` | stdarg.h | Base | supported | P | defined as a macro in the header |
 | `va_start` | stdarg.h | Base | supported | P | defined as a macro in the header |
-| `vasprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
-| `vdprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
-| `vfprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
-| `vfscanf` | stdarg.h, stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:227`) |
-| `vfwprintf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
+| `vasprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
+| `vdprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
+| `vfprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
+| `vfscanf` | stdarg.h, stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:264`) |
+| `vfwprintf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc (the wide formats are converted to byte formats first, `src/libc/wide-extra.c`; `%n` counts wide characters, but the stream forms return a byte count and the width and precision of a conversion were not checked against the wide-character rules) |
 | `vfwscanf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
-| `vprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
-| `vscanf` | stdarg.h, stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:282`) |
-| `vsnprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
-| `vsprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, compared with a reference formatter: no `%a`/`%A`; no `L` length (`%Lf` prints the text `%Lf` and leaves the argument unread); no `%n`; no `%n$` positional arguments or `*m$`; `h` and `hh` do not truncate the argument (`%hhx` of 0x1ff prints `1ff`); no `'` flag; `%C` and `%S` (XSI) are missing; the other conversions and flags match the reference |
-| `vsscanf` | stdarg.h, stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:178`) |
+| `vprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
+| `vscanf` | stdarg.h, stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:319`) |
+| `vsnprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
+| `vsprintf` | stdarg.h, stdio.h | Base | partial | H | src/libc/format.c, run in a host test against exact expected values (every conversion of the families, the `L` length, 798 floating-point rows for each of `double` and the 53-, 64- and 113-bit-mantissa forms of `long double`): `%a` and `%A`, `L` with `f F e E g G a A`, `hh` and `h` truncation, `%n`, `%n$` and `*m$`, the `'` flag (grouping from `LC_NUMERIC`), `%C` and `%S`. Still missing: the radix character is always `.` (a locale cannot change it); the rounding direction of `fesetround` is not read (round to nearest, ties to even); the 113-bit form (arm64 and riscv64) was run on the host only, not on those machines |
+| `vsscanf` | stdarg.h, stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:215`) |
 | `vswprintf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
 | `vswscanf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
-| `vwprintf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
+| `vwprintf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc (the wide formats are converted to byte formats first, `src/libc/wide-extra.c`; `%n` counts wide characters, but the stream forms return a byte count and the width and precision of a conversion were not checked against the wide-character rules) |
 | `vwscanf` | stdarg.h, stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
-| `wcpcpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:233`) |
-| `wcpncpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:253`) |
-| `wcrtomb` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1160`) |
-| `wcscasecmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:348`) |
-| `wcscasecmp_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:363`) |
+| `wcpcpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:281`) |
+| `wcpncpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:301`) |
+| `wcrtomb` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1198`). In the POSIX locale (`MB_CUR_MAX` 1) the values 0 to 0xff are 256 single-byte characters, and the wide character has the value of the byte; a UTF-8 locale has only ASCII as single-byte characters; a value above 0xff is `EILSEQ`; checked in a host test |
+| `wcscasecmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:396`) |
+| `wcscasecmp_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:411`) |
 | `wcscat` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wcschr` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:77`) |
 | `wcscmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:34`) |
 | `wcscoll` | wchar.h | Base | supported | P | declared, defined in libc |
-| `wcscoll_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1322`) |
+| `wcscoll_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1423`) |
 | `wcscpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:55`) |
 | `wcscspn` | wchar.h | Base | supported | P | declared, defined in libc |
-| `wcsdup` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:292`) |
+| `wcsdup` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:340`) |
 | `wcsftime` | wchar.h | Base | supported | P | declared, defined in libc |
-| `wcslcat` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:213`) |
-| `wcslcpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:199`) |
+| `wcslcat` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:261`) |
+| `wcslcpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:247`) |
 | `wcslen` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:25`) |
-| `wcsncasecmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:316`) |
-| `wcsncasecmp_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:382`) |
+| `wcsncasecmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:364`) |
+| `wcsncasecmp_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:430`) |
 | `wcsncat` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wcsncmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:44`) |
 | `wcsncpy` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:64`) |
-| `wcsnlen` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:275`) |
-| `wcsnrtombs` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1569`) |
+| `wcsnlen` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide-extra.c:323`) |
+| `wcsnrtombs` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1670`) |
 | `wcspbrk` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wcsrchr` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:88`) |
-| `wcsrtombs` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1253`) |
+| `wcsrtombs` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1354`) |
 | `wcsspn` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wcsstr` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wcstod` | wchar.h | Base | supported | P | declared, defined in libc |
@@ -860,22 +860,22 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `wcstoumax` | stddef.h, inttypes.h | Base | supported | P | declared, defined in libc |
 | `wcswidth` | wchar.h | XSI | supported | R | src/libc/wide.c: sums `wcwidth()` |
 | `wcsxfrm` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:129`) |
-| `wcsxfrm_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1331`) |
-| `wctob` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1205`) |
+| `wcsxfrm_l` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1432`) |
+| `wctob` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1292`). In the POSIX locale (`MB_CUR_MAX` 1) the values 0 to 0xff are 256 single-byte characters, and the wide character has the value of the byte; a UTF-8 locale has only ASCII as single-byte characters; checked in a host test |
 | `wctomb` | stdlib.h | Base | supported | P | declared, defined in libc |
-| `wctrans` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:319`) |
-| `wctrans_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2061`) |
-| `wctype` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:283`) |
-| `wctype_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1485`) |
-| `wcwidth` | wchar.h | XSI | supported | R | src/libc/wide.c: ranges for combining marks, wide East Asian and emoji blocks; not locale dependent; the environment variable `ZEDBSD_AMBIGUOUS_WIDE` widens ambiguous characters |
+| `wctrans` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:522`) |
+| `wctrans_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2162`) |
+| `wctype` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:486`) |
+| `wctype_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1586`) |
+| `wcwidth` | wchar.h | XSI | supported | R | src/libc/wide.c: ranges for combining marks, wide East Asian and emoji blocks; the environment variable `ZEDBSD_AMBIGUOUS_WIDE` widens ambiguous characters; in the POSIX locale (`MB_CUR_MAX` 1) a value of 0x80 to 0xff is not printable (-1) |
 | `wmemchr` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wmemcmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:114`) |
 | `wmemcpy` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wmemmove` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wmemset` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:105`) |
-| `wordexp` | wordexp.h | Base | missing | P | missing: header `<wordexp.h>` does not exist |
-| `wordfree` | wordexp.h | Base | missing | P | missing: header `<wordexp.h>` does not exist |
-| `wprintf` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
+| `wordexp` | wordexp.h | Base | supported | H | `src/libc/wordexp.c:140`: checks the text for the characters and expansions that the standard refuses (`WRDE_BADCHAR`, `WRDE_CMDSUB` with `WRDE_NOCMD`, `WRDE_SYNTAX`, `WRDE_BADVAL` with `WRDE_UNDEF`) and then runs `/bin/sh` as a child that expands the text, so the expansion is the shell's; the text is the shell's argument, never part of its script. `WRDE_APPEND`, `WRDE_DOOFFS`, `WRDE_REUSE` and `WRDE_SHOWERR` are handled. Limits: nesting of 128 levels; a `case` pattern `a)` inside `$( ... )` closes the command early in the check. Checked in a host test with the shell of the tree; the target run is not done |
+| `wordfree` | wordexp.h | Base | supported | H | `src/libc/wordexp.c:205`: frees the words and resets `we_wordc` and `we_wordv`; keeps `errno` |
+| `wprintf` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc (the wide formats are converted to byte formats first, `src/libc/wide-extra.c`; `%n` counts wide characters, but the stream forms return a byte count and the width and precision of a conversion were not checked against the wide-character rules) |
 | `wscanf` | stdio.h, wchar.h | Base | supported | P | declared, defined in libc |
 | `y0` | math.h | XSI | supported | H | same test as `j0()`; zero gives -Inf, a negative argument gives NaN |
 | `y1` | math.h | XSI | supported | H | same test as `j0()` |
