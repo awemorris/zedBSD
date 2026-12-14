@@ -42,6 +42,7 @@ LIBC_SOURCES := \
 	src/libc/des.c \
 	src/libc/xsi-crypto.c \
 	src/libc/ftw.c \
+	src/libc/wordexp.c \
 	src/libc/ndbm.c \
 	src/libc/realpath.c \
 	src/libc/tempnam.c \
@@ -53,6 +54,7 @@ LIBC_SOURCES := \
 	src/libc/sysv-ipc.c \
 	src/libc/catalog.c \
 	src/libc/locale-db.c \
+	src/libc/strfmon.c \
 	src/libc/fnmatch.c \
 	src/libc/openbsd.c \
 	src/libc/openbsd-vis.c \
@@ -122,6 +124,9 @@ LIBM_SOURCES := \
 	src/libc/math/atrig.c \
 	src/libc/math/hyperbolic.c \
 	src/libc/math/cbrt-hypot.c \
+	src/libc/math/complex.c \
+	src/libc/math/complex-float.c \
+	src/libc/math/complex-long-double.c \
 	src/libc/math/erf.c \
 	src/libc/math/gamma.c \
 	src/libc/math/bessel.c

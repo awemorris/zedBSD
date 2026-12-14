@@ -179,14 +179,41 @@ ambiguous(wint_t value)
 	return 0;
 }
 
+/*
+ * Tell whether a value is one of the high single bytes of the POSIX locale.
+ *
+ * POSIX.1-2024 XBD 7.3.1: in the POSIX locale the values 0x80 to 0xff are
+ * characters (XBD 6.2) but belong to no character class and have no upper
+ * or lower case partner.  A UTF-8 locale (MB_CUR_MAX > 1) is not affected.
+ */
+static int
+posix_high_byte(wint_t c)
+{
+	/* Only the single-byte locale has these characters. */
+	if (MB_CUR_MAX != 1)
+		return 0;
+
+	/* The values above ASCII are the high single bytes. */
+	return c > 0x7fU;
+}
+
 int
 wcwidth(wchar_t character)
 {
 	wint_t value = (wint_t)character;
 	const char *ambiguous_env;
+	int high_byte;
 
+	/* The null character takes no column. */
 	if (value == 0)
 		return 0;
+
+	/* A high byte of the POSIX locale is not a printable character. */
+	high_byte = posix_high_byte(value);
+	if (high_byte)
+		return -1;
+
+	/* Controls and values that are not Unicode scalars do not print. */
 	if (!unicode_scalar(value) || value < 0x20U ||
 	    (value >= 0x7fU && value < 0xa0U))
 		return -1;
@@ -230,52 +257,228 @@ enum {
 	WC_ALNUM, WC_BLANK, WC_CNTRL, WC_GRAPH, WC_PRINT, WC_PUNCT
 };
 
-int iswcntrl(wint_t c)
-{ return c < 0x20U || (c >= 0x7fU && c < 0xa0U); }
-int iswspace(wint_t c)
-{ return c == ' ' || (c >= '\t' && c <= '\r') ||
-    (MB_CUR_MAX > 1 && (c == 0x85U || c == 0xa0U || c == 0x1680U ||
-    (c >= 0x2000U && c <= 0x200aU) || c == 0x2028U || c == 0x2029U ||
-    c == 0x202fU || c == 0x205fU || c == 0x3000U)); }
-int iswdigit(wint_t c) { return c >= '0' && c <= '9'; }
-int iswupper(wint_t c)
-{ return (c >= 'A' && c <= 'Z') ||
-    (MB_CUR_MAX > 1 && c >= 0xc0U && c <= 0xdeU && c != 0xd7U); }
-int iswlower(wint_t c)
-{ return (c >= 'a' && c <= 'z') ||
-    (MB_CUR_MAX > 1 && c >= 0xdfU && c <= 0xffU && c != 0xf7U); }
-int iswalpha(wint_t c)
-{ return iswupper(c) || iswlower(c) || (MB_CUR_MAX > 1 &&
-    unicode_scalar(c) && c >= 0x100U && !iswspace(c) && !iswcntrl(c) &&
-    !combining(c)); }
-int iswalnum(wint_t c) { return iswalpha(c) || iswdigit(c); }
-int iswblank(wint_t c)
-{ return c == ' ' || c == '\t' ||
-    (MB_CUR_MAX > 1 && (c == 0xa0U || c == 0x3000U)); }
-int iswprint(wint_t c) { return unicode_scalar(c) && !iswcntrl(c); }
-int iswgraph(wint_t c) { return iswprint(c) && !iswspace(c); }
-int iswxdigit(wint_t c)
-{ return iswdigit(c) || (c >= 'a' && c <= 'f') ||
-    (c >= 'A' && c <= 'F'); }
-int iswpunct(wint_t c) { return iswgraph(c) && !iswalnum(c); }
+/*
+ * The class tests below answer 0 for the high single bytes of the POSIX
+ * locale (see posix_high_byte); otherwise the answer is the Unicode one.
+ */
+int
+iswcntrl(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* A control is below the space, or the DEL to C1 range. */
+	return c < 0x20U || (c >= 0x7fU && c < 0xa0U);
+}
+
+int
+iswspace(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* White space is the ASCII spaces, and the Unicode ones in a UTF-8 locale. */
+	return c == ' ' || (c >= '\t' && c <= '\r') ||
+	    (MB_CUR_MAX > 1 && (c == 0x85U || c == 0xa0U || c == 0x1680U ||
+	    (c >= 0x2000U && c <= 0x200aU) || c == 0x2028U || c == 0x2029U ||
+	    c == 0x202fU || c == 0x205fU || c == 0x3000U));
+}
+
+int
+iswdigit(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* A digit is an ASCII decimal digit. */
+	return c >= '0' && c <= '9';
+}
+
+int
+iswupper(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* An upper case letter is ASCII, or Latin-1 in a UTF-8 locale. */
+	return (c >= 'A' && c <= 'Z') ||
+	    (MB_CUR_MAX > 1 && c >= 0xc0U && c <= 0xdeU && c != 0xd7U);
+}
+
+int
+iswlower(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* A lower case letter is ASCII, or Latin-1 in a UTF-8 locale. */
+	return (c >= 'a' && c <= 'z') ||
+	    (MB_CUR_MAX > 1 && c >= 0xdfU && c <= 0xffU && c != 0xf7U);
+}
+
+int
+iswalpha(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* A letter is a cased letter, or another letter in a UTF-8 locale. */
+	return iswupper(c) || iswlower(c) || (MB_CUR_MAX > 1 &&
+	    unicode_scalar(c) && c >= 0x100U && !iswspace(c) && !iswcntrl(c) &&
+	    !combining(c));
+}
+
+int
+iswalnum(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* An alphanumeric is a letter or a digit. */
+	return iswalpha(c) || iswdigit(c);
+}
+
+int
+iswblank(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* A blank is the space and the tab, and two more in a UTF-8 locale. */
+	return c == ' ' || c == '\t' ||
+	    (MB_CUR_MAX > 1 && (c == 0xa0U || c == 0x3000U));
+}
+
+int
+iswprint(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* A printing character is a scalar value that is not a control. */
+	return unicode_scalar(c) && !iswcntrl(c);
+}
+
+int
+iswgraph(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* A graphic character prints and is not white space. */
+	return iswprint(c) && !iswspace(c);
+}
+
+int
+iswxdigit(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* A hexadecimal digit is a digit or a letter from a to f. */
+	return iswdigit(c) || (c >= 'a' && c <= 'f') ||
+	    (c >= 'A' && c <= 'F');
+}
+
+int
+iswpunct(wint_t c)
+{
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale are in no class. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return 0;
+
+	/* Punctuation is a graphic character that is not alphanumeric. */
+	return iswgraph(c) && !iswalnum(c);
+}
 
 wint_t
 towlower(wint_t c)
 {
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale have no case partner. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return c;
+
+	/* ASCII upper case letters. */
 	if (c >= 'A' && c <= 'Z')
 		return c + 32U;
+
+	/* Latin-1 upper case letters, except the multiplication sign. */
 	if (c >= 0xc0U && c <= 0xdeU && c != 0xd7U)
 		return c + 32U;
+
+	/* Any other value has no partner. */
 	return c;
 }
 
 wint_t
 towupper(wint_t c)
 {
+	int high_byte;
+
+	/* The high single bytes of the POSIX locale have no case partner. */
+	high_byte = posix_high_byte(c);
+	if (high_byte)
+		return c;
+
+	/* ASCII lower case letters. */
 	if (c >= 'a' && c <= 'z')
 		return c - 32U;
+
+	/* Latin-1 lower case letters, except the division sign. */
 	if (c >= 0xe0U && c <= 0xfeU && c != 0xf7U)
 		return c - 32U;
+
+	/* Any other value has no partner. */
 	return c;
 }
 

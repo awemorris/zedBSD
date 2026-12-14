@@ -602,10 +602,9 @@ test_c11_standard_restriction(void)
 	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -c -std=iso9899:2018 r.c");
 	CHECK_I64(status, 0);
 
-	/* C23 is refused by the driver until the front end translates it: a usage error that says so. */
+	/* The driver translates C23 now that the front end does. */
 	status = run_tool(host_bin, "cc", "--target x86_64 --sysroot /s -c -std=c23 r.c");
-	CHECK_I64(status, 2);
-	CHECK_I64(run_file_has("err.txt", "-std=c23 is not supported yet"), 1);
+	CHECK_I64(status, 0);
 
 	/* The preprocessor program knows every name after C90 and says it is not supported yet, not that it is unknown. */
 	for (index = 0; index < sizeof(unsupported) / sizeof(unsupported[0]); index++) {
