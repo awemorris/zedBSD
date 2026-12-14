@@ -628,8 +628,6 @@ test_got_refused(void)
 {
 	struct test_object test;
 	struct output_facts *facts;
-	char text[1024];
-	int status;
 
 	/* One ordinary relocation makes no .got. */
 	make_object(&test, NULL, 0);
@@ -651,16 +649,6 @@ test_got_refused(void)
 	make_object(&test, NULL, 0);
 	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_PPC_GOT16, 0, 0);
 	link_refused(&test, "needs a symbol");
-	free_object(&test);
-
-	/* The output kinds that need a dynamic section are not made. */
-	make_object(&test, NULL, 0);
-	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_PPC_GOT16, test.dv, 0);
-	facts = zc_xmalloc(sizeof(*facts));
-	status = link_object(&test, LK_OUTPUT_PIE, facts, text, sizeof(text));
-	CHECK_I64(status, -1);
-	CHECK(strstr(text, "dynamic ppc32 output") != NULL);
-	free(facts);
 	free_object(&test);
 
 	/* A branch that cannot reach, and a half-word past the end of the section. */

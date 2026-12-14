@@ -50,11 +50,28 @@
 #include "ppc/ppc.h"
 
 /*
- * The size of one entry of the procedure linkage table: the three
- * instructions of a call stub (load the slot, move it to the count register,
- * branch) and a padding word.
+ * The size of one entry of the procedure linkage table: the call stub, which is
+ * four words (the load of the slot, the move to the count register and the branch
+ * take three, and the fourth is a trap, or the addis of the long form).
  */
 #define P32_PLT_ENTRY_SIZE	16U
+
+/*
+ * The words of the call stub: lwz r11, 0(r30); addis r11, r30, 0; lwz r11, 0(r11) (each with its
+ * displacement still to be put in the low 16 bits); mtctr r11; bctr; and tw 31, 0, 0 (trap).
+ */
+#define P32_LWZ_R11_R30		0x817e0000UL
+#define P32_ADDIS_R11_R30	0x3d7e0000UL
+#define P32_LWZ_R11_R11		0x816b0000UL
+#define P32_MTCTR_R11		0x7d6903a6UL
+#define P32_BCTR		0x4e800420UL
+#define P32_TRAP		0x7fe00008UL
+
+/*
+ * A PLTREL24 addend at or above this value says that r30 holds the address of the object's .got2 section plus
+ * the addend (the large model of -fPIC), which this linker does not support: the stub reads the table by r30.
+ */
+#define P32_PLTREL24_GOT2_ADDEND	0x8000
 
 /*
  * The bias of the offsets in a thread-local block: the one the tree's
@@ -210,7 +227,16 @@ static int p32_tls_scan(struct lk_ctx *ctx, const struct lk_reloc_site *site, en
 static int p32_tls_apply(struct lk_ctx *ctx, const struct lk_reloc_site *site, enum p32_tls_kind kind, uint32_t plain);
 static int p32_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int p32_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
-static void p32_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+static void p32_lk_write_call_stub(const struct lk_ctx *ctx, unsigned char *stub, uint64_t stub_address, uint64_t got_slot_address);
+static int p32_is_absolute_symbol(const struct lk_symbol *symbol);
+static int p32_tls_relaxed(const struct lk_ctx *ctx, enum p32_tls_kind kind, const struct lk_symbol *symbol);
+static int p32_call_marker_relaxed(const struct lk_ctx *ctx, const struct lk_reloc_site *site);
+static int p32_tls_scan_dynamic(struct lk_ctx *ctx, const struct lk_reloc_site *site, enum p32_tls_kind kind);
+static int p32_tls_apply_dynamic(struct lk_ctx *ctx, const struct lk_reloc_site *site, enum p32_tls_kind kind);
+static int p32_scan_data(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int p32_scan_pc(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int p32_scan_absolute(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int p32_apply_data(struct lk_ctx *ctx, struct lk_reloc_site *site);
 
 /*
  * The relocation part of the 32-bit PowerPC linker.
@@ -218,11 +244,25 @@ static void p32_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address,
  * The relocations of a static executable are made: the absolute, the
  * PC-relative and the half-word types, the types that read the symbol's slot
  * in the global offset table, and the thread-local types, which are all
- * rewritten to the local-exec model.  The dynamic outputs and the types only a
- * dynamic linker writes are refused with a diagnostic.
+ * rewritten to the local-exec model.  The types only a dynamic linker writes
+ * are refused with a diagnostic.
+ *
+ * A position-independent executable or a shared object gets the same types
+ * with the run-time relocations the loader processes: R_PPC_RELATIVE for an
+ * address bound here and R_PPC_ADDR32 for a name found at run time in a data
+ * word, a slot of the table per name for the GOT types (R_PPC_GLOB_DAT or
+ * R_PPC_RELATIVE in it), a call stub in the procedure linkage table for a
+ * call to a name found at run time (the Secure PLT of [PPC32ABI] 5.2.5.2:
+ * the slot is data and the stub reads it through r30, which holds the start
+ * of the table), and the general-dynamic and local-dynamic thread-local models
+ * through R_PPC_DTPMOD32 and R_PPC_DTPREL32.  R_PPC_TPREL32 is never made (the
+ * loader does not process it), so an initial-exec access works only where it
+ * becomes a constant.
  *
  * Values referenced: [PPC32ABI] 1.0, 4.13.5 (Table 4-9: R_PPC_ADDR32 1, GLOB_DAT 20, JMP_SLOT 21,
- * RELATIVE 22; Table 4-36: DTPMOD32 68, TPREL32 73, DTPREL32 78); the thread vector bias 0x8000
+ * RELATIVE 22; Table 4-36: DTPMOD32 68, TPREL32 73, DTPREL32 78), 5.2.5.2 (the PIC call stub:
+ * lwz 11,(slot - got)(30); mtctr 11; bctr, or addis 11,30,..@ha; lwz 11,..@l(11) when the
+ * distance is 32 KB or more); the thread vector bias 0x8000
  * is the one the tree's run-time linker uses (src/rtld/rtld.c).  The padding of an executable
  * section is the zero word, which is an illegal instruction.
  */
@@ -231,7 +271,7 @@ const struct lk_target_ops p32_lk_target_ops = {
 	p32_lk_scan,
 	p32_lk_apply,
 	P32_PLT_ENTRY_SIZE,
-	p32_lk_write_plt_entry,
+	NULL,
 	ZC_R_PPC_RELATIVE,
 	ZC_R_PPC_GLOB_DAT,
 	ZC_R_PPC_JMP_SLOT,
@@ -241,8 +281,8 @@ const struct lk_target_ops p32_lk_target_ops = {
 	ZC_R_PPC_DTPREL32,
 	P32_TLS_DTV_BIAS,
 	0,
-	0,
-	NULL
+	P32_PLT_ENTRY_SIZE,
+	p32_lk_write_call_stub
 };
 
 /*
@@ -1159,10 +1199,362 @@ p32_tls_apply(
 }
 
 /*
- * Checks that a relocation can be made in a static executable and records what it needs.
+ * Tells whether a symbol has an address that does not depend on where the output is loaded: 1 or 0.
+ */
+static int
+p32_is_absolute_symbol(
+	const struct lk_symbol *symbol)
+{
+	/* A symbol of an absolute section index. */
+	if (symbol->state == LK_SYM_DEFINED && symbol->section == NULL)
+		return 1;
+
+	/* The linker's own symbols (even one with no section) are places in the image, so they move with the load address. */
+	return 0;
+}
+
+/*
+ * Tells whether a thread-local sequence of this kind is rewritten to the local-exec model (1) or stays dynamic (0).
  *
- * A GOT type marks the table as referenced and reserves the symbol's slot.  Thread-local relocations are all
- * rewritten to local-exec.  Returns 0, or -1 after a diagnostic.
+ * Only an executable rewrites; the local-dynamic sequence names the module, so it always can, and the others need a
+ * symbol the executable defines.
+ */
+static int
+p32_tls_relaxed(
+	const struct lk_ctx *ctx,
+	enum p32_tls_kind kind,
+	const struct lk_symbol *symbol)
+{
+	/* A shared object cannot know where its block lies. */
+	if (lk_output_is_shared(ctx) != 0)
+		return 0;
+
+	/* The module's own block, in an executable. */
+	if (kind == P32_TLS_LD_ADDI || kind == P32_TLS_LD_HA || kind == P32_TLS_LD_CALL)
+		return 1;
+
+	/* Any other model needs the symbol's own offset. */
+	if (symbol == NULL)
+		return 0;
+
+	return lk_tls_relaxable(ctx, symbol);
+}
+
+/*
+ * Tells whether the call of a thread-local sequence (the REL24 or PLTREL24 beside a TLSGD or TLSLD marker) is the one
+ * of a sequence that is rewritten: 1, or 0 when the sequence stays dynamic or the relocation has no marker.
+ */
+static int
+p32_call_marker_relaxed(
+	const struct lk_ctx *ctx,
+	const struct lk_reloc_site *site)
+{
+	const struct zc_obj_reloc *marker;
+	const struct lk_symbol *symbol;
+	enum p32_tls_kind kind;
+	uint32_t partner;
+	uint32_t plain;
+
+	/* A call with no marker beside it is an ordinary call. */
+	if (p32_find_sibling(site, &partner) == 0)
+		return 0;
+
+	/* The marker's kind and symbol decide whether the sequence is rewritten. */
+	marker = zc_vec_at(&site->section->section->relocs, partner);
+	kind = p32_tls_classify(marker->type, &plain);
+	symbol = NULL;
+	if (marker->symbol != 0)
+		symbol = site->section->file->symbols[marker->symbol];
+
+	return p32_tls_relaxed(ctx, kind, symbol);
+}
+
+/*
+ * Checks one thread-local relocation whose sequence stays dynamic, and reserves the slots it reads.
+ *
+ * The general-dynamic sequence reads the pair (module, offset) of the symbol and the local-dynamic one the module's
+ * own pair, through addi rt, r30, x@got@tlsgd (or @tlsld) and the call of __tls_get_addr, which is an ordinary call
+ * to a name found at run time.  A DTPREL offset counts from the base that call leaves.  The initial-exec model needs
+ * a thread-pointer offset the loader would have to place (R_PPC_TPREL32), which it does not process.
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+p32_tls_scan_dynamic(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site,
+	enum p32_tls_kind kind)
+{
+	int status;
+
+	switch (kind) {
+	case P32_TLS_DTPREL:
+		/* The offset of a symbol of this output, from the base the module's call leaves. */
+		if (site->symbol == NULL || site->symbol->state != LK_SYM_DEFINED)
+			return lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(site->symbol));
+		if (p32_in_section(site, 0, 2) == 0)
+			return lk_reloc_error(ctx, site, "the 2-byte field extends past the end of the section");
+		return 0;
+
+	case P32_TLS_GD_ADDI:
+	case P32_TLS_GD_HA:
+		/* The pair of the symbol. */
+		if (site->symbol == NULL)
+			return lk_reloc_error(ctx, site, "thread-local relocation needs a symbol");
+		if (site->reloc->addend != 0)
+			return lk_reloc_error(ctx, site, "a thread-local relocation with an addend is not supported in a dynamic output");
+		if (p32_in_section(site, 0, 2) == 0)
+			return lk_reloc_error(ctx, site, "the 2-byte field extends past the end of the section");
+		lk_tls_gd_slots(ctx, site->symbol);
+		return 0;
+
+	case P32_TLS_LD_ADDI:
+	case P32_TLS_LD_HA:
+		/* The module's own pair. */
+		if (site->reloc->addend != 0)
+			return lk_reloc_error(ctx, site, "a thread-local relocation with an addend is not supported in a dynamic output");
+		if (p32_in_section(site, 0, 2) == 0)
+			return lk_reloc_error(ctx, site, "the 2-byte field extends past the end of the section");
+		lk_tls_ld_slots(ctx);
+		return 0;
+
+	case P32_TLS_GD_CALL:
+	case P32_TLS_LD_CALL:
+		/* The marker of the call, whose own relocation goes through the procedure linkage table. */
+		status = p32_tls_call_scan(ctx, site);
+		return status;
+
+	default:
+		break;
+	}
+
+	/* The local-exec offsets and the initial-exec model have no dynamic form. */
+	return lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output, or is accessed by a model the run-time linker does not process (initial-exec needs R_PPC_TPREL32)", lk_symbol_name(site->symbol));
+}
+
+/*
+ * Applies one thread-local relocation whose sequence stays dynamic: the offset of the pair's slot from the start of the
+ * table (the instruction is the compiler's own), or the offset of a symbol from the base of the module's block.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+p32_tls_apply_dynamic(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site,
+	enum p32_tls_kind kind)
+{
+	uint64_t slot;
+	uint32_t plain;
+	uint32_t index;
+	int status;
+
+	/* The slot of the pair: the symbol's for general-dynamic, the module's for local-dynamic. */
+	index = LK_NONE;
+	switch (kind) {
+	case P32_TLS_GD_ADDI:
+	case P32_TLS_GD_HA:
+		index = lk_symbol_tls_gd_index(site->symbol);
+		break;
+
+	case P32_TLS_LD_ADDI:
+	case P32_TLS_LD_HA:
+		index = ctx->tls_ld_index;
+		break;
+
+	case P32_TLS_GD_CALL:
+	case P32_TLS_LD_CALL:
+		/* The marker writes nothing: the call is the compiler's. */
+		return 0;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "a thread-local relocation without a dynamic form reached the dynamic apply");
+		return -1;
+	}
+
+	if (index == LK_NONE)
+		zc_internal_error(__FILE__, __LINE__, "the slot of a thread-local pair was not reserved");
+
+	/* The half of the slot's distance from the start of the table: @ha for the addis, the signed or low half for the addi. */
+	slot = lk_got_slot_address(ctx, index) - lk_got_address(ctx);
+	plain = ZC_R_PPC_ADDR16;
+	if (site->reloc->type == ZC_R_PPC_GOT_TLSGD16_LO || site->reloc->type == ZC_R_PPC_GOT_TLSLD16_LO)
+		plain = ZC_R_PPC_ADDR16_LO;
+	else if (site->reloc->type == ZC_R_PPC_GOT_TLSGD16_HA || site->reloc->type == ZC_R_PPC_GOT_TLSLD16_HA)
+		plain = ZC_R_PPC_ADDR16_HA;
+
+	status = p32_write_half(ctx, site, site->bytes, plain, (int64_t)slot, 0);
+	return status;
+}
+
+/*
+ * Records the run-time relocation an absolute word needs.
+ *
+ * A static executable keeps every address as the link made it.  In a position-independent output an address bound here
+ * is made by the loader adding the base, and a name found at run time by the loader looking it up; a read-only place
+ * cannot be patched.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+p32_scan_data(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+	int dynamic;
+	int local;
+
+	/* A static executable keeps every address as the link made it. */
+	if (lk_output_is_pic(ctx) == 0)
+		return 0;
+
+	/* An absolute value, or a name that resolves to 0, needs no help from the loader. */
+	symbol = site->symbol;
+	if (symbol == NULL || p32_is_absolute_symbol(symbol) != 0)
+		return 0;
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	local = lk_symbol_is_local_definition(ctx, symbol);
+	if (dynamic == 0 && local == 0)
+		return 0;
+
+	/* The loader must add the base or look the name up, which needs a place it may write. */
+	if (lk_section_is_writable(site->section) == 0)
+		return lk_reloc_error(ctx, site, "R_PPC_ADDR32 against `%s' in a read-only section would need a text relocation; recompile with -fpic", lk_symbol_name(symbol));
+	lk_reserve_dynamic(ctx, 1);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Records the PLT entry a branch needs and refuses a place-relative reference to a name found at run time.
+ *
+ * A name bound at link time is reached directly.  A call through the table (PLTREL24, or the call of a thread-local
+ * sequence that stays dynamic) to a name found at run time gets the symbol's entry; the call stub reads the table
+ * through r30, so the addend of the relocation must be 0 (the large model of -fPIC puts .got2 + 0x8000 in r30, which
+ * this linker does not support).  Any other place-relative reference to such a name cannot be made.
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+p32_scan_pc(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+	uint32_t partner;
+	uint32_t type;
+	int through_table;
+
+	/* A name bound at link time is reached directly. */
+	type = site->reloc->type;
+	symbol = site->symbol;
+	if (symbol == NULL || lk_symbol_is_dynamic(ctx, symbol) == 0)
+		return 0;
+
+	/* A call to a name found at run time goes through the symbol's entry, when the compiler arranged r30 for it. */
+	through_table = 0;
+	if (type == ZC_R_PPC_PLTREL24)
+		through_table = 1;
+	else if (type == ZC_R_PPC_REL24 && p32_find_sibling(site, &partner) != 0)
+		through_table = 1;
+
+	if (through_table != 0) {
+		if (site->reloc->addend != 0)
+			return lk_reloc_error(ctx, site, "a call through the procedure linkage table with an addend (the .got2 model of -fPIC) is not supported; recompile with -fpic");
+		lk_plt_entry(ctx, symbol);
+		return 0;
+	}
+
+	/* Code that does not keep the table's start in r30 cannot reach the entry. */
+	return lk_reloc_error(ctx, site, "a place-relative relocation against the run-time symbol `%s'; recompile with -fpic", lk_symbol_name(symbol));
+}
+
+/*
+ * Refuses an absolute half-word of an address in a position-independent output.
+ *
+ * The 16-bit parts of an address cannot be given to the loader, and the output moves, so only a value that does not
+ * depend on the load address (an absolute symbol, or none) may be written.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+p32_scan_absolute(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+
+	/* A static executable keeps every address as the link made it. */
+	if (lk_output_is_pic(ctx) == 0)
+		return 0;
+
+	/* An absolute value is the same wherever the output is loaded. */
+	symbol = site->symbol;
+	if (symbol == NULL || p32_is_absolute_symbol(symbol) != 0)
+		return 0;
+
+	return lk_reloc_error(ctx, site, "an absolute 16-bit relocation (type %u) against `%s' cannot be used in a position-independent output; recompile with -fpic", (unsigned)site->reloc->type, lk_symbol_name(symbol));
+}
+
+/*
+ * Writes an absolute word, S + A, or makes the loader do it.
+ *
+ * The loader adds the base to an address bound here (R_PPC_RELATIVE, whose addend is the link-time value) and looks a
+ * run-time name up (R_PPC_ADDR32, whose addend is the relocation's).  The word holds the link-time value for the first
+ * and 0 for the second.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+p32_apply_data(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+	uint64_t value;
+	int status;
+	int dynamic;
+	int local;
+
+	/* The value every case writes when it is known at link time. */
+	value = (uint32_t)(site->value + (uint64_t)site->reloc->addend);
+	symbol = site->symbol;
+
+	/* A name that is not a place of the output, or a static executable, is written as it is. */
+	dynamic = 0;
+	local = 0;
+	if (lk_output_is_pic(ctx) != 0 && symbol != NULL && p32_is_absolute_symbol(symbol) == 0) {
+		dynamic = lk_symbol_is_dynamic(ctx, symbol);
+		local = lk_symbol_is_local_definition(ctx, symbol);
+	}
+
+	/* The field must lie inside the section it belongs to. */
+	if (p32_in_section(site, 0, 4) == 0)
+		return lk_reloc_error(ctx, site, "the 4-byte field extends past the end of the section");
+
+	/* A name found at run time: the loader writes it, the field starts as 0. */
+	if (dynamic != 0) {
+		status = lk_emit_dynamic(ctx, site->place, p32_lk_target_ops.dyn_abs64, symbol, site->reloc->addend);
+		if (status != 0)
+			return -1;
+
+		ppc_put_be32(site->bytes, 0);
+		return 0;
+	}
+
+	/* A definition here in a position-independent output: the loader adds the base to the value written. */
+	if (local != 0) {
+		status = lk_emit_dynamic(ctx, site->place, p32_lk_target_ops.dyn_relative, NULL, (int64_t)value);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The link-time value. */
+	ppc_put_be32(site->bytes, (uint32_t)value);
+	return 0;
+}
+
+/*
+ * Checks that a relocation can be made in the output and records what it needs.
+ *
+ * A GOT type marks the table as referenced and reserves the symbol's slot.  Thread-local relocations are rewritten to
+ * local-exec where the symbol is the executable's own, and stay dynamic in a position-independent output otherwise.  In
+ * a position-independent output a data word, a call to a name found at run time and an absolute half-word are
+ * checked for what the loader can do.  Returns 0, or -1 after a diagnostic.
  */
 static int
 p32_lk_scan(
@@ -1172,36 +1564,81 @@ p32_lk_scan(
 	struct ppc_reloc_input input;
 	enum p32_tls_kind kind;
 	uint32_t plain;
-	uint32_t partner;
+	uint32_t type;
 	uint64_t value;
 	enum ppc_field field;
 	const char *message;
+	int pic;
 	int status;
 
-	/* Only a static executable is linked for now: a dynamic output needs relocations of its own. */
-	if (ctx->options->kind != LK_OUTPUT_EXEC)
-		return lk_reloc_error(ctx, site, "a dynamic ppc32 output is not supported");
-
 	/* A thread-local symbol only goes with thread-local relocations. */
-	kind = p32_tls_classify(site->reloc->type, &plain);
+	type = site->reloc->type;
+	pic = lk_output_is_pic(ctx);
+	kind = p32_tls_classify(type, &plain);
 	status = p32_check_thread_local(ctx, site, kind);
 	if (status != 0)
 		return -1;
 
-	/* The thread-local relocations are rewritten to local-exec. */
+	/* The thread-local relocations are rewritten to local-exec, or stay dynamic where that cannot be done. */
 	if (kind != P32_TLS_NONE) {
+		if (pic != 0 && p32_tls_relaxed(ctx, kind, site->symbol) == 0 && kind != P32_TLS_TPREL) {
+			status = p32_tls_scan_dynamic(ctx, site, kind);
+			return status;
+		}
+
 		status = p32_tls_scan(ctx, site, kind);
 		return status;
 	}
 
-	/* The branch that is the call of a thread-local sequence is not made, whichever of the pair of relocations of the call the core scans first. */
-	if ((site->reloc->type == ZC_R_PPC_REL24 || site->reloc->type == ZC_R_PPC_PLTREL24) && p32_find_sibling(site, &partner) != 0) {
+	/* The branch that is the call of a rewritten thread-local sequence is not made, whichever of the pair of relocations of the call the core scans first. */
+	if ((type == ZC_R_PPC_REL24 || type == ZC_R_PPC_PLTREL24) && p32_call_marker_relaxed(ctx, site) != 0) {
 		lk_reloc_consume(ctx, site->section, site->reloc_index);
 		return 0;
 	}
 
+	/* A call through the procedure linkage table names its stub by the table's pointer, so only the addend the small model makes is supported. */
+	if (type == ZC_R_PPC_PLTREL24 && site->reloc->addend >= P32_PLTREL24_GOT2_ADDEND)
+		return lk_reloc_error(ctx, site, "a PLTREL24 relocation with the addend 0x%lx (the .got2 model of -fPIC) is not supported; recompile with -fpic", (unsigned long)site->reloc->addend);
+
+	/* What a position-independent output asks of the type. */
+	if (pic != 0) {
+		switch (type) {
+		case ZC_R_PPC_ADDR32:
+			/* A word with an address: the loader must add the base or look the name up. */
+			status = p32_scan_data(ctx, site);
+			return status;
+
+		case ZC_R_PPC_ADDR16:
+		case ZC_R_PPC_ADDR16_LO:
+		case ZC_R_PPC_ADDR16_HI:
+		case ZC_R_PPC_ADDR16_HA:
+			/* The halves of an address cannot be given to the loader. */
+			status = p32_scan_absolute(ctx, site);
+			if (status != 0)
+				return -1;
+			break;
+
+		case ZC_R_PPC_REL24:
+		case ZC_R_PPC_PLTREL24:
+		case ZC_R_PPC_REL14:
+		case ZC_R_PPC_REL32:
+		case ZC_R_PPC_REL16:
+		case ZC_R_PPC_REL16_LO:
+		case ZC_R_PPC_REL16_HI:
+		case ZC_R_PPC_REL16_HA:
+			/* The place-relative kinds go through the table when the name is found at run time. */
+			status = p32_scan_pc(ctx, site);
+			if (status != 0)
+				return -1;
+			break;
+
+		default:
+			break;
+		}
+	}
+
 	/* A GOT relocation names the slot of its symbol, which holds the symbol's address and so cannot hold an offset from it. */
-	if (p32_lk_needs_table(site->reloc->type)) {
+	if (p32_lk_needs_table(type)) {
 		if (site->symbol == NULL)
 			return lk_reloc_error(ctx, site, "a global offset table relocation needs a symbol");
 		if (site->reloc->addend != 0)
@@ -1211,7 +1648,7 @@ p32_lk_scan(
 
 	/* A type the calculation refuses for any value (a dynamic-only type, an unknown type, a thread-local type this part does not make). */
 	memset(&input, 0, sizeof(input));
-	input.type = site->reloc->type;
+	input.type = type;
 	input.is_static = 1;
 	status = p32_reloc_compute(&input, &value, &field, &message);
 	if (status != 0)
@@ -1222,7 +1659,7 @@ p32_lk_scan(
 }
 
 /*
- * Computes one relocation and writes it into the output image.
+ * Computes one relocation and writes it into the output image, or makes its run-time relocation.
  *
  * Returns 0, or -1 after a diagnostic.
  */
@@ -1234,29 +1671,46 @@ p32_lk_apply(
 	struct ppc_reloc_input input;
 	enum p32_tls_kind kind;
 	uint32_t plain;
+	uint32_t type;
 	uint64_t value;
 	enum ppc_field field;
 	unsigned field_size;
 	const char *message;
 	int status;
 
-	/* The thread-local relocations rewrite their instructions. */
-	kind = p32_tls_classify(site->reloc->type, &plain);
+	/* The thread-local relocations rewrite their instructions, or find their pair's slot. */
+	type = site->reloc->type;
+	kind = p32_tls_classify(type, &plain);
 	if (kind != P32_TLS_NONE) {
+		if (lk_output_is_pic(ctx) != 0 && p32_tls_relaxed(ctx, kind, site->symbol) == 0 && kind != P32_TLS_TPREL && kind != P32_TLS_DTPREL) {
+			status = p32_tls_apply_dynamic(ctx, site, kind);
+			return status;
+		}
+
 		status = p32_tls_apply(ctx, site, kind, plain);
+		return status;
+	}
+
+	/* A word with an address is written as it is, or the loader makes it. */
+	if (type == ZC_R_PPC_ADDR32) {
+		status = p32_apply_data(ctx, site);
 		return status;
 	}
 
 	/* The inputs of the calculation: the symbol, the place and the addend. */
 	memset(&input, 0, sizeof(input));
-	input.type = site->reloc->type;
+	input.type = type;
 	input.S = site->value;
 	input.P = site->place;
 	input.A = site->reloc->addend;
 	input.is_static = 1;
 
+	/* A call to a name found at run time goes to the symbol's call stub. */
+	if ((type == ZC_R_PPC_REL24 || type == ZC_R_PPC_PLTREL24) && site->symbol != NULL && lk_has_plt_entry(site->symbol) != 0)
+		input.S = lk_call_stub_address(ctx, site->symbol);
+
 	/* A GOT type counts from the start of the table to the symbol's slot. */
-	if (p32_lk_needs_table(site->reloc->type)) {
+	if (p32_lk_needs_table(type)) {
 		input.GOT = lk_got_address(ctx);
 		input.G = lk_got_slot_address(ctx, lk_symbol_got_index(site->symbol));
 	}
@@ -1287,17 +1741,40 @@ p32_lk_apply(
 }
 
 /*
- * Writes one entry of the procedure linkage table.
+ * Writes one entry of the procedure linkage table: the call stub that jumps through the entry's slot.
+ *
+ * The slot is a word of the global offset table, and the code that calls the stub keeps the start of that table in r30,
+ * so the stub names it by the distance from there: lwz r11, d(r30) when the distance d fits a signed 16-bit number,
+ * else addis r11, r30, #ha(d) and lwz r11, #lo(d)(r11); then mtctr r11 and bctr.  The words that remain are a trap.
+ *
+ * Values referenced: [PPC32ABI] 1.0, 5.2.5.2 (the PIC call stub, both forms).
  */
 static void
-p32_lk_write_plt_entry(
-	unsigned char *entry,
-	uint64_t entry_address,
+p32_lk_write_call_stub(
+	const struct lk_ctx *ctx,
+	unsigned char *stub,
+	uint64_t stub_address,
 	uint64_t got_slot_address)
 {
-	ZC_UNUSED_PARAMETER(entry);
-	ZC_UNUSED_PARAMETER(entry_address);
-	ZC_UNUSED_PARAMETER(got_slot_address);
+	uint32_t distance;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(stub_address);
+
+	/* The slot's distance from the start of the table, which r30 holds. */
+	distance = (uint32_t)(got_slot_address - lk_got_address(ctx));
+
+	/* A distance below 32 KB is one displacement. */
+	if (distance < 0x8000UL) {
+		ppc_put_be32(stub, P32_LWZ_R11_R30 | distance);
+		ppc_put_be32(stub + 4, P32_MTCTR_R11);
+		ppc_put_be32(stub + 8, P32_BCTR);
+		ppc_put_be32(stub + 12, P32_TRAP);
+		return;
+	}
+
+	/* A longer one is the high half added to r30 and the low half as the displacement. */
+	ppc_put_be32(stub, P32_ADDIS_R11_R30 | ((uint32_t)ppc_ha(distance) & 0xffffUL));
+	ppc_put_be32(stub + 4, P32_LWZ_R11_R11 | ((uint32_t)ppc_lo(distance) & 0xffffUL));
+	ppc_put_be32(stub + 8, P32_MTCTR_R11);
+	ppc_put_be32(stub + 12, P32_BCTR);
 }

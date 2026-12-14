@@ -264,8 +264,10 @@ test_tables(void)
 	CHECK(lk_ops->target == &zc_target_ppc32);
 	CHECK(lk_ops->scan != NULL);
 	CHECK(lk_ops->apply != NULL);
-	CHECK(lk_ops->write_plt_entry != NULL);
+	CHECK(lk_ops->write_plt_entry == NULL);
+	CHECK(lk_ops->write_call_stub != NULL);
 	CHECK_U64(lk_ops->plt_entry_size, 16);
+	CHECK_U64(lk_ops->stub_size, 16);
 	CHECK_U64(lk_ops->dyn_relative, 22);
 	CHECK_U64(lk_ops->dyn_glob_dat, 20);
 	CHECK_U64(lk_ops->dyn_jump_slot, 21);
@@ -590,9 +592,8 @@ test_refused(void)
 	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_ADDR32, 2, TEXT_SIZE_32 - 2U, 0, "extends past the end");
 	check_refused(&zc_target_ppc64, LK_OUTPUT_EXEC, ZC_R_PPC64_ADDR64, 2, TEXT_SIZE_32 - 4U, 0, "extends past the end");
 
-	/* The outputs that need dynamic relocations are not made yet, even for a relocation that needs nothing. */
-	check_refused(&zc_target_ppc32, LK_OUTPUT_PIE, ZC_R_PPC_REL32, 0, 0, 0, "dynamic ppc32 output");
-	check_refused(&zc_target_ppc32, LK_OUTPUT_SHARED, ZC_R_PPC_REL32, 0, 0, 0, "dynamic ppc32 output");
+	/* The outputs that need dynamic relocations are not made yet by the 64-bit part, even for a relocation that needs nothing. */
+	check_refused(&zc_target_ppc32, LK_OUTPUT_SHARED, ZC_R_PPC_REL32, 0, 0, 0, "run-time symbol `_start'");
 	check_refused(&zc_target_ppc64, LK_OUTPUT_PIE, ZC_R_PPC64_REL32, 0, 0, 0, "dynamic ppc64 output");
 	check_refused(&zc_target_ppc64, LK_OUTPUT_SHARED, ZC_R_PPC64_REL32, 0, 0, 0, "dynamic ppc64 output");
 }
