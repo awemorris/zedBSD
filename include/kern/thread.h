@@ -107,6 +107,13 @@ struct thread {
 	unsigned terminate_requested;
 
 	/*
+	 * The address of the thread's struct kern_robust_head in its own
+	 * address space, 0 for none; written only by the thread itself, and
+	 * by fork before the child runs.
+	 */
+	uintptr_t robust_head;
+
+	/*
 	 * Published under proc->lock before scheduler retirement begins.
 	 * Process exit ownership counts this flag rather than racing
 	 * THREAD_EXITING state, which belongs to the scheduler lock domain.

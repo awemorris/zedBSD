@@ -43,6 +43,8 @@ KERN_SOURCES := \
 	src/kern/timer.c \
 	src/kern/sched.c \
 	src/kern/thread.c \
+	src/kern/robust.c \
+	src/kern/robust-logic.c \
 	src/kern/sleep.c \
 	src/kern/buf.c \
 	src/kern/readahead.c \

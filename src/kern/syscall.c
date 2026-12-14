@@ -8237,6 +8237,12 @@ sys_thread_self_call(
 		return 0;
 	}
 
+	/* Registers the head of the thread's list of held robust mutexes. */
+	if (args[0] == KERN_THREAD_SELF_SET_ROBUST) {
+		curthread->robust_head = args[1];
+		return 0;
+	}
+
 	return -EINVAL;
 }
 
