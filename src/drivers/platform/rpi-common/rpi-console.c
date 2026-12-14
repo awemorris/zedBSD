@@ -16,7 +16,9 @@
  * kernel thread that looks at it every few milliseconds, so the console
  * needs no interrupt routing.  Without the serial console in the build
  * (CONFIG_RPI4_SERIAL_CONSOLE or CONFIG_RPI5_SERIAL_CONSOLE, off by
- * default) the port is left alone.
+ * default) the port is left alone.  With it, the PL011 driver's line
+ * operations are registered as the console's serial line, so that the
+ * terminal can read and change the line's speed, framing and modem lines.
  */
 
 #include <stdbool.h>
@@ -27,6 +29,8 @@
 
 #include <drivers/generic/boot-fb.h>
 #include <drivers/generic/fb-text.h>
+#include <drivers/serial/pl011.h>
+#include <drivers/serial/uart-line.h>
 #include <kern/boot.h>
 #include <kern/clock.h>
 #include <kern/device-io.h>
@@ -104,10 +108,16 @@
 #define RPI_CONSOLE_POLL_MS	10U
 #define RPI_CONSOLE_DRAIN	64U
 
-/* The terminal's Enter and Delete, and what the line discipline expects. */
-#define RPI_CONSOLE_RETURN	0x0dU
-#define RPI_CONSOLE_DELETE	0x7fU
-#define RPI_CONSOLE_BACKSPACE	0x08U
+/*
+ * The clock each board's PL011 runs from, which its divisor divides.
+ *
+ * Values referenced: the 48 MHz the Pi 4's config.txt fixes for the UART
+ * (the hardware layer's divisor of 26 and 3/64 for 115200 assumes it) and
+ * Raspberry Pi Linux rpi-6.12.y arch/arm64/boot/dts/broadcom/bcm2712.dtsi
+ * (clk_uart's clock-frequency 9216000).
+ */
+#define RPI_UART_CLOCK_PI4	48000000U
+#define RPI_UART_CLOCK_PI5	9216000U
 
 /*
  * The UART's registers, mapped once by drv_rpi_console_init() when the
@@ -117,14 +127,17 @@
 static volatile uint8_t *uart_registers;
 
 /*
- * Nonzero while one processor writes a character to the UART; zero is free.
+ * The PL011 as the driver sees it, filled by drv_rpi_console_init() when
+ * the serial line is the console and not changed afterwards but by the
+ * driver's own output lock.
  *
- * It keeps the processors' writes from interleaving and, once a line
- * setting is written, keeps a character from going out while the divisor
- * is rewritten.  A sender takes it with interrupts off and for a bounded
- * time only.
+ * Its output lock is nonzero while one processor writes a character to
+ * the UART or changes the line; zero is free.  It keeps the processors'
+ * writes from interleaving and keeps a character from going out while the
+ * divisor is rewritten.  A sender takes it with interrupts off and for a
+ * bounded time only.  The driver's line operations take the same lock.
  */
-static unsigned uart_output_lock;
+static struct drv_pl011 rpi_uart;
 
 /*
  * What the board gives the console: the serial line when it is the
@@ -157,15 +170,18 @@ drv_rpi_console_init(
 {
 	const char *framebuffer_name;
 	uint64_t uart_physical;
+	uint32_t uart_clock;
 	void *mapped;
 	int error;
 
 	/* Names the board's UART and screen. */
 	if (board == DRV_RPI_BOARD_PI5) {
 		uart_physical = RPI_UART_BASE_PI5;
+		uart_clock = RPI_UART_CLOCK_PI5;
 		framebuffer_name = RPI_FRAMEBUFFER_NAME_PI5;
 	} else {
 		uart_physical = RPI_UART_BASE_PI4;
+		uart_clock = RPI_UART_CLOCK_PI4;
 		framebuffer_name = RPI_FRAMEBUFFER_NAME_PI4;
 	}
 
@@ -174,6 +190,15 @@ drv_rpi_console_init(
 		error = kern_device_map(uart_physical, RPI_UART_WINDOW, KERN_DEVICE_UNCACHED, &mapped);
 		if (error == 0) {
 			uart_registers = mapped;
+
+			/* Describes the port to the PL011 driver, which has no interrupt here: the worker polls. */
+			rpi_uart.physical = uart_physical;
+			rpi_uart.base = (uintptr_t)mapped;
+			rpi_uart.irq = 0;
+			rpi_uart.receive = NULL;
+			rpi_uart.input_started = false;
+			rpi_uart.output_lock = 0U;
+			drv_pl011_line_init(&rpi_uart, uart_clock, DRV_UART_BAUD_DEFAULT);
 			rpi_console_board.serial_write = serial_write;
 		}
 	}
@@ -210,6 +235,9 @@ drv_rpi_console_start_input(
 
 	/* Lets the reader run. */
 	thread_start(input_worker);
+
+	/* Shows the console's terminals the serial line, so that they can read and change its settings. */
+	tty_console_set_line(&drv_pl011_line_ops, &rpi_uart);
 
 	/* Succeeded. */
 	return 0;
@@ -279,7 +307,7 @@ serial_write(
 	owned = false;
 	for (spins = 0; spins < RPI_UART_LOCK_SPIN_LIMIT; spins++) {
 		/* Stops once this processor holds the line. */
-		previous = __atomic_exchange_n(&uart_output_lock, 1U, __ATOMIC_ACQUIRE);
+		previous = __atomic_exchange_n(&rpi_uart.output_lock, 1U, __ATOMIC_ACQUIRE);
 		if (previous == 0U) {
 			owned = true;
 			break;
@@ -295,7 +323,7 @@ serial_write(
 
 	/* Lets the other processors write. */
 	if (owned)
-		__atomic_store_n(&uart_output_lock, 0U, __ATOMIC_RELEASE);
+		__atomic_store_n(&rpi_uart.output_lock, 0U, __ATOMIC_RELEASE);
 
 	/* Restores interrupts only when they were on. */
 	if (interrupts_enabled)
@@ -353,45 +381,77 @@ uart_write(
 }
 
 /*
- * Moves what the serial port received into the console.
+ * Moves what the serial port received into the console, with the error
+ * the line reported for each byte.
  *
- * A terminal sends a carriage return for Enter and a delete for backspace;
- * the line discipline expects a newline and a backspace.
+ * Nothing is translated: whether a carriage return becomes a newline and
+ * which byte erases are the terminal's settings.  The registers are read
+ * with the driver's output lock held, because the line operations disable
+ * the UART while they change it; the bytes are kept aside and fed to the
+ * console after the lock is let go, because the console may echo and an
+ * echo takes the lock again.
  */
 static void
 console_input_worker(
 	void *argument)
 {
+	uint8_t bytes[RPI_CONSOLE_DRAIN];
+	enum tty_line_error errors[RPI_CONSOLE_DRAIN];
+	bool interrupts_enabled;
+	unsigned previous;
+	unsigned spins;
 	unsigned drained;
+	unsigned count;
 	uint32_t status;
-	uint8_t byte;
+	uint32_t data;
 	uint64_t wake;
 	uint64_t now;
 	uint64_t poll_ticks;
+	bool owned;
 
 	/* The worker is given no argument. */
 	(void)argument;
 
 	/* Reads the port for the life of the system. */
 	for (;;) {
-		/* Moves at most one batch of received bytes into the console. */
+		/* Keeps the processors' writes and line changes out while the registers are read. */
+		interrupts_enabled = kern_irq_disable();
+		owned = false;
+		for (spins = 0; spins < RPI_UART_LOCK_SPIN_LIMIT; spins++) {
+			/* Stops once this processor holds the line. */
+			previous = __atomic_exchange_n(&rpi_uart.output_lock, 1U, __ATOMIC_ACQUIRE);
+			if (previous == 0U) {
+				owned = true;
+				break;
+			}
+		}
+
+		/* Takes at most one batch of received bytes. */
+		count = 0;
 		for (drained = 0; drained < RPI_CONSOLE_DRAIN; drained++) {
 			/* Stops when the receive FIFO is empty. */
 			status = uart_read(RPI_UART_STATUS);
 			if ((status & RPI_UART_RX_EMPTY) != 0)
 				break;
 
-			/* Takes the byte and translates Enter and backspace. */
-			byte = (uint8_t)uart_read(RPI_UART_RX);
-			if (byte == RPI_CONSOLE_RETURN) {
-				byte = (uint8_t)'\n';
-			} else if (byte == RPI_CONSOLE_DELETE) {
-				byte = RPI_CONSOLE_BACKSPACE;
-			}
-
-			/* Hands the byte to the console's line discipline. */
-			tty_console_input_byte(byte);
+			/* Takes the byte and what the line said of it. */
+			data = uart_read(RPI_UART_RX);
+			bytes[count] = (uint8_t)data;
+			errors[count] = drv_pl011_receive_error(data);
+			count++;
 		}
+
+		/* Lets the other processors at the line. */
+		if (owned)
+			__atomic_store_n(&rpi_uart.output_lock, 0U, __ATOMIC_RELEASE);
+
+		/* Restores interrupts only when they were on. */
+		if (interrupts_enabled)
+			kern_irq_enable();
+
+		/* Hands the bytes to the console's line discipline. */
+		for (drained = 0; drained < count; drained++)
+			tty_console_input_byte_status(bytes[drained], errors[drained]);
 
 		/* Waits until the next look at the port. */
 		now = sched_ticks();

@@ -43,8 +43,10 @@
 #include <drivers/generic/serial-console.h>
 #include <drivers/platform/zybo/zynq-devcfg.h>
 #include <drivers/platform/zybo/zynq-ethernet.h>
+#include <drivers/platform/zybo/zynq-slcr.h>
 #include <drivers/platform/zybo/zynq-sdhci.h>
 #include <drivers/serial/cdns-uart.h>
+#include <drivers/serial/uart-line.h>
 #include <kern/boot.h>
 #include <kern/disk.h>
 #include <kern/klog.h>
@@ -52,6 +54,7 @@
 #include <kern/platform.h>
 #include <kern/pmem.h>
 #include <kern/text-display.h>
+#include <kern/tty.h>
 #include <uapi/errno.h>
 
 /* The console's UART, UART1 of the PS: its registers and its GIC interrupt. */
@@ -69,6 +72,29 @@
 
 /* How many boot devices the board publishes at most: the ramdisk and the SD card. */
 #define ZYBO_BOOT_DEVICE_MAX		2U
+
+/*
+ * The UART reference clock the first stage loader sets, taken when the
+ * clock tree cannot be read: the hardware layer's divisors assume it.
+ */
+#define ZYBO_UART_CLOCK_DEFAULT_HZ	100000000U
+
+/*
+ * The fields of the UART reference clock control register: the PLL the
+ * clock comes from (the ARM PLL for 2, the DDR PLL for 3 and the I/O PLL
+ * for 0 and 1) and its divisor, which counts from one and may be zero
+ * for one.
+ *
+ * Values referenced: Linux 7.2 drivers/clk/zynq/clkc.c (the UART clocks'
+ * source mux in bits 5:4 over iopll, iopll, armpll and ddrpll, and their
+ * divisor in bits 13:8).
+ */
+#define ZYBO_UART_CLK_SOURCE_SHIFT	4U
+#define ZYBO_UART_CLK_SOURCE_MASK	0x3U
+#define ZYBO_UART_CLK_SOURCE_ARM	2U
+#define ZYBO_UART_CLK_SOURCE_DDR	3U
+#define ZYBO_UART_CLK_DIVISOR_SHIFT	8U
+#define ZYBO_UART_CLK_DIVISOR_MASK	0x3fU
 
 /* Marks a parameter that the kernel's platform interface passes but this board does not need. */
 #define UNUSED_PARAMETER(parameter)	((void)(parameter))
@@ -116,6 +142,7 @@ static size_t boot_disk_count;
 
 static void attach_uart(void);
 static void console_uart_putc(int character);
+static uint32_t uart_reference_clock(void);
 static int publish_ramdisk(void);
 static void add_boot_device(const struct kern_boot_handoff *handoff, struct kern_boot_device *devices, struct disk *disk);
 
@@ -221,6 +248,7 @@ int
 kern_platform_input_init(
 	void)
 {
+	uint32_t clock_hz;
 	int error;
 
 	/* A UART that could not be mapped gives no input. */
@@ -233,6 +261,11 @@ kern_platform_input_init(
 		kern_logf("zybo: serial input unavailable (%d)\n", error);
 		return error;
 	}
+
+	/* Shows the console's terminals the serial line, so that they can read and change its settings. */
+	clock_hz = uart_reference_clock();
+	drv_cdns_uart_line_init(&uart, clock_hz, DRV_UART_BAUD_DEFAULT);
+	tty_console_set_line(&drv_cdns_uart_line_ops, &uart);
 
 	/* Succeeded: the serial line types into the console. */
 	return 0;
@@ -357,6 +390,61 @@ attach_uart(
 
 	/* Has the console's output, and the kernel's own, go through the UART driver from now on. */
 	drv_serial_console_set_output(console_uart_putc);
+}
+
+/*
+ * Reads the rate of the UART reference clock from the clock tree: the
+ * PLL the control register selects, divided by its divisor.  Falls back to
+ * the rate the first stage loader sets when the clock tree cannot be
+ * read.
+ */
+static uint32_t
+uart_reference_clock(
+	void)
+{
+	uint64_t parent;
+	uint64_t rate;
+	uint32_t control;
+	uint32_t source;
+	uint32_t divisor;
+	int error;
+
+	/* Maps the system level control registers, if nothing has. */
+	error = drv_zynq_slcr_init();
+	if (error != 0)
+		return ZYBO_UART_CLOCK_DEFAULT_HZ;
+
+	/* Reads the UART reference clock's control register. */
+	error = drv_zynq_slcr_read(DRV_ZYNQ_SLCR_UART_CLK_CTRL, &control);
+	if (error != 0)
+		return ZYBO_UART_CLOCK_DEFAULT_HZ;
+
+	/* Reads the PLL the clock comes from. */
+	source = (control >> ZYBO_UART_CLK_SOURCE_SHIFT) & ZYBO_UART_CLK_SOURCE_MASK;
+	if (source == ZYBO_UART_CLK_SOURCE_ARM) {
+		parent = drv_zynq_slcr_pll_hz(DRV_ZYNQ_SLCR_ARM_PLL_CTRL);
+	} else if (source == ZYBO_UART_CLK_SOURCE_DDR) {
+		parent = drv_zynq_slcr_pll_hz(DRV_ZYNQ_SLCR_DDR_PLL_CTRL);
+	} else {
+		parent = drv_zynq_slcr_pll_hz(DRV_ZYNQ_SLCR_IO_PLL_CTRL);
+	}
+
+	/* A PLL whose rate is not known leaves the loader's rate. */
+	if (parent == 0U)
+		return ZYBO_UART_CLOCK_DEFAULT_HZ;
+
+	/* Divides the PLL's rate; a zero divisor means one. */
+	divisor = (control >> ZYBO_UART_CLK_DIVISOR_SHIFT) & ZYBO_UART_CLK_DIVISOR_MASK;
+	if (divisor == 0U)
+		divisor = 1U;
+	rate = parent / divisor;
+
+	/* A rate no 32-bit clock holds is not one. */
+	if (rate == 0U || rate > 0xffffffffULL)
+		return ZYBO_UART_CLOCK_DEFAULT_HZ;
+
+	/* Succeeded: the UART reference clock's rate. */
+	return (uint32_t)rate;
 }
 
 /*

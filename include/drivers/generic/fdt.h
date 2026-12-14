@@ -131,4 +131,12 @@ drv_fdt_dma_coherent(
 	uint32_t node,
 	int board_default);
 
+/*
+ * Reads the speed /chosen/stdout-path gives its line after a colon (for
+ * "serial0:115200n8", 115200).  Returns 0 when the tree names no speed.
+ */
+uint32_t
+drv_fdt_stdout_baud(
+	const struct drv_fdt *fdt);
+
 #endif

@@ -84,6 +84,7 @@ KERN_SOURCES += \
 	src/drivers/generic/fdt.c \
 	src/drivers/generic/ramdisk.c \
 	src/drivers/serial/ns16550.c \
+	src/drivers/serial/uart-line.c \
 	src/drivers/generic/serial-console.c \
 	src/drivers/generic/boot-fb.c \
 	src/drivers/generic/fb-text.c \
