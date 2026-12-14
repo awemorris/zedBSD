@@ -487,7 +487,21 @@ static const struct m68k_reloc_vector reloc_vectors[] = {
 	{ ".byte sym", "00", 1, { { ZC_R_68K_8, 0, 0, "sym" }, { 0, 0, 0, NULL } }, "a data byte: R_68K_8" },
 	{ ".long sym-.", "00 00 00 00", 1, { { ZC_R_68K_PC32, 0, 0, "sym" }, { 0, 0, 0, NULL } }, "the distance from the place: R_68K_PC32" },
 	{ "nop\n.short sym-.", "4E 71 00 00", 1, { { ZC_R_68K_PC16, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "R_68K_PC16" },
-	{ "nop\n.byte sym-.", "4E 71 00", 1, { { ZC_R_68K_PC8, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "R_68K_PC8" }
+	{ "nop\n.byte sym-.", "4E 71 00", 1, { { ZC_R_68K_PC8, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "R_68K_PC8" },
+	{ "move.w %d2,a3", "33 C2 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "a3" }, { 0, 0, 0, NULL } }, "a bare name is a symbol: a word move to the absolute address a3, not to the address register" },
+	{ "move.b a1,%d0", "10 39 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "a1" }, { 0, 0, 0, NULL } }, "a byte move from a symbol named like an address register" },
+	{ "move.b %d0,a1", "13 C0 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "a1" }, { 0, 0, 0, NULL } }, "a byte move to a symbol named like an address register" },
+	{ "move.l #-1,a0", "23 FC FF FF FF FF 00 00 00 00", 1, { { ZC_R_68K_32, 6, 0, "a0" }, { 0, 0, 0, NULL } }, "an immediate to the absolute address a0, not a movea" },
+	{ "move.l a3,%d1", "22 39 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "a3" }, { 0, 0, 0, NULL } }, "a read of the symbol a3, not of the register: the same mnemonic either way" },
+	{ "move.l d1,d2", "23 F9 00 00 00 00 00 00 00 00", 2, { { ZC_R_68K_32, 2, 0, "d1" }, { ZC_R_68K_32, 6, 0, "d2" } }, "two symbols named like data registers" },
+	{ "move.l sp,%d0", "20 39 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "sp" }, { 0, 0, 0, NULL } }, "the name sp is a symbol" },
+	{ "move.l fp,%d0", "20 39 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "fp" }, { 0, 0, 0, NULL } }, "the name fp is a symbol" },
+	{ "move.l pc,%d0", "20 39 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "pc" }, { 0, 0, 0, NULL } }, "the name pc is a symbol" },
+	{ "move.l fp0,%d0", "20 39 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "fp0" }, { 0, 0, 0, NULL } }, "the name fp0 is a symbol" },
+	{ "move.l fpcr,%d0", "20 39 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "fpcr" }, { 0, 0, 0, NULL } }, "the name fpcr is a symbol" },
+	{ "jsr d0", "4E B9 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "d0" }, { 0, 0, 0, NULL } }, "a call of the symbol d0" },
+	{ "lea a0,%a1", "43 F9 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "a0" }, { 0, 0, 0, NULL } }, "the address of the symbol a0" },
+	{ "move.l (a3+4,%a0,%d1.l*4),%d0", "20 30 1D 30 00 00 00 00", 1, { { ZC_R_68K_32, 4, 4, "a3" }, { 0, 0, 0, NULL } }, "a symbol named like a register as the base displacement, with a scaled index: 0x1D30" }
 };
 
 /*
@@ -552,6 +566,9 @@ static const char *const rejected_texts[] = {
 	/* An unknown mnemonic, a missing operand, or too many. */
 	"foo %d0", "move.l %d0", "move.l", "move.l %d0,%d1,%d2", "nop %d0", "rts %a0", "move.l %d0,", "trap", "unlk", "swap",
 	"fmove.d %fp0,%fp1", "add.l", "bra", "movem.l %d0",
+
+	/* A register without its percent sign is a symbol, so an index, a base or the end of a range is refused. */
+	"move.l (%a0,d1.l),%d0", "move.l (8,fp),%d0", "muls.l %d1,d0:d2", "movem.l %d2-d5,-(%sp)",
 
 	/* An address register as a byte, and byte operations that have no byte form. */
 	"move.b %a0,%d0", "add.b %a0,%d0", "cmp.b %a0,%d0", "tst.b %a0", "addq.b #1,%a0", "subq.b #1,%a1", "adda.b %d0,%a0", "move.b %d0,%a1",
@@ -2103,34 +2120,34 @@ test_enc_sweeps(void)
 	check_words(text, words, 2);
 }
 
-/* Checks the forms of the operands as the parser reads them: with or without the percent sign, in either case, lists and pairs. */
+/* Checks the forms of the operands as the parser reads them: registers written with the percent sign, in either case, lists and pairs. */
 static void
 test_enc_parse(void)
 {
 	static const struct m68k_vector parse_vectors[] = {
-		{ "move.l d1,d2", "24 01", "the percent sign of a register may be left out" },
+		{ "move.l %d1,%d2", "24 01", "the data registers d1 and d2: 0010 010 000 000 001" },
 		{ "MOVE.L %D1,%D2", "24 01", "the case of a mnemonic and a register is not significant" },
 		{ "Move.L %d1,%d2", "24 01", "a mixed case mnemonic" },
-		{ "move.l a7,d0", "20 0F", "0010 000 000 001 111" },
-		{ "move.l sp,d0", "20 0F", "sp is a7" },
+		{ "move.l %a7,%d0", "20 0F", "0010 000 000 001 111" },
+		{ "move.l %sp,%d0", "20 0F", "sp is a7" },
 		{ "move.l %fp,%d0", "20 0E", "fp is the address register a6" },
-		{ "move.l fp,d0", "20 0E", "fp without the percent sign" },
+		{ "move.l %FP,%d0", "20 0E", "an upper case fp is a6" },
 		{ "move.l  %d1 ,  %d2  ", "24 01", "spaces between the tokens" },
 		{ "move.l ( %a0 ) , %d0", "20 10", "spaces inside the parentheses" },
 		{ "move.l ( %a0 )+ , %d1", "22 18", "the postincrement mode" },
 		{ "move.l ( 8 , %a0 ) , %d0", "20 28 00 08", "the displacement inside the parentheses" },
-		{ "move.l (8,fp),d0", "20 2E 00 08", "bare names inside the parentheses" },
-		{ "move.l 8(a6,d1.l),d0", "20 36 18 08", "the displacement before the parentheses with an index: 0 001 1 00 0 00001000" },
-		{ "move.l (a0,a1.w*4),d0", "20 30 94 00", "an address register index: 1 001 0 10 0 00000000" },
-		{ "move.l (a0,a1.w),d0", "20 30 90 00", "an address register index, no scale: 1 001 0 00 0 00000000" },
-		{ "move.l (a0,d1.W*2),d0", "20 30 12 00", "an upper case size" },
-		{ "move.l (a0,d1.L*2),d0", "20 30 1A 00", "an upper case long size: 0 001 1 01 0 00000000" },
+		{ "move.l (8,%fp),%d0", "20 2E 00 08", "fp as the base inside the parentheses" },
+		{ "move.l 8(%a6,%d1.l),%d0", "20 36 18 08", "the displacement before the parentheses with an index: 0 001 1 00 0 00001000" },
+		{ "move.l (%a0,%a1.w*4),%d0", "20 30 94 00", "an address register index: 1 001 0 10 0 00000000" },
+		{ "move.l (%a0,%a1.w),%d0", "20 30 90 00", "an address register index, no scale: 1 001 0 00 0 00000000" },
+		{ "move.l (%a0,%d1.W*2),%d0", "20 30 12 00", "an upper case size" },
+		{ "move.l (%a0,%d1.L*2),%d0", "20 30 1A 00", "an upper case long size: 0 001 1 01 0 00000000" },
 		{ "move.l (8,%pc),%d0", "20 3A 00 08", "the program counter with a displacement" },
 		{ "move.l 8(%pc),%d0", "20 3A 00 08", "the same, the displacement first" },
 		{ "move.l 8(%pc,%d1.w),%d0", "20 3B 10 08", "the program counter with an index" },
 		{ "move.l (%pc,%d1.w),%d0", "20 3B 10 00", "the program counter with an index and no displacement" },
 		{ "move.l -(%sp),%d0", "20 27", "0010 000 000 100 111" },
-		{ "move.l -(sp),d0", "20 27", "bare" },
+		{ "move.l -(%SP),%d0", "20 27", "an upper case sp in the predecrement mode" },
 		{ "move.l #-1,%d0", "20 3C FF FF FF FF", "a negative immediate" },
 		{ "move.l #0x10,%d0", "20 3C 00 00 00 10", "a hexadecimal immediate" },
 		{ "move.l #(1+2)*3,%d0", "20 3C 00 00 00 09", "an expression" },
@@ -2146,7 +2163,7 @@ test_enc_parse(void)
 		{ "move.l 4294967295,%d0", "20 39 FF FF FF FF", "the largest long address" },
 		{ "move.l 0x1000:L,%d0", "20 39 00 00 10 00", "an upper case suffix" },
 		{ "move.l 0x1000:W,%d0", "20 38 10 00", "an upper case suffix" },
-		{ "movem.l d2-d5,-(sp)", "48 E7 3C 00", "a list written without the percent sign" },
+		{ "movem.l %d2-%d5,-(%sp)", "48 E7 3C 00", "a range of data registers, reversed for the predecrement mode" },
 		{ "movem.l %d0/%d2,-(%sp)", "48 E7 A0 00", "d0 and d2 are bits 0 and 2, reversed to 15 and 13" },
 		{ "movem.l %a0/%d7,(%a1)", "48 D1 01 80", "d7 is bit 7 and a0 is bit 8" },
 		{ "movem.l %d1-%d1,(%a0)", "48 D0 00 02", "a range of one register" },
@@ -2985,25 +3002,25 @@ test_enc_operands(void)
 {
 	static const struct parsed_case cases[] = {
 		{ "%d3", M68K_OPD_DREG, 3, 0, 0, 0, 0, 0, 0 },
-		{ "d7", M68K_OPD_DREG, 7, 0, 0, 0, 0, 0, 0 },
+		{ "%d7", M68K_OPD_DREG, 7, 0, 0, 0, 0, 0, 0 },
 		{ "%D0", M68K_OPD_DREG, 0, 0, 0, 0, 0, 0, 0 },
 		{ "%a5", M68K_OPD_AREG, 5, 0, 0, 0, 0, 0, 0 },
-		{ "A1", M68K_OPD_AREG, 1, 0, 0, 0, 0, 0, 0 },
+		{ "%A1", M68K_OPD_AREG, 1, 0, 0, 0, 0, 0, 0 },
 		{ "%sp", M68K_OPD_AREG, 7, 0, 0, 0, 0, 0, 0 },
 		{ "%SP", M68K_OPD_AREG, 7, 0, 0, 0, 0, 0, 0 },
 		{ "%fp", M68K_OPD_AREG, 6, 0, 0, 0, 0, 0, 0 },
 		{ "%fp0", M68K_OPD_FREG, 0, 0, 0, 0, 0, 0, 0 },
 		{ "%fp7", M68K_OPD_FREG, 7, 0, 0, 0, 0, 0, 0 },
-		{ "fp3", M68K_OPD_FREG, 3, 0, 0, 0, 0, 0, 0 },
+		{ "%fp3", M68K_OPD_FREG, 3, 0, 0, 0, 0, 0, 0 },
 		{ "%FP5", M68K_OPD_FREG, 5, 0, 0, 0, 0, 0, 0 },
 		{ "%fpcr", M68K_OPD_FPCR, 0, 0, 0, 0, 0, 0, 0 },
-		{ "FPCR", M68K_OPD_FPCR, 0, 0, 0, 0, 0, 0, 0 },
+		{ "%FPCR", M68K_OPD_FPCR, 0, 0, 0, 0, 0, 0, 0 },
 		{ "%fpsr", M68K_OPD_FPSR, 0, 0, 0, 0, 0, 0, 0 },
-		{ "fpsr", M68K_OPD_FPSR, 0, 0, 0, 0, 0, 0, 0 },
+		{ "%fpsr", M68K_OPD_FPSR, 0, 0, 0, 0, 0, 0, 0 },
 		{ "%fpiar", M68K_OPD_FPIAR, 0, 0, 0, 0, 0, 0, 0 },
 		{ "%FPIAR", M68K_OPD_FPIAR, 0, 0, 0, 0, 0, 0, 0 },
 		{ "%fp1:%fp2", M68K_OPD_FPAIR, 1, 2, 0, 0, 0, 0, 0 },
-		{ "fp7:fp0", M68K_OPD_FPAIR, 7, 0, 0, 0, 0, 0, 0 },
+		{ "%fp7:%fp0", M68K_OPD_FPAIR, 7, 0, 0, 0, 0, 0, 0 },
 		{ "%fp3:%fp3", M68K_OPD_FPAIR, 3, 3, 0, 0, 0, 0, 0 },
 		{ "%fpcr/%fpsr", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x3000000 },
 		{ "%fpsr/%fpiar", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x6000000 },
@@ -3012,7 +3029,7 @@ test_enc_operands(void)
 		{ "%fp0-%fp3/%fpcr", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x10F0000 },
 		{ "%fpiar/%d0", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x4000001 },
 		{ "%d1:%d2", M68K_OPD_DPAIR, 1, 2, 0, 0, 0, 0, 0 },
-		{ "d7:d0", M68K_OPD_DPAIR, 7, 0, 0, 0, 0, 0, 0 },
+		{ "%d7:%d0", M68K_OPD_DPAIR, 7, 0, 0, 0, 0, 0, 0 },
 		{ "%d0-%d3/%a2", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x040F },
 		{ "%a6-%sp", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0xC000 },
 		{ "%fp0-%fp1", M68K_OPD_REGLIST, 0, 0, 0, 0, 0, 0, 0x30000 },
@@ -3025,11 +3042,11 @@ test_enc_operands(void)
 		{ "#sym+3", M68K_OPD_IMM, 0, 0, 0, 0, 3, 1, 0 },
 		{ "(%a2)", M68K_OPD_IND, 2, 0, 0, 0, 0, 0, 0 },
 		{ "(%sp)", M68K_OPD_IND, 7, 0, 0, 0, 0, 0, 0 },
-		{ "(a3)", M68K_OPD_IND, 3, 0, 0, 0, 0, 0, 0 },
+		{ "(%a3)", M68K_OPD_IND, 3, 0, 0, 0, 0, 0, 0 },
 		{ "( %a1 )", M68K_OPD_IND, 1, 0, 0, 0, 0, 0, 0 },
 		{ "(%a2)+", M68K_OPD_POSTINC, 2, 0, 0, 0, 0, 0, 0 },
 		{ "-(%sp)", M68K_OPD_PREDEC, 7, 0, 0, 0, 0, 0, 0 },
-		{ "-(a4)", M68K_OPD_PREDEC, 4, 0, 0, 0, 0, 0, 0 },
+		{ "-(%a4)", M68K_OPD_PREDEC, 4, 0, 0, 0, 0, 0, 0 },
 		{ "8(%a6)", M68K_OPD_DISP, 6, 0, 0, 0, 8, 0, 0 },
 		{ "(8,%a6)", M68K_OPD_DISP, 6, 0, 0, 0, 8, 0, 0 },
 		{ "-4(%a6)", M68K_OPD_DISP, 6, 0, 0, 0, -4, 0, 0 },
@@ -3057,7 +3074,16 @@ test_enc_operands(void)
 		{ "sym:w", M68K_OPD_ABS_W, 0, 0, 0, 0, 0, 1, 0 },
 		{ "(1+2)", M68K_OPD_ABS_L, 0, 0, 0, 0, 3, 0, 0 },
 		{ "(sym)", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
-		{ "(sym+8)", M68K_OPD_ABS_L, 0, 0, 0, 0, 8, 1, 0 }
+		{ "(sym+8)", M68K_OPD_ABS_L, 0, 0, 0, 0, 8, 1, 0 },
+		{ "a3", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "(a3)", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "d0", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "sp", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "fp", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "pc", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "fp0", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "fpcr", M68K_OPD_ABS_L, 0, 0, 0, 0, 0, 1, 0 },
+		{ "a1+4", M68K_OPD_ABS_L, 0, 0, 0, 0, 4, 1, 0 }
 	};
 	static const char *const refused[] = {
 		"%d8", "%a8", "%fp8", "%foo", "%", "(%d0)", "(%fp0)", "(%a0,%d1)", "(%a0,%d1*2)", "(%a0,%d1.l*3)", "(%a0,%d1.b)",

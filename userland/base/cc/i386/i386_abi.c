@@ -11,9 +11,10 @@
  * Every argument travels on the stack as whole 4-byte words, the first at the
  * lowest address, so the layout is a running offset and nothing is classified.
  * An aggregate result comes back in memory: the caller passes its address as
- * a hidden first argument and the callee pops it.  A floating-point result is
- * in st(0), or in eax and edx:eax when the code is compiled for software
- * floating point.  long double is binary64 on this target, so F80 and F128
+ * a hidden first argument and the callee pops it.  The exception is a
+ * _Complex float, which comes back in edx:eax like a long long.  A
+ * floating-point result is in st(0), or in eax and edx:eax when the code is
+ * compiled for software floating point.  long double is binary64 on this target, so F80 and F128
  * never reach this file.
  *
  * Procedure referenced: [I386ABI] 1.0, 2.2.2 "The Stack Frame" (alignment of
@@ -41,6 +42,9 @@
 
 /* The size of the hidden pointer that carries the address of an aggregate result. */
 #define I386_HIDDEN_POINTER_SIZE	4U
+
+/* The size of a _Complex float, the one aggregate that comes back in registers. */
+#define I386_COMPLEX_FLOAT_SIZE		8U
 
 static uint64_t i386_value_size(enum ir_type type, const struct ir_agg *agg);
 static void i386_place_return(struct i386_call_layout *layout, enum ir_type ret_type, const struct ir_agg *ret_agg, int soft_float);
@@ -244,6 +248,12 @@ i386_place_return(
 	/* The extended floating-point types have no place on this target. */
 	if (ret_type == IR_F80 || ret_type == IR_F128)
 		zc_internal_error(__FILE__, __LINE__, "extended float on i386");
+
+	/* A _Complex float (two floats, 8 bytes) comes back in edx:eax, the real part in eax, the same with and without x87. */
+	if (ret_type == IR_BLK && ret_agg != NULL && (ret_agg->flags & IR_AGG_COMPLEX) != 0 && ret_agg->size == I386_COMPLEX_FLOAT_SIZE) {
+		layout->ret.reg_count = 2;
+		return;
+	}
 
 	/* An aggregate is written to memory the caller names with a hidden first argument, and the callee pops it. */
 	if (ret_type == IR_BLK) {
