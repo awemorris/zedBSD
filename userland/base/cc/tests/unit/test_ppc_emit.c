@@ -905,7 +905,20 @@ test_symbols(void)
 	};
 	static const struct text_case cases_32[] = {
 		{ PPC_ADDIS, { { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_REG, PPC_R0, 0, 4 }, { SPEC_DATA, CG_REF_PCREL, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddis\t%r3, %r0, sym_d@ha" },
-		{ PPC_ADDI, { { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_DATA, CG_REF_PCREL, 4, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r3, %r3, sym_d+4@l" }
+		{ PPC_ADDI, { { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_DATA, CG_REF_PCREL, 4, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r3, %r3, sym_d+4@l" },
+
+		/* The address of a global: lis takes the high half of the symbol (@ha), addi the low half (@l); a load and a store go through the address. */
+		{ PPC_LIS, { { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_DATA, CG_REF_PCREL, 0, 0 }, { SPEC_NONE, 0, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\tlis\t%r3, sym_d@ha" },
+		{ PPC_ADDI, { { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_DATA, CG_REF_PCREL, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r3, %r3, sym_d@l" },
+		{ PPC_LOAD, { { SPEC_REG, PPC_R4, 0, 4 }, { SPEC_MEM, PPC_R3, 0, 4 }, { SPEC_NONE, 0, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\tlwz\t%r4, 0(%r3)" },
+		{ PPC_LIS, { { SPEC_REG, PPC_R5, 0, 4 }, { SPEC_DATA, CG_REF_PCREL, 8, 0 }, { SPEC_NONE, 0, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\tlis\t%r5, sym_d+8@ha" },
+		{ PPC_ADDI, { { SPEC_REG, PPC_R5, 0, 4 }, { SPEC_REG, PPC_R5, 0, 4 }, { SPEC_DATA, CG_REF_PCREL, 8, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r5, %r5, sym_d+8@l" },
+		{ PPC_STORE, { { SPEC_MEM, PPC_R5, 0, 4 }, { SPEC_REG, PPC_R4, 0, 4 }, { SPEC_NONE, 0, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\tstw\t%r4, 0(%r5)" },
+		{ PPC_LIS, { { SPEC_REG, PPC_R6, 0, 4 }, { SPEC_DATA, CG_REF_PCREL, -4, 0 }, { SPEC_NONE, 0, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\tlis\t%r6, sym_d-4@ha" },
+
+		/* The address of a function (a function pointer constant) is made the same way. */
+		{ PPC_LIS, { { SPEC_REG, PPC_R7, 0, 4 }, { SPEC_CALL, CG_REF_PCREL, 0, 0 }, { SPEC_NONE, 0, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\tlis\t%r7, sym_g@ha" },
+		{ PPC_ADDI, { { SPEC_REG, PPC_R7, 0, 4 }, { SPEC_REG, PPC_R7, 0, 4 }, { SPEC_CALL, CG_REF_PCREL, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r7, %r7, sym_g@l" }
 	};
 
 	/* On the 64-bit CPU a symbol is relative to r2 (or its GOT slot); on the 32-bit one the halves are absolute. */

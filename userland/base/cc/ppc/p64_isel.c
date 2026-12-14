@@ -418,7 +418,7 @@ p64_isel_entry(
 			state->first_variable_doubleword = (unsigned)(isel->params.p64.psa_bytes / 8);
 	}
 
-	/* Copies each parameter from where it arrives. */
+	/* Copies each parameter that arrives in registers. */
 	for (number = 0;
 	     number < count;
 	     number++) {
@@ -429,9 +429,21 @@ p64_isel_entry(
 			continue;
 		}
 
-		/* An aggregate is rebuilt in its slot from the register parts and the tail in the save area. */
+		/* An aggregate is rebuilt in its slot from the register parts. */
 		place = p64_place_of_slot(isel->slot_map[param->slot], 0);
 		p64_receive_parts(isel, loc, param->agg, &place);
+	}
+
+	/* The tails of the aggregates in the save area come last: copying a large one may call memcpy, which destroys the argument registers the parameters after it are still to be read from. */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		if (param->type != IR_BLK)
+			continue;
+
+		loc = &isel->params.p64.args[number];
+		place = p64_place_of_slot(isel->slot_map[param->slot], 0);
 		p64_receive_tail(isel, loc, param->agg, &place);
 	}
 }

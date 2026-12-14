@@ -1326,7 +1326,7 @@ ppc_emit_inst(
 
 	/* An address half names its symbol with the modifier of the half; an address of a slot must have been resolved. */
 	part = 0;
-	if (inst->opcode == PPC_ADDIS)
+	if (inst->opcode == PPC_ADDIS || inst->opcode == PPC_LIS)
 		part = 1;
 	else if (inst->opcode == PPC_ADDI)
 		part = 2;
