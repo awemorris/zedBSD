@@ -3496,6 +3496,59 @@ test_operand_info_every_opcode(void)
 	ask_operand_info(&inst, &info);
 	CHECK_U64(info.fixed[1], CG_REG_NONE);
 
+	/* A byte in a register of an atomic operation is dl, since only eax, ecx, edx and ebx have a byte form: the exchanged byte of an exchange and of an exchange-and-add is the first operand. */
+	inst = make_register_inst(I386_XCHG);
+	inst.operand_count = 2;
+	inst.op[0] = cg_opd_reg(CG_VREG_BASE, 1);
+	inst.op[1] = cg_opd_mem(CG_VREG_BASE + 1, CG_REG_NONE, 1, 0, 1);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.fixed[0], I386_EDX);
+	inst.opcode = I386_LOCK_XADD;
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.fixed[0], I386_EDX);
+
+	/* The same registers of 4 bytes are free. */
+	inst.op[0] = cg_opd_reg(CG_VREG_BASE, 4);
+	inst.op[1] = cg_opd_mem(CG_VREG_BASE + 1, CG_REG_NONE, 1, 0, 4);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.fixed[0], CG_REG_NONE);
+	inst.opcode = I386_XCHG;
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.fixed[0], CG_REG_NONE);
+
+	/* The compare-and-exchange compares eax and takes the new byte in dl. */
+	memset(&inst, 0, sizeof(inst));
+	inst.opcode = I386_LOCK_CMPXCHG;
+	inst.operand_count = 3;
+	inst.op[0] = cg_opd_reg(I386_EAX, 1);
+	inst.op[1] = cg_opd_reg(CG_VREG_BASE, 1);
+	inst.op[2] = cg_opd_mem(CG_VREG_BASE + 1, CG_REG_NONE, 1, 0, 1);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.fixed[0], I386_EAX);
+	CHECK_U64(info.fixed[1], I386_EDX);
+	inst.op[0] = cg_opd_reg(I386_EAX, 4);
+	inst.op[1] = cg_opd_reg(CG_VREG_BASE, 4);
+	inst.op[2] = cg_opd_mem(CG_VREG_BASE + 1, CG_REG_NONE, 1, 0, 4);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.fixed[0], I386_EAX);
+	CHECK_U64(info.fixed[1], CG_REG_NONE);
+
+	/* The locked arithmetic takes a byte in dl, and takes a 4-byte register or an immediate anywhere. */
+	memset(&inst, 0, sizeof(inst));
+	inst.opcode = I386_LOCK_ARITH;
+	inst.operand_count = 3;
+	inst.op[0] = cg_opd_mem(CG_VREG_BASE + 1, CG_REG_NONE, 1, 0, 1);
+	inst.op[1] = cg_opd_reg(CG_VREG_BASE, 1);
+	inst.op[2] = cg_opd_imm(I386_AND, 4);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.fixed[1], I386_EDX);
+	inst.op[1] = cg_opd_reg(CG_VREG_BASE, 4);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.fixed[1], CG_REG_NONE);
+	inst.op[1] = cg_opd_imm(6, 1);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.fixed[1], CG_REG_NONE);
+
 	/* A call destroys the caller-saved registers, leaves its result in eax and edx, and reads no register of its own: every argument is on the stack. */
 	memset(&inst, 0, sizeof(inst));
 	inst.opcode = I386_CALL;
