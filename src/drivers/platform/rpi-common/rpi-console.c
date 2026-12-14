@@ -19,6 +19,7 @@
  * default) the port is left alone.
  */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -29,6 +30,7 @@
 #include <kern/boot.h>
 #include <kern/clock.h>
 #include <kern/device-io.h>
+#include <kern/irq.h>
 #include <kern/klog.h>
 #include <kern/platform.h>
 #include <kern/pmem.h>
@@ -66,8 +68,13 @@
 /* The bytes of the UART's registers the console maps. */
 #define RPI_UART_WINDOW		0x1000U
 
-/* How long a write waits for room in the transmitter before dropping the byte. */
+/*
+ * How long a write waits for room in the transmitter before dropping the
+ * byte, and how many times it tries for the line before it writes without
+ * it (a holder that stopped on a fatal error never lets go).
+ */
 #define RPI_UART_SPIN_LIMIT	100000U
+#define RPI_UART_LOCK_SPIN_LIMIT	1000000U
 
 /* Whether the serial line is the console (the board's serial-console option). */
 #ifdef ARM64_SERIAL_CONSOLE
@@ -110,6 +117,16 @@
 static volatile uint8_t *uart_registers;
 
 /*
+ * Nonzero while one processor writes a character to the UART; zero is free.
+ *
+ * It keeps the processors' writes from interleaving and, once a line
+ * setting is written, keeps a character from going out while the divisor
+ * is rewritten.  A sender takes it with interrupts off and for a bounded
+ * time only.
+ */
+static unsigned uart_output_lock;
+
+/*
  * What the board gives the console: the serial line when it is the
  * console.  Filled once by drv_rpi_console_init() before the console
  * starts and not changed afterwards.
@@ -125,6 +142,7 @@ static struct thread *input_worker;
 
 static void map_screen(const char *framebuffer_name);
 static void serial_write(int character);
+static void serial_write_byte(int character);
 static uint32_t uart_read(unsigned offset);
 static void uart_write(unsigned offset, uint32_t value);
 static void console_input_worker(void *argument);
@@ -231,21 +249,69 @@ map_screen(
 /*
  * Writes one byte to the UART, a carriage return before a newline; a byte
  * the transmitter never takes is dropped.
+ *
+ * Interrupts stay off and the other processors are kept out for a bounded
+ * time, and the function never sleeps, so it may be used from an interrupt
+ * and on a fatal stop.
  */
 static void
 serial_write(
 	int character)
 {
+	bool interrupts_enabled;
+	unsigned previous;
 	unsigned spins;
-	uint32_t status;
+	bool owned;
 
 	/* Nothing to write without the serial console's port. */
 	if (uart_registers == NULL)
 		return;
 
+	/* Keeps an interrupt's byte from coming between this one's wait and its write. */
+	interrupts_enabled = kern_irq_disable();
+
+	/*
+	 * Takes the line from the other processors.  A holder that never lets
+	 * go (one stopped on a fatal error, or this processor interrupted by
+	 * a fatal stop inside the write) is waited for a bounded time only,
+	 * and the byte then goes out without the line.
+	 */
+	owned = false;
+	for (spins = 0; spins < RPI_UART_LOCK_SPIN_LIMIT; spins++) {
+		/* Stops once this processor holds the line. */
+		previous = __atomic_exchange_n(&uart_output_lock, 1U, __ATOMIC_ACQUIRE);
+		if (previous == 0U) {
+			owned = true;
+			break;
+		}
+	}
+
 	/* A terminal needs the carriage return to start the next line at its left. */
 	if (character == '\n')
-		serial_write('\r');
+		serial_write_byte('\r');
+
+	/* The character itself. */
+	serial_write_byte(character);
+
+	/* Lets the other processors write. */
+	if (owned)
+		__atomic_store_n(&uart_output_lock, 0U, __ATOMIC_RELEASE);
+
+	/* Restores interrupts only when they were on. */
+	if (interrupts_enabled)
+		kern_irq_enable();
+}
+
+/*
+ * Writes one byte to the UART once the transmitter has room, or drops it.
+ * The caller holds the output line, or has given up waiting for it.
+ */
+static void
+serial_write_byte(
+	int character)
+{
+	unsigned spins;
+	uint32_t status;
 
 	/* Waits for room in the transmit FIFO. */
 	for (spins = 0; spins < RPI_UART_SPIN_LIMIT; spins++) {
