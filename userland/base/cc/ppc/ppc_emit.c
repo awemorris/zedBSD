@@ -65,6 +65,15 @@
 #define PPC_CMPXCHG_LOOP_WORDS		5U
 
 /*
+ * The words of the loops of a byte and a halfword, which work on the word that holds the object: the part that
+ * finds the word, the place of the object in it and its mask (one word more for a halfword, whose mask needs two
+ * words), the part before the loop that shifts the operand into place, the loop, and the part that takes the old
+ * value out of the word.
+ */
+#define PPC_SUBWORD_PROLOGUE_WORDS	6U
+#define PPC_SUBWORD_EXTRACT_WORDS	2U
+
+/*
  * The words of the sequence that makes the address of a place that moves with the load address (the global offset
  * table's start, or a symbol bound at link time): the call to the next word, the read of the link register and the two
  * additions of the distance.
@@ -154,6 +163,10 @@ static void ppc_emit_branch(const struct ppc_emit_state *state, const struct cg_
 static void ppc_emit_setcc(const struct cg_inst *inst, struct zc_buf *out);
 static void ppc_emit_table_jump(const struct ppc_emit_state *state, const struct cg_block *block, uint32_t inst_number, struct zc_buf *out);
 static void ppc_emit_atomic_loop(const struct ppc_emit_state *state, const struct cg_inst *inst, struct zc_buf *out);
+static unsigned ppc_subword_loop_words(const struct cg_inst *inst);
+static void ppc_emit_subword_prologue(unsigned size, struct zc_buf *out);
+static void ppc_emit_subword_rmw(enum ir_rmw_op operation, unsigned size, struct zc_buf *out);
+static void ppc_emit_subword_cmpxchg(unsigned size, struct zc_buf *out);
 static void ppc_emit_line(struct zc_buf *out, const char *text);
 
 /*
@@ -338,6 +351,7 @@ ppc_inst_words(
 	int far_branch)
 {
 	unsigned condition;
+	unsigned subword_words;
 
 	/* A jump to the next block falls through. */
 	if (inst->opcode == PPC_B && inst->op[0].u.block == block_number + 1)
@@ -354,6 +368,13 @@ ppc_inst_words(
 			return 3;
 
 		return 2;
+	}
+
+	/* A reservation loop of a byte or a halfword works in a word, which takes more words. */
+	if (inst->opcode == PPC_ATOMIC_RMW_LOOP || inst->opcode == PPC_CMPXCHG_LOOP) {
+		subword_words = ppc_subword_loop_words(inst);
+		if (subword_words != 0)
+			return subword_words;
 	}
 
 	/* A reservation loop is a few words, by the operation and not by the width. */
@@ -1185,7 +1206,7 @@ ppc_emit_setcc(
  * value of a compare-and-exchange), r5 the old value of a read-modify-write (the new value of a
  * compare-and-exchange), r6 the new value of a read-modify-write (the value found by a compare-and-exchange).  The
  * labels are the numeric local labels 1 and 2, which the assembler resolves to the nearest one in each direction.
- * The 32-bit CPU has no doubleword reservation.
+ * The 32-bit CPU has no doubleword reservation.  A byte and a halfword are written by the functions below.
  *
  * Values referenced: [PEM32] 8 "lwarx", "stwcx.", "cmpw", "subf" and E (the forms of an atomic update and of a
  * compare-and-swap); [PEM64] 8 "ldarx", "stdcx." and "cmpd".
@@ -1211,9 +1232,19 @@ ppc_emit_atomic_loop(
 		size = (unsigned)inst->op[0].u.imm;
 	}
 
+	/* A byte or a halfword is updated in the word that holds it. */
+	if (size == 1 || size == 2) {
+		if (inst->opcode == PPC_CMPXCHG_LOOP)
+			ppc_emit_subword_cmpxchg(size, out);
+		else
+			ppc_emit_subword_rmw(operation, size, out);
+
+		return;
+	}
+
 	/* A word or a doubleword; the doubleword forms exist on the 64-bit CPU only. */
 	if (size != 4 && size != 8)
-		zc_internal_error(__FILE__, __LINE__, "reservation loop of a size that is not a word or a doubleword");
+		zc_internal_error(__FILE__, __LINE__, "reservation loop of a size that is not a byte, a halfword, a word or a doubleword");
 
 	if (size == 8 && !state->is_64)
 		zc_internal_error(__FILE__, __LINE__, "doubleword reservation loop on the 32-bit CPU");
@@ -1280,6 +1311,232 @@ ppc_emit_atomic_loop(
 		zc_buf_printf(out, "\t%s\t%%r6, %%r0, %%r3\n", conditional);
 
 	zc_buf_puts(out, "\tbne\t1b\n");
+}
+
+/*
+ * Returns the number of words of a reservation loop of a byte or a halfword, or 0 for a loop of a word or a
+ * doubleword.
+ *
+ * The words are those of ppc_emit_subword_prologue (a halfword's mask takes one more), the part before the loop and
+ * the loop of the operation, and the two that take the old value out of the word.
+ */
+static unsigned
+ppc_subword_loop_words(
+	const struct cg_inst *inst)
+{
+	unsigned size;
+	unsigned words;
+	unsigned operation;
+
+	/* The width is in the operand: a read-modify-write also carries its operation below it. */
+	operation = (unsigned)IR_RMW_XCHG;
+	if (inst->opcode == PPC_ATOMIC_RMW_LOOP) {
+		operation = (unsigned)(inst->op[0].u.imm & 255);
+		size = (unsigned)(inst->op[0].u.imm >> 8);
+	} else {
+		size = (unsigned)inst->op[0].u.imm;
+	}
+
+	/* A word and a doubleword have their own counts. */
+	if (size != 1 && size != 2)
+		return 0;
+
+	words = PPC_SUBWORD_PROLOGUE_WORDS + PPC_SUBWORD_EXTRACT_WORDS;
+	if (size == 2)
+		words++;
+
+	/* The compare-and-exchange: three words that make the difference, then reserve, five words of the test and the store, and the branch back. */
+	if (inst->opcode == PPC_CMPXCHG_LOOP)
+		return words + 3U + 9U;
+
+	/* An exchange, an or and an xor: the operand is shifted and cut to the mask; the loop is five words for the exchange (reserve, clear the object, put the new bits in, store-conditional, branch) and four for or and xor. */
+	switch ((enum ir_rmw_op)operation) {
+	case IR_RMW_XCHG:
+		return words + 2U + 5U;
+
+	case IR_RMW_OR:
+	case IR_RMW_XOR:
+		return words + 2U + 4U;
+
+	/* An add and a subtract: the operand is shifted; the loop is reserve, the operation, the cut to the mask, the other bytes, their join, store-conditional and branch. */
+	case IR_RMW_ADD:
+	case IR_RMW_SUB:
+		return words + 1U + 7U;
+
+	/* An and: the operand is shifted and the bits outside the mask are set; the loop is reserve, and, store-conditional and branch. */
+	default:
+		return words + 3U + 4U;
+	}
+}
+
+/*
+ * Writes the part of a loop of a byte or a halfword that finds the word the object is in.
+ *
+ * r7 is the address of the word (the address less its low two bits), r8 is the number of bits the object is above
+ * the lowest end of the word, and r0 is the mask of the object in place.  The CPU is big endian, so the object at
+ * the lowest address is in the highest bits of the word: for a byte the shift is (3 - (address & 3)) * 8 and for a
+ * halfword (2 - (address & 2)) * 8, and the subtraction from the highest place is an exclusive or because the
+ * number of bits is a multiple of 8 and below it.  A word address is made by a subtract of the low bits so that it
+ * is right on the 64-bit CPU too, where rlwinm clears the upper half.
+ *
+ * Values referenced: [PEM32] 3 "Byte ordering" (the byte of the lowest address is the most significant of its
+ * word) and 8 "rlwinm", "subf", "xori", "addi", "slw".
+ */
+static void
+ppc_emit_subword_prologue(
+	unsigned size,
+	struct zc_buf *out)
+{
+	/* The address of the word: the address less its low two bits. */
+	zc_buf_puts(out, "\trlwinm\t%r7, %r3, 0, 30, 31\n");
+	zc_buf_puts(out, "\tsubf\t%r7, %r7, %r3\n");
+
+	/* The number of bits of the object above the lowest end of the word, counted from the big end of the word. */
+	if (size == 1) {
+		zc_buf_puts(out, "\trlwinm\t%r8, %r3, 3, 27, 28\n");
+		zc_buf_puts(out, "\txori\t%r8, %r8, 24\n");
+	} else {
+		zc_buf_puts(out, "\trlwinm\t%r8, %r3, 3, 27, 27\n");
+		zc_buf_puts(out, "\txori\t%r8, %r8, 16\n");
+	}
+
+	/* The mask of the object at the lowest end of the word, moved into place. */
+	if (size == 1) {
+		zc_buf_puts(out, "\tli\t%r0, 255\n");
+	} else {
+		zc_buf_puts(out, "\tli\t%r0, -1\n");
+		zc_buf_puts(out, "\trlwinm\t%r0, %r0, 0, 16, 31\n");
+	}
+
+	zc_buf_puts(out, "\tslw\t%r0, %r0, %r8\n");
+}
+
+/*
+ * Writes the loop of a read-modify-write of a byte or a halfword.
+ *
+ * r3 is the address and r4 the operand, as in the loops of a word; r5 gets the old value of the object (cut to its
+ * width, upper bits clear).  r7, r8 and r0 are the word's address, the shift and the mask of the prologue, r6 holds
+ * the operand moved into place, and r11 and r12 are the word read and the word to store.  Only the object's bits
+ * change; the other bytes of the word are the ones read.
+ *
+ * Values referenced: [PEM32] 8 "lwarx", "stwcx.", "slw", "srw", "andc", "nor" and E.
+ */
+static void
+ppc_emit_subword_rmw(
+	enum ir_rmw_op operation,
+	unsigned size,
+	struct zc_buf *out)
+{
+	ppc_emit_subword_prologue(size, out);
+
+	/* The operand in place: an and keeps the other bits of the word by setting them, the others cut the operand to the mask. */
+	zc_buf_puts(out, "\tslw\t%r6, %r4, %r8\n");
+	if (operation == IR_RMW_AND) {
+		zc_buf_puts(out, "\tnor\t%r12, %r0, %r0\n");
+		zc_buf_puts(out, "\tor\t%r6, %r6, %r12\n");
+	} else if (operation != IR_RMW_ADD && operation != IR_RMW_SUB) {
+		zc_buf_puts(out, "\tand\t%r6, %r6, %r0\n");
+	}
+
+	/* The word is reserved. */
+	zc_buf_puts(out, "1:\n");
+	zc_buf_puts(out, "\tlwarx\t%r11, %r0, %r7\n");
+
+	/* The word to store: the other bytes as read, the object from the operation. */
+	switch (operation) {
+	case IR_RMW_XCHG:
+		zc_buf_puts(out, "\tandc\t%r12, %r11, %r0\n");
+		zc_buf_puts(out, "\tor\t%r12, %r12, %r6\n");
+		break;
+
+	case IR_RMW_ADD:
+		zc_buf_puts(out, "\tadd\t%r12, %r11, %r6\n");
+		zc_buf_puts(out, "\tand\t%r12, %r12, %r0\n");
+		zc_buf_puts(out, "\tandc\t%r5, %r11, %r0\n");
+		zc_buf_puts(out, "\tor\t%r12, %r12, %r5\n");
+		break;
+
+	case IR_RMW_SUB:
+		/* subf takes the subtrahend first: r12 = r11 - r6. */
+		zc_buf_puts(out, "\tsubf\t%r12, %r6, %r11\n");
+		zc_buf_puts(out, "\tand\t%r12, %r12, %r0\n");
+		zc_buf_puts(out, "\tandc\t%r5, %r11, %r0\n");
+		zc_buf_puts(out, "\tor\t%r12, %r12, %r5\n");
+		break;
+
+	case IR_RMW_AND:
+		zc_buf_puts(out, "\tand\t%r12, %r11, %r6\n");
+		break;
+
+	case IR_RMW_OR:
+		zc_buf_puts(out, "\tor\t%r12, %r11, %r6\n");
+		break;
+
+	case IR_RMW_XOR:
+		zc_buf_puts(out, "\txor\t%r12, %r11, %r6\n");
+		break;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "read-modify-write operation that is not known");
+		break;
+	}
+
+	/* The word is stored if the reservation still holds, else the loop starts again. */
+	zc_buf_puts(out, "\tstwcx.\t%r12, %r0, %r7\n");
+	zc_buf_puts(out, "\tbne\t1b\n");
+
+	/* The old value is the object's bits of the word read, brought to the lowest end. */
+	zc_buf_puts(out, "\tsrw\t%r5, %r11, %r8\n");
+	if (size == 1)
+		zc_buf_puts(out, "\trlwinm\t%r5, %r5, 0, 24, 31\n");
+	else
+		zc_buf_puts(out, "\trlwinm\t%r5, %r5, 0, 16, 31\n");
+}
+
+/*
+ * Writes the loop of a compare-and-exchange of a byte or a halfword.
+ *
+ * r3 is the address, r4 the expected value and r5 the new value, both of which stay as they are; r6 gets the value
+ * found (cut to the width).  Few registers are free, so the new word is made from the word read by an exclusive or
+ * with the difference of the expected value and the new one in place (r6, cut to the mask): the object's bits are
+ * the expected ones when the exchange is made, and then become the new ones, while the other bytes stay.  The
+ * expected value is put in place again in each round to be compared with the word read.
+ *
+ * Values referenced: [PEM32] 8 "lwarx", "stwcx.", "cmpwi", "xor", "slw", "srw" and E.
+ */
+static void
+ppc_emit_subword_cmpxchg(
+	unsigned size,
+	struct zc_buf *out)
+{
+	ppc_emit_subword_prologue(size, out);
+
+	/* The difference of the expected and the new value, in place and cut to the mask. */
+	zc_buf_puts(out, "\txor\t%r6, %r4, %r5\n");
+	zc_buf_puts(out, "\tslw\t%r6, %r6, %r8\n");
+	zc_buf_puts(out, "\tand\t%r6, %r6, %r0\n");
+
+	/* The word is reserved; its bits of the object are compared with the expected value in place. */
+	zc_buf_puts(out, "1:\n");
+	zc_buf_puts(out, "\tlwarx\t%r11, %r0, %r7\n");
+	zc_buf_puts(out, "\tslw\t%r12, %r4, %r8\n");
+	zc_buf_puts(out, "\txor\t%r12, %r12, %r11\n");
+	zc_buf_puts(out, "\tand\t%r12, %r12, %r0\n");
+	zc_buf_puts(out, "\tcmpwi\t%r12, 0\n");
+	zc_buf_puts(out, "\tbne\t2f\n");
+
+	/* They are the same: the object's bits become the new ones and the word is stored if the reservation still holds. */
+	zc_buf_puts(out, "\txor\t%r12, %r11, %r6\n");
+	zc_buf_puts(out, "\tstwcx.\t%r12, %r0, %r7\n");
+	zc_buf_puts(out, "\tbne\t1b\n");
+
+	/* The value found is the object's bits of the word read, brought to the lowest end. */
+	zc_buf_puts(out, "2:\n");
+	zc_buf_puts(out, "\tsrw\t%r6, %r11, %r8\n");
+	if (size == 1)
+		zc_buf_puts(out, "\trlwinm\t%r6, %r6, 0, 24, 31\n");
+	else
+		zc_buf_puts(out, "\trlwinm\t%r6, %r6, 0, 16, 31\n");
 }
 
 /*

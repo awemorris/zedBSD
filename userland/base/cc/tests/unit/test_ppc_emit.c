@@ -1855,8 +1855,9 @@ loop_put(
 
 /*
  * Runs one instruction of the reservation loops, from the instruction books: the load-and-reserve and
- * store-conditional of a word and of a doubleword, add, subtract-from, and, or, xor, the two compares, the
- * conditional branch on the equal bit of cr0, and the barriers (which order nothing for one thread).
+ * store-conditional of a word and of a doubleword, add, subtract-from, and, or, xor, and-with-complement, nor, the
+ * shifts of a word, the rotate-and-mask, the exclusive or and add of an immediate, the compares, the conditional
+ * branch on the equal bit of cr0, and the barriers (which order nothing for one thread).
  *
  * Returns 0 after an instruction, 1 at the return, or -1 for a word it does not know or an access outside the memory.
  */
@@ -1873,6 +1874,11 @@ loop_step(
 	unsigned ra;
 	unsigned rb;
 	unsigned size;
+	unsigned shift_count;
+	unsigned mask_begin;
+	unsigned mask_end;
+	uint32_t rotated;
+	uint32_t cut;
 	uint64_t address;
 	uint64_t left;
 	uint64_t right;
@@ -1910,6 +1916,55 @@ loop_step(
 
 	/* isync is the extended opcode 150 of the primary opcode 19. */
 	if (primary == 19 && extended == 150) {
+		m->pc += 4;
+		return 0;
+	}
+
+	/* addi (li when ra is 0): the destination is the field of rt. */
+	if (primary == 14) {
+		displacement = (int64_t)(int16_t)(word & 0xFFFFU);
+		left = 0;
+		if (ra != 0)
+			left = m->gpr[ra];
+
+		loop_put(m, rt, left + (uint64_t)displacement);
+		m->pc += 4;
+		return 0;
+	}
+
+	/* cmpwi into cr0: the low words are compared as signed numbers (L = 0). */
+	if (primary == 11) {
+		if (((word >> 21) & 3U) != 0)
+			return -1;
+
+		displacement = (int64_t)(int16_t)(word & 0xFFFFU);
+		m->lt = (int32_t)(uint32_t)m->gpr[ra] < (int32_t)displacement;
+		m->gt = (int32_t)(uint32_t)m->gpr[ra] > (int32_t)displacement;
+		m->eq = (int32_t)(uint32_t)m->gpr[ra] == (int32_t)displacement;
+		m->pc += 4;
+		return 0;
+	}
+
+	/* xori: ra = rs ^ the unsigned immediate. */
+	if (primary == 26) {
+		loop_put(m, ra, m->gpr[rt] ^ (uint64_t)(word & 0xFFFFU));
+		m->pc += 4;
+		return 0;
+	}
+
+	/* rlwinm: the low word of rs rotated left by SH (the field of rb) and cut to the bits MB to ME counted from the high end of the word; only MB <= ME (no wrap) is made. */
+	if (primary == 21) {
+		mask_begin = (word >> 6) & 31U;
+		mask_end = (word >> 1) & 31U;
+		if (mask_begin > mask_end || (word & 1U) != 0)
+			return -1;
+
+		rotated = (uint32_t)m->gpr[rt];
+		if (rb != 0)
+			rotated = (rotated << rb) | (rotated >> (32U - rb));
+
+		cut = (uint32_t)((0xFFFFFFFFUL >> mask_begin) & ~(0x7FFFFFFFUL >> mask_end));
+		loop_put(m, ra, (uint64_t)(rotated & cut));
 		m->pc += 4;
 		return 0;
 	}
@@ -1973,6 +2028,26 @@ loop_step(
 		}
 
 		m->eq = left == right;
+	} else if (extended == 60 && (word & 1U) == 0) {
+		/* andc ra, rs, rb. */
+		loop_put(m, ra, m->gpr[rt] & ~m->gpr[rb]);
+	} else if (extended == 124 && (word & 1U) == 0) {
+		/* nor ra, rs, rb. */
+		loop_put(m, ra, ~(m->gpr[rt] | m->gpr[rb]));
+	} else if (extended == 24 && (word & 1U) == 0) {
+		/* slw ra, rs, rb: the low word of rs shifted left by the low six bits of rb, 0 when that is 32 or more; the upper half of the result is clear. */
+		shift_count = (unsigned)(m->gpr[rb] & 63U);
+		if (shift_count < 32)
+			loop_put(m, ra, (uint64_t)((uint32_t)m->gpr[rt] << shift_count));
+		else
+			loop_put(m, ra, 0);
+	} else if (extended == 536 && (word & 1U) == 0) {
+		/* srw ra, rs, rb: the low word of rs shifted right by the low six bits of rb. */
+		shift_count = (unsigned)(m->gpr[rb] & 63U);
+		if (shift_count < 32)
+			loop_put(m, ra, (uint64_t)((uint32_t)m->gpr[rt] >> shift_count));
+		else
+			loop_put(m, ra, 0);
 	} else if (extended == 598) {
 		/* sync, and lwsync which is a sync with L = 1. */
 		ok = 1;
@@ -2176,7 +2251,7 @@ run_loop(
 					/* Runs to the return. */
 					steps = 0;
 					result = 0;
-					while (result == 0 && steps < 40) {
+					while (result == 0 && steps < 100) {
 						result = loop_step(&m, words, count);
 						steps++;
 					}
@@ -2378,6 +2453,383 @@ test_ppc_emit_atomic_loop(void)
 	}
 }
 
+/*
+ * The lines of the part of a byte loop and of a halfword loop that finds the word: written from the design (the
+ * word address is the address less its low two bits; the shift is (3 - (address & 3)) * 8 for a byte and
+ * (2 - (address & 2)) * 8 for a halfword, the exclusive or being the subtraction from 24 or 16 of a multiple of 8
+ * below it; the mask is the width's bits moved up by the shift).
+ */
+static const char *const subword_byte_head[] = {
+	"\trlwinm\t%r7, %r3, 0, 30, 31",
+	"\tsubf\t%r7, %r7, %r3",
+	"\trlwinm\t%r8, %r3, 3, 27, 28",
+	"\txori\t%r8, %r8, 24",
+	"\tli\t%r0, 255",
+	"\tslw\t%r0, %r0, %r8",
+	NULL
+};
+
+static const char *const subword_half_head[] = {
+	"\trlwinm\t%r7, %r3, 0, 30, 31",
+	"\tsubf\t%r7, %r7, %r3",
+	"\trlwinm\t%r8, %r3, 3, 27, 27",
+	"\txori\t%r8, %r8, 16",
+	"\tli\t%r0, -1",
+	"\trlwinm\t%r0, %r0, 0, 16, 31",
+	"\tslw\t%r0, %r0, %r8",
+	NULL
+};
+
+/* The lines between the head and the extraction of the old value, by operation (xchg, add, sub, and, or, xor). */
+static const char *const subword_update_lines[6][12] = {
+	{ "\tslw\t%r6, %r4, %r8", "\tand\t%r6, %r6, %r0", "1:", "\tlwarx\t%r11, %r0, %r7", "\tandc\t%r12, %r11, %r0", "\tor\t%r12, %r12, %r6", "\tstwcx.\t%r12, %r0, %r7", "\tbne\t1b", NULL },
+	{ "\tslw\t%r6, %r4, %r8", "1:", "\tlwarx\t%r11, %r0, %r7", "\tadd\t%r12, %r11, %r6", "\tand\t%r12, %r12, %r0", "\tandc\t%r5, %r11, %r0", "\tor\t%r12, %r12, %r5", "\tstwcx.\t%r12, %r0, %r7", "\tbne\t1b", NULL },
+	{ "\tslw\t%r6, %r4, %r8", "1:", "\tlwarx\t%r11, %r0, %r7", "\tsubf\t%r12, %r6, %r11", "\tand\t%r12, %r12, %r0", "\tandc\t%r5, %r11, %r0", "\tor\t%r12, %r12, %r5", "\tstwcx.\t%r12, %r0, %r7", "\tbne\t1b", NULL },
+	{ "\tslw\t%r6, %r4, %r8", "\tnor\t%r12, %r0, %r0", "\tor\t%r6, %r6, %r12", "1:", "\tlwarx\t%r11, %r0, %r7", "\tand\t%r12, %r11, %r6", "\tstwcx.\t%r12, %r0, %r7", "\tbne\t1b", NULL },
+	{ "\tslw\t%r6, %r4, %r8", "\tand\t%r6, %r6, %r0", "1:", "\tlwarx\t%r11, %r0, %r7", "\tor\t%r12, %r11, %r6", "\tstwcx.\t%r12, %r0, %r7", "\tbne\t1b", NULL },
+	{ "\tslw\t%r6, %r4, %r8", "\tand\t%r6, %r6, %r0", "1:", "\tlwarx\t%r11, %r0, %r7", "\txor\t%r12, %r11, %r6", "\tstwcx.\t%r12, %r0, %r7", "\tbne\t1b", NULL }
+};
+
+/* The lines of the compare-and-exchange between the head and the extraction of the value found. */
+static const char *const subword_exchange_lines[] = {
+	"\txor\t%r6, %r4, %r5",
+	"\tslw\t%r6, %r6, %r8",
+	"\tand\t%r6, %r6, %r0",
+	"1:",
+	"\tlwarx\t%r11, %r0, %r7",
+	"\tslw\t%r12, %r4, %r8",
+	"\txor\t%r12, %r12, %r11",
+	"\tand\t%r12, %r12, %r0",
+	"\tcmpwi\t%r12, 0",
+	"\tbne\t2f",
+	"\txor\t%r12, %r11, %r6",
+	"\tstwcx.\t%r12, %r0, %r7",
+	"\tbne\t1b",
+	"2:",
+	NULL
+};
+
+/* Appends the lines of a list (ended by NULL) to the expected text. */
+static void
+put_expected_lines(
+	struct zc_buf *out,
+	const char *const *lines,
+	uint32_t function_symbol)
+{
+	unsigned number;
+
+	for (number = 0;
+	     lines[number] != NULL;
+	     number++)
+		put_expected_line(out, lines[number], function_symbol);
+}
+
+/* The objects' values the subword loops start from: the edges of the width and a value of each half. */
+static const uint32_t subword_old_values[6] = { 0, 1, 0x7F, 0x80, 0xFF, 0x5A };
+static const uint32_t subword_half_old_values[6] = { 0, 1, 0x7FFF, 0x8000, 0xFFFF, 0x1234 };
+
+/* The operands: the width's edges and values with garbage above the width, which the loop must ignore. */
+static const uint64_t subword_operands[7] = { 0, 1, 0x80, 0xFF, 0x12345680UL, 0xFFFFFF01UL, 0x1FFFF8000UL };
+
+/*
+ * Runs the words of a loop of a byte or of a halfword on the machine at one place in its word and compares the
+ * memory and the registers with what C computes.
+ *
+ * The object is at the address 8 plus offset; the memory around it holds distinct bytes that must stay as they
+ * are.  r4 and r5 are checked to be as they were (a compare-and-exchange reads them and leaves them), and so is every
+ * register the loop is not allowed to change.
+ */
+static void
+run_subword_loop(
+	const char *name,
+	const uint32_t *words,
+	unsigned count,
+	unsigned first_word,
+	int is_64,
+	int exchange,
+	unsigned operation,
+	unsigned size,
+	unsigned offset)
+{
+	struct loop_machine m;
+	unsigned long failures_before;
+	unsigned first;
+	unsigned second;
+	unsigned match;
+	unsigned fail;
+	unsigned number;
+	unsigned kept;
+	uint64_t old_value;
+	uint64_t operand;
+	uint64_t desired;
+	uint64_t mask;
+	uint64_t expected_memory;
+	uint64_t r4_value;
+	int ok;
+	int result;
+	int steps;
+
+	mask = 0xFFUL;
+	if (size == 2)
+		mask = 0xFFFFUL;
+
+	failures_before = check_failures;
+	for (first = 0;
+	     first < 6;
+	     first++) {
+		for (second = 0;
+		     second < 7;
+		     second++) {
+			for (match = 0;
+			     match < (exchange ? 2U : 1U);
+			     match++) {
+				for (fail = 0;
+				     fail < 2;
+				     fail++) {
+					/* The memory holds distinct bytes, so that a byte that moves to the wrong place shows. */
+					memset(&m, 0, sizeof(m));
+					for (number = 0;
+					     number < sizeof(m.memory);
+					     number++)
+						m.memory[number] = (unsigned char)(0x21 + 7 * number);
+
+					m.is_64 = is_64;
+					old_value = subword_old_values[first];
+					if (size == 2)
+						old_value = subword_half_old_values[first];
+
+					operand = subword_operands[second];
+					if (!is_64)
+						operand &= 0xFFFFFFFFUL;
+
+					ok = 1;
+					loop_write(&m, 8 + offset, size, old_value, &ok);
+					for (number = 0;
+					     number < 32;
+					     number++)
+						loop_put(&m, number, 0x70000000UL + number);
+
+					loop_put(&m, 3, 8 + offset);
+					loop_put(&m, 4, operand);
+					m.fail_next = (int)fail;
+					m.pc = first_word * 4;
+
+					/* A compare-and-exchange expects the current value on one run and another value on the other (a clean value, as a load makes it); its new value, with garbage above the width, is r5. */
+					desired = subword_operands[(second + 3) % 7];
+					if (!is_64)
+						desired &= 0xFFFFFFFFUL;
+
+					r4_value = operand;
+					if (exchange) {
+						r4_value = old_value;
+						if (match == 0)
+							r4_value = old_value ^ 1U;
+
+						loop_put(&m, 4, r4_value);
+						loop_put(&m, 5, desired);
+					}
+
+					/* Runs to the return. */
+					steps = 0;
+					result = 0;
+					while (result == 0 && steps < 120) {
+						result = loop_step(&m, words, count);
+						steps++;
+					}
+
+					/* What C says: the old value is found; the memory takes the update, or the desired value when the expectation held. */
+					expected_memory = update_value(operation, old_value, operand, 8) & mask;
+					if (exchange) {
+						expected_memory = old_value;
+						if (match != 0)
+							expected_memory = desired & mask;
+					}
+
+					CHECK_I64(result, 1);
+					if (exchange)
+						CHECK_U64(m.gpr[6], old_value);
+					else
+						CHECK_U64(m.gpr[5], old_value);
+
+					CHECK_U64(loop_read(&m, 8 + offset, size, &ok), expected_memory);
+					CHECK_I64(ok, 1);
+
+					/* Every byte around the object is as it was. */
+					for (number = 0;
+					     number < sizeof(m.memory);
+					     number++) {
+						if (number >= 8 + offset && number < 8 + offset + size)
+							continue;
+
+						if (m.memory[number] != (unsigned char)(0x21 + 7 * number))
+							CHECK(m.memory[number] == (unsigned char)(0x21 + 7 * number));
+					}
+
+					/* The registers the loop must leave: the address, the operand (the expected and the new value), and every register it does not name. */
+					CHECK_U64(m.gpr[3], 8 + offset);
+					CHECK_U64(m.gpr[4], r4_value);
+					if (exchange)
+						CHECK_U64(m.gpr[5], desired);
+
+					for (kept = 1;
+					     kept < 32;
+					     kept++) {
+						if (kept == 3 || kept == 4 || kept == 5 || kept == 6 || kept == 7 || kept == 8 || kept == 11 || kept == 12)
+							continue;
+
+						CHECK_U64(m.gpr[kept], 0x70000000UL + kept);
+					}
+				}
+			}
+		}
+	}
+
+	if (check_failures != failures_before)
+		printf("  in case %s (size %u, offset %u, %s)\n", name, size, offset, is_64 ? "64" : "32");
+}
+
+/*
+ * Checks the text of the loops of a byte and of a halfword: the lines written from the design, the assembler and
+ * the decoder reading the text, the words of the part that finds the word compared with words put together from the
+ * instruction formats, and the words run on the machine at every place of a byte in its word (0 to 3) and of a
+ * halfword (0 and 2), with the other bytes of the word unchanged.
+ */
+static void
+test_ppc_atomic_subword(void)
+{
+	struct emit_fixture fx;
+	struct cg_block *block;
+	struct zc_buf text;
+	struct zc_buf expected;
+	static uint32_t words[CODE_WORDS_MAX];
+	uint32_t wanted[8];
+	unsigned is_64;
+	unsigned size;
+	unsigned operation;
+	unsigned exchange;
+	unsigned first_word;
+	unsigned count;
+	unsigned offset;
+	unsigned offset_step;
+	unsigned wanted_count;
+	unsigned index;
+	unsigned shift_end;
+	unsigned xor_value;
+	unsigned extract_start;
+	char line[96];
+	char name[64];
+
+	for (is_64 = 0;
+	     is_64 <= 1;
+	     is_64++) {
+		for (size = 1;
+		     size <= 2;
+		     size++) {
+			for (exchange = 0;
+			     exchange <= 1;
+			     exchange++) {
+				for (operation = 0;
+				     operation < 6;
+				     operation++) {
+					if (exchange && operation != 0)
+						continue;
+
+					fixture_open(&fx, (int)is_64);
+					block = cg_block_new(&fx.func);
+					if (exchange)
+						add(block, PPC_CMPXCHG_LOOP, imm((int64_t)size), cg_opd_none(), cg_opd_none(), cg_opd_none());
+					else
+						add(block, PPC_ATOMIC_RMW_LOOP, imm((int64_t)operation | ((int64_t)size << 8)), cg_opd_none(), cg_opd_none(), cg_opd_none());
+
+					add(block, PPC_BLR, imm(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+
+					/* The text written by hand: the head, the lines of the operation, the extraction of the old value, the return. */
+					zc_buf_init(&expected);
+					if (is_64) {
+						put_expected_line(&expected, "\taddis\t%r2, %r12, (.TOC.-f)@ha", fx.function_symbol);
+						put_expected_line(&expected, "\taddi\t%r2, %r2, (.TOC.-f)@l", fx.function_symbol);
+						put_expected_line(&expected, "\t.localentry\tf, .-f", fx.function_symbol);
+					}
+
+					put_expected_line(&expected, ".L@.0:", fx.function_symbol);
+					put_expected_lines(&expected, size == 1 ? subword_byte_head : subword_half_head, fx.function_symbol);
+					if (exchange)
+						put_expected_lines(&expected, subword_exchange_lines, fx.function_symbol);
+					else
+						put_expected_lines(&expected, subword_update_lines[operation], fx.function_symbol);
+
+					/* The old value is the object's bits brought to the lowest end, and cut to the width (the result register is r6 of the exchange, r5 of the others). */
+					sprintf(line, "\tsrw\t%%r%u, %%r11, %%r8", exchange ? 6U : 5U);
+					put_expected_line(&expected, line, fx.function_symbol);
+					sprintf(line, "\trlwinm\t%%r%u, %%r%u, 0, %u, 31", exchange ? 6U : 5U, exchange ? 6U : 5U, size == 1 ? 24U : 16U);
+					put_expected_line(&expected, line, fx.function_symbol);
+					put_expected_line(&expected, "\tblr", fx.function_symbol);
+					zc_buf_putc(&expected, 0);
+
+					sprintf(name, "%s %s %s", is_64 ? "64" : "32", exchange ? "cmpxchg" : loop_operation_names[operation], size == 1 ? "byte" : "halfword");
+					write_function(&fx, &text);
+					compare_text(name, (const char *)text.data, (const char *)expected.data);
+
+					/* The text has no doubleword instruction and no barrier the 32-bit CPU lacks. */
+					CHECK(strstr((const char *)text.data, "ldarx") == NULL);
+					CHECK(strstr((const char *)text.data, "lwsync") == NULL);
+
+					/* The assembler and the decoder read the text. */
+					count = check_assembles(name, (const char *)text.data, fx.target, 1, words, CODE_WORDS_MAX);
+					first_word = 0;
+					if (is_64)
+						first_word = 2;
+
+					/* The words of the head from the formats: the word address is rlwinm (the low two bits) and subf; the shift counts from the big end. */
+					shift_end = 28;
+					xor_value = 24;
+					if (size == 2) {
+						shift_end = 27;
+						xor_value = 16;
+					}
+
+					wanted_count = 0;
+					wanted[wanted_count++] = (21UL << 26) | (3UL << 21) | (7UL << 16) | (0UL << 11) | (30UL << 6) | (31UL << 1);
+					wanted[wanted_count++] = x_form(7, 7, 3, 40, 0);
+					wanted[wanted_count++] = (21UL << 26) | (3UL << 21) | (8UL << 16) | (3UL << 11) | (27UL << 6) | ((uint32_t)shift_end << 1);
+					wanted[wanted_count++] = (26UL << 26) | (8UL << 21) | (8UL << 16) | xor_value;
+					if (size == 1) {
+						wanted[wanted_count++] = (14UL << 26) | (0UL << 21) | (0UL << 16) | 255UL;
+					} else {
+						wanted[wanted_count++] = (14UL << 26) | (0UL << 21) | (0UL << 16) | 0xFFFFUL;
+						wanted[wanted_count++] = (21UL << 26) | (0UL << 21) | (0UL << 16) | (0UL << 11) | (16UL << 6) | (31UL << 1);
+					}
+
+					wanted[wanted_count++] = x_form(0, 0, 8, 24, 0);
+					for (index = 0;
+					     index < wanted_count && first_word + index < count;
+					     index++)
+						CHECK_U64(words[first_word + index], wanted[index]);
+
+					/* The loop ends with the extraction (srw of the word read by the shift, and the cut) and the return. */
+					extract_start = count - 3;
+					CHECK_U64(words[extract_start], x_form(11, exchange ? 6U : 5U, 8, 536, 0));
+					CHECK_U64(words[count - 1], 0x4E800020UL);
+
+					/* The words run on the machine at every place of the object in its word. */
+					offset_step = 1;
+					if (size == 2)
+						offset_step = 2;
+
+					for (offset = 0;
+					     offset < 4;
+					     offset += offset_step)
+						run_subword_loop(name, words, count, first_word, (int)is_64, (int)exchange, operation, size, offset);
+
+					zc_buf_free(&text);
+					zc_buf_free(&expected);
+					fixture_close(&fx);
+				}
+			}
+		}
+	}
+}
+
 int
 main(void)
 {
@@ -2399,5 +2851,6 @@ main(void)
 	test_far_branch_size();
 	test_far_branch_counts();
 	test_ppc_emit_atomic_loop();
+	test_ppc_atomic_subword();
 	return check_report("test_ppc_emit");
 }
