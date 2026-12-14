@@ -300,6 +300,59 @@ vm_object_ref(
 }
 
 /*
+ * Releases the last mapping of a clean file object without teardown.
+ *
+ * The caller holds the registry lock and has seen one mapping and an
+ * operation in flight.  When the object has nothing to write back (no
+ * dirty page, no failure, no writer handle) and the cache keeps it, the
+ * mapping goes at once and the object stays registered for the operations'
+ * owners and for the next mapper.  Returns 0, changing nothing, when the
+ * object needs the final teardown; the caller keeps the mapping's
+ * reference, which it puts after the registry lock.
+ */
+static int
+vm_object_put_release_quiet_locked(
+	struct vm_object *object)
+{
+	unsigned long irq;
+	int quiet;
+
+	/* Only a registered file object that no teardown has taken. */
+	if (object->file == NULL ||
+	    (object->flags & (VM_OBJECT_REGISTERED | VM_OBJECT_DETACHING)) !=
+	    VM_OBJECT_REGISTERED)
+		return 0;
+
+	/* Without a cache hold nothing would ever retire the object. */
+	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) == 0 &&
+	    (cache_objects >= VM_OBJECT_CACHE_OBJECTS ||
+	    vm_object_inode_unnamed(object->inode)))
+		return 0;
+
+	/* Anything to write back is the final teardown's work. */
+	irq = spin_lock_irqsave(&object->lock);
+	quiet = object->writeback_error == 0 &&
+	    object->write_file == NULL &&
+	    !vm_object_has_dirty_pages_locked(object);
+	if (quiet)
+		object->store_mapped = 0;
+	spin_unlock_irqrestore(&object->lock, irq);
+	if (!quiet)
+		return 0;
+
+	/* Drops the mapping, and admits the object to the cache if needed. */
+	object->mapping_count = 0;
+	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) == 0) {
+		object->flags |= VM_OBJECT_CACHE_REFERENCE;
+		cache_objects++;
+	}
+	vm_object_cache_mark_used_locked(object);
+
+	/* Reports the released mapping. */
+	return 1;
+}
+
+/*
  * Drops a mapping reference, tearing the object down with the last.
  *
  * The final drop writes every dirty page back and then either unlinks
@@ -341,6 +394,21 @@ retry_mapping:
 	enabled = vm_object_registry_lock();
 	if (object->mapping_count == 0)
 		HAL_FATAL("VM object mapping reference underflow");
+
+	/*
+	 * A clean file object that only long-lived pins still use lets its
+	 * last mapping go without waiting; the pins are not released by this
+	 * thread's progress, so a wait would not end.  The cache keeps the
+	 * object for its later users.
+	 */
+	if (!anonymous && object->mapping_count == 1 &&
+	    object->active_operations != 0 &&
+	    vm_object_put_release_quiet_locked(object)) {
+		vm_object_registry_unlock(enabled);
+		if (refcount_put(&object->refs))
+			HAL_FATAL("mapped VM object lost registry reference");
+		return;
+	}
 
 	/* Waits for the operations in flight before releasing the last mapping. */
 	if (object->mapping_count == 1 && object->active_operations != 0) {
