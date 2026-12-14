@@ -35,6 +35,22 @@
 #define INTEL_WIFI_BOOT_PNVM_TIMEOUT_US 2000000U
 #define INTEL_WIFI_BOOT_INIT_TIMEOUT_US 2000000U
 
+/*
+ * The waits of the BZ register set's stop and of the Sc family's TOP reset.
+ *
+ * The reset handshake before a stop waits up to 200 ms for RESET_DONE.  The
+ * TOP-reset pass waits up to 250 ms for the TOP-ready state and then lets the
+ * device settle for 10 ms before the next start.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans-gen2.c
+ * (FW_RESET_TIMEOUT of HZ / 5, FW_TOP_RESET_TIMEOUT of HZ / 4 and
+ * the 10 ms sleep after the TOP reset).
+ */
+#define INTEL_WIFI_BOOT_RESET_HANDSHAKE_TIMEOUT_US 200000U
+#define INTEL_WIFI_BOOT_TOP_RESET_TIMEOUT_US 250000U
+#define INTEL_WIFI_BOOT_TOP_RESET_SETTLE_US 10000U
+
 /* The results of the first-boot coordinator. */
 enum intel_wifi_boot_result {
 	INTEL_WIFI_BOOT_OK = 0,
@@ -48,7 +64,8 @@ enum intel_wifi_boot_result {
 	INTEL_WIFI_BOOT_TIMEOUT = 8,
 	INTEL_WIFI_BOOT_DUPLICATE = 9,
 	INTEL_WIFI_BOOT_IO = 10,
-	INTEL_WIFI_BOOT_STOP_REQUIRED = 11
+	INTEL_WIFI_BOOT_STOP_REQUIRED = 11,
+	INTEL_WIFI_BOOT_TOP_RESET = 12
 };
 
 /* The results of the controller's receive_event operation. */
@@ -125,6 +142,19 @@ struct intel_wifi_boot_ops {
  * state is STOP_REQUIRED, DMA deliberately remains owned until cleanup
  * confirms IRQ drain and reset.  STOP_REQUIRED_NO_DMA means never-exposed DMA
  * was safely released but a dirty controller still requires checked reset.
+ *
+ * command_version_bytes holds the pinned command-version table and
+ * command_version_length its length in bytes (the pinned image's
+ * command_count x 4, 868 for the AX211 image; 0 when none is pinned).
+ * reset_handshake_done is 0 at every run start and set once the stop's reset
+ * handshake was attempted, so a retried stop does not wait again.  variant is
+ * the board variant (NULL for a row that does not choose one),
+ * scratch_revision the revision written as the scratch MAC id, and
+ * top_reset_pending asks the next run for the Sc family's TOP-reset pass;
+ * drv_intel_wifi_boot_init() sets them to NULL, the given revision and 0,
+ * and the controller sets them after init and before
+ * drv_intel_wifi_boot_run().  top_reset_state is the IPC reset state the
+ * TOP-reset pass saw, for the log.
  */
 struct intel_wifi_boot {
 	const struct intel_wifi_boot_ops *ops;
@@ -141,7 +171,7 @@ struct intel_wifi_boot {
 	struct intel_wifi_command_transaction commands;
 	struct intel_wifi_protocol_alive alive;
 	struct intel_wifi_protocol_nvm nvm;
-	uint8_t command_version_bytes[INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES];
+	uint8_t command_version_bytes[INTEL_WIFI_PROTOCOL_COMMAND_BYTES_MAX];
 	struct intel_wifi_fw_api api;
 	uint8_t event_bytes[INTEL_WIFI_BOOT_EVENT_CAPACITY];
 	uint8_t files_loaded;
@@ -156,6 +186,12 @@ struct intel_wifi_boot {
 	uint8_t nvm_valid;
 	uint8_t state;
 	uint8_t last_error;
+	size_t command_version_length;
+	uint8_t reset_handshake_done;
+	const struct intel_wifi_variant *variant;
+	uint32_t scratch_revision;
+	uint8_t top_reset_pending;
+	uint8_t top_reset_state;
 };
 
 int

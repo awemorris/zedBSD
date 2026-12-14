@@ -116,6 +116,18 @@ drv_intel_wifi_boot_init(
 	boot->generation = generation_seed;
 	boot->state = INTEL_WIFI_BOOT_STATE_IDLE;
 
+	/*
+	 * Starts without a board variant, with the scratch MAC id taken from
+	 * the silicon revision and no TOP reset asked for; the controller
+	 * changes them between init and run.
+	 */
+	boot->variant = NULL;
+	boot->scratch_revision = hardware_revision;
+	boot->top_reset_pending = 0U;
+	boot->top_reset_state = 0U;
+	boot->command_version_length = 0U;
+	boot->reset_handshake_done = 0U;
+
 	/* Succeeded: the coordinator can run a first boot. */
 	return INTEL_WIFI_BOOT_OK;
 }
@@ -271,7 +283,7 @@ drv_intel_wifi_boot_command_table(
 	/* Describes the pinned bytes as a table. */
 	result = drv_intel_wifi_protocol_command_table_parse(
 		boot->command_version_bytes,
-		sizeof(boot->command_version_bytes), table);
+		INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES, table);
 	if (result != INTEL_WIFI_PROTOCOL_OK)
 		return INTEL_WIFI_BOOT_PROTOCOL;
 
@@ -403,7 +415,7 @@ iwifi_boot_load_and_pin(
 	/* Refuses a version record of another length. */
 	offset = boot->files.ucode_manifest.command_versions_offset;
 	length = boot->files.ucode_manifest.command_versions_length;
-	if (length != sizeof(boot->command_version_bytes))
+	if (length != INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES)
 		return INTEL_WIFI_BOOT_FIRMWARE;
 
 	/* Refuses a version record outside the image. */

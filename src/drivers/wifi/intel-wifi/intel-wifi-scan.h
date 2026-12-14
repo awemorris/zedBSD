@@ -81,6 +81,19 @@
 #define INTEL_WIFI_SCAN_WATCHDOG_US 5000000U
 
 /*
+ * The scan request of the core 107 images: version 18, 1948 bytes, with 68
+ * channel slots instead of 67.  The request buffer of a scan session holds
+ * the larger of the two layouts.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/scan.h (struct
+ * iwl_scan_req_umac_v17 and struct iwl_scan_req_umac_v18).
+ */
+#define INTEL_WIFI_SCAN_REQUEST_V18_VERSION 18U
+#define INTEL_WIFI_SCAN_REQUEST_V18_SIZE 1948U
+#define INTEL_WIFI_SCAN_REQUEST_SIZE_MAX 1948U
+
+/*
  * The scan setup of the two-image devices (version 1, family 1, opcode
  * 0x0c).
  *
@@ -266,6 +279,7 @@ drv_intel_wifi_scan_config_legacy_encode(
 	size_t *length,
 	size_t *channel_count);
 
+/* Accepts an image whose scan request layout is 17 or 18. */
 int
 drv_intel_wifi_scan_validate(
 	const struct intel_wifi_fw_api *api);
@@ -274,6 +288,34 @@ int
 drv_intel_wifi_scan_request_encode(
 	const struct intel_wifi_scan_profile *profile,
 	uint8_t output[INTEL_WIFI_SCAN_REQUEST_SIZE]);
+
+/*
+ * Encodes the scan request of the unified images in a given layout.
+ *
+ * Input: profile (must not be NULL) as for
+ * drv_intel_wifi_scan_request_encode(); layout is 17 or 18; payload (must
+ * not be NULL) and capacity; length (must not be NULL) receives the encoded
+ * length.
+ * Output: OK with the request in payload[0 .. *length): layout 17 gives the
+ * 1940 bytes of drv_intel_wifi_scan_request_encode() with 67 channel slots,
+ * layout 18 the 1948-byte request with 68 channel slots.  On error payload
+ * and *length are not written.
+ * Preconditions: none.  Pure apart from the outputs.
+ * Errors: INTEL_WIFI_SCAN_INVALID for NULL arguments or a profile the layout
+ * cannot carry; INTEL_WIFI_SCAN_UNSUPPORTED for another layout;
+ * INTEL_WIFI_SCAN_OVERSIZED when capacity is below the layout's size.
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/scan.h (struct
+ * iwl_scan_req_umac_v17 and struct iwl_scan_req_umac_v18).
+ * Untrusted input: every write is within the layout's size, which is checked
+ * against capacity first.
+ */
+int
+drv_intel_wifi_scan_request_encode_layout(
+	const struct intel_wifi_scan_profile *profile,
+	uint8_t layout,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length);
 
 /*
  * Encodes the passive scan request of a two-image device into payload, in

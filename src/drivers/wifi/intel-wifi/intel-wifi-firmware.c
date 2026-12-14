@@ -71,6 +71,10 @@ static const uint32_t iwifi_sha256_constants[64] = {
  * intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-46.ucode and
  * intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode (sizes and digests measured
  * by zedBSD; API and minor words read from the version record, type 36).
+ * The loader length (13944 bytes, the loader record) and the command count
+ * (217 entries with the end mark, the command-version record) of the AX211
+ * image were read from the same file; the other entries are not checked
+ * there (0).
  */
 static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
 	{
@@ -82,7 +86,9 @@ static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
 			0x85U, 0x15U, 0x32U, 0x5eU, 0xebU, 0x23U, 0xf7U, 0x88U,
 			0xc7U, 0xabU, 0xe9U, 0x46U, 0x3dU, 0x1aU, 0x15U, 0x14U},
 		INTEL_WIFI_FIRMWARE_API,
-		INTEL_WIFI_FIRMWARE_MINOR
+		INTEL_WIFI_FIRMWARE_MINOR,
+		13944U,
+		217U
 	},
 	{
 		INTEL_WIFI_PNVM_PATH,
@@ -92,6 +98,8 @@ static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
 			0x3fU, 0xc9U, 0xa1U, 0x4cU, 0xedU, 0xcfU, 0x30U, 0x6aU,
 			0x4eU, 0x43U, 0x9eU, 0x9dU, 0xe9U, 0x19U, 0x80U, 0x2eU,
 			0xb9U, 0xe9U, 0x2dU, 0xf4U, 0xecU, 0x03U, 0x2bU, 0x2aU},
+		0U,
+		0U,
 		0U,
 		0U
 	},
@@ -104,7 +112,9 @@ static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
 			0xbbU, 0x57U, 0x11U, 0xbeU, 0x52U, 0x97U, 0x00U, 0x40U,
 			0x34U, 0x4aU, 0x75U, 0xa1U, 0x2fU, 0x27U, 0x6dU, 0x56U},
 		36U,
-		0xc8e8e144U
+		0xc8e8e144U,
+		0U,
+		0U
 	},
 	{
 		"intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-46.ucode",
@@ -115,7 +125,9 @@ static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
 			0xe6U, 0xf4U, 0xa8U, 0x7aU, 0x32U, 0x4dU, 0x5dU, 0x40U,
 			0x46U, 0x40U, 0x50U, 0x31U, 0x2dU, 0xdcU, 0xa9U, 0x11U},
 		46U,
-		0x7e3e4b69U
+		0x7e3e4b69U,
+		0U,
+		0U
 	},
 	{
 		"intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode",
@@ -126,7 +138,9 @@ static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
 			0x71U, 0xe4U, 0xbbU, 0x44U, 0x30U, 0x1cU, 0xd4U, 0x09U,
 			0xb8U, 0x2aU, 0xbeU, 0x36U, 0x1cU, 0xa2U, 0xc3U, 0xe0U},
 		46U,
-		0x7e3e4b69U
+		0x7e3e4b69U,
+		0U,
+		0U
 	}
 };
 
@@ -280,6 +294,39 @@ drv_intel_wifi_firmware_files_load(
 
 	/* Succeeded: the caller's set holds the verified files. */
 	return 0;
+}
+
+/*
+ * Loads, verifies and parses the firmware image of a board variant, and its
+ * PNVM.
+ *
+ * Not implemented yet: loads nothing and leaves the caller's set unchanged.
+ */
+int
+drv_intel_wifi_firmware_files_load_variant(
+	struct intel_wifi_firmware_files *files,
+	const struct intel_wifi_variant *variant)
+{
+	(void)files;
+	(void)variant;
+
+	/* Not implemented yet. */
+	return ENOSYS;
+}
+
+/*
+ * Finds the pinned image id of a board variant's firmware image.
+ *
+ * Not implemented yet: no variant image is pinned.
+ */
+const struct intel_wifi_firmware_image_id *
+drv_intel_wifi_firmware_variant_image(
+	const struct intel_wifi_variant *variant)
+{
+	(void)variant;
+
+	/* Not implemented yet. */
+	return NULL;
 }
 
 #ifdef INTEL_WIFI_FIRMWARE_LOADER_HOST_TEST

@@ -882,3 +882,102 @@ iwifi_buffer_release(
 	/* Forgets the buffer. */
 	kern_memset(buffer, 0, sizeof(*buffer));
 }
+
+/*
+ * Reports the size of a row's receive completion ring.
+ *
+ * Not implemented yet: reports no ring.
+ */
+size_t
+drv_intel_wifi_dma_rx_completion_ring_size(
+	const struct intel_wifi_device *row)
+{
+	(void)row;
+
+	/* Not implemented yet. */
+	return 0U;
+}
+
+/*
+ * Prepares every DMA area of one boot of a pinned image with the image's own
+ * sizes.
+ *
+ * Not implemented yet: prepares nothing.
+ */
+int
+drv_intel_wifi_dma_prepare_boot_limits(
+	struct drv_dma_device *device,
+	const uint8_t *firmware_bytes,
+	size_t firmware_length,
+	const struct intel_wifi_firmware_manifest *manifest,
+	uint32_t hardware_revision,
+	const struct intel_wifi_dma_image_limits *limits,
+	struct intel_wifi_dma_resources *resources)
+{
+	(void)device;
+	(void)firmware_bytes;
+	(void)firmware_length;
+	(void)manifest;
+	(void)hardware_revision;
+	(void)limits;
+	(void)resources;
+
+	/* Not implemented yet. */
+	return EINVAL;
+}
+
+/*
+ * Copies the PNVM sections of the running board into DMA memory, for a PNVM
+ * of a given length.
+ *
+ * Not implemented yet: prepares nothing.
+ */
+int
+drv_intel_wifi_dma_prepare_pnvm_length(
+	const uint8_t *pnvm_bytes,
+	size_t pnvm_length,
+	size_t expected_length,
+	const struct intel_wifi_pnvm_manifest *manifest,
+	struct intel_wifi_dma_resources *resources)
+{
+	(void)pnvm_bytes;
+	(void)pnvm_length;
+	(void)expected_length;
+	(void)manifest;
+	(void)resources;
+
+	/* Not implemented yet. */
+	return EINVAL;
+}
+
+/*
+ * Sets or clears the TOP-reset request in the prepared scratch area.
+ *
+ * Not implemented yet: changes nothing.
+ */
+int
+drv_intel_wifi_dma_scratch_top_reset(
+	struct intel_wifi_dma_resources *resources,
+	int enable)
+{
+	(void)resources;
+	(void)enable;
+
+	/* Not implemented yet. */
+	return EINVAL;
+}
+
+/*
+ * Prepares a boot whose firmware gets no PNVM sections.
+ *
+ * Not implemented yet: changes nothing.
+ */
+int
+drv_intel_wifi_dma_prepare_pnvm_empty(
+	struct intel_wifi_dma_resources *resources)
+{
+	(void)resources;
+
+	/* Not implemented yet. */
+	return EINVAL;
+}

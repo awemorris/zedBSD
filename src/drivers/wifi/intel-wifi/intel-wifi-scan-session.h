@@ -64,6 +64,8 @@ struct intel_wifi_scan_session_event {
  * notifications are fenced by hardware_epoch, which belongs to the running
  * operational image.  The firmware layouts and full NVM/MCC profile are owned by
  * this object, so no firmware-source lifetime leaks into scan operations.
+ * request holds the largest request layout; request_length is the length of
+ * the request encoded into it.
  */
 struct intel_wifi_scan_session {
 	struct intel_wifi_command_transaction *commands;
@@ -72,7 +74,7 @@ struct intel_wifi_scan_session {
 	struct intel_wifi_scan_profile channel_profile;
 	struct intel_wifi_scan_state scan;
 	struct intel_wifi_command_handle command_handle;
-	uint8_t request[INTEL_WIFI_SCAN_REQUEST_SIZE];
+	uint8_t request[INTEL_WIFI_SCAN_REQUEST_SIZE_MAX];
 	size_t request_length;
 	uint64_t common_generation;
 	uint64_t command_deadline;
