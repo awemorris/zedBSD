@@ -1,4 +1,4 @@
-# zedBSD optional Intel Wi-Fi firmware package (8265, 9260, 9560, AX211 and the Ma, Bz, Gl, Sc and Sc2 families)
+# zedBSD optional Intel Wi-Fi firmware package (8265, 9260, 9560, AX211 and the Ma, So, Bz, Gl, Sc and Sc2 families, with the GF, FM, WH and HR radios)
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 include $(dir $(lastword $(MAKEFILE_LIST)))../../base/package.mk
 include $(if $(TOPLEVEL_BUILD),userland/firmware,$(ZEDBSD_REPO_ROOT)/userland/firmware)/zedbsd-firmware.mk
@@ -28,6 +28,10 @@ INTEL_WIFI_FIRMWARE_UCODE_MA89_SIZE ?= 1752712
 INTEL_WIFI_FIRMWARE_UCODE_MA89_SHA256 ?= 9984b550d78ede691433f6de9d19c16cbf85e1e2806ef42904e790853d2a4227
 INTEL_WIFI_FIRMWARE_PNVM_MA_SIZE ?= 55096
 INTEL_WIFI_FIRMWARE_PNVM_MA_SHA256 ?= 067f24f8d601e4f0238d53b2a769f5bd58aa2619c780a334d9da83b514dc6199
+INTEL_WIFI_FIRMWARE_UCODE_MA_HR89_SIZE ?= 1539788
+INTEL_WIFI_FIRMWARE_UCODE_MA_HR89_SHA256 ?= b9bee766ca9ab0d2e7d8cc3e95cb2485b58a0047a82392f67baf51f7328d4291
+INTEL_WIFI_FIRMWARE_UCODE_SO_HR89_SIZE ?= 1526956
+INTEL_WIFI_FIRMWARE_UCODE_SO_HR89_SHA256 ?= 97a4e5638e579afed5e86072c5b3687f1719c516cf420a7cf7b6eed3b8c5ceee
 INTEL_WIFI_FIRMWARE_LICENSE_SIZE ?= 2046
 INTEL_WIFI_FIRMWARE_LICENSE_SHA256 ?= 16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5
 INTEL_WIFI_FIRMWARE_WHENCE_SIZE ?= 425450
@@ -42,6 +46,8 @@ INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_WH107_SIZE ?= 2032316
 INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_WH107_SHA256 ?= f3492aa5ceab8d5e5ebfcfcce318ce26c7cd77b66c3ed710f35b48f543f1015f
 INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_GF100_SIZE ?= 1837560
 INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_GF100_SHA256 ?= fac2d6609a1983cbde715bf030f13116ac7d50252c22edc62ffd260bc655ca3e
+INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_HR100_SIZE ?= 1584768
+INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_HR100_SHA256 ?= 589acc51dd2753be24c0355af8074a72a43dbabcbf2a34d709f7d8aae4ffc2ed
 INTEL_WIFI_FIRMWARE_T2_UCODE_GL_FM107_SIZE ?= 2143296
 INTEL_WIFI_FIRMWARE_T2_UCODE_GL_FM107_SHA256 ?= cb33a383c65f3bc3bb19db319f50eedcae07c2ea2e53bfb4c88173d0b51144ed
 INTEL_WIFI_FIRMWARE_T2_UCODE_SC_FM107_SIZE ?= 2235656
@@ -81,6 +87,10 @@ override INTEL_WIFI_FIRMWARE_UCODE_MA89_SIZE := 1752712
 override INTEL_WIFI_FIRMWARE_UCODE_MA89_SHA256 := 9984b550d78ede691433f6de9d19c16cbf85e1e2806ef42904e790853d2a4227
 override INTEL_WIFI_FIRMWARE_PNVM_MA_SIZE := 55096
 override INTEL_WIFI_FIRMWARE_PNVM_MA_SHA256 := 067f24f8d601e4f0238d53b2a769f5bd58aa2619c780a334d9da83b514dc6199
+override INTEL_WIFI_FIRMWARE_UCODE_MA_HR89_SIZE := 1539788
+override INTEL_WIFI_FIRMWARE_UCODE_MA_HR89_SHA256 := b9bee766ca9ab0d2e7d8cc3e95cb2485b58a0047a82392f67baf51f7328d4291
+override INTEL_WIFI_FIRMWARE_UCODE_SO_HR89_SIZE := 1526956
+override INTEL_WIFI_FIRMWARE_UCODE_SO_HR89_SHA256 := 97a4e5638e579afed5e86072c5b3687f1719c516cf420a7cf7b6eed3b8c5ceee
 override INTEL_WIFI_FIRMWARE_LICENSE_SIZE := 2046
 override INTEL_WIFI_FIRMWARE_LICENSE_SHA256 := 16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5
 override INTEL_WIFI_FIRMWARE_WHENCE_SIZE := 425450
@@ -94,6 +104,8 @@ override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_WH107_SIZE := 2032316
 override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_WH107_SHA256 := f3492aa5ceab8d5e5ebfcfcce318ce26c7cd77b66c3ed710f35b48f543f1015f
 override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_GF100_SIZE := 1837560
 override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_GF100_SHA256 := fac2d6609a1983cbde715bf030f13116ac7d50252c22edc62ffd260bc655ca3e
+override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_HR100_SIZE := 1584768
+override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_HR100_SHA256 := 589acc51dd2753be24c0355af8074a72a43dbabcbf2a34d709f7d8aae4ffc2ed
 override INTEL_WIFI_FIRMWARE_T2_UCODE_GL_FM107_SIZE := 2143296
 override INTEL_WIFI_FIRMWARE_T2_UCODE_GL_FM107_SHA256 := cb33a383c65f3bc3bb19db319f50eedcae07c2ea2e53bfb4c88173d0b51144ed
 override INTEL_WIFI_FIRMWARE_T2_UCODE_SC_FM107_SIZE := 2235656
@@ -122,11 +134,14 @@ override INTEL_WIFI_FIRMWARE_UCODE_9260_PATH := intel/iwlwifi/iwlwifi-9260-th-b0
 override INTEL_WIFI_FIRMWARE_UCODE_9560_PATH := intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode
 override INTEL_WIFI_FIRMWARE_UCODE_MA89_PATH := intel/iwlwifi/iwlwifi-ma-b0-gf-a0-89.ucode
 override INTEL_WIFI_FIRMWARE_PNVM_MA_PATH := intel/iwlwifi/iwlwifi-ma-b0-gf-a0.pnvm
+override INTEL_WIFI_FIRMWARE_UCODE_MA_HR89_PATH := intel/iwlwifi/iwlwifi-ma-b0-hr-b0-89.ucode
+override INTEL_WIFI_FIRMWARE_UCODE_SO_HR89_PATH := intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode
 override INTEL_WIFI_FIRMWARE_LICENSE_PATH := LICENCE.iwlwifi_firmware
 override INTEL_WIFI_FIRMWARE_WHENCE_PATH := WHENCE
 override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_FM107_PATH := intel/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode
 override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_WH107_PATH := intel/iwlwifi/iwlwifi-bz-b0-wh-b0-c107.ucode
 override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_GF100_PATH := intel/iwlwifi/iwlwifi-bz-b0-gf-a0-100.ucode
+override INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_HR100_PATH := intel/iwlwifi/iwlwifi-bz-b0-hr-b0-100.ucode
 override INTEL_WIFI_FIRMWARE_T2_UCODE_GL_FM107_PATH := intel/iwlwifi/iwlwifi-gl-c0-fm-c0-c107.ucode
 override INTEL_WIFI_FIRMWARE_T2_UCODE_SC_FM107_PATH := intel/iwlwifi/iwlwifi-sc-a0-fm-c0-c107.ucode
 override INTEL_WIFI_FIRMWARE_T2_UCODE_SC_WH107_PATH := intel/iwlwifi/iwlwifi-sc-a0-wh-b0-c107.ucode
@@ -147,11 +162,14 @@ override INTEL_WIFI_FIRMWARE_CACHE_UCODE_9260 := $(INTEL_WIFI_FIRMWARE_CACHE_DIR
 override INTEL_WIFI_FIRMWARE_CACHE_UCODE_9560 := $(INTEL_WIFI_FIRMWARE_CACHE_DIR)/iwlwifi-9000-pu-b0-jf-b0-46.ucode
 override INTEL_WIFI_FIRMWARE_CACHE_UCODE_MA89 := $(INTEL_WIFI_FIRMWARE_CACHE_DIR)/iwlwifi-ma-b0-gf-a0-89.ucode
 override INTEL_WIFI_FIRMWARE_CACHE_PNVM_MA := $(INTEL_WIFI_FIRMWARE_CACHE_DIR)/iwlwifi-ma-b0-gf-a0.pnvm
+override INTEL_WIFI_FIRMWARE_CACHE_UCODE_MA_HR89 := $(INTEL_WIFI_FIRMWARE_CACHE_DIR)/iwlwifi-ma-b0-hr-b0-89.ucode
+override INTEL_WIFI_FIRMWARE_CACHE_UCODE_SO_HR89 := $(INTEL_WIFI_FIRMWARE_CACHE_DIR)/iwlwifi-so-a0-hr-b0-89.ucode
 override INTEL_WIFI_FIRMWARE_CACHE_LICENSE := $(INTEL_WIFI_FIRMWARE_CACHE_DIR)/LICENCE.iwlwifi_firmware
 override INTEL_WIFI_FIRMWARE_CACHE_WHENCE := $(INTEL_WIFI_FIRMWARE_CACHE_DIR)/WHENCE
 override INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_FM107 := $(INTEL_WIFI_FIRMWARE_T2_CACHE_DIR)/iwlwifi-bz-b0-fm-c0-c107.ucode
 override INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_WH107 := $(INTEL_WIFI_FIRMWARE_T2_CACHE_DIR)/iwlwifi-bz-b0-wh-b0-c107.ucode
 override INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_GF100 := $(INTEL_WIFI_FIRMWARE_T2_CACHE_DIR)/iwlwifi-bz-b0-gf-a0-100.ucode
+override INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_HR100 := $(INTEL_WIFI_FIRMWARE_T2_CACHE_DIR)/iwlwifi-bz-b0-hr-b0-100.ucode
 override INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_GL_FM107 := $(INTEL_WIFI_FIRMWARE_T2_CACHE_DIR)/iwlwifi-gl-c0-fm-c0-c107.ucode
 override INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_SC_FM107 := $(INTEL_WIFI_FIRMWARE_T2_CACHE_DIR)/iwlwifi-sc-a0-fm-c0-c107.ucode
 override INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_SC_WH107 := $(INTEL_WIFI_FIRMWARE_T2_CACHE_DIR)/iwlwifi-sc-a0-wh-b0-c107.ucode
@@ -168,9 +186,12 @@ override INTEL_WIFI_FIRMWARE_DATA := \
 	/lib/firmware/intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_9560) \
 	/lib/firmware/intel/iwlwifi/iwlwifi-ma-b0-gf-a0-89.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_MA89) \
 	/lib/firmware/intel/iwlwifi/iwlwifi-ma-b0-gf-a0.pnvm=$(INTEL_WIFI_FIRMWARE_CACHE_PNVM_MA) \
+	/lib/firmware/intel/iwlwifi/iwlwifi-ma-b0-hr-b0-89.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_MA_HR89) \
+	/lib/firmware/intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_SO_HR89) \
 	/lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_FM107) \
 	/lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-wh-b0-c107.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_WH107) \
 	/lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-gf-a0-100.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_GF100) \
+	/lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-hr-b0-100.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_HR100) \
 	/lib/firmware/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-c107.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_GL_FM107) \
 	/lib/firmware/intel/iwlwifi/iwlwifi-sc-a0-fm-c0-c107.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_SC_FM107) \
 	/lib/firmware/intel/iwlwifi/iwlwifi-sc-a0-wh-b0-c107.ucode=$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_SC_WH107) \
@@ -217,11 +238,14 @@ intel-wifi-firmware: $(INTEL_WIFI_FIRMWARE_CACHE_UCODE) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_9560) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_MA89) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_PNVM_MA) \
+	$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_MA_HR89) \
+	$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_SO_HR89) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_LICENSE) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_WHENCE) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_FM107) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_WH107) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_GF100) \
+	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_HR100) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_GL_FM107) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_SC_FM107) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_SC_WH107) \
@@ -234,8 +258,8 @@ intel-wifi-firmware-fixture-cache: intel-wifi-firmware-cache
 
 # A selected build revalidates both complete caches.  Existing corruption is an
 # error rather than an implicit update.  A missing cache is acquired in a
-# sibling directory and published with one rename only after all nine files
-# pass exact type, size, and SHA-256 checks.  The first cache holds the files of
+# sibling directory and published with one rename only after every file
+# passes exact type, size, and SHA-256 checks.  The first cache holds the files of
 # the first tag, the second the files of the second tag.
 intel-wifi-firmware-cache:
 	@set -eu; \
@@ -258,14 +282,14 @@ intel-wifi-firmware-cache:
 	}; \
 	verify_count() { \
 		entry_count=$$(find "$$1" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d '[:space:]'); \
-		if test "$$entry_count" != 9; then \
-			echo "intel-wifi-firmware: cache must contain exactly nine files: $$1" >&2; \
+		if test "$$entry_count" != "$$2"; then \
+			echo "intel-wifi-firmware: cache must contain exactly $$2 files: $$1" >&2; \
 			return 1; \
 		fi; \
 	}; \
 	verify_t1() { \
 		directory="$$1"; \
-		verify_count "$$directory"; \
+		verify_count "$$directory" 11; \
 		verify_file "$$directory/iwlwifi-so-a0-gf-a0-89.ucode" '$(INTEL_WIFI_FIRMWARE_UCODE_SIZE)' '$(INTEL_WIFI_FIRMWARE_UCODE_SHA256)'; \
 		verify_file "$$directory/iwlwifi-so-a0-gf-a0.pnvm" '$(INTEL_WIFI_FIRMWARE_PNVM_SIZE)' '$(INTEL_WIFI_FIRMWARE_PNVM_SHA256)'; \
 		verify_file "$$directory/iwlwifi-8265-36.ucode" '$(INTEL_WIFI_FIRMWARE_UCODE_8265_SIZE)' '$(INTEL_WIFI_FIRMWARE_UCODE_8265_SHA256)'; \
@@ -273,15 +297,18 @@ intel-wifi-firmware-cache:
 		verify_file "$$directory/iwlwifi-9000-pu-b0-jf-b0-46.ucode" '$(INTEL_WIFI_FIRMWARE_UCODE_9560_SIZE)' '$(INTEL_WIFI_FIRMWARE_UCODE_9560_SHA256)'; \
 		verify_file "$$directory/iwlwifi-ma-b0-gf-a0-89.ucode" '$(INTEL_WIFI_FIRMWARE_UCODE_MA89_SIZE)' '$(INTEL_WIFI_FIRMWARE_UCODE_MA89_SHA256)'; \
 		verify_file "$$directory/iwlwifi-ma-b0-gf-a0.pnvm" '$(INTEL_WIFI_FIRMWARE_PNVM_MA_SIZE)' '$(INTEL_WIFI_FIRMWARE_PNVM_MA_SHA256)'; \
+		verify_file "$$directory/iwlwifi-ma-b0-hr-b0-89.ucode" '$(INTEL_WIFI_FIRMWARE_UCODE_MA_HR89_SIZE)' '$(INTEL_WIFI_FIRMWARE_UCODE_MA_HR89_SHA256)'; \
+		verify_file "$$directory/iwlwifi-so-a0-hr-b0-89.ucode" '$(INTEL_WIFI_FIRMWARE_UCODE_SO_HR89_SIZE)' '$(INTEL_WIFI_FIRMWARE_UCODE_SO_HR89_SHA256)'; \
 		verify_file "$$directory/LICENCE.iwlwifi_firmware" '$(INTEL_WIFI_FIRMWARE_LICENSE_SIZE)' '$(INTEL_WIFI_FIRMWARE_LICENSE_SHA256)'; \
 		verify_file "$$directory/WHENCE" '$(INTEL_WIFI_FIRMWARE_WHENCE_SIZE)' '$(INTEL_WIFI_FIRMWARE_WHENCE_SHA256)'; \
 	}; \
 	verify_t2() { \
 		directory="$$1"; \
-		verify_count "$$directory"; \
+		verify_count "$$directory" 10; \
 		verify_file "$$directory/iwlwifi-bz-b0-fm-c0-c107.ucode" '$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_FM107_SIZE)' '$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_FM107_SHA256)'; \
 		verify_file "$$directory/iwlwifi-bz-b0-wh-b0-c107.ucode" '$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_WH107_SIZE)' '$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_WH107_SHA256)'; \
 		verify_file "$$directory/iwlwifi-bz-b0-gf-a0-100.ucode" '$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_GF100_SIZE)' '$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_GF100_SHA256)'; \
+		verify_file "$$directory/iwlwifi-bz-b0-hr-b0-100.ucode" '$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_HR100_SIZE)' '$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_HR100_SHA256)'; \
 		verify_file "$$directory/iwlwifi-gl-c0-fm-c0-c107.ucode" '$(INTEL_WIFI_FIRMWARE_T2_UCODE_GL_FM107_SIZE)' '$(INTEL_WIFI_FIRMWARE_T2_UCODE_GL_FM107_SHA256)'; \
 		verify_file "$$directory/iwlwifi-sc-a0-fm-c0-c107.ucode" '$(INTEL_WIFI_FIRMWARE_T2_UCODE_SC_FM107_SIZE)' '$(INTEL_WIFI_FIRMWARE_T2_UCODE_SC_FM107_SHA256)'; \
 		verify_file "$$directory/iwlwifi-sc-a0-wh-b0-c107.ucode" '$(INTEL_WIFI_FIRMWARE_T2_UCODE_SC_WH107_SIZE)' '$(INTEL_WIFI_FIRMWARE_T2_UCODE_SC_WH107_SHA256)'; \
@@ -309,6 +336,8 @@ intel-wifi-firmware-cache:
 		fetch iwlwifi-9000-pu-b0-jf-b0-46.ucode "$$base/$(INTEL_WIFI_FIRMWARE_UCODE_9560_PATH)$$suffix"; \
 		fetch iwlwifi-ma-b0-gf-a0-89.ucode "$$base/$(INTEL_WIFI_FIRMWARE_UCODE_MA89_PATH)$$suffix"; \
 		fetch iwlwifi-ma-b0-gf-a0.pnvm "$$base/$(INTEL_WIFI_FIRMWARE_PNVM_MA_PATH)$$suffix"; \
+		fetch iwlwifi-ma-b0-hr-b0-89.ucode "$$base/$(INTEL_WIFI_FIRMWARE_UCODE_MA_HR89_PATH)$$suffix"; \
+		fetch iwlwifi-so-a0-hr-b0-89.ucode "$$base/$(INTEL_WIFI_FIRMWARE_UCODE_SO_HR89_PATH)$$suffix"; \
 		fetch LICENCE.iwlwifi_firmware "$$base/$(INTEL_WIFI_FIRMWARE_LICENSE_PATH)$$suffix"; \
 		fetch WHENCE "$$base/$(INTEL_WIFI_FIRMWARE_WHENCE_PATH)$$suffix"; \
 	}; \
@@ -318,6 +347,7 @@ intel-wifi-firmware-cache:
 		fetch iwlwifi-bz-b0-fm-c0-c107.ucode "$$base/$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_FM107_PATH)$$suffix"; \
 		fetch iwlwifi-bz-b0-wh-b0-c107.ucode "$$base/$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_WH107_PATH)$$suffix"; \
 		fetch iwlwifi-bz-b0-gf-a0-100.ucode "$$base/$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_GF100_PATH)$$suffix"; \
+		fetch iwlwifi-bz-b0-hr-b0-100.ucode "$$base/$(INTEL_WIFI_FIRMWARE_T2_UCODE_BZ_HR100_PATH)$$suffix"; \
 		fetch iwlwifi-gl-c0-fm-c0-c107.ucode "$$base/$(INTEL_WIFI_FIRMWARE_T2_UCODE_GL_FM107_PATH)$$suffix"; \
 		fetch iwlwifi-sc-a0-fm-c0-c107.ucode "$$base/$(INTEL_WIFI_FIRMWARE_T2_UCODE_SC_FM107_PATH)$$suffix"; \
 		fetch iwlwifi-sc-a0-wh-b0-c107.ucode "$$base/$(INTEL_WIFI_FIRMWARE_T2_UCODE_SC_WH107_PATH)$$suffix"; \
@@ -377,11 +407,14 @@ $(INTEL_WIFI_FIRMWARE_CACHE_UCODE_9260) \
 $(INTEL_WIFI_FIRMWARE_CACHE_UCODE_9560) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_MA89) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_PNVM_MA) \
+	$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_MA_HR89) \
+	$(INTEL_WIFI_FIRMWARE_CACHE_UCODE_SO_HR89) \
 $(INTEL_WIFI_FIRMWARE_CACHE_LICENSE) \
 $(INTEL_WIFI_FIRMWARE_CACHE_WHENCE) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_FM107) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_WH107) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_GF100) \
+	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_BZ_HR100) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_GL_FM107) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_SC_FM107) \
 	$(INTEL_WIFI_FIRMWARE_CACHE_T2_UCODE_SC_WH107) \

@@ -5,7 +5,9 @@ Firmware: Intel Wi-Fi firmware: AX211 (iwlwifi 89.735b75a4.0) and its PNVM,
           the WH radio, API 100.25f6c331 with the Garfield module),
           Gl MAC with the FM radio (core 107.1b444747),
           Sc MAC (core 107.1b444747 with the FM and WH radios, API 100.25f6c331
-          with the Garfield module), Sc2 MAC with the WH radio (core 107.b9e887a2)
+          with the Garfield module), Sc2 MAC with the WH radio (core 107.b9e887a2),
+          Ma and So MACs with the HR radio (API 89.735b75a4), Bz MAC with the
+          HR radio (API 100.25f6c331)
 Hardware: Intel Wi-Fi 6E AX211 (So with the Garfield RF module),
           Intel Wi-Fi 6E AX211 (Meteor Lake, Ma MAC), API 89.735b75a4,
           Intel Wi-Fi 7 (Bz MAC with the FM radio, such as BE201), core 107.15d0f7d3,
@@ -15,10 +17,14 @@ Hardware: Intel Wi-Fi 6E AX211 (So with the Garfield RF module),
           Intel Wi-Fi 7 (Sc MAC with the FM or the WH radio), core 107.1b444747,
           Intel Wi-Fi 6E (Sc MAC with the Garfield module), API 100.25f6c331,
           Intel Wi-Fi 7 (Sc2 MAC with the WH radio), core 107.b9e887a2,
+          Intel Wi-Fi 6 (Ma MAC with the HR radio), API 89.735b75a4,
+          Intel Wi-Fi 6 AX201 and AX203 and Wi-Fi 6 AX101 (So MAC with the HR
+          radio), API 89.735b75a4,
+          Intel Wi-Fi 6 (Bz MAC with the HR radio), API 100.25f6c331,
           Intel Dual Band Wireless-AC 8265, 9260 and 9560
           Only the Bz variant with the FM radio (or the one found on the test
-          machine) was tested on hardware; the others are supported without
-          hardware tests.
+          machine) was tested on hardware; the others, including every variant
+          with the HR radio, are supported without hardware tests.
 Files:    /lib/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm
           /lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
@@ -26,9 +32,12 @@ Files:    /lib/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-ma-b0-gf-a0-89.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-ma-b0-gf-a0.pnvm
+          /lib/firmware/intel/iwlwifi/iwlwifi-ma-b0-hr-b0-89.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-wh-b0-c107.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-gf-a0-100.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-hr-b0-100.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-c107.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-sc-a0-fm-c0-c107.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-sc-a0-wh-b0-c107.ucode
