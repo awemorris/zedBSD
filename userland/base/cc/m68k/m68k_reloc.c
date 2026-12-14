@@ -99,7 +99,9 @@ const struct lk_target_ops m68k_lk_target_ops = {
 	0,
 	0,
 	0,
-	0
+	0,
+	0,
+	NULL
 };
 
 /* Reads a 64-bit two's complement bit pattern as a signed number. */

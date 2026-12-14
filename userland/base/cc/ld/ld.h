@@ -67,6 +67,8 @@ struct lk_target_ops {
 	uint32_t dyn_dtpoff64;		/* a pointer's size */
 	int64_t tls_dtv_bias;		/* subtracted from DTPOFF constants (stored = offset - bias): 0 on x86_64 and arm64, 0x800 on riscv64 */
 	unsigned char text_fill;	/* byte that pads executable sections (0xcc on x86_64, 0x00 on arm64 and riscv64) */
+	unsigned stub_size;		/* 0: every PLT entry is plt_entry_size bytes written by write_plt_entry.  Else every PLT entry is a call stub of this many bytes (the slot it jumps through is data in .got) written by write_call_stub, and this size replaces plt_entry_size */
+	void (*write_call_stub)(const struct lk_ctx *ctx, unsigned char *stub, uint64_t stub_address, uint64_t got_slot_address);	/* NULL when stub_size is 0.  ctx lets the stub name addresses besides its slot, such as lk_got_address */
 };
 
 
@@ -466,6 +468,16 @@ uint64_t lk_got_slot_address(const struct lk_ctx *ctx, uint32_t index);
  * After layout.
  */
 uint64_t lk_plt_entry_address(const struct lk_ctx *ctx, uint32_t index);
+
+/*
+ * The size of one PLT entry: the target's stub_size when it has call stubs, else plt_entry_size.
+ */
+uint64_t lk_plt_entry_size(const struct lk_ctx *ctx);
+
+/*
+ * After layout.  The address a call to symbol is directed to: its call stub, which is its PLT entry.  The symbol must have one (lk_has_plt_entry).
+ */
+uint64_t lk_call_stub_address(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
 
 /*
  * LK_NONE when none.

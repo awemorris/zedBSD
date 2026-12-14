@@ -177,6 +177,22 @@
 #define CLC_RULE_TYPE_OFFSET 2U
 #define CLC_RULE_LENGTH_OFFSET 4U
 #define CLC_RULE_WALK_FLOOR 16U
+#define CLC_SEGMENT_COUNT_OFFSET 8U
+
+/*
+ * The shape of the segment descriptors and rules of a connac3 CLC table.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/mt7925/
+ * mt7925.h (struct mt7925_clc_segment: index, 3 reserved, le32 offset, le32
+ * length, 4 reserved; struct mt7925_clc_rule: alpha2, type, segment number,
+ * flag, 2 reserved).
+ */
+#define CLC3_SEGMENT_SIZE 16U
+#define CLC3_SEGMENT_OFFSET 4U
+#define CLC3_SEGMENT_LENGTH 8U
+#define CLC3_RULE_SIZE 8U
+#define CLC3_RULE_TYPE_OFFSET 2U
+#define CLC3_RULE_SEGMENT_OFFSET 4U
 
 /*
  * The addresses that open a download with the patch start command, and the
@@ -566,6 +582,10 @@ drv_mt792x_fwfile_clc_next(
 	table->type = header[CLC_TYPE_OFFSET];
 	table->offset = table_offset;
 	table->length = table_length;
+	table->segment_count = header[CLC_SEGMENT_COUNT_OFFSET];
+	table->reserved[0] = 0U;
+	table->reserved[1] = 0U;
+	table->reserved[2] = 0U;
 
 	/* Moves the cursor past the table. */
 	*cursor += table_length;
@@ -907,25 +927,52 @@ release_walk(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Tells whether a connac3 CLC table is to be sent.
  *
- * It returns 0 to say the operation is not available yet.
+ * Only the two power tables are sent, and only the one whose variant (the low
+ * two bits of its type) equals the module's.  The EHT control table is not
+ * sent: this driver runs no EHT.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_load_clc, mt7925_mcu_set_clc).
  */
 int
 drv_mt792x_fwfile_clc3_table_applies(
 	const struct mt792x_clc_table *table,
 	uint8_t hw_type)
 {
-	(void)table;
-	(void)hw_type;
+	uint8_t table_variant;
+	uint8_t module_variant;
 
-	return 0;
+	/* Reports that a missing table applies to nothing. */
+	if (table == NULL)
+		return 0;
+
+	/* Only the two power tables are sent. */
+	if (table->index > MT792X_CLC3_TABLE_POWER_EXT)
+		return 0;
+
+	/* Compares the variant of the table with the module's. */
+	table_variant = (uint8_t)(table->type & MT792X_CLC3_VARIANT_MASK);
+	module_variant = (uint8_t)(hw_type & MT792X_CLC3_VARIANT_MASK);
+	if (table_variant != module_variant)
+		return 0;
+
+	/* Reports that the table matches the module. */
+	return 1;
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Finds the next rule of one country in a connac3 CLC table.
  *
- * It returns ENOSYS to say the operation is not available yet.
+ * The rules sit between the segment descriptors and the first segment's
+ * payload; each names the segment that holds its payload.  The cursor counts
+ * rules, and moves past every rule the walk examines.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/mt7925/
+ * mt7925.h (struct mt7925_clc, struct mt7925_clc_type0, struct
+ * mt7925_clc_segment, struct mt7925_clc_rule).
+ * Procedure referenced: the same directory's mcu.c (__mt7925_mcu_set_clc).
  */
 int
 drv_mt792x_fwfile_clc3_rule_next(
@@ -936,12 +983,100 @@ drv_mt792x_fwfile_clc3_rule_next(
 	size_t *cursor,
 	struct mt792x_clc_rule *rule)
 {
-	(void)bytes;
-	(void)length;
-	(void)table;
-	(void)alpha2;
-	(void)cursor;
-	(void)rule;
+	const uint8_t *entry;
+	const uint8_t *descriptor;
+	uint64_t table_end;
+	uint64_t segment_end;
+	uint64_t rules_start;
+	uint64_t rules_end;
+	uint64_t entry_offset;
+	size_t payload_length;
+	size_t segment_offset;
+	size_t segment_length;
+	size_t first_offset;
+	uint8_t number;
 
-	return ENOSYS;
+	/* Refuses missing arguments. */
+	if (bytes == NULL)
+		return EINVAL;
+	if (table == NULL)
+		return EINVAL;
+	if (alpha2 == NULL)
+		return EINVAL;
+	if (cursor == NULL)
+		return EINVAL;
+	if (rule == NULL)
+		return EINVAL;
+
+	/* Refuses a table that cannot hold its header or does not lie inside the file. */
+	if (table->length < CLC_HEADER_SIZE)
+		return EINVAL;
+	table_end = (uint64_t)table->offset + (uint64_t)table->length;
+	if (table_end > (uint64_t)length)
+		return EINVAL;
+
+	/* Refuses a table whose segment descriptors do not fit. */
+	payload_length = table->length - CLC_HEADER_SIZE;
+	if ((uint64_t)table->segment_count * CLC3_SEGMENT_SIZE > (uint64_t)payload_length)
+		return EINVAL;
+
+	/* A table without segment descriptors has no rules. */
+	if (table->segment_count == 0U)
+		return ENOENT;
+
+	/* The rules start after the descriptors and end where the first segment's payload begins. */
+	rules_start = (uint64_t)table->segment_count * CLC3_SEGMENT_SIZE;
+	descriptor = bytes + table->offset + CLC_HEADER_SIZE;
+	first_offset = mt792x_le32_load(descriptor + CLC3_SEGMENT_OFFSET);
+	rules_end = first_offset;
+
+	/* A rule area that runs past the table ends at the table's end. */
+	if (rules_end > (uint64_t)payload_length)
+		rules_end = payload_length;
+
+	/* Walks the rules from the cursor. */
+	while (rules_start + ((uint64_t)*cursor + 1U) * CLC3_RULE_SIZE <= rules_end) {
+		entry_offset = (uint64_t)table->offset + CLC_HEADER_SIZE + rules_start +
+			(uint64_t)*cursor * CLC3_RULE_SIZE;
+		entry = bytes + (size_t)entry_offset;
+
+		/* Moves the cursor past this rule whether or not it matches. */
+		*cursor += 1U;
+
+		/* Skips a rule of another country. */
+		if (entry[0] != (uint8_t)alpha2[0])
+			continue;
+		if (entry[1] != (uint8_t)alpha2[1])
+			continue;
+
+		/* Skips a rule whose segment does not exist. */
+		number = entry[CLC3_RULE_SEGMENT_OFFSET];
+		if (number == 0U)
+			continue;
+		if (number > table->segment_count)
+			continue;
+
+		/* Skips a rule whose segment runs past the table. */
+		descriptor = bytes + table->offset + CLC_HEADER_SIZE +
+			(size_t)(number - 1U) * CLC3_SEGMENT_SIZE;
+		segment_offset = mt792x_le32_load(descriptor + CLC3_SEGMENT_OFFSET);
+		segment_length = mt792x_le32_load(descriptor + CLC3_SEGMENT_LENGTH);
+		segment_end = (uint64_t)segment_offset + (uint64_t)segment_length;
+		if (segment_end > (uint64_t)payload_length)
+			continue;
+
+		/* Describes the matching rule. */
+		rule->alpha2[0] = (char)entry[0];
+		rule->alpha2[1] = (char)entry[1];
+		rule->type[0] = entry[CLC3_RULE_TYPE_OFFSET];
+		rule->type[1] = entry[CLC3_RULE_TYPE_OFFSET + 1U];
+		rule->data_offset = table->offset + CLC_HEADER_SIZE + segment_offset;
+		rule->data_length = segment_length;
+
+		/* Succeeded: rule is the next rule of the country. */
+		return 0;
+	}
+
+	/* Reports that no further rule matches. */
+	return ENOENT;
 }

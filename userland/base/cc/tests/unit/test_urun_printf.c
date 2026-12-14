@@ -1,0 +1,388 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Unit tests of the m68k test runtime's C functions (tests/urun/urun.c), compiled for the host.
+ *
+ * urun.c is included with its external names prefixed by urun_ (URUN_NAME) so that it does not meet the host's C
+ * library, and with its two operating system functions replaced: the write collects the bytes in a buffer, and the
+ * end of the process records its status and jumps back to the test.  The expected texts are written by hand from
+ * the C90 rules of the formatted output (7.9.6.1): a decimal number has no leading zeros and a minus sign only
+ * when negative, a field is padded to its width with spaces on the left (spaces on the right with the - flag, zeros
+ * after the sign with the 0 flag, the - flag winning over the 0 flag), a field is never cut short by its width, and
+ * the return value is the number of characters produced.  The 32-bit values are written so that they mean the same
+ * on a host with 64-bit long: the tests that name 32-bit limits use int and unsigned int.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <setjmp.h>
+
+#define CHECK_IMPLEMENTATION
+#include "tests/check.h"
+
+/* The names of urun.c's functions and of its two operating system calls, as this test wants them. */
+#define URUN_NAME(name) urun_##name
+#define URUN_WRITE test_write
+#define URUN_EXIT test_exit
+
+/* The most bytes the replaced write keeps. */
+#define CAPTURE_MAX 4096
+
+/*
+ * What the replaced write has been given since the last reset: the bytes, how many, and in how many calls.
+ */
+static char captured[CAPTURE_MAX];
+static unsigned long captured_length;
+static unsigned long write_calls;
+
+/* The status the replaced exit was called with, and where it jumps back to. */
+static int exit_status;
+static jmp_buf exit_target;
+
+long test_write(int descriptor, const void *buffer, unsigned long count);
+void test_exit(int status);
+
+#include "tests/urun/urun.c"
+
+/* Writes into the capture buffer; a write to a descriptor other than 1 is a failure of the test. */
+long
+test_write(
+	int descriptor,
+	const void *buffer,
+	unsigned long count)
+{
+	/* The runtime writes to the standard output only. */
+	CHECK_I64(descriptor, 1);
+
+	/* Keeps the bytes. */
+	CHECK(captured_length + count < CAPTURE_MAX);
+	if (captured_length + count < CAPTURE_MAX) {
+		memcpy(captured + captured_length, buffer, count);
+		captured_length += count;
+		captured[captured_length] = '\0';
+	}
+	write_calls++;
+
+	/* Everything was written. */
+	return (long)count;
+}
+
+/* Records the status and goes back to the test that called exit or abort. */
+void
+test_exit(
+	int status)
+{
+	exit_status = status;
+	longjmp(exit_target, 1);
+}
+
+/* Empties the capture buffer. */
+static void
+capture_reset(void)
+{
+	captured_length = 0;
+	captured[0] = '\0';
+	write_calls = 0;
+}
+
+/* Checks that the capture buffer holds the text, and that printf returned the number of characters of it. */
+static void
+expect_text(
+	const char *text,
+	int returned)
+{
+	CHECK_STR(captured, text);
+	CHECK_U64(returned, strlen(text));
+}
+
+/* The integer conversions: %d, %i, %u, %x, %X and the length l. */
+static void
+test_integers(void)
+{
+	int returned;
+
+	/* Zero has one digit, a positive number has no sign. */
+	capture_reset();
+	returned = urun_printf("%d|%d|%d", 0, 42, 2147483647);
+	expect_text("0|42|2147483647", returned);
+
+	/* A negative number has a minus sign, the most negative int included. */
+	capture_reset();
+	returned = urun_printf("%d|%d|%i", -42, -2147483647 - 1, -7);
+	expect_text("-42|-2147483648|-7", returned);
+
+	/* An unsigned number: the largest 32-bit value. */
+	capture_reset();
+	returned = urun_printf("%u|%u", 0u, 4294967295u);
+	expect_text("0|4294967295", returned);
+
+	/* Hexadecimal in the two cases, and a zero. */
+	capture_reset();
+	returned = urun_printf("%x|%X|%x|%x", 255u, 48879u, 0u, 4294967295u);
+	expect_text("ff|BEEF|0|ffffffff", returned);
+
+	/* The length l: a long and an unsigned long (the values fit in 32 bits). */
+	capture_reset();
+	returned = urun_printf("%ld|%lu|%lx|%ld", -2147483647L - 1L, 4294967295UL, 3735928559UL, 5L);
+	expect_text("-2147483648|4294967295|deadbeef|5", returned);
+
+	/* A signed value converted by u is read as unsigned: -1 as an unsigned int is 4294967295. */
+	capture_reset();
+	returned = urun_printf("%u", (unsigned int)-1);
+	expect_text("4294967295", returned);
+}
+
+/* The widths, the flags - and 0, and the width taken from an argument. */
+static void
+test_widths(void)
+{
+	int returned;
+
+	/* A field is padded on the left with spaces. */
+	capture_reset();
+	returned = urun_printf("[%5d][%5s][%3c]", 42, "ab", 'x');
+	expect_text("[   42][   ab][  x]", returned);
+
+	/* The - flag pads on the right. */
+	capture_reset();
+	returned = urun_printf("[%-5d][%-4s][%-3c]", 42, "ab", 'x');
+	expect_text("[42   ][ab  ][x  ]", returned);
+
+	/* The 0 flag pads with zeros after the sign. */
+	capture_reset();
+	returned = urun_printf("[%05d][%05d][%08lx][%04u]", 42, -42, 3735928559UL, 7u);
+	expect_text("[00042][-0042][deadbeef][0007]", returned);
+
+	/* The - flag wins over the 0 flag. */
+	capture_reset();
+	returned = urun_printf("[%-05d][%0-5d]", 42, 42);
+	expect_text("[42   ][42   ]", returned);
+
+	/* A width never cuts a field short. */
+	capture_reset();
+	returned = urun_printf("[%3d][%2s]", 12345, "abcd");
+	expect_text("[12345][abcd]", returned);
+
+	/* A width from an argument; a negative one is the - flag. */
+	capture_reset();
+	returned = urun_printf("[%*d][%*d][%-*d]", 6, 7, -4, 7, 3, 9);
+	expect_text("[     7][7   ][9  ]", returned);
+
+	/* A width of two digits. */
+	capture_reset();
+	returned = urun_printf("[%12d]", -1234);
+	expect_text("[       -1234]", returned);
+}
+
+/* The conversions %c, %s and %%, and the formats that are not conversions. */
+static void
+test_text(void)
+{
+	char long_text[301];
+	int returned;
+
+	/* A character, a string, the empty string and a percent sign. */
+	capture_reset();
+	returned = urun_printf("%c%s%s%%", 'A', "bc", "");
+	expect_text("Abc%", returned);
+
+	/* A null pointer for %s is written as (null). */
+	capture_reset();
+	returned = urun_printf("%s", (const char *)0);
+	expect_text("(null)", returned);
+
+	/* A format without conversions is copied, with the line feed. */
+	capture_reset();
+	returned = urun_printf("hello\n");
+	expect_text("hello\n", returned);
+
+	/* An unknown conversion is written as it stands and takes no argument. */
+	capture_reset();
+	returned = urun_printf("%q%d", 5);
+	expect_text("%q5", returned);
+
+	/* A format that ends inside a conversion stops there. */
+	capture_reset();
+	returned = urun_printf("50%");
+	expect_text("50", returned);
+
+	/* Text longer than the collection is written whole and in order, in more than one write. */
+	capture_reset();
+	memset(long_text, 'x', 300);
+	long_text[300] = '\0';
+	long_text[150] = 'y';
+	returned = urun_printf("%s", long_text);
+	CHECK_I64(returned, 300);
+	CHECK_U64(captured_length, 300);
+	CHECK_STR(captured, long_text);
+	CHECK(write_calls >= 2);
+}
+
+/* putchar writes one byte and returns it as an unsigned char. */
+static void
+test_putchar(void)
+{
+	int returned;
+
+	/* A plain character. */
+	capture_reset();
+	returned = urun_putchar('Q');
+	CHECK_I64(returned, 'Q');
+	CHECK_STR(captured, "Q");
+
+	/* A value outside the range of unsigned char is converted: 0x141 is 'A' (0x41). */
+	capture_reset();
+	returned = urun_putchar(0x141);
+	CHECK_I64(returned, 0x41);
+	CHECK_STR(captured, "A");
+
+	/* The line feed is one byte. */
+	capture_reset();
+	returned = urun_putchar('\n');
+	CHECK_I64(returned, 10);
+	CHECK_U64(captured_length, 1);
+}
+
+/* exit and abort end the process with their statuses. */
+static void
+test_exit_abort(void)
+{
+	/* exit passes its status on. */
+	exit_status = -1;
+	if (setjmp(exit_target) == 0)
+		urun_exit(7);
+	CHECK_I64(exit_status, 7);
+
+	/* The status is not cut: 0 and 255 both arrive. */
+	exit_status = -1;
+	if (setjmp(exit_target) == 0)
+		urun_exit(0);
+	CHECK_I64(exit_status, 0);
+
+	/* abort ends with 134, the status of a process killed by SIGABRT (128 plus signal 6). */
+	exit_status = -1;
+	if (setjmp(exit_target) == 0)
+		urun_abort();
+	CHECK_I64(exit_status, 134);
+}
+
+/* memcpy, memset and strlen. */
+static void
+test_memory_functions(void)
+{
+	unsigned char block[8];
+	void *returned;
+
+	/* strlen counts up to the zero. */
+	CHECK_U64(urun_strlen(""), 0);
+	CHECK_U64(urun_strlen("hello"), 5);
+	CHECK_U64(urun_strlen("a\0b"), 1);
+
+	/* memset stores the value converted to a byte, over the range only, and returns the block. */
+	memset(block, 0x11, sizeof(block));
+	returned = urun_memset(block + 2, 0x1ff, 4);
+	CHECK(returned == block + 2);
+	CHECK_U64(block[1], 0x11);
+	CHECK_U64(block[2], 0xff);
+	CHECK_U64(block[5], 0xff);
+	CHECK_U64(block[6], 0x11);
+
+	/* memcpy copies the range only, and returns the destination. */
+	memset(block, 0, sizeof(block));
+	returned = urun_memcpy(block + 1, "abcde", 3);
+	CHECK(returned == block + 1);
+	CHECK_U64(block[0], 0);
+	CHECK_U64(block[1], 'a');
+	CHECK_U64(block[3], 'c');
+	CHECK_U64(block[4], 0);
+
+	/* A zero count changes nothing. */
+	returned = urun_memcpy(block, "zzz", 0);
+	CHECK(returned == block);
+	CHECK_U64(block[0], 0);
+}
+
+/*
+ * malloc is a bump allocator: blocks are 8-aligned, the sizes are rounded up to 8, the blocks do not overlap, a zero
+ * request and a request of the whole heap plus one fail, and the heap runs out after what fits.  The heap holds 1 MiB;
+ * the first two blocks take 8 and 16 bytes, so 15 blocks of 64 KiB fit (983040 + 24 bytes) and the 16th does not.
+ */
+static void
+test_malloc(void)
+{
+	unsigned char *first;
+	unsigned char *second;
+	unsigned char *third;
+	void *block;
+	int count;
+	unsigned long index;
+
+	/* The first block is aligned and zero. */
+	first = (unsigned char *)urun_malloc(1);
+	CHECK(first != NULL);
+	CHECK_U64(((uintptr_t)first) % 8, 0);
+	CHECK_U64(first[0], 0);
+
+	/* The next block starts 8 bytes later (1 rounded up), and a 9-byte request takes 16. */
+	second = (unsigned char *)urun_malloc(9);
+	CHECK(second == first + 8);
+	third = (unsigned char *)urun_malloc(8);
+	CHECK(third == second + 16);
+	for (index = 0; index < 9; index++)
+		second[index] = 0xaa;
+	CHECK_U64(first[0], 0);
+	CHECK_U64(third[0], 0);
+
+	/* An empty request and one beyond the heap fail. */
+	CHECK(urun_malloc(0) == NULL);
+	CHECK(urun_malloc(1048577UL) == NULL);
+	CHECK(urun_malloc(4294967295UL) == NULL);
+
+	/* free does nothing visible. */
+	urun_free(second);
+	urun_free(NULL);
+	CHECK(urun_malloc(8) == third + 8);
+
+	/* The heap runs out: 15 blocks of 64 KiB fit after the 32 bytes taken above. */
+	count = 0;
+	block = urun_malloc(65536UL);
+	while (block != NULL) {
+		count++;
+		block = urun_malloc(65536UL);
+	}
+	CHECK_I64(count, 15);
+
+	/* A small block still fits in what is left. */
+	CHECK(urun_malloc(8) != NULL);
+}
+
+/*
+ * Runs every test of this program and reports the counts.
+ */
+int
+main(void)
+{
+	int status;
+
+	/* Runs the tests in the order they are written; malloc is last because it uses the heap up. */
+	test_integers();
+	test_widths();
+	test_text();
+	test_putchar();
+	test_exit_abort();
+	test_memory_functions();
+	test_malloc();
+
+	/* Prints the summary line the test runner reads. */
+	status = check_report("test_urun_printf");
+
+	/* Reports PASS, FAIL or TODO as the exit status. */
+	return status;
+}

@@ -20,6 +20,29 @@
 #include "mt792x-mcu.h"
 
 /*
+ * The event identifiers the driver names.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.h (MCU_EVENT_SCHED_SCAN_DONE and the other legacy
+ * identifiers, MCU_UNI_EVENT_* of the unified table).
+ */
+#define EVENT2_LEGACY_SCAN_DONE 0x0dU
+#define EVENT2_LEGACY_BEACON_LOSS 0x13U
+#define EVENT2_LEGACY_CORE_DUMP 0xf0U
+#define EVENT2_LEGACY_DEBUG 0x27U
+#define EVENT2_LEGACY_TX_DONE 0x0fU
+#define EVENT2_UNI_ROC_GRANT 0x27U
+#define EVENT3_UNI_SCAN_DONE 0x0eU
+#define EVENT3_UNI_BEACON_LOSS 0x0cU
+#define EVENT3_UNI_ROC_GRANT 0x27U
+#define EVENT3_UNI_CORE_DUMP 0x0aU
+#define EVENT3_UNI_FW_LOG 0x04U
+#define EVENT3_UNI_TX_DONE 0x2dU
+
+static enum mt792x_mcu_event_id event_identify_connac2_legacy(uint8_t eid);
+static enum mt792x_mcu_event_id event_identify_connac3_uni(uint8_t eid);
+
+/*
  * The shape of the transmit descriptor that starts every command.
  *
  * The descriptor is 8 words (32 bytes).  Word 0 carries the total length in
@@ -610,17 +633,100 @@ mcu_status_from_word(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * Names an unsolicited event by its generation's numbers.
  *
- * It returns MT792X_MCU_EVENT_ID_OTHER to say the operation is not available yet.
+ * Connac2 numbers legacy events by identifier and has one unified event, the
+ * remain-on-channel grant.  Connac3 sends every unsolicited event as a
+ * unified one.  The kind is part of the name: the same number in another
+ * kind is another event.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.h (event table, unified event table), mt7921/mcu.c
+ * (mt7921_mcu_rx_unsolicited_event, mt7921_mcu_uni_rx_unsolicited_event)
+ * and mt7925/mcu.c (mt7925_mcu_uni_rx_unsolicited_event).
  */
 enum mt792x_mcu_event_id
 drv_mt792x_mcu_event_identify(
 	enum mt792x_gen gen,
 	const struct mt792x_mcu_event *event)
 {
-	(void)gen;
-	(void)event;
+	enum mt792x_mcu_event_id id;
 
+	/* A missing event means nothing. */
+	if (event == NULL)
+		return MT792X_MCU_EVENT_ID_OTHER;
+
+	/* Connac2 names legacy events by identifier and one unified event. */
+	if (gen == MT792X_GEN_CONNAC2) {
+		if (event->kind == MT792X_MCU_EVENT_LEGACY_UNSOLICITED) {
+			/* Looks the legacy identifier up. */
+			id = event_identify_connac2_legacy(event->eid);
+
+			/* Reports what the identifier means. */
+			return id;
+		}
+		if (event->kind != MT792X_MCU_EVENT_UNI_UNSOLICITED)
+			return MT792X_MCU_EVENT_ID_OTHER;
+		if (event->eid == EVENT2_UNI_ROC_GRANT)
+			return MT792X_MCU_EVENT_ID_ROC_GRANT;
+
+		/* The event is not one the driver names. */
+		return MT792X_MCU_EVENT_ID_OTHER;
+	}
+
+	/* An answer, a legacy event of connac3 or an unknown generation is not named. */
+	if (gen != MT792X_GEN_CONNAC3)
+		return MT792X_MCU_EVENT_ID_OTHER;
+	if (event->kind != MT792X_MCU_EVENT_UNI_UNSOLICITED)
+		return MT792X_MCU_EVENT_ID_OTHER;
+
+	/* Looks the unified identifier up. */
+	id = event_identify_connac3_uni(event->eid);
+
+	/* Reports what the identifier means. */
+	return id;
+}
+
+/* Names a legacy event of connac2 by its identifier. */
+static enum mt792x_mcu_event_id
+event_identify_connac2_legacy(
+	uint8_t eid)
+{
+	/* The legacy identifiers the driver names. */
+	if (eid == EVENT2_LEGACY_SCAN_DONE)
+		return MT792X_MCU_EVENT_ID_SCAN_DONE;
+	if (eid == EVENT2_LEGACY_BEACON_LOSS)
+		return MT792X_MCU_EVENT_ID_BEACON_LOSS;
+	if (eid == EVENT2_LEGACY_CORE_DUMP)
+		return MT792X_MCU_EVENT_ID_CORE_DUMP;
+	if (eid == EVENT2_LEGACY_DEBUG)
+		return MT792X_MCU_EVENT_ID_DEBUG;
+	if (eid == EVENT2_LEGACY_TX_DONE)
+		return MT792X_MCU_EVENT_ID_TX_DONE;
+
+	/* Any other identifier is not named. */
+	return MT792X_MCU_EVENT_ID_OTHER;
+}
+
+/* Names a unified event of connac3 by its identifier. */
+static enum mt792x_mcu_event_id
+event_identify_connac3_uni(
+	uint8_t eid)
+{
+	/* The unified identifiers the driver names. */
+	if (eid == EVENT3_UNI_SCAN_DONE)
+		return MT792X_MCU_EVENT_ID_SCAN_DONE;
+	if (eid == EVENT3_UNI_BEACON_LOSS)
+		return MT792X_MCU_EVENT_ID_BEACON_LOSS;
+	if (eid == EVENT3_UNI_ROC_GRANT)
+		return MT792X_MCU_EVENT_ID_ROC_GRANT;
+	if (eid == EVENT3_UNI_CORE_DUMP)
+		return MT792X_MCU_EVENT_ID_CORE_DUMP;
+	if (eid == EVENT3_UNI_FW_LOG)
+		return MT792X_MCU_EVENT_ID_DEBUG;
+	if (eid == EVENT3_UNI_TX_DONE)
+		return MT792X_MCU_EVENT_ID_TX_DONE;
+
+	/* Any other identifier is not named. */
 	return MT792X_MCU_EVENT_ID_OTHER;
 }

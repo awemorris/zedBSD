@@ -541,15 +541,15 @@ test_tls_object_file(void)
 		return;
 	}
 
-	/* The directory of the files, a fixed name that every run overwrites. */
+	/* The directory of the files, a private one, made afresh. */
 	temporary = getenv("TMPDIR");
 	if (temporary == NULL || temporary[0] == '\0')
 		temporary = "/tmp";
 
 	length = strlen(temporary);
 	CHECK(length + 32U < sizeof(directory));
-	snprintf(directory, sizeof(directory), "%s/zcc-test-fe-tls", temporary);
-	mkdir(directory, 0777);
+	snprintf(directory, sizeof(directory), "%s/zcc-test-fe-tls-XXXXXX", temporary);
+	CHECK(mkdtemp(directory) != NULL);
 
 	/* The source of the object. */
 	snprintf(path, sizeof(path), "%s/t.c", directory);

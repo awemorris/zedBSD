@@ -255,8 +255,9 @@ check_float_values(void)
 	C90_CHECK(FLT_MANT_DIG == 24);
 	C90_CHECK(DBL_MANT_DIG == 53);
 
-	/* 5.2.4.2.2: long double is the x87 extended format or the binary128 format, by target. */
-	C90_CHECK(LDBL_MANT_DIG == 64 || LDBL_MANT_DIG == 113);
+	/* 5.2.4.2.2: long double is the binary64, the x87 extended or the binary128 format, by target. */
+	C90_CHECK(LDBL_MANT_DIG == 53 || LDBL_MANT_DIG == 64 || LDBL_MANT_DIG == 113);
+	C90_CHECK(LDBL_MANT_DIG != 53 || LDBL_DIG == 15);
 	C90_CHECK(LDBL_MANT_DIG != 64 || LDBL_DIG == 18);
 	C90_CHECK(LDBL_MANT_DIG != 113 || LDBL_DIG == 33);
 
@@ -269,16 +270,20 @@ check_float_values(void)
 	C90_CHECK(FLT_MAX_EXP == 128);
 	C90_CHECK(DBL_MIN_EXP == -1021);
 	C90_CHECK(DBL_MAX_EXP == 1024);
-	C90_CHECK(LDBL_MIN_EXP == -16381);
-	C90_CHECK(LDBL_MAX_EXP == 16384);
+	C90_CHECK(LDBL_MANT_DIG != 53 || LDBL_MIN_EXP == -1021);
+	C90_CHECK(LDBL_MANT_DIG != 53 || LDBL_MAX_EXP == 1024);
+	C90_CHECK(LDBL_MANT_DIG == 53 || LDBL_MIN_EXP == -16381);
+	C90_CHECK(LDBL_MANT_DIG == 53 || LDBL_MAX_EXP == 16384);
 
 	/* 5.2.4.2.2: the decimal exponent ranges of the formats. */
 	C90_CHECK(FLT_MIN_10_EXP == -37);
 	C90_CHECK(FLT_MAX_10_EXP == 38);
 	C90_CHECK(DBL_MIN_10_EXP == -307);
 	C90_CHECK(DBL_MAX_10_EXP == 308);
-	C90_CHECK(LDBL_MIN_10_EXP == -4931);
-	C90_CHECK(LDBL_MAX_10_EXP == 4932);
+	C90_CHECK(LDBL_MANT_DIG != 53 || LDBL_MIN_10_EXP == -307);
+	C90_CHECK(LDBL_MANT_DIG != 53 || LDBL_MAX_10_EXP == 308);
+	C90_CHECK(LDBL_MANT_DIG == 53 || LDBL_MIN_10_EXP == -4931);
+	C90_CHECK(LDBL_MANT_DIG == 53 || LDBL_MAX_10_EXP == 4932);
 
 	/* 5.2.4.2.2: the rounding is to nearest, FLT_ROUNDS is 1. */
 	C90_CHECK(FLT_ROUNDS == 1);

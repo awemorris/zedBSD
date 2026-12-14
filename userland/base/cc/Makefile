@@ -46,6 +46,7 @@ cc_SRCS := \
 	fe/fe_type.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
+	ir/ir_lower.c \
 	ir/ir_opt.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -151,6 +152,7 @@ c89_SRCS := \
 	fe/fe_type.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
+	ir/ir_lower.c \
 	ir/ir_opt.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -256,6 +258,7 @@ c99_SRCS := \
 	fe/fe_type.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
+	ir/ir_lower.c \
 	ir/ir_opt.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \
@@ -361,6 +364,7 @@ c17_SRCS := \
 	fe/fe_type.c \
 	ir/ir_core.c \
 	ir/ir_interp.c \
+	ir/ir_lower.c \
 	ir/ir_opt.c \
 	ir/ir_parse.c \
 	ir/ir_print.c \

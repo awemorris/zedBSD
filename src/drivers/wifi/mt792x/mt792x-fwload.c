@@ -485,8 +485,11 @@ fwload_epoch(
  * power on.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt792x_core.c (mt792x_load_firmware, the power-on wait) and mt7921/init.c
- * (__mt7921_init_hardware, the firmware operation mode).
+ * mt792x_core.c (mt792x_load_firmware, the power-on wait), mt7921/init.c
+ * (__mt7921_init_hardware, the firmware operation mode), mt7921/pci.c
+ * (mt7921_pci_probe and mt7921_dma_init: the reset, then the DMA disable
+ * before the rings) and mt7921/pci_mcu.c (mt7921e_mcu_init: driver
+ * ownership again before the firmware download).
  */
 static int
 fwload_stage_power(
@@ -515,6 +518,15 @@ fwload_stage_power(
 	if (error != 0)
 		return error;
 
+	/*
+	 * Stops the DMA, lets traffic bypass the scheduler and resets the DMA
+	 * logic after the reset and before the rings are written, as the
+	 * reference driver's DMA set-up does.
+	 */
+	error = drv_mt792x_dma_disable(controller, 1);
+	if (error != 0)
+		return error;
+
 	/* Sets the rings up. */
 	error = drv_mt792x_dma_setup(controller);
 	if (error != 0)
@@ -522,6 +534,15 @@ fwload_stage_power(
 
 	/* Enables the DMA and the interrupt masks. */
 	error = drv_mt792x_dma_enable(controller);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Takes the chip from the firmware again: the subsystem reset gave the
+	 * top low-power register back to the firmware, and the DMA does not
+	 * fetch the MCU ring until the driver owns it.
+	 */
+	error = drv_mt792x_driver_own(controller);
 	if (error != 0)
 		return error;
 

@@ -240,7 +240,9 @@ const struct lk_target_ops p32_lk_target_ops = {
 	ZC_R_PPC_DTPMOD32,
 	ZC_R_PPC_DTPREL32,
 	P32_TLS_DTV_BIAS,
-	0
+	0,
+	0,
+	NULL
 };
 
 /*

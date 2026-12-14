@@ -369,21 +369,18 @@ work_setup(void)
 {
 	const char *temporary;
 	size_t length;
-	int status;
 
-	/* The directory is a fixed name in the temporary directory. */
+	/* The directory is a private one, made afresh in the temporary directory. */
 	temporary = getenv("TMPDIR");
 	if (temporary == NULL || temporary[0] == '\0')
 		temporary = "/tmp";
 	length = strlen(temporary);
 	CHECK(length + 40 < sizeof(work_directory));
 	strcpy(work_directory, temporary);
-	strcpy(work_directory + length, "/zcc-test-as-crt");
+	strcpy(work_directory + length, "/zcc-test-as-crt-XXXXXX");
 
-	/* Makes it; one left by an earlier run is as good. */
-	status = mkdir(work_directory, 0777);
-	if (status != 0)
-		CHECK(errno == EEXIST);
+	/* Makes it; no other run shares it. */
+	CHECK(mkdtemp(work_directory) != NULL);
 }
 
 /* Builds the path of a file in the working directory. */

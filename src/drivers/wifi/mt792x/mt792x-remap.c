@@ -35,6 +35,7 @@
 static int remap_fits(const struct mt792x_remap_layout *layout, uint32_t bar_offset);
 static int remap_window_find(const struct mt792x_remap_layout *layout, uint32_t address, uint32_t *bar_offset);
 static int remap_l1_covers(const struct mt792x_remap_layout *layout, uint32_t address);
+static int remap_l2_plan(const struct mt792x_remap_layout *layout, uint32_t address, struct mt792x_remap_result *plan);
 
 /*
  * Plans the access to one logical address.
@@ -52,6 +53,7 @@ drv_mt792x_remap_translate(
 	uint32_t bar_offset;
 	uint32_t low_bits;
 	int covered;
+	int plan_l2;
 	int fits;
 
 	/* Refuses a missing argument. */
@@ -126,12 +128,55 @@ drv_mt792x_remap_translate(
 		return 0;
 	}
 
-	/* A chip with an L2 remap would reach it, but that sequence is not built. */
-	if (layout->l2_register != 0U)
-		return ENOTSUP;
+	/* A chip with an L2 remap reaches every other address through it. */
+	if (layout->l2_register != 0U) {
+		plan_l2 = remap_l2_plan(layout, address, &plan);
+		if (plan_l2 != 0)
+			return plan_l2;
+
+		*result = plan;
+
+		/* Succeeded: the address is behind the L2 remap. */
+		return 0;
+	}
 
 	/* No rule covers the address. */
 	return ERANGE;
+}
+
+/*
+ * Plans an access through the L2 remap.
+ *
+ * Value(s) referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/mt7925/
+ * pci.c (the L2 branch of the address translation) and regs.h (the L1 remap
+ * field and the L2 register).
+ * Procedure referenced: the same file (the L2 remap): the L1 field selects the
+ * L2 block, the L2 register receives the whole address, and the word is read
+ * at the start of the L1 window.
+ */
+static int
+remap_l2_plan(
+	const struct mt792x_remap_layout *layout,
+	uint32_t address,
+	struct mt792x_remap_result *plan)
+{
+	int fits;
+
+	/* The window's first word shows the address the L2 register names. */
+	fits = remap_fits(layout, layout->l1_window);
+	if (fits == 0)
+		return ERANGE;
+
+	plan->kind = MT792X_REMAP_L2;
+	plan->bar_offset = layout->l1_window;
+	plan->remap_register = layout->l1_register;
+	plan->remap_value = (layout->l2_window >> MT792X_REMAP_FIELD_BITS) << layout->l1_shift;
+	plan->remap_mask = MT792X_REMAP_LOW_MASK << layout->l1_shift;
+	plan->second_register = layout->l2_register;
+	plan->second_value = address;
+
+	/* Succeeded: the plan holds every field. */
+	return 0;
 }
 
 /* Tells whether a four-byte access at the BAR offset ends inside the BAR. */
