@@ -10,6 +10,7 @@
  */
 
 #include <errno.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,48 +72,20 @@ static char *wide_to_bytes(const wchar_t *s, size_t *wide_length)
 	return out;
 }
 
-/* Wide printf/scanf use wide arguments for unqualified %c and %s.  The
- * narrow core uses the ISO %lc/%ls spellings for those same arguments. */
+/*
+ * Converts a wide format to the multibyte format the narrow cores read.
+ *
+ * The format text is converted as it is.  The conversions %c and %s keep their
+ * ISO C and POSIX meaning in the wide-character functions: a multibyte
+ * character and a multibyte string, with %lc and %ls (and %C and %S) for the
+ * wide ones.  The wide-character core of the printf and the scanf count
+ * characters.  The result is allocated, and NULL is returned when the format
+ * has a character with no multibyte form.
+ */
 static char *
 wide_format_to_bytes(const wchar_t *format)
 {
-	char *input = wide_to_bytes(format, NULL);
-	char *output;
-	size_t in, out = 0, length;
-
-	if (input == NULL)
-		return NULL;
-	length = strlen(input);
-	output = malloc(length * 2U + 1U);
-	if (output == NULL) {
-		free(input);
-		return NULL;
-	}
-	for (in = 0; in < length;) {
-		int has_h = 0, has_l = 0;
-		if (input[in] != '%') {
-			output[out++] = input[in++];
-			continue;
-		}
-		output[out++] = input[in++];
-		if (input[in] == '%') {
-			output[out++] = input[in++];
-			continue;
-		}
-		while (in < length && strchr("diouxXfFeEgGaAcspn[", input[in]) == NULL) {
-			has_h |= input[in] == 'h';
-			has_l |= input[in] == 'l';
-			output[out++] = input[in++];
-		}
-		if (in < length && (input[in] == 'c' || input[in] == 's') &&
-		    !has_h && !has_l)
-			output[out++] = 'l';
-		if (in < length)
-			output[out++] = input[in++];
-	}
-	output[out] = 0;
-	free(input);
-	return output;
+	return wide_to_bytes(format, NULL);
 }
 static char *wide_numeric(const wchar_t *s, wchar_t **end, char **bytes)
 {
@@ -151,10 +124,12 @@ int swprintf(wchar_t *o, size_t n, const wchar_t *f, ...) { va_list ap; va_start
 
 /*
  * Writes a formatted narrow format to a stream the way vfprintf does, with
- * the %n of the wide-character functions: the number of characters so far.
+ * the wide-character functions' counting: the width and the precision of the
+ * strings, and %n, count characters.
  *
- * The result is the number of bytes written (or EOF), as vfwprintf has always
- * returned it, not the number of wide characters.
+ * The result is the number of characters written (or EOF), as XSH fwprintf
+ * returns it, not the number of bytes.  The bytes of the stream are the
+ * multibyte form of the characters.
  */
 static int
 wide_format_print(FILE *stream, const char *format, va_list arguments)
@@ -162,15 +137,23 @@ wide_format_print(FILE *stream, const char *format, va_list arguments)
 	char local[256];
 	char *buffer;
 	va_list copy;
+	size_t characters;
 	size_t written;
 	int length;
 
-	/* The length of the output, measured on a copy of the arguments. */
+	/* The length of the output and its characters, measured on a copy of the arguments. */
+	characters = 0;
 	va_copy(copy, arguments);
-	length = __libc_vsnprintf_wide(NULL, 0, format, copy);
+	length = __libc_vsnprintf_wide_characters(NULL, 0, format, copy, &characters);
 	va_end(copy);
 	if (length < 0)
 		return EOF;
+
+	/* A count that does not fit an int cannot be returned. */
+	if (characters > (size_t)INT_MAX) {
+		errno = EOVERFLOW;
+		return EOF;
+	}
 
 	/* A local buffer for a short output, the heap for a long one. */
 	buffer = local;
@@ -190,8 +173,8 @@ wide_format_print(FILE *stream, const char *format, va_list arguments)
 	if (written != (size_t)length)
 		return EOF;
 
-	/* Succeeded: the number of bytes written. */
-	return length;
+	/* Succeeded: the number of characters written. */
+	return (int)characters;
 }
 
 int vfwprintf(FILE *stream, const wchar_t *format, va_list ap)

@@ -228,6 +228,8 @@ static int format_group_before(const char *grouping, size_t digits_right);
 static size_t format_group_count(const char *grouping, size_t run);
 
 static void format_count_character(struct format_output *output, char character);
+static int format_wide_text_characters(const wchar_t *text, int precision, size_t *text_length, size_t *characters);
+static int format_multibyte_text_characters(const char *text, int precision, size_t *text_length, size_t *characters);
 
 static void
 emit_character(struct format_output *output, char character)
@@ -340,6 +342,123 @@ emit_wide_text(struct format_output *output, const wchar_t *text,
 		emit_bytes(output, bytes, count);
 		emitted += count;
 	}
+	return 0;
+}
+
+/*
+ * Measures a wide string for the wide-character printf, where the precision
+ * and the width count characters.
+ *
+ * At most precision characters are taken (all of them when precision is
+ * negative).  text_length receives the bytes those characters take in the
+ * current locale, and characters receives how many there are.  It returns -1
+ * when a character has no multibyte form, and 0 otherwise.
+ */
+static int
+format_wide_text_characters(
+	const wchar_t *text,
+	int precision,
+	size_t *text_length,
+	size_t *characters)
+{
+	mbstate_t state;
+	char bytes[MB_LEN_MAX];
+	size_t count;
+	size_t length;
+	size_t seen;
+
+	/* Nothing is counted yet, and the conversion starts in its initial state. */
+	memset(&state, 0, sizeof(state));
+	length = 0;
+	seen = 0;
+
+	/* Takes the characters one at a time until the string or the precision ends. */
+	while (text[seen] != 0) {
+		/* The precision is the most characters that are written. */
+		if (precision >= 0 && seen >= (size_t)precision)
+			break;
+
+		/* The bytes this character takes. */
+		count = wcrtomb(bytes, text[seen], &state);
+		if (count == (size_t)-1)
+			return -1;
+
+		/* The character is taken. */
+		length += count;
+		seen++;
+	}
+
+	/* The measure of the characters that are written. */
+	*text_length = length;
+	*characters = seen;
+
+	/* Succeeded: the string is measured. */
+	return 0;
+}
+
+/*
+ * Measures a multibyte string for the wide-character printf, where the
+ * precision and the width count characters, as the %s of the wide-character
+ * functions converts it with mbrtowc.
+ *
+ * At most precision characters are taken, and a character is never cut.
+ * text_length receives the bytes of the characters taken, and characters
+ * receives how many there are.  It returns -1 with errno set to EILSEQ when
+ * the string holds an invalid sequence or ends inside a character, and 0
+ * otherwise.
+ */
+static int
+format_multibyte_text_characters(
+	const char *text,
+	int precision,
+	size_t *text_length,
+	size_t *characters)
+{
+	mbstate_t state;
+	size_t available;
+	size_t count;
+	size_t length;
+	size_t seen;
+
+	/* Nothing is counted yet, and the conversion starts in its initial state. */
+	memset(&state, 0, sizeof(state));
+	length = 0;
+	seen = 0;
+
+	/* Takes the characters one at a time until the string or the precision ends. */
+	while (text[length] != '\0') {
+		/* The precision is the most characters that are written. */
+		if (precision >= 0 && seen >= (size_t)precision)
+			break;
+
+		/* The bytes this character takes, never reading past the terminator. */
+		available = strnlen(text + length, MB_LEN_MAX);
+		count = mbrtowc(NULL, text + length, available, &state);
+		if (count == (size_t)-1) {
+			errno = EILSEQ;
+			return -1;
+		}
+
+		/* A string that ends in the middle of a character is not valid text. */
+		if (count == (size_t)-2) {
+			errno = EILSEQ;
+			return -1;
+		}
+
+		/* A character is a byte or more, so the loop always advances. */
+		if (count == 0)
+			count = 1U;
+
+		/* The character is taken. */
+		length += count;
+		seen++;
+	}
+
+	/* The measure of the characters that are written. */
+	*text_length = length;
+	*characters = seen;
+
+	/* Succeeded: the string is measured. */
 	return 0;
 }
 
@@ -2624,7 +2743,7 @@ static void emit_parts(struct format_output *output, const struct float_parts *p
 static void format_convert_float(struct format_output *output, const struct format_spec *spec, const union format_argument *argument, const char *separator, const char *grouping);
 #endif
 static int format_convert(struct format_output *output, struct format_spec *spec, struct format_arguments *arguments);
-static int format_core(char *buffer, size_t size, const char *format, va_list arguments, int count_characters);
+static int format_core(char *buffer, size_t size, const char *format, va_list arguments, int count_characters, size_t *characters);
 
 /*
  * Reads n$ when digits followed by a dollar sign start the text.
@@ -3427,7 +3546,11 @@ format_resolve_sizes(
 
 /*
  * Writes %s or %ls.  It returns -1 when a wide string cannot be converted
- * to bytes, and 0 otherwise.
+ * to bytes (or, for the wide-character printf, when a multibyte string is not
+ * valid), and 0 otherwise.
+ *
+ * The precision and the width of the narrow printf count bytes.  In the
+ * wide-character printf they count characters.
  */
 static int
 format_convert_string(
@@ -3437,6 +3560,7 @@ format_convert_string(
 {
 	const wchar_t *wide_text;
 	const char *text;
+	size_t characters;
 	size_t text_length;
 	int status;
 
@@ -3446,19 +3570,28 @@ format_convert_string(
 		if (wide_text == NULL)
 			wide_text = format_null_wide;
 
-		/* How many bytes of it the precision lets through. */
-		text_length = wide_text_length(wide_text, spec->precision);
-		if (text_length == (size_t)-1)
-			return -1;
+		/* How many bytes and characters of it the precision lets through. */
+		if (output->count_characters) {
+			status = format_wide_text_characters(wide_text, spec->precision, &text_length, &characters);
+			if (status != 0)
+				return -1;
+		} else {
+			text_length = wide_text_length(wide_text, spec->precision);
+			if (text_length == (size_t)-1)
+				return -1;
+
+			/* The narrow printf counts bytes. */
+			characters = text_length;
+		}
 
 		/* The padding, the text, and the padding of the - flag. */
-		format_pad_before(output, spec, text_length);
+		format_pad_before(output, spec, characters);
 		status = emit_wide_text(output, wide_text, text_length);
 		if (status != 0)
 			return -1;
 
 		/* The padding of the - flag. */
-		format_pad_after(output, spec, text_length);
+		format_pad_after(output, spec, characters);
 
 		/* Succeeded: the wide string is written. */
 		return 0;
@@ -3469,15 +3602,24 @@ format_convert_string(
 	if (text == NULL)
 		text = "(null)";
 
-	/* How many bytes of it the precision lets through. */
-	text_length = strlen(text);
-	if (spec->precision >= 0)
-		text_length = strnlen(text, (size_t)spec->precision);
+	/* How many bytes and characters of it the precision lets through. */
+	if (output->count_characters) {
+		status = format_multibyte_text_characters(text, spec->precision, &text_length, &characters);
+		if (status != 0)
+			return -1;
+	} else {
+		text_length = strlen(text);
+		if (spec->precision >= 0)
+			text_length = strnlen(text, (size_t)spec->precision);
+
+		/* The narrow printf counts bytes. */
+		characters = text_length;
+	}
 
 	/* The padding, the text, and the padding of the - flag. */
-	format_pad_before(output, spec, text_length);
+	format_pad_before(output, spec, characters);
 	emit_bytes(output, text, text_length);
-	format_pad_after(output, spec, text_length);
+	format_pad_after(output, spec, characters);
 
 	/* Succeeded: the string is written. */
 	return 0;
@@ -3485,7 +3627,8 @@ format_convert_string(
 
 /*
  * Writes %c or %lc.  It returns -1 when a wide character cannot be
- * converted to bytes, and 0 otherwise.
+ * converted to bytes (or, for the wide-character printf, when the byte is
+ * not a character of the locale), and 0 otherwise.
  */
 static int
 format_convert_character(
@@ -3496,6 +3639,7 @@ format_convert_character(
 	mbstate_t state;
 	char bytes[4];
 	size_t count;
+	wint_t converted;
 
 	/* A wide character is written in its multibyte form. */
 	if (spec->length == LENGTH_LONG) {
@@ -3511,6 +3655,15 @@ format_convert_character(
 
 		/* Succeeded: the wide character is written. */
 		return 0;
+	}
+
+	/* The wide-character printf converts the byte as btowc does, or fails. */
+	if (output->count_characters) {
+		converted = btowc((unsigned char)argument->as_int);
+		if (converted == WEOF) {
+			errno = EILSEQ;
+			return -1;
+		}
 	}
 
 	/* The padding, the byte, and the padding of the - flag. */
@@ -3855,11 +4008,19 @@ format_convert(
  * Writes a formatted string into a buffer of a given size.
  *
  * It is the one printf core.  count_characters picks what %n counts: bytes
- * for the narrow functions, or characters for the wide-character ones.
+ * for the narrow functions, or characters for the wide-character ones.  It
+ * also picks what the width and the precision of %s, %ls and %c count:
+ * bytes, or characters.  When it is set and characters is not NULL, the
+ * number of characters of the whole output is stored there.
+ *
+ * The other conversions write ASCII, so for them a byte is a character.  The
+ * one exception is a locale whose thousands separator or decimal point is
+ * several bytes long: the width of a number counts those bytes.  No locale
+ * of this library has such a symbol.
  */
 static int
 format_core(char *buffer, size_t size, const char *format, va_list arguments,
-	    int count_characters)
+	    int count_characters, size_t *characters)
 {
 	struct format_output output;
 	union format_argument numbered[NL_ARGMAX + 1];
@@ -3939,6 +4100,10 @@ format_core(char *buffer, size_t size, const char *format, va_list arguments,
 		buffer[terminator] = '\0';
 	}
 
+	/* The characters of the whole output, for the caller that asks. */
+	if (characters != NULL)
+		*characters = output.characters;
+
 	/* Succeeded: the length the whole output has, whatever fit. */
 	if (output.length > (size_t)INT_MAX) {
 		return INT_MAX;
@@ -3951,14 +4116,21 @@ format_core(char *buffer, size_t size, const char *format, va_list arguments,
 int
 vsnprintf(char *buffer, size_t size, const char *format, va_list arguments)
 {
-	return format_core(buffer, size, format, arguments, 0);
+	return format_core(buffer, size, format, arguments, 0, NULL);
+}
+
+int
+__libc_vsnprintf_wide_characters(char *buffer, size_t size, const char *format,
+				 va_list arguments, size_t *characters)
+{
+	return format_core(buffer, size, format, arguments, 1, characters);
 }
 
 int
 __libc_vsnprintf_wide(char *buffer, size_t size, const char *format,
 		      va_list arguments)
 {
-	return format_core(buffer, size, format, arguments, 1);
+	return __libc_vsnprintf_wide_characters(buffer, size, format, arguments, NULL);
 }
 
 int
