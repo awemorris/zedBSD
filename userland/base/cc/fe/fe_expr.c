@@ -780,8 +780,8 @@ parse_primary(
 		return expr;
 
 	case FE_T_INT_CONST:
-		/* A binary constant is an extension before C23. */
-		if (token->length >= 2 && token->spelling[0] == '0' && (token->spelling[1] == 'b' || token->spelling[1] == 'B'))
+		/* A binary constant is an extension before C23; the spelling ends with a NUL, so a one-digit number has no second letter. */
+		if (token->spelling[0] == '0' && (token->spelling[1] == 'b' || token->spelling[1] == 'B'))
 			fe_extension(ctx, &loc, token->from_system_header, FE_EXT_BINARY_CONSTANT, "binary constants");
 
 		/* An integer constant keeps the type its suffix and size gave it. */

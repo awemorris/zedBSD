@@ -1103,6 +1103,12 @@ test_bool_diagnostic_name(void)
 	CHECK_I64(diagnostics_have("bool (*f)(bool, int);\nint *q = f;\n", FE_STD_C23, "from 'pointer to function(bool, int) returning bool' to 'pointer to int'"), 1);
 	CHECK_I64(diagnostics_have("struct _Boolean { int a; };\nstruct _Boolean *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to struct _Boolean' to 'pointer to int'"), 1);
 
+	/* A tag that has the letters of the type inside or after them is a name. */
+	CHECK_I64(diagnostics_have("struct x_Bool { int a; };\nstruct x_Bool *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to struct x_Bool' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("struct _Boolx { int a; };\nstruct _Boolx *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to struct _Boolx' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("struct _Booz { int a; };\nstruct _Booz *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to struct _Booz' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("struct _Booz { int a; };\nstruct _Booz **p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to pointer to struct _Booz' to 'pointer to int'"), 1);
+
 	/* The size of an incomplete array and of a function type. */
 	CHECK_I64(diagnostics_have("extern bool a[];\nunsigned long n = sizeof(a);\n", FE_STD_C23, "size of incomplete type 'array[] of bool'"), 1);
 	CHECK_I64(diagnostics_have("extern _Bool a[];\nunsigned long n = sizeof(a);\n", FE_STD_C17, "size of incomplete type 'array[] of _Bool'"), 1);
@@ -1187,7 +1193,20 @@ test_constant_spelling(void)
 	CHECK_U64(errors, 1);
 	CHECK_U64(warnings, 0);
 
-	/* A message that is a wide string is accepted, and a failed assertion with it still names the colon. */
+	/* A binary constant of 64 digits fits and one of 65 does not. */
+	check_assertion("0b1111111111111111111111111111111111111111111111111111111111111111 == 18446744073709551615ul", 0);
+	CHECK_U64(count_errors("unsigned long x = 0b10000000000000000000000000000000000000000000000000000000000000000;\n", FE_STD_C23), 1);
+	CHECK_I64(diagnostics_have("unsigned long x = 0b10000000000000000000000000000000000000000000000000000000000000000;\n", FE_STD_C23, "is too large"), 1);
+
+	/* After a missing comma the assertion is skipped, so the next declaration is read on its own. */
+	CHECK_U64(count_errors("static_assert(1 2);\nint x = y;\n", FE_STD_C23), 2);
+	CHECK_U64(count_errors("static_assert(1, 2);\nint x = y;\n", FE_STD_C23), 2);
+
+	/* The error of a message that is no string is at the message. */
+	CHECK_I64(diagnostics_have("static_assert(1, 2);\n", FE_STD_C23, ":1:18: error: expected a string literal in the static assertion"), 1);
+
+	/* A message that is a wide string is accepted, and a failed assertion with it names no text of it. */
+	CHECK_I64(diagnostics_have("static_assert(0, L\"w\");\n", FE_STD_C23, "failed: w"), 0);
 	CHECK_U64(count_errors("static_assert(1, L\"w\");\n", FE_STD_C23), 0);
 	CHECK_I64(diagnostics_have("static_assert(0, L\"w\");\n", FE_STD_C23, "static assertion failed:"), 1);
 	CHECK_I64(diagnostics_have("static_assert(1, 2);\n", FE_STD_C23, "expected a string literal in the static assertion"), 1);
