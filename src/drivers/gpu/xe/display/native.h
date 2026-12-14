@@ -54,9 +54,10 @@ struct xe_wm_pipe;
  * (drv_xe_native_panel_plan()): nothing (its source is the panel's extent
  * already), or turning its pipe scalers off so a source of the panel's
  * extent reaches the panel unscaled; otherwise why the pipe keeps the
- * firmware's source.  The last two are the native display's own: the
+ * firmware's source.  The last three are the native display's own: the
  * plane's part of the display buffer cannot hold the panel's watermarks,
- * or the buffers of the panel's extent could not be made.
+ * the buffers of the panel's extent could not be made, or the timings
+ * leave no window to switch in (drv_xe_native_evade_plan()).
  */
 #define XE_PANEL_SAME			0
 #define XE_PANEL_SWITCH			1
@@ -68,6 +69,7 @@ struct xe_wm_pipe;
 #define XE_PANEL_COMPRESSED		7
 #define XE_PANEL_NO_ROOM		8
 #define XE_PANEL_NO_MEMORY		9
+#define XE_PANEL_NO_WINDOW		10
 
 /* The scalers of a pipe on display 20. */
 #define XE_NATIVE_SCALERS		2U
