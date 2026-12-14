@@ -152,6 +152,8 @@ struct ppc_asm_operand {
 	unsigned number;		/* GPR, FPR: 0..31; CR: field 0..7 */
 	struct as_expr expr;		/* EXPR: value; MEM: the displacement */
 	unsigned base;			/* MEM: rA, 0..31 (0 reads as the value 0) */
+	int has_argument;		/* EXPR: a call target followed by "(sym@tlsgd)" */
+	struct as_expr argument;	/* EXPR with has_argument: the symbol of the thread-local variable, modifier PPC_MOD_TLSGD */
 };
 
 /*
@@ -167,7 +169,7 @@ struct ppc_asm_inst {
  * The shape of a field a relocation or a fixup writes.
  */
 enum ppc_field {
-	PPC_FIELD_NONE,
+	PPC_FIELD_NONE,		/* no field: a marker relocation that writes nothing */
 	PPC_FIELD_WORD32,	/* four bytes, big endian */
 	PPC_FIELD_DWORD64,	/* eight bytes, big endian */
 	PPC_FIELD_HALF16,	/* the low half of an instruction word, or a data halfword */
@@ -189,13 +191,15 @@ struct ppc_enc_fixup {
 };
 
 /*
- * The word and the fixup of one encoded instruction.  An instruction has at
- * most one field to fix up.
+ * The word and the fixups of one encoded instruction.  An instruction has
+ * one field to fix up, except a call that names a thread-local variable
+ * (bl f(x@tlsgd)), which has two: the marker first, then the call target.
+ * A marker has the field PPC_FIELD_NONE and writes nothing.
  */
 struct ppc_encoded {
 	uint32_t word;
 	unsigned fixup_count;
-	struct ppc_enc_fixup fixups[1];
+	struct ppc_enc_fixup fixups[2];
 };
 
 /*
@@ -218,6 +222,18 @@ struct ppc_encoded {
 #define PPC_MOD_TOC_HA		15U
 #define PPC_MOD_PLT		16U
 #define PPC_MOD_LOCALENTRY	17U
+#define PPC_MOD_TPREL		18U
+#define PPC_MOD_TPREL_L		19U
+#define PPC_MOD_TPREL_H		20U
+#define PPC_MOD_TPREL_HA	21U
+#define PPC_MOD_GOT_TPREL	22U
+#define PPC_MOD_GOT_TPREL_L	23U
+#define PPC_MOD_GOT_TPREL_HA	24U
+#define PPC_MOD_GOT_TLSGD	25U
+#define PPC_MOD_GOT_TLSGD_L	26U
+#define PPC_MOD_GOT_TLSGD_HA	27U
+#define PPC_MOD_TLS		28U
+#define PPC_MOD_TLSGD		29U
 
 /*
  * Encodes one parsed instruction.
