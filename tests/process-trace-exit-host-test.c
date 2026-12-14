@@ -1,0 +1,474 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Runs the kernel's exit of a tracing process on the host (BUG-792).
+ *
+ * The kernel source src/kern/process.c is included into this file, so the
+ * exit path runs as it is built, over processes this file lays out by hand.
+ * Everything the exit path calls outside the file is replaced here by a
+ * function that records the call.  The spin locks are replaced by ones that
+ * refuse a second take of a lock held (a function that asks for the tree
+ * lock while its caller holds it would otherwise wait forever on a real
+ * machine), and the end of the exiting thread returns to the test.
+ *
+ * It checks that a process traced by a tracer that exits is let go: it is no
+ * longer traced, its single-stepping is off, and it is a child of the parent
+ * it was taken from, running again when the tracer had stopped it.  Where
+ * that parent is gone, or the process is a zombie, init takes it.  A parent
+ * that exits is forgotten as the parent a traced process goes back to.
+ *
+ * It does not include the C library of the host: the kernel's own headers
+ * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
+ * printf and abort.
+ *
+ * Build and run from the top of the tree:
+ *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
+ *      -isystem $(clang -print-resource-dir)/include -DKERN_UAPI_NATIVE \
+ *      -DKERN_PROCESS_TEST -DKERN_TEST_CHECKPOINTS -Iinclude \
+ *      -Iinclude/libc -Isrc tests/process-trace-exit-host-test.c \
+ *      -o build/tmp/process-trace-exit-host-test
+ *   build/tmp/process-trace-exit-host-test
+ *
+ * The last line is "process-trace-exit-host-test: PASS".
+ */
+
+#include "../src/kern/process.c"
+
+int printf(const char *, ...);
+void abort(void);
+
+#define CHECK(condition)						\
+	do {								\
+		if (!(condition)) {					\
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
+			    #condition);				\
+			fflush(NULL);					\
+			abort();					\
+		}							\
+	} while (0)
+
+/* A lock this test can see held. */
+#define LOCK_SLOTS 64
+static struct spinlock *held_locks[LOCK_SLOTS];
+
+unsigned long
+spin_lock_irqsave(struct spinlock *lock)
+{
+	unsigned index;
+
+	for (index = 0; index < LOCK_SLOTS; index++)
+		CHECK(held_locks[index] != lock);
+	for (index = 0; index < LOCK_SLOTS; index++) {
+		if (held_locks[index] == NULL) {
+			held_locks[index] = lock;
+			return 0;
+		}
+	}
+	CHECK(0);
+	return 0;
+}
+
+void
+spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
+{
+	unsigned index;
+
+	(void)irq;
+	for (index = 0; index < LOCK_SLOTS; index++) {
+		if (held_locks[index] == lock) {
+			held_locks[index] = NULL;
+			return;
+		}
+	}
+	CHECK(0);
+}
+
+/* Reports whether any lock is held. */
+static int
+locks_held(void)
+{
+	unsigned index;
+
+	for (index = 0; index < LOCK_SLOTS; index++) {
+		if (held_locks[index] != NULL)
+			return 1;
+	}
+	return 0;
+}
+
+
+static struct thread *current_thread;
+
+struct thread *
+thread_current(void)
+{
+	return current_thread;
+}
+
+/* The end of the exiting thread: back to the test. */
+static void *exit_buffer[5];
+static unsigned exit_reached;
+
+void
+sched_exit_current(void)
+{
+	exit_reached++;
+	__builtin_longjmp(exit_buffer, 1);
+}
+
+/* What the stubs saw. */
+static unsigned woken_count;
+static struct thread *woken_thread;
+static unsigned child_wake_count;
+static struct thread *step_threads[8];
+static int step_values[8];
+static unsigned step_count;
+
+int
+hal_task_set_single_step(hal_task_t task, int enable)
+{
+	CHECK(step_count < 8);
+	step_threads[step_count] = task;
+	step_values[step_count] = enable;
+	step_count++;
+	return 0;
+}
+
+void
+sched_wakeup(struct thread *thread)
+{
+	/* The resume is made outside the tree lock. */
+	woken_thread = thread;
+	woken_count++;
+}
+
+void
+waitq_wake_all(struct wait_queue *queue)
+{
+	(void)queue;
+	child_wake_count++;
+}
+
+uint64_t waitq_sequence(const struct wait_queue *queue)
+{ (void)queue; return 0; }
+int waitq_sleep(struct wait_queue *queue, struct spinlock *lock,
+    uint64_t observed, uint64_t deadline, unsigned flags)
+{ (void)queue; (void)lock; (void)observed; (void)deadline; (void)flags;
+  CHECK(0); return 0; }
+
+/* The calls the exit path makes that these tests do not look at. */
+void tty_detach_process(struct process *process) { (void)process; }
+void process_timer_cleanup(struct process *process) { (void)process; }
+void sysv_ipc_process_exit(struct process *process) { (void)process; }
+void filedesc_destroy(struct filedesc *files) { (void)files; }
+void cwdinfo_release(struct cwdinfo *cwd) { (void)cwd; }
+void cred_release(struct ucred *cred) { (void)cred; }
+void vmspace_put(struct vmspace *vmspace) { (void)vmspace; }
+void vmspace_put_deferred(struct vmspace *vmspace) { (void)vmspace; }
+void sched_notify_task(hal_task_t task) { (void)task; }
+void sched_interrupt(struct thread *thread) { (void)thread; }
+void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
+int signal_send_process(struct process *process, int signo)
+{ (void)process; (void)signo; return 0; }
+int signal_send_process_info(struct process *process, int signo,
+    const struct signal_info *info)
+{ (void)process; (void)signo; (void)info; return 0; }
+void signal_kill_thread_locked(struct thread *thread) { (void)thread; }
+void thread_ref(struct thread *thread) { (void)thread; }
+void thread_release(struct thread *thread) { (void)thread; }
+uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
+uint64_t sched_ticks(void) { return 0; }
+void sched_sleep(uint64_t deadline) { (void)deadline; CHECK(0); }
+void kern_free(void *pointer) { (void)pointer; }
+void hal_fatal(const char *file, int line, const char *message)
+{
+	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
+	abort();
+}
+void kern_test_checkpoint(enum kern_test_checkpoint_id id, void *object)
+{ (void)id; (void)object; }
+
+/*
+ * Symbols the rest of process.c names, which the paths run here never call.
+ */
+#define UNUSED_STUB(name)						\
+	__asm__(".globl " #name "\n" #name ": ud2\n")
+UNUSED_STUB(clock_ticks_ceil);
+UNUSED_STUB(cred_alloc_root);
+UNUSED_STUB(cred_ref);
+UNUSED_STUB(cwdinfo_clone);
+UNUSED_STUB(filedesc_clone);
+UNUSED_STUB(filedesc_create);
+UNUSED_STUB(filedesc_set_limit);
+UNUSED_STUB(hal_irq_disable);
+UNUSED_STUB(hal_irq_enable);
+UNUSED_STUB(hal_task_destroy);
+UNUSED_STUB(hal_task_fork_current);
+UNUSED_STUB(hal_task_get_current);
+UNUSED_STUB(hal_task_set_private);
+UNUSED_STUB(kern_calloc);
+UNUSED_STUB(kern_clock_timer_armed);
+UNUSED_STUB(kernel_wait_task);
+UNUSED_STUB(kthread_create);
+UNUSED_STUB(resource_limits_default);
+UNUSED_STUB(sched_sleep_locked);
+UNUSED_STUB(sched_sleep_locked_notify);
+UNUSED_STUB(sched_yield);
+UNUSED_STUB(signal_fork);
+UNUSED_STUB(thread_fork);
+UNUSED_STUB(thread_start);
+UNUSED_STUB(thread_wait);
+UNUSED_STUB(vmspace_fork);
+UNUSED_STUB(vmspace_reap_pending);
+UNUSED_STUB(vmspace_ref);
+UNUSED_STUB(vmspace_set_reaper_notify);
+UNUSED_STUB(spin_init);
+UNUSED_STUB(mutex_init);
+UNUSED_STUB(waitq_init);
+struct vmspace kernel_vmspace;
+struct thread thread0;
+
+/* A process and its one thread, laid out by hand. */
+struct fixture {
+	struct process process;
+	struct thread thread;
+};
+
+static void
+fixture_init(
+	struct fixture *fixture,
+	pid_t pid,
+	enum process_state state)
+{
+	kern_memset(fixture, 0, sizeof(*fixture));
+	refcount_init(&fixture->process.refs, 2);
+	fixture->process.pid = pid;
+	fixture->process.state = state;
+	fixture->process.trace_signal = -1;
+	fixture->process.threads = &fixture->thread;
+	fixture->process.thread_count = 1;
+	fixture->thread.proc = &fixture->process;
+	fixture->thread.tid = pid * 10;
+	fixture->thread.task = &fixture->thread;
+	fixture->thread.state = THREAD_RUNNING;
+}
+
+/* Links a process under a parent. */
+static void
+fixture_adopt(
+	struct process *parent,
+	struct process *child)
+{
+	child->parent = parent;
+	child->sibling = parent->children;
+	parent->children = child;
+}
+
+static int
+has_child(
+	const struct process *parent,
+	const struct process *child)
+{
+	const struct process *member;
+
+	for (member = parent->children; member != NULL;
+	     member = member->sibling) {
+		if (member == child)
+			return 1;
+	}
+	return 0;
+}
+
+/* The processes of one case. */
+static struct fixture init_fx;
+static struct fixture shell_fx;
+static struct fixture tracer_fx;
+static struct fixture tracee_fx;
+static struct fixture other_fx;
+
+static void
+world_init(void)
+{
+	kern_memset(&thread0, 0, sizeof(thread0));
+	fixture_init(&init_fx, 1, PROCESS_RUNNING);
+	fixture_init(&shell_fx, 10, PROCESS_RUNNING);
+	fixture_init(&tracer_fx, 20, PROCESS_RUNNING);
+	fixture_init(&tracee_fx, 30, PROCESS_RUNNING);
+	fixture_init(&other_fx, 40, PROCESS_RUNNING);
+	init_fx.process.all_next = &shell_fx.process;
+	shell_fx.process.all_next = &tracer_fx.process;
+	tracer_fx.process.all_next = &tracee_fx.process;
+	tracee_fx.process.all_next = &other_fx.process;
+	process_test_set_registry(&init_fx.process);
+	fixture_adopt(&init_fx.process, &shell_fx.process);
+	fixture_adopt(&shell_fx.process, &tracer_fx.process);
+	fixture_adopt(&shell_fx.process, &tracee_fx.process);
+	fixture_adopt(&shell_fx.process, &other_fx.process);
+	step_count = 0;
+	woken_count = 0;
+	woken_thread = NULL;
+	child_wake_count = 0;
+}
+
+/* The tracer takes the tracee and stops it, as a tracer's attach does. */
+static void
+attach_and_stop(void)
+{
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &tracer_fx.process) == 0);
+	CHECK(tracee_fx.process.traced);
+	CHECK(tracee_fx.process.parent == &tracer_fx.process);
+	CHECK(tracee_fx.process.trace_parent == &shell_fx.process);
+	CHECK(has_child(&tracer_fx.process, &tracee_fx.process));
+	CHECK(!has_child(&shell_fx.process, &tracee_fx.process));
+
+	/* The tracee is stopped for the tracer with a step requested. */
+	tracee_fx.process.state = PROCESS_STOPPED;
+	tracee_fx.process.stop_requested = 1;
+	tracee_fx.process.wait_stopped = 1;
+	tracee_fx.process.trace_stopped = 1;
+	tracee_fx.process.trace_signal = 11;
+	tracee_fx.thread.state = THREAD_SLEEPING;
+}
+
+/* Runs the exit of a process to the end of its thread. */
+static void
+run_exit(
+	struct fixture *fixture)
+{
+	fixture->process.state = PROCESS_EXITING;
+	current_thread = &fixture->thread;
+	exit_reached = 0;
+	if (__builtin_setjmp(exit_buffer) == 0)
+		process_exit_cleanup(0);
+	CHECK(exit_reached == 1);
+	current_thread = NULL;
+	CHECK(!locks_held());
+}
+
+/* Checks that the tracee is let go and is running again. */
+static void
+check_let_go(void)
+{
+	CHECK(!tracee_fx.process.traced);
+	CHECK(!tracee_fx.process.trace_stopped);
+	CHECK(tracee_fx.process.trace_signal == -1);
+	CHECK(tracee_fx.process.trace_parent == NULL);
+	CHECK(!has_child(&tracer_fx.process, &tracee_fx.process));
+	CHECK(tracee_fx.process.state == PROCESS_RUNNING);
+	CHECK(!tracee_fx.process.stop_requested);
+	CHECK(woken_count == 1 && woken_thread == &tracee_fx.thread);
+	CHECK(step_count == 1 && step_threads[0] == &tracee_fx.thread &&
+	    step_values[0] == 0);
+}
+
+/* The tracer ends while its original parent lives: the tracee goes back. */
+static void
+test_tracer_exit_returns_tracee(void)
+{
+	world_init();
+	attach_and_stop();
+	run_exit(&tracer_fx);
+	check_let_go();
+	CHECK(tracee_fx.process.parent == &shell_fx.process);
+	CHECK(has_child(&shell_fx.process, &tracee_fx.process));
+	CHECK(!has_child(&init_fx.process, &tracee_fx.process));
+}
+
+/* The original parent is gone: init takes the tracee, running. */
+static void
+test_tracer_exit_parent_gone(void)
+{
+	world_init();
+	attach_and_stop();
+	shell_fx.process.state = PROCESS_ZOMBIE;
+	run_exit(&tracer_fx);
+	check_let_go();
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(has_child(&init_fx.process, &tracee_fx.process));
+}
+
+/* A tracee that ended while traced is left to init, not to a parent that never heard of it. */
+static void
+test_tracer_exit_zombie_tracee(void)
+{
+	world_init();
+	CHECK(process_trace_attach(&tracee_fx.process,
+	    &tracer_fx.process) == 0);
+	tracee_fx.process.state = PROCESS_ZOMBIE;
+	run_exit(&tracer_fx);
+	CHECK(!tracee_fx.process.traced);
+	CHECK(tracee_fx.process.trace_parent == NULL);
+	CHECK(tracee_fx.process.state == PROCESS_ZOMBIE);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(woken_count == 0);
+}
+
+/* A process that traces itself, whose parent exits, is let go too. */
+static void
+test_parent_exit_traceme(void)
+{
+	world_init();
+	tracee_fx.process.parent = NULL;
+	tracee_fx.process.sibling = NULL;
+	shell_fx.process.children = &other_fx.process;
+	other_fx.process.sibling = &tracer_fx.process;
+	tracer_fx.process.sibling = NULL;
+	fixture_adopt(&tracer_fx.process, &tracee_fx.process);
+	CHECK(tracee_fx.process.parent == &tracer_fx.process);
+
+	/* The tracee asked to be traced by its own parent, and is stopped. */
+	current_thread = &tracee_fx.thread;
+	CHECK(process_trace_self() == 0);
+	current_thread = NULL;
+	CHECK(tracee_fx.process.trace_parent == &tracer_fx.process);
+	tracee_fx.process.state = PROCESS_STOPPED;
+	tracee_fx.process.stop_requested = 1;
+	tracee_fx.process.trace_stopped = 1;
+	tracee_fx.thread.state = THREAD_SLEEPING;
+	run_exit(&tracer_fx);
+	CHECK(!tracee_fx.process.traced);
+	CHECK(tracee_fx.process.trace_parent == NULL);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(tracee_fx.process.state == PROCESS_RUNNING);
+	CHECK(woken_count == 1);
+}
+
+/* A parent that exits is forgotten as the parent a traced process goes back to. */
+static void
+test_original_parent_exit(void)
+{
+	world_init();
+	attach_and_stop();
+	CHECK(tracee_fx.process.trace_parent == &shell_fx.process);
+
+	/* The tracer is alive and keeps the tracee. */
+	run_exit(&shell_fx);
+	CHECK(tracee_fx.process.traced);
+	CHECK(tracee_fx.process.trace_parent == NULL);
+	CHECK(tracee_fx.process.parent == &tracer_fx.process);
+	CHECK(has_child(&tracer_fx.process, &tracee_fx.process));
+	CHECK(woken_count == 0);
+
+	/* A detach later has nobody to give it back to. */
+	CHECK(process_trace_detach(&tracee_fx.process,
+	    &tracer_fx.process) == 0);
+	CHECK(tracee_fx.process.parent == &tracer_fx.process);
+}
+
+int
+main(void)
+{
+	test_tracer_exit_returns_tracee();
+	test_tracer_exit_parent_gone();
+	test_tracer_exit_zombie_tracee();
+	test_parent_exit_traceme();
+	test_original_parent_exit();
+	printf("process-trace-exit-host-test: PASS\n");
+	return 0;
+}
