@@ -18,12 +18,14 @@
  * Only the clocks in the tables below can be reached.  The tables hold
  * what the board's drivers use and the bus clocks above them; a bus clock
  * that several devices share can be started but not stopped.  Everything
- * else -- the CPUs', the memory's and the console's -- is outside the
- * tables and therefore never touched, so the running system stays as it
- * is.  The display's clocks are in the tables for the display's driver,
- * but nothing else starts or stops them; the bus clocks of the display's
- * domain are shared, so the picture the firmware left on the screen
- * keeps its bus.
+ * else -- the CPUs' and the memory's -- is outside the tables and
+ * therefore never touched, so the running system stays as it is.  The
+ * console UART's core clock is in the table so that its rate can be read,
+ * and, since the firmware writes to the same UART, it is never stopped.
+ * The display's clocks are in the tables for the display's driver, but
+ * nothing else starts or stops them; the bus clocks of the display's
+ * domain are shared, so the picture the firmware left on the screen keeps
+ * its bus.
  *
  * Rates are computed lock-free from the registers.  Gate, divider and
  * reset changes are read-modify-writes under crg_lock.
@@ -85,10 +87,11 @@
  *
  * GATE: bit 31 starts and stops the clock.  DIVIDER: bits 0 to 23 divide
  * the source.  MUX: bits 24 to 29 select one of the sources.  SHARED:
- * several devices hang off the clock, so it is never stopped.  SETTABLE:
- * the divider belongs to one device's driver, which may set its rate.
- * PASS: the register has no gate of its own (an inverter or a delay
- * line); starting and stopping it act on its first source.
+ * several devices, or the firmware and the kernel, hang off the clock, so
+ * it is never stopped.  SETTABLE: the divider belongs to one device's
+ * driver, which may set its rate.  PASS: the register has no gate of its
+ * own (an inverter or a delay line); starting and stopping it act on its
+ * first source.
  */
 #define CLOCK_GATE		0x01U
 #define CLOCK_DIVIDER		0x02U
@@ -494,6 +497,23 @@ static const struct crg_clock sys_clocks[] = {
 	 */
 	{ 143, CLOCK_GATE, 0, 0, 1,
 	  { { SOURCE_CLOCK, DRV_VF2_CRG_SYS, 11, NULL } } },
+
+	/*
+	 * The console UART's core clock, which its divisor divides: a gate on
+	 * the 24 MHz oscillator, with neither divider nor selector.  The
+	 * firmware's console writes to the same UART, so it is shared.
+	 *
+	 * Values referenced:
+	 * StarFive JH7110 TRM Preliminary V2, section 2.8.1 SYS CRG (the
+	 * register at four times the number, 0x248, gate in bit 31);
+	 * Linux v7.2 include/dt-bindings/clock/starfive,jh7110-crg.h
+	 * (JH7110_SYSCLK_UART0_CORE 146) and
+	 * drivers/clk/starfive/clk-starfive-jh7110-sys.c (a gate fed by the
+	 * oscillator); arch/riscv/boot/dts/starfive/jh7110.dtsi (uart0's
+	 * baudclk is this clock).
+	 */
+	{ 146, CLOCK_GATE | CLOCK_SHARED, 0, 0, 1,
+	  { { SOURCE_INPUT, DRV_VF2_CRG_SYS, 0, "osc" } } },
 
 	/* The audio PWM converter's bus interface. */
 	{ 157, CLOCK_GATE, 0, 0, 1,
