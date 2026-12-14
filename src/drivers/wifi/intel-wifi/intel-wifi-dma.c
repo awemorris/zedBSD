@@ -10,6 +10,8 @@
  */
 
 #include "intel-wifi-dma.h"
+#include "intel-wifi-devices.h"
+#include <kern/device-io.h>
 #include <kern/kcrt.h>
 
 #include <uapi/errno.h>
@@ -30,12 +32,22 @@
  * sections, then the paged sections.  The firmware copies its code from those
  * addresses; a boot with an empty group is refused.
  *
+ * The silicon revision at byte 0 is the little-endian 16-bit MAC id of
+ * struct iwl_prph_scratch_version: only the low 16 bits of the revision
+ * are written and byte 2 is 0.  The control flags' bit 30 asks the firmware
+ * for a TOP reset (IWL_PRPH_SCRATCH_TOP_RESET); it is clear in a fresh
+ * scratch area.
+ *
  * Values referenced: Linux v6.17
  * drivers/net/wireless/intel/iwlwifi/pcie/iwl-context-info-v2.h (struct
  * iwl_prph_scratch and enum iwl_prph_scratch_flags) and OpenBSD 0f464d413c50
- * sys/dev/pci/if_iwxreg.h (struct iwx_prph_scratch).
+ * sys/dev/pci/if_iwxreg.h (struct iwx_prph_scratch); Linux v7.3
+ * pcie/ctxt-info-v2.c (lines 153-175: the MAC id and the control flags) and
+ * pcie/iwl-context-info-v2.h (IWL_PRPH_SCRATCH_TOP_RESET).
  */
 #define IWIFI_SCRATCH_CONTROL_FLAGS 0x000f0000U
+#define IWIFI_SCRATCH_CONTROL_FLAGS_OFFSET 8U
+#define IWIFI_SCRATCH_TOP_RESET 0x40000000U
 #define IWIFI_SCRATCH_PNVM_BASE_OFFSET 16U
 #define IWIFI_SCRATCH_PNVM_SIZE_OFFSET 24U
 #define IWIFI_SCRATCH_RBD_BASE_OFFSET 48U
@@ -56,23 +68,23 @@
 #define IWIFI_DMA_SCRUB drv_intel_wifi_scrub
 #endif
 
-static int iwifi_boot_manifest_validate(const uint8_t *firmware_bytes, size_t firmware_length, const struct intel_wifi_firmware_manifest *manifest);
+static int iwifi_boot_manifest_validate(const uint8_t *firmware_bytes, size_t firmware_length, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_dma_image_limits *limits);
 static int iwifi_range_valid(size_t offset, size_t length, size_t capacity);
-static int iwifi_fixed_buffers_allocate(struct intel_wifi_dma_resources *resources);
+static int iwifi_fixed_buffers_allocate(struct intel_wifi_dma_resources *resources, size_t completion_ring_size);
 static int iwifi_buffer_allocate(struct intel_wifi_dma_resources *resources, struct drv_dma_buffer *buffer, size_t size, size_t alignment);
-static int iwifi_firmware_buffers_allocate(struct intel_wifi_dma_resources *resources, const uint8_t *bytes, size_t length, const struct intel_wifi_firmware_manifest *manifest);
+static int iwifi_firmware_buffers_allocate(struct intel_wifi_dma_resources *resources, const uint8_t *bytes, size_t length, const struct intel_wifi_firmware_manifest *manifest, size_t loader_length);
 static int iwifi_rx_buffers_allocate(struct intel_wifi_dma_resources *resources);
-static int iwifi_scratch_build(struct intel_wifi_dma_resources *resources, uint16_t hardware_revision);
+static int iwifi_scratch_build(struct intel_wifi_dma_resources *resources, uint32_t hardware_revision);
 static void iwifi_put_le16(uint8_t *output, uint16_t value);
 static void iwifi_put_le32(uint8_t *output, uint32_t value);
 static void iwifi_put_le64(uint8_t *output, uint64_t value);
 static int iwifi_context_build(struct intel_wifi_dma_resources *resources);
+static uint32_t iwifi_get_le32(const uint8_t *input);
 static void iwifi_buffer_release(struct intel_wifi_dma_resources *resources, struct drv_dma_buffer *buffer);
 
 /*
- * Allocates and fills every DMA buffer a boot of the pinned image needs.
- *
- * On failure every buffer allocated so far is released again.
+ * Allocates and fills every DMA buffer a boot of the AX211's pinned image
+ * needs: the AX211 values of drv_intel_wifi_dma_prepare_boot_limits().
  */
 int
 drv_intel_wifi_dma_prepare_boot(
@@ -83,39 +95,86 @@ drv_intel_wifi_dma_prepare_boot(
 	uint16_t hardware_revision,
 	struct intel_wifi_dma_resources *resources)
 {
-	int error;
-	int supported;
+	struct intel_wifi_dma_image_limits limits;
 
-	/* Refuses missing arguments and resources that are already in use. */
+	/* The AX211's image, loader, completion ring and MAC types. */
+	limits.firmware_length = INTEL_WIFI_FIRMWARE_SIZE;
+	limits.loader_length = INTEL_WIFI_LOADER_IMAGE_SIZE;
+	limits.completion_ring_size = INTEL_WIFI_RX_COMPLETION_RING_SIZE;
+	limits.mac_type = INTEL_WIFI_SILICON_SO;
+	limits.mac_type_alternate = INTEL_WIFI_SILICON_SOF;
+
+	/* Prepares the boot with them. */
+	return drv_intel_wifi_dma_prepare_boot_limits(
+		device, firmware_bytes, firmware_length, manifest,
+		(uint32_t)hardware_revision, &limits, resources);
+}
+
+/*
+ * Allocates and fills every DMA buffer a boot of a pinned image needs, with
+ * the image's own lengths.
+ *
+ * On failure every buffer allocated so far is released again.
+ */
+int
+drv_intel_wifi_dma_prepare_boot_limits(
+	struct drv_dma_device *device,
+	const uint8_t *firmware_bytes,
+	size_t firmware_length,
+	const struct intel_wifi_firmware_manifest *manifest,
+	uint32_t hardware_revision,
+	const struct intel_wifi_dma_image_limits *limits,
+	struct intel_wifi_dma_resources *resources)
+{
+	uint16_t mac_type;
+	int error;
+
+	/*
+	 * Refuses missing arguments, resources that are already in use and
+	 * limits that name no image, loader, completion ring or MAC type.
+	 */
 	if (device == NULL ||
 	    resources == NULL ||
+	    limits == NULL ||
 	    firmware_length == 0U ||
 	    resources->device != NULL ||
-	    resources->boot_prepared) {
+	    resources->boot_prepared ||
+	    limits->firmware_length == 0U ||
+	    limits->loader_length == 0U ||
+	    limits->loader_length > INTEL_WIFI_LOADER_IMAGE_MAX ||
+	    limits->completion_ring_size == 0U ||
+	    limits->mac_type == 0U) {
 		return EINVAL;
 	}
 
 	/* Refuses an image whose sections are not laid out as expected. */
 	error = iwifi_boot_manifest_validate(firmware_bytes, firmware_length,
-					     manifest);
+					     manifest, limits);
 	if (error != 0)
 		return error;
 
-	/* Refuses a MAC type the image is not built for. */
-	supported = drv_intel_wifi_mac_type_supported(
-		(uint16_t)((hardware_revision & 0xfff0U) >> 4));
-	if (!supported)
+	/*
+	 * Refuses a MAC type the limits do not name: bits 15:4 of the revision
+	 * are the MAC type.
+	 */
+	mac_type = (uint16_t)((hardware_revision & 0xfff0U) >> 4);
+	if (mac_type != limits->mac_type &&
+	    (limits->mac_type_alternate == 0U ||
+	     mac_type != limits->mac_type_alternate)) {
 		return EINVAL;
+	}
 
 	/*
 	 * Allocates the rings, the image sections and the receive buffers in
 	 * turn.
 	 */
 	resources->device = device;
-	error = iwifi_fixed_buffers_allocate(resources);
+	error = iwifi_fixed_buffers_allocate(resources,
+					     limits->completion_ring_size);
 	if (error == 0) {
 		error = iwifi_firmware_buffers_allocate(
-			resources, firmware_bytes, firmware_length, manifest);
+			resources, firmware_bytes, firmware_length, manifest,
+			limits->loader_length);
 	}
 
 	/* Fills the receive ring, the scratch area and the boot context. */
@@ -138,13 +197,31 @@ drv_intel_wifi_dma_prepare_boot(
 }
 
 /*
- * Copies the PNVM sections of the board into DMA memory and publishes their
- * address table in the scratch area.
+ * Copies the PNVM sections of the AX211's board into DMA memory and publishes
+ * their address table in the scratch area.
  */
 int
 drv_intel_wifi_dma_prepare_pnvm(
 	const uint8_t *pnvm_bytes,
 	size_t pnvm_length,
+	const struct intel_wifi_pnvm_manifest *manifest,
+	struct intel_wifi_dma_resources *resources)
+{
+	/* The AX211's PNVM file has one fixed length. */
+	return drv_intel_wifi_dma_prepare_pnvm_length(
+		pnvm_bytes, pnvm_length, INTEL_WIFI_PNVM_FILE_SIZE, manifest,
+		resources);
+}
+
+/*
+ * Copies the PNVM sections of the board into DMA memory and publishes their
+ * address table in the scratch area, for a PNVM of an expected length.
+ */
+int
+drv_intel_wifi_dma_prepare_pnvm_length(
+	const uint8_t *pnvm_bytes,
+	size_t pnvm_length,
+	size_t expected_length,
 	const struct intel_wifi_pnvm_manifest *manifest,
 	struct intel_wifi_dma_resources *resources)
 {
@@ -164,7 +241,9 @@ drv_intel_wifi_dma_prepare_pnvm(
 	    !resources->boot_prepared ||
 	    !resources->boot_images_released ||
 	    resources->pnvm_prepared ||
-	    pnvm_length != INTEL_WIFI_PNVM_FILE_SIZE ||
+	    resources->pnvm_empty ||
+	    expected_length == 0U ||
+	    pnvm_length != expected_length ||
 	    manifest->section_count == 0U ||
 	    manifest->section_count > INTEL_WIFI_PNVM_SECTION_LIMIT ||
 	    manifest->total_length == 0U ||
@@ -359,7 +438,8 @@ static int
 iwifi_boot_manifest_validate(
 	const uint8_t *firmware_bytes,
 	size_t firmware_length,
-	const struct intel_wifi_firmware_manifest *manifest)
+	const struct intel_wifi_firmware_manifest *manifest,
+	const struct intel_wifi_dma_image_limits *limits)
 {
 	const struct intel_wifi_section *section;
 	size_t cpu_separator;
@@ -373,7 +453,7 @@ iwifi_boot_manifest_validate(
 	 */
 	if (firmware_bytes == NULL ||
 	    manifest == NULL ||
-	    firmware_length != INTEL_WIFI_FIRMWARE_SIZE ||
+	    firmware_length != limits->firmware_length ||
 	    manifest->runtime_count > INTEL_WIFI_FIRMWARE_SECTION_LIMIT ||
 	    manifest->lmac_count == 0U ||
 	    manifest->lmac_count > 64U ||
@@ -384,7 +464,7 @@ iwifi_boot_manifest_validate(
 	    manifest->lmac_count + manifest->umac_count +
 			    manifest->paging_count + 2U !=
 		    manifest->runtime_count ||
-	    manifest->iml_length != INTEL_WIFI_LOADER_IMAGE_SIZE) {
+	    manifest->iml_length != limits->loader_length) {
 		return EINVAL;
 	}
 
@@ -468,7 +548,8 @@ iwifi_range_valid(
  */
 static int
 iwifi_fixed_buffers_allocate(
-	struct intel_wifi_dma_resources *resources)
+	struct intel_wifi_dma_resources *resources,
+	size_t completion_ring_size)
 {
 	int error;
 
@@ -533,7 +614,7 @@ iwifi_fixed_buffers_allocate(
 	if (error == 0) {
 		error = iwifi_buffer_allocate(
 			resources, &resources->rx_completion,
-			INTEL_WIFI_RX_COMPLETION_RING_SIZE, 256U);
+			completion_ring_size, 256U);
 	}
 
 	/* Allocates the receive status word. */
@@ -598,7 +679,8 @@ iwifi_firmware_buffers_allocate(
 	struct intel_wifi_dma_resources *resources,
 	const uint8_t *bytes,
 	size_t length,
-	const struct intel_wifi_firmware_manifest *manifest)
+	const struct intel_wifi_firmware_manifest *manifest,
+	size_t loader_length)
 {
 	const struct intel_wifi_section *section;
 	struct intel_wifi_dma_image *image;
@@ -614,7 +696,7 @@ iwifi_firmware_buffers_allocate(
 		return EINVAL;
 
 	/* Refuses a loader of another size. */
-	if (manifest->iml_length != INTEL_WIFI_LOADER_IMAGE_SIZE)
+	if (manifest->iml_length != loader_length)
 		return EINVAL;
 
 	/* Copies the loader. */
@@ -737,7 +819,7 @@ iwifi_rx_buffers_allocate(
 static int
 iwifi_scratch_build(
 	struct intel_wifi_dma_resources *resources,
-	uint16_t hardware_revision)
+	uint32_t hardware_revision)
 {
 	const struct intel_wifi_dma_image *image;
 	size_t offset;
@@ -753,10 +835,11 @@ iwifi_scratch_build(
 
 	/* Writes the header and the address of the receive transfer ring. */
 	kern_memset(scratch, 0, resources->scratch.size);
-	iwifi_put_le16(scratch, hardware_revision);
+	iwifi_put_le16(scratch, (uint16_t)hardware_revision);
 	iwifi_put_le16(scratch + 2U, 0U);
 	iwifi_put_le16(scratch + 4U, INTEL_WIFI_SCRATCH_AREA_SIZE / 4U);
-	iwifi_put_le32(scratch + 8U, IWIFI_SCRATCH_CONTROL_FLAGS);
+	iwifi_put_le32(scratch + IWIFI_SCRATCH_CONTROL_FLAGS_OFFSET,
+		       IWIFI_SCRATCH_CONTROL_FLAGS);
 	iwifi_put_le64(scratch + IWIFI_SCRATCH_RBD_BASE_OFFSET,
 		       resources->rx_transfer.device_address);
 
@@ -830,6 +913,15 @@ iwifi_put_le64(
 	iwifi_put_le32(output + 4U, (uint32_t)(value >> 32));
 }
 
+/* Reads a 32-bit value stored in little-endian byte order. */
+static uint32_t
+iwifi_get_le32(
+	const uint8_t *input)
+{
+	return (uint32_t)input[0] | ((uint32_t)input[1] << 8) |
+	       ((uint32_t)input[2] << 16) | ((uint32_t)input[3] << 24);
+}
+
 /* Writes the boot context that tells the device where every ring is. */
 static int
 iwifi_context_build(
@@ -884,100 +976,94 @@ iwifi_buffer_release(
 }
 
 /*
- * Reports the size of a row's receive completion ring.
- *
- * Not implemented yet: reports no ring.
+ * Reports the size of a row's receive completion ring: its ring entries times
+ * the bytes of one completion descriptor.
  */
 size_t
 drv_intel_wifi_dma_rx_completion_ring_size(
 	const struct intel_wifi_device *row)
 {
-	(void)row;
+	/* A missing row has no ring. */
+	if (row == NULL)
+		return 0U;
 
-	/* Not implemented yet. */
-	return 0U;
+	/* A row without completion descriptors (generation 1) has no ring. */
+	if (row->rx_completion_bytes == 0U)
+		return 0U;
+
+	/* Both factors are 16 bits, so the product fits in size_t. */
+	return (size_t)row->rx_ring_size * (size_t)row->rx_completion_bytes;
 }
 
 /*
- * Prepares every DMA area of one boot of a pinned image with the image's own
- * sizes.
- *
- * Not implemented yet: prepares nothing.
- */
-int
-drv_intel_wifi_dma_prepare_boot_limits(
-	struct drv_dma_device *device,
-	const uint8_t *firmware_bytes,
-	size_t firmware_length,
-	const struct intel_wifi_firmware_manifest *manifest,
-	uint32_t hardware_revision,
-	const struct intel_wifi_dma_image_limits *limits,
-	struct intel_wifi_dma_resources *resources)
-{
-	(void)device;
-	(void)firmware_bytes;
-	(void)firmware_length;
-	(void)manifest;
-	(void)hardware_revision;
-	(void)limits;
-	(void)resources;
-
-	/* Not implemented yet. */
-	return EINVAL;
-}
-
-/*
- * Copies the PNVM sections of the running board into DMA memory, for a PNVM
- * of a given length.
- *
- * Not implemented yet: prepares nothing.
- */
-int
-drv_intel_wifi_dma_prepare_pnvm_length(
-	const uint8_t *pnvm_bytes,
-	size_t pnvm_length,
-	size_t expected_length,
-	const struct intel_wifi_pnvm_manifest *manifest,
-	struct intel_wifi_dma_resources *resources)
-{
-	(void)pnvm_bytes;
-	(void)pnvm_length;
-	(void)expected_length;
-	(void)manifest;
-	(void)resources;
-
-	/* Not implemented yet. */
-	return EINVAL;
-}
-
-/*
- * Sets or clears the TOP-reset request in the prepared scratch area.
- *
- * Not implemented yet: changes nothing.
+ * Sets or clears the TOP-reset request, bit 30 of the scratch area's control
+ * flags, and publishes the scratch area to the device.
  */
 int
 drv_intel_wifi_dma_scratch_top_reset(
 	struct intel_wifi_dma_resources *resources,
 	int enable)
 {
-	(void)resources;
-	(void)enable;
+	uint8_t *flags;
+	uint32_t value;
 
-	/* Not implemented yet. */
-	return EINVAL;
+	/* Refuses missing resources and a boot without a scratch area. */
+	if (resources == NULL ||
+	    resources->device == NULL ||
+	    !resources->boot_prepared ||
+	    resources->scratch.address == NULL ||
+	    resources->scratch.size <
+		    IWIFI_SCRATCH_CONTROL_FLAGS_OFFSET + 4U) {
+		return EINVAL;
+	}
+
+	/* Changes only bit 30 of the control flags. */
+	flags = (uint8_t *)resources->scratch.address +
+		IWIFI_SCRATCH_CONTROL_FLAGS_OFFSET;
+	value = iwifi_get_le32(flags);
+	if (enable)
+		value |= IWIFI_SCRATCH_TOP_RESET;
+	else
+		value &= ~IWIFI_SCRATCH_TOP_RESET;
+	iwifi_put_le32(flags, value);
+
+	/*
+	 * Orders the write before the device reads the coherent scratch area
+	 * (the memory is coherent: a barrier is the whole synchronisation, as
+	 * in the transmit path).
+	 */
+	kern_io_write_barrier();
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
- * Prepares a boot whose firmware gets no PNVM sections.
- *
- * Not implemented yet: changes nothing.
+ * Prepares a boot whose firmware gets no PNVM sections: the scratch PNVM base
+ * and size stay 0 and the doorbell is rung without a table.
  */
 int
 drv_intel_wifi_dma_prepare_pnvm_empty(
 	struct intel_wifi_dma_resources *resources)
 {
-	(void)resources;
+	/* Refuses missing resources and a boot without a scratch area. */
+	if (resources == NULL ||
+	    resources->device == NULL ||
+	    !resources->boot_prepared ||
+	    resources->scratch.address == NULL) {
+		return EINVAL;
+	}
 
-	/* Not implemented yet. */
-	return EINVAL;
+	/* Refuses a boot whose PNVM sections are already prepared. */
+	if (resources->pnvm_prepared ||
+	    resources->pnvm_count != 0U ||
+	    resources->pnvm_table.address != NULL) {
+		return EINVAL;
+	}
+
+	/* The scratch PNVM base and size stay 0 as the boot built them. */
+	resources->pnvm_empty = 1U;
+
+	/* Succeeded. */
+	return 0;
 }
