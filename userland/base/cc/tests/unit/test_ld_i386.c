@@ -661,6 +661,70 @@ test_initial_exec_slot(void)
 }
 
 /*
+ * The sequences the compiler writes for an executable's thread-local symbols, linked statically: the local-exec one keeps its bytes
+ * and takes the symbol's offset in the field of the lea, and the initial-exec one, whose first move reads the symbol's word by its
+ * absolute address, becomes a move of the offset as an immediate (the ModRM form 8B /r with mod 00 and r/m 101 becomes C7 /0 on a
+ * register), leaving the move of the thread pointer and the add as they are.
+ *
+ * Worked by hand with tv0 = -12, tv4 = -8, tb0 = -4 from the thread pointer (the template is 12 bytes, aligned to 4, so the
+ * thread pointer is 12 above its start, [TLS] 3 variant II):
+ *    0  65 8b 05 0 0 0 0           movl %gs:0, %eax              unchanged
+ *    7  8d 80 [LE tv0 + 0]         leal tv0@ntpoff(%eax), %eax   field -12
+ *   13  65 8b 0d 0 0 0 0           movl %gs:0, %ecx              unchanged
+ *   20  8d 89 [LE tb0 + 4]         leal tb0@ntpoff+4(%ecx), %ecx field -4 + 4 = 0
+ *   26  8b 0d [IE tv4 + 0]         movl tv4@indntpoff, %ecx      -> c7 c1 imm   imm -8
+ *   32  65 8b 15 0 0 0 0           movl %gs:0, %edx              unchanged
+ *   39  01 ca                      addl %ecx, %edx               unchanged
+ *   41  8b 05 [IE tb0 + 0]         movl tb0@indntpoff, %eax      -> c7 c0 imm   imm -4
+ *   47  8b 15 [IE tv0 + 4]         movl tv0@indntpoff+4, %edx    -> c7 c2 imm   imm -12 + 4 = -8
+ */
+static void
+test_our_exec_sequences(void)
+{
+	static const unsigned char instructions[53] = {
+		0x65, 0x8b, 0x05, 0x00, 0x00, 0x00, 0x00,
+		0x8d, 0x80, 0xaa, 0xaa, 0xaa, 0xaa,
+		0x65, 0x8b, 0x0d, 0x00, 0x00, 0x00, 0x00,
+		0x8d, 0x89, 0xaa, 0xaa, 0xaa, 0xaa,
+		0x8b, 0x0d, 0xaa, 0xaa, 0xaa, 0xaa,
+		0x65, 0x8b, 0x15, 0x00, 0x00, 0x00, 0x00,
+		0x01, 0xca,
+		0x8b, 0x05, 0xaa, 0xaa, 0xaa, 0xaa,
+		0x8b, 0x15, 0xaa, 0xaa, 0xaa, 0xaa
+	};
+	static const unsigned char expected[53] = {
+		0x65, 0x8b, 0x05, 0x00, 0x00, 0x00, 0x00,
+		0x8d, 0x80, 0xf4, 0xff, 0xff, 0xff,
+		0x65, 0x8b, 0x0d, 0x00, 0x00, 0x00, 0x00,
+		0x8d, 0x89, 0x00, 0x00, 0x00, 0x00,
+		0xc7, 0xc1, 0xf8, 0xff, 0xff, 0xff,
+		0x65, 0x8b, 0x15, 0x00, 0x00, 0x00, 0x00,
+		0x01, 0xca,
+		0xc7, 0xc0, 0xfc, 0xff, 0xff, 0xff,
+		0xc7, 0xc2, 0xf8, 0xff, 0xff, 0xff
+	};
+	struct test_object test;
+	struct output_facts *facts;
+
+	/* The relocations at the fields of the table above. */
+	make_object(&test, instructions, sizeof(instructions));
+	zc_obj_add_reloc(test.object, test.text, 9, ZC_R_386_TLS_LE, test.tv0, 0);
+	zc_obj_add_reloc(test.object, test.text, 22, ZC_R_386_TLS_LE, test.tb0, 4);
+	zc_obj_add_reloc(test.object, test.text, 28, ZC_R_386_TLS_IE, test.tv4, 0);
+	zc_obj_add_reloc(test.object, test.text, 43, ZC_R_386_TLS_IE, test.tb0, 0);
+	zc_obj_add_reloc(test.object, test.text, 49, ZC_R_386_TLS_IE, test.tv0, 4);
+	facts = zc_xmalloc(sizeof(*facts));
+	link_ok(&test, facts);
+
+	/* The template is placed as the offsets above assume: .tdata then .tbss, 12 bytes, and the executable needs no table. */
+	check_template(facts);
+	CHECK_MEM(facts->bytes + TEXT_OFFSET, expected, sizeof(expected));
+	CHECK_U64(facts->got_address, 0);
+	free(facts);
+	free_object(&test);
+}
+
+/*
  * The general-dynamic and local-dynamic sequences become local-exec.
  *
  *   0  8d 04 1d [GD tv4]  e8 [PLT32 ___tls_get_addr -4]       12 bytes, leal x@tlsgd(,%ebx,1), %eax and the call
@@ -1140,6 +1204,7 @@ main(void)
 	test_local_exec();
 	test_initial_exec_rewrite();
 	test_initial_exec_slot();
+	test_our_exec_sequences();
 	test_dynamic_sequences();
 	test_tls_refused();
 	test_dynamic_types_refused();
