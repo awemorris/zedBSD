@@ -12149,6 +12149,20 @@ iwifi_pci_firmware_start_unified(
 			error = EIO;
 	}
 
+	/*
+	 * Gives a row that chose its board variant the variant, and the
+	 * scratch MAC id the first boot used.
+	 */
+	if (error == 0 && controller->variant != NULL) {
+		controller->runtime_start.variant = controller->variant;
+		controller->runtime_start.scratch_revision =
+			drv_intel_wifi_device_effective_revision(
+				controller->identity.hardware_revision,
+				drv_intel_wifi_device_mac_step(
+					controller->identity.hardware_revision,
+					controller->identity.cnv_id));
+	}
+
 	/* Starts the operational firmware. */
 	if (error == 0) {
 		/* Logs the coordinator's state after a failure. */

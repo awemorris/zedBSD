@@ -11,11 +11,12 @@
 
 #include "intel-wifi-runtime-start.h"
 #include <kern/kcrt.h>
+#include <kern/klog.h>
 
 /*
- * The largest country answer of version 6, the one layout the start decodes:
- * the 20-byte header and up to 110 channel words.  The answer buffer is sized
- * for the longer version-10 answer.
+ * The largest country answer of version 6: the 20-byte header and up to 110
+ * channel words.  The answer buffer is sized for the longer version-10 answer
+ * of the images that send it.
  *
  * Value referenced: Linux v7.3
  * drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h (struct
@@ -36,6 +37,8 @@ enum iwifi_runtime_start_notification {
 };
 
 static int iwifi_runtime_start_ops_valid(const struct intel_wifi_runtime_start_ops *ops);
+static int iwifi_runtime_start_table_count_valid(int chooses_variant, size_t count);
+static int iwifi_runtime_start_table_pinned(const struct intel_wifi_protocol_command_table *table, int chooses_variant);
 static void iwifi_runtime_start_run_state_clear(struct intel_wifi_runtime_start *session);
 static uint32_t iwifi_runtime_start_next_generation(uint32_t generation);
 static int iwifi_runtime_start_load_and_profile(struct intel_wifi_runtime_start *session);
@@ -53,6 +56,7 @@ static int iwifi_runtime_start_notification_duplicate(const struct intel_wifi_ru
 static int iwifi_runtime_start_notification_accept(struct intel_wifi_runtime_start *session, int kind, const struct intel_wifi_protocol_message *message);
 static int iwifi_runtime_start_protocol_result(int result);
 static int iwifi_runtime_start_select_and_publish_pnvm(struct intel_wifi_runtime_start *session);
+static int iwifi_runtime_start_prepare_pnvm(struct intel_wifi_runtime_start *session, const struct intel_wifi_pnvm_manifest *manifest);
 static int iwifi_runtime_start_init_firmware(struct intel_wifi_runtime_start *session);
 static int iwifi_runtime_start_send_stage_select(struct intel_wifi_runtime_start *session);
 static int iwifi_runtime_start_submit(struct intel_wifi_runtime_start *session, const struct intel_wifi_command_request *request, struct intel_wifi_command_handle *handle, uint64_t *deadline);
@@ -83,6 +87,7 @@ drv_intel_wifi_runtime_start_init(
 	uint32_t generation_seed)
 {
 	struct intel_wifi_protocol_command_table copied_table;
+	size_t table_length;
 	uint16_t rf_type;
 	uint16_t mac_type;
 	int valid;
@@ -112,22 +117,46 @@ drv_intel_wifi_runtime_start_init(
 	if (drv_intel_wifi_trans_gen2_of(trans) == NULL)
 		return INTEL_WIFI_RUNTIME_START_INVALID;
 
-	/* Takes the radio type the adapter's table row names. */
-	rf_type = device->rf_type;
-
 	/*
-	 * Refuses a table of another size, an LTR choice other than 0 or 1, and
-	 * an unset generation seed.
+	 * Takes the radio type the adapter's table row names, or for a row that
+	 * chooses its board variant the radio the MMIO state was bound to.
 	 */
-	if (command_table->count != INTEL_WIFI_PROTOCOL_API89_COMMAND_COUNT ||
-	    (ltr_enabled != 0 && ltr_enabled != 1) ||
+	rf_type = device->rf_type;
+	if (device->chooses_variant != 0U) {
+		rf_type = mmio->profile.rf_type;
+
+		/* Refuses a radio that has not been bound yet. */
+		if (rf_type == INTEL_WIFI_ANY)
+			return INTEL_WIFI_RUNTIME_START_INVALID;
+	}
+
+	/* Refuses an LTR choice other than 0 or 1 and an unset seed. */
+	if ((ltr_enabled != 0 && ltr_enabled != 1) ||
 	    generation_seed == 0U) {
 		return INTEL_WIFI_RUNTIME_START_INVALID;
 	}
 
-	/* Refuses a MAC type the image is not built for. */
+	/*
+	 * Refuses a table of another size: a row without a variant has the one
+	 * table length it always had, a row that chooses a variant takes the
+	 * length of one of the pinned images, and the run compares it with the
+	 * chosen variant's image.  The table must fit the session's buffer.
+	 */
+	valid = iwifi_runtime_start_table_count_valid(
+		device->chooses_variant != 0U, command_table->count);
+	if (!valid ||
+	    (size_t)command_table->count * 4U >
+		    sizeof(session->command_version_bytes)) {
+		return INTEL_WIFI_RUNTIME_START_INVALID;
+	}
+	table_length = (size_t)command_table->count * 4U;
+
+	/*
+	 * Refuses a MAC type the row is not built for; a row that chooses its
+	 * variant takes any here and the run checks the variant's.
+	 */
 	mac_type = (uint16_t)((hardware_revision & 0xfff0U) >> 4);
-	valid = drv_intel_wifi_mac_type_supported(mac_type);
+	valid = drv_intel_wifi_device_mac_accepted(device, NULL, mac_type);
 	if (!valid)
 		return INTEL_WIFI_RUNTIME_START_INVALID;
 
@@ -143,20 +172,19 @@ drv_intel_wifi_runtime_start_init(
 	 */
 	kern_memset(session, 0, sizeof(*session));
 	kern_memcpy(session->command_version_bytes, command_table->bytes,
-	       INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES);
+	       table_length);
 
 	/* Describes the copied bytes as a table. */
 	result = drv_intel_wifi_protocol_command_table_parse(
-		session->command_version_bytes,
-		INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES, &copied_table);
+		session->command_version_bytes, table_length, &copied_table);
 	if (result != INTEL_WIFI_PROTOCOL_OK) {
 		kern_memset(session, 0, sizeof(*session));
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 	}
 
-	/* Requires the table to be the pinned image's. */
-	result = drv_intel_wifi_protocol_command_table_validate_api89(
-		&copied_table);
+	/* Requires the table to be one of the pinned images'. */
+	result = iwifi_runtime_start_table_pinned(
+		&copied_table, device->chooses_variant != 0U);
 	if (result != INTEL_WIFI_PROTOCOL_OK) {
 		kern_memset(session, 0, sizeof(*session));
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
@@ -181,7 +209,7 @@ drv_intel_wifi_runtime_start_init(
 	 */
 	session->variant = NULL;
 	session->scratch_revision = hardware_revision;
-	session->command_version_length = 0U;
+	session->command_version_length = table_length;
 	session->reset_handshake_done = 0U;
 
 	/* Stores the LTR choice as a flag. */
@@ -202,6 +230,8 @@ int
 drv_intel_wifi_runtime_start_run(
 	struct intel_wifi_runtime_start *session)
 {
+	uint16_t mac_type;
+	int valid;
 	int result;
 
 	/* Admits only an idle session that holds no DMA and no files. */
@@ -210,6 +240,18 @@ drv_intel_wifi_runtime_start_run(
 	    session->dma.device != NULL ||
 	    session->files_loaded) {
 		return INTEL_WIFI_RUNTIME_START_INVALID;
+	}
+
+	/*
+	 * Refuses a row that chooses its board variant when no variant is set
+	 * or the silicon is not the variant's.
+	 */
+	if (session->device->chooses_variant != 0U) {
+		mac_type = (uint16_t)((session->hardware_revision & 0xfff0U) >> 4);
+		valid = drv_intel_wifi_device_mac_accepted(
+			session->device, session->variant, mac_type);
+		if (session->variant == NULL || !valid)
+			return INTEL_WIFI_RUNTIME_START_INVALID;
 	}
 
 	/* Starts a new run in a new hardware epoch. */
@@ -422,6 +464,68 @@ iwifi_runtime_start_ops_valid(
 	return 1;
 }
 
+/*
+ * Reports whether a table of this many entries can be one of the pinned
+ * images': 1 when it can, 0 when not.  A row that chooses its variant takes
+ * the entry count of any of the three pinned command sets, the others only
+ * the first one's.
+ */
+static int
+iwifi_runtime_start_table_count_valid(
+	int chooses_variant,
+	size_t count)
+{
+	/* Accepts the one count a row without a variant has. */
+	if (count == INTEL_WIFI_PROTOCOL_API89_COMMAND_COUNT)
+		return 1;
+
+	/* Accepts the counts of the other two pinned command sets. */
+	if (chooses_variant &&
+	    (count == INTEL_WIFI_PROTOCOL_API100_COMMAND_COUNT ||
+	     count == INTEL_WIFI_PROTOCOL_CORE107_COMMAND_COUNT)) {
+		return 1;
+	}
+
+	/* Refuses any other count. */
+	return 0;
+}
+
+/*
+ * Checks a table against the pinned images' command sets: the API 89 one, and
+ * for a row that chooses its variant also the API 100 one and the core 107 one
+ * with the entry count that goes with it.  Returns an
+ * INTEL_WIFI_PROTOCOL_* result.
+ */
+static int
+iwifi_runtime_start_table_pinned(
+	const struct intel_wifi_protocol_command_table *table,
+	int chooses_variant)
+{
+	int result;
+
+	/* Takes the API 89 table. */
+	result = drv_intel_wifi_protocol_command_table_validate_api89(table);
+	if (result == INTEL_WIFI_PROTOCOL_OK || !chooses_variant)
+		return result;
+
+	/* Takes the API 100 table. */
+	result = drv_intel_wifi_protocol_command_table_validate_api100(table);
+	if (result == INTEL_WIFI_PROTOCOL_OK &&
+	    table->count == INTEL_WIFI_PROTOCOL_API100_COMMAND_COUNT) {
+		return INTEL_WIFI_PROTOCOL_OK;
+	}
+
+	/* Takes the core 107 table. */
+	result = drv_intel_wifi_protocol_command_table_validate_core107(table);
+	if (result == INTEL_WIFI_PROTOCOL_OK &&
+	    table->count == INTEL_WIFI_PROTOCOL_CORE107_COMMAND_COUNT) {
+		return INTEL_WIFI_PROTOCOL_OK;
+	}
+
+	/* Refuses a table that is none of them. */
+	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+}
+
 /* Clears one stopped run without discarding copied read-NVM inputs. */
 static void
 iwifi_runtime_start_run_state_clear(
@@ -448,6 +552,7 @@ iwifi_runtime_start_run_state_clear(
 	session->profile_valid = 0U;
 	session->mcc_valid = 0U;
 	session->wake_held = 0U;
+	session->reset_handshake_done = 0U;
 	session->last_error = INTEL_WIFI_RUNTIME_START_OK;
 }
 
@@ -471,13 +576,31 @@ iwifi_runtime_start_load_and_profile(
 	struct intel_wifi_runtime_start *session)
 {
 	struct intel_wifi_protocol_command_table table;
+	const struct intel_wifi_firmware_image_id *image;
 	size_t length;
 	size_t offset;
 	int result;
 
-	/* Loads and marks ownership before inspecting any borrowed member. */
-	result = drv_intel_wifi_firmware_files_load(&session->files,
-						    session->device);
+	/*
+	 * Loads the board variant's pinned image, or the row's; the variant's
+	 * image has the entry count of the table the first boot read.
+	 */
+	if (session->variant != NULL) {
+		image = drv_intel_wifi_firmware_variant_image(session->variant);
+		if (image == NULL ||
+		    image->command_count == 0U ||
+		    (size_t)image->command_count * 4U !=
+			    session->command_version_length) {
+			return INTEL_WIFI_RUNTIME_START_FIRMWARE;
+		}
+		result = drv_intel_wifi_firmware_files_load_variant(
+			&session->files, session->variant);
+	} else {
+		result = drv_intel_wifi_firmware_files_load(&session->files,
+							    session->device);
+	}
+
+	/* Marks ownership before inspecting any borrowed member. */
 	if (result != 0)
 		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
 	session->files_loaded = 1U;
@@ -493,7 +616,7 @@ iwifi_runtime_start_load_and_profile(
 	/* Refuses a version record of another length. */
 	offset = session->files.ucode_manifest.command_versions_offset;
 	length = session->files.ucode_manifest.command_versions_length;
-	if (length != INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES)
+	if (length != session->command_version_length)
 		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
 
 	/* Refuses a version record outside the image. */
@@ -510,8 +633,7 @@ iwifi_runtime_start_load_and_profile(
 
 	/* Describes the copied bytes as a table. */
 	result = drv_intel_wifi_protocol_command_table_parse(
-		session->command_version_bytes,
-		INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES, &table);
+		session->command_version_bytes, length, &table);
 	if (result != INTEL_WIFI_PROTOCOL_OK)
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 
@@ -530,6 +652,15 @@ iwifi_runtime_start_load_and_profile(
 		&session->api);
 	if (result != INTEL_WIFI_PROTOCOL_OK)
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
+
+	/*
+	 * Takes the country answer layout of the image that runs, for an image
+	 * of a board variant; the row's own image keeps the API 89 one.
+	 */
+	if (session->variant != NULL) {
+		session->profile.country_response_version =
+			session->api.mcc_response_layout;
+	}
 
 	/* Succeeded: the profile is valid. */
 	session->profile_valid = 1U;
@@ -624,6 +755,7 @@ iwifi_runtime_start_stop_and_release(
 	int after_reset_result;
 	int bus_master_result;
 	int drain_result;
+	int handshake_result;
 	int wake_release_result;
 	int quiesce_result;
 	int stop_result;
@@ -703,6 +835,26 @@ iwifi_runtime_start_stop_and_release(
 	 */
 	drain_result = session->ops->boot.interrupt_drain(session->argument);
 	quiesce_result = drv_intel_wifi_trans_quiesce(session->trans);
+
+	/*
+	 * Lets a firmware that was running on the BZ register set finish its
+	 * own reset first, once per run; a wait that runs out is logged and
+	 * the stop goes on.
+	 *
+	 * Procedure referenced: Linux v7.3
+	 * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans-gen2.c
+	 * (_iwl_trans_pcie_fw_reset_handshake).
+	 */
+	if (session->device->register_set == INTEL_WIFI_REGISTERS_BZ &&
+	    session->alive_accepted &&
+	    !session->reset_handshake_done) {
+		session->reset_handshake_done = 1U;
+		handshake_result = drv_intel_wifi_trans_gen2_reset_handshake(
+			drv_intel_wifi_trans_gen2_of(session->trans),
+			INTEL_WIFI_BOOT_RESET_HANDSHAKE_TIMEOUT_US);
+		kern_logf("intel-wifi: reset handshake result=%d\n",
+			   handshake_result);
+	}
 
 	/*
 	 * Resets the device; this stop's master-disable indication is observed
@@ -805,13 +957,38 @@ static int
 iwifi_runtime_start_prepare_dma(
 	struct intel_wifi_runtime_start *session)
 {
+	struct intel_wifi_dma_image_limits limits;
+	const struct intel_wifi_firmware_image_id *image;
 	int result;
 
-	/* Allocates and fills the DMA memory of the run. */
-	result = drv_intel_wifi_dma_prepare_boot(
-		session->dma_device, session->files.ucode_bytes,
-		session->files.ucode_size, &session->files.ucode_manifest,
-		session->hardware_revision, &session->dma);
+	/*
+	 * Allocates and fills the DMA memory of the run, with the sizes of the
+	 * board variant's pinned image when the row chooses a variant.
+	 */
+	if (session->variant != NULL) {
+		image = drv_intel_wifi_firmware_variant_image(session->variant);
+		if (image == NULL)
+			return INTEL_WIFI_RUNTIME_START_DMA;
+		kern_memset(&limits, 0, sizeof(limits));
+		limits.firmware_length = image->size;
+		limits.loader_length = image->iml_length;
+		limits.completion_ring_size =
+			drv_intel_wifi_dma_rx_completion_ring_size(
+				session->device);
+		limits.mac_type = session->variant->mac_type;
+		limits.mac_type_alternate = session->variant->mac_type_alternate;
+		result = drv_intel_wifi_dma_prepare_boot_limits(
+			session->dma_device, session->files.ucode_bytes,
+			session->files.ucode_size,
+			&session->files.ucode_manifest,
+			session->scratch_revision, &limits, &session->dma);
+	} else {
+		result = drv_intel_wifi_dma_prepare_boot(
+			session->dma_device, session->files.ucode_bytes,
+			session->files.ucode_size,
+			&session->files.ucode_manifest,
+			session->hardware_revision, &session->dma);
+	}
 	if (result != 0)
 		return INTEL_WIFI_RUNTIME_START_DMA;
 
@@ -826,7 +1003,9 @@ iwifi_runtime_start_device(
 	struct intel_wifi_runtime_start *session)
 {
 	struct intel_wifi_mmio_boot mmio_boot;
+	const struct intel_wifi_firmware_image_id *image;
 	struct intel_wifi_transport *transport;
+	size_t iml_length;
 	size_t index;
 	int result;
 
@@ -901,9 +1080,16 @@ iwifi_runtime_start_device(
 	/*
 	 * Publishes context and IML only after rings and interrupts are ready.
 	 */
+	iml_length = INTEL_WIFI_MMIO_LOADER_IMAGE_SIZE;
+	if (session->variant != NULL) {
+		image = drv_intel_wifi_firmware_variant_image(session->variant);
+		if (image == NULL)
+			return INTEL_WIFI_RUNTIME_START_DMA;
+		iml_length = image->iml_length;
+	}
 	if (session->dma.context.device_address == 0U ||
 	    session->dma.iml.device_address == 0U ||
-	    session->dma.iml.size != INTEL_WIFI_MMIO_LOADER_IMAGE_SIZE) {
+	    session->dma.iml.size != iml_length) {
 		return INTEL_WIFI_RUNTIME_START_DMA;
 	}
 
@@ -1071,7 +1257,14 @@ iwifi_runtime_start_receive(
 	message->opcode = event->command.opcode;
 	message->group = event->flags &
 			 (uint8_t)~INTEL_WIFI_PROTOCOL_COMMAND_FAILED_MASK;
-	message->version = received.notification_version;
+
+	/*
+	 * Takes the layout version of the image that runs: the controller's
+	 * fixed value is the API 89 one.
+	 */
+	message->version = drv_intel_wifi_fwapi_notification_version(
+		&session->api, message->group, message->opcode,
+		received.notification_version);
 	message->flags = event->flags;
 	message->queue = event->queue;
 	message->index = event->index;
@@ -1153,8 +1346,14 @@ iwifi_runtime_start_notification_accept(
 	/* Validates the notification by its kind and records a valid one. */
 	if (kind == IWIFI_RUNTIME_START_NOTIFICATION_ALIVE) {
 		/* Decodes ALIVE into the session. */
-		result = drv_intel_wifi_protocol_alive_decode(
-			message, session->generation, &session->alive);
+		if (message->version ==
+		    INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION) {
+			result = drv_intel_wifi_protocol_alive_decode_v8(
+				message, session->generation, &session->alive);
+		} else {
+			result = drv_intel_wifi_protocol_alive_decode(
+				message, session->generation, &session->alive);
+		}
 		if (result == INTEL_WIFI_PROTOCOL_OK)
 			session->alive_accepted = 1U;
 	} else if (kind == IWIFI_RUNTIME_START_NOTIFICATION_PNVM) {
@@ -1216,15 +1415,33 @@ iwifi_runtime_start_select_and_publish_pnvm(
 	result = drv_intel_wifi_pnvm_select(
 		session->files.pnvm_bytes, session->files.pnvm_size, &sku,
 		session->mmio->profile.mac_type, session->rf_type, &manifest);
-	if (result != INTEL_WIFI_SUCCESS)
-		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
 
-	/* Copies every selected segment before releasing both source files. */
-	result = drv_intel_wifi_dma_prepare_pnvm(session->files.pnvm_bytes,
-						  session->files.pnvm_size,
-						  &manifest, &session->dma);
-	if (result != 0)
-		return INTEL_WIFI_RUNTIME_START_DMA;
+	/*
+	 * An image's own PNVM that holds no data for this board's SKU goes on
+	 * without sections, as the firmware accepts that; a PNVM file that
+	 * holds none is refused.
+	 */
+	if ((result == INTEL_WIFI_MISSING ||
+	     result == INTEL_WIFI_IDENTITY_MISMATCH) &&
+	    session->files.pnvm_embedded) {
+		kern_logf("intel-wifi: no PNVM data for sku %08x %08x %08x; "
+			   "continuing without\n",
+			   (unsigned)sku.data[0], (unsigned)sku.data[1],
+			   (unsigned)sku.data[2]);
+		result = drv_intel_wifi_dma_prepare_pnvm_empty(&session->dma);
+		if (result != 0)
+			return INTEL_WIFI_RUNTIME_START_DMA;
+	} else if (result != INTEL_WIFI_SUCCESS) {
+		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
+	} else {
+		/*
+		 * Copies every selected segment before releasing both source
+		 * files.
+		 */
+		result = iwifi_runtime_start_prepare_pnvm(session, &manifest);
+		if (result != 0)
+			return INTEL_WIFI_RUNTIME_START_DMA;
+	}
 	iwifi_runtime_start_release_files(session);
 
 	/* Synchronizes and rings the controller-owned PNVM doorbell. */
@@ -1248,6 +1465,38 @@ iwifi_runtime_start_select_and_publish_pnvm(
 
 	/* Succeeded: the firmware has its radio tuning data. */
 	return INTEL_WIFI_RUNTIME_START_OK;
+}
+
+/* Copies the selected PNVM sections with the length the image pins. */
+static int
+iwifi_runtime_start_prepare_pnvm(
+	struct intel_wifi_runtime_start *session,
+	const struct intel_wifi_pnvm_manifest *manifest)
+{
+	size_t expected;
+	int result;
+
+	/* Keeps the AX211's fixed PNVM file length for a row's own files. */
+	if (session->variant == NULL) {
+		result = drv_intel_wifi_dma_prepare_pnvm(
+			session->files.pnvm_bytes, session->files.pnvm_size,
+			manifest, &session->dma);
+		return result;
+	}
+
+	/*
+	 * Takes the payload length the image states for its own PNVM, and the
+	 * length of the pinned file the loader read for a PNVM file.
+	 */
+	expected = session->files.pnvm_size;
+	if (session->files.pnvm_embedded)
+		expected = session->files.ucode_manifest.pnvm_payload_length;
+
+	/* Copies the sections. */
+	result = drv_intel_wifi_dma_prepare_pnvm_length(
+		session->files.pnvm_bytes, session->files.pnvm_size, expected,
+		manifest, &session->dma);
+	return result;
 }
 
 /* Performs the operational unified-firmware init/NVM handshake. */
@@ -1715,9 +1964,17 @@ iwifi_runtime_start_send_step(
 	if (step == INTEL_WIFI_RUNTIME_STEP_COUNTRY_UPDATE) {
 		request.minimum_response_length =
 			INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MIN;
-		request.maximum_response_length =
-			IWIFI_RUNTIME_START_MCC_V6_RESPONSE_MAX;
-		response_capacity = IWIFI_RUNTIME_START_MCC_V6_RESPONSE_MAX;
+
+		/* Takes the longest answer of the version the image sends. */
+		if (command->response_version ==
+		    INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V10_VERSION) {
+			response_capacity =
+				INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MAX;
+		} else {
+			response_capacity =
+				IWIFI_RUNTIME_START_MCC_V6_RESPONSE_MAX;
+		}
+		request.maximum_response_length = response_capacity;
 	} else {
 		request.minimum_response_length = 0U;
 		request.maximum_response_length = 0U;
