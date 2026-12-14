@@ -52,6 +52,10 @@ static const unsigned zero_width_align[] = { 1, 4, 1 };
 static const unsigned mixed_size[] = { 2, 4, 2 };
 static const unsigned mixed_align[] = { 2, 4, 2 };
 
+/* union {char c; int :4;}: the same rule for a union. */
+static const unsigned union_unnamed_size[] = { 1, 4, 1 };
+static const unsigned union_unnamed_align[] = { 1, 4, 1 };
+
 /* {char c; long long :0; char d;}: the zero width moves d to the next multiple of long long's alignment, and only arm64 lets that alignment count. */
 static const unsigned long_zero_size[] = { 9, 16, 9 };
 static const unsigned long_zero_align[] = { 1, 8, 1 };
@@ -725,6 +729,12 @@ test_type_bitfield_layout(void)
 		record = build_record(&unit, FE_TY_STRUCT, "LZ", members, 3);
 		check_member(record, 2, 8, 0);
 		check_layout(record, long_zero_size[index], long_zero_align[index]);
+
+		/* union {char c; int :4;}: the unnamed int gives its alignment to the union on arm64 only. */
+		set_member(&members[0], "c", plain_char);
+		set_bitfield(&members[1], NULL, plain_int, 4);
+		record = build_record(&unit, FE_TY_UNION, "UN", members, 2);
+		check_layout(record, union_unnamed_size[index], union_unnamed_align[index]);
 
 		/* {char c:3; char d:6;}: d would cross the end of its byte, so it starts the next byte. */
 		set_bitfield(&members[0], "c", plain_char, 3);

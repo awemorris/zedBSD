@@ -1610,10 +1610,10 @@ layout_union(
 				continue;
 			}
 
-			/* A bit-field counts the bytes of its bits; only a named one sets the alignment. */
+			/* A bit-field counts the bytes of its bits; only a named one sets the alignment, except on arm64, where the container type counts without exception for an unnamed bit-field ([AAPCS64] "Bit-fields"). */
 			size = (member->bit_width + 7) / 8;
 			place_union_bitfield(ctx, member);
-			if (member->name != NULL) {
+			if (member->name != NULL || ctx->target->arch == ZC_ARCH_ARM64) {
 				align = fe_type_align(ctx, member->type);
 				if (align > record->align)
 					record->align = align;
