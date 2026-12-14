@@ -50,7 +50,9 @@
 extern void *io_pool_borrow(size_t, size_t *) __attribute__((weak));
 extern void io_pool_release(void *) __attribute__((weak));
 
+static int object_cache_idle_cheap_locked(struct vm_object *object);
 static int object_cache_idle_locked(struct vm_object *object);
+static int object_cache_rejected(struct vm_object **rejected, unsigned count, const struct vm_object *object);
 static size_t object_detach_idle_pages_locked(struct vm_object *object, size_t freed, size_t target, struct vm_object_page **retired);
 static int object_page_idle_clean(const struct vm_object_page *page);
 static int object_reclaimable_locked(struct vm_object *object);
@@ -769,58 +771,97 @@ vm_object_cache_mark_used_locked(
  * floor rises to that rank.  A large file outlives many evictions of
  * small ones, yet an idle one still goes once the floor has passed it,
  * and an object the reclaim passes emptied costs only its reopening.
+ *
+ * Each pick looks at every object only through the constant-time idle test,
+ * so a large cached file costs nothing until it is the cheapest.  Only the
+ * pick is then asked whether any of its pages is busy, which walks them all.
+ * An object that fails that walk is set aside for this call and the next
+ * cheapest is picked, at most VM_OBJECT_EVICT_ATTEMPTS times; the floor
+ * rises only to the rank of an object actually taken.
  */
 int
 vm_object_cache_evict_one(
 	struct mount *mount)
 {
+	struct vm_object *rejected[VM_OBJECT_EVICT_ATTEMPTS];
 	struct vm_object *object;
 	struct vm_object *cheapest;
 	uint64_t cheapest_rank;
 	uint64_t rank;
 	unsigned long irq;
+	unsigned rejected_count;
+	unsigned attempt;
 	bool enabled;
 	int unlinked;
 	int idle;
+	int excluded;
+	int destroyable;
 
 	/*
 	 * Leaves every mandatory mapping, operation, pin and failure owner
 	 * intact.
 	 */
 	enabled = vm_object_registry_lock();
+	rejected_count = 0;
 	cheapest = NULL;
 	cheapest_rank = 0;
 
-	for (object = shared_objects; object != NULL; object = object->next) {
-		/* Skips an object anything still owns. */
-		idle = object_cache_idle_locked(object);
-		if (!idle)
-			continue;
+	/* Picks the cheapest object, and of those the page walk accepts. */
+	for (attempt = 0; attempt < VM_OBJECT_EVICT_ATTEMPTS; attempt++) {
+		cheapest = NULL;
+		cheapest_rank = 0;
 
-		/* Skips an object outside the mount the caller named. */
-		if (mount != NULL && object->file->f_path.p_mount != mount &&
-		    (object->write_file == NULL ||
-		    object->write_file->f_path.p_mount != mount))
-			continue;
+		/* Finds the cheapest object that looks idle without walking pages. */
+		for (object = shared_objects; object != NULL; object = object->next) {
+			/* Skips an object this call has already found busy. */
+			excluded = object_cache_rejected(rejected, rejected_count, object);
+			if (excluded)
+				continue;
 
-		/* Ranks the object by its credit and the pages it would lose. */
-		irq = spin_lock_irqsave(&object->lock);
+			/* Skips an object anything still owns. */
+			idle = object_cache_idle_cheap_locked(object);
+			if (!idle)
+				continue;
 
-		rank = object->cache_credit + object->resident_pages + 1U;
+			/* Skips an object outside the mount the caller named. */
+			if (mount != NULL && object->file->f_path.p_mount != mount &&
+			    (object->write_file == NULL ||
+			    object->write_file->f_path.p_mount != mount))
+				continue;
 
-		spin_unlock_irqrestore(&object->lock, irq);
+			/* Ranks the object by its credit and the pages it would lose. */
+			irq = spin_lock_irqsave(&object->lock);
 
-		/* Remembers the cheapest, and of equal ones the least recently used. */
-		if (cheapest == NULL || rank < cheapest_rank) {
-			cheapest = object;
-			cheapest_rank = rank;
-		} else if (rank == cheapest_rank &&
-			   object->last_use < cheapest->last_use) {
-			cheapest = object;
+			rank = object->cache_credit + object->resident_pages + 1U;
+
+			spin_unlock_irqrestore(&object->lock, irq);
+
+			/* Remembers the cheapest, and of equal ones the least recently used. */
+			if (cheapest == NULL || rank < cheapest_rank) {
+				cheapest = object;
+				cheapest_rank = rank;
+			} else if (rank == cheapest_rank &&
+				   object->last_use < cheapest->last_use) {
+				cheapest = object;
+			}
 		}
+
+		/* Reports that the cache held nothing more to try. */
+		if (cheapest == NULL)
+			break;
+
+		/* Walks the pages of the pick alone; a clean idle object is taken. */
+		destroyable = vm_object_can_destroy(cheapest);
+		if (destroyable)
+			break;
+
+		/* Sets the busy pick aside and picks again. */
+		rejected[rejected_count] = cheapest;
+		rejected_count++;
+		cheapest = NULL;
 	}
 
-	/* Raises the floor to the rank of the object it takes. */
+	/* Raises the floor to the rank of the object it takes, and only then. */
 	if (cheapest != NULL && cheapest_rank > object_cache_floor)
 		object_cache_floor = cheapest_rank;
 
@@ -1452,17 +1493,20 @@ object_discard_mount_check_locked(struct mount *mount)
 }
 
 /*
- * Tests, under the registry lock, whether a cache-only object is idle: only
- * the registry holds it, and it has no mapping, operation, waiter, dirty or
- * busy page, failure or transition, on a mount that is not being removed.
+ * Tests, under the registry lock and without walking pages, whether a
+ * cache-only object looks idle: only the registry holds it, and it has no
+ * mapping, operation, waiter, dirty page, failure or transition, on a mount
+ * that is not being removed.  A page that is busy, written back, held or
+ * pinned is not seen here; vm_object_can_destroy() finds those.
  */
 static int
-object_cache_idle_locked(
+object_cache_idle_cheap_locked(
 	struct vm_object *object)
 {
+	unsigned long irq;
 	unsigned refs;
 	int reserved;
-	int clean;
+	int dirty;
 
 	/* An object on a mount that unmount has closed is unmount's. */
 	reserved = vm_object_mount_reserved(object);
@@ -1478,9 +1522,66 @@ object_cache_idle_locked(
 	    refs != 1)
 		return 0;
 
+	/* A mapped object, or one holding a failure, is never destroyable. */
+	if (object->mapping_count != 0 || object->writeback_error != 0)
+		return 0;
+
+	/* A dirty page is found from the dirty index without a walk. */
+	irq = spin_lock_irqsave(&object->lock);
+
+	dirty = vm_object_has_dirty_pages_locked(object);
+
+	spin_unlock_irqrestore(&object->lock, irq);
+	if (dirty)
+		return 0;
+
+	/* Reports an object nothing visible in constant time still owns. */
+	return 1;
+}
+
+/*
+ * Tests, under the registry lock, whether a cache-only object is idle: only
+ * the registry holds it, and it has no mapping, operation, waiter, dirty or
+ * busy page, failure or transition, on a mount that is not being removed.
+ * Walks every page of the object, so it is for one named object, not for a
+ * scan of the registry.
+ */
+static int
+object_cache_idle_locked(
+	struct vm_object *object)
+{
+	int cheap;
+	int clean;
+
+	/* Applies the constant-time tests first. */
+	cheap = object_cache_idle_cheap_locked(object);
+	if (!cheap)
+		return 0;
+
 	/* Reports whether every page is clean and idle. */
 	clean = vm_object_can_destroy(object);
 	return clean;
+}
+
+/*
+ * Tells whether an eviction pass has already set the object aside.
+ */
+static int
+object_cache_rejected(
+	struct vm_object **rejected,
+	unsigned count,
+	const struct vm_object *object)
+{
+	unsigned index;
+
+	/* Looks for the object among the ones found busy. */
+	for (index = 0; index < count; index++) {
+		if (rejected[index] == object)
+			return 1;
+	}
+
+	/* Reports an object not yet set aside. */
+	return 0;
 }
 
 /*
