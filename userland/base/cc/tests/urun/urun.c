@@ -18,7 +18,10 @@
  * and the length l), exit, abort, malloc (a bump allocator over a static array), free (does nothing),
  * memcpy, memset, strlen, feraiseexcept (which drops the flags: the tree's software floating point calls it) and
  * __urun_tls_pointer, the helper of __m68k_read_tp (sys-m68k.s), which builds the block of thread-local storage from
- * the program's PT_TLS segment.
+ * the program's PT_TLS segment, and the nine atomic functions of 8 bytes (__atomic_load_8, __atomic_store_8,
+ * __atomic_exchange_8, __atomic_compare_exchange_8 and the five __atomic_fetch_*_8), which the compiler calls for an
+ * 8-byte atomic object because the 68030 and the 68040 have no instruction for one.  The program has one thread, so each is
+ * a plain read and write and the memory order is not looked at.
  * What it does not provide: stdio streams, a buffer that outlives one printf
  * call, errno, the floating-point conversions, a precision, or any other function.  An unknown conversion
  * is written as it stands, without taking an argument.
@@ -80,6 +83,9 @@
 #define URUN_TLS_BIAS 0x7000UL
 #define URUN_TLS_ALIGN_MAX 4096UL
 
+/* The bits of a 32-bit word of an 8-byte value, whatever the width of unsigned long. */
+#define URUN_WORD_MASK 0xffffffffUL
+
 /* How many bytes the heap of malloc holds. */
 #define URUN_HEAP_SIZE 1048576UL
 
@@ -121,6 +127,20 @@ struct urun_spec {
 };
 
 /*
+ * An 8-byte integer as two words of 32 bits, the high one first, which is the image of the integer in the memory of this
+ * big endian machine.
+ *
+ * Both the compiler's convention for this machine (a structure of two words is 8 bytes that are aligned to 2 and are passed in two
+ * words of the stack and returned in d0, the high word, and d1) and the way an 8-byte atomic function takes and gives its
+ * value agree, so a function that takes and returns this structure by value is called as the compiler calls it.  The words
+ * are 32 bits wide whatever the width of unsigned long, which is kept by masking.
+ */
+struct urun_pair {
+	unsigned long high;
+	unsigned long low;
+};
+
+/*
  * The storage malloc hands out.
  *
  * It is zero at the start of the process, is never returned to, and lives as long as the process.
@@ -138,6 +158,9 @@ long URUN_WRITE(int descriptor, const void *buffer, unsigned long count);
 void URUN_EXIT(int status);
 
 static unsigned long urun_read_big_endian(const unsigned char *bytes, unsigned count);
+static struct urun_pair urun_pair_make(unsigned long high, unsigned long low);
+static struct urun_pair urun_pair_add(struct urun_pair left, struct urun_pair right);
+static struct urun_pair urun_pair_sub(struct urun_pair left, struct urun_pair right);
 static void urun_out_flush(struct urun_out *out);
 static void urun_out_char(struct urun_out *out, int character);
 static void urun_out_pad(struct urun_out *out, int character, int count);
@@ -327,6 +350,240 @@ URUN_NAME(strlen)(
 
 	/* Reports how many characters came before it. */
 	return length;
+}
+
+/*
+ * Makes an 8-byte value of two words, each cut to 32 bits.
+ */
+static struct urun_pair
+urun_pair_make(
+	unsigned long high,
+	unsigned long low)
+{
+	struct urun_pair value;
+
+	/* Keeps the low 32 bits of each word. */
+	value.high = high & URUN_WORD_MASK;
+	value.low = low & URUN_WORD_MASK;
+	return value;
+}
+
+/*
+ * Adds two 8-byte values, wrapping at 64 bits.
+ */
+static struct urun_pair
+urun_pair_add(
+	struct urun_pair left,
+	struct urun_pair right)
+{
+	unsigned long low;
+	unsigned long carry;
+
+	/* The low words first; the sum is smaller than a word of it when the addition carried. */
+	low = (left.low + right.low) & URUN_WORD_MASK;
+	carry = 0UL;
+	if (low < (left.low & URUN_WORD_MASK))
+		carry = 1UL;
+
+	return urun_pair_make(left.high + right.high + carry, low);
+}
+
+/*
+ * Subtracts an 8-byte value from another, wrapping at 64 bits.
+ */
+static struct urun_pair
+urun_pair_sub(
+	struct urun_pair left,
+	struct urun_pair right)
+{
+	unsigned long low;
+	unsigned long borrow;
+
+	/* The low words first; the difference borrows when the first is the smaller. */
+	borrow = 0UL;
+	if ((left.low & URUN_WORD_MASK) < (right.low & URUN_WORD_MASK))
+		borrow = 1UL;
+
+	low = (left.low - right.low) & URUN_WORD_MASK;
+	return urun_pair_make(left.high - right.high - borrow, low);
+}
+
+/*
+ * Reads an 8-byte atomic object.  The memory order is not looked at: the program has one thread.
+ */
+struct urun_pair
+URUN_NAME(__atomic_load_8)(
+	const struct urun_pair *object,
+	int order)
+{
+	/* A plain read. */
+	(void)order;
+	return urun_pair_make(object->high, object->low);
+}
+
+/*
+ * Writes an 8-byte atomic object.
+ */
+void
+URUN_NAME(__atomic_store_8)(
+	struct urun_pair *object,
+	struct urun_pair value,
+	int order)
+{
+	/* A plain write. */
+	(void)order;
+	object->high = value.high & URUN_WORD_MASK;
+	object->low = value.low & URUN_WORD_MASK;
+}
+
+/*
+ * Writes an 8-byte atomic object and returns the value it held.
+ */
+struct urun_pair
+URUN_NAME(__atomic_exchange_8)(
+	struct urun_pair *object,
+	struct urun_pair value,
+	int order)
+{
+	struct urun_pair old;
+
+	/* Reads the old value, then writes the new one. */
+	(void)order;
+	old = urun_pair_make(object->high, object->low);
+	object->high = value.high & URUN_WORD_MASK;
+	object->low = value.low & URUN_WORD_MASK;
+	return old;
+}
+
+/*
+ * Writes the desired value when the object holds the expected value; otherwise writes the object's value where the expected
+ * value was.
+ *
+ * Returns 1 for an exchange that was done and 0 for one that was not.
+ */
+unsigned char
+URUN_NAME(__atomic_compare_exchange_8)(
+	struct urun_pair *object,
+	struct urun_pair *expected,
+	struct urun_pair desired,
+	int success,
+	int failure)
+{
+	/* The two orders are not looked at. */
+	(void)success;
+	(void)failure;
+
+	/* A different value is reported by writing it back to the expected place. */
+	if ((object->high & URUN_WORD_MASK) != (expected->high & URUN_WORD_MASK) ||
+	    (object->low & URUN_WORD_MASK) != (expected->low & URUN_WORD_MASK)) {
+		expected->high = object->high & URUN_WORD_MASK;
+		expected->low = object->low & URUN_WORD_MASK;
+		return 0;
+	}
+
+	/* An equal one is replaced. */
+	object->high = desired.high & URUN_WORD_MASK;
+	object->low = desired.low & URUN_WORD_MASK;
+	return 1;
+}
+
+/*
+ * Adds a value to an 8-byte atomic object and returns the value it held.
+ */
+struct urun_pair
+URUN_NAME(__atomic_fetch_add_8)(
+	struct urun_pair *object,
+	struct urun_pair value,
+	int order)
+{
+	struct urun_pair old;
+	struct urun_pair result;
+
+	/* The new value is the sum, and the old one is the result. */
+	(void)order;
+	old = urun_pair_make(object->high, object->low);
+	result = urun_pair_add(old, value);
+	object->high = result.high;
+	object->low = result.low;
+	return old;
+}
+
+/*
+ * Subtracts a value from an 8-byte atomic object and returns the value it held.
+ */
+struct urun_pair
+URUN_NAME(__atomic_fetch_sub_8)(
+	struct urun_pair *object,
+	struct urun_pair value,
+	int order)
+{
+	struct urun_pair old;
+	struct urun_pair result;
+
+	/* The new value is the difference, and the old one is the result. */
+	(void)order;
+	old = urun_pair_make(object->high, object->low);
+	result = urun_pair_sub(old, value);
+	object->high = result.high;
+	object->low = result.low;
+	return old;
+}
+
+/*
+ * Ands a value into an 8-byte atomic object and returns the value it held.
+ */
+struct urun_pair
+URUN_NAME(__atomic_fetch_and_8)(
+	struct urun_pair *object,
+	struct urun_pair value,
+	int order)
+{
+	struct urun_pair old;
+
+	/* Each word is anded with the word of the value. */
+	(void)order;
+	old = urun_pair_make(object->high, object->low);
+	object->high = old.high & value.high & URUN_WORD_MASK;
+	object->low = old.low & value.low & URUN_WORD_MASK;
+	return old;
+}
+
+/*
+ * Ors a value into an 8-byte atomic object and returns the value it held.
+ */
+struct urun_pair
+URUN_NAME(__atomic_fetch_or_8)(
+	struct urun_pair *object,
+	struct urun_pair value,
+	int order)
+{
+	struct urun_pair old;
+
+	/* Each word is ored with the word of the value. */
+	(void)order;
+	old = urun_pair_make(object->high, object->low);
+	object->high = (old.high | value.high) & URUN_WORD_MASK;
+	object->low = (old.low | value.low) & URUN_WORD_MASK;
+	return old;
+}
+
+/*
+ * Exclusive-ors a value into an 8-byte atomic object and returns the value it held.
+ */
+struct urun_pair
+URUN_NAME(__atomic_fetch_xor_8)(
+	struct urun_pair *object,
+	struct urun_pair value,
+	int order)
+{
+	struct urun_pair old;
+
+	/* Each word is exclusive-ored with the word of the value. */
+	(void)order;
+	old = urun_pair_make(object->high, object->low);
+	object->high = (old.high ^ value.high) & URUN_WORD_MASK;
+	object->low = (old.low ^ value.low) & URUN_WORD_MASK;
+	return old;
 }
 
 /*

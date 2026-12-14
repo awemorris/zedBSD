@@ -106,6 +106,88 @@ expect_text(
 	CHECK_U64(returned, strlen(text));
 }
 
+/* Checks that an 8-byte value is the two words. */
+static void
+expect_pair(
+	struct urun_pair value,
+	unsigned long high,
+	unsigned long low)
+{
+	CHECK_U64(value.high, high);
+	CHECK_U64(value.low, low);
+}
+
+/* The nine atomic functions of 8 bytes: each result and each new value is written out by hand. */
+static void
+test_atomic_8(void)
+{
+	struct urun_pair object;
+	struct urun_pair expected;
+	struct urun_pair value;
+	struct urun_pair old;
+	unsigned char done;
+
+	/* A store and a load are the value. */
+	urun___atomic_store_8(&object, urun_pair_make(0x12345678UL, 0x9abcdef0UL), 5);
+	expect_pair(urun___atomic_load_8(&object, 5), 0x12345678UL, 0x9abcdef0UL);
+
+	/* An exchange gives the old value and keeps the new one. */
+	old = urun___atomic_exchange_8(&object, urun_pair_make(1UL, 2UL), 0);
+	expect_pair(old, 0x12345678UL, 0x9abcdef0UL);
+	expect_pair(object, 1UL, 2UL);
+
+	/* An addition carries into the high word and wraps at 64 bits. */
+	urun___atomic_store_8(&object, urun_pair_make(0UL, 0xffffffffUL), 0);
+	old = urun___atomic_fetch_add_8(&object, urun_pair_make(0UL, 1UL), 0);
+	expect_pair(old, 0UL, 0xffffffffUL);
+	expect_pair(object, 1UL, 0UL);
+	urun___atomic_store_8(&object, urun_pair_make(0xffffffffUL, 0xffffffffUL), 0);
+	old = urun___atomic_fetch_add_8(&object, urun_pair_make(0UL, 1UL), 0);
+	expect_pair(old, 0xffffffffUL, 0xffffffffUL);
+	expect_pair(object, 0UL, 0UL);
+
+	/* A subtraction borrows from the high word and wraps at 64 bits. */
+	urun___atomic_store_8(&object, urun_pair_make(1UL, 0UL), 0);
+	old = urun___atomic_fetch_sub_8(&object, urun_pair_make(0UL, 1UL), 0);
+	expect_pair(old, 1UL, 0UL);
+	expect_pair(object, 0UL, 0xffffffffUL);
+	urun___atomic_store_8(&object, urun_pair_make(0UL, 0UL), 0);
+	urun___atomic_fetch_sub_8(&object, urun_pair_make(0UL, 1UL), 0);
+	expect_pair(object, 0xffffffffUL, 0xffffffffUL);
+
+	/* The bit operations work on each word. */
+	urun___atomic_store_8(&object, urun_pair_make(0xff00ff00UL, 0x0ff00ff0UL), 0);
+	old = urun___atomic_fetch_and_8(&object, urun_pair_make(0x0ff00ff0UL, 0xffff0000UL), 0);
+	expect_pair(old, 0xff00ff00UL, 0x0ff00ff0UL);
+	expect_pair(object, 0x0f000f00UL, 0x0ff00000UL);
+	old = urun___atomic_fetch_or_8(&object, urun_pair_make(0x000000ffUL, 0x0000000fUL), 0);
+	expect_pair(old, 0x0f000f00UL, 0x0ff00000UL);
+	expect_pair(object, 0x0f000fffUL, 0x0ff0000fUL);
+	old = urun___atomic_fetch_xor_8(&object, urun_pair_make(0xffffffffUL, 0x0000000fUL), 0);
+	expect_pair(old, 0x0f000fffUL, 0x0ff0000fUL);
+	expect_pair(object, 0xf0fff000UL, 0x0ff00000UL);
+
+	/* A compare-and-exchange of an equal value replaces it and says 1. */
+	urun___atomic_store_8(&object, urun_pair_make(7UL, 8UL), 0);
+	expected = urun_pair_make(7UL, 8UL);
+	value = urun_pair_make(9UL, 10UL);
+	done = urun___atomic_compare_exchange_8(&object, &expected, value, 5, 5);
+	CHECK_U64(done, 1);
+	expect_pair(object, 9UL, 10UL);
+	expect_pair(expected, 7UL, 8UL);
+
+	/* One of a different value, in either word, leaves the object, writes the object's value to the expected place and says 0. */
+	expected = urun_pair_make(7UL, 8UL);
+	done = urun___atomic_compare_exchange_8(&object, &expected, urun_pair_make(0UL, 0UL), 5, 5);
+	CHECK_U64(done, 0);
+	expect_pair(object, 9UL, 10UL);
+	expect_pair(expected, 9UL, 10UL);
+	expected = urun_pair_make(9UL, 11UL);
+	done = urun___atomic_compare_exchange_8(&object, &expected, urun_pair_make(0UL, 0UL), 5, 5);
+	CHECK_U64(done, 0);
+	expect_pair(expected, 9UL, 10UL);
+}
+
 /* The integer conversions: %d, %i, %u, %x, %X and the length l. */
 static void
 test_integers(void)
@@ -512,6 +594,7 @@ main(void)
 	test_memory_functions();
 	test_feraiseexcept();
 	test_tls_pointer();
+	test_atomic_8();
 	test_malloc();
 
 	/* Prints the summary line the test runner reads. */
