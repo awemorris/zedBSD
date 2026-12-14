@@ -32,7 +32,9 @@ static int iwifi_boot_finish(struct intel_wifi_boot *boot, int result, struct in
 static void iwifi_boot_release_files(struct intel_wifi_boot *boot);
 static int iwifi_boot_stop_and_release(struct intel_wifi_boot *boot);
 static int iwifi_boot_prepare_dma(struct intel_wifi_boot *boot);
-static int iwifi_boot_start_device(struct intel_wifi_boot *boot);
+static int iwifi_boot_start_device(struct intel_wifi_boot *boot, int enable_interrupts);
+static int iwifi_boot_top_reset_pass(struct intel_wifi_boot *boot, struct intel_wifi_protocol_nvm *nvm);
+static int iwifi_boot_settle(struct intel_wifi_boot *boot, uint64_t duration);
 static int iwifi_boot_wait_notification(struct intel_wifi_boot *boot, enum iwifi_boot_notification expected, uint64_t timeout);
 static int iwifi_boot_deadline(struct intel_wifi_boot *boot, uint64_t timeout, uint64_t *now, uint64_t *deadline);
 static int iwifi_boot_receive(struct intel_wifi_boot *boot, uint64_t deadline, struct intel_wifi_event *event, struct intel_wifi_protocol_message *message);
@@ -197,6 +199,14 @@ drv_intel_wifi_boot_run(
 	}
 
 	/*
+	 * Takes a TOP reset the firmware asked for, which ends in a stopped
+	 * device and a new epoch; a refusal has already been finished.
+	 */
+	result = iwifi_boot_top_reset_pass(boot, nvm);
+	if (result != INTEL_WIFI_BOOT_OK)
+		return result;
+
+	/*
 	 * Copies all first-pass DMA objects before hardware can observe them.
 	 */
 	result = iwifi_boot_prepare_dma(boot);
@@ -214,7 +224,7 @@ drv_intel_wifi_boot_run(
 	}
 
 	/* Starts the exact Gen3 transport. */
-	result = iwifi_boot_start_device(boot);
+	result = iwifi_boot_start_device(boot, 1);
 	if (result != INTEL_WIFI_BOOT_OK) {
 		result = iwifi_boot_finish(boot, result, nvm);
 		return result;
@@ -754,10 +764,14 @@ iwifi_boot_prepare_dma(
 	return INTEL_WIFI_BOOT_OK;
 }
 
-/* Starts one exact Gen3 firmware-loading transport. */
+/*
+ * Starts one exact Gen3 firmware-loading transport; the firmware's interrupts
+ * are enabled only when asked for.
+ */
 static int
 iwifi_boot_start_device(
-	struct intel_wifi_boot *boot)
+	struct intel_wifi_boot *boot,
+	int enable_interrupts)
 {
 	struct intel_wifi_mmio_boot mmio_boot;
 	const struct intel_wifi_firmware_image_id *image;
@@ -828,11 +842,15 @@ iwifi_boot_start_device(
 
 	/*
 	 * Enables the firmware's interrupts; the first RX credit waits for the
-	 * hardware-ALIVE cause.
+	 * hardware-ALIVE cause.  A TOP reset waits for its cause by polling
+	 * and keeps them off.
 	 */
-	result = drv_intel_wifi_trans_enable_interrupts(boot->trans, 0);
-	if (result != INTEL_WIFI_TRANS_OK)
-		return INTEL_WIFI_BOOT_TRANSPORT;
+	if (enable_interrupts) {
+		result = drv_intel_wifi_trans_enable_interrupts(boot->trans,
+								0);
+		if (result != INTEL_WIFI_TRANS_OK)
+			return INTEL_WIFI_BOOT_TRANSPORT;
+	}
 
 	/*
 	 * Publishes context and IML only after rings and interrupts are ready.
@@ -862,6 +880,147 @@ iwifi_boot_start_device(
 		return INTEL_WIFI_BOOT_MMIO;
 
 	/* Succeeded: the firmware boots. */
+	return INTEL_WIFI_BOOT_OK;
+}
+
+/*
+ * Takes the TOP reset the firmware asked for, when the run is an Sc one that
+ * was asked for it.
+ *
+ * Returns OK with the device stopped, the files still held and the epoch
+ * advanced when the pass was taken, or with nothing done when none was asked
+ * for; any other result has been finished already (files released, device
+ * stopped or the stop left to the retry).
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans-gen2.c
+ * (iwl_trans_pcie_gen2_start_fw, the TOP reset of its first start).
+ * Linux does not stop the device between the reset and the second start:
+ * it builds no new context information and wakes the hardware again.  This
+ * driver binds its interrupt and rings to an epoch, so it goes through the
+ * checked stop (interrupt drain, reset, bus master off, DMA returned) and
+ * through the whole start a second time with a new generation.
+ */
+static int
+iwifi_boot_top_reset_pass(
+	struct intel_wifi_boot *boot,
+	struct intel_wifi_protocol_nvm *nvm)
+{
+	struct intel_wifi_transport *transport;
+	uint8_t state;
+	int wait_result;
+	int stop_result;
+	int result;
+
+	/* Takes the mark once, for whichever family the run is. */
+	if (boot->top_reset_pending == 0U)
+		return INTEL_WIFI_BOOT_OK;
+	boot->top_reset_pending = 0U;
+
+	/* Only the Sc family has a TOP reset to take. */
+	if (boot->device->family != INTEL_WIFI_FAMILY_SC)
+		return INTEL_WIFI_BOOT_OK;
+
+	/* Copies the DMA objects of the pass, with the TOP reset flag set. */
+	result = iwifi_boot_prepare_dma(boot);
+	if (result == INTEL_WIFI_BOOT_OK &&
+	    drv_intel_wifi_dma_scratch_top_reset(&boot->dma, 1) != 0) {
+		result = INTEL_WIFI_BOOT_DMA;
+	}
+	if (result != INTEL_WIFI_BOOT_OK) {
+		result = iwifi_boot_finish(boot, result, nvm);
+		return result;
+	}
+
+	/* Opens the controller's receive path for the epoch of the pass. */
+	result = boot->ops->receive_epoch_begin(boot->argument,
+						boot->generation);
+	if (result != 0) {
+		result = iwifi_boot_finish(boot, INTEL_WIFI_BOOT_IO, nvm);
+		return result;
+	}
+
+	/* Starts the transport and the firmware with the interrupts off. */
+	result = iwifi_boot_start_device(boot, 0);
+	if (result != INTEL_WIFI_BOOT_OK) {
+		result = iwifi_boot_finish(boot, result, nvm);
+		return result;
+	}
+
+	/* Waits for the reset to be done and for the state it ended in. */
+	state = 0U;
+	transport = drv_intel_wifi_trans_gen2_of(boot->trans);
+	wait_result = drv_intel_wifi_trans_gen2_wait_reset_done(
+		transport, INTEL_WIFI_BOOT_TOP_RESET_TIMEOUT_US, &state);
+	boot->top_reset_state = state;
+	kern_logf("intel-wifi: TOP reset result=%d state=%u\n", wait_result,
+		   (unsigned)state);
+
+	/*
+	 * A reset that did not end in the TOP-ready state is refused; the
+	 * finish stops the device.
+	 */
+	if (wait_result != INTEL_WIFI_TRANS_OK ||
+	    state != INTEL_WIFI_TRANSPORT_IPC_RESET_TOP_READY) {
+		result = iwifi_boot_finish(boot, INTEL_WIFI_BOOT_TOP_RESET,
+					   nvm);
+		return result;
+	}
+
+	/*
+	 * Stops the device and returns its DMA; the firmware files stay held
+	 * for the start that follows.
+	 */
+	stop_result = iwifi_boot_stop_and_release(boot);
+	if (stop_result != INTEL_WIFI_BOOT_OK) {
+		/* Reports the stop, which the retry repeats. */
+		iwifi_boot_release_files(boot);
+		boot->last_error = (uint8_t)stop_result;
+		if (stop_result != INTEL_WIFI_BOOT_STOP_REQUIRED)
+			boot->state = INTEL_WIFI_BOOT_STATE_IDLE;
+		return stop_result;
+	}
+
+	/* Lets the hardware settle after the reset. */
+	result = iwifi_boot_settle(boot, INTEL_WIFI_BOOT_TOP_RESET_SETTLE_US);
+	if (result != INTEL_WIFI_BOOT_OK) {
+		result = iwifi_boot_finish(boot, result, nvm);
+		return result;
+	}
+
+	/*
+	 * Advances to the epoch of the real start; the run prepares its DMA,
+	 * opens the receive path and starts the device as any run does.
+	 */
+	iwifi_boot_generation_advance(boot);
+
+	/* Succeeded: the run goes on with the device stopped. */
+	return INTEL_WIFI_BOOT_OK;
+}
+
+/* Waits a duration on the controller's clock. */
+static int
+iwifi_boot_settle(
+	struct intel_wifi_boot *boot,
+	uint64_t duration)
+{
+	uint64_t now;
+	uint64_t deadline;
+	int result;
+
+	/* Fixes the end of the wait. */
+	result = iwifi_boot_deadline(boot, duration, &now, &deadline);
+	if (result != INTEL_WIFI_BOOT_OK)
+		return result;
+
+	/* Reads the clock until the end. */
+	while (now < deadline) {
+		result = boot->ops->clock_us(boot->argument, &now);
+		if (result != 0)
+			return INTEL_WIFI_BOOT_IO;
+	}
+
+	/* Succeeded. */
 	return INTEL_WIFI_BOOT_OK;
 }
 
