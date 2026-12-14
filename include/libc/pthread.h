@@ -28,6 +28,8 @@ extern "C" {
 #define PTHREAD_MUTEX_NORMAL 0
 #define PTHREAD_MUTEX_RECURSIVE 1
 #define PTHREAD_MUTEX_ERRORCHECK 2
+/* The type pthread_mutexattr_init() gives a mutex: the normal type. */
+#define PTHREAD_MUTEX_DEFAULT PTHREAD_MUTEX_NORMAL
 #define PTHREAD_MUTEX_STALLED 0
 #define PTHREAD_MUTEX_ROBUST 1
 #define PTHREAD_PROCESS_PRIVATE 0
@@ -39,6 +41,11 @@ extern "C" {
 #define PTHREAD_CANCEL_ASYNCHRONOUS 1
 #define PTHREAD_STACK_MIN 65536U
 #define PTHREAD_BARRIER_SERIAL_THREAD (-1)
+/*
+ * A pthread_t that names no thread.  A thread is named by its kernel thread
+ * identifier, and the kernel gives a user thread an identifier of 1 or more.
+ */
+#define PTHREAD_NULL ((pthread_t)0)
 
 /*
  * The thread types themselves (pthread_t, pthread_mutex_t and the rest) are
@@ -68,6 +75,7 @@ int pthread_mutex_init(pthread_mutex_t *,const pthread_mutexattr_t *); int pthre
 int pthread_mutexattr_init(pthread_mutexattr_t *); int pthread_mutexattr_destroy(pthread_mutexattr_t *);
 int pthread_mutexattr_gettype(const pthread_mutexattr_t *,int *);
 int pthread_mutexattr_settype(pthread_mutexattr_t *,int); int pthread_mutexattr_setpshared(pthread_mutexattr_t *,int);
+int pthread_mutexattr_getpshared(const pthread_mutexattr_t *,int *);
 int pthread_mutexattr_getrobust(const pthread_mutexattr_t *,int *);
 int pthread_mutexattr_setrobust(pthread_mutexattr_t *,int);
 int pthread_mutex_consistent(pthread_mutex_t *);
@@ -77,6 +85,7 @@ int pthread_mutex_clocklock(pthread_mutex_t *mutex, clockid_t clock,
 int pthread_cond_init(pthread_cond_t *,const pthread_condattr_t *); int pthread_cond_destroy(pthread_cond_t *);
 int pthread_condattr_init(pthread_condattr_t *); int pthread_condattr_destroy(pthread_condattr_t *);
 int pthread_condattr_setpshared(pthread_condattr_t *,int);
+int pthread_condattr_getpshared(const pthread_condattr_t *,int *);
 int pthread_condattr_setclock(pthread_condattr_t *,clockid_t); int pthread_condattr_getclock(const pthread_condattr_t *,clockid_t *);
 int pthread_cond_wait(pthread_cond_t *,pthread_mutex_t *); int pthread_cond_timedwait(pthread_cond_t *,pthread_mutex_t *,const struct timespec *);
 int pthread_cond_clockwait(pthread_cond_t *condition, pthread_mutex_t *mutex,
@@ -92,10 +101,12 @@ int pthread_rwlock_clockwrlock(pthread_rwlock_t *lock, clockid_t clock,
 	const struct timespec *abstime);
 int pthread_rwlockattr_init(pthread_rwlockattr_t *); int pthread_rwlockattr_destroy(pthread_rwlockattr_t *);
 int pthread_rwlockattr_setpshared(pthread_rwlockattr_t *,int);
+int pthread_rwlockattr_getpshared(const pthread_rwlockattr_t *,int *);
 int pthread_barrier_init(pthread_barrier_t *,const pthread_barrierattr_t *,unsigned);
 int pthread_barrier_destroy(pthread_barrier_t *); int pthread_barrier_wait(pthread_barrier_t *);
 int pthread_barrierattr_init(pthread_barrierattr_t *); int pthread_barrierattr_destroy(pthread_barrierattr_t *);
 int pthread_barrierattr_setpshared(pthread_barrierattr_t *,int);
+int pthread_barrierattr_getpshared(const pthread_barrierattr_t *,int *);
 int pthread_spin_init(pthread_spinlock_t *,int); int pthread_spin_destroy(pthread_spinlock_t *);
 int pthread_spin_lock(pthread_spinlock_t *); int pthread_spin_trylock(pthread_spinlock_t *);
 int pthread_spin_unlock(pthread_spinlock_t *);

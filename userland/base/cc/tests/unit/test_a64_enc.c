@@ -2912,6 +2912,57 @@ test_a64_enc_atomics_tls(void)
 }
 
 /*
+ * Checks that the thread-local sequences name the variable itself, not the section and an offset of it.
+ */
+static void
+test_a64_enc_tls_local_symbol(void)
+{
+	static const char text[] =
+		".section .tdata,\"awT\",%progbits\na: .word 1\nb: .word 2\n.text\n"
+		"\tadrp x0, :tlsgd:b\n\tadd x0, x0, :tlsgd_lo12:b\n"
+		"\tadrp x1, :gottprel:b\n\tldr x1, [x1, #:gottprel_lo12:b]\n"
+		"\tadd x1, x2, #:tprel_lo12_nc:b\n";
+	static const uint32_t types[] = { 513, 514, 541, 542, 551 };
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	unsigned index;
+	int status;
+
+	/* The text assembles. */
+	status = assemble_text(text, &obj, &diag);
+	check_count++;
+	if (status != 0 || diag.error_count != 0) {
+		check_fail(__FILE__, __LINE__, "the thread-local text did not assemble");
+		zc_obj_free(&obj);
+		return;
+	}
+
+	/* Every relocation names the symbol b with the addend 0. */
+	section = text_section(&obj);
+	check_count++;
+	if (section->relocs.count != 5) {
+		check_fail(__FILE__, __LINE__, "the thread-local text did not leave 5 relocations");
+		zc_obj_free(&obj);
+		return;
+	}
+	for (index = 0;
+	     index < 5;
+	     index++) {
+		reloc = zc_vec_at(&section->relocs, index);
+		symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+		check_count++;
+		if (reloc->type != types[index] || reloc->addend != 0 || strcmp(symbol->name, "b") != 0) {
+			sprintf(check_message, "relocation %u is type %lu addend %ld symbol [%.40s], expected type %lu addend 0 symbol [b]", index, (unsigned long)reloc->type, (long)reloc->addend, symbol->name, (unsigned long)types[index]);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
+	zc_obj_free(&obj);
+}
+
+/*
  * Checks the refusals: every text of the list of refused sentences is an error, and no sentence assembled with an error is also reported as a success.
  */
 static void
@@ -4227,6 +4278,7 @@ main(void)
 	test_a64_add_immediate_vectors();
 	test_a64_patch_field();
 	test_a64_enc_atomics_tls();
+	test_a64_enc_tls_local_symbol();
 	test_a64_enc_errors();
 	test_a64_enc_roundtrip_random();
 	test_a64_dec_known_words();

@@ -364,7 +364,7 @@ check_assembles(
 
 		/* A line that names a symbol or a label has a field the assembler leaves to the linker, so only its mnemonic is compared. */
 		exact = 1;
-		if (strstr(line, "sym_") != NULL || strstr(line, ".L") != NULL)
+		if (strstr(line, "sym_") != NULL || strstr(line, ".L") != NULL || strstr(line, "__m68k_read_tp") != NULL)
 			exact = 0;
 
 		/* A branch has the distance to its target as its operand in the decoder's text. */
@@ -860,6 +860,10 @@ test_emit_control(void)
 		"\tjsr\tsym_g+4",
 		"\tjsr\t(%a0)",
 		"\tjsr\t8(%a0)",
+		"\tjsr\t__m68k_read_tp",
+		"\tadda.l\t#sym_d@TLSLE, %a1",
+		"\tadda.l\t#sym_d@TLSLE+4, %a1",
+		"\tadda.l\t#sym_d@TLSLE-4, %a1",
 		"\tbsr.l\tsym_g",
 		"\tlink.w\t%a6, #-8",
 		"\tlink.w\t%a6, #0",
@@ -913,6 +917,16 @@ test_emit_control(void)
 	inst->op[0] = mem(M68K_A0, 8, 4);
 	inst->op[1] = imm(0);
 	inst->op[2] = imm(0);
+
+	/* The call that reads the thread pointer names a function no symbol stands for: a memory operand of no symbol and the local-exec kind; the offset of a thread-local symbol is an immediate with the modifier before the addend. */
+	inst = cg_append(block, M68K_JSR, 3, NULL);
+	inst->op[0] = mem(CG_REG_NONE, 0, 4);
+	inst->op[0].u.mem.ref = CG_REF_TLS_LE;
+	inst->op[1] = imm(0);
+	inst->op[2] = imm(0);
+	add2(block, M68K_ADD, cg_opd_sym(fx.data_symbol + 1, 0, CG_REF_TLS_LE), reg4(M68K_A1));
+	add2(block, M68K_ADD, cg_opd_sym(fx.data_symbol + 1, 4, CG_REF_TLS_LE), reg4(M68K_A1));
+	add2(block, M68K_ADD, cg_opd_sym(fx.data_symbol + 1, -4, CG_REF_TLS_LE), reg4(M68K_A1));
 	add1(block, M68K_BSR, cg_opd_sym(fx.call_symbol + 1, 0, CG_REF_CALL));
 
 	/* The frame: the word form up to 32 KiB, the long form beyond. */
@@ -1419,6 +1433,21 @@ test_emit_compiled_functions(void)
 		"}",
 		NULL
 	};
+	static const char *const tls_ir[] = {
+		"object $t size 16 align 4 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t+8",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const tls_required[] = {
+		"\tjsr\t__m68k_read_tp\n",
+		"\tadda.l\t#t@TLSLE+8, %a",
+		NULL
+	};
 	static const char *const call_required[] = {
 		"\tjsr\tsym_g\n",
 		"\tmovem.l\t%d2, -4(%a6)\n",
@@ -1532,6 +1561,7 @@ test_emit_compiled_functions(void)
 	/* A leaf needs no frame beyond its slots, and a function that calls saves what it keeps across the call. */
 	check_compiled("leaf", leaf_ir, 1, 0, NULL);
 	check_compiled("call", call_ir, 1, 0, call_required);
+	check_compiled("thread-local", tls_ir, 0, 0, tls_required);
 	check_compiled("spill", spill_ir, 1, 0, spill_required);
 	check_compiled("alloca", alloca_ir, 1, 0, alloca_required);
 	check_compiled("struct result", struct_ir, 1, 0, NULL);

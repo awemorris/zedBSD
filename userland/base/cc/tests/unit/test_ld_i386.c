@@ -1090,6 +1090,274 @@ test_assembled_sequences(void)
 	remove(assembly);
 }
 
+/* Runs a shell command and keeps what it prints (stdout and stderr) as a text; returns its exit status, or -1 when it cannot be run. */
+static int
+run_capture(
+	const char *command,
+	char *output,
+	size_t size)
+{
+	FILE *pipe;
+	size_t length;
+	int status;
+
+	/* The command's output, as much as fits. */
+	pipe = popen(command, "r");
+	CHECK(pipe != NULL);
+	if (pipe == NULL)
+		return -1;
+
+	length = fread(output, 1, size - 1U, pipe);
+	output[length] = 0;
+	status = pclose(pipe);
+	if (status == -1)
+		return -1;
+
+	return (status >> 8) & 0xff;
+}
+
+/*
+ * Reads the relocation lines of an elfdump listing one after the other and counts the general-dynamic ones: each
+ * R_386_TLS_GD must be followed at once by an R_386_PLT32 against the undefined ___tls_get_addr, 5 bytes on (the
+ * call's field follows the 4-byte field of the lea), because the linker's rewriting of the sequence takes the call's
+ * relocation from there.  Returns the number of pairs, or -1 when a general-dynamic relocation has no such partner.
+ */
+static int
+count_general_dynamic_pairs(
+	const char *listing)
+{
+	char line[256];
+	char type[64];
+	char name[64];
+	const char *cursor;
+	const char *end;
+	size_t length;
+	unsigned long offset;
+	unsigned long gd_offset;
+	int expecting;
+	int pairs;
+
+	pairs = 0;
+	expecting = 0;
+	gd_offset = 0;
+	cursor = listing;
+	while (*cursor != 0) {
+		end = strchr(cursor, '\n');
+		length = end != NULL ? (size_t)(end - cursor) : strlen(cursor);
+		if (length >= sizeof(line))
+			length = sizeof(line) - 1U;
+		memcpy(line, cursor, length);
+		line[length] = 0;
+		cursor += length;
+		if (*cursor == '\n')
+			cursor++;
+
+		/* Only the relocation lines: "reloc SECTION offset=0xN type=NAME(NUMBER) symbol="NAME"". */
+		if (strncmp(line, "reloc ", 6) != 0)
+			continue;
+
+		offset = 0;
+		type[0] = 0;
+		name[0] = 0;
+		if (sscanf(strstr(line, "offset="), "offset=0x%lx type=%63[^(]", &offset, type) != 2)
+			continue;
+		if (strstr(line, "symbol=\"") != NULL)
+			sscanf(strstr(line, "symbol=\""), "symbol=\"%63[^\"]", name);
+
+		/* The partner of a general-dynamic relocation is the next one. */
+		if (expecting) {
+			if (strcmp(type, "R_386_PLT32") != 0 || strcmp(name, "___tls_get_addr") != 0 || offset != gd_offset + 5UL)
+				return -1;
+			pairs++;
+			expecting = 0;
+			continue;
+		}
+
+		if (strcmp(type, "R_386_TLS_GD") == 0) {
+			gd_offset = offset;
+			expecting = 1;
+		}
+	}
+
+	if (expecting)
+		return -1;
+
+	return pairs;
+}
+
+/* Finds the offset of the first relocation of the type against the symbol in an elfdump listing, or -1. */
+static long
+find_listed_relocation(
+	const char *listing,
+	const char *type_name,
+	const char *symbol)
+{
+	char wanted[160];
+	const char *cursor;
+	const char *line_end;
+	const char *at;
+	unsigned long offset;
+
+	sprintf(wanted, "type=%s(", type_name);
+	cursor = listing;
+	while (*cursor != 0) {
+		line_end = strchr(cursor, '\n');
+		if (line_end == NULL)
+			line_end = cursor + strlen(cursor);
+
+		/* The line is a relocation of the type, against the symbol named. */
+		if (strncmp(cursor, "reloc ", 6) == 0) {
+			at = strstr(cursor, wanted);
+			if (at != NULL && at < line_end) {
+				sprintf(wanted, "symbol=\"%s\"", symbol);
+				if (strstr(cursor, wanted) != NULL && strstr(cursor, wanted) < line_end) {
+					at = strstr(cursor, "offset=0x");
+					offset = 0;
+					sscanf(at, "offset=0x%lx", &offset);
+					return (long)offset;
+				}
+
+				sprintf(wanted, "type=%s(", type_name);
+			}
+		}
+
+		cursor = line_end;
+		if (*cursor == '\n')
+			cursor++;
+	}
+
+	return -1;
+}
+
+/* Tells whether the bytes hold the pattern anywhere. */
+static int
+contains_bytes(
+	const unsigned char *bytes,
+	size_t length,
+	const unsigned char *pattern,
+	size_t pattern_length)
+{
+	size_t position;
+
+	for (position = 0;
+	     position + pattern_length <= length;
+	     position++) {
+		if (memcmp(bytes + position, pattern, pattern_length) == 0)
+			return 1;
+	}
+
+	return 0;
+}
+
+/*
+ * The compiler's own general-dynamic sequences, from C source through the whole tool chain: the object of position-independent
+ * code makes each access a pair of relocations the linker reads (R_386_TLS_GD, then the PLT32 of the undefined
+ * ___tls_get_addr 5 bytes on), a static link rewrites the pair to local-exec, a link of a shared object gives each symbol a
+ * pair of words in the table with R_386_TLS_DTPMOD32 and R_386_TLS_DTPOFF32 and the function a PLT slot, and an object made
+ * for an executable has no general-dynamic relocation at all.
+ *
+ * The expected bytes: the template is a (4 bytes, .tdata) and b (16 bytes, .tbss), 20 bytes, so the thread pointer is 20
+ * bytes past its start, a is at -20 and b at -16; the rewritten sequence is movl %gs:0, %eax (65 a1 00 00 00 00) and subl
+ * $distance, %eax (81 e8 imm32): 0x14 for a, and 0x10 for b with the offset 8 into the object added after it (83 c0 08).
+ */
+static void
+test_compiled_general_dynamic(void)
+{
+	static const unsigned char rewritten_a[12] = {
+		0x65, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x81, 0xe8, 0x14, 0x00, 0x00, 0x00
+	};
+	static const unsigned char rewritten_b[15] = {
+		0x65, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x81, 0xe8, 0x10, 0x00, 0x00, 0x00, 0x83, 0xc0, 0x08
+	};
+	static const char source[] =
+		"_Thread_local int a = 3;\n_Thread_local int b[4];\n"
+		"int get(void) { return a; }\nint *getb(void) { return &b[2]; }\n";
+	const char *binary;
+	char source_path[256];
+	char object[256];
+	char executable_object[256];
+	char output[256];
+	char command[2048];
+	char listing[16384];
+	struct output_facts *facts;
+	long dtpmod;
+	long dtpoff;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+	sprintf(command, "%s/elfdump", binary);
+	if (access(command, X_OK) != 0) {
+		printf("SKIP test_compiled_general_dynamic: elfdump is not built\n");
+		return;
+	}
+
+	file_path(source_path, sizeof(source_path), "gd.c");
+	file_path(object, sizeof(object), "gd.o");
+	file_path(executable_object, sizeof(executable_object), "gd-exec.o");
+	file_path(output, sizeof(output), "gd.out");
+	CHECK_I64(zc_file_write(source_path, source, strlen(source), 0644), 0);
+
+	/* The object of position-independent code: two accesses, two pairs, and no other thread-local model. */
+	sprintf(command, "'%s/cc' --target i386 --sysroot /nonexistent -std=c17 -c -fPIC '%s' -o '%s' 2>&1 && '%s/elfdump' -r '%s' 2>&1", binary, source_path, object, binary, object);
+	status = run_capture(command, listing, sizeof(listing));
+	CHECK_I64(status, 0);
+	CHECK_I64(count_general_dynamic_pairs(listing), 2);
+	CHECK(strstr(listing, "R_386_TLS_LE") == NULL);
+	CHECK(strstr(listing, "R_386_TLS_IE") == NULL);
+
+	/* A static link rewrites each pair to local-exec. */
+	sprintf(command, "'%s/ld' -m elf_i386 -static -e get -o '%s' '%s' 2>&1", binary, output, object);
+	status = run_capture(command, listing, sizeof(listing));
+	CHECK_I64(status, 0);
+	facts = zc_xmalloc(sizeof(*facts));
+	facts->length = read_file(output, facts->bytes);
+	CHECK(facts->length > TEXT_OFFSET + 96U);
+	if (facts->length > TEXT_OFFSET + 96U) {
+		CHECK(contains_bytes(facts->bytes + TEXT_OFFSET, 96U, rewritten_a, sizeof(rewritten_a)));
+		CHECK(contains_bytes(facts->bytes + TEXT_OFFSET, 96U, rewritten_b, sizeof(rewritten_b)));
+	}
+	free(facts);
+	remove(output);
+
+	/* A link of a shared object: each symbol's pair of words is filled by the dynamic linker, and the lookup function is called through the PLT. */
+	sprintf(command, "'%s/ld' -m elf_i386 -shared -o '%s' '%s' 2>&1 && '%s/elfdump' -r '%s' 2>&1", binary, output, object, binary, output);
+	status = run_capture(command, listing, sizeof(listing));
+	CHECK_I64(status, 0);
+	dtpmod = find_listed_relocation(listing, "R_386_TLS_DTPMOD32", "a");
+	dtpoff = find_listed_relocation(listing, "R_386_TLS_DTPOFF32", "a");
+	CHECK(dtpmod > 0);
+	CHECK_I64(dtpoff, dtpmod + 4);
+	dtpmod = find_listed_relocation(listing, "R_386_TLS_DTPMOD32", "b");
+	dtpoff = find_listed_relocation(listing, "R_386_TLS_DTPOFF32", "b");
+	CHECK(dtpmod > 0);
+	CHECK_I64(dtpoff, dtpmod + 4);
+	CHECK(find_listed_relocation(listing, "R_386_JUMP_SLOT", "___tls_get_addr") > 0);
+	remove(output);
+
+	/* An object made for an executable has the offsets as constants and no lookup. */
+	sprintf(command, "'%s/cc' --target i386 --sysroot /nonexistent -std=c17 -c '%s' -o '%s' 2>&1 && '%s/elfdump' -r '%s' 2>&1", binary, source_path, executable_object, binary, executable_object);
+	status = run_capture(command, listing, sizeof(listing));
+	CHECK_I64(status, 0);
+	CHECK(strstr(listing, "R_386_TLS_GD") == NULL);
+	CHECK(strstr(listing, "___tls_get_addr") == NULL);
+	CHECK(find_listed_relocation(listing, "R_386_TLS_LE", "a") >= 0);
+
+	/* Code for a shared object that is not position independent cannot name the pairs: it is refused, and no object is left. */
+	sprintf(command, "'%s/cc' --target i386 --sysroot /nonexistent -std=c17 -c -shared -fno-pic '%s' -o '%s' 2>&1", binary, source_path, executable_object);
+	remove(executable_object);
+	status = run_capture(command, listing, sizeof(listing));
+	CHECK(strstr(listing, "needs position-independent code") != NULL);
+	CHECK(access(executable_object, F_OK) != 0);
+
+	remove(object);
+	remove(executable_object);
+	remove(source_path);
+}
+
 /*
  * Links a program with the library of the platform, as the real programs are linked.
  *
@@ -1210,6 +1478,7 @@ main(void)
 	test_dynamic_types_refused();
 	test_none_uses_nothing();
 	test_assembled_sequences();
+	test_compiled_general_dynamic();
 	test_hello_link();
 
 	/* Prints the summary line the test runner reads. */

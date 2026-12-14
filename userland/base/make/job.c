@@ -139,7 +139,7 @@ static void job_end(struct job *job);
 static void inherit_server(const char *inherited);
 static void create_server(void);
 static void wait_for_token(void);
-static void reap(int block);
+static size_t reap(int block);
 static size_t children_running(void);
 static void children_lost(const char *reason);
 static void child_ended(pid_t child, int raw_status);
@@ -289,8 +289,8 @@ job_wait(
 	}
 
 	/* The end of a child, then any others that ended with it. */
-	reap(1);
-	reap(0);
+	(void)reap(1);
+	(void)reap(0);
 }
 
 /* Returns the number of recipes that are running. */
@@ -726,7 +726,8 @@ create_server(
  * Waits for a token from the jobserver or for the end of a child.  The
  * read is on a copy of the pipe's descriptor that the end of a child
  * closes, so that a child that ends before or during the read cannot
- * leave make waiting on a pipe that no one fills.
+ * leave make waiting on a pipe that no one fills.  A child that ended
+ * before the copy was made is taken without a read.
  */
 static void
 wait_for_token(
@@ -737,6 +738,7 @@ wait_for_token(
 	sigset_t block;
 	sigset_t saved;
 	ssize_t count;
+	size_t taken;
 	char token;
 	int descriptor;
 	int copy;
@@ -765,18 +767,22 @@ wait_for_token(
 		sigaction(SIGCHLD, &previous, NULL);
 
 		/* The end of a child, then any others that ended with it. */
-		reap(1);
-		reap(0);
+		(void)reap(1);
+		(void)reap(0);
 		return;
 	}
 
-	/* A child that ended before the copy was made is taken now. */
-	reap(0);
+	/*
+	 * A child that ended before the copy was made is taken now.  Its end
+	 * does not wake a read, and its recipe's slot may be free for the walk,
+	 * so after taking one make goes back to the walk without a read.
+	 */
+	taken = reap(0);
 
 	/* Reads a token, or returns at the end of a child. */
 	count = -1;
 	descriptor = token_descriptor;
-	if (descriptor >= 0)
+	if (descriptor >= 0 && taken == 0)
 		count = read(descriptor, &token, 1);
 
 	/* Closes the copy, unless the signal has closed it. */
@@ -795,22 +801,24 @@ wait_for_token(
 		spare_tokens++;
 
 	/* Takes any child that ended. */
-	reap(0);
+	(void)reap(0);
 }
 
 /*
  * Takes the ends of children: one, waiting for it (block), or all that
- * ended.  With block it returns only after taking a child.  A wait that
- * fails while a recipe's child runs stops make: the walk would otherwise
- * ask again at once, for ever, for an end that does not come.
+ * ended.  With block it returns only after taking a child.  Returns the
+ * number of children taken.  A wait that fails while a recipe's child
+ * runs stops make: the walk would otherwise ask again at once, for ever,
+ * for an end that does not come.
  */
-static void
+static size_t
 reap(
 	int block)
 {
 	struct timespec delay;
 	pid_t child;
 	size_t running;
+	size_t taken;
 	int raw_status;
 	int options;
 	int error;
@@ -823,6 +831,7 @@ reap(
 
 	/* Takes each child that ended; only one when waiting. */
 	failures = 0;
+	taken = 0;
 	for (;;) {
 		/* Takes, or waits for, the end of any child, keeping why a wait failed. */
 		child = waitpid((pid_t)-1, &raw_status, options);
@@ -836,7 +845,7 @@ reap(
 
 		/* Without block, no other child has ended yet. */
 		if (child == 0 && !block)
-			return;
+			return taken;
 
 		/*
 		 * No child is left: the end of the walk's children, unless one
@@ -852,7 +861,7 @@ reap(
 				children_lost(strerror(error));
 
 			/* Every child of the walk has been taken. */
-			return;
+			return taken;
 		}
 
 		/* Any other failure, which may pass, is tried again after a pause, a few times. */
@@ -873,8 +882,9 @@ reap(
 		/* Moves the child's job on. */
 		failures = 0;
 		child_ended(child, raw_status);
+		taken++;
 		if (block)
-			return;
+			return taken;
 	}
 }
 
