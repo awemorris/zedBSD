@@ -14,6 +14,7 @@
 #include <drivers/usb/usb-storage-scsi.h>
 #include <drivers/usb/usb-storage-removal.h>
 #include <drivers/usb/usb-storage-media.h>
+#include <drivers/usb/usb-storage-sched.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
 #include <kern/disk.h>
@@ -24,6 +25,7 @@
 #include <kern/lock.h>
 #include <kern/sched.h>
 #include <kern/clock.h>
+#include <kern/waitq.h>
 #include <kern/thread.h>
 #include "kern/klog.h"
 #include "kern/kmem.h"
@@ -121,6 +123,16 @@ struct usb_storage {
 	struct disk *disk;
 	struct mutex lock;
 	struct mutex control_lock;
+	/*
+	 * Orders the commands waiting for lock: reads go before writes.
+	 * sched_lock guards the counters, and sched_wait is where a write
+	 * sleeps while a read waits.  See storage_sched_enter().
+	 */
+	struct spinlock sched_lock;
+	struct wait_queue sched_wait;
+	unsigned reads_waiting;
+	unsigned writes_waiting;
+	unsigned reads_in_row;
 	struct thread *control_worker;
 	volatile unsigned control_ready;
 	volatile unsigned control_stopping;
@@ -209,6 +221,8 @@ static void scsi_configure_flush_policy(struct usb_storage *storage);
 static int scsi_probe(struct usb_storage *storage, int *medium_absent);
 static int storage_probe_luns(struct usb_storage *storage, int *medium_absent);
 static int storage_submit(struct disk *disk, struct bio *bio);
+static void storage_sched_enter(struct usb_storage *storage, int is_read);
+static void storage_sched_granted(struct usb_storage *storage, int is_read);
 static void storage_trace_note(struct usb_storage *storage, const struct drv_usb_urb *urb);
 static void storage_trace_report(struct usb_storage *storage, uint8_t opcode, const struct bio *bio, int error);
 static unsigned long storage_trace_us(uint64_t from, uint64_t to);
@@ -1561,6 +1575,82 @@ storage_probe_luns(
 	return 0;
 }
 
+/*
+ * Holds a write or a flush back while a read waits for the device, so that
+ * a read waits for the one command that is running and not for every write
+ * queued before it (see usb-storage-sched.h).  A read is counted as waiting
+ * and goes straight on to the command mutex.  A write sleeps here, up to
+ * the write wait limit, until no read waits, and so does not starve.
+ */
+static void
+storage_sched_enter(
+	struct usb_storage *storage,
+	int is_read)
+{
+	unsigned long irq;
+	uint64_t observed;
+	uint64_t started;
+	uint64_t deadline;
+	uint64_t waited_ms;
+
+	irq = spin_lock_irqsave(&storage->sched_lock);
+
+	/* A read only announces itself. */
+	if (is_read != 0) {
+		storage->reads_waiting++;
+		spin_unlock_irqrestore(&storage->sched_lock, irq);
+		return;
+	}
+
+	/* A write waits for the reads, within its limits. */
+	started = sched_ticks();
+	deadline = started + kern_ms_to_ticks(DRV_USB_STORAGE_WRITE_WAIT_MS);
+	storage->writes_waiting++;
+	for (;;) {
+		waited_ms = kern_ticks_to_ms(sched_ticks() - started);
+		if (drv_usb_storage_may_dispatch(0, storage->reads_waiting,
+						 waited_ms,
+						 storage->reads_in_row) != 0)
+			break;
+
+		/* Sleeps until a read gets the device or the limit passes. */
+		observed = waitq_sequence(&storage->sched_wait);
+		(void)waitq_sleep(&storage->sched_wait, &storage->sched_lock,
+				  observed, deadline, 0U);
+	}
+
+	/* This write goes; the count of reads that passed starts again. */
+	storage->writes_waiting--;
+	storage->reads_in_row = 0U;
+	spin_unlock_irqrestore(&storage->sched_lock, irq);
+}
+
+/*
+ * Notes that a read has the device and wakes the writes that wait, which
+ * check again whether they may go.  Only a read has anything to note.
+ */
+static void
+storage_sched_granted(
+	struct usb_storage *storage,
+	int is_read)
+{
+	unsigned long irq;
+
+	if (is_read == 0)
+		return;
+
+	irq = spin_lock_irqsave(&storage->sched_lock);
+
+	storage->reads_waiting--;
+
+	/* Counts the reads that went past while a write waited. */
+	if (storage->writes_waiting != 0U)
+		storage->reads_in_row++;
+	waitq_wake_all(&storage->sched_wait);
+
+	spin_unlock_irqrestore(&storage->sched_lock, irq);
+}
+
 /* Serves one block request against this device. */
 static int
 storage_submit(
@@ -1574,6 +1664,7 @@ storage_submit(
 	size_t actual = 0;
 	size_t expected = 0;
 	uint64_t arrived_ns;
+	int is_read;
 	int tracing;
 	int error;
 
@@ -1585,7 +1676,11 @@ storage_submit(
 	if (tracing)
 		arrived_ns = drv_usb_trace_now_ns();
 
+	/* Reads go before writes and flushes; see storage_sched_enter(). */
+	is_read = bio->b_op == BIO_READ;
+	storage_sched_enter(storage, is_read);
 	mutex_lock(&storage->lock);
+	storage_sched_granted(storage, is_read);
 
 	/* And when it got the device. */
 	kern_memset(&storage->trace, 0, sizeof(storage->trace));
@@ -2281,6 +2376,8 @@ storage_attach(
 	(void)mutex_init(&storage->lock, LOCK_RANK_DISK, "usb-storage");
 	(void)mutex_init(&storage->control_lock, LOCK_RANK_DEVICE,
 			 "usb-storage control");
+	spin_init(&storage->sched_lock, LOCK_RANK_DISK, "usb-storage sched");
+	waitq_init(&storage->sched_wait, "usb-storage sched");
 
 	/* Checks the operation status. */
 	error = storage_urbs_alloc(storage);
