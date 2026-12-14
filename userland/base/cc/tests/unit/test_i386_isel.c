@@ -7618,7 +7618,36 @@ test_lower_pic(void)
 		NULL
 	};
 
+	static const char *const folded_ir[] = {
+		"object $loc size 16 align 4 local zero",
+		"object $pub size 16 align 4 global zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $pub+4",
+		"  v2 = load.i32 [v1+8] align 4",
+		"  v3 = globaladdr $loc+4",
+		"  v4 = load.i32 [v3+8] align 4",
+		"  v5 = add.i32 v2, v4",
+		"  ret v5",
+		"}",
+		NULL
+	};
+	static const char *const folded_expected[] = {
+		"0: GOT_BASE %ebx.4",
+		"0: JMP b1",
+		"1: MOV v0.4, [$pub+%ebx+0 got].4",
+		"1: ADD v0.4, $4",
+		"1: MOV v1.4, [v0+8].4",
+		"1: MOV v3.4, [$loc+%ebx+12 pcrel].4",
+		"1: MOV v4.4, v1.4",
+		"1: ADD v4.4, v3.4",
+		"1: MOV %eax.4, v4.4",
+		"1: RET mask=1",
+		NULL
+	};
+
 	fixture_pic = 1;
+	expect_function_with("pic folded", folded_ir, "f", 0, 0, folded_expected);
 	expect_function_with("pic symbols", symbols_ir, "f", 0, 0, symbols_expected);
 	expect_function_with("pic bare", bare_ir, "f", 0, 0, bare_expected);
 	fixture_pic = 0;
