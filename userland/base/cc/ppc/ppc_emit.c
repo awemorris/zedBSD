@@ -22,8 +22,10 @@
  * The instructions that expand into several: a value made from a condition
  * register bit (SETCC), the indirect branch through a table of block
  * offsets (JMP_TABLE), and the address of a dynamic allocation
- * (ALLOCA_ADDR, which the frame layout gave its offset from r1).  The
- * words of every instruction are counted before anything is written so that
+ * (ALLOCA_ADDR, which the frame layout gave its offset from r1), and the two
+ * reservation loops of the atomics (a load-and-reserve, the new value, a
+ * store-conditional and the branch back, between the numeric labels 1 and 2).
+ * The words of every instruction are counted before anything is written so that
  * the far branches are known.
  */
 
@@ -52,6 +54,15 @@
  */
 #define PPC_TABLE_JUMP_WORDS_32		10U
 #define PPC_TABLE_JUMP_WORDS_64		11U
+
+/*
+ * The words of the reservation loops: an exchange is reserve, store-conditional and branch; the other
+ * read-modify-write operations compute the new value between the two; the compare-and-exchange is reserve,
+ * compare, branch out, store-conditional and branch back.
+ */
+#define PPC_RMW_EXCHANGE_WORDS		3U
+#define PPC_RMW_LOOP_WORDS		4U
+#define PPC_CMPXCHG_LOOP_WORDS		5U
 
 /*
  * The words of the sequence that makes the address of a place that moves with the load address (the global offset
@@ -142,6 +153,7 @@ static void ppc_emit_access(const struct ppc_emit_state *state, const struct cg_
 static void ppc_emit_branch(const struct ppc_emit_state *state, const struct cg_inst *inst, int far_branch, struct zc_buf *out);
 static void ppc_emit_setcc(const struct cg_inst *inst, struct zc_buf *out);
 static void ppc_emit_table_jump(const struct ppc_emit_state *state, const struct cg_block *block, uint32_t inst_number, struct zc_buf *out);
+static void ppc_emit_atomic_loop(const struct ppc_emit_state *state, const struct cg_inst *inst, struct zc_buf *out);
 static void ppc_emit_line(struct zc_buf *out, const char *text);
 
 /*
@@ -343,6 +355,17 @@ ppc_inst_words(
 
 		return 2;
 	}
+
+	/* A reservation loop is a few words, by the operation and not by the width. */
+	if (inst->opcode == PPC_ATOMIC_RMW_LOOP) {
+		if ((unsigned)(inst->op[0].u.imm & 255) == (unsigned)IR_RMW_XCHG)
+			return PPC_RMW_EXCHANGE_WORDS;
+
+		return PPC_RMW_LOOP_WORDS;
+	}
+
+	if (inst->opcode == PPC_CMPXCHG_LOOP)
+		return PPC_CMPXCHG_LOOP_WORDS;
 
 	/* The address of a place that moves with the load address is a call to the next instruction and three more. */
 	if (inst->opcode == PPC_GOT_BASE || inst->opcode == PPC_PCREL_ADDR)
@@ -1155,6 +1178,111 @@ ppc_emit_setcc(
 }
 
 /*
+ * Writes a reservation loop: the load-and-reserve of the word or the doubleword, the new value, the
+ * store-conditional and the branch back to the reserve.
+ *
+ * The loop works in the registers the instruction selection fixed: r3 is the address, r4 the operand (the expected
+ * value of a compare-and-exchange), r5 the old value of a read-modify-write (the new value of a
+ * compare-and-exchange), r6 the new value of a read-modify-write (the value found by a compare-and-exchange).  The
+ * labels are the numeric local labels 1 and 2, which the assembler resolves to the nearest one in each direction.
+ * The 32-bit CPU has no doubleword reservation.
+ *
+ * Values referenced: [PEM32] 8 "lwarx", "stwcx.", "cmpw", "subf" and E (the forms of an atomic update and of a
+ * compare-and-swap); [PEM64] 8 "ldarx", "stdcx." and "cmpd".
+ */
+static void
+ppc_emit_atomic_loop(
+	const struct ppc_emit_state *state,
+	const struct cg_inst *inst,
+	struct zc_buf *out)
+{
+	const char *reserve;
+	const char *conditional;
+	const char *compare;
+	enum ir_rmw_op operation;
+	unsigned size;
+
+	/* The width is in the operand: a read-modify-write also carries its operation below it. */
+	operation = IR_RMW_XCHG;
+	if (inst->opcode == PPC_ATOMIC_RMW_LOOP) {
+		operation = (enum ir_rmw_op)(inst->op[0].u.imm & 255);
+		size = (unsigned)(inst->op[0].u.imm >> 8);
+	} else {
+		size = (unsigned)inst->op[0].u.imm;
+	}
+
+	/* A word or a doubleword; the doubleword forms exist on the 64-bit CPU only. */
+	if (size != 4 && size != 8)
+		zc_internal_error(__FILE__, __LINE__, "reservation loop of a size that is not a word or a doubleword");
+
+	if (size == 8 && !state->is_64)
+		zc_internal_error(__FILE__, __LINE__, "doubleword reservation loop on the 32-bit CPU");
+
+	/* The instructions of the width. */
+	reserve = "lwarx";
+	conditional = "stwcx.";
+	compare = "cmpw";
+	if (size == 8) {
+		reserve = "ldarx";
+		conditional = "stdcx.";
+		compare = "cmpd";
+	}
+
+	/* The compare-and-exchange stores the new value only when the value found is the expected one. */
+	if (inst->opcode == PPC_CMPXCHG_LOOP) {
+		zc_buf_puts(out, "1:\n");
+		zc_buf_printf(out, "\t%s\t%%r6, %%r0, %%r3\n", reserve);
+		zc_buf_printf(out, "\t%s\t%%r6, %%r4\n", compare);
+		zc_buf_puts(out, "\tbne\t2f\n");
+		zc_buf_printf(out, "\t%s\t%%r5, %%r0, %%r3\n", conditional);
+		zc_buf_puts(out, "\tbne\t1b\n");
+		zc_buf_puts(out, "2:\n");
+		return;
+	}
+
+	/* The read-modify-write reserves the old value, makes the new one from it and the operand, and stores it. */
+	zc_buf_puts(out, "1:\n");
+	zc_buf_printf(out, "\t%s\t%%r5, %%r0, %%r3\n", reserve);
+
+	/* An exchange stores the operand itself; the others store the register the operation wrote. */
+	switch (operation) {
+	case IR_RMW_XCHG:
+		zc_buf_printf(out, "\t%s\t%%r4, %%r0, %%r3\n", conditional);
+		break;
+
+	case IR_RMW_ADD:
+		zc_buf_puts(out, "\tadd\t%r6, %r5, %r4\n");
+		break;
+
+	case IR_RMW_SUB:
+		/* subf takes the subtrahend first: r6 = r5 - r4. */
+		zc_buf_puts(out, "\tsubf\t%r6, %r4, %r5\n");
+		break;
+
+	case IR_RMW_AND:
+		zc_buf_puts(out, "\tand\t%r6, %r5, %r4\n");
+		break;
+
+	case IR_RMW_OR:
+		zc_buf_puts(out, "\tor\t%r6, %r5, %r4\n");
+		break;
+
+	case IR_RMW_XOR:
+		zc_buf_puts(out, "\txor\t%r6, %r5, %r4\n");
+		break;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "read-modify-write operation that is not known");
+		break;
+	}
+
+	if (operation != IR_RMW_XCHG)
+		zc_buf_printf(out, "\t%s\t%%r6, %%r0, %%r3\n", conditional);
+
+	zc_buf_puts(out, "\tbne\t1b\n");
+}
+
+/*
  * Writes the indirect branch through a table of block offsets, and the table.
  *
  * The index (already range checked, the other bits of its register clear) is
@@ -1430,6 +1558,11 @@ ppc_emit_inst(
 
 	case PPC_JT_TARGET:
 		zc_internal_error(__FILE__, __LINE__, "jump table entry outside a jump table");
+		return;
+
+	case PPC_ATOMIC_RMW_LOOP:
+	case PPC_CMPXCHG_LOOP:
+		ppc_emit_atomic_loop(state, inst, out);
 		return;
 
 	case PPC_LWARX:
