@@ -226,7 +226,7 @@ db_load_meta(
 	error = meta_parse(text, length, meta);
 	free(text);
 	if (error != 0) {
-		pkg_error("%s: the record's +META is damaged", name);
+		pkg_error("%s: the record's +META is damaged (repair: sysinst remove -f %s, then sysinst install %s)", name, name, name);
 		return error;
 	}
 

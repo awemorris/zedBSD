@@ -48,7 +48,25 @@
 /* Where the upgrade stages what it unpacks and what it journals, relative to the base system's root. */
 #define BASE_STAGE_TREE_REL	"var/db/sysinst/work/stage/tree"
 #define BASE_STAGE_KERNEL_REL	"var/db/sysinst/work/stage/vmunix"
+#define BASE_STAGE_LOADER_REL	"var/db/sysinst/work/stage/BOOTX64.EFI"
+#define BASE_STAGE_LOGO_REL	"var/db/sysinst/work/stage/logo.ppm"
 #define BASE_JOURNAL_REL	"var/db/sysinst/work/journal"
+
+/*
+ * Where the loader goes: the ESP, which the kernel publishes at /boot/efi.
+ *
+ * The installer puts the loader at EFI/BOOT/BOOTX64.EFI, and at
+ * EFI/ZEDBSD/BOOTX64.EFI when another system's loader is at the first.  The
+ * mark is what only zedBSD's loader holds (the path of its configuration
+ * file), searched for in UTF-16LE.
+ */
+#define BASE_ESP_REL			"boot/efi"
+#define BASE_LOADER_OWN_DIR		"EFI/ZEDBSD"
+#define BASE_LOADER_DEFAULT_DIR		"EFI/BOOT"
+#define BASE_LOADER_NAME		"BOOTX64.EFI"
+#define BASE_LOADER_NEW			"BOOTX64.NEW"
+#define BASE_LOADER_MARK		"\\ZEDBSD.CFG"
+#define BASE_LOADER_BYTES_MAX		(1024U * 1024U)
 
 /* The longest path of a file in the helper's directory. */
 #define BASE_PATH_MAX		512U
@@ -127,6 +145,8 @@ static int base_write_all(int fd, const uint8_t *buffer, size_t length);
 static int base_push_op(struct base_stage *stage, enum su_op_kind kind, const char *source, const char *destination, uint32_t mode);
 static int base_unpacked_entry(void *context, const char *path, enum unpack_kind kind, uint64_t bytes);
 static int base_stage_units(int root_fd, const char *tarball, const struct base_tarball *loaded, struct base_stage *stage);
+static const struct index_boot *base_find_boot(const struct installer_index *index, const char *place, int prefix);
+static int base_stage_boot_file(int root_fd, const char *tarball, const struct base_tarball *loaded, const struct index_boot *record, const char *stage_rel, const char *what);
 static int base_stage_kernel(int root_fd, const char *tarball, const struct base_tarball *loaded);
 static int base_apply_rootfs(int root_fd, const struct base_stage *stage);
 static void base_fill_version(const struct release_asset *release, struct su_version *version);
@@ -139,6 +159,12 @@ static int base_prepare(int root_fd, const struct release_config *config, struct
 static void base_release(int root_fd, struct base_job *jobs, struct base_stage *stage, int downloaded);
 static int base_place_rootfs(int root_fd, const struct base_job *job, const struct base_stage *stage);
 static int base_place_kernel(int root_fd, const struct base_job *job);
+static int base_replace_file(int directory_fd, const char *name, const char *temporary, int root_fd, const char *stage_rel, const uint8_t digest[32]);
+static int base_has_loader_mark(int directory_fd, const char *name);
+static void base_loader_note(const char *reason);
+static int base_place_efi_loader(int root_fd);
+static int base_place_logo(int root_fd);
+static int base_place_loader(int root_fd);
 static void base_swap_records(int root_fd);
 static int base_hand_over(int lock_fd, int packages, int failed);
 
@@ -674,6 +700,11 @@ su_base_upgrade(
 			failed = 1;
 		} else {
 			placed_kernel = 1;
+
+			/* The loader and the logo that come with the kernel; a failure ends the upgrade in part. */
+			status = base_place_loader(root_fd);
+			if (status != 0)
+				failed = 1;
 		}
 	}
 
@@ -1357,73 +1388,89 @@ base_stage_units(
 }
 
 /*
- * Copies the kernel out of a tarball to the stage, and checks the copy against
- * the index's size and SHA-256.  Returns 0 or an errno value; the system's
- * kernel is not touched.
+ * Finds the index's record of a boot file by where it goes: the record whose
+ * place is exactly the given one, or, with prefix set, begins with it (the
+ * loader's place is "esp:" and a path in the ESP).  Returns NULL when the
+ * index has none.
+ */
+static const struct index_boot *
+base_find_boot(
+	const struct installer_index *index,
+	const char *place,
+	int prefix)
+{
+	unsigned slot;
+	int difference;
+
+	/* The first record that goes to the place. */
+	for (slot = 0;
+	     slot < index->boot_count;
+	     slot++) {
+		if (prefix)
+			difference = strncmp(index->boot[slot].place, place, strlen(place));
+		else
+			difference = strcmp(index->boot[slot].place, place);
+		if (difference == 0)
+			return &index->boot[slot];
+	}
+
+	/* None goes there. */
+	return NULL;
+}
+
+/*
+ * Copies one boot file out of a tarball to a file of the stage, and checks the
+ * copy against the index's size and SHA-256.  what names the file in the
+ * messages.  Returns 0 or an errno value; the system is not touched, and a
+ * copy that does not match is not left.
  */
 static int
-base_stage_kernel(
+base_stage_boot_file(
 	int root_fd,
 	const char *tarball,
-	const struct base_tarball *loaded)
+	const struct base_tarball *loaded,
+	const struct index_boot *record,
+	const char *stage_rel,
+	const char *what)
 {
-	const struct index_boot *record;
 	char member_name[PAYLOAD_NAME_MAX];
 	uint8_t buffer[8192];
 	uint8_t digest[32];
 	uint64_t remaining;
 	size_t chunk;
 	ssize_t count;
-	unsigned slot;
-	int kernel_fd;
+	int source_fd;
 	int stage_fd;
 	int difference;
 	int error;
 
-	/* The index's record of the kernel: the boot file that goes to /boot/vmunix. */
-	record = NULL;
-	for (slot = 0;
-	     slot < loaded->index.boot_count;
-	     slot++) {
-		difference = strcmp(loaded->index.boot[slot].place, "/boot/vmunix");
-		if (difference == 0) {
-			record = &loaded->index.boot[slot];
-			break;
-		}
-	}
-	if (record == NULL) {
-		fprintf(stderr, "sysinst: the tarball has no kernel\n");
-		syslog(LOG_ERR, "sysinst: the tarball has no kernel");
-		return ENOENT;
-	}
-
-	/* The kernel in the tarball, of the size the index gives. */
+	/* The file in the tarball, of the size the index gives. */
 	snprintf(member_name, sizeof(member_name), "boot/%s", record->name);
-	error = payload_open_from(tarball, &loaded->payload, member_name, record->bytes, &kernel_fd);
+	error = payload_open_from(tarball, &loaded->payload, member_name, record->bytes, &source_fd);
 	if (error != 0) {
-		fprintf(stderr, "sysinst: kernel open failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: kernel open failed: %s", strerror(error));
+		fprintf(stderr, "sysinst: %s open failed: %s\n", what, strerror(error));
+		syslog(LOG_ERR, "sysinst: %s open failed: %s", what, strerror(error));
 		return error;
 	}
 
 	/* The stage's file for it. */
-	stage_fd = openat(root_fd, BASE_STAGE_KERNEL_REL, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+	stage_fd = openat(root_fd, stage_rel, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
 	if (stage_fd < 0) {
 		error = errno;
-		close(kernel_fd);
-		fprintf(stderr, "sysinst: kernel stage open failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: kernel stage open failed: %s", strerror(error));
+		close(source_fd);
+		fprintf(stderr, "sysinst: %s stage open failed: %s\n", what, strerror(error));
+		syslog(LOG_ERR, "sysinst: %s stage open failed: %s", what, strerror(error));
 		return error;
 	}
 
-	/* Copies the kernel's bytes. */
+	/* Copies the file's bytes. */
 	error = 0;
 	remaining = record->bytes;
 	while (remaining > 0U) {
 		chunk = sizeof(buffer);
 		if (remaining < chunk)
 			chunk = (size_t)remaining;
-		count = read(kernel_fd, buffer, chunk);
+		count = read(source_fd, buffer, chunk);
 		if (count < 0 && errno == EINTR)
 			continue;
 		if (count < 0) {
@@ -1439,14 +1486,14 @@ base_stage_kernel(
 			break;
 		remaining -= (uint64_t)count;
 	}
-	close(kernel_fd);
+	close(source_fd);
 	if (error == 0 && fsync(stage_fd) != 0)
 		error = errno;
 	close(stage_fd);
 
-	/* The copy is the kernel the index names. */
+	/* The copy is the file the index names. */
 	if (error == 0) {
-		error = su_records_sha256_file(root_fd, BASE_STAGE_KERNEL_REL, digest);
+		error = su_records_sha256_file(root_fd, stage_rel, digest);
 		if (error == 0) {
 			difference = memcmp(digest, record->sha256, sizeof(digest));
 			if (difference != 0)
@@ -1454,13 +1501,60 @@ base_stage_kernel(
 		}
 	}
 	if (error != 0) {
-		(void)unlinkat(root_fd, BASE_STAGE_KERNEL_REL, 0);
-		fprintf(stderr, "sysinst: kernel extract failed: %s\n", strerror(error));
-		syslog(LOG_ERR, "sysinst: kernel extract failed: %s", strerror(error));
+		(void)unlinkat(root_fd, stage_rel, 0);
+		fprintf(stderr, "sysinst: %s extract failed: %s\n", what, strerror(error));
+		syslog(LOG_ERR, "sysinst: %s extract failed: %s", what, strerror(error));
 		return error;
 	}
 
-	/* Succeeded: the kernel is staged. */
+	/* Succeeded: the file is staged. */
+	return 0;
+}
+
+/*
+ * Copies the kernel, and the loader and the logo when the tarball has them, out
+ * of a tarball to the stage, and checks each copy against the index's size and
+ * SHA-256.  The loader is the boot file that goes to the ESP (its place begins
+ * with "esp:"); the logo is /boot/logo.ppm.  Returns 0 or an errno value; the
+ * system's files are not touched.
+ */
+static int
+base_stage_kernel(
+	int root_fd,
+	const char *tarball,
+	const struct base_tarball *loaded)
+{
+	const struct index_boot *record;
+	int error;
+
+	/* The index's record of the kernel: the boot file that goes to /boot/vmunix. */
+	record = base_find_boot(&loaded->index, "/boot/vmunix", 0);
+	if (record == NULL) {
+		fprintf(stderr, "sysinst: the tarball has no kernel\n");
+		syslog(LOG_ERR, "sysinst: the tarball has no kernel");
+		return ENOENT;
+	}
+	error = base_stage_boot_file(root_fd, tarball, loaded, record, BASE_STAGE_KERNEL_REL, "kernel");
+	if (error != 0)
+		return error;
+
+	/* The loader, when the tarball has one (a platform with no ESP has none). */
+	record = base_find_boot(&loaded->index, "esp:", 1);
+	if (record != NULL) {
+		error = base_stage_boot_file(root_fd, tarball, loaded, record, BASE_STAGE_LOADER_REL, "loader");
+		if (error != 0)
+			return error;
+	}
+
+	/* The logo, when the tarball has one. */
+	record = base_find_boot(&loaded->index, "/boot/logo.ppm", 0);
+	if (record != NULL) {
+		error = base_stage_boot_file(root_fd, tarball, loaded, record, BASE_STAGE_LOGO_REL, "logo");
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the kernel, and what goes with it, are staged. */
 	return 0;
 }
 
@@ -1831,6 +1925,8 @@ base_release(
 
 	/* The staged kernel, and the staged tree unless an unfinished switch needs it. */
 	(void)unlinkat(root_fd, BASE_STAGE_KERNEL_REL, 0);
+	(void)unlinkat(root_fd, BASE_STAGE_LOADER_REL, 0);
+	(void)unlinkat(root_fd, BASE_STAGE_LOGO_REL, 0);
 	journal = faccessat(root_fd, BASE_JOURNAL_REL, F_OK, 0);
 	if (journal != 0)
 		base_clear_stage_tree(root_fd);
@@ -1954,6 +2050,375 @@ base_place_kernel(
 
 	/* Succeeded: the kernel is upgraded. */
 	return 0;
+}
+
+/*
+ * Copies a staged file into a directory under the name it is to have: written
+ * beside it as a temporary name, flushed, read back and checked against the
+ * digest, and then renamed over the old file, so that a failure leaves the old
+ * file as it was.  Returns 0 or an errno value; the temporary name is not left.
+ */
+static int
+base_replace_file(
+	int directory_fd,
+	const char *name,
+	const char *temporary,
+	int root_fd,
+	const char *stage_rel,
+	const uint8_t digest[32])
+{
+	uint8_t buffer[8192];
+	uint8_t written_digest[32];
+	ssize_t count;
+	int source_fd;
+	int new_fd;
+	int difference;
+	int error;
+
+	/* The staged file, and the temporary file for the new one. */
+	source_fd = openat(root_fd, stage_rel, O_RDONLY | O_NOFOLLOW);
+	if (source_fd < 0)
+		return errno;
+	new_fd = openat(directory_fd, temporary, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+	if (new_fd < 0) {
+		error = errno;
+		close(source_fd);
+		return error;
+	}
+
+	/* Copies the bytes and flushes them. */
+	error = 0;
+	for (;;) {
+		count = read(source_fd, buffer, sizeof(buffer));
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count < 0) {
+			error = errno;
+			break;
+		}
+		if (count == 0)
+			break;
+		error = base_write_all(new_fd, buffer, (size_t)count);
+		if (error != 0)
+			break;
+	}
+	close(source_fd);
+	if (error == 0 && fsync(new_fd) != 0)
+		error = errno;
+	close(new_fd);
+
+	/* What was written is what was staged. */
+	if (error == 0) {
+		error = su_records_sha256_file(directory_fd, temporary, written_digest);
+		if (error == 0) {
+			difference = memcmp(written_digest, digest, sizeof(written_digest));
+			if (difference != 0)
+				error = EBADMSG;
+		}
+	}
+
+	/* The new file takes the old one's place. */
+	if (error == 0 && renameat(directory_fd, temporary, directory_fd, name) != 0)
+		error = errno;
+	if (error != 0) {
+		(void)unlinkat(directory_fd, temporary, 0);
+		return error;
+	}
+
+	/* The rename is flushed when the file system can; the caller's sync() is what the result rests on. */
+	(void)fsync(directory_fd);
+
+	/* Succeeded: the file is replaced. */
+	return 0;
+}
+
+/*
+ * Tells whether a file holds the mark of zedBSD's loader: the path of its
+ * configuration file, "\ZEDBSD.CFG", in UTF-16LE, which only that loader
+ * carries.  A file that cannot be read, or is larger than a loader is, does not.
+ */
+static int
+base_has_loader_mark(
+	int directory_fd,
+	const char *name)
+{
+	static const char mark[] = BASE_LOADER_MARK;
+	uint8_t pattern[2U * sizeof(mark)];
+	struct stat status;
+	uint8_t *content;
+	size_t pattern_length;
+	size_t length;
+	size_t offset;
+	size_t at;
+	ssize_t count;
+	int fd;
+	int found;
+	int difference;
+
+	/* The mark as UTF-16LE: each character and a zero byte. */
+	pattern_length = 0;
+	for (at = 0;
+	     mark[at] != '\0';
+	     at++) {
+		pattern[pattern_length++] = (uint8_t)mark[at];
+		pattern[pattern_length++] = 0;
+	}
+
+	/* The file, of a size a loader can be. */
+	fd = openat(directory_fd, name, O_RDONLY | O_NOFOLLOW);
+	if (fd < 0)
+		return 0;
+	if (fstat(fd, &status) != 0 || status.st_size < (off_t)pattern_length || status.st_size > (off_t)BASE_LOADER_BYTES_MAX) {
+		close(fd);
+		return 0;
+	}
+	length = (size_t)status.st_size;
+	content = malloc(length);
+	if (content == NULL) {
+		close(fd);
+		return 0;
+	}
+
+	/* Reads it whole. */
+	offset = 0;
+	while (offset < length) {
+		count = read(fd, content + offset, length - offset);
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count <= 0)
+			break;
+		offset += (size_t)count;
+	}
+	close(fd);
+
+	/* Looks for the mark at each place it can start. */
+	found = 0;
+	for (at = 0;
+	     offset == length && at + pattern_length <= length;
+	     at++) {
+		difference = memcmp(content + at, pattern, pattern_length);
+		if (difference == 0) {
+			found = 1;
+			break;
+		}
+	}
+	free(content);
+
+	/* Reports whether the mark is there. */
+	return found;
+}
+
+/*
+ * Tells why the loader was not put in place, and that the upgrade goes on: a
+ * line the output carries as a note.
+ */
+static void
+base_loader_note(
+	const char *reason)
+{
+	printf("NOTE loader-not-updated: %s\n", reason);
+	fflush(stdout);
+	syslog(LOG_NOTICE, "sysinst: the loader was not updated: %s", reason);
+}
+
+/*
+ * Puts the staged loader in the ESP (/boot/efi, which the kernel publishes).
+ *
+ * The installer puts the loader at EFI/BOOT/BOOTX64.EFI, or at
+ * EFI/ZEDBSD/BOOTX64.EFI when another system's loader is at the first.  The
+ * second is replaced if it is there; the first only when it holds the mark of
+ * zedBSD's loader, so that another system's is never touched.  A loader is
+ * never made new, and one that already is the staged one is left alone.
+ * Returns 0 (also when nothing was to be done, with a note) or an errno value.
+ */
+static int
+base_place_efi_loader(
+	int root_fd)
+{
+	uint8_t wanted[32];
+	uint8_t current[32];
+	char path[BASE_PATH_MAX];
+	const char *directory;
+	int esp_fd;
+	int directory_fd;
+	int difference;
+	int error;
+
+	/* The ESP: a system started by BIOS, or a kernel with no FAT, has none. */
+	esp_fd = openat(root_fd, BASE_ESP_REL, O_RDONLY | O_DIRECTORY);
+	if (esp_fd < 0) {
+		error = errno;
+		if (error == ENOENT || error == ENOTDIR) {
+			base_loader_note("no ESP at /boot/efi");
+			return 0;
+		}
+		fprintf(stderr, "sysinst: /boot/efi: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: /boot/efi: %s", strerror(error));
+		return error;
+	}
+
+	/* The staged loader's digest. */
+	error = su_records_sha256_file(root_fd, BASE_STAGE_LOADER_REL, wanted);
+	if (error != 0) {
+		close(esp_fd);
+		fprintf(stderr, "sysinst: the staged loader: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: the staged loader: %s", strerror(error));
+		return error;
+	}
+
+	/* The loader that is there: the one beside another system's, else the default one. */
+	directory = BASE_LOADER_OWN_DIR;
+	snprintf(path, sizeof(path), "%s/%s", directory, BASE_LOADER_NAME);
+	if (faccessat(esp_fd, path, F_OK, 0) != 0) {
+		directory = BASE_LOADER_DEFAULT_DIR;
+		snprintf(path, sizeof(path), "%s/%s", directory, BASE_LOADER_NAME);
+		if (faccessat(esp_fd, path, F_OK, 0) != 0) {
+			close(esp_fd);
+			base_loader_note("no loader in the ESP");
+			return 0;
+		}
+	}
+
+	/* One that is the staged loader already is left as it is. */
+	error = su_records_sha256_file(esp_fd, path, current);
+	if (error != 0) {
+		close(esp_fd);
+		fprintf(stderr, "sysinst: /boot/efi/%s: %s\n", path, strerror(error));
+		syslog(LOG_ERR, "sysinst: /boot/efi/%s: %s", path, strerror(error));
+		return error;
+	}
+	difference = memcmp(current, wanted, sizeof(current));
+	if (difference == 0) {
+		close(esp_fd);
+		return 0;
+	}
+
+	/* The default place may hold another system's loader, which is not ours to replace. */
+	if (strcmp(directory, BASE_LOADER_DEFAULT_DIR) == 0) {
+		directory_fd = openat(esp_fd, directory, O_RDONLY | O_DIRECTORY);
+		if (directory_fd < 0 || !base_has_loader_mark(directory_fd, BASE_LOADER_NAME)) {
+			if (directory_fd >= 0)
+				close(directory_fd);
+			close(esp_fd);
+			base_loader_note("the loader in the ESP is not zedBSD's");
+			return 0;
+		}
+		close(directory_fd);
+	}
+
+	/* Writes the new loader beside the old one and renames it over. */
+	directory_fd = openat(esp_fd, directory, O_RDONLY | O_DIRECTORY);
+	close(esp_fd);
+	if (directory_fd < 0) {
+		error = errno;
+		fprintf(stderr, "sysinst: /boot/efi/%s: %s\n", directory, strerror(error));
+		syslog(LOG_ERR, "sysinst: /boot/efi/%s: %s", directory, strerror(error));
+		return error;
+	}
+	error = base_replace_file(directory_fd, BASE_LOADER_NAME, BASE_LOADER_NEW, root_fd, BASE_STAGE_LOADER_REL, wanted);
+	close(directory_fd);
+	if (error != 0) {
+		fprintf(stderr, "sysinst: the loader cannot be put in /boot/efi/%s: %s\n", path, strerror(error));
+		syslog(LOG_ERR, "sysinst: the loader cannot be put in /boot/efi/%s: %s", path, strerror(error));
+		return error;
+	}
+
+	/* Succeeded: the loader is the release's. */
+	printf("NOTE loader-updated: %s\n", path);
+	fflush(stdout);
+	return 0;
+}
+
+/*
+ * Puts the staged logo in /boot/logo.ppm, unless the one there is the same.
+ * Returns 0 or an errno value.
+ */
+static int
+base_place_logo(
+	int root_fd)
+{
+	uint8_t wanted[32];
+	uint8_t current[32];
+	int boot_fd;
+	int difference;
+	int error;
+
+	/* The staged logo's digest, and the logo that is there. */
+	error = su_records_sha256_file(root_fd, BASE_STAGE_LOGO_REL, wanted);
+	if (error != 0) {
+		fprintf(stderr, "sysinst: the staged logo: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: the staged logo: %s", strerror(error));
+		return error;
+	}
+	error = su_records_sha256_file(root_fd, "boot/logo.ppm", current);
+	if (error == 0) {
+		difference = memcmp(current, wanted, sizeof(current));
+		if (difference == 0)
+			return 0;
+	}
+
+	/* Writes the new logo beside the old one and renames it over. */
+	boot_fd = openat(root_fd, "boot", O_RDONLY | O_DIRECTORY);
+	if (boot_fd < 0) {
+		error = errno;
+		fprintf(stderr, "sysinst: /boot: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: /boot: %s", strerror(error));
+		return error;
+	}
+	error = base_replace_file(boot_fd, "logo.ppm", "logo.ppm.new", root_fd, BASE_STAGE_LOGO_REL, wanted);
+	close(boot_fd);
+	if (error != 0) {
+		fprintf(stderr, "sysinst: the logo cannot be put in /boot: %s\n", strerror(error));
+		syslog(LOG_ERR, "sysinst: the logo cannot be put in /boot: %s", strerror(error));
+		return error;
+	}
+
+	/* Succeeded: the logo is the release's. */
+	return 0;
+}
+
+/*
+ * Puts the staged loader in the ESP and the staged logo in /boot, after the
+ * kernel was put in place.  The tarball of a platform with no loader stages
+ * neither, and then this does nothing and prints nothing.  A loader or a logo
+ * that cannot be put in place is told on both outputs and fails the step: the
+ * kernel is already in place, so the upgrade ends in part (exit status 3).
+ * Reports its step.  Returns 0 or 1.
+ */
+static int
+base_place_loader(
+	int root_fd)
+{
+	int staged_loader;
+	int staged_logo;
+	int failed;
+
+	/* What the stage holds. */
+	staged_loader = (faccessat(root_fd, BASE_STAGE_LOADER_REL, F_OK, 0) == 0);
+	staged_logo = (faccessat(root_fd, BASE_STAGE_LOGO_REL, F_OK, 0) == 0);
+	if (!staged_loader && !staged_logo)
+		return 0;
+	printf("STEP loader\n");
+	fflush(stdout);
+
+	/* Puts each in its place; a failure of one does not stop the other. */
+	failed = 0;
+	if (staged_loader && base_place_efi_loader(root_fd) != 0)
+		failed = 1;
+	if (staged_logo && base_place_logo(root_fd) != 0)
+		failed = 1;
+	(void)unlinkat(root_fd, BASE_STAGE_LOADER_REL, 0);
+	(void)unlinkat(root_fd, BASE_STAGE_LOGO_REL, 0);
+	sync();
+
+	/* A failure is told where the packages' failures are. */
+	if (failed) {
+		printf("WARN the loader or the logo was not updated\n");
+		fflush(stdout);
+	}
+
+	/* Reports whether both were put in place. */
+	return failed;
 }
 
 /*
