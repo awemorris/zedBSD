@@ -72,6 +72,9 @@
 /* The size of an H.264 session's batch object: one picture's MFX commands at most, in whole pages. */
 #define XE_VIDEO_BATCH_BYTES		32768U
 
+/* The size of an H.265 session's batch object: one picture's HCP commands at most plus the batch's end, in whole pages. */
+#define XE_VIDEO_H265_BATCH_BYTES	(((XE_VIDEO_HCP_MAX_DWORDS + 2U) * 4U + 4095U) & ~4095U)
+
 /* One DPB slot of a session: whether it holds a reference picture, and which view and layer. */
 struct xe_video_slot {
 	int active;
@@ -234,6 +237,12 @@ static void xe_video_skip(const char *reason);
 static uint64_t xe_video_bind_address(struct xe_vk_session *session, const struct xe_video_session *video, uint32_t index);
 static uint64_t xe_video_picture_address(struct xe_vk_session *session, uint64_t view);
 static const char *xe_video_h265_prepare(struct xe_vk_session *session, const struct xe_video_command *command, const struct xe_video_command *begin, struct xe_video_session *video);
+static void xe_video_resolve(struct xe_vk_session *session, const struct xe_video_command *command, const struct xe_video_command *begin, const struct xe_video_session *video, struct xe_video_mfx_decode *decode);
+static int xe_video_batch_make(struct xe_vk_session *session, struct xe_video_session *video, uint32_t bytes);
+static int xe_video_batch_finish(struct xe_video_session *video);
+static int xe_video_write(struct xe_vk_session *session, struct xe_video_session *video, const struct xe_video_mfx_decode *decode);
+static int xe_video_h265_write(struct xe_vk_session *session, struct xe_video_session *video);
+static int xe_video_run(struct xe_vk_session *session, struct xe_video_session *video);
 
 /*
  * Runs one of the video commands the dispatcher routes here.
@@ -472,8 +481,6 @@ drv_xe_video_submit(
 
 	/* Runs it: the slots move, and every decode is checked and skipped or run. */
 	error = xe_video_simulate(session, lists, counts, list_count, 1);
-	if (error == ENOTSUP)
-		return (uint32_t)VK_ERROR_FEATURE_NOT_PRESENT;
 	if (error == ENOSPC)
 		return (uint32_t)VK_ERROR_OUT_OF_DEVICE_MEMORY;
 	if (error == ENOMEM)
@@ -1436,9 +1443,9 @@ xe_video_simulated(
  * status query is begun and ended within a coding scope, one at a time; its
  * end writes COMPLETE, or ERROR when a decode within it was skipped.
  *
- * XXX unimplemented: a decode that passes every check is not resolved,
- * written or run yet; the walk stops at the first one with ENOTSUP, after
- * the slots and queries of the operations before it.
+ * A decode that passes every check is resolved, written into the
+ * session's own batch object and run on the video context; a run that
+ * fails marks the session lost and ends the walk.
  */
 static int
 xe_video_simulate(
@@ -1600,17 +1607,36 @@ xe_video_simulate(
 				if (error != 0)
 					return error;
 
-				/* Running, the decode is checked against what the decoder takes; a skipped decode still moves the slots. */
+				/*
+				 * Running, the decode is checked against what the decoder takes
+				 * and written when it passes; a skipped decode still moves the
+				 * slots.
+				 */
 				if (apply) {
+					kern_memset(&decode, 0, sizeof(decode));
 					if (state->session->codec == XE_VIDEO_CODEC_H265)
 						reason = xe_video_h265_prepare(session, command, begin, state->session);
 					else
 						reason = xe_video_check(session, command, begin, state->session, &decode);
-					if (reason == NULL)
-						return ENOTSUP;
-					xe_video_skip(reason);
-					query_status = XE_VIDEO_STATUS_ERROR;
+					if (reason != NULL) {
+						xe_video_skip(reason);
+						query_status = XE_VIDEO_STATUS_ERROR;
+					} else if (state->session->codec == XE_VIDEO_CODEC_H265) {
+						error = xe_video_h265_write(session, state->session);
+						if (error != 0)
+							return error;
+					} else {
+						xe_video_resolve(session, command, begin, state->session, &decode);
+						error = xe_video_write(session, state->session, &decode);
+						if (error != 0)
+							return error;
+					}
 					kern_memcpy(state->session->slots, state->slots, sizeof(state->slots));
+
+					/* Runs what the decode wrote; a failed run loses the session and the submission. */
+					error = xe_video_run(session, state->session);
+					if (error != 0)
+						return error;
 				}
 				break;
 			default:
@@ -2405,4 +2431,206 @@ xe_video_h265_prepare(
 
 	/* Succeeded: the decoder takes the picture. */
 	return NULL;
+}
+
+/*
+ * Resolves a checked H.264 decode into what the MFX commands are built from:
+ * its picture information, the output's address and layout, the session's
+ * row stores, the references' pictures and motion vector buffers, and the
+ * motion vector buffer the picture writes (its setup slot's when the
+ * picture is a reference, the spare one otherwise).  Every address was
+ * found to exist by the checks before.
+ */
+static void
+xe_video_resolve(
+	struct xe_vk_session *session,
+	const struct xe_video_command *command,
+	const struct xe_video_command *begin,
+	const struct xe_video_session *video,
+	struct xe_video_mfx_decode *decode)
+{
+	const struct xe_gfx_image *destination;
+	const struct xe_video_slot_info *slot;
+	const struct xe_video_slot_info *bound;
+	struct xe_video_mfx_reference *reference;
+	uint32_t motion;
+	uint32_t index;
+
+	/* The picture information. */
+	decode->picture_flags = command->picture_flags;
+	decode->frame_num = command->frame_num;
+	decode->poc[0] = command->poc[0];
+	decode->poc[1] = command->poc[1];
+
+	/* The output: its address, extent, pitch and the row its CbCr plane starts at. */
+	destination = xe_video_view_image(session, command->destination.view);
+	decode->destination = xe_video_picture_address(session, command->destination.view);
+	decode->width = destination->width;
+	decode->height = destination->height;
+	decode->pitch = destination->pitch;
+	decode->chroma_rows = destination->chroma_rows;
+
+	/* The four row stores, the session's first bindings. */
+	for (index = 0U; index < XE_VIDEO_MFX_ROW_STORES; index++)
+		decode->row_stores[index] = xe_video_bind_address(session, video, index);
+
+	/* The motion vectors the picture writes: its setup slot's for a reference picture, else the spare buffer. */
+	motion = XE_VIDEO_ROW_STORES + video->max_dpb_slots;
+	if (command->has_setup && xe_video_is_reference(command))
+		motion = XE_VIDEO_ROW_STORES + (uint32_t)command->setup.index;
+	decode->motion_write = xe_video_bind_address(session, video, motion);
+
+	/* The references in the decode's order: their information, their pictures as the begin bound them, their slots' motion vectors. */
+	decode->reference_count = command->reference_count;
+	for (index = 0U; index < command->reference_count; index++) {
+		slot = &command->references[index];
+		bound = xe_video_begin_slot(begin, slot->index);
+		reference = &decode->references[index];
+		reference->slot_index = slot->index;
+		reference->flags = slot->reference_flags;
+		reference->frame_num = slot->frame_num;
+		reference->poc[0] = slot->poc[0];
+		reference->poc[1] = slot->poc[1];
+		reference->picture = xe_video_picture_address(session, bound->picture.view);
+		reference->motion = xe_video_bind_address(session, video, XE_VIDEO_ROW_STORES + (uint32_t)slot->index);
+	}
+
+	/* Every buffer is cached, as the executor's other surfaces are. */
+	decode->mocs = XE2_MOCS_CACHED;
+}
+
+/*
+ * Makes the session's batch object on its first decode and starts the
+ * decode's commands at its beginning (each decode runs before the next is
+ * written).  Returns ENOSPC when the GPU's memory has no room for the
+ * batch, ENOMEM when it cannot be made otherwise.
+ */
+static int
+xe_video_batch_make(
+	struct xe_vk_session *session,
+	struct xe_video_session *video,
+	uint32_t bytes)
+{
+	int error;
+
+	/* Makes the batch on the session's first decode. */
+	if (video->batch == NULL) {
+		error = drv_xe_gfx_object_create(session, bytes, &video->batch);
+		if (error != 0) {
+			video->batch = NULL;
+			kern_logf("xe: video: no batch for a video session: error %d\n", error);
+			return error == ENOSPC ? ENOSPC : ENOMEM;
+		}
+		video->cursor.cmds = video->batch->address;
+		video->cursor.capacity = bytes / 4U;
+	}
+
+	/* The decode's commands go from the batch's start. */
+	video->cursor.count = 0U;
+	video->cursor.overflow = 0;
+
+	/* Succeeded: the batch is empty. */
+	return 0;
+}
+
+/*
+ * Ends the commands just built: returns E2BIG, and leaves the batch empty,
+ * when the decode with the batch's end after it did not fit (never with the
+ * limits the checks hold decodes to).
+ */
+static int
+xe_video_batch_finish(
+	struct xe_video_session *video)
+{
+	/* A decode that did not fit, with the batch's end after it, is not run. */
+	if (video->cursor.overflow != 0 || video->cursor.count + 2U > video->cursor.capacity) {
+		kern_logf("xe: video: decode of %u dwords does not fit the batch\n", video->cursor.count);
+		video->cursor.count = 0U;
+		video->cursor.overflow = 0;
+		return E2BIG;
+	}
+
+	/* The end of the batch, padded to a whole quadword. */
+	drv_xe_batch_end(&video->cursor);
+
+	/* Succeeded: the batch holds the decode. */
+	return 0;
+}
+
+/*
+ * Writes the MFX commands of one resolved decode into the session's batch.
+ * Returns ENOSPC or ENOMEM when the batch cannot be made, E2BIG when the
+ * decode does not fit it.
+ */
+static int
+xe_video_write(
+	struct xe_vk_session *session,
+	struct xe_video_session *video,
+	const struct xe_video_mfx_decode *decode)
+{
+	int error;
+
+	/* An empty batch of the session's. */
+	error = xe_video_batch_make(session, video, XE_VIDEO_BATCH_BYTES);
+	if (error != 0)
+		return error;
+
+	/* The decode's commands, then the batch's end. */
+	drv_xe_video_mfx_build(&video->cursor, decode);
+	return xe_video_batch_finish(video);
+}
+
+/*
+ * Writes the HCP commands of the session's resolved H.265 decode into its
+ * batch, as xe_video_write() does for an H.264 one.
+ */
+static int
+xe_video_h265_write(
+	struct xe_vk_session *session,
+	struct xe_video_session *video)
+{
+	int error;
+
+	/* An empty batch of the session's. */
+	error = xe_video_batch_make(session, video, XE_VIDEO_H265_BATCH_BYTES);
+	if (error != 0)
+		return error;
+
+	/* The decode's commands, then the batch's end. */
+	drv_xe_video_hcp_build(&video->cursor, video->hcp);
+	return xe_video_batch_finish(video);
+}
+
+/*
+ * Runs what a video session's batch holds on the video context, waiting for
+ * it to end.  A run that fails, for any reason, loses the session: the GPU
+ * may still read its batch object, which is never written again, and every
+ * later submission naming the session is refused.  Returns EIO for a failed
+ * run.
+ */
+static int
+xe_video_run(
+	struct xe_vk_session *session,
+	struct xe_video_session *video)
+{
+	int error;
+
+	/* An empty batch has nothing to run. */
+	if (video->batch == NULL || video->cursor.count == 0U)
+		return 0;
+
+	/* Runs the batch to its end, then empties it. */
+	error = drv_xe_gfx_batch_run_on(session, XE_SESSION_VIDEO, video->batch->gpu_address);
+	video->cursor.count = 0U;
+	video->cursor.overflow = 0;
+
+	/* A failed run loses the session. */
+	if (error != 0) {
+		video->lost = 1;
+		kern_logf("xe: video: decode failed on the video engine (error %d): the video session is lost\n", error);
+		return EIO;
+	}
+
+	/* Succeeded: the decode ran. */
+	return 0;
 }
