@@ -16,8 +16,11 @@
  * compress (the .Z format) is expanded as well, with compress's own LZW
  * decoder.
  *
- * libz-compat works on a whole stream at a time, so a file's data is held
- * in memory whole while it is compressed or expanded.
+ * Expansion is streaming: the input is read through one buffer of fixed
+ * size and the data is written as it comes out, so the memory used does
+ * not depend on the size of the file.  Compression still holds a file's
+ * data in memory whole, because libz-compat's deflate takes all of its
+ * input before it compresses.
  */
 
 #include "userland/base/common/lzw.h"
@@ -71,11 +74,9 @@
 /* How much is read or written at a time. */
 #define GZIP_CHUNK	65536U
 
-/*
- * The most input one call of libz-compat is given.  Its counts are
- * unsigned ints, so a larger file is given to it in pieces of this size.
- */
-#define GZIP_PIECE_MAX	0x40000000U
+/* What reader_byte reports at the end of the input and when reading failed (a byte is 0 to 255). */
+#define GZIP_READ_END	(-1)
+#define GZIP_READ_ERROR	(-2)
 
 /* What one run is asked to do: compress, expand, or only test. */
 enum gzip_mode {
@@ -126,6 +127,23 @@ struct gzip_output {
 	int descriptor;
 	char *name;
 	char *temporary;
+};
+
+/*
+ * The input of an expansion, read through one buffer of fixed size.
+ *
+ * Whatever the size of the input, only this buffer is held: the
+ * decompressor is given what the buffer holds, the header and the trailer
+ * of a member are read from it, and what is left in it after a member is
+ * the start of the next one.  It lives for one input.
+ */
+struct gzip_reader {
+	int descriptor;
+	unsigned char *buffer;
+	size_t position;
+	size_t length;
+	int end;
+	uint64_t total;
 };
 
 /*
@@ -183,12 +201,19 @@ static int process_standard_input(const struct gzip_options *options);
 static int process_file(const struct gzip_options *options, const char *path);
 static int compress_input(const struct gzip_options *options, struct gzip_input *input, int output_descriptor, const char *stored_name, uint64_t *compressed_size, uint64_t *original_size);
 static int decompress_input(const struct gzip_options *options, struct gzip_input *input, int output_descriptor, uint64_t *expanded_size, uint64_t *compressed_size);
-static int decompress_data(const struct gzip_options *options, const char *name, const unsigned char *data, size_t length, int output_descriptor, uint64_t *expanded_size);
-static int read_member_header(const char *name, const unsigned char *data, size_t length, size_t *header_length);
-static int inflate_member(const char *name, const unsigned char *data, size_t length, int output_descriptor, size_t *consumed, uint32_t *checksum, uint64_t *expanded_size);
-static int expand_lzw(const char *name, const unsigned char *data, size_t length, int output_descriptor);
+static int reader_open(struct gzip_reader *reader, int descriptor);
+static void reader_close(struct gzip_reader *reader);
+static ssize_t reader_fill(struct gzip_reader *reader);
+static int reader_byte(struct gzip_reader *reader);
+static ssize_t reader_ensure(struct gzip_reader *reader, size_t count);
+static int header_byte(const char *name, struct gzip_reader *reader, uLong *checksum, unsigned *value);
+static int read_member_header(const char *name, struct gzip_reader *reader);
+static int inflate_member(const char *name, struct gzip_reader *reader, int output_descriptor, uint32_t *checksum, uint64_t *expanded_size);
+static int check_member_trailer(const char *name, struct gzip_reader *reader, uint32_t checksum, uint64_t expanded_size);
+static int copy_through(const char *name, struct gzip_reader *reader, int output_descriptor);
+static int check_remainder(struct gzip_reader *reader, int *zeros);
+static int expand_lzw(const char *name, struct gzip_reader *reader, int output_descriptor);
 static int only_zero_bytes(const unsigned char *data, size_t length);
-static int read_whole(int descriptor, unsigned char **data, size_t *length);
 static int write_whole(int descriptor, const unsigned char *data, size_t length);
 static void put_little_endian32(unsigned char *buffer, uint32_t value);
 static uint32_t get_little_endian32(const unsigned char *buffer);
@@ -878,8 +903,10 @@ compress_input(
 }
 
 /*
- * Expands, or with no output descriptor tests, one input.  Reports the
- * size of the data expanded and of the input.
+ * Expands, or with no output descriptor tests, one input.  The input is
+ * read through a buffer of fixed size, so the memory used does not depend
+ * on the size of the input or of the data.  Reports the size of the data
+ * expanded and of the input.
  */
 static int
 decompress_input(
@@ -889,245 +916,412 @@ decompress_input(
 	uint64_t *expanded_size,
 	uint64_t *compressed_size)
 {
-	unsigned char *data;
-	size_t length;
+	struct gzip_reader reader;
+	uint64_t member_size;
+	uint32_t checksum;
+	ssize_t available;
+	int members;
+	int zeros;
 	int status;
 	int error;
 
-	/* Reads the whole input, which libz-compat needs at once. */
-	error = read_whole(input->descriptor, &data, &length);
+	/* The buffer the input is read through. */
+	error = reader_open(&reader, input->descriptor);
 	if (error != 0) {
 		report_system_error(input->name);
 		return GZIP_FAILURE;
 	}
 
-	/* Expands it. */
-	status = decompress_data(options, input->name, data, length, output_descriptor, expanded_size);
-	free(data);
-
-	/* Reports a failure, with its message written. */
-	if (status == GZIP_FAILURE)
-		return status;
-
-	/* Succeeded, perhaps with a warning: reports the input's size. */
-	*compressed_size = length;
-	return status;
-}
-
-/*
- * Expands the members of a gzip input one after another, and checks the
- * trailer of each.  A .Z input is expanded by the LZW decoder, and with
- * -c and -f an input that is neither is copied as it is.
- */
-static int
-decompress_data(
-	const struct gzip_options *options,
-	const char *name,
-	const unsigned char *data,
-	size_t length,
-	int output_descriptor,
-	uint64_t *expanded_size)
-{
-	size_t position;
-	size_t header_length;
-	size_t consumed;
-	uint64_t member_size;
-	uint32_t checksum;
-	uint32_t stored_checksum;
-	uint32_t stored_size;
-	int members;
-	int status;
-	int error;
-
 	/* Expands each member, from the start of the input to its end. */
-	position = 0;
 	members = 0;
 	*expanded_size = 0;
-	while (position < length) {
-		/* Data that starts with neither magic ends the members. */
-		if (length - position < 2U || data[position] != GZIP_MAGIC0) {
-			break;
+	for (;;) {
+		/* The two bytes of the next member's magic, looked at and not used up. */
+		available = reader_ensure(&reader, 2U);
+		if (available < 0) {
+			report_system_error(input->name);
+			reader_close(&reader);
+			return GZIP_FAILURE;
 		}
 
+		/* Data that starts with neither magic ends the members (and so does the end of the input). */
+		if (available < 2 || reader.buffer[reader.position] != GZIP_MAGIC0)
+			break;
+
 		/* A .Z stream is expanded by compress's decoder, to the end of the input. */
-		if (data[position + 1] == GZIP_LZW_MAGIC1) {
-			status = expand_lzw(name, data + position, length - position, output_descriptor);
+		if (reader.buffer[reader.position + 1U] == GZIP_LZW_MAGIC1) {
+			status = expand_lzw(input->name, &reader, output_descriptor);
+
+			/* The size of the input, as far as it is known to this process. */
+			*compressed_size = reader.total;
+			if (input->regular && (uint64_t)input->status.st_size > *compressed_size)
+				*compressed_size = (uint64_t)input->status.st_size;
+			reader_close(&reader);
 			return status;
 		}
 
 		/* Anything else that is not gzip ends the members. */
-		if (data[position + 1] != GZIP_MAGIC1)
+		if (reader.buffer[reader.position + 1U] != GZIP_MAGIC1)
 			break;
 
 		/* Reads the member's header. */
-		status = read_member_header(name, data + position, length - position, &header_length);
-		if (status != GZIP_SUCCESS)
+		status = read_member_header(input->name, &reader);
+		if (status != GZIP_SUCCESS) {
+			reader_close(&reader);
 			return status;
-		position += header_length;
+		}
 
 		/* Expands the member's deflate stream. */
-		status = inflate_member(name, data + position, length - position, output_descriptor, &consumed, &checksum, &member_size);
-		if (status != GZIP_SUCCESS)
+		status = inflate_member(input->name, &reader, output_descriptor, &checksum, &member_size);
+		if (status != GZIP_SUCCESS) {
+			reader_close(&reader);
 			return status;
-		position += consumed;
-
-		/* The trailer must be there whole. */
-		if (length - position < GZIP_TRAILER_LENGTH) {
-			report_error(name, "unexpected end of file");
-			return GZIP_FAILURE;
 		}
 
-		/* The CRC-32 of the data expanded must be the one stored. */
-		stored_checksum = get_little_endian32(data + position);
-		if (stored_checksum != checksum) {
-			report_error(name, "invalid compressed data--crc error");
-			return GZIP_FAILURE;
+		/* Checks the member's trailer against the data expanded. */
+		status = check_member_trailer(input->name, &reader, checksum, member_size);
+		if (status != GZIP_SUCCESS) {
+			reader_close(&reader);
+			return status;
 		}
-
-		/* The length of the data expanded, modulo 2^32, must be the one stored. */
-		stored_size = get_little_endian32(data + position + 4);
-		if (stored_size != (uint32_t)(member_size & 0xffffffffU)) {
-			report_error(name, "invalid compressed data--length error");
-			return GZIP_FAILURE;
-		}
-		position += GZIP_TRAILER_LENGTH;
 		*expanded_size += member_size;
 		members++;
 	}
 
 	/* An input that is not compressed at all is copied as it is with -c and -f. */
 	if (members == 0 && options->force && options->standard_output) {
-		error = write_whole(output_descriptor, data, length);
-		if (error != 0) {
-			report_system_error(name);
+		error = copy_through(input->name, &reader, output_descriptor);
+		if (error != GZIP_SUCCESS) {
+			reader_close(&reader);
 			return GZIP_FAILURE;
 		}
-		*expanded_size = length;
+		*expanded_size = reader.total;
+		*compressed_size = reader.total;
+		reader_close(&reader);
 		return GZIP_SUCCESS;
 	}
 
 	/* Refuses an input that is not compressed. */
 	if (members == 0) {
-		report_error(name, "not in gzip format");
+		report_error(input->name, "not in gzip format");
+		reader_close(&reader);
 		return GZIP_FAILURE;
 	}
 
+	/* Reads what follows the last member to the end of the input. */
+	error = check_remainder(&reader, &zeros);
+	if (error != 0) {
+		report_system_error(input->name);
+		reader_close(&reader);
+		return GZIP_FAILURE;
+	}
+	*compressed_size = reader.total;
+	reader_close(&reader);
+
 	/* Bytes of zero after the last member are the padding of a block device or tar, and are ignored. */
-	error = only_zero_bytes(data + position, length - position);
-	if (error != 0)
+	if (zeros)
 		return GZIP_SUCCESS;
 
 	/* Other bytes after the last member are ignored with a warning. */
-	report_warning(options, name, "decompression OK, trailing garbage ignored");
+	report_warning(options, input->name, "decompression OK, trailing garbage ignored");
 	return GZIP_WARNING;
 }
 
 /*
- * Reads the header of a member and checks it.  Reports its length, which
- * the optional fields make vary.
+ * Opens a reader over a descriptor: a buffer of GZIP_CHUNK bytes that
+ * starts out empty.  Returns 0, or -1 with errno set.
  */
 static int
-read_member_header(
-	const char *name,
-	const unsigned char *data,
-	size_t length,
-	size_t *header_length)
+reader_open(
+	struct gzip_reader *reader,
+	int descriptor)
 {
-	size_t position;
-	size_t extra_length;
-	unsigned flags;
-	uLong checksum;
-	unsigned stored_checksum;
+	/* The reader starts with nothing read. */
+	memset(reader, 0, sizeof(*reader));
+	reader->descriptor = descriptor;
 
-	/* The fixed part must be there whole. */
-	if (length < GZIP_HEADER_LENGTH) {
+	/* The buffer. */
+	reader->buffer = malloc(GZIP_CHUNK);
+	if (reader->buffer == NULL)
+		return -1;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Frees a reader's buffer; the descriptor stays open. */
+static void
+reader_close(
+	struct gzip_reader *reader)
+{
+	/* The buffer is no longer needed. */
+	free(reader->buffer);
+	reader->buffer = NULL;
+}
+
+/*
+ * Reads into an empty buffer, once.  Returns the number of bytes read, 0
+ * at the end of the input, or -1 with errno set.
+ */
+static ssize_t
+reader_fill(
+	struct gzip_reader *reader)
+{
+	ssize_t count;
+
+	/* Nothing more is read once the end was seen. */
+	reader->position = 0;
+	reader->length = 0;
+	if (reader->end)
+		return 0;
+
+	/* Reads what the descriptor has, up to the buffer's size. */
+	for (;;) {
+		count = read(reader->descriptor, reader->buffer, GZIP_CHUNK);
+		if (count >= 0)
+			break;
+
+		/* A read interrupted by a signal is tried again. */
+		if (errno == EINTR)
+			continue;
+		return -1;
+	}
+
+	/* The end of the input. */
+	if (count == 0) {
+		reader->end = 1;
+		return 0;
+	}
+
+	/* The bytes read are now in the buffer. */
+	reader->length = (size_t)count;
+	reader->total += (uint64_t)count;
+
+	/* Succeeded: reports how many bytes were read. */
+	return count;
+}
+
+/*
+ * Returns the next byte of the input, GZIP_READ_END at the end of the
+ * input or GZIP_READ_ERROR (errno set) when reading failed.
+ */
+static int
+reader_byte(
+	struct gzip_reader *reader)
+{
+	ssize_t count;
+	int byte;
+
+	/* An empty buffer is filled first. */
+	if (reader->position == reader->length) {
+		count = reader_fill(reader);
+		if (count < 0)
+			return GZIP_READ_ERROR;
+		if (count == 0)
+			return GZIP_READ_END;
+	}
+
+	/* The byte. */
+	byte = reader->buffer[reader->position];
+	reader->position++;
+
+	/* Succeeded: reports the byte. */
+	return byte;
+}
+
+/*
+ * Makes sure the buffer holds at least a number of unread bytes (at most
+ * GZIP_CHUNK) without using any of them up, reading more if need be.
+ * Returns how many unread bytes the buffer holds, which is fewer than
+ * asked for only at the end of the input, or -1 with errno set.
+ */
+static ssize_t
+reader_ensure(
+	struct gzip_reader *reader,
+	size_t count)
+{
+	ssize_t got;
+	size_t available;
+
+	/* Enough is there already, or there is no more to come. */
+	available = reader->length - reader->position;
+	if (available >= count || reader->end)
+		return (ssize_t)available;
+
+	/* The unread bytes move to the start of the buffer. */
+	memmove(reader->buffer, reader->buffer + reader->position, available);
+	reader->position = 0;
+	reader->length = available;
+
+	/* Reads until there are enough or the input ends. */
+	while (reader->length < count) {
+		got = read(reader->descriptor, reader->buffer + reader->length, GZIP_CHUNK - reader->length);
+		if (got < 0) {
+			/* A read interrupted by a signal is tried again. */
+			if (errno == EINTR)
+				continue;
+			return -1;
+		}
+
+		/* The end of the input. */
+		if (got == 0) {
+			reader->end = 1;
+			break;
+		}
+		reader->length += (size_t)got;
+		reader->total += (uint64_t)got;
+	}
+
+	/* Succeeded: reports how many unread bytes there are. */
+	return (ssize_t)reader->length;
+}
+
+/*
+ * Reads one byte of a member's header and counts it in the header's
+ * CRC-32.  A short input and a failed read are reported.
+ */
+static int
+header_byte(
+	const char *name,
+	struct gzip_reader *reader,
+	uLong *checksum,
+	unsigned *value)
+{
+	unsigned char byte;
+	int next;
+
+	/* The byte. */
+	next = reader_byte(reader);
+	if (next == GZIP_READ_ERROR) {
+		report_system_error(name);
+		return GZIP_FAILURE;
+	}
+	if (next == GZIP_READ_END) {
 		report_error(name, "unexpected end of file");
 		return GZIP_FAILURE;
 	}
 
+	/* Counts it in the header's CRC-32. */
+	byte = (unsigned char)next;
+	*checksum = crc32(*checksum, &byte, 1U);
+	*value = byte;
+
+	/* Succeeded. */
+	return GZIP_SUCCESS;
+}
+
+/*
+ * Reads the header of a member and checks it (RFC 1952 2.3).  The header
+ * is used up, whatever optional fields it has.
+ */
+static int
+read_member_header(
+	const char *name,
+	struct gzip_reader *reader)
+{
+	unsigned char fixed[GZIP_HEADER_LENGTH];
+	size_t extra_length;
+	size_t index;
+	unsigned flags;
+	unsigned value;
+	unsigned stored_checksum;
+	uLong checksum;
+	uLong header_checksum;
+	int status;
+
+	/* Every byte of the header goes into its CRC-32, which the optional header CRC is checked against. */
+	checksum = crc32(0UL, NULL, 0U);
+
+	/* The fixed part must be there whole. */
+	for (index = 0; index < GZIP_HEADER_LENGTH; index++) {
+		status = header_byte(name, reader, &checksum, &value);
+		if (status != GZIP_SUCCESS)
+			return status;
+		fixed[index] = (unsigned char)value;
+	}
+
 	/* Refuses a method other than deflate, the only one defined. */
-	if (data[2] != GZIP_DEFLATE) {
+	if (fixed[2] != GZIP_DEFLATE) {
 		report_error(name, "unknown method -- not supported");
 		return GZIP_FAILURE;
 	}
 
 	/* Refuses the flags RFC 1952 reserves, which mean a format the program does not know. */
-	flags = data[3];
+	flags = fixed[3];
 	if ((flags & GZIP_FLAG_RESERVED) != 0U) {
 		report_error(name, "has flags 0xe0 set -- not supported");
 		return GZIP_FAILURE;
 	}
-	position = GZIP_HEADER_LENGTH;
 
 	/* Skips the extra fields: a length of two bytes, then that many bytes. */
 	if ((flags & GZIP_FLAG_EXTRA) != 0U) {
-		if (length - position < 2U) {
-			report_error(name, "unexpected end of file");
-			return GZIP_FAILURE;
+		status = header_byte(name, reader, &checksum, &value);
+		if (status != GZIP_SUCCESS)
+			return status;
+		extra_length = value;
+		status = header_byte(name, reader, &checksum, &value);
+		if (status != GZIP_SUCCESS)
+			return status;
+		extra_length |= (size_t)value << 8;
+
+		/* The extra bytes themselves. */
+		for (index = 0; index < extra_length; index++) {
+			status = header_byte(name, reader, &checksum, &value);
+			if (status != GZIP_SUCCESS)
+				return status;
 		}
-		extra_length = (size_t)data[position] | ((size_t)data[position + 1] << 8);
-		position += 2U;
-		if (length - position < extra_length) {
-			report_error(name, "unexpected end of file");
-			return GZIP_FAILURE;
-		}
-		position += extra_length;
 	}
 
 	/* Skips the stored file name, up to its null byte. */
 	if ((flags & GZIP_FLAG_NAME) != 0U) {
-		while (position < length && data[position] != 0U)
-			position++;
-		if (position == length) {
-			report_error(name, "unexpected end of file");
-			return GZIP_FAILURE;
-		}
-		position++;
+		do {
+			status = header_byte(name, reader, &checksum, &value);
+			if (status != GZIP_SUCCESS)
+				return status;
+		} while (value != 0U);
 	}
 
 	/* Skips the comment, up to its null byte. */
 	if ((flags & GZIP_FLAG_COMMENT) != 0U) {
-		while (position < length && data[position] != 0U)
-			position++;
-		if (position == length) {
-			report_error(name, "unexpected end of file");
-			return GZIP_FAILURE;
-		}
-		position++;
+		do {
+			status = header_byte(name, reader, &checksum, &value);
+			if (status != GZIP_SUCCESS)
+				return status;
+		} while (value != 0U);
 	}
 
 	/* Checks the header's own CRC: the low 16 bits of the CRC-32 of the header before it. */
 	if ((flags & GZIP_FLAG_HEADER_CRC) != 0U) {
-		if (length - position < 2U) {
-			report_error(name, "unexpected end of file");
-			return GZIP_FAILURE;
-		}
-		checksum = crc32(crc32(0UL, NULL, 0U), data, (uInt)position);
-		stored_checksum = (unsigned)data[position] | ((unsigned)data[position + 1] << 8);
-		if ((checksum & 0xffffUL) != stored_checksum) {
+		header_checksum = checksum;
+		status = header_byte(name, reader, &checksum, &value);
+		if (status != GZIP_SUCCESS)
+			return status;
+		stored_checksum = value;
+		status = header_byte(name, reader, &checksum, &value);
+		if (status != GZIP_SUCCESS)
+			return status;
+		stored_checksum |= value << 8;
+		if ((header_checksum & 0xffffUL) != stored_checksum) {
 			report_error(name, "invalid compressed data--header crc error");
 			return GZIP_FAILURE;
 		}
-		position += 2U;
 	}
 
-	/* Succeeded: reports where the deflate stream starts. */
-	*header_length = position;
+	/* Succeeded: the deflate stream starts. */
 	return GZIP_SUCCESS;
 }
 
 /*
  * Expands one member's raw deflate stream onto a descriptor (none for
- * -t).  Reports how much input the stream took, the CRC-32 of the data
- * and its length.
+ * -t), taking its input from the reader as the decompressor asks for it.
+ * The input after the stream stays in the reader.  Reports the CRC-32 of
+ * the data and its length.
  */
 static int
 inflate_member(
 	const char *name,
-	const unsigned char *data,
-	size_t length,
+	struct gzip_reader *reader,
 	int output_descriptor,
-	size_t *consumed,
 	uint32_t *checksum,
 	uint64_t *expanded_size)
 {
@@ -1135,10 +1329,8 @@ inflate_member(
 	z_stream stream;
 	uLong sum;
 	uint64_t size;
-	size_t given;
-	size_t piece;
+	ssize_t filled;
 	size_t produced;
-	int flush;
 	int result;
 	int error;
 
@@ -1159,31 +1351,34 @@ inflate_member(
 	}
 
 	/*
-	 * Gives the decompressor the input in pieces it can count, and writes
-	 * the output as it comes, until the stream ends.
+	 * Gives the decompressor what the reader holds, refilling the reader
+	 * when it is empty, and writes the output as it comes, until the
+	 * stream ends.
 	 */
 	sum = crc32(0UL, NULL, 0U);
 	size = 0;
-	given = 0;
 	result = Z_OK;
 	while (result != Z_STREAM_END) {
-		/* Gives the next piece once the last one has been taken. */
-		flush = Z_NO_FLUSH;
-		if (stream.avail_in == 0U && given < length) {
-			piece = length - given;
-			if (piece > GZIP_PIECE_MAX)
-				piece = GZIP_PIECE_MAX;
-			stream.next_in = data + given;
-			stream.avail_in = (uInt)piece;
-			given += piece;
+		/* Reads more input once all of it has been taken. */
+		if (reader->position == reader->length) {
+			filled = reader_fill(reader);
+			if (filled < 0) {
+				report_system_error(name);
+				(void)inflateEnd(&stream);
+				free(chunk);
+				return GZIP_FAILURE;
+			}
 		}
-		if (given == length)
-			flush = Z_FINISH;
 
-		/* Takes the output there is room for. */
+		/* What the reader holds is the decompressor's input; what it leaves is left in the reader. */
+		stream.next_in = reader->buffer + reader->position;
+		stream.avail_in = (uInt)(reader->length - reader->position);
 		stream.next_out = chunk;
 		stream.avail_out = GZIP_CHUNK;
-		result = inflate(&stream, flush);
+		result = inflate(&stream, Z_NO_FLUSH);
+		reader->position = reader->length - stream.avail_in;
+
+		/* A stream that breaks the format. */
 		if (result == Z_DATA_ERROR) {
 			report_error(name, "invalid compressed data--format violated");
 			(void)inflateEnd(&stream);
@@ -1191,16 +1386,19 @@ inflate_member(
 			return GZIP_FAILURE;
 		}
 
-		/* An end of the input before the end of the stream is a short file. */
-		if (result == Z_BUF_ERROR && given == length) {
-			report_error(name, "unexpected end of file");
+		/* The input ended before the stream did: a short file.  Input that is left cannot be refused. */
+		if (result == Z_BUF_ERROR) {
+			if (reader->position == reader->length && reader->end)
+				report_error(name, "unexpected end of file");
+			else
+				report_error(name, "invalid compressed data--format violated");
 			(void)inflateEnd(&stream);
 			free(chunk);
 			return GZIP_FAILURE;
 		}
 
 		/* Memory ran out, or the stream is broken some other way. */
-		if (result != Z_OK && result != Z_STREAM_END && result != Z_BUF_ERROR) {
+		if (result != Z_OK && result != Z_STREAM_END) {
 			report_error(name, "out of memory");
 			(void)inflateEnd(&stream);
 			free(chunk);
@@ -1222,8 +1420,7 @@ inflate_member(
 		}
 	}
 
-	/* What the stream did not take is the trailer and what follows it. */
-	*consumed = given - stream.avail_in;
+	/* The stream's CRC-32 and size. */
 	*checksum = (uint32_t)sum;
 	*expanded_size = size;
 
@@ -1236,14 +1433,131 @@ inflate_member(
 }
 
 /*
+ * Reads the trailer of a member (RFC 1952 2.3.1) and checks the CRC-32
+ * and the length it holds against the data that was expanded.
+ */
+static int
+check_member_trailer(
+	const char *name,
+	struct gzip_reader *reader,
+	uint32_t checksum,
+	uint64_t expanded_size)
+{
+	unsigned char trailer[GZIP_TRAILER_LENGTH];
+	uint32_t stored_checksum;
+	uint32_t stored_size;
+	size_t index;
+	int next;
+
+	/* The trailer's eight bytes must be there whole. */
+	for (index = 0; index < GZIP_TRAILER_LENGTH; index++) {
+		next = reader_byte(reader);
+		if (next == GZIP_READ_ERROR) {
+			report_system_error(name);
+			return GZIP_FAILURE;
+		}
+		if (next == GZIP_READ_END) {
+			report_error(name, "unexpected end of file");
+			return GZIP_FAILURE;
+		}
+		trailer[index] = (unsigned char)next;
+	}
+
+	/* The CRC-32 of the data expanded must be the one stored. */
+	stored_checksum = get_little_endian32(trailer);
+	if (stored_checksum != checksum) {
+		report_error(name, "invalid compressed data--crc error");
+		return GZIP_FAILURE;
+	}
+
+	/* The length of the data expanded, modulo 2^32, must be the one stored. */
+	stored_size = get_little_endian32(trailer + 4);
+	if (stored_size != (uint32_t)(expanded_size & 0xffffffffU)) {
+		report_error(name, "invalid compressed data--length error");
+		return GZIP_FAILURE;
+	}
+
+	/* Succeeded: the member is whole and its data is the one it claims. */
+	return GZIP_SUCCESS;
+}
+
+/*
+ * Copies the rest of an input to a descriptor as it is: what the reader
+ * holds, then what the descriptor still has.
+ */
+static int
+copy_through(
+	const char *name,
+	struct gzip_reader *reader,
+	int output_descriptor)
+{
+	ssize_t filled;
+	int error;
+
+	/* What the reader holds, then each buffer the descriptor gives. */
+	for (;;) {
+		error = write_whole(output_descriptor, reader->buffer + reader->position, reader->length - reader->position);
+		if (error != 0) {
+			report_system_error(name);
+			return GZIP_FAILURE;
+		}
+		reader->position = reader->length;
+
+		/* The next buffer. */
+		filled = reader_fill(reader);
+		if (filled < 0) {
+			report_system_error(name);
+			return GZIP_FAILURE;
+		}
+		if (filled == 0)
+			break;
+	}
+
+	/* Succeeded: all of the input was copied. */
+	return GZIP_SUCCESS;
+}
+
+/*
+ * Reads what follows the last member to the end of the input.  Says
+ * whether all of it is zero bytes.  Returns 0, or -1 with errno set.
+ */
+static int
+check_remainder(
+	struct gzip_reader *reader,
+	int *zeros)
+{
+	ssize_t filled;
+	int all_zero;
+
+	/* What the reader holds, then each buffer the descriptor gives. */
+	*zeros = 1;
+	for (;;) {
+		all_zero = only_zero_bytes(reader->buffer + reader->position, reader->length - reader->position);
+		if (!all_zero)
+			*zeros = 0;
+		reader->position = reader->length;
+
+		/* The next buffer. */
+		filled = reader_fill(reader);
+		if (filled < 0)
+			return -1;
+		if (filled == 0)
+			break;
+	}
+
+	/* Succeeded: the input has ended. */
+	return 0;
+}
+
+/*
  * Expands a .Z stream with compress's LZW decoder.  The decoder reads a
- * descriptor, so a child process writes the data into a pipe for it.
+ * descriptor, so a child process writes the data into a pipe for it: what
+ * the reader holds, then what the descriptor still has.
  */
 static int
 expand_lzw(
 	const char *name,
-	const unsigned char *data,
-	size_t length,
+	struct gzip_reader *reader,
 	int output_descriptor)
 {
 	int pipe_descriptors[2];
@@ -1287,8 +1601,8 @@ expand_lzw(
 	/* The child writes the data and ends; a decoder that stopped early ends it with SIGPIPE. */
 	if (writer == 0) {
 		close(pipe_descriptors[0]);
-		error = write_whole(pipe_descriptors[1], data, length);
-		if (error != 0)
+		error = copy_through(name, reader, pipe_descriptors[1]);
+		if (error != GZIP_SUCCESS)
 			_exit(1);
 		_exit(0);
 	}
@@ -1331,74 +1645,6 @@ only_zero_bytes(
 
 	/* Every byte is zero. */
 	return 1;
-}
-
-/*
- * Reads a descriptor to its end into a buffer that grows as it fills.
- * Returns 0, or -1 with errno set.
- */
-static int
-read_whole(
-	int descriptor,
-	unsigned char **data,
-	size_t *length)
-{
-	unsigned char *buffer;
-	unsigned char *grown;
-	struct stat status;
-	size_t capacity;
-	size_t used;
-	ssize_t count;
-	int error;
-
-	/* Starts with room for a regular file's whole size, or a chunk. */
-	capacity = GZIP_CHUNK;
-	error = fstat(descriptor, &status);
-	if (error == 0 && S_ISREG(status.st_mode) && status.st_size > 0 && (uint64_t)status.st_size < (uint64_t)SIZE_MAX - GZIP_CHUNK)
-		capacity = (size_t)status.st_size + 1U;
-	buffer = malloc(capacity);
-	if (buffer == NULL)
-		return -1;
-
-	/* Reads until the end, doubling the room when it is full. */
-	used = 0;
-	for (;;) {
-		/* Grows the buffer when it is full. */
-		if (used == capacity) {
-			if (capacity > SIZE_MAX / 2U) {
-				free(buffer);
-				errno = ENOMEM;
-				return -1;
-			}
-			grown = realloc(buffer, capacity * 2U);
-			if (grown == NULL) {
-				free(buffer);
-				return -1;
-			}
-			buffer = grown;
-			capacity *= 2U;
-		}
-
-		/* Reads what fits. */
-		count = read(descriptor, buffer + used, capacity - used);
-		if (count < 0) {
-			/* A read interrupted by a signal is tried again. */
-			if (errno == EINTR)
-				continue;
-			free(buffer);
-			return -1;
-		}
-
-		/* The input ends. */
-		if (count == 0)
-			break;
-		used += (size_t)count;
-	}
-
-	/* Succeeded: hands the buffer over. */
-	*data = buffer;
-	*length = used;
-	return 0;
 }
 
 /* Writes a whole buffer, however many writes it takes.  Returns 0, or -1 with errno set. */
