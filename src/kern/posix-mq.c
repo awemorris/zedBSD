@@ -177,6 +177,8 @@ static int mq_file_get(int descriptor, struct file **file);
 static int mq_transfer_begin(const uintptr_t args[6], unsigned writing, struct file **file, struct kern_posix_mq_xfer *xfer, struct posix_mq_timing *timing);
 static int mq_wait_locked(struct posix_mq *queue, unsigned receiving, const struct posix_mq_timing *timing);
 static intptr_t mq_open(const uintptr_t args[6]);
+static intptr_t mq_open_once(struct process *process, const char *name, unsigned oflag, const uintptr_t args[6]);
+static int mq_exists(const char *name);
 static int mq_open_locked(const char *name, unsigned oflag, mode_t mode, struct posix_mq **fresh, struct file *file);
 static intptr_t mq_unlink(const uintptr_t args[6]);
 static int mq_unlink_locked(const char *name, struct posix_mq **dead);
@@ -955,32 +957,41 @@ mq_wait_locked(
 }
 
 /*
+ * The result of one attempt to open that asks the caller to try again.
+ *
+ * A queue the lookup found was unlinked before the open took the lock, and
+ * the open did not take memory for a new one.  It is no error number.
+ */
+#define MQ_OPEN_RETRY	(-100000)
+
+/*
+ * The attempts an open makes while the name keeps changing under it.
+ *
+ * A retry needs the name to be unlinked between two steps of one call, and
+ * the next attempt takes memory for a new queue, so a second retry needs
+ * another creator and unlinker to win in turn.
+ */
+#define MQ_OPEN_ATTEMPTS	8U
+
+/*
  * Opens a queue, creating it when asked.
  *
  * Arguments after the operation: the name, the open flags, the mode and the
- * address of the attributes (0 for the defaults).  Everything that can
- * fail without the lock is done before it: the name and the attributes are
- * read, the queue's memory is taken, a descriptor is reserved and a file is
- * made.  Under the lock the name is looked up and the file is bound to the
- * queue; the descriptor is published last.
+ * address of the attributes (0 for the defaults).  The name and the flags
+ * are checked here; the attempts are made by mq_open_once.  O_CREAT has
+ * no effect on a queue that exists, so only a name that is not bound is
+ * created, and only then are the attributes read and checked.
  */
 static intptr_t
 mq_open(
 	const uintptr_t args[6])
 {
-	struct kern_posix_mq_attr attr;
-	struct filedesc_reservation reservation;
-	struct posix_mq *fresh;
 	struct process *process;
-	struct file *files[1];
-	struct file *file;
 	char name[KERN_POSIX_MQ_NAME_MAX + 2U];
+	intptr_t result;
 	size_t size;
-	uint64_t reserve;
+	unsigned attempt;
 	unsigned oflag;
-	unsigned file_flags;
-	mode_t mode;
-	int descriptor;
 	int error;
 
 	/* A call outside a process has no descriptor table. */
@@ -1011,26 +1022,98 @@ mq_open(
 	if (error != 0)
 		return -error;
 
-	/* A creation reads and checks the attributes, then takes the queue's memory. */
+	/* Tries again while the name is unlinked between the lookup and the binding. */
+	for (attempt = 0U; attempt < MQ_OPEN_ATTEMPTS; attempt++) {
+		result = mq_open_once(process, name, oflag, args);
+		if (result != MQ_OPEN_RETRY)
+			return result;
+	}
+
+	/* The name kept changing under the call. */
+	return -EAGAIN;
+}
+
+/*
+ * Tells whether a name is bound to a queue now.
+ *
+ * Takes the lock itself.  The answer is a hint to save work: the name may
+ * change before the caller binds, which mq_open_locked decides again.
+ */
+static int
+mq_exists(
+	const char *name)
+{
+	int found;
+
+	/* Looks the name up under the lock. */
+	mutex_lock(&sysv_ipc_lock);
+
+	found = mq_find_locked(name) != NULL;
+
+	mutex_unlock(&sysv_ipc_lock);
+
+	/* Reports whether the name is bound. */
+	return found;
+}
+
+/*
+ * Makes one attempt to open.
+ *
+ * Everything that can fail without the lock is done before it: for a
+ * name that is not bound and is to be created, the attributes are read and
+ * checked and the queue's memory is taken; then a descriptor is reserved
+ * and a file is made.  Under the lock the name is looked up again and the
+ * file is bound to the queue; the descriptor is published last.  Reports
+ * MQ_OPEN_RETRY when the name that was bound is gone and a creation was asked.
+ */
+static intptr_t
+mq_open_once(
+	struct process *process,
+	const char *name,
+	unsigned oflag,
+	const uintptr_t args[6])
+{
+	struct kern_posix_mq_attr attr;
+	struct filedesc_reservation reservation;
+	struct posix_mq *fresh;
+	struct file *files[1];
+	struct file *file;
+	uint64_t reserve;
+	unsigned file_flags;
+	mode_t mode;
+	int descriptor;
+	int exists;
+	int error;
+
+	/* A creation takes memory only for a name that is not bound. */
 	fresh = NULL;
 	if ((oflag & O_CREAT) != 0U) {
-		attr.maxmsg = KERN_POSIX_MQ_DEFAULT_MAXMSG;
-		attr.msgsize = KERN_POSIX_MQ_DEFAULT_MSGSIZE;
-		if (args[4] != 0U) {
-			error = copyin(args[4], &attr, sizeof(attr));
+		exists = mq_exists(name);
+
+		/* An exclusive creation does not accept a name that is bound. */
+		if (exists != 0 && (oflag & O_EXCL) != 0U)
+			return -EEXIST;
+
+		/* A name that is not bound is created: the attributes are read and checked. */
+		if (exists == 0) {
+			attr.maxmsg = KERN_POSIX_MQ_DEFAULT_MAXMSG;
+			attr.msgsize = KERN_POSIX_MQ_DEFAULT_MSGSIZE;
+			if (args[4] != 0U) {
+				error = copyin(args[4], &attr, sizeof(attr));
+				if (error != 0)
+					return -error;
+			}
+
+			/* Checks the limits and works out the bytes the queue reserves. */
+			error = ipc_logic_mq_attr(attr.maxmsg, attr.msgsize, &reserve);
 			if (error != 0)
 				return -error;
+
+			/* Takes the memory before the lock; running out is a lack of space. */
+			fresh = mq_alloc(name, attr.maxmsg, attr.msgsize, reserve);
+			if (fresh == NULL)
+				return -ENOSPC;
 		}
-
-		/* Checks the limits and works out the bytes the queue reserves. */
-		error = ipc_logic_mq_attr(attr.maxmsg, attr.msgsize, &reserve);
-		if (error != 0)
-			return -error;
-
-		/* Takes the memory before the lock; running out is a lack of space. */
-		fresh = mq_alloc(name, attr.maxmsg, attr.msgsize, reserve);
-		if (fresh == NULL)
-			return -ENOSPC;
 	}
 
 	/* Reserves the descriptor the call will return. */
@@ -1066,6 +1149,8 @@ mq_open(
 	if (error != 0) {
 		filedesc_abort_reserved(&reservation);
 		(void)file_close(file);
+		if (error == MQ_OPEN_RETRY)
+			return MQ_OPEN_RETRY;
 		return -error;
 	}
 
@@ -1088,7 +1173,9 @@ mq_open(
  * Caller holds the lock.  An existing queue is checked for the exclusive
  * flag and for the caller's access; a missing one is created from *fresh
  * (which becomes NULL when it is used) when the open asked for creation.
- * On success the file holds one reference to the queue.
+ * On success the file holds one reference to the queue.  A missing name
+ * with a creation asked and no memory ready (the name was bound when the
+ * caller decided) reports MQ_OPEN_RETRY and changes nothing.
  */
 static int
 mq_open_locked(
@@ -1136,8 +1223,12 @@ mq_open_locked(
 	}
 
 	/* A missing name is created only when asked. */
-	if (*fresh == NULL)
+	if ((oflag & O_CREAT) == 0U)
 		return ENOENT;
+
+	/* The name was bound when memory was decided and is gone: the caller starts again. */
+	if (*fresh == NULL)
+		return MQ_OPEN_RETRY;
 
 	/* Takes the first free slot of the name table. */
 	for (slot = 0U; slot < KERN_POSIX_MQ_SLOTS; slot++) {
