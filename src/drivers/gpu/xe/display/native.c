@@ -87,6 +87,7 @@
 #include "cursor.h"
 #include "de-regs.h"
 #include "dmc.h"
+#include "overlay.h"
 #include "power-well.h"
 #include "../image-layout.h"
 #include "../session.h"
@@ -165,6 +166,22 @@
 #define XE_NATIVE_WM_LEVELS		6U
 
 /*
+ * The registers of the first plane that a plane update's first change
+ * saves, so the end of a lease and a failure put them back: the eight of
+ * the table below (the first XE_NATIVE_ALONE_WM_FIRST words) and the nine
+ * watermark words after them.  The plane's buffer range is not among them:
+ * it is made from the registers when it is put back.
+ */
+#define XE_NATIVE_ALONE_WORDS		17U
+#define XE_NATIVE_ALONE_WM_FIRST	8U
+
+/* How many times a plane update looks for a window before it writes without one. */
+#define XE_NATIVE_UPDATE_TRIES		3U
+
+/* How many universal planes a pipe has: the overlay's updates write the planes 1 to 5. */
+#define XE_NATIVE_UNIVERSAL_PLANES	5U
+
+/*
  * The native display of one device.
  *
  * Made by drv_xe_native_init() and kept until the device stops.  The
@@ -237,6 +254,46 @@ struct xe_native {
 	unsigned armed_latched;
 	uint64_t latched_tick;
 
+	/*
+	 * The universal plane presentations flip (1 to 5; the first plane
+	 * unless the overlay moved the desktop), the plane whose live surface
+	 * tells the armed surface latched, and the surface the desktop's plane
+	 * shows or is about to show, which a direct frame's slot is kept for
+	 * (the armed surface can be another plane's).
+	 */
+	unsigned desktop_plane;
+	unsigned latch_plane;
+	uint32_t shown_surface;
+
+	/*
+	 * What the overlay's plane updates changed: the planes they turned on
+	 * (bit p is plane p; the first plane is always set), the scalers they
+	 * turned on (bit i is scaler i), whether any update was made in this
+	 * lease, and the first plane's registers from before the first update
+	 * (the table's order), which the end of a lease and a failure write
+	 * back.
+	 */
+	unsigned planes_on;
+	unsigned scalers_used;
+	unsigned planes_changed;
+	uint32_t alone[XE_NATIVE_ALONE_WORDS];
+
+	/*
+	 * Whether the pipe is still watched for an underrun after a plane
+	 * update, and the frame count it began at; the watch ends at the next
+	 * operation two frames later, or before another watch begins.
+	 */
+	unsigned underrun_pending;
+	uint32_t underrun_frame;
+
+	/*
+	 * How many plane updates were written without a window (no line
+	 * outside the window was seen in any try), and how many had their
+	 * writes cross a vertical blank.  Each is logged at its first.
+	 */
+	uint64_t planes_unwindowed;
+	uint64_t planes_crossed;
+
 	/* The frames scanned out where they lie. */
 	struct xe_direct direct;
 
@@ -281,6 +338,24 @@ struct xe_native {
 	unsigned last_way;
 };
 
+/*
+ * The first plane's registers a plane update's first change saves and the
+ * end of a lease puts back, ahead of the watermark words: its position,
+ * size, offset, the three color key words, the chroma upsampler's control
+ * and the color control.  Each is added to the first plane's offset.  Read
+ * only; the order is the order of struct xe_native's saved words.
+ */
+static const uint32_t xe_native_alone_registers[XE_NATIVE_ALONE_WM_FIRST] = {
+	XE_DE_PLANE_POSITION,
+	XE_DE_PLANE_SIZE,
+	XE_DE_PLANE_OFFSET,
+	XE_DE_PLANE_KEY_VALUE,
+	XE_DE_PLANE_KEY_MASK,
+	XE_DE_PLANE_KEY_MAX,
+	XE_DE_PLANE_CHROMA,
+	XE_DE_PLANE_COLOR
+};
+
 static void xe_native_read(struct xe_de *de, unsigned pipe, struct xe_native_firmware *firmware);
 static int xe_native_core_start(struct xe_native *native);
 static int xe_native_measure(struct xe_native *native);
@@ -306,6 +381,11 @@ static void xe_native_vrr_start(struct xe_native *native);
 static void xe_native_restore_refresh(struct xe_native *native);
 static void xe_native_refresh_fail(struct xe_native *native, const struct xe_native_refresh *target, const struct xe_native_refresh *running, int written, const char *why, uint32_t measured);
 static void xe_native_underrun_begin(struct xe_native *native);
+static void xe_native_underrun_check(struct xe_native *native, int force);
+static void xe_native_planes_back(struct xe_native *native);
+static void xe_native_update_write(struct xe_native *native, const struct xe_native_write *writes, unsigned count);
+static void xe_native_update_record(struct xe_native *native, const struct xe_native_plane_update *update);
+static uint32_t xe_native_plane_at(const struct xe_native *native, unsigned plane);
 static void xe_native_underrun_end(struct xe_native *native, const char *what, uint32_t width, uint32_t height, uint32_t level0, uint32_t sagv, uint32_t blocks);
 static void xe_native_wait_frames(struct xe_native *native, unsigned frames);
 static uint32_t xe_native_plane_blocks(struct xe_native *native);
@@ -410,6 +490,10 @@ drv_xe_native_init(
 	native->height = layout->height;
 	native->armed_surface = firmware.surface & XE_DE_PLANE_SURFACE_MASK;
 	native->armed_latched = 1U;
+	native->desktop_plane = 1U;
+	native->latch_plane = 1U;
+	native->shown_surface = firmware.surface & XE_DE_PLANE_SURFACE_MASK;
+	native->planes_on = 1U << 1;
 	spin_init(&native->count_lock, LOCK_RANK_DEVICE, "xe native frame count");
 	(void)mutex_init(&native->plane_lock, LOCK_RANK_DEVICE, "xe native plane");
 	(void)mutex_init(&native->cursor_lock, LOCK_RANK_DEVICE, "xe native cursor");
@@ -806,6 +890,9 @@ drv_xe_native_refresh_set(
 	if (native == NULL || native->failed != 0U)
 		return ENODEV;
 
+	/* A watch after a plane update ends before this change's watch begins. */
+	xe_native_underrun_check(native, 1);
+
 	/* Fewer than two refreshes listed, or a change that failed earlier, leave nothing to change to. */
 	count = native->refreshes.count;
 	if (count < 2U || native->refresh_dropped != 0U)
@@ -898,6 +985,9 @@ drv_xe_native_lease_start(
 
 	native = device->native;
 
+	/* A watch after a plane update ends before the switch's watch begins. */
+	xe_native_underrun_check(native, 1);
+
 	/* Clears each buffer and writes its lines back. */
 	for (index = 0U; index < 2U; index++) {
 		kern_memset(native->buffers[index].buffer.address, 0, (size_t)native->buffers[index].bytes);
@@ -928,6 +1018,9 @@ drv_xe_native_present(
 	/* After a failure the caller copies. */
 	if (native->failed != 0U)
 		return EIO;
+
+	/* A plane update's watch ends once two frames have passed. */
+	xe_native_underrun_check(native, 0);
 
 	/* The flip before has latched, so the buffer it left is free. */
 	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
@@ -983,6 +1076,9 @@ drv_xe_native_wait(
 	/* After a failure the caller answers by itself. */
 	if (native->failed != 0U)
 		return EIO;
+
+	/* A plane update's watch ends once two frames have passed. */
+	xe_native_underrun_check(native, 0);
 
 	/* Waits at most the caller's time, cut to the latch limit. */
 	timeout_ms = timeout_ns / 1000000U;
@@ -1101,6 +1197,9 @@ drv_xe_native_desktop_surface(
 	if (native == NULL || native->failed != 0U)
 		return EIO;
 
+	/* A plane update's watch ends once two frames have passed. */
+	xe_native_underrun_check(native, 0);
+
 	/* The flip or update before has latched, so the buffer it left is free. */
 	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
 	if (error != 0) {
@@ -1137,6 +1236,145 @@ drv_xe_native_desktop_surface(
 }
 
 /*
+ * Writes a plane update of the overlay (native.h says what it is).  The
+ * caller holds the display's lease mutex and the overlay's lock.
+ *
+ * Where this differs from what native.h says of the failures, the
+ * difference is deliberate and is what the overlay may rely on: a pipe
+ * with no window plan (the timings leave no line to write in) answers
+ * EINVAL and writes nothing, and a window that is not found in
+ * XE_NATIVE_UPDATE_TRIES tries is not an error: the writes are made
+ * without one, once, with the plane lock and the window lock held, since a
+ * plane left half changed is worse than one frame that may mix the old and
+ * the new planes.  So ETIMEDOUT is never answered.  The count of such
+ * updates is logged at its first and kept.
+ */
+int
+drv_xe_native_plane_update(
+	struct xe_device *device,
+	const struct xe_native_plane_update *update)
+{
+	struct xe_native *native;
+	unsigned long enabled;
+	unsigned attempt;
+	unsigned index;
+	int crossed;
+	int opened;
+	int error;
+
+	native = device->native;
+
+	/* Without the native display, or after its flips failed, there is no plane to write. */
+	if (native == NULL || native->failed != 0U)
+		return EIO;
+
+	/* A part that holds more writes than the update can carry is refused with nothing written. */
+	if (update->before_count > XE_NATIVE_UPDATE_WRITES)
+		return EINVAL;
+	if (update->window_count > XE_NATIVE_UPDATE_WRITES)
+		return EINVAL;
+
+	/* A plane the pipe does not have is refused with nothing written. */
+	if (update->desktop_plane < 1U || update->desktop_plane > XE_NATIVE_UNIVERSAL_PLANES)
+		return EINVAL;
+	if (update->latch_plane < 1U || update->latch_plane > XE_NATIVE_UNIVERSAL_PLANES)
+		return EINVAL;
+
+	/* A pipe with no window plan offers no overlay plane, so no update should come; one that does is refused, since it could only be written without a window. */
+	if (native->planes_evade.vtotal == 0U)
+		return EINVAL;
+
+	/* A watch after an earlier update ends before this update's watch begins. */
+	xe_native_underrun_check(native, 1);
+
+	/* The flip or update before has latched, so the registers it armed are live and the writes below change none a frame still reads. */
+	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	if (error != 0) {
+		xe_native_fail(native, "a flip did not latch");
+		return EIO;
+	}
+
+	/* The first plane's registers from before the first update of the lease are what the lease's end puts back. */
+	if (native->planes_changed == 0U) {
+		for (index = 0U; index < XE_NATIVE_ALONE_WM_FIRST; index++)
+			native->alone[index] = drv_xe_de_read(&native->de, xe_native_alone_registers[index] + native->plane_offset);
+		for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+			native->alone[XE_NATIVE_ALONE_WM_FIRST + index] = drv_xe_de_read(&native->de, xe_native_wm_register(index) + native->plane_offset);
+		native->planes_changed = 1U;
+	}
+
+	/* The words that arm nothing and that no frame before the update reads are written first, outside the window. */
+	drv_xe_native_plane_hold(device);
+	xe_native_update_write(native, update->before, update->before_count);
+	drv_xe_native_plane_release(device);
+
+	/* The update is watched for an underrun from here on. */
+	xe_native_underrun_begin(native);
+
+	/*
+	 * Looks for a window a few times: the words that arm are written in
+	 * a line the frame's vertical blank is not near, so they latch
+	 * together.
+	 *
+	 * Procedure referenced: Linux 6.18.67
+	 * drivers/gpu/drm/i915/display/intel_display.c (intel_pre_update_crtc():
+	 * the words that do not arm are written before the vertical blank
+	 * evasion starts; intel_update_crtc(): the words that arm are written
+	 * inside it).
+	 */
+	opened = 0;
+	for (attempt = 0U; attempt < XE_NATIVE_UPDATE_TRIES; attempt++) {
+		error = xe_native_window_enter(native, &native->planes_evade, 0);
+		if (error == 0) {
+			opened = 1;
+			break;
+		}
+	}
+
+	if (opened != 0) {
+		/* The window's words, each plane's surface last, then the window is left. */
+		xe_native_update_write(native, update->window, update->window_count);
+		crossed = xe_native_window_exit(native, 0);
+
+		/* Writes that crossed a vertical blank are counted; the first is said. */
+		if (crossed != 0) {
+			native->planes_crossed++;
+			if (native->planes_crossed == 1U)
+				kern_logf("xe: display: a plane update's writes crossed a vertical blank (one frame may mix the old and new planes)\n");
+		}
+	} else {
+		/* No window: the words are written all the same, with the plane lock and the window lock held, and the count and the first are said. */
+		drv_xe_native_plane_hold(device);
+		enabled = spin_lock_irqsave(&native->window_lock);
+
+		xe_native_update_write(native, update->window, update->window_count);
+
+		spin_unlock_irqrestore(&native->window_lock, enabled);
+		drv_xe_native_plane_release(device);
+
+		native->planes_unwindowed++;
+		if (native->planes_unwindowed == 1U)
+			kern_logf("xe: display: XXX no window for a plane update; it was written without one (one frame may mix the old and new planes)\n");
+	}
+
+	/* The planes and scalers the window turned on or off, and the desktop's surface, are kept for the lease's end and a failure. */
+	xe_native_update_record(native, update);
+
+	/* From now on presentations flip the update's desktop plane, and the newest flip latches when the update's surface is live on its latch plane. */
+	native->desktop_plane = update->desktop_plane;
+	native->latch_plane = update->latch_plane;
+	native->armed_surface = update->latch_surface & XE_DE_PLANE_SURFACE_MASK;
+	native->armed_latched = 0U;
+
+	/* The watch ends at the next operation two frames later. */
+	native->underrun_pending = native->observing;
+	native->underrun_frame = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+
+	/* Succeeded: the update is armed for the next vertical blank. */
+	return 0;
+}
+
+/*
  * Ends a lease: the plane goes back to the firmware's framebuffer and,
  * once that flip has latched, every direct frame is given back.  A flip
  * back that does not latch keeps them and fails the flips.
@@ -1155,13 +1393,21 @@ drv_xe_native_lease_end(
 	if (native == NULL || native->failed != 0U)
 		return;
 
+	/*
+	 * A watch after a plane update ends before the way back's watch
+	 * begins; the way back's end would otherwise put the mask back over
+	 * the one this watch kept.
+	 */
+	xe_native_underrun_check(native, 1);
+
 	/* A pipe at the panel's extent is watched for underruns while it goes back. */
 	switched = native->panel_mode;
 	if (switched != 0U)
 		xe_native_underrun_begin(native);
 
-	/* Points the plane back at the firmware's framebuffer and waits for it. */
+	/* Turns the overlay's planes off and the first plane's words back, then points the plane at the firmware's framebuffer and waits for it. */
 	(void)xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	xe_native_planes_back(native);
 	xe_native_restore(native);
 	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
 	if (error != 0) {
@@ -1479,6 +1725,9 @@ drv_xe_native_fini(
 	if (native == NULL)
 		return;
 
+	/* A watch after a plane update ends before the mask goes back to the firmware's for good. */
+	xe_native_underrun_check(native, 1);
+
 	/* The cursor off, its buffers given back once the plane leaves them. */
 	if (native->cursor_ready) {
 		drv_xe_cursor_fini(&native->cursor);
@@ -1489,6 +1738,9 @@ drv_xe_native_fini(
 	error = 0;
 	if (native->failed == 0U) {
 		(void)xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+
+		/* A lease that is still on has its overlay's planes turned off and the first plane's words put back first. */
+		xe_native_planes_back(native);
 		xe_native_restore(native);
 		error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
 	}
@@ -2976,6 +3228,10 @@ xe_native_arm(
 {
 	uint32_t control;
 	uint32_t stride;
+	uint32_t at;
+
+	/* The plane the desktop is on: the first one unless the overlay moved it. */
+	at = xe_native_plane_at(native, native->desktop_plane);
 
 	/* The firmware's control, linear or Tile4, with R in the low byte for an RGBA frame. */
 	control = native->firmware.control & ~(XE_DE_PLANE_RGB_ORDER | XE_DE_PLANE_TILING_MASK);
@@ -2986,13 +3242,15 @@ xe_native_arm(
 	stride = drv_xe_native_stride_field(stride_bytes, tile4);
 
 	/* The stride and the control, then the surface that arms them. */
-	drv_xe_de_write(&native->de, XE_DE_PLANE_STRIDE + native->plane_offset, stride);
-	drv_xe_de_write(&native->de, XE_DE_PLANE_CONTROL + native->plane_offset, control);
-	drv_xe_de_write(&native->de, XE_DE_PLANE_SURFACE + native->plane_offset, surface & XE_DE_PLANE_SURFACE_MASK);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_STRIDE + at, stride);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_CONTROL + at, control);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_SURFACE + at, surface & XE_DE_PLANE_SURFACE_MASK);
 
-	/* The flip is armed and not yet seen latched. */
+	/* The flip is armed and not yet seen latched, on the plane it was written to; that plane shows it. */
 	native->armed_surface = surface & XE_DE_PLANE_SURFACE_MASK;
 	native->armed_latched = 0U;
+	native->latch_plane = native->desktop_plane;
+	native->shown_surface = native->armed_surface;
 }
 
 /*
@@ -3008,16 +3266,20 @@ xe_native_wait_latch(
 	uint64_t deadline;
 	uint64_t now;
 	uint32_t live;
+	uint32_t at;
 
 	/* A latch already seen needs no read. */
 	if (native->armed_latched != 0U)
 		return 0;
 
+	/* The plane whose live surface tells the armed surface latched (an update's latch plane is not always the desktop's). */
+	at = xe_native_plane_at(native, native->latch_plane);
+
 	/* Reads the live surface until it is the armed one or the time runs out. */
 	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
 	for (;;) {
 		/* The armed surface is scanned out. */
-		live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset) & XE_DE_PLANE_SURFACE_MASK;
+		live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + at) & XE_DE_PLANE_SURFACE_MASK;
 		if (live == native->armed_surface)
 			break;
 
@@ -3054,13 +3316,13 @@ xe_native_direct(
 	const char *refusal;
 	int error;
 
-	/* The binding, found or made for the plane's extent; one shown now keeps its place. */
+	/* The binding, found or made for the plane's extent; the one the desktop's plane shows keeps its place. */
 	error = drv_xe_direct_frame(&native->direct,
 				    frame,
 				    layout,
 				    native->width,
 				    native->height,
-				    native->armed_surface,
+				    native->shown_surface,
 				    surface,
 				    &refusal);
 	if (error != 0) {
@@ -3389,9 +3651,109 @@ xe_native_restore_plane(
 	drv_xe_de_write(&native->de, XE_DE_PLANE_CONTROL + native->plane_offset, native->firmware.control);
 	drv_xe_de_write(&native->de, XE_DE_PLANE_SURFACE + native->plane_offset, native->firmware.surface);
 
-	/* The firmware's surface is armed. */
+	/* The firmware's surface is armed, on the first plane, which is the desktop's and the latch's again. */
 	native->armed_surface = native->firmware.surface & XE_DE_PLANE_SURFACE_MASK;
 	native->armed_latched = 0U;
+	native->desktop_plane = 1U;
+	native->latch_plane = 1U;
+	native->shown_surface = native->armed_surface;
+}
+
+/*
+ * Turns the planes the overlay's updates turned on off and puts the first
+ * plane's words back, without a window: the planes 2 to 5 that are on and
+ * the scalers an update turned on are turned off, then the first plane's
+ * position, size, offset, key, chroma and color words, its watermarks and
+ * its part of the display buffer are written as they were before the
+ * first update.  The first plane's surface is not written: the restore
+ * that follows arms it.  The caller holds the lease mutex, or is the
+ * failure.  Does nothing when no update was made in the lease.
+ *
+ * The first plane's part is made from the registers as they are now, not
+ * saved: while an update's picture is on, a second pipe's display buffer
+ * split may have halved it.  The part runs from the first plane's start
+ * to the cursor's start, and the watermarks that do not fit it are off.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (icl_plane_disable_arm(): the chroma control, the watermarks, the
+ * control and the surface are written, in that order, to turn a plane off)
+ * and skl_scaler.c (skl_detach_scaler()).
+ */
+static void
+xe_native_planes_back(
+	struct xe_native *native)
+{
+	uint32_t at;
+	uint32_t start;
+	uint32_t end;
+	uint32_t plane_buffer;
+	uint32_t cursor_buffer;
+	unsigned plane;
+	unsigned index;
+
+	/* No update was made: nothing was changed. */
+	if (native->planes_changed == 0U)
+		return;
+
+	/* Each of the planes 2 to 5 an update turned on is turned off, its surface last. */
+	for (plane = 2U; plane <= XE_NATIVE_UNIVERSAL_PLANES; plane++) {
+		if ((native->planes_on & (1U << plane)) == 0U)
+			continue;
+		at = xe_native_plane_at(native, plane);
+
+		/* Only the planes 1 to 3 have the chroma upsampler. */
+		if (plane <= 3U)
+			drv_xe_de_write(&native->de, XE_DE_PLANE_CHROMA + at, 0U);
+
+		/* The watermark words, the part of the display buffer, the control, then the surface. */
+		for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+			drv_xe_de_write(&native->de, xe_native_wm_register(index) + at, 0U);
+		drv_xe_de_write(&native->de, XE_DE_PLANE_BUFFER + at, 0U);
+		drv_xe_de_write(&native->de, XE_DE_PLANE_CONTROL + at, 0U);
+		drv_xe_de_write(&native->de, XE_DE_PLANE_SURFACE + at, 0U);
+	}
+
+	/* Each scaler an update turned on is turned off: its control, position and size. */
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+		if ((native->scalers_used & (1U << index)) == 0U)
+			continue;
+		drv_xe_de_write(&native->de, XE_DE_SCALER_CONTROL + xe_native_scaler_at(native, index), 0U);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_POSITION + xe_native_scaler_at(native, index), 0U);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_SIZE + xe_native_scaler_at(native, index), 0U);
+	}
+
+	/* The first plane's words are written by one holder at a time. */
+	drv_xe_native_plane_hold(native->device);
+
+	/* The first plane's position, size, offset, key, chroma and color words, as they were. */
+	for (index = 0U; index < XE_NATIVE_ALONE_WM_FIRST; index++)
+		drv_xe_de_write(&native->de, xe_native_alone_registers[index] + native->plane_offset, native->alone[index]);
+
+	/* The part the first plane has now: from its start to the cursor's start. */
+	plane_buffer = drv_xe_de_read(&native->de, XE_DE_PLANE_BUFFER + native->plane_offset);
+	cursor_buffer = drv_xe_de_read(&native->de, XE_DE_CURSOR_BUFFER + native->plane_offset);
+	start = plane_buffer & XE_DE_BUFFER_START_MASK;
+	end = cursor_buffer & XE_DE_BUFFER_START_MASK;
+
+	if (end > start) {
+		/* The watermark words that fit the part, the rest off, then the part itself. */
+		for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+			drv_xe_de_write(&native->de, xe_native_wm_register(index) + native->plane_offset, drv_xe_wm_fit_word(native->alone[XE_NATIVE_ALONE_WM_FIRST + index], end - start));
+		drv_xe_de_write(&native->de, XE_DE_PLANE_BUFFER + native->plane_offset, ((end - 1U) << XE_DE_BUFFER_END_SHIFT) | start);
+	} else {
+		/* Cannot happen (no update comes while the part is empty): the words stay as they are. */
+		kern_logf("xe: display: XXX the first plane's blocks are empty (plane 0x%08x, cursor 0x%08x); its watermarks are left\n",
+		    (unsigned)plane_buffer,
+		    (unsigned)cursor_buffer);
+	}
+
+	drv_xe_native_plane_release(native->device);
+
+	/* The planes and scalers are the lease's again, and the next update saves the first plane's words anew. */
+	native->planes_on = 1U << 1;
+	native->scalers_used = 0U;
+	native->planes_changed = 0U;
 }
 
 /*
@@ -3698,6 +4060,48 @@ xe_native_underrun_end(
 	native->observing = 0U;
 }
 
+/*
+ * Ends the watch a plane update began once two frames have passed (or at
+ * once with force, before another watch begins or the display's use
+ * ends): a latched underrun is logged, the identity bit is cleared and the
+ * mask goes back to the firmware's.  Does nothing without a watch pending.
+ * Never waits.
+ */
+static void
+xe_native_underrun_check(
+	struct xe_native *native,
+	int force)
+{
+	uint32_t at;
+	uint32_t count;
+	uint32_t identity;
+
+	/* No watch after a plane update is pending. */
+	if (native->underrun_pending == 0U)
+		return;
+
+	/* The watch lasts two frames unless the caller needs the mask now. */
+	count = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+	if (force == 0 && count - native->underrun_frame < 2U)
+		return;
+
+	/* The identity says whether the pipe reported an underrun, and the watch ends. */
+	if (native->observing != 0U) {
+		at = native->firmware.pipe * XE_DE_PIPE_IDENTITY_STRIDE;
+		identity = drv_xe_de_read(&native->de, XE_DE_PIPE_IDENTITY + at);
+		if ((identity & XE_DE_PIPE_UNDERRUN) != 0U) {
+			kern_logf("xe: display: pipe %c reported a FIFO underrun after a plane update (planes 0x%x)\n",
+			    'A' + (int)native->firmware.pipe,
+			    native->planes_on);
+		}
+
+		xe_native_underrun_end(native, NULL, 0U, 0U, 0U, 0U, 0U);
+	}
+
+	/* The watch is over. */
+	native->underrun_pending = 0U;
+}
+
 /* Waits until the pipe's frame counter has moved by the frames given, for at most 100 ms. */
 static void
 xe_native_wait_frames(
@@ -3774,6 +4178,81 @@ xe_native_scaler_at(
 {
 	/* The pipe's scalers are 2 KiB from the previous pipe's, the second 256 bytes after the first. */
 	return native->firmware.pipe * XE_DE_SCALER_PIPE_STRIDE + index * XE_DE_SCALER_STRIDE;
+}
+
+/* Reports the distance of a universal plane's registers (1 to 5) from the first pipe's first plane's. */
+static uint32_t
+xe_native_plane_at(
+	const struct xe_native *native,
+	unsigned plane)
+{
+	/* The pipe's planes are 4 KiB from the previous pipe's, each 256 bytes after the one before. */
+	return XE_DE_PLANE_AT(native->firmware.pipe, plane);
+}
+
+/* Writes a part of a plane update's words in order. */
+static void
+xe_native_update_write(
+	struct xe_native *native,
+	const struct xe_native_write *writes,
+	unsigned count)
+{
+	unsigned index;
+
+	/* Each word, in the order the update gave. */
+	for (index = 0U; index < count; index++)
+		drv_xe_de_write(&native->de, writes[index].offset, writes[index].value);
+}
+
+/*
+ * Keeps what a plane update's window turned on, so the lease's end and a
+ * failure turn it off: each plane whose surface the window wrote (a surface
+ * is on, 0 is off), the desktop's plane's surface (which a direct frame's
+ * slot is kept for), and each scaler the window enabled or not.
+ */
+static void
+xe_native_update_record(
+	struct xe_native *native,
+	const struct xe_native_plane_update *update)
+{
+	uint32_t offset;
+	uint32_t value;
+	unsigned index;
+	unsigned plane;
+	unsigned scaler;
+
+	/* Each word of the window tells what it turned on or off. */
+	for (index = 0U; index < update->window_count; index++) {
+		offset = update->window[index].offset;
+		value = update->window[index].value;
+
+		/* A plane's surface: on for an address, off for 0. */
+		for (plane = 1U; plane <= XE_NATIVE_UNIVERSAL_PLANES; plane++) {
+			if (offset != XE_DE_PLANE_SURFACE + xe_native_plane_at(native, plane))
+				continue;
+			if (value != 0U)
+				native->planes_on |= 1U << plane;
+			else
+				native->planes_on &= ~(1U << plane);
+
+			/* The desktop's plane shows this surface. */
+			if (plane == update->desktop_plane)
+				native->shown_surface = value & XE_DE_PLANE_SURFACE_MASK;
+		}
+
+		/* A scaler's control: on when its enable is set. */
+		for (scaler = 0U; scaler < XE_NATIVE_SCALERS; scaler++) {
+			if (offset != XE_DE_SCALER_CONTROL + xe_native_scaler_at(native, scaler))
+				continue;
+			if ((value & XE_DE_SCALER_ENABLE) != 0U)
+				native->scalers_used |= 1U << scaler;
+			else
+				native->scalers_used &= ~(1U << scaler);
+		}
+	}
+
+	/* The first plane is always on. */
+	native->planes_on |= 1U << 1;
 }
 
 /* Keeps the firmware's source: the decision says why, the extent is the source's. */
@@ -4095,10 +4574,11 @@ xe_native_panel_reason(
 }
 
 /*
- * Fails the flips for the rest of the boot: the plane goes back to the
- * firmware's framebuffer, which the copies draw on again.  The buffers
- * and the direct frames stay bound until the device stops, since the
- * plane may still read them.
+ * Fails the flips for the rest of the boot: the overlay's planes are
+ * turned off and the first plane goes back to the firmware's
+ * framebuffer, which the copies draw on again; the overlay is told.  The
+ * buffers and the direct frames stay bound until the device stops, since
+ * the plane may still read them.
  */
 static void
 xe_native_fail(
@@ -4107,10 +4587,11 @@ xe_native_fail(
 {
 	uint32_t armed;
 	uint32_t live;
+	unsigned others;
 
-	/* The surface armed and the live one, for the log. */
+	/* The surface armed and the live one of the plane that latches it, for the log. */
 	armed = native->armed_surface;
-	live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset);
+	live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + xe_native_plane_at(native, native->latch_plane));
 
 	/* The flips fail and the cursor is hidden, under the cursor lock, so no cursor operation is under way once this is let go. */
 	mutex_lock(&native->cursor_lock);
@@ -4119,8 +4600,33 @@ xe_native_fail(
 		drv_xe_cursor_hide(&native->cursor, 1);
 	mutex_unlock(&native->cursor_lock);
 
-	/* The plane goes back to the firmware's framebuffer, with no lock of the cursor held. */
+	/* A watch after a plane update ends before the way back is written. */
+	xe_native_underrun_check(native, 1);
+
+	/*
+	 * The overlay's planes go off, the first plane's words go back, and
+	 * the plane goes back to the firmware's framebuffer, with no lock of
+	 * the cursor held.  Afterwards the first plane and the cursor alone
+	 * hold the pipe's part of the display buffer.
+	 */
+	others = native->planes_on & ~(1U << 1);
+	xe_native_planes_back(native);
 	xe_native_restore(native);
+
+	/*
+	 * A plane the overlay turned on stops reading its picture at the
+	 * vertical blank the writes latch at.  The first plane's surface may
+	 * be the firmware's already (so the latch wait returns at once and
+	 * sees none of the others), so one frame of the pipe's counter, which
+	 * advances at that blank, is waited for as well; a time out goes on.
+	 */
+	if (others != 0U) {
+		(void)xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+		xe_native_wait_frames(native, 1U);
+	}
+
+	/* The overlay gives up its pictures and tells the sessions, with no lock of the cursor held (it has none when it is not on). */
+	drv_xe_overlay_native_failed(native->device);
 
 	kern_logf("xe: display: %s (armed 0x%08x, live 0x%08x); presentations are copied from here on\n",
 	    why,
