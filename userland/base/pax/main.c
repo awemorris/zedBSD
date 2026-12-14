@@ -54,6 +54,9 @@
 /* The block size of a ustar or pax archive written without -b. */
 #define DEFAULT_BLOCK_SIZE 10240U
 
+/* The block size of a cpio archive written without -b. */
+#define CPIO_DEFAULT_BLOCK_SIZE 5120U
+
 /* The largest block size -b takes: the most a portable application may ask for. */
 #define OUTPUT_BLOCK_MAX 32256U
 
@@ -332,6 +335,13 @@ static struct name_cache user_id_cache;
 static struct name_cache group_id_cache;
 
 /*
+ * Whether the archive being written or read is in the cpio format (-x cpio
+ * for a write; found from the first header for a read).  Its members have
+ * no padding, and it ends with a trailer member instead of zero blocks.
+ */
+static int cpio_format;
+
+/*
  * The block size the archive written is a whole number of: -b, or the format's own
  * for pax, and 0 (no padding) for tar.  It is set while the command line is
  * parsed and is never changed after.
@@ -423,6 +433,12 @@ static int path_exists(const char *path);
 static int member_is_newer(const char *name, uint64_t modification);
 static int select_member(const char *name, char **patterns, int pattern_count);
 static int load_archived_times(void);
+static int load_cpio_times(void);
+static int archive_format_differs(FILE *file, int want_cpio);
+static int write_cpio_member(const char *filesystem_name, const char *stored_name, const struct stat *status, char type, const char *link_target, off_t size);
+static void fill_cpio_header(struct tar_header *header, const struct cpio_member *member);
+static int next_header(unsigned char *block, struct cpio_member *member, int *first);
+static uint64_t payload_padding(uint64_t length);
 static int file_is_newer_than_archived(const char *name, uint64_t modification);
 static void restore_file_access_time(FILE *input, const struct stat *status);
 static int remember_copy_source(const char *member, const char *source, int through_link);
@@ -438,9 +454,6 @@ static int fill_header(struct tar_header *header, const char *name, const struct
 static int split_header_name(struct tar_header *header, const char *name);
 static int format_octal(char *field, size_t length, uint64_t value);
 static unsigned header_checksum(const struct tar_header *header);
-static int write_all(FILE *file, const void *buffer, size_t length);
-static int copy_stream(FILE *input, FILE *output, uint64_t length);
-static int read_all(FILE *file, void *buffer, size_t length);
 static int pad_output(uint64_t length);
 static int remember_link(const struct stat *status, const char *name);
 static int parse_preserve(const char *string);
@@ -680,8 +693,14 @@ main(
 	 * pax archives at 10240 bytes.  A copy reads its archive straight back and
 	 * is not blocked.  tar does not come this way and keeps its own output.
 	 */
-	if (mode == RUN_MODE_WRITE && output_block_size == 0)
-		output_block_size = DEFAULT_BLOCK_SIZE;
+	if (mode == RUN_MODE_WRITE && strcmp(format, "cpio") == 0)
+		cpio_format = 1;
+	if (mode == RUN_MODE_WRITE && output_block_size == 0) {
+		if (cpio_format)
+			output_block_size = CPIO_DEFAULT_BLOCK_SIZE;
+		else
+			output_block_size = DEFAULT_BLOCK_SIZE;
+	}
 
 	/* -c selects what the patterns do not, -n only the first of what they do: not both. */
 	if (select_inverted && select_first_only) {
@@ -742,7 +761,8 @@ main(
 	}
 
 	/* Selects the matching value. */
-	if (strcmp(format, "ustar") != 0 && strcmp(format, "pax") != 0) {
+	if (strcmp(format, "ustar") != 0 && strcmp(format, "pax") != 0 &&
+	    strcmp(format, "cpio") != 0) {
 		fprintf(stderr, "pax: unsupported archive format: %s\n",
 			format);
 
@@ -785,6 +805,19 @@ main(
 				return 1;
 			}
 
+			/* An archive in another format than the one asked for is not appended to. */
+			if (append_mode) {
+				error = archive_format_differs(archive_file, cpio_format);
+				if (error != 0) {
+					fprintf(stderr,
+						"pax: cannot append: %s is not a %s archive\n",
+						archive_name_value,
+						cpio_format ? "cpio" : "ustar or pax");
+					fclose(archive_file);
+					return 1;
+				}
+			}
+
 			/*
 			 * With -u the members already in the archive are read first, so that
 			 * a file is added only when it is newer than the member of its name.
@@ -805,8 +838,13 @@ main(
 			}
 
 			/* Handles a failed position for append operation. */
-			if (append_mode &&
-			    position_for_append(archive_file) != 0) {
+			if (append_mode && cpio_format)
+				error = cpio_position_for_append(archive_file);
+			else if (append_mode)
+				error = position_for_append(archive_file);
+			else
+				error = 0;
+			if (error != 0) {
 				fprintf(stderr,
 					"pax: invalid archive for append: %s\n",
 					archive_name_value);
@@ -1663,7 +1701,7 @@ write_member(
 	/* Handles a failed S ISREG operation. */
 	if (S_ISREG(status->st_mode)) {
 		/* Checks the operation status. */
-		if (status->st_nlink > 1)
+		if (status->st_nlink > 1 && !cpio_format)
 			hardlink = known_link(status);
 		type = hardlink == NULL ? '0' : '1';
 		size = hardlink == NULL ? status->st_size : 0;
@@ -1711,6 +1749,12 @@ write_member(
 		link_target = hardlink;
 	else if (type == '2')
 		link_target = linkname;
+
+	/* A cpio archive has its own layout: the links of a file are told by the numbers of its header. */
+	if (cpio_format) {
+		error = write_cpio_member(filesystem_name, stored_name, status, type, link_target, size);
+		return error;
+	}
 
 	/* The names as the ustar header holds them, cut to fit when an extended header carries them whole. */
 	name_in_header = stored_name;
@@ -1803,6 +1847,62 @@ write_member(
 	if (hardlink == NULL && S_ISREG(status->st_mode) &&
 	    status->st_nlink > 1)
 		(void)remember_link(status, stored_name);
+
+	/* Names the member on -v. */
+	if (verbose)
+		fprintf(verbose_stream, "%s\n", stored_name);
+
+	/* Reports successful completion. */
+	return 0;
+}
+
+/*
+ * Writes one member of a cpio archive, opening the file of a regular one,
+ * and does what follows a member: puts the access time back with -t and
+ * names the member with -v.  Returns 0, or -1 when the member is not
+ * written.
+ */
+static int
+write_cpio_member(
+	const char *filesystem_name,
+	const char *stored_name,
+	const struct stat *status,
+	char type,
+	const char *link_target,
+	off_t size)
+{
+	FILE *input;
+	int error;
+
+	input = NULL;
+
+	/* A regular file's contents are read from the file. */
+	if (type == '0') {
+		input = fopen(filesystem_name, "rb");
+		if (input == NULL) {
+			warn_path("open", filesystem_name);
+			return -1;
+		}
+	}
+
+	/* Writes the header, the name and the contents. */
+	error = cpio_write_member(stored_name, status, type, link_target, input, (uint64_t)size);
+	if (error != 0) {
+		/* A file that cannot be given a header was reported there; a write error is reported here. */
+		if (error < 0)
+			warn_path("write archive member", stored_name);
+		if (input != NULL)
+			fclose(input);
+		return -1;
+	}
+
+	/* With -t, reading the file does not leave a mark on its access time. */
+	if (input != NULL && restore_access_time)
+		restore_file_access_time(input, status);
+
+	/* Handles a failed fclose operation. */
+	if (input != NULL && fclose(input) != 0)
+		warn_path("close", filesystem_name);
 
 	/* Names the member on -v. */
 	if (verbose)
@@ -2297,6 +2397,10 @@ load_archived_times(
 	int untranslatable;
 	int error;
 
+	/* A cpio archive is read by its own reader. */
+	if (cpio_format)
+		return load_cpio_times();
+
 	/* No extension header has been read yet. */
 	memset(&extension, 0, sizeof(extension));
 
@@ -2388,6 +2492,86 @@ load_archived_times(
 		if (error != 0)
 			return -1;
 	}
+}
+
+/*
+ * Reads the members of the cpio archive being appended to, as
+ * load_archived_times does the members of a tar one, up to its trailer.
+ * Returns 0, or -1 when the archive cannot be read as far as its trailer.
+ */
+static int
+load_cpio_times(
+	void)
+{
+	struct cpio_member member;
+	struct archived_time *entry;
+	int result;
+	int error;
+
+	/* Reads the members up to the trailer. */
+	cpio_reset();
+	for (;;) {
+		result = cpio_read_member(NULL, &member);
+		if (result < 0)
+			return -1;
+
+		/* The trailer is where the new members begin. */
+		if (result == 0) {
+			cpio_reset();
+			return 0;
+		}
+
+		/* Allocates the record of the member's name and time. */
+		entry = malloc(sizeof(*entry));
+		if (entry == NULL) {
+			free(member.name);
+			free(member.linkname);
+			return -1;
+		}
+
+		/* Keeps the member's name and time. */
+		entry->name = member.name;
+		entry->modification = member.mtime;
+		entry->next = archived_times;
+		archived_times = entry;
+		free(member.linkname);
+
+		/* Passes over the member's contents. */
+		error = skip_payload(member.size);
+		if (error != 0)
+			return -1;
+	}
+}
+
+/*
+ * Tells whether an archive opened for update is in a format other than the
+ * one being written, which it cannot be appended to.  Returns 1 when it is,
+ * and 0 when it is not or when it cannot be told (the append then fails on
+ * its own account).  The file is left at its start.
+ */
+static int
+archive_format_differs(
+	FILE *file,
+	int want_cpio)
+{
+	unsigned char bytes[CPIO_HEADER_SIZE];
+	int result;
+	int is_cpio;
+	int error;
+
+	/* The first bytes of the archive. */
+	result = read_all(file, bytes, sizeof(bytes));
+	error = fseeko(file, 0, SEEK_SET);
+	if (result != 1 || error != 0)
+		return 0;
+
+	/* A cpio header or not. */
+	is_cpio = cpio_header_is_valid(bytes);
+	if (is_cpio != want_cpio)
+		return 1;
+
+	/* Succeeded: the formats agree. */
+	return 0;
 }
 
 /*
@@ -2712,7 +2896,7 @@ header_checksum(
 }
 
 /* Supports the write all operation. */
-static int
+int
 write_all(
 	FILE *file,
 	const void *buffer,
@@ -2742,7 +2926,7 @@ write_all(
 }
 
 /* Supports the copy stream operation. */
-static int
+int
 copy_stream(
 	FILE *input,
 	FILE *output,
@@ -2769,7 +2953,7 @@ copy_stream(
 }
 
 /* Supports the read all operation. */
-static int
+int
 read_all(
 	FILE *file,
 	void *buffer,
@@ -2800,6 +2984,23 @@ read_all(
 	return 1;
 }
 
+/*
+ * Tells how many bytes of padding follow a member's contents: a tar member
+ * is filled out to a whole block, a cpio member is followed by the next
+ * header at once.
+ */
+static uint64_t
+payload_padding(
+	uint64_t length)
+{
+	/* A cpio archive has no padding. */
+	if (cpio_format)
+		return 0;
+
+	/* The rest of the block. */
+	return (BLOCK_SIZE - length % BLOCK_SIZE) % BLOCK_SIZE;
+}
+
 /* Supports the pad output operation. */
 static int
 pad_output(
@@ -2809,7 +3010,7 @@ pad_output(
 	static const unsigned char zeros[BLOCK_SIZE];
 	size_t padding;
 
-	padding = (size_t)((BLOCK_SIZE - length % BLOCK_SIZE) % BLOCK_SIZE);
+	padding = (size_t)payload_padding(length);
 
 	/* Computes the function result. */
 	function_result = padding == 0 ? 0 : write_all(archive_file, zeros, padding);
@@ -2861,8 +3062,11 @@ finish_archive(
 	size_t amount;
 	int error;
 
-	/* Writes the two zero blocks that end the archive. */
-	error = write_all(archive_file, zeros, sizeof(zeros));
+	/* Writes the trailer member of a cpio archive, or the two zero blocks that end a tar one. */
+	if (cpio_format)
+		error = cpio_write_trailer();
+	else
+		error = write_all(archive_file, zeros, sizeof(zeros));
 
 	/*
 	 * With -b the archive is filled out with zeros to a whole number of
@@ -2938,6 +3142,92 @@ read_archive(
 	return result;
 }
 
+/*
+ * Reads the header of the next member into a block, in the form of a ustar
+ * header.  The first call looks at the first bytes to tell a cpio archive
+ * from a tar one.  A cpio member is read here and made into a ustar header
+ * (its name and link target are left in the member); a tar header is the
+ * block as it lies in the archive.  Returns 1 for a header, 0 at the end of
+ * the file, -1 on a read error, or 2 at the trailer of a cpio archive.
+ */
+static int
+next_header(
+	unsigned char *block,
+	struct cpio_member *member,
+	int *first)
+{
+	int result;
+
+	/* A tar archive after its first block is read a block at a time. */
+	if (!*first && !cpio_format) {
+		result = read_all(archive_file, block, BLOCK_SIZE);
+		return result;
+	}
+
+	/* The first 76 bytes tell what the archive is. */
+	if (*first) {
+		*first = 0;
+		result = read_all(archive_file, block, CPIO_HEADER_SIZE);
+		if (result != 1)
+			return result;
+		if (!cpio_header_is_valid(block)) {
+			/* A tar archive: the rest of its first block. */
+			result = read_all(archive_file, block + CPIO_HEADER_SIZE, BLOCK_SIZE - CPIO_HEADER_SIZE);
+			return result;
+		}
+
+		/* A cpio archive: this is its first header. */
+		cpio_format = 1;
+		result = cpio_read_member(block, member);
+	} else {
+		result = cpio_read_member(NULL, member);
+	}
+
+	/* The trailer, or a member that could not be read. */
+	if (result == 0)
+		return 2;
+	if (result < 0)
+		return -1;
+
+	/* The member's numbers go into the ustar header the reader looks at. */
+	fill_cpio_header((struct tar_header *)block, member);
+
+	/* Succeeded: the block holds a header. */
+	return 1;
+}
+
+/*
+ * Makes the ustar header of a cpio member: its type, mode, owner, size and
+ * time, as octal text with the checksum.  The name and the link target do
+ * not go in; they are longer than its fields, and are kept in the member.
+ */
+static void
+fill_cpio_header(
+	struct tar_header *header,
+	const struct cpio_member *member)
+{
+	unsigned checksum;
+
+	/* Starts from an empty header. */
+	memset(header, 0, sizeof(*header));
+
+	/* The numbers all fit: a mode of 12 bits, an owner of 18, a size and a time of 33. */
+	(void)format_octal(header->mode, sizeof(header->mode), member->mode);
+	(void)format_octal(header->uid, sizeof(header->uid), member->uid);
+	(void)format_octal(header->gid, sizeof(header->gid), member->gid);
+	(void)format_octal(header->size, sizeof(header->size), member->size);
+	(void)format_octal(header->mtime, sizeof(header->mtime), member->mtime);
+	header->type = member->type;
+	memcpy(header->magic, "ustar", 5);
+	memcpy(header->version, "00", 2);
+
+	/* The checksum covers every field set above. */
+	checksum = header_checksum(header);
+	(void)snprintf(header->checksum, sizeof(header->checksum), "%06o", checksum);
+	header->checksum[6] = '\0';
+	header->checksum[7] = ' ';
+}
+
 /* Lists or extracts the members of archive_file that match the patterns. */
 static int
 read_members(
@@ -2965,15 +3255,34 @@ read_members(
 	int error;
 	unsigned char block[BLOCK_SIZE];
 	int saw_zero;
+	int first_header;
+	struct cpio_member cpio_member;
 
 	/* No extension header has been read yet. */
 	memset(&extension, 0, sizeof(extension));
+
+	/* The format of the archive is found from its first header. */
+	first_header = 1;
+	cpio_format = 0;
+	cpio_reset();
 
 	/* Reads one header block per member until the end of the archive. */
 	saw_zero = 0;
 	for (;;) {
 		header = (struct tar_header *)block;
-		result = read_all(archive_file, block, sizeof(block));
+		result = next_header(block, &cpio_member, &first_header);
+
+		/* The trailer member ends a cpio archive. */
+		if (result == 2) {
+			clear_extension(&extension);
+			return 0;
+		}
+
+		/* A cpio member's name and link target are taken as a long name and link name would be. */
+		if (result == 1 && cpio_format) {
+			extension.path = cpio_member.name;
+			extension.linkpath = cpio_member.linkname;
+		}
 
 		/* An archive that ends without the zero blocks is short. */
 		if (result == 0) {
@@ -4390,7 +4699,7 @@ skip_payload(
 	uint64_t total;
 
 	/* Continue while the operation condition remains true. */
-	total = length + (BLOCK_SIZE - length % BLOCK_SIZE) % BLOCK_SIZE;
+	total = length + payload_padding(length);
 	while (total != 0) {
 		amount = total < sizeof(buffer) ? (size_t)total : sizeof(buffer);
 
@@ -4760,7 +5069,7 @@ consume_padding(
 	unsigned char padding[BLOCK_SIZE];
 	size_t count;
 
-	count = (size_t)((BLOCK_SIZE - size % BLOCK_SIZE) % BLOCK_SIZE);
+	count = (size_t)payload_padding(size);
 
 	/* Computes the function result. */
 	function_result = count == 0 || read_all(archive_file, padding, count) == 1 ? 0
