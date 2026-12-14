@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <locale.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -65,9 +66,14 @@ struct float_decimal {
 struct float_sink {
 	struct format_output *output;
 	size_t length;
+
+	/* The thousands separator and grouping of the ' flag, or NULL for none. */
+	const char *separator;
+	const char *grouping;
 };
 
 static void sink_character(struct float_sink *sink, char character);
+static void sink_separator(struct float_sink *sink);
 static char decimal_character(const struct float_decimal *decimal, int index);
 static void sink_exponent(struct float_sink *sink, int exponent, int upper);
 static void big_from_u64(uint32_t *words, uint64_t value, unsigned int shift);
@@ -82,8 +88,10 @@ static void format_fixed(struct float_sink *sink, const struct float_decimal *ex
 static void format_exponential(struct float_sink *sink, const struct float_decimal *exact, int precision, int upper, int alternate, int strip);
 static void format_general(struct float_sink *sink, const struct float_decimal *exact, int precision, int upper, int alternate);
 static void format_magnitude(struct float_sink *sink, const struct float_decimal *exact, const char *special, char conversion, int precision, int alternate);
-static void emit_float(struct format_output *output, double value, char conversion, int alternate, int left, int plus, int space, int zero, int width, int precision);
+static void emit_float(struct format_output *output, double value, char conversion, int alternate, int left, int plus, int space, int zero, int width, int precision, const char *separator, const char *grouping);
 #endif
+
+static int format_group_before(const char *grouping, size_t digits_right);
 
 static void
 emit_character(struct format_output *output, char character)
@@ -154,6 +162,20 @@ sink_character(
 	if (sink->output != NULL)
 		emit_character(sink->output, character);
 	sink->length++;
+}
+
+/* Counts the thousands separator, byte by byte, and writes it when there is an output. */
+static void
+sink_separator(
+	struct float_sink *sink)
+{
+	const char *separator;
+
+	/* Every byte of a separator that may have several. */
+	for (separator = sink->separator;
+	     *separator != '\0';
+	     separator++)
+		sink_character(sink, *separator);
 }
 
 /* Returns a digit of a decimal as a character; past its digits it is 0. */
@@ -521,6 +543,7 @@ format_fixed(
 {
 	struct float_decimal rounded;
 	char digit;
+	int grouped;
 	int shown;
 	int index;
 
@@ -532,6 +555,12 @@ format_fixed(
 	if (rounded.integer_count == 0)
 		sink_character(sink, '0');
 	for (index = 0; index < rounded.integer_count; index++) {
+		/* The ' flag puts a separator before a digit that starts a group. */
+		if (index > 0 && sink->separator != NULL) {
+			grouped = format_group_before(sink->grouping, (size_t)(rounded.integer_count - index));
+			if (grouped)
+				sink_separator(sink);
+		}
 		digit = decimal_character(&rounded, index);
 		sink_character(sink, digit);
 	}
@@ -718,7 +747,9 @@ emit_float(
 	int space,
 	int zero,
 	int width,
-	int precision)
+	int precision,
+	const char *separator,
+	const char *grouping)
 {
 	struct float_decimal exact;
 	struct float_sink sink;
@@ -770,6 +801,8 @@ emit_float(
 	/* The length, measured without writing. */
 	sink.output = NULL;
 	sink.length = 0;
+	sink.separator = separator;
+	sink.grouping = grouping;
 	format_magnitude(&sink, &exact, special, conversion, precision, alternate);
 	total = sink.length;
 	if (prefix != '\0')
@@ -802,18 +835,77 @@ unsigned_digits(char *reverse, uint64_t value, unsigned int base, int upper)
 	return length;
 }
 
+/*
+ * Returns whether a thousands separator goes before the digit that has
+ * digits_right digits to its right in the integer part.
+ *
+ * Each byte of grouping is the size of the next group from the right, the
+ * last byte repeats, and CHAR_MAX (or anything not above 0) ends the
+ * grouping so that no group is left of it.  Every group has at least one
+ * digit, so the walk stops after digits_right groups.
+ */
+static int
+format_group_before(
+	const char *grouping,
+	size_t digits_right)
+{
+	size_t sum;
+	size_t step;
+	int index;
+	int size;
+
+	/* The groups from the right, added up until they reach or pass the place. */
+	sum = 0;
+	index = 0;
+	for (step = 0;
+	     step < digits_right;
+	     step++) {
+		size = (int)grouping[index];
+
+		/* No group is left of the last one that CHAR_MAX or 0 ends. */
+		if (size == CHAR_MAX || size <= 0)
+			return 0;
+
+		sum += (size_t)size;
+		if (sum == digits_right)
+			return 1;
+		if (sum > digits_right)
+			return 0;
+
+		/* The last size repeats once the grouping string is used up. */
+		if (grouping[index + 1] != '\0')
+			index++;
+	}
+
+	/* Succeeded: no group ends at this place. */
+	return 0;
+}
+
+/*
+ * Writes an integer with its sign or prefix, padding, precision and, when
+ * separator is given, the thousands separator that grouping places.
+ *
+ * Precision zeros and digits are one run and are grouped together; zeros the
+ * 0 flag adds for the width are not grouped.
+ */
 static void
 emit_integer(struct format_output *output, uint64_t value, int negative,
 	unsigned int base, int upper, int alternate, int left, int plus,
-	int space, int zero, int width, int precision)
+	int space, int zero, int width, int precision,
+	const char *separator, const char *grouping)
 {
 	char reverse[32];
 	char prefix[3];
 	size_t digits = unsigned_digits(reverse, value, base, upper);
-	size_t zeroes = 0;
+	size_t precision_zeroes = 0;
+	size_t width_zeroes = 0;
+	size_t separator_length = 0;
+	size_t separator_count = 0;
 	size_t prefix_length = 0;
+	size_t run;
 	size_t total;
 	size_t index;
+	int grouped;
 
 	if (precision == 0 && value == 0)
 		digits = 0;
@@ -831,17 +923,41 @@ emit_integer(struct format_output *output, uint64_t value, int negative,
 		prefix[prefix_length++] = '0';
 	}
 	if (precision > 0 && (size_t)precision > digits)
-		zeroes = (size_t)precision - digits;
+		precision_zeroes = (size_t)precision - digits;
+
+	/* The separators, counted first because the width includes them. */
+	run = precision_zeroes + digits;
+	if (separator != NULL) {
+		separator_length = strlen(separator);
+		for (index = 1; index < run; index++) {
+			grouped = format_group_before(grouping, run - index);
+			if (grouped)
+				separator_count++;
+		}
+	}
+
 	if (zero && !left && precision < 0 && width > 0 &&
-	    (size_t)width > prefix_length + digits)
-		zeroes = (size_t)width - prefix_length - digits;
-	total = prefix_length + zeroes + digits;
+	    (size_t)width > prefix_length + digits + separator_count * separator_length)
+		width_zeroes = (size_t)width - prefix_length - digits -
+			separator_count * separator_length;
+	total = prefix_length + width_zeroes + run + separator_count * separator_length;
 	if (!left && width > 0 && (size_t)width > total)
 		emit_repeat(output, ' ', (size_t)width - total);
 	emit_bytes(output, prefix, prefix_length);
-	emit_repeat(output, '0', zeroes);
-	for (index = digits; index != 0; index--)
-		emit_character(output, reverse[index - 1U]);
+	emit_repeat(output, '0', width_zeroes);
+
+	/* The run, one character at a time, a separator before each group. */
+	for (index = 0; index < run; index++) {
+		if (index > 0 && separator != NULL) {
+			grouped = format_group_before(grouping, run - index);
+			if (grouped)
+				emit_bytes(output, separator, separator_length);
+		}
+		if (index < precision_zeroes)
+			emit_character(output, '0');
+		else
+			emit_character(output, reverse[digits - (index - precision_zeroes) - 1U]);
+	}
 	if (left && width > 0 && (size_t)width > total)
 		emit_repeat(output, ' ', (size_t)width - total);
 }
@@ -944,6 +1060,8 @@ static int format_note(struct format_census *census, unsigned position, enum for
 static int format_collect(const char *format, va_list *list, union format_argument *numbered);
 static int64_t format_signed_value(const struct format_spec *spec, const union format_argument *argument);
 static uint64_t format_unsigned_value(const struct format_spec *spec, const union format_argument *argument);
+static void format_store_count(void *pointer, enum length_modifier length, size_t count);
+static void format_numeric_symbols(const char **separator, const char **grouping);
 static int format_convert(struct format_output *output, struct format_spec *spec, struct format_arguments *arguments);
 
 /*
@@ -1406,6 +1524,8 @@ format_signed_value(
 	const struct format_spec *spec,
 	const union format_argument *argument)
 {
+	unsigned int low;
+
 	/* The argument is stored under the member the length reads. */
 	switch (spec->length) {
 	case LENGTH_LONG:
@@ -1417,13 +1537,23 @@ format_signed_value(
 	case LENGTH_SIZE:
 	case LENGTH_PTRDIFF:
 		return argument->as_ptrdiff;
-	case LENGTH_DEFAULT:
 	case LENGTH_CHAR:
+		/* hh converts to signed char: the low 8 bits, as a signed value. */
+		low = (unsigned int)argument->as_int & 0xffU;
+		if (low >= 0x80U)
+			return (int64_t)low - 0x100;
+		return (int64_t)low;
 	case LENGTH_SHORT:
+		/* h converts to short: the low 16 bits, as a signed value. */
+		low = (unsigned int)argument->as_int & 0xffffU;
+		if (low >= 0x8000U)
+			return (int64_t)low - 0x10000;
+		return (int64_t)low;
+	case LENGTH_DEFAULT:
 		break;
 	}
 
-	/* Succeeded: an int, which hh and h also take. */
+	/* Succeeded: an int. */
 	return argument->as_int;
 }
 
@@ -1444,14 +1574,108 @@ format_unsigned_value(
 	case LENGTH_SIZE:
 	case LENGTH_PTRDIFF:
 		return argument->as_size;
-	case LENGTH_DEFAULT:
 	case LENGTH_CHAR:
+		/* hh converts to unsigned char. */
+		return argument->as_uint & 0xffU;
 	case LENGTH_SHORT:
+		/* h converts to unsigned short. */
+		return argument->as_uint & 0xffffU;
+	case LENGTH_DEFAULT:
 		break;
 	}
 
-	/* Succeeded: an unsigned int, which hh and h also take. */
+	/* Succeeded: an unsigned int. */
 	return argument->as_uint;
+}
+
+/*
+ * Stores the number of bytes written so far through the pointer of %n.
+ *
+ * The pointer's type is the one the length names: int, signed char, short,
+ * long, long long, intmax_t, or, for z and t, the signed type of size_t, which
+ * has the size of ptrdiff_t.  A count that does not fit keeps its low bits;
+ * it is computed as unsigned and copied, so no implementation-defined
+ * conversion to a signed type is involved.
+ */
+static void
+format_store_count(
+	void *pointer,
+	enum length_modifier length,
+	size_t count)
+{
+	unsigned char small;
+	unsigned short medium;
+	unsigned int plain;
+	unsigned long wide;
+	unsigned long long wider;
+	uintmax_t widest;
+	size_t sized;
+
+	/* The count, in the unsigned type of the size the length names. */
+	switch (length) {
+	case LENGTH_CHAR:
+		small = (unsigned char)(count & 0xffU);
+		memcpy(pointer, &small, sizeof(small));
+		break;
+	case LENGTH_SHORT:
+		medium = (unsigned short)(count & 0xffffU);
+		memcpy(pointer, &medium, sizeof(medium));
+		break;
+	case LENGTH_LONG:
+		wide = (unsigned long)count;
+		memcpy(pointer, &wide, sizeof(wide));
+		break;
+	case LENGTH_LONG_LONG:
+		wider = (unsigned long long)count;
+		memcpy(pointer, &wider, sizeof(wider));
+		break;
+	case LENGTH_INTMAX:
+		widest = (uintmax_t)count;
+		memcpy(pointer, &widest, sizeof(widest));
+		break;
+	case LENGTH_SIZE:
+	case LENGTH_PTRDIFF:
+		sized = count;
+		memcpy(pointer, &sized, sizeof(sized));
+		break;
+	case LENGTH_DEFAULT:
+		plain = (unsigned int)count;
+		memcpy(pointer, &plain, sizeof(plain));
+		break;
+	}
+}
+
+/*
+ * Reads the thousands separator and the grouping of the current locale.
+ *
+ * Both are NULL when the locale has no separator or no grouping, which is
+ * the C locale, so that nothing is grouped.
+ */
+static void
+format_numeric_symbols(
+	const char **separator,
+	const char **grouping)
+{
+	struct lconv *conventions;
+
+	/* Starts with no grouping. */
+	*separator = NULL;
+	*grouping = NULL;
+
+	/* The locale's conventions. */
+	conventions = localeconv();
+	if (conventions == NULL)
+		return;
+
+	/* A separator and a grouping are both needed to group. */
+	if (conventions->thousands_sep == NULL || conventions->thousands_sep[0] == '\0')
+		return;
+	if (conventions->grouping == NULL || conventions->grouping[0] == '\0')
+		return;
+
+	/* Succeeded: the locale groups. */
+	*separator = conventions->thousands_sep;
+	*grouping = conventions->grouping;
 }
 
 /*
@@ -1477,6 +1701,8 @@ format_convert(
 	wchar_t wide;
 	int64_t signed_value;
 	uint64_t unsigned_value;
+	const char *separator;
+	const char *grouping;
 	unsigned int base;
 	int width_argument;
 	int precision_argument;
@@ -1507,6 +1733,26 @@ format_convert(
 
 	/* The converted argument. */
 	argument = format_take(arguments, format_type_of(spec), spec->position);
+
+	/* The ' flag groups the integer part of d, i, u, f, F, g and G. */
+	separator = NULL;
+	grouping = NULL;
+	if (spec->grouping) {
+		if (spec->conversion == 'd' || spec->conversion == 'i' ||
+		    spec->conversion == 'u' || spec->conversion == 'f' ||
+		    spec->conversion == 'F' || spec->conversion == 'g' ||
+		    spec->conversion == 'G')
+			format_numeric_symbols(&separator, &grouping);
+	}
+
+	/*
+	 * %n stores the count and writes nothing.  The flags, width and precision
+	 * mean nothing to it; C leaves them undefined and this library ignores them.
+	 */
+	if (spec->conversion == 'n') {
+		format_store_count(argument.as_pointer, spec->length, output->length);
+		return 0;
+	}
 
 	/* A string: wide for ls, bytes otherwise. */
 	if (spec->conversion == 's') {
@@ -1570,7 +1816,8 @@ format_convert(
 			unsigned_value = 0U - (uint64_t)signed_value;
 		emit_integer(output, unsigned_value, signed_value < 0, 10, 0,
 			     spec->alternate, spec->left, spec->plus, spec->space,
-			     spec->zero, spec->width, spec->precision);
+			     spec->zero, spec->width, spec->precision,
+			     separator, grouping);
 		return 0;
 	}
 
@@ -1585,7 +1832,7 @@ format_convert(
 		unsigned_value = format_unsigned_value(spec, &argument);
 		emit_integer(output, unsigned_value, 0, base, spec->conversion == 'X',
 			     spec->alternate, spec->left, 0, 0, spec->zero,
-			     spec->width, spec->precision);
+			     spec->width, spec->precision, separator, grouping);
 		return 0;
 	}
 
@@ -1593,7 +1840,7 @@ format_convert(
 	if (spec->conversion == 'p') {
 		unsigned_value = (uintptr_t)argument.as_pointer;
 		emit_integer(output, unsigned_value, 0, 16, 0, 1, spec->left, 0, 0,
-			     spec->zero, spec->width, spec->precision);
+			     spec->zero, spec->width, spec->precision, NULL, NULL);
 		return 0;
 	}
 
@@ -1606,7 +1853,8 @@ format_convert(
 #else
 		emit_float(output, argument.as_double, spec->conversion,
 			   spec->alternate, spec->left, spec->plus, spec->space,
-			   spec->zero, spec->width, spec->precision);
+			   spec->zero, spec->width, spec->precision,
+			   separator, grouping);
 #endif
 		return 0;
 	}
