@@ -16,6 +16,8 @@
  * zero or overflow.
  */
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -107,11 +109,44 @@ static const struct pp_operator_row operator_rows[] = {
 	{ NULL, OP_MULTIPLY, 0 }
 };
 
+/*
+ * The value __has_c_attribute gives for every attribute of the standard.
+ *
+ * Values referenced: [C23] 6.7.13.3 paragraph 2 (deprecated), 6.7.13.4
+ * paragraph 3 (fallthrough), 6.7.13.5 paragraph 4 (maybe_unused), 6.7.13.6
+ * paragraph 2 (nodiscard), 6.7.13.7 paragraph 5 (noreturn and _Noreturn) and
+ * 6.7.13.8.2 and 6.7.13.8.3 paragraph 2 (reproducible and unsequenced): each
+ * "shall return the value 202311L".
+ */
+#define PP_C_ATTRIBUTE_VALUE	202311L
+
+/*
+ * The names of the attributes of the standard that __has_c_attribute
+ * knows, without the underscores of the __name__ spelling.  It is the cpp's
+ * own list; the front end keeps its own list of the attributes it reads.
+ */
+static const char *const standard_attributes[] = {
+	"deprecated",
+	"fallthrough",
+	"maybe_unused",
+	"nodiscard",
+	"noreturn",
+	"_Noreturn",
+	"reproducible",
+	"unsequenced"
+};
+
 static int parse_conditional(struct pp_expr_state *state, struct pp_value *value);
 static int parse_binary(struct pp_expr_state *state, int precedence, struct pp_value *value);
 static int parse_unary(struct pp_expr_state *state, struct pp_value *value);
 static int parse_primary(struct pp_expr_state *state, struct pp_value *value);
 static int integer_constant(struct pp_expr_state *state, const struct pp_token *token, struct pp_value *value);
+static int convert_integer(struct pp_expr_state *state, const struct pp_token *token, struct pp_value *value);
+static int strip_digit_separators(struct pp_expr_state *state, const struct pp_token *token, char *plain, size_t *kept);
+static int is_number_digit(int character, int is_hex);
+static int is_has_operator_name(const struct pp_state *pp, const char *name);
+static int find_close_parenthesis(const struct pp_token *tokens, size_t count, size_t open, size_t *close);
+static int replace_c_attribute(struct pp_state *pp, const struct pp_token *operands, size_t operand_count, const struct pp_token *name, struct pp_token *result);
 static int char_constant(struct pp_expr_state *state, const struct pp_token *token, struct pp_value *value);
 static int binary_precedence(const char *spelling);
 static void usual_conversions(struct pp_value *left, struct pp_value *right);
@@ -123,7 +158,7 @@ static int read_escape(struct pp_expr_state *state, const struct pp_token *token
 static uint64_t decode_utf8(const char *text, size_t *index, size_t end);
 static int enter_nest(struct pp_expr_state *state);
 static void note_overflow(struct pp_expr_state *state, const struct pp_token *token);
-ZC_STUB_STATIC static int replace_has_operators(struct pp_state *pp, struct zc_vec *line);
+static int replace_has_operators(struct pp_state *pp, struct zc_vec *line);
 
 /*
  * Reads the rest of the line; 0 ok (value is 0 or 1), -1 after a diagnostic (value 0).
@@ -141,16 +176,32 @@ pp_eval_if(
 	struct pp_value result;
 	struct pp_token token;
 	struct pp_token *slot;
+	const struct pp_token *previous;
+	const struct pp_token *before;
 	struct zc_vec line;
 	int status;
 	int lexed;
+	int header_name_allowed;
+	int is_open;
 
 	*value = 0;
 
 	/* Reads the rest of the directive line, unexpanded. */
 	zc_vec_init(&line, sizeof(struct pp_token));
 	for (;;) {
-		lexed = pp_lex_token(pp, pp->source, 0, &token);
+		/* The one token right after "__has_include (" or "__has_embed (" may be a header name (C23 6.10.2 paragraph 1). */
+		header_name_allowed = 0;
+		if (line.count >= 2) {
+			previous = zc_vec_at(&line, line.count - 1);
+			before = zc_vec_at(&line, line.count - 2);
+			is_open = is_punctuator_token(previous, "(");
+			if (is_open != 0 && before->kind == PP_TOKEN_IDENTIFIER) {
+				if (before->spelling == pp->name_has_include || before->spelling == pp->name_has_embed)
+					header_name_allowed = 1;
+			}
+		}
+
+		lexed = pp_lex_token(pp, pp->source, header_name_allowed, &token);
 		if (lexed <= 0)
 			break;
 
@@ -160,6 +211,13 @@ pp_eval_if(
 
 	if (line.count == 0) {
 		zc_error(pp->diag, loc, "#if with no expression");
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	/* Replaces every __has_include, __has_embed and __has_c_attribute operator by its value, before any macro is expanded. */
+	status = replace_has_operators(pp, &line);
+	if (status < 0) {
 		zc_vec_free(&line);
 		return -1;
 	}
@@ -212,6 +270,11 @@ pp_eval_if(
 
 /*
  * Evaluates the constant expression of an embed parameter limit ( ... ).
+ *
+ * The tokens are expanded as normal text and evaluated by the rules of #if;
+ * a defined operator is an error, and so is a value below 0.
+ *
+ * Procedure referenced: [C23] 6.10.4.2 paragraphs 1 to 3.
  */
 int
 pp_eval_limit(
@@ -221,18 +284,90 @@ pp_eval_limit(
 	const struct zc_loc *loc,
 	uint64_t *value)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(value);
+	struct pp_expr_state state;
+	struct pp_value result;
+	struct pp_token *slot;
+	struct zc_vec line;
+	size_t index;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	*value = 0;
+
+	/* An empty argument has no value. */
+	if (count == 0) {
+		zc_error(pp->diag, loc, "limit needs an expression");
+		return -1;
+	}
+
+	/* Copies the tokens, which the caller's line owns, and refuses defined, which the argument may not use. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	for (index = 0; index < count; index++) {
+		if (tokens[index].kind == PP_TOKEN_IDENTIFIER && tokens[index].spelling == pp->name_defined) {
+			zc_error(pp->diag, &tokens[index].loc, "\"defined\" cannot be used in the limit of #embed");
+			zc_vec_free(&line);
+			return -1;
+		}
+
+		slot = zc_vec_push(&line);
+		*slot = tokens[index];
+	}
+
+	/* Replaces the has operators, then expands the macros, as #if does; a defined that expansion makes is an error. */
+	status = replace_has_operators(pp, &line);
+	if (status < 0) {
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	status = replace_defined(pp, &line);
+	if (status < 0) {
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	if (line.count == 0) {
+		zc_error(pp->diag, loc, "limit needs an expression");
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	/* Evaluates the expression. */
+	state.pp = pp;
+	state.tokens = line.items;
+	state.count = line.count;
+	state.position = 0;
+	state.evaluating = 1;
+	state.depth = 0;
+	state.loc = *loc;
+	status = parse_conditional(&state, &result);
+
+	/* Tokens left over after a complete expression are an error. */
+	if (status == 0 && state.position < state.count) {
+		zc_error(pp->diag, &state.tokens[state.position].loc, "missing binary operator before token \"%s\"", state.tokens[state.position].spelling);
+		status = -1;
+	}
+
+	/* A negative value is no width. */
+	if (status == 0 && result.is_unsigned == 0 && (int64_t)result.bits < 0) {
+		zc_error(pp->diag, loc, "limit is negative");
+		status = -1;
+	}
+
+	zc_vec_free(&line);
+	if (status < 0)
+		return -1;
+
+	/* Succeeded: the width limit. */
+	*value = result.bits;
+	return 0;
 }
 
 /*
  * Returns the value of __has_c_attribute for one attribute token.
+ *
+ * A name that is spelled with two underscores before and after it stands
+ * for the plain name.  Only the attributes of the standard are supported:
+ * a name with a prefix, an unknown name and every name before C23 give 0.
  */
 long
 pp_c_attribute_value(
@@ -240,11 +375,40 @@ pp_c_attribute_value(
 	const char *name,
 	enum pp_standard standard)
 {
-	ZC_UNUSED_PARAMETER(prefix);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(standard);
+	size_t length;
+	size_t start;
+	size_t index;
+	int different;
 
-	ZC_STUB();
+	/* The attribute syntax does not exist before C23, so no attribute is supported there. */
+	if (standard < PP_STD_C23)
+		return 0;
+
+	/* No vendor attribute is supported, whatever its prefix. */
+	if (prefix != NULL)
+		return 0;
+
+	/* The form __name__ is the attribute name (C23 6.7.13.1 paragraph 4); a name of only underscores is not one. */
+	length = strlen(name);
+	start = 0;
+	if (length > 4 && name[0] == '_' && name[1] == '_' && name[length - 1] == '_' && name[length - 2] == '_') {
+		start = 2;
+		length -= 4;
+	}
+
+	/* Looks the name up among the attributes of the standard. */
+	for (index = 0;
+	     index < ZC_COUNTOF(standard_attributes);
+	     index++) {
+		if (strlen(standard_attributes[index]) != length)
+			continue;
+
+		different = strncmp(standard_attributes[index], name + start, length);
+		if (different == 0)
+			return PP_C_ATTRIBUTE_VALUE;
+	}
+
+	/* Reports that the implementation has no attribute of that name. */
 	return 0;
 }
 
@@ -462,7 +626,12 @@ parse_unary(
 	return 0;
 }
 
-/* Parses a constant, a name (always 0) or a parenthesized expression. */
+/*
+ * Parses a constant, a name (0, or 1 for true in C23) or a parenthesized expression.
+ *
+ * Values referenced: [C23] 6.10.2 paragraph 13 (true is the pp-number 1, every
+ * other identifier, false included, is 0).
+ */
 static int
 parse_primary(
 	struct pp_expr_state *state,
@@ -471,6 +640,7 @@ parse_primary(
 	const struct pp_token *token;
 	int status;
 	int closed;
+	int different;
 
 	/* Without a token an operand is missing. */
 	if (state->position >= state->count) {
@@ -494,10 +664,16 @@ parse_primary(
 	}
 
 	if (token->kind == PP_TOKEN_IDENTIFIER) {
-		/* An identifier that is not a macro is 0 (C90 6.8.1), keywords and sizeof included. */
+		/* An identifier that is not a macro is 0 (C90 6.8.1), keywords and sizeof included; in C23 true is 1. */
 		state->position++;
 		value->bits = 0;
 		value->is_unsigned = 0;
+		if (state->pp->options->standard >= PP_STD_C23) {
+			different = strcmp(token->spelling, "true");
+			if (different == 0)
+				value->bits = 1;
+		}
+
 		return 0;
 	}
 
@@ -538,12 +714,168 @@ parse_primary(
 /*
  * Converts an integer pp-number with its suffix.
  *
- * The digits are decimal, octal (leading 0) or hexadecimal (0x); the suffix
- * is u, l, ul, lu, and ll, ull, llu of the extension E1.  The type is
- * unsigned with a u, or when the value does not fit a signed 64 bits.
+ * From C23 on the digit separators of the number are checked and left out
+ * first (the quote between two digits), then the digits are converted as
+ * convert_integer does.
+ *
+ * Values referenced: [C23] 6.4.4.2 paragraph 1 (the digit separator ' between
+ * two digits of a decimal, octal, hexadecimal or binary constant) and
+ * paragraph 2 (separators are ignored for the value).
  */
 static int
 integer_constant(
+	struct pp_expr_state *state,
+	const struct pp_token *token,
+	struct pp_value *value)
+{
+	struct pp_token plain;
+	const char *quote;
+	char *digits;
+	size_t kept;
+	int status;
+
+	/* Before C23 a quote is no part of a number, and a number without one needs no cleaning. */
+	if (state->pp->options->standard < PP_STD_C23) {
+		status = convert_integer(state, token, value);
+		return status;
+	}
+
+	quote = memchr(token->spelling, '\'', token->length);
+	if (quote == NULL) {
+		status = convert_integer(state, token, value);
+		return status;
+	}
+
+	/* Removes the separators, after checking that each stands between two digits. */
+	digits = zc_xmalloc(token->length + 1);
+	status = strip_digit_separators(state, token, digits, &kept);
+	if (status < 0) {
+		free(digits);
+		return -1;
+	}
+
+	/* Converts the number as if it had been written without them. */
+	plain = *token;
+	plain.spelling = digits;
+	plain.length = kept;
+	status = convert_integer(state, &plain, value);
+	free(digits);
+
+	/* Reports whether the number was well formed. */
+	if (status < 0)
+		return -1;
+
+	/* Succeeded: *value is the constant. */
+	return 0;
+}
+
+/*
+ * Copies the spelling of a number without its digit separators into plain.
+ *
+ * Each quote must stand between two digits of the number's own digits (not
+ * the prefix 0x or 0b, not a suffix): 0x'1, 1'u and 1'' are errors.  Returns
+ * 0 with the length in *kept (plain is NUL-terminated and has room for the
+ * spelling), or -1 after a diagnostic.
+ *
+ * Values referenced: [C23] 6.4.4.2 paragraph 1 (decimal-constant,
+ * octal-constant, hexadecimal-digit-sequence and binary-constant allow ' only
+ * before a digit) and paragraph 3 (0x'FFFF'FFFF is invalid).
+ */
+static int
+strip_digit_separators(
+	struct pp_expr_state *state,
+	const struct pp_token *token,
+	char *plain,
+	size_t *kept)
+{
+	const char *text;
+	size_t length;
+	size_t start;
+	size_t index;
+	size_t out;
+	int is_hex;
+	int before;
+	int after;
+
+	text = token->spelling;
+	length = token->length;
+
+	/* The digits start after a 0x or 0b prefix; a separator cannot come before the first digit. */
+	is_hex = 0;
+	start = 0;
+	if (length >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+		is_hex = 1;
+		start = 2;
+	} else if (length >= 2 && text[0] == '0' && (text[1] == 'b' || text[1] == 'B')) {
+		start = 2;
+	}
+
+	/* Copies every character but the separators, which must be between two digits. */
+	out = 0;
+	for (index = 0; index < length; index++) {
+		if (text[index] != '\'') {
+			plain[out] = text[index];
+			out++;
+			continue;
+		}
+
+		/* The character before the separator must be a digit of the number, and the one after it too. */
+		before = 0;
+		if (index > start)
+			before = is_number_digit(text[index - 1], is_hex);
+
+		after = 0;
+		if (index + 1 < length)
+			after = is_number_digit(text[index + 1], is_hex);
+
+		if (before == 0 || after == 0) {
+			zc_error(state->pp->diag, &token->loc, "invalid digit separator in \"%s\"", text);
+			return -1;
+		}
+	}
+
+	plain[out] = '\0';
+	*kept = out;
+
+	/* Succeeded: the digits without their separators. */
+	return 0;
+}
+
+/* Tells whether a character is a digit of a number: 0 to 9, and a to f when the number is hexadecimal. */
+static int
+is_number_digit(
+	int character,
+	int is_hex)
+{
+	/* The decimal digits are digits in every base. */
+	if (character >= '0' && character <= '9')
+		return 1;
+
+	/* The letters a to f are digits only of a hexadecimal number. */
+	if (is_hex != 0 && character >= 'a' && character <= 'f')
+		return 1;
+	if (is_hex != 0 && character >= 'A' && character <= 'F')
+		return 1;
+
+	/* Nothing else is. */
+	return 0;
+}
+
+/*
+ * Converts an integer pp-number with its suffix, separators already removed.
+ *
+ * The digits are decimal, octal (leading 0), hexadecimal (0x) or binary
+ * (0b, in every standard, pedantic before C23); the suffix is u, l, ul, lu,
+ * and ll, ull, llu of the extension E1, and in C23 wb and uwb (and their
+ * spellings with the u after or in capitals).  The type is unsigned with a
+ * u, or when the value does not fit a signed 64 bits.
+ *
+ * Values referenced: [C23] 6.4.4.2 paragraphs 1, 4 and 6 (the binary prefix
+ * 0b, the suffixes including the bit-precise wb) and 6.10.2 paragraph 13
+ * (every integer type of a #if expression is intmax_t or uintmax_t).
+ */
+static int
+convert_integer(
 	struct pp_expr_state *state,
 	const struct pp_token *token,
 	struct pp_value *value)
@@ -556,6 +888,7 @@ integer_constant(
 	unsigned base;
 	unsigned u_count;
 	unsigned l_count;
+	unsigned wb_count;
 	uint64_t parsed;
 	int is_hex;
 	int has_dot;
@@ -576,9 +909,22 @@ integer_constant(
 		is_hex = 1;
 		base = 16;
 		start = 2;
+	} else if (length >= 2 && text[0] == '0' && (text[1] == 'b' || text[1] == 'B')) {
+		base = 2;
+		start = 2;
 	} else if (length >= 2 && text[0] == '0') {
 		base = 8;
 		start = 1;
+	}
+
+	/* A binary constant is an extension before C23. */
+	if (base == 2 && state->pp->options->standard < PP_STD_C23 && state->pp->options->pedantic != 0) {
+		if (state->pp->options->pedantic_errors != 0) {
+			zc_error(state->pp->diag, &token->loc, "binary constants are a C23 feature");
+			return -1;
+		}
+
+		zc_warning(state->pp->diag, &token->loc, "binary constants are a C23 feature");
 	}
 
 	/* A decimal point or an exponent makes the number floating, which #if cannot use. */
@@ -624,21 +970,44 @@ integer_constant(
 		}
 	}
 
-	/* Reads the suffix: at most one u and one l or two adjacent l of the same case. */
-	u_count = 0;
-	l_count = 0;
-	bad_suffix = 0;
-	for (index = end; index < length; index++) {
-		letter = text[index];
-		if (letter == 'u' || letter == 'U')
-			u_count++;
-		else if (letter == 'l' || letter == 'L')
-			l_count++;
-		else
-			bad_suffix = 1;
+	if (base == 2) {
+		for (index = start; index < end; index++) {
+			if (text[index] > '1') {
+				zc_error(state->pp->diag, &token->loc, "invalid digit \"%c\" in binary constant", text[index]);
+				return -1;
+			}
+		}
 	}
 
-	if (u_count > 1 || l_count > 2)
+	/* Reads the suffix: at most one u and one l or two adjacent l of the same case; in C23 wb or WB instead of the l. */
+	u_count = 0;
+	l_count = 0;
+	wb_count = 0;
+	bad_suffix = 0;
+	index = end;
+	while (index < length) {
+		letter = text[index];
+		if (letter == 'u' || letter == 'U') {
+			u_count++;
+		} else if (letter == 'l' || letter == 'L') {
+			l_count++;
+		} else if (state->pp->options->standard >= PP_STD_C23 &&
+		           index + 1 < length &&
+		           ((letter == 'w' && text[index + 1] == 'b') || (letter == 'W' && text[index + 1] == 'B'))) {
+			wb_count++;
+			index++;
+		} else {
+			bad_suffix = 1;
+		}
+
+		index++;
+	}
+
+	if (u_count > 1 || l_count > 2 || wb_count > 1)
+		bad_suffix = 1;
+
+	/* The bit-precise suffix takes no l, since it is a type of its own. */
+	if (wb_count != 0 && l_count != 0)
 		bad_suffix = 1;
 
 	if (l_count == 2) {
@@ -671,6 +1040,17 @@ integer_constant(
 	if (end == start) {
 		/* A lone 0, whose "digits" are the prefix itself. */
 		parsed = 0;
+	} else if (base == 2) {
+		/* The number library reads the bases 8, 10 and 16, so the bits of a binary constant are gathered here. */
+		parsed = 0;
+		for (index = start; index < end; index++) {
+			if (parsed > (UINT64_MAX >> 1)) {
+				zc_error(state->pp->diag, &token->loc, "integer constant \"%s\" is too large", text);
+				return -1;
+			}
+
+			parsed = (parsed << 1) | (uint64_t)(text[index] - '0');
+		}
 	} else {
 		status = zc_int_parse(text + start, end - start, base, &parsed);
 		if (status != 0) {
@@ -698,7 +1078,11 @@ integer_constant(
  * about, and warned about again when it has more characters than an int
  * has bytes (the extra characters shift the first ones out).  A wide constant
  * has the value of its first element as the target's wchar_t, an element
- * being an escape's value or a UTF-8 sequence's code point.
+ * being an escape's value or a UTF-8 sequence's code point.  A C23 u8
+ * constant is one code unit, its value never negative.
+ *
+ * Values referenced: [C23] 6.4.4.5 paragraphs 10 and 12 (a UTF-8 character
+ * constant has one character and has type char8_t, which is unsigned).
  */
 static int
 char_constant(
@@ -715,6 +1099,7 @@ char_constant(
 	uint32_t accumulated;
 	unsigned elements;
 	int is_wide;
+	int is_utf8;
 	int char_is_signed;
 	int wchar_is_signed;
 	int status;
@@ -730,12 +1115,16 @@ char_constant(
 		wchar_is_signed = target->wchar_is_signed;
 	}
 
-	/* Skips the L prefix and the opening quote; the closing quote ends the body. */
+	/* Skips the L prefix, or the u8 prefix of C23 whose constant is one unsigned code unit, and the opening quote; the closing quote ends the body. */
 	is_wide = 0;
+	is_utf8 = 0;
 	index = 0;
 	if (text[0] == 'L') {
 		is_wide = 1;
 		index = 1;
+	} else if (text[0] == 'u' && text[1] == '8') {
+		is_utf8 = 1;
+		index = 2;
 	}
 
 	index++;
@@ -767,6 +1156,18 @@ char_constant(
 	if (elements == 0) {
 		zc_error(state->pp->diag, &token->loc, "empty character constant");
 		return -1;
+	}
+
+	/* A UTF-8 constant has exactly one element, an unsigned code unit (char8_t). */
+	if (is_utf8 != 0) {
+		if (elements > 1) {
+			zc_error(state->pp->diag, &token->loc, "UTF-8 character constant has more than one character");
+			return -1;
+		}
+
+		value->bits = first;
+		value->is_unsigned = 0;
+		return 0;
 	}
 
 	/* A wide constant has exactly one element, which is a wchar_t. */
@@ -1048,6 +1449,8 @@ replace_defined(
 		slot->kind = PP_TOKEN_PP_NUMBER;
 		slot->spelling = pp_intern(pp, "0", 1);
 		if (macro != NULL)
+			slot->spelling = pp_intern(pp, "1", 1);
+		else if (is_has_operator_name(pp, tokens[operand].spelling))
 			slot->spelling = pp_intern(pp, "1", 1);
 		slot->length = 1;
 		slot->hide_set = 0;
@@ -1354,15 +1757,281 @@ note_overflow(
 	zc_warning(state->pp->diag, &token->loc, "integer overflow in preprocessor expression");
 }
 
-/* Replaces every __has_include, __has_embed and __has_c_attribute operator of a #if line by its value; 0, or -1 after a diagnostic. */
-ZC_STUB_STATIC static int
+/* Tells whether a name is one of the three operators of #if that count as defined macros (C23 6.10.2 paragraph 11). */
+static int
+is_has_operator_name(
+	const struct pp_state *pp,
+	const char *name)
+{
+	/* The names are interned, so equal names are the same pointer. */
+	if (name == pp->name_has_include)
+		return 1;
+	if (name == pp->name_has_embed)
+		return 1;
+	if (name == pp->name_has_c_attribute)
+		return 1;
+
+	/* No other name is. */
+	return 0;
+}
+
+/*
+ * Finds the parenthesis that closes the one at open; 0 with its index in *close, or -1 when none does.
+ */
+static int
+find_close_parenthesis(
+	const struct pp_token *tokens,
+	size_t count,
+	size_t open,
+	size_t *close)
+{
+	size_t index;
+	unsigned depth;
+	int is_open;
+	int is_close;
+
+	/* Walks to the matching parenthesis, counting the ones in between. */
+	depth = 0;
+	for (index = open; index < count; index++) {
+		is_open = is_punctuator_token(&tokens[index], "(");
+		is_close = is_punctuator_token(&tokens[index], ")");
+		if (is_open != 0) {
+			depth++;
+		} else if (is_close != 0) {
+			depth--;
+			if (depth == 0) {
+				*close = index;
+				return 0;
+			}
+		}
+	}
+
+	/* The parentheses are not balanced. */
+	return -1;
+}
+
+/*
+ * Makes the number a __has_c_attribute operator stands for.
+ *
+ * operands are the tokens between its parentheses: an identifier, or two
+ * identifiers with the :: punctuator between them (before C23 two colons).
+ * result is the number token, a copy of name with its text changed.  Returns
+ * 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.10.2 paragraph 9 (the pp-tokens are read as
+ * an attribute token; the value is nonzero when the attribute is supported).
+ */
+static int
+replace_c_attribute(
+	struct pp_state *pp,
+	const struct pp_token *operands,
+	size_t operand_count,
+	const struct pp_token *name,
+	struct pp_token *result)
+{
+	const char *prefix;
+	const char *attribute;
+	char text[32];
+	long value;
+	int is_scope;
+	int is_first;
+	int is_second;
+
+	prefix = NULL;
+	attribute = NULL;
+
+	/* An attribute token is an identifier, or an identifier, the scope punctuator and an identifier. */
+	if (operand_count == 1 && operands[0].kind == PP_TOKEN_IDENTIFIER) {
+		attribute = operands[0].spelling;
+	} else if (operand_count == 3 && operands[0].kind == PP_TOKEN_IDENTIFIER && operands[2].kind == PP_TOKEN_IDENTIFIER) {
+		is_scope = is_punctuator_token(&operands[1], "::");
+		if (is_scope != 0) {
+			prefix = operands[0].spelling;
+			attribute = operands[2].spelling;
+		}
+	} else if (operand_count == 4 && pp->options->standard < PP_STD_C23 && operands[0].kind == PP_TOKEN_IDENTIFIER && operands[3].kind == PP_TOKEN_IDENTIFIER) {
+		/* Where :: is no punctuator, the scope is two colons. */
+		is_first = is_punctuator_token(&operands[1], ":");
+		is_second = is_punctuator_token(&operands[2], ":");
+		if (is_first != 0 && is_second != 0) {
+			prefix = operands[0].spelling;
+			attribute = operands[3].spelling;
+		}
+	}
+
+	if (attribute == NULL) {
+		zc_error(pp->diag, &name->loc, "malformed __has_c_attribute");
+		return -1;
+	}
+
+	/* The value is 0 for an attribute that is not supported. */
+	value = pp_c_attribute_value(prefix, attribute, pp->options->standard);
+	strcpy(text, "0");
+	if (value != 0)
+		sprintf(text, "%ldL", value);
+
+	/* The number takes the place of the operator. */
+	*result = *name;
+	result->kind = PP_TOKEN_PP_NUMBER;
+	result->length = strlen(text);
+	result->spelling = pp_intern(pp, text, result->length);
+	result->hide_set = 0;
+
+	/* Succeeded: *result is the number. */
+	return 0;
+}
+
+/*
+ * Replaces every __has_include, __has_embed and __has_c_attribute operator of a #if line by its value; 0, or -1 after a diagnostic.
+ *
+ * It runs before the macros of the line are expanded, so that the operand
+ * of __has_include is the header as it is written.  The operand of defined
+ * is left as it is: defined __has_include is 1.
+ *
+ * Procedure referenced: [C23] 6.10.2 paragraphs 5 to 9 and 11.
+ */
+static int
 replace_has_operators(
 	struct pp_state *pp,
 	struct zc_vec *line)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(line);
+	const struct pp_token *tokens;
+	const struct pp_token *token;
+	struct pp_token *slot;
+	struct pp_token result;
+	struct zc_vec replaced;
+	size_t count;
+	size_t index;
+	size_t close;
+	size_t operand_count;
+	long embed_value;
+	int found;
+	int status;
+	int is_open;
+	int failed;
 
-	ZC_STUB();
-	return -1;
+	tokens = line->items;
+	count = line->count;
+	failed = 0;
+
+	/* Copies the line, folding each operator into a number. */
+	zc_vec_init(&replaced, sizeof(struct pp_token));
+	index = 0;
+	while (index < count && failed == 0) {
+		token = &tokens[index];
+
+		/* A token that is no name is kept. */
+		if (token->kind != PP_TOKEN_IDENTIFIER) {
+			slot = zc_vec_push(&replaced);
+			*slot = *token;
+			index++;
+			continue;
+		}
+
+		/* The operand of defined is a name, even when it is one of the operators: it is copied as it is. */
+		if (token->spelling == pp->name_defined) {
+			slot = zc_vec_push(&replaced);
+			*slot = *token;
+			index++;
+			if (index < count) {
+				is_open = is_punctuator_token(&tokens[index], "(");
+				if (is_open != 0) {
+					slot = zc_vec_push(&replaced);
+					*slot = tokens[index];
+					index++;
+				}
+			}
+
+			if (index < count && tokens[index].kind == PP_TOKEN_IDENTIFIER) {
+				slot = zc_vec_push(&replaced);
+				*slot = tokens[index];
+				index++;
+			}
+
+			continue;
+		}
+
+		/* A name that is none of the operators is kept. */
+		if (token->spelling != pp->name_has_include &&
+		    token->spelling != pp->name_has_embed &&
+		    token->spelling != pp->name_has_c_attribute) {
+			slot = zc_vec_push(&replaced);
+			*slot = *token;
+			index++;
+			continue;
+		}
+
+		/* An operator is followed by its operand in parentheses. */
+		is_open = 0;
+		if (index + 1 < count)
+			is_open = is_punctuator_token(&tokens[index + 1], "(");
+		if (is_open == 0) {
+			zc_error(pp->diag, &token->loc, "%s requires parentheses", token->spelling);
+			failed = 1;
+			continue;
+		}
+
+		status = find_close_parenthesis(tokens, count, index + 1, &close);
+		if (status < 0) {
+			zc_error(pp->diag, &token->loc, "missing ')' after %s", token->spelling);
+			failed = 1;
+			continue;
+		}
+
+		/* Works out the operator's value from the tokens between the parentheses. */
+		operand_count = close - (index + 2);
+		result = *token;
+		result.kind = PP_TOKEN_PP_NUMBER;
+		result.hide_set = 0;
+		if (token->spelling == pp->name_has_include) {
+			found = 0;
+			status = pp_has_include(pp, &tokens[index + 2], operand_count, &found);
+			if (status < 0) {
+				failed = 1;
+				continue;
+			}
+
+			result.spelling = pp_intern(pp, "0", 1);
+			if (found != 0)
+				result.spelling = pp_intern(pp, "1", 1);
+			result.length = 1;
+		} else if (token->spelling == pp->name_has_embed) {
+			/* The value is one of the three the predefined macros name: 0, 1 or 2. */
+			embed_value = 0;
+			status = pp_has_embed(pp, &tokens[index + 2], operand_count, &embed_value);
+			if (status < 0) {
+				failed = 1;
+				continue;
+			}
+
+			result.spelling = pp_intern(pp, "0", 1);
+			if (embed_value == 1)
+				result.spelling = pp_intern(pp, "1", 1);
+			else if (embed_value == 2)
+				result.spelling = pp_intern(pp, "2", 1);
+			result.length = 1;
+		} else {
+			status = replace_c_attribute(pp, &tokens[index + 2], operand_count, token, &result);
+			if (status < 0) {
+				failed = 1;
+				continue;
+			}
+		}
+
+		slot = zc_vec_push(&replaced);
+		*slot = result;
+		index = close + 1;
+	}
+
+	if (failed != 0) {
+		zc_vec_free(&replaced);
+		return -1;
+	}
+
+	/* The folded tokens replace the line. */
+	zc_vec_free(line);
+	*line = replaced;
+
+	/* Succeeded: line holds the tokens of the expression with the operators replaced. */
+	return 0;
 }

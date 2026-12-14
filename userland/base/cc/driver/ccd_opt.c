@@ -446,10 +446,6 @@ ccd_finish_options(
 	/* Counts the errors of this call, so that earlier ones do not decide it. */
 	errors_before = diag->error_count;
 
-	/* The front end does not translate C23 yet, so asking for it is a usage error. */
-	if (options->standard == PP_STD_C23)
-		zc_error(diag, NULL, "-std=c23 is not supported yet");
-
 	/* The CPU: the one the command line named, or the one this tool runs on. */
 	if (options->target == NULL)
 		options->target = zc_target_default();

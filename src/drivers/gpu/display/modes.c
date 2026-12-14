@@ -197,7 +197,7 @@ gpu_modes_find(
 
 /*
  * Tells whether the sink gave a timing in detail (a detailed timing of the
- * base block or of a CTA-861 extension).
+ * base block, of a CTA-861 extension or of a DisplayID section).
  *
  * Returns 1 when it did, 0 when it named the timing only by size and rate.
  */
@@ -205,10 +205,12 @@ static int
 modes_detailed(
 	const struct gpu_display_timing *timing)
 {
-	/* The two detailed sources. */
+	/* The detailed sources. */
 	if (timing->source == GPU_DISPLAY_TIMING_DETAILED)
 		return 1;
 	if (timing->source == GPU_DISPLAY_TIMING_CTA_DETAILED)
+		return 1;
+	if (timing->source == GPU_DISPLAY_TIMING_DISPLAYID)
 		return 1;
 
 	/* A timing named by size and rate. */

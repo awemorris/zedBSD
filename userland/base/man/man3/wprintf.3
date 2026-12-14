@@ -81,6 +81,25 @@ and convert the result to wide characters in
 with
 .BR mbsrtowcs (3).
 A terminating null wide character is written.
+.PP
+In these functions
+.B %n
+stores the number of wide characters written so far (counted as
+.BR mbrtowc (3)
+reads the bytes of the current locale), not the number of bytes.
+The width and the precision still count bytes, and the return value of
+.B wprintf
+and
+.B fwprintf
+is in bytes.
+The other conversions and the
+.B '
+flag, the numbered arguments, and the
+.B hh
+and
+.B h
+conversions are those of
+.BR printf (3).
 .SH RETURN VALUE
 .BR wprintf ,
 .BR fwprintf ,

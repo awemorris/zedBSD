@@ -7,9 +7,9 @@
 
 /*
  * The decode of a sink's EDID: the base block (identity, size, established
- * and standard timings, detailed timings and display descriptors) and the
+ * and standard timings, detailed timings and display descriptors), the
  * CTA-861 extensions (detailed timings, video formats, and the HDMI and
- * HDMI Forum vendor blocks).
+ * HDMI Forum vendor blocks) and the DisplayID sections (detailed timings).
  *
  * The decode is pure: it reads the bytes a driver read over DDC, AUX, a
  * firmware mailbox or a virtual device, and writes only the caller's
@@ -115,6 +115,23 @@
 #define RANGE_CLOCK_UNIT_KHZ		10000U
 
 /*
+ * What the range limits descriptor says about the range, and the EDID
+ * version that gives it a meaning.  Byte 10 of the descriptor is the
+ * timing support: 0x01 says the range limits alone are given, with no
+ * formula.  The offset flags in byte 4 mean something from revision 4 of
+ * version 1; the feature byte (24) says in bit 0 that the sink takes any
+ * frequency in the range, in revision 4 and later.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/drm_edid.c
+ * (get_monitor_range(), drm_get_monitor_range()).
+ */
+#define RANGE_TIMING_SUPPORT		10U
+#define RANGE_LIMITS_ONLY		0x01U
+#define BASE_FEATURES			24U
+#define FEATURE_CONTINUOUS		0x01U
+#define RANGE_OFFSETS_REVISION		4U
+
+/*
  * A standard timing: the active width as (byte 0 + 31) * 8, and in byte 1
  * the aspect ratio (bits 7 and 6: 16:10, 4:3, 5:4, 16:9; 1:1 instead of
  * 16:10 before revision 3) and the refresh less 60 (bits 5 to 0).  Bytes
@@ -190,6 +207,62 @@
 #define VENDOR_CLOCK_UNIT_KHZ		5000U
 
 /*
+ * A DisplayID extension: its tag (byte 0, 0x70) and the section that starts
+ * at byte 1.  The section's header holds the version in the high nibble of
+ * byte 1 and the payload length in byte 2 (the product type and the
+ * extension count follow); the data blocks start at byte 5 and the section's
+ * checksum byte follows the payload, at 5 plus its length, so that bytes 1
+ * to the checksum byte sum to 0 modulo 256.  A data block's header is its
+ * tag, its revision and the payload bytes that follow it.  The data blocks
+ * of detailed timings are Type I (tag 0x03, clock in 10 kHz) and Type VII
+ * (tag 0x22, clock in kHz), each a run of 20-byte timings.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/drm_displayid_internal.h
+ * (struct displayid_header, struct displayid_block,
+ * struct displayid_detailed_timings_1); the VESA DisplayID Standard
+ * Versions 1.3 and 2.0 were not available to check against.
+ */
+#define DISPLAYID_TAG			0x70U
+#define DISPLAYID_VERSION		1U
+#define DISPLAYID_VERSION_SHIFT		4U
+#define DISPLAYID_PAYLOAD		2U
+#define DISPLAYID_FIRST_BLOCK		5U
+#define DISPLAYID_CHECKSUM_MAX		126U
+#define DISPLAYID_BLOCK_TAG		0U
+#define DISPLAYID_BLOCK_LENGTH		2U
+#define DISPLAYID_BLOCK_HEADER		3U
+#define DISPLAYID_TYPE_I		0x03U
+#define DISPLAYID_TYPE_VII		0x22U
+#define DISPLAYID_TYPE_I_KHZ		10U
+#define DISPLAYID_TYPE_VII_KHZ		1U
+
+/*
+ * A DisplayID detailed timing of 20 bytes, its 16-bit fields little-endian:
+ * the clock less one (bytes 0 to 2), the options (3: bit 7 preferred, bit 4
+ * interlaced), and the active, blank, front porch and sync width of the
+ * line (4, 6, 8, 10) and of the frame (12, 14, 16, 18), each less one; the
+ * front porch's bit 15 is the positive sync polarity.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/drm_displayid_internal.h
+ * (struct displayid_detailed_timings_1); the VESA DisplayID Standard
+ * Versions 1.3 and 2.0 were not available to check against.
+ */
+#define DISPLAYID_TIMING_BYTES		20U
+#define DISPLAYID_TIMING_OPTIONS	3U
+#define DISPLAYID_TIMING_PREFERRED	0x80U
+#define DISPLAYID_TIMING_INTERLACED	0x10U
+#define DISPLAYID_TIMING_H_ACTIVE	4U
+#define DISPLAYID_TIMING_H_BLANK	6U
+#define DISPLAYID_TIMING_H_FRONT	8U
+#define DISPLAYID_TIMING_H_SYNC		10U
+#define DISPLAYID_TIMING_V_ACTIVE	12U
+#define DISPLAYID_TIMING_V_BLANK	14U
+#define DISPLAYID_TIMING_V_FRONT	16U
+#define DISPLAYID_TIMING_V_SYNC		18U
+#define DISPLAYID_TIMING_POSITIVE	0x8000U
+#define DISPLAYID_TIMING_FRONT_MASK	0x7fffU
+
+/*
  * The established timings, bit by bit from byte 35 bit 7 down to byte 37
  * bit 7, as size and nominal refresh in hertz; the zero row is the
  * interlaced 1024x768 at 87 Hz, which is not decoded.
@@ -244,7 +317,7 @@ static int edid_block_good(const uint8_t *block);
 static void edid_identity(const uint8_t *base, struct gpu_edid *edid);
 static void edid_descriptors(const uint8_t *base, struct gpu_edid *edid);
 static void edid_text(const uint8_t *descriptor, char *text);
-static void edid_range(const uint8_t *descriptor, struct gpu_edid *edid);
+static void edid_range(const uint8_t *base, const uint8_t *descriptor, struct gpu_edid *edid);
 static int edid_detailed(const uint8_t *descriptor, struct gpu_display_timing *timing);
 static void edid_cta_detailed(const uint8_t *block, struct gpu_edid *edid);
 static void edid_cta_blocks(const uint8_t *block, struct gpu_edid *edid);
@@ -252,6 +325,10 @@ static void edid_cta_video(const uint8_t *data, uint32_t length, struct gpu_edid
 static void edid_cta_vendor(const uint8_t *data, uint32_t length, struct gpu_edid *edid);
 static void edid_standard(const uint8_t *pair, uint32_t revision, struct gpu_edid *edid);
 static void edid_established(const uint8_t *base, struct gpu_edid *edid);
+static void edid_displayid_section(const uint8_t *block, struct gpu_edid *edid, int *preferred_seen);
+static void edid_displayid_timings(const uint8_t *data, uint32_t length, uint32_t clock_khz, struct gpu_edid *edid, int *preferred_seen);
+static void edid_displayid_timing(const uint8_t *timing, uint32_t clock_khz, struct gpu_edid *edid, int *preferred_seen);
+static uint32_t edid_displayid_raw(const uint8_t *timing, uint32_t offset);
 static void edid_add(struct gpu_edid *edid, const struct gpu_display_timing *timing, uint32_t source);
 
 /*
@@ -262,15 +339,13 @@ static void edid_add(struct gpu_edid *edid, const struct gpu_display_timing *tim
  * the CTA-861 extensions' detailed timings, their video formats, the
  * standard timings, the established timings, and last the detailed
  * timings of the DisplayID sections (gpu_edid_displayid(), whose preferred
- * one becomes the preferred timing as it says).  An
- * extension whose checksum is wrong is dropped and counted in bad_blocks.
+ * one becomes the preferred timing as it says).  An extension whose
+ * checksum is wrong is dropped and counted in bad_blocks; a DisplayID
+ * section that cannot be read adds nothing and does not fail the decode.
  *
  * The range descriptor's 255 offsets (its byte 4) are read only in an EDID
- * of version 1.4 or later; range_limits_only and
- * continuous say whether the range holds for any timing.
- *
- * XXX: the DisplayID sections, the 1.4-only offsets, range_limits_only and
- * continuous are not read yet.
+ * of version 1.4 or later; range_limits_only and continuous say whether the
+ * range holds for any timing.
  *
  * Returns 0 with edid filled, or EINVAL when there is no whole base block,
  * it has no EDID header, its version is not 1, or its checksum is wrong
@@ -287,6 +362,7 @@ gpu_edid_decode(
 	uint32_t extensions;
 	uint32_t index;
 	uint32_t slot;
+	uint32_t added;
 	int good;
 
 	/* Nothing is decoded yet. */
@@ -381,15 +457,25 @@ gpu_edid_decode(
 	/* The established timings. */
 	edid_established(bytes, edid);
 
+	/* The DisplayID sections last; one that cannot be read leaves the rest of the decode as it is. */
+	(void)gpu_edid_displayid(bytes, length, edid, &added);
+
 	/* Succeeded: edid holds everything the sink said that this decode reads. */
 	return 0;
 }
 
 /*
  * Adds the detailed timings of the DisplayID sections in the extensions
- * to a decode of the same bytes.
+ * to a decode of the same bytes (edid.h says which sections and timings
+ * are read, and how the preferred timing is chosen).
  *
- * XXX: not read yet; nothing is added.
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/drm_edid.c
+ * (drm_mode_displayid_detailed(), add_displayid_detailed_1_modes(),
+ * add_displayid_detailed_modes()) and drivers/gpu/drm/drm_displayid.c
+ * (validate_displayid(), displayid_iter_block()).
+ *
+ * Returns 0 with *added the timings added, or EINVAL for a NULL argument,
+ * a length of less than a block, or an edid that holds no decode.
  */
 int
 gpu_edid_displayid(
@@ -398,17 +484,214 @@ gpu_edid_displayid(
 	struct gpu_edid *edid,
 	uint32_t *added)
 {
-	/* Nothing is read: the arguments are unused until the walk is written. */
-	(void)bytes;
-	(void)length;
-	(void)edid;
+	const uint8_t *block;
+	uint32_t before;
+	uint32_t extensions;
+	uint32_t available;
+	uint32_t index;
+	int preferred_seen;
+	int good;
 
-	/* Nothing is added. */
+	/* Nothing is added until the arguments are good. */
 	if (added != NULL)
 		*added = 0U;
+	if (bytes == NULL || edid == NULL || added == NULL)
+		return EINVAL;
+	if (length < GPU_EDID_BLOCK_BYTES || edid->blocks == 0U)
+		return EINVAL;
 
-	/* Not implemented. */
-	return ENOSYS;
+	/* The extensions to read: as many as the base block counts, the bytes hold and the decode keeps. */
+	extensions = bytes[BASE_EXTENSIONS];
+	available = length / GPU_EDID_BLOCK_BYTES - 1U;
+	if (extensions > available)
+		extensions = available;
+	if (extensions > GPU_EDID_BLOCKS_MAX - 1U)
+		extensions = GPU_EDID_BLOCKS_MAX - 1U;
+
+	/* Each extension whose checksum is good and whose tag says DisplayID. */
+	before = edid->timing_count;
+	preferred_seen = 0;
+	for (index = 1U; index <= extensions; index++) {
+		block = bytes + index * GPU_EDID_BLOCK_BYTES;
+		good = edid_block_good(block);
+		if (!good)
+			continue;
+		if (block[0] != DISPLAYID_TAG)
+			continue;
+
+		/* Its section's timings. */
+		edid_displayid_section(block, edid, &preferred_seen);
+	}
+
+	/* Succeeded: the timings the walk kept. */
+	*added = edid->timing_count - before;
+	return 0;
+}
+
+/*
+ * Reads the section of a DisplayID extension block: a version 1 or 2
+ * section with its checksum inside the block and its bytes summing to 0
+ * adds its Type I and Type VII timing blocks, up to the first data block
+ * that runs past the section.
+ */
+static void
+edid_displayid_section(
+	const uint8_t *block,
+	struct gpu_edid *edid,
+	int *preferred_seen)
+{
+	uint32_t version;
+	uint32_t checksum;
+	uint32_t offset;
+	uint32_t length;
+	uint32_t sum;
+	uint32_t index;
+
+	/* Only the versions this decode knows. */
+	version = (uint32_t)block[DISPLAYID_VERSION] >> DISPLAYID_VERSION_SHIFT;
+	if (version != 1U && version != 2U)
+		return;
+
+	/* The checksum byte follows the payload and must lie inside the block, before the block's own checksum. */
+	checksum = DISPLAYID_FIRST_BLOCK + (uint32_t)block[DISPLAYID_PAYLOAD];
+	if (checksum > DISPLAYID_CHECKSUM_MAX)
+		return;
+
+	/* The section's bytes, its checksum byte included, sum to 0 modulo 256. */
+	sum = 0U;
+	for (index = DISPLAYID_VERSION; index <= checksum; index++)
+		sum += block[index];
+	if ((sum & 0xffU) != 0U)
+		return;
+
+	/* The data blocks; one that does not fit in the section ends the walk, and the blocks before it stand. */
+	offset = DISPLAYID_FIRST_BLOCK;
+	while (offset + DISPLAYID_BLOCK_HEADER <= checksum) {
+		length = block[offset + DISPLAYID_BLOCK_LENGTH];
+		if (offset + DISPLAYID_BLOCK_HEADER + length > checksum)
+			break;
+
+		/* Type I counts its clock in 10 kHz, Type VII in kHz, whatever the section's version. */
+		if (block[offset + DISPLAYID_BLOCK_TAG] == DISPLAYID_TYPE_I) {
+			edid_displayid_timings(block + offset + DISPLAYID_BLOCK_HEADER, length, DISPLAYID_TYPE_I_KHZ, edid, preferred_seen);
+		} else if (block[offset + DISPLAYID_BLOCK_TAG] == DISPLAYID_TYPE_VII) {
+			edid_displayid_timings(block + offset + DISPLAYID_BLOCK_HEADER, length, DISPLAYID_TYPE_VII_KHZ, edid, preferred_seen);
+		}
+
+		/* The next data block. */
+		offset += DISPLAYID_BLOCK_HEADER + length;
+	}
+}
+
+/* Reads the run of 20-byte timings of one data block; a block that is not a whole number of them adds nothing. */
+static void
+edid_displayid_timings(
+	const uint8_t *data,
+	uint32_t length,
+	uint32_t clock_khz,
+	struct gpu_edid *edid,
+	int *preferred_seen)
+{
+	uint32_t offset;
+
+	/* A length that does not divide into timings is not read at all. */
+	if (length % DISPLAYID_TIMING_BYTES != 0U)
+		return;
+
+	/* Each timing in turn. */
+	for (offset = 0U; offset < length; offset += DISPLAYID_TIMING_BYTES)
+		edid_displayid_timing(data + offset, clock_khz, edid, preferred_seen);
+}
+
+/* Reads the 16-bit little-endian field at an offset of a DisplayID timing. */
+static uint32_t
+edid_displayid_raw(
+	const uint8_t *timing,
+	uint32_t offset)
+{
+	/* Low byte first. */
+	return (uint32_t)timing[offset] | ((uint32_t)timing[offset + 1U] << 8);
+}
+
+/*
+ * Reads one DisplayID detailed timing, whose clock is in clock_khz kHz
+ * units, and adds it; when it is the first one marked preferred and has
+ * more active pixels than the preferred timing kept (or none is kept), it
+ * becomes the preferred timing.
+ */
+static void
+edid_displayid_timing(
+	const uint8_t *timing,
+	uint32_t clock_khz,
+	struct gpu_edid *edid,
+	int *preferred_seen)
+{
+	struct gpu_display_timing found;
+	uint64_t pixels;
+	uint64_t kept;
+	uint32_t options;
+	uint32_t clock;
+	uint32_t h_blank;
+	uint32_t v_blank;
+	uint32_t front;
+
+	/* An interlaced timing has no place in a progressive scanout. */
+	options = timing[DISPLAYID_TIMING_OPTIONS];
+	if ((options & DISPLAYID_TIMING_INTERLACED) != 0U)
+		return;
+
+	/* The clock, from three bytes, less one. */
+	clock = (uint32_t)timing[0] | ((uint32_t)timing[1] << 8) | ((uint32_t)timing[2] << 16);
+	found.pixel_khz = (clock + 1U) * clock_khz;
+
+	/* The line: its active area, blank, front porch (without the polarity bit) and sync width. */
+	found.h_active = edid_displayid_raw(timing, DISPLAYID_TIMING_H_ACTIVE) + 1U;
+	h_blank = edid_displayid_raw(timing, DISPLAYID_TIMING_H_BLANK) + 1U;
+	front = edid_displayid_raw(timing, DISPLAYID_TIMING_H_FRONT);
+	found.flags = 0U;
+	if ((front & DISPLAYID_TIMING_POSITIVE) != 0U)
+		found.flags |= GPU_DISPLAY_TIMING_H_POSITIVE;
+	found.h_front = (front & DISPLAYID_TIMING_FRONT_MASK) + 1U;
+	found.h_sync = edid_displayid_raw(timing, DISPLAYID_TIMING_H_SYNC) + 1U;
+
+	/* The frame, the same way. */
+	found.v_active = edid_displayid_raw(timing, DISPLAYID_TIMING_V_ACTIVE) + 1U;
+	v_blank = edid_displayid_raw(timing, DISPLAYID_TIMING_V_BLANK) + 1U;
+	front = edid_displayid_raw(timing, DISPLAYID_TIMING_V_FRONT);
+	if ((front & DISPLAYID_TIMING_POSITIVE) != 0U)
+		found.flags |= GPU_DISPLAY_TIMING_V_POSITIVE;
+	found.v_front = (front & DISPLAYID_TIMING_FRONT_MASK) + 1U;
+	found.v_sync = edid_displayid_raw(timing, DISPLAYID_TIMING_V_SYNC) + 1U;
+
+	/* A picture too small, or a blank shorter than its porch and sync, is no timing. */
+	if (found.h_active < DETAIL_ACTIVE_MIN || found.v_active < DETAIL_ACTIVE_MIN)
+		return;
+	if (found.h_front + found.h_sync >= h_blank)
+		return;
+	if (found.v_front + found.v_sync >= v_blank)
+		return;
+	found.h_back = h_blank - found.h_front - found.h_sync;
+	found.v_back = v_blank - found.v_front - found.v_sync;
+
+	/* The refresh the clock and totals give; none is no timing. */
+	found.source = GPU_DISPLAY_TIMING_DISPLAYID;
+	found.refresh_mhz = gpu_display_timing_refresh(&found);
+	if (found.refresh_mhz == 0U)
+		return;
+
+	/* The first marked preferred is the sink's own pick; it wins over a base block's timing of fewer pixels. */
+	if ((options & DISPLAYID_TIMING_PREFERRED) != 0U && !*preferred_seen) {
+		*preferred_seen = 1;
+		pixels = (uint64_t)found.h_active * found.v_active;
+		kept = (uint64_t)edid->preferred.h_active * edid->preferred.v_active;
+		if (edid->has_preferred == 0U || pixels > kept) {
+			edid->preferred = found;
+			edid->has_preferred = 1U;
+		}
+	}
+
+	/* Keeps the timing in the EDID's order. */
+	edid_add(edid, &found, GPU_DISPLAY_TIMING_DISPLAYID);
 }
 
 /* Empties a decode, so every field reads as not given. */
@@ -541,7 +824,7 @@ edid_descriptors(
 			break;
 		case DISPLAY_RANGE:
 			/* The rates and clock the sink takes. */
-			edid_range(descriptor, edid);
+			edid_range(base, descriptor, edid);
 			break;
 		default:
 			/* Other descriptors (standard timings are read later) carry nothing kept here. */
@@ -580,16 +863,26 @@ edid_text(
 	text[length] = '\0';
 }
 
-/* Decodes a range limits descriptor. */
+/*
+ * Decodes a range limits descriptor of an EDID whose base block is base:
+ * the rates (with the 255 offsets only from revision 4), the highest pixel
+ * clock, and whether the limits stand alone and the sink takes any
+ * frequency in them.
+ */
 static void
 edid_range(
+	const uint8_t *base,
 	const uint8_t *descriptor,
 	struct gpu_edid *edid)
 {
 	uint32_t offsets;
 
+	/* The offset flags mean something only from revision 4; before it the rates are the bytes. */
+	offsets = 0U;
+	if (base[BASE_REVISION] >= RANGE_OFFSETS_REVISION)
+		offsets = descriptor[RANGE_OFFSETS];
+
 	/* The rates, each with the 255 an EDID 1.4 offset flag adds. */
-	offsets = descriptor[RANGE_OFFSETS];
 	edid->v_min_hz = descriptor[RANGE_V_MIN];
 	if ((offsets & RANGE_V_MIN_OFFSET) != 0U)
 		edid->v_min_hz += RANGE_OFFSET;
@@ -602,6 +895,14 @@ edid_range(
 	edid->h_max_khz = descriptor[RANGE_H_MAX];
 	if ((offsets & RANGE_H_MAX_OFFSET) != 0U)
 		edid->h_max_khz += RANGE_OFFSET;
+
+	/* Whether the range limits stand alone, and whether any frequency inside them is taken (revision 4 and later). */
+	edid->range_limits_only = 0U;
+	if (descriptor[RANGE_TIMING_SUPPORT] == RANGE_LIMITS_ONLY)
+		edid->range_limits_only = 1U;
+	edid->continuous = 0U;
+	if (base[BASE_REVISION] >= RANGE_OFFSETS_REVISION && (base[BASE_FEATURES] & FEATURE_CONTINUOUS) != 0U)
+		edid->continuous = 1U;
 
 	/* The highest pixel clock, in kHz. */
 	edid->range_pixel_max_khz = (uint32_t)descriptor[RANGE_CLOCK] * RANGE_CLOCK_UNIT_KHZ;

@@ -70,14 +70,44 @@ instead of
 .BR stat (2),
 so symbolic links are not followed.
 .TP
-.BR FTW_MOUNT ", " FTW_XDEV
-Do not enter a directory on a different device from the root; it is skipped.
+.B FTW_MOUNT
+Report only files on the same device as
+.IR path ,
+and do not enter a directory on another device.
+A file on another device, a directory or not, is not reported at all.
+.TP
+.B FTW_XDEV
+Do not enter a directory on a different device from
+.IR path ,
+but report it (as
+.B FTW_D
+or, with
+.BR FTW_DEPTH ,
+.BR FTW_DP ).
+With
+.B FTW_MOUNT
+as well, the rule of
+.B FTW_MOUNT
+applies.
 .TP
 .B FTW_DEPTH
 Report a directory after its entries.
 .TP
 .B FTW_CHDIR
-Accepted, but the process does not change its working directory.
+Change the working directory to each directory while its files are reported.
+A directory is reported (as
+.BR FTW_D ,
+.B FTW_DP
+or
+.BR FTW_DNR )
+with the working directory set to its parent, and the files in it with the
+working directory set to the directory.
+The path passed to
+.I function
+is still the whole path.
+The working directory at the start is restored when the walk ends, however it
+ends.
+One descriptor more than the walk's depth is held, for that directory.
 .PP
 .I descriptors
 must be at least 1; its value is otherwise not used.
@@ -132,6 +162,13 @@ contains an unknown bit.
 The path of a file reaches
 .BR PATH_MAX .
 .PP
+With
+.B FTW_CHDIR
+a failure to open the starting directory or to change into a directory
+makes
+.B nftw
+return \-1.
+.PP
 A failure of
 .BR closedir (3)
 makes
@@ -144,6 +181,11 @@ is marked obsolescent in POSIX.1-2024.
 .SH NOTES
 .B ftw
 keeps the callback in a thread-local variable.
+.PP
+A symbolic link that makes a directory its own descendant is not detected;
+without
+.B FTW_PHYS
+the walk can follow it until the path is too long.
 .SH SEE ALSO
 .BR stat (2),
 .BR opendir (3),

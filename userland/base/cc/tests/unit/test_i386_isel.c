@@ -3431,14 +3431,6 @@ test_tls_general_dynamic(void)
 static void
 test_lower_refusals(void)
 {
-	static const char *const atomic_ir[] = {
-		"func $f global (i32 v1) -> i64 {",
-		"b0:",
-		"  v2 = atomic.load.i64 [v1] seq_cst",
-		"  ret v2",
-		"}",
-		NULL
-	};
 	static const char *const division_ir[] = {
 		"func $f global (i64 v1, i64 v2) -> i64 {",
 		"b0:",
@@ -3502,11 +3494,6 @@ test_lower_refusals(void)
 	};
 	struct fixture fx;
 	int status;
-
-	/* The 8-byte atomic operations of a 586 are for a later selection and say so. */
-	fixture_level = 5;
-	expect_refusal("8-byte atomic", atomic_ir, "f", 0, "8-byte atomic of i386 is not implemented");
-	fixture_level = 0;
 
 	/* The operations that become calls say where the call comes from. */
 	expect_refusal("64-bit division", division_ir, "f", 0, "divides 64-bit values by a call");
@@ -3960,6 +3947,29 @@ test_operand_info_every_opcode(void)
 	CHECK_U64(list_length(info.implicit_defs), 2);
 	CHECK(list_has(info.implicit_defs, I386_EAX));
 	CHECK(list_has(info.implicit_defs, I386_EDX));
+
+	/* The expansion of an 8-byte atomic access names no register but destroys eax, ecx, edx, ebx and esi. */
+	inst = make_register_inst(I386_ATOMIC8);
+	inst.operand_count = 4;
+	inst.op[0] = cg_opd_imm(3, 4);
+	inst.op[1] = cg_opd_slot(0, 0, 4);
+	inst.op[2] = cg_opd_slot(1, 0, 4);
+	inst.op[3] = cg_opd_slot(2, 0, 4);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.flags[0], 0);
+	CHECK_U64(info.flags[1], 0);
+	CHECK_U64(info.flags[2], 0);
+	CHECK_U64(info.flags[3], 0);
+	CHECK_U64(info.is_terminator, 0);
+	CHECK_U64(info.is_call, 0);
+	CHECK_U64(list_length(info.implicit_uses), 0);
+	CHECK_U64(list_length(info.implicit_defs), 0);
+	CHECK_U64(list_length(info.clobbers), 5);
+	CHECK(list_has(info.clobbers, I386_EAX));
+	CHECK(list_has(info.clobbers, I386_ECX));
+	CHECK(list_has(info.clobbers, I386_EDX));
+	CHECK(list_has(info.clobbers, I386_EBX));
+	CHECK(list_has(info.clobbers, I386_ESI));
 }
 
 /* Checks successors: each terminator names the blocks it can reach, and the flow graph of a lowered function is right. */
@@ -4611,6 +4621,180 @@ test_atomic_386_not_selected(void)
 	CHECK_I64(atomic_lowering_aborts(word_ir, 4), 0);
 	CHECK_I64(atomic_lowering_aborts(byte_ir, 4), 0);
 	CHECK_I64(atomic_lowering_aborts(compare_ir, 5), 0);
+}
+
+/* Checks atomic8 586 isel: each kind of 8-byte atomic access is the values moved into slots, one expansion, and the old value read back; a 486 module that has one is a broken invariant. */
+static void
+test_atomic8_586_isel(void)
+{
+	static const char *const load_ir[] = {
+		"func $f global (i32 v1) -> i64 {",
+		"b0:",
+		"  v2 = atomic.load.i64 [v1] seq_cst",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const load_expected[] = {
+		"0: MOV v2.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: MOV [s0+0].4, v2.4",
+		"1: ATOMIC8 $0, [s0+0].4, [s1+0].4",
+		"1: MOV v0.4, [s1+0].4",
+		"1: MOV v1.4, [s1+4].4",
+		"1: MOV %eax.4, v0.4",
+		"1: MOV %edx.4, v1.4",
+		"1: RET mask=3",
+		NULL
+	};
+	static const char *const store_ir[] = {
+		"func $f global (i32 v1, i64 v2) -> i32 {",
+		"b0:",
+		"  atomic.store.i64 [v1], v2 relaxed",
+		"  atomic.store.i64 [v1], v2 release",
+		"  atomic.store.i64 [v1], v2 seq_cst",
+		"  atomic.store.i64 [v1], 5 seq_cst",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const store_expected[] = {
+		"0: MOV v2.4, [%ebp+8].4",
+		"0: MOV v0.4, [%ebp+12].4",
+		"0: MOV v1.4, [%ebp+16].4",
+		"0: JMP b1",
+		"1: MOV [s0+0].4, v2.4",
+		"1: MOV [s1+0].4, v0.4",
+		"1: MOV [s1+4].4, v1.4",
+		"1: ATOMIC8 $1, [s0+0].4, [s1+0].4",
+		"1: MOV [s2+0].4, v2.4",
+		"1: MOV [s3+0].4, v0.4",
+		"1: MOV [s3+4].4, v1.4",
+		"1: ATOMIC8 $1, [s2+0].4, [s3+0].4",
+		"1: MOV [s4+0].4, v2.4",
+		"1: MOV [s5+0].4, v0.4",
+		"1: MOV [s5+4].4, v1.4",
+		"1: ATOMIC8 $2, [s4+0].4, [s5+0].4",
+		"1: MOV [s6+0].4, v2.4",
+		"1: MOV [s7+0].4, $5",
+		"1: MOV [s7+4].4, $0",
+		"1: ATOMIC8 $2, [s6+0].4, [s7+0].4",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const rmw_ir[] = {
+		"func $f global (i32 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = atomic.rmw.xchg.i64 [v1], v2 seq_cst",
+		"  v4 = atomic.rmw.add.i64 [v1], v2 seq_cst",
+		"  v5 = atomic.rmw.sub.i64 [v1], v2 seq_cst",
+		"  v6 = atomic.rmw.and.i64 [v1], v2 seq_cst",
+		"  v7 = atomic.rmw.or.i64 [v1], v2 seq_cst",
+		"  v8 = atomic.rmw.xor.i64 [v1], 7 seq_cst",
+		"  ret v8",
+		"}",
+		NULL
+	};
+	static const char *const rmw_expected[] = {
+		"0: MOV v14.4, [%ebp+8].4",
+		"0: MOV v0.4, [%ebp+12].4",
+		"0: MOV v1.4, [%ebp+16].4",
+		"0: JMP b1",
+		"1: MOV [s0+0].4, v14.4",
+		"1: MOV [s1+0].4, v0.4",
+		"1: MOV [s1+4].4, v1.4",
+		"1: ATOMIC8 $2, [s0+0].4, [s1+0].4, [s2+0].4",
+		"1: MOV v2.4, [s2+0].4",
+		"1: MOV v3.4, [s2+4].4",
+		"1: MOV [s3+0].4, v14.4",
+		"1: MOV [s4+0].4, v0.4",
+		"1: MOV [s4+4].4, v1.4",
+		"1: ATOMIC8 $3, [s3+0].4, [s4+0].4, [s5+0].4",
+		"1: MOV v4.4, [s5+0].4",
+		"1: MOV v5.4, [s5+4].4",
+		"1: MOV [s6+0].4, v14.4",
+		"1: MOV [s7+0].4, v0.4",
+		"1: MOV [s7+4].4, v1.4",
+		"1: ATOMIC8 $4, [s6+0].4, [s7+0].4, [s8+0].4",
+		"1: MOV v6.4, [s8+0].4",
+		"1: MOV v7.4, [s8+4].4",
+		"1: MOV [s9+0].4, v14.4",
+		"1: MOV [s10+0].4, v0.4",
+		"1: MOV [s10+4].4, v1.4",
+		"1: ATOMIC8 $5, [s9+0].4, [s10+0].4, [s11+0].4",
+		"1: MOV v8.4, [s11+0].4",
+		"1: MOV v9.4, [s11+4].4",
+		"1: MOV [s12+0].4, v14.4",
+		"1: MOV [s13+0].4, v0.4",
+		"1: MOV [s13+4].4, v1.4",
+		"1: ATOMIC8 $6, [s12+0].4, [s13+0].4, [s14+0].4",
+		"1: MOV v10.4, [s14+0].4",
+		"1: MOV v11.4, [s14+4].4",
+		"1: MOV [s15+0].4, v14.4",
+		"1: MOV [s16+0].4, $7",
+		"1: MOV [s16+4].4, $0",
+		"1: ATOMIC8 $7, [s15+0].4, [s16+0].4, [s17+0].4",
+		"1: MOV v12.4, [s17+0].4",
+		"1: MOV v13.4, [s17+4].4",
+		"1: MOV %eax.4, v12.4",
+		"1: MOV %edx.4, v13.4",
+		"1: RET mask=3",
+		NULL
+	};
+	static const char *const compare_ir[] = {
+		"func $f global (i32 v1, i32 v2, i64 v3) -> i32 {",
+		"b0:",
+		"  v4 = cmpxchg.i64 [v1], [v2], v3 seq_cst seq_cst",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const compare_expected[] = {
+		"0: MOV v2.4, [%ebp+8].4",
+		"0: MOV v3.4, [%ebp+12].4",
+		"0: MOV v0.4, [%ebp+16].4",
+		"0: MOV v1.4, [%ebp+20].4",
+		"0: JMP b1",
+		"1: MOV [s0+0].4, v2.4",
+		"1: MOV [s0+4].4, v3.4",
+		"1: MOV [s1+0].4, v0.4",
+		"1: MOV [s1+4].4, v1.4",
+		"1: ATOMIC8 $8, [s0+0].4, [s1+0].4, [s2+0].4",
+		"1: MOV v4.4, [s2+0].4",
+		"1: MOV %eax.4, v4.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const wide_ir[] = {
+		"func $f global (i32 v1) -> i64 {",
+		"b0:",
+		"  v2 = atomic.load.i64 [v1] seq_cst",
+		"  ret v2",
+		"}",
+		NULL
+	};
+
+	/* A 586 and a 686 select the same code; the 586 is where CMPXCHG8B is. */
+	fixture_level = 5;
+	expect_function_with("8-byte atomic load, 586", load_ir, "f", 0, 0, load_expected);
+	expect_function_with("8-byte atomic stores, 586", store_ir, "f", 0, 0, store_expected);
+	expect_function_with("8-byte atomic read-modify-writes, 586", rmw_ir, "f", 0, 0, rmw_expected);
+	expect_function_with("8-byte compare and exchange, 586", compare_ir, "f", 0, 0, compare_expected);
+	fixture_level = 6;
+	expect_function_with("8-byte atomic load, 686", load_ir, "f", 0, 0, load_expected);
+	expect_function_with("8-byte compare and exchange, 686", compare_ir, "f", 0, 0, compare_expected);
+
+	/* Software floating point does not change the selection; the text writer chooses the load. */
+	fixture_level = 5;
+	expect_function_with("8-byte atomic load, soft float", load_ir, "f", 1, 0, load_expected);
+	fixture_level = 0;
+
+	/* A module of a 486 has no instruction for 8 bytes, so such an access there is a broken invariant, as in a 386. */
+	CHECK_I64(atomic_lowering_aborts(wide_ir, 4), 1);
+	CHECK_I64(atomic_lowering_aborts(wide_ir, 0), 1);
+	CHECK_I64(atomic_lowering_aborts(wide_ir, 5), 0);
+	CHECK_I64(atomic_lowering_aborts(wide_ir, 6), 0);
 }
 
 /* Counts the byte operands of a function that are in a register without a byte form. */
@@ -5659,6 +5843,115 @@ machine_host_function(
 }
 
 static void machine_call(struct machine *machine, const struct cg_inst *inst);
+/*
+ * Runs an I386_ATOMIC8 in one thread: the addresses and the values are in the slots of its operands, and what the expansion
+ * leaves in eax, ecx, edx, ebx and esi is unspecified, so they are filled with values that would show a use of them.
+ */
+static void
+machine_atomic8(
+	struct machine *machine,
+	const struct cg_inst *inst)
+{
+	uint32_t addresses;
+	uint32_t object;
+	uint32_t expected_at;
+	uint32_t value_at;
+	uint32_t result_at;
+	uint64_t old;
+	uint64_t value;
+	uint64_t expected;
+	uint64_t updated;
+	int64_t kind;
+
+	kind = inst->op[0].u.imm;
+	addresses = machine_address(machine, &inst->op[1]);
+	object = machine_load(machine, addresses, 4);
+	old = (uint64_t)machine_load(machine, object, 4) | ((uint64_t)machine_load(machine, object + 4, 4) << 32);
+	value = 0;
+	result_at = 0;
+
+	/* The value is in the slot of the second operand, except for a load. */
+	if (kind != 0) {
+		value_at = machine_address(machine, &inst->op[2]);
+		value = (uint64_t)machine_load(machine, value_at, 4) | ((uint64_t)machine_load(machine, value_at + 4, 4) << 32);
+	}
+
+	/* The result slot is the last operand of every kind that has one. */
+	if (kind == 0)
+		result_at = machine_address(machine, &inst->op[2]);
+	else if (inst->operand_count == 4)
+		result_at = machine_address(machine, &inst->op[3]);
+
+	/* Makes the new value of the object, and the result. */
+	updated = old;
+	switch (kind) {
+	case 0:
+		break;
+
+	case 1:
+	case 2:
+		updated = value;
+		break;
+
+	case 3:
+		updated = old + value;
+		break;
+
+	case 4:
+		updated = old - value;
+		break;
+
+	case 5:
+		updated = old & value;
+		break;
+
+	case 6:
+		updated = old | value;
+		break;
+
+	case 7:
+		updated = old ^ value;
+		break;
+
+	case 8:
+		/* The expected object is named by the second word of the addresses; a failure writes what the object held back to it. */
+		expected_at = machine_load(machine, addresses + 4, 4);
+		expected = (uint64_t)machine_load(machine, expected_at, 4) | ((uint64_t)machine_load(machine, expected_at + 4, 4) << 32);
+		if (expected == old) {
+			updated = value;
+			machine_store(machine, result_at, 4, 1);
+		} else {
+			machine_store(machine, expected_at, 4, (uint32_t)old);
+			machine_store(machine, expected_at + 4, 4, (uint32_t)(old >> 32));
+			machine_store(machine, result_at, 4, 0);
+		}
+		break;
+
+	default:
+		machine_fail(machine, "atomic access of a kind that does not exist");
+		return;
+	}
+
+	machine_store(machine, object, 4, (uint32_t)updated);
+	machine_store(machine, object + 4, 4, (uint32_t)(updated >> 32));
+
+	/* The old value is the result of everything but a store and a compare and exchange. */
+	if (kind != 1 && kind != 8 && result_at != 0) {
+		machine_store(machine, result_at, 4, (uint32_t)old);
+		machine_store(machine, result_at + 4, 4, (uint32_t)(old >> 32));
+	}
+
+	/* The registers it uses hold anything afterwards; ebx and esi are saved by the prologue of a function that has one, and the table pointer of position-independent code is restored by the expansion. */
+	machine->reg[I386_EAX] = machine_random(machine);
+	machine->reg[I386_ECX] = machine_random(machine);
+	machine->reg[I386_EDX] = machine_random(machine);
+	if (machine->framed) {
+		machine->reg[I386_ESI] = machine_random(machine);
+		if (!machine->pic)
+			machine->reg[I386_EBX] = machine_random(machine);
+	}
+}
+
 static void machine_tls_get_addr(struct machine *machine);
 
 /* Runs one instruction; returns 1 to go on, 0 after a return, and sets the block to jump to when it jumps. */
@@ -5924,6 +6217,10 @@ machine_step(
 			machine_write(machine, &inst->op[2], machine_read(machine, &inst->op[1]));
 		else
 			machine_write(machine, &inst->op[0], right);
+		break;
+
+	case I386_ATOMIC8:
+		machine_atomic8(machine, inst);
 		break;
 
 	case I386_LOCK_ARITH:
@@ -7063,7 +7360,8 @@ enum job_kind {
 	JK_FP_PASS64, JK_FP_PASS32, JK_FP_DSUM, JK_FP_DMIX, JK_FP_FHALF, JK_FP_DROP, JK_FP_TWICE,
 	JK_SFP_PASS64, JK_SFP_DSUM, JK_SFP_FHALF,
 	JK_TLS_ADDRESS, JK_TLS_STORE_LOAD, JK_TLS_DIFFERENCE, JK_TLS_CALL, JK_TLS_LIVE,
-	JK_ATOMIC_LOAD, JK_ATOMIC_STORE, JK_ATOMIC_RMW, JK_ATOMIC_CAS, JK_ATOMIC_MUL, JK_ATOMIC_FENCE, JK_ATOMIC_SPILL
+	JK_ATOMIC_LOAD, JK_ATOMIC_STORE, JK_ATOMIC_RMW, JK_ATOMIC_CAS, JK_ATOMIC_MUL, JK_ATOMIC_FENCE, JK_ATOMIC_SPILL,
+	JK_ATOMIC8_LOAD, JK_ATOMIC8_STORE, JK_ATOMIC8_RMW, JK_ATOMIC8_CAS
 };
 
 /* The parameters of one function a test builds: its kind and the widths, offsets and sizes its text was made with. */
@@ -7290,6 +7588,143 @@ atomic_apply(
 	return (uint32_t)(updated & mask);
 }
 
+/* Where the 8-byte objects of the 8-byte atomic programs are in their windows: both the object and the expected one. */
+#define ATOMIC8_AT		8U
+
+/* Applies a read-modify-write to the old 64-bit value. */
+static uint64_t
+atomic8_apply(
+	unsigned op,
+	uint64_t old,
+	uint64_t operand)
+{
+	uint64_t updated;
+
+	/* The new value is made in 64 bits. */
+	switch ((enum atomic_op)op) {
+	case AO_XCHG:
+		updated = operand;
+		break;
+
+	case AO_ADD:
+		updated = old + operand;
+		break;
+
+	case AO_SUB:
+		updated = old - operand;
+		break;
+
+	case AO_AND:
+		updated = old & operand;
+		break;
+
+	case AO_OR:
+		updated = old | operand;
+		break;
+
+	default:
+		updated = old ^ operand;
+		break;
+	}
+
+	return updated;
+}
+
+/*
+ * Computes what an 8-byte atomic program does on its arguments, as C does.
+ *
+ * The arguments are two pointers, the operand or the desired value, the expected value, the value the object starts with and a
+ * seed for the bytes around the objects.  The seed also picks, for some runs, a starting value that carries from the low word to
+ * the high one when 1 is added to it, or borrows when 1 is taken from it.
+ */
+static void
+atomic8_model(
+	const struct job_case *job,
+	const uint64_t *arguments,
+	struct atomic_model *model)
+{
+	uint64_t seed;
+	uint64_t initial;
+	uint64_t operand;
+	uint64_t expected;
+	uint64_t updated;
+	unsigned number;
+
+	initial = arguments[4];
+	seed = arguments[5];
+
+	/* The bytes around the objects. */
+	for (number = 0;
+	     number < ATOMIC_WINDOW;
+	     number++) {
+		model->before_first[number] = machine_aggregate_byte(seed, number);
+		model->before_second[number] = machine_aggregate_byte(seed ^ 0x5a5a5a5aUL, number);
+	}
+
+	/* One run in four starts at a value where the words meet: the low word full, the high one empty, and the other way. */
+	switch ((seed >> 8) & 7U) {
+	case 0:
+		initial = 0xffffffffUL;
+		break;
+
+	case 1:
+		initial = (uint64_t)1 << 32;
+		break;
+
+	default:
+		break;
+	}
+
+	/* The object starts with its value; the operand is an argument or the constant of the text. */
+	atomic_put(model->before_first, ATOMIC8_AT, 8, initial);
+	operand = arguments[2];
+	if (job->has_constant)
+		operand = job->constant;
+
+	memcpy(model->after_first, model->before_first, ATOMIC_WINDOW);
+	memcpy(model->after_second, model->before_second, ATOMIC_WINDOW);
+	model->result = 0;
+
+	switch (job->kind) {
+	case JK_ATOMIC8_LOAD:
+		model->result = initial;
+		break;
+
+	case JK_ATOMIC8_STORE:
+		/* The store changes the object, and the program reads it back. */
+		atomic_put(model->after_first, ATOMIC8_AT, 8, operand);
+		model->result = operand;
+		break;
+
+	case JK_ATOMIC8_RMW:
+		/* The program returns the old value, the value after, or the old value plus the operand plus one (a value made before the access and used after it). */
+		updated = atomic8_apply(job->count, initial, operand);
+		atomic_put(model->after_first, ATOMIC8_AT, 8, updated);
+		model->result = initial;
+		if (job->size == 1)
+			model->result = updated;
+		else if (job->size == 2)
+			model->result = initial + operand + 1;
+		break;
+
+	default:
+		/* The expected object holds the initial value half of the time and an argument the other half. */
+		expected = arguments[3];
+		if ((seed & 1U) != 0)
+			expected = initial;
+
+		atomic_put(model->before_second, ATOMIC8_AT, 8, expected);
+		memcpy(model->after_second, model->before_second, ATOMIC_WINDOW);
+		if (expected == initial) {
+			atomic_put(model->after_first, ATOMIC8_AT, 8, operand);
+			model->result = 1;
+		} else {
+			atomic_put(model->after_second, ATOMIC8_AT, 8, initial);
+		}
+		break;
+	}
+}
+
 /*
  * Computes what an atomic program does on its arguments, as C does.
  *
@@ -7313,6 +7748,12 @@ atomic_model(
 	unsigned bytes;
 	unsigned index;
 	unsigned number;
+
+	/* The programs of 8 bytes have a model of their own. */
+	if (job->kind >= JK_ATOMIC8_LOAD) {
+		atomic8_model(job, arguments, model);
+		return;
+	}
 
 	bytes = job->bits / 8;
 	mask = sim_mask(job->bits);
@@ -7532,6 +7973,10 @@ job_reference(
 	case JK_ATOMIC_MUL:
 	case JK_ATOMIC_FENCE:
 	case JK_ATOMIC_SPILL:
+	case JK_ATOMIC8_LOAD:
+	case JK_ATOMIC8_STORE:
+	case JK_ATOMIC8_RMW:
+	case JK_ATOMIC8_CAS:
 		atomic_model(job, arguments, &model);
 		*result = model.result;
 		break;
@@ -9582,6 +10027,145 @@ test_program_atomics(void)
 		atomic_program_runs[form] += job_form_runs[form] - runs_before[form];
 }
 
+/* The signature of the 8-byte atomic programs: two pointers, the operand, the expected value, the starting value and the seed. */
+#define ATOMIC8_SIGNATURE	"func $f global (i32 v1, i32 v2, i64 v3, i64 v4, i64 v5, i64 v6)"
+
+/* Sets what a job of the 8-byte atomic programs needs: two pointers, many inputs, and the place of the objects in their windows. */
+static void
+atomic8_job_start(
+	struct job *job,
+	struct job_case *job_case,
+	const char *name,
+	const char *text,
+	enum job_kind kind,
+	unsigned result_bits)
+{
+	job_start(job, job_case, name, text, kind, "wwqqqq", result_bits);
+	job_case->bits = 64;
+	job_case->offset = ATOMIC8_AT;
+	job->uses_pointer = 2;
+	job->runs = 160;
+	job->edges = 1;
+}
+
+/* Runs the programs of the 8-byte atomic operations of a 586: each kind and order, with the x87 and without, a carry between the words, and values kept across the access. */
+static void
+test_program_atomics8(void)
+{
+	static const char *const operations[6] = { "xchg", "add", "sub", "and", "or", "xor" };
+	static const char *const orders[3] = { "relaxed", "acq_rel", "seq_cst" };
+	static const char *const load_orders[3] = { "relaxed", "acquire", "seq_cst" };
+	static const char *const store_orders[3] = { "relaxed", "release", "seq_cst" };
+	static const uint32_t constants[2] = { 1, 0xffffffffUL };
+	struct job_case job_case;
+	struct job job;
+	struct zc_buf text;
+	unsigned long count_before;
+	unsigned long runs_before[JOB_FORMS];
+	unsigned operation;
+	unsigned order;
+	unsigned variant;
+	unsigned form;
+
+	/* The counts before, so that the programs of this test are counted apart. */
+	count_before = job_count;
+	for (form = 0;
+	     form < JOB_FORMS;
+	     form++)
+		runs_before[form] = job_form_runs[form];
+
+	/* The programs are for a 586, which has CMPXCHG8B. */
+	fixture_level = 5;
+
+	/* A load and a store of every order, with the x87 and then in software floating point. */
+	for (variant = 0;
+	     variant < 2;
+	     variant++) {
+		for (order = 0;
+		     order < 3;
+		     order++) {
+			zc_buf_init(&text);
+			zc_buf_printf(&text, ATOMIC8_SIGNATURE " -> i64 {\nb0:\n  v7 = add.i32 v1, 8\n  v8 = atomic.load.i64 [v7] %s\n  ret v8\n}\n", load_orders[order]);
+			zc_buf_putc(&text, 0);
+			atomic8_job_start(&job, &job_case, "8-byte atomic load", (const char *)text.data, JK_ATOMIC8_LOAD, 64);
+			job.soft = (int)variant;
+			job_run(&job);
+			zc_buf_free(&text);
+
+			zc_buf_init(&text);
+			zc_buf_printf(&text, ATOMIC8_SIGNATURE " -> i64 {\nb0:\n  v7 = add.i32 v1, 8\n  atomic.store.i64 [v7], v3 %s\n  v8 = load.i64 [v7] align 8\n  ret v8\n}\n", store_orders[order]);
+			zc_buf_putc(&text, 0);
+			atomic8_job_start(&job, &job_case, "8-byte atomic store", (const char *)text.data, JK_ATOMIC8_STORE, 64);
+			job.soft = (int)variant;
+			job_run(&job);
+			zc_buf_free(&text);
+		}
+	}
+
+	/* Every operation, the old value returned, the object read afterwards, and a value made before the access and used after it. */
+	for (operation = 0;
+	     operation < 6;
+	     operation++) {
+		for (variant = 0;
+		     variant < 3;
+		     variant++) {
+			zc_buf_init(&text);
+			zc_buf_printf(&text, ATOMIC8_SIGNATURE " -> i64 {\nb0:\n  v7 = add.i32 v1, 8\n");
+			if (variant == 2)
+				zc_buf_puts(&text, "  v8 = add.i64 v3, 1\n");
+
+			zc_buf_printf(&text, "  v9 = atomic.rmw.%s.i64 [v7], v3 %s\n", operations[operation], orders[(operation + variant) % 3]);
+			if (variant == 0)
+				zc_buf_puts(&text, "  ret v9\n}\n");
+			else if (variant == 1)
+				zc_buf_puts(&text, "  v10 = atomic.load.i64 [v7] seq_cst\n  ret v10\n}\n");
+			else
+				zc_buf_puts(&text, "  v10 = add.i64 v9, v8\n  ret v10\n}\n");
+
+			zc_buf_putc(&text, 0);
+			atomic8_job_start(&job, &job_case, "8-byte atomic read-modify-write", (const char *)text.data, JK_ATOMIC8_RMW, 64);
+			job_case.count = operation;
+			job_case.size = variant;
+			job_run(&job);
+			zc_buf_free(&text);
+		}
+
+		/* The operand a constant of the text: 1, which carries from the low word to the high, and a full word. */
+		for (variant = 0;
+		     variant < 2;
+		     variant++) {
+			zc_buf_init(&text);
+			zc_buf_printf(&text, ATOMIC8_SIGNATURE " -> i64 {\nb0:\n  v7 = add.i32 v1, 8\n  v9 = atomic.rmw.%s.i64 [v7], %lu seq_cst\n  ret v9\n}\n",
+				      operations[operation], (unsigned long)constants[variant]);
+			zc_buf_putc(&text, 0);
+			atomic8_job_start(&job, &job_case, "8-byte atomic read-modify-write by a constant", (const char *)text.data, JK_ATOMIC8_RMW, 64);
+			job_case.count = operation;
+			job_case.has_constant = 1;
+			job_case.constant = constants[variant];
+			job_run(&job);
+			zc_buf_free(&text);
+		}
+	}
+
+	/* A compare-and-exchange that succeeds half of the time. */
+	zc_buf_init(&text);
+	zc_buf_puts(&text, ATOMIC8_SIGNATURE " -> i32 {\nb0:\n  v7 = add.i32 v1, 8\n  v8 = add.i32 v2, 8\n  v9 = cmpxchg.i64 [v7], [v8], v3 seq_cst seq_cst\n  ret v9\n}\n");
+	zc_buf_putc(&text, 0);
+	atomic8_job_start(&job, &job_case, "8-byte compare and exchange", (const char *)text.data, JK_ATOMIC8_CAS, 32);
+	job.runs = 240;
+	job_run(&job);
+	zc_buf_free(&text);
+
+	fixture_level = 0;
+
+	/* What this test ran, in each form. */
+	atomic_program_count += job_count - count_before;
+	for (form = 0;
+	     form < JOB_FORMS;
+	     form++)
+		atomic_program_runs[form] += job_form_runs[form] - runs_before[form];
+}
+
 /*
  * Position-independent code: every symbol is reached from the table whose start ebx holds, the function sets ebx up first
  * when it reaches one, and a function that reaches none does not.
@@ -9757,6 +10341,7 @@ main(void)
 	test_cmpxchg_486();
 	test_fence_all_levels();
 	test_atomic_386_not_selected();
+	test_atomic8_586_isel();
 	test_atomic_pic_ops();
 	test_lower_frame_pointer();
 	test_operand_info_every_opcode();
@@ -9774,6 +10359,7 @@ main(void)
 	test_program_variadic();
 	test_program_floats();
 	test_program_atomics();
+	test_program_atomics8();
 	test_program_tls();
 
 	/* The same programs as position-independent code: every symbol is reached from the table whose start the function puts in ebx, and a call through the PLT needs it there. */
@@ -9786,6 +10372,7 @@ main(void)
 	test_program_variadic();
 	test_program_floats();
 	test_program_atomics();
+	test_program_atomics8();
 	test_program_tls();
 	test_program_tls_general_dynamic();
 	job_pic = 0;

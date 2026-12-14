@@ -12,6 +12,7 @@
  */
 
 #include "intel-wifi-rx.h"
+#include "intel-wifi-rate.h"
 #include <kern/kcrt.h>
 
 #include <stddef.h>
@@ -110,6 +111,25 @@
 #define IWIFI_RX_RADIO_OFFSET_48 32U
 
 /*
+ * The rate word lies in the 4 bytes before the energies in both
+ * descriptors; the byte that holds the band is byte 7, bits 7:6 (0 is 5 GHz,
+ * 1 is 2.4 GHz, 2 is 6 GHz).  The notification of version 6 and later
+ * carries the rate word in format 3.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/rx.h (struct iwl_rx_mpdu_desc,
+ * struct iwl_rx_mpdu_desc_v1 and struct iwl_rx_mpdu_desc_v3: rate_n_flags;
+ * enum iwl_rx_mpdu_mac_phy_band: IWL_RX_MPDU_MAC_PHY_BAND_BAND_MASK) and
+ * fw/api/phy-ctxt.h (PHY_BAND_5, PHY_BAND_24 and PHY_BAND_6).
+ */
+#define IWIFI_RX_RATE_BEFORE_RADIO 4U
+#define IWIFI_RX_BAND_BYTE 7U
+#define IWIFI_RX_BAND_MASK 0xc0U
+#define IWIFI_RX_BAND_SHIFT 6U
+#define IWIFI_RX_BAND_6GHZ 2U
+#define IWIFI_RX_RATE_FORMAT3_VERSION 6
+
+/*
  * Where the reorder word lies in both descriptors: the 32-bit word after the
  * status word.
  *
@@ -159,7 +179,8 @@ drv_intel_wifi_rx_validate(
 	}
 
 	/* Refuses another notification layout. */
-	if (api->rx_layout != INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION)
+	if (api->rx_layout != INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION &&
+	    api->rx_layout != INTEL_WIFI_RX_FRAME_NOTIFICATION_V9_VERSION)
 		return INTEL_WIFI_RX_UNSUPPORTED;
 
 	/* Succeeded: the image speaks the notification this driver decodes. */
@@ -171,7 +192,8 @@ drv_intel_wifi_rx_validate(
  *
  * The frame leaves in its usual shape: the padding the firmware inserted is
  * removed, the hardware trailer is cut off, and a CCMP frame gets a zeroed
- * 8-byte MIC field in its place.
+ * 8-byte MIC field in its place.  A notification of version 9 also reports
+ * the band, and a frame of the 6 GHz band is refused.
  */
 int
 drv_intel_wifi_rx_mpdu_decode(
@@ -181,9 +203,17 @@ drv_intel_wifi_rx_mpdu_decode(
 	size_t output_capacity,
 	struct intel_wifi_rx_delivery *mpdu)
 {
-	/* The 64-byte descriptor of version 5 has its radio fields at 40. */
-	return iwifi_rx_descriptor_decode(message, generation,
-					  INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION,
+	int version;
+
+	/* The 64-byte descriptor is that of version 5 or of version 9. */
+	version = INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION;
+	if (message != NULL &&
+	    message->version == INTEL_WIFI_RX_FRAME_NOTIFICATION_V9_VERSION) {
+		version = INTEL_WIFI_RX_FRAME_NOTIFICATION_V9_VERSION;
+	}
+
+	/* The 64-byte descriptor has its radio fields at 40. */
+	return iwifi_rx_descriptor_decode(message, generation, version,
 					  INTEL_WIFI_RX_FRAME_DESCRIPTOR_SIZE,
 					  IWIFI_RX_RADIO_OFFSET_64, output,
 					  output_capacity, mpdu);
@@ -309,6 +339,30 @@ iwifi_rx_descriptor_decode(
 	mac_flags = descriptor[3U];
 	if ((mac_flags & IWIFI_RX_MAC_FLAG_AMSDU) != 0U)
 		return INTEL_WIFI_RX_UNSUPPORTED;
+
+	/*
+	 * Takes the band of a version-9 notification and refuses a frame of
+	 * the 6 GHz band; the other descriptors do not report the band.
+	 */
+	decoded.band = INTEL_WIFI_RX_BAND_UNKNOWN;
+	if (version >= IWIFI_RX_RATE_FORMAT3_VERSION) {
+		decoded.band = (uint8_t)((descriptor[IWIFI_RX_BAND_BYTE] &
+					  IWIFI_RX_BAND_MASK) >>
+					 IWIFI_RX_BAND_SHIFT);
+		if (decoded.band == IWIFI_RX_BAND_6GHZ)
+			return INTEL_WIFI_RX_UNSUPPORTED;
+	}
+
+	/*
+	 * Takes the rate word, converted to format 2 from version 6 on,
+	 * where it is in format 3.
+	 */
+	decoded.rate_flags = iwifi_rx_get_le32(
+		descriptor + radio - IWIFI_RX_RATE_BEFORE_RADIO);
+	if (version >= IWIFI_RX_RATE_FORMAT3_VERSION) {
+		decoded.rate_flags = drv_intel_wifi_rate_to_v2(
+			decoded.rate_flags, INTEL_WIFI_RATE_WORD_FORMAT_V3);
+	}
 
 	/* Takes the reorder word, which both descriptor sizes carry. */
 	decoded.reorder = iwifi_rx_get_le32(descriptor + IWIFI_RX_REORDER_OFFSET);
@@ -567,6 +621,7 @@ drv_intel_wifi_rx_mpdu_decode_pair(
 
 	/* Refuses a frame whose check sequence failed or that overran. */
 	kern_memset(&decoded, 0, sizeof(decoded));
+	decoded.band = INTEL_WIFI_RX_BAND_UNKNOWN;
 	frame = message->payload + INTEL_WIFI_RX_PAIR_HEAD_SIZE;
 	decoded.status = iwifi_rx_get_le32(frame + frame_length);
 	if ((decoded.status &

@@ -26,6 +26,7 @@
 #include "vk-object.h"
 #include "vk-reply.h"
 #include "vk-session.h"
+#include "vk-video.h"
 #include <kern/kcrt.h>
 
 #include <kern/klog.h>
@@ -59,8 +60,9 @@
 /* How many operations the list of a command buffer holds when it is first allocated. */
 #define XE_GFX_FIRST_OPS	64U
 
-/* How many command buffers one vkAllocateCommandBuffers creates. */
+/* How many command buffers one vkAllocateCommandBuffers creates, and one vkQueueSubmit runs on the video family. */
 #define XE_GFX_MAX_ALLOCATE	16U
+#define XE_GFX_MAX_SUBMITTED	32U
 
 /* How many regions one image copy, clear or blit records. */
 #define XE_GFX_MAX_REGIONS	16U
@@ -161,6 +163,7 @@ struct xe_command_forget {
 /* What one walk of a vkQueueSubmit's command buffers does with each (xe_queue_submit_walk). */
 enum xe_submit_walk_pass {
 	XE_VK_SUBMIT_WALK_CHECK = 0,
+	XE_VK_SUBMIT_WALK_LIST,
 	XE_VK_SUBMIT_WALK_EXECUTE
 };
 
@@ -173,11 +176,22 @@ struct xe_submit_walk {
 	struct xe_vk_session *session;
 	enum xe_submit_walk_pass pass;
 
+	/* The queue's family: 1 is the video decode family. */
+	uint32_t family;
+
 	/* The command buffers named, and those unknown, invalid or overflowed. */
 	uint32_t total;
 	uint32_t unknown;
 	uint32_t stale;
 	uint32_t overflow;
+
+	/* How many command buffers of the graphics family hold a video command. */
+	uint32_t video;
+
+	/* A video submission's operation lists. */
+	const struct xe_gfx_op *lists[XE_GFX_MAX_SUBMITTED];
+	uint32_t counts[XE_GFX_MAX_SUBMITTED];
+	uint32_t listed;
 
 	/* The execution's first failure. */
 	int error;
@@ -243,6 +257,8 @@ static void *xe_lookup_mru(struct xe_vk_session *session, struct xe_gfx_cmdbuf *
 static int xe_record_skip_hot(struct xe_vk_session *session, struct xe_gfx_cmdbuf *cmdbuf, uint32_t opcode, struct i915_wire_reader *reader, int *skipped);
 static int xe_record_decode_ops(struct xe_vk_session *session, struct xe_gfx_cmdbuf *cmdbuf, uint32_t opcode, struct i915_wire_reader *reader);
 static int xe_record_command(struct xe_vk_session *session, uint32_t opcode, struct i915_wire_reader *reader);
+static int xe_record_video(struct xe_vk_session *session, struct xe_gfx_cmdbuf *cmdbuf, uint32_t opcode, struct i915_wire_reader *reader);
+static int xe_command_has_video(const struct xe_gfx_cmdbuf *cmdbuf);
 static int xe_execute_buffer_copy(struct xe_vk_session *session, const struct xe_gfx_op *op);
 static int xe_execute_fill_buffer(struct xe_vk_session *session, const struct xe_gfx_op *op);
 static int xe_execute_update_buffer(struct xe_vk_session *session, const struct xe_gfx_op *op);
@@ -337,11 +353,13 @@ drv_xe_gfx_rec_dispatch(
 
 	/*
 	 * Leaves an opcode outside the recording ranges to its own module: the
-	 * vkCmd* of the protocol and vkCmdDispatchBase of Vulkan 1.1.  The video
-	 * coding commands are refused below: the device offers no video queue.
+	 * vkCmd* of the protocol, vkCmdDispatchBase of Vulkan 1.1, and zedBSD's
+	 * video coding commands.
 	 */
 	if ((opcode < GPU_OP_RESET_COMMAND_BUFFER || opcode > GPU_OP_CMD_EXECUTE_COMMANDS) &&
-	    opcode != GPU_OP_CMD_DISPATCH_BASE) {
+	    opcode != GPU_OP_CMD_DISPATCH_BASE &&
+	    (opcode < GPU_OP_CMD_BEGIN_VIDEO_CODING || opcode > GPU_OP_CMD_DECODE_VIDEO) &&
+	    opcode != GPU_OP_CMD_ENCODE_VIDEO) {
 		*handled = 0;
 		return 0;
 	}
@@ -848,11 +866,26 @@ xe_command_op(
 	return op;
 }
 
-/* Empties a command buffer's operation list and its recorded stream. */
+/* Empties a command buffer's operation list and its recorded stream, freeing the video records its operations hold. */
 static void
 xe_command_ops_clear(
 	struct xe_gfx_cmdbuf *cmdbuf)
 {
+	struct xe_gfx_op *op;
+	uint32_t index;
+
+	/* Frees the record of every video operation. */
+	for (index = 0U; index < cmdbuf->op_count; index++) {
+		op = &cmdbuf->ops[index];
+		if (op->kind == XE_GFX_OP_VIDEO_BEGIN ||
+		    op->kind == XE_GFX_OP_VIDEO_CONTROL ||
+		    op->kind == XE_GFX_OP_VIDEO_DECODE ||
+		    op->kind == XE_GFX_OP_VIDEO_END) {
+			drv_xe_video_command_free(op->u.video);
+			op->u.video = NULL;
+		}
+	}
+
 	/* The list and wire stream are empty. */
 	cmdbuf->op_count = 0U;
 	cmdbuf->wire_used = 0U;
@@ -2703,8 +2736,80 @@ xe_record_decode_ops(
 }
 
 /*
- * Records one vkCmd* into the command buffer's wire stream.  Returns
- * ENOTSUP for an unknown opcode.
+ * Records a video coding command into an operation holding its record.
+ *
+ * A record that cannot be made overflows the recording, so its end fails;
+ * a recording with nowhere to go drops the record.
+ */
+static int
+xe_record_video(
+	struct xe_vk_session *session,
+	struct xe_gfx_cmdbuf *cmdbuf,
+	uint32_t opcode,
+	struct i915_wire_reader *reader)
+{
+	struct xe_video_command *command;
+	enum xe_gfx_op_kind kind;
+	struct xe_gfx_op *op;
+	int error;
+
+	/* The operation kind of the command (an encode is refused by the record below). */
+	kind = XE_GFX_OP_VIDEO_DECODE;
+	if (opcode == GPU_OP_CMD_BEGIN_VIDEO_CODING)
+		kind = XE_GFX_OP_VIDEO_BEGIN;
+	else if (opcode == GPU_OP_CMD_END_VIDEO_CODING)
+		kind = XE_GFX_OP_VIDEO_END;
+	else if (opcode == GPU_OP_CMD_CONTROL_VIDEO_CODING)
+		kind = XE_GFX_OP_VIDEO_CONTROL;
+
+	/* Decodes the command into its record. */
+	command = NULL;
+	error = drv_xe_video_record(session, opcode, reader, &command);
+	if (error == ENOMEM) {
+		if (cmdbuf != NULL)
+			cmdbuf->overflow = 1;
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Hands the record to the operation; a discarded operation drops it. */
+	op = xe_command_op(cmdbuf, kind);
+	if (op == &xe_command_discard_op) {
+		drv_xe_video_command_free(command);
+		kern_memset(&xe_command_discard_op, 0, sizeof(xe_command_discard_op));
+		return 0;
+	}
+	op->u.video = command;
+
+	/* Succeeded: the command is recorded. */
+	return 0;
+}
+
+/* Whether a command buffer holds a video coding command. */
+static int
+xe_command_has_video(
+	const struct xe_gfx_cmdbuf *cmdbuf)
+{
+	uint32_t index;
+
+	/* Looks for the first video operation. */
+	for (index = 0U; index < cmdbuf->op_count; index++) {
+		if (cmdbuf->ops[index].kind == XE_GFX_OP_VIDEO_BEGIN ||
+		    cmdbuf->ops[index].kind == XE_GFX_OP_VIDEO_CONTROL ||
+		    cmdbuf->ops[index].kind == XE_GFX_OP_VIDEO_DECODE ||
+		    cmdbuf->ops[index].kind == XE_GFX_OP_VIDEO_END)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
+ * Records one vkCmd* into the command buffer's wire stream (the video
+ * coding commands keep their own operations).  Returns ENOTSUP for an
+ * unknown opcode.
  */
 static int
 xe_record_command(
@@ -2728,6 +2833,10 @@ xe_record_command(
 	cmdbuf = drv_xe_vk_object_lookup(session, XE_VK_OBJ_COMMAND_BUFFER, identity);
 	if (reader->error != 0)
 		return EINVAL;
+
+	/* The video coding commands (vk-video.c) keep their own operations, not the wire stream. */
+	if (opcode >= GPU_OP_CMD_BEGIN_VIDEO_CODING && opcode <= GPU_OP_CMD_ENCODE_VIDEO)
+		return xe_record_video(session, cmdbuf, opcode, reader);
 
 	start = reader->offset;
 	skipped = 0;
@@ -3240,8 +3349,8 @@ xe_queue_submit(
 	int end_error;
 	int error;
 
-	/* Decodes the queue (every queue is the graphics family's) and the number of submissions. */
-	(void)drv_i915_wire_read_u64(reader);
+	/* Decodes the queue, whose family decides where the submission runs, and the number of submissions. */
+	identity = drv_i915_wire_read_u64(reader);
 	(void)drv_i915_wire_read_u32(reader);
 	submits = drv_i915_wire_read_u64(reader);
 	if (reader->error != 0)
@@ -3251,6 +3360,7 @@ xe_queue_submit(
 	start = *reader;
 	kern_memset(&walk, 0, sizeof(walk));
 	walk.session = session;
+	walk.family = drv_xe_vk_queue_family(session, identity);
 	xe_queue_submit_walk(reader, submits, &walk);
 
 	/* Decodes the fence. */
@@ -3281,8 +3391,47 @@ xe_queue_submit(
 		return 0;
 	}
 
-	/* Opens the batch the command buffers are recorded into, counting the batches sent before it. */
+	/* A video command on the graphics family breaks the API's rules: the submission is lost before anything runs. */
+	if (walk.video != 0U) {
+		kern_logf("xe: vk: vkQueueSubmit: %u command buffers with video commands submitted on the graphics queue family\n",
+			  walk.video);
+		drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_DEVICE_LOST);
+		return 0;
+	}
+
+	/*
+	 * A submission on the video decode family runs in the video part, with
+	 * the batch open for its query resets; its command buffers are checked
+	 * together before any runs, so they are listed first.
+	 * XXX: at most thirty-two command buffers; more turn it down.
+	 */
 	sends = session->gpu_sends;
+	if (walk.family == 1U) {
+		if (walk.total > XE_GFX_MAX_SUBMITTED) {
+			kern_logf("xe: vk: vkQueueSubmit: %u video command buffers, more than %u\n",
+				  walk.total,
+				  XE_GFX_MAX_SUBMITTED);
+			drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY);
+			return 0;
+		}
+		walk.pass = XE_VK_SUBMIT_WALK_LIST;
+		xe_queue_submit_walk(&start, submits, &walk);
+		error = drv_xe_gfx_submit_begin(session);
+		result = xe_command_result(error);
+		if (error == 0)
+			result = drv_xe_video_submit(session, walk.lists, walk.counts, walk.listed);
+		end_error = drv_xe_gfx_submit_end(session);
+		if (result == 0U && end_error != 0)
+			result = xe_command_result(end_error);
+		if (result != 0U && session->gpu_sends != sends)
+			result = (uint32_t)VK_ERROR_DEVICE_LOST;
+		if (result == 0U && fence != NULL)
+			drv_xe_fence_signal(fence);
+		drv_i915_wire_reply_u32(reply, result);
+		return 0;
+	}
+
+	/* Opens the batch the command buffers are recorded into. */
 	error = drv_xe_gfx_submit_begin(session);
 
 	/* Records the command buffers in order, walking the submissions again, until one fails. */
@@ -3394,6 +3543,18 @@ xe_queue_submit_visit(
 			walk->stale++;
 		if (cmdbuf->overflow != 0)
 			walk->overflow++;
+		if (walk->family != 1U && xe_command_has_video(cmdbuf))
+			walk->video++;
+		return;
+	}
+
+	/* The list: keeps its operations (the check found every buffer known, and room for all). */
+	if (walk->pass == XE_VK_SUBMIT_WALK_LIST) {
+		if (walk->listed < XE_GFX_MAX_SUBMITTED) {
+			walk->lists[walk->listed] = cmdbuf->ops;
+			walk->counts[walk->listed] = cmdbuf->op_count;
+			walk->listed++;
+		}
 		return;
 	}
 

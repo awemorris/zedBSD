@@ -10,7 +10,7 @@
  * run's lifetime, and the reader that pp_next expands.
  *
  * pp_read_raw returns tokens from pushed contexts first, then from the
- * innermost file, carrying out every directive line on the way; pp_next adds
+ * #embed expansion being read, then from the innermost file, carrying out every directive line on the way; pp_next adds
  * macro expansion.  Include files are searched in the including file's
  * directory (for "..." names), then -I, -isystem and the standard
  * directory; a file with #pragma once or a closed include guard is not read
@@ -67,15 +67,23 @@ enum directive_kind {
 	DIRECTIVE_ENDIF,
 	DIRECTIVE_LINE,
 	DIRECTIVE_ERROR,
-	DIRECTIVE_PRAGMA
+	DIRECTIVE_WARNING,
+	DIRECTIVE_PRAGMA,
+	DIRECTIVE_ELIFDEF,
+	DIRECTIVE_ELIFNDEF,
+	DIRECTIVE_EMBED
 };
 
 /*
- * One directive name and its kind.
+ * One directive name, its kind and the first standard that has it.
+ *
+ * A name that is no directive in the standard of the run is an unknown one:
+ * an error in a group that is read, ignored in one that is skipped.
  */
 struct directive_name {
 	const char *name;
 	enum directive_kind kind;
+	enum pp_standard minimum;	/* the first standard in which the name is a directive */
 };
 
 /*
@@ -96,8 +104,15 @@ struct embed_params {
 	int has_if_empty;		/* if_empty ( ... ) was given */
 	const struct pp_token *if_empty;	/* as prefix */
 	size_t if_empty_count;
-	const struct pp_token *unsupported;	/* the first parameter that is not supported (a vendor one or an unknown name), NULL for none */
+	const struct pp_token *unsupported;	/* the name of the first parameter that is not supported (a vendor one or an unknown name), NULL for none */
+	const struct pp_token *unsupported_prefix;	/* the vendor prefix before that name, NULL for none */
 };
+
+/*
+ * The deepest nesting of brackets in the argument of an embed parameter; one
+ * more is an error, so that a hostile line cannot exhaust the stack.
+ */
+#define EMBED_NEST_MAX	200
 
 /*
  * The tombstone of an undefined macro name (see pp.h).  Only its address
@@ -113,21 +128,32 @@ static int pp_present_marker;
 
 /*
  * The names of #if group directives and the others, searched in order.
+ *
+ * #warning is accepted in every standard, as an extension before C23;
+ * #elifdef and #elifndef are C23's only, because a
+ * program of an earlier standard may have such a line in a skipped group.
+ *
+ * Values referenced: [C23] 6.10.2 paragraphs 16 and 17 (#elifdef and
+ * #elifndef) and 6.10.7 (#warning).
  */
 static const struct directive_name directive_names[] = {
-	{ "define", DIRECTIVE_DEFINE },
-	{ "undef", DIRECTIVE_UNDEF },
-	{ "include", DIRECTIVE_INCLUDE },
-	{ "if", DIRECTIVE_IF },
-	{ "ifdef", DIRECTIVE_IFDEF },
-	{ "ifndef", DIRECTIVE_IFNDEF },
-	{ "elif", DIRECTIVE_ELIF },
-	{ "else", DIRECTIVE_ELSE },
-	{ "endif", DIRECTIVE_ENDIF },
-	{ "line", DIRECTIVE_LINE },
-	{ "error", DIRECTIVE_ERROR },
-	{ "pragma", DIRECTIVE_PRAGMA },
-	{ NULL, DIRECTIVE_UNKNOWN }
+	{ "define", DIRECTIVE_DEFINE, PP_STD_C89 },
+	{ "undef", DIRECTIVE_UNDEF, PP_STD_C89 },
+	{ "include", DIRECTIVE_INCLUDE, PP_STD_C89 },
+	{ "if", DIRECTIVE_IF, PP_STD_C89 },
+	{ "ifdef", DIRECTIVE_IFDEF, PP_STD_C89 },
+	{ "ifndef", DIRECTIVE_IFNDEF, PP_STD_C89 },
+	{ "elif", DIRECTIVE_ELIF, PP_STD_C89 },
+	{ "else", DIRECTIVE_ELSE, PP_STD_C89 },
+	{ "endif", DIRECTIVE_ENDIF, PP_STD_C89 },
+	{ "line", DIRECTIVE_LINE, PP_STD_C89 },
+	{ "error", DIRECTIVE_ERROR, PP_STD_C89 },
+	{ "pragma", DIRECTIVE_PRAGMA, PP_STD_C89 },
+	{ "warning", DIRECTIVE_WARNING, PP_STD_C89 },
+	{ "elifdef", DIRECTIVE_ELIFDEF, PP_STD_C23 },
+	{ "elifndef", DIRECTIVE_ELIFNDEF, PP_STD_C23 },
+	{ "embed", DIRECTIVE_EMBED, PP_STD_C23 },
+	{ NULL, DIRECTIVE_UNKNOWN, PP_STD_C89 }
 };
 
 /*
@@ -521,7 +547,7 @@ static void install_builtins(struct pp_state *pp);
 static int is_hash(const struct pp_token *token);
 static int is_single_punctuator(const struct pp_token *token, int character);
 static int is_spelling(const struct pp_token *token, const char *text);
-static enum directive_kind find_directive(const struct pp_token *name);
+static enum directive_kind find_directive(const struct pp_token *name, enum pp_standard standard);
 static void skip_group_line(struct pp_state *pp, struct pp_source *source);
 static void note_directive(struct pp_source *source, enum directive_kind kind);
 static void check_open_conditions(struct pp_state *pp, struct pp_source *source);
@@ -532,12 +558,20 @@ static int include_name_from_tokens(struct pp_state *pp, const struct zc_vec *to
 static int candidate_readable(const char *path);
 static void record_dependency(struct pp_state *pp, const char *path, int system);
 static void put_digits(char *out, long value, int width);
+static int is_has_operator_name(const struct pp_state *pp, const char *name);
+static int header_name_from_tokens(const struct pp_token *items, size_t count, char **name, int *angled);
 ZC_STUB_STATIC static void directive_elifdef(struct pp_state *pp, const struct zc_loc *loc, int negate);
 ZC_STUB_STATIC static void directive_warning(struct pp_state *pp, const struct zc_loc *loc);
-ZC_STUB_STATIC static int directive_embed(struct pp_state *pp, const struct zc_loc *loc);
-ZC_STUB_STATIC static int parse_embed_parameters(struct pp_state *pp, const struct pp_token *tokens, size_t count, struct embed_params *params);
-ZC_STUB_STATIC static int read_embed_resource(struct pp_state *pp, const char *name, int angled, const struct embed_params *params, const struct zc_loc *loc, unsigned char **bytes, size_t *size);
-ZC_STUB_STATIC static void push_embed_tokens(struct pp_state *pp, unsigned char *bytes, size_t size, const struct embed_params *params, const struct zc_loc *loc);
+static int directive_embed(struct pp_state *pp, const struct zc_loc *loc);
+static int parse_embed_parameters(struct pp_state *pp, const struct pp_token *tokens, size_t count, struct embed_params *params);
+static int read_embed_resource(struct pp_state *pp, const char *name, int angled, const struct embed_params *params, const struct zc_loc *loc, unsigned char **bytes, size_t *size);
+static void push_embed_tokens(struct pp_state *pp, unsigned char *bytes, size_t size, const struct embed_params *params, const struct zc_loc *loc);
+static int embed_name_from_tokens(const struct pp_token *items, size_t count, char **name, int *angled, size_t *used);
+static int find_embed_close(const struct pp_token *tokens, size_t count, size_t open, size_t *close);
+static int embed_scope_length(const struct pp_token *tokens, size_t count, size_t index);
+static int embed_standard_name(const struct pp_token *token, const char *standard);
+static int read_embed_token(struct pp_state *pp, struct pp_token *token);
+static void free_embed_source(struct pp_embed_source *embed);
 
 /*
  * Initializes options for target with the target's predefined macros.
@@ -713,6 +747,10 @@ pp_open_memory(
 	pp->name_pragma_once = pp_intern(pp, "once", 4);
 	pp->name_va_args = pp_intern(pp, "__VA_ARGS__", 11);
 	pp->name_pragma_operator = pp_intern(pp, "_Pragma", 7);
+	pp->name_va_opt = pp_intern(pp, "__VA_OPT__", 10);
+	pp->name_has_include = pp_intern(pp, "__has_include", 13);
+	pp->name_has_embed = pp_intern(pp, "__has_embed", 11);
+	pp->name_has_c_attribute = pp_intern(pp, "__has_c_attribute", 17);
 
 	/* Runs phases 1 and 2 over the text as the main file. */
 	loaded = pp_source_load(pp, name, text, length, 0, &pp->source);
@@ -788,6 +826,14 @@ pp_next(
 				zc_warning(pp->diag, &token->loc, "__VA_ARGS__ can only appear in the expansion of a variadic macro");
 		}
 
+		/* __VA_OPT__ is reserved in the same way from C23 on (C23 6.10.5 paragraph 5). */
+		if (pp->options->standard >= PP_STD_C23 && token->spelling == pp->name_va_opt) {
+			if (pp->options->pedantic_errors != 0)
+				zc_error(pp->diag, &token->loc, "__VA_OPT__ can only appear in the expansion of a variadic macro");
+			else
+				zc_warning(pp->diag, &token->loc, "__VA_OPT__ can only appear in the expansion of a variadic macro");
+		}
+
 		macro = pp_macro_find(pp, token->spelling);
 		if (macro == NULL)
 			return 1;
@@ -831,12 +877,20 @@ pp_close(
 {
 	struct pp_source *source;
 	struct pp_context *context;
+	struct pp_embed_source *embed;
 
 	/* Frees the open files, innermost first. */
 	while (pp->source != NULL) {
 		source = pp->source;
 		pp->source = source->parent;
 		pp_source_free(source);
+	}
+
+	/* Frees the #embed expansions that were not read to their end. */
+	while (pp->embeds != NULL) {
+		embed = pp->embeds;
+		pp->embeds = embed->next;
+		free_embed_source(embed);
 	}
 
 	/* Frees the tokens still waiting to be read again. */
@@ -888,7 +942,7 @@ pp_dependencies(
 }
 
 /*
- * Reads the next token from the pushed contexts or the file, unexpanded.
+ * Reads the next token from the pushed contexts, an #embed expansion or the file, unexpanded.
  *
  * Every directive line of the file is carried out here and leaves no token
  * (a kept #pragma line is pushed as a context token).  A token that is
@@ -907,6 +961,7 @@ pp_read_raw(
 	int at_end;
 	int lexed;
 	int hash;
+	int found;
 
 	for (;;) {
 		/* Reads pushed tokens first, dropping each context once it is used up. */
@@ -922,6 +977,14 @@ pp_read_raw(
 			pp->contexts = context->next;
 			zc_vec_free(&context->tokens);
 			free(context);
+		}
+
+		/* Reads the numbers of an #embed resource next, one token at a time, before the text that follows the directive. */
+		if (pp->embeds != NULL) {
+			found = read_embed_token(pp, token);
+			if (found != 0)
+				return 1;
+			continue;
 		}
 
 		/* Answers the end when no file is left to read. */
@@ -1035,13 +1098,58 @@ pp_has_include(
 	size_t count,
 	int *found)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(found);
+	struct zc_vec expanded;
+	char *name;
+	char *path;
+	int angled;
+	int system;
+	int status;
+	int named;
 
-	ZC_STUB();
-	return -1;
+	/* Starts with nothing found and no name read. */
+	*found = 0;
+	name = NULL;
+	angled = 0;
+
+	/* An operand with nothing in it names no header. */
+	if (count == 0) {
+		zc_error(pp->diag, NULL, "malformed __has_include");
+		return -1;
+	}
+
+	/* The first form is one header-name token; the second is considered only when the first does not match. */
+	if (count == 1 && tokens[0].kind == PP_TOKEN_HEADER_NAME) {
+		named = header_name_from_tokens(tokens, count, &name, &angled);
+	} else {
+		status = pp_expand_line(pp, tokens, count, &expanded);
+		if (status < 0) {
+			zc_vec_free(&expanded);
+			return -1;
+		}
+
+		named = header_name_from_tokens(expanded.items, expanded.count, &name, &angled);
+		zc_vec_free(&expanded);
+	}
+
+	/* Tokens of no header-name form are an error. */
+	if (named != 0) {
+		zc_error(pp->diag, &tokens[0].loc, "malformed __has_include");
+		return -1;
+	}
+
+	/* Searches as #include does; the file is neither read nor listed as a dependency. */
+	system = 0;
+	path = search_include(pp, name, angled, &system);
+	free(name);
+
+	/* A path means the header exists. */
+	if (path != NULL) {
+		*found = 1;
+		free(path);
+	}
+
+	/* Succeeded: *found tells whether the header exists. */
+	return 0;
 }
 
 /*
@@ -1055,13 +1163,86 @@ pp_has_embed(
 	size_t count,
 	long *value)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(value);
+	struct embed_params params;
+	struct zc_vec expanded;
+	const struct pp_token *items;
+	const struct zc_loc *where;
+	size_t item_count;
+	size_t used;
+	size_t size;
+	char *name;
+	int angled;
+	int status;
+	int named;
+	int found;
 
-	ZC_STUB();
-	return -1;
+	*value = 0;
+	name = NULL;
+	angled = 0;
+	size = 0;
+
+	/* An operand with nothing in it names no resource. */
+	if (count == 0) {
+		zc_error(pp->diag, NULL, "malformed __has_embed");
+		return -1;
+	}
+
+	where = &tokens[0].loc;
+
+	/* The first form is a header-name token and the parameters as written; the second is considered only when the first does not match, and is expanded as normal text (C23 6.10.2 paragraph 5). */
+	zc_vec_init(&expanded, sizeof(struct pp_token));
+	items = tokens;
+	item_count = count;
+	if (tokens[0].kind != PP_TOKEN_HEADER_NAME) {
+		status = pp_expand_line(pp, tokens, count, &expanded);
+		if (status < 0) {
+			zc_vec_free(&expanded);
+			return -1;
+		}
+
+		items = expanded.items;
+		item_count = expanded.count;
+	}
+
+	/* Splits the operand into the resource name and the embed parameters. */
+	named = embed_name_from_tokens(items, item_count, &name, &angled, &used);
+	if (named != 0) {
+		zc_error(pp->diag, where, "malformed __has_embed");
+		zc_vec_free(&expanded);
+		return -1;
+	}
+
+	/* Reads the parameters; one this implementation does not support makes the answer 0, with no search. */
+	status = parse_embed_parameters(pp, items + used, item_count - used, &params);
+	if (status < 0) {
+		free(name);
+		zc_vec_free(&expanded);
+		return -1;
+	}
+
+	if (params.unsupported != NULL) {
+		free(name);
+		zc_vec_free(&expanded);
+		return 0;
+	}
+
+	/* Searches for the resource, reading only its width. */
+	found = read_embed_resource(pp, name, angled, &params, where, NULL, &size);
+	free(name);
+	zc_vec_free(&expanded);
+	if (found < 0)
+		return -1;
+
+	/* The three answers of C23 6.10.2 paragraph 7: not found stays 0, an empty resource is 2, any other is 1. */
+	if (found > 0) {
+		if (size == 0)
+			*value = 2;
+		else
+			*value = 1;
+	}
+
+	/* Succeeded: *value is the answer. */
+	return 0;
 }
 
 /* Adds every "name=value" of a NULL-terminated table to the predefined macros. */
@@ -1120,7 +1301,7 @@ read_directive(
 
 	/* Preprocessed input has only line markers and #pragma. */
 	if (pp->options->preprocessed != 0 && is_skipped == 0) {
-		kind = find_directive(&name);
+		kind = find_directive(&name, pp->options->standard);
 		if (name.kind == PP_TOKEN_PP_NUMBER) {
 			/* A line marker "# 12 "file" 1": read again from its number. */
 			source->position = saved_position;
@@ -1136,12 +1317,13 @@ read_directive(
 	}
 
 	/* Finds the directive the name stands for. */
-	kind = find_directive(&name);
+	kind = find_directive(&name, pp->options->standard);
 
 	/* A group that is skipped carries out only the directives that open and close groups. */
 	if (is_skipped != 0) {
 		if (kind != DIRECTIVE_IF && kind != DIRECTIVE_IFDEF && kind != DIRECTIVE_IFNDEF &&
-		    kind != DIRECTIVE_ELIF && kind != DIRECTIVE_ELSE && kind != DIRECTIVE_ENDIF) {
+		    kind != DIRECTIVE_ELIF && kind != DIRECTIVE_ELIFDEF && kind != DIRECTIVE_ELIFNDEF &&
+		    kind != DIRECTIVE_ELSE && kind != DIRECTIVE_ENDIF) {
 			pp_lex_skip_line(pp, source);
 			return 0;
 		}
@@ -1186,6 +1368,15 @@ read_directive(
 	case DIRECTIVE_ELIF:
 		directive_elif(pp, &loc);
 		break;
+	case DIRECTIVE_ELIFDEF:
+		directive_elifdef(pp, &loc, 0);
+		break;
+	case DIRECTIVE_ELIFNDEF:
+		directive_elifdef(pp, &loc, 1);
+		break;
+	case DIRECTIVE_EMBED:
+		directive_embed(pp, &loc);
+		break;
 	case DIRECTIVE_ELSE:
 		directive_else(pp, &loc);
 		break;
@@ -1197,6 +1388,9 @@ read_directive(
 		break;
 	case DIRECTIVE_ERROR:
 		directive_error(pp, &loc);
+		break;
+	case DIRECTIVE_WARNING:
+		directive_warning(pp, &loc);
 		break;
 	case DIRECTIVE_PRAGMA:
 		directive_pragma(pp, &loc);
@@ -1371,6 +1565,8 @@ directive_if(
 			valid = 1;
 			macro = pp_macro_find(pp, name.spelling);
 			if (macro != NULL)
+				value = 1;
+			else if (is_has_operator_name(pp, name.spelling))
 				value = 1;
 			if (kind == PP_DIR_IFNDEF)
 				value = !value;
@@ -2083,6 +2279,10 @@ install_standard_predefines(
 /*
  * Installs __STDC_VERSION__, __STDC_HOSTED__ and, from C11 on, __STDC_UTF_16__ and __STDC_UTF_32__.
  *
+ * C23 also gets the three values of __has_embed (__STDC_EMBED_NOT_FOUND__,
+ * __STDC_EMBED_FOUND__ and __STDC_EMBED_EMPTY__) and __BITINT_MAXWIDTH__,
+ * the widest _Bit-precise integer, which <limits.h> reads.
+ *
  * The macros are defined like command-line ones.  __STDC_NO_COMPLEX__,
  * __STDC_NO_ATOMICS__, __STDC_NO_THREADS__, __STDC_NO_VLA__ and the Annex
  * macros are not defined: the compiler supports what they would deny, or
@@ -2090,7 +2290,10 @@ install_standard_predefines(
  *
  * Values referenced: [C23] Annex M.4 and [C17] Annex M.3 (__STDC_VERSION__
  * 199901L for C99, 201112L for C11, 201710L for C17 and 202311L for C23);
- * [C17] 6.10.8.2 and [C23] 6.10.10.2 (__STDC_UTF_16__, __STDC_UTF_32__).
+ * [C17] 6.10.8.2 and [C23] 6.10.10.2 (__STDC_UTF_16__, __STDC_UTF_32__,
+ * __STDC_EMBED_NOT_FOUND__ 0, __STDC_EMBED_FOUND__ 1,
+ * __STDC_EMBED_EMPTY__ 2); [C23] 5.2.5.3.2 (BITINT_MAXWIDTH, at least
+ * ULLONG_WIDTH, which is 64 here).
  */
 static void
 install_c99_predefines(
@@ -2113,6 +2316,14 @@ install_c99_predefines(
 	if (pp->options->standard >= PP_STD_C11) {
 		pp_define_option(pp, "__STDC_UTF_16__=1", 0);
 		pp_define_option(pp, "__STDC_UTF_32__=1", 0);
+	}
+
+	/* C23 names the three answers of __has_embed and the width of the widest bit-precise integer. */
+	if (pp->options->standard >= PP_STD_C23) {
+		pp_define_option(pp, "__STDC_EMBED_NOT_FOUND__=0", 0);
+		pp_define_option(pp, "__STDC_EMBED_FOUND__=1", 0);
+		pp_define_option(pp, "__STDC_EMBED_EMPTY__=2", 0);
+		pp_define_option(pp, "__BITINT_MAXWIDTH__=64", 0);
 	}
 }
 
@@ -2385,10 +2596,11 @@ is_spelling(
 	return 1;
 }
 
-/* Returns the directive a name token stands for, or DIRECTIVE_UNKNOWN. */
+/* Returns the directive a name token stands for in a standard, or DIRECTIVE_UNKNOWN. */
 static enum directive_kind
 find_directive(
-	const struct pp_token *name)
+	const struct pp_token *name,
+	enum pp_standard standard)
 {
 	size_t index;
 	int same;
@@ -2400,8 +2612,14 @@ find_directive(
 	/* Looks the spelling up in the table. */
 	for (index = 0; directive_names[index].name != NULL; index++) {
 		same = is_spelling(name, directive_names[index].name);
-		if (same != 0)
-			return directive_names[index].kind;
+		if (same == 0)
+			continue;
+
+		/* A name of a later standard is no directive in an earlier one. */
+		if (standard < directive_names[index].minimum)
+			return DIRECTIVE_UNKNOWN;
+
+		return directive_names[index].kind;
 	}
 
 	/* No directive has this name. */
@@ -2717,63 +2935,750 @@ put_digits(
 }
 
 /* Carries out #elifdef, or #elifndef when negate is 1 (C23 only). */
-ZC_STUB_STATIC static void
+static void
 directive_elifdef(
 	struct pp_state *pp,
 	const struct zc_loc *loc,
 	int negate)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(negate);
+	struct pp_source *source;
+	struct pp_condition *condition;
+	struct pp_token name;
+	struct pp_macro *macro;
+	const char *directive;
+	size_t depth;
+	int value;
+	int status;
 
-	ZC_STUB();
+	source = pp->source;
+	depth = source->conditions.count;
+	directive = "elifdef";
+	if (negate != 0)
+		directive = "elifndef";
+
+	/* An #elifdef needs an open #if of the same file (C23 6.10.2). */
+	if (depth == 0) {
+		zc_error(pp->diag, loc, "#%s without #if", directive);
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	condition = zc_vec_at(&source->conditions, depth - 1);
+	if (condition->seen_else != 0) {
+		zc_error(pp->diag, loc, "#%s after #else", directive);
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* A guarded file has no alternative groups. */
+	if (depth == 1 && source->guard_state == GUARD_OPEN)
+		source->guard_state = GUARD_NONE;
+
+	/* A group already taken ends the choice; one that is looking tests its name; the rest stay skipped. */
+	if (condition->state == PP_COND_TAKING) {
+		condition->state = PP_COND_DONE;
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	if (condition->state != PP_COND_LOOKING) {
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* Reads the macro name, which the group's test is about, as #ifdef reads it. */
+	status = pp_lex_token(pp, source, 0, &name);
+	if (status <= 0) {
+		zc_error(pp->diag, loc, "no macro name given in #%s", directive);
+		return;
+	}
+
+	if (name.kind != PP_TOKEN_IDENTIFIER) {
+		zc_error(pp->diag, loc, "macro names must be identifiers");
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* The test is "defined name", or its opposite for #elifndef (C23 6.10.2 paragraph 16). */
+	value = 0;
+	macro = pp_macro_find(pp, name.spelling);
+	if (macro != NULL)
+		value = 1;
+	else if (is_has_operator_name(pp, name.spelling))
+		value = 1;
+	if (negate != 0)
+		value = !value;
+	warn_extra_tokens(pp, directive);
+
+	/* A true test takes the group. */
+	if (value != 0)
+		condition->state = PP_COND_TAKING;
 }
 
-/* Carries out #warning: a warning with the line's text, and reading goes on. */
-ZC_STUB_STATIC static void
+/*
+ * Carries out #warning: a warning with the line's text, and reading goes on.
+ *
+ * Before C23 the directive is an extension, which -pedantic warns about
+ * (an error with -pedantic-errors).
+ *
+ * Values referenced: [C23] 6.10.7 paragraph 2 (#warning).
+ */
+static void
 directive_warning(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct zc_vec line;
+	struct zc_buf text;
+	const char *message;
 
-	ZC_STUB();
+	/* Before C23 the directive is an extension of the language. */
+	if (pp->options->standard < PP_STD_C23 && pp->options->pedantic != 0) {
+		if (pp->options->pedantic_errors != 0)
+			zc_error(pp->diag, loc, "#warning is a C23 feature");
+		else
+			zc_warning(pp->diag, loc, "#warning is a C23 feature");
+	}
+
+	/* Collects the rest of the line and joins its tokens as the message. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	collect_line(pp, &line);
+	zc_buf_init(&text);
+	append_tokens(&text, line.items, line.count);
+	zc_buf_putc(&text, '\0');
+
+	/* The first token's leading space only separates it from the directive's name. */
+	message = (const char *)text.data;
+	if (message[0] == ' ')
+		message++;
+
+	/* Reports the message and goes on: a warning does not stop the translation. */
+	zc_warning(pp->diag, loc, "#warning: %s", message);
+
+	zc_buf_free(&text);
+	zc_vec_free(&line);
+}
+
+/* Tells whether a name is one of the three operators of #if that count as defined macros (C23 6.10.2 paragraph 11). */
+static int
+is_has_operator_name(
+	const struct pp_state *pp,
+	const char *name)
+{
+	/* The names are interned, so equal names are the same pointer. */
+	if (name == pp->name_has_include)
+		return 1;
+	if (name == pp->name_has_embed)
+		return 1;
+	if (name == pp->name_has_c_attribute)
+		return 1;
+
+	/* No other name is. */
+	return 0;
+}
+
+/*
+ * Reads a header name from the tokens of a __has_include operand.
+ *
+ * The tokens are one header-name or string literal, or "<" ... ">" with
+ * nothing after the ">" (the forms of #include, C23 6.10.2 paragraph 6).
+ * Returns 0 with the malloc'd name and the kind of search (1 for <...>), or
+ * -1 for tokens of no such form, without a diagnostic.
+ */
+static int
+header_name_from_tokens(
+	const struct pp_token *items,
+	size_t count,
+	char **name,
+	int *angled)
+{
+	struct zc_buf text;
+	size_t index;
+	size_t close;
+	int is_open;
+	int is_close;
+
+	*name = NULL;
+	*angled = 0;
+
+	/* An empty list names nothing. */
+	if (count == 0)
+		return -1;
+
+	/* A header-name or a string literal without a prefix is the whole operand. */
+	if (items[0].kind == PP_TOKEN_HEADER_NAME || (items[0].kind == PP_TOKEN_STRING_LITERAL && items[0].spelling[0] == '"')) {
+		if (count != 1)
+			return -1;
+
+		if (items[0].spelling[0] == '<')
+			*angled = 1;
+		*name = zc_xstrndup(items[0].spelling + 1, items[0].length - 2);
+	} else {
+		/* Otherwise the operand is "<", the spellings of the tokens up to a ">", and nothing more. */
+		is_open = 0;
+		if (items[0].kind == PP_TOKEN_PUNCTUATOR)
+			is_open = is_spelling(&items[0], "<");
+		if (is_open == 0)
+			return -1;
+
+		close = 0;
+		for (index = 1; index < count && close == 0; index++) {
+			is_close = 0;
+			if (items[index].kind == PP_TOKEN_PUNCTUATOR)
+				is_close = is_spelling(&items[index], ">");
+			if (is_close != 0)
+				close = index;
+		}
+
+		if (close == 0 || close + 1 != count)
+			return -1;
+
+		zc_buf_init(&text);
+		for (index = 1; index < close; index++) {
+			if (index > 1 && (items[index].flags & PP_TOKEN_LEADING_SPACE) != 0)
+				zc_buf_putc(&text, ' ');
+			zc_buf_append(&text, items[index].spelling, items[index].length);
+		}
+
+		*name = zc_xstrndup((const char *)text.data, text.length);
+		zc_buf_free(&text);
+		*angled = 1;
+	}
+
+	/* An empty name cannot be a file. */
+	if ((*name)[0] == '\0') {
+		free(*name);
+		*name = NULL;
+		return -1;
+	}
+
+	/* Succeeded: the name and the kind of search are known. */
+	return 0;
+}
+
+/*
+ * Reads the resource name at the start of the tokens of an #embed or __has_embed operand.
+ *
+ * The name is one header-name token or string literal without a prefix, or
+ * "<" ... ">" (the forms of #include, C23 6.10.4.1 paragraphs 8, 9 and 11).
+ * Returns 0 with the malloc'd name, the kind of search (1 for <...>) and in
+ * *used how many tokens the name took; the tokens after them are the embed
+ * parameters.  Returns -1 for tokens of no such form, without a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.10.4.1 paragraphs 8 to 11.
+ */
+static int
+embed_name_from_tokens(
+	const struct pp_token *items,
+	size_t count,
+	char **name,
+	int *angled,
+	size_t *used)
+{
+	struct zc_buf text;
+	size_t index;
+	size_t close;
+	int is_open;
+	int is_close;
+	int is_name;
+
+	*name = NULL;
+	*angled = 0;
+	*used = 0;
+
+	/* An empty list names nothing. */
+	if (count == 0)
+		return -1;
+
+	/* A header-name or a string literal without a prefix is the whole name. */
+	is_name = 0;
+	if (items[0].kind == PP_TOKEN_HEADER_NAME)
+		is_name = 1;
+	else if (items[0].kind == PP_TOKEN_STRING_LITERAL && items[0].spelling[0] == '"')
+		is_name = 1;
+
+	if (is_name != 0) {
+		if (items[0].spelling[0] == '<')
+			*angled = 1;
+		*name = zc_xstrndup(items[0].spelling + 1, items[0].length - 2);
+		*used = 1;
+	} else {
+		/* Otherwise the name is "<", the spellings of the tokens up to the first ">". */
+		is_open = 0;
+		if (items[0].kind == PP_TOKEN_PUNCTUATOR)
+			is_open = is_spelling(&items[0], "<");
+		if (is_open == 0)
+			return -1;
+
+		close = 0;
+		for (index = 1; index < count && close == 0; index++) {
+			is_close = 0;
+			if (items[index].kind == PP_TOKEN_PUNCTUATOR)
+				is_close = is_spelling(&items[index], ">");
+			if (is_close != 0)
+				close = index;
+		}
+
+		if (close == 0)
+			return -1;
+
+		zc_buf_init(&text);
+		for (index = 1; index < close; index++) {
+			if (index > 1 && (items[index].flags & PP_TOKEN_LEADING_SPACE) != 0)
+				zc_buf_putc(&text, ' ');
+			zc_buf_append(&text, items[index].spelling, items[index].length);
+		}
+
+		*name = zc_xstrndup((const char *)text.data, text.length);
+		zc_buf_free(&text);
+		*angled = 1;
+		*used = close + 1;
+	}
+
+	/* An empty name cannot be a file. */
+	if ((*name)[0] == '\0') {
+		free(*name);
+		*name = NULL;
+		*used = 0;
+		return -1;
+	}
+
+	/* Succeeded: the name and the kind of search are known. */
+	return 0;
+}
+
+/*
+ * Finds the bracket that closes the parenthesis at open, skipping the pairs between them.
+ *
+ * Returns 0 with its index in *close, or -1 when the brackets do not
+ * balance: a closing bracket of the wrong kind, none at all, or a nest
+ * deeper than the limit.  The three pairs ( ), [ ] and { } count, in their
+ * digraph spellings too.
+ *
+ * Procedure referenced: [C23] 6.10.4.3 paragraph 1 (pp-balanced-token-sequence).
+ */
+static int
+find_embed_close(
+	const struct pp_token *tokens,
+	size_t count,
+	size_t open,
+	size_t *close)
+{
+	char closers[EMBED_NEST_MAX];
+	const struct pp_token *token;
+	size_t index;
+	unsigned depth;
+	int is_paren;
+	int is_square;
+	int is_brace;
+
+	/* Walks the tokens, remembering which bracket must close each one that is open. */
+	depth = 0;
+	for (index = open; index < count; index++) {
+		token = &tokens[index];
+		if (token->kind != PP_TOKEN_PUNCTUATOR)
+			continue;
+
+		is_paren = is_spelling(token, "(");
+		is_square = is_spelling(token, "[");
+		if (is_square == 0)
+			is_square = is_spelling(token, "<:");
+		is_brace = is_spelling(token, "{");
+		if (is_brace == 0)
+			is_brace = is_spelling(token, "<%");
+
+		/* An opening bracket is pushed, unless the nest is too deep. */
+		if (is_paren != 0 || is_square != 0 || is_brace != 0) {
+			if (depth >= EMBED_NEST_MAX)
+				return -1;
+
+			if (is_paren != 0)
+				closers[depth] = ')';
+			else if (is_square != 0)
+				closers[depth] = ']';
+			else
+				closers[depth] = '}';
+			depth++;
+			continue;
+		}
+
+		/* A closing bracket must be the one the innermost open bracket asks for. */
+		is_paren = is_spelling(token, ")");
+		is_square = is_spelling(token, "]");
+		if (is_square == 0)
+			is_square = is_spelling(token, ":>");
+		is_brace = is_spelling(token, "}");
+		if (is_brace == 0)
+			is_brace = is_spelling(token, "%>");
+		if (is_paren == 0 && is_square == 0 && is_brace == 0)
+			continue;
+
+		if (depth == 0)
+			return -1;
+
+		depth--;
+		if (is_paren != 0 && closers[depth] != ')')
+			return -1;
+		if (is_square != 0 && closers[depth] != ']')
+			return -1;
+		if (is_brace != 0 && closers[depth] != '}')
+			return -1;
+
+		/* The bracket that closes the first one ends the sequence. */
+		if (depth == 0) {
+			*close = index;
+			return 0;
+		}
+	}
+
+	/* The brackets are not balanced. */
+	return -1;
+}
+
+/*
+ * Tells how many tokens the scope punctuator :: takes at index: 1 for the token ::, 2 for two colons next to each other, 0 for neither.
+ *
+ * Before C23 two colons are two tokens, and an embed parameter may still be
+ * written with a prefix.
+ */
+static int
+embed_scope_length(
+	const struct pp_token *tokens,
+	size_t count,
+	size_t index)
+{
+	int is_scope;
+	int is_first;
+	int is_second;
+
+	/* Nothing is left to read. */
+	if (index >= count)
+		return 0;
+
+	/* The one token. */
+	is_scope = 0;
+	if (tokens[index].kind == PP_TOKEN_PUNCTUATOR)
+		is_scope = is_spelling(&tokens[index], "::");
+	if (is_scope != 0)
+		return 1;
+
+	/* Two colons with nothing between them. */
+	if (index + 1 >= count)
+		return 0;
+	is_first = 0;
+	is_second = 0;
+	if (tokens[index].kind == PP_TOKEN_PUNCTUATOR)
+		is_first = is_spelling(&tokens[index], ":");
+	if (tokens[index + 1].kind == PP_TOKEN_PUNCTUATOR)
+		is_second = is_spelling(&tokens[index + 1], ":");
+	if (is_first != 0 && is_second != 0 && (tokens[index + 1].flags & PP_TOKEN_LEADING_SPACE) == 0)
+		return 2;
+
+	/* No scope punctuator here. */
+	return 0;
+}
+
+/*
+ * Tells whether an identifier is a standard embed parameter's name: the name itself or the name with two underscores before and after it.
+ *
+ * Values referenced: [C23] 6.10.4.1 paragraph 12 (limit, prefix, suffix and
+ * if_empty), 6.10.4.1 paragraph 12 and 6.4.1 (the __name__ spelling of a
+ * standard parameter, as 6.7.13.1 paragraph 4 spells the attributes).
+ */
+static int
+embed_standard_name(
+	const struct pp_token *token,
+	const char *standard)
+{
+	size_t length;
+	int different;
+
+	/* The name as the standard spells it. */
+	different = strcmp(token->spelling, standard);
+	if (different == 0)
+		return 1;
+
+	/* The name between two pairs of underscores. */
+	length = strlen(standard);
+	if (token->length != length + 4)
+		return 0;
+	if (token->spelling[0] != '_' || token->spelling[1] != '_')
+		return 0;
+	if (token->spelling[length + 2] != '_' || token->spelling[length + 3] != '_')
+		return 0;
+	different = strncmp(token->spelling + 2, standard, length);
+	if (different != 0)
+		return 0;
+
+	/* Succeeded: the underscored spelling. */
+	return 1;
 }
 
 /* Carries out #embed: reads the resource and pushes its expansion; 0, or -1 after a diagnostic. */
-ZC_STUB_STATIC static int
+static int
 directive_embed(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct pp_token first;
+	struct pp_token *slot;
+	struct embed_params params;
+	struct zc_vec line;
+	struct zc_vec expanded;
+	const struct pp_token *items;
+	size_t item_count;
+	size_t used;
+	size_t size;
+	unsigned char *bytes;
+	char *name;
+	int angled;
+	int status;
+	int named;
+	int found;
 
-	ZC_STUB();
-	return -1;
+	name = NULL;
+	angled = 0;
+	bytes = NULL;
+	size = 0;
+
+	/* Reads the first token, where a header name is allowed. */
+	status = pp_lex_token(pp, pp->source, 1, &first);
+	if (status <= 0) {
+		zc_error(pp->diag, loc, "#embed expects \"FILENAME\" or <FILENAME>");
+		return -1;
+	}
+
+	/* Collects the whole line, the first token included. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	slot = zc_vec_push(&line);
+	*slot = first;
+	collect_line(pp, &line);
+
+	/* A header name stands for itself; any other line is macro-expanded first (C23 6.10.4.1 paragraph 11). */
+	zc_vec_init(&expanded, sizeof(struct pp_token));
+	items = line.items;
+	item_count = line.count;
+	if (first.kind != PP_TOKEN_HEADER_NAME) {
+		status = pp_expand_line(pp, line.items, line.count, &expanded);
+		if (status < 0) {
+			zc_vec_free(&expanded);
+			zc_vec_free(&line);
+			return -1;
+		}
+
+		items = expanded.items;
+		item_count = expanded.count;
+	}
+
+	/* Splits the line into the resource name and the embed parameters. */
+	named = embed_name_from_tokens(items, item_count, &name, &angled, &used);
+	if (named != 0) {
+		zc_error(pp->diag, loc, "#embed expects \"FILENAME\" or <FILENAME>");
+		zc_vec_free(&expanded);
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	/* Reads the parameters, which must all be known ones. */
+	status = parse_embed_parameters(pp, items + used, item_count - used, &params);
+	if (status == 0 && params.unsupported != NULL) {
+		if (params.unsupported_prefix != NULL)
+			zc_error(pp->diag, &params.unsupported->loc, "unsupported #embed parameter '%s::%s'", params.unsupported_prefix->spelling, params.unsupported->spelling);
+		else
+			zc_error(pp->diag, &params.unsupported->loc, "unsupported #embed parameter '%s'", params.unsupported->spelling);
+		status = -1;
+	}
+
+	if (status != 0) {
+		free(name);
+		zc_vec_free(&expanded);
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	/* Reads the resource, up to the limit. */
+	found = read_embed_resource(pp, name, angled, &params, loc, &bytes, &size);
+	if (found == 0)
+		zc_error(pp->diag, loc, "#embed resource not found: %s", name);
+	if (found <= 0) {
+		free(name);
+		zc_vec_free(&expanded);
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	/* Pushes the expansion; the tokens of the parameters are copied there. */
+	push_embed_tokens(pp, bytes, size, &params, loc);
+	free(name);
+	zc_vec_free(&expanded);
+	zc_vec_free(&line);
+
+	/* Succeeded: the resource's tokens are read next. */
+	return 0;
 }
 
-/* Reads an embed parameter sequence into params; 0, or -1 after a diagnostic. */
-ZC_STUB_STATIC static int
+/*
+ * Reads an embed parameter sequence into params; 0, or -1 after a diagnostic.
+ *
+ * The standard parameters are limit, prefix, suffix and if_empty, each at
+ * most once, each with a parenthesized argument.  A parameter with a vendor
+ * prefix or an unknown name is not an error here: the first one is noted in
+ * params->unsupported, for the caller to refuse or to answer 0 for.  The
+ * tokens of an argument stay in the array this reads.
+ *
+ * Procedure referenced: [C23] 6.10.4.1 paragraphs 2, 4 and 12 (the parameter
+ * sequence, the standard parameters), 6.10.4.2 paragraphs 1 to 3 (limit),
+ * 6.10.4.3 paragraph 1, 6.10.4.4 paragraph 1 and 6.10.4.5 paragraph 1 (the
+ * other three), 6.10.2 paragraph 8 (an unknown parameter in __has_embed).
+ */
+static int
 parse_embed_parameters(
 	struct pp_state *pp,
 	const struct pp_token *tokens,
 	size_t count,
 	struct embed_params *params)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(params);
+	const struct pp_token *name;
+	const struct pp_token *prefix;
+	const struct pp_token *clause;
+	size_t index;
+	size_t close;
+	size_t clause_count;
+	uint64_t limit;
+	int scope;
+	int status;
+	int is_open;
+	int has_clause;
+	int is_limit;
+	int is_prefix;
+	int is_suffix;
+	int is_if_empty;
 
-	ZC_STUB();
-	return -1;
+	memset(params, 0, sizeof(*params));
+
+	/* Reads the parameters one after the other. */
+	index = 0;
+	while (index < count) {
+		name = &tokens[index];
+		prefix = NULL;
+		if (name->kind != PP_TOKEN_IDENTIFIER) {
+			zc_error(pp->diag, &name->loc, "malformed #embed parameter '%s'", name->spelling);
+			return -1;
+		}
+
+		index++;
+
+		/* An optional vendor prefix, then :: and the name proper. */
+		scope = embed_scope_length(tokens, count, index);
+		if (scope > 0) {
+			prefix = name;
+			index += (size_t)scope;
+			if (index >= count || tokens[index].kind != PP_TOKEN_IDENTIFIER) {
+				zc_error(pp->diag, &prefix->loc, "malformed #embed parameter '%s::'", prefix->spelling);
+				return -1;
+			}
+
+			name = &tokens[index];
+			index++;
+		}
+
+		/* The parenthesized argument, if there is one: its tokens up to the matching bracket. */
+		has_clause = 0;
+		clause = NULL;
+		clause_count = 0;
+		is_open = 0;
+		if (index < count && tokens[index].kind == PP_TOKEN_PUNCTUATOR)
+			is_open = is_spelling(&tokens[index], "(");
+		if (is_open != 0) {
+			status = find_embed_close(tokens, count, index, &close);
+			if (status < 0) {
+				zc_error(pp->diag, &tokens[index].loc, "unbalanced brackets in the argument of the #embed parameter '%s'", name->spelling);
+				return -1;
+			}
+
+			has_clause = 1;
+			clause = &tokens[index + 1];
+			clause_count = close - index - 1;
+			index = close + 1;
+		}
+
+		/* Tells which standard parameter this is: none, when it has a prefix. */
+		is_limit = 0;
+		is_prefix = 0;
+		is_suffix = 0;
+		is_if_empty = 0;
+		if (prefix == NULL) {
+			is_limit = embed_standard_name(name, "limit");
+			is_prefix = embed_standard_name(name, "prefix");
+			is_suffix = embed_standard_name(name, "suffix");
+			is_if_empty = embed_standard_name(name, "if_empty");
+		}
+
+		/* A parameter this implementation does not support is noted once, and its argument is not read. */
+		if (is_limit == 0 && is_prefix == 0 && is_suffix == 0 && is_if_empty == 0) {
+			if (params->unsupported == NULL) {
+				params->unsupported = name;
+				params->unsupported_prefix = prefix;
+			}
+
+			continue;
+		}
+
+		/* The four standard parameters need an argument and may be given once. */
+		if (has_clause == 0) {
+			zc_error(pp->diag, &name->loc, "the #embed parameter '%s' needs an argument in parentheses", name->spelling);
+			return -1;
+		}
+
+		if ((is_limit != 0 && params->has_limit != 0) ||
+		    (is_prefix != 0 && params->has_prefix != 0) ||
+		    (is_suffix != 0 && params->has_suffix != 0) ||
+		    (is_if_empty != 0 && params->has_if_empty != 0)) {
+			zc_error(pp->diag, &name->loc, "the #embed parameter '%s' is given twice", name->spelling);
+			return -1;
+		}
+
+		/* The limit is a constant expression; the others keep their tokens. */
+		if (is_limit != 0) {
+			status = pp_eval_limit(pp, clause, clause_count, &name->loc, &limit);
+			if (status < 0)
+				return -1;
+
+			params->has_limit = 1;
+			params->limit = limit;
+		} else if (is_prefix != 0) {
+			params->has_prefix = 1;
+			params->prefix = clause;
+			params->prefix_count = clause_count;
+		} else if (is_suffix != 0) {
+			params->has_suffix = 1;
+			params->suffix = clause;
+			params->suffix_count = clause_count;
+		} else {
+			params->has_if_empty = 1;
+			params->if_empty = clause;
+			params->if_empty_count = clause_count;
+		}
+	}
+
+	/* Succeeded: the parameters are read. */
+	return 0;
 }
 
-/* Finds and reads an #embed resource up to its limit: 1 found, 0 not found, -1 after a diagnostic. */
-ZC_STUB_STATIC static int
+/*
+ * Finds and reads an #embed resource up to its limit: 1 found, 0 not found, -1 after a diagnostic.
+ *
+ * The search is the one of #include.  With bytes set, the resource's first
+ * size bytes (the smaller of its length and the limit, at most
+ * PP_EMBED_MAX_BYTES) are copied into *bytes, malloc'd, or NULL when size
+ * is 0, and the resource is listed as a dependency.  With bytes NULL only
+ * *size is made, with no upper limit, for __has_embed.
+ *
+ * Procedure referenced: [C23] 6.10.4.1 paragraphs 3, 8 and 9 (the search, a
+ * "..." name searched again as <...>), 6.10.4.2 paragraph 4 (the resource
+ * width under limit).
+ */
+static int
 read_embed_resource(
 	struct pp_state *pp,
 	const char *name,
@@ -2783,20 +3688,75 @@ read_embed_resource(
 	unsigned char **bytes,
 	size_t *size)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(name);
-	ZC_UNUSED_PARAMETER(angled);
-	ZC_UNUSED_PARAMETER(params);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(size);
+	struct zc_buf contents;
+	const char *interned;
+	char *path;
+	size_t length;
+	int system;
+	int error;
+	int different;
 
-	ZC_STUB();
-	return -1;
+	*size = 0;
+	if (bytes != NULL)
+		*bytes = NULL;
+
+	/* The name "-" would read the standard input; a resource has no such name. */
+	different = strcmp(name, "-");
+	if (different == 0)
+		return 0;
+
+	/* Searches as #include does. */
+	system = 0;
+	path = search_include(pp, name, angled, &system);
+	if (path == NULL)
+		return 0;
+
+	interned = pp_intern(pp, path, strlen(path));
+	free(path);
+
+	/* Reads the whole file; a limit then cuts the width. */
+	zc_buf_init(&contents);
+	error = zc_file_read(interned, &contents);
+	if (error != 0) {
+		zc_error(pp->diag, loc, "%s: %s", interned, strerror(error));
+		zc_buf_free(&contents);
+		return -1;
+	}
+
+	length = contents.length;
+	if (params->has_limit != 0 && params->limit < (uint64_t)length)
+		length = (size_t)params->limit;
+
+	/* A caller that wants only the width has it. */
+	if (bytes == NULL) {
+		*size = length;
+		zc_buf_free(&contents);
+		return 1;
+	}
+
+	/* A resource whose width is past the implementation's limit is refused. */
+	if (length > PP_EMBED_MAX_BYTES) {
+		zc_error(pp->diag, loc, "#embed resource is too large: %s", interned);
+		zc_buf_free(&contents);
+		return -1;
+	}
+
+	/* Lists the resource for dependency output and copies its bytes. */
+	record_dependency(pp, interned, system);
+	if (length > 0) {
+		*bytes = zc_xmalloc(length);
+		memcpy(*bytes, contents.data, length);
+	}
+
+	*size = length;
+	zc_buf_free(&contents);
+
+	/* Succeeded: the resource was found and read. */
+	return 1;
 }
 
 /* Pushes the expansion of a resource as a source of tokens made one at a time. */
-ZC_STUB_STATIC static void
+static void
 push_embed_tokens(
 	struct pp_state *pp,
 	unsigned char *bytes,
@@ -2804,11 +3764,171 @@ push_embed_tokens(
 	const struct embed_params *params,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(bytes);
-	ZC_UNUSED_PARAMETER(size);
-	ZC_UNUSED_PARAMETER(params);
-	ZC_UNUSED_PARAMETER(loc);
+	struct pp_embed_source *embed;
+	struct pp_token *slot;
+	size_t index;
 
-	ZC_STUB();
+	/* An empty resource has no numbers, no prefix and no suffix; its if_empty tokens take the directive's place. */
+	if (size == 0) {
+		free(bytes);
+		if (params->has_if_empty != 0 && params->if_empty_count > 0) {
+			pp_unread(pp, params->if_empty, params->if_empty_count);
+			slot = zc_vec_at(&pp->contexts->tokens, 0);
+			slot->flags |= PP_TOKEN_LINE_START;
+		}
+
+		return;
+	}
+
+	/* Makes the source, which reads the bytes. */
+	embed = zc_xcalloc(1, sizeof(*embed));
+	embed->bytes = bytes;
+	embed->size = size;
+	embed->loc = *loc;
+	embed->depth = pp->source->depth;
+	if (pp->source->system != 0)
+		embed->flags = PP_TOKEN_SYSTEM_HEADER;
+	embed->first = 1;
+
+	/* Copies the tokens of the prefix and the suffix, which the directive's line owns. */
+	zc_vec_init(&embed->prefix, sizeof(struct pp_token));
+	zc_vec_init(&embed->suffix, sizeof(struct pp_token));
+	if (params->has_prefix != 0) {
+		for (index = 0; index < params->prefix_count; index++) {
+			slot = zc_vec_push(&embed->prefix);
+			*slot = params->prefix[index];
+		}
+	}
+
+	if (params->has_suffix != 0) {
+		for (index = 0; index < params->suffix_count; index++) {
+			slot = zc_vec_push(&embed->suffix);
+			*slot = params->suffix[index];
+		}
+	}
+
+	/* Starts at the prefix when there is one, else at the first number. */
+	embed->step = PP_EMBED_NUMBER;
+	if (embed->prefix.count > 0)
+		embed->step = PP_EMBED_PREFIX;
+
+	/* Puts it on top, so that its tokens come before the text of the file. */
+	embed->next = pp->embeds;
+	pp->embeds = embed;
+}
+
+/*
+ * Makes the next token of the innermost #embed expansion.
+ *
+ * Returns 1 with the token.  The source is freed with its last token, so the
+ * next call reads the one below it, or the file.  The prefix tokens come
+ * first, then each byte as a number with a comma between two numbers, then
+ * the suffix tokens; the first token carries the line start, a number after
+ * a comma the white space.
+ *
+ * Procedure referenced: [C23] 6.10.4.1 paragraph 7 (the comma between the
+ * numbers, none at the ends), 6.10.4.3 paragraph 2 and 6.10.4.4 paragraph 2
+ * (the suffix and prefix place).
+ */
+static int
+read_embed_token(
+	struct pp_state *pp,
+	struct pp_token *token)
+{
+	struct pp_embed_source *embed;
+	const struct pp_token *listed;
+	char digits[4];
+	size_t length;
+	unsigned value;
+
+	embed = pp->embeds;
+
+	/* Starts from a token of the directive's place with nothing in it. */
+	memset(token, 0, sizeof(*token));
+	token->loc = embed->loc;
+	token->depth = embed->depth;
+	token->flags = embed->flags;
+
+	if (embed->step == PP_EMBED_PREFIX) {
+		/* The next token the prefix parameter gave. */
+		listed = zc_vec_at(&embed->prefix, embed->token_position);
+		*token = *listed;
+		embed->token_position++;
+		if (embed->token_position >= embed->prefix.count) {
+			embed->token_position = 0;
+			embed->step = PP_EMBED_NUMBER;
+		}
+	} else if (embed->step == PP_EMBED_NUMBER) {
+		/* The number of the next byte, written in decimal. */
+		value = embed->bytes[embed->position];
+		length = 0;
+		if (value >= 100) {
+			digits[length] = (char)('0' + (value / 100));
+			length++;
+		}
+
+		if (value >= 10) {
+			digits[length] = (char)('0' + ((value / 10) % 10));
+			length++;
+		}
+
+		digits[length] = (char)('0' + (value % 10));
+		length++;
+		token->kind = PP_TOKEN_PP_NUMBER;
+		token->spelling = pp_intern(pp, digits, length);
+		token->length = length;
+
+		/* A number after a comma is separated from it by white space. */
+		if (embed->position > 0)
+			token->flags |= PP_TOKEN_LEADING_SPACE;
+
+		/* A comma follows every number but the last; after the last come the suffix tokens, or the end. */
+		embed->position++;
+		if (embed->position < embed->size)
+			embed->step = PP_EMBED_COMMA;
+		else if (embed->suffix.count > 0)
+			embed->step = PP_EMBED_SUFFIX;
+		else
+			embed->step = PP_EMBED_DONE;
+	} else if (embed->step == PP_EMBED_COMMA) {
+		/* The comma between two numbers. */
+		token->kind = PP_TOKEN_PUNCTUATOR;
+		token->spelling = pp_intern(pp, ",", 1);
+		token->length = 1;
+		embed->step = PP_EMBED_NUMBER;
+	} else {
+		/* The next token the suffix parameter gave. */
+		listed = zc_vec_at(&embed->suffix, embed->token_position);
+		*token = *listed;
+		embed->token_position++;
+		if (embed->token_position >= embed->suffix.count)
+			embed->step = PP_EMBED_DONE;
+	}
+
+	/* The first token of the expansion starts the line the directive's text goes on. */
+	if (embed->first != 0) {
+		token->flags |= PP_TOKEN_LINE_START;
+		embed->first = 0;
+	}
+
+	/* The last token was made: the source is used up. */
+	if (embed->step == PP_EMBED_DONE) {
+		pp->embeds = embed->next;
+		free_embed_source(embed);
+	}
+
+	/* Succeeded: the token is made. */
+	return 1;
+}
+
+/* Frees an #embed expansion with its bytes and its token lists. */
+static void
+free_embed_source(
+	struct pp_embed_source *embed)
+{
+	/* The bytes, the two token lists, then the source itself. */
+	free(embed->bytes);
+	zc_vec_free(&embed->prefix);
+	zc_vec_free(&embed->suffix);
+	free(embed);
 }

@@ -20,15 +20,28 @@ The templates are in the file named by the environment variable
 .BR DATEMSK ,
 one
 .BR strptime (3)
-format per line, up to 255 characters each.
+format per line, of any length.
 They are tried in order, and the first that matches all of
 .I string
-(only trailing white space may remain) and that
-.BR mktime (3)
-accepts is used.
+is used.
+Letters of a template match in either case, and white space in
+.I string
+is skipped before each item.
 .PP
-The structure starts as the current local time, so the fields that the
-template does not set keep the current values.
+The structure starts as the current local time.
+A member that
+.I string
+does not give keeps its current value, except as follows.
+A month with no day is its first day, or the first day that falls on the
+weekday given.
+A month that has already passed means next year.
+A year alone is January 1.
+A weekday alone is the next such day, today counting.
+An hour that has already passed means tomorrow.
+With an hour given, the minute and second not given are 0.
+A zone name
+.RB ( %Z )
+must be one of the two names of the local zone.
 .SH RETURN VALUE
 On success, a pointer to a statically allocated structure that is overwritten
 by the next call.
@@ -46,20 +59,26 @@ is not set or is empty.
 .B 2
 The file cannot be opened.
 .TP
+.B 3
+The file cannot be examined.
+.TP
 .B 4
-A read error.
+The file is not a regular file.
 .TP
 .B 5
-Closing the file failed.
+A read error.
+.TP
+.B 6
+Memory could not be allocated.
 .TP
 .B 7
 No template matches.
+.TP
+.B 8
+The input names a date or a zone that does not exist, such as February 31.
 .SH STANDARDS
 XSI extension of POSIX.1-2008, removed later.
 .SH NOTES
-The values 3, 6 and 8 that the standard defines for
-.B getdate_err
-are not used.
 The function is not thread-safe.
 .SH SEE ALSO
 .BR ctime (3),

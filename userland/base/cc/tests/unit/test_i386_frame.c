@@ -47,7 +47,8 @@ static const char *const opcode_names[I386_OP_LIMIT] = {
 	"FLD", "FSTP", "FILD", "FISTP", "FARITH", "FCHS",
 	"FUCOMPP", "FNSTSW_AX", "SAHF", "FUCOMIP", "FPOP", "FNSTCW", "FLDCW",
 	"GOT_BASE",
-	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_CMPXCHG8B", "LOCK_ARITH"
+	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_CMPXCHG8B", "LOCK_ARITH",
+	"ATOMIC8"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -622,6 +623,74 @@ test_frame_fixed_register_saved(void)
 	fixture_close(&fx);
 }
 
+/* Checks atomic8 frame: a function with an 8-byte atomic access saves and restores ebx and esi, which the expansion uses, though the allocation did not record them and no instruction names them. */
+static void
+test_atomic8_frame(void)
+{
+	static const char *const expected[] = {
+		"0: PUSH %ebp.4",
+		"0: MOV %ebp.4, %esp.4",
+		"0: SUB %esp.4, $40",
+		"0: MOV [%ebp-4].4, %ebx.4",
+		"0: MOV [%ebp-8].4, %esi.4",
+		"0: ATOMIC8 $3, [%ebp-32].4, [%ebp-24].4, [%ebp-16].4",
+		"0: MOV %ebx.4, [%ebp-4].4",
+		"0: MOV %esi.4, [%ebp-8].4",
+		"0: MOV %esp.4, %ebp.4",
+		"0: POP %ebp.4",
+		"0: RET $0",
+		NULL
+	};
+	static const char *const expected_other[] = {
+		"0: PUSH %ebp.4",
+		"0: MOV %ebp.4, %esp.4",
+		"0: SUB %esp.4, $24",
+		"0: MOV [%ebp-4].4, %ebx.4",
+		"0: MOV [%ebp-8].4, %esi.4",
+		"0: ATOMIC8 $0, [%ebp-24].4, [%ebp-16].4",
+		"0: MOV %ebx.4, [%ebp-4].4",
+		"0: MOV %esi.4, [%ebp-8].4",
+		"0: MOV %esp.4, %ebp.4",
+		"0: POP %ebp.4",
+		"0: RET $0",
+		NULL
+	};
+	struct frame_fixture fx;
+	struct cg_block *block;
+	struct cg_inst *inst;
+	uint32_t addresses;
+	uint32_t value;
+	uint32_t result;
+
+	/* Three slots of eight bytes, the operands of a read-modify-write: the saves are 8 bytes and the slots 24, which make 32, and the frame is the next size that is 8 above a multiple of 16, 40. */
+	fixture_open(&fx);
+	addresses = cg_slot_new(&fx.func, 8, 4);
+	value = cg_slot_new(&fx.func, 8, 4);
+	result = cg_slot_new(&fx.func, 8, 4);
+	block = cg_block_new(&fx.func);
+	inst = cg_append(block, I386_ATOMIC8, 4, NULL);
+	inst->op[0] = cg_opd_imm(3, 4);
+	inst->op[1] = cg_opd_slot(addresses, 0, 4);
+	inst->op[2] = cg_opd_slot(value, 0, 4);
+	inst->op[3] = cg_opd_slot(result, 0, 4);
+	add1(block, I386_RET, cg_opd_imm(0, 4));
+	expect_frame("8-byte atomic", &fx, expected);
+	fixture_close(&fx);
+
+	/* A load names two slots, and is saved for in the same way. */
+	fixture_open(&fx);
+	addresses = cg_slot_new(&fx.func, 8, 4);
+	result = cg_slot_new(&fx.func, 8, 4);
+	block = cg_block_new(&fx.func);
+	inst = cg_append(block, I386_ATOMIC8, 3, NULL);
+	inst->op[0] = cg_opd_imm(0, 4);
+	inst->op[1] = cg_opd_slot(addresses, 0, 4);
+	inst->op[2] = cg_opd_slot(result, 0, 4);
+	add1(block, I386_RET, cg_opd_imm(0, 4));
+	expect_frame("8-byte atomic load", &fx, expected_other);
+	fixture_close(&fx);
+}
+
 /* Checks the saves of esi and edi that a spill slot calls for. */
 static void
 test_frame_spill_saves_scratch(void)
@@ -1003,6 +1072,7 @@ main(void)
 	test_frame_large();
 	test_frame_callee_saved();
 	test_frame_fixed_register_saved();
+	test_atomic8_frame();
 	test_frame_spill_saves_scratch();
 	test_frame_outgoing_area();
 	test_frame_alloca();

@@ -85,6 +85,7 @@ KERN_SOURCES := \
 	src/kern/sha256.c \
 	src/kern/tmpfs.c \
 	src/kern/tmpfs-pages.c \
+	src/kern/tmpfs-slab.c \
 	src/kern/test-checkpoint.c \
 	src/kern/vm/swap.c \
 	src/kern/vm/swap-control.c \

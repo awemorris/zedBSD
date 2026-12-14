@@ -26,6 +26,8 @@ LIBC_SOURCES := \
 	src/libc/stdlib-extra.c \
 	src/libc/sort.c \
 	src/libc/time-extra.c \
+	src/libc/strptime.c \
+	src/libc/getdate.c \
 	src/libc/stdio-extra.c \
 	src/libc/memstream.c \
 	src/libc/scan.c \
@@ -40,6 +42,7 @@ LIBC_SOURCES := \
 	src/libc/des.c \
 	src/libc/xsi-crypto.c \
 	src/libc/ftw.c \
+	src/libc/wordexp.c \
 	src/libc/ndbm.c \
 	src/libc/realpath.c \
 	src/libc/tempnam.c \
@@ -51,6 +54,7 @@ LIBC_SOURCES := \
 	src/libc/sysv-ipc.c \
 	src/libc/catalog.c \
 	src/libc/locale-db.c \
+	src/libc/strfmon.c \
 	src/libc/fnmatch.c \
 	src/libc/openbsd.c \
 	src/libc/openbsd-vis.c \
@@ -80,12 +84,22 @@ LIBC_SOURCES := \
 	src/libc/account.c \
 	src/libc/crypt.c \
 	src/libc/utmpx.c \
+	src/libc/getlogin.c \
 	src/libc/atomic-runtime.c \
 	src/libc/resolv.c \
 	src/libc/regex/regcomp.c \
 	src/libc/regex/regexec.c \
 	src/libc/regex/regerror.c \
 	src/libc/regex/tre-mem.c
+
+# The libraries whose functions the C library carries, each an empty archive
+# the platform's libc.mk makes beside libc.a.
+LIBC_EMPTY_ARCHIVE_NAMES := \
+	libm.a \
+	libpthread.a \
+	libdl.a \
+	librt.a \
+	libxnet.a
 
 CRT0_ASM := \
 	src/libc/crt/crt0-$(ZEDBSD_ARCHITECTURE).S
@@ -110,6 +124,9 @@ LIBM_SOURCES := \
 	src/libc/math/atrig.c \
 	src/libc/math/hyperbolic.c \
 	src/libc/math/cbrt-hypot.c \
+	src/libc/math/complex.c \
+	src/libc/math/complex-float.c \
+	src/libc/math/complex-long-double.c \
 	src/libc/math/erf.c \
 	src/libc/math/gamma.c \
 	src/libc/math/bessel.c

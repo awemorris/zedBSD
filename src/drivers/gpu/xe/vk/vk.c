@@ -61,6 +61,15 @@
 #define XE_VK_CAPSET_NATIVE_CORE11	8U
 #define XE_VK_CAPSET_NATIVE_CORE12	16U
 
+/*
+ * The bits of the native word's feature field that tell what video decode the
+ * executor answers: H.264 and H.265 decode (libvulkan/context.c
+ * VULKAN_NATIVE_CAPSET_VIDEO_DECODE_H264 and _H265).  The encode bit (32) is never
+ * set: the device offers no encode.
+ */
+#define XE_VK_CAPSET_NATIVE_VIDEO_H264	1U
+#define XE_VK_CAPSET_NATIVE_VIDEO_H265	4U
+
 static void xe_vk_capset_fill(struct xe_vk_device *vk);
 
 /*
@@ -99,6 +108,15 @@ drv_xe_vk_attach(
 		kern_free(vk);
 		return error;
 	}
+
+	/*
+	 * Offers video decode when the device has a media GT whose first video
+	 * decoder the fuses left; the capset says so, so this comes first.
+	 */
+	vk->video = 0;
+	if (device->gts[XE_GT_MEDIA].present != 0U &&
+	    (device->gts[XE_GT_MEDIA].engine_mask & XE_ENGINE_BIT(XE_ENGINE_VIDEO0)) != 0U)
+		vk->video = 1;
 
 	/* Fills the capset that lets libvulkan accept the node as a Vulkan backend. */
 	xe_vk_capset_fill(vk);
@@ -321,5 +339,12 @@ xe_vk_capset_fill(
 	/* Appends the native word: the Vulkan 1.1 and 1.2 queries are answered. */
 	vk->capset[168U / 4U] = XE_VK_CAPSET_NATIVE_TAG;
 	vk->capset[172U / 4U] = XE_VK_CAPSET_NATIVE_CORE11 | XE_VK_CAPSET_NATIVE_CORE12;
+
+	/* A device that offers video decode says so: H.264 and H.265 decode, no encode. */
+	if (vk->video != 0) {
+		vk->capset[172U / 4U] |= XE_VK_CAPSET_NATIVE_VIDEO_H264 |
+					 XE_VK_CAPSET_NATIVE_VIDEO_H265;
+		kern_logf("xe: vk: capset declares H.264 and H.265 video decode\n");
+	}
 	vk->capset_bytes = 176U;
 }
