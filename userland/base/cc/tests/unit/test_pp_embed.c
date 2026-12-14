@@ -1099,13 +1099,13 @@ test_va_opt(void)
 	expect_c23("#define O __VA_OPT__(x)\nO\n", "O", 1);
 
 	/* The diagnostics tell which rule was broken. */
-	run_standard(PP_STD_C23, "#define U2(...) __VA_OPT__(\n", &result);
+	run_standard(PP_STD_C23, "#define Z2(...) __VA_OPT__(\n", &result);
 	expect_diagnostic(&result, "missing ) after __VA_OPT__");
-	run_standard(PP_STD_C23, "#define U3(...) __VA_OPT__ x\n", &result);
+	run_standard(PP_STD_C23, "#define Z3(...) __VA_OPT__ x\n", &result);
 	expect_diagnostic(&result, "__VA_OPT__ must be followed by (");
-	run_standard(PP_STD_C23, "#define U4(...) __VA_OPT__(## x)\n", &result);
+	run_standard(PP_STD_C23, "#define Z4(...) __VA_OPT__(## x)\n", &result);
 	expect_diagnostic(&result, "## cannot begin");
-	run_standard(PP_STD_C23, "#define U5(...) __VA_OPT__(x ##)\n", &result);
+	run_standard(PP_STD_C23, "#define Z5(...) __VA_OPT__(x ##)\n", &result);
 	expect_diagnostic(&result, "## cannot end");
 
 	/* A # whose operand makes no valid string is an error, and the string is not made. */
