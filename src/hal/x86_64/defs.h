@@ -72,6 +72,7 @@
 #define AMD64_MSR_LSTAR        0xc0000082U
 #define AMD64_MSR_FMASK        0xc0000084U
 #define AMD64_EFER_SCE         0x00000001U
+#define AMD64_EFER_FFXSR       0x00004000U
 #define AMD64_MSR_FS_BASE      0xc0000100U
 #define AMD64_MSR_GS_BASE      0xc0000101U
 

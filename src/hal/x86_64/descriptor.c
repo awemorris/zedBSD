@@ -132,7 +132,11 @@ amd64_syscall_init(
 	/* Enters with interrupts, traps, direction, alignment checks and NT clear. */
 	asm_write_msr(AMD64_MSR_FMASK, 0x00047700U);
 
-	/* Turns SYSCALL on. */
+	/*
+	 * Turns SYSCALL on. Fast FXSAVE (AMD) stays off: the kernel's
+	 * FXSAVE/FXRSTOR must carry the XMM registers.
+	 */
 	efer = asm_read_msr(AMD64_MSR_EFER);
-	asm_write_msr(AMD64_MSR_EFER, efer | AMD64_EFER_SCE);
+	asm_write_msr(AMD64_MSR_EFER,
+	    (efer | AMD64_EFER_SCE) & ~(uint64_t)AMD64_EFER_FFXSR);
 }
