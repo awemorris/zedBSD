@@ -735,6 +735,7 @@ pp_open_memory(
 	zc_hash_init(&pp->dependency_paths);
 	zc_vec_init(&pp->hide_sets, sizeof(struct pp_hide_set));
 	zc_vec_init(&pp->dependencies, sizeof(struct pp_dependency));
+	zc_vec_init(&pp->file_changes, sizeof(struct pp_file_change));
 	pp->next_name_id = 1;
 
 	/* Makes hide set 0 the empty set, which every token read from a file starts with. */
@@ -771,7 +772,8 @@ pp_open_memory(
 }
 
 /*
- * Reads the next fully macro-expanded preprocessing token.
+ * Reads the next fully macro-expanded preprocessing token; with
+ * options->preprocessed the tokens come unexpanded.
  *
  * A run that an error stopped (include nesting, argument nesting) answers
  * -1 once, in the call that found it, and the end from then on.
@@ -803,6 +805,10 @@ pp_next(
 
 		if (found == 0)
 			break;
+
+		/* Preprocessed input is only split into tokens: no macro and no _Pragma is run again. */
+		if (pp->options->preprocessed != 0)
+			return 1;
 
 		/* Passes on everything that is not a macro name still open to replacement. */
 		if (token->kind != PP_TOKEN_IDENTIFIER)
@@ -910,6 +916,7 @@ pp_close(
 	zc_hash_free(&pp->dependency_paths);
 	zc_vec_free(&pp->hide_sets);
 	zc_vec_free(&pp->dependencies);
+	zc_vec_free(&pp->file_changes);
 	zc_arena_free(&pp->arena);
 	zc_intern_free(&pp->intern);
 	free(pp);
@@ -2068,6 +2075,14 @@ open_include(
 	child->parent = pp->source;
 	child->system = system;
 	pp->source = child;
+	if (pp->keep_file_changes != 0) {
+		struct pp_file_change *change;
+		change = zc_vec_push(&pp->file_changes);
+		change->file = child->presumed;
+		change->line = 1;
+		change->depth = depth;
+		change->entered = 1;
+	}
 
 	/* Succeeded: the next token comes from the included file. */
 	return 0;
@@ -2258,6 +2273,16 @@ pop_source(
 	/* Returns to the file that included it. */
 	pp->source = source->parent;
 	pp_source_free(source);
+	if (pp->keep_file_changes != 0 && pp->source != NULL) {
+		struct pp_file_change *change;
+		struct zc_loc back;
+		back = pp_source_loc(pp->source, pp->source->position);
+		change = zc_vec_push(&pp->file_changes);
+		change->file = pp->source->presumed;
+		change->line = back.line;
+		change->depth = pp->source->depth;
+		change->entered = 0;
+	}
 }
 
 /* Installs the macros that depend on the standard: __ZEDBSD_CC__ for all, install_c99_predefines for the later ones. */

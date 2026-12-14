@@ -45,7 +45,8 @@ static const char closed_punctuators[] = "()[]{};,~?";
 
 static int begins_line(const struct pp_state *pp, const struct pp_token *token, const char *file, unsigned long line, unsigned depth, int at_line_start, int after_pragma);
 static int same_name(const char *left, const char *right);
-static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start);
+static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int written);
+static void drain_changes(struct pp_state *pp, struct zc_buf *out, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
 
@@ -75,6 +76,10 @@ pp_write_text(
 	int separate;
 	int status;
 	int result;
+	int written;
+
+	written = 0;
+	pp->keep_file_changes = line_markers;
 
 	/* Starts from an empty output: the main file is the place the output is in, and no text is written yet. */
 	file = pp_presumed_file(pp);
@@ -103,12 +108,14 @@ pp_write_text(
 		if (status == 0)
 			break;
 
+		drain_changes(pp, out, &file, &line, &depth, &at_line_start, &written);
+
 		/* Decides whether the token starts an output line of its own. */
 		new_line = begins_line(pp, &token, file, line, depth, at_line_start, after_pragma);
 
 		/* Starts a line, or separates the token from the one before it. */
 		if (new_line != 0) {
-			start_line(pp, out, &token, line_markers, &file, &line, &depth, &at_line_start);
+			start_line(pp, out, &token, line_markers, &file, &line, &depth, &at_line_start, written);
 		} else {
 			/* White space of the source stays one space; a pair that would run together gets one. */
 			separate = 0;
@@ -127,6 +134,7 @@ pp_write_text(
 
 		/* Remembers the token as the one the next token may join. */
 		at_line_start = 0;
+		written = 1;
 		previous = token;
 
 		/* A #pragma line fills its output line, so the next token starts another. */
@@ -138,6 +146,11 @@ pp_write_text(
 		if (token.loc.line > line)
 			line = token.loc.line;
 	}
+
+	if (result == 0)
+		drain_changes(pp, out, &file, &line, &depth, &at_line_start, &written);
+	pp->keep_file_changes = 0;
+	pp->file_changes.count = 0;
 
 	/* Ends the last line, so that the text is a whole number of lines. */
 	if (at_line_start == 0)
@@ -245,7 +258,8 @@ start_line(
 	const char **file,
 	unsigned long *line,
 	unsigned *depth,
-	int *at_line_start)
+	int *at_line_start,
+	int written)
 {
 	unsigned long wanted;
 	unsigned long gap;
@@ -260,7 +274,7 @@ start_line(
 	wanted = token->loc.line;
 
 	/* The first line has no line before it to end; it only names its place, when markers are wanted. */
-	if (*at_line_start != 0) {
+	if (written == 0) {
 		if (line_markers != 0) {
 			/* Output that begins inside a header names the main file first, so that the return to it has a name to follow. */
 			flag = MARKER_PLAIN;
@@ -273,11 +287,17 @@ start_line(
 			}
 
 			write_marker(out, wanted, token->loc.file, flag);
+
+			/* A header entered here (a lookahead went past its #include) still gets the line without a flag that the include asks for. */
+			if (flag == MARKER_ENTER)
+				write_marker(out, wanted, token->loc.file, MARKER_PLAIN);
 		}
 	} else {
 		/* Ends the line being written; the next one carries the next line number. */
-		zc_buf_putc(out, '\n');
-		*line = *line + 1;
+		if (*at_line_start == 0) {
+			zc_buf_putc(out, '\n');
+			*line = *line + 1;
+		}
 
 		/* Finds out whether the token is in the same file at the same include depth. */
 		same_file = same_name(*file, token->loc.file);
@@ -310,6 +330,10 @@ start_line(
 				flag = MARKER_LEAVE;
 
 			write_marker(out, wanted, token->loc.file, flag);
+
+			/* The same for a header entered here. */
+			if (flag == MARKER_ENTER)
+				write_marker(out, wanted, token->loc.file, MARKER_PLAIN);
 		}
 	}
 
@@ -415,4 +439,44 @@ needs_separator(
 
 	/* The pair reads back as it was written. */
 	return 0;
+}
+
+/*
+ * Writes the markers for the changes of file that the run recorded since the last token, and
+ * records the place they leave the output in: a header entered gets the line with the flag 1 and
+ * one without a flag, a return gets the line with the flag 2. Output that has not begun first
+ * names the main file.
+ */
+static void
+drain_changes(
+	struct pp_state *pp,
+	struct zc_buf *out,
+	const char **file,
+	unsigned long *line,
+	unsigned *depth,
+	int *at_line_start,
+	int *written)
+{
+	const struct pp_file_change *change;
+	size_t index;
+
+	for (index = 0; index < pp->file_changes.count; index++) {
+		change = zc_vec_at(&pp->file_changes, index);
+		if (*written == 0)
+			write_marker(out, 1, *file, MARKER_PLAIN);
+		else if (*at_line_start == 0)
+			zc_buf_putc(out, '\n');
+		if (change->entered != 0) {
+			write_marker(out, change->line, change->file, MARKER_ENTER);
+			write_marker(out, change->line, change->file, MARKER_PLAIN);
+		} else {
+			write_marker(out, change->line, change->file, MARKER_LEAVE);
+		}
+		*written = 1;
+		*file = change->file;
+		*line = change->line;
+		*depth = change->depth;
+		*at_line_start = 1;
+	}
+	pp->file_changes.count = 0;
 }

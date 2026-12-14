@@ -1276,6 +1276,7 @@ test_unknown_directive(void)
 static void
 test_preprocessed_mode(void)
 {
+	static const char *const foo_define[] = { "-DFOO=1" };
 	struct run_config config;
 	struct run_result result;
 
@@ -1313,6 +1314,21 @@ test_preprocessed_mode(void)
 	config.preprocessed = 1;
 	run_text(&config, &result);
 	expect_text(&result, "q", 1, 0);
+
+	/* The text is not preprocessed again: a macro of -D, the built-in __LINE__ and __FILE__ and a _Pragma stay as they are. */
+	run_config_init(&config, "FOO __LINE__ __FILE__\n_Pragma(\"x\") FOO\n");
+	config.preprocessed = 1;
+	config.options = foo_define;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "FOO __LINE__ __FILE__ _Pragma ( \"x\" ) FOO", 0, 0);
+
+	/* The same text, not preprocessed, is expanded. */
+	run_config_init(&config, "FOO __LINE__ __FILE__\n");
+	config.options = foo_define;
+	config.option_count = 1;
+	run_text(&config, &result);
+	expect_text(&result, "1 1 \"t.c\"", 0, 0);
 }
 
 /* Checks predefines. */

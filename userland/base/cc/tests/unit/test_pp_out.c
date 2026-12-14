@@ -79,6 +79,8 @@ static int run_cpp_environment(const char *environment, const char *arguments);
 static void read_text_file(const char *relative, char *result, size_t size);
 static void check_blank_gap(unsigned gap);
 static void check_stopped_run(void);
+static void list_tokens(const char *source, int preprocessed, char *list, size_t size);
+static void check_round_trip(const char *source);
 static void expect_program(const char *environment, const char *arguments, int expected_status, const char *output_name, const char *expected_text);
 static void check_ignored_epoch(const char *environment, const char *output_name);
 static void check_program_basics(void);
@@ -292,6 +294,7 @@ tree_setup(void)
 	tree_write("a.h", "int h;\n");
 	tree_write("b.h", "#include \"a.h\"\nint b;\n");
 	tree_write("lead.h", "\n\nint lead;\n");
+	tree_write("e.h", "#define E 1\n");
 	tree_write("rec.h", "#ifndef R\n#define R\nx\n#include \"rec.h\"\ny\n#else\nz\n#endif\n");
 	tree_write("self.h", "x\n#include \"self.h\"\n");
 
@@ -403,6 +406,7 @@ test_line_markers(void)
 	char root_b[PATH_MAX_TEST];
 	char root_lead[PATH_MAX_TEST];
 	char root_rec[PATH_MAX_TEST];
+	char root_e[PATH_MAX_TEST];
 
 	tree_path(root_a, sizeof(root_a), "a.h");
 	tree_path(root_b, sizeof(root_b), "b.h");
@@ -411,27 +415,45 @@ test_line_markers(void)
 	/* A header entered after a line of the main file, and the main file returned to on line 3. */
 	case_init(&test, "int x;\n#include \"a.h\"\nint y;\n");
 	test.include_dir = tree_root;
-	sprintf(expected, "# 1 \"main.c\"\nint x;\n# 1 \"%s\" 1\nint h;\n# 3 \"main.c\" 2\nint y;\n", root_a);
+	sprintf(expected, "# 1 \"main.c\"\nint x;\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 3 \"main.c\" 2\nint y;\n", root_a, root_a);
 	expect_output(&test, expected);
 
 	/* A header that includes another: the output leaves the inner one for the outer (flag 2) and then for the main file. */
 	case_init(&test, "#include \"b.h\"\nint z;\n");
 	test.include_dir = tree_root;
-	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1\nint h;\n# 2 \"%s\" 2\nint b;\n# 2 \"main.c\" 2\nint z;\n", root_a, root_b);
+	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1\n# 1 \"%s\"\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 2 \"%s\" 2\nint b;\n# 2 \"main.c\" 2\nint z;\n", root_b, root_b, root_a, root_a, root_b);
 	expect_output(&test, expected);
 
-	/* A header whose first line is blank: the marker names the line of its first token. */
+	/* A header whose first line is blank: its lines before the first token are blank lines, and the return to the main file follows its last token. */
 	case_init(&test, "int x;\n#include \"lead.h\"\n");
 	test.include_dir = tree_root;
-	sprintf(expected, "# 1 \"main.c\"\nint x;\n# 3 \"%s\" 1\nint lead;\n", root_lead);
+	sprintf(expected, "# 1 \"main.c\"\nint x;\n# 1 \"%s\" 1\n# 1 \"%s\"\n\n\nint lead;\n# 3 \"main.c\" 2\n", root_lead, root_lead);
 	expect_output(&test, expected);
 
-	/* A header that includes itself once: the inner copy is the same file one level deeper, so it gets a marker with the flag 1, and the return the flag 2. */
+	/* A header that includes itself once: the inner copy is the same file one level deeper, so it gets a marker with the flag 1 and one without a flag, and each return the flag 2. */
 	tree_path(root_rec, sizeof(root_rec), "rec.h");
 	case_init(&test, "#include \"rec.h\"\n");
 	test.include_dir = tree_root;
-	sprintf(expected, "# 1 \"main.c\"\n# 3 \"%s\" 1\nx\n# 7 \"%s\" 1\nz\n# 5 \"%s\" 2\ny\n", root_rec, root_rec, root_rec);
+	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1\n# 1 \"%s\"\n\n\nx\n# 1 \"%s\" 1\n# 1 \"%s\"\n\n\n\n\n\n\nz\n# 5 \"%s\" 2\ny\n# 2 \"main.c\" 2\n", root_rec, root_rec, root_rec, root_rec, root_rec);
 	expect_output(&test, expected);
+
+	/* A header with no token: its entry still gets the line without a flag, and the return follows. */
+	tree_path(root_e, sizeof(root_e), "e.h");
+	case_init(&test, "#include \"e.h\"\nint m;\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1\n# 1 \"%s\"\n# 2 \"main.c\" 2\nint m;\n", root_e, root_e);
+	expect_output(&test, expected);
+
+	/* A header with no token between two with tokens: each of the three is entered and left. */
+	case_init(&test, "#include \"a.h\"\n#include \"e.h\"\n#include \"lead.h\"\n");
+	test.include_dir = tree_root;
+	sprintf(expected, "# 1 \"main.c\"\n# 1 \"%s\" 1\n# 1 \"%s\"\nint h;\n# 2 \"main.c\" 2\n# 1 \"%s\" 1\n# 1 \"%s\"\n# 3 \"main.c\" 2\n# 1 \"%s\" 1\n# 1 \"%s\"\n\n\nint lead;\n# 4 \"main.c\" 2\n", root_a, root_a, root_e, root_e, root_lead, root_lead);
+	expect_output(&test, expected);
+
+	/* The text read back as preprocessed input gives each token its file and line again. */
+	check_round_trip("#include \"a.h\"\n#include \"e.h\"\nint m;\n#include \"b.h\"\n#include \"lead.h\"\nint n;\n");
+	check_round_trip("#include \"rec.h\"\nint o;\n");
+	check_round_trip("#define F(x) x\n#include \"e.h\"\nint p;\n");
 
 	/* A #line directive changes the name and the number with no flag. */
 	case_init(&test, "a\n#line 100 \"x.c\"\nb\n");
@@ -444,6 +466,88 @@ test_line_markers(void)
 
 	/* A run that the include depth limit stops. */
 	check_stopped_run();
+}
+
+/*
+ * Writes the tokens of a text, each as its spelling, file and line, into list.
+ *
+ * The text is read through pp_next with the tree for its headers; with
+ * preprocessed it is read as preprocessed input, so that the markers set the
+ * file and the line.
+ */
+static void
+list_tokens(
+	const char *source,
+	int preprocessed,
+	char *list,
+	size_t size)
+{
+	struct pp_options options;
+	struct zc_diag diag;
+	struct pp_state *pp;
+	struct pp_token token;
+	const char **directory;
+	FILE *stream;
+	size_t length;
+	size_t used;
+	size_t guard;
+	int status;
+
+	pp_options_init(&options, NULL);
+	options.standard_dir = NULL;
+	options.preprocessed = preprocessed;
+	directory = zc_vec_push(&options.include_dirs);
+	*directory = tree_root;
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test", stream);
+	length = strlen(source);
+	pp = pp_open_memory(&options, "main.c", source, length, &diag);
+	CHECK(pp != NULL);
+
+	/* Appends "spelling file:line " for each token until the end. */
+	used = 0;
+	list[0] = '\0';
+	for (guard = 0; pp != NULL && guard < RUN_GUARD; guard++) {
+		status = pp_next(pp, &token);
+		if (status <= 0)
+			break;
+		CHECK(used + token.length + strlen(token.loc.file) + 40 < size);
+		if (used + token.length + strlen(token.loc.file) + 40 >= size)
+			break;
+		used += (size_t)sprintf(list + used, "%s %s:%lu ", token.spelling, token.loc.file, (unsigned long)token.loc.line);
+	}
+	CHECK_U64(diag.error_count, 0);
+	if (pp != NULL)
+		pp_close(pp);
+	pp_options_free(&options);
+	if (stream != NULL)
+		fclose(stream);
+}
+
+/*
+ * Checks that the output of a text, read back as preprocessed input, has the same tokens at the same files and lines.
+ */
+static void
+check_round_trip(
+	const char *source)
+{
+	struct text_case test;
+	char text[OUTPUT_MAX];
+	char original[OUTPUT_MAX];
+	char again[OUTPUT_MAX];
+	unsigned long errors;
+	int status;
+
+	case_init(&test, source);
+	test.include_dir = tree_root;
+	status = run_case(&test, text, sizeof(text), &errors);
+	CHECK_I64(status, 0);
+	CHECK_U64(errors, 0);
+	list_tokens(source, 0, original, sizeof(original));
+	list_tokens(text, 1, again, sizeof(again));
+	CHECK(original[0] != '\0');
+	CHECK_STR(again, original);
 }
 
 /*
