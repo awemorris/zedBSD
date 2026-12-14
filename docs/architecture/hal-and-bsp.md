@@ -191,6 +191,42 @@ The HAL manages page tables and hardware address translations:
   - `hal_task_user_regs()`: Accesses user-mode register state during syscalls or traps.
   - `hal_task_set_instruction_trap()`: Enables single-step execution.
   - `hal_task_debug_set()`: Programs hardware breakpoints/watchpoints.
+- **x86_64 Extended Processor State**:
+  - *Enabling*: when the processor has XSAVE, every CPU runs with the same
+    CR4.OSXSAVE and the same XCR0: x87, SSE and AVX, plus the three AVX-512
+    components (opmask, ZMM_Hi256, Hi16_ZMM) when the processor has them.
+    AMX, protection keys and the supervisor components are not used. The boot
+    CPU decides the value and the save-area size from CPUID alone, programs
+    XCR0 and checks it by reading XCR0 and the processor's own area size back.
+    Each secondary CPU only checks that its CPUID values fit the boot CPU's
+    decision; a CPU that does not fit stops itself, the boot CPU reports a
+    failed start, and the kernel stops. A processor without XSAVE, or one whose
+    reported layout is not usable, keeps FXSAVE with CR4.OSXSAVE clear. The
+    boot log line `A64 XSTATE` states the mode, XCR0, sizes and the reasons any
+    component was dropped.
+  - *Saving*: the state is saved eagerly at every context switch; CR0.TS is
+    never set and no device-not-available fault is taken. The switch saves with
+    XSAVEOPT when the processor has it. Every other save (fork, signal entry,
+    ptrace) uses XSAVE, and restores use XRSTOR, always in the standard
+    (non-compacted) 64-bit form. XSAVEOPT is safe because an area that a CPU
+    last restored is written by software only between a save and a restore on
+    that CPU, with interrupts off; exec first restores the initial image so
+    that the area it then overwrites is not the one the CPU last restored.
+  - *Save areas*: the area size depends on the CPU, so each task allocates its
+    area at creation, aligned to 64 bytes, and a user task allocates its
+    signal-nesting areas with it. Allocation failure makes `hal_task_create()`
+    return NULL. Kernel code is built without vector registers and never
+    touches this state; its only users are the self-tests and the UEFI
+    runtime call path.
+  - *Signals*: the vector state at signal entry stays in the kernel, in the
+    task's own signal area. It is not copied to the user stack, so the signal
+    frame, `ucontext` and the stack-size constants do not grow with the state.
+  - *UEFI runtime*: a firmware call may destroy the upper halves of the vector
+    registers, so the driver saves the full enabled state before the call and
+    restores it afterward, with interrupts off.
+  - *ptrace*: the debugger interface shows only the x87 state, MXCSR and the XMM
+    registers. Reading and writing them leaves the upper register halves, and
+    the other components, as they were.
 
 ### 2.7 Hardware Timers and Clocks
 

@@ -77,5 +77,7 @@ void amd64_debug_load(struct amd64_task *task);
 int amd64_debug_hit(uintptr_t *address, int *mode);
 void amd64_xmm_load(const void *value);
 void amd64_xmm_store(void *value);
+void amd64_ymm_load(const void *value);
+void amd64_ymm_store(void *value);
 
 #endif
