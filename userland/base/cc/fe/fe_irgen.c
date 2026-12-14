@@ -115,7 +115,8 @@ static int gen_break_continue(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static struct ir_block *label_block(struct fe_irgen *gen, struct fe_symbol *label);
 static void sort_switch_cases(struct ir_switch *table);
 static int gen_compound_literal(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
-static int gen_vla_declaration(struct fe_irgen *gen, struct fe_symbol *symbol);
+static int gen_vla_declaration(struct fe_irgen *gen, struct fe_symbol *symbol, int is_zeroed);
+static void gen_zero_bytes(struct fe_irgen *gen, struct ir_operand base, struct ir_operand size);
 static int gen_vla_sizeof(struct fe_irgen *gen, const struct fe_type *type, struct fe_value *value);
 static void gen_vla_scope_exit(struct fe_irgen *gen, ir_vreg saved_stack);
 static int gen_vla_evaluate(struct fe_irgen *gen, const struct fe_type *type, const struct fe_symbol *owner);
@@ -3509,8 +3510,25 @@ gen_function_entry(
 		number = ir_param_add(gen->func, ir_type, NULL);
 		param = ir_param_at(gen->func, number);
 		param->ext = ext_of(gen->ctx, parameter_type);
-		if (object == NULL)
+
+		/*
+		 * A parameter with no name still takes its place in the argument
+		 * list, and the sizes in its type are taken on entry as for any
+		 * other parameter.
+		 *
+		 * Procedure referenced: [C23] 6.9.2p11 (the size expressions of
+		 * each variably modified parameter are evaluated on entry).
+		 */
+		if (object == NULL) {
+			is_variable = fe_type_is_variably_modified(parameter_type);
+			if (is_variable != 0) {
+				status = gen_vla_evaluate(gen, parameter_type, NULL);
+				if (status != 0)
+					return -1;
+			}
+
 			continue;
+		}
 
 		/* A parameter of an old-style definition arrives promoted and is made the declared type. */
 		object_type = object->type;
@@ -3642,6 +3660,7 @@ gen_local_declaration(
 	struct fe_symbol *symbol;
 	int is_variable_array;
 	int is_variable;
+	int is_zeroed;
 	int status;
 
 	symbol = decl->symbol;
@@ -3652,7 +3671,7 @@ gen_local_declaration(
 		if (is_variable == 0)
 			return 0;
 
-		status = gen_vla_declaration(gen, symbol);
+		status = gen_vla_declaration(gen, symbol, 0);
 		if (status != 0)
 			return -1;
 
@@ -3666,11 +3685,16 @@ gen_local_declaration(
 	/* A variably modified object has its sizes evaluated where it is declared, and an array of variable length is allocated. */
 	is_variable = fe_type_is_variably_modified(symbol->type);
 	if (is_variable != 0) {
-		status = gen_vla_declaration(gen, symbol);
+		is_variable_array = type_is_vla_array(symbol->type);
+		is_zeroed = 0;
+		if (is_variable_array != 0 && decl->init != NULL)
+			is_zeroed = 1;
+
+		status = gen_vla_declaration(gen, symbol, is_zeroed);
 		if (status != 0)
 			return -1;
 
-		/* An array of variable length has no initializer and its storage is made; a pointer to one goes on like any pointer. */
+		/* An array of variable length has only the empty initializer, which cleared its storage; a pointer to one goes on like any pointer. */
 		is_variable_array = type_is_vla_array(symbol->type);
 		if (is_variable_array != 0)
 			return 0;
@@ -4435,12 +4459,15 @@ gen_compound_literal(
  * of saved positions follows the nesting of the scopes the parser noted.
  * An array of variable length then gets its storage with an allocation and
  * keeps the address in a slot of its own; a typedef and a pointer to such an
- * array keep only the sizes.
+ * array keep only the sizes.  is_zeroed says that the array has an empty
+ * initializer, so its storage is cleared after it is allocated ([C23]
+ * 6.7.11p4, p11).
  */
 static int
 gen_vla_declaration(
 	struct fe_irgen *gen,
-	struct fe_symbol *symbol)
+	struct fe_symbol *symbol,
+	int is_zeroed)
 {
 	struct fe_value holder;
 	struct ir_operand size;
@@ -4483,6 +4510,10 @@ gen_vla_declaration(
 	align = vla_element_align(gen, symbol->type);
 	storage = ir_emit_alloca(&gen->builder, size, align);
 
+	/* An empty initializer gives every byte of the array the value zero. */
+	if (is_zeroed != 0)
+		gen_zero_bytes(gen, ir_opd_vreg(storage), size);
+
 	/* The address is kept in a slot of the object so that every use reads the one allocated by the latest declaration. */
 	slot = temporary_slot(gen, ir_type_size(address_ir_type(gen)), ir_type_size(address_ir_type(gen)));
 	symbol->slot = slot + 1;
@@ -4492,6 +4523,64 @@ gen_vla_declaration(
 
 	/* Succeeded: the array has its storage. */
 	return 0;
+}
+
+/*
+ * Clears size bytes at base, where size is known only when the code runs.
+ *
+ * The memory-fill instruction takes a size that is a constant of the
+ * instruction, so a size held in a register is cleared by a loop of byte
+ * stores that counts up to it.
+ *
+ * Procedure referenced: [C23] 6.7.11p11 (an object initialized with an empty
+ * initializer is subject to default initialization: arithmetic and pointer
+ * parts are zero, and padding is zero bits).
+ */
+static void
+gen_zero_bytes(
+	struct fe_irgen *gen,
+	struct ir_operand base,
+	struct ir_operand size)
+{
+	struct fe_value target;
+	struct ir_block *head_block;
+	struct ir_block *body_block;
+	struct ir_block *done_block;
+	struct ir_operand condition;
+	struct ir_operand address;
+	struct ir_operand next;
+	ir_vreg counter;
+	enum ir_type address_type;
+
+	address_type = address_ir_type(gen);
+
+	/* The counter starts at the first byte. */
+	counter = new_vreg(gen, address_type);
+	current_block(gen);
+	emit_copy_to(gen, counter, address_type, immediate(address_type, 0));
+
+	head_block = new_block(gen);
+	body_block = new_block(gen);
+	done_block = new_block(gen);
+	branch_to(gen, head_block);
+
+	/* The loop goes on while the counter is below the size. */
+	start_block(gen, head_block);
+	condition = emit_compare(gen, IR_ICMP, IR_ULT, address_type, ir_opd_vreg(counter), size);
+	current_block(gen);
+	ir_emit_cbr(&gen->builder, condition, body_block, done_block);
+
+	/* Each round clears the byte the counter names and counts one more. */
+	start_block(gen, body_block);
+	address = emit_binary(gen, IR_ADD, address_type, base, ir_opd_vreg(counter));
+	set_address(&target, address, IR_I8, 0, 1, 0);
+	emit_store(gen, &target, IR_I8, immediate(IR_I8, 0));
+	next = emit_binary(gen, IR_ADD, address_type, ir_opd_vreg(counter), immediate(address_type, 1));
+	emit_copy_to(gen, counter, address_type, next);
+	branch_to(gen, head_block);
+
+	/* The code after the array goes on from here. */
+	start_block(gen, done_block);
 }
 
 /*

@@ -77,6 +77,7 @@ static void skip_braces(struct fe_ctx *ctx);
 static struct fe_expr *parse_primary(struct fe_ctx *ctx);
 static struct fe_expr *parse_arguments(struct fe_ctx *ctx, struct fe_expr *callee);
 static struct fe_expr *parse_va_builtin(struct fe_ctx *ctx, enum fe_keyword keyword);
+static void parse_va_start_rest(struct fe_ctx *ctx, struct fe_expr *node);
 static struct fe_expr *parse_offsetof(struct fe_ctx *ctx);
 static enum fe_punct compound_operator(enum fe_punct punct);
 static void dump_expr(const struct fe_expr *expr, struct zc_buf *out);
@@ -991,11 +992,15 @@ parse_va_builtin(
 	/* The first operand is the va_list object (the destination of a copy). */
 	node->left = fe_parse_assignment(ctx);
 
-	/* va_start names the last parameter and va_copy the list to copy; both are expressions. */
-	if (kind == FE_E_VA_START || kind == FE_E_VA_COPY) {
+	/* va_copy names the list to copy, which is an expression. */
+	if (kind == FE_E_VA_COPY) {
 		fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the first argument of the builtin");
 		node->right = fe_parse_assignment(ctx);
 	}
+
+	/* va_start may be given the list alone, and from C23 anything after it is read and never evaluated. */
+	if (kind == FE_E_VA_START)
+		parse_va_start_rest(ctx, node);
 
 	/* va_arg names the type of the argument it fetches. */
 	if (kind == FE_E_VA_ARG) {
@@ -1015,6 +1020,50 @@ parse_va_builtin(
 
 	/* Succeeded: the builtin. */
 	return node;
+}
+
+/*
+ * Reads the arguments of __builtin_va_start after the va_list.
+ *
+ * The builtin takes the list alone in every standard.  Before C23 a second
+ * argument names the last named parameter and is kept for the semantic
+ * check.  From C23 the arguments after the list are read as expressions and
+ * dropped, so they are neither evaluated nor looked up.
+ *
+ * Procedure referenced: [C23] 7.16.1.4p4 (only the first argument passed to
+ * va_start is evaluated), p5 (the additional arguments are allowed for
+ * compatibility with older revisions only).
+ */
+static void
+parse_va_start_rest(
+	struct fe_ctx *ctx,
+	struct fe_expr *node)
+{
+	struct fe_expr *argument;
+	int is_comma;
+
+	/* The list alone is the whole call. */
+	is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+	if (is_comma == 0)
+		return;
+
+	/* The argument after the list names the last named parameter. */
+	fe_advance(&ctx->lexer);
+	argument = fe_parse_assignment(ctx);
+	if (ctx->options->standard < FE_STD_C23) {
+		node->right = argument;
+		return;
+	}
+
+	/* From C23 every argument after the list is read over. */
+	for (;;) {
+		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+		if (is_comma == 0)
+			break;
+
+		fe_advance(&ctx->lexer);
+		fe_parse_assignment(ctx);
+	}
 }
 
 /*
