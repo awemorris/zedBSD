@@ -18,7 +18,9 @@
  * serial line.  While /dev/graphics or a display driver owns the screen
  * nothing is drawn and the characters reach only the serial line; when
  * the screen is given back the grid is drawn again over a cleared screen.
- * Once a GPU shows its own image the console leaves the screen for good.
+ * Once a GPU shows its own image the console leaves the screen until the
+ * display core restarts it (text_restart) on the boot framebuffer, which
+ * /dev/graphics does not follow back.
  */
 
 #include <stddef.h>
@@ -75,6 +77,7 @@ static void text_suspend(void);
 static void text_resume(void);
 static void text_reveal_fatal(void);
 static int text_end(const struct kern_text_range *ranges, unsigned count);
+static int text_restart(const struct kern_boot_framebuffer *surface);
 
 /*
  * The console's text operations, registered once at start-up and never
@@ -92,7 +95,8 @@ static const struct kern_text_ops fb_text_ops = {
 	.suspend = text_suspend,
 	.resume = text_resume,
 	.reveal_fatal = text_reveal_fatal,
-	.end = text_end
+	.end = text_end,
+	.restart = text_restart
 };
 
 /*
@@ -155,17 +159,18 @@ static int text_surface;
 
 /*
  * Whether the grid is drawn: cleared while /dev/graphics or a display
- * driver owns the screen, and for good once the console has left it.
- * Changed only under text_lock (and by a fatal stop that cannot take it).
+ * driver owns the screen, and while the console is off it.  Changed only
+ * under text_lock (and by a fatal stop that cannot take it).
  */
 static int text_drawing;
 
 /*
- * Whether the console has left the screen for good (a GPU shows its own
- * image there): nothing is drawn again, by a write, a resume or a fatal
- * stop, while the cells keep following the characters.  Set once under
- * text_lock with a release, and read with an acquire, also by a fatal
- * stop that draws without the lock.
+ * Whether the console has left the screen (a GPU shows its own image
+ * there): nothing is drawn, by a write, a resume or a fatal stop, while
+ * the cells keep following the characters, until the display core's
+ * restart draws on the screen again.  Set under text_lock by the end and
+ * cleared under it by the restart, each with a release, and read with an
+ * acquire, also by a fatal stop that draws without the lock.
  */
 static int text_ended;
 
@@ -561,8 +566,8 @@ text_reveal_fatal(
 }
 
 /*
- * Ends the console's use of the screen for good: the grid is never drawn
- * again (it still follows the characters, which still reach the serial
+ * Ends the console's use of the screen: the grid is not drawn until a
+ * restart (it still follows the characters, which still reach the serial
  * line), the kernel's characters are taken over from the hardware layer's
  * early console if they were not yet, and /dev/graphics and the boot
  * framebuffer give the screen and their mappings up.  Returns the first
@@ -589,7 +594,7 @@ text_end(
 	if (!text_surface && (text_board == NULL || text_board->serial_write == NULL))
 		return ENOTSUP;
 
-	/* Stops drawing for good, apart from any writer: once this section is left none draws again. */
+	/* Stops drawing, apart from any writer: once this section is left none draws until a restart. */
 	irq = spin_lock_irqsave(&text_lock);
 
 	__atomic_store_n(&text_ended, 1, __ATOMIC_RELEASE);
@@ -629,6 +634,57 @@ text_end(
 		return EBUSY;
 
 	/* Succeeded: nothing of the console draws the screen or keeps memory in the ranges. */
+	return 0;
+}
+
+/*
+ * Draws the console on the screen again, after the display core gave the
+ * boot framebuffer back.
+ *
+ * The framebuffer is mapped again first, outside the lock, and only for the
+ * screen the console drew on.  The lock then covers the switch to drawing:
+ * the whole screen is made black and the cells and the cursor are drawn, as
+ * a resume does.  Returns 0, also for a console that never left;
+ * ENOTSUP, changing nothing, for a console with no screen; or what the
+ * framebuffer returns (ESTALE for another screen, the error of a mapping
+ * that failed), in which case the console stays off the screen.  Thread
+ * context; it may sleep.
+ */
+static int
+text_restart(
+	const struct kern_boot_framebuffer *surface)
+{
+	unsigned long irq;
+	int ended;
+	int error;
+
+	/* A console of the serial line alone has no screen to come back to. */
+	if (!text_surface)
+		return ENOTSUP;
+
+	/* A console that has not left draws already. */
+	ended = __atomic_load_n(&text_ended, __ATOMIC_ACQUIRE);
+	if (!ended)
+		return 0;
+
+	/* The framebuffer maps the screen again, if it is the one the console drew on. */
+	error = drv_boot_fb_restart(surface);
+	if (error != 0)
+		return error;
+
+	/*
+	 * The mapping is published before the console counts as drawing again,
+	 * so a fatal stop that sees the console drawing finds the mapping.
+	 */
+	irq = spin_lock_irqsave(&text_lock);
+
+	__atomic_store_n(&text_ended, 0, __ATOMIC_RELEASE);
+	text_drawing = 1;
+	repaint_locked();
+
+	spin_unlock_irqrestore(&text_lock, irq);
+
+	/* Succeeded: the console draws on the screen again. */
 	return 0;
 }
 
