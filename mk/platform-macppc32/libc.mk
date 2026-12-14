@@ -120,14 +120,17 @@ $(LIBC_OUT_DIR)/libc.so: $(LIBC_DYNAMIC_OBJS) src/libc/interpose.list
 	$(LD) -m elf32ppc -shared -soname libc.so --hash-style=both -Bsymbolic-functions --export-dynamic-symbol-list=src/libc/interpose.list -z now -z relro -z separate-code -z stack-size=0x100000 $(LIBC_DYNAMIC_OBJS) -o $@
 
 #
-# libm
+# libm, libpthread, libdl, librt and libxnet
 #
-# The mathematical functions are part of the C library: libc.a and libc.so
-# carry them.  libm.a is an empty archive, so that a link that asks for -lm,
-# as programs and packages written for other systems do, is answered by the
-# C library and needs nothing more at run time.  It is made again whenever
-# libc.a is, so that a build directory never keeps an older libm.a.
-$(LIBC_OUT_DIR)/libm.a: $(LIBC_OUT_DIR)/libc.a
+# The mathematical functions, the threads, the dynamic loading, the real-time
+# functions and the sockets are part of the C library: libc.a and libc.so
+# carry them.  These libraries are empty archives, so that a link that asks
+# for -lm, -lpthread, -ldl, -lrt or -lxnet, as the c17 utility accepts and
+# programs and packages written for other systems do, is answered by the C
+# library and needs nothing more at run time.  They are made again whenever
+# libc.a is, so that a build directory never keeps an older one.
+LIBC_EMPTY_ARCHIVES := $(addprefix $(LIBC_OUT_DIR)/,$(LIBC_EMPTY_ARCHIVE_NAMES))
+$(LIBC_EMPTY_ARCHIVES): $(LIBC_OUT_DIR)/libc.a
 	@mkdir -p $(dir $@)
 	@rm -f $@
 	$(AR) rcsD $@
@@ -216,7 +219,7 @@ $(LIBC_OUT_DIR)/ld.so: $(LIBC_OBJ_DIR)/dynamic/src/rtld/entry.o \
 LIBC_ALL_TARGETS := \
 	$(LIBC_OUT_DIR)/libc.a \
 	$(LIBC_OUT_DIR)/libc.so \
-	$(LIBC_OUT_DIR)/libm.a \
+	$(LIBC_EMPTY_ARCHIVES) \
 	$(LIBC_OUT_DIR)/libutil.a \
 	$(LIBC_OUT_DIR)/libutil.so \
 	$(LIBC_OUT_DIR)/ld.so \
