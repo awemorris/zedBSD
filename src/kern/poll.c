@@ -345,9 +345,9 @@ file_poll(
 	access = file_status_flags_get(file) & O_ACCMODE;
 	switch (file->f_inode->i_type) {
 	case INODE_REG:
-		if (access != O_WRONLY)
+		if (file_access_readable(access))
 			result |= events & (POLLIN | POLLRDNORM);
-		if (access != O_RDONLY)
+		if (file_access_writable(access))
 			result |= events & (POLLOUT | POLLWRNORM);
 		break;
 	case INODE_DIR:
@@ -360,9 +360,9 @@ file_poll(
 			break;
 		}
 
-		if (access != O_WRONLY)
+		if (file_access_readable(access))
 			result |= events & (POLLIN | POLLRDNORM);
-		if (access != O_RDONLY)
+		if (file_access_writable(access))
 			result |= events & (POLLOUT | POLLWRNORM);
 		break;
 	default:

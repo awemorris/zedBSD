@@ -1101,7 +1101,7 @@ vmspace_map_region(
 
 	/* A shared mapping of an unwritable file can never become writable. */
 	if ((flags & VM_REGION_SHARED) != 0 && file != NULL &&
-	    ((file_status_flags_get(file) & O_ACCMODE) == O_RDONLY ||
+	    (!file_access_writable(file_status_flags_get(file)) ||
 	     file->f_ops == NULL || file->f_ops->pwrite == NULL))
 		max_prot &= ~HAL_SPACE_WRITE;
 	if ((prot & ~max_prot) != 0)
@@ -1386,7 +1386,7 @@ prepare_region(
 
 	/* A shared mapping of an unwritable file can never become writable. */
 	if ((flags & VM_REGION_SHARED) != 0 && file != NULL &&
-	    ((file_status_flags_get(file) & O_ACCMODE) == O_RDONLY ||
+	    (!file_access_writable(file_status_flags_get(file)) ||
 	    file->f_ops == NULL || file->f_ops->pwrite == NULL))
 		max_prot &= ~HAL_SPACE_WRITE;
 	if ((prot & ~max_prot) != 0)

@@ -503,7 +503,7 @@ vm_object_get_shared_internal(
 	/* Notes whether this handle could serve as the object's writer. */
 	writable = 0;
 	if (!cache_only &&
-	    (file_status_flags_get(file) & O_ACCMODE) != O_RDONLY &&
+	    file_access_writable(file_status_flags_get(file)) &&
 	    file->f_ops != NULL &&
 	    file->f_ops->pwrite != NULL)
 		writable = 1;
@@ -1169,7 +1169,7 @@ object_reference_locked(
 	 *   kept for the life of the object.
 	 */
 	if (!cache_only &&
-	    (file_status_flags_get(file) & O_ACCMODE) != O_RDONLY &&
+	    file_access_writable(file_status_flags_get(file)) &&
 	    file->f_ops != NULL &&
 	    file->f_ops->pwrite != NULL &&
 	    object->write_file == NULL) {

@@ -2814,7 +2814,7 @@ syscall_context_at(
 	 * may chroot meanwhile), which syscall_context_release() gives back;
 	 * the directory is the held file's, which its reference keeps.  The
 	 * copy lives on the caller's stack and is not a dynamically owned
-	 * record (its flags are clear).
+	 * record (it does not carry CWDINFO_DYNAMIC).
 	 */
 	source = process->cwdi;
 	kern_memset(temporary, 0, sizeof(*temporary));
@@ -2828,6 +2828,14 @@ syscall_context_at(
 	spin_unlock_irqrestore(&source->lock, irq);
 
 	temporary->cwd = (*held)->f_path;
+
+	/*
+	 * A directory opened to search is searched without a permission check
+	 * where a walk begins; the walk checks every directory it enters.
+	 */
+	if ((file_status_flags_get(*held) & O_ACCMODE) == O_SEARCH)
+		temporary->flags |= CWDINFO_SEARCH_GRANTED;
+
 	*context = temporary;
 	return 0;
 }
@@ -3542,9 +3550,9 @@ descriptor_link_getattr(
 
 	/* The owner's bits: search always, read and write as opened. */
 	status->st_mode = S_IFLNK | 0100U;
-	if (access == O_RDONLY || access == O_RDWR)
+	if (file_access_readable(access))
 		status->st_mode |= 0400U;
-	if (access == O_WRONLY || access == O_RDWR)
+	if (file_access_writable(access))
 		status->st_mode |= 0200U;
 
 	/* Succeeded: status describes the link. */
@@ -3949,9 +3957,9 @@ sys_mmap_call(
 			access_mode = file_status_flags_get(file) & O_ACCMODE;
 			if (!shared ||
 			    (args[2] & PROT_EXEC) != 0 ||
-			    access_mode == O_WRONLY ||
+			    !file_access_readable(access_mode) ||
 			    ((args[2] & PROT_WRITE) != 0 &&
-			     access_mode == O_RDONLY)) {
+			     !file_access_writable(access_mode))) {
 				(void)file_close(file);
 				return -EACCES;
 			}
@@ -4011,14 +4019,14 @@ sys_mmap_call(
 
 		if (file->f_inode == NULL ||
 		    file->f_inode->i_type != INODE_REG ||
-		    (file_status_flags_get(file) & O_ACCMODE) == O_WRONLY) {
+		    !file_access_readable(file_status_flags_get(file))) {
 			(void)file_close(file);
 			return -EACCES;
 		}
 
 		/* Refuses a shared writable mapping of a handle that cannot write back. */
 		if (shared && (args[2] & PROT_WRITE) != 0 &&
-		    ((file_status_flags_get(file) & O_ACCMODE) == O_RDONLY ||
+		    (!file_access_writable(file_status_flags_get(file)) ||
 		     file->f_ops == NULL || file->f_ops->pwrite == NULL)) {
 			(void)file_close(file);
 			return -EACCES;
@@ -5596,7 +5604,7 @@ sys_truncate_call(
 		file = filedesc_get_ref(process->fd, (int)args[0]);
 		if (file == NULL)
 			return -EBADF;
-		if ((file_status_flags_get(file) & O_ACCMODE) == O_RDONLY) {
+		if (!file_access_writable(file_status_flags_get(file))) {
 			(void)file_close(file);
 			return -EINVAL;
 		}
@@ -8769,7 +8777,7 @@ sys_sigreturn_call(
 {
 	intptr_t restored;
 	struct thread_signal_level *level;
-	ucontext_t context;
+	struct uapi_ucontext context;
 	sigset_t restored_mask;
 	uint32_t restart_number;
 	uintptr_t restart_args[HAL_SYSCALL_ARGS];
@@ -8808,6 +8816,12 @@ sys_sigreturn_call(
 	restored_mask = context.uc_sigmask & SIGNAL_VALID_MASK &
 	    ~POLL_SIGNAL_BIT(SIGKILL) & ~POLL_SIGNAL_BIT(SIGSTOP);
 	context.uc_sigmask = level->saved_ucontext.uc_sigmask;
+
+	/*
+	 * The alternate stack is changed by sigaltstack(), never by handing a
+	 * context back, so what the program wrote there is not looked at.
+	 */
+	context.uc_stack = level->saved_ucontext.uc_stack;
 	if (kern_memcmp(&context, &level->saved_ucontext, sizeof(context)) != 0)
 		return -EINVAL;
 

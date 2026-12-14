@@ -10605,7 +10605,7 @@ fat_close_file(
 	if (state != NULL) {
 		/* Only a writable file of a live inode owes the volume. */
 		status_flags = file_status_flags_get(file);
-		if ((status_flags & O_ACCMODE) != O_RDONLY &&
+		if (file_access_writable(status_flags) &&
 		    file->f_inode != NULL &&
 		    (file->f_inode->i_flags & INODE_DEAD) == 0) {
 			/* Writes out what the file still owed. */
