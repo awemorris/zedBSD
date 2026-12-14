@@ -265,6 +265,8 @@ drv_uart_cdns_divisors(
 	uint64_t denominator;
 	uint64_t candidate;
 	uint64_t speed;
+	uint64_t product;
+	uint64_t best_product;
 	uint64_t error;
 	uint64_t best_error;
 	uint32_t best_generator;
@@ -284,6 +286,7 @@ drv_uart_cdns_divisors(
 	/* Tries each divider and keeps the pair whose speed is nearest. */
 	found = 0;
 	best_error = 0;
+	best_product = 1;
 	best_generator = 0;
 	best_divider = 0;
 	for (trial = UART_LINE_CDNS_DIVIDER_MIN;
@@ -297,18 +300,25 @@ drv_uart_cdns_divisors(
 		if (candidate < 1ULL || candidate > UART_LINE_DIVISOR_MAX)
 			continue;
 
-		/* Measures how far the pair's speed is from the one asked for. */
-		speed = drv_uart_cdns_baud(clock_hz, (uint32_t)candidate, trial);
-		if (speed > baud) {
-			error = speed - baud;
+		/*
+		 * Measures how far the pair's speed is from the one asked for as
+		 * the clock's distance from the speed times the divisor product.
+		 * The speed's error is that distance over the product, so two
+		 * pairs are compared by cross multiplication, without a division
+		 * that would round the speeds.
+		 */
+		product = candidate * (trial + 1ULL);
+		if ((uint64_t)clock_hz > (uint64_t)baud * product) {
+			error = (uint64_t)clock_hz - (uint64_t)baud * product;
 		} else {
-			error = (uint64_t)baud - speed;
+			error = (uint64_t)baud * product - (uint64_t)clock_hz;
 		}
 
 		/* Keeps the pair nearest so far; the smaller divider wins a tie. */
-		if (!found || error < best_error) {
+		if (!found || error * best_product < best_error * product) {
 			found = 1;
 			best_error = error;
+			best_product = product;
 			best_generator = (uint32_t)candidate;
 			best_divider = trial;
 		}
