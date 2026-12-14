@@ -1385,6 +1385,28 @@ test_operand_edges(void)
 	expect_if_error(PP_STD_C23, "0b11111111111111111111111111111111111111111111111111111111111111111");
 	expect_if_error(PP_STD_C23, "0b10000000000000000000000000000000000000000000000000000000000000000");
 
+	/* Each binary constant is warned about before C23 under -pedantic, and a constant of another base is not. */
+	run_pedantic(PP_STD_C17, "#if 0b101 == 0b11 + 2\nY\n#endif\n", &result);
+	expect_text(&result, "Y", 0, 2);
+	run_pedantic(PP_STD_C17, "#if 5 == 5 && 0x5 == 5 && 05 == 5\nY\n#endif\n", &result);
+	expect_text(&result, "Y", 0, 0);
+
+	/* A number refused for its digits has no value, so the test around it cannot come out true. */
+	expect_if_error(PP_STD_C23, "0x'1 == 0");
+	expect_if_error(PP_STD_C23, "0b2 == 0");
+	expect_if_error(PP_STD_C23, "0b102 == 0");
+	expect_if_error(PP_STD_C23, "!__has_include()");
+	expect_if_error(PP_STD_C23, "!__has_include(1)");
+
+	/* The error of a number with separators names the number as it is without them. */
+	run_standard(PP_STD_C23, "#if 1'000'000'000'000'000'000'000\nT\n#endif\n", &result);
+	CHECK_U64(result.errors, 1);
+	CHECK(strstr(result.diagnostics, "\"1000000000000000000000\" is too large") != NULL);
+
+	/* Only the token right after "__has_include (" is read as a header name: the tokens after it are not. */
+	expect_if(PP_STD_C23, "!__has_include(<no_such.h>) && 1 < 2 > 0", 1);
+	expect_if(PP_STD_C23, "!__has_include(\"no_such.h\") && (1 < 2 > 0)", 1);
+
 	/* A quote followed by a universal character name is a separator; one followed by a backslash that is no name is not. */
 	run_standard(PP_STD_C23, "1'\\u00e9", &result);
 	expect_text(&result, "1'\\u00e9", 0, 0);
