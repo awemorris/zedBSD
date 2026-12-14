@@ -43,7 +43,7 @@ and
 .B m
 have no effect.
 A file that is created gets the permission bits 0666 modified by the process's umask.
-The new stream is fully buffered.
+The new stream is fully buffered, except that a stream that can be written and whose descriptor refers to a terminal is line buffered.
 .PP
 .B fdopen
 creates a stream for the open descriptor
@@ -72,6 +72,8 @@ for
 .BR a ,
 and does not read the current offset of the descriptor: the position of the stream starts at 0.
 Closing the stream closes the descriptor.
+The buffering is chosen as for
+.BR fopen .
 .PP
 .B freopen
 opens
@@ -85,7 +87,8 @@ does, and then replaces the stream
 with the result: the old stream is flushed and closed and
 .I stream
 refers to the new file.
-The new file is opened before the old descriptor is closed, so the stream may have a different descriptor number afterwards.
+The stream keeps the descriptor number it had, as when stdin, stdout or stderr is reopened, if the old stream had a descriptor; the new file replaces the old one on that number.
+The buffering is that of a new stream, as described above.
 .I path
 must not be a null pointer; changing the mode of an open stream alone is not supported.
 If opening fails, the old stream is closed as well.

@@ -5786,7 +5786,7 @@ fopen(
 {
 	off_t position;
 	FILE *stream;
-	int flags;
+	int flags, saved;
 
 	/* Handles the mode availability. */
 	if (mode == NULL || mode[0] == '\0') {
@@ -5836,6 +5836,16 @@ fopen(
 	if (strchr(mode, '+') != NULL)
 		stream->mode = 3U;
 	stream->buffering_mode = _IOFBF;
+
+	/* Makes a stream that writes to a terminal line buffered (ISO C 7.21.5.3). */
+	if (stream->mode != 1U) {
+		saved = errno;
+
+		/* Handles an interactive device. */
+		if (isatty(flags))
+			stream->buffering_mode = _IOLBF;
+		errno = saved;
+	}
 	stream->ungot_character = EOF;
 	stream->heap_allocated = 1;
 
@@ -5859,6 +5869,7 @@ fdopen(
 	const char *mode)
 {
 	FILE *stream;
+	int saved;
 
 	/* Handles the mode availability. */
 	if (descriptor < 0 || mode == NULL ||
@@ -5880,6 +5891,16 @@ fdopen(
 	if (strchr(mode, '+') != NULL)
 		stream->mode = 3U;
 	stream->buffering_mode = _IOFBF;
+
+	/* Makes a stream that writes to a terminal line buffered (ISO C 7.21.5.3). */
+	if (stream->mode != 1U) {
+		saved = errno;
+
+		/* Handles an interactive device. */
+		if (isatty(descriptor))
+			stream->buffering_mode = _IOLBF;
+		errno = saved;
+	}
 	stream->ungot_character = EOF;
 	stream->heap_allocated = 1;
 	stream_register(stream);
@@ -6945,6 +6966,7 @@ freopen(
 {
 	FILE *replacement;
 	unsigned allocated;
+	int oldfd, newfd, saved;
 
 	/* Handles the stream availability. */
 	if (stream == NULL) {
@@ -6962,18 +6984,43 @@ freopen(
 		/* Reports that no result is available. */
 		return NULL;
 	}
+	(void)fflush(stream);
+
+	/*
+	 * Keeps the descriptor number of the stream, as POSIX asks: the new
+	 * file is moved onto the old number, which replaces and closes the
+	 * old file in one step, so that a freopen of stdin, stdout or stderr
+	 * leaves 0, 1 and 2 in use and later descriptors do not take them.
+	 */
+	if (stream->cookie_close == NULL) {
+		oldfd = stream_fd(stream);
+		newfd = stream_fd(replacement);
+
+		/* Handles a stream that has a descriptor. */
+		if (oldfd >= 0 && newfd >= 0 && newfd != oldfd) {
+			/* Handles a failed dup2 operation. */
+			if (dup2(newfd, oldfd) < 0) {
+				saved = errno;
+				(void)fclose(replacement);
+				(void)fclose(stream);
+				errno = saved;
+
+				/* Reports that no result is available. */
+				return NULL;
+			}
+			(void)close(newfd);
+			replacement->context = (void *)(intptr_t)(oldfd + 1);
+		}
+	}
 	allocated = stream->heap_allocated;
 	stream_registry_acquire();
 	stream_unregister_locked(stream);
 	stream_unregister_locked(replacement);
 	stream_registry_release();
-	(void)fflush(stream);
 
 	/* Handles the cookie close availability. */
 	if (stream->cookie_close != NULL)
 		(void)stream->cookie_close(stream->context);
-	else
-		(void)close(stream_fd(stream));
 
 	/* Handles the stream condition. */
 	if (stream->buffer_owned)
