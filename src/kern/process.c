@@ -3307,6 +3307,9 @@ process_trace_exit(
 		if (child == NULL)
 			break;
 
+		/* Drops the attach's SIGSTOP before the resume could take it. */
+		process_trace_drop_attach_stop(child);
+
 		/* Resumes it when it was stopped for this tracer. */
 		(void)process_continue(child, 0);
 		process_release(child);
@@ -3686,6 +3689,7 @@ process_trace_attach(
 	struct process *process,
 	struct process *tracer)
 {
+	unsigned long process_irq;
 	unsigned long tree_irq;
 	int error;
 
@@ -3710,6 +3714,11 @@ process_trace_attach(
 		process->trace_stop_kind = PTRACE_STOP_SIGNAL;
 		process->trace_thread = 0;
 		trace_reparent_locked(process, tracer);
+
+		/* The SIGSTOP the caller sends next is not taken yet. */
+		process_irq = spin_lock_irqsave(&process->lock);
+		process->trace_attach_stop = 1;
+		spin_unlock_irqrestore(&process->lock, process_irq);
 		error = 0;
 	}
 
@@ -3757,6 +3766,31 @@ process_trace_detach(
 
 	/* Reports the outcome. */
 	return error;
+}
+
+/*
+ * Drops the SIGSTOP an attach sent when it is still pending.
+ */
+void
+process_trace_drop_attach_stop(
+	struct process *process)
+{
+	unsigned long process_irq;
+	unsigned pending;
+
+	/* Ignores a missing process or the kernel process. */
+	if (process == NULL || process == &process0)
+		return;
+
+	process_irq = spin_lock_irqsave(&process->lock);
+	pending = process->trace_attach_stop;
+	process->trace_attach_stop = 0;
+	spin_unlock_irqrestore(&process->lock, process_irq);
+
+	/* The discard runs outside the locks, as its timer completions do. */
+	if (pending)
+		signal_discard_process(process,
+		    (sigset_t)1 << ((unsigned)SIGSTOP - 1U));
 }
 
 /*

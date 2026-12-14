@@ -899,8 +899,10 @@ kern_ptrace(
 		     thread = thread->proc_next)
 			(void)hal_task_set_single_step(thread->task, 0);
 		error = process_trace_detach(process, caller);
-		if (error == 0)
+		if (error == 0) {
+			process_trace_drop_attach_stop(process);
 			(void)process_continue(process, 0);
+		}
 		break;
 
 	case PT_CONTINUE:

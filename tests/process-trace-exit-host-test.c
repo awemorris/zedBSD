@@ -19,7 +19,8 @@
  * It checks that a process traced by a tracer that exits is let go: it is no
  * longer traced, its single-stepping is off, and it is a child of the parent
  * it was taken from, running again when the tracer had stopped it.  Where
- * that parent is gone, or the process is a zombie, init takes it.  A parent
+ * that parent is gone, or the process is a zombie, init takes it.  The SIGSTOP
+ * an attach sent, when it is still pending, is dropped before the resume.  A parent
  * that exits is forgotten as the parent a traced process goes back to.
  *
  * It does not include the C library of the host: the kernel's own headers
@@ -175,6 +176,23 @@ void sched_interrupt(struct thread *thread) { (void)thread; }
 void sandbox_free(struct sandbox *sandbox) { (void)sandbox; }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
+
+#define STOP_SET ((sigset_t)1 << ((unsigned)SIGSTOP - 1U))
+
+/* The discard of the attach's SIGSTOP, with the resumes made before it. */
+static unsigned discard_count;
+static struct process *discard_process;
+static sigset_t discard_set;
+static unsigned discard_woken;
+
+void
+signal_discard_process(struct process *process, sigset_t set)
+{
+	discard_count++;
+	discard_process = process;
+	discard_set = set;
+	discard_woken = woken_count;
+}
 int signal_send_process_info(struct process *process, int signo,
     const struct signal_info *info)
 { (void)process; (void)signo; (void)info; return 0; }
@@ -313,6 +331,10 @@ world_init(void)
 	woken_count = 0;
 	woken_thread = NULL;
 	child_wake_count = 0;
+	discard_count = 0;
+	discard_process = NULL;
+	discard_set = 0;
+	discard_woken = 0;
 }
 
 /* The tracer takes the tracee and stops it, as a tracer's attach does. */
@@ -461,6 +483,79 @@ test_original_parent_exit(void)
 	CHECK(tracee_fx.process.parent == &tracer_fx.process);
 }
 
+/* The tracer ends while the attach's SIGSTOP is still pending: it is dropped before the resume. */
+static void
+test_tracer_exit_attach_stop_pending(void)
+{
+	world_init();
+	attach_and_stop();
+	tracee_fx.process.trace_stop_kind = PTRACE_STOP_EXEC;
+	CHECK(tracee_fx.process.trace_attach_stop == 1);
+	run_exit(&tracer_fx);
+	check_let_go();
+	CHECK(discard_count == 1);
+	CHECK(discard_process == &tracee_fx.process);
+	CHECK(discard_set == STOP_SET);
+	CHECK(discard_woken == 0);
+	CHECK(tracee_fx.process.trace_attach_stop == 0);
+}
+
+/* The attach's SIGSTOP was taken: nothing is dropped. */
+static void
+test_tracer_exit_attach_stop_taken(void)
+{
+	world_init();
+	attach_and_stop();
+	tracee_fx.process.trace_attach_stop = 0;
+	run_exit(&tracer_fx);
+	CHECK(discard_count == 0);
+	check_let_go();
+}
+
+/* A detach drops the pending SIGSTOP too, once. */
+static void
+test_detach_attach_stop_pending(void)
+{
+	world_init();
+	attach_and_stop();
+	CHECK(tracee_fx.process.trace_attach_stop == 1);
+	CHECK(process_trace_detach(&tracee_fx.process,
+	    &tracer_fx.process) == 0);
+	process_trace_drop_attach_stop(&tracee_fx.process);
+	CHECK(discard_count == 1);
+	CHECK(discard_process == &tracee_fx.process);
+	CHECK(discard_set == STOP_SET);
+	CHECK(tracee_fx.process.trace_attach_stop == 0);
+
+	/* A second drop has nothing to drop. */
+	process_trace_drop_attach_stop(&tracee_fx.process);
+	CHECK(discard_count == 1);
+}
+
+/* A process that traces itself was sent no SIGSTOP, so none is dropped. */
+static void
+test_traceme_no_attach_stop(void)
+{
+	world_init();
+	tracee_fx.process.parent = NULL;
+	tracee_fx.process.sibling = NULL;
+	shell_fx.process.children = &other_fx.process;
+	other_fx.process.sibling = &tracer_fx.process;
+	tracer_fx.process.sibling = NULL;
+	fixture_adopt(&tracer_fx.process, &tracee_fx.process);
+	current_thread = &tracee_fx.thread;
+	CHECK(process_trace_self() == 0);
+	current_thread = NULL;
+	CHECK(tracee_fx.process.trace_attach_stop == 0);
+	tracee_fx.process.state = PROCESS_STOPPED;
+	tracee_fx.process.stop_requested = 1;
+	tracee_fx.process.trace_stopped = 1;
+	tracee_fx.thread.state = THREAD_SLEEPING;
+	run_exit(&tracer_fx);
+	CHECK(!tracee_fx.process.traced);
+	CHECK(discard_count == 0);
+}
+
 int
 main(void)
 {
@@ -469,6 +564,10 @@ main(void)
 	test_tracer_exit_zombie_tracee();
 	test_parent_exit_traceme();
 	test_original_parent_exit();
+	test_tracer_exit_attach_stop_pending();
+	test_tracer_exit_attach_stop_taken();
+	test_detach_attach_stop_pending();
+	test_traceme_no_attach_stop();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;
 }
