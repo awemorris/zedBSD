@@ -36,6 +36,7 @@
 #include "mt792x-caps.h"
 #include "mt792x-devices.h"
 #include "mt792x-fwfile.h"
+#include "mt792x-publish.h"
 #include "mt792x-mcu.h"
 #include "mt792x-report.h"
 #include "mt792x-ring.h"
@@ -338,6 +339,8 @@ struct mt792x_controller {
 	uint8_t station_attached;
 	uint8_t detaching;
 	uint8_t reserved_publish;
+	/* The claim the publication thread holds on the adapter; see mt792x-publish.h. */
+	struct mt792x_publish_state publish;
 	/* The MCU notice causes the poll acknowledged, and when it last logged one. */
 	unsigned mcu_notices;
 	uint64_t mcu_notice_log_ticks;
