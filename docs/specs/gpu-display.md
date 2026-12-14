@@ -502,13 +502,14 @@ See [the device interface](gpu-interface.md) for the general rules.
   cancels the return, so handing the display from one client to the next does
   not show the console. `KERN_SYSTEM_SHOW_CONSOLE` asks for the return at once
   when no lease is held. If a device cannot say (it has no such operation, as
-  every display driver lacks it except xe, the i915 boot framebuffer display on
-  Gen9 and the nvrtx display that runs on the firmware's framebuffer; one device
+  the i915 display on Gen12 and in its capture build still lack it; one device
   without the operation keeps the console off the display whichever other device
   would answer), is busy or not showing the boot screen, the console stays
   off the display, and the kernel logs the reason once per boot. A device that
   draws the console itself, or never shows the boot framebuffer again, answers
-  that the boot framebuffer is not its own. The text console's own restart is
+  that the boot framebuffer is not its own (venus; ghci too when the boot
+  framebuffer is outside its BARs, and it answers busy when it is inside them).
+  The text console's own restart is
   needed too: the PC console and the framebuffer text console of arm64, riscv64
   and mac99 map the boot framebuffer again for it. The boot's splash
   and logo and `/dev/graphics` do not come back. The console never comes back on a

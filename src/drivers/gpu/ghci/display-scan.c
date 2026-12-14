@@ -58,7 +58,11 @@
  * A boot display the firmware left running keeps being scanned until the
  * driver's own first command takes it over; its framebuffer then goes
  * back to the allocator, unless something of the kernel may still draw to
- * it.  While the boot image is kept, the detach shows it again.
+ * it.  While the boot image is kept, the detach shows it again.  The text
+ * console draws on that image only when the platform's boot framebuffer
+ * lies in one of the device's BARs; the console is then told it leaves the
+ * display, which is final.  A device the console never drew on does not
+ * end the console, so the display of another device can bring it back.
  */
 
 #include <stddef.h>
@@ -759,6 +763,40 @@ ghci_scan_largest_mode(
 
 	/* Succeeded: the largest mode. */
 	return largest;
+}
+
+/*
+ * Tells whether the boot framebuffer the platform handed over lies in one
+ * of the device's BARs, which is the only place the text console drew on
+ * its memory.
+ *
+ * Returns 1 when it does, 0 when the platform handed over none or it lies
+ * elsewhere.  The BARs do not change once the bus glue found them, so no
+ * lock is needed.
+ */
+int
+ghci_scan_boot_in_bars(
+	const struct ghci_device *device)
+{
+	struct kern_boot_framebuffer boot;
+	unsigned index;
+	int found;
+	int within;
+
+	/* The platform's boot framebuffer, when it handed one over. */
+	found = drv_gpu_boot_framebuffer(&boot);
+	if (found != 0)
+		return 0;
+
+	/* Each BAR of the device. */
+	for (index = 0U; index < device->bar_count; index++) {
+		within = drv_gpu_console_within(&boot, device->bars[index].physical, device->bars[index].bytes);
+		if (within != 0)
+			return 1;
+	}
+
+	/* Succeeded: the boot framebuffer is in none of them. */
+	return 0;
 }
 
 /*
@@ -3255,7 +3293,12 @@ scan_flush(
  * back once it did (0), the device is still here, and no flip of the boot
  * image is placed or shown; otherwise the image is kept as it was.  A read
  * of a register first lets every write the console posted to the device
- * reach it before the memory goes.  Called with no lock held.
+ * reach it before the memory goes.  When the platform's boot framebuffer
+ * is not in the device's BARs the console never drew on the device's
+ * memory, so it is not told anything (the end is final, and would keep the
+ * display of the machine's other GPU from showing the console again) and
+ * the boot image goes back as after a successful end.  Called with no lock
+ * held.
  */
 static void
 boot_end(
@@ -3265,6 +3308,7 @@ boot_end(
 	struct ghci_display *display;
 	unsigned count;
 	unsigned index;
+	int in_bars;
 	int release;
 	int error;
 
@@ -3276,11 +3320,18 @@ boot_end(
 		ranges[index].bytes = device->bars[index].bytes;
 	}
 
+	/* The console drew on the device's memory only when the boot framebuffer is in one of its BARs. */
+	in_bars = ghci_scan_boot_in_bars(device);
+
 	/* The console stops drawing on the display and removes what it maps of it. */
-	error = kern_text_end(ranges, count);
-	if (error != 0) {
-		kern_logf("ghci: %s: boot framebuffer kept: the console cannot leave it (%d)\n", device->name, error);
-		return;
+	if (in_bars) {
+		error = kern_text_end(ranges, count);
+		if (error != 0) {
+			kern_logf("ghci: %s: boot framebuffer kept: the console cannot leave it (%d)\n", device->name, error);
+			return;
+		}
+	} else {
+		kern_logf("ghci: %s: the console never drew on the boot display; it is left on its own display\n", device->name);
 	}
 
 	mutex_lock(&device->lock);

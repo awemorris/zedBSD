@@ -147,6 +147,7 @@ static int display_events(void *device, void *session, uint64_t *sequence);
 static int display_power(void *device, void *session, const struct gpu_display_power *request);
 static int display_refresh_boundary(void *device, void *session, struct gpu_display_refresh *request);
 static int display_edid(void *device, void *session, struct gpu_display_edid *request);
+static int display_console_surface(void *device, struct kern_boot_framebuffer *surface);
 static int display_scanout_disable(struct venus_controller *controller, struct venus_display_output *output);
 static int display_scanout_restore(struct venus_controller *controller, struct venus_display_output *output);
 static int display_refresh(struct venus_controller *controller);
@@ -174,7 +175,9 @@ static int display_status(struct venus_controller *controller, const void *comma
  * virtual display's: the refresh boundaries are the virtual clock's,
  * not the host monitor's.  The virtual display has no cursor plane,
  * so the cursor operations are absent.  Presents wait under the
- * open's admission (no DRV_GPU_DISPLAY_UNGATED).
+ * open's admission (no DRV_GPU_DISPLAY_UNGATED).  The console is drawn
+ * by the worker onto the controller's own scanout, so the console_surface
+ * operation says the boot framebuffer is not this display's.
  */
 const struct drv_gpu_display_ops drv_venus_display_operations = {
 	display_query, display_mode, display_claim,
@@ -185,7 +188,7 @@ const struct drv_gpu_display_ops drv_venus_display_operations = {
 	NULL, NULL,
 	NULL,
 	display_edid,
-	NULL
+	display_console_surface
 };
 
 /* Native sharing is supported only within this Venus controller's resource namespace. */
@@ -764,6 +767,28 @@ display_console_worker(
 
 	/* Succeeded: the kernel thread trampoline will publish exit for the detach owner to reap. */
 	return;
+}
+
+/*
+ * Answers the GPU core's question whether the boot framebuffer is shown
+ * again as it was (the console_surface display operation).
+ *
+ * Always that it is not this display's (ENODEV): while no lease is held the
+ * worker draws the console's snapshot onto this display's own scanout, and
+ * the boot framebuffer is never shown here again, so the core must not wait
+ * for this device to bring the console back (the console_surface contract
+ * names a driver that draws the console itself).
+ */
+static int
+display_console_surface(
+	void *device,
+	struct kern_boot_framebuffer *surface)
+{
+	(void)device;
+	(void)surface;
+
+	/* Reports that the boot framebuffer is not this display's. */
+	return ENODEV;
 }
 
 /* Returns an inventory snapshot without reserving or changing any display. */
