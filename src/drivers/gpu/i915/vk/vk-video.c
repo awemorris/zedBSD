@@ -4782,6 +4782,10 @@ i915_video_encode_run(
 		enc.references[i].frame_num = command->references[i].frame_num;
 		enc.references[i].poc = command->references[i].poc[0];
 		enc.references[i].picture = drv_i915_gfx_memory_va(rv->image->memory, rv->image->offset);
+
+		/* The reference's own 4x down-scaled surface: its slot's region of the scratch binding. */
+		enc.references[i].ds_picture = enc.streamout_buffer + scratch.ds_offset +
+		    (uint64_t)command->references[i].index * scratch.ds_slice_bytes;
 		enc.reference_count++;
 	}
 
