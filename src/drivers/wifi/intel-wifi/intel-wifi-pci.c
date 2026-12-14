@@ -907,6 +907,7 @@ static struct iwifi_pci_controller * iwifi_pci_list_find_device(struct drv_pci_d
 static struct iwifi_pci_controller *iwifi_pci_refresh_claim(unsigned epoch);
 static void iwifi_pci_refresh_release(struct iwifi_pci_controller *controller);
 static int iwifi_pci_refresh_one(struct iwifi_pci_controller *controller);
+static int iwifi_pci_identify(struct iwifi_pci_controller *controller);
 static int iwifi_pci_publish(struct iwifi_pci_controller *controller, const uint8_t mac_address[IWIFI_MAC_ADDRESS_SIZE]);
 static void iwifi_pci_scan_profile(struct wlan_scan_profile *profile);
 static int iwifi_pci_partial_discard(struct iwifi_pci_controller *controller);
@@ -1076,7 +1077,13 @@ static int iwifi_radio_restart(void *context);
  * The PCI identities the driver binds, one entry for each adapter of the
  * device table.  The entries are written out by hand because a PCI driver
  * names its identities in a constant initializer; the table row stays the
- * authority, and the probe asks it again before it binds.
+ * authority, and the probe asks it again before it binds.  The device
+ * numbers of the rows that choose a board variant take any subsystem here:
+ * the row decides which subsystems it takes.
+ *
+ * Value(s) referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/drv.c (iwl_hw_card_ids, the
+ * device numbers).
  */
 static const struct drv_pci_id iwifi_pci_ids[] = {
 	{
@@ -1090,6 +1097,102 @@ static const struct drv_pci_id iwifi_pci_ids[] = {
 	{
 		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
 		.device = INTEL_WIFI_PCI_DEVICE_ID_8265,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0xa840U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0x7740U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0x4d40U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0x272bU,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0xe440U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0xe340U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0xd340U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0x6e70U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0xd240U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0x9327U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0x7e40U,
+		.subvendor = DRV_PCI_ANY_ID,
+		.subdevice = DRV_PCI_ANY_ID,
+		.class_code = IWIFI_PCI_CLASS,
+		.class_mask = IWIFI_PCI_CLASS_MASK,
+	},
+	{
+		.vendor = INTEL_WIFI_PCI_VENDOR_ID,
+		.device = 0x2729U,
 		.subvendor = DRV_PCI_ANY_ID,
 		.subdevice = DRV_PCI_ANY_ID,
 		.class_code = IWIFI_PCI_CLASS,
@@ -1692,6 +1795,18 @@ iwifi_pci_profile(
 			profile->init_done_settle_us = IWIFI_8000_INIT_DONE_SETTLE_US;
 	}
 
+	/*
+	 * A row that chooses its board variant gives its family, register
+	 * set and station-address base; the radio stays open until the
+	 * refresh has read it and bound the variant's radio.
+	 */
+	if (controller->model->chooses_variant != 0U) {
+		profile->family = controller->model->family;
+		profile->rf_type = INTEL_WIFI_ANY;
+		profile->register_set = controller->model->register_set;
+		profile->mac_address_csr = controller->model->mac_address_csr;
+	}
+
 	/* Succeeded. */
 	return 0;
 }
@@ -2102,6 +2217,122 @@ iwifi_pci_refresh_release(
 	spin_unlock_irqrestore(&iwifi_registry_lock, enabled);
 }
 
+/*
+ * Reads the identity of a powered device whose row chooses a board variant,
+ * logs it, and binds the variant and its radio to the controller.
+ *
+ * The caller holds the lifecycle lock and has powered the MAC.  A board no
+ * variant takes gets a second log line and ENODEV, so that the caller stops
+ * the device and publishes no station.
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_pci_gen1_2_probe: the order of the identity reads and of the firmware
+ * name choice).
+ */
+static int
+iwifi_pci_identify(
+	struct iwifi_pci_controller *controller)
+{
+	char prefix[INTEL_WIFI_DEVICE_FIRMWARE_NAME_MAX];
+	struct intel_wifi_mmio_identity identity;
+	const struct intel_wifi_variant *variant;
+	struct drv_pci_address address;
+	const char *resource;
+	const char *variant_name;
+	uint16_t radio_type;
+	uint16_t vendor;
+	uint16_t product;
+	uint16_t subvendor;
+	uint16_t subproduct;
+	uint8_t revision;
+	uint8_t mac_step;
+	int error;
+
+	/* Reads the identity words under a wake hold. */
+	error = drv_intel_wifi_mmio_read_identity(&controller->mmio,
+						  &identity);
+	if (error != INTEL_WIFI_MMIO_OK)
+		return error;
+
+	/* Normalises the MAC step and names the firmware Linux would look for. */
+	mac_step = drv_intel_wifi_device_mac_step(identity.hardware_revision,
+						  identity.cnv_id);
+	error = drv_intel_wifi_device_firmware_prefix(
+		identity.hardware_revision, mac_step, identity.radio_identity,
+		prefix, sizeof(prefix));
+	if (error != 0) {
+		prefix[0] = '-';
+		prefix[1] = '\0';
+	}
+
+	/*
+	 * Looks the board up.  A radio type of zero is a radio that did not
+	 * answer, so no variant takes it.
+	 */
+	variant = NULL;
+	radio_type = drv_intel_wifi_device_radio_type(identity.radio_identity);
+	if (radio_type != 0U) {
+		variant = drv_intel_wifi_variant_find(
+			controller->model, identity.hardware_revision,
+			identity.cnv_id, identity.radio_identity);
+	}
+
+	/* Names the Sc resource wait; the other families have none. */
+	resource = "-";
+	if (controller->model->family == INTEL_WIFI_FAMILY_SC) {
+		resource = "0";
+		if (identity.resource_ready != 0U)
+			resource = "1";
+	}
+	variant_name = "none";
+	if (variant != NULL)
+		variant_name = variant->name;
+
+	/* Reads the PCI identity the log names the board by. */
+	drv_pci_device_address(controller->device, &address);
+	vendor = drv_pci_device_vendor(controller->device);
+	product = drv_pci_device_product(controller->device);
+	subvendor = drv_pci_device_subvendor(controller->device);
+	subproduct = drv_pci_device_subproduct(controller->device);
+	revision = drv_pci_device_revision(controller->device);
+
+	/* Logs the identity, whether or not a variant was found. */
+	kern_logf("intel-wifi: %02x:%02x.%x id %04x:%04x sub %04x:%04x "
+		   "rev %02x hw_rev %08x rf_id %08x cnv %08x crf %08x "
+		   "wfpm %08x resource %s firmware %s variant %s\n",
+		   (unsigned)address.bus, (unsigned)address.device,
+		   (unsigned)address.function, (unsigned)vendor,
+		   (unsigned)product, (unsigned)subvendor,
+		   (unsigned)subproduct, (unsigned)revision,
+		   (unsigned)identity.hardware_revision,
+		   (unsigned)identity.radio_identity,
+		   (unsigned)identity.cnv_id, (unsigned)identity.crf_id,
+		   (unsigned)identity.wfpm_id, resource, prefix, variant_name);
+
+	/* Refuses a board no variant takes; the station is not published. */
+	if (variant == NULL) {
+		kern_logf("intel-wifi: %02x:%02x.%x no firmware variant for "
+			   "this board; not attached\n",
+			   (unsigned)address.bus, (unsigned)address.device,
+			   (unsigned)address.function);
+		return ENODEV;
+	}
+
+	/* Binds the variant's radio to the MMIO profile. */
+	error = drv_intel_wifi_mmio_bind_radio(&controller->mmio,
+					       variant->rf_type);
+	if (error != INTEL_WIFI_MMIO_OK)
+		return EIO;
+
+	/* Remembers the variant and the identity the boot paths use. */
+	controller->variant = variant;
+	controller->identity = identity;
+
+	/* Succeeded: the controller knows its board variant. */
+	return 0;
+}
+
 /* Reads identity under NIC ownership, stops again, then publishes once. */
 static int
 iwifi_pci_refresh_one(
@@ -2141,6 +2372,12 @@ iwifi_pci_refresh_one(
 		error = drv_intel_wifi_mmio_sw_reset(&controller->mmio);
 	if (error == INTEL_WIFI_MMIO_OK)
 		error = drv_intel_wifi_mmio_apm_init(&controller->mmio);
+
+	/* A row that chooses its board variant reads the identity first. */
+	if (error == INTEL_WIFI_MMIO_OK &&
+	    controller->model->chooses_variant != 0U) {
+		error = iwifi_pci_identify(controller);
+	}
 	if (error == INTEL_WIFI_MMIO_OK &&
 	    controller->model->transport == INTEL_WIFI_TRANS_GEN1) {
 		/* The first generation keeps the fused address in the periphery. */
