@@ -11,6 +11,7 @@
 
 #include "syscall.h"
 #include "account-internal.h"
+#include "environment-internal.h"
 #include "src/libc/heap.h"
 #include "src/libc/stdio-internal.h"
 #include "include/libc/sandbox.h"
@@ -70,7 +71,6 @@
 #define KERN_USER_PAGE_SIZE 4096
 #endif
 
-char **environ;
 char *optarg;
 int opterr = 1;
 int optind = 1;
@@ -89,9 +89,6 @@ const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 #define UNAME_OS_RELEASE	"/etc/os-release"
 #define UNAME_OS_RELEASE_SIZE	2048U
 
-#define ENVIRONMENT_MAX 256U
-static char *environment_entries[ENVIRONMENT_MAX + 1U];
-static unsigned char environment_owned[ENVIRONMENT_MAX];
 static unsigned secure_execution;
 extern void __pthread_cancel_point(void) __attribute__((weak));
 extern void __pthread_fork_prepare(void) __attribute__((weak));
@@ -108,8 +105,6 @@ extern void __libc_atomic_fork_prepare(void);
 extern void __libc_atomic_fork_parent(void);
 extern void __libc_atomic_fork_child(void);
 extern void __pthread_initialize_main(void) __attribute__((weak));
-extern void __libc_environment_lock(void) __attribute__((weak));
-extern void __libc_environment_unlock(void) __attribute__((weak));
 #if !defined(KERN_DYNAMIC_LIBC)
 void __rtld_process_fini(void) __attribute__((weak));
 void __rtld_startup_init(void) __attribute__((weak));
@@ -161,12 +156,6 @@ static struct timezone_rule timezone_end = {TZ_RULE_MONTH, 11, 1, 0, 2 * 3600};
 
 static struct heap_allocator user_heap;
 
-static void environment_lock(void);
-static void environment_adopt(void);
-static int environment_name(const char *entry, const char *name);
-static unsigned environment_slot(const char *name, size_t name_length, int *found);
-static void environment_store(unsigned slot, int found, char *entry, unsigned char owned);
-static void environment_unlock(void);
 static intptr_t call(uint32_t number, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5);
 static void cancel_point(void);
 static ssize_t positional_vector_io(int fd, const struct iovec *iov, int count, off_t offset, int writing);
@@ -369,43 +358,6 @@ getopt(
 }
 
 /*
- * Implements the getenv operation.
- *
- * The value is the one in the environment's entry itself, as the other
- * C libraries give it: programs keep a value while they read another
- * variable, or while another thread sets one.  So that a value stays
- * readable for the life of the process, setenv, putenv, unsetenv and
- * clearenv never free a string they replace (a small leak of the strings
- * a program replaces, as in glibc).
- */
-char *
-getenv(
-	const char *name)
-{
-	unsigned i;
-	char *result;
-
-	result = NULL;
-
-	/* Refuses a name that no variable can have. */
-	if (name == NULL || name[0] == '\0' || strchr(name, '=') != NULL)
-		return NULL;
-	environment_lock();
-
-	/* The value of the variable's entry, when there is one. */
-	for (i = 0; environ != NULL && environ[i] != NULL; i++) {
-		if (environment_name(environ[i], name)) {
-			result = strchr(environ[i], '=') + 1;
-			break;
-		}
-	}
-	environment_unlock();
-
-	/* Returns the value, or NULL for a variable not set. */
-	return result;
-}
-
-/*
  * Implements the secure getenv operation.
  */
 char *
@@ -419,191 +371,6 @@ secure_getenv(
 
 	/* Returns the computed result. */
 	return function_result;
-}
-
-/*
- * Implements the setenv operation.
- */
-int
-setenv(
-	const char *name,
-	const char *value,
-	int overwrite)
-{
-	size_t name_length, value_length;
-	char *entry;
-	unsigned slot;
-	int found;
-
-	/* Handles a failed strchr operation. */
-	if (name == NULL || value == NULL || name[0] == '\0' ||
-	    strchr(name, '=') != NULL) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* The entry is NAME=VALUE with its terminator. */
-	name_length = strlen(name);
-	value_length = strlen(value);
-
-	/* Handles the name length condition. */
-	if (name_length > SIZE_MAX - value_length - 2U) {
-		errno = ENOMEM;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* The variable's own slot, or the end of the environment. */
-	environment_lock();
-	slot = environment_slot(name, name_length, &found);
-
-	/* An existing variable is kept unless the caller overwrites it. */
-	if (found && !overwrite) {
-		environment_unlock();
-
-		/* Reports successful completion. */
-		return 0;
-	}
-
-	/* Handles the full environment condition. */
-	if (slot == ENVIRONMENT_MAX) {
-		environment_unlock();
-		errno = ENOSPC;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	entry = malloc(name_length + value_length + 2U);
-
-	/* Handles the entry availability. */
-	if (entry == NULL) {
-		environment_unlock();
-		errno = ENOMEM;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	memcpy(entry, name, name_length);
-	entry[name_length] = '=';
-	memcpy(entry + name_length + 1U, value, value_length + 1U);
-	environment_store(slot, found, entry, 1U);
-	environment_unlock();
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/*
- * Implements the unsetenv operation.
- */
-int
-unsetenv(
-	const char *name)
-{
-	unsigned j;
-	unsigned i;
-
-	/* Handles a failed strchr operation. */
-	if (name == NULL || name[0] == '\0' || strchr(name, '=') != NULL) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	environment_lock();
-	environment_adopt();
-
-	/* Process each element required by the operation. */
-	for (i = 0; i < ENVIRONMENT_MAX && environ[i] != NULL;) {
-		/* Handles the environment name condition. */
-		if (environment_name(environ[i], name)) {
-			/* The entry leaves the environment; its string stays (getenv's values live on). */
-			for (j = i; j < ENVIRONMENT_MAX; j++) {
-				environ[j] = environ[j + 1U];
-				environment_owned[j] =
-				    j + 1U < ENVIRONMENT_MAX
-					? environment_owned[j + 1U]
-					: 0U;
-			}
-		} else {
-			i++;
-		}
-	}
-	environment_unlock();
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/*
- * Implements the putenv operation.
- */
-int
-putenv(
-	char *entry)
-{
-	char *equal;
-	unsigned slot;
-	int found;
-
-	/* Handles a failed strchr operation. */
-	if (entry == NULL || entry[0] == '\0' ||
-	    (equal = strchr(entry, '=')) == NULL || equal == entry) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	environment_lock();
-	slot = environment_slot(entry, (size_t)(equal - entry), &found);
-
-	/* Handles the full environment condition. */
-	if (slot == ENVIRONMENT_MAX) {
-		environment_unlock();
-		errno = ENOSPC;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* The caller's string itself becomes the entry. */
-	environment_store(slot, found, entry, 0U);
-	environment_unlock();
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/*
- * Implements the clearenv operation.
- */
-int
-clearenv(
-	void)
-{
-	unsigned i;
-
-	environment_lock();
-
-	/*
-	 * The entries leave the environment; their strings stay, so that the
-	 * values getenv gave remain readable.
-	 */
-	for (i = 0; i < ENVIRONMENT_MAX; i++) {
-		environment_entries[i] = NULL;
-		environment_owned[i] = 0;
-	}
-
-	/* libc's own array, empty. */
-	environment_entries[ENVIRONMENT_MAX] = NULL;
-	environ = environment_entries;
-	environment_unlock();
-
-	/* Reports successful completion. */
-	return 0;
 }
 
 /*
@@ -8485,7 +8252,6 @@ __libc_init(
 	uintptr_t *auxiliary;
 	char **environment_end;
 	void *arena;
-	size_t env_count;
 	unsigned auxiliary_count;
 	int terminal;
 	sigset_t wake_signal;
@@ -8528,13 +8294,8 @@ __libc_init(
 	if (argc > 0 && argv != NULL)
 		setprogname(argv[0]);
 
-	/* Process each remaining element. */
-	for (env_count = 0; env_count < ENVIRONMENT_MAX && envp != NULL &&
-			    envp[env_count] != NULL;
-	     env_count++)
-		environment_entries[env_count] = envp[env_count];
-	environment_entries[env_count] = NULL;
-	environ = environment_entries;
+	/* The environment is the kernel's array until a variable is set. */
+	environment_start(envp);
 	stdin->context = (void *)(intptr_t)1;
 	stdout->context = (void *)(intptr_t)2;
 	stderr->context = (void *)(intptr_t)3;
@@ -8579,139 +8340,6 @@ __libc_init(
 	/* Runs the loader's start-up hook, a no-op in a static program. */
 	__rtld_startup_init();
 #endif
-}
-
-/* Supports the environment lock operation. */
-static void
-environment_lock(
-	void)
-{
-	/* Handles the libc environment lock availability. */
-	if (__libc_environment_lock != NULL)
-		__libc_environment_lock();
-}
-
-/*
- * Makes environ libc's own array, with the environment lock held.  A
- * program may assign environ an array of its own (POSIX); its entries are
- * copied, not freed later, and the array itself is left as it is.
- */
-static void
-environment_adopt(
-	void)
-{
-	char **source;
-	unsigned i;
-
-	/* libc's own array needs nothing. */
-	if (environ == environment_entries)
-		return;
-	source = environ;
-
-	/* The program's entries, as far as libc's array holds them. */
-	for (i = 0; source != NULL && i < ENVIRONMENT_MAX && source[i] != NULL;
-	     i++) {
-		environment_entries[i] = source[i];
-		environment_owned[i] = 0U;
-	}
-
-	/* Nothing past the terminator. */
-	for (; i < ENVIRONMENT_MAX; i++) {
-		environment_entries[i] = NULL;
-		environment_owned[i] = 0U;
-	}
-
-	/* The terminator of the full array, and the array itself. */
-	environment_entries[ENVIRONMENT_MAX] = NULL;
-	environ = environment_entries;
-}
-
-/*
- * Finds the slot for the variable NAME of NAME_LENGTH bytes, with the
- * environment lock held: the index of its entry (*found is 1), or the
- * terminator's index where a new entry goes (*found is 0).  Returns
- * ENVIRONMENT_MAX when a new entry has no room.
- */
-static unsigned
-environment_slot(
-	const char *name,
-	size_t name_length,
-	int *found)
-{
-	unsigned i;
-	int same;
-
-	/* libc's own array, and nothing found yet. */
-	environment_adopt();
-	*found = 0;
-
-	/* The entries before the terminator only. */
-	for (i = 0; i < ENVIRONMENT_MAX && environ[i] != NULL; i++) {
-		same = strncmp(environ[i], name, name_length) == 0;
-
-		/* Handles the matching name condition. */
-		if (same && environ[i][name_length] == '=') {
-			*found = 1;
-
-			/* Succeeded: the variable's own entry. */
-			return i;
-		}
-	}
-
-	/* Succeeded: the terminator, or ENVIRONMENT_MAX when full. */
-	return i;
-}
-
-/*
- * Stores ENTRY at SLOT from environment_slot, with the environment lock
- * held.  A replaced entry keeps every other variable; a new one moves the
- * terminator.  OWNED says whether libc allocated ENTRY.
- */
-static void
-environment_store(
-	unsigned slot,
-	int found,
-	char *entry,
-	unsigned char owned)
-{
-	/* A replaced entry's string stays (getenv's values live on). */
-	environ[slot] = entry;
-	environment_owned[slot] = owned;
-
-	/* Handles the new entry condition. */
-	if (!found)
-		environ[slot + 1U] = NULL;
-}
-
-/* Supports the environment name operation. */
-static int
-environment_name(
-	const char *entry,
-	const char *name)
-{
-	int function_result;
-	size_t length;
-
-	/* Handles the entry availability. */
-	if (entry == NULL || name == NULL)
-		return 0;
-	length = strlen(name);
-
-	/* Computes the function result. */
-	function_result = !strncmp(entry, name, length) && entry[length] == '=';
-
-	/* Returns the computed result. */
-	return function_result;
-}
-
-/* Supports the environment unlock operation. */
-static void
-environment_unlock(
-	void)
-{
-	/* Handles the libc environment unlock availability. */
-	if (__libc_environment_unlock != NULL)
-		__libc_environment_unlock();
 }
 
 /* Supports the call operation. */
