@@ -40,6 +40,8 @@ uintptr_t rtld_main(uintptr_t *initial_stack);
 size_t rtld_strlen(const char *);
 int rtld_strcmp(const char *, const char *);
 const char *rtld_list_next(const char **, size_t *);
+size_t rtld_path_join(char *, size_t, const char *, const char *);
+int rtld_expand_search_entry(char *, size_t, const char *, size_t, const char *, size_t, const char *, int);
 void *rtld_memcpy(void *, const void *, size_t);
 void *rtld_memset(void *, int, size_t);
 void rtld_fatal(const char *) __attribute__((noreturn));

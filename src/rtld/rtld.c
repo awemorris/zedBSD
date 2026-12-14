@@ -26,34 +26,42 @@
 #define RTLD_MACHINE EM_386
 #define RTLD_DATA ELFDATA2LSB
 #define RTLD_RELATIVE R_386_RELATIVE
+#define RTLD_PLATFORM "i386"
 #elif defined(HAL_ARCH_X86_64)
 #define RTLD_MACHINE EM_X86_64
 #define RTLD_DATA ELFDATA2LSB
 #define RTLD_RELATIVE R_X86_64_RELATIVE
+#define RTLD_PLATFORM "x86_64"
 #elif defined(HAL_ARCH_ARM64)
 #define RTLD_MACHINE EM_AARCH64
 #define RTLD_DATA ELFDATA2LSB
 #define RTLD_RELATIVE R_AARCH64_RELATIVE
+#define RTLD_PLATFORM "aarch64"
 #elif defined(HAL_ARCH_SPARCV9)
 #define RTLD_MACHINE EM_SPARCV9
 #define RTLD_DATA ELFDATA2MSB
 #define RTLD_RELATIVE R_SPARC_RELATIVE
+#define RTLD_PLATFORM "sparcv9"
 #elif defined(HAL_ARCH_RISCV64)
 #define RTLD_MACHINE EM_RISCV
 #define RTLD_DATA ELFDATA2LSB
 #define RTLD_RELATIVE R_RISCV_RELATIVE
+#define RTLD_PLATFORM "riscv64"
 #elif defined(HAL_ARCH_ARMV7)
 #define RTLD_MACHINE EM_ARM
 #define RTLD_DATA ELFDATA2LSB
 #define RTLD_RELATIVE R_ARM_RELATIVE
+#define RTLD_PLATFORM "armv7"
 #elif defined(HAL_ARCH_PPC32)
 #define RTLD_MACHINE EM_PPC
 #define RTLD_DATA ELFDATA2MSB
 #define RTLD_RELATIVE R_PPC_RELATIVE
+#define RTLD_PLATFORM "powerpc"
 #elif defined(HAL_ARCH_PPC64)
 #define RTLD_MACHINE EM_PPC64
 #define RTLD_DATA ELFDATA2MSB
 #define RTLD_RELATIVE R_PPC64_RELATIVE
+#define RTLD_PLATFORM "powerpc64"
 #else
 #error unsupported runtime-linker architecture
 #endif
@@ -734,6 +742,11 @@ static intptr_t open_search_candidate(const char *directory, size_t directory_le
 static struct rtld_object *find_identity(const struct stat *status);
 static struct rtld_object *new_object(const char *path);
 static void copy_path(char destination[RTLD_PATH_MAX], const char *source);
+static int absolute_path(char out[RTLD_PATH_MAX], const char *path);
+static size_t path_directory(const char *path, char directory[RTLD_PATH_MAX]);
+static int resolve_main_path(const char *execfn);
+static struct rtld_object *new_object_absolute(const char *path);
+static void dependency_fatal(const char *message, const char *name, const struct rtld_object *requester) __attribute__((noreturn));
 static void map_one_segment(struct rtld_object *object, int fd, const Elf_Phdr *program);
 static void object_reserve_span(struct rtld_object *object, uintptr_t low);
 static int segment_prot(uint32_t flags);
@@ -806,6 +819,28 @@ static const char *library_path;
  * absent, empty, or withheld for the same reason as library_path.
  */
 static const char *preload_list;
+
+/*
+ * Whether the program runs with privileges its invoker does not have (the
+ * kernel's AT_SECURE: a setuid or setgid program).
+ *
+ * It is set once, before any object is searched for, and never changes.  A
+ * search entry that names $ORIGIN or a directory relative to the current
+ * one is left out while it is set, because the caller chooses the program's
+ * path and its current directory, and so would choose the code that runs
+ * with the privileges.
+ */
+static int secure_mode;
+
+/*
+ * The path of the main program as an absolute path with its last symbolic
+ * link followed: the directory $ORIGIN means for the program.
+ *
+ * It is written once by resolve_main_path() in rtld_main and is the name of
+ * the main object when it is set.  It is empty when the path could not be
+ * made absolute, and then the main object keeps the name the kernel gave.
+ */
+static char main_path[RTLD_PATH_MAX];
 
 static void relocate_object(struct rtld_object *object);
 static void apply_value(struct rtld_object *object, uintptr_t offset, uint32_t type, uint32_t symbol_index, uintptr_t addend, int is_rela);
@@ -1965,6 +2000,7 @@ rtld_main(
 	 * now: on 32-bit PowerPC even a string's address is a word of the
 	 * loader's own that the bootstrap relocation fills in.
 	 */
+	secure_mode = at_secure != 0;
 	if (at_secure == 0)
 		library_path = find_environment(environment, "LD_LIBRARY_PATH");
 
@@ -2006,9 +2042,12 @@ rtld_main(
 	/*
 	 * dladdr() names the file an address came from, and a program asking
 	 * where its own code lives wants its own path back rather than a
-	 * placeholder.  The kernel passes that path in AT_EXECFN; a program
-	 * started without one keeps the placeholder, which is a name no path
-	 * search can return.
+	 * placeholder.  The kernel passes that path in AT_EXECFN, as the
+	 * program was started: it may be relative to the current directory and
+	 * may be a symbolic link.  $ORIGIN needs the directory the program's
+	 * file is in, so the path is made absolute and its last link is
+	 * followed (resolve_main_path).  A program started without a path
+	 * keeps the placeholder, which is a name no path search can return.
 	 */
 	main_name = "<main>";
 
@@ -2017,8 +2056,13 @@ rtld_main(
 		const char *execfn = (const char *)at_execfn;
 
 		/* Handles the exec file name length condition. */
-		if (execfn[0] != '\0' && rtld_strlen(execfn) < RTLD_PATH_MAX)
+		if (execfn[0] != '\0' && rtld_strlen(execfn) < RTLD_PATH_MAX) {
 			main_name = execfn;
+
+			/* The absolute path, when it can be made. */
+			if (resolve_main_path(execfn) == 0)
+				main_name = main_path;
+		}
 	}
 	main_object = new_object(main_name);
 	interpreter_object = new_object(RTLD_INTERP_PATH);
@@ -3198,7 +3242,7 @@ load_object(
 
 	/* Handles an operation failure. */
 	if (raw_error(fd))
-		rtld_fatal("cannot open dependency");
+		dependency_fatal("cannot open dependency", name, requester);
 
 	/* Maps the file found and its dependencies. */
 	object = load_object_file(fd, path, requester);
@@ -3352,7 +3396,7 @@ load_object_file(
 
 	/* Handles an operation failure. */
 	if (raw_error(result) || status.st_size < (off_t)sizeof(header))
-		rtld_fatal("cannot stat dependency");
+		dependency_fatal("cannot stat dependency", path, requester);
 	existing = find_identity(&status);
 
 	/* Handles the existing availability. */
@@ -3371,7 +3415,7 @@ load_object_file(
 	    header.e_phoff > (Elf_Off)status.st_size ||
 	    header.e_phnum >
 		((Elf_Off)status.st_size - header.e_phoff) / sizeof(Elf_Phdr))
-		rtld_fatal("invalid dependency ELF header");
+		dependency_fatal("invalid dependency ELF header", path, requester);
 
 	/* The program headers, in a mapping of their own when they are many. */
 	phdr = read_program_headers((int)fd,
@@ -3385,7 +3429,7 @@ load_object_file(
 	/* Handles a failed validate file programs operation. */
 	if (validate_file_programs(&header, phdr, status.st_size) != 0)
 		rtld_fatal("invalid shared object program headers");
-	object = new_object(path);
+	object = new_object_absolute(path);
 	object->loader_parent = requester;
 	object->type = ET_DYN;
 	object->device = status.st_dev;
@@ -3501,7 +3545,15 @@ open_dependency(
 	return fd;
 }
 
-/* Supports the open search list operation. */
+/*
+ * Opens a name in the directories of a search list.
+ *
+ * Each entry of the colon-separated list is expanded (rtld_expand_search_entry:
+ * $ORIGIN, $LIB, $PLATFORM) and then opened as a directory, relative to the
+ * current directory when it is relative.  The origin is the directory of the
+ * owner of the list; a list that has no owner (LD_LIBRARY_PATH) has none.  An
+ * entry that cannot be expanded is left out, never opened as it is written.
+ */
 static intptr_t
 open_search_list(
 	const char *list,
@@ -3510,92 +3562,62 @@ open_search_list(
 	size_t name_length,
 	char path[RTLD_PATH_MAX])
 {
-	const char *slash;
-	const char *cursor;
-	size_t origin_length, suffix_length;
 	const char *end;
-	char directory[RTLD_PATH_MAX];
-	size_t length;
-	intptr_t fd;
 	const char *component;
+	const char *origin_text;
+	char directory[RTLD_PATH_MAX];
+	char origin[RTLD_PATH_MAX];
+	size_t origin_length;
+	int length;
+	intptr_t fd;
 
 	/* Handles the list availability. */
 	if (list == NULL)
 		return -1;
 
-	/* Continue until the operation reaches a terminal state. */
+	/* The directory of the owner, when its path says where it is. */
+	origin_text = NULL;
+	origin_length = 0;
+	if (owner != NULL && owner->path[0] == '/') {
+		origin_length = path_directory(owner->path, origin);
+
+		/* A path with a directory to name. */
+		if (origin_length != 0)
+			origin_text = origin;
+	}
+
+	/* Tries each entry in order. */
 	component = list;
 	for (;;) {
 		end = component;
 		fd = -1;
 
-		/* Continue while the operation condition remains true. */
+		/* Finds the end of the entry. */
 		while (*end != '\0' && *end != ':')
 			end++;
-		length = (size_t)(end - component);
 
-		/* Checks the current data length. */
-		if (length != 0 && component[0] == '/') {
-			/* Checks the current data length. */
-			if (length < sizeof(directory)) {
-				rtld_memcpy(directory, component, length);
-				directory[length] = '\0';
-				fd = open_search_candidate(
-				    directory, length, name, name_length, path);
-			}
-		} else if (length >= 7U && component[0] == '$' &&
-			   component[1] == 'O' && component[2] == 'R' &&
-			   component[3] == 'I' && component[4] == 'G' &&
-			   component[5] == 'I' && component[6] == 'N' &&
-			   (length == 7U || component[7] == '/') &&
-			   owner != NULL && owner->path[0] == '/') {
-			slash = owner->path;
-
-			suffix_length = length - 7U;
-
-			/* Process each element required by the operation. */
-			for (cursor = owner->path; *cursor != '\0'; cursor++) {
-				/* Checks the current cursor position. */
-				if (*cursor == '/')
-					slash = cursor;
-			}
-			origin_length = (size_t)(slash - owner->path);
-
-			/* Handles the origin length condition. */
-			if (origin_length == 0)
-				origin_length = 1;
-
-			/* Both parts fit, a long suffix too (it cannot wrap the sum). */
-			if (suffix_length < sizeof(directory) &&
-			    origin_length <=
-			    sizeof(directory) - suffix_length - 1U) {
-				rtld_memcpy(directory, owner->path,
-					    origin_length);
-
-				/* Handles the suffix length condition. */
-				if (suffix_length != 0) {
-					rtld_memcpy(directory + origin_length,
-						    component + 7U,
-						    suffix_length);
-				}
-				length = origin_length + suffix_length;
-				directory[length] = '\0';
-				fd = open_search_candidate(
-				    directory, length, name, name_length, path);
-			}
+		/* Expands the entry; an entry that cannot be is left out. */
+		length = rtld_expand_search_entry(directory, sizeof(directory),
+						  component,
+						  (size_t)(end - component),
+						  origin_text, origin_length,
+						  RTLD_PLATFORM, secure_mode);
+		if (length > 0) {
+			fd = open_search_candidate(directory, (size_t)length,
+						   name, name_length, path);
 		}
 
-		/* Handles an operation failure. */
+		/* Reports the file the entry holds. */
 		if (!raw_error(fd))
 			return fd;
 
-		/* Checks the current endpoint. */
+		/* Stops after the last entry. */
 		if (*end == '\0')
 			break;
 		component = end + 1;
 	}
 
-	/* Reports operation failure. */
+	/* Reports that no entry holds the name. */
 	return -1;
 }
 
@@ -4038,6 +4060,213 @@ copy_path(
 	if (length == 0 || length >= RTLD_PATH_MAX)
 		rtld_fatal("invalid object path");
 	rtld_memcpy(destination, source, length + 1U);
+}
+
+/*
+ * Makes a path absolute by putting the current directory in front of a
+ * relative one.  Returns 0 with the path in out, or -1 when the current
+ * directory cannot be told or the result does not fit.
+ */
+static int
+absolute_path(
+	char out[RTLD_PATH_MAX],
+	const char *path)
+{
+	char directory[RTLD_PATH_MAX];
+	intptr_t result;
+	size_t length;
+
+	/* Refuses a missing or empty path. */
+	if (path == NULL || path[0] == '\0')
+		return -1;
+
+	/* An absolute path is the answer as it is. */
+	if (path[0] == '/') {
+		length = rtld_strlen(path);
+
+		/* A path too long to keep. */
+		if (length >= RTLD_PATH_MAX)
+			return -1;
+		rtld_memcpy(out, path, length + 1U);
+		return 0;
+	}
+
+	/* Asks the kernel for the current directory. */
+	result = syscall6(KERN_SYS_getcwd, (uintptr_t)directory,
+			  sizeof(directory), 0, 0, 0, 0);
+	if (raw_error(result))
+		return -1;
+
+	/* Puts the directory in front of the path. */
+	if (rtld_path_join(out, RTLD_PATH_MAX, directory, path) == 0)
+		return -1;
+	return 0;
+}
+
+/*
+ * Writes the directory part of an absolute path (what $ORIGIN means for the
+ * file at the path): everything before the last slash, or "/" for a file in
+ * the root.  Returns its length, or 0 when the path has no slash or is too
+ * long.
+ */
+static size_t
+path_directory(
+	const char *path,
+	char directory[RTLD_PATH_MAX])
+{
+	size_t length;
+	size_t slash;
+	size_t i;
+
+	length = rtld_strlen(path);
+
+	/* An empty path, or one too long to keep. */
+	if (length == 0 || length >= RTLD_PATH_MAX)
+		return 0;
+
+	/* Finds the last slash. */
+	slash = length;
+	for (i = 0; i < length; i++) {
+		/* Remembers the slash. */
+		if (path[i] == '/')
+			slash = i;
+	}
+
+	/* A path without a slash has no directory. */
+	if (slash == length)
+		return 0;
+
+	/* A file in the root is in "/". */
+	if (slash == 0) {
+		directory[0] = '/';
+		directory[1] = '\0';
+		return 1;
+	}
+
+	/* Copies what is before the slash. */
+	rtld_memcpy(directory, path, slash);
+	directory[slash] = '\0';
+	return slash;
+}
+
+/*
+ * Works out the path the main program's $ORIGIN is taken from, into
+ * main_path: the path the kernel gave, made absolute, with a symbolic link
+ * at its end followed (up to eight in a row, as a loop is possible).  The
+ * result is the path of the file the program was loaded from, which is what
+ * the program's own directory means.  A link in a directory of the path
+ * needs no step: the kernel resolves ".." physically.  Returns 0 with
+ * main_path set, or -1 with it left empty when the path cannot be made
+ * absolute.
+ */
+static int
+resolve_main_path(
+	const char *execfn)
+{
+	char target[RTLD_PATH_MAX];
+	char directory[RTLD_PATH_MAX];
+	char next[RTLD_PATH_MAX];
+	intptr_t count;
+	size_t length;
+	unsigned depth;
+
+	/* The absolute form of the path. */
+	main_path[0] = '\0';
+
+	/* A path that cannot be made absolute stays unresolved. */
+	if (absolute_path(main_path, execfn) != 0) {
+		main_path[0] = '\0';
+		return -1;
+	}
+
+	/* Follows the links at the end of the path. */
+	for (depth = 0; depth < 8U; depth++) {
+		/* Reads the link; a file that is not one is where the path ends. */
+		count = syscall6(KERN_SYS_readlinkat,
+				 (uintptr_t)(intptr_t)AT_FDCWD,
+				 (uintptr_t)main_path, (uintptr_t)target,
+				 RTLD_PATH_MAX - 1U, 0, 0);
+		if (raw_error(count) || count <= 0 ||
+		    (size_t)count >= RTLD_PATH_MAX - 1U)
+			break;
+		target[count] = '\0';
+
+		/* An absolute target replaces the path. */
+		if (target[0] == '/') {
+			rtld_memcpy(next, target, (size_t)count + 1U);
+		} else {
+			/* A relative target is relative to the link's directory. */
+			length = path_directory(main_path, directory);
+
+			/* A path with no directory, or a result too long to keep. */
+			if (length == 0 ||
+			    rtld_path_join(next, sizeof(next), directory,
+					   target) == 0)
+				break;
+		}
+
+		/* Takes the target as the path and looks at it in turn. */
+		rtld_memcpy(main_path, next, rtld_strlen(next) + 1U);
+	}
+
+	/* Succeeded: the path of the file. */
+	return 0;
+}
+
+/*
+ * Makes an object for a path, with the path made absolute when it is
+ * relative.  The object keeps its path to tell its own directory ($ORIGIN)
+ * to the libraries it needs; a relative path would mean another directory
+ * once the program changed its current one, or none at all, so the
+ * directory is fixed when the file is found, as the GNU loader does.  A
+ * path that cannot be made absolute is kept as it is.
+ */
+static struct rtld_object *
+new_object_absolute(
+	const char *path)
+{
+	char absolute[RTLD_PATH_MAX];
+
+	/* An absolute path is the object's as it is. */
+	if (path[0] == '/')
+		return new_object(path);
+
+	/* A relative path becomes the absolute one, when it can. */
+	if (absolute_path(absolute, path) == 0)
+		return new_object(absolute);
+	return new_object(path);
+}
+
+/*
+ * Stops the program for a dependency that cannot be loaded, naming the file
+ * and the object that needed it (for a failure the user must act on, the
+ * name of the missing library is what tells which one it is).  The exit
+ * status is 127, as rtld_fatal's.
+ */
+static void
+dependency_fatal(
+	const char *message,
+	const char *name,
+	const struct rtld_object *requester)
+{
+	rtld_debug("ld.so: ");
+	rtld_debug(message);
+	rtld_debug(" \"");
+	rtld_debug(name);
+	rtld_debug("\"");
+
+	/* The object that needed it, when there is one. */
+	if (requester != NULL) {
+		rtld_debug(" needed by \"");
+		rtld_debug(requester->path);
+		rtld_debug("\"");
+	}
+	rtld_debug("\n");
+	(void)syscall6(KERN_SYS_exit, 127, 0, 0, 0, 0, 0);
+
+	/* Waits for the exit to take effect. */
+	for (;;) {
+	}
 }
 
 /*
