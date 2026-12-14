@@ -1109,6 +1109,269 @@ test_emit_atomic_sizes(void)
 	fixture_close(&fx);
 }
 
+/* Appends an 8-byte atomic access of a kind to a block: the kind, the slots of the addresses, the value and the result, which are 8 bytes apart below ebp (0 operands for those the kind has none of). */
+static void
+add_atomic8(
+	struct cg_block *block,
+	unsigned kind,
+	int has_value,
+	int has_result)
+{
+	struct cg_inst *inst;
+
+	/* The operands are the kind, then the slots that the kind has. */
+	inst = cg_append(block, I386_ATOMIC8, 2, NULL);
+	inst->op[0] = imm(kind);
+	inst->op[1] = mem4(I386_EBP, -8);
+	if (has_value) {
+		inst->op[inst->operand_count] = mem4(I386_EBP, -16);
+		inst->operand_count++;
+	}
+
+	if (has_result) {
+		inst->op[inst->operand_count] = mem4(I386_EBP, -24);
+		inst->operand_count++;
+	}
+}
+
+/* Checks atomic8 emit: the text each kind of 8-byte atomic access expands to, with the x87 and without, in position-independent code, and with the labels of two of them apart. */
+static void
+test_atomic8_emit(void)
+{
+	static const char *const load_expected[] = {
+		".L@.0:",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tfildll\t(%esi)",
+		"\tfistpll\t-24(%ebp)",
+		NULL
+	};
+	static const char *const load_soft_expected[] = {
+		".L@.0:",
+		"\tmovl\t-8(%ebp), %esi",
+		"\txorl\t%eax, %eax",
+		"\txorl\t%edx, %edx",
+		"\tmovl\t%eax, %ebx",
+		"\tmovl\t%edx, %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tmovl\t%eax, -24(%ebp)",
+		"\tmovl\t%edx, -20(%ebp)",
+		NULL
+	};
+	static const char *const store_expected[] = {
+		".L@.0:",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tfildll\t-16(%ebp)",
+		"\tfistpll\t(%esi)",
+		NULL
+	};
+	static const char *const exchange_expected[] = {
+		".L@.0:",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tmovl\t(%esi), %eax",
+		"\tmovl\t4(%esi), %edx",
+		".L@.a0:",
+		"\tmovl\t%eax, %ebx",
+		"\tmovl\t%edx, %ecx",
+		"\tmovl\t-16(%ebp), %ebx",
+		"\tmovl\t-12(%ebp), %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tjne\t.L@.a0",
+		NULL
+	};
+	static const char *const operations_expected[] = {
+		".L@.0:",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tmovl\t(%esi), %eax",
+		"\tmovl\t4(%esi), %edx",
+		".L@.a0:",
+		"\tmovl\t%eax, %ebx",
+		"\tmovl\t%edx, %ecx",
+		"\tmovl\t-16(%ebp), %ebx",
+		"\tmovl\t-12(%ebp), %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tjne\t.L@.a0",
+		"\tmovl\t%eax, -24(%ebp)",
+		"\tmovl\t%edx, -20(%ebp)",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tmovl\t(%esi), %eax",
+		"\tmovl\t4(%esi), %edx",
+		".L@.a1:",
+		"\tmovl\t%eax, %ebx",
+		"\tmovl\t%edx, %ecx",
+		"\taddl\t-16(%ebp), %ebx",
+		"\tadcl\t-12(%ebp), %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tjne\t.L@.a1",
+		"\tmovl\t%eax, -24(%ebp)",
+		"\tmovl\t%edx, -20(%ebp)",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tmovl\t(%esi), %eax",
+		"\tmovl\t4(%esi), %edx",
+		".L@.a2:",
+		"\tmovl\t%eax, %ebx",
+		"\tmovl\t%edx, %ecx",
+		"\tsubl\t-16(%ebp), %ebx",
+		"\tsbbl\t-12(%ebp), %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tjne\t.L@.a2",
+		"\tmovl\t%eax, -24(%ebp)",
+		"\tmovl\t%edx, -20(%ebp)",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tmovl\t(%esi), %eax",
+		"\tmovl\t4(%esi), %edx",
+		".L@.a3:",
+		"\tmovl\t%eax, %ebx",
+		"\tmovl\t%edx, %ecx",
+		"\tandl\t-16(%ebp), %ebx",
+		"\tandl\t-12(%ebp), %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tjne\t.L@.a3",
+		"\tmovl\t%eax, -24(%ebp)",
+		"\tmovl\t%edx, -20(%ebp)",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tmovl\t(%esi), %eax",
+		"\tmovl\t4(%esi), %edx",
+		".L@.a4:",
+		"\tmovl\t%eax, %ebx",
+		"\tmovl\t%edx, %ecx",
+		"\torl\t-16(%ebp), %ebx",
+		"\torl\t-12(%ebp), %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tjne\t.L@.a4",
+		"\tmovl\t%eax, -24(%ebp)",
+		"\tmovl\t%edx, -20(%ebp)",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tmovl\t(%esi), %eax",
+		"\tmovl\t4(%esi), %edx",
+		".L@.a5:",
+		"\tmovl\t%eax, %ebx",
+		"\tmovl\t%edx, %ecx",
+		"\txorl\t-16(%ebp), %ebx",
+		"\txorl\t-12(%ebp), %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tjne\t.L@.a5",
+		"\tmovl\t%eax, -24(%ebp)",
+		"\tmovl\t%edx, -20(%ebp)",
+		NULL
+	};
+	static const char *const compare_expected[] = {
+		".L@.0:",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tmovl\t-4(%ebp), %ecx",
+		"\tmovl\t(%ecx), %eax",
+		"\tmovl\t4(%ecx), %edx",
+		"\tmovl\t-16(%ebp), %ebx",
+		"\tmovl\t-12(%ebp), %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tsete\t%bl",
+		"\tje\t.L@.a0",
+		"\tmovl\t-4(%ebp), %ecx",
+		"\tmovl\t%eax, (%ecx)",
+		"\tmovl\t%edx, 4(%ecx)",
+		".L@.a0:",
+		"\tmovzbl\t%bl, %ebx",
+		"\tmovl\t%ebx, -24(%ebp)",
+		NULL
+	};
+	static const char *const pic_expected[] = {
+		".L@.0:",
+		"\tpushl\t%ebx",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tfildll\t(%esi)",
+		"\tfistpll\t-24(%ebp)",
+		"\tpopl\t%ebx",
+		"\tpushl\t%ebx",
+		"\tmovl\t-8(%ebp), %esi",
+		"\tmovl\t-4(%ebp), %ecx",
+		"\tmovl\t(%ecx), %eax",
+		"\tmovl\t4(%ecx), %edx",
+		"\tmovl\t-16(%ebp), %ebx",
+		"\tmovl\t-12(%ebp), %ecx",
+		"\tlock cmpxchg8b\t(%esi)",
+		"\tsete\t%bl",
+		"\tje\t.L@.a1",
+		"\tmovl\t-4(%ebp), %ecx",
+		"\tmovl\t%eax, (%ecx)",
+		"\tmovl\t%edx, 4(%ecx)",
+		".L@.a1:",
+		"\tmovzbl\t%bl, %ebx",
+		"\tmovl\t%ebx, -24(%ebp)",
+		"\tpopl\t%ebx",
+		NULL
+	};
+	struct emit_fixture fx;
+	struct cg_block *block;
+	unsigned kind;
+
+	/* A load with the x87 reads the memory without writing it and leaves the value in the result slot. */
+	fixture_open(&fx);
+	fx.module.features &= ~ZC_FEAT_SOFT_FLOAT;
+	block = cg_block_new(&fx.func);
+	add_atomic8(block, 0, 0, 1);
+	expect_text("8-byte load, x87", &fx, load_expected);
+	fixture_close(&fx);
+
+	/* Without the x87 it is a compare-and-exchange of a value with itself. */
+	fixture_open(&fx);
+	fx.module.features |= ZC_FEAT_SOFT_FLOAT;
+	block = cg_block_new(&fx.func);
+	add_atomic8(block, 0, 0, 1);
+	expect_text("8-byte load, soft float", &fx, load_soft_expected);
+	fixture_close(&fx);
+
+	/* A store that is not ordered with later loads is one access of the x87. */
+	fixture_open(&fx);
+	fx.module.features &= ~ZC_FEAT_SOFT_FLOAT;
+	block = cg_block_new(&fx.func);
+	add_atomic8(block, 1, 1, 0);
+	expect_text("8-byte store, x87", &fx, store_expected);
+	fixture_close(&fx);
+
+	/* Without the x87, and for an exchange that drops the old value, the access is the loop. */
+	fixture_open(&fx);
+	fx.module.features |= ZC_FEAT_SOFT_FLOAT;
+	block = cg_block_new(&fx.func);
+	add_atomic8(block, 1, 1, 0);
+	expect_text("8-byte store, soft float", &fx, exchange_expected);
+	fixture_close(&fx);
+	fixture_open(&fx);
+	fx.module.features &= ~ZC_FEAT_SOFT_FLOAT;
+	block = cg_block_new(&fx.func);
+	add_atomic8(block, 2, 1, 0);
+	expect_text("8-byte exchange, no result", &fx, exchange_expected);
+	fixture_close(&fx);
+
+	/* The six operations that return the old value, and the label of each is its own. */
+	fixture_open(&fx);
+	fx.module.features &= ~ZC_FEAT_SOFT_FLOAT;
+	block = cg_block_new(&fx.func);
+	for (kind = 2;
+	     kind < 8;
+	     kind++)
+		add_atomic8(block, kind, 1, 1);
+
+	expect_text("8-byte read-modify-writes", &fx, operations_expected);
+	fixture_close(&fx);
+
+	/* The compare-and-exchange tries once, and a failure writes what it found to the expected object. */
+	fixture_open(&fx);
+	fx.module.features &= ~ZC_FEAT_SOFT_FLOAT;
+	block = cg_block_new(&fx.func);
+	add_atomic8(block, 8, 1, 1);
+	expect_text("8-byte compare and exchange", &fx, compare_expected);
+	fixture_close(&fx);
+
+	/* Position-independent code saves the table's pointer, which the expansion uses, and restores it after each. */
+	fixture_open(&fx);
+	fx.module.features &= ~ZC_FEAT_SOFT_FLOAT;
+	fx.module.pic = 1;
+	block = cg_block_new(&fx.func);
+	add_atomic8(block, 0, 0, 1);
+	add_atomic8(block, 8, 1, 1);
+	expect_text("8-byte access, position independent", &fx, pic_expected);
+	fixture_close(&fx);
+}
+
 /* Checks the jump table: the jump through the table, the table of block addresses, and the way a second table is numbered. */
 static void
 test_emit_jump_table(void)
@@ -1613,6 +1876,7 @@ main(void)
 	test_emit_x87();
 	test_emit_atomic();
 	test_emit_atomic_sizes();
+	test_atomic8_emit();
 	test_emit_jump_table();
 	test_emit_pic();
 	test_emit_tls();
