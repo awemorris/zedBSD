@@ -232,6 +232,7 @@ static int read_entries(DIR *directory, const char *path, const struct options *
 static char *copy_string(const char *text);
 static int join_path(const char *directory, const char *name, char *out, size_t capacity);
 static void sort_entries(struct entry *items, size_t count, const struct options *options);
+static void sort_entries_by_insertion(struct entry *items, size_t count, const struct options *options);
 static int compare(const struct entry *left, const struct entry *right, const struct options *options);
 static int print_entries(const char *path, struct entry *items, size_t count, struct entry *measured_too, size_t measured_count, const struct options *options, int total);
 static int prepare_names(struct entry *items, size_t count, const struct options *options, struct name_layout *layout);
@@ -1275,9 +1276,103 @@ join_path(
 	return 1;
 }
 
-/* Sorts entries in the order compare() gives, keeping equal ones in place. */
+/*
+ * Sorts entries in the order compare() gives, keeping equal ones in place.
+ *
+ * A merge sort from the bottom up: runs of one entry are merged into runs
+ * of two, then four, and so on, between the array and a spare one of the
+ * same size, so a directory of a hundred thousand names takes about
+ * seventeen passes and not a hundred thousand squared steps.  Without
+ * memory for the spare array it falls back to the insertion sort.
+ */
 static void
 sort_entries(
+	struct entry *items,
+	size_t count,
+	const struct options *options)
+{
+	struct entry *spare;
+	struct entry *from;
+	struct entry *to;
+	struct entry *swap;
+	size_t width;
+	size_t start;
+	size_t middle;
+	size_t end;
+	size_t left;
+	size_t right;
+	size_t put;
+
+	/* -f keeps the directory's own order. */
+	if (options->unsorted)
+		return;
+
+	/* Fewer than two entries are in order. */
+	if (count < 2U)
+		return;
+
+	/* The spare array the merges write into. */
+	spare = malloc(count * sizeof(*spare));
+	if (spare == NULL) {
+		sort_entries_by_insertion(items, count, options);
+		return;
+	}
+
+	/* Each pass merges neighbouring runs of width entries into runs of twice the width. */
+	from = items;
+	to = spare;
+	for (width = 1; width < count; width *= 2U) {
+		for (start = 0; start < count; start += 2U * width) {
+			middle = start + width;
+			if (middle > count)
+				middle = count;
+			end = start + 2U * width;
+			if (end > count)
+				end = count;
+
+			/* Takes the smaller of the two runs' fronts; the left one on a tie keeps equal entries in place. */
+			left = start;
+			right = middle;
+			put = start;
+			while (left < middle && right < end) {
+				if (compare(&from[left], &from[right], options) <= 0) {
+					to[put] = from[left];
+					left++;
+				} else {
+					to[put] = from[right];
+					right++;
+				}
+				put++;
+			}
+
+			/* What is left of either run follows. */
+			while (left < middle) {
+				to[put] = from[left];
+				left++;
+				put++;
+			}
+			while (right < end) {
+				to[put] = from[right];
+				right++;
+				put++;
+			}
+		}
+
+		/* The merged runs are the next pass's input. */
+		swap = from;
+		from = to;
+		to = swap;
+	}
+
+	/* An odd number of passes leaves the result in the spare array. */
+	if (from != items)
+		memcpy(items, from, count * sizeof(*items));
+	free(spare);
+}
+
+/* Sorts entries by insertion, for when the merge sort has no memory for its spare array. */
+static void
+sort_entries_by_insertion(
 	struct entry *items,
 	size_t count,
 	const struct options *options)
@@ -1286,10 +1381,6 @@ sort_entries(
 	size_t index;
 	size_t at;
 	int order;
-
-	/* -f keeps the directory's own order. */
-	if (options->unsorted)
-		return;
 
 	/* An insertion sort: each entry moves back past the ones that follow it in order. */
 	for (index = 1; index < count; index++) {
