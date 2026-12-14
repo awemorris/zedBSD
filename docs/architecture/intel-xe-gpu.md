@@ -51,7 +51,7 @@ timing), SPIR-V front end and command stream codec.
 | Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). It answers the Vulkan 1.1 and 1.2 queries and offers the features and limits i915's executor offers on Gen12, except the geometry stage (its compiler has no geometry backend yet, so the device offers no geometry shader and libGL stops at OpenGL 3.1) and video encode. |
 | Video decode | A part of the executor ([Vulkan Video](../specs/vulkan-video.md)): H.264 decode on the MFX unit and H.265 decode on the HCP unit of the media GT's first video engine (VCS0), offered when the device has that engine. Section 2.1 says how it is divided. |
 | Shader compiler | Lowers the shared intermediate representation to the EU instruction set of each supported generation. |
-| Display | Takes over the head the firmware lit (section 3.1): on display 20 it keeps the firmware's mode and flips the firmware's plane to the frames itself (with the DMC loaded, the power wells and DC states taken over, a cursor plane and the panel's light); otherwise, or when a flip fails, it copies frames into the firmware's framebuffer. On display 20 the external ports the VBT names are further outputs (section 3.2): listed with hotplug, lit on pipe B only for a lease holder's frames, in the mode the frames pick. The panel's mode is not changed. |
+| Display | Takes over the head the firmware lit (section 3.1): on display 20 it keeps the firmware's mode and flips the firmware's plane to the frames itself (with the DMC loaded, the power wells and DC states taken over, a cursor plane and the panel's light); otherwise, or when a flip fails, it copies frames into the firmware's framebuffer. On display 20 the external ports the VBT names are further outputs (section 3.2): listed with hotplug, lit on pipe B only for a lease holder's frames, in the mode the frames pick. The panel's mode is not changed. On display 20 the panel also has one NV12 overlay plane for decoded video, shown under or over the desktop by the display engine (section 3.1). |
 
 ### 2.1 Video decode
 
@@ -146,7 +146,8 @@ nonzero, finds `/dev/gpu0`.
   does: the built-in panel, connected, in the panel's own extent when the
   firmware scaled a smaller source (below), else the firmware's mode, at the
   refresh rates below; FIFO presentation of copied or shared frames in BGRA
-  or RGBA; one lease at a time; no overlays and no EDID (`GPU_DISPLAY_EDID` answers `EOPNOTSUPP`).
+  or RGBA; one lease at a time; no EDID (`GPU_DISPLAY_EDID` answers `EOPNOTSUPP`);
+  an NV12 overlay plane on display 20 only (the overlay bullet below).
   How frames reach the panel depends on the display version. On display 20
   the external outputs follow it (section 3.2).
 - **Display 20, flipped natively.** When exactly one pipe is lit, its
@@ -223,6 +224,108 @@ nonzero, finds `/dev/gpu0`.
   part cannot hold, and computes the cursor's watermarks from the memory
   latencies, the line total and the pixel rate (the measured refresh times
   the totals). Without such a part the output has no `HAS_CURSOR`.
+- **Overlay plane (display 20).** A decoded video frame (an NV12 picture)
+  is shown by the pipe's own planes instead of being composed into the
+  desktop's frame, so a player's frames cost the desktop no copy or
+  draw. Pipe A has five universal planes; the driver uses them in one of
+  three arrangements, which the commit's plan (`display/planes.c`) picks:
+  - **None**: the desktop alone on plane 1, as the firmware left it.
+  - **Under** (`GPU_DISPLAY_PLANE_BELOW`): the picture's CbCr half on plane
+    1, the desktop on plane 2 above it, blended with its premultiplied
+    alpha, so a transparent hole in the desktop shows the video; the
+    picture's Y half is on plane 4, linked to the CbCr plane.
+  - **Over**: the desktop on plane 1, the CbCr half on plane 2, the Y half
+    on plane 4.
+
+  The planes that can read a picture's CbCr half are 1 to 3 (they have the
+  chroma upsampler), and planes 4 and 5 are the Y planes. A scaled picture
+  takes one of the pipe's two scalers, bound to the CbCr plane, taken from
+  those the panel's switch left off. While the picture is shown, the
+  desktop's frames, which presentations flip, go to the plane the
+  arrangement put the desktop on. A picture is a Tile4 NV12 picture bound
+  through a display page table (as a Tile4 desktop frame is) or a linear
+  one bound straight into the global GTT; up to 24 pictures stay bound
+  (the video decoder cycles through a pool of pictures), the one least
+  recently used that no plane reads is given back first.
+
+  - **The planes' words in one window.** A commit writes every plane's
+    words, each plane's surface last, in one window before the vertical
+    blank (the window the panel's switch uses), so all planes change at the
+    same blank; the watermarks and the planes' parts of the display buffer
+    are written in an order in which no plane's new part overlaps a part
+    another plane still has. The input colour conversion is the picture's:
+    colour space 0 (BT.601) is shown as BT.709, as a compositor's own
+    composition of an NV12 picture shows it.
+  - **The display buffer's split between the planes.** The pipe's share
+    for the universal planes is read from the registers when a commit is
+    planned: from the first plane's start to the cursor's start. The plan
+    computes each surface's watermarks (the desktop for both a linear and a
+    Tile4 frame, taking the larger, because a presentation flips either),
+    keeps the highest watermark level whose minimum blocks all fit, and
+    shares what is left in proportion to the planes' data rates. A plan
+    that does not fit even level 0 is refused. The cursor's part stays the
+    one the cursor fixed.
+  - **When a picture is refused (`ENOSPC`, the client composes it).** The
+    display buffer cannot hold the plan; the pipe has a memory slow point
+    (SAGV) and a plane would not keep up while the memory is slow; no scaler
+    that can take the scale is free; the commit finds the frame buffer
+    compressor on: it compresses the first plane's frames, and an NV12 plane
+    next to it is not allowed, so a commit that shows a picture is refused
+    while it runs (a commit that hides one is not; the start logs once
+    whether it ran, and a refusal logs once). Not checked: the memory's
+    bandwidth (the QGV points), and the CD clock (the driver does not know
+    it). The Lunar Lake laptop this was run on left the compressor off.
+  - **An external output.** Lighting an external output (section 3.2) splits
+    the display buffer and keeps pipe A's first plane alone in its half, so
+    the planes the picture reads must be off first: the lighting marks the
+    output lit before anything else (the overlay then answers that it is not
+    offered; the layouts for NV12 lose their scanout use), takes the picture
+    off (the `none` arrangement written and waited for, the slots given back,
+    the sessions told with `GPU_DISPLAY_EVENT_OVERLAY_LOST`), reads the
+    control of planes 2 to 5, and when one is still on does not light the
+    output (the present fails with `EIO`; a lighting that fails limits the
+    output until its generation moves). The external output's presents then take the panel's
+    lease mutex around each present, since the lighting writes and waits on the
+    panel's planes. Pipe B going dark again does not join the display buffer
+    again, so the panel keeps its half and a plan for a large picture is
+    refused more often afterwards.
+  - **The lease and failures.** A claim starts the overlay's serials from
+    1 and forgets any picture. The end of a lease takes the picture off
+    first, waits a frame boundary, gives every slot back, and only then points
+    the plane back at the firmware's framebuffer. When the native display
+    fails, planes 2 to 5 are turned off by it, the overlays are given up for
+    the boot and the sessions are told.
+  - **Build option.** The overlay is made at start, once the native display
+    is ready (the display works without it), only in a kernel built with
+    `XE_OVERLAY_ENABLE` set to 1 (`CONFIG_CPPFLAGS=-DXE_OVERLAY_ENABLE=1`).
+    The default build does not make it: the start logs `xe: overlay: off in
+    this build`, the panel reports one plane and BGRA and RGBA, and
+    `GPU_IMAGE_LAYOUTS` for NV12 names no scanout. Built in, it logs that the
+    plane is ready, with the compressor's state.
+  - **Locks.** From the outside in: the panel's lease mutex, the external
+    outputs' mutex, the overlay's lock, the native display's plane lock.
+    The native display's cursor lock may be taken under the overlay's lock
+    (a failure hides the cursor); the cursor lock is also taken after the
+    lease mutex, never before it. Nothing under the overlay's lock takes the
+    lease mutex or the outputs' mutex.
+  - **Checked.** A kernel with the plane built in, on a Lunar Lake laptop,
+    started with the plane ready, kept the desktop at 60 frames a second
+    with no underrun, and played a hardware-decoded video in the browser
+    with no dropped frame; the decoder's pictures were not yet shown on the
+    plane in that run, so the plane's pictures, the arrangements and the
+    external output's hand-over are not yet checked on the hardware.
+- **Presentation outside the open's admission (display 20 and the copies).**
+  The panel's present, wait, cursor, commit and overlay requests run without
+  the open's admission (the display is `DRV_GPU_DISPLAY_UNGATED`). The panel's
+  presentation count never goes back: a claim does not reset it, so a number
+  names one presentation or commit of the panel for the whole boot (an
+  external output counts its own the same way). A presentation waits under
+  the lease mutex for the flip before it, and a frame scanned out where it lies
+  for its own, so the core's wait for adoption has nothing to wait for: the
+  display's adoption operation answers the newest number whose flip it has
+  seen latch, without waiting. The cursor requests take the cursor's lock,
+  not the lease mutex, and check there a copy of the lease (holder, value,
+  generation) that is written under both.
 - **The panel's light (display 20).** The VBT in the firmware's OpRegion
   says whether the panel's light is the display's PWM (the firmware's
   period, polarity and enable are kept; only the duty moves) or the
@@ -311,7 +414,9 @@ lease holder's first frame.
     the slices, the PHYs, the PLLs, the DDI clock and voltage). Then the
     display buffer is split: when the firmware joined the memory bus,
     pipe A's planes are moved into slices 0 and 1 and the bus is split,
-    and slices 2 and 3 serve pipe B. Then pipe B's power well.
+    and slices 2 and 3 serve pipe B. Before the split the panel's overlay
+    picture is taken off, and the split is refused when any of planes 2 to 5
+    of pipe A is still on (section 3.1). Then pipe B's power well.
   - For DisplayPort: the AUX power, the sink woken, the PHY's PLL, the
     transcoder clock and the DDI function selected. Then the link is
     trained (clock recovery and channel equalization, a lower link tried
@@ -346,7 +451,8 @@ lease holder's first frame.
     the new mode, or back in the old one when that fails (`EIO`).
   - Refresh boundaries are pipe B's frame counter while the output is lit.
     A dark output makes none.
-  - There is no power control, no cursor plane and no overlay. pipe B's
+  - There is no power control, no cursor plane and no overlay (lighting one
+    takes the panel's overlay picture off first, section 3.1). pipe B's
     watermarks are computed for linear rows, as the panel's are.
 - **Dark again.** The release, the end of the holder's session, an unplug
   and the device's stop turn the output dark. pipe A keeps its half of the
@@ -557,7 +663,9 @@ lease holder's first frame.
 - The node answers `GPU_IMAGE_LAYOUTS` for NV12 with Tile4 first (its
   `layout_parameter` carries the CbCr plane's offset, in 64-byte units, for
   that extent) and then linear rows, each for the uses sampled and shared; it
-  names no render use and no scanout, since the display has no NV12 plane. An
+  names no render use. It names the scanout use too, for both, only when the
+  question names the panel's display and the panel offers its overlay plane
+  (section 3.1); otherwise there is no NV12 scanout. An
   export that names no layout (tiling 0) is described by the picture the
   executor bound to the allocation: its layout, pitch, offset and CbCr offset,
   with the colour space and range as the exporter gave them. It is refused with
