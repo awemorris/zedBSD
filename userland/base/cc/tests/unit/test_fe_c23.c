@@ -1103,6 +1103,10 @@ test_bool_diagnostic_name(void)
 	CHECK_I64(diagnostics_have("bool (*f)(bool, int);\nint *q = f;\n", FE_STD_C23, "from 'pointer to function(bool, int) returning bool' to 'pointer to int'"), 1);
 	CHECK_I64(diagnostics_have("struct _Boolean { int a; };\nstruct _Boolean *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to struct _Boolean' to 'pointer to int'"), 1);
 
+	/* The type as the last parameter of a list, with a parenthesis after it. */
+	CHECK_I64(diagnostics_have("void (*f)(bool);\nint *q = f;\n", FE_STD_C23, "from 'pointer to function(bool) returning void' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("void (*f)(_Bool);\nint *q = f;\n", FE_STD_C17, "from 'pointer to function(_Bool) returning void' to 'pointer to int'"), 1);
+
 	/* A tag that has the letters of the type inside or after them is a name. */
 	CHECK_I64(diagnostics_have("struct x_Bool { int a; };\nstruct x_Bool *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to struct x_Bool' to 'pointer to int'"), 1);
 	CHECK_I64(diagnostics_have("struct _Boolx { int a; };\nstruct _Boolx *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to struct _Boolx' to 'pointer to int'"), 1);
@@ -1162,6 +1166,11 @@ test_constant_spelling(void)
 	CHECK_I64(diagnostics_have("double x = 0x1p1'a;\n", FE_STD_C23, "invalid digit separator in a floating constant"), 1);
 	CHECK_I64(diagnostics_have("int x = 1'a;\n", FE_STD_C23, "invalid digit separator in an integer constant"), 1);
 	CHECK_I64(diagnostics_have("int x = 0x1'g;\n", FE_STD_C23, "invalid digit separator in an integer constant"), 1);
+
+	/* A number that starts with 0 and has an exponent is a floating constant, not a binary or octal one, and a cut-off exponent is a plain invalid constant. */
+	check_run("int main(void) { return (int)07e1 == 70 && (int)0e1 == 0 && (int)0E2 == 0; }\n", 1);
+	CHECK_I64(diagnostics_have("double x = 1e;\n", FE_STD_C23, "invalid floating constant"), 1);
+	CHECK_I64(diagnostics_have("double x = 1e;\n", FE_STD_C23, "decimal floating constants are not supported"), 0);
 
 	/* A binary constant with no digit and one with an exponent letter are told as what they are. */
 	CHECK_I64(diagnostics_have("int x = 0b;\n", FE_STD_C23, "invalid integer constant"), 1);
