@@ -63,6 +63,7 @@ static struct ir_operand float_constant(struct fe_irgen *gen, const struct fe_ty
 static struct ir_operand float_one(struct fe_irgen *gen, const struct fe_type *type);
 static struct ir_operand convert_operand(struct fe_irgen *gen, struct ir_operand operand, const struct fe_type *from, const struct fe_type *to);
 static struct ir_operand truth_operand(struct fe_irgen *gen, struct ir_operand operand, const struct fe_type *type);
+static const struct fe_type *enum_base_type(const struct fe_type *type);
 static struct ir_operand arithmetic_operation(struct fe_irgen *gen, enum fe_punct op, const struct fe_type *type, struct ir_operand left, struct ir_operand right);
 static uint64_t pointee_size(struct fe_irgen *gen, const struct fe_type *pointer_type);
 static struct ir_operand scale_index(struct fe_irgen *gen, struct ir_operand index, const struct fe_type *index_type, uint64_t size);
@@ -1576,6 +1577,10 @@ convert_operand(
 	if (to->kind == FE_TY_VOID)
 		return operand;
 
+	/* An enumeration converts as the integer type it is compatible with, so one over _Bool tests for zero ([C23] 6.7.3.3p16). */
+	from = enum_base_type(from);
+	to = enum_base_type(to);
+
 	from_ir = fe_type_ir(gen->ctx, from);
 	to_ir = fe_type_ir(gen->ctx, to);
 	from_float = is_float_type(from);
@@ -1673,6 +1678,24 @@ convert_operand(
 
 	/* Succeeded: the converted value. */
 	return middle;
+}
+
+/*
+ * Returns the integer type an enumeration type is compatible with, or the type itself.
+ */
+static const struct fe_type *
+enum_base_type(
+	const struct fe_type *type)
+{
+	/* Only an enumeration that records an underlying type has another type behind it. */
+	if (type->kind != FE_TY_ENUM)
+		return type;
+
+	if (type->record->enum_underlying == NULL)
+		return type;
+
+	/* Succeeded: the underlying type. */
+	return type->record->enum_underlying;
 }
 
 /*

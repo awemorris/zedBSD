@@ -75,6 +75,7 @@ static int int_operation(struct fe_ctx *ctx, enum zc_int_op op, const struct fe_
 static int float_operation(struct fe_ctx *ctx, enum fe_punct op, const struct fe_type *type, const struct zc_fp *left, const struct zc_fp *right, struct zc_fp *result, const struct zc_loc *loc);
 static enum zc_fp_format float_format(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned type_width(struct fe_ctx *ctx, const struct fe_type *type);
+static const struct fe_type *enum_base_type(const struct fe_type *type);
 static int eval_complex(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
 static int eval_complex_operand(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, enum zc_fp_format format, struct zc_fp *real, struct zc_fp *imag, int *is_complex);
 static int eval_complex_binary(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_context context, struct fe_const *value);
@@ -991,6 +992,7 @@ eval_cast(
 {
 	const struct fe_expr *operand;
 	const struct fe_type *target;
+	const struct fe_type *target_base;
 	const struct fe_type *source;
 	struct fe_const inner;
 	struct zc_fp fp;
@@ -1006,6 +1008,7 @@ eval_cast(
 
 	operand = expr->left;
 	target = expr->type;
+	target_base = enum_base_type(target);
 	source = operand->type;
 	if (source == NULL)
 		return 0;
@@ -1025,8 +1028,8 @@ eval_cast(
 		if (status != 1)
 			return status;
 
-		/* A conversion to _Bool tells whether the value is zero. */
-		if (target->kind == FE_TY_BOOL) {
+		/* A conversion to _Bool, or to an enumeration whose underlying type is _Bool, tells whether the value is zero. */
+		if (target_base->kind == FE_TY_BOOL) {
 			bits = 0;
 			if (inner.bits != 0)
 				bits = 1;
@@ -1078,8 +1081,8 @@ eval_cast(
 	format = float_format(ctx, source);
 	zc_fp_round(&fp, format);
 
-	/* A conversion to _Bool tells whether the value is zero. */
-	if (target->kind == FE_TY_BOOL) {
+	/* A conversion to _Bool, or to an enumeration whose underlying type is _Bool, tells whether the value is zero. */
+	if (target_base->kind == FE_TY_BOOL) {
 		bits = 1;
 		if (fp.kind == ZC_FP_ZERO)
 			bits = 0;
@@ -1689,6 +1692,7 @@ eval_address_cast(
 	struct fe_const *value)
 {
 	const struct fe_type *target;
+	const struct fe_type *target_base;
 	struct fe_const inner;
 	uint64_t bits;
 	unsigned width;
@@ -1696,6 +1700,7 @@ eval_address_cast(
 	int status;
 
 	target = expr->type;
+	target_base = enum_base_type(target);
 	width = type_width(ctx, target);
 	is_signed = fe_type_is_signed(ctx, target);
 
@@ -1713,7 +1718,7 @@ eval_address_cast(
 	/* A fixed address is an integer, cut to the width of the target. */
 	if (inner.kind == FE_CONST_INT) {
 		bits = zc_int_wrap(inner.bits, width, is_signed);
-		if (target->kind == FE_TY_BOOL) {
+		if (target_base->kind == FE_TY_BOOL) {
 			bits = 0;
 			if (inner.bits != 0)
 				bits = 1;
@@ -1724,7 +1729,7 @@ eval_address_cast(
 	}
 
 	/* The address of an object is not known until it is linked, so it needs a target that is as wide as a pointer. */
-	if (target->kind == FE_TY_BOOL)
+	if (target_base->kind == FE_TY_BOOL)
 		return 0;
 
 	if (width != ctx->target->size[ZC_CT_POINTER] * 8)
@@ -1904,6 +1909,27 @@ type_width(
 
 	/* Succeeded: eight bits to the byte. */
 	return (unsigned)(size * 8);
+}
+
+/*
+ * Returns the integer type an enumeration type is compatible with, or the type itself.
+ *
+ * A conversion to an enumeration whose underlying type is _Bool is a
+ * conversion to _Bool ([C23] 6.7.3.3p16).
+ */
+static const struct fe_type *
+enum_base_type(
+	const struct fe_type *type)
+{
+	/* Only an enumeration that records an underlying type has another type behind it. */
+	if (type->kind != FE_TY_ENUM)
+		return type;
+
+	if (type->record->enum_underlying == NULL)
+		return type;
+
+	/* Succeeded: the underlying type. */
+	return type->record->enum_underlying;
 }
 
 /* Flips the sign of a part of a complex number, a zero or a NaN included. */
