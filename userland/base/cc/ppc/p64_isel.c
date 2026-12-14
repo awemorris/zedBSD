@@ -222,6 +222,7 @@ static void p64_map_registers(struct ppc_isel *isel);
 static void p64_lower_block(struct ppc_isel *isel, const struct ir_block *block);
 static void p64_lower_inst(struct ppc_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static void p64_symbol_address(struct ppc_isel *isel, cg_reg dest, uint32_t symbol, int64_t offset);
+static void p64_lower_tls_address(struct ppc_isel *isel, cg_reg dest, uint32_t symbol, int64_t offset);
 static void p64_add_immediate(struct ppc_isel *isel, cg_reg dest, cg_reg base, int64_t value);
 static cg_reg p64_value(struct ppc_isel *isel, const struct ir_operand *operand, enum ir_type type);
 static cg_reg p64_extended_value(struct ppc_isel *isel, const struct ir_operand *operand, enum ir_type type, enum ir_ext ext);
@@ -1396,14 +1397,82 @@ p64_symbol_address(
 {
 	const struct ir_symbol *definition;
 
-	/* A thread-local object has no address that does not depend on the thread. */
+	/* A thread-local object has no address that does not depend on the thread, so it is reached through the thread pointer. */
 	definition = ir_symbol_at(isel->module, symbol);
-	if (definition->thread_local)
-		p64_error(isel, "the 64-bit PowerPC has no thread-local access yet");
+	if (definition->thread_local) {
+		p64_lower_tls_address(isel, dest, symbol, offset);
+		return;
+	}
 
 	/* The two halves relative to the TOC pointer; the symbol operands count from 1. */
 	p64_emit3(isel, PPC_ADDIS, p64_reg(dest, 8), p64_reg(PPC_R2, 8), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
 	p64_emit3(isel, PPC_ADDI, p64_reg(dest, 8), p64_reg(dest, 8), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
+}
+
+/*
+ * Puts the address of a thread-local symbol plus offset in dest.
+ *
+ * The thread pointer is r13 and the thread-local blocks are above it (variant I).  A module that may go into a shared
+ * object asks __tls_get_addr for the address (general-dynamic): the two halves of the symbol's pair of words in the
+ * table are added to r2 in r3, and the call returns the address in r3.  Any other module reaches a symbol it defines
+ * with a constant offset from r13 (local-exec: addis, addi).  A symbol it does not define has its offset in a word of
+ * the table that the linker knows by the symbol's name, which is read through r2 and added to r13 by an add that
+ * the symbol's name marks (initial-exec).  When the linker makes a static executable it rewrites the last two to the
+ * first, and in the dynamic sequence the call and the nop after it are what it rewrites.
+ *
+ * Values referenced: [ELFV2] 3.7.3.1 to 3.7.3.3 (the general-dynamic, initial-exec and local-exec sequences and the
+ * @got@tlsgd, @got@tprel, @tprel and @tls modifiers), and 3.7.4 (the rewrite of the sequences by the linker).
+ */
+static void
+p64_lower_tls_address(
+	struct ppc_isel *isel,
+	cg_reg dest,
+	uint32_t symbol,
+	int64_t offset)
+{
+	const struct ir_symbol *definition;
+	struct cg_operand slot;
+	struct cg_inst *call;
+	cg_reg word;
+
+	definition = ir_symbol_at(isel->module, symbol);
+
+	/* General-dynamic: the call finds the address in r3, and the offset is added after it. */
+	if (isel->module->may_be_shared) {
+		p64_emit3(isel, PPC_ADDIS, p64_reg(PPC_R3, 8), p64_reg(PPC_R2, 8), cg_opd_sym(symbol + 1, 0, CG_REF_TLS_GD));
+		p64_emit3(isel, PPC_ADDI, p64_reg(PPC_R3, 8), p64_reg(PPC_R3, 8), cg_opd_sym(symbol + 1, 0, CG_REF_TLS_GD));
+
+		/* The call's first operand names the thread-local symbol; the text of the call names the function. */
+		call = p64_append(isel, PPC_BL, 2);
+		call->op[0] = cg_opd_sym(symbol + 1, 0, CG_REF_TLS_GD);
+		call->op[1] = p64_imm((int64_t)(1U | (P64_MIN_CALL_AREA << P64_PACK_PSA_SHIFT)));
+		isel->out->has_calls = 1;
+
+		/* The word after the call is where the linker puts the restore of r2. */
+		p64_append(isel, PPC_NOP_AFTER_CALL, 0);
+		p64_emit2(isel, PPC_MR, p64_reg(dest, 8), p64_reg(PPC_R3, 8));
+		if (offset != 0)
+			p64_add_immediate(isel, dest, dest, offset);
+
+		return;
+	}
+
+	/* Local-exec: the symbol is in this executable, so its offset from the thread pointer is a constant of the link. */
+	if (definition->defined) {
+		p64_emit3(isel, PPC_ADDIS, p64_reg(dest, 8), p64_reg(PPC_R13, 8), cg_opd_sym(symbol + 1, offset, CG_REF_TLS_LE));
+		p64_emit3(isel, PPC_ADDI, p64_reg(dest, 8), p64_reg(dest, 8), cg_opd_sym(symbol + 1, offset, CG_REF_TLS_LE));
+		return;
+	}
+
+	/* Initial-exec: the offset is read from the symbol's word of the table, and added to the thread pointer by an add that names the symbol. */
+	word = p64_new_gpr(isel);
+	p64_emit3(isel, PPC_ADDIS, p64_reg(word, 8), p64_reg(PPC_R2, 8), cg_opd_sym(symbol + 1, 0, CG_REF_TLS_IE));
+	slot = cg_opd_symmem(symbol + 1, 0, CG_REF_TLS_IE, 8);
+	slot.u.mem.base = word;
+	p64_emit2(isel, PPC_LOAD, p64_reg(word, 8), slot);
+	p64_emit3(isel, PPC_ADD, p64_reg(dest, 8), p64_reg(word, 8), cg_opd_sym(symbol + 1, 0, CG_REF_TLS_IE));
+	if (offset != 0)
+		p64_add_immediate(isel, dest, dest, offset);
 }
 
 /* Makes dest hold base plus a constant: one addi when it fits 16 bits, else the constant in a register and an add. */
@@ -3099,8 +3168,14 @@ p64_frame_fix_displacements(
 				continue;
 			}
 
-			/* Every slot has been named by a register by now. */
+			/* The load of the offset of a thread-local symbol names the symbol, and the assembler writes the low half of the symbol's word of the table as its displacement. */
 			mem = &inst->op[position].u.mem;
+			if (inst->op[position].kind == CG_OPD_MEM && mem->symbol != 0 && mem->ref == CG_REF_TLS_IE) {
+				inst_number++;
+				continue;
+			}
+
+			/* Every slot has been named by a register by now. */
 			if (inst->op[position].kind != CG_OPD_MEM || mem->slot >= 0 || mem->symbol != 0)
 				zc_internal_error(__FILE__, __LINE__, "memory operand that is not resolved");
 

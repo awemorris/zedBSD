@@ -162,6 +162,22 @@ print_register(
 		zc_buf_puts(out, "%?");
 }
 
+/* Returns the word that follows a symbol operand and says how the symbol is reached. */
+static const char *
+reference_name(
+	enum cg_sym_ref ref)
+{
+	/* A call, and a distance from the thread pointer. */
+	if (ref == CG_REF_CALL)
+		return "call";
+
+	if (ref == CG_REF_TLS_LE)
+		return "tls_le";
+
+	/* Any other symbol is named by its address. */
+	return "pcrel";
+}
+
 /* Writes one operand of an instruction. */
 static void
 print_operand(
@@ -234,7 +250,7 @@ print_operand(
 
 	case CG_OPD_SYM:
 		symbol = ir_symbol_at(module, operand->u.sym.symbol - 1);
-		zc_buf_printf(out, "$%s%+ld %s", symbol->name, (long)operand->u.sym.addend, operand->u.sym.ref == CG_REF_CALL ? "call" : "pcrel");
+		zc_buf_printf(out, "$%s%+ld %s", symbol->name, (long)operand->u.sym.addend, reference_name(operand->u.sym.ref));
 		break;
 
 	case CG_OPD_BLOCK:
@@ -619,45 +635,6 @@ expect_function(
 		compare_text(name, (const char *)actual.data, (const char *)expected.data);
 		zc_buf_free(&actual);
 		zc_buf_free(&expected);
-	}
-
-	fixture_close(&fx);
-}
-
-/* Lowers a function that must be refused, and checks that the diagnostics hold the given words. */
-static void
-expect_refusal(
-	const char *name,
-	const char *const *ir_lines,
-	const char *function,
-	const char *words)
-{
-	struct fixture fx;
-	char line[512];
-	int status;
-	int found;
-
-	fixture_parse(&fx, ir_lines);
-	if (fx.parsed) {
-		fx.ir = fixture_function(&fx, function);
-		cg_func_init(&fx.func, &fx.arena, function);
-		fx.lowered = 1;
-		status = p32_cg_target_ops.lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
-		CHECK_I64(status, -1);
-
-		/* The report names what was refused. */
-		fflush(fx.log);
-		rewind(fx.log);
-		found = 0;
-		while (fgets(line, (int)sizeof(line), fx.log) != NULL) {
-			if (strstr(line, words) != NULL)
-				found = 1;
-		}
-
-		if (!found)
-			printf("  in case %s, the diagnostics lack \"%s\"\n", name, words);
-
-		CHECK(found);
 	}
 
 	fixture_close(&fx);
@@ -1343,6 +1320,197 @@ test_text_symbol_pair(void)
 	expect_function("symbol pair", ir, "f", expected);
 }
 
+/*
+ * Checks the local-exec model: a thread-local symbol is the thread pointer r2 plus a constant, as the high half added to
+ * r2 and then the low half, with the offset in the relocation of both halves; a symbol this module does not define is
+ * made the same way, since the link is static; a load through the address has its own offset as its displacement.
+ *
+ * Values referenced: [PPC32ABI] thread-local storage (the @tprel@ha and @tprel@l halves of the offset from the thread pointer r2).
+ */
+static void
+test_p32_tls_local_exec(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"declare object $e tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		"func $g global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t+8",
+		"  ret v1",
+		"}",
+		"func $h global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $e",
+		"  ret v1",
+		"}",
+		"func $k global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $t+0 tls_le",
+		"1: ADDI v0.4, v0.4, $t+0 tls_le",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_offset[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $t+8 tls_le",
+		"1: ADDI v0.4, v0.4, $t+8 tls_le",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_external[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $e+0 tls_le",
+		"1: ADDI v0.4, v0.4, $e+0 tls_le",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_load[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $t+0 tls_le",
+		"1: ADDI v0.4, v0.4, $t+0 tls_le",
+		"1: LOAD v1.4, [v0+4].4",
+		"1: MR %r3.4, v1.4",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	expect_function("tls local exec", ir, "f", expected);
+	expect_function("tls local exec with an offset", ir, "g", expected_offset);
+	expect_function("tls of another module", ir, "h", expected_external);
+	expect_function("tls load", ir, "k", expected_load);
+}
+
+/* Lowers a function of a module that may go into a shared object, and checks that the general-dynamic model is refused with a report that names it. */
+static void
+test_p32_tls_general_dynamic_refused(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	char line[512];
+	int status;
+	int found;
+
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.module.may_be_shared = 1;
+		fx.ir = fixture_function(&fx, "f");
+		cg_func_init(&fx.func, &fx.arena, "f");
+		fx.lowered = 1;
+		status = p32_cg_target_ops.lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, -1);
+
+		/* The report names the model that is not selected. */
+		fflush(fx.log);
+		rewind(fx.log);
+		found = 0;
+		while (fgets(line, (int)sizeof(line), fx.log) != NULL) {
+			if (strstr(line, "general-dynamic") != NULL)
+				found = 1;
+		}
+
+		CHECK(found);
+	}
+
+	fixture_close(&fx);
+}
+
+/*
+ * Compiles the module to assembly text and assembles it, and checks the relocations of the code in order: the types
+ * are those of the local-exec sequence, each at the half-word of its instruction (the instruction's offset plus 2),
+ * with the symbol and the addend of the access.
+ *
+ * Values referenced: [PPC32ABI] thread-local storage (R_PPC_TPREL16_HA and R_PPC_TPREL16_LO) and the numbers in the
+ * relocation table of the ABI.
+ */
+static void
+test_p32_tls_relocations(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t+8",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	struct zc_buf text;
+	struct zc_obj obj;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	uint32_t text_index;
+	int status;
+
+	fixture_parse(&fx, ir);
+	if (!fx.parsed) {
+		fixture_close(&fx);
+		return;
+	}
+
+	/* Writes the assembly text of the module and assembles it. */
+	zc_buf_init(&text);
+	zc_obj_init(&obj, &zc_target_ppc32);
+	status = cg_compile(&fx.module, 0, &text, &fx.diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		status = as_assemble("case.s", (const char *)text.data, text.length, &zc_target_ppc32, &obj, &fx.diag);
+		CHECK_I64(status, 0);
+	}
+
+	/* The two halves: the high half first, 4 bytes before the low half, both against the symbol with the offset as the addend. */
+	if (status == 0) {
+		text_index = zc_obj_find_section(&obj, ".text");
+		CHECK(text_index != ZC_OBJ_NONE);
+		section = zc_obj_section_at(&obj, text_index);
+		CHECK_U64(section->relocs.count, 2);
+		if (section->relocs.count == 2) {
+			reloc = (const struct zc_obj_reloc *)zc_vec_at((struct zc_vec *)&section->relocs, 0);
+			symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+			CHECK_U64(reloc->type, ZC_R_PPC_TPREL16_HA);
+			CHECK_STR(symbol->name, "t");
+			CHECK_I64(reloc->addend, 8);
+			CHECK_U64(reloc->offset, 2);
+
+			reloc = (const struct zc_obj_reloc *)zc_vec_at((struct zc_vec *)&section->relocs, 1);
+			symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+			CHECK_U64(reloc->type, ZC_R_PPC_TPREL16_LO);
+			CHECK_STR(symbol->name, "t");
+			CHECK_I64(reloc->addend, 8);
+			CHECK_U64(reloc->offset, 6);
+		}
+	}
+
+	zc_obj_free(&obj);
+	zc_buf_free(&text);
+	fixture_close(&fx);
+}
+
 /* Checks the aggregates: an argument copied to a slot of the caller, a small result stored by the pieces its alignment allows, and a parameter copied from the pointer. */
 static void
 test_text_aggregate(void)
@@ -1813,31 +1981,6 @@ test_text_branch(void)
 	expect_function("branch", ir, "f", expected);
 }
 
-/* Checks the operations that have no lowering: an atomic update of a byte or a halfword is refused with a report. */
-static void
-test_text_refused(void)
-{
-	static const char *const byte_ir[] = {
-		"func $f global (i32 v1, i8 v2) -> i8 {",
-		"b0:",
-		"  v3 = atomic.rmw.add.i8 [v1], v2 seq_cst",
-		"  ret v3",
-		"}",
-		NULL
-	};
-	static const char *const halfword_ir[] = {
-		"func $f global (i32 v1, i32 v2, i16 v3) -> i32 {",
-		"b0:",
-		"  v4 = cmpxchg.i16 [v1], [v2], v3 seq_cst seq_cst",
-		"  ret v4",
-		"}",
-		NULL
-	};
-
-	expect_refusal("atomic byte", byte_ir, "f", "no atomic update of 1 bytes");
-	expect_refusal("atomic halfword", halfword_ir, "f", "no atomic update of 2 bytes");
-}
-
 /* The memory orders in the order of the standard's enumeration, as the IR text spells them. */
 static const char *const order_names[6] = {
 	"relaxed", "consume", "acquire", "release", "acq_rel", "seq_cst"
@@ -2020,80 +2163,95 @@ test_p32_atomic_isel_access(void)
 	}
 }
 
-/* Checks the read-modify-writes: the six operations in every order, the operation and the width in the loop's operand. */
+/* Checks the read-modify-writes: the six operations in every order and every size, the operation and the width in the loop's operand. */
 static void
 test_p32_atomic_isel_update(void)
 {
 	static const char *const operation_names[6] = { "xchg", "add", "sub", "and", "or", "xor" };
+	static const char *const size_names[3] = { "i8", "i16", "i32" };
+	static const char *const return_moves[3] = { "EXTSB", "EXTSH", "MR" };
 	char text[512];
 	char name[64];
 	struct line_list expected;
 	unsigned operation;
 	unsigned order;
+	unsigned size;
 
-	/* Every operation in every order. */
-	for (operation = 0;
-	     operation < 6;
-	     operation++) {
-		for (order = 0;
-		     order < 6;
-		     order++) {
-			sprintf(text, "func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = atomic.rmw.%s.i32 [v1], v2 %s\n  ret v3\n}\n", operation_names[operation], order_names[order]);
-			sprintf(name, "atomic %s %s", operation_names[operation], order_names[order]);
+	/* Every size, every operation and every order. */
+	for (size = 0;
+	     size < 3;
+	     size++) {
+		for (operation = 0;
+		     operation < 6;
+		     operation++) {
+			for (order = 0;
+			     order < 6;
+			     order++) {
+				sprintf(text, "func $f global (i32 v1, %s v2) -> %s {\nb0:\n  v3 = atomic.rmw.%s.%s [v1], v2 %s\n  ret v3\n}\n", size_names[size], size_names[size], operation_names[operation], size_names[size], order_names[order]);
+				sprintf(name, "atomic %s %s %s", operation_names[operation], size_names[size], order_names[order]);
 
-			/* The address and the operand go to r3 and r4; the loop's operand is the operation with the width 4 above it; the old value is in r5. */
-			expected.count = 0;
-			line_add(&expected, "0: MR v0.4, %%r3.4");
-			line_add(&expected, "0: MR v1.4, %%r4.4");
-			line_add(&expected, "0: B b1");
-			line_add(&expected, "1: MR %%r3.4, v0.4");
-			line_add(&expected, "1: MR %%r4.4, v1.4");
-			line_add_barrier(&expected, 1, update_before[order]);
-			line_add(&expected, "1: ATOMIC_RMW_LOOP $%u", 1024 + operation);
-			line_add_barrier(&expected, 1, update_after[order]);
-			line_add(&expected, "1: MR v2.4, %%r5.4");
-			line_add(&expected, "1: MR %%r3.4, v2.4");
-			line_add(&expected, "1: BLR mask=1");
-			expect_atomic(name, text, &expected);
+				/* The address and the operand go to r3 and r4; the loop's operand is the operation with the width above it; the old value is in r5. */
+				expected.count = 0;
+				line_add(&expected, "0: MR v0.4, %%r3.4");
+				line_add(&expected, "0: MR v1.4, %%r4.4");
+				line_add(&expected, "0: B b1");
+				line_add(&expected, "1: MR %%r3.4, v0.4");
+				line_add(&expected, "1: MR %%r4.4, v1.4");
+				line_add_barrier(&expected, 1, update_before[order]);
+				line_add(&expected, "1: ATOMIC_RMW_LOOP $%u", (1U << size) * 256 + operation);
+				line_add_barrier(&expected, 1, update_after[order]);
+				line_add(&expected, "1: MR v2.4, %%r5.4");
+				line_add(&expected, "1: %s %%r3.4, v2.4", return_moves[size]);
+				line_add(&expected, "1: BLR mask=1");
+				expect_atomic(name, text, &expected);
+			}
 		}
 	}
 }
 
-/* Checks the compare-and-exchange: the expected value read into r4, the compare of the value found, and the failing path that writes it back. */
+/* Checks the compare-and-exchange of every size: the expected value read into r4, the compare of the value found, and the failing path that writes it back. */
 static void
 test_p32_atomic_isel_cmpxchg(void)
 {
+	static const char *const size_names[3] = { "i8", "i16", "i32" };
 	char text[512];
 	char name[64];
 	struct line_list expected;
 	unsigned order;
+	unsigned size;
+	unsigned bytes;
 
-	for (order = 0;
-	     order < 6;
-	     order++) {
-		sprintf(text, "func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\nb0:\n  v4 = cmpxchg.i32 [v1], [v2], v3 %s relaxed\n  ret v4\n}\n", order_names[order]);
-		sprintf(name, "cmpxchg %s", order_names[order]);
-		expected.count = 0;
-		line_add(&expected, "0: MR v0.4, %%r3.4");
-		line_add(&expected, "0: MR v1.4, %%r4.4");
-		line_add(&expected, "0: MR v2.4, %%r5.4");
-		line_add(&expected, "0: B b1");
-		line_add(&expected, "1: MR %%r3.4, v0.4");
-		line_add(&expected, "1: LOAD %%r4.4, [v1+0].4");
-		line_add(&expected, "1: MR %%r5.4, v2.4");
-		line_add_barrier(&expected, 1, update_before[order]);
-		line_add(&expected, "1: CMPXCHG_LOOP $4");
-		line_add_barrier(&expected, 1, update_after[order]);
-		line_add(&expected, "1: CMP %%r6.4, %%r4.4");
-		line_add(&expected, "1: SETCC v3.4, eq");
-		line_add(&expected, "1: MR v4.4, %%r6.4");
-		line_add(&expected, "1: BC eq, b3");
-		line_add(&expected, "1: B b2");
-		line_add(&expected, "2: STORE [v1+0].4, v4.4");
-		line_add(&expected, "2: B b3");
-		line_add(&expected, "3: MR %%r3.4, v3.4");
-		line_add(&expected, "3: BLR mask=1");
-		expect_atomic(name, text, &expected);
+	for (size = 0;
+	     size < 3;
+	     size++) {
+		bytes = 1U << size;
+		for (order = 0;
+		     order < 6;
+		     order++) {
+			sprintf(text, "func $f global (i32 v1, i32 v2, %s v3) -> i32 {\nb0:\n  v4 = cmpxchg.%s [v1], [v2], v3 %s relaxed\n  ret v4\n}\n", size_names[size], size_names[size], order_names[order]);
+			sprintf(name, "cmpxchg %s %s", size_names[size], order_names[order]);
+			expected.count = 0;
+			line_add(&expected, "0: MR v0.4, %%r3.4");
+			line_add(&expected, "0: MR v1.4, %%r4.4");
+			line_add(&expected, "0: MR v2.4, %%r5.4");
+			line_add(&expected, "0: B b1");
+			line_add(&expected, "1: MR %%r3.4, v0.4");
+			line_add(&expected, "1: LOAD %%r4.4, [v1+0].%u", bytes);
+			line_add(&expected, "1: MR %%r5.4, v2.4");
+			line_add_barrier(&expected, 1, update_before[order]);
+			line_add(&expected, "1: CMPXCHG_LOOP $%u", bytes);
+			line_add_barrier(&expected, 1, update_after[order]);
+			line_add(&expected, "1: CMP %%r6.4, %%r4.4");
+			line_add(&expected, "1: SETCC v3.4, eq");
+			line_add(&expected, "1: MR v4.4, %%r6.4");
+			line_add(&expected, "1: BC eq, b3");
+			line_add(&expected, "1: B b2");
+			line_add(&expected, "2: STORE [v1+0].%u, v4.4", bytes);
+			line_add(&expected, "2: B b3");
+			line_add(&expected, "3: MR %%r3.4, v3.4");
+			line_add(&expected, "3: BLR mask=1");
+			expect_atomic(name, text, &expected);
+		}
 	}
 }
 
@@ -2461,6 +2619,15 @@ test_p32_atomic_isel(void)
 #define SYMBOLS_ADDRESS		0x30000U
 #define SYMBOL_SPACING		0x1000U
 
+/*
+ * The thread-local block of the simulated thread, and the thread pointer r2, which is 0x7000 bytes past the start of
+ * the block (variant I).  The variable of a symbol is at a distance from the start of the block that the symbol's
+ * number gives.
+ */
+#define TLS_BLOCK_ADDRESS	0x3a000U
+#define TLS_BIAS		0x7000U
+#define THREAD_POINTER		(TLS_BLOCK_ADDRESS + TLS_BIAS)
+
 /* The most instructions one run may execute, and the most calls it may record. */
 #define RUN_LIMIT		200000U
 #define CALL_LIMIT		8U
@@ -2571,11 +2738,22 @@ opd_get(
 	return (uint32_t)inst->op[position].u.imm;
 }
 
-/* Returns the address of a symbol operand. */
+/* Returns the distance of the variable of a thread-local symbol from the start of the thread-local block. */
+static uint32_t
+tls_block_offset(
+	uint32_t symbol)
+{
+	return 0x20U + 0x100U * (symbol - 1U);
+}
+
+/* Returns the address of a symbol operand, or for a thread-local reference the distance of the variable and the addend from the thread pointer. */
 static uint32_t
 symbol_address(
 	const struct cg_operand *operand)
 {
+	if (operand->u.sym.ref == CG_REF_TLS_LE)
+		return tls_block_offset((uint32_t)operand->u.sym.symbol) - TLS_BIAS + (uint32_t)operand->u.sym.addend;
+
 	return SYMBOLS_ADDRESS + SYMBOL_SPACING * (uint32_t)(operand->u.sym.symbol - 1) + (uint32_t)operand->u.sym.addend;
 }
 
@@ -2762,6 +2940,10 @@ check_fields(
 		break;
 
 	case PPC_ADDIS:
+		if (inst->op[2].kind == CG_OPD_IMM)
+			is_signed16 = 1;
+		break;
+
 	case PPC_SUBFIC:
 	case PPC_MULLI:
 		is_signed16 = 1;
@@ -2909,14 +3091,14 @@ execute_update_loop(
 
 	operation = (unsigned)(inst->op[0].u.imm & 255);
 	size = (unsigned)(inst->op[0].u.imm >> 8);
-	if (size != 4) {
+	if (size != 1 && size != 2 && size != 4) {
 		sprintf(m->error, "update loop of %u bytes on the 32-bit CPU", size);
 		return -1;
 	}
 
 	address = reg_get(m, PPC_R3);
 	operand = reg_get(m, PPC_R4);
-	old_value = (uint32_t)guest_read(m, address, 4);
+	old_value = (uint32_t)guest_read(m, address, size);
 
 	/* The six operations; the subtract is the old value less the operand. */
 	switch (operation) {
@@ -2940,7 +3122,7 @@ execute_update_loop(
 		break;
 	}
 
-	guest_write(m, address, 4, new_value);
+	guest_write(m, address, size, new_value);
 	reg_put(m, PPC_R5, old_value);
 	reg_put(m, PPC_R6, 0xdead0006U);
 	reg_put(m, PPC_R7, 0xdead0007U);
@@ -2967,21 +3149,28 @@ execute_exchange_loop(
 {
 	uint32_t address;
 	uint32_t found;
+	uint32_t mask;
+	unsigned size;
 
-	if (inst->op[0].u.imm != 4) {
+	size = (unsigned)inst->op[0].u.imm;
+	if (size != 1 && size != 2 && size != 4) {
 		sprintf(m->error, "exchange loop of %ld bytes on the 32-bit CPU", (long)inst->op[0].u.imm);
 		return -1;
 	}
 
+	mask = 0xffffffffU;
+	if (size != 4)
+		mask = (1U << (8 * size)) - 1U;
+
 	address = reg_get(m, PPC_R3);
 	if (m->interfere) {
-		guest_write(m, address, 4, guest_read(m, address, 4) + 100U);
+		guest_write(m, address, size, (guest_read(m, address, size) + 100U) & mask);
 		m->interfere = 0;
 	}
 
-	found = (uint32_t)guest_read(m, address, 4);
-	if (found == reg_get(m, PPC_R4))
-		guest_write(m, address, 4, reg_get(m, PPC_R5));
+	found = (uint32_t)guest_read(m, address, size);
+	if (found == (reg_get(m, PPC_R4) & mask))
+		guest_write(m, address, size, reg_get(m, PPC_R5) & mask);
 
 	reg_put(m, PPC_R6, found);
 	reg_put(m, PPC_R7, 0xdead0007U);
@@ -3040,7 +3229,10 @@ execute_data(
 		break;
 
 	case PPC_ADDIS:
-		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + ((uint32_t)inst->op[2].u.imm << 16));
+		if (inst->op[2].kind == CG_OPD_SYM)
+			reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + (((symbol_address(&inst->op[2]) + 0x8000U) >> 16) << 16));
+		else
+			reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + ((uint32_t)inst->op[2].u.imm << 16));
 		break;
 
 	case PPC_ADD:
@@ -3419,6 +3611,9 @@ machine_start(
 	/* The stack pointer, and at its start the back chain: the caller's stack pointer. */
 	m->regs[PPC_R1] = FRAME_ADDRESS;
 	guest_write(m, FRAME_ADDRESS, 4, CALLER_ADDRESS);
+
+	/* The thread pointer is the machine's. */
+	m->regs[PPC_R2] = THREAD_POINTER;
 }
 
 /* Sets the first argument registers of a run, and the words of the caller's parameter area. */
@@ -4189,6 +4384,77 @@ test_semantic_symbol(void)
 	if (prepare(&fx, text)) {
 		symbol = ir_symbol_find(&fx.module, "g");
 		check_pair("symbol", 0, 0, run_words(&fx, "symbol", none, 0) >> 32, SYMBOLS_ADDRESS + SYMBOL_SPACING * symbol + 40000);
+	}
+
+	fixture_close(&fx);
+}
+
+/*
+ * Checks the address of a thread-local symbol: the thread pointer r2 plus the distance of the variable (the two
+ * halves, with the high half adjusted for the sign of the low half, for offsets that are small, negative and past 16
+ * bits) is the start of the thread-local block plus the variable's place in it and the offset, and a load through the
+ * address reads the variable.  The thread pointer is not changed.
+ */
+static void
+test_semantic_tls(void)
+{
+	static const int offsets[4] = { 0, 8, -12, 70000 };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	uint32_t none[1];
+	uint32_t symbol;
+	uint32_t variable;
+	unsigned trial;
+	unsigned external;
+
+	none[0] = 0;
+	m = &the_machine;
+
+	/* A symbol this module defines and one it does not, each with the offsets. */
+	for (external = 0;
+	     external < 2;
+	     external++) {
+		for (trial = 0;
+		     trial < 4;
+		     trial++) {
+			sprintf(text,
+				"object $t size 65536 align 8 global tls zero\n"
+				"declare object $e tls\n"
+				"func $f global () -> i32 {\n"
+				"b0:\n"
+				"  v1 = globaladdr $%s%+d\n"
+				"  ret v1\n"
+				"}\n",
+				external ? "e" : "t",
+				offsets[trial]);
+			sprintf(name, "tls %s offset %d", external ? "external" : "defined", offsets[trial]);
+			if (prepare(&fx, text)) {
+				symbol = ir_symbol_find(&fx.module, external ? "e" : "t");
+				check_pair(name, 0, 0, run_words(&fx, name, none, 0) >> 32, (uint32_t)(TLS_BLOCK_ADDRESS + tls_block_offset(symbol + 1) + (uint32_t)offsets[trial]));
+				CHECK_U64(m->regs[PPC_R2], THREAD_POINTER);
+			}
+
+			fixture_close(&fx);
+		}
+	}
+
+	/* A load through the address of the variable reads the variable. */
+	sprintf(text,
+		"object $t size 65536 align 8 global tls zero\n"
+		"func $f global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = load.i32 [$t+4] align 4\n"
+		"  ret v1\n"
+		"}\n");
+	if (prepare(&fx, text)) {
+		symbol = ir_symbol_find(&fx.module, "t");
+		variable = TLS_BLOCK_ADDRESS + tls_block_offset(symbol + 1);
+		machine_start(m, &fx);
+		guest_write(m, variable + 4U, 4, 0x600dcafeU);
+		if (machine_run(m, "tls load") == 0)
+			CHECK_U64(m->regs[PPC_R3], 0x600dcafeU);
 	}
 
 	fixture_close(&fx);
@@ -5023,53 +5289,161 @@ static const uint32_t atomic_values[] = {
 
 #define ATOMIC_VALUE_COUNT	(sizeof(atomic_values) / sizeof(atomic_values[0]))
 
-/* Returns the value a read-modify-write stores, as C computes it. */
+/* Returns the value a read-modify-write stores at the size, as C computes it. */
 static uint32_t
 atomic_apply(
 	unsigned operation,
 	uint32_t old_value,
-	uint32_t operand)
+	uint32_t operand,
+	unsigned size)
 {
+	uint32_t result;
+
 	switch (operation) {
 	case 0:
-		return operand;
+		result = operand;
+		break;
 	case 1:
-		return old_value + operand;
+		result = old_value + operand;
+		break;
 	case 2:
-		return old_value - operand;
+		result = old_value - operand;
+		break;
 	case 3:
-		return old_value & operand;
+		result = old_value & operand;
+		break;
 	case 4:
-		return old_value | operand;
+		result = old_value | operand;
+		break;
 	default:
-		return old_value ^ operand;
+		result = old_value ^ operand;
+		break;
 	}
+
+	if (size != 4)
+		result &= (1U << (8 * size)) - 1U;
+
+	return result;
 }
 
-/* Checks the six read-modify-writes in every order on every pair of values: the old value is the result and the memory holds what C computes. */
+/* Returns what a function that returns a value of the size has in r3 for it: a byte and a halfword are sign extended. */
+static uint32_t
+atomic_result(
+	uint32_t value,
+	unsigned size)
+{
+	if (size == 1)
+		return (uint32_t)(int32_t)(int8_t)value;
+
+	if (size == 2)
+		return (uint32_t)(int32_t)(int16_t)value;
+
+	return value;
+}
+
+/* Checks the six read-modify-writes of every size in every order on every pair of values: the old value is the result and the memory holds what C computes. */
 static void
 test_semantic_atomic_update(void)
 {
 	static const char *const operation_names[6] = { "xchg", "add", "sub", "and", "or", "xor" };
+	static const char *const types[3] = { "i8", "i16", "i32" };
+	static const unsigned sizes[3] = { 1, 2, 4 };
 	char text[512];
 	char name[64];
 	struct fixture fx;
 	struct machine *m;
+	unsigned type;
 	unsigned operation;
 	unsigned order;
 	unsigned first;
 	unsigned second;
 	uint32_t registers[2];
+	uint32_t mask;
 
 	m = &the_machine;
-	for (operation = 0;
-	     operation < 6;
-	     operation++) {
+	for (type = 0;
+	     type < 3;
+	     type++) {
+		mask = 0xffffffffU;
+		if (sizes[type] != 4)
+			mask = (1U << (8 * sizes[type])) - 1U;
+
+		for (operation = 0;
+		     operation < 6;
+		     operation++) {
+			for (order = 0;
+			     order < 6;
+			     order++) {
+				sprintf(text, "func $f global (i32 v1, %s v2) -> %s {\nb0:\n  v3 = atomic.rmw.%s.%s [v1], v2 %s\n  ret v3\n}\n", types[type], types[type], operation_names[operation], types[type], order_names[order]);
+				sprintf(name, "update %s %s %s", operation_names[operation], types[type], order_names[order]);
+				if (!prepare(&fx, text)) {
+					fixture_close(&fx);
+					continue;
+				}
+
+				for (first = 0;
+				     first < ATOMIC_VALUE_COUNT;
+				     first++) {
+					for (second = 0;
+					     second < ATOMIC_VALUE_COUNT;
+					     second++) {
+						machine_start(m, &fx);
+						guest_write(m, ATOMIC_OBJECT, sizes[type], atomic_values[first]);
+						guest_write(m, ATOMIC_OBJECT + 4, 4, 0x55aa55aaU);
+						registers[0] = ATOMIC_OBJECT;
+						registers[1] = atomic_values[second];
+						machine_arguments(m, registers, 2, NULL, 0);
+						if (machine_run(m, name) != 0)
+							continue;
+
+						/* The result is the old value, the object holds the new one, and its neighbour is as it was. */
+						CHECK_U64(m->regs[PPC_R3], atomic_result(atomic_values[first] & mask, sizes[type]));
+						CHECK_U64(guest_read(m, ATOMIC_OBJECT, sizes[type]), atomic_apply(operation, atomic_values[first] & mask, atomic_values[second], sizes[type]));
+						CHECK_U64(guest_read(m, ATOMIC_OBJECT + 4, 4), 0x55aa55aaU);
+					}
+				}
+
+				fixture_close(&fx);
+			}
+		}
+	}
+}
+
+/* Checks the compare-and-exchange of every size: on a match the new value is stored and the place of the expected one is left; on a mismatch the value found goes there. */
+static void
+test_semantic_atomic_cmpxchg(void)
+{
+	static const char *const types[3] = { "i8", "i16", "i32" };
+	static const unsigned sizes[3] = { 1, 2, 4 };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	unsigned type;
+	unsigned order;
+	unsigned first;
+	unsigned second;
+	unsigned third;
+	uint32_t registers[3];
+	uint32_t found;
+	uint32_t expected;
+	uint32_t desired;
+	uint32_t mask;
+	int matches;
+
+	m = &the_machine;
+	for (type = 0;
+	     type < 3;
+	     type++) {
+		mask = 0xffffffffU;
+		if (sizes[type] != 4)
+			mask = (1U << (8 * sizes[type])) - 1U;
+
 		for (order = 0;
 		     order < 6;
 		     order++) {
-			sprintf(text, "func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = atomic.rmw.%s.i32 [v1], v2 %s\n  ret v3\n}\n", operation_names[operation], order_names[order]);
-			sprintf(name, "update %s %s", operation_names[operation], order_names[order]);
+			sprintf(text, "func $f global (i32 v1, i32 v2, %s v3) -> i32 {\nb0:\n  v4 = cmpxchg.%s [v1], [v2], v3 %s relaxed\n  ret v4\n}\n", types[type], types[type], order_names[order]);
+			sprintf(name, "cmpxchg %s %s", types[type], order_names[order]);
 			if (!prepare(&fx, text)) {
 				fixture_close(&fx);
 				continue;
@@ -5081,19 +5455,33 @@ test_semantic_atomic_update(void)
 				for (second = 0;
 				     second < ATOMIC_VALUE_COUNT;
 				     second++) {
-					machine_start(m, &fx);
-					guest_write(m, ATOMIC_OBJECT, 4, atomic_values[first]);
-					guest_write(m, ATOMIC_OBJECT + 4, 4, 0x55aa55aaU);
-					registers[0] = ATOMIC_OBJECT;
-					registers[1] = atomic_values[second];
-					machine_arguments(m, registers, 2, NULL, 0);
-					if (machine_run(m, name) != 0)
-						continue;
+					for (third = 0;
+					     third < 3;
+					     third++) {
+						found = atomic_values[first] & mask;
+						expected = atomic_values[second] & mask;
+						desired = atomic_values[(second + 3) % ATOMIC_VALUE_COUNT] & mask;
+						matches = found == expected;
+						machine_start(m, &fx);
+						guest_write(m, ATOMIC_OBJECT, sizes[type], found);
+						guest_write(m, ATOMIC_EXPECTED, sizes[type], expected);
+						registers[0] = ATOMIC_OBJECT;
+						registers[1] = ATOMIC_EXPECTED;
+						registers[2] = desired;
+						machine_arguments(m, registers, 3, NULL, 0);
+						if (machine_run(m, name) != 0)
+							continue;
 
-					/* The result is the old value, the object holds the new one, and its neighbour is as it was. */
-					CHECK_U64(m->regs[PPC_R3], atomic_values[first]);
-					CHECK_U64(guest_read(m, ATOMIC_OBJECT, 4), atomic_apply(operation, atomic_values[first], atomic_values[second]));
-					CHECK_U64(guest_read(m, ATOMIC_OBJECT + 4, 4), 0x55aa55aaU);
+						/* On a match the object takes the new value; on a mismatch it keeps its own and the expected place takes it. */
+						CHECK_U64(m->regs[PPC_R3], matches ? 1 : 0);
+						if (matches) {
+							CHECK_U64(guest_read(m, ATOMIC_OBJECT, sizes[type]), desired);
+							CHECK_U64(guest_read(m, ATOMIC_EXPECTED, sizes[type]), expected);
+						} else {
+							CHECK_U64(guest_read(m, ATOMIC_OBJECT, sizes[type]), found);
+							CHECK_U64(guest_read(m, ATOMIC_EXPECTED, sizes[type]), found);
+						}
+					}
 				}
 			}
 
@@ -5102,67 +5490,177 @@ test_semantic_atomic_update(void)
 	}
 }
 
-/* Checks the compare-and-exchange: on a match the new value is stored and the place of the expected one is left; on a mismatch the value found goes there. */
+/*
+ * Checks the updates and the compare-and-exchange of a byte and of a halfword at every place in a word: the
+ * neighbours are not changed, an add wraps at the width without a carry into the next byte, and a failing exchange
+ * leaves the value found in a place of its own width with the bytes around it as they were.
+ */
 static void
-test_semantic_atomic_cmpxchg(void)
+test_semantic_atomic_subword(void)
 {
+	static const char *const types[2] = { "i8", "i16" };
+	static const unsigned sizes[2] = { 1, 2 };
+	static const char *const operation_names[6] = { "xchg", "add", "sub", "and", "or", "xor" };
 	char text[512];
 	char name[64];
 	struct fixture fx;
 	struct machine *m;
-	unsigned order;
+	unsigned type;
+	unsigned operation;
+	unsigned offset;
 	unsigned first;
-	unsigned second;
-	unsigned third;
+	unsigned number;
 	uint32_t registers[3];
-	uint32_t found;
-	uint32_t expected;
-	uint32_t desired;
-	int matches;
+	uint32_t mask;
+	uint32_t old_value;
+	uint32_t operand;
+	uint32_t new_value;
+	uint32_t part;
 
 	m = &the_machine;
-	for (order = 0;
-	     order < 6;
-	     order++) {
-		sprintf(text, "func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\nb0:\n  v4 = cmpxchg.i32 [v1], [v2], v3 %s relaxed\n  ret v4\n}\n", order_names[order]);
-		sprintf(name, "cmpxchg %s", order_names[order]);
+	for (type = 0;
+	     type < 2;
+	     type++) {
+		mask = (1U << (8 * sizes[type])) - 1U;
+		for (operation = 0;
+		     operation < 6;
+		     operation++) {
+			sprintf(text, "func $f global (i32 v1, %s v2) -> %s {\nb0:\n  v3 = atomic.rmw.%s.%s [v1], v2 seq_cst\n  ret v3\n}\n", types[type], types[type], operation_names[operation], types[type]);
+			sprintf(name, "subword %s %s", operation_names[operation], types[type]);
+			if (!prepare(&fx, text)) {
+				fixture_close(&fx);
+				continue;
+			}
+
+			for (offset = 0;
+			     offset < 4;
+			     offset += sizes[type]) {
+				for (first = 0;
+				     first < ATOMIC_VALUE_COUNT;
+				     first++) {
+					old_value = atomic_values[first] & mask;
+					operand = atomic_values[(first + 5) % ATOMIC_VALUE_COUNT];
+					machine_start(m, &fx);
+					for (number = 0;
+					     number < 8;
+					     number++)
+						guest_write(m, ATOMIC_OBJECT + number, 1, 0x30U + number);
+
+					guest_write(m, ATOMIC_OBJECT + offset, sizes[type], old_value);
+					registers[0] = ATOMIC_OBJECT + offset;
+					registers[1] = operand;
+					machine_arguments(m, registers, 2, NULL, 0);
+					if (machine_run(m, name) != 0)
+						continue;
+
+					/* The old value comes back, the object is the new value, and each other byte is as it was. */
+					new_value = atomic_apply(operation, old_value, operand, sizes[type]);
+					CHECK_U64(m->regs[PPC_R3], atomic_result(old_value, sizes[type]));
+					for (number = 0;
+					     number < 8;
+					     number++) {
+						part = 0x30U + number;
+						if (number >= offset && number < offset + sizes[type])
+							part = (new_value >> (8 * (offset + sizes[type] - 1 - number))) & 0xffU;
+
+						CHECK_U64(guest_read(m, ATOMIC_OBJECT + number, 1), part);
+					}
+				}
+			}
+
+			fixture_close(&fx);
+		}
+
+		/* The wrap of the width: the largest value plus one is zero, and the next byte does not take the carry. */
+		sprintf(text, "func $f global (i32 v1) -> %s {\nb0:\n  v2 = atomic.rmw.add.%s [v1], 1 seq_cst\n  ret v2\n}\n", types[type], types[type]);
+		sprintf(name, "wrap %s", types[type]);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			guest_write(m, ATOMIC_OBJECT, 4, 0x11223344U);
+			guest_write(m, ATOMIC_OBJECT, sizes[type], mask);
+			registers[0] = ATOMIC_OBJECT;
+			machine_arguments(m, registers, 1, NULL, 0);
+			if (machine_run(m, name) == 0) {
+				CHECK_U64(guest_read(m, ATOMIC_OBJECT, sizes[type]), 0);
+				CHECK_U64(guest_read(m, ATOMIC_OBJECT + sizes[type], 1), type == 0 ? 0x22U : 0x33U);
+			}
+		}
+
+		fixture_close(&fx);
+
+		/* "a += 3; fence; a ^= 5": the result is the value the first update left, and the object is the second's. */
+		sprintf(text, "func $f global (i32 v1) -> %s {\nb0:\n  v2 = atomic.rmw.add.%s [v1], 3 seq_cst\n  fence acq_rel\n  v3 = atomic.rmw.xor.%s [v1], 5 acq_rel\n  ret v3\n}\n", types[type], types[type], types[type]);
+		sprintf(name, "plus %s", types[type]);
+		if (prepare(&fx, text)) {
+			for (first = 0;
+			     first < ATOMIC_VALUE_COUNT;
+			     first++) {
+				old_value = atomic_values[first] & mask;
+				machine_start(m, &fx);
+				guest_write(m, ATOMIC_OBJECT, 4, 0x11223344U);
+				guest_write(m, ATOMIC_OBJECT + 1 + type, 1, 0x99U);
+				guest_write(m, ATOMIC_OBJECT, sizes[type], old_value);
+				registers[0] = ATOMIC_OBJECT;
+				machine_arguments(m, registers, 1, NULL, 0);
+				if (machine_run(m, name) != 0)
+					continue;
+
+				new_value = atomic_apply(0, 0, old_value + 3U, sizes[type]);
+				CHECK_U64(m->regs[PPC_R3], atomic_result(new_value, sizes[type]));
+				CHECK_U64(guest_read(m, ATOMIC_OBJECT, sizes[type]), new_value ^ 5U);
+				CHECK_U64(guest_read(m, ATOMIC_OBJECT + sizes[type], 1), 0x99U);
+			}
+		}
+
+		fixture_close(&fx);
+
+		/* A failing exchange: the expected place takes the value found at its width, and its neighbours stay. */
+		sprintf(text, "func $f global (i32 v1, i32 v2, %s v3) -> i32 {\nb0:\n  v4 = cmpxchg.%s [v1], [v2], v3 seq_cst relaxed\n  ret v4\n}\n", types[type], types[type]);
+		sprintf(name, "failing exchange %s", types[type]);
 		if (!prepare(&fx, text)) {
 			fixture_close(&fx);
 			continue;
 		}
 
-		for (first = 0;
-		     first < ATOMIC_VALUE_COUNT;
-		     first++) {
-			for (second = 0;
-			     second < ATOMIC_VALUE_COUNT;
-			     second++) {
-				for (third = 0;
-				     third < 3;
-				     third++) {
-					found = atomic_values[first];
-					expected = atomic_values[second];
-					desired = atomic_values[(second + 3) % ATOMIC_VALUE_COUNT];
-					matches = found == expected;
-					machine_start(m, &fx);
-					guest_write(m, ATOMIC_OBJECT, 4, found);
-					guest_write(m, ATOMIC_EXPECTED, 4, expected);
-					registers[0] = ATOMIC_OBJECT;
-					registers[1] = ATOMIC_EXPECTED;
-					registers[2] = desired;
-					machine_arguments(m, registers, 3, NULL, 0);
-					if (machine_run(m, name) != 0)
-						continue;
+		for (offset = 0;
+		     offset < 4;
+		     offset += sizes[type]) {
+			for (first = 0;
+			     first < ATOMIC_VALUE_COUNT;
+			     first++) {
+				old_value = atomic_values[first] & mask;
+				machine_start(m, &fx);
+				for (number = 0;
+				     number < 8;
+				     number++) {
+					guest_write(m, ATOMIC_OBJECT + number, 1, 0x30U + number);
+					guest_write(m, ATOMIC_EXPECTED + number, 1, 0x50U + number);
+				}
 
-					/* On a match the object takes the new value; on a mismatch it keeps its own and the expected place takes it. */
-					CHECK_U64(m->regs[PPC_R3], matches ? 1 : 0);
-					if (matches) {
-						CHECK_U64(guest_read(m, ATOMIC_OBJECT, 4), desired);
-						CHECK_U64(guest_read(m, ATOMIC_EXPECTED, 4), expected);
-					} else {
-						CHECK_U64(guest_read(m, ATOMIC_OBJECT, 4), found);
-						CHECK_U64(guest_read(m, ATOMIC_EXPECTED, 4), found);
-					}
+				guest_write(m, ATOMIC_OBJECT + offset, sizes[type], old_value);
+				guest_write(m, ATOMIC_EXPECTED + offset, sizes[type], old_value ^ 1U);
+				registers[0] = ATOMIC_OBJECT + offset;
+				registers[1] = ATOMIC_EXPECTED + offset;
+				registers[2] = 0x77U;
+				machine_arguments(m, registers, 3, NULL, 0);
+				if (machine_run(m, name) != 0)
+					continue;
+
+				/* No exchange: the result is 0, the object is unchanged, and the expected place holds the value found. */
+				CHECK_U64(m->regs[PPC_R3], 0);
+				for (number = 0;
+				     number < 8;
+				     number++) {
+					part = 0x30U + number;
+					if (number >= offset && number < offset + sizes[type])
+						part = (old_value >> (8 * (offset + sizes[type] - 1 - number))) & 0xffU;
+
+					CHECK_U64(guest_read(m, ATOMIC_OBJECT + number, 1), part);
+					part = 0x50U + number;
+					if (number >= offset && number < offset + sizes[type])
+						part = (old_value >> (8 * (offset + sizes[type] - 1 - number))) & 0xffU;
+
+					CHECK_U64(guest_read(m, ATOMIC_EXPECTED + number, 1), part);
 				}
 			}
 		}
@@ -5380,11 +5878,13 @@ main(void)
 	test_text_call_indirect();
 	test_text_symbol();
 	test_text_symbol_pair();
+	test_p32_tls_local_exec();
+	test_p32_tls_general_dynamic_refused();
+	test_p32_tls_relocations();
 	test_text_aggregate();
 	test_text_variadic();
 	test_text_pair_switch();
 	test_text_branch();
-	test_text_refused();
 	test_p32_atomic_isel();
 
 	/* The meaning of the MIR, by running it. */
@@ -5398,6 +5898,7 @@ main(void)
 	test_semantic_constant();
 	test_semantic_switch();
 	test_semantic_symbol();
+	test_semantic_tls();
 	test_semantic_call();
 	test_semantic_stack();
 	test_semantic_long_list();
@@ -5409,6 +5910,7 @@ main(void)
 	test_semantic_atomic_update();
 	test_semantic_atomic_cmpxchg();
 	test_semantic_atomic_access();
+	test_semantic_atomic_subword();
 	test_semantic_atomic_programs();
 
 	/* No instruction reads more than two registers of a class, which is what the spill code of the allocator relies on. */

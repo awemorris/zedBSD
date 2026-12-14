@@ -14,7 +14,10 @@
  * the node's two surfaces, then flipped to) and of blobs (flipped to as they
  * are).  A presentation returns once the window's flip has begun, so a wait
  * answers at once.  Releasing the lease, closing its session or destroying the
- * blob on the screen brings the console surface (takeover's first) back.
+ * blob on the screen brings the console surface (takeover's first) back to
+ * the head; the text console draws on it again once the GPU core asks the
+ * display (console_surface) after every lease of the system has been over
+ * for its delay.
  *
  * The node's present lock puts the presentations, the lease's end and a
  * blob's going off the screen in one order; a presentation takes the
@@ -100,6 +103,7 @@ static int present_events(void *private_data, void *session, uint64_t *sequence)
 static int present_power(void *private_data, void *session, const struct gpu_display_power *request);
 static int present_refresh_wait(void *private_data, void *session, struct gpu_display_refresh *request);
 static int present_edid(void *private_data, void *session, struct gpu_display_edid *request);
+static int present_console_surface(void *private_data, struct kern_boot_framebuffer *surface);
 
 /*
  * The display operations of the nvrtx GPU device.
@@ -134,7 +138,7 @@ const struct drv_gpu_display_ops nvrtx_display_ops = {
 	NULL,
 	NULL,
 	present_edid,
-	NULL
+	present_console_surface
 };
 
 static uint32_t present_refresh(const struct nvrtx_display_state *display);
@@ -1490,6 +1494,85 @@ present_edid(
 	request->total = display->edid_total;
 
 	/* Succeeded: the caller has the EDID, or knows there is none. */
+	return 0;
+}
+
+/*
+ * Answers the GPU core's question whether the boot framebuffer is shown
+ * again as it was, so the text console may draw on it.
+ *
+ * It is when the firmware's console is kept in the VRAM and the head shows
+ * it (the surface takeover first showed, which a lease's end brings back),
+ * no lease is held and the display is not broken.  A head the driver lit
+ * itself, or the firmware lit without a console the driver can show, draws
+ * the console in a copy of its own and is never shown the boot framebuffer
+ * again, so it answers that the framebuffer is not shown; a GPU the
+ * firmware's picture is not on answers that it is not its own.  A mode a
+ * lease changed, in which the console does not fit, leaves a black frame
+ * on the head, and the answer is busy.
+ */
+static int
+present_console_surface(
+	void *private_data,
+	struct kern_boot_framebuffer *surface)
+{
+	struct gpu_console_scan scan;
+	struct nvrtx_display_state *display;
+	struct nvrtx_node *node;
+	struct nvrtx_gpu *gpu;
+	int error;
+
+	node = private_data;
+	gpu = node->gpu;
+	display = &gpu->display;
+
+	/* Waits for a presentation still running, then reads the state of the lease and the head together. */
+	mutex_lock(&node->present_lock);
+	mutex_lock(&node->lock);
+
+	/* The firmware's picture is on this GPU when the loader's address is in its VRAM window. */
+	scan.on_device = 0U;
+	if (gpu->identity.gop_on_gpu != 0)
+		scan.on_device = 1U;
+
+	/* A lease is held while the node has an owner. */
+	scan.leased = 0U;
+	if (node->owner != NULL)
+		scan.leased = 1U;
+
+	/* A flip that did not begin stops the display for good. */
+	scan.failed = 0U;
+	if (node->broken != 0)
+		scan.failed = 1U;
+
+	/*
+	 * The head shows the boot framebuffer when the driver took over the
+	 * firmware's head with its console kept, and the window is flipped to
+	 * the console's surface, not to a frame of a lease or a black one.
+	 */
+	scan.shows_boot = 0U;
+	if (display->source == NVRTX_DISP_SOURCE_FIRMWARE &&
+	    display->taken != 0 &&
+	    gpu->console.kept != 0 &&
+	    gpu->console.mapped != 0 &&
+	    display->shown.offset == display->surfaces[0].offset &&
+	    display->shown.handle == display->surfaces[0].handle)
+		scan.shows_boot = 1U;
+
+	mutex_unlock(&node->lock);
+	mutex_unlock(&node->present_lock);
+
+	/* Orders the four facts into the answer. */
+	error = drv_gpu_console_answer(&scan);
+	if (error != 0)
+		return error;
+
+	/* Fills the screen the head scans out, which is the boot framebuffer. */
+	error = drv_gpu_boot_framebuffer(surface);
+	if (error != 0)
+		return EBUSY;
+
+	/* Succeeded: the boot framebuffer is shown as it was. */
 	return 0;
 }
 

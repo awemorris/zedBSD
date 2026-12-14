@@ -322,6 +322,13 @@ void bcm2711_display_flip_reap(struct bcm2711_display *display);
 int bcm2711_display_flip_restore(struct bcm2711_display *display);
 void bcm2711_display_flip_snapshot(struct bcm2711_display *display, struct bcm2711_flip_status *status);
 
+/*
+ * Tells whether the hardware shows the boot console list as it was and nothing
+ * else is pending: the list confirmed, no record waiting for adoption, no
+ * borrowed image held or retiring, and no uncertain DMA.
+ */
+bool bcm2711_display_flip_console_shown(struct bcm2711_display *display);
+
 /* Only the selected PV service calls this, with flip.guard held after W1C. */
 void bcm2711_display_flip_vblank_locked(struct bcm2711_display *display, uint32_t current);
 

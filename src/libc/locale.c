@@ -79,6 +79,16 @@ extern const void *__pthread_locale_exchange(const void *, int)
 extern void *__pthread_mbstate(unsigned) __attribute__((weak));
 extern void __pthread_cancel_point(void) __attribute__((weak));
 
+/*
+ * The locale of the one thread of a program without the thread library.
+ *
+ * It is used only when pthread.c is not linked, where the program has a single
+ * thread and no lock is needed.  NULL means the thread uses the global locale.
+ */
+static const void *locale_thread_value;
+
+static const void *thread_locale_exchange(const void *replacement, int change);
+
 static void
 locale_cancel_point(void)
 {
@@ -263,12 +273,38 @@ locale_composite_parse(const char *name,
 	return 0;
 }
 
+/*
+ * Reads the calling thread's locale, and replaces it when CHANGE is set.
+ *
+ * The thread library keeps the locale of each thread when it is linked.
+ * Without it the program has one thread, whose locale is a single variable
+ * and needs no lock.
+ */
+static const void *
+thread_locale_exchange(
+	const void *replacement,
+	int change)
+{
+	const void *previous;
+
+	/* Uses the thread library's per-thread locale when it is linked. */
+	if (__pthread_locale_exchange != NULL)
+		return __pthread_locale_exchange(replacement, change);
+
+	/* The one thread of the program keeps its locale in a variable. */
+	previous = locale_thread_value;
+	if (change)
+		locale_thread_value = replacement;
+
+	return previous;
+}
+
 static struct __locale *
 effective_locale(void)
 {
-	const void *local = NULL;
-	if (__pthread_locale_exchange != NULL)
-		local = __pthread_locale_exchange(NULL, 0);
+	const void *local;
+
+	local = thread_locale_exchange(NULL, 0);
 	locale_initialize();
 	return local != NULL
 		   ? locale_category((struct __locale *)local, LC_CTYPE)
@@ -279,11 +315,10 @@ effective_locale(void)
 static struct __locale *
 effective_locale_category(int category)
 {
-	const void *local = NULL;
+	const void *local;
 
 	locale_initialize();
-	if (__pthread_locale_exchange != NULL)
-		local = __pthread_locale_exchange(NULL, 0);
+	local = thread_locale_exchange(NULL, 0);
 	return local != NULL ? locale_category((struct __locale *)local,
 					       (unsigned)category)
 			     : __atomic_load_n(&global_category[category],
@@ -428,14 +463,8 @@ locale_t
 uselocale(locale_t locale)
 {
 	const void *previous;
-	if (__pthread_locale_exchange == NULL) {
-		if (locale != NULL && locale != LC_GLOBAL_LOCALE) {
-			errno = ENOSYS;
-			return NULL;
-		}
-		return LC_GLOBAL_LOCALE;
-	}
-	previous = __pthread_locale_exchange(
+
+	previous = thread_locale_exchange(
 	    locale == LC_GLOBAL_LOCALE ? NULL : locale, locale != NULL);
 	return previous != NULL ? (locale_t)previous : LC_GLOBAL_LOCALE;
 }
@@ -743,9 +772,7 @@ message_locale(int category, locale_t locale)
 		return NULL;
 	if (locale != LC_GLOBAL_LOCALE)
 		return locale_category(locale, (unsigned)category);
-	local = __pthread_locale_exchange != NULL
-		    ? __pthread_locale_exchange(NULL, 0)
-		    : NULL;
+	local = thread_locale_exchange(NULL, 0);
 	if (local != NULL)
 		return locale_category((struct __locale *)local,
 				       (unsigned)category);

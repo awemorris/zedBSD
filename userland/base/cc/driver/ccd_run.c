@@ -167,8 +167,12 @@ ccd_main(
 		program = "c89";
 	if (utility == CCD_UTILITY_C99)
 		program = "c99";
+	if (utility == CCD_UTILITY_C11)
+		program = "c11";
 	if (utility == CCD_UTILITY_C17)
 		program = "c17";
+	if (utility == CCD_UTILITY_C23)
+		program = "c23";
 	if (argc > 0 && argv[0] != NULL && argv[0][0] != '\0')
 		program = zc_path_basename(argv[0]);
 
@@ -278,7 +282,7 @@ open_preprocessor(
 	ccd_add_feature_macros(pp_options, options->target, options->features);
 	pp_options->standard = options->standard;
 
-	/* C99 and C17 are the strict modes: the C library shows only the names of the revision asked for.  A -U of the command line still cancels it. */
+	/* C99, C11, C17 and C23 are the strict modes: the C library shows only the names of the revision asked for.  A -U of the command line still cancels it. */
 	if (options->standard != PP_STD_C89) {
 		define = zc_vec_push(&pp_options->predefines);
 		define->undefine = 0;
@@ -362,8 +366,12 @@ compile_to_assembly(
 	fe.standard = FE_STD_C89;
 	if (options->standard == PP_STD_C99)
 		fe.standard = FE_STD_C99;
+	if (options->standard == PP_STD_C11)
+		fe.standard = FE_STD_C11;
 	if (options->standard == PP_STD_C17)
 		fe.standard = FE_STD_C17;
+	if (options->standard == PP_STD_C23)
+		fe.standard = FE_STD_C23;
 	fe.pedantic = options->pedantic;
 	fe.pedantic_errors = options->pedantic_errors;
 	fe.allow_bool = options->allow_bool;

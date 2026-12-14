@@ -1301,11 +1301,11 @@ scan_token(
 		}
 	}
 
-	/* Finds the prefix of a character constant or string literal: L always, u8 u U in the last standard. */
+	/* Finds the prefix of a character constant or string literal: L always, u8 u U from C11 on. */
 	prefix = 0;
 	if (character == 'L' && (text[start + 1] == '\'' || text[start + 1] == '"'))
 		prefix = 1;
-	else if (pp->options->standard == PP_STD_C17)
+	else if (pp->options->standard >= PP_STD_C11)
 		prefix = scan_encoding_prefix(text, start);
 
 	/* Reads a character constant or a string literal. */

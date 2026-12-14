@@ -133,9 +133,16 @@ static const struct standard_entry standard_table[] = {
 	{ "ansi", PP_STD_C89, 1 },
 	{ "c99", PP_STD_C99, 0 },
 	{ "iso9899:1999", PP_STD_C99, 0 },
+	{ "c11", PP_STD_C11, 0 },
+	{ "c1x", PP_STD_C11, 0 },
+	{ "iso9899:2011", PP_STD_C11, 0 },
 	{ "c17", PP_STD_C17, 0 },
 	{ "c18", PP_STD_C17, 0 },
-	{ "iso9899:2017", PP_STD_C17, 0 }
+	{ "iso9899:2017", PP_STD_C17, 0 },
+	{ "iso9899:2018", PP_STD_C17, 0 },
+	{ "c23", PP_STD_C23, 0 },
+	{ "c2x", PP_STD_C23, 0 },
+	{ "iso9899:2024", PP_STD_C23, 0 }
 };
 
 /*

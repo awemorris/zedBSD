@@ -315,6 +315,17 @@ unsigned drv_gpu_display_refreshed(struct drv_gpu_device *device, uint32_t displ
 void drv_gpu_console_ready(struct drv_gpu_device *device);
 
 /*
+ * Reads the screen the platform handed over at boot into screen, under
+ * whichever name the platform used, for a display driver that answers the
+ * console_surface display operation with 0.
+ *
+ * Returns 0 with screen filled, or ENODEV when the platform handed none
+ * over.  It only copies a record, so it may be called in thread context with
+ * the driver's own locks held.
+ */
+int drv_gpu_boot_framebuffer(struct kern_boot_framebuffer *screen);
+
+/*
  * Says and clears the GPU ioctl timing's sums (a build with -DGPU_IOCTL_TIMING=1;
  * nothing otherwise), from a backend's timing thread.
  */

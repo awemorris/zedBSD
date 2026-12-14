@@ -29,8 +29,14 @@
  * lease's end: a game that takes the display over from the compositor,
  * or gives it back, ends one lease and claims the next a few frames
  * later, and the flip back in between shows that black, not the console.
- * The console draws again only after PRESENT_CONSOLE_REST_MS with no
- * lease, or at the stop for the reboot.
+ * The first flip also has the GPU core move the console off the display;
+ * once every lease of the system has been over for the core's delay, the
+ * core asks the display (console_surface) whether the plane shows the
+ * console's surface as the firmware lit it, and has the console draw on it
+ * again.  The rest below is what is left of the driver's own way back: it
+ * lets the console draw again after PRESENT_CONSOLE_REST_MS with no lease
+ * when the core did not take it off the display, and at the stop for the
+ * reboot.
  *
  * The node's present lock puts the presentations, the lease's end and a
  * blob's going off the screen in one order; a presentation takes the
@@ -122,6 +128,7 @@ static int present_cursor_move(void *private_data, void *session, const struct g
 static int present_cursor_hide(void *private_data, void *session, const struct gpu_display_cursor_hide *request);
 static int present_query_device(void *private_data, void *session, struct gpu_device_info *request);
 static int present_constraints(void *private_data, void *session, struct gpu_scanout_constraints *request);
+static int present_console_surface(void *private_data, struct kern_boot_framebuffer *surface);
 
 /*
  * The display operations of the amdrdna GPU device: query, mode, claim,
@@ -154,7 +161,7 @@ static const struct drv_gpu_display_ops present_display_ops = {
 	NULL,
 	present_refresh_arm,
 	NULL,
-	NULL
+	present_console_surface
 };
 
 /*
@@ -1046,6 +1053,110 @@ present_refresh_arm(
 	amdrdna_display_refresh_arm(node->device, true);
 
 	/* Succeeded: the display's boundaries reach the core. */
+	return 0;
+}
+
+/*
+ * Answers the GPU core's question whether the boot framebuffer is shown
+ * again as it was, so the text console may draw on it.
+ *
+ * It is when the firmware's picture is on this GPU, no lease is held, the
+ * display works, and the plane reads the console's surface (the firmware's)
+ * at the firmware's mode, powered on and unblanked, with no cursor.  A
+ * plane that shows a frame of a lease, a black one or another mode answers
+ * busy.  The core brings the console back by itself, so the answer 0 also
+ * ends the driver's own hold (the rest thread then has nothing to give
+ * back); the next lease's first frame stops the console and paints its
+ * surface again as before.
+ */
+static int
+present_console_surface(
+	void *private_data,
+	struct kern_boot_framebuffer *surface)
+{
+	struct gpu_console_scan scan;
+	struct amdrdna_display *display;
+	struct amdrdna_node *node;
+	unsigned long irq;
+	uint64_t requested;
+	bool blanked;
+	bool cursor_shown;
+	bool firmware;
+	bool dark;
+	int error;
+
+	node = private_data;
+	display = &node->device->display;
+
+	/* Waits for a presentation still running, then reads the lease and the plane together. */
+	mutex_lock(&node->present_lock);
+	mutex_lock(&node->display_lock);
+
+	/* The firmware's picture is on this GPU when the loader handed one over in its VRAM window. */
+	scan.on_device = 0U;
+	if (node->device->gop.loader_present && node->device->gop.loader_on_gpu)
+		scan.on_device = 1U;
+
+	/* A lease is held while the node has an owner. */
+	scan.leased = 0U;
+	if (node->owner != NULL)
+		scan.leased = 1U;
+
+	/* A broken display, one that stopped for the reboot, or an output a monitor's unplug turned dark cannot show the console. */
+	mutex_lock(&display->mode_lock);
+
+	dark = display->output_dark;
+	firmware = present_runs_firmware_mode(node);
+
+	mutex_unlock(&display->mode_lock);
+
+	scan.failed = 0U;
+	if (node->broken != 0 || node->stopped != 0 || dark)
+		scan.failed = 1U;
+
+	/* Reads what the plane was last asked to show, and whether it is blanked or has a cursor. */
+	irq = spin_lock_irqsave(&display->lock);
+
+	requested = display->requested;
+	blanked = display->blanked;
+	cursor_shown = display->cursor_shown;
+
+	spin_unlock_irqrestore(&display->lock, irq);
+
+	/* The plane reads the console's surface, in the firmware's mode, powered on and unblanked, with no cursor. */
+	scan.shows_boot = 0U;
+	if (requested == display->console &&
+	    firmware &&
+	    !blanked &&
+	    !cursor_shown &&
+	    node->powered_off == 0)
+		scan.shows_boot = 1U;
+
+	/*
+	 * An answer of 0 ends the driver's hold of the console: the core
+	 * brings it back, so the rest thread must not resume it later, and the
+	 * next lease's first frame stops it and paints the surface again.
+	 */
+	error = drv_gpu_console_answer(&scan);
+	if (error == 0) {
+		node->text_held = 0;
+		node->console_black = 0;
+		node->console_due = 0U;
+	}
+
+	mutex_unlock(&node->display_lock);
+	mutex_unlock(&node->present_lock);
+
+	/* Reports why the boot framebuffer is not shown again. */
+	if (error != 0)
+		return error;
+
+	/* Fills the screen the plane scans out, which is the boot framebuffer. */
+	error = drv_gpu_boot_framebuffer(surface);
+	if (error != 0)
+		return EBUSY;
+
+	/* Succeeded: the boot framebuffer is shown as it was. */
 	return 0;
 }
 

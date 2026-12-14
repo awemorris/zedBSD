@@ -61,6 +61,11 @@
  *   16 bits each) and the sections that follow belong to it until the next
  *   signature.  The pinned file holds 4 boards with 8 hardware-kind records
  *   and 8 sections between them.
+ * - PNVM_PAYLOAD (74) holds the PNVM record stream of the image, in the form
+ *   of a PNVM file's records (the Bz and Sc families keep their platform data
+ *   there).  The first one is recorded by its offset and length in the
+ *   manifest; a second one is skipped.  Type 0, SEQUENCER_BINARY_VERSION
+ *   (72), BIOS_TABLE (73) and the two limits 0x103 and 0x104 are skipped.
  * - Every other listed type is recognised and skipped.  An unknown type
  *   makes the loader refuse the image, so an image that grew a record the
  *   driver has never seen is not booted with a guessed meaning.
@@ -72,6 +77,10 @@
  * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/fw/file.h
  * (enum iwl_ucode_tlv_type) and OpenBSD 0f464d413c50 sys/dev/pci/if_iwxreg.h
  * (IWX_UCODE_TLV_*, which also names types 35, 53 and 59).
+ * Values referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/file.h
+ * (IWL_UCODE_TLV_FSEQ_BIN_VERSION, IWL_UCODE_TLV_CMD_BIOS_TABLE,
+ * IWL_UCODE_TLV_PNVM_DATA, IWL_UCODE_TLV_FW_NUM_MCAST_KEY_ENTRIES and
+ * IWL_UCODE_TLV_FW_NAN_MAX_CHAN_SWITCH_TIME).
  */
 enum {
 	IWIFI_RECORD_PROBE_LIMIT = 6,
@@ -111,9 +120,13 @@ enum {
 	IWIFI_RECORD_SECTION_TABLE_ADDRESS = 66,
 	IWIFI_RECORD_SUSPEND_KEY_ADDRESS = 67,
 	IWIFI_RECORD_PROGRAM_COUNTER_ADDRESS = 68,
+	IWIFI_RECORD_SEQUENCER_BINARY_VERSION = 72,
+	IWIFI_RECORD_BIOS_TABLE = 73,
 	IWIFI_RECORD_PNVM_PAYLOAD = 74,
 	IWIFI_RECORD_STATION_LIMIT = 0x100,
 	IWIFI_RECORD_BEACON_LIMIT = 0x102,
+	IWIFI_RECORD_MULTICAST_KEY_LIMIT = 0x103,
+	IWIFI_RECORD_NAN_SWITCH_TIME = 0x104,
 	IWIFI_RECORD_TRACE_RANGE_FIRST = 0x1000005,
 	IWIFI_RECORD_TRACE_RANGE_LAST = 0x100000a
 };
@@ -387,6 +400,17 @@ drv_intel_wifi_firmware_parse(
 			seen |= 16U;
 			parsed.command_versions_offset = offset;
 			parsed.command_versions_length = tlv_length;
+			break;
+		case IWIFI_RECORD_PNVM_PAYLOAD:
+			/*
+			 * Records where the first PNVM payload lies; a later
+			 * one is skipped.
+			 */
+			if ((seen & 128U) == 0U) {
+				seen |= 128U;
+				parsed.pnvm_payload_offset = offset;
+				parsed.pnvm_payload_length = tlv_length;
+			}
 			break;
 		default:
 			/* Refuses a type that is not known to be skippable. */
@@ -784,6 +808,9 @@ drv_intel_wifi_pnvm_select(
 /*
  * Counts what a PNVM file holds: its boards, revisions, hardware kinds and
  * sections.
+ *
+ * A hardware kind counts as supported when it is for the So or SoF MAC and
+ * the GF radio.
  */
 int
 drv_intel_wifi_pnvm_inspect(
@@ -791,8 +818,37 @@ drv_intel_wifi_pnvm_inspect(
 	size_t length,
 	struct intel_wifi_pnvm_inventory *inventory)
 {
-	uint16_t mac_type;
-	uint16_t rf_type;
+	int result;
+
+	/* Counts the file for the AX211's MACs and radio. */
+	result = drv_intel_wifi_pnvm_inspect_hardware(bytes,
+						      length,
+						      INTEL_WIFI_SILICON_SO,
+						      INTEL_WIFI_SILICON_SOF,
+						      INTEL_WIFI_RADIO_GF,
+						      inventory);
+	if (result != INTEL_WIFI_SUCCESS)
+		return result;
+
+	/* Succeeded: the counts are in *inventory. */
+	return INTEL_WIFI_SUCCESS;
+}
+
+/*
+ * Counts what a PNVM holds, taking a hardware record as supported for one
+ * MAC (or its alternate) and radio.
+ */
+int
+drv_intel_wifi_pnvm_inspect_hardware(
+	const uint8_t *bytes,
+	size_t length,
+	uint16_t mac_type,
+	uint16_t mac_type_alternate,
+	uint16_t rf_type,
+	struct intel_wifi_pnvm_inventory *inventory)
+{
+	uint16_t found_mac;
+	uint16_t found_rf;
 	size_t section_length;
 	uint32_t destination;
 	uint32_t type;
@@ -804,8 +860,12 @@ drv_intel_wifi_pnvm_inspect(
 	struct intel_wifi_pnvm_inventory found;
 	size_t offset = 0;
 
-	/* Refuses missing arguments. */
-	if (bytes == NULL || inventory == NULL)
+	/* Leaves no stale count behind for a caller that ignores the result. */
+	if (inventory != NULL)
+		kern_memset(inventory, 0, sizeof(*inventory));
+
+	/* Refuses missing arguments and an empty stream. */
+	if (bytes == NULL || inventory == NULL || length == 0U)
 		return INTEL_WIFI_INVALID;
 	kern_memset(&found, 0, sizeof(found));
 
@@ -839,16 +899,21 @@ drv_intel_wifi_pnvm_inspect(
 			/* Refuses a hardware kind without its two codes. */
 			if (tlv_length < 4U)
 				return INTEL_WIFI_INVALID;
-			mac_type = iwifi_get_le16(data);
-			rf_type = iwifi_get_le16(data + 2U);
+			found_mac = iwifi_get_le16(data);
+			found_rf = iwifi_get_le16(data + 2U);
 			found.hardware_type_count++;
 
 			/*
-			 * Counts a kind with a supported MAC and the GF radio.
+			 * Counts a kind with the board's MAC (or its alternate)
+			 * and its radio.
 			 */
-			supported =
-				drv_intel_wifi_mac_type_supported(mac_type);
-			if (supported && rf_type == INTEL_WIFI_RADIO_GF)
+			supported = 0;
+			if (found_mac == mac_type ||
+			    (mac_type_alternate != 0U &&
+			     found_mac == mac_type_alternate)) {
+				supported = 1;
+			}
+			if (supported && found_rf == rf_type)
 				found.supported_hardware_type_count++;
 		} else if (type == IWIFI_RECORD_RUNTIME_SECTION) {
 			/* Refuses a section without its destination. */
@@ -893,35 +958,6 @@ drv_intel_wifi_pnvm_inspect(
 	/* Succeeded: reports the counts. */
 	*inventory = found;
 	return INTEL_WIFI_SUCCESS;
-}
-
-/*
- * Counts what a PNVM holds, taking a hardware record as supported for one
- * MAC and radio.
- *
- * Not implemented yet: counts nothing and refuses.
- */
-int
-drv_intel_wifi_pnvm_inspect_hardware(
-	const uint8_t *bytes,
-	size_t length,
-	uint16_t mac_type,
-	uint16_t mac_type_alternate,
-	uint16_t rf_type,
-	struct intel_wifi_pnvm_inventory *inventory)
-{
-	(void)bytes;
-	(void)length;
-	(void)mac_type;
-	(void)mac_type_alternate;
-	(void)rf_type;
-
-	/* Leaves no stale count behind for a caller that ignores the result. */
-	if (inventory != NULL)
-		kern_memset(inventory, 0, sizeof(*inventory));
-
-	/* Not implemented yet. */
-	return INTEL_WIFI_UNSUPPORTED;
 }
 
 /*
@@ -1392,8 +1428,8 @@ static int
 iwifi_ignored_firmware_tlv(
 	uint32_t type)
 {
-	/* Types 1 to 18 and the records between the sections and the flags. */
-	if ((type >= 1U && type <= 18U) ||
+	/* Type 0, types 1 to 18 and the records between sections and flags. */
+	if (type <= 18U ||
 	    (type >= IWIFI_RECORD_WAKE_SECTION &&
 	     type <= IWIFI_RECORD_CALIBRATION_DEFAULTS) ||
 	    (type >= IWIFI_RECORD_CIPHER_SCHEMES &&
@@ -1423,15 +1459,22 @@ iwifi_ignored_firmware_tlv(
 	if (type == IWIFI_RECORD_PNVM_REVISION ||
 	    type == IWIFI_RECORD_PNVM_BOARD ||
 	    type == 65U ||
-	    (type >= IWIFI_RECORD_SECTION_TABLE_ADDRESS && type <= 69U) ||
-	    type == IWIFI_RECORD_PNVM_PAYLOAD) {
+	    (type >= IWIFI_RECORD_SECTION_TABLE_ADDRESS && type <= 69U)) {
 		return 1;
 	}
 
-	/* The station and beacon limits, and type 0x101. */
+	/* The sequencer version and BIOS table records, 72 and 73. */
+	if (type == IWIFI_RECORD_SEQUENCER_BINARY_VERSION ||
+	    type == IWIFI_RECORD_BIOS_TABLE) {
+		return 1;
+	}
+
+	/* The station, link, beacon, key and switch-time limits. */
 	if (type == IWIFI_RECORD_STATION_LIMIT ||
 	    type == 0x101U ||
-	    type == IWIFI_RECORD_BEACON_LIMIT) {
+	    type == IWIFI_RECORD_BEACON_LIMIT ||
+	    type == IWIFI_RECORD_MULTICAST_KEY_LIMIT ||
+	    type == IWIFI_RECORD_NAN_SWITCH_TIME) {
 		return 1;
 	}
 

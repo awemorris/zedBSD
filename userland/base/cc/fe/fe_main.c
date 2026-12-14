@@ -223,8 +223,12 @@ fe_extension(
 	standard_name = "ISO C90";
 	if (ctx->options->standard == FE_STD_C99)
 		standard_name = "ISO C99";
+	else if (ctx->options->standard == FE_STD_C11)
+		standard_name = "ISO C11";
 	else if (ctx->options->standard == FE_STD_C17)
 		standard_name = "ISO C17";
+	else if (ctx->options->standard == FE_STD_C23)
+		standard_name = "ISO C23";
 
 	/* With -pedantic-errors every use is an error. */
 	if (ctx->options->pedantic_errors != 0) {
@@ -248,7 +252,7 @@ fe_extension(
  * (inline), 6.2.5 (_Bool), 6.7.8 (initializers of aggregates are not limited
  * to constants), 6.7.2.1 (flexible array member), 6.7.2.2 (the comma after
  * the last enumerator), 6.7.2.1p4 (a bit-field of a type the implementation
- * allows); [C17] 6.7.10 (_Static_assert), 6.7.2.1 (anonymous
+ * allows); [C17] 6.7.10 (_Static_assert, from C11), 6.7.2.1 (anonymous
  * structures and unions); [C99] 6.9 paragraph 1 (a translation unit has at
  * least one external declaration, in every standard).
  */
@@ -273,7 +277,7 @@ extension_is_standard(
 		return 1;
 
 	/* _Static_assert and anonymous members came with C11. */
-	if (standard == FE_STD_C17) {
+	if (standard >= FE_STD_C11) {
 		if (extension == FE_EXT_STATIC_ASSERT || extension == FE_EXT_ANON_MEMBER)
 			return 1;
 	}

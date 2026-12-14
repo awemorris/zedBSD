@@ -98,6 +98,7 @@ static int display_cursor_set(void *private_data, void *opaque, void *object, co
 static int display_cursor_move(void *private_data, void *opaque, const struct gpu_display_cursor_move *request);
 static int display_cursor_hide(void *private_data, void *opaque, const struct gpu_display_cursor_hide *request);
 static int display_adoption_wait(void *private_data, void *opaque, uint64_t lease, uint64_t *sequence, uint64_t *adopted);
+static int display_console_surface(void *private_data, struct kern_boot_framebuffer *surface);
 static int scanout_query_device(void *private_data, void *opaque, struct gpu_device_info *request);
 static int scanout_constraints(void *private_data, void *opaque, struct gpu_scanout_constraints *request);
 
@@ -126,7 +127,7 @@ const struct drv_gpu_display_ops ghci_display_ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	display_console_surface
 };
 
 /*
@@ -152,7 +153,7 @@ const struct drv_gpu_display_ops ghci_display_cursor_ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	display_console_surface
 };
 
 /*
@@ -182,6 +183,37 @@ static int cursor_surface_free(const struct ghci_display *display);
 static int cursor_rows(struct ghci_allocation *memory, const struct gpu_display_cursor_image *request, uint8_t *staging);
 static void cursor_convert(const uint8_t *staging, uint8_t *surface, uint32_t width, uint32_t height, int swap);
 static int32_t cursor_coordinate(int32_t value);
+
+/*
+ * Answers the GPU core's question whether the boot framebuffer is shown
+ * again as it was (the console_surface display operation).
+ *
+ * Never 0: the device scans out its own memory, which it reuses for its
+ * frames and, after the lease, lets go of (the display is then turned
+ * dark).  A boot framebuffer outside the device's BARs is another
+ * device's (ENODEV, so that device may bring the console back); one inside
+ * them is the device's but is not shown again (EBUSY).
+ */
+static int
+display_console_surface(
+	void *private_data,
+	struct kern_boot_framebuffer *surface)
+{
+	struct ghci_device *device;
+	int in_bars;
+
+	(void)surface;
+
+	device = private_data;
+
+	/* A boot framebuffer outside the device's BARs is not the device's. */
+	in_bars = ghci_scan_boot_in_bars(device);
+	if (!in_bars)
+		return ENODEV;
+
+	/* Reports that the boot framebuffer does not come back: the device reuses its memory and its display goes dark. */
+	return EBUSY;
+}
 
 /* Describes the one output. */
 static int

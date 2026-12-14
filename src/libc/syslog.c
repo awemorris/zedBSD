@@ -13,12 +13,15 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "syslog-internal.h"
 
 static char identity[64];
 static int options, facility = LOG_USER, mask = LOG_UPTO(LOG_DEBUG),
@@ -119,6 +122,8 @@ void
 vsyslog(int priority, const char *format, va_list arguments)
 {
 	char body[768], message[1024], timestamp[32];
+	char expanded_buffer[256];
+	char *expanded;
 	struct tm broken;
 	time_t now;
 	int length, saved_errno = errno, console;
@@ -129,7 +134,21 @@ vsyslog(int priority, const char *format, va_list arguments)
 	}
 	if (!(priority & ~LOG_PRIMASK))
 		priority |= facility;
-	(void)vsnprintf(body, sizeof(body), format, arguments);
+
+	/* Puts the error text of the errno at entry in place of each %m. */
+	expanded = syslog_expand_errno(format, strerror(saved_errno),
+				       expanded_buffer, sizeof(expanded_buffer));
+
+	/* Formats the body from the expanded format, or the caller's own. */
+	if (expanded != NULL)
+		(void)vsnprintf(body, sizeof(body), expanded, arguments);
+	else
+		(void)vsnprintf(body, sizeof(body), format, arguments);
+
+	/* Releases an expansion that did not fit the local buffer. */
+	if (expanded != NULL && expanded != expanded_buffer)
+		free(expanded);
+
 	now = time(NULL);
 	if (localtime_r(&now, &broken) != NULL)
 		(void)strftime(timestamp, sizeof(timestamp), "%b %e %T",

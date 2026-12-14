@@ -27,6 +27,7 @@
 
 #include "../powervr/display/display.c"
 #include "../powervr/display/dc8200-flip.c"
+#include "../gpu-console.c"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -138,6 +139,7 @@ static void case_retired_kept_until_taken(void);
 static void case_lost_commit_recovers(void);
 static void case_wait_behind_waiter(void);
 static void case_crash_frees_overlay(void);
+static void case_console_surface(void);
 
 /*
  * Runs every case and reports the count.
@@ -170,6 +172,7 @@ main(
 	case_lost_commit_recovers();
 	case_wait_behind_waiter();
 	case_crash_frees_overlay();
+	case_console_surface();
 
 	free(test_screen);
 
@@ -596,6 +599,92 @@ check(
 		printf("FAIL %s\n", name);
 		failures++;
 	}
+}
+
+/*
+ * The console_surface display operation: the boot framebuffer is shown
+ * again only with no lease, nothing of a lease left on the plane, and the
+ * output not lost.
+ */
+static void
+case_console_surface(
+	void)
+{
+	struct kern_boot_framebuffer surface;
+	struct powervr_display_session *session;
+	struct powervr_flip_hold hold;
+	struct powervr_display_resource resource;
+	uint64_t lease;
+	int error;
+
+	/* A fresh node shows the framebuffer: 0, and the screen the node was made on. */
+	test_reset();
+	board_display.screen.physical_base = 0x7f000000ULL;
+	board_display.screen.size = (uint64_t)TEST_PITCH * TEST_HEIGHT;
+	board_display.screen.format = KERN_BOOT_FRAMEBUFFER_BGRX8888;
+	memset(&surface, 0, sizeof(surface));
+	error = output_console_surface(&board_display, &surface);
+	check(error == 0, "console: a fresh node answers 0");
+	check(surface.physical_base == 0x7f000000ULL, "console: the answer carries the screen's address");
+	check(surface.width == TEST_WIDTH && surface.height == TEST_HEIGHT && surface.pitch == TEST_PITCH, "console: the answer carries the screen's size");
+	check(surface.format == KERN_BOOT_FRAMEBUFFER_BGRX8888, "console: the answer carries the screen's format");
+
+	/* A lease is held: busy, and the screen is not filled. */
+	session = test_open();
+	lease = test_claim(session);
+	memset(&surface, 0, sizeof(surface));
+	error = output_console_surface(&board_display, &surface);
+	check(error == EBUSY, "console: a lease is busy");
+	check(surface.width == 0U, "console: a refusal leaves the screen alone");
+
+	/* The lease ended: 0 again. */
+	test_end(session, lease);
+	error = output_console_surface(&board_display, &surface);
+	check(error == 0, "console: after the release 0");
+
+	/* A buffer on the primary plane. */
+	memset(&hold, 0, sizeof(hold));
+	board_display.flip.front = &hold;
+	error = output_console_surface(&board_display, &surface);
+	check(error == EBUSY, "console: a front buffer is busy");
+	board_display.flip.front = NULL;
+
+	/* A buffer the overlay shows, and a shown overlay. */
+	memset(&resource, 0, sizeof(resource));
+	board_display.overlay_active = &resource;
+	error = output_console_surface(&board_display, &surface);
+	check(error == EBUSY, "console: an active overlay is busy");
+	board_display.overlay_active = NULL;
+	board_display.overlay_hw.shown = 1;
+	error = output_console_surface(&board_display, &surface);
+	check(error == EBUSY, "console: a shown overlay is busy");
+	board_display.overlay_hw.shown = 0;
+
+	/* A change under way. */
+	board_display.flipping = 1;
+	error = output_console_surface(&board_display, &surface);
+	check(error == EBUSY, "console: a commit in flight is busy");
+	board_display.flipping = 0;
+
+	/* A cursor on the screen. */
+	board_display.cursor_shown = 1;
+	error = output_console_surface(&board_display, &surface);
+	check(error == EBUSY, "console: a shown cursor is busy");
+	board_display.cursor_shown = 0;
+
+	/* A lost output. */
+	board_display.commit_lost = 1;
+	error = output_console_surface(&board_display, &surface);
+	check(error == EBUSY, "console: a lost output is busy");
+	board_display.commit_lost = 0;
+
+	/* A node that is not ready is not the boot framebuffer's. */
+	board_display.ready = 0;
+	error = output_console_surface(&board_display, &surface);
+	check(error == ENODEV, "console: a node that is not ready is not the screen's");
+	board_display.ready = 1;
+	error = output_console_surface(&board_display, &surface);
+	check(error == 0, "console: shown again after every state cleared");
 }
 
 /* Starts a fresh node on the simulated controller, as attach leaves it. */

@@ -629,10 +629,14 @@ int
 drv_xe_gfx_query_pool_is_status(
 	const struct xe_gfx_query_pool *pool)
 {
-	UNUSED_PARAMETER(pool);
+	/* A pool is a result status pool by its type; no pool is none. */
+	if (pool == NULL)
+		return 0;
+	if (pool->type != XE_VK_QUERY_TYPE_RESULT_STATUS)
+		return 0;
 
-	/* XXX unimplemented: no pool is told a result status pool yet. */
-	return 0;
+	/* Succeeded: the pool is a result status pool. */
+	return 1;
 }
 
 /* Makes a range of a result status pool's queries unavailable with no status, on the CPU. */

@@ -45,6 +45,7 @@ LIBC_SOURCES := \
 	src/libc/xsi-process.c \
 	src/libc/fmtmsg.c \
 	src/libc/syslog.c \
+	src/libc/syslog-expand.c \
 	src/libc/sysv-ipc.c \
 	src/libc/catalog.c \
 	src/libc/locale-db.c \
@@ -58,6 +59,7 @@ LIBC_SOURCES := \
 	src/libc/openbsd-digest.c \
 	src/libc/openbsd-sha2.c \
 	src/libc/posix.c \
+	src/libc/environment.c \
 	src/libc/dlfcn.c \
 	src/libc/static-tls.c \
 	src/libc/poll.c \

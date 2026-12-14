@@ -14,6 +14,8 @@
 
 #include <uapi/gpu-display.h>
 
+#include <stdint.h>
+
 struct gpu_image_descriptor;
 struct kern_boot_framebuffer;
 
@@ -142,14 +144,21 @@ struct drv_gpu_display_ops {
 	 * visible size; the core compares all of these with the boot screen,
 	 * the byte size aside), when the screen is the device's, is scanned out
 	 * again exactly as it was at boot, and no other user holds the memory;
-	 * ENODEV when the boot framebuffer is not this device's; EBUSY when it
-	 * is but is not shown again or the memory was used for something else.
-	 * A driver that reuses the memory (a ghci scan-out, say) adds no
-	 * operation, which the core takes as EBUSY.  A driver whose lease-free
-	 * present (GPU_PRESENT without a lease) moves the console off the
-	 * display adds the operation only if that present is counted as a
-	 * lease.  When a latch or a held picture makes the answer 0 later, the
-	 * driver tells the core with drv_gpu_console_ready().
+	 * ENODEV when the boot framebuffer is not this device's, or when the
+	 * driver draws the console itself (kern_text_snapshot() onto its own
+	 * scanout while no lease is held) or never shows the boot framebuffer
+	 * again; EBUSY when it is the device's but is not shown again or the
+	 * memory was used for something else.
+	 * A driver that reuses the memory (a ghci scan-out, say) answers EBUSY
+	 * or ENODEV, never 0, and a driver with no operation at all stops every
+	 * other device from bringing the console back, so each display driver
+	 * adds one.  A driver whose lease-free present (GPU_PRESENT without a
+	 * lease) moves the console off the display does not answer 0 unless
+	 * that present is counted as a lease (ENODEV and EBUSY are fine).
+	 * When a latch or a held picture makes the answer 0 later, the driver
+	 * tells the core with drv_gpu_console_ready().  drv_gpu_console_answer()
+	 * orders the usual four facts into the answer, and
+	 * drv_gpu_boot_framebuffer() fills surface.
 	 */
 	int (*console_surface)(void *, struct kern_boot_framebuffer *);
 };
@@ -186,5 +195,47 @@ struct drv_gpu_display_ops {
  * adoption_wait is needed.
  */
 #define DRV_GPU_DISPLAY_CURSOR_UNGATED	8U
+
+/*
+ * The facts one display driver collects, under its own lock, to answer the
+ * console_surface display operation.
+ *
+ * One is built on the stack for one answer and read by
+ * drv_gpu_console_answer() only.
+ */
+struct gpu_console_scan {
+	/* Nonzero when the boot framebuffer is this device's. */
+	unsigned on_device;
+
+	/* Nonzero when a display lease of this device is held. */
+	unsigned leased;
+
+	/* Nonzero when the display is broken, stopped, or its output is lost. */
+	unsigned failed;
+
+	/*
+	 * Nonzero when the output scans out the boot framebuffer at the boot
+	 * address, mode, stride and format, with no cursor or overlay left.
+	 */
+	unsigned shows_boot;
+};
+
+/*
+ * Orders a driver's four facts into the answer of the console_surface
+ * display operation: ENODEV when the boot framebuffer is not the device's,
+ * EBUSY when a lease is held, the display failed, or the boot framebuffer is
+ * not shown as it was, and 0 otherwise.  The caller fills surface with
+ * drv_gpu_boot_framebuffer() when it answers 0.
+ */
+int drv_gpu_console_answer(const struct gpu_console_scan *scan);
+
+/*
+ * Tells whether the boot framebuffer lies wholly inside [base, base + bytes).
+ *
+ * Returns 1 when [physical_base, physical_base + size) is inside; 0 when it
+ * is not, when the framebuffer's size or bytes is zero, or when either range
+ * wraps.
+ */
+int drv_gpu_console_within(const struct kern_boot_framebuffer *screen, uint64_t base, uint64_t bytes);
 
 #endif

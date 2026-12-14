@@ -160,34 +160,78 @@ setstate(char *buffer)
 	return old;
 }
 
+/*
+ * Converts a radix-64 string to a 32-bit value.
+ *
+ * The first character is the least significant.  Only the low 32 bits are
+ * kept and the result is sign-extended from bit 31, so a value with bit 31
+ * set is negative on every size of long.
+ */
 long
 a64l(const char *text)
 {
-	unsigned long result = 0;
+	uint32_t result;
 	unsigned shift;
-	for (shift = 0; shift < 36 && text != NULL && *text != '\0'; shift += 6, text++) {
-		unsigned value;
-		if (*text == '.' || *text == '/') value = (unsigned)(*text - '.');
-		else if (*text >= '0' && *text <= '9') value = (unsigned)(*text - '0') + 2;
-		else if (*text >= 'A' && *text <= 'Z') value = (unsigned)(*text - 'A') + 12;
-		else if (*text >= 'a' && *text <= 'z') value = (unsigned)(*text - 'a') + 38;
-		else break;
-		result |= (unsigned long)value << shift;
+	unsigned value;
+
+	/* A missing string reads as zero. */
+	result = 0;
+	if (text == NULL)
+		return 0;
+
+	/* Reads at most six characters, the first one least significant. */
+	for (shift = 0; shift < 36 && *text != '\0'; shift += 6, text++) {
+		/* Maps the character to its radix-64 digit. */
+		if (*text == '.' || *text == '/')
+			value = (unsigned)(*text - '.');
+		else if (*text >= '0' && *text <= '9')
+			value = (unsigned)(*text - '0') + 2;
+		else if (*text >= 'A' && *text <= 'Z')
+			value = (unsigned)(*text - 'A') + 12;
+		else if (*text >= 'a' && *text <= 'z')
+			value = (unsigned)(*text - 'a') + 38;
+		else
+			break;
+
+		/* Adds the digit; bits above bit 31 fall off. */
+		result |= (uint32_t)value << shift;
 	}
+
+	/* Sign-extends bit 31 without a conversion the C language leaves open. */
+	if (result >= 0x80000000U)
+		return -(long)(0xffffffffU - result) - 1;
+
+	/* A value with bit 31 clear is the same in every size of long. */
 	return (long)result;
 }
 
+/*
+ * Converts a 32-bit value to a radix-64 string.
+ *
+ * Only the low 32 bits of the value are written.  The string is kept in a
+ * per-thread buffer.
+ */
 char *
 l64a(long value)
 {
 	static RANDOM_THREAD_LOCAL char output[7];
 	static const char alphabet[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-	unsigned long bits = (unsigned long)value;
-	unsigned index = 0;
+	uint32_t bits;
+	unsigned index;
+
+	/* Keeps the low 32 bits of the value. */
+	bits = (uint32_t)((unsigned long)value & 0xffffffffUL);
+
+	/* Writes the digits, least significant first, at most six. */
+	index = 0;
 	while (bits != 0 && index < 6) {
 		output[index++] = alphabet[bits & 63U];
 		bits >>= 6;
 	}
+
+	/* Ends the string. */
 	output[index] = '\0';
+
+	/* Returns the per-thread buffer. */
 	return output;
 }
