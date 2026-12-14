@@ -195,6 +195,12 @@ struct xe_video_simulation {
 	int reset_done;
 };
 
+/* The queries and the commands of the video part (the static functions below). */
+static int xe_video_capabilities(struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static void xe_video_reply_capabilities(struct i915_wire_writer *reply, const uint32_t *types, uint32_t count, uint32_t codec);
+static int xe_video_format_properties(struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static int xe_video_family_properties(struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+
 /*
  * Runs one of the video commands the dispatcher routes here.
  */
@@ -205,13 +211,43 @@ drv_xe_video_dispatch(
 	struct i915_wire_reader *reader,
 	struct i915_wire_writer *reply)
 {
-	UNUSED_PARAMETER(session);
-	UNUSED_PARAMETER(opcode);
-	UNUSED_PARAMETER(reply);
+	int error;
 
-	/* XXX unimplemented: every video command is refused as on a device without video. */
-	reader->error = 1;
-	return ENOTSUP;
+	/* Refuses video commands on a device without video decode. */
+	if (!session->vk->video) {
+		reader->error = 1;
+		return ENOTSUP;
+	}
+
+	/* Runs the command the opcode names. */
+	switch (opcode) {
+	case GPU_OP_GET_PHYSICAL_DEVICE_VIDEO_CAPABILITIES:
+		error = xe_video_capabilities(reader, reply);
+		break;
+	case GPU_OP_GET_PHYSICAL_DEVICE_VIDEO_FORMAT_PROPERTIES:
+		error = xe_video_format_properties(reader, reply);
+		break;
+	case GPU_OP_GET_PHYSICAL_DEVICE_QUEUE_FAMILY_VIDEO_PROPERTIES:
+		error = xe_video_family_properties(reader, reply);
+		break;
+	default:
+		/*
+		 * XXX unimplemented: the sessions and the parameters objects are
+		 * refused as on a device without video.  The two encode queries
+		 * and the recording opcodes stay refused for good: the device
+		 * offers no encode, and a recording is the command buffer part's.
+		 */
+		reader->error = 1;
+		error = ENOTSUP;
+		break;
+	}
+
+	/* Reports why the command was refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the command ran and replied. */
+	return 0;
 }
 
 /*
@@ -274,4 +310,263 @@ drv_xe_video_objects_release(
 	struct xe_vk_session *session)
 {
 	UNUSED_PARAMETER(session);
+}
+
+/*
+ * vkGetPhysicalDeviceVideoCapabilitiesKHR: [physical][present]{profile}
+ * [present][shape: type, link...] -> [result][present]{capabilities, chain
+ * nested in the shape's order}.
+ */
+static int
+xe_video_capabilities(
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	uint32_t types[XE_VIDEO_MAX_CHAIN];
+	uint32_t count;
+	uint32_t index;
+	uint32_t idc;
+	uint32_t codec;
+	uint64_t present;
+	int32_t result;
+
+	/* Skips the physical device and reads the profile, which decides the result. */
+	(void)drv_i915_wire_read_u64(reader);
+	present = drv_i915_wire_read_u64(reader);
+	result = XE_VIDEO_ERROR_OPERATION;
+	codec = XE_VIDEO_CODEC_H264;
+	if (present != 0U)
+		result = drv_xe_video_read_profile(reader, &idc, &codec);
+
+	/* Reads the shape of the output: the capabilities record and what is chained to it. */
+	count = 0U;
+	present = drv_i915_wire_read_u64(reader);
+	while (present != 0U && reader->error == 0) {
+		/* Keeps each type, the first being the capabilities record's own. */
+		if (count >= XE_VIDEO_MAX_CHAIN) {
+			reader->error = 1;
+			break;
+		}
+		types[count] = drv_i915_wire_read_u32(reader);
+		count++;
+		present = drv_i915_wire_read_u64(reader);
+	}
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* The output must be a capabilities record. */
+	if (count == 0U || types[0] != XE_VIDEO_TYPE_CAPABILITIES) {
+		reader->error = 1;
+		return EINVAL;
+	}
+
+	/* Every record chained to it must be one the decoder answers; an encode record is not. */
+	for (index = 1U; index < count; index++) {
+		if (types[index] != XE_VIDEO_TYPE_DECODE_CAPABILITIES &&
+		    types[index] != XE_VIDEO_TYPE_H264_CAPABILITIES &&
+		    types[index] != XE_VIDEO_TYPE_H265_CAPABILITIES) {
+			reader->error = 1;
+			return EINVAL;
+		}
+	}
+
+	/* A profile the decoder does not take replies its reason only. */
+	if (result != 0) {
+		drv_i915_wire_reply_u32(reply, (uint32_t)result);
+		return 0;
+	}
+
+	/* Replies the result and the records in the shape's order. */
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u64(reply, 1U);
+	xe_video_reply_capabilities(reply, types, count, codec);
+
+	/* Succeeded: the capabilities are reported. */
+	return 0;
+}
+
+/* Replies one output record of the capabilities' shape and, nested before its fields, the rest. */
+static void
+xe_video_reply_capabilities(
+	struct i915_wire_writer *reply,
+	const uint32_t *types,
+	uint32_t count,
+	uint32_t codec)
+{
+	char name[VK_MAX_EXTENSION_NAME_SIZE];
+	uint32_t granularity;
+
+	/* The record's type, then the link to the rest of the shape. */
+	drv_i915_wire_reply_u32(reply, types[0]);
+	if (count > 1U) {
+		drv_i915_wire_reply_u64(reply, 1U);
+		xe_video_reply_capabilities(reply, types + 1, count - 1U, codec);
+	} else {
+		drv_i915_wire_reply_u64(reply, 0U);
+	}
+
+	/* The record's fields. */
+	switch (types[0]) {
+	case XE_VIDEO_TYPE_CAPABILITIES:
+		/* The general limits: whole macroblocks of H.264, whole CTBs of H.265. */
+		granularity = XE_VIDEO_MB;
+		if (codec == XE_VIDEO_CODEC_H265)
+			granularity = XE_VIDEO_H265_GRANULARITY;
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_SEPARATE_REFERENCE_IMAGES);
+		drv_i915_wire_reply_u64(reply, 32U);
+		drv_i915_wire_reply_u64(reply, 1U);
+		drv_i915_wire_reply_u32(reply, granularity);
+		drv_i915_wire_reply_u32(reply, granularity);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_MB);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_MB);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_MAX_EXTENT);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_MAX_EXTENT);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_MAX_DPB_SLOTS);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_MAX_REFERENCES);
+
+		/* The codec's header name, padded to its array, and version. */
+		kern_memset(name, 0, sizeof(name));
+		if (codec == XE_VIDEO_CODEC_H265) {
+			kern_memcpy(name, XE_VIDEO_H265_STD_NAME, sizeof(XE_VIDEO_H265_STD_NAME));
+		} else {
+			kern_memcpy(name, XE_VIDEO_STD_NAME, sizeof(XE_VIDEO_STD_NAME));
+		}
+		drv_i915_wire_reply_u64(reply, VK_MAX_EXTENSION_NAME_SIZE);
+		drv_i915_wire_reply_bytes(reply, name, sizeof(name));
+		if (codec == XE_VIDEO_CODEC_H265) {
+			drv_i915_wire_reply_u32(reply, XE_VIDEO_H265_STD_VERSION);
+		} else {
+			drv_i915_wire_reply_u32(reply, XE_VIDEO_STD_VERSION);
+		}
+		break;
+	case XE_VIDEO_TYPE_DECODE_CAPABILITIES:
+		/* The output picture is the reference picture. */
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_DPB_AND_OUTPUT_COINCIDE);
+		break;
+	case XE_VIDEO_TYPE_H264_CAPABILITIES:
+		/* Level 5.1 and no field offset (progressive only). */
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_LEVEL_5_1);
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, 0U);
+		break;
+	case XE_VIDEO_TYPE_H265_CAPABILITIES:
+		/* Level 5.1. */
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_H265_LEVEL_5_1);
+		break;
+	default:
+		/* The shape was checked, so no other record gets here; none is answered. */
+		reply->error = 1;
+		break;
+	}
+}
+
+/*
+ * vkGetPhysicalDeviceVideoFormatPropertiesKHR: [physical][present]{format
+ * info and its profile list}[present][capacity][array] -> [result][present]
+ * [count][array]{format}.
+ */
+static int
+xe_video_format_properties(
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	struct xe_video_chain chain;
+	uint64_t present;
+	uint32_t type;
+	uint32_t usage;
+	uint32_t video_usage;
+	int32_t result;
+
+	/* Reads the format info: its type, its chain (the profile list) and the usage. */
+	kern_memset(&chain, 0, sizeof(chain));
+	(void)drv_i915_wire_read_u64(reader);
+	present = drv_i915_wire_read_u64(reader);
+	type = drv_i915_wire_read_u32(reader);
+	if (present != 1U || type != XE_VIDEO_TYPE_FORMAT_INFO)
+		reader->error = 1;
+	drv_xe_video_read_chain(reader, &chain, 0U);
+	usage = drv_i915_wire_read_u32(reader);
+
+	/* Reads the capacity, which the one format always fits. */
+	(void)drv_i915_wire_read_u64(reader);
+	(void)drv_i915_wire_read_u32(reader);
+	(void)drv_i915_wire_read_u64(reader);
+	drv_xe_video_chain_free(&chain);
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* The profiles must all be ones the codec takes; the usages are decode, readback and sampling. */
+	result = 0;
+	video_usage = XE_VIDEO_USAGE_DECODE_DST | XE_VIDEO_USAGE_DECODE_DPB |
+		      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	if (!chain.has_profile_list || chain.profile_count == 0U) {
+		result = XE_VIDEO_ERROR_OPERATION;
+	} else if (!chain.profiles_supported) {
+		result = chain.profile_error;
+	} else if ((usage & ~video_usage) != 0U) {
+		result = XE_VIDEO_ERROR_IMAGE_USAGE;
+	}
+
+	/* An unsupported query replies its reason only. */
+	if (result != 0) {
+		drv_i915_wire_reply_u32(reply, (uint32_t)result);
+		return 0;
+	}
+
+	/*
+	 * Replies the one format: NV12, identity swizzle, planes viewable in
+	 * their own formats, 2D, optimal (Tile4), decode output, reference,
+	 * readback and sampling.
+	 */
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u64(reply, 1U);
+	drv_i915_wire_reply_u32(reply, 1U);
+	drv_i915_wire_reply_u64(reply, 1U);
+	drv_i915_wire_reply_u32(reply, XE_VIDEO_TYPE_FORMAT_PROPERTIES);
+	drv_i915_wire_reply_u64(reply, 0U);
+	drv_i915_wire_reply_u32(reply, XE_VIDEO_FORMAT_NV12);
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u32(reply, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT);
+	drv_i915_wire_reply_u32(reply, VK_IMAGE_TYPE_2D);
+	drv_i915_wire_reply_u32(reply, VK_IMAGE_TILING_OPTIMAL);
+	drv_i915_wire_reply_u32(reply, video_usage);
+
+	/* Succeeded: the format is reported. */
+	return 0;
+}
+
+/*
+ * The codec operations of each queue family: [physical][count] ->
+ * [present][count]{operations}.  Family 1 decodes H.264 and H.265.
+ */
+static int
+xe_video_family_properties(
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	uint32_t count;
+	uint32_t index;
+
+	/* Skips the physical device and reads the family count, which is the two families. */
+	(void)drv_i915_wire_read_u64(reader);
+	count = drv_i915_wire_read_u32(reader);
+	if (reader->error != 0 || count != 2U)
+		return EINVAL;
+
+	/* Replies one word for each family: none for graphics, H.264 and H.265 decode for the video family. */
+	drv_i915_wire_reply_u64(reply, 1U);
+	drv_i915_wire_reply_u32(reply, count);
+	for (index = 0U; index < count; index++) {
+		/* Only the video family decodes. */
+		if (index == 1U)
+			drv_i915_wire_reply_u32(reply, XE_VIDEO_OP_DECODE_H264 | XE_VIDEO_OP_DECODE_H265);
+		else
+			drv_i915_wire_reply_u32(reply, 0U);
+	}
+
+	/* Succeeded: the families' codec operations are reported. */
+	return 0;
 }
