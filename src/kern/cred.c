@@ -10,8 +10,8 @@
  *
  * A credential is a reference-counted record of user and group identity.
  * The permission checks built on it cover file access through the mode
- * bits or a POSIX ACL, directory entry changes, ownership changes, set-id
- * clearing, and the extended attribute namespaces.
+ * bits or a POSIX ACL, directory entry changes and hard links, ownership
+ * changes, set-id clearing, and the extended attribute namespaces.
  */
 
 #include "kern/cred.h"
@@ -446,6 +446,47 @@ vfs_may_rename(
 		error = vfs_may_create(new_parent, cred);
 
 	/* Reports the destination check. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Checks that a credential may give a file another hard link.
+ *
+ * A directory is never linked.  The superuser and the file's owner may link
+ * any other file.  Anyone else may link only a regular file without a set-id
+ * bit that the credential can both read and write, so that nobody keeps or
+ * places a name of another user's file that the user cannot remove.
+ */
+int
+vfs_may_link(
+	const struct inode *source,
+	const struct ucred *cred)
+{
+	int error;
+
+	/* Rejects a missing operand. */
+	if (source == NULL || cred == NULL)
+		return EINVAL;
+
+	/* A directory is never linked. */
+	if (source->i_type == INODE_DIR)
+		return EPERM;
+
+	/* The superuser and the owner may link anything else. */
+	if (cred_is_superuser(cred) || cred->euid == source->i_uid)
+		return 0;
+
+	/* Others may link only a regular file with no set-id bit. */
+	if (source->i_type != INODE_REG ||
+	    (source->i_mode & (S_ISUID | S_ISGID)) != 0)
+		return EACCES;
+
+	/* The file must be readable and writable by the credential. */
+	error = vfs_access(source, cred, R_OK | W_OK);
 	if (error != 0)
 		return error;
 
