@@ -131,6 +131,7 @@ int su_version_compare(const struct su_version *a, const struct su_version *b);
 
 /* classify.c */
 enum su_path_class su_classify_path(const char *rel_path);
+uint32_t su_required_directory_mode(const char *rel_path);
 int su_classify_etc_modified(int root_fd, const char *rel_path, const uint8_t recorded_sha[32]);
 
 /* records.c */

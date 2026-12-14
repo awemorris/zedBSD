@@ -23,6 +23,24 @@ su_prefix_match(const char *path, const char *prefix)
 	return path[len] == '\0' || path[len] == '/';
 }
 
+/*
+ * The mode of a directory the system must have whatever its class: the
+ * upgrade makes it when it is missing and gives it this mode.  Returns 0 for
+ * a path that is not one.  (A path under var is the system's own to keep, so
+ * the class's rule does not make it.)
+ */
+uint32_t
+su_required_directory_mode(const char *rel_path)
+{
+	if (rel_path == NULL)
+		return 0U;
+	while (*rel_path == '/')
+		rel_path++;
+	if (strcmp(rel_path, "var/tmp") == 0)
+		return 01777U;
+	return 0U;
+}
+
 enum su_path_class
 su_classify_path(const char *rel_path)
 {

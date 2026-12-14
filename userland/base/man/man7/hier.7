@@ -162,6 +162,9 @@ and
 holds the system mailbox of each user, which
 .BR mail\-deliver (8)
 writes.
+.I /var/tmp
+holds temporary files that stay after a restart (the editor's recovery files, the sort's temporary files and the like).
+Anyone may create files here; a file may be removed only by its owner.
 .I /var/empty
 is an empty directory for the SSH daemon.
 .I /var/run

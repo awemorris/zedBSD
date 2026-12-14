@@ -1281,6 +1281,7 @@ base_unpacked_entry(
 	enum su_path_class path_class;
 	struct stat status;
 	char source[512];
+	uint32_t mode;
 	int error;
 
 	(void)bytes;
@@ -1291,6 +1292,15 @@ base_unpacked_entry(
 		path++;
 	if (path[0] == '\0')
 		return 0;
+
+	/* A directory the system must have is made when it is missing, and given its mode. */
+	mode = su_required_directory_mode(path);
+	if (mode != 0U && kind == UNPACK_DIRECTORY) {
+		error = base_push_op(stage, SU_OP_MKDIR, NULL, path, 0755U);
+		if (error != 0)
+			return error;
+		return base_push_op(stage, SU_OP_CHMOD, NULL, path, mode);
+	}
 
 	/* A path that is the system's own to keep is left as it is. */
 	path_class = su_classify_path(path);

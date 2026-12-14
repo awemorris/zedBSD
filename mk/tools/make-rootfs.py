@@ -32,7 +32,7 @@ from zedimage import count_entries, measure_mib, ufs_build, ufs_build_mib  # noq
 PROFILES = ("i386", "amd64", "aarch64", "riscv64")
 STAGED_DIRECTORIES = ("bin", "sbin", "lib", "etc", "var", "root", "home",
                       "usr/bin", "dev", "boot", "tmp", "run", "shm",
-                      "var/empty", "usr/sbin", "usr/lib", "usr/libexec", "etc/ssh")
+                      "var/tmp", "var/empty", "usr/sbin", "usr/lib", "usr/libexec", "etc/ssh")
 
 
 def split_spec(spec: str, option: str) -> tuple[str, str]:
@@ -113,6 +113,7 @@ def stage(root: str, profile: str, files: list[str], subtrees: list[str],
         os.symlink("../run", os.path.join(root, "var/run"))
         os.chmod(os.path.join(root, "tmp"), 0o1777)
         os.chmod(os.path.join(root, "shm"), 0o1777)
+        os.chmod(os.path.join(root, "var/tmp"), 0o1777)
     except OSError:
         fail("cannot prepare architecture staging root")
     with open(os.path.join(root, "lib/arch.id"), "w") as stream:
@@ -152,7 +153,7 @@ def stage(root: str, profile: str, files: list[str], subtrees: list[str],
     # 0755 as the prepared ones do, not the builder's file creation mask;
     # the sticky ones keep theirs.
     if not run(["find", root, "(", "-path", root + "/tmp", "-o", "-path",
-                root + "/shm", ")", "-prune", "-o", "-type", "d", "-exec",
+                root + "/shm", "-o", "-path", root + "/var/tmp", ")", "-prune", "-o", "-type", "d", "-exec",
                 "chmod", "0755", "{}", "+"]):
         fail("cannot set the directories' mode")
 
