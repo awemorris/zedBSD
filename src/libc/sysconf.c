@@ -175,8 +175,12 @@ sysconf(
 		/* The largest value a semaphore holds. */
 		return (long)SEM_VALUE_MAX;
 	case _SC_MQ_OPEN_MAX:
-		/* Returns the computed result. */
-		return 16;
+		/*
+		 * A message queue is a descriptor, so only the limit on open
+		 * descriptors bounds how many a process holds: there is no
+		 * determinate limit, reported as -1 with errno untouched.
+		 */
+		return -1;
 	case _SC_MQ_PRIO_MAX:
 		/* The highest priority a message queue takes. */
 		return MQ_PRIO_MAX;
