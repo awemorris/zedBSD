@@ -879,7 +879,8 @@ vdenc_emit_mfx_avc_img(
 	drv_i915_batch_emit(batch, dw3);
 	drv_i915_batch_emit(batch, dw4);
 	drv_i915_batch_emit(batch, 0x8fU | GEN12_VIDEO_IMG_TRELLIS_CHROMA_DISABLE);
-	drv_i915_batch_emit(batch, 0x0fff0fffU);
+	/* DW6: Intra MB Max Size (11:0) 2700 and Inter MB Max Size (27:16) 4095, as media-driver sets them. */
+	drv_i915_batch_emit(batch, 2700U | (4095U << 16));
 	vdenc_emit_zeros(batch, 10U);
 	drv_i915_batch_emit(batch, 1U << 8);
 	vdenc_emit_zeros(batch, GEN12_VIDEO_MFX_AVC_IMG_STATE_DWORDS - 18U);
@@ -1233,7 +1234,8 @@ vdenc_emit_mfx_slice(
 	drv_i915_batch_emit(batch, dw5);
 	drv_i915_batch_emit(batch, dw6);
 	vdenc_emit_zeros(batch, 2U);
-	drv_i915_batch_emit(batch, 2U << 28);
+	/* DW9: Round Intra (26:24) 5 with its enable (27), Round Inter (30:28) 2, as media-driver sets them. */
+	drv_i915_batch_emit(batch, (5U << 24) | (1U << 27) | (2U << 28));
 	vdenc_emit_zeros(batch, GEN12_VIDEO_MFX_AVC_SLICE_STATE_DWORDS - 10U);
 }
 
