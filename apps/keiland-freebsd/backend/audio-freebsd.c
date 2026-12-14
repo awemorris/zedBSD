@@ -24,6 +24,9 @@
 #define AUDIO_RETRY_MS 1000U
 #define AUDIO_MIXERS_MAX 32
 
+/* Marks a parameter a function does not use. */
+#define UNUSED_PARAMETER(name)	((void)(name))
+
 /* One caller owns a native mixer, its selected control and the latest public snapshot. */
 struct kl_backend_audio {
 	int fd;

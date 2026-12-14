@@ -30,6 +30,10 @@
  * be read from any thread: AC when the adapter is plugged,
  * the battery when it is not, unknown when the machine has no adapter the
  * kernel knows; the charge in percent of the first battery, -1 without one.
+ *
+ * The power strategy is the kernel's thermal strategy (/dev/thermal): it is
+ * read and chosen here, and a choice is written to /etc/thermal.conf for the
+ * next start (kl_backend_power_strategy_get and kl_backend_power_strategy_set).
  */
 
 #include "userland/desktop/wayland/backend/backend-private.h"
@@ -43,6 +47,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <uapi/system.h>
+#include <uapi/thermal.h>
 
 /* The longest request line. */
 #define POWER_LINE_MAX 32U
@@ -51,6 +56,7 @@ static unsigned power_actions(const struct kl_backend *backend, unsigned can_sle
 static int power_administrator(void);
 static void power_read(struct kl_backend_power_state *state);
 static int power_sleep(struct kl_backend *backend);
+static void power_strategy_save(unsigned strategy);
 
 /*
  * Copies the power's state: the source and the charge the kernel knows,
@@ -109,6 +115,93 @@ kl_backend_power_cancel_sleep(
 		return error;
 
 	/* Succeeded: sessiond has the cancel. */
+	return 0;
+}
+
+/*
+ * Reads the kernel's thermal strategy and its generation.
+ */
+int
+kl_backend_power_strategy_get(
+	unsigned *strategy,
+	uint32_t *generation)
+{
+	struct thermal_strategy request;
+	int descriptor;
+	int result;
+	int error;
+
+	/* The answer needs somewhere to go. */
+	if (strategy == NULL || generation == NULL)
+		return EINVAL;
+
+	/* The thermal device, read-only: the question changes nothing. */
+	descriptor = open("/dev/thermal", O_RDONLY);
+	if (descriptor < 0)
+		return errno;
+
+	/* The strategy in force. */
+	memset(&request, 0, sizeof(request));
+	result = ioctl(descriptor, KERN_THERMAL_GET_STRATEGY, &request);
+	error = errno;
+	(void)close(descriptor);
+	if (result < 0)
+		return error;
+
+	/* The three a user may choose keep their numbers; any other is OTHER. */
+	if (request.value == KERN_THERMAL_STRATEGY_PERFORMANCE)
+		*strategy = KL_BACKEND_POWER_STRATEGY_PERFORMANCE;
+	else if (request.value == KERN_THERMAL_STRATEGY_BALANCED)
+		*strategy = KL_BACKEND_POWER_STRATEGY_BALANCED;
+	else if (request.value == KERN_THERMAL_STRATEGY_POWERSAVE)
+		*strategy = KL_BACKEND_POWER_STRATEGY_POWERSAVE;
+	else
+		*strategy = KL_BACKEND_POWER_STRATEGY_OTHER;
+	*generation = request.generation;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Chooses the kernel's thermal strategy and keeps it for the next start.
+ */
+int
+kl_backend_power_strategy_set(
+	unsigned strategy,
+	uint32_t *generation)
+{
+	struct thermal_strategy request;
+	int descriptor;
+	int result;
+	int error;
+
+	/* Only the three a user may choose. */
+	if (strategy != KL_BACKEND_POWER_STRATEGY_PERFORMANCE &&
+	    strategy != KL_BACKEND_POWER_STRATEGY_BALANCED &&
+	    strategy != KL_BACKEND_POWER_STRATEGY_POWERSAVE)
+		return EINVAL;
+
+	/* The thermal device, to change it. */
+	descriptor = open("/dev/thermal", O_RDWR);
+	if (descriptor < 0)
+		return errno;
+
+	/* The kernel's numbers for the three are the interface's. */
+	memset(&request, 0, sizeof(request));
+	request.value = strategy;
+	result = ioctl(descriptor, KERN_THERMAL_SET_STRATEGY, &request);
+	error = errno;
+	(void)close(descriptor);
+	if (result < 0)
+		return error;
+
+	/* The choice in force is kept for the next start, and its generation given. */
+	power_strategy_save(strategy);
+	if (generation != NULL)
+		*generation = request.generation;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -337,4 +430,38 @@ power_administrator(void)
 
 	/* Not in it. */
 	return 0;
+}
+
+/*
+ * Writes the strategy to /etc/thermal.conf, which the next start reads.
+ * A file that cannot be written leaves the choice in force until then.
+ */
+static void
+power_strategy_save(
+	unsigned strategy)
+{
+	const char *name;
+	char line[64];
+	int length;
+	int descriptor;
+
+	/* The word the file uses for each strategy. */
+	if (strategy == KL_BACKEND_POWER_STRATEGY_POWERSAVE)
+		name = "powersave";
+	else if (strategy == KL_BACKEND_POWER_STRATEGY_PERFORMANCE)
+		name = "performance";
+	else
+		name = "balanced";
+
+	/* The one line. */
+	length = snprintf(line, sizeof(line), "strategy %s\n", name);
+	if (length <= 0 || (size_t)length >= sizeof(line))
+		return;
+
+	/* Replaces the file's content; a missing file is not made. */
+	descriptor = open("/etc/thermal.conf", O_WRONLY | O_TRUNC);
+	if (descriptor < 0)
+		return;
+	(void)write(descriptor, line, (size_t)length);
+	(void)close(descriptor);
 }

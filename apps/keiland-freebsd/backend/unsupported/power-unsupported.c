@@ -8,7 +8,7 @@
 /*
  * The power where the backend does not offer it yet: FreeBSD.  The state
  * says the source is unknown and no action may be taken; an action answers
- * ENOTSUP.
+ * ENOTSUP, and so does a power strategy.
  */
 
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -85,5 +85,35 @@ kl_backend_power_cancel_sleep(
 		return EINVAL;
 
 	/* No sessiond to ask. */
+	return ENOTSUP;
+}
+
+/*
+ * Has no power strategy to read.
+ */
+int
+kl_backend_power_strategy_get(
+	unsigned *strategy,
+	uint32_t *generation)
+{
+	/* The answer needs somewhere to go. */
+	if (strategy == NULL || generation == NULL)
+		return EINVAL;
+
+	/* No thermal strategy here. */
+	return ENOTSUP;
+}
+
+/*
+ * Has no power strategy to choose.
+ */
+int
+kl_backend_power_strategy_set(
+	unsigned strategy,
+	uint32_t *generation)
+{
+	/* Nothing is chosen and nothing is kept. */
+	(void)strategy;
+	(void)generation;
 	return ENOTSUP;
 }

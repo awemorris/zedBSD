@@ -71,6 +71,10 @@ struct kl_backend_gpu_device {
  *       the image and the memory from then on, and frees them on failure)
  *   buffer_set_alpha   opaque (0) or premultiplied alpha (1); the next
  *       frame is drawn again
+ *   buffer_scanout   gives a buffer the description of its scanout (size
+ *       of at most KL_BACKEND_GPU_SCANOUT_MAX) and a descriptor, which the
+ *       compositor duplicates, for the overlay's import; called after
+ *       buffer_adopt, only for a buffer the overlay can show
  *   surface_fence   joins a fence to the surface's next commit; ENOSPC
  *       when the surface has as many as it takes (the fd is the caller's
  *       then), 0 when the surface owns it
@@ -98,6 +102,7 @@ struct kl_backend_protocol_host {
 	int (*surface_fence_full)(const struct kl_backend_resource *surface);
 	const struct kl_backend_gpu_device *(*device)(const struct kl_backend_resource *any);
 	int (*log_frames)(const struct kl_backend_resource *any);
+	void (*buffer_scanout)(struct kl_backend_resource *buffer, int fd, const unsigned char *description, size_t size);
 };
 
 /* The generic protocol error a post_error with this code sends. */
@@ -115,9 +120,10 @@ int kl_backend_gpu_bind(const struct kl_backend_protocol_host *host, struct kl_b
 /*
  * What the compositor's output can show on its overlay plane, as a client
  * that places video on a subsurface needs to know before it cuts a hole
- * for the video: the display formats (GPU_DISPLAY_FORMAT_* bits, none when
- * there is no overlay), KL_BACKEND_GPU_OVERLAY_BELOW when the plane can be
- * stacked below the primary, and the largest source and destination.
+ * for the video: the display formats (KL_BACKEND_GPU_OVERLAY_FORMAT_* bits,
+ * none when there is no overlay), KL_BACKEND_GPU_OVERLAY_BELOW when the
+ * plane can be stacked below the primary, and the largest source and
+ * destination.
  */
 struct kl_backend_gpu_overlay_caps {
 	uint32_t formats;
@@ -130,6 +136,37 @@ struct kl_backend_gpu_overlay_caps {
 
 /* The overlay plane can be stacked below the primary (an underlay). */
 #define KL_BACKEND_GPU_OVERLAY_BELOW	1U
+
+/* The overlay shows NV12 pictures (the same bit as the wire's overlay_caps). */
+#define KL_BACKEND_GPU_OVERLAY_FORMAT_NV12	4U
+
+/* The most bytes of a buffer's scanout description the compositor keeps for the overlay's import. */
+#define KL_BACKEND_GPU_SCANOUT_MAX	64U
+
+/*
+ * One overlay state: the buffer shown (its handle from
+ * kl_backend_gpu_overlay_import), the part of it taken (source) and where
+ * it goes on the output (destination), both in pixels.  acquire_fence_fd is
+ * -1, or a fence fd that becomes readable when the buffer's writes are
+ * done; the calls only look at it (VK_NOT_READY while it is not readable)
+ * and never close it, so the caller keeps it and asks again.  below_primary
+ * asks for the overlay below the primary, which blends the primary's
+ * premultiplied alpha over it.
+ */
+struct kl_backend_gpu_overlay_state {
+	uint64_t handle;
+	uint32_t shown;
+	uint32_t src_x;
+	uint32_t src_y;
+	uint32_t src_width;
+	uint32_t src_height;
+	uint32_t dst_x;
+	uint32_t dst_y;
+	uint32_t dst_width;
+	uint32_t dst_height;
+	int acquire_fence_fd;
+	uint32_t below_primary;
+};
 
 /* Carries out a request of the factory or of a GPU object: 0, EAGAIN for a fd still on its way, or an errno that ends the client. */
 int kl_backend_gpu_request(const struct kl_backend_protocol_host *host, struct kl_backend_resource *resource, uint32_t opcode, const unsigned char *bytes, size_t size);
@@ -144,6 +181,33 @@ void kl_backend_gpu_commit(const struct kl_backend_protocol_host *host, struct k
  * know no overlay.
  */
 int kl_backend_gpu_overlay_caps(const struct kl_backend_protocol_host *host, struct kl_backend_resource *factory, const struct kl_backend_gpu_overlay_caps *caps);
+
+/*
+ * The overlay plane of the compositor's output.  Each call wraps the
+ * system's own interface to the plane and may be made from any thread;
+ * schedule is made from the render thread.  A system without an overlay
+ * plane answers VK_ERROR_FEATURE_NOT_PRESENT (or nothing at all), so that
+ * the compositor composes the video itself.
+ *
+ *   query   what the output's plane can show (formats 0: none)
+ *   import   makes a buffer showable from its descriptor and the
+ *       description buffer_scanout was given; the handle is non-zero
+ *   destroy   lets go of an imported buffer
+ *   schedule   takes a state to be shown with the next present
+ *   commit   shows a state at once; VK_NOT_READY while the fence is not
+ *       readable, VK_SUBOPTIMAL_KHR when the output had taken the overlay
+ *       off by itself (the state is taken)
+ *   in_use   whether the plane still reads the buffer (1) or not (0)
+ *   lost_event   the device event of an overlay the output took off by
+ *       itself: 0 with the event, ENOTSUP where the system has none
+ */
+VkResult kl_backend_gpu_overlay_query(VkSwapchainKHR swapchain, struct kl_backend_gpu_overlay_caps *caps);
+VkResult kl_backend_gpu_overlay_import(VkDevice device, VkSwapchainKHR swapchain, int fd, const unsigned char *description, size_t size, uint64_t *handle);
+void kl_backend_gpu_overlay_destroy(VkSwapchainKHR swapchain, uint64_t handle);
+VkResult kl_backend_gpu_overlay_schedule(VkSwapchainKHR swapchain, const struct kl_backend_gpu_overlay_state *state);
+VkResult kl_backend_gpu_overlay_commit(VkSwapchainKHR swapchain, const struct kl_backend_gpu_overlay_state *state);
+int kl_backend_gpu_overlay_in_use(VkSwapchainKHR swapchain, uint64_t handle);
+int kl_backend_gpu_overlay_lost_event(VkDeviceEventTypeEXT *event);
 
 /* Lets go of the backend's record of a resource the compositor frees. */
 void kl_backend_gpu_resource_free(const struct kl_backend_protocol_host *host, struct kl_backend_resource *resource);

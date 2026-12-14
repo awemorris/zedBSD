@@ -29,7 +29,6 @@
 #include "resolution.h"
 #include "draw-list.h"
 #include "render-thread.h"
-#include "include/libc/vulkan/vulkan_zedbsd.h"
 #include "scene.h"
 
 /* Bound the swapchain images and the buffers one frame may sample. */
@@ -623,7 +622,7 @@ struct kwl_frame_slot {
 	 * before the frame is given and reads them at its completion.
 	 */
 	unsigned overlay_valid;
-	VkOverlayPresentZEDBSD overlay;
+	struct kl_backend_gpu_overlay_state overlay;
 	struct kwl_object *overlay_buffer;
 };
 
@@ -746,7 +745,7 @@ struct kwl_compose {
 	 * thread's alone.
 	 */
 	unsigned overlay_pending_valid;
-	VkOverlayPresentZEDBSD overlay_pending;
+	struct kl_backend_gpu_overlay_state overlay_pending;
 	struct kwl_object *overlay_pending_buffer;
 	unsigned walk_slot;
 	/*

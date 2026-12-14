@@ -25,7 +25,11 @@
  * adapter's own MAC address is known only to its firmware, so the
  * publication step starts the firmware once, reads the address, stops the
  * chip again and only then registers the interface with that address; an
- * adapter whose firmware does not start is left unpublished.  Opening the
+ * adapter whose firmware does not start is left unpublished.  The firmware
+ * is a file on the root file system, which is mounted after the call that
+ * asks for publication, so a thread waits for the root (up to 60 s) and
+ * then publishes each adapter (mt792x-publish.h); a detach is refused
+ * while the thread works on the adapter.  Opening the
  * interface starts the firmware again and tells it about the interface;
  * closing stops the chip.  The poll serves the interrupt: it acknowledges
  * it, services the rings and the firmware's events, runs the watchdogs and
@@ -45,13 +49,16 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
+#include <kern/mount.h>
 #include <kern/net/net-device.h>
 #include <kern/net/packet-buf.h>
 #include <kern/net/wlan.h>
 #include <kern/sched.h>
+#include <kern/thread.h>
 
 #include "mt792x-cmdbss.h"
 #include "mt792x-hw.h"
+#include "mt792x-publish.h"
 #include "mt792x-regd.h"
 #include "mt792x-regs.h"
 
@@ -170,6 +177,15 @@ static struct mt792x_controller *registry_controllers[MT792X_CONTROLLER_MAX];
 static struct spinlock registry_lock;
 static int registry_ready;
 
+/*
+ * Whether the publication thread exists (1) or has finished (0).
+ *
+ * Set under registry_lock when the thread is made and cleared by the thread
+ * as its last step, so a second call to devices_ready while it runs does
+ * not make another thread.
+ */
+static int publisher_started;
+
 static int pci_irq(void *argument);
 static void pci_name(const struct mt792x_controller *controller, char *buffer, size_t capacity);
 static int registry_add(struct mt792x_controller *controller);
@@ -187,6 +203,13 @@ static int pci_device_stop(struct mt792x_controller *controller);
 static void pci_attach_fail(struct mt792x_controller *controller, const char *stage, int error);
 static int own_wait(struct mt792x_controller *controller, uint32_t request, uint32_t value);
 static void pci_publish_one(struct mt792x_controller *controller);
+static void pci_publisher_run(void *argument);
+static int pci_publisher_root_ready(void *context);
+static void pci_publisher_sleep(void *context, unsigned milliseconds);
+static void *pci_publisher_claim(void *context);
+static void pci_publisher_publish(void *context, void *adapter);
+static void pci_publisher_release(void *context, void *adapter);
+static void pci_publisher_gave_up(void *context);
 static int pci_publish(struct mt792x_controller *controller, const uint8_t address[6]);
 static void pci_publish_undo(struct mt792x_controller *controller);
 static void pci_scan_profile(struct wlan_scan_profile *profile, int active);
@@ -212,6 +235,16 @@ static void pci_station_ops_prepare(void);
 #if CONFIG_MT792X_TEST_FATAL
 static void pci_test_fatal(struct mt792x_controller *controller, uint64_t now);
 #endif
+
+/* What the publication thread does for each step; see mt792x-publish.h. */
+static const struct mt792x_publish_ops pci_publisher_ops = {
+	pci_publisher_root_ready,
+	pci_publisher_sleep,
+	pci_publisher_claim,
+	pci_publisher_publish,
+	pci_publisher_release,
+	pci_publisher_gave_up
+};
 
 /*
  * The radio methods the station is attached with: the driver's own table
@@ -263,38 +296,50 @@ drv_pci_mt792x_driver_register(void)
 }
 
 /*
- * Publishes the attached adapters as network devices.
+ * Starts the thread that publishes the attached adapters as network
+ * devices.
  *
- * Each adapter that is attached and not yet published is started once to
- * learn its MAC address and is then registered; see pci_publish_one().  An
- * adapter that cannot be published stays attached and is logged.
+ * Publishing needs the firmware files, which live on the root file system,
+ * and this is called before that is mounted.  So the work is handed to a
+ * thread that waits for the root and then publishes each adapter that is
+ * attached and not yet published; see pci_publish_one().  An adapter that
+ * cannot be published stays attached and is logged.  Only one thread runs
+ * at a time.
  */
 void
 drv_pci_mt792x_devices_ready(void)
 {
-	struct mt792x_controller *controllers[MT792X_CONTROLLER_MAX];
+	struct thread *thread;
 	unsigned long enabled;
-	size_t count;
-	size_t i;
+	int started;
+	int error;
 
 	/* Nothing is attached when the driver was never registered. */
 	if (registry_ready == 0)
 		return;
 
-	/* Takes a copy of the list, so the slow work runs without its lock. */
-	count = 0;
+	/* Makes sure only one thread is made. */
 	enabled = spin_lock_irqsave(&registry_lock);
-
-	for (i = 0; i < MT792X_CONTROLLER_MAX; i++) {
-		if (registry_controllers[i] != NULL)
-			controllers[count++] = registry_controllers[i];
-	}
-
+	started = publisher_started;
+	publisher_started = 1;
 	spin_unlock_irqrestore(&registry_lock, enabled);
 
-	/* Publishes each one. */
-	for (i = 0; i < count; i++)
-		pci_publish_one(controllers[i]);
+	if (started != 0)
+		return;
+
+	/* Makes the thread; nobody joins it, its end releases it. */
+	thread = NULL;
+	error = kthread_create(pci_publisher_run, NULL, SCHED_PRIORITY_DEFAULT, &thread);
+	if (error != 0) {
+		enabled = spin_lock_irqsave(&registry_lock);
+		publisher_started = 0;
+		spin_unlock_irqrestore(&registry_lock, enabled);
+
+		kern_logf("mt792x: publisher not started error=%d\n", error);
+		return;
+	}
+
+	thread->detached = 1;
 }
 
 /*
@@ -588,6 +633,8 @@ pci_detach(
 	struct mt792x_controller *controller;
 	struct net_device *net_device;
 	char name[MT792X_PCI_NAME_MAX];
+	unsigned long enabled;
+	int busy;
 	int error;
 
 	/* No detach flag changes the order. */
@@ -607,6 +654,21 @@ pci_detach(
 	}
 	controller->detaching = 1U;
 	mutex_unlock(&controller->lifecycle_lock);
+
+	/*
+	 * Refuses while the publication thread works on the adapter.  The check
+	 * comes after detaching is set, and a claim sees detaching, so no claim
+	 * can begin once the check passed.
+	 */
+	enabled = spin_lock_irqsave(&registry_lock);
+	busy = drv_mt792x_publish_busy(&controller->publish);
+	spin_unlock_irqrestore(&registry_lock, enabled);
+	if (busy != 0) {
+		mutex_lock(&controller->lifecycle_lock);
+		controller->detaching = 0U;
+		mutex_unlock(&controller->lifecycle_lock);
+		return EBUSY;
+	}
 
 	/* Takes the interface and its station away while the chip is quiet. */
 	net_device = NULL;
@@ -1368,6 +1430,151 @@ own_wait(
 
 	/* Succeeded: the chip changed owner. */
 	return 0;
+}
+
+/*
+ * The body of the publication thread: waits for the root file system, then
+ * publishes each adapter, and ends.
+ *
+ * The thread's end releases it; nobody joins it.
+ */
+static void
+pci_publisher_run(
+	void *argument)
+{
+	unsigned long enabled;
+
+	(void)argument;
+
+	/* Waits for the root and publishes the adapters. */
+	drv_mt792x_publish_run(&pci_publisher_ops, NULL);
+
+	/* Lets a later call make a thread for adapters that attach after this one. */
+	enabled = spin_lock_irqsave(&registry_lock);
+	publisher_started = 0;
+	spin_unlock_irqrestore(&registry_lock, enabled);
+}
+
+/* Tells whether the root file system is mounted. */
+static int
+pci_publisher_root_ready(
+	void *context)
+{
+	struct mount *root;
+
+	(void)context;
+
+	/* A root that is not there yet is not an error. */
+	root = mount_root_get_ref();
+	if (root == NULL)
+		return 0;
+
+	/* Only the fact is wanted; the firmware read takes its own reference. */
+	mount_release(root);
+	return 1;
+}
+
+/* Sleeps about the given time; the publication thread may sleep. */
+static void
+pci_publisher_sleep(
+	void *context,
+	unsigned milliseconds)
+{
+	(void)context;
+
+	sched_sleep(sched_ticks() + kern_ms_to_ticks(milliseconds));
+}
+
+/*
+ * Takes the next adapter that is waiting to be published, or NULL.
+ *
+ * The claim is made under the registry lock, so a detach that checks the
+ * claim after it marked the adapter detaching sees every claim that could
+ * have been made before.
+ */
+static void *
+pci_publisher_claim(
+	void *context)
+{
+	struct mt792x_controller *controller;
+	unsigned long enabled;
+	size_t i;
+
+	(void)context;
+
+	enabled = spin_lock_irqsave(&registry_lock);
+
+	for (i = 0; i < MT792X_CONTROLLER_MAX; i++) {
+		controller = registry_controllers[i];
+		if (controller == NULL)
+			continue;
+
+		/* Takes it once, unless it is being detached. */
+		if (drv_mt792x_publish_claim(&controller->publish, controller->detaching) != 0) {
+			spin_unlock_irqrestore(&registry_lock, enabled);
+			return controller;
+		}
+	}
+
+	spin_unlock_irqrestore(&registry_lock, enabled);
+
+	/* Succeeded: nothing is left to publish. */
+	return NULL;
+}
+
+/* Publishes one claimed adapter. */
+static void
+pci_publisher_publish(
+	void *context,
+	void *adapter)
+{
+	(void)context;
+
+	pci_publish_one(adapter);
+}
+
+/* Gives a claimed adapter back, so a detach may go on. */
+static void
+pci_publisher_release(
+	void *context,
+	void *adapter)
+{
+	struct mt792x_controller *controller;
+	unsigned long enabled;
+
+	(void)context;
+
+	controller = adapter;
+	enabled = spin_lock_irqsave(&registry_lock);
+	drv_mt792x_publish_release(&controller->publish);
+	spin_unlock_irqrestore(&registry_lock, enabled);
+}
+
+/*
+ * Logs each adapter the thread did not get to publish because the root file
+ * system did not come.
+ *
+ * Each is claimed first, so it is neither tried later nor detached while it
+ * is named.
+ */
+static void
+pci_publisher_gave_up(
+	void *context)
+{
+	struct mt792x_controller *controller;
+	char name[MT792X_PCI_NAME_MAX];
+
+	for (;;) {
+		controller = pci_publisher_claim(context);
+		if (controller == NULL)
+			break;
+
+		pci_name(controller, name, sizeof(name));
+		kern_logf("mt792x: pci %s not published, no root file system within %u s\n",
+			  name, (unsigned)(MT792X_PUBLISH_ROOT_WAIT_MS / 1000U));
+
+		pci_publisher_release(context, controller);
+	}
 }
 
 /*

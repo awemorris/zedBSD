@@ -8,16 +8,20 @@
 /*
  * Hardware NV12 overlay routing (DC8200 plane 1 alongside the Vulkan primary
  * swapchain) for unoccluded video subsurfaces and fullscreen video surfaces.
+ *
+ * The compositor decides what goes to the overlay plane (which surface, the
+ * source and destination rectangles, when to hide it); the plane itself is
+ * the backend's (kl_backend_gpu_overlay_* of keiland-backend-gpu.h).  On
+ * zedBSD that is backend/zedbsd/overlay-zedbsd.c; Linux and FreeBSD have no
+ * plane to drive, answer that no format is shown, and every video is
+ * composed.  This file reads no kernel header and no system extension of
+ * Vulkan, so it is the same source on every operating system.
  */
 
 #include "desktop.h"
 #include "compose.h"
 #include "extras.h"
 #include "menu.h"
-
-#include <uapi/gpu.h>
-#include <uapi/gpu-display.h>
-#include "include/libc/vulkan/vulkan_zedbsd.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -43,7 +47,7 @@ static int overlay_subsurface_rect(struct kwl_server *server, struct kwl_object 
 static int overlay_sibling_occluded(struct kwl_server *server, struct kwl_object *top, struct kwl_object *cand, const struct overlay_rect *cand_rect);
 static struct kwl_object *overlay_find_candidate(struct kwl_server *server, struct kwl_object *top, struct overlay_rect *rect_out);
 static void overlay_destroy_handles_in_list(VkSwapchainKHR swapchain, struct kwl_object *list, int retiring);
-static void overlay_schedule(struct kwl_server *server, const VkOverlayPresentZEDBSD *present, struct kwl_object *buffer);
+static void overlay_schedule(struct kwl_server *server, const struct kl_backend_gpu_overlay_state *present, struct kwl_object *buffer);
 static void overlay_pending_drop(struct kwl_server *server);
 static int overlay_state_carried(const struct kwl_compose *compose);
 static void overlay_caps_now(const struct kwl_server *server, unsigned available, struct kl_backend_gpu_overlay_caps *caps);
@@ -75,7 +79,7 @@ overlay_reap_waiting(
 			continue;
 		if (swapchain == VK_NULL_HANDLE ||
 		    buf->overlay_handle == 0U ||
-		    vkOverlayBufferInUseZEDBSD(swapchain, buf->overlay_handle) == VK_FALSE) {
+		    kl_backend_gpu_overlay_in_use(swapchain, buf->overlay_handle) == 0) {
 			kwl_buffer_put(buf);
 			continue;
 		}
@@ -132,7 +136,7 @@ overlay_release_held(
 		    server->compose != NULL &&
 		    server->compose->output.swapchain != VK_NULL_HANDLE &&
 		    old->overlay_handle != 0U &&
-		    vkOverlayBufferInUseZEDBSD(server->compose->output.swapchain, old->overlay_handle) != VK_FALSE) {
+		    kl_backend_gpu_overlay_in_use(server->compose->output.swapchain, old->overlay_handle) != 0) {
 			server->overlay_waiting_buffers[server->overlay_waiting_count] = old;
 			server->overlay_waiting_count++;
 		} else {
@@ -154,7 +158,7 @@ overlay_disable(
 	struct kwl_server *server,
 	const char *reason)
 {
-	VkOverlayPresentZEDBSD hide;
+	struct kl_backend_gpu_overlay_state hide;
 
 	if (!server->overlay_active && server->overlay_surface == NULL) {
 		overlay_release_held(server);
@@ -168,8 +172,8 @@ overlay_disable(
 	    !server->compose->headless &&
 	    server->compose->output.swapchain != VK_NULL_HANDLE) {
 		memset(&hide, 0, sizeof(hide));
-		hide.shown = VK_FALSE;
-		hide.acquireFenceFd = -1;
+		hide.shown = 0U;
+		hide.acquire_fence_fd = -1;
 		overlay_schedule(server, &hide, NULL);
 	}
 
@@ -548,9 +552,8 @@ kwl_overlay_pass(
 	struct kwl_object *cand;
 	struct kwl_object *buf;
 	struct overlay_rect logical_rect;
-	struct gpu_image_descriptor desc;
-	VkOverlayCapsZEDBSD caps;
-	VkOverlayPresentZEDBSD present;
+	struct kl_backend_gpu_overlay_caps caps;
+	struct kl_backend_gpu_overlay_state present;
 	VkSwapchainKHR swapchain;
 	VkResult res;
 	unsigned phys_scale;
@@ -590,16 +593,16 @@ kwl_overlay_pass(
 	swapchain = compose->output.swapchain;
 	if (!server->overlay_caps_valid) {
 		memset(&caps, 0, sizeof(caps));
-		res = vkQueryOverlayCapsZEDBSD(swapchain, &caps);
+		res = kl_backend_gpu_overlay_query(swapchain, &caps);
 		server->overlay_caps_valid = 1U;
 		if (res == VK_SUCCESS) {
-			server->overlay_supported = caps.supported ? 1U : 0U;
+			server->overlay_supported = (caps.formats != 0U) ? 1U : 0U;
 			server->overlay_formats = caps.formats;
-			server->overlay_max_src_w = caps.maxSrcWidth;
-			server->overlay_max_src_h = caps.maxSrcHeight;
-			server->overlay_max_dst_w = caps.maxDstWidth;
-			server->overlay_max_dst_h = caps.maxDstHeight;
-			server->overlay_below_ok = caps.belowPrimary ? 1U : 0U;
+			server->overlay_max_src_w = caps.max_src_width;
+			server->overlay_max_src_h = caps.max_src_height;
+			server->overlay_max_dst_w = caps.max_dst_width;
+			server->overlay_max_dst_h = caps.max_dst_height;
+			server->overlay_below_ok = (caps.flags & KL_BACKEND_GPU_OVERLAY_BELOW) ? 1U : 0U;
 		} else {
 			server->overlay_supported = 0U;
 		}
@@ -608,7 +611,7 @@ kwl_overlay_pass(
 	/* The clients learn what the output can show, when it changed. */
 	overlay_caps_publish(server, 1U);
 
-	if (!server->overlay_supported || (server->overlay_formats & GPU_DISPLAY_FORMAT_NV12) == 0U)
+	if (!server->overlay_supported || (server->overlay_formats & KL_BACKEND_GPU_OVERLAY_FORMAT_NV12) == 0U)
 		return 0;
 
 	if (overlay_global_blocked(server, top)) {
@@ -704,8 +707,7 @@ kwl_overlay_pass(
 	 * frame when only some of a video's buffers could be imported.
 	 */
 	if (buf->overlay_handle == 0U) {
-		memcpy(&desc, buf->scanout_desc, sizeof(desc));
-		res = vkImportOverlayBufferZEDBSD(compose->device, swapchain, buf->scanout_fd, &desc, &buf->overlay_handle);
+		res = kl_backend_gpu_overlay_import(compose->device, swapchain, buf->scanout_fd, buf->scanout_desc, buf->scanout_size, &buf->overlay_handle);
 		if (res != VK_SUCCESS || buf->overlay_handle == 0U) {
 			overlay_refuse(server, cand, "import-failed");
 			return 0;
@@ -721,18 +723,18 @@ kwl_overlay_pass(
 		return 0;
 
 	memset(&present, 0, sizeof(present));
-	present.bufferHandle = buf->overlay_handle;
-	present.shown = VK_TRUE;
-	present.srcX = src_x;
-	present.srcY = src_y;
-	present.srcWidth = src_w;
-	present.srcHeight = src_h;
-	present.dstX = (uint32_t)dst_x;
-	present.dstY = (uint32_t)dst_y;
-	present.dstWidth = dst_w;
-	present.dstHeight = dst_h;
-	present.acquireFenceFd = -1;
-	present.belowPrimary = below ? VK_TRUE : VK_FALSE;
+	present.handle = buf->overlay_handle;
+	present.shown = 1U;
+	present.src_x = src_x;
+	present.src_y = src_y;
+	present.src_width = src_w;
+	present.src_height = src_h;
+	present.dst_x = (uint32_t)dst_x;
+	present.dst_y = (uint32_t)dst_y;
+	present.dst_width = dst_w;
+	present.dst_height = dst_h;
+	present.acquire_fence_fd = -1;
+	present.below_primary = below ? 1U : 0U;
 
 	/*
 	 * Only the video's frame changed: nothing else asked for a frame, now
@@ -767,7 +769,7 @@ kwl_overlay_pass(
 
 	if (fast_path) {
 		if (buf->overlay_handle != server->overlay_last_handle) {
-			res = vkCommitOverlayZEDBSD(swapchain, &present);
+			res = kl_backend_gpu_overlay_commit(swapchain, &present);
 
 			/* A frame still being written is committed on a later pass. */
 			if (res == VK_NOT_READY)
@@ -866,6 +868,7 @@ kwl_overlay_init_buffer(
 		return;
 	object->scanout_fd = -1;
 	object->has_scanout_desc = 0U;
+	object->scanout_size = 0U;
 	object->overlay_handle = 0U;
 }
 
@@ -901,7 +904,7 @@ kwl_overlay_buffer_release(
 	    server != NULL &&
 	    server->compose != NULL &&
 	    server->compose->output.swapchain != VK_NULL_HANDLE) {
-		vkDestroyOverlayBufferZEDBSD(server->compose->output.swapchain, buffer->overlay_handle);
+		kl_backend_gpu_overlay_destroy(server->compose->output.swapchain, buffer->overlay_handle);
 		buffer->overlay_handle = 0U;
 	}
 
@@ -910,6 +913,7 @@ kwl_overlay_buffer_release(
 		buffer->scanout_fd = -1;
 	}
 	buffer->has_scanout_desc = 0U;
+	buffer->scanout_size = 0U;
 }
 
 void
@@ -936,7 +940,7 @@ overlay_destroy_handles_in_list(
 	while (cur != NULL) {
 		if (cur->overlay_handle != 0U) {
 			if (swapchain != VK_NULL_HANDLE)
-				vkDestroyOverlayBufferZEDBSD(swapchain, cur->overlay_handle);
+				kl_backend_gpu_overlay_destroy(swapchain, cur->overlay_handle);
 			cur->overlay_handle = 0U;
 		}
 		cur = retiring ? cur->retire_next : cur->next;
@@ -1035,7 +1039,7 @@ kwl_overlay_output_closed(
 static void
 overlay_schedule(
 	struct kwl_server *server,
-	const VkOverlayPresentZEDBSD *present,
+	const struct kl_backend_gpu_overlay_state *present,
 	struct kwl_object *buffer)
 {
 	struct kwl_compose *compose;
@@ -1220,10 +1224,10 @@ overlay_caps_now(
 	memset(caps, 0, sizeof(*caps));
 	if (!available || !server->overlay_caps_valid || !server->overlay_supported)
 		return;
-	if ((server->overlay_formats & GPU_DISPLAY_FORMAT_NV12) == 0U)
+	if ((server->overlay_formats & KL_BACKEND_GPU_OVERLAY_FORMAT_NV12) == 0U)
 		return;
 
-	/* The output's overlay as vkQueryOverlayCapsZEDBSD reported it. */
+	/* The output's overlay as kl_backend_gpu_overlay_query reported it. */
 	caps->formats = server->overlay_formats;
 	if (server->overlay_below_ok)
 		caps->flags |= KL_BACKEND_GPU_OVERLAY_BELOW;

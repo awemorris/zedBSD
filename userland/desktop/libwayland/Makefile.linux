@@ -27,6 +27,7 @@ KEILAND_LINUX_WAYLAND_SOURCES := \
 	userland/desktop/libwayland/activation-protocol.c \
 	userland/desktop/libwayland/content-type-protocol.c \
 	userland/desktop/libwayland/theme-protocol.c \
+	userland/desktop/libwayland/game-protocol.c \
 	userland/desktop/libwayland/fractional-scale-protocol.c \
 	userland/desktop/libwayland/viewporter-protocol.c
 

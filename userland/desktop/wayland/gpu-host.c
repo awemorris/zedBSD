@@ -10,13 +10,14 @@
  * userland/desktop/wayland/backend/keiland-backend-gpu.h): the wire objects, the
  * buffers' images and the surfaces' acquire fences lent to the backend,
  * which owns the protocol itself.  A struct kl_backend_resource is a
- * struct kwl_object; nothing of the backend's records is read here.
+ * struct kwl_object; nothing of the backend's records is read here.  A
+ * buffer the overlay plane can show also keeps a duplicate of its
+ * descriptor and its description (host_buffer_scanout) for overlay.c's
+ * import; the description is opaque here, and no kernel header is read.
  */
 
 #include "kwl.h"
-#include "userland/desktop/wayland/backend/zedbsd/gpu-zedbsd.h"
 
-#include <uapi/gpu.h>
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
@@ -35,6 +36,7 @@ static int host_post_error(struct kl_backend_resource *resource, uint32_t code, 
 static int host_take_fd(struct kl_backend_resource *resource);
 static VkResult host_buffer_adopt(struct kl_backend_resource *buffer, VkImage image, VkDeviceMemory memory, uint32_t width, uint32_t height, VkFormat format);
 static void host_buffer_set_alpha(struct kl_backend_resource *buffer, uint32_t alpha);
+static void host_buffer_scanout(struct kl_backend_resource *buffer, int fd, const unsigned char *description, size_t size);
 static int host_surface_fence(struct kl_backend_resource *surface, int fd, uint64_t generation);
 static int host_surface_fence_full(const struct kl_backend_resource *surface);
 static const struct kl_backend_gpu_device *host_device(const struct kl_backend_resource *any);
@@ -64,7 +66,8 @@ static const struct kl_backend_protocol_host gpu_host = {
 	host_surface_fence,
 	host_surface_fence_full,
 	host_device,
-	host_log_frames
+	host_log_frames,
+	host_buffer_scanout
 };
 
 /*
@@ -409,36 +412,39 @@ host_log_frames(
 	return 0;
 }
 
-/* Saves NV12 scanout capability metadata and descriptor for hardware overlay import. */
-void
-kwl_zedbsd_buffer_attach_scanout(
+/*
+ * Keeps the description of a buffer the overlay plane can show, and a
+ * duplicate of its descriptor, for the overlay's import (overlay.c).
+ */
+static void
+host_buffer_scanout(
 	struct kl_backend_resource *buffer,
 	int fd,
-	const unsigned char *desc_bytes,
-	size_t desc_size)
+	const unsigned char *description,
+	size_t size)
 {
 	struct kwl_object *object;
-	struct gpu_image_descriptor desc;
 	int dup_fd;
 
-	if (buffer == NULL || fd < 0 || desc_bytes == NULL || desc_size != sizeof(desc))
+	/* A description that does not fit the record, or no descriptor, is not kept. */
+	if (buffer == NULL || fd < 0 || description == NULL || size == 0U || size > KL_BACKEND_GPU_SCANOUT_MAX)
 		return;
 
 	object = host_object(buffer);
 	if (object == NULL)
 		return;
 
-	memcpy(&desc, desc_bytes, sizeof(desc));
-	if (desc.format != GPU_PIXEL_NV12)
-		return;
-
+	/* The descriptor stays the request's; the buffer keeps a duplicate. */
 	dup_fd = dup(fd);
 	if (dup_fd < 0)
 		return;
 
+	/* A buffer imported before gives its earlier descriptor up. */
 	if (object->scanout_fd >= 0)
 		close(object->scanout_fd);
-	memcpy(object->scanout_desc, desc_bytes, sizeof(desc));
+	memset(object->scanout_desc, 0, sizeof(object->scanout_desc));
+	memcpy(object->scanout_desc, description, size);
+	object->scanout_size = size;
 	object->has_scanout_desc = 1U;
 	object->scanout_fd = dup_fd;
 }

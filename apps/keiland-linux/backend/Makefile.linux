@@ -38,6 +38,7 @@ KEILAND_LINUX_BACKEND_SOURCES := \
 	apps/keiland-linux/backend/drm/display-drm.c \
 	apps/keiland-linux/backend/peer-linux.c \
 	apps/keiland-linux/backend/dmabuf/gpu-dmabuf.c \
+	apps/keiland-linux/backend/unsupported/overlay-unsupported.c \
 	apps/keiland-linux/backend/sync-linux.c
 
 $(eval $(call KEILAND_LINUX_STATIC,keiland-backend,libkeiland-backend.a,$(KEILAND_LINUX_BACKEND_SOURCES)))

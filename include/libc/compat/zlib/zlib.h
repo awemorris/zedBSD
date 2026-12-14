@@ -15,9 +15,10 @@
  * It decompresses (inflate, uncompress), compresses (deflate, compress,
  * compress2; ws175-p006) and checksums (adler32, crc32).  inflate reads
  * zlib streams (RFC 1950) and raw deflate (RFC 1951, windowBits
- * negative), and deflate writes them.  Each keeps the input it is given
- * until the stream is whole, then hands out the output as there is room
- * for it.
+ * negative), and deflate writes them.  inflate decodes as the input comes
+ * and as there is room for the output, in memory that does not depend on
+ * the size of the stream; deflate keeps the input it is given until
+ * Z_FINISH, then hands out the output as there is room for it.
  */
 
 #ifndef KERN_COMPAT_ZLIB_H
