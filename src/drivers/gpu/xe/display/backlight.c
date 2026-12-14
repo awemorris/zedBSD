@@ -147,6 +147,17 @@
 #define XE_DPCD_BRIGHTNESS		0x722U
 
 /*
+ * The sink's DPCD bytes a refresh change depends on: the downstream port
+ * count (bit 6 says the sink ignores the stream's timing parameters) and
+ * the downspread control.
+ *
+ * Values referenced: Linux 6.18.67 include/drm/display/drm_dp.h
+ * (DP_DOWN_STREAM_PORT_COUNT, DP_MSA_TIMING_PAR_IGNORED, DP_DOWNSPREAD_CTRL).
+ */
+#define XE_DPCD_PORT_COUNT		0x007U
+#define XE_DPCD_DOWNSPREAD		0x107U
+
+/*
  * The first of the four bytes of an Intel panel's backlight capabilities
  * that the driver only reads and reports (Linux's INTEL_EDP_HDR_TCON_CAP0,
  * which its Intel HDR backlight path reads from the panel's controller).
@@ -742,9 +753,15 @@ drv_xe_panel_size_mm(
 }
 
 /*
- * Reads the panel's EDID and the DPCD bytes a refresh change depends on.
+ * Reads what the panel says of itself over the AUX channel of the port the
+ * pipe's transcoder drives: its EDID block by block (the base block, then
+ * the extensions it counts, three at most) and the DPCD bytes
+ * DOWN_STREAM_PORT_COUNT (0x007) and DOWNSPREAD_CTRL (0x107).  The
+ * channel's power is asked for and left asked for.  A failed block ends the
+ * EDID there; a failed DPCD byte is in dpcd_error.
  *
- * XXX: not read yet; the sink reads as unanswered.
+ * Values referenced: Linux 6.18.67 include/drm/display/drm_dp.h
+ * (DP_DOWN_STREAM_PORT_COUNT, DP_DOWNSPREAD_CTRL).
  */
 int
 drv_xe_panel_sink(
@@ -752,16 +769,60 @@ drv_xe_panel_sink(
 	unsigned pipe,
 	struct xe_panel_sink *sink)
 {
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(pipe);
+	struct xe_de de;
+	struct xe_aux aux;
+	uint32_t ddi;
+	unsigned port;
+	unsigned channel;
+	unsigned extensions;
+	unsigned block;
+	int error;
 
-	/* Nothing was read. */
+	/* Nothing is known yet. */
 	kern_memset(sink, 0, sizeof(*sink));
-	sink->edid_error = ENOSYS;
-	sink->dpcd_error = ENOSYS;
 
-	/* Not implemented. */
-	return ENOSYS;
+	/* The port the pipe's transcoder drives (bits 30:27 hold the port plus one), as the panel's size is read. */
+	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+	ddi = drv_xe_de_read(&de, XE_DE_DDI_FUNCTION + pipe * XE_DE_PLANE_PIPE_STRIDE);
+	port = ((ddi >> 27) & 0x0fU) - 1U;
+	error = xe_backlight_channel(port, &channel);
+	if (error == 0)
+		error = drv_xe_aux_init(&aux, &de, channel);
+	if (error != 0) {
+		sink->edid_error = error;
+		sink->dpcd_error = error;
+		return error;
+	}
+	drv_xe_aux_power(&aux, 1);
+
+	/* The base block; a failure leaves no EDID. */
+	error = drv_xe_aux_edid_block(&aux, 0U, sink->edid);
+	if (error != 0) {
+		sink->edid_error = error;
+	} else {
+		sink->edid_length = XE_EDID_BLOCK_BYTES;
+
+		/* The extensions the base block counts, as many as there is room for, until one fails. */
+		extensions = sink->edid[XE_EDID_EXTENSION_COUNT];
+		if (extensions > XE_EDID_BLOCKS_MAX - 1U)
+			extensions = XE_EDID_BLOCKS_MAX - 1U;
+		for (block = 1U; block <= extensions; block++) {
+			error = drv_xe_aux_edid_block(&aux, block, sink->edid + block * XE_EDID_BLOCK_BYTES);
+			if (error != 0) {
+				sink->edid_error = error;
+				break;
+			}
+			sink->edid_length += XE_EDID_BLOCK_BYTES;
+		}
+	}
+
+	/* The DPCD bytes, one each; the first that fails is the error and the other is not read. */
+	sink->dpcd_error = drv_xe_aux_dpcd(&aux, 0, XE_DPCD_PORT_COUNT, &sink->port_count, 1U);
+	if (sink->dpcd_error == 0)
+		sink->dpcd_error = drv_xe_aux_dpcd(&aux, 0, XE_DPCD_DOWNSPREAD, &sink->downspread, 1U);
+
+	/* Succeeded: what could be read is in the sink. */
+	return 0;
 }
 
 /*
