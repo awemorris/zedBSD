@@ -33,6 +33,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <paths.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -550,6 +551,8 @@ wordexp_child(
 {
 	int null_descriptor;
 	int error;
+	sigset_t empty;
+	sighandler_t previous;
 
 	/* A pipe end that is already descriptor 1 must not close on exec. */
 	if (fds[1] == 1) {
@@ -578,6 +581,27 @@ wordexp_child(
 		if (null_descriptor != 2)
 			close(null_descriptor);
 	}
+
+	/*
+	 * Gives the shell a default SIGCHLD and an empty signal mask.
+	 *
+	 * An exec keeps an ignored signal and the signal mask, so a caller that
+	 * ignores or blocks SIGCHLD would otherwise break the wait of the shell
+	 * for the children of a command substitution.
+	 */
+	previous = signal(SIGCHLD, SIG_DFL);
+	if (previous == SIG_ERR)
+		_exit(WORDEXP_EXEC_FAILED);
+
+	/* Starts from the empty set. */
+	error = sigemptyset(&empty);
+	if (error < 0)
+		_exit(WORDEXP_EXEC_FAILED);
+
+	/* Unblocks every signal. */
+	error = sigprocmask(SIG_SETMASK, &empty, NULL);
+	if (error < 0)
+		_exit(WORDEXP_EXEC_FAILED);
 
 	/* Runs the shell. */
 	execve(_PATH_BSHELL, argv, environ);

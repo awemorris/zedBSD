@@ -919,17 +919,26 @@ monetary_number_text(
 		(void)snprintf(digits, required + 1U, "%.*f", precision, magnitude);
 	}
 
-	/* Splits the digits at the point: the integer part and the fraction. */
+	/*
+	 * Splits the digits at the point: the integer part and the fraction.
+	 *
+	 * The point of the printf family belongs to LC_NUMERIC, which can differ
+	 * from the LC_MONETARY point, so the split is the first byte that is not
+	 * a decimal digit instead of a '.'.
+	 */
 	integer_length = 0;
-	while (digits[integer_length] != '\0' && digits[integer_length] != '.')
-		integer_length++;
-
-
-	/* The fraction starts after the point, when there is one. */
-	fraction = digits + integer_length;
-	if (*fraction == '.') {
-		fraction++;
+	if (special != NULL) {
+		/* A word has no fraction: all of it is the integer part. */
+		integer_length = strlen(digits);
+	} else {
+		while (digits[integer_length] >= '0' && digits[integer_length] <= '9')
+			integer_length++;
 	}
+
+	/* The fraction starts after the point (of any length), when there is one. */
+	fraction = digits + integer_length;
+	while (*fraction != '\0' && (*fraction < '0' || *fraction > '9'))
+		fraction++;
 
 	/* Counts the fraction digits. */
 	fraction_length = strlen(fraction);

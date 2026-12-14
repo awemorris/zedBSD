@@ -9,10 +9,9 @@
  * Implements the zedBSD C library shm support.
  *
  * A shared memory object is a regular file in /dev/shm.  The name of an
- * object is a slash and one name part (XSH shm_open: "name ... conform to the
- * construction rules for a pathname", and "If name begins with the slash
- * character, then processes calling shm_open() with the same value of name
- * refer to the same shared memory object").  zedBSD fixes the construction
+ * object is a slash and one name part (XSH shm_open, DESCRIPTION: the name
+ * follows the pathname construction rules, and names that begin with a slash
+ * name the same object in every process).  zedBSD fixes the construction
  * rule: the name begins with '/', has no other '/', and the part is neither
  * "." nor "..", so the name can never leave /dev/shm.
  */
@@ -35,8 +34,8 @@ static int shm_fail(int fd, int error);
  * Implements the shm open operation.
  *
  * Only O_RDONLY and O_RDWR, with O_CREAT, O_EXCL and O_TRUNC, are taken from
- * flags; every other bit is dropped (XSH shm_open: "the result of using other
- * flag values is unspecified").  O_RDONLY with O_TRUNC is undefined in the
+ * flags; every other bit is dropped (XSH shm_open, DESCRIPTION: other flag
+ * values give unspecified results).  O_RDONLY with O_TRUNC is undefined in the
  * standard and is refused here.  The descriptor is close-on-exec, and an
  * object that is not a regular file (a symbolic link, a FIFO or a directory
  * that another user placed in the world-writable /dev/shm) is refused.
@@ -84,10 +83,12 @@ shm_open(
 	 *
 	 * O_NOFOLLOW and O_NONBLOCK keep a planted symbolic link or FIFO from
 	 * being followed or waited on; O_NONBLOCK is taken off again below.
+	 * O_NOCTTY keeps a terminal node, which /dev/shm should not hold, from
+	 * becoming the controlling terminal as a side effect of the open.
 	 */
 	open_flags = access_mode;
 	open_flags |= flags & (O_CREAT | O_EXCL | O_TRUNC);
-	open_flags |= O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+	open_flags |= O_CLOEXEC | O_NOCTTY | O_NOFOLLOW | O_NONBLOCK;
 
 	/* Opens the object. */
 	fd = open(path, open_flags, mode);
