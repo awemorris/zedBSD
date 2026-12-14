@@ -117,12 +117,16 @@ struct ppc_modifier_name {
 static const char *const ppc_modifier_text[] = {
 	"", "l", "h", "ha", "higher", "highera", "highest", "highesta",
 	"got", "got@l", "got@h", "got@ha", "toc", "toc@l", "toc@h", "toc@ha",
-	"plt", "localentry"
+	"plt", "localentry",
+	"tprel", "tprel@l", "tprel@h", "tprel@ha",
+	"got@tprel", "got@tprel@l", "got@tprel@ha",
+	"got@tlsgd", "got@tlsgd@l", "got@tlsgd@ha",
+	"tls", "tlsgd"
 };
 
 /*
- * The modifiers a symbol takes straight after '@'.  The combined ones (got@ha
- * and the like) are two names, so the operand parser joins them.
+ * The modifiers a symbol takes straight after '@'.  The combined ones (got@ha,
+ * got@tprel@l and the like) are several names, so the operand parser joins them.
  */
 static const struct ppc_modifier_name ppc_modifier_names[] = {
 	{ "l", PPC_MOD_L },
@@ -136,6 +140,9 @@ static const struct ppc_modifier_name ppc_modifier_names[] = {
 	{ "toc", PPC_MOD_TOC },
 	{ "plt", PPC_MOD_PLT },
 	{ "localentry", PPC_MOD_LOCALENTRY },
+	{ "tprel", PPC_MOD_TPREL },
+	{ "tls", PPC_MOD_TLS },
+	{ "tlsgd", PPC_MOD_TLSGD },
 	{ NULL, 0 }
 };
 
@@ -400,7 +407,12 @@ static int ppc_is_plain_number(const struct ppc_asm_operand *operand);
 static uint32_t ppc_type_pair(enum ppc_mode mode, uint32_t type32, uint32_t type64);
 static int ppc_names_equal_folded(const char *left, const char *right);
 static int ppc_parse_register_name(const char *text, size_t length, enum ppc_operand_kind *kind, unsigned *number);
+static unsigned ppc_combine_modifier(unsigned current, unsigned next);
 static int ppc_parse_trailing_modifier(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
+static int ppc_parse_argument(struct as_ctx *ctx, struct as_lexer *lex, struct ppc_asm_operand *operand);
+static int ppc_is_tls_register(const struct ppc_asm_operand *operand);
+static int ppc_insert_tls_register(const struct ppc_asm_operand *operand, enum ppc_mode mode, uint32_t *word, struct ppc_encoded *out, const char **message);
+static int ppc_push_fixup(struct ppc_encoded *out, unsigned offset, enum ppc_field field, uint32_t type, const struct as_expr *expr, int pc_relative);
 static int ppc_parse_base(struct as_ctx *ctx, struct as_lexer *lex, unsigned *base);
 static unsigned ppc_kind_count(const struct ppc_form *form);
 static int ppc_shape_matches(enum ppc_kind kind, const struct ppc_asm_operand *operand);
@@ -531,6 +543,17 @@ ppc_parse_operand(
 		return 0;
 	}
 
+	/* A name in the parentheses is the thread-local variable of a call (bl f(x@tlsgd)). */
+	status = as_lex_peek(lex, &token);
+	if (status != 0)
+		return -1;
+	if (token.kind == AS_TOK_NAME) {
+		status = ppc_parse_argument(ctx, lex, operand);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
 	/* The expression was the displacement of a memory operand: the base register follows. */
 	status = ppc_parse_base(ctx, lex, &number);
 	if (status != 0)
@@ -652,6 +675,7 @@ ppc_as_instruction_mode(
 	const char *message;
 	uint64_t start;
 	unsigned last;
+	unsigned index;
 	int relative;
 	int constant;
 	int at_end;
@@ -708,15 +732,17 @@ ppc_as_instruction_mode(
 	ppc_put_be32(bytes, encoded.word);
 	as_emit_bytes(ctx, bytes, 4);
 
-	/* Registers the field that holds a symbol. */
-	if (encoded.fixup_count != 0) {
+	/* Registers the fields that hold a symbol, in the order the encoder gave them. */
+	for (index = 0;
+	     index < encoded.fixup_count;
+	     index++) {
 		memset(&fixup, 0, sizeof(fixup));
-		fixup.offset = start + encoded.fixups[0].offset;
-		fixup.reloc_type = encoded.fixups[0].reloc_type;
-		fixup.expr = encoded.fixups[0].expr;
-		fixup.pc_relative = encoded.fixups[0].pc_relative;
+		fixup.offset = start + encoded.fixups[index].offset;
+		fixup.reloc_type = encoded.fixups[index].reloc_type;
+		fixup.expr = encoded.fixups[index].expr;
+		fixup.pc_relative = encoded.fixups[index].pc_relative;
 		fixup.size = 4;
-		if (encoded.fixups[0].field == PPC_FIELD_HALF16 || encoded.fixups[0].field == PPC_FIELD_HALF16DS)
+		if (encoded.fixups[index].field == PPC_FIELD_HALF16 || encoded.fixups[index].field == PPC_FIELD_HALF16DS)
 			fixup.size = 2;
 		as_add_fixup(ctx, &fixup);
 	}
@@ -1393,6 +1419,118 @@ ppc_parse_register_name(
 }
 
 /*
+ * Joins a modifier to the one before it: got and toc take a half (l, h, ha), got takes tprel and tlsgd, and those take l and ha.
+ * Returns the number of the combination, or 0 when it is not defined.
+ *
+ * Values referenced: [ELFV2] 3.5.5 and 3.7.3 (the relocation specifiers @got@tprel, @got@tlsgd and their @l, @ha halves).
+ */
+static unsigned
+ppc_combine_modifier(
+	unsigned current,
+	unsigned next)
+{
+	/* The table and GOT offsets take a half. */
+	if (current == PPC_MOD_GOT) {
+		if (next == PPC_MOD_L)
+			return PPC_MOD_GOT_L;
+		if (next == PPC_MOD_H)
+			return PPC_MOD_GOT_H;
+		if (next == PPC_MOD_HA)
+			return PPC_MOD_GOT_HA;
+		if (next == PPC_MOD_TPREL)
+			return PPC_MOD_GOT_TPREL;
+		if (next == PPC_MOD_TLSGD)
+			return PPC_MOD_GOT_TLSGD;
+		return 0;
+	}
+	if (current == PPC_MOD_TOC) {
+		if (next == PPC_MOD_L)
+			return PPC_MOD_TOC_L;
+		if (next == PPC_MOD_H)
+			return PPC_MOD_TOC_H;
+		if (next == PPC_MOD_HA)
+			return PPC_MOD_TOC_HA;
+		return 0;
+	}
+
+	/* The thread-pointer offset takes a half. */
+	if (current == PPC_MOD_TPREL) {
+		if (next == PPC_MOD_L)
+			return PPC_MOD_TPREL_L;
+		if (next == PPC_MOD_H)
+			return PPC_MOD_TPREL_H;
+		if (next == PPC_MOD_HA)
+			return PPC_MOD_TPREL_HA;
+		return 0;
+	}
+
+	/* The GOT entries of the thread-local models take the low half and the adjusted high half. */
+	if (current == PPC_MOD_GOT_TPREL) {
+		if (next == PPC_MOD_L)
+			return PPC_MOD_GOT_TPREL_L;
+		if (next == PPC_MOD_HA)
+			return PPC_MOD_GOT_TPREL_HA;
+		return 0;
+	}
+	if (current == PPC_MOD_GOT_TLSGD) {
+		if (next == PPC_MOD_L)
+			return PPC_MOD_GOT_TLSGD_L;
+		if (next == PPC_MOD_HA)
+			return PPC_MOD_GOT_TLSGD_HA;
+		return 0;
+	}
+
+	/* No other modifier takes a second one. */
+	return 0;
+}
+
+/*
+ * Reads the thread-local variable after a call target, "(x@tlsgd)", with the closing parenthesis and an optional "@plt" of the target: 0, or -1 after a diagnostic.
+ *
+ * The opening parenthesis was read.  The operand stays an expression (the call target) with the variable in its argument.
+ *
+ * Values referenced: [ELFV2] 3.7.3.1 Table 3.3 (bl __tls_get_addr(x@tlsgd)).
+ */
+static int
+ppc_parse_argument(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct ppc_asm_operand *operand)
+{
+	int accepted;
+	int status;
+
+	/* The variable is a symbol with the @tlsgd modifier. */
+	status = as_parse_expr(ctx, lex, &operand->argument);
+	if (status != 0)
+		return -1;
+	status = ppc_parse_trailing_modifier(ctx, lex, &operand->argument);
+	if (status != 0)
+		return -1;
+	if (operand->argument.symbol == 0 || operand->argument.modifier != PPC_MOD_TLSGD) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a symbol with @tlsgd in the parentheses");
+		return -1;
+	}
+
+	/* The closing parenthesis ends the argument. */
+	accepted = as_lex_accept(lex, ')');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected ')' after the symbol");
+		return -1;
+	}
+
+	/* The call target may say @plt after the argument. */
+	status = ppc_parse_trailing_modifier(ctx, lex, &operand->expr);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the target and its argument. */
+	operand->kind = PPC_OPD_EXPR;
+	operand->has_argument = 1;
+	return 0;
+}
+
+/*
  * Reads the modifiers written after an expression ("(sym-1b)@ha", "sym@got@l"): 0, or -1 after a diagnostic.
  *
  * A first modifier the core read after a symbol may be completed here: got and toc take a second one (l, h, ha).
@@ -1407,6 +1545,7 @@ ppc_parse_trailing_modifier(
 	char name[24];
 	unsigned modifier;
 	unsigned current;
+	unsigned combined;
 	int accepted;
 	int status;
 
@@ -1428,25 +1567,17 @@ ppc_parse_trailing_modifier(
 			return -1;
 		}
 
-		/* The first modifier is taken as it is; got and toc may take a half modifier after them. */
+		/* The first modifier is taken as it is; the others join it where the combination is defined (got@l, got@tprel@ha). */
 		current = expr->modifier;
 		if (current == 0) {
 			expr->modifier = modifier;
-		} else if (current == PPC_MOD_GOT && modifier == PPC_MOD_L) {
-			expr->modifier = PPC_MOD_GOT_L;
-		} else if (current == PPC_MOD_GOT && modifier == PPC_MOD_H) {
-			expr->modifier = PPC_MOD_GOT_H;
-		} else if (current == PPC_MOD_GOT && modifier == PPC_MOD_HA) {
-			expr->modifier = PPC_MOD_GOT_HA;
-		} else if (current == PPC_MOD_TOC && modifier == PPC_MOD_L) {
-			expr->modifier = PPC_MOD_TOC_L;
-		} else if (current == PPC_MOD_TOC && modifier == PPC_MOD_H) {
-			expr->modifier = PPC_MOD_TOC_H;
-		} else if (current == PPC_MOD_TOC && modifier == PPC_MOD_HA) {
-			expr->modifier = PPC_MOD_TOC_HA;
 		} else {
-			zc_error(as_diag(ctx), as_location(ctx), "this combination of modifiers is not defined");
-			return -1;
+			combined = ppc_combine_modifier(current, modifier);
+			if (combined == 0) {
+				zc_error(as_diag(ctx), as_location(ctx), "this combination of modifiers is not defined");
+				return -1;
+			}
+			expr->modifier = combined;
 		}
 		accepted = as_lex_accept(lex, '@');
 	}
@@ -1525,6 +1656,63 @@ ppc_kind_count(
 }
 
 /*
+ * Tells whether an operand is "sym@tls": a symbol with no offset, which stands for the thread pointer register.
+ */
+static int
+ppc_is_tls_register(
+	const struct ppc_asm_operand *operand)
+{
+	/* Only an expression can be one. */
+	if (operand->kind != PPC_OPD_EXPR)
+		return 0;
+
+	/* A bare symbol with the modifier. */
+	if (operand->expr.modifier != PPC_MOD_TLS)
+		return 0;
+	if (operand->expr.symbol == 0 || operand->expr.minus_symbol != 0 || operand->expr.value != 0)
+		return 0;
+	if (operand->has_argument)
+		return 0;
+
+	/* Succeeded: the thread pointer. */
+	return 1;
+}
+
+/*
+ * Puts the thread pointer register (r13 in the 64-bit mode, r2 in the 32-bit mode) in the field of rB and leaves the marker relocation: 0, or -1 with message set.
+ *
+ * Values referenced: [ELFV2] 3.7.3.3 (x@tls tells the assembler to use the r13 form and tags the instruction with R_PPC64_TLS) and [PPC32ABI] TLS (r2, R_PPC_TLS).
+ */
+static int
+ppc_insert_tls_register(
+	const struct ppc_asm_operand *operand,
+	enum ppc_mode mode,
+	uint32_t *word,
+	struct ppc_encoded *out,
+	const char **message)
+{
+	uint32_t type;
+	uint32_t number;
+	int status;
+
+	/* The register of the thread pointer of the mode. */
+	if (mode == PPC_MODE_64)
+		number = 13;
+	else
+		number = 2;
+	*word |= number << 11;
+
+	/* The marker is at the instruction and writes nothing. */
+	type = ppc_type_pair(mode, ZC_R_PPC_TLS, ZC_R_PPC64_TLS);
+	status = ppc_add_fixup(out, 0, PPC_FIELD_NONE, type, &operand->expr, 0, message);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the register and the marker. */
+	return 0;
+}
+
+/*
  * Tells whether a parsed operand is the sort of operand a kind takes (its value is checked later).
  */
 static int
@@ -1533,6 +1721,10 @@ ppc_shape_matches(
 	const struct ppc_asm_operand *operand)
 {
 	int number;
+
+	/* The second source of an add or an indexed access may be written sym@tls for the thread pointer. */
+	if (kind == PPK_GPR_B && ppc_is_tls_register(operand))
+		return 1;
 
 	/* Registers are written as registers, and a place that wants one also takes its number. */
 	number = ppc_is_plain_number(operand);
@@ -1860,6 +2052,65 @@ ppc_half16_reloc(
 		*type = ZC_R_PPC64_TOC16_HA;
 		break;
 
+	case PPC_MOD_TPREL:
+		if (ds_form)
+			*type = ZC_R_PPC64_TPREL16_DS;
+		else
+			*type = ppc_type_pair(mode, ZC_R_PPC_TPREL16, ZC_R_PPC64_TPREL16);
+		return 0;
+
+	case PPC_MOD_TPREL_L:
+		if (ds_form)
+			*type = ZC_R_PPC64_TPREL16_LO_DS;
+		else
+			*type = ppc_type_pair(mode, ZC_R_PPC_TPREL16_LO, ZC_R_PPC64_TPREL16_LO);
+		return 0;
+
+	case PPC_MOD_TPREL_H:
+		*type = ppc_type_pair(mode, ZC_R_PPC_TPREL16_HI, ZC_R_PPC64_TPREL16_HI);
+		break;
+
+	case PPC_MOD_TPREL_HA:
+		*type = ppc_type_pair(mode, ZC_R_PPC_TPREL16_HA, ZC_R_PPC64_TPREL16_HA);
+		break;
+
+	case PPC_MOD_GOT_TPREL:
+		/* The 64-bit mode has the DS type only. */
+		if (ds_form)
+			*type = ZC_R_PPC64_GOT_TPREL16_DS;
+		else if (mode64) {
+			*message = "the modifier needs a DS-form field in the 64-bit mode";
+			return -1;
+		} else
+			*type = ZC_R_PPC_GOT_TPREL16;
+		return 0;
+
+	case PPC_MOD_GOT_TPREL_L:
+		if (ds_form)
+			*type = ZC_R_PPC64_GOT_TPREL16_LO_DS;
+		else if (mode64) {
+			*message = "the modifier needs a DS-form field in the 64-bit mode";
+			return -1;
+		} else
+			*type = ZC_R_PPC_GOT_TPREL16_LO;
+		return 0;
+
+	case PPC_MOD_GOT_TPREL_HA:
+		*type = ppc_type_pair(mode, ZC_R_PPC_GOT_TPREL16_HA, ZC_R_PPC64_GOT_TPREL16_HA);
+		break;
+
+	case PPC_MOD_GOT_TLSGD:
+		*type = ppc_type_pair(mode, ZC_R_PPC_GOT_TLSGD16, ZC_R_PPC64_GOT_TLSGD16);
+		break;
+
+	case PPC_MOD_GOT_TLSGD_L:
+		*type = ppc_type_pair(mode, ZC_R_PPC_GOT_TLSGD16_LO, ZC_R_PPC64_GOT_TLSGD16_LO);
+		break;
+
+	case PPC_MOD_GOT_TLSGD_HA:
+		*type = ppc_type_pair(mode, ZC_R_PPC_GOT_TLSGD16_HA, ZC_R_PPC64_GOT_TLSGD16_HA);
+		break;
+
 	default:
 		*message = "the modifier is not for a 16-bit field";
 		return -1;
@@ -1882,6 +2133,37 @@ ppc_half16_reloc(
 }
 
 /*
+ * Appends one fixup to the instruction: 0, or -1 when there is no room.
+ */
+static int
+ppc_push_fixup(
+	struct ppc_encoded *out,
+	unsigned offset,
+	enum ppc_field field,
+	uint32_t type,
+	const struct as_expr *expr,
+	int pc_relative)
+{
+	struct ppc_enc_fixup *fixup;
+
+	/* An instruction has room for two fixups. */
+	if (out->fixup_count >= ZC_COUNTOF(out->fixups))
+		return -1;
+
+	/* Fills the next fixup. */
+	fixup = &out->fixups[out->fixup_count];
+	fixup->offset = offset;
+	fixup->field = field;
+	fixup->reloc_type = type;
+	fixup->expr = *expr;
+	fixup->pc_relative = pc_relative;
+	out->fixup_count++;
+
+	/* Succeeded: the fixup is recorded. */
+	return 0;
+}
+
+/*
  * Records the one field an instruction leaves to the assembler or the linker: 0, or -1 with message set.
  */
 static int
@@ -1894,19 +2176,20 @@ ppc_add_fixup(
 	int pc_relative,
 	const char **message)
 {
-	/* An instruction has room for one fixup. */
+	int status;
+
+	/* An operand has room for one fixup, and an instruction takes the fixup of one operand. */
 	if (out->fixup_count != 0) {
 		*message = "only one operand may hold a symbol";
 		return -1;
 	}
 
 	/* Fills the fixup. */
-	out->fixups[0].offset = offset;
-	out->fixups[0].field = field;
-	out->fixups[0].reloc_type = type;
-	out->fixups[0].expr = *expr;
-	out->fixups[0].pc_relative = pc_relative;
-	out->fixup_count = 1;
+	status = ppc_push_fixup(out, offset, field, type, expr, pc_relative);
+	if (status != 0) {
+		*message = "only one operand may hold a symbol";
+		return -1;
+	}
 
 	/* Succeeded: the fixup is recorded. */
 	return 0;
@@ -2020,6 +2303,7 @@ ppc_insert_branch(
 	const struct as_expr *expr;
 	enum ppc_field field;
 	uint32_t type;
+	uint32_t type_tls;
 	int64_t value;
 	int long_form;
 	int absolute;
@@ -2031,8 +2315,20 @@ ppc_insert_branch(
 	absolute = (kind == PPK_LI_ABS || kind == PPK_BD_ABS);
 	expr = &operand->expr;
 
-	/* A constant is the distance or the address itself. */
+	/* A thread-local argument goes with the target of a call to a symbol. */
 	constant = ppc_expr_is_constant(expr);
+	if (operand->has_argument) {
+		if (kind != PPK_LI_REL || constant || expr->minus_symbol != 0) {
+			*message = "only a call to a symbol takes a thread-local argument";
+			return -1;
+		}
+		if (operand->argument.symbol == 0 || operand->argument.modifier != PPC_MOD_TLSGD) {
+			*message = "the argument of a call must be a symbol with @tlsgd";
+			return -1;
+		}
+	}
+
+	/* A constant is the distance or the address itself. */
 	if (constant) {
 		if (expr->modifier != 0) {
 			*message = "the modifier needs a symbol";
@@ -2086,10 +2382,28 @@ ppc_insert_branch(
 	else
 		field = PPC_FIELD_LOW14;
 
-	/* Leaves the field zero for the fixup. */
-	status = ppc_add_fixup(out, 0, field, type, expr, !absolute, message);
-	if (status != 0)
+	/* An instruction takes the fixup of one operand. */
+	if (out->fixup_count != 0) {
+		*message = "only one operand may hold a symbol";
 		return -1;
+	}
+
+	/* A call with a thread-local argument first carries the marker that ties it to the argument setup, then the call target. */
+	if (operand->has_argument) {
+		type_tls = ppc_type_pair(mode, ZC_R_PPC_TLSGD, ZC_R_PPC64_TLSGD);
+		status = ppc_push_fixup(out, 0, PPC_FIELD_NONE, type_tls, &operand->argument, 0);
+		if (status != 0) {
+			*message = "only one operand may hold a symbol";
+			return -1;
+		}
+	}
+
+	/* Leaves the field zero for the fixup. */
+	status = ppc_push_fixup(out, 0, field, type, expr, !absolute);
+	if (status != 0) {
+		*message = "only one operand may hold a symbol";
+		return -1;
+	}
 
 	/* Succeeded: the fixup is recorded. */
 	return 0;
@@ -2110,6 +2424,14 @@ ppc_insert_operand(
 	unsigned number;
 	unsigned maximum;
 	int status;
+
+	/* sym@tls in the place of rB is the thread pointer register and a marker. */
+	if (kind == PPK_GPR_B && ppc_is_tls_register(operand)) {
+		status = ppc_insert_tls_register(operand, mode, word, out, message);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
 
 	/* The immediates and the branch targets may leave a fixup. */
 	switch (kind) {
@@ -2757,10 +3079,21 @@ ppc_print_operand(
 		return 0;
 	}
 
-	/* Anything else is an expression. */
+	/* Anything else is an expression, with the variable of a call after it. */
 	status = ppc_print_expr(&operand->expr, relative, text, size, used);
 	if (status != 0)
 		return -1;
+	if (operand->has_argument) {
+		status = ppc_text_append(text, size, used, "(");
+		if (status != 0)
+			return -1;
+		status = ppc_print_expr(&operand->argument, 0, text, size, used);
+		if (status != 0)
+			return -1;
+		status = ppc_text_append(text, size, used, ")");
+		if (status != 0)
+			return -1;
+	}
 
 	/* Succeeded: the operand is in the text. */
 	return 0;
