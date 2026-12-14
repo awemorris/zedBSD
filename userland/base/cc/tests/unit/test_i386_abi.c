@@ -356,6 +356,94 @@ test_hidden_pointer(void)
 	zc_arena_free(&arena);
 }
 
+/* Makes the layout of a _Complex value of a size: the flag is what tells it from a struct of the same size. */
+static void
+make_complex(
+	struct ir_agg *agg,
+	uint64_t size,
+	unsigned align)
+{
+	/* A complex value has no leaves here, which this target does not read. */
+	make_agg(agg, size, align);
+	agg->flags = IR_AGG_COMPLEX;
+}
+
+/*
+ * Checks the result of a _Complex float: [I386ABI] Table 2.4 returns it in
+ * edx:eax with no hidden pointer, so nothing is popped and the arguments start
+ * at offset 0.  A _Complex double, and a struct of 8 bytes that is not
+ * complex, still come back in memory.
+ */
+static void
+test_complex_float_return_layout(void)
+{
+	struct zc_arena arena;
+	struct i386_call_layout layout;
+	struct ir_agg complex_float;
+	struct ir_agg complex_double;
+	struct ir_agg plain8;
+	enum ir_type types[MAX_ARGS];
+	const struct ir_agg *aggs[MAX_ARGS];
+	/* A _Complex float is 8 bytes and an int 4: offsets 0 and 8, the end is 12, so 16. */
+	static const struct place complex_int[2] = {
+		{0, 8}, {8, 4}
+	};
+	/* After the hidden pointer of a _Complex double result they are at 4 and 12, the end is 16. */
+	static const struct place hidden_complex_int[2] = {
+		{4, 8}, {12, 4}
+	};
+
+	make_complex(&complex_float, 8, 4);
+	make_complex(&complex_double, 16, 8);
+	make_agg(&plain8, 8, 4);
+	memset((void *)aggs, 0, sizeof(aggs));
+	zc_arena_init(&arena, 0);
+
+	/* A _Complex float is in two registers, in either floating-point mode, and nothing is popped. */
+	i386_layout_call(0, NULL, NULL, IR_BLK, &complex_float, 0, &arena, &layout);
+	check_return("complex float hard", &layout.ret, 2, 0, 0);
+	check_layout("complex float hard", &layout, 0, NULL, 0, 0);
+	i386_layout_call(0, NULL, NULL, IR_BLK, &complex_float, 1, &arena, &layout);
+	check_return("complex float soft", &layout.ret, 2, 0, 0);
+	check_layout("complex float soft", &layout, 0, NULL, 0, 0);
+
+	/* A _Complex double has a hidden pointer the callee pops. */
+	i386_layout_call(0, NULL, NULL, IR_BLK, &complex_double, 0, &arena, &layout);
+	check_return("complex double hard", &layout.ret, 0, 0, 1);
+	check_layout("complex double hard", &layout, 0, NULL, 16, 4);
+	i386_layout_call(0, NULL, NULL, IR_BLK, &complex_double, 1, &arena, &layout);
+	check_return("complex double soft", &layout.ret, 0, 0, 1);
+	CHECK_I64(layout.callee_pops, 4);
+
+	/* A struct of 8 bytes that is not complex is in memory too. */
+	i386_layout_call(0, NULL, NULL, IR_BLK, &plain8, 0, &arena, &layout);
+	check_return("struct of 8 bytes", &layout.ret, 0, 0, 1);
+	CHECK_I64(layout.callee_pops, 4);
+
+	/* A _Complex float and an int as arguments: the complex value is a plain 8 byte stack argument. */
+	types[0] = IR_BLK;
+	types[1] = IR_I32;
+	aggs[0] = &complex_float;
+	i386_layout_call(2, types, aggs, IR_I32, NULL, 0, &arena, &layout);
+	check_layout("complex float and int", &layout, 2, complex_int, 16, 0);
+	i386_layout_call(2, types, aggs, IR_I32, NULL, 1, &arena, &layout);
+	check_layout("complex float and int soft", &layout, 2, complex_int, 16, 0);
+
+	/* The same arguments with a _Complex float result keep the offsets: no hidden pointer moves them. */
+	i386_layout_call(2, types, aggs, IR_BLK, &complex_float, 0, &arena, &layout);
+	check_layout("complex float and int, complex float result", &layout, 2, complex_int, 16, 0);
+	check_return("complex float and int, complex float result", &layout.ret, 2, 0, 0);
+
+	/* With a _Complex double result the hidden pointer moves them by 4, to 4 and 12, and the end is 16. */
+	i386_layout_call(2, types, aggs, IR_BLK, &complex_double, 0, &arena, &layout);
+	check_layout("complex float and int, complex double result", &layout, 2, hidden_complex_int, 16, 4);
+
+	/* The variable arguments after a _Complex float result start where the named ones end: ebp + 8 + 12. */
+	i386_layout_call(2, types, aggs, IR_BLK, &complex_float, 0, &arena, &layout);
+	CHECK_U64(i386_va_start_offset(&layout), 20);
+	zc_arena_free(&arena);
+}
+
 /* Checks where the variable part of an argument list starts and how much each variadic argument takes. */
 static void
 test_variadic(void)
@@ -636,6 +724,7 @@ main(void)
 	test_stack_bytes();
 	test_results();
 	test_hidden_pointer();
+	test_complex_float_return_layout();
 	test_variadic();
 	test_layout_params();
 	test_internal_errors();

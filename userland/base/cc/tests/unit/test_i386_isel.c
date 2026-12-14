@@ -2230,6 +2230,165 @@ test_lower_struct_result(void)
 	expect_function_with("large aggregate by the library", large_aggregate_by_the_library_ir, "f", 0, 0, large_aggregate_by_the_library_expected);
 }
 
+/*
+ * Checks the _Complex float result: [I386ABI] Table 2.4 returns it in edx:eax,
+ * the real part in eax, with no hidden pointer and a plain ret.  A
+ * _Complex double is still in memory with ret $4.
+ */
+static void
+test_complex_float_return_isel(void)
+{
+	static const char *const callee_ir[] = {
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const callee_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV %eax.4, [v0+0].4",
+		"1: MOV %edx.4, [v0+4].4",
+		"1: RET mask=3",
+		NULL
+	};
+	static const char *const ignored_ir[] = {
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32",
+		"declare func $g",
+		"func $f global () -> i32 {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g() ret A0 [v1]",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const ignored_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: CALL $g+0 call, {stack=0}",
+		"1: MOV [v0+0].4, %eax.4",
+		"1: MOV [v0+4].4, %edx.4",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const used_ir[] = {
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32",
+		"declare func $g",
+		"func $f global () -> i32 {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g(i32 5) ret A0 [v1]",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const used_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV [%esp+0].4, $5",
+		"1: CALL $g+0 call, {stack=16}",
+		"1: MOV [v0+0].4, %eax.4",
+		"1: MOV [v0+4].4, %edx.4",
+		"1: MOV v1.4, [v0+4].4",
+		"1: MOV %eax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const forward_ir[] = {
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32",
+		"declare func $g",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g() ret A0 [v1]",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const forward_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: CALL $g+0 call, {stack=0}",
+		"1: MOV [v0+0].4, %eax.4",
+		"1: MOV [v0+4].4, %edx.4",
+		"1: MOV %eax.4, [v0+0].4",
+		"1: MOV %edx.4, [v0+4].4",
+		"1: RET mask=3",
+		NULL
+	};
+	static const char *const double_callee_ir[] = {
+		"agg A0 size 16 align 8 complex leaves 0:f64 8:f64",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const double_callee_expected[] = {
+		"0: MOV v1.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV v2.4, [v0+0].4",
+		"1: MOV [v1+0].4, v2.4",
+		"1: MOV v2.4, [v0+4].4",
+		"1: MOV [v1+4].4, v2.4",
+		"1: MOV v2.4, [v0+8].4",
+		"1: MOV [v1+8].4, v2.4",
+		"1: MOV v2.4, [v0+12].4",
+		"1: MOV [v1+12].4, v2.4",
+		"1: MOV %eax.4, v1.4",
+		"1: RET_POP $4",
+		NULL
+	};
+	static const char *const double_caller_ir[] = {
+		"agg A0 size 16 align 8 complex leaves 0:f64 8:f64",
+		"declare func $g",
+		"func $f global () -> i32 {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g() ret A0 [v1]",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const double_caller_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV [%esp+0].4, v0.4",
+		"1: CALL $g+0 call, {stack=16}",
+		"1: SP_ADJUST $-4",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+
+	/* The same code with the x87 and without: the result is in integer registers either way. */
+	expect_function_with("complex float callee", callee_ir, "f", 0, 0, callee_expected);
+	expect_function_with("complex float callee soft", callee_ir, "f", 1, 0, callee_expected);
+	expect_function_with("complex float result ignored", ignored_ir, "f", 0, 0, ignored_expected);
+	expect_function_with("complex float result ignored soft", ignored_ir, "f", 1, 0, ignored_expected);
+	expect_function_with("complex float result used", used_ir, "f", 0, 0, used_expected);
+	expect_function_with("complex float passed on", forward_ir, "f", 0, 0, forward_expected);
+	expect_function_with("complex float passed on soft", forward_ir, "f", 1, 0, forward_expected);
+
+	/* A _Complex double keeps the hidden pointer and the pop. */
+	expect_function_with("complex double callee", double_callee_ir, "f", 0, 0, double_callee_expected);
+	expect_function_with("complex double caller", double_caller_ir, "f", 0, 0, double_caller_expected);
+}
+
 /* Checks lower block memory: a block copy and fill: inline when small, by the library when large. */
 static void
 test_lower_block_memory(void)
@@ -4379,6 +4538,11 @@ machine_host_function(
 
 		result = pointer;
 		machine->ret_pop = 4;
+	} else if (strcmp(name, "cf") == 0) {
+		/* A _Complex float comes back in edx:eax, the real part in eax: the real part is 3a + 1 and the imaginary part 5a + 2. */
+		a = machine_word(machine, base, 0);
+		result = ((uint64_t)(uint32_t)(5 * a + 2) << 32) | (uint32_t)(3 * a + 1);
+		wide = 1;
 	} else if (strcmp(name, "dsum") == 0) {
 		/* Hard floating point: the result is on the x87 stack. */
 		a = machine_word64(machine, base, 0);
@@ -5673,6 +5837,7 @@ enum job_kind {
 	JK_CALL_MIX, JK_CALL_MANY, JK_CALL_CHAIN, JK_CALL_INDIRECT, JK_CALL_LEAF, JK_CALL_HEAVY, JK_CALL_FACTORIAL,
 	JK_AGG_RETURN, JK_AGG_CALLER_MIR, JK_AGG_CALLER_HOST, JK_AGG_ARGUMENT, JK_AGG_PARAMETER, JK_AGG_FORWARD_PARAMETER, JK_AGG_FORWARD_RETURN,
 	JK_HEAVY10, JK_HEAVY64, JK_HEAVY_CALL, JK_ALIGNED,
+	JK_CX_RETURN, JK_CX_CALL_HOST, JK_CX_FORWARD_HOST, JK_CX_CALL_MIR,
 	JK_VA_CALL, JK_VA_WIDE, JK_VA_SUM, JK_VA_I64, JK_VA_BLOCK,
 	JK_FP_PASS64, JK_FP_PASS32, JK_FP_DSUM, JK_FP_DMIX, JK_FP_FHALF, JK_FP_DROP, JK_FP_TWICE,
 	JK_SFP_PASS64, JK_SFP_DSUM, JK_SFP_FHALF
@@ -6048,6 +6213,25 @@ job_reference(
 
 	case JK_ALIGNED:
 		*result = (uint32_t)(a + 1);
+		break;
+
+	case JK_CX_RETURN:
+		/* The real part is the first argument and the imaginary part the second, in edx:eax. */
+		*result = ((uint64_t)b << 32) | a;
+		break;
+
+	case JK_CX_CALL_HOST:
+		/* cf(a) is { 3a + 1, 5a + 2 }; the function weighs the parts 1 and 7 and adds b. */
+		*result = (uint32_t)((3 * a + 1) + 7 * (5 * a + 2) + b);
+		break;
+
+	case JK_CX_FORWARD_HOST:
+		*result = ((uint64_t)(uint32_t)(5 * a + 2) << 32) | (uint32_t)(3 * a + 1);
+		break;
+
+	case JK_CX_CALL_MIR:
+		/* mk(p) is { p, 2p + 1 }; the function weighs the parts 1 and 10. */
+		*result = (uint32_t)(a + 10 * (2 * a + 1));
 		break;
 
 	case JK_VA_CALL:
@@ -7291,6 +7475,58 @@ test_program_aggregates(void)
 	job_run(&job);
 }
 
+/* Runs the programs that return and receive a _Complex float: the two parts travel in edx:eax, and the aligned slots of a frame hold 16. */
+static void
+test_program_complex_float(void)
+{
+	static const char *const return_text =
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n"
+		"func $f global (i32 v1, i32 v2) -> blk A0 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  store.i32 [v3+0], v1 align 4\n  store.i32 [v3+4], v2 align 4\n  ret v3\n}\n";
+	static const char *const call_host_text =
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n"
+		"declare func $cf\n"
+		"func $f global (i32 v1, i32 v2) -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  call.blk $cf(i32 v1) ret A0 [v3]\n"
+		"  v4 = load.i32 [v3+0] align 4\n  v5 = load.i32 [v3+4] align 4\n  v6 = mul.i32 v5, 7\n  v7 = add.i32 v4, v6\n  v8 = add.i32 v7, v2\n  ret v8\n}\n";
+	static const char *const forward_host_text =
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n"
+		"declare func $cf\n"
+		"func $f global (i32 v1, i32 v2) -> blk A0 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  call.blk $cf(i32 v1) ret A0 [v3]\n  ret v3\n}\n";
+	static const char *const call_mir_text =
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n"
+		"func $mk local (i32 v1) -> blk A0 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  store.i32 [v2+0], v1 align 4\n  v3 = mul.i32 v1, 2\n  v4 = add.i32 v3, 1\n  store.i32 [v2+4], v4 align 4\n  ret v2\n}\n"
+		"func $f global (i32 v1, i32 v2) -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  call.blk $mk(i32 v1) ret A0 [v3]\n"
+		"  v4 = load.i32 [v3+0] align 4\n  v5 = load.i32 [v3+4] align 4\n  v6 = mul.i32 v5, 10\n  v7 = add.i32 v4, v6\n  ret v7\n}\n";
+	static const char *const aligned_text =
+		"declare func $word\n"
+		"func $f global (i32 v1) -> i32 {\n  slot s0 size 24 align 16 taken\n  slot s1 size 4 align 4 taken\nb0:\n"
+		"  v2 = call.i32 $word(i32 v1)\n  v3 = slotaddr s0\n  v4 = slotaddr s1\n  v5 = and.i32 v3, 15\n"
+		"  store.i32 [v4+0], v2 align 4\n  v6 = load.i32 [v4+0] align 4\n  v7 = mul.i32 v5, 1000\n  v8 = add.i32 v6, v7\n  ret v8\n}\n";
+	struct job_case job_case;
+	struct job job;
+
+	/* A function that returns a _Complex float: the parts are in eax and edx, nothing is popped and eax is not an address. */
+	job_start(&job, &job_case, "return of a complex float", return_text, JK_CX_RETURN, "ww", 64);
+	job_run(&job);
+
+	/* A function of C that returns one, called and its parts used; the same result passed on; a function of the program as the callee. */
+	job_start(&job, &job_case, "call of a function of C that returns a complex float", call_host_text, JK_CX_CALL_HOST, "ww", 32);
+	job_run(&job);
+	job_start(&job, &job_case, "pass on a complex float result", forward_host_text, JK_CX_FORWARD_HOST, "ww", 64);
+	job_run(&job);
+	job_start(&job, &job_case, "call of a function of the program that returns a complex float", call_mir_text, JK_CX_CALL_MIR, "ww", 32);
+	job.callees[0] = "mk";
+	job_run(&job);
+
+	/* A 24-byte slot aligned to 16 beside a smaller one, with a call that needs the stack pointer aligned: the entry has esp + 4 a multiple of 16. */
+	job_start(&job, &job_case, "aligned slot of 24 bytes", aligned_text, JK_ALIGNED, "w", 32);
+	job_run(&job);
+}
+
 /* Runs the programs that keep more values than the machine has registers and the ones that need a frame of their own: spills, saved registers, alignment. */
 static void
 test_program_spills(void)
@@ -7485,6 +7721,7 @@ main(void)
 	test_lower_switch_chain();
 	test_lower_struct_arguments();
 	test_lower_struct_result();
+	test_complex_float_return_isel();
 	test_lower_block_memory();
 	test_lower_alloca_and_stack();
 	test_lower_variadic();
@@ -7504,6 +7741,7 @@ main(void)
 	test_program_switch();
 	test_program_calls();
 	test_program_aggregates();
+	test_program_complex_float();
 	test_program_spills();
 	test_program_variadic();
 	test_program_floats();

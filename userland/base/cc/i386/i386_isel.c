@@ -2749,6 +2749,7 @@ i386_lower_call(
 	cg_reg hidden_address;
 	unsigned count;
 	unsigned number;
+	int in_registers;
 
 	call = inst->call;
 	count = call->arg_count;
@@ -2781,6 +2782,11 @@ i386_lower_call(
 		i386_emit2(isel, I386_MOV, cg_opd_mem(I386_ESP, CG_REG_NONE, 1, 0, 4), cg_opd_reg(hidden_address, 4));
 	}
 
+	/* A _Complex float comes back in registers; its address is made before the call, which keeps eax and edx for the stores. */
+	in_registers = call->ret_type == IR_BLK && !layout.ret.by_hidden_pointer;
+	if (in_registers)
+		result_memory = i386_address(isel, &call->ret_address, 0, I386_WORD);
+
 	/* Stores the arguments. */
 	for (number = 0;
 	     number < count;
@@ -2799,6 +2805,12 @@ i386_lower_call(
 
 	/* Takes the result from where it comes back. */
 	i386_take_call_result(isel, inst);
+
+	/* The two words of a _Complex float in edx:eax go to the buffer of the result. */
+	if (in_registers) {
+		i386_emit2(isel, I386_MOV, i386_memory_at(&result_memory, 0, 4), cg_opd_reg(I386_EAX, 4));
+		i386_emit2(isel, I386_MOV, i386_memory_at(&result_memory, 4, 4), cg_opd_reg(I386_EDX, 4));
+	}
 }
 
 /* Lowers a return by the calling convention. */
@@ -2824,6 +2836,15 @@ i386_lower_return(
 	if (type == IR_VOID) {
 		/* Nothing is returned. */
 		i386_emit1(isel, I386_RET, cg_opd_imm(0, 4));
+		return;
+	}
+
+	if (type == IR_BLK && !isel->params.ret.by_hidden_pointer) {
+		/* A _Complex float is read from the object into eax and edx. */
+		object = i386_address(isel, &inst->a[0], 0, I386_WORD);
+		i386_emit2(isel, I386_MOV, cg_opd_reg(I386_EAX, 4), i386_memory_at(&object, 0, 4));
+		i386_emit2(isel, I386_MOV, cg_opd_reg(I386_EDX, 4), i386_memory_at(&object, 4, 4));
+		i386_emit1(isel, I386_RET, cg_opd_imm(3, 4));
 		return;
 	}
 
