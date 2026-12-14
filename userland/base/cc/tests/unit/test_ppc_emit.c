@@ -2689,6 +2689,65 @@ run_subword_loop(
 }
 
 /*
+ * Checks that the words the emitter counts for a loop of a byte or of a halfword are the words it writes: a
+ * conditional branch over the loop and a filler is near when the whole is within its reach and far (the opposite
+ * branch over a jump) one word beyond it, so a count that is one word short or long moves the change.
+ *
+ * loop_words is the number of words the loop was written as (found by assembling it alone).
+ */
+static void
+check_subword_count(
+	const char *name,
+	unsigned is_64,
+	unsigned size,
+	unsigned exchange,
+	unsigned operation,
+	unsigned loop_words)
+{
+	struct emit_fixture fx;
+	struct cg_block *block;
+	struct zc_buf text;
+	static uint32_t words[CODE_WORDS_MAX];
+	char label[32];
+	unsigned filler;
+	unsigned number;
+	unsigned reach;
+	int is_far;
+
+	/* The branch is word 0, the loop and the filler follow, and the target is the word after them: the last word a branch reaches forward is 8191 words away. */
+	for (reach = 0;
+	     reach <= 1;
+	     reach++) {
+		filler = 8190 - loop_words + reach;
+		fixture_open(&fx, (int)is_64);
+		block = cg_block_new(&fx.func);
+		add(block, PPC_BC, imm(0), imm(PPC_CC_EQ), cg_opd_block(2), cg_opd_none());
+		add(block, PPC_B, cg_opd_block(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		block = cg_block_new(&fx.func);
+		if (exchange)
+			add(block, PPC_CMPXCHG_LOOP, imm((int64_t)size), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		else
+			add(block, PPC_ATOMIC_RMW_LOOP, imm((int64_t)operation | ((int64_t)size << 8)), cg_opd_none(), cg_opd_none(), cg_opd_none());
+
+		for (number = 0;
+		     number < filler;
+		     number++)
+			add(block, PPC_LI, reg(PPC_R3, 4), imm(0), cg_opd_none(), cg_opd_none());
+
+		add(block, PPC_B, cg_opd_block(2), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		block = cg_block_new(&fx.func);
+		add(block, PPC_BLR, imm(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+		write_function(&fx, &text);
+		sprintf(label, "\tbeq\t.L%u.2\n", (unsigned)fx.function_symbol);
+		is_far = (strstr((const char *)text.data, label) == NULL);
+		CHECK_I64(is_far, reach);
+		check_assembles(name, (const char *)text.data, fx.target, 0, words, CODE_WORDS_MAX);
+		zc_buf_free(&text);
+		fixture_close(&fx);
+	}
+}
+
+/*
  * Checks the text of the loops of a byte and of a halfword: the lines written from the design, the assembler and
  * the decoder reading the text, the words of the part that finds the word compared with words put together from the
  * instruction formats, and the words run on the machine at every place of a byte in its word (0 to 3) and of a
@@ -2810,6 +2869,9 @@ test_ppc_atomic_subword(void)
 					extract_start = count - 3;
 					CHECK_U64(words[extract_start], x_form(11, exchange ? 6U : 5U, 8, 536, 0));
 					CHECK_U64(words[count - 1], 0x4E800020UL);
+
+					/* The words the emitter counts are the words of the text. */
+					check_subword_count(name, is_64, size, exchange, operation, count - first_word - 1);
 
 					/* The words run on the machine at every place of the object in its word. */
 					offset_step = 1;
