@@ -21,17 +21,9 @@
 #if __SIZEOF_POINTER__ == 8
 #define GETCONF_MODEL_V7 "POSIX_V7_LP64_OFF64"
 #define GETCONF_MODEL_V8 "POSIX_V8_LP64_OFF64"
-#define GETCONF_ILP32_CFLAGS ""
-#define GETCONF_ILP32_LDFLAGS ""
-#define GETCONF_LP64_CFLAGS "-m64"
-#define GETCONF_LP64_LDFLAGS "-m64"
 #else
 #define GETCONF_MODEL_V7 "POSIX_V7_ILP32_OFF32"
 #define GETCONF_MODEL_V8 "POSIX_V8_ILP32_OFF32"
-#define GETCONF_ILP32_CFLAGS "-m32"
-#define GETCONF_ILP32_LDFLAGS "-m32"
-#define GETCONF_LP64_CFLAGS ""
-#define GETCONF_LP64_LDFLAGS ""
 #endif
 
 enum variable_kind {
@@ -39,31 +31,27 @@ enum variable_kind {
 	VARIABLE_PATHCONF,
 	VARIABLE_CONFSTR,
 	VARIABLE_CONSTANT,
-	VARIABLE_TEXT,
 };
 
 struct variable {
 	const char *name;
 	enum variable_kind kind;
 	long number;
-	const char *text;
 };
 
 static const struct variable variables[] = {
 #define GETCONF_SYSCONF(name, selector)                                        \
-	{name, VARIABLE_SYSCONF, selector, NULL},
+	{name, VARIABLE_SYSCONF, selector},
 #define GETCONF_PATHCONF(name, selector)                                       \
-	{name, VARIABLE_PATHCONF, selector, NULL},
+	{name, VARIABLE_PATHCONF, selector},
 #define GETCONF_CONFSTR(name, selector)                                        \
-	{name, VARIABLE_CONFSTR, selector, NULL},
-#define GETCONF_CONSTANT(name, value) {name, VARIABLE_CONSTANT, value, NULL},
-#define GETCONF_TEXT(name, value) {name, VARIABLE_TEXT, 0, value},
+	{name, VARIABLE_CONFSTR, selector},
+#define GETCONF_CONSTANT(name, value) {name, VARIABLE_CONSTANT, value},
 #include "userland/base/getconf/getconf-table.h"
 #undef GETCONF_SYSCONF
 #undef GETCONF_PATHCONF
 #undef GETCONF_CONFSTR
 #undef GETCONF_CONSTANT
-#undef GETCONF_TEXT
 };
 
 static int specification_supported(const char *name);
@@ -211,14 +199,6 @@ print_variable(
 	/* Handles the show name condition. */
 	if (show_name)
 		printf("%-38s ", variable->name);
-
-	/* Handles the variable condition. */
-	if (variable->kind == VARIABLE_TEXT) {
-		puts(variable->text);
-
-		/* Reports operation failure. */
-		return 1;
-	}
 
 	/* Handles the variable condition. */
 	if (variable->kind == VARIABLE_CONSTANT) {

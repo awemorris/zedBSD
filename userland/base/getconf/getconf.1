@@ -7,6 +7,7 @@ getconf \- write configuration values
 \fBgetconf\fR [\fB\-v\fR \fIspecification\fR] \fB\-a\fR [\fIpathname\fR]
 .SH DESCRIPTION
 Write the value of a system configuration variable (such as \fBPATH_MAX\fR or \fB_POSIX_VERSION\fR, in the form of \fBsysconf\fR, \fBconfstr\fR and \fBpathconf\fR). Variables that depend on a path take the \fIpathname\fR. With \fB\-a\fR, write all of them.
+The values of the compilation-environment variables (the \fBconfstr\fR names, such as \fBPOSIX_V8_THREADS_CFLAGS\fR) are those of \fBconfstr\fR(3); on zedBSD the compiler flags are empty, because \fBcc\fR builds for the target's one environment and the threads are in the C library.
 .SH OPTIONS
 .TP
 \fB\-v\fR \fIspecification\fR

@@ -8,10 +8,13 @@
 /*
  * The long double versions of the functions.
  *
- * On amd64 and i386 long double is binary64 (the compiler is given
- * -mlong-double-64), so each function here is exactly its double version.
- * On arm64 and sparcv9 long double is binary128; there the functions
- * compute in double and give double precision (WS076, a recorded
+ * The format of long double depends on the target: binary64 (the same as
+ * double) on i386, ppc32, ppc64 and m68k, where each function here is
+ * exactly its double version; the x87 80-bit extended format
+ * (LDBL_MANT_DIG 64, 16 bytes in memory) on x86_64; binary128 on arm64,
+ * riscv64 and sparcv9.  __fpclassifyl, fabsl and copysignl keep the long
+ * double value exact; the other functions compute in double, so on x86_64
+ * and the binary128 targets they give double precision (WS076, a recorded
  * limitation).
  */
 
