@@ -1141,6 +1141,31 @@ struct fe_init *fe_init_parse(struct fe_ctx *ctx, const struct fe_type *type, in
 int fe_init_static(struct fe_ctx *ctx, const struct fe_init *init, struct ir_data *data);
 
 /*
+ * Checks the initializer of a constexpr object.
+ *
+ * init is the initializer fe_init_parse made for the object (its items
+ * already converted to the types of the sub-objects); loc is the
+ * declaration, for the diagnostics.  Every scalar the initializer sets must
+ * be a constant of the kind the sub-object's type requires (a null pointer
+ * for a pointer, an integer constant expression for an integer, an
+ * arithmetic constant expression for a floating type, with an integer or
+ * real floating value for a real floating object), and its value must be
+ * represented exactly in that type: the conversion to the type does not
+ * change the value (no integer out of range, no floating rounding or
+ * overflow).  The characters of a string initializer must be represented
+ * in the element type.  ctx, init and loc must not be NULL; init is not
+ * changed.
+ *
+ * Returns 0 when every value passes; -1 after diagnosing each value that
+ * does not ("constexpr initializer is not a constant expression",
+ * "constexpr initializer changes value when converted to 'type'").
+ *
+ * Procedure referenced: [C23] 6.7.2p5 and p6 (constexpr initializers and
+ * the exact representation), 6.6 (constant expressions).
+ */
+int fe_init_check_constexpr(struct fe_ctx *ctx, const struct fe_init *init, const struct zc_loc *loc);
+
+/*
  * What kind of constant an expression evaluated to.
  */
 enum fe_const_kind {
@@ -1341,6 +1366,28 @@ struct fe_expr *fe_sema_assign_convert(struct fe_ctx *ctx, struct fe_expr *expr,
  * Scalar controlling expression (6.6.4.1, 6.6.5).
  */
 struct fe_expr *fe_sema_condition(struct fe_ctx *ctx, struct fe_expr *expr);
+
+/*
+ * Warns when an expression statement discards the result of a nodiscard
+ * call.
+ *
+ * expr is the typed full expression of an expression statement (after
+ * fe_sema_full_expr); it may be NULL after an error, and then nothing is
+ * done.  The value is discarded, so a call of a function declared
+ * [[nodiscard]], or of a function whose return type is a structure, union
+ * or enumeration whose tag was declared [[nodiscard]], warns "ignoring
+ * return value of 'f' declared with attribute nodiscard" (with ": message"
+ * when the attribute had one), unless the outermost operator is a cast to
+ * void.  The left operand of a comma operator is discarded too and is
+ * checked the same way; the right operand is the statement's value; the
+ * arms of a conditional operator are not checked.  ctx must not be NULL.
+ * There is no error.
+ *
+ * Procedure referenced: [C23] 6.7.13.3p4 (a nodiscard call evaluated as a
+ * void expression), 6.5.18 (the comma operator), 6.8.4 (expression
+ * statements).
+ */
+void fe_sema_check_discard(struct fe_ctx *ctx, const struct fe_expr *expr);
 
 /*
  * 6.2.2.3.

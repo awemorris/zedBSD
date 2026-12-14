@@ -500,6 +500,27 @@ uint32_t pp_name_id(struct pp_state *pp, const char *name);
 int pp_eval_if(struct pp_state *pp, const struct zc_loc *loc, int *value);
 
 /*
+ * Evaluates the constant expression of an embed parameter limit ( ... ).
+ *
+ * tokens and count are the tokens between the parentheses, the parentheses
+ * excluded.  They are macro-expanded as normal text and evaluated by the
+ * rules of #if (6.10.2: the arithmetic of intmax_t and uintmax_t, an
+ * identifier left after expansion is 0), except that defined is an error.
+ * loc is the parameter, for the diagnostics.  pp, loc and value must not be
+ * NULL; the tokens are untrusted and only read within count, and the
+ * evaluation is bounded as for #if.
+ *
+ * Returns 0 with *value the expression's value, which is 0 or more; -1
+ * after a diagnostic, with *value 0: no tokens ("limit needs an
+ * expression"), defined in the expression, a malformed expression (as for
+ * #if), or a negative value ("limit is negative").
+ *
+ * Procedure referenced: [C23] 6.10.4.2 (the limit parameter: constraints
+ * p1 and p2, evaluation p3).
+ */
+int pp_eval_limit(struct pp_state *pp, const struct pp_token *tokens, size_t count, const struct zc_loc *loc, uint64_t *value);
+
+/*
  * Tells whether the header named in a __has_include operand can be found.
  *
  * tokens and count are the tokens between the parentheses of
