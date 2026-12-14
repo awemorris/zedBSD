@@ -86,6 +86,7 @@ static int as_write_data_constant(struct as_ctx *ctx, const struct as_pending_fi
 static void as_relocate_symbol(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, const struct as_symbol *symbol, int64_t addend);
 static void as_emit_relocation(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, uint32_t symbol, int64_t addend);
 static int as_symbol_is_local_definition(const struct as_symbol *symbol);
+static int as_symbol_in_tls_section(const struct as_ctx *ctx, const struct as_symbol *symbol);
 
 /*
  * 0, or -1 after a diagnostic.
@@ -1218,7 +1219,9 @@ as_emit_symbols(
 			continue;
 		if (symbol->binding != ZC_STB_LOCAL)
 			continue;
-		if (symbol->temporary && !symbol->keep)
+		/* A temporary label of a thread-local section that a relocation names keeps its name, as such a relocation names the label. */
+		if (symbol->temporary && !symbol->keep &&
+		    !(symbol->referenced && as_symbol_in_tls_section(ctx, symbol)))
 			continue;
 		as_emit_one_symbol(ctx, symbol, ZC_STB_LOCAL);
 	}
@@ -1487,6 +1490,10 @@ as_relocate_symbol(
 	if ((fixup->flags & AS_FIXUP_KEEP_SYMBOL) != 0)
 		keeps_symbol = 1;
 
+	/* A label of a thread-local section is named itself, because the linker keeps the slots of the dynamic models per symbol. */
+	if (local_definition && as_symbol_in_tls_section(ctx, symbol))
+		keeps_symbol = 1;
+
 	/* A local definition is named by its section's symbol, unless the target wants the label itself. */
 	if (local_definition && !keeps_symbol) {
 		section_symbol = as_section_symbol(ctx, symbol->section);
@@ -1509,6 +1516,28 @@ as_emit_relocation(
 {
 	/* The relocation sits at the fixup's offset and has the type its encoder chose. */
 	zc_obj_add_reloc(ctx->obj, section, fixup->offset, fixup->reloc_type, symbol, addend);
+}
+
+/* Tells whether the symbol is defined in a thread-local section. */
+static int
+as_symbol_in_tls_section(
+	const struct as_ctx *ctx,
+	const struct as_symbol *symbol)
+{
+	/* An undefined, absolute or common symbol has no section. */
+	if (!symbol->defined)
+		return 0;
+	if (symbol->section == ZC_OBJ_ABS ||
+	    symbol->section == ZC_OBJ_COMMON ||
+	    symbol->section == ZC_OBJ_UNDEF)
+		return 0;
+
+	/* Asks the section's flags. */
+	if ((zc_obj_section_at(ctx->obj, symbol->section)->flags & ZC_SHF_TLS) != 0)
+		return 1;
+
+	/* Succeeded: an ordinary section. */
+	return 0;
 }
 
 /* Tells whether the symbol is defined here and is local: temporary or local binding. */
