@@ -5278,6 +5278,401 @@ test_semantic_aggregate(void)
 	}
 }
 
+/* The layouts of float _Complex and double _Complex, as the IR text writes them. */
+#define COMPLEX_LAYOUTS \
+	"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n" \
+	"agg A1 size 16 align 8 complex leaves 0:f64 8:f64\n"
+
+/*
+ * Checks the complex numbers, which pass like a structure of their two members: an argument is copied to a slot of the
+ * caller and the callee gets the address in one general register or one stack word, a float _Complex result comes back
+ * in r3:r4 and a double _Complex result through the buffer whose address is in r3, and no floating-point register is
+ * used for either.
+ *
+ * Values referenced: [PPC32ABI] 3.2.3.1 (a structure is passed by the address of a copy, as one word), 3.2.5 (the
+ * BSD variant returns an aggregate of up to 8 bytes in r3:r4, a larger one through the buffer).
+ */
+static void
+test_semantic_complex(void)
+{
+	static const char *const variadic_register[] = {
+		COMPLEX_LAYOUTS,
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  vaarg.blk A1 [v2], [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const variadic_float[] = {
+		COMPLEX_LAYOUTS,
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  vaarg.blk A0 [v2], [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const variadic_stack[] = {
+		COMPLEX_LAYOUTS,
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  v3 = vaarg.i32 [v2]",
+		"  v4 = vaarg.i32 [v2]",
+		"  v5 = vaarg.i32 [v2]",
+		"  v6 = vaarg.i32 [v2]",
+		"  v7 = vaarg.i32 [v2]",
+		"  v8 = vaarg.i32 [v2]",
+		"  v9 = vaarg.i32 [v2]",
+		"  store.i32 [v1+16], v9 align 4",
+		"  vaarg.blk A1 [v2], [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	char text[1024];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	uint32_t registers[10];
+	uint32_t stack[4];
+	uint32_t copy;
+	unsigned number;
+	unsigned byte;
+	unsigned size;
+	unsigned seven;
+
+	m = &the_machine;
+
+	/* A float _Complex argument after an int: r3 is the int and r4 the address of a copy, and no floating-point register is loaded. */
+	for (size = 8; size <= 16; size += 8) {
+		sprintf(text, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.void $g(i32 v2, blk A%u v1)\n  ret\n}\n", size / 8 - 1);
+		sprintf(name, "complex argument %u", size);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			fill_pattern(m, 0x25000U, size, 0x40);
+			registers[0] = 0x25000U;
+			registers[1] = 0x1234abcdU;
+			machine_arguments(m, registers, 2, NULL, 0);
+			for (number = 0;
+			     number < 8;
+			     number++)
+				m->fregs[PPC_F1 + number] = 0;
+
+			if (machine_run(m, name) == 0) {
+				CHECK_U64(m->call_count, 1);
+				CHECK_U64(m->calls[0].gpr[0], 0x1234abcdU);
+				copy = m->calls[0].gpr[1];
+				CHECK(copy != 0x25000U);
+				for (byte = 0;
+				     byte < size;
+				     byte++)
+					CHECK_U64(guest_read(m, copy + byte, 1), (0x40U + 7 * byte) & 0xffU);
+
+				for (number = 0;
+				     number < 8;
+				     number++)
+					CHECK_U64(m->calls[0].fpr[number], 0);
+			}
+		}
+
+		fixture_close(&fx);
+	}
+
+	/* Seven ints take r3..r9, so the address of the copy is in r10 and the int after it is the first stack word. */
+	sprintf(text, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.void $g(i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, blk A1 v1, i32 v2)\n  ret\n}\n");
+	if (prepare(&fx, text)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0x50);
+		registers[0] = 0x25000U;
+		registers[1] = 0x5a5a5a5aU;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "complex argument in r10") == 0) {
+			CHECK_U64(m->call_count, 1);
+			for (number = 0;
+			     number < 7;
+			     number++)
+				CHECK_U64(m->calls[0].gpr[number], 0x5a5a5a5aU);
+
+			copy = m->calls[0].gpr[7];
+			CHECK(copy != 0x25000U);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, copy + byte, 1), (0x50U + 7 * byte) & 0xffU);
+
+			CHECK_U64(m->calls[0].stack[0], 0x5a5a5a5aU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Eight ints take r3..r10, so the address of the copy is the first stack word and the int after it the second. */
+	sprintf(text, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.void $g(i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, blk A0 v1, i32 v2)\n  ret\n}\n");
+	if (prepare(&fx, text)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 8, 0x60);
+		registers[0] = 0x25000U;
+		registers[1] = 0x5b5b5b5bU;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "complex argument on the stack") == 0) {
+			CHECK_U64(m->call_count, 1);
+			for (number = 0;
+			     number < 8;
+			     number++)
+				CHECK_U64(m->calls[0].gpr[number], 0x5b5b5b5bU);
+
+			copy = m->calls[0].stack[0];
+			CHECK(copy != 0x25000U);
+			for (byte = 0;
+			     byte < 8;
+			     byte++)
+				CHECK_U64(guest_read(m, copy + byte, 1), (0x60U + 7 * byte) & 0xffU);
+
+			CHECK_U64(m->calls[0].stack[1], 0x5b5b5b5bU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A float _Complex result of a call comes back in r3 (real) and r4 (imaginary) and is stored as the two words, the first named int staying r3. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.blk $g(i32 v2) ret A0 [v1]\n  ret\n}\n")) {
+		machine_start(m, &fx);
+		for (byte = 0;
+		     byte < 16;
+		     byte++)
+			guest_write(m, 0x25000U + byte, 1, 0xaaU);
+
+		registers[0] = 0x25000U;
+		registers[1] = 0x1234abcdU;
+		machine_arguments(m, registers, 2, NULL, 0);
+		m->result_high = 0x01020304U;
+		m->result_low = 0x05060708U;
+		if (machine_run(m, "float complex result of a call") == 0) {
+			CHECK_U64(m->call_count, 1);
+			CHECK_U64(m->calls[0].gpr[0], 0x1234abcdU);
+			for (byte = 0;
+			     byte < 16;
+			     byte++) {
+				if (byte < 8)
+					CHECK_U64(guest_read(m, 0x25000U + byte, 1), byte + 1);
+				else
+					CHECK_U64(guest_read(m, 0x25000U + byte, 1), 0xaaU);
+			}
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A double _Complex result of a call goes through the buffer whose address is r3, and the first named int is r4; the caller stores nothing. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.blk $g(i32 v2) ret A1 [v1]\n  ret\n}\n")) {
+		machine_start(m, &fx);
+		for (byte = 0;
+		     byte < 20;
+		     byte++)
+			guest_write(m, 0x25000U + byte, 1, 0xaaU);
+
+		registers[0] = 0x25000U;
+		registers[1] = 0x1234abcdU;
+		machine_arguments(m, registers, 2, NULL, 0);
+		m->result_high = 0x01020304U;
+		m->result_low = 0x05060708U;
+		if (machine_run(m, "double complex result of a call") == 0) {
+			CHECK_U64(m->call_count, 1);
+			CHECK_U64(m->calls[0].gpr[0], 0x25000U);
+			CHECK_U64(m->calls[0].gpr[1], 0x1234abcdU);
+			for (byte = 0;
+			     byte < 20;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x25000U + byte, 1), 0xaaU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A function that returns a float _Complex loads the two words of the value into r3 and r4. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "func $f global (i32 v1) -> blk A0 {\nb0:\n  ret v1\n}\n")) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 8, 0x51);
+		registers[0] = 0x25000U;
+		machine_arguments(m, registers, 1, NULL, 0);
+		if (machine_run(m, "float complex result") == 0) {
+			CHECK_U64(m->regs[PPC_R3], 0x51585f66U);
+			CHECK_U64(m->regs[PPC_R4], 0x6d747b82U);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A function that returns a double _Complex copies it to the buffer in r3 and returns the address; the named int is r5. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "func $f global (i32 v1, i32 v2) -> blk A1 {\nb0:\n  ret v1\n}\n")) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0x61);
+		for (byte = 0;
+		     byte < 20;
+		     byte++)
+			guest_write(m, 0x26000U + byte, 1, 0xaaU);
+
+		registers[0] = 0x26000U;
+		registers[1] = 0x25000U;
+		registers[2] = 0x1234abcdU;
+		machine_arguments(m, registers, 3, NULL, 0);
+		if (machine_run(m, "double complex result") == 0) {
+			CHECK_U64(m->regs[PPC_R3], 0x26000U);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x26000U + byte, 1), (0x61U + 7 * byte) & 0xffU);
+
+			CHECK_U64(guest_read(m, 0x26000U + 16, 1), 0xaaU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A complex parameter is the address in one word: r3, then the address in r4, then the int in r5, and the value is copied into the slot. */
+	for (size = 8; size <= 16; size += 8) {
+		sprintf(text, COMPLEX_LAYOUTS "func $f global (i32 v1, blk A%u s0, i32 v2) -> i32 {\n  slot s0 size %u align %u taken\nb0:\n  ret v2\n}\n", size / 8 - 1, size, size / 2);
+		sprintf(name, "complex parameter %u", size);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			fill_pattern(m, 0x25000U, size, 0x71);
+			registers[0] = 0x11111111U;
+			registers[1] = 0x25000U;
+			registers[2] = 0x0badcafeU;
+			machine_arguments(m, registers, 3, NULL, 0);
+			if (machine_run(m, name) == 0) {
+				CHECK_U64(m->regs[PPC_R3], 0x0badcafeU);
+				for (byte = 0;
+				     byte < size;
+				     byte++)
+					CHECK_U64(guest_read(m, SLOTS_ADDRESS + byte, 1), (0x71U + 7 * byte) & 0xffU);
+			}
+		}
+
+		fixture_close(&fx);
+	}
+
+	/* With seven int parameters the address of a complex parameter is r10 and the next int is the first word of the caller's parameter area. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "func $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, blk A1 s0, i32 v8) -> i32 {\n  slot s0 size 16 align 8 taken\nb0:\n  ret v8\n}\n")) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0x81);
+		for (number = 0;
+		     number < 7;
+		     number++)
+			registers[number] = 0x11111111U * (number + 1);
+
+		registers[7] = 0x25000U;
+		stack[0] = 0x0badcafeU;
+		machine_arguments(m, registers, 8, stack, 1);
+		if (machine_run(m, "complex parameter in r10") == 0) {
+			CHECK_U64(m->regs[PPC_R3], 0x0badcafeU);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, SLOTS_ADDRESS + byte, 1), (0x81U + 7 * byte) & 0xffU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* With eight int parameters the address is the first stack word and the next int is the second. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "func $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, i32 v8, blk A0 s0, i32 v9) -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n  ret v9\n}\n")) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 8, 0x91);
+		for (number = 0;
+		     number < 8;
+		     number++)
+			registers[number] = 0x11111111U * (number + 1);
+
+		stack[0] = 0x25000U;
+		stack[1] = 0x0badcafeU;
+		machine_arguments(m, registers, 8, stack, 2);
+		if (machine_run(m, "complex parameter on the stack") == 0) {
+			CHECK_U64(m->regs[PPC_R3], 0x0badcafeU);
+			for (byte = 0;
+			     byte < 8;
+			     byte++)
+				CHECK_U64(guest_read(m, SLOTS_ADDRESS + byte, 1), (0x91U + 7 * byte) & 0xffU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* va_arg of a double _Complex takes the address from the next general register and copies 16 bytes. */
+	if (prepare_lines(&fx, variadic_register)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0xa1);
+		registers[0] = 0x24000U;
+		registers[1] = 0x25000U;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "vaarg double complex") == 0) {
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x24000U + byte, 1), (0xa1U + 7 * byte) & 0xffU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* va_arg of a float _Complex takes the address the same way and copies 8 bytes. */
+	if (prepare_lines(&fx, variadic_float)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 8, 0xb1);
+		for (byte = 0;
+		     byte < 12;
+		     byte++)
+			guest_write(m, 0x24000U + byte, 1, 0xaaU);
+
+		registers[0] = 0x24000U;
+		registers[1] = 0x25000U;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "vaarg float complex") == 0) {
+			for (byte = 0;
+			     byte < 8;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x24000U + byte, 1), (0xb1U + 7 * byte) & 0xffU);
+
+			CHECK_U64(guest_read(m, 0x24000U + 8, 1), 0xaaU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Seven variable ints take r4..r10, so the address of the complex is the first word of the overflow area. */
+	if (prepare_lines(&fx, variadic_stack)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0xc1);
+		registers[0] = 0x24000U;
+		for (seven = 1;
+		     seven < 8;
+		     seven++)
+			registers[seven] = 0x01010101U * seven;
+
+		stack[0] = 0x25000U;
+		machine_arguments(m, registers, 8, stack, 1);
+		if (machine_run(m, "vaarg complex in the overflow area") == 0) {
+			CHECK_U64(guest_read(m, 0x24000U + 16, 4), 0x07070707U);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x24000U + byte, 1), (0xc1U + 7 * byte) & 0xffU);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* The addresses the atomic programs use: the object, and the place that holds the expected value. */
 #define ATOMIC_OBJECT		0x22000U
 #define ATOMIC_EXPECTED		0x22100U
@@ -5907,6 +6302,7 @@ main(void)
 	test_semantic_call_widening();
 	test_semantic_vaarg();
 	test_semantic_aggregate();
+	test_semantic_complex();
 	test_semantic_atomic_update();
 	test_semantic_atomic_cmpxchg();
 	test_semantic_atomic_access();
