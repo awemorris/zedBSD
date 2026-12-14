@@ -1619,9 +1619,23 @@ test_p32_tls_general_dynamic(void)
 		NULL
 	};
 
+	struct fixture fx;
+
 	expect_function_with("tls general dynamic", ir, "f", expected, 1, 1);
 	expect_function_with("tls general dynamic of another module with an offset", ir, "g", expected_offset, 1, 1);
 	expect_function_with("tls general dynamic load", ir, "k", expected_load, 1, 1);
+
+	/* The function is marked as one that calls, as the call it makes is. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.module.pic = 1;
+		fx.module.may_be_shared = 1;
+		fixture_lower(&fx, "f");
+		if (fx.lowered)
+			CHECK(fx.func.has_calls);
+	}
+
+	fixture_close(&fx);
 }
 
 /* Lowers a function of a module that may go into a shared object but is not position independent, and checks that the general-dynamic model is refused with a report that names it. */
