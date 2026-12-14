@@ -210,7 +210,7 @@ skip_word(
 	return position;
 }
 
-/* Reads a number made of digits only; gives 0, or -1 if the word is not one or is too large. */
+/* Reads a number made of digits only, the largest number for one too large to hold; gives 0, or -1 if the word is not one. */
 static int
 parse_number(
 	const char *word,
@@ -233,10 +233,12 @@ parse_number(
 		if (word[index] < '0' || word[index] > '9')
 			return -1;
 
-		/* Refuses a number too large to hold. */
+		/* A number too large to hold is the largest there is, so that it is no message. */
 		digit = (size_t)(word[index] - '0');
-		if (number > (SIZE_MAX - digit) / 10)
-			return -1;
+		if (number > (SIZE_MAX - digit) / 10) {
+			number = SIZE_MAX;
+			continue;
+		}
 
 		/* Takes the digit in. */
 		number = number * 10 + digit;

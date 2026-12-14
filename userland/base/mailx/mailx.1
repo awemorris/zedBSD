@@ -10,7 +10,7 @@ mailx \- send and receive mail
 .br
 \fBmailx\fR \fB\-f\fR [\fB\-HiNn\fR] [\fB\-F\fR] [\fIfile\fR]
 .SH DESCRIPTION
-\fBmailx\fR sends mail to the users of this machine and reads the mailbox. With addresses on the command line it is in Send Mode: the message is read from standard input and is delivered to every address. Without addresses, or with \fB\-f\fR, it is in Receive Mode, which reads a mailbox. In this version Receive Mode is not yet available: it writes \fBmailx: receive mode: not available\fR to standard error and exits with status 1.
+\fBmailx\fR sends mail to the users of this machine and reads the mailbox. With addresses on the command line it is in Send Mode: the message is read from standard input and is delivered to every address. Without addresses, or with \fB\-f\fR, it is in Receive Mode, which reads a mailbox.
 .SS Send Mode
 The message is the whole standard input, header fields not included. If standard input is a terminal, lines that begin with the escape character are command escapes (below), a line with only a period ends the message when \fBdot\fR or \fBignoreeof\fR is set, and the end of the input ends it. If standard input is not a terminal the escape character and the period have no meaning, so that a program whose output is mailed cannot run commands.
 .PP
@@ -31,10 +31,100 @@ Ignore interrupts (sets \fBignore\fR).
 \fB\-n\fR
 Do not read the system start\-up file.
 .TP
+\fB\-e\fR
+(Receive Mode) Write nothing; exit with status 0 if there is mail and 1 if not.
+.TP
+\fB\-f\fR [\fIfile\fR]
+(Receive Mode) Read \fIfile\fR (\fB~/mbox\fR with none).
+.TP
+\fB\-H\fR
+(Receive Mode) Write the header summaries of all messages and exit, changing nothing.
+.TP
+\fB\-N\fR
+(Receive Mode) Do not write the summaries first.
+.TP
+\fB\-u\fR \fIuser\fR
+(Receive Mode) Read the system mailbox of \fIuser\fR.
+.TP
 \fB\-s\fR \fIsubject\fR
 The subject of the message.
 .PP
 The options \fB\-e\fR, \fB\-f\fR, \fB\-H\fR, \fB\-N\fR and \fB\-u\fR are for Receive Mode and are a usage error in Send Mode.
+.SS Receive Mode
+Without addresses \fBmailx\fR reads the system mailbox of the user (or of \fIuser\fR with \fB\-u\fR, or \fIfile\fR with \fB\-f\fR; \fB\-f\fR with no file reads \fB~/mbox\fR). The mailbox is read once, under a lock, into a private copy; the file is changed only when \fBmailx\fR ends with \fBquit\fR. If there is no mail, \fBNo mail for\fR \fIuser\fR is written and the exit status is 0. Unless \fB\-N\fR is given or \fBheader\fR is unset, the first page of header summaries is written; then \fBmailx\fR prompts with the variable \fBprompt\fR and runs the commands it reads. A line ending in a backslash is joined with the next. An empty line is \fBnext\fR. The end of the input is \fBquit\fR. An interrupt at the prompt gives a new prompt, and one while a message is written stops the writing.
+.PP
+A mailbox is a file of messages, each beginning with a line \fBFrom \fR\fIsender date\fR that follows an empty line (or begins the file). The field \fBStatus\fR tells what \fBmailx\fR saw before: \fBRO\fR is read, \fBO\fR is seen but not read, and a message with no \fBStatus\fR is new. A file that does not begin with a From line is refused.
+.PP
+A system mailbox is refused if its owner is not the user. If the file has more than one name (a link another user made), \fBmailx\fR replaces it with a copy that has one name, and writes \fBextra links removed\fR to standard error. If the file is not writable it is read only: \fB"\fR\fIpath\fR\fB": read\-only\fR is written and nothing is changed at the end.
+.PP
+When \fBquit\fR ends the session of the system mailbox, a deleted message is dropped; a saved message is dropped (moved to \fB~/mbox\fR if \fBkeepsave\fR is set); a preserved message stays; a message marked by \fBmbox\fR or \fBtouch\fR goes to the mbox; a read message goes to the mbox unless \fBhold\fR is set; and a new or unread message stays, with \fBStatus: O\fR. The mbox is the variable \fBMBOX\fR or \fB~/mbox\fR. New messages are put before its old contents, or after them if \fBappend\fR is set. \fBSaved\fR \fIn\fR \fBmessage(s) in\fR \fIfile\fR and \fBHeld\fR \fIn\fR \fBmessage(s) in\fR \fIfile\fR are written. Mail that arrived while \fBmailx\fR ran is kept. If the file was replaced or became shorter, \fBchanged by another program, not saved\fR is written and nothing is changed. A mailbox that has nothing left is removed unless \fBkeep\fR is set, in which case it is made empty. In any other mailbox (\fB\-f\fR or \fBfile\fR) every message but the deleted ones stays, with its status. \fBexit\fR ends without changing anything.
+.PP
+The state of a message is shown in the header summary by a letter: \fBN\fR new, \fBU\fR unread, \fBP\fR preserved, \fB*\fR saved, \fBM\fR to go to the mbox, and a blank for read. The current message has a \fB>\fR before it. A line is the mark, the letter, the number, the author, the date, the number of lines and bytes, and the subject, cut to 80 bytes. The author is the \fBFrom:\fR field (or the sender of the From line), which the sender writes, so it can name anyone; with \fBshowto\fR a message from the user shows the first address it is to. A page holds \fBscreen\fR summaries (the height of the terminal less two on a terminal, else 20).
+.SS Message lists
+Commands that take a message list take words separated by blanks, each naming messages: a number \fIn\fR; a range \fIn\fR\fB\-\fR\fIm\fR; \fB.\fR the current message; \fB+\fR the next and \fB\-\fR the previous; \fB^\fR the first and \fB$\fR the last; \fB*\fR all; \fB/\fR\fIstring\fR the messages whose subject has the string, whatever the case; \fB:\fR\fIk\fR the messages of a kind (\fBd\fR deleted, \fBn\fR new, \fBo\fR old (unread, preserved or saved), \fBr\fR read, \fBu\fR unread); and any other word, the messages of that author (with \fBallnet\fR, whose login name is the same). Deleted messages are left out, except by \fB:d\fR. An empty list is the current message. The errors are \fBinvalid message number\fR, \fBinvalid message range\fR, \fBno next message\fR, \fBno previous message\fR, \fBunknown message kind\fR and \fBno applicable messages\fR.
+.SS Commands of Receive Mode
+Each command has a short form (given in brackets). These read and change the mailbox:
+.TP
+\fBquit\fR (\fBq\fR), \fBexit\fR (\fBex\fR), \fBxit\fR (\fBx\fR)
+End the session, with or without changing the mailbox.
+.TP
+\fBfile\fR (\fBfi\fR) [\fIname\fR], \fBfolder\fR (\fBfold\fR)
+Close the mailbox (as \fBquit\fR does) and open another, or with no name write its name and the number of messages. \fB%\fR is the system mailbox, \fB%\fR\fIuser\fR that of a user, \fB#\fR the one before, \fB&\fR the mbox, and \fB+\fR\fIname\fR a file in \fBfolder\fR.
+.TP
+\fBfolders\fR
+List the files of \fBfolder\fR with the command \fBLISTER\fR (default \fBls\fR).
+.TP
+\fBheaders\fR (\fBh\fR) [\fImsglist\fR], \fBfrom\fR (\fBf\fR) [\fImsglist\fR]
+Write the header summaries of the page of the first message named (of the current message with no list).
+.TP
+\fBz\fR [\fB+\fR|\fB\-\fR]
+Write the next (or previous) page of summaries, and make its first message current.
+.TP
+\fB=\fR
+Write the number of the current message.
+.TP
+\fBprint\fR (\fBp\fR), \fBtype\fR (\fBt\fR), \fBPrint\fR (\fBP\fR), \fBType\fR (\fBT\fR)
+Write the messages, without the fields of \fBignore\fR or \fBretain\fR in the lower\-case forms, all fields in the other. The pager (\fBPAGER\fR, default \fBmore\fR) is used when standard output is a terminal, \fBcrt\fR is set, and the output is longer than \fBcrt\fR (or the height of the terminal). Messages written become read.
+.TP
+\fBnext\fR (\fBn\fR)
+Write the current message if it was not written, else the next that is not deleted, or \fBAt EOF\fR.
+.TP
+\fBdelete\fR (\fBd\fR), \fBundelete\fR (\fBu\fR)
+Mark messages deleted, or take the mark away. The message after the last one deleted becomes current, else the one before it; with \fBautoprint\fR it is written.
+.TP
+\fBhold\fR (\fBho\fR), \fBpreserve\fR (\fBpre\fR), \fBmbox\fR (\fBmb\fR), \fBtouch\fR (\fBtou\fR)
+\fBhold\fR and \fBpreserve\fR keep messages in the system mailbox. \fBmbox\fR marks messages to go to the mbox when the session ends, even with \fBhold\fR set; \fBtouch\fR does the same but leaves a saved message saved. These work only in the system mailbox.
+.SS Variables of Receive Mode
+.TP
+\fBallnet\fR
+Compare login names, not whole addresses, in message lists.
+.TP
+\fBappend\fR
+Add messages to the end of the mbox.
+.TP
+\fBautoprint\fR
+Write the message that \fBdelete\fR or \fBundelete\fR makes current.
+.TP
+\fBcrt\fR
+Page output longer than this many lines (a plain \fBset\fR means the height of the terminal).
+.TP
+\fBhold\fR
+Keep read messages in the system mailbox.
+.TP
+\fBkeep\fR
+Make a mailbox that has nothing left an empty file, not remove it.
+.TP
+\fBkeepsave\fR
+Move saved messages to the mbox when the session ends.
+.TP
+\fBscreen\fR
+The number of summaries in a page.
+.TP
+\fBshowto\fR
+Show the first addressee of a message from the user, not the author.
+.TP
+\fBtoplines\fR
+The number of body lines \fBtop\fR writes (5).
 .SS Command escapes
 A line of input that begins with the escape character (a tilde, or the first character of the variable \fBescape\fR; an empty \fBescape\fR turns the escapes off) is an escape when standard input is a terminal. Two escape characters at the start of a line stand for one. The escapes are:
 .TP
@@ -134,6 +224,8 @@ The dead letter file.
 .TP
 ~/mbox
 Where read messages are kept (Receive Mode).
+.SH BUGS
+The \fBFrom:\fR field shown in a header summary is written by the sender and can be forged; it does not show who really sent the message.
 .SH EXIT STATUS
 .TP
 0
