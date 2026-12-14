@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Zlib
  */
 
+#include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -845,189 +846,852 @@ emit_integer(struct format_output *output, uint64_t value, int negative,
 		emit_repeat(output, ' ', (size_t)width - total);
 }
 
+/* The length modifier of a conversion. */
 enum length_modifier {
 	LENGTH_DEFAULT,
 	LENGTH_CHAR,
 	LENGTH_SHORT,
 	LENGTH_LONG,
 	LENGTH_LONG_LONG,
+	LENGTH_INTMAX,
+	LENGTH_PTRDIFF,
 	LENGTH_SIZE
 };
+
+/* One conversion specification of a printf format, as parsed. */
+struct format_spec {
+	/* The flags: #, -, +, space, 0 and ' (grouping). */
+	int alternate, left, plus, space, zero, grouping;
+
+	/* The width, or -1 when none is given; width_position names *m$ (0: plain *). */
+	int width;
+	int width_from_argument;
+	unsigned width_position;
+
+	/* The precision, or -1 when none is given; the same for .* and .*m$. */
+	int precision;
+	int precision_from_argument;
+	unsigned precision_position;
+
+	/* The length modifier and the conversion character. */
+	enum length_modifier length;
+	char conversion;
+
+	/* The argument %n$ names (1 for the first); 0 for a plain %. */
+	unsigned position;
+};
+
+/* The type a conversion takes its argument as. */
+enum format_type {
+	FORMAT_TYPE_NONE,
+	FORMAT_TYPE_INT,
+	FORMAT_TYPE_UINT,
+	FORMAT_TYPE_LONG,
+	FORMAT_TYPE_ULONG,
+	FORMAT_TYPE_LONG_LONG,
+	FORMAT_TYPE_ULONG_LONG,
+	FORMAT_TYPE_INTMAX,
+	FORMAT_TYPE_UINTMAX,
+	FORMAT_TYPE_SIZE,
+	FORMAT_TYPE_PTRDIFF,
+	FORMAT_TYPE_WINT,
+	FORMAT_TYPE_POINTER,
+	FORMAT_TYPE_DOUBLE
+};
+
+/* One argument, taken by its type. */
+union format_argument {
+	int as_int;
+	unsigned int as_uint;
+	long as_long;
+	unsigned long as_ulong;
+	long long as_long_long;
+	unsigned long long as_ulong_long;
+	intmax_t as_intmax;
+	uintmax_t as_uintmax;
+	size_t as_size;
+	ptrdiff_t as_ptrdiff;
+	wint_t as_wint;
+	void *as_pointer;
+	double as_double;
+};
+
+/* Where a call's arguments come from: in order, or numbered (%n$). */
+struct format_arguments {
+	va_list *list;
+	union format_argument *numbered;  /* [1..count], or NULL for in-order */
+};
+
+/*
+ * What the scan of a format for numbered arguments has seen so far: the
+ * largest number, and how many arguments were named by number and how many
+ * were plain.
+ */
+struct format_census {
+	enum format_type types[NL_ARGMAX + 1];
+	unsigned maximum;
+	int numbered_count;
+	int plain_count;
+};
+
+static const char *format_parse_position(const char *format, unsigned *position);
+static int format_parse_count(const char **cursor);
+static const char *format_parse_spec(const char *format, struct format_spec *spec);
+static enum format_type format_type_of(const struct format_spec *spec);
+static enum format_type format_type_class(enum format_type type);
+static union format_argument format_take(struct format_arguments *arguments, enum format_type type, unsigned position);
+static int format_note(struct format_census *census, unsigned position, enum format_type type);
+static int format_collect(const char *format, va_list *list, union format_argument *numbered);
+static int64_t format_signed_value(const struct format_spec *spec, const union format_argument *argument);
+static uint64_t format_unsigned_value(const struct format_spec *spec, const union format_argument *argument);
+static int format_convert(struct format_output *output, struct format_spec *spec, struct format_arguments *arguments);
+
+/*
+ * Reads n$ when digits followed by a dollar sign start the text.
+ *
+ * It returns the text after the dollar sign and stores the number, or returns
+ * the text unchanged with 0 stored when there is no such position.  A number
+ * above NL_ARGMAX is stored as NL_ARGMAX + 1, which the argument scan
+ * refuses, so a huge number cannot overflow.  "0$" is refused the same way; a
+ * longer run of digits that starts with 0 is the 0 flag and a width.
+ */
+static const char *
+format_parse_position(
+	const char *format,
+	unsigned *position)
+{
+	const char *end;
+	unsigned number;
+
+	/* The run of digits, which must end at a dollar sign. */
+	*position = 0;
+	end = format;
+	while (*end >= '0' && *end <= '9')
+		end++;
+	if (end == format || *end != '$')
+		return format;
+
+	/* A run that starts with 0 is a position only when it is "0" alone. */
+	if (*format == '0') {
+		if (end != format + 1)
+			return format;
+		*position = NL_ARGMAX + 1U;
+		return end + 1;
+	}
+
+	/* The number, stopped one past the largest the library takes. */
+	number = 0;
+	while (format != end) {
+		if (number <= NL_ARGMAX)
+			number = number * 10U + (unsigned)(*format - '0');
+		format++;
+	}
+	if (number > NL_ARGMAX)
+		number = NL_ARGMAX + 1U;
+
+	/* Succeeded: the position, and the text after its dollar sign. */
+	*position = number;
+	return end + 1;
+}
+
+/* Reads a run of digits as a count, stopped at INT_MAX instead of overflowing. */
+static int
+format_parse_count(
+	const char **cursor)
+{
+	const char *format;
+	int count;
+	int digit;
+
+	/* Each digit adds one decimal place. */
+	format = *cursor;
+	count = 0;
+	while (*format >= '0' && *format <= '9') {
+		digit = *format - '0';
+		if (count > (INT_MAX - digit) / 10)
+			count = INT_MAX;
+		else
+			count = count * 10 + digit;
+		format++;
+	}
+
+	/* Succeeded: the count, and the text after the digits. */
+	*cursor = format;
+	return count;
+}
+
+/*
+ * Reads the conversion specification that follows a percent sign.
+ *
+ * The order is the POSIX one: n$, flags, width, precision, length,
+ * conversion.  It returns the text after the conversion character, or the
+ * terminating null when the format ends inside the specification.
+ */
+static const char *
+format_parse_spec(
+	const char *format,
+	struct format_spec *spec)
+{
+	/* No flag, no width, no precision and no length until they are read. */
+	memset(spec, 0, sizeof(*spec));
+	spec->width = -1;
+	spec->precision = -1;
+	spec->length = LENGTH_DEFAULT;
+
+	/* The argument number, when there is one. */
+	format = format_parse_position(format, &spec->position);
+
+	/* The flags, which come in any order. */
+	for (;;) {
+		if (*format == '#') {
+			spec->alternate = 1;
+		} else if (*format == '-') {
+			spec->left = 1;
+		} else if (*format == '+') {
+			spec->plus = 1;
+		} else if (*format == ' ') {
+			spec->space = 1;
+		} else if (*format == '0') {
+			spec->zero = 1;
+		} else if (*format == '\'') {
+			spec->grouping = 1;
+		} else {
+			break;
+		}
+		format++;
+	}
+
+	/* The width: a number, * or *m$. */
+	if (*format == '*') {
+		format++;
+		spec->width_from_argument = 1;
+		format = format_parse_position(format, &spec->width_position);
+	} else if (*format >= '1' && *format <= '9') {
+		spec->width = format_parse_count(&format);
+	}
+
+	/* The precision: . and then a number, * or *m$; a bare . is 0. */
+	if (*format == '.') {
+		format++;
+		spec->precision = 0;
+		if (*format == '*') {
+			format++;
+			spec->precision_from_argument = 1;
+			format = format_parse_position(format, &spec->precision_position);
+		} else {
+			spec->precision = format_parse_count(&format);
+		}
+	}
+
+	/* The length modifier. */
+	if (*format == 'h') {
+		format++;
+		spec->length = LENGTH_SHORT;
+		if (*format == 'h') {
+			format++;
+			spec->length = LENGTH_CHAR;
+		}
+	} else if (*format == 'l') {
+		format++;
+		spec->length = LENGTH_LONG;
+		if (*format == 'l') {
+			format++;
+			spec->length = LENGTH_LONG_LONG;
+		}
+	} else if (*format == 'j') {
+		format++;
+		spec->length = LENGTH_INTMAX;
+	} else if (*format == 'z') {
+		format++;
+		spec->length = LENGTH_SIZE;
+	} else if (*format == 't') {
+		format++;
+		spec->length = LENGTH_PTRDIFF;
+	}
+
+	/* The conversion character; the end of the format stays where it is. */
+	spec->conversion = *format;
+	if (*format != '\0')
+		format++;
+
+	/* C and S are lc and ls. */
+	if (spec->conversion == 'C') {
+		spec->conversion = 'c';
+		spec->length = LENGTH_LONG;
+	} else if (spec->conversion == 'S') {
+		spec->conversion = 's';
+		spec->length = LENGTH_LONG;
+	}
+
+	/* Succeeded: the text after the specification. */
+	return format;
+}
+
+/* Returns the type a conversion's own argument is taken as. */
+static enum format_type
+format_type_of(
+	const struct format_spec *spec)
+{
+	char conversion;
+
+	/* The conversion decides, and the length picks the size. */
+	conversion = spec->conversion;
+	if (conversion == 'd' || conversion == 'i') {
+		/* A signed size has the size and the sign of ptrdiff_t. */
+		if (spec->length == LENGTH_LONG)
+			return FORMAT_TYPE_LONG;
+		if (spec->length == LENGTH_LONG_LONG)
+			return FORMAT_TYPE_LONG_LONG;
+		if (spec->length == LENGTH_INTMAX)
+			return FORMAT_TYPE_INTMAX;
+		if (spec->length == LENGTH_SIZE || spec->length == LENGTH_PTRDIFF)
+			return FORMAT_TYPE_PTRDIFF;
+		return FORMAT_TYPE_INT;
+	}
+	if (conversion == 'u' || conversion == 'o' || conversion == 'x' || conversion == 'X') {
+		/* An unsigned size is read as size_t, whether z or t named it. */
+		if (spec->length == LENGTH_LONG)
+			return FORMAT_TYPE_ULONG;
+		if (spec->length == LENGTH_LONG_LONG)
+			return FORMAT_TYPE_ULONG_LONG;
+		if (spec->length == LENGTH_INTMAX)
+			return FORMAT_TYPE_UINTMAX;
+		if (spec->length == LENGTH_SIZE || spec->length == LENGTH_PTRDIFF)
+			return FORMAT_TYPE_SIZE;
+		return FORMAT_TYPE_UINT;
+	}
+	if (conversion == 'c') {
+		if (spec->length == LENGTH_LONG)
+			return FORMAT_TYPE_WINT;
+		return FORMAT_TYPE_INT;
+	}
+	if (conversion == 's' || conversion == 'p' || conversion == 'n')
+		return FORMAT_TYPE_POINTER;
+	if (conversion == 'f' || conversion == 'F' || conversion == 'e' ||
+	    conversion == 'E' || conversion == 'g' || conversion == 'G')
+		return FORMAT_TYPE_DOUBLE;
+
+	/* Succeeded: % and an unknown conversion take no argument. */
+	return FORMAT_TYPE_NONE;
+}
+
+/*
+ * Maps a type to the one of its class: a signed and an unsigned type of the
+ * same size are one class, so one number may be read as either.
+ */
+static enum format_type
+format_type_class(
+	enum format_type type)
+{
+	/* The unsigned type of each pair stands for the signed one. */
+	if (type == FORMAT_TYPE_UINT)
+		return FORMAT_TYPE_INT;
+	if (type == FORMAT_TYPE_ULONG)
+		return FORMAT_TYPE_LONG;
+	if (type == FORMAT_TYPE_ULONG_LONG)
+		return FORMAT_TYPE_LONG_LONG;
+	if (type == FORMAT_TYPE_UINTMAX)
+		return FORMAT_TYPE_INTMAX;
+	if (type == FORMAT_TYPE_SIZE)
+		return FORMAT_TYPE_PTRDIFF;
+
+	/* Succeeded: any other type is its own class. */
+	return type;
+}
+
+/*
+ * Takes one argument of a type: the next one of the call, or, when a
+ * position is given, the one the scan stored under that number.
+ */
+static union format_argument
+format_take(
+	struct format_arguments *arguments,
+	enum format_type type,
+	unsigned position)
+{
+	union format_argument value;
+
+	/* A value of zero for anything the scan did not store. */
+	memset(&value, 0, sizeof(value));
+
+	/* A numbered argument was read by the scan of the format. */
+	if (position != 0) {
+		if (position > NL_ARGMAX)
+			return value;
+		return arguments->numbered[position];
+	}
+
+	/* The next argument of the call, by its type. */
+	switch (type) {
+	case FORMAT_TYPE_INT:
+		value.as_int = va_arg(*arguments->list, int);
+		break;
+	case FORMAT_TYPE_UINT:
+		value.as_uint = va_arg(*arguments->list, unsigned int);
+		break;
+	case FORMAT_TYPE_LONG:
+		value.as_long = va_arg(*arguments->list, long);
+		break;
+	case FORMAT_TYPE_ULONG:
+		value.as_ulong = va_arg(*arguments->list, unsigned long);
+		break;
+	case FORMAT_TYPE_LONG_LONG:
+		value.as_long_long = va_arg(*arguments->list, long long);
+		break;
+	case FORMAT_TYPE_ULONG_LONG:
+		value.as_ulong_long = va_arg(*arguments->list, unsigned long long);
+		break;
+	case FORMAT_TYPE_INTMAX:
+		value.as_intmax = va_arg(*arguments->list, intmax_t);
+		break;
+	case FORMAT_TYPE_UINTMAX:
+		value.as_uintmax = va_arg(*arguments->list, uintmax_t);
+		break;
+	case FORMAT_TYPE_SIZE:
+		value.as_size = va_arg(*arguments->list, size_t);
+		break;
+	case FORMAT_TYPE_PTRDIFF:
+		value.as_ptrdiff = va_arg(*arguments->list, ptrdiff_t);
+		break;
+	case FORMAT_TYPE_WINT:
+		value.as_wint = va_arg(*arguments->list, wint_t);
+		break;
+	case FORMAT_TYPE_POINTER:
+		value.as_pointer = va_arg(*arguments->list, void *);
+		break;
+	case FORMAT_TYPE_DOUBLE:
+		value.as_double = va_arg(*arguments->list, double);
+		break;
+	case FORMAT_TYPE_NONE:
+		break;
+	}
+
+	/* Succeeded: the argument. */
+	return value;
+}
+
+/*
+ * Records that an argument is taken as a type, by number or in order.
+ *
+ * It returns -1 when the number is outside 1 to NL_ARGMAX or the number has
+ * already been given another type.
+ */
+static int
+format_note(
+	struct format_census *census,
+	unsigned position,
+	enum format_type type)
+{
+	enum format_type seen;
+
+	/* A plain argument is only counted. */
+	if (position == 0) {
+		census->plain_count++;
+		return 0;
+	}
+
+	/* A number outside 1 to NL_ARGMAX has no argument. */
+	if (position > NL_ARGMAX)
+		return -1;
+
+	/* A number given two types of different sizes cannot be read both ways. */
+	seen = census->types[position];
+	if (seen != FORMAT_TYPE_NONE) {
+		if (format_type_class(seen) != format_type_class(type))
+			return -1;
+	}
+
+	/* The type of the number, and the largest number so far. */
+	census->types[position] = type;
+	if (position > census->maximum)
+		census->maximum = position;
+	census->numbered_count++;
+
+	/* Succeeded: the number is noted. */
+	return 0;
+}
+
+/*
+ * Scans a format once for numbered arguments and, when it has any, reads them
+ * all from the call into numbered[1..], so that the conversions can take them
+ * in any order.
+ *
+ * It returns 0 for a format that takes its arguments in order, 1 for a
+ * numbered one, and -1 for a format POSIX leaves undefined and this library
+ * refuses: numbered and plain arguments mixed, a number outside 1 to
+ * NL_ARGMAX, a number left out below the largest, or one number given two
+ * types.
+ */
+static int
+format_collect(
+	const char *format,
+	va_list *list,
+	union format_argument *numbered)
+{
+	struct format_census census;
+	struct format_arguments arguments;
+	struct format_spec spec;
+	enum format_type type;
+	unsigned number;
+	int status;
+
+	/* No number has a type yet. */
+	memset(&census, 0, sizeof(census));
+
+	/* Every specification, noting the arguments it takes. */
+	while (*format != '\0') {
+		if (*format != '%') {
+			format++;
+			continue;
+		}
+		format++;
+		if (*format == '%') {
+			format++;
+			continue;
+		}
+
+		/* The specification; a format that ends inside it has nothing more. */
+		format = format_parse_spec(format, &spec);
+		if (spec.conversion == '\0')
+			break;
+
+		/* The width and the precision, when they come from arguments. */
+		if (spec.width_from_argument) {
+			status = format_note(&census, spec.width_position, FORMAT_TYPE_INT);
+			if (status != 0)
+				return -1;
+		}
+		if (spec.precision_from_argument) {
+			status = format_note(&census, spec.precision_position, FORMAT_TYPE_INT);
+			if (status != 0)
+				return -1;
+		}
+
+		/* The converted argument, when the conversion takes one. */
+		type = format_type_of(&spec);
+		if (type != FORMAT_TYPE_NONE) {
+			status = format_note(&census, spec.position, type);
+			if (status != 0)
+				return -1;
+		}
+	}
+
+	/* A format with no numbered argument is read in order by the conversions. */
+	if (census.numbered_count == 0)
+		return 0;
+
+	/* Numbered and plain arguments cannot be mixed. */
+	if (census.plain_count != 0)
+		return -1;
+
+	/* Every number below the largest must be given a type. */
+	for (number = 1; number <= census.maximum; number++) {
+		if (census.types[number] == FORMAT_TYPE_NONE)
+			return -1;
+	}
+
+	/* The arguments of the call, in number order, each by its type. */
+	arguments.list = list;
+	arguments.numbered = NULL;
+	for (number = 1; number <= census.maximum; number++)
+		numbered[number] = format_take(&arguments, census.types[number], 0);
+
+	/* Succeeded: the arguments are numbered and read. */
+	return 1;
+}
+
+/* Returns the value of a signed integer argument, by the length of its conversion. */
+static int64_t
+format_signed_value(
+	const struct format_spec *spec,
+	const union format_argument *argument)
+{
+	/* The argument is stored under the member the length reads. */
+	switch (spec->length) {
+	case LENGTH_LONG:
+		return argument->as_long;
+	case LENGTH_LONG_LONG:
+		return argument->as_long_long;
+	case LENGTH_INTMAX:
+		return argument->as_intmax;
+	case LENGTH_SIZE:
+	case LENGTH_PTRDIFF:
+		return argument->as_ptrdiff;
+	case LENGTH_DEFAULT:
+	case LENGTH_CHAR:
+	case LENGTH_SHORT:
+		break;
+	}
+
+	/* Succeeded: an int, which hh and h also take. */
+	return argument->as_int;
+}
+
+/* Returns the value of an unsigned integer argument, by the length of its conversion. */
+static uint64_t
+format_unsigned_value(
+	const struct format_spec *spec,
+	const union format_argument *argument)
+{
+	/* The argument is stored under the member the length reads. */
+	switch (spec->length) {
+	case LENGTH_LONG:
+		return argument->as_ulong;
+	case LENGTH_LONG_LONG:
+		return argument->as_ulong_long;
+	case LENGTH_INTMAX:
+		return argument->as_uintmax;
+	case LENGTH_SIZE:
+	case LENGTH_PTRDIFF:
+		return argument->as_size;
+	case LENGTH_DEFAULT:
+	case LENGTH_CHAR:
+	case LENGTH_SHORT:
+		break;
+	}
+
+	/* Succeeded: an unsigned int, which hh and h also take. */
+	return argument->as_uint;
+}
+
+/*
+ * Writes one conversion: takes its width, precision and argument, and
+ * writes the converted text with the padding.
+ *
+ * It returns -1 when a wide character or string cannot be converted to
+ * bytes, and 0 otherwise.
+ */
+static int
+format_convert(
+	struct format_output *output,
+	struct format_spec *spec,
+	struct format_arguments *arguments)
+{
+	union format_argument argument;
+	const wchar_t *wide_text;
+	const char *text;
+	mbstate_t state;
+	char bytes[4];
+	size_t text_length;
+	size_t count;
+	wchar_t wide;
+	int64_t signed_value;
+	uint64_t unsigned_value;
+	unsigned int base;
+	int width_argument;
+	int precision_argument;
+
+	/* The width from an argument; a negative one is the - flag and a width. */
+	if (spec->width_from_argument) {
+		argument = format_take(arguments, FORMAT_TYPE_INT, spec->width_position);
+		width_argument = argument.as_int;
+		spec->width = width_argument;
+		if (width_argument < 0) {
+			spec->left = 1;
+			spec->width = INT_MAX;
+			if (width_argument != INT_MIN)
+				spec->width = -width_argument;
+		}
+	}
+	if (spec->width < 0)
+		spec->width = 0;
+
+	/* The precision from an argument; a negative one is no precision. */
+	if (spec->precision_from_argument) {
+		argument = format_take(arguments, FORMAT_TYPE_INT, spec->precision_position);
+		precision_argument = argument.as_int;
+		spec->precision = precision_argument;
+		if (precision_argument < 0)
+			spec->precision = -1;
+	}
+
+	/* The converted argument. */
+	argument = format_take(arguments, format_type_of(spec), spec->position);
+
+	/* A string: wide for ls, bytes otherwise. */
+	if (spec->conversion == 's') {
+		if (spec->length == LENGTH_LONG) {
+			wide_text = (const wchar_t *)argument.as_pointer;
+			if (wide_text == NULL)
+				wide_text = format_null_wide;
+			text_length = wide_text_length(wide_text, spec->precision);
+			if (text_length == (size_t)-1)
+				return -1;
+			if (!spec->left && spec->width > 0 && (size_t)spec->width > text_length)
+				emit_repeat(output, ' ', (size_t)spec->width - text_length);
+			if (emit_wide_text(output, wide_text, text_length) != 0)
+				return -1;
+			if (spec->left && spec->width > 0 && (size_t)spec->width > text_length)
+				emit_repeat(output, ' ', (size_t)spec->width - text_length);
+			return 0;
+		}
+		text = (const char *)argument.as_pointer;
+		if (text == NULL)
+			text = "(null)";
+		text_length = strlen(text);
+		if (spec->precision >= 0)
+			text_length = strnlen(text, (size_t)spec->precision);
+		if (!spec->left && spec->width > 0 && (size_t)spec->width > text_length)
+			emit_repeat(output, ' ', (size_t)spec->width - text_length);
+		emit_bytes(output, text, text_length);
+		if (spec->left && spec->width > 0 && (size_t)spec->width > text_length)
+			emit_repeat(output, ' ', (size_t)spec->width - text_length);
+		return 0;
+	}
+
+	/* A character: wide for lc, a byte otherwise. */
+	if (spec->conversion == 'c') {
+		if (spec->length == LENGTH_LONG) {
+			wide = (wchar_t)argument.as_wint;
+			memset(&state, 0, sizeof(state));
+			count = wcrtomb(bytes, wide, &state);
+			if (count == (size_t)-1)
+				return -1;
+			if (!spec->left && spec->width > 1)
+				emit_repeat(output, ' ', (size_t)spec->width - 1U);
+			emit_bytes(output, bytes, count);
+			if (spec->left && spec->width > 1)
+				emit_repeat(output, ' ', (size_t)spec->width - 1U);
+			return 0;
+		}
+		if (!spec->left && spec->width > 1)
+			emit_repeat(output, ' ', (size_t)spec->width - 1U);
+		emit_character(output, (char)argument.as_int);
+		if (spec->left && spec->width > 1)
+			emit_repeat(output, ' ', (size_t)spec->width - 1U);
+		return 0;
+	}
+
+	/* A signed integer. */
+	if (spec->conversion == 'd' || spec->conversion == 'i') {
+		signed_value = format_signed_value(spec, &argument);
+		unsigned_value = (uint64_t)signed_value;
+		if (signed_value < 0)
+			unsigned_value = 0U - (uint64_t)signed_value;
+		emit_integer(output, unsigned_value, signed_value < 0, 10, 0,
+			     spec->alternate, spec->left, spec->plus, spec->space,
+			     spec->zero, spec->width, spec->precision);
+		return 0;
+	}
+
+	/* An unsigned integer. */
+	if (spec->conversion == 'u' || spec->conversion == 'x' ||
+	    spec->conversion == 'X' || spec->conversion == 'o') {
+		base = 16U;
+		if (spec->conversion == 'o')
+			base = 8U;
+		else if (spec->conversion == 'u')
+			base = 10U;
+		unsigned_value = format_unsigned_value(spec, &argument);
+		emit_integer(output, unsigned_value, 0, base, spec->conversion == 'X',
+			     spec->alternate, spec->left, 0, 0, spec->zero,
+			     spec->width, spec->precision);
+		return 0;
+	}
+
+	/* A pointer, as a hexadecimal number with the prefix. */
+	if (spec->conversion == 'p') {
+		unsigned_value = (uintptr_t)argument.as_pointer;
+		emit_integer(output, unsigned_value, 0, 16, 0, 1, spec->left, 0, 0,
+			     spec->zero, spec->width, spec->precision);
+		return 0;
+	}
+
+	/* A floating-point number. */
+	if (spec->conversion == 'f' || spec->conversion == 'F' ||
+	    spec->conversion == 'e' || spec->conversion == 'E' ||
+	    spec->conversion == 'g' || spec->conversion == 'G') {
+#ifdef KERN_NO_PRINTF_FLOAT
+		emit_bytes(output, "[float]", 7U);
+#else
+		emit_float(output, argument.as_double, spec->conversion,
+			   spec->alternate, spec->left, spec->plus, spec->space,
+			   spec->zero, spec->width, spec->precision);
+#endif
+		return 0;
+	}
+
+	/* Succeeded: an unknown conversion is written as it was given. */
+	emit_character(output, '%');
+	emit_character(output, spec->conversion);
+	return 0;
+}
 
 int
 vsnprintf(char *buffer, size_t size, const char *format, va_list arguments)
 {
 	struct format_output output = { buffer, size, 0 };
+	union format_argument numbered[NL_ARGMAX + 1];
+	struct format_arguments taken;
+	struct format_spec spec;
+	size_t terminator;
+	va_list collect;
+	va_list local;
+	int collected;
+	int status;
 
+	/*
+	 * Reads the numbered arguments before anything is written.  A format that
+	 * mixes numbered and plain arguments, or numbers them wrongly, fails with
+	 * EINVAL: POSIX gives EINVAL for too few arguments, and a mixed format is
+	 * refused for the same reason.
+	 */
+	va_copy(collect, arguments);
+	collected = format_collect(format, &collect, numbered);
+	va_end(collect);
+	if (collected < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+
+	/* The arguments the conversions take: numbered, or in order from a copy. */
+	va_copy(local, arguments);
+	taken.list = &local;
+	taken.numbered = NULL;
+	if (collected > 0)
+		taken.numbered = numbered;
+
+	/* Every character of the format, and every conversion in it. */
+	status = 0;
 	while (*format != '\0') {
-		int alternate, left, plus, space, zero, width, precision;
-		enum length_modifier length;
-		char conversion;
-
 		if (*format != '%') {
-			emit_character(&output, *format++);
+			emit_character(&output, *format);
+			format++;
 			continue;
 		}
 		format++;
 		if (*format == '%') {
-			emit_character(&output, *format++);
+			emit_character(&output, *format);
+			format++;
 			continue;
 		}
-		alternate = left = plus = space = zero = 0;
-		for (;;) {
-			if (*format == '#') alternate = 1;
-			else if (*format == '-') left = 1;
-			else if (*format == '+') plus = 1;
-			else if (*format == ' ') space = 1;
-			else if (*format == '0') zero = 1;
-			else break;
-			format++;
-		}
-		width = 0;
-		if (*format == '*') {
-			width = va_arg(arguments, int);
-			format++;
-			if (width < 0) {
-				left = 1;
-				width = -width;
-			}
-		} else {
-			while (*format >= '0' && *format <= '9')
-				width = width * 10 + (*format++ - '0');
-		}
-		precision = -1;
-		if (*format == '.') {
-			precision = 0;
-			format++;
-			if (*format == '*') {
-				precision = va_arg(arguments, int);
-				format++;
-				if (precision < 0)
-					precision = -1;
-			} else {
-				while (*format >= '0' && *format <= '9')
-					precision = precision * 10 + (*format++ - '0');
-			}
-		}
-		length = LENGTH_DEFAULT;
-		if (*format == 'h') {
-			format++;
-			length = *format == 'h' ? (format++, LENGTH_CHAR) : LENGTH_SHORT;
-		} else if (*format == 'l') {
-			format++;
-			length = *format == 'l' ?
-				(format++, LENGTH_LONG_LONG) : LENGTH_LONG;
-		} else if (*format == 'z' || *format == 't' || *format == 'j') {
-			length = *format == 'j' ? LENGTH_LONG_LONG : LENGTH_SIZE;
-			format++;
-		}
-		conversion = *format == '\0' ? '\0' : *format++;
-		if (conversion == 's') {
-			if (length == LENGTH_LONG) {
-				const wchar_t *text = va_arg(arguments, const wchar_t *);
-				size_t text_length;
-				if (text == NULL)
-					text = format_null_wide;
-				text_length = wide_text_length(text, precision);
-				if (text_length == (size_t)-1)
-					return -1;
-				if (!left && width > 0 && (size_t)width > text_length)
-					emit_repeat(&output, ' ', (size_t)width - text_length);
-				if (emit_wide_text(&output, text, text_length) != 0)
-					return -1;
-				if (left && width > 0 && (size_t)width > text_length)
-					emit_repeat(&output, ' ', (size_t)width - text_length);
-				continue;
-			}
-			const char *text = va_arg(arguments, const char *);
-			size_t text_length;
-			if (text == NULL)
-				text = "(null)";
-			text_length = precision >= 0 ?
-				strnlen(text, (size_t)precision) : strlen(text);
-			if (!left && width > 0 && (size_t)width > text_length)
-				emit_repeat(&output, ' ', (size_t)width - text_length);
-			emit_bytes(&output, text, text_length);
-			if (left && width > 0 && (size_t)width > text_length)
-				emit_repeat(&output, ' ', (size_t)width - text_length);
-		} else if (conversion == 'c') {
-			if (length == LENGTH_LONG) {
-				wchar_t wide = (wchar_t)va_arg(arguments, wint_t);
-				mbstate_t state = { 0 };
-				char bytes[4];
-				size_t count = wcrtomb(bytes, wide, &state);
-				if (count == (size_t)-1)
-					return -1;
-				if (!left && width > 1)
-					emit_repeat(&output, ' ', (size_t)width - 1U);
-				emit_bytes(&output, bytes, count);
-				if (left && width > 1)
-					emit_repeat(&output, ' ', (size_t)width - 1U);
-				continue;
-			}
-			if (!left && width > 1)
-				emit_repeat(&output, ' ', (size_t)width - 1U);
-			emit_character(&output, (char)va_arg(arguments, int));
-			if (left && width > 1)
-				emit_repeat(&output, ' ', (size_t)width - 1U);
-		} else if (conversion == 'd' || conversion == 'i') {
-			int64_t signed_value;
-			if (length == LENGTH_LONG_LONG)
-				signed_value = va_arg(arguments, long long);
-			else if (length == LENGTH_LONG)
-				signed_value = va_arg(arguments, long);
-			else if (length == LENGTH_SIZE)
-				signed_value = va_arg(arguments, ptrdiff_t);
-			else
-				signed_value = va_arg(arguments, int);
-			emit_integer(&output,
-				signed_value < 0 ? 0U - (uint64_t)signed_value :
-				(uint64_t)signed_value,
-				signed_value < 0, 10, 0, alternate, left, plus,
-				space, zero, width, precision);
-		} else if (conversion == 'u' || conversion == 'x' ||
-			   conversion == 'X' || conversion == 'o') {
-			uint64_t value;
-			unsigned int base = conversion == 'o' ? 8U :
-				(conversion == 'u' ? 10U : 16U);
-			if (length == LENGTH_LONG_LONG)
-				value = va_arg(arguments, unsigned long long);
-			else if (length == LENGTH_LONG)
-				value = va_arg(arguments, unsigned long);
-			else if (length == LENGTH_SIZE)
-				value = va_arg(arguments, size_t);
-			else
-				value = va_arg(arguments, unsigned int);
-			emit_integer(&output, value, 0, base, conversion == 'X',
-				alternate, left, 0, 0, zero, width, precision);
-		} else if (conversion == 'p') {
-			uintptr_t value = (uintptr_t)va_arg(arguments, void *);
-			emit_integer(&output, value, 0, 16, 0, 1, left, 0, 0,
-				zero, width, precision);
-		} else if (conversion == 'f' || conversion == 'F' ||
-			   conversion == 'e' || conversion == 'E' ||
-			   conversion == 'g' || conversion == 'G') {
-			#ifdef KERN_NO_PRINTF_FLOAT
-			(void)va_arg(arguments, double);
-			emit_bytes(&output, "[float]", 7U);
-			#else
-			double value = va_arg(arguments, double);
 
-			emit_float(&output, value, conversion, alternate, left, plus,
-				space, zero, width, precision);
-			#endif
-		} else if (conversion == '\0') {
+		/* A format that ends inside a specification has nothing more to write. */
+		format = format_parse_spec(format, &spec);
+		if (spec.conversion == '\0')
 			break;
-		} else {
-			emit_character(&output, '%');
-			emit_character(&output, conversion);
-		}
+
+		/* A wide string or character that cannot be converted fails the call. */
+		status = format_convert(&output, &spec, &taken);
+		if (status != 0)
+			break;
 	}
+	va_end(local);
+	if (status != 0)
+		return -1;
+
+	/* The terminating null, inside the buffer. */
 	if (size != 0) {
-		size_t terminator = output.length < size ? output.length : size - 1U;
+		terminator = size - 1U;
+		if (output.length < size)
+			terminator = output.length;
 		buffer[terminator] = '\0';
 	}
-	return output.length > (size_t)INT_MAX ? INT_MAX : (int)output.length;
+
+	/* Succeeded: the length the whole output has, whatever fit. */
+	if (output.length > (size_t)INT_MAX)
+		return INT_MAX;
+	return (int)output.length;
 }
 
 int
