@@ -1093,9 +1093,13 @@ test_overaligned_frame(void)
 	CHECK_I64(cg_slot_at(&fx.func, slot[1])->offset, -24);
 	CHECK_I64(cg_slot_at(&fx.func, slot[2])->offset, -20);
 	CHECK_I64(cg_slot_at(&fx.func, slot[3])->offset, -2);
-	for (bias = 0; bias < 32; bias += 2) {
+	for (bias = 0;
+	     bias < 32;
+	     bias += 2) {
 		frame = 0x10000U + bias;
-		for (number = 0; number < 4; number++) {
+		for (number = 0;
+		     number < 4;
+		     number++) {
 			start[number] = frame + (uint32_t)cg_slot_at(&fx.func, slot[number])->offset;
 			end[number] = start[number] + (uint32_t)cg_slot_at(&fx.func, slot[number])->size;
 
@@ -1109,8 +1113,12 @@ test_overaligned_frame(void)
 			CHECK(start[number] + object_size[number] <= frame);
 		}
 
-		for (number = 0; number < 4; number++) {
-			for (other = number + 1; other < 4; other++)
+		for (number = 0;
+		     number < 4;
+		     number++) {
+			for (other = number + 1;
+			     other < 4;
+			     other++)
 				CHECK(start[number] + object_size[number] <= start[other] || start[other] + object_size[other] <= start[number]);
 		}
 	}
