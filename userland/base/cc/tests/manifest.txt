@@ -377,6 +377,7 @@ tests/unit/test_p32_abi.c
 tests/unit/test_p32_fp.c
 tests/unit/test_p32_frame.c
 tests/unit/test_p32_isel.c
+tests/unit/test_p32_isel_pic.c
 tests/unit/test_p32_reloc.c
 tests/unit/test_p64_abi.c
 tests/unit/test_p64_fp.c
