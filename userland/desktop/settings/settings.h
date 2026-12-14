@@ -634,6 +634,9 @@ struct se_display {
 	unsigned rotation_mask[KL_DISPLAYS_MAX];
 	unsigned rotation_why[KL_DISPLAYS_MAX];
 	uint32_t rotation_request;
+	char rotation_asked_key[KL_DISPLAY_KEY_MAX];
+	unsigned rotation_asked;
+	int rotation_shown;
 	unsigned resolution_told[KL_DISPLAYS_MAX];
 	struct kl_display_mode modes[KL_DISPLAYS_MAX][KL_DISPLAY_MODES_MAX];
 	unsigned mode_count[KL_DISPLAYS_MAX];
@@ -655,6 +658,9 @@ struct se_display {
 	unsigned scale_told[KL_DISPLAYS_MAX];
 	struct kl_display_scale scale[KL_DISPLAYS_MAX];
 	uint32_t scale_request;
+	char scale_asked_key[KL_DISPLAY_KEY_MAX];
+	unsigned scale_asked;
+	int scale_shown;
 	char scale_message[SE_MESSAGE];
 	int scale_bad;
 	char message[SE_MESSAGE];

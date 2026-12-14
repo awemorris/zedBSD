@@ -156,6 +156,7 @@ static void display_rotation_tile(struct se_app *app, struct kl_canvas *canvas, 
 static void display_rotation_panel(struct kl_canvas *canvas, int center_x, int center_y, unsigned angle, kl_color ink);
 static const char *display_rotation_reason(unsigned reason);
 static int display_take_rotations(struct se_app *app);
+static int display_rotation_waiting(const struct se_display *display);
 static void display_send_rotation(struct se_app *app, unsigned index, unsigned angle);
 static unsigned display_on_count(const struct se_display *display);
 static void display_message(struct se_display *display, const char *text, int bad);
@@ -691,6 +692,7 @@ se_display_result(
 	/* A display's angle (ws217-p004): only its failure is told; the snapshot that follows shows the new angle. */
 	if (display->rotation_request != 0U && request == display->rotation_request) {
 		display->rotation_request = 0U;
+		display->rotation_shown = 0;
 		se_log("DISPLAY rotation result errno=%d", error);
 		app->dirty = 1;
 		switch (error) {
@@ -734,6 +736,7 @@ se_display_result(
 	/* A scale set or reset: only its failure is told; the snapshot that follows shows the new scale. */
 	if (display->scale_request != 0U && request == display->scale_request) {
 		display->scale_request = 0U;
+		display->scale_shown = 0;
 		se_log("DISPLAY scale result errno=%d", error);
 		app->dirty = 1;
 		if (error == 0)
@@ -1584,11 +1587,13 @@ display_rotation_tile(
 	kl_color ink;
 	unsigned angle;
 	int pressable;
+	int waiting;
 
 	/* The picture's angle, and whether pressing it turns the display. */
 	display = &app->display;
 	angle = se_rotate_angle(slot);
 	pressable = se_rotate_pressable(angle, display->rotation[index], display->rotation_mask[index]);
+	waiting = display_rotation_waiting(display) || display->request != 0U;
 
 	/*
 	 * Its colors: the angle chosen, its picture and degrees in the ink that
@@ -1601,7 +1606,7 @@ display_rotation_tile(
 		theme = kl_theme_default();
 		ground = SE_COLOR_ACCENT;
 		ink = theme->accent_ink;
-	} else if (!pressable) {
+	} else if (!pressable || waiting) {
 		ground = SE_COLOR_FIELD;
 		ink = SE_COLOR_TEXT_FAINT;
 	}
@@ -1616,9 +1621,7 @@ display_rotation_tile(
 	(void)kl_text_draw_fit(app->text, canvas, x, y + DISPLAY_TILE - 6, degrees, DISPLAY_TEXT_SMALL - 2U, 1, DISPLAY_TILE, ink);
 
 	/* A control, while nothing is awaited. */
-	if (!pressable ||
-	    display->rotation_request != 0U ||
-	    display->request != 0U)
+	if (!pressable || waiting)
 		return;
 	hit.x = x;
 	hit.y = y;
@@ -1737,8 +1740,15 @@ display_take_rotations(
 		if (told != display->rotation_told[index] ||
 		    rotation != display->rotation[index] ||
 		    mask != display->rotation_mask[index] ||
-		    why != display->rotation_why[index])
+		    why != display->rotation_why[index]) {
 			changed = 1;
+
+			/* The snapshot shows the angle asked: the choice is in effect before the answer, which waits for the file. */
+			if (display->rotation_request != 0U && !display->rotation_shown && told &&
+			    rotation == display->rotation_asked &&
+			    strcmp(display->displays[index].key, display->rotation_asked_key) == 0)
+				display->rotation_shown = 1;
+		}
 
 		/* The page's. */
 		display->rotation_told[index] = told;
@@ -1749,6 +1759,17 @@ display_take_rotations(
 
 	/* Succeeded: whether anything changed. */
 	return changed;
+}
+
+/*
+ * Tells whether an angle's choice is awaited: one asked whose answer has not come and whose angle the snapshot does not show yet (the
+ * answer waits for the file, the snapshot does not).
+ */
+static int
+display_rotation_waiting(
+	const struct se_display *display)
+{
+	return display->rotation_request != 0U && !display->rotation_shown;
 }
 
 /* Turns a display's picture to an angle (ws217-p004): asked of the desktop at once. */
@@ -1764,7 +1785,7 @@ display_send_rotation(
 
 	/* Not while another angle is awaited, nor for an angle that cannot be chosen now. */
 	display = &app->display;
-	if (display->rotation_request != 0U || app->system == NULL)
+	if (display_rotation_waiting(display) || app->system == NULL)
 		return;
 	pressable = se_rotate_pressable(angle, display->rotation[index], display->rotation_mask[index]);
 	if (!pressable)
@@ -1774,6 +1795,11 @@ display_send_rotation(
 	display->message[0] = '\0';
 	error = kl_system_displays_set_rotation(app->system, display->displays[index].key, angle, &display->rotation_request);
 	se_log("DISPLAY rotation %s angle=%u error=%d", display->displays[index].key, angle, error);
+	if (error == 0) {
+		(void)snprintf(display->rotation_asked_key, sizeof(display->rotation_asked_key), "%s", display->displays[index].key);
+		display->rotation_asked = angle;
+		display->rotation_shown = 0;
+	}
 	if (error != 0) {
 		display->rotation_request = 0U;
 		display_message(display, kl_tr("This desktop cannot rotate the displays."), 1);
@@ -3022,7 +3048,11 @@ display_scale_tile(
 		border = SE_COLOR_ACCENT;
 		ink = SE_COLOR_ACCENT_TEXT;
 		sub_ink = SE_COLOR_ACCENT_TEXT;
-	} else if (hovered && free_now) {
+	} else if (!free_now) {
+		ground = SE_COLOR_FIELD;
+		ink = SE_COLOR_TEXT_FAINT;
+		sub_ink = SE_COLOR_TEXT_FAINT;
+	} else if (hovered) {
 		ground = SE_COLOR_TILE_HOVER;
 	}
 
@@ -3100,7 +3130,7 @@ display_scale_free(
 		return 0;
 	if (display->scale[index].why != 0U)
 		return 0;
-	if (display->scale_request != 0U || display->resolution_request != 0U || display->trial_request != 0U)
+	if ((display->scale_request != 0U && !display->scale_shown) || display->resolution_request != 0U || display->trial_request != 0U)
 		return 0;
 	if (display->trial_shown || display->request != 0U)
 		return 0;
@@ -3136,6 +3166,12 @@ display_take_scales(
 			display->scale_told[index] = told;
 			display->scale[index] = scale;
 			changed = 1;
+
+			/* The snapshot shows the scale asked: the choice is in effect before the answer, which waits for the file. */
+			if (display->scale_request != 0U && !display->scale_shown && told &&
+			    scale.chosen == display->scale_asked &&
+			    strcmp(display->displays[index].key, display->scale_asked_key) == 0)
+				display->scale_shown = 1;
 			if (told)
 				display_scale_log(display, index);
 		}
@@ -3220,6 +3256,11 @@ display_send_scale(
 	error = kl_system_displays_set_scale(app->system, key, scale96, &display->scale_request);
 	se_log("DISPLAY scale set key=%s scale=%u error=%d", key, scale96, error);
 	app->dirty = 1;
+	if (error == 0) {
+		(void)snprintf(display->scale_asked_key, sizeof(display->scale_asked_key), "%s", key);
+		display->scale_asked = scale96;
+		display->scale_shown = 0;
+	}
 	if (error != 0) {
 		display->scale_request = 0U;
 		display_scale_message(display, kl_tr("This desktop cannot change the scale."), 1);
