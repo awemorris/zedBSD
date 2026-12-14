@@ -6,7 +6,7 @@
  */
 
 /*
- * The compiler driver behind cc, c89, c99 and c17: the options, the target's
+ * The compiler driver behind cc, c89, c99, c11, c17 and c23: the options, the target's
  * default paths, and the stages of each operand (preprocess, compile,
  * assemble) called in this process as libraries, then the link.  No
  * temporary file is made: an object compiled for the link stays in memory.
@@ -29,7 +29,9 @@ enum ccd_utility {
 	CCD_UTILITY_CC,			/* traditional cc: C89 + E1 extensions, clang-compatible extra flags */
 	CCD_UTILITY_C89,		/* XPG4 c89: strict C89 diagnostics */
 	CCD_UTILITY_C99,		/* POSIX Issue 7 c99 (later phase) */
-	CCD_UTILITY_C17			/* POSIX.1-2024 c17 (later phase) */
+	CCD_UTILITY_C17,		/* POSIX.1-2024 c17 (later phase) */
+	CCD_UTILITY_C11,		/* c11: C11 with the c17 options (a convenience name POSIX does not define) */
+	CCD_UTILITY_C23			/* c23: C23 with the c17 options (a convenience name POSIX does not define) */
 };
 
 /*
@@ -91,7 +93,7 @@ enum ccd_dependencies {
 };
 
 /*
- * The parsed command line of cc, c89, c99 or c17.
+ * The parsed command line of cc, c89, c99, c11, c17 or c23.
  */
 struct ccd_options {
 	enum ccd_utility utility;
