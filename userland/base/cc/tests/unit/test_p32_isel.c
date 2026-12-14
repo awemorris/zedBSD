@@ -31,10 +31,15 @@
  * and the result is compared with what C computes for the same operation.
  */
 
+#include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
@@ -123,6 +128,11 @@ opcode_name(
 	case PPC_CR6_SET: return "CR6_SET";
 	case PPC_CR6_CLEAR: return "CR6_CLEAR";
 	case PPC_FMR: return "FMR";
+	case PPC_SYNC: return "SYNC";
+	case PPC_LWSYNC: return "LWSYNC";
+	case PPC_ISYNC: return "ISYNC";
+	case PPC_ATOMIC_RMW_LOOP: return "ATOMIC_RMW_LOOP";
+	case PPC_CMPXCHG_LOOP: return "CMPXCHG_LOOP";
 	default: return "?";
 	}
 }
@@ -1803,20 +1813,626 @@ test_text_branch(void)
 	expect_function("branch", ir, "f", expected);
 }
 
-/* Checks the operations that have no lowering: the atomics are refused with a report. */
+/* Checks the operations that have no lowering: an atomic update of a byte or a halfword is refused with a report. */
 static void
 test_text_refused(void)
 {
-	static const char *const atomic_ir[] = {
-		"func $f global (i32 v1) -> i32 {",
+	static const char *const byte_ir[] = {
+		"func $f global (i32 v1, i8 v2) -> i8 {",
 		"b0:",
-		"  v2 = atomic.load.i32 [v1] seq_cst",
-		"  ret v2",
+		"  v3 = atomic.rmw.add.i8 [v1], v2 seq_cst",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const halfword_ir[] = {
+		"func $f global (i32 v1, i32 v2, i16 v3) -> i32 {",
+		"b0:",
+		"  v4 = cmpxchg.i16 [v1], [v2], v3 seq_cst seq_cst",
+		"  ret v4",
 		"}",
 		NULL
 	};
 
-	expect_refusal("atomic", atomic_ir, "f", "ppc32 has no lowering");
+	expect_refusal("atomic byte", byte_ir, "f", "no atomic update of 1 bytes");
+	expect_refusal("atomic halfword", halfword_ir, "f", "no atomic update of 2 bytes");
+}
+
+/* The memory orders in the order of the standard's enumeration, as the IR text spells them. */
+static const char *const order_names[6] = {
+	"relaxed", "consume", "acquire", "release", "acq_rel", "seq_cst"
+};
+
+/*
+ * The barriers the 32-bit CPU puts around an access, by memory order: sync is its only barrier, because the bit
+ * that makes a sync a lwsync is reserved in the 32-bit books.  NULL is no barrier, and "-" an order the access
+ * cannot have.  The rows are the rules of the barrier table, not a copy of the code's own table.
+ */
+static const char *const load_before[6] = { NULL, NULL, NULL, "-", "-", "SYNC" };
+static const char *const load_after[6] = { NULL, "SYNC", "SYNC", "-", "-", "SYNC" };
+static const char *const store_before[6] = { NULL, "-", "-", "SYNC", "-", "SYNC" };
+static const char *const update_before[6] = { NULL, NULL, NULL, "SYNC", "SYNC", "SYNC" };
+static const char *const update_after[6] = { NULL, "ISYNC", "ISYNC", NULL, "ISYNC", "ISYNC" };
+static const char *const fence_barrier[6] = { NULL, "SYNC", "SYNC", "SYNC", "SYNC", "SYNC" };
+
+/* The expected lines of one case, built a line at a time. */
+struct line_list {
+	char text[40][96];
+	const char *pointer[41];
+	unsigned count;
+};
+
+/* Adds one line, formatted, to a list. */
+static void
+line_add(
+	struct line_list *list,
+	const char *format,
+	...)
+{
+	va_list arguments;
+
+	/* The list holds a fixed number of lines; more is a mistake of the test. */
+	CHECK(list->count < 40);
+	if (list->count >= 40)
+		return;
+
+	va_start(arguments, format);
+	vsprintf(list->text[list->count], format, arguments);
+	va_end(arguments);
+	list->pointer[list->count] = list->text[list->count];
+	list->count++;
+	list->pointer[list->count] = NULL;
+}
+
+/* Adds the line of a barrier named by a table, or nothing for no barrier. */
+static void
+line_add_barrier(
+	struct line_list *list,
+	unsigned block,
+	const char *name)
+{
+	if (name != NULL)
+		line_add(list, "%u: %s", block, name);
+}
+
+/* Tells whether a machine function holds an instruction of the opcode. */
+static int
+function_has_opcode(
+	const struct cg_func *func,
+	uint32_t opcode)
+{
+	const struct cg_block *block;
+	uint32_t block_number;
+	uint32_t inst_number;
+
+	/* Looks at every instruction of every block. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			if (cg_inst_at(block, inst_number)->opcode == opcode)
+				return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* Lowers one atomic function and compares its machine code with the expected lines; the text names the case. */
+static void
+expect_atomic(
+	const char *name,
+	const char *text,
+	const struct line_list *expected)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+	struct zc_buf wanted;
+
+	/* Reads the module, lowers the function and compares the printed code with the lines written by hand. */
+	fixture_parse_text(&fx, text, strlen(text));
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		zc_buf_init(&actual);
+		zc_buf_init(&wanted);
+		print_function(&actual, &fx.module, &fx.func);
+		join_lines(&wanted, expected->pointer);
+		zc_buf_putc(&wanted, 0);
+		compare_text(name, (const char *)actual.data, (const char *)wanted.data);
+		zc_buf_free(&actual);
+		zc_buf_free(&wanted);
+
+		/* This CPU has no lwsync and no doubleword reservation, whatever the lines say. */
+		CHECK(!function_has_opcode(&fx.func, PPC_LWSYNC));
+		CHECK(!function_has_opcode(&fx.func, PPC_LDARX));
+		CHECK(!function_has_opcode(&fx.func, PPC_STDCX));
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks the loads and the stores: one access of the size, with the barriers of the order. */
+static void
+test_p32_atomic_isel_access(void)
+{
+	static const char *const size_names[3] = { "i8", "i16", "i32" };
+	static const char *const return_moves[3] = { "EXTSB", "EXTSH", "MR" };
+	char text[512];
+	char name[64];
+	struct line_list expected;
+	unsigned order;
+	unsigned size;
+	unsigned bytes;
+
+	/* A load of every size and every order it can have. */
+	for (size = 0;
+	     size < 3;
+	     size++) {
+		bytes = 1U << size;
+		for (order = 0;
+		     order < 6;
+		     order++) {
+			if (load_before[order] != NULL && load_before[order][0] == '-')
+				continue;
+
+			sprintf(text, "func $f global (i32 v1) -> %s {\nb0:\n  v2 = atomic.load.%s [v1] %s\n  ret v2\n}\n", size_names[size], size_names[size], order_names[order]);
+			sprintf(name, "atomic load %s %s", size_names[size], order_names[order]);
+			expected.count = 0;
+			line_add(&expected, "0: MR v0.4, %%r3.4");
+			line_add(&expected, "0: B b1");
+			line_add_barrier(&expected, 1, load_before[order]);
+			line_add(&expected, "1: LOAD v1.4, [v0+0].%u", bytes);
+			line_add_barrier(&expected, 1, load_after[order]);
+			/* A narrow result is extended to a word in r3 by the calling convention. */
+			line_add(&expected, "1: %s %%r3.4, v1.4", return_moves[size]);
+			line_add(&expected, "1: BLR mask=1");
+			expect_atomic(name, text, &expected);
+		}
+	}
+
+	/* A store of every size and every order it can have. */
+	for (size = 0;
+	     size < 3;
+	     size++) {
+		bytes = 1U << size;
+		for (order = 0;
+		     order < 6;
+		     order++) {
+			if (store_before[order] != NULL && store_before[order][0] == '-')
+				continue;
+
+			sprintf(text, "func $f global (i32 v1, %s v2) -> void {\nb0:\n  atomic.store.%s [v1], v2 %s\n  ret\n}\n", size_names[size], size_names[size], order_names[order]);
+			sprintf(name, "atomic store %s %s", size_names[size], order_names[order]);
+			expected.count = 0;
+			line_add(&expected, "0: MR v0.4, %%r3.4");
+			line_add(&expected, "0: MR v1.4, %%r4.4");
+			line_add(&expected, "0: B b1");
+			line_add_barrier(&expected, 1, store_before[order]);
+			line_add(&expected, "1: STORE [v0+0].%u, v1.4", bytes);
+			line_add(&expected, "1: BLR mask=0");
+			expect_atomic(name, text, &expected);
+		}
+	}
+}
+
+/* Checks the read-modify-writes: the six operations in every order, the operation and the width in the loop's operand. */
+static void
+test_p32_atomic_isel_update(void)
+{
+	static const char *const operation_names[6] = { "xchg", "add", "sub", "and", "or", "xor" };
+	char text[512];
+	char name[64];
+	struct line_list expected;
+	unsigned operation;
+	unsigned order;
+
+	/* Every operation in every order. */
+	for (operation = 0;
+	     operation < 6;
+	     operation++) {
+		for (order = 0;
+		     order < 6;
+		     order++) {
+			sprintf(text, "func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = atomic.rmw.%s.i32 [v1], v2 %s\n  ret v3\n}\n", operation_names[operation], order_names[order]);
+			sprintf(name, "atomic %s %s", operation_names[operation], order_names[order]);
+
+			/* The address and the operand go to r3 and r4; the loop's operand is the operation with the width 4 above it; the old value is in r5. */
+			expected.count = 0;
+			line_add(&expected, "0: MR v0.4, %%r3.4");
+			line_add(&expected, "0: MR v1.4, %%r4.4");
+			line_add(&expected, "0: B b1");
+			line_add(&expected, "1: MR %%r3.4, v0.4");
+			line_add(&expected, "1: MR %%r4.4, v1.4");
+			line_add_barrier(&expected, 1, update_before[order]);
+			line_add(&expected, "1: ATOMIC_RMW_LOOP $%u", 1024 + operation);
+			line_add_barrier(&expected, 1, update_after[order]);
+			line_add(&expected, "1: MR v2.4, %%r5.4");
+			line_add(&expected, "1: MR %%r3.4, v2.4");
+			line_add(&expected, "1: BLR mask=1");
+			expect_atomic(name, text, &expected);
+		}
+	}
+}
+
+/* Checks the compare-and-exchange: the expected value read into r4, the compare of the value found, and the failing path that writes it back. */
+static void
+test_p32_atomic_isel_cmpxchg(void)
+{
+	char text[512];
+	char name[64];
+	struct line_list expected;
+	unsigned order;
+
+	for (order = 0;
+	     order < 6;
+	     order++) {
+		sprintf(text, "func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\nb0:\n  v4 = cmpxchg.i32 [v1], [v2], v3 %s relaxed\n  ret v4\n}\n", order_names[order]);
+		sprintf(name, "cmpxchg %s", order_names[order]);
+		expected.count = 0;
+		line_add(&expected, "0: MR v0.4, %%r3.4");
+		line_add(&expected, "0: MR v1.4, %%r4.4");
+		line_add(&expected, "0: MR v2.4, %%r5.4");
+		line_add(&expected, "0: B b1");
+		line_add(&expected, "1: MR %%r3.4, v0.4");
+		line_add(&expected, "1: LOAD %%r4.4, [v1+0].4");
+		line_add(&expected, "1: MR %%r5.4, v2.4");
+		line_add_barrier(&expected, 1, update_before[order]);
+		line_add(&expected, "1: CMPXCHG_LOOP $4");
+		line_add_barrier(&expected, 1, update_after[order]);
+		line_add(&expected, "1: CMP %%r6.4, %%r4.4");
+		line_add(&expected, "1: SETCC v3.4, eq");
+		line_add(&expected, "1: MR v4.4, %%r6.4");
+		line_add(&expected, "1: BC eq, b3");
+		line_add(&expected, "1: B b2");
+		line_add(&expected, "2: STORE [v1+0].4, v4.4");
+		line_add(&expected, "2: B b3");
+		line_add(&expected, "3: MR %%r3.4, v3.4");
+		line_add(&expected, "3: BLR mask=1");
+		expect_atomic(name, text, &expected);
+	}
+}
+
+/* Checks the fences: sync for every order but relaxed, and nothing for a relaxed fence or a signal fence. */
+static void
+test_p32_atomic_isel_fence(void)
+{
+	char text[512];
+	char name[64];
+	struct line_list expected;
+	unsigned order;
+
+	for (order = 0;
+	     order < 6;
+	     order++) {
+		sprintf(text, "func $f global () -> void {\nb0:\n  fence %s\n  ret\n}\n", order_names[order]);
+		sprintf(name, "fence %s", order_names[order]);
+		expected.count = 0;
+		line_add(&expected, "0: B b1");
+		line_add_barrier(&expected, 1, fence_barrier[order]);
+		line_add(&expected, "1: BLR mask=0");
+		expect_atomic(name, text, &expected);
+	}
+
+	/* A signal fence orders nothing between processors. */
+	sprintf(text, "func $f global () -> void {\nb0:\n  fence.signal seq_cst\n  ret\n}\n");
+	expected.count = 0;
+	line_add(&expected, "0: B b1");
+	line_add(&expected, "1: BLR mask=0");
+	expect_atomic("fence signal", text, &expected);
+}
+
+/*
+ * Writes the IR text of a function that keeps many values alive across an atomic update, so that the allocation has
+ * to spill: the values are made from the parameter, the atomic add comes, and the values are summed afterwards.
+ */
+static void
+make_spilling_text(
+	struct zc_buf *text,
+	unsigned live_count,
+	const char *kind)
+{
+	unsigned number;
+
+	/* The parameters, and the values that stay alive across the update. */
+	zc_buf_puts(text, "func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n");
+	for (number = 0;
+	     number < live_count;
+	     number++)
+		zc_buf_printf(text, "  v%u = add.i32 v1, %u\n", 3 + number, 100 + number);
+
+	/* The update: its result is added to the sum at the end as well. */
+	if (strcmp(kind, "rmw") == 0) {
+		zc_buf_printf(text, "  v%u = atomic.rmw.add.i32 [v1], v2 seq_cst\n", 3 + live_count);
+	} else {
+		zc_buf_printf(text, "  v%u = cmpxchg.i32 [v1], [v2], v2 seq_cst seq_cst\n", 3 + live_count);
+	}
+
+	/* The sum of everything. */
+	zc_buf_printf(text, "  v%u = add.i32 v%u, v3\n", 4 + live_count, 3 + live_count);
+	for (number = 1;
+	     number < live_count;
+	     number++)
+		zc_buf_printf(text, "  v%u = add.i32 v%u, v%u\n", 4 + live_count + number, 3 + live_count + number, 3 + number);
+
+	zc_buf_printf(text, "  ret v%u\n}\n", 3 + live_count + live_count);
+}
+
+/* Tells whether an instruction names a physical register in a list of registers (an implicit use, definition or clobber). */
+static int
+list_has(
+	const cg_reg *list,
+	cg_reg reg)
+{
+	unsigned number;
+
+	/* A missing list names nothing. */
+	if (list == NULL)
+		return 0;
+
+	for (number = 0;
+	     list[number] != CG_REG_NONE;
+	     number++) {
+		if (list[number] == reg)
+			return 1;
+	}
+
+	return 0;
+}
+
+/* Tells whether an allocated instruction reads a register: as an operand, as the base or index of a memory operand, or implicitly. */
+static int
+inst_reads(
+	const struct cg_inst *inst,
+	cg_reg reg)
+{
+	struct cg_operand_info info;
+	unsigned position;
+
+	ppc_operand_info(inst, &info);
+	for (position = 0;
+	     position < inst->operand_count;
+	     position++) {
+		if (inst->op[position].kind == CG_OPD_REG && inst->op[position].u.reg == reg && (info.flags[position] & CG_USE) != 0)
+			return 1;
+
+		if (inst->op[position].kind == CG_OPD_MEM && (inst->op[position].u.mem.base == reg || inst->op[position].u.mem.index == reg))
+			return 1;
+	}
+
+	return list_has(info.implicit_uses, reg);
+}
+
+/* Tells whether an allocated instruction writes a register: as an operand it defines, implicitly, or by destroying it. */
+static int
+inst_writes(
+	const struct cg_inst *inst,
+	cg_reg reg)
+{
+	struct cg_operand_info info;
+	unsigned position;
+
+	ppc_operand_info(inst, &info);
+	for (position = 0;
+	     position < inst->operand_count;
+	     position++) {
+		if (inst->op[position].kind == CG_OPD_REG && inst->op[position].u.reg == reg && (info.flags[position] & CG_DEF) != 0)
+			return 1;
+	}
+
+	if (list_has(info.implicit_defs, reg))
+		return 1;
+
+	return list_has(info.clobbers, reg);
+}
+
+/*
+ * Checks that no value survives a reservation loop in a register the loop destroys.
+ *
+ * The registers the loop destroys are r6, r7 and r8 (r7 and r8 for the compare-and-exchange, whose r6 is the value
+ * it found); a value alive across it that the allocator had put in one of them would be lost, and a read of them
+ * after the loop that no instruction after it has written is such a value.
+ */
+static void
+check_no_survivor(
+	const struct cg_func *func,
+	uint32_t block_number,
+	uint32_t loop_number,
+	const cg_reg *destroyed,
+	const char *name)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	unsigned long failures_before;
+	uint32_t inst_number;
+	unsigned number;
+	int written[3];
+
+	block = cg_block_at(func, block_number);
+	written[0] = 0;
+	written[1] = 0;
+	written[2] = 0;
+	failures_before = check_failures;
+
+	/* Walks what follows the loop in its block; every read of a destroyed register must come after a write of it. */
+	for (inst_number = loop_number + 1;
+	     inst_number < cg_inst_count(block);
+	     inst_number++) {
+		inst = cg_inst_at(block, inst_number);
+		for (number = 0;
+		     destroyed[number] != CG_REG_NONE;
+		     number++) {
+			if (!written[number] && inst_reads(inst, destroyed[number])) {
+				printf("  in case %s: the instruction %u of the block reads a register the loop destroyed\n", name, (unsigned)inst_number);
+				CHECK(0);
+			}
+
+			if (inst_writes(inst, destroyed[number]))
+				written[number] = 1;
+		}
+	}
+
+	CHECK(check_failures == failures_before);
+}
+
+/*
+ * Checks the reservation loops of a function that has to spill: the allocation puts nothing that is alive across
+ * a loop in a register the loop destroys, and the frame comes out valid.
+ */
+static void
+test_p32_atomic_isel_spill(void)
+{
+	static const char *const kinds[2] = { "rmw", "cmpxchg" };
+	static const unsigned opcodes[2] = { PPC_ATOMIC_RMW_LOOP, PPC_CMPXCHG_LOOP };
+	static const cg_reg update_destroyed[] = { PPC_R6, PPC_R7, PPC_R8, CG_REG_NONE };
+	static const cg_reg exchange_destroyed[] = { PPC_R7, PPC_R8, CG_REG_NONE };
+	const cg_reg *const destroyed[2] = { update_destroyed, exchange_destroyed };
+	struct fixture fx;
+	struct zc_buf text;
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	uint32_t slot_number;
+	unsigned loops;
+	unsigned spills;
+	unsigned kind;
+	int status;
+
+	for (kind = 0;
+	     kind < 2;
+	     kind++) {
+		zc_buf_init(&text);
+		make_spilling_text(&text, 40, kinds[kind]);
+		zc_buf_putc(&text, 0);
+		fixture_parse_text(&fx, (const char *)text.data, strlen((const char *)text.data));
+		zc_buf_free(&text);
+		if (fx.parsed)
+			fixture_lower(&fx, "f");
+
+		if (!fx.lowered) {
+			fixture_close(&fx);
+			continue;
+		}
+
+		/* Assigns the registers with the spills, lays out the frame and verifies the result. */
+		status = cg_allocate(&fx.func, &p32_cg_target_ops, 1, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			show_log(fx.log);
+			fixture_close(&fx);
+			continue;
+		}
+
+		p32_cg_target_ops.finish_frame(&fx.func);
+		status = cg_verify(&fx.func, &p32_cg_target_ops, 1, &fx.diag);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			show_log(fx.log);
+
+		/* The allocation had to spill. */
+		spills = 0;
+		for (slot_number = 0;
+		     slot_number < cg_slot_count(&fx.func);
+		     slot_number++) {
+			if (cg_slot_at(&fx.func, slot_number)->is_spill)
+				spills++;
+		}
+
+		CHECK(spills > 0);
+
+		/* Finds the loop; there is one, and nothing that survives it is in a register it destroys. */
+		loops = 0;
+		for (block_number = 0;
+		     block_number < cg_block_count(&fx.func);
+		     block_number++) {
+			block = cg_block_at(&fx.func, block_number);
+			for (inst_number = 0;
+			     inst_number < cg_inst_count(block);
+			     inst_number++) {
+				inst = cg_inst_at(block, inst_number);
+				if (inst->opcode != opcodes[kind])
+					continue;
+
+				loops++;
+				check_no_survivor(&fx.func, block_number, inst_number, destroyed[kind], kinds[kind]);
+			}
+		}
+
+		CHECK_U64(loops, 1);
+
+		fixture_close(&fx);
+	}
+}
+
+/* Lowers the function f of an IR text in a child process and tells whether the child aborted on an internal error. */
+static int
+lowering_aborts(
+	const char *text)
+{
+	struct fixture fx;
+	int wait_status;
+	pid_t child;
+	pid_t waited;
+
+	/* Flushes the output so that the child does not repeat it. */
+	fflush(stdout);
+	child = fork();
+	if (child == 0) {
+		check_child_no_core();
+		freopen("/dev/null", "w", stderr);
+		fixture_parse_text(&fx, text, strlen(text));
+		if (fx.parsed)
+			fixture_lower(&fx, "f");
+
+		_exit(0);
+	}
+
+	/* Waits for the child and looks at how it ended. */
+	waited = waitpid(child, &wait_status, 0);
+	CHECK(waited == child);
+	if (WIFSIGNALED(wait_status) && WTERMSIG(wait_status) == SIGABRT)
+		return 1;
+
+	return 0;
+}
+
+/* Checks that a 64-bit atomic never reaches this CPU's lowering: it is a call by then, and a 64-bit value here is an internal error. */
+static void
+test_p32_atomic_isel_wide(void)
+{
+	static const char *const forms[5] = {
+		"func $f global (i32 v1) -> i64 {\nb0:\n  v2 = atomic.load.i64 [v1] relaxed\n  ret v2\n}\n",
+		"func $f global (i32 v1, i64 v2) -> void {\nb0:\n  atomic.store.i64 [v1], v2 relaxed\n  ret\n}\n",
+		"func $f global (i32 v1, i64 v2) -> i64 {\nb0:\n  v3 = atomic.rmw.add.i64 [v1], v2 seq_cst\n  ret v3\n}\n",
+		"func $f global (i32 v1, i32 v2, i64 v3) -> i32 {\nb0:\n  v4 = cmpxchg.i64 [v1], [v2], v3 seq_cst seq_cst\n  ret v4\n}\n",
+		"func $f global (i32 v1) -> i32 {\nb0:\n  v2 = atomic.load.i32 [v1] relaxed\n  ret v2\n}\n"
+	};
+	unsigned number;
+
+	/* The four 64-bit forms abort; the 32-bit load, the same shape, does not. */
+	for (number = 0;
+	     number < 4;
+	     number++)
+		CHECK_I64(lowering_aborts(forms[number]), 1);
+
+	CHECK_I64(lowering_aborts(forms[4]), 0);
+}
+
+/* Checks the lowering of the atomics: accesses, read-modify-writes, compare-and-exchanges and fences. */
+static void
+test_p32_atomic_isel(void)
+{
+	test_p32_atomic_isel_access();
+	test_p32_atomic_isel_update();
+	test_p32_atomic_isel_cmpxchg();
+	test_p32_atomic_isel_fence();
+	test_p32_atomic_isel_spill();
+	test_p32_atomic_isel_wide();
 }
 
 /*
@@ -1877,6 +2493,7 @@ struct machine {
 	uint32_t result_high;
 	uint32_t result_low;
 	uint64_t result_float;
+	int interfere;			/* the next compare-and-exchange loop finds the object changed (by another thread) by 100 */
 	char error[160];
 };
 
@@ -2273,6 +2890,113 @@ record_call(
 	m->fregs[PPC_F1] = m->result_float;
 }
 
+/*
+ * Executes a read-modify-write loop whole, as the one thread sees it: the word at the address in r3 is read, the
+ * operation of the loop's operand is made with r4, the result is written back, and r5 holds the old value.  The
+ * registers the loop destroys (r6, r7, r8 and cr0) are given values that no correct lowering reads afterwards.
+ */
+static int
+execute_update_loop(
+	struct machine *m,
+	const struct cg_inst *inst)
+{
+	uint32_t address;
+	uint32_t old_value;
+	uint32_t operand;
+	uint32_t new_value;
+	unsigned operation;
+	unsigned size;
+
+	operation = (unsigned)(inst->op[0].u.imm & 255);
+	size = (unsigned)(inst->op[0].u.imm >> 8);
+	if (size != 4) {
+		sprintf(m->error, "update loop of %u bytes on the 32-bit CPU", size);
+		return -1;
+	}
+
+	address = reg_get(m, PPC_R3);
+	operand = reg_get(m, PPC_R4);
+	old_value = (uint32_t)guest_read(m, address, 4);
+
+	/* The six operations; the subtract is the old value less the operand. */
+	switch (operation) {
+	case IR_RMW_XCHG:
+		new_value = operand;
+		break;
+	case IR_RMW_ADD:
+		new_value = old_value + operand;
+		break;
+	case IR_RMW_SUB:
+		new_value = old_value - operand;
+		break;
+	case IR_RMW_AND:
+		new_value = old_value & operand;
+		break;
+	case IR_RMW_OR:
+		new_value = old_value | operand;
+		break;
+	default:
+		new_value = old_value ^ operand;
+		break;
+	}
+
+	guest_write(m, address, 4, new_value);
+	reg_put(m, PPC_R5, old_value);
+	reg_put(m, PPC_R6, 0xdead0006U);
+	reg_put(m, PPC_R7, 0xdead0007U);
+	reg_put(m, PPC_R8, 0xdead0008U);
+	m->lt = 1;
+	m->gt = 0;
+	m->eq = 0;
+
+	/* Succeeded unless an access went wrong. */
+	if (m->error[0] != '\0')
+		return -1;
+
+	return 0;
+}
+
+/*
+ * Executes a compare-and-exchange loop whole: the word at the address in r3 is read into r6, and r5 is written to it
+ * when it equals r4.  A test that sets interfere has another thread change the word first.
+ */
+static int
+execute_exchange_loop(
+	struct machine *m,
+	const struct cg_inst *inst)
+{
+	uint32_t address;
+	uint32_t found;
+
+	if (inst->op[0].u.imm != 4) {
+		sprintf(m->error, "exchange loop of %ld bytes on the 32-bit CPU", (long)inst->op[0].u.imm);
+		return -1;
+	}
+
+	address = reg_get(m, PPC_R3);
+	if (m->interfere) {
+		guest_write(m, address, 4, guest_read(m, address, 4) + 100U);
+		m->interfere = 0;
+	}
+
+	found = (uint32_t)guest_read(m, address, 4);
+	if (found == reg_get(m, PPC_R4))
+		guest_write(m, address, 4, reg_get(m, PPC_R5));
+
+	reg_put(m, PPC_R6, found);
+	reg_put(m, PPC_R7, 0xdead0007U);
+	reg_put(m, PPC_R8, 0xdead0008U);
+	m->lt = 1;
+	m->gt = 1;
+	m->eq = 0;
+
+	/* Succeeded unless an access went wrong. */
+	if (m->error[0] != '\0')
+		return -1;
+
+	return 0;
+}
+
 /* Executes one MIR instruction other than a control transfer: returns 0, or -1 with the error set. */
 static int
 execute_data(
@@ -2507,6 +3231,22 @@ execute_data(
 	case PPC_STFS:
 		guest_write(m, effective_address(m, &inst->op[0]), 4, m->fregs[inst->op[1].u.reg]);
 		break;
+
+	case PPC_SYNC:
+	case PPC_ISYNC:
+		/* One thread: a barrier orders nothing that can be seen. */
+		break;
+
+	case PPC_LWSYNC:
+		/* The 32-bit books have no lwsync: the bit that makes it is reserved. */
+		strcpy(m->error, "lwsync on the 32-bit CPU");
+		return -1;
+
+	case PPC_ATOMIC_RMW_LOOP:
+		return execute_update_loop(m, inst);
+
+	case PPC_CMPXCHG_LOOP:
+		return execute_exchange_loop(m, inst);
 
 	case PPC_CR6_SET:
 		m->cr6 = 1;
@@ -4272,20 +5012,352 @@ test_semantic_aggregate(void)
 	}
 }
 
-/* Checks that the operations that have no lowering are refused. */
-static void
-test_semantic_refusals(void)
+/* The addresses the atomic programs use: the object, and the place that holds the expected value. */
+#define ATOMIC_OBJECT		0x22000U
+#define ATOMIC_EXPECTED		0x22100U
+
+/* The values the atomic programs are tried with: the edges of the word. */
+static const uint32_t atomic_values[] = {
+	0, 1, 2, 0x7fffffffU, 0x80000000U, 0xffffffffU, 0x12345678U, 0xfedcba98U
+};
+
+#define ATOMIC_VALUE_COUNT	(sizeof(atomic_values) / sizeof(atomic_values[0]))
+
+/* Returns the value a read-modify-write stores, as C computes it. */
+static uint32_t
+atomic_apply(
+	unsigned operation,
+	uint32_t old_value,
+	uint32_t operand)
 {
-	static const char *const fence_ir[] = {
+	switch (operation) {
+	case 0:
+		return operand;
+	case 1:
+		return old_value + operand;
+	case 2:
+		return old_value - operand;
+	case 3:
+		return old_value & operand;
+	case 4:
+		return old_value | operand;
+	default:
+		return old_value ^ operand;
+	}
+}
+
+/* Checks the six read-modify-writes in every order on every pair of values: the old value is the result and the memory holds what C computes. */
+static void
+test_semantic_atomic_update(void)
+{
+	static const char *const operation_names[6] = { "xchg", "add", "sub", "and", "or", "xor" };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	unsigned operation;
+	unsigned order;
+	unsigned first;
+	unsigned second;
+	uint32_t registers[2];
+
+	m = &the_machine;
+	for (operation = 0;
+	     operation < 6;
+	     operation++) {
+		for (order = 0;
+		     order < 6;
+		     order++) {
+			sprintf(text, "func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = atomic.rmw.%s.i32 [v1], v2 %s\n  ret v3\n}\n", operation_names[operation], order_names[order]);
+			sprintf(name, "update %s %s", operation_names[operation], order_names[order]);
+			if (!prepare(&fx, text)) {
+				fixture_close(&fx);
+				continue;
+			}
+
+			for (first = 0;
+			     first < ATOMIC_VALUE_COUNT;
+			     first++) {
+				for (second = 0;
+				     second < ATOMIC_VALUE_COUNT;
+				     second++) {
+					machine_start(m, &fx);
+					guest_write(m, ATOMIC_OBJECT, 4, atomic_values[first]);
+					guest_write(m, ATOMIC_OBJECT + 4, 4, 0x55aa55aaU);
+					registers[0] = ATOMIC_OBJECT;
+					registers[1] = atomic_values[second];
+					machine_arguments(m, registers, 2, NULL, 0);
+					if (machine_run(m, name) != 0)
+						continue;
+
+					/* The result is the old value, the object holds the new one, and its neighbour is as it was. */
+					CHECK_U64(m->regs[PPC_R3], atomic_values[first]);
+					CHECK_U64(guest_read(m, ATOMIC_OBJECT, 4), atomic_apply(operation, atomic_values[first], atomic_values[second]));
+					CHECK_U64(guest_read(m, ATOMIC_OBJECT + 4, 4), 0x55aa55aaU);
+				}
+			}
+
+			fixture_close(&fx);
+		}
+	}
+}
+
+/* Checks the compare-and-exchange: on a match the new value is stored and the place of the expected one is left; on a mismatch the value found goes there. */
+static void
+test_semantic_atomic_cmpxchg(void)
+{
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	unsigned order;
+	unsigned first;
+	unsigned second;
+	unsigned third;
+	uint32_t registers[3];
+	uint32_t found;
+	uint32_t expected;
+	uint32_t desired;
+	int matches;
+
+	m = &the_machine;
+	for (order = 0;
+	     order < 6;
+	     order++) {
+		sprintf(text, "func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\nb0:\n  v4 = cmpxchg.i32 [v1], [v2], v3 %s relaxed\n  ret v4\n}\n", order_names[order]);
+		sprintf(name, "cmpxchg %s", order_names[order]);
+		if (!prepare(&fx, text)) {
+			fixture_close(&fx);
+			continue;
+		}
+
+		for (first = 0;
+		     first < ATOMIC_VALUE_COUNT;
+		     first++) {
+			for (second = 0;
+			     second < ATOMIC_VALUE_COUNT;
+			     second++) {
+				for (third = 0;
+				     third < 3;
+				     third++) {
+					found = atomic_values[first];
+					expected = atomic_values[second];
+					desired = atomic_values[(second + 3) % ATOMIC_VALUE_COUNT];
+					matches = found == expected;
+					machine_start(m, &fx);
+					guest_write(m, ATOMIC_OBJECT, 4, found);
+					guest_write(m, ATOMIC_EXPECTED, 4, expected);
+					registers[0] = ATOMIC_OBJECT;
+					registers[1] = ATOMIC_EXPECTED;
+					registers[2] = desired;
+					machine_arguments(m, registers, 3, NULL, 0);
+					if (machine_run(m, name) != 0)
+						continue;
+
+					/* On a match the object takes the new value; on a mismatch it keeps its own and the expected place takes it. */
+					CHECK_U64(m->regs[PPC_R3], matches ? 1 : 0);
+					if (matches) {
+						CHECK_U64(guest_read(m, ATOMIC_OBJECT, 4), desired);
+						CHECK_U64(guest_read(m, ATOMIC_EXPECTED, 4), expected);
+					} else {
+						CHECK_U64(guest_read(m, ATOMIC_OBJECT, 4), found);
+						CHECK_U64(guest_read(m, ATOMIC_EXPECTED, 4), found);
+					}
+				}
+			}
+		}
+
+		fixture_close(&fx);
+	}
+}
+
+/* Checks the loads and the stores of a byte, a halfword and a word: what is stored is what is loaded, and no neighbour changes. */
+static void
+test_semantic_atomic_access(void)
+{
+	static const char *const type_names[3] = { "i8", "i16", "i32" };
+	static const unsigned type_bytes[3] = { 1, 2, 4 };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	unsigned type;
+	unsigned order;
+	unsigned offset;
+	unsigned value_number;
+	unsigned number;
+	uint32_t registers[2];
+	uint32_t value;
+	uint32_t expected;
+	unsigned long failures_before;
+
+	m = &the_machine;
+	for (type = 0;
+	     type < 3;
+	     type++) {
+		for (order = 0;
+		     order < 6;
+		     order++) {
+			/* A store of an order a store cannot have is not tried, and neither is a load of one a load cannot have. */
+			if (order == 1 || order == 2 || order == 4)
+				continue;
+
+			sprintf(text, "func $f global (i32 v1, %s v2) -> %s {\nb0:\n  atomic.store.%s [v1], v2 %s\n  v3 = atomic.load.%s [v1] %s\n  ret v3\n}\n", type_names[type], type_names[type], type_names[type], order_names[order] , type_names[type], order == 3 ? "relaxed" : order_names[order]);
+			sprintf(name, "access %s %s", type_names[type], order_names[order]);
+			if (!prepare(&fx, text)) {
+				fixture_close(&fx);
+				continue;
+			}
+
+			for (offset = 0;
+			     offset < 4;
+			     offset += type_bytes[type]) {
+				for (value_number = 0;
+				     value_number < ATOMIC_VALUE_COUNT;
+				     value_number++) {
+					value = atomic_values[value_number];
+					machine_start(m, &fx);
+					for (number = 0;
+					     number < 8;
+					     number++)
+						guest_write(m, ATOMIC_OBJECT + number, 1, 0x30U + number);
+
+					registers[0] = ATOMIC_OBJECT + offset;
+					registers[1] = value;
+					machine_arguments(m, registers, 2, NULL, 0);
+					failures_before = check_failures;
+					if (machine_run(m, name) != 0)
+						continue;
+
+					/* The load gives back the stored bytes, extended as the calling convention says of the type's result. */
+					expected = value;
+					if (type == 0)
+						expected = (uint32_t)(int32_t)(int8_t)value;
+					else if (type == 1)
+						expected = (uint32_t)(int32_t)(int16_t)value;
+
+					CHECK_U64(m->regs[PPC_R3], expected);
+
+					/* The bytes of the object are the low bytes of the value, high byte first; every other byte is as it was. */
+					for (number = 0;
+					     number < 8;
+					     number++) {
+						if (number >= offset && number < offset + type_bytes[type])
+							CHECK_U64(guest_read(m, ATOMIC_OBJECT + number, 1), (value >> (8 * (offset + type_bytes[type] - 1 - number))) & 0xffU);
+						else
+							CHECK_U64(guest_read(m, ATOMIC_OBJECT + number, 1), 0x30U + number);
+					}
+
+					if (check_failures != failures_before)
+						printf("  in case %s at offset %u\n", name, offset);
+				}
+			}
+
+			fixture_close(&fx);
+		}
+	}
+}
+
+/*
+ * Checks programs made of atomics: "a += 3" and its old value, "a ^= 5", a fence between two updates, and the
+ * increment as a compare-and-exchange loop, which also runs when another thread changes the object under it.
+ */
+static void
+test_semantic_atomic_programs(void)
+{
+	static const char *const increment_ir[] = {
 		"func $f global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
 		"b0:",
-		"  fence seq_cst",
-		"  ret v1",
+		"  v2 = slotaddr s0",
+		"  v3 = atomic.load.i32 [v1] relaxed",
+		"  store.i32 [v2+0], v3 align 4",
+		"  br b1",
+		"b1:",
+		"  v4 = load.i32 [v2+0] align 4",
+		"  v5 = add.i32 v4, 1",
+		"  v6 = cmpxchg.i32 [v1], [v2], v5 seq_cst relaxed",
+		"  cbr v6, b2, b1",
+		"b2:",
+		"  ret v4",
 		"}",
 		NULL
 	};
+	static const char *const plus_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = atomic.rmw.add.i32 [v1], 3 seq_cst",
+		"  fence acq_rel",
+		"  v3 = atomic.rmw.xor.i32 [v1], 5 acq_rel",
+		"  v4 = atomic.load.i32 [v1] seq_cst",
+		"  v5 = add.i32 v2, v3",
+		"  v6 = add.i32 v5, v4",
+		"  ret v6",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	struct machine *m;
+	unsigned number;
+	unsigned interfere;
+	uint32_t registers[1];
+	uint32_t start;
+	uint32_t second;
+	uint32_t third;
 
-	expect_refusal("fence", fence_ir, "f", "ppc32 has no lowering");
+	m = &the_machine;
+
+	/* "a += 3; fence; a ^= 5; load": the results are the two old values and the last load. */
+	if (prepare_lines(&fx, plus_ir)) {
+		for (number = 0;
+		     number < ATOMIC_VALUE_COUNT;
+		     number++) {
+			start = atomic_values[number];
+			machine_start(m, &fx);
+			guest_write(m, ATOMIC_OBJECT, 4, start);
+			registers[0] = ATOMIC_OBJECT;
+			machine_arguments(m, registers, 1, NULL, 0);
+			if (machine_run(m, "plus") != 0)
+				continue;
+
+			second = start + 3U;
+			third = second ^ 5U;
+			CHECK_U64(guest_read(m, ATOMIC_OBJECT, 4), third);
+			CHECK_U64(m->regs[PPC_R3], start + second + third);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* The increment loop: one pass, and two when another thread adds 100 under the first compare. */
+	if (prepare_lines(&fx, increment_ir)) {
+		for (interfere = 0;
+		     interfere < 2;
+		     interfere++) {
+			for (number = 0;
+			     number < ATOMIC_VALUE_COUNT;
+			     number++) {
+				start = atomic_values[number];
+				machine_start(m, &fx);
+				guest_write(m, ATOMIC_OBJECT, 4, start);
+				registers[0] = ATOMIC_OBJECT;
+				machine_arguments(m, registers, 1, NULL, 0);
+				m->interfere = (int)interfere;
+				if (machine_run(m, "increment") != 0)
+					continue;
+
+				/* The result is the value the successful pass saw, and the object is one more. */
+				second = start;
+				if (interfere)
+					second = start + 100U;
+
+				CHECK_U64(m->regs[PPC_R3], second);
+				CHECK_U64(guest_read(m, ATOMIC_OBJECT, 4), second + 1U);
+			}
+		}
+	}
+
+	fixture_close(&fx);
 }
 
 int
@@ -4313,7 +5385,7 @@ main(void)
 	test_text_pair_switch();
 	test_text_branch();
 	test_text_refused();
-	test_semantic_refusals();
+	test_p32_atomic_isel();
 
 	/* The meaning of the MIR, by running it. */
 	test_semantic_binary();
@@ -4334,6 +5406,10 @@ main(void)
 	test_semantic_call_widening();
 	test_semantic_vaarg();
 	test_semantic_aggregate();
+	test_semantic_atomic_update();
+	test_semantic_atomic_cmpxchg();
+	test_semantic_atomic_access();
+	test_semantic_atomic_programs();
 
 	/* No instruction reads more than two registers of a class, which is what the spill code of the allocator relies on. */
 	CHECK(most_uses_in_one_class <= 2);

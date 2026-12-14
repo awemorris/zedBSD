@@ -43,6 +43,74 @@
 #define EDID_TIMING_FLAGS		17U
 #define EDID_TIMING_INTERLACED		0x80U
 
+/*
+ * The EDID extension that carries a DisplayID section, and where the
+ * section sits in the 128-byte extension block.  Every offset is from the
+ * start of the extension block.
+ *
+ * The block starts with the extension tag; the DisplayID section starts at
+ * the next byte with a 4-byte header (version and revision, the number of
+ * payload bytes, the product use case, the extension count), then the
+ * payload's data blocks, then one checksum byte that makes the section sum
+ * to 0 modulo 256.  The block's last byte is the extension's own checksum,
+ * so the section's checksum byte is at offset 126 at the latest.
+ *
+ * Values referenced: VESA Enhanced EDID Standard, Release A, Revision 2
+ * (EDID 1.4), the extension block's tag, its count in the base block and
+ * its checksum position; VESA DisplayID Standard Version 1.3 and Version
+ * 2.0, the section's header, payload length and checksum.
+ */
+#define EDID_EXTENSION_COUNT_OFFSET	126U
+#define EDID_EXTENSION_DISPLAYID	0x70U
+#define DISPLAYID_SECTION_START		1U
+#define DISPLAYID_VERSION_OFFSET	1U
+#define DISPLAYID_PAYLOAD_SIZE_OFFSET	2U
+#define DISPLAYID_PAYLOAD_OFFSET	5U
+#define DISPLAYID_CHECKSUM_LIMIT	127U
+#define DISPLAYID_VERSION_SHIFT		4U
+#define DISPLAYID_VERSION_1		1U
+#define DISPLAYID_VERSION_2		2U
+
+/*
+ * The data block header, relative to the block's start: the tag, the
+ * revision, and the number of payload bytes that follow the header.
+ *
+ * Values referenced: VESA DisplayID Standard Version 1.3 and Version 2.0,
+ * the data block header.
+ */
+#define DISPLAYID_BLOCK_TAG		0U
+#define DISPLAYID_BLOCK_SIZE		2U
+#define DISPLAYID_BLOCK_HEADER_SIZE	3U
+
+/*
+ * The data blocks that list detailed timings: Type I of DisplayID 1.3 and
+ * Type VII of DisplayID 2.0.  Both hold a run of 20-byte timings.
+ *
+ * Values referenced: VESA DisplayID Standard Version 1.3 (Type I detailed
+ * timing data block tag) and Version 2.0 (Type VII detailed timing data
+ * block tag).
+ */
+#define DISPLAYID_TAG_TIMING_TYPE_I	0x03U
+#define DISPLAYID_TAG_TIMING_TYPE_VII	0x22U
+
+/*
+ * The fields of a 20-byte DisplayID detailed timing, relative to its start:
+ * the options byte (bit 7 marks the preferred timing, bit 4 marks interlace)
+ * and the horizontal and vertical active sizes, each a 16-bit little-endian
+ * number holding the size minus one.
+ *
+ * Values referenced: VESA DisplayID Standard Version 1.3 (Type I) and
+ * Version 2.0 (Type VII), the detailed timing's byte layout.
+ */
+#define DISPLAYID_TIMING_SIZE		20U
+#define DISPLAYID_TIMING_OPTIONS	3U
+#define DISPLAYID_TIMING_HACTIVE_LOW	4U
+#define DISPLAYID_TIMING_HACTIVE_HIGH	5U
+#define DISPLAYID_TIMING_VACTIVE_LOW	12U
+#define DISPLAYID_TIMING_VACTIVE_HIGH	13U
+#define DISPLAYID_TIMING_PREFERRED	0x80U
+#define DISPLAYID_TIMING_INTERLACED	0x10U
+
 /* The most handles one EDID protocol is looked for on. */
 #define VIDEO_EDID_HANDLES_MAX		256U
 
@@ -56,6 +124,20 @@ static const uint8_t edid_header[EDID_HEADER_SIZE] = {
 	0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00
 };
 
+/*
+ * The timing a search of DisplayID sections has settled on so far.
+ *
+ * A timing marked preferred is final once found; otherwise the first timing
+ * seen stands until a preferred one replaces it.  One instance lives on a
+ * caller's stack for one search.
+ */
+struct displayid_choice {
+	UINT32 width;
+	UINT32 height;
+	int have;
+	int preferred;
+};
+
 static int video_dimension(const char *text, size_t end, size_t *position, UINT32 *dimension);
 static int video_parse(const char *text, size_t length, UINT32 *width, UINT32 *height);
 static int video_layout_usable(const EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info, UINTN size);
@@ -64,6 +146,9 @@ static EFI_STATUS video_set(EFI_BOOT_SERVICES *boot, EFI_GRAPHICS_OUTPUT_PROTOCO
 static EFI_STATUS video_fit(EFI_BOOT_SERVICES *boot, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, UINT32 monitor_width, UINT32 monitor_height);
 static int video_edid_size(EFI_BOOT_SERVICES *boot, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, const EFI_GUID *guid, UINT32 *width, UINT32 *height);
 static EFI_HANDLE video_edid_handle(EFI_BOOT_SERVICES *boot, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, EFI_HANDLE *handles, UINTN count);
+static int video_edid_displayid_size(const uint8_t *edid, size_t size, UINT32 *width, UINT32 *height);
+static int video_displayid_section(const uint8_t *block, struct displayid_choice *choice);
+static int video_displayid_timings(const uint8_t *timings, size_t length, struct displayid_choice *choice);
 
 /*
  * Selects video=WIDTHxHEIGHT from an already assembled parameter record.
@@ -158,6 +243,9 @@ zbl_uefi_video_monitor_size(
  * checksum that makes its 128 bytes sum to 0 modulo 256.  The preferred
  * timing is the first detailed timing descriptor; an interlaced one gives
  * the size of a field, not of the frame a GOP mode has, and is refused.
+ * A base block whose first descriptor is not a timing (a panel that lists
+ * its timings only in a DisplayID extension) is read from those extensions
+ * instead; a damaged extension is ignored.
  *
  * Procedure referenced: VESA Enhanced EDID Standard, Release A, Revision 2
  * (EDID 1.4), the base block's checksum and the preferred timing mode.
@@ -197,12 +285,12 @@ zbl_edid_preferred_size(
 	if (edid[EDID_VERSION_OFFSET] != 1U)
 		return 0;
 
-	/* Refuses a first descriptor that is a display descriptor, not a timing. */
+	/* Reads the DisplayID extensions when the first descriptor is a display descriptor, not a timing. */
 	timing = edid + EDID_PREFERRED_OFFSET;
 	clock = (UINT32)timing[EDID_TIMING_CLOCK_LOW] |
 		((UINT32)timing[EDID_TIMING_CLOCK_HIGH] << 8);
 	if (clock == 0U)
-		return 0;
+		return video_edid_displayid_size(edid, size, width, height);
 
 	/* Refuses an interlaced timing, whose vertical size is a field's. */
 	if ((timing[EDID_TIMING_FLAGS] & EDID_TIMING_INTERLACED) != 0U)
@@ -221,6 +309,188 @@ zbl_edid_preferred_size(
 	/* Succeeded: the size of the preferred timing's active area. */
 	*width = horizontal;
 	*height = vertical;
+	return 1;
+}
+
+/*
+ * Reads the size of the preferred timing from an EDID's DisplayID extensions.
+ *
+ * Every extension block the data holds is looked at, as many as the base
+ * block announces.  A timing marked preferred wins over an unmarked one; with
+ * no mark the first timing found is taken.  Returns 0 when there is none.
+ */
+static int
+video_edid_displayid_size(
+	const uint8_t *edid,
+	size_t size,
+	UINT32 *width,
+	UINT32 *height)
+{
+	struct displayid_choice choice;
+	size_t announced;
+	size_t held;
+	size_t count;
+	size_t index;
+
+	/* Counts the extensions the base block announces and the data holds. */
+	announced = edid[EDID_EXTENSION_COUNT_OFFSET];
+	held = (size / EDID_BLOCK_SIZE) - 1U;
+	count = announced;
+	if (held < count)
+		count = held;
+
+	/* Starts with no timing chosen. */
+	choice.width = 0U;
+	choice.height = 0U;
+	choice.have = 0;
+	choice.preferred = 0;
+
+	/* Offers each extension block's DisplayID section; a damaged one adds nothing. */
+	for (index = 1; index <= count; index++)
+		(void)video_displayid_section(edid + (index * EDID_BLOCK_SIZE), &choice);
+
+	/* Refuses extensions that held no usable timing. */
+	if (!choice.have)
+		return 0;
+
+	/* Succeeded: the size of the chosen timing. */
+	*width = choice.width;
+	*height = choice.height;
+	return 1;
+}
+
+/*
+ * Offers the detailed timings of one extension block's DisplayID section to
+ * a choice.
+ *
+ * The block must carry the DisplayID extension tag and a section whose
+ * length fits the block and whose bytes sum to 0 modulo 256.  Version 1
+ * sections are read for Type I timing blocks and version 2 sections for
+ * Type VII ones; other data blocks are skipped by their length.  A data
+ * block that overruns the section or a timing block that is not a whole
+ * number of timings makes the section damaged, and none of its timings is
+ * offered.  Returns 1 when the section was read, 0 when it was refused.
+ *
+ * Procedure referenced: VESA DisplayID Standard Version 1.3 and Version 2.0,
+ * the section's checksum and the walk through its data blocks by length.
+ */
+static int
+video_displayid_section(
+	const uint8_t *block,
+	struct displayid_choice *choice)
+{
+	struct displayid_choice local;
+	size_t payload;
+	size_t checksum_offset;
+	size_t offset;
+	size_t length;
+	unsigned sum;
+	unsigned version;
+	unsigned wanted;
+	size_t index;
+
+	/* Refuses an extension that is not a DisplayID one. */
+	if (block[0] != EDID_EXTENSION_DISPLAYID)
+		return 0;
+
+	/* Takes the section's major version to know which timing block to read. */
+	version = (unsigned)block[DISPLAYID_VERSION_OFFSET] >> DISPLAYID_VERSION_SHIFT;
+	if (version == DISPLAYID_VERSION_1)
+		wanted = DISPLAYID_TAG_TIMING_TYPE_I;
+	else if (version == DISPLAYID_VERSION_2)
+		wanted = DISPLAYID_TAG_TIMING_TYPE_VII;
+	else
+		return 0;
+
+	/* Refuses a section that runs into the extension's own checksum byte. */
+	payload = block[DISPLAYID_PAYLOAD_SIZE_OFFSET];
+	checksum_offset = DISPLAYID_PAYLOAD_OFFSET + payload;
+	if (checksum_offset >= DISPLAYID_CHECKSUM_LIMIT)
+		return 0;
+
+	/* Refuses a section whose bytes, checksum included, do not sum to 0 modulo 256. */
+	sum = 0;
+	for (index = DISPLAYID_SECTION_START; index <= checksum_offset; index++)
+		sum += block[index];
+	if ((sum & 0xffU) != 0U)
+		return 0;
+
+	/* Walks the data blocks, each a header and its payload bytes. */
+	local = *choice;
+	offset = DISPLAYID_PAYLOAD_OFFSET;
+	while (offset + DISPLAYID_BLOCK_HEADER_SIZE <= checksum_offset) {
+		length = block[offset + DISPLAYID_BLOCK_SIZE];
+
+		/* Refuses a data block that overruns the section. */
+		if (offset + DISPLAYID_BLOCK_HEADER_SIZE + length > checksum_offset)
+			return 0;
+
+		/* Reads the timings of the block kind this version lists them in. */
+		if (block[offset + DISPLAYID_BLOCK_TAG] == wanted) {
+			if (!video_displayid_timings(block + offset + DISPLAYID_BLOCK_HEADER_SIZE, length, &local))
+				return 0;
+		}
+
+		/* Moves on to the next data block. */
+		offset += DISPLAYID_BLOCK_HEADER_SIZE + length;
+	}
+
+	/* Succeeded: the section was whole, so its timings are kept. */
+	*choice = local;
+	return 1;
+}
+
+/*
+ * Offers the timings of one DisplayID timing data block's payload to a
+ * choice.
+ *
+ * The payload is a run of 20-byte detailed timings.  An interlaced timing
+ * (a field's size, not a GOP mode's) is passed over.  Returns 0 for a
+ * payload that is not a whole number of timings.
+ */
+static int
+video_displayid_timings(
+	const uint8_t *timings,
+	size_t length,
+	struct displayid_choice *choice)
+{
+	const uint8_t *timing;
+	UINT32 horizontal;
+	UINT32 vertical;
+	size_t offset;
+	int preferred;
+
+	/* Refuses a payload that is not a whole number of timings. */
+	if ((length % DISPLAYID_TIMING_SIZE) != 0U)
+		return 0;
+
+	/* Goes through the timings in the order the panel lists them. */
+	for (offset = 0; offset < length; offset += DISPLAYID_TIMING_SIZE) {
+		timing = timings + offset;
+
+		/* Passes over an interlaced timing. */
+		if ((timing[DISPLAYID_TIMING_OPTIONS] & DISPLAYID_TIMING_INTERLACED) != 0U)
+			continue;
+
+		/* Reads the 16-bit active sizes, which store the size minus one. */
+		horizontal = ((UINT32)timing[DISPLAYID_TIMING_HACTIVE_LOW] |
+			      ((UINT32)timing[DISPLAYID_TIMING_HACTIVE_HIGH] << 8)) + 1U;
+		vertical = ((UINT32)timing[DISPLAYID_TIMING_VACTIVE_LOW] |
+			    ((UINT32)timing[DISPLAYID_TIMING_VACTIVE_HIGH] << 8)) + 1U;
+
+		/* Keeps the first timing, which only one marked preferred replaces. */
+		preferred = (timing[DISPLAYID_TIMING_OPTIONS] & DISPLAYID_TIMING_PREFERRED) != 0U;
+		if (choice->have && (choice->preferred || !preferred))
+			continue;
+
+		/* Remembers the size and whether the panel marked it preferred. */
+		choice->width = horizontal;
+		choice->height = vertical;
+		choice->have = 1;
+		choice->preferred = preferred;
+	}
+
+	/* Succeeded: the payload was whole. */
 	return 1;
 }
 

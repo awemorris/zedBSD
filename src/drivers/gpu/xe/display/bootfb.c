@@ -73,9 +73,8 @@
 #include <uapi/errno.h>
 #include <stddef.h>
 
-/* The panel's display and its generation; the panel stays, so its topology never changes. */
+/* The panel's display; the panel stays, and its generation moves on when the extent frames are shown at changes. */
 #define XE_BOOTFB_DISPLAY_ID		1U
-#define XE_BOOTFB_GENERATION		1U
 
 /* The largest frame the display accepts from a session (64 MiB, as i915's). */
 #define XE_BOOTFB_MAX_FRAME_BYTES	(64ULL << 20)
@@ -124,6 +123,20 @@ struct xe_bootfb {
 	uint32_t width;
 	uint32_t height;
 	uint32_t refresh_millihz;
+
+	/*
+	 * The display's generation (from 1) and the extent last reported
+	 * with it.  A change of the extent frames are shown at (the native
+	 * display's flips failed) moves the generation on, so the sessions
+	 * that queried before query again.  Changed under the lease mutex.
+	 */
+	uint64_t generation;
+	uint32_t reported_width;
+	uint32_t reported_height;
+
+	/* The panel's physical size in millimetres (its EDID's), or 0 where it is not known. */
+	uint32_t panel_width_mm;
+	uint32_t panel_height_mm;
 
 	/* Serializes the claim, the presentation, the release, a session's close and the refresh clock. */
 	struct mutex lock;
@@ -216,6 +229,10 @@ static int xe_bootfb_view(struct xe_bootfb *bootfb);
 static void xe_bootfb_copy(struct xe_bootfb *bootfb, const struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t copy_width, uint32_t copy_height);
 static void xe_bootfb_clear(struct xe_bootfb *bootfb);
 static void xe_bootfb_time(struct xe_bootfb *bootfb, uint64_t ticks, uint32_t width, uint32_t height);
+static void xe_bootfb_extent(const struct xe_device *device, const struct xe_bootfb *bootfb, uint32_t *width, uint32_t *height);
+static void xe_bootfb_sync(struct xe_device *device, struct xe_bootfb *bootfb);
+static void xe_bootfb_read_size(struct xe_device *device, struct xe_bootfb *bootfb, unsigned pipe);
+static uint64_t xe_bootfb_generation(struct xe_bootfb *bootfb);
 static void xe_bootfb_end_lease(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_lease_value(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_clock_locked(struct xe_bootfb *bootfb);
@@ -322,6 +339,14 @@ drv_xe_bootfb_init(
 	error = drv_xe_native_init(device, &layout);
 	if (error == 0)
 		bootfb->refresh_millihz = drv_xe_native_refresh_millihz(device);
+
+	/* The first generation, with the extent the display reports. */
+	bootfb->generation = 1U;
+	xe_bootfb_extent(device, bootfb, &bootfb->reported_width, &bootfb->reported_height);
+
+	/* The panel's physical size from its EDID, where the display is driven natively. */
+	if (error == 0 && memory->plane_count >= 1U)
+		xe_bootfb_read_size(device, bootfb, memory->planes[0].pipe);
 
 	/* The panel's light, where the display version's registers are known: a backlight device and the display's power. */
 	if (device->display != NULL && device->display->native != 0U && memory->plane_count >= 1U)
@@ -633,6 +658,9 @@ xe_bootfb_query(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	struct drv_pci_address address;
+	uint64_t generation;
+	uint32_t width;
+	uint32_t height;
 	int active;
 	int native;
 	int cursor;
@@ -643,6 +671,9 @@ xe_bootfb_query(
 
 	device = opaque;
 	bootfb = device->bootfb;
+
+	/* A change of the extent frames are shown at is told first. */
+	xe_bootfb_sync(device, bootfb);
 
 	/* The panel and the external outputs. */
 	request->count = 1U + drv_xe_outputs_count(device);
@@ -655,16 +686,17 @@ xe_bootfb_query(
 	if (request->index != 0U)
 		return drv_xe_outputs_query(device, request->index - 1U, request);
 
-	/* Samples whether a lease has frames on the screen. */
+	/* Samples whether a lease has frames on the screen, and the generation. */
 	mutex_lock(&bootfb->lock);
 
 	active = bootfb->active;
+	generation = bootfb->generation;
 
 	mutex_unlock(&bootfb->lock);
 
 	/* The display and its state: active while a lease has frames on it. */
 	request->display_id = XE_BOOTFB_DISPLAY_ID;
-	request->generation = XE_BOOTFB_GENERATION;
+	request->generation = generation;
 	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER;
 	native = drv_xe_native_ready(device);
 	if (!native)
@@ -686,18 +718,19 @@ xe_bootfb_query(
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	request->max_frame_bytes = XE_BOOTFB_MAX_FRAME_BYTES;
 
-	/* The firmware's extent is current, preferred and the largest. */
-	request->current_width = bootfb->width;
-	request->current_height = bootfb->height;
-	request->preferred_width = bootfb->width;
-	request->preferred_height = bootfb->height;
-	request->max_width = bootfb->width;
-	request->max_height = bootfb->height;
+	/* The extent frames are shown at (the panel's own, or the firmware's) is current, preferred and the largest. */
+	xe_bootfb_extent(device, bootfb, &width, &height);
+	request->current_width = width;
+	request->current_height = height;
+	request->preferred_width = width;
+	request->preferred_height = height;
+	request->max_width = width;
+	request->max_height = height;
 	request->refresh_millihz = bootfb->refresh_millihz;
 
-	/* The firmware does not tell the panel's physical size. */
-	request->physical_width_mm = 0U;
-	request->physical_height_mm = 0U;
+	/* The panel's physical size from its EDID; 0 where it is not known. */
+	request->physical_width_mm = bootfb->panel_width_mm;
+	request->physical_height_mm = bootfb->panel_height_mm;
 
 	/*
 	 * The output's key: the built-in panel on the first port, the eDP
@@ -718,7 +751,7 @@ xe_bootfb_query(
 
 /*
  * Enumerates or checks a mode of the node's display (the display mode
- * operation): the firmware's extent alone is listed, and it or any
+ * operation): the extent frames are shown at alone is listed, and it or any
  * smaller extent passes at the display's refresh (a smaller frame is shown
  * unscaled in the top-left).
  */
@@ -730,6 +763,8 @@ xe_bootfb_mode(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	uint32_t width;
+	uint32_t height;
 	int refused;
 
 	UNUSED_PARAMETER(private_session);
@@ -741,11 +776,17 @@ xe_bootfb_mode(
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
 		return drv_xe_outputs_mode(device, request);
 
-	/* Only the panel's one generation exists. */
-	if (request->generation != XE_BOOTFB_GENERATION)
+	/* A change of the extent frames are shown at is told first. */
+	xe_bootfb_sync(device, bootfb);
+
+	/* Only the panel's current generation is served. */
+	if (request->generation != xe_bootfb_generation(bootfb))
 		return ESTALE;
 
-	/* Enumeration: the firmware's mode alone. */
+	/* The extent frames are shown at: the one mode, and the largest. */
+	xe_bootfb_extent(device, bootfb, &width, &height);
+
+	/* Enumeration: that mode alone. */
 	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
 		request->count = 1U;
 
@@ -755,9 +796,9 @@ xe_bootfb_mode(
 		if (request->index != 0U)
 			return EINVAL;
 
-		/* The firmware's extent at the display's refresh. */
-		request->width = bootfb->width;
-		request->height = bootfb->height;
+		/* That extent at the display's refresh. */
+		request->width = width;
+		request->height = height;
 		request->refresh_millihz = bootfb->refresh_millihz;
 		return 0;
 	}
@@ -767,8 +808,8 @@ xe_bootfb_mode(
 	if (request->width == 0U || request->height == 0U) {
 		/* An empty extent shows nothing. */
 		refused = 1;
-	} else if (request->width > bootfb->width || request->height > bootfb->height) {
-		/* The framebuffer has no room for a larger one. */
+	} else if (request->width > width || request->height > height) {
+		/* The display has no room for a larger one. */
 		refused = 1;
 	} else if (request->refresh_millihz != 0U && request->refresh_millihz != bootfb->refresh_millihz) {
 		/* The display has one refresh. */
@@ -781,8 +822,8 @@ xe_bootfb_mode(
 		    request->width,
 		    request->height,
 		    request->refresh_millihz,
-		    bootfb->width,
-		    bootfb->height,
+		    width,
+		    height,
 		    bootfb->refresh_millihz);
 		return EINVAL;
 	}
@@ -826,8 +867,8 @@ xe_bootfb_claim(
 		return drv_xe_outputs_claim(device, private_session, request, xe_bootfb_lease_value(bootfb));
 	}
 
-	/* Only plane 0 of the panel's one generation exists. */
-	if (request->generation != XE_BOOTFB_GENERATION)
+	/* Only plane 0 of the panel's current generation exists. */
+	if (request->generation != xe_bootfb_generation(bootfb))
 		return ESTALE;
 	if (request->plane_index != 0U)
 		return EINVAL;
@@ -939,6 +980,9 @@ xe_bootfb_present(
 	if (external)
 		return drv_xe_outputs_present(device, private_session, frame, request);
 
+	/* A change of the extent frames are shown at is told first. */
+	xe_bootfb_sync(device, bootfb);
+
 	/* Where the frame lies: linear rows as presented, or the Tile4 image its export recorded. */
 	error = drv_xe_frame_layout(frame, request, &layout);
 	if (error != 0)
@@ -953,8 +997,8 @@ xe_bootfb_present(
 		return EINVAL;
 	}
 
-	/* Only the one generation of the display exists. */
-	if (request->generation != XE_BOOTFB_GENERATION) {
+	/* Only the current generation of the display is served. */
+	if (request->generation != bootfb->generation) {
 		mutex_unlock(&bootfb->lock);
 		return ESTALE;
 	}
@@ -1054,10 +1098,10 @@ xe_bootfb_wait(
 			bootfb->present_tick = latched;
 	}
 
-	/* The newest sequence, the tick it completed at, and the one generation. */
+	/* The newest sequence, the tick it completed at, and the generation. */
 	request->completed_sequence = bootfb->sequence;
 	request->present_time_ns = kern_ticks_to_ns(bootfb->present_tick);
-	request->generation = XE_BOOTFB_GENERATION;
+	request->generation = bootfb->generation;
 
 	mutex_unlock(&bootfb->lock);
 
@@ -1109,8 +1153,8 @@ xe_bootfb_power(
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
 		return drv_xe_outputs_power(device, private_session, request);
 
-	/* Only the panel's one generation exists. */
-	if (request->generation != XE_BOOTFB_GENERATION)
+	/* Only the panel's current generation exists. */
+	if (request->generation != xe_bootfb_generation(bootfb))
 		return ESTALE;
 
 	/* The lease, then the light, under the lease mutex. */
@@ -1250,8 +1294,8 @@ xe_bootfb_cursor_lease(
 	if (bootfb->owner == NULL || bootfb->owner != private_session || bootfb->lease != lease)
 		return EBUSY;
 
-	/* Only the one generation of the display exists. */
-	if (generation != XE_BOOTFB_GENERATION)
+	/* Only the current generation of the display is served. */
+	if (generation != bootfb->generation)
 		return ESTALE;
 
 	/* Succeeded: the session holds the lease. */
@@ -1283,6 +1327,9 @@ xe_bootfb_cursor_set(
 	external = drv_xe_outputs_holds(device, private_session, request->lease);
 	if (external)
 		return EOPNOTSUPP;
+
+	/* A change of the extent frames are shown at is told first. */
+	xe_bootfb_sync(device, bootfb);
 
 	/* The lease, then the image, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
@@ -1325,6 +1372,9 @@ xe_bootfb_cursor_move(
 	if (external)
 		return EOPNOTSUPP;
 
+	/* A change of the extent frames are shown at is told first. */
+	xe_bootfb_sync(device, bootfb);
+
 	/* The lease, then the place, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
 
@@ -1364,6 +1414,9 @@ xe_bootfb_cursor_hide(
 	external = drv_xe_outputs_holds(device, private_session, request->lease);
 	if (external)
 		return EOPNOTSUPP;
+
+	/* A change of the extent frames are shown at is told first. */
+	xe_bootfb_sync(device, bootfb);
 
 	/* The lease, then the hide, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
@@ -1413,18 +1466,20 @@ xe_bootfb_constraints(
 	struct gpu_scanout_constraints *request)
 {
 	struct xe_device *device;
+	struct xe_bootfb *bootfb;
 	int native;
 
 	UNUSED_PARAMETER(private_session);
 
 	device = opaque;
+	bootfb = device->bootfb;
 
 	/* Another display is an external output's. */
 	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
 		return drv_xe_outputs_constraints(device, request);
 
-	/* Only the panel's one generation exists. */
-	if (request->generation != XE_BOOTFB_GENERATION)
+	/* Only the panel's current generation exists. */
+	if (request->generation != xe_bootfb_generation(bootfb))
 		return ESTALE;
 
 	/* A shared blob and a copied frame are both taken, by the CPU or the flipped plane. */
@@ -1556,6 +1611,114 @@ xe_bootfb_clear(
 		for (column = 0U; column < bootfb->layout.width; column++)
 			destination[column] = 0U;
 	}
+}
+
+/*
+ * Reports the extent frames are shown at: the native display's (the
+ * panel's own, or the firmware's) while it flips, else the framebuffer's.
+ */
+static void
+xe_bootfb_extent(
+	const struct xe_device *device,
+	const struct xe_bootfb *bootfb,
+	uint32_t *width,
+	uint32_t *height)
+{
+	/* The native display's, which is 0 by 0 without it or after its flips failed. */
+	drv_xe_native_extent(device, width, height);
+	if (*width != 0U && *height != 0U)
+		return;
+
+	/* Succeeded: the framebuffer's. */
+	*width = bootfb->width;
+	*height = bootfb->height;
+}
+
+/*
+ * Reads the panel's physical size from its EDID and logs it; where it is
+ * not known the size stays 0 and the reason is logged.
+ */
+static void
+xe_bootfb_read_size(
+	struct xe_device *device,
+	struct xe_bootfb *bootfb,
+	unsigned pipe)
+{
+	uint32_t width_mm;
+	uint32_t height_mm;
+	int error;
+
+	/* The EDID over the panel's AUX channel. */
+	error = drv_xe_panel_size_mm(device, pipe, &width_mm, &height_mm);
+	if (error != 0) {
+		kern_logf("xe: bootfb: the panel's size is unknown (%d)\n", error);
+		return;
+	}
+
+	/* Succeeded: the size is reported with the display. */
+	bootfb->panel_width_mm = width_mm;
+	bootfb->panel_height_mm = height_mm;
+	kern_logf("xe: bootfb: the panel is %ux%u mm (the EDID)\n", (unsigned)width_mm, (unsigned)height_mm);
+}
+
+/*
+ * Moves the display's generation on when the extent frames are shown at
+ * is not the one reported with the current generation (the native
+ * display's flips failed), and tells the outputs, so the sessions that
+ * queried before see the display changed.  Called without the lease
+ * mutex.
+ */
+static void
+xe_bootfb_sync(
+	struct xe_device *device,
+	struct xe_bootfb *bootfb)
+{
+	uint32_t width;
+	uint32_t height;
+	int changed;
+
+	/* The extent frames are shown at now. */
+	xe_bootfb_extent(device, bootfb, &width, &height);
+
+	/* Compares it with the reported one, and takes it as the reported one, under the lease mutex. */
+	changed = 0;
+
+	mutex_lock(&bootfb->lock);
+
+	if (width != bootfb->reported_width)
+		changed = 1;
+	if (height != bootfb->reported_height)
+		changed = 1;
+	if (changed) {
+		bootfb->reported_width = width;
+		bootfb->reported_height = height;
+		bootfb->generation++;
+	}
+
+	mutex_unlock(&bootfb->lock);
+
+	/* The outputs hear of it without the lease mutex held. */
+	if (changed)
+		drv_xe_outputs_panel_changed(device);
+}
+
+/*
+ * Reports the display's current generation, read under the lease mutex.
+ */
+static uint64_t
+xe_bootfb_generation(
+	struct xe_bootfb *bootfb)
+{
+	uint64_t generation;
+
+	mutex_lock(&bootfb->lock);
+
+	generation = bootfb->generation;
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Succeeded: the generation. */
+	return generation;
 }
 
 /*
