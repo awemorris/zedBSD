@@ -31,6 +31,9 @@
 #include "lib/zc_elf.h"
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
+#include "ir/ir.h"
+#include "cg/cg.h"
+#include "as/as.h"
 #include "ld/ld.h"
 
 /* The most bytes of an output file or a diagnostic these tests keep. */
@@ -1233,6 +1236,185 @@ test_sequences_refused(void)
 	free_object(&test);
 }
 
+/*
+ * Compiles IR text to an object of the 32-bit target: the instruction selection makes assembly text, and the
+ * assembler makes the object.
+ */
+static void
+compile_ir_object(
+	const char *ir_text,
+	struct zc_obj *object)
+{
+	struct ir_module module;
+	struct zc_diag diag;
+	struct zc_buf assembly;
+	int status;
+
+	/* Reads the module. */
+	zc_diag_init(&diag, "test_ld_p32", NULL);
+	ir_module_init(&module, &zc_target_ppc32, &diag);
+	status = ir_parse(ir_text, strlen(ir_text), "case.ir", &module);
+	CHECK_I64(status, 0);
+
+	/* Compiles it to assembly text and assembles that. */
+	zc_buf_init(&assembly);
+	zc_obj_init(object, &zc_target_ppc32);
+	if (status == 0) {
+		status = cg_compile(&module, 0, &assembly, &diag);
+		CHECK_I64(status, 0);
+	}
+
+	if (status == 0) {
+		status = as_assemble("case.s", (const char *)assembly.data, assembly.length, &zc_target_ppc32, object, &diag);
+		CHECK_I64(status, 0);
+	}
+
+	zc_buf_free(&assembly);
+	ir_module_free(&module);
+}
+
+/*
+ * Links one or two objects as a static executable: the linker's status, with the output read into facts and the
+ * diagnostics into text.  second may be NULL.
+ */
+static int
+link_two_objects(
+	struct zc_obj *first,
+	struct zc_obj *second,
+	struct output_facts *facts,
+	char *text,
+	size_t text_size)
+{
+	struct lk_options options;
+	struct lk_input inputs[2];
+	struct zc_diag diag;
+	FILE *log;
+	char output[256];
+	size_t count;
+	int status;
+
+	/* The real relocation part of the target, the executable kind. */
+	lk_options_init(&options, &zc_target_ppc32);
+	options.kind = LK_OUTPUT_EXEC;
+	file_path(output, sizeof(output), "isel-out");
+	options.output = output;
+	memset(inputs, 0, sizeof(inputs));
+	inputs[0].object = first;
+	inputs[0].name = "first.o";
+	count = 1;
+	if (second != NULL) {
+		inputs[1].object = second;
+		inputs[1].name = "second.o";
+		count = 2;
+	}
+
+	/* The link, with its diagnostics kept. */
+	log = tmpfile();
+	CHECK(log != NULL);
+	zc_diag_init(&diag, "test_ld_p32", log);
+	status = lk_link(&options, inputs, count, &diag);
+	diag_text(log, text, text_size);
+	fclose(log);
+
+	/* The output, when there is one. */
+	facts->length = read_file(output, facts->bytes);
+	if (facts->length != 0)
+		read_facts(facts);
+
+	remove(output);
+	return status;
+}
+
+/*
+ * The thread-local access the instruction selection makes, linked as a static executable: the two halves of the
+ * offset from the thread pointer r2, for a variable this object defines and for one another object defines.
+ *
+ * A 0xf000-byte pad comes before the variable, so the variable is 0xf000 into the template and its offset from the
+ * thread pointer is 0xf000 - 0x7000 = 0x8000 (the bias of this system's thread pointer); the function adds 8, so the
+ * value is 0x8008, whose high half is 1 (adjusted for the sign of the low half) and whose low half is 0x8008.  The
+ * words are addis rd, r2, 1 and addi rd, rd, 0x8008.
+ */
+static void
+test_isel_static_link(void)
+{
+	static const char pad_and_variable[] =
+		"object $pad size 61440 align 16 global tls zero\n"
+		"object $t size 16 align 16 global tls zero\n";
+	static const char function_local[] =
+		"func $_start global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = globaladdr $t+8\n"
+		"  ret v1\n"
+		"}\n";
+	static const char function_external[] =
+		"declare object $t tls\n"
+		"func $_start global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = globaladdr $t+8\n"
+		"  ret v1\n"
+		"}\n";
+	struct zc_obj first;
+	struct zc_obj second;
+	struct output_facts *facts;
+	const unsigned char *code;
+	char ir_text[1024];
+	char text[1024];
+	uint32_t words[32];
+	uint32_t index;
+	uint32_t matches;
+	uint32_t destination;
+	uint64_t offset;
+	unsigned external;
+	int status;
+
+	/* The offset of the variable from the thread pointer plus the addend, and its halves, worked from the definitions. */
+	offset = 0xf000U - 0x7000U + 8U;
+	CHECK_U64(ha16(offset), 1);
+	CHECK_U64(lo16(offset), 0x8008U);
+
+	/* The variable is in the same object, then in another. */
+	for (external = 0;
+	     external < 2;
+	     external++) {
+		if (external) {
+			compile_ir_object(function_external, &first);
+			compile_ir_object(pad_and_variable, &second);
+		} else {
+			strcpy(ir_text, pad_and_variable);
+			strcat(ir_text, function_local);
+			compile_ir_object(ir_text, &first);
+		}
+
+		/* The link is clean and makes a file with the code at the start of the text. */
+		facts = zc_xmalloc(sizeof(*facts));
+		status = link_two_objects(&first, external ? &second : NULL, facts, text, sizeof(text));
+		CHECK_I64(status, 0);
+		CHECK_STR(text, "");
+		CHECK(facts->length > TEXT_OFFSET + 64U);
+		CHECK_U64(facts->text_address, TEXT_ADDRESS);
+		code = facts->bytes + TEXT_OFFSET;
+		for (index = 0; index < 32U; index++)
+			words[index] = get32(code + 4U * index);
+
+		/* Finds the high half added to r2, and checks the low half after it. */
+		matches = 0;
+		for (index = 0; index + 2U <= 32U; index++) {
+			if ((words[index] & 0xfc1fffffUL) != (0x3c000000UL | (2UL << 16) | ha16(offset)))
+				continue;
+
+			matches++;
+			destination = (words[index] >> 21) & 31U;
+			CHECK_U64(words[index + 1], 0x38000000UL | ((uint32_t)destination << 21) | ((uint32_t)destination << 16) | lo16(offset));
+		}
+
+		CHECK_U64(matches, 1);
+		free(facts);
+		zc_obj_free(&first);
+		if (external)
+			zc_obj_free(&second);
+	}
+}
+
 int
 main(void)
 {
@@ -1251,6 +1433,7 @@ main(void)
 	test_initial_exec_forms();
 	test_neighbour_call();
 	test_sequences_refused();
+	test_isel_static_link();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ld_p32");
