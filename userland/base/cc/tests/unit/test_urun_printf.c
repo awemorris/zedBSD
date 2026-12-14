@@ -29,6 +29,7 @@
 
 /* The names of urun.c's functions and of its two operating system calls, as this test wants them. */
 #define URUN_NAME(name) urun_##name
+#define URUN_ATOMIC_NAME(name) urun_##name
 #define URUN_WRITE test_write
 #define URUN_EXIT test_exit
 #define URUN_TLS_SOURCE(address) (test_template)

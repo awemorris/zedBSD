@@ -40,6 +40,19 @@
 #define URUN_NAME(name) name
 #endif
 
+/*
+ * How an atomic function is named: the plain name for the compiler tools' own cc, which calls these functions by their plain
+ * names.  A compiler that knows these names as builtins of other types (gcc and clang) is given a prefixed name, since a
+ * definition of a builtin's name with another type is refused; the host's unit test defines the macro itself.
+ */
+#ifndef URUN_ATOMIC_NAME
+#if defined(__GNUC__) || defined(__clang__)
+#define URUN_ATOMIC_NAME(name) urun_##name
+#else
+#define URUN_ATOMIC_NAME(name) name
+#endif
+#endif
+
 /* The function that writes a byte range to a descriptor, and the function that ends the process. */
 #ifndef URUN_WRITE
 #define URUN_WRITE __urun_write
@@ -412,7 +425,7 @@ urun_pair_sub(
  * Reads an 8-byte atomic object.  The memory order is not looked at: the program has one thread.
  */
 struct urun_pair
-URUN_NAME(__atomic_load_8)(
+URUN_ATOMIC_NAME(__atomic_load_8)(
 	const struct urun_pair *object,
 	int order)
 {
@@ -425,7 +438,7 @@ URUN_NAME(__atomic_load_8)(
  * Writes an 8-byte atomic object.
  */
 void
-URUN_NAME(__atomic_store_8)(
+URUN_ATOMIC_NAME(__atomic_store_8)(
 	struct urun_pair *object,
 	struct urun_pair value,
 	int order)
@@ -440,7 +453,7 @@ URUN_NAME(__atomic_store_8)(
  * Writes an 8-byte atomic object and returns the value it held.
  */
 struct urun_pair
-URUN_NAME(__atomic_exchange_8)(
+URUN_ATOMIC_NAME(__atomic_exchange_8)(
 	struct urun_pair *object,
 	struct urun_pair value,
 	int order)
@@ -462,7 +475,7 @@ URUN_NAME(__atomic_exchange_8)(
  * Returns 1 for an exchange that was done and 0 for one that was not.
  */
 unsigned char
-URUN_NAME(__atomic_compare_exchange_8)(
+URUN_ATOMIC_NAME(__atomic_compare_exchange_8)(
 	struct urun_pair *object,
 	struct urun_pair *expected,
 	struct urun_pair desired,
@@ -491,7 +504,7 @@ URUN_NAME(__atomic_compare_exchange_8)(
  * Adds a value to an 8-byte atomic object and returns the value it held.
  */
 struct urun_pair
-URUN_NAME(__atomic_fetch_add_8)(
+URUN_ATOMIC_NAME(__atomic_fetch_add_8)(
 	struct urun_pair *object,
 	struct urun_pair value,
 	int order)
@@ -512,7 +525,7 @@ URUN_NAME(__atomic_fetch_add_8)(
  * Subtracts a value from an 8-byte atomic object and returns the value it held.
  */
 struct urun_pair
-URUN_NAME(__atomic_fetch_sub_8)(
+URUN_ATOMIC_NAME(__atomic_fetch_sub_8)(
 	struct urun_pair *object,
 	struct urun_pair value,
 	int order)
@@ -533,7 +546,7 @@ URUN_NAME(__atomic_fetch_sub_8)(
  * Ands a value into an 8-byte atomic object and returns the value it held.
  */
 struct urun_pair
-URUN_NAME(__atomic_fetch_and_8)(
+URUN_ATOMIC_NAME(__atomic_fetch_and_8)(
 	struct urun_pair *object,
 	struct urun_pair value,
 	int order)
@@ -552,7 +565,7 @@ URUN_NAME(__atomic_fetch_and_8)(
  * Ors a value into an 8-byte atomic object and returns the value it held.
  */
 struct urun_pair
-URUN_NAME(__atomic_fetch_or_8)(
+URUN_ATOMIC_NAME(__atomic_fetch_or_8)(
 	struct urun_pair *object,
 	struct urun_pair value,
 	int order)
@@ -571,7 +584,7 @@ URUN_NAME(__atomic_fetch_or_8)(
  * Exclusive-ors a value into an 8-byte atomic object and returns the value it held.
  */
 struct urun_pair
-URUN_NAME(__atomic_fetch_xor_8)(
+URUN_ATOMIC_NAME(__atomic_fetch_xor_8)(
 	struct urun_pair *object,
 	struct urun_pair value,
 	int order)
