@@ -729,8 +729,8 @@ su_base_upgrade(
 /*
  * Does what comes after the root file system was put in place, and ends the
  * upgrade: removes the old copies of the files the release moved (when prune
- * is set), upgrades the packages (when packages is set), and tells how it
- * ended.  placed says that the kernel or the root file system was put in
+ * is set), makes the directories the system must have (always), upgrades the
+ * packages (when packages is set), and tells how it ended.  placed says that the kernel or the root file system was put in
  * place, failed that a step after that failed.  Returns the upgrade's exit
  * status: 0; 1 when nothing was put in place and the packages failed; 3 when
  * something was put in place and a step failed.
@@ -747,6 +747,7 @@ su_base_after(
 	unsigned defaulted;
 	unsigned upgraded;
 	int packages_failed;
+	int root_fd;
 	int status;
 
 	/* Removes the old copies of the files that moved, using the lists that came with the release. */
@@ -773,6 +774,17 @@ su_base_after(
 		memset(&options, 0, sizeof(options));
 		options.root = su_prune_root();
 		(void)su_prune_obsolete(&options);
+	}
+
+	/* Makes the directories the system must have; this runs in the new sysinst whichever one put the root file system in place. */
+	root_fd = open(su_root(), O_RDONLY | O_DIRECTORY);
+	if (root_fd < 0) {
+		fprintf(stderr, "sysinst: %s: %s\n", su_root(), strerror(errno));
+		printf("WARN the directories the system needs were not all made\n");
+	} else {
+		if (su_required_dirs_make(root_fd) != 0)
+			printf("WARN the directories the system needs were not all made\n");
+		close(root_fd);
 	}
 
 	/* Upgrades the packages; a failure is told, and the upgrade goes on to its end. */
@@ -1281,7 +1293,6 @@ base_unpacked_entry(
 	enum su_path_class path_class;
 	struct stat status;
 	char source[512];
-	uint32_t mode;
 	int error;
 
 	(void)bytes;
@@ -1292,15 +1303,6 @@ base_unpacked_entry(
 		path++;
 	if (path[0] == '\0')
 		return 0;
-
-	/* A directory the system must have is made when it is missing, and given its mode. */
-	mode = su_required_directory_mode(path);
-	if (mode != 0U && kind == UNPACK_DIRECTORY) {
-		error = base_push_op(stage, SU_OP_MKDIR, NULL, path, 0755U);
-		if (error != 0)
-			return error;
-		return base_push_op(stage, SU_OP_CHMOD, NULL, path, mode);
-	}
 
 	/* A path that is the system's own to keep is left as it is. */
 	path_class = su_classify_path(path);
