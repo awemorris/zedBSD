@@ -11,9 +11,10 @@
  * Clauses: 6.7.5, 6.5.3.4, 6.2.8, 7.15, 7.19.
  *
  * The alignment of a basic type is implementation-defined (6.2.8p1), so a check
- * of such a value is marked as the value of the 64-bit targets, which all use
- * the LP64 data model; the checks that follow from the wording of the standard
- * hold on every implementation and say so.
+ * of such a value takes the value of the target the program is built for: the
+ * LP64 targets (x86_64, arm64 and riscv64) are the default, and i386, ppc32,
+ * ppc64 and m68k have a block of their own below; the checks that follow from
+ * the wording of the standard hold on every implementation and say so.
  */
 
 #include <stdalign.h>
@@ -37,6 +38,56 @@ enum alignment_values {
 #define STDALIGN_MACROS_USABLE 1
 #else
 #define STDALIGN_MACROS_USABLE 0
+#endif
+
+/*
+ * The alignment, in bytes, of each basic type that differs between the targets.
+ *
+ * The default is the LP64 data model.  i386 aligns a double, a long double and
+ * a long long to 4 bytes, ppc32 and ppc64 use the size of a double and of a
+ * long double (binary64 here), ppc32 has a 4-byte long and pointer, and m68k
+ * aligns every type wider than a byte to 2 bytes at most.
+ */
+#if defined(__i386__)
+#define ALIGN_INT 4
+#define ALIGN_LONG 4
+#define ALIGN_LONG_LONG 4
+#define ALIGN_FLOAT 4
+#define ALIGN_DOUBLE 4
+#define ALIGN_LONG_DOUBLE 4
+#define ALIGN_POINTER 4
+#elif defined(__powerpc64__)
+#define ALIGN_INT 4
+#define ALIGN_LONG 8
+#define ALIGN_LONG_LONG 8
+#define ALIGN_FLOAT 4
+#define ALIGN_DOUBLE 8
+#define ALIGN_LONG_DOUBLE 8
+#define ALIGN_POINTER 8
+#elif defined(__powerpc__)
+#define ALIGN_INT 4
+#define ALIGN_LONG 4
+#define ALIGN_LONG_LONG 8
+#define ALIGN_FLOAT 4
+#define ALIGN_DOUBLE 8
+#define ALIGN_LONG_DOUBLE 8
+#define ALIGN_POINTER 4
+#elif defined(__m68k__)
+#define ALIGN_INT 2
+#define ALIGN_LONG 2
+#define ALIGN_LONG_LONG 2
+#define ALIGN_FLOAT 2
+#define ALIGN_DOUBLE 2
+#define ALIGN_LONG_DOUBLE 2
+#define ALIGN_POINTER 2
+#else
+#define ALIGN_INT 4
+#define ALIGN_LONG 8
+#define ALIGN_LONG_LONG 8
+#define ALIGN_FLOAT 4
+#define ALIGN_DOUBLE 8
+#define ALIGN_LONG_DOUBLE 16
+#define ALIGN_POINTER 8
 #endif
 
 /*
@@ -108,7 +159,7 @@ static int is_power_of_two(size_t value);
 /* How many groups of checks ran, so that a group left out of main shows. */
 static int groups_run;
 
-/* Checks the alignment each basic type has on the 64-bit targets. */
+/* Checks the alignment each basic type has on the target. */
 static void check_basic_alignments(void);
 
 /* Checks the rules the standard gives for alignments, which hold on every implementation. */
@@ -195,28 +246,28 @@ is_power_of_two(
 	return 0;
 }
 
-/* Checks the alignment each basic type has on the 64-bit targets. */
+/* Checks the alignment each basic type has on the target. */
 static void
 check_basic_alignments(void)
 {
 	/*
 	 * 6.2.8p1 (implementation-defined): the alignment of each basic type on the
-	 * LP64 targets, the value of each type's size for the types up to eight bytes.
+	 * target; on the LP64 targets it is the type's size for the types up to eight bytes.
 	 */
 	C17_CHECK(_Alignof(char) == 1);
 	C17_CHECK(_Alignof(signed char) == 1);
 	C17_CHECK(_Alignof(unsigned char) == 1);
 	C17_CHECK(_Alignof(_Bool) == 1);
 	C17_CHECK(_Alignof(short) == 2);
-	C17_CHECK(_Alignof(int) == 4);
-	C17_CHECK(_Alignof(long) == 8);
-	C17_CHECK(_Alignof(long long) == 8);
-	C17_CHECK(_Alignof(float) == 4);
-	C17_CHECK(_Alignof(double) == 8);
-	C17_CHECK(_Alignof(long double) == 16);
-	C17_CHECK(_Alignof(void *) == 8);
-	C17_CHECK(_Alignof(int *) == 8);
-	C17_CHECK(_Alignof(char *) == 8);
+	C17_CHECK(_Alignof(int) == ALIGN_INT);
+	C17_CHECK(_Alignof(long) == ALIGN_LONG);
+	C17_CHECK(_Alignof(long long) == ALIGN_LONG_LONG);
+	C17_CHECK(_Alignof(float) == ALIGN_FLOAT);
+	C17_CHECK(_Alignof(double) == ALIGN_DOUBLE);
+	C17_CHECK(_Alignof(long double) == ALIGN_LONG_DOUBLE);
+	C17_CHECK(_Alignof(void *) == ALIGN_POINTER);
+	C17_CHECK(_Alignof(int *) == ALIGN_POINTER);
+	C17_CHECK(_Alignof(char *) == ALIGN_POINTER);
 
 	/* Records that this group of checks ran. */
 	groups_run++;
@@ -292,8 +343,8 @@ check_alignof_operand(void)
 	C17_CHECK(_Alignof(struct plain_members) >= _Alignof(char));
 	C17_CHECK(_Alignof(struct plain_members) >= _Alignof(double));
 
-	/* 6.2.8p1 (implementation-defined): the structure of a char and a double is aligned as a double on the 64-bit targets. */
-	C17_CHECK(_Alignof(struct plain_members) == 8);
+	/* 6.2.8p1 (implementation-defined): the structure of a char and a double is aligned as a double. */
+	C17_CHECK(_Alignof(struct plain_members) == ALIGN_DOUBLE);
 
 	/* 6.7.5p7: a structure that holds an aligned member is aligned at least as strictly as the member. */
 	C17_CHECK(_Alignof(struct aligned_members) >= 16);

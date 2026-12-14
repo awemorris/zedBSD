@@ -13,9 +13,9 @@
  * Values referenced: 6.7.2.1p16 says the size of a structure with a
  * flexible array member is as if the member were omitted, except that it
  * may have more trailing padding, and the offset of the member is not
- * smaller than the size of the structure without it.  This implementation
- * aligns double on 8 bytes and int on 4, so the exact sizes and offsets
- * below are the ones of that layout; the checks of that kind say so.
+ * smaller than the size of the structure without it.  The exact sizes and
+ * offsets below are the ones of the target's layout (int on 4 bytes, double on
+ * 8, or on 4 and 2 on i386 and m68k); the checks of that kind say so.
  */
 
 #include <stddef.h>
@@ -27,6 +27,19 @@ void *malloc(size_t size);
 
 /* Gives back storage that malloc returned. */
 void free(void *pointer);
+
+/*
+ * Where the array of double of struct wide begins, and the size of the
+ * structure, in bytes: after the int, at the next multiple of the alignment of a
+ * double.  The default is 8, the alignment of a double on the LP64 targets and
+ * ppc32; i386 and m68k align a double to 4 and 2 bytes, so the array follows the
+ * 4-byte int at once.
+ */
+#if defined(__i386__) || defined(__m68k__)
+#define WIDE_VALUES_OFFSET 4
+#else
+#define WIDE_VALUES_OFFSET 8
+#endif
 
 /* A structure whose last member is an array of int without a length. */
 struct flex {
@@ -125,8 +138,8 @@ check_layout(void)
 	/* Implementation: the member begins at the next multiple of its alignment, and the size of the structure includes no more. */
 	C99_CHECK(offsetof(struct flex, data) == 4);
 	C99_CHECK(sizeof(struct flex) == 4);
-	C99_CHECK(offsetof(struct wide, values) == 8);
-	C99_CHECK(sizeof(struct wide) == 8);
+	C99_CHECK(offsetof(struct wide, values) == WIDE_VALUES_OFFSET);
+	C99_CHECK(sizeof(struct wide) == WIDE_VALUES_OFFSET);
 	C99_CHECK(offsetof(struct bytes, tail) == 4);
 	C99_CHECK(sizeof(struct bytes) == 4);
 }

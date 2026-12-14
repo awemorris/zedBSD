@@ -209,6 +209,7 @@ enum m68k_family {
 	M68K_FAMILY_SHIFT,
 	M68K_FAMILY_EXT,
 	M68K_FAMILY_SWAP,
+	M68K_FAMILY_CAS,
 	M68K_FAMILY_SCC,
 	M68K_FAMILY_BRANCH,
 	M68K_FAMILY_JUMP,
@@ -336,6 +337,7 @@ static const struct m68k_mnemonic_row m68k_mnemonics[] = {
 	{ "ext",     M68K_FAMILY_EXT,       0,      0 },
 	{ "extb",    M68K_FAMILY_EXT,       1,      0 },
 	{ "swap",    M68K_FAMILY_SWAP,      0,      0 },
+	{ "cas",     M68K_FAMILY_CAS,       0x08C0, 0 },
 	{ "jsr",     M68K_FAMILY_JUMP,      0x4E80, 0 },
 	{ "jmp",     M68K_FAMILY_JUMP,      0x4EC0, 0 },
 	{ "link",    M68K_FAMILY_LINK,      0,      0 },
@@ -504,6 +506,8 @@ static int m68k_encode_muldiv(const struct m68k_asm_inst *inst, const struct m68
 static int m68k_encode_shift(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
 static int m68k_encode_ext(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
 static int m68k_encode_swap(const struct m68k_asm_inst *inst, struct m68k_encoded *out, const char **message);
+static int m68k_encode_cas(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
+static unsigned m68k_operand_limit(const char *mnemonic);
 static int m68k_encode_scc(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
 static int m68k_encode_branch(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
 static int m68k_encode_jump(const struct m68k_asm_inst *inst, const struct m68k_form *form, struct m68k_encoded *out, const char **message);
@@ -676,6 +680,10 @@ m68k_encode(
 
 	case M68K_FAMILY_SWAP:
 		status = m68k_encode_swap(inst, out, &error);
+		break;
+
+	case M68K_FAMILY_CAS:
+		status = m68k_encode_cas(inst, &form, out, &error);
 		break;
 
 	case M68K_FAMILY_SCC:
@@ -941,7 +949,7 @@ m68k_as_instruction(
 	/* Reads the operands, separated by commas. */
 	at_end = as_lex_at_end(lex);
 	while (!at_end) {
-		if (inst.operand_count == 2) {
+		if (inst.operand_count == m68k_operand_limit(name)) {
 			zc_error(as_diag(ctx), as_location(ctx), "too many operands for '%s'", mnemonic);
 			return -1;
 		}
@@ -2655,6 +2663,74 @@ m68k_encode_swap(
 
 	/* Succeeded: the instruction is encoded. */
 	return 0;
+}
+
+/*
+ * Encodes cas: 0000 1ss0 11 ea, then the extension word 0000 000 Du 000 Dc.
+ *
+ * The operands are written Dc, Du, ea; the effective address is a memory alterable mode.
+ *
+ * Values referenced: [M68KPRM] CAS (4-67): the operation word is 0000 1 SIZE 0 11 and the effective address, the size
+ * field is 01 byte, 10 word and 11 long; the extension word has the update register Du in bits 8 to 6 and the compare
+ * register Dc in bits 2 to 0; the effective address is a memory alterable mode.
+ */
+static int
+m68k_encode_cas(
+	const struct m68k_asm_inst *inst,
+	const struct m68k_form *form,
+	struct m68k_encoded *out,
+	const char **message)
+{
+	unsigned size_code;
+	unsigned size_bytes;
+	unsigned field;
+	int status;
+
+	/* Three operands: the compare and update data registers, and the memory operand. */
+	status = m68k_check_count(inst, 3, message);
+	if (status != 0)
+		return -1;
+	status = m68k_choose_size(inst, M68K_SZ_BWL, M68K_SIZE_W, &size_code, &size_bytes, message);
+	if (status != 0)
+		return -1;
+	if (inst->op[0].kind != M68K_OPD_DREG || inst->op[0].number > 7 ||
+	    inst->op[1].kind != M68K_OPD_DREG || inst->op[1].number > 7) {
+		*message = "the compare and update operands must be data registers";
+		return -1;
+	}
+
+	/* The operation word, then the extension word, then the memory operand's own words. */
+	m68k_put_word(out, 0);
+	m68k_put_word(out, (inst->op[1].number << 6) | inst->op[0].number);
+	status = m68k_encode_ea(out, &inst->op[2], M68K_EA_MEMORY_ALTERABLE, size_bytes, &field, message);
+	if (status != 0)
+		return -1;
+	out->words[0] = (uint16_t)(form->param | ((size_code + 1U) << 9) | field);
+
+	/* Succeeded: the instruction is encoded. */
+	return 0;
+}
+
+/*
+ * Gives the number of operands the mnemonic takes at most: 3 for cas, 2 for every other.
+ */
+static unsigned
+m68k_operand_limit(
+	const char *mnemonic)
+{
+	struct m68k_form form;
+	char name[M68K_MNEMONIC_SIZE];
+	int found;
+	int status;
+
+	/* An unknown mnemonic is refused later; it keeps the usual limit. */
+	status = m68k_fold_mnemonic(mnemonic, name, sizeof(name));
+	if (status != 0)
+		return 2;
+	found = m68k_find_form(name, &form);
+	if (found && form.family == M68K_FAMILY_CAS)
+		return 3;
+	return 2;
 }
 
 /*
@@ -5232,6 +5308,7 @@ m68k_format_size(
 	case M68K_FAMILY_SHIFT:
 	case M68K_FAMILY_MOVEM:
 	case M68K_FAMILY_LINK:
+	case M68K_FAMILY_CAS:
 		if (size == M68K_SIZE_NONE)
 			size = M68K_SIZE_W;
 		m68k_size_text(size, suffix, bytes);

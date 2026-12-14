@@ -102,6 +102,8 @@ enum ppc_op {
 	PPC_B, PPC_BC, PPC_BL, PPC_BCTR, PPC_BCTRL, PPC_BLR, PPC_MTCTR, PPC_MFLR, PPC_MTLR,
 	PPC_JMP_TABLE, PPC_JT_TARGET, PPC_CR6_SET, PPC_CR6_CLEAR, PPC_TOC_RESTORE, PPC_NOP_AFTER_CALL,
 	PPC_ALLOCA_ADDR,
+	PPC_GOT_BASE,		/* r30 = _GLOBAL_OFFSET_TABLE_ (bcl, mflr, addis, addi): operand: the destination, r30 */
+	PPC_PCREL_ADDR,		/* dest = the address of a symbol plus an addend, as the distance from the place (bcl, mflr, addis, addi): operands: the destination, the symbol */
 	/* floating point (hard float) */
 	PPC_FADD, PPC_FSUB, PPC_FMUL, PPC_FDIV, PPC_FNEG, PPC_FABS, PPC_FMR, PPC_FCMPU, PPC_FRSP,
 	PPC_FCTIWZ, PPC_FCTIDZ, PPC_FCFID,

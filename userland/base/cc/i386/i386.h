@@ -186,6 +186,7 @@ struct i386_encoded {
 #define I386_MOD_GOTNTPOFF	5U
 #define I386_MOD_TLSGD		6U
 #define I386_MOD_DTPOFF		7U
+#define I386_MOD_INDNTPOFF	8U
 
 /*
  * Encodes one parsed instruction.

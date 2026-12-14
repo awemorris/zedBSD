@@ -415,6 +415,18 @@ ppc_operand_info(
 		info->implicit_uses = ppc_lr_list;
 		break;
 
+	case PPC_GOT_BASE:
+		/* The global offset table pointer is made in r30 (the operand names it), and the call that finds the place overwrites the link register. */
+		info->flags[0] = CG_DEF;
+		info->implicit_defs = ppc_lr_list;
+		break;
+
+	case PPC_PCREL_ADDR:
+		/* The address is made in the destination by the same call, which overwrites the link register. */
+		info->flags[0] = CG_DEF;
+		info->implicit_defs = ppc_lr_list;
+		break;
+
 	case PPC_MTLR:
 		info->flags[0] = CG_USE;
 		info->implicit_defs = ppc_lr_list;
