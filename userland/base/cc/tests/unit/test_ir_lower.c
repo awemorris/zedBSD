@@ -1872,6 +1872,43 @@ test_lower_atomic_symbols(void)
 }
 
 /*
+ * Checks an atomic operation of a floating type, which no verified module
+ * holds, is not made a call: the library's functions are for integers.
+ */
+static void
+test_lower_atomic_not_integer(void)
+{
+	static const char text[] =
+		"func $f global (i32 v1) -> f32 {\nb0:\n  v2 = atomic.load.f32 [v1] seq_cst\n  ret v2\n}\n";
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_symbol *symbol;
+	struct ir_block *block;
+	FILE *log;
+	uint32_t count;
+	int status;
+
+	/* Reads the function on a 386 without verifying it, and lowers it. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_lower", log);
+	ir_module_init(&module, &zc_target_i386, &diag);
+	module.features = 0;
+	status = ir_parse(text, strlen(text), "float.ir", &module);
+	CHECK_I64(status, 0);
+	count = ir_symbol_count(&module);
+	CHECK_I64(ir_lower_run(&module), 0);
+
+	/* No library function was made, and the instruction is still there. */
+	CHECK_U64(ir_symbol_count(&module), count);
+	symbol = ir_symbol_at(&module, ir_symbol_find(&module, "f"));
+	block = ir_block_at(symbol->func, 0);
+	CHECK_U64(ir_inst_count(block), 2);
+	CHECK_I64(ir_inst_at(block, 0)->op, IR_ATOMIC_LOAD);
+	ir_module_free(&module);
+	fclose(log);
+}
+
+/*
  * Runs the tests in the order they are written and prints the summary.
  */
 int
@@ -1888,6 +1925,7 @@ main(void)
 	test_lower_atomic_kept();
 	test_lower_atomic_signatures();
 	test_lower_atomic_symbols();
+	test_lower_atomic_not_integer();
 	test_lower_int64();
 	test_lower_float_soft();
 	test_lower_convert();
