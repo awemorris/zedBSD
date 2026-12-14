@@ -257,6 +257,35 @@ test_tls_runtime_function(void)
 	CHECK(!has_name(zc_target_x86_64.runtime_functions, "__tls_get_addr"));
 }
 
+/* Checks the widest atomic access the target does in instructions, for every target and every i386 feature set (the widths of the ISA documents). */
+static void
+test_atomic_inline_max(void)
+{
+	/* The 64-bit CPUs with their atomic instructions: 8 bytes, whatever the features. */
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_x86_64, 0), 8);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_arm64, 0), 8);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_riscv64, 0), 8);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_ppc64, ZC_FEAT_PPC_FSQRT), 8);
+
+	/* i386: a 386 has no CMPXCHG and XADD, a 486 has them, a 586 has CMPXCHG8B too. */
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_i386, 0), 0);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_i386, ZC_FEAT_SOFT_FLOAT), 0);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_i386, ZC_FEAT_X86_486), 4);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_i386, ZC_FEAT_X86_486 | ZC_FEAT_SOFT_FLOAT), 4);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_i386, ZC_FEAT_X86_486 | ZC_FEAT_X86_586), 8);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_i386, ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686), 8);
+
+	/* ppc32 has lwarx and stwcx. only, m68k has CAS on bytes, words and longs. */
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_ppc32, 0), 4);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_ppc32, ZC_FEAT_PPC_FSQRT), 4);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_m68k, ZC_FEAT_M68K_881), 4);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_m68k, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_M68K_040), 4);
+
+	/* The defaults of each target give the same widths. */
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_i386, zc_target_i386.default_features), 0);
+	CHECK_U64(zc_target_atomic_inline_max(&zc_target_m68k, zc_target_m68k.default_features), 4);
+}
+
 /* Checks the lookups by name, by ELF machine number and the default target. */
 static void
 test_lookups(void)
@@ -326,6 +355,7 @@ main(void)
 	test_existing_rows();
 	test_runtime_lists();
 	test_tls_runtime_function();
+	test_atomic_inline_max();
 	test_lookups();
 
 	/* Prints the summary line the test runner reads. */

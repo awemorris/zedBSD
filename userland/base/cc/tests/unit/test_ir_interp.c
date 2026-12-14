@@ -2387,6 +2387,120 @@ test_runtime_helpers(void)
 }
 
 /*
+ * Runs a program on every target with a 32-byte object at v1 and a second
+ * cell at v2 (16 bytes on), the body after it; it must end with exit code
+ * code (the same on both byte orders), or with a trap holding reason.
+ */
+static void
+expect_atomic_call(
+	const char *label,
+	const char *body,
+	int code,
+	const char *reason)
+{
+	static const char *const operations[9] = {
+		"load", "store", "exchange", "compare_exchange", "fetch_add", "fetch_sub", "fetch_and", "fetch_or", "fetch_xor"
+	};
+	static const unsigned sizes[4] = { 1, 2, 4, 8 };
+	static char template_text[TEXT_SIZE];
+	char line[64];
+	size_t operation;
+	size_t size;
+
+	/* Declares the nine functions of each of the four sizes. */
+	template_text[0] = '\0';
+	for (size = 0;
+	     size < 4;
+	     size++) {
+		for (operation = 0;
+		     operation < 9;
+		     operation++) {
+			sprintf(line, "declare func $__atomic_%s_%u\n", operations[operation], sizes[size]);
+			strcat(template_text, line);
+		}
+	}
+
+	strcat(template_text, "func $main global () -> i32 {\n  slot s0 size 32 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = add.%s v1, 16\n");
+	strcat(template_text, body);
+	strcat(template_text, "}\n");
+	expect_on_each(label, template_text, code, code, reason);
+}
+
+/*
+ * Checks the sized atomic functions of the C library, the calls an atomic
+ * operation wider than the target's instructions is rewritten into: one
+ * thread, the old value returned, the new one cut to the type's width, a
+ * compare-exchange that writes the expected cell only on a mismatch, the
+ * orders not looked at, and a call whose types are not the function's, or
+ * whose object is out of bounds, a trap.  The values are worked out by hand.
+ */
+static void
+test_atomic_runtime_helpers(void)
+{
+	/* fetch_add returns the old value and wraps: 0xffffffff + 2 = 1 (mod 2^32); the 8-byte one wraps the same way at 2^64. */
+	expect_atomic_call("fetch_add_4 wraps",
+		"  atomic.store.i32 [v1], 0xffffffff seq_cst\n  v3 = call.i32 $__atomic_fetch_add_4(%s v1, i32 2, i32 5)\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v3, 0xffffffff\n  v6 = icmp.eq.i32 v4, 1\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, NULL);
+	expect_atomic_call("fetch_add_8 wraps",
+		"  atomic.store.i64 [v1], 0xffffffffffffffff seq_cst\n  v3 = call.i64 $__atomic_fetch_add_8(%s v1, i64 2, i32 0)\n  v4 = atomic.load.i64 [v1] seq_cst\n  v5 = icmp.eq.i64 v3, 0xffffffffffffffff\n  v6 = icmp.eq.i64 v4, 1\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, NULL);
+
+	/* fetch_sub of 1 from 0 in one byte: the old value 0, the new 0xff, and the next byte (0x10) untouched; and in two bytes 0 - 1 = 0xffff. */
+	expect_atomic_call("fetch_sub_1 wraps, next byte kept",
+		"  store.i8 [v1+1], 0x10 align 1\n  atomic.store.i8 [v1], 0 relaxed\n  v3 = call.i8 $__atomic_fetch_sub_1(%s v1, i8 1, i32 5)\n  v4 = atomic.load.i8 [v1] seq_cst\n  v5 = load.i8 [v1+1] align 1\n  v6 = icmp.eq.i8 v3, 0\n  v7 = icmp.eq.i8 v4, 0xff\n  v8 = icmp.eq.i8 v5, 0x10\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n", 1, NULL);
+	expect_atomic_call("fetch_sub_2 wraps",
+		"  atomic.store.i16 [v1], 0 seq_cst\n  v3 = call.i16 $__atomic_fetch_sub_2(%s v1, i16 1, i32 5)\n  v4 = atomic.load.i16 [v1] seq_cst\n  v5 = icmp.eq.i16 v4, 0xffff\n  v6 = icmp.eq.i16 v3, 0\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, NULL);
+
+	/* The bitwise functions: 0xf0f0f0f0 & 0x0ff0ff00 = 0x00f0f000, | 0x0000000f = 0xf0f0f0ff, ^ 0xffff0000 = 0x0f0ff0f0. */
+	expect_atomic_call("fetch_and_4",
+		"  atomic.store.i32 [v1], 0xf0f0f0f0 seq_cst\n  v3 = call.i32 $__atomic_fetch_and_4(%s v1, i32 0x0ff0ff00, i32 5)\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v4, 0x00f0f000\n  v6 = icmp.eq.i32 v3, 0xf0f0f0f0\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, NULL);
+	expect_atomic_call("fetch_or_4",
+		"  atomic.store.i32 [v1], 0xf0f0f0f0 seq_cst\n  v3 = call.i32 $__atomic_fetch_or_4(%s v1, i32 0x0000000f, i32 5)\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v4, 0xf0f0f0ff\n  v6 = icmp.eq.i32 v3, 0xf0f0f0f0\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, NULL);
+	expect_atomic_call("fetch_xor_4",
+		"  atomic.store.i32 [v1], 0xf0f0f0f0 seq_cst\n  v3 = call.i32 $__atomic_fetch_xor_4(%s v1, i32 0xffff0000, i32 5)\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v4, 0x0f0ff0f0\n  v6 = icmp.eq.i32 v3, 0xf0f0f0f0\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, NULL);
+
+	/* exchange returns the old value and stores the new one. */
+	expect_atomic_call("exchange_2",
+		"  atomic.store.i16 [v1], 0x1234 seq_cst\n  v3 = call.i16 $__atomic_exchange_2(%s v1, i16 0x5678, i32 5)\n  v4 = atomic.load.i16 [v1] seq_cst\n  v5 = icmp.eq.i16 v3, 0x1234\n  v6 = icmp.eq.i16 v4, 0x5678\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, NULL);
+
+	/* load and store move the value, not the order argument (3 is not the 7 that is stored); the 8-byte ones keep both halves. */
+	expect_atomic_call("store_4 stores the value, not the order",
+		"  call.void $__atomic_store_4(%s v1, i32 7, i32 3)\n  v3 = atomic.load.i32 [v1] seq_cst\n  v4 = icmp.eq.i32 v3, 7\n  ret v4\n", 1, NULL);
+	expect_atomic_call("store_8 and load_8 keep both halves",
+		"  call.void $__atomic_store_8(%s v1, i64 0x0123456789abcdef, i32 5)\n  v3 = atomic.load.i64 [v1] seq_cst\n  v4 = call.i64 $__atomic_load_8(%s v1, i32 2)\n  v5 = icmp.eq.i64 v3, 0x0123456789abcdef\n  v6 = icmp.eq.i64 v4, 0x0123456789abcdef\n  v7 = and.i32 v5, v6\n  ret v7\n", 1, NULL);
+	expect_atomic_call("load_1",
+		"  atomic.store.i8 [v1], 0x5a seq_cst\n  v3 = call.i8 $__atomic_load_1(%s v1, i32 5)\n  v4 = icmp.eq.i8 v3, 0x5a\n  ret v4\n", 1, NULL);
+	expect_atomic_call("load_2",
+		"  atomic.store.i16 [v1], 0xbeef seq_cst\n  v3 = call.i16 $__atomic_load_2(%s v1, i32 5)\n  v4 = icmp.eq.i16 v3, 0xbeef\n  ret v4\n", 1, NULL);
+
+	/* compare_exchange: a match writes the object and returns 1 (the expected cell is kept at 5); a mismatch returns 0, keeps the object and writes the object's value to the expected cell. */
+	expect_atomic_call("compare_exchange_4 matches",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 5 seq_cst\n  v3 = call.i8 $__atomic_compare_exchange_4(%s v1, %s v2, i32 9, i32 5, i32 5)\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = atomic.load.i32 [v2] seq_cst\n  v6 = icmp.eq.i8 v3, 1\n  v7 = icmp.eq.i32 v4, 9\n  v8 = icmp.eq.i32 v5, 5\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n", 1, NULL);
+	expect_atomic_call("compare_exchange_4 differs",
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 6 seq_cst\n  v3 = call.i8 $__atomic_compare_exchange_4(%s v1, %s v2, i32 9, i32 5, i32 0)\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = atomic.load.i32 [v2] seq_cst\n  v6 = icmp.eq.i8 v3, 0\n  v7 = icmp.eq.i32 v4, 5\n  v8 = icmp.eq.i32 v5, 5\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n", 1, NULL);
+	expect_atomic_call("compare_exchange_8 differs in the high half",
+		"  atomic.store.i64 [v1], 0x0000000100000002 seq_cst\n  atomic.store.i64 [v2], 0x0000000200000002 seq_cst\n  v3 = call.i8 $__atomic_compare_exchange_8(%s v1, %s v2, i64 7, i32 5, i32 5)\n  v4 = atomic.load.i64 [v1] seq_cst\n  v5 = atomic.load.i64 [v2] seq_cst\n  v6 = icmp.eq.i8 v3, 0\n  v7 = icmp.eq.i64 v4, 0x0000000100000002\n  v8 = icmp.eq.i64 v5, 0x0000000100000002\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n", 1, NULL);
+	expect_atomic_call("compare_exchange_1 compares one byte",
+		"  store.i8 [v1+0], 3 align 1\n  store.i8 [v1+1], 0x77 align 1\n  store.i8 [v2+0], 3 align 1\n  store.i8 [v2+1], 0x01 align 1\n  v3 = call.i8 $__atomic_compare_exchange_1(%s v1, %s v2, i8 4, i32 4, i32 2)\n  v4 = load.i8 [v1+0] align 1\n  v5 = load.i8 [v1+1] align 1\n  v6 = icmp.eq.i8 v3, 1\n  v7 = icmp.eq.i8 v4, 4\n  v8 = icmp.eq.i8 v5, 0x77\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n", 1, NULL);
+
+	/* A call with another result type, argument type or argument count than the function takes is not the function. */
+	expect_atomic_call("load_4 with an i64 result",
+		"  v3 = call.i64 $__atomic_load_4(%s v1, i32 5)\n  ret 0\n", 0, "bad call of runtime function");
+	expect_atomic_call("fetch_add_4 with an i16 operand",
+		"  v3 = call.i32 $__atomic_fetch_add_4(%s v1, i16 1, i32 5)\n  ret 0\n", 0, "bad call of runtime function");
+	expect_atomic_call("load_4 with the order missing",
+		"  v3 = call.i32 $__atomic_load_4(%s v1)\n  ret 0\n", 0, "bad call of runtime function");
+	expect_atomic_call("store_4 with an i8 address",
+		"  call.void $__atomic_store_4(i8 1, i32 1, i32 5)\n  ret 0\n", 0, "bad call of runtime function");
+
+	/* An object or an expected cell out of bounds is a trap: the slot is 32 bytes. */
+	expect_atomic_call("load_4 past the object",
+		"  v3 = add.%s v1, 30\n  v4 = call.i32 $__atomic_load_4(%s v3, i32 5)\n  ret 0\n", 0, "load out of bounds");
+	expect_atomic_call("fetch_add_8 past the object",
+		"  v3 = add.%s v1, 28\n  v4 = call.i64 $__atomic_fetch_add_8(%s v3, i64 1, i32 5)\n  ret 0\n", 0, "store out of bounds");
+	expect_atomic_call("compare_exchange_4 with the expected cell past the object",
+		"  v3 = add.%s v1, 30\n  v4 = call.i8 $__atomic_compare_exchange_4(%s v1, %s v3, i32 1, i32 5, i32 5)\n  ret 0\n", 0, "store out of bounds");
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2414,6 +2528,7 @@ main(void)
 	test_atomics_sequential();
 	test_pointer_width_and_endian();
 	test_runtime_helpers();
+	test_atomic_runtime_helpers();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_interp");

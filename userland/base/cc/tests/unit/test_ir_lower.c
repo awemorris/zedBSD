@@ -67,14 +67,15 @@
 /*
  * One combination of a target and its features.
  *
- * The features are the target's defaults without the soft-float bit, with
- * it added when soft is set.
+ * The features are the target's defaults without the soft-float bit, with the
+ * bits in extra and, when soft is set, the soft-float bit added.
  */
 struct config {
 	const struct zc_target *target;
 	const char *name;
 	unsigned bit;
 	int soft;
+	unsigned extra;		/* ZC_FEAT_* added to the defaults: the i386 CPU levels */
 };
 
 /*
@@ -102,13 +103,13 @@ struct op_case {
  * and ppc64.
  */
 static const struct config configs[7] = {
-	{ &zc_target_x86_64, "x86_64", CONFIG_X86_64, 0 },
-	{ &zc_target_i386, "i386", CONFIG_I386_HARD, 0 },
-	{ &zc_target_i386, "i386-soft", CONFIG_I386_SOFT, 1 },
-	{ &zc_target_ppc32, "ppc32", CONFIG_PPC32, 0 },
-	{ &zc_target_m68k, "m68k", CONFIG_M68K_HARD, 0 },
-	{ &zc_target_m68k, "m68k-soft", CONFIG_M68K_SOFT, 1 },
-	{ &zc_target_ppc64, "ppc64", CONFIG_PPC64, 0 }
+	{ &zc_target_x86_64, "x86_64", CONFIG_X86_64, 0, 0 },
+	{ &zc_target_i386, "i386", CONFIG_I386_HARD, 0, 0 },
+	{ &zc_target_i386, "i386-soft", CONFIG_I386_SOFT, 1, 0 },
+	{ &zc_target_ppc32, "ppc32", CONFIG_PPC32, 0, 0 },
+	{ &zc_target_m68k, "m68k", CONFIG_M68K_HARD, 0, 0 },
+	{ &zc_target_m68k, "m68k-soft", CONFIG_M68K_SOFT, 1, 0 },
+	{ &zc_target_ppc64, "ppc64", CONFIG_PPC64, 0, 0 }
 };
 
 static void show_log(FILE *log);
@@ -162,6 +163,7 @@ prepare(
 	/* Starts a module of the target with the combination's features. */
 	ir_module_init(module, config->target, diag);
 	module->features = config->target->default_features & ~ZC_FEAT_SOFT_FLOAT;
+	module->features |= config->extra;
 	if (config->soft)
 		module->features |= ZC_FEAT_SOFT_FLOAT;
 
@@ -1276,6 +1278,600 @@ test_lower_call_description(void)
 }
 
 /*
+ * One target and feature set for the atomic tests, with the widest atomic
+ * access in bytes its instructions do, written out from the ISA documents
+ * (a 386 has no CMPXCHG and XADD, a 486 has them, a 586 has CMPXCHG8B;
+ * lwarx and stwcx. are 4 bytes; ldarx and stdcx. 8; CAS reaches a long).
+ */
+struct atomic_config {
+	struct config config;
+	unsigned width;
+};
+
+static const struct atomic_config atomic_configs[] = {
+	{ { &zc_target_x86_64, "x86_64", 0, 0, 0 }, 8 },
+	{ { &zc_target_arm64, "arm64", 0, 0, 0 }, 8 },
+	{ { &zc_target_riscv64, "riscv64", 0, 0, 0 }, 8 },
+	{ { &zc_target_i386, "i386-386", 0, 0, 0 }, 0 },
+	{ { &zc_target_i386, "i386-486", 0, 0, ZC_FEAT_X86_486 }, 4 },
+	{ { &zc_target_i386, "i386-586", 0, 0, ZC_FEAT_X86_486 | ZC_FEAT_X86_586 }, 8 },
+	{ { &zc_target_i386, "i386-686", 0, 0, ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686 }, 8 },
+	{ { &zc_target_ppc32, "ppc32", 0, 0, 0 }, 4 },
+	{ { &zc_target_ppc64, "ppc64", 0, 0, 0 }, 8 },
+	{ { &zc_target_m68k, "m68k", 0, 0, 0 }, 4 }
+};
+
+/*
+ * One program of the equivalence test: the size in bytes of its atomic
+ * accesses, a label and the body that follows the setup (v1 the address of
+ * a 32-byte object, v2 the address 16 bytes on); it returns 1 when every
+ * value matched the one worked out by hand.
+ */
+struct atomic_program {
+	const char *label;
+	unsigned size;
+	const char *body;
+};
+
+/*
+ * The programs: a read-modify-write returns the old value and wraps to the
+ * type's width without touching the next byte, the loads and stores keep all
+ * the bytes, a compare-exchange writes the object only on a match and the
+ * expected cell only on a mismatch.  Every constant is worked out by hand.
+ */
+static const struct atomic_program atomic_programs[] = {
+	{ "add i32 wraps", 4,
+		"  atomic.store.i32 [v1], 0xffffffff seq_cst\n  v3 = atomic.rmw.add.i32 [v1], 2 seq_cst\n  v4 = atomic.load.i32 [v1] acquire\n  v5 = icmp.eq.i32 v3, 0xffffffff\n  v6 = icmp.eq.i32 v4, 1\n  v7 = and.i32 v5, v6\n  ret v7\n" },
+	{ "sub i8 wraps, next byte kept", 1,
+		"  store.i8 [v1+1], 0x10 align 1\n  atomic.store.i8 [v1], 0 relaxed\n  v3 = atomic.rmw.sub.i8 [v1], 1 seq_cst\n  v4 = atomic.load.i8 [v1] seq_cst\n  v5 = load.i8 [v1+1] align 1\n  v6 = icmp.eq.i8 v3, 0\n  v7 = icmp.eq.i8 v4, 0xff\n  v8 = icmp.eq.i8 v5, 0x10\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n" },
+	{ "exchange i16 returns the old value", 2,
+		"  atomic.store.i16 [v1], 0x1234 seq_cst\n  v3 = atomic.rmw.xchg.i16 [v1], 0x5678 seq_cst\n  v4 = atomic.load.i16 [v1] seq_cst\n  v5 = icmp.eq.i16 v3, 0x1234\n  v6 = icmp.eq.i16 v4, 0x5678\n  v7 = and.i32 v5, v6\n  ret v7\n" },
+	{ "and i32", 4,
+		"  atomic.store.i32 [v1], 0xf0f0f0f0 seq_cst\n  v3 = atomic.rmw.and.i32 [v1], 0x0ff0ff00 seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v3, 0xf0f0f0f0\n  v6 = icmp.eq.i32 v4, 0x00f0f000\n  v7 = and.i32 v5, v6\n  ret v7\n" },
+	{ "or i32", 4,
+		"  atomic.store.i32 [v1], 0xf0f0f0f0 seq_cst\n  v3 = atomic.rmw.or.i32 [v1], 0x0000000f seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v3, 0xf0f0f0f0\n  v6 = icmp.eq.i32 v4, 0xf0f0f0ff\n  v7 = and.i32 v5, v6\n  ret v7\n" },
+	{ "xor i32", 4,
+		"  atomic.store.i32 [v1], 0xf0f0f0f0 seq_cst\n  v3 = atomic.rmw.xor.i32 [v1], 0xffff0000 seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = icmp.eq.i32 v3, 0xf0f0f0f0\n  v6 = icmp.eq.i32 v4, 0x0f0ff0f0\n  v7 = and.i32 v5, v6\n  ret v7\n" },
+	{ "store and load i64 keep both halves", 8,
+		"  atomic.store.i64 [v1], 0x0123456789abcdef release\n  v3 = atomic.load.i64 [v1] acquire\n  v4 = icmp.eq.i64 v3, 0x0123456789abcdef\n  ret v4\n" },
+	{ "add i64 wraps", 8,
+		"  atomic.store.i64 [v1], 0xffffffffffffffff seq_cst\n  v3 = atomic.rmw.add.i64 [v1], 2 seq_cst\n  v4 = atomic.load.i64 [v1] seq_cst\n  v5 = icmp.eq.i64 v3, 0xffffffffffffffff\n  v6 = icmp.eq.i64 v4, 1\n  v7 = and.i32 v5, v6\n  ret v7\n" },
+	{ "cmpxchg i32 succeeds", 4,
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 5 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 9 seq_cst seq_cst\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = atomic.load.i32 [v2] seq_cst\n  v6 = icmp.eq.i32 v3, 1\n  v7 = icmp.eq.i32 v4, 9\n  v8 = icmp.eq.i32 v5, 5\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n" },
+	{ "cmpxchg i32 fails", 4,
+		"  atomic.store.i32 [v1], 5 seq_cst\n  atomic.store.i32 [v2], 6 seq_cst\n  v3 = cmpxchg.i32 [v1], [v2], 9 seq_cst relaxed\n  v4 = atomic.load.i32 [v1] seq_cst\n  v5 = atomic.load.i32 [v2] seq_cst\n  v6 = icmp.eq.i32 v3, 0\n  v7 = icmp.eq.i32 v4, 5\n  v8 = icmp.eq.i32 v5, 5\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n" },
+	{ "cmpxchg i64 fails and reports the halves", 8,
+		"  atomic.store.i64 [v1], 0x0000000100000002 seq_cst\n  atomic.store.i64 [v2], 0x0000000200000001 seq_cst\n  v3 = cmpxchg.i64 [v1], [v2], 7 seq_cst seq_cst\n  v4 = atomic.load.i64 [v1] seq_cst\n  v5 = atomic.load.i64 [v2] seq_cst\n  v6 = icmp.eq.i32 v3, 0\n  v7 = icmp.eq.i64 v4, 0x0000000100000002\n  v8 = icmp.eq.i64 v5, 0x0000000100000002\n  v9 = and.i32 v6, v7\n  v10 = and.i32 v9, v8\n  ret v10\n" },
+	{ "cmpxchg i8 succeeds, neighbours kept", 1,
+		"  store.i8 [v1+0], 3 align 1\n  store.i8 [v1+1], 0x77 align 1\n  store.i8 [v2+0], 3 align 1\n  store.i8 [v2+1], 0x01 align 1\n  v3 = cmpxchg.i8 [v1], [v2], 4 acq_rel acquire\n  v4 = load.i8 [v1+0] align 1\n  v5 = load.i8 [v1+1] align 1\n  v6 = load.i8 [v2+1] align 1\n  v7 = icmp.eq.i32 v3, 1\n  v8 = icmp.eq.i8 v4, 4\n  v9 = icmp.eq.i8 v5, 0x77\n  v10 = icmp.eq.i8 v6, 0x01\n  v11 = and.i32 v7, v8\n  v12 = and.i32 v11, v9\n  v13 = and.i32 v12, v10\n  ret v13\n" }
+};
+
+static void atomic_pointer_name(const struct config *config, char *name);
+
+/*
+ * Writes the name of the IR type of an address on the target: i32 or i64.
+ */
+static void
+atomic_pointer_name(
+	const struct config *config,
+	char *name)
+{
+	/* The size of a pointer decides. */
+	if (config->target->size[ZC_CT_POINTER] == 8)
+		strcpy(name, "i64");
+	else
+		strcpy(name, "i32");
+}
+
+/*
+ * Checks the atomic operations wider than the target's instructions become
+ * calls of the sized library functions, with the operands, the orders and
+ * the types written out by hand: a load, a store, a read-modify-write and a
+ * compare-exchange on a 386 (every size), and the 8-byte accesses of ppc32,
+ * m68k and a 486.
+ */
+static void
+test_lower_atomic_calls(void)
+{
+	static const char *const input32[] = {
+		"func $f global (i32 v1, i32 v2, i16 v3, i8 v4) -> i32 {\n",
+		"b0:\n",
+		"  v5 = atomic.load.i32 [v1] seq_cst\n",
+		"  atomic.store.i8 [v1], v4 release\n",
+		"  v6 = atomic.rmw.sub.i16 [v1], v3 acq_rel\n",
+		"  v7 = cmpxchg.i32 [v1], [v2], v5 seq_cst acquire\n",
+		"  ret v7\n",
+		"}\n",
+		NULL
+	};
+	/* Orders: seq_cst 5, release 3, acq_rel 4, acquire 2.  The compare-exchange's I8 result is the next register, v8. */
+	static const char *const expected32[] = {
+		"func $f global (i32 v1, i32 v2, i16 v3, i8 v4) -> i32 {\n",
+		"b0:\n",
+		"  v5 = call.i32 $__atomic_load_4(i32 v1, i32 5)\n",
+		"  call.void $__atomic_store_1(i32 v1, i8 v4, i32 3)\n",
+		"  v6 = call.i16 $__atomic_fetch_sub_2(i32 v1, i16 v3, i32 4)\n",
+		"  v8 = call.i8 $__atomic_compare_exchange_4(i32 v1, i32 v2, i32 v5, i32 5, i32 2)\n",
+		"  v7 = zext.i32.i8 v8\n",
+		"  ret v7\n",
+		"}\n",
+		"declare func $__atomic_load_4\n",
+		"declare func $__atomic_store_1\n",
+		"declare func $__atomic_fetch_sub_2\n",
+		"declare func $__atomic_compare_exchange_4\n",
+		NULL
+	};
+	static const char *const wide_input[] = {
+		"func $f global (i32 v1, i32 v2, i64 v3) -> i64 {\n",
+		"b0:\n",
+		"  v4 = atomic.load.i64 [v1] relaxed\n",
+		"  atomic.store.i64 [v1], v3 seq_cst\n",
+		"  v5 = atomic.rmw.xchg.i64 [v1], v3 seq_cst\n",
+		"  v6 = atomic.rmw.add.i64 [v1], v3 seq_cst\n",
+		"  v7 = atomic.rmw.and.i64 [v1], v3 consume\n",
+		"  v8 = atomic.rmw.or.i64 [v1], v3 seq_cst\n",
+		"  v9 = atomic.rmw.xor.i64 [v1], v3 seq_cst\n",
+		"  v10 = cmpxchg.i64 [v1], [v2], v3 seq_cst seq_cst\n",
+		"  ret v4\n",
+		"}\n",
+		NULL
+	};
+	static const char *const wide_expected[] = {
+		"func $f global (i32 v1, i32 v2, i64 v3) -> i64 {\n",
+		"b0:\n",
+		"  v4 = call.i64 $__atomic_load_8(i32 v1, i32 0)\n",
+		"  call.void $__atomic_store_8(i32 v1, i64 v3, i32 5)\n",
+		"  v5 = call.i64 $__atomic_exchange_8(i32 v1, i64 v3, i32 5)\n",
+		"  v6 = call.i64 $__atomic_fetch_add_8(i32 v1, i64 v3, i32 5)\n",
+		"  v7 = call.i64 $__atomic_fetch_and_8(i32 v1, i64 v3, i32 1)\n",
+		"  v8 = call.i64 $__atomic_fetch_or_8(i32 v1, i64 v3, i32 5)\n",
+		"  v9 = call.i64 $__atomic_fetch_xor_8(i32 v1, i64 v3, i32 5)\n",
+		"  v11 = call.i8 $__atomic_compare_exchange_8(i32 v1, i32 v2, i64 v3, i32 5, i32 5)\n",
+		"  v10 = zext.i32.i8 v11\n",
+		"  ret v4\n",
+		"}\n",
+		"declare func $__atomic_load_8\n",
+		"declare func $__atomic_store_8\n",
+		"declare func $__atomic_exchange_8\n",
+		"declare func $__atomic_fetch_add_8\n",
+		"declare func $__atomic_fetch_and_8\n",
+		"declare func $__atomic_fetch_or_8\n",
+		"declare func $__atomic_fetch_xor_8\n",
+		"declare func $__atomic_compare_exchange_8\n",
+		NULL
+	};
+	size_t index;
+
+	/* A 386 does nothing atomic in instructions: the 1-, 2- and 4-byte operations are calls. */
+	check_shape(&atomic_configs[3].config, "386 calls every size", input32, expected32);
+
+	/* The 8-byte operations of every operation kind are calls on a 386, a 486, ppc32 and m68k. */
+	for (index = 0;
+	     index < ZC_COUNTOF(atomic_configs);
+	     index++) {
+		if (atomic_configs[index].width == 4 || atomic_configs[index].width == 0)
+			check_shape(&atomic_configs[index].config, "8-byte operations are calls", wide_input, wide_expected);
+	}
+}
+
+/*
+ * Checks what stays an instruction: operations no wider than the target's
+ * instructions (a 486 and ppc32 and m68k at 4 bytes, ppc64 and the 64-bit
+ * targets at 8, m68k bytes) and every fence.  The text must not change.
+ */
+static void
+test_lower_atomic_kept(void)
+{
+	static const char *const word32[] = {
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\n",
+		"b0:\n",
+		"  v4 = atomic.load.i32 [v1] seq_cst\n",
+		"  atomic.store.i32 [v1], v3 seq_cst\n",
+		"  v5 = atomic.rmw.add.i32 [v1], v3 seq_cst\n",
+		"  v6 = cmpxchg.i32 [v1], [v2], v3 seq_cst seq_cst\n",
+		"  fence seq_cst\n",
+		"  ret v4\n",
+		"}\n",
+		NULL
+	};
+	static const char *const byte32[] = {
+		"func $f global (i32 v1, i32 v2, i8 v3) -> i32 {\n",
+		"b0:\n",
+		"  v4 = atomic.load.i8 [v1] seq_cst\n",
+		"  atomic.store.i8 [v1], v3 seq_cst\n",
+		"  v5 = atomic.rmw.add.i8 [v1], v3 seq_cst\n",
+		"  v6 = cmpxchg.i8 [v1], [v2], v3 seq_cst seq_cst\n",
+		"  fence.signal acquire\n",
+		"  ret v6\n",
+		"}\n",
+		NULL
+	};
+	static const char *const fence_only[] = {
+		"func $f global () -> i32 {\n",
+		"b0:\n",
+		"  fence seq_cst\n",
+		"  fence.signal release\n",
+		"  ret 0\n",
+		"}\n",
+		NULL
+	};
+	static const char *const dword64[] = {
+		"func $f global (i64 v1, i64 v2, i64 v3) -> i64 {\n",
+		"b0:\n",
+		"  v4 = atomic.load.i64 [v1] seq_cst\n",
+		"  atomic.store.i64 [v1], v3 seq_cst\n",
+		"  v5 = atomic.rmw.add.i64 [v1], v3 seq_cst\n",
+		"  v6 = cmpxchg.i64 [v1], [v2], v3 seq_cst seq_cst\n",
+		"  fence seq_cst\n",
+		"  ret v4\n",
+		"}\n",
+		NULL
+	};
+	static const char *const dword32[] = {
+		"func $f global (i32 v1, i32 v2, i64 v3) -> i64 {\n",
+		"b0:\n",
+		"  v4 = atomic.load.i64 [v1] seq_cst\n",
+		"  atomic.store.i64 [v1], v3 seq_cst\n",
+		"  v5 = atomic.rmw.add.i64 [v1], v3 seq_cst\n",
+		"  v6 = cmpxchg.i64 [v1], [v2], v3 seq_cst seq_cst\n",
+		"  ret v4\n",
+		"}\n",
+		NULL
+	};
+	size_t index;
+	unsigned width;
+	int is_64;
+
+	for (index = 0;
+	     index < ZC_COUNTOF(atomic_configs);
+	     index++) {
+		width = atomic_configs[index].width;
+		is_64 = atomic_configs[index].config.target->size[ZC_CT_POINTER] == 8;
+
+		/* A fence is never rewritten, whatever the width. */
+		check_shape(&atomic_configs[index].config, "fences stay", fence_only, fence_only);
+
+		/* 1- and 4-byte operations stay where the width is 4 or more. */
+		if (!is_64 && width >= 4)
+			check_shape(&atomic_configs[index].config, "4-byte operations stay", word32, word32);
+
+		if (!is_64 && width >= 4)
+			check_shape(&atomic_configs[index].config, "1-byte operations stay", byte32, byte32);
+
+		/* The 8-byte operations stay where the width is 8. */
+		if (is_64 && width == 8)
+			check_shape(&atomic_configs[index].config, "8-byte operations stay on a 64-bit target", dword64, dword64);
+
+		if (!is_64 && width == 8)
+			check_shape(&atomic_configs[index].config, "8-byte operations stay on a 586", dword32, dword32);
+	}
+}
+
+/*
+ * Runs each program of the table before and after the lowering on every
+ * target of the atomic tests: both must return 1, and the text must change
+ * exactly when the size is wider than the target's instructions.
+ */
+static void
+test_lower_atomic_equivalence(void)
+{
+	char text[TEXT_SIZE];
+	char pointer[8];
+	struct zc_buf plain;
+	struct zc_buf lowered;
+	struct ir_interp_result before;
+	struct ir_interp_result after;
+	const struct atomic_program *program;
+	const struct config *config;
+	unsigned long failures_before;
+	size_t program_index;
+	size_t index;
+	int started_before;
+	int started_after;
+	int made_plain;
+	int made_lowered;
+	int differs;
+	int expect_lowered;
+
+	for (program_index = 0;
+	     program_index < ZC_COUNTOF(atomic_programs);
+	     program_index++) {
+		program = &atomic_programs[program_index];
+		for (index = 0;
+		     index < ZC_COUNTOF(atomic_configs);
+		     index++) {
+			config = &atomic_configs[index].config;
+			failures_before = check_failures;
+			atomic_pointer_name(config, pointer);
+			sprintf(text, "func $main global () -> i32 {\n  slot s0 size 32 align 8 taken\nb0:\n  v1 = slotaddr s0\n  v2 = add.%s v1, 16\n%s}\n", pointer, program->body);
+
+			/* The program ends with 1 before and after the lowering. */
+			started_before = run_program(config, text, 0, &before);
+			started_after = run_program(config, text, 1, &after);
+			if (started_before && started_after) {
+				CHECK_I64(before.status, IR_INTERP_EXIT);
+				CHECK_I64(before.exit_code, 1);
+				CHECK_I64(after.status, IR_INTERP_EXIT);
+				CHECK_I64(after.exit_code, 1);
+			}
+
+			ir_interp_result_free(&before);
+			ir_interp_result_free(&after);
+
+			/* The text changes where the size is wider than the instructions' width, and nowhere else. */
+			made_plain = lowered_text(config, text, 0, &plain);
+			made_lowered = lowered_text(config, text, 1, &lowered);
+			if (made_plain && made_lowered) {
+				expect_lowered = program->size > atomic_configs[index].width;
+				differs = strcmp((const char *)plain.data, (const char *)lowered.data) != 0;
+				CHECK_I64(differs, expect_lowered);
+			}
+
+			zc_buf_free(&plain);
+			zc_buf_free(&lowered);
+
+			if (check_failures != failures_before)
+				printf("  atomic program: %s on %s\n", program->label, config->name);
+		}
+	}
+}
+
+/*
+ * One row of the library's declarations, copied by hand from the C library's
+ * sized atomic functions (their return type, the types of their arguments
+ * and the orders this test gives the instruction).  T is the object's type,
+ * p a pointer, i an int, b the _Bool a compare-exchange returns, v void.
+ */
+struct atomic_signature {
+	const char *operation;
+	char result;
+	const char *arguments;
+	unsigned order;
+	unsigned failure;
+};
+
+/*
+ * Checks the call every operation becomes against the declarations of the
+ * library, not against the rewrite's own table: the function's name, the
+ * result type, each argument's type and operand, and the order immediates.
+ * The equivalence test cannot catch an order of arguments that the rewrite
+ * and the interpreter get wrong together.
+ */
+static void
+test_lower_atomic_signatures(void)
+{
+	/* The order of the instructions of the test function below. */
+	static const struct atomic_signature rows[] = {
+		{ "load", 'T', "pi", 2, 0 },
+		{ "store", 'v', "pTi", 3, 0 },
+		{ "exchange", 'T', "pTi", 4, 0 },
+		{ "fetch_add", 'T', "pTi", 5, 0 },
+		{ "fetch_sub", 'T', "pTi", 0, 0 },
+		{ "fetch_and", 'T', "pTi", 1, 0 },
+		{ "fetch_or", 'T', "pTi", 2, 0 },
+		{ "fetch_xor", 'T', "pTi", 3, 0 },
+		{ "compare_exchange", 'b', "ppTii", 4, 2 }
+	};
+	static const unsigned sizes[4] = { 1, 2, 4, 8 };
+	static const char *const config_names[3] = { "i386-386", "ppc32", "m68k" };
+	char text[TEXT_SIZE];
+	char expected_name[48];
+	struct zc_diag diag;
+	struct ir_module module;
+	struct ir_symbol *symbol;
+	struct ir_block *block;
+	struct ir_inst *inst;
+	struct ir_call *call;
+	const struct atomic_signature *row;
+	const struct atomic_config *entry;
+	FILE *log;
+	enum ir_type value_type;
+	enum ir_type expected_type;
+	size_t config_index;
+	size_t size_index;
+	uint32_t symbol_index;
+	uint32_t inst_index;
+	unsigned lowered_calls;
+	unsigned row_index;
+	unsigned argument;
+	unsigned wanted_calls;
+	unsigned size;
+	unsigned count;
+	unsigned wanted_vreg;
+	size_t found;
+	int prepared;
+
+	for (config_index = 0;
+	     config_index < ZC_COUNTOF(config_names);
+	     config_index++) {
+		/* Finds the target in the table by name. */
+		entry = NULL;
+		for (found = 0;
+		     found < ZC_COUNTOF(atomic_configs);
+		     found++) {
+			if (strcmp(atomic_configs[found].config.name, config_names[config_index]) == 0)
+				entry = &atomic_configs[found];
+		}
+
+		CHECK(entry != NULL);
+		if (entry == NULL)
+			continue;
+
+		for (size_index = 0;
+		     size_index < 4;
+		     size_index++) {
+			size = sizes[size_index];
+
+			/* One function per size: v1 the object, v2 the expected cell, v3 the value, and the nine operations in the order of the rows. */
+			sprintf(text, "func $f global (i32 v1, i32 v2, i%u v3) -> i32 {\nb0:\n  v4 = atomic.load.i%u [v1] acquire\n  atomic.store.i%u [v1], v3 release\n  v5 = atomic.rmw.xchg.i%u [v1], v3 acq_rel\n  v6 = atomic.rmw.add.i%u [v1], v3 seq_cst\n  v7 = atomic.rmw.sub.i%u [v1], v3 relaxed\n  v8 = atomic.rmw.and.i%u [v1], v3 consume\n  v9 = atomic.rmw.or.i%u [v1], v3 acquire\n  v10 = atomic.rmw.xor.i%u [v1], v3 release\n  v11 = cmpxchg.i%u [v1], [v2], v3 acq_rel acquire\n  ret v11\n}\n",
+				size * 8, size * 8, size * 8, size * 8, size * 8, size * 8, size * 8, size * 8, size * 8, size * 8);
+
+			log = tmpfile();
+			zc_diag_init(&diag, "test_ir_lower", log);
+			prepared = prepare(&entry->config, text, 1, &module, &diag, log);
+			if (!prepared) {
+				ir_module_free(&module);
+				fclose(log);
+				continue;
+			}
+
+			/* The type of the object on the target: the integer of the size. */
+			value_type = IR_I8;
+			if (size == 2)
+				value_type = IR_I16;
+			if (size == 4)
+				value_type = IR_I32;
+			if (size == 8)
+				value_type = IR_I64;
+
+			/* Finds the function and takes its first block. */
+			symbol = NULL;
+			for (symbol_index = 0;
+			     symbol_index < ir_symbol_count(&module);
+			     symbol_index++) {
+				if (ir_symbol_at(&module, symbol_index)->func != NULL)
+					symbol = ir_symbol_at(&module, symbol_index);
+			}
+
+			CHECK(symbol != NULL);
+			if (symbol == NULL) {
+				ir_module_free(&module);
+				fclose(log);
+				continue;
+			}
+
+			block = ir_block_at(symbol->func, 0);
+
+			/* The 1-, 2- and 4-byte operations of ppc32 and m68k stay instructions; the rest are the nine calls in order. */
+			wanted_calls = 9;
+			if (size <= entry->width)
+				wanted_calls = 0;
+
+			lowered_calls = 0;
+			row_index = 0;
+			for (inst_index = 0;
+			     inst_index < ir_inst_count(block);
+			     inst_index++) {
+				inst = ir_inst_at(block, inst_index);
+				if (inst->op != IR_CALL)
+					continue;
+
+				lowered_calls++;
+				if (row_index >= 9)
+					continue;
+
+				row = &rows[row_index];
+				call = inst->call;
+
+				/* The callee's name is the function of the library. */
+				sprintf(expected_name, "__atomic_%s_%u", row->operation, size);
+				CHECK_STR(ir_symbol_at(&module, call->callee.u.global.symbol)->name, expected_name);
+
+				/* The result type: the object's type, void for a store, a one-byte _Bool for a compare-exchange. */
+				expected_type = value_type;
+				if (row->result == 'v')
+					expected_type = IR_VOID;
+				if (row->result == 'b')
+					expected_type = IR_I8;
+				CHECK_I64(call->ret_type, expected_type);
+
+				/* One argument for each letter, with the type the declaration gives. */
+				count = (unsigned)strlen(row->arguments);
+				CHECK_U64(call->arg_count, count);
+				wanted_vreg = 1;
+				for (argument = 0;
+				     argument < count && argument < call->arg_count;
+				     argument++) {
+					switch (row->arguments[argument]) {
+					case 'p':
+						CHECK_I64(call->args[argument].type, IR_I32);
+						CHECK_I64(call->args[argument].value.kind, IR_OPD_VREG);
+						CHECK_U64(call->args[argument].value.u.vreg, wanted_vreg);
+						wanted_vreg++;
+						break;
+
+					case 'T':
+						CHECK_I64(call->args[argument].type, value_type);
+						CHECK_I64(call->args[argument].value.kind, IR_OPD_VREG);
+						CHECK_U64(call->args[argument].value.u.vreg, 3);
+						break;
+
+					default:
+						/* An int: the order, as the enumeration's number. */
+						CHECK_I64(call->args[argument].type, IR_I32);
+						CHECK_I64(call->args[argument].value.kind, IR_OPD_IMM);
+						if (argument + 1 == count)
+							CHECK_U64(call->args[argument].value.u.imm, (row->failure != 0) ? row->failure : row->order);
+						else
+							CHECK_U64(call->args[argument].value.u.imm, row->order);
+
+						break;
+					}
+				}
+
+				row_index++;
+			}
+
+			CHECK_U64(lowered_calls, wanted_calls);
+
+			ir_module_free(&module);
+			fclose(log);
+		}
+	}
+}
+
+/*
+ * Checks a module with no atomic operation keeps its symbols, and the
+ * library functions of a rewrite are added after the symbols the module
+ * had, so no existing symbol's number changes.
+ */
+static void
+test_lower_atomic_symbols(void)
+{
+	static const char text[] =
+		"func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = atomic.load.i32 [v1] seq_cst\n  v4 = atomic.rmw.add.i32 [v1], v3 seq_cst\n  ret v4\n}\n";
+	static const char none[] =
+		"func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = add.i32 v1, v2\n  ret v3\n}\n";
+	struct zc_diag diag;
+	struct ir_module module;
+	FILE *log;
+	uint32_t count;
+	uint32_t load_symbol;
+	uint32_t add_symbol;
+	int prepared;
+
+	/* A module without an atomic operation has the symbols it had. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_lower", log);
+	ir_module_init(&module, &zc_target_i386, &diag);
+	module.features = 0;
+	ir_parse(none, strlen(none), "none.ir", &module);
+	count = ir_symbol_count(&module);
+	CHECK_I64(ir_lower_run(&module), 0);
+	CHECK_U64(ir_symbol_count(&module), count);
+	ir_module_free(&module);
+	fclose(log);
+
+	/* A 386 module with two atomic operations gets two new symbols, after the old one. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_lower", log);
+	ir_module_init(&module, &zc_target_i386, &diag);
+	module.features = 0;
+	prepared = ir_parse(text, strlen(text), "atomic.ir", &module);
+	CHECK_I64(prepared, 0);
+	count = ir_symbol_count(&module);
+	CHECK_I64(ir_lower_run(&module), 0);
+	CHECK_U64(ir_symbol_count(&module), count + 2);
+	load_symbol = ir_symbol_find(&module, "__atomic_load_4");
+	add_symbol = ir_symbol_find(&module, "__atomic_fetch_add_4");
+	CHECK_U64(load_symbol, count);
+	CHECK_U64(add_symbol, count + 1);
+	CHECK_I64(ir_symbol_at(&module, load_symbol)->func == NULL, 1);
+	ir_module_free(&module);
+	fclose(log);
+}
+
+/*
  * Runs the tests in the order they are written and prints the summary.
  */
 int
@@ -1288,10 +1884,15 @@ main(void)
 	test_lower_nothing_on_64bit();
 	test_lower_missing_helper();
 	test_lower_call_description();
+	test_lower_atomic_calls();
+	test_lower_atomic_kept();
+	test_lower_atomic_signatures();
+	test_lower_atomic_symbols();
 	test_lower_int64();
 	test_lower_float_soft();
 	test_lower_convert();
 	test_lower_loops();
+	test_lower_atomic_equivalence();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_lower");
