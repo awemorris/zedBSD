@@ -253,6 +253,7 @@ drv_xe_gfx_op_names(
 	case XE_GFX_OP_VIDEO_BEGIN:
 	case XE_GFX_OP_VIDEO_CONTROL:
 	case XE_GFX_OP_VIDEO_DECODE:
+	case XE_GFX_OP_VIDEO_ENCODE:
 	case XE_GFX_OP_VIDEO_END:
 		/*
 		 * A video operation's record holds the identities of its session,

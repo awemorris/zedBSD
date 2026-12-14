@@ -29,6 +29,7 @@
 
 #include <uapi/errno.h>
 #include <stdint.h>
+#include <libc/vulkan/vulkan_video.h>
 
 #include "../../i915/vk/vk-codec.inc"
 
@@ -885,11 +886,12 @@ xe_instance_queue_families(
 		family.timestampValidBits = 36U;
 
 	/*
-	 * Describes the video family: one queue of video decode on the media
-	 * GT's first video decoder, with no timestamps and no image transfer.
+	 * Describes the video family: one queue of video decode and encode on
+	 * the media GT's first video engine, with no timestamps and no image
+	 * transfer.
 	 */
 	kern_memset(&video, 0, sizeof(video));
-	video.queueFlags = VK_QUEUE_VIDEO_DECODE_BIT_KHR;
+	video.queueFlags = VK_QUEUE_VIDEO_DECODE_BIT_KHR | VK_QUEUE_VIDEO_ENCODE_BIT_KHR;
 	video.queueCount = 1U;
 
 	/* Replies the present word, the count and as many families as the array holds. */
@@ -942,6 +944,8 @@ xe_instance_format_features(
 		if (video != 0) {
 			properties->optimalTilingFeatures = VK_FORMAT_FEATURE_VIDEO_DECODE_OUTPUT_BIT_KHR |
 				VK_FORMAT_FEATURE_VIDEO_DECODE_DPB_BIT_KHR |
+				VK_FORMAT_FEATURE_VIDEO_ENCODE_INPUT_BIT_KHR |
+				VK_FORMAT_FEATURE_VIDEO_ENCODE_DPB_BIT_KHR |
 				VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
 				VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
 			properties->linearTilingFeatures = VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
@@ -1354,6 +1358,8 @@ xe_instance_video_image_properties(
 	} else {
 		video_usage = VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR |
 			      VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR |
+			      VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR |
+			      VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR |
 			      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
 			      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 			      VK_IMAGE_USAGE_SAMPLED_BIT;

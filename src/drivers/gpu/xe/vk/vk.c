@@ -63,12 +63,12 @@
 
 /*
  * The bits of the native word's feature field that tell what video decode the
- * executor answers: H.264 and H.265 decode (libvulkan/context.c
- * VULKAN_NATIVE_CAPSET_VIDEO_DECODE_H264 and _H265).  The encode bit (32) is never
- * set: the device offers no encode.
+ * executor answers: H.264 and H.265 decode and H.264 encode (libvulkan/context.c
+ * VULKAN_NATIVE_CAPSET_VIDEO_DECODE_H264, _H265 and VULKAN_NATIVE_CAPSET_VIDEO_ENCODE_H264).
  */
 #define XE_VK_CAPSET_NATIVE_VIDEO_H264	1U
 #define XE_VK_CAPSET_NATIVE_VIDEO_H265	4U
+#define XE_VK_CAPSET_NATIVE_VIDEO_ENCODE_H264	32U
 
 static void xe_vk_capset_fill(struct xe_vk_device *vk);
 
@@ -340,11 +340,12 @@ xe_vk_capset_fill(
 	vk->capset[168U / 4U] = XE_VK_CAPSET_NATIVE_TAG;
 	vk->capset[172U / 4U] = XE_VK_CAPSET_NATIVE_CORE11 | XE_VK_CAPSET_NATIVE_CORE12;
 
-	/* A device that offers video decode says so: H.264 and H.265 decode, no encode. */
+	/* A device that offers video says so: H.264 and H.265 decode and H.264 encode. */
 	if (vk->video != 0) {
 		vk->capset[172U / 4U] |= XE_VK_CAPSET_NATIVE_VIDEO_H264 |
-					 XE_VK_CAPSET_NATIVE_VIDEO_H265;
-		kern_logf("xe: vk: capset declares H.264 and H.265 video decode\n");
+					 XE_VK_CAPSET_NATIVE_VIDEO_H265 |
+					 XE_VK_CAPSET_NATIVE_VIDEO_ENCODE_H264;
+		kern_logf("xe: vk: capset declares H.264 and H.265 video decode and H.264 encode\n");
 	}
 	vk->capset_bytes = 176U;
 }

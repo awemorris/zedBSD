@@ -228,7 +228,8 @@ struct xe_video_command;
  *    object does not hold, or one the packer refuses, adds nothing.  The
  *    reply: VK_SUCCESS, or VK_INCOMPLETE when the buffer is smaller than
  *    the bytes; the feedback records (has overrides 0); the size of the
- *    bytes; and, with a buffer, the bytes that fit it.
+ *    bytes (0 with VK_INCOMPLETE: none are cut to fit); and, with a buffer
+ *    that holds them, the bytes padded with zeros to a whole word.
  *
  * Input: `session` is the node session's executor side (not NULL);
  * `opcode` one of the routed opcodes; `reader` stands at the command's
