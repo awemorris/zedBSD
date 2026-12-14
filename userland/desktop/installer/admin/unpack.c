@@ -12,9 +12,9 @@
  * (where it lies in the downloaded system, payload.h), its SHA-256 taken
  * while it is read, and compared with the index's before anything of it
  * is believed; it is never read a second time, so it cannot be changed
- * between the check and the use.  libz-compat's inflate takes a
- * stream whole and gives its output whole, so the unpacked archive is held
- * in memory too.
+ * between the check and the use.  The archive is inflated in
+ * one call into a buffer of the size its gzip trailer states, so the
+ * unpacked archive is held in memory too.
  *
  * The gzip wrapper (RFC 1952) is read here, for libz-compat reads only the
  * zlib one: the header, the raw deflate stream, and the trailer's CRC-32
@@ -249,7 +249,7 @@ unpack_gunzip(
 	if (buffer == NULL)
 		return ENOMEM;
 
-	/* Inflates the raw stream whole (libz-compat decodes it in one go). */
+	/* Inflates the raw stream in one call, into the buffer sized by the trailer. */
 	memset(&stream, 0, sizeof(stream));
 	inflate_status = inflateInit2(&stream, -15);
 	if (inflate_status != Z_OK) {
