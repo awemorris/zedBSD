@@ -18,9 +18,9 @@
 
 #include "kern/process.h"
 #include <kern/kcrt.h>
+#include <uapi/ptrace.h>
 #ifndef KERN_PROCESS_TEST
 #include "kern/process-timer.h"
-#include <uapi/ptrace.h>
 #else
 /*
  * Targeted host lifetime tests link only the tree/interval-timer sections.
@@ -91,6 +91,9 @@ static PROCESS_EXT void child_waiters_wake(struct process *parent);
 static void process_vmspace_reaper_notify(void *argument);
 static void process_reaper_notify(void);
 static PROCESS_EXT void reparent_children(struct process *process);
+static void trace_reparent_locked(struct process *process, struct process *parent);
+static void process_trace_exit(struct process *process);
+static void process_trace_orphan_locked(struct process *process);
 static int process_reap_threads(struct process *process);
 static void process_reap_wait_other(struct process *process, struct thread *thread);
 static int fork_process(struct process *parent, struct process **result, struct process_vfork_wait *vfork_wait);
@@ -3192,6 +3195,142 @@ process_stop_notify(
 	spin_unlock_irqrestore(&process_tree_lock, tree_irq);
 }
 
+/* A process that can still take a child back; the caller holds the tree lock. */
+static int
+process_trace_alive_locked(
+	const struct process *process)
+{
+	/* Reports a missing process as not alive. */
+	if (process == NULL)
+		return 0;
+
+	/* A process on its way out takes no child. */
+	return process->state != PROCESS_EXITING &&
+	    process->state != PROCESS_ZOMBIE &&
+	    process->state != PROCESS_DEAD;
+}
+
+/*
+ * Lets go of one process a dying tracer holds, and reports it for resuming.
+ *
+ * The process stops being traced exactly as a detach request would leave
+ * it, and goes back to the parent it was taken from while that parent is
+ * alive.  One that cannot go back stays where it is for reparent_children()
+ * to give to init.  The caller holds the tree lock, and a reference is
+ * returned so the process outlives the resume the caller makes without it.
+ */
+static struct process *
+process_trace_release_locked(
+	struct process *process)
+{
+	struct process *child;
+	struct process *original;
+	struct thread *thread;
+	unsigned long process_irq;
+	pid_t session;
+	pid_t pgrp;
+	int back;
+
+	/* Finds a child this process is tracing. */
+	for (child = process->children; child != NULL; child = child->sibling) {
+		if (child->traced)
+			break;
+	}
+	if (child == NULL)
+		return NULL;
+
+	original = child->trace_parent;
+
+	/*
+	 * A parent that ended, or was this process, has nothing to take the
+	 * child back.  A zombie also stays: it was never reported to that
+	 * parent, so init is the one that reaps it.
+	 */
+	back = original != NULL && original != process &&
+	    original != &process0 && process_trace_alive_locked(original) &&
+	    child->state != PROCESS_EXITING &&
+	    child->state != PROCESS_ZOMBIE &&
+	    child->state != PROCESS_DEAD;
+
+	/*
+	 * One instruction at a time is a request the processor keeps making
+	 * until told otherwise; left set, it would trap the process to death
+	 * with nobody to catch it.
+	 */
+	process_irq = spin_lock_irqsave(&child->lock);
+	for (thread = child->threads; thread != NULL;
+	     thread = thread->proc_next)
+		(void)hal_task_set_single_step(thread->task, 0);
+	child->traced = 0;
+	child->trace_stopped = 0;
+	child->trace_signal = -1;
+	child->trace_parent = NULL;
+	spin_unlock_irqrestore(&child->lock, process_irq);
+
+	/* Puts the process back, rechecking its group around the move. */
+	if (back) {
+		session = child->session;
+		pgrp = child->pgrp;
+		process_group_recheck_locked(session, pgrp, 0);
+		trace_reparent_locked(child, original);
+		process_group_recheck_locked(session, pgrp, 1);
+		child_waiters_wake(original);
+	}
+
+	process_ref(child);
+	return child;
+}
+
+/*
+ * Stops a tracer's process from leaving what it traced stuck behind it.
+ *
+ * Without this a traced process that was stopped for its tracer stays
+ * stopped when the tracer ends, now a child of init that nobody can
+ * resume.  Each is detached and resumed here, as it would be by a detach
+ * request, before reparent_children() moves what remains.  The resume is
+ * made outside the tree lock, as process_continue() takes it itself.
+ */
+static void
+process_trace_exit(
+	struct process *process)
+{
+	struct process *child;
+	unsigned long tree_irq;
+
+	/* Releases one traced child at a time until none is left. */
+	for (;;) {
+		tree_irq = spin_lock_irqsave(&process_tree_lock);
+		child = process_trace_release_locked(process);
+		spin_unlock_irqrestore(&process_tree_lock, tree_irq);
+
+		/* Reports no more traced children. */
+		if (child == NULL)
+			break;
+
+		/* Resumes it when it was stopped for this tracer. */
+		(void)process_continue(child, 0);
+		process_release(child);
+	}
+}
+
+/*
+ * Forgets a dying process as the parent a traced process goes back to; the
+ * caller holds the tree lock.  A later detach would otherwise put the
+ * process under one that is gone.
+ */
+static void
+process_trace_orphan_locked(
+	struct process *process)
+{
+	struct process *other;
+
+	/* Process each remaining element. */
+	for (other = all_processes; other != NULL; other = other->all_next) {
+		if (other->traced && other->trace_parent == process)
+			other->trace_parent = NULL;
+	}
+}
+
 /* Tears the calling process down after its exit was committed, then exits the thread. */
 static void
 process_exit_cleanup(
@@ -3247,9 +3386,13 @@ process_exit_cleanup(
 	filedesc_destroy(fd);
 	cwdinfo_release(cwdi);
 
+	/* Lets go of what this process was tracing, resuming what it stopped. */
+	process_trace_exit(process);
+
 	/* Hands the children over and decides whether a zombie is wanted. */
 	tree_irq = spin_lock_irqsave(&process_tree_lock);
 
+	process_trace_orphan_locked(process);
 	reparent_children(process);
 	parent = process->parent;
 	if (parent != NULL)

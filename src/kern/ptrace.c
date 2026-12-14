@@ -187,6 +187,7 @@ trace_io(
 	struct process *process,
 	struct ptrace_io_desc *request)
 {
+	struct vmspace *vmspace;
 	uintptr_t address;
 	int error;
 	void *buffer;
@@ -221,8 +222,18 @@ trace_io(
 	/* Reads from the traced process. */
 	if (request->piod_op == PIOD_READ_D ||
 	    request->piod_op == PIOD_READ_I) {
-		error = vmspace_copy_from(process->vmspace, buffer, address,
+		/*
+		 * The address space is held for the copy: the traced process
+		 * may be killed meanwhile and let go of it.
+		 */
+		vmspace = process_vmspace_ref(process);
+		if (vmspace == NULL) {
+			kern_free(buffer);
+			return ESRCH;
+		}
+		error = vmspace_copy_from(vmspace, buffer, address,
 		    request->piod_len);
+		vmspace_put(vmspace);
 		if (error == 0) {
 			error = vmspace_copy_to(curthread->proc->vmspace,
 			    (uintptr_t)request->piod_addr, buffer,
@@ -270,6 +281,7 @@ trace_write(
 	size_t length)
 {
 	struct vm_region *region;
+	struct vmspace *vmspace;
 	uintptr_t page;
 	size_t span;
 	uint32_t prot;
@@ -278,16 +290,26 @@ trace_write(
 	int raised;
 	int error;
 
+	/*
+	 * The address space is held until the write ends: the traced
+	 * process may be killed meanwhile and let go of it.
+	 */
+	vmspace = process_vmspace_ref(process);
+	if (vmspace == NULL)
+		return ESRCH;
+
 	/* Finds what the destination is allowed to become. */
 	raised = 0;
 	page = address & ~(uintptr_t)(KERN_PAGE_SIZE - 1U);
 	span = (address + length - page + KERN_PAGE_SIZE - 1U) &
 	    ~(size_t)(KERN_PAGE_SIZE - 1U);
-	region = vmspace_find_region(process->vmspace, address, length);
+	region = vmspace_find_region(vmspace, address, length);
 
 	/* Rejects an address the process has nothing mapped at. */
-	if (region == NULL)
+	if (region == NULL) {
+		vmspace_put(vmspace);
 		return EFAULT;
+	}
 	prot = region->prot;
 	max_prot = region->max_prot;
 
@@ -297,18 +319,22 @@ trace_write(
 	 * region, so text is writable and not executable for the copy.
 	 */
 	if ((prot & HAL_SPACE_WRITE) == 0) {
-		if ((max_prot & HAL_SPACE_WRITE) == 0)
+		if ((max_prot & HAL_SPACE_WRITE) == 0) {
+			vmspace_put(vmspace);
 			return EACCES;
+		}
 		writable = (prot | HAL_SPACE_WRITE) & ~(uint32_t)HAL_SPACE_EXEC;
-		error = vmspace_protect(process->vmspace, page, span,
+		error = vmspace_protect(vmspace, page, span,
 		    writable);
-		if (error != 0)
+		if (error != 0) {
+			vmspace_put(vmspace);
 			return error;
+		}
 		raised = 1;
 	}
 
 	/* Copies the bytes into the traced process. */
-	error = vmspace_copy_to(process->vmspace, address, source, length);
+	error = vmspace_copy_to(vmspace, address, source, length);
 
 	/*
 	 * Puts the permission back before anything runs again.  Making the
@@ -317,7 +343,7 @@ trace_write(
 	 * stream of a page when it becomes executable.
 	 */
 	if (raised)
-		(void)vmspace_protect(process->vmspace, page, span, prot);
+		(void)vmspace_protect(vmspace, page, span, prot);
 
 	/*
 	 * A page that stayed executable while it was written (one that was
@@ -326,6 +352,8 @@ trace_write(
 	 */
 	if (error == 0 && !raised && (prot & HAL_SPACE_EXEC) != 0)
 		hal_icache_invalidate_range(address, length);
+
+	vmspace_put(vmspace);
 
 	/* Reports the outcome. */
 	return error;
@@ -1023,10 +1051,17 @@ kern_ptrace(
 		 * instead, which moves a block rather than a word.
 		 */
 		{
+			struct vmspace *target;
 			uintptr_t word;
 
-			error = vmspace_copy_from(process->vmspace, &word,
-			    address, sizeof(word));
+			target = process_vmspace_ref(process);
+			if (target == NULL) {
+				error = ESRCH;
+				break;
+			}
+			error = vmspace_copy_from(target, &word, address,
+			    sizeof(word));
+			vmspace_put(target);
 			if (error == 0)
 				*result = (intptr_t)word;
 		}
