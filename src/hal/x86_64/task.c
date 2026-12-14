@@ -67,6 +67,9 @@ static size_t task_stack_high_water;
 static hal_task_t xmm_selftest_main;
 static hal_task_t xmm_selftest_task;
 static volatile unsigned xmm_selftest_stage;
+static hal_task_t ymm_selftest_main;
+static hal_task_t ymm_selftest_task;
+static volatile unsigned ymm_selftest_stage;
 static volatile unsigned initial_task_claimed;
 static volatile unsigned task_registry_lock;
 static const uint8_t xmm_main_pattern[16] = {
@@ -78,9 +81,29 @@ static const uint8_t xmm_task_pattern[16] = {
 	0x12, 0x21, 0x34, 0x43, 0x56, 0x65, 0x78, 0x87
 };
 
+/*
+ * Each pattern fills all 256 bits of ymm0, and its upper 128 bits differ from
+ * its lower ones, so a save that kept only the XMM half cannot match.
+ */
+static const uint8_t ymm_main_pattern[32] = {
+	0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
+	0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01,
+	0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78,
+	0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2, 0xe1, 0xf0
+};
+static const uint8_t ymm_task_pattern[32] = {
+	0xa5, 0x5a, 0xc3, 0x3c, 0x96, 0x69, 0xf0, 0x0f,
+	0x12, 0x21, 0x34, 0x43, 0x56, 0x65, 0x78, 0x87,
+	0x81, 0x18, 0x72, 0x27, 0x63, 0x36, 0x54, 0x45,
+	0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10
+};
+
 static int xmm_equal(const uint8_t *left, const uint8_t *right);
 static void xmm_selftest_entry(void *argument);
 static void xmm_context_selftest(void);
+static int ymm_equal(const uint8_t *left, const uint8_t *right);
+static void ymm_selftest_entry(void *argument);
+static void ymm_context_selftest(void);
 static void task_free_fp_areas(struct amd64_task *task);
 static void task_fp_wait_off_cpu(struct amd64_task *task);
 static void task_fp_read(struct amd64_task *task, uint8_t *copy);
@@ -134,8 +157,13 @@ amd64_task_init_cpu(
 	amd64_percpu_current()->running_task = task;
 
 	/* Verifies FP context switching only on the first CPU. */
-	if (run_selftest)
+	if (run_selftest) {
 		xmm_context_selftest();
+
+		/* Verifies the upper register halves where AVX is enabled. */
+		if ((amd64_xstate_get_layout()->xcr0 & AMD64_XFEATURE_AVX) != 0)
+			ymm_context_selftest();
+	}
 
 	/* Reports the published initial task. */
 	return task;
@@ -964,6 +992,94 @@ xmm_equal(
 
 	/* Reports two identical patterns. */
 	return 1;
+}
+
+/* Compares two complete YMM self-test patterns. */
+static int
+ymm_equal(
+	const uint8_t *left,
+	const uint8_t *right)
+{
+	unsigned index;
+
+	/* Compares every pattern byte in ascending order. */
+	for (index = 0; index < 32U; index++) {
+		/* Rejects the first byte which differs between the patterns. */
+		if (left[index] != right[index])
+			return 0;
+	}
+
+	/* Reports two identical patterns. */
+	return 1;
+}
+
+/* Runs the child half of the YMM context-switch self-test. */
+static void
+ymm_selftest_entry(
+	void *argument)
+{
+	uint8_t observed[32];
+	int equal;
+
+	UNUSED_PARAMETER(argument);
+
+	/* Loads the child pattern and yields to the initial task. */
+	amd64_ymm_load(ymm_task_pattern);
+	ymm_selftest_stage = 1;
+	hal_task_context_switch(ymm_selftest_main);
+
+	/* Verifies that the child pattern survived the first switch. */
+	amd64_ymm_store(observed);
+	equal = ymm_equal(observed, ymm_task_pattern);
+	if (!equal)
+		HAL_FATAL("amd64 YMM task context corruption");
+
+	/* Reports completion and yields to the initial task again. */
+	ymm_selftest_stage = 2;
+	hal_task_context_switch(ymm_selftest_main);
+	HAL_FATAL("amd64 YMM self-test task resumed unexpectedly");
+}
+
+/* Runs the initial-task half of the YMM context-switch self-test. */
+static void
+ymm_context_selftest(
+	void)
+{
+	uint8_t observed[32];
+	int equal;
+
+	/* Creates the paired self-test task. */
+	ymm_selftest_main = current_task;
+	ymm_selftest_task = hal_task_create(
+		HAL_SPACE_SYS,
+		ymm_selftest_entry,
+		NULL,
+		NULL);
+	if (ymm_selftest_task == NULL)
+		HAL_FATAL("amd64 YMM self-test task allocation failed");
+
+	/* Loads the main pattern and makes the first round trip. */
+	amd64_ymm_load(ymm_main_pattern);
+	hal_task_context_switch(ymm_selftest_task);
+	amd64_ymm_store(observed);
+
+	/* Verifies the child stage and preserved main pattern in order. */
+	if (ymm_selftest_stage != 1)
+		HAL_FATAL("amd64 YMM initial task context corruption");
+	equal = ymm_equal(observed, ymm_main_pattern);
+	if (!equal)
+		HAL_FATAL("amd64 YMM initial task context corruption");
+
+	/* Completes the second child round trip. */
+	hal_task_context_switch(ymm_selftest_task);
+	if (ymm_selftest_stage != 2)
+		HAL_FATAL("amd64 YMM self-test did not complete");
+
+	/* Releases all temporary self-test ownership. */
+	hal_task_destroy(ymm_selftest_task);
+	ymm_selftest_task = NULL;
+	ymm_selftest_main = NULL;
+	hal_puts("A64 YMM CONTEXT PASS\n");
 }
 
 /* Runs the child half of the XMM context-switch self-test. */

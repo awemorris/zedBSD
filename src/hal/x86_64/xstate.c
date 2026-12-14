@@ -18,7 +18,7 @@
 #include "xstate.h"
 
 /* Nonzero builds the extended state; zero keeps every CPU in FXSAVE mode. */
-#define XSTATE_ENABLED 0
+#define XSTATE_ENABLED 1
 
 /* The CPUID leaves the collector reads. */
 #define CPUID_LEAF_BASIC	0U
