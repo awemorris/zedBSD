@@ -35,6 +35,10 @@
 #define NAMEI_NOFOLLOW_FINAL	0x0001U
 #define KERN_SYMLOOP_MAX	40U
 
+#if !KERN_UAPI_HOST_LIBC
+_Static_assert(KERN_SYMLOOP_MAX == SYMLOOP_MAX, "SYMLOOP_MAX of <limits.h> is the kernel's");
+#endif
+
 struct componentname {
 	const char *cn_nameptr;
 	size_t cn_namelen;

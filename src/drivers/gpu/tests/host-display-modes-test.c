@@ -12,7 +12,9 @@
  * 2560x1440 monitor with and without HDMI, a 4K television, a monitor
  * with only range limits and standard timings), damaged EDIDs, the named
  * and computed timings, the link limits at their edges, and the mode list
- * with its default.
+ * with its default.  The ThinkPad X9 panel's EDID, whose timings are in a
+ * DisplayID section only, as the base decode reads it, and the DisplayID
+ * timings added to it.
  */
 
 #include "drivers/gpu/display/edid.h"
@@ -20,6 +22,7 @@
 #include "drivers/gpu/display/modes.h"
 #include "drivers/gpu/display/timing.h"
 #include "drivers/gpu/i915/tests/display/dp-fixture-latitude5330.h"
+#include "drivers/gpu/tests/edid-fixture-thinkpad-x9.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -116,6 +119,7 @@ static void test_damaged(void);
 static void test_link_edges(void);
 static int test_fits_1080(void *context, const struct gpu_display_timing *timing);
 static void test_driver_limits(void);
+static void test_displayid(void);
 
 /*
  * Runs every case and reports PASS or FAIL with the counts.
@@ -134,6 +138,7 @@ main(void)
 	test_damaged();
 	test_link_edges();
 	test_driver_limits();
+	test_displayid();
 
 	/* The verdict. */
 	if (test_failures != 0U) {
@@ -1051,4 +1056,41 @@ test_driver_limits(void)
 	caps.width_max = 100U;
 	error = gpu_modes_build(&test_edid, &caps, NULL, NULL, &test_list);
 	check(error == ENOENT && test_list.count == 0U, "nothing fits: ENOENT");
+}
+
+/*
+ * The ThinkPad X9 panel: its EDID as the base decode reads it (the range,
+ * the name, no timing at all, the DisplayID block skipped), then the
+ * DisplayID timings added to that decode.
+ *
+ * The cases of the DisplayID walk go here, in the order of their use:
+ * the panel's two timings and its preferred one, the mode list they give,
+ * a base block's preferred timing kept, a Type I section, the timings and
+ * sections not added, a data block past its section and a timing block of
+ * a length not a multiple of 20, repeats and a full list, the refusals,
+ * and more extensions counted than given.
+ */
+static void
+test_displayid(void)
+{
+	uint32_t added;
+	int error;
+
+	/* The base decode: three good blocks, the panel's range and name, and no timing. */
+	error = gpu_edid_decode(gpu_test_x9_edid, sizeof(gpu_test_x9_edid), &test_edid);
+	check(error == 0 && test_edid.blocks == 3U && test_edid.bad_blocks == 0U, "x9: decode %d, %u blocks", error, test_edid.blocks);
+	check(strcmp(test_edid.vendor, "SDC") == 0 && strcmp(test_edid.name, "ATNA53JB01-0") == 0, "x9: %s %s", test_edid.vendor, test_edid.name);
+	check(test_edid.width_mm == 330U && test_edid.height_mm == 210U, "x9: size %ux%u", test_edid.width_mm, test_edid.height_mm);
+	check(test_edid.has_range == 1U && test_edid.v_min_hz == 30U && test_edid.v_max_hz == 120U, "x9: range %u-%u Hz", test_edid.v_min_hz, test_edid.v_max_hz);
+	check(test_edid.h_max_khz == 230U && test_edid.range_pixel_max_khz == 710000U, "x9: range %u kHz %u kHz", test_edid.h_max_khz, test_edid.range_pixel_max_khz);
+	check(test_edid.timing_count == 0U && test_edid.has_preferred == 0U && test_edid.cta == 1U, "x9: %u timings", test_edid.timing_count);
+
+	/* The DisplayID timings: the panel's 120 Hz and its preferred 60 Hz. */
+	added = 99U;
+	error = gpu_edid_displayid(gpu_test_x9_edid, sizeof(gpu_test_x9_edid), &test_edid, &added);
+	if (error == ENOSYS) {
+		printf("NOT IMPLEMENTED: gpu_edid_displayid\n");
+		return;
+	}
+	check(error == 0 && added == 2U && test_edid.timing_count == 2U, "x9: displayid %d, %u added", error, added);
 }

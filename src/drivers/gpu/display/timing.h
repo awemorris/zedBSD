@@ -30,6 +30,7 @@
 #define GPU_DISPLAY_TIMING_CTA_FORMAT	3U	/* a video format (VIC) of a CTA-861 extension */
 #define GPU_DISPLAY_TIMING_STANDARD	4U	/* a standard timing (size and rate) */
 #define GPU_DISPLAY_TIMING_ESTABLISHED	5U	/* an established timing bit */
+#define GPU_DISPLAY_TIMING_DISPLAYID	6U	/* a detailed timing of a DisplayID section of an extension */
 
 /*
  * Two refreshes closer than this, in millihertz, are the same rate: 59.94 and
