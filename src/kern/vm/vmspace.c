@@ -402,6 +402,9 @@ vmspace_destroy(
 		 * Only the reverse mappings are removed under the lock; the
 		 * backings and the page records are freed after it, as unmap
 		 * does.  The space is not unmapped page by page: it goes whole.
+		 * A reverse mapping on a page of this region may already be
+		 * gone: vmspace_object_page_revoke() takes the mappings of a
+		 * dying space off the object page itself (BUG-726).
 		 */
 		vmspace_region_index_remove(vm, region);
 		vm->regions = region->next;

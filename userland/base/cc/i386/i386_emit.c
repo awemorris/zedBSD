@@ -1055,6 +1055,12 @@ i386_emit_inst(
 			break;
 		}
 
+		/* The call that finds a thread-local block names a function no symbol of the module stands for: a memory operand of no symbol and the general-dynamic kind. */
+		if (inst->op[0].kind == CG_OPD_MEM && inst->op[0].u.mem.symbol == 0 && inst->op[0].u.mem.ref == CG_REF_TLS_GD) {
+			zc_buf_puts(out, "___tls_get_addr@PLT");
+			break;
+		}
+
 		if (inst->op[0].kind == CG_OPD_REG || inst->op[0].kind == CG_OPD_MEM)
 			zc_buf_putc(out, '*');
 
@@ -1267,7 +1273,11 @@ i386_emit_memory(
 		if (mem->ref == CG_REF_TLS_IE && (mem->base != CG_REG_NONE || mem->index != CG_REG_NONE))
 			zc_internal_error(__FILE__, __LINE__, "initial-exec reference with a register");
 
-		if (mem->ref != CG_REF_PCREL && mem->ref != CG_REF_GOT && mem->ref != CG_REF_TLS_LE && mem->ref != CG_REF_TLS_IE)
+		/* The pair of words of a general-dynamic symbol is named from the table's start in ebx, as the index of an operand with no base. */
+		if (mem->ref == CG_REF_TLS_GD && (mem->base != CG_REG_NONE || mem->index != I386_EBX || mem->scale != 1))
+			zc_internal_error(__FILE__, __LINE__, "general-dynamic reference without ebx as its index");
+
+		if (mem->ref != CG_REF_PCREL && mem->ref != CG_REF_GOT && mem->ref != CG_REF_TLS_LE && mem->ref != CG_REF_TLS_IE && mem->ref != CG_REF_TLS_GD)
 			zc_internal_error(__FILE__, __LINE__, "symbol memory with a reference kind that has no text yet");
 
 		/* A symbol with ebx as its base is a distance from the global offset table, whose start ebx holds. */
@@ -1330,7 +1340,7 @@ i386_emit_symbol(
 		zc_buf_puts(out, "@INDNTPOFF");
 		break;
 	case CG_REF_TLS_GD:
-		zc_internal_error(__FILE__, __LINE__, "general-dynamic reference has no text yet");
+		zc_buf_puts(out, "@TLSGD");
 		break;
 	default:
 		zc_internal_error(__FILE__, __LINE__, "unknown symbol reference kind");
