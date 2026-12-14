@@ -24,6 +24,7 @@
 #include "kern/page.h"
 #include "kern/sched.h"
 #include "kern/swap.h"
+#include "kern/sysv-ipc.h"
 #include "kern/vm-commit.h"
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
@@ -417,6 +418,10 @@ vmspace_destroy(
 		/* Frees the pages and the region's resources outside the lock. */
 		vm_metadata_leave();
 		vmspace_release_detached_region_pages(region);
+		if ((region->flags & VM_REGION_SYSV_SHM) != 0)
+			sysv_shm_region_detached(region->file);
+
+		/* Gives back the file the region held. */
 		if (region->file != NULL)
 			(void)file_close(region->file);
 		if (region->object != NULL)

@@ -18,6 +18,7 @@
 #include "kern/page.h"
 #include "kern/sched.h"
 #include "kern/swap.h"
+#include "kern/sysv-ipc.h"
 #include "kern/vm-commit.h"
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
@@ -258,6 +259,10 @@ fork_region(
 
 	/* The child may never raise the protection further than the parent may. */
 	copy_region->max_prot = source_region->max_prot;
+
+	/* The child inherits the attach, so it counts as one more. */
+	if ((source_region->flags & VM_REGION_SYSV_SHM) != 0)
+		sysv_shm_region_attached(source_region->file);
 
 	/* The child shares the program snapshot the region maps. */
 	if (source_region->snapshot != NULL) {
