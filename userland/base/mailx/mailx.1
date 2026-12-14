@@ -1,11 +1,145 @@
 .TH MAILX 1
 .SH NAME
-mailx \- send and receive mail (not available)
+mailx \- send and receive mail
 .SH SYNOPSIS
-\fBmailx\fR [\fIargument\fR...]
+\fBmailx\fR [\fB\-E\fR] [\fB\-FinN\fR] [\fB\-s\fR \fIsubject\fR] \fIaddress\fR...
+.br
+\fBmailx\fR \fB\-e\fR
+.br
+\fBmailx\fR [\fB\-HiNn\fR] [\fB\-F\fR] [\fB\-u\fR \fIuser\fR]
+.br
+\fBmailx\fR \fB\-f\fR [\fB\-HiNn\fR] [\fB\-F\fR] [\fIfile\fR]
 .SH DESCRIPTION
-In this system \fBmailx\fR is a placeholder: it writes \fBmailx: mail provider is not installed\fR to standard error and exits with status 1 whatever its arguments are.
+\fBmailx\fR sends mail to the users of this machine and reads the mailbox. With addresses on the command line it is in Send Mode: the message is read from standard input and is delivered to every address. Without addresses, or with \fB\-f\fR, it is in Receive Mode, which reads a mailbox. In this version Receive Mode is not yet available: it writes \fBmailx: receive mode: not available\fR to standard error and exits with status 1.
+.SS Send Mode
+The message is the whole standard input, header fields not included. If standard input is a terminal, lines that begin with the escape character are command escapes (below), a line with only a period ends the message when \fBdot\fR or \fBignoreeof\fR is set, and the end of the input ends it. If standard input is not a terminal the escape character and the period have no meaning, so that a program whose output is mailed cannot run commands.
+.PP
+An address is the login name of a user, optionally with \fB@localhost\fR or the name of this machine, in the form \fIuser\fR, \fIuser\fR\fB@\fR\fIhost\fR or \fIname\fR \fB<\fR\fIaddress\fR\fB>\fR. Mail to other machines is not supported: \fBmailx\fR writes \fBremote delivery is not supported\fR, sends nothing to anyone, and keeps the message in the dead letter file. A name that is an alias is replaced by what the alias names. A name given twice gets one copy.
+.PP
+The message has the fields \fBDate\fR, \fBFrom\fR, \fBTo\fR, \fBCc\fR (if there are copies) and \fBSubject\fR (if there is one). A newline in the subject or in an address is made a blank. \fBBcc\fR is not written. The message is handed to \fBmail\-deliver\fR(8), which writes the mailbox of each recipient; \fBmailx\fR itself is not set\-user\-ID. If the message cannot be delivered, it is saved in the dead letter file (the variable \fBsave\fR is set by default) and the exit status is 1.
+.SS Options
+.TP
+\fB\-E\fR
+Send nothing, and exit with status 0, if the message has no body.
+.TP
+\fB\-F\fR
+Record the message in a file named for the first recipient, not in the file \fBrecord\fR names.
+.TP
+\fB\-i\fR
+Ignore interrupts (sets \fBignore\fR).
+.TP
+\fB\-n\fR
+Do not read the system start\-up file.
+.TP
+\fB\-s\fR \fIsubject\fR
+The subject of the message.
+.PP
+The options \fB\-e\fR, \fB\-f\fR, \fB\-H\fR, \fB\-N\fR and \fB\-u\fR are for Receive Mode and are a usage error in Send Mode.
+.SS Command escapes
+A line of input that begins with the escape character (a tilde, or the first character of the variable \fBescape\fR; an empty \fBescape\fR turns the escapes off) is an escape when standard input is a terminal. Two escape characters at the start of a line stand for one. The escapes are:
+.TP
+\fB~!\fR \fIcommand\fR
+Run a shell command. \fB!\fR in it stands for the previous command if \fBbang\fR is set.
+.TP
+\fB~.\fR
+End the message and send it.
+.TP
+\fB~?\fR
+List the escapes.
+.TP
+\fB~A\fR, \fB~a\fR
+Insert the value of \fBSign\fR or \fBsign\fR; \fB\\t\fR and \fB\\n\fR in the value are a tab and a newline.
+.TP
+\fB~b\fR \fIname\fR..., \fB~c\fR \fIname\fR..., \fB~t\fR \fIname\fR...
+Add recipients as blind copies, copies, or primary recipients.
+.TP
+\fB~d\fR
+Read in the dead letter file.
+.TP
+\fB~e\fR, \fB~v\fR
+Edit the body with \fBEDITOR\fR (default \fBed\fR) or \fBVISUAL\fR (default \fBvi\fR).
+.TP
+\fB~h\fR
+Ask for the subject and the lists of recipients.
+.TP
+\fB~i\fR \fIvariable\fR
+Insert the value of a variable.
+.TP
+\fB~p\fR
+Write the message.
+.TP
+\fB~q\fR
+Drop the message after saving it in the dead letter file.
+.TP
+\fB~r\fR \fIfile\fR, \fB~<\fR \fIfile\fR
+Read in a file, or the output of a command if the name begins with \fB!\fR.
+.TP
+\fB~s\fR \fIsubject\fR
+Set the subject.
+.TP
+\fB~w\fR \fIfile\fR
+Append the body to a file.
+.TP
+\fB~x\fR
+Drop the message without saving it.
+.TP
+\fB~|\fR \fIcommand\fR
+Replace the body with the output of a command that is given the body. If the command fails the body is kept.
+.PP
+The escapes \fB~f\fR, \fB~F\fR, \fB~m\fR, \fB~M\fR and \fB~:\fR need Receive Mode and write a message saying so.
+.SS Start\-up files
+\fBmailx\fR reads \fB/etc/mailx.rc\fR (unless \fB\-n\fR is given, and if it is there) and then the file named by the environment variable \fBMAILRC\fR, or \fB~/.mailrc\fR. A line is a command; blank lines and lines that begin with \fB#\fR are ignored; a backslash at the end of a line joins the next line. An error is written to standard error and the rest of that file is ignored. Commands that need a message or a person at the terminal (\fBshell\fR, \fBhold\fR, \fBmail\fR, \fBreply\fR and similar) are not valid in a start\-up file. The commands that work in Send Mode are \fBalias\fR (\fBgroup\fR), \fBunalias\fR, \fBalternates\fR, \fBcd\fR (\fBchdir\fR), \fBecho\fR, \fBif s\fR or \fBif r\fR with \fBelse\fR and \fBendif\fR, \fBdiscard\fR (\fBignore\fR), \fBretain\fR, \fBset\fR, \fBunset\fR and \fBsource\fR. Words are separated by blanks; a word may be in double or single quotes, and a backslash outside quotes takes the next character literally.
+.SS Variables
+\fBset\fR \fIname\fR sets a variable, \fBset\fR \fIname\fR=\fIvalue\fR gives it a string, \fBset no\fR\fIname\fR or \fBunset\fR \fIname\fR clears it, and \fBset\fR alone lists them. The values of \fBDEAD\fR, \fBEDITOR\fR, \fBMBOX\fR, \fBLISTER\fR, \fBPAGER\fR, \fBSHELL\fR and \fBVISUAL\fR are taken from the environment. By default \fBasksub\fR (the same as \fBask\fR), \fBheader\fR and \fBsave\fR are set, \fBprompt\fR is \fB"? "\fR, \fBtoplines\fR is 5 and \fBindentprefix\fR is a tab. Those that Send Mode uses:
+.TP
+\fBaskcc\fR, \fBaskbcc\fR
+Ask for copies and blind copies at the end of the message (terminal only).
+.TP
+\fBasksub\fR
+Ask for the subject if there is none (terminal only).
+.TP
+\fBbang\fR
+Make \fB!\fR in the command of \fB~!\fR the previous command.
+.TP
+\fBdebug\fR
+Write the message to standard output; send nothing.
+.TP
+\fBdot\fR, \fBignoreeof\fR
+A line with a period alone ends the message (terminal only); \fBignoreeof\fR also ignores the end of the input (terminal only).
+.TP
+\fBescape\fR
+The escape character.
+.TP
+\fBfolder\fR, \fBoutfolder\fR, \fBrecord\fR
+The directory of the folders, whether the record file is in it, and the file where each sent message is recorded. A name that begins with a plus sign is in \fBfolder\fR.
+.TP
+\fBmetoo\fR
+Keep the sender in the expansion of an alias.
+.TP
+\fBsave\fR
+Save a message that was not sent in the dead letter file (\fBDEAD\fR, or \fB~/dead.letter\fR).
+.SH FILES
+.TP
+/var/mail/\fIuser\fR
+The mailbox of a user.
+.TP
+/usr/libexec/mail\-deliver
+The program that writes the mailboxes.
+.TP
+~/.mailrc, /etc/mailx.rc
+The start\-up files.
+.TP
+~/dead.letter
+The dead letter file.
+.TP
+~/mbox
+Where read messages are kept (Receive Mode).
 .SH EXIT STATUS
-Always 1.
+.TP
+0
+The message was sent (or, with \fB\-E\fR, there was nothing to send).
+.TP
+>0
+The message was not sent, an address was wrong, or the command line was wrong.
 .SH SEE ALSO
-.BR write (1)
+.BR mail\-deliver (8)

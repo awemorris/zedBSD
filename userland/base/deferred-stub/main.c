@@ -22,7 +22,6 @@ static const struct deferred_command commands[] = {
     {"batch", "batch scheduling service is unavailable"},
     {"crontab", "periodic scheduling service is unavailable"},
     {"logger", "system logging facility is unavailable"},
-    {"mailx", "mail provider is not installed"},
     {"talk", "talk rendezvous service is unavailable"},
 };
 
