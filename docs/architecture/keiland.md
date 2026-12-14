@@ -175,10 +175,19 @@ session-less seat and their `ENOTSUP` answers) are kept in each of
 `apps/keiland-linux/backend/` and `apps/keiland-freebsd/backend/`: each system
 has its own copy, so a fix to one is made in both, and the two copies are kept
 in step. The backend's directory is inside the compositor's; operating-system
-code belongs under `backend/`. The compositor's GPU wire module (`gpu-host.c`)
-and its overlay planes (`overlay.c`) still read zedBSD's GPU interface
-directly, the one place where compositor code outside `backend/` depends on
-the system. The Linux and FreeBSD builds are under `apps/` because they build
+code belongs under `backend/`. The compositor reads no operating system's
+kernel header and no system-specific Vulkan extension, so its source is the
+same on all three systems. The GPU wire module (`gpu-host.c`) lends the
+compositor's objects to the backend, and the overlay plane (`overlay.c`) and
+the power strategy (`power-menu.c`) call the backend's
+`kl_backend_gpu_overlay_*` and `kl_backend_power_strategy_*`. zedBSD
+implements them in `backend/zedbsd/overlay-zedbsd.c` (zedBSD's overlay
+extension of Vulkan and the kernel's GPU descriptor) and `power-zedbsd.c`
+(the kernel's thermal strategy); Linux and FreeBSD answer `ENOTSUP` or that
+there is no overlay, so every video is composed and the power menu shows no
+strategy rows. On Linux and FreeBSD the network display and the RDP headless
+session cannot start either: libmedia's video encoder is not built there, and
+`compat/media-encoder-none.c` answers `ENOTSUP` to creating one. The Linux and FreeBSD builds are under `apps/` because they build
 the desktop for another operating system; each package's `Makefile.linux` and
 `Makefile.freebsd` stays beside its sources, and the two Makefiles under
 `apps/` list them. Linux builds with `make -C apps/keiland-linux`, FreeBSD with

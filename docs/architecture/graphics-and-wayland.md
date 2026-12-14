@@ -222,8 +222,9 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
 5. **Video Overlays (Underlay)**:
    - A decoded NV12 picture can be shown by a hardware overlay plane instead of
      being composed: the compositor punches a transparent hole (premultiplied
-     alpha 0) into its frame and asks `libvulkan`'s zedBSD display extension to
-     put the picture on the overlay, below the desktop (`belowPrimary`) or over
+     alpha 0) into its frame and asks, through the backend's overlay calls
+     (`kl_backend_gpu_overlay_*`, `overlay-zedbsd.c`), `libvulkan`'s zedBSD display
+     extension to put the picture on the overlay, below the desktop (`belowPrimary`) or over
      it; `libvulkan` commits the frame and the picture together with
      `GPU_DISPLAY_COMMIT` (see [the display specification](../specs/gpu-display.md#9-planes-and-commits)).
    - A client offers its video for the overlay (and cuts the hole for it) only
