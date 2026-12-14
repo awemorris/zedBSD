@@ -237,6 +237,7 @@ amd64_ap_entry(
 {
 	struct amd64_percpu *cpu;
 	unsigned startup_error;
+	int xstate_error;
 	int error;
 
 	/* Resolves and validates the trampoline-provided CPU identity. */
@@ -244,10 +245,26 @@ amd64_ap_entry(
 	if (cpu == NULL || cpu->logical_id != logical_cpu)
 		HAL_FATAL("invalid amd64 AP logical ID");
 
-	/* Establishes CPU-local architectural and descriptor state. */
-	amd64_cpu_init();
+	/* Establishes CPU-local architectural state, including the extended state. */
+	xstate_error = amd64_cpu_init();
 	amd64_percpu_select(cpu);
 	cpu->current_space = HAL_SPACE_SYS;
+
+	/* Stops a CPU whose extended state does not fit the boot CPU's. */
+	if (xstate_error != 0) {
+		hal_printf("A64 XSTATE AP HALT cpu=%u\n", cpu->logical_id);
+		__atomic_store_n(
+			&cpu->startup_error,
+			AMD64_STARTUP_ERROR_XSTATE,
+			__ATOMIC_RELEASE);
+		(void)hal_irq_disable();
+
+		/* Halts the mismatched secondary CPU permanently. */
+		for (;;)
+			asm_hlt();
+	}
+
+	/* Establishes this CPU's descriptor, interrupt and system-call state. */
 	amd64_descriptor_init();
 	amd64_int_load();
 	amd64_syscall_init();
@@ -571,6 +588,8 @@ start_one(
 			/* Selects a stable diagnostic for the published failure. */
 			if (startup_error == AMD64_STARTUP_ERROR_TIMER) {
 				reason = "timer-start-failed";
+			} else if (startup_error == AMD64_STARTUP_ERROR_XSTATE) {
+				reason = "xstate-mismatch";
 			} else {
 				reason = amd64_apic_policy_result_name(
 					(enum amd64_apic_policy_result)startup_error);

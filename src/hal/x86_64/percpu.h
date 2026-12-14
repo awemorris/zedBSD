@@ -18,6 +18,7 @@
 
 #define AMD64_IRQ_ACK_DEPTH 8U
 #define AMD64_STARTUP_ERROR_TIMER 0x100U
+#define AMD64_STARTUP_ERROR_XSTATE 0x101U
 
 struct amd64_irq_ack {
 	uint32_t vector;

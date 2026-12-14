@@ -19,6 +19,7 @@
 #include "clock.h"
 #include "percpu.h"
 #include "smp.h"
+#include "xstate.h"
 #include "bsp-pcat/acpi.h"
 #include "bsp-pcat/lapic.h"
 #include "bsp-pcat/idle-suspend.h"
@@ -48,8 +49,14 @@ prekern_amd64_cmain(
 	/* Establishes boot state, console output, and CPU-local facilities. */
 	prekern_bsp_boot_init(raw_boot_info);
 	prekern_pcat_cons_init();
-	amd64_cpu_init();
+
+	/* Enables the boot CPU's execution environment, which cannot fail here. */
+	error = amd64_cpu_init();
+	if (error != 0)
+		HAL_FATAL("amd64 boot CPU initialization failed");
+
 	amd64_cpu_report_cr4();
+	amd64_xstate_report();
 	prekern_amd64_percpu_bootstrap();
 
 	hal_puts("\nzedBSD " ZEDBSD_VERSION "\n");

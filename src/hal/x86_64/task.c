@@ -21,6 +21,7 @@
 #include "irq.h"
 #include "percpu.h"
 #include "space.h"
+#include "xstate.h"
 
 /*
  * The task running on this CPU, read in one GS-relative load by
@@ -53,7 +54,6 @@ _Static_assert(AMD64_SYS_STACK_SIZE == AMD64_STACK_SIZE,
     "a task's kernel stack fills the stack part of its window slot");
 
 static struct amd64_task *task_list;
-static uint8_t initial_fpregs[512] __attribute__((aligned(16)));
 static uint32_t task_count;
 static size_t task_stack_bytes;
 
@@ -67,8 +67,7 @@ static size_t task_stack_high_water;
 static hal_task_t xmm_selftest_main;
 static hal_task_t xmm_selftest_task;
 static volatile unsigned xmm_selftest_stage;
-static volatile unsigned initial_fpregs_ready;
-static volatile unsigned initial_fpregs_claimed;
+static volatile unsigned initial_task_claimed;
 static volatile unsigned task_registry_lock;
 static const uint8_t xmm_main_pattern[16] = {
 	0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
@@ -82,8 +81,11 @@ static const uint8_t xmm_task_pattern[16] = {
 static int xmm_equal(const uint8_t *left, const uint8_t *right);
 static void xmm_selftest_entry(void *argument);
 static void xmm_context_selftest(void);
-static void *task_fpregs(struct amd64_task *task);
-static void *task_signal_fpregs(struct amd64_task *task, unsigned depth);
+static void task_free_fp_areas(struct amd64_task *task);
+static void task_fp_wait_off_cpu(struct amd64_task *task);
+static void task_fp_read(struct amd64_task *task, uint8_t *copy);
+static uint8_t *task_fp_write_begin(struct amd64_task *task, bool *enabled);
+static void task_fp_write_end(struct amd64_task *task, uint8_t *area, bool enabled);
 static void tasklist_add(struct amd64_task *task);
 static void tasklist_del(struct amd64_task *task);
 static void build_initial_stack(struct amd64_task *task, void (*start)(void *), void *argument, void *user_stack);
@@ -99,7 +101,6 @@ amd64_task_init_cpu(
 	int run_selftest)
 {
 	struct amd64_task *task;
-	void *fpregs;
 	hal_cpu_id_t cpu;
 
 	/* Resolves the current CPU before inspecting its task state. */
@@ -108,16 +109,6 @@ amd64_task_init_cpu(
 	/* Prevents a second initial-task installation on this CPU. */
 	if (current_task != NULL)
 		HAL_FATAL("amd64 initial task created twice on one CPU");
-
-	/* Establishes or waits for the canonical initial FP image. */
-	if (run_selftest) {
-		__asm__ volatile("fninit; fxsave64 %0" : "=m"(initial_fpregs));
-		__atomic_store_n(&initial_fpregs_ready, 1U, __ATOMIC_RELEASE);
-	} else if (__atomic_load_n(
-	    &initial_fpregs_ready,
-	    __ATOMIC_ACQUIRE) == 0) {
-		HAL_FATAL("amd64 AP task before BSP task initialization");
-	}
 
 	/* Allocates the initial task record. */
 	task = kernel_alloc(sizeof(*task));
@@ -129,8 +120,16 @@ amd64_task_init_cpu(
 	task->space = HAL_SPACE_SYS;
 	task->run_cpu = (int)cpu;
 	task->target_cpu = cpu;
-	fpregs = task_fpregs(task);
-	hal_memcpy(fpregs, initial_fpregs, sizeof(initial_fpregs));
+
+	/* Allocates the save area, which starts as the initial image. */
+	task->fp_area = amd64_xstate_area_alloc(1U, &task->fp_area_raw);
+	if (task->fp_area == NULL) {
+		kernel_free(task);
+		return NULL;
+	}
+
+	/* Puts this CPU in the initial state, as the first XRSTOR of the area. */
+	amd64_xstate_restore(task->fp_area);
 	tasklist_add(task);
 	amd64_percpu_current()->running_task = task;
 
@@ -144,8 +143,8 @@ amd64_task_init_cpu(
 
 /*
  * Wraps the calling CPU's current context as that CPU's initial task.
- * The first CPU to arrive publishes the canonical FP image and runs the
- * context self-test; every later CPU adopts that image.
+ * The first CPU to arrive runs the context self-test; every CPU starts
+ * its task from the initial image the boot CPU made.
  */
 hal_task_t
 hal_task_create_for_init_context(
@@ -153,9 +152,9 @@ hal_task_create_for_init_context(
 {
 	unsigned previous;
 
-	/* Claims the FP-image role exactly once across all CPUs. */
+	/* Claims the self-test role exactly once across all CPUs. */
 	previous = __atomic_exchange_n(
-		&initial_fpregs_claimed,
+		&initial_task_claimed,
 		1U,
 		__ATOMIC_ACQ_REL);
 
@@ -174,7 +173,6 @@ hal_task_create(
 	void *user_stack_pointer)
 {
 	struct amd64_task *task;
-	void *fpregs;
 	int error;
 
 	/* Validates the entry point and system-versus-user stack convention. */
@@ -188,12 +186,30 @@ hal_task_create(
 		return NULL;
 	hal_memset(task, 0, sizeof(*task));
 
+	/* Allocates the save area, and for a user task the signal areas. */
+	task->fp_area = amd64_xstate_area_alloc(1U, &task->fp_area_raw);
+	if (task->fp_area == NULL) {
+		kernel_free(task);
+		return NULL;
+	}
+	if (space != HAL_SPACE_SYS) {
+		task->signal_fp_areas = amd64_xstate_area_alloc(
+			HAL_SIGNAL_NEST_MAX,
+			&task->signal_fp_areas_raw);
+		if (task->signal_fp_areas == NULL) {
+			task_free_fp_areas(task);
+			kernel_free(task);
+			return NULL;
+		}
+	}
+
 	/*
 	 * Maps the separately owned kernel stack in the kernel stack window,
 	 * page by page, above an unmapped guard.
 	 */
 	error = amd64_stack_map(&task->sys_stack);
 	if (error != HAL_OK) {
+		task_free_fp_areas(task);
 		kernel_free(task);
 		return NULL;
 	}
@@ -205,8 +221,6 @@ hal_task_create(
 	task->space = space;
 	task->run_cpu = -1;
 	task->target_cpu = hal_cpu_current();
-	fpregs = task_fpregs(task);
-	hal_memcpy(fpregs, initial_fpregs, sizeof(initial_fpregs));
 	build_initial_stack(task, start, argument, user_stack_pointer);
 	tasklist_add(task);
 
@@ -250,8 +264,6 @@ hal_task_fork_current(
 	struct amd64_interrupt_frame *copy;
 	struct amd64_task *child;
 	uintptr_t *resume;
-	void *running_fpregs;
-	void *child_fpregs;
 	unsigned depth;
 
 	/* Requires an active user frame and a user child address space. */
@@ -289,14 +301,8 @@ hal_task_fork_current(
 	child->tls = current_task->tls;
 
 	/* Saves the live parent FP image before copying it to the child. */
-	running_fpregs = task_fpregs(current_task);
-	__asm__ volatile("fxsave64 (%0)"
-	    :
-	    : "r"(running_fpregs)
-	    : "memory");
-	child_fpregs = task_fpregs(child);
-	running_fpregs = task_fpregs(current_task);
-	hal_memcpy(child_fpregs, running_fpregs, 512U);
+	amd64_xstate_save(current_task->fp_area);
+	amd64_xstate_copy(child->fp_area, current_task->fp_area);
 
 	/*
 	 * Copies the contexts saved by the signal handlers the parent is
@@ -305,9 +311,9 @@ hal_task_fork_current(
 	 */
 	for (depth = 0; depth < current_task->signal_depth; depth++) {
 		child->signal_frame[depth] = current_task->signal_frame[depth];
-		child_fpregs = task_signal_fpregs(child, depth);
-		running_fpregs = task_signal_fpregs(current_task, depth);
-		hal_memcpy(child_fpregs, running_fpregs, 512U);
+		amd64_xstate_copy(
+			amd64_xstate_area_at(child->signal_fp_areas, depth),
+			amd64_xstate_area_at(current_task->signal_fp_areas, depth));
 		child->signal_token[depth] = current_task->signal_token[depth];
 	}
 
@@ -357,7 +363,6 @@ hal_task_exec_current(
 	uintptr_t user_stack_pointer)
 {
 	struct amd64_interrupt_frame *frame;
-	void *fpregs;
 	uint64_t code_segment;
 	uint64_t stack_segment;
 	uint64_t flags;
@@ -386,14 +391,13 @@ hal_task_exec_current(
 	asm_write_msr(AMD64_MSR_FS_BASE, 0);
 	current_task->signal_depth = 0;
 
-	/* Restores the canonical initial floating-point state. */
-	fpregs = task_fpregs(current_task);
-	hal_memcpy(fpregs, initial_fpregs, sizeof(initial_fpregs));
-	fpregs = task_fpregs(current_task);
-	__asm__ volatile("fxrstor64 (%0)"
-	    :
-	    : "r"(fpregs)
-	    : "memory");
+	/*
+	 * Restores the canonical initial extended state.  The processor loads
+	 * it from the image itself first, so that its last XRSTOR is not from
+	 * this task's area when the area is overwritten next.
+	 */
+	amd64_xstate_restore(amd64_xstate_initial_image());
+	amd64_xstate_copy(current_task->fp_area, amd64_xstate_initial_image());
 
 	/* Activates the replacement address space. */
 	hal_space_switch(new_space);
@@ -472,7 +476,6 @@ hal_task_signal_enter(
 	uint32_t token)
 {
 	struct amd64_interrupt_frame *frame;
-	void *fpregs;
 	unsigned depth;
 
 	UNUSED_PARAMETER(restorer);
@@ -485,6 +488,7 @@ hal_task_signal_enter(
 
 	/* Validates the frame, nesting capacity, and signal entry data. */
 	if (frame == NULL ||
+	    current_task->signal_fp_areas == NULL ||
 	    current_task->signal_depth >= HAL_SIGNAL_NEST_MAX ||
 	    handler == 0 ||
 	    stack_pointer == 0 ||
@@ -494,11 +498,8 @@ hal_task_signal_enter(
 	/* Saves the interrupted integer and floating-point contexts. */
 	depth = current_task->signal_depth;
 	current_task->signal_frame[depth] = *frame;
-	fpregs = task_signal_fpregs(current_task, depth);
-	__asm__ volatile("fxsave64 (%0)"
-	    :
-	    : "r"(fpregs)
-	    : "memory");
+	amd64_xstate_save(
+		amd64_xstate_area_at(current_task->signal_fp_areas, depth));
 	current_task->signal_token[depth] = token;
 	current_task->signal_depth = depth + 1U;
 
@@ -522,7 +523,6 @@ hal_task_signal_return(
 	intptr_t *value)
 {
 	struct amd64_interrupt_frame *frame;
-	void *fpregs;
 	unsigned depth;
 
 	/* Resolves the active frame when a current task exists. */
@@ -546,11 +546,8 @@ hal_task_signal_return(
 	/* Restores the integer result and floating-point context. */
 	*frame = current_task->signal_frame[depth];
 	*value = (intptr_t)frame->rax;
-	fpregs = task_signal_fpregs(current_task, depth);
-	__asm__ volatile("fxrstor64 (%0)"
-	    :
-	    : "r"(fpregs)
-	    : "memory");
+	amd64_xstate_restore(
+		amd64_xstate_area_at(current_task->signal_fp_areas, depth));
 	current_task->signal_token[depth] = 0;
 	current_task->signal_depth = depth;
 
@@ -624,7 +621,8 @@ hal_task_destroy(
 		amd64_stack_unmap(task->sys_stack);
 	}
 
-	/* Releases the task record last. */
+	/* Releases the save areas, then the task record last. */
+	task_free_fp_areas(task);
 	kernel_free(task);
 }
 
@@ -637,8 +635,6 @@ hal_task_context_switch(
 {
 	struct amd64_task *to;
 	struct amd64_task *from;
-	void *from_fpregs;
-	void *to_fpregs;
 	hal_cpu_id_t current_cpu;
 	hal_cpu_id_t target_cpu;
 	int guard_intact;
@@ -706,16 +702,8 @@ hal_task_context_switch(
 	}
 
 	/* Saves and restores FP state before the assembly stack switch. */
-	from_fpregs = task_fpregs(from);
-	to_fpregs = task_fpregs(to);
-	__asm__ volatile("fxsave64 (%0)"
-	    :
-	    : "r"(from_fpregs)
-	    : "memory");
-	__asm__ volatile("fxrstor64 (%0)"
-	    :
-	    : "r"(to_fpregs)
-	    : "memory");
+	amd64_xstate_save_switch(from->fp_area);
+	amd64_xstate_restore(to->fp_area);
 	asm_task_dispatch(&from->resume_rsp, &to->resume_rsp);
 
 	/* Resumed here by a later switch; releases the task that made it. */
@@ -1047,35 +1035,18 @@ xmm_context_selftest(
 	hal_puts("A64 XMM CONTEXT PASS\n");
 }
 
-/* Aligns a task's floating-point save area. */
-static void *
-task_fpregs(
+/* Releases a task's save areas; an area never allocated is skipped. */
+static void
+task_free_fp_areas(
 	struct amd64_task *task)
 {
-	void *result;
-
-	/* Rounds the embedded storage upward to a 16-byte boundary. */
-	result = (void *)(((uintptr_t)task->fpregs + 15U) &
-	    ~(uintptr_t)15U);
-
-	/* Returns the aligned save area. */
-	return result;
-}
-
-/* Aligns one nested signal floating-point save area. */
-static void *
-task_signal_fpregs(
-	struct amd64_task *task,
-	unsigned depth)
-{
-	void *result;
-
-	/* Rounds the selected embedded storage to a 16-byte boundary. */
-	result = (void *)(((uintptr_t)task->signal_fpregs[depth] + 15U) &
-	    ~(uintptr_t)15U);
-
-	/* Returns the aligned nested save area. */
-	return result;
+	/* Frees the signal areas, then the task's own area. */
+	amd64_xstate_area_free(task->signal_fp_areas_raw);
+	amd64_xstate_area_free(task->fp_area_raw);
+	task->signal_fp_areas_raw = NULL;
+	task->signal_fp_areas = NULL;
+	task->fp_area_raw = NULL;
+	task->fp_area = NULL;
 }
 
 /* Adds one task to the global accounting registry. */
@@ -1453,35 +1424,114 @@ hal_task_set_user_gpregs(
 }
 
 /*
- * The processor writes the x87 and vector state out together, so both of
- * the calls below read and write parts of one saved area.  A task that is
- * on a processor has the live registers rather than the saved ones, and
- * is written out first.
+ * The processor writes the x87 and vector state out together, so the
+ * calls below read and write parts of one saved area.  A task that is on
+ * a processor has the live registers rather than the saved ones, and is
+ * written out first.  Until another CPU has finished switching a task
+ * away, its area is not final, so the area is only touched once the task
+ * is off every CPU.
  */
-static void *
-task_current_fpregs(
+static void
+task_fp_wait_off_cpu(
 	struct amd64_task *task)
 {
-	void *area;
-
-	area = task_fpregs(task);
-
-	/* Brings the live registers into the saved area. */
+	/* The running task is handled by the caller with interrupts off. */
 	if (task == current_task)
-		__asm__ volatile("fxsave64 (%0)" : : "r"(area) : "memory");
+		return;
 
-	/* Returns the saved area. */
+	/* The CPU that is switching the task away saves its state last. */
+	while (__atomic_load_n(&task->run_cpu, __ATOMIC_ACQUIRE) >= 0)
+		__asm__ volatile("pause");
+}
+
+/*
+ * Takes the first bytes of a task's saved state, with the x87 and SSE
+ * state in the legacy region as values.
+ *
+ * copy holds AMD64_XSTATE_MIN_SIZE bytes.
+ */
+static void
+task_fp_read(
+	struct amd64_task *task,
+	uint8_t *copy)
+{
+	const struct amd64_xstate_layout *layout;
+	size_t length;
+	bool enabled;
+
+	layout = amd64_xstate_get_layout();
+	if (layout->mode == AMD64_XSTATE_MODE_FXSAVE)
+		length = AMD64_XSTATE_LEGACY_SIZE;
+	else
+		length = AMD64_XSTATE_MIN_SIZE;
+
+	/* A task that is on a processor has its live state written out first. */
+	if (task == current_task) {
+		enabled = hal_irq_disable();
+		amd64_xstate_save(task->fp_area);
+		hal_memcpy(copy, task->fp_area, length);
+		if (enabled)
+			hal_irq_enable();
+	} else {
+		task_fp_wait_off_cpu(task);
+		hal_memcpy(copy, task->fp_area, length);
+	}
+
+	/* The copy, not the area, is made to hold the values. */
+	amd64_xstate_materialize_legacy(layout, copy);
+}
+
+/*
+ * Starts a change of a task's saved state and returns its area, with the
+ * x87 and SSE state in the legacy region as values.
+ *
+ * The running task keeps interrupts off until task_fp_write_end(), so no
+ * context switch saves over the change; *enabled tells the end whether to
+ * turn them back on.
+ */
+static uint8_t *
+task_fp_write_begin(
+	struct amd64_task *task,
+	bool *enabled)
+{
+	uint8_t *area;
+
+	area = task->fp_area;
+	*enabled = false;
+
+	/* A task that is on a processor has its live state written out first. */
+	if (task == current_task) {
+		*enabled = hal_irq_disable();
+		amd64_xstate_save(area);
+	} else {
+		task_fp_wait_off_cpu(task);
+	}
+
+	/* Makes the legacy region hold values the caller may overwrite. */
+	amd64_xstate_materialize_legacy(amd64_xstate_get_layout(), area);
 	return area;
 }
 
+/*
+ * Ends a change of a task's saved state: checks the area, and returns it
+ * to the live registers when the task is on this processor.
+ */
 static void
-task_reload_fpregs(
+task_fp_write_end(
 	struct amd64_task *task,
-	void *area)
+	uint8_t *area,
+	bool enabled)
 {
+	/* A header the processor would refuse is a kernel fault, not user input. */
+	if (!amd64_xstate_header_valid(amd64_xstate_get_layout(), area))
+		HAL_FATAL("amd64 xstate header corrupt");
+
 	/* Returns the saved area to the live registers. */
-	if (task == current_task)
-		__asm__ volatile("fxrstor64 (%0)" : : "r"(area) : "memory");
+	if (task == current_task) {
+		amd64_xstate_restore(area);
+		if (enabled)
+			hal_irq_enable();
+	}
 }
 
 /*
@@ -1493,22 +1543,25 @@ hal_task_get_user_fpregs(
 	struct hal_fpregs *registers)
 {
 	struct amd64_task *task;
-	const uint8_t *area;
+	uint8_t area[AMD64_XSTATE_MIN_SIZE];
 
 	task = handle;
 
 	/* Requires a task and somewhere to report. */
 	if (task == NULL || registers == NULL)
 		return -1;
-	area = task_current_fpregs(task);
+	task_fp_read(task, area);
 
-	registers->control = (uint16_t)(area[0] | ((uint16_t)area[1] << 8));
-	registers->status = (uint16_t)(area[2] | ((uint16_t)area[3] << 8));
-	registers->tag = (uint16_t)area[4];
-	registers->opcode = (uint16_t)(area[6] | ((uint16_t)area[7] << 8));
-	hal_memcpy(&registers->instruction_pointer, area + 8, 8U);
-	hal_memcpy(&registers->data_pointer, area + 16, 8U);
-	hal_memcpy(registers->stack, area + 32, sizeof(registers->stack));
+	registers->control = (uint16_t)(area[AMD64_FX_FCW] |
+	    ((uint16_t)area[AMD64_FX_FCW + 1U] << 8));
+	registers->status = (uint16_t)(area[AMD64_FX_FSW] |
+	    ((uint16_t)area[AMD64_FX_FSW + 1U] << 8));
+	registers->tag = (uint16_t)area[AMD64_FX_FTW];
+	registers->opcode = (uint16_t)(area[AMD64_FX_FOP] |
+	    ((uint16_t)area[AMD64_FX_FOP + 1U] << 8));
+	hal_memcpy(&registers->instruction_pointer, area + AMD64_FX_FIP, 8U);
+	hal_memcpy(&registers->data_pointer, area + AMD64_FX_FDP, 8U);
+	hal_memcpy(registers->stack, area + AMD64_FX_ST, sizeof(registers->stack));
 
 	/* Succeeded. */
 	return 0;
@@ -1524,25 +1577,26 @@ hal_task_set_user_fpregs(
 {
 	struct amd64_task *task;
 	uint8_t *area;
+	bool enabled;
 
 	task = handle;
 
 	/* Requires a task and something to write. */
 	if (task == NULL || registers == NULL)
 		return -1;
-	area = task_current_fpregs(task);
+	area = task_fp_write_begin(task, &enabled);
 
-	area[0] = (uint8_t)(registers->control & 0xffU);
-	area[1] = (uint8_t)((registers->control >> 8) & 0xffU);
-	area[2] = (uint8_t)(registers->status & 0xffU);
-	area[3] = (uint8_t)((registers->status >> 8) & 0xffU);
-	area[4] = (uint8_t)(registers->tag & 0xffU);
-	area[6] = (uint8_t)(registers->opcode & 0xffU);
-	area[7] = (uint8_t)((registers->opcode >> 8) & 0xffU);
-	hal_memcpy(area + 8, &registers->instruction_pointer, 8U);
-	hal_memcpy(area + 16, &registers->data_pointer, 8U);
-	hal_memcpy(area + 32, registers->stack, sizeof(registers->stack));
-	task_reload_fpregs(task, area);
+	area[AMD64_FX_FCW] = (uint8_t)(registers->control & 0xffU);
+	area[AMD64_FX_FCW + 1U] = (uint8_t)((registers->control >> 8) & 0xffU);
+	area[AMD64_FX_FSW] = (uint8_t)(registers->status & 0xffU);
+	area[AMD64_FX_FSW + 1U] = (uint8_t)((registers->status >> 8) & 0xffU);
+	area[AMD64_FX_FTW] = (uint8_t)(registers->tag & 0xffU);
+	area[AMD64_FX_FOP] = (uint8_t)(registers->opcode & 0xffU);
+	area[AMD64_FX_FOP + 1U] = (uint8_t)((registers->opcode >> 8) & 0xffU);
+	hal_memcpy(area + AMD64_FX_FIP, &registers->instruction_pointer, 8U);
+	hal_memcpy(area + AMD64_FX_FDP, &registers->data_pointer, 8U);
+	hal_memcpy(area + AMD64_FX_ST, registers->stack, sizeof(registers->stack));
+	task_fp_write_end(task, area, enabled);
 
 	/* Succeeded. */
 	return 0;
@@ -1557,18 +1611,18 @@ hal_task_get_user_vregs(
 	struct hal_vregs *registers)
 {
 	struct amd64_task *task;
-	const uint8_t *area;
+	uint8_t area[AMD64_XSTATE_MIN_SIZE];
 
 	task = handle;
 
 	/* Requires a task and somewhere to report. */
 	if (task == NULL || registers == NULL)
 		return -1;
-	area = task_current_fpregs(task);
+	task_fp_read(task, area);
 
-	hal_memcpy(&registers->control, area + 24, 4U);
-	hal_memcpy(&registers->control_mask, area + 28, 4U);
-	hal_memcpy(registers->xmm, area + 160, sizeof(registers->xmm));
+	hal_memcpy(&registers->control, area + AMD64_FX_MXCSR, 4U);
+	registers->control_mask = amd64_xstate_mxcsr_mask();
+	hal_memcpy(registers->xmm, area + AMD64_FX_XMM, sizeof(registers->xmm));
 
 	/* Succeeded. */
 	return 0;
@@ -1584,28 +1638,25 @@ hal_task_set_user_vregs(
 {
 	struct amd64_task *task;
 	uint8_t *area;
-	uint32_t mask;
 	uint32_t control;
+	bool enabled;
 
 	task = handle;
 
 	/* Requires a task and something to write. */
 	if (task == NULL || registers == NULL)
 		return -1;
-	area = task_current_fpregs(task);
+	area = task_fp_write_begin(task, &enabled);
 
 	/*
 	 * A control word with a bit the processor does not implement makes
 	 * the reload fault, so only the bits this processor published as
 	 * writable are taken.
 	 */
-	hal_memcpy(&mask, area + 28, 4U);
-	if (mask == 0U)
-		mask = 0x0000ffbfU;
-	control = registers->control & mask;
-	hal_memcpy(area + 24, &control, 4U);
-	hal_memcpy(area + 160, registers->xmm, sizeof(registers->xmm));
-	task_reload_fpregs(task, area);
+	control = registers->control & amd64_xstate_mxcsr_mask();
+	hal_memcpy(area + AMD64_FX_MXCSR, &control, 4U);
+	hal_memcpy(area + AMD64_FX_XMM, registers->xmm, sizeof(registers->xmm));
+	task_fp_write_end(task, area, enabled);
 
 	/* Succeeded. */
 	return 0;

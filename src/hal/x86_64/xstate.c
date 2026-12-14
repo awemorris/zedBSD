@@ -20,113 +20,550 @@
 /* Nonzero builds the extended state; zero keeps every CPU in FXSAVE mode. */
 #define XSTATE_ENABLED 0
 
-/* The layout reported until the boot CPU has decided one. */
-static const struct amd64_xstate_layout fxsave_layout = {
+/* The CPUID leaves the collector reads. */
+#define CPUID_LEAF_BASIC	0U
+#define CPUID_LEAF_FEATURES	1U
+#define CPUID_LEAF_EXTENDED	7U
+#define CPUID_LEAF_XSTATE	0xdU
+
+/* The first leaf 0DH subleaf that describes a component with its own place. */
+#define CPUID_XSTATE_FIRST_COMPONENT	2U
+
+/*
+ * The layout every CPU runs with.
+ *
+ * It starts as the FXSAVE layout so that callers before the boot CPU's
+ * decision see a usable answer.  The boot CPU writes it once, before any
+ * other CPU starts, and may replace it with the FXSAVE layout while it
+ * enables the state; every other CPU only reads it.
+ */
+static struct amd64_xstate_layout boot_layout = {
 	.mode = AMD64_XSTATE_MODE_FXSAVE,
 	.size = AMD64_XSTATE_LEGACY_SIZE,
 	.alloc_size = AMD64_XSTATE_LEGACY_SIZE
 };
 
-/* The area every new context starts from. */
+/*
+ * The MXCSR mask of this processor.
+ *
+ * It holds the default until the boot CPU has measured it, and is only read
+ * afterwards.
+ */
+static uint32_t mxcsr_mask = AMD64_MXCSR_MASK_DEFAULT;
+
+/*
+ * The area every new context starts from.
+ *
+ * It is written once by the boot CPU before any task exists and only read
+ * afterwards; it is large enough for the biggest layout the policy allows.
+ */
 static uint8_t initial_image[AMD64_XSTATE_AREA_MAX]
 	__attribute__((aligned(AMD64_XSTATE_ALIGNMENT)));
 
+/*
+ * The scratch area in which the boot CPU measures the MXCSR mask.
+ *
+ * It is used by the boot CPU only, once, and FXSAVE needs it 16-byte
+ * aligned.
+ */
+static uint8_t mask_scratch[AMD64_XSTATE_LEGACY_SIZE]
+	__attribute__((aligned(16)));
+
+static void cpuid_count(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);
+static void collect_cpuid(struct amd64_xstate_cpuid *cpuid);
+static void xsetbv_zero(uint64_t value);
+static uint64_t xgetbv_zero(void);
+static uint32_t cpuid_xstate_size(void);
+
+/*
+ * Decides, on the calling CPU, whether it runs with CR4.OSXSAVE.
+ *
+ * The boot CPU decides the layout from its CPUID values and stores it; a
+ * secondary CPU only checks that its own values fit the boot CPU's layout.
+ * Returns 1 for XSAVE, 0 for FXSAVE and, on a secondary CPU, -1 when the
+ * layout does not fit.
+ */
 int
 amd64_xstate_cpu_select(
 	int boot_cpu)
 {
-	UNUSED_PARAMETER(boot_cpu);
-	return 0;
+	struct amd64_xstate_cpuid cpuid;
+	struct amd64_xstate_layout chosen;
+	int compatible;
+	int error;
+
+	/* A secondary CPU of an FXSAVE system has nothing to check. */
+	if (!boot_cpu && boot_layout.mode == AMD64_XSTATE_MODE_FXSAVE)
+		return 0;
+
+	/* Reads what this CPU reports about its extended state. */
+	collect_cpuid(&cpuid);
+
+	/* A secondary CPU must be able to run the boot CPU's layout. */
+	if (!boot_cpu) {
+		compatible = amd64_xstate_compatible(&boot_layout, &cpuid);
+		if (compatible == 0)
+			return -1;
+
+		/* Succeeded: this CPU runs the boot CPU's layout. */
+		return 1;
+	}
+
+	/* Decides which components the boot CPU's processor can be given. */
+	error = amd64_xstate_choose(&cpuid, 1, &chosen);
+	if (error != 0)
+		amd64_xstate_fxsave_layout(&chosen, 0U);
+
+	/*
+	 * A build with the extended state switched off keeps the FXSAVE layout
+	 * and says so, next to whatever the choice dropped.
+	 */
+	if (XSTATE_ENABLED == 0) {
+		amd64_xstate_fxsave_layout(
+			&boot_layout,
+			chosen.dropped | AMD64_XSTATE_DROP_BUILD_DISABLED);
+
+		/* Succeeded: the boot CPU runs FXSAVE. */
+		return 0;
+	}
+
+	/* Publishes the decision for every other CPU to read. */
+	hal_memcpy(&boot_layout, &chosen, sizeof(boot_layout));
+
+	/* Reports whether this CPU is to run with OSXSAVE. */
+	if (boot_layout.mode == AMD64_XSTATE_MODE_FXSAVE)
+		return 0;
+
+	/* Succeeded: the boot CPU runs XSAVE. */
+	return 1;
 }
 
+/*
+ * Programs XCR0 on the calling CPU and checks the result.
+ *
+ * XGETBV must read back the layout's XCR0 and the processor's own size for
+ * that XCR0 must equal the layout's.  On the boot CPU a failure turns the
+ * layout into the FXSAVE one; on a secondary CPU it leaves the layout alone.
+ * Returns 0 when both agree, otherwise -1.
+ */
 int
 amd64_xstate_cpu_enable(
 	int boot_cpu)
 {
-	UNUSED_PARAMETER(boot_cpu);
+	uint64_t readback;
+	uint32_t size;
+	int agrees;
+
+	/* Turns the boot layout's components on for this CPU. */
+	xsetbv_zero(boot_layout.xcr0);
+
+	/* Reads back what the processor now has enabled and how large its area is. */
+	readback = xgetbv_zero();
+	size = cpuid_xstate_size();
+
+	/* A CPU agrees only when XCR0 and the area size are what the layout says. */
+	agrees = 1;
+	if (readback != boot_layout.xcr0)
+		agrees = 0;
+	if (size != boot_layout.size)
+		agrees = 0;
+
+	/* Succeeded: the processor's view matches the layout. */
+	if (agrees)
+		return 0;
+
+	/* The boot CPU falls back to FXSAVE and keeps the reasons it had. */
+	if (boot_cpu) {
+		amd64_xstate_fxsave_layout(
+			&boot_layout,
+			boot_layout.dropped | AMD64_XSTATE_DROP_SIZE_MISMATCH);
+	}
+
+	/* Reports that this CPU cannot run the layout. */
 	return -1;
 }
 
+/*
+ * Measures the MXCSR mask and writes the initial image.
+ *
+ * The boot CPU calls it once, after its CR4 and XCR0 are final.
+ */
 void
 amd64_xstate_boot_finish(void)
 {
+	uint32_t stored;
+
+	/* Lets the processor write its MXCSR mask into a scratch area. */
+	__asm__ volatile("fxsave64 (%0)"
+			 :
+			 : "r"(mask_scratch)
+			 : "memory");
+
+	/* A stored zero means the architectural default mask. */
+	stored = (uint32_t)mask_scratch[AMD64_FX_MXCSR_MASK];
+	stored |= (uint32_t)mask_scratch[AMD64_FX_MXCSR_MASK + 1U] << 8;
+	stored |= (uint32_t)mask_scratch[AMD64_FX_MXCSR_MASK + 2U] << 16;
+	stored |= (uint32_t)mask_scratch[AMD64_FX_MXCSR_MASK + 3U] << 24;
+	if (stored == 0U)
+		stored = AMD64_MXCSR_MASK_DEFAULT;
+	mxcsr_mask = stored;
+
+	/* Builds the area every new context starts from. */
+	amd64_xstate_init_image(&boot_layout, initial_image);
 }
 
+/*
+ * Prints the boot layout as one log line.
+ */
 void
 amd64_xstate_report(void)
 {
+	/* Records the mode, XCR0, sizes and the reasons components were dropped. */
+	hal_printf("A64 XSTATE mode=%s xcr0=%llx size=%u alloc=%u dropped=%x\n",
+		   amd64_xstate_mode_name(boot_layout.mode),
+		   (unsigned long long)boot_layout.xcr0,
+		   boot_layout.size,
+		   boot_layout.alloc_size,
+		   boot_layout.dropped);
 }
 
+/*
+ * Returns the layout every CPU runs with.
+ */
 const struct amd64_xstate_layout *
 amd64_xstate_get_layout(void)
 {
-	return &fxsave_layout;
+	/* Succeeded: the boot layout, read only. */
+	return &boot_layout;
 }
 
+/*
+ * Returns the processor's MXCSR mask.
+ */
 uint32_t
 amd64_xstate_mxcsr_mask(void)
 {
-	return AMD64_MXCSR_MASK_DEFAULT;
+	/* Succeeded: the measured mask, or the default before it is measured. */
+	return mxcsr_mask;
 }
 
+/*
+ * Returns the area every new context starts from.
+ */
 const void *
 amd64_xstate_initial_image(void)
 {
+	/* Succeeded: the initial image, read only. */
 	return initial_image;
 }
 
+/*
+ * Allocates save areas in one block, each a copy of the initial image.
+ *
+ * *raw receives what amd64_xstate_area_free() takes, and the first area is
+ * returned.  Returns NULL with *raw cleared when count is out of range or
+ * memory is short.
+ */
 void *
 amd64_xstate_area_alloc(
 	unsigned count,
 	void **raw)
 {
-	UNUSED_PARAMETER(count);
+	uintptr_t address;
+	uint8_t *block;
+	uint8_t *first;
+	size_t size;
+	unsigned index;
+
+	/* Nothing is held until an allocation succeeds. */
 	*raw = NULL;
-	return NULL;
+
+	/* Refuses a count the caller has no use for. */
+	if (count == 0U || count > (unsigned)HAL_SIGNAL_NEST_MAX)
+		return NULL;
+
+	/* Takes room for every area plus the slack that aligns the first. */
+	size = (size_t)count * (size_t)boot_layout.alloc_size;
+	size += AMD64_XSTATE_ALIGNMENT - 1U;
+	block = kernel_alloc(size);
+	if (block == NULL)
+		return NULL;
+
+	/* Rounds the first area up to the alignment XSAVE and XRSTOR need. */
+	address = (uintptr_t)block;
+	address += AMD64_XSTATE_ALIGNMENT - 1U;
+	address &= ~(uintptr_t)(AMD64_XSTATE_ALIGNMENT - 1U);
+	first = (uint8_t *)address;
+
+	/* Starts every area from the initial image. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		hal_memcpy(first + (size_t)index * boot_layout.alloc_size,
+			   initial_image,
+			   boot_layout.alloc_size);
+	}
+
+	/* Succeeded: the block is released through the pointer allocation returned. */
+	*raw = block;
+	return first;
 }
 
+/*
+ * Frees a block of save areas.
+ */
 void
 amd64_xstate_area_free(
 	void *raw)
 {
-	UNUSED_PARAMETER(raw);
+	/* Releases the block; NULL means nothing was allocated. */
+	if (raw != NULL)
+		kernel_free(raw);
 }
 
+/*
+ * Returns one area of a block.
+ */
 void *
 amd64_xstate_area_at(
 	void *areas,
 	unsigned index)
 {
-	UNUSED_PARAMETER(index);
-	return areas;
+	uint8_t *first;
+
+	/* Steps past the earlier areas, each alloc_size bytes. */
+	first = areas;
+
+	/* Succeeded: the index-th area. */
+	return first + (size_t)index * boot_layout.alloc_size;
 }
 
+/*
+ * Writes the calling CPU's live state into an area.
+ */
 void
 amd64_xstate_save(
 	void *area)
 {
-	UNUSED_PARAMETER(area);
+	uint32_t low;
+	uint32_t high;
+
+	/* An FXSAVE system writes only the legacy region. */
+	if (boot_layout.mode == AMD64_XSTATE_MODE_FXSAVE) {
+		__asm__ volatile("fxsave64 (%0)"
+				 :
+				 : "r"(area)
+				 : "memory");
+		return;
+	}
+
+	/* Requests every enabled component. */
+	low = (uint32_t)boot_layout.xcr0;
+	high = (uint32_t)(boot_layout.xcr0 >> 32);
+	__asm__ volatile("xsave64 (%0)"
+			 :
+			 : "r"(area), "a"(low), "d"(high)
+			 : "memory");
 }
 
+/*
+ * Writes the departing task's live state at a context switch.
+ *
+ * Only here may the processor skip components that have not changed.
+ */
 void
 amd64_xstate_save_switch(
 	void *area)
 {
-	UNUSED_PARAMETER(area);
+	uint32_t low;
+	uint32_t high;
+
+	/* Without XSAVEOPT the switch saves like everyone else. */
+	if (boot_layout.mode != AMD64_XSTATE_MODE_XSAVEOPT) {
+		amd64_xstate_save(area);
+		return;
+	}
+
+	/* Requests every enabled component, letting the processor skip clean ones. */
+	low = (uint32_t)boot_layout.xcr0;
+	high = (uint32_t)(boot_layout.xcr0 >> 32);
+	__asm__ volatile("xsaveopt64 (%0)"
+			 :
+			 : "r"(area), "a"(low), "d"(high)
+			 : "memory");
 }
 
+/*
+ * Loads the calling CPU's state from an area.
+ */
 void
 amd64_xstate_restore(
 	const void *area)
 {
-	UNUSED_PARAMETER(area);
+	uint32_t low;
+	uint32_t high;
+
+	/* An FXSAVE system loads only the legacy region. */
+	if (boot_layout.mode == AMD64_XSTATE_MODE_FXSAVE) {
+		__asm__ volatile("fxrstor64 (%0)"
+				 :
+				 : "r"(area)
+				 : "memory");
+		return;
+	}
+
+	/* Requests every enabled component. */
+	low = (uint32_t)boot_layout.xcr0;
+	high = (uint32_t)(boot_layout.xcr0 >> 32);
+	__asm__ volatile("xrstor64 (%0)"
+			 :
+			 : "r"(area), "a"(low), "d"(high)
+			 : "memory");
 }
 
+/*
+ * Copies one save area over another.
+ */
 void
 amd64_xstate_copy(
 	void *destination,
 	const void *source)
 {
-	UNUSED_PARAMETER(destination);
-	UNUSED_PARAMETER(source);
+	/* Moves every byte the layout allocates for an area. */
+	hal_memcpy(destination, source, boot_layout.alloc_size);
+}
+
+/*
+ * Executes CPUID for one leaf and subleaf.
+ */
+static void
+cpuid_count(
+	uint32_t leaf,
+	uint32_t subleaf,
+	uint32_t *eax,
+	uint32_t *ebx,
+	uint32_t *ecx,
+	uint32_t *edx)
+{
+	/* Asks the processor; the subleaf goes in ECX. */
+	__asm__ volatile("cpuid"
+			 : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
+			 : "a"(leaf), "c"(subleaf));
+}
+
+/*
+ * Fills in the CPUID values the policy decides from.
+ *
+ * A leaf the processor lacks leaves its fields zero, as does a component
+ * with a fixed place.
+ */
+static void
+collect_cpuid(
+	struct amd64_xstate_cpuid *cpuid)
+{
+	uint32_t eax;
+	uint32_t ebx;
+	uint32_t ecx;
+	uint32_t edx;
+	unsigned component;
+
+	/* Starts from zero so every leaf the CPU lacks reads as absent. */
+	hal_memset(cpuid, 0, sizeof(*cpuid));
+
+	/* Reads how many basic leaves exist. */
+	cpuid_count(CPUID_LEAF_BASIC, 0U, &eax, &ebx, &ecx, &edx);
+	cpuid->max_basic_leaf = eax;
+
+	/* Reads the feature flags that say whether XSAVE and AVX exist. */
+	cpuid_count(CPUID_LEAF_FEATURES, 0U, &eax, &ebx, &ecx, &edx);
+	cpuid->leaf1_ecx = ecx;
+
+	/* Reads the structured extended feature flags, which say whether AVX-512 exists. */
+	if (cpuid->max_basic_leaf >= CPUID_LEAF_EXTENDED) {
+		cpuid_count(CPUID_LEAF_EXTENDED, 0U, &eax, &ebx, &ecx, &edx);
+		cpuid->leaf7_ebx = ebx;
+	}
+
+	/* Without the extended state leaf there is nothing more to read. */
+	if (cpuid->max_basic_leaf < CPUID_LEAF_XSTATE)
+		return;
+
+	/* Reads the components this processor supports in XCR0. */
+	cpuid_count(CPUID_LEAF_XSTATE, 0U, &eax, &ebx, &ecx, &edx);
+	cpuid->leafd0_eax = eax;
+	cpuid->leafd0_edx = edx;
+
+	/* Reads whether XSAVEOPT exists. */
+	cpuid_count(CPUID_LEAF_XSTATE, 1U, &eax, &ebx, &ecx, &edx);
+	cpuid->leafd1_eax = eax;
+
+	/* Reads the size and offset the processor reports for each component. */
+	for (component = CPUID_XSTATE_FIRST_COMPONENT;
+	     component < AMD64_XSTATE_COMPONENTS;
+	     component++) {
+		cpuid_count(CPUID_LEAF_XSTATE, component, &eax, &ebx, &ecx, &edx);
+		cpuid->component_size[component] = eax;
+		cpuid->component_offset[component] = ebx;
+	}
+}
+
+/*
+ * Writes XCR0.
+ *
+ * CR4.OSXSAVE must be set, otherwise the instruction raises #UD.
+ */
+static void
+xsetbv_zero(
+	uint64_t value)
+{
+	uint32_t low;
+	uint32_t high;
+
+	/* Splits the value into the EDX:EAX pair the instruction takes. */
+	low = (uint32_t)value;
+	high = (uint32_t)(value >> 32);
+
+	/* Selects XCR0 with ECX = 0 and writes it. */
+	__asm__ volatile("xsetbv"
+			 :
+			 : "a"(low), "d"(high), "c"(0U)
+			 : "memory");
+}
+
+/*
+ * Reads XCR0.
+ *
+ * CR4.OSXSAVE must be set, otherwise the instruction raises #UD.
+ */
+static uint64_t
+xgetbv_zero(void)
+{
+	uint32_t low;
+	uint32_t high;
+
+	/* Selects XCR0 with ECX = 0 and reads it into EDX:EAX. */
+	__asm__ volatile("xgetbv"
+			 : "=a"(low), "=d"(high)
+			 : "c"(0U));
+
+	/* Succeeded: the two halves joined. */
+	return ((uint64_t)high << 32) | (uint64_t)low;
+}
+
+/*
+ * Reads the area size the processor needs for the current XCR0.
+ */
+static uint32_t
+cpuid_xstate_size(void)
+{
+	uint32_t eax;
+	uint32_t ebx;
+	uint32_t ecx;
+	uint32_t edx;
+
+	/* Asks leaf 0DH subleaf 0, whose EBX covers the components enabled now. */
+	cpuid_count(CPUID_LEAF_XSTATE, 0U, &eax, &ebx, &ecx, &edx);
+
+	/* Succeeded: the size of an area for the enabled components. */
+	return ebx;
 }

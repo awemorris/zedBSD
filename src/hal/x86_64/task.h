@@ -32,12 +32,25 @@ struct amd64_task {
 	hal_cpu_id_t target_cpu;
 	void *sys_stack;
 	uintptr_t resume_rsp;
-	uint8_t fpregs[512 + 15];
+
+	/*
+	 * The task's extended-state save area, and the pointer to free it
+	 * with.  The area is of the layout of xstate.h.
+	 */
+	void *fp_area;
+	void *fp_area_raw;
 	void *private_data;
 	uintptr_t tls;
 	void *active_user_frame;
 	struct amd64_interrupt_frame signal_frame[HAL_SIGNAL_NEST_MAX];
-	uint8_t signal_fpregs[HAL_SIGNAL_NEST_MAX][512 + 15];
+
+	/*
+	 * The save areas of the contexts the signal handlers interrupted,
+	 * HAL_SIGNAL_NEST_MAX in one block, and the pointer to free the block
+	 * with.  Only a task of a user space has them.
+	 */
+	void *signal_fp_areas;
+	void *signal_fp_areas_raw;
 	uint32_t signal_token[HAL_SIGNAL_NEST_MAX];
 	unsigned signal_depth;
 
