@@ -9,7 +9,7 @@ ROOTFS_DIRECTORIES := \
 	var/spool var/spool/cron var/spool/at
 
 ROOTFS_STICKY_DIRECTORIES := \
-	tmp shm
+	tmp shm var/mail
 
 ROOTFS_ACCOUNT_INPUTS := \
 	userland/base/etc/passwd \
