@@ -10,10 +10,9 @@
  *
  * The overlay's state, the reading and checking of a picture, the choice
  * of the slot a picture is bound into, the limits the panel reports, the
- * registers' words of a plane update, and the way a picture is taken off
- * (the lease's end, the yield and the native display's failure) are made
- * here.  XXX: the commit is not implemented yet; the overlay is not
- * offered to a client until it is.
+ * registers' words of a plane update, the commit that shows, moves or
+ * hides a picture, and the way a picture is taken off (the lease's end,
+ * the yield and the native display's failure) are made here.
  */
 
 #include "overlay.h"
@@ -51,6 +50,21 @@
 
 /* The alignment the plane's surface address needs, which the picture's offset keeps. */
 #define XE_OVERLAY_SURFACE_ALIGN	4096U
+
+/* The bytes of one page, the unit a picture's pages are bound in. */
+#define XE_OVERLAY_PAGE_BYTES		4096U
+
+/*
+ * The alignment a display page table is bound on in the GGTT.
+ *
+ * It is the value the native display binds its own tables on (512 pages,
+ * so the first entry of the table the plane reads starts on a 2 MiB
+ * boundary: the plane's surface address names the table's first entry
+ * shifted down by 9, which only a table that starts on that boundary can
+ * give).  The native display's constant is private to it, so the same
+ * value is written out here.
+ */
+#define XE_OVERLAY_DPT_ALIGNMENT	(512ULL * XE_OVERLAY_PAGE_BYTES)
 
 /* What a universal plane of the pipe does in an arrangement (xe_overlay_role()). */
 #define XE_OVERLAY_ROLE_NONE		0U
@@ -149,6 +163,48 @@ struct xe_overlay_build_state {
 };
 
 /*
+ * What a commit names, read and checked.
+ *
+ * primary and picture_state are the request's states of the primary and of
+ * the overlay (NULL when the commit does not name them); their objects and
+ * the overlay's descriptor are the arrays' entries for them; layout is the
+ * primary's new frame (when it names an image); checked is the overlay's
+ * picture the commit makes (shown 0: the commit hides it).  The two
+ * applied flags are set once the serials are compared.
+ *
+ * Kept on the caller's stack for one commit; nothing in it is owned.
+ */
+struct xe_overlay_named {
+	struct gpu_display_plane_state *primary;
+	struct gpu_display_plane_state *picture_state;
+	struct xe_user_object *primary_object;
+	struct xe_user_object *picture_object;
+	const struct gpu_image_descriptor *picture_image;
+	struct xe_frame_layout layout;
+	struct xe_overlay_picture checked;
+	int primary_applied;
+	int picture_applied;
+};
+
+/*
+ * What one commit changes the planes to: the arrangement and the picture
+ * with its halves, the desktop's words now and after, the pipe's facts the
+ * plan was made on, and the surface the old picture's planes scan.
+ *
+ * Kept on the caller's stack for one commit; nothing in it is owned.
+ */
+struct xe_overlay_change {
+	struct xe_plane_arrangement plan;
+	struct xe_overlay_picture picture;
+	struct xe_overlay_half luma;
+	struct xe_overlay_half chroma;
+	struct xe_overlay_desktop now;
+	struct xe_overlay_desktop desktop;
+	struct xe_planes_pipe pipe;
+	uint32_t old_picture_surface;
+};
+
+/*
  * The input colour conversion's matrices, full-range YCbCr to full-range
  * RGB, one row of nine coefficients for each colour space, indexed by
  * GPU_IMAGE_NV12_BT601, _BT709 and _BT2020.
@@ -165,6 +221,27 @@ static const uint16_t xe_overlay_csc[XE_OVERLAY_COLORSPACES][XE_OVERLAY_CSC_COEF
 };
 
 static int xe_overlay_offered(struct xe_overlay *overlay);
+static int xe_overlay_picture_bytes(const struct gpu_image_descriptor *image, uint64_t uv_offset, uint64_t *bytes);
+static int xe_overlay_shape_check(const struct xe_overlay_picture *picture, uint32_t pipe_width, uint32_t pipe_height);
+static unsigned xe_overlay_slot_find(struct xe_overlay *overlay, const struct xe_user_object *owner, uint64_t offset, uint64_t bytes, int tile4);
+static int xe_overlay_bind(struct xe_overlay *overlay, const struct xe_user_object *owner, uint64_t offset, uint64_t bytes, int tile4, struct xe_overlay_slot *slot);
+static int xe_overlay_slot_take(struct xe_overlay *overlay, struct xe_user_object *object, uint64_t offset, uint64_t bytes, int tile4, unsigned *index);
+static int xe_overlay_halves(const struct xe_overlay_slot *slot, const struct xe_overlay_picture *picture, struct xe_overlay_half *luma, struct xe_overlay_half *chroma);
+static int xe_overlay_check_primary(const struct gpu_display_plane_state *state, struct xe_user_object *object, uint32_t width, uint32_t height, struct xe_frame_layout *layout);
+static int xe_overlay_check_picture(const struct xe_overlay *overlay, const struct gpu_display_plane_state *state, struct xe_user_object *object, const struct gpu_image_descriptor *image, uint32_t width, uint32_t height, struct xe_overlay_picture *picture);
+static int xe_overlay_fits(const struct xe_planes_pipe *pipe, const struct xe_plane_arrangement *plan);
+static int xe_overlay_compressing(struct xe_overlay *overlay);
+static int xe_overlay_named_read(const struct xe_overlay *overlay, void *const *objects, const struct gpu_image_descriptor *const *images, struct gpu_display_commit *request, uint32_t width, uint32_t height, struct xe_overlay_named *named);
+static void xe_overlay_serials(const struct xe_overlay *overlay, struct xe_overlay_named *named, unsigned *applied);
+static void xe_overlay_results(const struct xe_overlay_named *named);
+static uint64_t xe_overlay_picture_surface(const struct xe_overlay *overlay, const struct xe_overlay_picture *picture);
+static int xe_overlay_commit_bind(struct xe_overlay *overlay, const struct xe_overlay_named *named, struct xe_overlay_picture *picture);
+static int xe_overlay_commit_plan(struct xe_overlay *overlay, const struct xe_overlay_named *named, struct xe_overlay_change *change);
+static int xe_overlay_commit_desktop(struct xe_overlay *overlay, const struct xe_overlay_named *named, struct xe_overlay_change *change);
+static int xe_overlay_write(struct xe_overlay *overlay, const struct xe_native_plane_update *update, int unseen);
+static int xe_overlay_change_two(struct xe_overlay *overlay, const struct xe_overlay_change *change);
+static int xe_overlay_change_write(struct xe_overlay *overlay, const struct xe_overlay_change *change);
+static int xe_overlay_commit_locked(struct xe_overlay *overlay, void *const *objects, const struct gpu_image_descriptor *const *images, struct gpu_display_commit *request, int *recorded);
 static void xe_overlay_slot_free(struct xe_overlay *overlay, struct xe_overlay_slot *slot);
 static void xe_overlay_slots_free(struct xe_overlay *overlay);
 static unsigned xe_overlay_role(const struct xe_plane_arrangement *plan, unsigned plane);
@@ -206,8 +283,10 @@ drv_xe_overlay_init(
 {
 	struct xe_overlay *overlay;
 	struct xe_de *de;
+	struct xe_planes_pipe pipe;
 	uint32_t compression;
 	const char *compression_text;
+	int error;
 
 	/* Leaves the overlay out of a build that does not offer it, so every other function finds none. */
 	if (XE_OVERLAY_ENABLE == 0) {
@@ -219,6 +298,17 @@ drv_xe_overlay_init(
 	de = drv_xe_native_de(device);
 	if (de == NULL)
 		return ENODEV;
+
+	/*
+	 * The panel's pipe must be one the planes can be planned for: pipe A
+	 * with a cursor plane, whose window the native display can write in.
+	 * Without that no commit could be written, so no overlay is made.
+	 */
+	error = drv_xe_native_planes_pipe(device, &pipe);
+	if (error != 0) {
+		kern_logf("xe: overlay: the panel's pipe has no overlay plane\n");
+		return ENODEV;
+	}
 
 	/* Allocates the overlay, which starts with no picture, no slot and no serial. */
 	overlay = kern_calloc(1U, sizeof(*overlay));
@@ -377,6 +467,11 @@ drv_xe_overlay_claim(
 
 /*
  * Changes the planes of the panel (the display commit operation).
+ *
+ * Checks the named states, drops the ones whose serial is old, binds a new
+ * picture, plans and writes the planes in one update (two when the change
+ * does not fit one), waits when asked, and records the states.  overlay.h
+ * says what is given and returned.
  */
 int
 drv_xe_overlay_display_commit(
@@ -386,14 +481,41 @@ drv_xe_overlay_display_commit(
 	struct gpu_display_commit *request,
 	int *recorded)
 {
-	(void)device;
-	(void)objects;
-	(void)images;
-	(void)request;
-	(void)recorded;
+	struct xe_overlay *overlay;
+	int offered;
+	int error;
 
-	/* Not implemented: the overlay is not offered. */
-	return EOPNOTSUPP;
+	/* Nothing is recorded until the commit says so. */
+	*recorded = 0;
+
+	/* Without the overlay nothing is offered. */
+	overlay = device->overlay;
+	if (overlay == NULL)
+		return EOPNOTSUPP;
+
+	/* Changes the planes under the lock, so the offer and the change agree. */
+	mutex_lock(&overlay->lock);
+
+	offered = xe_overlay_offered(overlay);
+	error = EOPNOTSUPP;
+	if (offered) {
+		error = xe_overlay_commit_locked(overlay, objects, images, request, recorded);
+
+		/* A commit that was refused counts as one. */
+		if (error == EINVAL || error == ENOSPC)
+			overlay->refusals++;
+	}
+
+	mutex_unlock(&overlay->lock);
+
+	/* A commit that failed recorded nothing. */
+	if (error != 0) {
+		*recorded = 0;
+		return error;
+	}
+
+	/* Succeeded: *recorded tells whether a state was recorded. */
+	return 0;
 }
 
 /*
@@ -563,7 +685,6 @@ drv_xe_overlay_picture_read(
 	uint64_t bytes;
 	uint64_t uv_offset;
 	uint64_t luma_bytes;
-	uint64_t chroma_bytes;
 	uint32_t colorspace;
 	int tile4;
 	int error;
@@ -598,12 +719,9 @@ drv_xe_overlay_picture_read(
 	if ((image->offset % XE_OVERLAY_SURFACE_ALIGN) != 0U)
 		return EINVAL;
 
-	/* Reads where the Y rows and the CbCr rows lie as the descriptor's tiling says. */
+	/* Reads where the CbCr rows lie as the descriptor's tiling says. */
 	if (image->tiling == GPU_IMAGE_INTEL_TILE_4) {
-		/* Tile4: the bytes the tiles take, from the CbCr offset the parameter gives. */
-		error = xe_image_nv12_tile4_bytes(image, &bytes);
-		if (error != 0)
-			return EINVAL;
+		/* Tile4: the CbCr offset the parameter gives, in whole tile rows (the bytes call checks it). */
 		tile4 = 1;
 		uv_offset = (uint64_t)(image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
 	} else if (image->tiling == GPU_IMAGE_LINEAR) {
@@ -619,49 +737,20 @@ drv_xe_overlay_picture_read(
 		uv_offset = (uint64_t)(image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) << GPU_IMAGE_NV12_UV_OFFSET_SHIFT;
 		if (uv_offset == 0U)
 			uv_offset = luma_bytes;
-
-		/* The picture ends where its CbCr rows end, or where its Y rows do if they end later. */
-		chroma_bytes = (uint64_t)image->stride * (((uint64_t)image->height + 1U) / 2U);
-		bytes = uv_offset + chroma_bytes;
-		if (bytes < luma_bytes)
-			bytes = luma_bytes;
 	} else {
 		/* Another tiling is not one the plane scans. */
 		return EINVAL;
 	}
 
+	/* The picture ends where its CbCr rows end, or where its Y rows do if they end later. */
+	error = xe_overlay_picture_bytes(image, uv_offset, &bytes);
+	if (error != 0)
+		return EINVAL;
+
 	/* The picture lies inside its object; the sum cannot wrap. */
 	if (image->offset > UINT64_MAX - bytes)
 		return EINVAL;
 	if (image->offset + bytes > object_bytes)
-		return EINVAL;
-
-	/* The source starts and ends on whole chroma samples. */
-	if ((state->src_x % 2U) != 0U ||
-	    (state->src_y % 2U) != 0U ||
-	    (state->src_width % 2U) != 0U ||
-	    (state->src_height % 2U) != 0U)
-		return EINVAL;
-
-	/* The source is a size the plane and its scaler take. */
-	if (state->src_width < XE_PLANES_NV12_MIN_WIDTH ||
-	    state->src_width > XE_PLANES_NV12_MAX_WIDTH ||
-	    state->src_height < XE_PLANES_NV12_MIN_HEIGHT ||
-	    state->src_height > XE_PLANES_MAX_HEIGHT)
-		return EINVAL;
-
-	/* The source lies inside the picture. */
-	if ((uint64_t)state->src_x + state->src_width > state->width)
-		return EINVAL;
-	if ((uint64_t)state->src_y + state->src_height > state->height)
-		return EINVAL;
-
-	/* The destination is not empty and lies inside the pipe. */
-	if (state->dst_width == 0U || state->dst_height == 0U)
-		return EINVAL;
-	if ((uint64_t)state->dst_x + state->dst_width > pipe_width)
-		return EINVAL;
-	if ((uint64_t)state->dst_y + state->dst_height > pipe_height)
 		return EINVAL;
 
 	/* A picture that is read is a picture to show; the commit decides whether it is hidden. */
@@ -685,6 +774,13 @@ drv_xe_overlay_picture_read(
 	picture->dst_y = state->dst_y;
 	picture->dst_width = state->dst_width;
 	picture->dst_height = state->dst_height;
+
+	/* The source and the destination are ones the plane and its scaler take; a refusal leaves no picture. */
+	error = xe_overlay_shape_check(picture, pipe_width, pipe_height);
+	if (error != 0) {
+		kern_memset(picture, 0, sizeof(*picture));
+		return EINVAL;
+	}
 
 	/*
 	 * A colour space of 0 (BT.601) is shown as BT.709, as the i915 display
@@ -2185,4 +2281,1231 @@ xe_overlay_failed_locked(
 
 	/* Says why. */
 	kern_logf("xe: overlay: the native display failed; the overlay is given up\n");
+}
+
+/*
+ * Works out the bytes a picture takes from its descriptor and the CbCr
+ * half's offset.
+ *
+ * A Tile4 picture takes the bytes its tiles take.  A linear one ends where
+ * its CbCr rows end, or where its Y rows do if they end later; the Y rows
+ * are the descriptor's height (the state may show less of them).  Returns
+ * 0, or EINVAL for a Tile4 picture the tiles cannot hold.
+ */
+static int
+xe_overlay_picture_bytes(
+	const struct gpu_image_descriptor *image,
+	uint64_t uv_offset,
+	uint64_t *bytes)
+{
+	uint64_t luma_bytes;
+	uint64_t chroma_bytes;
+	uint64_t total;
+	int error;
+
+	/* A Tile4 picture takes the tiles' bytes. */
+	if (image->tiling == GPU_IMAGE_INTEL_TILE_4) {
+		error = xe_image_nv12_tile4_bytes(image, &total);
+		if (error != 0)
+			return EINVAL;
+		*bytes = total;
+
+		/* Succeeded: the bytes of the Tile4 picture. */
+		return 0;
+	}
+
+	/* A linear picture ends where its CbCr rows end, or where its Y rows do if they end later. */
+	luma_bytes = (uint64_t)image->stride * image->height;
+	chroma_bytes = (uint64_t)image->stride * (((uint64_t)image->height + 1U) / 2U);
+	total = uv_offset + chroma_bytes;
+	if (total < luma_bytes)
+		total = luma_bytes;
+	*bytes = total;
+
+	/* Succeeded: the bytes of the linear picture. */
+	return 0;
+}
+
+/*
+ * Checks a picture's source and destination rectangles.
+ *
+ * The source starts and ends on whole chroma samples, is a size the plane
+ * and its scaler take and lies inside the picture; the destination is not
+ * empty and lies inside the pipe.  Every sum is made in 64 bits.  Returns 0
+ * or EINVAL.
+ */
+static int
+xe_overlay_shape_check(
+	const struct xe_overlay_picture *picture,
+	uint32_t pipe_width,
+	uint32_t pipe_height)
+{
+	/* The source starts and ends on whole chroma samples. */
+	if ((picture->src_x % 2U) != 0U ||
+	    (picture->src_y % 2U) != 0U ||
+	    (picture->src_width % 2U) != 0U ||
+	    (picture->src_height % 2U) != 0U)
+		return EINVAL;
+
+	/* The source is a size the plane and its scaler take. */
+	if (picture->src_width < XE_PLANES_NV12_MIN_WIDTH ||
+	    picture->src_width > XE_PLANES_NV12_MAX_WIDTH ||
+	    picture->src_height < XE_PLANES_NV12_MIN_HEIGHT ||
+	    picture->src_height > XE_PLANES_MAX_HEIGHT)
+		return EINVAL;
+
+	/* The source lies inside the picture. */
+	if ((uint64_t)picture->src_x + picture->src_width > picture->width)
+		return EINVAL;
+	if ((uint64_t)picture->src_y + picture->src_height > picture->height)
+		return EINVAL;
+
+	/* The destination is not empty and lies inside the pipe. */
+	if (picture->dst_width == 0U || picture->dst_height == 0U)
+		return EINVAL;
+	if ((uint64_t)picture->dst_x + picture->dst_width > pipe_width)
+		return EINVAL;
+	if ((uint64_t)picture->dst_y + picture->dst_height > pipe_height)
+		return EINVAL;
+
+	/* Succeeded: the rectangles are ones the plane shows. */
+	return 0;
+}
+
+/*
+ * Finds the slot that holds exactly this picture's binding.
+ *
+ * Returns the slot's index, or XE_OVERLAY_SLOTS when none holds it.
+ */
+static unsigned
+xe_overlay_slot_find(
+	struct xe_overlay *overlay,
+	const struct xe_user_object *owner,
+	uint64_t offset,
+	uint64_t bytes,
+	int tile4)
+{
+	struct xe_overlay_slot *slot;
+	unsigned index;
+
+	/* A slot of the same pages, range and layout is the same binding. */
+	for (index = 0U;
+	     index < XE_OVERLAY_SLOTS;
+	     index++) {
+		slot = &overlay->slot[index];
+		if (slot->owner != owner)
+			continue;
+		if (slot->offset != offset)
+			continue;
+		if (slot->bytes != bytes)
+			continue;
+		if (slot->tile4 != tile4)
+			continue;
+
+		/* Succeeded: this slot holds the picture. */
+		return index;
+	}
+
+	/* No slot holds it. */
+	return XE_OVERLAY_SLOTS;
+}
+
+/*
+ * Binds a picture of an owner's pages for the planes, with the uncached
+ * attribute the display reads through, and records its binding in a free
+ * slot.
+ *
+ * A linear picture's pages go straight into the GGTT.  A Tile4 picture gets
+ * a display page table of its pages, written back for the display (which
+ * does not snoop the CPU's caches) and bound on its alignment, so the
+ * address the plane scans is the table's.  The offset is on a page (the
+ * picture's reading checked it) and offset + bytes lies inside the object,
+ * so the pages the binding spans end inside the object's last page.
+ *
+ * The slot's owner and the hold on the pages are the caller's; on an error
+ * the slot is left free.  Returns 0, or ENOSPC when the table could not be
+ * made, filled or bound or the pages could not be bound (the resources the
+ * display's binding needs are short).
+ */
+static int
+xe_overlay_bind(
+	struct xe_overlay *overlay,
+	const struct xe_user_object *owner,
+	uint64_t offset,
+	uint64_t bytes,
+	int tile4,
+	struct xe_overlay_slot *slot)
+{
+	struct xe_device *device;
+	uint64_t bus_address;
+	uint64_t span;
+	unsigned pat_index;
+	int error;
+
+	device = overlay->device;
+	pat_index = device->gts[XE_GT_PRIMARY].graphics->pat_kernel_uncached;
+	bus_address = (uint64_t)owner->run.paddr + offset;
+
+	/* A linear picture: its pages, whole, straight into the GGTT. */
+	if (!tile4) {
+		span = xe_image_align(bytes, XE_OVERLAY_PAGE_BYTES);
+		error = drv_xe_ggtt_bind(device, bus_address, span, pat_index, &slot->ggtt_address);
+		if (error != 0) {
+			kern_logf("xe: overlay: a picture could not be bound: %d\n", error);
+			return ENOSPC;
+		}
+
+		/* The slot remembers what it holds. */
+		slot->offset = offset;
+		slot->bytes = bytes;
+		slot->tile4 = 0;
+
+		/* Succeeded: the plane reads the picture at its own range. */
+		return 0;
+	}
+
+	/* A Tile4 picture: a table with an entry for each of its pages. */
+	error = drv_xe_object_create(device, drv_xe_native_dpt_bytes(bytes), &slot->dpt);
+	if (error != 0) {
+		kern_logf("xe: overlay: a picture could not be bound: %d\n", error);
+		return ENOSPC;
+	}
+
+	/* The entries of the picture's pages. */
+	error = drv_xe_native_dpt_fill(slot->dpt.buffer.address, bus_address, bytes, pat_index);
+	if (error != 0) {
+		drv_xe_object_destroy(device, &slot->dpt);
+		kern_memset(&slot->dpt, 0, sizeof(slot->dpt));
+		kern_logf("xe: overlay: a picture could not be bound: %d\n", error);
+		return ENOSPC;
+	}
+
+	/* Writes the table back, since the display does not snoop the caches. */
+	drv_xe_cpu_flush(slot->dpt.buffer.address, (size_t)slot->dpt.bytes);
+
+	/* The table into the GGTT on its alignment. */
+	error = drv_xe_object_bind_aligned(device, &slot->dpt, pat_index, XE_OVERLAY_DPT_ALIGNMENT);
+	if (error != 0) {
+		drv_xe_object_destroy(device, &slot->dpt);
+		kern_memset(&slot->dpt, 0, sizeof(slot->dpt));
+		kern_logf("xe: overlay: a picture could not be bound: %d\n", error);
+		return ENOSPC;
+	}
+
+	/* The plane reads the picture through the table, which starts with it. */
+	slot->ggtt_address = slot->dpt.ggtt_address;
+	slot->offset = offset;
+	slot->bytes = bytes;
+	slot->tile4 = 1;
+
+	/* Succeeded: the plane reads the picture through its table. */
+	return 0;
+}
+
+/*
+ * Finds or makes the slot a picture is bound in, and stamps its use.
+ *
+ * The picture is the range of the object's pages, whose owner is the
+ * object itself or the object an alias shares its pages with.  A binding
+ * that is there is used again; otherwise the slot is a free one, or the one
+ * used longest ago that the planes do not show, whose picture is given back
+ * first.  The planes read only the picture the record shows: the commit
+ * waited for the update before it to latch (and for the frame boundary after
+ * an update that turned a plane off), so a picture an earlier update took
+ * off is not read any more.  The hold on the pages is taken after the
+ * binding, so a binding that fails holds nothing.
+ *
+ * Returns 0 with *index, or ENOSPC when every slot is shown or the picture
+ * could not be bound.
+ */
+static int
+xe_overlay_slot_take(
+	struct xe_overlay *overlay,
+	struct xe_user_object *object,
+	uint64_t offset,
+	uint64_t bytes,
+	int tile4,
+	unsigned *index)
+{
+	struct xe_user_object *owner;
+	struct xe_overlay_slot *slot;
+	unsigned found;
+	uint64_t shown;
+	int error;
+
+	/* The pages' owner; an alias and its owner share one binding. */
+	owner = object;
+	if (object->alias_of != NULL)
+		owner = object->alias_of;
+
+	/* Counts the bind; the slot's stamp is this count. */
+	overlay->binds++;
+
+	/* A picture bound already is shown again. */
+	found = xe_overlay_slot_find(overlay, owner, offset, bytes, tile4);
+	if (found != XE_OVERLAY_SLOTS) {
+		overlay->slot[found].used = overlay->binds;
+		*index = found;
+
+		/* Succeeded: the picture was bound. */
+		return 0;
+	}
+
+	/* The surface the planes show now is the record's; no other slot is read. */
+	shown = xe_overlay_picture_surface(overlay, &overlay->record);
+
+	/* A free slot, or the one used longest ago that the planes do not show. */
+	found = drv_xe_overlay_slot_pick(overlay->slot, shown, 0U);
+	if (found == XE_OVERLAY_SLOTS)
+		return ENOSPC;
+	slot = &overlay->slot[found];
+
+	/* Gives the old picture back. */
+	if (slot->owner != NULL) {
+		xe_overlay_slot_free(overlay, slot);
+		overlay->evictions++;
+	}
+
+	/* Binds the picture; a failure leaves the slot free. */
+	error = xe_overlay_bind(overlay, owner, offset, bytes, tile4, slot);
+	if (error != 0)
+		return error;
+
+	/* The slot holds the pages from the binding on; the planes may read them. */
+	slot->owner = drv_xe_user_object_hold(object);
+	slot->used = overlay->binds;
+	*index = found;
+
+	/* Succeeded: the picture is bound in a slot. */
+	return 0;
+}
+
+/*
+ * Makes the two halves' places in the picture's slot.
+ *
+ * Both halves scan the slot's surface, which is where the picture starts
+ * (the picture's offset is on a page, so a linear binding starts there
+ * too).  The Y half's offset is the source's corner.  The CbCr half's is
+ * half of it plus the CbCr rows' place: the CbCr offset's whole rows are
+ * added to y and its remainder (in bytes, two to a sample) to x.  A Tile4
+ * picture's CbCr offset is a whole number of tile rows, so its remainder
+ * is 0.
+ *
+ * Linux gives a Tile4 picture's CbCr half a surface of its own (its place
+ * in the table, on a 2 MiB boundary) and a remaining x and y.  Here the
+ * halves share one surface and the CbCr half's y reaches its rows.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_fb.c (intel_fb_offset_to_xy()) and
+ * skl_universal_plane.c (skl_check_nv12_aux_surface()).
+ *
+ * Returns 0, or EINVAL when an offset does not fit the register's field.
+ */
+static int
+xe_overlay_halves(
+	const struct xe_overlay_slot *slot,
+	const struct xe_overlay_picture *picture,
+	struct xe_overlay_half *luma,
+	struct xe_overlay_half *chroma)
+{
+	uint64_t luma_x;
+	uint64_t luma_y;
+	uint64_t chroma_x;
+	uint64_t chroma_y;
+
+	/* Both halves scan the slot's surface. */
+	luma->surface = (uint32_t)slot->ggtt_address;
+	chroma->surface = (uint32_t)slot->ggtt_address;
+
+	/* The Y half's first sample is the source's corner. */
+	luma_x = picture->src_x;
+	luma_y = picture->src_y;
+
+	/* The CbCr half's first sample: half the corner, and the CbCr rows' place (two bytes a sample). */
+	chroma_x = (uint64_t)picture->src_x / 2U + (picture->uv_offset % picture->pitch) / 2U;
+	chroma_y = (uint64_t)picture->src_y / 2U + picture->uv_offset / picture->pitch;
+
+	/* The plane's offset fields are 16 bits wide. */
+	if (luma_x > XE_DE_PLANE_X_MASK ||
+	    luma_y > XE_DE_PLANE_X_MASK ||
+	    chroma_x > XE_DE_PLANE_X_MASK ||
+	    chroma_y > XE_DE_PLANE_X_MASK)
+		return EINVAL;
+
+	/* The places. */
+	luma->x = (uint32_t)luma_x;
+	luma->y = (uint32_t)luma_y;
+	chroma->x = (uint32_t)chroma_x;
+	chroma->y = (uint32_t)chroma_y;
+
+	/* Succeeded: the halves' places. */
+	return 0;
+}
+
+/*
+ * Checks the primary's state and lays out its new frame.
+ *
+ * The primary is shown, covers the pipe whole (its source and destination
+ * are the pipe's extent), and is not below anything.  A new image is a
+ * 32-bit RGB frame at least as large as the pipe, whose layout the panel
+ * takes (rotation by 180 degrees is refused by the core, which this panel
+ * does not offer).  Returns 0 with *layout when an image is named, or
+ * EINVAL.
+ */
+static int
+xe_overlay_check_primary(
+	const struct gpu_display_plane_state *state,
+	struct xe_user_object *object,
+	uint32_t width,
+	uint32_t height,
+	struct xe_frame_layout *layout)
+{
+	struct gpu_display_present present;
+	int error;
+
+	/* The primary is shown and nothing is under it. */
+	if ((state->flags & GPU_DISPLAY_PLANE_SHOWN) == 0U)
+		return EINVAL;
+	if ((state->flags & GPU_DISPLAY_PLANE_BELOW) != 0U)
+		return EINVAL;
+
+	/* It covers the pipe whole. */
+	if (state->src_x != 0U ||
+	    state->src_y != 0U ||
+	    state->src_width != width ||
+	    state->src_height != height)
+		return EINVAL;
+	if (state->dst_x != 0U ||
+	    state->dst_y != 0U ||
+	    state->dst_width != width ||
+	    state->dst_height != height)
+		return EINVAL;
+
+	/* Without a new image the primary keeps the one it has. */
+	if ((state->flags & GPU_DISPLAY_PLANE_IMAGE) == 0U)
+		return 0;
+
+	/* A new image is a frame the panel can show. */
+	if (object == NULL)
+		return EINVAL;
+	if (state->format != GPU_PIXEL_BGRA8888 && state->format != GPU_PIXEL_RGBA8888)
+		return EINVAL;
+	if (state->width < width || state->height < height)
+		return EINVAL;
+
+	/* Lays the frame out as a presentation of it would. */
+	kern_memset(&present, 0, sizeof(present));
+	present.offset = state->offset;
+	present.stride = state->stride;
+	present.width = state->width;
+	present.height = state->height;
+	present.format = state->format;
+	error = drv_xe_frame_layout(object, &present, layout);
+	if (error != 0)
+		return EINVAL;
+
+	/* Succeeded: the primary's new frame is laid out. */
+	return 0;
+}
+
+/*
+ * Checks the overlay's state and makes the picture it names.
+ *
+ * A state that is not shown hides the picture (*picture is zero).  A shown
+ * state with an image names a new picture, which is read and checked; one
+ * without an image moves or resizes the recorded picture (and says whether
+ * it is under the desktop), so a picture must be recorded and the new
+ * rectangles must fit it.  Returns 0 or EINVAL.
+ */
+static int
+xe_overlay_check_picture(
+	const struct xe_overlay *overlay,
+	const struct gpu_display_plane_state *state,
+	struct xe_user_object *object,
+	const struct gpu_image_descriptor *image,
+	uint32_t width,
+	uint32_t height,
+	struct xe_overlay_picture *picture)
+{
+	int error;
+
+	/* A state that is not shown hides the picture. */
+	if ((state->flags & GPU_DISPLAY_PLANE_SHOWN) == 0U) {
+		kern_memset(picture, 0, sizeof(*picture));
+		return 0;
+	}
+
+	/* A new picture is read from its image and its descriptor. */
+	if ((state->flags & GPU_DISPLAY_PLANE_IMAGE) != 0U) {
+		if (object == NULL || image == NULL)
+			return EINVAL;
+
+		error = drv_xe_overlay_picture_read(state, image, object->bytes, width, height, picture);
+		if (error != 0)
+			return EINVAL;
+
+		/* Succeeded: the new picture. */
+		return 0;
+	}
+
+	/* Without an image the recorded picture is moved; there must be one. */
+	if (overlay->record.shown == 0)
+		return EINVAL;
+
+	/* The recorded picture, shown where the state says. */
+	*picture = overlay->record;
+	picture->below = 0;
+	if ((state->flags & GPU_DISPLAY_PLANE_BELOW) != 0U)
+		picture->below = 1;
+	picture->src_x = state->src_x;
+	picture->src_y = state->src_y;
+	picture->src_width = state->src_width;
+	picture->src_height = state->src_height;
+	picture->dst_x = state->dst_x;
+	picture->dst_y = state->dst_y;
+	picture->dst_width = state->dst_width;
+	picture->dst_height = state->dst_height;
+
+	/* The new rectangles must fit the picture and the pipe. */
+	error = xe_overlay_shape_check(picture, width, height);
+	if (error != 0)
+		return EINVAL;
+
+	/* Succeeded: the recorded picture with its new rectangles. */
+	return 0;
+}
+
+/*
+ * Refuses a plan the planes cannot hold with the memory's slow points.
+ *
+ * With a SAGV block time the display must be able to wait for the memory to
+ * come back, so every plane's SAGV level must be enabled.  Linux stops SAGV
+ * to carry a plan that does not hold it; this does not, and the picture is
+ * composed by the client instead.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c (intel_sagv_pre_plane_update()).
+ *
+ * Returns 0, or ENOSPC.
+ */
+static int
+xe_overlay_fits(
+	const struct xe_planes_pipe *pipe,
+	const struct xe_plane_arrangement *plan)
+{
+	/* Once per boot, so a refusal that repeats on every commit does not flood. */
+	static unsigned said;
+	unsigned index;
+
+	/* A pipe without a SAGV block time has no slow points. */
+	if (pipe->wm.sagv_block_us == 0U)
+		return 0;
+
+	/* Each plane must keep up while the memory is slow. */
+	for (index = 0U;
+	     index < plan->count;
+	     index++) {
+		if (plan->wm[index].sagv.enable != 0U)
+			continue;
+
+		if (said == 0U) {
+			said = 1U;
+			kern_logf("xe: overlay: a picture is composed: the planes cannot keep up with the memory's slow points\n");
+		}
+
+		/* The plan does not fit. */
+		return ENOSPC;
+	}
+
+	/* Succeeded: every plane keeps up with the memory's slow points. */
+	return 0;
+}
+
+/*
+ * Refuses a picture while the frame buffer compressor runs.
+ *
+ * The compressor compresses the first plane's frames and Linux keeps it to
+ * RGB formats; an NV12 plane next to it would change the format under a
+ * compressor that stays on.  Returns 0, or ENOSPC when it runs.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_fbc.c (the checks of the plane's pixel
+ * format).
+ */
+static int
+xe_overlay_compressing(
+	struct xe_overlay *overlay)
+{
+	/* Once per boot, so a refusal that repeats on every commit does not flood. */
+	static unsigned said;
+	struct xe_de *de;
+	uint32_t control;
+
+	/* Reads the compressor's control. */
+	de = drv_xe_native_de(overlay->device);
+	control = drv_xe_de_read(de, XE_DE_FBC_CONTROL);
+	if ((control & XE_DE_FBC_ENABLE) == 0U)
+		return 0;
+
+	/* The compressor runs: the picture is composed instead. */
+	if (said == 0U) {
+		said = 1U;
+		kern_logf("xe: overlay: a picture is composed while frame buffer compression is on\n");
+	}
+
+	/* The picture is refused. */
+	return ENOSPC;
+}
+
+/*
+ * Reads and checks the states a commit names.
+ *
+ * Only the primary (plane 0) and overlay 1 are named.  objects and images
+ * are indexed as request->planes.  Nothing is changed.  Returns 0 or
+ * EINVAL.
+ */
+static int
+xe_overlay_named_read(
+	const struct xe_overlay *overlay,
+	void *const *objects,
+	const struct gpu_image_descriptor *const *images,
+	struct gpu_display_commit *request,
+	uint32_t width,
+	uint32_t height,
+	struct xe_overlay_named *named)
+{
+	struct gpu_display_plane_state *state;
+	struct xe_user_object *object;
+	unsigned index;
+	int error;
+
+	/* Starts from nothing named. */
+	kern_memset(named, 0, sizeof(*named));
+
+	/* The request names no more planes than it has room for. */
+	if (request->count > 1U + GPU_DISPLAY_OVERLAY_MAX)
+		return EINVAL;
+
+	/* Checks each named state. */
+	for (index = 0U;
+	     index < request->count;
+	     index++) {
+		state = &request->planes[index];
+		object = (struct xe_user_object *)objects[index];
+
+		/* The primary, then the overlay; no other plane exists. */
+		if (state->plane == GPU_DISPLAY_PLANE_PRIMARY) {
+			error = xe_overlay_check_primary(state, object, width, height, &named->layout);
+			if (error != 0)
+				return error;
+			named->primary = state;
+			named->primary_object = object;
+		} else if (state->plane == XE_OVERLAY_PLANE) {
+			error = xe_overlay_check_picture(overlay, state, object, images[index], width, height, &named->checked);
+			if (error != 0)
+				return error;
+			named->picture_state = state;
+			named->picture_object = object;
+			named->picture_image = images[index];
+		} else {
+			return EINVAL;
+		}
+	}
+
+	/* Succeeded: the named states are ones the panel takes. */
+	return 0;
+}
+
+/*
+ * Compares each named state's serial with the plane's last recorded one.
+ *
+ * A state whose serial is not above it is dropped; the others are applied.
+ * *applied is the number of states applied.  Nothing is recorded yet.
+ */
+static void
+xe_overlay_serials(
+	const struct xe_overlay *overlay,
+	struct xe_overlay_named *named,
+	unsigned *applied)
+{
+	/* Starts with none applied. */
+	*applied = 0U;
+
+	/* The primary's serial. */
+	if (named->primary != NULL && named->primary->serial > overlay->serial[0]) {
+		named->primary_applied = 1;
+		(*applied)++;
+	}
+
+	/* The overlay's serial. */
+	if (named->picture_state != NULL && named->picture_state->serial > overlay->serial[XE_OVERLAY_PLANE]) {
+		named->picture_applied = 1;
+		(*applied)++;
+	}
+}
+
+/* Tells each named state whether it was applied or dropped. */
+static void
+xe_overlay_results(
+	const struct xe_overlay_named *named)
+{
+	/* The primary's result. */
+	if (named->primary != NULL) {
+		named->primary->result = GPU_DISPLAY_PLANE_DROPPED;
+		if (named->primary_applied)
+			named->primary->result = GPU_DISPLAY_PLANE_APPLIED;
+	}
+
+	/* The overlay's result. */
+	if (named->picture_state != NULL) {
+		named->picture_state->result = GPU_DISPLAY_PLANE_DROPPED;
+		if (named->picture_applied)
+			named->picture_state->result = GPU_DISPLAY_PLANE_APPLIED;
+	}
+}
+
+/*
+ * Reports the surface address the planes scan for a picture: its slot's
+ * address, or 0 for no picture.
+ */
+static uint64_t
+xe_overlay_picture_surface(
+	const struct xe_overlay *overlay,
+	const struct xe_overlay_picture *picture)
+{
+	/* No picture is shown. */
+	if (picture->shown == 0)
+		return 0U;
+
+	/* The slot the picture is bound in. */
+	return overlay->slot[picture->slot].ggtt_address;
+}
+
+/*
+ * Binds the picture a commit shows, or stamps the use of the one it keeps.
+ *
+ * A new picture (a shown state with an image) is bound; a picture that
+ * only moves keeps its slot, whose use is stamped; a commit that does not
+ * name the overlay changes no use.  *picture's slot is set.  Returns 0, or
+ * EINVAL (never in practice: the picture was read already) or ENOSPC.
+ */
+static int
+xe_overlay_commit_bind(
+	struct xe_overlay *overlay,
+	const struct xe_overlay_named *named,
+	struct xe_overlay_picture *picture)
+{
+	uint64_t bytes;
+	unsigned index;
+	int error;
+
+	/* Nothing to bind for a picture that is not shown, or that the commit does not name. */
+	if (picture->shown == 0)
+		return 0;
+	if (!named->picture_applied)
+		return 0;
+
+	/* A picture that only moves keeps its slot, which is used again. */
+	if ((named->picture_state->flags & GPU_DISPLAY_PLANE_IMAGE) == 0U) {
+		overlay->binds++;
+		overlay->slot[picture->slot].used = overlay->binds;
+
+		/* Succeeded: the picture's slot is used again. */
+		return 0;
+	}
+
+	/* A new picture takes the bytes its descriptor says. */
+	error = xe_overlay_picture_bytes(named->picture_image, picture->uv_offset, &bytes);
+	if (error != 0)
+		return EINVAL;
+
+	/* Finds or makes the picture's slot. */
+	error = xe_overlay_slot_take(overlay,
+				     named->picture_object,
+				     named->picture_image->offset,
+				     bytes,
+				     picture->tile4,
+				     &index);
+	if (error != 0)
+		return error;
+	picture->slot = index;
+
+	/* Succeeded: the picture is bound. */
+	return 0;
+}
+
+/*
+ * Plans the planes for the picture a commit shows.
+ *
+ * Binds the picture first (the header's order: bind, plan), makes the
+ * halves' places, plans the arrangement and refuses one that cannot keep
+ * up with the memory's slow points.  A plan that is refused leaves the
+ * bound picture in its slot, which an eviction may take back as it is not
+ * shown.  Returns 0, EINVAL or ENOSPC.
+ */
+static int
+xe_overlay_commit_plan(
+	struct xe_overlay *overlay,
+	const struct xe_overlay_named *named,
+	struct xe_overlay_change *change)
+{
+	struct xe_planes_video video;
+	struct xe_overlay_picture *picture;
+	int error;
+
+	picture = &change->picture;
+
+	/* Binds the picture the commit shows. */
+	error = xe_overlay_commit_bind(overlay, named, picture);
+	if (error != 0)
+		return error;
+
+	/* The halves' places in the picture's slot. */
+	if (picture->shown != 0) {
+		error = xe_overlay_halves(&overlay->slot[picture->slot], picture, &change->luma, &change->chroma);
+		if (error != 0)
+			return error;
+	}
+
+	/* The picture as the planner takes it. */
+	kern_memset(&video, 0, sizeof(video));
+	video.shown = picture->shown;
+	video.below = picture->below;
+	video.layout = XE_PLANES_LINEAR;
+	if (picture->tile4)
+		video.layout = XE_PLANES_TILE4;
+	video.src_x = picture->src_x;
+	video.src_y = picture->src_y;
+	video.src_width = picture->src_width;
+	video.src_height = picture->src_height;
+	video.dst_x = picture->dst_x;
+	video.dst_y = picture->dst_y;
+	video.dst_width = picture->dst_width;
+	video.dst_height = picture->dst_height;
+
+	/* Plans the planes, the desktop in either layout a present may flip it to. */
+	error = drv_xe_planes_plan(&change->pipe, XE_PLANES_EITHER, &video, &change->plan);
+	if (error != 0)
+		return error;
+
+	/* A picture the planes cannot keep up with is composed instead. */
+	if (picture->shown != 0) {
+		error = xe_overlay_fits(&change->pipe, &change->plan);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the arrangement for the picture. */
+	return 0;
+}
+
+/*
+ * Makes the desktop's words before and after the commit.
+ *
+ * The words now are read from the plane the desktop is on (plane 1 while
+ * the overlay has written nothing).  When the primary names a new frame it
+ * is made ready (a shared frame is scanned out where it lies) and its words
+ * follow: the plane's control with its colour order and tiling, the stride
+ * field and the surface.  Otherwise the words stay.
+ *
+ * The primary's frame may have been copied into the buffer the plane does
+ * not show, which advances the native display's buffer, and a commit that
+ * then fails to write leaves it advanced: the next presentation may copy
+ * into the buffer the plane shows now (a frame that is torn once; it
+ * cannot fault).  It happens only when the builder fails, which it does
+ * not.
+ *
+ * Returns 0, EIO (the native display failed) or EINVAL (the frame does not
+ * suit the plane).
+ */
+static int
+xe_overlay_commit_desktop(
+	struct xe_overlay *overlay,
+	const struct xe_overlay_named *named,
+	struct xe_overlay_change *change)
+{
+	struct xe_native_desktop frame;
+	unsigned plane;
+	uint32_t control;
+	int error;
+
+	/* The plane the desktop is on and its words now. */
+	plane = 1U;
+	if (overlay->arrangement.count != 0U)
+		plane = overlay->arrangement.desktop_plane;
+	xe_overlay_desktop_now(overlay, plane, &change->now);
+	change->desktop = change->now;
+
+	/* Without a new frame the desktop's words stay. */
+	if (named->primary == NULL || !named->primary_applied)
+		return 0;
+	if ((named->primary->flags & GPU_DISPLAY_PLANE_IMAGE) == 0U)
+		return 0;
+
+	/* Makes the frame ready where it lies (a shared frame) or in the buffer the plane does not show. */
+	error = drv_xe_native_desktop_surface(overlay->device, named->primary_object, &named->layout, 1, &frame);
+	if (error == EINVAL)
+		return EINVAL;
+	if (error != 0)
+		return EIO;
+
+	/* The plane's control keeps what it was on with and takes the frame's colour order and tiling. */
+	control = change->now.control & ~(XE_DE_PLANE_RGB_ORDER | XE_DE_PLANE_TILING_MASK);
+	if (frame.format == GPU_PIXEL_RGBA8888)
+		control |= XE_DE_PLANE_RGB_ORDER;
+	if (frame.tile4)
+		control |= XE_DE_PLANE_TILING_4;
+	else
+		control |= XE_DE_PLANE_TILING_LINEAR;
+
+	/* The desktop's words after the commit. */
+	change->desktop.control = control;
+	change->desktop.stride = drv_xe_native_stride_field(frame.stride, frame.tile4);
+	change->desktop.surface = frame.surface;
+
+	/* Succeeded: the desktop's words after the commit. */
+	return 0;
+}
+
+/*
+ * Writes one plane update and, when it turned a plane off with no change of
+ * surface, waits for a frame boundary.
+ *
+ * The native display writes the update in its window (and without one when
+ * none is found); a failure there took the planes off by itself and told the
+ * overlay.  An update whose latch cannot be seen (unseen) leaves the plane
+ * it turned off reading its picture until the next vertical blank, so the
+ * boundary is waited for, or the next commit could take the picture's slot
+ * away while it is read.  When no boundary comes in a second the pipe has
+ * stopped, and the planes read nothing meanwhile; the next vertical blank
+ * latches the update before any read.
+ *
+ * Returns 0, or EIO (the native display failed, or an update it refused,
+ * which does not happen).
+ */
+static int
+xe_overlay_write(
+	struct xe_overlay *overlay,
+	const struct xe_native_plane_update *update,
+	int unseen)
+{
+	int error;
+
+	/* Writes the update. */
+	error = drv_xe_native_plane_update(overlay->device, update);
+	if (error == EIO)
+		return EIO;
+	if (error != 0) {
+		kern_logf("xe: overlay: XXX the planes' update was refused: %d\n", error);
+		return EIO;
+	}
+
+	/* The update is written. */
+	overlay->updates++;
+
+	/* An update whose latch is not seen is followed by a frame boundary. */
+	if (unseen) {
+		error = xe_overlay_frame_wait(overlay);
+		if (error == EIO)
+			return EIO;
+	}
+
+	/* Succeeded: the update is armed. */
+	return 0;
+}
+
+/*
+ * Changes the planes in two updates when one does not hold the writes.
+ *
+ * The first takes the picture off (the desktop alone, with the desktop's
+ * words as they are now) and waits for it to latch; the second puts the
+ * arrangement and the picture on, with the desktop's new frame if there is
+ * one, so a new frame is never shown while the writes are split.  The
+ * picture is off for one frame.  The first update's own latch need not be
+ * seen: the second update waits for it to latch, and the second's latch
+ * (its picture planes' surfaces change) is seen after the first's.  The old
+ * picture's slot is the record's until the commit's slot take, which runs
+ * before the first update, so it is not given back meanwhile.
+ *
+ * The second update does not fail to fit (the arrangement without a picture
+ * to one with it takes at most 40 writes).  If its build failed, the
+ * picture would be off while the sessions think it is shown, so they are
+ * told it is lost.
+ *
+ * Returns 0, EIO, or EINVAL when nothing was written.
+ */
+static int
+xe_overlay_change_two(
+	struct xe_overlay *overlay,
+	const struct xe_overlay_change *change)
+{
+	struct xe_plane_arrangement none;
+	struct xe_planes_video video;
+	struct xe_overlay_picture empty;
+	struct xe_native_plane_update update;
+	const struct xe_overlay_half *luma;
+	const struct xe_overlay_half *chroma;
+	uint64_t tick;
+	int unseen;
+	int error;
+
+	/* The arrangement without the picture. */
+	kern_memset(&video, 0, sizeof(video));
+	error = drv_xe_planes_plan(&change->pipe, XE_PLANES_EITHER, &video, &none);
+	if (error != 0) {
+		kern_logf("xe: overlay: XXX the planes without the picture could not be planned: %d\n", error);
+		xe_overlay_none(&overlay->arrangement, &none);
+	}
+
+	/* The first update takes the picture off, with the desktop's words as they are now. */
+	kern_logf("xe: overlay: the change takes two updates (the picture is off for one frame)\n");
+	kern_memset(&empty, 0, sizeof(empty));
+	error = xe_overlay_build(&overlay->arrangement,
+				 &overlay->record,
+				 change->now.surface,
+				 change->old_picture_surface,
+				 &none,
+				 &empty,
+				 NULL,
+				 NULL,
+				 &change->now,
+				 &change->pipe,
+				 &update,
+				 &unseen);
+	if (error != 0) {
+		kern_logf("xe: overlay: XXX the picture could not be taken off: %d\n", error);
+		return EINVAL;
+	}
+
+	/* Writes it; its latch is not seen apart from the second's. */
+	error = xe_overlay_write(overlay, &update, 0);
+	if (error != 0)
+		return error;
+
+	/* Waits for it to latch. */
+	error = drv_xe_native_wait(overlay->device, XE_OVERLAY_LATCH_NS, &tick);
+	if (error == EIO)
+		return EIO;
+	if (error != 0) {
+		kern_logf("xe: overlay: XXX the picture's removal did not latch\n");
+		return EIO;
+	}
+
+	/* The planes show the desktop alone and no picture. */
+	overlay->arrangement = none;
+	kern_memset(&overlay->record, 0, sizeof(overlay->record));
+
+	/* The second update puts the arrangement and the picture on, with the desktop's new words. */
+	luma = NULL;
+	chroma = NULL;
+	if (change->picture.shown != 0) {
+		luma = &change->luma;
+		chroma = &change->chroma;
+	}
+	error = xe_overlay_build(&none,
+				 &empty,
+				 change->now.surface,
+				 0U,
+				 &change->plan,
+				 &change->picture,
+				 luma,
+				 chroma,
+				 &change->desktop,
+				 &change->pipe,
+				 &update,
+				 &unseen);
+	if (error != 0) {
+		kern_logf("xe: overlay: XXX the second of two updates does not fit; the picture stays off\n");
+		drv_gpu_display_overlay_lost(overlay->gpu);
+		return EIO;
+	}
+
+	/* Writes it. */
+	error = xe_overlay_write(overlay, &update, unseen);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the arrangement and the picture are armed. */
+	return 0;
+}
+
+/*
+ * Builds the update that makes the planes what the change says and writes
+ * it, in two updates when one does not hold the writes.
+ *
+ * Returns 0, or EIO (the native display failed) or EINVAL.
+ */
+static int
+xe_overlay_change_write(
+	struct xe_overlay *overlay,
+	const struct xe_overlay_change *change)
+{
+	struct xe_native_plane_update update;
+	const struct xe_overlay_half *luma;
+	const struct xe_overlay_half *chroma;
+	int unseen;
+	int error;
+
+	/* A picture that is not shown has no halves. */
+	luma = NULL;
+	chroma = NULL;
+	if (change->picture.shown != 0) {
+		luma = &change->luma;
+		chroma = &change->chroma;
+	}
+
+	/* Builds the one update. */
+	error = xe_overlay_build(&overlay->arrangement,
+				 &overlay->record,
+				 change->now.surface,
+				 change->old_picture_surface,
+				 &change->plan,
+				 &change->picture,
+				 luma,
+				 chroma,
+				 &change->desktop,
+				 &change->pipe,
+				 &update,
+				 &unseen);
+
+	/* Writes in two updates what does not fit one. */
+	if (error == E2BIG) {
+		error = xe_overlay_change_two(overlay, change);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the two updates are armed. */
+		return 0;
+	}
+	if (error != 0) {
+		kern_logf("xe: overlay: XXX the planes' update could not be made: %d\n", error);
+		return EIO;
+	}
+
+	/* Writes the update. */
+	error = xe_overlay_write(overlay, &update, unseen);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the update is armed. */
+	return 0;
+}
+
+/*
+ * Changes the planes as a commit asks; the caller holds the lease mutex
+ * and the overlay's lock, and the overlay is offered.
+ *
+ * Checks the named states first and writes nothing before they are all
+ * good (a refusal leaves nothing recorded).  Then drops the states whose
+ * serial is old, waits for the flip or update before to latch (the planes
+ * then read only the recorded picture), binds, plans, makes the desktop's
+ * words, writes, records, and waits for the update to latch when asked.  The
+ * results of the named states are told once the commit is over without an
+ * error.
+ *
+ * Returns 0 (with *recorded nonzero when a state was recorded), EINVAL,
+ * ENOSPC, or EIO when the native display failed (it took the planes off by
+ * itself and the failure cleared the record and the arrangement).
+ */
+static int
+xe_overlay_commit_locked(
+	struct xe_overlay *overlay,
+	void *const *objects,
+	const struct gpu_image_descriptor *const *images,
+	struct gpu_display_commit *request,
+	int *recorded)
+{
+	struct xe_device *device;
+	struct xe_overlay_named named;
+	struct xe_overlay_change change;
+	uint32_t width;
+	uint32_t height;
+	uint64_t tick;
+	unsigned applied;
+	int error;
+
+	device = overlay->device;
+
+	/* The extent the panel shows frames at. */
+	drv_xe_native_extent(device, &width, &height);
+
+	/* Checks every named state; a refusal changes nothing. */
+	error = xe_overlay_named_read(overlay, objects, images, request, width, height, &named);
+	if (error != 0)
+		return error;
+
+	/* Drops the states whose serial is old; with none left there is nothing to change. */
+	xe_overlay_serials(overlay, &named, &applied);
+	if (applied == 0U) {
+		xe_overlay_results(&named);
+
+		/* Succeeded: every named state was dropped. */
+		return 0;
+	}
+
+	/* The picture the commit leaves: the named one, or the recorded one. */
+	kern_memset(&change, 0, sizeof(change));
+	change.picture = overlay->record;
+	if (named.picture_applied)
+		change.picture = named.checked;
+
+	/* A picture is composed while the frame buffer compressor runs; hiding one is not refused. */
+	if (change.picture.shown != 0) {
+		error = xe_overlay_compressing(overlay);
+		if (error != 0)
+			return error;
+	}
+
+	/* Waits for the flip or update before to latch: from then on the planes read only the recorded picture. */
+	error = drv_xe_native_wait(device, XE_OVERLAY_LATCH_NS, &tick);
+	if (error == EIO)
+		return EIO;
+	if (error != 0) {
+		kern_logf("xe: overlay: XXX the update before did not latch\n");
+		return EIO;
+	}
+
+	/* The pipe's facts the plan is made on; the native display lost its window's plan when it cannot give them. */
+	error = drv_xe_native_planes_pipe(device, &change.pipe);
+	if (error != 0)
+		return EIO;
+
+	/* Binds the picture and plans the planes. */
+	error = xe_overlay_commit_plan(overlay, &named, &change);
+	if (error != 0)
+		return error;
+
+	/* The desktop's words before and after, and the surface the old picture's planes scan. */
+	error = xe_overlay_commit_desktop(overlay, &named, &change);
+	if (error != 0)
+		return error;
+	change.old_picture_surface = (uint32_t)xe_overlay_picture_surface(overlay, &overlay->record);
+
+	/* Writes the update (or the two updates). */
+	error = xe_overlay_change_write(overlay, &change);
+	if (error != 0)
+		return error;
+
+	/* Records the states that were applied, the picture and the arrangement. */
+	if (named.primary_applied)
+		overlay->serial[GPU_DISPLAY_PLANE_PRIMARY] = named.primary->serial;
+	if (named.picture_applied)
+		overlay->serial[XE_OVERLAY_PLANE] = named.picture_state->serial;
+	overlay->record = change.picture;
+	overlay->arrangement = change.plan;
+	overlay->commits++;
+	*recorded = 1;
+	xe_overlay_results(&named);
+
+	/* Waits for the update to latch when the commit asks for it. */
+	if ((request->flags & GPU_DISPLAY_COMMIT_WAIT) != 0U) {
+		error = drv_xe_native_wait(device, XE_OVERLAY_LATCH_NS, &tick);
+		if (error == EIO)
+			return EIO;
+		if (error != 0)
+			kern_logf("xe: overlay: XXX the commit's update did not latch\n");
+	}
+
+	/* Succeeded: the commit is recorded and armed. */
+	return 0;
 }
