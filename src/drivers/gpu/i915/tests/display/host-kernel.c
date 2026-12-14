@@ -42,8 +42,10 @@
 #include "drivers/platform/pcat/graphics/backend.h"
 
 #include <drivers/gpu/gpu.h>
+#include "../../../gpu-console.h"
 #include <drivers/pci/pci.h>
 #include <kern/backlight.h>
+#include <kern/boot.h>
 #include <kern/clock.h>
 #include <kern/device-io.h>
 #include <kern/irq.h>
@@ -1669,6 +1671,82 @@ kern_text_resume(void)
 {
 	/* Ends the test: the tested path reached a service the host does not have. */
 	i915_host_unreachable("kern_text_resume");
+}
+
+/*
+ * Stands in for drv_gpu_console_answer(): the display core's console decision is not modelled on the host.
+ *
+ * Weak, so the test of the resident output's console picture
+ * (host-xd-console-test.c) links the core's own.  The display operation
+ * that reaches it is in the table of every display, so the tests that
+ * never ask the question still link.
+ */
+__attribute__((weak)) int
+drv_gpu_console_answer(
+	const struct gpu_console_scan *scan)
+{
+	UNUSED_PARAMETER(scan);
+
+	/* Ends the test: the tested path reached a service the host does not have. */
+	i915_host_unreachable("drv_gpu_console_answer");
+
+	/* Not reached: i915_host_unreachable() does not return. */
+	return 0;
+}
+
+/*
+ * Stands in for drv_gpu_console_within(): the capture display's console operation (host-capture-test.c includes capture.c whole) reaches it.
+ *
+ * Weak, as drv_gpu_console_answer()'s stand-in is.
+ */
+__attribute__((weak)) int
+drv_gpu_console_within(
+	const struct kern_boot_framebuffer *screen,
+	uint64_t base,
+	uint64_t bytes)
+{
+	UNUSED_PARAMETER(screen);
+	UNUSED_PARAMETER(base);
+	UNUSED_PARAMETER(bytes);
+
+	/* Ends the test: the tested path reached a service the host does not have. */
+	i915_host_unreachable("drv_gpu_console_within");
+
+	/* Not reached: i915_host_unreachable() does not return. */
+	return 0;
+}
+
+/*
+ * Stands in for drv_gpu_boot_framebuffer(): the platform's handoff record is not modelled on the host.
+ *
+ * Weak, as drv_gpu_console_answer()'s stand-in is.
+ */
+__attribute__((weak)) int
+drv_gpu_boot_framebuffer(
+	struct kern_boot_framebuffer *screen)
+{
+	UNUSED_PARAMETER(screen);
+
+	/* Ends the test: the tested path reached a service the host does not have. */
+	i915_host_unreachable("drv_gpu_boot_framebuffer");
+
+	/* Not reached: i915_host_unreachable() does not return. */
+	return 0;
+}
+
+/*
+ * Stands in for drv_gpu_console_ready(): the display core is not modelled on the host.
+ *
+ * Weak, as drv_gpu_console_answer()'s stand-in is.
+ */
+__attribute__((weak)) void
+drv_gpu_console_ready(
+	struct drv_gpu_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* Ends the test: the tested path reached a service the host does not have. */
+	i915_host_unreachable("drv_gpu_console_ready");
 }
 
 /*

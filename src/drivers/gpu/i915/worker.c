@@ -1438,12 +1438,27 @@ i915_worker_loop(
 		    worker->sync_head == NULL &&
 		    worker->stop == 0 &&
 		    !worker->park.requested) {
-			/* A hold of the last picture that ran out, or that the shutdown ended, leaves the window: the output is stopped. */
+			/*
+			 * A hold of the last picture that ran out, or that the shutdown
+			 * ended, leaves the window: the output is stopped.  One that ran
+			 * out, or that the display core asked about, where the firmware's
+			 * framebuffer can be shown, flips the plane to it and stays in the
+			 * window; the flip is made with the lock dropped.
+			 */
 			if (in_display) {
 				hold_over = drv_i915_present_hold_over(device);
-				if (hold_over) {
+				if (hold_over == I915_PRESENT_HOLD_LEAVE) {
 					spin_unlock_irqrestore(&device->irq_lock, irq);
 					return I915_WORKER_SERVE_LEAVE_DISPLAY;
+				}
+
+				if (hold_over == I915_PRESENT_HOLD_CONSOLE) {
+					spin_unlock_irqrestore(&device->irq_lock, irq);
+
+					drv_i915_present_hold_console(device);
+
+					irq = spin_lock_irqsave(&device->irq_lock);
+					continue;
 				}
 			}
 

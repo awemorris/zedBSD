@@ -397,6 +397,7 @@ int drv_i915_xd_picture_plane_place(struct i915_xd_pictures *pictures, unsigned 
 int drv_i915_xd_picture_flip_words(struct i915_xd_pictures *pictures, unsigned screen, struct i915_xd_picture_flip *result);
 int drv_i915_xd_picture_planes_input(struct i915_xd_pictures *pictures, unsigned screen, struct i915_xd_planes_input *input, struct i915_xd_ddb *screen_ddb, uint32_t *width, uint32_t *height);
 int drv_i915_xd_picture_planes_update(struct i915_xd_pictures *pictures, unsigned screen, const struct i915_xd_planes_update *update, uint32_t surface, uint32_t pitch, int rgbx, struct i915_xd_picture_flip *result);
+int drv_i915_xd_picture_live_surface(struct i915_xd_pictures *pictures, unsigned screen, uint32_t *surface);
 int drv_i915_xd_picture_flip_wait(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_flip_settle(struct i915_xd_pictures *pictures, unsigned screen);
 int drv_i915_xd_picture_brightness(struct i915_xd_pictures *pictures, unsigned screen, uint32_t level, uint32_t max);

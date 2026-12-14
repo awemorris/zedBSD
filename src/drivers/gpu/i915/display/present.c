@@ -36,6 +36,19 @@
  * ends within I915_PRESENT_HOLD_MS, or the shutdown, makes the worker
  * leave the window, and the panel is stopped through its stop path.
  *
+ * The console picture: a hold that runs out does not stop the panel when
+ * the firmware's framebuffer can be shown again (the firmware's pages are
+ * still below the driver's in the GGTT, the output is the firmware's, and
+ * the framebuffer is the size the plane shows, in the plane's own format
+ * and row steps).  The worker flips the plane to those pages and stays in
+ * the window, which is the console picture: the display core's question
+ * (the console operation, once no lease is left) ends the hold at once, and
+ * the flip tells the core to ask again, so the text console draws on the
+ * screen again after about two seconds, not ten.  The next lease's first
+ * frame is a flip as after any hold; the window's end flips the plane to a
+ * black panel buffer first, so the stop finds the plane on a buffer of the
+ * driver's.
+ *
  * FIFO: a presentation returns once its flip is armed, so the
  * presenting thread draws its next frame while the flip waits for its
  * vblank; the next presentation first waits for that flip to latch, then
@@ -128,9 +141,11 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
+#include <kern/boot.h>
 #include <kern/clock.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
+#include <kern/platform.h>
 #include <kern/pmem.h>
 #include <kern/sched.h>
 #include <kern/text-display.h>
@@ -176,6 +191,14 @@
 
 /* The bytes of a pixel of the plane and of a frame. */
 #define I915_PRESENT_DIRECT_PIXEL_BYTES	4U
+
+/*
+ * A GGTT page's address shift, and how many pages a 32-bit surface address
+ * reaches (4 GiB of 4 KiB pages): the firmware's framebuffer is shown from
+ * the surface address of its first page.
+ */
+#define I915_PRESENT_CONSOLE_PAGE_SHIFT		12U
+#define I915_PRESENT_CONSOLE_SURFACE_PAGES	0x100000U
 
 /* An opaque black pixel of a panel buffer (B, G, R 0 and A 255). */
 #define I915_PRESENT_OPAQUE_BLACK	0xff000000U
@@ -235,6 +258,9 @@ static int i915_present_commit_frame(struct i915_display *display, const struct 
 static struct i915_scanout *i915_present_target(struct i915_display *display, int *flip);
 static int i915_present_flip(struct i915_display *display, int publish);
 static void i915_present_hold_end(struct i915_display *display);
+static void i915_present_console_facts(struct i915_display *display, struct i915_present_console_facts *facts);
+static void i915_present_console_refuse(struct i915_display *display, const char *why);
+static void i915_present_black(struct i915_scanout *buffer);
 static void i915_present_clear_stale(struct i915_display *display, struct i915_scanout *back, uint32_t width, uint32_t height, uint32_t scale);
 static int i915_present_latch(struct i915_device *device);
 static void i915_present_adopt_after(struct i915_display *display, uint64_t sequence, int latched);
@@ -1661,7 +1687,8 @@ drv_i915_present_window(
 	 * it, for seconds.  The console leaves the screen with the first flip
 	 * the node accepts; the display core brings it back once no lease is
 	 * left, if a display driver then says the firmware's screen is shown
-	 * (the resident display adds no such operation, so it stays off).
+	 * (the resident display says so once the hold of the last picture
+	 * ended in the console picture, drv_i915_present_console_surface()).
 	 *
 	 * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_driver.c
 	 * (i915_driver_hw_probe: the firmware framebuffer's console is
@@ -1736,6 +1763,9 @@ drv_i915_present_window(
 
 	display->window.holding = 0;
 	display->window.hold_cut = 0;
+	display->window.console_possible = 0;
+	display->window.console_asked = 0;
+	display->window.console_shown = 0;
 	display->window.stale_buffers = 0U;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
@@ -1788,16 +1818,28 @@ drv_i915_present_hold_start(
 	display->window.hold_until = display->window.hold_since + kern_ms_to_ticks(I915_PRESENT_HOLD_MS);
 	display->window.stale_buffers = 3U;
 
+	/* The console picture is decided when the hold is prepared (drv_i915_present_hold_prepare()); until then it is not possible and nobody asked. */
+	display->window.console_possible = 0;
+	display->window.console_asked = 0;
+	display->window.console_shown = 0;
+
 	/* Succeeded: the output holds the last picture. */
 	return 1;
 }
 
 /*
- * Reports whether a hold is over: it ran out, or the shutdown ended it.
+ * Reports how a hold ends: I915_PRESENT_HOLD_KEEP while it goes on,
+ * I915_PRESENT_HOLD_LEAVE when the worker is to leave the window and stop
+ * the output (the shutdown, a cut or an unplug ended it, or it ran out
+ * where the firmware's framebuffer cannot be shown), and
+ * I915_PRESENT_HOLD_CONSOLE when the worker is to flip the plane to the
+ * firmware's framebuffer and stay (it ran out, or the display core asked
+ * whether the text console may draw again, and the framebuffer can be
+ * shown).  Once the plane shows it, the hold does not run out: it ends at
+ * the next lease's first frame.
  *
- * The caller holds the device IRQ lock.  Returns 1 when the worker is to
- * leave the window and stop the output, 0 otherwise (no hold, or a hold
- * that goes on).
+ * The caller holds the device IRQ lock, so nothing here sleeps, flips or
+ * reads the boot handoff; the worker flips outside the lock.
  */
 int
 drv_i915_present_hold_over(
@@ -1805,30 +1847,46 @@ drv_i915_present_hold_over(
 {
 	struct i915_display *display;
 	uint64_t now;
+	int ran_out;
 
 	display = device->display;
 
 	/* The output the window lights was unplugged: left at once, held or not. */
 	if (display->window.unplugged)
-		return 1;
+		return I915_PRESENT_HOLD_LEAVE;
 
 	/* Nothing is held. */
 	if (!display->window.holding)
-		return 0;
+		return I915_PRESENT_HOLD_KEEP;
 
 	/* The shutdown ends the hold at once, and so does a claim that moves the output. */
 	if (display->window.hold_ended)
-		return 1;
+		return I915_PRESENT_HOLD_LEAVE;
 	if (display->window.hold_cut)
-		return 1;
+		return I915_PRESENT_HOLD_LEAVE;
 
-	/* The hold ran out: no lease came to take the output. */
+	/* The plane shows the firmware's framebuffer: it stays until a lease's first frame. */
+	if (display->window.console_shown)
+		return I915_PRESENT_HOLD_KEEP;
+
+	/* The hold ran out, or the display core asked. */
 	now = sched_ticks();
+	ran_out = 0;
 	if (now >= display->window.hold_until)
-		return 1;
+		ran_out = 1;
+	if (!ran_out && !display->window.console_asked)
+		return I915_PRESENT_HOLD_KEEP;
 
-	/* The hold goes on. */
-	return 0;
+	/* The firmware's framebuffer can be shown: the plane goes to it. */
+	if (display->window.console_possible)
+		return I915_PRESENT_HOLD_CONSOLE;
+
+	/* A hold that ran out where it cannot be shown stops the output; one the core asked about goes on. */
+	if (ran_out)
+		return I915_PRESENT_HOLD_LEAVE;
+
+	/* Succeeded: the hold goes on. */
+	return I915_PRESENT_HOLD_KEEP;
 }
 
 /*
@@ -1840,17 +1898,407 @@ void
 drv_i915_present_hold_prepare(
 	struct i915_device *device)
 {
+	struct i915_present_console_facts facts;
 	struct i915_display *display;
+	unsigned long irq;
+	const char *reason;
 
 	display = device->display;
 
 	/* The next lease maps the buffers into its own address space. */
 	drv_i915_scanout_unmap_panel(display);
 
+	/* Decides whether the hold can end in the firmware's framebuffer: the display core's question and the end of the hold read the answer. */
+	i915_present_console_facts(display, &facts);
+	reason = drv_i915_present_console_possible(&facts);
+
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	display->window.console_possible = 0;
+	if (reason == NULL)
+		display->window.console_possible = 1;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* Says what the hold ends in. */
+	if (reason == NULL) {
+		kern_logf("i915: resident display: the firmware's framebuffer (%ux%u, pitch %u px = %u bytes, GGTT pages %u..%u, firmware PLANE_STRIDE %u units, PLANE_SURF 0x%08x) can be shown again: the hold ends in the console picture\n",
+		    facts.boot_width,
+		    facts.boot_height,
+		    facts.boot_pitch_pixels,
+		    facts.boot_pitch_bytes,
+		    facts.fb_first_page,
+		    facts.fb_first_page + facts.fb_pages,
+		    facts.fw_plane_stride & I915_XD_PLANE_STRIDE_UNITS,
+		    facts.fw_plane_surface);
+	} else {
+		kern_logf("i915: resident display: the firmware's framebuffer cannot be shown again (%s: boot %ux%u pitch %u px = %u bytes size %llu format %u base 0x%llx; plane %ux%u; GGTT pages %u..%u driver from %u; firmware PLANE_CTL 0x%08x PLANE_STRIDE 0x%08x PLANE_SIZE 0x%08x PLANE_SURF 0x%08x read %d): the hold ends by stopping the output\n",
+		    reason,
+		    facts.boot_width,
+		    facts.boot_height,
+		    facts.boot_pitch_pixels,
+		    facts.boot_pitch_bytes,
+		    (unsigned long long)facts.boot_size,
+		    facts.boot_format,
+		    (unsigned long long)facts.boot_base,
+		    facts.width,
+		    facts.height,
+		    facts.fb_first_page,
+		    facts.fb_first_page + facts.fb_pages,
+		    facts.driver_first_page,
+		    facts.fw_plane_ctl,
+		    facts.fw_plane_stride,
+		    facts.fw_plane_size,
+		    facts.fw_plane_surface,
+		    facts.fw_plane_read);
+	}
+
 	/* Says which buffer the output holds, and for how long at most. */
 	kern_logf("i915: resident display: lease released; holding the last picture (buffer %c) for the next lease for up to %u ms\n",
 	    (char)('A' + display->resident_front),
 	    I915_PRESENT_HOLD_MS);
+}
+
+/*
+ * Reports why the plane cannot show the firmware's framebuffer again, or
+ * NULL when it can.
+ *
+ * The plane keeps the output's size, linear XRGB8888 and its watermarks, as
+ * for a frame scanned out where it lies, and is given the pages the firmware
+ * scanned out: they must be in the aperture (the GGTT maps them from the
+ * firmware's own start), below every page the driver writes, and reachable by
+ * a 32-bit surface address; the output must be the firmware's (a moved output
+ * is another display); the framebuffer the platform handed over must be that
+ * one, as large as the plane shows, in the byte order the plane reads by
+ * default (B, G, R, X), with rows the plane can step (whole 64-byte units, no
+ * longer than the plane's limit) and every byte the plane reads inside it.
+ * The handoff's pitch is in pixels (pcat): rows are compared with the width
+ * in pixels and stepped in bytes (pixels times 4).  When the takeover read
+ * the output's plane enabled, it must also be the framebuffer the handoff
+ * describes: linear, a row step of that many bytes, the framebuffer's first
+ * page as its surface.  The reasons are short words for the log.
+ */
+const char *
+drv_i915_present_console_possible(
+	const struct i915_present_console_facts *facts)
+{
+	uint64_t span;
+	uint64_t last_page;
+
+	/* The firmware left no framebuffer to show. */
+	if (!facts->fb_present)
+		return "no-firmware-framebuffer";
+
+	/* Outside the aperture it has no GGTT pages the plane could be given. */
+	if (!facts->fb_in_aperture)
+		return "outside-aperture";
+
+	/* Its pages must stay below the pages the driver writes, and inside a 32-bit surface address. */
+	last_page = (uint64_t)facts->fb_first_page + facts->fb_pages;
+	if (last_page > facts->driver_first_page)
+		return "overlap";
+	if (last_page > I915_PRESENT_CONSOLE_SURFACE_PAGES)
+		return "surface";
+
+	/* A moved output is another display than the one the firmware lit. */
+	if (facts->output_moved)
+		return "output-moved";
+
+	/* The plane shows nothing of no size. */
+	if (facts->width == 0U || facts->height == 0U)
+		return "plane";
+
+	/* The platform's framebuffer is the one the firmware's pages hold. */
+	if (facts->boot_base == 0U)
+		return "no-boot-framebuffer";
+	if (facts->boot_base != facts->fb_base)
+		return "boot-differs";
+
+	/* The plane shows the visible size the boot framebuffer has. */
+	if (facts->boot_width != facts->width || facts->boot_height != facts->height)
+		return "extent";
+
+	/* The plane reads B, G, R, X unless its control says otherwise. */
+	if (facts->boot_format != KERN_BOOT_FRAMEBUFFER_BGRX8888)
+		return "format";
+
+	/*
+	 * A row holds the width (the handoff's pitch is in pixels, as the platform gave it), the row in bytes
+	 * fits 32 bits, the plane steps rows in whole 64-byte units, and no longer than its limit.
+	 */
+	if (facts->boot_pitch_pixels < facts->boot_width)
+		return "stride-short";
+	if (facts->boot_pitch_bytes == 0U)
+		return "stride-max";
+	if ((facts->boot_pitch_bytes % I915_PRESENT_DIRECT_STRIDE_UNIT) != 0U)
+		return "stride-align";
+	if (facts->boot_pitch_bytes > I915_PRESENT_DIRECT_MAX_STRIDE)
+		return "stride-max";
+
+	/* Every byte the plane reads is inside the framebuffer. */
+	span = (uint64_t)facts->boot_pitch_bytes * (uint64_t)(facts->height - 1U) + (uint64_t)facts->width * I915_PRESENT_DIRECT_PIXEL_BYTES;
+	if (span > facts->boot_size)
+		return "bounds";
+
+	/*
+	 * The plane the firmware scanned out is the framebuffer the handoff describes: when the takeover read
+	 * the output's plane enabled, it is linear, its row step is the handoff's row in bytes, and its surface
+	 * is the framebuffer's first page.  A firmware that left another plane is not shown again.
+	 */
+	if (facts->fw_plane_read && (facts->fw_plane_ctl & I915_XD_PLANE_CTL_ENABLE) != 0U) {
+		if ((facts->fw_plane_ctl & I915_XD_PLANE_CTL_TILING) != 0U)
+			return "firmware-tiled";
+		if ((uint64_t)(facts->fw_plane_stride & I915_XD_PLANE_STRIDE_UNITS) * I915_PRESENT_DIRECT_STRIDE_UNIT != (uint64_t)facts->boot_pitch_bytes)
+			return "stride-differs";
+		if ((uint64_t)(facts->fw_plane_surface & I915_XD_PLANE_SURF_ADDRESS) != ((uint64_t)facts->fb_first_page << I915_PRESENT_CONSOLE_PAGE_SHIFT))
+			return "surface-differs";
+	}
+
+	/* Succeeded: the plane can scan the firmware's framebuffer out again. */
+	return NULL;
+}
+
+/*
+ * Gives the display core the answer of the four facts one display driver
+ * collected, and, for a yes, the boot framebuffer (the screen the console
+ * draws on).  A boot framebuffer that cannot be read after the facts said
+ * yes is a screen that is not shown as it was.
+ */
+int
+drv_i915_present_console_answer(
+	const struct gpu_console_scan *scan,
+	struct kern_boot_framebuffer *surface)
+{
+	int error;
+
+	/* The order of the four facts. */
+	error = drv_gpu_console_answer(scan);
+	if (error != 0)
+		return error;
+
+	/* The screen the platform handed over. */
+	error = drv_gpu_boot_framebuffer(surface);
+	if (error != 0)
+		return EBUSY;
+
+	/* Succeeded: the screen is the device's and shown as it was. */
+	return 0;
+}
+
+/*
+ * Flips the plane to the firmware's framebuffer when a hold of the last
+ * picture is to end that way (the request worker, inside the window, no
+ * lock held; drv_i915_present_hold_over() said so).
+ *
+ * The framebuffer is looked at again, and the flip of the last lease latched
+ * first; then the plane is flipped to the firmware's pages at its pitch with
+ * the plane's own wait for the latch, and the live surface is read back
+ * (the surface of the firmware's pages may be 0, which a failed read of the
+ * register must never be taken for).  From then on the hold stays until the
+ * next lease's first frame, and the display core is told to ask again.  A
+ * framebuffer that cannot be shown, or a flip that does not latch, ends the
+ * hold as a cut does: the worker leaves the window and the output is stopped,
+ * as before the console picture existed.
+ */
+void
+drv_i915_present_hold_console(
+	struct i915_device *device)
+{
+	struct i915_present_console_facts facts;
+	struct i915_xd_picture_flip result;
+	struct i915_display *display;
+	unsigned long irq;
+	uint64_t held;
+	uint32_t surface;
+	uint32_t live;
+	const char *reason;
+	int holding;
+	int armed;
+	int error;
+
+	display = device->display;
+
+	/* A hold that a shutdown, a cut or a lease ended meanwhile has nothing to show. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	holding = display->window.holding;
+	if (display->window.hold_ended || display->window.hold_cut || display->window.console_shown)
+		holding = 0;
+	held = sched_ticks() - display->window.hold_since;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	if (!holding)
+		return;
+
+	/* The framebuffer as it is now. */
+	i915_present_console_facts(display, &facts);
+	reason = drv_i915_present_console_possible(&facts);
+	if (reason != NULL) {
+		i915_present_console_refuse(display, reason);
+		return;
+	}
+
+	/* The last lease's flip latches first: an armed flip refuses the next. */
+	error = drv_i915_xd_picture_flip_settle(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);
+	if (error != 0) {
+		i915_present_console_refuse(display, "flip-not-settled");
+		return;
+	}
+
+	/* The plane to the firmware's pages, at the firmware's pitch, in the driver's byte order. */
+	surface = facts.fb_first_page << I915_PRESENT_CONSOLE_PAGE_SHIFT;
+	kern_memset(&result, 0, sizeof(result));
+	armed = drv_i915_xd_picture_flip_frame(&display->xd.pictures, I915_XD_PICTURE_RESIDENT, surface, facts.boot_pitch_bytes, 0, &result);
+	if (armed != I915_XD_PICTURE_OK) {
+		kern_logf("i915: resident display: the plane could not be flipped to the firmware's framebuffer at 0x%08x: result=%d update_errors=%d live 0x%08x\n",
+		    surface,
+		    result.result,
+		    result.update_errors,
+		    result.live_before);
+		i915_present_console_refuse(display, "flip-refused");
+		return;
+	}
+
+	/* The flip latches at the next vertical blank. */
+	error = drv_i915_xd_picture_flip_settle(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);
+	if (error != 0) {
+		i915_present_console_refuse(display, "flip-not-latched");
+		return;
+	}
+
+	/* The live surface is the firmware's pages, read from the register (a read that failed shows nothing). */
+	live = 0U;
+	error = drv_i915_xd_picture_live_surface(&display->xd.pictures, I915_XD_PICTURE_RESIDENT, &live);
+	if (error != 0 || live != surface) {
+		kern_logf("i915: resident display: the plane does not show the firmware's framebuffer at 0x%08x: read %d live 0x%08x\n", surface, error, live);
+		i915_present_console_refuse(display, "not-live");
+		return;
+	}
+
+	/* The plane left the frame it showed (a frame scanned out directly): the flip latched, so the frames go back. */
+	drv_i915_present_direct_left(display, result.plane_ctl);
+	drv_i915_present_direct_unshown(display);
+	drv_i915_overlay_unshown(display);
+
+	/* The hold stays until a lease's first frame. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	display->window.console_shown = 1;
+	display->window.console_asked = 0;
+	display->window.hold_until = UINT64_MAX;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	kern_logf("i915: resident display: the plane shows the firmware's framebuffer (surface 0x%08x, pitch %u bytes) after holding the last picture for %llu ms; the text console may draw on it\n",
+	    surface,
+	    facts.boot_pitch_bytes,
+	    (unsigned long long)kern_ticks_to_ms(held));
+
+	/* The display core asks the drivers again: the answer is yes now. */
+	drv_gpu_console_ready(device->gpu);
+}
+
+/*
+ * Tells the display core whether the boot framebuffer is shown again as it
+ * was, so the text console may draw on it (the display's console
+ * operation; private data: the device).
+ *
+ * The framebuffer is the node's when it is in the aperture, which the
+ * firmware's pages and the platform's record agree on.  It is shown again
+ * when the plane's live surface is the firmware's pages after a hold ended
+ * in the console picture.  While the output holds the last picture with no
+ * lease, the question is the sign that the hold may end now: the answer is
+ * EBUSY, the worker is woken to flip the plane, and the flip tells the core
+ * to ask again (drv_gpu_console_ready()).  A hold that cannot end that way,
+ * a lease, or a display that failed answers EBUSY without asking for
+ * anything.
+ */
+int
+drv_i915_present_console_surface(
+	void *private_data,
+	struct kern_boot_framebuffer *surface)
+{
+	struct i915_present_console_facts facts;
+	struct gpu_console_scan scan;
+	struct i915_resident_display *rd;
+	struct i915_display *display;
+	struct i915_device *device;
+	unsigned long irq;
+	uint32_t live;
+	int holding;
+	int possible;
+	int shown;
+	int ask;
+	int error;
+
+	device = private_data;
+	display = device->display;
+
+	/* A node without a display holds no screen. */
+	if (display == NULL)
+		return ENODEV;
+
+	/* The framebuffer the platform handed over, and the pages the firmware scanned out. */
+	i915_present_console_facts(display, &facts);
+	kern_memset(&scan, 0, sizeof(scan));
+	if (facts.fb_present && facts.fb_in_aperture && facts.boot_base != 0U && facts.boot_base == facts.fb_base)
+		scan.on_device = 1U;
+
+	/* Not this node's screen: nothing more to ask of the display. */
+	if (!scan.on_device)
+		return drv_i915_present_console_answer(&scan, surface);
+
+	/* A lease is held: the lease mutex is the lock of its owner. */
+	rd = &display->rd;
+	drv_i915_present_lease_init(display);
+	mutex_lock(&rd->mutex);
+
+	if (rd->owner != NULL)
+		scan.leased = 1U;
+
+	/* The hold's state, from the lock the worker writes it under. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	holding = display->window.holding;
+	possible = display->window.console_possible;
+	shown = display->window.console_shown;
+	if (display->window.display_failed)
+		scan.failed = 1U;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* The plane shows the firmware's pages now, read from the register and not from a record (a surface of 0 is a surface, a read that failed is not). */
+	if (shown) {
+		live = 0U;
+		error = drv_i915_xd_picture_live_surface(&display->xd.pictures, I915_XD_PICTURE_RESIDENT, &live);
+		if (error == 0 && live == (facts.fb_first_page << I915_PRESENT_CONSOLE_PAGE_SHIFT))
+			scan.shows_boot = 1U;
+	}
+
+	/* The output holds the last picture with no lease: the question ends the hold, and the worker flips the plane. */
+	ask = 0;
+	if (holding && !shown && possible && !scan.leased && !scan.failed) {
+		irq = spin_lock_irqsave(&device->irq_lock);
+
+		if (display->window.holding && !display->window.hold_ended && !display->window.hold_cut && !display->window.console_shown && !display->window.console_asked) {
+			display->window.console_asked = 1;
+			ask = 1;
+		}
+
+		spin_unlock_irqrestore(&device->irq_lock, irq);
+	}
+
+	mutex_unlock(&rd->mutex);
+
+	/* Wakes the worker to end the hold; the plane flips and the core is told to ask again. */
+	if (ask) {
+		kern_logf("i915: resident display: the display core asks whether the text console may draw again: the hold of the last picture ends now\n");
+		drv_i915_worker_wake(device);
+	}
+
+	/* Succeeded: the answer of the four facts. */
+	return drv_i915_present_console_answer(&scan, surface);
 }
 
 /*
@@ -2997,6 +3445,9 @@ i915_present_window_serve(
 	/* Serves everything until the window is to be left. */
 	drv_i915_worker_serve_window(display->device);
 
+	/* A hold that ended in the firmware's framebuffer gives the plane back to a buffer of the driver's, which the rest of the end expects. */
+	drv_i915_present_console_leave(display);
+
 	/*
 	 * The overlay picture goes first and the desktop is alone on the first
 	 * plane, opaque, as the stop expects; then the plane leaves the frames
@@ -3387,6 +3838,10 @@ i915_present_hold_end(
 	held = sched_ticks() - display->window.hold_since;
 	display->window.holding = 0;
 
+	/* A plane that shows the firmware's framebuffer leaves it with this frame's flip; the next hold decides again. */
+	display->window.console_asked = 0;
+	display->window.console_shown = 0;
+
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
 	/* Nothing was held: this is not a lease's first frame after a hold. */
@@ -3396,6 +3851,150 @@ i915_present_hold_end(
 	/* Says how long the output held the ended lease's picture. */
 	kern_logf("i915: resident display: the next lease's first frame after holding the last picture for %llu ms (no modeset)\n",
 	    (unsigned long long)kern_ticks_to_ms(held));
+}
+
+/*
+ * Fills the facts the console picture depends on from the display and the
+ * platform: the firmware's framebuffer as the display check recorded it,
+ * whether the output is the firmware's, the size the plane shows (the
+ * resident buffers'), and the framebuffer the platform handed over (the
+ * base stays 0 when none was).  No lock is needed: the record and the
+ * buffers do not change while a hold is on, and the platform's record is a
+ * copy.
+ */
+static void
+i915_present_console_facts(
+	struct i915_display *display,
+	struct i915_present_console_facts *facts)
+{
+	const struct i915_xd_firmware *firmware;
+	struct kern_boot_framebuffer boot;
+	int error;
+
+	firmware = &display->xd.firmware;
+
+	/* Nothing known yet. */
+	kern_memset(facts, 0, sizeof(*facts));
+
+	/* The framebuffer the display check recorded, and the pages the driver writes. */
+	facts->fb_present = firmware->fb_present;
+	facts->fb_in_aperture = firmware->fb_in_aperture;
+	facts->fb_base = firmware->fb_base;
+	facts->fb_first_page = firmware->fb_first_page;
+	facts->fb_pages = firmware->fb_pages;
+	facts->driver_first_page = firmware->driver_first_page;
+
+	/* Whether the output is the firmware's, and the size the plane shows. */
+	facts->output_moved = drv_i915_display_output_moved(display);
+	facts->width = display->resident_buf[0].width;
+	facts->height = display->resident_buf[0].height;
+
+	/*
+	 * The primary plane of the firmware's output pipe as the takeover read it.
+	 * The record is read whatever the pipe's state is now: a hold is prepared
+	 * after the takeover, whose stop marked the pipe dark (and cleared the lit
+	 * count) but kept the words it had read.  Only a firmware that drove no
+	 * output has no record to check against.
+	 */
+	if (firmware->output != I915_XD_FW_OUTPUT_NONE && firmware->output_pipe < I915_XD_FW_PIPES) {
+		facts->fw_plane_read = 1;
+		facts->fw_plane_ctl = firmware->pipe[firmware->output_pipe].plane_ctl;
+		facts->fw_plane_stride = firmware->pipe[firmware->output_pipe].plane_stride;
+		facts->fw_plane_size = firmware->pipe[firmware->output_pipe].plane_size;
+		facts->fw_plane_surface = firmware->pipe[firmware->output_pipe].plane_surface;
+	}
+
+	/* The framebuffer the platform handed over. */
+	error = drv_gpu_boot_framebuffer(&boot);
+	if (error != 0)
+		return;
+	facts->boot_base = boot.physical_base;
+	facts->boot_size = boot.size;
+	facts->boot_width = boot.width;
+	facts->boot_height = boot.height;
+	facts->boot_pitch_pixels = boot.pitch;
+	if (boot.pitch <= UINT32_MAX / I915_PRESENT_DIRECT_PIXEL_BYTES)
+		facts->boot_pitch_bytes = boot.pitch * I915_PRESENT_DIRECT_PIXEL_BYTES;
+	facts->boot_format = boot.format;
+}
+
+/*
+ * Ends the hold the way a cut does, because the plane could not be given the
+ * firmware's framebuffer: the worker leaves the window and the output is
+ * stopped.  Says why.
+ */
+static void
+i915_present_console_refuse(
+	struct i915_display *display,
+	const char *why)
+{
+	struct i915_device *device;
+	unsigned long irq;
+
+	device = display->device;
+
+	/* The cut, taken by the worker's next look at the hold. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	display->window.hold_cut = 1;
+	display->window.console_asked = 0;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	kern_logf("i915: resident display: the hold could not end in the firmware's framebuffer (%s): the output is stopped\n", why);
+}
+
+/*
+ * Takes the plane off the firmware's framebuffer at the window's end: the
+ * stop expects the plane on a buffer of the driver's (buffer A, which the
+ * run began and ends with), so buffer A is made opaque black and the plane
+ * is flipped to it, waiting for the latch.  Nothing is done while the plane
+ * shows a buffer of the driver's.  A flip that cannot be made is logged and
+ * the stop goes on: it turns the plane off itself.
+ */
+void
+drv_i915_present_console_leave(
+	struct i915_display *display)
+{
+	struct i915_device *device;
+	struct i915_scanout *first;
+	unsigned long irq;
+	int shown;
+	int error;
+
+	device = display->device;
+
+	/* Whether the plane shows the firmware's framebuffer; from here the operation answers that it does not. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	shown = display->window.console_shown;
+	display->window.console_shown = 0;
+	display->window.console_asked = 0;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	if (!shown)
+		return;
+
+	/* A flip armed latches first. */
+	error = drv_i915_xd_picture_flip_settle(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);
+	if (error != 0) {
+		kern_logf("i915: resident display: XXX a flip did not settle at the window's end; the plane stays on the firmware's framebuffer for the stop\n");
+		return;
+	}
+
+	/* Buffer A, black: its old picture is the ended lease's, which nobody asked to see again. */
+	first = &display->resident_buf[0];
+	i915_present_black(first);
+	display->window.stale_buffers &= ~1U;
+
+	/* The flip goes to buffer A: the one the plane is on is taken to be buffer B. */
+	display->resident_front = 1U;
+	error = drv_i915_lcd_resident_flip(display);
+	if (error == 0)
+		error = drv_i915_xd_picture_flip_settle(&display->xd.pictures, I915_XD_PICTURE_RESIDENT);
+	if (error != 0)
+		kern_logf("i915: resident display: XXX the plane could not be taken off the firmware's framebuffer (%d); the stop turns it off\n", error);
 }
 
 /*
@@ -3412,9 +4011,6 @@ i915_present_clear_stale(
 	uint32_t height,
 	uint32_t scale)
 {
-	uint32_t *row;
-	uint32_t x;
-	uint32_t y;
 	unsigned bit;
 	int covered;
 
@@ -3445,14 +4041,30 @@ i915_present_clear_stale(
 	 * GPU's copy: a desktop blended over a picture below shows black there,
 	 * not the picture.
 	 */
-	for (y = 0U; y < back->height; y++) {
-		row = back->cpu + (uint64_t)y * (back->pitch / 4U);
+	i915_present_black(back);
+	drv_i915_scanout_publish(back);
+}
+
+/*
+ * Fills a panel buffer with opaque black, in the CPU's view (the caller
+ * publishes it for the display).
+ */
+static void
+i915_present_black(
+	struct i915_scanout *buffer)
+{
+	uint32_t *row;
+	uint32_t x;
+	uint32_t y;
+
+	/* Every row of the buffer. */
+	for (y = 0U; y < buffer->height; y++) {
+		row = buffer->cpu + (uint64_t)y * (buffer->pitch / 4U);
 
 		/* Every pixel of the row. */
-		for (x = 0U; x < back->width; x++)
+		for (x = 0U; x < buffer->width; x++)
 			row[x] = I915_PRESENT_OPAQUE_BLACK;
 	}
-	drv_i915_scanout_publish(back);
 }
 
 /*
