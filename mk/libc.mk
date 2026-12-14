@@ -128,6 +128,7 @@ LIBM_SOURCES := \
 	src/libc/math/complex-float.c \
 	src/libc/math/complex-long-double.c \
 	src/libc/math/complex-hyperbolic.c \
+	src/libc/math/complex-inverse.c \
 	src/libc/math/erf.c \
 	src/libc/math/gamma.c \
 	src/libc/math/bessel.c
