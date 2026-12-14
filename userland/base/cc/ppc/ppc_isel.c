@@ -8,8 +8,10 @@
 /*
  * The instruction selection the two PowerPC targets share: the integer
  * instructions of at most the word size, loads and stores, branches and
- * switches, constants, floating-point arithmetic and comparisons, and the
- * description of each MIR instruction the allocator reads.
+ * switches, constants, floating-point arithmetic and comparisons, the
+ * atomics of a word and a doubleword (the barriers of each memory order and
+ * the reservation loops), and the description of each MIR instruction the
+ * allocator reads.
  *
  * The word size (4 or 8) comes from the variant in struct ppc_isel; what
  * differs between the two CPUs (the calling convention, the way a symbol is
@@ -40,6 +42,9 @@
  *   FCMPU a, b               (no destination: it writes cr1)
  *   CROR bt, ba, bb          bit numbers of the whole condition register: cr1 less 4, greater 5, equal 6, unordered 7
  *   LFS d, mem    LFD d, mem    STFS mem, s    STFD mem, s
+ *   SYNC, LWSYNC, ISYNC      barriers, no operand (the 32-bit CPU never has LWSYNC)
+ *   ATOMIC_RMW_LOOP op | size << 8      a reservation loop of fixed registers: r3 address, r4 operand, r5 old value, r6 to r8 and cr0 destroyed
+ *   CMPXCHG_LOOP size        a reservation loop of fixed registers: r3 address, r4 expected, r5 new, r6 value found, r7, r8 and cr0 destroyed
  * The immediate of LI, LIS, ADDI, ADDIS, SUBFIC, MULLI and CMPI is signed
  * 16 bits; that of ORI, ORIS, XORI, XORIS, ANDI_DOT and CMPLI is unsigned
  * 16 bits.  LIS and ADDIS take the high half as a signed 16-bit number.

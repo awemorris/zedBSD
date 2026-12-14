@@ -22,8 +22,10 @@
  * The instructions that expand into several: a value made from a condition
  * register bit (SETCC), the indirect branch through a table of block
  * offsets (JMP_TABLE), and the address of a dynamic allocation
- * (ALLOCA_ADDR, which the frame layout gave its offset from r1).  The
- * words of every instruction are counted before anything is written so that
+ * (ALLOCA_ADDR, which the frame layout gave its offset from r1), and the two
+ * reservation loops of the atomics (a load-and-reserve, the new value, a
+ * store-conditional and the branch back, between the numeric labels 1 and 2).
+ * The words of every instruction are counted before anything is written so that
  * the far branches are known.
  */
 
