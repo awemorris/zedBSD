@@ -541,7 +541,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		intel_wifi_a840_subdevices,
 		INTEL_WIFI_DEVICE_A840_SUBDEVICE_COUNT,
 		/* enabled */
-		0U
+		1U
 	},
 	/* The Bz CNVi under another PCI device number. */
 	{
@@ -591,7 +591,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/* The Bz CNVi under another PCI device number. */
 	{
@@ -641,7 +641,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/*
 	 * The Gl card: the discrete BE200 with the Bz register sequences.  It
@@ -698,7 +698,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/*
 	 * The Sc CNVi family: the integrated MAC after Bz, on the Bz register
@@ -755,7 +755,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/* The Sc CNVi under another PCI device number. */
 	{
@@ -805,7 +805,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/* The Sc CNVi under another PCI device number. */
 	{
@@ -855,7 +855,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/* The Sc CNVi under another PCI device number. */
 	{
@@ -905,7 +905,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/* The Sc CNVi under another PCI device number. */
 	{
@@ -955,7 +955,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/* The Sc CNVi under another PCI device number. */
 	{
@@ -1005,7 +1005,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/*
 	 * The Ma CNVi: the Meteor Lake CNVi run as an AX210-family device, on
@@ -1062,7 +1062,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/* The Ma CNVi under another PCI device number. */
 	{
@@ -1112,7 +1112,7 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		NULL,
 		0U,
 		/* enabled */
-		0U
+		1U
 	},
 	/*
 	 * The AX211: the So and SoF silicon with the Garfield Peak radio, on
