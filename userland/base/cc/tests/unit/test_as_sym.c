@@ -332,6 +332,56 @@ test_sym_temporary_to_section_symbol(void)
 	run_free(&result);
 }
 
+/* Checks sym thread-local label keeps its name. */
+static void
+test_sym_tls_label_keeps_name(void)
+{
+	struct run result;
+
+	/* A relocation to a local label of a thread-local section names the label, not the section, with the offset left to the symbol. */
+	run_toy(&result, ".section .tdata,\"awT\",@progbits\na: .long 1\nb: .long 2\n.text\nt.abs32 a\nt.abs32 b\nt.abs32 b+3\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".text")->relocs.count, 3);
+	expect_reloc(&result, ".text", 0, 0, 101, "a", 0);
+	expect_reloc(&result, ".text", 1, 4, 101, "b", 0);
+	expect_reloc(&result, ".text", 2, 8, 101, "b", 3);
+	expect_symbol(&result, "a", ZC_STB_LOCAL, zc_obj_find_section(&result.obj, ".tdata"), 0);
+	expect_symbol(&result, "b", ZC_STB_LOCAL, zc_obj_find_section(&result.obj, ".tdata"), 4);
+	run_free(&result);
+
+	/* The same in a thread-local section without contents. */
+	run_toy(&result, ".section .tbss,\"awT\",@nobits\na: .zero 4\nb: .zero 4\n.text\nt.abs32 a\nt.abs32 b+1\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".text")->relocs.count, 2);
+	expect_reloc(&result, ".text", 0, 0, 101, "a", 0);
+	expect_reloc(&result, ".text", 1, 4, 101, "b", 1);
+	expect_symbol(&result, "b", ZC_STB_LOCAL, zc_obj_find_section(&result.obj, ".tbss"), 4);
+	run_free(&result);
+
+	/* A label of an ordinary section next to them is still named by its section's symbol. */
+	run_toy(&result, ".section .tdata,\"awT\",@progbits\na: .long 1\n.data\n.quad 0\nd: .long 0\n.text\nt.abs32 a\nt.abs32 d+1\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".text")->relocs.count, 2);
+	expect_reloc(&result, ".text", 0, 0, 101, "a", 0);
+	expect_reloc_section(&result, ".text", 1, 4, 101, ".data", 9);
+	run_free(&result);
+
+	/* An assembler label of a thread-local section that a relocation names is written to the table, one nobody names is not. */
+	run_toy(&result, ".section .tdata,\"awT\",@progbits\n.long 0\n.Lt: .long 1\n.Lu: .long 2\n.text\nt.abs32 .Lt+2\n");
+	CHECK_I64(result.status, 0);
+	expect_reloc(&result, ".text", 0, 0, 101, ".Lt", 2);
+	expect_symbol(&result, ".Lt", ZC_STB_LOCAL, zc_obj_find_section(&result.obj, ".tdata"), 4);
+	CHECK(run_symbol(&result, ".Lu") == NULL);
+	run_free(&result);
+
+	/* A global symbol of a thread-local section is named itself, as before. */
+	run_toy(&result, ".section .tdata,\"awT\",@progbits\n.globl g\n.long 0\ng: .long 1\n.text\nt.abs32 g\n");
+	CHECK_I64(result.status, 0);
+	expect_reloc(&result, ".text", 0, 0, 101, "g", 0);
+	expect_symbol(&result, "g", ZC_STB_GLOBAL, zc_obj_find_section(&result.obj, ".tdata"), 4);
+	run_free(&result);
+}
+
 /* Checks sym keep symbol. */
 static void
 test_sym_keep_symbol(void)
@@ -723,6 +773,7 @@ main(void)
 	test_sym_global_same_section_relocates();
 	test_sym_temporary_to_section_symbol();
 	test_sym_keep_symbol();
+	test_sym_tls_label_keeps_name();
 	test_sym_local_fixup_kept_by_target();
 	test_sym_constant_fixup_range();
 	test_sym_numeric_labels();

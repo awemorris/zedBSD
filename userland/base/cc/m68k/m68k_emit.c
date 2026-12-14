@@ -1017,6 +1017,12 @@ m68k_emit_inst(
 		break;
 
 	case M68K_JSR:
+		/* The call that reads the thread pointer names a function no symbol of the module stands for: a memory operand of no symbol and the local-exec kind. */
+		if (inst->op[0].kind == CG_OPD_MEM && inst->op[0].u.mem.symbol == 0 && inst->op[0].u.mem.ref == CG_REF_TLS_LE) {
+			zc_buf_puts(out, "\tjsr\t__m68k_read_tp\n");
+			break;
+		}
+
 		/* The target is a symbol written as an address, or an address register's memory. */
 		m68k_emit_line1(func, module, out, "jsr", NULL, NULL, &inst->op[0]);
 		break;
@@ -1445,9 +1451,13 @@ m68k_emit_symbol(
 	/* The name of the symbol comes first. */
 	cg_emit_symbol_name(module, symbol, out);
 
-	/* Only a direct reference and a call have text: the address the linker gives the symbol. */
-	if (ref != CG_REF_PCREL && ref != CG_REF_CALL)
+	/* Only a direct reference, a call and a local-exec offset have text. */
+	if (ref != CG_REF_PCREL && ref != CG_REF_CALL && ref != CG_REF_TLS_LE)
 		zc_internal_error(__FILE__, __LINE__, "symbol reference kind that has no text");
+
+	/* The offset from the thread pointer has its modifier before the addend: the assembler reads symbol@TLSLE+offset. */
+	if (ref == CG_REF_TLS_LE)
+		zc_buf_puts(out, "@TLSLE");
 
 	/* A nonzero addend follows with its sign. */
 	if (addend > 0) {

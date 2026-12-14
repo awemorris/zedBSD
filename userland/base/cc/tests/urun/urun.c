@@ -16,7 +16,9 @@
  *
  * What it provides: putchar, printf (the conversions d i u x X c s % with the flags - and 0, a width or *,
  * and the length l), exit, abort, malloc (a bump allocator over a static array), free (does nothing),
- * memcpy, memset, strlen and feraiseexcept (which drops the flags: the tree's software floating point calls it).
+ * memcpy, memset, strlen, feraiseexcept (which drops the flags: the tree's software floating point calls it) and
+ * __urun_tls_pointer, the helper of __m68k_read_tp (sys-m68k.s), which builds the block of thread-local storage from
+ * the program's PT_TLS segment.
  * What it does not provide: stdio streams, a buffer that outlives one printf
  * call, errno, the floating-point conversions, a precision, or any other function.  An unknown conversion
  * is written as it stands, without taking an argument.
@@ -42,6 +44,41 @@
 #ifndef URUN_EXIT
 #define URUN_EXIT __urun_exit
 #endif
+
+/*
+ * How the address of the thread-local template is turned into a pointer: the address as it is, unless the including file
+ * says otherwise (the host's unit test has no 32-bit address of its own to give).
+ */
+#ifndef URUN_TLS_SOURCE
+#define URUN_TLS_SOURCE(address) ((const unsigned char *)(unsigned long)(address))
+#endif
+
+/*
+ * The places of the fields of an ELF32 file the thread-local setup reads, in bytes from the start of the ELF header or of
+ * a program header, and the values that matter.  The fields are big endian.
+ *
+ * Values referenced: [GABI] "ELF Header" (e_phoff at 28, e_phentsize at 42, e_phnum at 44 in a 32-bit file) and
+ * "Program Header" (p_type at 0, p_vaddr at 8, p_filesz at 16, p_memsz at 20, p_align at 28; PT_TLS is 7).
+ */
+#define URUN_EHDR_PHOFF 28UL
+#define URUN_EHDR_PHENTSIZE 42UL
+#define URUN_EHDR_PHNUM 44UL
+#define URUN_PHDR_TYPE 0UL
+#define URUN_PHDR_VADDR 8UL
+#define URUN_PHDR_FILESZ 16UL
+#define URUN_PHDR_MEMSZ 20UL
+#define URUN_PHDR_ALIGN 28UL
+#define URUN_PT_TLS 7UL
+
+/*
+ * The distance from the start of the thread-local block up to the m68k thread pointer, and the largest alignment of a
+ * block.
+ *
+ * Values referenced: include/uapi/tls.h and src/libc/m68k-read-tp.c (variant I, 0x7000), ld/ld_tls.c (the linker's
+ * offsets are counted from the same place) and the loader's limit of one page for the alignment of the segment.
+ */
+#define URUN_TLS_BIAS 0x7000UL
+#define URUN_TLS_ALIGN_MAX 4096UL
 
 /* How many bytes the heap of malloc holds. */
 #define URUN_HEAP_SIZE 1048576UL
@@ -93,10 +130,14 @@ static unsigned char urun_heap[URUN_HEAP_SIZE];
 /* How many bytes of urun_heap malloc has handed out; it only grows. */
 static unsigned long urun_heap_used;
 
+/* The thread pointer of the one thread, once the block of thread-local storage is built; a null pointer before that. */
+static unsigned char *urun_tls_thread_pointer;
+
 /* The function that writes bytes to a descriptor, and the one that ends the process, from sys-m68k.s. */
 long URUN_WRITE(int descriptor, const void *buffer, unsigned long count);
 void URUN_EXIT(int status);
 
+static unsigned long urun_read_big_endian(const unsigned char *bytes, unsigned count);
 static void urun_out_flush(struct urun_out *out);
 static void urun_out_char(struct urun_out *out, int character);
 static void urun_out_pad(struct urun_out *out, int character, int count);
@@ -286,6 +327,109 @@ URUN_NAME(strlen)(
 
 	/* Reports how many characters came before it. */
 	return length;
+}
+
+/*
+ * Reads a big endian unsigned number of count bytes (1 to 4).
+ */
+static unsigned long
+urun_read_big_endian(
+	const unsigned char *bytes,
+	unsigned count)
+{
+	unsigned long value;
+	unsigned index;
+
+	/* The most significant byte comes first. */
+	value = 0UL;
+	for (index = 0; index < count; index++)
+		value = (value << 8) | (unsigned long)bytes[index];
+
+	/* Reports the number. */
+	return value;
+}
+
+/*
+ * Builds the block of thread-local storage of the program and returns the thread pointer; a null pointer when the
+ * program has none or its headers are not usable.
+ *
+ * This is what the entry __m68k_read_tp (sys-m68k.s) asks for, with the address of the program's ELF header (the
+ * symbol __ehdr_start the linker defines).  The first call finds the PT_TLS program header, makes a block of the
+ * segment's alignment, copies the initialized part of the template (the .tdata image, at the segment's address) into it
+ * and leaves the rest (.tbss) zero, and returns the thread pointer; later calls return the same pointer.  The linker
+ * counts the offset of a symbol from the thread pointer as its distance from the start of the template less 0x7000, with
+ * the template placed after the padding that keeps its address modulo its alignment, so the thread pointer is 0x7000 above
+ * the aligned start of the block and the template starts that padding after the aligned start.  The block comes from the
+ * heap of malloc, which is never returned to.
+ */
+void *
+URUN_NAME(__urun_tls_pointer)(
+	const unsigned char *header)
+{
+	const unsigned char *program;
+	unsigned long program_offset;
+	unsigned long program_size;
+	unsigned long program_count;
+	unsigned long index;
+	unsigned long address;
+	unsigned long file_size;
+	unsigned long memory_size;
+	unsigned long align;
+	unsigned long padding;
+	unsigned long start;
+	unsigned char *raw;
+	int found;
+
+	/* The block is built once. */
+	if (urun_tls_thread_pointer != (unsigned char *)0)
+		return (void *)urun_tls_thread_pointer;
+
+	/* The headers must be those of an ELF file. */
+	if (header[0] != 0x7fU || header[1] != 'E' || header[2] != 'L' || header[3] != 'F')
+		return (void *)0;
+
+	/* Looks through the program headers for the thread-local segment. */
+	program_offset = urun_read_big_endian(header + URUN_EHDR_PHOFF, 4);
+	program_size = urun_read_big_endian(header + URUN_EHDR_PHENTSIZE, 2);
+	program_count = urun_read_big_endian(header + URUN_EHDR_PHNUM, 2);
+	program = (const unsigned char *)0;
+	found = 0;
+	for (index = 0UL; index < program_count && !found; index++) {
+		program = header + program_offset + index * program_size;
+		if (urun_read_big_endian(program + URUN_PHDR_TYPE, 4) == URUN_PT_TLS)
+			found = 1;
+	}
+
+	/* A program without thread-local storage has no thread pointer to give. */
+	if (!found)
+		return (void *)0;
+
+	/* The segment: where the template is, how much of it is initialized, how big the block is and how it is aligned. */
+	address = urun_read_big_endian(program + URUN_PHDR_VADDR, 4);
+	file_size = urun_read_big_endian(program + URUN_PHDR_FILESZ, 4);
+	memory_size = urun_read_big_endian(program + URUN_PHDR_MEMSZ, 4);
+	align = urun_read_big_endian(program + URUN_PHDR_ALIGN, 4);
+	if (align == 0UL)
+		align = 1UL;
+
+	/* The loader refuses an alignment that is no power of two or over a page, and an image larger than the block. */
+	if (align > URUN_TLS_ALIGN_MAX || (align & (align - 1UL)) != 0UL || file_size > memory_size)
+		return (void *)0;
+
+	/* Gets room for the padding, the template and the rounding of the start up to the alignment. */
+	padding = address & (align - 1UL);
+	raw = (unsigned char *)URUN_NAME(malloc)(padding + memory_size + align);
+	if (raw == (unsigned char *)0)
+		return (void *)0;
+
+	/* The aligned start of the block; the template follows the padding, with the .tdata image copied and the rest zero. */
+	start = ((unsigned long)raw + align - 1UL) & ~(align - 1UL);
+	URUN_NAME(memset)((void *)start, 0, padding + memory_size);
+	URUN_NAME(memcpy)((void *)(start + padding), URUN_TLS_SOURCE(address), file_size);
+
+	/* Succeeded: the thread pointer, 0x7000 above the start of the block. */
+	urun_tls_thread_pointer = (unsigned char *)(start + URUN_TLS_BIAS);
+	return (void *)urun_tls_thread_pointer;
 }
 
 /*

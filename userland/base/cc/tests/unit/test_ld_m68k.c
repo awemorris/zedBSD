@@ -515,12 +515,20 @@ test_refusals(void)
 	link_refused(object, "thread-local symbol `odd_tls'");
 	free_object(object);
 
-	/* A TLS type of the psABI is not handled even against an ordinary symbol, and says which type. */
+	/* The local-exec offset is of a thread-local symbol only: an ordinary symbol is refused, and the message says which type. */
 	object = new_object();
 	text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 8, 0xaa);
 	start = zc_obj_add_symbol(object, "_start", ZC_STB_GLOBAL, ZC_STT_FUNC, text, 0, 4);
 	zc_obj_add_reloc(object, text, 0, ZC_R_68K_TLS_LE32, start, 0);
-	link_refused(object, "relocation type is not handled (type 37)");
+	link_refused(object, "relocation type 37 against the symbol `_start' that is not thread-local");
+	free_object(object);
+
+	/* The other thread-local types of the psABI are not handled even against an ordinary symbol, and say which type. */
+	object = new_object();
+	text = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 8, 0xaa);
+	start = zc_obj_add_symbol(object, "_start", ZC_STB_GLOBAL, ZC_STT_FUNC, text, 0, 4);
+	zc_obj_add_reloc(object, text, 0, ZC_R_68K_TLS_LE16, start, 0);
+	link_refused(object, "relocation type is not handled (type 38)");
 	free_object(object);
 
 	/* A relocation that does nothing is no use of the thread-local symbol it names: the link succeeds. */
@@ -539,6 +547,79 @@ test_refusals(void)
 	CHECK(facts->length > 0x1000U);
 	if (facts->length > 0x1000U)
 		check_word(facts->bytes + facts->text_offset, 0xaaaaaaaaU);
+	free(facts);
+	free_object(object);
+}
+
+/*
+ * The local-exec offset of thread-local symbols (R_68K_TLS_LE32), against include/uapi/tls.h and the m68k TLS ABI.
+ *
+ * The first thread's block starts 0x7000 below the thread pointer, so the value of S + A is the symbol's distance from
+ * the block's start (its place in the thread-local segment, which is aligned here, so no padding) less 0x7000.  The
+ * object has 8 bytes of .tdata and 4 of .tbss, which follows at 8; the values are worked by hand:
+ *   .text
+ *     0  tdata_first + 0   = 0 - 0x7000       = 0xffff9000
+ *     4  tdata_second + 0  = 4 - 0x7000       = 0xffff9004
+ *     8  tdata_second + 4  = 4 + 4 - 0x7000   = 0xffff9008
+ *    12  tbss_first + 0    = 8 - 0x7000       = 0xffff9008
+ *    16  tbss_first + 2    = 8 + 2 - 0x7000   = 0xffff900a
+ *    20  .tdata + 4        = 0 + 4 - 0x7000   = 0xffff9004    (the section's own symbol)
+ *    24  tdata_second - 8  = 4 - 8 - 0x7000   = 0xffff8ffc    (a negative addend)
+ */
+static void
+test_tls_local_exec(void)
+{
+	struct zc_obj *object;
+	struct output_facts *facts;
+	struct zc_obj *objects[1];
+	const unsigned char *text;
+	char message[1024];
+	uint32_t text_section;
+	uint32_t tdata;
+	uint32_t tbss;
+	uint32_t tdata_first;
+	uint32_t tdata_second;
+	uint32_t tbss_first;
+	uint32_t tdata_section;
+	int status;
+
+	/* The object: the code, the two thread-local sections and the symbols the offsets name. */
+	object = new_object();
+	text_section = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, 28, 0xaa);
+	tdata = add_section(object, ".tdata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 4, 8, 0x11);
+	tbss = add_section(object, ".tbss", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 4, 4, 0);
+	zc_obj_add_symbol(object, "_start", ZC_STB_GLOBAL, ZC_STT_FUNC, text_section, 0, 4);
+	tdata_first = zc_obj_add_symbol(object, "tdata_first", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 0, 4);
+	tdata_second = zc_obj_add_symbol(object, "tdata_second", ZC_STB_GLOBAL, ZC_STT_TLS, tdata, 4, 4);
+	tbss_first = zc_obj_add_symbol(object, "tbss_first", ZC_STB_GLOBAL, ZC_STT_TLS, tbss, 0, 4);
+	tdata_section = zc_obj_add_symbol(object, ".tdata", ZC_STB_LOCAL, ZC_STT_SECTION, tdata, 0, 0);
+	zc_obj_add_reloc(object, text_section, 0, ZC_R_68K_TLS_LE32, tdata_first, 0);
+	zc_obj_add_reloc(object, text_section, 4, ZC_R_68K_TLS_LE32, tdata_second, 0);
+	zc_obj_add_reloc(object, text_section, 8, ZC_R_68K_TLS_LE32, tdata_second, 4);
+	zc_obj_add_reloc(object, text_section, 12, ZC_R_68K_TLS_LE32, tbss_first, 0);
+	zc_obj_add_reloc(object, text_section, 16, ZC_R_68K_TLS_LE32, tbss_first, 2);
+	zc_obj_add_reloc(object, text_section, 20, ZC_R_68K_TLS_LE32, tdata_section, 4);
+	zc_obj_add_reloc(object, text_section, 24, ZC_R_68K_TLS_LE32, tdata_second, -8);
+
+	/* The link is clean. */
+	facts = zc_xmalloc(sizeof(*facts));
+	objects[0] = object;
+	status = link_objects(objects, 1, facts, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_STR(message, "");
+	CHECK(facts->length > 0x1000U);
+
+	/* Each field holds its distance from the thread pointer, big endian. */
+	if (status == 0 && facts->length > 0x1000U) {
+		text = facts->bytes + facts->text_offset;
+		check_word(text + 0, 0xffff9000U);
+		check_word(text + 4, 0xffff9004U);
+		check_word(text + 8, 0xffff9008U);
+		check_word(text + 12, 0xffff9008U);
+		check_word(text + 16, 0xffff900aU);
+		check_word(text + 20, 0xffff9004U);
+		check_word(text + 24, 0xffff8ffcU);
+	}
 	free(facts);
 	free_object(object);
 }
@@ -682,6 +763,7 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_sections();
 	test_refusals();
+	test_tls_local_exec();
 	test_crt0();
 
 	/* Prints the summary line the test runner reads. */

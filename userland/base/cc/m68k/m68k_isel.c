@@ -171,6 +171,14 @@ static const cg_reg m68k_call_results[] = {
 };
 
 /*
+ * The registers the call that reads the thread pointer writes as its result: a0, which the thread-local access sequence
+ * reads (the function also leaves the same value in d0, which no sequence uses).
+ */
+static const cg_reg m68k_tls_call_results[] = {
+	M68K_A0, CG_REG_NONE
+};
+
+/*
  * The registers a call that is passed a hidden result pointer reads: a0.
  */
 static const cg_reg m68k_hidden_pointer_use[] = {
@@ -249,6 +257,8 @@ static struct cg_operand m68k_memory_at(const struct cg_operand *memory, int64_t
 static cg_reg m68k_memory_address(struct m68k_isel *isel, const struct cg_operand *memory);
 static struct cg_operand m68k_address(struct m68k_isel *isel, const struct ir_operand *base, int64_t offset, unsigned size);
 static void m68k_lower_global_address(struct m68k_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
+static cg_reg m68k_lower_tls_address(struct m68k_isel *isel, uint32_t symbol, int64_t offset);
+static int m68k_is_tls_call_target(const struct cg_operand *operand);
 static struct cg_operand m68k_call_target(uint32_t symbol);
 static void m68k_copy_inline(struct m68k_isel *isel, const struct cg_operand *dst, const struct cg_operand *src, uint64_t size, unsigned align);
 static void m68k_copy_memory(struct m68k_isel *isel, const struct cg_operand *dst, const struct cg_operand *src, uint64_t size, unsigned align);
@@ -488,6 +498,10 @@ m68k_operand_info(
 		info->clobbers = m68k_call_clobbers;
 		info->implicit_defs = m68k_call_results;
 		info->is_call = 1;
+
+		/* The call that reads the thread pointer leaves it in a0. */
+		if (m68k_is_tls_call_target(&inst->op[0]))
+			info->implicit_defs = m68k_tls_call_results;
 
 		/* A result in memory is passed as an address in a0. */
 		if (inst->operand_count >= 3 && inst->op[2].kind == CG_OPD_IMM && (inst->op[2].u.imm & 1) != 0)
@@ -2358,9 +2372,8 @@ m68k_address(
 			return result;
 		}
 
-		/* A thread-local symbol's address is made by its own sequence, which is not written for this target yet. */
-		base_reg = m68k_new_address(isel);
-		zc_error(isel->diag, NULL, "%s: m68k has no thread-local access yet", isel->out->name);
+		/* A thread-local symbol's address is made by its own sequence; the offset of the operand goes into it. */
+		base_reg = m68k_lower_tls_address(isel, base->u.global.symbol, base->u.global.offset);
 		break;
 
 	case IR_OPD_VREG:
@@ -2415,16 +2428,80 @@ m68k_lower_global_address(
 	int64_t offset)
 {
 	const struct ir_symbol *definition;
+	cg_reg address;
 
-	/* A thread-local symbol is reached through the thread pointer by a sequence this target does not have yet. */
+	/* A thread-local symbol is reached through the thread pointer by a sequence of its own. */
 	definition = ir_symbol_at(isel->module, symbol);
 	if (definition->thread_local) {
-		zc_error(isel->diag, NULL, "%s: m68k has no thread-local access yet", isel->out->name);
+		address = m68k_lower_tls_address(isel, symbol, offset);
+		m68k_emit2(isel, M68K_MOVE, cg_opd_reg(address, 4), cg_opd_reg(result, 4));
 		return;
 	}
 
 	/* Any other symbol's address is an immediate the linker fills. */
 	m68k_emit2(isel, M68K_MOVE, cg_opd_sym(symbol + 1, offset, CG_REF_PCREL), cg_opd_reg(result, 4));
+}
+
+/*
+ * Lowers the address of a thread-local symbol plus an offset into a new address register and returns it.
+ *
+ * The processor has no thread pointer register, so the function __m68k_read_tp (src/libc/m68k-read-tp.c) reports it in
+ * a0: "jsr __m68k_read_tp; movea.l %a0, %aR; adda.l #sym@TLSLE+off, %aR".  The immediate is the offset of the symbol
+ * from the thread pointer, which the linker fills with the R_68K_TLS_LE32 relocation (local-exec: this target links
+ * statically only, so a symbol defined here and one defined elsewhere are reached the same way).  The call destroys the
+ * caller-saved registers like any call.  The function is named by no symbol of the module: the module lists only the
+ * runtime functions of the target, which i386 shares with this one, and adding a symbol would move the numbers (and so
+ * the local labels) of every m68k output.  So, as the i386 general-dynamic call is, the call target is a memory
+ * operand of no symbol, no register and the local-exec kind, which the emitter writes as __m68k_read_tp.  The
+ * assembler's thread-local immediate is written symbol@TLSLE+offset: the modifier comes before the offset.
+ *
+ * Values referenced: the sequence GCC 14.4.0 makes for m68k-elf (jsr __m68k_read_tp, whose result it takes from a0, and
+ * x@TLSLE for the offset); [M68KPRM] ADDA (a long immediate source).
+ */
+static cg_reg
+m68k_lower_tls_address(
+	struct m68k_isel *isel,
+	uint32_t symbol,
+	int64_t offset)
+{
+	struct cg_inst *call;
+	cg_reg address;
+
+	/* Calls the function that reports the thread pointer; the call has no arguments. */
+	call = m68k_append(isel, M68K_JSR, 3);
+	call->op[0] = cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 0, 4);
+	call->op[0].u.mem.ref = CG_REF_TLS_LE;
+	call->op[1] = cg_opd_imm(0, 4);
+	call->op[2] = cg_opd_imm(0, 4);
+	isel->out->has_calls = 1;
+
+	/* Takes the thread pointer from a0 at once, and adds the symbol's offset from it. */
+	address = m68k_new_address(isel);
+	m68k_emit2(isel, M68K_MOVEA, cg_opd_reg(M68K_A0, 4), cg_opd_reg(address, 4));
+	m68k_emit2(isel, M68K_ADD, cg_opd_sym(symbol + 1, offset, CG_REF_TLS_LE), cg_opd_reg(address, 4));
+
+	/* Succeeded: the address register that holds the address. */
+	return address;
+}
+
+/*
+ * Tells whether an operand is the target of the call that reads the thread pointer: a memory operand of no symbol, no
+ * register and the local-exec kind (the emitter writes the name of the function).
+ */
+static int
+m68k_is_tls_call_target(
+	const struct cg_operand *operand)
+{
+	if (operand->kind != CG_OPD_MEM)
+		return 0;
+
+	if (operand->u.mem.symbol != 0 || operand->u.mem.slot >= 0)
+		return 0;
+
+	if (operand->u.mem.ref != CG_REF_TLS_LE)
+		return 0;
+
+	return 1;
 }
 
 /* Returns the call target operand of a symbol: every call is to an absolute address the linker fills. */

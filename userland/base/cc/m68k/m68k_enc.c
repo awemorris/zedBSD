@@ -178,6 +178,10 @@
 #define M68K_RELOC_PC32		ZC_R_68K_PC32
 #define M68K_RELOC_PC16		ZC_R_68K_PC16
 #define M68K_RELOC_PC8		ZC_R_68K_PC8
+#define M68K_RELOC_TLS_LE32	ZC_R_68K_TLS_LE32
+
+/* The relocation modifier of the operand syntax: the offset of a thread-local symbol from the thread pointer, written x@TLSLE. */
+#define M68K_MOD_TLSLE		1U
 
 /* The largest unsigned 32-bit value, as the signed type the range checks use. */
 #define M68K_UINT32_MAX		((int64_t)0xFFFFFFFFU)
@@ -1062,6 +1066,10 @@ m68k_as_apply_fixup(
 		maximum = 127;
 		break;
 
+	case ZC_R_68K_TLS_LE32:
+		/* The linker computes the offset from the thread pointer, so it stays a relocation. */
+		return 1;
+
 	default:
 		zc_error(as_diag(ctx), as_location(ctx), "relocation type %u cannot be resolved by the assembler", (unsigned)fixup->reloc_type);
 		return -1;
@@ -1100,14 +1108,29 @@ m68k_as_apply_fixup(
 }
 
 /*
- * Maps the name written after '@' to a modifier: this target has none.
+ * Maps the name written after '@' to a modifier, 0 when unknown.
+ *
+ * Values referenced: the name of the thread-local local-exec expression of the m68k assembler of GNU binutils
+ * 2.46.1 (x@TLSLE); the same assembler refuses x@TPOFF, so that is no name here either.  The name is compared
+ * without regard to case.
  */
 unsigned
 m68k_as_modifier(
 	const char *name)
 {
-	/* No name is a modifier of this target. */
-	ZC_UNUSED_PARAMETER(name);
+	char folded[M68K_MNEMONIC_SIZE];
+	int status;
+	int different;
+
+	/* Folds the name to lower case; a name too long for the buffer is no modifier. */
+	status = m68k_fold_mnemonic(name, folded, sizeof(folded));
+	if (status != 0)
+		return 0;
+
+	/* The one modifier of this target. */
+	different = strcmp(folded, "tlsle");
+	if (different == 0)
+		return M68K_MOD_TLSLE;
 
 	/* 0 means the name is unknown. */
 	return 0;
@@ -1383,7 +1406,17 @@ m68k_put_immediate(
 {
 	int symbolic;
 
-	/* A relocation modifier has no meaning on this target. */
+	/* The thread-pointer offset of a symbol fills a whole long word; no other modifier has a meaning here. */
+	if (expr->modifier == M68K_MOD_TLSLE) {
+		symbolic = m68k_is_symbolic(expr);
+		if (!symbolic || bytes != 4) {
+			*message = "@TLSLE needs a symbol in a long word immediate";
+			return -1;
+		}
+		m68k_add_fixup(out, out->word_count * 2U, 4, 0, M68K_RELOC_TLS_LE32, expr, 0);
+		m68k_put_long(out, 0);
+		return 0;
+	}
 	if (expr->modifier != 0) {
 		*message = "relocation modifier not allowed";
 		return -1;
