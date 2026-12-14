@@ -181,6 +181,133 @@
 #define XE_DE_PLANE_SURFACE_MASK	0xfffff000U
 
 /*
+ * A pipe's other universal planes: plane n (1 to 5) of a pipe has the
+ * first plane's registers 256 bytes per plane further (planes 1 to 5 of
+ * pipe A at 0x70180, 0x70280, ... 0x70580 for the control): a first-plane
+ * register here (the control to the colour conversion, the watermarks and
+ * the buffer range) plus XE_DE_PLANE_AT() is that register of plane n of
+ * the pipe.  The position, size
+ * and offset words each hold y or the height less one in bits 31:16 and x
+ * or the width less one below (the size counts from 0, the position and
+ * the offset from the pipe's or the surface's origin).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane_regs.h (_PLANE_CTL_1_A,
+ * _PLANE_CTL_2_A and the _PLANE() selection, PLANE_POS_Y_MASK,
+ * PLANE_POS_X_MASK, PLANE_HEIGHT_MASK, PLANE_WIDTH_MASK,
+ * PLANE_OFFSET_Y_MASK, PLANE_OFFSET_X_MASK) and
+ * drivers/gpu/drm/i915/display/intel_display_limits.h (enum plane_id:
+ * the first plane numbered 0 there).
+ */
+#define XE_DE_PLANE_DISTANCE		0x100U
+#define XE_DE_PLANE_AT(pipe, plane)	((pipe) * XE_DE_PLANE_PIPE_STRIDE + ((plane) - 1U) * XE_DE_PLANE_DISTANCE)
+#define XE_DE_PLANE_Y_SHIFT		16U
+#define XE_DE_PLANE_X_MASK		0x0000ffffU
+
+/*
+ * A universal plane's control for an NV12 picture: the pixel format NV12
+ * (1 in bits 27:24, the older field's value, bit 23 clear), and the bit
+ * that makes a plane of 4 or 5 the Y half of a picture whose CbCr half
+ * another plane scans (the CbCr plane names it in its chroma upsampler's
+ * control).  The rest of the control (enable, tiling, rotation) is as for
+ * the first plane above.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane_regs.h
+ * (PLANE_CTL_FORMAT_NV12, PLANE_CTL_FORMAT_MASK_ICL,
+ * PLANE_CTL_YUV420_Y_PLANE) and skl_universal_plane.c
+ * (skl_plane_ctl_format(), icl_link_nv12_planes()).
+ */
+#define XE_DE_PLANE_FORMAT_NV12		0x01000000U
+#define XE_DE_PLANE_Y_HALF		0x00080000U
+
+/*
+ * The colour key of a universal plane: its value, its mask (the per-plane
+ * alpha enable in bit 31) and its maximum (the plane's constant alpha in
+ * bits 31:24).  A plane without a key has 0 in the value and the mask and
+ * an opaque 0xff alpha in the maximum.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane_regs.h
+ * (_PLANE_KEYVAL_1_A, _PLANE_KEYMSK_1_A, _PLANE_KEYMAX_1_A,
+ * PLANE_KEYMSK_ALPHA_ENABLE, PLANE_KEYMAX_ALPHA_MASK) and
+ * skl_universal_plane.c (skl_plane_keyval(), skl_plane_keymsk(),
+ * skl_plane_keymax() for a plane of full alpha and no key).
+ */
+#define XE_DE_PLANE_KEY_VALUE		0x70194U
+#define XE_DE_PLANE_KEY_MASK		0x70198U
+#define XE_DE_PLANE_KEY_MAX		0x701a0U
+#define XE_DE_PLANE_KEY_ALPHA_ENABLE	0x80000000U
+#define XE_DE_PLANE_KEY_OPAQUE		0xff000000U
+
+/*
+ * The chroma upsampler of planes 1 to 3, which widens the CbCr half of an
+ * NV12 picture the plane scans: its enable, the Y half's plane (clear:
+ * plane 4, set: plane 5), and the chroma siting of MPEG-2 (horizontal
+ * phase 0, vertical phase -0.25: the sign in bit 15, a quarter as 1 in
+ * bits 13:12).  0 turns it off.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane_regs.h
+ * (_PLANE_CUS_CTL_1_A, PLANE_CUS_ENABLE, PLANE_CUS_Y_PLANE_MASK,
+ * PLANE_CUS_Y_PLANE_4_RKL, PLANE_CUS_Y_PLANE_5_RKL, PLANE_CUS_HPHASE_0,
+ * PLANE_CUS_VPHASE_SIGN_NEGATIVE, PLANE_CUS_VPHASE_0_25) and
+ * skl_universal_plane.c (skl_plane_check(): the siting of a semi-planar
+ * picture on a plane with the upsampler; icl_link_nv12_planes()).
+ */
+#define XE_DE_PLANE_CHROMA		0x701c8U
+#define XE_DE_CHROMA_ENABLE		0x80000000U
+#define XE_DE_CHROMA_Y_PLANE_5		0x40000000U
+#define XE_DE_CHROMA_VPHASE_NEGATIVE	0x00008000U
+#define XE_DE_CHROMA_VPHASE_QUARTER	0x00001000U
+
+/*
+ * A universal plane's colour control: the YUV range correction off (set
+ * for a full-range picture), the input colour space conversion of planes
+ * 1 to 3 (which an NV12 picture's planes use, its matrix below), the
+ * plane's gamma off, and the alpha blending (bits 5:4: 0 none, 2 the
+ * pixels' alpha premultiplied by the source).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane_regs.h
+ * (_PLANE_COLOR_CTL_1_A, PLANE_COLOR_YUV_RANGE_CORRECTION_DISABLE,
+ * PLANE_COLOR_INPUT_CSC_ENABLE, PLANE_COLOR_PLANE_GAMMA_DISABLE,
+ * PLANE_COLOR_ALPHA_MASK, PLANE_COLOR_ALPHA_DISABLE,
+ * PLANE_COLOR_ALPHA_SW_PREMULTIPLY) and skl_universal_plane.c
+ * (glk_plane_color_ctl(): a YUV picture on a plane of 1 to 3 takes the
+ * input conversion; glk_plane_color_ctl_alpha()).
+ */
+#define XE_DE_PLANE_COLOR		0x701ccU
+#define XE_DE_COLOR_FULL_RANGE		0x10000000U
+#define XE_DE_COLOR_INPUT_CSC		0x00100000U
+#define XE_DE_COLOR_GAMMA_OFF		0x00002000U
+#define XE_DE_COLOR_ALPHA_MASK		0x00000030U
+#define XE_DE_COLOR_ALPHA_NONE		0x00000000U
+#define XE_DE_COLOR_ALPHA_PREMULTIPLIED	0x00000020U
+
+/*
+ * The input colour space conversion of planes 1 to 3: six coefficient
+ * words (4 bytes apart; the even ones hold two coefficients, the first in
+ * bits 31:16 and the second in bits 15:0, the odd ones one in bits
+ * 31:16), then three pre-offset words and three post-offset words, each 4
+ * bytes apart.  A word of a coefficient pair keeps 16 bits each.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane_regs.h
+ * (_PLANE_INPUT_CSC_RY_GY_1_A, _PLANE_INPUT_CSC_PREOFF_HI_1_A,
+ * _PLANE_INPUT_CSC_POSTOFF_HI_1_A) and skl_universal_plane.c
+ * (icl_program_input_csc(): the six words and the ROFF, GOFF and BOFF
+ * fields).
+ */
+#define XE_DE_PLANE_CSC_COEFFICIENT	0x701e0U
+#define XE_DE_PLANE_CSC_COEFFICIENTS	6U
+#define XE_DE_PLANE_CSC_PREOFFSET	0x701f8U
+#define XE_DE_PLANE_CSC_POSTOFFSET	0x70204U
+#define XE_DE_PLANE_CSC_OFFSETS		3U
+#define XE_DE_CSC_HIGH_SHIFT		16U
+#define XE_DE_CSC_FIELD_MASK		0x0000ffffU
+
+/*
  * A pipe's source size (width less one in bits 31:16, height less one
  * below), its transcoder's enable and DDI function control, the frame
  * counter, and the transcoder's horizontal and vertical totals (each the
@@ -303,6 +430,26 @@
 #define XE_DE_SCALER_FILTER_MASK	0x01800000U
 #define XE_DE_SCALER_FILTER_PROGRAMMED	0x00800000U
 #define XE_DE_SCALER_PROGRAM_FACTOR	0x00080000U
+
+/*
+ * A scaler bound to a universal plane rather than the pipe: the binding
+ * field holds the plane's number (1 to 5; 0 is the pipe), with the normal
+ * mode and the medium filter (both 0) on a plane that has a chroma
+ * upsampler.  Each phase word holds the Y phase in bits 31:16 and the
+ * phase of the CbCr or RGB samples in bits 15:0; a phase is u2.13 in bits
+ * 15:1 with the trip bit 0 set for a phase of 0 or more.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (PS_BINDING_PLANE()
+ * with enum plane_id from 0 for the first plane, PS_SCALER_MODE_NORMAL,
+ * PS_FILTER_MEDIUM, PS_Y_PHASE_MASK, PS_UV_RGB_PHASE_MASK, PS_PHASE_MASK,
+ * PS_PHASE_TRIP) and skl_scaler.c (skl_program_plane_scaler(),
+ * skl_scaler_calc_phase()).
+ */
+#define XE_DE_SCALER_BINDING_SHIFT	25U
+#define XE_DE_SCALER_Y_PHASE_SHIFT	16U
+#define XE_DE_SCALER_PHASE_MASK		0x0000fffeU
+#define XE_DE_SCALER_PHASE_TRIP		0x00000001U
 
 /*
  * The first frame buffer compressor's control and its enable.
