@@ -116,4 +116,15 @@ const struct zc_target *zc_target_default(void);
  */
 const struct zc_target *zc_target_for_machine(uint16_t machine);
 
+/*
+ * Returns the widest atomic access, in bytes, that code for the target with
+ * the features does with its own instructions: 0, 4 or 8.  An atomic object
+ * of 1, 2, 4 or 8 bytes no wider than this is lock-free; a wider one is
+ * reached through the sized __atomic_* functions of the C library.
+ *
+ * Values referenced: [SDM2] CMPXCHG, XADD (486) and CMPXCHG8B (586); [PEM32] 8
+ * (lwarx, stwcx.); [PEM64] 8 (ldarx, stdcx.); [M68KPRM] CAS.
+ */
+unsigned zc_target_atomic_inline_max(const struct zc_target *target, unsigned features);
+
 #endif
