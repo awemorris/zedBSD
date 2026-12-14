@@ -220,8 +220,10 @@ drv_mt792x_mcuq_send_wait(
 /*
  * Sends one command without waiting.
  *
- * A command the firmware answers takes an async slot; one it does not
- * answer parks its sequence number for the firmware limit instead.
+ * A command the firmware answers takes an async slot.  One it may answer
+ * but nobody waits for (NONE) parks its sequence number for the firmware
+ * limit.  One it never answers (NEVER) keeps neither: the number is free
+ * again at once, so a run of such commands cannot use up the numbers.
  */
 int
 drv_mt792x_mcuq_send_async(
@@ -258,7 +260,8 @@ drv_mt792x_mcuq_send_async(
 
 	/* A command with an answer needs a slot to remember it in. */
 	slot = NULL;
-	if (command->answer != MT792X_MCU_ANSWER_NONE) {
+	if (command->answer != MT792X_MCU_ANSWER_NONE &&
+	    command->answer != MT792X_MCU_ANSWER_NEVER) {
 		slot = mcuq_async_free(mcuq);
 		if (slot == NULL)
 			return ENOBUFS;
@@ -274,6 +277,10 @@ drv_mt792x_mcuq_send_async(
 	error = mcuq_transmit(controller, command, seq, payload, length);
 	if (error != 0)
 		return error;
+
+	/* A command the firmware never answers leaves nothing to wait for. */
+	if (command->answer == MT792X_MCU_ANSWER_NEVER)
+		return 0;
 
 	/*
 	 * A command nobody waits for may still be acknowledged, so its number
