@@ -18,6 +18,73 @@
 extern "C" {
 #endif
 
+#if defined(__ZEDBSD_CC__)
+
+/*
+ * The zedBSD C compiler does every atomic operation on an object of 1, 2,
+ * 4 or 8 bytes with the processor's atomic instructions, so every standard
+ * integer type and the pointers are always lock-free (C17 7.17.1p2: the
+ * value 2).  Each value stays a #if expression, as 7.17.1 requires.
+ */
+#define __KERN_ATOMIC_BOOL_LOCK_FREE		2
+#define __KERN_ATOMIC_CHAR_LOCK_FREE		2
+#define __KERN_ATOMIC_CHAR16_T_LOCK_FREE	(__SIZEOF_SHORT__ <= 8 ? 2 : 0)
+#define __KERN_ATOMIC_CHAR32_T_LOCK_FREE	(__SIZEOF_INT__ <= 8 ? 2 : 0)
+#define __KERN_ATOMIC_WCHAR_T_LOCK_FREE	(__SIZEOF_WCHAR_T__ <= 8 ? 2 : 0)
+#define __KERN_ATOMIC_SHORT_LOCK_FREE		(__SIZEOF_SHORT__ <= 8 ? 2 : 0)
+#define __KERN_ATOMIC_INT_LOCK_FREE		(__SIZEOF_INT__ <= 8 ? 2 : 0)
+#define __KERN_ATOMIC_LONG_LOCK_FREE		(__SIZEOF_LONG__ <= 8 ? 2 : 0)
+#define __KERN_ATOMIC_LLONG_LOCK_FREE		(__SIZEOF_LONG_LONG__ <= 8 ? 2 : 0)
+#define __KERN_ATOMIC_POINTER_LOCK_FREE	(__SIZEOF_POINTER__ <= 8 ? 2 : 0)
+
+/*
+ * The compiler's atomic builtins take the memory orders as the integers 0
+ * to 5, in the order C17 7.17.3 lists them.
+ */
+#define __KERN_MEMORY_ORDER_RELAXED		0
+#define __KERN_MEMORY_ORDER_CONSUME		1
+#define __KERN_MEMORY_ORDER_ACQUIRE		2
+#define __KERN_MEMORY_ORDER_RELEASE		3
+#define __KERN_MEMORY_ORDER_ACQ_REL		4
+#define __KERN_MEMORY_ORDER_SEQ_CST		5
+
+/*
+ * The compiler's builtins act on an _Atomic-qualified object as well as on
+ * a plain one, and call the C library for an object whose size is not
+ * lock-free.  The weak compare-exchange never fails spuriously, which C17
+ * 7.17.7.4 allows but does not require.
+ */
+#define __kern_atomic_store(object, desired, order) \
+	__zcc_atomic_store((object), (desired), (order))
+
+#define __kern_atomic_load(object, order) \
+	__zcc_atomic_load((object), (order))
+
+#define __kern_atomic_exchange(object, desired, order) \
+	__zcc_atomic_exchange((object), (desired), (order))
+
+#define __kern_atomic_compare_exchange(object, expected, desired, weak, \
+	success, failure) \
+	((weak) \
+	    ? __zcc_atomic_compare_exchange_weak((object), (expected), \
+		  (desired), (success), (failure)) \
+	    : __zcc_atomic_compare_exchange_strong((object), (expected), \
+		  (desired), (success), (failure)))
+
+#define __kern_atomic_is_lock_free(object) \
+	__zcc_atomic_is_lock_free(sizeof(*(object)))
+#define __kern_atomic_thread_fence(order)			__zcc_atomic_thread_fence(order)
+#define __kern_atomic_signal_fence(order)			__zcc_atomic_signal_fence(order)
+#define __kern_atomic_fetch_add(object, operand, order)	__zcc_atomic_fetch_add((object), (operand), (order))
+#define __kern_atomic_fetch_sub(object, operand, order)	__zcc_atomic_fetch_sub((object), (operand), (order))
+#define __kern_atomic_fetch_or(object, operand, order)	__zcc_atomic_fetch_or((object), (operand), (order))
+#define __kern_atomic_fetch_xor(object, operand, order)	__zcc_atomic_fetch_xor((object), (operand), (order))
+#define __kern_atomic_fetch_and(object, operand, order)	__zcc_atomic_fetch_and((object), (operand), (order))
+#define __kern_atomic_flag_test_and_set(object, order)	__zcc_atomic_exchange((object), 1, (order))
+#define __kern_atomic_flag_clear(object, order)		__zcc_atomic_store((object), 0, (order))
+
+#else
+
 /*
  * XXX: Rename these __KERN_* to __LIBC_*
  */
@@ -83,6 +150,8 @@ extern "C" {
 #define __kern_atomic_fetch_and(object, operand, order) 	__c11_atomic_fetch_and((object), (operand), (order))
 #define __kern_atomic_flag_test_and_set(object, order) 	__c11_atomic_exchange((object), 1, (order))
 #define __kern_atomic_flag_clear(object, order)		__c11_atomic_store((object), 0, (order))
+
+#endif
 
 #ifdef __cplusplus
 }
