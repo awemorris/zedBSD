@@ -371,6 +371,19 @@ drv_xe_outputs_publish(
 }
 
 /*
+ * Moves the device's display event sequence on for a change of the
+ * panel's display and tells the GPU framework.
+ *
+ * XXX: nothing is moved or told yet.
+ */
+void
+drv_xe_outputs_panel_changed(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+}
+
+/*
  * Reports how many external outputs the node lists.
  */
 unsigned

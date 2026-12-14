@@ -357,6 +357,53 @@ drv_xe_native_de(
 }
 
 /*
+ * Reports the extent the panel shows the lease holder's frames at.
+ *
+ * XXX: the extent is the firmware's until the panel's switch is written.
+ */
+void
+drv_xe_native_extent(
+	const struct xe_device *device,
+	uint32_t *width,
+	uint32_t *height)
+{
+	/* Without the native display, or after its flips failed, none. */
+	if (device->native == NULL || device->native->failed != 0U) {
+		*width = 0U;
+		*height = 0U;
+		return;
+	}
+
+	/* Succeeded: the plane's extent. */
+	*width = device->native->width;
+	*height = device->native->height;
+}
+
+/*
+ * Holds the first plane of the panel's pipe.
+ *
+ * XXX: no hold yet; the holders are not serialized.
+ */
+void
+drv_xe_native_plane_hold(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+}
+
+/*
+ * Lets the first plane of the panel's pipe go.
+ *
+ * XXX: no hold yet.
+ */
+void
+drv_xe_native_plane_release(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+}
+
+/*
  * Reports the refresh the panel runs at.
  */
 uint32_t
@@ -809,6 +856,93 @@ drv_xe_native_check(
 
 	/* Succeeded: the pipe and plane can be taken over. */
 	return XE_NATIVE_TAKEN;
+}
+
+/*
+ * Decides how the firmware's pipe shows frames of the panel's own extent.
+ *
+ * XXX: the decision is not made yet; the firmware's source is kept.
+ */
+int
+drv_xe_native_panel_plan(
+	const struct xe_native_firmware *firmware,
+	struct xe_native_panel *panel)
+{
+	/* The firmware's source, kept. */
+	panel->decision = XE_PANEL_SAME;
+	panel->width = (firmware->source >> 16) + 1U;
+	panel->height = (firmware->source & 0xffffU) + 1U;
+	panel->source = firmware->source;
+	panel->plane_size = firmware->size;
+	panel->scalers = 0U;
+
+	/* Succeeded: the decision. */
+	return panel->decision;
+}
+
+/*
+ * Computes the first plane's watermark words for a surface of a width.
+ *
+ * XXX: not computed yet; every word is off.
+ */
+int
+drv_xe_native_panel_wm(
+	const struct xe_wm_pipe *pipe,
+	uint32_t width,
+	uint32_t plane_blocks,
+	uint32_t *words)
+{
+	unsigned index;
+
+	UNUSED_PARAMETER(pipe);
+	UNUSED_PARAMETER(width);
+	UNUSED_PARAMETER(plane_blocks);
+
+	/* Every word off. */
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+		words[index] = 0U;
+
+	/* Succeeded: the words are written. */
+	return 0;
+}
+
+/*
+ * Works out the scanlines the panel's switch does not start on.
+ *
+ * XXX: not worked out yet; the window is empty.
+ */
+int
+drv_xe_native_evade_plan(
+	const struct xe_native_firmware *firmware,
+	uint32_t pixel_rate_khz,
+	struct xe_native_evade *evade)
+{
+	UNUSED_PARAMETER(pixel_rate_khz);
+
+	/* The whole frame, no window. */
+	evade->vtotal = (firmware->vertical >> 16) + 1U;
+	evade->min = 1U;
+	evade->max = 0U;
+
+	/* Succeeded: the window is placed. */
+	return 0;
+}
+
+/*
+ * Reports whether the switch may start on the scanline the register holds.
+ *
+ * XXX: not decided yet; every line is clear.
+ */
+int
+drv_xe_native_evade_clear(
+	const struct xe_native_evade *evade,
+	uint32_t scanline)
+{
+	UNUSED_PARAMETER(evade);
+	UNUSED_PARAMETER(scanline);
+
+	/* Succeeded: the line is clear. */
+	return 1;
 }
 
 /*
