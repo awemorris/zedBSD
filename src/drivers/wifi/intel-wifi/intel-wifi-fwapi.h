@@ -202,6 +202,19 @@ struct intel_wifi_fw_api {
  * INTEL_WIFI_PROTOCOL_UNSUPPORTED.  The MLD capability and the TLC offload
  * capability are required in all three.  Under API100 and CORE107 the
  * profile's own probe list is checked instead of the API 89 one.
+ *
+ * Under API89 and API100 the probe entry of the country answer (group 1,
+ * opcode 0xc8) takes command version 1 with notification version 5 or 6,
+ * and mcc_response_layout is that version.  Version 5 is taken only when the
+ * image has the 11ax country-answer capability (capability 89, word 2 bit
+ * 25; every HR image has it), else the image is UNSUPPORTED.  CORE107 keeps
+ * mcc_response_layout 10.
+ *
+ * Value referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/file.h
+ * (IWL_UCODE_TLV_CAPA_MCC_UPDATE_11AX_SUPPORT).  Procedure referenced: Linux
+ * v7.3 drivers/net/wireless/intel/iwlwifi/mvm/nvm.c
+ * (iwl_mvm_update_mcc, which reads an answer below version 8 with the
+ * version-4 layout only when the image has that capability).
  */
 int drv_intel_wifi_fwapi_select(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *api);
 

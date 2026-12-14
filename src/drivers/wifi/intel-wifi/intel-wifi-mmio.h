@@ -42,9 +42,9 @@
  *
  * Ty (0x42) and Ma (0x44) run the AX210 register set; Bz (0x46), Gl (0x47),
  * Sc (0x48), Sc2 (0x49), Sc2F (0x4a) and Bz-W (0x4b) the BZ register set,
- * with a GF, FM (0x112) or WH (0x113) radio.  The loader record of the
- * pinned images is at most 64 KiB; INTEL_WIFI_MMIO_LOADER_IMAGE_SIZE stays
- * the exact length of the AX211's.
+ * with a GF, FM (0x112) or WH (0x113) radio; both sets also take the HR
+ * radios below.  The loader record of the pinned images is at most 64 KiB;
+ * INTEL_WIFI_MMIO_LOADER_IMAGE_SIZE stays the exact length of the AX211's.
  *
  * Values referenced: Linux v7.3
  * drivers/net/wireless/intel/iwlwifi/iwl-config.h (IWL_CFG_MAC_TYPE_TY,
@@ -61,6 +61,21 @@
 #define INTEL_WIFI_MMIO_RF_FM 0x112U
 #define INTEL_WIFI_MMIO_RF_WH 0x113U
 #define INTEL_WIFI_MMIO_LOADER_IMAGE_MAX 65536U
+
+/*
+ * The HR radios, HR2 (0x10a) and HR1 (0x10c), which both register sets take.
+ *
+ * They repeat the values of INTEL_WIFI_DEVICE_RF_HR2 and _HR1 on purpose, as
+ * INTEL_WIFI_MMIO_RF_GF repeats INTEL_WIFI_DEVICE_RF_GF: the MMIO layer does
+ * not include the device table header.  The register sequences depend on the
+ * MAC family only.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/iwl-config.h (IWL_CFG_RF_TYPE_HR2 and
+ * IWL_CFG_RF_TYPE_HR1).
+ */
+#define INTEL_WIFI_MMIO_RF_HR2 0x10aU
+#define INTEL_WIFI_MMIO_RF_HR1 0x10cU
 
 /* The results of the MMIO layer. */
 enum intel_wifi_mmio_result {
@@ -90,10 +105,11 @@ enum intel_wifi_mmio_wait {
  * and are accepted whatever their silicon and radio.
  *
  * register_set is the row's enum intel_wifi_register_set (0, the zero value,
- * is the AX210 set).  The AX210 set takes MAC So, SoF, Ty or Ma with a GF
- * radio, not concurrent-bands, not integrated, upper base 0x300000.  The BZ
- * set takes family BZ or SC, MAC Bz, Bz-W, Gl, Sc, Sc2 or Sc2F, radio GF, FM
- * or WH, not concurrent-bands, upper base 0x300000, integrated or not.  Both
+ * is the AX210 set).  The AX210 set takes MAC So, SoF, Ty or Ma with a GF,
+ * HR1 or HR2 radio, not concurrent-bands, not integrated, upper base
+ * 0x300000.  The BZ set takes family BZ or SC, MAC Bz, Bz-W, Gl, Sc, Sc2 or
+ * Sc2F, radio GF, FM, WH, HR1 or HR2, not concurrent-bands, upper base
+ * 0x300000, integrated or not.  Both
  * sets also take INTEL_WIFI_ANY (0xffff) as the radio of a row that chooses
  * a board variant, until drv_intel_wifi_mmio_bind_radio() stores the
  * variant's radio; the MAC is always exact.  family carries
@@ -288,7 +304,8 @@ drv_intel_wifi_mmio_publish_gen3(
  * rf_type is the variant's radio type.
  * Output: OK with mmio->profile.rf_type = rf_type, when the profile's radio
  * is INTEL_WIFI_ANY and the register set accepts rf_type (see struct
- * intel_wifi_mmio_profile), or when the profile's radio already equals
+ * intel_wifi_mmio_profile: GF, HR1 or HR2 on the AX210 set; GF, FM, WH, HR1
+ * or HR2 on the BZ set), or when the profile's radio already equals
  * rf_type (a second refresh).  On any error the profile is unchanged.
  * Preconditions: none on the power state.  It touches no register and takes
  * no lock; the caller holds the controller's lifecycle lock.  After it the
