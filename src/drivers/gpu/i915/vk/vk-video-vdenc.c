@@ -60,6 +60,87 @@ static void vdenc_emit_vdenc_walker(struct i915_gfx_batch *batch, const struct i
 static void vdenc_emit_tail(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
 
 /*
+ * Works out the 4x down-scaled surface of a picture of width by height.
+ *
+ * The width is a whole number of 16 sample blocks of the quarter-size
+ * picture, the height twice a 32-aligned number of rows (so the chroma
+ * plane that follows at that row is aligned), the pitch is 128-aligned.
+ * Same as Mesa 26.3.1 anv_video_get_enc_ds_layout.
+ */
+void
+drv_i915_video_vdenc_ds_layout(
+	uint32_t width,
+	uint32_t height,
+	struct i915_video_vdenc_ds_layout *ds)
+{
+	uint32_t blocks_w;
+	uint32_t blocks_h;
+	uint32_t rows;
+	uint32_t bytes;
+
+	blocks_w = (width + 63U) / 64U;
+	blocks_h = (height + 63U) / 64U;
+
+	ds->width = blocks_w * 16U;
+
+	rows = ((blocks_h + 1U) >> 1) * 16U;
+	rows = (rows + 31U) & ~31U;
+	ds->height = rows * 2U;
+
+	ds->pitch = (ds->width + 127U) & ~127U;
+
+	/* Luma plus the half-size chroma plane, in whole pages. */
+	bytes = ds->pitch * ds->height * 3U / 2U;
+	ds->bytes = (bytes + 4095U) & ~4095U;
+}
+
+/*
+ * Lays out the scratch binding of an encode session for pictures up to
+ * width by height with the given number of DPB slots.
+ *
+ * Order: streamout, MB status, the VDEnc intra row store (one 64-byte
+ * line per macroblock column, whole pages), the VDEnc statistics, then
+ * one 4x down-scaled surface for each slot.  Each region begins where the
+ * one before it ends.
+ */
+void
+drv_i915_video_vdenc_scratch_layout(
+	uint32_t width,
+	uint32_t height,
+	uint32_t slots,
+	struct i915_video_vdenc_scratch *layout)
+{
+	struct i915_video_vdenc_ds_layout ds;
+	uint32_t width_mbs;
+	uint32_t offset;
+
+	width_mbs = (width + 15U) / 16U;
+	if (slots == 0U)
+		slots = 1U;
+
+	offset = 0U;
+
+	layout->streamout_offset = offset;
+	offset += I915_VIDEO_VDENC_STREAMOUT_BYTES;
+
+	layout->mb_status_offset = offset;
+	offset += I915_VIDEO_VDENC_MB_STATUS_BYTES;
+
+	layout->row_store_offset = offset;
+	layout->row_store_bytes = (width_mbs * 64U + 4095U) & ~4095U;
+	offset += layout->row_store_bytes;
+
+	layout->stats_offset = offset;
+	offset += I915_VIDEO_VDENC_STATS_BYTES;
+
+	drv_i915_video_vdenc_ds_layout(width, height, &ds);
+	layout->ds_offset = offset;
+	layout->ds_slice_bytes = ds.bytes;
+	layout->ds_slots = slots;
+	layout->bytes = offset + slots * ds.bytes;
+}
+
+/*
  * Checks SPS and PPS values against what the Gen12 VDEnc + MFX CQP encoder supports.
  * Returns NULL on acceptance, or a short reason string on refusal.
  */
@@ -592,12 +673,15 @@ vdenc_emit_mfx_surface(
 	uint32_t h = enc->height;
 	uint32_t pitch = enc->pitch;
 	uint32_t chroma_rows = enc->chroma_rows;
+	struct i915_video_vdenc_ds_layout ds;
 
 	if (id == 5U) {
-		w = (enc->width >= 4U) ? (enc->width / 4U) : 1U;
-		h = (enc->height >= 4U) ? (enc->height / 4U) : 1U;
-		pitch = (w + 127U) & ~127U;
-		chroma_rows = (h + 31U) & ~31U;
+		/* The 4x down-scaled reconstruction: Mesa's layout, the chroma plane after the padded luma rows. */
+		drv_i915_video_vdenc_ds_layout(enc->width, enc->height, &ds);
+		w = ds.width;
+		h = ds.height;
+		pitch = ds.pitch;
+		chroma_rows = ds.height;
 	}
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_MFX_SURFACE_STATE,
@@ -812,12 +896,15 @@ vdenc_emit_vdenc_surface(
 	uint32_t h = enc->height;
 	uint32_t pitch = enc->pitch;
 	uint32_t chroma_rows = enc->chroma_rows;
+	struct i915_video_vdenc_ds_layout ds;
 
 	if (opcode == GEN12_VIDEO_VDENC_DS_REF_SURFACE_STATE) {
-		w = (enc->width >= 4U) ? (enc->width / 4U) : 1U;
-		h = (enc->height >= 4U) ? (enc->height / 4U) : 1U;
-		pitch = (w + 127U) & ~127U;
-		chroma_rows = (h + 31U) & ~31U;
+		/* The 4x down-scaled reference: the same layout as the reconstruction above. */
+		drv_i915_video_vdenc_ds_layout(enc->width, enc->height, &ds);
+		w = ds.width;
+		h = ds.height;
+		pitch = ds.pitch;
+		chroma_rows = ds.height;
 	}
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(opcode, dwords));
@@ -866,7 +953,7 @@ vdenc_emit_vdenc_bufs(
 	/* DW25..33 (FwdRef1, FwdRef2, BwdRef0 = 9 dwords): zero. */
 	vdenc_emit_zeros(batch, 9U);
 	/* DW34..36: VdencStatisticsStreamout. */
-	vdenc_emit_buf(batch, enc->streamout_buffer + 12288U, enc->mocs);
+	vdenc_emit_buf(batch, enc->vdenc_stats_buffer, enc->mocs);
 	/* DW37..48 (12 dwords): DsFwdRef04X..VdencLcuPakObjCmdBuffer = 0. */
 	vdenc_emit_zeros(batch, 12U);
 	/* DW49..54 (6 dwords): ScaledReferenceSurface8X/4X = 0 (unused for AVC). */

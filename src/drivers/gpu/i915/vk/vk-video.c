@@ -1479,6 +1479,7 @@ i915_video_session_sizes(
 	uint32_t index,
 	uint64_t *size)
 {
+	struct i915_video_vdenc_scratch scratch;
 	uint64_t bytes;
 
 	/* An H.265 session: the nine line buffers, then a motion vector buffer for each slot and the spare one. */
@@ -1505,6 +1506,13 @@ i915_video_session_sizes(
 		bytes = (uint64_t)video->width_mbs * video->height_mbs * 128U;
 		if (index == video->row_stores + video->max_dpb_slots && bytes < 256U * 1024U)
 			bytes = 256U * 1024U;
+
+		/* An H.264 encode session's spare binding is the encode scratch: it must hold every region of its layout. */
+		if (index == video->row_stores + video->max_dpb_slots && video->codec == I915_VIDEO_CODEC_H264_ENCODE) {
+			drv_i915_video_vdenc_scratch_layout(video->width, video->height, video->max_dpb_slots, &scratch);
+			if (bytes < scratch.bytes)
+				bytes = scratch.bytes;
+		}
 	}
 
 	/* Every binding is whole 4 KiB pages. */
@@ -4651,6 +4659,7 @@ i915_video_encode_run(
 {
 	struct i915_video_parameters *parameters;
 	struct i915_video_vdenc_encode enc;
+	struct i915_video_vdenc_scratch scratch;
 	struct i915_gfx_buffer *dst_buf;
 	struct i915_gfx_view *src_view;
 	struct i915_gfx_image *src_img;
@@ -4739,10 +4748,19 @@ i915_video_encode_run(
 		enc.streamout_buffer = drv_i915_gfx_memory_va(sm,
 		    video->binds[video->row_stores + video->max_dpb_slots].offset);
 	}
-	enc.vdenc_row_store = enc.streamout_buffer + 8192U;
+	/*
+	 * The scratch binding's regions (never overlapping): the layout is
+	 * made for the session's largest picture so that every slot's
+	 * down-scaled surface stays where an earlier encode put it.  The
+	 * reconstruction's own surface is its setup slot's.
+	 */
+	drv_i915_video_vdenc_scratch_layout(video->width, video->height, video->max_dpb_slots, &scratch);
+	enc.vdenc_row_store = enc.streamout_buffer + scratch.row_store_offset;
 	enc.streamin_buffer = 0U;
-	enc.mb_status_buffer = enc.streamout_buffer + 4096U;
-	enc.ds_recon_buffer = enc.streamout_buffer + 16384U;
+	enc.mb_status_buffer = enc.streamout_buffer + scratch.mb_status_offset;
+	enc.vdenc_stats_buffer = enc.streamout_buffer + scratch.stats_offset;
+	enc.ds_recon_buffer = enc.streamout_buffer + scratch.ds_offset +
+	    (uint64_t)command->setup.index * scratch.ds_slice_bytes;
 	enc.bitstream_base = dst_va;
 	enc.bitstream_end = dst_va + command->range;
 	enc.feedback_addr = video->feedback_obj->va;
