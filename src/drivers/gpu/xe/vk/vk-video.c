@@ -39,6 +39,7 @@
 #include "vk-video-h265.h"
 #include "vk-video-hcp.h"
 #include "vk-video-mfx.h"
+#include "vk-video-vdenc.h"
 #include "vk-video-wire.h"
 #include "../session.h"
 
@@ -68,6 +69,20 @@
 /* The alignment and the granule of every binding, and the memory types it may be bound to (type 0, cached). */
 #define XE_VIDEO_ALIGN			4096U
 #define XE_VIDEO_MEMORY_TYPES		1U
+
+/*
+ * The H.264 encode standard syntax flags the device reports
+ * (VkVideoEncodeH264StdFlagBitsKHR): every flag but separate colour
+ * planes (0x1), scaling matrices (0x4) and weighted prediction (0x40),
+ * which drv_xe_video_vdenc_check_sets() refuses.
+ */
+#define XE_VIDEO_ENCODE_STD_FLAGS	0x001fffbaU
+
+/* The bit rate the encode capabilities report as the largest (the constant QP encoder has no bit rate). */
+#define XE_VIDEO_ENCODE_MAX_BITRATE	100000000ULL
+
+/* The bytes of an encoded parameters reply: one SPS and one PPS at most. */
+#define XE_VIDEO_ENCODED_MAX_BYTES	(2U * XE_VIDEO_VDENC_PS_MAX_BYTES)
 
 /* The size of an H.264 session's batch object: one picture's MFX commands at most, in whole pages. */
 #define XE_VIDEO_BATCH_BYTES		32768U
@@ -209,6 +224,10 @@ static int xe_video_capabilities(struct i915_wire_reader *reader, struct i915_wi
 static void xe_video_reply_capabilities(struct i915_wire_writer *reply, const uint32_t *types, uint32_t count, uint32_t codec);
 static int xe_video_format_properties(struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int xe_video_family_properties(struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static int xe_video_quality_level(struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static void xe_video_reply_quality(struct i915_wire_writer *reply, const uint32_t *types, uint32_t count, uint32_t idc);
+static int xe_video_encoded_parameters(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static void xe_video_reply_feedback(struct i915_wire_writer *reply, const uint32_t *types, uint32_t count);
 static int xe_video_session_create(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int xe_video_session_destroy(struct xe_vk_session *session, struct i915_wire_reader *reader);
 static int xe_video_requirements(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -294,11 +313,14 @@ drv_xe_video_dispatch(
 	case GPU_OP_DESTROY_VIDEO_SESSION_PARAMETERS:
 		error = xe_video_parameters_destroy(session, reader);
 		break;
+	case GPU_OP_GET_PHYSICAL_DEVICE_VIDEO_ENCODE_QUALITY_LEVEL_PROPERTIES:
+		error = xe_video_quality_level(reader, reply);
+		break;
+	case GPU_OP_GET_ENCODED_VIDEO_SESSION_PARAMETERS:
+		error = xe_video_encoded_parameters(session, reader, reply);
+		break;
 	default:
-		/*
-		 * The two encode queries are refused for good (the device offers
-		 * no encode), and a recording opcode is the command buffer part's.
-		 */
+		/* A recording opcode is the command buffer part's. */
 		reader->error = 1;
 		error = ENOTSUP;
 		break;
@@ -540,6 +562,7 @@ xe_video_capabilities(
 	uint32_t codec;
 	uint64_t present;
 	int32_t result;
+	int known;
 
 	/* Skips the physical device and reads the profile, which decides the result. */
 	(void)drv_i915_wire_read_u64(reader);
@@ -571,11 +594,21 @@ xe_video_capabilities(
 		return EINVAL;
 	}
 
-	/* Every record chained to it must be one the decoder answers; an encode record is not. */
+	/*
+	 * Every record chained to it must be one the codec's profile answers:
+	 * a decode profile the decode records and an encode profile the encode
+	 * records, never the other kind.
+	 */
 	for (index = 1U; index < count; index++) {
-		if (types[index] != XE_VIDEO_TYPE_DECODE_CAPABILITIES &&
-		    types[index] != XE_VIDEO_TYPE_H264_CAPABILITIES &&
-		    types[index] != XE_VIDEO_TYPE_H265_CAPABILITIES) {
+		if (codec == XE_VIDEO_CODEC_H264_ENCODE) {
+			known = types[index] == XE_VIDEO_TYPE_ENCODE_CAPABILITIES ||
+				types[index] == XE_VIDEO_TYPE_H264_ENCODE_CAPABILITIES;
+		} else {
+			known = types[index] == XE_VIDEO_TYPE_DECODE_CAPABILITIES ||
+				types[index] == XE_VIDEO_TYPE_H264_CAPABILITIES ||
+				types[index] == XE_VIDEO_TYPE_H265_CAPABILITIES;
+		}
+		if (!known) {
 			reader->error = 1;
 			return EINVAL;
 		}
@@ -639,6 +672,8 @@ xe_video_reply_capabilities(
 		kern_memset(name, 0, sizeof(name));
 		if (codec == XE_VIDEO_CODEC_H265) {
 			kern_memcpy(name, XE_VIDEO_H265_STD_NAME, sizeof(XE_VIDEO_H265_STD_NAME));
+		} else if (codec == XE_VIDEO_CODEC_H264_ENCODE) {
+			kern_memcpy(name, XE_VIDEO_ENCODE_STD_NAME, sizeof(XE_VIDEO_ENCODE_STD_NAME));
 		} else {
 			kern_memcpy(name, XE_VIDEO_STD_NAME, sizeof(XE_VIDEO_STD_NAME));
 		}
@@ -646,6 +681,8 @@ xe_video_reply_capabilities(
 		drv_i915_wire_reply_bytes(reply, name, sizeof(name));
 		if (codec == XE_VIDEO_CODEC_H265) {
 			drv_i915_wire_reply_u32(reply, XE_VIDEO_H265_STD_VERSION);
+		} else if (codec == XE_VIDEO_CODEC_H264_ENCODE) {
+			drv_i915_wire_reply_u32(reply, XE_VIDEO_ENCODE_STD_VERSION);
 		} else {
 			drv_i915_wire_reply_u32(reply, XE_VIDEO_STD_VERSION);
 		}
@@ -663,6 +700,41 @@ xe_video_reply_capabilities(
 	case XE_VIDEO_TYPE_H265_CAPABILITIES:
 		/* Level 5.1. */
 		drv_i915_wire_reply_u32(reply, XE_VIDEO_H265_LEVEL_5_1);
+		break;
+	case XE_VIDEO_TYPE_ENCODE_CAPABILITIES:
+		/*
+		 * No flags, constant QP as the one rate control mode, one layer, a
+		 * bit rate no encode reaches, the quality levels, whole macroblocks
+		 * of input and the offset and bytes written as the feedback.
+		 */
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_ENCODE_RATE_DISABLED);
+		drv_i915_wire_reply_u32(reply, 1U);
+		drv_i915_wire_reply_u64(reply, XE_VIDEO_ENCODE_MAX_BITRATE);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_ENCODE_QUALITY_LEVELS);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_MB);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_MB);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_FEEDBACK_OFFSET | XE_VIDEO_FEEDBACK_BYTES);
+		break;
+	case XE_VIDEO_TYPE_H264_ENCODE_CAPABILITIES:
+		/*
+		 * No flags, level 5.1, one slice, one P picture L0 reference and no
+		 * B or L1 reference, one temporal layer, QP 0 to 51, no GOP
+		 * remaining frames, and the syntax the encoder writes.
+		 */
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_LEVEL_5_1);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_ENCODE_MAX_SLICES);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_ENCODE_MAX_L0);
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, 1U);
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, 51U);
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_ENCODE_STD_FLAGS);
 		break;
 	default:
 		/* The shape was checked, so no other record gets here; none is answered. */
@@ -686,6 +758,7 @@ xe_video_format_properties(
 	uint32_t type;
 	uint32_t usage;
 	uint32_t video_usage;
+	uint32_t decode_ops;
 	int32_t result;
 
 	/* Reads the format info: its type, its chain (the profile list) and the usage. */
@@ -706,10 +779,19 @@ xe_video_format_properties(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* The profiles must all be ones the codec takes; the usages are decode, readback and sampling. */
+	/*
+	 * The profiles must all be ones the codec takes.  The usages are readback
+	 * and sampling for every list, the decode usages when every profile
+	 * decodes and the encode usages when every profile encodes (a list that
+	 * mixes them takes neither).
+	 */
 	result = 0;
-	video_usage = XE_VIDEO_USAGE_DECODE_DST | XE_VIDEO_USAGE_DECODE_DPB |
-		      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	video_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+	decode_ops = XE_VIDEO_OP_DECODE_H264 | XE_VIDEO_OP_DECODE_H265;
+	if (chain.profile_ops != 0U && (chain.profile_ops & ~decode_ops) == 0U)
+		video_usage |= XE_VIDEO_USAGE_DECODE_DST | XE_VIDEO_USAGE_DECODE_DPB;
+	else if (chain.profile_ops == XE_VIDEO_OP_ENCODE_H264)
+		video_usage |= XE_VIDEO_USAGE_ENCODE_SRC | XE_VIDEO_USAGE_ENCODE_DPB;
 	if (!chain.has_profile_list || chain.profile_count == 0U) {
 		result = XE_VIDEO_ERROR_OPERATION;
 	} else if (!chain.profiles_supported) {
@@ -726,7 +808,7 @@ xe_video_format_properties(
 
 	/*
 	 * Replies the one format: NV12, identity swizzle, planes viewable in
-	 * their own formats, 2D, optimal (Tile4), decode output, reference,
+	 * their own formats, 2D, optimal (Tile4), the list's video usages,
 	 * readback and sampling.
 	 */
 	drv_i915_wire_reply_u32(reply, 0U);
@@ -751,7 +833,8 @@ xe_video_format_properties(
 
 /*
  * The codec operations of each queue family: [physical][count] ->
- * [present][count]{operations}.  Family 1 decodes H.264 and H.265.
+ * [present][count]{operations}.  Family 1 decodes H.264 and H.265 and
+ * encodes H.264.
  */
 static int
 xe_video_family_properties(
@@ -767,19 +850,317 @@ xe_video_family_properties(
 	if (reader->error != 0 || count != 2U)
 		return EINVAL;
 
-	/* Replies one word for each family: none for graphics, H.264 and H.265 decode for the video family. */
+	/* Replies one word for each family: none for graphics, H.264 and H.265 decode and H.264 encode for the video family. */
 	drv_i915_wire_reply_u64(reply, 1U);
 	drv_i915_wire_reply_u32(reply, count);
 	for (index = 0U; index < count; index++) {
-		/* Only the video family decodes. */
+		/* Only the video family decodes and encodes. */
 		if (index == 1U)
-			drv_i915_wire_reply_u32(reply, XE_VIDEO_OP_DECODE_H264 | XE_VIDEO_OP_DECODE_H265);
+			drv_i915_wire_reply_u32(reply, XE_VIDEO_OP_DECODE_H264 | XE_VIDEO_OP_DECODE_H265 | XE_VIDEO_OP_ENCODE_H264);
 		else
 			drv_i915_wire_reply_u32(reply, 0U);
 	}
 
 	/* Succeeded: the families' codec operations are reported. */
 	return 0;
+}
+
+/*
+ * vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR: [physical]
+ * [present]{quality level info: type, chain, [present]{profile}, level}
+ * [present][shape: type, link...] -> [result][present]{properties, chain
+ * nested in the shape's order}.
+ *
+ * Procedure referenced: Vulkan 1.3 specification,
+ * VkVideoEncodeQualityLevelPropertiesKHR and
+ * VkVideoEncodeH264QualityLevelPropertiesKHR.
+ */
+static int
+xe_video_quality_level(
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	struct xe_video_chain chain;
+	uint32_t types[XE_VIDEO_MAX_CHAIN];
+	uint32_t count;
+	uint32_t index;
+	uint32_t idc;
+	uint32_t codec;
+	uint32_t type;
+	uint32_t level;
+	uint64_t present;
+	int32_t result;
+	int known;
+
+	/* Skips the physical device and reads the info: its type, its chain, the profile and the level. */
+	(void)drv_i915_wire_read_u64(reader);
+	present = drv_i915_wire_read_u64(reader);
+	result = XE_VIDEO_ERROR_OPERATION;
+	codec = XE_VIDEO_CODEC_H264;
+	idc = 0U;
+	level = 0U;
+	if (present != 1U) {
+		reader->error = 1;
+	} else {
+		type = drv_i915_wire_read_u32(reader);
+		if (type != XE_VIDEO_TYPE_ENCODE_QUALITY_INFO)
+			reader->error = 1;
+		kern_memset(&chain, 0, sizeof(chain));
+		drv_xe_video_read_chain(reader, &chain, 0U);
+		drv_xe_video_chain_free(&chain);
+		present = drv_i915_wire_read_u64(reader);
+		if (present != 0U)
+			result = drv_xe_video_read_profile(reader, &idc, &codec);
+		level = drv_i915_wire_read_u32(reader);
+	}
+
+	/* Reads the shape of the output: the properties record and what is chained to it. */
+	count = 0U;
+	present = drv_i915_wire_read_u64(reader);
+	while (present != 0U && reader->error == 0) {
+		/* Keeps each type, the first being the properties record's own. */
+		if (count >= XE_VIDEO_MAX_CHAIN) {
+			reader->error = 1;
+			break;
+		}
+		types[count] = drv_i915_wire_read_u32(reader);
+		count++;
+		present = drv_i915_wire_read_u64(reader);
+	}
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* The output must be a quality level properties record with the H.264 one, if any, chained to it. */
+	if (count == 0U || types[0] != XE_VIDEO_TYPE_ENCODE_QUALITY_PROPS) {
+		reader->error = 1;
+		return EINVAL;
+	}
+	for (index = 1U; index < count; index++) {
+		known = types[index] == XE_VIDEO_TYPE_H264_ENCODE_QUALITY_PROPS;
+		if (!known) {
+			reader->error = 1;
+			return EINVAL;
+		}
+	}
+
+	/* A profile that is not an H.264 encode profile the device takes replies its reason only. */
+	if (result == 0 && codec != XE_VIDEO_CODEC_H264_ENCODE)
+		result = XE_VIDEO_ERROR_OPERATION;
+	if (result == 0 && level >= XE_VIDEO_ENCODE_QUALITY_LEVELS)
+		result = XE_VIDEO_ERROR_OPERATION;
+	if (result != 0) {
+		drv_i915_wire_reply_u32(reply, (uint32_t)result);
+		return 0;
+	}
+
+	/* Replies the result and the records in the shape's order. */
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u64(reply, 1U);
+	xe_video_reply_quality(reply, types, count, idc);
+
+	/* Succeeded: the quality level's properties are reported. */
+	return 0;
+}
+
+/* Replies one output record of the quality level's shape and, nested before its fields, the rest. */
+static void
+xe_video_reply_quality(
+	struct i915_wire_writer *reply,
+	const uint32_t *types,
+	uint32_t count,
+	uint32_t idc)
+{
+	/* The record's type, then the link to the rest of the shape. */
+	drv_i915_wire_reply_u32(reply, types[0]);
+	if (count > 1U) {
+		drv_i915_wire_reply_u64(reply, 1U);
+		xe_video_reply_quality(reply, types + 1, count - 1U, idc);
+	} else {
+		drv_i915_wire_reply_u64(reply, 0U);
+	}
+
+	/* The record's fields. */
+	switch (types[0]) {
+	case XE_VIDEO_TYPE_ENCODE_QUALITY_PROPS:
+		/* Constant QP, one layer. */
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_ENCODE_RATE_DISABLED);
+		drv_i915_wire_reply_u32(reply, 1U);
+		break;
+	case XE_VIDEO_TYPE_H264_ENCODE_QUALITY_PROPS:
+		/*
+		 * No flags, a 60 frame GOP and IDR period, no B frames, one temporal
+		 * layer, constant QPs of 24, 26 and 28, one L0 and no L1 reference,
+		 * and CABAC for the profiles that have it (Main and High).
+		 */
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, 60U);
+		drv_i915_wire_reply_u32(reply, 60U);
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, 1U);
+		drv_i915_wire_reply_u32(reply, 24U);
+		drv_i915_wire_reply_u32(reply, 26U);
+		drv_i915_wire_reply_u32(reply, 28U);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_ENCODE_MAX_L0);
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, idc != XE_VIDEO_PROFILE_BASELINE ? 1U : 0U);
+		break;
+	default:
+		/* The shape was checked, so no other record gets here; none is answered. */
+		reply->error = 1;
+		break;
+	}
+}
+
+/*
+ * vkGetEncodedVideoSessionParametersKHR: [device][present]{get info: type,
+ * chain (the H.264 get record), parameters}[present][shape: type, link...]
+ * [capacity][has buffer] -> [result][present]{feedback records}[size]
+ * [bytes].
+ *
+ * The bytes are the Annex-B SPS then PPS asked for.  The size and the bytes
+ * are what fits the buffer (all of them when none is given).
+ *
+ * Procedure referenced: Vulkan 1.3 specification,
+ * vkGetEncodedVideoSessionParametersKHR.
+ */
+static int
+xe_video_encoded_parameters(
+	struct xe_vk_session *session,
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	struct xe_video_parameters *parameters;
+	struct xe_video_chain chain;
+	uint8_t bytes[XE_VIDEO_ENCODED_MAX_BYTES];
+	uint32_t types[XE_VIDEO_MAX_CHAIN];
+	uint32_t count;
+	uint32_t index;
+	uint32_t has_buffer;
+	uint32_t type;
+	uint64_t present;
+	uint64_t identity;
+	uint64_t capacity;
+	size_t total;
+	size_t part;
+	size_t emit;
+	int known;
+
+	/* Skips the device and reads the get info: its type, its chain and the parameters object. */
+	kern_memset(&chain, 0, sizeof(chain));
+	(void)drv_i915_wire_read_u64(reader);
+	present = drv_i915_wire_read_u64(reader);
+	type = drv_i915_wire_read_u32(reader);
+	if (present != 1U || type != XE_VIDEO_TYPE_ENCODE_PARAMETERS_GET)
+		reader->error = 1;
+	drv_xe_video_read_chain(reader, &chain, 0U);
+	identity = drv_i915_wire_read_u64(reader);
+
+	/* Reads the shape of the feedback, if the caller asked for one: its first record and what is chained to it. */
+	count = 0U;
+	present = drv_i915_wire_read_u64(reader);
+	while (present != 0U && reader->error == 0) {
+		/* Keeps each type, the first being the feedback record's own. */
+		if (count >= XE_VIDEO_MAX_CHAIN) {
+			reader->error = 1;
+			break;
+		}
+		types[count] = drv_i915_wire_read_u32(reader);
+		count++;
+		present = drv_i915_wire_read_u64(reader);
+	}
+	capacity = drv_i915_wire_read_u64(reader);
+	has_buffer = drv_i915_wire_read_u32(reader);
+	drv_xe_video_chain_free(&chain);
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* A feedback shape is the feedback record with the H.264 one, if any, chained to it. */
+	if (count != 0U && types[0] != XE_VIDEO_TYPE_ENCODE_PARAMETERS_FB) {
+		reader->error = 1;
+		return EINVAL;
+	}
+	for (index = 1U; index < count; index++) {
+		known = types[index] == XE_VIDEO_TYPE_H264_ENCODE_PARAMETERS_FB;
+		if (!known) {
+			reader->error = 1;
+			return EINVAL;
+		}
+	}
+
+	/* An unknown object, one of another codec and a call without the H.264 get record are refused. */
+	parameters = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, identity);
+	if (parameters == NULL || parameters->codec != XE_VIDEO_CODEC_H264_ENCODE || !chain.has_h264_encode_get) {
+		drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_INITIALIZATION_FAILED);
+		return 0;
+	}
+
+	/* The SPS then the PPS asked for; a set the object does not hold, or one the packer refuses, adds nothing. */
+	total = 0U;
+	if (chain.write_std_sps != 0U && chain.get_sps_id < XE_VIDEO_SPS_IDS &&
+	    parameters->sps[chain.get_sps_id] != NULL) {
+		part = 0U;
+		if (drv_xe_video_vdenc_pack_sps(parameters->sps[chain.get_sps_id], bytes, sizeof(bytes), &part) == 0)
+			total += part;
+	}
+	if (chain.write_std_pps != 0U && chain.get_pps_id < XE_VIDEO_PPS_IDS &&
+	    parameters->pps[chain.get_pps_id] != NULL) {
+		part = 0U;
+		if (drv_xe_video_vdenc_pack_pps(parameters->pps[chain.get_pps_id], bytes + total, sizeof(bytes) - total, &part) == 0)
+			total += part;
+	}
+
+	/* What the caller's buffer holds: all of it, or what fits. */
+	emit = total;
+	if (has_buffer != 0U && capacity < total)
+		emit = (size_t)capacity;
+
+	/* Replies the result, the feedback (the encoder overrides nothing), the size and the bytes. */
+	if (has_buffer != 0U && capacity < total)
+		drv_i915_wire_reply_u32(reply, (uint32_t)VK_INCOMPLETE);
+	else
+		drv_i915_wire_reply_u32(reply, 0U);
+	if (count != 0U) {
+		drv_i915_wire_reply_u64(reply, 1U);
+		xe_video_reply_feedback(reply, types, count);
+	}
+	drv_i915_wire_reply_u64(reply, (uint64_t)emit);
+	if (has_buffer != 0U && emit != 0U)
+		drv_i915_wire_reply_bytes(reply, bytes, emit);
+
+	/* Succeeded: the encoded parameters are reported. */
+	return 0;
+}
+
+/* Replies one record of the feedback's shape and, nested before its fields, the rest. */
+static void
+xe_video_reply_feedback(
+	struct i915_wire_writer *reply,
+	const uint32_t *types,
+	uint32_t count)
+{
+	/* The record's type, then the link to the rest of the shape. */
+	drv_i915_wire_reply_u32(reply, types[0]);
+	if (count > 1U) {
+		drv_i915_wire_reply_u64(reply, 1U);
+		xe_video_reply_feedback(reply, types + 1, count - 1U);
+	} else {
+		drv_i915_wire_reply_u64(reply, 0U);
+	}
+
+	/* The record's fields: no overrides. */
+	switch (types[0]) {
+	case XE_VIDEO_TYPE_ENCODE_PARAMETERS_FB:
+		drv_i915_wire_reply_u32(reply, 0U);
+		break;
+	case XE_VIDEO_TYPE_H264_ENCODE_PARAMETERS_FB:
+		drv_i915_wire_reply_u32(reply, 0U);
+		drv_i915_wire_reply_u32(reply, 0U);
+		break;
+	default:
+		/* The shape was checked, so no other record gets here; none is answered. */
+		reply->error = 1;
+		break;
+	}
 }
 
 /*
@@ -816,6 +1197,7 @@ xe_video_session_create(
 	int32_t profile;
 	int32_t result;
 	int different;
+	int none;
 	int error;
 
 	/* Reads the create info: [type][chain][family][flags]. */
@@ -860,12 +1242,20 @@ xe_video_session_create(
 	if (codec == XE_VIDEO_CODEC_H265) {
 		different = kern_strcmp(name, XE_VIDEO_H265_STD_NAME);
 		newest = XE_VIDEO_H265_STD_VERSION;
+	} else if (codec == XE_VIDEO_CODEC_H264_ENCODE) {
+		different = kern_strcmp(name, XE_VIDEO_ENCODE_STD_NAME);
+		newest = XE_VIDEO_ENCODE_STD_VERSION;
 	} else {
 		different = kern_strcmp(name, XE_VIDEO_STD_NAME);
 		newest = XE_VIDEO_STD_VERSION;
 	}
 
-	/* Checks the session against what the codec takes; the first reason is the result. */
+	/*
+	 * Checks the session against what the codec takes; the first reason is
+	 * the result.  An encode session without a DPB slot may name no
+	 * reference picture format.
+	 */
+	none = codec == XE_VIDEO_CODEC_H264_ENCODE && slots == 0U && reference_format == 0U;
 	result = profile;
 	if (result != 0) {
 		/* The profile's own reason. */
@@ -874,11 +1264,18 @@ xe_video_session_create(
 	} else if (flags != 0U) {
 		/* Protected content and inline queries are not offered. */
 		result = VK_ERROR_FEATURE_NOT_PRESENT;
-	} else if (picture_format != XE_VIDEO_FORMAT_NV12 || reference_format != XE_VIDEO_FORMAT_NV12) {
+	} else if (picture_format != XE_VIDEO_FORMAT_NV12 || (reference_format != XE_VIDEO_FORMAT_NV12 && !none)) {
 		result = XE_VIDEO_ERROR_FORMAT;
 	} else if (width == 0U || height == 0U || width > XE_VIDEO_MAX_EXTENT || height > XE_VIDEO_MAX_EXTENT) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
 	} else if (slots > XE_VIDEO_MAX_DPB_SLOTS || references > XE_VIDEO_MAX_REFERENCES) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (codec == XE_VIDEO_CODEC_H264_ENCODE && references > XE_VIDEO_ENCODE_MAX_L0) {
+		/* The encoder predicts from one reference picture. */
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (codec == XE_VIDEO_CODEC_H264_ENCODE && chain.has_h264_encode_session &&
+		   chain.encode_use_max_level != 0U && chain.encode_max_level > XE_VIDEO_LEVEL_5_1) {
+		/* A level bound past the device's. */
 		result = VK_ERROR_INITIALIZATION_FAILED;
 	} else if (different != 0 || version > newest) {
 		result = XE_VIDEO_ERROR_STD_VERSION;
@@ -1027,7 +1424,9 @@ xe_video_requirements(
  * largest picture for each slot and for a picture without one, each
  * rounded up to 4 KiB.  An H.265 session's: the decoder's nine line
  * buffers, then a motion vector buffer for each slot and the spare one
- * (vk-video-hcp.c), each rounded up to 4 KiB.
+ * (vk-video-hcp.c), each rounded up to 4 KiB.  An H.264 encode session's
+ * are the H.264 decode session's, but the spare one is the encoder's
+ * scratch (drv_xe_video_vdenc_scratch_layout()).
  */
 static void
 xe_video_session_sizes(
@@ -1035,6 +1434,7 @@ xe_video_session_sizes(
 	uint32_t index,
 	uint64_t *size)
 {
+	struct xe_video_vdenc_scratch layout;
 	uint64_t bytes;
 
 	/*
@@ -1048,6 +1448,10 @@ xe_video_session_sizes(
 			bytes = drv_xe_video_hcp_line_bytes(index, video->width, video->height);
 		else
 			bytes = drv_xe_video_hcp_motion_bytes(video->width, video->height);
+	} else if (video->codec == XE_VIDEO_CODEC_H264_ENCODE && index + 1U == video->bind_count) {
+		/* An encode session's spare binding is its scratch: the encoder's buffers and a down-scaled picture for each slot. */
+		drv_xe_video_vdenc_scratch_layout(video->width, video->height, video->max_dpb_slots, &layout);
+		bytes = layout.bytes;
 	} else if (index == 0U) {
 		/* The intra row store. */
 		bytes = (uint64_t)video->width_mbs * 64U;
@@ -1215,7 +1619,11 @@ xe_video_parameters_create(
 		return EINVAL;
 	}
 
-	/* The session must exist and its codec's create record be given; a template must be of the same session. */
+	/*
+	 * The session must exist and its codec's create record be given (an encode
+	 * object's quality level, if named, one the device offers); a template must
+	 * be of the same session.
+	 */
 	result = 0;
 	source = NULL;
 	if (template_identity != 0U)
@@ -1226,6 +1634,12 @@ xe_video_parameters_create(
 	} else if (video->codec == XE_VIDEO_CODEC_H264 && !chain.has_h264_create) {
 		result = VK_ERROR_INITIALIZATION_FAILED;
 	} else if (video->codec == XE_VIDEO_CODEC_H265 && !chain.has_h265_create) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (video->codec == XE_VIDEO_CODEC_H264_ENCODE && !chain.has_h264_encode_create) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (video->codec == XE_VIDEO_CODEC_H264_ENCODE && chain.has_quality_level &&
+		   chain.quality_level >= XE_VIDEO_ENCODE_QUALITY_LEVELS) {
+		/* An encode object's quality level is one the device offers. */
 		result = VK_ERROR_INITIALIZATION_FAILED;
 	} else if (template_identity != 0U && (source == NULL || source->session != session_identity)) {
 		result = VK_ERROR_INITIALIZATION_FAILED;

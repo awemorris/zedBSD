@@ -6,7 +6,8 @@
  */
 
 /*
- * Occlusion, timestamp and result status query pools (see vk-query.h).
+ * Occlusion, timestamp, result status and encode feedback query pools (see
+ * vk-query.h).
  *
  * A pool is a session object of its queries' counters: query q has the
  * pixel pipe's depth count at its begin at byte 16 q and at its end at
@@ -23,7 +24,14 @@
  * wrote without a flush.  A result status pool of a device with video
  * decode has the same layout: the status of a query is written on the CPU
  * as the end's word (the begin's stays zero), then the availability, and a
- * reset clears both on the CPU.  XXX: pipeline statistics pools are refused.
+ * reset clears both on the CPU.  An encode feedback pool of such a device
+ * holds, for each query, four words: the bitstream offset, the bytes
+ * written, whether the encoder overrode a parameter and the availability,
+ * all written on the CPU when the encode has run; a reset clears them on
+ * the CPU.  Its results are the words of the feedback its create asked for,
+ * in the order of the flag bits, then the availability and the result
+ * status when the call asks for them.  XXX: pipeline statistics pools are
+ * refused.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_query.c
  * (emit_ps_depth_count(), emit_query_pc_availability(), the timestamp
@@ -39,6 +47,7 @@
 #include "vk-internal.h"
 #include "vk-object.h"
 #include "vk-session.h"
+#include "vk-video-wire.h"
 #include "../session.h"
 
 #include <kern/kcrt.h>
@@ -54,10 +63,25 @@
 #define XE_VK_QUERY_TYPE_TIMESTAMP	2U
 #define XE_VK_QUERY_TYPE_RESULT_STATUS	1000023000U
 
-/* The result flags vkGetQueryPoolResults and vkCmdCopyQueryPoolResults take: 64-bit words, with availability, partial. */
+/* VK_QUERY_TYPE_VIDEO_ENCODE_FEEDBACK_KHR. */
+#define XE_VK_QUERY_TYPE_ENCODE_FEEDBACK	XE_VIDEO_QUERY_ENCODE_FEEDBACK
+
+/*
+ * The result flags vkGetQueryPoolResults and vkCmdCopyQueryPoolResults take:
+ * 64-bit words, with availability, partial, and with the result status.
+ */
 #define XE_VK_QUERY_RESULT_64		1U
 #define XE_VK_QUERY_RESULT_AVAILABILITY	4U
 #define XE_VK_QUERY_RESULT_PARTIAL	8U
+#define XE_VK_QUERY_RESULT_WITH_STATUS	0x10U
+
+/* The feedback flags an encode feedback pool may ask for, and the ones a pool must have one of. */
+#define XE_VK_QUERY_FEEDBACK_ALL	(XE_VIDEO_FEEDBACK_OFFSET | XE_VIDEO_FEEDBACK_BYTES | XE_VIDEO_FEEDBACK_OVERRIDES)
+#define XE_VK_QUERY_FEEDBACK_NEEDED	(XE_VIDEO_FEEDBACK_OFFSET | XE_VIDEO_FEEDBACK_BYTES)
+
+/* The bytes of one encode feedback query's words, and the most bytes one result record takes (3 values, availability, status). */
+#define XE_VK_QUERY_FEEDBACK_BYTES	32U
+#define XE_VK_QUERY_RECORD_MAX		40U
 
 /* VK_SUCCESS, VK_NOT_READY and VK_ERROR_INITIALIZATION_FAILED on the wire. */
 #define XE_VK_QUERY_VK_SUCCESS		0U
@@ -81,9 +105,15 @@ struct xe_gfx_query_pool {
 	struct xe_user_object *object;
 	uint32_t count;
 	uint32_t type;
+
+	/* An encode feedback pool's feedback flags (XE_VIDEO_FEEDBACK_*), 0 for any other. */
+	uint32_t feedback_flags;
 };
 
 static void xe_query_status_reset(struct xe_gfx_query_pool *pool, uint32_t first, uint32_t count);
+static void xe_query_feedback_reset(struct xe_gfx_query_pool *pool, uint32_t first, uint32_t count);
+static void xe_query_feedback_record(const struct xe_gfx_query_pool *pool, uint32_t query, uint32_t flags, uint32_t width, uint8_t *data);
+static uint32_t xe_query_bits(uint32_t value);
 static int xe_query_check_kind(const struct xe_gfx_query_pool *pool, const struct xe_gfx_op *op);
 static void xe_query_emit(struct xe_gfx_batch *batch, uint32_t flags, uint64_t address, uint64_t data);
 static void xe_query_reply_zeros(struct i915_wire_writer *reply, const uint8_t *zeros, uint64_t bytes);
@@ -93,9 +123,10 @@ static void xe_query_reply_zeros(struct i915_wire_writer *reply, const uint8_t *
  * [flags][queryType][queryCount][pipelineStatistics][pAllocator][present]
  * [wire_id] -> [result]{[present][identity]}.
  *
- * Only an occlusion or a timestamp pool, or a result status pool of a device
- * with video decode, of 1 to XE_VK_QUERY_MAX queries is made; any other is
- * answered with a failed result.
+ * Only an occlusion or a timestamp pool, or a result status pool or an
+ * encode feedback pool (whose create chains the feedback flags) of a device
+ * with video, of 1 to XE_VK_QUERY_MAX queries is made; any other is answered
+ * with a failed result.
  */
 int
 drv_xe_gfx_query_pool_create(
@@ -106,21 +137,27 @@ drv_xe_gfx_query_pool_create(
 	struct xe_gfx_query_pool *pool;
 	i915_vk_handle handle;
 	uint64_t next_present;
+	uint64_t nested_present;
 	uint64_t bytes;
 	uint32_t type;
 	uint32_t count;
+	uint32_t chain_type;
+	uint32_t feedback_flags;
 	int supported;
 	int error;
 
-	/* Decodes the type, the count and the identity; a chained structure is read past. */
+	/* Decodes the type, the count and the identity; a chained structure is read, and its flags kept when it is the feedback's. */
 	(void)drv_i915_wire_read_handle(reader);
 	(void)drv_i915_wire_read_u64(reader);
 	(void)drv_i915_wire_read_u32(reader);
 	next_present = drv_i915_wire_read_u64(reader);
+	chain_type = 0U;
+	nested_present = 0U;
+	feedback_flags = 0U;
 	if (next_present != 0U) {
-		(void)drv_i915_wire_read_u32(reader);
-		(void)drv_i915_wire_read_u64(reader);
-		(void)drv_i915_wire_read_u32(reader);
+		chain_type = drv_i915_wire_read_u32(reader);
+		nested_present = drv_i915_wire_read_u64(reader);
+		feedback_flags = drv_i915_wire_read_u32(reader);
 	}
 	(void)drv_i915_wire_read_u32(reader);
 	type = drv_i915_wire_read_u32(reader);
@@ -132,12 +169,27 @@ drv_xe_gfx_query_pool_create(
 	if (reader->error != 0)
 		return EINVAL;
 
+	/* A feedback pool's chained structure ends the chain; one that goes on has bytes this reader cannot walk. */
+	if (type == XE_VK_QUERY_TYPE_ENCODE_FEEDBACK && nested_present != 0U) {
+		reader->error = 1;
+		return EINVAL;
+	}
+
+	/* Only the feedback structure's flags count, and only when they are ones the encoder can fill. */
+	if (type != XE_VK_QUERY_TYPE_ENCODE_FEEDBACK ||
+	    chain_type != XE_VIDEO_TYPE_ENCODE_FEEDBACK_POOL ||
+	    (feedback_flags & ~XE_VK_QUERY_FEEDBACK_ALL) != 0U ||
+	    (feedback_flags & XE_VK_QUERY_FEEDBACK_NEEDED) == 0U)
+		feedback_flags = 0U;
+
 	/* Refuses a pool of another type (a result status pool without video decode too), and one of no or too many queries. */
 	error = 0;
 	supported = 0;
 	if (type == XE_VK_QUERY_TYPE_OCCLUSION || type == XE_VK_QUERY_TYPE_TIMESTAMP)
 		supported = 1;
 	if (type == XE_VK_QUERY_TYPE_RESULT_STATUS && session->vk->video != 0)
+		supported = 1;
+	if (type == XE_VK_QUERY_TYPE_ENCODE_FEEDBACK && session->vk->video != 0 && feedback_flags != 0U)
 		supported = 1;
 	if (supported == 0) {
 		error = ENOTSUP;
@@ -162,7 +214,11 @@ drv_xe_gfx_query_pool_create(
 	/* Makes the counters' object, which starts zero: every query unavailable. */
 	pool->count = count;
 	pool->type = type;
-	bytes = ((uint64_t)count * XE_VK_QUERY_BYTES + 4095U) & ~(uint64_t)4095U;
+	pool->feedback_flags = feedback_flags;
+	bytes = (uint64_t)count * XE_VK_QUERY_BYTES;
+	if (type == XE_VK_QUERY_TYPE_ENCODE_FEEDBACK)
+		bytes = (uint64_t)count * XE_VK_QUERY_FEEDBACK_BYTES;
+	bytes = (bytes + 4095U) & ~(uint64_t)4095U;
 	error = drv_xe_gfx_object_create(session, bytes, &pool->object);
 	if (error == 0)
 		error = drv_xe_vk_object_insert(session, XE_VK_OBJ_QUERY_POOL, handle, pool);
@@ -224,7 +280,12 @@ drv_xe_gfx_query_pool_destroy(
  * Each query's record is its value (end less begin) and, with
  * WITH_AVAILABILITY, its availability, in words of 4 or 8 bytes
  * (RESULT_64), `stride` apart.  The result is VK_NOT_READY when a query of
- * the range is not available.
+ * the range is not available.  An encode feedback pool's record is its
+ * feedback words in the order of their flag bits, then the availability when
+ * asked for, then, when WITH_STATUS is asked for, the result status
+ * (VkQueryResultStatusKHR): 0 for a query not available, ERROR for one that
+ * ended with no bytes written (an encode that was skipped) and COMPLETE for
+ * the others.
  */
 int
 drv_xe_gfx_query_pool_results(
@@ -249,7 +310,8 @@ drv_xe_gfx_query_pool_results(
 	uint32_t query;
 	uint32_t result;
 	int refused;
-	uint8_t data[16];
+	int feedback;
+	uint8_t data[XE_VK_QUERY_RECORD_MAX];
 	uint8_t zeros[64];
 
 	/* Decodes the range, the size, the stride and the flags. */
@@ -268,12 +330,17 @@ drv_xe_gfx_query_pool_results(
 	width = 4U;
 	if ((flags & XE_VK_QUERY_RESULT_64) != 0U)
 		width = 8U;
+	pool = drv_xe_vk_object_lookup(session, XE_VK_OBJ_QUERY_POOL, handle);
 	record = width;
+	if (pool != NULL && pool->type == XE_VK_QUERY_TYPE_ENCODE_FEEDBACK) {
+		record = (uint64_t)width * xe_query_bits(pool->feedback_flags);
+		if ((flags & XE_VK_QUERY_RESULT_WITH_STATUS) != 0U)
+			record += width;
+	}
 	if ((flags & XE_VK_QUERY_RESULT_AVAILABILITY) != 0U)
 		record += width;
 
 	/* Refuses an unknown pool, a range past it, and records that do not fit the reply. */
-	pool = drv_xe_vk_object_lookup(session, XE_VK_OBJ_QUERY_POOL, handle);
 	refused = 0;
 	if (pool == NULL) {
 		refused = 1;
@@ -294,9 +361,12 @@ drv_xe_gfx_query_pool_results(
 
 	/* The result: NOT_READY when any query of the range is unavailable. */
 	counters = pool->object->address;
+	feedback = pool->type == XE_VK_QUERY_TYPE_ENCODE_FEEDBACK;
 	result = XE_VK_QUERY_VK_SUCCESS;
 	for (query = first; query < first + count; query++) {
-		if (counters[2U * pool->count + query] == 0U)
+		if (feedback != 0 && counters[4U * query + 3U] == 0U)
+			result = XE_VK_QUERY_VK_NOT_READY;
+		if (feedback == 0 && counters[2U * pool->count + query] == 0U)
 			result = XE_VK_QUERY_VK_NOT_READY;
 	}
 	drv_i915_wire_reply_u32(reply, result);
@@ -306,12 +376,16 @@ drv_xe_gfx_query_pool_results(
 	written = 0U;
 	kern_memset(zeros, 0, sizeof(zeros));
 	for (query = 0U; query < count; query++) {
-		/* The record's two words, little-endian: the value and the availability. */
-		value = counters[2U * (first + query) + 1U] - counters[2U * (first + query)];
-		available = counters[2U * pool->count + first + query];
+		/* The record's words, little-endian: the value and the availability, or the feedback's. */
 		kern_memset(data, 0, sizeof(data));
-		kern_memcpy(data, &value, width);
-		kern_memcpy(data + width, &available, width);
+		if (feedback != 0) {
+			xe_query_feedback_record(pool, first + query, flags, width, data);
+		} else {
+			value = counters[2U * (first + query) + 1U] - counters[2U * (first + query)];
+			available = counters[2U * pool->count + first + query];
+			kern_memcpy(data, &value, width);
+			kern_memcpy(data + width, &available, width);
+		}
 		drv_i915_wire_reply_bytes(reply, data, (size_t)record);
 		written += record;
 
@@ -356,7 +430,8 @@ drv_xe_gfx_query_pool_free(
  * an end or a timestamp then makes the query available, and a reset makes
  * each query of its range unavailable.  Returns EINVAL for a query past
  * its pool or a command of the wrong kind for the pool, or what taking the
- * batch reports.
+ * batch reports.  A result status or an encode feedback pool is reset on the
+ * CPU and takes no other command.
  */
 int
 drv_xe_gfx_query_execute(
@@ -379,16 +454,19 @@ drv_xe_gfx_query_execute(
 		return EINVAL;
 
 	/*
-	 * A result status pool is reset on the CPU, in the order of the
-	 * operations; its begin, end and timestamp write break the API's
-	 * rules (the submission is lost).
+	 * A result status pool and an encode feedback pool are reset on the
+	 * CPU, in the order of the operations; their begin, end and timestamp
+	 * write break the API's rules (the submission is lost).
 	 */
-	if (pool->type == XE_VK_QUERY_TYPE_RESULT_STATUS) {
+	if (pool->type == XE_VK_QUERY_TYPE_RESULT_STATUS || pool->type == XE_VK_QUERY_TYPE_ENCODE_FEEDBACK) {
 		if (op->kind != XE_GFX_OP_QUERY_RESET) {
-			kern_logf("xe: vk: result status query begun, ended or timestamped\n");
+			kern_logf("xe: vk: result status or encode feedback query begun, ended or timestamped\n");
 			return EIO;
 		}
-		xe_query_status_reset(pool, op->u.query.first, op->u.query.count);
+		if (pool->type == XE_VK_QUERY_TYPE_ENCODE_FEEDBACK)
+			xe_query_feedback_reset(pool, op->u.query.first, op->u.query.count);
+		else
+			xe_query_status_reset(pool, op->u.query.first, op->u.query.count);
 		return 0;
 	}
 
@@ -488,6 +566,10 @@ drv_xe_gfx_query_copy(
 	if (pool == NULL || buffer == NULL || buffer->memory == NULL)
 		return EINVAL;
 	if (op->u.query_copy.first > pool->count || op->u.query_copy.count > pool->count - op->u.query_copy.first)
+		return EINVAL;
+
+	/* An encode feedback pool's records are not copied by the GPU path (its words are not counters). */
+	if (pool->type == XE_VK_QUERY_TYPE_ENCODE_FEEDBACK)
 		return EINVAL;
 
 	/* An empty range copies nothing. */
@@ -731,13 +813,19 @@ int
 drv_xe_gfx_query_pool_is_feedback(
 	const struct xe_gfx_query_pool *pool)
 {
-	/* Not implemented yet: no pool is an encode feedback pool. */
-	(void)pool;
-	return 0;
+	/* A pool is an encode feedback pool by its type; no pool is none. */
+	if (pool == NULL)
+		return 0;
+	if (pool->type != XE_VK_QUERY_TYPE_ENCODE_FEEDBACK)
+		return 0;
+
+	/* Succeeded: the pool is an encode feedback pool. */
+	return 1;
 }
 
 /*
- * Ends one encode feedback query on the CPU.
+ * Ends one encode feedback query on the CPU: the values of the flags the
+ * pool asked for, then the availability.
  */
 void
 drv_xe_gfx_query_feedback_end(
@@ -747,10 +835,111 @@ drv_xe_gfx_query_feedback_end(
 	uint64_t bytes,
 	uint32_t overrides)
 {
-	/* Not implemented yet: the pool is left as it is. */
-	(void)pool;
-	(void)query;
-	(void)offset;
-	(void)bytes;
-	(void)overrides;
+	uint64_t *counters;
+
+	/* Only a query of an encode feedback pool has feedback. */
+	if (pool == NULL || pool->type != XE_VK_QUERY_TYPE_ENCODE_FEEDBACK || query >= pool->count)
+		return;
+
+	/* The words the pool asked for; the others stay zero. */
+	counters = pool->object->address;
+	counters[4U * query] = 0U;
+	counters[4U * query + 1U] = 0U;
+	counters[4U * query + 2U] = 0U;
+	if ((pool->feedback_flags & XE_VIDEO_FEEDBACK_OFFSET) != 0U)
+		counters[4U * query] = offset;
+	if ((pool->feedback_flags & XE_VIDEO_FEEDBACK_BYTES) != 0U)
+		counters[4U * query + 1U] = bytes;
+	if ((pool->feedback_flags & XE_VIDEO_FEEDBACK_OVERRIDES) != 0U)
+		counters[4U * query + 2U] = overrides != 0U ? 1U : 0U;
+
+	/* Available from now; the availability word tells an encode that wrote nothing (2, the status ERROR) from one that ran (1, COMPLETE). */
+	counters[4U * query + 3U] = 1U;
+	if (bytes == 0U)
+		counters[4U * query + 3U] = 2U;
+}
+
+/* Makes a range of an encode feedback pool's queries unavailable with no values, on the CPU. */
+static void
+xe_query_feedback_reset(
+	struct xe_gfx_query_pool *pool,
+	uint32_t first,
+	uint32_t count)
+{
+	uint64_t *counters;
+	uint32_t query;
+
+	/* Each query of the range: its three values and its availability. */
+	counters = pool->object->address;
+	for (query = first; query < first + count; query++) {
+		counters[4U * query] = 0U;
+		counters[4U * query + 1U] = 0U;
+		counters[4U * query + 2U] = 0U;
+		counters[4U * query + 3U] = 0U;
+	}
+}
+
+/*
+ * Writes one encode feedback query's result record into `data`: the words of
+ * the pool's flags in the order of the flag bits, then the availability when
+ * the call asks for it and the result status when it asks for that.
+ */
+static void
+xe_query_feedback_record(
+	const struct xe_gfx_query_pool *pool,
+	uint32_t query,
+	uint32_t flags,
+	uint32_t width,
+	uint8_t *data)
+{
+	const uint64_t *counters;
+	uint64_t value;
+	uint32_t bit;
+	uint32_t length;
+
+	/* The values of the flags the pool asked for, in the order of the bits. */
+	counters = pool->object->address;
+	length = 0U;
+	for (bit = 0U; bit < 3U; bit++) {
+		if ((pool->feedback_flags & (1U << bit)) == 0U)
+			continue;
+		value = counters[4U * query + bit];
+		kern_memcpy(data + length, &value, width);
+		length += width;
+	}
+
+	/* The availability. */
+	if ((flags & XE_VK_QUERY_RESULT_AVAILABILITY) != 0U) {
+		value = counters[4U * query + 3U] != 0U ? 1U : 0U;
+		kern_memcpy(data + length, &value, width);
+		length += width;
+	}
+
+	/* The result status: 0 for a query not available, ERROR for one that wrote nothing, COMPLETE for the others. */
+	if ((flags & XE_VK_QUERY_RESULT_WITH_STATUS) != 0U) {
+		value = 0U;
+		if (counters[4U * query + 3U] == 1U)
+			value = (uint64_t)(int64_t)XE_VIDEO_STATUS_COMPLETE;
+		else if (counters[4U * query + 3U] == 2U)
+			value = (uint64_t)(int64_t)XE_VIDEO_STATUS_ERROR;
+		kern_memcpy(data + length, &value, width);
+	}
+}
+
+/* The number of bits set in a word. */
+static uint32_t
+xe_query_bits(
+	uint32_t value)
+{
+	uint32_t count;
+
+	/* Clears the lowest set bit until none is left. */
+	count = 0U;
+	while (value != 0U) {
+		value &= value - 1U;
+		count++;
+	}
+
+	/* Succeeded: the count. */
+	return count;
 }

@@ -859,12 +859,13 @@ xe_video_read_fields(
 		chain->usage_hints = drv_i915_wire_read_u32(reader);
 		break;
 	case XE_VIDEO_TYPE_PROFILE_LIST:
-		/* [count][array]{profile}: every profile must be one the decoder takes; the first refusal is kept. */
+		/* [count][array]{profile}: every profile must be one the executor takes; the first refusal is kept and the operations of the others are collected. */
 		chain->has_profile_list = 1;
 		(void)drv_i915_wire_read_u32(reader);
 		count = drv_i915_wire_read_u64(reader);
 		chain->profile_count = (uint32_t)count;
 		chain->profiles_supported = 1;
+		chain->profile_ops = 0U;
 		for (item = 0U;
 		     item < count && reader->error == 0;
 		     item++) {
@@ -879,6 +880,14 @@ xe_video_read_fields(
 			if (result != 0 && chain->profiles_supported) {
 				chain->profiles_supported = 0;
 				chain->profile_error = result;
+			}
+			if (result == 0) {
+				if (codec == XE_VIDEO_CODEC_H265)
+					chain->profile_ops |= XE_VIDEO_OP_DECODE_H265;
+				else if (codec == XE_VIDEO_CODEC_H264_ENCODE)
+					chain->profile_ops |= XE_VIDEO_OP_ENCODE_H264;
+				else
+					chain->profile_ops |= XE_VIDEO_OP_DECODE_H264;
 			}
 		}
 		break;
