@@ -9,19 +9,23 @@
  * The battery row's 2nd-level power-strategy menu (opened from status-panel.c),
  * and automatic AC / battery default strategy switching with per-source user
  * preference persistence in ~/.config/keiland/power.conf.
+ *
+ * The strategy itself is the backend's (kl_backend_power_strategy_get and
+ * kl_backend_power_strategy_set of keiland-backend.h): on zedBSD the
+ * kernel's thermal strategy, kept for the next start.  This file reads no
+ * kernel header and calls no device.  Where the backend has no strategy
+ * (Linux, FreeBSD: ENOTSUP) the menu offers no choice, and shows only its
+ * title.
  */
 
 #include "kwl.h"
 #include "glass.h"
-#include "uapi/thermal.h"
 #include <keiland/keiland.h>
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -69,6 +73,8 @@ static struct {
 	uint32_t last_set_gen;
 	uint64_t init_ms;
 	int boot_settled;
+	/* The backend has no power strategy (ENOTSUP): the menu offers no choice of one. */
+	int unsupported;
 	int loaded;
 	int io_busy;
 	int pending_set;
@@ -78,9 +84,9 @@ static struct {
 	int pending_reconcile;
 	uint32_t pending_wanted;
 } power_view = {
-	.ac_strategy = KERN_THERMAL_STRATEGY_PERFORMANCE,
-	.battery_strategy = KERN_THERMAL_STRATEGY_BALANCED,
-	.current_strategy = KERN_THERMAL_STRATEGY_BALANCED,
+	.ac_strategy = KL_BACKEND_POWER_STRATEGY_PERFORMANCE,
+	.battery_strategy = KL_BACKEND_POWER_STRATEGY_BALANCED,
+	.current_strategy = KL_BACKEND_POWER_STRATEGY_BALANCED,
 	.last_source = KL_BACKEND_POWER_SOURCE_UNKNOWN
 };
 
@@ -99,6 +105,8 @@ struct power_io_job {
 	uint32_t last_set_gen;
 	int save_conf;
 	int rc;
+	/* The backend answered ENOTSUP to the job's request: it has no strategy. */
+	int unsupported;
 	uint32_t out_strategy;
 	uint32_t out_gen;
 };
@@ -118,11 +126,11 @@ power_strategy_name(
 	uint32_t strategy)
 {
 	switch (strategy) {
-	case KERN_THERMAL_STRATEGY_POWERSAVE:
+	case KL_BACKEND_POWER_STRATEGY_POWERSAVE:
 		return "powersave";
-	case KERN_THERMAL_STRATEGY_PERFORMANCE:
+	case KL_BACKEND_POWER_STRATEGY_PERFORMANCE:
 		return "performance";
-	case KERN_THERMAL_STRATEGY_BALANCED:
+	case KL_BACKEND_POWER_STRATEGY_BALANCED:
 	default:
 		return "balanced";
 	}
@@ -134,15 +142,15 @@ power_strategy_from_name(
 	unsigned *out)
 {
 	if (strcmp(name, "powersave") == 0) {
-		*out = KERN_THERMAL_STRATEGY_POWERSAVE;
+		*out = KL_BACKEND_POWER_STRATEGY_POWERSAVE;
 		return 1;
 	}
 	if (strcmp(name, "balanced") == 0) {
-		*out = KERN_THERMAL_STRATEGY_BALANCED;
+		*out = KL_BACKEND_POWER_STRATEGY_BALANCED;
 		return 1;
 	}
 	if (strcmp(name, "performance") == 0) {
-		*out = KERN_THERMAL_STRATEGY_PERFORMANCE;
+		*out = KL_BACKEND_POWER_STRATEGY_PERFORMANCE;
 		return 1;
 	}
 	return 0;
@@ -222,71 +230,59 @@ power_conf_save_values(
 	(void)rename(tmp, path);
 }
 
+/*
+ * Reads the strategy in force.  Returns 0, or -1 when it could not be read
+ * (ENOTSUP in *unsupported when the system has no strategy at all).
+ */
 static int
 power_get_kernel_strategy_sync(
 	uint32_t *strategy_out,
-	uint32_t *gen_out)
+	uint32_t *gen_out,
+	int *unsupported)
 {
-	struct thermal_strategy req;
-	int fd;
+	unsigned strategy;
+	uint32_t generation;
+	int error;
 
-	fd = open("/dev/thermal", O_RDONLY);
-	if (fd < 0)
+	strategy = 0U;
+	generation = 0U;
+	error = kl_backend_power_strategy_get(&strategy, &generation);
+	if (error == ENOTSUP)
+		*unsupported = 1;
+	if (error != 0)
 		return -1;
-	memset(&req, 0, sizeof(req));
-	if (ioctl(fd, KERN_THERMAL_GET_STRATEGY, &req) < 0) {
-		(void)close(fd);
-		return -1;
-	}
-	(void)close(fd);
 	if (strategy_out != NULL)
-		*strategy_out = req.value;
+		*strategy_out = strategy;
 	if (gen_out != NULL)
-		*gen_out = req.generation;
+		*gen_out = generation;
 	return 0;
 }
 
-static void
-power_sync_etc_conf(
-	uint32_t strategy)
-{
-	char line[64];
-	int len;
-	int fd;
-
-	len = snprintf(line, sizeof(line), "strategy %s\n", power_strategy_name(strategy));
-	if (len <= 0 || (size_t)len >= sizeof(line))
-		return;
-	fd = open("/etc/thermal.conf", O_WRONLY | O_TRUNC);
-	if (fd < 0)
-		return;
-	(void)write(fd, line, (size_t)len);
-	(void)close(fd);
-}
-
+/*
+ * Chooses a strategy, which the backend also keeps for the next start.
+ * Returns 0, or -1 when it could not be chosen (as in power_get_kernel_strategy_sync).
+ */
 static int
 power_set_kernel_strategy_sync(
 	uint32_t strategy,
-	uint32_t *gen_out)
+	uint32_t *gen_out,
+	int *unsupported)
 {
-	struct thermal_strategy req;
-	int fd;
-	int rc;
+	uint32_t generation;
+	int error;
 
-	fd = open("/dev/thermal", O_RDWR);
-	if (fd < 0)
+	generation = 0U;
+	error = kl_backend_power_strategy_set(strategy, &generation);
+	if (error == ENOTSUP) {
+		*unsupported = 1;
 		return -1;
-	memset(&req, 0, sizeof(req));
-	req.value = strategy;
-	rc = ioctl(fd, KERN_THERMAL_SET_STRATEGY, &req);
-	if (rc == 0) {
-		if (gen_out != NULL)
-			*gen_out = req.generation;
-		power_sync_etc_conf(strategy);
 	}
-	printf("KWL POWER thermal set strategy=%u rc=%d gen=%u\n", strategy, rc, req.generation);
-	(void)close(fd);
-	return rc;
+	if (error == 0 && gen_out != NULL)
+		*gen_out = generation;
+	printf("KWL POWER thermal set strategy=%u rc=%d gen=%u\n", strategy, (error == 0) ? 0 : -1, generation);
+	if (error != 0)
+		return -1;
+	return 0;
 }
 
 static void
@@ -298,10 +294,11 @@ power_io_run(
 	uint32_t kgen = 0U;
 
 	job->rc = -1;
+	job->unsupported = 0;
 	job->out_strategy = job->strategy;
 	job->out_gen = 0U;
 	if (job->kind == POWER_JOB_GET) {
-		if (power_get_kernel_strategy_sync(&kstrat, &kgen) == 0) {
+		if (power_get_kernel_strategy_sync(&kstrat, &kgen, &job->unsupported) == 0) {
 			job->rc = 0;
 			job->out_strategy = kstrat;
 			job->out_gen = kgen;
@@ -309,9 +306,9 @@ power_io_run(
 		return;
 	}
 	if (job->kind == POWER_JOB_RECONCILE) {
-		if (power_get_kernel_strategy_sync(&kstrat, &kgen) == 0) {
+		if (power_get_kernel_strategy_sync(&kstrat, &kgen, &job->unsupported) == 0) {
 			if (kgen != job->last_set_gen && kstrat != job->strategy) {
-				if (power_set_kernel_strategy_sync(job->strategy, &kgen) == 0) {
+				if (power_set_kernel_strategy_sync(job->strategy, &kgen, &job->unsupported) == 0) {
 					job->rc = 0;
 					job->out_strategy = job->strategy;
 					job->out_gen = kgen;
@@ -324,11 +321,11 @@ power_io_run(
 		}
 		return;
 	}
-	if (power_set_kernel_strategy_sync(job->strategy, &kgen) == 0) {
+	if (power_set_kernel_strategy_sync(job->strategy, &kgen, &job->unsupported) == 0) {
 		job->rc = 0;
 		job->out_strategy = job->strategy;
 		job->out_gen = kgen;
-	} else if (power_get_kernel_strategy_sync(&kstrat, &kgen) == 0) {
+	} else if (power_get_kernel_strategy_sync(&kstrat, &kgen, &job->unsupported) == 0) {
 		job->out_strategy = kstrat;
 		job->out_gen = kgen;
 	}
@@ -388,6 +385,12 @@ power_io_done(
 	struct power_io_job *job = (struct power_io_job *)lane;
 
 	power_view.io_busy = 0;
+
+	/* A backend with no strategy hides the menu's choices; one that answers again shows them. */
+	if (job->unsupported != power_view.unsupported) {
+		power_view.unsupported = job->unsupported;
+		server->dirty = 1;
+	}
 	if (job->rc == 0) {
 		if (job->kind == POWER_JOB_SET ||
 		    (job->kind == POWER_JOB_RECONCILE && job->out_strategy == job->strategy))
@@ -467,10 +470,16 @@ power_layout(
 	power_view.row_count = 0U;
 	top = POWER_MENU_PADDING;
 	power_add_row(POWER_ROW_TITLE, 0U, kl_tr("Power Mode"), &top, POWER_ROW_TITLE_HEIGHT);
+
+	/* A system with no power strategy offers no choice: the title alone. */
+	if (power_view.unsupported) {
+		power_view.menu_height = top + POWER_MENU_PADDING - POWER_MENU_GAP;
+		return;
+	}
 	power_add_row(POWER_ROW_SEPARATOR, 0U, "", &top, 7);
-	power_add_row(POWER_ROW_STRATEGY, KERN_THERMAL_STRATEGY_POWERSAVE, kl_tr("Power Saving"), &top, POWER_ROW_ITEM_HEIGHT);
-	power_add_row(POWER_ROW_STRATEGY, KERN_THERMAL_STRATEGY_BALANCED, kl_tr("Balanced"), &top, POWER_ROW_ITEM_HEIGHT);
-	power_add_row(POWER_ROW_STRATEGY, KERN_THERMAL_STRATEGY_PERFORMANCE, kl_tr("Performance"), &top, POWER_ROW_ITEM_HEIGHT);
+	power_add_row(POWER_ROW_STRATEGY, KL_BACKEND_POWER_STRATEGY_POWERSAVE, kl_tr("Power Saving"), &top, POWER_ROW_ITEM_HEIGHT);
+	power_add_row(POWER_ROW_STRATEGY, KL_BACKEND_POWER_STRATEGY_BALANCED, kl_tr("Balanced"), &top, POWER_ROW_ITEM_HEIGHT);
+	power_add_row(POWER_ROW_STRATEGY, KL_BACKEND_POWER_STRATEGY_PERFORMANCE, kl_tr("Performance"), &top, POWER_ROW_ITEM_HEIGHT);
 	power_view.menu_height = top + POWER_MENU_PADDING - POWER_MENU_GAP;
 }
 
@@ -562,11 +571,11 @@ kwl_power_menu_strategy_label(
 {
 	power_conf_load();
 	switch (power_view.current_strategy) {
-	case KERN_THERMAL_STRATEGY_POWERSAVE:
+	case KL_BACKEND_POWER_STRATEGY_POWERSAVE:
 		return kl_tr("Power Saving");
-	case KERN_THERMAL_STRATEGY_PERFORMANCE:
+	case KL_BACKEND_POWER_STRATEGY_PERFORMANCE:
 		return kl_tr("Performance");
-	case KERN_THERMAL_STRATEGY_BALANCED:
+	case KL_BACKEND_POWER_STRATEGY_BALANCED:
 	default:
 		return kl_tr("Balanced");
 	}

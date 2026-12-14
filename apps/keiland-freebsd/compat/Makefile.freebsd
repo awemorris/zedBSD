@@ -10,6 +10,10 @@ KEILAND_FREEBSD_DIGEST_SOURCES := \
 
 $(eval $(call KEILAND_FREEBSD_STATIC,digest,libkeiland-compat.a,$(KEILAND_FREEBSD_DIGEST_SOURCES)))
 
+# The video encoder the compositor's network display and RDP headless session ask libmedia for; libmedia is not built here,
+# so this answers ENOTSUP (the compositor's list adds it).
+KEILAND_FREEBSD_MEDIA_NONE_SOURCES := apps/keiland-freebsd/compat/media-encoder-none.c
+
 # These native bridges are private build headers, not installed Keiland public interfaces.
 $(KEILAND_FREEBSD_BUILD)/include/pty.h: apps/keiland-freebsd/compat/freebsd/pty-freebsd.h
 	@mkdir -p $(dir $@)

@@ -469,6 +469,19 @@ kl_backend_session_admin_forget(
 }
 
 /*
+ * Has no manager to prepare a network display's account with.
+ */
+int
+kl_backend_session_extend_prepare(
+	struct kl_backend *backend)
+{
+	/* Nothing is sent. */
+	if (backend == NULL)
+		return EINVAL;
+	return ENOTSUP;
+}
+
+/*
  * Waits for nothing: no manager sends anything.
  */
 int

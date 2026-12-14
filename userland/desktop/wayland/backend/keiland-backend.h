@@ -1875,6 +1875,35 @@ int kl_backend_power_outcome(const struct kl_backend *backend, struct kl_backend
  */
 int kl_backend_power_cancel_sleep(struct kl_backend *backend);
 
+/*
+ * The power strategy: how the machine trades speed for heat and battery
+ * life (zedBSD's thermal strategy of the kernel).  OTHER is any strategy
+ * that is none of the three a user may choose (the firmware's own, or a
+ * manual one).  Both calls may be made from any thread, and neither needs
+ * a backend.  A system that has no such strategy answers ENOTSUP, and the
+ * compositor shows no choice of one.
+ */
+#define KL_BACKEND_POWER_STRATEGY_OTHER		0U
+#define KL_BACKEND_POWER_STRATEGY_PERFORMANCE	1U
+#define KL_BACKEND_POWER_STRATEGY_BALANCED	2U
+#define KL_BACKEND_POWER_STRATEGY_POWERSAVE	3U
+
+/*
+ * Reads the strategy in force (KL_BACKEND_POWER_STRATEGY_*) and its
+ * generation, which grows with each choice, so that a choice made by
+ * another program shows.  Returns 0, EINVAL for a missing place for the
+ * answer, ENOTSUP where there is no strategy, or the error of the read.
+ */
+int kl_backend_power_strategy_get(unsigned *strategy, uint32_t *generation);
+
+/*
+ * Chooses a strategy (PERFORMANCE, BALANCED or POWERSAVE) and keeps it for
+ * the next start, and gives its generation.  Returns 0, EINVAL for another
+ * strategy, ENOTSUP where there is no strategy, or the error of the
+ * change.
+ */
+int kl_backend_power_strategy_set(unsigned strategy, uint32_t *generation);
+
 
 /*
  * The backlight: the brightness of the machine's built-in
