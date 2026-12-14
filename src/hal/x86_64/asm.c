@@ -440,7 +440,7 @@ amd64_cpu_init(
 		cr4_firmware = cr4;
 		cr4_recorded = 1;
 	}
-	cr4 = amd64_cr4_compose(cr4);
+	cr4 = amd64_cr4_compose(cr4, 0);
 	__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
 	if (cr4_final == 0U)
 		cr4_final = cr4;

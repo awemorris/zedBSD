@@ -22,6 +22,6 @@
 #define AMD64_CR4_LA57        ((uint64_t)1U << 12)
 #define AMD64_CR4_OSXSAVE     ((uint64_t)1U << 18)
 
-uint64_t amd64_cr4_compose(uint64_t current);
+uint64_t amd64_cr4_compose(uint64_t current, int osxsave);
 
 #endif
