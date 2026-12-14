@@ -66,6 +66,18 @@ when there is no such process.
 For a process of another user, the command name reads as empty and
 .I has_controlling_terminal
 as 0 to a caller that is not root.
+.I sleeping_threads
+is how many threads of the process are asleep in the kernel; a process whose
+threads all sleep is not running.
+A caller whose effective user is root also gets
+.I wait_pc
+(the kernel address that the first sleeping thread entered its sleep from, to be
+looked up in the kernel image),
+.I wait_name
+(the name of the queue it waits on, when it has one) and
+.I uninterruptible_threads
+(how many sleeping threads cannot be woken by a signal); they read 0 or empty to
+any other caller.
 .TP
 .B KERN_SYSTEM_GET_PROCESS_ARGUMENTS
 Return the command line of one process: the arguments exec gave it after the

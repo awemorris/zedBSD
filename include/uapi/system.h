@@ -84,7 +84,29 @@ struct process_info {
 	uint64_t cpu_ticks;
 	uint64_t user_ticks;
 	uint64_t system_ticks;
-	uint64_t reserved[4];
+	/*
+	 * What the process's threads wait for (BUG-788, BUG-789).  They take
+	 * the place of reserved[4] of earlier kernels, so the size and the
+	 * offsets of the record do not change and a program built before
+	 * reads them as zero.
+	 *
+	 * sleeping_threads is how many threads of the process are asleep in
+	 * the kernel; with threads it tells a process that waits from one that
+	 * runs (ps shows S when every thread sleeps).  It is given to every
+	 * caller.  The other three are given only to a caller whose effective
+	 * user is root, and read zero or empty for any other.
+	 *
+	 * wait_pc is the kernel address the first sleeping thread entered its
+	 * sleep from, to be looked up in the kernel image
+	 * (llvm-addr2line -e vmunix); zero when no thread sleeps.  wait_name
+	 * is the name of the queue that thread waits on, when it has one.
+	 * uninterruptible_threads counts the sleeping threads whose sleep a
+	 * signal cannot end (a sleep without WAITQ_INTERRUPTIBLE).
+	 */
+	uint64_t wait_pc;
+	uint32_t sleeping_threads;
+	uint32_t uninterruptible_threads;
+	char wait_name[16];
 };
 
 #define KERN_SYSTEM_PROCESS_INFO_VERSION 1U

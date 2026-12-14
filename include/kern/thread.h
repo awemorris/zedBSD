@@ -16,6 +16,7 @@
 #include <kern/desktop-balancer-policy.h>
 #include <kern/types.h>
 #include <kern/waitq.h>
+#include <kern/wait-summary.h>
 #include <kern/atomic.h>
 #include <kern/signal.h>
 #include <uapi/signal.h>
@@ -143,6 +144,20 @@ struct thread {
 	struct thread *wait_next;
 
 	struct wait_token wait_token;
+
+	/*
+	 * Where this thread sleeps, for the diagnostic of BUG-788 and the
+	 * sleep state of BUG-789.  Only the thread itself writes them, around
+	 * each sleep: wait_pc is the address the sleep was entered from (zero
+	 * while the thread is not asleep), wait_name the name of the queue it
+	 * waits on (empty when none), wait_interruptible whether a signal can
+	 * end the sleep.  Other CPUs read them without a lock
+	 * (<kern/wait-summary.h>).
+	 */
+	uintptr_t wait_pc;
+	char wait_name[WAIT_NAME_MAX];
+	unsigned wait_interruptible;
+
 	void (
 		*kernel_entry)(
 		void *);
@@ -294,5 +309,44 @@ void kern_thread_block(void);
  * Safe from interrupt context; it never sleeps.
  */
 void kern_thread_wakeup(struct thread *thread);
+
+/*
+ * Records where the current thread is about to sleep.
+ *
+ * Returns nonzero when this call made the record, which its caller undoes
+ * with thread_wait_end() once awake.  A sleep inside another sleep (the
+ * wait queue's sleep calls the scheduler's) keeps the outer record, which
+ * names the better place, and returns zero.
+ */
+static __inline int
+thread_wait_begin(
+	struct thread *thread,
+	uintptr_t pc,
+	const char *name,
+	unsigned interruptible)
+{
+	/* The sleep that called this one has already said where it is. */
+	if (thread->wait_pc != 0U)
+		return 0;
+
+	/* Names the queue and the kind of the sleep before the address. */
+	wait_name_copy(thread->wait_name, name);
+	thread->wait_interruptible = interruptible;
+	thread->wait_pc = pc;
+
+	/* The record is this call's to undo. */
+	return 1;
+}
+
+/* Forgets the record a thread_wait_begin() made, once the thread is awake. */
+static __inline void
+thread_wait_end(
+	struct thread *thread,
+	int recorded)
+{
+	/* Only the call that made the record clears it. */
+	if (recorded != 0)
+		thread->wait_pc = 0U;
+}
 
 #endif

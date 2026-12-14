@@ -1164,6 +1164,8 @@ system_get_process(
 	struct vmspace *vmspace;
 	struct ucred *caller_credential;
 	struct ucred *target_credential;
+	struct thread *thread;
+	struct wait_summary waiting;
 	unsigned long irq;
 	int error;
 
@@ -1207,7 +1209,24 @@ system_get_process(
 	       sizeof(output.command));
 	output.command[sizeof(output.command) - 1U] = '\0';
 
+	/* Sums where the threads sleep, which only the process lock keeps stable. */
+	wait_summary_init(&waiting);
+	for (thread = process->threads; thread != NULL;
+	     thread = thread->proc_next)
+		wait_summary_add(&waiting, thread->wait_pc,
+		    thread->wait_interruptible, thread->wait_name);
+
 	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* The number of sleeping threads is public; where they sleep is root's. */
+	output.sleeping_threads = waiting.sleeping;
+	if (caller_credential != NULL &&
+	    caller_credential->euid == 0) {
+		output.wait_pc = waiting.first_pc;
+		output.uninterruptible_threads = waiting.uninterruptible;
+		kern_memcpy(output.wait_name, waiting.first_name,
+		       sizeof(output.wait_name));
+	}
 
 	/* Hides the controlling terminal from a caller with another identity. */
 	if (caller_credential == NULL ||

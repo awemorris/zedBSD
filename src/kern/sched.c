@@ -1576,6 +1576,7 @@ sched_wait_task(
 	struct sched_cpu *cpu;
 	unsigned long ignored;
 	bool enabled;
+	int recorded;
 
 	enabled = hal_irq_disable();
 
@@ -1604,9 +1605,15 @@ sched_wait_task(
 	/* Sleeps without a deadline. */
 	if (thread->state != THREAD_RUNNING)
 		HAL_FATAL("waiting task is not running");
+	recorded = thread_wait_begin(
+		thread,
+		(uintptr_t)__builtin_return_address(0),
+		"task",
+		0U);
 	sleep_arm_locked(cpu, thread, 0);
 	spin_unlock(&cpu->lock);
 	switch_without_enqueue();
+	thread_wait_end(thread, recorded);
 	if (enabled)
 		hal_irq_enable();
 }
@@ -1701,6 +1708,7 @@ sched_sleep(
 	struct sched_cpu *cpu;
 	unsigned long ignored;
 	bool enabled;
+	int recorded;
 
 	enabled = hal_irq_disable();
 
@@ -1719,9 +1727,15 @@ sched_sleep(
 	ignored = spin_lock_irqsave(&cpu->lock);
 
 	(void)ignored;
+	recorded = thread_wait_begin(
+		thread,
+		(uintptr_t)__builtin_return_address(0),
+		NULL,
+		0U);
 	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(&cpu->lock);
 	switch_without_enqueue();
+	thread_wait_end(thread, recorded);
 	if (enabled)
 		hal_irq_enable();
 }
@@ -1743,6 +1757,7 @@ sched_sleep_locked(
 	struct thread *thread;
 	struct sched_cpu *cpu;
 	bool enabled;
+	int recorded;
 
 	thread = curthread;
 
@@ -1762,10 +1777,16 @@ sched_sleep_locked(
 	if (cpu->sleep_switching != NULL)
 		complete_sleep_switch(cpu);
 	spin_lock(&cpu->lock);
+	recorded = thread_wait_begin(
+		thread,
+		(uintptr_t)__builtin_return_address(0),
+		NULL,
+		0U);
 	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(condition_lock);
 	spin_unlock(&cpu->lock);
 	switch_without_enqueue();
+	thread_wait_end(thread, recorded);
 	spin_lock(condition_lock);
 	if (enabled)
 		hal_irq_enable();
@@ -1786,6 +1807,7 @@ sched_sleep_locked_interruptible(
 	struct thread *thread;
 	struct sched_cpu *cpu;
 	bool enabled;
+	int recorded;
 
 	thread = curthread;
 
@@ -1819,10 +1841,16 @@ sched_sleep_locked_interruptible(
 	}
 
 	/* Publishes the sleep before dropping the condition lock. */
+	recorded = thread_wait_begin(
+		thread,
+		(uintptr_t)__builtin_return_address(0),
+		NULL,
+		1U);
 	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(condition_lock);
 	spin_unlock(&cpu->lock);
 	switch_without_enqueue();
+	thread_wait_end(thread, recorded);
 	spin_lock(condition_lock);
 	if (enabled)
 		hal_irq_enable();
@@ -1844,6 +1872,7 @@ sched_sleep_locked_notify(
 	struct thread *thread;
 	struct sched_cpu *cpu;
 	bool enabled;
+	int recorded;
 
 	thread = curthread;
 
@@ -1864,6 +1893,11 @@ sched_sleep_locked_notify(
 	if (cpu->sleep_switching != NULL)
 		complete_sleep_switch(cpu);
 	spin_lock(&cpu->lock);
+	recorded = thread_wait_begin(
+		thread,
+		(uintptr_t)__builtin_return_address(0),
+		NULL,
+		0U);
 	sleep_arm_locked(cpu, thread, timeout_tick);
 	spin_unlock(condition_lock);
 	spin_unlock(&cpu->lock);
@@ -1877,6 +1911,7 @@ sched_sleep_locked_notify(
 	 */
 	notify(argument);
 	switch_without_enqueue();
+	thread_wait_end(thread, recorded);
 	spin_lock(condition_lock);
 	if (enabled)
 		hal_irq_enable();
