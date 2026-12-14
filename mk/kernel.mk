@@ -69,6 +69,8 @@ KERN_SOURCES := \
 	src/kern/quota.c \
 	src/kern/tty.c \
 	src/kern/tty-csi.c \
+	src/kern/tty-input.c \
+	src/kern/tty-output.c \
 	src/kern/text-display.c \
 	src/kern/partition.c \
 	src/kern/klog.c \
