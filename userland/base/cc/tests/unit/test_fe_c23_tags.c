@@ -353,6 +353,14 @@ test_enum_fixed_errors(void)
 	check_errors("enum B : bool { F, T };\n", FE_STD_C23, 0);
 	check_errors("enum B : bool { F, T, X };\n", FE_STD_C23, 1);
 
+	/* A negative value is not representable in bool, and a damaged specifier list gives one error. */
+	check_errors("enum B : bool { X = -1 };\n", FE_STD_C23, 1);
+	check_errors("enum E : unsigned float { A };\n", FE_STD_C23, 1);
+	check_errors("enum E : short long { A };\n", FE_STD_C23, 1);
+
+	/* A bit-precise integer type is not an underlying type (it is an error already where the front end does not know the type). */
+	check_some_error("enum E : _BitInt(8) { A };\n", FE_STD_C23);
+
 	/* EXAMPLE 2: us_violation and us_violation_2 (the sum is an int, 65536) are errors; the cast version is fine. */
 	check_errors("enum us : unsigned short { us_max = 65535, us_violation, us_violation_2 = us_max + 1, us_wraparound_to_zero = (unsigned short)(65535 + 1) };\n", FE_STD_C23, 2);
 
@@ -380,6 +388,9 @@ test_enum_fixed_errors(void)
 	/* Two specifiers of one type have the same underlying type (p7). */
 	check_errors("enum E : int;\nenum E : long;\n", FE_STD_C23, 1);
 	check_errors("enum E : int;\nenum E : int;\n", FE_STD_C23, 0);
+
+	/* A type that is not allowed is the one error: it is not compared with the first specifier as well. */
+	check_errors("enum E : short;\nenum E : float;\n", FE_STD_C23, 1);
 }
 
 /*
@@ -415,6 +426,10 @@ test_enum_fixed_forward(void)
 
 	/* Before C23 a colon is never an enum type specifier. */
 	check_some_error("enum E : int { A };\n", FE_STD_C17);
+
+	/* An enumeration of an inner scope with the tag of an outer one is a new type, whatever the outer one is. */
+	check_run("enum E { A };\nint main(void) { enum E : int { B = 7 }; return B; }\n", 7);
+	check_run("enum E : int { A };\nint main(void) { enum E : long { B = 7 }; return B + sizeof(enum E) * 10; }\n", 87);
 }
 
 /*
@@ -431,7 +446,14 @@ test_enum_bool_underlying(void)
 	check_run("enum B : bool { F, T };\nint main(void) { enum B b = (enum B)0; return b; }\n", 0);
 
 	/* The conversion folded for an initializer is the same: an integer 2 and a floating 0.5 both give 1. */
-	check_run("enum B : bool { F, T };\nstatic enum B v = (enum B)2;\nstatic enum B w = (enum B)0.5;\nint main(void) { return v + w; }\n", 2);
+	check_run("enum B : bool { F, T };\nstatic enum B v = (enum B)2;\nstatic enum B w = (enum B)0.5;\nint main(void) { return v * 10 + w; }\n", 11);
+
+	/* A fixed address is folded the same way: 8 is not zero, 0 is. */
+	check_run("enum B : bool { F, T };\nstatic enum B a = (enum B)(char *)8;\nstatic enum B z = (enum B)(char *)0;\nint main(void) { return a * 10 + z; }\n", 10);
+
+	/* An enumeration that has no fixed type folds as an int does. */
+	check_run("enum E { A, B };\nstatic enum E v = (enum E)1;\nstatic enum E w = (enum E)1.5;\nint main(void) { return v * 10 + w; }\n", 11);
+	check_run_std("enum E { A, B };\nstatic enum E v = (enum E)1;\nstatic enum E w = (enum E)1.5;\nint main(void) { return v * 10 + w; }\n", FE_STD_C17, 11);
 
 	/* A value of the enumerated type promotes as bool does: to int. */
 	check_run("enum B : bool { F, T };\nint main(void) { return (enum B)5 + 1; }\n", 2);
@@ -485,6 +507,20 @@ test_enum_beyond_int(void)
 
 	/* C17: a value outside int is an error. */
 	check_errors("enum U { a = 0x80000000 };\n", FE_STD_C17, 1);
+
+	/* 4294967296 needs long: the first of the ladder that is signed and wide enough. */
+	check_run("enum W { w = 4294967296 };\nint main(void) { return _Generic((enum W)0, long: 1, default: 2); }\n", 1);
+
+	/* An enumerator of the type of an enumeration with a fixed type has the underlying type of it while the list is read. */
+	check_run("enum F : unsigned long long { big = 4294967296ull };\nenum G { g = big, k = _Generic(g, unsigned long long: 1, default: 2) };\nint main(void) { return k; }\n", 1);
+
+	/* An enumeration whose type stays int converts as an int. */
+	check_run("enum E { A, B };\nint main(void) { enum E e = B; e = (enum E)(e + 2); return e; }\n", 3);
+	check_run_std("enum E { A, B };\nint main(void) { enum E e = B; e = (enum E)(e + 2); return e; }\n", FE_STD_C17, 3);
+
+	/* C17: after a value outside int the next value starts again from the recovery, and a constant is an int whatever its expression. */
+	check_errors("enum E { A = 2147483648, B };\n", FE_STD_C17, 1);
+	check_run_std("enum E { A = 5L };\nint main(void) { return _Generic(A, int: 1, default: 2); }\n", FE_STD_C17, 1);
 }
 
 /*
@@ -564,6 +600,12 @@ test_tag_redefinition_same_scope(void)
 	/* A member that is a struct redefined in the same way is the same type. */
 	check_errors("struct in { int a; };\nstruct out { struct in m; };\nstruct out { struct in m; };\n", FE_STD_C23, 0);
 	check_errors("struct n { struct n *next; int v; };\nstruct n { struct n *next; int v; };\n", FE_STD_C23, 0);
+
+	/* Array, function pointer and qualified struct members are the same type in both definitions. */
+	check_errors("struct s { int a[3]; };\nstruct s { int a[3]; };\n", FE_STD_C23, 0);
+	check_errors("struct s { void (*f)(int); };\nstruct s { void (*f)(int); };\n", FE_STD_C23, 0);
+	check_errors("typedef void F(int);\nstruct s { F *f; };\nstruct s { F *f; };\n", FE_STD_C23, 0);
+	check_errors("struct in { int a; };\nstruct out { const struct in m; };\nstruct out { const struct in m; };\n", FE_STD_C23, 0);
 }
 
 /*
@@ -614,6 +656,19 @@ test_tag_redefinition_mismatch(void)
 
 	/* A different kind of tag is its own error. */
 	check_errors("struct s { int a; };\nunion s { int a; };\n", FE_STD_C23, 1);
+
+	/* An alignment specifier that does not change the layout, an unnamed bit-field the second one adds, and a member that is another function or array. */
+	check_errors("struct s { int a; };\nstruct s { _Alignas(4) int a; };\n", FE_STD_C23, 1);
+	check_errors("struct s { int a : 3; };\nstruct s { int a : 3; int : 2; };\n", FE_STD_C23, 1);
+	check_errors("struct s { void (*f)(int); };\nstruct s { void (*f)(long); };\n", FE_STD_C23, 1);
+	check_errors("struct s { int a[3]; };\nstruct s { int a[4]; };\n", FE_STD_C23, 1);
+
+	/* An unnamed member whose own content or kind differs. */
+	check_errors("struct s { struct { int x; }; };\nstruct s { struct { int y; }; };\n", FE_STD_C23, 1);
+	check_errors("struct s { struct { int x; }; };\nstruct s { union { int x; }; };\n", FE_STD_C23, 1);
+
+	/* A negative value is not representable in bool: no second definition rescues it. */
+	check_errors("enum B : bool { X = -1 };\nenum B : bool { X = -1 };\n", FE_STD_C23, 2);
 }
 
 /*
@@ -658,6 +713,24 @@ test_tag_compatible_across_scopes(void)
 
 	/* An unnamed member counts as a regular member of the struct that holds it. */
 	check_warnings("struct P { struct { int x; }; int y; } *g;\nvoid f(void) { struct P { struct { int x; }; int y; } *l = g; }\n", FE_STD_C23, 0, 0);
+
+	/* The widths of bit-fields are part of the content. */
+	check_warnings("struct P { int x : 3; } *g;\nvoid f(void) { struct P { int x : 4; } *l = g; }\n", FE_STD_C23, 0, 1);
+
+	/* The tag, the kind, an alignment specifier, a name that is missing and the kind of an unnamed member are part of it as well. */
+	check_warnings("struct P { int x; } *g;\nvoid f(void) { struct Q { int x; } *l = g; }\n", FE_STD_C23, 0, 1);
+	check_warnings("struct P { int x; } *g;\nvoid f(void) { union P { int x; } *l = g; }\n", FE_STD_C23, 0, 1);
+	check_warnings("struct P { int x; } *g;\nvoid f(void) { struct P { _Alignas(4) int x; } *l = g; }\n", FE_STD_C23, 0, 1);
+	check_warnings("struct P { int a; int : 3; } *g;\nvoid f(void) { struct P { int a; int b : 3; } *l = g; }\n", FE_STD_C23, 0, 1);
+	check_warnings("struct P { struct { int x; }; } *g;\nvoid f(void) { struct P { union { int x; }; } *l = g; }\n", FE_STD_C23, 0, 1);
+
+	/* Enumerations: the number of enumerators, the names, the fixed underlying types; the order is free. */
+	check_warnings("enum E { A = 1 } *g;\nvoid f(void) { enum E { A = 1, B = 2 } *l = g; }\n", FE_STD_C23, 0, 1);
+	check_warnings("enum E { A = 1, B = 2 } *g;\nvoid f(void) { enum E { A = 1 } *l = g; }\n", FE_STD_C23, 0, 1);
+	check_warnings("enum E { A = 1, B = 2 } *g;\nvoid f(void) { enum E { A = 1, C = 2 } *l = g; }\n", FE_STD_C23, 0, 1);
+	check_warnings("enum E { A = 1, B = 2 } *g;\nvoid f(void) { enum E { B = 2, A = 1 } *l = g; }\n", FE_STD_C23, 0, 0);
+	check_warnings("enum E : int { A = 1 } *g;\nvoid f(void) { enum E : long { A = 1 } *l = g; }\n", FE_STD_C23, 0, 1);
+	check_warnings("enum E : int { A = 1 } *g;\nvoid f(void) { enum E : int { A = 1 } *l = g; }\n", FE_STD_C23, 0, 0);
 }
 
 /*

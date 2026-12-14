@@ -1865,8 +1865,8 @@ parse_enum_type_specifier(
  * Reads the enumerators of a list and completes the enumeration; 0, or -1 when the list is cut short by a diagnostic.
  *
  * old_record is the first definition of the same tag in the scope when this
- * list is a second definition, NULL otherwise: a constant it already has
- * with the same value is used again instead of being declared.
+ * list is a second definition, NULL otherwise: the constants of the first
+ * definition stay, and none is declared again.
  *
  * Procedure referenced: [C23] 6.7.3.3p3 (a value of a fixed type is
  * representable in it, and an implicit value never steps past its maximum),
@@ -1887,7 +1887,6 @@ parse_enumerators(
 {
 	const struct fe_token *token;
 	struct fe_expr *expr;
-	struct fe_symbol *existing;
 	struct fe_symbol *symbol;
 	struct enum_entry entry;
 	struct enum_entry *slot;
@@ -1913,7 +1912,6 @@ parse_enumerators(
 	int is_comma;
 	int is_brace;
 	int from_system;
-	int known;
 	int status;
 
 	c23 = 0;
@@ -2042,19 +2040,11 @@ parse_enumerators(
 		if (value.negative != 0)
 			has_negative = 1;
 
-		/* Declares the constant. In a second definition a constant the first one has with the same value is used again; the list is judged when it ends. */
+		/* Declares the constant. A second definition declares none: the constants of the first stay, and the list is judged when it ends. */
 		bits = enum_value_bits(&value);
 		symbol = NULL;
-		if (old_record != NULL) {
-			existing = fe_scope_lookup_current(ctx, name);
-			if (existing != NULL && existing->kind == FE_SYM_ENUM_CONST) {
-				known = enum_has_enumerator(old_record, name, bits);
-				if (known != 0)
-					symbol = existing;
-			}
-		} else {
+		if (old_record == NULL)
 			symbol = declare_enumerator(ctx, name, &name_loc, bits, value.type);
-		}
 
 		/* Keeps the enumerator until the enumeration is complete. */
 		entry.name = name;
