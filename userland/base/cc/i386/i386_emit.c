@@ -1196,25 +1196,14 @@ i386_emit_atomic8(
 	struct zc_buf *out)
 {
 	const struct cg_operand *addresses;
-	const struct cg_operand *value;
-	const struct cg_operand *result;
+	const struct cg_operand *third;
 	int soft_float;
 	int64_t kind;
 
 	kind = inst->op[0].u.imm;
 	addresses = &inst->op[1];
+	third = &inst->op[2];
 	soft_float = (module->features & ZC_FEAT_SOFT_FLOAT) != 0;
-
-	/* The operands after the addresses are the value (all but a load) and then the result (all but a store). */
-	value = NULL;
-	result = NULL;
-	if (kind == 0) {
-		result = &inst->op[2];
-	} else {
-		value = &inst->op[2];
-		if (inst->operand_count == 4)
-			result = &inst->op[3];
-	}
 
 	/* The table pointer of position-independent code is in ebx, which the expansion uses. */
 	if (module->pic)
@@ -1225,10 +1214,10 @@ i386_emit_atomic8(
 
 	/* Picks the sequence by the kind and by whether the x87 is there. */
 	if (kind == 0 && !soft_float) {
-		/* The x87 loads the 64-bit integer without changing the memory and stores it into the result slot. */
+		/* The x87 loads the 64-bit integer without changing the memory and stores it into the result slot, which is the third operand of a load. */
 		i386_emit_atomic8_text(out, "fildll\t(%esi)");
 		zc_buf_puts(out, "\tfistpll\t");
-		i386_emit_operand(func, module, result, out);
+		i386_emit_operand(func, module, third, out);
 		zc_buf_putc(out, '\n');
 	} else if (kind == 0) {
 		/* A compare-and-exchange of a value with itself reads it: ecx:ebx are copies of edx:eax, whatever those hold. */
@@ -1237,12 +1226,12 @@ i386_emit_atomic8(
 		i386_emit_atomic8_text(out, "movl\t%eax, %ebx");
 		i386_emit_atomic8_text(out, "movl\t%edx, %ecx");
 		i386_emit_atomic8_text(out, "lock cmpxchg8b\t(%esi)");
-		i386_emit_atomic8_to_slot(func, module, "movl", "%eax", result, 0, out);
-		i386_emit_atomic8_to_slot(func, module, "movl", "%edx", result, 4, out);
+		i386_emit_atomic8_to_slot(func, module, "movl", "%eax", third, 0, out);
+		i386_emit_atomic8_to_slot(func, module, "movl", "%edx", third, 4, out);
 	} else if (kind == 1 && !soft_float) {
-		/* The x87 stores the 64-bit integer in one access. */
+		/* The x87 stores the 64-bit integer in one access; the third operand of a store is its value. */
 		zc_buf_puts(out, "\tfildll\t");
-		i386_emit_operand(func, module, value, out);
+		i386_emit_operand(func, module, third, out);
 		zc_buf_putc(out, '\n');
 		i386_emit_atomic8_text(out, "fistpll\t(%esi)");
 	} else if (kind == 8) {
