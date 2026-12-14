@@ -28,7 +28,7 @@ With \fB\-w\fR, append to an existing archive, which must be named with \fB\-f\f
 The archive (default standard input for reading, standard output for writing; \fB\-\fR also means that).
 .TP
 \fB\-x\fR \fIformat\fR
-The format to write: \fBustar\fR (the default) or \fBpax\fR. A \fBpax\fR archive holds, in an extended header before the file, what a ustar header cannot: a path or link name that does not fit it or is not ASCII, a size, user ID or group ID or time too large for it, and what \fB\-o\fR asks for.
+The format to write: \fBustar\fR (the default), \fBpax\fR or \fBcpio\fR. A reader finds the format from the archive. A \fBcpio\fR archive is the octet\-oriented cpio format of POSIX (the \fBodc\fR format of GNU \fBcpio\fR): a header of 76 bytes of octal text, the name and its NUL, and the contents, ended by a member named \fBTRAILER!!!\fR. A file whose user ID or group ID is past 262143, whose size is past 8589934591 bytes, or whose name is longer than 262142 bytes is left out with a message and the exit status 1; a device and i\-node number that do not fit six digits are replaced by numbers in the order the files are met, so that the links of one file still share a pair. A symbolic link holds its target as its contents, and the files that share a device and i\-node number are links of one file when read. The \fBpax\fR keywords of \fB\-o\fR are ignored with a warning, as for \fBustar\fR. With \fB\-a\fR the archive must be in the format asked for. A \fBpax\fR archive holds, in an extended header before the file, what a ustar header cannot: a path or link name that does not fit it or is not ASCII, a size, user ID or group ID or time too large for it, and what \fB\-o\fR asks for.
 .TP
 \fB\-s\fR \fIreplacement\fR
 Change the names of the files and members with an \fBed\fR\-style substitution, \fB/\fR\fIold\fR\fB/\fR\fInew\fR\fB/\fR[\fBgpsS\fR]: \fIold\fR is a basic regular expression, \fBg\fR replaces every match, and the delimiter may be any character. May be given more than once; the replacements are tried in the order given, and the first that matches decides the name. \fBp\fR writes each change to standard error as \fIold\fR \fB>>\fR \fInew\fR. \fBS\fR also applies the replacement to what a symbolic link holds, and \fBs\fR does not (the default; the later of the two decides). A name that becomes empty is left out. The patterns select by the name the archive holds, the replacement follows the selection, then \fB\-i\fR.
@@ -78,7 +78,7 @@ When writing, a record at the head of the extended header of each file; when rea
 .RE
 .TP
 \fB\-b\fR \fIblocksize\fR
-With \fB\-w\fR, write the archive as a whole number of blocks of \fIblocksize\fR bytes, the last one filled with zeros. The size is a multiple of 512 and at most 32256. Without \fB\-b\fR the blocks are 10240 bytes.
+With \fB\-w\fR, write the archive as a whole number of blocks of \fIblocksize\fR bytes, the last one filled with zeros. The size is a multiple of 512 and at most 32256. Without \fB\-b\fR the blocks are 10240 bytes, or 5120 for \fBcpio\fR.
 .TP
 \fB\-c\fR
 Select the archive members that no \fIpattern\fR matches (with \fB\-r\fR or in list mode). It cannot be used with \fB\-n\fR.
