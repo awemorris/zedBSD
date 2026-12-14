@@ -33,6 +33,14 @@ MACHINES = {
     # RELATIVE: every module's TLS is dynamic, so TLS_TPOFF32 (initial
     # exec) is refused.
     "armv7": (1, 40, "<", {0, 2, 17, 18, 21, 22, 23}),
+    # NONE, ADDR32, GLOB_DAT, JMP_SLOT, RELATIVE, TLS_DTPMOD32 and
+    # TLS_DTPREL32: every module's TLS is dynamic, so TLS_TPREL32 (initial
+    # exec) is refused.
+    "ppc32": (1, 20, ">", {0, 1, 20, 21, 22, 68, 78}),
+    # NONE, GLOB_DAT, JMP_SLOT, RELATIVE, ADDR64, UADDR64, TLS_DTPMOD64 and
+    # TLS_DTPREL64: every module's TLS is dynamic, so TLS_TPREL64 (initial
+    # exec) is refused.
+    "ppc64": (2, 21, ">", {0, 20, 21, 22, 38, 43, 68, 78}),
 }
 
 # The relative relocation of each machine, the only kind ld.so's own
@@ -44,6 +52,8 @@ BOOTSTRAP_RELATIVE = {
     "sparcv9": 22,
     "riscv64": 3,
     "armv7": 23,
+    "ppc32": 22,
+    "ppc64": 22,
 }
 
 PRIVATE_RTLD = {
