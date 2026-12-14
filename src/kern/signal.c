@@ -569,6 +569,7 @@ signal_send_process_info(
 	    (info->code == SI_QUEUE ||
 	     info->code == SI_TIMER ||
 	     info->code == SI_MESGQ ||
+	     info->code == SI_ASYNCIO ||
 	     signo >= SIGRTMIN))
 		queued_notification = 1;
 	if (queued_notification) {
