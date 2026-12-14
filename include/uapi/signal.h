@@ -195,13 +195,45 @@ typedef struct mcontext {
 	uint64_t mc_reserved[5];
 } mcontext_t;
 
-typedef struct ucontext {
+/*
+ * The stack a context runs on, in the widths of the program's own ABI so
+ * that it reads as stack_t of <signal.h>, padded to 24 bytes on every
+ * target.
+ */
+struct ucontext_stack {
+	uapi_ptr_t ss_sp;
+	uapi_ptr_t ss_size;
+	int32_t ss_flags;
+#ifdef KERN_USER_ABI_LP64
+	int32_t ss_reserved;
+#else
+	int32_t ss_reserved[3];
+#endif
+};
+
+/*
+ * The context a signal handler is given and returns through.  <signal.h>
+ * of the C library names it ucontext_t with the types POSIX gives its
+ * members, in the same layout.
+ */
+struct uapi_ucontext {
 	uint64_t uc_flags;
 	uint64_t uc_link;
 	sigset_t uc_sigmask;
 	mcontext_t uc_mcontext;
-	uint64_t uc_reserved[5];
-} ucontext_t;
+	struct ucontext_stack uc_stack;
+	uint64_t uc_reserved[2];
+};
+
+_Static_assert(
+	sizeof(struct ucontext_stack) == 24U,
+	"zedBSD ucontext stack must remain 24 bytes");
+_Static_assert(
+	sizeof(struct uapi_ucontext) == 128U,
+	"zedBSD ucontext must remain 128 bytes");
+_Static_assert(
+	offsetof(struct uapi_ucontext, uc_stack) == 88U,
+	"zedBSD ucontext stack must stay at offset 88");
 
 /*
  * POSIX names the disposition sa_handler, a function pointer, and sa_sigaction

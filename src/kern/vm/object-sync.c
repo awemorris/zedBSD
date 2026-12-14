@@ -396,7 +396,7 @@ vm_object_writeback_prepare(
 	    file->f_inode->i_type != INODE_REG ||
 	    file->f_backing_claim != NULL ||
 	    file->f_format_claim != NULL ||
-	    (file_status_flags_get(file) & O_ACCMODE) == O_RDONLY)
+	    !file_access_writable(file_status_flags_get(file)))
 		return EOPNOTSUPP;
 
 	inode = file_vm_inode(file);

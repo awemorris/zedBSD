@@ -76,10 +76,12 @@ namei_path_flags_at(
 	unsigned symlinks;
 	unsigned long irq;
 	int trailing;
+	int search_granted;
 	int error;
 
 	position = 0;
 	symlinks = 0;
+	search_granted = 0;
 
 	/* Rejects a missing context or result, or an unknown flag. */
 	if (context == NULL ||
@@ -118,11 +120,20 @@ namei_path_flags_at(
 	else
 		path_set(&current, context->cwd.p_mount, context->cwd.p_inode);
 
+	/*
+	 * A start directory that was opened to search is searched without a
+	 * permission check, until the walk leaves it.
+	 */
+	if (path[0] != '/' && (context->flags & CWDINFO_SEARCH_GRANTED) != 0U)
+		search_granted = 1;
+
 	spin_unlock_irqrestore(&context->lock, irq);
 
-	error = search_access(current.p_inode, cred);
-	if (error != 0)
-		goto fail;
+	if (!search_granted) {
+		error = search_access(current.p_inode, cred);
+		if (error != 0)
+			goto fail;
+	}
 
 	/* Walks the components. */
 	while (position < length) {
@@ -131,9 +142,11 @@ namei_path_flags_at(
 			position++;
 		if (position == length)
 			break;
-		error = search_access(current.p_inode, cred);
-		if (error != 0)
-			goto fail;
+		if (!search_granted) {
+			error = search_access(current.p_inode, cred);
+			if (error != 0)
+				goto fail;
+		}
 
 		/* Delimits the component. */
 		start = position;
@@ -159,6 +172,7 @@ namei_path_flags_at(
 		/* A dot-dot goes up, crossing a mount root, but not past the root. */
 		if (component_is(component.cn_nameptr, component.cn_namelen, "..")) {
 			component.cn_flags |= COMPONENT_DOTDOT;
+			search_granted = 0;
 			if (path_equal(&current, &root))
 				continue;
 			error = mount_cross_path_parent(&current, &next_path);
@@ -181,6 +195,7 @@ namei_path_flags_at(
 		/* A mount point on the component enters the mounted filesystem. */
 		error = mount_lookup_child(&current, &component, &next_path);
 		if (error == 0) {
+			search_granted = 0;
 			path_release(&current);
 			current = next_path;
 			continue;
@@ -237,6 +252,7 @@ namei_path_flags_at(
 
 			/* An absolute target restarts from the root. */
 			if (path[0] == '/') {
+				search_granted = 0;
 				path_release(&current);
 				path_set(&current, root.p_mount, root.p_inode);
 			}
@@ -245,6 +261,7 @@ namei_path_flags_at(
 		}
 
 		/* Descends into the component. */
+		search_granted = 0;
 		path_set(&next_path, current.p_mount, next_inode);
 		inode_release(next_inode);
 		path_release(&current);
@@ -267,7 +284,7 @@ namei_path_flags_at(
 		goto fail;
 	}
 
-	if (trailing) {
+	if (trailing && !search_granted) {
 		error = search_access(current.p_inode, cred);
 		if (error != 0)
 			goto fail;

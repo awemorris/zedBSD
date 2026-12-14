@@ -489,6 +489,16 @@ file_status_flags_get(
 	return file != NULL ? (int)atomic_load_acquire(&file->f_flags) : 0;
 }
 
+/* Reports whether open file status flags allow reading through the file. */
+int
+file_access_readable(
+	int flags);
+
+/* Reports whether open file status flags allow writing through the file. */
+int
+file_access_writable(
+	int flags);
+
 void
 file_status_flags_update(
 	struct file *file,

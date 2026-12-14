@@ -45,6 +45,14 @@ struct componentname {
 	unsigned cn_flags;
 };
 
+/*
+ * A cwdinfo flag: the directory it stands for was opened to search, so a
+ * walk of a relative path does not check search permission on that directory
+ * itself.  The walk checks every directory it enters.  The value 0x1 belongs
+ * to the cwdinfo allocator.
+ */
+#define CWDINFO_SEARCH_GRANTED 0x00000002U
+
 struct cwdinfo {
 	refcount_t refs;
 	struct spinlock lock;

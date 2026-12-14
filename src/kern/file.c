@@ -283,8 +283,11 @@ file_openat_cred(
 	if ((flags & ~(O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND |
 		       O_DIRECTORY | O_NONBLOCK | O_NOCTTY | O_NOFOLLOW |
 		       O_SYNC | O_DSYNC | O_DIRECT)) != 0 ||
-	    (flags & O_ACCMODE) > O_RDWR ||
 	    ((flags & O_EXCL) != 0 && (flags & O_CREAT) == 0))
+		return EINVAL;
+
+	/* Opening only to execute or search never truncates what it opens. */
+	if ((flags & O_ACCMODE) == O_EXEC && (flags & O_TRUNC) != 0)
 		return EINVAL;
 
 	/*
@@ -340,14 +343,24 @@ file_openat_cred(
 	 * against the access the flags need.
 	 */
 	if (cred != NULL && created == 0) {
-		/* Reading needs read permission. */
+		/*
+		 * Opening to execute or search needs that permission and no
+		 * more; a descriptor alias leaves the decision to the
+		 * descriptor it names.
+		 */
 		requested = 0;
-		if ((flags & O_ACCMODE) != O_WRONLY)
-			requested |= R_OK;
+		if ((flags & O_ACCMODE) == O_EXEC) {
+			if (inode->i_descriptor_alias == 0U)
+				requested |= X_OK;
+		} else {
+			/* Reading needs read permission. */
+			if (file_access_readable(flags))
+				requested |= R_OK;
 
-		/* Writing, and truncating even in a read-only open, need write permission. */
-		if ((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC) != 0)
-			requested |= W_OK;
+			/* Writing, and truncating even in a read-only open, need write permission. */
+			if (file_access_writable(flags) || (flags & O_TRUNC) != 0)
+				requested |= W_OK;
+		}
 
 		/* Refuses an open the permissions of the existing object do not allow. */
 		error = vfs_access(inode, cred, requested);
@@ -363,7 +376,22 @@ file_openat_cred(
 		goto fail_file;
 	}
 
-	if (inode->i_type == INODE_DIR && (flags & O_ACCMODE) != O_RDONLY) {
+	/*
+	 * Only a regular file or a directory can be opened to execute or
+	 * search; a descriptor alias is replaced by the file it names, which
+	 * the descriptor's own mode has already limited.
+	 */
+	if ((flags & O_ACCMODE) == O_EXEC &&
+	    inode->i_type != INODE_REG &&
+	    inode->i_type != INODE_DIR &&
+	    inode->i_descriptor_alias == 0U) {
+		path_release(&found);
+		error = EINVAL;
+		goto fail_file;
+	}
+
+	/* A directory is only ever opened for reading, execution or search. */
+	if (inode->i_type == INODE_DIR && file_access_writable(flags)) {
 		path_release(&found);
 		error = EISDIR;
 		goto fail_file;
@@ -385,7 +413,7 @@ file_openat_cred(
 	 * Write access is taken before anything changes: a file an exec
 	 * image maps is refused, and nothing is truncated.
 	 */
-	if ((flags & O_ACCMODE) != O_RDONLY && inode->i_type == INODE_REG) {
+	if (file_access_writable(flags) && inode->i_type == INODE_REG) {
 		error = inode_write_access_begin(inode);
 		if (error != 0) {
 			path_release(&found);
@@ -403,7 +431,7 @@ file_openat_cred(
 	if ((flags & O_TRUNC) != 0 &&
 	    created == 0 &&
 	    inode->i_type == INODE_REG &&
-	    (flags & O_ACCMODE) != O_RDONLY) {
+	    file_access_writable(flags)) {
 		error = inode_truncate_limited_cred(inode, 0, UINT64_MAX, cred,
 		    NULL);
 		if (error != 0) {
@@ -494,14 +522,14 @@ file_open_resolved(
 	if (resolved->p_inode->i_type == INODE_SOCKET)
 		return ENXIO;
 	if (resolved->p_inode->i_type == INODE_DIR &&
-	    (flags & O_ACCMODE) != O_RDONLY)
+	    file_access_writable(flags))
 		return EISDIR;
 
 	/* Binds a new file to the path and runs the backend open. */
 	file = file_alloc();
 	if (file == NULL)
 		return ENFILE;
-	if ((flags & O_ACCMODE) != O_RDONLY &&
+	if (file_access_writable(flags) &&
 	    resolved->p_inode->i_type == INODE_REG) {
 		error = inode_write_access_begin(resolved->p_inode);
 		if (error != 0) {
@@ -586,13 +614,19 @@ file_substitute_descriptor(
 	 */
 	requested = (unsigned)flags & O_ACCMODE;
 	held = file_status_flags_get(target) & O_ACCMODE;
-	if ((requested == O_RDONLY || requested == O_RDWR) &&
-	    held != O_RDONLY && held != O_RDWR) {
+	if (file_access_readable((int)requested) &&
+	    !file_access_readable((int)held)) {
 		(void)file_close(target);
 		return EACCES;
 	}
-	if ((requested == O_WRONLY || requested == O_RDWR) &&
-	    held != O_WRONLY && held != O_RDWR) {
+	if (file_access_writable((int)requested) &&
+	    !file_access_writable((int)held)) {
+		(void)file_close(target);
+		return EACCES;
+	}
+
+	/* A descriptor held only to execute or search is reopened only so. */
+	if ((requested == O_EXEC) != (held == O_EXEC)) {
 		(void)file_close(target);
 		return EACCES;
 	}
@@ -663,7 +697,7 @@ file_open_lookup_or_create(
 	/* Only a missing name of an open that could change it goes further. */
 	if (error != ENOENT)
 		return error;
-	if ((flags & O_ACCMODE) == O_RDONLY &&
+	if (!file_access_writable(flags) &&
 	    (flags & (O_CREAT | O_TRUNC | O_APPEND)) == 0)
 		return ENOENT;
 
@@ -823,6 +857,56 @@ file_ioctl(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reports whether open file status flags allow reading through the file.
+ *
+ * Only an access mode of reading or of reading and writing does.  The
+ * mode that opens to execute or search takes neither, so a test written as
+ * "not write-only" would wrongly let it read.
+ */
+int
+file_access_readable(
+	int flags)
+{
+	int mode;
+
+	/* Takes the access mode out of the flags. */
+	mode = flags & O_ACCMODE;
+
+	/* Reading is allowed by the read-only and the read-write modes. */
+	if (mode == O_RDONLY)
+		return 1;
+	if (mode == O_RDWR)
+		return 1;
+
+	/* Every other mode, including execute and search, does not read. */
+	return 0;
+}
+
+/*
+ * Reports whether open file status flags allow writing through the file.
+ *
+ * Only an access mode of writing or of reading and writing does.
+ */
+int
+file_access_writable(
+	int flags)
+{
+	int mode;
+
+	/* Takes the access mode out of the flags. */
+	mode = flags & O_ACCMODE;
+
+	/* Writing is allowed by the write-only and the read-write modes. */
+	if (mode == O_WRONLY)
+		return 1;
+	if (mode == O_RDWR)
+		return 1;
+
+	/* Every other mode, including execute and search, does not write. */
 	return 0;
 }
 
@@ -1425,10 +1509,10 @@ file_io_begin_cred(
 		return EINVAL;
 	flags = file_status_flags_get(file);
 	if (writing) {
-		if ((flags & O_ACCMODE) == O_RDONLY)
+		if (!file_access_writable(flags))
 			return EBADF;
 	} else {
-		if ((flags & O_ACCMODE) == O_WRONLY)
+		if (!file_access_readable(flags))
 			return EBADF;
 	}
 
@@ -2660,6 +2744,10 @@ file_readdir(
 		return EINVAL;
 	if (file->f_inode == NULL || file->f_inode->i_type != INODE_DIR)
 		return ENOTDIR;
+
+	/* A directory opened only to search cannot be listed. */
+	if (!file_access_readable(file_status_flags_get(file)))
+		return EBADF;
 	if (file->f_ops == NULL || file->f_ops->readdir == NULL)
 		return EOPNOTSUPP;
 

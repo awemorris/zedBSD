@@ -47,7 +47,7 @@ struct thread_signal_level {
 	unsigned restart_on_return;
 	unsigned used_altstack;
 	uintptr_t user_ucontext;
-	ucontext_t saved_ucontext;
+	struct uapi_ucontext saved_ucontext;
 };
 
 enum thread_state {

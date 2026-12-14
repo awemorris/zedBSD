@@ -4934,7 +4934,7 @@ overlay_regular_open(
 
 	/* A writable open copies a lower file up first. */
 	status_flags = file_status_flags_get(file);
-	if ((status_flags & O_ACCMODE) != O_RDONLY) {
+	if (file_access_writable(status_flags)) {
 		error = overlay_copy_up_regular(file->f_inode);
 		if (error != 0)
 			return error;
@@ -4958,6 +4958,12 @@ overlay_regular_open(
 	/* The real file takes the flags the caller opened this one with. */
 	real_flags = file_status_flags_get(file);
 	real_flags &= ~(O_CREAT | O_EXCL | O_TRUNC);
+
+	/* The real file is read through the kernel, whatever this open may do. */
+	if ((real_flags & O_ACCMODE) == O_EXEC)
+		real_flags = (real_flags & ~O_ACCMODE) | O_RDONLY;
+
+	/* Opens the real file behind the overlay file. */
 	error = file_open_resolved(&visible, real_flags, &info->real);
 	path_release(&visible);
 	if (error != 0) {

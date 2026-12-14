@@ -167,10 +167,10 @@ record_lock_apply(
 	 */
 	if (!whole_file) {
 		if (request->type == F_RDLCK &&
-		    (file_status_flags_get(file) & O_ACCMODE) == O_WRONLY)
+		    !file_access_readable(file_status_flags_get(file)))
 			return EBADF;
 		if (request->type == F_WRLCK &&
-		    (file_status_flags_get(file) & O_ACCMODE) == O_RDONLY)
+		    !file_access_writable(file_status_flags_get(file)))
 			return EBADF;
 	}
 
