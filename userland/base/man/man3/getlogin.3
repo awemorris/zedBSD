@@ -12,23 +12,37 @@ Standard C Library (libc)
 .fi
 .SH DESCRIPTION
 .B getlogin
-returns a pointer to the login name.
+returns a pointer to the login name of the user logged in on the terminal of
+the calling process.
 .B getlogin_r
 copies it into
 .IR buf ,
 which must have room for
 .I bufsize
-bytes, at least 5.
+bytes, the name and its terminating null byte.
 .PP
-The name is always
-.BR root :
-the functions do not look at a login record or at the controlling terminal.
+The terminal is the first of the descriptors 0, 1 and 2 for which
+.BR ttyname_r (3)
+succeeds.
+Its name, without the directory, is looked up in the user accounting
+database
+.RI ( /var/run/utmp ,
+see
+.BR getutxent (3)):
+the name is that of the last
+.B USER_PROCESS
+record whose line is the terminal's.
+The functions do not use the position of
+.BR getutxent (3).
+.PP
 .B getlogin
-returns a pointer to a static string.
+returns a pointer to a static string that is overwritten by the next call;
+it is not thread-safe.
 .SH RETURN VALUE
 .B getlogin
-always returns a pointer to
-.BR root .
+returns a pointer to the login name, or a null pointer with
+.I errno
+set.
 .PP
 .B getlogin_r
 returns 0 on success, and on failure it returns the error number; it does not
@@ -40,11 +54,26 @@ set
 .I buf
 is a null pointer.
 .TP
+.B ENOTTY
+None of the descriptors 0, 1 and 2 is a terminal.
+.TP
+.B ENOENT
+The database has no user record for the terminal, or does not exist.
+.TP
 .B ERANGE
 .I bufsize
-is less than 5.
+is too small for the name.
+.TP
+.B EIO
+The database could not be read.
+.PP
+Other errors of
+.BR open (2)
+on the database are returned as they are.
 .SH STANDARDS
 POSIX.1-2008.
 .SH SEE ALSO
 .BR getpwuid (3),
+.BR getutxent (3),
+.BR ttyname (3),
 .BR getuid (2)

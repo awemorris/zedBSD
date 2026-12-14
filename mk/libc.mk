@@ -26,6 +26,8 @@ LIBC_SOURCES := \
 	src/libc/stdlib-extra.c \
 	src/libc/sort.c \
 	src/libc/time-extra.c \
+	src/libc/strptime.c \
+	src/libc/getdate.c \
 	src/libc/stdio-extra.c \
 	src/libc/memstream.c \
 	src/libc/scan.c \
@@ -80,6 +82,7 @@ LIBC_SOURCES := \
 	src/libc/account.c \
 	src/libc/crypt.c \
 	src/libc/utmpx.c \
+	src/libc/getlogin.c \
 	src/libc/atomic-runtime.c \
 	src/libc/resolv.c \
 	src/libc/regex/regcomp.c \
