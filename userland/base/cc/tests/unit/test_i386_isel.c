@@ -138,6 +138,12 @@ print_operand(
 		} else if (operand->u.mem.symbol != 0) {
 			symbol = ir_symbol_at(module, operand->u.mem.symbol - 1);
 			zc_buf_printf(out, "$%s", symbol->name);
+
+			/* A symbol with a base register is reached from that register (the table's start in position-independent code). */
+			if (operand->u.mem.base != CG_REG_NONE) {
+				zc_buf_putc(out, '+');
+				print_register(out, operand->u.mem.base);
+			}
 		} else {
 			print_register(out, operand->u.mem.base);
 		}
@@ -305,6 +311,9 @@ show_log(
 	fseek(log, 0, SEEK_END);
 }
 
+/* Whether the modules the fixtures parse are position independent. */
+static int fixture_pic;
+
 /* Parses IR text into a fresh module of the i386 target (software floating point when soft is set); the lines end with NULL. */
 static void
 fixture_parse(
@@ -324,6 +333,7 @@ fixture_parse(
 	fx->module.features = zc_target_i386.default_features & ~ZC_FEAT_SOFT_FLOAT;
 	if (soft)
 		fx->module.features |= ZC_FEAT_SOFT_FLOAT;
+	fx->module.pic = fixture_pic;
 
 	/* Reads the text. */
 	zc_buf_init(&text);
@@ -379,8 +389,8 @@ fixture_lower(
 	fx->lowered = 1;
 
 	/* The machine function must satisfy the rules every target's output satisfies. */
-	cg_func_compute_cfg(&fx->func, &i386_cg_target_ops);
-	status = cg_verify(&fx->func, &i386_cg_target_ops, 0, &fx->diag);
+	cg_func_compute_cfg(&fx->func, cg_target_ops_for_module(&fx->module));
+	status = cg_verify(&fx->func, cg_target_ops_for_module(&fx->module), 0, &fx->diag);
 	CHECK_I64(status, 0);
 
 	/* Remembers which operations were lowered. */
@@ -3744,6 +3754,7 @@ static unsigned long semantic_runs;
 #define MACHINE_SYMBOLS		0x2800U
 #define MACHINE_SYMBOL_SIZE	0x40U
 #define MACHINE_SYMBOL_LIMIT	128U
+#define MACHINE_GOT		0x4800U
 #define MACHINE_SLOTS		0x5000U
 #define MACHINE_SLOT_AREA	0x800U
 #define MACHINE_SLOT_LIMIT	64U
@@ -3797,6 +3808,7 @@ struct machine {
 	uint32_t ret_pop;
 	double fp[MACHINE_FP_DEPTH];
 	unsigned fp_depth;
+	int pic;			/* the code is position independent: the symbols are reached from the table whose start ebx holds */
 };
 
 /* Finds a function of a program by name: its entry, or NULL for a function the machine itself provides. */
@@ -3966,6 +3978,23 @@ machine_address(
 		address = machine->slot_address[machine->depth][operand->u.mem.slot];
 	} else if (operand->u.mem.symbol != 0) {
 		address = machine_symbol_address(machine, operand->u.mem.symbol);
+
+		/* Position-independent code reaches a symbol as its distance from the table's start (the base register adds the start), or as the slot of the table that holds its address. */
+		if (machine->pic) {
+			if (operand->u.mem.base != I386_EBX) {
+				machine_fail(machine, "symbol reached without the table's pointer in position-independent code");
+				return 0;
+			}
+
+			if (operand->u.mem.ref == CG_REF_GOT)
+				address = MACHINE_GOT + 4U * (operand->u.mem.symbol - 1U);
+			else if (operand->u.mem.ref != CG_REF_PCREL) {
+				machine_fail(machine, "symbol reference of a kind the machine does not have");
+				return 0;
+			}
+
+			address -= MACHINE_GOT;
+		}
 	}
 
 	if (operand->u.mem.base != CG_REG_NONE) {
@@ -4016,8 +4045,14 @@ machine_read(
 		return (uint32_t)operand->u.imm;
 
 	/* The address of a symbol is a constant of the link. */
-	if (operand->kind == CG_OPD_SYM)
+	if (operand->kind == CG_OPD_SYM) {
+		if (machine->pic) {
+			machine_fail(machine, "absolute address of a symbol in position-independent code");
+			return 0;
+		}
+
 		return machine_symbol_address(machine, operand->u.sym.symbol) + (uint32_t)operand->u.sym.addend;
+	}
 
 	/* Anything else is memory, little endian, at the sum of the parts of the address. */
 	if (operand->kind != CG_OPD_MEM) {
@@ -4643,6 +4678,11 @@ machine_step(
 		machine_call(machine, inst);
 		break;
 
+	case I386_GOT_BASE:
+		/* The start of the global offset table, wherever the code is. */
+		machine_write(machine, &inst->op[0], MACHINE_GOT);
+		break;
+
 	case I386_FLD:
 		/* A single or a double from memory is widened to the register's own width, which is at least a double here. */
 		if (inst->op[0].size == 4)
@@ -4700,6 +4740,12 @@ machine_call(
 
 	if (machine->program == NULL) {
 		machine_fail(machine, "call in a machine without a program");
+		return;
+	}
+
+	/* A call through the PLT enters a stub that jumps through a slot named from ebx, which must hold the table's start. */
+	if (inst->op[0].kind == CG_OPD_SYM && inst->op[0].u.sym.ref == CG_REF_CALL && machine->pic && machine->reg[I386_EBX] != MACHINE_GOT) {
+		machine_fail(machine, "call through the PLT without the table's start in ebx");
 		return;
 	}
 
@@ -4898,8 +4944,12 @@ machine_invoke(
 	if (machine->framed && machine_load(machine, args_base - 4, 4) != (uint32_t)MACHINE_RETURN)
 		machine_fail(machine, "return address changed");
 
-	if (machine->reg[I386_EBX] != entry_ebx)
+	/* A function before frame layout that sets up the table's pointer leaves ebx as it made it: the save and the restore are part of the frame. */
+	if (machine->reg[I386_EBX] != entry_ebx && (machine->framed || !machine->pic))
 		machine_fail(machine, "ebx not preserved");
+
+	if (!machine->framed && machine->pic)
+		machine->reg[I386_EBX] = entry_ebx;
 
 	if (machine->reg[I386_ESI] != entry_esi)
 		machine_fail(machine, "esi not preserved");
@@ -4936,6 +4986,15 @@ machine_boot(
 	machine->program = program;
 	machine->framed = framed;
 	machine->state = seed | 1U;
+	machine->pic = program != NULL && program->fx.module.pic;
+
+	/* The slot of each symbol of the table holds the symbol's address. */
+	if (machine->pic) {
+		for (number = 0;
+		     number < MACHINE_SYMBOL_LIMIT;
+		     number++)
+			machine_store(machine, MACHINE_GOT + 4U * number, 4, MACHINE_SYMBOLS + MACHINE_SYMBOL_SIZE * number);
+	}
 
 	/* A seed makes the registers, the flags and the stack below the arguments unrelated values. */
 	if (seed == 0)
@@ -4945,6 +5004,10 @@ machine_boot(
 	     number < MACHINE_REGISTERS;
 	     number++)
 		machine->reg[number] = machine_random(machine);
+
+	/* The code under test is entered with ebx not holding the table's start, so a function that calls through the PLT without setting it up is caught. */
+	if (machine->pic && machine->reg[I386_EBX] == MACHINE_GOT)
+		machine->reg[I386_EBX] ^= 1U;
 
 	machine->carry = machine_random(machine) & 1U;
 	machine->zero = machine_random(machine) & 1U;
@@ -5715,6 +5778,10 @@ struct job {
 	const void *context;
 };
 
+/* Whether the programs are made as position-independent code, and how many runs of such programs there were. */
+static int job_pic;
+static unsigned long job_pic_runs;
+
 /* The machine and the program every run uses; they are large, so they are not on the stack. */
 static struct machine job_machine;
 static struct program job_program;
@@ -6320,9 +6387,13 @@ program_add(
 	const char *name,
 	unsigned form)
 {
+	const struct cg_target_ops *ops;
 	struct program_func *entry;
 	struct ir_func *ir;
 	int status;
+
+	/* The code generator of the module's kind of code: position independent code keeps ebx. */
+	ops = cg_target_ops_for_module(&program->fx.module);
 
 	/* The function is in the module. */
 	ir = fixture_function(&program->fx, name);
@@ -6347,8 +6418,8 @@ program_add(
 	}
 
 	/* The machine function must satisfy the rules every target's output satisfies. */
-	cg_func_compute_cfg(&entry->func, &i386_cg_target_ops);
-	status = cg_verify(&entry->func, &i386_cg_target_ops, 0, &program->fx.diag);
+	cg_func_compute_cfg(&entry->func, ops);
+	status = cg_verify(&entry->func, ops, 0, &program->fx.diag);
 	CHECK_I64(status, 0);
 	if (status != 0)
 		return 0;
@@ -6357,7 +6428,7 @@ program_add(
 		return 1;
 
 	/* The allocated forms: registers, then the frame, as the code generator does them. */
-	status = cg_allocate(&entry->func, &i386_cg_target_ops, form == 2, &program->fx.diag);
+	status = cg_allocate(&entry->func, ops, form == 2, &program->fx.diag);
 	CHECK_I64(status, 0);
 	if (status != 0) {
 		show_log(program->fx.log);
@@ -6365,7 +6436,7 @@ program_add(
 	}
 
 	i386_finish_frame(&entry->func);
-	status = cg_verify(&entry->func, &i386_cg_target_ops, 1, &program->fx.diag);
+	status = cg_verify(&entry->func, ops, 1, &program->fx.diag);
 	CHECK_I64(status, 0);
 	if (status != 0) {
 		show_log(program->fx.log);
@@ -6396,6 +6467,7 @@ program_open(
 
 	if (!program->fx.parsed)
 		return 0;
+	program->fx.module.pic = job_pic;
 
 	/* The widening of the arguments and the result, which the front end would have set from the C types. */
 	if (job->extensions != NULL)
@@ -6528,6 +6600,8 @@ job_run_once(
 	actual = machine_run_function(machine, &job_program.funcs[0].func, words, count);
 	job_runs++;
 	job_form_runs[form]++;
+	if (job_pic)
+		job_pic_runs++;
 	sim_text(text_a, arguments[0]);
 	sim_text(text_b, arguments[1]);
 	if (machine->failed) {
@@ -7454,6 +7528,102 @@ test_program_floats(void)
 	job_run(&job);
 }
 
+
+/*
+ * Position-independent code: every symbol is reached from the table whose start ebx holds, the function sets ebx up first
+ * when it reaches one, and a function that reaches none does not.
+ *
+ * A symbol bound here ($loc, local; $h, a local function) is a distance from the table (a symbol operand with ebx as its
+ * base, written @GOTOFF).  Another (the exported object $pub, the undeclared $ext) is read from its slot of the table
+ * (the "got" reference with ebx as its base) and then accessed through the register.  A call to a symbol bound here is
+ * direct and one to any other goes through the PLT ("call").
+ */
+static void
+test_lower_pic(void)
+{
+	static const char *const symbols_ir[] = {
+		"object $loc size 16 align 4 local zero",
+		"object $pub size 16 align 4 global zero",
+		"declare object $ext",
+		"declare func $g",
+		"func $h local (i32 v1) -> i32 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $loc+4",
+		"  v2 = globaladdr $pub+4",
+		"  v3 = load.i32 [$loc+8] align 4",
+		"  v4 = load.i32 [$pub+0] align 4",
+		"  store.i32 [$ext+12], v3 align 4",
+		"  v5 = call.i32 $g(i32 v3)",
+		"  v6 = call.i32 $h(i32 v4)",
+		"  v7 = add.i32 v1, v2",
+		"  v8 = add.i32 v5, v6",
+		"  v9 = add.i32 v7, v8",
+		"  ret v9",
+		"}",
+		NULL
+	};
+	static const char *const symbols_expected[] = {
+		"0: GOT_BASE %ebx.4",
+		"0: JMP b1",
+		"1: LEA v0.4, [$loc+%ebx+4 pcrel].4",
+		"1: MOV v1.4, [$pub+%ebx+0 got].4",
+		"1: ADD v1.4, $4",
+		"1: MOV v2.4, [$loc+%ebx+8 pcrel].4",
+		"1: MOV v9.4, [$pub+%ebx+0 got].4",
+		"1: MOV v3.4, [v9+0].4",
+		"1: MOV v10.4, [$ext+%ebx+0 got].4",
+		"1: MOV [v10+12].4, v2.4",
+		"1: MOV [%esp+0].4, v2.4",
+		"1: CALL $g+0 call, {stack=16}",
+		"1: MOV v4.4, %eax.4",
+		"1: MOV [%esp+0].4, v3.4",
+		"1: CALL $h+0 pcrel, {stack=16}",
+		"1: MOV v5.4, %eax.4",
+		"1: MOV v6.4, v0.4",
+		"1: ADD v6.4, v1.4",
+		"1: MOV v7.4, v4.4",
+		"1: ADD v7.4, v5.4",
+		"1: MOV v8.4, v6.4",
+		"1: ADD v8.4, v7.4",
+		"1: MOV %eax.4, v8.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const bare_ir[] = {
+		"object $loc size 16 align 4 local zero",
+		"declare func $g",
+		"func $h local (i32 v1) -> i32 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = call.i32 $h(i32 v1)",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const bare_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: MOV [%esp+0].4, v0.4",
+		"1: CALL $h+0 pcrel, {stack=16}",
+		"1: MOV v1.4, %eax.4",
+		"1: MOV %eax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+
+	fixture_pic = 1;
+	expect_function_with("pic symbols", symbols_ir, "f", 0, 0, symbols_expected);
+	expect_function_with("pic bare", bare_ir, "f", 0, 0, bare_expected);
+	fixture_pic = 0;
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -7472,6 +7642,7 @@ main(void)
 	test_lower_conversions();
 	test_lower_load_store_sizes();
 	test_lower_globals();
+	test_lower_pic();
 	test_lower_calls();
 	test_lower_narrow_extensions();
 	test_lower_integer_pair_arithmetic();
@@ -7507,6 +7678,17 @@ main(void)
 	test_program_spills();
 	test_program_variadic();
 	test_program_floats();
+
+	/* The same programs as position-independent code: every symbol is reached from the table whose start the function puts in ebx, and a call through the PLT needs it there. */
+	job_pic = 1;
+	test_program_memory();
+	test_program_switch();
+	test_program_calls();
+	test_program_aggregates();
+	test_program_spills();
+	test_program_variadic();
+	test_program_floats();
+	job_pic = 0;
 	test_every_ir_opcode_covered();
 
 	/* The semantic tests must have run the functions they build, on enough inputs. */
@@ -7520,6 +7702,8 @@ main(void)
 	CHECK(job_form_runs[0] > 40000);
 	CHECK(job_form_runs[1] > 40000);
 	CHECK(job_form_runs[2] > 40000);
+	printf("  position-independent programs: %lu runs\n", job_pic_runs);
+	CHECK(job_pic_runs > 80000);
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_i386_isel");

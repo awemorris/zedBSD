@@ -1062,6 +1062,116 @@ test_hello_link(void)
 	remove(assembly);
 }
 
+
+/*
+ * Compiles a C program as position-independent code with the tools' own compiler and links it as a position-independent
+ * executable with the platform's C library, the whole way from the C text to the bytes.
+ *
+ * The compiler puts the table's start in ebx with the sequence call .L; .L: popl %ebx; addl $_GLOBAL_OFFSET_TABLE_+1, %ebx
+ * (e8 00 00 00 00 5b 81 c3 and a 32-bit field), so after the pop ebx is the address of the pop, and adding the field must
+ * give the table's address: the test finds each such sequence and checks that.  The call of puts goes to the PLT, and
+ * an exported variable is read through its slot.
+ */
+static void
+test_compiled_hello(void)
+{
+	static const char source[] =
+		"#include <stdio.h>\n"
+		"int counter = 3;\n"
+		"static int table[3] = { 1, 2, 3 };\n"
+		"int main(void)\n{\n\tint i, sum = 0;\n\tfor (i = 0; i < 3; i++)\n\t\tsum += table[i];\n"
+		"\tcounter += sum;\n\tputs(\"hello, world\");\n\treturn counter;\n}\n";
+	struct output *out;
+	struct section text;
+	struct section plt;
+	struct section got;
+	const unsigned char *code;
+	const char *sysroot;
+	char startup[512];
+	char library[512];
+	char runtime[512];
+	char program[256];
+	char object[256];
+	char output[256];
+	char arguments[4096];
+	unsigned sequences;
+	unsigned plt_calls;
+	uint32_t target;
+	uint32_t index;
+
+	/* The sysroot of the platform, from the environment or the tree's own build. */
+	sysroot = getenv("ZCC_I386_SYSROOT");
+	if (sysroot == NULL || sysroot[0] == '\0')
+		sysroot = "build/pc9801ns/sysroot";
+	sprintf(startup, "%s/usr/lib/crt1.o", sysroot);
+	sprintf(library, "%s/usr/lib/libc.so", sysroot);
+	sprintf(runtime, "%s/usr/lib/libzedbsd-compiler-rt.a", sysroot);
+	if (access(startup, R_OK) != 0 || access(library, R_OK) != 0 || access(runtime, R_OK) != 0) {
+		printf("test_ld_i386_dyn: compiled hello link NOT DONE (no sysroot at %s)\n", sysroot);
+		return;
+	}
+
+	/* The program's source, compiled as position-independent code. */
+	file_path(program, sizeof(program), "chello.c");
+	file_path(object, sizeof(object), "chello.o");
+	file_path(output, sizeof(output), "chello.out");
+	CHECK_I64(zc_file_write(program, source, strlen(source), 0644), 0);
+	sprintf(arguments, "-c -fPIC --target=i386 --sysroot='%s' '%s' -o '%s'", sysroot, program, object);
+	CHECK_I64(run_tool("c89", arguments), 0);
+
+	/* The link as a position-independent executable. */
+	sprintf(arguments, "-m elf_i386 -pie -o '%s' '%s' '%s' '%s' '%s'", output, startup, object, library, runtime);
+	CHECK_I64(run_tool("ld", arguments), 0);
+	out = zc_xmalloc(sizeof(*out));
+	out->length = read_file(output, out->bytes);
+	CHECK(out->length > 0x400U);
+	if (out->length <= 0x400U) {
+		free(out);
+		return;
+	}
+
+	/* The output is a dynamic program for the i386 loader. */
+	if (system("python3 --version > /dev/null 2>&1") == 0) {
+		sprintf(arguments, "python3 mk/tools/check-dynamic-elf.py --machine i386 --role program '%s' > /dev/null 2>&1", output);
+		CHECK_I64(system(arguments), 0);
+	}
+
+	/* The sections the sequences are checked against. */
+	text = find_section(out, ".text");
+	plt = find_section(out, ".plt");
+	got = find_section(out, ".got");
+	CHECK(text.found && plt.found && got.found);
+	code = out->bytes + text.offset;
+
+	/* Each sequence that sets up the table's pointer, and each call that lands in the PLT. */
+	sequences = 0;
+	plt_calls = 0;
+	for (index = 0;
+	     index + 12U <= text.size;
+	     index++) {
+		if (code[index] == 0xe8 && get32(code + index + 1) == 0 && code[index + 5] == 0x5b && code[index + 6] == 0x81 && code[index + 7] == 0xc3) {
+			/* ebx is the address after the call (the pop's), and the field is added to it. */
+			CHECK_U64(text.address + index + 5U + get32(code + index + 8), got.address);
+			sequences++;
+		}
+
+		if (code[index] == 0xe8) {
+			target = text.address + index + 5U + get32(code + index + 1);
+			if (target >= plt.address && target < plt.address + plt.size)
+				plt_calls++;
+		}
+	}
+
+	/* main sets the pointer up once, and so does the start-up code; main calls puts through the PLT. */
+	CHECK(sequences >= 1);
+	CHECK(plt_calls >= 1);
+
+	free(out);
+	remove(output);
+	remove(object);
+	remove(program);
+}
+
 int
 main(void)
 {
@@ -1074,6 +1184,7 @@ main(void)
 	test_pie_tls();
 	test_refused();
 	test_hello_link();
+	test_compiled_hello();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ld_i386_dyn");

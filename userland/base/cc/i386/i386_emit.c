@@ -122,7 +122,8 @@ static const char *i386_mnemonic(const struct cg_inst *inst);
 static void i386_emit_inst(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
 static void i386_emit_operand(const struct cg_func *func, const struct ir_module *module, const struct cg_operand *operand, struct zc_buf *out);
 static void i386_emit_memory(const struct ir_module *module, const struct cg_mem *mem, struct zc_buf *out);
-static void i386_emit_symbol(const struct ir_module *module, uint32_t symbol, int64_t addend, enum cg_sym_ref ref, struct zc_buf *out);
+static void i386_emit_symbol(const struct ir_module *module, uint32_t symbol, int64_t addend, enum cg_sym_ref ref, int from_table, struct zc_buf *out);
+static void i386_emit_got_base(const struct cg_func *func, const struct ir_module *module, struct zc_buf *out);
 static void i386_emit_jump_table(const struct cg_func *func, const struct ir_module *module, const struct cg_block *block, size_t first, struct zc_buf *out);
 static void i386_emit_reversed(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
 static void i386_emit_stack_adjust(const struct cg_inst *inst, struct zc_buf *out);
@@ -924,8 +925,8 @@ i386_mnemonic(
 	case I386_JMP_TABLE:
 	case I386_JT_TARGET:
 	case I386_ALLOCA_ADDR:
-		return NULL;
 	case I386_GOT_BASE:
+		return NULL;
 	case I386_LOCK_ARITH:
 		zc_internal_error(__FILE__, __LINE__, "opcode has no text yet");
 		return NULL;
@@ -958,6 +959,12 @@ i386_emit_inst(
 	/* A stack allocation has to be turned into an address by the frame layout first. */
 	if (inst->opcode == I386_ALLOCA_ADDR)
 		zc_internal_error(__FILE__, __LINE__, "stack allocation address left after frame layout");
+
+	/* The table's pointer takes several lines. */
+	if (inst->opcode == I386_GOT_BASE) {
+		i386_emit_got_base(func, module, out);
+		return;
+	}
 
 	/* The adjustment of esp is an add or a subtract by the sign of its amount. */
 	if (inst->opcode == I386_SP_ADJUST) {
@@ -1032,7 +1039,7 @@ i386_emit_inst(
 		/* A direct call names the symbol as a target, not as a value; an indirect one has a star before the register or memory it goes through. */
 		zc_buf_putc(out, '\t');
 		if (inst->op[0].kind == CG_OPD_SYM) {
-			i386_emit_symbol(module, inst->op[0].u.sym.symbol, inst->op[0].u.sym.addend, inst->op[0].u.sym.ref, out);
+			i386_emit_symbol(module, inst->op[0].u.sym.symbol, inst->op[0].u.sym.addend, inst->op[0].u.sym.ref, 0, out);
 			break;
 		}
 
@@ -1083,6 +1090,34 @@ i386_emit_inst(
 
 	/* Ends the line. */
 	zc_buf_putc(out, '\n');
+}
+
+/*
+ * Writes the lines that put the start of the global offset table in ebx: the address after the call is read back from the stack, and
+ * the distance from there to the table is added.
+ *
+ * The expression names the table with an offset of 1, the distance from the instruction that adds (which follows the one-byte pop) to the
+ * label after the call; the assembler turns the field into the table's address less the place, with the field's own distance added.
+ */
+static void
+i386_emit_got_base(
+	const struct cg_func *func,
+	const struct ir_module *module,
+	struct zc_buf *out)
+{
+	uint32_t func_symbol;
+
+	/* The label after the call is numbered by the function's symbol. */
+	func_symbol = ir_symbol_find(module, func->name);
+	if (func_symbol == IR_NONE)
+		zc_internal_error(__FILE__, __LINE__, "function without a symbol");
+
+	/* The call to the next instruction pushes its own address, which the pop takes. */
+	zc_buf_puts(out, "\tcall\t");
+	cg_emit_local_label(module, func_symbol, 'g', 0, out);
+	zc_buf_putc(out, '\n');
+	cg_emit_local_label(module, func_symbol, 'g', 0, out);
+	zc_buf_puts(out, ":\n\tpopl\t%ebx\n\taddl\t$_GLOBAL_OFFSET_TABLE_+1, %ebx\n");
 }
 
 /* Writes the instruction that moves esp by the amount: a subtract for a negative one, an add for the rest. */
@@ -1157,7 +1192,7 @@ i386_emit_operand(
 	case CG_OPD_SYM:
 		/* The address of a symbol used as a value is an immediate. */
 		zc_buf_putc(out, '$');
-		i386_emit_symbol(module, operand->u.sym.symbol, operand->u.sym.addend, operand->u.sym.ref, out);
+		i386_emit_symbol(module, operand->u.sym.symbol, operand->u.sym.addend, operand->u.sym.ref, 0, out);
 		break;
 
 	case CG_OPD_BLOCK:
@@ -1194,7 +1229,8 @@ i386_emit_memory(
 		if (mem->ref != CG_REF_PCREL && mem->ref != CG_REF_GOT)
 			zc_internal_error(__FILE__, __LINE__, "symbol memory with a reference kind that has no text yet");
 
-		i386_emit_symbol(module, mem->symbol, mem->disp, mem->ref, out);
+		/* A symbol with ebx as its base is a distance from the global offset table, whose start ebx holds. */
+		i386_emit_symbol(module, mem->symbol, mem->disp, mem->ref, module->pic && mem->base == I386_EBX && mem->ref == CG_REF_PCREL, out);
 	} else if (mem->disp != 0 || (mem->base == CG_REG_NONE && mem->index == CG_REG_NONE)) {
 		/* The displacement is left out when it is zero and a register carries the address. */
 		i386_emit_number(out, mem->disp);
@@ -1227,6 +1263,7 @@ i386_emit_symbol(
 	uint32_t symbol,
 	int64_t addend,
 	enum cg_sym_ref ref,
+	int from_table,
 	struct zc_buf *out)
 {
 	/* The name of the symbol comes first. */
@@ -1235,7 +1272,9 @@ i386_emit_symbol(
 	/* Names the relocation the reference needs, which the assembler turns into the right type. */
 	switch (ref) {
 	case CG_REF_PCREL:
-		/* A direct reference: the address the linker gives the symbol. */
+		/* A direct reference: the address the linker gives the symbol, or its distance from the table. */
+		if (from_table)
+			zc_buf_puts(out, "@GOTOFF");
 		break;
 	case CG_REF_CALL:
 		zc_buf_puts(out, "@PLT");
@@ -1289,12 +1328,20 @@ i386_emit_jump_table(
 	if (func_symbol == IR_NONE)
 		zc_internal_error(__FILE__, __LINE__, "function without a symbol");
 
-	/* Jumps through the table entry the index selects. */
-	zc_buf_puts(out, "\tjmp\t*");
-	cg_emit_local_label(module, func_symbol, 'j', table_number, out);
-	zc_buf_printf(out, "(,%%%s,4)\n", i386_register_name(jump->op[0].u.reg, 4));
+	/* Jumps through the table entry the index selects.  Position-independent code keeps in the table the distances of the blocks from the global offset table, and the index register, which nothing reads after the jump, takes the entry and the table's start. */
+	if (module->pic) {
+		zc_buf_puts(out, "\tmovl\t");
+		cg_emit_local_label(module, func_symbol, 'j', table_number, out);
+		zc_buf_printf(out, "@GOTOFF(%%ebx,%%%s,4), %%%s\n", i386_register_name(jump->op[0].u.reg, 4), i386_register_name(jump->op[0].u.reg, 4));
+		zc_buf_printf(out, "\taddl\t%%ebx, %%%s\n", i386_register_name(jump->op[0].u.reg, 4));
+		zc_buf_printf(out, "\tjmp\t*%%%s\n", i386_register_name(jump->op[0].u.reg, 4));
+	} else {
+		zc_buf_puts(out, "\tjmp\t*");
+		cg_emit_local_label(module, func_symbol, 'j', table_number, out);
+		zc_buf_printf(out, "(,%%%s,4)\n", i386_register_name(jump->op[0].u.reg, 4));
+	}
 
-	/* The table: 4-byte entries, each the address of a block. */
+	/* The table: 4-byte entries, each the address of a block (or its distance from the table in position-independent code). */
 	zc_buf_puts(out, "\t.p2align\t2\n");
 	cg_emit_local_label(module, func_symbol, 'j', table_number, out);
 	zc_buf_puts(out, ":\n");
@@ -1307,6 +1354,9 @@ i386_emit_jump_table(
 
 		zc_buf_puts(out, "\t.long\t");
 		cg_emit_block_label(module, func_symbol, entry->op[0].u.block, out);
+		if (module->pic)
+			zc_buf_puts(out, "@GOTOFF");
+
 		zc_buf_putc(out, '\n');
 	}
 }
