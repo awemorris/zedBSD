@@ -91,7 +91,7 @@ extern void __pthread_cancel_point(void) __attribute__((weak));
 extern void __pthread_fork_prepare(void) __attribute__((weak));
 extern void __pthread_fork_parent(void) __attribute__((weak));
 extern void __pthread_fork_child(void) __attribute__((weak));
-extern void __timer_sigev_thread_fork_child(void) __attribute__((weak));
+extern void __libc_sigev_fork_child(void) __attribute__((weak));
 
 /*
  * The atomic runtime's fork hooks (atomic-runtime.c).  They hold and give
@@ -3780,8 +3780,8 @@ fork(
  * Kernel timers are not inherited.  Reset libc's SIGEV_THREAD
 		 * generation and reserved signal before user atfork handlers
 		 * run. */
-		if (__timer_sigev_thread_fork_child != NULL)
-			__timer_sigev_thread_fork_child();
+		if (__libc_sigev_fork_child != NULL)
+			__libc_sigev_fork_child();
 
 		/* Handles the pthread fork child availability. */
 		if (__pthread_fork_child != NULL)
