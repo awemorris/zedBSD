@@ -89,6 +89,53 @@ drv_xe_bootfb_fini(
 	struct xe_device *device);
 
 /*
+ * ==== Ungated presentation (the display operations' table holds this) ====
+ *
+ * The presentations of each display -- the panel's and each external
+ * output's -- are numbered by one count of the display, from 1, that never
+ * goes back: a claim does not reset it, so a number names one presentation
+ * or commit of the display for the whole boot.  A presentation (and a
+ * commit, which the panel numbers from the same count) leaves its number in
+ * the request.  The panel's present still waits, under the lease mutex,
+ * for the flip before it to latch (and a frame scanned out where it lies
+ * for its own), as it did under the open's admission; so the adoption wait
+ * answers at once.  The cursor operations check the panel's lease under
+ * the native display's cursor lock (native.h), never the lease mutex, and
+ * the lease mutex is taken before the cursor lock when both are held.
+ */
+
+/*
+ * Answers the core's wait for the adoption of an ungated presentation or
+ * commit (the display adoption_wait operation, with its arguments: the
+ * device, the session, the lease and the number the present or commit
+ * left), without waiting.
+ *
+ * Input: lease, the lease the presentation was made under; *sequence, its
+ * number (kept as it is); adopted, NULL (a presentation) or where the
+ * highest adopted number goes.
+ *
+ * Output: *adopted, when not NULL: the highest number of the display that
+ * is adopted with every lower one.  For the panel, the number of the
+ * newest presentation or commit whose flip or update has been seen latched
+ * (a look at the live surface without waiting: drv_xe_native_wait() with
+ * no time), else the number before it, which the presentation waited for;
+ * for the copies onto the firmware's framebuffer, the newest number.  For
+ * an external output, the number asked about (its presentation returned
+ * once its flip was armed, as i915's second output answers).
+ *
+ * Returns 0, or EBUSY when the session does not hold that lease of the
+ * panel or of an external output now (the lease ended since the
+ * presentation).  Takes the lease mutex for the panel; may sleep for it.
+ */
+int
+drv_xe_bootfb_adoption_wait(
+	void *opaque,
+	void *private_session,
+	uint64_t lease,
+	uint64_t *sequence,
+	uint64_t *adopted);
+
+/*
  * ==== The arithmetic (host-tested) ====
  */
 
