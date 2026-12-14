@@ -199,10 +199,10 @@ run_file_count(
 	/* Counts each place the text is found. */
 	read_text_in_run(name, &contents);
 	count = 0;
-	cursor = (const char *)contents.data;
-	while ((cursor = strstr(cursor, text)) != NULL) {
+	cursor = strstr((const char *)contents.data, text);
+	while (cursor != NULL) {
 		count++;
-		cursor += strlen(text);
+		cursor = strstr(cursor + strlen(text), text);
 	}
 	zc_buf_free(&contents);
 	return count;
@@ -528,6 +528,33 @@ check_link_options(void)
 	ccd_options_free(&options);
 }
 
+/* Checks that -l with an empty name is one usage error (a word cannot be empty in the text parse_text cuts). */
+static void
+check_empty_library(void)
+{
+	struct ccd_options options;
+	struct zc_diag diag;
+	char *words[5];
+	FILE *log;
+	int status;
+
+	/* The command line is `c17 -l "" a.c`. */
+	words[0] = (char *)"c17";
+	words[1] = (char *)"-l";
+	words[2] = (char *)"";
+	words[3] = (char *)"a.c";
+	words[4] = NULL;
+	log = tmpfile();
+	CHECK(log != NULL);
+	zc_diag_init(&diag, "c17", log);
+	ccd_options_init(&options, CCD_UTILITY_C17, "c17");
+	status = ccd_parse_options(&options, 4, words, &diag);
+	CHECK_I64(status, -1);
+	CHECK_I64(diag.error_count, 1);
+	ccd_options_free(&options);
+	fclose(log);
+}
+
 /* Checks the -O, -s, -g, -D and -U, -I, -L, -l, -o, -c and -E options of c17. */
 static void
 check_common_options(void)
@@ -669,26 +696,7 @@ check_common_options(void)
 	ccd_options_free(&options);
 
 	/* An empty library name is a usage error. */
-	{
-		char *words[5];
-		struct zc_diag diag;
-		FILE *log;
-
-		words[0] = (char *)"c17";
-		words[1] = (char *)"-l";
-		words[2] = (char *)"";
-		words[3] = (char *)"a.c";
-		words[4] = NULL;
-		log = tmpfile();
-		CHECK(log != NULL);
-		zc_diag_init(&diag, "c17", log);
-		ccd_options_init(&options, CCD_UTILITY_C17, "c17");
-		status = ccd_parse_options(&options, 4, words, &diag);
-		CHECK_I64(status, -1);
-		CHECK_I64(diag.error_count, 1);
-		ccd_options_free(&options);
-		fclose(log);
-	}
+	check_empty_library();
 
 	/* An option nobody knows is a usage error. */
 	status = parse_text(&options, "-bogus a.c", "unknown option", &saw);
