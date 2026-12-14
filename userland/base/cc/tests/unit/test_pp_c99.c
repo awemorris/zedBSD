@@ -441,20 +441,17 @@ tree_setup(void)
 	const char *temporary;
 	const char *contents;
 	size_t length;
-	int status;
 	int error;
 
-	/* The root is a fixed name in the temporary directory. */
+	/* The root is a private one, made afresh in the temporary directory. */
 	temporary = getenv("TMPDIR");
 	if (temporary == NULL || temporary[0] == '\0')
 		temporary = "/tmp";
 	length = strlen(temporary);
 	CHECK(length + 40 < sizeof(tree_root));
 	strcpy(tree_root, temporary);
-	strcpy(tree_root + length, "/zcc-test-pp-c99");
-	status = mkdir(tree_root, 0777);
-	if (status != 0)
-		CHECK(errno == EEXIST);
+	strcpy(tree_root + length, "/zcc-test-pp-c99-XXXXXX");
+	CHECK(mkdtemp(tree_root) != NULL);
 
 	/* A header that asks, with the operator, to be read only once. */
 	strcpy(path, tree_root);

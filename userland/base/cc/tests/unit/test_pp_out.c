@@ -277,19 +277,16 @@ tree_setup(void)
 	char standard_text[PATH_MAX_TEST + 64];
 	const char *temporary;
 	size_t length;
-	int status;
 
-	/* The root is a fixed name in the temporary directory. */
+	/* The root is a private one, made afresh in the temporary directory. */
 	temporary = getenv("TMPDIR");
 	if (temporary == NULL || temporary[0] == '\0')
 		temporary = "/tmp";
 	length = strlen(temporary);
 	CHECK(length + 40 < sizeof(tree_root));
 	strcpy(tree_root, temporary);
-	strcpy(tree_root + length, "/zcc-test-pp-out");
-	status = mkdir(tree_root, 0777);
-	if (status != 0)
-		CHECK(errno == EEXIST);
+	strcpy(tree_root + length, "/zcc-test-pp-out-XXXXXX");
+	CHECK(mkdtemp(tree_root) != NULL);
 
 	/* The headers of the line marker tests. */
 	tree_write("a.h", "int h;\n");
