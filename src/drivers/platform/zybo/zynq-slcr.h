@@ -36,6 +36,15 @@
 #define DRV_ZYNQ_SLCR_GEM0_RCLK_CTRL	0x138U
 #define DRV_ZYNQ_SLCR_GEM0_CLK_CTRL	0x140U
 #define DRV_ZYNQ_SLCR_SDIO_CLK_CTRL	0x150U
+
+/*
+ * The UARTs' reference clock control, which the UART driver reads to learn
+ * the rate its baud rate divisors divide.
+ *
+ * Value referenced: Linux 7.2 drivers/clk/zynq/clkc.c (UART_CLK_CTRL
+ * 0x154).
+ */
+#define DRV_ZYNQ_SLCR_UART_CLK_CTRL	0x154U
 #define DRV_ZYNQ_SLCR_CLK_621_TRUE	0x1c4U
 
 int drv_zynq_slcr_init(void);

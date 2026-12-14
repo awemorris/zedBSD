@@ -8,10 +8,12 @@
 /*
  * A memory-mapped 16550-compatible UART.
  *
- * The firmware has already set the line up (its speed and framing) and
- * writes the console's output through it; this driver leaves that alone,
- * takes what the line receives, by interrupt, for whoever started it, and
- * sends bytes by polling for a kernel that writes the console itself.
+ * The firmware has already set the line up (its speed and framing).  The
+ * driver takes what the line receives, by interrupt, for whoever started
+ * it, with the error each byte carried; sends bytes by polling for a
+ * kernel that writes the console itself; and, once registered as the
+ * console's line, reads and changes the line's speed, framing and modem
+ * lines for the terminal.
  */
 
 #ifndef KERN_DRIVERS_SERIAL_NS16550_H
@@ -20,10 +22,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include <kern/tty.h>
+
 struct drv_fdt;
 
 /* Receives one byte the line delivered; called in interrupt context. */
-typedef void (*drv_ns16550_receive_t)(uint8_t byte);
+typedef void (*drv_ns16550_receive_t)(uint8_t byte, enum tty_line_error error);
 
 /*
  * One UART the device tree describes.
@@ -33,7 +37,11 @@ typedef void (*drv_ns16550_receive_t)(uint8_t byte);
  * read it.  drv_ns16550_probe() and drv_ns16550_probe_console() fill every
  * field but receive and input_started, which drv_ns16550_start_input()
  * sets once; irq is 0 for a console UART the tree gives no interrupt.
- * output_lock is nonzero while one processor sends a byte.
+ * output_lock is nonzero while one processor sends a byte or reaches the
+ * line's registers.  node is the UART's device tree node, clock_hz the
+ * clock its divisor divides (0 when unknown), fallback_baud the speed
+ * reported while the speed cannot be read, and baud the speed the line
+ * last had when it was read or set (0 before).
  */
 struct drv_ns16550 {
 	uint64_t physical;
@@ -45,6 +53,10 @@ struct drv_ns16550 {
 	drv_ns16550_receive_t receive;
 	bool input_started;
 	unsigned output_lock;
+	uint32_t node;
+	uint32_t clock_hz;
+	uint32_t fallback_baud;
+	uint32_t baud;
 };
 
 /*
@@ -79,5 +91,22 @@ int drv_ns16550_start_input(struct drv_ns16550 *port, drv_ns16550_receive_t rece
  * dropped.
  */
 void drv_ns16550_putc_polled(struct drv_ns16550 *port, uint8_t byte);
+
+/*
+ * The line operations of a console UART, for tty_console_set_line() with
+ * the port as the line.
+ */
+extern const struct tty_line_ops drv_ns16550_line_ops;
+
+/*
+ * Gives a port its input clock (0 when unknown) and the speed to report
+ * while the speed cannot be read.  Called before the port is registered
+ * as the console's line.
+ */
+void
+drv_ns16550_line_init(
+	struct drv_ns16550 *port,
+	uint32_t clock_hz,
+	uint32_t fallback_baud);
 
 #endif
