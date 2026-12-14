@@ -95,6 +95,9 @@ static void run_periodic(time_t current);
 static void run_crontab(FILE *stream, uid_t uid, const struct tm *now);
 static int field_matches(const char *field, int value);
 static void execute_job(uid_t uid, const char *command, const char *job_id);
+static void execute_at_job(uid_t uid, FILE *stream, const char *job_id, int mail);
+static int at_job_wants_mail(FILE *stream);
+static int become_user(const struct passwd *account);
 static void run_at_jobs(time_t current);
 static int at_job_name(const char *name, long long *when, uid_t *uid);
 static int spool_uid_parse(const char *text, const char **end, uid_t *uid);
@@ -402,25 +405,244 @@ execute_job(
 		(void)waitpid(child, &status, 0);
 }
 
+/*
+ * Reads whether an at job asks for its output to be mailed.
+ *
+ * The answer is the "# at-mail:" line in the comment lines that open the
+ * job, and a job with no such line does not ask.  The stream is put back at
+ * the start of the file, because the job's shell reads the whole file.
+ */
+static int
+at_job_wants_mail(
+	FILE *stream)
+{
+	char line[512];
+	char *got;
+	const char *key;
+	size_t key_length;
+	int same;
+	int wants;
+
+	/* The line that carries the answer, and the answer a job gives when it has none. */
+	key = "# at-mail:";
+	key_length = strlen(key);
+	wants = 0;
+
+	/* Reads the comment lines that open the job. */
+	for (;;) {
+		got = fgets(line, sizeof(line), stream);
+		if (got == NULL)
+			break;
+
+		/* Stops at the first line that is not a comment. */
+		if (line[0] != '#')
+			break;
+
+		/* Takes the answer from the line that names it. */
+		same = strncmp(line, key, key_length);
+		if (same != 0)
+			continue;
+
+		/* The answer is exactly "yes". */
+		same = strncmp(line + key_length, " yes", 4);
+		if (same == 0 && (line[key_length + 4] == '\n' || line[key_length + 4] == '\0'))
+			wants = 1;
+
+		break;
+	}
+
+	/* Puts the stream back at the start for the shell to read. */
+	rewind(stream);
+	return wants;
+}
+
+/*
+ * Becomes the user in the calling child process.
+ *
+ * Only a forked child calls it, so that the daemon keeps its own identity.
+ * It returns 0, or -1 when the groups or the identity could not be changed.
+ */
+static int
+become_user(
+	const struct passwd *account)
+{
+	int error;
+
+	/* The groups first: they cannot be changed once the identity is not root's. */
+	error = initgroups(account->pw_name, account->pw_gid);
+	if (error != 0)
+		return -1;
+
+	/* Then the group. */
+	error = setgid(account->pw_gid);
+	if (error != 0)
+		return -1;
+
+	/* Then the user, which gives up the right to change anything again. */
+	error = setuid(account->pw_uid);
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the process now has the user's identity. */
+	return 0;
+}
+
+/*
+ * Runs one at job as the user who submitted it, and mails what it wrote.
+ *
+ * The job file is the shell's standard input, as the at command of old
+ * systems did: the file carries the environment, working directory and
+ * umask of the submitter followed by the commands, so it is run whole.  A
+ * command in the job that reads its standard input reads the rest of the
+ * job.
+ */
+static void
+execute_at_job(
+	uid_t uid,
+	FILE *stream,
+	const char *job_id,
+	int mail)
+{
+	struct passwd account, *found;
+	char account_buffer[2048], output_path[320], subject[384];
+	struct stat output_status;
+	pid_t child, waited;
+	const char *home;
+	int output, reader, status, error, mailed, exited, code;
+	char *arguments[] = {"sh", NULL};
+	char *mail_arguments[] = {"mailx", "-s", subject, NULL, NULL};
+
+	/* Opens the file that takes what the job prints. */
+	snprintf(output_path, sizeof(output_path), "%s/%s", OUTPUT_SPOOL, job_id);
+	output = open(output_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (output < 0)
+		return;
+
+	/* Finds the account of the user who submitted the job. */
+	error = getpwuid_r(uid, &account, account_buffer, sizeof(account_buffer), &found);
+	if (error != 0 || found == NULL) {
+		(void)close(output);
+		return;
+	}
+
+	/* Starts the child that will run the shell. */
+	child = fork();
+	if (child < 0) {
+		(void)close(output);
+		return;
+	}
+
+	/* Runs the shell as the user, in a session of its own. */
+	if (child == 0) {
+		/* Leaves the process group and the controlling terminal. */
+		(void)setsid();
+		error = become_user(&account);
+		if (error != 0)
+			_exit(126);
+
+		/* Starts in the home directory; the job file changes to the submitter's directory. */
+		home = account.pw_dir;
+		if (home[0] == '\0')
+			home = "/";
+
+		/* Changes to it. */
+		(void)chdir(home);
+
+		/* Reads the job from the file and writes what it prints to the output file. */
+		error = dup2(fileno(stream), STDIN_FILENO);
+		if (error < 0)
+			_exit(126);
+
+		/* What the job prints, to the output file. */
+		(void)dup2(output, STDOUT_FILENO);
+		(void)dup2(output, STDERR_FILENO);
+		if (output > STDERR_FILENO)
+			(void)close(output);
+
+		/* The shell reads the job from its standard input. */
+		execv("/bin/sh", arguments);
+		_exit(127);
+	}
+
+	/* Waits for the job to end. */
+	(void)close(output);
+	(void)waitpid(child, &status, 0);
+
+	/* Mails the output when the job asked for it, or wrote anything. */
+	error = stat(output_path, &output_status);
+	if (!mail && (error != 0 || output_status.st_size == 0))
+		return;
+
+	/* Opens the output for the mail command to read as its standard input. */
+	reader = open(output_path, O_RDONLY);
+	if (reader < 0)
+		return;
+
+	/* The subject names the job, and the mail goes to the user. */
+	snprintf(subject, sizeof(subject), "at job %s", job_id);
+	mail_arguments[3] = account.pw_name;
+
+	/* Starts the child that will run the mail command. */
+	child = fork();
+	if (child < 0) {
+		(void)close(reader);
+		return;
+	}
+
+	/* Runs the mail command as the user, reading the output file. */
+	if (child == 0) {
+		error = become_user(&account);
+		if (error != 0)
+			_exit(126);
+
+		/* The output file is the body of the mail. */
+		(void)dup2(reader, STDIN_FILENO);
+		if (reader > STDIN_FILENO)
+			(void)close(reader);
+
+		/* Runs the mail command. */
+		execv("/usr/bin/mailx", mail_arguments);
+		_exit(127);
+	}
+
+	/* Waits for the mail command, and notes whether it succeeded. */
+	(void)close(reader);
+	waited = waitpid(child, &status, 0);
+	mailed = 0;
+	if (waited == child) {
+		exited = WIFEXITED(status);
+		code = WEXITSTATUS(status);
+		if (exited && code == 0)
+			mailed = 1;
+	}
+
+	/*
+	 * Removes the output file only once the mail command took it.  When
+	 * there is no mail command, or it fails, the file stays in the output
+	 * spool, which is where the user can still find what the job wrote.
+	 */
+	if (mailed)
+		(void)unlink(output_path);
+}
+
 /* Runs every due at job whose submitter owns it, and removes it. */
 static void
 run_at_jobs(
 	time_t current)
 {
-	char claimed[320], command[4096];
-	char *line;
+	char claimed[320];
 	struct dirent *entry;
 	struct stat status;
 	enum spool_verdict verdict;
 	long long when;
 	FILE *stream;
-	size_t used;
 	DIR *directory;
 	uid_t uid;
 	int descriptor;
 	int length;
 	int parsed;
 	int error;
+	int mail;
 
 	/* Opens the spool of at jobs, not a link put in its place. */
 	descriptor = open(AT_SPOOL, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -459,26 +681,10 @@ run_at_jobs(
 		/* Opens the job only when the user it is named by owns it. */
 		verdict = spool_open(descriptor, claimed, uid, &status, &stream);
 		if (verdict == SPOOL_TRUSTED) {
-			/* Joins the job's lines, without its comments, into one command. */
-			used = 0;
-			for (;;) {
-				line = fgets(command + used, sizeof(command) - used, stream);
-				if (line == NULL)
-					break;
-
-				/* Keeps a line that is not a comment. */
-				if (command[used] != '#')
-					used += strlen(command + used);
-
-				/* Stops at a command that fills the buffer. */
-				if (used + 1 >= sizeof(command))
-					break;
-			}
-			(void)fclose(stream);
-			command[used] = '\0';
-
 			/* Runs the job as the user who submitted it. */
-			execute_job(uid, command, entry->d_name);
+			mail = at_job_wants_mail(stream);
+			execute_at_job(uid, stream, entry->d_name, mail);
+			(void)fclose(stream);
 		} else if (verdict != SPOOL_GONE) {
 			/* Reports a job it will not run; the job is removed below. */
 			spool_refuse(AT_SPOOL, claimed, verdict, &status, uid);

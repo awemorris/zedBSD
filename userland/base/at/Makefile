@@ -13,6 +13,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 AT_SOURCES := \
 	userland/base/at/main.c \
+	userland/base/at/timespec.c \
 	userland/base/common/allow.c
 
 AT_DATA := /etc/at.deny=userland/base/at/at.deny
