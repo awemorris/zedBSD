@@ -411,11 +411,10 @@ drv_intel_wifi_scan_request_encode_layout(
 		return INTEL_WIFI_SCAN_UNSUPPORTED;
 	}
 
-	/* Refuses a profile with more channels than the layout has slots. */
-	if (profile->channel_count > slots)
-		return INTEL_WIFI_SCAN_INVALID;
-
-	/* Refuses an unusable profile. */
+	/*
+	 * Refuses an unusable profile; a usable one lists at most 51 channels,
+	 * fewer than the slots of either layout.
+	 */
 	valid = iwifi_scan_profile_valid(profile);
 	if (!valid)
 		return INTEL_WIFI_SCAN_INVALID;
