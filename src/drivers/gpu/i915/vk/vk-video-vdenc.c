@@ -97,6 +97,7 @@ static void vdenc_emit_vdenc_bufs(struct i915_gfx_batch *batch, const struct i91
 static void vdenc_emit_vdenc_const_qpt(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
 static void vdenc_emit_vdenc_weights_offsets(struct i915_gfx_batch *batch);
 static void vdenc_emit_vdenc_img(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
+static void vdenc_emit_pak_insert(struct i915_gfx_batch *batch, const uint8_t *data, size_t bits, uint32_t ctrl);
 static void vdenc_emit_pak_insert_slice(struct i915_gfx_batch *batch, const uint8_t *hdr, size_t hdr_bits);
 static void vdenc_emit_mfx_slice(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
 static void vdenc_emit_vdenc_walker(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
@@ -225,8 +226,18 @@ drv_i915_video_vdenc_check_sets(
 }
 
 /*
+ * level_idc values of H.264 Table A-1 (level 1.0 .. 6.2) in the order of the
+ * Vulkan StdVideoH264LevelIdc enumeration, which is what sps->level_idc holds.
+ */
+static const uint8_t vdenc_level_idc[] = {
+	10U, 11U, 12U, 13U, 20U, 21U, 22U, 30U, 31U, 32U,
+	40U, 41U, 42U, 50U, 51U, 52U, 60U, 61U, 62U
+};
+
+/*
  * Packs one H.264 SPS into an Annex-B NAL unit (start code + 0x67 + RBSP).
- * Returns 0 on success, -1 if the output buffer is too small.
+ * Returns 0 on success, -1 if the output buffer is too small or level_idc is
+ * not a StdVideoH264LevelIdc value.
  */
 int
 drv_i915_video_vdenc_pack_sps(
@@ -238,16 +249,29 @@ drv_i915_video_vdenc_pack_sps(
 	uint8_t rbsp[192];
 	struct i915_vdenc_bw bw;
 	uint32_t constraint_bits;
+	uint32_t bit;
 	int has_crop;
 	size_t bytes;
 
+	/* level_idc is the StdVideoH264LevelIdc enumeration (0 = 1.0 .. 18 = 6.2). */
+	if (sps->level_idc >= sizeof(vdenc_level_idc) / sizeof(vdenc_level_idc[0]))
+		return -1;
+
 	vdenc_bw_init(&bw, rbsp, sizeof(rbsp));
 
-	/* profile_idc, constraint_set0..5_flags (from sps->flags bits 0..5), level_idc. */
+	/*
+	 * profile_idc, then constraint_set0_flag..constraint_set5_flag (sps->flags
+	 * bits 0..5; constraint_set0_flag is the most significant bit of the byte,
+	 * the low two bits are reserved_zero_2bits), then level_idc as Table A-1 gives it.
+	 */
 	vdenc_bw_put_bits(&bw, sps->profile_idc, 8U);
-	constraint_bits = (sps->flags & 0x3fU) << 2;
+	constraint_bits = 0U;
+	for (bit = 0U; bit < 6U; bit++) {
+		if ((sps->flags & (1U << bit)) != 0U)
+			constraint_bits |= 0x80U >> bit;
+	}
 	vdenc_bw_put_bits(&bw, constraint_bits, 8U);
-	vdenc_bw_put_bits(&bw, sps->level_idc, 8U);
+	vdenc_bw_put_bits(&bw, vdenc_level_idc[sps->level_idc], 8U);
 	vdenc_bw_put_ue(&bw, sps->id);
 
 	/* High profile syntax elements (chroma_format_idc, bit depths, qpprime, seq_scaling_matrix). */
@@ -1160,32 +1184,33 @@ vdenc_emit_vdenc_img(
 		drv_i915_batch_emit(batch, dw[index]);
 }
 
+/*
+ * Emits one MFX_PAK_INSERT_OBJECT: header, ctrl (dword 1) and the bytes of
+ * data packed little-endian into dwords.  bits is the number of valid bits;
+ * DataBitsInLastDW (ctrl bits 13:8) is the valid bits of the last dword, 32
+ * when the last dword is full.  ctrl must not carry DataBitsInLastDW.
+ */
 static void
-vdenc_emit_pak_insert_slice(
+vdenc_emit_pak_insert(
 	struct i915_gfx_batch *batch,
-	const uint8_t *hdr,
-	size_t hdr_bits)
+	const uint8_t *data,
+	size_t bits,
+	uint32_t ctrl)
 {
-	size_t hdr_bytes;
+	size_t bytes;
 	size_t payload_dwords;
 	size_t i;
 	uint32_t word;
-	uint32_t ctrl;
 	uint32_t last_bits;
 	size_t byte_idx;
-	uint32_t skip_emul = 5U;
 
-	hdr_bytes = (hdr_bits + 7U) / 8U;
-	payload_dwords = (hdr_bytes + 3U) / 4U;
-	last_bits = (uint32_t)(hdr_bits & 31U);
-	if (last_bits == 0U && hdr_bits > 0U)
+	bytes = (bits + 7U) / 8U;
+	payload_dwords = (bytes + 3U) / 4U;
+	last_bits = (uint32_t)(bits & 31U);
+	if (last_bits == 0U && bits > 0U)
 		last_bits = 32U;
 
-	ctrl = (1U << 2) |
-	       (1U << 3) |
-	       (skip_emul << 4) |
-	       ((last_bits & 0x3fU) << 8) |
-	       (1U << 14);
+	ctrl |= (last_bits & 0x3fU) << GEN12_VIDEO_PAK_INSERT_DATABITS_SHIFT;
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_MFX_PAK_INSERT_OBJECT,
 						      (uint32_t)(2U + payload_dwords)));
@@ -1196,11 +1221,45 @@ vdenc_emit_pak_insert_slice(
 		for (byte_idx = 0U; byte_idx < 4U; byte_idx++) {
 			size_t pos = i * 4U + byte_idx;
 
-			if (pos < hdr_bytes)
-				word |= (uint32_t)hdr[pos] << (byte_idx * 8U);
+			if (pos < bytes)
+				word |= (uint32_t)data[pos] << (byte_idx * 8U);
 		}
 		drv_i915_batch_emit(batch, word);
 	}
+}
+
+/*
+ * Inserts the slice header (hdr: 00 00 00 01, NAL header, slice_header() bits)
+ * as two MFX_PAK_INSERT_OBJECT commands.
+ *
+ * The PAK treats the object flagged SliceHeaderIndicator as "00 00 01", the NAL
+ * header byte, then first_mb_in_slice, and for every slice rewrites the start
+ * code and the first bit after the NAL header with its own ue(0).  A 4-byte
+ * start code in that object shifts the rewrite by one byte and turns
+ * 00 00 00 01 65 into 00 00 01 01 e5 (BUG-740).  So the leading zero byte is
+ * a separate insert (no flags, as media-driver WaSuperSliceHeaderPacking and
+ * Mesa anv_h264_emit_slice_header do), and the slice-header insert starts with
+ * the 3-byte start code.  The first_mb_in_slice that this insert holds is the
+ * single bit ue(0) (the PAK replaces it).  Skip 4 leaves the start code and
+ * the NAL header out of emulation prevention.
+ */
+static void
+vdenc_emit_pak_insert_slice(
+	struct i915_gfx_batch *batch,
+	const uint8_t *hdr,
+	size_t hdr_bits)
+{
+	static const uint8_t zero_byte[1] = { 0x00U };
+
+	if (hdr_bits <= 8U)
+		return;
+
+	vdenc_emit_pak_insert(batch, zero_byte, 8U, 0U);
+	vdenc_emit_pak_insert(batch, hdr + 1U, hdr_bits - 8U,
+			      GEN12_VIDEO_PAK_INSERT_LAST_HEADER |
+			      GEN12_VIDEO_PAK_INSERT_EMULATION |
+			      (4U << GEN12_VIDEO_PAK_INSERT_SKIP_EMUL_SHIFT) |
+			      GEN12_VIDEO_PAK_INSERT_SLICE_HEADER);
 }
 
 static void
