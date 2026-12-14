@@ -7471,6 +7471,8 @@ sys_linkat_call(
 	if (error == 0)
 		error = vfs_may_create(parent.p_inode, cred);
 	if (error == 0)
+		error = vfs_may_link(target.p_inode, cred);
+	if (error == 0)
 		error = inode_link(parent.p_inode, &name, target.p_inode);
 	if (error == 0)
 		namecache_remove(parent.p_inode, &name);
