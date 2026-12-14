@@ -49,8 +49,10 @@ A traced process stops with
 .B SIGTRAP
 before the first instruction of the new program.
 .PP
-The arguments and the environment strings together may take up at most
-16 KiB.
+The arguments and the environment strings, together with the pointer table
+the new program receives (one pointer for each string and a null for each
+vector), may take up at most 256 KiB
+.RB ( ARG_MAX ).
 .SH RETURN VALUE
 On success,
 .B execve

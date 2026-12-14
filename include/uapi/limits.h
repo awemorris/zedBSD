@@ -31,7 +31,7 @@
 
 #define HOST_NAME_MAX 255
 
-#define ARG_MAX 16384
+#define ARG_MAX 262144
 
 /*
  * The bytes a pipe or FIFO writes whole, without interleaving with another

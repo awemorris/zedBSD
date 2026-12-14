@@ -49,6 +49,13 @@
 /* sysconf() reports NSIG as the number of signals <limits.h> bounds. */
 _Static_assert(NSIG == NSIG_MAX, "NSIG_MAX of <limits.h> is NSIG");
 
+/*
+ * sysconf() reports ARG_MAX of <limits.h> as the exec argument limit, so it
+ * must stay the byte budget the kernel enforces.  <limits.h> does not include
+ * the kernel header, so the value is written in both places and checked here.
+ */
+_Static_assert(ARG_MAX == KERN_ARG_MAX, "ARG_MAX of <limits.h> is KERN_ARG_MAX");
+
 static long path_limit(int name, const struct stat *status, const struct statvfs *file_system, int have_file_system);
 static int path_on_fat(const struct statvfs *file_system, int have_file_system);
 static const char *confstr_value(int name);

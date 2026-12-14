@@ -26,6 +26,7 @@
 #include "kern/clock.h"
 #include "kern/inode.h"
 #include "kern/exec.h"
+#include "kern/exec-args.h"
 #include "kern/kmem.h"
 #include "kern/namei.h"
 #include "kern/path-buffer.h"
@@ -137,13 +138,6 @@ struct sockaddr_output_pin {
 	socklen_t capacity;
 };
 
-struct syscall_exec_args {
-	char *argv[KERN_SPAWN_ARG_MAX + 1U];
-	char *envp[KERN_SPAWN_ENV_MAX + 1U];
-	char strings[KERN_SPAWN_STRING_MAX];
-	size_t used;
-};
-
 struct syscall_inode_ref {
 	struct inode *inode;
 	struct file *file;
@@ -250,7 +244,6 @@ static intptr_t sys_statvfs_call(const uintptr_t args[6], int by_fd);
 static intptr_t sys_quotactl_call(const uintptr_t args[6]);
 static intptr_t sys_snapshotctl_call(const uintptr_t args[6]);
 static intptr_t sys_nanosleep_call(const uintptr_t args[6]);
-static int copy_exec_vector(uintptr_t address, char **vector, unsigned maximum, struct syscall_exec_args *copy, int optional);
 static SYSCALL_EXT intptr_t sys_positional_call(const uintptr_t args[6], int writing);
 static SYSCALL_EXT intptr_t sys_vector_call(const uintptr_t args[6], int writing);
 static intptr_t sys_fsync_call(const uintptr_t args[6]);
@@ -5009,63 +5002,6 @@ sys_nanosleep_call(
 	}
 }
 
-/* Copies a NULL-terminated user string vector into the exec argument block. */
-static int
-copy_exec_vector(
-	uintptr_t address,
-	char **vector,
-	unsigned maximum,
-	struct syscall_exec_args *copy,
-	int optional)
-{
-	unsigned index;
-	size_t length;
-	int error;
-#ifdef KERN_USER_ABI_LP64
-	uintptr_t pointer;
-#else
-	uint32_t pointer;
-#endif
-
-	/* A missing vector is allowed only where the caller says so. */
-	if (address == 0) {
-		if (!optional)
-			return EFAULT;
-		vector[0] = NULL;
-		return 0;
-	}
-
-	/* Copies each string until the terminating null pointer. */
-	for (index = 0; index < maximum; index++) {
-		error = copyin(address + index * sizeof(pointer), &pointer,
-				   sizeof(pointer));
-		if (error != 0)
-			return error;
-		if (pointer == 0) {
-			vector[index] = NULL;
-			if (index == 0 && !optional)
-				return EINVAL;
-			return 0;
-		}
-
-		/* Copies one argument into the block, refusing one that does not fit. */
-		if (copy->used >= sizeof(copy->strings))
-			return E2BIG;
-		vector[index] = copy->strings + copy->used;
-		error = copyinstr(pointer, vector[index],
-				  sizeof(copy->strings) - copy->used, &length);
-		if (error != 0) {
-			if (error == ENAMETOOLONG)
-				return E2BIG;
-			return error;
-		}
-
-		copy->used += length;
-	}
-
-	return E2BIG;
-}
-
 /* Handles pread(2) and pwrite(2) through a bounce buffer. */
 static SYSCALL_EXT intptr_t
 sys_positional_call(
@@ -9738,7 +9674,7 @@ sys_execve_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
-	struct syscall_exec_args *copy;
+	struct exec_args copy;
 	char *path;
 	int error;
 
@@ -9759,22 +9695,18 @@ sys_execve_call(
 		return -error;
 	}
 
-	/* Copies both vectors into one heap block before the image loads. */
-	copy = kern_calloc(1, sizeof(*copy));
-	if (copy == NULL) {
-		kern_path_buffer_put(path);
-		return -ENOMEM;
-	}
+	/* Copies both vectors into kernel memory before the image loads. */
+	exec_args_init(&copy);
+	error = exec_args_copy_vector(&copy, args[1], 0, 0);
+	if (error == 0)
+		error = exec_args_copy_vector(&copy, args[2], 1, 1);
+	if (error == 0)
+		error = exec_args_finish(&copy);
 
-	/* Copies both vectors in and runs the image. */
-	error = copy_exec_vector(args[1], copy->argv, KERN_SPAWN_ARG_MAX,
-	    copy, 0);
+	/* Runs the image with the copied vectors. */
 	if (error == 0)
-		error = copy_exec_vector(args[2], copy->envp,
-		    KERN_SPAWN_ENV_MAX, copy, 1);
-	if (error == 0)
-		error = process_execve(process, path, copy->argv, copy->envp);
-	kern_free(copy);
+		error = process_execve(process, path, copy.argv, copy.envp);
+	exec_args_release(&copy);
 	kern_path_buffer_put(path);
 
 	/* Reports the outcome of the call. */
@@ -9789,7 +9721,7 @@ sys_fexecve_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
-	struct syscall_exec_args *copy;
+	struct exec_args copy;
 	struct file *file;
 	int error;
 
@@ -9807,22 +9739,18 @@ sys_fexecve_call(
 	if (file == NULL)
 		return -EBADF;
 
-	/* Copies both vectors into one heap block before the image loads. */
-	copy = kern_calloc(1, sizeof(*copy));
-	if (copy == NULL) {
-		(void)file_close(file);
-		return -ENOMEM;
-	}
+	/* Copies both vectors into kernel memory before the image loads. */
+	exec_args_init(&copy);
+	error = exec_args_copy_vector(&copy, args[1], 0, 0);
+	if (error == 0)
+		error = exec_args_copy_vector(&copy, args[2], 1, 1);
+	if (error == 0)
+		error = exec_args_finish(&copy);
 
-	/* Copies both vectors in and runs the image. */
-	error = copy_exec_vector(args[1], copy->argv, KERN_SPAWN_ARG_MAX,
-	    copy, 0);
+	/* Runs the image with the copied vectors. */
 	if (error == 0)
-		error = copy_exec_vector(args[2], copy->envp,
-		    KERN_SPAWN_ENV_MAX, copy, 1);
-	if (error == 0)
-		error = process_fexecve(process, file, copy->argv, copy->envp);
-	kern_free(copy);
+		error = process_fexecve(process, file, copy.argv, copy.envp);
+	exec_args_release(&copy);
 	(void)file_close(file);
 
 	/* Reports the outcome of the call. */
@@ -9843,7 +9771,7 @@ sys_sandbox_spawn_call(
 {
 	struct sandbox_spawn request;
 	struct sandbox_spawn_plan plan;
-	struct syscall_exec_args *copy;
+	struct exec_args copy;
 	struct process *process;
 	struct process *child;
 	unsigned index;
@@ -9872,16 +9800,13 @@ sys_sandbox_spawn_call(
 	error = sandbox_files_take(process, &request, &plan);
 
 	/* The argument vector, the limits and the set. */
-	copy = NULL;
-	if (error == 0) {
-		copy = kern_calloc(1, sizeof(*copy));
-		if (copy == NULL)
-			error = ENOMEM;
-	}
+	exec_args_init(&copy);
 	if (error == 0)
-		error = copy_exec_vector((uintptr_t)request.argv, copy->argv, KERN_SPAWN_ARG_MAX, copy, 0);
+		error = exec_args_copy_vector(&copy, (uintptr_t)request.argv, 0, 0);
+	if (error == 0)
+		error = exec_args_finish(&copy);
 	if (error == 0) {
-		plan.argv = copy->argv;
+		plan.argv = copy.argv;
 		plan.memory_max = request.memory_max;
 		plan.cpu_seconds = request.cpu_seconds;
 		plan.write_max = request.write_max;
@@ -9901,7 +9826,7 @@ sys_sandbox_spawn_call(
 	/* What was held, let go. */
 	if (plan.sandbox != NULL)
 		sandbox_free(plan.sandbox);
-	kern_free(copy);
+	exec_args_release(&copy);
 	for (index = 0U; index < plan.count; index++)
 		(void)file_close(plan.files[index]);
 	(void)file_close(plan.image);
