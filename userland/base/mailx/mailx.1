@@ -219,8 +219,33 @@ Drop the message without saving it.
 .TP
 \fB~|\fR \fIcommand\fR
 Replace the body with the output of a command that is given the body. If the command fails the body is kept.
+.TP
+\fB~f\fR [\fImsglist\fR], \fB~F\fR [\fImsglist\fR]
+(Receive Mode) Insert the messages, with their header fields, as they are. \fB~f\fR leaves out the fields of \fBignore\fR and \fBretain\fR; \fB~F\fR writes all of them. With no list the current message is inserted. The messages become read.
+.TP
+\fB~m\fR [\fImsglist\fR], \fB~M\fR [\fImsglist\fR]
+(Receive Mode) The same as \fB~f\fR and \fB~F\fR, with each line that is not empty preceded by the value of \fBindentprefix\fR (a tab if it is not set).
+.TP
+\fB~:\fR \fIcommand\fR, \fB~_\fR \fIcommand\fR
+(Receive Mode) Run a command as if it were typed at the prompt.
 .PP
-The escapes \fB~f\fR, \fB~F\fR, \fB~m\fR, \fB~M\fR and \fB~:\fR need Receive Mode and write a message saying so.
+In Send Mode these four escapes write a message saying that they need Receive Mode.
+.SS Composing in Receive Mode
+These commands of Receive Mode write a message. As in Send Mode the message is taken from standard input, with the command escapes when it is a terminal, and is sent when it ends; \fBrecord\fR (or \fB\-F\fR) says where it is recorded. A message that cannot be sent is saved in the dead letter file and the command gives 1; \fBmailx\fR goes on.
+.TP
+\fBmail\fR (\fBm\fR) \fIaddress\fR...
+Write a message to the addresses.
+.TP
+\fBreply\fR (\fBr\fR), \fBrespond\fR [\fImessage\fR]
+Answer one message (the first, if a list is given). If the message has a \fBReply\-To\fR field, the answer goes to the addresses of \fBReply\-To\fR, \fBTo\fR and \fBCc\fR; if not, to those of \fBFrom\fR, \fBTo\fR and \fBCc\fR. The addresses of \fBFrom\fR, \fBReply\-To\fR and \fBTo\fR are in the \fBTo\fR field of the answer and those of \fBCc\fR in its \fBCc\fR field. The addresses of the user and of \fBalternates\fR are left out unless \fBmetoo\fR is set; an address is in a field once, and an address of \fBTo\fR is not in \fBCc\fR. A message with no \fBFrom\fR field is answered at the name on its first line.
+.TP
+\fBReply\fR (\fBR\fR), \fBRespond\fR [\fImsglist\fR]
+Answer each message of the list at its \fBReply\-To\fR address, or if it has none at its \fBFrom\fR address, in one message. The other rules are those of \fBreply\fR.
+.TP
+\fBfollowup\fR (\fBfo\fR) [\fImessage\fR], \fBFollowup\fR (\fBF\fR) [\fImsglist\fR]
+The same as \fBreply\fR and \fBReply\fR, except that \fBrecord\fR is not used: the answer is recorded in a file named for the login name of the author of the (first) message (in \fBfolder\fR with \fBoutfolder\fR). If that name has a \fB/\fR or begins with a period, the answer is sent and \fBnot recorded\fR is written.
+.PP
+The subject of an answer is the subject of the (first) message with \fBRe:\fR and a blank put before it, unless it begins with that already (whatever the case); a message with no subject gives none. If \fBflipr\fR is set the lower\-case and capital forms of \fBreply\fR, \fBrespond\fR, \fBfollowup\fR and their capital forms change places. The messages answered become read, and the last is the current message.
 .SS Start\-up files
 \fBmailx\fR reads \fB/etc/mailx.rc\fR (unless \fB\-n\fR is given, and if it is there) and then the file named by the environment variable \fBMAILRC\fR, or \fB~/.mailrc\fR. A line is a command; blank lines and lines that begin with \fB#\fR are ignored; a backslash at the end of a line joins the next line. An error is written to standard error and the rest of that file is ignored. Commands that need a message or a person at the terminal (\fBshell\fR, \fBhold\fR, \fBmail\fR, \fBreply\fR and similar) are not valid in a start\-up file. The commands that work in Send Mode are \fBalias\fR (\fBgroup\fR), \fBunalias\fR, \fBalternates\fR, \fBcd\fR (\fBchdir\fR), \fBecho\fR, \fBif s\fR or \fBif r\fR with \fBelse\fR and \fBendif\fR, \fBdiscard\fR (\fBignore\fR), \fBretain\fR, \fBset\fR, \fBunset\fR and \fBsource\fR. Words are separated by blanks; a word may be in double or single quotes, and a backslash outside quotes takes the next character literally.
 .SS Variables
