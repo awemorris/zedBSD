@@ -34,6 +34,81 @@ rtld_strlen(
 }
 
 /*
+ * Tells whether a character separates the entries of a preload list.
+ * LD_PRELOAD separates its entries with spaces, tabs and colons.  The
+ * characters are compared one by one, with no string literal, so that
+ * the function works before the bootstrap relocation of any platform.
+ */
+static int
+list_separator(
+	char c)
+{
+	/* A space separates the entries. */
+	if (c == ' ')
+		return 1;
+
+	/* A tab separates the entries. */
+	if (c == '\t')
+		return 1;
+
+	/* A colon separates the entries. */
+	if (c == ':')
+		return 1;
+
+	/* Any other character belongs to an entry. */
+	return 0;
+}
+
+/*
+ * Implements the rtld list next operation.
+ *
+ * Takes the next entry of a list separated by spaces, tabs and colons.
+ * Leading, trailing and repeated separators produce no empty entry.
+ * Returns the start of the entry and stores its length, and moves the
+ * cursor past the entry.  Returns NULL when no entry remains.
+ */
+const char *
+rtld_list_next(
+	const char **cursor,
+	size_t *length)
+{
+	const char *position;
+	const char *start;
+
+	/* Handles the arguments availability. */
+	if (cursor == NULL || length == NULL)
+		return NULL;
+
+	/* Handles the list availability. */
+	if (*cursor == NULL) {
+		*length = 0;
+		return NULL;
+	}
+	position = *cursor;
+
+	/* Skips the separators before the entry. */
+	while (list_separator(position[0]))
+		position++;
+
+	/* Reports that the list has no more entries. */
+	if (position[0] == '\0') {
+		*cursor = position;
+		*length = 0;
+		return NULL;
+	}
+	start = position;
+
+	/* Finds the end of the entry. */
+	while (position[0] != '\0' && !list_separator(position[0]))
+		position++;
+
+	/* Returns the entry and leaves the cursor after it. */
+	*cursor = position;
+	*length = (size_t)(position - start);
+	return start;
+}
+
+/*
  * Implements the rtld strcmp operation.
  */
 int
