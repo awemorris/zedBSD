@@ -77,7 +77,7 @@ asm_write_msr(
 	uint32_t msr,
 	uint64_t value);
 
-void
+int
 amd64_cpu_init(void);
 
 void

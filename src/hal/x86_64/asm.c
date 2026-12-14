@@ -13,6 +13,7 @@
 #include "cr4-policy.h"
 #include "defs.h"
 #include <hal/hal.h>
+#include "xstate.h"
 
 /*
  * Disables maskable interrupts on the current CPU.
@@ -413,14 +414,27 @@ amd64_cpu_report_cr4(
 }
 
 /*
- * Enables the amd64 floating-point and SSE execution environment.
+ * Enables the amd64 floating-point, SSE and extended-state execution
+ * environment.
+ *
+ * Every CPU ends with the same CR4 and XCR0.  The first call is the boot
+ * CPU, which decides whether the extended state is used; a later call
+ * follows that decision.  Returns 0, or -1 when this secondary CPU cannot
+ * run the boot CPU's extended state, in which case CR4.OSXSAVE is left
+ * clear and the caller stops the CPU.
  */
-void
+int
 amd64_cpu_init(
 	void)
 {
 	uint64_t cr0;
 	uint64_t cr4;
+	uint64_t cr4_before;
+	int boot_cpu;
+	int selected;
+	int use_osxsave;
+	int enabled;
+	int result;
 
 	/* Program IA32_PAT (index 4 = WC) using the full cache-safe sequence. */
 	amd64_pat_configure();
@@ -431,22 +445,60 @@ amd64_cpu_init(
 	cr0 |= 1U << 1;
 	__asm__ volatile("movq %0,%%cr0" : : "r"(cr0) : "memory");
 
+	/* The first call is the boot CPU; every other CPU is started after it. */
+	boot_cpu = 0;
+	if (!cr4_recorded)
+		boot_cpu = 1;
+
+	/* Reads CR4 as this CPU started with it; the boot CPU keeps it to show what the kernel dropped. */
+	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4_before));
+	if (boot_cpu) {
+		cr4_firmware = cr4_before;
+		cr4_recorded = 1;
+	}
+
+	/* Decides, or checks against the boot CPU's decision, whether OSXSAVE is used. */
+	selected = amd64_xstate_cpu_select(boot_cpu);
+
 	/*
 	 * Replaces CR4 with the kernel's allow-list so that every CPU runs
 	 * with the same value, whatever the firmware left on the boot CPU.
+	 * OSXSAVE is in the list only when the extended state is used.
 	 */
-	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4));
-	if (!cr4_recorded) {
-		cr4_firmware = cr4;
-		cr4_recorded = 1;
-	}
-	cr4 = amd64_cr4_compose(cr4, 0);
+	result = 0;
+	use_osxsave = 0;
+	if (selected == 1)
+		use_osxsave = 1;
+	cr4 = amd64_cr4_compose(cr4_before, use_osxsave);
 	__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
-	if (cr4_final == 0U)
-		cr4_final = cr4;
+
+	/* Programs XCR0, which needs OSXSAVE, and checks the processor agrees. */
+	if (selected == 1) {
+		enabled = amd64_xstate_cpu_enable(boot_cpu);
+		if (enabled != 0) {
+			/* Takes OSXSAVE away again; the boot CPU now runs FXSAVE. */
+			cr4 = amd64_cr4_compose(cr4_before, 0);
+			__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
+			if (!boot_cpu)
+				result = -1;
+		}
+	}
+
+	/* A secondary CPU that does not fit the boot CPU's decision cannot go on. */
+	if (selected < 0)
+		result = -1;
 
 	/* Initializes the x87 state after enabling the execution environment. */
 	__asm__ volatile("fninit");
+
+	/* The boot CPU records the CR4 it ends with, and measures the initial state. */
+	if (boot_cpu) {
+		cr4_final = cr4;
+		amd64_xstate_boot_finish();
+	}
+
+	/* Succeeded when result is 0; otherwise this secondary CPU must stop. */
+	return result;
 }
 
 /*
