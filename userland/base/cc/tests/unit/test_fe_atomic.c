@@ -51,6 +51,10 @@ static void expect_returns_result_of(const char *source, const char *name, const
 static void expect_run_everywhere(const char *source, int expected);
 static void expect_calls(const char *source, const char *name, unsigned long count);
 static void expect_copy_from_temporary(const char *source, const char *name);
+static void expect_expression_type(const char *declarations, const char *expression, const char *type_text);
+static void expect_diagnostic_absent(const char *source, const char *message);
+static void expect_order_text(const char *source, const char *name, const char *order);
+static void expect_builtin_orders(const char *prefix, const char *suffix, int raw, const char *order);
 
 /*
  * Opens source as C17 for a translation: 0, or -1.
@@ -437,11 +441,22 @@ expect_calls(
 			CHECK_I64(inst->call->variadic, 0);
 			CHECK_U64(inst->call->fixed_count, inst->call->arg_count);
 
-			/* The size and the objects are pointer wide and the orders are int. */
+			/* The size and the objects are pointer wide and the orders are int, which the call sign extends. */
 			found = 0;
 			while (found < inst->call->arg_count) {
 				CHECK_I64(inst->call->args[found].type == IR_I64 || inst->call->args[found].type == IR_I32, 1);
+				if (inst->call->args[found].type == IR_I32)
+					CHECK_I64(inst->call->args[found].ext, IR_EXT_SIGN);
+				else
+					CHECK_I64(inst->call->args[found].ext, IR_EXT_NONE);
+
 				found++;
+			}
+
+			/* A _Bool result is an I8 that is zero extended. */
+			if (inst->call->ret_type != IR_VOID) {
+				CHECK_I64(inst->call->ret_type, IR_I8);
+				CHECK_I64(inst->call->ret_ext, IR_EXT_ZERO);
 			}
 		}
 	}
@@ -503,6 +518,94 @@ expect_copy_from_temporary(
 		printf("--- %s: the copy does not read from a temporary:\n%s\n", name, (const char *)result.text.data);
 
 	close_function(&result);
+}
+
+/*
+ * Checks that the expression of the declarations has the type type_text, by a generic selection that picks the 1 only for that type.
+ */
+static void
+expect_expression_type(
+	const char *declarations,
+	const char *expression,
+	const char *type_text)
+{
+	char source[1024];
+	int length;
+
+	/* The selection is an error unless the expression has the type. */
+	length = snprintf(source, sizeof(source), "%s\n_Static_assert(_Generic(%s, %s: 1, default: 0), \"type\");\n", declarations, expression, type_text);
+	CHECK(length > 0 && (size_t)length < sizeof(source));
+	expect_errors(source, 0);
+}
+
+/*
+ * Checks that the unit reports no diagnostic that says message.
+ */
+static void
+expect_diagnostic_absent(
+	const char *source,
+	const char *message)
+{
+	struct fe_test_unit unit;
+	int has_message;
+	int status;
+
+	/* Parses and types the unit without code generation. */
+	status = open_c17(&unit, "x86_64", source, FE_TEST_NO_CODEGEN);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	has_message = fe_test_diag_contains(&unit, message);
+	CHECK(has_message == 0);
+	if (has_message != 0)
+		printf("unexpected '%s' for:\n%s\n", message, source);
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks that the function name has exactly one memory order in its IR, and that it is order.
+ */
+static void
+expect_order_text(
+	const char *source,
+	const char *name,
+	const char *order)
+{
+	static const char *const orders[] = {" relaxed", " consume", " acquire", " release", " acq_rel", " seq_cst"};
+	char needle[32];
+	unsigned index;
+
+	/* The order asked for is there once, and no other order is. */
+	for (index = 0;
+	     index < sizeof(orders) / sizeof(orders[0]);
+	     index++) {
+		sprintf(needle, " %s", order);
+		if (strcmp(needle, orders[index]) == 0)
+			expect_text(source, name, orders[index], 1);
+		else
+			expect_text(source, name, orders[index], 0);
+	}
+}
+
+/*
+ * Checks the order a builtin call is given: the source is prefix, the raw order as a decimal number, then suffix.
+ */
+static void
+expect_builtin_orders(
+	const char *prefix,
+	const char *suffix,
+	int raw,
+	const char *order)
+{
+	char source[512];
+	int length;
+
+	/* Builds the program with the order written as an integer constant expression. */
+	length = snprintf(source, sizeof(source), "%s%d%s", prefix, raw, suffix);
+	CHECK(length > 0 && (size_t)length < sizeof(source));
+	expect_order_text(source, "f", order);
 }
 
 /*
@@ -926,6 +1029,26 @@ test_atomic_large_calls(void)
 	expect_text(long_double, "g", "= zext.i32.i8", 1);
 	expect_returns_result_of(long_double, "g", "= fadd.f80 ");
 
+	/* The builtins on a size the hardware has no instruction for go to the library, with the order that was written (the compare-exchange keeps both orders after the reading of the orders). */
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 2); }", "f", "$__atomic_load(i64 16, i64 v", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 2); }", "f", ", i32 2)", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 3); }", "f", ", i32 5)", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { __zcc_atomic_store(&s, v, 3); }", "f", "call.void $__atomic_store(i64 16, i64 v", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { __zcc_atomic_store(&s, v, 3); }", "f", ", i32 3)", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_exchange(&s, v, 5); }", "f", "$__atomic_exchange(i64 16, i64 v", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v, e; int f(void) { return __zcc_atomic_compare_exchange_strong(&s, &e, v, 4, 2); }", "f", "$__atomic_compare_exchange(i64 16, i64 v", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v, e; int f(void) { return __zcc_atomic_compare_exchange_strong(&s, &e, v, 4, 2); }", "f", ", i32 4, i32 2)", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v, e; int f(void) { return __zcc_atomic_compare_exchange_weak(&s, &e, v, 0, 2); }", "f", ", i32 5, i32 5)", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v, e; int f(void) { return __zcc_atomic_compare_exchange_strong(&s, &e, v, 4, 2); }", "f", "cmpxchg", 0);
+	expect_text("struct t { char c[3]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 5); }", "f", "$__atomic_load(i64 3, i64 v", 1);
+	expect_text("_Atomic long double l; long double f(void) { return __zcc_atomic_load(&l, 5); }", "f", "$__atomic_load(i64 16, i64 v", 1);
+	expect_text("_Atomic long double l; void f(long double v) { __zcc_atomic_store(&l, v, 5); }", "f", "$__atomic_store(i64 16, i64 v", 1);
+	expect_text("_Atomic long double l; long double f(long double v) { return __zcc_atomic_exchange(&l, v, 5); }", "f", "$__atomic_exchange(i64 16, i64 v", 1);
+	expect_text("_Atomic long double l; long double e; int f(long double v) { return __zcc_atomic_compare_exchange_strong(&l, &e, v, 5, 5); }", "f", "$__atomic_compare_exchange(i64 16, i64 v", 1);
+	expect_calls("_Atomic long double l; long double e; int f(long double v) { return __zcc_atomic_compare_exchange_strong(&l, &e, v, 5, 5); }", "f", 1);
+	expect_calls("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 5); }", "f", 1);
+	expect_calls("_Atomic int a; int f(void) { return __zcc_atomic_load(&a, 5) + __zcc_atomic_fetch_add(&a, 1, 5); }", "f", 0);
+
 	/* The library functions are undefined symbols of the module. */
 	status = compile_function(&result, long_double, "g");
 	if (status == 0) {
@@ -1126,24 +1249,428 @@ test_atomic_run(void)
 
 	/* A 64 bit integer: 1 << 40, then right by 38 is 4. */
 	expect_run_everywhere("int main(void) { _Atomic long long x = 1; x <<= 40; return (int)(x >> 38); }", 4);
+
+	/* The builtins: 5 + 3 = 8, * 2 = 16, - 1 = 15; the exchange of 15 for 20 succeeds, so the result is 1 and the object 20: 1 * 100 + 20. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 5; a += 3; a *= 2; a--; int e = 15; int r = __zcc_atomic_compare_exchange_strong(&a, &e, 20, 5, 5); return r * 100 + a; }", 120);
+	expect_run_everywhere("int main(void) { _Atomic int a = 5; a += 3; a *= 2; a--; int e = 15; int r = __zcc_atomic_compare_exchange_weak(&a, &e, 20, 5, 0); return r * 100 + a; }", 120);
+
+	/* The same object holds 20, and 7 is expected: the exchange fails, the result is 0, the expected value becomes 20, the object stays 20: 0 * 100 + 20 + 40. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 20; int e = 7; int r = __zcc_atomic_compare_exchange_strong(&a, &e, 99, 5, 5); return r * 100 + e + (a == 20 ? 40 : 0); }", 60);
+
+	/* An order that is a variable, and one that is computed once: the exchange of 1 for 2 with orders 2 and 0 gives 1 * 100 + 2; the load with n++ reads 6 and n is 1: 6 * 10 + 1. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 1; int e = 1; int s = 2; int t = 0; int r = __zcc_atomic_compare_exchange_strong(&a, &e, 2, s, t); return r * 100 + a; }", 102);
+	expect_run_everywhere("int main(void) { _Atomic int a = 6; int o = 0; int v = __zcc_atomic_load(&a, o++); return v * 10 + o; }", 61);
+
+	/* Store 9, exchange for 4 gives 9, load gives 4: 9 * 10 + 4. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 3; __zcc_atomic_store(&a, 9, 5); int old = __zcc_atomic_exchange(&a, 4, 5); return old * 10 + __zcc_atomic_load(&a, 5); }", 94);
+
+	/* The fetch operations return the old value: 12 (a = 17), 17 (a = 15), 15 (a = 15 & 6 = 6), 6 (a = 6 | 9 = 15), 15 (a = 15 ^ 5 = 10); 12 + 17 + 15 + 6 + 15 = 65, plus 10. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 12; int s = 0; s += __zcc_atomic_fetch_add(&a, 5, 5); s += __zcc_atomic_fetch_sub(&a, 2, 5); s += __zcc_atomic_fetch_and(&a, 6, 5); s += __zcc_atomic_fetch_or(&a, 9, 5); s += __zcc_atomic_fetch_xor(&a, 5, 5); return s + a; }", 75);
+
+	/* A pointer moves by elements: the old values are arr (10) and arr + 2 (30), and p ends at arr + 1 (20). */
+	expect_run_everywhere("int main(void) { int arr[4] = {10, 20, 30, 40}; _Atomic(int *) p = arr; int *old = __zcc_atomic_fetch_add(&p, 2, 5); int *older = __zcc_atomic_fetch_sub(&p, 1, 5); return *old + *older + *p; }", 60);
+
+	/* A floating object: store 2.5, exchange for 4.0 gives 2.5, load gives 4: 25 + 4; the exchange of 4.0 for 8.0 succeeds: 1 * 10 + 8; a float of 1.5 against 2.0 fails, so e becomes 1.5 and f stays: 0 * 100 + 1 * 10 + 1. */
+	expect_run_everywhere("int main(void) { _Atomic double d = 1.5; __zcc_atomic_store(&d, 2.5, 5); double o = __zcc_atomic_exchange(&d, 4.0, 5); return (int)(o * 10) + (int)__zcc_atomic_load(&d, 5); }", 29);
+	expect_run_everywhere("int main(void) { _Atomic double d = 4.0; double e = 4.0; int r = __zcc_atomic_compare_exchange_strong(&d, &e, 8.0, 5, 5); return r * 10 + (int)d; }", 18);
+	expect_run_everywhere("int main(void) { _Atomic float f = 1.5f; float e = 2.0f; int r = __zcc_atomic_compare_exchange_strong(&f, &e, 8.0f, 5, 5); return r * 100 + (int)e * 10 + (int)f; }", 11);
+
+	/* A narrow unsigned object: 3 - 5 wraps to 254 and the old value is 3: 1 * 10 + 3. */
+	expect_run_everywhere("int main(void) { _Atomic unsigned char c = 3; unsigned char o = __zcc_atomic_fetch_sub(&c, 5, 5); return (c == 254) * 10 + o; }", 13);
+
+	/* A 64 bit object: 1 | 1 << 40 is shifted right by 38 to 4. */
+	expect_run_everywhere("int main(void) { _Atomic long long x = 1; __zcc_atomic_fetch_or(&x, 1LL << 40, 5); return (int)(x >> 38); }", 4);
+
+	/* A structure of 4 bytes, exchanged and loaded: the old one gives 1 and 4, the new one 6 and 7. */
+	expect_run_everywhere("struct p { char c[4]; }; int main(void) { _Atomic struct p s = {{1, 2, 3, 4}}; struct p n = {{5, 6, 7, 8}}; struct p o = __zcc_atomic_exchange(&s, n, 5); struct p now = __zcc_atomic_load(&s, 5); return o.c[0] + o.c[3] + now.c[1] + now.c[2]; }", 18);
+
+	/* An object that is not atomic: 5 + 2 = 7. A _Bool: the exchange of 0 for 1 gives 0: 0 * 10 + 1. */
+	expect_run_everywhere("int main(void) { int x = 5; __zcc_atomic_fetch_add(&x, 2, 5); return x; }", 7);
+	expect_run_everywhere("int main(void) { _Atomic _Bool b = 0; _Bool o = __zcc_atomic_exchange(&b, 1, 5); return o * 10 + b; }", 1);
+
+	/* The value is converted to the type of the object: 3 becomes 3.0; 300 becomes 300 - 256 = 44 in a char. */
+	expect_run_everywhere("int main(void) { _Atomic double d = 0.5; __zcc_atomic_store(&d, 3, 5); return (int)d; }", 3);
+	expect_run_everywhere("int main(void) { _Atomic unsigned char c = 0; __zcc_atomic_store(&c, 300, 5); return c; }", 44);
+
+	/* A structure that is a member of another one, with an offset: 5 + 8. */
+	expect_run_everywhere("struct u { char c[4]; }; struct t { int pad; struct u u; }; int main(void) { struct t v = {1, {{5, 6, 7, 8}}}; _Atomic struct u s; __zcc_atomic_store(&s, v.u, 5); struct u r = __zcc_atomic_load(&s, 5); return r.c[0] + r.c[3]; }", 13);
+
+	/* The value is converted to the width of the object: -1 added to a long 10 is 9, compared as a 64 bit number; an int 8 for a double 4.0 object. */
+	expect_run_everywhere("int main(void) { _Atomic long x = 10; __zcc_atomic_fetch_add(&x, -1, 5); return x == 9; }", 1);
+	expect_run_everywhere("int main(void) { _Atomic double d = 4.0; double e = 4.0; int r = __zcc_atomic_compare_exchange_strong(&d, &e, 8, 5, 5); return r * 10 + (int)d; }", 18);
+
+	/* Code after a return does not run, and the builtins in it are still translated. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 1; return a; __zcc_atomic_store(&a, 5, 5); __zcc_atomic_thread_fence(5); }", 1);
+
+	/* The query: 8 bytes are lock free (1), 3 are not (0): 1 * 10 + 0. The fences change nothing: the object is 1. */
+	expect_run_everywhere("int main(void) { return __zcc_atomic_is_lock_free(8) * 10 + __zcc_atomic_is_lock_free(3); }", 10);
+	expect_run_everywhere("int main(void) { _Atomic int a = 1; __zcc_atomic_thread_fence(5); __zcc_atomic_signal_fence(2); return a; }", 1);
 }
 
 /*
  * Checks the typing of the builtins.
+ *
+ * Expected values: [C17] 7.17.7 gives the types: a load, an exchange and a
+ * fetch operation have the type of the object without qualifiers, a
+ * compare-exchange is _Bool, a store and a fence are void; 7.17.5.2 makes
+ * the lock-free query a constant that is 1 for the sizes of the integers
+ * (1, 2, 4 and 8) and 0 for the rest of the sizes of the three targets.
  */
 static void
 test_atomic_builtins_sema(void)
 {
-	CHECK_TODO();
+	const char *declarations;
+	unsigned long found;
+
+	declarations = "_Atomic int a; int e; int plain; _Atomic double d; _Atomic(int *) p; _Atomic _Bool b; const volatile int cv; struct s { int x; } st; _Atomic(struct s) as; _Atomic(long double) ld;";
+
+	/* The types of the results, by object type. */
+	expect_expression_type(declarations, "__zcc_atomic_load(&a, 0)", "int");
+	expect_expression_type(declarations, "__zcc_atomic_load(&plain, 5)", "int");
+	expect_expression_type(declarations, "__zcc_atomic_load(&cv, 5)", "int");
+	expect_expression_type(declarations, "__zcc_atomic_load(&d, 5)", "double");
+	expect_expression_type(declarations, "__zcc_atomic_load(&p, 5)", "int *");
+	expect_expression_type(declarations, "__zcc_atomic_load(&b, 5)", "_Bool");
+	expect_expression_type(declarations, "__zcc_atomic_load(&as, 5)", "struct s");
+	expect_expression_type(declarations, "__zcc_atomic_load(&ld, 5)", "long double");
+	expect_expression_type(declarations, "__zcc_atomic_exchange(&a, 1, 5)", "int");
+	expect_expression_type(declarations, "__zcc_atomic_exchange(&d, 1, 5)", "double");
+	expect_expression_type(declarations, "__zcc_atomic_exchange(&p, 0, 5)", "int *");
+	expect_expression_type(declarations, "__zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 5)", "_Bool");
+	expect_expression_type(declarations, "__zcc_atomic_compare_exchange_weak(&a, &e, 1, 5, 0)", "_Bool");
+	expect_expression_type(declarations, "__zcc_atomic_fetch_add(&a, 1, 5)", "int");
+	expect_expression_type(declarations, "__zcc_atomic_fetch_sub(&p, 1, 5)", "int *");
+	expect_expression_type(declarations, "__zcc_atomic_fetch_and(&a, 1, 5)", "int");
+	expect_expression_type(declarations, "__zcc_atomic_fetch_or(&a, 1, 5)", "int");
+	expect_expression_type(declarations, "__zcc_atomic_fetch_xor(&a, 1, 5)", "int");
+
+	/* The size query is a constant: 1 for 1, 2, 4 and 8 bytes, 0 for the other sizes and for what is wider. */
+	expect_errors("_Static_assert(__zcc_atomic_is_lock_free(8) == 1, \"8\"); _Static_assert(__zcc_atomic_is_lock_free(1) == 1, \"1\");", 0);
+	expect_errors("_Static_assert(__zcc_atomic_is_lock_free(2) == 1, \"2\"); _Static_assert(__zcc_atomic_is_lock_free(4) == 1, \"4\");", 0);
+	expect_errors("_Static_assert(__zcc_atomic_is_lock_free(3) == 0, \"3\"); _Static_assert(__zcc_atomic_is_lock_free(16) == 0, \"16\");", 0);
+	expect_errors("_Static_assert(__zcc_atomic_is_lock_free(0) == 0, \"0\"); _Static_assert(__zcc_atomic_is_lock_free(7) == 0, \"7\");", 0);
+	expect_errors("_Static_assert(__zcc_atomic_is_lock_free(sizeof(int)) == 1, \"int\"); _Static_assert(__zcc_atomic_is_lock_free(sizeof(long double)) == 0, \"ld\");", 0);
+	expect_expression_type("", "__zcc_atomic_is_lock_free(8)", "int");
+	expect_errors("int t[__zcc_atomic_is_lock_free(4) + 1];", 0);
+
+	/* The operations that are valid. */
+	expect_errors("_Atomic int a; int e; void f(void) { __zcc_atomic_store(&a, 3, 5); __zcc_atomic_thread_fence(5); __zcc_atomic_signal_fence(2); }", 0);
+	expect_errors("_Atomic int a; void f(int order) { __zcc_atomic_load(&a, order); __zcc_atomic_thread_fence(order); }", 0);
+	expect_errors("_Atomic(int *) p; void f(void) { __zcc_atomic_store(&p, 0, 5); __zcc_atomic_store(&p, &p, 5); }", 1);
+	expect_errors("struct s { int x; }; _Atomic(struct s) as; struct s v; void f(void) { __zcc_atomic_store(&as, v, 5); }", 0);
+	expect_errors("int arr[2]; void f(void) { __zcc_atomic_load(arr, 5); }", 0);
+
+	/* The number of arguments. */
+	expect_errors("_Atomic int a; void f(void) { __zcc_atomic_load(&a); }", 1);
+	expect_errors("_Atomic int a; void f(void) { __zcc_atomic_load(&a, 0, 0); }", 1);
+	expect_errors("_Atomic int a; void f(void) { __zcc_atomic_store(&a, 0); }", 1);
+	expect_errors("_Atomic int a; int e; void f(void) { __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5); }", 1);
+	expect_errors("void f(void) { __zcc_atomic_thread_fence(); }", 1);
+	expect_errors("void f(void) { __zcc_atomic_is_lock_free(1, 2); }", 1);
+
+	/* The first argument is a pointer to a complete object. */
+	expect_errors("int x; void f(void) { __zcc_atomic_load(x, 5); }", 1);
+	expect_errors("void *v; void f(void) { __zcc_atomic_load(v, 5); }", 1);
+	expect_errors("int fn(void); void f(void) { __zcc_atomic_load(fn, 5); }", 1);
+	expect_errors("int arr[2]; void f(void) { __zcc_atomic_load(&arr, 5); }", 1);
+	expect_errors("struct incomplete *q; void f(void) { __zcc_atomic_load(q, 5); }", 1);
+	expect_errors("double dd; void f(void) { __zcc_atomic_fetch_add(dd, 1, 5); }", 1);
+
+	/* The value has to fit the object. */
+	expect_errors("_Atomic int a; struct s { int x; } v; void f(void) { __zcc_atomic_store(&a, v, 5); }", 1);
+	expect_errors("_Atomic int a; int *q; void f(void) { __zcc_atomic_store(&a, q, 5); }", 1);
+	expect_errors("_Atomic(int *) p; void f(void) { __zcc_atomic_store(&p, 1, 5); }", 1);
+	expect_errors("struct s { int x; }; struct t { int y; }; _Atomic(struct s) as; struct t v; void f(void) { __zcc_atomic_store(&as, v, 5); }", 1);
+	expect_errors("_Atomic double d; void f(void) { __zcc_atomic_store(&d, 1, 5); __zcc_atomic_store(&d, 1.5f, 5); }", 0);
+
+	/* The expected value is a pointer to an object of the type of the object. */
+	expect_errors("_Atomic int a; long e; void f(void) { __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 5); }", 1);
+	expect_errors("_Atomic int a; int e; void f(void) { __zcc_atomic_compare_exchange_strong(&a, e, 1, 5, 5); }", 1);
+	expect_errors("_Atomic int a; const int e = 0; void f(void) { __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 5); }", 0);
+
+	/* The orders are integers. */
+	expect_errors("_Atomic int a; void f(void) { __zcc_atomic_load(&a, 1.5); }", 1);
+	expect_errors("_Atomic int a; int e; void f(void) { __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 2.0); }", 1);
+	expect_errors("void f(void) { __zcc_atomic_thread_fence(1.0); }", 1);
+	expect_errors("void f(void) { __zcc_atomic_is_lock_free(1.0); }", 1);
+	expect_errors("void f(unsigned n) { __zcc_atomic_is_lock_free(n); }", 1);
+
+	/* The fetch operations: an integer, or a pointer for add and subtract; not _Bool, not a floating number. */
+	expect_errors("_Atomic double d; void f(void) { __zcc_atomic_fetch_add(&d, 1, 5); }", 1);
+	expect_errors("_Atomic _Bool b; void f(void) { __zcc_atomic_fetch_or(&b, 1, 5); }", 1);
+	expect_errors("_Atomic(int *) p; void f(void) { __zcc_atomic_fetch_and(&p, 1, 5); }", 1);
+	expect_errors("_Atomic(int *) p; void f(void) { __zcc_atomic_fetch_xor(&p, 1, 5); }", 1);
+	expect_errors("_Atomic(void *) p; void f(void) { __zcc_atomic_fetch_add(&p, 1, 5); }", 1);
+	expect_errors("_Atomic int a; void f(void) { __zcc_atomic_fetch_add(&a, 1.5, 5); }", 1);
+	expect_errors("_Atomic(int *) p; void f(void) { __zcc_atomic_fetch_add(&p, 1.5, 5); }", 1);
+	expect_errors("_Atomic(long double) ld; void f(void) { __zcc_atomic_fetch_add(&ld, 1, 5); }", 1);
+	expect_errors("_Atomic char c; _Atomic long l; _Atomic unsigned short u; void f(void) { __zcc_atomic_fetch_add(&c, 1, 5); __zcc_atomic_fetch_sub(&l, 2, 5); __zcc_atomic_fetch_or(&u, 3, 5); }", 0);
+
+	/* A pointer object takes a pointer to void, and a pointer to void object takes any pointer, but a pointer to another type is refused. */
+	expect_errors("_Atomic(int *) p; void *v; void f(void) { __zcc_atomic_store(&p, v, 5); }", 0);
+	expect_errors("_Atomic(void *) q; int *ip; void f(void) { __zcc_atomic_store(&q, ip, 5); }", 0);
+	expect_errors("_Atomic(int *) p; long *lp; void f(void) { __zcc_atomic_store(&p, lp, 5); }", 1);
+
+	/* The result of a builtin is a value, not an lvalue. */
+	expect_errors("_Atomic int a; void f(void) { int *q = &__zcc_atomic_load(&a, 5); }", 1);
+	expect_errors("_Atomic int a; void f(void) { int *q = &__zcc_atomic_fetch_add(&a, 1, 5); }", 1);
+	expect_errors("_Atomic int a; int e; void f(void) { int *q = &__zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 5); }", 1);
+	expect_errors("_Atomic int a; void f(void) { int *q = &__zcc_atomic_is_lock_free(4); }", 1);
+	expect_errors("_Atomic int a; void f(void) { __zcc_atomic_load(&a, 5) = 3; }", 1);
+	expect_errors("_Atomic int a; void f(void) { __zcc_atomic_fetch_or(&a, 1, 5)++; }", 1);
+
+	/* The compare-exchange checks its value too. */
+	expect_errors("_Atomic int a; int e; struct s { int x; } v; void f(void) { __zcc_atomic_compare_exchange_strong(&a, &e, v, 5, 5); }", 1);
+
+	/* A mistake leaves an operand that causes no more diagnostics, wherever the builtin stands. */
+	{
+		static const char *const bad_calls[] = {
+			"__zcc_atomic_load(&a)", "__zcc_atomic_load(x, 5)", "__zcc_atomic_load(&a, 1.5)", "__zcc_atomic_load(v, 5)",
+			"__zcc_atomic_load(&arr, 5)", "__zcc_atomic_load(fn, 5)", "__zcc_atomic_load(q, 5)",
+			"__zcc_atomic_store(&a, st, 5)", "__zcc_atomic_store(&a, 1, 1.5)", "__zcc_atomic_store(&p, 1, 5)",
+			"__zcc_atomic_exchange(&a, st, 5)", "__zcc_atomic_exchange(&a, 1, 1.5)",
+			"__zcc_atomic_compare_exchange_strong(&a, &le, 1, 5, 5)", "__zcc_atomic_compare_exchange_strong(&a, x, 1, 5, 5)",
+			"__zcc_atomic_compare_exchange_strong(&a, &e, st, 5, 5)", "__zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 1.5)",
+			"__zcc_atomic_fetch_add(&d, 1, 5)", "__zcc_atomic_fetch_add(&a, 1.5, 5)", "__zcc_atomic_fetch_add(&a, 1, 1.5)",
+			"__zcc_atomic_fetch_and(&p, 1, 5)", "__zcc_atomic_fetch_add(&vp, 1, 5)", "__zcc_atomic_fetch_add(&p, 1.5, 5)",
+			"__zcc_atomic_fetch_or(&b, 1, 5)", "__zcc_atomic_is_lock_free(1.0)", "__zcc_atomic_is_lock_free(n)"
+		};
+		char source[1024];
+		unsigned index;
+		int length;
+
+		/* Each bad call is the operand of an addition, and gives exactly one diagnostic. */
+		for (index = 0;
+		     index < sizeof(bad_calls) / sizeof(bad_calls[0]);
+		     index++) {
+			length = snprintf(source, sizeof(source), "_Atomic int a; int e; long le; int x; void *v; int arr[2]; int fn(void); struct incomplete *q; struct s { int x; } st; _Atomic(int *) p; _Atomic(void *) vp; _Atomic double d; _Atomic _Bool b; unsigned n; int g(void) { return 1 + %s; }", bad_calls[index]);
+			CHECK(length > 0 && (size_t)length < sizeof(source));
+			expect_errors(source, 1);
+		}
+	}
+
+	/* A _Bool object takes any scalar, and a void result cannot be used as a value. */
+	expect_errors("_Atomic _Bool b; int *q; void f(void) { __zcc_atomic_store(&b, q, 5); __zcc_atomic_store(&b, 2.5, 5); }", 0);
+	expect_errors("_Atomic int a; void f(void) { int x = __zcc_atomic_store(&a, 1, 5); }", 1);
+	expect_errors("_Atomic int a; _Static_assert(_Generic(__zcc_atomic_store(&a, 1, 5), int: 0, default: 1), \"void\");", 0);
+
+	/* The order of a fetch operation is an integer, and the size argument of the query is not a floating number. */
+	expect_errors("_Atomic int a; void f(void) { __zcc_atomic_fetch_add(&a, 1, 1.5); }", 1);
+	expect_diagnostic_absent("int x = __zcc_atomic_is_lock_free(1.0);", "integer constant expression");
+	expect_diagnostic_absent("int x = __zcc_atomic_is_lock_free(1.0);", "unsupported builtin");
+
+	/* The pointee of a pointer object has a size, so a function pointer cannot be moved. */
+	expect_errors("_Atomic(int (*)(void)) fp; void f(void) { __zcc_atomic_fetch_add(&fp, 1, 5); }", 1);
+
+	/* A name that begins like the builtins and is none is refused as an unknown builtin, as a __builtin_ name is. */
+	found = count_c17_errors("int g(void) { return __zcc_atomic_nothing(1); }");
+	CHECK_U64(found, 1);
+	expect_error("int g(void) { return __zcc_atomic_nothing(1); }", "unsupported builtin");
+	expect_error("int g(void) { return __builtin_nothing(1); }", "unsupported builtin");
+
+	/* A function the program declares with such a name is an ordinary function, and so is a name that only looks like the start. */
+	expect_errors("int __zcc_atomic_nothing(int); int g(void) { return __zcc_atomic_nothing(1); }", 0);
+	expect_errors("int __zcc_atomic_load(int); int g(void) { return __zcc_atomic_load(1); }", 0);
+	expect_errors("int __zcc_atomicx(int); int g(void) { return __zcc_atomicx(1); }", 0);
+	expect_errors("int __zcc_atomic(int); int g(void) { return __zcc_atomic(1); }", 0);
+	expect_diagnostic_absent("int __zcc_atomicx(int); int g(void) { return __zcc_atomicx(1); }", "unsupported builtin");
+
+	/* Only the names that begin with __zcc_atomic_ are looked up: a name without the last underscore, and the other __zcc_ names, are ordinary names. */
+	expect_diagnostic_absent("int g(void) { return __zcc_atomicx(1); }", "unsupported builtin");
+	expect_diagnostic_absent("int g(void) { return __zcc_atomic(1); }", "unsupported builtin");
+	expect_diagnostic_absent("int g(void) { return __zcc_other(1); }", "unsupported builtin");
 }
 
 /*
  * Checks the code of the builtins.
+ *
+ * Expected values: the order is the constant 0 to 5 of [C17] 7.17.3 (relaxed,
+ * consume, acquire, release, acq_rel, seq_cst); a constant outside that
+ * range, an order that is not a constant and an order that has no meaning for
+ * the operation (7.17.7.2: a load is not release or acq_rel; 7.17.7.1: a store
+ * is not acquire, consume or acq_rel; 7.17.7.4: a failure is not release or
+ * acq_rel and not stronger than the success) are seq_cst, which orders at
+ * least as much as any of them.  A size of 1, 2, 4 or 8 bytes is one
+ * instruction of that width; a floating number or a structure is read and
+ * written as the integer of that width through a temporary.
  */
 static void
 test_atomic_builtins_ir(void)
 {
-	CHECK_TODO();
+	static const char *const load_prefix = "_Atomic int a; int f(void) { return __zcc_atomic_load(&a, ";
+	static const char *const store_prefix = "_Atomic int a; void f(void) { __zcc_atomic_store(&a, 7, ";
+	static const char *const exchange_prefix = "_Atomic int a; int f(void) { return __zcc_atomic_exchange(&a, 7, ";
+	static const char *const fence_prefix = "void f(void) { __zcc_atomic_thread_fence(";
+	static const char *const names[] = {"relaxed", "consume", "acquire", "release", "acq_rel", "seq_cst"};
+	unsigned order;
+
+	/* The load: relaxed, consume, acquire; release, acq_rel and every other value are seq_cst. */
+	expect_builtin_orders(load_prefix, "); }", 0, "relaxed");
+	expect_builtin_orders(load_prefix, "); }", 1, "consume");
+	expect_builtin_orders(load_prefix, "); }", 2, "acquire");
+	expect_builtin_orders(load_prefix, "); }", 3, "seq_cst");
+	expect_builtin_orders(load_prefix, "); }", 4, "seq_cst");
+	expect_builtin_orders(load_prefix, "); }", 5, "seq_cst");
+	expect_builtin_orders(load_prefix, "); }", 6, "seq_cst");
+	expect_builtin_orders(load_prefix, "); }", -1, "seq_cst");
+	expect_builtin_orders(load_prefix, "); }", 1000, "seq_cst");
+	expect_order_text("_Atomic int a; int f(int o) { return __zcc_atomic_load(&a, o); }", "f", "seq_cst");
+	expect_order_text("_Atomic int a; int f(void) { return __zcc_atomic_load(&a, 1 + 1); }", "f", "acquire");
+	expect_order_text("enum { O = 2 }; _Atomic int a; int f(void) { return __zcc_atomic_load(&a, O); }", "f", "acquire");
+
+	/* The store: relaxed, release, seq_cst; the others are seq_cst. */
+	expect_builtin_orders(store_prefix, "); }", 0, "relaxed");
+	expect_builtin_orders(store_prefix, "); }", 1, "seq_cst");
+	expect_builtin_orders(store_prefix, "); }", 2, "seq_cst");
+	expect_builtin_orders(store_prefix, "); }", 3, "release");
+	expect_builtin_orders(store_prefix, "); }", 4, "seq_cst");
+	expect_builtin_orders(store_prefix, "); }", 5, "seq_cst");
+	expect_builtin_orders(store_prefix, "); }", 6, "seq_cst");
+	expect_order_text("_Atomic int a; void f(int o) { __zcc_atomic_store(&a, 7, o); }", "f", "seq_cst");
+
+	/* The exchange and the fence take every order; one outside 0 to 5 is seq_cst. */
+	for (order = 0; order < 6; order++) {
+		expect_builtin_orders(exchange_prefix, "); }", (int)order, names[order]);
+		expect_builtin_orders(fence_prefix, "); }", (int)order, names[order]);
+	}
+
+	expect_builtin_orders(exchange_prefix, "); }", 6, "seq_cst");
+	expect_builtin_orders(fence_prefix, "); }", -2, "seq_cst");
+
+	/* One instruction of the width of the object, the same for an object that is not atomic. */
+	expect_text("_Atomic int a; int f(void) { return __zcc_atomic_load(&a, 5); }", "f", "atomic.load.i32 [v1] seq_cst", 1);
+	expect_text("int a; int f(void) { return __zcc_atomic_load(&a, 5); }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic char a; char f(void) { return __zcc_atomic_load(&a, 5); }", "f", "atomic.load.i8", 1);
+	expect_text("_Atomic short a; short f(void) { return __zcc_atomic_load(&a, 5); }", "f", "atomic.load.i16", 1);
+	expect_text("_Atomic long long a; long long f(void) { return __zcc_atomic_load(&a, 5); }", "f", "atomic.load.i64", 1);
+	expect_text("_Atomic(int *) a; int *f(void) { return __zcc_atomic_load(&a, 5); }", "f", "atomic.load.i64", 1);
+	expect_text("_Atomic _Bool a; _Bool f(void) { return __zcc_atomic_load(&a, 5); }", "f", "atomic.load.i8", 1);
+	expect_text("_Atomic int a; void f(void) { __zcc_atomic_store(&a, 7, 5); }", "f", "atomic.store.i32 [v1], 7 seq_cst", 1);
+	expect_text("_Atomic int a; int f(void) { return __zcc_atomic_exchange(&a, 7, 5); }", "f", "atomic.rmw.xchg.i32 [v1], 7 seq_cst", 1);
+	expect_returns_result_of("_Atomic int a; int f(void) { return __zcc_atomic_exchange(&a, 7, 5); }", "f", "atomic.rmw.xchg.i32");
+	expect_returns_result_of("_Atomic int a; int f(void) { return __zcc_atomic_load(&a, 5); }", "f", "atomic.load.i32");
+
+	/* A value that is converted to the type of the object: 300 does not fit a char, and the store takes the char. */
+	expect_text("_Atomic char c; void f(void) { __zcc_atomic_store(&c, 300, 5); }", "f", "atomic.store.i8", 1);
+
+	/* A floating number goes through a temporary as the integer of its width. */
+	expect_text("_Atomic double d; double f(void) { return __zcc_atomic_load(&d, 5); }", "f", "atomic.load.i64", 1);
+	expect_text("_Atomic double d; double f(void) { return __zcc_atomic_load(&d, 5); }", "f", "= load.f64", 1);
+	expect_text("_Atomic float d; float f(void) { return __zcc_atomic_load(&d, 5); }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic float d; float f(void) { return __zcc_atomic_load(&d, 5); }", "f", "= load.f32", 1);
+	expect_text("_Atomic double d; double g; void f(void) { __zcc_atomic_store(&d, g, 5); }", "f", "atomic.store.i64", 1);
+	expect_text("_Atomic double d; double g; void f(void) { __zcc_atomic_store(&d, g, 5); }", "f", "= load.i64", 1);
+	expect_text("_Atomic double d; double g; void f(void) { __zcc_atomic_store(&d, g, 5); }", "f", "store.f64", 1);
+	expect_text("_Atomic double d; double g; double f(void) { return __zcc_atomic_exchange(&d, g, 5); }", "f", "atomic.rmw.xchg.i64", 1);
+	expect_text("_Atomic double d; double g; double f(void) { return __zcc_atomic_exchange(&d, g, 5); }", "f", "= load.f64", 2);
+
+	/* A structure of 4 bytes is the integer of 4 bytes. */
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 5); }", "f", "atomic.load.i32", 1);
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(void) { __zcc_atomic_store(&s, v, 5); }", "f", "atomic.store.i32", 1);
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_exchange(&s, v, 5); }", "f", "atomic.rmw.xchg.i32", 1);
+
+	/* The temporary that holds a structure of 4 bytes read as an integer is aligned to 4, though the structure is not. */
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 5); }", "f", " size 4 align 4", 1);
+
+	/* A structure read into a temporary is copied with the alignment of its type. */
+	expect_text("struct t { int i[4]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 5); }", "f", "] size 16 align 4 @", 1);
+
+	/* The compare-exchange: the expected value is passed by its address, and the result is the truth of the exchange as a _Bool. */
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 5); }", "f", "cmpxchg.i32", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 5); }", "f", "seq_cst seq_cst", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 5); }", "f", "= trunc.i8.i32", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_weak(&a, &e, 1, 5, 5); }", "f", "cmpxchg.i32", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 5); }", "f", "\nb1:", 0);
+	expect_text("_Atomic double d; double e; int f(void) { return __zcc_atomic_compare_exchange_strong(&d, &e, 2.0, 5, 5); }", "f", "cmpxchg.i64", 1);
+
+	/* The orders of the compare-exchange: the failure is no stronger than the success and is no release or acq_rel. */
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 2, 0); }", "f", "acquire relaxed", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 0, 2); }", "f", "seq_cst seq_cst", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 3, 0); }", "f", "release relaxed", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 3); }", "f", "seq_cst seq_cst", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 4); }", "f", "seq_cst seq_cst", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 4, 2); }", "f", "acq_rel acquire", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 1, 1); }", "f", "consume consume", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 0, 0); }", "f", "relaxed relaxed", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 0); }", "f", "seq_cst relaxed", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 2, 5); }", "f", "seq_cst seq_cst", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 9, 0); }", "f", "seq_cst relaxed", 1);
+	expect_text("_Atomic int a; int e; int f(int s) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, s, 0); }", "f", "seq_cst relaxed", 1);
+	expect_text("_Atomic int a; int e; int f(int t) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 2, t); }", "f", "seq_cst seq_cst", 1);
+
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 3, 2); }", "f", "seq_cst seq_cst", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 3, 1); }", "f", "release consume", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 0, 1); }", "f", "seq_cst seq_cst", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 4, 5); }", "f", "seq_cst seq_cst", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 2, 2); }", "f", "acquire acquire", 1);
+
+	/* The fetch operations are one read-modify-write each, and the value is the old one. */
+	expect_text("_Atomic int a; int f(void) { return __zcc_atomic_fetch_add(&a, 3, 5); }", "f", "atomic.rmw.add.i32 [v1], 3 seq_cst", 1);
+	expect_text("_Atomic int a; int f(void) { return __zcc_atomic_fetch_sub(&a, 3, 5); }", "f", "atomic.rmw.sub.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return __zcc_atomic_fetch_and(&a, 3, 5); }", "f", "atomic.rmw.and.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return __zcc_atomic_fetch_or(&a, 3, 5); }", "f", "atomic.rmw.or.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return __zcc_atomic_fetch_xor(&a, 3, 5); }", "f", "atomic.rmw.xor.i32", 1);
+	expect_returns_result_of("_Atomic int a; int f(void) { return __zcc_atomic_fetch_add(&a, 3, 5); }", "f", "atomic.rmw.add.i32");
+	expect_text("_Atomic char a; char f(void) { return __zcc_atomic_fetch_add(&a, 1, 5); }", "f", "atomic.rmw.add.i8", 1);
+	expect_text("_Atomic long a; long f(void) { return __zcc_atomic_fetch_or(&a, 1, 0); }", "f", "atomic.rmw.or.i64 [v1], 1 relaxed", 1);
+	expect_text("_Atomic long a; long f(void) { return __zcc_atomic_fetch_or(&a, 1, 0); }", "f", "atomic.rmw", 1);
+
+	/* A pointer moves by whole elements: 3 elements of 4 bytes are 12, of 1 byte are 3. */
+	expect_text("_Atomic(int *) p; int *f(void) { return __zcc_atomic_fetch_add(&p, 3, 5); }", "f", "atomic.rmw.add.i64 [v1], v", 1);
+	expect_text("_Atomic(int *) p; int *f(void) { return __zcc_atomic_fetch_add(&p, 3, 5); }", "f", "= mul.i64", 1);
+	expect_text("_Atomic(int *) p; int *f(void) { return __zcc_atomic_fetch_sub(&p, 3, 5); }", "f", "atomic.rmw.sub.i64", 1);
+	expect_text("_Atomic(char *) p; char *f(void) { return __zcc_atomic_fetch_add(&p, 3, 5); }", "f", "= mul", 0);
+	expect_text("_Atomic(char *) p; char *f(void) { return __zcc_atomic_fetch_add(&p, 3, 5); }", "f", "atomic.rmw.add.i64 [v1], 3 seq_cst", 1);
+
+	/* The fences. */
+	expect_text("void f(void) { __zcc_atomic_thread_fence(5); }", "f", "fence seq_cst", 1);
+	expect_text("void f(void) { __zcc_atomic_thread_fence(2); }", "f", "fence acquire", 1);
+	expect_text("void f(void) { __zcc_atomic_thread_fence(2); }", "f", ".signal", 0);
+	expect_text("void f(void) { __zcc_atomic_signal_fence(3); }", "f", "fence.signal release", 1);
+	expect_text("void f(void) { __zcc_atomic_signal_fence(5); }", "f", "fence.signal seq_cst", 1);
+	expect_text("void f(int o) { __zcc_atomic_signal_fence(o); }", "f", "fence.signal seq_cst", 1);
+
+	/* No access is marked volatile. */
+	expect_text("_Atomic double d; double f(void) { return __zcc_atomic_load(&d, 5); }", "f", "volatile", 0);
+	expect_text("_Atomic double d; double g; void f(void) { __zcc_atomic_store(&d, g, 5); }", "f", "volatile", 0);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 5); }", "f", "volatile", 0);
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(void) { __zcc_atomic_store(&s, v, 5); }", "f", "volatile", 0);
+	expect_text("_Atomic float d; float f(void) { return __zcc_atomic_exchange(&d, 1.0f, 5); }", "f", "volatile", 0);
+
+	/* Code that follows a return has no block of its own, and each builtin opens one. */
+	expect_text("_Atomic int a; int f(void) { return 1; return __zcc_atomic_load(&a, 5); }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; void f(void) { return; __zcc_atomic_store(&a, 1, 5); }", "f", "atomic.store.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return 1; return __zcc_atomic_exchange(&a, 1, 5); }", "f", "atomic.rmw.xchg.i32", 1);
+	expect_text("_Atomic int a; int e; int f(void) { return 1; return __zcc_atomic_compare_exchange_strong(&a, &e, 1, 5, 5); }", "f", "cmpxchg.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return 1; return __zcc_atomic_fetch_add(&a, 1, 5); }", "f", "atomic.rmw.add.i32", 1);
+	expect_text("void f(void) { return; __zcc_atomic_thread_fence(5); }", "f", "fence seq_cst", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { return; v = __zcc_atomic_load(&s, 5); }", "f", "$__atomic_load(", 1);
+
+	/* An object named by a constant address emits nothing before the builtin, which then opens the block. */
+	expect_text("int f(void) { return 1; return __zcc_atomic_load((_Atomic int *)4096, 5); }", "f", "atomic.load.i32", 1);
+	expect_text("void f(void) { return; __zcc_atomic_store((_Atomic int *)4096, 1, 5); }", "f", "atomic.store.i32", 1);
+	expect_text("int f(void) { return 1; return __zcc_atomic_exchange((_Atomic int *)4096, 1, 5); }", "f", "atomic.rmw.xchg.i32", 1);
+	expect_text("int f(void) { return 1; return __zcc_atomic_fetch_or((_Atomic int *)4096, 1, 5); }", "f", "atomic.rmw.or.i32", 1);
+	expect_text("int f(void) { return 1; return __zcc_atomic_compare_exchange_strong((_Atomic int *)4096, (int *)8192, 1, 5, 5); }", "f", "cmpxchg.i32", 1);
+
+	/* The library functions that read and exchange have no result; the one that compares has a _Bool. */
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 2); }", "f", "call.void $__atomic_load(", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_exchange(&s, v, 5); }", "f", "call.void $__atomic_exchange(", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v, e; int f(void) { return __zcc_atomic_compare_exchange_strong(&s, &e, v, 5, 5); }", "f", "call.void", 0);
+
+	/* The value of a fetch operation is converted to the type of the object: 300 is 44 in an unsigned char. */
+	expect_text("_Atomic unsigned char c; void f(void) { __zcc_atomic_fetch_add(&c, 300, 5); }", "f", "atomic.rmw.add.i8 [v1], 44 seq_cst", 1);
+	expect_text("_Atomic unsigned char c; void f(void) { __zcc_atomic_compare_exchange_strong(&c, &c, 300, 5, 5); }", "f", "atomic.rmw", 0);
+
+	/* The library function that exchanges takes the size, the object, the new value, the old one and the order. */
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_exchange(&s, v, 5); }", "f", "$__atomic_exchange(i64 16, i64 v2, i64 v3, i64 v4, i32 5)", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { __zcc_atomic_store(&s, v, 3); }", "f", "$__atomic_store(i64 16, i64 v1, i64 v2, i32 3)", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = __zcc_atomic_load(&s, 2); }", "f", "$__atomic_load(i64 16, i64 v2, i64 v3, i32 2)", 1);
+
+	/* An order that is computed is evaluated once, and the result is seq_cst. */
+	expect_text("_Atomic int a; int n; int f(void) { return __zcc_atomic_load(&a, n++); }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int n; int f(void) { return __zcc_atomic_load(&a, n++); }", "f", "seq_cst", 1);
+	expect_text("_Atomic int a; int n; int f(void) { return __zcc_atomic_load(&a, n++); }", "f", "= add.i32", 1);
 }
 
 /*
