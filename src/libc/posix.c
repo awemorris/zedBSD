@@ -1030,12 +1030,48 @@ getcwd(
 	char *p,
 	size_t n)
 {
+	char *buffer;
+	char *shrunk;
 	char *function_result;
+	size_t size;
+	intptr_t result;
 
-	/* Computes the function result. */
-	function_result = (char *)call(KERN_SYS_getcwd, (uintptr_t)p, n, 0, 0, 0, 0);
+	/* Rejects a caller's buffer of no bytes. */
+	if (p != NULL && n == 0) {
+		errno = EINVAL;
+		return NULL;
+	}
 
-	/* Returns the computed result. */
+	/* Takes the caller's buffer, or allocates one when there is none. */
+	buffer = p;
+	size = n;
+	if (p == NULL) {
+		if (n == 0)
+			size = PATH_MAX;
+		buffer = malloc(size);
+		if (buffer == NULL) {
+			errno = ENOMEM;
+			return NULL;
+		}
+	}
+
+	/* Asks the kernel; call() has set errno when it returns -1. */
+	result = call(KERN_SYS_getcwd, (uintptr_t)buffer, size, 0, 0, 0, 0);
+	if (result == -1) {
+		if (p == NULL)
+			free(buffer);
+		return NULL;
+	}
+	function_result = buffer;
+
+	/* Trims a buffer allocated for the caller to the path's length. */
+	if (p == NULL && n == 0) {
+		shrunk = realloc(buffer, strlen(buffer) + 1U);
+		if (shrunk != NULL)
+			function_result = shrunk;
+	}
+
+	/* Returns the buffer the path was written to. */
 	return function_result;
 }
 
