@@ -1025,6 +1025,12 @@ test_refused(void)
 	link_refused(&test, LK_OUTPUT_SHARED, "the .got2 model");
 	free_object(&test);
 
+	/* The same addend on a call to a name bound here: the output has no .got2 for it either. */
+	make_object(&test, NULL, 0);
+	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC_PLTREL24, test.hid_function, 0x8000);
+	link_refused(&test, LK_OUTPUT_PIE, "the .got2 model");
+	free_object(&test);
+
 	/* A branch that did not say the table's pointer is in r30 cannot go through the table. */
 	make_object(&test, NULL, 0);
 	zc_obj_add_reloc(test.object, test.text, 0, ZC_R_PPC_REL24, test.ext_function, 0);

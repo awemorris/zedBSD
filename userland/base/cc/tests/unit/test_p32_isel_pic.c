@@ -523,6 +523,12 @@ execute_data(
 		break;
 
 	case PPC_ADDI:
+		/* The immediate of addi is a signed 16-bit number. */
+		if (inst->op[1].kind != CG_OPD_MEM && inst->op[2].kind == CG_OPD_IMM && (inst->op[2].u.imm < -32768 || inst->op[2].u.imm > 32767)) {
+			strcpy(m->error, "addi immediate out of range");
+			return -1;
+		}
+
 		if (inst->op[1].kind == CG_OPD_MEM)
 			reg_put(m, inst->op[0].u.reg, effective_address(m, &inst->op[1]));
 		else if (inst->op[2].kind == CG_OPD_SYM)

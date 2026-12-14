@@ -1420,8 +1420,8 @@ p32_operand_needs_got(
 /*
  * Puts the instruction that makes the table's pointer at the start of a function that uses it.
  *
- * It overwrites the link register, so the function counts as one that calls: the frame saves the return address first.
- * A function that never touches the table does not set it up.
+ * It overwrites the link register, so the frame saves the return address first (the frame layout counts the
+ * instruction as a call).  A function that never touches the table does not set it up.
  */
 static void
 p32_insert_got_base(
@@ -1455,25 +1455,11 @@ p32_insert_got_base(
 	}
 
 	/* The first instruction of the entry block puts the table's start in r30. */
-	if (needed) {
-		got = cg_insert(cg_block_at(func, 0), 0, PPC_GOT_BASE, 1, NULL);
-		got->op[0] = cg_opd_reg(PPC_R30, 4);
-		func->has_calls = 1;
-	}
+	if (!needed)
+		return;
 
-	/* A symbol made from the place also overwrites the link register. */
-	for (block_number = 0;
-	     block_number < cg_block_count(func);
-	     block_number++) {
-		block = cg_block_at(func, block_number);
-		for (inst_number = 0;
-		     inst_number < cg_inst_count(block);
-		     inst_number++) {
-			inst = cg_inst_at(block, inst_number);
-			if (inst->opcode == PPC_PCREL_ADDR)
-				func->has_calls = 1;
-		}
-	}
+	got = cg_insert(cg_block_at(func, 0), 0, PPC_GOT_BASE, 1, NULL);
+	got->op[0] = cg_opd_reg(PPC_R30, 4);
 }
 
 /* Returns the state of this CPU's lowering that the shared state is the first member of. */
