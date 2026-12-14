@@ -3522,7 +3522,7 @@ test_lower_refusals(void)
 	/* va_start in a function that does not take "..." is a mistake of the caller. */
 	expect_refusal("va_start", start_ir, "f", 0, "not variadic");
 
-	/* A thread-local object of a module that may be shared is refused in position-independent code too. */
+	/* A thread-local object of a module that may be shared is not refused in position-independent code: the general-dynamic sequence is made. */
 	fixture_shared = 1;
 	fixture_parse(&fx, thread_ir, 0);
 	fixture_shared = 0;
@@ -3531,9 +3531,9 @@ test_lower_refusals(void)
 		fx.ir = fixture_function(&fx, "f");
 		cg_func_init(&fx.func, &fx.arena, "f");
 		status = i386_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
-		CHECK_I64(status, -1);
+		CHECK_I64(status, 0);
 		fx.lowered = 1;
-		CHECK(fx.diag.error_count > 0);
+		CHECK_U64(fx.diag.error_count, 0);
 	}
 
 	fixture_close(&fx);
