@@ -401,6 +401,14 @@ tree_setup(void)
 	tree_write("sys/e.h", "#embed <r.bin>\n", strlen("#embed <r.bin>\n"));
 	tree_write("sys/v.h", "#define SV(...) #__VA_OPT__(a) __VA_OPT__(b) c\n", strlen("#define SV(...) #__VA_OPT__(a) __VA_OPT__(b) c\n"));
 
+	/* A directory that is no search directory, with a resource and two headers that read it, by "" and by <>. */
+	strcpy(path, tree_root);
+	strcat(path, "/sub");
+	CHECK_I64(mkdir(path, 0777), 0);
+	tree_write("sub/only.bin", "Z", 1);
+	tree_write("sub/q.h", "#embed \"only.bin\"\n", strlen("#embed \"only.bin\"\n"));
+	tree_write("sub/a.h", "#embed <only.bin>\n", strlen("#embed <only.bin>\n"));
+
 	/* The small resources. */
 	tree_write("r.bin", three, sizeof(three));
 	tree_write("empty.bin", "", 0);
@@ -537,6 +545,10 @@ test_embed_bytes(void)
 	config.source = "#include <e.h>\nx\n";
 	run_text(&config, &result);
 	CHECK_U64(result.system_tokens, 5);
+
+	/* A "" name is searched next to the file that has the directive; a <> name is searched in the search directories only. */
+	expect_c23("#include \"sub/q.h\"\n", "90", 0);
+	expect_c23("#include \"sub/a.h\"\nz\n", "z", 1);
 
 	/* The directive is no preprocessing directive before C23 (6.10.4 is new there). */
 	run_standard(PP_STD_C17, "#embed \"r.bin\"\n", &result);
