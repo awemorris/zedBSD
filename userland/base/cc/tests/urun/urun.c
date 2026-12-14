@@ -432,7 +432,7 @@ urun_out_pad(
  * Adds a field whose text is length characters, padded to the width.
  *
  * The sign (empty, or a minus sign) comes first.  With the 0 flag the zeros go between the sign and the text; with
- * the - flag the spaces go after the text; otherwise the spaces go before the sign.
+ * the - flag the spaces go after the text and the 0 flag has no effect; otherwise the spaces go before the sign.
  */
 static void
 urun_out_field(
@@ -567,10 +567,6 @@ urun_read_spec(
 		spec->is_long = 1;
 		cursor++;
 	}
-
-	/* The 0 flag means nothing next to the - flag. */
-	if (spec->left)
-		spec->zero = 0;
 
 	/* Reports where the conversion character is. */
 	return cursor;
