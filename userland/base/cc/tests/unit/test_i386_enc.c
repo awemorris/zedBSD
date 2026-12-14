@@ -937,6 +937,7 @@ static const struct i386_reloc_vector reloc_vectors[] = {
 	{ "movl foo@gotntpoff(%ebx), %eax", "8B 83 00 00 00 00", 1, { { 16, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "R_386_TLS_GOTIE (16)" },
 	{ "addl foo@gotntpoff(%ebx), %eax", "03 83 00 00 00 00", 1, { { 16, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "ADD r32,r/m32 = 03 /r" },
 	{ "leal foo@tlsgd(,%ebx,1), %eax", "8D 04 1D 00 00 00 00", 1, { { 18, 3, 0, "foo" }, { 0, 0, 0, NULL } }, "ModRM 00 000 100; SIB 00 011 101 (index ebx, no base); R_386_TLS_GD (18)" },
+	{ "leal foo@tlsgd(,%ebx,1), %eax\ncall ___tls_get_addr@PLT", "8D 04 1D 00 00 00 00 E8 00 00 00 00", 2, { { 18, 3, 0, "foo" }, { 4, 8, -4, "___tls_get_addr" } }, "the general-dynamic sequence of the compiler: the lea (8D 04 1D, the field at 3 is R_386_TLS_GD (18)), then CALL rel32 = E8 whose field at 8 is R_386_PLT32 (4) with addend -4 against the undefined ___tls_get_addr, 5 bytes after the first field" },
 	{ "movl $foo@dtpoff, %edx", "BA 00 00 00 00", 1, { { 32, 1, 0, "foo" }, { 0, 0, 0, NULL } }, "R_386_TLS_LDO_32 (32)" },
 	{ "leal foo@dtpoff(%eax), %edx", "8D 90 00 00 00 00", 1, { { 32, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "ModRM 10 010 000" },
 	{ ".long foo", "00 00 00 00", 1, { { 1, 0, 0, "foo" }, { 0, 0, 0, NULL } }, "a 4-byte data field: R_386_32" },
