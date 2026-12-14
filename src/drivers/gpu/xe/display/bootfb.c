@@ -134,6 +134,10 @@ struct xe_bootfb {
 	uint32_t reported_width;
 	uint32_t reported_height;
 
+	/* The panel's physical size in millimetres (its EDID's), or 0 where it is not known. */
+	uint32_t panel_width_mm;
+	uint32_t panel_height_mm;
+
 	/* Serializes the claim, the presentation, the release, a session's close and the refresh clock. */
 	struct mutex lock;
 
@@ -227,6 +231,7 @@ static void xe_bootfb_clear(struct xe_bootfb *bootfb);
 static void xe_bootfb_time(struct xe_bootfb *bootfb, uint64_t ticks, uint32_t width, uint32_t height);
 static void xe_bootfb_extent(const struct xe_device *device, const struct xe_bootfb *bootfb, uint32_t *width, uint32_t *height);
 static void xe_bootfb_sync(struct xe_device *device, struct xe_bootfb *bootfb);
+static void xe_bootfb_read_size(struct xe_device *device, struct xe_bootfb *bootfb, unsigned pipe);
 static uint64_t xe_bootfb_generation(struct xe_bootfb *bootfb);
 static void xe_bootfb_end_lease(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_lease_value(struct xe_bootfb *bootfb);
@@ -338,6 +343,10 @@ drv_xe_bootfb_init(
 	/* The first generation, with the extent the display reports. */
 	bootfb->generation = 1U;
 	xe_bootfb_extent(device, bootfb, &bootfb->reported_width, &bootfb->reported_height);
+
+	/* The panel's physical size from its EDID, where the display is driven natively. */
+	if (error == 0 && memory->plane_count >= 1U)
+		xe_bootfb_read_size(device, bootfb, memory->planes[0].pipe);
 
 	/* The panel's light, where the display version's registers are known: a backlight device and the display's power. */
 	if (device->display != NULL && device->display->native != 0U && memory->plane_count >= 1U)
@@ -719,9 +728,9 @@ xe_bootfb_query(
 	request->max_height = height;
 	request->refresh_millihz = bootfb->refresh_millihz;
 
-	/* The firmware does not tell the panel's physical size. */
-	request->physical_width_mm = 0U;
-	request->physical_height_mm = 0U;
+	/* The panel's physical size from its EDID; 0 where it is not known. */
+	request->physical_width_mm = bootfb->panel_width_mm;
+	request->physical_height_mm = bootfb->panel_height_mm;
 
 	/*
 	 * The output's key: the built-in panel on the first port, the eDP
@@ -1623,6 +1632,33 @@ xe_bootfb_extent(
 	/* Succeeded: the framebuffer's. */
 	*width = bootfb->width;
 	*height = bootfb->height;
+}
+
+/*
+ * Reads the panel's physical size from its EDID and logs it; where it is
+ * not known the size stays 0 and the reason is logged.
+ */
+static void
+xe_bootfb_read_size(
+	struct xe_device *device,
+	struct xe_bootfb *bootfb,
+	unsigned pipe)
+{
+	uint32_t width_mm;
+	uint32_t height_mm;
+	int error;
+
+	/* The EDID over the panel's AUX channel. */
+	error = drv_xe_panel_size_mm(device, pipe, &width_mm, &height_mm);
+	if (error != 0) {
+		kern_logf("xe: bootfb: the panel's size is unknown (%d)\n", error);
+		return;
+	}
+
+	/* Succeeded: the size is reported with the display. */
+	bootfb->panel_width_mm = width_mm;
+	bootfb->panel_height_mm = height_mm;
+	kern_logf("xe: bootfb: the panel is %ux%u mm (the EDID)\n", (unsigned)width_mm, (unsigned)height_mm);
 }
 
 /*
