@@ -254,7 +254,7 @@ parse_text(
 	words[0] = (char *)"c17";
 	cursor = buffer;
 	while (*cursor != '\0') {
-		CHECK(count < WORDS_MAX_TEST);
+		CHECK(count < WORDS_MAX_TEST - 1);
 		words[count] = cursor;
 		count++;
 		while (*cursor != '\0' && *cursor != ' ')
@@ -264,6 +264,9 @@ parse_text(
 			cursor++;
 		}
 	}
+
+	/* The word after the last one is NULL, as in a real argv. */
+	words[count] = NULL;
 
 	/* The diagnostics go to a file that is read back. */
 	log = tmpfile();
@@ -342,6 +345,9 @@ test_c17_defaults(void)
 	CHECK_I64(expands_to(host_bin, "cc", "-std=c18", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n1 201710L\n"), 1);
 	CHECK_I64(expands_to(host_bin, "cc", "-std=iso9899:2017", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n1 201710L\n"), 1);
 
+	/* A C source is not an assembler source. */
+	CHECK_I64(expands_to(host_bin, "c17", "", "__ASSEMBLER__\n", "\n__ASSEMBLER__\n"), 1);
+
 	/* cc without a version stays C90: neither macro is defined. */
 	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
 }
@@ -417,6 +423,7 @@ static void
 check_link_options(void)
 {
 	struct ccd_options options;
+	const struct ccd_operand *operand;
 	const char *const *directory;
 	int saw;
 	int status;
@@ -441,6 +448,12 @@ check_link_options(void)
 	CHECK_I64(options.link_kind, CCD_LINK_STATIC);
 	ccd_options_free(&options);
 
+	/* The argument may be the last word of the line. */
+	status = parse_text(&options, "a.c -B static", NULL, &saw);
+	CHECK_I64(status, 0);
+	CHECK_I64(options.link_kind, CCD_LINK_STATIC);
+	ccd_options_free(&options);
+
 	/* Any other argument of -B, or none, is a usage error. */
 	status = parse_text(&options, "-B x a.c", "-B takes dynamic or static", &saw);
 	CHECK_I64(status, -1);
@@ -450,6 +463,18 @@ check_link_options(void)
 	status = parse_text(&options, "a.c -B", "option -B needs an argument", &saw);
 	CHECK_I64(status, -1);
 	CHECK_I64(saw, 1);
+	ccd_options_free(&options);
+
+	/* A word that only starts with -B is not one of the two; it goes on to the linker as it is, and nothing is refused. */
+	status = parse_text(&options, "-Bsymbolic a.c", NULL, &saw);
+	CHECK_I64(status, 0);
+	CHECK_I64(options.link_kind_given, 0);
+	CHECK_I64(options.operands.count, 2);
+	if (options.operands.count == 2) {
+		operand = zc_vec_at(&options.operands, 0);
+		CHECK_I64(operand->kind, CCD_OPERAND_LINKER_ARGUMENT);
+		CHECK_STR(operand->text, "-Bsymbolic");
+	}
 	ccd_options_free(&options);
 
 	/* -G makes a shared object, and its code may be used in one. */
@@ -539,6 +564,23 @@ check_common_options(void)
 	CHECK_I64(options.optimize, 1);
 	ccd_options_free(&options);
 
+	/* -O is the last word, or is followed by a level that is the last word, or by a one-letter word that is no level (an operand). */
+	status = parse_text(&options, "a.c -O", NULL, &saw);
+	CHECK_I64(status, 0);
+	CHECK_I64(options.optimize, 1);
+	CHECK_I64(options.operands.count, 1);
+	ccd_options_free(&options);
+	status = parse_text(&options, "a.c -O 0", NULL, &saw);
+	CHECK_I64(status, 0);
+	CHECK_I64(options.optimize, 0);
+	CHECK_I64(options.operands.count, 1);
+	ccd_options_free(&options);
+	status = parse_text(&options, "-O x a.c", NULL, &saw);
+	CHECK_I64(status, 0);
+	CHECK_I64(options.optimize, 1);
+	CHECK_I64(options.operands.count, 2);
+	ccd_options_free(&options);
+
 	/* -D N and -D N=v, in either spelling, and -U N are kept in order for the preprocessor (-D without a value defines 1 there). */
 	status = parse_text(&options, "-D N -DM=2 -U K a.c", NULL, &saw);
 	CHECK_I64(status, 0);
@@ -609,6 +651,41 @@ check_common_options(void)
 	CHECK_I64(options.verbose, 1);
 	CHECK_I64(options.standard, PP_STD_C17);
 	ccd_options_free(&options);
+
+	/* The words of the dependency options and the linker's own words are kept. */
+	status = parse_text(&options, "-MD -MF dep.d -MT tgt -Xlinker --gc-sections a.c", NULL, &saw);
+	CHECK_I64(status, 0);
+	CHECK_STR(options.dependency_file, "dep.d");
+	CHECK_STR(options.dependency_target, "tgt");
+	CHECK_I64(options.operands.count, 2);
+	if (options.operands.count == 2) {
+		operand = zc_vec_at(&options.operands, 0);
+		CHECK_I64(operand->kind, CCD_OPERAND_LINKER_ARGUMENT);
+		CHECK_STR(operand->text, "--gc-sections");
+	}
+	ccd_options_free(&options);
+
+	/* An empty library name is a usage error. */
+	{
+		char *words[5];
+		struct zc_diag diag;
+		FILE *log;
+
+		words[0] = (char *)"c17";
+		words[1] = (char *)"-l";
+		words[2] = (char *)"";
+		words[3] = (char *)"a.c";
+		words[4] = NULL;
+		log = tmpfile();
+		CHECK(log != NULL);
+		zc_diag_init(&diag, "c17", log);
+		ccd_options_init(&options, CCD_UTILITY_C17, "c17");
+		status = ccd_parse_options(&options, 4, words, &diag);
+		CHECK_I64(status, -1);
+		CHECK_I64(diag.error_count, 1);
+		ccd_options_free(&options);
+		fclose(log);
+	}
 
 	/* An option nobody knows is a usage error. */
 	status = parse_text(&options, "-bogus a.c", "unknown option", &saw);
@@ -718,6 +795,7 @@ test_c17_library_names(void)
 	CHECK_I64(status, 1);
 	CHECK_I64(file_exists_in_run("l2"), 0);
 	CHECK_I64(run_file_has("err.txt", "cannot find -ll"), 1);
+	CHECK_I64(run_file_count("err.txt", "error:"), 1);
 	snprintf(arguments, sizeof(arguments), "--target x86_64 --sysroot '%s' -o l3 l.c -ly", sysroot);
 	status = run_tool(host_bin, "c17", arguments);
 	CHECK_I64(status, 1);
@@ -743,6 +821,16 @@ test_c17_exit_status(void)
 	CHECK_I64(status, 0);
 	CHECK_I64(file_exists_in_run("ok.o"), 1);
 
+	/* -o names the object of a single operand under -c, and the object is not also made under the operand's own name. */
+	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -c -o named.o ok.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(file_exists_in_run("named.o"), 1);
+	write_file_in_run("single.c", "int single(void)\n{\n\treturn 3;\n}\n");
+	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -c -o only.o single.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(file_exists_in_run("only.o"), 1);
+	CHECK_I64(file_exists_in_run("single.o"), 0);
+
 	/* A syntax error is status 1, says where, and leaves no object. */
 	write_file_in_run("bad.c", "int f(void) { return ; }\nint g(void) { return 1 +; }\n");
 	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -c bad.c");
@@ -753,6 +841,12 @@ test_c17_exit_status(void)
 	/* A file that cannot be read is an error of the command too. */
 	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -c missing.c");
 	CHECK_I64(status, 1);
+
+	/* -v alone has nothing to compile: it names the utility and the target, and ends with status 0. */
+	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -v");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("err.txt", "c17"), 1);
+	CHECK_I64(run_file_has("err.txt", "x86_64"), 1);
 
 	/* An unknown option, --version, and a command with no operand are usage errors. */
 	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -c -bogus ok.c");
