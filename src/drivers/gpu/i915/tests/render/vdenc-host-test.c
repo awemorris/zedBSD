@@ -93,7 +93,11 @@ verify_sps_pps_roundtrip(
 	dec_sps = &store.sps[sps->id];
 	assert(store.sps_present[sps->id]);
 	assert(dec_sps->profile_idc == sps->profile_idc);
-	assert(dec_sps->level_idc == sps->level_idc);
+	/* Wire value 7 is level 3.0 (30) and 10 is level 4.0 (40); constraint_set1 (flags bit 1) is 0x40. */
+	assert(sps->level_idc == 7U || sps->level_idc == 10U);
+	assert(sps_buf[7] == (sps->level_idc == 7U ? 30U : 40U));
+	assert(dec_sps->level_idc == (sps->level_idc == 7U ? 30U : 40U));
+	assert(sps_buf[6] == (((sps->flags & 0x02U) != 0U) ? 0x40U : 0x00U));
 	assert(dec_sps->width_mbs == sps->pic_width_in_mbs_minus1 + 1U);
 	assert(dec_sps->height_mbs == sps->pic_height_in_map_units_minus1 + 1U);
 	assert(dec_sps->poc_type == sps->pic_order_cnt_type);
@@ -128,7 +132,7 @@ verify_batch_walk(
 	unsigned count;
 	int seen_vdenc_img;
 	int seen_vdenc_walker;
-	int seen_pak_insert;
+	int pak_inserts;
 	int seen_mfx_ref_idx;
 	int seen_store_reg;
 	int seen_end;
@@ -146,7 +150,7 @@ verify_batch_walk(
 	count = 0U;
 	seen_vdenc_img = 0;
 	seen_vdenc_walker = 0;
-	seen_pak_insert = 0;
+	pak_inserts = 0;
 	seen_mfx_ref_idx = 0;
 	seen_store_reg = 0;
 	seen_end = 0;
@@ -163,7 +167,7 @@ verify_batch_walk(
 		if (op == GEN12_VIDEO_VDENC_WALKER_STATE)
 			seen_vdenc_walker = 1;
 		if (op == GEN12_VIDEO_MFX_PAK_INSERT_OBJECT)
-			seen_pak_insert = 1;
+			pak_inserts++;
 		if (op == GEN12_VIDEO_MFX_AVC_REF_IDX_STATE)
 			seen_mfx_ref_idx = 1;
 		if (hdr == GEN12_VIDEO_MI_STORE_REGISTER_MEM)
@@ -179,7 +183,8 @@ verify_batch_walk(
 	assert(count >= 20U);
 	assert(seen_vdenc_img);
 	assert(seen_vdenc_walker);
-	assert(seen_pak_insert);
+	/* The slice header goes in as two inserts: the zero byte, then the 3-byte start code form. */
+	assert(pak_inserts == 2);
 	assert(seen_mfx_ref_idx == expect_ref_idx);
 	assert(seen_store_reg);
 	assert(seen_end);
@@ -207,7 +212,7 @@ main(void)
 	memset(&sps, 0, sizeof(sps));
 	sps.flags = I915_VIDEO_SPS_FRAME_MBS_ONLY | I915_VIDEO_SPS_DIRECT_8X8_INFERENCE | 0x02U;
 	sps.profile_idc = 66U;
-	sps.level_idc = 30U;
+	sps.level_idc = 7U;
 	sps.chroma_format_idc = 1U;
 	sps.id = 0U;
 	sps.pic_order_cnt_type = 2U;
@@ -228,7 +233,7 @@ main(void)
 	memset(&sps, 0, sizeof(sps));
 	sps.flags = I915_VIDEO_SPS_FRAME_MBS_ONLY | I915_VIDEO_SPS_DIRECT_8X8_INFERENCE;
 	sps.profile_idc = 100U;
-	sps.level_idc = 40U;
+	sps.level_idc = 10U;
 	sps.chroma_format_idc = 1U;
 	sps.id = 1U;
 	sps.log2_max_frame_num_minus4 = 0U;

@@ -203,6 +203,7 @@ $(BUILD)/packages/camvk/.stamp $(BUILD)/packages/display-events/.stamp $(BUILD)/
 $(BUILD)/packages/gpu-forge/.stamp:        $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libwayland/.stamp
 $(BUILD)/packages/browser-probe/.stamp:    $(BUILD)/packages/libbrowser/.stamp
 $(BUILD)/packages/media-probe/.stamp:      $(BUILD)/packages/libmedia/.stamp
+$(BUILD)/packages/vkvideo-enc-probe/.stamp: $(BUILD)/packages/libmedia/.stamp
 $(BUILD)/packages/gpu-selftest/.stamp:     $(BUILD)/packages/vkcompute/.stamp $(BUILD)/packages/vkdemo/.stamp $(BUILD)/packages/vkimage/.stamp $(BUILD)/packages/vkstage/.stamp
 $(BUILD)/packages/glxtest/.stamp $(BUILD)/packages/zgears/.stamp: $(BUILD)/packages/xserver/.stamp
 $(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stamp

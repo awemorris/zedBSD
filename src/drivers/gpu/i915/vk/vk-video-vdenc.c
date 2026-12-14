@@ -18,6 +18,49 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/*
+ * The P frame tables of VDENC_CONST_QPT_STATE, 27 entries each (the
+ * hardware picks the entry from the frame quantizer).  Skip Threshold and
+ * the SIC forward transform coefficient threshold of matrix 0 are 16 bits
+ * an entry; the SIC thresholds of matrix 1/3/5, matrix 2 and matrix 4/6
+ * are 8 bits an entry.  The tables are constant.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/h264_vdenc_tables.h
+ * (vdenc_const_skip_threshold_p and vdenc_const_sic_forward_transform_
+ * coeff_threshold_0_p .. _3_p), which are Intel media-driver's Gen11 AVC
+ * VDEnc constants.
+ */
+static const uint16_t vdenc_qpt_skip_threshold_p[27] = {
+	0x0000U, 0x0000U, 0x0000U, 0x0000U, 0x0002U, 0x0004U, 0x0007U, 0x000bU,
+	0x0011U, 0x0019U, 0x0023U, 0x0032U, 0x0044U, 0x005bU, 0x0077U, 0x0099U,
+	0x00c2U, 0x00f1U, 0x0128U, 0x0168U, 0x01b0U, 0x0201U, 0x025cU, 0x02c2U,
+	0x0333U, 0x03b0U, 0x0000U
+};
+
+static const uint16_t vdenc_qpt_sic_matrix0_p[27] = {
+	0x02U, 0x02U, 0x03U, 0x04U, 0x04U, 0x05U, 0x07U, 0x09U, 0x0bU, 0x0eU,
+	0x12U, 0x14U, 0x18U, 0x1dU, 0x20U, 0x25U, 0x2aU, 0x34U, 0x39U, 0x3fU,
+	0x4eU, 0x51U, 0x5bU, 0x63U, 0x6fU, 0x7fU, 0x00U
+};
+
+static const uint8_t vdenc_qpt_sic_matrix135_p[27] = {
+	0x03U, 0x04U, 0x05U, 0x05U, 0x07U, 0x09U, 0x0bU, 0x0eU, 0x12U, 0x17U,
+	0x1cU, 0x21U, 0x27U, 0x2cU, 0x33U, 0x3bU, 0x41U, 0x51U, 0x5cU, 0x1aU,
+	0x1eU, 0x21U, 0x22U, 0x26U, 0x2cU, 0x30U, 0x00U
+};
+
+static const uint8_t vdenc_qpt_sic_matrix2_p[27] = {
+	0x02U, 0x02U, 0x03U, 0x04U, 0x04U, 0x05U, 0x07U, 0x09U, 0x0bU, 0x0eU,
+	0x12U, 0x14U, 0x18U, 0x1dU, 0x20U, 0x25U, 0x2aU, 0x34U, 0x39U, 0x0fU,
+	0x13U, 0x14U, 0x16U, 0x18U, 0x1bU, 0x1fU, 0x00U
+};
+
+static const uint8_t vdenc_qpt_sic_matrix46_p[27] = {
+	0x04U, 0x05U, 0x06U, 0x09U, 0x0bU, 0x0dU, 0x12U, 0x16U, 0x1bU, 0x23U,
+	0x2cU, 0x33U, 0x3dU, 0x45U, 0x4fU, 0x5bU, 0x66U, 0x7fU, 0x8eU, 0x2aU,
+	0x2fU, 0x32U, 0x37U, 0x3cU, 0x45U, 0x4cU, 0x00U
+};
+
 /* Bit writer for H.264 RBSP construction before emulation prevention. */
 struct i915_vdenc_bw {
 	uint8_t *data;
@@ -51,13 +94,95 @@ static void vdenc_emit_mfx_ref_idx(struct i915_gfx_batch *batch, const struct i9
 static void vdenc_emit_vdenc_pipe_mode(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
 static void vdenc_emit_vdenc_surface(struct i915_gfx_batch *batch, uint32_t opcode, uint32_t dwords, const struct i915_video_vdenc_encode *enc);
 static void vdenc_emit_vdenc_bufs(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
-static void vdenc_emit_vdenc_const_qpt(struct i915_gfx_batch *batch);
+static void vdenc_emit_vdenc_const_qpt(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
 static void vdenc_emit_vdenc_weights_offsets(struct i915_gfx_batch *batch);
 static void vdenc_emit_vdenc_img(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
+static void vdenc_emit_pak_insert(struct i915_gfx_batch *batch, const uint8_t *data, size_t bits, uint32_t ctrl);
 static void vdenc_emit_pak_insert_slice(struct i915_gfx_batch *batch, const uint8_t *hdr, size_t hdr_bits);
 static void vdenc_emit_mfx_slice(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
 static void vdenc_emit_vdenc_walker(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
 static void vdenc_emit_tail(struct i915_gfx_batch *batch, const struct i915_video_vdenc_encode *enc);
+
+/*
+ * Works out the 4x down-scaled surface of a picture of width by height.
+ *
+ * The width is a whole number of 16 sample blocks of the quarter-size
+ * picture, the height twice a 32-aligned number of rows (so the chroma
+ * plane that follows at that row is aligned), the pitch is 128-aligned.
+ * Same as Mesa 26.3.1 anv_video_get_enc_ds_layout.
+ */
+void
+drv_i915_video_vdenc_ds_layout(
+	uint32_t width,
+	uint32_t height,
+	struct i915_video_vdenc_ds_layout *ds)
+{
+	uint32_t blocks_w;
+	uint32_t blocks_h;
+	uint32_t rows;
+	uint32_t bytes;
+
+	blocks_w = (width + 63U) / 64U;
+	blocks_h = (height + 63U) / 64U;
+
+	ds->width = blocks_w * 16U;
+
+	rows = ((blocks_h + 1U) >> 1) * 16U;
+	rows = (rows + 31U) & ~31U;
+	ds->height = rows * 2U;
+
+	ds->pitch = (ds->width + 127U) & ~127U;
+
+	/* Luma plus the half-size chroma plane, in whole pages. */
+	bytes = ds->pitch * ds->height * 3U / 2U;
+	ds->bytes = (bytes + 4095U) & ~4095U;
+}
+
+/*
+ * Lays out the scratch binding of an encode session for pictures up to
+ * width by height with the given number of DPB slots.
+ *
+ * Order: streamout, MB status, the VDEnc intra row store (one 64-byte
+ * line per macroblock column, whole pages), the VDEnc statistics, then
+ * one 4x down-scaled surface for each slot.  Each region begins where the
+ * one before it ends.
+ */
+void
+drv_i915_video_vdenc_scratch_layout(
+	uint32_t width,
+	uint32_t height,
+	uint32_t slots,
+	struct i915_video_vdenc_scratch *layout)
+{
+	struct i915_video_vdenc_ds_layout ds;
+	uint32_t width_mbs;
+	uint32_t offset;
+
+	width_mbs = (width + 15U) / 16U;
+	if (slots == 0U)
+		slots = 1U;
+
+	offset = 0U;
+
+	layout->streamout_offset = offset;
+	offset += I915_VIDEO_VDENC_STREAMOUT_BYTES;
+
+	layout->mb_status_offset = offset;
+	offset += I915_VIDEO_VDENC_MB_STATUS_BYTES;
+
+	layout->row_store_offset = offset;
+	layout->row_store_bytes = (width_mbs * 64U + 4095U) & ~4095U;
+	offset += layout->row_store_bytes;
+
+	layout->stats_offset = offset;
+	offset += I915_VIDEO_VDENC_STATS_BYTES;
+
+	drv_i915_video_vdenc_ds_layout(width, height, &ds);
+	layout->ds_offset = offset;
+	layout->ds_slice_bytes = ds.bytes;
+	layout->ds_slots = slots;
+	layout->bytes = offset + slots * ds.bytes;
+}
 
 /*
  * Checks SPS and PPS values against what the Gen12 VDEnc + MFX CQP encoder supports.
@@ -101,8 +226,18 @@ drv_i915_video_vdenc_check_sets(
 }
 
 /*
+ * level_idc values of H.264 Table A-1 (level 1.0 .. 6.2) in the order of the
+ * Vulkan StdVideoH264LevelIdc enumeration, which is what sps->level_idc holds.
+ */
+static const uint8_t vdenc_level_idc[] = {
+	10U, 11U, 12U, 13U, 20U, 21U, 22U, 30U, 31U, 32U,
+	40U, 41U, 42U, 50U, 51U, 52U, 60U, 61U, 62U
+};
+
+/*
  * Packs one H.264 SPS into an Annex-B NAL unit (start code + 0x67 + RBSP).
- * Returns 0 on success, -1 if the output buffer is too small.
+ * Returns 0 on success, -1 if the output buffer is too small or level_idc is
+ * not a StdVideoH264LevelIdc value.
  */
 int
 drv_i915_video_vdenc_pack_sps(
@@ -114,16 +249,29 @@ drv_i915_video_vdenc_pack_sps(
 	uint8_t rbsp[192];
 	struct i915_vdenc_bw bw;
 	uint32_t constraint_bits;
+	uint32_t bit;
 	int has_crop;
 	size_t bytes;
 
+	/* level_idc is the StdVideoH264LevelIdc enumeration (0 = 1.0 .. 18 = 6.2). */
+	if (sps->level_idc >= sizeof(vdenc_level_idc) / sizeof(vdenc_level_idc[0]))
+		return -1;
+
 	vdenc_bw_init(&bw, rbsp, sizeof(rbsp));
 
-	/* profile_idc, constraint_set0..5_flags (from sps->flags bits 0..5), level_idc. */
+	/*
+	 * profile_idc, then constraint_set0_flag..constraint_set5_flag (sps->flags
+	 * bits 0..5; constraint_set0_flag is the most significant bit of the byte,
+	 * the low two bits are reserved_zero_2bits), then level_idc as Table A-1 gives it.
+	 */
 	vdenc_bw_put_bits(&bw, sps->profile_idc, 8U);
-	constraint_bits = (sps->flags & 0x3fU) << 2;
+	constraint_bits = 0U;
+	for (bit = 0U; bit < 6U; bit++) {
+		if ((sps->flags & (1U << bit)) != 0U)
+			constraint_bits |= 0x80U >> bit;
+	}
 	vdenc_bw_put_bits(&bw, constraint_bits, 8U);
-	vdenc_bw_put_bits(&bw, sps->level_idc, 8U);
+	vdenc_bw_put_bits(&bw, vdenc_level_idc[sps->level_idc], 8U);
 	vdenc_bw_put_ue(&bw, sps->id);
 
 	/* High profile syntax elements (chroma_format_idc, bit depths, qpprime, seq_scaling_matrix). */
@@ -362,7 +510,7 @@ drv_i915_video_vdenc_build(
 	vdenc_emit_vdenc_surface(batch, GEN12_VIDEO_VDENC_DS_REF_SURFACE_STATE,
 				 GEN12_VIDEO_VDENC_DS_REF_SURFACE_STATE_DWORDS, enc);
 	vdenc_emit_vdenc_bufs(batch, enc);
-	vdenc_emit_vdenc_const_qpt(batch);
+	vdenc_emit_vdenc_const_qpt(batch, enc);
 
 	/* MFX AVC image state and VDEnc image state, then quantizer matrices. */
 	vdenc_emit_mfx_avc_img(batch, enc);
@@ -554,11 +702,9 @@ vdenc_emit_head(
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MI_FLUSH_DW | GEN12_VIDEO_MI_FLUSH_DW_INVALIDATE);
 	vdenc_emit_zeros(batch, GEN12_VIDEO_MI_FLUSH_DW_DWORDS - 1U);
 
-	/* Wake MFX + VDEnc power wells. */
+	/* Wake the MFX power well (the value media-driver and Mesa write: 0x03000200). */
 	wake_bits = GEN12_VIDEO_FORCE_WAKEUP_MFX |
-		    GEN12_VIDEO_FORCE_WAKEUP_VDENC |
-		    (GEN12_VIDEO_FORCE_WAKEUP_MASK << GEN12_VIDEO_FORCE_WAKEUP_MASK_SHIFT) |
-		    GEN12_VIDEO_FORCE_WAKEUP_VDENC_MASK;
+		    (GEN12_VIDEO_FORCE_WAKEUP_MASK << GEN12_VIDEO_FORCE_WAKEUP_MASK_SHIFT);
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MI_FORCE_WAKEUP);
 	drv_i915_batch_emit(batch, wake_bits);
 
@@ -594,12 +740,15 @@ vdenc_emit_mfx_surface(
 	uint32_t h = enc->height;
 	uint32_t pitch = enc->pitch;
 	uint32_t chroma_rows = enc->chroma_rows;
+	struct i915_video_vdenc_ds_layout ds;
 
 	if (id == 5U) {
-		w = (enc->width >= 4U) ? (enc->width / 4U) : 1U;
-		h = (enc->height >= 4U) ? (enc->height / 4U) : 1U;
-		pitch = (w + 127U) & ~127U;
-		chroma_rows = (h + 31U) & ~31U;
+		/* The 4x down-scaled reconstruction: Mesa's layout, the chroma plane after the padded luma rows. */
+		drv_i915_video_vdenc_ds_layout(enc->width, enc->height, &ds);
+		w = ds.width;
+		h = ds.height;
+		pitch = ds.pitch;
+		chroma_rows = ds.height;
 	}
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_MFX_SURFACE_STATE,
@@ -754,7 +903,8 @@ vdenc_emit_mfx_avc_img(
 	drv_i915_batch_emit(batch, dw3);
 	drv_i915_batch_emit(batch, dw4);
 	drv_i915_batch_emit(batch, 0x8fU | GEN12_VIDEO_IMG_TRELLIS_CHROMA_DISABLE);
-	drv_i915_batch_emit(batch, 0x0fff0fffU);
+	/* DW6: Intra MB Max Size (11:0) 2700 and Inter MB Max Size (27:16) 4095, as media-driver sets them. */
+	drv_i915_batch_emit(batch, 2700U | (4095U << 16));
 	vdenc_emit_zeros(batch, 10U);
 	drv_i915_batch_emit(batch, 1U << 8);
 	vdenc_emit_zeros(batch, GEN12_VIDEO_MFX_AVC_IMG_STATE_DWORDS - 18U);
@@ -766,6 +916,7 @@ vdenc_emit_mfx_ref_idx(
 	const struct i915_video_vdenc_encode *enc)
 {
 	uint32_t entry0;
+	uint32_t index;
 
 	/* L0 list (select 0), first entry = enc->slice.l0_slot. */
 	entry0 = enc->slice.l0_slot & 0x1fU;
@@ -773,7 +924,10 @@ vdenc_emit_mfx_ref_idx(
 						      GEN12_VIDEO_MFX_AVC_REF_IDX_STATE_DWORDS));
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, entry0 | (0x80U << 8) | (0x80U << 16) | (0x80U << 24));
-	vdenc_emit_zeros(batch, GEN12_VIDEO_MFX_AVC_REF_IDX_STATE_DWORDS - 3U);
+
+	/* Every entry past the first is unused: 0x80 (Mesa and media-driver fill the whole list). */
+	for (index = 0U; index < GEN12_VIDEO_MFX_AVC_REF_IDX_STATE_DWORDS - 3U; index++)
+		drv_i915_batch_emit(batch, 0x80808080U);
 }
 
 static void
@@ -787,10 +941,18 @@ vdenc_emit_vdenc_pipe_mode(
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VDENC_PIPE_MODE_SELECT,
 						      GEN12_VIDEO_VDENC_PIPE_MODE_SELECT_DWORDS));
-	/* DW1: Standard Select = AVC (2), FrameStats (5), Output Range (17) -- no TLB prefetch. */
-	drv_i915_batch_emit(batch, GEN12_VIDEO_MODE_STANDARD_AVC | (1U << 5) | (1U << 17));
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, 0U);
+
+	/*
+	 * DW1: Standard Select = AVC (2), FrameStats (5), TLB Prefetch (7),
+	 * Output Range (17).  DW2 and DW3 are the AVC prefetch settings of
+	 * media-driver (DW3 has PrefetchOffsetForSource = 7).
+	 */
+	drv_i915_batch_emit(batch, GEN12_VIDEO_MODE_STANDARD_AVC |
+				   (1U << 5) |
+				   GEN12_VIDEO_VDENC_TLB_PREFETCH |
+				   (1U << 17));
+	drv_i915_batch_emit(batch, GEN12_VIDEO_VDENC_PIPE_MODE_DW2);
+	drv_i915_batch_emit(batch, GEN12_VIDEO_VDENC_PIPE_MODE_DW3);
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, 0U);
 }
@@ -806,12 +968,15 @@ vdenc_emit_vdenc_surface(
 	uint32_t h = enc->height;
 	uint32_t pitch = enc->pitch;
 	uint32_t chroma_rows = enc->chroma_rows;
+	struct i915_video_vdenc_ds_layout ds;
 
 	if (opcode == GEN12_VIDEO_VDENC_DS_REF_SURFACE_STATE) {
-		w = (enc->width >= 4U) ? (enc->width / 4U) : 1U;
-		h = (enc->height >= 4U) ? (enc->height / 4U) : 1U;
-		pitch = (w + 127U) & ~127U;
-		chroma_rows = (h + 31U) & ~31U;
+		/* The 4x down-scaled reference: the same layout as the reconstruction above. */
+		drv_i915_video_vdenc_ds_layout(enc->width, enc->height, &ds);
+		w = ds.width;
+		h = ds.height;
+		pitch = ds.pitch;
+		chroma_rows = ds.height;
 	}
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(opcode, dwords));
@@ -839,13 +1004,16 @@ vdenc_emit_vdenc_bufs(
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VDENC_PIPE_BUF_ADDR_STATE,
 						      GEN12_VIDEO_VDENC_PIPE_BUF_ADDR_STATE_DWORDS));
-	/* DW1..3: DsFwdRef0, DW4..6: DsFwdRef1, DW7..9: Reserved. */
-	if (ref_addr != 0U) {
-		vdenc_emit_buf(batch, ref_addr, enc->mocs);
-		vdenc_emit_buf(batch, ref_addr, enc->mocs);
-	} else {
-		vdenc_emit_zeros(batch, 6U);
-	}
+	/*
+	 * DW1..3: DsFwdRef0 is the reference's 4x down-scaled surface (not
+	 * the full-resolution picture); DW4..6: DsFwdRef1 (one L0 reference:
+	 * none), DW7..9: Reserved.
+	 */
+	if (enc->reference_count > 0U && enc->references[0].ds_picture != 0U)
+		vdenc_emit_buf(batch, enc->references[0].ds_picture, enc->mocs);
+	else
+		vdenc_emit_zeros(batch, 3U);
+	vdenc_emit_zeros(batch, 3U);
 	vdenc_emit_zeros(batch, 3U);
 	/* DW10..12: OriginalUncompressedPicture, DW13..15: StreamIn (unused), DW16..18: RowStoreScratch. */
 	vdenc_emit_buf(batch, enc->source, enc->mocs);
@@ -860,7 +1028,7 @@ vdenc_emit_vdenc_bufs(
 	/* DW25..33 (FwdRef1, FwdRef2, BwdRef0 = 9 dwords): zero. */
 	vdenc_emit_zeros(batch, 9U);
 	/* DW34..36: VdencStatisticsStreamout. */
-	vdenc_emit_buf(batch, enc->streamout_buffer + 12288U, enc->mocs);
+	vdenc_emit_buf(batch, enc->vdenc_stats_buffer, enc->mocs);
 	/* DW37..48 (12 dwords): DsFwdRef04X..VdencLcuPakObjCmdBuffer = 0. */
 	vdenc_emit_zeros(batch, 12U);
 	/* DW49..54 (6 dwords): ScaledReferenceSurface8X/4X = 0 (unused for AVC). */
@@ -871,20 +1039,52 @@ vdenc_emit_vdenc_bufs(
 
 static void
 vdenc_emit_vdenc_const_qpt(
-	struct i915_gfx_batch *batch)
+	struct i915_gfx_batch *batch,
+	const struct i915_video_vdenc_encode *enc)
 {
 	static const uint32_t qp_lambda_dw[11] = {
 		0x01010101U, 0x02010101U, 0x03020202U, 0x04040303U,
 		0x07060505U, 0x0a090807U, 0x110f0d0cU, 0x1a171513U,
 		0x2a25211eU, 0x423b352fU, 0x0000534aU
 	};
+	uint32_t dw[GEN12_VIDEO_VDENC_CONST_QPT_STATE_DWORDS];
+	uint32_t skip;
+	unsigned t8x8;
 	unsigned i;
+
+	for (i = 0U; i < GEN12_VIDEO_VDENC_CONST_QPT_STATE_DWORDS; i++)
+		dw[i] = 0U;
+
+	/* DW1..11: the QP lambda table (42 bytes), the same for I and P frames. */
+	for (i = 0U; i < 11U; i++)
+		dw[1U + i] = qp_lambda_dw[i];
+
+	/*
+	 * A P frame also has the skip threshold and the SIC forward transform
+	 * coefficient threshold tables; an I frame leaves them zero (Mesa).
+	 * DW12..25: Skip Threshold (16 bits an entry, halved without the 8x8
+	 * transform); DW26..39: SIC matrix 0 (16 bits); DW40..46: matrix 1/3/5;
+	 * DW47..53: matrix 2; DW54..60: matrix 4/6 (8 bits an entry).
+	 */
+	if (enc->slice.slice_type != I915_VIDEO_SLICE_I) {
+		t8x8 = ((enc->pps->flags & I915_VIDEO_PPS_TRANSFORM_8X8) != 0U) ? 1U : 0U;
+
+		for (i = 0U; i < 27U; i++) {
+			skip = vdenc_qpt_skip_threshold_p[i];
+			if (t8x8 == 0U)
+				skip = skip / 2U;
+			dw[12U + i / 2U] |= skip << ((i & 1U) * 16U);
+			dw[26U + i / 2U] |= (uint32_t)vdenc_qpt_sic_matrix0_p[i] << ((i & 1U) * 16U);
+			dw[40U + i / 4U] |= (uint32_t)vdenc_qpt_sic_matrix135_p[i] << ((i & 3U) * 8U);
+			dw[47U + i / 4U] |= (uint32_t)vdenc_qpt_sic_matrix2_p[i] << ((i & 3U) * 8U);
+			dw[54U + i / 4U] |= (uint32_t)vdenc_qpt_sic_matrix46_p[i] << ((i & 3U) * 8U);
+		}
+	}
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VDENC_CONST_QPT_STATE,
 						      GEN12_VIDEO_VDENC_CONST_QPT_STATE_DWORDS));
-	for (i = 0U; i < 11U; i++)
-		drv_i915_batch_emit(batch, qp_lambda_dw[i]);
-	vdenc_emit_zeros(batch, GEN12_VIDEO_VDENC_CONST_QPT_STATE_DWORDS - 12U);
+	for (i = 1U; i < GEN12_VIDEO_VDENC_CONST_QPT_STATE_DWORDS; i++)
+		drv_i915_batch_emit(batch, dw[i]);
 }
 
 static void
@@ -903,87 +1103,114 @@ vdenc_emit_vdenc_img(
 	const struct i915_video_vdenc_encode *enc)
 {
 	int is_intra = (enc->slice.slice_type == I915_VIDEO_SLICE_I) ? 1 : 0;
+	int t8x8 = ((enc->pps->flags & I915_VIDEO_PPS_TRANSFORM_8X8) != 0U) ? 1 : 0;
 	uint32_t width_mbs = enc->sps->pic_width_in_mbs_minus1 + 1U;
 	uint32_t height_mbs_m1 = enc->sps->pic_height_in_map_units_minus1;
-	uint32_t dw1;
-	uint32_t dw4;
-	uint32_t dw5;
-	uint32_t dw8;
+	uint32_t dw[GEN12_VIDEO_VDENC_IMG_STATE_DWORDS];
+	uint32_t index;
 
-	dw1 = 0U;
-	if ((enc->pps->flags & I915_VIDEO_PPS_TRANSFORM_8X8) != 0U)
-		dw1 |= (1U << 7);
+	/*
+	 * The values follow Intel media-driver (AddVdencImgStateCmd of the
+	 * Gen12 AVC encoder) and Mesa's gen120 VDENC_IMG_STATE: an I frame
+	 * programs only the intra SAD and the intra mode costs, a P frame the
+	 * sub-pel, BME and inter SAD fields, the MV costs and the SAD Haar
+	 * thresholds.  Every dword not named stays zero.
+	 */
+	for (index = 0U; index < GEN12_VIDEO_VDENC_IMG_STATE_DWORDS; index++)
+		dw[index] = 0U;
 
-	dw4 = (3U << 12) | (1U << 18) | (2U << 20) | (0x70U << 24);
-	if (!is_intra)
-		dw4 &= ~(0x70U << 24);
+	/* DW1: VDEnc Extended PAK Object Command Enable (bit 6) and the 8x8 transform (bit 7). */
+	dw[1] = (1U << 6) | ((uint32_t)t8x8 << 7);
 
-	dw5 = (height_mbs_m1 & 0xffffU) | (1U << 16) | ((is_intra ? 0U : 1U) << 29);
-	dw8 = (((enc->pps->flags & I915_VIDEO_PPS_TRANSFORM_8X8) != 0U) ? 0U : 2U) |
-	      (1U << 5) | (1U << 6);
+	/* DW3: the picture width in macroblocks. */
+	dw[3] = (width_mbs & 0xffffU) << 16;
+
+	/* DW5: the picture height less one (15:0), bit 16, and the P frame bit (29). */
+	dw[5] = (height_mbs_m1 & 0xffffU) | (1U << 16) | ((is_intra != 0) ? 0U : (1U << 29));
+
+	/* DW6: Slice MB Height, the whole picture as one slice (the height less one). */
+	dw[6] = height_mbs_m1 & 0xffffU;
+
+	/* DW14: the frame quantizer. */
+	dw[14] = (uint32_t)enc->slice.qp & 0xffU;
+
+	/* DW20: the penalties for intra non-DC prediction. */
+	dw[20] = 36U | (12U << 8) | (4U << 16);
+
+	/* DW22: the Small MB Size and Large MB Size thresholds in words (0xff each). */
+	dw[22] = 0xffff0000U;
+
+	/* DW27: MaxHmvR (15:0) and MaxVmvR (31:16). */
+	dw[27] = 0x2000U | (0x200U << 16);
+
+	/* DW33. */
+	dw[33] = 0x33U | (0x0aU << 8) | (0x0fU << 24);
+
+	if (is_intra != 0) {
+		/* DW4: Intra SAD (23:22) = 2 and the intra mode mask (31:24) = 0x70; no sub-pel, BME or inter SAD. */
+		dw[4] = (2U << 22) | (0x70U << 24);
+
+		/* DW8: 8x8 intra off when the 8x8 transform is on. */
+		dw[8] = (t8x8 != 0) ? 0U : 2U;
+
+		/* DW9: the intra mode costs 0..3 = 10, 0, 3, 30; DW10..13 stay zero. */
+		dw[9] = 10U | (0U << 8) | (3U << 16) | (30U << 24);
+	} else {
+		/* DW2: the reference window bits of a P frame. */
+		dw[2] = 0x20U << 16;
+
+		/* DW4: sub-pel mode 3 (13:12), BME disable (18), inter SAD 2 (21:20) and intra SAD 2 (23:22); the mode mask stays 0. */
+		dw[4] = (3U << 12) | (1U << 18) | (2U << 20) | (2U << 22);
+
+		/* DW8. */
+		dw[8] = ((t8x8 != 0) ? 0U : 2U) | (1U << 5) | (1U << 6);
+
+		/* DW9..13: the mode and MV costs. */
+		dw[9] = 7U | (26U << 8) | (30U << 16) | (57U << 24);
+		dw[10] = 8U | (2U << 8) | (4U << 16) | (6U << 24);
+		dw[11] = 5U | (0U << 8) | (4U << 16) | (0U << 24);
+		dw[12] = 0U | (6U << 8) | (6U << 16) | (9U << 24);
+		dw[13] = 10U | (13U << 8) | (14U << 16) | (24U << 24);
+
+		/* DW31: SAD Haar Threshold 0 (31:16).  DW32: thresholds 1 and 2.  DW34: Midpoint SAD Haar (31:16). */
+		dw[31] = 800U << 16;
+		dw[32] = 1600U | (2400U << 16);
+		dw[34] = 0x640U << 16;
+	}
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VDENC_IMG_STATE,
 						      GEN12_VIDEO_VDENC_IMG_STATE_DWORDS));
-	drv_i915_batch_emit(batch, dw1);
-	drv_i915_batch_emit(batch, is_intra ? 0U : (0x20U << 16));
-	drv_i915_batch_emit(batch, (width_mbs & 0xffffU) << 16);
-	drv_i915_batch_emit(batch, dw4);
-	drv_i915_batch_emit(batch, dw5 | (height_mbs_m1 & 0xffffU));
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, dw8);
-	/* DW9..13: Mode and MV costs. */
-	drv_i915_batch_emit(batch, 7U | (26U << 8) | (30U << 16) | (57U << 24));
-	drv_i915_batch_emit(batch, 8U | (2U << 8) | (4U << 16) | (6U << 24));
-	drv_i915_batch_emit(batch, 5U | (0U << 8) | (4U << 16) | (0U << 24));
-	drv_i915_batch_emit(batch, 0U | (6U << 8) | (6U << 16) | (9U << 24));
-	drv_i915_batch_emit(batch, 10U | (13U << 8) | (14U << 16) | (24U << 24));
-	/* DW14: QpPrimeY, DW15..19: zero. */
-	drv_i915_batch_emit(batch, (uint32_t)enc->slice.qp & 0xffU);
-	vdenc_emit_zeros(batch, 5U);
-	/* DW20: Intra non-DC penalties. */
-	drv_i915_batch_emit(batch, 36U | (12U << 8) | (4U << 16));
-	drv_i915_batch_emit(batch, 0U);
-	/* DW22: Small/Large MB size in words. */
-	drv_i915_batch_emit(batch, 0x00ff00ffU);
-	/* DW23..26: zero. */
-	vdenc_emit_zeros(batch, 4U);
-	/* DW27: MaxHmvR / MaxVmvR. */
-	drv_i915_batch_emit(batch, 0x2000U | (0x200U << 16));
-	vdenc_emit_zeros(batch, 3U);
-	/* DW31..34. */
-	drv_i915_batch_emit(batch, 800U);
-	drv_i915_batch_emit(batch, 1600U | (2400U << 16));
-	drv_i915_batch_emit(batch, 0x33U | (0x0aU << 8) | (0x0fU << 24));
-	drv_i915_batch_emit(batch, 0x640U);
+	for (index = 1U; index < GEN12_VIDEO_VDENC_IMG_STATE_DWORDS; index++)
+		drv_i915_batch_emit(batch, dw[index]);
 }
 
+/*
+ * Emits one MFX_PAK_INSERT_OBJECT: header, ctrl (dword 1) and the bytes of
+ * data packed little-endian into dwords.  bits is the number of valid bits;
+ * DataBitsInLastDW (ctrl bits 13:8) is the valid bits of the last dword, 32
+ * when the last dword is full.  ctrl must not carry DataBitsInLastDW.
+ */
 static void
-vdenc_emit_pak_insert_slice(
+vdenc_emit_pak_insert(
 	struct i915_gfx_batch *batch,
-	const uint8_t *hdr,
-	size_t hdr_bits)
+	const uint8_t *data,
+	size_t bits,
+	uint32_t ctrl)
 {
-	size_t hdr_bytes;
+	size_t bytes;
 	size_t payload_dwords;
 	size_t i;
 	uint32_t word;
-	uint32_t ctrl;
 	uint32_t last_bits;
 	size_t byte_idx;
-	uint32_t skip_emul = 5U;
 
-	hdr_bytes = (hdr_bits + 7U) / 8U;
-	payload_dwords = (hdr_bytes + 3U) / 4U;
-	last_bits = (uint32_t)(hdr_bits & 31U);
-	if (last_bits == 0U && hdr_bits > 0U)
+	bytes = (bits + 7U) / 8U;
+	payload_dwords = (bytes + 3U) / 4U;
+	last_bits = (uint32_t)(bits & 31U);
+	if (last_bits == 0U && bits > 0U)
 		last_bits = 32U;
 
-	ctrl = (1U << 2) |
-	       (1U << 3) |
-	       (skip_emul << 4) |
-	       ((last_bits & 0x3fU) << 8) |
-	       (1U << 14);
+	ctrl |= (last_bits & 0x3fU) << GEN12_VIDEO_PAK_INSERT_DATABITS_SHIFT;
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_MFX_PAK_INSERT_OBJECT,
 						      (uint32_t)(2U + payload_dwords)));
@@ -994,11 +1221,45 @@ vdenc_emit_pak_insert_slice(
 		for (byte_idx = 0U; byte_idx < 4U; byte_idx++) {
 			size_t pos = i * 4U + byte_idx;
 
-			if (pos < hdr_bytes)
-				word |= (uint32_t)hdr[pos] << (byte_idx * 8U);
+			if (pos < bytes)
+				word |= (uint32_t)data[pos] << (byte_idx * 8U);
 		}
 		drv_i915_batch_emit(batch, word);
 	}
+}
+
+/*
+ * Inserts the slice header (hdr: 00 00 00 01, NAL header, slice_header() bits)
+ * as two MFX_PAK_INSERT_OBJECT commands.
+ *
+ * The PAK treats the object flagged SliceHeaderIndicator as "00 00 01", the NAL
+ * header byte, then first_mb_in_slice, and for every slice rewrites the start
+ * code and the first bit after the NAL header with its own ue(0).  A 4-byte
+ * start code in that object shifts the rewrite by one byte and turns
+ * 00 00 00 01 65 into 00 00 01 01 e5 (BUG-740).  So the leading zero byte is
+ * a separate insert (no flags, as media-driver WaSuperSliceHeaderPacking and
+ * Mesa anv_h264_emit_slice_header do), and the slice-header insert starts with
+ * the 3-byte start code.  The first_mb_in_slice that this insert holds is the
+ * single bit ue(0) (the PAK replaces it).  Skip 4 leaves the start code and
+ * the NAL header out of emulation prevention.
+ */
+static void
+vdenc_emit_pak_insert_slice(
+	struct i915_gfx_batch *batch,
+	const uint8_t *hdr,
+	size_t hdr_bits)
+{
+	static const uint8_t zero_byte[1] = { 0x00U };
+
+	if (hdr_bits <= 8U)
+		return;
+
+	vdenc_emit_pak_insert(batch, zero_byte, 8U, 0U);
+	vdenc_emit_pak_insert(batch, hdr + 1U, hdr_bits - 8U,
+			      GEN12_VIDEO_PAK_INSERT_LAST_HEADER |
+			      GEN12_VIDEO_PAK_INSERT_EMULATION |
+			      (4U << GEN12_VIDEO_PAK_INSERT_SKIP_EMUL_SHIFT) |
+			      GEN12_VIDEO_PAK_INSERT_SLICE_HEADER);
 }
 
 static void
@@ -1032,7 +1293,8 @@ vdenc_emit_mfx_slice(
 	drv_i915_batch_emit(batch, dw5);
 	drv_i915_batch_emit(batch, dw6);
 	vdenc_emit_zeros(batch, 2U);
-	drv_i915_batch_emit(batch, 2U << 28);
+	/* DW9: Round Intra (26:24) 5 with its enable (27), Round Inter (30:28) 2, as media-driver sets them. */
+	drv_i915_batch_emit(batch, (5U << 24) | (1U << 27) | (2U << 28));
 	vdenc_emit_zeros(batch, GEN12_VIDEO_MFX_AVC_SLICE_STATE_DWORDS - 10U);
 }
 
@@ -1062,18 +1324,23 @@ vdenc_emit_tail(
 	struct i915_gfx_batch *batch,
 	const struct i915_video_vdenc_encode *enc)
 {
+	uint32_t mmio_base;
+
 	/* Wait for VDEnc + MFX pipelines, then MI_FLUSH_DW, then read back MFC_BITSTREAM_BYTECOUNT_FRAME. */
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MFX_WAIT | GEN12_VIDEO_MFX_WAIT_SYNC);
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VD_PIPELINE_FLUSH,
 						      GEN12_VIDEO_VD_PIPELINE_FLUSH_DWORDS));
-	drv_i915_batch_emit(batch, (1U << 1) | (1U << 3) | (1U << 4) | (1U << 17) | (1U << 19));
+	drv_i915_batch_emit(batch, GEN12_VIDEO_VD_PIPELINE_FLUSH_AVC_ENCODE);
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MI_FLUSH_DW | GEN12_VIDEO_MI_FLUSH_DW_INVALIDATE);
 	vdenc_emit_zeros(batch, GEN12_VIDEO_MI_FLUSH_DW_DWORDS - 1U);
 
 	if (enc->feedback_addr != 0U) {
+		/* The byte count register of the engine the batch runs on (VCS0's when the caller names none). */
+		mmio_base = (enc->mmio_base != 0U) ? enc->mmio_base : GEN12_VIDEO_VCS0_MMIO_BASE;
+
 		drv_i915_batch_emit(batch, GEN12_VIDEO_MI_STORE_REGISTER_MEM);
-		drv_i915_batch_emit(batch, GEN12_VIDEO_VCS0_MFC_BYTECOUNT_FRAME);
+		drv_i915_batch_emit(batch, mmio_base + GEN12_VIDEO_MFC_BYTECOUNT_FRAME_OFFSET);
 		vdenc_emit_addr(batch, enc->feedback_addr);
 	}
 

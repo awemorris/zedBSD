@@ -597,8 +597,10 @@
 /*
  * Gen12 VDEnc + MFX H.264 encode commands.
  *
- * MI_FORCE_WAKEUP dword 1 bit 10 is VDEnc Power Well Control (mask bit
- * 26, combined mask 1024 << 16).
+ * The encode wakes the MFX power well only: MI_FORCE_WAKEUP dword 1 is
+ * GEN12_VIDEO_FORCE_WAKEUP_MFX with the mask 768 << 16 (0x03000200), as
+ * media-driver and Mesa write it.  Bit 10 is not a defined Gen12 bit, and
+ * the header no longer names it (BUG-740).
  *
  * MI_STORE_REGISTER_MEM: MI Command Opcode 36 (0x24), four dwords, DWord
  * Length 2; writes an MMIO register to a 64-bit GPU address.
@@ -608,25 +610,37 @@
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen120.xml
  * (MI_FORCE_WAKEUP, MI_STORE_REGISTER_MEM, MI_BATCH_BUFFER_END).
  */
-#define GEN12_VIDEO_FORCE_WAKEUP_VDENC		(1U << 10)
-#define GEN12_VIDEO_FORCE_WAKEUP_VDENC_MASK	((1U << 10) << 16)
 #define GEN12_VIDEO_MI_STORE_REGISTER_MEM	0x12000002U
 #define GEN12_VIDEO_MI_STORE_REGISTER_MEM_DWORDS 4U
 #define GEN12_VIDEO_MI_BATCH_BUFFER_END		0x05000000U
-#define GEN12_VIDEO_VCS0_MFC_BYTECOUNT_FRAME	0x1c08a0U
+
+/*
+ * The MFC bitstream byte count of the frame is the register at offset
+ * 0x8a0 of the video engine's register block: 0x1c08a0 on VCS0 (block
+ * 0x1c0000) and 0x1d08a0 on VCS2 (block 0x1d0000).  The encode reads it
+ * with MI_STORE_REGISTER_MEM from the block of the engine it runs on
+ * (BUG-740: the register was fixed to VCS0's).
+ */
+#define GEN12_VIDEO_VCS0_MMIO_BASE		0x1c0000U
+#define GEN12_VIDEO_MFC_BYTECOUNT_FRAME_OFFSET	0x8a0U
 
 /*
  * MFX encode opcodes and packet lengths.
  *
+ * MFX_PAK_INSERT_OBJECT is Command Type 3, Pipeline 2, Media Command
+ * Opcode 0, SubOpcode A 2, SubOpcode B 8 (0x7048); 0x7108 would be
+ * Media Command Opcode 1 and is not an AVC command (BUG-740).
+ *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen120.xml
  * (MFX_FQM_STATE, MFX_AVC_SLICE_STATE, MFX_AVC_REF_IDX_STATE,
- * MFX_AVC_WEIGHTOFFSET_STATE, MFX_PAK_INSERT_OBJECT).
+ * MFX_AVC_WEIGHTOFFSET_STATE, MFX_PAK_INSERT_OBJECT), Intel media-driver
+ * mhw_vdbox_mfx_hwcmd_g12_X.h (MFX_PAK_INSERT_OBJECT_CMD).
  */
 #define GEN12_VIDEO_MFX_FQM_STATE		0x7008U
 #define GEN12_VIDEO_MFX_AVC_SLICE_STATE		0x7103U
 #define GEN12_VIDEO_MFX_AVC_REF_IDX_STATE	0x7104U
 #define GEN12_VIDEO_MFX_AVC_WEIGHTOFFSET_STATE	0x7105U
-#define GEN12_VIDEO_MFX_PAK_INSERT_OBJECT	0x7108U
+#define GEN12_VIDEO_MFX_PAK_INSERT_OBJECT	0x7048U
 
 #define GEN12_VIDEO_MFX_FQM_STATE_DWORDS		34U
 #define GEN12_VIDEO_MFX_AVC_SLICE_STATE_DWORDS		11U
@@ -638,14 +652,15 @@
 #define GEN12_VIDEO_MODE_STREAM_OUT		(1U << 10)
 #define GEN12_VIDEO_MODE_VDENC			(1U << 13)
 
-/* MFX_PAK_INSERT_OBJECT dword 1 control bits. */
-#define GEN12_VIDEO_PAK_INSERT_STARTCODE	(1U << 0)
-#define GEN12_VIDEO_PAK_INSERT_END_OF_SLICE	(1U << 1)
-#define GEN12_VIDEO_PAK_INSERT_LAST_HEADER	(1U << 2)
-#define GEN12_VIDEO_PAK_INSERT_EMULATION	(1U << 3)
-#define GEN12_VIDEO_PAK_INSERT_SKIP_EMUL_SHIFT	8U
-#define GEN12_VIDEO_PAK_INSERT_DATABITS_SHIFT	16U
-#define GEN12_VIDEO_PAK_INSERT_HDR_TYPE_SHIFT	24U
+/* MFX_PAK_INSERT_OBJECT dword 1 control bits (gen70.xml). */
+#define GEN12_VIDEO_PAK_INSERT_BITSTREAM_START_RESET	(1U << 0)
+#define GEN12_VIDEO_PAK_INSERT_END_OF_SLICE		(1U << 1)
+#define GEN12_VIDEO_PAK_INSERT_LAST_HEADER		(1U << 2)
+#define GEN12_VIDEO_PAK_INSERT_EMULATION		(1U << 3)
+#define GEN12_VIDEO_PAK_INSERT_SKIP_EMUL_SHIFT		4U
+#define GEN12_VIDEO_PAK_INSERT_DATABITS_SHIFT		8U
+#define GEN12_VIDEO_PAK_INSERT_SLICE_HEADER		(1U << 14)
+#define GEN12_VIDEO_PAK_INSERT_HEADER_LENGTH_EXCLUDED	(1U << 15)
 
 /*
  * Gen12 VDEnc opcodes (Media Command Opcode 1) and packet lengths.
@@ -683,5 +698,31 @@
 #define GEN12_VIDEO_VDENC_CMD2_DWORDS			51U
 #define GEN12_VIDEO_VDENC_CMD1_DWORDS			31U
 #define GEN12_VIDEO_VDENC_CONTROL_STATE_DWORDS		2U
+
+/*
+ * VDENC_PIPE_MODE_SELECT for AVC: dword 1 is the AVC Standard Select (bit
+ * 1), Frame Statistics Streamout Enable (bit 5), TLB Prefetch Enable (bit
+ * 7) and Output Range Control (bit 17); dwords 2 and 3 are the prefetch
+ * and memory-request settings media-driver programs for AVC (dword 3
+ * holds Prefetch Offset For Source 7).  BUG-740: the TLB Prefetch bit and
+ * the two values were missing.
+ *
+ * Values referenced: Intel media-driver mhw_vdbox_vdenc_g12_X.h and
+ * codechal_vdenc_avc_g12.cpp (VDENC_PIPE_MODE_SELECT for AVC).
+ */
+#define GEN12_VIDEO_VDENC_TLB_PREFETCH		(1U << 7)
+
+/*
+ * VD_PIPELINE_FLUSH dword 1 of an AVC VDEnc encode: VDEnc Pipeline Done
+ * (1), MFX Pipeline Done (3), VD Command/Message Parser Done (4) and VDEnc
+ * Pipeline Command Flush (17).  The MFX Pipeline Command Flush (19) is not
+ * set (BUG-740).
+ *
+ * Values referenced: Intel media-driver codechal_vdenc_avc_g12.cpp and
+ * Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c (VD_PIPELINE_FLUSH).
+ */
+#define GEN12_VIDEO_VD_PIPELINE_FLUSH_AVC_ENCODE	0x0002001aU
+#define GEN12_VIDEO_VDENC_PIPE_MODE_DW2		0x002b030aU
+#define GEN12_VIDEO_VDENC_PIPE_MODE_DW3		0x07000303U
 
 #endif /* DRIVERS_GPU_I915_INTEL_GENXML_VIDEO_H */

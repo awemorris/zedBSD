@@ -753,6 +753,30 @@ drv_i915_worker_context_create(
 }
 
 /*
+ * Returns the start of the register block of the video decode engine the
+ * video sessions run on, or 0 when there is no worker or no such engine.
+ *
+ * The encode builder reads its byte count register in that block (VCS0:
+ * 0x1c0000, VCS2: 0x1d0000).
+ */
+uint32_t
+drv_i915_worker_video_mmio_base(
+	struct i915_device *device)
+{
+	struct i915_worker *worker;
+
+	/* A device without a worker, or a GT without a video engine, has no block. */
+	worker = device->worker;
+	if (worker == NULL)
+		return 0U;
+	if (worker->video_index < 0)
+		return 0U;
+
+	/* The block of the engine the worker runs the video sessions on. */
+	return device->gt.engines.ge[worker->video_index].info->mmio_base;
+}
+
+/*
  * Reports whether the video decode engine can take work.
  *
  * Returns 0 when the GT has VCS0 and it is not stopped for good, ENODEV
