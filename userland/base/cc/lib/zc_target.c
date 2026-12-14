@@ -198,7 +198,8 @@ const struct zc_target zc_target_x86_64 = {
 	1, ZC_CT_INT, 1, ZC_FP_X87_80, 16,
 	ZC_EM_X86_64, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_x86_64_runtime,
-	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0,
+	1
 };
 
 /*
@@ -214,7 +215,8 @@ const struct zc_target zc_target_arm64 = {
 	0, ZC_CT_INT, 0, ZC_FP_BINARY128, 16,
 	ZC_EM_AARCH64, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_binary128_runtime,
-	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0,
+	1
 };
 
 /*
@@ -230,7 +232,8 @@ const struct zc_target zc_target_riscv64 = {
 	0, ZC_CT_INT, 1, ZC_FP_BINARY128, 16,
 	ZC_EM_RISCV, ZC_EF_RISCV_FLOAT_ABI_DOUBLE, 4096, 0x400000, "/lib/ld.so",
 	zc_binary128_runtime,
-	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0,
+	1
 };
 
 /*
@@ -250,7 +253,8 @@ const struct zc_target zc_target_i386 = {
 	ZC_EM_386, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_soft32_runtime,
 	ZC_ELFCLASS32, 0, 1, ZC_CT_INT, 0,
-	ZC_FEAT_SOFT_FLOAT | ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686
+	ZC_FEAT_SOFT_FLOAT | ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686,
+	1
 };
 
 /*
@@ -269,7 +273,8 @@ const struct zc_target zc_target_ppc32 = {
 	0, ZC_CT_INT, 1, ZC_FP_BINARY64, 16,
 	ZC_EM_PPC, 0, 4096, 0x40400000, "/lib/ld.so",
 	zc_ppc32_runtime,
-	ZC_ELFCLASS32, 1, 0, ZC_CT_INT, 0, 0
+	ZC_ELFCLASS32, 1, 0, ZC_CT_INT, 0, 0,
+	1
 };
 
 /*
@@ -289,7 +294,8 @@ const struct zc_target zc_target_ppc64 = {
 	0, ZC_CT_INT, 1, ZC_FP_BINARY64, 16,
 	ZC_EM_PPC64, ZC_EF_PPC64_ABI_V2, 4096, ((uint64_t)0x1UL << 32) | 0x00400000UL, "/lib/ld.so",
 	zc_ppc64_runtime,
-	ZC_ELFCLASS64, 1, 0, ZC_CT_LONG, 0, ZC_FEAT_PPC_FSQRT
+	ZC_ELFCLASS64, 1, 0, ZC_CT_LONG, 0, ZC_FEAT_PPC_FSQRT,
+	1
 };
 
 /*
@@ -300,7 +306,9 @@ const struct zc_target zc_target_ppc64 = {
  * signed; the largest alignment is 2); long double is binary64 by decision.  [GABI] "ELF Header"
  * e_machine EM_68K 4.  The page size is the kernel's (include/kern/page.h).  The static base is
  * inside both the mac68k and the virt user ranges.  No dynamic linker: a dynamic link is refused.
- * The default features are the 68881/68882 coprocessor with a 68030.
+ * The default features are the 68881/68882 coprocessor with a 68030.  An atomic type keeps the
+ * alignment of its type, as [C17] 6.2.5p27 allows and as the System V practice of m68k does (the
+ * largest alignment is 2, so an atomic int is 2-aligned); every other target aligns it to its size.
  */
 const struct zc_target zc_target_m68k = {
 	ZC_ARCH_M68K, "m68k",
@@ -310,7 +318,8 @@ const struct zc_target zc_target_m68k = {
 	ZC_EM_68K, 0, 4096, 0x40400000, NULL,
 	zc_soft32_runtime,
 	ZC_ELFCLASS32, 1, 0, ZC_CT_INT, ZC_FEAT_M68K_881,
-	ZC_FEAT_SOFT_FLOAT | ZC_FEAT_M68K_040 | ZC_FEAT_M68K_881
+	ZC_FEAT_SOFT_FLOAT | ZC_FEAT_M68K_040 | ZC_FEAT_M68K_881,
+	0
 };
 
 /*

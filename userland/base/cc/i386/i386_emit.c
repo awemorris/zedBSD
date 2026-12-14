@@ -928,8 +928,20 @@ i386_mnemonic(
 	case I386_GOT_BASE:
 		return NULL;
 	case I386_LOCK_ARITH:
-		zc_internal_error(__FILE__, __LINE__, "opcode has no text yet");
-		return NULL;
+		/* The operation is the third operand: AND, OR or XOR, with the size of the memory operand. */
+		first = i386_size_suffix(inst->op[0].size);
+		if (inst->op[2].u.imm == I386_AND)
+			base = "lock and";
+		else if (inst->op[2].u.imm == I386_OR)
+			base = "lock or";
+		else if (inst->op[2].u.imm == I386_XOR)
+			base = "lock xor";
+		else {
+			zc_internal_error(__FILE__, __LINE__, "unknown locked operation");
+			return NULL;
+		}
+
+		break;
 	default:
 		zc_internal_error(__FILE__, __LINE__, "opcode without a mnemonic");
 		return NULL;
@@ -1080,6 +1092,14 @@ i386_emit_inst(
 		i386_emit_operand(func, module, &inst->op[1], out);
 		zc_buf_puts(out, ", ");
 		i386_emit_operand(func, module, &inst->op[2], out);
+		break;
+
+	case I386_LOCK_ARITH:
+		/* The value is the source and the memory the destination; the operation is in the mnemonic. */
+		zc_buf_putc(out, '\t');
+		i386_emit_operand(func, module, &inst->op[1], out);
+		zc_buf_puts(out, ", ");
+		i386_emit_operand(func, module, &inst->op[0], out);
 		break;
 
 	default:

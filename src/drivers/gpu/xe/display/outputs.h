@@ -261,6 +261,16 @@ uint64_t
 drv_xe_outputs_sequence(
 	struct xe_device *device);
 
+/*
+ * Moves the device's display event sequence on for a change of the
+ * panel's display (its extent or generation) and tells the GPU framework,
+ * as a change of an output does.  Called without the outputs' locks.
+ * Without outputs the sequence stays 1 and nothing is told.
+ */
+void
+drv_xe_outputs_panel_changed(
+	struct xe_device *device);
+
 /* Reports nonzero when a session holds a lease of an external output with that value. */
 int
 drv_xe_outputs_holds(
