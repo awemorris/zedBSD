@@ -529,6 +529,70 @@ drv_xe_native_refresh_millihz(
 }
 
 /*
+ * Makes the panel's list of refreshes from its sink and the firmware's
+ * registers.
+ *
+ * XXX: no list is made yet; the panel keeps the firmware's refresh alone.
+ */
+void
+drv_xe_native_refresh_init(
+	struct xe_device *device,
+	const struct xe_panel_sink *sink)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(sink);
+}
+
+/*
+ * Reports how many refreshes the panel's display lists.
+ *
+ * XXX: no list yet.
+ */
+unsigned
+drv_xe_native_refresh_count(
+	const struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* No list: the display keeps its one mode. */
+	return 0U;
+}
+
+/*
+ * Reports one refresh of the panel's list.
+ *
+ * XXX: no list yet.
+ */
+uint32_t
+drv_xe_native_refresh_at(
+	const struct xe_device *device,
+	unsigned index)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(index);
+
+	/* No list: every index is past it. */
+	return 0U;
+}
+
+/*
+ * Changes the panel to a listed refresh.
+ *
+ * XXX: no change is made yet.
+ */
+int
+drv_xe_native_refresh_set(
+	struct xe_device *device,
+	uint32_t refresh_millihz)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(refresh_millihz);
+
+	/* Not implemented. */
+	return ENOSYS;
+}
+
+/*
  * Starts a lease: both buffers are cleared to black and written back, so
  * a frame smaller than the plane leaves black around it; when the panel's
  * switch is planned the pipe goes to the panel's extent showing a black
@@ -1259,6 +1323,69 @@ drv_xe_native_evade_clear(
 		return 1;
 
 	/* Inside the window: not clear. */
+	return 0;
+}
+
+/*
+ * Decides the refreshes the panel can run at.
+ *
+ * XXX: not decided yet; the list is empty.
+ */
+int
+drv_xe_native_refresh_list(
+	const struct xe_native_refresh_input *input,
+	struct xe_native_refreshes *list)
+{
+	UNUSED_PARAMETER(input);
+
+	/* An empty list. */
+	kern_memset(list, 0, sizeof(*list));
+
+	/* Not implemented: no reason of the list's. */
+	list->why = ENOSYS;
+	return ENOSYS;
+}
+
+/*
+ * Reports whether a vertical blank holds the watermarks' latencies.
+ *
+ * XXX: not worked out yet; no blank holds them.
+ */
+int
+drv_xe_native_vblank_fits(
+	const struct xe_wm_pipe *pipe,
+	uint32_t width,
+	uint32_t vblank_lines,
+	unsigned highest_level,
+	int sagv_enabled,
+	int scalers_on)
+{
+	UNUSED_PARAMETER(pipe);
+	UNUSED_PARAMETER(width);
+	UNUSED_PARAMETER(vblank_lines);
+	UNUSED_PARAMETER(highest_level);
+	UNUSED_PARAMETER(sagv_enabled);
+	UNUSED_PARAMETER(scalers_on);
+
+	/* Does not fit. */
+	return 0;
+}
+
+/*
+ * Reports whether a refresh change may start on the scanline the register
+ * holds.
+ *
+ * XXX: not decided yet; no line is clear.
+ */
+int
+drv_xe_native_timing_clear(
+	const struct xe_native_evade *evade,
+	uint32_t scanline)
+{
+	UNUSED_PARAMETER(evade);
+	UNUSED_PARAMETER(scanline);
+
+	/* Not clear. */
 	return 0;
 }
 

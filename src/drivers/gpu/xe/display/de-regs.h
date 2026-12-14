@@ -225,6 +225,22 @@
 #define XE_DE_SCANLINE_MASK		0x000fffffU
 
 /*
+ * The transcoder's horizontal and vertical sync (each the sync's end less
+ * one in bits 31:16 and its start less one below, counted from the first
+ * active pixel or line), and its variable refresh control (the enable in
+ * bit 31).  Like the totals they sit 4 KiB apart, one per transcoder.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (_TRANS_HSYNC_A,
+ * _TRANS_VSYNC_A) and intel_vrr_regs.h (_TRANS_VRR_CTL_A,
+ * VRR_CTL_VRR_ENABLE).
+ */
+#define XE_DE_HORIZONTAL_SYNC		0x60008U
+#define XE_DE_VERTICAL_SYNC		0x60014U
+#define XE_DE_VRR_CONTROL		0x60420U
+#define XE_DE_VRR_ENABLE		0x80000000U
+
+/*
  * A pipe's two scalers (the second 256 bytes after the first, the next
  * pipe's 2 KiB further): the control (the enable, and the binding in bits
  * 27:25: 0 for the pipe itself, a plane's number plus one otherwise), the

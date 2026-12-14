@@ -9,6 +9,10 @@
  * The decode of a sink's EDID, shared by the display controllers' drivers:
  * the identity, the size, the range limits, what the CTA-861 extensions say
  * of HDMI, and every progressive timing the sink names, in the EDID's order.
+ * The detailed timings of the DisplayID sections in the extensions are
+ * added by a second, separate call (gpu_edid_displayid()), so a driver
+ * that does not make it keeps the list the base block and the CTA-861
+ * extensions give.
  */
 
 #ifndef DRIVERS_GPU_DISPLAY_EDID_H
@@ -79,7 +83,11 @@ struct gpu_edid {
 	uint32_t forum_tmds_max_khz;
 	uint32_t scdc;
 
-	/* The first detailed timing of the base block, which is the preferred timing, when has_preferred. */
+	/*
+	 * The preferred timing, when has_preferred: the first detailed timing
+	 * of the base block, or, with none there, the first DisplayID timing
+	 * marked preferred when gpu_edid_displayid() added it.
+	 */
 	uint32_t has_preferred;
 	struct gpu_display_timing preferred;
 
@@ -89,5 +97,54 @@ struct gpu_edid {
 };
 
 int gpu_edid_decode(const uint8_t *bytes, uint32_t length, struct gpu_edid *edid);
+
+/*
+ * Adds the detailed timings of the DisplayID sections in an EDID's
+ * extension blocks (DisplayID 1.3 Type I in a version 1 section, 2.0
+ * Type VII in a version 2 section) to a decode gpu_edid_decode() made of
+ * the same bytes, each with the source GPU_DISPLAY_TIMING_DISPLAYID, in
+ * the EDID's order and without repeats.  When the base block gave no
+ * preferred timing, the first one marked preferred becomes edid->preferred.
+ *
+ * The extensions read are blocks 1 to the least of the base block's count
+ * (byte 126), the whole blocks length holds less one, and
+ * GPU_EDID_BLOCKS_MAX less one.  A block is a DisplayID extension when its
+ * checksum is good and its byte 0 is 0x70; its section starts at byte 1:
+ * the version in the high nibble of byte 1, the payload bytes in byte 2,
+ * the section's checksum byte at 5 plus the payload, and its data blocks
+ * from byte 5 (a tag, a revision and a payload length, then the payload).
+ * A version 1 section is read for tag 0x03 (Type I, the clock in 10 kHz
+ * units), a version 2 section for tag 0x22 (Type VII, the clock in kHz);
+ * each timing is 20 bytes.  A timing that is interlaced, has a front porch
+ * and sync at least its blank, an active of fewer than 16, or no refresh
+ * is not added.
+ *
+ * A section whose checksum or header is bad (another version, the
+ * checksum byte past 126, the bytes from 1 to the checksum byte not
+ * summing to 0 modulo 256) adds nothing; in a good one, the data blocks
+ * before one that runs past the section are read, and a timing block whose
+ * length is not a multiple of 20 bytes adds nothing.  Timings past
+ * GPU_EDID_TIMINGS_MAX are dropped, as gpu_edid_decode() drops them.
+ *
+ * The bytes are untrusted: nothing outside the length given and the
+ * blocks counted is read, and the walk ends at each section's end.
+ *
+ * Returns 0 with *added the timings added (0 or more), or EINVAL when
+ * bytes, edid or added is NULL, length is shorter than a block, or edid
+ * holds no decode (edid->blocks == 0); on EINVAL edid is unchanged and
+ * *added, when added is not NULL, is 0.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/drm_displayid_internal.h (struct displayid_header,
+ * struct displayid_block, struct displayid_detailed_timings_1); the VESA
+ * DisplayID Standard Versions 1.3 and 2.0 were not available to check
+ * against.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/drm_edid.c
+ * (drm_mode_displayid_detailed(), add_displayid_detailed_1_modes()) and
+ * drivers/gpu/drm/drm_displayid.c (validate_displayid(),
+ * displayid_iter_block()).
+ */
+int gpu_edid_displayid(const uint8_t *bytes, uint32_t length, struct gpu_edid *edid, uint32_t *added);
 
 #endif
