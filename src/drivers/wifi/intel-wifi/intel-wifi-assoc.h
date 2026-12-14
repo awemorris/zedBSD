@@ -183,6 +183,40 @@
 #define INTEL_WIFI_ASSOC_POWER_SAVE_KEEP_ALIVE_MIN_SECONDS 25U
 
 /*
+ * The later layouts of the connection commands, for the API 100 and core 107
+ * images.
+ *
+ * - INTERFACE_SETUP (MAC config) version 3 has the 52-byte size of version 2
+ *   and differs only in the station-generation support bytes (u8 HE at 24,
+ *   u8 HE AP at 25, u8 EHT at 26, a byte at 27, a reserved word at 28);
+ *   version 4 is 56 bytes.
+ * - LINK_SETUP versions 7 and 8 share one 208-byte layout (versions 1 to 8
+ *   in one structure).
+ * - PEER_SETUP (STA config) version 2 is 104 bytes (version 1 plus eight
+ *   bytes at 96 to 103), version 3 112.
+ * - POWER_SAVE (MAC power) version 3 is 20 bytes; the buffer holds the
+ *   40-byte version 1.
+ * - CHANNEL_CONTEXT (PHY context) version 6 keeps the 32-byte size.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h (struct
+ * iwl_mac_config_cmd_v3, struct iwl_mac_config_cmd, struct
+ * iwl_mac_wifi_gen_support, struct iwl_link_config_cmd, struct
+ * iwl_sta_cfg_cmd_v2 and struct iwl_sta_cfg_cmd), fw/api/power.h (struct
+ * iwl_mac_power_cmd and struct iwl_mac_power_cmd_v2) and fw/api/phy-ctxt.h
+ * (struct iwl_phy_context_cmd).
+ */
+#define INTEL_WIFI_ASSOC_INTERFACE_SETUP_V3_VERSION 3U
+#define INTEL_WIFI_ASSOC_INTERFACE_SETUP_V4_SIZE 56U
+#define INTEL_WIFI_ASSOC_LINK_SETUP_V7_VERSION 7U
+#define INTEL_WIFI_ASSOC_LINK_SETUP_V8_SIZE 208U
+#define INTEL_WIFI_ASSOC_PEER_SETUP_V2_SIZE 104U
+#define INTEL_WIFI_ASSOC_PEER_SETUP_V3_SIZE 112U
+#define INTEL_WIFI_ASSOC_POWER_SAVE_V3_SIZE 20U
+#define INTEL_WIFI_ASSOC_POWER_SAVE_MAX 40U
+#define INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_V6_VERSION 6U
+
+/*
  * The firmware slots of the one interface, link and access point that the
  * driver uses; all three are slot 0.
  */
@@ -546,7 +580,15 @@ struct intel_wifi_assoc_ops {
 	int (*queue_stop)(void *argument, uint8_t queue);
 };
 
-/* Zero-initialize state before first use; an IDLE rollback may be reused. */
+/*
+ * Zero-initialize state before first use; an IDLE rollback may be reused.
+ *
+ * The validation accepts the channel context layout 4 or 6, the interface
+ * setup layout 2, 3 or 4 and the link setup layout 2, 7 or 8; the engine
+ * encodes by the layouts of api (peer setup 1, 2 or 3, read with 0 as 1) and
+ * skips the receive-chains step when receive_chains_layout is
+ * INTEL_WIFI_FWAPI_LAYOUT_NOT_SENT (0 is read as layout 2).
+ */
 int
 drv_intel_wifi_assoc_validate(
 	const struct intel_wifi_fw_api *api);
@@ -557,12 +599,50 @@ drv_intel_wifi_assoc_mcast_filter_encode(
 	uint8_t *output,
 	size_t output_capacity);
 
+/*
+ * Encodes the MAC power command in layout 1 (40 bytes): the wrapper of
+ * drv_intel_wifi_assoc_mac_power_encode_layout() for layout 1, returning
+ * what it returns today.
+ */
 int
 drv_intel_wifi_assoc_mac_power_encode(
 	uint8_t dtim_period,
 	uint32_t beacon_interval_ms,
 	uint8_t *output,
 	size_t output_capacity);
+
+/*
+ * Encodes the MAC power command (1/0xa9) in a given layout.
+ *
+ * Input: layout is 1 (the 40-byte version 1) or 3 (the 20-byte version 3);
+ * dtim_period (0 is taken as 1) and beacon_interval_ms (must not be 0) give
+ * the keep-alive period, three DTIM intervals rounded up to whole seconds and
+ * at least 25 s; output (must not be NULL) and output_capacity; length (must
+ * not be NULL) receives the encoded length.
+ * Output: OK with the command in output[0 .. *length) and *length 40 or 20:
+ * the interface slot at 0, the power flags at 4 (0: power save off) and the
+ * keep-alive period in seconds at 6, the rest 0.  Layout 1 gives the same
+ * bytes as drv_intel_wifi_assoc_mac_power_encode().  On error output and
+ * *length are not written.
+ * Preconditions: none.  Pure apart from the outputs.
+ * Errors: INTEL_WIFI_ASSOC_INVALID for NULL arguments or a beacon interval of
+ * 0; INTEL_WIFI_ASSOC_UNSUPPORTED for another layout;
+ * INTEL_WIFI_ASSOC_BUFFER_TOO_SMALL when output_capacity is below the
+ * layout's size; INTEL_WIFI_ASSOC_OVERSIZED when the period does not fit in
+ * 16 bits.
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/power.h (struct
+ * iwl_mac_power_cmd and struct iwl_mac_power_cmd_v2).
+ * Untrusted input: the period is computed in 64 bits and checked before it
+ * is stored.
+ */
+int
+drv_intel_wifi_assoc_mac_power_encode_layout(
+	uint8_t layout,
+	uint8_t dtim_period,
+	uint32_t beacon_interval_ms,
+	uint8_t *output,
+	size_t output_capacity,
+	size_t *length);
 
 int
 drv_intel_wifi_assoc_mac_power_response_validate(

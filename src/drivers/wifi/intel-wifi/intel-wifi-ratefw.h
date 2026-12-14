@@ -45,6 +45,22 @@
 #define INTEL_WIFI_RATEFW_NOTICE_OPCODE 0xf7U
 #define INTEL_WIFI_RATEFW_NOTICE_LAYOUT 3U
 #define INTEL_WIFI_RATEFW_NOTICE_SIZE 20U
+
+/*
+ * The rate configuration and notice of the core 107 images.
+ *
+ * The configuration version 6 is 44 bytes: a station mask (1 << station)
+ * instead of the station id, the PHY id, and the rate masks as little-endian
+ * 32-bit words.  The notice version 4 has the layout of version 3 with the
+ * rate word in format 3; the notice decoder converts the rate when the
+ * message's version is 4 and decodes any other version as today.
+ *
+ * Values referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/rs.h
+ * (struct iwl_tlc_config_cmd and struct iwl_tlc_update_notif).
+ */
+#define INTEL_WIFI_RATEFW_CONFIG_V6_LAYOUT 6U
+#define INTEL_WIFI_RATEFW_CONFIG_V6_SIZE 44U
+#define INTEL_WIFI_RATEFW_NOTICE_V4_LAYOUT 4U
 #define INTEL_WIFI_RATEFW_RATE_FORMAT 2U
 
 /*
@@ -114,6 +130,16 @@ struct intel_wifi_ratefw_config {
 	uint8_t chains;
 	uint8_t short_gi_widths;
 	uint8_t reserved[3];
+
+	/*
+	 * The layout to encode (INTEL_WIFI_RATEFW_CONFIG_LAYOUT or
+	 * INTEL_WIFI_RATEFW_CONFIG_V6_LAYOUT; 0 is read as
+	 * INTEL_WIFI_RATEFW_CONFIG_LAYOUT) and the PHY context the station's
+	 * link uses (version 6 only).  The caller fills layout from the image's
+	 * ratefw_config_layout.
+	 */
+	uint8_t layout;
+	uint8_t phy_id;
 };
 
 /*

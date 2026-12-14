@@ -50,7 +50,7 @@ prekern_amd64_image_init(
 	uint32_t index;
 	int known;
 
-	/* The linked extent is fixed by platform/amd64/vmunix.ld. */
+	/* The linked extent is fixed by mk/platform-<target>/vmunix.ld. */
 	image.virt_start = (uintptr_t)__kernel_virt_start;
 	image.virt_end = (uintptr_t)__kernel_virt_end;
 	image.link_phys_start = (uintptr_t)__kernel_phys_start;

@@ -1772,6 +1772,612 @@ test_far_branch_counts(void)
 	}
 }
 
+/*
+ * The state of the small machine that runs a reservation loop: the registers, a memory of a few bytes at address 0
+ * (big endian, as the CPU is), the reservation the last load-and-reserve took, and the bits of cr0 that the loop's
+ * compare and branch read.
+ */
+struct loop_machine {
+	uint64_t gpr[32];
+	unsigned char memory[32];
+	int is_64;
+	int reserved;
+	uint64_t reserved_address;
+	unsigned reserved_size;
+	int fail_next;
+	int lt;
+	int gt;
+	int eq;
+	uint32_t pc;
+};
+
+/* Reads size bytes of the machine's memory, most significant byte first; -1 in ok for an address outside it. */
+static uint64_t
+loop_read(
+	struct loop_machine *m,
+	uint64_t address,
+	unsigned size,
+	int *ok)
+{
+	uint64_t value;
+	unsigned number;
+
+	/* The access must be inside the memory. */
+	if (address + size > sizeof(m->memory)) {
+		*ok = 0;
+		return 0;
+	}
+
+	value = 0;
+	for (number = 0;
+	     number < size;
+	     number++)
+		value = (value << 8) | m->memory[address + number];
+
+	return value;
+}
+
+/* Writes size bytes of the machine's memory, most significant byte first. */
+static void
+loop_write(
+	struct loop_machine *m,
+	uint64_t address,
+	unsigned size,
+	uint64_t value,
+	int *ok)
+{
+	unsigned number;
+
+	/* The access must be inside the memory. */
+	if (address + size > sizeof(m->memory)) {
+		*ok = 0;
+		return;
+	}
+
+	for (number = 0;
+	     number < size;
+	     number++)
+		m->memory[address + number] = (unsigned char)(value >> (8 * (size - 1 - number)));
+}
+
+/* Writes a register of the machine; the 32-bit CPU keeps the low 32 bits. */
+static void
+loop_put(
+	struct loop_machine *m,
+	unsigned number,
+	uint64_t value)
+{
+	if (!m->is_64)
+		value &= 0xFFFFFFFFUL;
+
+	m->gpr[number] = value;
+}
+
+/*
+ * Runs one instruction of the reservation loops, from the instruction books: the load-and-reserve and
+ * store-conditional of a word and of a doubleword, add, subtract-from, and, or, xor, the two compares, the
+ * conditional branch on the equal bit of cr0, and the barriers (which order nothing for one thread).
+ *
+ * Returns 0 after an instruction, 1 at the return, or -1 for a word it does not know or an access outside the memory.
+ */
+static int
+loop_step(
+	struct loop_machine *m,
+	const uint32_t *words,
+	unsigned count)
+{
+	uint32_t word;
+	uint32_t primary;
+	uint32_t extended;
+	unsigned rt;
+	unsigned ra;
+	unsigned rb;
+	unsigned size;
+	uint64_t address;
+	uint64_t left;
+	uint64_t right;
+	int64_t displacement;
+	int ok;
+
+	/* Fetches the word at the program counter. */
+	if (m->pc / 4 >= count)
+		return -1;
+
+	word = words[m->pc / 4];
+	if (word == 0x4E800020U)
+		return 1;
+
+	primary = word >> 26;
+	rt = (word >> 21) & 31U;
+	ra = (word >> 16) & 31U;
+	rb = (word >> 11) & 31U;
+	extended = (word >> 1) & 0x3FFU;
+	ok = 1;
+
+	/* bc: only the branch that is taken when the equal bit of cr0 is clear (BO 4, BI 2), to a target relative to the instruction. */
+	if (primary == 16) {
+		if (rt != 4 || ra != 2 || (word & 3U) != 0)
+			return -1;
+
+		displacement = (int64_t)(int16_t)(word & 0xFFFCU);
+		if (!m->eq)
+			m->pc = (uint32_t)((int64_t)m->pc + displacement);
+		else
+			m->pc += 4;
+
+		return 0;
+	}
+
+	/* isync is the extended opcode 150 of the primary opcode 19. */
+	if (primary == 19 && extended == 150) {
+		m->pc += 4;
+		return 0;
+	}
+
+	if (primary != 31)
+		return -1;
+
+	/* The instructions of the primary opcode 31. */
+	address = ((ra == 0) ? 0 : m->gpr[ra]) + m->gpr[rb];
+	if (extended == 20 || extended == 84) {
+		/* lwarx and ldarx: load and take the reservation. */
+		size = 4;
+		if (extended == 84)
+			size = 8;
+
+		loop_put(m, rt, loop_read(m, address, size, &ok));
+		m->reserved = 1;
+		m->reserved_address = address;
+		m->reserved_size = size;
+	} else if ((extended == 150 || extended == 214) && (word & 1U) != 0) {
+		/* stwcx. and stdcx.: store when the reservation is still held, and say so in the equal bit; either way the reservation ends. */
+		size = 4;
+		if (extended == 214)
+			size = 8;
+
+		m->lt = 0;
+		m->gt = 0;
+		m->eq = 0;
+		if (m->reserved && m->reserved_address == address && m->reserved_size == size && !m->fail_next) {
+			loop_write(m, address, size, m->gpr[rt], &ok);
+			m->eq = 1;
+		}
+
+		m->fail_next = 0;
+		m->reserved = 0;
+	} else if (extended == 266 && (word & 1U) == 0) {
+		/* add rt, ra, rb. */
+		loop_put(m, rt, m->gpr[ra] + m->gpr[rb]);
+	} else if (extended == 40 && (word & 1U) == 0) {
+		/* subf rt, ra, rb: rb less ra. */
+		loop_put(m, rt, m->gpr[rb] - m->gpr[ra]);
+	} else if (extended == 28 && (word & 1U) == 0) {
+		/* and ra, rs, rb: the destination is the field of ra. */
+		loop_put(m, ra, m->gpr[rt] & m->gpr[rb]);
+	} else if (extended == 444 && (word & 1U) == 0) {
+		loop_put(m, ra, m->gpr[rt] | m->gpr[rb]);
+	} else if (extended == 316 && (word & 1U) == 0) {
+		loop_put(m, ra, m->gpr[rt] ^ m->gpr[rb]);
+	} else if (extended == 0 && (word & 1U) == 0 && ((word >> 23) & 7U) == 0) {
+		/* cmpw and cmpd into cr0: the L bit chooses the doubleword, else the low words are compared as signed numbers. */
+		left = m->gpr[ra];
+		right = m->gpr[rb];
+		if (((word >> 21) & 1U) != 0) {
+			m->lt = (int64_t)left < (int64_t)right;
+			m->gt = (int64_t)left > (int64_t)right;
+		} else {
+			m->lt = (int32_t)(uint32_t)left < (int32_t)(uint32_t)right;
+			m->gt = (int32_t)(uint32_t)left > (int32_t)(uint32_t)right;
+			left &= 0xFFFFFFFFUL;
+			right &= 0xFFFFFFFFUL;
+		}
+
+		m->eq = left == right;
+	} else if (extended == 598) {
+		/* sync, and lwsync which is a sync with L = 1. */
+		ok = 1;
+	} else {
+		return -1;
+	}
+
+	if (!ok)
+		return -1;
+
+	m->pc += 4;
+	return 0;
+}
+
+/* Puts together an instruction of the X or XO form from the three register fields, the extended opcode and the low bit. */
+static uint32_t
+x_form(
+	unsigned first,
+	unsigned second,
+	unsigned third,
+	unsigned extended,
+	unsigned low_bit)
+{
+	/* Primary opcode 31, the three fields at bits 6 to 10, 11 to 15 and 16 to 20 (counted from the high end). */
+	return (31UL << 26) | ((uint32_t)first << 21) | ((uint32_t)second << 16) | ((uint32_t)third << 11) | ((uint32_t)extended << 1) | low_bit;
+}
+
+/* Puts together the compare of two registers into cr0: cmpw (the L bit clear) or cmpd (set). */
+static uint32_t
+compare_form(
+	unsigned doubleword,
+	unsigned left,
+	unsigned right)
+{
+	return (31UL << 26) | ((uint32_t)doubleword << 21) | ((uint32_t)left << 16) | ((uint32_t)right << 11);
+}
+
+/* Puts together bne on cr0 (BO 4, BI 2) with a displacement in words from the instruction, negative to go back. */
+static uint32_t
+bne_form(
+	int words)
+{
+	return (16UL << 26) | (4UL << 21) | (2UL << 16) | ((uint32_t)((int32_t)words * 4) & 0xFFFCU);
+}
+
+/* The values the loops are tried with: the edges of the word and of the doubleword, and a pattern in both halves. */
+static const uint64_t loop_values[] = {
+	0, 1, 0xFFFFFFFFUL, 0x80000000UL, 0x7FFFFFFFUL, 0x100000000UL, 0xFFFFFFFF00000000UL, 0x123456789ABCDEF0UL
+};
+
+#define LOOP_VALUE_COUNT	(sizeof(loop_values) / sizeof(loop_values[0]))
+
+/* The names of the six operations, and the one line each puts between the reserve and the store-conditional by hand. */
+static const char *const loop_operation_names[6] = { "xchg", "add", "sub", "and", "or", "xor" };
+static const char *const loop_operation_lines[6] = {
+	NULL,
+	"\tadd\t%r6, %r5, %r4",
+	"\tsubf\t%r6, %r4, %r5",
+	"\tand\t%r6, %r5, %r4",
+	"\tor\t%r6, %r5, %r4",
+	"\txor\t%r6, %r5, %r4"
+};
+
+/* Returns the word of the instruction a read-modify-write puts between the reserve and the store-conditional, by operation. */
+static uint32_t
+operation_word(
+	unsigned operation)
+{
+	/* add and subf are of the XO form (destination first); and, or and xor have the destination in the second field. */
+	switch (operation) {
+	case 1:
+		return x_form(6, 5, 4, 266, 0);
+	case 2:
+		return x_form(6, 4, 5, 40, 0);
+	case 3:
+		return x_form(5, 6, 4, 28, 0);
+	case 4:
+		return x_form(5, 6, 4, 444, 0);
+	default:
+		return x_form(5, 6, 4, 316, 0);
+	}
+}
+
+/* Returns the value a read-modify-write stores for the old value and the operand, as C computes it, cut to the size of the access. */
+static uint64_t
+update_value(
+	unsigned operation,
+	uint64_t old_value,
+	uint64_t operand,
+	unsigned size)
+{
+	uint64_t result;
+
+	switch (operation) {
+	case 0:
+		result = operand;
+		break;
+	case 1:
+		result = old_value + operand;
+		break;
+	case 2:
+		result = old_value - operand;
+		break;
+	case 3:
+		result = old_value & operand;
+		break;
+	case 4:
+		result = old_value | operand;
+		break;
+	default:
+		result = old_value ^ operand;
+		break;
+	}
+
+	if (size == 4)
+		result &= 0xFFFFFFFFUL;
+
+	return result;
+}
+
+/*
+ * Runs the words of a loop on the machine for every pair of values, with the first store-conditional failing and
+ * not failing, and checks the registers and the memory against what C computes.
+ *
+ * first_word is the word of the function's code where the loop starts; exchange is nonzero for a
+ * compare-and-exchange (the expected value in r4 and the new value in r5, the value found in r6).
+ */
+static void
+run_loop(
+	const char *name,
+	const uint32_t *words,
+	unsigned count,
+	unsigned first_word,
+	int is_64,
+	int exchange,
+	unsigned operation,
+	unsigned size)
+{
+	struct loop_machine m;
+	unsigned long failures_before;
+	unsigned first;
+	unsigned second;
+	unsigned third;
+	unsigned fail;
+	unsigned number;
+	uint64_t old_value;
+	uint64_t operand;
+	uint64_t desired;
+	uint64_t mask;
+	uint64_t expected_memory;
+	uint64_t expected_found;
+	int ok;
+	int result;
+	int steps;
+
+	mask = 0xFFFFFFFFFFFFFFFFUL;
+	if (size == 4)
+		mask = 0xFFFFFFFFUL;
+
+	failures_before = check_failures;
+	for (first = 0;
+	     first < LOOP_VALUE_COUNT;
+	     first++) {
+		for (second = 0;
+		     second < LOOP_VALUE_COUNT;
+		     second++) {
+			for (third = 0;
+			     third < (exchange ? 2U : 1U);
+			     third++) {
+				for (fail = 0;
+				     fail < 2;
+				     fail++) {
+					/* The object is at address 8; the rest of the memory holds a pattern that must stay. */
+					memset(&m, 0, sizeof(m));
+					memset(m.memory, 0xA5, sizeof(m.memory));
+					m.is_64 = is_64;
+					old_value = loop_values[first] & mask;
+					operand = loop_values[second];
+					ok = 1;
+					loop_write(&m, 8, size, old_value, &ok);
+					loop_put(&m, 3, 8);
+					loop_put(&m, 4, operand);
+					loop_put(&m, 5, 0x1111111111111111UL);
+					loop_put(&m, 6, 0x2222222222222222UL);
+					loop_put(&m, 7, 0x3333333333333333UL);
+					loop_put(&m, 8, 0x4444444444444444UL);
+					m.fail_next = (int)fail;
+					m.pc = first_word * 4;
+
+					/* A compare-and-exchange expects the current value on one run and another value on the other; its new value is r5. */
+					desired = loop_values[(second + 3) % LOOP_VALUE_COUNT];
+					if (exchange) {
+						if (third == 0)
+							loop_put(&m, 4, old_value);
+						else
+							loop_put(&m, 4, old_value ^ 1U);
+
+						loop_put(&m, 5, desired);
+					}
+
+					/* Runs to the return. */
+					steps = 0;
+					result = 0;
+					while (result == 0 && steps < 40) {
+						result = loop_step(&m, words, count);
+						steps++;
+					}
+
+					/* What C says: the value found is the old one; the memory takes the new value (the update, or the desired one when the expectation held). */
+					expected_found = old_value;
+					if (exchange) {
+						expected_memory = old_value;
+						if (third == 0)
+							expected_memory = desired & mask;
+					} else {
+						expected_memory = update_value(operation, old_value, operand, size);
+					}
+
+					CHECK_I64(result, 1);
+					if (exchange)
+						CHECK_U64(m.gpr[6], expected_found);
+					else
+						CHECK_U64(m.gpr[5], expected_found);
+
+					CHECK_U64(loop_read(&m, 8, size, &ok), expected_memory);
+					CHECK_I64(ok, 1);
+
+					/* The bytes around the object are as they were. */
+					for (number = 0;
+					     number < sizeof(m.memory);
+					     number++) {
+						if (number >= 8 && number < 8 + size)
+							continue;
+
+						if (m.memory[number] != 0xA5)
+							CHECK(m.memory[number] == 0xA5);
+					}
+				}
+			}
+		}
+	}
+
+	if (check_failures != failures_before)
+		printf("  in case %s (size %u, %s)\n", name, size, is_64 ? "64" : "32");
+}
+
+/*
+ * Checks the text of the reservation loops: for each CPU, each size it has, the six read-modify-writes and the
+ * compare-and-exchange.  The text is compared with lines written by hand, the assembler and the decoder read it, the
+ * words are compared with words put together from the instruction formats, and the words are run on a small machine.
+ * The 32-bit CPU has no doubleword form, and its text must not contain one.
+ */
+static void
+test_ppc_emit_atomic_loop(void)
+{
+	struct emit_fixture fx;
+	struct cg_block *block;
+	struct zc_buf text;
+	struct zc_buf expected;
+	static uint32_t words[CODE_WORDS_MAX];
+	uint32_t wanted[8];
+	char line[96];
+	unsigned is_64;
+	unsigned size;
+	unsigned operation;
+	unsigned exchange;
+	unsigned first_word;
+	unsigned wanted_count;
+	unsigned count;
+	unsigned index;
+	const char *reserve;
+	const char *conditional;
+	const char *compare;
+	char name[64];
+
+	for (is_64 = 0;
+	     is_64 <= 1;
+	     is_64++) {
+		for (size = 4;
+		     size <= 8;
+		     size += 4) {
+			/* The 32-bit CPU has no doubleword reservation. */
+			if (size == 8 && !is_64)
+				continue;
+
+			reserve = "lwarx";
+			conditional = "stwcx.";
+			compare = "cmpw";
+			if (size == 8) {
+				reserve = "ldarx";
+				conditional = "stdcx.";
+				compare = "cmpd";
+			}
+
+			for (exchange = 0;
+			     exchange <= 1;
+			     exchange++) {
+				for (operation = 0;
+				     operation < 6;
+				     operation++) {
+					/* A compare-and-exchange has no operation: one function of it is enough. */
+					if (exchange && operation != 0)
+						continue;
+
+					fixture_open(&fx, (int)is_64);
+					block = cg_block_new(&fx.func);
+					if (exchange)
+						add(block, PPC_CMPXCHG_LOOP, imm((int64_t)size), cg_opd_none(), cg_opd_none(), cg_opd_none());
+					else
+						add(block, PPC_ATOMIC_RMW_LOOP, imm((int64_t)operation | ((int64_t)size << 8)), cg_opd_none(), cg_opd_none(), cg_opd_none());
+
+					add(block, PPC_BLR, imm(1), cg_opd_none(), cg_opd_none(), cg_opd_none());
+
+					/* The text written by hand: the numeric labels 1 and 2, and the lines of the loop. */
+					zc_buf_init(&expected);
+					if (is_64) {
+						put_expected_line(&expected, "\taddis\t%r2, %r12, (.TOC.-f)@ha", fx.function_symbol);
+						put_expected_line(&expected, "\taddi\t%r2, %r2, (.TOC.-f)@l", fx.function_symbol);
+						put_expected_line(&expected, "\t.localentry\tf, .-f", fx.function_symbol);
+					}
+
+					put_expected_line(&expected, ".L@.0:", fx.function_symbol);
+					put_expected_line(&expected, "1:", fx.function_symbol);
+					if (exchange) {
+						sprintf(line, "\t%s\t%%r6, %%r0, %%r3", reserve);
+						put_expected_line(&expected, line, fx.function_symbol);
+						sprintf(line, "\t%s\t%%r6, %%r4", compare);
+						put_expected_line(&expected, line, fx.function_symbol);
+						put_expected_line(&expected, "\tbne\t2f", fx.function_symbol);
+						sprintf(line, "\t%s\t%%r5, %%r0, %%r3", conditional);
+						put_expected_line(&expected, line, fx.function_symbol);
+						put_expected_line(&expected, "\tbne\t1b", fx.function_symbol);
+						put_expected_line(&expected, "2:", fx.function_symbol);
+					} else {
+						sprintf(line, "\t%s\t%%r5, %%r0, %%r3", reserve);
+						put_expected_line(&expected, line, fx.function_symbol);
+						if (operation == 0) {
+							sprintf(line, "\t%s\t%%r4, %%r0, %%r3", conditional);
+						} else {
+							put_expected_line(&expected, loop_operation_lines[operation], fx.function_symbol);
+							sprintf(line, "\t%s\t%%r6, %%r0, %%r3", conditional);
+						}
+
+						put_expected_line(&expected, line, fx.function_symbol);
+						put_expected_line(&expected, "\tbne\t1b", fx.function_symbol);
+					}
+
+					put_expected_line(&expected, "\tblr", fx.function_symbol);
+					zc_buf_putc(&expected, 0);
+
+					sprintf(name, "%s %s %s", is_64 ? "64" : "32", exchange ? "cmpxchg" : loop_operation_names[operation], size == 4 ? "word" : "doubleword");
+					write_function(&fx, &text);
+					compare_text(name, (const char *)text.data, (const char *)expected.data);
+
+					/* The 32-bit CPU's text has no doubleword instruction. */
+					if (!is_64) {
+						CHECK(strstr((const char *)text.data, "ldarx") == NULL);
+						CHECK(strstr((const char *)text.data, "stdcx") == NULL);
+						CHECK(strstr((const char *)text.data, "cmpd") == NULL);
+						CHECK(strstr((const char *)text.data, "lwsync") == NULL);
+					}
+
+					/* The assembler and the decoder read the text; the words are the loop and the return, after the entry of a 64-bit function. */
+					count = check_assembles(name, (const char *)text.data, fx.target, 1, words, CODE_WORDS_MAX);
+					first_word = 0;
+					if (is_64)
+						first_word = 2;
+
+					/* The words the books give, from the formats: reserve, the operation, the store-conditional and the branches. */
+					wanted_count = 0;
+					if (exchange) {
+						wanted[wanted_count++] = x_form(6, 0, 3, size == 4 ? 20U : 84U, 0);
+						wanted[wanted_count++] = compare_form(size == 8, 6, 4);
+						wanted[wanted_count++] = bne_form(3);
+						wanted[wanted_count++] = x_form(5, 0, 3, size == 4 ? 150U : 214U, 1);
+						wanted[wanted_count++] = bne_form(-4);
+					} else {
+						wanted[wanted_count++] = x_form(5, 0, 3, size == 4 ? 20U : 84U, 0);
+						if (operation == 0) {
+							wanted[wanted_count++] = x_form(4, 0, 3, size == 4 ? 150U : 214U, 1);
+							wanted[wanted_count++] = bne_form(-2);
+						} else {
+							wanted[wanted_count++] = operation_word(operation);
+							wanted[wanted_count++] = x_form(6, 0, 3, size == 4 ? 150U : 214U, 1);
+							wanted[wanted_count++] = bne_form(-3);
+						}
+					}
+
+					CHECK_U64(count, first_word + wanted_count + 1);
+					for (index = 0;
+					     index < wanted_count && first_word + index < count;
+					     index++)
+						CHECK_U64(words[first_word + index], wanted[index]);
+
+					/* The words run on the machine. */
+					run_loop(name, words, count, first_word, (int)is_64, (int)exchange, operation, size);
+					zc_buf_free(&text);
+					zc_buf_free(&expected);
+					fixture_close(&fx);
+				}
+			}
+		}
+	}
+}
+
 int
 main(void)
 {
@@ -1792,5 +2398,6 @@ main(void)
 	test_far_branch_flags();
 	test_far_branch_size();
 	test_far_branch_counts();
+	test_ppc_emit_atomic_loop();
 	return check_report("test_ppc_emit");
 }

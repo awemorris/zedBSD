@@ -52,6 +52,7 @@ static void test_framebuffer_handoff(void);
 static void test_framebuffer_geometry(void);
 static void test_runtime_envelope(void);
 static void test_runtime_descriptors(void);
+static void test_kernel_placement(void);
 
 /* How many checks failed. */
 static int failures;
@@ -70,6 +71,7 @@ main(
 	test_framebuffer_geometry();
 	test_runtime_envelope();
 	test_runtime_descriptors();
+	test_kernel_placement();
 
 	/* Reports a failed check. */
 	if (failures != 0) {
@@ -376,4 +378,34 @@ test_runtime_descriptors(
 	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "an unaligned range refused");
 	descriptor_set(descriptors, 0, UINT64_MAX - 0x7fffULL, base, 0x10);
 	expect(!zbl6_uefi_runtime_descriptors_valid(&runtime, descriptors), "a range wrapping physical memory refused");
+}
+
+/* Checks the kernel placement at the edges of the size and window limits. */
+static void
+test_kernel_placement(
+	void)
+{
+	const uint64_t start = AMD64_KERNEL_LINK_PHYS_START;
+	const uint64_t top = AMD64_KERNEL_PHYS_LIMIT - AMD64_KERNEL_MAX_BYTES;
+
+	/* The largest image at the linked address is taken, one page more is not. */
+	expect(zbl6_kernel_placement_valid(start, start + AMD64_KERNEL_MAX_BYTES),
+	    "an image of the maximum size accepted");
+	expect(!zbl6_kernel_placement_valid(start, start + AMD64_KERNEL_MAX_BYTES + 0x1000ULL),
+	    "an image one page over the maximum size refused");
+
+	/* The largest image ending exactly at the window's edge is taken. */
+	expect(zbl6_kernel_placement_valid(top, AMD64_KERNEL_PHYS_LIMIT),
+	    "a maximum image ending at the window's edge accepted");
+
+	/* One 2 MiB step further puts it past the window. */
+	expect(!zbl6_kernel_placement_valid(top + AMD64_KERNEL_PHYS_ALIGN,
+	    top + AMD64_KERNEL_PHYS_ALIGN + AMD64_KERNEL_MAX_BYTES),
+	    "a maximum image past the window refused");
+
+	/* A start below the linked address or off the 2 MiB alignment is refused. */
+	expect(!zbl6_kernel_placement_valid(start - AMD64_KERNEL_PHYS_ALIGN, start),
+	    "a start below the linked address refused");
+	expect(!zbl6_kernel_placement_valid(start + 0x1000ULL, start + 0x2000ULL),
+	    "an unaligned start refused");
 }

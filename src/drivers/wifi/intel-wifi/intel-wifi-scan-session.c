@@ -190,11 +190,11 @@ drv_intel_wifi_scan_session_begin_channel(
 			&session->channel_profile,
 			session->api.scan_request_layout,
 			session->api.scan_channel_slots, session->request,
-			sizeof(session->request), &session->request_length);
+			INTEL_WIFI_SCAN_REQUEST_SIZE, &session->request_length);
 	} else {
 		result = drv_intel_wifi_scan_request_encode(
 			&session->channel_profile, session->request);
-		session->request_length = sizeof(session->request);
+		session->request_length = INTEL_WIFI_SCAN_REQUEST_SIZE;
 	}
 	if (result != INTEL_WIFI_SCAN_OK) {
 		result = iwifi_scan_session_scan_result(result);

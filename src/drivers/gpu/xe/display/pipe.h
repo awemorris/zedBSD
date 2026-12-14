@@ -265,6 +265,17 @@ drv_xe_pipe_ddi_function(
 	int scrambling);
 
 /*
+ * Works out the CD clock in kHz from the straps (the reference), the CD
+ * clock PLL's word, the CD clock control and the squash.
+ */
+uint32_t
+drv_xe_pipe_cdclk_from(
+	uint32_t straps,
+	uint32_t pll,
+	uint32_t control,
+	uint32_t squash);
+
+/*
  * Plans pipe A's planes in slices 0 and 1 of a joined bus: the first
  * plane keeps its start and ends where the cursor's part (same size)
  * begins at the half's end.  Returns 0, or ENOSPC when the first plane

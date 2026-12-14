@@ -853,6 +853,16 @@ struct iwifi_pci_controller {
 	 * position has not passed yet is logged.
 	 */
 	uint64_t tx_early_response_log_ticks;
+
+	/*
+	 * The board variant chosen for a row that chooses one (NULL for a row
+	 * whose files the row itself names), the identity read from the
+	 * device's registers before the choice, and whether the firmware asked
+	 * for a top reset that the controller has not yet carried out.
+	 */
+	const struct intel_wifi_variant *variant;
+	struct intel_wifi_mmio_identity identity;
+	uint8_t top_reset_pending;
 };
 
 /*

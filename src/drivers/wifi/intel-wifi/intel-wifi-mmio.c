@@ -1663,3 +1663,41 @@ drv_intel_wifi_mmio_prph_write32_unheld(
 	/* Succeeded. */
 	return INTEL_WIFI_MMIO_OK;
 }
+
+/*
+ * Stores the radio type of the board variant in a profile created with the
+ * radio INTEL_WIFI_ANY.
+ *
+ * Not implemented yet: refuses every radio.
+ */
+int
+drv_intel_wifi_mmio_bind_radio(
+	struct intel_wifi_mmio *mmio,
+	uint16_t rf_type)
+{
+	(void)mmio;
+	(void)rf_type;
+
+	/* Not implemented yet: no profile takes a radio this way. */
+	return INTEL_WIFI_MMIO_INVALID;
+}
+
+/*
+ * Reads the identity words that choose a device's board variant.
+ *
+ * Not implemented yet: reports zero words and refuses.
+ */
+int
+drv_intel_wifi_mmio_read_identity(
+	struct intel_wifi_mmio *mmio,
+	struct intel_wifi_mmio_identity *identity)
+{
+	(void)mmio;
+
+	/* Leaves no stale word behind for a caller that ignores the result. */
+	if (identity != NULL)
+		kern_memset(identity, 0, sizeof(*identity));
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_MMIO_INVALID;
+}

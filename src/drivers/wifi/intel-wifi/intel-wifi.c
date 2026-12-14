@@ -896,6 +896,35 @@ drv_intel_wifi_pnvm_inspect(
 }
 
 /*
+ * Counts what a PNVM holds, taking a hardware record as supported for one
+ * MAC and radio.
+ *
+ * Not implemented yet: counts nothing and refuses.
+ */
+int
+drv_intel_wifi_pnvm_inspect_hardware(
+	const uint8_t *bytes,
+	size_t length,
+	uint16_t mac_type,
+	uint16_t mac_type_alternate,
+	uint16_t rf_type,
+	struct intel_wifi_pnvm_inventory *inventory)
+{
+	(void)bytes;
+	(void)length;
+	(void)mac_type;
+	(void)mac_type_alternate;
+	(void)rf_type;
+
+	/* Leaves no stale count behind for a caller that ignores the result. */
+	if (inventory != NULL)
+		kern_memset(inventory, 0, sizeof(*inventory));
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_UNSUPPORTED;
+}
+
+/*
  * Encodes the boot context as the 104 little-endian bytes the device reads.
  */
 int
