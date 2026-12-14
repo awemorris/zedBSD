@@ -1004,6 +1004,7 @@ read_magic(
 {
 	struct stat info;
 	unsigned char start[DBM_MAGIC_SIZE];
+	size_t done;
 	ssize_t got;
 	int status;
 	int different;
@@ -1020,15 +1021,21 @@ read_magic(
 		return 0;
 	}
 
-	/* Reads the first bytes of the file. */
-	got = read(fd, start, sizeof(start));
-	if (got < 0)
-		return -1;
+	/* Reads the first bytes of the file, however many reads that takes. */
+	done = 0;
+	while (done < sizeof(start)) {
+		got = read(fd, start + done, sizeof(start) - done);
+		if (got < 0)
+			return -1;
 
-	/* Refuses a file too short to hold the magic. */
-	if (got != (ssize_t)sizeof(start)) {
-		errno = EINVAL;
-		return -1;
+		/* Refuses a file too short to hold the magic. */
+		if (got == 0) {
+			errno = EINVAL;
+			return -1;
+		}
+
+		/* Moves past the bytes that came. */
+		done += (size_t)got;
 	}
 
 	/* Refuses a file of another format. */
