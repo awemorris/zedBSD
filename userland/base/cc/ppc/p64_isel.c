@@ -1439,8 +1439,6 @@ p64_lower_tls_address(
 		call->op[0] = cg_opd_sym(symbol + 1, 0, CG_REF_TLS_GD);
 		call->op[1] = p64_imm((int64_t)(1U | (P64_MIN_CALL_AREA << P64_PACK_PSA_SHIFT)));
 		isel->out->has_calls = 1;
-		if (isel->max_call_stack < P64_MIN_CALL_AREA)
-			isel->max_call_stack = P64_MIN_CALL_AREA;
 
 		/* The word after the call is where the linker puts the restore of r2. */
 		p64_append(isel, PPC_NOP_AFTER_CALL, 0);

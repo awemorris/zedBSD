@@ -1641,6 +1641,32 @@ expect_tls_function(
 	fixture_free(&fx);
 }
 
+/* Lowers the function f of the IR lines, for a module that may go into a shared object or not, and returns whether the machine function has calls. */
+static int
+tls_function_has_calls(
+	const char *const *ir_lines,
+	int shared)
+{
+	struct fixture fx;
+	int has_calls;
+	int status;
+
+	/* The module is parsed, told whether it may go into a shared object, and lowered. */
+	has_calls = -1;
+	status = fixture_parse(&fx, ir_lines);
+	if (status == 0) {
+		fx.module.may_be_shared = shared;
+		status = fixture_lower(&fx, "f");
+	}
+
+	CHECK_I64(status, 0);
+	if (status == 0)
+		has_calls = fx.out.has_calls;
+
+	fixture_free(&fx);
+	return has_calls;
+}
+
 /*
  * Checks the local-exec model: a thread-local symbol this module defines, in an object that may not go into a shared
  * object, is the thread pointer r13 plus a constant, as the high half added to r13 and then the low half.
@@ -1733,6 +1759,10 @@ test_p64_tls_general_dynamic(void)
 	};
 
 	expect_tls_function("general dynamic", ir, 1, expected);
+
+	/* The function that makes the call is one that has calls, so that it keeps its return address; a function that makes none is not. */
+	CHECK_I64(tls_function_has_calls(ir, 1), 1);
+	CHECK_I64(tls_function_has_calls(ir, 0), 0);
 }
 
 /*
