@@ -561,7 +561,9 @@ fe_type_align(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
+	uint64_t size;
 	unsigned align;
+	int status;
 
 	/* Takes the natural alignment of the kind. */
 	switch (type->kind) {
@@ -584,6 +586,24 @@ fe_type_align(
 	default:
 		align = basic_align(ctx, type->kind);
 		break;
+	}
+
+	/*
+	 * An atomic type of a size the target can access in one piece is aligned to
+	 * its size, so that the access cannot straddle a boundary.
+	 *
+	 * Values referenced: [C17] 6.2.5p27 (the size, representation and
+	 * alignment of an atomic type need not be those of the unqualified type).
+	 * The sizes 1, 2, 4, 8 and 16 are the ones the target accesses in one
+	 * piece; the alignment of any other size is that of its type, an
+	 * implementation-defined layout.
+	 */
+	if ((type->quals & FE_QUAL_ATOMIC) != 0 && type->kind != FE_TY_ARRAY) {
+		status = type_size_status(ctx, type, &size);
+		if (status == SIZE_OK &&
+		    (size == 1 || size == 2 || size == 4 || size == 8 || size == 16) &&
+		    size > align)
+			align = (unsigned)size;
 	}
 
 	/* Applies the alignment asked for on a typedef or declaration. */
@@ -1269,18 +1289,33 @@ fe_type_complex_part(
 }
 
 /*
- * C11 _Atomic(T); ZC_STUB until then.
+ * Returns the atomic type _Atomic(type): type with the atomic qualifier added
+ * to the qualifiers it has.
+ *
+ * Procedure referenced: [C17] 6.7.2.4p4 and 6.7.3p3 (the atomic qualifier
+ * shall not be applied to an array type or a function type, and the type
+ * name of the specifier shall not be one that is already atomic); the
+ * caller has diagnosed those, and such a type is returned unchanged.
  */
 const struct fe_type *
 fe_type_atomic(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(type);
+	const struct fe_type *result;
 
-	ZC_STUB();
-	return NULL;
+	/* An array, a function and an atomic type take no new qualifier. */
+	if (type->kind == FE_TY_ARRAY || type->kind == FE_TY_FUNCTION)
+		return type;
+
+	if ((type->quals & FE_QUAL_ATOMIC) != 0)
+		return type;
+
+	/* The other qualifiers stay. */
+	result = fe_type_qualified(ctx, type, type->quals | FE_QUAL_ATOMIC);
+
+	/* Succeeded: the atomic type. */
+	return result;
 }
 
 /* Returns a new zero-filled type node (arena) */

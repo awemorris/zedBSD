@@ -6,7 +6,9 @@ syslogd \- the system log daemon
 .SH DESCRIPTION
 Collect the messages that programs send to the system log, and write them to \fB/var/log/messages\fR. Programs reach it through the socket \fB/run/log\fR, which is created with mode 0666. Messages that arrive faster than the disk can take them are held in memory, up to 1 MiB; a message past that is dropped and the count of dropped messages is written to the log in its place.
 .PP
-The daemon also keeps the kernel log on disk as it grows, since the ring of the kernel log lives only in memory: every 2 seconds it follows the ring and flushes the logs, writing \fB/var/log/kernel.log\fR, and keeps the previous boot's file as \fB/var/log/kernel.log.old\fR. The boot log (up to 1 MiB of kernel messages) is kept in \fB/run/dmesg.boot\fR.
+The daemon also keeps the kernel log on disk as it grows, since the ring of the kernel log lives only in memory: every 2 seconds it follows the ring and appends the new lines to \fB/var/log/kernel.log\fR, and keeps the previous boot's file as \fB/var/log/kernel.log.old\fR. The boot log (up to 1 MiB of kernel messages) is kept in \fB/run/dmesg.boot\fR.
+.PP
+The log files are flushed to the disk at once only for a message of priority \fBLOG_CRIT\fR or more urgent, for a kernel panic line, and when the daemon is stopped (SIGTERM, SIGINT), once the remaining messages are written. Other lines wait for the file system's own commit, so after a sudden power loss the most recent ordinary lines (up to the file system's commit interval) may be missing from the files.
 .SH FILES
 .TP
 /run/log
