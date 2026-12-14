@@ -67,15 +67,22 @@ enum directive_kind {
 	DIRECTIVE_ENDIF,
 	DIRECTIVE_LINE,
 	DIRECTIVE_ERROR,
-	DIRECTIVE_PRAGMA
+	DIRECTIVE_WARNING,
+	DIRECTIVE_PRAGMA,
+	DIRECTIVE_ELIFDEF,
+	DIRECTIVE_ELIFNDEF
 };
 
 /*
- * One directive name and its kind.
+ * One directive name, its kind and the first standard that has it.
+ *
+ * A name that is no directive in the standard of the run is an unknown one:
+ * an error in a group that is read, ignored in one that is skipped.
  */
 struct directive_name {
 	const char *name;
 	enum directive_kind kind;
+	enum pp_standard minimum;	/* the first standard in which the name is a directive */
 };
 
 /*
@@ -113,21 +120,31 @@ static int pp_present_marker;
 
 /*
  * The names of #if group directives and the others, searched in order.
+ *
+ * #warning is accepted in every standard, as an extension before C23;
+ * #elifdef and #elifndef are C23's only, because a
+ * program of an earlier standard may have such a line in a skipped group.
+ *
+ * Values referenced: [C23] 6.10.2 paragraphs 16 and 17 (#elifdef and
+ * #elifndef) and 6.10.7 (#warning).
  */
 static const struct directive_name directive_names[] = {
-	{ "define", DIRECTIVE_DEFINE },
-	{ "undef", DIRECTIVE_UNDEF },
-	{ "include", DIRECTIVE_INCLUDE },
-	{ "if", DIRECTIVE_IF },
-	{ "ifdef", DIRECTIVE_IFDEF },
-	{ "ifndef", DIRECTIVE_IFNDEF },
-	{ "elif", DIRECTIVE_ELIF },
-	{ "else", DIRECTIVE_ELSE },
-	{ "endif", DIRECTIVE_ENDIF },
-	{ "line", DIRECTIVE_LINE },
-	{ "error", DIRECTIVE_ERROR },
-	{ "pragma", DIRECTIVE_PRAGMA },
-	{ NULL, DIRECTIVE_UNKNOWN }
+	{ "define", DIRECTIVE_DEFINE, PP_STD_C89 },
+	{ "undef", DIRECTIVE_UNDEF, PP_STD_C89 },
+	{ "include", DIRECTIVE_INCLUDE, PP_STD_C89 },
+	{ "if", DIRECTIVE_IF, PP_STD_C89 },
+	{ "ifdef", DIRECTIVE_IFDEF, PP_STD_C89 },
+	{ "ifndef", DIRECTIVE_IFNDEF, PP_STD_C89 },
+	{ "elif", DIRECTIVE_ELIF, PP_STD_C89 },
+	{ "else", DIRECTIVE_ELSE, PP_STD_C89 },
+	{ "endif", DIRECTIVE_ENDIF, PP_STD_C89 },
+	{ "line", DIRECTIVE_LINE, PP_STD_C89 },
+	{ "error", DIRECTIVE_ERROR, PP_STD_C89 },
+	{ "pragma", DIRECTIVE_PRAGMA, PP_STD_C89 },
+	{ "warning", DIRECTIVE_WARNING, PP_STD_C89 },
+	{ "elifdef", DIRECTIVE_ELIFDEF, PP_STD_C23 },
+	{ "elifndef", DIRECTIVE_ELIFNDEF, PP_STD_C23 },
+	{ NULL, DIRECTIVE_UNKNOWN, PP_STD_C89 }
 };
 
 /*
@@ -521,7 +538,7 @@ static void install_builtins(struct pp_state *pp);
 static int is_hash(const struct pp_token *token);
 static int is_single_punctuator(const struct pp_token *token, int character);
 static int is_spelling(const struct pp_token *token, const char *text);
-static enum directive_kind find_directive(const struct pp_token *name);
+static enum directive_kind find_directive(const struct pp_token *name, enum pp_standard standard);
 static void skip_group_line(struct pp_state *pp, struct pp_source *source);
 static void note_directive(struct pp_source *source, enum directive_kind kind);
 static void check_open_conditions(struct pp_state *pp, struct pp_source *source);
@@ -532,6 +549,8 @@ static int include_name_from_tokens(struct pp_state *pp, const struct zc_vec *to
 static int candidate_readable(const char *path);
 static void record_dependency(struct pp_state *pp, const char *path, int system);
 static void put_digits(char *out, long value, int width);
+static int is_has_operator_name(const struct pp_state *pp, const char *name);
+static int header_name_from_tokens(const struct pp_token *items, size_t count, char **name, int *angled);
 ZC_STUB_STATIC static void directive_elifdef(struct pp_state *pp, const struct zc_loc *loc, int negate);
 ZC_STUB_STATIC static void directive_warning(struct pp_state *pp, const struct zc_loc *loc);
 ZC_STUB_STATIC static int directive_embed(struct pp_state *pp, const struct zc_loc *loc);
@@ -713,6 +732,10 @@ pp_open_memory(
 	pp->name_pragma_once = pp_intern(pp, "once", 4);
 	pp->name_va_args = pp_intern(pp, "__VA_ARGS__", 11);
 	pp->name_pragma_operator = pp_intern(pp, "_Pragma", 7);
+	pp->name_va_opt = pp_intern(pp, "__VA_OPT__", 10);
+	pp->name_has_include = pp_intern(pp, "__has_include", 13);
+	pp->name_has_embed = pp_intern(pp, "__has_embed", 11);
+	pp->name_has_c_attribute = pp_intern(pp, "__has_c_attribute", 17);
 
 	/* Runs phases 1 and 2 over the text as the main file. */
 	loaded = pp_source_load(pp, name, text, length, 0, &pp->source);
@@ -1035,13 +1058,58 @@ pp_has_include(
 	size_t count,
 	int *found)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(found);
+	struct zc_vec expanded;
+	char *name;
+	char *path;
+	int angled;
+	int system;
+	int status;
+	int named;
 
-	ZC_STUB();
-	return -1;
+	/* Starts with nothing found and no name read. */
+	*found = 0;
+	name = NULL;
+	angled = 0;
+
+	/* An operand with nothing in it names no header. */
+	if (count == 0) {
+		zc_error(pp->diag, NULL, "malformed __has_include");
+		return -1;
+	}
+
+	/* The first form is one header-name token; the second is considered only when the first does not match. */
+	if (count == 1 && tokens[0].kind == PP_TOKEN_HEADER_NAME) {
+		named = header_name_from_tokens(tokens, count, &name, &angled);
+	} else {
+		status = pp_expand_line(pp, tokens, count, &expanded);
+		if (status < 0) {
+			zc_vec_free(&expanded);
+			return -1;
+		}
+
+		named = header_name_from_tokens(expanded.items, expanded.count, &name, &angled);
+		zc_vec_free(&expanded);
+	}
+
+	/* Tokens of no header-name form are an error. */
+	if (named != 0) {
+		zc_error(pp->diag, &tokens[0].loc, "malformed __has_include");
+		return -1;
+	}
+
+	/* Searches as #include does; the file is neither read nor listed as a dependency. */
+	system = 0;
+	path = search_include(pp, name, angled, &system);
+	free(name);
+
+	/* A path means the header exists. */
+	if (path != NULL) {
+		*found = 1;
+		free(path);
+	}
+
+	/* Succeeded: *found tells whether the header exists. */
+	return 0;
 }
 
 /*
@@ -1120,7 +1188,7 @@ read_directive(
 
 	/* Preprocessed input has only line markers and #pragma. */
 	if (pp->options->preprocessed != 0 && is_skipped == 0) {
-		kind = find_directive(&name);
+		kind = find_directive(&name, pp->options->standard);
 		if (name.kind == PP_TOKEN_PP_NUMBER) {
 			/* A line marker "# 12 "file" 1": read again from its number. */
 			source->position = saved_position;
@@ -1136,12 +1204,13 @@ read_directive(
 	}
 
 	/* Finds the directive the name stands for. */
-	kind = find_directive(&name);
+	kind = find_directive(&name, pp->options->standard);
 
 	/* A group that is skipped carries out only the directives that open and close groups. */
 	if (is_skipped != 0) {
 		if (kind != DIRECTIVE_IF && kind != DIRECTIVE_IFDEF && kind != DIRECTIVE_IFNDEF &&
-		    kind != DIRECTIVE_ELIF && kind != DIRECTIVE_ELSE && kind != DIRECTIVE_ENDIF) {
+		    kind != DIRECTIVE_ELIF && kind != DIRECTIVE_ELIFDEF && kind != DIRECTIVE_ELIFNDEF &&
+		    kind != DIRECTIVE_ELSE && kind != DIRECTIVE_ENDIF) {
 			pp_lex_skip_line(pp, source);
 			return 0;
 		}
@@ -1186,6 +1255,12 @@ read_directive(
 	case DIRECTIVE_ELIF:
 		directive_elif(pp, &loc);
 		break;
+	case DIRECTIVE_ELIFDEF:
+		directive_elifdef(pp, &loc, 0);
+		break;
+	case DIRECTIVE_ELIFNDEF:
+		directive_elifdef(pp, &loc, 1);
+		break;
 	case DIRECTIVE_ELSE:
 		directive_else(pp, &loc);
 		break;
@@ -1197,6 +1272,9 @@ read_directive(
 		break;
 	case DIRECTIVE_ERROR:
 		directive_error(pp, &loc);
+		break;
+	case DIRECTIVE_WARNING:
+		directive_warning(pp, &loc);
 		break;
 	case DIRECTIVE_PRAGMA:
 		directive_pragma(pp, &loc);
@@ -1371,6 +1449,8 @@ directive_if(
 			valid = 1;
 			macro = pp_macro_find(pp, name.spelling);
 			if (macro != NULL)
+				value = 1;
+			else if (is_has_operator_name(pp, name.spelling))
 				value = 1;
 			if (kind == PP_DIR_IFNDEF)
 				value = !value;
@@ -2083,6 +2163,10 @@ install_standard_predefines(
 /*
  * Installs __STDC_VERSION__, __STDC_HOSTED__ and, from C11 on, __STDC_UTF_16__ and __STDC_UTF_32__.
  *
+ * C23 also gets the three values of __has_embed (__STDC_EMBED_NOT_FOUND__,
+ * __STDC_EMBED_FOUND__ and __STDC_EMBED_EMPTY__) and __BITINT_MAXWIDTH__,
+ * the widest _Bit-precise integer, which <limits.h> reads.
+ *
  * The macros are defined like command-line ones.  __STDC_NO_COMPLEX__,
  * __STDC_NO_ATOMICS__, __STDC_NO_THREADS__, __STDC_NO_VLA__ and the Annex
  * macros are not defined: the compiler supports what they would deny, or
@@ -2090,7 +2174,10 @@ install_standard_predefines(
  *
  * Values referenced: [C23] Annex M.4 and [C17] Annex M.3 (__STDC_VERSION__
  * 199901L for C99, 201112L for C11, 201710L for C17 and 202311L for C23);
- * [C17] 6.10.8.2 and [C23] 6.10.10.2 (__STDC_UTF_16__, __STDC_UTF_32__).
+ * [C17] 6.10.8.2 and [C23] 6.10.10.2 (__STDC_UTF_16__, __STDC_UTF_32__,
+ * __STDC_EMBED_NOT_FOUND__ 0, __STDC_EMBED_FOUND__ 1,
+ * __STDC_EMBED_EMPTY__ 2); [C23] 5.2.5.3.2 (BITINT_MAXWIDTH, at least
+ * ULLONG_WIDTH, which is 64 here).
  */
 static void
 install_c99_predefines(
@@ -2113,6 +2200,14 @@ install_c99_predefines(
 	if (pp->options->standard >= PP_STD_C11) {
 		pp_define_option(pp, "__STDC_UTF_16__=1", 0);
 		pp_define_option(pp, "__STDC_UTF_32__=1", 0);
+	}
+
+	/* C23 names the three answers of __has_embed and the width of the widest bit-precise integer. */
+	if (pp->options->standard >= PP_STD_C23) {
+		pp_define_option(pp, "__STDC_EMBED_NOT_FOUND__=0", 0);
+		pp_define_option(pp, "__STDC_EMBED_FOUND__=1", 0);
+		pp_define_option(pp, "__STDC_EMBED_EMPTY__=2", 0);
+		pp_define_option(pp, "__BITINT_MAXWIDTH__=64", 0);
 	}
 }
 
@@ -2385,10 +2480,11 @@ is_spelling(
 	return 1;
 }
 
-/* Returns the directive a name token stands for, or DIRECTIVE_UNKNOWN. */
+/* Returns the directive a name token stands for in a standard, or DIRECTIVE_UNKNOWN. */
 static enum directive_kind
 find_directive(
-	const struct pp_token *name)
+	const struct pp_token *name,
+	enum pp_standard standard)
 {
 	size_t index;
 	int same;
@@ -2400,8 +2496,14 @@ find_directive(
 	/* Looks the spelling up in the table. */
 	for (index = 0; directive_names[index].name != NULL; index++) {
 		same = is_spelling(name, directive_names[index].name);
-		if (same != 0)
-			return directive_names[index].kind;
+		if (same == 0)
+			continue;
+
+		/* A name of a later standard is no directive in an earlier one. */
+		if (standard < directive_names[index].minimum)
+			return DIRECTIVE_UNKNOWN;
+
+		return directive_names[index].kind;
 	}
 
 	/* No directive has this name. */
@@ -2717,29 +2819,225 @@ put_digits(
 }
 
 /* Carries out #elifdef, or #elifndef when negate is 1 (C23 only). */
-ZC_STUB_STATIC static void
+static void
 directive_elifdef(
 	struct pp_state *pp,
 	const struct zc_loc *loc,
 	int negate)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(negate);
+	struct pp_source *source;
+	struct pp_condition *condition;
+	struct pp_token name;
+	struct pp_macro *macro;
+	const char *directive;
+	size_t depth;
+	int value;
+	int status;
 
-	ZC_STUB();
+	source = pp->source;
+	depth = source->conditions.count;
+	directive = "elifdef";
+	if (negate != 0)
+		directive = "elifndef";
+
+	/* An #elifdef needs an open #if of the same file (C23 6.10.2). */
+	if (depth == 0) {
+		zc_error(pp->diag, loc, "#%s without #if", directive);
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	condition = zc_vec_at(&source->conditions, depth - 1);
+	if (condition->seen_else != 0) {
+		zc_error(pp->diag, loc, "#%s after #else", directive);
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* A guarded file has no alternative groups. */
+	if (depth == 1 && source->guard_state == GUARD_OPEN)
+		source->guard_state = GUARD_NONE;
+
+	/* A group already taken ends the choice; one that is looking tests its name; the rest stay skipped. */
+	if (condition->state == PP_COND_TAKING) {
+		condition->state = PP_COND_DONE;
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	if (condition->state != PP_COND_LOOKING) {
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* Reads the macro name, which the group's test is about, as #ifdef reads it. */
+	status = pp_lex_token(pp, source, 0, &name);
+	if (status <= 0) {
+		zc_error(pp->diag, loc, "no macro name given in #%s", directive);
+		return;
+	}
+
+	if (name.kind != PP_TOKEN_IDENTIFIER) {
+		zc_error(pp->diag, loc, "macro names must be identifiers");
+		pp_lex_skip_line(pp, source);
+		return;
+	}
+
+	/* The test is "defined name", or its opposite for #elifndef (C23 6.10.2 paragraph 16). */
+	value = 0;
+	macro = pp_macro_find(pp, name.spelling);
+	if (macro != NULL)
+		value = 1;
+	else if (is_has_operator_name(pp, name.spelling))
+		value = 1;
+	if (negate != 0)
+		value = !value;
+	warn_extra_tokens(pp, directive);
+
+	/* A true test takes the group. */
+	if (value != 0)
+		condition->state = PP_COND_TAKING;
 }
 
-/* Carries out #warning: a warning with the line's text, and reading goes on. */
-ZC_STUB_STATIC static void
+/*
+ * Carries out #warning: a warning with the line's text, and reading goes on.
+ *
+ * Before C23 the directive is an extension, which -pedantic warns about
+ * (an error with -pedantic-errors).
+ *
+ * Values referenced: [C23] 6.10.7 paragraph 2 (#warning).
+ */
+static void
 directive_warning(
 	struct pp_state *pp,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(loc);
+	struct zc_vec line;
+	struct zc_buf text;
+	const char *message;
 
-	ZC_STUB();
+	/* Before C23 the directive is an extension of the language. */
+	if (pp->options->standard < PP_STD_C23 && pp->options->pedantic != 0) {
+		if (pp->options->pedantic_errors != 0)
+			zc_error(pp->diag, loc, "#warning is a C23 feature");
+		else
+			zc_warning(pp->diag, loc, "#warning is a C23 feature");
+	}
+
+	/* Collects the rest of the line and joins its tokens as the message. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	collect_line(pp, &line);
+	zc_buf_init(&text);
+	append_tokens(&text, line.items, line.count);
+	zc_buf_putc(&text, '\0');
+
+	/* The first token's leading space only separates it from the directive's name. */
+	message = (const char *)text.data;
+	if (message[0] == ' ')
+		message++;
+
+	/* Reports the message and goes on: a warning does not stop the translation. */
+	zc_warning(pp->diag, loc, "#warning: %s", message);
+
+	zc_buf_free(&text);
+	zc_vec_free(&line);
+}
+
+/* Tells whether a name is one of the three operators of #if that count as defined macros (C23 6.10.2 paragraph 11). */
+static int
+is_has_operator_name(
+	const struct pp_state *pp,
+	const char *name)
+{
+	/* The names are interned, so equal names are the same pointer. */
+	if (name == pp->name_has_include)
+		return 1;
+	if (name == pp->name_has_embed)
+		return 1;
+	if (name == pp->name_has_c_attribute)
+		return 1;
+
+	/* No other name is. */
+	return 0;
+}
+
+/*
+ * Reads a header name from the tokens of a __has_include operand.
+ *
+ * The tokens are one header-name or string literal, or "<" ... ">" with
+ * nothing after the ">" (the forms of #include, C23 6.10.2 paragraph 6).
+ * Returns 0 with the malloc'd name and the kind of search (1 for <...>), or
+ * -1 for tokens of no such form, without a diagnostic.
+ */
+static int
+header_name_from_tokens(
+	const struct pp_token *items,
+	size_t count,
+	char **name,
+	int *angled)
+{
+	struct zc_buf text;
+	size_t index;
+	size_t close;
+	int is_open;
+	int is_close;
+
+	*name = NULL;
+	*angled = 0;
+
+	/* An empty list names nothing. */
+	if (count == 0)
+		return -1;
+
+	/* A header-name or a string literal without a prefix is the whole operand. */
+	if (items[0].kind == PP_TOKEN_HEADER_NAME || (items[0].kind == PP_TOKEN_STRING_LITERAL && items[0].spelling[0] == '"')) {
+		if (count != 1)
+			return -1;
+
+		if (items[0].spelling[0] == '<')
+			*angled = 1;
+		*name = zc_xstrndup(items[0].spelling + 1, items[0].length - 2);
+	} else {
+		/* Otherwise the operand is "<", the spellings of the tokens up to a ">", and nothing more. */
+		is_open = 0;
+		if (items[0].kind == PP_TOKEN_PUNCTUATOR)
+			is_open = is_spelling(&items[0], "<");
+		if (is_open == 0)
+			return -1;
+
+		close = 0;
+		for (index = 1; index < count && close == 0; index++) {
+			is_close = 0;
+			if (items[index].kind == PP_TOKEN_PUNCTUATOR)
+				is_close = is_spelling(&items[index], ">");
+			if (is_close != 0)
+				close = index;
+		}
+
+		if (close == 0 || close + 1 != count)
+			return -1;
+
+		zc_buf_init(&text);
+		for (index = 1; index < close; index++) {
+			if (index > 1 && (items[index].flags & PP_TOKEN_LEADING_SPACE) != 0)
+				zc_buf_putc(&text, ' ');
+			zc_buf_append(&text, items[index].spelling, items[index].length);
+		}
+
+		*name = zc_xstrndup((const char *)text.data, text.length);
+		zc_buf_free(&text);
+		*angled = 1;
+	}
+
+	/* An empty name cannot be a file. */
+	if ((*name)[0] == '\0') {
+		free(*name);
+		*name = NULL;
+		return -1;
+	}
+
+	/* Succeeded: the name and the kind of search are known. */
+	return 0;
 }
 
 /* Carries out #embed: reads the resource and pushes its expansion; 0, or -1 after a diagnostic. */
