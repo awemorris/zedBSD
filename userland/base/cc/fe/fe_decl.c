@@ -1745,7 +1745,7 @@ enum_type_specifier_follows(
 	if (is_colon == 0)
 		return 0;
 
-	/* The words that start a type but that parse_declspec reads in later phases count as well, so the error is about the type. */
+	/* The words that start a type but that parse_declspec does not read yet count as well, so the error is about the type. */
 	token = fe_peek(&ctx->lexer, 1);
 	if (token->kind == FE_T_KEYWORD) {
 		if (token->keyword == FE_KW_BITINT)
