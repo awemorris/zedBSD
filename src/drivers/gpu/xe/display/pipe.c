@@ -273,15 +273,32 @@
 #define XE_DDI_VOLTAGE_KHZ		594000U
 
 /*
- * The CD clock's control: its decimal frequency in bits 10:0, the clock
- * in kHz being 1000 plus 500 a unit.
+ * The CD clock's registers: its PLL's ratio, lock and enable, the
+ * reference the straps select, the divider in the control, and the
+ * squash's window and waveform.
  *
  * Values referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display_regs.h (CDCLK_CTL,
- * CDCLK_FREQ_DECIMAL_MASK) and intel_cdclk.c (skl_cdclk_decimal()).
+ * BXT_CDCLK_CD2X_DIV_SEL_MASK, CDCLK_SQUASH_CTL, CDCLK_SQUASH_ENABLE,
+ * CDCLK_SQUASH_WINDOW_SIZE_MASK, CDCLK_SQUASH_WAVEFORM_MASK,
+ * BXT_DE_PLL_ENABLE, BXT_DE_PLL_PLL_ENABLE, BXT_DE_PLL_LOCK,
+ * ICL_CDCLK_PLL_RATIO_MASK, SKL_DSSM, ICL_DSSM_CDCLK_PLL_REFCLK_MASK).
  */
 #define XE_CDCLK_CONTROL		0x46000U
-#define XE_CDCLK_DECIMAL_MASK		0x000007ffU
+#define XE_CDCLK_DIVIDER_MASK		0x00c00000U
+#define XE_CDCLK_DIVIDER_SHIFT		22U
+#define XE_CDCLK_SQUASH			0x46008U
+#define XE_CDCLK_SQUASH_ON		0x80000000U
+#define XE_CDCLK_SQUASH_WINDOW_MASK	0x0f000000U
+#define XE_CDCLK_SQUASH_WINDOW_SHIFT	24U
+#define XE_CDCLK_SQUASH_WAVE_MASK	0x0000ffffU
+#define XE_CDCLK_PLL			0x46070U
+#define XE_CDCLK_PLL_ON			0x80000000U
+#define XE_CDCLK_PLL_LOCKED		0x40000000U
+#define XE_CDCLK_PLL_RATIO_MASK		0x000000ffU
+#define XE_DE_STRAPS			0x51004U
+#define XE_DE_STRAPS_REFERENCE_MASK	0xe0000000U
+#define XE_DE_STRAPS_REFERENCE_SHIFT	29U
 
 /* How long a transcoder or a pipe's power may take, in microseconds. */
 #define XE_PIPE_WELL_US			20U
@@ -936,18 +953,85 @@ drv_xe_pipe_plane_off(
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_SURFACE), 0U);
 }
 
-/* Reports the present CD clock. */
+/*
+ * Reports the present CD clock: the registers' words, worked out.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cdclk.c (bxt_get_cdclk()).
+ */
 uint32_t
 drv_xe_pipe_cdclk_khz(
 	struct xe_de *de)
 {
-	uint32_t decimal;
+	uint32_t straps;
+	uint32_t pll;
+	uint32_t control;
+	uint32_t squash;
 
-	/* The decimal field: 1000 kHz plus 500 a unit. */
-	decimal = drv_xe_de_read(de, XE_CDCLK_CONTROL) & XE_CDCLK_DECIMAL_MASK;
+	/* The four registers. */
+	straps = drv_xe_de_read(de, XE_DE_STRAPS);
+	pll = drv_xe_de_read(de, XE_CDCLK_PLL);
+	control = drv_xe_de_read(de, XE_CDCLK_CONTROL);
+	squash = drv_xe_de_read(de, XE_CDCLK_SQUASH);
 
 	/* Succeeded: the clock. */
-	return 1000U + decimal * 500U;
+	return drv_xe_pipe_cdclk_from(straps, pll, control, squash);
+}
+
+/*
+ * Works out the CD clock in kHz: the PLL's frequency (the ratio times
+ * the reference) over the divider, thinned by the squash's waveform when
+ * on, or half the reference when the PLL is not locked.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cdclk.c (bxt_get_cdclk(),
+ * bxt_de_pll_readout(), icl_readout_refclk()).
+ */
+uint32_t
+drv_xe_pipe_cdclk_from(
+	uint32_t straps,
+	uint32_t pll,
+	uint32_t control,
+	uint32_t squash)
+{
+	static const uint32_t dividers[4] = { 2U, 3U, 4U, 8U };
+	uint32_t reference;
+	uint32_t vco;
+	uint32_t divider;
+	uint32_t size;
+	uint32_t wave;
+
+	/* The reference: 19.2 or 38.4 MHz, or else 24 MHz. */
+	switch ((straps & XE_DE_STRAPS_REFERENCE_MASK) >> XE_DE_STRAPS_REFERENCE_SHIFT) {
+	case 1U:
+		reference = 19200U;
+		break;
+	case 2U:
+		reference = 38400U;
+		break;
+	default:
+		reference = 24000U;
+		break;
+	}
+
+	/* The PLL off or not locked: the bypass, half the reference. */
+	if ((pll & (XE_CDCLK_PLL_ON | XE_CDCLK_PLL_LOCKED)) != (XE_CDCLK_PLL_ON | XE_CDCLK_PLL_LOCKED))
+		return reference / 2U;
+
+	/* The PLL's frequency and the divider. */
+	vco = (pll & XE_CDCLK_PLL_RATIO_MASK) * reference;
+	divider = dividers[(control & XE_CDCLK_DIVIDER_MASK) >> XE_CDCLK_DIVIDER_SHIFT];
+
+	/* No squash: the division, rounded. */
+	if ((squash & XE_CDCLK_SQUASH_ON) == 0U)
+		return (vco + divider / 2U) / divider;
+
+	/* The squash: the waveform's set bits of the window, rounded. */
+	size = ((squash & XE_CDCLK_SQUASH_WINDOW_MASK) >> XE_CDCLK_SQUASH_WINDOW_SHIFT) + 1U;
+	wave = (squash & XE_CDCLK_SQUASH_WAVE_MASK) >> (16U - size);
+
+	/* Succeeded: the clock. */
+	return ((uint32_t)__builtin_popcount(wave) * vco + size * divider / 2U) / (size * divider);
 }
 
 /*
