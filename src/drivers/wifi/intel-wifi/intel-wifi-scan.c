@@ -34,18 +34,26 @@
  *   repetition count at +2 is 1);
  * - the probe template from byte 596.
  *
+ * Version 18 has 68 channel entries instead of 67, so the schedule starts at
+ * byte 592 and the probe template at byte 604; the rest is the same.  The
+ * schedule is 12 bytes and the probe template 1344 bytes in both.
+ *
  * Values referenced: Linux v6.17
  * drivers/net/wireless/intel/iwlwifi/fw/api/scan.h (struct
  * iwl_scan_req_umac_v17, struct iwl_scan_general_params_v11, struct
  * iwl_scan_channel_params_v7, struct iwl_scan_channel_cfg_umac, struct
- * iwl_scan_periodic_parms_v1 and struct iwl_scan_probe_params_v4).
+ * iwl_scan_periodic_parms_v1 and struct iwl_scan_probe_params_v4); Linux
+ * v7.3 of the same file (struct iwl_scan_req_umac_v18 and struct
+ * iwl_scan_channel_params_v8).
  */
 #define IWIFI_SCAN_GENERAL_OFFSET 8U
 #define IWIFI_SCAN_CHANNEL_OFFSET 44U
 #define IWIFI_SCAN_CHANNEL_CONFIG_OFFSET 48U
 #define IWIFI_SCAN_CHANNEL_CONFIG_SIZE 8U
-#define IWIFI_SCAN_PERIODIC_OFFSET 584U
-#define IWIFI_SCAN_PROBE_OFFSET 596U
+#define IWIFI_SCAN_PERIODIC_SIZE 12U
+#define IWIFI_SCAN_PROBE_AREA 1344U
+#define IWIFI_SCAN_SLOTS_V17 67U
+#define IWIFI_SCAN_SLOTS_V18 68U
 /*
  * The flag values of the scan request and the outcome codes of its
  * completion.
@@ -124,6 +132,7 @@
 #define IWIFI_SCAN_LEGACY_PROBE_OFFSET 12U
 
 static int iwifi_scan_station_valid(const uint8_t address[6]);
+static void iwifi_scan_request_write(const struct intel_wifi_scan_profile *profile, uint8_t *output, size_t slots);
 static void iwifi_scan_profile_add(struct intel_wifi_scan_profile *profile, const struct intel_wifi_protocol_channel *candidate, const struct intel_wifi_runtime_mcc *mcc, size_t regulatory_index, int firmware_regulatory);
 static int iwifi_scan_profile_valid(const struct intel_wifi_scan_profile *profile);
 static void iwifi_scan_put_le32(uint8_t *bytes, uint32_t value);
@@ -307,7 +316,7 @@ drv_intel_wifi_scan_config_legacy_encode(
 
 /*
  * Checks that the selected firmware layouts are the scan layouts encoded
- * here: those of the API 89 image, or the older images' setup 1 with request
+ * here: setup 5 with request 17 or 18 of the unified images, or the older images' setup 1 with request
  * 7 or 8 over the image's channel slots.
  */
 int
@@ -335,7 +344,8 @@ drv_intel_wifi_scan_validate(
 		return INTEL_WIFI_SCAN_UNSUPPORTED;
 
 	/* Refuses another scan request layout. */
-	if (api->scan_request_layout != INTEL_WIFI_SCAN_REQUEST_VERSION)
+	if (api->scan_request_layout != INTEL_WIFI_SCAN_REQUEST_VERSION &&
+	    api->scan_request_layout != INTEL_WIFI_SCAN_REQUEST_V18_VERSION)
 		return INTEL_WIFI_SCAN_UNSUPPORTED;
 
 	/* Succeeded: the scan commands are the ones encoded here. */
@@ -343,17 +353,13 @@ drv_intel_wifi_scan_validate(
 }
 
 /*
- * Encodes the scan request of a profile.
+ * Encodes the scan request of a profile (layout 17).
  */
 int
 drv_intel_wifi_scan_request_encode(
 	const struct intel_wifi_scan_profile *profile,
 	uint8_t output[INTEL_WIFI_SCAN_REQUEST_SIZE])
 {
-	uint8_t *channel;
-	uint16_t flags;
-	uint32_t band_flag;
-	size_t index;
 	int valid;
 
 	/* Refuses an unusable profile. */
@@ -365,8 +371,86 @@ drv_intel_wifi_scan_request_encode(
 	if (output == NULL)
 		return INTEL_WIFI_SCAN_INVALID;
 
+	/* Writes the request with 67 channel slots. */
+	iwifi_scan_request_write(profile, output, IWIFI_SCAN_SLOTS_V17);
+
+	/* Succeeded: the request is ready to send. */
+	return INTEL_WIFI_SCAN_OK;
+}
+
+/*
+ * Encodes the scan request of the unified images in a given layout.
+ *
+ * Value referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * scan.h (struct iwl_scan_req_umac_v17 and struct iwl_scan_req_umac_v18:
+ * the channel array has 67 and 68 entries and the later sections follow it).
+ */
+int
+drv_intel_wifi_scan_request_encode_layout(
+	const struct intel_wifi_scan_profile *profile,
+	uint8_t layout,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	size_t slots, size;
+	int valid;
+
+	/* Refuses missing arguments. */
+	if (profile == NULL || payload == NULL || length == NULL)
+		return INTEL_WIFI_SCAN_INVALID;
+
+	/* Takes the channel slots and the size of the layout. */
+	if (layout == INTEL_WIFI_SCAN_REQUEST_VERSION) {
+		slots = IWIFI_SCAN_SLOTS_V17;
+		size = INTEL_WIFI_SCAN_REQUEST_SIZE;
+	} else if (layout == INTEL_WIFI_SCAN_REQUEST_V18_VERSION) {
+		slots = IWIFI_SCAN_SLOTS_V18;
+		size = INTEL_WIFI_SCAN_REQUEST_V18_SIZE;
+	} else {
+		return INTEL_WIFI_SCAN_UNSUPPORTED;
+	}
+
+	/*
+	 * Refuses an unusable profile; a usable one lists at most 51 channels,
+	 * fewer than the slots of either layout.
+	 */
+	valid = iwifi_scan_profile_valid(profile);
+	if (!valid)
+		return INTEL_WIFI_SCAN_INVALID;
+
+	/* Refuses a buffer smaller than the request. */
+	if (capacity < size)
+		return INTEL_WIFI_SCAN_OVERSIZED;
+
+	/* Succeeded: writes the request and publishes its length. */
+	iwifi_scan_request_write(profile, payload, slots);
+	*length = size;
+	return INTEL_WIFI_SCAN_OK;
+}
+
+/*
+ * Writes the scan request of a valid profile with the given number of channel
+ * slots; output holds the whole request.
+ */
+static void
+iwifi_scan_request_write(
+	const struct intel_wifi_scan_profile *profile,
+	uint8_t *output,
+	size_t slots)
+{
+	uint8_t *channel;
+	uint16_t flags;
+	uint32_t band_flag;
+	size_t index, periodic, size;
+
+	/* The schedule follows the channel entries, the probe the schedule. */
+	periodic = IWIFI_SCAN_CHANNEL_CONFIG_OFFSET +
+		   slots * IWIFI_SCAN_CHANNEL_CONFIG_SIZE;
+	size = periodic + IWIFI_SCAN_PERIODIC_SIZE + IWIFI_SCAN_PROBE_AREA;
+
 	/* Writes the scan id and the out-of-channel priority. */
-	kern_memset(output, 0, INTEL_WIFI_SCAN_REQUEST_SIZE);
+	kern_memset(output, 0, size);
 	iwifi_scan_put_le32(output, INTEL_WIFI_SCAN_UID);
 	iwifi_scan_put_le32(output + 4U, INTEL_WIFI_SCAN_PRECEDENCE);
 
@@ -420,34 +504,9 @@ drv_intel_wifi_scan_request_encode(
 	}
 
 	/* Runs the first schedule plan once and writes the probe template. */
-	output[IWIFI_SCAN_PERIODIC_OFFSET + 2U] = 1U;
-	iwifi_scan_probe_encode(profile, output + IWIFI_SCAN_PROBE_OFFSET, 3U);
-
-	/* Succeeded: the request is ready to send. */
-	return INTEL_WIFI_SCAN_OK;
-}
-
-/*
- * Encodes the scan request of the unified images in a given layout.
- *
- * Not implemented yet: refuses every layout.
- */
-int
-drv_intel_wifi_scan_request_encode_layout(
-	const struct intel_wifi_scan_profile *profile,
-	uint8_t layout,
-	uint8_t *payload,
-	size_t capacity,
-	size_t *length)
-{
-	(void)profile;
-	(void)layout;
-	(void)payload;
-	(void)capacity;
-	(void)length;
-
-	/* Not implemented yet. */
-	return INTEL_WIFI_SCAN_UNSUPPORTED;
+	output[periodic + 2U] = 1U;
+	iwifi_scan_probe_encode(
+		profile, output + periodic + IWIFI_SCAN_PERIODIC_SIZE, 3U);
 }
 
 /*

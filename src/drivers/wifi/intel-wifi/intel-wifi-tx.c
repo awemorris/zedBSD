@@ -15,6 +15,7 @@
  */
 
 #include "intel-wifi-tx.h"
+#include "intel-wifi-rate.h"
 #include <kern/kcrt.h>
 
 #include <stddef.h>
@@ -115,11 +116,13 @@
 #define IWIFI_TX_CCMP_HEADER_SIZE 8U
 #define IWIFI_TX_CCMP_EXTENDED_IV 0x20U
 /*
- * The transmit completion notification (version 7, 48 bytes for one frame).
+ * The transmit completion notification (versions 7 to 9 share one layout,
+ * 48 bytes for one frame).
  *
  * Byte 0 is the number of frames reported and must be 1; bytes 2 and 3 are the
- * RTS and frame retry counts; byte 28 is the sequence control and byte 30 the
- * byte count; byte 36 the queue; byte 40 the status word, whose low byte is
+ * RTS and frame retry counts; bytes 4 to 7 the rate the frame was sent at;
+ * byte 28 is the sequence control and byte 30 the byte count; byte 36 the
+ * queue; byte 40 the status word, whose low byte is
  * the outcome; byte 44 the scheduler sequence number, which must be below
  * 65536.  Outcome 1 means the frame was delivered and acknowledged, 2 that it
  * was sent without waiting for an acknowledgment (as for a group-addressed
@@ -128,9 +131,11 @@
  *
  * Values referenced: Linux v6.17
  * drivers/net/wireless/intel/iwlwifi/fw/api/tx.h (struct iwl_tx_resp and enum
- * iwl_tx_status).
+ * iwl_tx_status); Linux v7.3 of the same file (struct iwl_tx_resp, versions
+ * 6 to 9).
  */
 #define IWIFI_TX_RESPONSE_SIZE 48U
+#define IWIFI_TX_RESPONSE_RATE_OFFSET 4U
 #define IWIFI_TX_RESPONSE_STATUS_OFFSET 40U
 #define IWIFI_TX_RESPONSE_SSN_OFFSET 44U
 #define IWIFI_TX_OUTCOME_MASK 0x000000ffU
@@ -268,9 +273,16 @@ drv_intel_wifi_tx_validate(
 	if (api == NULL)
 		return INTEL_WIFI_TX_INVALID;
 
-	/* Refuses another transmit command or completion layout. */
-	if (api->tx_layout != INTEL_WIFI_TX_COMMAND_VERSION ||
-	    api->tx_response_layout != INTEL_WIFI_TX_NOTIFICATION_VERSION) {
+	/* Refuses another transmit command layout. */
+	if (api->tx_layout != INTEL_WIFI_TX_COMMAND_VERSION &&
+	    api->tx_layout != INTEL_WIFI_TX_COMMAND_V12_VERSION) {
+		return INTEL_WIFI_TX_UNSUPPORTED;
+	}
+
+	/* Refuses another completion layout. */
+	if (api->tx_response_layout != INTEL_WIFI_TX_NOTIFICATION_VERSION &&
+	    api->tx_response_layout != INTEL_WIFI_TX_NOTIFICATION_V8_VERSION &&
+	    api->tx_response_layout != INTEL_WIFI_TX_NOTIFICATION_V9_VERSION) {
 		return INTEL_WIFI_TX_UNSUPPORTED;
 	}
 
@@ -441,7 +453,9 @@ drv_intel_wifi_tx_completion_decode(
 	/* Refuses a message other than the transmit completion. */
 	if (message->group != INTEL_WIFI_TX_FAMILY ||
 	    message->opcode != INTEL_WIFI_TX_OPCODE ||
-	    message->version != INTEL_WIFI_TX_NOTIFICATION_VERSION) {
+	    (message->version != INTEL_WIFI_TX_NOTIFICATION_VERSION &&
+	     message->version != INTEL_WIFI_TX_NOTIFICATION_V8_VERSION &&
+	     message->version != INTEL_WIFI_TX_NOTIFICATION_V9_VERSION)) {
 		return INTEL_WIFI_TX_UNSUPPORTED;
 	}
 
@@ -496,6 +510,17 @@ drv_intel_wifi_tx_completion_decode(
 	decoded.byte_count = iwifi_tx_get_le16(message->payload + 30U);
 	decoded.index = expected_index;
 	decoded.rts_retries = message->payload[2U];
+
+	/*
+	 * Takes the rate the frame was sent at, converted to format 2 from
+	 * version 9 on, where it is in format 3.
+	 */
+	decoded.initial_rate = iwifi_tx_get_le32(message->payload +
+						 IWIFI_TX_RESPONSE_RATE_OFFSET);
+	if (message->version == INTEL_WIFI_TX_NOTIFICATION_V9_VERSION) {
+		decoded.initial_rate = drv_intel_wifi_rate_to_v2(
+			decoded.initial_rate, INTEL_WIFI_RATE_WORD_FORMAT_V3);
+	}
 	decoded.frame_retries = message->payload[3U];
 
 	/*
