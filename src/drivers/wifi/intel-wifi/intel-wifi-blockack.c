@@ -36,6 +36,8 @@
  */
 
 #include "intel-wifi-blockack.h"
+#include "intel-wifi-fwapi.h"
+#include "intel-wifi-rate.h"
 #include "intel-wifi-tx.h"
 #include <kern/kcrt.h>
 
@@ -387,7 +389,12 @@ drv_intel_wifi_blockack_session_answer_decode(
  *
  * Reports TRUNCATED when the payload is shorter than the entries it
  * announces and OVERSIZED when they exceed retire_capacity; nothing is
- * retired from a notice that fails.
+ * retired from a notice that fails.  When the message's version is
+ * INTEL_WIFI_BLOCKACK_NOTICE_V7_VERSION the rate word is converted from
+ * format 3 to format 2; any other version keeps the word as it is.
+ *
+ * Value referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * tx.h (struct iwl_compressed_ba_notif, tx_rate).
  */
 int
 drv_intel_wifi_blockack_notice_decode(
@@ -428,6 +435,16 @@ drv_intel_wifi_blockack_notice_decode(
 	decoded.rts_retries = message->payload[BLOCKACK_NOTICE_RTS_RETRIES_OFFSET];
 	decoded.air_time = blockack_get_le32(message->payload + BLOCKACK_NOTICE_AIR_TIME_OFFSET);
 	decoded.rate_word = blockack_get_le32(message->payload + BLOCKACK_NOTICE_RATE_OFFSET);
+
+	/*
+	 * Version 7 carries the rate in format 3; the callers read format 2,
+	 * so the word is converted and the converted word is kept.  Any other
+	 * version is read as it is.
+	 */
+	if (message->version == INTEL_WIFI_BLOCKACK_NOTICE_V7_VERSION) {
+		decoded.rate_word = drv_intel_wifi_rate_to_v2(decoded.rate_word,
+							      INTEL_WIFI_RATE_WORD_FORMAT_V3);
+	}
 	decoded.entry_count = blockack_get_le16(message->payload + BLOCKACK_NOTICE_ENTRY_COUNT_OFFSET);
 	decoded.peer_tid_count = blockack_get_le16(message->payload + BLOCKACK_NOTICE_PEER_COUNT_OFFSET);
 

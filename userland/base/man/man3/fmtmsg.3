@@ -54,13 +54,14 @@ The message has the form
 .PP
 .nf
 label: SEVERITY: text
-TO FIX: action  tag
+TO FIX: action tag
 .fi
 .PP
 where the parts that are
 .B NULL
 or have no name are left out together with their separators.
-The message is limited to 1023 bytes.
+There is no limit on the length of the message.
+The console always gets every part.
 .PP
 The environment variable
 .B MSGVERB
@@ -71,38 +72,31 @@ chooses which of the parts
 .I action
 and
 .I tag
-are shown: a part is shown if its keyword
-.RI ( label ,
+are written to the standard error stream: the value is a list of the keywords
+.IR label ,
 .IR severity ,
 .IR text ,
 .I action
-or
-.IR tag )
-occurs anywhere in the value of
-.BR MSGVERB .
-If the variable is not set, all parts are shown.
-The keywords are found by a substring search, not as separated words, and a
-value that contains none of them shows no part.
+and
+.IR tag ,
+separated by colons, in any order.
+If the variable is not set or empty, or has an empty or unknown keyword, all
+parts are shown.
 .SH RETURN VALUE
 .B fmtmsg
 returns
 .B MM_OK
 (0) on success.
-If the write to the standard error stream failed it returns
+If only the write to the standard error stream failed it returns
 .BR MM_NOMSG ,
-and if the write to the console failed it returns
-.BR MM_NOCON ;
-the two values are ORed if both failed.
-If the message does not fit in the buffer it returns
+and if only the write to the console failed it returns
+.BR MM_NOCON .
+If every requested output failed, or memory ran out, it returns
 .BR MM_NOTOK
 (\-1).
 .SH ERRORS
-.TP
-.B EOVERFLOW
-The message is longer than 1023 bytes.
-.PP
-If a write or the opening of the console fails, the error number of that
-operation is left in
+If a write or the opening of the console fails, the error number of the first
+failing operation is left in
 .BR errno .
 .SH STANDARDS
 POSIX.1-2008 (XSI).

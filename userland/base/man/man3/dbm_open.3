@@ -42,31 +42,59 @@ The records are kept in the file
 and the file
 .IR name .dir
 exists only as a marker.
-The database is writable if
+The two files are opened for reading when
 .I flags
 contains
+.BR O_RDONLY .
+They are opened for reading and writing when it contains
 .B O_WRONLY
 or
-.BR O_RDWR ;
-otherwise it is read only.
-If it is writable and
-.I flags
-contains
-.BR O_TRUNC ,
-the existing file is not opened and a new, empty database is created
-if
-.B O_CREAT
-is also given.
-If the file cannot be opened and
+.BR O_RDWR ,
+and the database is then writable;
+any other access mode makes
+.B dbm_open
+fail with
+.BR EINVAL .
+.PP
+If
 .I flags
 contains
 .BR O_CREAT ,
-an empty database is created.
+a missing file is created with the permissions
+.I mode
+(changed by the umask of the process).
+An existing file is opened as it is, and its permissions do not change.
+If
+.B O_EXCL
+is also given, neither file may exist: the call fails with
+.B EEXIST
+when the second file exists, and the first file, if this call made it, is removed again.
+If
+.I flags
+contains
+.B O_TRUNC
+and the database is writable, the records are removed and the file
+.IR name .pag
+becomes an empty database.
+It is emptied in place, so its mode and owner do not change.
+.B O_CLOEXEC
+is passed to every file that the database opens.
+.B O_SYNC
+and
+.B O_DSYNC
+are not passed to the files, because every store and delete is synchronized to disk anyway.
+Other flags are ignored.
+.PP
+Files that exist must be empty or start with the format identifier of this
+implementation; otherwise
+.B dbm_open
+fails with
+.B EINVAL
+before it changes anything, even with
+.BR O_TRUNC .
 The whole file is read into memory at open time.
 A file with more than 1048576 records, or with a key or value larger than
 16 MiB, is rejected.
-.I mode
-is ignored.
 .PP
 .B dbm_close
 writes nothing; every change is already written by
@@ -201,7 +229,7 @@ is not 0.
 .B EIO
 The file read by
 .B dbm_open
-is not a database of this implementation or is damaged.
+is damaged: its records are cut short or a size in it is too large.
 .TP
 .B EFBIG
 The file read by
@@ -216,11 +244,30 @@ Memory could not be allocated.
 and
 .B dbm_delete
 can also fail with the errors of
-.BR fopen (3),
-.BR fwrite (3),
-.BR fclose (3)
+.BR open (2),
+.BR read (2),
+.BR write (2),
+.BR fchmod (2),
+.BR fsync (2),
+.BR close (2)
 and
 .BR rename (2).
+.B dbm_open
+also fails with
+.B EINVAL
+when the access mode is not
+.BR O_RDONLY ,
+.B O_WRONLY
+or
+.BR O_RDWR ,
+or when a file that exists is not a database of this implementation,
+and with
+.B EEXIST
+when
+.B O_CREAT
+and
+.B O_EXCL
+are given and a file exists.
 .B dbm_delete
 does not set
 .I errno
@@ -233,13 +280,22 @@ POSIX.1-2008 (XSI).
 The file format is specific to zedBSD and is not compatible with other
 implementations of these functions.
 .PP
-.B dbm_open
-fails without a useful
-.I errno
-when
+Processes are not kept apart: two processes that write the same database can
+lose each other's changes, as POSIX allows for these functions.
+.PP
+Each store writes a temporary file
+.IR name .pag.new
+in the directory of the database and renames it over
+.IR name .pag,
+with the permissions of the old file.
+The owner of
+.IR name .pag
+therefore becomes the user who stored last; only
 .B O_TRUNC
-is given together with a writable mode but without
-.BR O_CREAT .
+keeps the owner.
+A user who may write
+.IR name .pag
+but not its directory can open the database for writing, and then fail to store.
 .PP
 Deleting a record while a walk with
 .B dbm_nextkey
@@ -250,5 +306,5 @@ A failure to read the file in
 is reported through the return value only; it is not recorded in the error condition tested by
 .BR dbm_error .
 .SH SEE ALSO
-.BR fopen (3),
+.BR open (2),
 .BR rename (2)

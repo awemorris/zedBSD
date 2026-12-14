@@ -23,10 +23,20 @@ matches any amount of white space, including none, in the input.
 Any other character other than a percent sign must match the input.
 A percent sign starts a conversion specification, as follows.
 An
+.B 0
+or
+.B +
+flag, a decimal field width and an
 .B E
 or
 .B O
-modifier after the percent sign is skipped.
+modifier may follow the percent sign; the flags and the modifier are skipped.
+The width is the largest number of bytes the conversion reads, and a sign is
+counted in it.
+Without a width, a number reads the number of characters given below.
+Names and
+.B %p
+match in either case; other characters of the format match exactly.
 .TP
 .B %%
 A percent sign.
@@ -35,15 +45,26 @@ A percent sign.
 White space.
 .TP
 .B %Y
-The year, 0 to 9999, as up to four digits.
+The year, with an optional sign; four characters including the sign without a
+width.
 .TP
 .B %C
-The century, 0 to 99.
+The century, 0 to 99, with an optional sign.
 .TP
 .B %y
-The year without the century, 0 to 99.
+The year without the century, 0 to 99, with an optional sign that has no
+effect.
 With no century given, 69 to 99 mean 1969 to 1999 and 0 to 68 mean 2000 to
 2068.
+With a century,
+.B %C%y
+is the century times 100 plus the year (minus the year for a negative
+century).
+The last of
+.B %Y
+and
+.BR %y / %C
+read decides the year.
 .TP
 .B %m
 The month, 1 to 12.
@@ -82,13 +103,34 @@ A weekday name, full or abbreviated, in English.
 .BR AM " or " PM ,
 in upper or lower case.
 .TP
+.B %s
+The seconds since the Epoch, broken down in local time; every member of
+.I tm
+may change.
+.TP
+.B %Z
+The name of the local time zone, daylight saving name first.
+.B tm_isdst
+becomes 1 for the daylight saving name and 0 for the standard one.
+Any other run of letters is skipped and leaves
+.B tm_isdst
+alone.
+.TP
+.B %z
+An offset from UTC, a sign and four digits
+.RI ( hhmm ),
+stored in
+.B tm_gmtoff
+in seconds.
+.TP
 .B %D
 The same as
 .BR %m/%d/%y .
 .TP
 .B %F
 The same as
-.BR %Y\-%m\-%d .
+.BR %Y\-%m\-%d ;
+the year may have any number of digits, and a width counts the whole date.
 .TP
 .B %R
 The same as
@@ -114,22 +156,18 @@ The conversions
 .BR %U ,
 .BR %W ,
 .BR %V ,
-.BR %G ,
-.B %g
+.B %G
 and
-.B %z
-(a sign and four digits) and
-.B %Z
-(a run of letters) are read from the input, but their values are not stored.
-If
+.B %g
+are read from the input, but their values are not stored.
+The year and the hour are settled once, at the end of the outermost format: if
 .B %y
 or
 .B %C
-was given, the year is stored at the end; if
+was the last year read, the year is computed from them; if
 .B %I
 was given, the hour is computed from it and from
-.B %p
-at the end.
+.BR %p .
 .SH RETURN VALUE
 A pointer to the first character of
 .I buf

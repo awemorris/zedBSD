@@ -91,6 +91,9 @@
 #include "../session.h"
 #include <kern/kcrt.h>
 
+#include <drivers/gpu/display/edid.h>
+#include <drivers/gpu/display/modes.h>
+#include <drivers/gpu/display/timing.h>
 #include <drivers/gpu/gpu-display.h>
 #include <kern/clock.h>
 #include <kern/klog.h>
@@ -256,6 +259,13 @@ static void xe_native_fail(struct xe_native *native, const char *why);
 static void xe_native_way(struct xe_native *native, unsigned way, const char *why);
 static uint64_t xe_native_count(struct xe_native *native);
 static const char *xe_native_reason(int reason);
+static uint64_t xe_native_usec_lines(const struct xe_wm_pipe *pipe, uint64_t microseconds);
+static int xe_native_timing_matches(const struct gpu_display_timing *timing, uint64_t h_active, uint64_t h_sync_start, uint64_t h_sync_end, uint64_t h_total, uint64_t v_active, uint64_t v_sync_start, uint64_t v_sync_end, uint64_t v_total);
+static uint64_t xe_native_vertical_total(const struct gpu_display_timing *timing);
+static uint32_t xe_native_blank_lines(uint64_t v_total, uint64_t v_active, uint32_t context_latency);
+static int xe_native_refresh_in_range(const struct gpu_edid *edid, uint32_t refresh_millihz);
+static int xe_native_refresh_window(const struct xe_native_firmware *firmware, uint32_t vertical, uint32_t pixel_khz, struct xe_native_evade *evade);
+static int xe_native_same_timing(const struct gpu_display_timing *first, const struct gpu_display_timing *second);
 
 /*
  * Takes the firmware's display over when the display version is driven
@@ -1329,27 +1339,314 @@ drv_xe_native_evade_clear(
 /*
  * Decides the refreshes the panel can run at.
  *
- * XXX: not decided yet; the list is empty.
+ * The firmware's timing is found in the panel's EDID, and the other
+ * timings of the same pixel clock, line and visible height, which differ
+ * only in the vertical total, are offered when the sink can take a change
+ * of the vertical total alone (inside its range, with variable refresh
+ * off) and the vertical blank of each holds the watermarks.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display.c
+ * (intel_set_transcoder_timings_lrr()) and intel_vrr.c
+ * (intel_vrr_compute_config(): a refresh change of the vertical total
+ * alone within the panel's range), and drivers/gpu/drm/drm_edid.c
+ * (get_monitor_range(), drm_get_monitor_range(): the range is taken only
+ * when it is "range limits only" in a continuous-frequency EDID 1.4).
  */
 int
 drv_xe_native_refresh_list(
 	const struct xe_native_refresh_input *input,
 	struct xe_native_refreshes *list)
 {
-	UNUSED_PARAMETER(input);
+	const struct xe_native_firmware *firmware;
+	const struct gpu_edid *edid;
+	const struct gpu_display_timing *found;
+	const struct gpu_display_timing *other;
+	struct gpu_display_timing sources[XE_NATIVE_REFRESHES];
+	struct xe_native_refresh entries[XE_NATIVE_REFRESHES];
+	unsigned order[XE_NATIVE_REFRESHES];
+	struct xe_wm_pipe wm;
+	uint64_t h_active;
+	uint64_t h_total;
+	uint64_t h_sync_start;
+	uint64_t h_sync_end;
+	uint64_t v_active;
+	uint64_t v_total;
+	uint64_t v_sync_start;
+	uint64_t v_sync_end;
+	uint64_t other_total;
+	uint64_t other_sync_end;
+	uint32_t found_total;
+	uint32_t context_latency;
+	uint32_t timing_count;
+	unsigned count;
+	unsigned index;
+	unsigned slot;
+	unsigned first;
+	unsigned move;
+	unsigned candidates;
+	unsigned listed;
+	int fits;
+	int found_at;
+	int window;
+	int same;
+	int error;
+	int why;
 
-	/* An empty list. */
+	/* Starts with an empty list. */
 	kern_memset(list, 0, sizeof(*list));
+	kern_memset(entries, 0, sizeof(entries));
+	kern_memset(sources, 0, sizeof(sources));
+	firmware = input->firmware;
+	edid = input->edid;
 
-	/* Not implemented: no reason of the list's. */
-	list->why = ENOSYS;
-	return ENOSYS;
+	/*
+	 * Reads the firmware's timing: each field of the registers is the
+	 * value less one, the sync's start and end counted from the first
+	 * active pixel or line.
+	 */
+	h_active = (uint64_t)(firmware->horizontal & 0xffffU) + 1U;
+	h_total = (uint64_t)(firmware->horizontal >> 16) + 1U;
+	h_sync_start = (uint64_t)(firmware->hsync & 0xffffU) + 1U;
+	h_sync_end = (uint64_t)(firmware->hsync >> 16) + 1U;
+	v_active = (uint64_t)(firmware->vertical & 0xffffU) + 1U;
+	v_total = (uint64_t)(firmware->vertical >> 16) + 1U;
+	v_sync_start = (uint64_t)(firmware->vsync & 0xffffU) + 1U;
+	v_sync_end = (uint64_t)(firmware->vsync >> 16) + 1U;
+	context_latency = firmware->context_latency & XE_DE_CONTEXT_LATENCY_MASK;
+
+	/* A panel with no EDID, or an EDID with no timing, offers its measured refresh alone. */
+	if (edid == NULL || edid->timing_count == 0U) {
+		list->why = XE_REFRESH_NO_EDID;
+		return XE_REFRESH_NO_EDID;
+	}
+
+	/* Finds the EDID's timing the firmware runs: the first with a refresh that matches every edge of the frame. */
+	timing_count = edid->timing_count;
+	if (timing_count > GPU_EDID_TIMINGS_MAX)
+		timing_count = GPU_EDID_TIMINGS_MAX;
+	found = NULL;
+	found_at = -1;
+	for (index = 0U; index < timing_count; index++) {
+		other = &edid->timings[index];
+		if (other->refresh_mhz == 0U)
+			continue;
+		if (!xe_native_timing_matches(other, h_active, h_sync_start, h_sync_end, h_total, v_active, v_sync_start, v_sync_end, v_total))
+			continue;
+		found = other;
+		found_at = (int)index;
+		break;
+	}
+
+	/* A timing the EDID does not name cannot be changed from. */
+	if (found == NULL) {
+		list->why = XE_REFRESH_NO_MATCH;
+		return XE_REFRESH_NO_MATCH;
+	}
+
+	/*
+	 * The firmware's entry: the EDID timing's refresh, and the
+	 * registers' words as they are, so that putting it back writes
+	 * exactly what the firmware left.
+	 */
+	found_total = (uint32_t)xe_native_vertical_total(found);
+	entries[0].refresh_millihz = found->refresh_mhz;
+	entries[0].vertical = firmware->vertical;
+	entries[0].vblank = firmware->vblank;
+	entries[0].vsync = firmware->vsync;
+	entries[0].vblank_lines = xe_native_blank_lines(v_total, v_active, context_latency);
+	sources[0] = *found;
+	count = 1U;
+
+	/* The window the firmware's entry is changed from; without one, nothing is. */
+	error = xe_native_refresh_window(firmware, firmware->vertical, found->pixel_khz, &entries[0].timing_evade);
+	window = 1;
+	if (error != 0) {
+		kern_memset(&entries[0].timing_evade, 0, sizeof(entries[0].timing_evade));
+		window = 0;
+	}
+
+	/* Tells why no other refresh is offered, when the sink cannot take a change of the vertical total alone. */
+	why = XE_REFRESH_OFFERED;
+	if ((firmware->vrr_control & XE_DE_VRR_ENABLE) != 0U) {
+		/* Variable refresh is on: the vertical total is not the panel's to change. */
+		why = XE_REFRESH_VRR;
+	} else if (!input->msa_ignored) {
+		/* The sink reads the timing from the stream, so the stream's must not change. */
+		why = XE_REFRESH_MSA;
+	} else if (!edid->has_range || !edid->range_limits_only || !edid->continuous) {
+		/* The sink does not take any timing inside a range. */
+		why = XE_REFRESH_NO_RANGE;
+	} else if (!xe_native_refresh_in_range(edid, found->refresh_mhz)) {
+		/* The firmware's own refresh is outside the range the sink promises. */
+		why = XE_REFRESH_NO_RANGE;
+	}
+
+	/* Keeps the firmware's entry alone for any of those reasons. */
+	if (why != XE_REFRESH_OFFERED) {
+		list->count = count;
+		list->firmware = 0U;
+		list->why = why;
+		list->modes[0] = entries[0];
+		return why;
+	}
+
+	/* The watermark inputs at the pixel rate and line the firmware runs. */
+	wm = input->wm;
+	wm.pixel_rate_khz = found->pixel_khz;
+	wm.htotal = (uint32_t)h_total;
+
+	/*
+	 * Looks at each other timing of the EDID that differs from the
+	 * firmware's in the vertical total alone: the same pixel clock, line
+	 * and visible height and polarities, inside the range, not a rate
+	 * listed already.
+	 */
+	candidates = 0U;
+	listed = 1U;
+	for (index = 0U; index < timing_count; index++) {
+		/* The list is full. */
+		if (count >= XE_NATIVE_REFRESHES)
+			break;
+		other = &edid->timings[index];
+
+		/* The firmware's own timing. */
+		if ((int)index == found_at)
+			continue;
+
+		/* The same pixel clock, and the same line. */
+		if (other->pixel_khz != found->pixel_khz)
+			continue;
+		if (other->h_active != found->h_active || other->h_front != found->h_front)
+			continue;
+		if (other->h_sync != found->h_sync || other->h_back != found->h_back)
+			continue;
+
+		/* The same visible height and polarities. */
+		if (other->v_active != found->v_active || other->flags != found->flags)
+			continue;
+
+		/* A different vertical total the vertical total register holds. */
+		other_total = xe_native_vertical_total(other);
+		if (other_total == found_total || other_total > 65536U)
+			continue;
+
+		/* A refresh a panel is not listed at below, or one the sink does not promise. */
+		if (other->refresh_mhz < GPU_MODES_RATE_MIN_MHZ)
+			continue;
+		if (!xe_native_refresh_in_range(edid, other->refresh_mhz))
+			continue;
+
+		/* A rate that is one listed already. */
+		same = 0;
+		for (slot = 0U; slot < count; slot++) {
+			if (gpu_display_timing_same_rate(entries[slot].refresh_millihz, other->refresh_mhz))
+				same = 1;
+		}
+		if (same)
+			continue;
+
+		/* A timing with no active line cannot be written. */
+		other_sync_end = (uint64_t)other->v_active + other->v_front + other->v_sync;
+		if (other_sync_end == 0U || other->v_active == 0U)
+			continue;
+
+		/* A candidate: the entry's words. */
+		candidates++;
+		entries[count].refresh_millihz = other->refresh_mhz;
+		entries[count].vertical = (uint32_t)((other_total - 1U) << 16) | (firmware->vertical & 0xffffU);
+		entries[count].vblank = (uint32_t)((other_total - 1U) << 16) | (firmware->vblank & 0xffffU);
+		entries[count].vsync = (uint32_t)((other_sync_end - 1U) << 16) | (uint32_t)(other->v_active + other->v_front - 1U);
+		entries[count].vblank_lines = xe_native_blank_lines(other_total, other->v_active, context_latency);
+
+		/* No blank line, or no window to change in, drops it. */
+		if (entries[count].vblank_lines == 0U)
+			continue;
+		if (!window)
+			continue;
+		error = xe_native_refresh_window(firmware, entries[count].vertical, found->pixel_khz, &entries[count].timing_evade);
+		if (error != 0)
+			continue;
+
+		/* A blank that cannot hold the watermarks' latencies drops it. */
+		fits = drv_xe_native_vblank_fits(&wm, input->plane_width, entries[count].vblank_lines, input->highest_level, input->sagv_enabled, input->scalers_on);
+		if (fits == 0)
+			continue;
+
+		/* Lists it. */
+		sources[count] = *other;
+		count++;
+		listed++;
+	}
+
+	/* Tells whether anything was offered, and if not why. */
+	if (listed > 1U) {
+		why = XE_REFRESH_OFFERED;
+	} else if (candidates != 0U) {
+		why = XE_REFRESH_VBLANK;
+	} else {
+		why = XE_REFRESH_ONE;
+	}
+
+	/* Puts the EDID's preferred timing first when it is listed at a usable refresh, else the firmware's. */
+	first = 0U;
+	if (edid->has_preferred) {
+		for (index = 0U; index < count; index++) {
+			if (entries[index].refresh_millihz < GPU_MODES_DEFAULT_MIN_MHZ)
+				continue;
+			if (!xe_native_same_timing(&sources[index], &edid->preferred))
+				continue;
+			first = index;
+			break;
+		}
+	}
+
+	/* The rest follow the first in the order they were found. */
+	order[0] = first;
+	slot = 1U;
+	for (index = 0U; index < count; index++) {
+		if (index == first)
+			continue;
+		order[slot] = index;
+		slot++;
+	}
+
+	/* Puts the rest by refresh, highest first, equal ones keeping their order. */
+	for (index = 2U; index < count; index++) {
+		move = order[index];
+		slot = index;
+		while (slot > 1U && entries[order[slot - 1U]].refresh_millihz < entries[move].refresh_millihz) {
+			order[slot] = order[slot - 1U];
+			slot--;
+		}
+		order[slot] = move;
+	}
+
+	/* Publishes the entries in that order, and where the firmware's went. */
+	for (index = 0U; index < count; index++) {
+		list->modes[index] = entries[order[index]];
+		if (order[index] == 0U)
+			list->firmware = index;
+	}
+	list->count = count;
+	list->why = why;
+
+	/* Reports why no other refresh was offered, or that some were. */
+	return why;
 }
 
 /*
  * Reports whether a vertical blank holds the watermarks' latencies.
  *
- * XXX: not worked out yet; no blank holds them.
+ * Every enabled level, and the SAGV block time when it is on, needs the
+ * frame start's line, the lines its latency takes, the scaler's prefill
+ * when one stays on, and the lines level 0 of the plane and the cursor
+ * need, inside the blank.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c (skl_is_vblank_too_short(),
+ * skl_max_wm_level_for_vblank(), skl_wm_check_vblank()) and intel_crtc.c
+ * (intel_usecs_to_scanlines()).
  */
 int
 drv_xe_native_vblank_fits(
@@ -1360,33 +1657,265 @@ drv_xe_native_vblank_fits(
 	int sagv_enabled,
 	int scalers_on)
 {
-	UNUSED_PARAMETER(pipe);
-	UNUSED_PARAMETER(width);
-	UNUSED_PARAMETER(vblank_lines);
-	UNUSED_PARAMETER(highest_level);
-	UNUSED_PARAMETER(sagv_enabled);
-	UNUSED_PARAMETER(scalers_on);
+	struct xe_wm_level plane;
+	struct xe_wm_level cursor;
+	uint64_t wm0;
+	uint64_t prefill;
+	uint64_t line_time_us;
+	uint64_t need;
+	unsigned top;
+	unsigned level;
 
-	/* Does not fit. */
-	return 0;
+	/* A pipe with no pixel rate or no line has no lines to count. */
+	if (pipe->pixel_rate_khz == 0U || pipe->htotal == 0U)
+		return 0;
+
+	/* The levels the pipe has. */
+	top = highest_level;
+	if (top > XE_WM_LEVELS - 1U)
+		top = XE_WM_LEVELS - 1U;
+
+	/* The lines level 0 of the plane and of the cursor need, the larger. */
+	drv_xe_wm_level(pipe, width, pipe->latency_us[0], &plane);
+	drv_xe_wm_level(pipe, XE_CURSOR_SIDE, pipe->latency_us[0], &cursor);
+	wm0 = plane.lines;
+	if (cursor.lines > wm0)
+		wm0 = cursor.lines;
+
+	/* A scaler that stays on fetches four line times ahead. */
+	prefill = 0U;
+	if (scalers_on) {
+		line_time_us = ((uint64_t)1000U * pipe->htotal + pipe->pixel_rate_khz - 1U) / pipe->pixel_rate_khz;
+		prefill = xe_native_usec_lines(pipe, 4U * line_time_us);
+	}
+
+	/* Each enabled level's latency, level 0's counted as none. */
+	for (level = 0U; level <= top; level++) {
+		if (pipe->latency_us[level] == 0U)
+			continue;
+		need = 1U + prefill + wm0;
+		if (level != 0U)
+			need += xe_native_usec_lines(pipe, pipe->latency_us[level]);
+
+		/* A blank shorter than the level needs is too short. */
+		if (need > vblank_lines)
+			return 0;
+	}
+
+	/* The SAGV block time, when SAGV is on and the panel has one. */
+	if (sagv_enabled && pipe->sagv_block_us != 0U) {
+		need = 1U + xe_native_usec_lines(pipe, pipe->sagv_block_us) + prefill + wm0;
+
+		/* A blank shorter than the memory wake-up needs is too short. */
+		if (need > vblank_lines)
+			return 0;
+	}
+
+	/* Succeeded: the blank holds every latency. */
+	return 1;
 }
 
 /*
  * Reports whether a refresh change may start on the scanline the register
  * holds.
  *
- * XXX: not decided yet; no line is clear.
+ * The line being scanned is the register's plus one (modulo the total);
+ * a line before the window is in the active lines, so the writes take
+ * effect at that frame's end.
  */
 int
 drv_xe_native_timing_clear(
 	const struct xe_native_evade *evade,
 	uint32_t scanline)
 {
-	UNUSED_PARAMETER(evade);
-	UNUSED_PARAMETER(scanline);
+	uint32_t line;
 
-	/* Not clear. */
+	/* No frame, no line. */
+	if (evade->vtotal == 0U)
+		return 0;
+
+	/* The line being scanned. */
+	line = ((scanline & XE_DE_SCANLINE_MASK) + 1U) % evade->vtotal;
+
+	/* A line before the window is clear. */
+	if (line < evade->min)
+		return 1;
+
+	/* Inside the window or past it: not clear. */
 	return 0;
+}
+
+/* Reports the lines a time takes at the pipe's pixel rate and line, rounded up. */
+static uint64_t
+xe_native_usec_lines(
+	const struct xe_wm_pipe *pipe,
+	uint64_t microseconds)
+{
+	uint64_t line_kilo;
+
+	/* A line takes htotal pixels; the time's pixels are its microseconds times the rate in kilohertz over 1000. */
+	line_kilo = (uint64_t)1000U * pipe->htotal;
+
+	/* Succeeded: the lines, rounded up. */
+	return (microseconds * pipe->pixel_rate_khz + line_kilo - 1U) / line_kilo;
+}
+
+/* Reports whether a timing's active edges, sync edges and totals are the given ones, each as a count of pixels or lines. */
+static int
+xe_native_timing_matches(
+	const struct gpu_display_timing *timing,
+	uint64_t h_active,
+	uint64_t h_sync_start,
+	uint64_t h_sync_end,
+	uint64_t h_total,
+	uint64_t v_active,
+	uint64_t v_sync_start,
+	uint64_t v_sync_end,
+	uint64_t v_total)
+{
+	uint64_t line;
+	uint64_t frame;
+
+	/* The line: the active pixels, the sync's start and end, and the total. */
+	if (timing->h_active != h_active)
+		return 0;
+	line = (uint64_t)timing->h_active + timing->h_front;
+	if (line != h_sync_start)
+		return 0;
+	line += timing->h_sync;
+	if (line != h_sync_end)
+		return 0;
+	line += timing->h_back;
+	if (line != h_total)
+		return 0;
+
+	/* The frame: the active lines, the sync's start and end, and the total. */
+	if (timing->v_active != v_active)
+		return 0;
+	frame = (uint64_t)timing->v_active + timing->v_front;
+	if (frame != v_sync_start)
+		return 0;
+	frame += timing->v_sync;
+	if (frame != v_sync_end)
+		return 0;
+	frame += timing->v_back;
+	if (frame != v_total)
+		return 0;
+
+	/* Succeeded: the same frame. */
+	return 1;
+}
+
+/* Reports a timing's lines in a frame. */
+static uint64_t
+xe_native_vertical_total(
+	const struct gpu_display_timing *timing)
+{
+	/* Succeeded: the active, front, sync and back lines. */
+	return (uint64_t)timing->v_active + timing->v_front + timing->v_sync + timing->v_back;
+}
+
+/*
+ * Reports the lines of a frame after the delayed vertical blank starts, 0
+ * when the active lines and the context latency reach the total.
+ */
+static uint32_t
+xe_native_blank_lines(
+	uint64_t v_total,
+	uint64_t v_active,
+	uint32_t context_latency)
+{
+	/* The blank starts at or past the frame's end. */
+	if (v_active + context_latency >= v_total)
+		return 0U;
+
+	/* Succeeded: the blank's lines. */
+	return (uint32_t)(v_total - v_active - context_latency);
+}
+
+/*
+ * Reports whether a refresh is inside the EDID's vertical range, with 50
+ * millihertz of room: a timing's refresh is rounded, and a sink names the
+ * range in whole hertz.
+ */
+static int
+xe_native_refresh_in_range(
+	const struct gpu_edid *edid,
+	uint32_t refresh_millihz)
+{
+	uint64_t low;
+	uint64_t high;
+
+	/* The range in millihertz. */
+	low = (uint64_t)edid->v_min_hz * 1000U;
+	high = (uint64_t)edid->v_max_hz * 1000U;
+
+	/* Below the range's lowest. */
+	if (low > (uint64_t)refresh_millihz + GPU_DISPLAY_TIMING_SAME_MHZ)
+		return 0;
+
+	/* Above the range's highest. */
+	if ((uint64_t)refresh_millihz > high + GPU_DISPLAY_TIMING_SAME_MHZ)
+		return 0;
+
+	/* Succeeded: inside the range. */
+	return 1;
+}
+
+/*
+ * Works out the lines a change to a vertical word is not started on: the
+ * window of the firmware's registers with that word and no context
+ * latency, at the firmware's pixel clock.  Returns 0, or EINVAL when none
+ * can be made.
+ */
+static int
+xe_native_refresh_window(
+	const struct xe_native_firmware *firmware,
+	uint32_t vertical,
+	uint32_t pixel_khz,
+	struct xe_native_evade *evade)
+{
+	struct xe_native_firmware copy;
+	int error;
+
+	/* The firmware's registers with the entry's vertical word and no context latency. */
+	copy = *firmware;
+	copy.vertical = vertical;
+	copy.context_latency = 0U;
+
+	/* Places the window. */
+	error = drv_xe_native_evade_plan(&copy, pixel_khz, evade);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window is placed. */
+	return 0;
+}
+
+/* Reports whether two timings have the same clock and every horizontal and vertical field. */
+static int
+xe_native_same_timing(
+	const struct gpu_display_timing *first,
+	const struct gpu_display_timing *second)
+{
+	/* The clock. */
+	if (first->pixel_khz != second->pixel_khz)
+		return 0;
+
+	/* The line. */
+	if (first->h_active != second->h_active || first->h_front != second->h_front)
+		return 0;
+	if (first->h_sync != second->h_sync || first->h_back != second->h_back)
+		return 0;
+
+	/* The frame. */
+	if (first->v_active != second->v_active || first->v_front != second->v_front)
+		return 0;
+	if (first->v_sync != second->v_sync || first->v_back != second->v_back)
+		return 0;
+
+	/* Succeeded: the same timing. */
+	return 1;
 }
 
 /*
@@ -1717,10 +2246,10 @@ xe_native_read(
 	firmware->horizontal = drv_xe_de_read(de, XE_DE_HORIZONTAL_TOTAL + at);
 	firmware->vertical = drv_xe_de_read(de, XE_DE_VERTICAL_TOTAL + at);
 
-	/* XXX: the transcoder's syncs and variable refresh control are not read yet. */
-	firmware->hsync = 0U;
-	firmware->vsync = 0U;
-	firmware->vrr_control = 0U;
+	/* The transcoder's syncs and its variable refresh control. */
+	firmware->hsync = drv_xe_de_read(de, XE_DE_HORIZONTAL_SYNC + at);
+	firmware->vsync = drv_xe_de_read(de, XE_DE_VERTICAL_SYNC + at);
+	firmware->vrr_control = drv_xe_de_read(de, XE_DE_VRR_CONTROL + at);
 
 	/* The panel's self refresh and replay controls. */
 	firmware->psr1 =drv_xe_de_read(de, XE_DE_PSR1_CONTROL + at);

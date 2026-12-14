@@ -129,10 +129,15 @@ from a query.
   frequency and report it. A mode the output cannot show fails with the driver's
   error. A driver that reports success but leaves a zero field is an `EIO`.
 
-A listed mode passes every limit the driver knows: the sink's EDID ranges, the
+A listed mode passes every limit the driver knows: the sink's EDID ranges (a
+timing the sink spells out itself, a detailed timing of the base block, of a
+CTA-861 extension or of a DisplayID section, is not held to them), the
 link (for example a DVI sink takes a single link of at most 165 MHz; an HDMI sink
 up to 340 MHz without scrambling), the controller's pixel clock and size, and the
 driver's own checks. Interlaced timings and rates below 23 Hz are not listed.
+The detailed timings of the EDID's DisplayID sections (Type I and Type VII) are
+read after the others; the preferred one is the sink's preferred mode when the
+base block names none, or names a smaller one.
 
 `GPU_DISPLAY_EDID` returns the EDID the sink sent, as kept for the output's
 generation; it does not read the sink again. `length` is the bytes copied (whole

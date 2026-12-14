@@ -254,7 +254,9 @@ fe_extension(
  * the last enumerator), 6.7.2.1p4 (a bit-field of a type the implementation
  * allows); [C17] 6.7.10 (_Static_assert, from C11), 6.7.2.1 (anonymous
  * structures and unions); [C99] 6.9 paragraph 1 (a translation unit has at
- * least one external declaration, in every standard).
+ * least one external declaration, in every standard); [C23] 6.4.4.2 (binary
+ * constants), 6.7.3.6 (typeof), 6.7.12 (a static assertion may have no
+ * message).
  */
 static int
 extension_is_standard(
@@ -279,6 +281,14 @@ extension_is_standard(
 	/* _Static_assert and anonymous members came with C11. */
 	if (standard >= FE_STD_C11) {
 		if (extension == FE_EXT_STATIC_ASSERT || extension == FE_EXT_ANON_MEMBER)
+			return 1;
+	}
+
+	/* C23 has binary constants, typeof and the static assertion without a message. */
+	if (standard >= FE_STD_C23) {
+		if (extension == FE_EXT_BINARY_CONSTANT ||
+		    extension == FE_EXT_TYPEOF ||
+		    extension == FE_EXT_STATIC_ASSERT_MESSAGE)
 			return 1;
 	}
 

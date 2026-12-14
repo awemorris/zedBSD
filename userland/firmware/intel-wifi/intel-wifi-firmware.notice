@@ -1,12 +1,42 @@
 Firmware: Intel Wi-Fi firmware: AX211 (iwlwifi 89.735b75a4.0) and its PNVM,
-          8265 (36.c8e8e144.0), 9260 and 9560 (46.7e3e4b69.0)
+          8265 (36.c8e8e144.0), 9260 and 9560 (46.7e3e4b69.0),
+          Ma MAC with the Garfield RF module (API 89.735b75a4) and its PNVM,
+          Bz MAC (core 107.15d0f7d3 with the FM radio, core 107.1b444747 with
+          the WH radio, API 100.25f6c331 with the Garfield module),
+          Gl MAC with the FM radio (core 107.1b444747),
+          Sc MAC (core 107.1b444747 with the FM and WH radios, API 100.25f6c331
+          with the Garfield module), Sc2 MAC with the WH radio (core 107.b9e887a2)
 Hardware: Intel Wi-Fi 6E AX211 (So with the Garfield RF module),
+          Intel Wi-Fi 6E AX211 (Meteor Lake, Ma MAC), API 89.735b75a4,
+          Intel Wi-Fi 7 (Bz MAC with the FM radio, such as BE201), core 107.15d0f7d3,
+          Intel Wi-Fi 7 (Bz MAC with the WH radio), core 107.1b444747,
+          Intel Wi-Fi 6E (Bz MAC with the Garfield module), API 100.25f6c331,
+          Intel Wi-Fi 7 (Gl MAC with the FM radio), core 107.1b444747,
+          Intel Wi-Fi 7 (Sc MAC with the FM or the WH radio), core 107.1b444747,
+          Intel Wi-Fi 6E (Sc MAC with the Garfield module), API 100.25f6c331,
+          Intel Wi-Fi 7 (Sc2 MAC with the WH radio), core 107.b9e887a2,
           Intel Dual Band Wireless-AC 8265, 9260 and 9560
+          Only the Bz variant with the FM radio (or the one found on the test
+          machine) was tested on hardware; the others are supported without
+          hardware tests.
 Files:    /lib/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-so-a0-gf-a0.pnvm
           /lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-9260-th-b0-jf-b0-46.ucode
           /lib/firmware/intel/iwlwifi/iwlwifi-9000-pu-b0-jf-b0-46.ucode
-Source:   linux-firmware tag 20260410 (commit dc85ccedc9c973682fbcf4d628ca61174bcc3120)
+          /lib/firmware/intel/iwlwifi/iwlwifi-ma-b0-gf-a0-89.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-ma-b0-gf-a0.pnvm
+          /lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-wh-b0-c107.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-bz-b0-gf-a0-100.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-c107.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-sc-a0-fm-c0-c107.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-sc-a0-wh-b0-c107.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-sc-a0-gf-a0-100.ucode
+          /lib/firmware/intel/iwlwifi/iwlwifi-sc2-a0-wh-b0-c107.ucode
+Source:   linux-firmware tag 20260410 (commit dc85ccedc9c973682fbcf4d628ca61174bcc3120):
+          the So, Ma, 8265, 9260 and 9560 files
+          linux-firmware tag 20261124 (commit c46910a4cbd8332ac45205424c5383dfbcb99ac5):
+          the Bz, Gl, Sc and Sc2 files and WHENCE-20261124
 
 Copyright (c) 2006-2021, Intel Corporation.

@@ -270,6 +270,11 @@ pp_eval_if(
 
 /*
  * Evaluates the constant expression of an embed parameter limit ( ... ).
+ *
+ * The tokens are expanded as normal text and evaluated by the rules of #if;
+ * a defined operator is an error, and so is a value below 0.
+ *
+ * Procedure referenced: [C23] 6.10.4.2 paragraphs 1 to 3.
  */
 int
 pp_eval_limit(
@@ -279,14 +284,82 @@ pp_eval_limit(
 	const struct zc_loc *loc,
 	uint64_t *value)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(loc);
-	ZC_UNUSED_PARAMETER(value);
+	struct pp_expr_state state;
+	struct pp_value result;
+	struct pp_token *slot;
+	struct zc_vec line;
+	size_t index;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	*value = 0;
+
+	/* An empty argument has no value. */
+	if (count == 0) {
+		zc_error(pp->diag, loc, "limit needs an expression");
+		return -1;
+	}
+
+	/* Copies the tokens, which the caller's line owns, and refuses defined, which the argument may not use. */
+	zc_vec_init(&line, sizeof(struct pp_token));
+	for (index = 0; index < count; index++) {
+		if (tokens[index].kind == PP_TOKEN_IDENTIFIER && tokens[index].spelling == pp->name_defined) {
+			zc_error(pp->diag, &tokens[index].loc, "\"defined\" cannot be used in the limit of #embed");
+			zc_vec_free(&line);
+			return -1;
+		}
+
+		slot = zc_vec_push(&line);
+		*slot = tokens[index];
+	}
+
+	/* Replaces the has operators, then expands the macros, as #if does; a defined that expansion makes is an error. */
+	status = replace_has_operators(pp, &line);
+	if (status < 0) {
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	status = replace_defined(pp, &line);
+	if (status < 0) {
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	if (line.count == 0) {
+		zc_error(pp->diag, loc, "limit needs an expression");
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	/* Evaluates the expression. */
+	state.pp = pp;
+	state.tokens = line.items;
+	state.count = line.count;
+	state.position = 0;
+	state.evaluating = 1;
+	state.depth = 0;
+	state.loc = *loc;
+	status = parse_conditional(&state, &result);
+
+	/* Tokens left over after a complete expression are an error. */
+	if (status == 0 && state.position < state.count) {
+		zc_error(pp->diag, &state.tokens[state.position].loc, "missing binary operator before token \"%s\"", state.tokens[state.position].spelling);
+		status = -1;
+	}
+
+	/* A negative value is no width. */
+	if (status == 0 && result.is_unsigned == 0 && (int64_t)result.bits < 0) {
+		zc_error(pp->diag, loc, "limit is negative");
+		status = -1;
+	}
+
+	zc_vec_free(&line);
+	if (status < 0)
+		return -1;
+
+	/* Succeeded: the width limit. */
+	*value = result.bits;
+	return 0;
 }
 
 /*
@@ -1831,6 +1904,7 @@ replace_has_operators(
 	size_t index;
 	size_t close;
 	size_t operand_count;
+	long embed_value;
 	int found;
 	int status;
 	int is_open;
@@ -1887,13 +1961,6 @@ replace_has_operators(
 			continue;
 		}
 
-		/* The operand of the embed test is read by the code that reads resources. */
-		if (token->spelling == pp->name_has_embed) {
-			zc_error(pp->diag, &token->loc, "__has_embed is not supported yet");
-			failed = 1;
-			continue;
-		}
-
 		/* An operator is followed by its operand in parentheses. */
 		is_open = 0;
 		if (index + 1 < count)
@@ -1927,6 +1994,21 @@ replace_has_operators(
 			result.spelling = pp_intern(pp, "0", 1);
 			if (found != 0)
 				result.spelling = pp_intern(pp, "1", 1);
+			result.length = 1;
+		} else if (token->spelling == pp->name_has_embed) {
+			/* The value is one of the three the predefined macros name: 0, 1 or 2. */
+			embed_value = 0;
+			status = pp_has_embed(pp, &tokens[index + 2], operand_count, &embed_value);
+			if (status < 0) {
+				failed = 1;
+				continue;
+			}
+
+			result.spelling = pp_intern(pp, "0", 1);
+			if (embed_value == 1)
+				result.spelling = pp_intern(pp, "1", 1);
+			else if (embed_value == 2)
+				result.spelling = pp_intern(pp, "2", 1);
 			result.length = 1;
 		} else {
 			status = replace_c_attribute(pp, &tokens[index + 2], operand_count, token, &result);

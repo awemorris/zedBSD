@@ -42,7 +42,7 @@ static void append_escaped(struct zc_buf *text, const char *spelling, int escape
 static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren);
 static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, struct zc_vec *expanded);
 static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
-static int paste_all(struct pp_state *pp, struct zc_vec *tokens);
+static int paste_all(struct pp_state *pp, struct zc_vec *tokens, int keep_placemarkers);
 static int paste_pair(struct pp_state *pp, const struct pp_token *left, const struct pp_token *right, struct pp_token *result);
 static int substitute(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, uint32_t hide_set, struct zc_vec *result);
 static int expand_builtin(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name);
@@ -53,8 +53,12 @@ static uint32_t hide_set_make(struct pp_state *pp, const uint32_t *ids, unsigned
 static void push_context(struct pp_state *pp, struct zc_vec *tokens);
 static int parse_variadic_params(struct pp_state *pp, struct pp_macro *macro, struct zc_vec *line, size_t position);
 static int collect_variadic_argument(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments);
-ZC_STUB_STATIC static int check_va_opt(struct pp_state *pp, const struct pp_macro *macro, const struct zc_loc *loc);
-ZC_STUB_STATIC static int substitute_va_opt(struct pp_state *pp, const struct pp_macro *macro, struct zc_vec *arguments, const struct pp_token *tokens, unsigned count, struct zc_vec *result);
+static int check_va_opt(struct pp_state *pp, const struct pp_macro *macro, const struct zc_loc *loc);
+static int substitute_va_opt(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct zc_vec *expanded_cache, int *ready, const struct pp_token *tokens, unsigned count, struct zc_vec *result);
+static int substitute_list(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct zc_vec *expanded_cache, int *ready, size_t begin, size_t end, struct zc_vec *result);
+static int is_va_opt_token(const struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *token);
+static size_t find_va_opt_close(const struct pp_macro *macro, size_t open);
+static void remove_placemarkers(struct zc_vec *tokens);
 
 /*
  * #define: reads the rest of the line.
@@ -722,8 +726,12 @@ define_from_line(
 					if (pp->options->standard != PP_STD_C89 && token->spelling == pp->name_va_args)
 						is_va_args = 1;
 
+					/* __VA_OPT__ is reserved in the same way from C23 on (C23 6.10.5 paragraph 5). */
+					if (pp->options->standard >= PP_STD_C23 && token->spelling == pp->name_va_opt)
+						is_va_args = 1;
+
 					if (is_va_args != 0) {
-						zc_error(pp->diag, loc, "__VA_ARGS__ can only appear in the expansion of a variadic macro");
+						zc_error(pp->diag, loc, "%s can only appear in the expansion of a variadic macro", token->spelling);
 						failed = 1;
 					} else if (failed != 0) {
 						zc_error(pp->diag, loc, "duplicate macro parameter \"%s\"", token->spelling);
@@ -812,6 +820,12 @@ define_from_line(
 				after = &tokens[other + 1];
 				if (after->kind == PP_TOKEN_IDENTIFIER)
 					param = find_param(macro, after->spelling);
+
+				/* In C23 the operand may be __VA_OPT__ ( ... ) of a variadic macro, which check_va_opt reads (C23 6.10.5.2 paragraph 2). */
+				if (param < 0 && after->kind == PP_TOKEN_IDENTIFIER && macro->variadic != 0) {
+					if (pp->options->standard >= PP_STD_C23 && after->spelling == pp->name_va_opt)
+						param = 0;
+				}
 			}
 
 			if (param < 0) {
@@ -852,6 +866,13 @@ define_from_line(
 	}
 
 	macro->body_count = (unsigned)body_count;
+
+	/* From C23 on, __VA_OPT__ must be used as the standard says. */
+	if (pp->options->standard >= PP_STD_C23) {
+		status = check_va_opt(pp, macro, loc);
+		if (status < 0)
+			return -1;
+	}
 
 	/* A name already defined may be defined again only the same way (C90 6.8.3). */
 	existing = pp_macro_find(pp, macro->name);
@@ -1258,11 +1279,19 @@ stringize(
 	return 0;
 }
 
-/* Applies every ## left to right. */
+/*
+ * Applies every ## left to right.
+ *
+ * The empty placeholders that stand for empty operands are dropped at the end,
+ * unless keep_placemarkers is set: the result of a __VA_OPT__ keeps them,
+ * since they may still be an operand of an outer ## (C23 6.10.5.1 paragraph
+ * 7 and 6.10.5.3 paragraph 2).
+ */
 static int
 paste_all(
 	struct pp_state *pp,
-	struct zc_vec *tokens)
+	struct zc_vec *tokens,
+	int keep_placemarkers)
 {
 	struct zc_vec pasted;
 	struct pp_token *token;
@@ -1308,7 +1337,7 @@ paste_all(
 	zc_vec_truncate(tokens, 0);
 	for (index = 0; index < pasted.count; index++) {
 		token = zc_vec_at(&pasted, index);
-		if ((token->flags & PP_TOKEN_PLACEMARKER) != 0)
+		if ((token->flags & PP_TOKEN_PLACEMARKER) != 0 && keep_placemarkers == 0)
 			continue;
 
 		slot = zc_vec_push(tokens);
@@ -1394,21 +1423,8 @@ substitute(
 {
 	struct zc_vec *expanded_cache;
 	int *ready;
-	const struct pp_token *body_token;
-	const struct pp_token *next_token;
-	const struct pp_token *source_token;
-	const struct zc_vec *source_tokens;
 	struct pp_token *slot;
-	struct pp_token made;
-	size_t index;
 	size_t item;
-	size_t first;
-	int param;
-	int next_param;
-	int is_hash;
-	int is_paste;
-	int paste_before;
-	int paste_after;
 	int status;
 	int failed;
 
@@ -1420,10 +1436,97 @@ substitute(
 		ready = zc_xcalloc(macro->param_count, sizeof(*ready));
 	}
 
+	/* Walks the whole replacement list, putting each argument where its parameter stands. */
+	failed = 0;
+	status = substitute_list(pp, macro, name, arguments, expanded_cache, ready, 0, macro->body_count, result);
+	if (status < 0)
+		failed = 1;
+
+	/* Joins the operands of the ## operators, which may make a macro name that the rescan replaces (C90 6.8.3.3). */
+	if (failed == 0)
+		paste_all(pp, result, 0);
+
+	/* Puts every token at the invocation's place, barred from the macros that are being replaced. */
+	if (failed == 0) {
+		for (item = 0; item < result->count; item++) {
+			slot = zc_vec_at(result, item);
+			slot->loc = name->loc;
+			slot->depth = name->depth;
+			slot->flags &= ~PP_TOKEN_LINE_START;
+			slot->hide_set = pp_hide_set_union(pp, hide_set, slot->hide_set);
+		}
+
+		/* The result begins where the invocation began, on its line and with its white space. */
+		if (result->count > 0) {
+			slot = zc_vec_at(result, 0);
+			slot->flags &= ~PP_TOKEN_LEADING_SPACE;
+			slot->flags |= name->flags & (PP_TOKEN_LEADING_SPACE | PP_TOKEN_LINE_START);
+		}
+	}
+
+	/* Frees the expanded arguments. */
+	for (item = 0; item < macro->param_count; item++) {
+		if (ready[item] != 0)
+			zc_vec_free(&expanded_cache[item]);
+	}
+
+	free(expanded_cache);
+	free(ready);
+
+	/* Reports an expansion that had to stop. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: result holds the replacement. */
+	return 0;
+}
+
+/*
+ * Appends the replacement of the tokens begin up to end of a macro's list to result, with the arguments put in; 0, or -1 when an expansion stopped.
+ *
+ * Each parameter becomes its argument, a # and its parameter the argument's
+ * string, and a __VA_OPT__ ( ... ) of a C23 variadic macro the tokens
+ * substitute_va_opt makes.  The ## operators stay in the result, marked, for
+ * paste_all.  expanded_cache and ready hold the arguments' expansions made
+ * so far, one slot for each parameter.
+ */
+static int
+substitute_list(
+	struct pp_state *pp,
+	const struct pp_macro *macro,
+	const struct pp_token *name,
+	struct zc_vec *arguments,
+	struct zc_vec *expanded_cache,
+	int *ready,
+	size_t begin,
+	size_t end,
+	struct zc_vec *result)
+{
+	struct zc_vec operand;
+	const struct pp_token *body_token;
+	const struct pp_token *next_token;
+	const struct pp_token *source_token;
+	const struct zc_vec *source_tokens;
+	struct pp_token *slot;
+	struct pp_token made;
+	size_t index;
+	size_t item;
+	size_t first;
+	size_t close;
+	int param;
+	int next_param;
+	int is_hash;
+	int is_paste;
+	int is_operand;
+	int paste_before;
+	int paste_after;
+	int status;
+	int failed;
+
 	/* Walks the replacement list, putting each argument where its parameter stands. */
 	failed = 0;
-	index = 0;
-	while (index < macro->body_count && failed == 0) {
+	index = begin;
+	while (index < end && failed == 0) {
 		body_token = &macro->body[index];
 
 		/* A # in a function-like macro makes the string of the parameter after it (C90 6.8.3.2). */
@@ -1431,7 +1534,7 @@ substitute(
 		next_param = -1;
 		if (macro->function_like != 0)
 			is_hash = is_punctuator(body_token, "#");
-		if (is_hash != 0 && index + 1 < macro->body_count) {
+		if (is_hash != 0 && index + 1 < end) {
 			next_token = &macro->body[index + 1];
 			if (next_token->kind == PP_TOKEN_IDENTIFIER)
 				next_param = find_param(macro, next_token->spelling);
@@ -1449,6 +1552,53 @@ substitute(
 			}
 
 			index += 2;
+			continue;
+		}
+
+		/* # __VA_OPT__ ( ... ) makes the string of the tokens the __VA_OPT__ gives, without its placeholders (C23 6.10.5.2 paragraphs 2 and 3). */
+		is_operand = 0;
+		if (is_hash != 0 && index + 1 < end)
+			is_operand = is_va_opt_token(pp, macro, &macro->body[index + 1]);
+		if (is_operand != 0) {
+			close = find_va_opt_close(macro, index + 2);
+			zc_vec_init(&operand, sizeof(struct pp_token));
+			status = substitute_va_opt(pp, macro, name, arguments, expanded_cache, ready, &macro->body[index + 3], (unsigned)(close - (index + 3)), &operand);
+			if (status < 0) {
+				failed = 1;
+			} else {
+				remove_placemarkers(&operand);
+				status = stringize(pp, &operand, &name->loc, &made);
+				if (status == 0) {
+					slot = zc_vec_push(result);
+					*slot = made;
+					slot->flags = body_token->flags & PP_TOKEN_LEADING_SPACE;
+					if (macro->system != 0)
+						slot->flags |= PP_TOKEN_SYSTEM_HEADER;
+				}
+			}
+
+			zc_vec_free(&operand);
+			index = close + 1;
+			continue;
+		}
+
+		/* A __VA_OPT__ ( ... ) is treated as a parameter whose argument is made from its tokens (C23 6.10.5.1 paragraph 4). */
+		is_operand = is_va_opt_token(pp, macro, body_token);
+		if (is_operand != 0) {
+			close = find_va_opt_close(macro, index + 1);
+			first = result->count;
+			status = substitute_va_opt(pp, macro, name, arguments, expanded_cache, ready, &macro->body[index + 2], (unsigned)(close - (index + 2)), result);
+			if (status < 0)
+				failed = 1;
+
+			/* The first token stands where the __VA_OPT__ stood, with its white space. */
+			if (failed == 0 && result->count > first) {
+				slot = zc_vec_at(result, first);
+				slot->flags &= ~PP_TOKEN_LEADING_SPACE;
+				slot->flags |= body_token->flags & PP_TOKEN_LEADING_SPACE;
+			}
+
+			index = close + 1;
 			continue;
 		}
 
@@ -1522,42 +1672,11 @@ substitute(
 		index++;
 	}
 
-	/* Joins the operands of the ## operators, which may make a macro name that the rescan replaces (C90 6.8.3.3). */
-	if (failed == 0)
-		paste_all(pp, result);
-
-	/* Puts every token at the invocation's place, barred from the macros that are being replaced. */
-	if (failed == 0) {
-		for (item = 0; item < result->count; item++) {
-			slot = zc_vec_at(result, item);
-			slot->loc = name->loc;
-			slot->depth = name->depth;
-			slot->flags &= ~PP_TOKEN_LINE_START;
-			slot->hide_set = pp_hide_set_union(pp, hide_set, slot->hide_set);
-		}
-
-		/* The result begins where the invocation began, on its line and with its white space. */
-		if (result->count > 0) {
-			slot = zc_vec_at(result, 0);
-			slot->flags &= ~PP_TOKEN_LEADING_SPACE;
-			slot->flags |= name->flags & (PP_TOKEN_LEADING_SPACE | PP_TOKEN_LINE_START);
-		}
-	}
-
-	/* Frees the expanded arguments. */
-	for (item = 0; item < macro->param_count; item++) {
-		if (ready[item] != 0)
-			zc_vec_free(&expanded_cache[item]);
-	}
-
-	free(expanded_cache);
-	free(ready);
-
 	/* Reports an expansion that had to stop. */
 	if (failed != 0)
 		return -1;
 
-	/* Succeeded: result holds the replacement. */
+	/* Succeeded: the tokens are appended. */
 	return 0;
 }
 
@@ -1834,7 +1953,7 @@ parse_variadic_params(
  * The arguments for the "..." were joined, commas included, by
  * collect_arguments.  A call that ends right after the named arguments gets
  * an empty one here and is diagnosed as a constraint violation: always a
- * warning, an error with -pedantic-errors.  Returns 0.
+ * warning, an error with -pedantic-errors, before C23.  Returns 0.
  *
  * Procedure referenced: C99 6.10.3 paragraph 4.
  */
@@ -1855,11 +1974,13 @@ collect_variadic_argument(
 	if (arguments->count + 1 != macro->param_count)
 		return 0;
 
-	/* Diagnoses the missing argument. */
-	if (pp->options->pedantic_errors != 0)
-		zc_error(pp->diag, &name->loc, "the macro \"%s\" requires at least one argument for \"...\"", macro->name);
-	else
-		zc_warning(pp->diag, &name->loc, "the macro \"%s\" requires at least one argument for \"...\"", macro->name);
+	/* Diagnoses the missing argument; C23 allows the call, whose variable arguments are then empty (C23 6.10.5 paragraph 4). */
+	if (pp->options->standard < PP_STD_C23) {
+		if (pp->options->pedantic_errors != 0)
+			zc_error(pp->diag, &name->loc, "the macro \"%s\" requires at least one argument for \"...\"", macro->name);
+		else
+			zc_warning(pp->diag, &name->loc, "the macro \"%s\" requires at least one argument for \"...\"", macro->name);
+	}
 
 	/* Adds the empty argument. */
 	empty = zc_vec_push(arguments);
@@ -1869,38 +1990,251 @@ collect_variadic_argument(
 	return 0;
 }
 
-/* Checks the uses of __VA_OPT__ in a new definition's replacement list; 0, or -1 after a diagnostic. */
-ZC_STUB_STATIC static int
+/*
+ * Tells whether a replacement-list token is the __VA_OPT__ of a macro that has one: C23 and a variadic macro.
+ *
+ * Before C23 the name is an ordinary identifier.
+ */
+static int
+is_va_opt_token(
+	const struct pp_state *pp,
+	const struct pp_macro *macro,
+	const struct pp_token *token)
+{
+	/* Only C23 reads __VA_OPT__ as a construct. */
+	if (pp->options->standard < PP_STD_C23)
+		return 0;
+
+	/* Only a variadic macro has the variable arguments it tests. */
+	if (macro->variadic == 0)
+		return 0;
+
+	/* The identifier itself. */
+	if (token->kind != PP_TOKEN_IDENTIFIER)
+		return 0;
+	if (token->spelling != pp->name_va_opt)
+		return 0;
+
+	/* Succeeded: the token is a __VA_OPT__. */
+	return 1;
+}
+
+/*
+ * Finds the parenthesis that closes the one at open in a macro's replacement list.
+ *
+ * Returns its index, or the number of tokens in the list when none closes it.
+ */
+static size_t
+find_va_opt_close(
+	const struct pp_macro *macro,
+	size_t open)
+{
+	size_t index;
+	unsigned depth;
+	int is_open;
+	int is_close;
+
+	/* Walks to the matching parenthesis, counting the ones in between. */
+	depth = 0;
+	for (index = open; index < macro->body_count; index++) {
+		is_open = is_punctuator(&macro->body[index], "(");
+		is_close = is_punctuator(&macro->body[index], ")");
+		if (is_open != 0) {
+			depth++;
+		} else if (is_close != 0) {
+			depth--;
+			if (depth == 0)
+				return index;
+		}
+	}
+
+	/* No parenthesis closes it. */
+	return macro->body_count;
+}
+
+/* Drops the empty placeholders from a token list. */
+static void
+remove_placemarkers(
+	struct zc_vec *tokens)
+{
+	struct pp_token *token;
+	struct pp_token *slot;
+	size_t index;
+	size_t kept;
+
+	/* Moves every token that is no placeholder to the front. */
+	kept = 0;
+	for (index = 0; index < tokens->count; index++) {
+		token = zc_vec_at(tokens, index);
+		if ((token->flags & PP_TOKEN_PLACEMARKER) != 0)
+			continue;
+
+		slot = zc_vec_at(tokens, kept);
+		*slot = *token;
+		kept++;
+	}
+
+	zc_vec_truncate(tokens, kept);
+}
+
+/*
+ * Checks the uses of __VA_OPT__ in a new definition's replacement list; 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.10.5 paragraph 5 (only in a variadic
+ * function-like macro), 6.10.5.1 paragraph 3 (the parenthesis, no nesting,
+ * a valid replacement list), 6.10.5.3 paragraph 1 (## at neither end).
+ */
+static int
 check_va_opt(
 	struct pp_state *pp,
 	const struct pp_macro *macro,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(macro);
-	ZC_UNUSED_PARAMETER(loc);
+	const struct pp_token *token;
+	size_t index;
+	size_t close;
+	size_t inner;
+	int is_open;
+	int is_paste;
 
-	ZC_STUB();
-	return -1;
+	/* Looks at every __VA_OPT__ of the list and skips past its parentheses. */
+	index = 0;
+	while (index < macro->body_count) {
+		token = &macro->body[index];
+		if (token->kind != PP_TOKEN_IDENTIFIER || token->spelling != pp->name_va_opt) {
+			index++;
+			continue;
+		}
+
+		/* Only a variadic macro may use it. */
+		if (macro->variadic == 0) {
+			zc_error(pp->diag, loc, "__VA_OPT__ can only appear in the expansion of a variadic macro");
+			return -1;
+		}
+
+		/* It is always followed by a parenthesis that opens its tokens. */
+		is_open = 0;
+		if (index + 1 < macro->body_count)
+			is_open = is_punctuator(&macro->body[index + 1], "(");
+		if (is_open == 0) {
+			zc_error(pp->diag, loc, "__VA_OPT__ must be followed by ( in the macro \"%s\"", macro->name);
+			return -1;
+		}
+
+		close = find_va_opt_close(macro, index + 1);
+		if (close >= macro->body_count) {
+			zc_error(pp->diag, loc, "missing ) after __VA_OPT__ in the macro \"%s\"", macro->name);
+			return -1;
+		}
+
+		/* Its tokens do not contain another __VA_OPT__. */
+		for (inner = index + 2; inner < close; inner++) {
+			if (macro->body[inner].kind == PP_TOKEN_IDENTIFIER && macro->body[inner].spelling == pp->name_va_opt) {
+				zc_error(pp->diag, loc, "__VA_OPT__ cannot appear inside __VA_OPT__ in the macro \"%s\"", macro->name);
+				return -1;
+			}
+		}
+
+		/* Its tokens must be a valid replacement list, which ## neither begins nor ends. */
+		if (close > index + 2) {
+			is_paste = is_punctuator(&macro->body[index + 2], "##");
+			if (is_paste != 0) {
+				zc_error(pp->diag, loc, "## cannot begin the tokens of __VA_OPT__ in the macro \"%s\"", macro->name);
+				return -1;
+			}
+
+			is_paste = is_punctuator(&macro->body[close - 1], "##");
+			if (is_paste != 0) {
+				zc_error(pp->diag, loc, "## cannot end the tokens of __VA_OPT__ in the macro \"%s\"", macro->name);
+				return -1;
+			}
+		}
+
+		index = close + 1;
+	}
+
+	/* Succeeded: every __VA_OPT__ is well formed. */
+	return 0;
 }
 
-/* Appends the replacement of one __VA_OPT__ ( tokens ) to result; 0, or -1 after a diagnostic. */
-ZC_STUB_STATIC static int
+/*
+ * Appends the replacement of one __VA_OPT__ ( tokens ) to result; 0, or -1 when an expansion stopped.
+ *
+ * tokens and count are the tokens between its parentheses, inside the macro's
+ * replacement list.  When the variable arguments, fully macro-replaced, have
+ * no token, the result is one placeholder.  Otherwise it is the tokens put
+ * through the argument substitution of the macro and the ## operators inside
+ * them, with the placeholders left in, since an outer ## may still use them.
+ *
+ * Procedure referenced: [C23] 6.10.5.1 paragraph 7.
+ */
+static int
 substitute_va_opt(
 	struct pp_state *pp,
 	const struct pp_macro *macro,
+	const struct pp_token *name,
 	struct zc_vec *arguments,
+	struct zc_vec *expanded_cache,
+	int *ready,
 	const struct pp_token *tokens,
 	unsigned count,
 	struct zc_vec *result)
 {
-	ZC_UNUSED_PARAMETER(pp);
-	ZC_UNUSED_PARAMETER(macro);
-	ZC_UNUSED_PARAMETER(arguments);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(result);
+	struct zc_vec inner;
+	struct pp_token *slot;
+	const struct pp_token *token;
+	size_t begin;
+	size_t item;
+	size_t last;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* The variable arguments are the last parameter's; they are expanded once and shared with the parameters. */
+	last = macro->param_count - 1;
+	if (ready[last] == 0) {
+		zc_vec_init(&expanded_cache[last], sizeof(struct pp_token));
+		ready[last] = 1;
+		status = expand_argument(pp, zc_vec_at(arguments, last), &expanded_cache[last]);
+		if (status < 0)
+			return -1;
+	}
+
+	/* A variable argument with no token drops the whole construct. */
+	if (expanded_cache[last].count == 0) {
+		slot = zc_vec_push(result);
+		slot->kind = PP_TOKEN_OTHER;
+		slot->spelling = pp_intern(pp, "", 0);
+		slot->flags = PP_TOKEN_PLACEMARKER;
+		return 0;
+	}
+
+	/* Substitutes the tokens as a replacement list of the macro, then applies the ## operators among them. */
+	begin = (size_t)(tokens - macro->body);
+	zc_vec_init(&inner, sizeof(struct pp_token));
+	status = substitute_list(pp, macro, name, arguments, expanded_cache, ready, begin, begin + count, &inner);
+	if (status < 0) {
+		zc_vec_free(&inner);
+		return -1;
+	}
+
+	paste_all(pp, &inner, 1);
+
+	/* No token at all counts as an empty operand, like an empty argument next to ##. */
+	if (inner.count == 0) {
+		slot = zc_vec_push(&inner);
+		slot->kind = PP_TOKEN_OTHER;
+		slot->spelling = pp_intern(pp, "", 0);
+		slot->flags = PP_TOKEN_PLACEMARKER;
+	}
+
+	/* Appends what was made. */
+	for (item = 0; item < inner.count; item++) {
+		token = zc_vec_at(&inner, item);
+		slot = zc_vec_push(result);
+		*slot = *token;
+	}
+
+	zc_vec_free(&inner);
+
+	/* Succeeded: the replacement is appended. */
+	return 0;
 }
