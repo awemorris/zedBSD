@@ -4396,17 +4396,24 @@ machine_host_function(
 		wide = 1;
 	} else if (strcmp(name, "sfhalf") == 0) {
 		result = machine_float_bits(machine_float(machine_word(machine, base, 0)) / 2.0);
-	} else if (strcmp(name, "memcpy") == 0 || strcmp(name, "memset") == 0) {
+	} else if (strcmp(name, "memcpy") == 0) {
+		/* The destination, the source and the count; the destination comes back. */
 		pointer = machine_word(machine, base, 0);
 		count = machine_word(machine, base, 2);
 		for (number = 0;
 		     number < count && !machine->failed;
-		     number++) {
-			if (name[3] == 'c')
-				machine_store(machine, pointer + number, 1, machine_load(machine, machine_word(machine, base, 1) + number, 1));
-			else
-				machine_store(machine, pointer + number, 1, machine_word(machine, base, 1) & 0xffU);
-		}
+		     number++)
+			machine_store(machine, pointer + number, 1, machine_load(machine, machine_word(machine, base, 1) + number, 1));
+
+		result = pointer;
+	} else if (strcmp(name, "memset") == 0) {
+		/* The destination, the byte and the count; the destination comes back. */
+		pointer = machine_word(machine, base, 0);
+		count = machine_word(machine, base, 2);
+		for (number = 0;
+		     number < count && !machine->failed;
+		     number++)
+			machine_store(machine, pointer + number, 1, machine_word(machine, base, 1) & 0xffU);
 
 		result = pointer;
 	} else {
