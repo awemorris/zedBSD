@@ -518,6 +518,11 @@ test_atomic_type_errors(void)
 	CHECK(found > 0);
 	expect_error("_Atomic() x;", "expected a type name after '_Atomic('");
 
+	/* The atomic qualifier counts in the compatibility of two declarations (C17 6.7.3p10). */
+	expect_errors("extern _Atomic int a; extern _Atomic int a;", 0);
+	expect_errors("extern _Atomic int a; extern int a;", 1);
+	expect_errors("void f(_Atomic int *p); void f(int *p);", 1);
+
 	/* Declarations that are allowed. */
 	expect_errors("_Atomic int a; _Atomic(int) b; _Atomic(int *) p; int *_Atomic q; const _Atomic int c = 1;", 0);
 	expect_errors("_Atomic _Atomic int twice; _Atomic(int) _Atomic again;", 0);
@@ -752,6 +757,80 @@ test_atomic_member_access_error(void)
 }
 
 /*
+ * Checks that every place that reads or writes an atomic object as a value makes an atomic instruction or a library call, not a plain load or store.
+ *
+ * Expected values: each use of an lvalue of atomic type as a value is an
+ * atomic read of the object (C17 6.3.2.1p2), each assignment to it an
+ * atomic write (6.5.16.1), wherever the expression stands: the operands of
+ * every operator, a call argument, the callee, a returned value, an
+ * initializer, a condition, an arm of ?:, the right operand of a comma, a
+ * switch, a subscript, a cast and the operands of an assignment.
+ */
+static void
+test_atomic_use_sites(void)
+{
+	/* The operands of the operators. */
+	expect_text("_Atomic int a; int f(void) { return -a; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return ~a; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return !a; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a + 1; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a << 1; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a == 1; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; long f(void) { return (long)a; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a && 1; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a || 1; }", "f", "atomic.load.i32", 1);
+
+	/* A condition, a loop, a switch and a subscript. */
+	expect_text("_Atomic int a; int f(void) { if (a) return 1; return 0; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { while (a) a = 0; return 0; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { for (; a < 3;) a = 3; return 0; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { switch (a) { case 1: return 5; default: return 6; } }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int arr[4]; int f(void) { return arr[a]; }", "f", "atomic.load.i32", 1);
+
+	/* The comma, the conditional operator and the call. */
+	expect_text("_Atomic int a; int f(void) { return (0, a); }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(int c) { return c ? a : 0; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int g(int); int f(void) { return g(a); }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic(int (*)(void)) fp; int f(void) { return fp(); }", "f", "atomic.load.i64", 1);
+
+	/* An initializer and the two sides of an assignment. */
+	expect_text("_Atomic int a; int f(void) { int x = a; return x; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int b; void f(void) { b = a; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; _Atomic int b; void f(void) { b = a; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; _Atomic int b; void f(void) { b = a; }", "f", "atomic.store.i32", 1);
+	expect_text("_Atomic int a; _Atomic int b; void f(void) { b += a; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; _Atomic int b; void f(void) { b += a; }", "f", "atomic.rmw.add.i32", 1);
+	expect_text("_Atomic int a; _Atomic int b; void f(void) { a = b = 3; }", "f", "atomic.store.i32", 2);
+
+	/* A pointer that is atomic is read atomically, and what it points to plainly. */
+	expect_text("_Atomic(int *) p; int f(void) { return *p; }", "f", "atomic.load.i64", 1);
+	expect_text("_Atomic(int *) p; int f(void) { return *p; }", "f", "= load.i32", 1);
+
+	/* The complex atomic of 8 bytes is read as the integer of 8 bytes. */
+	expect_text("_Atomic _Complex float z; _Complex float f(void) { return z + 1.0f; }", "f", "atomic.load.i64", 1);
+
+	/* A structure of 16 bytes: returned, passed, copied, initialized from, chosen by ?: and written. */
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t f(void) { return s; }", "f", "$__atomic_load(i64 16", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; void h(struct t); void f(void) { h(s); }", "f", "$__atomic_load(i64 16", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; void f(void) { struct t u = s; (void)u; }", "f", "$__atomic_load(i64 16", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; _Atomic struct t s2; struct t v; void f(int c) { v = c ? s : s2; }", "f", "$__atomic_load(i64 16", 2);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { s = v; }", "f", "$__atomic_store(i64 16", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; _Atomic struct t s2; void f(void) { s = s2; }", "f", "$__atomic_store(i64 16", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; _Atomic struct t s2; void f(void) { s = s2; }", "f", "$__atomic_load(i64 16", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void f(void) { v = (0, s); }", "f", "$__atomic_load(i64 16", 1);
+
+	/* A structure of a lock-free size: the same through the integer of its width. */
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t f(void) { return s; }", "f", "atomic.load.i32", 1);
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; void h(struct t); void f(void) { h(s); }", "f", "atomic.load.i32", 1);
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(void) { s = v; }", "f", "atomic.store.i32", 1);
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(int c) { v = c ? s : s; }", "f", "atomic.load.i32", 2);
+
+	/* The parameter of an atomic type lives in memory and is read atomically. */
+	expect_text("int f(_Atomic int x) { return x; }", "f", "atomic.load.i32", 1);
+	expect_text("int f(void) { _Atomic int x = 1; return x; }", "f", "atomic.load.i32", 1);
+}
+
+/*
  * Checks the results of atomic operations in the interpreter, on the three targets.
  *
  * Expected values are worked out by hand from the C rules.
@@ -857,6 +936,7 @@ main(void)
 	test_atomic_builtins_ir();
 	test_atomic_large_calls();
 	test_atomic_member_access_error();
+	test_atomic_use_sites();
 	test_atomic_run();
 
 	/* Prints the summary line the test runner reads. */

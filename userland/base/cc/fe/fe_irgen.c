@@ -575,10 +575,10 @@ fe_irgen_expr(
 		break;
 
 	case FE_E_COMMA:
-		/* The left value is only evaluated; the right one is the value of the pair. */
+		/* The left value is only evaluated; the right one is the value of the pair, read as a value, which is an atomic read for an atomic object. */
 		status = fe_irgen_expr(gen, expr->left, &discarded);
 		if (status == 0)
-			status = fe_irgen_expr(gen, expr->right, value);
+			status = fe_irgen_rvalue(gen, expr->right, value);
 
 		break;
 
