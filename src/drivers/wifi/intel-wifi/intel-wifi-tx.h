@@ -148,10 +148,15 @@ struct intel_wifi_tx_prepared {
 	uint8_t key_index;
 };
 
-/* The decoded completion of one sent frame. */
+/*
+ * The decoded completion of one sent frame.  initial_rate is the rate word
+ * the frame was sent at (bytes 4-7 of the response), in format 2: converted
+ * from format 3 for response version 9.
+ */
 struct intel_wifi_tx_completion {
 	uint32_t hardware_generation;
 	uint32_t scheduler_sequence;
+	uint32_t initial_rate;
 	uint16_t queue;
 	uint16_t sequence_control;
 	uint16_t byte_count;
