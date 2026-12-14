@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/stat.h>
 
 /* The archive being written or read; the command opens and closes it. */
 extern FILE *archive_file;
@@ -234,5 +235,51 @@ int name_is_translatable(const char *name);
 
 /* Writes a member by a -o listopt format, or only checks the format when the member is NULL; returns 0, or -1 for a bad format. */
 int listopt_render(const char *format, const struct list_member *member, FILE *output);
+
+/* The size of the header of one member of a cpio archive. */
+#define CPIO_HEADER_SIZE 76U
+
+/*
+ * One member of a cpio archive as the reader hands it on: the type as the
+ * ustar letter, the numbers of its header, its name, and, for a link, what
+ * it names.  The size is what still follows in the archive.
+ */
+struct cpio_member {
+	char type;
+	uint64_t mode;
+	uint64_t uid;
+	uint64_t gid;
+	uint64_t mtime;
+	uint64_t size;
+	char *name;
+	char *linkname;
+};
+
+/* Writes bytes to a stream, counting what goes to the archive; returns 0, or -1. */
+int write_all(FILE *file, const void *buffer, size_t length);
+
+/* Reads exactly length bytes; returns 1, 0 at the end of the file, or -1 on error. */
+int read_all(FILE *file, void *buffer, size_t length);
+
+/* Copies length bytes from one stream to another; returns 0, or -1. */
+int copy_stream(FILE *input, FILE *output, uint64_t length);
+
+/* Tells whether 76 bytes are the header of a cpio archive's member. */
+int cpio_header_is_valid(const unsigned char *bytes);
+
+/* Forgets what the archive last read or written held. */
+void cpio_reset(void);
+
+/* Writes one member of a cpio archive; returns 0, 1 when the file is left out, or -1 when the archive cannot be written. */
+int cpio_write_member(const char *name, const struct stat *status, char type, const char *link_target, FILE *input, uint64_t size);
+
+/* Writes the member that ends a cpio archive; returns 0, or -1. */
+int cpio_write_trailer(void);
+
+/* Reads the next member of a cpio archive; returns 1, 0 at the trailer, or -1. */
+int cpio_read_member(const unsigned char *header_bytes, struct cpio_member *member);
+
+/* Places a file opened for update just before the trailer of the cpio archive it holds; returns 0, or -1. */
+int cpio_position_for_append(FILE *file);
 
 #endif
