@@ -42,6 +42,7 @@ void process_timer_cleanup(struct process *);
 #include "kern/sched_private.h"
 #include "kern/namei.h"
 #include "kern/sandbox.h"
+#include "kern/sysv-ipc.h"
 #include "kern/test-checkpoint.h"
 
 #include <uapi/errno.h>
@@ -1409,6 +1410,16 @@ fork_process(
 	task = NULL;
 	if (error != 0)
 		goto fail;
+
+	/*
+	 * A forked child's thread is a copy of the calling thread, and its
+	 * thread control block sits at the same place in the child's address
+	 * space, so it inherits the registered list.  A vfork child borrows
+	 * the parent's address space, so it must not: its end would otherwise
+	 * mark the parent's mutexes.
+	 */
+	if (vfork_wait == NULL)
+		thread->robust_head = curthread->robust_head;
 	signal_fork(child, parent, thread, curthread);
 	process_publish(child);
 	thread_start(thread);
@@ -3219,6 +3230,9 @@ process_exit_cleanup(
 			break;
 		sched_sleep(sched_ticks() + kern_ms_to_ticks(PROCESS_EXIT_POLL_MS));
 	}
+
+	/* Undoes the System V semaphores and detaches the segments. */
+	sysv_ipc_process_exit(process);
 
 	/* Closes the descriptors and the working directory. */
 	process_irq = spin_lock_irqsave(&process->lock);

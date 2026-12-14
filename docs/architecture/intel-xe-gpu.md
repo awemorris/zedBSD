@@ -144,9 +144,9 @@ nonzero, finds `/dev/gpu0`.
   is another device's picture.
 - The node's first output (display 1), as i915's boot framebuffer display
   does: the built-in panel, connected, in the panel's own extent when the
-  firmware scaled a smaller source (below), else the firmware's mode; FIFO
-  presentation of copied or shared frames in BGRA or RGBA; one lease at a
-  time; no overlays and no EDID (`GPU_DISPLAY_EDID` answers `EOPNOTSUPP`).
+  firmware scaled a smaller source (below), else the firmware's mode, at the
+  refresh rates below; FIFO presentation of copied or shared frames in BGRA
+  or RGBA; one lease at a time; no overlays and no EDID (`GPU_DISPLAY_EDID` answers `EOPNOTSUPP`).
   How frames reach the panel depends on the display version. On display 20
   the external outputs follow it (section 3.2).
 - **Display 20, flipped natively.** When exactly one pipe is lit, its
@@ -190,6 +190,31 @@ nonzero, finds `/dev/gpu0`.
   flips fail during a lease, the display's generation moves on, so the
   compositor queries the firmware's extent again. The panel's physical size
   comes from its EDID's base block over the eDP AUX channel.
+- **The panel's refresh rates (display 20).** The panel's EDID is read over
+  the eDP AUX channel with the detailed timings of its DisplayID sections.
+  When the firmware's timing is one of them, the display lists, at the
+  panel's extent, the firmware's refresh and every other refresh the EDID
+  names at the same pixel clock, line and visible height, inside the EDID's
+  range: the EDID's preferred timing first, then the highest refresh first.
+  Another refresh is listed only when the sink can ignore the stream's timing
+  parameters (DPCD 0x007), variable refresh is off or runs at one fixed
+  refresh, and the vertical blank of that timing holds the memory latencies
+  of every watermark level the plane and the cursor use. A present at a
+  listed refresh changes the transcoder's vertical total, blank and sync
+  before the frame is shown, written in the active lines before the vertical
+  blank so that they take effect at one frame's end; the link, the clocks and
+  the watermarks are not touched, since the pixel rate does not change. When
+  the firmware runs the panel on the variable refresh timing generator at one
+  fixed refresh, that generator is stopped before the first change and runs
+  again as the firmware left it when the lease ends. The refresh is measured
+  afterwards; a change that did not take puts the firmware's timing back,
+  leaves the firmware's refresh the only one listed until the next boot,
+  moves the generation on and fails the present with `ESTALE`. A present at a
+  refresh not listed is shown at the present one. The end of a lease, and a
+  failed flip, put the firmware's timing back first. A change that takes does
+  not move the generation. With the development token `xe.safe=1` on the boot
+  command line (temporary, see the kernel boot parameters) only the
+  firmware's refresh is listed.
 - **Cursor plane (display 20).** The pipe's cursor plane shows the lease
   holder's cursor in 64x64 ARGB from two buffers. It needs a part of the
   display buffer: the start moves the end of the first plane's part to the

@@ -52,6 +52,12 @@
 #define FDT_MAX_ADDRESS_CELLS	2U
 
 /*
+ * The largest speed a line's name may give: anything above it is taken to
+ * be no speed.
+ */
+#define FDT_STDOUT_BAUD_MAX	10000000U
+
+/*
  * One token of the structure block, decoded.
  *
  * For a begin-node token the payload is the node name; for a property token
@@ -67,6 +73,7 @@ struct fdt_token {
 };
 
 static uint32_t read_be32(const uint8_t *bytes);
+static int find_chosen(const struct drv_fdt *fdt, uint32_t *chosen);
 static int read_token(const struct drv_fdt *fdt, uint32_t offset, struct fdt_token *token);
 static int node_content(const struct drv_fdt *fdt, uint32_t node, uint32_t *content);
 static bool property_name_is(const struct drv_fdt *fdt, uint32_t name_offset, const char *name);
@@ -832,6 +839,70 @@ drv_fdt_dma_coherent(
 	return 1;
 }
 
+/*
+ * Reads the speed /chosen/stdout-path gives its line after a colon.
+ *
+ * The path is "stdout-path", or the older "linux,stdout-path" when that
+ * is absent.  Only the decimal digits right after the colon are the speed:
+ * "serial0:115200n8" gives 115200.  A tree that names none, or one that is
+ * zero or beyond any real line's, gives 0.
+ */
+uint32_t
+drv_fdt_stdout_baud(
+	const struct drv_fdt *fdt)
+{
+	const uint8_t *value;
+	uint32_t length;
+	uint32_t chosen;
+	uint32_t index;
+	uint32_t speed;
+	int error;
+
+	/* Refuses a missing tree. */
+	if (fdt == NULL)
+		return 0U;
+
+	/* Finds the node that carries the firmware's choices. */
+	error = find_chosen(fdt, &chosen);
+	if (error != 0)
+		return 0U;
+
+	/* Reads the console's name, the standard property first. */
+	error = drv_fdt_property(fdt, chosen, "stdout-path", &value, &length);
+	if (error == ENOENT)
+		error = drv_fdt_property(fdt, chosen, "linux,stdout-path", &value, &length);
+
+	/* Gives no speed when the tree names no console. */
+	if (error != 0)
+		return 0U;
+
+	/* Finds the colon that starts the line's options. */
+	index = 0;
+	while (index < length && value[index] != ':' && value[index] != 0)
+		index++;
+
+	/* A name without a colon gives no speed. */
+	if (index >= length || value[index] != ':')
+		return 0U;
+
+	/* Steps over the colon. */
+	index++;
+
+	/* Reads the decimal digits after the colon; anything else ends the speed. */
+	speed = 0U;
+	while (index < length && value[index] >= '0' && value[index] <= '9') {
+		speed = speed * 10U + (uint32_t)(value[index] - '0');
+		if (speed > FDT_STDOUT_BAUD_MAX)
+			return 0U;
+
+		/* Goes on to the next digit. */
+		index++;
+	}
+
+	/* Succeeded: the speed, or 0 when the tree gave no digits. */
+	return speed;
+}
+
 /* Reads a big-endian 32-bit number. */
 static uint32_t
 read_be32(
@@ -1084,4 +1155,72 @@ translate_through(
 
 	/* Reports that no window of the bus covers the address. */
 	return ENOENT;
+}
+
+/*
+ * Finds the /chosen node: the child of the root node, which is the first
+ * node of the structure block after any no-operation tokens, whose name
+ * is "chosen".
+ */
+static int
+find_chosen(
+	const struct drv_fdt *fdt,
+	uint32_t *chosen)
+{
+	struct fdt_token token;
+	uint32_t root;
+	uint32_t offset;
+	uint32_t candidate;
+	int difference;
+	int error;
+
+	/* Skips the no-operation tokens before the root node. */
+	offset = fdt->structure_offset;
+	for (;;) {
+		/* Decodes the token at the walk's position. */
+		error = read_token(fdt, offset, &token);
+		if (error != 0)
+			return error;
+
+		/* The first node is the root. */
+		if (token.kind == FDT_TOKEN_BEGIN_NODE)
+			break;
+
+		/* Anything but a no-operation token before the root is a broken tree. */
+		if (token.kind != FDT_TOKEN_NOP)
+			return EINVAL;
+
+		/* Moves on to the token after this one. */
+		offset = token.next;
+	}
+
+	/* The token the loop stopped at is the root. */
+	root = offset;
+
+	/* Looks at each child of the root for the one named chosen. */
+	candidate = DRV_FDT_NO_NODE;
+	for (;;) {
+		/* Takes the next child; none left means the tree has no such node. */
+		error = drv_fdt_child(fdt, root, candidate, &candidate);
+		if (error != 0)
+			return error;
+
+		/* Reads the child's name. */
+		error = read_token(fdt, candidate, &token);
+		if (error != 0)
+			return error;
+
+		/* The name must be exactly "chosen". */
+		if (token.payload_length != 6U)
+			continue;
+
+		/* Compares the child's name with the wanted one. */
+		difference = kern_memcmp(fdt->blob + token.payload, "chosen", 6U);
+		if (difference == 0)
+			break;
+	}
+
+	/* Succeeded: the node of the firmware's choices. */
+	*chosen = candidate;
+	return 0;
 }

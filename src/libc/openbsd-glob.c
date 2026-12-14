@@ -230,7 +230,7 @@ glob_directory(
 	const char *rest)
 {
 	struct dirent *entry;
-	char pattern[PATH_MAX];
+	char *pattern;
 	char **names;
 	size_t capacity;
 	size_t count;
@@ -242,7 +242,14 @@ glob_directory(
 	int outcome;
 
 	/* Handles a pattern part too long to hold. */
-	if (component_length >= sizeof(pattern)) {
+	if (component_length >= PATH_MAX) {
+		state->error = GLOB_NOSPACE;
+		return -1;
+	}
+
+	/* Holds the part on the heap: the walk below recurses, and a stack array per level would fill the stack. */
+	pattern = malloc(component_length + 1U);
+	if (pattern == NULL) {
 		state->error = GLOB_NOSPACE;
 		return -1;
 	}
@@ -260,15 +267,18 @@ glob_directory(
 	if (directory == NULL) {
 		if (state->report != NULL &&
 		    state->report(length == 0U ? "." : path, errno) != 0) {
+			free(pattern);
 			state->error = GLOB_ABORTED;
 			return -1;
 		}
 		if ((state->flags & GLOB_ERR) != 0) {
+			free(pattern);
 			state->error = GLOB_ABORTED;
 			return -1;
 		}
 
 		/* Reports successful completion. */
+		free(pattern);
 		return 0;
 	}
 
@@ -326,6 +336,9 @@ glob_directory(
 		state->result->gl_closedir(directory);
 	else
 		(void)closedir(directory);
+
+	/* Releases the part, which the walk below no longer needs. */
+	free(pattern);
 
 	/* Orders the names unless the caller asked for them as found. */
 	if (outcome == 0 && (state->flags & GLOB_NOSORT) == 0 && count > 1U)
@@ -528,7 +541,7 @@ glob_brace(
 	const char *pattern,
 	unsigned depth)
 {
-	char rebuilt[PATH_MAX];
+	char *rebuilt;
 	const char *open;
 	const char *close;
 	const char *comma;
@@ -587,6 +600,13 @@ glob_brace(
 		return glob_one(state, pattern);
 	prefix = (size_t)(open - pattern);
 
+	/* Holds the rebuilt patterns on the heap: the expansion recurses, and a stack array per level would fill a small stack. */
+	rebuilt = malloc(PATH_MAX);
+	if (rebuilt == NULL) {
+		state->error = GLOB_NOSPACE;
+		return -1;
+	}
+
 	/* Process each element required by the operation. */
 	comma = open + 1;
 	nesting = 0;
@@ -613,8 +633,9 @@ glob_brace(
 		/* Builds the pattern this alternative stands for. */
 		piece = (size_t)(walk - comma);
 		if (prefix + piece + strlen(close + 1) + 1U >
-		    sizeof(rebuilt)) {
+		    PATH_MAX) {
 			state->error = GLOB_NOSPACE;
+			free(rebuilt);
 			return -1;
 		}
 		memcpy(rebuilt, pattern, prefix);
@@ -623,6 +644,9 @@ glob_brace(
 		outcome = glob_brace(state, rebuilt, depth + 1U);
 		comma = walk + 1;
 	}
+
+	/* Releases the rebuilt patterns. */
+	free(rebuilt);
 
 	/* Returns the computed result. */
 	return outcome;

@@ -80,4 +80,7 @@ asm_write_msr(
 void
 amd64_cpu_init(void);
 
+void
+amd64_cpu_report_cr4(void);
+
 #endif

@@ -16,6 +16,7 @@
 #include "kern/atomic.h"
 #include <kern/io-epoch.h>
 #include <kern/io-error.h>
+#include <uapi/mountinfo.h>
 #include <uapi/unmount.h>
 #include "kern/backing-claim.h"
 #include "kern/lock.h"
@@ -25,7 +26,7 @@
 #include <uapi/types.h>
 
 #ifndef PATH_MAX
-#define PATH_MAX		256U
+#define PATH_MAX		4096U
 #endif
 #ifndef NAME_MAX
 #define NAME_MAX		255U
@@ -33,6 +34,18 @@
 #ifndef KERN_PATH_MAX
 #define KERN_PATH_MAX		PATH_MAX
 #endif
+
+/*
+ * The longest mount point path, with its terminating NUL.
+ *
+ * It is the size of the path field of the mount list the kernel gives to
+ * user programs, so a mount point longer than the list can show is refused
+ * with ENAMETOOLONG instead of being mounted.
+ */
+#define KERN_MOUNT_PATH_MAX	256U
+
+_Static_assert(KERN_MOUNT_PATH_MAX <= KERN_MOUNT_INFO_PATH_MAX,
+	       "a mount point must fit the mount list's path field");
 
 /*
  * The mounts at once, private ones included.  A kernel for a machine of a
@@ -142,7 +155,7 @@ struct filesystem_type {
 };
 
 struct mount {
-	char m_path[KERN_PATH_MAX];
+	char m_path[KERN_MOUNT_PATH_MAX];
 	char m_name[NAME_MAX + 1U];
 	unsigned m_flags;
 	struct io_epoch m_write_epoch;

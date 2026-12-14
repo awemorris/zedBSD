@@ -7,15 +7,17 @@
 
 /*
  * POSIX process timers are kernel objects.  SIGEV_THREAD is implemented here
- * because creating a user thread is necessarily a libc operation.  The signal
- * handler only updates preallocated atomic state and wakes a private usync
- * word; allocation and pthread_create() are confined to timer_worker().
+ * because creating a user thread is necessarily a libc operation.  The timers
+ * are one source of the shared SIGEV_THREAD service (sigev-thread.c): the
+ * service's handler calls timer_mark(), which only updates preallocated atomic
+ * state, and the service's worker calls timer_dispatch(), where allocation and
+ * pthread_create() are confined.
  */
 
 #include "syscall.h"
+#include "sigev-thread.h"
 
 #include <uapi/syscall.h>
-#include <uapi/usync.h>
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
@@ -58,85 +60,33 @@ struct timer_callback {
 
 static struct libc_timer_slot timer_slots[LIBC_TIMER_MAX];
 static pthread_mutex_t timer_lock = PTHREAD_MUTEX_INITIALIZER;
-static volatile uint32_t timer_wake_generation;
-/*
- * Keep one worker after the first SIGEV_THREAD timer.  timer_delete() may
- * race a notification already queued by the kernel; removing the handler on
- * the last delete would expose that stale implementation signal to its
- * default disposition.  The signal is outside the public RT interval, so
- * retaining this service changes no application-visible handler or mask. */
-static int timer_service_ready;
-static struct sigaction timer_previous_action;
-
-extern void __signal_restorer(void);
 
 static intptr_t timer_syscall(uint32_t number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d);
-static int timer_service_start_locked(void);
 static uint32_t timer_new_id(struct libc_timer_slot *record, unsigned slot);
 static int timer_is_libc_id(timer_t timer);
 static struct libc_timer_slot *timer_lookup_locked(timer_t timer);
 static int timer_id_slot(uint32_t id, unsigned *slot);
 static void timer_pending_increment(volatile uint32_t *pending);
-static void timer_signal_handler(int signo, siginfo_t *information, void *context);
 static int timer_callback_still_valid(uint32_t id);
 static void *timer_callback_start(void *argument);
 static void timer_dispatch_pending(unsigned slot, uint32_t id, uint32_t count);
 static void timer_dispatch_slot(unsigned slot);
-static void *timer_worker(void *argument);
+static int timer_mark(const siginfo_t *information);
+static void timer_dispatch(void);
+static void timer_fork_child(void);
 
 /*
- * Implements the timer sigev thread fork child operation.
+ * The timers' share of the SIGEV_THREAD service.
+ *
+ * The service keeps this table's address from the first SIGEV_THREAD timer on,
+ * so it is constant and lives as long as the process.
  */
-void
-__timer_sigev_thread_fork_child(
-	void)
-{
-	unsigned slot;
-
-	/*
- * POSIX timers are not inherited.  Only the calling thread survives, so
-	 * discard the copied service state and invalidate every public ID.
-	 * The fixed slot array intentionally needs no allocation or freeing
-	 * here. */
-	if (timer_service_ready) {
-		(void)timer_syscall(KERN_SYS_sigaction,
-				    LIBC_TIMER_WAKE_SIGNAL,
-				    (uintptr_t)&timer_previous_action, 0, 0);
-	}
-
-	/*
-	 * Process each element required by the operation.  A slot already
-	 * free is left as it is: where the processor has no atomic
-	 * instructions every atomic store is a library call that takes a
-	 * lock, and most processes never use a timer.
-	 */
-	for (slot = 0; slot < LIBC_TIMER_MAX; slot++) {
-		if (__atomic_load_n(&timer_slots[slot].state,
-				    __ATOMIC_RELAXED) != TIMER_SLOT_FREE ||
-		    __atomic_load_n(&timer_slots[slot].pending,
-				    __ATOMIC_RELAXED) != 0 ||
-		    __atomic_load_n(&timer_slots[slot].handler_refs,
-				    __ATOMIC_RELAXED) != 0 ||
-		    __atomic_load_n(&timer_slots[slot].public_id,
-				    __ATOMIC_RELAXED) != 0) {
-			__atomic_store_n(&timer_slots[slot].state,
-					 TIMER_SLOT_FREE, __ATOMIC_RELAXED);
-			__atomic_store_n(&timer_slots[slot].pending, 0,
-					 __ATOMIC_RELAXED);
-			__atomic_store_n(&timer_slots[slot].handler_refs, 0,
-					 __ATOMIC_RELAXED);
-			__atomic_store_n(&timer_slots[slot].public_id, 0,
-					 __ATOMIC_RELAXED);
-		}
-		timer_slots[slot].kernel_id = 0;
-		timer_slots[slot].generation =
-		    (timer_slots[slot].generation + 1U) &
-		    LIBC_TIMER_GENERATION_MASK;
-	}
-	__atomic_store_n(&timer_wake_generation, 0, __ATOMIC_RELAXED);
-	timer_service_ready = 0;
-	timer_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
-}
+static const struct __libc_sigev_source timer_source = {
+	SI_TIMER,
+	timer_mark,
+	timer_dispatch,
+	timer_fork_child
+};
 
 /*
  * Implements the timer create operation.
@@ -193,7 +143,7 @@ timer_create(
 		return -1;
 	}
 	(void)pthread_mutex_lock(&timer_lock);
-	error = timer_service_start_locked();
+	error = __libc_sigev_register(&timer_source);
 
 	/* Handles an operation failure. */
 	if (error != 0)
@@ -477,71 +427,6 @@ timer_syscall(
 	return result;
 }
 
-/* Supports the timer service start locked operation. */
-static int
-timer_service_start_locked(
-	void)
-{
-	struct sigaction action;
-	pthread_attr_t attributes;
-	pthread_t worker;
-	sigset_t blocked;
-	sigset_t saved;
-	int error;
-
-	/* Handles the timer service ready condition. */
-	if (timer_service_ready)
-		return 0;
-
-	memset(&action, 0, sizeof(action));
-	/* SA_SIGINFO selects the three-argument form of the disposition. */
-	action.sa_sigaction = timer_signal_handler;
-	action.sa_flags = SA_SIGINFO | SA_RESTART;
-	action.sa_restorer = (uint64_t)(uintptr_t)__signal_restorer;
-
-	/* Handles a failed timer syscall operation. */
-	if (timer_syscall(KERN_SYS_sigaction, LIBC_TIMER_WAKE_SIGNAL,
-			  (uintptr_t)&action, (uintptr_t)&timer_previous_action,
-			  0) < 0) {
-		error = errno;
-
-		/* Returns the computed result. */
-		return error;
-	}
-	(void)pthread_attr_init(&attributes);
-	(void)pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
-
-	/*
-	 * The worker is a thread of the library, not of the program.  It must
-	 * start with every signal blocked, or a process-directed signal that
-	 * the program's threads block (to sigwait for it, say) is delivered to
-	 * the worker instead and takes its default action there.  The worker
-	 * unblocks only its own wake signal.  Raw sigprocmask, because the
-	 * public helpers reject the reserved signal above SIGRTMAX.
-	 */
-	blocked = ~(sigset_t)0;
-	(void)timer_syscall(KERN_SYS_sigprocmask, SIG_BLOCK, (uintptr_t)&blocked,
-			    (uintptr_t)&saved, 0);
-	error = pthread_create(&worker, &attributes, timer_worker, NULL);
-	(void)timer_syscall(KERN_SYS_sigprocmask, SIG_SETMASK, (uintptr_t)&saved,
-			    0, 0);
-	(void)pthread_attr_destroy(&attributes);
-
-	/* Handles an operation failure. */
-	if (error != 0) {
-		(void)timer_syscall(KERN_SYS_sigaction,
-				    LIBC_TIMER_WAKE_SIGNAL,
-				    (uintptr_t)&timer_previous_action, 0, 0);
-
-		/* Returns the computed result. */
-		return error;
-	}
-	timer_service_ready = 1;
-
-	/* Reports successful completion. */
-	return 0;
-}
-
 /* Supports the timer new id operation. */
 static uint32_t
 timer_new_id(
@@ -633,55 +518,54 @@ timer_pending_increment(
 	(void)__atomic_add_fetch(pending, 1U, __ATOMIC_RELEASE);
 }
 
-/* Supports the timer signal handler operation. */
-static void
-timer_signal_handler(
-	int signo,
-	siginfo_t *information,
-	void *context)
+/*
+ * Records a timer expiry for the worker.
+ *
+ * The service's handler calls this in signal context after it has matched the
+ * si_code, so it only looks the timer up by the id the kernel carried back and
+ * counts one pending notification.  It drops its reference before the handler
+ * wakes the worker: the wake touches no slot, so timer_delete() waiting for
+ * the reference to go is not made to wait for it.  Reports 0 when the expiry
+ * belongs to a live timer, and 1 when the id is stale.
+ */
+static int
+timer_mark(
+	const siginfo_t *information)
 {
 	struct libc_timer_slot *record;
 	uint32_t id;
 	unsigned slot;
+	uint32_t state;
+	uint32_t current_id;
+	int error;
 
-	(void)context;
-
-	/* Handles the information availability. */
-	if (signo != LIBC_TIMER_WAKE_SIGNAL || information == NULL ||
-	    information->si_code != SI_TIMER)
-
-		/* Returns the computed result. */
-		return;
+	/* Decodes the timer's public id and finds its slot. */
 	id = (uint32_t)information->si_value.__sival_pad;
+	error = timer_id_slot(id, &slot);
+	if (error != 0)
+		return 1;
 
-	/* Handles a failed timer id slot operation. */
-	if (timer_id_slot(id, &slot) != 0)
-		return;
+	/* Holds the slot so that timer_delete() waits for this check. */
 	record = &timer_slots[slot];
 	(void)__atomic_add_fetch(&record->handler_refs, 1, __ATOMIC_ACQUIRE);
 
-	/* Handles a failed atomic load n operation. */
-	if (__atomic_load_n(&record->state, __ATOMIC_ACQUIRE) !=
-		TIMER_SLOT_ACTIVE ||
-	    __atomic_load_n(&record->public_id, __ATOMIC_RELAXED) != id) {
+	/* Drops a stale expiry: the slot was deleted or reused. */
+	state = __atomic_load_n(&record->state, __ATOMIC_ACQUIRE);
+	current_id = __atomic_load_n(&record->public_id, __ATOMIC_RELAXED);
+	if (state != TIMER_SLOT_ACTIVE || current_id != id) {
 		(void)__atomic_sub_fetch(&record->handler_refs, 1,
 					 __ATOMIC_RELEASE);
 
-		/* Returns the computed result. */
-		return;
+		/* The expiry is not this timer's: the service must not wake. */
+		return 1;
 	}
-	timer_pending_increment(&record->pending);
 
-	/*
- * usync wake is a raw syscall and therefore does not run cancellation
-	 * or errno machinery in signal context.  The generation comparison in
-	 * the worker makes this safe even when the wake runs just before it
-	 * sleeps. */
-	(void)__atomic_add_fetch(&timer_wake_generation, 1, __ATOMIC_RELEASE);
-	(void)__syscall6(KERN_SYS_usync, (uintptr_t)&timer_wake_generation,
-			 KERN_USYNC_WAKE, 0, 0, UINT32_MAX,
-			 KERN_USYNC_PRIVATE);
+	/* Counts the expiry for the worker, then lets the slot go. */
+	timer_pending_increment(&record->pending);
 	(void)__atomic_sub_fetch(&record->handler_refs, 1, __ATOMIC_RELEASE);
+
+	/* Succeeded: the expiry is recorded and the service wakes the worker. */
+	return 0;
 }
 
 /* Supports the timer callback still valid operation. */
@@ -818,49 +702,92 @@ timer_dispatch_slot(
 	timer_dispatch_pending(slot, id, count);
 }
 
-/* Supports the timer worker operation. */
-static void *
-timer_worker(
-	void *argument)
+/* Runs the callback of every timer that has expired since the last pass. */
+static void
+timer_dispatch(
+	void)
 {
-	uint32_t observed;
 	unsigned slot;
-	sigset_t signal_set;
+	uint32_t pending;
 
-	signal_set = (sigset_t)1ULL << (LIBC_TIMER_WAKE_SIGNAL - 1U);
+	/* Serves each slot that has a pending expiry. */
+	for (slot = 0;
+	     slot < LIBC_TIMER_MAX;
+	     slot++) {
+		pending = __atomic_load_n(&timer_slots[slot].pending,
+					  __ATOMIC_ACQUIRE);
+		if (pending != 0)
+			timer_dispatch_slot(slot);
+	}
+}
 
-	(void)argument;
+/*
+ * Forgets every timer in the child after fork.
+ *
+ * POSIX timers are not inherited.  Only the calling thread survives, so
+ * discard the copied slots and invalidate every public ID.  The fixed slot
+ * array intentionally needs no allocation or freeing here.  The service puts
+ * the reserved signal back and forgets the worker itself.
+ */
+static void
+timer_fork_child(
+	void)
+{
+	unsigned slot;
+	uint32_t state;
+	uint32_t pending;
+	uint32_t references;
+	uint32_t public_id;
+	int used;
 
 	/*
- * At least the worker must always be able to receive the reserved
-	 * signal, even when the thread that created the first timer had it
-	 * blocked.  Build the private bit directly because the public sigset
-	 * helpers intentionally reject every signal above SIGRTMAX. */
-	(void)timer_syscall(KERN_SYS_sigprocmask, SIG_UNBLOCK,
-			    (uintptr_t)&signal_set, 0, 0);
+	 * Process each slot.  A slot already free is left as it is: where the
+	 * processor has no atomic instructions every atomic store is a library
+	 * call that takes a lock, and most processes never use a timer.
+	 */
+	for (slot = 0;
+	     slot < LIBC_TIMER_MAX;
+	     slot++) {
+		/* Samples the fields that a used slot leaves non-zero. */
+		state = __atomic_load_n(&timer_slots[slot].state,
+					__ATOMIC_RELAXED);
+		pending = __atomic_load_n(&timer_slots[slot].pending,
+					  __ATOMIC_RELAXED);
+		references = __atomic_load_n(&timer_slots[slot].handler_refs,
+					     __ATOMIC_RELAXED);
+		public_id = __atomic_load_n(&timer_slots[slot].public_id,
+					    __ATOMIC_RELAXED);
 
-	/* Continue until the operation reaches a terminal state. */
-	for (;;) {
-		observed = __atomic_load_n(&timer_wake_generation, __ATOMIC_ACQUIRE);
+		/* A slot is used when any of the sampled fields is set. */
+		used = 0;
+		if (state != TIMER_SLOT_FREE)
+			used = 1;
+		else if (pending != 0)
+			used = 1;
+		else if (references != 0)
+			used = 1;
+		else if (public_id != 0)
+			used = 1;
 
-		/* Process each element required by the operation. */
-		for (slot = 0; slot < LIBC_TIMER_MAX; slot++) {
-			/* Handles a failed atomic load n operation. */
-			if (__atomic_load_n(&timer_slots[slot].pending,
-					    __ATOMIC_ACQUIRE) != 0)
-				timer_dispatch_slot(slot);
+		/* Frees a used slot. */
+		if (used != 0) {
+			__atomic_store_n(&timer_slots[slot].state,
+					 TIMER_SLOT_FREE, __ATOMIC_RELAXED);
+			__atomic_store_n(&timer_slots[slot].pending, 0,
+					 __ATOMIC_RELAXED);
+			__atomic_store_n(&timer_slots[slot].handler_refs, 0,
+					 __ATOMIC_RELAXED);
+			__atomic_store_n(&timer_slots[slot].public_id, 0,
+					 __ATOMIC_RELAXED);
 		}
 
-		/* Handles a failed atomic load n operation. */
-		if (__atomic_load_n(&timer_wake_generation, __ATOMIC_ACQUIRE) ==
-		    observed) {
-			(void)__syscall6(KERN_SYS_usync,
-					 (uintptr_t)&timer_wake_generation,
-					 KERN_USYNC_WAIT, observed, 0, 0,
-					 KERN_USYNC_PRIVATE);
-		}
+		/* Invalidates every public ID the slot handed out. */
+		timer_slots[slot].kernel_id = 0;
+		timer_slots[slot].generation =
+		    (timer_slots[slot].generation + 1U) &
+		    LIBC_TIMER_GENERATION_MASK;
 	}
 
-	/* Reports that no result is available. */
-	return NULL;
+	/* Replaces the lock that a thread of the parent may have held. */
+	timer_lock = (pthread_mutex_t)PTHREAD_MUTEX_INITIALIZER;
 }

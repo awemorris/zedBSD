@@ -32,6 +32,7 @@
 #include <drivers/generic/serial-console.h>
 #include <drivers/platform/riscv-virt/virt-pci.h>
 #include <drivers/serial/ns16550.h>
+#include <drivers/serial/uart-line.h>
 #include <kern/boot.h>
 #include <kern/disk.h>
 #include <kern/klog.h>
@@ -39,6 +40,7 @@
 #include <kern/platform.h>
 #include <kern/pmem.h>
 #include <kern/text-display.h>
+#include <kern/tty.h>
 
 /*
  * How much of memory at the device tree's address may be read.  The
@@ -188,6 +190,10 @@ kern_platform_input_init(
 		return error;
 	}
 
+	/* Shows the console's terminals the serial line, so that they can read and change its settings. */
+	drv_ns16550_line_init(&uart, uart.clock_hz, uart.fallback_baud);
+	tty_console_set_line(&drv_ns16550_line_ops, &uart);
+
 	/* Succeeded: the serial line types into the console. */
 	return 0;
 }
@@ -312,6 +318,11 @@ probe_uart(
 		kern_logf("riscv-virt: no serial port (%d)\n", error);
 		return;
 	}
+
+	/* Remembers the speed the tree names for the line, for the terminal to report until it can read it. */
+	uart.fallback_baud = drv_fdt_stdout_baud(&fdt);
+	if (uart.fallback_baud == 0U)
+		uart.fallback_baud = DRV_UART_BAUD_DEFAULT;
 
 	/* Keeps the UART for the input start and reports where it is. */
 	uart_present = 1;

@@ -56,6 +56,7 @@
 
 struct cwdinfo;
 struct ucred;
+struct process;
 struct file;
 struct vm_device_mapping;
 struct uaccess_pin;
@@ -229,6 +230,16 @@ struct file_ops {
 	 * that has it accepts O_DIRECT.  Reports the bytes moved or -errno.
 	 */
 	ssize_t (*pdirect)(struct file *, int write, const struct uaccess_pin *, size_t pin_offset, size_t, off_t);
+
+	/*
+	 * Called each time a descriptor that refers to the file is closed
+	 * (close, the descriptor dup2 replaces, exec, the end of the table),
+	 * with the process the table belongs to.  Holds no lock; may sleep.
+	 */
+	void (*descriptor_closed)(struct file *, struct process *);
+
+	/* Exec closes the file's descriptors even without FD_CLOEXEC. */
+	unsigned close_on_exec;
 };
 
 struct file {
@@ -488,6 +499,16 @@ file_status_flags_get(
 {
 	return file != NULL ? (int)atomic_load_acquire(&file->f_flags) : 0;
 }
+
+/* Reports whether open file status flags allow reading through the file. */
+int
+file_access_readable(
+	int flags);
+
+/* Reports whether open file status flags allow writing through the file. */
+int
+file_access_writable(
+	int flags);
 
 void
 file_status_flags_update(

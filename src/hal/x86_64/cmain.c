@@ -49,6 +49,7 @@ prekern_amd64_cmain(
 	prekern_bsp_boot_init(raw_boot_info);
 	prekern_pcat_cons_init();
 	amd64_cpu_init();
+	amd64_cpu_report_cr4();
 	prekern_amd64_percpu_bootstrap();
 
 	hal_puts("\nzedBSD " ZEDBSD_VERSION "\n");

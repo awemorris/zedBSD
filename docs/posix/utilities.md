@@ -71,7 +71,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `iconv` | Base | dir | supported | P | installed |
 | `id` | Base | dir | supported | P | installed |
 | `ipcrm` | XSI | dir | supported | O | userland/base/ipcrm/main.c: `q:m:s:Q:M:S:` equals the synopsis |
-| `ipcs` | XSI | dir | supported | O | userland/base/ipcs/main.c: option string `aqmsbcopt` equals the synopsis; it lists the objects of the emulated System V IPC (see msgget, semget, shmget) |
+| `ipcs` | XSI | dir | supported | O | userland/base/ipcs/main.c: option string `aqmsbcopt` equals the synopsis; it lists the objects of the kernel's System V IPC tables, one slot at a time (see msgget, semget, shmget) |
 | `jobs` | UP | builtin | supported | H | shell built-in; shell case(s) b53 as expected |
 | `join` | Base | dir | supported | P | installed |
 | `kill` | XSI | dir+builtin | supported | H | installed; shell case(s) b40 as expected |

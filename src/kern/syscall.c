@@ -26,8 +26,10 @@
 #include "kern/clock.h"
 #include "kern/inode.h"
 #include "kern/exec.h"
+#include "kern/exec-args.h"
 #include "kern/kmem.h"
 #include "kern/namei.h"
+#include "kern/path-buffer.h"
 #include "kern/namecache.h"
 #include "kern/net/packet-buf.h"
 #include "kern/net/socket.h"
@@ -48,6 +50,8 @@
 #include "kern/thread.h"
 #include "kern/uaccess.h"
 #include "kern/usync.h"
+#include "kern/sysv-ipc.h"
+#include "kern/posix-mq.h"
 #include "kern/vm-object.h"
 #include "kern/vmspace.h"
 #include "kern/vm-device.h"
@@ -132,13 +136,6 @@ struct sockaddr_output_pin {
 	struct uaccess_pin address;
 	struct uaccess_pin length;
 	socklen_t capacity;
-};
-
-struct syscall_exec_args {
-	char *argv[KERN_SPAWN_ARG_MAX + 1U];
-	char *envp[KERN_SPAWN_ENV_MAX + 1U];
-	char strings[KERN_SPAWN_STRING_MAX];
-	size_t used;
 };
 
 struct syscall_inode_ref {
@@ -247,7 +244,6 @@ static intptr_t sys_statvfs_call(const uintptr_t args[6], int by_fd);
 static intptr_t sys_quotactl_call(const uintptr_t args[6]);
 static intptr_t sys_snapshotctl_call(const uintptr_t args[6]);
 static intptr_t sys_nanosleep_call(const uintptr_t args[6]);
-static int copy_exec_vector(uintptr_t address, char **vector, unsigned maximum, struct syscall_exec_args *copy, int optional);
 static SYSCALL_EXT intptr_t sys_positional_call(const uintptr_t args[6], int writing);
 static SYSCALL_EXT intptr_t sys_vector_call(const uintptr_t args[6], int writing);
 static intptr_t sys_fsync_call(const uintptr_t args[6]);
@@ -585,6 +581,7 @@ syscall_init(
 {
 	poll_init();
 	usync_init();
+	sysv_ipc_init();
 	(void)mutex_init(&user_atomic_lock, LOCK_RANK_USER_ATOMIC,
 	    "user atomic");
 	signal_init();
@@ -2810,7 +2807,7 @@ syscall_context_at(
 	 * may chroot meanwhile), which syscall_context_release() gives back;
 	 * the directory is the held file's, which its reference keeps.  The
 	 * copy lives on the caller's stack and is not a dynamically owned
-	 * record (its flags are clear).
+	 * record (it does not carry CWDINFO_DYNAMIC).
 	 */
 	source = process->cwdi;
 	kern_memset(temporary, 0, sizeof(*temporary));
@@ -2824,6 +2821,14 @@ syscall_context_at(
 	spin_unlock_irqrestore(&source->lock, irq);
 
 	temporary->cwd = (*held)->f_path;
+
+	/*
+	 * A directory opened to search is searched without a permission check
+	 * where a walk begins; the walk checks every directory it enters.
+	 */
+	if ((file_status_flags_get(*held) & O_ACCMODE) == O_SEARCH)
+		temporary->flags |= CWDINFO_SEARCH_GRANTED;
+
 	*context = temporary;
 	return 0;
 }
@@ -2842,7 +2847,7 @@ sys_open_call(
 	struct file *held;
 	struct file *files[1];
 	struct filedesc_reservation reservation;
-	char path[PATH_MAX];
+	char *path;
 	uintptr_t path_address;
 	int flags;
 	mode_t mode;
@@ -2871,9 +2876,16 @@ sys_open_call(
 	if (credential == NULL)
 		return -EINVAL;
 
+	/* Takes the buffer the path is read into. */
+	path = kern_path_buffer_get();
+	if (path == NULL) {
+		cred_release(credential);
+		return -ENOMEM;
+	}
+
 	/* Reserves the descriptor before opening, then opens with the caller's credential. */
 	kern_memset(&reservation, 0, sizeof(reservation));
-	error = copyinstr(path_address, path, sizeof(path), NULL);
+	error = copyinstr(path_address, path, KERN_PATH_BUFFER_BYTES, NULL);
 	held = NULL;
 	if (error == 0 && path[0] == '/')
 		context = process->cwdi;
@@ -2896,6 +2908,9 @@ sys_open_call(
 		    flags & ~(O_CLOEXEC | O_CLOFORK),
 		    (mode & 07777U) & ~process->umask,
 		    &file);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(path);
 	syscall_context_release(&temporary, held);
 	if (held != NULL)
 		(void)file_close(held);
@@ -3471,7 +3486,8 @@ descriptor_link_getattr(
 	struct stat *status)
 {
 	struct file *file;
-	char target[PATH_MAX];
+	char *target;
+	size_t target_length;
 	unsigned access;
 	int descriptor;
 	int error;
@@ -3482,13 +3498,25 @@ descriptor_link_getattr(
 	if (error != 0)
 		return error;
 
+	/* Takes the buffer the target is rendered in. */
+	target = kern_path_buffer_get();
+	if (target == NULL)
+		return ENOMEM;
+
 	/* Measures the target the link shows. */
-	error = descriptor_link_target(process, alias, target, sizeof(target));
-	if (error != 0)
+	error = descriptor_link_target(process, alias, target,
+				       KERN_PATH_BUFFER_BYTES);
+	if (error != 0) {
+		kern_path_buffer_put(target);
 		return error;
+	}
+
+	/* Measures the target and gives the buffer back. */
+	target_length = kern_strlen(target);
+	kern_path_buffer_put(target);
 
 	/* The link is owned by the process that holds the descriptor. */
-	status->st_size = (off_t)kern_strlen(target);
+	status->st_size = (off_t)target_length;
 	status->st_rdev = 0;
 	status->st_nlink = 1;
 	cred = cred_current();
@@ -3515,9 +3543,9 @@ descriptor_link_getattr(
 
 	/* The owner's bits: search always, read and write as opened. */
 	status->st_mode = S_IFLNK | 0100U;
-	if (access == O_RDONLY || access == O_RDWR)
+	if (file_access_readable(access))
 		status->st_mode |= 0400U;
-	if (access == O_WRONLY || access == O_RDWR)
+	if (file_access_writable(access))
 		status->st_mode |= 0200U;
 
 	/* Succeeded: status describes the link. */
@@ -3640,7 +3668,7 @@ sys_chdir_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
-	char path[PATH_MAX];
+	char *path;
 	int error;
 
 	/* Refuses the call without a current directory to change. */
@@ -3648,10 +3676,18 @@ sys_chdir_call(
 	if (process == NULL || process->cwdi == NULL)
 		return -EINVAL;
 
+	/* Takes the buffer the path is read into. */
+	path = kern_path_buffer_get();
+	if (path == NULL)
+		return -ENOMEM;
+
 	/* Reads the path and walks to it. */
-	error = copyinstr(args[0], path, sizeof(path), NULL);
+	error = copyinstr(args[0], path, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0)
 		error = fs_chdir(process->cwdi, path);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(path);
 
 	/* Reports the outcome of the walk. */
 	if (error != 0)
@@ -3665,7 +3701,7 @@ sys_chroot_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
-	char path[PATH_MAX];
+	char *path;
 	int error;
 
 	/* Refuses the call without a name space to narrow. */
@@ -3673,10 +3709,18 @@ sys_chroot_call(
 	if (process == NULL || process->cwdi == NULL)
 		return -EINVAL;
 
+	/* Takes the buffer the path is read into. */
+	path = kern_path_buffer_get();
+	if (path == NULL)
+		return -ENOMEM;
+
 	/* Reads the path and moves the root to it. */
-	error = copyinstr(args[0], path, sizeof(path), NULL);
+	error = copyinstr(args[0], path, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0)
 		error = fs_chroot(process->cwdi, path);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(path);
 
 	/* Reports the outcome of the change. */
 	if (error != 0)
@@ -3761,7 +3805,7 @@ sys_getcwd_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
-	char path[PATH_MAX];
+	char *path;
 	size_t length;
 	int error;
 
@@ -3770,18 +3814,30 @@ sys_getcwd_call(
 	if (process == NULL || process->cwdi == NULL)
 		return -EINVAL;
 
+	/* Takes the buffer the path is rendered in. */
+	path = kern_path_buffer_get();
+	if (path == NULL)
+		return -ENOMEM;
+
 	/* Renders the current directory as a path. */
-	error = fs_getcwd(process->cwdi, path, sizeof(path));
-	if (error != 0)
+	error = fs_getcwd(process->cwdi, path, KERN_PATH_BUFFER_BYTES);
+	if (error != 0) {
+		kern_path_buffer_put(path);
 		return -error;
+	}
 
 	/* Rejects a buffer the path does not fit in. */
 	length = kern_strlen(path) + 1U;
-	if (length > args[1])
+	if (length > args[1]) {
+		kern_path_buffer_put(path);
 		return -ERANGE;
+	}
 
 	/* Copies the path out and reports where it landed. */
 	error = copyout(path, args[0], length);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(path);
 	if (error != 0)
 		return -error;
 	return (intptr_t)args[0];
@@ -3894,9 +3950,9 @@ sys_mmap_call(
 			access_mode = file_status_flags_get(file) & O_ACCMODE;
 			if (!shared ||
 			    (args[2] & PROT_EXEC) != 0 ||
-			    access_mode == O_WRONLY ||
+			    !file_access_readable(access_mode) ||
 			    ((args[2] & PROT_WRITE) != 0 &&
-			     access_mode == O_RDONLY)) {
+			     !file_access_writable(access_mode))) {
 				(void)file_close(file);
 				return -EACCES;
 			}
@@ -3956,14 +4012,14 @@ sys_mmap_call(
 
 		if (file->f_inode == NULL ||
 		    file->f_inode->i_type != INODE_REG ||
-		    (file_status_flags_get(file) & O_ACCMODE) == O_WRONLY) {
+		    !file_access_readable(file_status_flags_get(file))) {
 			(void)file_close(file);
 			return -EACCES;
 		}
 
 		/* Refuses a shared writable mapping of a handle that cannot write back. */
 		if (shared && (args[2] & PROT_WRITE) != 0 &&
-		    ((file_status_flags_get(file) & O_ACCMODE) == O_RDONLY ||
+		    (!file_access_writable(file_status_flags_get(file)) ||
 		     file->f_ops == NULL || file->f_ops->pwrite == NULL)) {
 			(void)file_close(file);
 			return -EACCES;
@@ -4529,7 +4585,7 @@ sys_mount_call(
 	struct fat_mount_args internal;
 	struct fat_mount_args *mount_arguments;
 	char type[NAME_MAX + 1U];
-	char directory[PATH_MAX];
+	char *directory;
 	uint32_t header[2];
 	int flags;
 	int mount_flags;
@@ -4549,10 +4605,15 @@ sys_mount_call(
 	    MNT_NOJOURNAL | MNT_NOEXEC)) != 0)
 		return -EINVAL;
 
+	/* Takes the buffer the directory is read into. */
+	directory = kern_path_buffer_get();
+	if (directory == NULL)
+		return -ENOMEM;
+
 	/* Copies the type and the directory. */
 	error = copyinstr(args[0], type, sizeof(type), NULL);
 	if (error == 0)
-		error = copyinstr(args[1], directory, sizeof(directory), NULL);
+		error = copyinstr(args[1], directory, KERN_PATH_BUFFER_BYTES, NULL);
 	kern_memset(&requested, 0, sizeof(requested));
 	kern_memset(&internal, 0, sizeof(internal));
 
@@ -4609,6 +4670,9 @@ sys_mount_call(
 		    mount_flags, mount_arguments);
 	}
 
+	/* Gives the buffer back. */
+	kern_path_buffer_put(directory);
+
 	/* Reports the outcome of the call. */
 	if (error != 0)
 		return -error;
@@ -4621,7 +4685,7 @@ sys_unmount_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
-	char directory[PATH_MAX];
+	char *directory;
 	int error;
 	const struct ucred *cred;
 
@@ -4639,10 +4703,18 @@ sys_unmount_call(
 	if ((args[1] & ~(uintptr_t)MNT_FORCE) != 0)
 		return -EINVAL;
 
+	/* Takes the buffer the mount point is read into. */
+	directory = kern_path_buffer_get();
+	if (directory == NULL)
+		return -ENOMEM;
+
 	/* Reads the mount point and detaches it. */
-	error = copyinstr(args[0], directory, sizeof(directory), NULL);
+	error = copyinstr(args[0], directory, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0)
 		error = unmount_context_flags(process->cwdi, directory, (int)args[1]);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(directory);
 
 	/* Reports the outcome of the call. */
 	if (error != 0)
@@ -4660,7 +4732,7 @@ sys_statvfs_call(
 	struct statvfs status;
 	struct path path;
 	struct file *file;
-	char pathname[PATH_MAX];
+	char *pathname;
 	int error;
 
 	process = current_process();
@@ -4676,9 +4748,20 @@ sys_statvfs_call(
 			return -EBADF;
 		error = mount_statvfs(file->f_path.p_mount, &status);
 	} else {
-		error = copyinstr(args[0], pathname, sizeof(pathname), NULL);
+		/* Takes the buffer the path is read into. */
+		pathname = kern_path_buffer_get();
+		if (pathname == NULL)
+			return -ENOMEM;
+
+		/* Reads the path from the caller. */
+		error = copyinstr(args[0], pathname, KERN_PATH_BUFFER_BYTES, NULL);
 		if (error == 0)
 			error = namei_path_at(process->cwdi, pathname, &path);
+
+		/* Gives the buffer back. */
+		kern_path_buffer_put(pathname);
+
+		/* Asks the mount the path names. */
 		if (error == 0) {
 			error = mount_statvfs(path.p_mount, &status);
 			path_release(&path);
@@ -4704,7 +4787,7 @@ sys_quotactl_call(
 	struct process *process;
 	struct quota_control request;
 	struct path path;
-	char pathname[PATH_MAX];
+	char *pathname;
 	int error;
 	int allowed;
 	const struct ucred *cred;
@@ -4719,7 +4802,14 @@ sys_quotactl_call(
 	    process->cwdi == NULL ||
 	    args[1] == 0)
 		return -EINVAL;
-	error = copyinstr(args[0], pathname, sizeof(pathname), NULL);
+
+	/* Takes the buffer the path is read into. */
+	pathname = kern_path_buffer_get();
+	if (pathname == NULL)
+		return -ENOMEM;
+
+	/* Reads the path from the caller. */
+	error = copyinstr(args[0], pathname, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0)
 		error = copyin(args[1], &request, sizeof(request));
 	if (error == 0 &&
@@ -4753,6 +4843,9 @@ sys_quotactl_call(
 	/* Runs the request on the path's mount and copies it back. */
 	if (error == 0)
 		error = namei_path_at(process->cwdi, pathname, &path);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(pathname);
 	if (error == 0) {
 		error = mount_quotactl(path.p_mount, &request);
 		path_release(&path);
@@ -4775,7 +4868,7 @@ sys_snapshotctl_call(
 	struct process *process;
 	struct snapshot_control request;
 	struct path path;
-	char pathname[PATH_MAX];
+	char *pathname;
 	int error;
 	const struct ucred *cred;
 
@@ -4790,8 +4883,13 @@ sys_snapshotctl_call(
 	if (!cred_is_superuser(cred))
 		return -EPERM;
 
+	/* Takes the buffer the path is read into. */
+	pathname = kern_path_buffer_get();
+	if (pathname == NULL)
+		return -ENOMEM;
+
 	/* Copies and validates the request, then runs it on the path's mount. */
-	error = copyinstr(args[0], pathname, sizeof(pathname), NULL);
+	error = copyinstr(args[0], pathname, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0)
 		error = copyin(args[1], &request, sizeof(request));
 	if (error == 0 &&
@@ -4802,6 +4900,9 @@ sys_snapshotctl_call(
 		error = EINVAL;
 	if (error == 0)
 		error = namei_path_at(process->cwdi, pathname, &path);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(pathname);
 	if (error == 0) {
 		error = mount_snapshotctl(path.p_mount, &request);
 		path_release(&path);
@@ -4899,63 +5000,6 @@ sys_nanosleep_call(
 
 		return -EINTR;
 	}
-}
-
-/* Copies a NULL-terminated user string vector into the exec argument block. */
-static int
-copy_exec_vector(
-	uintptr_t address,
-	char **vector,
-	unsigned maximum,
-	struct syscall_exec_args *copy,
-	int optional)
-{
-	unsigned index;
-	size_t length;
-	int error;
-#ifdef KERN_USER_ABI_LP64
-	uintptr_t pointer;
-#else
-	uint32_t pointer;
-#endif
-
-	/* A missing vector is allowed only where the caller says so. */
-	if (address == 0) {
-		if (!optional)
-			return EFAULT;
-		vector[0] = NULL;
-		return 0;
-	}
-
-	/* Copies each string until the terminating null pointer. */
-	for (index = 0; index < maximum; index++) {
-		error = copyin(address + index * sizeof(pointer), &pointer,
-				   sizeof(pointer));
-		if (error != 0)
-			return error;
-		if (pointer == 0) {
-			vector[index] = NULL;
-			if (index == 0 && !optional)
-				return EINVAL;
-			return 0;
-		}
-
-		/* Copies one argument into the block, refusing one that does not fit. */
-		if (copy->used >= sizeof(copy->strings))
-			return E2BIG;
-		vector[index] = copy->strings + copy->used;
-		error = copyinstr(pointer, vector[index],
-				  sizeof(copy->strings) - copy->used, &length);
-		if (error != 0) {
-			if (error == ENAMETOOLONG)
-				return E2BIG;
-			return error;
-		}
-
-		copy->used += length;
-	}
-
-	return E2BIG;
 }
 
 /* Handles pread(2) and pwrite(2) through a bounce buffer. */
@@ -5380,7 +5424,7 @@ sys_stat_path_call(
 	struct file *held;
 	struct path path;
 	struct stat status;
-	char pathname[PATH_MAX];
+	char *pathname;
 	uintptr_t pathname_address;
 	uintptr_t status_address;
 	int descriptor;
@@ -5406,8 +5450,13 @@ sys_stat_path_call(
 	if (at && ((int)args[3] & ~AT_SYMLINK_NOFOLLOW) != 0)
 		return -EINVAL;
 
+	/* Takes the buffer the path is read into. */
+	pathname = kern_path_buffer_get();
+	if (pathname == NULL)
+		return -ENOMEM;
+
 	/* Resolves the path in the requested context. */
-	error = copyinstr(pathname_address, pathname, sizeof(pathname), NULL);
+	error = copyinstr(pathname_address, pathname, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0 && pathname[0] == '/') {
 		context = process->cwdi;
 		held = NULL;
@@ -5424,6 +5473,9 @@ sys_stat_path_call(
 			namei_flags = NAMEI_NOFOLLOW_FINAL;
 		error = namei_path_flags_at(context, pathname, namei_flags, &path);
 	}
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(pathname);
 
 	/*
 	 * A /dev/fd node reports the file its descriptor holds, as fstat of
@@ -5467,7 +5519,7 @@ sys_truncate_call(
 	struct inode *inode;
 	struct path path;
 	struct file *file;
-	char pathname[PATH_MAX];
+	char *pathname;
 	off_t length;
 	int error;
 	int limit_exceeded;
@@ -5488,7 +5540,7 @@ sys_truncate_call(
 		file = filedesc_get_ref(process->fd, (int)args[0]);
 		if (file == NULL)
 			return -EBADF;
-		if ((file_status_flags_get(file) & O_ACCMODE) == O_RDONLY) {
+		if (!file_access_writable(file_status_flags_get(file))) {
 			(void)file_close(file);
 			return -EINVAL;
 		}
@@ -5496,10 +5548,21 @@ sys_truncate_call(
 		/* Resolves the file from the path when no descriptor was given. */
 		inode = file->f_inode;
 	} else {
-		error = copyinstr(args[0], pathname, sizeof(pathname), NULL);
-		if (error != 0)
+		/* Takes the buffer the path is read into. */
+		pathname = kern_path_buffer_get();
+		if (pathname == NULL)
+			return -ENOMEM;
+
+		/* Reads the path from the caller. */
+		error = copyinstr(args[0], pathname, KERN_PATH_BUFFER_BYTES, NULL);
+		if (error != 0) {
+			kern_path_buffer_put(pathname);
 			return -error;
+		}
+
+		/* Walks to the file and gives the buffer back. */
 		error = namei_path_at(process->cwdi, pathname, &path);
+		kern_path_buffer_put(pathname);
 		if (error != 0)
 			return -error;
 		inode = path.p_inode;
@@ -5622,8 +5685,8 @@ sys_mutation_common(
 	struct inode *created;
 	struct inode *source;
 	struct inode *target;
-	char pathname[PATH_MAX];
-	char other_pathname[PATH_MAX];
+	char *pathname;
+	char *other_pathname;
 	char storage[NAME_MAX + 1U];
 	char other_storage[NAME_MAX + 1U];
 	mode_t process_umask;
@@ -5635,6 +5698,8 @@ sys_mutation_common(
 	/* Starts with nothing resolved and nothing held. */
 	process = current_process();
 	credential = NULL;
+	pathname = NULL;
+	other_pathname = NULL;
 	held = NULL;
 	other_held = NULL;
 	created = NULL;
@@ -5652,10 +5717,18 @@ sys_mutation_common(
 		return -EINVAL;
 	process_umask = process->umask;
 
-	/* Resolves the parent of the first path. */
-	error = copyinstr(old_address, pathname, sizeof(pathname), NULL);
+	/* Takes the buffer the first path is read into, then reads it. */
+	pathname = kern_path_buffer_get();
+	if (pathname == NULL) {
+		error = ENOMEM;
+	} else {
+		error = copyinstr(old_address, pathname,
+		    KERN_PATH_BUFFER_BYTES, NULL);
+	}
 	if (error != 0)
 		goto out_held;
+
+	/* Resolves the parent of the first path. */
 	if (pathname[0] == '/') {
 		context = process->cwdi;
 	} else {
@@ -5724,9 +5797,16 @@ sys_mutation_common(
 
 		mount_vfs_transaction_leave(parent.p_mount);
 	} else {
+		/* Takes the buffer the second path is read into, then reads it. */
+		other_pathname = kern_path_buffer_get();
+		if (other_pathname == NULL) {
+			error = ENOMEM;
+		} else {
+			error = copyinstr(new_address, other_pathname,
+			    KERN_PATH_BUFFER_BYTES, NULL);
+		}
+
 		/* A rename resolves the second parent on the same mount. */
-		error = copyinstr(new_address, other_pathname,
-		    sizeof(other_pathname), NULL);
 		if (error == 0 && other_pathname[0] == '/')
 			other_context = process->cwdi;
 		else if (error == 0)
@@ -5738,6 +5818,9 @@ sys_mutation_common(
 			if (error == 0)
 				other_valid = 1;
 		}
+
+		/* Gives the second path's buffer back. */
+		kern_path_buffer_put(other_pathname);
 
 		/* Resolves both ends of a rename inside one file system. */
 		if (error == 0 && parent.p_mount != other_parent.p_mount)
@@ -5790,6 +5873,9 @@ sys_mutation_common(
 		namecache_remove(parent.p_inode, &name);
 	path_release(&parent);
 out_held:
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(pathname);
 	syscall_context_release(&temporary, held);
 	if (held != NULL)
 		(void)file_close(held);
@@ -6497,7 +6583,7 @@ sys_access_call(
 	struct process *process;
 	struct path path;
 	struct ucred real;
-	char pathname[PATH_MAX];
+	char *pathname;
 	int error;
 	const struct ucred *cred;
 
@@ -6509,10 +6595,18 @@ sys_access_call(
 	    ((int)args[1] & ~(R_OK | W_OK | X_OK)) != 0)
 		return -EINVAL;
 
+	/* Takes the buffer the path is read into. */
+	pathname = kern_path_buffer_get();
+	if (pathname == NULL)
+		return -ENOMEM;
+
 	/* Reads the path and walks to it. */
-	error = copyinstr(args[0], pathname, sizeof(pathname), NULL);
+	error = copyinstr(args[0], pathname, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0)
 		error = namei_path_at(process->cwdi, pathname, &path);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(pathname);
 
 	/* Tests access against the real identity rather than the effective one. */
 	if (error == 0) {
@@ -6541,24 +6635,40 @@ sys_resolve_path_at(
 {
 	struct cwdinfo temporary;
 	struct cwdinfo *context;
-	char pathname[PATH_MAX];
+	char *pathname;
 	int error;
 
 	if (process == NULL || process->cwdi == NULL || path == NULL || held == NULL)
 		return EINVAL;
 	*held = NULL;
-	error = copyinstr(address, pathname, sizeof(pathname), NULL);
-	if (error != 0)
+
+	/* Takes the buffer the path is read into. */
+	pathname = kern_path_buffer_get();
+	if (pathname == NULL)
+		return ENOMEM;
+
+	/* Reads the path from the caller. */
+	error = copyinstr(address, pathname, KERN_PATH_BUFFER_BYTES, NULL);
+	if (error != 0) {
+		kern_path_buffer_put(pathname);
 		return error;
+	}
+
+	/* Takes the directory the path is relative to. */
 	if (pathname[0] == '/') {
 		context = process->cwdi;
 	} else {
 		error = syscall_context_at(process, dirfd, &temporary, &context, held);
-		if (error != 0)
+		if (error != 0) {
+			kern_path_buffer_put(pathname);
 			return error;
+		}
 	}
 
 	error = namei_path_flags_at(context, pathname, namei_flags, path);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(pathname);
 	syscall_context_release(&temporary, *held);
 	if (error != 0 && *held != NULL) {
 		(void)file_close(*held);
@@ -7308,7 +7418,7 @@ sys_linkat_call(
 	struct path target;
 	struct path parent;
 	struct componentname name;
-	char new_path[PATH_MAX];
+	char *new_path;
 	char storage[NAME_MAX + 1U];
 	unsigned namei_flags;
 	int flags;
@@ -7337,10 +7447,21 @@ sys_linkat_call(
 		&target, &old_held);
 	if (error != 0)
 		return -error;
-	error = copyinstr(args[3], new_path, sizeof(new_path), NULL);
+
+	/* Takes the buffer the new name's path is read into, then reads it. */
+	new_path = kern_path_buffer_get();
+	if (new_path == NULL)
+		error = ENOMEM;
+	else
+		error = copyinstr(args[3], new_path, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0)
 		error = sys_parent_path_at(process, (int)args[2], new_path,
 			&temporary, &context, &new_held, &parent, &name, storage);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(new_path);
+
+	/* Remembers that the parent is held. */
 	if (error == 0)
 		parent_valid = 1;
 
@@ -7349,6 +7470,8 @@ sys_linkat_call(
 		mount_vfs_transaction_enter(parent.p_mount);
 	if (error == 0)
 		error = vfs_may_create(parent.p_inode, cred);
+	if (error == 0)
+		error = vfs_may_link(target.p_inode, cred);
 	if (error == 0)
 		error = inode_link(parent.p_inode, &name, target.p_inode);
 	if (error == 0)
@@ -7384,8 +7507,8 @@ sys_symlinkat_call(
 	struct componentname name;
 	struct inode_creation_request creation;
 	struct inode *created;
-	char target[PATH_MAX];
-	char pathname[PATH_MAX];
+	char *target;
+	char *pathname;
 	char storage[NAME_MAX + 1U];
 	int error;
 	int parent_valid;
@@ -7394,6 +7517,8 @@ sys_symlinkat_call(
 	process = current_process();
 	cred = cred_current();
 	credential = NULL;
+	target = NULL;
+	pathname = NULL;
 	held = NULL;
 	created = NULL;
 	parent_valid = 0;
@@ -7405,10 +7530,19 @@ sys_symlinkat_call(
 	if (credential == NULL)
 		return -EINVAL;
 
+	/* Takes the buffers the link's target and the new name's path are read into. */
+	target = kern_path_buffer_get();
+	pathname = kern_path_buffer_get();
+	if (target == NULL || pathname == NULL)
+		error = ENOMEM;
+	else
+		error = 0;
+
 	/* Copies both strings and resolves the parent of the link. */
-	error = copyinstr(args[0], target, sizeof(target), NULL);
 	if (error == 0)
-		error = copyinstr(args[2], pathname, sizeof(pathname), NULL);
+		error = copyinstr(args[0], target, KERN_PATH_BUFFER_BYTES, NULL);
+	if (error == 0)
+		error = copyinstr(args[2], pathname, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error == 0) {
 		error = sys_parent_path_at(process, (int)args[1], pathname,
 			&temporary, &context, &held, &parent, &name, storage);
@@ -7436,6 +7570,10 @@ sys_symlinkat_call(
 	syscall_context_release(&temporary, held);
 	if (held != NULL)
 		(void)file_close(held);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(pathname);
+	kern_path_buffer_put(target);
 	cred_release(credential);
 
 	/* Reports the outcome of the call. */
@@ -7452,7 +7590,7 @@ sys_readlinkat_call(
 	struct process *process;
 	struct file *held;
 	struct path path;
-	char buffer[PATH_MAX];
+	char *buffer;
 	size_t capacity;
 	ssize_t count;
 	int error;
@@ -7464,17 +7602,24 @@ sys_readlinkat_call(
 	if (process == NULL || args[3] == 0)
 		return -EINVAL;
 
+	/* Takes the buffer the link's target is read into. */
+	buffer = kern_path_buffer_get();
+	if (buffer == NULL)
+		return -ENOMEM;
+
 	/* Walks to the link itself rather than to its target. */
 	error = sys_resolve_path_at(process, (int)args[0], args[1],
 		NAMEI_NOFOLLOW_FINAL, &path, &held);
-	if (error != 0)
+	if (error != 0) {
+		kern_path_buffer_put(buffer);
 		return -error;
+	}
 
 	/* Reads at most a buffer's worth and copies it out unterminated. */
-	if (args[3] < sizeof(buffer))
+	if (args[3] < KERN_PATH_BUFFER_BYTES)
 		capacity = (size_t)args[3];
 	else
-		capacity = sizeof(buffer);
+		capacity = KERN_PATH_BUFFER_BYTES;
 
 	/*
 	 * A /dev/fd node is a link to what its descriptor holds (BUG-061);
@@ -7483,7 +7628,7 @@ sys_readlinkat_call(
 	 */
 	if (path.p_inode->i_descriptor_alias != 0U) {
 		error = descriptor_link_target(process, path.p_inode, buffer,
-		    sizeof(buffer));
+		    KERN_PATH_BUFFER_BYTES);
 		if (error == 0) {
 			count = (ssize_t)kern_strlen(buffer);
 			if ((size_t)count > capacity)
@@ -7499,6 +7644,9 @@ sys_readlinkat_call(
 		error = copyout(buffer, args[2], (size_t)count);
 	else
 		error = (int)-count;
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(buffer);
 	path_release(&path);
 	if (held != NULL)
 		(void)file_close(held);
@@ -7678,7 +7826,7 @@ sys_mknodat_call(
 	struct componentname name;
 	struct inode_creation_request creation;
 	struct inode *created;
-	char pathname[PATH_MAX];
+	char *pathname;
 	char storage[NAME_MAX + 1U];
 	mode_t mode;
 	enum inode_type type;
@@ -7687,6 +7835,7 @@ sys_mknodat_call(
 
 	process = current_process();
 	credential = NULL;
+	pathname = NULL;
 	held = NULL;
 	created = NULL;
 	mode = (mode_t)args[2];
@@ -7724,11 +7873,17 @@ sys_mknodat_call(
 		goto out_credential;
 	}
 
-	/* Resolves the parent and creates the node under its transaction. */
+	/* Takes the buffer the path is read into, then reads it. */
 	path_init(&parent);
-	error = copyinstr(args[1], pathname, sizeof(pathname), NULL);
+	pathname = kern_path_buffer_get();
+	if (pathname == NULL)
+		error = ENOMEM;
+	else
+		error = copyinstr(args[1], pathname, KERN_PATH_BUFFER_BYTES, NULL);
 	if (error != 0)
 		goto out_credential;
+
+	/* Resolves the parent and creates the node under its transaction. */
 	if (pathname[0] == '/') {
 		context = process->cwdi;
 	} else {
@@ -7757,6 +7912,9 @@ sys_mknodat_call(
 	if (held != NULL)
 		(void)file_close(held);
 out_credential:
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(pathname);
 	cred_release(credential);
 
 	/* Reports the outcome of the call. */
@@ -7918,15 +8076,30 @@ sys_sigqueue_call(
 	pid_t pid;
 	int signo;
 	int error;
+	unsigned flags;
 	const struct ucred *cred;
 
 	sender = current_process();
 	cred = cred_current();
 	pid = (pid_t)args[0];
+	flags = (unsigned)args[3];
 
 	/* A null signal only checks permission. */
 	signo = (int)args[1];
 	if (sender == NULL || pid <= 0 || signo < 0 || signo >= NSIG)
+		return -EINVAL;
+
+	/*
+	 * Only KERN_SIGQUEUE_ASYNCIO is defined.  It sets si_code to
+	 * SI_ASYNCIO (the code table of XSH 2.4.3) for libc's asynchronous
+	 * I/O, and a process may use it only on itself so that it cannot
+	 * make another process see a code the kernel did not choose.
+	 */
+	if ((flags & ~KERN_SIGQUEUE_ASYNCIO) != 0)
+		return -EINVAL;
+
+	/* A flagged signal goes only to the sender itself. */
+	if ((flags & KERN_SIGQUEUE_ASYNCIO) != 0 && pid != sender->pid)
 		return -EINVAL;
 	error = signal_kill(sender, pid, 0);
 	if (error != 0)
@@ -7939,7 +8112,12 @@ sys_sigqueue_call(
 	if (target == NULL)
 		return -ESRCH;
 	kern_memset(&info, 0, sizeof(info));
-	info.code = SI_QUEUE;
+	if ((flags & KERN_SIGQUEUE_ASYNCIO) != 0)
+		info.code = SI_ASYNCIO;
+	else
+		info.code = SI_QUEUE;
+
+	/* The sender's identity travels with the signal. */
 	info.pid = sender->pid;
 	if (cred != NULL)
 		info.uid = cred->ruid;
@@ -8234,6 +8412,12 @@ sys_thread_self_call(
 		return (intptr_t)hal_task_get_tls(curthread->task);
 	if (args[0] == KERN_THREAD_SELF_SET_TLS) {
 		hal_task_set_tls(curthread->task, args[1]);
+		return 0;
+	}
+
+	/* Registers the head of the thread's list of held robust mutexes. */
+	if (args[0] == KERN_THREAD_SELF_SET_ROBUST) {
+		curthread->robust_head = args[1];
 		return 0;
 	}
 
@@ -8551,7 +8735,7 @@ sys_sigreturn_call(
 {
 	intptr_t restored;
 	struct thread_signal_level *level;
-	ucontext_t context;
+	struct uapi_ucontext context;
 	sigset_t restored_mask;
 	uint32_t restart_number;
 	uintptr_t restart_args[HAL_SYSCALL_ARGS];
@@ -8590,6 +8774,12 @@ sys_sigreturn_call(
 	restored_mask = context.uc_sigmask & SIGNAL_VALID_MASK &
 	    ~POLL_SIGNAL_BIT(SIGKILL) & ~POLL_SIGNAL_BIT(SIGSTOP);
 	context.uc_sigmask = level->saved_ucontext.uc_sigmask;
+
+	/*
+	 * The alternate stack is changed by sigaltstack(), never by handing a
+	 * context back, so what the program wrote there is not looked at.
+	 */
+	context.uc_stack = level->saved_ucontext.uc_stack;
 	if (kern_memcmp(&context, &level->saved_ucontext, sizeof(context)) != 0)
 		return -EINVAL;
 
@@ -9506,8 +9696,8 @@ sys_execve_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
-	struct syscall_exec_args *copy;
-	char path[PATH_MAX];
+	struct exec_args copy;
+	char *path;
 	int error;
 
 	/* Rejects a call that sets a reserved argument. */
@@ -9515,23 +9705,31 @@ sys_execve_call(
 	if (process == NULL || args[3] != 0 || args[4] != 0 || args[5] != 0)
 		return -EINVAL;
 
-	/* Reads the path of the image to run. */
-	error = copyinstr(args[0], path, sizeof(path), NULL);
-	if (error != 0)
-		return -error;
-
-	/* Copies both vectors into one heap block before the image loads. */
-	copy = kern_calloc(1, sizeof(*copy));
-	if (copy == NULL)
+	/* Takes the buffer the path of the image is read into. */
+	path = kern_path_buffer_get();
+	if (path == NULL)
 		return -ENOMEM;
-	error = copy_exec_vector(args[1], copy->argv, KERN_SPAWN_ARG_MAX,
-	    copy, 0);
+
+	/* Reads the path of the image to run. */
+	error = copyinstr(args[0], path, KERN_PATH_BUFFER_BYTES, NULL);
+	if (error != 0) {
+		kern_path_buffer_put(path);
+		return -error;
+	}
+
+	/* Copies both vectors into kernel memory before the image loads. */
+	exec_args_init(&copy);
+	error = exec_args_copy_vector(&copy, args[1], 0, 0);
 	if (error == 0)
-		error = copy_exec_vector(args[2], copy->envp,
-		    KERN_SPAWN_ENV_MAX, copy, 1);
+		error = exec_args_copy_vector(&copy, args[2], 1, 1);
 	if (error == 0)
-		error = process_execve(process, path, copy->argv, copy->envp);
-	kern_free(copy);
+		error = exec_args_finish(&copy);
+
+	/* Runs the image with the copied vectors. */
+	if (error == 0)
+		error = process_execve(process, path, copy.argv, copy.envp);
+	exec_args_release(&copy);
+	kern_path_buffer_put(path);
 
 	/* Reports the outcome of the call. */
 	if (error != 0)
@@ -9545,7 +9743,7 @@ sys_fexecve_call(
 	const uintptr_t args[6])
 {
 	struct process *process;
-	struct syscall_exec_args *copy;
+	struct exec_args copy;
 	struct file *file;
 	int error;
 
@@ -9563,22 +9761,18 @@ sys_fexecve_call(
 	if (file == NULL)
 		return -EBADF;
 
-	/* Copies both vectors into one heap block before the image loads. */
-	copy = kern_calloc(1, sizeof(*copy));
-	if (copy == NULL) {
-		(void)file_close(file);
-		return -ENOMEM;
-	}
+	/* Copies both vectors into kernel memory before the image loads. */
+	exec_args_init(&copy);
+	error = exec_args_copy_vector(&copy, args[1], 0, 0);
+	if (error == 0)
+		error = exec_args_copy_vector(&copy, args[2], 1, 1);
+	if (error == 0)
+		error = exec_args_finish(&copy);
 
-	/* Copies both vectors in and runs the image. */
-	error = copy_exec_vector(args[1], copy->argv, KERN_SPAWN_ARG_MAX,
-	    copy, 0);
+	/* Runs the image with the copied vectors. */
 	if (error == 0)
-		error = copy_exec_vector(args[2], copy->envp,
-		    KERN_SPAWN_ENV_MAX, copy, 1);
-	if (error == 0)
-		error = process_fexecve(process, file, copy->argv, copy->envp);
-	kern_free(copy);
+		error = process_fexecve(process, file, copy.argv, copy.envp);
+	exec_args_release(&copy);
 	(void)file_close(file);
 
 	/* Reports the outcome of the call. */
@@ -9599,7 +9793,7 @@ sys_sandbox_spawn_call(
 {
 	struct sandbox_spawn request;
 	struct sandbox_spawn_plan plan;
-	struct syscall_exec_args *copy;
+	struct exec_args copy;
 	struct process *process;
 	struct process *child;
 	unsigned index;
@@ -9628,16 +9822,13 @@ sys_sandbox_spawn_call(
 	error = sandbox_files_take(process, &request, &plan);
 
 	/* The argument vector, the limits and the set. */
-	copy = NULL;
-	if (error == 0) {
-		copy = kern_calloc(1, sizeof(*copy));
-		if (copy == NULL)
-			error = ENOMEM;
-	}
+	exec_args_init(&copy);
 	if (error == 0)
-		error = copy_exec_vector((uintptr_t)request.argv, copy->argv, KERN_SPAWN_ARG_MAX, copy, 0);
+		error = exec_args_copy_vector(&copy, (uintptr_t)request.argv, 0, 0);
+	if (error == 0)
+		error = exec_args_finish(&copy);
 	if (error == 0) {
-		plan.argv = copy->argv;
+		plan.argv = copy.argv;
 		plan.memory_max = request.memory_max;
 		plan.cpu_seconds = request.cpu_seconds;
 		plan.write_max = request.write_max;
@@ -9657,7 +9848,7 @@ sys_sandbox_spawn_call(
 	/* What was held, let go. */
 	if (plan.sandbox != NULL)
 		sandbox_free(plan.sandbox);
-	kern_free(copy);
+	exec_args_release(&copy);
 	for (index = 0U; index < plan.count; index++)
 		(void)file_close(plan.files[index]);
 	(void)file_close(plan.image);
@@ -10691,6 +10882,22 @@ syscall_dispatch_body(
 		break;
 #endif
 
+	/* Runs a System V semaphore, message queue or shared memory operation. */
+	case KERN_SYS_sysv_sem:
+		result = sys_sysv_sem_call(args);
+		break;
+	case KERN_SYS_sysv_msg:
+		result = sys_sysv_msg_call(args);
+		break;
+	case KERN_SYS_sysv_shm:
+		result = sys_sysv_shm_call(args);
+		break;
+
+	/* Runs a POSIX message queue operation. */
+	case KERN_SYS_posix_mq:
+		result = sys_posix_mq_call(args);
+		break;
+
 	/* Changes the mode and the ownership of a file. */
 	case KERN_SYS_chmod:
 		result = sys_chmod_common(AT_FDCWD, args[0], -1,
@@ -10783,6 +10990,24 @@ syscall_restartable(
 	case KERN_SYS_recvmsg:
 	case KERN_SYS_thread_join:
 	case KERN_SYS_socketpair:
+
+	/*
+	 * The System V calls restart after a handler installed with
+	 * SA_RESTART.  Get and control calls never sleep, so restarting them
+	 * does no harm; a pthread cancellation ends a wait with EINTR without
+	 * running a handler, so it is not restarted.
+	 */
+	case KERN_SYS_sysv_sem:
+	case KERN_SYS_sysv_msg:
+	case KERN_SYS_sysv_shm:
+
+	/*
+	 * A message queue send or receive restarts after a handler installed
+	 * with SA_RESTART.  A timed wait carries an absolute time, so starting
+	 * it again does not lengthen it; a pthread cancellation ends the wait
+	 * with EINTR and is not restarted.
+	 */
+	case KERN_SYS_posix_mq:
 		return 1;
 	default:
 		return 0;

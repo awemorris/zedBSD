@@ -1286,12 +1286,15 @@ unix_copy_path(
 	    local->sun_family != AF_UNIX)
 		return EINVAL;
 
-	/* The path must be non-empty and terminated within the address. */
+	/*
+	 * The path must be non-empty.  It ends at a NUL or at the end of the
+	 * address; the length SUN_LEN() gives has no NUL.
+	 */
 	available = length - offsetof(struct sockaddr_un, sun_path);
 	used = 0;
 	while (used < available && local->sun_path[used] != '\0')
 		used++;
-	if (used == 0 || used == available || used >= UNIX_PATH_MAX)
+	if (used == 0 || used >= UNIX_PATH_MAX)
 		return EINVAL;
 	kern_memcpy(path, local->sun_path, used);
 	path[used] = '\0';

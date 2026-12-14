@@ -47,7 +47,7 @@ struct thread_signal_level {
 	unsigned restart_on_return;
 	unsigned used_altstack;
 	uintptr_t user_ucontext;
-	ucontext_t saved_ucontext;
+	struct uapi_ucontext saved_ucontext;
 };
 
 enum thread_state {
@@ -105,6 +105,13 @@ struct thread {
 	volatile unsigned cancel_pending;
 
 	unsigned terminate_requested;
+
+	/*
+	 * The address of the thread's struct kern_robust_head in its own
+	 * address space, 0 for none; written only by the thread itself, and
+	 * by fork before the child runs.
+	 */
+	uintptr_t robust_head;
 
 	/*
 	 * Published under proc->lock before scheduler retirement begins.

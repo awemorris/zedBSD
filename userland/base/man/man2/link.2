@@ -61,6 +61,12 @@ The caller needs write and search permission on the directory that receives
 .IR newpath .
 The old and the new name must be on the same mounted file system.
 A directory cannot be linked.
+.PP
+Unless the caller is the superuser or owns the file,
+.I oldpath
+must name a regular file without the set-user-ID or set-group-ID bit that the
+caller may both read and write; the file a symbolic link names is judged with
+.BR AT_SYMLINK_FOLLOW .
 .SH RETURN VALUE
 On success, 0 is returned.
 On failure, \-1 is returned and
@@ -72,6 +78,12 @@ is set.
 Write or search permission is denied for the directory that receives
 .IR newpath ,
 or search permission for a directory on either path.
+The caller neither owns
+.I oldpath
+nor is the superuser, and
+.I oldpath
+is not a regular file, has a set-user-ID or set-group-ID bit, or is not both
+readable and writable by the caller.
 .TP
 .B EBADF
 A relative path is given with a directory descriptor that is neither
@@ -146,6 +158,19 @@ POSIX leaves it open whether
 follows a symbolic link in the last component of
 .IR oldpath ;
 here it does not.
+.PP
+POSIX allows an implementation to require permission to access the existing
+file, which is what the check on
+.I oldpath
+does.
+It resembles the
+.B protected_hardlinks
+setting of Linux, but it is always on, fails with
+.B EACCES
+where Linux fails with
+.BR EPERM ,
+and also refuses a set-group-ID file that has no group execute bit, which
+Linux allows.
 .PP
 Paths are limited to 256 bytes including the terminating null byte, and one
 component to 255 bytes.

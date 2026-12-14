@@ -20,6 +20,7 @@
 #include "kern/file.h"
 #include "kern/mount.h"
 #include "kern/namecache.h"
+#include "kern/path-buffer.h"
 #include <kern/kcrt.h>
 
 #include <uapi/errno.h>
@@ -65,9 +66,9 @@ namei_path_flags_at(
 	struct componentname component;
 	struct ucred *owned_cred;
 	const struct ucred *cred;
-	char work[KERN_PATH_MAX];
-	char target[KERN_PATH_MAX];
-	char combined[KERN_PATH_MAX];
+	char *work;
+	char *target;
+	char *combined;
 	size_t length;
 	size_t position;
 	size_t start;
@@ -76,10 +77,12 @@ namei_path_flags_at(
 	unsigned symlinks;
 	unsigned long irq;
 	int trailing;
+	int search_granted;
 	int error;
 
 	position = 0;
 	symlinks = 0;
+	search_granted = 0;
 
 	/* Rejects a missing context or result, or an unknown flag. */
 	if (context == NULL ||
@@ -89,6 +92,26 @@ namei_path_flags_at(
 	error = path_length(path, &length);
 	if (error != 0)
 		return error;
+
+	/* Takes the buffer the path is copied into and rewritten in. */
+	work = kern_path_buffer_get();
+	if (work == NULL)
+		return ENOMEM;
+
+	/* Takes the buffer a symbolic link's target is read into. */
+	target = kern_path_buffer_get();
+	if (target == NULL) {
+		kern_path_buffer_put(work);
+		return ENOMEM;
+	}
+
+	/* Takes the buffer a target and the rest of the path are joined in. */
+	combined = kern_path_buffer_get();
+	if (combined == NULL) {
+		kern_path_buffer_put(target);
+		kern_path_buffer_put(work);
+		return ENOMEM;
+	}
 
 	/* Takes the caller's credential when the process subsystem exists. */
 	owned_cred = NULL;
@@ -109,6 +132,9 @@ namei_path_flags_at(
 	if (context->root.p_inode == NULL || context->cwd.p_inode == NULL) {
 		spin_unlock_irqrestore(&context->lock, irq);
 		release_cred(owned_cred);
+		kern_path_buffer_put(combined);
+		kern_path_buffer_put(target);
+		kern_path_buffer_put(work);
 		return EINVAL;
 	}
 
@@ -118,11 +144,20 @@ namei_path_flags_at(
 	else
 		path_set(&current, context->cwd.p_mount, context->cwd.p_inode);
 
+	/*
+	 * A start directory that was opened to search is searched without a
+	 * permission check, until the walk leaves it.
+	 */
+	if (path[0] != '/' && (context->flags & CWDINFO_SEARCH_GRANTED) != 0U)
+		search_granted = 1;
+
 	spin_unlock_irqrestore(&context->lock, irq);
 
-	error = search_access(current.p_inode, cred);
-	if (error != 0)
-		goto fail;
+	if (!search_granted) {
+		error = search_access(current.p_inode, cred);
+		if (error != 0)
+			goto fail;
+	}
 
 	/* Walks the components. */
 	while (position < length) {
@@ -131,9 +166,11 @@ namei_path_flags_at(
 			position++;
 		if (position == length)
 			break;
-		error = search_access(current.p_inode, cred);
-		if (error != 0)
-			goto fail;
+		if (!search_granted) {
+			error = search_access(current.p_inode, cred);
+			if (error != 0)
+				goto fail;
+		}
 
 		/* Delimits the component. */
 		start = position;
@@ -159,6 +196,7 @@ namei_path_flags_at(
 		/* A dot-dot goes up, crossing a mount root, but not past the root. */
 		if (component_is(component.cn_nameptr, component.cn_namelen, "..")) {
 			component.cn_flags |= COMPONENT_DOTDOT;
+			search_granted = 0;
 			if (path_equal(&current, &root))
 				continue;
 			error = mount_cross_path_parent(&current, &next_path);
@@ -181,6 +219,7 @@ namei_path_flags_at(
 		/* A mount point on the component enters the mounted filesystem. */
 		error = mount_lookup_child(&current, &component, &next_path);
 		if (error == 0) {
+			search_granted = 0;
 			path_release(&current);
 			current = next_path;
 			continue;
@@ -208,7 +247,7 @@ namei_path_flags_at(
 			}
 
 			target_length = inode_readlink(next_inode, target,
-				sizeof(target) - 1U);
+				KERN_PATH_BUFFER_BYTES - 1U);
 			inode_release(next_inode);
 			if (target_length < 0) {
 				error = (int)-target_length;
@@ -220,7 +259,7 @@ namei_path_flags_at(
 				goto fail;
 			}
 
-			if ((size_t)target_length + remainder >= sizeof(combined)) {
+			if ((size_t)target_length + remainder >= KERN_PATH_BUFFER_BYTES) {
 				error = ENAMETOOLONG;
 				goto fail;
 			}
@@ -237,6 +276,7 @@ namei_path_flags_at(
 
 			/* An absolute target restarts from the root. */
 			if (path[0] == '/') {
+				search_granted = 0;
 				path_release(&current);
 				path_set(&current, root.p_mount, root.p_inode);
 			}
@@ -245,6 +285,7 @@ namei_path_flags_at(
 		}
 
 		/* Descends into the component. */
+		search_granted = 0;
 		path_set(&next_path, current.p_mount, next_inode);
 		inode_release(next_inode);
 		path_release(&current);
@@ -267,7 +308,7 @@ namei_path_flags_at(
 		goto fail;
 	}
 
-	if (trailing) {
+	if (trailing && !search_granted) {
 		error = search_access(current.p_inode, cred);
 		if (error != 0)
 			goto fail;
@@ -278,6 +319,11 @@ namei_path_flags_at(
 	path_release(&root);
 	release_cred(owned_cred);
 
+	/* Gives the buffer back. */
+	kern_path_buffer_put(combined);
+	kern_path_buffer_put(target);
+	kern_path_buffer_put(work);
+
 	/* Reports the resolved path. */
 	return 0;
 
@@ -285,6 +331,11 @@ fail:
 	path_release(&current);
 	path_release(&root);
 	release_cred(owned_cred);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(combined);
+	kern_path_buffer_put(target);
+	kern_path_buffer_put(work);
 
 	/* Reports the lookup failure. */
 	if (error != 0)
@@ -356,7 +407,7 @@ namei_parent_path_at(
 	struct componentname *last,
 	char storage[NAME_MAX + 1U])
 {
-	char prefix[KERN_PATH_MAX];
+	char *prefix;
 	size_t length;
 	size_t start;
 	size_t parent_length;
@@ -389,6 +440,11 @@ namei_parent_path_at(
 	last->cn_namelen = length - start;
 	last->cn_flags = COMPONENT_LAST;
 
+	/* Takes the buffer the parent path is built in. */
+	prefix = kern_path_buffer_get();
+	if (prefix == NULL)
+		return ENOMEM;
+
 	/* Builds the parent path, which is the current directory for a bare name. */
 	if (start == 0) {
 		prefix[0] = '.';
@@ -403,6 +459,9 @@ namei_parent_path_at(
 
 	/* Resolves the parent, which must be a directory. */
 	error = namei_path_at(context, prefix, parent);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(prefix);
 	if (error == 0 && parent->p_inode->i_type != INODE_DIR) {
 		path_release(parent);
 		return ENOTDIR;
@@ -994,14 +1053,20 @@ getcwd_once(
 	struct path current;
 	struct path parent;
 	struct inode *parent_inode;
-	char reverse[KERN_PATH_MAX];
+	char *reverse;
 	char name[NAME_MAX + 1U];
 	size_t position;
 	size_t length;
 	unsigned depth;
 	int error;
 
-	position = sizeof(reverse) - 1U;
+	/* Takes the buffer the path is built in, backwards. */
+	reverse = kern_path_buffer_get();
+	if (reverse == NULL)
+		return ENOMEM;
+
+	/* Starts at the end of the buffer, as the path is built backwards. */
+	position = KERN_PATH_BUFFER_BYTES - 1U;
 	depth = 0;
 	error = 0;
 
@@ -1066,17 +1131,27 @@ getcwd_once(
 	}
 
 	path_release(&current);
-	if (error != 0)
+	if (error != 0) {
+		kern_path_buffer_put(reverse);
 		return error;
+	}
 
 	/* The root itself is a lone slash. */
-	if (position == sizeof(reverse) - 1U)
+	if (position == KERN_PATH_BUFFER_BYTES - 1U)
 		reverse[--position] = '/';
 
 	/* Copies the path when it fits. */
-	if (sizeof(reverse) - position > capacity)
+	if (KERN_PATH_BUFFER_BYTES - position > capacity) {
+		kern_path_buffer_put(reverse);
 		return ERANGE;
-	kern_memcpy(buffer, reverse + position, sizeof(reverse) - position);
+	}
+
+	/* Copies the built path out and gives the buffer back. */
+	kern_memcpy(buffer, reverse + position,
+		    KERN_PATH_BUFFER_BYTES - position);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(reverse);
 
 	/* Reports the built path. */
 	return 0;

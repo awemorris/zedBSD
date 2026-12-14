@@ -120,11 +120,13 @@ kern_text_register(
  * Stands for the line discipline's input: nothing is typed in these cases.
  */
 void
-tty_console_input_byte(
-	uint8_t byte)
+tty_console_input_byte_status(
+	uint8_t byte,
+	enum tty_line_error error)
 {
 	/* The cases only write. */
 	(void)byte;
+	(void)error;
 }
 
 /*

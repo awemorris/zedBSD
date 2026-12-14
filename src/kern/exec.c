@@ -23,6 +23,7 @@
 #include "kern/kmem.h"
 #include "kern/mount.h"
 #include "kern/process.h"
+#include "kern/robust.h"
 #include <uapi/ptrace.h>
 #include "kern/process-timer.h"
 #include "kern/thread.h"
@@ -30,6 +31,7 @@
 #include "kern/vmspace.h"
 #include "kern/filedesc.h"
 #include "kern/signal.h"
+#include "kern/sysv-ipc.h"
 #include "kern/resource-limit.h"
 #include "kern/test-checkpoint.h"
 #include <kern/kcrt.h>
@@ -43,6 +45,7 @@
 #include <uapi/unistd.h>
 #include "kern/klog.h"
 #include "kern/namei.h"
+#include "kern/path-buffer.h"
 #include <uapi/resource.h>
 
 #define EXEC_ARG_MAX KERN_SPAWN_ARG_MAX
@@ -1198,7 +1201,7 @@ exec_target_resolve(
 	struct exec_target *target)
 {
 	unsigned char header[EXEC_SHEBANG_LINE_MAX + 1U];
-	char paths[EXEC_SHEBANG_DEPTH_MAX + 1U][PATH_MAX];
+	char (*paths)[KERN_PATH_BUFFER_BYTES];
 	struct exec_shebang shebang;
 	struct file *interpreter;
 	char **rewritten;
@@ -1220,6 +1223,12 @@ exec_target_resolve(
 	    target == NULL)
 		return EINVAL;
 
+	/* Takes one buffer for the script path and each interpreter after it. */
+	paths = kern_malloc((EXEC_SHEBANG_DEPTH_MAX + 1U) *
+			    KERN_PATH_BUFFER_BYTES);
+	if (paths == NULL)
+		return ENOMEM;
+
 	/* Starts from the given file or opens the path. */
 	kern_memset(target, 0, sizeof(*target));
 	target->argv = (char **)argv;
@@ -1228,15 +1237,17 @@ exec_target_resolve(
 		target->file = provided_file;
 	} else {
 		error = file_openat(cwdi, path, O_RDONLY, 0, &target->file);
-		if (error != 0)
+		if (error != 0) {
+			kern_free(paths);
 			return error;
+		}
 	}
 
 	error = file_exec_snapshot_begin(target->file, &target->lease);
 	if (error != 0)
 		goto fail;
 	if (reopenable_path) {
-		if (kern_strlen(path) >= sizeof(paths[0])) {
+		if (kern_strlen(path) >= KERN_PATH_BUFFER_BYTES) {
 			error = ENAMETOOLONG;
 			goto fail;
 		}
@@ -1290,8 +1301,11 @@ exec_target_resolve(
 			goto fail;
 		}
 
-		if (parsed == 0)
+		/* A file with no interpreter line is the image itself. */
+		if (parsed == 0) {
+			kern_free(paths);
 			return 0;
+		}
 
 		/*
 		 * A descriptor does not supply a stable pathname that the
@@ -1344,6 +1358,9 @@ exec_target_resolve(
 
 fail:
 	exec_target_release(target);
+
+	/* Gives the buffer back. */
+	kern_free(paths);
 
 	/* Reports the resolution failure. */
 	if (error != 0)
@@ -1671,6 +1688,12 @@ process_exec_file(
 		thread_release(other);
 	}
 
+	/* The old image's robust mutexes end with it. */
+	robust_release_current();
+
+	/* Detaches the System V segments of the old image. */
+	sysv_ipc_exec(process);
+
 	/* Switches the task to the new image. */
 	irq_enabled = hal_irq_disable();
 	if (hal_task_exec_current(new_vm->space, execution_entry, sp) != 0)
@@ -1871,11 +1894,12 @@ exec_record_path(
 	struct process *process,
 	const char *path)
 {
-	char cwd[PATH_MAX];
+	char *cwd;
 	size_t cwd_len;
 	size_t path_len;
 	size_t used;
 	size_t room;
+	int cwd_error;
 
 	/* Clears the path when none was given. */
 	if (process == NULL || path == NULL || path[0] == '\0') {
@@ -1895,8 +1919,20 @@ exec_record_path(
 		return;
 	}
 
+	/* Resolves the working directory, which a short heap leaves out. */
+	cwd = NULL;
+	cwd_error = EINVAL;
+	if (process->cwdi != NULL)
+		cwd = kern_path_buffer_get();
+
+	/* Renders the working directory into the buffer. */
+	if (cwd != NULL) {
+		cwd_error = fs_getcwd(process->cwdi, cwd,
+				      KERN_PATH_BUFFER_BYTES);
+	}
+
 	/* Prepends the working directory for a relative path when available. */
-	if (process->cwdi != NULL && fs_getcwd(process->cwdi, cwd, sizeof(cwd)) == 0) {
+	if (cwd_error == 0) {
 		cwd_len = kern_strlen(cwd);
 		used = cwd_len;
 		if (used > room)
@@ -1909,10 +1945,12 @@ exec_record_path(
 			path_len = room - used;
 		kern_memcpy(process->exec_path + used, path, path_len);
 		process->exec_path[used + path_len] = '\0';
+		kern_path_buffer_put(cwd);
 		return;
 	}
 
 	/* Falls back to the path as given when cwd cannot be resolved. */
+	kern_path_buffer_put(cwd);
 	path_len = kern_strlen(path);
 	if (path_len > room)
 		path_len = room;

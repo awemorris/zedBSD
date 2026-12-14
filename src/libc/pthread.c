@@ -11,6 +11,7 @@
 
 #include "syscall.h"
 #include "src/libc/heap.h"
+#include "src/libc/pthread-robust.h"
 #include <uapi/syscall.h>
 #include <uapi/usync.h>
 #include <uapi/thread.h>
@@ -72,6 +73,13 @@ struct pthread_tcb {
 	struct pthread_tcb *next;
 	struct pthread_tcb *detached_next;
 	struct __rtld_tcb *runtime_tcb;
+	/*
+	 * The list of robust mutexes this thread holds, which the kernel walks
+	 * when the thread ends.  It is registered with the kernel by the first
+	 * robust lock, and robust_registered says whether that has happened.
+	 */
+	struct kern_robust_head robust_head;
+	unsigned robust_registered;
 };
 
 static struct pthread_tcb main_tcb;
@@ -137,6 +145,7 @@ static struct pthread_tcb *registry_find_locked(pthread_t tid);
 static int ensure_detached_reaper(void);
 static int usync_wait_word_absolute(volatile uint32_t *address, uint32_t value, const struct timespec *absolute, int pshared, int cancelable, clockid_t clock);
 static int cond_wait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *absolute, clockid_t clock);
+static int mutex_is_robust(const pthread_mutex_t *m);
 
 /* The top bit of a condition's sequence: a thread may be waiting on it. */
 #define COND_WAITERS 0x80000000U
@@ -253,6 +262,90 @@ __pthread_cancel_enabled(
 
 	/* Returns the computed result. */
 	return tcb != NULL && tcb->cancel_state == PTHREAD_CANCEL_ENABLE;
+}
+
+/*
+ * Finds the calling thread's robust list head, registering it first.
+ *
+ * The kernel walks the list when the thread ends, so the head must be
+ * registered before the first robust mutex is linked into it.  Returns NULL
+ * when the kernel cannot take the registration.
+ */
+struct kern_robust_head *
+__pthread_robust_head(
+	void)
+{
+	struct pthread_tcb *tcb;
+	intptr_t result;
+
+	/* Finds the calling thread's control block. */
+	ensure_main();
+	tcb = self_tcb();
+
+	/* Hands out the head of a thread that is already registered. */
+	if (tcb->robust_registered != 0U)
+		return &tcb->robust_head;
+
+	/*
+	 * Tells the kernel where the head is.  A mutex's entry is its owner
+	 * field, and the lock word is the field in front of it.
+	 */
+	tcb->robust_head.first = 0U;
+	tcb->robust_head.pending = 0U;
+	tcb->robust_head.lock_offset = (int64_t)offsetof(pthread_mutex_t, locked) -
+				       (int64_t)offsetof(pthread_mutex_t, owner);
+	result = call(KERN_SYS_thread_self, KERN_THREAD_SELF_SET_ROBUST,
+		      (uintptr_t)&tcb->robust_head, 0, 0, 0, 0);
+	if (result < 0)
+		return NULL;
+
+	/* Remembers the registration, so that it is made only once. */
+	tcb->robust_registered = 1U;
+
+	/* Hands out the registered head. */
+	return &tcb->robust_head;
+}
+
+/*
+ * Sleeps on the lock word of a robust mutex.
+ *
+ * A NULL absolute time sleeps until woken.  The call is not a cancellation
+ * point, as pthread_mutex_lock is not.
+ */
+int
+__pthread_robust_wait(
+	volatile uint32_t *word,
+	uint32_t value,
+	const struct timespec *absolute,
+	clockid_t clock,
+	int pshared)
+{
+	int error;
+
+	/* Sleeps without a time limit. */
+	if (absolute == NULL) {
+		error = usync_wait_word_flags(word, value, NULL, pshared);
+
+		/* Reports how the sleep ended. */
+		return error;
+	}
+
+	/* Sleeps until the absolute time on the clock. */
+	error = usync_wait_word_absolute(word, value, absolute, pshared, 0,
+					 clock);
+
+	/* Reports how the sleep ended. */
+	return error;
+}
+
+/* Wakes sleepers of the lock word of a robust mutex. */
+void
+__pthread_robust_wake(
+	volatile uint32_t *word,
+	unsigned count,
+	int pshared)
+{
+	usync_wake_word_flags(word, count, pshared);
 }
 
 /*
@@ -1406,12 +1499,33 @@ pthread_mutex_destroy(
 	pthread_mutex_t *m)
 {
 	int function_result;
+	int robust;
+	uint32_t word;
+	uint32_t owner;
+
+	/* Handles the m availability. */
+	if (m == NULL)
+		return EINVAL;
+
+	/*
+	 * A robust mutex is busy only while a live thread holds it.  A word
+	 * left with only flags, or with the unrecoverable mark, has no owner,
+	 * and a program that met ENOTRECOVERABLE must be able to destroy it.
+	 */
+	robust = mutex_is_robust(m);
+	if (robust) {
+		word = __atomic_load_n(&m->locked, __ATOMIC_ACQUIRE);
+		owner = word & KERN_ROBUST_TID_MASK;
+		if (owner == 0U || owner == KERN_ROBUST_NOTRECOVERABLE)
+			return 0;
+
+		/* A live thread holds the mutex. */
+		return EBUSY;
+	}
 
 	/* Computes the function result. */
-	function_result = m == NULL
-		   ? EINVAL
-		   : (__atomic_load_n(&m->locked, __ATOMIC_ACQUIRE) ? EBUSY
-								    : 0);
+	function_result = __atomic_load_n(&m->locked, __ATOMIC_ACQUIRE) ? EBUSY
+									: 0;
 
 	/* Returns the computed result. */
 	return function_result;
@@ -1533,9 +1647,7 @@ pthread_mutexattr_setrobust(
 		/* Returns the computed result. */
 		return EINVAL;
 
-	/* Handles the robust condition. */
-	if (robust == PTHREAD_MUTEX_ROBUST)
-		return ENOTSUP;
+	/* Stores the requested robustness. */
 	a->robust = (unsigned)robust;
 
 	/* Reports successful completion. */
@@ -1549,9 +1661,15 @@ int
 pthread_mutex_consistent(
 	pthread_mutex_t *m)
 {
-	/* Returns the computed result. */
-	return m == NULL || m->robust != PTHREAD_MUTEX_ROBUST ? EINVAL
-							      : ENOTSUP;
+	int robust;
+
+	/* Refuses a mutex that is missing or is not robust. */
+	robust = mutex_is_robust(m);
+	if (!robust)
+		return EINVAL;
+
+	/* Marks the state of the robust mutex consistent. */
+	return __pthread_robust_consistent(m);
 }
 
 /*
@@ -1563,10 +1681,16 @@ pthread_mutex_trylock(
 {
 	pthread_t self;
 	uint32_t expected;
+	int robust;
 
 	/* Handles the m availability. */
 	if (m == NULL)
 		return EINVAL;
+
+	/* Takes a robust mutex apart from the other types. */
+	robust = mutex_is_robust(m);
+	if (robust)
+		return __pthread_robust_lock(m, NULL, CLOCK_REALTIME, 1U);
 	self = pthread_self();
 
 	/* Handles the m condition. */
@@ -1608,6 +1732,12 @@ pthread_mutex_lock(
 	pthread_mutex_t *m)
 {
 	int error;
+	int robust;
+
+	/* Takes a robust mutex apart from the other types. */
+	robust = mutex_is_robust(m);
+	if (robust)
+		return __pthread_robust_lock(m, NULL, CLOCK_REALTIME, 0U);
 
 	/* Takes a free mutex without entering the kernel. */
 	error = pthread_mutex_trylock(m);
@@ -1644,10 +1774,16 @@ pthread_mutex_clocklock(
 	const struct timespec *absolute)
 {
 	int error;
+	int robust;
 
 	/* Handles the m availability. */
 	if (m == NULL)
 		return EINVAL;
+
+	/* Takes a robust mutex apart from the other types. */
+	robust = mutex_is_robust(m);
+	if (robust)
+		return __pthread_robust_lock(m, absolute, clock, 0U);
 
 	/* Takes a free mutex without entering the kernel. */
 	error = pthread_mutex_trylock(m);
@@ -1694,6 +1830,13 @@ int
 pthread_mutex_unlock(
 	pthread_mutex_t *m)
 {
+	int robust;
+
+	/* Unlocks a robust mutex apart from the other types. */
+	robust = mutex_is_robust(m);
+	if (robust)
+		return __pthread_robust_unlock(m);
+
 	/* Handles a failed pthread self operation. */
 	if (m == NULL || !m->locked || m->owner != pthread_self())
 		return EPERM;
@@ -3793,6 +3936,29 @@ cond_wait(
 
 	/* Returns the computed result. */
 	return error != 0 ? error : lock_error;
+}
+
+/* Tells whether a mutex was made robust by its attribute; a missing mutex is not. */
+static int
+mutex_is_robust(
+	const pthread_mutex_t *m)
+{
+	unsigned kind;
+
+	/* A missing mutex is left to the caller's own check. */
+	if (m == NULL)
+		return 0;
+
+	/*
+	 * The low byte of the robust field is the attribute; the bits above
+	 * it count the recursion depth of a robust mutex.
+	 */
+	kind = m->robust & 0xffU;
+	if (kind == (unsigned)PTHREAD_MUTEX_ROBUST)
+		return 1;
+
+	/* Any other kind is an ordinary mutex. */
+	return 0;
 }
 
 /* Supports the cancel pending operation. */

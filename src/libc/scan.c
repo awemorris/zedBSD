@@ -27,6 +27,8 @@
 #include <string.h>
 #include <wchar.h>
 
+#include "format-internal.h"
+
 /* How many bytes of a numeric item fit before its text moves to the heap. */
 #define SCAN_TEXT_LOCAL 128
 
@@ -82,6 +84,12 @@ struct scan_source {
 
 	/* How many characters the call has used so far. */
 	size_t consumed;
+
+	/*
+	 * Nonzero for the wide-character scanf functions: widths, %n and %c
+	 * then count multibyte characters, not bytes.
+	 */
+	int characters;
 };
 
 /*
@@ -168,6 +176,7 @@ static const char *scan_parse_spec(const char *format, struct scan_spec *spec);
 static const char *scan_parse_position(const char *format, unsigned *position);
 static const char *scan_parse_set(const char *format, struct scan_set *set);
 static enum scan_outcome scan_convert(struct scan_source *source, const struct scan_spec *spec, const struct scan_set *set, void *target);
+static int scan_continuation(const struct scan_source *source, int byte);
 static int scan_get(struct scan_source *source);
 static void scan_unget(struct scan_source *source, int character);
 static int scan_next(struct scan_source *source, size_t *remaining);
@@ -220,10 +229,37 @@ vsscanf(
 	struct scan_source source;
 	int count;
 
-	/* The string is the source, read from its first character. */
+	/* The string is the source, read from its first character, byte by byte. */
 	source.stream = NULL;
 	source.string = (const unsigned char *)input;
 	source.consumed = 0;
+	source.characters = 0;
+
+	/* Carries out the format. */
+	count = scan_format(&source, format, ap);
+
+	/* The items assigned, or EOF. */
+	return count;
+}
+
+/*
+ * Reads formatted input from a string, as vsscanf does, except that widths,
+ * %n and %c count multibyte characters (the wide-character scanf functions).
+ */
+int
+__libc_vsscanf_wide(
+	const char *input,
+	const char *format,
+	va_list ap)
+{
+	struct scan_source source;
+	int count;
+
+	/* The string is the source, read from its first character, character by character. */
+	source.stream = NULL;
+	source.string = (const unsigned char *)input;
+	source.consumed = 0;
+	source.characters = 1;
 
 	/* Carries out the format. */
 	count = scan_format(&source, format, ap);
@@ -275,14 +311,52 @@ vfscanf(
 		return EOF;
 	}
 
-	/* The stream is the source. */
+	/* The stream is the source, read byte by byte. */
 	source.stream = stream;
 	source.string = NULL;
 	source.consumed = 0;
+	source.characters = 0;
 
 	/* Carries out the format while the stream is held. */
 	flockfile(stream);
 
+	count = scan_format(&source, format, ap);
+
+	funlockfile(stream);
+
+	/* The items assigned, or EOF. */
+	return count;
+}
+
+/*
+ * Reads formatted input from a stream, as vfscanf does, except that widths,
+ * %n and %c count multibyte characters (the wide-character scanf functions).
+ */
+int
+__libc_vfscanf_wide(
+	FILE *stream,
+	const char *format,
+	va_list ap)
+{
+	struct scan_source source;
+	int count;
+
+	/* Refuses a missing stream. */
+	if (stream == NULL) {
+		errno = EINVAL;
+		return EOF;
+	}
+
+	/* The stream is the source, read character by character. */
+	source.stream = stream;
+	source.string = NULL;
+	source.consumed = 0;
+	source.characters = 1;
+
+	/* Carries out the format while the stream is held. */
+	flockfile(stream);
+
+	/* The items the format assigns while the stream is held. */
 	count = scan_format(&source, format, ap);
 
 	funlockfile(stream);
@@ -877,12 +951,46 @@ scan_convert(
 	return outcome;
 }
 
+/*
+ * Tells whether a byte only continues a multibyte character of a call that
+ * counts characters.
+ *
+ * The only multibyte encoding this libc has is UTF-8, whose continuation
+ * bytes are 0x80 to 0xbf (the same assumption format_count_character in
+ * format.c makes); every byte is a character when MB_CUR_MAX is 1.
+ */
+static int
+scan_continuation(
+	const struct scan_source *source,
+	int byte)
+{
+	/* A call that counts bytes has no continuation bytes. */
+	if (source->characters == 0)
+		return 0;
+
+	/* In a single-byte locale every byte is a character of its own. */
+	if (MB_CUR_MAX <= 1)
+		return 0;
+
+	/* The end of the input is not a byte. */
+	if (byte == EOF)
+		return 0;
+
+	/* A continuation byte has the bits 10 on top. */
+	if (((unsigned int)byte & 0xc0U) == 0x80U)
+		return 1;
+
+	/* Any other byte begins a character. */
+	return 0;
+}
+
 /* Takes the source's next character, or EOF at its end. */
 static int
 scan_get(
 	struct scan_source *source)
 {
 	int character;
+	int continuation;
 
 	/* The next character of the stream or of the string. */
 	if (source->stream != NULL) {
@@ -894,9 +1002,14 @@ scan_get(
 		character = EOF;
 	}
 
+	/* The tail bytes of a multibyte character belong to its first byte. */
+	continuation = scan_continuation(source, character);
+
 	/* A character taken counts as used, for %n, until it is given back. */
-	if (character != EOF)
-		source->consumed++;
+	if (character != EOF) {
+		if (continuation == 0)
+			source->consumed++;
+	}
 
 	/* The character, or EOF. */
 	return character;
@@ -908,6 +1021,8 @@ scan_unget(
 	struct scan_source *source,
 	int character)
 {
+	int continuation;
+
 	/* The end of the input is not a character. */
 	if (character == EOF)
 		return;
@@ -917,7 +1032,11 @@ scan_unget(
 		(void)ungetc(character, source->stream);
 	else
 		source->string--;
-	source->consumed--;
+
+	/* A continuation byte was never counted, so it is not uncounted. */
+	continuation = scan_continuation(source, character);
+	if (continuation == 0)
+		source->consumed--;
 }
 
 /* Takes the next character of an item, or EOF once its width is used up. */
@@ -927,15 +1046,35 @@ scan_next(
 	size_t *remaining)
 {
 	int character;
+	int continuation;
 
-	/* The width is used up: the item ends without reading. */
-	if (*remaining == 0U)
+	/*
+	 * The width is used up: the item ends without reading, except that a
+	 * wide-character call does not end it in the middle of a multibyte
+	 * character, so the rest of that character is still taken.
+	 */
+	if (*remaining == 0U) {
+		if (source->characters == 0)
+			return EOF;
+
+		/* The next byte goes on with the character, or begins another. */
+		character = scan_get(source);
+		continuation = scan_continuation(source, character);
+		if (continuation != 0)
+			return character;
+
+		/* A new character stays unread, and the item ends. */
+		scan_unget(source, character);
 		return EOF;
+	}
 
-	/* One more character of the width. */
+	/* One more character of the width, which a continuation byte is not. */
 	character = scan_get(source);
-	if (character != EOF)
-		(*remaining)--;
+	continuation = scan_continuation(source, character);
+	if (character != EOF) {
+		if (continuation == 0)
+			(*remaining)--;
+	}
 
 	/* The character, or EOF. */
 	return character;
@@ -1959,8 +2098,10 @@ scan_chars(
 	struct scan_sink *sink)
 {
 	size_t wanted;
+	size_t count;
 	size_t index;
 	int character;
+	int continuation;
 	int stored;
 
 	/* One character unless the width asks for more. */
@@ -1969,18 +2110,42 @@ scan_chars(
 		wanted = 1;
 
 	/* Each character; the input ending first is an input failure. */
-	for (index = 0; index < wanted; index++) {
+	index = 0;
+	for (count = 0; count < wanted; count++) {
 		character = scan_get(source);
 		if (character == EOF) {
 			scan_sink_release(sink);
 			return SCAN_INPUT_FAILURE;
 		}
 
-		/* Stores the character, growing an allocated buffer if need be. */
+		/* Stores the byte, growing an allocated buffer if need be. */
 		stored = scan_sink_put(sink, index, (wchar_t)character);
 		if (stored != 0) {
 			scan_sink_release(sink);
 			return SCAN_INPUT_FAILURE;
+		}
+
+		/* One more byte stored. */
+		index++;
+
+		/* A wide-character call takes the rest of the multibyte character too. */
+		while (source->characters != 0) {
+			character = scan_get(source);
+			continuation = scan_continuation(source, character);
+			if (continuation == 0) {
+				scan_unget(source, character);
+				break;
+			}
+
+			/* Stores the continuation byte too. */
+			stored = scan_sink_put(sink, index, (wchar_t)character);
+			if (stored != 0) {
+				scan_sink_release(sink);
+				return SCAN_INPUT_FAILURE;
+			}
+
+			/* One more byte of the character. */
+			index++;
 		}
 	}
 
@@ -1988,7 +2153,14 @@ scan_chars(
 	return SCAN_MATCHED;
 }
 
-/* Reads a %[ item: the longest run of the set's characters, NUL-terminated. */
+/*
+ * Reads a %[ item: the longest run of the set's characters, NUL-terminated.
+ *
+ * The set is a set of bytes.  A wide-character call that gives a multibyte
+ * character in the set (%[...]) therefore compares only the bytes of it one
+ * by one; in the locales the certified POSIX environment uses every
+ * character is one byte, so this is a limit to lift later.
+ */
 static enum scan_outcome
 scan_in_set(
 	struct scan_source *source,

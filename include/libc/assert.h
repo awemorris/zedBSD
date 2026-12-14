@@ -12,13 +12,7 @@
 extern "C" {
 #endif
 
-#ifdef NDEBUG
-#define assert(expression) ((void)0)
-#else
 void __libc_assert_fail(const char *expression, const char *file, int line);
-#define assert(expression) \
-	((expression) ? (void)0 : __libc_assert_fail(#expression, __FILE__, __LINE__))
-#endif
 
 #ifdef __cplusplus
 }
@@ -34,4 +28,17 @@ void __libc_assert_fail(const char *expression, const char *file, int line);
 #endif
 #endif
 
+#endif
+
+/*
+ * assert is defined again at every inclusion, from the state of NDEBUG at
+ * that point (ISO C 7.2).  This part is outside the include guard on purpose.
+ */
+#undef assert
+
+#ifdef NDEBUG
+#define assert(expression) ((void)0)
+#else
+#define assert(expression) \
+	((expression) ? (void)0 : __libc_assert_fail(#expression, __FILE__, __LINE__))
 #endif

@@ -2,13 +2,15 @@
 .SH NAME
 pax \- portable archive interchange
 .SH SYNOPSIS
-\fBpax\fR [\fB\-rv\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
+\fBpax\fR [\fB\-cdnv\fR] [\fB\-H\fR|\fB\-L\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-o\fR \fIoption\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
 .br
-\fBpax\fR \fB\-w\fR [\fB\-adv\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-o\fR \fIkeyword\fR=\fIvalue\fR[,...]]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
+\fBpax\fR \fB\-r\fR [\fB\-c\fR|\fB\-n\fR] [\fB\-dikuv\fR] [\fB\-H\fR|\fB\-L\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-o\fR \fIoption\fR]... [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
 .br
-\fBpax\fR \fB\-rw\fR [\fB\-dv\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...] \fIdirectory\fR
+\fBpax\fR \fB\-w\fR [\fB\-adituvX\fR] [\fB\-H\fR|\fB\-L\fR] [\fB\-b\fR \fIblocksize\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-o\fR \fIoption\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
+.br
+\fBpax\fR \fB\-rw\fR [\fB\-dikltuvX\fR] [\fB\-H\fR|\fB\-L\fR] [\fB\-o\fR \fIoption\fR]... [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...] \fIdirectory\fR
 .SH DESCRIPTION
-\fBpax\fR reads, writes and lists archives, and copies a tree of files. The archive is in the \fBustar\fR format; a member whose name or size does not fit it is written with a \fBpax\fR extended header, and a reader also takes the long\-name headers of GNU \fBtar\fR.
+\fBpax\fR reads, writes and lists archives, and copies a tree of files. The archive is in the \fBustar\fR format, or with \fB\-x pax\fR in the \fBpax\fR format, in which a member whose name or size does not fit the ustar header is written with an extended header; a reader also takes the long\-name headers of GNU \fBtar\fR.
 .PP
 With neither \fB\-r\fR nor \fB\-w\fR (list mode) the names of the members whose names match a \fIpattern\fR (all if there is none) are written. With \fB\-r\fR (read mode) the matching members are extracted into the current directory. With \fB\-w\fR (write mode) the \fIfile\fR operands, with the files under each directory, are written to the archive; with no \fIfile\fR operand the names are read from standard input, one per line, and each is taken as a \fIfile\fR operand would be. With both, each \fIfile\fR is copied into \fIdirectory\fR, as if it were written and then read.
 .SH OPTIONS
@@ -26,10 +28,10 @@ With \fB\-w\fR, append to an existing archive, which must be named with \fB\-f\f
 The archive (default standard input for reading, standard output for writing; \fB\-\fR also means that).
 .TP
 \fB\-x\fR \fIformat\fR
-The format to write: \fBustar\fR (the default) or \fBpax\fR.
+The format to write: \fBustar\fR (the default) or \fBpax\fR. A \fBpax\fR archive holds, in an extended header before the file, what a ustar header cannot: a path or link name that does not fit it or is not ASCII, a size, user ID or group ID or time too large for it, and what \fB\-o\fR asks for.
 .TP
 \fB\-s\fR \fIreplacement\fR
-Change the names of the members with \fBed\fR\-style \fBs\fR command, \fB/\fR\fIold\fR\fB/\fR\fInew\fR\fB/\fR[\fBgp\fR]: \fIold\fR is a basic regular expression, \fBg\fR replaces every match, and the delimiter may be any character. May be given more than once.
+Change the names of the files and members with an \fBed\fR\-style substitution, \fB/\fR\fIold\fR\fB/\fR\fInew\fR\fB/\fR[\fBgpsS\fR]: \fIold\fR is a basic regular expression, \fBg\fR replaces every match, and the delimiter may be any character. May be given more than once; the replacements are tried in the order given, and the first that matches decides the name. \fBp\fR writes each change to standard error as \fIold\fR \fB>>\fR \fInew\fR. \fBS\fR also applies the replacement to what a symbolic link holds, and \fBs\fR does not (the default; the later of the two decides). A name that becomes empty is left out. The patterns select by the name the archive holds, the replacement follows the selection, then \fB\-i\fR.
 .TP
 \fB\-p\fR \fIstring\fR
 Which attributes of the archive the extracted files keep, one letter each: \fBe\fR keeps everything (owner, group, mode bits, access and modification times), \fBo\fR the owner and group, \fBp\fR the mode bits, \fBa\fR drops the access time and \fBm\fR the modification time. Where letters disagree the later wins, so \fB\-p eme\fR keeps the modification time. May be given more than once.
@@ -39,11 +41,77 @@ Without \fB\-p\fR, a file keeps its times, is owned by the user running \fBpax\f
 \fB\-d\fR
 With \fB\-w\fR (or \fB\-rw\fR), write a directory, named as a \fIfile\fR operand or on standard input, as that entry only, without the files under it. The names given then decide every member of the archive and their order, for example \fBfind . | LC_ALL=C sort | pax \-w \-d\fR.
 .TP
-\fB\-o\fR \fIkeyword\fR=\fIvalue\fR
-With \fB\-w\fR, write these owner fields in every member header instead of the file's own. The keywords are \fBuid\fR and \fBgid\fR (a number up to 2097151, the most a ustar header holds) and \fBuname\fR and \fBgname\fR (a name of at most 31 characters). Several keywords may be given, separated by commas or by repeating \fB\-o\fR. An ID given without its name leaves the name field of the header empty, so that a reader takes the ID, rather than pairing it with the name of the file's real owner. Any other keyword, or a value that does not fit, is refused with a usage error. With \fB\-d\fR, a sorted list of names and these owner fields make an archive that does not depend on the user who writes it or on the order of the directory.
+\fB\-o\fR \fIoption\fR
+Give pax information on how to write or read. The \fIoption\fR is a list of comma\-separated keywords, \fIkeyword\fR, \fIkeyword\fR=\fIvalue\fR or \fIkeyword\fR:=\fIvalue\fR; a comma that belongs to a value is written \fB\e,\fR, white space before a keyword and a comma at the end are ignored, and a later keyword replaces an earlier one. \fB\-o\fR may be given more than once. A keyword pax does not know is refused with a usage error.
+.IP
+The keywords \fBuid\fR and \fBgid\fR (a number up to 2097151, the most a ustar header holds) and \fBuname\fR and \fBgname\fR (a name of at most 31 characters), when writing, replace the owner fields in every member header instead of the file's own. An ID given without its name leaves the name field empty, so that a reader takes the ID. When reading or listing, the same keywords act as extended header records (below).
+.IP
+The other keywords belong to the \fBpax\fR format; with \fB\-x ustar\fR they are ignored with a warning, except \fBlistopt\fR.
+.RS
+.TP
+\fBdelete\fR=\fIpattern\fR
+Leave the extended header records whose keyword matches the pattern out of what is written, and ignore them in what is read. Several are added together.
+.TP
+\fBexthdr.name\fR=\fIstring\fR
+The name of the ustar header of an extended header: \fB%d\fR is the directory name of the file, \fB%f\fR its file name, \fB%p\fR the process ID and \fB%%\fR a percent sign. The default is \fB%d/PaxHeaders.%p/%f\fR.
+.TP
+\fBglobexthdr.name\fR=\fIstring\fR
+The name of the ustar header of the global extended header: \fB%n\fR is its number, \fB%p\fR the process ID, \fB%%\fR a percent sign. The default is \fB$TMPDIR/GlobalHead.%p.%n\fR.
+.TP
+\fBinvalid\fR=\fIaction\fR
+What to do with a name that is not well formed UTF\-8, the encoding of the records, when a file is written or a member is read: \fBbypass\fR (the default) leaves it out with a message and a status of 1, \fBbinary\fR writes it with a \fBhdrcharset=BINARY\fR record and reads it as it is, \fBwrite\fR and \fBUTF\-8\fR write and read it as it is, \fBrename\fR asks for another name as \fB\-i\fR does. In list mode every action lists it.
+.TP
+\fBlinkdata\fR
+Write the contents of a file after each hard link to it too, not only after its first member.
+.TP
+\fBlistopt\fR=\fIformat\fR
+In list mode write each selected member by the format instead of by name (the \fB\-v\fR listing), and a newline after it. It is the last keyword of its option: all the rest of the argument is the format, and the formats of several \fB\-o listopt\fR are joined in order. The format is a \fBprintf\fR format with the escapes \fB\e\e \ea \eb \ef \en \er \et \ev\fR and \fB\e\fR\fIddd\fR, and these conversions: a field written \fB%(\fR\fIkeyword\fR\fB)\fR before \fBd i o u x X c s\fR (a field of the ustar header, \fBc_\fR\fIname\fR of the cpio header, or an extended header keyword, which a record in effect for the member decides first); \fBT\fR, a time, \fB%(\fR\fIkeyword\fR\fB=\fR\fIsubformat\fR\fB)T\fR, the \fBstrftime\fR \fIsubformat\fR defaulting to \fB%b %e %H:%M %Y\fR of \fBmtime\fR; \fBM\fR, the mode as \fBls\fR shows it (\fB%.1M\fR is the type letter); \fBD\fR, the major and minor numbers of a device, else \fB%(\fR\fIkeyword\fR\fB)u\fR, else a space; \fBF\fR, the path, or \fB%(\fR\fIk1\fR\fB,\fR\fIk2\fR\fB)F\fR the keywords' values joined with slashes; \fBL\fR, the path, and for a symbolic link \fB \-> \fR and what it holds. A format that is not well formed is refused with a usage error before anything is listed.
+.TP
+\fBtimes\fR
+Write the \fBatime\fR and \fBmtime\fR of each file in its extended header, in seconds with the fraction it has.
+.TP
+\fIkeyword\fR=\fIvalue\fR
+For any keyword of the pax extended header (\fBatime charset comment gid gname hdrcharset linkpath mtime path size uid uname\fR, and those that begin with \fBrealtime.\fR or \fBsecurity.\fR): when writing, a record of the global extended header at the head of the archive; when reading, as if the archive began with that global record. A record in a file's own extended header takes precedence over it.
+.TP
+\fIkeyword\fR:=\fIvalue\fR
+When writing, a record at the head of the extended header of each file; when reading, as if every extended header ended with it, so that it overrides every other record and a global one. An empty value deletes the keyword.
+.RE
+.TP
+\fB\-b\fR \fIblocksize\fR
+With \fB\-w\fR, write the archive as a whole number of blocks of \fIblocksize\fR bytes, the last one filled with zeros. The size is a multiple of 512 and at most 32256. Without \fB\-b\fR the blocks are 10240 bytes.
+.TP
+\fB\-c\fR
+Select the archive members that no \fIpattern\fR matches (with \fB\-r\fR or in list mode). It cannot be used with \fB\-n\fR.
+.TP
+\fB\-n\fR
+Select only the first archive member each \fIpattern\fR matches (with \fB\-r\fR or in list mode). With \fB\-u\fR, a member is chosen only when it is newer than the file it would replace.
+.TP
+\fB\-i\fR
+Rename files or members interactively. For each one selected, the name is written to \fI/dev/tty\fR and a line is read from it: a blank line leaves the file out, a single period keeps the name, and any other line is the new name. If \fI/dev/tty\fR cannot be opened or ends, \fBpax\fR exits at once with status 1.
+.TP
+\fB\-k\fR
+With \fB\-r\fR or \fB\-rw\fR, do not overwrite a file that exists; it is left as it is, and that is not an error.
+.TP
+\fB\-u\fR
+With \fB\-r\fR or \fB\-rw\fR, take only a member that is newer than the file of its name. With \fB\-w \-a\fR, add only a file that is newer than the member of its name already in the archive.
+.TP
+\fB\-t\fR
+With \fB\-w\fR or \fB\-rw\fR, put back the access time that each file read had before it was read, as far as the permissions allow.
+.TP
+\fB\-l\fR
+With \fB\-rw\fR, make hard links to the files of the source tree where that can be done, and copy the others. With \fB\-H\fR or \fB\-L\fR the link is to the file a symbolic link names.
+.TP
+\fB\-H\fR
+When a symbolic link named on the command line names a file, archive that file under the name of the link, or the file hierarchy when it is a directory. The default is to archive the link itself. The later of \fB\-H\fR and \fB\-L\fR decides.
+.TP
+\fB\-L\fR
+Like \fB\-H\fR for every symbolic link met, not only those named on the command line. A directory that leads back into one above it is reported (\fIdirectory loop\fR), left out, and makes the exit status 1.
+.TP
+\fB\-X\fR
+When walking a file hierarchy, archive a directory on another device than the one named on the command line but do not enter it.
 .TP
 \fB\-v\fR
-Write the name of each member as it is read or written (a long listing in list mode).
+Write the name of each member as it is read or written. In list mode, write a long listing instead (\fBls \-l\fR\-like); a hard link is shown as a file followed by \fB==\fR and the name it links to.
 .SH EXIT STATUS
 .TP
 0

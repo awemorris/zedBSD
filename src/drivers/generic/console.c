@@ -105,6 +105,8 @@ static ssize_t vt_read(struct file *file, void *buffer, size_t size);
 static ssize_t vt_write(struct file *file, const void *buffer, size_t size);
 static int vt_poll(struct file *file, short events, short *revents);
 static int vt_ioctl(struct file *file, unsigned long request, uintptr_t argument);
+static int vt_open_file(struct file *file);
+static int vt_close_file(struct file *file);
 #endif
 
 #ifndef KERN_INPUT_OWNERSHIP_TEST
@@ -142,6 +144,9 @@ console_open_file(
 	state->vt = 0;
 	file->f_data = state;
 
+	/* Counts the open, so the last close can hang the serial line up. */
+	tty_console_line_open();
+
 	/* Succeeded. */
 	return 0;
 }
@@ -152,6 +157,9 @@ console_close_file(
 	struct file *file)
 {
 	struct console_open *state;
+
+	/* Counts the close; the last one hangs the serial line up under HUPCL. */
+	tty_console_line_close();
 
 	/* No input stream is owned by an individual console descriptor. */
 	state = console_open_state(file);
@@ -969,7 +977,37 @@ vt_ioctl(
 	return error;
 }
 
+/* Counts the open of a virtual terminal, so the last close can hang the serial line up. */
+static int
+vt_open_file(
+	struct file *file)
+{
+	(void)file;
+
+	/* Counts the open; the terminal number stays in f_data, as the device gave it. */
+	tty_console_line_open();
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Counts the close of a virtual terminal. */
+static int
+vt_close_file(
+	struct file *file)
+{
+	(void)file;
+
+	/* Counts the close; the last one hangs the serial line up under HUPCL. */
+	tty_console_line_close();
+
+	/* Succeeded. */
+	return 0;
+}
+
 static const struct cdev_ops vt_ops = {
+	.open = vt_open_file,
+	.close = vt_close_file,
 	.read = vt_read,
 	.write = vt_write,
 	.ioctl = vt_ioctl,

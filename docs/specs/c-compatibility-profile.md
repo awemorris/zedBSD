@@ -19,11 +19,13 @@ compatibility. Conformance work is ongoing.
 | `__KERN_POSIX_2024_VISIBLE` | 1 when `_POSIX_C_SOURCE >= 202405L` or `_XOPEN_SOURCE >= 800`, otherwise 0 |
 | `__KERN_LEGACY_VISIBLE` | 1 when neither selector is defined, or the one defined is below those thresholds; otherwise 0 |
 | `_POSIX_THREADS`, `_POSIX_TIMERS`, `_POSIX_MONOTONIC_CLOCK` | `200809L` |
-| `_POSIX_DEVICE_CONTROL` | `202405L` |
-| `_POSIX_THREAD_SAFE_FUNCTIONS`, `_POSIX_THREAD_PRIO_INHERIT`, `_POSIX_THREAD_PRIO_PROTECT`, `_POSIX_ASYNCHRONOUS_IO`, `_POSIX_PRIORITIZED_IO`, `_POSIX_TYPED_MEMORY_OBJECTS` | `-1` (not supported) |
+| `_POSIX_DEVICE_CONTROL`, `_POSIX_ASYNCHRONOUS_IO` | `202405L` |
+| `_POSIX_THREAD_SAFE_FUNCTIONS`, `_POSIX_THREAD_PRIO_INHERIT`, `_POSIX_THREAD_PRIO_PROTECT`, `_POSIX_PRIORITIZED_IO`, `_POSIX_TYPED_MEMORY_OBJECTS` | `-1` (not supported) |
 
-These are the implementation's own declarations, not an independent
-certification. The selector threshold 800 and the reported X/Open version 700
+`_POSIX_ASYNCHRONOUS_IO` is advertised although every `aio_*` and `lio_listio`
+request completes inside the call that submits it, which the standard allows;
+`aio_reqprio` other than 0 is refused. These are the implementation's own
+declarations, not an independent certification. The selector threshold 800 and the reported X/Open version 700
 must not be read as full SUS Issue 8 support. Use one consistent selector
 before including any public header. Header visibility, link availability and
 runtime behaviour are separate: unsupported operations report through the

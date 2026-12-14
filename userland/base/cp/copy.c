@@ -510,8 +510,8 @@ copy_children(
 	const char *destination,
 	unsigned depth)
 {
-	char child_source[PATH_MAX + 1];
-	char child_destination[PATH_MAX + 1];
+	char *child_source;
+	char *child_destination;
 	struct dirent *entry;
 	DIR *stream;
 	int failed;
@@ -525,6 +525,18 @@ copy_children(
 		report(options, source);
 		return -1;
 	}
+
+	/* Takes both name buffers from the heap, so a deep tree does not fill the stack. */
+	child_source = malloc(2U * (PATH_MAX + 1U));
+	if (child_source == NULL) {
+		errno = ENOMEM;
+		report(options, source);
+		closedir(stream);
+		return -1;
+	}
+
+	/* The destination names follow the source names in the one block. */
+	child_destination = child_source + PATH_MAX + 1U;
 
 	/* Reads each entry, telling a read error from the end. */
 	failed = 0;
@@ -548,7 +560,7 @@ copy_children(
 			continue;
 
 		/* Names the entry on both sides. */
-		status = join_path(source, entry->d_name, child_source, sizeof(child_source));
+		status = join_path(source, entry->d_name, child_source, PATH_MAX + 1U);
 		if (status != 0) {
 			report(options, source);
 			failed = 1;
@@ -556,7 +568,7 @@ copy_children(
 		}
 
 		/* The destination of the entry. */
-		status = join_path(destination, entry->d_name, child_destination, sizeof(child_destination));
+		status = join_path(destination, entry->d_name, child_destination, PATH_MAX + 1U);
 		if (status != 0) {
 			report(options, destination);
 			failed = 1;
@@ -581,6 +593,9 @@ copy_children(
 		report(options, source);
 		failed = 1;
 	}
+
+	/* Releases the name buffers. */
+	free(child_source);
 
 	/* Reports whether any entry failed. */
 	if (failed)

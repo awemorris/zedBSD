@@ -1367,9 +1367,9 @@ as_resolve_fixup(
 		return as_write_data_constant(ctx, pending, place, expr.value);
 	}
 
-	/* A constant is written into the bytes by the target, which checks its range. */
+	/* A constant is written into the bytes by the target, which checks its range; a PC-relative field refuses it, unless the field holds a difference and the difference folded. */
 	if (expr.is_constant) {
-		if (fixup->pc_relative) {
+		if (fixup->pc_relative && (fixup->flags & AS_FIXUP_DIFFERENCE) == 0) {
 			zc_error(ctx->diag, &pending->loc, "absolute value in a PC-relative field");
 			return -1;
 		}

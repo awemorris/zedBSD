@@ -39,6 +39,7 @@ uintptr_t rtld_main(uintptr_t *initial_stack);
 
 size_t rtld_strlen(const char *);
 int rtld_strcmp(const char *, const char *);
+const char *rtld_list_next(const char **, size_t *);
 void *rtld_memcpy(void *, const void *, size_t);
 void *rtld_memset(void *, int, size_t);
 void rtld_fatal(const char *) __attribute__((noreturn));

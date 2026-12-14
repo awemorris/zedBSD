@@ -1009,7 +1009,7 @@ walk_path(
 	struct node *expression,
 	struct walk_state *state)
 {
-	char child[PATH_MAX + 1U];
+	char *child;
 	int length;
 	DIR *stream;
 	struct dirent *entry;
@@ -1092,6 +1092,18 @@ walk_path(
 			/* Reports successful completion. */
 			return 0;
 		}
+
+		/* Takes the name buffer from the heap, so a deep tree does not fill the stack. */
+		child = malloc(PATH_MAX + 1U);
+		if (child == NULL) {
+			fprintf(stderr, "find: %s: %s\n", path, strerror(ENOMEM));
+			state->errors = 1;
+
+			/* Reports successful completion. */
+			return 0;
+		}
+
+		/* Remembers the directory among the ancestors. */
 		state->ancestors_dev[state->depth] = status.st_dev;
 		state->ancestors_ino[state->depth++] = status.st_ino;
 		stream = opendir(path);
@@ -1124,11 +1136,13 @@ walk_path(
 				format = "%s/%s";
 				if (path[path_length - 1U] == '/')
 					format = "%s%s";
-				length = snprintf(child, sizeof(child), format, path, entry->d_name);
+
+				/* Writes the entry's pathname. */
+				length = snprintf(child, PATH_MAX + 1U, format, path, entry->d_name);
 
 				/* Checks the current data length. */
 				if (length < 0 ||
-				    (size_t)length >= sizeof(child)) {
+				    (size_t)length >= PATH_MAX + 1U) {
 					fprintf(stderr,
 						"find: path too long: %s/%s\n",
 						path, entry->d_name);
@@ -1146,6 +1160,9 @@ walk_path(
 			if (closedir(stream) != 0)
 				state->errors = 1;
 		}
+
+		/* Releases the name buffer. */
+		free(child);
 		state->depth--;
 	}
 
