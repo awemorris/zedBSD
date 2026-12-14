@@ -36,6 +36,7 @@ LIBC_SOURCES := \
 	src/libc/iconv.c \
 	src/libc/random48.c \
 	src/libc/random.c \
+	src/libc/des.c \
 	src/libc/xsi-crypto.c \
 	src/libc/ftw.c \
 	src/libc/ndbm.c \
