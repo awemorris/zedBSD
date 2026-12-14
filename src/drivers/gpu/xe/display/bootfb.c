@@ -216,6 +216,7 @@ static int xe_bootfb_view(struct xe_bootfb *bootfb);
 static void xe_bootfb_copy(struct xe_bootfb *bootfb, const struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t copy_width, uint32_t copy_height);
 static void xe_bootfb_clear(struct xe_bootfb *bootfb);
 static void xe_bootfb_time(struct xe_bootfb *bootfb, uint64_t ticks, uint32_t width, uint32_t height);
+static void xe_bootfb_extent(const struct xe_device *device, const struct xe_bootfb *bootfb, uint32_t *width, uint32_t *height);
 static void xe_bootfb_end_lease(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_lease_value(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_clock_locked(struct xe_bootfb *bootfb);
@@ -633,6 +634,8 @@ xe_bootfb_query(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	struct drv_pci_address address;
+	uint32_t width;
+	uint32_t height;
 	int active;
 	int native;
 	int cursor;
@@ -686,13 +689,14 @@ xe_bootfb_query(
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
 	request->max_frame_bytes = XE_BOOTFB_MAX_FRAME_BYTES;
 
-	/* The firmware's extent is current, preferred and the largest. */
-	request->current_width = bootfb->width;
-	request->current_height = bootfb->height;
-	request->preferred_width = bootfb->width;
-	request->preferred_height = bootfb->height;
-	request->max_width = bootfb->width;
-	request->max_height = bootfb->height;
+	/* The extent frames are shown at (the panel's own, or the firmware's) is current, preferred and the largest. */
+	xe_bootfb_extent(device, bootfb, &width, &height);
+	request->current_width = width;
+	request->current_height = height;
+	request->preferred_width = width;
+	request->preferred_height = height;
+	request->max_width = width;
+	request->max_height = height;
 	request->refresh_millihz = bootfb->refresh_millihz;
 
 	/* The firmware does not tell the panel's physical size. */
@@ -718,7 +722,7 @@ xe_bootfb_query(
 
 /*
  * Enumerates or checks a mode of the node's display (the display mode
- * operation): the firmware's extent alone is listed, and it or any
+ * operation): the extent frames are shown at alone is listed, and it or any
  * smaller extent passes at the display's refresh (a smaller frame is shown
  * unscaled in the top-left).
  */
@@ -730,6 +734,8 @@ xe_bootfb_mode(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	uint32_t width;
+	uint32_t height;
 	int refused;
 
 	UNUSED_PARAMETER(private_session);
@@ -745,7 +751,10 @@ xe_bootfb_mode(
 	if (request->generation != XE_BOOTFB_GENERATION)
 		return ESTALE;
 
-	/* Enumeration: the firmware's mode alone. */
+	/* The extent frames are shown at: the one mode, and the largest. */
+	xe_bootfb_extent(device, bootfb, &width, &height);
+
+	/* Enumeration: that mode alone. */
 	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
 		request->count = 1U;
 
@@ -755,9 +764,9 @@ xe_bootfb_mode(
 		if (request->index != 0U)
 			return EINVAL;
 
-		/* The firmware's extent at the display's refresh. */
-		request->width = bootfb->width;
-		request->height = bootfb->height;
+		/* That extent at the display's refresh. */
+		request->width = width;
+		request->height = height;
 		request->refresh_millihz = bootfb->refresh_millihz;
 		return 0;
 	}
@@ -767,8 +776,8 @@ xe_bootfb_mode(
 	if (request->width == 0U || request->height == 0U) {
 		/* An empty extent shows nothing. */
 		refused = 1;
-	} else if (request->width > bootfb->width || request->height > bootfb->height) {
-		/* The framebuffer has no room for a larger one. */
+	} else if (request->width > width || request->height > height) {
+		/* The display has no room for a larger one. */
 		refused = 1;
 	} else if (request->refresh_millihz != 0U && request->refresh_millihz != bootfb->refresh_millihz) {
 		/* The display has one refresh. */
@@ -781,8 +790,8 @@ xe_bootfb_mode(
 		    request->width,
 		    request->height,
 		    request->refresh_millihz,
-		    bootfb->width,
-		    bootfb->height,
+		    width,
+		    height,
 		    bootfb->refresh_millihz);
 		return EINVAL;
 	}
@@ -1556,6 +1565,27 @@ xe_bootfb_clear(
 		for (column = 0U; column < bootfb->layout.width; column++)
 			destination[column] = 0U;
 	}
+}
+
+/*
+ * Reports the extent frames are shown at: the native display's (the
+ * panel's own, or the firmware's) while it flips, else the framebuffer's.
+ */
+static void
+xe_bootfb_extent(
+	const struct xe_device *device,
+	const struct xe_bootfb *bootfb,
+	uint32_t *width,
+	uint32_t *height)
+{
+	/* The native display's, which is 0 by 0 without it or after its flips failed. */
+	drv_xe_native_extent(device, width, height);
+	if (*width != 0U && *height != 0U)
+		return;
+
+	/* Succeeded: the framebuffer's. */
+	*width = bootfb->width;
+	*height = bootfb->height;
 }
 
 /*
