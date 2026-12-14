@@ -186,6 +186,9 @@ struct rtld_object {
 	struct rtld_object *loader_parent;
 	unsigned relative_done;
 
+	/* Set for an object that LD_PRELOAD named. */
+	unsigned preloaded;
+
 	/* The writable load segment the last relocation target fell in. */
 	uintptr_t relocation_window_start;
 	uintptr_t relocation_window_end;
@@ -722,6 +725,8 @@ static int temporary_writable_plt(const Elf_Phdr *program);
 static uintptr_t page_floor(uintptr_t value);
 static struct rtld_object *load_object(const char *name, struct rtld_object *requester);
 static struct rtld_object *load_object_path(const char *file_path);
+static void load_preload_objects(void);
+static void preload_ignored(const char *name, size_t length, const char *reason);
 static struct rtld_object *load_object_file(intptr_t fd, const char path[RTLD_PATH_MAX], struct rtld_object *requester);
 static intptr_t open_dependency(const char *name, size_t name_length, const struct rtld_object *requester, char path[RTLD_PATH_MAX]);
 static intptr_t open_search_list(const char *list, const struct rtld_object *owner, const char *name, size_t name_length, char path[RTLD_PATH_MAX]);
@@ -795,6 +800,12 @@ find_environment(
  * its invoker does not have.
  */
 static const char *library_path;
+
+/*
+ * The shared objects LD_PRELOAD named, or NULL when the variable was
+ * absent, empty, or withheld for the same reason as library_path.
+ */
+static const char *preload_list;
 
 static void relocate_object(struct rtld_object *object);
 static void apply_value(struct rtld_object *object, uintptr_t offset, uint32_t type, uint32_t symbol_index, uintptr_t addend, int is_rela);
@@ -1339,6 +1350,7 @@ __attribute__((visibility("default"))) void
 __rtld_startup_init(
 	void)
 {
+	struct rtld_object *object;
 	size_t i;
 
 	/* Handles the startup initialized condition. */
@@ -1351,6 +1363,18 @@ __rtld_startup_init(
 		/* Handles the main object condition. */
 		if (main_object->preinit_array[i] != 0)
 			((void (*)(void))main_object->preinit_array[i])();
+	}
+
+	/*
+	 * The preloaded objects start before the program, after the
+	 * libraries they themselves need.  The program's dependencies do
+	 * not include them, so they would never start otherwise.
+	 */
+	for (i = 0; i < object_count; i++) {
+		/* A preloaded object is started with its dependencies. */
+		object = object_at(i);
+		if (object->active && object->preloaded)
+			initialize_object(object);
 	}
 	initialize_object(main_object);
 }
@@ -1944,6 +1968,15 @@ rtld_main(
 	if (at_secure == 0)
 		library_path = find_environment(environment, "LD_LIBRARY_PATH");
 
+	/*
+	 * LD_PRELOAD names shared objects to load before the ones the
+	 * program asks for, so that their symbols are found first.  It is
+	 * withheld from a program running with privileges for the reason
+	 * LD_LIBRARY_PATH is: all of it is ignored then.
+	 */
+	if (at_secure == 0)
+		preload_list = find_environment(environment, "LD_PRELOAD");
+
 	/* Process each element required by the operation. */
 	for (i = 0; i < at_phnum; i++) {
 		/* Handles the Elf Phdr condition. */
@@ -1994,6 +2027,13 @@ rtld_main(
 	setup_premapped_object(interpreter_object, at_base, self_phdr,
 			       self_header->e_phnum, ET_DYN);
 	interpreter_object->relative_done = 1;
+
+	/*
+	 * The preloaded objects come before the program's own dependencies,
+	 * so that they take the slots after the program and the loader, and
+	 * a symbol is found in them before it is found in a dependency.
+	 */
+	load_preload_objects();
 	load_dependencies(main_object);
 
 	/* Handles the interpreter object condition. */
@@ -3192,6 +3232,99 @@ load_object_path(
 
 	/* Succeeded: the object of the file. */
 	return object;
+}
+
+/*
+ * Reports an LD_PRELOAD entry that is left out.  The entry is written as
+ * it stands in the list, which may be longer than a path can be.
+ */
+static void
+preload_ignored(
+	const char *name,
+	size_t length,
+	const char *reason)
+{
+	/* The same words the GNU loader uses, so that tools reading them still do. */
+	rtld_debug("ERROR: ld.so: object '");
+	(void)syscall6(KERN_SYS_write, 2, (uintptr_t)name, length, 0, 0, 0);
+	rtld_debug("' from LD_PRELOAD cannot be preloaded (");
+	rtld_debug(reason);
+	rtld_debug("): ignored.\n");
+}
+
+/*
+ * Loads the objects LD_PRELOAD named, in the order it names them.
+ *
+ * An entry with a slash is the path of the file; any other entry is
+ * searched for like a dependency.  An entry that cannot be opened, or is
+ * not a shared object, is reported and left out, and the program runs
+ * without it.  An object that was loaded makes the libraries it needs
+ * load too, and those are fatal when missing, as for any dependency.
+ */
+static void
+load_preload_objects(void)
+{
+	char name[RTLD_PATH_MAX];
+	char path[RTLD_PATH_MAX];
+	const char *cursor;
+	const char *entry;
+	struct rtld_object *object;
+	intptr_t fd;
+	size_t length;
+	size_t i;
+	int has_slash;
+
+	/* Nothing was named, or the program may not have it. */
+	if (preload_list == NULL)
+		return;
+	cursor = preload_list;
+
+	/* Process each entry of the list. */
+	while ((entry = rtld_list_next(&cursor, &length)) != NULL) {
+		/* A name too long for a path cannot exist. */
+		if (length >= RTLD_PATH_MAX) {
+			preload_ignored(entry, length,
+					"cannot open shared object file");
+			continue;
+		}
+
+		/* The entry as a string of its own. */
+		has_slash = 0;
+		for (i = 0; i < length; i++) {
+			name[i] = entry[i];
+			if (entry[i] == '/')
+				has_slash = 1;
+		}
+		name[length] = '\0';
+
+		/* A path is opened as it is, a bare name is searched for. */
+		if (has_slash) {
+			copy_path(path, name);
+			fd = syscall6(KERN_SYS_open, (uintptr_t)path, O_RDONLY,
+				      0, 0, 0, 0);
+		} else {
+			fd = open_dependency(name, length, NULL, path);
+		}
+
+		/* The file is not there, or not readable. */
+		if (raw_error(fd)) {
+			preload_ignored(entry, length,
+					"cannot open shared object file");
+			continue;
+		}
+
+		/* The file is there but is not a shared object. */
+		if (preflight_dlopen_file((int)fd) != 0) {
+			(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0,
+				       0, 0);
+			preload_ignored(entry, length, "invalid ELF file");
+			continue;
+		}
+
+		/* Maps it, which closes the descriptor, and its dependencies. */
+		object = load_object_file(fd, path, NULL);
+		object->preloaded = 1;
+	}
 }
 
 /* Maps an opened shared object (closing its descriptor), or finds it loaded already; then its dependencies. */
