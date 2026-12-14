@@ -3705,51 +3705,303 @@ test_every_ir_opcode_covered(void)
 }
 
 /*
- * A small machine that runs the MIR of a lowered function before allocation.
+ * A small machine that runs the MIR of a function, before allocation or after
+ * allocation and frame layout.
  *
  * Its instructions follow the Intel manual, not the selection: the flags an
  * addition, a subtraction with borrow or a negation leaves, what a double
- * shift moves, which part of a register a byte or a half write changes, and
- * how a condition reads the flags.  The tests below run the lowered form of
- * an IR function on many inputs and compare the result with what C computes
- * for the same operation, which is the check that the sequences of the
- * selection (carry chains, double shifts, comparisons by borrow, the
- * extensions) mean what the IR says.
+ * shift moves, which part of a register a byte or a half write changes, how a
+ * condition reads the flags, which registers have a byte form, what a push, a
+ * pop, a call and a return do to the stack pointer, and how the x87 stack
+ * holds a value.  The tests below run the lowered form of an IR function on
+ * many inputs and compare the result with what C computes for the same
+ * operation, which is the check that the sequences of the selection (carry
+ * chains, double shifts, comparisons by borrow, the extensions, the stack
+ * arguments, the hidden pointer of an aggregate result, the frame) mean what
+ * the IR says.
  *
- * Values referenced: [SDM2] Vol.2 ADD, ADC, SUB, SBB, CMP, NEG, SHLD, SHRD, SETcc, CDQ, IDIV, DIV;
- * [SDM1] Vol.1 appendix B "EFLAGS Condition Codes".
+ * A call runs the function it names: another function of the module, lowered
+ * and, in the framed form, allocated and given its frame in the same way, or
+ * a function of C that follows the calling convention by hand.  Every
+ * function that returns is checked to leave ebx, esi, edi, ebp and the stack
+ * pointer as the convention requires, and every call is checked to happen
+ * with the stack pointer a multiple of 16.
+ *
+ * Values referenced: [SDM2] Vol.2 ADD, ADC, SUB, SBB, CMP, NEG, SHLD, SHRD, SETcc, CDQ, IDIV, DIV,
+ * PUSH, POP, CALL, RET, LEA, FLD, FSTP; [SDM1] Vol.1 appendix B "EFLAGS Condition Codes";
+ * [I386ABI] 2.2 (the stack frame, passing parameters, returning values).
  */
 
 /* How many functions and how many runs of them the semantic tests have made; main reports them and checks that they ran. */
 static unsigned long semantic_functions;
 static unsigned long semantic_runs;
 
-/* The state of the machine: registers by register number, the arithmetic flags, and a small memory the stack arguments are put in. */
+/* The size of the machine's memory and where its parts are: data, symbols, frame slots, the stack and the arguments of the outermost function. */
+#define MACHINE_MEMORY		0x10000U
+#define MACHINE_LOW		0x1000U
+#define MACHINE_POINTER		0x2000U
+#define MACHINE_POINTER_SECOND	0x2400U
+#define MACHINE_SYMBOLS		0x2800U
+#define MACHINE_SYMBOL_SIZE	0x40U
+#define MACHINE_SYMBOL_LIMIT	128U
+#define MACHINE_SLOTS		0x5000U
+#define MACHINE_SLOT_AREA	0x800U
+#define MACHINE_SLOT_LIMIT	64U
+#define MACHINE_DEPTH		6U
+#define MACHINE_STACK_LOW	0x9000U
+#define MACHINE_ARGS		0xe000U
+#define MACHINE_REGISTERS	1024U
+#define MACHINE_STEPS		400000UL
+#define MACHINE_RETURN		0x0badf00dUL
+#define MACHINE_FP_DEPTH	8U
+#define MACHINE_GAP		0x200U
+
+/* The most functions one program holds: the function under test and the ones it calls. */
+#define PROGRAM_FUNCS		4U
+
+/* One function of a program: its name in the module and its machine function, in the form the program runs. */
+struct program_func {
+	const char *name;
+	struct cg_func func;
+};
+
+/*
+ * The functions of one module in machine form.
+ *
+ * A call the machine runs is looked up here by the name of its symbol; a
+ * name that is not here is a function of C the machine itself provides.  The
+ * module and its arena belong to the fixture.
+ */
+struct program {
+	struct fixture fx;
+	struct program_func funcs[PROGRAM_FUNCS];
+	unsigned count;
+};
+
+/* The state of the machine: registers by register number, the arithmetic flags, the memory, the x87 stack and the bookkeeping of the functions that are running. */
 struct machine {
-	uint32_t reg[1024];
+	uint32_t reg[MACHINE_REGISTERS];
 	unsigned carry;
 	unsigned zero;
 	unsigned sign;
 	unsigned overflow;
-	unsigned char memory[8192];
+	unsigned char memory[MACHINE_MEMORY];
 	int failed;
+	const char *why;
+	const struct program *program;
+	int framed;
+	uint64_t state;
+	unsigned long steps;
+	unsigned depth;
+	uint32_t slot_address[MACHINE_DEPTH][MACHINE_SLOT_LIMIT];
+	uint32_t ret_pop;
+	double fp[MACHINE_FP_DEPTH];
+	unsigned fp_depth;
 };
 
-/* The address the frame pointer holds while a function runs; the arguments are above it. */
-#define MACHINE_FRAME	4096U
+/* Finds a function of a program by name: its entry, or NULL for a function the machine itself provides. */
+static const struct program_func *
+program_find(
+	const struct program *program,
+	const char *name)
+{
+	unsigned number;
 
-/* Reads one operand of an instruction as an unsigned value of the operand's width. */
+	/* The names are compared one by one. */
+	for (number = 0;
+	     number < program->count;
+	     number++) {
+		if (strcmp(program->funcs[number].name, name) == 0)
+			return &program->funcs[number];
+	}
+
+	/* Not here. */
+	return NULL;
+}
+
+/* Records that the code under test did something no machine allows; the first reason is the one kept. */
+static void
+machine_fail(
+	struct machine *machine,
+	const char *why)
+{
+	/* The first reason says what went wrong first. */
+	if (machine->why == NULL)
+		machine->why = why;
+
+	machine->failed = 1;
+}
+
+/* Returns the next pseudo-random value of the machine's generator: the same values on every run. */
+static uint32_t
+machine_random(
+	struct machine *machine)
+{
+	uint64_t value;
+
+	/* A xorshift generator. */
+	value = machine->state;
+	value ^= value << 13;
+	value ^= value >> 7;
+	value ^= value << 17;
+	machine->state = value;
+
+	/* Succeeded: the upper half, which mixes best. */
+	return (uint32_t)(value >> 32);
+}
+
+/* Tells whether a register may be accessed with a size: a byte of esp, ebp, esi or edi has no name, and a register must be one the machine holds. */
+static int
+machine_register_ok(
+	struct machine *machine,
+	cg_reg reg,
+	unsigned size)
+{
+	/* The register numbers the machine holds. */
+	if (reg == CG_REG_NONE || reg >= MACHINE_REGISTERS) {
+		machine_fail(machine, "register number out of range");
+		return 0;
+	}
+
+	/* Only eax, ecx, edx and ebx have a byte form. */
+	if (size == 1 && (reg == I386_ESP || reg == I386_EBP || reg == I386_ESI || reg == I386_EDI)) {
+		machine_fail(machine, "byte access to a register without a byte form");
+		return 0;
+	}
+
+	return 1;
+}
+
+/* Tells whether size bytes at an address are memory the machine has. */
+static int
+machine_memory_ok(
+	struct machine *machine,
+	uint32_t address,
+	unsigned size)
+{
+	/* The first page is never mapped, and nothing is above the end. */
+	if (address < MACHINE_LOW || (uint64_t)address + size > MACHINE_MEMORY) {
+		machine_fail(machine, "access outside the memory");
+		return 0;
+	}
+
+	return 1;
+}
+
+/* Reads size bytes of memory as a little-endian value. */
+static uint32_t
+machine_load(
+	struct machine *machine,
+	uint32_t address,
+	unsigned size)
+{
+	uint32_t value;
+	unsigned number;
+
+	/* An access outside the memory is a mistake of the code under test. */
+	if (!machine_memory_ok(machine, address, size))
+		return 0;
+
+	value = 0;
+	for (number = 0;
+	     number < size;
+	     number++)
+		value |= (uint32_t)machine->memory[address + number] << (8 * number);
+
+	/* Succeeded: the value. */
+	return value;
+}
+
+/* Writes size bytes of memory, the least significant byte first. */
+static void
+machine_store(
+	struct machine *machine,
+	uint32_t address,
+	unsigned size,
+	uint32_t value)
+{
+	unsigned number;
+
+	/* An access outside the memory is a mistake of the code under test. */
+	if (!machine_memory_ok(machine, address, size))
+		return;
+
+	for (number = 0;
+	     number < size;
+	     number++)
+		machine->memory[address + number] = (unsigned char)(value >> (8 * number));
+}
+
+/* Returns the address of a symbol the code refers to: each symbol of the module has a range of its own. */
+static uint32_t
+machine_symbol_address(
+	struct machine *machine,
+	uint32_t symbol)
+{
+	/* The symbols are numbered from one. */
+	if (symbol == 0 || symbol > MACHINE_SYMBOL_LIMIT) {
+		machine_fail(machine, "symbol out of range");
+		return 0;
+	}
+
+	return MACHINE_SYMBOLS + MACHINE_SYMBOL_SIZE * (symbol - 1);
+}
+
+/* Returns the byte address of the memory operand of an instruction: a frame slot, a symbol or a base register, an index, and the displacement. */
+static uint32_t
+machine_address(
+	struct machine *machine,
+	const struct cg_operand *operand)
+{
+	uint32_t address;
+
+	/* A frame slot, a symbol or a base register is where the address starts. */
+	address = 0;
+	if (operand->u.mem.slot >= 0) {
+		if ((uint32_t)operand->u.mem.slot >= MACHINE_SLOT_LIMIT) {
+			machine_fail(machine, "slot out of range");
+			return 0;
+		}
+
+		address = machine->slot_address[machine->depth][operand->u.mem.slot];
+	} else if (operand->u.mem.symbol != 0) {
+		address = machine_symbol_address(machine, operand->u.mem.symbol);
+	}
+
+	if (operand->u.mem.base != CG_REG_NONE) {
+		if (!machine_register_ok(machine, operand->u.mem.base, 4))
+			return 0;
+
+		address += machine->reg[operand->u.mem.base];
+	}
+
+	/* An index register is a long, scaled. */
+	if (operand->u.mem.index != CG_REG_NONE) {
+		if (!machine_register_ok(machine, operand->u.mem.index, 4))
+			return 0;
+
+		address += machine->reg[operand->u.mem.index] * operand->u.mem.scale;
+	}
+
+	address += (uint32_t)operand->u.mem.disp;
+
+	/* Succeeded: the address. */
+	return address;
+}
+
+/* Reads one operand of an instruction as an unsigned value of the operand's width; a symbol is its address. */
 static uint32_t
 machine_read(
 	struct machine *machine,
 	const struct cg_operand *operand)
 {
-	uint32_t address;
 	uint32_t value;
-	unsigned number;
 
 	/* A register holds its low bytes in the width of the access. */
 	if (operand->kind == CG_OPD_REG) {
+		if (!machine_register_ok(machine, operand->u.reg, operand->size))
+			return 0;
+
 		value = machine->reg[operand->u.reg];
 		if (operand->size == 1)
 			value &= 0xffU;
@@ -3763,29 +4015,17 @@ machine_read(
 	if (operand->kind == CG_OPD_IMM)
 		return (uint32_t)operand->u.imm;
 
-	/* Memory is little endian, at the sum of the base and the displacement. */
-	if (operand->kind != CG_OPD_MEM || operand->u.mem.slot >= 0 || operand->u.mem.symbol != 0) {
-		machine->failed = 1;
+	/* The address of a symbol is a constant of the link. */
+	if (operand->kind == CG_OPD_SYM)
+		return machine_symbol_address(machine, operand->u.sym.symbol) + (uint32_t)operand->u.sym.addend;
+
+	/* Anything else is memory, little endian, at the sum of the parts of the address. */
+	if (operand->kind != CG_OPD_MEM) {
+		machine_fail(machine, "operand that cannot be read");
 		return 0;
 	}
 
-	address = (uint32_t)operand->u.mem.disp;
-	if (operand->u.mem.base != CG_REG_NONE)
-		address += machine->reg[operand->u.mem.base];
-
-	if (address + operand->size > sizeof(machine->memory)) {
-		machine->failed = 1;
-		return 0;
-	}
-
-	value = 0;
-	for (number = 0;
-	     number < operand->size;
-	     number++)
-		value |= (uint32_t)machine->memory[address + number] << (8 * number);
-
-	/* Succeeded: the value. */
-	return value;
+	return machine_load(machine, machine_address(machine, operand), operand->size);
 }
 
 /* Writes one operand: a byte or half register write keeps the rest of the register. */
@@ -3795,11 +4035,11 @@ machine_write(
 	const struct cg_operand *operand,
 	uint32_t value)
 {
-	uint32_t address;
-	unsigned number;
-
 	/* A register write of a byte or a half leaves the upper bits as they were. */
 	if (operand->kind == CG_OPD_REG) {
+		if (!machine_register_ok(machine, operand->u.reg, operand->size))
+			return;
+
 		if (operand->size == 1)
 			machine->reg[operand->u.reg] = (machine->reg[operand->u.reg] & 0xffffff00U) | (value & 0xffU);
 		else if (operand->size == 2)
@@ -3811,24 +4051,12 @@ machine_write(
 	}
 
 	/* Memory is little endian. */
-	if (operand->kind != CG_OPD_MEM || operand->u.mem.slot >= 0 || operand->u.mem.symbol != 0) {
-		machine->failed = 1;
+	if (operand->kind != CG_OPD_MEM) {
+		machine_fail(machine, "operand that cannot be written");
 		return;
 	}
 
-	address = (uint32_t)operand->u.mem.disp;
-	if (operand->u.mem.base != CG_REG_NONE)
-		address += machine->reg[operand->u.mem.base];
-
-	if (address + operand->size > sizeof(machine->memory)) {
-		machine->failed = 1;
-		return;
-	}
-
-	for (number = 0;
-	     number < operand->size;
-	     number++)
-		machine->memory[address + number] = (unsigned char)(value >> (8 * number));
+	machine_store(machine, machine_address(machine, operand), operand->size, value);
 }
 
 /* Tells whether a condition code holds for the flags. */
@@ -3918,6 +4146,279 @@ machine_add_sub(
 	/* Succeeded: the 32-bit result. */
 	return result;
 }
+
+/* Returns the double a 64-bit pattern holds. */
+static double
+machine_double(
+	uint64_t bits)
+{
+	double value;
+
+	/* The bytes are the double, as the x87 loads them. */
+	memcpy(&value, &bits, sizeof(value));
+	return value;
+}
+
+/* Returns the 64-bit pattern of a double. */
+static uint64_t
+machine_double_bits(
+	double value)
+{
+	uint64_t bits;
+
+	/* The bytes are the double, as the x87 stores them. */
+	memcpy(&bits, &value, sizeof(bits));
+	return bits;
+}
+
+/* Returns the float a 32-bit pattern holds, as a double. */
+static double
+machine_float(
+	uint32_t bits)
+{
+	float value;
+
+	/* The bytes are the float, as the x87 loads them. */
+	memcpy(&value, &bits, sizeof(value));
+	return (double)value;
+}
+
+/* Returns the 32-bit pattern of a float made from a double. */
+static uint32_t
+machine_float_bits(
+	double value)
+{
+	float narrow;
+	uint32_t bits;
+
+	/* The store of a single rounds to the nearest. */
+	narrow = (float)value;
+	memcpy(&bits, &narrow, sizeof(bits));
+	return bits;
+}
+
+/* Pushes a value on the x87 stack; a ninth value is a mistake of the code under test. */
+static void
+machine_fp_push(
+	struct machine *machine,
+	double value)
+{
+	/* The stack holds eight values. */
+	if (machine->fp_depth >= MACHINE_FP_DEPTH) {
+		machine_fail(machine, "x87 stack overflow");
+		return;
+	}
+
+	machine->fp[machine->fp_depth] = value;
+	machine->fp_depth++;
+}
+
+/* Pops the top of the x87 stack; popping an empty stack is a mistake of the code under test. */
+static double
+machine_fp_pop(
+	struct machine *machine)
+{
+	/* There must be a value to take. */
+	if (machine->fp_depth == 0) {
+		machine_fail(machine, "x87 stack underflow");
+		return 0.0;
+	}
+
+	machine->fp_depth--;
+	return machine->fp[machine->fp_depth];
+}
+
+/* Reads the nth word of the arguments of a call that start at a base address. */
+static uint32_t
+machine_word(
+	struct machine *machine,
+	uint32_t base,
+	unsigned number)
+{
+	/* The first argument is at the base and each word is four bytes on. */
+	return machine_load(machine, base + 4 * number, 4);
+}
+
+/* Reads the 64-bit value that starts at the nth word of the arguments: the low word comes first. */
+static uint64_t
+machine_word64(
+	struct machine *machine,
+	uint32_t base,
+	unsigned number)
+{
+	uint64_t low;
+	uint64_t high;
+
+	/* Little endian: the low word is at the lower address. */
+	low = machine_word(machine, base, number);
+	high = machine_word(machine, base, number + 1);
+	return (high << 32) | low;
+}
+
+/* Sets the result registers of a function the machine provides: eax, and edx as given. */
+static void
+machine_result(
+	struct machine *machine,
+	uint64_t value,
+	int wide)
+{
+	/* The caller-saved registers are destroyed by the call, and the result is where the convention puts it. */
+	machine->reg[I386_EAX] = (uint32_t)value;
+	machine->reg[I386_ECX] = machine_random(machine);
+	if (wide)
+		machine->reg[I386_EDX] = (uint32_t)(value >> 32);
+	else
+		machine->reg[I386_EDX] = machine_random(machine);
+}
+
+/* Returns the byte k of the aggregate a seed stands for: a value of the arguments of a test that is expanded to as many bytes as the aggregate has. */
+static unsigned char
+machine_aggregate_byte(
+	uint64_t seed,
+	unsigned k)
+{
+	/* The seed's bytes, each changed by the position so that no two bytes of one aggregate need be alike. */
+	return (unsigned char)(((seed >> (8 * (k % 8))) + 37U * k + 11U) & 0xffU);
+}
+
+/*
+ * Runs a function the machine provides, written in C by the rules of the calling convention: the arguments are read from the stack at the base and
+ * the result goes to eax, to edx:eax or to the x87 stack.  The name chooses the function; one that is not known is a failure.
+ */
+static void
+machine_host_function(
+	struct machine *machine,
+	const char *name,
+	uint32_t base)
+{
+	uint64_t result;
+	uint64_t a;
+	uint64_t b;
+	uint32_t pointer;
+	uint32_t count;
+	uint32_t sum;
+	unsigned number;
+	unsigned size;
+	int wide;
+
+	/* Most functions return one word; the ones that return two say so. */
+	wide = 0;
+	result = 0;
+	machine->ret_pop = 0;
+
+	if (strcmp(name, "sum3") == 0) {
+		result = (uint32_t)(machine_word(machine, base, 0) + 2 * machine_word(machine, base, 1) + 3 * machine_word(machine, base, 2));
+	} else if (strcmp(name, "word") == 0) {
+		result = (uint32_t)(machine_word(machine, base, 0) + 1);
+	} else if (strcmp(name, "wide") == 0) {
+		result = machine_word64(machine, base, 0) + 5 * (uint64_t)machine_word(machine, base, 2);
+		wide = 1;
+	} else if (strcmp(name, "mix") == 0) {
+		result = 3 * (uint64_t)machine_word(machine, base, 0) + machine_word64(machine, base, 1) + 5 * (uint64_t)machine_word(machine, base, 3);
+		wide = 1;
+	} else if (strcmp(name, "many") == 0) {
+		sum = 0;
+		for (number = 0;
+		     number < 10;
+		     number++)
+			sum += (uint32_t)(number + 1) * machine_word(machine, base, number);
+
+		result = sum;
+	} else if (strcmp(name, "vsum") == 0) {
+		/* The first argument is how many words follow it. */
+		count = machine_word(machine, base, 0);
+		sum = 0;
+		for (number = 1;
+		     number <= count && number < 16;
+		     number++)
+			sum += machine_word(machine, base, number);
+
+		result = sum;
+	} else if (strcmp(name, "vwide") == 0) {
+		count = machine_word(machine, base, 0);
+		a = 0;
+		for (number = 0;
+		     number < count && number < 8;
+		     number++)
+			a += machine_word64(machine, base, 1 + 2 * number);
+
+		result = a;
+		wide = 1;
+	} else if (strcmp(name, "agg12") == 0) {
+		/* A twelve-byte aggregate by value, then a word. */
+		result = (uint32_t)(machine_word(machine, base, 0) + 2 * machine_word(machine, base, 1) + 3 * machine_word(machine, base, 2) + 4 * machine_word(machine, base, 3));
+	} else if (strcmp(name, "agg5") == 0) {
+		/* A five-byte aggregate takes two words; the word after it is the argument that follows. */
+		sum = 0;
+		for (number = 0;
+		     number < 5;
+		     number++)
+			sum += (uint32_t)(number + 1) * machine_load(machine, base + number, 1);
+
+		result = (uint32_t)(sum + 100 * machine_word(machine, base, 2));
+	} else if (strcmp(name, "agg40") == 0) {
+		/* A forty-byte aggregate by value, then a word. */
+		sum = 0;
+		for (number = 0;
+		     number < 10;
+		     number++)
+			sum += (uint32_t)(number + 1) * machine_word(machine, base, number);
+
+		result = (uint32_t)(sum + 1000 * machine_word(machine, base, 10));
+	} else if (strcmp(name, "mkagg") == 0 || strcmp(name, "mkbig") == 0) {
+		/* The first argument word is the address of the result, which the function pops: the aggregate is made from the second. */
+		pointer = machine_word(machine, base, 0);
+		size = 12;
+		if (strcmp(name, "mkbig") == 0)
+			size = 40;
+
+		for (number = 0;
+		     number < size / 4;
+		     number++)
+			machine_store(machine, pointer + 4 * number, 4, machine_word(machine, base, 1) * (uint32_t)(number + 1));
+
+		result = pointer;
+		machine->ret_pop = 4;
+	} else if (strcmp(name, "dsum") == 0) {
+		/* Hard floating point: the result is on the x87 stack. */
+		a = machine_word64(machine, base, 0);
+		b = machine_word64(machine, base, 2);
+		machine_fp_push(machine, machine_double(a) + machine_double(b));
+	} else if (strcmp(name, "dmix") == 0) {
+		machine_fp_push(machine, machine_float(machine_word(machine, base, 0)) + (double)(int32_t)machine_word(machine, base, 1) + machine_double(machine_word64(machine, base, 2)));
+	} else if (strcmp(name, "fhalf") == 0) {
+		machine_fp_push(machine, machine_float(machine_word(machine, base, 0)) / 2.0);
+	} else if (strcmp(name, "sdsum") == 0) {
+		/* Soft floating point: the result is edx:eax. */
+		a = machine_word64(machine, base, 0);
+		b = machine_word64(machine, base, 2);
+		result = machine_double_bits(machine_double(a) + machine_double(b));
+		wide = 1;
+	} else if (strcmp(name, "sfhalf") == 0) {
+		result = machine_float_bits(machine_float(machine_word(machine, base, 0)) / 2.0);
+	} else if (strcmp(name, "memcpy") == 0 || strcmp(name, "memset") == 0) {
+		pointer = machine_word(machine, base, 0);
+		count = machine_word(machine, base, 2);
+		for (number = 0;
+		     number < count && !machine->failed;
+		     number++) {
+			if (name[3] == 'c')
+				machine_store(machine, pointer + number, 1, machine_load(machine, machine_word(machine, base, 1) + number, 1));
+			else
+				machine_store(machine, pointer + number, 1, machine_word(machine, base, 1) & 0xffU);
+		}
+
+		result = pointer;
+	} else {
+		printf("  the machine has no function %s\n", name);
+		machine_fail(machine, "call of a function the machine does not have");
+		return;
+	}
+
+	machine_result(machine, result, wide);
+}
+
+static void machine_call(struct machine *machine, const struct cg_inst *inst);
 
 /* Runs one instruction; returns 1 to go on, 0 after a return, and sets the block to jump to when it jumps. */
 static int
@@ -4104,10 +4605,63 @@ machine_step(
 		break;
 
 	case I386_RET:
+		machine->ret_pop = 0;
 		return 0;
 
+	case I386_RET_POP:
+		machine->ret_pop = (uint32_t)inst->op[0].u.imm;
+		return 0;
+
+	case I386_LEA:
+		machine_write(machine, &inst->op[0], machine_address(machine, &inst->op[1]));
+		break;
+
+	case I386_PUSH:
+		result = machine_read(machine, &inst->op[0]);
+		machine->reg[I386_ESP] -= 4;
+		machine_store(machine, machine->reg[I386_ESP], 4, result);
+		break;
+
+	case I386_POP:
+		result = machine_load(machine, machine->reg[I386_ESP], 4);
+		machine->reg[I386_ESP] += 4;
+		machine_write(machine, &inst->op[0], result);
+		break;
+
+	case I386_SP_ADJUST:
+		machine->reg[I386_ESP] += (uint32_t)inst->op[0].u.imm;
+		break;
+
+	case I386_CALL:
+		machine_call(machine, inst);
+		break;
+
+	case I386_FLD:
+		/* A single or a double from memory is widened to the register's own width, which is at least a double here. */
+		if (inst->op[0].size == 4)
+			machine_fp_push(machine, machine_float(machine_read(machine, &inst->op[0])));
+		else
+			machine_fp_push(machine, machine_double((uint64_t)machine_load(machine, machine_address(machine, &inst->op[0]), 4) | ((uint64_t)machine_load(machine, machine_address(machine, &inst->op[0]) + 4, 4) << 32)));
+		break;
+
+	case I386_FSTP:
+		/* The top of the stack is rounded to a single or kept as a double on its way to memory. */
+		if (inst->op[0].size == 4) {
+			machine_write(machine, &inst->op[0], machine_float_bits(machine_fp_pop(machine)));
+		} else {
+			wide = machine_double_bits(machine_fp_pop(machine));
+			machine_store(machine, machine_address(machine, &inst->op[0]), 4, (uint32_t)wide);
+			machine_store(machine, machine_address(machine, &inst->op[0]) + 4, 4, (uint32_t)(wide >> 32));
+		}
+		break;
+
+	case I386_FPOP:
+		(void)machine_fp_pop(machine);
+		break;
+
 	default:
-		machine->failed = 1;
+		printf("  the machine has no semantics for %s\n", opcode_names[inst->opcode]);
+		machine_fail(machine, "instruction the machine does not have");
 		break;
 	}
 
@@ -4115,41 +4669,178 @@ machine_step(
 	return 1;
 }
 
-/* Runs a lowered function on the argument words and returns edx:eax, or sets the failure. */
-static uint64_t
-machine_run(
+static void machine_invoke(struct machine *machine, const struct cg_func *func, uint32_t args_base);
+
+/* Runs a call instruction: the function it names (a function of the program or one the machine provides) is run on the arguments at the stack pointer. */
+static void
+machine_call(
+	struct machine *machine,
+	const struct cg_inst *inst)
+{
+	const struct program_func *callee;
+	const struct ir_symbol *symbol;
+	uint32_t args_base;
+	uint32_t stack_bytes;
+	uint32_t address;
+	uint32_t number;
+	uint32_t index;
+
+	/* The convention promises the callee that its first argument is at an address that is a multiple of 16. */
+	if ((machine->reg[I386_ESP] & 15U) != 0) {
+		machine_fail(machine, "stack pointer is not a multiple of 16 at a call");
+		return;
+	}
+
+	if (machine->program == NULL) {
+		machine_fail(machine, "call in a machine without a program");
+		return;
+	}
+
+	args_base = machine->reg[I386_ESP];
+	stack_bytes = (uint32_t)inst->op[1].u.imm;
+
+	/* The callee is a symbol, or an address in a register that is the address of a symbol. */
+	if (inst->op[0].kind == CG_OPD_SYM) {
+		index = inst->op[0].u.sym.symbol - 1;
+	} else {
+		address = machine_read(machine, &inst->op[0]);
+		if (address < MACHINE_SYMBOLS || (address - MACHINE_SYMBOLS) % MACHINE_SYMBOL_SIZE != 0) {
+			machine_fail(machine, "indirect call to an address that is no function");
+			return;
+		}
+
+		index = (address - MACHINE_SYMBOLS) / MACHINE_SYMBOL_SIZE;
+	}
+
+	if (machine->failed)
+		return;
+
+	if (index >= ir_symbol_count(&machine->program->fx.module)) {
+		machine_fail(machine, "call of a symbol the module does not have");
+		return;
+	}
+
+	/* A function of the program is run as it is; any other is one the machine provides. */
+	symbol = ir_symbol_at(&machine->program->fx.module, index);
+	callee = program_find(machine->program, symbol->name);
+	if (callee != NULL)
+		machine_invoke(machine, &callee->func, args_base);
+	else
+		machine_host_function(machine, symbol->name, args_base);
+
+	if (machine->failed)
+		return;
+
+	/* The callee has popped what it was to pop (the return address and, for an aggregate result, the hidden pointer). */
+	machine->reg[I386_ESP] = args_base + machine->ret_pop;
+
+	/* The arguments belong to the callee, which may have changed them: the code after the call must not rely on them. */
+	for (number = 0;
+	     number < stack_bytes / 4;
+	     number++)
+		machine_store(machine, args_base + 4 * number, 4, machine_random(machine));
+}
+
+/* Gives each slot of a function that is not yet resolved an address of its own in the area of the current depth. */
+static void
+machine_place_slots(
+	struct machine *machine,
+	const struct cg_func *func)
+{
+	uint32_t slot_number;
+	uint32_t position;
+	uint64_t size;
+
+	/* Only a function before frame layout has slot operands; the places are for the ones it has. */
+	if (cg_slot_count(func) > MACHINE_SLOT_LIMIT) {
+		machine_fail(machine, "too many slots");
+		return;
+	}
+
+	position = 0;
+	for (slot_number = 0;
+	     slot_number < cg_slot_count(func);
+	     slot_number++) {
+		size = cg_slot_at(func, slot_number)->size;
+		machine->slot_address[machine->depth][slot_number] = MACHINE_SLOTS + MACHINE_SLOT_AREA * machine->depth + position;
+		position += (uint32_t)((size + 15U) & ~(uint64_t)15U);
+		if (position > MACHINE_SLOT_AREA) {
+			machine_fail(machine, "slots larger than the area of the machine");
+			return;
+		}
+	}
+}
+
+/*
+ * Runs one function from its entry block until it returns, with its arguments at args_base.
+ *
+ * A function with a frame is entered as the call leaves it: the return
+ * address is pushed and the registers are the caller's.  One before frame
+ * layout has no prologue to set the frame pointer, so the machine does it,
+ * and it has no slots in the frame, so the machine puts them in memory.  On
+ * the return the registers the convention preserves, the stack pointer and,
+ * with a frame, the return address are checked.
+ */
+static void
+machine_invoke(
 	struct machine *machine,
 	const struct cg_func *func,
-	const uint32_t *words,
-	unsigned word_count)
+	uint32_t args_base)
 {
+	uint32_t saved_vregs[MACHINE_REGISTERS - CG_VREG_BASE];
 	const struct cg_block *block;
 	const struct cg_inst *inst;
 	uint32_t block_number;
 	uint32_t inst_number;
 	uint32_t next_block;
-	unsigned steps;
+	uint32_t entry_ebx;
+	uint32_t entry_esi;
+	uint32_t entry_edi;
+	uint32_t entry_ebp;
+	uint32_t entry_esp;
+	uint32_t expected_esp;
+	uint32_t count;
+	uint32_t index;
 	unsigned number;
 	int jumped;
 	int going;
 
-	/* Starts with every register zero, the frame pointer in the memory and the arguments above the return address. */
-	memset(machine, 0, sizeof(*machine));
-	machine->reg[I386_EBP] = MACHINE_FRAME;
+	/* The virtual registers of the caller are not the callee's; the registers named in a lowered function are its own. */
 	for (number = 0;
-	     number < word_count;
-	     number++) {
-		machine->memory[MACHINE_FRAME + 8 + 4 * number] = (unsigned char)words[number];
-		machine->memory[MACHINE_FRAME + 9 + 4 * number] = (unsigned char)(words[number] >> 8);
-		machine->memory[MACHINE_FRAME + 10 + 4 * number] = (unsigned char)(words[number] >> 16);
-		machine->memory[MACHINE_FRAME + 11 + 4 * number] = (unsigned char)(words[number] >> 24);
+	     number < MACHINE_REGISTERS - CG_VREG_BASE;
+	     number++)
+		saved_vregs[number] = machine->reg[CG_VREG_BASE + number];
+
+	machine->depth++;
+	if (machine->depth >= MACHINE_DEPTH) {
+		machine_fail(machine, "calls nested too deep");
+		machine->depth--;
+		return;
+	}
+
+	entry_ebx = machine->reg[I386_EBX];
+	entry_esi = machine->reg[I386_ESI];
+	entry_edi = machine->reg[I386_EDI];
+	entry_ebp = machine->reg[I386_EBP];
+
+	/* The call pushes the return address when the function has a frame; one without a frame gets a stack pointer of its own that is a multiple of 16. */
+	if (machine->framed) {
+		machine->reg[I386_ESP] = args_base - 4;
+		machine_store(machine, args_base - 4, 4, (uint32_t)MACHINE_RETURN);
+		entry_esp = args_base - 4;
+		expected_esp = entry_esp;
+	} else {
+		machine->reg[I386_EBP] = args_base - 8;
+		machine->reg[I386_ESP] = (args_base - MACHINE_GAP) & ~15U;
+		machine_place_slots(machine, func);
+		entry_esp = machine->reg[I386_ESP];
+		expected_esp = entry_esp;
 	}
 
 	/* Follows the jumps from the entry block until a return. */
 	block_number = 0;
-	steps = 0;
 	going = 1;
-	while (going && !machine->failed && steps < 100000) {
+	while (going && !machine->failed && machine->steps < MACHINE_STEPS) {
 		block = cg_block_at(func, block_number);
 		jumped = 0;
 		next_block = 0;
@@ -4157,21 +4848,140 @@ machine_run(
 		     inst_number < cg_inst_count(block) && going && !jumped && !machine->failed;
 		     inst_number++) {
 			inst = cg_inst_at(block, inst_number);
+			machine->steps++;
+
+			/* A jump through a table takes the entry the index selects among the entries that follow it. */
+			if (inst->opcode == I386_JMP_TABLE) {
+				index = machine_read(machine, &inst->op[0]);
+				count = 0;
+				while (inst_number + 1 + count < cg_inst_count(block) && cg_inst_at(block, inst_number + 1 + count)->opcode == I386_JT_TARGET)
+					count++;
+
+				if (index >= count) {
+					machine_fail(machine, "jump through a table past its last entry");
+				} else {
+					next_block = cg_inst_at(block, inst_number + 1 + index)->op[0].u.block;
+					jumped = 1;
+				}
+
+				continue;
+			}
+
 			going = machine_step(machine, inst, &next_block, &jumped);
-			steps++;
 		}
 
 		if (jumped)
 			block_number = next_block;
 		else if (going)
-			machine->failed = 1;
+			machine_fail(machine, "fell off the end of a block");
 	}
 
-	if (steps >= 100000)
-		machine->failed = 1;
+	if (machine->steps >= MACHINE_STEPS)
+		machine_fail(machine, "step limit");
+
+	if (machine->failed) {
+		machine->depth--;
+		return;
+	}
+
+	/* The return gives back what the convention says: the stack as the call left it, the registers the caller expects to keep. */
+	if (machine->reg[I386_ESP] != expected_esp)
+		machine_fail(machine, "stack pointer is not where the entry left it at the return");
+
+	if (machine->framed && machine_load(machine, args_base - 4, 4) != (uint32_t)MACHINE_RETURN)
+		machine_fail(machine, "return address changed");
+
+	if (machine->reg[I386_EBX] != entry_ebx)
+		machine_fail(machine, "ebx not preserved");
+
+	if (machine->reg[I386_ESI] != entry_esi)
+		machine_fail(machine, "esi not preserved");
+
+	if (machine->reg[I386_EDI] != entry_edi)
+		machine_fail(machine, "edi not preserved");
+
+	if (machine->framed && machine->reg[I386_EBP] != entry_ebp)
+		machine_fail(machine, "ebp not preserved");
+
+	/* The caller gets its frame pointer and its stack pointer back, as they are after the return. */
+	machine->reg[I386_EBP] = entry_ebp;
+	machine->reg[I386_ESP] = args_base + machine->ret_pop;
+	for (number = 0;
+	     number < MACHINE_REGISTERS - CG_VREG_BASE;
+	     number++)
+		machine->reg[CG_VREG_BASE + number] = saved_vregs[number];
+
+	machine->depth--;
+}
+
+/* Starts a machine: the memory and registers are zero, or, with a seed, unrelated to each other so that nothing can lean on a value nobody wrote. */
+static void
+machine_boot(
+	struct machine *machine,
+	const struct program *program,
+	int framed,
+	uint64_t seed)
+{
+	unsigned number;
+
+	/* Everything starts at zero. */
+	memset(machine, 0, sizeof(*machine));
+	machine->program = program;
+	machine->framed = framed;
+	machine->state = seed | 1U;
+
+	/* A seed makes the registers, the flags and the stack below the arguments unrelated values. */
+	if (seed == 0)
+		return;
+
+	for (number = 0;
+	     number < MACHINE_REGISTERS;
+	     number++)
+		machine->reg[number] = machine_random(machine);
+
+	machine->carry = machine_random(machine) & 1U;
+	machine->zero = machine_random(machine) & 1U;
+	machine->sign = machine_random(machine) & 1U;
+	machine->overflow = machine_random(machine) & 1U;
+	for (number = MACHINE_STACK_LOW;
+	     number < MACHINE_ARGS;
+	     number++)
+		machine->memory[number] = (unsigned char)machine_random(machine);
+}
+
+/* Runs a function of a booted machine on the argument words as the outermost function and returns edx:eax, or sets the failure. */
+static uint64_t
+machine_run_function(
+	struct machine *machine,
+	const struct cg_func *func,
+	const uint32_t *words,
+	unsigned word_count)
+{
+	unsigned number;
+
+	/* The arguments are above the return address, the first at the lowest address. */
+	for (number = 0;
+	     number < word_count;
+	     number++)
+		machine_store(machine, MACHINE_ARGS + 4 * number, 4, words[number]);
+
+	machine_invoke(machine, func, MACHINE_ARGS);
 
 	/* Succeeded: the result registers. */
 	return ((uint64_t)machine->reg[I386_EDX] << 32) | machine->reg[I386_EAX];
+}
+
+/* Runs a function that calls nothing, with the registers zero, and returns edx:eax, or sets the failure. */
+static uint64_t
+machine_run(
+	struct machine *machine,
+	const struct cg_func *func,
+	const uint32_t *words,
+	unsigned word_count)
+{
+	/* No program: the function is the only one the machine knows. */
+	machine_boot(machine, NULL, 0, 0);
+	return machine_run_function(machine, func, words, word_count);
 }
 
 /* One 64-bit input value, written as its two halves so that the table holds no 64-bit constant. */
@@ -4829,6 +5639,1815 @@ test_word_semantics(void)
 }
 
 /*
+ * The programs of the next tests: a function written as IR text, with the functions it calls, run on the machine above on many inputs, in
+ * the form the lowering makes it and in the forms allocation and frame layout make of it, and compared with what C computes.
+ */
+
+/* An argument width at or above this stands for an aggregate passed by value, as many bytes as the width less this. */
+#define JOB_AGGREGATE		0x100U
+
+/* The most arguments of a function of a program, and the most words they take. */
+#define JOB_ARGS		12U
+#define JOB_WORDS		64U
+
+/* The forms a program is run in: as lowered, as allocated with its frame, and as allocated with its frame after the allocator took the hints of the optimizer. */
+#define JOB_FORMS		3U
+
+/* How many programs the tests of this part have made and how many runs of them, in each form. */
+static unsigned long job_count;
+static unsigned long job_runs;
+static unsigned long job_form_runs[JOB_FORMS];
+
+/* The functions the tests build and what C computes for each. */
+enum job_kind {
+	JK_STORE_LOAD, JK_WIDE_LOAD, JK_WORDS_WIDE, JK_SUBWORD, JK_PARTIAL,
+	JK_LOCALS, JK_ARRAY, JK_GLOBAL, JK_MEMCPY, JK_MEMSET,
+	JK_CALL_SUM3, JK_CALL_WIDE, JK_CALL_BYTE_SIGNED, JK_CALL_BYTE_UNSIGNED, JK_CALL_HALF_SIGNED, JK_CALL_RETURN_SIGNED,
+	JK_CALL_MIX, JK_CALL_MANY, JK_CALL_CHAIN, JK_CALL_INDIRECT, JK_CALL_LEAF, JK_CALL_HEAVY, JK_CALL_FACTORIAL,
+	JK_AGG_RETURN, JK_AGG_CALLER_MIR, JK_AGG_CALLER_HOST, JK_AGG_ARGUMENT, JK_AGG_PARAMETER, JK_AGG_FORWARD_PARAMETER, JK_AGG_FORWARD_RETURN,
+	JK_HEAVY10, JK_HEAVY64, JK_HEAVY_CALL, JK_ALIGNED,
+	JK_VA_CALL, JK_VA_WIDE, JK_VA_SUM, JK_VA_I64, JK_VA_BLOCK,
+	JK_FP_PASS64, JK_FP_PASS32, JK_FP_DSUM, JK_FP_DMIX, JK_FP_FHALF, JK_FP_DROP, JK_FP_TWICE,
+	JK_SFP_PASS64, JK_SFP_DSUM, JK_SFP_FHALF
+};
+
+/* The parameters of one function a test builds: its kind and the widths, offsets and sizes its text was made with. */
+struct job_case {
+	enum job_kind kind;
+	unsigned bits;
+	unsigned offset;
+	unsigned size;
+	unsigned count;
+};
+
+/*
+ * One program the tests run: the text of its module, the function f under test and the other functions of the module
+ * the machine runs, the types of the arguments of f and of its result, and what C computes for it.
+ */
+struct job {
+	const char *name;
+	const char *text;
+	const char *const *lines;		/* the text as lines, when it is longer than a string constant may be */
+	int soft;				/* software floating point */
+	const char *callees[3];			/* the other functions of the module that are run, NULL-terminated */
+	unsigned argument_count;
+	unsigned argument_bits[JOB_ARGS];	/* 8, 16, 32, 64, or JOB_AGGREGATE plus a size */
+	unsigned result_bits;			/* 0: no result is compared */
+	int result_fp;				/* the result is on the x87 stack */
+	int hidden;				/* the result is an aggregate the caller gives the address of in a hidden first argument */
+	const enum ir_ext *extensions;
+	unsigned extension_count;
+	enum ir_ext result_extension;
+	int spills;				/* the function under test has more values live than registers, so the allocated forms hold spill slots */
+	int uses_pointer;			/* 1: the first argument is the address of the data of the machine; 2: the second is too */
+	const uint64_t *values0;		/* the values of the first argument to run, instead of the samples */
+	unsigned value_count0;
+	int (*reference)(const void *context, const uint64_t *arguments, uint64_t *result);
+	int (*check_memory)(const void *context, const struct machine *machine, const uint64_t *arguments);
+	void (*prepare)(const void *context, struct machine *machine, const uint64_t *arguments);
+	const void *context;
+};
+
+/* The machine and the program every run uses; they are large, so they are not on the stack. */
+static struct machine job_machine;
+static struct program job_program;
+
+/* Tells whether a 64-bit pattern is a NaN double: the x87 would turn a signaling one into a quiet one, which no test wants to depend on. */
+static int
+job_nan64(
+	uint64_t bits)
+{
+	/* The exponent is all ones and the fraction is not zero. */
+	return ((bits >> 52) & 0x7ffU) == 0x7ffU && (bits & (((uint64_t)0xfffffUL << 32) | 0xffffffffUL)) != 0;
+}
+
+/* Tells whether a 32-bit pattern is a NaN float. */
+static int
+job_nan32(
+	uint32_t bits)
+{
+	/* The exponent is all ones and the fraction is not zero. */
+	return (bits & 0x7f800000UL) == 0x7f800000UL && (bits & 0x7fffffUL) != 0;
+}
+
+/* Returns the word k of the aggregate a seed stands for. */
+static uint32_t
+job_aggregate_word(
+	uint64_t seed,
+	unsigned k)
+{
+	uint32_t value;
+	unsigned number;
+
+	/* Four bytes, the lowest address least significant. */
+	value = 0;
+	for (number = 0;
+	     number < 4;
+	     number++)
+		value |= (uint32_t)machine_aggregate_byte(seed, 4 * k + number) << (8 * number);
+
+	return value;
+}
+
+/* The function of ten words the program kinds that run out of registers compute. */
+static uint32_t
+job_heavy10(
+	const uint32_t *a)
+{
+	uint32_t p1;
+	uint32_t p2;
+	uint32_t p3;
+	uint32_t p4;
+	uint32_t p5;
+
+	/* Five products, each used again with the words that made them, so that all ten words and all five products are live at once. */
+	p1 = a[0] * a[1];
+	p2 = a[2] * a[3];
+	p3 = a[4] * a[5];
+	p4 = a[6] * a[7];
+	p5 = a[8] * a[9];
+	return ((p1 + a[9]) ^ (p2 + a[8])) + ((p3 ^ a[7]) - (p4 + a[6])) + (p5 ^ a[5]) + a[0] + a[1] + a[2] + a[3] + a[4];
+}
+
+/* The function of eight words a called function computes with many values live. */
+static uint32_t
+job_heavy8(
+	const uint32_t *a)
+{
+	uint32_t p1;
+	uint32_t p2;
+	uint32_t p3;
+	uint32_t p4;
+
+	/* Four products, each used again with the words that made them. */
+	p1 = a[0] * a[1];
+	p2 = a[2] * a[3];
+	p3 = a[4] * a[5];
+	p4 = a[6] * a[7];
+	return ((p1 + a[7]) ^ (p2 + a[6])) + ((p3 ^ a[5]) - (p4 + a[4])) + a[0] + a[1] + a[2] + a[3];
+}
+
+/* Returns the sum the host function sum3 computes. */
+static uint32_t
+job_sum3(
+	uint32_t a,
+	uint32_t b,
+	uint32_t c)
+{
+	/* The weights are the position. */
+	return a + 2 * b + 3 * c;
+}
+
+/* Computes what a program returns, as C does: 1 with the result, or 0 for an input the program has no defined value on. */
+static int
+job_reference(
+	const void *context,
+	const uint64_t *arguments,
+	uint64_t *result)
+{
+	const struct job_case *job;
+	uint32_t a;
+	uint32_t b;
+	uint32_t c;
+	uint32_t d;
+	uint32_t words[10];
+	uint32_t x;
+	uint32_t y;
+	uint32_t z;
+	uint32_t array[8];
+	uint32_t hash;
+	uint32_t count;
+	uint64_t wide;
+	unsigned number;
+	int number_signed;
+
+	job = context;
+	a = (uint32_t)arguments[0];
+	b = (uint32_t)arguments[1];
+	c = (uint32_t)arguments[2];
+	d = (uint32_t)arguments[3];
+
+	/* What the function computes, by kind. */
+	switch (job->kind) {
+	case JK_STORE_LOAD:
+		*result = arguments[1] & sim_mask(job->bits);
+		break;
+
+	case JK_WIDE_LOAD:
+		if (job->offset == 12)
+			*result = arguments[1] >> 32;
+		else
+			*result = arguments[1] & 0xffffffffU;
+		break;
+
+	case JK_WORDS_WIDE:
+		*result = ((uint64_t)c << 32) | b;
+		break;
+
+	case JK_SUBWORD:
+		*result = (uint32_t)(((b >> 8) & 0xffU) + ((uint32_t)(int32_t)(int16_t)(uint16_t)(b >> 16) << 8));
+		break;
+
+	case JK_PARTIAL:
+		*result = (b & 0xffU) | ((c & 0xffU) << 8) | ((d & 0xffffU) << 16);
+		break;
+
+	case JK_LOCALS:
+		*result = (uint32_t)(a - b);
+		break;
+
+	case JK_ARRAY:
+		/* The array holds a + i * b; the hash reads it from the last to the first. */
+		for (number = 0;
+		     number < 8;
+		     number++)
+			array[number] = a + (uint32_t)number * b;
+
+		hash = 0;
+		for (number_signed = 7;
+		     number_signed >= 0;
+		     number_signed--)
+			hash = hash * 3 + array[number_signed];
+
+		*result = hash;
+		break;
+
+	case JK_GLOBAL:
+		*result = (uint32_t)(a + 3 * b);
+		break;
+
+	case JK_MEMCPY:
+	case JK_MEMSET:
+		*result = 0;
+		break;
+
+	case JK_CALL_SUM3:
+		*result = (uint32_t)(job_sum3(a, b, c) + a);
+		break;
+
+	case JK_CALL_WIDE:
+		*result = arguments[0] + 5 * (uint64_t)b + arguments[0];
+		break;
+
+	case JK_CALL_BYTE_SIGNED:
+		*result = (uint32_t)((uint32_t)(int32_t)(int8_t)a + 1);
+		break;
+
+	case JK_CALL_BYTE_UNSIGNED:
+		*result = (a & 0xffU) + 1;
+		break;
+
+	case JK_CALL_HALF_SIGNED:
+		*result = (uint32_t)((uint32_t)(int32_t)(int16_t)a + 1);
+		break;
+
+	case JK_CALL_RETURN_SIGNED:
+		*result = (uint32_t)(int32_t)(int8_t)(a + 1);
+		break;
+
+	case JK_CALL_MIX:
+		*result = 3 * (uint64_t)a + arguments[1] + 5 * (uint64_t)(uint32_t)(int32_t)(int8_t)(uint8_t)arguments[2];
+		break;
+
+	case JK_CALL_MANY:
+		for (number = 0;
+		     number < 10;
+		     number++)
+			words[number] = (uint32_t)arguments[number];
+
+		x = 0;
+		for (number = 0;
+		     number < 10;
+		     number++)
+			x += (uint32_t)(number + 1) * words[number];
+
+		*result = (uint32_t)(x + a);
+		break;
+
+	case JK_CALL_CHAIN:
+		x = job_sum3(a, b, c);
+		y = x + 1;
+		z = job_sum3(y, a, x);
+		*result = (uint32_t)(z + b);
+		break;
+
+	case JK_CALL_INDIRECT:
+		*result = (uint32_t)((a + 1) * (b + 1) + a);
+		break;
+
+	case JK_CALL_LEAF:
+		/* leaf(p, q) = 3p + (q ^ p) */
+		x = 3 * a + (b ^ a);
+		y = 3 * x + (c ^ x);
+		*result = (uint32_t)(y + a);
+		break;
+
+	case JK_CALL_HEAVY:
+		words[0] = a;
+		words[1] = b;
+		words[2] = c;
+		words[3] = a ^ b;
+		words[4] = b ^ c;
+		words[5] = c ^ a;
+		words[6] = a + b;
+		words[7] = b + c;
+		*result = (uint32_t)(job_heavy8(words) + a);
+		break;
+
+	case JK_CALL_FACTORIAL:
+		x = a & 3U;
+		hash = 1;
+		for (count = 2;
+		     count <= x;
+		     count++)
+			hash *= count;
+
+		*result = hash;
+		break;
+
+	case JK_AGG_RETURN:
+	case JK_AGG_FORWARD_RETURN:
+		*result = 0;
+		break;
+
+	case JK_AGG_CALLER_MIR:
+		/* mk(p) makes { p, 2p, 3p }; the caller weighs the fields 1, 10 and 100. */
+		*result = (uint32_t)(321 * a + 321 * b);
+		break;
+
+	case JK_AGG_CALLER_HOST:
+		if (job->size == 12)
+			*result = (uint32_t)(a + 10 * (2 * a) + 100 * (3 * a) + b);
+		else
+			*result = (uint32_t)(a + 10 * (5 * a) + 100 * (10 * a) + b);
+		break;
+
+	case JK_AGG_ARGUMENT:
+		if (job->size == 12) {
+			*result = (uint32_t)(a + 2 * b + 3 * c + 4 * d);
+		} else if (job->size == 5) {
+			/* The five bytes are the four of a and the low one of b; then comes c. */
+			x = 0;
+			for (number = 0;
+			     number < 4;
+			     number++)
+				x += (uint32_t)(number + 1) * ((a >> (8 * number)) & 0xffU);
+
+			*result = (uint32_t)(x + 5 * (b & 0xffU) + 100 * c);
+		} else {
+			/* The words are a + i * b; then comes c. */
+			x = 0;
+			for (number = 0;
+			     number < 10;
+			     number++)
+				x += (uint32_t)(number + 1) * (a + (uint32_t)number * b);
+
+			*result = (uint32_t)(x + 1000 * c);
+		}
+		break;
+
+	case JK_AGG_PARAMETER:
+		if (job->size == 12) {
+			*result = (uint32_t)(job_aggregate_word(arguments[0], 0) + 3 * job_aggregate_word(arguments[0], 1) + 5 * job_aggregate_word(arguments[0], 2) + b);
+		} else if (job->size == 5) {
+			*result = (uint32_t)(job_aggregate_word(arguments[0], 0) + 7 * (uint32_t)machine_aggregate_byte(arguments[0], 4) + b);
+		} else {
+			*result = (uint32_t)(job_aggregate_word(arguments[0], 0) + 3 * job_aggregate_word(arguments[0], 5) + 5 * job_aggregate_word(arguments[0], 9) + b);
+		}
+		break;
+
+	case JK_AGG_FORWARD_PARAMETER:
+		*result = (uint32_t)(job_aggregate_word(arguments[0], 0) + 2 * job_aggregate_word(arguments[0], 1) + 3 * job_aggregate_word(arguments[0], 2) + 4 * b);
+		break;
+
+	case JK_HEAVY10:
+		for (number = 0;
+		     number < 10;
+		     number++)
+			words[number] = (uint32_t)arguments[number];
+
+		*result = job_heavy10(words);
+		break;
+
+	case JK_HEAVY64:
+		*result = ((((arguments[0] + arguments[1]) ^ (arguments[2] - arguments[3])) + (arguments[0] & arguments[3])) - (arguments[1] | arguments[2])) ^ arguments[0];
+		break;
+
+	case JK_HEAVY_CALL:
+		x = job_sum3(a, b, c);
+		y = job_sum3(d, (uint32_t)arguments[4], (uint32_t)arguments[5]);
+		*result = (uint32_t)(x * y + a + b + c + d + (uint32_t)arguments[4] + (uint32_t)arguments[5] + x);
+		break;
+
+	case JK_ALIGNED:
+		*result = (uint32_t)(a + 1);
+		break;
+
+	case JK_VA_CALL:
+		*result = (uint32_t)(a + b + c);
+		break;
+
+	case JK_VA_WIDE:
+		*result = arguments[0] + arguments[1];
+		break;
+
+	case JK_VA_SUM:
+		/* The count is masked to the three arguments the caller passes. */
+		x = a & 3U;
+		hash = 0;
+		for (number = 0;
+		     number < x;
+		     number++)
+			hash += (uint32_t)arguments[1 + number];
+
+		*result = hash;
+		break;
+
+	case JK_VA_I64:
+		/* One or two 64-bit values follow the count. */
+		wide = arguments[1];
+		if ((a & 1U) != 0)
+			wide += arguments[2];
+
+		*result = wide;
+		break;
+
+	case JK_VA_BLOCK:
+		*result = (uint32_t)(a + job_aggregate_word(arguments[1], 0) + 2 * job_aggregate_word(arguments[1], 1) + 3 * job_aggregate_word(arguments[1], 2) + 5 * c);
+		break;
+
+	case JK_FP_PASS64:
+	case JK_SFP_PASS64:
+		if (job_nan64(arguments[0]))
+			return 0;
+
+		*result = arguments[0];
+		break;
+
+	case JK_FP_PASS32:
+		if (job_nan32(a))
+			return 0;
+
+		*result = a;
+		break;
+
+	case JK_FP_DSUM:
+	case JK_SFP_DSUM:
+		if (job_nan64(arguments[0]) || job_nan64(arguments[1]))
+			return 0;
+
+		wide = machine_double_bits(machine_double(arguments[0]) + machine_double(arguments[1]));
+		if (job_nan64(wide))
+			return 0;
+
+		*result = wide;
+		break;
+
+	case JK_FP_DMIX:
+		if (job_nan32(a) || job_nan64(arguments[2]))
+			return 0;
+
+		wide = machine_double_bits(machine_float(a) + (double)(int32_t)b + machine_double(arguments[2]));
+		if (job_nan64(wide))
+			return 0;
+
+		*result = wide;
+		break;
+
+	case JK_FP_FHALF:
+	case JK_SFP_FHALF:
+		if (job_nan32(a))
+			return 0;
+
+		*result = machine_float_bits(machine_float(a) / 2.0);
+		break;
+
+	case JK_FP_DROP:
+		*result = 42;
+		break;
+
+	case JK_FP_TWICE:
+		if (job_nan64(arguments[0]))
+			return 0;
+
+		wide = machine_double_bits(machine_double(arguments[0]) + machine_double(arguments[0]));
+		if (job_nan64(wide))
+			return 0;
+
+		*result = wide;
+		break;
+
+	default:
+		return 0;
+	}
+
+	return 1;
+}
+
+/* Compares the bytes of the machine's memory at an address with the bytes a test expects: the expected ones, and zero in the rest of the window. */
+static int
+job_window(
+	const struct machine *machine,
+	uint32_t address,
+	const unsigned char *expected,
+	unsigned window)
+{
+	unsigned number;
+
+	/* Every byte of the window must match. */
+	for (number = 0;
+	     number < window;
+	     number++) {
+		if (machine->memory[address + number] != expected[number])
+			return 0;
+	}
+
+	return 1;
+}
+
+/* Puts a value of size bytes into the expected bytes of a window, the least significant byte first. */
+static void
+job_put(
+	unsigned char *expected,
+	unsigned offset,
+	unsigned size,
+	uint64_t value)
+{
+	unsigned number;
+
+	/* Little endian. */
+	for (number = 0;
+	     number < size;
+	     number++)
+		expected[offset + number] = (unsigned char)(value >> (8 * number));
+}
+
+/* Checks the memory a program left: the bytes it was to write are where C puts them and nothing around them was touched. */
+static int
+job_check_memory(
+	const void *context,
+	const struct machine *machine,
+	const uint64_t *arguments)
+{
+	const struct job_case *job;
+	unsigned char expected[128];
+	uint32_t a;
+	uint32_t b;
+	uint32_t address;
+	unsigned number;
+	unsigned window;
+
+	job = context;
+	a = (uint32_t)arguments[0];
+	b = (uint32_t)arguments[1];
+	memset(expected, 0, sizeof(expected));
+	address = MACHINE_POINTER;
+	window = 64;
+
+	/* The bytes each kind writes. */
+	switch (job->kind) {
+	case JK_STORE_LOAD:
+		job_put(expected, job->offset, job->bits / 8, arguments[1]);
+		break;
+
+	case JK_WIDE_LOAD:
+		job_put(expected, 8, 8, arguments[1]);
+		break;
+
+	case JK_WORDS_WIDE:
+		job_put(expected, 8, 4, b);
+		job_put(expected, 12, 4, (uint32_t)arguments[2]);
+		break;
+
+	case JK_SUBWORD:
+		job_put(expected, 4, 4, b);
+		break;
+
+	case JK_PARTIAL:
+		job_put(expected, 8, 4, (b & 0xffU) | (((uint32_t)arguments[2] & 0xffU) << 8) | (((uint32_t)arguments[3] & 0xffffU) << 16));
+		break;
+
+	case JK_MEMCPY:
+		/* The destination starts three bytes in and the source one byte in. */
+		for (number = 0;
+		     number < job->size;
+		     number++)
+			expected[3 + number] = machine_aggregate_byte(arguments[2], 1 + number);
+
+		window = 64 + 16;
+		break;
+
+	case JK_MEMSET:
+		for (number = 0;
+		     number < job->size;
+		     number++)
+			expected[1 + number] = (unsigned char)b;
+
+		if (job->bits == 1) {
+			for (number = 0;
+			     number < job->size;
+			     number++)
+				expected[1 + number] = 0xa5;
+		}
+
+		window = 64 + 16;
+		break;
+
+	case JK_AGG_RETURN:
+		address = MACHINE_POINTER_SECOND;
+		if (job->size == 12) {
+			job_put(expected, 0, 4, a);
+			job_put(expected, 4, 4, b);
+			job_put(expected, 8, 4, a + b);
+		} else if (job->size == 5) {
+			job_put(expected, 0, 4, a);
+			job_put(expected, 4, 1, b);
+		} else {
+			for (number = 0;
+			     number < 10;
+			     number++)
+				job_put(expected, 4 * number, 4, a + (uint32_t)number * b);
+		}
+		break;
+
+	case JK_AGG_FORWARD_RETURN:
+		address = MACHINE_POINTER_SECOND;
+		job_put(expected, 0, 4, a);
+		job_put(expected, 4, 4, 2 * a);
+		job_put(expected, 8, 4, 3 * a);
+		break;
+
+	default:
+		break;
+	}
+
+	return job_window(machine, address, expected, window);
+}
+
+/* Fills the source of a copy with a pattern, before the program runs. */
+static void
+job_prepare(
+	const void *context,
+	struct machine *machine,
+	const uint64_t *arguments)
+{
+	const struct job_case *job;
+	unsigned number;
+
+	job = context;
+
+	/* Only the copies read memory the machine does not start with. */
+	if (job->kind != JK_MEMCPY)
+		return;
+
+	for (number = 0;
+	     number < 128;
+	     number++)
+		machine->memory[MACHINE_POINTER_SECOND + number] = machine_aggregate_byte(arguments[2], number);
+}
+
+/* Lowers a function of the module of a program, and for the allocated forms allocates it and lays out its frame; returns 1 when it is ready to run. */
+static int
+program_add(
+	struct program *program,
+	const char *name,
+	unsigned form)
+{
+	struct program_func *entry;
+	struct ir_func *ir;
+	int status;
+
+	/* The function is in the module. */
+	ir = fixture_function(&program->fx, name);
+	if (ir == NULL)
+		return 0;
+
+	if (program->count >= PROGRAM_FUNCS) {
+		CHECK(0);
+		return 0;
+	}
+
+	/* The function is counted as soon as it exists, so that closing the program frees it even when a later step fails. */
+	entry = &program->funcs[program->count];
+	entry->name = name;
+	cg_func_init(&entry->func, &program->fx.arena, name);
+	program->count++;
+	status = i386_lower_function(&entry->func, &program->fx.module, ir, &program->fx.diag);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		show_log(program->fx.log);
+		return 0;
+	}
+
+	/* The machine function must satisfy the rules every target's output satisfies. */
+	cg_func_compute_cfg(&entry->func, &i386_cg_target_ops);
+	status = cg_verify(&entry->func, &i386_cg_target_ops, 0, &program->fx.diag);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return 0;
+
+	if (form == 0)
+		return 1;
+
+	/* The allocated forms: registers, then the frame, as the code generator does them. */
+	status = cg_allocate(&entry->func, &i386_cg_target_ops, form == 2, &program->fx.diag);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		show_log(program->fx.log);
+		return 0;
+	}
+
+	i386_finish_frame(&entry->func);
+	status = cg_verify(&entry->func, &i386_cg_target_ops, 1, &program->fx.diag);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		show_log(program->fx.log);
+		return 0;
+	}
+
+	return 1;
+}
+
+/* Parses the module of a job and makes the machine functions of the function under test and of the functions it calls; returns 1 when the program is ready. */
+static int
+program_open(
+	struct program *program,
+	const struct job *job,
+	unsigned form)
+{
+	const char *lines[2];
+	unsigned number;
+
+	/* The module as the text says it. */
+	memset(program, 0, sizeof(*program));
+	lines[0] = job->text;
+	lines[1] = NULL;
+	if (job->lines != NULL)
+		fixture_parse(&program->fx, job->lines, job->soft);
+	else
+		fixture_parse(&program->fx, lines, job->soft);
+
+	if (!program->fx.parsed)
+		return 0;
+
+	/* The widening of the arguments and the result, which the front end would have set from the C types. */
+	if (job->extensions != NULL)
+		set_extensions(&program->fx, "f", job->extensions, job->extension_count, job->result_extension);
+	else if (job->result_extension != IR_EXT_NONE)
+		set_extensions(&program->fx, "f", NULL, 0, job->result_extension);
+
+	/* The function under test is the first; the ones it calls follow. */
+	if (!program_add(program, "f", form))
+		return 0;
+
+	for (number = 0;
+	     job->callees[number] != NULL && number < 3;
+	     number++) {
+		if (!program_add(program, job->callees[number], form))
+			return 0;
+	}
+
+	return 1;
+}
+
+/* Frees the machine functions and the module of a program. */
+static void
+program_close(
+	struct program *program)
+{
+	unsigned number;
+
+	/* The functions first, since their arena belongs to the fixture. */
+	for (number = 0;
+	     number < program->count;
+	     number++)
+		cg_func_free(&program->funcs[number].func);
+
+	program->count = 0;
+	fixture_close(&program->fx);
+}
+
+/* Fills the argument words of one input: a 64-bit value is two words, an aggregate is its bytes, a narrower value is one word whose upper bits are junk. */
+static unsigned
+job_arguments(
+	uint32_t *words,
+	unsigned bits,
+	uint64_t value,
+	uint64_t *state)
+{
+	unsigned size;
+	unsigned count;
+	unsigned number;
+	unsigned shift;
+
+	/* An aggregate is as many words as its size needs; the bytes of the last word after the aggregate are junk. */
+	if (bits >= JOB_AGGREGATE) {
+		size = bits - JOB_AGGREGATE;
+		count = (size + 3) / 4;
+		for (number = 0;
+		     number < count;
+		     number++)
+			words[number] = (uint32_t)sim_random(state);
+
+		for (number = 0;
+		     number < size;
+		     number++) {
+			shift = 8 * (number % 4);
+			words[number / 4] = (words[number / 4] & ~((uint32_t)0xffU << shift)) | ((uint32_t)machine_aggregate_byte(value, number) << shift);
+		}
+
+		return count;
+	}
+
+	return sim_arguments(words, bits, value, state);
+}
+
+/* Runs a program once on a set of arguments, in the form it is in, and compares what comes back with the reference. */
+static void
+job_run_once(
+	const struct job *job,
+	unsigned form,
+	uint64_t *arguments,
+	uint64_t *state,
+	int *failed)
+{
+	struct machine *machine;
+	uint32_t words[JOB_WORDS];
+	uint64_t expected;
+	uint64_t actual;
+	uint64_t mask;
+	unsigned count;
+	unsigned number;
+	char text_a[20];
+	char text_b[20];
+	char text_got[20];
+	char text_want[20];
+	int valid;
+
+	machine = &job_machine;
+
+	/* An argument that is the address of the machine's data. */
+	if (job->uses_pointer >= 1)
+		arguments[0] = MACHINE_POINTER;
+
+	if (job->uses_pointer >= 2)
+		arguments[1] = MACHINE_POINTER_SECOND;
+
+	/* What C computes; an input the program has no defined value on is skipped. */
+	expected = 0;
+	if (job->reference != NULL) {
+		valid = job->reference(job->context, arguments, &expected);
+		if (!valid)
+			return;
+	}
+
+	/* The arguments as the caller leaves them on the stack, behind the hidden pointer of an aggregate result. */
+	count = 0;
+	if (job->hidden) {
+		words[0] = MACHINE_POINTER_SECOND;
+		count = 1;
+	}
+
+	for (number = 0;
+	     number < job->argument_count;
+	     number++)
+		count += job_arguments(words + count, job->argument_bits[number], arguments[number], state);
+
+	/* Runs the function; the registers start from a seed that changes with every run. */
+	machine_boot(machine, &job_program, form > 0, (sim_random(state) >> 16) | 1U);
+	if (job->prepare != NULL)
+		job->prepare(job->context, machine, arguments);
+
+	actual = machine_run_function(machine, &job_program.funcs[0].func, words, count);
+	job_runs++;
+	job_form_runs[form]++;
+	sim_text(text_a, arguments[0]);
+	sim_text(text_b, arguments[1]);
+	if (machine->failed) {
+		printf("  %s (form %u): the machine failed (%s), inputs %s %s\n", job->name, form, machine->why != NULL ? machine->why : "?", text_a, text_b);
+		CHECK(0);
+		*failed = 1;
+		return;
+	}
+
+	/* An aggregate result is returned with the pop of the hidden pointer and the address of the result in eax; nothing else pops. */
+	if (machine->ret_pop != (job->hidden ? 4U : 0U)) {
+		printf("  %s (form %u): the function popped %lu bytes of arguments, inputs %s %s\n", job->name, form, (unsigned long)machine->ret_pop, text_a, text_b);
+		CHECK(0);
+		*failed = 1;
+		return;
+	}
+
+	if (job->hidden && machine->reg[I386_EAX] != MACHINE_POINTER_SECOND) {
+		printf("  %s (form %u): eax is not the address of the aggregate result, inputs %s %s\n", job->name, form, text_a, text_b);
+		CHECK(0);
+		*failed = 1;
+		return;
+	}
+
+	/* The x87 stack is empty at a return, except for the one value a function that returns a float or a double leaves on it. */
+	if (machine->fp_depth != (job->result_fp ? 1U : 0U)) {
+		printf("  %s (form %u): the x87 stack holds %u values at the return, inputs %s %s\n", job->name, form, machine->fp_depth, text_a, text_b);
+		CHECK(0);
+		*failed = 1;
+		return;
+	}
+
+	/* The result: the x87 stack top, or eax, or edx:eax, cut to the width of the result. */
+	if (job->result_bits != 0) {
+		mask = sim_mask(job->result_bits);
+		if (job->result_fp) {
+			if (job->result_bits == 32)
+				actual = machine_float_bits(machine->fp[0]);
+			else
+				actual = machine_double_bits(machine->fp[0]);
+		}
+
+		actual &= mask;
+		expected &= mask;
+		if (actual != expected) {
+			printf("  %s (form %u): inputs %s %s: got %s, expected %s\n", job->name, form, text_a, text_b, sim_text(text_got, actual), sim_text(text_want, expected));
+			CHECK(actual == expected);
+			*failed = 1;
+			return;
+		}
+	}
+
+	/* The memory the function wrote, when the job looks at it. */
+	if (job->check_memory != NULL && !job->check_memory(job->context, machine, arguments)) {
+		printf("  %s (form %u): the memory is wrong after inputs %s %s\n", job->name, form, text_a, text_b);
+		CHECK(0);
+		*failed = 1;
+	}
+}
+
+/* Tells whether the allocation made a frame slot for a spilled register: 1 or 0. */
+static int
+job_has_spill(
+	const struct cg_func *func)
+{
+	uint32_t slot_number;
+
+	/* A slot the allocator made is marked. */
+	for (slot_number = 0;
+	     slot_number < cg_slot_count(func);
+	     slot_number++) {
+		if (cg_slot_at(func, slot_number)->is_spill)
+			return 1;
+	}
+
+	return 0;
+}
+
+/* Runs one job in its three forms on many inputs. */
+static void
+job_run(
+	const struct job *job)
+{
+	uint64_t state;
+	uint64_t arguments[JOB_ARGS];
+	unsigned long failures_before;
+	unsigned total;
+	unsigned limit;
+	unsigned input;
+	unsigned form;
+	unsigned number;
+	int failed;
+
+	job_count++;
+	failures_before = check_failures;
+	total = (unsigned)(sizeof(sample_values) / sizeof(sample_values[0]));
+	failed = 0;
+
+	/* As lowered, as allocated with the frame, and as allocated with the optimizer's hints. */
+	for (form = 0;
+	     form < JOB_FORMS && !failed;
+	     form++) {
+		if (!program_open(&job_program, job, form)) {
+			program_close(&job_program);
+			break;
+		}
+
+		/* A program that is to run out of registers must have spilled in the forms with registers, or the test does not test spills. */
+		if (job->spills && form > 0)
+			CHECK(job_has_spill(&job_program.funcs[0].func));
+
+		state = ((uint64_t)0x9e3779b9UL << 32) | (uint64_t)0x7f4a7c15UL;
+
+		/* One or two arguments run every pair of sample values and then some random ones; more run each sample as the first with random others. */
+		if (job->values0 != NULL)
+			limit = job->value_count0;
+		else if (job->argument_count <= 2)
+			limit = total * total + 64;
+		else
+			limit = total * 3 + 64;
+
+		for (input = 0;
+		     input < limit && check_failures == failures_before;
+		     input++) {
+			for (number = 0;
+			     number < JOB_ARGS;
+			     number++)
+				arguments[number] = sim_random(&state);
+
+			if (job->values0 != NULL) {
+				arguments[0] = job->values0[input];
+			} else if (job->argument_count <= 2 && input < total * total) {
+				if (job->argument_count < 2 && (input % total) != 0)
+					continue;
+
+				arguments[0] = sample_value(&sample_values[input / total]);
+				arguments[1] = sample_value(&sample_values[input % total]);
+			} else if (job->argument_count > 2 && input < total * 3) {
+				arguments[0] = sample_value(&sample_values[input % total]);
+				if (input >= total)
+					arguments[1] = sample_value(&sample_values[(input + 7) % total]);
+			}
+
+			job_run_once(job, form, arguments, &state, &failed);
+			if (failed)
+				break;
+		}
+
+		program_close(&job_program);
+	}
+}
+
+/* Sets the widths of the arguments of a job from letters: b is 8 bits, h 16, w 32 and q 64. */
+static void
+job_widths(
+	struct job *job,
+	const char *letters)
+{
+	unsigned number;
+
+	/* One letter for each argument. */
+	job->argument_count = (unsigned)strlen(letters);
+	for (number = 0;
+	     number < job->argument_count;
+	     number++) {
+		switch (letters[number]) {
+		case 'b':
+			job->argument_bits[number] = 8;
+			break;
+
+		case 'h':
+			job->argument_bits[number] = 16;
+			break;
+
+		case 'q':
+			job->argument_bits[number] = 64;
+			break;
+
+		default:
+			job->argument_bits[number] = 32;
+			break;
+		}
+	}
+}
+
+/* Starts the description of a job: its name, text, the kind and the widths of its arguments and result. */
+static void
+job_start(
+	struct job *job,
+	struct job_case *job_case,
+	const char *name,
+	const char *text,
+	enum job_kind kind,
+	const char *letters,
+	unsigned result_bits)
+{
+	memset(job, 0, sizeof(*job));
+	memset(job_case, 0, sizeof(*job_case));
+	job_case->kind = kind;
+	job->name = name;
+	job->text = text;
+	job->context = job_case;
+	job->result_bits = result_bits;
+	job->reference = job_reference;
+	job->check_memory = job_check_memory;
+	job->prepare = job_prepare;
+	job_widths(job, letters);
+}
+
+/* Runs the memory programs: values of each width are stored through a pointer and read back, and their bytes are where a little-endian machine puts them. */
+static void
+test_program_memory(void)
+{
+	static const unsigned widths[4] = { 8, 16, 32, 64 };
+	static const char letters[4] = { 'b', 'h', 'w', 'q' };
+	static const unsigned offsets[4] = { 1, 3, 4, 6 };
+	static const char *const subword_text =
+		"func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n"
+		"  store.i32 [v1+4], v2 align 4\n  v3 = load.i8 [v1+5] align 1\n  v4 = load.i16 [v1+6] align 2\n"
+		"  v5 = zext.i32.i8 v3\n  v6 = sext.i32.i16 v4\n  v7 = shl.i32 v6, 8\n  v8 = add.i32 v5, v7\n  ret v8\n}\n";
+	static const char *const partial_text =
+		"func $f global (i32 v1, i32 v2, i8 v3, i16 v4) -> i32 {\nb0:\n"
+		"  store.i32 [v1+8], v2 align 4\n  store.i8 [v1+9], v3 align 1\n  store.i16 [v1+10], v4 align 2\n"
+		"  v5 = load.i32 [v1+8] align 4\n  ret v5\n}\n";
+	static const char *const words_text =
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i64 {\nb0:\n"
+		"  store.i32 [v1+8], v2 align 4\n  store.i32 [v1+12], v3 align 4\n  v4 = load.i64 [v1+8] align 4\n  ret v4\n}\n";
+	static const char *const locals_text =
+		"func $f global (i32 v1, i32 v2) -> i32 {\n  slot s0 size 4 align 4 taken\n  slot s1 size 4 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  v4 = slotaddr s1\n  store.i32 [v3+0], v1 align 4\n  store.i32 [v4+0], v2 align 4\n"
+		"  v5 = load.i32 [v3+0] align 4\n  v6 = load.i32 [v4+0] align 4\n  v7 = sub.i32 v5, v6\n  ret v7\n}\n";
+	static const char *const array_text[] = {
+		"func $f global (i32 v1, i32 v2) -> i32 {\n  slot s0 size 32 align 4 taken\nb0:\n",
+		"  v3 = slotaddr s0\n  v4 = const.i32 0\n  v5 = copy.i32 v1\n  br b1\n",
+		"b1:\n  v6 = icmp.ult.i32 v4, 8\n  cbr v6, b2, b3\n",
+		"b2:\n  v7 = shl.i32 v4, 2\n  v8 = add.i32 v3, v7\n  store.i32 [v8+0], v5 align 4\n  v5 = add.i32 v5, v2\n  v4 = add.i32 v4, 1\n  br b1\n",
+		"b3:\n  v9 = const.i32 0\n  v4 = const.i32 7\n  br b4\n",
+		"b4:\n  v10 = icmp.sge.i32 v4, 0\n  cbr v10, b5, b6\n",
+		"b5:\n  v11 = shl.i32 v4, 2\n  v12 = add.i32 v3, v11\n  v13 = load.i32 [v12+0] align 4\n  v14 = mul.i32 v9, 3\n  v9 = add.i32 v14, v13\n  v4 = sub.i32 v4, 1\n  br b4\n",
+		"b6:\n  ret v9\n}\n",
+		NULL
+	};
+	static const char *const global_text =
+		"object $d size 32 align 4 global zero\n"
+		"func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n"
+		"  store.i32 [$d+4], v1 align 4\n  store.i32 [$d+12], v2 align 4\n  v3 = globaladdr $d+4\n"
+		"  v4 = load.i32 [v3+8] align 4\n  v5 = load.i32 [$d+4] align 4\n  v6 = mul.i32 v4, 3\n  v7 = add.i32 v5, v6\n  ret v7\n}\n";
+	static const unsigned copy_sizes[11] = { 1, 2, 3, 4, 5, 12, 13, 31, 32, 33, 40 };
+	static const unsigned set_sizes[10] = { 1, 2, 3, 4, 5, 7, 13, 32, 33, 40 };
+	struct job_case job_case;
+	struct job job;
+	struct zc_buf text;
+	char letters_text[4];
+	unsigned number;
+	unsigned offset;
+
+	/* Each width at offsets that are odd and even: the machine has no alignment rule, so nothing may rely on one. */
+	for (number = 0;
+	     number < 4;
+	     number++) {
+		for (offset = 0;
+		     offset < 4;
+		     offset++) {
+			zc_buf_init(&text);
+			zc_buf_printf(&text, "func $f global (i32 v1, i%u v2) -> i%u {\nb0:\n  store.i%u [v1+%u], v2 align 1\n  v3 = load.i%u [v1+%u] align 1\n  ret v3\n}\n",
+				      widths[number], widths[number], widths[number], offsets[offset], widths[number], offsets[offset]);
+			zc_buf_putc(&text, 0);
+			letters_text[0] = 'w';
+			letters_text[1] = letters[number];
+			letters_text[2] = '\0';
+			job_start(&job, &job_case, "store and load", (const char *)text.data, JK_STORE_LOAD, letters_text, widths[number]);
+			job_case.bits = widths[number];
+			job_case.offset = offsets[offset];
+			job.uses_pointer = 1;
+			job_run(&job);
+			zc_buf_free(&text);
+		}
+	}
+
+	/* A 64-bit value stored whole and read as its two words: the low word is at the lower address. */
+	for (offset = 8;
+	     offset <= 12;
+	     offset += 4) {
+		zc_buf_init(&text);
+		zc_buf_printf(&text, "func $f global (i32 v1, i64 v2) -> i32 {\nb0:\n  store.i64 [v1+8], v2 align 4\n  v3 = load.i32 [v1+%u] align 4\n  ret v3\n}\n", offset);
+		zc_buf_putc(&text, 0);
+		job_start(&job, &job_case, "wide store, word load", (const char *)text.data, JK_WIDE_LOAD, "wq", 32);
+		job_case.offset = offset;
+		job.uses_pointer = 1;
+		job_run(&job);
+		zc_buf_free(&text);
+	}
+
+	/* Two words stored and read as a 64-bit value; a word stored and read back in pieces; pieces stored into a word. */
+	job_start(&job, &job_case, "word stores, wide load", words_text, JK_WORDS_WIDE, "www", 64);
+	job.uses_pointer = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "word store, piece loads", subword_text, JK_SUBWORD, "ww", 32);
+	job.uses_pointer = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "piece stores, word load", partial_text, JK_PARTIAL, "wwbh", 32);
+	job.uses_pointer = 1;
+	job_run(&job);
+
+	/* Local variables, a local array filled and hashed in loops, and an object with a symbol. */
+	job_start(&job, &job_case, "local variables", locals_text, JK_LOCALS, "ww", 32);
+	job_run(&job);
+	job_start(&job, &job_case, "local array", "", JK_ARRAY, "ww", 32);
+	job.lines = array_text;
+	job_run(&job);
+	job_start(&job, &job_case, "global object", global_text, JK_GLOBAL, "ww", 32);
+	job_run(&job);
+
+	/* Block copies of sizes that are inline pieces and sizes that call the library, between unaligned addresses. */
+	for (number = 0;
+	     number < 11;
+	     number++) {
+		zc_buf_init(&text);
+		zc_buf_printf(&text, "func $f global (i32 v1, i32 v2, i32 v3) -> void {\nb0:\n  v4 = add.i32 v1, 3\n  v5 = add.i32 v2, 1\n  memcpy [v4], [v5] size %u align 1\n  ret\n}\n", copy_sizes[number]);
+		zc_buf_putc(&text, 0);
+		job_start(&job, &job_case, "block copy", (const char *)text.data, JK_MEMCPY, "www", 0);
+		job_case.size = copy_sizes[number];
+		job.uses_pointer = 2;
+		job_run(&job);
+		zc_buf_free(&text);
+	}
+
+	/* Block fills by a byte in a register and by a constant. */
+	for (number = 0;
+	     number < 10;
+	     number++) {
+		zc_buf_init(&text);
+		zc_buf_printf(&text, "func $f global (i32 v1, i32 v2) -> void {\nb0:\n  v3 = add.i32 v1, 1\n  memset [v3], v2 size %u align 1\n  ret\n}\n", set_sizes[number]);
+		zc_buf_putc(&text, 0);
+		job_start(&job, &job_case, "block fill", (const char *)text.data, JK_MEMSET, "ww", 0);
+		job_case.size = set_sizes[number];
+		job.uses_pointer = 1;
+		job_run(&job);
+		zc_buf_free(&text);
+
+		zc_buf_init(&text);
+		zc_buf_printf(&text, "func $f global (i32 v1, i32 v2) -> void {\nb0:\n  v3 = add.i32 v1, 1\n  memset [v3], 165 size %u align 1\n  ret\n}\n", set_sizes[number]);
+		zc_buf_putc(&text, 0);
+		job_start(&job, &job_case, "block fill by a constant", (const char *)text.data, JK_MEMSET, "ww", 0);
+		job_case.size = set_sizes[number];
+		job_case.bits = 1;
+		job.uses_pointer = 1;
+		job_run(&job);
+		zc_buf_free(&text);
+	}
+}
+
+/* The cases of one switch program: the width of the selector, each case value with the result it returns, and the result of the default. */
+struct job_switch {
+	unsigned bits;
+	unsigned count;
+	uint64_t values[8];
+	uint32_t results[8];
+	uint32_t default_result;
+};
+
+/* Computes what a switch program returns. */
+static int
+job_switch_reference(
+	const void *context,
+	const uint64_t *arguments,
+	uint64_t *result)
+{
+	const struct job_switch *table;
+	unsigned number;
+
+	/* The case whose value equals the selector in its width. */
+	table = context;
+	*result = table->default_result;
+	for (number = 0;
+	     number < table->count;
+	     number++) {
+		if ((arguments[0] & sim_mask(table->bits)) == table->values[number])
+			*result = table->results[number];
+	}
+
+	return 1;
+}
+
+/* Runs one switch program on the values given. */
+static void
+job_run_switch(
+	const struct job_switch *table,
+	const uint64_t *values,
+	unsigned value_count)
+{
+	struct job job;
+	struct zc_buf text;
+	unsigned number;
+	char letters[2];
+
+	/* The function: one block for each case, which returns the case's result. */
+	zc_buf_init(&text);
+	zc_buf_printf(&text, "func $f global (i%u v1) -> i32 {\nb0:\n  switch.i%u v1 [", table->bits, table->bits);
+	for (number = 0;
+	     number < table->count;
+	     number++) {
+		if (number != 0)
+			zc_buf_puts(&text, ", ");
+
+		zc_buf_printf(&text, "%lu: b%u", (unsigned long)table->values[number], number + 1);
+	}
+
+	zc_buf_printf(&text, "] default b%u\n", table->count + 1);
+	for (number = 0;
+	     number < table->count;
+	     number++)
+		zc_buf_printf(&text, "b%u:\n  ret %lu\n", number + 1, (unsigned long)table->results[number]);
+
+	zc_buf_printf(&text, "b%u:\n  ret %lu\n}\n", table->count + 1, (unsigned long)table->default_result);
+	zc_buf_putc(&text, 0);
+	letters[0] = 'w';
+	if (table->bits == 8)
+		letters[0] = 'b';
+	else if (table->bits == 16)
+		letters[0] = 'h';
+	else if (table->bits == 64)
+		letters[0] = 'q';
+
+	letters[1] = '\0';
+	memset(&job, 0, sizeof(job));
+	job.name = "switch";
+	job.text = (const char *)text.data;
+	job_widths(&job, letters);
+	job.result_bits = 32;
+	job.reference = job_switch_reference;
+	job.context = table;
+	job.values0 = values;
+	job.value_count0 = value_count;
+	job_run(&job);
+	zc_buf_free(&text);
+}
+
+/* Runs the switch programs: a dense switch is a jump table, a sparse or narrow one is a chain, a 64-bit one compares the halves. */
+static void
+test_program_switch(void)
+{
+	static const struct job_switch dense = {
+		32, 5, { 1, 2, 3, 5, 6, 0, 0, 0 }, { 11, 22, 33, 55, 66, 0, 0, 0 }, 99
+	};
+	static const struct job_switch dense_from_zero = {
+		32, 4, { 0, 1, 2, 3, 0, 0, 0, 0 }, { 5, 6, 7, 8, 0, 0, 0, 0 }, 4
+	};
+	static const struct job_switch dense_high = {
+		32, 6, { 0x7ffffffeUL, 0x7fffffffUL, 0x80000000UL, 0x80000001UL, 0x80000002UL, 0x80000004UL, 0, 0 }, { 1, 2, 3, 4, 5, 6, 0, 0 }, 7
+	};
+	static const struct job_switch dense_top = {
+		32, 4, { 0xfffffffcUL, 0xfffffffdUL, 0xfffffffeUL, 0xffffffffUL, 0, 0, 0, 0 }, { 1, 2, 3, 4, 0, 0, 0, 0 }, 7
+	};
+	static const struct job_switch sparse = {
+		32, 4, { 1, 100, 1000, 100000, 0, 0, 0, 0 }, { 10, 20, 30, 40, 0, 0, 0, 0 }, 50
+	};
+	static const struct job_switch narrow = {
+		8, 5, { 0, 1, 2, 3, 255, 0, 0, 0 }, { 5, 6, 7, 8, 9, 0, 0, 0 }, 4
+	};
+	static const struct job_switch narrow_table = {
+		8, 4, { 250, 251, 252, 253, 0, 0, 0, 0 }, { 5, 6, 7, 8, 0, 0, 0, 0 }, 4
+	};
+	static const struct job_switch half = {
+		16, 4, { 0, 1, 2, 3, 0, 0, 0, 0 }, { 5, 6, 7, 8, 0, 0, 0, 0 }, 4
+	};
+	static const struct job_switch wide = {
+		64, 3, { 1, 0x100000002UL, 0xffffffff00000000UL, 0, 0, 0, 0, 0 }, { 1, 2, 3, 0, 0, 0, 0, 0 }, 9
+	};
+	static const uint64_t probes[] = {
+		0, 1, 2, 3, 4, 5, 6, 7, 8, 100, 999, 1000, 1001, 100000, 100001, 249, 250, 251, 252, 253, 254, 255, 256, 0x80, 0xffUL, 0x1ffUL,
+		0xfffffffcUL, 0xfffffffdUL, 0xfffffffeUL, 0xffffffffUL, 0x80000000UL, 0x7fffffffUL, 0x7ffffffeUL, 0x80000001UL, 0x80000002UL, 0x80000003UL, 0x80000004UL, 0x80000005UL, 0x100000000UL, 0x100000002UL,
+		0x200000002UL, 0xffffffff00000000UL, 0xffffffff00000001UL, 0xffffffffffffffffUL
+	};
+	unsigned count;
+
+	count = (unsigned)(sizeof(probes) / sizeof(probes[0]));
+	job_run_switch(&dense, probes, count);
+	job_run_switch(&dense_from_zero, probes, count);
+	job_run_switch(&dense_high, probes, count);
+	job_run_switch(&dense_top, probes, count);
+	job_run_switch(&sparse, probes, count);
+	job_run_switch(&narrow, probes, count);
+	job_run_switch(&narrow_table, probes, count);
+	job_run_switch(&half, probes, count);
+	job_run_switch(&wide, probes, count);
+}
+
+/* Runs the call programs: arguments are stored at the stack pointer, a narrow one widened by its C signedness, results come back in eax and edx, and what the caller keeps in registers survives. */
+static void
+test_program_calls(void)
+{
+	static const char *const sum3_text =
+		"declare func $sum3\n"
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\nb0:\n  v4 = call.i32 $sum3(i32 v1, i32 v2, i32 v3)\n  v5 = add.i32 v4, v1\n  ret v5\n}\n";
+	static const char *const wide_text =
+		"declare func $wide\n"
+		"func $f global (i64 v1, i32 v2) -> i64 {\nb0:\n  v3 = call.i64 $wide(i64 v1, i32 v2)\n  v4 = add.i64 v3, v1\n  ret v4\n}\n";
+	static const char *const byte_text =
+		"declare func $word\n"
+		"func $f global (i8 v1) -> i32 {\nb0:\n  v2 = call.i32 $word(i8 v1)\n  ret v2\n}\n";
+	static const char *const half_text =
+		"declare func $word\n"
+		"func $f global (i16 v1) -> i32 {\nb0:\n  v2 = call.i32 $word(i16 v1)\n  ret v2\n}\n";
+	static const char *const return_text =
+		"declare func $word\n"
+		"func $f global (i32 v1) -> i8 {\nb0:\n  v2 = call.i32 $word(i32 v1)\n  v3 = trunc.i8.i32 v2\n  ret v3\n}\n";
+	static const char *const mix_text =
+		"declare func $mix\n"
+		"func $f global (i32 v1, i64 v2, i8 v3) -> i64 {\nb0:\n  v4 = call.i64 $mix(i32 v1, i64 v2, i8 v3)\n  ret v4\n}\n";
+	static const char *const chain_text =
+		"declare func $sum3\ndeclare func $word\n"
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\nb0:\n"
+		"  v4 = call.i32 $sum3(i32 v1, i32 v2, i32 v3)\n  v5 = call.i32 $word(i32 v4)\n  v6 = call.i32 $sum3(i32 v5, i32 v1, i32 v4)\n  v7 = add.i32 v6, v2\n  ret v7\n}\n";
+	static const char *const indirect_text =
+		"declare func $word\n"
+		"func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = copy.i32 $word\n  v4 = call.i32 v3(i32 v1)\n  v5 = call.i32 v3(i32 v2)\n  v6 = mul.i32 v4, v5\n  v7 = add.i32 v6, v1\n  ret v7\n}\n";
+	static const char *const leaf_text =
+		"func $leaf local (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = mul.i32 v1, 3\n  v4 = xor.i32 v2, v1\n  v5 = add.i32 v3, v4\n  ret v5\n}\n"
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\nb0:\n  v4 = call.i32 $leaf(i32 v1, i32 v2)\n  v5 = call.i32 $leaf(i32 v4, i32 v3)\n  v6 = add.i32 v5, v1\n  ret v6\n}\n";
+	static const char *const heavy_text[] = {
+		"func $heavy local (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, i32 v8) -> i32 {\nb0:\n",
+		"  v9 = mul.i32 v1, v2\n  v10 = mul.i32 v3, v4\n  v11 = mul.i32 v5, v6\n  v12 = mul.i32 v7, v8\n",
+		"  v13 = add.i32 v9, v8\n  v14 = add.i32 v10, v7\n  v15 = xor.i32 v13, v14\n  v16 = xor.i32 v11, v6\n  v17 = add.i32 v12, v5\n",
+		"  v18 = sub.i32 v16, v17\n  v19 = add.i32 v15, v18\n  v20 = add.i32 v19, v1\n  v21 = add.i32 v20, v2\n  v22 = add.i32 v21, v3\n  v23 = add.i32 v22, v4\n  ret v23\n}\n",
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\nb0:\n",
+		"  v4 = xor.i32 v1, v2\n  v5 = xor.i32 v2, v3\n  v6 = xor.i32 v3, v1\n  v7 = add.i32 v1, v2\n  v8 = add.i32 v2, v3\n",
+		"  v9 = call.i32 $heavy(i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, i32 v8)\n  v10 = add.i32 v9, v1\n  ret v10\n}\n",
+		NULL
+	};
+	static const char *const factorial_text =
+		"func $f global (i32 v1) -> i32 {\nb0:\n  v2 = and.i32 v1, 3\n  v3 = icmp.ule.i32 v2, 1\n  cbr v3, b1, b2\n"
+		"b1:\n  ret 1\nb2:\n  v4 = sub.i32 v2, 1\n  v5 = call.i32 $f(i32 v4)\n  v6 = mul.i32 v5, v2\n  ret v6\n}\n";
+	static const enum ir_ext sign_extension[1] = { IR_EXT_SIGN };
+	static const enum ir_ext zero_extension[1] = { IR_EXT_ZERO };
+	static const enum ir_ext mix_extension[3] = { IR_EXT_NONE, IR_EXT_NONE, IR_EXT_SIGN };
+	struct job_case job_case;
+	struct job job;
+	struct zc_buf text;
+	unsigned number;
+
+	/* Three word arguments, a word result, and a use of the first argument after the call. */
+	job_start(&job, &job_case, "call with three words", sum3_text, JK_CALL_SUM3, "www", 32);
+	job_run(&job);
+
+	/* A 64-bit argument and result: the low word comes first and the result is edx:eax. */
+	job_start(&job, &job_case, "call with a wide value", wide_text, JK_CALL_WIDE, "qw", 64);
+	job_run(&job);
+
+	/* A narrow argument is widened by the caller as its C type says. */
+	job_start(&job, &job_case, "call with a signed byte", byte_text, JK_CALL_BYTE_SIGNED, "b", 32);
+	job.extensions = sign_extension;
+	job.extension_count = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "call with an unsigned byte", byte_text, JK_CALL_BYTE_UNSIGNED, "b", 32);
+	job.extensions = zero_extension;
+	job.extension_count = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "call with a signed half", half_text, JK_CALL_HALF_SIGNED, "h", 32);
+	job.extensions = sign_extension;
+	job.extension_count = 1;
+	job_run(&job);
+
+	/* A narrow result is widened by the callee as its C type says. */
+	job_start(&job, &job_case, "return of a signed byte", return_text, JK_CALL_RETURN_SIGNED, "w", 32);
+	job.result_extension = IR_EXT_SIGN;
+	job_run(&job);
+
+	/* A word, a wide value and a narrow one together; ten words, which take more than the sixteen bytes the layout starts with. */
+	job_start(&job, &job_case, "call with a mix", mix_text, JK_CALL_MIX, "wqb", 64);
+	job.extensions = mix_extension;
+	job.extension_count = 3;
+	job_run(&job);
+
+	zc_buf_init(&text);
+	zc_buf_puts(&text, "declare func $many\nfunc $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, i32 v8, i32 v9, i32 v10) -> i32 {\nb0:\n  v11 = call.i32 $many(");
+	for (number = 1;
+	     number <= 10;
+	     number++)
+		zc_buf_printf(&text, "%si32 v%u", number == 1 ? "" : ", ", number);
+
+	zc_buf_puts(&text, ")\n  v12 = add.i32 v11, v1\n  ret v12\n}\n");
+	zc_buf_putc(&text, 0);
+	job_start(&job, &job_case, "call with ten words", (const char *)text.data, JK_CALL_MANY, "wwwwwwwwww", 32);
+	job_run(&job);
+	zc_buf_free(&text);
+
+	/* Calls one after another with values kept across them; a call through a register; callees that are functions of the program. */
+	job_start(&job, &job_case, "calls in a chain", chain_text, JK_CALL_CHAIN, "www", 32);
+	job_run(&job);
+	job_start(&job, &job_case, "call through a register", indirect_text, JK_CALL_INDIRECT, "ww", 32);
+	job_run(&job);
+	job_start(&job, &job_case, "call of a function of the program", leaf_text, JK_CALL_LEAF, "www", 32);
+	job.callees[0] = "leaf";
+	job_run(&job);
+	job_start(&job, &job_case, "call of a function that uses every register", "", JK_CALL_HEAVY, "www", 32);
+	job.lines = heavy_text;
+	job.callees[0] = "heavy";
+	job_run(&job);
+	job_start(&job, &job_case, "call of itself", factorial_text, JK_CALL_FACTORIAL, "w", 32);
+	job_run(&job);
+}
+
+/*
+ * Runs the aggregate programs: an aggregate result goes through a hidden pointer that the callee pops with its return and
+ * the caller puts the stack pointer back; an aggregate argument is copied into the argument area.
+ */
+static void
+test_program_aggregates(void)
+{
+	static const char *const return12_text =
+		"agg A0 size 12 align 4\n"
+		"func $f global (i32 v1, i32 v2) -> blk A0 {\n  slot s0 size 12 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  store.i32 [v3+0], v1 align 4\n  store.i32 [v3+4], v2 align 4\n  v4 = add.i32 v1, v2\n  store.i32 [v3+8], v4 align 4\n  ret v3\n}\n";
+	static const char *const return5_text =
+		"agg A0 size 5 align 1\n"
+		"func $f global (i32 v1, i32 v2) -> blk A0 {\n  slot s0 size 5 align 1 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  store.i32 [v3+0], v1 align 1\n  v4 = trunc.i8.i32 v2\n  store.i8 [v3+4], v4 align 1\n  ret v3\n}\n";
+	static const char *const caller_mir_text[] = {
+		"agg A0 size 12 align 4\n",
+		"func $mk local (i32 v1) -> blk A0 {\n  slot s0 size 12 align 4 taken\nb0:\n",
+		"  v2 = slotaddr s0\n  store.i32 [v2+0], v1 align 4\n  v3 = shl.i32 v1, 1\n  store.i32 [v2+4], v3 align 4\n  v4 = mul.i32 v1, 3\n  store.i32 [v2+8], v4 align 4\n  ret v2\n}\n",
+		"func $f global (i32 v1, i32 v2) -> i32 {\n  slot s0 size 12 align 4 taken\n  slot s1 size 12 align 4 taken\nb0:\n",
+		"  v3 = slotaddr s0\n  v4 = slotaddr s1\n  call.blk $mk(i32 v1) ret A0 [v3]\n  call.blk $mk(i32 v2) ret A0 [v4]\n",
+		"  v5 = load.i32 [v3+0] align 4\n  v6 = load.i32 [v3+4] align 4\n  v7 = load.i32 [v3+8] align 4\n",
+		"  v8 = load.i32 [v4+0] align 4\n  v9 = load.i32 [v4+4] align 4\n  v10 = load.i32 [v4+8] align 4\n",
+		"  v11 = mul.i32 v6, 10\n  v12 = mul.i32 v7, 100\n  v13 = add.i32 v5, v11\n  v14 = add.i32 v13, v12\n",
+		"  v15 = mul.i32 v9, 10\n  v16 = mul.i32 v10, 100\n  v17 = add.i32 v8, v15\n  v18 = add.i32 v17, v16\n  v19 = add.i32 v14, v18\n  ret v19\n}\n",
+		NULL
+	};
+	static const char *const argument12_text =
+		"agg A0 size 12 align 4\ndeclare func $agg12\n"
+		"func $f global (i32 v1, i32 v2, i32 v3, i32 v4) -> i32 {\n  slot s0 size 12 align 4 taken\nb0:\n"
+		"  v5 = slotaddr s0\n  store.i32 [v5+0], v1 align 4\n  store.i32 [v5+4], v2 align 4\n  store.i32 [v5+8], v3 align 4\n"
+		"  v6 = call.i32 $agg12(blk A0 v5, i32 v4)\n  ret v6\n}\n";
+	static const char *const argument5_text =
+		"agg A0 size 5 align 1\ndeclare func $agg5\n"
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\n  slot s0 size 5 align 1 taken\nb0:\n"
+		"  v4 = slotaddr s0\n  store.i32 [v4+0], v1 align 1\n  v6 = trunc.i8.i32 v2\n  store.i8 [v4+4], v6 align 1\n"
+		"  v5 = call.i32 $agg5(blk A0 v4, i32 v3)\n  ret v5\n}\n";
+	static const char *const parameter12_text =
+		"agg A0 size 12 align 4\n"
+		"func $f global (blk A0 s0, i32 v1) -> i32 {\n  slot s0 size 12 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  v3 = load.i32 [v2+0] align 4\n  v4 = load.i32 [v2+4] align 4\n  v5 = load.i32 [v2+8] align 4\n"
+		"  v6 = mul.i32 v4, 3\n  v7 = mul.i32 v5, 5\n  v8 = add.i32 v3, v6\n  v9 = add.i32 v8, v7\n  v10 = add.i32 v9, v1\n  ret v10\n}\n";
+	static const char *const parameter5_text =
+		"agg A0 size 5 align 1\n"
+		"func $f global (blk A0 s0, i32 v1) -> i32 {\n  slot s0 size 5 align 1 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  v3 = load.i32 [v2+0] align 1\n  v4 = load.i8 [v2+4] align 1\n  v5 = zext.i32.i8 v4\n"
+		"  v6 = mul.i32 v5, 7\n  v7 = add.i32 v3, v6\n  v8 = add.i32 v7, v1\n  ret v8\n}\n";
+	static const char *const parameter40_text =
+		"agg A0 size 40 align 4\n"
+		"func $f global (blk A0 s0, i32 v1) -> i32 {\n  slot s0 size 40 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  v3 = load.i32 [v2+0] align 4\n  v4 = load.i32 [v2+20] align 4\n  v5 = load.i32 [v2+36] align 4\n"
+		"  v6 = mul.i32 v4, 3\n  v7 = mul.i32 v5, 5\n  v8 = add.i32 v3, v6\n  v9 = add.i32 v8, v7\n  v10 = add.i32 v9, v1\n  ret v10\n}\n";
+	static const char *const forward_parameter_text =
+		"agg A0 size 12 align 4\ndeclare func $agg12\n"
+		"func $f global (blk A0 s0, i32 v1) -> i32 {\n  slot s0 size 12 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  v3 = call.i32 $agg12(blk A0 v2, i32 v1)\n  ret v3\n}\n";
+	static const char *const forward_return_text =
+		"agg A0 size 12 align 4\n"
+		"func $mk local (i32 v1) -> blk A0 {\n  slot s0 size 12 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  store.i32 [v2+0], v1 align 4\n  v3 = shl.i32 v1, 1\n  store.i32 [v2+4], v3 align 4\n  v4 = mul.i32 v1, 3\n  store.i32 [v2+8], v4 align 4\n  ret v2\n}\n"
+		"func $f global (i32 v1) -> blk A0 {\n  slot s0 size 12 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  call.blk $mk(i32 v1) ret A0 [v2]\n  ret v2\n}\n";
+	struct job_case job_case;
+	struct job job;
+	struct zc_buf text;
+	unsigned number;
+
+	/* A callee that returns an aggregate of each kind of size: whole words, a size that is not a multiple of four, a size copied by the library. */
+	job_start(&job, &job_case, "return of 12 bytes", return12_text, JK_AGG_RETURN, "ww", 0);
+	job_case.size = 12;
+	job.hidden = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "return of 5 bytes", return5_text, JK_AGG_RETURN, "ww", 0);
+	job_case.size = 5;
+	job.hidden = 1;
+	job_run(&job);
+
+	zc_buf_init(&text);
+	zc_buf_puts(&text, "agg A0 size 40 align 4\nfunc $f global (i32 v1, i32 v2) -> blk A0 {\n  slot s0 size 40 align 4 taken\nb0:\n  v3 = slotaddr s0\n  v4 = copy.i32 v1\n");
+	for (number = 0;
+	     number < 10;
+	     number++)
+		zc_buf_printf(&text, "  store.i32 [v3+%u], v4 align 4\n  v4 = add.i32 v4, v2\n", 4 * number);
+
+	zc_buf_puts(&text, "  ret v3\n}\n");
+	zc_buf_putc(&text, 0);
+	job_start(&job, &job_case, "return of 40 bytes", (const char *)text.data, JK_AGG_RETURN, "ww", 0);
+	job_case.size = 40;
+	job.hidden = 1;
+	job_run(&job);
+	zc_buf_free(&text);
+
+	/* A callee of the program that returns an aggregate, called twice, and the result passed on. */
+	job_start(&job, &job_case, "call of a function that returns an aggregate", "", JK_AGG_CALLER_MIR, "ww", 32);
+	job.lines = caller_mir_text;
+	job.callees[0] = "mk";
+	job_run(&job);
+	job_start(&job, &job_case, "pass on an aggregate result", forward_return_text, JK_AGG_FORWARD_RETURN, "w", 0);
+	job.callees[0] = "mk";
+	job.hidden = 1;
+	job_run(&job);
+
+	/* A function of C that returns an aggregate of 12 bytes and of 40. */
+	for (number = 0;
+	     number < 2;
+	     number++) {
+		zc_buf_init(&text);
+		zc_buf_printf(&text, "agg A0 size %u align 4\ndeclare func $%s\nfunc $f global (i32 v1, i32 v2) -> i32 {\n  slot s0 size %u align 4 taken\nb0:\n",
+			      number == 0 ? 12U : 40U, number == 0 ? "mkagg" : "mkbig", number == 0 ? 12U : 40U);
+		zc_buf_printf(&text, "  v3 = slotaddr s0\n  call.blk $%s(i32 v1) ret A0 [v3]\n", number == 0 ? "mkagg" : "mkbig");
+		zc_buf_printf(&text, "  v4 = load.i32 [v3+0] align 4\n  v5 = load.i32 [v3+%u] align 4\n  v6 = load.i32 [v3+%u] align 4\n",
+			      number == 0 ? 4U : 16U, number == 0 ? 8U : 36U);
+		zc_buf_puts(&text, "  v7 = mul.i32 v5, 10\n  v8 = mul.i32 v6, 100\n  v9 = add.i32 v4, v7\n  v10 = add.i32 v9, v8\n  v11 = add.i32 v10, v2\n  ret v11\n}\n");
+		zc_buf_putc(&text, 0);
+		job_start(&job, &job_case, "call of a function of C that returns an aggregate", (const char *)text.data, JK_AGG_CALLER_HOST, "ww", 32);
+		job_case.size = number == 0 ? 12 : 40;
+		job_run(&job);
+		zc_buf_free(&text);
+	}
+
+	/* Aggregates passed by value to a function of C: the bytes are copied into the argument area and the argument after them is where the rounded size puts it. */
+	job_start(&job, &job_case, "pass of 12 bytes", argument12_text, JK_AGG_ARGUMENT, "wwww", 32);
+	job_case.size = 12;
+	job_run(&job);
+	job_start(&job, &job_case, "pass of 5 bytes", argument5_text, JK_AGG_ARGUMENT, "www", 32);
+	job_case.size = 5;
+	job_run(&job);
+
+	zc_buf_init(&text);
+	zc_buf_puts(&text, "agg A0 size 40 align 4\ndeclare func $agg40\nfunc $f global (i32 v1, i32 v2, i32 v3) -> i32 {\n  slot s0 size 40 align 4 taken\nb0:\n  v4 = slotaddr s0\n  v5 = copy.i32 v1\n");
+	for (number = 0;
+	     number < 10;
+	     number++)
+		zc_buf_printf(&text, "  store.i32 [v4+%u], v5 align 4\n  v5 = add.i32 v5, v2\n", 4 * number);
+
+	zc_buf_puts(&text, "  v6 = call.i32 $agg40(blk A0 v4, i32 v3)\n  ret v6\n}\n");
+	zc_buf_putc(&text, 0);
+	job_start(&job, &job_case, "pass of 40 bytes", (const char *)text.data, JK_AGG_ARGUMENT, "www", 32);
+	job_case.size = 40;
+	job_run(&job);
+	zc_buf_free(&text);
+
+	/* Aggregate parameters: the bytes are in the argument area of the caller, and a parameter can be passed on. */
+	job_start(&job, &job_case, "parameter of 12 bytes", parameter12_text, JK_AGG_PARAMETER, "aw", 32);
+	job.argument_bits[0] = JOB_AGGREGATE + 12;
+	job_case.size = 12;
+	job_run(&job);
+	job_start(&job, &job_case, "parameter of 5 bytes", parameter5_text, JK_AGG_PARAMETER, "aw", 32);
+	job.argument_bits[0] = JOB_AGGREGATE + 5;
+	job_case.size = 5;
+	job_run(&job);
+	job_start(&job, &job_case, "parameter of 40 bytes", parameter40_text, JK_AGG_PARAMETER, "aw", 32);
+	job.argument_bits[0] = JOB_AGGREGATE + 40;
+	job_case.size = 40;
+	job_run(&job);
+	job_start(&job, &job_case, "pass on a parameter", forward_parameter_text, JK_AGG_FORWARD_PARAMETER, "aw", 32);
+	job.argument_bits[0] = JOB_AGGREGATE + 12;
+	job_run(&job);
+}
+
+/* Runs the programs that keep more values than the machine has registers and the ones that need a frame of their own: spills, saved registers, alignment. */
+static void
+test_program_spills(void)
+{
+	static const char *const heavy64_text =
+		"func $f global (i64 v1, i64 v2, i64 v3, i64 v4) -> i64 {\nb0:\n"
+		"  v5 = add.i64 v1, v2\n  v6 = sub.i64 v3, v4\n  v7 = xor.i64 v5, v6\n  v8 = and.i64 v1, v4\n  v9 = or.i64 v2, v3\n"
+		"  v10 = add.i64 v7, v8\n  v11 = sub.i64 v10, v9\n  v12 = xor.i64 v11, v1\n  ret v12\n}\n";
+	static const char *const call_text =
+		"declare func $sum3\n"
+		"func $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6) -> i32 {\nb0:\n"
+		"  v7 = call.i32 $sum3(i32 v1, i32 v2, i32 v3)\n  v8 = call.i32 $sum3(i32 v4, i32 v5, i32 v6)\n  v9 = mul.i32 v7, v8\n"
+		"  v10 = add.i32 v9, v1\n  v11 = add.i32 v10, v2\n  v12 = add.i32 v11, v3\n  v13 = add.i32 v12, v4\n  v14 = add.i32 v13, v5\n  v15 = add.i32 v14, v6\n  v16 = add.i32 v15, v7\n  ret v16\n}\n";
+	static const char *const aligned_text =
+		"declare func $word\n"
+		"func $f global (i32 v1) -> i32 {\n  slot s0 size 16 align 16 taken\n  slot s1 size 8 align 8 taken\nb0:\n"
+		"  v2 = call.i32 $word(i32 v1)\n  v3 = slotaddr s0\n  v4 = slotaddr s1\n  v5 = and.i32 v3, 15\n  v6 = and.i32 v4, 7\n  v7 = or.i32 v5, v6\n"
+		"  store.i32 [v3+0], v2 align 4\n  v8 = load.i32 [v3+0] align 4\n  v9 = mul.i32 v7, 1000\n  v10 = add.i32 v8, v9\n  ret v10\n}\n";
+	struct job_case job_case;
+	struct job job;
+	struct zc_buf text;
+
+	/* Ten words and five products live at the same time. */
+	zc_buf_init(&text);
+	zc_buf_puts(&text, "func $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, i32 v8, i32 v9, i32 v10) -> i32 {\nb0:\n"
+		   "  v11 = mul.i32 v1, v2\n  v12 = mul.i32 v3, v4\n  v13 = mul.i32 v5, v6\n  v14 = mul.i32 v7, v8\n  v15 = mul.i32 v9, v10\n"
+		   "  v16 = add.i32 v11, v10\n  v17 = add.i32 v12, v9\n  v18 = xor.i32 v16, v17\n  v19 = xor.i32 v13, v8\n  v20 = add.i32 v14, v7\n"
+		   "  v21 = sub.i32 v19, v20\n  v22 = add.i32 v18, v21\n  v23 = xor.i32 v15, v6\n  v24 = add.i32 v22, v23\n");
+	zc_buf_puts(&text, "  v25 = add.i32 v24, v1\n  v26 = add.i32 v25, v2\n  v27 = add.i32 v26, v3\n  v28 = add.i32 v27, v4\n  v29 = add.i32 v28, v5\n  ret v29\n}\n");
+	zc_buf_putc(&text, 0);
+	job_start(&job, &job_case, "ten words live at once", (const char *)text.data, JK_HEAVY10, "wwwwwwwwww", 32);
+	job.spills = 1;
+	job_run(&job);
+	zc_buf_free(&text);
+
+	/* Eight words of four 64-bit values, which take twice the registers. */
+	job_start(&job, &job_case, "four 64-bit values live at once", heavy64_text, JK_HEAVY64, "qqqq", 64);
+	job.spills = 1;
+	job_run(&job);
+
+	/* Values kept in registers across two calls, with a frame that holds what does not fit. */
+	job_start(&job, &job_case, "values kept across two calls", call_text, JK_HEAVY_CALL, "wwwwww", 32);
+	job.spills = 1;
+	job_run(&job);
+
+	/* Slots that the frame must align to 8 and 16, beside a call that needs the stack pointer aligned. */
+	job_start(&job, &job_case, "aligned slots and a call", aligned_text, JK_ALIGNED, "w", 32);
+	job_run(&job);
+}
+
+/* Runs the variadic programs: a call that passes more than it names, and a function that reads the arguments after its names. */
+static void
+test_program_variadic(void)
+{
+	static const char *const call_text =
+		"declare func $vsum\n"
+		"func $f global (i32 v1, i32 v2, i32 v3) -> i32 {\nb0:\n  v4 = call.i32 $vsum(i32 3, i32 v1, i32 v2, i32 v3) fixed 1 variadic\n  ret v4\n}\n";
+	static const char *const wide_text =
+		"declare func $vwide\n"
+		"func $f global (i64 v1, i64 v2) -> i64 {\nb0:\n  v3 = call.i64 $vwide(i32 2, i64 v1, i64 v2) fixed 1 variadic\n  ret v3\n}\n";
+	static const char *const sum_text =
+		"func $f global (i32 v1, ...) -> i32 {\n  slot s0 size 4 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  vastart [v2]\n  v3 = and.i32 v1, 3\n  v4 = const.i32 0\n  v5 = const.i32 0\n  br b1\n"
+		"b1:\n  v6 = icmp.ult.i32 v5, v3\n  cbr v6, b2, b3\n"
+		"b2:\n  v7 = vaarg.i32 [v2]\n  v4 = add.i32 v4, v7\n  v5 = add.i32 v5, 1\n  br b1\n"
+		"b3:\n  vaend [v2]\n  ret v4\n}\n";
+	static const char *const i64_text =
+		"func $f global (i32 v1, ...) -> i64 {\n  slot s0 size 4 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  vastart [v2]\n  v3 = and.i32 v1, 1\n  v4 = add.i32 v3, 1\n  v5 = const.i32 0\n  v6 = const.i64 0\n  br b1\n"
+		"b1:\n  v7 = icmp.ult.i32 v5, v4\n  cbr v7, b2, b3\n"
+		"b2:\n  v8 = vaarg.i64 [v2]\n  v6 = add.i64 v6, v8\n  v5 = add.i32 v5, 1\n  br b1\n"
+		"b3:\n  vaend [v2]\n  ret v6\n}\n";
+	static const char *const block_text =
+		"agg A0 size 12 align 4\n"
+		"func $f global (i32 v1, ...) -> i32 {\n  slot s0 size 4 align 4 taken\n  slot s1 size 12 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  v3 = slotaddr s1\n  vastart [v2]\n  vaarg.blk A0 [v2], [v3]\n  v4 = vaarg.i32 [v2]\n  vaend [v2]\n"
+		"  v5 = load.i32 [v3+0] align 4\n  v6 = load.i32 [v3+4] align 4\n  v7 = load.i32 [v3+8] align 4\n"
+		"  v8 = mul.i32 v6, 2\n  v9 = mul.i32 v7, 3\n  v10 = mul.i32 v4, 5\n  v11 = add.i32 v1, v5\n  v12 = add.i32 v11, v8\n  v13 = add.i32 v12, v9\n  v14 = add.i32 v13, v10\n  ret v14\n}\n";
+	struct job_case job_case;
+	struct job job;
+
+	/* Calls that pass words and 64-bit values after the named argument. */
+	job_start(&job, &job_case, "variadic call of words", call_text, JK_VA_CALL, "www", 32);
+	job_run(&job);
+	job_start(&job, &job_case, "variadic call of 64-bit values", wide_text, JK_VA_WIDE, "qq", 64);
+	job_run(&job);
+
+	/* Functions that read the arguments after the named one: words, 64-bit values, and an aggregate followed by a word. */
+	job_start(&job, &job_case, "reading variadic words", sum_text, JK_VA_SUM, "wwww", 32);
+	job_run(&job);
+	job_start(&job, &job_case, "reading variadic 64-bit values", i64_text, JK_VA_I64, "wqq", 64);
+	job_run(&job);
+	job_start(&job, &job_case, "reading a variadic aggregate", block_text, JK_VA_BLOCK, "waw", 32);
+	job.argument_bits[1] = JOB_AGGREGATE + 12;
+	job_run(&job);
+}
+
+/* Runs the floating-point programs: a float or a double is passed on the stack, comes back on the x87 stack or in the integer registers, and is dropped from the x87 stack when nobody wants it. */
+static void
+test_program_floats(void)
+{
+	static const char *const pass64_text = "func $f global (f64 v1) -> f64 {\nb0:\n  ret v1\n}\n";
+	static const char *const pass32_text = "func $f global (f32 v1) -> f32 {\nb0:\n  ret v1\n}\n";
+	static const char *const dsum_text =
+		"declare func $dsum\n"
+		"func $f global (f64 v1, f64 v2) -> f64 {\nb0:\n  v3 = call.f64 $dsum(f64 v1, f64 v2)\n  ret v3\n}\n";
+	static const char *const dmix_text =
+		"declare func $dmix\n"
+		"func $f global (f32 v1, i32 v2, f64 v3) -> f64 {\nb0:\n  v4 = call.f64 $dmix(f32 v1, i32 v2, f64 v3)\n  ret v4\n}\n";
+	static const char *const fhalf_text =
+		"declare func $fhalf\n"
+		"func $f global (f32 v1) -> f32 {\nb0:\n  v2 = call.f32 $fhalf(f32 v1)\n  ret v2\n}\n";
+	static const char *const drop_text =
+		"declare func $dsum\n"
+		"func $f global (f64 v1, f64 v2) -> i32 {\nb0:\n  v3 = call.f64 $dsum(f64 v1, f64 v2)\n  ret 42\n}\n";
+	static const char *const twice_text =
+		"declare func $dsum\n"
+		"func $twice local (f64 v1) -> f64 {\nb0:\n  ret v1\n}\n"
+		"func $f global (f64 v1) -> f64 {\nb0:\n  v2 = call.f64 $twice(f64 v1)\n  v3 = call.f64 $dsum(f64 v2, f64 v1)\n  ret v3\n}\n";
+	static const char *const sdsum_text =
+		"declare func $sdsum\n"
+		"func $f global (f64 v1, f64 v2) -> f64 {\nb0:\n  v3 = call.f64 $sdsum(f64 v1, f64 v2)\n  ret v3\n}\n";
+	static const char *const sfhalf_text =
+		"declare func $sfhalf\n"
+		"func $f global (f32 v1) -> f32 {\nb0:\n  v2 = call.f32 $sfhalf(f32 v1)\n  ret v2\n}\n";
+	struct job_case job_case;
+	struct job job;
+
+	/* With the x87: a value passes through, comes back from a call, and a result nobody uses is popped. */
+	job_start(&job, &job_case, "return of a double", pass64_text, JK_FP_PASS64, "q", 64);
+	job.result_fp = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "return of a float", pass32_text, JK_FP_PASS32, "w", 32);
+	job.result_fp = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "call that returns a double", dsum_text, JK_FP_DSUM, "qq", 64);
+	job.result_fp = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "call with a float, a word and a double", dmix_text, JK_FP_DMIX, "wwq", 64);
+	job.result_fp = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "call that returns a float", fhalf_text, JK_FP_FHALF, "w", 32);
+	job.result_fp = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "call whose double result is dropped", drop_text, JK_FP_DROP, "qq", 32);
+	job_run(&job);
+	job_start(&job, &job_case, "call of a function of the program that returns a double", twice_text, JK_FP_TWICE, "q", 64);
+	job.callees[0] = "twice";
+	job.result_fp = 1;
+	job_run(&job);
+
+	/* With software floating point the same values travel in the integer registers. */
+	job_start(&job, &job_case, "soft return of a double", pass64_text, JK_SFP_PASS64, "q", 64);
+	job.soft = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "soft call that returns a double", sdsum_text, JK_SFP_DSUM, "qq", 64);
+	job.soft = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "soft call that returns a float", sfhalf_text, JK_SFP_FHALF, "w", 32);
+	job.soft = 1;
+	job_run(&job);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -4874,12 +7493,26 @@ main(void)
 	test_lower_allocates_with_target_tables();
 	test_pair_semantics();
 	test_word_semantics();
+	test_program_memory();
+	test_program_switch();
+	test_program_calls();
+	test_program_aggregates();
+	test_program_spills();
+	test_program_variadic();
+	test_program_floats();
 	test_every_ir_opcode_covered();
 
 	/* The semantic tests must have run the functions they build, on enough inputs. */
 	printf("  semantic tests: %lu functions, %lu runs\n", semantic_functions, semantic_runs);
 	CHECK(semantic_functions > 800);
 	CHECK(semantic_runs > 150000);
+
+	/* The programs that call, switch, copy and spill must have run in every form, on enough inputs. */
+	printf("  program tests: %lu programs, %lu runs (lowered %lu, allocated with a frame %lu, with hints %lu)\n", job_count, job_runs, job_form_runs[0], job_form_runs[1], job_form_runs[2]);
+	CHECK(job_count > 100);
+	CHECK(job_form_runs[0] > 40000);
+	CHECK(job_form_runs[1] > 40000);
+	CHECK(job_form_runs[2] > 40000);
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_i386_isel");
