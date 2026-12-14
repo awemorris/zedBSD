@@ -9,9 +9,14 @@
 #define KERN_KERN_CRED_H
 
 #include <kern/atomic.h>
+#include <uapi/limits.h>
 #include <uapi/types.h>
 
 #define KERN_NGROUPS_MAX	16U
+
+#if !KERN_UAPI_HOST_LIBC
+_Static_assert(KERN_NGROUPS_MAX == NGROUPS_MAX, "NGROUPS_MAX of <limits.h> is the kernel's");
+#endif
 
 struct inode;
 

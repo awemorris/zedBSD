@@ -742,6 +742,29 @@ drv_xe_panel_size_mm(
 }
 
 /*
+ * Reads the panel's EDID and the DPCD bytes a refresh change depends on.
+ *
+ * XXX: not read yet; the sink reads as unanswered.
+ */
+int
+drv_xe_panel_sink(
+	struct xe_device *device,
+	unsigned pipe,
+	struct xe_panel_sink *sink)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(pipe);
+
+	/* Nothing was read. */
+	kern_memset(sink, 0, sizeof(*sink));
+	sink->edid_error = ENOSYS;
+	sink->dpcd_error = ENOSYS;
+
+	/* Not implemented. */
+	return ENOSYS;
+}
+
+/*
  * Reads the luminance range from an EDID's HDR static metadata: the CTA
  * extension block's data blocks are walked for the extended block of the
  * static metadata, which must name metadata type 1 and carry the minimum

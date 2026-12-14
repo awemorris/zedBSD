@@ -17,6 +17,7 @@
 #include <rtld-abi.h>
 #include <errno.h>
 #include <fenv.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -28,7 +29,7 @@
 #include <threads.h>
 
 #define THREAD_STACK_SIZE (1024U * 1024U)
-#define KEY_MAX 32U
+#define KEY_MAX ((unsigned)PTHREAD_KEYS_MAX)
 #define DESTRUCTOR_ITERATIONS 4U
 #define ATFORK_MAX 16U
 /* The bytes of a thread's name with its NUL, as the BSD and GNU libraries keep it. */
