@@ -40,6 +40,11 @@ static void test_expect(int condition, const char *what);
 static void test_data(const char *what, unsigned iflag, uint8_t byte, unsigned expected_count);
 static void test_parmrk(void);
 static void test_other_flags(void);
+static void test_error(const char *what, unsigned iflag, uint8_t byte, enum tty_line_error error, enum tty_input_action expected_action, const uint8_t *expected_bytes, unsigned expected_count);
+static void test_break(void);
+static void test_parity(void);
+static void test_framing(void);
+static void test_plain_error(void);
 
 /*
  * Runs every check and reports the outcome.
@@ -51,6 +56,10 @@ main(
 	/* Runs each group of checks. */
 	test_parmrk();
 	test_other_flags();
+	test_break();
+	test_parity();
+	test_framing();
+	test_plain_error();
 
 	/* Reports the failed checks. */
 	if (test_failures != 0U) {
@@ -153,4 +162,124 @@ test_other_flags(
 	/* Without PARMRK no byte is doubled. */
 	test_data("no flags 0xff", 0, 0xffU, 1);
 	test_data("IGNPAR only 0xff", IGNPAR, 0xffU, 1);
+}
+
+/*
+ * Decides one received error and checks the action, and the bytes when the
+ * action queues some.
+ */
+static void
+test_error(
+	const char *what,
+	unsigned iflag,
+	uint8_t byte,
+	enum tty_line_error error,
+	enum tty_input_action expected_action,
+	const uint8_t *expected_bytes,
+	unsigned expected_count)
+{
+	uint8_t bytes[TTY_INPUT_BYTES_MAX];
+	unsigned count;
+	enum tty_input_action action;
+	unsigned bytes_match;
+	unsigned i;
+
+	/* Decides what becomes of the byte. */
+	count = 99;
+	action = tty_input_error_bytes(iflag, byte, error, bytes, &count);
+
+	/* Checks the action and the count. */
+	test_expect(action == expected_action, what);
+	test_expect(count == expected_count, what);
+
+	/* Checks the queued bytes, when the count was right. */
+	bytes_match = 1;
+	if (count == expected_count) {
+		for (i = 0;
+		     i < count;
+		     i++) {
+			if (bytes[i] != expected_bytes[i])
+				bytes_match = 0;
+		}
+	} else {
+		bytes_match = 0;
+	}
+
+	/* Checks the bytes. */
+	test_expect(bytes_match, what);
+}
+
+/* Checks the rules for a break (XBD 11.2.2). */
+static void
+test_break(void)
+{
+	static const uint8_t null_byte[] = { 0x00 };
+	static const uint8_t mark_null[] = { 0xff, 0x00, 0x00 };
+
+	/* IGNBRK drops the break. */
+	test_error("break IGNBRK", IGNBRK, 0, TTY_LINE_ERROR_BREAK, TTY_INPUT_ACTION_DROP, NULL, 0);
+
+	/* BRKINT turns it into an interrupt. */
+	test_error("break BRKINT", BRKINT, 0, TTY_LINE_ERROR_BREAK, TTY_INPUT_ACTION_INTERRUPT, NULL, 0);
+
+	/* IGNBRK wins over BRKINT. */
+	test_error("break IGNBRK BRKINT", IGNBRK | BRKINT, 0, TTY_LINE_ERROR_BREAK, TTY_INPUT_ACTION_DROP, NULL, 0);
+
+	/* PARMRK queues a mark and a null byte. */
+	test_error("break PARMRK", PARMRK, 0, TTY_LINE_ERROR_BREAK, TTY_INPUT_ACTION_LITERAL, mark_null, 3);
+
+	/* Otherwise the reader sees a null byte. */
+	test_error("break plain", 0, 0, TTY_LINE_ERROR_BREAK, TTY_INPUT_ACTION_LITERAL, null_byte, 1);
+}
+
+/* Checks the rules for a parity error, which are in force only under INPCK. */
+static void
+test_parity(void)
+{
+	static const uint8_t null_byte[] = { 0x00 };
+	static const uint8_t mark_byte[] = { 0xff, 0x00, 0x41 };
+
+	/* Without INPCK parity is not checked, so the byte is data. */
+	test_error("parity no INPCK", 0, 0x41, TTY_LINE_ERROR_PARITY, TTY_INPUT_ACTION_DATA, NULL, 0);
+	test_error("parity no INPCK PARMRK", PARMRK | IGNPAR, 0x41, TTY_LINE_ERROR_PARITY, TTY_INPUT_ACTION_DATA, NULL, 0);
+
+	/* IGNPAR drops the byte. */
+	test_error("parity IGNPAR", INPCK | IGNPAR, 0x41, TTY_LINE_ERROR_PARITY, TTY_INPUT_ACTION_DROP, NULL, 0);
+
+	/* PARMRK queues a mark and the byte as received. */
+	test_error("parity PARMRK", INPCK | PARMRK, 0x41, TTY_LINE_ERROR_PARITY, TTY_INPUT_ACTION_LITERAL, mark_byte, 3);
+
+	/* ISTRIP does not touch the byte of a mark. */
+	test_error("parity PARMRK ISTRIP", INPCK | PARMRK | ISTRIP, 0x41, TTY_LINE_ERROR_PARITY, TTY_INPUT_ACTION_LITERAL, mark_byte, 3);
+
+	/* Otherwise the reader sees a null byte. */
+	test_error("parity plain", INPCK, 0x41, TTY_LINE_ERROR_PARITY, TTY_INPUT_ACTION_LITERAL, null_byte, 1);
+}
+
+/* Checks the rules for a framing error, which INPCK does not govern. */
+static void
+test_framing(void)
+{
+	static const uint8_t null_byte[] = { 0x00 };
+	static const uint8_t mark_byte[] = { 0xff, 0x00, 0x41 };
+
+	/* PARMRK queues a mark without INPCK. */
+	test_error("framing PARMRK", PARMRK, 0x41, TTY_LINE_ERROR_FRAMING, TTY_INPUT_ACTION_LITERAL, mark_byte, 3);
+
+	/* IGNPAR drops the byte without INPCK. */
+	test_error("framing IGNPAR", IGNPAR, 0x41, TTY_LINE_ERROR_FRAMING, TTY_INPUT_ACTION_DROP, NULL, 0);
+
+	/* Otherwise the reader sees a null byte. */
+	test_error("framing plain", 0, 0x41, TTY_LINE_ERROR_FRAMING, TTY_INPUT_ACTION_LITERAL, null_byte, 1);
+}
+
+/* Checks that no error and an overrun leave the byte as data. */
+static void
+test_plain_error(void)
+{
+	/* No error is data under any flags. */
+	test_error("none", INPCK | PARMRK | IGNPAR | BRKINT, 0x41, TTY_LINE_ERROR_NONE, TTY_INPUT_ACTION_DATA, NULL, 0);
+
+	/* An overrun reports no state for this byte, so it is data. */
+	test_error("overrun", INPCK | PARMRK | IGNPAR | BRKINT, 0x41, TTY_LINE_ERROR_OVERRUN, TTY_INPUT_ACTION_DATA, NULL, 0);
 }

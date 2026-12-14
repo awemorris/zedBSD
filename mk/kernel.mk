@@ -71,6 +71,7 @@ KERN_SOURCES := \
 	src/kern/tty-csi.c \
 	src/kern/tty-input.c \
 	src/kern/tty-output.c \
+	src/kern/tty-line.c \
 	src/kern/text-display.c \
 	src/kern/partition.c \
 	src/kern/klog.c \

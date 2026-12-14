@@ -57,3 +57,90 @@ tty_input_data_bytes(
 	/* Reports that the byte takes two places in the queue. */
 	return 2;
 }
+
+/*
+ * Decides what becomes of a byte a line received with an error.
+ *
+ * A break is dropped under IGNBRK, turns into an interrupt under BRKINT
+ * and otherwise reaches the reader as a null byte.  A parity error
+ * (checked only under INPCK) and a framing error are dropped under
+ * IGNPAR, and otherwise reach the reader as a null byte, or as a mark
+ * under PARMRK.  An overrun loses other bytes, not this one, so this one
+ * is still good data.
+ */
+enum tty_input_action
+tty_input_error_bytes(
+	unsigned iflag,
+	uint8_t byte,
+	enum tty_line_error error,
+	uint8_t bytes[TTY_INPUT_BYTES_MAX],
+	unsigned *count)
+{
+	/* No byte is queued unless a decision below says so. */
+	*count = 0;
+
+	/* A byte with no error is data like any other. */
+	if (error == TTY_LINE_ERROR_NONE)
+		return TTY_INPUT_ACTION_DATA;
+
+	/* An overrun is not this byte's fault, so the byte is data too. */
+	if (error == TTY_LINE_ERROR_OVERRUN)
+		return TTY_INPUT_ACTION_DATA;
+
+	/* Decides a break (XBD 11.2.2): ignored, an interrupt, or a mark or null byte. */
+	if (error == TTY_LINE_ERROR_BREAK) {
+		/* IGNBRK drops the break. */
+		if ((iflag & IGNBRK) != 0)
+			return TTY_INPUT_ACTION_DROP;
+
+		/* BRKINT turns the break into an interrupt. */
+		if ((iflag & BRKINT) != 0)
+			return TTY_INPUT_ACTION_INTERRUPT;
+
+		/* A mark of 0xff 0x00 then the null byte the break stands for. */
+		if ((iflag & PARMRK) != 0) {
+			bytes[0] = TTY_INPUT_MARK_BYTE;
+			bytes[1] = 0;
+			bytes[2] = 0;
+			*count = 3;
+
+			/* Succeeded: the reader sees the mark and the null byte. */
+			return TTY_INPUT_ACTION_LITERAL;
+		}
+
+		/* Without a mark the reader sees one null byte. */
+		bytes[0] = 0;
+		*count = 1;
+
+		/* Succeeded: the reader sees a null byte. */
+		return TTY_INPUT_ACTION_LITERAL;
+	}
+
+	/* A parity error is checked only under INPCK; without it the byte is data. */
+	if (error == TTY_LINE_ERROR_PARITY) {
+		if ((iflag & INPCK) == 0)
+			return TTY_INPUT_ACTION_DATA;
+	}
+
+	/* A byte in error is dropped under IGNPAR. */
+	if ((iflag & IGNPAR) != 0)
+		return TTY_INPUT_ACTION_DROP;
+
+	/* Under PARMRK the reader sees a mark and the byte as received. */
+	if ((iflag & PARMRK) != 0) {
+		bytes[0] = TTY_INPUT_MARK_BYTE;
+		bytes[1] = 0;
+		bytes[2] = byte;
+		*count = 3;
+
+		/* Succeeded: the reader sees the mark and the byte. */
+		return TTY_INPUT_ACTION_LITERAL;
+	}
+
+	/* Without a mark the reader sees one null byte. */
+	bytes[0] = 0;
+	*count = 1;
+
+	/* Succeeded: the reader sees a null byte. */
+	return TTY_INPUT_ACTION_LITERAL;
+}

@@ -42,6 +42,7 @@
 #include "kern/text-display.h"
 #include "tty-csi.h"
 #include "tty-input.h"
+#include "tty-line.h"
 #include "tty-output.h"
 #include <uapi/poll.h>
 #include <uapi/termios.h>
@@ -257,6 +258,48 @@ struct pty_handle {
 static struct tty console_ttys[TTY_VT_COUNT];
 
 /*
+ * The serial line the console's terminals are shown on, when a platform
+ * has registered one.
+ *
+ * The four virtual terminals share the one line, as they share the one
+ * cable.  The line's driver registers once; until then ops is NULL and
+ * the terminals only remember their control modes.  The spinlock guards
+ * the fields that change after registration and never nests inside a
+ * terminal's lock; the mutex lets one driver operation run at a time and
+ * is taken with no spinlock held, from process context only.
+ */
+struct tty_line {
+	/* Guards the fields below that change after the line is registered. */
+	struct spinlock lock;
+
+	/* Lets one driver operation run at a time. */
+	struct mutex mutex;
+
+	/* The driver's operations; published last, with release order, and read with acquire order. */
+	const struct tty_line_ops *ops;
+
+	/* The driver's own pointer, handed back on every operation; written before ops is published. */
+	void *line;
+
+	/* The settings the hardware has, as the driver last reported them. */
+	struct tty_line_settings actual;
+
+	/* The control modes CREAD, HUPCL and CLOCAL, which the line keeps for every terminal. */
+	unsigned soft_cflag;
+
+	/* Nonzero while a speed of B0 holds the modem lines down. */
+	unsigned hungup;
+
+	/* Nonzero while the last close dropped the modem lines for HUPCL. */
+	unsigned dropped_by_close;
+
+	/* How many opens of the console and its terminals are outstanding. */
+	unsigned opens;
+};
+
+static struct tty_line console_line;
+
+/*
  * How many graphical owners (GPU display leases) hold the keyboard away from
  * the console (ws035-p097); the keyboard reaches the console at zero.
  * Changed and read atomically.
@@ -357,6 +400,18 @@ static void tty_input_unthrottle(struct tty *tty);
 static void tty_input_deliver_stop(struct tty *tty, const struct tty_input_result *result);
 static void tty_ixoff_check_locked(struct tty *tty, struct tty_input_result *result);
 static struct tty *tty_controlling(void);
+static int tty_is_console(const struct tty *tty);
+static const struct tty_line_ops * tty_line_ops_get(void);
+static int tty_line_permitted(void);
+static void tty_line_snapshot(struct tty_line_settings *settings, unsigned *soft_cflag, unsigned *hungup);
+static void tty_line_get_termios(struct tty *tty, struct termios *value);
+static int tty_line_prepare(struct tty *tty, const struct termios *value, struct tty_line_request *request);
+static void tty_line_apply(const struct tty_line_request *request);
+static void tty_line_drain(struct tty *tty);
+static void tty_line_break(struct tty *tty, int duration);
+static void tty_line_send_control(struct tty *tty, uint8_t byte);
+static void tty_console_input_feed(uint8_t byte, enum tty_line_error error);
+static void tty_input_literal_locked(struct tty *tty, const uint8_t *bytes, unsigned count, struct tty_input_result *result);
 static int pty_handle_valid_locked(const struct pty_handle *handle);
 static ssize_t pty_output_bytes(struct pty_pair *pair, const uint8_t *bytes, size_t length, int nonblocking);
 static struct pty_pair * tty_backend_pair(struct tty *tty);
@@ -413,6 +468,12 @@ tty_console_init(
 	kern_memset(vt_history_used, 0, sizeof(vt_history_used));
 	active_vt = 0;
 	spin_init(&console_output_lock, LOCK_RANK_TTY, "console output");
+
+	/* Starts the console's line with no driver; the terminals keep CREAD and CLOCAL. */
+	kern_memset(&console_line, 0, sizeof(console_line));
+	spin_init(&console_line.lock, LOCK_RANK_TTY, "console line");
+	(void)mutex_init(&console_line.mutex, LOCK_RANK_DEVICE, "console line");
+	console_line.soft_cflag = CREAD | CLOCAL;
 	for (i = 0; i < TTY_VT_COUNT; i++) {
 		spin_init(&console_ttys[i].lock, LOCK_RANK_TTY, "virtual tty");
 		waitq_init(&console_ttys[i].read_waitq, "virtual tty input");
@@ -656,14 +717,94 @@ void
 tty_console_input_byte(
 	uint8_t byte)
 {
+	/* A keyboard or a serial line without an error report: plain data. */
+	tty_console_input_feed(byte, TTY_LINE_ERROR_NONE);
+}
+
+/*
+ * Feeds one byte the console's serial line received, with its error.
+ *
+ * Without a registered line this is the plain input of a byte.  With one,
+ * a line whose receiver is switched off (CREAD clear) drops the byte.
+ */
+void
+tty_console_input_byte_status(
+	uint8_t byte,
+	enum tty_line_error error)
+{
+	const struct tty_line_ops *ops;
+	unsigned long irq;
+	unsigned soft_cflag;
+
+	/* Without a line there is no CREAD to obey and no error to read. */
+	ops = tty_line_ops_get();
+	if (ops == NULL) {
+		tty_console_input_byte(byte);
+		return;
+	}
+
+	/* Reads whether the line's receiver is on. */
+	irq = spin_lock_irqsave(&console_line.lock);
+
+	soft_cflag = console_line.soft_cflag;
+
+	spin_unlock_irqrestore(&console_line.lock, irq);
+
+	/* Drops the byte of a receiver that CREAD switched off (XBD 11.2.4). */
+	if ((soft_cflag & CREAD) == 0)
+		return;
+
+	/* Feeds the byte with the error the line reported for it. */
+	tty_console_input_feed(byte, error);
+}
+
+/*
+ * Runs one received byte through the active console's line discipline.
+ *
+ * The error decides what becomes of the byte: ordinary input, a drop, a
+ * literal run of bytes, or an interrupt.  Only the active terminal sees
+ * it, as only the active terminal is shown.
+ */
+static void
+tty_console_input_feed(
+	uint8_t byte,
+	enum tty_line_error error)
+{
 	struct tty *tty;
 	struct tty_input_result result;
+	enum tty_input_action action;
 	unsigned long irq;
+	unsigned count;
+	uint8_t bytes[TTY_INPUT_BYTES_MAX];
 
 	tty = &console_ttys[active_vt];
+
+	/* Decides under the lock what the byte becomes, and runs it through the terminal. */
 	irq = spin_lock_irqsave(&tty->lock);
 
-	tty_input_byte_locked(tty, byte, &result);
+	count = 0;
+	action = tty_input_error_bytes(tty->termios.c_iflag, byte, error, bytes, &count);
+	if (action == TTY_INPUT_ACTION_DROP) {
+		spin_unlock_irqrestore(&tty->lock, irq);
+		return;
+	}
+
+	/* Takes the byte as the error decided: queued as is, an interrupt, or ordinary input. */
+	if (action == TTY_INPUT_ACTION_LITERAL) {
+		tty_input_literal_locked(tty, bytes, count, &result);
+	} else if (action == TTY_INPUT_ACTION_INTERRUPT) {
+		/* A break flushes the input and interrupts the foreground group. */
+		kern_memset(&result, 0, sizeof(result));
+		tty_flush_input_locked(tty);
+		result.signal_number = SIGINT;
+		result.signal_session = tty->session;
+		result.signal_pgrp = tty->foreground_pgrp;
+		result.notify = 1;
+		result.output_flags = tty->termios.c_oflag;
+		result.output_stopped = tty->output_stopped;
+	} else {
+		tty_input_byte_locked(tty, byte, &result);
+	}
 
 	spin_unlock_irqrestore(&tty->lock, irq);
 
@@ -676,6 +817,10 @@ tty_console_input_byte(
 
 	/* Asks the sender to stop when IXOFF found the queue filling up. */
 	tty_input_deliver_stop(tty, &result);
+
+	/* A break also discards the output not yet sent (XBD 11.2.2). */
+	if (action == TTY_INPUT_ACTION_INTERRUPT)
+		(void)tty_backend_flush_output(tty, NULL);
 
 	/* A signal character may have flushed the queue, which lets a stopped sender go on. */
 	if (result.signal_number != 0)
@@ -3468,17 +3613,17 @@ static int
 tty_termios_valid(
 	const struct termios *value)
 {
-	/* Only eight-bit characters are supported. */
+	/* Refuses a missing request. */
 	if (value == NULL)
-		return 0;
-	if ((value->c_cflag & CS8) == 0)
 		return 0;
 
 	/*
-	 * A terminal here has no wire, so a speed is a number carried from
-	 * one end of a session to the other and nothing more.  The named
-	 * ones are all accepted; a number that names none of them is not,
-	 * so that a caller is told rather than quietly given something else.
+	 * A terminal without a serial line has no wire, so a speed and a
+	 * character size are carried from one end of a session to the other
+	 * and nothing more.  The named speeds are all accepted; a number that
+	 * names none of them is not, so that a caller is told rather than
+	 * quietly given something else.  A terminal on a serial line is asked
+	 * for what the line can take, and told what it took.
 	 */
 	if (!tty_speed_named(value->c_ispeed) ||
 	    !tty_speed_named(value->c_ospeed))
@@ -3510,6 +3655,8 @@ tty_ioctl_instance(
 	int action;
 	uint8_t character;
 	int duration;
+	int line_present;
+	struct tty_line_request line_request;
 
 	/* Names the calling process, if the request came from one. */
 	if (curthread != NULL)
@@ -3526,6 +3673,9 @@ tty_ioctl_instance(
 		irq = spin_lock_irqsave(&tty->lock);
 		termios_value = tty->termios;
 		spin_unlock_irqrestore(&tty->lock, irq);
+
+		/* A console terminal on a serial line reports the line's own settings. */
+		tty_line_get_termios(tty, &termios_value);
 		error = copyout(&termios_value, argument, sizeof(termios_value));
 		return error;
 	case TCSETS:
@@ -3545,7 +3695,13 @@ tty_ioctl_instance(
 			error = tty_backend_drain(tty, file);
 			if (error != 0)
 				return error;
+
+			/* The line's transmitter empties too; a timeout does not stop the change. */
+			tty_line_drain(tty);
 		}
+
+		/* Works out what the settings ask of the serial line, and whether the caller may. */
+		line_present = tty_line_prepare(tty, &termios_value, &line_request);
 
 		irq = spin_lock_irqsave(&tty->lock);
 		if (request == TCSETSF)
@@ -3567,6 +3723,10 @@ tty_ioctl_instance(
 		spin_unlock_irqrestore(&tty->lock, irq);
 		if (flow_resumed)
 			tty_backend_set_flow(tty, 0);
+
+		/* Gives the serial line the shape, speed and modem state that were asked for. */
+		if (line_present)
+			tty_line_apply(&line_request);
 		poll_notify();
 
 		/* A flush or turning IXOFF off lets a sender that IXOFF stopped go on. */
@@ -3719,9 +3879,14 @@ tty_ioctl_instance(
 		if (error != 0)
 			return error;
 		error = tty_backend_drain(tty, file);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Waits for the serial line's transmitter too. */
+		tty_line_drain(tty);
+		return 0;
 	case TCSBRK:
-		/* Drains the output; virtual terminals have no break line to assert. */
+		/* Drains the output, then sends a break when the terminal has a line that may be broken. */
 		error = tty_background(tty, process, TTY_BACKGROUND_CONTROL);
 		if (error != 0)
 			return error;
@@ -3733,6 +3898,10 @@ tty_ioctl_instance(
 		error = tty_backend_drain(tty, file);
 		if (error != 0)
 			return error;
+
+		/* Waits for the line's transmitter, then breaks the line when the caller may. */
+		tty_line_drain(tty);
+		tty_line_break(tty, duration);
 		return 0;
 	default:
 		return EOPNOTSUPP;
@@ -3951,10 +4120,12 @@ tty_backend_send_control(
 	ssize_t result;
 	int nonblocking;
 
-	/* A virtual console has no peer serial line to receive flow characters. */
+	/* A virtual console sends the character on its serial line, if it has one. */
 	pair = tty_backend_pair(tty);
-	if (pair == NULL)
+	if (pair == NULL) {
+		tty_line_send_control(tty, byte);
 		return 0;
+	}
 
 	/* Queues the single byte. */
 	nonblocking = 0;
@@ -3973,7 +4144,8 @@ tty_backend_send_control(
  *
  * The input path may not sleep for room, so a pseudo terminal's master that
  * has none leaves the byte unsent, and the caller tries again with the next
- * byte or read.  A console has no line to send on yet.
+ * byte or read.  A console sends on its serial line, which never waits, or
+ * has nothing to send on when it has no line.
  */
 static int
 tty_send_control_now(
@@ -3983,10 +4155,12 @@ tty_send_control_now(
 	struct pty_pair *pair;
 	ssize_t written;
 
-	/* A virtual console has no peer line to receive a flow character. */
+	/* A virtual console sends the character on its serial line, if it has one. */
 	pair = tty_backend_pair(tty);
-	if (pair == NULL)
+	if (pair == NULL) {
+		tty_line_send_control(tty, byte);
 		return 0;
+	}
 
 	/* Queues the single byte for the master, refusing to wait for room. */
 	written = pty_output_bytes(pair, &byte, 1, 1);
@@ -4078,6 +4252,555 @@ tty_input_unthrottle(
 	tty->input_stopped_sent = 1;
 
 	spin_unlock_irqrestore(&tty->lock, irq);
+}
+
+/*
+ * Gives the console's terminals the serial line they are shown on.
+ *
+ * The line's present settings are read once so that the terminals report
+ * them, and a terminal whose erase character is still the default takes
+ * DEL, which is what a serial terminal's Backspace key sends.
+ */
+void
+tty_console_set_line(
+	const struct tty_line_ops *ops,
+	void *line)
+{
+	struct tty_line_settings actual;
+	const struct tty_line_ops *registered;
+	unsigned long irq;
+	unsigned i;
+
+	/* Only one line is ever shown; a second registration is ignored. */
+	registered = tty_line_ops_get();
+	if (registered != NULL)
+		return;
+
+	/* Takes the driver operations one at a time. */
+	mutex_lock(&console_line.mutex);
+
+	/* A registration that raced with this one has won. */
+	registered = tty_line_ops_get();
+	if (registered != NULL) {
+		mutex_unlock(&console_line.mutex);
+		return;
+	}
+
+	/* Reads the settings the hardware has now. */
+	ops->get(line, &actual);
+
+	/* Remembers the driver's pointer and the settings before the operations are published. */
+	irq = spin_lock_irqsave(&console_line.lock);
+
+	console_line.line = line;
+	console_line.actual = actual;
+
+	spin_unlock_irqrestore(&console_line.lock, irq);
+
+	/* Makes the terminals' erase character DEL where it is still the default BS. */
+	for (i = 0; i < TTY_VT_COUNT; i++) {
+		irq = spin_lock_irqsave(&console_ttys[i].lock);
+
+		if (console_ttys[i].termios.c_cc[VERASE] == 8)
+			console_ttys[i].termios.c_cc[VERASE] = 127;
+
+		spin_unlock_irqrestore(&console_ttys[i].lock, irq);
+	}
+
+	/* Publishes the operations last, so a reader that sees them sees the pointer above. */
+	__atomic_store_n(&console_line.ops, ops, __ATOMIC_RELEASE);
+
+	mutex_unlock(&console_line.mutex);
+}
+
+/*
+ * Counts an open of the console or one of its terminals.
+ *
+ * The first open raises the modem lines again when the last close dropped
+ * them for HUPCL (POSIX.1-2024 XBD 11.1.10).
+ */
+void
+tty_console_line_open(void)
+{
+	const struct tty_line_ops *ops;
+	unsigned long irq;
+	unsigned raise;
+
+	/* Counts the open; the first one after a hangup close owes the lines a raise. */
+	irq = spin_lock_irqsave(&console_line.lock);
+
+	raise = 0;
+	console_line.opens++;
+	if (console_line.opens == 1U && console_line.dropped_by_close != 0U) {
+		console_line.dropped_by_close = 0;
+		raise = 1;
+	}
+
+	spin_unlock_irqrestore(&console_line.lock, irq);
+
+	/* Nothing to raise unless the last close dropped the lines. */
+	if (raise == 0)
+		return;
+
+	/* Without a driver there are no lines to raise. */
+	ops = tty_line_ops_get();
+	if (ops == NULL)
+		return;
+
+	/* Raises DTR and RTS through the driver, one operation at a time. */
+	mutex_lock(&console_line.mutex);
+
+	ops->modem(console_line.line, 1);
+
+	mutex_unlock(&console_line.mutex);
+}
+
+/*
+ * Counts a close of the console or one of its terminals.
+ *
+ * The last close drops the modem lines when HUPCL is set (POSIX.1-2024
+ * XBD 11.1.11), unless a speed of B0 already holds them down.
+ */
+void
+tty_console_line_close(void)
+{
+	const struct tty_line_ops *ops;
+	unsigned long irq;
+	unsigned drop;
+
+	/* Counts the close; the last one decides whether to hang the line up. */
+	ops = tty_line_ops_get();
+	irq = spin_lock_irqsave(&console_line.lock);
+
+	drop = 0;
+	if (console_line.opens != 0U) {
+		console_line.opens--;
+	}
+
+	/*
+	 * The last close hangs up when a driver is there, HUPCL is set and
+	 * the lines are not already down; dropped_by_close tells the next
+	 * open that it owes them a raise.
+	 */
+	if (console_line.opens == 0U &&
+	    ops != NULL &&
+	    (console_line.soft_cflag & HUPCL) != 0U &&
+	    console_line.hungup == 0U) {
+		console_line.dropped_by_close = 1;
+		drop = 1;
+	}
+
+	spin_unlock_irqrestore(&console_line.lock, irq);
+
+	/* Nothing to drop unless HUPCL asked for it. */
+	if (drop == 0)
+		return;
+
+	/* Drops DTR and RTS through the driver, one operation at a time. */
+	mutex_lock(&console_line.mutex);
+
+	ops->modem(console_line.line, 0);
+
+	mutex_unlock(&console_line.mutex);
+}
+
+/* Tells whether a terminal is one of the console's virtual terminals. */
+static int
+tty_is_console(
+	const struct tty *tty)
+{
+	/* A terminal below the console's array, such as a pseudo terminal, is not one. */
+	if (tty < console_ttys)
+		return 0;
+
+	/* A terminal above the console's array is not one either. */
+	if (tty >= console_ttys + TTY_VT_COUNT)
+		return 0;
+
+	/* Succeeded: the terminal is a virtual terminal. */
+	return 1;
+}
+
+/* Reports the serial line's driver operations, or NULL while no line is registered. */
+static const struct tty_line_ops *
+tty_line_ops_get(void)
+{
+	const struct tty_line_ops *ops;
+
+	/* Reads with acquire order, so the driver's pointer written before the publish is seen. */
+	ops = __atomic_load_n(&console_line.ops, __ATOMIC_ACQUIRE);
+
+	/* Reports the operations, if any. */
+	return ops;
+}
+
+/*
+ * Tells whether the caller may change the serial line's own settings.
+ *
+ * The superuser may, and so may a process whose controlling terminal is
+ * one of the console's terminals.  POSIX gives no rule for who may set a
+ * terminal, so a caller without the right still has its other terminal
+ * settings applied; only the line is left alone.
+ */
+static int
+tty_line_permitted(void)
+{
+	struct tty *controlling;
+	int superuser;
+	int console;
+
+	/* A call from no thread cannot be a user's request. */
+	if (curthread == NULL)
+		return 0;
+
+	/* The superuser may change the line. */
+	superuser = cred_is_superuser(curthread->cred);
+	if (superuser != 0)
+		return 1;
+
+	/* A process controlled by a console terminal may change the line it is shown on. */
+	controlling = tty_controlling();
+	if (controlling == NULL)
+		return 0;
+
+	/* A controlling terminal that is not a console's gives no right over the line. */
+	console = tty_is_console(controlling);
+	if (console == 0)
+		return 0;
+
+	/* Succeeded: the caller is on the console. */
+	return 1;
+}
+
+/* Copies the line's state while the line's lock is held. */
+static void
+tty_line_snapshot(
+	struct tty_line_settings *settings,
+	unsigned *soft_cflag,
+	unsigned *hungup)
+{
+	unsigned long irq;
+
+	/* Copies the three fields together, so a reader never sees half a change. */
+	irq = spin_lock_irqsave(&console_line.lock);
+
+	*settings = console_line.actual;
+	*soft_cflag = console_line.soft_cflag;
+	*hungup = console_line.hungup;
+
+	spin_unlock_irqrestore(&console_line.lock, irq);
+}
+
+/* Replaces the line's part of a console terminal's settings with the line's own. */
+static void
+tty_line_get_termios(
+	struct tty *tty,
+	struct termios *value)
+{
+	const struct tty_line_ops *ops;
+	struct tty_line_settings settings;
+	unsigned soft_cflag;
+	unsigned hungup;
+	int console;
+
+	/* A pseudo terminal reports what it was given. */
+	console = tty_is_console(tty);
+	if (console == 0)
+		return;
+
+	/* A console without a line reports what it was given too. */
+	ops = tty_line_ops_get();
+	if (ops == NULL)
+		return;
+
+	/* Writes the line's size, stops, parity, soft modes and speed into the settings. */
+	tty_line_snapshot(&settings, &soft_cflag, &hungup);
+	tty_line_fill_termios(value, &settings, soft_cflag, (int)hungup);
+}
+
+/*
+ * Works out what a new set of terminal settings asks of the serial line.
+ *
+ * Reports zero when the terminal has no line.  A caller who may not change
+ * the line asks for no change of it.
+ */
+static int
+tty_line_prepare(
+	struct tty *tty,
+	const struct termios *value,
+	struct tty_line_request *request)
+{
+	const struct tty_line_ops *ops;
+	struct tty_line_settings settings;
+	unsigned soft_cflag;
+	unsigned hungup;
+	unsigned changes;
+	int permitted;
+	int console;
+
+	/* A pseudo terminal has no line to ask anything of. */
+	console = tty_is_console(tty);
+	if (console == 0)
+		return 0;
+
+	/* A console without a line has none either. */
+	ops = tty_line_ops_get();
+	if (ops == NULL)
+		return 0;
+
+	/* Asks what the settings want of the line as it is now. */
+	tty_line_snapshot(&settings, &soft_cflag, &hungup);
+	tty_line_request_make(value, &settings, request);
+
+	/* Tells whether the request would change the line at all. */
+	changes = 0;
+	if (request->items != 0U) {
+		changes = 1;
+	}
+
+	/* A different set of soft modes is a change. */
+	if (request->soft_cflag != (soft_cflag & TTY_LINE_SOFT_CFLAG)) {
+		changes = 1;
+	}
+
+	/* Hanging up or raising the lines is a change. */
+	if (request->hangup != (int)hungup) {
+		changes = 1;
+	}
+
+	/* A request that changes nothing needs no right to make it. */
+	if (changes == 0U)
+		return 1;
+
+	/* A caller who may not change the line leaves it as it is. */
+	permitted = tty_line_permitted();
+	if (permitted == 0) {
+		request->items = 0;
+		request->soft_cflag = soft_cflag & TTY_LINE_SOFT_CFLAG;
+		request->hangup = (int)hungup;
+	}
+
+	/* Succeeded: the request is ready to apply. */
+	return 1;
+}
+
+/*
+ * Applies a prepared request to the serial line.
+ *
+ * The driver reports what it could take; the line's remembered settings
+ * become what the hardware now has.
+ */
+static void
+tty_line_apply(
+	const struct tty_line_request *request)
+{
+	const struct tty_line_ops *ops;
+	struct tty_line_settings actual;
+	unsigned long irq;
+	unsigned soft_cflag;
+	unsigned hungup;
+
+	/* Nothing to apply without a line. */
+	ops = tty_line_ops_get();
+	if (ops == NULL)
+		return;
+
+	/* One driver operation at a time. */
+	mutex_lock(&console_line.mutex);
+
+	tty_line_snapshot(&actual, &soft_cflag, &hungup);
+
+	/* Changes the items the request names; the driver says what it took. */
+	if (request->items != 0U)
+		(void)ops->set(console_line.line, &request->wanted, request->items, &actual);
+
+	/* Drops or raises the modem lines when the request's hangup differs. */
+	if (request->hangup != 0 && hungup == 0U) {
+		ops->modem(console_line.line, 0);
+		hungup = 1;
+	} else if (request->hangup == 0 && hungup != 0U) {
+		ops->modem(console_line.line, 1);
+		hungup = 0;
+	}
+
+	/* Remembers what the hardware has and the soft modes that were asked for. */
+	irq = spin_lock_irqsave(&console_line.lock);
+
+	console_line.actual = actual;
+	console_line.hungup = hungup;
+	console_line.soft_cflag = request->soft_cflag;
+
+	spin_unlock_irqrestore(&console_line.lock, irq);
+
+	mutex_unlock(&console_line.mutex);
+}
+
+/* Waits for the serial line's transmitter to empty; a timeout is not an error here. */
+static void
+tty_line_drain(
+	struct tty *tty)
+{
+	const struct tty_line_ops *ops;
+	int console;
+
+	/* A pseudo terminal has no transmitter to wait for. */
+	console = tty_is_console(tty);
+	if (console == 0)
+		return;
+
+	/* A console without a line has none either. */
+	ops = tty_line_ops_get();
+	if (ops == NULL)
+		return;
+
+	/* Waits a bounded time; the driver says ETIMEDOUT when the time ran out, and the caller goes on. */
+	mutex_lock(&console_line.mutex);
+
+	(void)ops->drain(console_line.line);
+
+	mutex_unlock(&console_line.mutex);
+}
+
+/*
+ * Sends a break on the serial line for a caller who may.
+ *
+ * A duration of 0 is 250 ms (XSH tcsendbreak: at least 0.25 and not more
+ * than 0.5 seconds); a larger one is 250 ms for each unit up to 2500 ms.
+ */
+static void
+tty_line_break(
+	struct tty *tty,
+	int duration)
+{
+	const struct tty_line_ops *ops;
+	unsigned milliseconds;
+	int permitted;
+	int console;
+
+	/* A pseudo terminal has no break to send. */
+	console = tty_is_console(tty);
+	if (console == 0)
+		return;
+
+	/* A console without a line has none either. */
+	ops = tty_line_ops_get();
+	if (ops == NULL)
+		return;
+
+	/* A caller who may not change the line only drains it. */
+	permitted = tty_line_permitted();
+	if (permitted == 0)
+		return;
+
+	/* Works out the length without overflowing: 10 units already reach the limit. */
+	if (duration == 0)
+		milliseconds = 250U;
+	else if (duration > 10)
+		milliseconds = 2500U;
+	else
+		milliseconds = 250U * (unsigned)duration;
+
+	/* Sends the break, which sleeps while it lasts. */
+	mutex_lock(&console_line.mutex);
+
+	ops->send_break(console_line.line, milliseconds);
+
+	mutex_unlock(&console_line.mutex);
+}
+
+/* Sends one flow-control byte on the serial line, from any context; no line sends nothing. */
+static void
+tty_line_send_control(
+	struct tty *tty,
+	uint8_t byte)
+{
+	const struct tty_line_ops *ops;
+	int console;
+
+	/* A pseudo terminal has no serial line of this kind. */
+	console = tty_is_console(tty);
+	if (console == 0)
+		return;
+
+	/* Without a line there is no cable to send on. */
+	ops = tty_line_ops_get();
+	if (ops == NULL)
+		return;
+
+	/* The driver sends without sleeping, so an interrupt may reach here. */
+	ops->send_control(console_line.line, byte);
+}
+
+/*
+ * Queues the bytes a received error became, as they are.
+ *
+ * None of them is read as a special character: a mark's 0xff and 0x00 are
+ * not text typed, and a null byte must not end a line.  A canonical line
+ * takes them as text and keeps the room for its end; the 0xff is not
+ * doubled, as the mark is already told apart by its place.  The echo shows
+ * only the last byte, which is the byte the error stands for.
+ */
+static void
+tty_input_literal_locked(
+	struct tty *tty,
+	const uint8_t *bytes,
+	unsigned count,
+	struct tty_input_result *result)
+{
+	unsigned lflag;
+	unsigned edit_length;
+	unsigned i;
+	int fits;
+
+	/* Starts with nothing to echo, signal or send. */
+	kern_memset(result, 0, sizeof(*result));
+	lflag = tty->termios.c_lflag;
+
+	/* Canonical text keeps one byte of the queue and of the line for the line's end. */
+	if ((lflag & ICANON) != 0) {
+		edit_length = tty->input_used - tty->line_used;
+		fits = 1;
+		if (tty->input_used + count > TTY_INPUT_MAX - 1U) {
+			fits = 0;
+		}
+
+		/* A line may not grow past {MAX_CANON} less its end. */
+		if (edit_length + count > TTY_CANON_MAX - 1U) {
+			fits = 0;
+		}
+	} else {
+		fits = 1;
+		if (tty->input_used + count > TTY_INPUT_MAX) {
+			fits = 0;
+		}
+	}
+
+	/* A run that does not fit is dropped whole, with the bell. */
+	if (!fits) {
+		tty_echo_queue_full(tty, result);
+	} else {
+		/* Adds every byte to the queue. */
+		for (i = 0;
+		     i < count;
+		     i++)
+			tty_input_append_locked(tty, bytes[i]);
+
+		/* A character is readable as soon as it is queued, in character mode. */
+		if ((lflag & ICANON) == 0)
+			waitq_wake_all(&tty->read_waitq);
+
+		/* Echoes the byte the error stands for. */
+		if ((lflag & ECHO) != 0)
+			tty_echo_character(tty, result, bytes[count - 1U]);
+	}
+
+	/* The queue may have filled far enough to ask the sender to stop. */
+	tty_ixoff_check_locked(tty, result);
+
+	/* Tells the caller to wake pollers and what output flags the echo goes out under. */
+	result->notify = 1;
+	result->output_flags = tty->termios.c_oflag;
+	result->output_stopped = tty->output_stopped;
 }
 
 /* Feeds one byte from the master through the slave's line discipline. */
