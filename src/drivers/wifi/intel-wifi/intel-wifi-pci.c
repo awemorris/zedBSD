@@ -3880,11 +3880,19 @@ iwifi_pci_publish_pnvm(
 	controller = argument;
 	if (controller == NULL ||
 	    dma == NULL ||
-	    dma != controller->active_dma ||
-	    !dma->pnvm_prepared ||
-	    dma->pnvm_table.address == NULL ||
-	    dma->pnvm_table.device_address == 0U ||
-	    dma->pnvm_count == 0U) {
+	    dma != controller->active_dma) {
+		return -1;
+	}
+
+	/*
+	 * A PNVM table is required unless the boot was prepared without PNVM
+	 * sections, which still rings the doorbell.
+	 */
+	if (!dma->pnvm_empty &&
+	    (!dma->pnvm_prepared ||
+	     dma->pnvm_table.address == NULL ||
+	     dma->pnvm_table.device_address == 0U ||
+	     dma->pnvm_count == 0U)) {
 		return -1;
 	}
 
@@ -12029,6 +12037,20 @@ iwifi_pci_firmware_start_unified(
 			controller->hardware_epoch);
 		if (step_result != INTEL_WIFI_BOOT_OK)
 			error = EIO;
+	}
+
+	/*
+	 * Gives a row that chose its board variant the variant, and the
+	 * scratch MAC id made of the silicon revision and the MAC step.
+	 */
+	if (error == 0 && controller->variant != NULL) {
+		controller->boot.variant = controller->variant;
+		controller->boot.scratch_revision =
+			drv_intel_wifi_device_effective_revision(
+				controller->identity.hardware_revision,
+				drv_intel_wifi_device_mac_step(
+					controller->identity.hardware_revision,
+					controller->identity.cnv_id));
 	}
 
 	/* Runs the first boot, which reads the NVM and stops. */

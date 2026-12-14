@@ -60,7 +60,8 @@ static int iwifi_backend_buffer_valid(const struct drv_dma_buffer *buffer, size_
 static void iwifi_backend_fail(struct intel_wifi_transport_backend *backend);
 static int iwifi_backend_bar_byte_valid(const struct intel_wifi_pci_mmio_backend *pci_mmio, uint32_t offset);
 static struct drv_dma_buffer *iwifi_backend_region(struct intel_wifi_transport_backend *backend, enum intel_wifi_transport_dma_region region);
-static size_t iwifi_backend_region_size(enum intel_wifi_transport_dma_region region);
+static size_t iwifi_backend_region_size(const struct intel_wifi_transport_backend *backend, enum intel_wifi_transport_dma_region region);
+static size_t iwifi_backend_completion_size(const struct intel_wifi_transport_backend *backend);
 static int iwifi_backend_direction_valid(enum intel_wifi_transport_dma_region region, enum intel_wifi_transport_dma_direction direction);
 static int iwifi_backend_range_valid(size_t offset, size_t length, size_t capacity);
 
@@ -281,9 +282,9 @@ iwifi_backend_ready(
 		return 0;
 
 	/* Rejects a receive completion ring of another size or alignment. */
-	valid = iwifi_backend_buffer_valid(&dma->rx_completion,
-					   INTEL_WIFI_RX_COMPLETION_RING_SIZE,
-					   256U);
+	valid = iwifi_backend_buffer_valid(
+		&dma->rx_completion, iwifi_backend_completion_size(backend),
+		256U);
 	if (!valid)
 		return 0;
 
@@ -641,7 +642,7 @@ iwifi_backend_dma_sync(
 
 	/* Refuses a region that is not allocated as the ring needs. */
 	buffer = iwifi_backend_region(backend, region);
-	exact_size = iwifi_backend_region_size(region);
+	exact_size = iwifi_backend_region_size(backend, region);
 	valid = iwifi_backend_buffer_valid(buffer, exact_size, 1U);
 	if (!valid)
 		return -1;
@@ -705,9 +706,25 @@ iwifi_backend_region(
 	}
 }
 
+/*
+ * Reports the exact size of the receive completion ring of the device's
+ * register set: 2048 bytes of 4-byte descriptors on the BZ set, 16384 bytes
+ * of 32-byte ones on the AX210 set.
+ */
+static size_t
+iwifi_backend_completion_size(
+	const struct intel_wifi_transport_backend *backend)
+{
+	/* The BZ set writes the shorter descriptors. */
+	if (backend->mmio->profile.register_set == INTEL_WIFI_REGISTERS_BZ)
+		return INTEL_WIFI_RX_COMPLETION_RING_SIZE_BZ;
+	return INTEL_WIFI_RX_COMPLETION_RING_SIZE;
+}
+
 /* Reports the exact size of a region's buffer. */
 static size_t
 iwifi_backend_region_size(
+	const struct intel_wifi_transport_backend *backend,
 	enum intel_wifi_transport_dma_region region)
 {
 	/* Maps each region to its size; an unknown region has size zero. */
@@ -723,7 +740,7 @@ iwifi_backend_region_size(
 	case INTEL_WIFI_TRANSPORT_DMA_RX_TRANSFER:
 		return INTEL_WIFI_RX_TRANSFER_RING_SIZE;
 	case INTEL_WIFI_TRANSPORT_DMA_RX_COMPLETION:
-		return INTEL_WIFI_RX_COMPLETION_RING_SIZE;
+		return iwifi_backend_completion_size(backend);
 	case INTEL_WIFI_TRANSPORT_DMA_RX_STATUS:
 		return INTEL_WIFI_RX_STATUS_SIZE;
 	default:
