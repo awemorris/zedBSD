@@ -28,6 +28,7 @@
 
 static int parse_number(const unsigned char *field, size_t width, unsigned base, uint64_t *value);
 static char *copy_name(const unsigned char *name, size_t length);
+static int special_field(const char *field, const char *name);
 static char *gnu_name(const unsigned char *table, size_t table_size, uint64_t offset);
 static int append_member(struct archive_file *archive, struct archive_member *member);
 static int write_all(int fd, const void *buffer, size_t size);
@@ -144,9 +145,7 @@ archive_read_memory(
 				errno = EFTYPE;
 			goto fail;
 		}
-		member.special = field[0] == '/' ||
-				 !strcmp(member.name, "__.SYMDEF") ||
-				 !strcmp(member.name, "__.SYMDEF SORTED");
+		member.special = special_field(field, member.name);
 
 		/* Handles a failed parse number operation. */
 		if (parse_number(header + 16, 12, 10, &member.mtime) ||
@@ -466,6 +465,36 @@ copy_name(
 
 	/* Returns the computed result. */
 	return result;
+}
+
+/*
+ * Tells whether a member is an index or a name table.
+ *
+ * Only the GNU symbol table "/", the GNU long name table "//", the 64-bit
+ * symbol table "/SYM64/" and the BSD index "__.SYMDEF..." are special.  A
+ * header name such as "/123", which refers to the long name table, is an
+ * ordinary member.
+ */
+static int
+special_field(
+	const char *field,
+	const char *name)
+{
+	/* The GNU symbol table and the long name table. */
+	if (!strcmp(field, "/               ") ||
+	    !strcmp(field, "//              "))
+		return 1;
+
+	/* The 64-bit GNU symbol table. */
+	if (!memcmp(field, "/SYM64/", 7))
+		return 1;
+
+	/* The BSD index, with or without the sorted marker. */
+	if (!strncmp(name, "__.SYMDEF", 9))
+		return 1;
+
+	/* Everything else is an ordinary member. */
+	return 0;
 }
 
 /* Supports the gnu name operation. */

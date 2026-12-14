@@ -46,7 +46,6 @@ static int strip_elf_file(const char *path, const struct stat *status, const uns
 static int strip_archive_file(const char *path, const struct stat *status, const unsigned char *data, size_t size);
 static int strip_archive_members(const char *path, struct archive_file *archive, int *stripped);
 static int is_index_member(const struct archive_member *member);
-static void claim_named_members(struct archive_file *archive);
 static void remove_member(struct archive_file *archive, size_t index);
 static int replace_file(const char *path, const struct stat *status, const unsigned char *data, size_t size);
 static int write_all(int fd, const unsigned char *data, size_t size);
@@ -316,9 +315,6 @@ strip_archive_file(
 		return 1;
 	}
 
-	/* Takes back the members the reader mistook for special ones. */
-	claim_named_members(&archive);
-
 	/* Remembers whether the archive had a symbol index, which has to be rebuilt. */
 	had_index = 0;
 	for (index = 0; index < archive.count; index++) {
@@ -471,45 +467,6 @@ is_index_member(
 
 	/* The long name table is not an index. */
 	return 0;
-}
-
-/*
- * Marks as ordinary the members whose names the reader took from a long
- * name table.
- *
- * The reader flags every member whose header name starts with a slash as
- * special, and that includes a member whose name is stored in the long name
- * table.  Such a member is an object like any other; only the symbol index
- * and the long name table themselves, which keep their slash, are special.
- */
-static void
-claim_named_members(
-	struct archive_file *archive)
-{
-	struct archive_member *member;
-	size_t index;
-	int different;
-
-	/* Looks at every member the reader flagged as special. */
-	for (index = 0; index < archive->count; index++) {
-		member = &archive->members[index];
-
-		/* An ordinary member needs no change. */
-		if (!member->special)
-			continue;
-
-		/* The index and the long name table keep a name that starts with a slash. */
-		if (member->name[0] == '/')
-			continue;
-
-		/* The index of the BSD form is special too. */
-		different = strncmp(member->name, "__.SYMDEF", 9);
-		if (different == 0)
-			continue;
-
-		/* Anything else is a member whose name came from the long name table. */
-		member->special = 0;
-	}
 }
 
 /* Removes one member and frees its storage. */
