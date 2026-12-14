@@ -6,7 +6,7 @@
  */
 
 /*
- * The m68k test runtime's start and system calls (tests/urun/sys-m68k.s) assembled and read back with the
+ * The m68k test runtime's start, system calls and thread pointer entry (tests/urun/sys-m68k.s) assembled and read back with the
  * independent decoder.
  *
  * The file is assembled as it stands (it is written for our assembler without the preprocessor), written as an ELF
@@ -121,15 +121,30 @@ static const struct sys_row rows_exit[] = {
 	{ "illegal", -1, NULL, 0 }
 };
 
+/*
+ * __m68k_read_tp: the start of the program's headers is pushed as the argument of __urun_tls_pointer (a long immediate
+ * that the linker fills), the C function is called, the argument is popped (addq takes the 4 as an immediate of 1 to 8),
+ * and the result, which a C function returns in d0, is copied to a0 so that both registers hold the thread pointer.
+ * Sizes: 6 6 2 2 2 is 18.
+ */
+static const struct sys_row rows_read_tp[] = {
+	{ "move.l\t#0, -(%sp)", -1, "__ehdr_start", 0 },
+	{ "jsr\t0", -1, "__urun_tls_pointer", 0 },
+	{ "addq.l\t#4, %sp", -1, NULL, 0 },
+	{ "movea.l\t%d0, %a0", -1, NULL, 0 },
+	{ "rts", -1, NULL, 0 }
+};
+
 /* The functions of the file, in the order the source defines them; none is padded: each starts at an even offset. */
 static const struct sys_function functions_sys[] = {
 	{ "_start", 38, rows_start, ZC_COUNTOF(rows_start) },
 	{ "__urun_write", 26, rows_write, ZC_COUNTOF(rows_write) },
-	{ "__urun_exit", 14, rows_exit, ZC_COUNTOF(rows_exit) }
+	{ "__urun_exit", 14, rows_exit, ZC_COUNTOF(rows_exit) },
+	{ "__m68k_read_tp", 18, rows_read_tp, ZC_COUNTOF(rows_read_tp) }
 };
 
 /* The symbols the file uses and does not define. */
-static const char *const undefined_sys[] = { "main" };
+static const char *const undefined_sys[] = { "main", "__ehdr_start", "__urun_tls_pointer" };
 
 static int assemble_sys(struct zc_obj *obj);
 static void check_symbols(const struct zc_obj *obj, const size_t *function_start);
@@ -260,8 +275,9 @@ check_symbols(
 }
 
 /*
- * Checks the relocations: one R_68K_32 with addend 0 per jsr, at the field two bytes into the instruction, naming the
- * symbol the source calls; nothing else is relocated.  row_start holds the offset of each row of the section.
+ * Checks the relocations: one R_68K_32 with addend 0 per jsr and per long immediate that names a symbol, at the field
+ * two bytes into the instruction, naming the symbol the source calls or pushes; nothing else is relocated.  row_start
+ * holds the offset of each row of the section.
  */
 static void
 check_relocations(
@@ -290,7 +306,7 @@ check_relocations(
 				wanted++;
 		}
 	}
-	CHECK_U64(wanted, 2);
+	CHECK_U64(wanted, 4);
 
 	/* The relocations are the section's and are exactly as many as the rows say. */
 	code_index = zc_obj_find_section(obj, ".text");

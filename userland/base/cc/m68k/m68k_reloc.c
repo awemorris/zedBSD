@@ -60,7 +60,8 @@ static const char m68k_reloc_message_range[] = "relocation value does not fit th
 
 /*
  * The diagnostic for a type this arithmetic does not compute: the global
- * offset table, PLT, dynamic-only and thread-local types, and any number that
+ * offset table, PLT, dynamic-only and thread-local types (the local-exec
+ * 32-bit offset is made by m68k_apply_local_exec instead), and any number that
  * is no type.
  */
 static const char m68k_reloc_message_unhandled[] = "relocation type is not handled";
@@ -68,6 +69,8 @@ static const char m68k_reloc_message_unhandled[] = "relocation type is not handl
 /* The two passes of the linker's relocation part and the writing of a PLT entry. */
 static int m68k_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int m68k_check_thread_local(struct lk_ctx *ctx, const struct lk_reloc_site *site);
+static int m68k_check_local_exec(struct lk_ctx *ctx, const struct lk_reloc_site *site);
+static int m68k_apply_local_exec(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int m68k_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static void m68k_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
 
@@ -75,12 +78,13 @@ static void m68k_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address
  * The relocation part of m68k for the linker.
  *
  * Only the relocations that need no table (the 32-, 16- and 8-bit absolute
- * and PC-relative types) are made, in a static executable; the dynamic
- * outputs are refused with a diagnostic.  There is no dynamic linker, no
- * procedure linkage table and no thread-local storage on this target, so the
- * entry size and the dynamic relocation numbers are 0; a symbol of thread-local
- * storage is refused, and the relocation that does nothing is skipped by both
- * passes.
+ * and PC-relative types) and the local-exec offset of a thread-local symbol
+ * are made, in a static executable; the dynamic outputs are refused with a
+ * diagnostic.  There is no dynamic linker and no procedure linkage table on
+ * this target, so the entry size and the dynamic relocation numbers are 0; a
+ * thread-local symbol is reached only through the local-exec offset and is
+ * refused for any other type, and the relocation that does nothing is skipped
+ * by both passes.
  *
  * The padding byte of executable sections is 0: the nop word 0x4e71 is two
  * bytes, which a one-byte fill cannot make.
@@ -253,9 +257,10 @@ m68k_reloc_narrow(
 /*
  * Checks that a relocation does not name a thread-local symbol.
  *
- * The thread-local relocation types are not handled on this target, so the
- * address of a thread-local symbol has no meaning for any type that is: the
- * value would be an offset in the template, not an address.
+ * The address of a thread-local symbol has no meaning for any type that is
+ * handled here: the value would be an offset in the template, not an
+ * address.  The local-exec offset, which is what such a symbol is for, is
+ * checked by m68k_check_local_exec instead.
  *
  * Returns 0, or -1 after a diagnostic.
  */
@@ -288,6 +293,72 @@ m68k_check_thread_local(
 }
 
 /*
+ * Checks that a local-exec relocation names a thread-local symbol of the output.
+ *
+ * Values referenced: R_68K_TLS_LE32 (37) is a 32-bit field (m68k.md 11.3); a symbol is thread-local by its type or by
+ * the section it names, as m68k_check_thread_local decides.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+m68k_check_local_exec(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site)
+{
+	const struct lk_symbol *symbol;
+	int symbol_is_tls;
+
+	/* The offset is of a symbol, and of one this link defines. */
+	symbol = site->symbol;
+	if (symbol == NULL || symbol->state != LK_SYM_DEFINED)
+		return lk_reloc_error(ctx, site, "relocation type %u against a symbol that is not defined", (unsigned)site->reloc->type);
+
+	/* The symbol is thread-local by its type, or by the section it names. */
+	symbol_is_tls = 0;
+	if (symbol->type == ZC_STT_TLS)
+		symbol_is_tls = 1;
+	if (symbol->section != NULL && (symbol->section->section->flags & ZC_SHF_TLS) != 0)
+		symbol_is_tls = 1;
+	if (symbol_is_tls == 0)
+		return lk_reloc_error(ctx, site, "relocation type %u against the symbol `%s' that is not thread-local", (unsigned)site->reloc->type, symbol->name);
+
+	/* Succeeded: nothing to record. */
+	return 0;
+}
+
+/*
+ * Writes a local-exec relocation: the symbol's offset from the thread pointer plus the addend.
+ *
+ * The offset is the distance the loader and the C library fix (lk_tls_tp_offset: variant I with the bias of 0x7000 for
+ * this target), so it is negative for a symbol in the first 0x7000 bytes of the block.  The field is 32 bits, taken
+ * modulo 2^32.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+m68k_apply_local_exec(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	int64_t offset;
+	uint64_t value;
+
+	/* The symbol's offset from the thread pointer, plus the addend. */
+	offset = lk_tls_tp_offset(ctx, site->value);
+	value = ((uint64_t)offset + (uint64_t)site->reloc->addend) & M68K_RELOC_MASK32;
+
+	/* The field must lie inside the section it belongs to. */
+	if (site->reloc->offset + 4U > lk_section_size(site->section))
+		return lk_reloc_error(ctx, site, "the 4-byte field extends past the end of the section");
+
+	/* Stores the four bytes, most significant first. */
+	zc_put_endian(site->bytes, value, 4, 1);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
  * Checks that a relocation can be made without the tables of the linker, in a static executable.
  *
  * Returns 0, or -1 after a diagnostic.
@@ -311,6 +382,12 @@ m68k_lk_scan(
 	if (site->reloc->type == ZC_R_68K_NONE) {
 		lk_reloc_consume(ctx, site->section, site->reloc_index);
 		return 0;
+	}
+
+	/* The offset of a thread-local symbol from the thread pointer is the one relocation that wants a thread-local symbol. */
+	if (site->reloc->type == ZC_R_68K_TLS_LE32) {
+		status = m68k_check_local_exec(ctx, site);
+		return status;
 	}
 
 	/* A thread-local symbol has no address to relocate against. */
@@ -344,6 +421,12 @@ m68k_lk_apply(
 	unsigned field_size;
 	const char *message;
 	int status;
+
+	/* The local-exec offset needs the layout of the thread-local storage, which the arithmetic alone does not have. */
+	if (site->reloc->type == ZC_R_68K_TLS_LE32) {
+		status = m68k_apply_local_exec(ctx, site);
+		return status;
+	}
 
 	/* The inputs of the calculation: the symbol, the place and the addend. */
 	memset(&input, 0, sizeof(input));
