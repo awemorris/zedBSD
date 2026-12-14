@@ -213,7 +213,13 @@ udp_endpoint(
 	return (struct udp_endpoint *)socket;
 }
 
-/* Tests whether another socket conflicts with a candidate's local address. */
+/*
+ * Tests whether another socket conflicts with a candidate's local address.
+ *
+ * A bind under SO_REUSEADDR leaves the connected sockets on the port alone,
+ * as FreeBSD's in_pcbbind_setup does: its in_pcblookup_local then matches
+ * only the sockets that are not connected.
+ */
 static int
 udp_port_in_use_locked(
 	const struct udp_endpoint *candidate,
@@ -225,6 +231,12 @@ udp_port_in_use_locked(
 	/* Compares against every other registered socket. */
 	for (endpoint = udp_sockets; endpoint != NULL; endpoint = endpoint->next) {
 		if (endpoint == candidate)
+			continue;
+
+		/* A bind under SO_REUSEADDR leaves the connected sockets alone. */
+		if (!strict &&
+		    candidate->inet.bind_reuse_address != 0 &&
+		    (endpoint->inet.inet_flags & INET_SOCKET_CONNECTED) != 0)
 			continue;
 
 		/* A strict check ignores the address reuse options. */
