@@ -1096,8 +1096,12 @@ i386_emit_inst(
  * Writes the lines that put the start of the global offset table in ebx: the address after the call is read back from the stack, and
  * the distance from there to the table is added.
  *
- * The expression names the table with an offset of 1, the distance from the instruction that adds (which follows the one-byte pop) to the
- * label after the call; the assembler turns the field into the table's address less the place, with the field's own distance added.
+ * The usual spelling of the addition is $_GLOBAL_OFFSET_TABLE_+[.-label], where [.-label] is the distance from the label (the pop) to
+ * the add instruction: 1, the size of the pop.  The assembler here has no expression with a difference of "." and a label, so the 1 is
+ * written out.  The relocation it makes is R_386_GOTPC, whose value is the table's address plus the addend minus the place of the
+ * field, and the assembler adds to the 1 the distance of the field from the start of the instruction (2: the opcode and the ModRM
+ * byte), so the addend is 3, the number the usual spelling gives.  The field's place is label + 1 + 2, so the field holds
+ * table - label, and ebx, which the pop made the address of the label, becomes the table's start.
  */
 static void
 i386_emit_got_base(

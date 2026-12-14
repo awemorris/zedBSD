@@ -1119,6 +1119,21 @@ test_compiled_hello(void)
 	sprintf(arguments, "-c -fPIC --target=i386 --sysroot='%s' '%s' -o '%s'", sysroot, program, object);
 	CHECK_I64(run_tool("c89", arguments), 0);
 
+	/* The object holds the sequence with the relocation's addend 3 in the field (1 from the assembler's expression, the distance of the add after the pop, and 2 from the field's place in the instruction), the form the usual spelling makes. */
+	out = zc_xmalloc(sizeof(*out));
+	out->length = read_file(object, out->bytes);
+	CHECK(out->length > 0x100U);
+	sequences = 0;
+	for (index = 0;
+	     index + 7U <= out->length;
+	     index++) {
+		if (out->bytes[index] == 0x5b && out->bytes[index + 1] == 0x81 && out->bytes[index + 2] == 0xc3 && get32(out->bytes + index + 3) == 3)
+			sequences++;
+	}
+
+	CHECK(sequences >= 1);
+	free(out);
+
 	/* The link as a position-independent executable. */
 	sprintf(arguments, "-m elf_i386 -pie -o '%s' '%s' '%s' '%s' '%s'", output, startup, object, library, runtime);
 	CHECK_I64(run_tool("ld", arguments), 0);
