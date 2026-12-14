@@ -314,6 +314,9 @@ test_attr_syntax(void)
 	check_error("[[noreturn(1)]] void r(void);\n");
 	check_error("void s(int x) { switch (x) { case 1: [[fallthrough(1)]]; case 2: ; } }\n");
 
+	/* An argument clause that the input ends in is one error. */
+	check_text("[[vendor::x(1 int g;\n", 1, 0, "is not closed at the end of the input");
+
 	/* An attribute declaration at file scope is a declaration too. */
 	check_ok("[[vendor::x]];\n");
 	check_ok("[[]];\n");
@@ -727,6 +730,10 @@ test_function_type_attrs(void)
 	check_ok("int c[3] [[vendor::x]];\n");
 	check_error("int *[[deprecated]] r;\n");
 	check_error("int d[3] [[deprecated]];\n");
+
+	/* A misplaced attribute is one error, and the declarator is still declared. */
+	check_error("int d[3] [[deprecated]];\nint f(void) { return d[0]; }\n");
+	check_error("int *[[deprecated]] p;\nint f(void) { return *p; }\n");
 	check_error("int e(void) [[deprecated]];\n");
 }
 
@@ -913,6 +920,10 @@ test_block_item_forms(void)
 
 	/* Attributes with no declarator, no statement and no label after them are errors. */
 	check_error("void f(void) { [[maybe_unused]] int; }\n");
+	check_text("void f(void) { [[maybe_unused]] int; }\n", 1, 0, "attributes at the start of a declaration need a declarator");
+	check_text("[[deprecated]] struct S2 { int a; };\n", 1, 0, "attributes at the start of a declaration need a declarator");
+	check_text("struct S3 { [[deprecated]] struct S4 { int a; }; int b; };\n", 1, 0, "need a declarator");
+	check_ok("struct S5 { int a; };\nvoid f(void) { struct S5; int b; (void)b; }\n");
 	check_some_error("void f(void) { [[vendor::x]] }\n", FE_STD_C23);
 }
 

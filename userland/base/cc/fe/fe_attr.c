@@ -229,7 +229,7 @@ fe_attr_parse_sequence(
 			/* Reads one attribute. */
 			memset(&attr, 0, sizeof(attr));
 			status = parse_one_attribute(ctx, &attr);
-			if (status < 0) {
+			if (status != 0) {
 				failed = 1;
 				break;
 			}
@@ -373,10 +373,10 @@ fe_attr_note_use(
 }
 
 /*
- * Reads one attribute of an attribute list: 1 with attr, 0 for an empty attribute, -1 after a diagnostic.
+ * Reads one attribute of an attribute list into attr: 0, or -1 after a diagnostic.
  *
  * A wrong argument clause is reported and read over completely, and the
- * attribute is returned (1); only a clause or a token that cannot be read
+ * attribute is returned (0); only a clause or a token that cannot be read
  * past gives -1.
  */
 static int
@@ -394,15 +394,7 @@ parse_one_attribute(
 	size_t name_length;
 	int has_colons;
 	int has_clause;
-	int is_comma;
-	int is_close;
 	int status;
-
-	/* An empty attribute stands between commas or before the closing brackets. */
-	is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
-	is_close = token_is_punct(ctx, 0, FE_P_RBRACKET);
-	if (is_comma != 0 || is_close != 0)
-		return 0;
 
 	/* An attribute token is an identifier; a keyword that has the form of one counts as one (C23 6.7.13.2p3). */
 	token = fe_peek(&ctx->lexer, 0);
@@ -461,7 +453,7 @@ parse_one_attribute(
 				return -1;
 		}
 
-		return 1;
+		return 0;
 	}
 
 	/* A name without a prefix is one of the standard ones or is warned about once. */
@@ -474,7 +466,7 @@ parse_one_attribute(
 				return -1;
 		}
 
-		return 1;
+		return 0;
 	}
 
 	/* deprecated and nodiscard take a string literal in parentheses. */
@@ -485,7 +477,7 @@ parse_one_attribute(
 				return -1;
 		}
 
-		return 1;
+		return 0;
 	}
 
 	/* The other standard attributes take no argument clause (6.7.13.4p1, 6.7.13.6p1, 6.7.13.7p2, 6.7.13.8.1p2). */
@@ -497,7 +489,7 @@ parse_one_attribute(
 	}
 
 	/* Succeeded: the attribute is read. */
-	return 1;
+	return 0;
 }
 
 /*

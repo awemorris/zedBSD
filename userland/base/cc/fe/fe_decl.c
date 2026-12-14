@@ -2822,10 +2822,8 @@ parse_pointers(
 					break;
 				}
 
-				status = fe_attr_apply(ctx, &sequence, FE_AP_POINTER, NULL);
-				if (status != 0)
-					failed = 1;
-
+				/* A misplaced attribute is reported, and the declarator is still read. */
+				fe_attr_apply(ctx, &sequence, FE_AP_POINTER, NULL);
 				continue;
 			}
 
@@ -2941,13 +2939,11 @@ parse_suffixes(
 					place = FE_AP_FUNCTION_TYPE;
 			}
 
+			/* A misplaced attribute is reported, and the declarator is still read. */
 			if (place == FE_AP_DECLARATOR)
-				status = fe_attr_apply(ctx, &sequence, place, &declarator->attrs);
+				fe_attr_apply(ctx, &sequence, place, &declarator->attrs);
 			else
-				status = fe_attr_apply(ctx, &sequence, place, NULL);
-
-			if (status != 0)
-				failed = 1;
+				fe_attr_apply(ctx, &sequence, place, NULL);
 
 			continue;
 		}
