@@ -34,8 +34,21 @@
 /* How many steps one designation may have before it is refused. */
 #define DESIGNATOR_LIMIT 32
 
-static int init_object(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int braced, int is_static, int depth, const struct fe_init_designator *steps, unsigned step_count);
-static int init_aggregate_list(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int is_static, int depth, int elided, const struct fe_init_designator *given, unsigned given_count);
+/*
+ * The member of one union of the object that the initializer last wrote:
+ * the union is known by its offset in the object and its type, which no
+ * other union of the same object shares at the same offset.  depth is how
+ * many levels of members down from the object the union is.
+ */
+struct union_choice {
+	uint64_t offset;
+	const struct fe_type *type;
+	unsigned position;
+	int depth;
+};
+
+static int init_object(struct fe_ctx *ctx, struct fe_init *init, struct zc_vec *choices, const struct fe_type *type, uint64_t offset, int braced, int is_static, int depth, const struct fe_init_designator *steps, unsigned step_count);
+static int init_aggregate_list(struct fe_ctx *ctx, struct fe_init *init, struct zc_vec *choices, const struct fe_type *type, uint64_t offset, int is_static, int depth, int elided, const struct fe_init_designator *given, unsigned given_count);
 static int init_scalar(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, const struct fe_member *bitfield, int is_static);
 static int init_char_array(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, struct fe_expr *string);
 static int is_char_array(struct fe_ctx *ctx, const struct fe_type *type);
@@ -63,6 +76,8 @@ static int starts_designation(struct fe_ctx *ctx, unsigned distance);
 static int resolve_designator(struct fe_ctx *ctx, const struct fe_type *type, const struct fe_init_designator *step, int has_bound, uint64_t *index, unsigned *position, int *through);
 static void clear_range(struct fe_ctx *ctx, struct fe_init *init, uint64_t offset, uint64_t size);
 static void clear_bitfield(struct fe_init *init, uint64_t offset, const struct fe_member *bitfield);
+static void choose_union_member(struct fe_ctx *ctx, struct fe_init *init, struct zc_vec *choices, const struct fe_type *type, uint64_t offset, int depth, unsigned position, int designated);
+static void forget_choices(struct zc_vec *choices, uint64_t offset, uint64_t size, int depth);
 
 /*
  * Parses an initializer for an object of type and flattens it into scalar stores (C90 6.5.7).
@@ -84,6 +99,7 @@ fe_init_parse(
 {
 	struct fe_init *init;
 	const struct fe_token *token;
+	struct zc_vec choices;
 	unsigned long errors_before;
 	int is_aggregate;
 	int is_brace;
@@ -119,12 +135,13 @@ fe_init_parse(
 	if (is_aggregate != 0)
 		init->is_aggregate = 1;
 
-	/* Reads the initializer. */
+	/* Reads the initializer, remembering the member each union takes while the list is read. */
+	zc_vec_init(&choices, sizeof(struct union_choice));
 	token = fe_peek(&ctx->lexer, 0);
 	is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 	status = 0;
 	if (is_brace != 0) {
-		status = init_object(ctx, init, type, 0, 1, is_static, 0, NULL, 0);
+		status = init_object(ctx, init, &choices, type, 0, 1, is_static, 0, NULL, 0);
 	} else if (is_aggregate == 0) {
 		status = init_scalar(ctx, init, type, 0, NULL, is_static);
 	} else {
@@ -139,6 +156,8 @@ fe_init_parse(
 		else
 			status = init_whole_object(ctx, init, type, is_static);
 	}
+
+	zc_vec_free(&choices);
 
 	/* An error leaves the rest of the initializer unread; skips to where the declarator goes on. */
 	if (status != 0 || ctx->diag->error_count != errors_before)
@@ -233,6 +252,7 @@ static int
 init_object(
 	struct fe_ctx *ctx,
 	struct fe_init *init,
+	struct zc_vec *choices,
 	const struct fe_type *type,
 	uint64_t offset,
 	int braced,
@@ -265,7 +285,7 @@ init_object(
 			return -1;
 		}
 
-		status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 1, steps, step_count);
+		status = init_aggregate_list(ctx, init, choices, type, offset, is_static, depth, 1, steps, step_count);
 		return status;
 	}
 
@@ -316,11 +336,11 @@ init_object(
 	if (braced != 0) {
 		fe_advance(&ctx->lexer);
 		warn_empty_braces(ctx);
-		status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 0, NULL, 0);
+		status = init_aggregate_list(ctx, init, choices, type, offset, is_static, depth, 0, NULL, 0);
 		return status;
 	}
 
-	status = init_aggregate_list(ctx, init, type, offset, is_static, depth, 1, NULL, 0);
+	status = init_aggregate_list(ctx, init, choices, type, offset, is_static, depth, 1, NULL, 0);
 	return status;
 }
 
@@ -348,6 +368,7 @@ static int
 init_aggregate_list(
 	struct fe_ctx *ctx,
 	struct fe_init *init,
+	struct zc_vec *choices,
 	const struct fe_type *type,
 	uint64_t offset,
 	int is_static,
@@ -474,7 +495,7 @@ init_aggregate_list(
 			break;
 		}
 
-		/* A designation chooses the element or the member, and a member chosen again in a union replaces the one that was there. */
+		/* A designation chooses the element or the member. */
 		through = 0;
 		if (step_count > 0) {
 			status = resolve_designator(ctx, type, &steps[0], has_bound, &index, &position, &through);
@@ -484,12 +505,11 @@ init_aggregate_list(
 				skip_to_list_end(ctx);
 				break;
 			}
-
-			if (is_union != 0) {
-				size = fe_type_size(ctx, type, &loc);
-				clear_range(ctx, init, offset, size);
-			}
 		}
+
+		/* Another member of a union replaces the one that was written there. */
+		if (is_union != 0)
+			choose_union_member(ctx, init, choices, type, offset, depth, position, step_count > 0);
 
 		/* The member this initializer is for. */
 		bitfield = NULL;
@@ -511,12 +531,12 @@ init_aggregate_list(
 		column = token->loc.column;
 		if (step_count > 0 && through != 0) {
 			/* The name is a member of an unnamed structure or union, which takes the designation as it is. */
-			status = init_aggregate_list(ctx, init, member_type, member_offset, is_static, depth + 1, 1, steps, step_count);
+			status = init_aggregate_list(ctx, init, choices, member_type, member_offset, is_static, depth + 1, 1, steps, step_count);
 		} else if (member != NULL && member->is_flexible != 0) {
 			status = init_flexible(ctx, init, member, member_offset, is_static);
 		} else if (step_count > 1) {
 			/* The rest of the designation goes deeper, with the braces of the member left out. */
-			status = init_object(ctx, init, member_type, member_offset, 0, is_static, depth + 1, steps + 1, step_count - 1);
+			status = init_object(ctx, init, choices, member_type, member_offset, 0, is_static, depth + 1, steps + 1, step_count - 1);
 		} else if (bitfield != NULL) {
 			if (step_count > 0)
 				clear_bitfield(init, member_offset, bitfield);
@@ -527,10 +547,11 @@ init_aggregate_list(
 			if (step_count > 0) {
 				size = fe_type_size(ctx, member_type, &loc);
 				clear_range(ctx, init, member_offset, size);
+				forget_choices(choices, member_offset, size, depth);
 			}
 
 			is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
-			status = init_object(ctx, init, member_type, member_offset, is_brace, is_static, depth + 1, NULL, 0);
+			status = init_object(ctx, init, choices, member_type, member_offset, is_brace, is_static, depth + 1, NULL, 0);
 		}
 
 		step_count = 0;
@@ -1871,4 +1892,110 @@ clear_bitfield(
 	}
 
 	init->item_count = (unsigned)kept;
+}
+
+/*
+ * Records that the union of type at offset, depth levels down, takes the member at position.
+ *
+ * The stores of the union are dropped when the member differs from the one
+ * the initializer last wrote there, or, for a designation, when the union
+ * has no member written yet that this list knows of (an earlier store of the
+ * whole union).  A designation of the member written last goes on with it, so
+ * the subobjects named before stay (C17 6.7.9p19: an initializer overrides
+ * only the earlier initializer of the same subobject).
+ *
+ * Procedure referenced: [C99] 6.7.8p17 and p19, [C17] 6.7.9p17 and p19, and
+ * 6.7.2.1p16 (a union holds the value of at most one of its members).
+ */
+static void
+choose_union_member(
+	struct fe_ctx *ctx,
+	struct fe_init *init,
+	struct zc_vec *choices,
+	const struct fe_type *type,
+	uint64_t offset,
+	int depth,
+	unsigned position,
+	int designated)
+{
+	struct union_choice *choice;
+	struct zc_loc loc;
+	uint64_t size;
+	size_t index;
+	size_t found;
+
+	/* The member the initializer last wrote in this union, if any. */
+	found = choices->count;
+	for (index = 0; index < choices->count; index++) {
+		choice = zc_vec_at(choices, index);
+		if (choice->offset == offset && choice->type == type) {
+			found = index;
+			break;
+		}
+	}
+
+	/* The same member again keeps what was written for it. */
+	if (found < choices->count) {
+		choice = zc_vec_at(choices, found);
+		if (choice->position == position)
+			return;
+	}
+
+	/* Another member, or a designation into a union of unknown contents, starts the union anew, with the unions inside it. */
+	if (found < choices->count || designated != 0) {
+		memset(&loc, 0, sizeof(loc));
+		size = fe_type_size(ctx, type, &loc);
+		clear_range(ctx, init, offset, size);
+		forget_choices(choices, offset, size, depth);
+	}
+
+	/* Remembers the member; the union's own record, at its own depth, was kept above. */
+	for (index = 0; index < choices->count; index++) {
+		choice = zc_vec_at(choices, index);
+		if (choice->offset == offset && choice->type == type) {
+			choice->position = position;
+			return;
+		}
+	}
+
+	choice = zc_vec_push(choices);
+	choice->offset = offset;
+	choice->type = type;
+	choice->position = position;
+	choice->depth = depth;
+}
+
+/*
+ * Forgets the members remembered for the unions more than depth levels down
+ * that lie in the size bytes at offset, whose stores were dropped; the
+ * unions around those bytes, at depth or above, keep theirs.
+ */
+static void
+forget_choices(
+	struct zc_vec *choices,
+	uint64_t offset,
+	uint64_t size,
+	int depth)
+{
+	struct union_choice *choice;
+	struct union_choice *kept_choice;
+	size_t index;
+	size_t kept;
+
+	/* Keeps the unions that lie outside the range, in order. */
+	kept = 0;
+	for (index = 0; index < choices->count; index++) {
+		choice = zc_vec_at(choices, index);
+		if (choice->depth > depth && choice->offset >= offset && choice->offset < offset + size)
+			continue;
+
+		if (kept != index) {
+			kept_choice = zc_vec_at(choices, kept);
+			*kept_choice = *choice;
+		}
+
+		kept++;
+	}
+
+	zc_vec_truncate(choices, kept);
 }
