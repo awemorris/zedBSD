@@ -32,6 +32,7 @@ CONFIG_DRIVER_GRAPHICS            := y
 CONFIG_DRIVER_GRAPHICS_PCAT       := y
 CONFIG_DRIVER_GPU                 := y
 CONFIG_DRIVER_PCI_I915            := y
+CONFIG_DRIVER_PCI_XE              := y
 CONFIG_DRIVER_PCI_NVRTX           := y
 CONFIG_DRIVER_PCI_AMDRDNA         := y
 CONFIG_DRIVER_PCI_VENUS           := y
@@ -321,6 +322,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	wallpapers\
 	xserver \
 	i915-firmware \
+	xe-firmware \
 	intel-wifi-firmware \
 	intelbt-firmware \
 	nvidia-gsp-firmware \
