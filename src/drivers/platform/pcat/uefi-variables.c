@@ -62,8 +62,11 @@
 /* The characters of a GUID's text form, without its terminator. */
 #define UEFI_GUID_TEXT_LENGTH			36U
 
-/* The size of the area FXSAVE writes. */
-#define UEFI_FXSAVE_SIZE			512U
+/* The size of the area that holds the floating-point state around a call; XSAVE of every component fits in it. */
+#define UEFI_XSTATE_AREA_SIZE			4096U
+
+/* CPUID.1:ECX bit 27: the operating system has set CR4.OSXSAVE. */
+#define UEFI_CPUID_OSXSAVE			(1U << 27)
 
 /*
  * The MXCSR and the x87 control word UEFI requires on entry to a service:
@@ -171,6 +174,8 @@ typedef uint64_t (__attribute__((ms_abi)) *uefi_set_variable_fn)(uint16_t *name,
  * Filled once by drv_pcat_uefi_variables_init() and not changed after
  * ready is set.  lock lets one call into the firmware at a time, which
  * UEFI requires, and protects the name buffers and the save area.
+ * fp_mask is zero when the save area holds an FXSAVE image, and the
+ * XCR0 value when it holds an XSAVE image of every enabled component.
  */
 struct uefi_runtime_state {
 	int ready;
@@ -182,7 +187,8 @@ struct uefi_runtime_state {
 	uefi_get_next_variable_name_fn get_next_variable_name;
 	uefi_set_variable_fn set_variable;
 	uint16_t name_units[UEFI_NAME_UNITS];
-	uint8_t fp_area[UEFI_FXSAVE_SIZE] __attribute__((aligned(16)));
+	uint64_t fp_mask;
+	uint8_t fp_area[UEFI_XSTATE_AREA_SIZE] __attribute__((aligned(64)));
 };
 
 _Static_assert(offsetof(struct uefi_system_table, runtime_services) == 88U, "UEFI system table layout");
@@ -199,6 +205,7 @@ static struct uefi_runtime_state uefi_runtime;
 static int map_runtime_ranges(void);
 static int runtime_range_holds(uint64_t address, uint64_t size, int code);
 static int runtime_address_of(uint64_t physical, uint64_t size, uint64_t *address);
+static int fp_state_prepare(void);
 static bool firmware_enter(void);
 static void firmware_leave(bool enabled);
 static int status_error(uint64_t status);
@@ -306,6 +313,11 @@ drv_pcat_uefi_variables_init(
 		kern_logf("uefi: SetVariable is outside the runtime code\n");
 		return ENODEV;
 	}
+
+	/* Decides how the floating-point state is saved around a call. */
+	error = fp_state_prepare();
+	if (error != 0)
+		return error;
 
 	/* Prepares the lock that lets one call into the firmware at a time. */
 	error = mutex_init(&uefi_runtime.lock, LOCK_RANK_DEVICE, "uefi variables");
@@ -626,17 +638,70 @@ runtime_address_of(
 }
 
 /*
+ * Decides how the floating-point state is saved around a call.
+ *
+ * When the kernel has enabled XSAVE, the whole extended state is saved,
+ * because the firmware may change the upper halves of the vector registers;
+ * otherwise the FXSAVE image is enough.
+ */
+static int
+fp_state_prepare(
+	void)
+{
+	uint32_t eax;
+	uint32_t ebx;
+	uint32_t ecx;
+	uint32_t edx;
+	uint32_t low;
+	uint32_t high;
+
+	/* Leaves the FXSAVE path when the kernel has not enabled XSAVE. */
+	eax = 1U;
+	ecx = 0U;
+	__asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+	if ((ecx & UEFI_CPUID_OSXSAVE) == 0U) {
+		uefi_runtime.fp_mask = 0U;
+		return 0;
+	}
+
+	/* Reads the components the kernel has enabled. */
+	__asm__ volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(0U));
+	uefi_runtime.fp_mask = ((uint64_t)high << 32) | low;
+
+	/* Refuses an enabled state larger than the save area. */
+	eax = 0x0dU;
+	ecx = 0U;
+	__asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+	if (ebx > UEFI_XSTATE_AREA_SIZE) {
+		kern_logf("uefi: the processor state of %u bytes does not fit the save area; variables are off\n",
+			  (unsigned int)ebx);
+		uefi_runtime.fp_mask = 0U;
+		return ENODEV;
+	}
+
+	/* Succeeded: the calls save every enabled component. */
+	return 0;
+}
+
+/*
  * Prepares the processor for a call into the firmware.
  *
  * Interrupts go off first, so no thread switch runs while the processor's
  * floating-point state belongs to the firmware; that state is saved and
  * the control words are set to the values UEFI requires.
+ *
+ * Procedure referenced: UEFI Specification 2.10, 2.3.4.1 (x64 Platforms):
+ * the firmware keeps XMM6-XMM15's low halves, and may change XMM0-XMM5 and
+ * the upper halves of every vector register, which is why the whole state
+ * is saved and not only the x87 and SSE registers.
  */
 static bool
 firmware_enter(
 	void)
 {
 	uint32_t mxcsr;
+	uint32_t low;
+	uint32_t high;
 	bool enabled;
 
 	/* Keeps this processor to the call. */
@@ -644,7 +709,13 @@ firmware_enter(
 
 	/* Saves the floating-point state the call may change, and gives the firmware its own. */
 	mxcsr = UEFI_MXCSR;
-	__asm__ volatile("fxsave64 %0" : "=m"(uefi_runtime.fp_area));
+	if (uefi_runtime.fp_mask == 0U) {
+		__asm__ volatile("fxsave64 %0" : "+m"(uefi_runtime.fp_area));
+	} else {
+		low = (uint32_t)uefi_runtime.fp_mask;
+		high = (uint32_t)(uefi_runtime.fp_mask >> 32);
+		__asm__ volatile("xsave64 %0" : "+m"(uefi_runtime.fp_area) : "a"(low), "d"(high) : "memory");
+	}
 	__asm__ volatile("fninit");
 	__asm__ volatile("ldmxcsr %0" : : "m"(mxcsr));
 
@@ -657,8 +728,17 @@ static void
 firmware_leave(
 	bool enabled)
 {
+	uint32_t low;
+	uint32_t high;
+
 	/* Gives the floating-point state back to the thread that had it. */
-	__asm__ volatile("fxrstor64 %0" : : "m"(uefi_runtime.fp_area));
+	if (uefi_runtime.fp_mask == 0U) {
+		__asm__ volatile("fxrstor64 %0" : : "m"(uefi_runtime.fp_area));
+	} else {
+		low = (uint32_t)uefi_runtime.fp_mask;
+		high = (uint32_t)(uefi_runtime.fp_mask >> 32);
+		__asm__ volatile("xrstor64 %0" : : "m"(uefi_runtime.fp_area), "a"(low), "d"(high) : "memory");
+	}
 
 	/* Lets interrupts in again when they were on before the call. */
 	if (enabled)
