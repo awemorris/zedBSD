@@ -80,6 +80,7 @@ LIBC_SOURCES := \
 	src/libc/shm.c \
 	src/libc/semaphore.c \
 	src/libc/mqueue.c \
+	src/libc/mqueue-token.c \
 	src/libc/socket.c \
 	src/libc/resolver.c \
 	src/libc/resolver-dns.c \
