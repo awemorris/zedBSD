@@ -3,6 +3,12 @@
 #
 # SPDX-License-Identifier: Zlib
 
+# The network display and the RDP headless session (netdisp.c, rdp-headless.c) take their keys and
+# digests from libcrypto-compat, compiled in (its sources.mk; the build copies its <compat/crypto/...>
+# headers).  Their encoder (libmedia) is not built here: media-encoder-none.c answers ENOTSUP, so
+# these two cannot be started.
+include userland/base/libcrypto-compat/sources.mk
+
 WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/main.c \
 	userland/desktop/wayland/wire.c \
@@ -86,6 +92,7 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/game.c \
 	userland/desktop/wayland/scanout.c \
 	userland/desktop/wayland/scanout-rules.c \
+	userland/desktop/wayland/overlay.c \
 	userland/desktop/wayland/activation.c \
 	userland/desktop/wayland/theme.c \
 	userland/desktop/wayland/panels.c \
@@ -111,6 +118,7 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/settings.c \
 	userland/desktop/wayland/settings-store.c \
 	userland/desktop/wayland/shot-none.c \
+	userland/desktop/wayland/screenshot.c \
 	userland/desktop/wayland/system.c \
 	userland/desktop/wayland/media-library.c \
 	userland/desktop/wayland/sysmon.c \
@@ -140,6 +148,10 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/inset.c \
 	userland/desktop/wayland/edit.c \
 	userland/desktop/wayland/clipboard.c \
+	userland/desktop/wayland/rdp-headless.c \
+	userland/desktop/wayland/rdp-headless-proto.c \
+	userland/desktop/wayland/netdisp.c \
+	apps/mikuterm-common/netdisp-proto.c \
 	userland/tests/vkdemo/display.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/picture/color-glyph.c \
@@ -148,7 +160,10 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/role.c \
 	userland/desktop/wayland/backend-host.c \
 	userland/desktop/wayland/os.c \
-	userland/desktop/wayland/gpu-host.c
+	userland/desktop/wayland/gpu-host.c \
+	$(KEILAND_FREEBSD_MEDIA_NONE_SOURCES) \
+	$(LIBCRYPTO_COMPAT_SOURCES) \
+	$(LIBCRYPTO_COMPAT_POSIX_SOURCES)
 
 $(eval $(call KEILAND_FREEBSD_PROGRAM,wayland,bin,$(WAYLAND_FREEBSD_SOURCES),libkeiland.so libkeiland-backend.a libtruetype.so libpng-compat.so libjpeg-compat.so libz-compat.so libvulkan.so.1 libseat.so.1,-lm -pthread))
 

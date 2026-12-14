@@ -15,7 +15,9 @@
  * is offered when logind's CanPowerOff, CanReboot or CanSuspend answers
  * "yes" or "challenge" (polkit may still ask or refuse).  The call is not
  * interactive, and logind's answer to it is the action's return value
- * (no session_answer follows on Linux).  The power source is not read.
+ * (no session_answer follows on Linux).  The power source is not read, and
+ * there is no power strategy to choose (kl_backend_power_strategy_* answer
+ * ENOTSUP).
  */
 
 #include "userland/desktop/wayland/backend/backend-private.h"
@@ -191,5 +193,35 @@ kl_backend_power_cancel_sleep(
 		return EINVAL;
 
 	/* No sessiond to ask. */
+	return ENOTSUP;
+}
+
+/*
+ * Has no power strategy to read.
+ */
+int
+kl_backend_power_strategy_get(
+	unsigned *strategy,
+	uint32_t *generation)
+{
+	/* The answer needs somewhere to go. */
+	if (strategy == NULL || generation == NULL)
+		return EINVAL;
+
+	/* No thermal strategy here. */
+	return ENOTSUP;
+}
+
+/*
+ * Has no power strategy to choose.
+ */
+int
+kl_backend_power_strategy_set(
+	unsigned strategy,
+	uint32_t *generation)
+{
+	/* Nothing is chosen and nothing is kept. */
+	(void)strategy;
+	(void)generation;
 	return ENOTSUP;
 }

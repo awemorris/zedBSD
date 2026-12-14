@@ -36,6 +36,7 @@ KEILAND_FREEBSD_BACKEND_SOURCES := \
 	userland/desktop/wayland/backend/peer/peer-getpeereid.c \
 	apps/keiland-freebsd/backend/peer-freebsd.c \
 	apps/keiland-freebsd/backend/dmabuf/gpu-dmabuf.c \
+	apps/keiland-freebsd/backend/unsupported/overlay-unsupported.c \
 	apps/keiland-freebsd/backend/sync-freebsd.c
 
 $(eval $(call KEILAND_FREEBSD_STATIC,keiland-backend,libkeiland-backend.a,$(KEILAND_FREEBSD_BACKEND_SOURCES)))

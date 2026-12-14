@@ -591,7 +591,8 @@ struct kwl_object {
 	/* Scanout-capable GPU buffer metadata and duplicated fd for hardware overlay import. */
 	int scanout_fd;
 	unsigned has_scanout_desc;
-	unsigned char scanout_desc[64];
+	unsigned char scanout_desc[KL_BACKEND_GPU_SCANOUT_MAX];
+	size_t scanout_size;
 	uint64_t overlay_handle;
 	/*
 	 * A surface whose video the overlay plane could not take (its import
@@ -2456,7 +2457,7 @@ struct kwl_server {
 	uint32_t overlay_max_src_h;
 	uint32_t overlay_max_dst_w;
 	uint32_t overlay_max_dst_h;
-	/* The output stacks the overlay below the primary (VkOverlayCapsZEDBSD.belowPrimary). */
+	/* The output stacks the overlay below the primary (KL_BACKEND_GPU_OVERLAY_BELOW). */
 	unsigned overlay_below_ok;
 	unsigned overlay_active;
 	unsigned overlay_below;

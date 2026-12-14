@@ -3,6 +3,13 @@
 #
 # SPDX-License-Identifier: Zlib
 
+# keiland-linux-sync: skip userland/desktop/libpdf/*.c (Linux links the shared libpdf.so)
+# keiland-linux-sync: skip userland/desktop/libtruetype/*.c (Linux links the shared libtruetype.so)
+# keiland-linux-sync: skip userland/base/libz-compat/*.c (Linux links the shared libz-compat.so)
+# keiland-linux-sync: skip userland/desktop/libpng-compat/*.c (Linux links the shared libpng-compat.so)
+# keiland-linux-sync: skip userland/desktop/libjpeg-compat/*.c (Linux links the shared libjpeg-compat.so)
+# keiland-linux-sync: skip userland/desktop/libgif-compat/*.c (Linux links the shared libgif-compat.so)
+
 KEILAND_LINUX_PREVIEW_SOURCES := \
 	userland/desktop/preview/main.c \
 	userland/desktop/preview/make.c \

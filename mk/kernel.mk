@@ -451,6 +451,7 @@ KERN_SOURCES += \
 	src/drivers/wifi/mt792x/mt792x-mcuq.c \
 	src/drivers/wifi/mt792x/mt792x-mmio.c \
 	src/drivers/wifi/mt792x/mt792x-pci.c \
+	src/drivers/wifi/mt792x/mt792x-publish.c \
 	src/drivers/wifi/mt792x/mt792x-radio.c \
 	src/drivers/wifi/mt792x/mt792x-recover.c \
 	src/drivers/wifi/mt792x/mt792x-regd.c \

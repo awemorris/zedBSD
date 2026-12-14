@@ -8,7 +8,8 @@
 /*
  * The host check of the compositor's answer to an overlay the output took
  * off by itself (userland/desktop/wayland/overlay.c, kwl_overlay_lost),
- * with a full-screen NV12 surface on a simulated libvulkan.
+ * with a full-screen NV12 surface on a simulated backend overlay plane
+ * (kl_backend_gpu_overlay_*).
  *
  * It checks that the loss drops the overlay's state without the refusal's
  * latch, draws the whole output, and schedules a hiding with the next
@@ -18,8 +19,7 @@
  * while one reporting a refusal still latches the surface composed; and
  * that the state still goes with the frame drawn after the pass.
  *
- * mkdir -p <dir>/vulkan-include && ln -s $PWD/include/libc/vulkan <dir>/vulkan-include/vulkan
- * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I<dir>/vulkan-include -Iinclude -I. \
+ * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c -o <out> && <out>
  */
 
@@ -27,7 +27,7 @@
 
 #include <stdlib.h>
 
-/* The simulated libvulkan's counts: schedules seen through commits, and the overlay commits. */
+/* The simulated overlay plane's counts: schedules seen through commits, and the overlay commits. */
 static unsigned commits;
 
 /* The case's server, compositor state, surface, buffers and their imports. */
@@ -89,7 +89,7 @@ case_lost_composes_again(
 	check(fast == 0 && server->overlay_active == 1U, "lost: on the overlay");
 	slot = &compose->slots[0];
 	kwl_overlay_frame_take(server, slot);
-	check(slot->overlay_valid && slot->overlay.shown == VK_TRUE, "lost: the frame carries the state");
+	check(slot->overlay_valid && slot->overlay.shown == 1U, "lost: the frame carries the state");
 	kwl_overlay_frame_done(server, slot, VK_SUCCESS);
 	server->dirty = 0U;
 
@@ -100,7 +100,7 @@ case_lost_composes_again(
 	check(server->dirty == 1U, "lost: the whole output is drawn");
 	check(server->overlay_lost_handle == 11U, "lost: the shown buffer is kept composed");
 	kwl_overlay_frame_take(server, slot);
-	check(slot->overlay_valid && slot->overlay.shown == VK_FALSE, "lost: the next frame hides the plane");
+	check(slot->overlay_valid && slot->overlay.shown == 0U, "lost: the next frame hides the plane");
 	kwl_overlay_frame_done(server, slot, VK_SUBOPTIMAL_KHR);
 	check(surface.overlay_refused == 0U, "lost: the hiding's report is no refusal");
 
@@ -115,7 +115,7 @@ case_lost_composes_again(
 	fast = kwl_overlay_pass(server, &surface, 0U);
 	check(fast == 0 && server->overlay_active == 1U, "lost: the next buffer is on the overlay");
 	check(server->overlay_lost_handle == 0U, "lost: composed no longer");
-	check(compose->overlay_pending_valid && compose->overlay_pending.bufferHandle == 12U, "lost: its state waits for the frame");
+	check(compose->overlay_pending_valid && compose->overlay_pending.handle == 12U, "lost: its state waits for the frame");
 }
 
 /* A schedule reporting the loss is no refusal; one reporting a refusal latches the surface composed. */
@@ -220,51 +220,53 @@ test_buffer(
 	import->nv12 = 1U;
 	buffer->import = import;
 	buffer->has_scanout_desc = 1U;
+	buffer->scanout_size = 64U;
 	buffer->scanout_fd = 3;
 	buffer->overlay_handle = handle;
 }
 
 /* The output's overlay: NV12, the output's size, below the primary. */
 VkResult
-vkQueryOverlayCapsZEDBSD(
+kl_backend_gpu_overlay_query(
 	VkSwapchainKHR swapchain,
-	VkOverlayCapsZEDBSD *pCaps)
+	struct kl_backend_gpu_overlay_caps *caps)
 {
 	(void)swapchain;
 
 	/* One NV12 plane. */
-	pCaps->supported = 1U;
-	pCaps->formats = GPU_DISPLAY_FORMAT_NV12;
-	pCaps->maxSrcWidth = 4096U;
-	pCaps->maxSrcHeight = 4320U;
-	pCaps->maxDstWidth = 1920U;
-	pCaps->maxDstHeight = 1080U;
-	pCaps->belowPrimary = VK_TRUE;
+	caps->formats = KL_BACKEND_GPU_OVERLAY_FORMAT_NV12;
+	caps->flags = KL_BACKEND_GPU_OVERLAY_BELOW;
+	caps->max_src_width = 4096U;
+	caps->max_src_height = 4320U;
+	caps->max_dst_width = 1920U;
+	caps->max_dst_height = 1080U;
 	return VK_SUCCESS;
 }
 
 /* Not reached: the buffers are imported. */
 VkResult
-vkImportOverlayBufferZEDBSD(
+kl_backend_gpu_overlay_import(
 	VkDevice device,
 	VkSwapchainKHR swapchain,
 	int fd,
-	const struct gpu_image_descriptor *pDescriptor,
-	uint64_t *pHandle)
+	const unsigned char *description,
+	size_t size,
+	uint64_t *handle)
 {
 	(void)device;
 	(void)swapchain;
 	(void)fd;
-	(void)pDescriptor;
+	(void)description;
+	(void)size;
 
 	/* Refused. */
-	*pHandle = 0U;
+	*handle = 0U;
 	return VK_ERROR_FEATURE_NOT_PRESENT;
 }
 
 /* Nothing to destroy. */
 void
-vkDestroyOverlayBufferZEDBSD(
+kl_backend_gpu_overlay_destroy(
 	VkSwapchainKHR swapchain,
 	uint64_t handle)
 {
@@ -274,12 +276,12 @@ vkDestroyOverlayBufferZEDBSD(
 
 /* A commit is counted. */
 VkResult
-vkCommitOverlayZEDBSD(
+kl_backend_gpu_overlay_commit(
 	VkSwapchainKHR swapchain,
-	const VkOverlayPresentZEDBSD *pPresent)
+	const struct kl_backend_gpu_overlay_state *state)
 {
 	(void)swapchain;
-	(void)pPresent;
+	(void)state;
 
 	/* Committed. */
 	commits++;
@@ -287,8 +289,8 @@ vkCommitOverlayZEDBSD(
 }
 
 /* The output reads no buffer. */
-VkBool32
-vkOverlayBufferInUseZEDBSD(
+int
+kl_backend_gpu_overlay_in_use(
 	VkSwapchainKHR swapchain,
 	uint64_t handle)
 {
@@ -296,7 +298,7 @@ vkOverlayBufferInUseZEDBSD(
 	(void)handle;
 
 	/* Free. */
-	return VK_FALSE;
+	return 0;
 }
 
 /* The surface's size: the output's. */

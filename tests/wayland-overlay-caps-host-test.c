@@ -8,8 +8,8 @@
 /*
  * The host check of what the compositor tells its clients about the
  * overlay plane (userland/desktop/wayland/overlay.c, the overlay_caps event
- * of kl_gpu_buffer_v1), on a simulated libvulkan with two clients, each
- * with one bound factory.
+ * of kl_gpu_buffer_v1), on a simulated backend overlay plane
+ * (kl_backend_gpu_overlay_*) with two clients, each with one bound factory.
  *
  * It checks that a factory bound before the output's capabilities are
  * known is told nothing; that the first pass on a usable output tells
@@ -21,8 +21,7 @@
  * not told again, and a factory it binds later is told nothing too; and
  * that an output without NV12 is told as nothing.
  *
- * mkdir -p <dir>/vulkan-include && ln -s $PWD/include/libc/vulkan <dir>/vulkan-include/vulkan
- * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I<dir>/vulkan-include -Iinclude -I. \
+ * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland tests/wayland-overlay-caps-host-test.c -o <out> && <out>
  */
 
@@ -39,7 +38,7 @@ struct told_event {
 	struct kl_backend_gpu_overlay_caps caps;
 };
 
-/* The simulated libvulkan's counts and answers: commits, an output without NV12, a refused import. */
+/* The simulated overlay plane's counts and answers: commits, an output without NV12, a refused import. */
 static unsigned commits;
 static int none_nv12;
 static int import_refused;
@@ -205,7 +204,7 @@ told_nv12(
 	const struct told_event *event)
 {
 	/* NV12 and below. */
-	if ((event->caps.formats & GPU_DISPLAY_FORMAT_NV12) == 0U)
+	if ((event->caps.formats & KL_BACKEND_GPU_OVERLAY_FORMAT_NV12) == 0U)
 		return 0;
 	if ((event->caps.flags & KL_BACKEND_GPU_OVERLAY_BELOW) == 0U)
 		return 0;
@@ -299,6 +298,7 @@ test_reset(
 	import.nv12 = 1U;
 	buffer.import = &import;
 	buffer.has_scanout_desc = 1U;
+	buffer.scanout_size = 64U;
 	buffer.scanout_fd = 3;
 	buffer.overlay_handle = 11U;
 	surface.current = &buffer;
@@ -310,51 +310,52 @@ test_reset(
 
 /* The output's overlay: NV12 (unless none_nv12), the output's size, below the primary. */
 VkResult
-vkQueryOverlayCapsZEDBSD(
+kl_backend_gpu_overlay_query(
 	VkSwapchainKHR swapchain,
-	VkOverlayCapsZEDBSD *pCaps)
+	struct kl_backend_gpu_overlay_caps *caps)
 {
 	(void)swapchain;
 
 	/* One plane. */
-	pCaps->supported = 1U;
-	pCaps->formats = none_nv12 ? 0U : GPU_DISPLAY_FORMAT_NV12;
-	pCaps->maxSrcWidth = 4096U;
-	pCaps->maxSrcHeight = 4320U;
-	pCaps->maxDstWidth = 1920U;
-	pCaps->maxDstHeight = 1080U;
-	pCaps->belowPrimary = VK_TRUE;
+	caps->formats = none_nv12 ? 0U : KL_BACKEND_GPU_OVERLAY_FORMAT_NV12;
+	caps->flags = KL_BACKEND_GPU_OVERLAY_BELOW;
+	caps->max_src_width = 4096U;
+	caps->max_src_height = 4320U;
+	caps->max_dst_width = 1920U;
+	caps->max_dst_height = 1080U;
 	return VK_SUCCESS;
 }
 
 /* An import: refused when import_refused, else a new handle. */
 VkResult
-vkImportOverlayBufferZEDBSD(
+kl_backend_gpu_overlay_import(
 	VkDevice device,
 	VkSwapchainKHR swapchain,
 	int fd,
-	const struct gpu_image_descriptor *pDescriptor,
-	uint64_t *pHandle)
+	const unsigned char *description,
+	size_t size,
+	uint64_t *handle)
 {
 	(void)device;
 	(void)swapchain;
 	(void)fd;
-	(void)pDescriptor;
+	(void)description;
+	(void)size;
 
 	/* Refused. */
 	if (import_refused) {
-		*pHandle = 0U;
+		*handle = 0U;
 		return VK_ERROR_FEATURE_NOT_PRESENT;
 	}
 
 	/* Imported. */
-	*pHandle = 21U;
+	*handle = 21U;
 	return VK_SUCCESS;
 }
 
 /* Nothing to destroy. */
 void
-vkDestroyOverlayBufferZEDBSD(
+kl_backend_gpu_overlay_destroy(
 	VkSwapchainKHR swapchain,
 	uint64_t handle)
 {
@@ -364,12 +365,12 @@ vkDestroyOverlayBufferZEDBSD(
 
 /* A commit is counted. */
 VkResult
-vkCommitOverlayZEDBSD(
+kl_backend_gpu_overlay_commit(
 	VkSwapchainKHR swapchain,
-	const VkOverlayPresentZEDBSD *pPresent)
+	const struct kl_backend_gpu_overlay_state *state)
 {
 	(void)swapchain;
-	(void)pPresent;
+	(void)state;
 
 	/* Committed. */
 	commits++;
@@ -377,8 +378,8 @@ vkCommitOverlayZEDBSD(
 }
 
 /* The output reads no buffer. */
-VkBool32
-vkOverlayBufferInUseZEDBSD(
+int
+kl_backend_gpu_overlay_in_use(
 	VkSwapchainKHR swapchain,
 	uint64_t handle)
 {
@@ -386,7 +387,7 @@ vkOverlayBufferInUseZEDBSD(
 	(void)handle;
 
 	/* Free. */
-	return VK_FALSE;
+	return 0;
 }
 
 /* The surface's size: the output's. */

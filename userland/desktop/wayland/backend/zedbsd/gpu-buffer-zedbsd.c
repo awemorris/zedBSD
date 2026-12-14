@@ -173,8 +173,9 @@ kl_backend_gpu_request(
 	if (error == 0)
 		error = buffer_import(host, buffer, &layout, descriptor);
 
-	if (error == 0)
-		kwl_zedbsd_buffer_attach_scanout(buffer, descriptor, bytes + 8U, length);
+	/* A picture the overlay plane can show is also lent to the compositor for that import. */
+	if (error == 0 && kwl_overlay_scanout_nv12(bytes + 8U, length))
+		host->buffer_scanout(buffer, descriptor, bytes + 8U, length);
 
 	/* Closes the request-owned descriptor before reporting an import failure. */
 	close(descriptor);

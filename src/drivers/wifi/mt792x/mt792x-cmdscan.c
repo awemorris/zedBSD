@@ -476,7 +476,7 @@ drv_mt792x_cmd_scan_build(
 		out[SCAN_OFFSET_BSSID + index] = 0xff;
 
 	/* Names the command: no answer, the scan-done event ends the scan. */
-	cmdscan_describe(command, MT792X_MCU_CE, COMMAND_CE_SCAN, 0, 0, MT792X_MCU_ANSWER_NONE);
+	cmdscan_describe(command, MT792X_MCU_CE, COMMAND_CE_SCAN, 0, 0, MT792X_MCU_ANSWER_NEVER);
 	*length = SCAN_PAYLOAD_BYTES;
 
 	/* Succeeded: the scan command is built. */
@@ -532,7 +532,7 @@ drv_mt792x_cmd_scan_cancel_build(
 	out[0] = seq;
 
 	/* Names the command: no answer. */
-	cmdscan_describe(command, MT792X_MCU_CE, COMMAND_CE_SCAN_CANCEL, 0, 0, MT792X_MCU_ANSWER_NONE);
+	cmdscan_describe(command, MT792X_MCU_CE, COMMAND_CE_SCAN_CANCEL, 0, 0, MT792X_MCU_ANSWER_NEVER);
 	*length = SCAN_CANCEL_BYTES;
 
 	/* Succeeded: the cancellation is built. */

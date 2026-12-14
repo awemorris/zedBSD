@@ -52,6 +52,8 @@ KEILAND_FREEBSD_SETTINGS_SOURCES := \
 	userland/desktop/settings/page-input.c \
 	userland/desktop/settings/sound.c \
 	userland/desktop/settings/system.c \
+	userland/desktop/settings/page-updates.c \
+	userland/desktop/settings/updates-check.c \
 	userland/desktop/artwork/mark.c \
 	userland/desktop/picture/picture.c \
 	userland/desktop/preview/client.c \

@@ -381,9 +381,10 @@ drv_mt792x_mcu_encode(
  * Parses and classifies an event.
  *
  * The classification order is documented in mt792x-mcu.h.  The payload
- * runs from the end of the header to the header's length field (counted
- * from the start of the frame) or the end of the frame, whichever is
- * first.
+ * runs from the end of the header to the end the header's length field
+ * gives or the end of the frame, whichever is first.  The length field
+ * counts from itself (the receive descriptor before it is not counted), so
+ * the end is the field's offset plus its value.
  */
 int
 drv_mt792x_mcu_event_parse(
@@ -439,8 +440,8 @@ drv_mt792x_mcu_event_parse(
 	event->reserved[0] = 0;
 	event->reserved[1] = 0;
 
-	/* Cuts the payload at the declared length or the frame's end. */
-	end = declared;
+	/* Cuts the payload at the declared end or the frame's end. */
+	end = length_offset + (size_t)declared;
 	if (end > length)
 		end = length;
 	event->payload = frame + header_size;
@@ -521,6 +522,7 @@ drv_mt792x_mcu_answer_read(
 		return 0;
 	case MT792X_MCU_ANSWER_PAYLOAD:
 	case MT792X_MCU_ANSWER_NONE:
+	case MT792X_MCU_ANSWER_NEVER:
 		/* The caller reads the payload itself; the status is clean. */
 		*status = 0;
 		return 0;

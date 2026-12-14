@@ -23,6 +23,9 @@
 #define AUDIO_RETRY_MS 1000U
 #define AUDIO_ELEMENTS_MAX 1024U
 
+/* Marks a parameter a function does not use. */
+#define UNUSED_PARAMETER(name)	((void)(name))
+
 /* One caller owns this control fd, element descriptions and cached state. */
 struct kl_backend_audio {
 	int fd;
