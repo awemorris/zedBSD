@@ -84,6 +84,7 @@ KERN_SOURCES := \
 	src/kern/uaccess.c \
 	src/kern/sha256.c \
 	src/kern/tmpfs.c \
+	src/kern/tmpfs-dir.c \
 	src/kern/tmpfs-pages.c \
 	src/kern/tmpfs-slab.c \
 	src/kern/test-checkpoint.c \

@@ -38,6 +38,7 @@
 #include "kern/pmem.h"
 #include "kern/vm-commit.h"
 #include "kern/vm-reclaim.h"
+#include "tmpfs-dir.h"
 #include "tmpfs-limits.h"
 #include "tmpfs-pages.h"
 #include "tmpfs-slab.h"
@@ -67,14 +68,6 @@
 #define TMPFS_OFF_MAX ((off_t)INT32_MAX)
 #endif
 
-struct tmpfs_dirent {
-	struct tmpfs_dirent *next;
-	struct inode *inode;
-	uint64_t cookie;
-	size_t length;
-	char name[NAME_MAX + 1U];
-};
-
 struct tmpfs_xattr {
 	struct tmpfs_xattr *next;
 	size_t name_length;
@@ -89,7 +82,7 @@ struct tmpfs_node {
 	struct tmpfs_state *state;
 	struct inode *inode;
 	struct inode *parent;
-	struct tmpfs_dirent *children;
+	struct tmpfs_dir dir;
 	struct tmpfs_xattr *xattrs;
 	char *symlink;
 	size_t symlink_length;
@@ -174,8 +167,8 @@ static int tmpfs_setxattr(struct inode *inode, const char *name, const void *val
 static ssize_t tmpfs_listxattr(struct inode *inode, char *list, size_t size);
 static int tmpfs_removexattr(struct inode *inode, const char *name);
 static int component_valid(const struct componentname *component);
-static int component_equal(const struct componentname *component, const struct tmpfs_dirent *entry);
-static struct tmpfs_dirent ** find_entry_link(struct tmpfs_node *directory, const struct componentname *component);
+static struct tmpfs_dirent * find_entry(struct tmpfs_node *directory, const struct componentname *component);
+static size_t prepare_table(struct tmpfs_node *directory, struct kern_pmem *run);
 static int tmpfs_slabs_ensure(void);
 static size_t tmpfs_node_bytes(void);
 static struct inode * tmpfs_alloc_inode(struct mount *mountp);
@@ -524,33 +517,45 @@ component_valid(
 	return 1;
 }
 
-/* Tests whether a component names a directory entry. */
-static int
-component_equal(
-	const struct componentname *component,
-	const struct tmpfs_dirent *entry)
-{
-	if (component->cn_namelen != entry->length)
-		return 0;
-	if (kern_memcmp(component->cn_nameptr, entry->name, entry->length) != 0)
-		return 0;
-	return 1;
-}
-
-/* Finds the link holding a named entry, or the list tail when absent. */
-static struct tmpfs_dirent **
-find_entry_link(
+/* Finds the entry of a directory that a component names, or NULL. */
+static struct tmpfs_dirent *
+find_entry(
 	struct tmpfs_node *directory,
 	const struct componentname *component)
 {
-	struct tmpfs_dirent **link;
+	return tmpfs_dir_find(&directory->dir, component->cn_nameptr, component->cn_namelen);
+}
 
-	for (link = &directory->children; *link != NULL; link = &(*link)->next) {
-		if (component_equal(component, *link))
-			break;
-	}
+/*
+ * Prepares the table a directory is about to need, before its lock is taken.
+ *
+ * Reports the number of buckets wanted, or 0 for none.  run holds the
+ * table, or is empty when it could not be had; tmpfs_dir_table_install()
+ * takes both, under the lock, and the caller gives back what is left over.
+ */
+static size_t
+prepare_table(
+	struct tmpfs_node *directory,
+	struct kern_pmem *run)
+{
+	size_t buckets;
 
-	return link;
+	run->paddr = 0;
+	run->size = 0;
+
+	/* Asks the directory what it wants, under the lock that protects its count. */
+	mutex_lock(&directory->state->namespace_lock);
+
+	buckets = tmpfs_dir_wanted_buckets(&directory->dir);
+
+	mutex_unlock(&directory->state->namespace_lock);
+
+	/* Takes the table outside the lock; a failure leaves the run empty. */
+	if (buckets != 0)
+		(void)tmpfs_dir_table_alloc(buckets, run);
+
+	/* Reports the size that was wanted. */
+	return buckets;
 }
 
 /* Charges one node against the mount's node quota. */
@@ -646,6 +651,9 @@ tmpfs_node_bytes(
 	/* Adds the cost of the two objects a node holds; the caches do not change once ready. */
 	bytes = tmpfs_slab_object_cost(&tmpfs_inode_cache);
 	bytes += tmpfs_slab_object_cost(&tmpfs_entry_cache);
+
+	/* A large directory also holds a bucket of its hash table for each entry. */
+	bytes += sizeof(struct tmpfs_dirent *);
 
 	/* Succeeded: the memory one node costs. */
 	return bytes;
@@ -992,7 +1000,9 @@ publish_new(
 	struct tmpfs_node *parent;
 	struct tmpfs_state *state;
 	struct tmpfs_dirent *entry;
-	struct tmpfs_dirent **link;
+	struct kern_pmem run;
+	struct kern_pmem old;
+	size_t buckets;
 
 	parent = tmpfs_node(directory);
 	state = parent->state;
@@ -1002,13 +1012,16 @@ publish_new(
 	if (entry == NULL)
 		return ENOMEM;
 
+	/* Takes the hash table the directory is about to need, outside the lock. */
+	buckets = prepare_table(parent, &run);
+
 	/* Links the entry unless the name is taken. */
 	mutex_lock(&state->namespace_lock);
 
-	link = find_entry_link(parent, component);
-	if (*link != NULL) {
+	if (find_entry(parent, component) != NULL) {
 		mutex_unlock(&state->namespace_lock);
 		free_entry(entry);
+		tmpfs_dir_table_release(&run);
 		return EEXIST;
 	}
 
@@ -1016,11 +1029,20 @@ publish_new(
 
 	/* The namespace holds its own reference to the inode. */
 	inode_namespace_ref(inode);
-	*link = entry;
+	tmpfs_dir_append(&parent->dir, entry);
 	if (inode->i_type == INODE_DIR)
 		directory->i_linkcount++;
 
+	/* Puts the table in place when the directory still wants it. */
+	if (buckets != 0)
+		tmpfs_dir_table_install(&parent->dir, &run, buckets, &old);
+	else
+		old = run;
+
 	mutex_unlock(&state->namespace_lock);
+
+	/* Gives back the table that was not used. */
+	tmpfs_dir_table_release(&old);
 
 	/* Reports the published inode. */
 	return 0;
@@ -1095,7 +1117,7 @@ tmpfs_lookup(
 	struct inode **result)
 {
 	struct tmpfs_node *node;
-	struct tmpfs_dirent **link;
+	struct tmpfs_dirent *entry;
 	struct inode *parent;
 
 	/* Rejects a directory outside tmpfs or a missing result. */
@@ -1125,14 +1147,14 @@ tmpfs_lookup(
 	/* Searches the entries under the namespace lock. */
 	mutex_lock(&node->state->namespace_lock);
 
-	link = find_entry_link(node, component);
-	if (*link == NULL) {
+	entry = find_entry(node, component);
+	if (entry == NULL) {
 		mutex_unlock(&node->state->namespace_lock);
 		return ENOENT;
 	}
 
-	inode_ref((*link)->inode);
-	*result = (*link)->inode;
+	inode_ref(entry->inode);
+	*result = entry->inode;
 
 	mutex_unlock(&node->state->namespace_lock);
 
@@ -1271,7 +1293,9 @@ tmpfs_link(
 {
 	struct tmpfs_node *parent;
 	struct tmpfs_dirent *entry;
-	struct tmpfs_dirent **link;
+	struct kern_pmem run;
+	struct kern_pmem old;
+	size_t buckets;
 
 	/* Rejects a directory target with EPERM and anything else unusable with EINVAL. */
 	parent = tmpfs_node(directory);
@@ -1289,22 +1313,35 @@ tmpfs_link(
 	entry = allocate_entry(component, target);
 	if (entry == NULL)
 		return ENOMEM;
+
+	/* Takes the hash table the directory is about to need, outside the lock. */
+	buckets = prepare_table(parent, &run);
+
 	mutex_lock(&parent->state->namespace_lock);
 
-	link = find_entry_link(parent, component);
-	if (*link != NULL) {
+	if (find_entry(parent, component) != NULL) {
 		mutex_unlock(&parent->state->namespace_lock);
 		free_entry(entry);
+		tmpfs_dir_table_release(&run);
 		return EEXIST;
 	}
 
 	entry->cookie = parent->state->next_cookie++;
 	inode_namespace_ref(target);
-	*link = entry;
+	tmpfs_dir_append(&parent->dir, entry);
 
 	/* inode_link() publishes the successful link-count increment. */
 
+	/* Puts the table in place when the directory still wants it. */
+	if (buckets != 0)
+		tmpfs_dir_table_install(&parent->dir, &run, buckets, &old);
+	else
+		old = run;
+
 	mutex_unlock(&parent->state->namespace_lock);
+
+	/* Gives back the table that was not used. */
+	tmpfs_dir_table_release(&old);
 
 	/* Reports the added link. */
 	return 0;
@@ -1318,9 +1355,9 @@ detach_entry(
 	int directory_only)
 {
 	struct tmpfs_node *parent;
-	struct tmpfs_dirent **link;
 	struct tmpfs_dirent *entry;
 	struct tmpfs_node *child;
+	struct kern_pmem old;
 
 	/* Rejects a directory outside tmpfs. */
 	parent = tmpfs_node(directory);
@@ -1330,8 +1367,7 @@ detach_entry(
 	/* Finds the entry and checks its type against the operation. */
 	mutex_lock(&parent->state->namespace_lock);
 
-	link = find_entry_link(parent, component);
-	entry = *link;
+	entry = find_entry(parent, component);
 	if (entry == NULL) {
 		mutex_unlock(&parent->state->namespace_lock);
 		return ENOENT;
@@ -1348,13 +1384,13 @@ detach_entry(
 		return EISDIR;
 	}
 
-	if (directory_only && child->children != NULL) {
+	if (directory_only && child->dir.count != 0) {
 		mutex_unlock(&parent->state->namespace_lock);
 		return ENOTEMPTY;
 	}
 
 	/* Unlinks the entry and drops the link counts it held. */
-	*link = entry->next;
+	tmpfs_dir_remove(&parent->dir, entry);
 	if (entry->inode->i_linkcount != 0)
 		entry->inode->i_linkcount--;
 	if (directory_only) {
@@ -1367,9 +1403,16 @@ detach_entry(
 	if (entry->inode->i_linkcount == 0)
 		entry->inode->i_flags |= INODE_DEAD;
 
+	/* An emptied directory gives up its hash table. */
+	old.paddr = 0;
+	old.size = 0;
+	if (parent->dir.count == 0)
+		tmpfs_dir_table_take(&parent->dir, &old);
+
 	mutex_unlock(&parent->state->namespace_lock);
 
-	/* Drops the namespace reference and frees the entry. */
+	/* Gives back the table, drops the namespace reference and frees the entry. */
+	tmpfs_dir_table_release(&old);
 	inode_namespace_release(entry->inode);
 	free_entry(entry);
 
@@ -1422,12 +1465,14 @@ tmpfs_rename(
 {
 	struct tmpfs_node *old_parent;
 	struct tmpfs_node *new_parent;
-	struct tmpfs_dirent **old_link;
-	struct tmpfs_dirent **new_link;
 	struct tmpfs_dirent *entry;
 	struct tmpfs_dirent *replaced;
 	struct tmpfs_node *moved;
 	struct tmpfs_node *target;
+	struct kern_pmem run;
+	struct kern_pmem old;
+	struct kern_pmem emptied;
+	size_t buckets;
 	int error;
 
 	old_parent = tmpfs_node(old_directory);
@@ -1443,51 +1488,57 @@ tmpfs_rename(
 	    !component_valid(new_component))
 		return EINVAL;
 
+	/* Takes the hash table the new directory is about to need, outside the lock. */
+	buckets = prepare_table(new_parent, &run);
+
 	/* Finds the source entry. */
 	mutex_lock(&old_parent->state->namespace_lock);
 
-	old_link = find_entry_link(old_parent, old_component);
-	if (*old_link == NULL) {
+	entry = find_entry(old_parent, old_component);
+	if (entry == NULL) {
 		mutex_unlock(&old_parent->state->namespace_lock);
+		tmpfs_dir_table_release(&run);
 		return ENOENT;
 	}
 
-	entry = *old_link;
 	moved = tmpfs_node(entry->inode);
 
 	/* A rename onto itself is a no-op. */
-	new_link = find_entry_link(new_parent, new_component);
-	if (*new_link == entry) {
+	replaced = find_entry(new_parent, new_component);
+	if (replaced == entry) {
 		mutex_unlock(&old_parent->state->namespace_lock);
+		tmpfs_dir_table_release(&run);
 		return 0;
 	}
 
 	/* Unlinks a replaced target of matching kind that is not a full directory. */
-	if (*new_link != NULL) {
-		target = tmpfs_node((*new_link)->inode);
-		if (((*new_link)->inode->i_type == INODE_DIR) !=
+	if (replaced != NULL) {
+		target = tmpfs_node(replaced->inode);
+		if ((replaced->inode->i_type == INODE_DIR) !=
 		    (entry->inode->i_type == INODE_DIR)) {
 			if (entry->inode->i_type == INODE_DIR)
 				error = ENOTDIR;
 			else
 				error = EISDIR;
 			mutex_unlock(&old_parent->state->namespace_lock);
+			tmpfs_dir_table_release(&run);
 			return error;
 		}
 
-		if ((*new_link)->inode == entry->inode) {
+		if (replaced->inode == entry->inode) {
 			mutex_unlock(&old_parent->state->namespace_lock);
+			tmpfs_dir_table_release(&run);
 			return 0;
 		}
 
-		if ((*new_link)->inode->i_type == INODE_DIR &&
-		    target->children != NULL) {
+		if (replaced->inode->i_type == INODE_DIR &&
+		    target->dir.count != 0) {
 			mutex_unlock(&old_parent->state->namespace_lock);
+			tmpfs_dir_table_release(&run);
 			return ENOTEMPTY;
 		}
 
-		replaced = *new_link;
-		*new_link = replaced->next;
+		tmpfs_dir_remove(&new_parent->dir, replaced);
 		if (replaced->inode->i_linkcount != 0)
 			replaced->inode->i_linkcount--;
 		if (replaced->inode->i_type == INODE_DIR &&
@@ -1500,18 +1551,27 @@ tmpfs_rename(
 			replaced->inode->i_flags |= INODE_DEAD;
 	}
 
-	/* Re-finds the old link: removing the target may have changed the same list. */
-	old_link = find_entry_link(old_parent, old_component);
-	entry = *old_link;
-	*old_link = entry->next;
+	/* Takes the entry out of its old directory. */
+	tmpfs_dir_remove(&old_parent->dir, entry);
 
-	/* Moves the entry under its new name with a fresh cookie. */
-	entry->length = new_component->cn_namelen;
+	/* Moves the entry under its new name with a fresh cookie, at the end of the new directory. */
+	entry->length = (uint32_t)new_component->cn_namelen;
 	kern_memcpy(entry->name, new_component->cn_nameptr, entry->length);
 	entry->name[entry->length] = '\0';
 	entry->cookie = old_parent->state->next_cookie++;
-	entry->next = new_parent->children;
-	new_parent->children = entry;
+	tmpfs_dir_append(&new_parent->dir, entry);
+
+	/* Puts the table in place when the new directory still wants it. */
+	if (buckets != 0)
+		tmpfs_dir_table_install(&new_parent->dir, &run, buckets, &old);
+	else
+		old = run;
+
+	/* A directory the entry left empty gives up its hash table. */
+	emptied.paddr = 0;
+	emptied.size = 0;
+	if (old_parent->dir.count == 0)
+		tmpfs_dir_table_take(&old_parent->dir, &emptied);
 
 	/* A moved directory re-parents and moves its dot-dot link. */
 	if (entry->inode->i_type == INODE_DIR && old_directory != new_directory) {
@@ -1523,7 +1583,9 @@ tmpfs_rename(
 
 	mutex_unlock(&old_parent->state->namespace_lock);
 
-	/* Drops the replaced target outside the lock. */
+	/* Gives back the tables that were not used, and drops the replaced target, outside the lock. */
+	tmpfs_dir_table_release(&old);
+	tmpfs_dir_table_release(&emptied);
 	if (replaced != NULL) {
 		inode_namespace_release(replaced->inode);
 		free_entry(replaced);
@@ -1862,12 +1924,10 @@ tmpfs_readdir(
 	int *eof)
 {
 	struct tmpfs_node *node;
-	struct tmpfs_dirent *current;
 	struct tmpfs_dirent *best;
 	uint64_t cookie;
 
 	node = tmpfs_node(file->f_inode);
-	best = NULL;
 	cookie = (uint64_t)file->f_offset;
 
 	/* Rejects a directory outside tmpfs. */
@@ -1900,12 +1960,7 @@ tmpfs_readdir(
 	/* Finds the entry with the smallest cookie above the position. */
 	mutex_lock(&node->state->namespace_lock);
 
-	for (current = node->children; current != NULL; current = current->next) {
-		if (current->cookie > cookie &&
-		    (best == NULL || current->cookie < best->cookie))
-			best = current;
-	}
-
+	best = tmpfs_dir_next(&node->dir, cookie);
 	if (best == NULL) {
 		mutex_unlock(&node->state->namespace_lock);
 		*eof = 1;
@@ -1933,14 +1988,15 @@ tmpfs_retire_namespace(
 	struct tmpfs_node *node;
 	struct tmpfs_dirent *entry;
 	struct tmpfs_dirent *next;
+	struct kern_pmem table;
 
 	/* The admitted DYING mount has no external users or namespace mutations. */
 	node = tmpfs_node(inode);
 	if (node == NULL)
 		return;
 
-	entry = node->children;
-	node->children = NULL;
+	entry = tmpfs_dir_retire(&node->dir, &table);
+	tmpfs_dir_table_release(&table);
 
 	/* Cache owners keep linked nodes alive until the subsequent inode purge. */
 	while (entry != NULL) {
@@ -1959,12 +2015,17 @@ tmpfs_reclaim(
 	struct tmpfs_node *node;
 	struct tmpfs_xattr *attribute;
 	struct tmpfs_xattr *next_attribute;
+	struct kern_pmem table;
 	size_t freed;
 
 	/* Ignores an inode without a node. */
 	node = tmpfs_node(inode);
 	if (node == NULL)
 		return;
+
+	/* Gives back the hash table a directory may still hold. */
+	tmpfs_dir_table_take(&node->dir, &table);
+	tmpfs_dir_table_release(&table);
 
 	/* Frees the pages, returning their charges. */
 	freed = tmpfs_pages_truncate(&node->pages, 0);
