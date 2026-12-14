@@ -328,12 +328,17 @@
 /*
  * MEMORYADDRESSATTRIBUTES (the dword that follows an address): MOCS (6:0) is
  * the low field of the dword; the rest (arbitration priority, compression,
- * cache select, tiled resource mode) stays zero.
+ * cache select, tiled resource mode) stays zero, except the Tiled Resource
+ * Mode (14:13) of the HCP's decoded and reference pictures, where 3
+ * (TRMODE_TILEF) names Tile4.  The HCP uses it for those two pictures only;
+ * every other buffer is linear.
  *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen125.xml
- * (MEMORYADDRESSATTRIBUTES).
+ * (MEMORYADDRESSATTRIBUTES, Tiled Resource Mode).
  */
 #define XE_VCMD_ATTRIBUTES_MOCS_MASK		0x7fU
+#define XE_VCMD_ATTRIBUTES_TILE_MODE_SHIFT	13U
+#define XE_VCMD_ATTRIBUTES_TILE_MODE_TILE4	3U
 
 /*
  * The HEVC decoder (HCP) of the same engine.
