@@ -1649,8 +1649,10 @@ drv_pcat_graphics_backend_get_framebuffer(
 
 /*
  * Stands in for kern_text_suspend(): the text console is not modelled on the host.
+ *
+ * Weak, so a test of the boot framebuffer display counts the calls.
  */
-void
+__attribute__((weak)) void
 kern_text_suspend(void)
 {
 	/* Ends the test: the tested path reached a service the host does not have. */
@@ -1659,8 +1661,10 @@ kern_text_suspend(void)
 
 /*
  * Stands in for kern_text_resume(): the text console is not modelled on the host.
+ *
+ * Weak, as kern_text_suspend()'s stand-in is.
  */
-void
+__attribute__((weak)) void
 kern_text_resume(void)
 {
 	/* Ends the test: the tested path reached a service the host does not have. */
@@ -1933,8 +1937,10 @@ kern_boot_handoff(
 
 /*
  * Stands in for kern_boot_framebuffer(): the boot handoff is not modelled on the host.
+ *
+ * Weak, so a test of the boot framebuffer display (host-bootfb-console-test.c) links with its own handoff.
  */
-int
+__attribute__((weak)) int
 kern_boot_framebuffer(
 	const char *prefix,
 	struct kern_boot_framebuffer *framebuffer)
@@ -1982,8 +1988,10 @@ kern_io_out8(
 
 /*
  * Stands in for kern_pmem_to_kernel(): the physical memory is not modelled on the host.
+ *
+ * Weak, so a test of the boot framebuffer display links with its own staging area.
  */
-void *
+__attribute__((weak)) void *
 kern_pmem_to_kernel(
 	kern_physaddr_t address)
 {

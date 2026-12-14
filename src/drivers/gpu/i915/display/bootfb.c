@@ -28,8 +28,13 @@
  * The CPU writes the framebuffer through a write-combining view: the
  * aperture's (device.c) when the framebuffer lies in it, as it does on the
  * iGPU, else a view of its own.  While a lease is held the kernel's text
- * console does not draw (it would draw over the frames); it is given the
- * screen back when the lease ends, also when its holder exits or crashes.
+ * console does not draw (it would draw over the frames).  A lease that
+ * showed no frame gives the console the screen back when it ends, also
+ * when its holder exits or crashes.  After a frame the console has left
+ * the screen for good unless the display core returns it: when no lease
+ * is left in the system, the core asks the display (console_surface)
+ * whether the plane shows the firmware's framebuffer again, and the
+ * console redraws it if so (docs/specs/gpu-display.md section 12).
  *
  * When the firmware's plane can be flipped and the node's step takes the
  * flips (xd9-step.h), the frames are shown by flipping that plane instead
@@ -112,6 +117,9 @@ struct i915_bootfb {
 	/* The framebuffer as the display uses it. */
 	struct i915_bootfb_layout layout;
 
+	/* The loader's record of it, which the display core compares the console's screen with. */
+	struct kern_boot_framebuffer boot;
+
 	/* The CPU's write-combining view of the visible rows. */
 	volatile uint8_t *fb_cpu;
 
@@ -170,6 +178,7 @@ static int i915_bootfb_cursor_set(void *device, void *session, void *object, con
 static int i915_bootfb_cursor_move(void *device, void *session, const struct gpu_display_cursor_move *request);
 static int i915_bootfb_cursor_hide(void *device, void *session, const struct gpu_display_cursor_hide *request);
 static int i915_bootfb_edid(void *device, void *session, struct gpu_display_edid *request);
+static int i915_bootfb_console_surface(void *device, struct kern_boot_framebuffer *surface);
 
 /*
  * The display operations of the boot framebuffer display.
@@ -193,7 +202,7 @@ static const struct drv_gpu_display_ops i915_bootfb_ops = {
 	NULL,
 	NULL,
 	i915_bootfb_edid,
-	NULL
+	i915_bootfb_console_surface
 };
 
 static int i915_bootfb_view(struct i915_device *device, struct i915_bootfb *bootfb);
@@ -256,6 +265,9 @@ drv_i915_bootfb_bind_ops(
 		    error);
 		return;
 	}
+
+	/* The loader's record, which the console's return is checked against. */
+	bootfb->boot = boot_framebuffer;
 
 	/* The CPU's write-combining view of it. */
 	error = i915_bootfb_view(device, bootfb);
@@ -1753,8 +1765,56 @@ i915_bootfb_unmap(
 }
 
 /*
+ * Answers whether the plane shows the firmware's framebuffer again (the
+ * display console_surface operation).
+ *
+ * The core asks with no lease left in the system and the text console off
+ * the screen.  The answer is the loader's record when no session holds the
+ * panel's lease and the plane is the firmware's (copied frames were drawn
+ * into the firmware's framebuffer itself; a flipped plane is checked by its
+ * live registers, which also tell a flip back that did not latch and a
+ * scaler mode that was not put back); EBUSY otherwise.
+ */
+static int
+i915_bootfb_console_surface(
+	void *opaque,
+	struct kern_boot_framebuffer *surface)
+{
+	struct i915_device *device;
+	struct i915_resident_display *rd;
+	int shows;
+
+	device = opaque;
+
+	/* A node without this display is not asked; it shows nothing of the boot framebuffer. */
+	if (!i915_bootfb_display.bound || device->display == NULL)
+		return ENODEV;
+
+	/* The lease and the registers are read together, under the lease mutex. */
+	rd = &device->display->rd;
+	drv_i915_present_lease_init(device->display);
+	mutex_lock(&rd->mutex);
+
+	shows = 0;
+	if (rd->owner == NULL)
+		shows = drv_i915_xd9_flip_shows_firmware();
+	if (shows != 0)
+		*surface = i915_bootfb_display.boot;
+
+	mutex_unlock(&rd->mutex);
+
+	/* Succeeded when the firmware's framebuffer is on the screen again. */
+	if (shows == 0)
+		return EBUSY;
+	return 0;
+}
+
+/*
  * Ends the current lease: the staging area's mapping goes first, and the
- * text console gets the screen back.  The caller holds the lease mutex.
+ * plane shows the firmware's framebuffer again.  A lease that showed no
+ * frame lets the text console draw at once; after a frame the display core
+ * returns it once no lease is left (the console_surface operation).  The
+ * caller holds the lease mutex.
  */
 static void
 i915_bootfb_end_lease(
@@ -1781,7 +1841,7 @@ i915_bootfb_end_lease(
 	/* The display shows no frame of a lease any more. */
 	rd->active = 0;
 
-	kern_logf("i915: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the screen goes back to the text console\n",
+	kern_logf("i915: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer; the text console comes back once no lease is left\n",
 	    (unsigned long long)rd->lease,
 	    (unsigned long long)rd->sequence,
 	    (unsigned long long)i915_bootfb_display.frames);
@@ -1790,7 +1850,7 @@ i915_bootfb_end_lease(
 	rd->owner = NULL;
 	rd->lease = 0U;
 
-	/* The text console draws its retained screen again. */
+	/* The text console draws its retained screen again, when a lease that showed no frame stopped it. */
 	kern_text_resume();
 }
 
