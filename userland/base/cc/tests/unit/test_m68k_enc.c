@@ -360,7 +360,13 @@ static const struct m68k_vector shift_vectors[] = {
  * Values referenced: [M68KPRM] EXT 0100 100 opmode 000 rrr (010, 011, 111), SWAP 0100 1000 0100 0rrr, Scc
  * 0101 cccc 11 ea, JSR 0100 1110 10 ea, JMP 0100 1110 11 ea, LINK 0100 1110 0101 0rrr (word) and 0100 1000
  * 0000 1rrr (long), UNLK 0100 1110 0101 1rrr, TRAP 0100 1110 0100 vvvv, MOVEM 0100 1d00 1s ea and the
- * register mask, NOP 4E71, RTS 4E75, ILLEGAL 4AFC.
+ * register mask, NOP 4E71, RTS 4E75, ILLEGAL 4AFC, CAS 0000 1 ss 0 11 ea (ss 01 byte, 10 word, 11 long) then the
+ * extension word 0000 000 Du 000 Dc ([M68KPRM] CAS, 4-67).
+ *
+ * The effective address fields of the CAS rows are (a0) 010 000 = 0x10, (8,a1) 101 001 = 0x29, (a2,d3.l*4) 110 010 =
+ * 0x32 with the brief extension word 0 011 1 10 0 00000000 = 0x3C00 (d3, long index, scale 4, displacement 0),
+ * (xxx).L 111 001 = 0x39, (xxx).W 111 000 = 0x38, (a0)+ 011 000 = 0x18, -(a3) 100 011 = 0x23.  The first word of a
+ * CAS is 0x08C0 or'ed with ss << 9 (byte 0x0AC0, word 0x0CC0, long 0x0EC0) and the field.
  */
 static const struct m68k_vector misc_vectors[] = {
 	{ "ext.w %d0", "48 80", "0100 100 010 000 000" },
@@ -416,7 +422,23 @@ static const struct m68k_vector misc_vectors[] = {
 	{ "movem.l %a0-%sp,-(%sp)", "48 E7 00 FF", "all address registers: bits 8-15 reversed to bits 7-0" },
 	{ "movem.l %d0-%d7/%a0-%a7,(%a0)", "48 D0 FF FF", "every register: mask 0xFFFF" },
 	{ "movem.w (%a0)+,%d1", "4C 98 00 02", "0100 1100 10 011 000; mask bit 1" },
-	{ "movem.l %d0,0x1000:w", "48 F8 00 01 10 00", "0100 1000 11 111 000: the mask, then the short address" }
+	{ "movem.l %d0,0x1000:w", "48 F8 00 01 10 00", "0100 1000 11 111 000: the mask, then the short address" },
+	{ "cas.b %d0,%d1,(%a0)", "0A D0 00 40", "0x0AC0 | 0x10; extension Du = 1 (bits 8-6 = 001 = 0x0040), Dc = 0" },
+	{ "cas.w %d2,%d3,(%a0)", "0C D0 00 C2", "0x0CC0 | 0x10; extension Du = 3 (0x00C0) | Dc = 2" },
+	{ "cas.l %d4,%d5,(%a0)", "0E D0 01 44", "0x0EC0 | 0x10; extension Du = 5 (0x0140) | Dc = 4" },
+	{ "cas %d0,%d1,(%a0)", "0C D0 00 40", "a missing suffix is the word form" },
+	{ "cas.b %d0,%d1,8(%a1)", "0A E9 00 40 00 08", "0x0AC0 | 0x29; extension 0x0040; the displacement 8 after it" },
+	{ "cas.w %d7,%d0,8(%a1)", "0C E9 00 07 00 08", "0x0CC0 | 0x29; extension Du = 0, Dc = 7" },
+	{ "cas.l %d1,%d2,(8,%a1)", "0E E9 00 81 00 08", "0x0EC0 | 0x29; extension Du = 2 (0x0080) | Dc = 1; the parenthesised displacement" },
+	{ "cas.b %d0,%d1,(%a2,%d3.l*4)", "0A F2 00 40 3C 00", "0x0AC0 | 0x32; extension 0x0040; brief word 0x3C00" },
+	{ "cas.w %d2,%d3,(%a2,%d3.l*4)", "0C F2 00 C2 3C 00", "0x0CC0 | 0x32; extension 0x00C2; brief word 0x3C00" },
+	{ "cas.l %d4,%d5,(%a2,%d3.l*4)", "0E F2 01 44 3C 00", "0x0EC0 | 0x32; extension 0x0144; brief word 0x3C00" },
+	{ "cas.b %d0,%d1,0x12345678", "0A F9 00 40 12 34 56 78", "0x0AC0 | 0x39; extension 0x0040; the long address" },
+	{ "cas.w %d2,%d3,0x12345678", "0C F9 00 C2 12 34 56 78", "0x0CC0 | 0x39; extension 0x00C2" },
+	{ "cas.l %d4,%d5,0x12345678", "0E F9 01 44 12 34 56 78", "0x0EC0 | 0x39; extension 0x0144" },
+	{ "cas.l %d1,%d2,0x1000:w", "0E F8 00 81 10 00", "0x0EC0 | 0x38; extension 0x0081; the short address" },
+	{ "cas.w %d0,%d1,(%a0)+", "0C D8 00 40", "0x0CC0 | 0x18: a postincrement is a memory alterable mode" },
+	{ "cas.l %d0,%d1,-(%a3)", "0E E3 00 40", "0x0EC0 | 0x23: a predecrement is a memory alterable mode" }
 };
 
 /*
@@ -588,6 +610,9 @@ static const char *const rejected_texts[] = {
 	"add.l 4(%pc),(%a0)", "addi.l %d0,%d1", "addi.l (%a0),%d1", "addx.l %d0,(%a0)", "addx.l (%a0)+,(%a1)+", "addx.l -(%a0),%d1",
 	"addx.l #1,%d0", "subx.l %d0,%a0", "link %d0,#1", "link %a0,%d1", "link %a0,(%a1)", "unlk %d0", "unlk (%a0)", "unlk #1",
 	"ext.l %a0", "ext.l (%a0)", "extb.l #1", "swap %a0", "swap (%a0)", "seq.l %d0", "seq.w %d0", "sne %d0,%d1", "trap %d0", "trap (%a0)",
+	"cas.l %d0,%d1,%d2", "cas.l %d0,%d1,#1", "cas.l %d0,%d1,%a0", "cas.l %d0,%d1,4(%pc)", "cas.l %d0,%d1,(4,%pc,%d2.w)",
+	"cas.l %a0,%d1,(%a2)", "cas.l %d0,%a1,(%a2)", "cas.l (%a0),%d1,(%a2)", "cas.l #1,%d1,(%a2)", "cas.l %d0,%d1", "cas.l %d0", "cas.l",
+	"cas.l %d0,%d1,(%a0),%d2", "cas.x %d0,%d1,(%a0)", "cas.s %d0,%d1,(%a0)", "cas.d %d0,%d1,(%a0)",
 	"bra %d0", "bra (%a0)", "bra #1", "bra 4(%a0)", "bra -(%a0)", "bra %a0", "bsr %d0", "beq (%a0)", "bne 4(%pc)",
 
 	/* Constants out of range. */
@@ -2903,7 +2928,7 @@ test_enc_coverage(void)
 		"move", "moveq", "movea", "lea", "pea", "clr", "add", "adda", "addi", "addq", "addx", "sub", "suba", "subi", "subq", "subx", "and",
 		"andi", "or", "ori", "eor", "eori", "not", "neg", "negx", "muls", "mulu", "divs", "divu", "divsl", "divul", "lsl", "lsr", "asl",
 		"asr", "ext", "extb", "swap", "cmp", "cmpa", "cmpi", "tst", "bra", "bsr", "beq", "bne", "jsr", "jmp", "rts", "link", "unlk",
-		"movem", "trap", "illegal", "nop", "seq", "sne", "st", "sf"
+		"movem", "trap", "illegal", "nop", "seq", "sne", "st", "sf", "cas"
 	};
 	unsigned index;
 
@@ -3993,6 +4018,110 @@ test_enc_fpu_coverage(void)
 		check_mnemonic_has_vector(mnemonics[index]);
 }
 
+/*
+ * Reads what the assembler says about a text: the diagnostics the assembly adds to the scratch file.
+ */
+static void
+assemble_diagnostics(
+	const char *text,
+	char *out,
+	size_t capacity)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	size_t length;
+	long start;
+	int status;
+
+	/* Marks where this assembly's messages begin. */
+	open_diagnostic_stream();
+	fflush(diagnostic_stream);
+	start = ftell(diagnostic_stream);
+	status = assemble_text(text, &obj, &diag);
+	zc_obj_free(&obj);
+	CHECK_I64(status, -1);
+
+	/* Reads the messages back, and leaves the file at its end for the next assembly. */
+	fflush(diagnostic_stream);
+	fseek(diagnostic_stream, start, SEEK_SET);
+	length = fread(out, 1, capacity - 1, diagnostic_stream);
+	out[length] = '\0';
+	fseek(diagnostic_stream, 0, SEEK_END);
+}
+
+/*
+ * Checks the compare and swap: the canonical text of three operands, the encoder's own refusal of a wrong count, and
+ * that only cas takes a third operand, every other mnemonic keeping the diagnostic it had.
+ */
+static void
+test_enc_cas(void)
+{
+	static const struct {
+		const char *text;
+		const char *mnemonic;
+	} three[] = {
+		{ "move.l %d0,%d1,%d2", "move.l" }, { "add.l %d0,%d1,%d2", "add.l" }, { "lea (%a0),%a1,%a2", "lea" },
+		{ "muls.l %d0,%d1,%d2", "muls.l" }, { "lsl.l #1,%d0,%d1", "lsl.l" }, { "swap %d0,%d1,%d2", "swap" },
+		{ "fmove.x %fp0,%fp1,%fp2", "fmove.x" }, { "foo %d0,%d1,%d2", "foo" }, { "nop %d0,%d1,%d2", "nop" },
+		{ "cas.l %d0,%d1,(%a0),%d2", "cas.l" }
+	};
+	struct m68k_asm_inst inst;
+	struct m68k_encoded encoded;
+	char text[TEXT_SIZE];
+	char messages[MESSAGE_SIZE];
+	char expected[MESSAGE_SIZE];
+	const char *message;
+	unsigned index;
+	int status;
+
+	/* The canonical text: the mnemonic with its size, a tab, then the three operands separated by a comma and a space. */
+	make_inst(&inst, "cas", M68K_SIZE_L, 3, op_dreg(0), op_dreg(1));
+	inst.op[2] = op_kind(M68K_OPD_IND, 0, 0);
+	status = m68k_format_inst(&inst, text, sizeof(text));
+	CHECK_I64(status, 0);
+	CHECK_STR(text, "cas.l\t%d0, %d1, (%a0)");
+	make_inst(&inst, "cas", M68K_SIZE_NONE, 3, op_dreg(7), op_dreg(6));
+	inst.op[2] = op_kind(M68K_OPD_ABS_L, 0, 0x1000);
+	status = m68k_format_inst(&inst, text, sizeof(text));
+	CHECK_I64(status, 0);
+	CHECK_STR(text, "cas.w\t%d7, %d6, 4096");
+
+	/* The encoder of an instruction built from parts gives the same words as the text. */
+	make_inst(&inst, "cas", M68K_SIZE_B, 3, op_dreg(0), op_dreg(1));
+	inst.op[2] = op_kind(M68K_OPD_IND, 0, 0);
+	status = m68k_encode(&inst, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.word_count, 2);
+	CHECK_U64(encoded.words[0], 0x0AD0);
+	CHECK_U64(encoded.words[1], 0x0040);
+
+	/* The encoder refuses the wrong number of operands, and a register that is not a data register. */
+	make_inst(&inst, "cas", M68K_SIZE_L, 2, op_dreg(0), op_dreg(1));
+	check_error(&inst, "wrong number of operands");
+	make_inst(&inst, "cas", M68K_SIZE_L, 3, op_areg(0), op_dreg(1));
+	inst.op[2] = op_kind(M68K_OPD_IND, 0, 0);
+	check_error(&inst, "the compare and update operands must be data registers");
+	make_inst(&inst, "move", M68K_SIZE_L, 3, op_dreg(0), op_dreg(1));
+	inst.op[2] = op_dreg(2);
+	check_error(&inst, "wrong number of operands");
+
+	/* Every mnemonic but cas refuses a third operand with the diagnostic it gave before; cas refuses a fourth. */
+	for (index = 0;
+	     index < ZC_COUNTOF(three);
+	     index++) {
+		assemble_diagnostics(three[index].text, messages, sizeof(messages));
+		sprintf(expected, "too many operands for '%s'", three[index].mnemonic);
+		check_count++;
+		if (strstr(messages, expected) == NULL) {
+			sprintf(check_message, "[%.200s] did not say [%.100s]: [%.300s]", three[index].text, expected, messages);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
+
+	/* A third operand is accepted for cas in the upper case too. */
+	check_expected_text("CAS.L %d4,%d5,(%a0)", (const unsigned char *)"\x0E\xD0\x01\x44", 4);
+}
+
 int
 main(void)
 {
@@ -4015,6 +4144,7 @@ main(void)
 	test_enc_hooks();
 	test_enc_sequence();
 	test_enc_coverage();
+	test_enc_cas();
 	test_enc_errors();
 	test_enc_fpu_vectors();
 	test_enc_fpu_sweeps();
