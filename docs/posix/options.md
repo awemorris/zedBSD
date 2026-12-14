@@ -58,7 +58,7 @@ The utility groups (CD, FR, SD, UP, UU) count programs, not functions; they are 
 | `_XOPEN_UNIX` | XSI option | claimed (`1`), requirements unmet | `_XOPEN_VERSION` is `700` (800 required), `c17` is missing, the UP option is not advertised. **Do not claim** until these are fixed (see [xsi](xsi.md)). |
 | `_XOPEN_CRYPT` | Encryption group | claimed (`1`), provided | `crypt` accepts a `$6$` setting and the two-character salt of the traditional DES (see [libc](libc.md)). Keep the claim. |
 | `_XOPEN_ENH_I18N` | Enhanced internationalization group | claimed (`1`) | must not be `-1` on an XSI system. The wide-character limits are in [environment](environment.md). |
-| `_XOPEN_SHM` | Shared memory group | claimed (`1`), partial | must not be `-1` on an XSI system. The System V shared memory functions exist as an emulation (see [libc](libc.md)). |
+| `_XOPEN_SHM` | Shared memory group | claimed (`1`), provided | must not be `-1` on an XSI system. The System V shared memory functions are in the kernel (see [syscalls](syscalls.md) `shmget`, `shmat`, `shmctl`, `shmdt`). Keep the claim. |
 | `_XOPEN_REALTIME` | Realtime group | not claimed (`-1`) | needs `_POSIX_MEMLOCK` (absent), `_POSIX_PRIORITY_SCHEDULING` (absent) and the rest of the list. Consistent. Do not claim. |
 | `_XOPEN_REALTIME_THREADS` | Realtime threads group | not claimed (`-1`) | needs priority inheritance, protection and thread scheduling (absent). Consistent. Do not claim. |
 
@@ -70,7 +70,7 @@ Judged from the macros above. A group is listed when it is advertised, or when a
 
 | Claim | Why not | To claim it |
 | --- | --- | --- |
-| `_XOPEN_UNIX` (the XSI option) | `_XOPEN_VERSION` is 700; no `c17`; the UP option is not advertised; 8 XSI functions (System V IPC) are partial | the three items above; the partial functions need not all be fixed |
+| `_XOPEN_UNIX` (the XSI option) | `_XOPEN_VERSION` is 700; no `c17`; the UP option is not advertised | the three items above |
 | `_POSIX_MESSAGE_PASSING` with the value `200809L` | the value is not allowed | value `202405L` |
 | `_XOPEN_REALTIME`, `_XOPEN_REALTIME_THREADS`, `_POSIX_PRIORITY_SCHEDULING`, `_POSIX_MEMLOCK`, `_POSIX_TYPED_MEMORY_OBJECTS`, `_POSIX_THREAD_PRIO_*`, `_POSIX_THREAD_PRIORITY_SCHEDULING`, the CPU-time clocks, sporadic servers | the functions are absent | do not claim; the current `-1` is right |
 

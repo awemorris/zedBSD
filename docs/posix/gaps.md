@@ -12,11 +12,11 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 | Area | Document | Result |
 | --- | --- | --- |
 | Headers | [headers.md](headers.md) | 86 headers: 4 partial, 82 supported |
-| System interfaces: kernel | [syscalls.md](syscalls.md) | 192 functions: 4 n/a, 8 partial, 180 supported |
+| System interfaces: kernel | [syscalls.md](syscalls.md) | 192 functions: 4 n/a, 0 partial, 188 supported |
 | System interfaces: C library | [libc.md](libc.md) | 866 functions: 0 missing, 54 partial, 812 supported |
 | Threads and realtime | [threads-realtime.md](threads-realtime.md) | 185 functions: 27 n/a, 8 partial, 150 supported |
 | Utilities | [utilities.md](utilities.md) | 155 utilities: 1 missing, 9 n/a, 9 partial, 136 supported |
-| XSI and option groups | [xsi.md](xsi.md), [options.md](options.md) | 123 XSI functions: 115 supported, 8 partial; 36 XSI utilities: 32 supported, 4 partial |
+| XSI and option groups | [xsi.md](xsi.md), [options.md](options.md) | 123 XSI functions: 123 supported, 0 partial; 36 XSI utilities: 32 supported, 4 partial |
 | Shell | [shell.md](shell.md) | 211 cases: 193 match the expected output, 6 fail, 12 have no expected output (checked) |
 | Environment | [environment.md](environment.md) | 80 variables: 27 missing, 9 n/a, 44 supported; other sections are listed by row |
 
@@ -36,13 +36,10 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 
 | Class | Gap | Impact | Effort | What is missing | Where |
 | --- | --- | --- | --- | --- | --- |
-| Base, XSI | `printf` family: radix character, rounding direction, wide forms | M | S | the decimal point is always `.` whatever `LC_NUMERIC` says (the `'` flag does use its grouping); the rounding direction of `fesetround` is not read (the result is rounded to nearest, ties to even); the stream forms of the wide-character printf (`fwprintf`, `vfwprintf`, `wprintf`, `vwprintf`) return a byte count, not a count of wide characters | `src/libc/format.c`, `src/libc/wide-extra.c`; [libc](libc.md) `printf` and the other 11 rows |
+| Base, XSI | `printf` family: radix character, rounding direction | M | S | the decimal point is always `.` whatever `LC_NUMERIC` says (the `'` flag does use its grouping); the rounding direction of `fesetround` is not read (the result is rounded to nearest, ties to even) | `src/libc/format.c`; [libc](libc.md) `printf` and the other 11 rows |
 | Base | Wide `scanf`: the `%[` set | L | M | `%[` and `%l[` of `wscanf`, `fwscanf`, `swscanf` and the `v` forms match a set of bytes, so a multibyte character written in the set is compared byte by byte (in the POSIX locale every character is one byte, so only a UTF-8 locale is affected) | [libc](libc.md) `vfwscanf`, `vswscanf`; `src/libc/scan.c` |
 | Base | `<complex.h>`: the trigonometric and inverse functions | L | M | `cacos`, `casin`, `catan`, `ccos`, `csin`, `ctan` and the `h` forms, each with the `f` and `l` forms (36 functions) are declared but not defined, so a program that calls one fails to link; the type-generic macros of `<tgmath.h>` that reach them fail the same way. The six `l` forms that exist (`cabsl`, `cargl`, `cexpl`, `clogl`, `cpowl`, `csqrtl`) have the precision and range of `double` | [libc](libc.md), [headers](headers.md) |
-| XSI | System V IPC: `semop` semantics | M | L | the operations of one call are not atomic; `sem_op == 0` never waits; no `SEM_UNDO` (no `semadj` at exit); a removed set is not reported with `EIDRM` | [libc](libc.md) `semop`; needs a kernel facility for undo at exit |
-| XSI | System V IPC: `semctl` and the structures | M | S | `GETALL` and `SETALL` handle only the first semaphore; `GETNCNT`, `GETZCNT`, `GETPID` return 0; `IPC_SET` of the three families is ignored; `shm_nattch`, `shm_cpid`, `shm_lpid` are not filled | [libc](libc.md) `semctl`, `msgctl`, `shmctl`; src/libc/sysv-ipc.c |
 | XSI | `_XOPEN_VERSION` is 700 | M | S | the standard requires `800` on an XSI system; `_POSIX2_VERSION` is `200809L` and the standard gives `202405L` | [xsi](xsi.md); include/libc/features.h |
-| XSI | System V IPC: message queue size | L | M | a queue holds 16 messages of up to 248 bytes (`EMSGSIZE` above); waits by polling every 10 ms; a removed queue is not reported with `EIDRM` | [libc](libc.md) `msgget`, `msgsnd`, `msgrcv` |
 | Base | Feature macros of `<unistd.h>` | L | S | `_POSIX_THREAD_SAFE_FUNCTIONS` is `-1`; `_POSIX_THREADS`, `_POSIX_TIMERS`, `_POSIX_MONOTONIC_CLOCK`, `_POSIX_SEMAPHORES`, `_POSIX_REALTIME_SIGNALS` are `200809L` where Issue 8 requires `202405L` | [headers](headers.md) |
 | Base | Names missing from otherwise present headers | L | S | `O_EXEC`, `O_SEARCH`; `ucontext_t.uc_stack` | [headers](headers.md) |
 | Options | Option macro values | L | S | `_POSIX_MESSAGE_PASSING`, `_POSIX_SHARED_MEMORY_OBJECTS`, `_POSIX_THREAD_ATTR_STACKSIZE`, `_POSIX_THREAD_PROCESS_SHARED` are `200809L` where the standard allows only `-1`, `0` or `202405L`; `_POSIX_MEMLOCK_RANGE` is `-1` although `mlock` and `munlock` work; `sysconf` does not report them | [options](options.md) |
@@ -53,7 +50,7 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 | --- | --- | --- | --- | --- | --- |
 | Base | Robust mutexes | M | L | `PTHREAD_MUTEX_ROBUST` is rejected (`ENOTSUP`); `pthread_mutex_consistent` always fails | [threads and realtime](threads-realtime.md) |
 | Base | Asynchronous I/O execution | L | M | every request completes inside the call that submits it (allowed), so the call returns after the transfer, `aio_cancel` always reports `AIO_ALLDONE` and `aio_suspend` returns at once for a submitted request; `aio_reqprio` other than 0 fails with `EINVAL`; a `SIGEV_THREAD` notification is lost when its thread cannot be created | [threads and realtime](threads-realtime.md) |
-| MSG | Message queue limits | L | M | a queue holds at most 1024 messages of 65536 bytes with at most 4 MiB in all, 256 queues exist at once and together reserve at most 16 MiB; more fails with `ENOSPC` | [threads and realtime](threads-realtime.md) `mq_open` |
+| MSG | Message queue limits | L | M | a queue holds at most 1024 messages of 65536 bytes with at most 4 MiB in all, 256 queues exist at once and together reserve at most 16 MiB; more fails with `ENOSPC`; `mq_open` with `O_CREAT` checks `attr` against these limits (and the queue's memory is taken) before it looks the name up, so opening an existing queue with an `attr` that is invalid or over a limit fails, where the standard gives `O_CREAT` no effect on an existing queue | [threads and realtime](threads-realtime.md) `mq_open`; `mq_open` in src/kern/posix-mq.c |
 
 ### Utilities
 
