@@ -22,7 +22,10 @@ MAILX_SOURCES := \
 	userland/base/mailx/receive.c \
 	userland/base/mailx/cmd-box.c \
 	userland/base/mailx/cmd-msg.c \
-	userland/base/mailx/cmd-compose.c
+	userland/base/mailx/cmd-compose.c \
+	userland/base/mailx/box.c \
+	userland/base/mailx/msglist.c \
+	userland/base/mailx/msgout.c
 
 $(eval $(call USERLAND_PACKAGE,mailx,mailx,*,y,basic,$(MAILX_SOURCES),y,base,,,,,,,usr/bin))
 

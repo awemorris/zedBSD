@@ -90,7 +90,7 @@ static void read_stream_into_body(struct mx_draft *draft, FILE *stream, size_t *
 static void joined_addresses(const struct mx_list *list, struct mx_buf *out);
 static void prompt_for_list(const char *label, struct mx_list *list);
 static char *read_answer(const char *prompt);
-static void print_list_field(const char *label, const struct mx_list *list);
+static void print_list_field(FILE *out, const char *label, const struct mx_list *list);
 
 /*
  * Takes in the body of a message from a stream.
@@ -725,20 +725,37 @@ static void
 escape_print(
 	const struct mx_draft *draft)
 {
+	FILE *out;
+	size_t lines;
+	size_t index;
+
+	/* Counts the lines, so that a message longer than the screen goes through the pager. */
+	lines = 4;
+	for (index = 0;
+	     index < draft->body.length;
+	     index++) {
+		if (draft->body.data[index] == '\n')
+			lines++;
+	}
+
+	/* Opens the pager when the message is long. */
+	out = mx_pager_open(lines);
+
 	/* Writes the heading. */
-	fputs("-------\nMessage contains:\n", stdout);
+	fputs("-------\nMessage contains:\n", out);
 
 	/* Writes the header fields the message has. */
-	print_list_field("To", &draft->to);
-	print_list_field("Cc", &draft->cc);
-	print_list_field("Bcc", &draft->bcc);
+	print_list_field(out, "To", &draft->to);
+	print_list_field(out, "Cc", &draft->cc);
+	print_list_field(out, "Bcc", &draft->bcc);
 	if (draft->subject != NULL)
-		fprintf(stdout, "Subject: %s\n", draft->subject);
+		fprintf(out, "Subject: %s\n", draft->subject);
 
 	/* Writes the body after an empty line. */
-	fputs("\n", stdout);
-	fwrite(draft->body.data, 1, draft->body.length, stdout);
-	fputs("(continue)\n", stdout);
+	fputs("\n", out);
+	fwrite(draft->body.data, 1, draft->body.length, out);
+	fputs("(continue)\n", out);
+	mx_pager_close(out);
 }
 
 /* Reads a file, or the output of a command if the argument begins with an exclamation mark, into the body. */
@@ -1111,6 +1128,7 @@ read_answer(
 /* Writes a header field with a list of addresses, if the list has any. */
 static void
 print_list_field(
+	FILE *out,
 	const char *label,
 	const struct mx_list *list)
 {
@@ -1126,6 +1144,6 @@ print_list_field(
 	joined.capacity = 0;
 	mx_buf_reset(&joined);
 	joined_addresses(list, &joined);
-	fprintf(stdout, "%s: %s\n", label, joined.data);
+	fprintf(out, "%s: %s\n", label, joined.data);
 	mx_buf_free(&joined);
 }
