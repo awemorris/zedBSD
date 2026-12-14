@@ -28,7 +28,7 @@ static void iwifi_protocol_lmac_decode(const uint8_t *bytes, struct intel_wifi_p
 static uint32_t iwifi_protocol_get_le32(const uint8_t *bytes);
 static uint64_t iwifi_protocol_get_le64(const uint8_t *bytes);
 static int iwifi_protocol_table_validate(const struct intel_wifi_protocol_command_table *table, const struct iwifi_required_version *required, size_t required_count);
-static int iwifi_protocol_alive_decode_layout(const struct intel_wifi_protocol_message *message, uint32_t generation, uint8_t version, size_t size, struct intel_wifi_protocol_alive *alive);
+static int iwifi_protocol_alive_decode_layout(const struct intel_wifi_protocol_message *message, uint32_t generation, uint8_t version, size_t size, int sku_required, struct intel_wifi_protocol_alive *alive);
 
 /*
  * The command versions the boot path depends on, as the pinned firmware
@@ -108,9 +108,11 @@ static const struct iwifi_required_version iwifi_core107_required[] = {
 	{0x0cU, 0xfeU, 99U, 1U}};
 
 /*
- * The same list for the API 100 images, without the ALIVE row, which is
- * checked separately because the two API 100 images list its notification at
- * version 7 and at version 8.
+ * The same list for the API 100 images, without the ALIVE row and the
+ * country-answer row, which are checked separately because the two API 100 GF
+ * images list the ALIVE notification at version 7 and at version 8, and the
+ * country answer (1, 0xc8) at notification version 6 in the GF images and at
+ * 5 in the HR image.
  *
  * Value referenced: linux-firmware 20261124 (commit
  * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
@@ -130,7 +132,6 @@ static const struct iwifi_required_version iwifi_api100_required[] = {
 	{0x01U, 0x98U, 1U, 0U},
 	{0x01U, 0x9bU, 6U, 0U},
 	{0x01U, 0xa9U, 1U, 0U},
-	{0x01U, 0xc8U, 1U, 6U},
 	{0x01U, 0xd0U, 1U, 0U},
 	{0x01U, 0xd2U, 4U, 0U},
 	{0x01U, 0xeeU, 3U, 0U},
@@ -169,6 +170,21 @@ static const struct iwifi_required_version iwifi_profile_absent[] = {
 /* The ALIVE notification versions the two API 100 images list. */
 #define IWIFI_API100_ALIVE_VERSION_LOW 7U
 #define IWIFI_API100_ALIVE_VERSION_HIGH 8U
+
+/*
+ * The country-answer command version and the two notification versions the
+ * API 100 images list.
+ *
+ * Values referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+ * intel/iwlwifi/iwlwifi-bz-b0-gf-a0-100.ucode (version 6) and
+ * intel/iwlwifi/iwlwifi-bz-b0-hr-b0-100.ucode (version 5) (command version
+ * record, type 48, read by zedBSD).
+ */
+#define IWIFI_API100_COUNTRY_OPCODE 0xc8U
+#define IWIFI_API100_COUNTRY_COMMAND_VERSION 1U
+#define IWIFI_API100_COUNTRY_NOTIFICATION_LOW 5U
+#define IWIFI_API100_COUNTRY_NOTIFICATION_HIGH 6U
 
 /*
  * Takes the command version record of an image as a table, without copying it.
@@ -319,14 +335,17 @@ drv_intel_wifi_protocol_command_table_validate_core107(
  * Checks that a command-version table speaks the API 100 command set the
  * driver encodes.
  *
- * The two API 100 images differ in the ALIVE notification version, 7 for the
- * Bz image and 8 for the Sc image, and both are accepted.
+ * The two API 100 GF images differ in the ALIVE notification version, 7 for
+ * the Bz image and 8 for the Sc image, and both are accepted.  The country
+ * answer is accepted at notification version 5 (the HR image) and 6 (the GF
+ * images).
  */
 int
 drv_intel_wifi_protocol_command_table_validate_api100(
 	const struct intel_wifi_protocol_command_table *table)
 {
 	struct intel_wifi_protocol_command_version alive;
+	struct intel_wifi_protocol_command_version country;
 	int result;
 
 	/* Requires the API 100 list and the absent list. */
@@ -354,6 +373,25 @@ drv_intel_wifi_protocol_command_table_validate_api100(
 		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
 	}
 
+	/* Finds the country answer, a command with a notification version. */
+	result = drv_intel_wifi_protocol_command_version_lookup(
+		table, INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC_WIDE,
+		IWIFI_API100_COUNTRY_OPCODE, &country);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return result;
+
+	/* Refuses another command version of the country update. */
+	if (country.command_version != IWIFI_API100_COUNTRY_COMMAND_VERSION)
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+
+	/* Refuses a country answer version other than 5 and 6. */
+	if (country.notification_version !=
+		    IWIFI_API100_COUNTRY_NOTIFICATION_LOW &&
+	    country.notification_version !=
+		    IWIFI_API100_COUNTRY_NOTIFICATION_HIGH) {
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
 	/* Succeeded: the table is one of the two pinned API 100 images'. */
 	return INTEL_WIFI_PROTOCOL_OK;
 }
@@ -370,15 +408,21 @@ drv_intel_wifi_protocol_alive_decode_v8(
 	/* Decodes the 152-byte layout. */
 	return iwifi_protocol_alive_decode_layout(
 		message, generation, INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION,
-		INTEL_WIFI_PROTOCOL_ALIVE_V8_SIZE, alive);
+		INTEL_WIFI_PROTOCOL_ALIVE_V8_SIZE, 1, alive);
 }
 
 /*
  * Decodes the ALIVE notification of a device whose firmware was chosen from
  * the board-variant table.
  *
- * Not implemented yet: every message is refused as unsupported, and nothing
- * calls it.
+ * Versions 6 and 7 have the 144-byte layout and version 8 the 152-byte one;
+ * every check of the other decoders applies, except that an all-zero board
+ * signature is accepted and stored as zero, because the firmware of these
+ * devices takes no platform data.
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/pnvm.c (iwl_pnvm_load: an all-zero
+ * board signature means no platform-data step).
  */
 int
 drv_intel_wifi_protocol_alive_decode_variant(
@@ -386,12 +430,29 @@ drv_intel_wifi_protocol_alive_decode_variant(
 	uint32_t generation,
 	struct intel_wifi_protocol_alive *alive)
 {
-	(void)message;
-	(void)generation;
-	(void)alive;
+	uint8_t version;
 
-	/* Refuses every message until the decoder is written. */
-	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	/* Decodes the 152-byte layout of version 8. */
+	if (message != NULL &&
+	    message->version == INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION) {
+		return iwifi_protocol_alive_decode_layout(
+			message, generation, INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION,
+			INTEL_WIFI_PROTOCOL_ALIVE_V8_SIZE, 0, alive);
+	}
+
+	/*
+	 * Takes the 144-byte layout of version 7 when the message carries it,
+	 * else of version 6, which refuses every other version as unsupported
+	 * after the checks of the epoch.
+	 */
+	version = INTEL_WIFI_PROTOCOL_ALIVE_VERSION;
+	if (message != NULL &&
+	    message->version == INTEL_WIFI_PROTOCOL_ALIVE_V7_VERSION) {
+		version = INTEL_WIFI_PROTOCOL_ALIVE_V7_VERSION;
+	}
+	return iwifi_protocol_alive_decode_layout(
+		message, generation, version, INTEL_WIFI_PROTOCOL_ALIVE_SIZE, 0,
+		alive);
 }
 
 /*
@@ -461,7 +522,7 @@ drv_intel_wifi_protocol_alive_decode(
 
 	/* Decodes the 144-byte layout. */
 	return iwifi_protocol_alive_decode_layout(
-		message, generation, version, INTEL_WIFI_PROTOCOL_ALIVE_SIZE,
+		message, generation, version, INTEL_WIFI_PROTOCOL_ALIVE_SIZE, 1,
 		alive);
 }
 
@@ -927,7 +988,8 @@ iwifi_protocol_table_validate(
 /*
  * Decodes an ALIVE notification of one of the two layouts: the 144-byte
  * layout of versions 6 and 7, or the 152-byte layout of version 8, whose last
- * eight bytes are the platform id.
+ * eight bytes are the platform id.  A caller that takes an all-zero board
+ * signature passes sku_required 0.
  *
  * Value referenced: Linux v7.3
  * drivers/net/wireless/intel/iwlwifi/fw/api/alive.h (struct iwl_alive_ntf_v7
@@ -939,6 +1001,7 @@ iwifi_protocol_alive_decode_layout(
 	uint32_t generation,
 	uint8_t version,
 	size_t size,
+	int sku_required,
 	struct intel_wifi_protocol_alive *alive)
 {
 	struct intel_wifi_protocol_alive decoded;
@@ -983,9 +1046,14 @@ iwifi_protocol_alive_decode_layout(
 	if (decoded.status != INTEL_WIFI_PROTOCOL_ALIVE_HEALTHY)
 		return INTEL_WIFI_PROTOCOL_FAILED;
 
-	/* Refuses a notification without a board signature. */
-	if ((decoded.sku[0] | decoded.sku[1] | decoded.sku[2]) == 0U)
+	/*
+	 * Refuses a notification without a board signature, unless the caller
+	 * takes one.
+	 */
+	if (sku_required &&
+	    (decoded.sku[0] | decoded.sku[1] | decoded.sku[2]) == 0U) {
 		return INTEL_WIFI_PROTOCOL_MISSING;
+	}
 
 	/*
 	 * Refuses a firmware that asks for a restore region: the driver has

@@ -87,6 +87,10 @@ struct iwifi_fwapi_probe {
 #define IWIFI_FWAPI_CAPABILITY_MULTI_QUEUE_RX 68U
 #define IWIFI_FWAPI_CAPABILITY_MCC_RESPONSE_11AX 89U
 
+/* The two notification versions of the country update that are taken. */
+#define IWIFI_FWAPI_COUNTRY_VERSION_11AX 5U
+#define IWIFI_FWAPI_COUNTRY_VERSION_BASE 6U
+
 /*
  * The opcodes of the classic commands whose version decides a split image's
  * layout, and the first station-command version of the newer station API.
@@ -138,6 +142,9 @@ struct iwifi_fwapi_known {
  * the driver relies on that: it sends the first in its fixed layout and treats
  * the second as an unversioned notification.
  *
+ * The country update (1, 0xc8) is not in this list: its notification version
+ * is 5 or 6, so iwifi_fwapi_country_layout() checks it.
+ *
  * Values referenced: linux-firmware 20260410
  * intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode (the command version record, type
  * 48, read by zedBSD).
@@ -150,7 +157,6 @@ static const struct iwifi_fwapi_probe iwifi_fwapi_unified_gen3_probes[] = {
 	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, INTEL_WIFI_RUNTIME_LATENCY_TOLERANCE_OPCODE, 3U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_CAPABILITY_SELF_LATENCY},
 	{INTEL_WIFI_RUNTIME_FAMILY_RADIO, 0x04U, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
 	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0x77U, 7U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
-	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0xc8U, 1U, 6U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
 	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0xd2U, 4U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
 
 	/* Scan commands. */
@@ -188,7 +194,8 @@ static const struct iwifi_fwapi_probe iwifi_fwapi_unified_gen3_probes[] = {
  * commands the driver encodes.
  *
  * The rows are those of the API 89 list with this profile's versions, without
- * the receive-chains command, which the profile does not send.
+ * the receive-chains command, which the profile does not send, and without
+ * the country update, which iwifi_fwapi_country_layout() checks.
  *
  * Values referenced: linux-firmware 20261124 (commit
  * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
@@ -204,7 +211,6 @@ static const struct iwifi_fwapi_probe iwifi_fwapi_api100_probes[] = {
 	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, INTEL_WIFI_RUNTIME_LATENCY_TOLERANCE_OPCODE, 3U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_CAPABILITY_SELF_LATENCY},
 	{INTEL_WIFI_RUNTIME_FAMILY_RADIO, 0x04U, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
 	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0x77U, 7U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
-	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0xc8U, 1U, 6U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
 	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0xd2U, 4U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
 
 	/* Scan commands. */
@@ -384,6 +390,7 @@ static int iwifi_fwapi_select_split(const struct intel_wifi_protocol_command_tab
 static int iwifi_fwapi_split_scan(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_split_station(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_split_data(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *selected);
+static int iwifi_fwapi_country_layout(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_probe_check(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], const struct iwifi_fwapi_probe *probe);
 static int iwifi_fwapi_rate_control_mld(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], uint8_t config_layout, uint8_t notice_layout, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_rx_session_mld(const struct intel_wifi_protocol_command_table *table, struct intel_wifi_fw_api *selected);
@@ -651,7 +658,6 @@ iwifi_fwapi_select_mld(
 	selected->tx_layout = INTEL_WIFI_TX_COMMAND_VERSION;
 	selected->tx_response_layout = INTEL_WIFI_TX_NOTIFICATION_VERSION;
 	selected->rx_layout = INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION;
-	selected->mcc_response_layout = 6U;
 	selected->power_layout = 7U;
 	selected->beacon_filter_layout = 4U;
 	selected->session_layout = INTEL_WIFI_ASSOC_TIME_RESERVATION_VERSION;
@@ -685,6 +691,14 @@ iwifi_fwapi_select_mld(
 	/* Replaces the layouts the later profiles changed. */
 	if (profile != INTEL_WIFI_FWAPI_PROFILE_API89) {
 		result = iwifi_fwapi_profile_apply(table, profile, selected);
+		if (result != INTEL_WIFI_PROTOCOL_OK)
+			return result;
+	}
+
+	/* Takes the country answer layout from the table, except core 107's. */
+	if (profile != INTEL_WIFI_FWAPI_PROFILE_CORE107) {
+		result = iwifi_fwapi_country_layout(table, capabilities,
+						    selected);
 		if (result != INTEL_WIFI_PROTOCOL_OK)
 			return result;
 	}
@@ -1288,6 +1302,59 @@ iwifi_fwapi_bit(
 
 	/* The bit is set. */
 	return 1;
+}
+
+/*
+ * Reads the country answer layout of an API 89 or API 100 table.
+ *
+ * The table lists the country update (1, 0xc8) at command version 1 and
+ * notification version 5 or 6, and the layout is that notification version.
+ * Version 5 is the layout of the 11ax country answer, which the image must
+ * announce with its capability bit; an image without it is refused.
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/mvm/nvm.c (iwl_mvm_update_mcc, which
+ * reads the version-4 answer below version 8 only when the image has the
+ * 11ax country-answer capability) and
+ * drivers/net/wireless/intel/iwlwifi/fw/file.h
+ * (IWL_UCODE_TLV_CAPA_MCC_UPDATE_11AX_SUPPORT).
+ */
+static int
+iwifi_fwapi_country_layout(
+	const struct intel_wifi_protocol_command_table *table,
+	const uint32_t capabilities[5],
+	struct intel_wifi_fw_api *selected)
+{
+	struct intel_wifi_protocol_command_version version;
+	int result;
+
+	/* Looks up the country update. */
+	result = drv_intel_wifi_protocol_command_version_lookup(
+		table, INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE,
+		IWIFI_FWAPI_OPCODE_COUNTRY_UPDATE, &version);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+
+	/* Refuses another command version. */
+	if (version.command_version != 1U)
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+
+	/* Refuses an answer version other than 5 and 6. */
+	if (version.notification_version != IWIFI_FWAPI_COUNTRY_VERSION_11AX &&
+	    version.notification_version != IWIFI_FWAPI_COUNTRY_VERSION_BASE) {
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
+	/* Refuses version 5 from an image without the 11ax capability. */
+	if (version.notification_version == IWIFI_FWAPI_COUNTRY_VERSION_11AX &&
+	    !iwifi_fwapi_bit(capabilities, 5U,
+			     IWIFI_FWAPI_CAPABILITY_MCC_RESPONSE_11AX)) {
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
+	/* Succeeded: the layout is the table's version. */
+	selected->mcc_response_layout = version.notification_version;
+	return INTEL_WIFI_PROTOCOL_OK;
 }
 
 /*
