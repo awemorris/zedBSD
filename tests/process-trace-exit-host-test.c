@@ -217,6 +217,7 @@ void kern_test_checkpoint(enum kern_test_checkpoint_id id, void *object)
 #define UNUSED_STUB(name)						\
 	__asm__(".globl " #name "\n" #name ": ud2\n")
 UNUSED_STUB(clock_ticks_ceil);
+UNUSED_STUB(robust_release_current);
 UNUSED_STUB(cred_alloc_root);
 UNUSED_STUB(cred_ref);
 UNUSED_STUB(cwdinfo_clone);
