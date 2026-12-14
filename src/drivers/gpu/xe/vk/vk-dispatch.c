@@ -25,6 +25,7 @@
 #include "vk-gfx.h"
 #include "vk-instance.h"
 #include "vk-transport.h"
+#include "vk-video.h"
 
 #include <kern/klog.h>
 
@@ -107,6 +108,9 @@ drv_xe_vk_dispatch(
 	case XE_VK_OBJ_SWAPCHAIN:
 		error = xe_dispatch_unported(opcode, "wsi", reader);
 		break;
+	case XE_VK_OBJ_VIDEO_SESSION:
+		error = drv_xe_video_dispatch(session, opcode, reader, reply);
+		break;
 	default:
 		error = xe_dispatch_builtin(session, opcode, reader, reply);
 		break;
@@ -165,6 +169,12 @@ xe_dispatch_route(
 		return XE_VK_OBJ_COMMAND_BUFFER;
 	if (opcode >= GPU_OP_CREATE_COMMAND_POOL && opcode <= GPU_OP_CMD_EXECUTE_COMMANDS)
 		return XE_VK_OBJ_COMMAND_BUFFER;
+
+	/* zedBSD's video queries, sessions and parameters belong to video (the video recordings to cmdbuf). */
+	if ((opcode >= GPU_OP_OWN_FIRST && opcode <= XE_VK_VIDEO_OP_LAST_ROUTED) ||
+	    opcode == GPU_OP_GET_PHYSICAL_DEVICE_VIDEO_ENCODE_QUALITY_LEVEL_PROPERTIES ||
+	    opcode == GPU_OP_GET_ENCODED_VIDEO_SESSION_PARAMETERS)
+		return XE_VK_OBJ_VIDEO_SESSION;
 
 	/* Everything else (instance, device, queue, version, transport) is the router's own. */
 	return XE_VK_OBJ_NONE;

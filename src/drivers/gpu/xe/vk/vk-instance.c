@@ -845,6 +845,7 @@ xe_instance_queue_families(
 	struct i915_wire_writer *reply)
 {
 	VkQueueFamilyProperties family;
+	VkQueueFamilyProperties video;
 	uint64_t array_count;
 	uint32_t count;
 
@@ -856,8 +857,10 @@ xe_instance_queue_families(
 	if (reader->error != 0)
 		return EINVAL;
 
-	/* One family. */
+	/* A device that offers video decode has its video family after the graphics one. */
 	count = 1U;
+	if (session->vk->video != 0)
+		count = 2U;
 
 	/* An array longer than the families is malformed. */
 	if (array_count > count)
@@ -881,12 +884,22 @@ xe_instance_queue_families(
 	if (session->vk->xe->gts[XE_GT_PRIMARY].timestamp_hz != 0U)
 		family.timestampValidBits = 36U;
 
+	/*
+	 * Describes the video family: one queue of video decode on the media
+	 * GT's first video decoder, with no timestamps and no image transfer.
+	 */
+	kern_memset(&video, 0, sizeof(video));
+	video.queueFlags = VK_QUEUE_VIDEO_DECODE_BIT_KHR;
+	video.queueCount = 1U;
+
 	/* Replies the present word, the count and as many families as the array holds. */
 	drv_i915_wire_reply_u64(reply, 1U);
 	drv_i915_wire_reply_u32(reply, count);
 	drv_i915_wire_reply_u64(reply, array_count);
 	if (array_count >= 1U)
 		i915_vkc_enc_VkQueueFamilyProperties(reply, &family);
+	if (array_count >= 2U)
+		i915_vkc_enc_VkQueueFamilyProperties(reply, &video);
 
 	/* Succeeded: the queue family is reported. */
 	return 0;
