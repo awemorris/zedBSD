@@ -35,6 +35,18 @@
 #define INTEL_WIFI_RX_FRAME_FAMILY 0U
 #define INTEL_WIFI_RX_FRAME_OPCODE 0xc1U
 #define INTEL_WIFI_RX_FRAME_NOTIFICATION_VERSION 5U
+
+/*
+ * The received-frame notification of the core 107 images (version 9), and
+ * the band value of a delivery whose decoder does not read the band.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/rx.h (struct iwl_rx_mpdu_desc,
+ * the version-9 notification) and fw/api/phy-ctxt.h (PHY_BAND_5, PHY_BAND_24
+ * and PHY_BAND_6).
+ */
+#define INTEL_WIFI_RX_FRAME_NOTIFICATION_V9_VERSION 9U
+#define INTEL_WIFI_RX_BAND_UNKNOWN 0xffU
 #define INTEL_WIFI_RX_FRAME_DESCRIPTOR_SIZE 64U
 #define INTEL_WIFI_RX_FRAME_BODY_MAX 4032U
 
@@ -121,8 +133,20 @@ struct intel_wifi_rx_delivery {
 	uint8_t key_index;
 	uint8_t tsf_valid;
 	uint8_t reorder_valid;
+
+	/*
+	 * The band the frame arrived on, bits 7:6 of the MAC, PHY and band
+	 * byte: 0 is 5 GHz, 1 is 2.4 GHz, 2 is 6 GHz.
+	 * INTEL_WIFI_RX_BAND_UNKNOWN when the decoder does not read it (every
+	 * path that zero-fills a delivery sets it).
+	 */
+	uint8_t band;
 };
 
+/*
+ * Accepts an image whose received-frame layout is 5 or 9; the decoders read
+ * the rate word through drv_intel_wifi_rate_to_v2(), format 3 from version 6.
+ */
 int
 drv_intel_wifi_rx_validate(
 	const struct intel_wifi_fw_api *api);

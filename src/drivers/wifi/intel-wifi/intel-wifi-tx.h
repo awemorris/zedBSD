@@ -39,6 +39,19 @@
 #define INTEL_WIFI_TX_COMMAND_VERSION 10U
 #define INTEL_WIFI_TX_NOTIFICATION_VERSION 7U
 
+/*
+ * The later transmit layouts: the command version 12 (the version-10 layout
+ * the encoder writes) and the response versions 8 and 9 (one layout with
+ * version 7; version 9 carries the rate word in format 3).
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/tx.h (struct iwl_tx_cmd and
+ * struct iwl_tx_resp, versions 6 to 9).
+ */
+#define INTEL_WIFI_TX_COMMAND_V12_VERSION 12U
+#define INTEL_WIFI_TX_NOTIFICATION_V8_VERSION 8U
+#define INTEL_WIFI_TX_NOTIFICATION_V9_VERSION 9U
+
 #define INTEL_WIFI_TX_COMMAND_FIXED_SIZE 28U
 #define INTEL_WIFI_TX_MAC_HEADER_MAX 36U
 #define INTEL_WIFI_TX_COMMAND_BUFFER_SIZE                                     \
@@ -229,6 +242,12 @@ struct intel_wifi_tx_legacy_response {
 	uint8_t rate_index_invalid;
 };
 
+/*
+ * Accepts an image whose transmit command layout is 10 or 12 and whose
+ * response layout is 7, 8 or 9; the command is encoded in the version-10
+ * layout for both, and the completion decoder reads versions 7 to 9 in one
+ * layout (the rate word in format 3 from version 9).
+ */
 int
 drv_intel_wifi_tx_validate(
 	const struct intel_wifi_fw_api *api);

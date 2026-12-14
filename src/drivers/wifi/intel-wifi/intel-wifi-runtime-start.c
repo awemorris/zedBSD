@@ -13,6 +13,19 @@
 #include <kern/kcrt.h>
 
 /*
+ * The largest country answer of version 6, the one layout the start decodes:
+ * the 20-byte header and up to 110 channel words.  The answer buffer is sized
+ * for the longer version-10 answer.
+ *
+ * Value referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h (struct
+ * iwl_mcc_update_resp_v4).
+ */
+#define IWIFI_RUNTIME_START_MCC_V6_RESPONSE_MAX \
+	(INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MIN + \
+	 INTEL_WIFI_RUNTIME_COUNTRY_CHANNEL_LIMIT * 4U)
+
+/*
  * The notifications of the operational start, in the order they arrive; 0 is
  * none of them.
  */
@@ -130,12 +143,12 @@ drv_intel_wifi_runtime_start_init(
 	 */
 	kern_memset(session, 0, sizeof(*session));
 	kern_memcpy(session->command_version_bytes, command_table->bytes,
-	       sizeof(session->command_version_bytes));
+	       INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES);
 
 	/* Describes the copied bytes as a table. */
 	result = drv_intel_wifi_protocol_command_table_parse(
 		session->command_version_bytes,
-		sizeof(session->command_version_bytes), &copied_table);
+		INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES, &copied_table);
 	if (result != INTEL_WIFI_PROTOCOL_OK) {
 		kern_memset(session, 0, sizeof(*session));
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
@@ -160,6 +173,16 @@ drv_intel_wifi_runtime_start_init(
 	session->rf_type = rf_type;
 	session->generation = generation_seed;
 	session->nvm = *nvm;
+
+	/*
+	 * Starts without a board variant and with the scratch MAC id taken from
+	 * the silicon revision; the controller changes them between init and
+	 * run.
+	 */
+	session->variant = NULL;
+	session->scratch_revision = hardware_revision;
+	session->command_version_length = 0U;
+	session->reset_handshake_done = 0U;
 
 	/* Stores the LTR choice as a flag. */
 	if (ltr_enabled)
@@ -470,7 +493,7 @@ iwifi_runtime_start_load_and_profile(
 	/* Refuses a version record of another length. */
 	offset = session->files.ucode_manifest.command_versions_offset;
 	length = session->files.ucode_manifest.command_versions_length;
-	if (length != sizeof(session->command_version_bytes))
+	if (length != INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES)
 		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
 
 	/* Refuses a version record outside the image. */
@@ -488,7 +511,7 @@ iwifi_runtime_start_load_and_profile(
 	/* Describes the copied bytes as a table. */
 	result = drv_intel_wifi_protocol_command_table_parse(
 		session->command_version_bytes,
-		sizeof(session->command_version_bytes), &table);
+		INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES, &table);
 	if (result != INTEL_WIFI_PROTOCOL_OK)
 		return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 
@@ -1693,8 +1716,8 @@ iwifi_runtime_start_send_step(
 		request.minimum_response_length =
 			INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MIN;
 		request.maximum_response_length =
-			INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MAX;
-		response_capacity = sizeof(session->response_bytes);
+			IWIFI_RUNTIME_START_MCC_V6_RESPONSE_MAX;
+		response_capacity = IWIFI_RUNTIME_START_MCC_V6_RESPONSE_MAX;
 	} else {
 		request.minimum_response_length = 0U;
 		request.maximum_response_length = 0U;
