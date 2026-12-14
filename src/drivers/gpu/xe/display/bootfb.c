@@ -150,8 +150,10 @@ struct xe_bootfb {
 
 	/*
 	 * The lease: its holder (NULL while free), its value, the value the
-	 * next claim gives (from 1, never reused), the sequence of its newest
-	 * presentation (0 before the first), and the tick that presentation
+	 * next claim gives (from 1, never reused), the number of the
+	 * display's newest presentation (0 before the first of the boot; a
+	 * claim does not reset it), the number before the lease's first
+	 * presentation (lease_start), and the tick the newest presentation
 	 * completed at.  active is nonzero while the lease has a frame on the
 	 * screen.
 	 */
@@ -159,8 +161,21 @@ struct xe_bootfb {
 	uint64_t lease;
 	uint64_t next_lease;
 	uint64_t sequence;
+	uint64_t lease_start;
 	uint64_t present_tick;
 	int active;
+
+	/*
+	 * The copy of the lease (holder, value and generation) the cursor
+	 * operations check under the native display's cursor lock, without
+	 * the lease mutex.  Written with both the lease mutex and the cursor
+	 * lock held: by a claim, by the end of a lease (which clears the
+	 * holder and the value first of all) and by the change of the
+	 * generation.
+	 */
+	void *cursor_owner;
+	uint64_t cursor_lease;
+	uint64_t cursor_generation;
 
 	/* Frames shown in all, and the copy ticks summed since the last timing line. */
 	uint64_t frames;
@@ -187,6 +202,8 @@ static int xe_bootfb_cursor_move(void *opaque, void *private_session, const stru
 static int xe_bootfb_cursor_hide(void *opaque, void *private_session, const struct gpu_display_cursor_hide *request);
 static int xe_bootfb_edid(void *opaque, void *private_session, struct gpu_display_edid *request);
 static int xe_bootfb_cursor_lease(struct xe_bootfb *bootfb, void *private_session, uint64_t lease, uint64_t generation);
+static void xe_bootfb_cursor_copy(struct xe_bootfb *bootfb);
+static void xe_bootfb_cursor_forget(struct xe_bootfb *bootfb);
 static int xe_bootfb_console_surface(void *opaque, struct kern_boot_framebuffer *surface);
 
 /*
@@ -352,6 +369,7 @@ drv_xe_bootfb_init(
 
 	/* The first generation, with the extent the display reports. */
 	bootfb->generation = 1U;
+	bootfb->cursor_generation = 1U;
 	xe_bootfb_extent(device, bootfb, &bootfb->reported_width, &bootfb->reported_height);
 
 	/* The panel's physical size from its EDID, where the display is driven natively. */
@@ -469,6 +487,75 @@ drv_xe_bootfb_session_close(
 
 	/* Ends the session's leases of the external outputs. */
 	drv_xe_outputs_session_close(device, session);
+}
+
+/*
+ * Answers the core's wait for the adoption of an ungated presentation or
+ * commit, without waiting (the display adoption_wait operation).
+ *
+ * The specification is in bootfb.h.
+ */
+int
+drv_xe_bootfb_adoption_wait(
+	void *opaque,
+	void *private_session,
+	uint64_t lease,
+	uint64_t *sequence,
+	uint64_t *adopted)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	uint64_t newest;
+	uint64_t latched;
+	int external;
+	int native;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* An external output answers with the number asked about; its lock is not taken. */
+	external = drv_xe_outputs_holds(device, private_session, lease);
+	if (external) {
+		if (adopted != NULL)
+			*adopted = *sequence;
+		return 0;
+	}
+
+	/* A device without the display has no lease. */
+	if (bootfb == NULL)
+		return EBUSY;
+
+	/* Only the panel's lease holder asks, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	if (bootfb->owner == NULL || bootfb->owner != private_session || bootfb->lease != lease) {
+		mutex_unlock(&bootfb->lock);
+		return EBUSY;
+	}
+
+	/* The newest presentation or commit is adopted when its flip is seen latched; a look at the live surface, without a wait. */
+	newest = bootfb->sequence;
+	native = drv_xe_native_ready(device);
+	if (native) {
+		error = drv_xe_native_wait(device, 0U, &latched);
+		if (error == 0) {
+			bootfb->present_tick = latched;
+		} else if (error == ETIMEDOUT) {
+			/* Not latched yet: the number before it is the one the presentation waited for, and none is before the lease's first. */
+			if (newest > bootfb->lease_start)
+				newest = newest - 1U;
+		}
+	}
+
+	/* The number asked about stays as it is. */
+	if (adopted != NULL)
+		*adopted = newest;
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Succeeded: the number is answered. */
+	return 0;
 }
 
 /*
@@ -951,10 +1038,13 @@ xe_bootfb_claim(
 	bootfb->owner = private_session;
 	bootfb->lease = bootfb->next_lease;
 	bootfb->next_lease++;
-	bootfb->sequence = 0U;
+	bootfb->lease_start = bootfb->sequence;
 	bootfb->present_tick = 0U;
 	bootfb->refresh_noted = 0;
 	request->lease = bootfb->lease;
+
+	/* The cursor operations see the new lease from here. */
+	xe_bootfb_cursor_copy(bootfb);
 
 	/* The text console stops drawing over the frames, which start on a cleared framebuffer (and cleared buffers when flipped). */
 	kern_text_suspend();
@@ -1166,8 +1256,8 @@ xe_bootfb_wait(
 		return EINVAL;
 	}
 
-	/* Nothing has been presented yet. */
-	if (bootfb->sequence == 0U) {
+	/* Nothing has been presented in this lease yet. */
+	if (bootfb->sequence == bootfb->lease_start) {
 		mutex_unlock(&bootfb->lock);
 		return EAGAIN;
 	}
@@ -1367,9 +1457,9 @@ xe_bootfb_edid(
 }
 
 /*
- * Checks a cursor request's lease and generation under the lease mutex,
- * which the caller holds: EBUSY when the lease is not this session's,
- * ESTALE for another generation.
+ * Checks a cursor request's lease and generation against the copy kept
+ * under the cursor lock, which the caller holds: EBUSY when the lease is
+ * not this session's, ESTALE for another generation.
  */
 static int
 xe_bootfb_cursor_lease(
@@ -1379,15 +1469,51 @@ xe_bootfb_cursor_lease(
 	uint64_t generation)
 {
 	/* Only the lease holder moves the cursor. */
-	if (bootfb->owner == NULL || bootfb->owner != private_session || bootfb->lease != lease)
+	if (bootfb->cursor_owner == NULL || bootfb->cursor_owner != private_session || bootfb->cursor_lease != lease)
 		return EBUSY;
 
 	/* Only the current generation of the display is served. */
-	if (generation != bootfb->generation)
+	if (generation != bootfb->cursor_generation)
 		return ESTALE;
 
 	/* Succeeded: the session holds the lease. */
 	return 0;
+}
+
+/*
+ * Makes the copy of the lease the cursor operations check equal to the
+ * lease.  The caller holds the lease mutex.
+ */
+static void
+xe_bootfb_cursor_copy(
+	struct xe_bootfb *bootfb)
+{
+	/* Both locks are held while the copy is written, the lease mutex first. */
+	drv_xe_native_cursor_lock(bootfb->device);
+
+	bootfb->cursor_owner = bootfb->owner;
+	bootfb->cursor_lease = bootfb->lease;
+	bootfb->cursor_generation = bootfb->generation;
+
+	drv_xe_native_cursor_unlock(bootfb->device);
+}
+
+/*
+ * Makes the cursor operations refuse the lease from now on, which the
+ * end of a lease does before it touches the plane.  The caller holds the
+ * lease mutex.
+ */
+static void
+xe_bootfb_cursor_forget(
+	struct xe_bootfb *bootfb)
+{
+	/* Both locks are held while the copy is written, the lease mutex first. */
+	drv_xe_native_cursor_lock(bootfb->device);
+
+	bootfb->cursor_owner = NULL;
+	bootfb->cursor_lease = 0U;
+
+	drv_xe_native_cursor_unlock(bootfb->device);
 }
 
 /*
@@ -1416,17 +1542,14 @@ xe_bootfb_cursor_set(
 	if (external)
 		return EOPNOTSUPP;
 
-	/* A change of the extent frames are shown at is told first. */
-	xe_bootfb_sync(device, bootfb);
-
-	/* The lease, then the image, under the lease mutex. */
-	mutex_lock(&bootfb->lock);
+	/* The lease, then the image, under the cursor lock; the lease mutex is not taken, so a flip in progress is not waited for. */
+	drv_xe_native_cursor_lock(device);
 
 	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
 	if (error == 0)
 		error = drv_xe_native_cursor_set(device, private_object, request);
 
-	mutex_unlock(&bootfb->lock);
+	drv_xe_native_cursor_unlock(device);
 
 	/* Reports a refusal. */
 	if (error != 0)
@@ -1460,17 +1583,14 @@ xe_bootfb_cursor_move(
 	if (external)
 		return EOPNOTSUPP;
 
-	/* A change of the extent frames are shown at is told first. */
-	xe_bootfb_sync(device, bootfb);
-
-	/* The lease, then the place, under the lease mutex. */
-	mutex_lock(&bootfb->lock);
+	/* The lease, then the place, under the cursor lock; the lease mutex is not taken, so a flip in progress is not waited for. */
+	drv_xe_native_cursor_lock(device);
 
 	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
 	if (error == 0)
 		error = drv_xe_native_cursor_move(device, request->x, request->y);
 
-	mutex_unlock(&bootfb->lock);
+	drv_xe_native_cursor_unlock(device);
 
 	/* Reports a refusal. */
 	if (error != 0)
@@ -1503,17 +1623,14 @@ xe_bootfb_cursor_hide(
 	if (external)
 		return EOPNOTSUPP;
 
-	/* A change of the extent frames are shown at is told first. */
-	xe_bootfb_sync(device, bootfb);
-
-	/* The lease, then the hide, under the lease mutex. */
-	mutex_lock(&bootfb->lock);
+	/* The lease, then the hide, under the cursor lock; the lease mutex is not taken, so a flip in progress is not waited for. */
+	drv_xe_native_cursor_lock(device);
 
 	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
 	if (error == 0)
 		error = drv_xe_native_cursor_hide(device);
 
-	mutex_unlock(&bootfb->lock);
+	drv_xe_native_cursor_unlock(device);
 
 	/* Reports a refusal. */
 	if (error != 0)
@@ -1790,6 +1907,9 @@ xe_bootfb_sync(
 		bootfb->reported_height = height;
 		bootfb->reported_modes = modes;
 		bootfb->generation++;
+
+		/* The cursor operations serve the new generation from here. */
+		xe_bootfb_cursor_copy(bootfb);
 	}
 
 	mutex_unlock(&bootfb->lock);
@@ -1895,6 +2015,9 @@ static void
 xe_bootfb_end_lease(
 	struct xe_bootfb *bootfb)
 {
+	/* No cursor operation reaches the native display for this lease from here on, before the plane is put back. */
+	xe_bootfb_cursor_forget(bootfb);
+
 	/* The display shows no frame of a lease any more; a flipped plane goes back to the framebuffer, the light comes on. */
 	bootfb->active = 0;
 	drv_xe_native_lease_end(bootfb->device);
@@ -1902,13 +2025,12 @@ xe_bootfb_end_lease(
 
 	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer\n",
 	    (unsigned long long)bootfb->lease,
-	    (unsigned long long)bootfb->sequence,
+	    (unsigned long long)(bootfb->sequence - bootfb->lease_start),
 	    (unsigned long long)bootfb->frames);
 
 	/* The display is free. */
 	bootfb->owner = NULL;
 	bootfb->lease = 0U;
-	bootfb->sequence = 0U;
 
 	/* The console draws its retained screen again, when a lease that showed no frame stopped it. */
 	kern_text_resume();

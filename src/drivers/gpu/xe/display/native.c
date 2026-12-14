@@ -207,6 +207,7 @@ struct xe_native {
 	uint32_t fw_wm[XE_NATIVE_WM_WORDS];
 	uint32_t panel_wm[XE_NATIVE_WM_WORDS];
 	struct mutex plane_lock;
+	struct mutex cursor_lock;
 	struct spinlock window_lock;
 	unsigned long window_flags;
 	uint32_t window_before;
@@ -230,7 +231,15 @@ struct xe_native {
 	/* The frames scanned out where they lie. */
 	struct xe_direct direct;
 
-	/* The pipe's cursor plane, and whether it is offered. */
+	/*
+	 * The pipe's cursor plane, and whether it is offered.  The cursor
+	 * lock serializes every use of the cursor plane: the cursor
+	 * operations, the end of a lease and a failure (the flips' failed
+	 * flag is set under it, so a cursor operation after the failure
+	 * finds the plane gone).  The lease mutex is taken before it; the
+	 * plane lock, the window lock and the lease mutex are never taken
+	 * under it, and it is never held while a latch is waited for.
+	 */
 	struct xe_cursor cursor;
 	int cursor_ready;
 
@@ -394,6 +403,7 @@ drv_xe_native_init(
 	native->armed_latched = 1U;
 	spin_init(&native->count_lock, LOCK_RANK_DEVICE, "xe native frame count");
 	(void)mutex_init(&native->plane_lock, LOCK_RANK_DEVICE, "xe native plane");
+	(void)mutex_init(&native->cursor_lock, LOCK_RANK_DEVICE, "xe native cursor");
 	spin_init(&native->window_lock, LOCK_RANK_DEVICE, "xe native window");
 
 	/* How the firmware's pipe shows frames of the panel's extent. */
@@ -1002,10 +1012,12 @@ drv_xe_native_lease_end(
 		return;
 	}
 
-	/* No frame of the lease is read any more, and its cursor is hidden and forgotten. */
+	/* No frame of the lease is read any more, and its cursor is hidden and forgotten, under the cursor lock. */
 	drv_xe_direct_free(&native->direct);
+	mutex_lock(&native->cursor_lock);
 	if (native->cursor_ready)
 		drv_xe_cursor_hide(&native->cursor, 1);
+	mutex_unlock(&native->cursor_lock);
 
 	/* The way back is watched for two frames. */
 	if (switched != 0U)
@@ -1178,8 +1190,43 @@ drv_xe_native_cursor_ready(
 }
 
 /*
+ * Takes the cursor lock; without the native display there is none.
+ */
+void
+drv_xe_native_cursor_lock(
+	struct xe_device *device)
+{
+	struct xe_native *native;
+
+	/* A device without the native display has no cursor plane to guard. */
+	native = device->native;
+	if (native == NULL)
+		return;
+
+	mutex_lock(&native->cursor_lock);
+}
+
+/*
+ * Lets go the cursor lock; without the native display there is none.
+ */
+void
+drv_xe_native_cursor_unlock(
+	struct xe_device *device)
+{
+	struct xe_native *native;
+
+	/* A device without the native display has no cursor plane to guard. */
+	native = device->native;
+	if (native == NULL)
+		return;
+
+	mutex_unlock(&native->cursor_lock);
+}
+
+/*
  * Sets the cursor's image from an object of the lease holder's session:
- * its lines the GPU wrote without snooping are dropped first.
+ * its lines the GPU wrote without snooping are dropped first.  The
+ * caller holds the cursor lock.
  */
 int
 drv_xe_native_cursor_set(
@@ -1211,7 +1258,7 @@ drv_xe_native_cursor_set(
 }
 
 /*
- * Shows the cursor at (x, y).
+ * Shows the cursor at (x, y).  The caller holds the cursor lock.
  */
 int
 drv_xe_native_cursor_move(
@@ -1237,7 +1284,7 @@ drv_xe_native_cursor_move(
 }
 
 /*
- * Hides the cursor; its image is kept.
+ * Hides the cursor; its image is kept.  The caller holds the cursor lock.
  */
 int
 drv_xe_native_cursor_hide(
@@ -3905,11 +3952,15 @@ xe_native_fail(
 	armed = native->armed_surface;
 	live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset);
 
-	/* The plane goes back to the firmware's framebuffer with the cursor hidden, and no flip follows. */
-	xe_native_restore(native);
+	/* The flips fail and the cursor is hidden, under the cursor lock, so no cursor operation is under way once this is let go. */
+	mutex_lock(&native->cursor_lock);
+	native->failed = 1U;
 	if (native->cursor_ready)
 		drv_xe_cursor_hide(&native->cursor, 1);
-	native->failed = 1U;
+	mutex_unlock(&native->cursor_lock);
+
+	/* The plane goes back to the firmware's framebuffer, with no lock of the cursor held. */
+	xe_native_restore(native);
 
 	kern_logf("xe: display: %s (armed 0x%08x, live 0x%08x); presentations are copied from here on\n",
 	    why,

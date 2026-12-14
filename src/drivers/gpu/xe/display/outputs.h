@@ -131,13 +131,16 @@ struct xe_output {
 	struct xe_cx0 phy;
 
 	/*
-	 * The lease: its holder (NULL while free), its value, the sequence of
-	 * its newest presentation (0 before the first) and the tick that
-	 * presentation was armed or seen latched at.
+	 * The lease: its holder (NULL while free), its value, the number of
+	 * the output's newest presentation (0 before the first of the boot; a
+	 * claim does not reset it), the number before the lease's first
+	 * presentation, and the tick that presentation was armed or seen
+	 * latched at.
 	 */
 	void *owner;
 	uint64_t lease;
 	uint64_t sequence;
+	uint64_t lease_start;
 	uint64_t present_tick;
 };
 
