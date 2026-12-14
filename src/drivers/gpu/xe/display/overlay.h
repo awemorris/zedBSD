@@ -59,8 +59,10 @@
  *
  * Locking: struct xe_overlay's lock is taken after the panel's lease mutex
  * and after the external outputs' mutex, and before the native display's
- * plane lock; nothing under it takes the lease mutex, the outputs' mutex or
- * the native display's cursor lock.
+ * plane lock; nothing under it takes the lease mutex or the outputs' mutex.
+ * The native display's cursor lock may be taken under it (a failure of the
+ * flips during a commit or a removal hides the cursor), never the other way
+ * round.
  */
 
 #ifndef DRIVERS_GPU_XE_DISPLAY_OVERLAY_H
