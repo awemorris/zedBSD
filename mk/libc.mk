@@ -53,6 +53,7 @@ LIBC_SOURCES := \
 	src/libc/sysv-ipc.c \
 	src/libc/catalog.c \
 	src/libc/locale-db.c \
+	src/libc/strfmon.c \
 	src/libc/fnmatch.c \
 	src/libc/openbsd.c \
 	src/libc/openbsd-vis.c \
