@@ -63,6 +63,11 @@ main(
 
 	/* Handles a failed tcgetattr operation. */
 	if (tcgetattr(descriptor, &attributes) == 0) {
+		/*
+		 * The speed of the line is the one it had at start-up, which
+		 * the firmware and the terminal at the other end use, and
+		 * getty leaves it as it is.
+		 */
 		attributes.c_iflag = BRKINT | ICRNL | IXON;
 		attributes.c_oflag = OPOST | ONLCR;
 		attributes.c_cflag = CREAD | CS8 | CLOCAL;
@@ -75,8 +80,6 @@ main(
 		attributes.c_cc[VEOF] = 4;
 		attributes.c_cc[VMIN] = 1;
 		attributes.c_cc[VTIME] = 0;
-		(void)cfsetispeed(&attributes, B38400);
-		(void)cfsetospeed(&attributes, B38400);
 		(void)tcsetattr(descriptor, TCSAFLUSH, &attributes);
 	}
 

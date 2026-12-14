@@ -120,6 +120,9 @@
 #define B9600	9600U
 #define B19200	19200U
 #define B38400	38400U
+#define B57600	57600U
+#define B115200	115200U
+#define B230400	230400U
 
 #define TCSANOW	0
 #define TCSADRAIN	1
