@@ -94,8 +94,9 @@ struct gpu_edid {
 
 	/*
 	 * The preferred timing, when has_preferred: the first detailed timing
-	 * of the base block, or, with none there, the first DisplayID timing
-	 * marked preferred when gpu_edid_displayid() added it.
+	 * of the base block, unless the first DisplayID timing marked
+	 * preferred has more active pixels (width times height) or the base
+	 * block has none; then that DisplayID timing.
 	 */
 	uint32_t has_preferred;
 	struct gpu_display_timing preferred;
@@ -110,15 +111,17 @@ int gpu_edid_decode(const uint8_t *bytes, uint32_t length, struct gpu_edid *edid
 /*
  * Adds the detailed timings of the DisplayID sections in an EDID's
  * extension blocks (Type I, tag 0x03, of DisplayID 1.3, and Type VII, tag
- * 0x22, of DisplayID 2.0, read in a section of either version as Linux
- * reads them) to a decode of the same bytes, each with the source
+ * 0x22, of DisplayID 2.0, each read in a section of either version) to a
+ * decode of the same bytes, each with the source
  * GPU_DISPLAY_TIMING_DISPLAYID, in the EDID's order and without repeats.
  * gpu_edid_decode() makes this call itself as its last step; called again
- * on its decode it adds nothing (every timing is a repeat).  When the base
- * block gave no preferred timing, the first timing marked preferred that
- * passes the checks below becomes edid->preferred (has_preferred set),
- * whether it was added, was a repeat of one kept, or was dropped from a
- * full list.
+ * on its decode it adds nothing (every timing is a repeat).  The first
+ * timing marked preferred that passes the checks below, whether it was
+ * added, was a repeat of one kept, or was dropped from a full list,
+ * becomes edid->preferred (has_preferred set) when the base block gave
+ * no preferred timing or gave one of fewer active pixels (width times
+ * height): a sink past the base block's sizes names its own size there
+ * and keeps a smaller one in the base block.
  *
  * The extensions read are blocks 1 to the least of the base block's count
  * (byte 126), the whole blocks length holds less one, and
@@ -163,8 +166,9 @@ int gpu_edid_decode(const uint8_t *bytes, uint32_t length, struct gpu_edid *edid
  * one the zedBSD loader reads (bootloader/uefi/video.c).
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/drm_edid.c
- * (drm_mode_displayid_detailed(), add_displayid_detailed_1_modes()) and
- * drivers/gpu/drm/drm_displayid.c (validate_displayid(),
+ * (drm_mode_displayid_detailed(), add_displayid_detailed_1_modes(),
+ * add_displayid_detailed_modes(): the two tags in a section of any
+ * version) and drivers/gpu/drm/drm_displayid.c (validate_displayid(),
  * displayid_iter_block()).
  */
 int gpu_edid_displayid(const uint8_t *bytes, uint32_t length, struct gpu_edid *edid, uint32_t *added);

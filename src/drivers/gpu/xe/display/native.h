@@ -375,8 +375,9 @@ drv_xe_native_refresh_millihz(
  * picture or not.  Otherwise the sink's EDID (sink NULL, or fewer than
  * 128 bytes of it: none) is decoded (its DisplayID timings included), the
  * pipe's watermark latencies and SAGV block time, and the plane's and the
- * cursor's enabled watermark words are read, and drv_xe_native_refresh_list() decides; msa_ignored is the
- * sink's DPCD 0x007 bit 6 when the DPCD was read.  When the refresh
+ * cursor's enabled watermark words are read, and
+ * drv_xe_native_refresh_list() decides; msa_ignored is the sink's DPCD
+ * 0x007 bit 6 when the DPCD was read.  When the refresh
  * measured at the start differs from the firmware's listed one by more
  * than a quarter of it, the list is dropped (count 0): a coarse check
  * only, since that measure counts whole frames over about 100 ms (one
@@ -667,9 +668,7 @@ drv_xe_native_evade_clear(
  *     vrr_control, XE_REFRESH_VRR; msa_ignored zero, XE_REFRESH_MSA; no
  *     range in the EDID, a range that is not range_limits_only, an EDID
  *     that is not continuous, or t's refresh outside the range,
- *     XE_REFRESH_NO_RANGE (the conditions Linux takes a monitor range on
- *     for a refresh change: drm_edid.c, drm_get_monitor_range(),
- *     get_monitor_range()).
+ *     XE_REFRESH_NO_RANGE.
  *     A refresh is inside the range when v_min_hz * 1000 <= refresh + 50
  *     and refresh <= v_max_hz * 1000 + 50 (in millihertz).
  *  6. The candidates, in the EDID's order: every other timing u with t's
@@ -708,7 +707,9 @@ drv_xe_native_evade_clear(
  * drivers/gpu/drm/i915/display/intel_display.c
  * (intel_set_transcoder_timings_lrr()) and intel_vrr.c
  * (intel_vrr_compute_config(): a refresh change of the vertical total
- * alone within the panel's range).
+ * alone within the panel's range), and drivers/gpu/drm/drm_edid.c
+ * (get_monitor_range(), drm_get_monitor_range(): the range is taken only
+ * when it is "range limits only" in a continuous-frequency EDID 1.4).
  */
 int
 drv_xe_native_refresh_list(
