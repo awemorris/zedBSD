@@ -398,6 +398,8 @@ tests/unit/test_rv_enc.c
 tests/unit/test_rv_fp.c
 tests/unit/test_rv_frame.c
 tests/unit/test_rv_isel.c
+tests/unit/test_urun_printf.c
+tests/unit/test_urun_sys.c
 tests/unit/test_x64_abi.c
 tests/unit/test_x64_c17.c
 tests/unit/test_x64_dec.c
@@ -412,6 +414,8 @@ tests/unit/test_zc_elf.c
 tests/unit/test_zc_float.c
 tests/unit/test_zc_num.c
 tests/unit/test_zc_target.c
+tests/urun/sys-m68k.s
+tests/urun/urun.c
 tests/x64dec.c
 tests/x64dec.h
 tests/x64run.c
