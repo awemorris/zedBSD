@@ -380,7 +380,38 @@ lk_plt_entry_address(
 		zc_internal_error(__FILE__, __LINE__, "a PLT entry address was asked for without a .plt");
 
 	/* The section's start plus the entry's offset in it. */
-	return ctx->s_plt->address + (uint64_t)index * ctx->ops->plt_entry_size;
+	return ctx->s_plt->address + (uint64_t)index * lk_plt_entry_size(ctx);
+}
+
+/*
+ * The size of one PLT entry: the target's stub_size when it has call stubs, else plt_entry_size.
+ */
+uint64_t
+lk_plt_entry_size(
+	const struct lk_ctx *ctx)
+{
+	/* A target with call stubs lays them out at the stub's size. */
+	if (ctx->ops->stub_size != 0)
+		return ctx->ops->stub_size;
+
+	/* Otherwise the entries are the plain jumps. */
+	return ctx->ops->plt_entry_size;
+}
+
+/*
+ * After layout.  The address a call to symbol is directed to: its call stub, which is its PLT entry.  The symbol must have one (lk_has_plt_entry).
+ */
+uint64_t
+lk_call_stub_address(
+	const struct lk_ctx *ctx,
+	const struct lk_symbol *symbol)
+{
+	/* A call goes through a stub only when the scan gave the symbol one; asking otherwise is a bug of the caller. */
+	if (lk_has_plt_entry(symbol) == 0)
+		zc_internal_error(__FILE__, __LINE__, "a call stub address was asked for a symbol without a PLT entry");
+
+	/* The stub is the symbol's entry of the PLT. */
+	return lk_plt_entry_address(ctx, lk_symbol_plt_index(symbol));
 }
 
 /*

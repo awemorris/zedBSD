@@ -125,7 +125,7 @@ lk_got_prepare(
 		plt = lk_output_section_get(ctx, ".plt", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, LK_RANK_PLT);
 		plt->align = 16;
 		plt->synthetic = 1;
-		plt->size = (uint64_t)ctx->plt.count * ctx->ops->plt_entry_size;
+		plt->size = (uint64_t)ctx->plt.count * lk_plt_entry_size(ctx);
 	}
 }
 
@@ -615,7 +615,7 @@ fill_got_dynamic(
 	}
 }
 
-/* Ops->write_plt_entry  entry. */
+/* Writes every PLT entry (a plain jump, or a call stub) through the target's hook. */
 static void
 fill_plt(
 	struct lk_ctx *ctx)
@@ -634,7 +634,12 @@ fill_plt(
 		entry_address = lk_plt_entry_address(ctx, (uint32_t)index);
 		slot_address = lk_got_slot_address(ctx, entry->got_index);
 		place = lk_image_at(ctx, entry_address);
-		ctx->ops->write_plt_entry(place, entry_address, slot_address);
+
+		/* A target with call stubs writes them with the link at hand (to reach the GOT's own address); the others write a plain jump. */
+		if (ctx->ops->stub_size != 0)
+			ctx->ops->write_call_stub(ctx, place, entry_address, slot_address);
+		else
+			ctx->ops->write_plt_entry(place, entry_address, slot_address);
 	}
 }
 

@@ -166,7 +166,9 @@ const struct lk_target_ops rv_lk_target_ops = {
 	7,
 	9,
 	0x800,
-	0x00
+	0x00,
+	0,
+	NULL
 };
 
 static int rv_split_hi_lo(int64_t value, uint32_t *hi20, int32_t *lo12);

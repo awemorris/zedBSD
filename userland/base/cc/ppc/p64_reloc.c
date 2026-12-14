@@ -279,7 +279,9 @@ const struct lk_target_ops p64_lk_target_ops = {
 	ZC_R_PPC64_DTPMOD64,
 	ZC_R_PPC64_DTPREL64,
 	P64_TLS_DTV_BIAS,
-	0
+	0,
+	0,
+	NULL
 };
 
 /*
