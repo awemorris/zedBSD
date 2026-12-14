@@ -63,3 +63,21 @@ __urun_exit:
 	trap #0
 	illegal				| the system call does not return
 	.size __urun_exit,.-__urun_exit
+
+| void *__m68k_read_tp(void)
+| Reports the calling thread's thread pointer in a0 and in d0.  The compiled thread-local access
+| sequences of our compiler and of GCC read it from a0 (jsr __m68k_read_tp, then x@TLSLE added to a0),
+| while a C caller of a function that returns a pointer reads d0, so both hold the value.  A C function
+| cannot return a pointer in a0, so this entry passes the start of the program's headers to the C function
+| __urun_tls_pointer (urun.c), which builds the block of thread-local storage on the first call and returns
+| the thread pointer, and then copies d0 into a0.  Only d0, d1, a0 and a1 are changed, which an ordinary
+| call may destroy.  __ehdr_start is the address the linker gives the start of the ELF header.
+	.globl __m68k_read_tp
+	.type __m68k_read_tp,@function
+__m68k_read_tp:
+	move.l #__ehdr_start,-(%sp)	| the argument: the start of the program's headers
+	jsr __urun_tls_pointer
+	addq.l #4,%sp
+	move.l %d0,%a0			| a0 = d0 = the thread pointer
+	rts
+	.size __m68k_read_tp,.-__m68k_read_tp

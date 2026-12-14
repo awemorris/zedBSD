@@ -418,7 +418,7 @@ test_refused(void)
 	check_refused(LK_OUTPUT_EXEC, ZC_R_68K_GOT32, 0, 0, 0, "not handled");
 	check_refused(LK_OUTPUT_EXEC, ZC_R_68K_PLT32, 0, 0, 0, "not handled");
 	check_refused(LK_OUTPUT_EXEC, ZC_R_68K_RELATIVE, 0, 0, 0, "not handled");
-	check_refused(LK_OUTPUT_EXEC, ZC_R_68K_TLS_LE32, 0, 0, 0, "not handled");
+	check_refused(LK_OUTPUT_EXEC, ZC_R_68K_TLS_LE16, 0, 0, 0, "not handled");
 
 	/* A 32-bit field at the last two bytes of the section reaches past its end. */
 	check_refused(LK_OUTPUT_EXEC, ZC_R_68K_32, 0, TEXT_SIZE - 2U, 0, "extends past the end");

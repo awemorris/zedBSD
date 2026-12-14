@@ -497,6 +497,10 @@ static const struct m68k_reloc_vector reloc_vectors[] = {
 	{ "bne sym", "66 00 00 00", 1, { { ZC_R_68K_PC16, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "no suffix is the word form" },
 	{ "bra.s sym", "60 00", 1, { { ZC_R_68K_PC8, 1, -1, "sym" }, { 0, 0, 0, NULL } }, "the 8-bit field is the low byte of the operation word, one byte before the program counter" },
 	{ "beq.b sym", "67 00", 1, { { ZC_R_68K_PC8, 1, -1, "sym" }, { 0, 0, 0, NULL } }, ".b is the same as .s" },
+	{ "adda.l #x@TLSLE,%a1", "D3 FC 00 00 00 00", 1, { { ZC_R_68K_TLS_LE32, 2, 0, "x" }, { 0, 0, 0, NULL } }, "the offset from the thread pointer: R_68K_TLS_LE32 (37) in the immediate field, after the operation word" },
+	{ "adda.l #x@TLSLE+8,%a1", "D3 FC 00 00 00 00", 1, { { ZC_R_68K_TLS_LE32, 2, 8, "x" }, { 0, 0, 0, NULL } }, "the constant after the modifier is the addend" },
+	{ "adda.l #x@tlsle-4,%a1", "D3 FC 00 00 00 00", 1, { { ZC_R_68K_TLS_LE32, 2, -4, "x" }, { 0, 0, 0, NULL } }, "the modifier is written in either case, and the addend may be negative" },
+	{ "add.l #x@TLSLE,%d0", "D0 BC 00 00 00 00", 1, { { ZC_R_68K_TLS_LE32, 2, 0, "x" }, { 0, 0, 0, NULL } }, "a data register takes the same immediate" },
 	{ "jsr sym", "4E B9 00 00 00 00", 1, { { ZC_R_68K_32, 2, 0, "sym" }, { 0, 0, 0, NULL } }, "jsr to a symbol is an absolute long address" },
 	{ "jmp sym+2", "4E F9 00 00 00 00", 1, { { ZC_R_68K_32, 2, 2, "sym" }, { 0, 0, 0, NULL } }, "jmp the same" },
 	{ "nop\njsr sym", "4E 71 4E B9 00 00 00 00", 1, { { ZC_R_68K_32, 4, 0, "sym" }, { 0, 0, 0, NULL } }, "the offset counts from the section start" },
@@ -577,7 +581,10 @@ static const struct fixup_case fixup_cases[] = {
 	{ ZC_R_68K_NONE, 4, 0, 0, -1, NULL },
 	{ ZC_R_68K_GOT32, 4, 0, 0, -1, NULL },
 	{ ZC_R_68K_PLT32, 4, 0, 0, -1, NULL },
-	{ ZC_R_68K_TLS_LE32, 4, 0, 0, -1, NULL },
+	{ ZC_R_68K_TLS_LE32, 4, 0, 0, 1, NULL },
+	{ ZC_R_68K_TLS_LE32, 2, 0, 0, 1, NULL },
+	{ ZC_R_68K_TLS_LE16, 4, 0, 0, -1, NULL },
+	{ ZC_R_68K_TLS_LE8, 1, 0, 0, -1, NULL },
 	{ 99, 4, 0, 0, -1, NULL }
 };
 
@@ -2302,6 +2309,15 @@ test_enc_apply_fixup(void)
 	/* A constant in an instruction field is checked by the same hook. */
 	check_rejected("move.l #4294967296,%d0");
 	check_rejected("move.w #65536,%d0");
+
+	/* The thread-pointer offset is a long word immediate only: the tree's own assembler spells it @TLSLE and refuses @TPOFF. */
+	check_rejected("adda.l #x@TPOFF,%a1");
+	check_rejected("move.w #x@TLSLE,%d0");
+	check_rejected("move.b #x@TLSLE,%d0");
+	check_rejected("move.l x@TLSLE,%d0");
+	check_rejected("move.l x@TLSLE(%a0),%d0");
+	check_rejected("lea x@TLSLE(%pc),%a0");
+	check_rejected(".long x@TLSLE");
 }
 
 /* Checks the branches the encoder resolves itself: a constant target is the distance from the start of the instruction. */
@@ -2650,33 +2666,33 @@ test_enc_api(void)
 
 	/* A modifier has no meaning on this target, whichever operand it is on. */
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_imm(5), op_dreg(0));
-	inst.op[0].expr.modifier = 1;
+	inst.op[0].expr.modifier = 2;
 	check_error(&inst, "relocation modifier not allowed");
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_DISP, 1, 5), op_dreg(0));
-	inst.op[0].expr.modifier = 1;
+	inst.op[0].expr.modifier = 2;
 	check_error(&inst, "relocation modifier not allowed");
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_ABS_W, 0, 5), op_dreg(0));
-	inst.op[0].expr.modifier = 1;
+	inst.op[0].expr.modifier = 2;
 	check_error(&inst, "relocation modifier not allowed");
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_ABS_L, 0, 5), op_dreg(0));
-	inst.op[0].expr.modifier = 1;
+	inst.op[0].expr.modifier = 2;
 	check_error(&inst, "relocation modifier not allowed");
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_kind(M68K_OPD_PC_DISP, 0, 5), op_dreg(0));
-	inst.op[0].expr.modifier = 1;
+	inst.op[0].expr.modifier = 2;
 	check_error(&inst, "relocation modifier not allowed");
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_index(M68K_OPD_INDEX, 0, 5, 1, 2, 1), op_dreg(0));
-	inst.op[0].expr.modifier = 1;
+	inst.op[0].expr.modifier = 2;
 	check_error(&inst, "relocation modifier not allowed");
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_index(M68K_OPD_PC_INDEX, 0, 500, 1, 2, 1), op_dreg(0));
-	inst.op[0].expr.modifier = 1;
+	inst.op[0].expr.modifier = 2;
 	check_error(&inst, "relocation modifier not allowed");
 
 	/* A modifier has no meaning on this target. */
 	make_inst(&inst, "move", M68K_SIZE_L, 2, op_symbol(M68K_OPD_ABS_L, 0, 1, 0), op_dreg(1));
-	inst.op[0].expr.modifier = 1;
+	inst.op[0].expr.modifier = 2;
 	check_error(&inst, "relocation modifier not allowed");
 	make_inst(&inst, "bra", M68K_SIZE_W, 1, op_symbol(M68K_OPD_TARGET, 0, 1, 0), op_none());
-	inst.op[0].expr.modifier = 1;
+	inst.op[0].expr.modifier = 2;
 	check_error(&inst, "relocation modifier not allowed");
 
 	/* An index built by hand with a bad register, size or scale. */

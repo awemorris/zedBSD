@@ -30,6 +30,7 @@
 
 static void free_vm_page(struct vmspace *vm, struct vm_page *page, int unmap);
 static void detach_vm_page_for_unmap(struct vmspace *vm, struct vm_page *page);
+static int object_mapping_may_store(const struct vm_page *page);
 static void object_mapping_note_dirty(struct vm_page *page);
 static void detach_region_pages_for_unmap(struct vmspace *vm, struct vm_region *region);
 static int split_region_prepared(struct vmspace *vm, struct vm_region *region, uintptr_t address, struct vm_region *fresh);
@@ -117,16 +118,61 @@ vmspace_object_page_revoke(
 			HAL_FATAL("invalid shared VM reverse mapping");
 
 		/*
-		 * A space whose last reference is gone is being torn down: its
-		 * threads are gone, and vmspace_destroy() takes its mappings
-		 * off the page region by region, between which it leaves the
-		 * metadata lock.  The mapping is waited out rather than revoked.
+		 * A space whose last reference is gone is being torn down: it has
+		 * no thread and no reference left, and vmspace_destroy() takes its
+		 * mappings off the page region by region.  The mapping is not
+		 * waited out: the thread that tears the space down may be this
+		 * very caller, when the last put of an object it maps syncs a
+		 * file and the journal's ordered write reaches another file's page
+		 * that this space still maps, and a wait would then never end
+		 * (BUG-726).  The reverse mapping is taken off here instead, and
+		 * the hardware mapping is left, as the teardown leaves it too.
 		 */
 		acquired = vmspace_tryref(vm);
 		if (!acquired) {
+			/*
+			 * The metadata lock is still held, so vmspace_destroy()
+			 * cannot have freed the region or the space: it removes a
+			 * region from the space and detaches all of its pages in
+			 * one metadata-lock interval, so a mapping still on the
+			 * object page has a region still on the space.
+			 */
 			spin_unlock_irqrestore(&object->lock, irq);
+			rwlock_wlock(&vm->lock);
+			irq = spin_lock_irqsave(&object->lock);
+
+			/* The page must still be ours, with the same mapping. */
+			if ((object_page->flags & VM_OBJECT_PAGE_BUSY) == 0) {
+				spin_unlock_irqrestore(&object->lock, irq);
+				rwlock_wunlock(&vm->lock);
+				vm_metadata_leave();
+				return EBUSY;
+			}
+
+			if (mapping->object_page != object_page ||
+			    mapping->vm != vm ||
+			    mapping->region != region)
+				HAL_FATAL("dying VM reverse mapping changed under the metadata lock");
+
+			/* A dying space has no thread to hold a reservation. */
+			if ((mapping->flags & VM_MAPPING_BUSY) != 0)
+				HAL_FATAL("dying VM reverse mapping is reserved");
+
+			/* A mapping that could write is taken as having dirtied the page. */
+			if (object_mapping_may_store(mapping))
+				observed |= HAL_SPACE_PAGE_DIRTY;
+
+			/* Takes the mapping off the region's list and the object page. */
+			vmspace_region_page_unlink(region, mapping);
+			mapping->flags &= ~(VM_MAPPING_MAPPED | VM_MAPPING_BUSY);
+			vm_object_mapping_remove_locked(object_page, mapping);
+			mapping->object_page = NULL;
+			vmspace_generation_advance_locked(vm);
+
+			spin_unlock_irqrestore(&object->lock, irq);
+			rwlock_wunlock(&vm->lock);
 			vm_metadata_leave();
-			sched_yield();
+			vm_page_free_metadata(mapping);
 			continue;
 		}
 
@@ -907,6 +953,36 @@ detach_vm_page_for_unmap(
 }
 
 /*
+ * Tells whether a mapping could store into its object page: a mapped,
+ * shared, writable, not copy-on-write mapping of an object page.
+ */
+static int
+object_mapping_may_store(
+	const struct vm_page *page)
+{
+	const struct vm_region *region;
+
+	/* Only a mapping of an object page can dirty the file's cache. */
+	if (page->object_page == NULL)
+		return 0;
+	if ((page->flags & VM_MAPPING_MAPPED) == 0)
+		return 0;
+
+	/* Only a shared writable mapping stores into the object page itself. */
+	region = page->region;
+	if (region == NULL)
+		return 0;
+	if ((region->flags & VM_REGION_SHARED) == 0)
+		return 0;
+	if ((region->prot & HAL_SPACE_WRITE) == 0)
+		return 0;
+	if ((page->flags & VM_MAPPING_COW) != 0)
+		return 0;
+
+	return 1;
+}
+
+/*
  * Records that a writable shared mapping may have changed its object page,
  * before the mapping goes away.
  *
@@ -923,23 +999,8 @@ static void
 object_mapping_note_dirty(
 	struct vm_page *page)
 {
-	struct vm_region *region;
-
-	/* Only a mapping of an object page can dirty the file's cache. */
-	if (page->object_page == NULL)
-		return;
-	if ((page->flags & VM_MAPPING_MAPPED) == 0)
-		return;
-
-	/* Only a shared writable mapping stores into the object page itself. */
-	region = page->region;
-	if (region == NULL)
-		return;
-	if ((region->flags & VM_REGION_SHARED) == 0)
-		return;
-	if ((region->prot & HAL_SPACE_WRITE) == 0)
-		return;
-	if ((page->flags & VM_MAPPING_COW) != 0)
+	/* Only a mapping that could store leaves the page for write-back. */
+	if (!object_mapping_may_store(page))
 		return;
 
 	/* Leaves the page for the next write-back. */
