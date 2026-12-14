@@ -218,7 +218,9 @@ const struct lk_target_ops i386_lk_target_ops = {
 	35,
 	36,
 	0,
-	0xcc
+	0xcc,
+	0,
+	NULL
 };
 
 /* Reads a 64-bit two's complement bit pattern as a signed number. */

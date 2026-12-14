@@ -60,7 +60,9 @@ const struct lk_target_ops lk_fake32_ops = {
 	fake32_write_plt_entry,
 	8, 6, 7, 1, 14, 35, 36,
 	0,
-	0
+	0,
+	0,
+	NULL
 };
 
 /*

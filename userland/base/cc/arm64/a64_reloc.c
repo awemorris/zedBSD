@@ -171,7 +171,9 @@ const struct lk_target_ops a64_lk_target_ops = {
 	1028,
 	1029,
 	0,
-	0x00
+	0x00,
+	0,
+	NULL
 };
 
 /*
