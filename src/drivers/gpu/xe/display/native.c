@@ -62,6 +62,18 @@
  * The pipe's cursor plane (cursor.c) shows the lease holder's cursor;
  * the end of a lease hides it.
  *
+ * The firmware may light the panel at its own timing and show a smaller
+ * source through a pipe scaler.  When every enabled scaler of the pipe is
+ * its own, uses a built-in filter, and the source is smaller than the
+ * panel's active extent, the two buffers are made at the panel's extent
+ * and a lease switches the pipe to it: the pipe's source, the plane's
+ * watermarks and size, then the scalers off, written in one window just
+ * before the delayed vertical blank.  The timing, the link and the
+ * clocks are not touched.  The end of a lease and a failure put the plane
+ * back first, then the pipe's source and scalers.  The pipe's source and
+ * the scalers have no live copy: a write that is read back is the value
+ * written, and the plane's live surface shows they latched.
+ *
  * XXX: the panel's DBUF share and watermarks stay the firmware's (less the
  * cursor's part at its end), made for a linear 32-bit surface of the
  * plane's extent.  A Tile4 frame
@@ -149,10 +161,38 @@ struct xe_native {
 	struct xe_native_firmware firmware;
 	uint32_t plane_offset;
 
-	/* The plane's extent and the measured refresh. */
+	/* The plane's extent (the panel's when the switch is planned) and the measured refresh. */
 	uint32_t width;
 	uint32_t height;
 	uint32_t refresh_millihz;
+
+	/*
+	 * The panel's switch: what the firmware's pipe needs (its decision
+	 * and the extent), the window the writes are made in, whether the
+	 * pipe is switched now, the first plane's watermark words from
+	 * before the switch, the pipe's watermark inputs, and the words of
+	 * the switch.  The plane lock keeps the first plane's watermarks,
+	 * size and surface to one writer at a time (the switch, its way
+	 * back, and the display buffer's split for a second pipe); the
+	 * window lock is held, with interrupts off, from the scanline read to
+	 * the end of the writes.
+	 */
+	struct xe_native_panel panel;
+	struct xe_native_evade evade;
+	struct xe_wm_pipe wm_pipe;
+	unsigned panel_mode;
+	uint32_t fw_wm[XE_NATIVE_WM_WORDS];
+	uint32_t panel_wm[XE_NATIVE_WM_WORDS];
+	struct mutex plane_lock;
+	struct spinlock window_lock;
+	unsigned long window_flags;
+	uint32_t window_before;
+	unsigned crossed_logged;
+
+	/* The pipe's interrupt mask as the firmware left it while the underrun is watched, whether it is watched, and whether the log said it is not. */
+	uint32_t fw_mask;
+	unsigned observing;
+	unsigned irq_logged;
 
 	/* The two buffers, their stride, and the one the plane does not show. */
 	struct xe_object buffers[2];
@@ -195,6 +235,23 @@ static int xe_direct_bind(struct xe_direct *direct, const struct xe_user_object 
 static void xe_native_copy(struct xe_native *native, const struct xe_user_object *frame, const struct xe_frame_layout *layout);
 static void xe_direct_slot_free(struct xe_direct *direct, struct xe_direct_slot *slot);
 static void xe_native_restore(struct xe_native *native);
+static void xe_native_restore_plane(struct xe_native *native);
+static void xe_native_restore_panel(struct xe_native *native);
+static void xe_native_enter_panel(struct xe_native *native);
+static void xe_native_panel_writes(struct xe_native *native);
+static int xe_native_window_enter(struct xe_native *native);
+static void xe_native_window_exit(struct xe_native *native);
+static void xe_native_underrun_begin(struct xe_native *native);
+static void xe_native_underrun_end(struct xe_native *native, const char *what, uint32_t width, uint32_t height, uint32_t level0, uint32_t sagv, uint32_t blocks);
+static void xe_native_wait_frames(struct xe_native *native, unsigned frames);
+static uint32_t xe_native_plane_blocks(struct xe_native *native);
+static uint32_t xe_native_wm_register(unsigned word);
+static uint32_t xe_native_scaler_at(const struct xe_native *native, unsigned index);
+static void xe_native_keep_source(struct xe_native *native, int decision);
+static void xe_native_free_buffers(struct xe_native *native);
+static void xe_native_wm_inputs(struct xe_native *native);
+static void xe_native_log_panel(const struct xe_native *native);
+static const char *xe_native_panel_reason(int decision);
 static void xe_native_fail(struct xe_native *native, const char *why);
 static void xe_native_way(struct xe_native *native, unsigned way, const char *why);
 static uint64_t xe_native_count(struct xe_native *native);
@@ -222,7 +279,9 @@ drv_xe_native_init(
 	struct xe_native *native;
 	struct xe_memory *memory;
 	struct xe_de probe;
+	uint32_t pixel_rate;
 	int reason;
+	int window;
 	int error;
 
 	memory = &device->memory;
@@ -277,6 +336,11 @@ drv_xe_native_init(
 	native->armed_surface = firmware.surface & XE_DE_PLANE_SURFACE_MASK;
 	native->armed_latched = 1U;
 	spin_init(&native->count_lock, LOCK_RANK_DEVICE, "xe native frame count");
+	(void)mutex_init(&native->plane_lock, LOCK_RANK_DEVICE, "xe native plane");
+	spin_init(&native->window_lock, LOCK_RANK_DEVICE, "xe native window");
+
+	/* How the firmware's pipe shows frames of the panel's extent. */
+	(void)drv_xe_native_panel_plan(&firmware, &native->panel);
 
 	/* The display engine's power and the DMC. */
 	error = xe_native_core_start(native);
@@ -286,10 +350,30 @@ drv_xe_native_init(
 		return EIO;
 	}
 
-	/* The refresh from the pipe's frame counter, then the two buffers. */
+	/* The refresh from the pipe's frame counter. */
 	error = xe_native_measure(native);
-	if (error == 0)
+
+	/* The window the switch writes in, placed from the pixel rate; timings that leave none keep the firmware's source. */
+	if (error == 0 && native->panel.decision == XE_PANEL_SWITCH) {
+		pixel_rate = drv_xe_wm_pixel_rate(native->refresh_millihz, (firmware.horizontal >> 16) + 1U, (firmware.vertical >> 16) + 1U);
+		window = drv_xe_native_evade_plan(&firmware, pixel_rate, &native->evade);
+		if (window != 0)
+			xe_native_keep_source(native, XE_PANEL_NO_WINDOW);
+	}
+
+	/* The extent frames are shown at, and the two buffers of it; without memory for them the firmware's source stays. */
+	if (error == 0) {
+		if (native->panel.decision == XE_PANEL_SWITCH) {
+			native->width = native->panel.width;
+			native->height = native->panel.height;
+		}
 		error = xe_native_buffers(native);
+		if (error != 0 && native->panel.decision == XE_PANEL_SWITCH) {
+			xe_native_free_buffers(native);
+			xe_native_keep_source(native, XE_PANEL_NO_MEMORY);
+			error = xe_native_buffers(native);
+		}
+	}
 	if (error != 0) {
 		drv_xe_de_dc_off_put(&native->de);
 		drv_xe_object_destroy(device, &native->buffers[0]);
@@ -303,6 +387,29 @@ drv_xe_native_init(
 	error = drv_xe_cursor_init(&native->cursor, device, &native->de, native->plane_offset, native->width, native->height, native->refresh_millihz, firmware.horizontal, firmware.vertical);
 	if (error == 0)
 		native->cursor_ready = 1;
+
+	/* The switch needs the first plane's part (less the cursor's) to hold the panel's watermarks; if not, the firmware's source stays. */
+	if (native->panel.decision == XE_PANEL_SWITCH) {
+		xe_native_wm_inputs(native);
+		error = drv_xe_native_panel_wm(&native->wm_pipe, native->width, xe_native_plane_blocks(native), native->panel_wm);
+		if (error != 0) {
+			xe_native_free_buffers(native);
+			xe_native_keep_source(native, XE_PANEL_NO_ROOM);
+			error = xe_native_buffers(native);
+			native->cursor.pipe_width = native->width;
+			native->cursor.pipe_height = native->height;
+			if (error != 0) {
+				if (native->cursor_ready)
+					drv_xe_cursor_fini(&native->cursor);
+				drv_xe_de_dc_off_put(&native->de);
+				drv_xe_object_destroy(device, &native->buffers[0]);
+				drv_xe_object_destroy(device, &native->buffers[1]);
+				kern_free(native->store.bytes);
+				kern_free(native);
+				return EIO;
+			}
+		}
+	}
 
 	/* The DC states the version allows may come in now. */
 	drv_xe_de_dc_off_put(&native->de);
@@ -319,6 +426,7 @@ drv_xe_native_init(
 	    (unsigned)native->dmc.version,
 	    (unsigned)native->de.wells_taken,
 	    (unsigned)native->de.dc_enabled);
+	xe_native_log_panel(native);
 
 	/* Succeeded: presentations flip from here on. */
 	return 0;
@@ -357,9 +465,8 @@ drv_xe_native_de(
 }
 
 /*
- * Reports the extent the panel shows the lease holder's frames at.
- *
- * XXX: the extent is the firmware's until the panel's switch is written.
+ * Reports the extent the panel shows the lease holder's frames at: the
+ * panel's own when the switch is planned, else the firmware's.
  */
 void
 drv_xe_native_extent(
@@ -380,27 +487,34 @@ drv_xe_native_extent(
 }
 
 /*
- * Holds the first plane of the panel's pipe.
- *
- * XXX: no hold yet; the holders are not serialized.
+ * Holds the first plane of the panel's pipe: its watermarks, size and
+ * surface are written by the holder alone.
  */
 void
 drv_xe_native_plane_hold(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	/* Without the native display nothing is written by the driver. */
+	if (device->native == NULL)
+		return;
+
+	/* One holder at a time. */
+	mutex_lock(&device->native->plane_lock);
 }
 
 /*
  * Lets the first plane of the panel's pipe go.
- *
- * XXX: no hold yet.
  */
 void
 drv_xe_native_plane_release(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	/* Without the native display nothing was held. */
+	if (device->native == NULL)
+		return;
+
+	/* The next holder may write. */
+	mutex_unlock(&device->native->plane_lock);
 }
 
 /*
@@ -416,7 +530,9 @@ drv_xe_native_refresh_millihz(
 
 /*
  * Starts a lease: both buffers are cleared to black and written back, so
- * a frame smaller than the plane leaves black around it.
+ * a frame smaller than the plane leaves black around it; when the panel's
+ * switch is planned the pipe goes to the panel's extent showing a black
+ * buffer.
  */
 void
 drv_xe_native_lease_start(
@@ -432,6 +548,10 @@ drv_xe_native_lease_start(
 		kern_memset(native->buffers[index].buffer.address, 0, (size_t)native->buffers[index].bytes);
 		drv_xe_cpu_flush(native->buffers[index].buffer.address, (size_t)native->buffers[index].bytes);
 	}
+
+	/* The pipe goes to the panel's extent when that is planned and not done. */
+	if (native->failed == 0U && native->panel.decision == XE_PANEL_SWITCH && native->panel_mode == 0U)
+		xe_native_enter_panel(native);
 }
 
 /*
@@ -539,6 +659,7 @@ drv_xe_native_lease_end(
 	struct xe_device *device)
 {
 	struct xe_native *native;
+	unsigned switched;
 	int error;
 
 	native = device->native;
@@ -547,11 +668,17 @@ drv_xe_native_lease_end(
 	if (native == NULL || native->failed != 0U)
 		return;
 
+	/* A pipe at the panel's extent is watched for underruns while it goes back. */
+	switched = native->panel_mode;
+	if (switched != 0U)
+		xe_native_underrun_begin(native);
+
 	/* Points the plane back at the firmware's framebuffer and waits for it. */
 	(void)xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
 	xe_native_restore(native);
 	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
 	if (error != 0) {
+		xe_native_underrun_end(native, NULL, 0U, 0U, 0U, 0U, 0U);
 		xe_native_fail(native, "the flip back to the firmware's framebuffer did not latch");
 		return;
 	}
@@ -560,6 +687,11 @@ drv_xe_native_lease_end(
 	drv_xe_direct_free(&native->direct);
 	if (native->cursor_ready)
 		drv_xe_cursor_hide(&native->cursor, 1);
+
+	/* The way back is watched for two frames. */
+	if (switched != 0U)
+		xe_native_underrun_end(native, "switch back to", (native->firmware.source >> 16) + 1U, (native->firmware.source & 0xffffU) + 1U,
+		    native->fw_wm[0], native->fw_wm[XE_NATIVE_WM_SAGV], xe_native_plane_blocks(native));
 
 	kern_logf("xe: display: lease ended after %llu direct and %llu copied frames; the plane shows the firmware's framebuffer\n",
 	    (unsigned long long)native->direct_frames,
@@ -577,6 +709,10 @@ drv_xe_native_shows_firmware(
 	uint32_t surface;
 	uint32_t control;
 	uint32_t stride;
+	uint32_t source;
+	uint32_t scaler[XE_NATIVE_SCALERS];
+	unsigned index;
+	unsigned same;
 
 	native = device->native;
 
@@ -589,19 +725,54 @@ drv_xe_native_shows_firmware(
 	control = drv_xe_de_read(&native->de, XE_DE_PLANE_CONTROL + native->plane_offset);
 	stride = drv_xe_de_read(&native->de, XE_DE_PLANE_STRIDE + native->plane_offset);
 
-	/* The same surface, control and stride as the firmware left. */
-	if ((surface & XE_DE_PLANE_SURFACE_MASK) == (native->firmware.surface & XE_DE_PLANE_SURFACE_MASK) &&
-	    control == native->firmware.control &&
-	    stride == native->firmware.stride)
+	/*
+	 * The pipe's source and the scalers the switch turned off, when it is
+	 * planned.  They have no live copy to read: these are the values
+	 * written, and the plane's live surface above is what shows they were
+	 * latched (the plane and the scalers are written in one window, so a
+	 * live surface that is the firmware's means the rest latched with it).
+	 */
+	source = native->firmware.source;
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++)
+		scaler[index] = native->firmware.scaler_control[index];
+	if (native->panel.decision == XE_PANEL_SWITCH) {
+		source = drv_xe_de_read(&native->de, XE_DE_PIPE_SOURCE + native->plane_offset);
+		for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+			if ((native->panel.scalers & (1U << index)) != 0U)
+				scaler[index] = drv_xe_de_read(&native->de, XE_DE_SCALER_CONTROL + xe_native_scaler_at(native, index));
+		}
+	}
+
+	/* The same surface, control and stride as the firmware left, and the same source and scalers. */
+	same = 1U;
+	if ((surface & XE_DE_PLANE_SURFACE_MASK) != (native->firmware.surface & XE_DE_PLANE_SURFACE_MASK))
+		same = 0U;
+	if (control != native->firmware.control)
+		same = 0U;
+	if (stride != native->firmware.stride)
+		same = 0U;
+	if (source != native->firmware.source)
+		same = 0U;
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+		if (scaler[index] != native->firmware.scaler_control[index])
+			same = 0U;
+	}
+	if (same != 0U)
 		return 1;
 
-	kern_logf("xe: display: the plane is not the firmware's yet (surface 0x%08x control 0x%08x stride 0x%x; the firmware's 0x%08x 0x%08x 0x%x)\n",
+	kern_logf("xe: display: the plane is not the firmware's yet (surface 0x%08x control 0x%08x stride 0x%x source 0x%08x scalers 0x%08x 0x%08x; the firmware's 0x%08x 0x%08x 0x%x 0x%08x 0x%08x 0x%08x)\n",
 	    (unsigned)surface,
 	    (unsigned)control,
 	    (unsigned)stride,
+	    (unsigned)source,
+	    (unsigned)scaler[0],
+	    (unsigned)scaler[1],
 	    (unsigned)native->firmware.surface,
 	    (unsigned)native->firmware.control,
-	    (unsigned)native->firmware.stride);
+	    (unsigned)native->firmware.stride,
+	    (unsigned)native->firmware.source,
+	    (unsigned)native->firmware.scaler_control[0],
+	    (unsigned)native->firmware.scaler_control[1]);
 
 	/* Succeeded: another picture is on the plane. */
 	return 0;
@@ -859,31 +1030,115 @@ drv_xe_native_check(
 }
 
 /*
- * Decides how the firmware's pipe shows frames of the panel's own extent.
+ * Decides how the firmware's pipe shows frames of the panel's own extent
+ * (the transcoder's active extent), looking at the reasons in order: a
+ * plane's scaler, a source that is the panel's already, a source larger
+ * than the panel's, no pipe scaler to turn off, coefficients or a scale
+ * factor the driver could not put back, frame buffer compression (its
+ * buffer is the firmware's width), and an extent the plane cannot show.
  *
- * XXX: the decision is not made yet; the firmware's source is kept.
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_scaler.c (skl_pfit_enable(),
+ * skl_detach_scaler()).
  */
 int
 drv_xe_native_panel_plan(
 	const struct xe_native_firmware *firmware,
 	struct xe_native_panel *panel)
 {
-	/* The firmware's source, kept. */
-	panel->decision = XE_PANEL_SAME;
-	panel->width = (firmware->source >> 16) + 1U;
-	panel->height = (firmware->source & 0xffffU) + 1U;
-	panel->source = firmware->source;
-	panel->plane_size = firmware->size;
+	uint32_t active_width;
+	uint32_t active_height;
+	uint32_t source_width;
+	uint32_t source_height;
+	uint32_t control;
+	unsigned plane_scalers;
+	unsigned pipe_scalers;
+	uint32_t field;
+	unsigned index;
+	int filter;
+	int too_large;
+
+	/* The panel's extent, and the firmware's source. */
+	active_width = (firmware->horizontal & 0xffffU) + 1U;
+	active_height = (firmware->vertical & 0xffffU) + 1U;
+	source_width = (firmware->source >> 16) + 1U;
+	source_height = (firmware->source & 0xffffU) + 1U;
+
+	/* The enabled scalers: how many are a plane's, the pipe's own (bit 0 the first), and whether one holds coefficients or a scale factor. */
+	plane_scalers = 0U;
+	pipe_scalers = 0U;
+	filter = 0;
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+		control = firmware->scaler_control[index];
+		if ((control & XE_DE_SCALER_ENABLE) == 0U)
+			continue;
+		if ((control & XE_DE_SCALER_BINDING_MASK) != 0U) {
+			plane_scalers++;
+			continue;
+		}
+		pipe_scalers |= 1U << index;
+		if ((control & XE_DE_SCALER_FILTER_MASK) == XE_DE_SCALER_FILTER_PROGRAMMED || (control & XE_DE_SCALER_PROGRAM_FACTOR) != 0U)
+			filter = 1;
+	}
+
+	/* Whether the plane cannot show the panel's extent: a side past the plane's, frames past the display's largest, or a row it takes no stride for. */
+	too_large = 0;
+	if (active_width > XE_NATIVE_PANEL_MAX_WIDTH) {
+		too_large = 1;
+	} else if (active_height > XE_NATIVE_PANEL_MAX_HEIGHT) {
+		too_large = 1;
+	} else if ((uint64_t)active_width * active_height * XE_NATIVE_PIXEL_BYTES > XE_NATIVE_PANEL_MAX_BYTES) {
+		too_large = 1;
+	} else {
+		field = drv_xe_native_stride_field(active_width * XE_NATIVE_PIXEL_BYTES, 0);
+		if (field == 0U)
+			too_large = 1;
+	}
+
+	/* The answer for every decision but the switch: the firmware's source stays. */
+	panel->width = source_width;
+	panel->height = source_height;
 	panel->scalers = 0U;
+
+	/* The first reason that holds. */
+	if (plane_scalers != 0U) {
+		panel->decision = XE_PANEL_PLANE_SCALER;
+	} else if (source_width == active_width && source_height == active_height) {
+		panel->decision = XE_PANEL_SAME;
+	} else if (source_width > active_width || source_height > active_height) {
+		panel->decision = XE_PANEL_DOWNSCALE;
+	} else if (pipe_scalers == 0U) {
+		panel->decision = XE_PANEL_NO_SCALER;
+	} else if (filter) {
+		panel->decision = XE_PANEL_FILTER;
+	} else if ((firmware->fbc_control & XE_DE_FBC_ENABLE) != 0U) {
+		panel->decision = XE_PANEL_COMPRESSED;
+	} else if (too_large) {
+		panel->decision = XE_PANEL_TOO_LARGE;
+	} else {
+		panel->decision = XE_PANEL_SWITCH;
+	}
+
+	/* The switch's extent is the panel's, and the scalers it turns off. */
+	if (panel->decision == XE_PANEL_SWITCH) {
+		panel->width = active_width;
+		panel->height = active_height;
+		panel->scalers = pipe_scalers;
+	}
+
+	/* The words of the extent: the source's width is on top, the plane size's height. */
+	panel->source = ((panel->width - 1U) << 16) | (panel->height - 1U);
+	panel->plane_size = ((panel->height - 1U) << 16) | (panel->width - 1U);
 
 	/* Succeeded: the decision. */
 	return panel->decision;
 }
 
 /*
- * Computes the first plane's watermark words for a surface of a width.
- *
- * XXX: not computed yet; every word is off.
+ * Computes the first plane's watermark words for a surface of a width:
+ * the six levels, the transition, the SAGV level and its transition,
+ * each turned off where the plane's part cannot hold it.  The work is the
+ * one pipe B's plane gets (drv_xe_pipe_plane()).
  */
 int
 drv_xe_native_panel_wm(
@@ -892,24 +1147,51 @@ drv_xe_native_panel_wm(
 	uint32_t plane_blocks,
 	uint32_t *words)
 {
+	struct xe_wm_level level[XE_WM_LEVELS];
+	struct xe_wm_level sagv;
+	struct xe_wm_level other;
 	unsigned index;
 
-	UNUSED_PARAMETER(pipe);
-	UNUSED_PARAMETER(width);
-	UNUSED_PARAMETER(plane_blocks);
+	/* Each level, off without a latency, and the part that holds it. */
+	for (index = 0U; index < XE_WM_LEVELS; index++) {
+		kern_memset(&level[index], 0, sizeof(level[index]));
+		if (pipe->latency_us[index] != 0U)
+			drv_xe_wm_level(pipe, width, pipe->latency_us[index], &level[index]);
+		words[index] = drv_xe_wm_fit_word(drv_xe_wm_word(&level[index]), plane_blocks);
+	}
 
-	/* Every word off. */
-	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
-		words[index] = 0U;
+	/* The transition from level 0. */
+	drv_xe_wm_transition(&level[0], &other);
+	words[XE_NATIVE_WM_TRANS] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), plane_blocks);
+
+	/* The SAGV level, and its transition. */
+	kern_memset(&sagv, 0, sizeof(sagv));
+	if (pipe->sagv_block_us != 0U)
+		drv_xe_wm_level(pipe, width, pipe->sagv_block_us + pipe->latency_us[0], &sagv);
+	words[XE_NATIVE_WM_SAGV] = drv_xe_wm_fit_word(drv_xe_wm_word(&sagv), plane_blocks);
+	drv_xe_wm_transition(&sagv, &other);
+	words[XE_NATIVE_WM_SAGV_TRANS] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), plane_blocks);
+
+	/* A part that holds no level 0, or no SAGV level where the pipe has one, cannot serve the panel. */
+	if (words[0] == 0U)
+		return ENOSPC;
+	if (pipe->sagv_block_us != 0U && words[XE_NATIVE_WM_SAGV] == 0U)
+		return ENOSPC;
 
 	/* Succeeded: the words are written. */
 	return 0;
 }
 
 /*
- * Works out the scanlines the panel's switch does not start on.
+ * Works out the scanlines the panel's switch does not start on: the
+ * evasion time's lines before the delayed vertical blank, where the
+ * pipe's double-buffered registers latch.  A model of Linux's for display
+ * 20 without a variable refresh rate, a display stream compressor or an
+ * interlaced mode.
  *
- * XXX: not worked out yet; the window is empty.
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vblank.c (intel_vblank_evade_init(),
+ * intel_vblank_evade()).
  */
 int
 drv_xe_native_evade_plan(
@@ -917,32 +1199,67 @@ drv_xe_native_evade_plan(
 	uint32_t pixel_rate_khz,
 	struct xe_native_evade *evade)
 {
-	UNUSED_PARAMETER(pixel_rate_khz);
+	uint64_t lines;
+	uint32_t vtotal;
+	uint32_t vdisplay;
+	uint32_t htotal;
+	uint32_t blank_start;
 
-	/* The whole frame, no window. */
-	evade->vtotal = (firmware->vertical >> 16) + 1U;
-	evade->min = 1U;
+	/* The totals, and the line the delayed vertical blank is on. */
+	vtotal = (firmware->vertical >> 16) + 1U;
+	vdisplay = (firmware->vertical & 0xffffU) + 1U;
+	htotal = (firmware->horizontal >> 16) + 1U;
+	blank_start = vdisplay + (firmware->context_latency & XE_DE_CONTEXT_LATENCY_MASK);
+
+	/* No window without a pixel rate, or when the blank is past the frame. */
+	evade->vtotal = vtotal;
+	evade->min = 0U;
 	evade->max = 0U;
+	if (pixel_rate_khz == 0U || blank_start >= vtotal)
+		return EINVAL;
+
+	/* The lines the evasion time takes, rounded up. */
+	lines = ((uint64_t)XE_NATIVE_EVADE_US * pixel_rate_khz + (uint64_t)1000U * htotal - 1U) / ((uint64_t)1000U * htotal);
+
+	/* The window: that many lines before the blank, up to the line before it. */
+	evade->min = 0U;
+	if (blank_start > lines)
+		evade->min = (uint32_t)(blank_start - lines);
+	evade->max = blank_start - 1U;
 
 	/* Succeeded: the window is placed. */
 	return 0;
 }
 
 /*
- * Reports whether the switch may start on the scanline the register holds.
- *
- * XXX: not decided yet; every line is clear.
+ * Reports whether the switch may start on the scanline the register holds:
+ * the register reads one less than the line being scanned, and a line
+ * inside the window is not clear.
  */
 int
 drv_xe_native_evade_clear(
 	const struct xe_native_evade *evade,
 	uint32_t scanline)
 {
-	UNUSED_PARAMETER(evade);
-	UNUSED_PARAMETER(scanline);
+	uint32_t line;
 
-	/* Succeeded: the line is clear. */
-	return 1;
+	/* No frame, no window. */
+	if (evade->vtotal == 0U)
+		return 1;
+
+	/* The line being scanned. */
+	line = ((scanline & XE_DE_SCANLINE_MASK) + 1U) % evade->vtotal;
+
+	/* A line before the window is clear. */
+	if (line < evade->min)
+		return 1;
+
+	/* A line after the window is clear. */
+	if (line > evade->max)
+		return 1;
+
+	/* Inside the window: not clear. */
+	return 0;
 }
 
 /*
@@ -1261,6 +1578,8 @@ xe_native_read(
 	struct xe_native_firmware *firmware)
 {
 	uint32_t at;
+	uint32_t scaler;
+	unsigned index;
 
 	/* The pipe's and its transcoder's registers sit at the same distance from pipe A's. */
 	at = pipe * XE_DE_PLANE_PIPE_STRIDE;
@@ -1281,6 +1600,21 @@ xe_native_read(
 	firmware->size = drv_xe_de_read(de, XE_DE_PLANE_SIZE + at);
 	firmware->surface = drv_xe_de_read(de, XE_DE_PLANE_SURFACE + at);
 	firmware->offset = drv_xe_de_read(de, XE_DE_PLANE_OFFSET + at);
+
+	/* The transcoder's vertical blank and set context latency, and the frame buffer compressor's control. */
+	firmware->vblank = drv_xe_de_read(de, XE_DE_VERTICAL_BLANK + at);
+	firmware->context_latency = drv_xe_de_read(de, XE_DE_CONTEXT_LATENCY + at);
+	firmware->fbc_control = drv_xe_de_read(de, XE_DE_FBC_CONTROL);
+
+	/* The pipe's scalers: the next pipe's are 2 KiB further, the second 256 bytes after the first. */
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+		scaler = pipe * XE_DE_SCALER_PIPE_STRIDE + index * XE_DE_SCALER_STRIDE;
+		firmware->scaler_control[index] = drv_xe_de_read(de, XE_DE_SCALER_CONTROL + scaler);
+		firmware->scaler_position[index] = drv_xe_de_read(de, XE_DE_SCALER_POSITION + scaler);
+		firmware->scaler_size[index] = drv_xe_de_read(de, XE_DE_SCALER_SIZE + scaler);
+		firmware->scaler_vphase[index] = drv_xe_de_read(de, XE_DE_SCALER_VPHASE + scaler);
+		firmware->scaler_hphase[index] = drv_xe_de_read(de, XE_DE_SCALER_HPHASE + scaler);
+	}
 }
 
 /*
@@ -1618,9 +1952,42 @@ xe_native_copy(
 	xe_native_way(native, 2U, "an ordinary frame");
 }
 
-/* Arms the flip back to the firmware's framebuffer, with the firmware's stride and control. */
+/*
+ * Puts the first plane back on the firmware's framebuffer, and the pipe
+ * back to the firmware's source and scalers when it was switched to the
+ * panel's extent.  The panel's extent is left in a window, plane first.
+ */
 static void
 xe_native_restore(
+	struct xe_native *native)
+{
+	int error;
+
+	/* A pipe never switched needs the plane only. */
+	if (native->panel_mode == 0U) {
+		xe_native_restore_plane(native);
+		return;
+	}
+
+	/* The writes are made in a window; without one they are made all the same, in the same order. */
+	error = xe_native_window_enter(native);
+	if (error == 0) {
+		xe_native_restore_panel(native);
+		xe_native_window_exit(native);
+	} else {
+		kern_logf("xe: display: no switch window; the firmware's pipe is put back unaligned\n");
+		drv_xe_native_plane_hold(native->device);
+		xe_native_restore_panel(native);
+		drv_xe_native_plane_release(native->device);
+	}
+
+	/* The pipe is the firmware's from here. */
+	native->panel_mode = 0U;
+}
+
+/* Arms the flip back to the firmware's framebuffer, with the firmware's stride and control. */
+static void
+xe_native_restore_plane(
 	struct xe_native *native)
 {
 	/* The firmware's registers, the surface last. */
@@ -1631,6 +1998,500 @@ xe_native_restore(
 	/* The firmware's surface is armed. */
 	native->armed_surface = native->firmware.surface & XE_DE_PLANE_SURFACE_MASK;
 	native->armed_latched = 0U;
+}
+
+/*
+ * Writes the firmware's pipe back, in the order that keeps every frame
+ * between unscaled or scaled one to one with the plane inside the pipe's
+ * source: the cursor off, the plane (watermarks that fit the part now,
+ * size, layout, surface), the pipe's source, then each scaler, its size
+ * last.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display.c (intel_pipe_fastset(),
+ * commit_pipe_post_planes()) and skl_scaler.c (skl_pfit_enable()).
+ */
+static void
+xe_native_restore_panel(
+	struct xe_native *native)
+{
+	uint32_t blocks;
+	unsigned index;
+
+	/* A cursor past the firmware's source would be left where no pixel shows. */
+	if (native->cursor_ready)
+		drv_xe_cursor_hide(&native->cursor, 0);
+
+	/* The firmware's watermark words, each turned off when the plane's part now cannot hold it. */
+	blocks = xe_native_plane_blocks(native);
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+		drv_xe_de_write(&native->de, xe_native_wm_register(index) + native->plane_offset, drv_xe_wm_fit_word(native->fw_wm[index], blocks));
+
+	/* The firmware's plane size, layout and surface. */
+	drv_xe_de_write(&native->de, XE_DE_PLANE_SIZE + native->plane_offset, native->firmware.size);
+	xe_native_restore_plane(native);
+
+	/* The pipe's source. */
+	drv_xe_de_write(&native->de, XE_DE_PIPE_SOURCE + native->plane_offset, native->firmware.source);
+
+	/* Each scaler the switch turned off: its phases, position and control, then its size, which arms them. */
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+		if ((native->panel.scalers & (1U << index)) == 0U)
+			continue;
+		drv_xe_de_write(&native->de, XE_DE_SCALER_VPHASE + xe_native_scaler_at(native, index), native->firmware.scaler_vphase[index]);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_HPHASE + xe_native_scaler_at(native, index), native->firmware.scaler_hphase[index]);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_POSITION + xe_native_scaler_at(native, index), native->firmware.scaler_position[index]);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_CONTROL + xe_native_scaler_at(native, index), native->firmware.scaler_control[index]);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_SIZE + xe_native_scaler_at(native, index), native->firmware.scaler_size[index]);
+	}
+}
+
+/*
+ * Switches the pipe to the panel's extent on the black buffer: the
+ * firmware's watermarks are kept, the panel's are computed for the part
+ * the plane has now, and in one window the pipe's source, the plane (its
+ * watermarks, size and surface) and then the scalers are written.
+ */
+static void
+xe_native_enter_panel(
+	struct xe_native *native)
+{
+	uint32_t blocks;
+	unsigned index;
+	int error;
+
+	/* The firmware's watermark words, which the way back writes again. */
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+		native->fw_wm[index] = drv_xe_de_read(&native->de, xe_native_wm_register(index) + native->plane_offset);
+
+	/* The panel's watermark words for the part the plane has now. */
+	blocks = xe_native_plane_blocks(native);
+	error = drv_xe_native_panel_wm(&native->wm_pipe, native->width, blocks, native->panel_wm);
+	if (error != 0) {
+		xe_native_fail(native, "the panel's watermarks do not fit the plane's buffer");
+		return;
+	}
+
+	/* The writes are watched for an underrun. */
+	xe_native_underrun_begin(native);
+
+	/* Without a window nothing is written. */
+	error = xe_native_window_enter(native);
+	if (error != 0) {
+		xe_native_underrun_end(native, NULL, 0U, 0U, 0U, 0U, 0U);
+		xe_native_fail(native, "no switch window");
+		return;
+	}
+	xe_native_panel_writes(native);
+	xe_native_window_exit(native);
+
+	/* The pipe is the panel's, showing the black buffer. */
+	native->panel_mode = 1U;
+	native->back ^= 1U;
+
+	/* The switch is on the screen once the surface is live. */
+	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	if (error != 0) {
+		xe_native_underrun_end(native, NULL, 0U, 0U, 0U, 0U, 0U);
+		xe_native_fail(native, "the switch to the panel's extent did not latch");
+		return;
+	}
+
+	/* Two frames at the new extent are watched. */
+	xe_native_underrun_end(native, "switch to", native->width, native->height, native->panel_wm[0], native->panel_wm[XE_NATIVE_WM_SAGV], blocks);
+}
+
+/*
+ * The panel's writes, in the order that keeps every frame between them
+ * unscaled or scaled one to one with the plane inside the pipe's source:
+ * the pipe's source, the plane (watermarks, size, then the black buffer's
+ * layout and surface, which arms it), then each scaler off, its size last.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display.c (intel_pipe_fastset(),
+ * commit_pipe_post_planes()) and skl_scaler.c (skl_detach_scaler()).
+ */
+static void
+xe_native_panel_writes(
+	struct xe_native *native)
+{
+	unsigned index;
+
+	/* The pipe's source is the panel's extent. */
+	drv_xe_de_write(&native->de, XE_DE_PIPE_SOURCE + native->plane_offset, native->panel.source);
+
+	/* The plane's watermarks for its width, then its size. */
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+		drv_xe_de_write(&native->de, xe_native_wm_register(index) + native->plane_offset, native->panel_wm[index]);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_SIZE + native->plane_offset, native->panel.plane_size);
+
+	/* The black buffer, linear 32-bit; its surface arms the plane. */
+	xe_native_arm(native, (uint32_t)native->buffers[native->back].ggtt_address, native->buffer_stride, GPU_PIXEL_BGRA8888, 0);
+
+	/* Each scaler off: control, position, then the size that arms them. */
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+		if ((native->panel.scalers & (1U << index)) == 0U)
+			continue;
+		drv_xe_de_write(&native->de, XE_DE_SCALER_CONTROL + xe_native_scaler_at(native, index), 0U);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_POSITION + xe_native_scaler_at(native, index), 0U);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_SIZE + xe_native_scaler_at(native, index), 0U);
+	}
+}
+
+/*
+ * Starts a window: takes the first plane's lock and reads the scanline,
+ * with interrupts off, until it is a line outside the lines just before the
+ * delayed vertical blank; the spin lock is kept and the frame counter noted.
+ * Returns 0 with the window open, or ETIMEDOUT with nothing held after
+ * XE_NATIVE_EVADE_READS reads.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vblank.c (intel_vblank_evade_init(),
+ * intel_vblank_evade()).  The window is a model of it for a pipe with no
+ * variable refresh rate, display stream compression or interlacing.
+ */
+static int
+xe_native_window_enter(
+	struct xe_native *native)
+{
+	unsigned long enabled;
+	uint32_t scanline;
+	unsigned reads;
+	int clear;
+
+	/* One writer of the plane at a time. */
+	drv_xe_native_plane_hold(native->device);
+
+	/* Reads the scanline with interrupts off until it is clear. */
+	for (reads = 0U; reads < XE_NATIVE_EVADE_READS; reads++) {
+		enabled = spin_lock_irqsave(&native->window_lock);
+		scanline = drv_xe_de_read(&native->de, XE_DE_SCANLINE + native->plane_offset);
+		clear = drv_xe_native_evade_clear(&native->evade, scanline);
+		if (clear) {
+			/* The window is open: the lock stays held. */
+			native->window_flags = enabled;
+			native->window_before = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+			return 0;
+		}
+		spin_unlock_irqrestore(&native->window_lock, enabled);
+	}
+
+	/* No line outside the window was seen: nothing was written. */
+	drv_xe_native_plane_release(native->device);
+	return ETIMEDOUT;
+}
+
+/*
+ * Ends a window.  Writes that crossed a vertical blank are not repeated:
+ * the order they are made in keeps every frame between safe.
+ */
+static void
+xe_native_window_exit(
+	struct xe_native *native)
+{
+	uint32_t after;
+	unsigned crossed;
+
+	/* The frame counter after the writes. */
+	after = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+
+	/* Interrupts and the plane back. */
+	spin_unlock_irqrestore(&native->window_lock, native->window_flags);
+	drv_xe_native_plane_release(native->device);
+
+	/* A vertical blank in the middle is said once. */
+	crossed = 0U;
+	if (after != native->window_before)
+		crossed = 1U;
+	if (crossed != 0U && native->crossed_logged == 0U) {
+		native->crossed_logged = 1U;
+		kern_logf("xe: display: the pipe %c switch's writes crossed a vertical blank\n", 'A' + (int)native->firmware.pipe);
+	}
+}
+
+/*
+ * Starts watching the pipe for a FIFO underrun: the mask lets the bit
+ * through to the identity, which is cleared.  A pipe that raises the
+ * underrun as an interrupt is not watched (letting it through would raise
+ * one).
+ */
+static void
+xe_native_underrun_begin(
+	struct xe_native *native)
+{
+	uint32_t at;
+	uint32_t enable;
+
+	/* The pipe's registers sit 16 bytes from the previous pipe's. */
+	native->observing = 0U;
+	at = native->firmware.pipe * XE_DE_PIPE_IDENTITY_STRIDE;
+
+	/* An underrun that is an interrupt stays masked. */
+	enable = drv_xe_de_read(&native->de, XE_DE_PIPE_ENABLE + at);
+	if ((enable & XE_DE_PIPE_UNDERRUN) != 0U) {
+		if (native->irq_logged == 0U) {
+			native->irq_logged = 1U;
+			kern_logf("xe: display: pipe %c raises FIFO underruns as interrupts; the switch does not watch them\n", 'A' + (int)native->firmware.pipe);
+		}
+		return;
+	}
+
+	/* The mask lets the underrun bit through to the identity; the identity is cleared. */
+	native->fw_mask = drv_xe_de_read(&native->de, XE_DE_PIPE_MASK + at);
+	drv_xe_de_write(&native->de, XE_DE_PIPE_MASK + at, native->fw_mask & ~XE_DE_PIPE_UNDERRUN);
+	drv_xe_de_write(&native->de, XE_DE_PIPE_IDENTITY + at, XE_DE_PIPE_UNDERRUN);
+	native->observing = 1U;
+}
+
+/*
+ * Ends the watch: after two frames at the new extent (when what names the
+ * change) a latched underrun is logged, the identity bit is cleared, and
+ * the mask goes back to the firmware's.  Without what the mask goes back
+ * at once.
+ */
+static void
+xe_native_underrun_end(
+	struct xe_native *native,
+	const char *what,
+	uint32_t width,
+	uint32_t height,
+	uint32_t level0,
+	uint32_t sagv,
+	uint32_t blocks)
+{
+	uint32_t at;
+	uint32_t identity;
+
+	/* Nothing watched. */
+	if (native->observing == 0U)
+		return;
+	at = native->firmware.pipe * XE_DE_PIPE_IDENTITY_STRIDE;
+
+	/* Two frames of the new extent are read for the underrun. */
+	identity = 0U;
+	if (what != NULL) {
+		xe_native_wait_frames(native, 2U);
+		identity = drv_xe_de_read(&native->de, XE_DE_PIPE_IDENTITY + at);
+		if ((identity & XE_DE_PIPE_UNDERRUN) != 0U) {
+			kern_logf("xe: display: pipe %c reported a FIFO underrun after the %s %ux%u (watermarks 0x%08x 0x%08x, part %u blocks)\n",
+			    'A' + (int)native->firmware.pipe,
+			    what,
+			    width,
+			    height,
+			    (unsigned)level0,
+			    (unsigned)sagv,
+			    (unsigned)blocks);
+		}
+	}
+
+	/* The bit cleared and the mask the firmware's. */
+	drv_xe_de_write(&native->de, XE_DE_PIPE_IDENTITY + at, XE_DE_PIPE_UNDERRUN);
+	drv_xe_de_write(&native->de, XE_DE_PIPE_MASK + at, native->fw_mask);
+	native->observing = 0U;
+}
+
+/* Waits until the pipe's frame counter has moved by the frames given, for at most 100 ms. */
+static void
+xe_native_wait_frames(
+	struct xe_native *native,
+	unsigned frames)
+{
+	uint64_t deadline;
+	uint64_t now;
+	uint32_t first;
+	uint32_t count;
+
+	/* The frame counter now, and the time limit. */
+	first = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+	deadline = sched_ticks() + kern_ms_to_ticks(XE_NATIVE_MEASURE_MS);
+
+	/* Reads the counter until it has moved far enough or the time runs out. */
+	for (;;) {
+		count = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+		if (count - first >= frames)
+			return;
+
+		/* The time ran out. */
+		now = sched_ticks();
+		if (now >= deadline)
+			return;
+
+		/* Sleeps a millisecond before looking again. */
+		sched_sleep(now + kern_ms_to_ticks(XE_NATIVE_POLL_MS));
+	}
+}
+
+/* Reports the blocks of the first plane's part of the display buffer as it is now (0 for none). */
+static uint32_t
+xe_native_plane_blocks(
+	struct xe_native *native)
+{
+	uint32_t buffer;
+	uint32_t start;
+	uint32_t end;
+
+	/* The register holds the part's first and last block; an end of 0 is none. */
+	buffer = drv_xe_de_read(&native->de, XE_DE_PLANE_BUFFER + native->plane_offset);
+	start = buffer & XE_DE_BUFFER_START_MASK;
+	end = (buffer & XE_DE_BUFFER_END_MASK) >> XE_DE_BUFFER_END_SHIFT;
+	if (end == 0U || end < start)
+		return 0U;
+
+	/* Succeeded: the blocks. */
+	return end - start + 1U;
+}
+
+/* Reports the register of a watermark word (from pipe A's) in the order of XE_NATIVE_WM_*. */
+static uint32_t
+xe_native_wm_register(
+	unsigned word)
+{
+	/* The transition and the SAGV levels have registers of their own. */
+	if (word == XE_NATIVE_WM_TRANS)
+		return XE_DE_PLANE_WM_TRANS;
+	if (word == XE_NATIVE_WM_SAGV)
+		return XE_DE_PLANE_WM_SAGV;
+	if (word == XE_NATIVE_WM_SAGV_TRANS)
+		return XE_DE_PLANE_WM_SAGV_TRANS;
+
+	/* Levels 0 to 5, 4 bytes apart. */
+	return XE_DE_PLANE_WM + word * 4U;
+}
+
+/* Reports the distance of a scaler's registers from the first pipe's first scaler's. */
+static uint32_t
+xe_native_scaler_at(
+	const struct xe_native *native,
+	unsigned index)
+{
+	/* The pipe's scalers are 2 KiB from the previous pipe's, the second 256 bytes after the first. */
+	return native->firmware.pipe * XE_DE_SCALER_PIPE_STRIDE + index * XE_DE_SCALER_STRIDE;
+}
+
+/* Keeps the firmware's source: the decision says why, the extent is the source's. */
+static void
+xe_native_keep_source(
+	struct xe_native *native,
+	int decision)
+{
+	/* The firmware's source and its plane size, nothing to turn off. */
+	native->panel.decision = decision;
+	native->panel.width = (native->firmware.source >> 16) + 1U;
+	native->panel.height = (native->firmware.source & 0xffffU) + 1U;
+	native->panel.source = ((native->panel.width - 1U) << 16) | (native->panel.height - 1U);
+	native->panel.plane_size = ((native->panel.height - 1U) << 16) | (native->panel.width - 1U);
+	native->panel.scalers = 0U;
+
+	/* Frames are shown at it. */
+	native->width = native->panel.width;
+	native->height = native->panel.height;
+}
+
+/* Gives the two buffers back (and their bindings). */
+static void
+xe_native_free_buffers(
+	struct xe_native *native)
+{
+	/* Each buffer; one never made holds nothing. */
+	drv_xe_object_destroy(native->device, &native->buffers[0]);
+	drv_xe_object_destroy(native->device, &native->buffers[1]);
+}
+
+/* Works out what the first plane's watermarks are computed from, as the cursor's are. */
+static void
+xe_native_wm_inputs(
+	struct xe_native *native)
+{
+	struct xe_wm_pipe *pipe;
+
+	/* The latencies, the SAGV block time, the line total and the pixel rate. */
+	pipe = &native->wm_pipe;
+	kern_memset(pipe, 0, sizeof(*pipe));
+	drv_xe_wm_latency(drv_xe_de_read(&native->de, XE_DE_LATENCY_LP0_LP1),
+			  drv_xe_de_read(&native->de, XE_DE_LATENCY_LP2_LP3),
+			  drv_xe_de_read(&native->de, XE_DE_LATENCY_LP4_LP5),
+			  pipe->latency_us);
+	pipe->sagv_block_us = drv_xe_de_read(&native->de, XE_DE_LATENCY_SAGV) & XE_DE_LATENCY_MASK;
+	pipe->htotal = (native->firmware.horizontal >> 16) + 1U;
+	pipe->pixel_rate_khz = drv_xe_wm_pixel_rate(native->refresh_millihz, pipe->htotal, (native->firmware.vertical >> 16) + 1U);
+}
+
+/* Says what the panel's extent is and what is done about it, when the firmware's source is not it already. */
+static void
+xe_native_log_panel(
+	const struct xe_native *native)
+{
+	uint32_t active_width;
+	uint32_t active_height;
+	uint32_t source_width;
+	uint32_t source_height;
+
+	/* The panel's extent, and the firmware's source. */
+	active_width = (native->firmware.horizontal & 0xffffU) + 1U;
+	active_height = (native->firmware.vertical & 0xffffU) + 1U;
+	source_width = (native->firmware.source >> 16) + 1U;
+	source_height = (native->firmware.source & 0xffffU) + 1U;
+
+	/* A source that is the panel's says nothing. */
+	if (native->panel.decision == XE_PANEL_SAME)
+		return;
+
+	/* The switch. */
+	if (native->panel.decision == XE_PANEL_SWITCH) {
+		kern_logf("xe: display: the panel is %ux%u; the firmware's source %ux%u is scaled by pipe scaler(s) 0x%x: frames are shown at the panel's extent (switch window lines %u-%u of %u, vertical blank 0x%08x, context latency %u)\n",
+		    active_width,
+		    active_height,
+		    source_width,
+		    source_height,
+		    native->panel.scalers,
+		    native->evade.min,
+		    native->evade.max,
+		    native->evade.vtotal,
+		    (unsigned)native->firmware.vblank,
+		    (unsigned)(native->firmware.context_latency & XE_DE_CONTEXT_LATENCY_MASK));
+		return;
+	}
+
+	/* Anything else keeps the source. */
+	kern_logf("xe: display: the panel is %ux%u; the firmware's source %ux%u stays (%s)\n",
+	    active_width,
+	    active_height,
+	    source_width,
+	    source_height,
+	    xe_native_panel_reason(native->panel.decision));
+}
+
+/* Names a decision that keeps the firmware's source. */
+static const char *
+xe_native_panel_reason(
+	int decision)
+{
+	/* The reason's name. */
+	switch (decision) {
+	case XE_PANEL_PLANE_SCALER:
+		return "a plane scaler";
+	case XE_PANEL_DOWNSCALE:
+		return "a larger source";
+	case XE_PANEL_NO_SCALER:
+		return "no pipe scaler";
+	case XE_PANEL_TOO_LARGE:
+		return "too large";
+	case XE_PANEL_FILTER:
+		return "a programmed filter";
+	case XE_PANEL_COMPRESSED:
+		return "frame buffer compression";
+	case XE_PANEL_NO_ROOM:
+		return "no room for the watermarks";
+	case XE_PANEL_NO_MEMORY:
+		return "no memory for the buffers";
+	case XE_PANEL_NO_WINDOW:
+		return "no switch window";
+	default:
+		break;
+	}
+
+	/* Succeeded: not a reason the source stays. */
+	return "other";
 }
 
 /*
