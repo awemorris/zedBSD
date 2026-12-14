@@ -262,6 +262,7 @@ struct p32_argument_value {
 
 static int p32_is_pair(enum ir_type type);
 static void p32_symbol_address(struct ppc_isel *isel, cg_reg dest, uint32_t symbol, int64_t offset);
+static void p32_lower_tls_address(struct ppc_isel *isel, cg_reg dest, uint32_t symbol, int64_t offset);
 static int p32_symbol_is_bound_here(const struct ir_module *module, uint32_t symbol);
 static int p32_operand_needs_got(const struct cg_operand *operand);
 static void p32_insert_got_base(struct cg_func *func);
@@ -1339,10 +1340,10 @@ p32_symbol_address(
 	cg_reg high;
 	cg_reg amount;
 
-	/* A thread-local symbol is reached through the thread pointer by a sequence this selection does not have yet. */
+	/* A thread-local symbol is reached through the thread pointer. */
 	definition = ir_symbol_at(isel->module, symbol);
 	if (definition->thread_local) {
-		zc_error(isel->diag, NULL, "%s: ppc32 has no thread-local access yet", isel->out->name);
+		p32_lower_tls_address(isel, dest, symbol, offset);
 		return;
 	}
 
@@ -1375,6 +1376,35 @@ p32_symbol_address(
 	high = p32_new_gpr(isel);
 	p32_emit2(isel, PPC_LIS, p32_reg(high), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
 	p32_emit3(isel, PPC_ADDI, p32_reg(dest), p32_reg(high), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
+}
+
+/*
+ * Puts the address of a thread-local symbol plus an offset in a register.
+ *
+ * The thread pointer is r2, and the thread-local blocks are above it (variant I).  A symbol in an object that may not
+ * go into a shared object has a constant offset from the thread pointer once the link is made, so its address is the
+ * high half of the offset added to r2 and then the low half (local-exec).  The same sequence is used for a symbol
+ * this module does not define: the link is static, and a static link knows the offset of every thread-local symbol of
+ * the output.  The general-dynamic call, which an object that may go into a shared object needs, is not selected.
+ *
+ * Values referenced: [PPC32ABI] thread-local storage (local-exec: the @tprel@ha and @tprel@l halves added to r2).
+ */
+static void
+p32_lower_tls_address(
+	struct ppc_isel *isel,
+	cg_reg dest,
+	uint32_t symbol,
+	int64_t offset)
+{
+	/* The general-dynamic model is for a later selection. */
+	if (isel->module->may_be_shared) {
+		zc_error(isel->diag, NULL, "%s: ppc32 has no general-dynamic thread-local access yet", isel->out->name);
+		return;
+	}
+
+	/* The high half of the offset from the thread pointer, then the low half added to it. */
+	p32_emit3(isel, PPC_ADDIS, p32_reg(dest), p32_reg(PPC_R2), cg_opd_sym(symbol + 1, offset, CG_REF_TLS_LE));
+	p32_emit3(isel, PPC_ADDI, p32_reg(dest), p32_reg(dest), cg_opd_sym(symbol + 1, offset, CG_REF_TLS_LE));
 }
 
 /*
