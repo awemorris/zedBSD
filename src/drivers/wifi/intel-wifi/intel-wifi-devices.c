@@ -1404,6 +1404,164 @@ static const struct intel_wifi_variant intel_wifi_variants[] = {
 		NULL,
 		/* enabled */
 		1U
+	},
+	/*
+	 * The boards with an HR radio.  HR1 and HR2 take the same image, so
+	 * each MAC has one variant for each radio; the radio step is any
+	 * because Linux always names an HR radio b0.
+	 *
+	 * Value referenced: Linux v7.3
+	 * drivers/net/wireless/intel/iwlwifi/iwl-drv.c (iwl_drv_get_fwname_pre,
+	 * the hr-b0 name of both HR radios) and cfg/rf-hr.c (the API 100 range
+	 * of an HR radio, which the Bz MACs take over the MAC's own).
+	 * Value referenced: linux-firmware 20260410 (commit
+	 * dc85ccedc9c973682fbcf4d628ca61174bcc3120)
+	 * intel/iwlwifi/iwlwifi-ma-b0-hr-b0-89.ucode and
+	 * intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode.
+	 * Value referenced: linux-firmware 20261124 (commit
+	 * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+	 * intel/iwlwifi/iwlwifi-bz-b0-hr-b0-100.ucode.
+	 */
+	/* The Meteor Lake CNVi with an HR2 radio; the firmware takes no PNVM. */
+	{
+		/* name */
+		"Intel Wi-Fi 6 AX201/AX203 (Ma, HR2)",
+		/* family */
+		INTEL_WIFI_FAMILY_AX210,
+		/* mac_type, mac_type_alternate, mac_step */
+		INTEL_WIFI_DEVICE_MAC_MA,
+		0U,
+		INTEL_WIFI_DEVICE_STEP_B,
+		/* rf_type, rf_step */
+		INTEL_WIFI_DEVICE_RF_HR2,
+		INTEL_WIFI_ANY_STEP,
+		/* firmware_prefix, name_scheme, number */
+		"iwlwifi-ma-b0-hr-b0",
+		INTEL_WIFI_FIRMWARE_NAME_API,
+		89U,
+		/* pnvm_source, pnvm_name */
+		INTEL_WIFI_PNVM_NONE,
+		NULL,
+		/* enabled */
+		1U
+	},
+	/* The Meteor Lake CNVi with an HR1 radio. */
+	{
+		/* name */
+		"Intel Wi-Fi 6 AX101 (Ma, HR1)",
+		/* family */
+		INTEL_WIFI_FAMILY_AX210,
+		/* mac_type, mac_type_alternate, mac_step */
+		INTEL_WIFI_DEVICE_MAC_MA,
+		0U,
+		INTEL_WIFI_DEVICE_STEP_B,
+		/* rf_type, rf_step */
+		INTEL_WIFI_DEVICE_RF_HR1,
+		INTEL_WIFI_ANY_STEP,
+		/* firmware_prefix, name_scheme, number */
+		"iwlwifi-ma-b0-hr-b0",
+		INTEL_WIFI_FIRMWARE_NAME_API,
+		89U,
+		/* pnvm_source, pnvm_name */
+		INTEL_WIFI_PNVM_NONE,
+		NULL,
+		/* enabled */
+		1U
+	},
+	/* The Bz MAC (or Bz-W) with an HR2 radio; the image carries the PNVM. */
+	{
+		/* name */
+		"Intel Wi-Fi 6 AX201/AX203 (Bz, HR2)",
+		/* family */
+		INTEL_WIFI_FAMILY_BZ,
+		/* mac_type, mac_type_alternate, mac_step */
+		INTEL_WIFI_DEVICE_MAC_BZ,
+		INTEL_WIFI_DEVICE_MAC_BZ_W,
+		INTEL_WIFI_DEVICE_STEP_B,
+		/* rf_type, rf_step */
+		INTEL_WIFI_DEVICE_RF_HR2,
+		INTEL_WIFI_ANY_STEP,
+		/* firmware_prefix, name_scheme, number */
+		"iwlwifi-bz-b0-hr-b0",
+		INTEL_WIFI_FIRMWARE_NAME_API,
+		100U,
+		/* pnvm_source, pnvm_name */
+		INTEL_WIFI_PNVM_EMBEDDED,
+		NULL,
+		/* enabled */
+		1U
+	},
+	/*
+	 * The Bz MAC (or Bz-W) with an HR1 radio.  The image's PNVM has records
+	 * for HR2 only, so the board takes none.
+	 */
+	{
+		/* name */
+		"Intel Wi-Fi 6 AX101 (Bz, HR1)",
+		/* family */
+		INTEL_WIFI_FAMILY_BZ,
+		/* mac_type, mac_type_alternate, mac_step */
+		INTEL_WIFI_DEVICE_MAC_BZ,
+		INTEL_WIFI_DEVICE_MAC_BZ_W,
+		INTEL_WIFI_DEVICE_STEP_B,
+		/* rf_type, rf_step */
+		INTEL_WIFI_DEVICE_RF_HR1,
+		INTEL_WIFI_ANY_STEP,
+		/* firmware_prefix, name_scheme, number */
+		"iwlwifi-bz-b0-hr-b0",
+		INTEL_WIFI_FIRMWARE_NAME_API,
+		100U,
+		/* pnvm_source, pnvm_name */
+		INTEL_WIFI_PNVM_NONE,
+		NULL,
+		/* enabled */
+		1U
+	},
+	/* The So and SoF MACs with an HR2 radio; any MAC step, named a0. */
+	{
+		/* name */
+		"Intel Wi-Fi 6 AX201/AX203 (So, HR2)",
+		/* family */
+		INTEL_WIFI_FAMILY_AX210,
+		/* mac_type, mac_type_alternate, mac_step */
+		INTEL_WIFI_DEVICE_MAC_SO,
+		INTEL_WIFI_DEVICE_MAC_SOF,
+		INTEL_WIFI_ANY_STEP,
+		/* rf_type, rf_step */
+		INTEL_WIFI_DEVICE_RF_HR2,
+		INTEL_WIFI_ANY_STEP,
+		/* firmware_prefix, name_scheme, number */
+		"iwlwifi-so-a0-hr-b0",
+		INTEL_WIFI_FIRMWARE_NAME_API,
+		89U,
+		/* pnvm_source, pnvm_name */
+		INTEL_WIFI_PNVM_NONE,
+		NULL,
+		/* enabled */
+		1U
+	},
+	/* The So and SoF MACs with an HR1 radio. */
+	{
+		/* name */
+		"Intel Wi-Fi 6 AX101 (So, HR1)",
+		/* family */
+		INTEL_WIFI_FAMILY_AX210,
+		/* mac_type, mac_type_alternate, mac_step */
+		INTEL_WIFI_DEVICE_MAC_SO,
+		INTEL_WIFI_DEVICE_MAC_SOF,
+		INTEL_WIFI_ANY_STEP,
+		/* rf_type, rf_step */
+		INTEL_WIFI_DEVICE_RF_HR1,
+		INTEL_WIFI_ANY_STEP,
+		/* firmware_prefix, name_scheme, number */
+		"iwlwifi-so-a0-hr-b0",
+		INTEL_WIFI_FIRMWARE_NAME_API,
+		89U,
+		/* pnvm_source, pnvm_name */
+		INTEL_WIFI_PNVM_NONE,
+		NULL,
+		/* enabled */
+		1U
 	}
 };
 
@@ -1919,18 +2077,44 @@ drv_intel_wifi_device_effective_revision(
 /*
  * Reports the widest channel the radio may use on this board.
  *
- * Not implemented yet: every board is reported at 160 MHz, the width the
- * driver uses today.
+ * Only the HR radios are limited by the board.  Two Killer subsystems run an
+ * HR radio at 160 MHz whatever else is set; an HR1 radio is otherwise limited
+ * to 80 MHz, and an HR2 radio only when the subsystem number has the
+ * width-limit bit.  Every other radio is reported at 160 MHz, and the family
+ * rule of the caller decides its width.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/drv.c (the device information
+ * table: the HR1 and HR2 lines and the Killer lines of subsystems 0x1651 and
+ * 0x1652, which come last and so win; iwl_pci_find_dev_info, the search from
+ * the end of the table) and iwl-config.h (IWL_SUBDEVICE_BW_LIM).
  */
 uint16_t
 drv_intel_wifi_device_radio_width_limit(
 	uint16_t rf_type,
 	uint16_t subdevice)
 {
-	(void)rf_type;
-	(void)subdevice;
+	/* Reports the full width for a radio the board does not limit. */
+	if (rf_type != INTEL_WIFI_DEVICE_RF_HR1 &&
+	    rf_type != INTEL_WIFI_DEVICE_RF_HR2) {
+		return INTEL_WIFI_DEVICE_WIDTH_160_MHZ;
+	}
 
-	/* Reports the width every board is driven with today. */
+	/* Reports the full width on the two Killer boards. */
+	if (subdevice == INTEL_WIFI_DEVICE_SUBDEVICE_HR_KILLER_S ||
+	    subdevice == INTEL_WIFI_DEVICE_SUBDEVICE_HR_KILLER_I) {
+		return INTEL_WIFI_DEVICE_WIDTH_160_MHZ;
+	}
+
+	/* Limits an HR1 radio on every other board. */
+	if (rf_type == INTEL_WIFI_DEVICE_RF_HR1)
+		return INTEL_WIFI_DEVICE_WIDTH_80_MHZ;
+
+	/* Limits an HR2 radio on a board with the width-limit bit. */
+	if ((subdevice & INTEL_WIFI_DEVICE_SUBDEVICE_WIDTH_LIMITED) != 0U)
+		return INTEL_WIFI_DEVICE_WIDTH_80_MHZ;
+
+	/* Succeeded: an HR2 radio on any other board runs at full width. */
 	return INTEL_WIFI_DEVICE_WIDTH_160_MHZ;
 }
 
