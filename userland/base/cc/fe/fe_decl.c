@@ -3671,7 +3671,6 @@ parse_static_assert(
 	int from_system;
 	int status;
 	int known;
-	int is_comma;
 	int is_close;
 
 	/* Takes the keyword, which is an extension of the dialect. */
@@ -3702,9 +3701,8 @@ parse_static_assert(
 
 	/* Without a comma the assertion has no message, which is C23 and an extension before it. */
 	shown = NULL;
-	is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
 	is_close = token_is_punct(ctx, 0, FE_P_RPAREN);
-	if (is_comma == 0 && is_close != 0) {
+	if (is_close != 0) {
 		fe_extension(ctx, &loc, from_system, FE_EXT_STATIC_ASSERT_MESSAGE, "a static assertion without a message");
 	} else {
 		status = fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the static assertion condition");

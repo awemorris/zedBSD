@@ -58,6 +58,8 @@ static void test_decimal_float_rejected(void);
 static void test_typeof_spelling_ext(void);
 static void test_coloncolon_token(void);
 static void test_c23_extension_table(void);
+static void test_bool_diagnostic_name(void);
+static void test_constant_spelling(void);
 
 /*
  * Opens source for reading tokens under standard: 0, or -1.
@@ -512,12 +514,6 @@ test_c23_keywords(void)
 
 		fe_test_close(&unit);
 	}
-
-	/* The diagnostics call the type bool in C23 and _Bool before. */
-	CHECK_I64(diagnostics_have("bool *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to bool' to 'pointer to int'"), 1);
-	CHECK_I64(diagnostics_have("_Bool *p;\nint *q = p;\n", FE_STD_C17, "from 'pointer to _Bool' to 'pointer to int'"), 1);
-	CHECK_I64(diagnostics_have("extern bool a[];\nunsigned long n = sizeof(a);\n", FE_STD_C23, "size of incomplete type 'array[] of bool'"), 1);
-	CHECK_I64(diagnostics_have("extern _Bool a[];\nunsigned long n = sizeof(a);\n", FE_STD_C17, "size of incomplete type 'array[] of _Bool'"), 1);
 
 	/* The old spellings are still keywords. */
 	CHECK_U64(count_errors("_Bool b;\n_Alignas(8) int a;\n_Static_assert(_Alignof(char) == 1, \"a\");\n_Thread_local static int t;\n", FE_STD_C23), 0);
@@ -1088,6 +1084,116 @@ test_c23_extension_table(void)
 }
 
 /*
+ * Checks that the diagnostics name the boolean type as the standard spells it.
+ *
+ * Values referenced: [C23] 6.4.1 paragraph 3 (bool is the spelling of _Bool in
+ * C23); the words of a type are those fe_type_print writes.
+ */
+static void
+test_bool_diagnostic_name(void)
+{
+	/* A conversion between pointers names both types. */
+	CHECK_I64(diagnostics_have("bool *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to bool' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("int *p;\nbool *q = p;\n", FE_STD_C23, "from 'pointer to int' to 'pointer to bool'"), 1);
+	CHECK_I64(diagnostics_have("_Bool *p;\nint *q = p;\n", FE_STD_C17, "from 'pointer to _Bool' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("_Bool *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to bool' to 'pointer to int'"), 1);
+
+	/* A word that only starts like the type is not changed, and a qualifier or a list of parameters is between words. */
+	CHECK_I64(diagnostics_have("const bool *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to const bool' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("bool (*f)(bool, int);\nint *q = f;\n", FE_STD_C23, "from 'pointer to function(bool, int) returning bool' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("struct _Boolean { int a; };\nstruct _Boolean *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to struct _Boolean' to 'pointer to int'"), 1);
+
+	/* The size of an incomplete array and of a function type. */
+	CHECK_I64(diagnostics_have("extern bool a[];\nunsigned long n = sizeof(a);\n", FE_STD_C23, "size of incomplete type 'array[] of bool'"), 1);
+	CHECK_I64(diagnostics_have("extern _Bool a[];\nunsigned long n = sizeof(a);\n", FE_STD_C17, "size of incomplete type 'array[] of _Bool'"), 1);
+	CHECK_I64(diagnostics_have("unsigned long n = sizeof(bool(bool));\n", FE_STD_C23, "size of function type 'function(bool) returning bool'"), 1);
+	CHECK_I64(diagnostics_have("unsigned long n = sizeof(_Bool(_Bool));\n", FE_STD_C17, "size of function type 'function(_Bool) returning _Bool'"), 1);
+
+	/* The messages that name the type of one operand, of two operands and of an ordered comparison. */
+	CHECK_I64(diagnostics_have("int f(bool b) { return *b; }\n", FE_STD_C23, "(have 'bool')"), 1);
+	CHECK_I64(diagnostics_have("int f(int i, bool b) { return i[b]; }\n", FE_STD_C23, "(have 'int' and 'bool')"), 1);
+	CHECK_I64(diagnostics_have("int f(int i, bool b) { return b[i]; }\n", FE_STD_C23, "(have 'bool' and 'int')"), 1);
+	CHECK_I64(diagnostics_have("int f(void *v, bool *p) { return v < p; }\n", FE_STD_C23, "(have 'pointer to void' and 'pointer to bool')"), 1);
+	CHECK_I64(diagnostics_have("int f(bool *p, void *v) { return p < v; }\n", FE_STD_C23, "(have 'pointer to bool' and 'pointer to void')"), 1);
+	CHECK_I64(diagnostics_have("int f(bool b) { return *b; }\n", FE_STD_C17, "(have '_Bool')"), 0);
+}
+
+/*
+ * Checks that a constant keeps its spelling as written and that the form of a rejected one is told.
+ *
+ * Values referenced: [C23] 6.4.4.2 and 6.4.4.3 (the digit separators and the
+ * suffixes of the constants), 6.4.4.3 paragraph 1 (the decimal suffixes).
+ */
+static void
+test_constant_spelling(void)
+{
+	struct fe_test_unit unit;
+	struct fe_token token;
+	unsigned long errors;
+	unsigned long warnings;
+	int status;
+
+	/* The text of an integer, a decimal floating and a hexadecimal floating constant is the one written. */
+	status = open_lexer(&unit, "1'000 1'0.5 0x1'0p1'0", FE_STD_C23);
+	if (status == 0) {
+		token = take(&unit);
+		CHECK_U64(token.kind, FE_T_INT_CONST);
+		CHECK_STR(token.spelling, "1'000");
+		CHECK_U64(token.length, 5);
+		CHECK_U64(token.int_value, 1000);
+		token = take(&unit);
+		CHECK_U64(token.kind, FE_T_FLOAT_CONST);
+		CHECK_STR(token.spelling, "1'0.5");
+		CHECK_U64(token.length, 5);
+		token = take(&unit);
+		CHECK_U64(token.kind, FE_T_FLOAT_CONST);
+		CHECK_STR(token.spelling, "0x1'0p1'0");
+		CHECK_U64(token.length, 9);
+		fe_test_close(&unit);
+	}
+
+	/* A separator next to a letter that is no digit there is told as a separator. */
+	CHECK_I64(diagnostics_have("double x = 0x1p1'a;\n", FE_STD_C23, "invalid digit separator in a floating constant"), 1);
+	CHECK_I64(diagnostics_have("int x = 1'a;\n", FE_STD_C23, "invalid digit separator in an integer constant"), 1);
+	CHECK_I64(diagnostics_have("int x = 0x1'g;\n", FE_STD_C23, "invalid digit separator in an integer constant"), 1);
+
+	/* A binary constant with no digit and one with an exponent letter are told as what they are. */
+	CHECK_I64(diagnostics_have("int x = 0b;\n", FE_STD_C23, "invalid integer constant"), 1);
+	CHECK_I64(diagnostics_have("int x = 0b1e1;\n", FE_STD_C23, "invalid suffix"), 1);
+	CHECK_I64(diagnostics_have("int x = 0B2;\n", FE_STD_C23, "invalid integer constant"), 1);
+
+	/* Every spelling of the decimal suffixes is told, and before C23 they are plain invalid suffixes. */
+	CHECK_I64(diagnostics_have("double x = 1.0dd;\n", FE_STD_C23, "decimal floating constants are not supported"), 1);
+	CHECK_I64(diagnostics_have("double x = 1.0df;\n", FE_STD_C23, "decimal floating constants are not supported"), 1);
+	CHECK_I64(diagnostics_have("double x = 1.0dl;\n", FE_STD_C23, "decimal floating constants are not supported"), 1);
+	CHECK_I64(diagnostics_have("double x = 1.0DD;\n", FE_STD_C23, "decimal floating constants are not supported"), 1);
+	CHECK_I64(diagnostics_have("double x = 1.0DF;\n", FE_STD_C23, "decimal floating constants are not supported"), 1);
+	CHECK_I64(diagnostics_have("double x = 1.0DL;\n", FE_STD_C23, "decimal floating constants are not supported"), 1);
+	CHECK_I64(diagnostics_have("double x = 1e5dd;\n", FE_STD_C23, "decimal floating constants are not supported"), 1);
+	CHECK_I64(diagnostics_have("double x = 1.0dD;\n", FE_STD_C23, "decimal floating constants are not supported"), 0);
+	CHECK_I64(diagnostics_have("double x = 1.0dd;\n", FE_STD_C17, "invalid floating constant"), 1);
+	CHECK_I64(diagnostics_have("double x = 1.0dd;\n", FE_STD_C17, "decimal floating constants are not supported"), 0);
+
+	/* A binary constant is told only where it is one: another number in -pedantic C17 is silent, and the prefix of either case is told once. */
+	count_diagnostics("int x = 10;\nint y = 0x1b;\nint z = 0;\nint w = 07;\n", FE_STD_C17, FE_TEST_PEDANTIC, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
+	count_diagnostics("int x = 0B1;\n", FE_STD_C17, FE_TEST_PEDANTIC, &errors, &warnings);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 1);
+	count_diagnostics("int x = 0b1;\n", FE_STD_C17, FE_TEST_PEDANTIC, &errors, &warnings);
+	CHECK_U64(warnings, 1);
+	count_diagnostics("int x = 1b;\n", FE_STD_C17, FE_TEST_PEDANTIC, &errors, &warnings);
+	CHECK_U64(errors, 1);
+	CHECK_U64(warnings, 0);
+
+	/* A message that is a wide string is accepted, and a failed assertion with it still names the colon. */
+	CHECK_U64(count_errors("static_assert(1, L\"w\");\n", FE_STD_C23), 0);
+	CHECK_I64(diagnostics_have("static_assert(0, L\"w\");\n", FE_STD_C23, "static assertion failed:"), 1);
+	CHECK_I64(diagnostics_have("static_assert(1, 2);\n", FE_STD_C23, "expected a string literal in the static assertion"), 1);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1109,6 +1215,8 @@ main(void)
 	test_typeof_spelling_ext();
 	test_coloncolon_token();
 	test_c23_extension_table();
+	test_bool_diagnostic_name();
+	test_constant_spelling();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_c23");

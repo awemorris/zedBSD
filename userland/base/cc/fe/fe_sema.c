@@ -1076,7 +1076,7 @@ print_type_words(
 
 	/* Copies the words, changing the whole word _Bool. */
 	for (index = 0; index < length; index++) {
-		/* The word is five letters, after the start or a space, and before the end, a space, a comma or a parenthesis. */
+		/* The word is five letters, after the start, a space or a parenthesis, and before the end, a space, a comma or a parenthesis. */
 		is_word = 0;
 		if (index + 5 <= length) {
 			differs = strncmp(text + index, "_Bool", 5);
@@ -1084,7 +1084,7 @@ print_type_words(
 				is_word = 1;
 		}
 
-		if (is_word != 0 && index > 0 && text[index - 1] != ' ')
+		if (is_word != 0 && index > 0 && text[index - 1] != ' ' && text[index - 1] != '(')
 			is_word = 0;
 
 		if (is_word != 0 && index + 5 < length && text[index + 5] != ' ' && text[index + 5] != ',' && text[index + 5] != ')')
