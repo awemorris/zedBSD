@@ -260,8 +260,17 @@ static void edid_add(struct gpu_edid *edid, const struct gpu_display_timing *tim
  *
  * The timings are kept in this order: the base block's detailed timings,
  * the CTA-861 extensions' detailed timings, their video formats, the
- * standard timings, the established timings.  An extension whose checksum
- * is wrong is dropped and counted in bad_blocks.
+ * standard timings, the established timings, and last the detailed
+ * timings of the DisplayID sections (gpu_edid_displayid(), whose preferred
+ * one becomes the preferred timing when the base block named none).  An
+ * extension whose checksum is wrong is dropped and counted in bad_blocks.
+ *
+ * The range descriptor's 255 offsets (its byte 4) are read only in an EDID
+ * of version 1.4 or later, as Linux reads them; range_limits_only and
+ * continuous say whether the range holds for any timing.
+ *
+ * XXX: the DisplayID sections, the 1.4-only offsets, range_limits_only and
+ * continuous are not read yet.
  *
  * Returns 0 with edid filled, or EINVAL when there is no whole base block,
  * it has no EDID header, its version is not 1, or its checksum is wrong

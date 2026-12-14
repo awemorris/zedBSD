@@ -136,12 +136,14 @@ struct xe_user_object;
  * be read or names no timing; the firmware's timing is none of the
  * EDID's; the firmware runs variable refresh; the sink cannot ignore the
  * stream's timing parameters (DPCD 0x007 bit 6 clear, or the DPCD not
- * read); the EDID has no range, or the firmware's refresh is outside it;
+ * read); the EDID has no range a sink takes any timing inside of (none,
+ * not "range limits only", or not continuous frequency in EDID 1.4), or
+ * the firmware's refresh is outside it;
  * the EDID names no other timing at the same clock, line and active
  * height; there were such timings, but none has a vertical blank that
  * holds the watermarks' latencies and a window to change in.  The last is
- * not the function's: the boot parameter XE_NATIVE_REFRESH_TOKEN, which
- * leaves the list unmade.
+ * not the function's: the graphics safe mode of the boot (the GPU core's
+ * drv_gpu_safe_mode()), which leaves the list unmade.
  */
 #define XE_REFRESH_OFFERED		0
 #define XE_REFRESH_NO_EDID		1
@@ -151,15 +153,7 @@ struct xe_user_object;
 #define XE_REFRESH_NO_RANGE		5
 #define XE_REFRESH_ONE			6
 #define XE_REFRESH_VBLANK		7
-#define XE_REFRESH_FIXED		8
-
-/*
- * The whole token of the boot command line that keeps the panel at the
- * firmware's refresh for the boot: a way back when a refresh kept from an
- * earlier boot leaves the panel dark (the frame counter, which measures a
- * change, runs whether the panel shows a picture or not).
- */
-#define XE_NATIVE_REFRESH_TOKEN		"xe.refresh=fixed"
+#define XE_REFRESH_SAFE			8
 
 /* How many frames scanned out where they lie stay bound for one plane. */
 #define XE_DIRECT_SLOTS			4U
@@ -374,12 +368,14 @@ drv_xe_native_refresh_millihz(
  * display (after drv_xe_native_init() succeeded, before the panel's light
  * is taken and before any lease).
  *
- * With the boot command line's whole token XE_NATIVE_REFRESH_TOKEN the
- * list is not made (count 0, XE_REFRESH_FIXED, a log line).  Otherwise the
- * sink's EDID (sink NULL, or fewer than 128 bytes of it: none) is decoded
- * with its DisplayID timings, the pipe's watermark latencies and SAGV
- * block time, and the plane's and the cursor's enabled watermark words
- * are read, and drv_xe_native_refresh_list() decides; msa_ignored is the
+ * In the graphics safe mode (drv_gpu_safe_mode() nonzero) the list is not
+ * made (count 0, XE_REFRESH_SAFE, a log line): the way back when a
+ * refresh kept from an earlier boot leaves the panel dark, since the
+ * frame counter that measures a change runs whether the panel shows a
+ * picture or not.  Otherwise the sink's EDID (sink NULL, or fewer than
+ * 128 bytes of it: none) is decoded (its DisplayID timings included), the
+ * pipe's watermark latencies and SAGV block time, and the plane's and the
+ * cursor's enabled watermark words are read, and drv_xe_native_refresh_list() decides; msa_ignored is the
  * sink's DPCD 0x007 bit 6 when the DPCD was read.  When the refresh
  * measured at the start differs from the firmware's listed one by more
  * than a quarter of it, the list is dropped (count 0): a coarse check
@@ -669,7 +665,11 @@ drv_xe_native_evade_clear(
  *     zeroed).  count 1.
  *  5. In this order, count 1 with the reason: the VRR enable in
  *     vrr_control, XE_REFRESH_VRR; msa_ignored zero, XE_REFRESH_MSA; no
- *     range in the EDID or t's refresh outside it, XE_REFRESH_NO_RANGE.
+ *     range in the EDID, a range that is not range_limits_only, an EDID
+ *     that is not continuous, or t's refresh outside the range,
+ *     XE_REFRESH_NO_RANGE (the conditions Linux takes a monitor range on
+ *     for a refresh change: drm_edid.c, drm_get_monitor_range(),
+ *     get_monitor_range()).
  *     A refresh is inside the range when v_min_hz * 1000 <= refresh + 50
  *     and refresh <= v_max_hz * 1000 + 50 (in millihertz).
  *  6. The candidates, in the EDID's order: every other timing u with t's
