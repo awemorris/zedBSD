@@ -295,7 +295,7 @@ m68k_check_thread_local(
 /*
  * Checks that a local-exec relocation names a thread-local symbol of the output.
  *
- * Values referenced: R_68K_TLS_LE32 (37) is a 32-bit field (m68k.md 11.3); a symbol is thread-local by its type or by
+ * Values referenced: R_68K_TLS_LE32 (37) is a 32-bit field; a symbol is thread-local by its type or by
  * the section it names, as m68k_check_thread_local decides.
  *
  * Returns 0, or -1 after a diagnostic.
