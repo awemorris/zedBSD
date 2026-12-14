@@ -12,6 +12,7 @@
 
 #include "vk-video-vdenc.h"
 #include "vk-batch.h"
+#include "vk-genxml-video.h"
 
 #include <uapi/errno.h>
 
@@ -83,6 +84,357 @@ static const uint8_t vdenc_level_idc[XE_VDENC_LEVEL_COUNT] = {
 	40U, 41U, 42U, 50U, 51U, 52U, 60U, 61U, 62U
 };
 
+/* The QPs the VDEnc cost tables hold (10 to 51; a lower QP takes the row of 10). */
+#define XE_VDENC_CMD3_QP_MIN		10U
+#define XE_VDENC_CMD3_QPS		42U
+
+/* The masks of the surface state fields: the width and height less one (14 bits) and the pitch less one (17 bits). */
+#define XE_VDENC_SURFACE_EXTENT_MASK	0x3fffU
+#define XE_VDENC_SURFACE_PITCH_MASK	0x1ffffU
+
+/* The largest pitch, in bytes, a surface state can hold. */
+#define XE_VDENC_PITCH_MAX		0x20000U
+
+/* The largest row a chroma plane may start at (the 15-bit Y offset of a surface state). */
+#define XE_VDENC_CHROMA_ROWS_MAX	0x7fffU
+
+/* The samples of a side of a macroblock. */
+#define XE_VDENC_MB_SIDE		16U
+
+/* The value of the source surface's chroma downsample filter field. */
+#define XE_VDENC_SOURCE_FILTER		7U
+
+/* The mask of the two-bit slice fields: the CABAC init index and the deblocking mode. */
+#define XE_VDENC_SLICE_TWO_BITS		3U
+
+/* The rounding of an intra macroblock, and of an inter one in an I frame and in a P frame. */
+#define XE_VDENC_ROUND_INTRA		5U
+#define XE_VDENC_ROUND_INTER_I		2U
+#define XE_VDENC_ROUND_INTER_P		3U
+
+/* The weight of a reference with no weighted prediction: 1. */
+#define XE_VDENC_WEIGHT_ONE		1U
+
+/* The dwords of a flat quantizer matrix (H.264 Table 7-2): four 8-bit entries of 16, and the two 16-bit entries (1/16 as 0x1000) of the inverse form. */
+#define XE_VDENC_FLAT_BYTES		0x10101010U
+#define XE_VDENC_FLAT_FORWARD		0x10001000U
+
+/* The unused entry of the VDEnc image state's reference list. */
+#define XE_VDENC_REF_UNUSED		0xfU
+
+/*
+ * The dw8 of VDENC_AVC_IMG_STATE for each StdVideoH264LevelIdc value, in the
+ * order of vdenc_level_idc: the dword's low bits and the bits the level
+ * decides.  Constant; filled at build time.
+ *
+ * Values referenced: Intel media-driver intel-media-26.3.5
+ * media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/codec/hal/enc/avc/features/
+ * encode_avc_vdenc_const_settings_xe2_lpm_open.h (the dw8 table, the
+ * entries of the sixteen level_idc values 10 to 52; the three levels 6.0 to
+ * 6.2 take the common value, as Mesa 26.3.1 src/intel/vulkan/
+ * genX_cmd_video_enc.c does for a level past 5.2).
+ */
+static const uint32_t vdenc_level_dw8[XE_VDENC_LEVEL_COUNT] = {
+	0x1002000U, 0x2002000U, 0x2002000U, 0x2002000U, 0x2002000U, 0x4002000U, 0x4002000U, 0x4002000U,
+	0x8002000U, 0x8002000U, 0x8002000U, 0x8002000U, 0x8002000U, 0x8002000U, 0x8002000U, 0x8002000U,
+	0x2002000U, 0x2002000U, 0x2002000U
+};
+
+/*
+ * The constant dwords of VDENC_AVC_IMG_STATE for target usage 4, an I frame
+ * and a P frame: the dwords the frame's own fields are ORed into.  Index 0
+ * is the header and 8 the level's, both left zero; the dwords no field
+ * names are zero.
+ *
+ * Values referenced: Intel media-driver intel-media-26.3.5
+ * media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/codec/hal/enc/avc/features/
+ * encode_avc_vdenc_const_settings_xe2_lpm_open.h (the tables of dw1, dw2,
+ * dw4, dw5, dw7, dw10 to dw19, dw22 and dw25, at target usage 4, coding type
+ * 1 (I) and 2 (P), no rolling intra refresh, no low delay, no slice level
+ * rate control); the dwords' bit assignments are those of
+ * mhw_vdbox_vdenc_hwcmd_xe2_lpm.h.
+ */
+static const uint32_t vdenc_img_constants[2][XE_VCMD_VDENC_AVC_IMG_STATE_DWORDS] = {
+	{
+		0U, 0x00000301U, 0x40028240U, 0U, 0U, 0U, 0U, 0xffff0000U,
+		0U, 0U, 0x03e80000U, 0x0bb807d0U, 0x0f000000U, 0x07d00000U, 0xff200000U, 0x0bb80002U,
+		0x0e100004U, 0x13880006U, 0x1f40000aU, 0x23280012U, 0U, 0U, 0x33000000U, 0U,
+		0U, 0x006000c0U
+	},
+	{
+		0U, 0x00000301U, 0x40028247U, 0U, 0U, 0x80000000U, 0U, 0xffff0000U,
+		0U, 0U, 0x03200000U, 0x09600640U, 0x0f000000U, 0x06400000U, 0xff200000U, 0x0bb80002U,
+		0x0e100004U, 0x13880006U, 0x1f40000aU, 0x23280012U, 0U, 0U, 0x33000000U, 0U,
+		0U, 0x006000c0U
+	}
+};
+
+
+/*
+ * The VDENC_CMD3 values of an I frame and of a P frame for each QP from 10
+ * to 51, 22 dwords each.  Constant; filled at build time.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/h264_vdenc_tables.h
+ * (h264_vdenc_cmd3_table, the tables of slice types 0 (I) and 2 (P)).
+ */
+static const uint32_t vdenc_cmd3_intra[XE_VDENC_CMD3_QPS][XE_VCMD_VDENC_CMD3_VALUES] = {
+	{ /* QP 10 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x001c0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00020002U },
+	{ /* QP 11 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x001c0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00020002U },
+	{ /* QP 12 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x001c0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00020002U },
+	{ /* QP 13 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00200000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00020003U },
+	{ /* QP 14 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00240000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00030004U },
+	{ /* QP 15 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x002c0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00030005U },
+	{ /* QP 16 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00300000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00040006U },
+	{ /* QP 17 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x001a0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00040008U },
+	{ /* QP 18 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x001e0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x0005000aU },
+	{ /* QP 19 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00200000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x0005000dU },
+	{ /* QP 20 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00240000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00060010U },
+	{ /* QP 21 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x001a0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00070014U },
+	{ /* QP 22 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x001e0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x0008001aU },
+	{ /* QP 23 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x001e0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00090021U },
+	{ /* QP 24 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00180000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x000a0029U },
+	{ /* QP 25 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x001c0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x000b0034U },
+	{ /* QP 26 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00180000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x000d0042U },
+	{ /* QP 27 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00180000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x000e0053U },
+	{ /* QP 28 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00140000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00100068U },
+	{ /* QP 29 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00140000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00120084U },
+	{ /* QP 30 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00160000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x001400a6U },
+	{ /* QP 31 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00140000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x001700d1U },
+	{ /* QP 32 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00140000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x001a0108U },
+	{ /* QP 33 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00140000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x001d014cU },
+	{ /* QP 34 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00120000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x002101a3U },
+	{ /* QP 35 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00120000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00250210U },
+	{ /* QP 36 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00290299U },
+	{ /* QP 37 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x002e0346U },
+	{ /* QP 38 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00340420U },
+	{ /* QP 39 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x003a0533U },
+	{ /* QP 40 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x0042068dU },
+	{ /* QP 41 */
+		0x05010000U, 0x1a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x004a0841U },
+	{ /* QP 42 */
+		0x05010000U, 0x1f1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00530a66U },
+	{ /* QP 43 */
+		0x05010000U, 0x2a1a0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x005d0d1aU },
+	{ /* QP 44 */
+		0x05010000U, 0x2d1f0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00681082U },
+	{ /* QP 45 */
+		0x05010000U, 0x2d1f0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x007514ccU },
+	{ /* QP 46 */
+		0x05010000U, 0x2d1f0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00841a34U },
+	{ /* QP 47 */
+		0x05010000U, 0x2d1f0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00942104U },
+	{ /* QP 48 */
+		0x05010000U, 0x2d1f0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00a62999U },
+	{ /* QP 49 */
+		0x05010000U, 0x2d1f0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00ba3469U },
+	{ /* QP 50 */
+		0x05010000U, 0x2d1f0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00d14209U },
+	{ /* QP 51 */
+		0x05010000U, 0x2d1f0a0aU, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x00000000U, 0x00000004U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x0c0e2406U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00eb5333U },
+};
+
+static const uint32_t vdenc_cmd3_inter[XE_VDENC_CMD3_QPS][XE_VCMD_VDENC_CMD3_VALUES] = {
+	{ /* QP 10 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000c0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00030003U },
+	{ /* QP 11 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000c0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00030003U },
+	{ /* QP 12 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000c0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00030003U },
+	{ /* QP 13 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00040004U },
+	{ /* QP 14 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00040005U },
+	{ /* QP 15 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x00120000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00050006U },
+	{ /* QP 16 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x00140000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00050008U },
+	{ /* QP 17 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000a0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x0006000aU },
+	{ /* QP 18 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000c0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x0007000cU },
+	{ /* QP 19 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00080010U },
+	{ /* QP 20 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x00100000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00090014U },
+	{ /* QP 21 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000c0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x000a0019U },
+	{ /* QP 22 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x000b0020U },
+	{ /* QP 23 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x000c0028U },
+	{ /* QP 24 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x000e0033U },
+	{ /* QP 25 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00100040U },
+	{ /* QP 26 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000c0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00120051U },
+	{ /* QP 27 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00140066U },
+	{ /* QP 28 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00160081U },
+	{ /* QP 29 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000c0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x001900a2U },
+	{ /* QP 30 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x001c00ccU },
+	{ /* QP 31 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00200102U },
+	{ /* QP 32 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00240145U },
+	{ /* QP 33 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00280199U },
+	{ /* QP 34 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x002d0204U },
+	{ /* QP 35 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x0033028aU },
+	{ /* QP 36 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00390333U },
+	{ /* QP 37 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00400408U },
+	{ /* QP 38 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00480514U },
+	{ /* QP 39 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00510666U },
+	{ /* QP 40 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x005b0810U },
+	{ /* QP 41 */
+		0x05010000U, 0x1a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00660a28U },
+	{ /* QP 42 */
+		0x05010000U, 0x1f1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00730cccU },
+	{ /* QP 43 */
+		0x05010000U, 0x2a1a0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00811020U },
+	{ /* QP 44 */
+		0x05010000U, 0x2d1f0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00911451U },
+	{ /* QP 45 */
+		0x05010000U, 0x2d1f0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00a21999U },
+	{ /* QP 46 */
+		0x05010000U, 0x2d1f0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00b62041U },
+	{ /* QP 47 */
+		0x05010000U, 0x2d1f0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00cd28a3U },
+	{ /* QP 48 */
+		0x05010000U, 0x2d1f0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00e63333U },
+	{ /* QP 49 */
+		0x05010000U, 0x2d1f0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x01024082U },
+	{ /* QP 50 */
+		0x05010000U, 0x2d1f0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x01225146U },
+	{ /* QP 51 */
+		0x05010000U, 0x2d1f0a0aU, 0x1c140c04U, 0x3c342c24U, 0x5c544c44U, 0x16100a03U, 0x302a231dU, 0x4a433d36U, 0x00000000U, 0x00000000U, 0x00000000U,
+		0x101a061dU, 0x0c040000U, 0x0c240400U, 0x00000000U, 0x000e0000U, 0x20103506U, 0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U, 0x01456666U },
+};
+
 static void vdenc_bw_init(struct xe_vdenc_bw *bw, uint8_t *data, size_t cap);
 static void vdenc_bw_put_bit(struct xe_vdenc_bw *bw, unsigned int bit);
 static void vdenc_bw_put_bits(struct xe_vdenc_bw *bw, uint64_t value, unsigned int count);
@@ -91,6 +443,31 @@ static void vdenc_bw_put_se(struct xe_vdenc_bw *bw, int64_t value);
 static void vdenc_bw_trailing(struct xe_vdenc_bw *bw);
 static size_t vdenc_bw_finish(struct xe_vdenc_bw *bw);
 static int vdenc_rbsp_to_annexb(const uint8_t *rbsp, size_t rbsp_len, uint8_t nal_header, uint8_t *out, size_t cap, size_t *out_len);
+static int vdenc_check(const struct xe_video_vdenc_encode *enc);
+static void vdenc_put(uint32_t *dw, unsigned index, uint64_t address, uint32_t mocs);
+static void vdenc_put_address(uint32_t *dw, unsigned index, uint64_t address);
+static void vdenc_zeros(struct xe_gfx_batch *batch, unsigned count);
+static void vdenc_head(struct xe_gfx_batch *batch);
+static void vdenc_mfx_mode(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_mfx_surface(struct xe_gfx_batch *batch, uint32_t id, uint32_t width, uint32_t height, uint32_t pitch, uint32_t chroma_rows);
+static void vdenc_mfx_scaled(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_mfx_buffers(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_mfx_bitstream(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_mode(struct xe_gfx_batch *batch);
+static void vdenc_surface(struct xe_gfx_batch *batch, uint32_t opcode, uint32_t dwords, uint32_t width, uint32_t height, uint32_t pitch, uint32_t chroma_rows, uint32_t extent_flags, uint32_t layout_flags);
+static void vdenc_surfaces(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_buffers(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_mfx_image(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_cmd3(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_image(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_matrix(struct xe_gfx_batch *batch, uint32_t opcode, uint32_t dwords, uint32_t kind, uint32_t filled, uint32_t value);
+static void vdenc_matrices(struct xe_gfx_batch *batch);
+static void vdenc_ref_idx(struct xe_gfx_batch *batch);
+static void vdenc_mfx_slice(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_slice(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_inserts(struct xe_gfx_batch *batch, const uint8_t *header, size_t bits);
+static void vdenc_walk(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
+static void vdenc_tail(struct xe_gfx_batch *batch, const struct xe_video_vdenc_encode *enc);
 
 /*
  * Works out the 4x down-scaled surface of a picture.
@@ -101,13 +478,39 @@ drv_xe_video_vdenc_ds_layout(
 	uint32_t height,
 	struct xe_video_vdenc_ds_layout *ds)
 {
-	/* Not implemented yet: the layout is all zeros. */
-	(void)width;
-	(void)height;
-	ds->width = 0U;
-	ds->height = 0U;
-	ds->pitch = 0U;
-	ds->bytes = 0U;
+	uint64_t columns;
+	uint64_t rows;
+	uint64_t luma;
+	uint64_t pitch;
+	uint64_t bytes;
+
+	/*
+	 * The width: sixteen samples for each 64 of the picture, rounded up.
+	 *
+	 * Procedure referenced: Mesa 26.3.1 src/intel/vulkan/anv_private.h
+	 * (anv_video_get_enc_ds_layout, the 4x part).
+	 */
+	columns = (((uint64_t)width + 63U) / 64U) * 16U;
+
+	/*
+	 * The luma rows: sixteen for each 128 rows of the picture (rounded up
+	 * to a whole number of 64-row units, then to pairs), aligned up to 32;
+	 * the chroma plane starts below them on a tile row, so the height is
+	 * twice that.
+	 */
+	rows = ((((uint64_t)height + 63U) / 64U + 1U) / 2U) * 16U;
+	luma = (rows + 31U) / 32U * 32U;
+
+	/* The pitch: the width aligned up to 128 bytes; the size: luma and chroma, aligned up to a page. */
+	pitch = (columns + 127U) / 128U * 128U;
+	bytes = pitch * (luma * 2U) * 3U / 2U;
+	bytes = (bytes + 4095U) / 4096U * 4096U;
+
+	/* Reports the layout (an out of range extent is cut to 32 bits, which nothing uses). */
+	ds->width = (uint32_t)columns;
+	ds->height = (uint32_t)(luma * 2U);
+	ds->pitch = (uint32_t)pitch;
+	ds->bytes = (uint32_t)bytes;
 }
 
 /*
@@ -120,19 +523,34 @@ drv_xe_video_vdenc_scratch_layout(
 	uint32_t slots,
 	struct xe_video_vdenc_scratch *layout)
 {
-	/* Not implemented yet: the layout is all zeros. */
-	(void)width;
-	(void)height;
-	(void)slots;
+	struct xe_video_vdenc_ds_layout ds;
+	uint64_t row_store;
+	uint64_t offset;
+
+	/* Takes no slots as one. */
+	if (slots == 0U)
+		slots = 1U;
+
+	/* The 4x surface each slot holds. */
+	drv_xe_video_vdenc_ds_layout(width, height, &ds);
+
+	/* The row store: a cache line for each macroblock column, aligned up to a page. */
+	row_store = (((uint64_t)width + 15U) / 16U) * XE_VIDEO_VDENC_ROW_STORE_MB_BYTES;
+	row_store = (row_store + 4095U) / 4096U * 4096U;
+
+	/* The fixed regions in order: the stream-out, the macroblock status, the row store, the statistics. */
 	layout->streamout_offset = 0U;
-	layout->mb_status_offset = 0U;
-	layout->row_store_offset = 0U;
-	layout->row_store_bytes = 0U;
-	layout->stats_offset = 0U;
-	layout->ds_offset = 0U;
-	layout->ds_slice_bytes = 0U;
-	layout->ds_slots = 0U;
-	layout->bytes = 0U;
+	layout->mb_status_offset = layout->streamout_offset + XE_VIDEO_VDENC_STREAMOUT_BYTES;
+	layout->row_store_offset = layout->mb_status_offset + XE_VIDEO_VDENC_MB_STATUS_BYTES;
+	layout->row_store_bytes = (uint32_t)row_store;
+	layout->stats_offset = layout->row_store_offset + layout->row_store_bytes;
+
+	/* Then the slots' 4x surfaces, ds_slice_bytes apart, and the end of the last one. */
+	layout->ds_offset = layout->stats_offset + XE_VIDEO_VDENC_STATS_BYTES;
+	layout->ds_slice_bytes = ds.bytes;
+	layout->ds_slots = slots;
+	offset = (uint64_t)layout->ds_offset + (uint64_t)slots * ds.bytes;
+	layout->bytes = (uint32_t)offset;
 }
 
 /*
@@ -703,10 +1121,1055 @@ drv_xe_video_vdenc_build(
 	struct xe_gfx_batch *batch,
 	const struct xe_video_vdenc_encode *enc)
 {
-	/* Not implemented yet: nothing is written. */
-	(void)batch;
-	(void)enc;
-	return ENOSYS;
+	uint8_t header[XE_VIDEO_VDENC_SLICE_HDR_MAX + 8U];
+	size_t bits;
+	size_t index;
+	int error;
+
+	/* Refuses a missing batch or encode. */
+	if (batch == NULL || enc == NULL)
+		return EINVAL;
+
+	/* Packs the slice header first: one that cannot be packed leaves the batch as it was. */
+	for (index = 0U; index < sizeof(header); index++)
+		header[index] = 0U;
+	error = drv_xe_video_vdenc_pack_slice_header(enc, header, XE_VIDEO_VDENC_SLICE_HDR_MAX, &bits);
+	if (error != 0)
+		return EINVAL;
+
+	/* Refuses an encode the builder does not take. */
+	error = vdenc_check(enc);
+	if (error != 0)
+		return error;
+
+	/* The start: the caches invalidated, the power well awake, the pipeline initialised and set to an AVC VDEnc encode. */
+	vdenc_head(batch);
+	vdenc_mfx_mode(batch, enc);
+
+	/* The MFX surfaces: the reconstruction, the source and the 4x down-scaled reconstruction. */
+	vdenc_mfx_surface(batch, XE_VCMD_SURFACE_ID_REFERENCE, enc->width, enc->height, enc->pitch, enc->chroma_rows);
+	vdenc_mfx_surface(batch, XE_VCMD_SURFACE_ID_SOURCE, enc->width, enc->height, enc->pitch, enc->chroma_rows);
+	vdenc_mfx_scaled(batch, enc);
+
+	/* The MFX buffers and the bitstream, then the VDEnc's mode, surfaces and buffers. */
+	vdenc_mfx_buffers(batch, enc);
+	vdenc_mfx_bitstream(batch, enc);
+	vdenc_mode(batch);
+	vdenc_surfaces(batch, enc);
+	vdenc_buffers(batch, enc);
+
+	/* The frame's states: the MFX and VDEnc images and the flat quantizer matrices. */
+	vdenc_mfx_image(batch, enc);
+	vdenc_cmd3(batch, enc);
+	vdenc_image(batch, enc);
+	vdenc_matrices(batch);
+
+	/* The slice: the reference list of a P frame, the slice states, the header the PAK inserts, the walk. */
+	if (enc->slice.slice_type == XE_VIDEO_SLICE_P)
+		vdenc_ref_idx(batch);
+	vdenc_mfx_slice(batch, enc);
+	vdenc_slice(batch, enc);
+	vdenc_inserts(batch, header, bits);
+	vdenc_walk(batch, enc);
+
+	/* The end: the pipeline drained, its caches flushed and the frame's byte count stored. */
+	vdenc_tail(batch, enc);
+	drv_xe_batch_end(batch);
+
+	/* Reports a batch that did not hold the commands. */
+	if (batch->overflow != 0)
+		return ENOBUFS;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Checks the parts of an encode the builder takes beyond the slice header:
+ * the picture's geometry against the sets, the reference of each frame type
+ * and the addresses.
+ */
+static int
+vdenc_check(
+	const struct xe_video_vdenc_encode *enc)
+{
+	const struct xe_video_sps *sps;
+	unsigned index;
+
+	/* The sets (the slice header packer has taken them). */
+	sps = enc->sps;
+
+	/* Refuses a level the dw8 table has no entry for. */
+	if (sps->level_idc >= XE_VDENC_LEVEL_COUNT)
+		return EINVAL;
+
+	/* Refuses an extent that is not whole macroblocks, is empty or past the limit, or one the sequence set does not name. */
+	if (enc->width == 0U || enc->height == 0U)
+		return EINVAL;
+	if (enc->width % XE_VDENC_MB_SIDE != 0U || enc->height % XE_VDENC_MB_SIDE != 0U)
+		return EINVAL;
+	if (enc->width / XE_VDENC_MB_SIDE > XE_VIDEO_MFX_MAX_SIDE_MBS ||
+	    enc->height / XE_VDENC_MB_SIDE > XE_VIDEO_MFX_MAX_SIDE_MBS)
+		return EINVAL;
+	if (enc->width / XE_VDENC_MB_SIDE != sps->pic_width_in_mbs_minus1 + 1U ||
+	    enc->height / XE_VDENC_MB_SIDE != sps->pic_height_in_map_units_minus1 + 1U)
+		return EINVAL;
+
+	/* Refuses a pitch the surface states cannot hold or that is shorter than a row, and chroma that starts above the luma's end. */
+	if (enc->pitch < enc->width || enc->pitch > XE_VDENC_PITCH_MAX)
+		return EINVAL;
+	if (enc->chroma_rows < enc->height || enc->chroma_rows > XE_VDENC_CHROMA_ROWS_MAX)
+		return EINVAL;
+
+	/* Refuses an I frame with a reference and a P frame without exactly one, or without its addresses. */
+	if (enc->slice.slice_type == XE_VIDEO_SLICE_I) {
+		if (enc->reference_count != 0U)
+			return EINVAL;
+	} else {
+		if (enc->reference_count != 1U)
+			return EINVAL;
+		if (enc->references[0].picture == 0U || enc->references[0].ds_picture == 0U)
+			return EINVAL;
+	}
+
+	/* Refuses a missing address (the motion vector buffer is the one that may be 0). */
+	if (enc->source == 0U || enc->reconstructed == 0U)
+		return EINVAL;
+	for (index = 0U; index < XE_VIDEO_MFX_ROW_STORES; index++) {
+		if (enc->row_stores[index] == 0U)
+			return EINVAL;
+	}
+	if (enc->vdenc_row_store == 0U || enc->streamout_buffer == 0U || enc->mb_status_buffer == 0U ||
+	    enc->vdenc_stats_buffer == 0U || enc->ds_recon_buffer == 0U)
+		return EINVAL;
+
+	/* Refuses a bitstream range that is empty or reversed, and a feedback address that is missing or not dword aligned. */
+	if (enc->bitstream_base == 0U || enc->bitstream_base >= enc->bitstream_end)
+		return EINVAL;
+	if (enc->feedback_addr == 0U || (enc->feedback_addr & 3U) != 0U)
+		return EINVAL;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Puts a buffer in a command: its address in two dwords and its attributes (the MOCS, nothing for no buffer). */
+static void
+vdenc_put(
+	uint32_t *dw,
+	unsigned index,
+	uint64_t address,
+	uint32_t mocs)
+{
+	/* The address, low then high. */
+	dw[index] = (uint32_t)address;
+	dw[index + 1U] = (uint32_t)(address >> 32);
+
+	/* The attributes of a buffer there is. */
+	dw[index + 2U] = 0U;
+	if (address != 0U)
+		dw[index + 2U] = mocs & XE_VCMD_ATTRIBUTES_MOCS_MASK;
+}
+
+/* Puts an address in a command without attributes. */
+static void
+vdenc_put_address(
+	uint32_t *dw,
+	unsigned index,
+	uint64_t address)
+{
+	/* The address, low then high. */
+	dw[index] = (uint32_t)address;
+	dw[index + 1U] = (uint32_t)(address >> 32);
+}
+
+/* Writes a run of zero dwords: fields the encoder does not use. */
+static void
+vdenc_zeros(
+	struct xe_gfx_batch *batch,
+	unsigned count)
+{
+	unsigned index;
+
+	/* One zero for each. */
+	for (index = 0U; index < count; index++)
+		drv_xe_batch_emit(batch, 0U);
+}
+
+/*
+ * Writes the start: the video pipeline's caches invalidated, the MFX power
+ * well held awake, the VDEnc initialised, and a wait for the pipeline to be
+ * idle.
+ *
+ * Procedure referenced: Intel media-driver intel-media-26.3.5
+ * media_softlet/agnostic/common/codec/hal/enc/avc/packet/
+ * encode_avc_vdenc_packet.cpp (AvcVdencPkt) and Mesa 26.3.1
+ * src/intel/vulkan/genX_cmd_video_enc.c (anv_h264_encode_video).
+ */
+static void
+vdenc_head(
+	struct xe_gfx_batch *batch)
+{
+	/* Invalidates the video pipeline's caches. */
+	drv_xe_batch_emit(batch, XE_VCMD_MI_FLUSH_DW | XE_VCMD_MI_FLUSH_DW_INVALIDATE);
+	vdenc_zeros(batch, XE_VCMD_MI_FLUSH_DW_DWORDS - 1U);
+
+	/* Holds the MFX power well awake. */
+	drv_xe_batch_emit(batch, XE_VCMD_MI_FORCE_WAKEUP);
+	drv_xe_batch_emit(batch, XE_VCMD_FORCE_WAKEUP_MFX |
+	    (XE_VCMD_FORCE_WAKEUP_MASK << XE_VCMD_FORCE_WAKEUP_MASK_SHIFT));
+
+	/* Initialises the VDEnc. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_VDENC_CONTROL_STATE, XE_VCMD_VDENC_CONTROL_STATE_DWORDS));
+	drv_xe_batch_emit(batch, XE_VCMD_VDENC_INITIALIZATION);
+
+	/* Waits for the pipeline to be idle. */
+	drv_xe_batch_emit(batch, XE_VCMD_MFX_WAIT | XE_VCMD_MFX_WAIT_SYNC);
+}
+
+/*
+ * Writes the MFX pipe mode: an AVC encode in the long format with the
+ * VDEnc doing the motion search and the frame statistics written, between
+ * two waits.  The reconstruction leaves the pipe deblocked unless the
+ * frame turns the filter off.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_mfx_pipe_mode_select, anv_post_deblock_enable).
+ */
+static void
+vdenc_mfx_mode(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	uint32_t mode;
+
+	/* AVC, encode, frame statistics, the long format, with the VDEnc. */
+	mode = XE_VCMD_MODE_STANDARD_AVC |
+	    XE_VCMD_MODE_CODEC_ENCODE |
+	    XE_VCMD_MODE_FRAME_STATISTICS |
+	    XE_VCMD_MODE_LONG_FORMAT |
+	    XE_VCMD_MODE_VDENC;
+
+	/* The deblocked picture is written out unless the filter is off for the frame. */
+	if ((enc->pps->flags & XE_VIDEO_PPS_DEBLOCKING_CONTROL) != 0U &&
+	    enc->slice.disable_deblocking_filter_idc == 1U)
+		mode |= XE_VCMD_MODE_PRE_DEBLOCKING;
+	else
+		mode |= XE_VCMD_MODE_POST_DEBLOCKING;
+
+	/* The mode, then the wait for it to settle. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_MFX_PIPE_MODE_SELECT, XE_VCMD_MFX_PIPE_MODE_SELECT_DWORDS));
+	drv_xe_batch_emit(batch, mode);
+	vdenc_zeros(batch, XE_VCMD_MFX_PIPE_MODE_SELECT_DWORDS - 2U);
+	drv_xe_batch_emit(batch, XE_VCMD_MFX_WAIT | XE_VCMD_MFX_WAIT_SYNC);
+}
+
+/*
+ * Writes one MFX surface: NV12 in Tile4 (a tiled surface walked Y-major),
+ * the CbCr plane interleaved below the Y plane at `chroma_rows`.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_mfx_surface_state).
+ */
+static void
+vdenc_mfx_surface(
+	struct xe_gfx_batch *batch,
+	uint32_t id,
+	uint32_t width,
+	uint32_t height,
+	uint32_t pitch,
+	uint32_t chroma_rows)
+{
+	uint32_t extent;
+	uint32_t layout;
+
+	/* The extent and the pitch, less one each. */
+	extent = (((width - 1U) & XE_VDENC_SURFACE_EXTENT_MASK) << XE_VCMD_SURFACE_WIDTH_SHIFT) |
+	    (((height - 1U) & XE_VDENC_SURFACE_EXTENT_MASK) << XE_VCMD_SURFACE_HEIGHT_SHIFT);
+	layout = XE_VCMD_SURFACE_WALK_YMAJOR |
+	    XE_VCMD_SURFACE_TILED |
+	    (((pitch - 1U) & XE_VDENC_SURFACE_PITCH_MASK) << XE_VCMD_SURFACE_PITCH_SHIFT) |
+	    XE_VCMD_SURFACE_INTERLEAVE_CHROMA |
+	    (XE_VCMD_SURFACE_PLANAR_420_8 << XE_VCMD_SURFACE_FORMAT_SHIFT);
+
+	/* The surface of the given ID, and its chroma offsets (both are the CbCr plane's row). */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_MFX_SURFACE_STATE, XE_VCMD_MFX_SURFACE_STATE_DWORDS));
+	drv_xe_batch_emit(batch, id);
+	drv_xe_batch_emit(batch, extent);
+	drv_xe_batch_emit(batch, layout);
+	drv_xe_batch_emit(batch, chroma_rows & XE_VCMD_SURFACE_Y_OFFSET_U_MASK);
+	drv_xe_batch_emit(batch, chroma_rows & XE_VCMD_SURFACE_Y_OFFSET_V_MASK);
+}
+
+/* Writes the MFX surface of the 4x down-scaled reconstruction, which has its own layout. */
+static void
+vdenc_mfx_scaled(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	struct xe_video_vdenc_ds_layout ds;
+
+	/* The layout of the picture's 4x surface, its chroma plane starting at its height. */
+	drv_xe_video_vdenc_ds_layout(enc->width, enc->height, &ds);
+	vdenc_mfx_surface(batch, XE_VCMD_SURFACE_ID_SCALED_RECONSTRUCTION, ds.width, ds.height, ds.pitch, ds.height);
+}
+
+/*
+ * Writes the MFX buffers: the reconstruction as the output before and after
+ * deblocking, the source, the statistics stream-out, the intra and the
+ * deblocking filter row stores, the sixteen reference pictures (an unused
+ * one names the reconstruction) and the macroblock status.  A buffer that
+ * is not used has address 0 and no attributes.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_mfx_pipe_buf_addr_state); Intel media-driver
+ * intel-media-26.3.5 media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/hw/vdbox/
+ * mhw_vdbox_mfx_hwcmd_xe2_lpm.h (the 68-dword length).
+ */
+static void
+vdenc_mfx_buffers(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	uint32_t dw[XE_VCMD_MFX_PIPE_BUF_ADDR_STATE_ENCODE_DWORDS];
+	uint64_t address;
+	unsigned index;
+
+	/* All zero but the header. */
+	for (index = 0U; index < XE_VCMD_MFX_PIPE_BUF_ADDR_STATE_ENCODE_DWORDS; index++)
+		dw[index] = 0U;
+	dw[0] = XE_VCMD_HEADER(XE_VCMD_MFX_PIPE_BUF_ADDR_STATE, XE_VCMD_MFX_PIPE_BUF_ADDR_STATE_ENCODE_DWORDS);
+
+	/* The reconstruction before and after deblocking, the source and the stream-out. */
+	vdenc_put(dw, XE_VCMD_BUF_PRE_DEBLOCKING, enc->reconstructed, enc->mocs);
+	vdenc_put(dw, XE_VCMD_BUF_POST_DEBLOCKING, enc->reconstructed, enc->mocs);
+	vdenc_put(dw, XE_VCMD_BUF_ORIGINAL_SOURCE, enc->source, enc->mocs);
+	vdenc_put(dw, XE_VCMD_BUF_STREAM_OUT, enc->streamout_buffer, enc->mocs);
+
+	/* The intra and the deblocking filter row stores (the session's first two bindings). */
+	vdenc_put(dw, XE_VCMD_BUF_INTRA_ROW_STORE, enc->row_stores[0], enc->mocs);
+	vdenc_put(dw, XE_VCMD_BUF_DEBLOCKING_ROW_STORE, enc->row_stores[1], enc->mocs);
+
+	/* The reference pictures in the encode's order, then the reconstruction for every unused entry. */
+	for (index = 0U; index < XE_VIDEO_MFX_REFERENCES; index++) {
+		address = enc->reconstructed;
+		if (index < enc->reference_count)
+			address = enc->references[index].picture;
+		vdenc_put_address(dw, XE_VCMD_BUF_REFERENCES + 2U * index, address);
+	}
+	dw[XE_VCMD_BUF_REFERENCE_ATTRIBUTES] = enc->mocs & XE_VCMD_ATTRIBUTES_MOCS_MASK;
+
+	/* The macroblock status. */
+	vdenc_put(dw, XE_VCMD_BUF_MB_STATUS, enc->mb_status_buffer, enc->mocs);
+
+	/* Writes the command. */
+	drv_xe_batch_words(batch, dw, XE_VCMD_MFX_PIPE_BUF_ADDR_STATE_ENCODE_DWORDS);
+}
+
+/*
+ * Writes the bitstream the PAK writes: its range as the PAK-BSE indirect
+ * object (the other indirect objects are the decoder's, left at 0), then
+ * the bitstream decoder's two row stores (the session's third and fourth
+ * bindings) and a wait.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_mfx_ind_obj_base_addr_state,
+ * anv_h264_emit_mfx_bsp_buf_base_addr_state).
+ */
+static void
+vdenc_mfx_bitstream(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	uint32_t dw[XE_VCMD_MFX_IND_OBJ_BASE_ADDR_STATE_DWORDS];
+	unsigned index;
+
+	/* All zero but the header, then the PAK-BSE object's base, attributes and upper bound. */
+	for (index = 0U; index < XE_VCMD_MFX_IND_OBJ_BASE_ADDR_STATE_DWORDS; index++)
+		dw[index] = 0U;
+	dw[0] = XE_VCMD_HEADER(XE_VCMD_MFX_IND_OBJ_BASE_ADDR_STATE, XE_VCMD_MFX_IND_OBJ_BASE_ADDR_STATE_DWORDS);
+	vdenc_put(dw, 1U + XE_VCMD_IND_PAK_BSE_OBJECT * XE_VCMD_IND_OBJECT_DWORDS, enc->bitstream_base, enc->mocs);
+	vdenc_put_address(dw, 1U + XE_VCMD_IND_PAK_BSE_OBJECT * XE_VCMD_IND_OBJECT_DWORDS + XE_VCMD_IND_OBJECT_UPPER_BOUND,
+	    enc->bitstream_end);
+	drv_xe_batch_words(batch, dw, XE_VCMD_MFX_IND_OBJ_BASE_ADDR_STATE_DWORDS);
+
+	/* The bitstream decoder's row stores; no bitplane buffer. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_MFX_BSP_BUF_BASE_ADDR_STATE, XE_VCMD_MFX_BSP_BUF_BASE_ADDR_STATE_DWORDS));
+	drv_xe_batch_emit(batch, (uint32_t)enc->row_stores[2]);
+	drv_xe_batch_emit(batch, (uint32_t)(enc->row_stores[2] >> 32));
+	drv_xe_batch_emit(batch, enc->mocs & XE_VCMD_ATTRIBUTES_MOCS_MASK);
+	drv_xe_batch_emit(batch, (uint32_t)enc->row_stores[3]);
+	drv_xe_batch_emit(batch, (uint32_t)(enc->row_stores[3] >> 32));
+	drv_xe_batch_emit(batch, enc->mocs & XE_VCMD_ATTRIBUTES_MOCS_MASK);
+	vdenc_zeros(batch, 3U);
+
+	/* Waits for the buffers to be set. */
+	drv_xe_batch_emit(batch, XE_VCMD_MFX_WAIT | XE_VCMD_MFX_WAIT_SYNC);
+}
+
+/*
+ * Writes the VDEnc pipe mode: AVC with 4:2:0 chroma, the channel selection of
+ * the RGB path and the prefetch of the references and of the source at the
+ * values the command's definition starts from; the statistics streams are
+ * off.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_vdenc_pipe_mode_select, the GFX_VER >= 12 values) and
+ * src/intel/genxml/xe2.xml (the defaults of VDENC_PIPE_MODE_SELECT).
+ */
+static void
+vdenc_mode(
+	struct xe_gfx_batch *batch)
+{
+	/* The standard, the chroma format and the channels of the RGB path. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_VDENC_PIPE_MODE_SELECT, XE_VCMD_VDENC_PIPE_MODE_SELECT_DWORDS));
+	drv_xe_batch_emit(batch, XE_VCMD_MODE_STANDARD_AVC |
+	    (XE_VCMD_VDENC_MODE_CHROMA_420 << XE_VCMD_VDENC_MODE_CHROMA_SHIFT) |
+	    (1U << XE_VCMD_VDENC_MODE_RGB_PRIMARY_SHIFT) |
+	    (2U << XE_VCMD_VDENC_MODE_RGB_SECONDARY_SHIFT));
+
+	/* The references' prefetch: the HME region, the top, the left at wrap around, the shift and the requests. */
+	drv_xe_batch_emit(batch, XE_VCMD_VDENC_MODE_HME_PREFETCH |
+	    (1U << XE_VCMD_VDENC_MODE_TOP_PREFETCH_SHIFT) |
+	    XE_VCMD_VDENC_MODE_LEFT_PREFETCH |
+	    (3U << XE_VCMD_VDENC_MODE_HZ_SHIFT_SHIFT) |
+	    (11U << XE_VCMD_VDENC_MODE_VERTICAL_SHIFT) |
+	    (2U << XE_VCMD_VDENC_MODE_HORIZONTAL_SHIFT));
+
+	/* The source's prefetch: luma and chroma TLBs, the horizontal shift and the offset. */
+	drv_xe_batch_emit(batch, XE_VCMD_VDENC_MODE_SOURCE_LUMA_TLB |
+	    XE_VCMD_VDENC_MODE_SOURCE_CHROMA_TLB |
+	    (3U << XE_VCMD_VDENC_MODE_SOURCE_HZ_SHIFT) |
+	    (4U << XE_VCMD_VDENC_MODE_SOURCE_OFFSET_SHIFT));
+	vdenc_zeros(batch, 2U);
+}
+
+/*
+ * Writes one VDEnc surface state (the source, the reference or the
+ * down-scaled reference): NV12 in Tile4, its chroma plane at `chroma_rows`.
+ * The unused dwords after the first surface (the down-scaled reference has a
+ * second one) are zero.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_vdenc_surface_state, anv_vdenc_emit_ds_ref_surface_state);
+ * Intel media-driver intel-media-26.3.5 media_softlet/agnostic/Xe2_M_plus/
+ * Xe2_LPM/hw/vdbox/mhw_vdbox_vdenc_hwcmd_xe2_lpm.h (the chroma
+ * downsample filter field of the source).
+ */
+static void
+vdenc_surface(
+	struct xe_gfx_batch *batch,
+	uint32_t opcode,
+	uint32_t dwords,
+	uint32_t width,
+	uint32_t height,
+	uint32_t pitch,
+	uint32_t chroma_rows,
+	uint32_t extent_flags,
+	uint32_t layout_flags)
+{
+	uint32_t extent;
+	uint32_t layout;
+
+	/* The extent and the pitch, less one each. */
+	extent = (((width - 1U) & XE_VDENC_SURFACE_EXTENT_MASK) << XE_VCMD_SURFACE_WIDTH_SHIFT) |
+	    (((height - 1U) & XE_VDENC_SURFACE_EXTENT_MASK) << XE_VCMD_SURFACE_HEIGHT_SHIFT) |
+	    extent_flags;
+	layout = XE_VCMD_SURFACE_WALK_YMAJOR |
+	    XE_VCMD_SURFACE_TILED |
+	    (((pitch - 1U) & XE_VDENC_SURFACE_PITCH_MASK) << XE_VCMD_SURFACE_PITCH_SHIFT) |
+	    (XE_VCMD_VDENC_SURFACE_PLANAR_420_8 << XE_VCMD_VDENC_SURFACE_FORMAT_SHIFT) |
+	    layout_flags;
+
+	/* The header, no surface control bits, the surface and the chroma offsets. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(opcode, dwords));
+	drv_xe_batch_emit(batch, 0U);
+	drv_xe_batch_emit(batch, extent);
+	drv_xe_batch_emit(batch, layout);
+	drv_xe_batch_emit(batch, chroma_rows & XE_VCMD_SURFACE_Y_OFFSET_U_MASK);
+	drv_xe_batch_emit(batch, chroma_rows & XE_VCMD_SURFACE_Y_OFFSET_V_MASK);
+	vdenc_zeros(batch, dwords - 6U);
+}
+
+/* Writes the VDEnc's source, reference and 4x down-scaled reference surfaces. */
+static void
+vdenc_surfaces(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	struct xe_video_vdenc_ds_layout ds;
+
+	/* The source, with its colour space selected and the chroma downsampling filter. */
+	vdenc_surface(batch, XE_VCMD_VDENC_SRC_SURFACE_STATE, XE_VCMD_VDENC_SRC_SURFACE_STATE_DWORDS,
+	    enc->width, enc->height, enc->pitch, enc->chroma_rows,
+	    XE_VCMD_VDENC_SURFACE_COLORSPACE, XE_VDENC_SOURCE_FILTER << XE_VCMD_VDENC_SURFACE_FILTER_SHIFT);
+
+	/* The reference (the picture's own geometry: every picture shares it). */
+	vdenc_surface(batch, XE_VCMD_VDENC_REF_SURFACE_STATE, XE_VCMD_VDENC_REF_SURFACE_STATE_DWORDS,
+	    enc->width, enc->height, enc->pitch, enc->chroma_rows, 0U, 0U);
+
+	/* The down-scaled reference, the layout of the picture's 4x surface. */
+	drv_xe_video_vdenc_ds_layout(enc->width, enc->height, &ds);
+	vdenc_surface(batch, XE_VCMD_VDENC_DS_REF_SURFACE_STATE, XE_VCMD_VDENC_DS_REF_SURFACE_STATE_DWORDS,
+	    ds.width, ds.height, ds.pitch, ds.height, 0U, 0U);
+}
+
+/*
+ * Writes the VDEnc buffers: the source, the row store, the statistics, the
+ * intra prediction row store, the 4x down-scaled reconstruction the encoder
+ * writes, and for a P frame the reference picture, its 4x down-scaled
+ * picture and, when the frame is a reference, the motion vector buffer it
+ * writes.  A buffer that is not used has address 0 and no attributes.
+ *
+ * Values referenced: Intel media-driver intel-media-26.3.5
+ * media_softlet/agnostic/common/hw/vdbox/mhw_vdbox_vdenc_impl.h
+ * (VDENC_PIPE_BUF_ADDR_STATE), media_softlet/agnostic/common/codec/hal/enc/
+ * avc/features/encode_avc_basic_feature.cpp (the motion vector write
+ * condition) and Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_vdenc_emit_pipe_buf_addr_state).
+ */
+static void
+vdenc_buffers(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	uint32_t dw[XE_VCMD_VDENC_PIPE_BUF_ADDR_STATE_DWORDS];
+	unsigned index;
+
+	/* All zero but the header. */
+	for (index = 0U; index < XE_VCMD_VDENC_PIPE_BUF_ADDR_STATE_DWORDS; index++)
+		dw[index] = 0U;
+	dw[0] = XE_VCMD_HEADER(XE_VCMD_VDENC_PIPE_BUF_ADDR_STATE, XE_VCMD_VDENC_PIPE_BUF_ADDR_STATE_DWORDS);
+
+	/* The source, the row store, the statistics, the intra prediction row store and the 4x reconstruction. */
+	vdenc_put(dw, XE_VCMD_VDENC_BUF_ORIGINAL, enc->source, enc->mocs);
+	vdenc_put(dw, XE_VCMD_VDENC_BUF_ROW_STORE, enc->vdenc_row_store, enc->mocs);
+	vdenc_put(dw, XE_VCMD_VDENC_BUF_STATISTICS, enc->vdenc_stats_buffer, enc->mocs);
+	vdenc_put(dw, XE_VCMD_VDENC_BUF_INTRA_ROW_STORE, enc->row_stores[0], enc->mocs);
+	vdenc_put(dw, XE_VCMD_VDENC_BUF_SCALED_8X, enc->ds_recon_buffer, enc->mocs);
+
+	/* A P frame's reference picture, its 4x picture and the motion vectors written for a reference frame. */
+	if (enc->slice.slice_type == XE_VIDEO_SLICE_P) {
+		vdenc_put(dw, XE_VCMD_VDENC_BUF_DS_FWD_REF0, enc->references[0].ds_picture, enc->mocs);
+		vdenc_put(dw, XE_VCMD_VDENC_BUF_FWD_REF0, enc->references[0].picture, enc->mocs);
+		vdenc_put(dw, XE_VCMD_VDENC_BUF_COLOCATED_WRITE, enc->motion_write, enc->mocs);
+	}
+
+	/* Writes the command. */
+	drv_xe_batch_words(batch, dw, XE_VCMD_VDENC_PIPE_BUF_ADDR_STATE_DWORDS);
+}
+
+/*
+ * Writes the MFX image state: the picture's size in macroblocks, the coding
+ * tools of its sets, the constant-QP settings of the rate fields (no rate
+ * control: the largest macroblock and frame sizes) and the syntax of the
+ * slice header the sets decide.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_mfx_avc_img_state); Intel media-driver
+ * intel-media-26.3.5 media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/hw/vdbox/
+ * mhw_vdbox_mfx_hwcmd_xe2_lpm.h (the rho domain statistics bits, which the
+ * media driver turns on for a VDEnc encode).
+ */
+static void
+vdenc_mfx_image(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	const struct xe_video_sps *sps;
+	const struct xe_video_pps *pps;
+	uint32_t dw[XE_VCMD_MFX_AVC_IMG_STATE_DWORDS];
+	uint32_t width;
+	uint32_t height;
+	uint32_t coding;
+	uint32_t order;
+	uint32_t active;
+	unsigned index;
+
+	/* The sets and the extent in macroblocks. */
+	sps = enc->sps;
+	pps = enc->pps;
+	width = enc->width / XE_VDENC_MB_SIDE;
+	height = enc->height / XE_VDENC_MB_SIDE;
+
+	/* All zero but the header. */
+	for (index = 0U; index < XE_VCMD_MFX_AVC_IMG_STATE_DWORDS; index++)
+		dw[index] = 0U;
+	dw[0] = XE_VCMD_HEADER(XE_VCMD_MFX_AVC_IMG_STATE, XE_VCMD_MFX_AVC_IMG_STATE_DWORDS);
+
+	/* The frame size and its extent, less one each way. */
+	dw[1] = (width * height) & 0xffffU;
+	dw[2] = ((width - 1U) & 0xffU) | (((height - 1U) & 0xffU) << XE_VCMD_IMG_HEIGHT_SHIFT);
+
+	/* The weighted prediction, the rho domain statistics and the two chroma QP offsets (5-bit signed). */
+	dw[3] = ((pps->weighted_bipred_idc & 3U) << XE_VCMD_IMG_WEIGHTED_BIPRED_SHIFT) |
+	    XE_VCMD_IMG_RHO_DOMAIN |
+	    (((uint32_t)pps->chroma_qp_index_offset & XE_VCMD_IMG_QP_OFFSET_MASK) << XE_VCMD_IMG_CHROMA_OFFSET_SHIFT) |
+	    (((uint32_t)pps->second_chroma_qp_index_offset & XE_VCMD_IMG_QP_OFFSET_MASK) << XE_VCMD_IMG_SECOND_CHROMA_SHIFT);
+	if ((pps->flags & XE_VIDEO_PPS_WEIGHTED_PRED) != 0U)
+		dw[3] |= XE_VCMD_IMG_WEIGHTED_PRED;
+
+	/* The coding tools the sets turn on; the motion vectors follow the picture and are unpacked. */
+	coding = ((sps->chroma_format_idc & 3U) << XE_VCMD_IMG_CHROMA_FORMAT_SHIFT) |
+	    XE_VCMD_IMG_MB_MV_FOLLOW |
+	    XE_VCMD_IMG_MV_UNPACKED;
+	if ((sps->flags & XE_VIDEO_SPS_FRAME_MBS_ONLY) != 0U)
+		coding |= XE_VCMD_IMG_FRAME_MB_ONLY;
+	if ((pps->flags & XE_VIDEO_PPS_TRANSFORM_8X8) != 0U)
+		coding |= XE_VCMD_IMG_TRANSFORM_8X8;
+	if ((sps->flags & XE_VIDEO_SPS_DIRECT_8X8_INFERENCE) != 0U)
+		coding |= XE_VCMD_IMG_DIRECT_8X8;
+	if ((pps->flags & XE_VIDEO_PPS_CONSTRAINED_INTRA) != 0U)
+		coding |= XE_VCMD_IMG_CONSTRAINED_INTRA;
+	if ((pps->flags & XE_VIDEO_PPS_CABAC) != 0U)
+		coding |= XE_VCMD_IMG_CABAC;
+	dw[4] = coding;
+
+	/* The size limits and the report bits of a frame with no rate control. */
+	dw[5] = XE_VCMD_IMG_INTRA_MB_MAX_BIT |
+	    XE_VCMD_IMG_INTER_MB_MAX_BIT |
+	    XE_VCMD_IMG_BITRATE_MAX_REPORT |
+	    XE_VCMD_IMG_BITRATE_MIN_REPORT |
+	    XE_VCMD_IMG_FORCE_IPCM |
+	    XE_VCMD_IMG_TRELLIS_CHROMA_DISABLE;
+	dw[6] = 2700U | (4095U << XE_VCMD_IMG_INTER_MB_SIZE_SHIFT);
+
+	/* The frame size bounds: no minimum, the widest maximum, both in their units. */
+	dw[10] = XE_VCMD_IMG_BITRATE_MIN_UNIT_MODE |
+	    XE_VCMD_IMG_BITRATE_MIN_UNIT |
+	    (XE_VCMD_IMG_BITRATE_MAX_MASK << XE_VCMD_IMG_BITRATE_MAX_SHIFT) |
+	    XE_VCMD_IMG_BITRATE_MAX_UNIT_MODE |
+	    XE_VCMD_IMG_BITRATE_MAX_UNIT;
+
+	/* The active references of the slice (one L0 reference for a P frame, none for an I frame) and the reference count. */
+	active = 0U;
+	if (enc->slice.slice_type == XE_VIDEO_SLICE_P)
+		active = (enc->slice.num_ref_idx_l0_active_minus1 + 1U) & 0x3fU;
+	dw[13] = (active << XE_VCMD_IMG_L0_SHIFT) |
+	    ((enc->reference_count & 0x1fU) << XE_VCMD_IMG_REFERENCES_SHIFT);
+
+	/* The order count and the slice header syntax the sets decide. */
+	order = ((sps->pic_order_cnt_type & 3U) << XE_VCMD_IMG_POC_TYPE_SHIFT) |
+	    ((sps->log2_max_frame_num_minus4 & 0xffU) << XE_VCMD_IMG_LOG2_FRAME_NUM_SHIFT) |
+	    ((sps->log2_max_pic_order_cnt_lsb_minus4 & 0xffU) << XE_VCMD_IMG_LOG2_POC_LSB_SHIFT);
+	if ((pps->flags & XE_VIDEO_PPS_BOTTOM_FIELD_POC) != 0U)
+		order |= XE_VCMD_IMG_PIC_ORDER_PRESENT;
+	if ((sps->flags & XE_VIDEO_SPS_DELTA_ALWAYS_ZERO) != 0U)
+		order |= XE_VCMD_IMG_DELTA_ALWAYS_ZERO;
+	if ((pps->flags & XE_VIDEO_PPS_REDUNDANT_PIC_COUNT) != 0U)
+		order |= XE_VCMD_IMG_REDUNDANT_PIC_COUNT;
+	if ((pps->flags & XE_VIDEO_PPS_DEBLOCKING_CONTROL) != 0U)
+		order |= XE_VCMD_IMG_DEBLOCKING_CONTROL;
+	dw[14] = order;
+
+	/* The extended rho domain statistics. */
+	dw[17] = XE_VCMD_IMG_EXTENDED_RHO_DOMAIN;
+
+	/* Writes the command. */
+	drv_xe_batch_words(batch, dw, XE_VCMD_MFX_AVC_IMG_STATE_DWORDS);
+}
+
+/*
+ * Writes VDENC_CMD3: the cost values of the QP, an I frame's or a P frame's
+ * row (a QP below 10 takes the row of 10).  An I frame has its dword 12
+ * cleared in the bits 8 to 11 (no L0 references).
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/h264_vdenc_tables.h
+ * (h264_vdenc_cmd3_table, the tables of slice types 0 and 2, QP 10 to 51)
+ * and genX_cmd_video_enc.c (anv_h264_emit_vdenc_cmd3).
+ */
+static void
+vdenc_cmd3(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	const uint32_t *values;
+	uint32_t qp;
+	unsigned index;
+
+	/* The QP's row: the QP clamped to what the table holds. */
+	qp = (uint32_t)enc->slice.qp;
+	if (qp < XE_VDENC_CMD3_QP_MIN)
+		qp = XE_VDENC_CMD3_QP_MIN;
+	if (qp > XE_VDENC_CMD3_QP_MIN + XE_VDENC_CMD3_QPS - 1U)
+		qp = XE_VDENC_CMD3_QP_MIN + XE_VDENC_CMD3_QPS - 1U;
+	if (enc->slice.slice_type == XE_VIDEO_SLICE_P)
+		values = vdenc_cmd3_inter[qp - XE_VDENC_CMD3_QP_MIN];
+	else
+		values = vdenc_cmd3_intra[qp - XE_VDENC_CMD3_QP_MIN];
+
+	/* The header and the values; an I frame clears the bits of the L0 references in dword 12. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_VDENC_CMD3, XE_VCMD_VDENC_CMD3_DWORDS));
+	for (index = 0U; index < XE_VCMD_VDENC_CMD3_VALUES; index++) {
+		if (index == 12U && enc->slice.slice_type != XE_VIDEO_SLICE_P)
+			drv_xe_batch_emit(batch, values[index] & 0xf0ffU);
+		else
+			drv_xe_batch_emit(batch, values[index]);
+	}
+}
+
+/*
+ * Writes the VDEnc image state: the picture type, the transform and the
+ * motion vector write, the picture's size in macroblocks, the QP and the
+ * order counts, then the cost constants of the frame type.  Where the
+ * media driver's Xe2 command differs from Mesa's layout (the size's fields,
+ * the L1 count, 26 dwords), the media driver's is followed.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_vdenc_avc_img_state); Intel media-driver
+ * intel-media-26.3.5 media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/hw/vdbox/
+ * mhw_vdbox_vdenc_hwcmd_xe2_lpm.h (_VDENC_AVC_IMG_STATE_CMD, the fields'
+ * positions).
+ */
+static void
+vdenc_image(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	uint32_t dw[XE_VCMD_VDENC_AVC_IMG_STATE_DWORDS];
+	unsigned type;
+	unsigned index;
+
+	/* The constants of the frame type; P (type 1) with a reference, I (type 0) without. */
+	type = 0U;
+	if (enc->slice.slice_type == XE_VIDEO_SLICE_P)
+		type = 1U;
+	for (index = 0U; index < XE_VCMD_VDENC_AVC_IMG_STATE_DWORDS; index++)
+		dw[index] = vdenc_img_constants[type][index];
+	dw[0] = XE_VCMD_HEADER(XE_VCMD_VDENC_AVC_IMG_STATE, XE_VCMD_VDENC_AVC_IMG_STATE_DWORDS);
+
+	/* The picture type, the 8x8 transform and the quarter-sample motion (mode 3). */
+	dw[1] |= (type << XE_VCMD_VDENC_IMG_PICTURE_SHIFT) |
+	    (3U << XE_VCMD_VDENC_IMG_SUBPEL_SHIFT);
+	if ((enc->pps->flags & XE_VIDEO_PPS_TRANSFORM_8X8) != 0U)
+		dw[1] |= XE_VCMD_VDENC_IMG_TRANSFORM_8X8;
+
+	/* A P frame that is a reference writes its motion vectors. */
+	if (type == 1U && enc->motion_write != 0U)
+		dw[1] |= XE_VCMD_VDENC_IMG_COLOCATED_WRITE;
+
+	/* The picture's size in macroblocks: the height less one, and the width. */
+	dw[3] = (((enc->height / XE_VDENC_MB_SIDE) - 1U) & XE_VCMD_VDENC_IMG_HEIGHT_MASK) |
+	    (((enc->width / XE_VDENC_MB_SIDE) & XE_VCMD_VDENC_IMG_WIDTH_MASK) << XE_VCMD_VDENC_IMG_WIDTH_SHIFT);
+
+	/* A P frame names its one L0 reference (index 0) and leaves the other two unused. */
+	if (type == 1U) {
+		dw[5] |= (XE_VDENC_REF_UNUSED << XE_VCMD_VDENC_IMG_FWD_REF1_SHIFT) |
+		    (XE_VDENC_REF_UNUSED << XE_VCMD_VDENC_IMG_FWD_REF2_SHIFT);
+	}
+
+	/* The level's bits, the QP range of the encode (10 to 51) and the frame's QP. */
+	dw[8] = vdenc_level_dw8[enc->sps->level_idc];
+	dw[12] |= 0x0aU | (0x33U << XE_VCMD_VDENC_IMG_MAX_QP_SHIFT);
+	dw[14] |= (uint32_t)enc->slice.qp & 0xffU;
+
+	/* The order counts of the frame and of the reference. */
+	dw[15] |= ((uint32_t)enc->poc & 0xffU) << XE_VCMD_VDENC_IMG_POC_SHIFT;
+	if (type == 1U)
+		dw[16] |= ((uint32_t)enc->references[0].poc & 0xffU) << XE_VCMD_VDENC_IMG_POC_SHIFT;
+
+	/* Writes the command. */
+	drv_xe_batch_words(batch, dw, XE_VCMD_VDENC_AVC_IMG_STATE_DWORDS);
+}
+
+/*
+ * Writes one quantizer matrix state: its header, its kind, then `filled`
+ * dwords of `value` and zeros for the rest of the matrix.
+ */
+static void
+vdenc_matrix(
+	struct xe_gfx_batch *batch,
+	uint32_t opcode,
+	uint32_t dwords,
+	uint32_t kind,
+	uint32_t filled,
+	uint32_t value)
+{
+	uint32_t index;
+
+	/* The header and the kind. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(opcode, dwords));
+	drv_xe_batch_emit(batch, kind);
+
+	/* The matrix's dwords: the flat values, then the unused rest. */
+	for (index = 0U; index < dwords - 2U; index++) {
+		if (index < filled)
+			drv_xe_batch_emit(batch, value);
+		else
+			drv_xe_batch_emit(batch, 0U);
+	}
+}
+
+/*
+ * Writes the quantizer matrices, all flat (every entry 16): the forward
+ * matrices of the four kinds (the 4x4 ones hold three 16-entry lists, the
+ * 8x8 ones one 64-entry list), then the inverse-quantizer forms (each entry
+ * 16 bits, 0x1000 for 1/16).
+ *
+ * Values referenced: ITU-T H.264 (08/2021) 8.5.6 and Table 7-2 (Flat_4x4_16,
+ * Flat_8x8_16); Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_mfx_qm_state, anv_h264_emit_mfx_fqm_state, the flat case).
+ */
+static void
+vdenc_matrices(
+	struct xe_gfx_batch *batch)
+{
+	uint32_t kind;
+	uint32_t filled;
+
+	/* The forward matrices: 48 bytes (12 dwords) of the 4x4 kinds, 64 bytes (16 dwords) of the 8x8 kinds. */
+	for (kind = XE_VCMD_QM_4X4_INTRA; kind <= XE_VCMD_QM_8X8_INTER; kind++) {
+		filled = 12U;
+		if (kind >= XE_VCMD_QM_8X8_INTRA)
+			filled = 16U;
+		vdenc_matrix(batch, XE_VCMD_MFX_QM_STATE, XE_VCMD_MFX_QM_STATE_DWORDS, kind, filled, XE_VDENC_FLAT_BYTES);
+	}
+
+	/* The inverse forms: 24 dwords of the 4x4 kinds, 32 of the 8x8 kinds. */
+	for (kind = XE_VCMD_QM_4X4_INTRA; kind <= XE_VCMD_QM_8X8_INTER; kind++) {
+		filled = 24U;
+		if (kind >= XE_VCMD_QM_8X8_INTRA)
+			filled = 32U;
+		vdenc_matrix(batch, XE_VCMD_MFX_FQM_STATE, XE_VCMD_MFX_FQM_STATE_DWORDS, kind, filled, XE_VDENC_FLAT_FORWARD);
+	}
+}
+
+/*
+ * Writes the reference list of a P frame's L0: its one reference is the
+ * first of the picture list (entry 0, at index 0 shifted past the field
+ * flag), the 31 others unused.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_mfx_avc_ref_idx_state).
+ */
+static void
+vdenc_ref_idx(
+	struct xe_gfx_batch *batch)
+{
+	uint32_t entry;
+	unsigned index;
+
+	/* The header and the list: L0. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_MFX_AVC_REF_IDX_STATE, XE_VCMD_MFX_AVC_REF_IDX_STATE_DWORDS));
+	drv_xe_batch_emit(batch, 0U);
+
+	/* The 32 entries, four to a dword from the low byte: the first names the reference, the rest are unused. */
+	for (index = 0U; index < XE_VCMD_MFX_AVC_REF_IDX_STATE_DWORDS - 2U; index++) {
+		entry = XE_VCMD_REF_IDX_UNUSED * 0x01010101U;
+		if (index == 0U)
+			entry = (entry & ~0xffU) | (0U << XE_VCMD_REF_IDX_PLACE_SHIFT);
+		drv_xe_batch_emit(batch, entry);
+	}
+}
+
+/*
+ * Writes the MFX slice state: the slice type and its reference count, the
+ * deblocking and the QP, the slice's extent (the whole picture, the last
+ * slice), the rate control fields (no rate control: the loose trigger and
+ * the CBP panic) and the roundings.  The slice header is inserted by the
+ * PAK, with the emulation prevention.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_mfx_avc_slice_state); Intel media-driver
+ * intel-media-26.3.5 media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/hw/vdbox/
+ * mhw_vdbox_mfx_hwcmd_xe2_lpm.h (the length of 11 dwords and the offsets'
+ * 4-bit signed fields).
+ */
+static void
+vdenc_mfx_slice(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	uint32_t dw[XE_VCMD_MFX_AVC_SLICE_STATE_ENCODE_DWORDS];
+	uint32_t deblocking;
+	unsigned index;
+
+	/* All zero but the header. */
+	for (index = 0U; index < XE_VCMD_MFX_AVC_SLICE_STATE_ENCODE_DWORDS; index++)
+		dw[index] = 0U;
+	dw[0] = XE_VCMD_HEADER(XE_VCMD_MFX_AVC_SLICE_STATE, XE_VCMD_MFX_AVC_SLICE_STATE_ENCODE_DWORDS);
+
+	/* The slice type, and the references of the P list. */
+	dw[1] = enc->slice.slice_type & 0xfU;
+	if (enc->slice.slice_type == XE_VIDEO_SLICE_P)
+		dw[2] = (enc->slice.num_ref_idx_l0_active_minus1 + 1U) << XE_VCMD_SLICE_L0_SHIFT;
+
+	/* The deblocking offsets (4-bit signed), the QP, the CABAC table and the deblocking mode (only with the control in the set). */
+	deblocking = 0U;
+	if ((enc->pps->flags & XE_VIDEO_PPS_DEBLOCKING_CONTROL) != 0U)
+		deblocking = enc->slice.disable_deblocking_filter_idc & XE_VDENC_SLICE_TWO_BITS;
+	dw[3] = ((uint32_t)enc->slice.slice_alpha_c0_offset_div2 & XE_VCMD_SLICE_OFFSET_MASK) |
+	    (((uint32_t)enc->slice.slice_beta_offset_div2 & XE_VCMD_SLICE_OFFSET_MASK) << XE_VCMD_SLICE_BETA_SHIFT) |
+	    (((uint32_t)enc->slice.qp & XE_VCMD_SLICE_QP_MASK) << XE_VCMD_SLICE_QP_SHIFT) |
+	    ((enc->slice.cabac_init_idc & XE_VDENC_SLICE_TWO_BITS) << XE_VCMD_SLICE_CABAC_INIT_SHIFT) |
+	    (deblocking << XE_VCMD_SLICE_DEBLOCKING_SHIFT);
+
+	/* The slice starts at the picture's start (dword 4 is 0) and the next one at the picture's end. */
+	dw[5] = (((enc->height / XE_VDENC_MB_SIDE) & XE_VCMD_SLICE_POSITION_MASK) << XE_VCMD_SLICE_NEXT_VPOS_SHIFT);
+
+	/* The header and data inserted, the last slice, and the rate control left loose. */
+	dw[6] = XE_VCMD_SLICE_CABAC_ZERO_WORD |
+	    XE_VCMD_SLICE_EMULATION_INSERT |
+	    XE_VCMD_SLICE_DATA_INSERT |
+	    XE_VCMD_SLICE_HEADER_INSERT |
+	    XE_VCMD_SLICE_LAST |
+	    XE_VCMD_SLICE_PANIC_CBP |
+	    (XE_VCMD_SLICE_TRIGGER_LOOSE << XE_VCMD_SLICE_TRIGGER_SHIFT) |
+	    XE_VCMD_SLICE_RESET_COUNTER;
+
+	/* The roundings: the intra enabled, the inter's value unused. */
+	dw[9] = (XE_VDENC_ROUND_INTRA << XE_VCMD_SLICE_ROUND_INTRA_SHIFT) |
+	    XE_VCMD_SLICE_ROUND_INTRA_ENABLE |
+	    (XE_VDENC_ROUND_INTER_I << XE_VCMD_SLICE_ROUND_INTER_SHIFT);
+
+	/* Writes the command. */
+	drv_xe_batch_words(batch, dw, XE_VCMD_MFX_AVC_SLICE_STATE_ENCODE_DWORDS);
+}
+
+/*
+ * Writes the VDEnc slice state: the roundings of the intra and of the inter
+ * macroblocks, the inter one by the frame type.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_vdenc_avc_slice_state).
+ */
+static void
+vdenc_slice(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	uint32_t inter;
+
+	/* The inter rounding: 3 for a P frame, 2 for an I frame. */
+	inter = XE_VDENC_ROUND_INTER_I;
+	if (enc->slice.slice_type == XE_VIDEO_SLICE_P)
+		inter = XE_VDENC_ROUND_INTER_P;
+
+	/* The header, the roundings (the inter one disabled) and the unused rest. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_VDENC_AVC_SLICE_STATE, XE_VCMD_VDENC_AVC_SLICE_STATE_DWORDS));
+	drv_xe_batch_emit(batch, XE_VDENC_ROUND_INTRA |
+	    XE_VCMD_VDENC_SLICE_ROUND_INTRA_ENABLE |
+	    (inter << XE_VCMD_VDENC_SLICE_ROUND_INTER_SHIFT));
+	vdenc_zeros(batch, 2U);
+}
+
+/*
+ * Writes the slice header the PAK inserts before the slice data, as two
+ * inserts.  The first is the leading zero byte of the start code: the
+ * hardware writes it as one byte of 8 bits.  The second is the rest of the
+ * header (the 3-byte start code, the NAL header and slice_header()) as the
+ * last header of the slice, with the emulation prevention after its first
+ * 4 bytes.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_slice_header: the zero byte first, then the header from its
+ * second byte, the bits of its last dword); Intel media-driver
+ * intel-media-26.3.5 media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/hw/vdbox/
+ * mhw_vdbox_mfx_hwcmd_xe2_lpm.h (MFX_PAK_INSERT_OBJECT_CMD, the control
+ * dword).
+ */
+static void
+vdenc_inserts(
+	struct xe_gfx_batch *batch,
+	const uint8_t *header,
+	size_t bits)
+{
+	uint32_t rest;
+	uint32_t words;
+	uint32_t last;
+	uint32_t index;
+	uint32_t base;
+
+	/* The first insert: one data dword holding the byte, all 8 bits of it used. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_MFX_PAK_INSERT_OBJECT, 3U));
+	drv_xe_batch_emit(batch, 8U << XE_VCMD_PAK_INSERT_DATABITS_SHIFT);
+	drv_xe_batch_emit(batch, 0U);
+
+	/* The second insert's size: the bits after the first byte, in whole dwords, and the bits of the last. */
+	rest = (uint32_t)bits - 8U;
+	words = (rest + 31U) / 32U;
+	last = rest & 31U;
+	if (last == 0U)
+		last = 32U;
+
+	/* Its header and control dword: the last header, the emulation prevention (skipping the first 4 bytes), the slice header. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_MFX_PAK_INSERT_OBJECT, 2U + words));
+	drv_xe_batch_emit(batch, XE_VCMD_PAK_INSERT_LAST_HEADER |
+	    XE_VCMD_PAK_INSERT_EMULATION |
+	    (4U << XE_VCMD_PAK_INSERT_SKIP_EMUL_SHIFT) |
+	    (last << XE_VCMD_PAK_INSERT_DATABITS_SHIFT) |
+	    XE_VCMD_PAK_INSERT_SLICE_HEADER);
+
+	/* Its data: the header's bytes from the second, four to a dword from the low byte. */
+	for (index = 0U; index < words; index++) {
+		base = 1U + 4U * index;
+		drv_xe_batch_emit(batch,
+		    (uint32_t)header[base] |
+		    ((uint32_t)header[base + 1U] << 8) |
+		    ((uint32_t)header[base + 2U] << 16) |
+		    ((uint32_t)header[base + 3U] << 24));
+	}
+}
+
+/*
+ * Writes the weights (no weighted prediction: every weight 1, no offset) and
+ * the walker over the whole picture as its first and only slice.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_vdenc_emit_weightsoffsets_state, anv_h264_emit_vdenc_walker_state).
+ */
+static void
+vdenc_walk(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	/* The weights of the three forward references and the backward one. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_VDENC_WEIGHTSOFFSETS_STATE, XE_VCMD_VDENC_WEIGHTSOFFSETS_STATE_DWORDS));
+	drv_xe_batch_emit(batch, XE_VDENC_WEIGHT_ONE | (XE_VDENC_WEIGHT_ONE << XE_VCMD_VDENC_WEIGHTS_REF1_SHIFT));
+	drv_xe_batch_emit(batch, XE_VDENC_WEIGHT_ONE | (XE_VDENC_WEIGHT_ONE << XE_VCMD_VDENC_WEIGHTS_BWD_SHIFT));
+	vdenc_zeros(batch, XE_VCMD_VDENC_WEIGHTSOFFSETS_STATE_DWORDS - 3U);
+
+	/* The walker: the first slice, ending at the picture's last row. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_VDENC_WALKER_STATE, XE_VCMD_VDENC_WALKER_STATE_DWORDS));
+	drv_xe_batch_emit(batch, XE_VCMD_VDENC_WALKER_FIRST_SLICE);
+	drv_xe_batch_emit(batch, (enc->height / XE_VDENC_MB_SIDE) & XE_VCMD_VDENC_WALKER_NEXT_Y_MASK);
+}
+
+/*
+ * Writes the end: a wait for the pipeline, the pipeline flush of the MFX
+ * and the VDEnc, the video caches flushed, and the frame's byte count read
+ * from the PAK's register into the feedback address.
+ *
+ * Values referenced: Intel media-driver intel-media-26.3.5
+ * media_softlet/agnostic/common/codec/hal/enc/avc/packet/
+ * encode_avc_vdenc_packet.cpp (AvcVdencPkt), media_softlet/agnostic/common/
+ * hw/mhw_mi_impl.h (the relative register address) and Mesa 26.3.1
+ * src/intel/vulkan/genX_cmd_video_enc.c (anv_vdenc_emit_vd_pipeline_flush).
+ */
+static void
+vdenc_tail(
+	struct xe_gfx_batch *batch,
+	const struct xe_video_vdenc_encode *enc)
+{
+	/* Waits for the pipeline to be idle. */
+	drv_xe_batch_emit(batch, XE_VCMD_MFX_WAIT | XE_VCMD_MFX_WAIT_SYNC);
+
+	/* Flushes the MFX and the VDEnc and waits for the command parser. */
+	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_VD_PIPELINE_FLUSH, XE_VCMD_VD_PIPELINE_FLUSH_DWORDS));
+	drv_xe_batch_emit(batch, XE_VCMD_VD_PIPELINE_FLUSH_MFX_DONE |
+	    XE_VCMD_VD_PIPELINE_FLUSH_VDENC_DONE |
+	    XE_VCMD_VD_PARSER_DONE |
+	    XE_VCMD_VD_PIPELINE_FLUSH_VDENC_COMMAND);
+
+	/* Flushes the video caches. */
+	drv_xe_batch_emit(batch, XE_VCMD_MI_FLUSH_DW | XE_VCMD_MI_FLUSH_DW_INVALIDATE);
+	vdenc_zeros(batch, XE_VCMD_MI_FLUSH_DW_DWORDS - 1U);
+
+	/* Stores the byte count register (read relative to the engine's registers) at the feedback address. */
+	drv_xe_batch_emit(batch, XE_VCMD_MI_STORE_REGISTER_MEM | XE_VCMD_MI_SRM_MMIO_RELATIVE);
+	drv_xe_batch_emit(batch, XE_VCMD_MFC_BITSTREAM_BYTECOUNT_FRAME);
+	drv_xe_batch_emit(batch, (uint32_t)enc->feedback_addr);
+	drv_xe_batch_emit(batch, (uint32_t)(enc->feedback_addr >> 32));
 }
 
 /*
