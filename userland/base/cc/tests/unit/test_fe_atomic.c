@@ -39,12 +39,14 @@ struct ir_text {
 
 static int open_c17(struct fe_test_unit *unit, const char *target, const char *source, unsigned flags);
 static unsigned long count_c17_errors(const char *source);
+static unsigned long count_c17_errors_on(const char *target, const char *source);
 static unsigned long count_c99_errors(const char *source);
 static int compile_function(struct ir_text *result, const char *source, const char *name);
 static void close_function(struct ir_text *result);
 static unsigned long count_substring(const char *text, const char *needle);
 static void expect_text(const char *source, const char *name, const char *needle, unsigned long count);
 static void expect_errors(const char *source, unsigned long errors);
+static void expect_errors_on(const char *target, const char *source, unsigned long errors);
 static void expect_error(const char *source, const char *message);
 static void expect_type(const char *source, const char *name, const char *text);
 static void expect_returns_result_of(const char *source, const char *name, const char *producer);
@@ -93,12 +95,23 @@ static unsigned long
 count_c17_errors(
 	const char *source)
 {
+	return count_c17_errors_on("x86_64", source);
+}
+
+/*
+ * Parses source as C17 for a target and counts the errors it reports.
+ */
+static unsigned long
+count_c17_errors_on(
+	const char *target,
+	const char *source)
+{
 	struct fe_test_unit unit;
 	unsigned long errors;
 	int status;
 
 	/* Parses and types the whole unit without code generation. */
-	status = open_c17(&unit, "x86_64", source, FE_TEST_NO_CODEGEN);
+	status = open_c17(&unit, target, source, FE_TEST_NO_CODEGEN);
 	if (status != 0)
 		return 999;
 
@@ -282,6 +295,24 @@ expect_errors(
 	CHECK_U64(found, errors);
 	if (found != errors)
 		printf("expected %lu errors, found %lu:\n%s\n", errors, found, source);
+}
+
+/*
+ * Checks how many errors source reports as C17 for a target.
+ */
+static void
+expect_errors_on(
+	const char *target,
+	const char *source,
+	unsigned long errors)
+{
+	unsigned long found;
+
+	/* Parses and types the unit. */
+	found = count_c17_errors_on(target, source);
+	CHECK_U64(found, errors);
+	if (found != errors)
+		printf("%s: expected %lu errors, found %lu:\n%s\n", target, errors, found, source);
 }
 
 /*
@@ -709,6 +740,53 @@ test_atomic_types(void)
 	expect_text("_Atomic float f; float g(void) { return f; }", "g", "atomic.load.i32 [v1] seq_cst", 1);
 	expect_text("_Atomic float f; float g(void) { return f; }", "g", "= load.f32", 1);
 	expect_text("_Atomic float f; float g(void) { return f; }", "g", "volatile", 0);
+}
+
+/*
+ * Checks the alignment of atomic types on every target.
+ *
+ * Expected values: [C17] 6.2.5p27 lets an atomic type differ from its type.
+ * Every target but m68k aligns an atomic type of 1, 2, 4, 8 or 16 bytes to
+ * its size, so _Atomic long long is 8-aligned on all of them (i386 included,
+ * though its long long is 4-aligned) and _Atomic long and a pointer follow
+ * the word size.  m68k keeps the alignment of the type, which is 2 for every
+ * type above char (the System V practice, as the GCC m68k ABI does), so
+ * struct { short; _Atomic int; } holds the int at offset 2 and is 6 bytes,
+ * and struct { char; _Atomic long long; } holds the long long at offset 2 and
+ * is 10 bytes.
+ */
+static void
+test_atomic_align_targets(void)
+{
+	static const char *const wide[] = { "x86_64", "arm64", "riscv64", "ppc64" };
+	static const char *const narrow[] = { "i386", "ppc32" };
+	unsigned index;
+
+	/* m68k: the alignment of the type: char 1, everything else 2. */
+	expect_errors_on("m68k", "_Static_assert(_Alignof(_Atomic char) == 1 && _Alignof(_Atomic short) == 2 && _Alignof(_Atomic int) == 2, \"m68k small\");", 0);
+	expect_errors_on("m68k", "_Static_assert(_Alignof(_Atomic long) == 2 && _Alignof(_Atomic long long) == 2 && _Alignof(_Atomic(char *)) == 2, \"m68k wide\");", 0);
+	expect_errors_on("m68k", "_Static_assert(_Alignof(_Atomic double) == 2 && _Alignof(_Atomic float) == 2, \"m68k float\");", 0);
+	expect_errors_on("m68k", "_Static_assert(sizeof(_Atomic long long) == 8 && sizeof(_Atomic int) == 4, \"m68k size\");", 0);
+	expect_errors_on("m68k", "struct s { short s; _Atomic int a; }; _Static_assert(__builtin_offsetof(struct s, a) == 2 && sizeof(struct s) == 6, \"m68k int\");", 0);
+	expect_errors_on("m68k", "struct s { char c; _Atomic long long a; }; _Static_assert(__builtin_offsetof(struct s, a) == 2 && sizeof(struct s) == 10, \"m68k long long\");", 0);
+	expect_errors_on("m68k", "_Static_assert(_Alignof(_Atomic(struct { char c[4]; })) == 1 && _Alignof(_Atomic(struct { short s[2]; })) == 2, \"m68k struct\");", 0);
+
+	/* The assertions can fail on m68k: the alignment is not the size. */
+	expect_errors_on("m68k", "_Static_assert(_Alignof(_Atomic int) == 4, \"not the size\");", 1);
+
+	/* The 64-bit targets: the size of the type, as before. */
+	for (index = 0; index < sizeof(wide) / sizeof(wide[0]); index++) {
+		expect_errors_on(wide[index], "_Static_assert(_Alignof(_Atomic char) == 1 && _Alignof(_Atomic short) == 2 && _Alignof(_Atomic int) == 4, \"small\");", 0);
+		expect_errors_on(wide[index], "_Static_assert(_Alignof(_Atomic long) == 8 && _Alignof(_Atomic long long) == 8 && _Alignof(_Atomic(char *)) == 8, \"wide\");", 0);
+		expect_errors_on(wide[index], "struct s { char c; _Atomic long long a; }; _Static_assert(__builtin_offsetof(struct s, a) == 8 && sizeof(struct s) == 16, \"layout\");", 0);
+	}
+
+	/* The 32-bit targets: long and a pointer are 4, long long 8 (even on i386, whose long long is 4-aligned). */
+	for (index = 0; index < sizeof(narrow) / sizeof(narrow[0]); index++) {
+		expect_errors_on(narrow[index], "_Static_assert(_Alignof(_Atomic char) == 1 && _Alignof(_Atomic short) == 2 && _Alignof(_Atomic int) == 4, \"small\");", 0);
+		expect_errors_on(narrow[index], "_Static_assert(_Alignof(_Atomic long) == 4 && _Alignof(_Atomic long long) == 8 && _Alignof(_Atomic(char *)) == 4, \"wide\");", 0);
+		expect_errors_on(narrow[index], "struct s { char c; _Atomic long long a; }; _Static_assert(__builtin_offsetof(struct s, a) == 8 && sizeof(struct s) == 16, \"layout\");", 0);
+	}
 }
 
 /*
@@ -1683,6 +1761,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_atomic_types();
+	test_atomic_align_targets();
 	test_atomic_type_errors();
 	test_atomic_type_function();
 	test_atomic_lvalue_ir();
