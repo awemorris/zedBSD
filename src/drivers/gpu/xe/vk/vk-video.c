@@ -36,6 +36,7 @@
 #include "vk-query.h"
 #include "vk-session.h"
 #include "vk-video-h265.h"
+#include "vk-video-hcp.h"
 #include "vk-video-mfx.h"
 #include "vk-video-wire.h"
 
@@ -53,11 +54,14 @@
 
 /*
  * The most bindings of a session: an H.265 session's nine line buffers
- * (XE_VIDEO_HCP_LINE_BUFFERS, more than H.264's four row stores), a motion
- * vector buffer for each DPB slot and a spare one.  bound_mask holds one
- * bit for each, so it stays under 32.
+ * (more than H.264's four row stores), a motion vector buffer for each DPB
+ * slot and a spare one.  bound_mask holds one bit for each, so it stays
+ * under 32.
  */
-#define XE_VIDEO_MAX_BINDS		(9U + XE_VIDEO_MAX_DPB_SLOTS + 1U)
+#define XE_VIDEO_MAX_BINDS		(XE_VIDEO_HCP_LINE_BUFFERS + XE_VIDEO_MAX_DPB_SLOTS + 1U)
+
+/* The row stores an H.264 session has before its motion vector buffers (intra, deblocking, BSD/MPC and MPR). */
+#define XE_VIDEO_ROW_STORES		4U
 
 /* The alignment and the granule of every binding, and the memory types it may be bound to (type 0, cached). */
 #define XE_VIDEO_ALIGN			4096U
@@ -200,6 +204,16 @@ static int xe_video_capabilities(struct i915_wire_reader *reader, struct i915_wi
 static void xe_video_reply_capabilities(struct i915_wire_writer *reply, const uint32_t *types, uint32_t count, uint32_t codec);
 static int xe_video_format_properties(struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int xe_video_family_properties(struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static int xe_video_session_create(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static int xe_video_session_destroy(struct xe_vk_session *session, struct i915_wire_reader *reader);
+static int xe_video_requirements(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static void xe_video_session_sizes(const struct xe_video_session *video, uint32_t index, uint64_t *size);
+static int xe_video_bind(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static int xe_video_parameters_create(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static int xe_video_parameters_update(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
+static int xe_video_parameters_destroy(struct xe_vk_session *session, struct i915_wire_reader *reader);
+static void xe_video_session_free(struct xe_vk_session *session, struct xe_video_session *video);
+static uint32_t xe_video_mbs(uint32_t pixels);
 
 /*
  * Runs one of the video commands the dispatcher routes here.
@@ -230,12 +244,31 @@ drv_xe_video_dispatch(
 	case GPU_OP_GET_PHYSICAL_DEVICE_QUEUE_FAMILY_VIDEO_PROPERTIES:
 		error = xe_video_family_properties(reader, reply);
 		break;
+	case GPU_OP_CREATE_VIDEO_SESSION:
+		error = xe_video_session_create(session, reader, reply);
+		break;
+	case GPU_OP_DESTROY_VIDEO_SESSION:
+		error = xe_video_session_destroy(session, reader);
+		break;
+	case GPU_OP_GET_VIDEO_SESSION_MEMORY_REQUIREMENTS:
+		error = xe_video_requirements(session, reader, reply);
+		break;
+	case GPU_OP_BIND_VIDEO_SESSION_MEMORY:
+		error = xe_video_bind(session, reader, reply);
+		break;
+	case GPU_OP_CREATE_VIDEO_SESSION_PARAMETERS:
+		error = xe_video_parameters_create(session, reader, reply);
+		break;
+	case GPU_OP_UPDATE_VIDEO_SESSION_PARAMETERS:
+		error = xe_video_parameters_update(session, reader, reply);
+		break;
+	case GPU_OP_DESTROY_VIDEO_SESSION_PARAMETERS:
+		error = xe_video_parameters_destroy(session, reader);
+		break;
 	default:
 		/*
-		 * XXX unimplemented: the sessions and the parameters objects are
-		 * refused as on a device without video.  The two encode queries
-		 * and the recording opcodes stay refused for good: the device
-		 * offers no encode, and a recording is the command buffer part's.
+		 * The two encode queries are refused for good (the device offers
+		 * no encode), and a recording opcode is the command buffer part's.
 		 */
 		reader->error = 1;
 		error = ENOTSUP;
@@ -302,14 +335,33 @@ drv_xe_video_submit(
 
 /*
  * Frees every video session and parameters object a closing node session left.
- *
- * XXX unimplemented: no video object is published yet.
  */
 void
 drv_xe_video_objects_release(
 	struct xe_vk_session *session)
 {
-	UNUSED_PARAMETER(session);
+	struct xe_video_session *video;
+	struct xe_video_parameters *parameters;
+
+	/* The parameters objects, with their sets. */
+	for (;;) {
+		parameters = drv_xe_vk_object_take(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, NULL, NULL);
+		if (parameters == NULL)
+			break;
+
+		/* Frees the one taken. */
+		drv_xe_video_parameters_free(parameters);
+	}
+
+	/* The sessions, with their batch objects. */
+	for (;;) {
+		video = drv_xe_vk_object_take(session, XE_VK_OBJ_VIDEO_SESSION, NULL, NULL);
+		if (video == NULL)
+			break;
+
+		/* Frees the one taken. */
+		xe_video_session_free(session, video);
+	}
 }
 
 /*
@@ -569,4 +621,622 @@ xe_video_family_properties(
 
 	/* Succeeded: the families' codec operations are reported. */
 	return 0;
+}
+
+/*
+ * vkCreateVideoSessionKHR: [device][present]{create info}[allocator][present]
+ * [identity] -> [result][present][identity].
+ *
+ * The session makes no hardware context: the node session's video context
+ * is made by its first run.
+ */
+static int
+xe_video_session_create(
+	struct xe_vk_session *session,
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	struct xe_video_session *video;
+	struct xe_video_chain chain;
+	char name[VK_MAX_EXTENSION_NAME_SIZE];
+	uint64_t present;
+	uint64_t identity;
+	uint32_t type;
+	uint32_t family;
+	uint32_t flags;
+	uint32_t picture_format;
+	uint32_t reference_format;
+	uint32_t width;
+	uint32_t height;
+	uint32_t slots;
+	uint32_t references;
+	uint32_t version;
+	uint32_t newest;
+	uint32_t profile_idc;
+	uint32_t codec;
+	int32_t profile;
+	int32_t result;
+	int different;
+	int error;
+
+	/* Reads the create info: [type][chain][family][flags]. */
+	kern_memset(&chain, 0, sizeof(chain));
+	kern_memset(name, 0, sizeof(name));
+	(void)drv_i915_wire_read_u64(reader);
+	present = drv_i915_wire_read_u64(reader);
+	type = drv_i915_wire_read_u32(reader);
+	if (present != 1U || type != XE_VIDEO_TYPE_SESSION_CREATE)
+		reader->error = 1;
+	drv_xe_video_read_chain(reader, &chain, 0U);
+	family = drv_i915_wire_read_u32(reader);
+	flags = drv_i915_wire_read_u32(reader);
+
+	/* Reads the profile, the formats, the limits and the header's name and version. */
+	profile = XE_VIDEO_ERROR_OPERATION;
+	profile_idc = 0U;
+	codec = XE_VIDEO_CODEC_H264;
+	present = drv_i915_wire_read_u64(reader);
+	if (present != 0U)
+		profile = drv_xe_video_read_profile(reader, &profile_idc, &codec);
+	picture_format = drv_i915_wire_read_u32(reader);
+	width = drv_i915_wire_read_u32(reader);
+	height = drv_i915_wire_read_u32(reader);
+	reference_format = drv_i915_wire_read_u32(reader);
+	slots = drv_i915_wire_read_u32(reader);
+	references = drv_i915_wire_read_u32(reader);
+	version = 0U;
+	present = drv_i915_wire_read_u64(reader);
+	if (present != 0U)
+		drv_xe_video_read_extension(reader, name, &version);
+
+	/* Skips pAllocator and the output's present word, and reads the identity. */
+	(void)drv_i915_wire_read_u64(reader);
+	(void)drv_i915_wire_read_u64(reader);
+	identity = drv_i915_wire_read_u64(reader);
+	drv_xe_video_chain_free(&chain);
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* The header the session was written for is its codec's own, at its newest version or an older one. */
+	if (codec == XE_VIDEO_CODEC_H265) {
+		different = kern_strcmp(name, XE_VIDEO_H265_STD_NAME);
+		newest = XE_VIDEO_H265_STD_VERSION;
+	} else {
+		different = kern_strcmp(name, XE_VIDEO_STD_NAME);
+		newest = XE_VIDEO_STD_VERSION;
+	}
+
+	/* Checks the session against what the codec takes; the first reason is the result. */
+	result = profile;
+	if (result != 0) {
+		/* The profile's own reason. */
+	} else if (family != 1U) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (flags != 0U) {
+		/* Protected content and inline queries are not offered. */
+		result = VK_ERROR_FEATURE_NOT_PRESENT;
+	} else if (picture_format != XE_VIDEO_FORMAT_NV12 || reference_format != XE_VIDEO_FORMAT_NV12) {
+		result = XE_VIDEO_ERROR_FORMAT;
+	} else if (width == 0U || height == 0U || width > XE_VIDEO_MAX_EXTENT || height > XE_VIDEO_MAX_EXTENT) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (slots > XE_VIDEO_MAX_DPB_SLOTS || references > XE_VIDEO_MAX_REFERENCES) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (different != 0 || version > newest) {
+		result = XE_VIDEO_ERROR_STD_VERSION;
+	}
+
+	/* A refused session replies its reason only. */
+	if (result != 0) {
+		drv_i915_wire_reply_u32(reply, (uint32_t)result);
+		return 0;
+	}
+
+	/* Allocates the session with its limits, every slot inactive and nothing bound. */
+	video = kern_calloc(1U, sizeof(*video));
+	if (video == NULL) {
+		drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY);
+		return 0;
+	}
+	video->codec = codec;
+	video->profile_idc = profile_idc;
+	video->width_mbs = xe_video_mbs(width);
+	video->height_mbs = xe_video_mbs(height);
+	video->width = width;
+	video->height = height;
+	video->max_dpb_slots = slots;
+	video->max_references = references;
+	video->row_stores = XE_VIDEO_ROW_STORES;
+	if (codec == XE_VIDEO_CODEC_H265)
+		video->row_stores = XE_VIDEO_HCP_LINE_BUFFERS;
+	video->bind_count = video->row_stores + slots + 1U;
+
+	/* An H.265 session's scratch: the slice segments and the resolved decode. */
+	if (codec == XE_VIDEO_CODEC_H265) {
+		video->h265_slices = kern_calloc(XE_VIDEO_MAX_SLICES, sizeof(*video->h265_slices));
+		video->hcp = kern_calloc(1U, sizeof(*video->hcp));
+		if (video->h265_slices == NULL || video->hcp == NULL) {
+			kern_free(video->h265_slices);
+			kern_free(video->hcp);
+			kern_free(video);
+			drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY);
+			return 0;
+		}
+	}
+
+	/* Publishes the session under its identity. */
+	error = drv_xe_vk_object_insert(session, XE_VK_OBJ_VIDEO_SESSION, identity, video);
+	if (error != 0) {
+		kern_free(video->h265_slices);
+		kern_free(video->hcp);
+		kern_free(video);
+		drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY);
+		return 0;
+	}
+
+	/* Replies VK_SUCCESS and the identity. */
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u64(reply, 1U);
+	drv_i915_wire_reply_u64(reply, identity);
+
+	/* Succeeded: the session exists. */
+	return 0;
+}
+
+/* vkDestroyVideoSessionKHR: [device][session][allocator], no reply body; bound memory stays the application's. */
+static int
+xe_video_session_destroy(
+	struct xe_vk_session *session,
+	struct i915_wire_reader *reader)
+{
+	struct xe_video_session *video;
+	uint64_t identity;
+
+	/* Skips the device, reads the session and skips pAllocator. */
+	(void)drv_i915_wire_read_u64(reader);
+	identity = drv_i915_wire_read_u64(reader);
+	(void)drv_i915_wire_read_u64(reader);
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* Forgets and frees the session; a null or unknown one is nothing. */
+	video = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION, identity);
+	if (video == NULL)
+		return 0;
+	drv_xe_vk_object_remove(session, XE_VK_OBJ_VIDEO_SESSION, identity);
+	xe_video_session_free(session, video);
+
+	/* Succeeded: the session is gone. */
+	return 0;
+}
+
+/*
+ * vkGetVideoSessionMemoryRequirementsKHR: [device][session][present][capacity]
+ * [array] -> [result][present][count][array]{binding}.
+ */
+static int
+xe_video_requirements(
+	struct xe_vk_session *session,
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	struct xe_video_session *video;
+	uint64_t identity;
+	uint64_t size;
+	uint32_t capacity;
+	uint32_t index;
+
+	/* Skips the device, reads the session and the capacity. */
+	(void)drv_i915_wire_read_u64(reader);
+	identity = drv_i915_wire_read_u64(reader);
+	(void)drv_i915_wire_read_u64(reader);
+	capacity = drv_i915_wire_read_u32(reader);
+	(void)drv_i915_wire_read_u64(reader);
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* An unknown session, or one whose bindings do not fit, is refused. */
+	video = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION, identity);
+	if (video == NULL || video->bind_count > capacity) {
+		drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_INITIALIZATION_FAILED);
+		return 0;
+	}
+
+	/* Replies every binding with its size, the 4 KiB alignment and the one memory type. */
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u64(reply, 1U);
+	drv_i915_wire_reply_u32(reply, video->bind_count);
+	drv_i915_wire_reply_u64(reply, video->bind_count);
+	for (index = 0U; index < video->bind_count; index++) {
+		/* One binding: its type, no chain, its index, its size, alignment and memory types. */
+		xe_video_session_sizes(video, index, &size);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_TYPE_MEMORY_REQUIREMENTS);
+		drv_i915_wire_reply_u64(reply, 0U);
+		drv_i915_wire_reply_u32(reply, index);
+		drv_i915_wire_reply_u64(reply, size);
+		drv_i915_wire_reply_u64(reply, XE_VIDEO_ALIGN);
+		drv_i915_wire_reply_u32(reply, XE_VIDEO_MEMORY_TYPES);
+	}
+
+	/* Succeeded: the bindings are reported. */
+	return 0;
+}
+
+/*
+ * The size of one binding of a session.  An H.264 session's: the four row
+ * stores of 64, 256, 128 and 128 bytes for each macroblock of the widest
+ * row, then a motion vector buffer of 128 bytes a macroblock of the
+ * largest picture for each slot and for a picture without one, each
+ * rounded up to 4 KiB.  An H.265 session's: the decoder's nine line
+ * buffers, then a motion vector buffer for each slot and the spare one
+ * (vk-video-hcp.c), each rounded up to 4 KiB.
+ */
+static void
+xe_video_session_sizes(
+	const struct xe_video_session *video,
+	uint32_t index,
+	uint64_t *size)
+{
+	uint64_t bytes;
+
+	/*
+	 * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/anv_video.c
+	 * (the H.264 row store sizes of the video session memory and the
+	 * motion vector size of an image).
+	 */
+	if (video->codec == XE_VIDEO_CODEC_H265) {
+		/* An H.265 session: the nine line buffers, then a motion vector buffer for each slot and the spare one. */
+		if (index < XE_VIDEO_HCP_LINE_BUFFERS)
+			bytes = drv_xe_video_hcp_line_bytes(index, video->width, video->height);
+		else
+			bytes = drv_xe_video_hcp_motion_bytes(video->width, video->height);
+	} else if (index == 0U) {
+		/* The intra row store. */
+		bytes = (uint64_t)video->width_mbs * 64U;
+	} else if (index == 1U) {
+		/* The deblocking filter row store. */
+		bytes = (uint64_t)video->width_mbs * 256U;
+	} else if (index == 2U || index == 3U) {
+		/* The BSD/MPC and the MPR row stores. */
+		bytes = (uint64_t)video->width_mbs * 128U;
+	} else {
+		/* A direct motion vector buffer, of each slot and the spare one. */
+		bytes = (uint64_t)video->width_mbs * video->height_mbs * 128U;
+	}
+
+	/* Every binding is whole 4 KiB pages. */
+	*size = (bytes + XE_VIDEO_ALIGN - 1U) & ~(uint64_t)(XE_VIDEO_ALIGN - 1U);
+}
+
+/*
+ * vkBindVideoSessionMemoryKHR: [device][session][count][array]{bind} -> [result].
+ *
+ * The memory is kept by its identity and looked up again at each submit.
+ */
+static int
+xe_video_bind(
+	struct xe_vk_session *session,
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	struct xe_video_session *video;
+	struct xe_video_bind incoming;
+	struct xe_video_bind kept[XE_VIDEO_MAX_BINDS];
+	uint32_t indexes[XE_VIDEO_MAX_BINDS];
+	struct xe_gfx_memory *memory;
+	struct xe_video_chain chain;
+	uint64_t identity;
+	uint64_t count;
+	uint64_t item;
+	uint64_t size;
+	uint32_t type;
+	uint32_t index;
+	uint32_t taken;
+	uint32_t seen;
+	int32_t result;
+
+	/* Skips the device, reads the session and the binding count. */
+	(void)drv_i915_wire_read_u64(reader);
+	identity = drv_i915_wire_read_u64(reader);
+	(void)drv_i915_wire_read_u32(reader);
+	count = drv_i915_wire_read_u64(reader);
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* Reads every binding: [type][chain][index][memory][offset][size]; the first wrong one decides. */
+	video = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION, identity);
+	result = 0;
+	if (video == NULL)
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	taken = 0U;
+	seen = 0U;
+	for (item = 0U; item < count && reader->error == 0; item++) {
+		/* One binding. */
+		kern_memset(&chain, 0, sizeof(chain));
+		type = drv_i915_wire_read_u32(reader);
+		if (type != XE_VIDEO_TYPE_BIND_MEMORY)
+			reader->error = 1;
+		drv_xe_video_read_chain(reader, &chain, 0U);
+		drv_xe_video_chain_free(&chain);
+		index = drv_i915_wire_read_u32(reader);
+		incoming.memory = drv_i915_wire_read_u64(reader);
+		incoming.offset = drv_i915_wire_read_u64(reader);
+		incoming.size = drv_i915_wire_read_u64(reader);
+
+		/* After a refusal the rest is only read. */
+		if (result != 0)
+			continue;
+
+		/* A binding past the session's, or more of them than it has, is refused. */
+		if (index >= video->bind_count || item >= video->bind_count) {
+			result = VK_ERROR_INITIALIZATION_FAILED;
+			continue;
+		}
+
+		/* An index named twice in one call is refused. */
+		if ((seen & (1U << index)) != 0U) {
+			result = VK_ERROR_INITIALIZATION_FAILED;
+			continue;
+		}
+		seen |= 1U << index;
+
+		/* The memory must exist, and the range be in it, page-aligned and large enough. */
+		memory = drv_xe_vk_object_lookup(session, XE_VK_OBJ_MEMORY, incoming.memory);
+		xe_video_session_sizes(video, index, &size);
+		if (memory == NULL ||
+		    (incoming.offset % XE_VIDEO_ALIGN) != 0U ||
+		    incoming.offset > memory->size ||
+		    incoming.size > memory->size - incoming.offset ||
+		    incoming.size < size) {
+			result = VK_ERROR_INITIALIZATION_FAILED;
+			continue;
+		}
+
+		/* Keeps the binding until every one is read. */
+		kept[taken] = incoming;
+		indexes[taken] = index;
+		taken++;
+	}
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* Binds them all, or none when one was refused. */
+	if (result == 0) {
+		for (index = 0U; index < taken; index++) {
+			video->binds[indexes[index]] = kept[index];
+			video->bound_mask |= 1U << indexes[index];
+		}
+	}
+
+	/* Replies the result. */
+	drv_i915_wire_reply_u32(reply, (uint32_t)result);
+
+	/* Succeeded: the command was decoded; the reply carries its result. */
+	return 0;
+}
+
+/*
+ * vkCreateVideoSessionParametersKHR: [device][present]{create info: chain
+ * (the codec's create and add), flags, template, session}[allocator]
+ * [present][identity] -> [result][present][identity].
+ */
+static int
+xe_video_parameters_create(
+	struct xe_vk_session *session,
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	struct xe_video_parameters *parameters;
+	struct xe_video_parameters *source;
+	struct xe_video_session *video;
+	struct xe_video_chain chain;
+	uint64_t present;
+	uint64_t identity;
+	uint64_t template_identity;
+	uint64_t session_identity;
+	uint32_t type;
+	int32_t result;
+	int error;
+
+	/* Reads the create info: [type][chain][flags][template][session], then the identity. */
+	kern_memset(&chain, 0, sizeof(chain));
+	(void)drv_i915_wire_read_u64(reader);
+	present = drv_i915_wire_read_u64(reader);
+	type = drv_i915_wire_read_u32(reader);
+	if (present != 1U || type != XE_VIDEO_TYPE_PARAMETERS_CREATE)
+		reader->error = 1;
+	drv_xe_video_read_chain(reader, &chain, 0U);
+	(void)drv_i915_wire_read_u32(reader);
+	template_identity = drv_i915_wire_read_u64(reader);
+	session_identity = drv_i915_wire_read_u64(reader);
+	(void)drv_i915_wire_read_u64(reader);
+	(void)drv_i915_wire_read_u64(reader);
+	identity = drv_i915_wire_read_u64(reader);
+	if (reader->error != 0) {
+		drv_xe_video_chain_free(&chain);
+		return EINVAL;
+	}
+
+	/* The session must exist and its codec's create record be given; a template must be of the same session. */
+	result = 0;
+	source = NULL;
+	if (template_identity != 0U)
+		source = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, template_identity);
+	video = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION, session_identity);
+	if (video == NULL) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (video->codec == XE_VIDEO_CODEC_H264 && !chain.has_h264_create) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (video->codec == XE_VIDEO_CODEC_H265 && !chain.has_h265_create) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	} else if (template_identity != 0U && (source == NULL || source->session != session_identity)) {
+		result = VK_ERROR_INITIALIZATION_FAILED;
+	}
+
+	/* A refused object replies its reason only. */
+	if (result != 0) {
+		drv_xe_video_chain_free(&chain);
+		drv_i915_wire_reply_u32(reply, (uint32_t)result);
+		return 0;
+	}
+
+	/* Allocates the object. */
+	parameters = kern_calloc(1U, sizeof(*parameters));
+	if (parameters == NULL) {
+		drv_xe_video_chain_free(&chain);
+		drv_i915_wire_reply_u32(reply, (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY);
+		return 0;
+	}
+	parameters->session = session_identity;
+	parameters->codec = video->codec;
+	parameters->max_vps = chain.max_vps;
+	parameters->max_sps = chain.max_sps;
+	parameters->max_pps = chain.max_pps;
+
+	/* Copies the template's sets, then takes the new ones, which replace sets of the same key. */
+	error = 0;
+	if (source != NULL)
+		error = drv_xe_video_parameters_copy(parameters, source);
+	if (error == 0)
+		error = drv_xe_video_parameters_take(parameters, &chain, 1);
+	drv_xe_video_chain_free(&chain);
+
+	/* Publishes the object under its identity. */
+	if (error == 0)
+		error = drv_xe_vk_object_insert(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, identity, parameters);
+	if (error != 0) {
+		drv_xe_video_parameters_free(parameters);
+		result = VK_ERROR_INITIALIZATION_FAILED;
+		if (error == ENOMEM)
+			result = VK_ERROR_OUT_OF_HOST_MEMORY;
+		drv_i915_wire_reply_u32(reply, (uint32_t)result);
+		return 0;
+	}
+
+	/* Replies VK_SUCCESS and the identity. */
+	drv_i915_wire_reply_u32(reply, 0U);
+	drv_i915_wire_reply_u64(reply, 1U);
+	drv_i915_wire_reply_u64(reply, identity);
+
+	/* Succeeded: the object exists. */
+	return 0;
+}
+
+/*
+ * vkUpdateVideoSessionParametersKHR: [device][parameters][present]{update
+ * info: chain (add), sequence count} -> [result].
+ *
+ * The update adds its sets whole or not at all.
+ */
+static int
+xe_video_parameters_update(
+	struct xe_vk_session *session,
+	struct i915_wire_reader *reader,
+	struct i915_wire_writer *reply)
+{
+	struct xe_video_parameters *parameters;
+	struct xe_video_chain chain;
+	uint64_t identity;
+	uint64_t present;
+	uint32_t type;
+	uint32_t sequence;
+	int32_t result;
+	int error;
+
+	/* Reads the object and the update info: [type][chain][sequence count]. */
+	kern_memset(&chain, 0, sizeof(chain));
+	(void)drv_i915_wire_read_u64(reader);
+	identity = drv_i915_wire_read_u64(reader);
+	present = drv_i915_wire_read_u64(reader);
+	type = drv_i915_wire_read_u32(reader);
+	if (present != 1U || type != XE_VIDEO_TYPE_PARAMETERS_UPDATE)
+		reader->error = 1;
+	drv_xe_video_read_chain(reader, &chain, 0U);
+	sequence = drv_i915_wire_read_u32(reader);
+	if (reader->error != 0) {
+		drv_xe_video_chain_free(&chain);
+		return EINVAL;
+	}
+
+	/* The object must exist and the update be the next one. */
+	result = 0;
+	parameters = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, identity);
+	if (parameters == NULL || sequence != parameters->update_sequence + 1U)
+		result = VK_ERROR_INITIALIZATION_FAILED;
+
+	/* Adds the sets; a malformed add or a key already held refuses the whole update. */
+	if (result == 0) {
+		error = drv_xe_video_parameters_take(parameters, &chain, 0);
+		if (error == ENOMEM)
+			result = VK_ERROR_OUT_OF_HOST_MEMORY;
+		else if (error != 0)
+			result = VK_ERROR_INITIALIZATION_FAILED;
+	}
+	drv_xe_video_chain_free(&chain);
+
+	/* The update counts only when it was taken. */
+	if (result == 0)
+		parameters->update_sequence = sequence;
+
+	/* Replies the result. */
+	drv_i915_wire_reply_u32(reply, (uint32_t)result);
+
+	/* Succeeded: the command was decoded; the reply carries its result. */
+	return 0;
+}
+
+/* vkDestroyVideoSessionParametersKHR: [device][parameters][allocator], no reply body. */
+static int
+xe_video_parameters_destroy(
+	struct xe_vk_session *session,
+	struct i915_wire_reader *reader)
+{
+	struct xe_video_parameters *parameters;
+	uint64_t identity;
+
+	/* Skips the device, reads the object and skips pAllocator. */
+	(void)drv_i915_wire_read_u64(reader);
+	identity = drv_i915_wire_read_u64(reader);
+	(void)drv_i915_wire_read_u64(reader);
+	if (reader->error != 0)
+		return EINVAL;
+
+	/* Forgets and frees the object with its sets; a null or unknown one is nothing. */
+	parameters = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, identity);
+	if (parameters == NULL)
+		return 0;
+	drv_xe_vk_object_remove(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, identity);
+	drv_xe_video_parameters_free(parameters);
+
+	/* Succeeded: the object is gone. */
+	return 0;
+}
+
+/*
+ * Frees a video session: its batch object, when it has one (a lost
+ * session's, which the GPU may still read, is kept by the object's destroy
+ * as every object whose translations could not be proven gone), its
+ * scratch and itself.
+ */
+static void
+xe_video_session_free(
+	struct xe_vk_session *session,
+	struct xe_video_session *video)
+{
+	/* The batch object, which the destroy unmaps and frees (or keeps when it cannot prove the GPU is done). */
+	if (video->batch != NULL)
+		drv_xe_gfx_object_destroy(session, video->batch);
+
+	/* The scratch and the session. */
+	kern_free(video->h265_slices);
+	kern_free(video->hcp);
+	kern_free(video);
+}
+
+/* The macroblocks that cover a number of pixels. */
+static uint32_t
+xe_video_mbs(
+	uint32_t pixels)
+{
+	/* Rounds up to whole macroblocks. */
+	return (pixels + XE_VIDEO_MB - 1U) / XE_VIDEO_MB;
 }
