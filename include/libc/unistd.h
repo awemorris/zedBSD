@@ -77,6 +77,85 @@ extern "C" {
 /* How many buffers one readv, writev or sendmsg takes (IOV_MAX of <sys/uio.h>). */
 #define _SC_IOV_MAX 35
 
+/* The rest of the sysconf() names of POSIX.1-2024, in the standard's order. */
+#define _SC_2_CHAR_TERM 36
+#define _SC_2_C_BIND 37
+#define _SC_2_C_DEV 38
+#define _SC_2_FORT_RUN 39
+#define _SC_2_LOCALEDEF 40
+#define _SC_2_SW_DEV 41
+#define _SC_2_UPE 42
+#define _SC_ADVISORY_INFO 43
+#define _SC_AIO_LISTIO_MAX 44
+#define _SC_AIO_MAX 45
+#define _SC_AIO_PRIO_DELTA_MAX 46
+#define _SC_ASYNCHRONOUS_IO 47
+#define _SC_ATEXIT_MAX 48
+#define _SC_BARRIERS 49
+#define _SC_BC_BASE_MAX 50
+#define _SC_BC_DIM_MAX 51
+#define _SC_BC_SCALE_MAX 52
+#define _SC_BC_STRING_MAX 53
+#define _SC_CLOCK_SELECTION 54
+#define _SC_COLL_WEIGHTS_MAX 55
+#define _SC_CPUTIME 56
+#define _SC_DELAYTIMER_MAX 57
+#define _SC_EXPR_NEST_MAX 58
+#define _SC_FSYNC 59
+#define _SC_HOST_NAME_MAX 60
+#define _SC_IPV6 61
+#define _SC_LINE_MAX 62
+#define _SC_LOGIN_NAME_MAX 63
+#define _SC_MAPPED_FILES 64
+#define _SC_MEMLOCK 65
+#define _SC_MEMLOCK_RANGE 66
+#define _SC_MEMORY_PROTECTION 67
+#define _SC_MONOTONIC_CLOCK 68
+#define _SC_NGROUPS_MAX 69
+#define _SC_NSIG 70
+#define _SC_PRIORITIZED_IO 71
+#define _SC_PRIORITY_SCHEDULING 72
+#define _SC_RAW_SOCKETS 73
+#define _SC_READER_WRITER_LOCKS 74
+#define _SC_REGEXP 75
+#define _SC_RE_DUP_MAX 76
+#define _SC_SAVED_IDS 77
+#define _SC_SHELL 78
+#define _SC_SPAWN 79
+#define _SC_SPIN_LOCKS 80
+#define _SC_SPORADIC_SERVER 81
+#define _SC_SS_REPL_MAX 82
+#define _SC_SYMLOOP_MAX 83
+#define _SC_SYNCHRONIZED_IO 84
+#define _SC_THREAD_ATTR_STACKADDR 85
+#define _SC_THREAD_ATTR_STACKSIZE 86
+#define _SC_THREAD_CPUTIME 87
+#define _SC_THREAD_PRIORITY_SCHEDULING 88
+#define _SC_THREAD_PRIO_INHERIT 89
+#define _SC_THREAD_PRIO_PROTECT 90
+#define _SC_THREAD_ROBUST_PRIO_INHERIT 91
+#define _SC_THREAD_ROBUST_PRIO_PROTECT 92
+#define _SC_THREAD_SAFE_FUNCTIONS 93
+#define _SC_THREAD_SPORADIC_SERVER 94
+#define _SC_TIMEOUTS 95
+#define _SC_TIMER_MAX 96
+#define _SC_TYPED_MEMORY_OBJECTS 97
+#define _SC_TZNAME_MAX 98
+#define _SC_V7_ILP32_OFF32 99
+#define _SC_V7_ILP32_OFFBIG 100
+#define _SC_V7_LP64_OFF64 101
+#define _SC_V7_LPBIG_OFFBIG 102
+#define _SC_V8_ILP32_OFF32 103
+#define _SC_V8_ILP32_OFFBIG 104
+#define _SC_V8_LP64_OFF64 105
+#define _SC_V8_LPBIG_OFFBIG 106
+#define _SC_XOPEN_CRYPT 107
+#define _SC_XOPEN_ENH_I18N 108
+#define _SC_XOPEN_REALTIME 109
+#define _SC_XOPEN_REALTIME_THREADS 110
+#define _SC_XOPEN_SHM 111
+#define _SC_XOPEN_UUCP 112
+
 #define _PC_LINK_MAX 1
 #define _PC_MAX_CANON 2
 #define _PC_MAX_INPUT 3
@@ -87,12 +166,33 @@ extern "C" {
 #define _PC_NO_TRUNC 8
 #define _PC_VDISABLE 9
 #define _PC_TEXTDOMAIN_MAX 10
+#define _PC_2_SYMLINKS 11
+#define _PC_ALLOC_SIZE_MIN 12
+#define _PC_ASYNC_IO 13
+#define _PC_FALLOC 14
+#define _PC_FILESIZEBITS 15
+#define _PC_PRIO_IO 16
+#define _PC_REC_INCR_XFER_SIZE 17
+#define _PC_REC_MAX_XFER_SIZE 18
+#define _PC_REC_MIN_XFER_SIZE 19
+#define _PC_REC_XFER_ALIGN 20
+#define _PC_SYMLINK_MAX 21
+#define _PC_SYNC_IO 22
+#define _PC_TIMESTAMP_RESOLUTION 23
 
 /*
  * The value of a terminal control character that is disabled; the
  * terminal driver uses the same byte (src/kern/tty.c, TTY_VDISABLE).
  */
 #define _POSIX_VDISABLE ((unsigned char)0xff)
+
+/*
+ * Prioritized input and output is supported for no file.  The other
+ * execution-time constants (_POSIX_ASYNC_IO, _POSIX_FALLOC, _POSIX_SYNC_IO,
+ * _POSIX_TIMESTAMP_RESOLUTION, _POSIX2_SYMLINKS) differ between files, so
+ * they are left undefined and pathconf() answers them.
+ */
+#define _POSIX_PRIO_IO (-1)
 
 #define _CS_PATH 1
 
@@ -118,6 +218,27 @@ extern "C" {
 #define _CS_POSIX_V8_THREADS_LDFLAGS 15
 #define _CS_POSIX_V8_WIDTH_RESTRICTED_ENVS 16
 #define _CS_V8_ENV 17
+
+/*
+ * The V7 names of the same environments, which the standard still has:
+ * they give the same strings as the V8 ones.
+ */
+#define _CS_POSIX_V7_ILP32_OFF32_CFLAGS 18
+#define _CS_POSIX_V7_ILP32_OFF32_LDFLAGS 19
+#define _CS_POSIX_V7_ILP32_OFF32_LIBS 20
+#define _CS_POSIX_V7_ILP32_OFFBIG_CFLAGS 21
+#define _CS_POSIX_V7_ILP32_OFFBIG_LDFLAGS 22
+#define _CS_POSIX_V7_ILP32_OFFBIG_LIBS 23
+#define _CS_POSIX_V7_LP64_OFF64_CFLAGS 24
+#define _CS_POSIX_V7_LP64_OFF64_LDFLAGS 25
+#define _CS_POSIX_V7_LP64_OFF64_LIBS 26
+#define _CS_POSIX_V7_LPBIG_OFFBIG_CFLAGS 27
+#define _CS_POSIX_V7_LPBIG_OFFBIG_LDFLAGS 28
+#define _CS_POSIX_V7_LPBIG_OFFBIG_LIBS 29
+#define _CS_POSIX_V7_THREADS_CFLAGS 30
+#define _CS_POSIX_V7_THREADS_LDFLAGS 31
+#define _CS_POSIX_V7_WIDTH_RESTRICTED_ENVS 32
+#define _CS_V7_ENV 33
 
 int access(const char *path, int mode);
 int faccessat(int, const char *, int, int);

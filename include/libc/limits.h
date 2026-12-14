@@ -23,6 +23,29 @@
 #define EXPR_NEST_MAX 32
 #define LINE_MAX 2048
 
+/*
+ * Runtime invariant values (POSIX.1-2024 <limits.h>).  The ones with no
+ * fixed bound on this system (ATEXIT_MAX, CHILD_MAX, OPEN_MAX, PAGESIZE,
+ * PTHREAD_THREADS_MAX, SEM_NSEMS_MAX, STREAM_MAX, TIMER_MAX, MQ_OPEN_MAX,
+ * AIO_LISTIO_MAX, AIO_MAX, SS_REPL_MAX) are left out; sysconf() reports
+ * them.
+ */
+#define AIO_PRIO_DELTA_MAX 0
+#ifndef IOV_MAX
+#define IOV_MAX 16
+#endif
+#define LOGIN_NAME_MAX 33
+#ifndef MQ_PRIO_MAX
+#define MQ_PRIO_MAX 32
+#endif
+#define PTHREAD_DESTRUCTOR_ITERATIONS 4
+#define PTHREAD_KEYS_MAX 128
+#ifndef PTHREAD_STACK_MIN
+#define PTHREAD_STACK_MIN 65536U
+#endif
+#define TTY_NAME_MAX PATH_MAX
+#define TZNAME_MAX 15
+
 #define CHAR_BIT 8
 #define SCHAR_MIN (-128)
 #define SCHAR_MAX 127
@@ -47,6 +70,17 @@
 #define INT_MIN (-2147483647 - 1)
 #define INT_MAX 2147483647
 #define UINT_MAX 4294967295U
+
+/*
+ * The timer overruns timer_getoverrun() counts; the kernel stops counting
+ * at the largest int.
+ */
+#define DELAYTIMER_MAX INT_MAX
+
+/* The largest value a semaphore holds (spelled as in <semaphore.h>). */
+#ifndef SEM_VALUE_MAX
+#define SEM_VALUE_MAX 2147483647U
+#endif
 
 #if __SIZEOF_LONG__ == 8
 #define LONG_MIN (-9223372036854775807L - 1L)
@@ -88,11 +122,12 @@
 #define NZERO 20
 
 /*
- * The message catalogues' and printf()'s positional limits (XSI): the
- * smallest values the standard allows, which are what catgets() and the
- * formatting functions are built to.
+ * The message catalogues' and printf()'s positional limits (XSI).
+ * NL_ARGMAX is the most numbered arguments printf() and scanf() take; the
+ * others are the smallest values the standard allows, which are what
+ * catgets() is built to.
  */
-#define NL_ARGMAX 9
+#define NL_ARGMAX 64
 #define NL_LANGMAX 14
 #define NL_MSGMAX 32767
 #define NL_SETMAX 255

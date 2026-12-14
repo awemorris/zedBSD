@@ -16,6 +16,16 @@
  * frames of its own: no copy into the firmware's framebuffer, no tearing,
  * and real refresh boundaries.  When a flip fails the presentations go
  * back to the copies for the rest of the boot.
+ *
+ * The panel may also run at other refreshes its EDID names at the
+ * firmware's pixel clock, line and active height: those differ from the
+ * firmware's timing only in the transcoder's vertical total, blank and
+ * sync, which a lease's presentation changes between frames, without
+ * touching the link, the clocks or the watermarks.  The list is made once
+ * at the start (drv_xe_native_refresh_init()); a change that does not
+ * take puts the firmware's timing back and leaves its refresh the only
+ * one listed until the next boot.  Without a lease the panel always runs
+ * the firmware's timing.
  */
 
 #ifndef DRIVERS_GPU_XE_DISPLAY_NATIVE_H
@@ -24,15 +34,17 @@
 #include <stdint.h>
 
 #include "../xe.h"
+#include "cursor.h"
 
 struct gpu_display_cursor_image;
 struct gpu_display_present;
+struct gpu_edid;
 struct xe_bootfb_layout;
 struct xe_de;
 struct xe_device;
 struct xe_frame_layout;
+struct xe_panel_sink;
 struct xe_user_object;
-struct xe_wm_pipe;
 
 /* What a firmware's plane must be for the driver to take it over (drv_xe_native_check()). */
 #define XE_NATIVE_TAKEN			0
@@ -109,6 +121,46 @@ struct xe_wm_pipe;
 #define XE_NATIVE_WM_SAGV_TRANS		8U
 #define XE_NATIVE_WM_WORDS		9U
 
+/*
+ * The panel's refreshes: the most listed (the firmware's and three
+ * others), and how long the frame counter is watched after a change to
+ * measure the refresh it gives, in milliseconds (a change is taken when
+ * the measure is within an eighth of the listed refresh).
+ */
+#define XE_NATIVE_REFRESHES		4U
+#define XE_NATIVE_REFRESH_MEASURE_MS	200U
+
+/*
+ * Why the panel's list holds no refresh but the firmware's
+ * (drv_xe_native_refresh_list()): another is offered; the EDID could not
+ * be read or names no timing; the firmware's timing is none of the
+ * EDID's; the firmware runs variable refresh; the sink cannot ignore the
+ * stream's timing parameters (DPCD 0x007 bit 6 clear, or the DPCD not
+ * read); the EDID has no range, or the firmware's refresh is outside it;
+ * the EDID names no other timing at the same clock, line and active
+ * height; there were such timings, but none has a vertical blank that
+ * holds the watermarks' latencies and a window to change in.  The last is
+ * not the function's: the boot parameter XE_NATIVE_REFRESH_TOKEN, which
+ * leaves the list unmade.
+ */
+#define XE_REFRESH_OFFERED		0
+#define XE_REFRESH_NO_EDID		1
+#define XE_REFRESH_NO_MATCH		2
+#define XE_REFRESH_VRR			3
+#define XE_REFRESH_MSA			4
+#define XE_REFRESH_NO_RANGE		5
+#define XE_REFRESH_ONE			6
+#define XE_REFRESH_VBLANK		7
+#define XE_REFRESH_FIXED		8
+
+/*
+ * The whole token of the boot command line that keeps the panel at the
+ * firmware's refresh for the boot: a way back when a refresh kept from an
+ * earlier boot leaves the panel dark (the frame counter, which measures a
+ * change, runs whether the panel shows a picture or not).
+ */
+#define XE_NATIVE_REFRESH_TOKEN		"xe.refresh=fixed"
+
 /* How many frames scanned out where they lie stay bound for one plane. */
 #define XE_DIRECT_SLOTS			4U
 
@@ -141,7 +193,12 @@ struct xe_direct {
 
 /*
  * The registers of the firmware's pipe and plane, as read before the
- * driver writes any: what drv_xe_native_check() decides on.
+ * driver writes any: what drv_xe_native_check() decides on.  The
+ * transcoder's timing words (its horizontal total and sync, its vertical
+ * total, blank and sync, in the de-regs.h layouts) and its variable
+ * refresh control are
+ * what the panel's refreshes are decided from and what the end of a
+ * lease puts back.
  */
 struct xe_native_firmware {
 	unsigned pipe;
@@ -158,8 +215,11 @@ struct xe_native_firmware {
 	uint32_t psr2;
 	uint32_t dp2;
 	uint32_t horizontal;
+	uint32_t hsync;
 	uint32_t vertical;
 	uint32_t vblank;
+	uint32_t vsync;
+	uint32_t vrr_control;
 	uint32_t context_latency;
 	uint32_t fbc_control;
 	uint32_t scaler_control[XE_NATIVE_SCALERS];
@@ -194,6 +254,66 @@ struct xe_native_evade {
 	uint32_t vtotal;
 	uint32_t min;
 	uint32_t max;
+};
+
+/*
+ * One refresh the panel can run at without touching the link or the
+ * clocks: its refresh in millihertz (the EDID timing's), the transcoder's
+ * vertical total, vertical blank and vertical sync words, the lines of
+ * its vertical blank after the delayed vertical blank starts, and the
+ * lines a timing change is not started on while it runs
+ * (drv_xe_native_evade_plan() with no context latency: min to max are
+ * the lines just before the undelayed vertical blank).
+ *
+ * A value: copied, never shared.
+ */
+struct xe_native_refresh {
+	uint32_t refresh_millihz;
+	uint32_t vertical;
+	uint32_t vblank;
+	uint32_t vsync;
+	uint32_t vblank_lines;
+	struct xe_native_evade timing_evade;
+};
+
+/*
+ * The panel's refreshes: count (0 when the firmware's timing was not
+ * found in the EDID: the measured refresh alone is offered), the index
+ * of the firmware's, why no other is offered (XE_REFRESH_*), and the
+ * refreshes, the default first (the EDID's preferred timing when listed,
+ * else the firmware's), the rest by refresh, highest first.  Made once at
+ * the start; read-only afterwards.
+ */
+struct xe_native_refreshes {
+	unsigned count;
+	unsigned firmware;
+	int why;
+	struct xe_native_refresh modes[XE_NATIVE_REFRESHES];
+};
+
+/*
+ * What drv_xe_native_refresh_list() decides from: the firmware's
+ * registers, the panel's EDID decode with its DisplayID timings (NULL
+ * when it could not be read), whether the sink can ignore the stream's
+ * timing parameters (DPCD 0x007 bit 6 read: nonzero), the pipe's
+ * watermark inputs (latencies and SAGV block time; the function works on
+ * its own copy, whose pixel_rate_khz and htotal it sets from the EDID
+ * timing the firmware runs, so the caller's need not hold them), the
+ * plane's width, the highest watermark level the plane's and the
+ * cursor's words enable (0 to 5), whether either's SAGV word is enabled,
+ * and whether a pipe scaler stays on while the refresh changes.
+ *
+ * The caller owns it and what it points to; the function only reads them.
+ */
+struct xe_native_refresh_input {
+	const struct xe_native_firmware *firmware;
+	const struct gpu_edid *edid;
+	int msa_ignored;
+	struct xe_wm_pipe wm;
+	uint32_t plane_width;
+	unsigned highest_level;
+	int sagv_enabled;
+	int scalers_on;
 };
 
 /*
@@ -236,10 +356,93 @@ drv_xe_native_extent(
 	uint32_t *width,
 	uint32_t *height);
 
-/* Reports the refresh the panel runs at, in millihertz. */
+/*
+ * Reports the refresh the panel runs at now, in millihertz: with a list of
+ * refreshes (drv_xe_native_refresh_count() of 1 or more), the listed
+ * refresh the panel was last changed to (the firmware's when none was);
+ * without one, the refresh measured at the start.  The refresh measured at
+ * the start stays what the watermarks' and the cursor's pixel rate is
+ * made from.  The caller holds the display's lease mutex when a list may
+ * change the answer.
+ */
 uint32_t
 drv_xe_native_refresh_millihz(
 	const struct xe_device *device);
+
+/*
+ * Makes the panel's list of refreshes, once, at the start of the native
+ * display (after drv_xe_native_init() succeeded, before the panel's light
+ * is taken and before any lease).
+ *
+ * With the boot command line's whole token XE_NATIVE_REFRESH_TOKEN the
+ * list is not made (count 0, XE_REFRESH_FIXED, a log line).  Otherwise the
+ * sink's EDID (sink NULL, or fewer than 128 bytes of it: none) is decoded
+ * with its DisplayID timings, the pipe's watermark latencies and SAGV
+ * block time, and the plane's and the cursor's enabled watermark words
+ * are read, and drv_xe_native_refresh_list() decides; msa_ignored is the
+ * sink's DPCD 0x007 bit 6 when the DPCD was read.  When the refresh
+ * measured at the start differs from the firmware's listed one by more
+ * than a quarter of it, the list is dropped (count 0): a coarse check
+ * only, since that measure counts whole frames over about 100 ms (one
+ * frame more or less is about 10 Hz).  The decision, the sink's bytes and
+ * every listed refresh are logged.
+ *
+ * sink may be NULL (it could not be read or allocated); it is only read.
+ * Without the native display, or after its flips failed, nothing is done.
+ * May sleep (allocates).
+ */
+void
+drv_xe_native_refresh_init(
+	struct xe_device *device,
+	const struct xe_panel_sink *sink);
+
+/*
+ * Reports how many refreshes the panel's display lists: the list's count,
+ * 1 once a change failed (the firmware's alone), 0 without a list or
+ * without the native display.  The caller holds the display's lease mutex.
+ */
+unsigned
+drv_xe_native_refresh_count(
+	const struct xe_device *device);
+
+/*
+ * Reports the refresh in millihertz at index of the list, in the order of
+ * struct xe_native_refreshes (the default first); once a change failed,
+ * index 0 is the firmware's refresh.  0 for an index at or past
+ * drv_xe_native_refresh_count().  The caller holds the display's lease
+ * mutex.
+ */
+uint32_t
+drv_xe_native_refresh_at(
+	const struct xe_device *device,
+	unsigned index);
+
+/*
+ * Changes the panel to a listed refresh before a frame is shown: the
+ * transcoder's vertical sync, vertical blank and vertical total (the
+ * total last) are written in the active lines before the undelayed
+ * vertical blank, then two frames are waited for and the refresh is
+ * measured over XE_NATIVE_REFRESH_MEASURE_MS.
+ *
+ * refresh_millihz must be the same rate (gpu_display_timing_same_rate())
+ * as a listed one.  The caller holds the display's lease mutex, in a
+ * lease; may sleep for about XE_NATIVE_REFRESH_MEASURE_MS and a few
+ * frames.
+ *
+ * Returns 0 when the panel runs at it (already, or after the change), or:
+ *   EINVAL  it is not listed, the list holds fewer than 2, or a change
+ *           failed earlier in the boot (nothing written);
+ *   ENODEV  without the native display, or after its flips failed;
+ *   ESTALE  the change failed (no window to write in, the sink could not
+ *           be readied, or the measure is off by more than an eighth): the
+ *           firmware's timing is written back, and the list holds the
+ *           firmware's refresh alone until the next boot, so the caller
+ *           moves the display's generation on.
+ */
+int
+drv_xe_native_refresh_set(
+	struct xe_device *device,
+	uint32_t refresh_millihz);
 
 /*
  * Holds and lets go the first plane of the panel's pipe: its watermarks,
@@ -290,9 +493,12 @@ drv_xe_native_wait(
 	uint64_t *latched_tick);
 
 /*
- * Ends a lease: the pipe goes back to the firmware's source and scalers
- * and the plane to the firmware's framebuffer, so its picture is on the
- * screen again, and every frame scanned out where it lay is given back.
+ * Ends a lease: the transcoder goes back to the firmware's vertical
+ * timing first (when another refresh runs), then the pipe to the
+ * firmware's source and scalers and the plane to the firmware's
+ * framebuffer, so its picture is on the screen again, and every frame
+ * scanned out where it lay is given back.  A failed flip and the stop put
+ * the firmware's timing back the same way.
  */
 void
 drv_xe_native_lease_end(
@@ -302,7 +508,8 @@ drv_xe_native_lease_end(
  * Reports nonzero when the panel's plane shows the firmware's framebuffer:
  * without the native display (the plane was never moved), or when the
  * plane's live surface, control and stride, the pipe's source and the
- * scalers' controls are the ones the firmware left.
+ * scalers' controls are the ones the firmware left, and, with a list of
+ * refreshes, the transcoder's vertical total is the firmware's.
  * The live registers are read, not the surface last armed, which a failed
  * flip back also sets to the firmware's.  The caller holds the display's
  * lease mutex.
@@ -374,7 +581,7 @@ void
 drv_xe_direct_free(
 	struct xe_direct *direct);
 
-/* Gives the display back to the firmware's framebuffer and frees everything; nothing may use it any more. */
+/* Gives the display back to the firmware's timing and framebuffer and frees everything; nothing may use it any more. */
 void
 drv_xe_native_fini(
 	struct xe_device *device);
@@ -439,6 +646,119 @@ drv_xe_native_evade_plan(
  */
 int
 drv_xe_native_evade_clear(
+	const struct xe_native_evade *evade,
+	uint32_t scanline);
+
+/*
+ * Decides the refreshes the panel can run at from input, into *list
+ * (which is zeroed first): pure, and it only reads input.
+ *
+ *  1. The firmware's timing: the horizontal active and total, sync start
+ *     and end from its horizontal and hsync words, the vertical ones from
+ *     its vertical and vsync words (each field plus one).
+ *  2. No EDID, or one with no timing: count 0, XE_REFRESH_NO_EDID.
+ *  3. The firmware's EDID timing t is the first of edid->timings, with a
+ *     nonzero refresh, whose horizontal and vertical active, active plus
+ *     front porch, plus sync, and total all equal the firmware's; none:
+ *     count 0, XE_REFRESH_NO_MATCH.
+ *  4. The firmware's entry: t's refresh, and the firmware's vertical,
+ *     vblank and vsync words as they are (not computed), its vblank_lines
+ *     the vertical total less the active height and the context latency
+ *     (bits 15:0 of its register; 0 when they are at least the total),
+ *     its window as in 8 (when none can be made its timing_evade is
+ *     zeroed).  count 1.
+ *  5. In this order, count 1 with the reason: the VRR enable in
+ *     vrr_control, XE_REFRESH_VRR; msa_ignored zero, XE_REFRESH_MSA; no
+ *     range in the EDID or t's refresh outside it, XE_REFRESH_NO_RANGE.
+ *     A refresh is inside the range when v_min_hz * 1000 <= refresh + 50
+ *     and refresh <= v_max_hz * 1000 + 50 (in millihertz).
+ *  6. The candidates, in the EDID's order: every other timing u with t's
+ *     pixel clock, horizontal active, front porch, sync and back porch,
+ *     vertical active and flags, a vertical total other than t's and at
+ *     most 65536, a refresh of at least GPU_MODES_RATE_MIN_MHZ inside the
+ *     range, and not the same rate (gpu_display_timing_same_rate()) as
+ *     one listed already.
+ *  7. A candidate's entry: vertical ((vtotal - 1) << 16) | the firmware's
+ *     vertical bits 15:0, vblank ((vtotal - 1) << 16) | the firmware's
+ *     vblank bits 15:0, vsync ((vactive + vfront + vsync - 1) << 16) |
+ *     (vactive + vfront - 1), vblank_lines as in 4.  It is dropped when
+ *     the active height plus the context latency is at least its total
+ *     (compared, not subtracted, so nothing wraps), when its window or
+ *     the firmware's entry's window cannot be made, or
+ *     drv_xe_native_vblank_fits() (the watermark inputs with t's pixel
+ *     clock and the firmware's horizontal total, plane_width,
+ *     vblank_lines, highest_level, sagv_enabled, scalers_on) says no;
+ *     else it is listed, up to XE_NATIVE_REFRESHES in all.
+ *  8. An entry's window: drv_xe_native_evade_plan() of a copy of the
+ *     firmware's registers whose vertical word is the entry's and whose
+ *     context latency is 0, at t's pixel clock; its EINVAL means no window.
+ *  9. One or more listed: XE_REFRESH_OFFERED.  Candidates, all dropped in
+ *     7: XE_REFRESH_VBLANK.  No candidate: XE_REFRESH_ONE.
+ * 10. The order: the entry made from the EDID's preferred timing (when
+ *     edid->has_preferred, equal to it in clock and every horizontal and
+ *     vertical field, and at least 50000 mHz) first, else the firmware's;
+ *     the rest by refresh, highest first.  list->firmware is the
+ *     firmware's entry's index.
+ *
+ * The decision is also in list->why.  input, input->firmware and list
+ * must not be NULL.  The EDID is untrusted: the arithmetic is done in 64
+ * bits where a product may exceed 32, and the function always ends.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display.c
+ * (intel_set_transcoder_timings_lrr()) and intel_vrr.c
+ * (intel_vrr_compute_config(): a refresh change of the vertical total
+ * alone within the panel's range).
+ */
+int
+drv_xe_native_refresh_list(
+	const struct xe_native_refresh_input *input,
+	struct xe_native_refreshes *list);
+
+/*
+ * Reports nonzero when a vertical blank of vblank_lines lines holds every
+ * enabled watermark level's latency, as the display's start-of-frame
+ * fetch needs: with lines(us) the lines us microseconds take at the
+ * pipe's pixel rate and line, rounded up (in 64 bits), wm0 the larger of
+ * the level 0 lines (drv_xe_wm_level() at latency_us[0]) of a plane of
+ * width pixels and of a cursor of XE_CURSOR_SIDE pixels, and prefill
+ * lines(4 * the line's time in microseconds, rounded up) when scalers_on
+ * (else 0), it is 0 when, for a level L from 0 to highest_level whose
+ * latency_us[L] is not 0, 1 + lines(L == 0 ? 0 : latency_us[L]) +
+ * prefill + wm0 exceeds vblank_lines, or, when sagv_enabled and the SAGV
+ * block time is not 0, 1 + lines(sagv_block_us) + prefill + wm0 does.
+ * The 1 is the frame start's delay.  0 for a pipe with no horizontal
+ * total or pixel rate.  A highest_level past XE_WM_LEVELS - 1 is taken
+ * as XE_WM_LEVELS - 1.  pipe must not be NULL.
+ *
+ * A linear plane without compression is assumed (no DSC prefill, at most
+ * one scaler).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c (skl_is_vblank_too_short(),
+ * skl_max_wm_level_for_vblank(), skl_wm_check_vblank()) and intel_crtc.c
+ * (intel_usecs_to_scanlines()).
+ */
+int
+drv_xe_native_vblank_fits(
+	const struct xe_wm_pipe *pipe,
+	uint32_t width,
+	uint32_t vblank_lines,
+	unsigned highest_level,
+	int sagv_enabled,
+	int scalers_on);
+
+/*
+ * Reports nonzero when the scanline register's value is a line a
+ * refresh change may start its writes on: the line being scanned (the
+ * register's line plus one, modulo evade->vtotal) is before evade->min,
+ * that is in the active lines before the window just ahead of the
+ * undelayed vertical blank, so the vertical total latches at that
+ * frame's end.  0 inside the window, in the blank, or for a vtotal of 0.
+ * evade must not be NULL.
+ */
+int
+drv_xe_native_timing_clear(
 	const struct xe_native_evade *evade,
 	uint32_t scanline);
 
