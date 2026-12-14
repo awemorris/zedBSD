@@ -597,8 +597,10 @@
 /*
  * Gen12 VDEnc + MFX H.264 encode commands.
  *
- * MI_FORCE_WAKEUP dword 1 bit 10 is VDEnc Power Well Control (mask bit
- * 26, combined mask 1024 << 16).
+ * The encode wakes the MFX power well only: MI_FORCE_WAKEUP dword 1 is
+ * GEN12_VIDEO_FORCE_WAKEUP_MFX with the mask 768 << 16 (0x03000200), as
+ * media-driver and Mesa write it.  Bit 10 is not a defined Gen12 bit, and
+ * the header no longer names it (BUG-740).
  *
  * MI_STORE_REGISTER_MEM: MI Command Opcode 36 (0x24), four dwords, DWord
  * Length 2; writes an MMIO register to a 64-bit GPU address.
@@ -608,8 +610,6 @@
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen120.xml
  * (MI_FORCE_WAKEUP, MI_STORE_REGISTER_MEM, MI_BATCH_BUFFER_END).
  */
-#define GEN12_VIDEO_FORCE_WAKEUP_VDENC		(1U << 10)
-#define GEN12_VIDEO_FORCE_WAKEUP_VDENC_MASK	((1U << 10) << 16)
 #define GEN12_VIDEO_MI_STORE_REGISTER_MEM	0x12000002U
 #define GEN12_VIDEO_MI_STORE_REGISTER_MEM_DWORDS 4U
 #define GEN12_VIDEO_MI_BATCH_BUFFER_END		0x05000000U
@@ -701,6 +701,17 @@
  * codechal_vdenc_avc_g12.cpp (VDENC_PIPE_MODE_SELECT for AVC).
  */
 #define GEN12_VIDEO_VDENC_TLB_PREFETCH		(1U << 7)
+
+/*
+ * VD_PIPELINE_FLUSH dword 1 of an AVC VDEnc encode: VDEnc Pipeline Done
+ * (1), MFX Pipeline Done (3), VD Command/Message Parser Done (4) and VDEnc
+ * Pipeline Command Flush (17).  The MFX Pipeline Command Flush (19) is not
+ * set (BUG-740).
+ *
+ * Values referenced: Intel media-driver codechal_vdenc_avc_g12.cpp and
+ * Mesa 26.3.1 src/intel/vulkan/genX_cmd_video_enc.c (VD_PIPELINE_FLUSH).
+ */
+#define GEN12_VIDEO_VD_PIPELINE_FLUSH_AVC_ENCODE	0x0002001aU
 #define GEN12_VIDEO_VDENC_PIPE_MODE_DW2		0x002b030aU
 #define GEN12_VIDEO_VDENC_PIPE_MODE_DW3		0x07000303U
 

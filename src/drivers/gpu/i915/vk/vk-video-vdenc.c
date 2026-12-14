@@ -554,11 +554,9 @@ vdenc_emit_head(
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MI_FLUSH_DW | GEN12_VIDEO_MI_FLUSH_DW_INVALIDATE);
 	vdenc_emit_zeros(batch, GEN12_VIDEO_MI_FLUSH_DW_DWORDS - 1U);
 
-	/* Wake MFX + VDEnc power wells. */
+	/* Wake the MFX power well (the value media-driver and Mesa write: 0x03000200). */
 	wake_bits = GEN12_VIDEO_FORCE_WAKEUP_MFX |
-		    GEN12_VIDEO_FORCE_WAKEUP_VDENC |
-		    (GEN12_VIDEO_FORCE_WAKEUP_MASK << GEN12_VIDEO_FORCE_WAKEUP_MASK_SHIFT) |
-		    GEN12_VIDEO_FORCE_WAKEUP_VDENC_MASK;
+		    (GEN12_VIDEO_FORCE_WAKEUP_MASK << GEN12_VIDEO_FORCE_WAKEUP_MASK_SHIFT);
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MI_FORCE_WAKEUP);
 	drv_i915_batch_emit(batch, wake_bits);
 
@@ -1100,7 +1098,7 @@ vdenc_emit_tail(
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MFX_WAIT | GEN12_VIDEO_MFX_WAIT_SYNC);
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VD_PIPELINE_FLUSH,
 						      GEN12_VIDEO_VD_PIPELINE_FLUSH_DWORDS));
-	drv_i915_batch_emit(batch, (1U << 1) | (1U << 3) | (1U << 4) | (1U << 17) | (1U << 19));
+	drv_i915_batch_emit(batch, GEN12_VIDEO_VD_PIPELINE_FLUSH_AVC_ENCODE);
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MI_FLUSH_DW | GEN12_VIDEO_MI_FLUSH_DW_INVALIDATE);
 	vdenc_emit_zeros(batch, GEN12_VIDEO_MI_FLUSH_DW_DWORDS - 1U);
