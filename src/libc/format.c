@@ -1948,7 +1948,7 @@ float_digits_plan(
 		if (digit != 9)
 			round->last_non_nine = index;
 
-		/* The last digit that is not zero, which a rounding that stops after a zero tail needs. */
+		/* The last digit that is not zero: the zeros after it are the ones %g drops. */
 		if (digit != 0)
 			round->last_nonzero = index;
 
