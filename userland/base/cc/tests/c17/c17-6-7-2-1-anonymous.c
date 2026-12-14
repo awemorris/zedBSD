@@ -91,6 +91,41 @@ struct flexible {
 /* An object of the structure with the flexible array member; it holds no array element. */
 static struct flexible flexible_header;
 
+/*
+ * The layout of the structures above on the target, in bytes: where the member
+ * after the anonymous union of standard_example starts and the size of it, where
+ * the anonymous union of variant starts and the size of variant, and where the
+ * member after the outer union of three_levels starts and the size of it.
+ *
+ * The default is the LP64 data model, in which a long is 8 bytes, the union of
+ * standard_example is 16 bytes and a double is aligned to 8.  The 32-bit
+ * targets make a long 4 bytes, which shrinks standard_example and three_levels
+ * to 12; i386 and m68k align a double to 4 and 2, so the union of variant
+ * follows the int at 4; ppc32 aligns a double to 8, as the LP64 targets do.
+ */
+#if defined(__i386__) || defined(__m68k__)
+#define STANDARD_EXAMPLE_M 8
+#define STANDARD_EXAMPLE_SIZE 12
+#define VARIANT_UNION 4
+#define VARIANT_SIZE 12
+#define THREE_LEVELS_TAIL 8
+#define THREE_LEVELS_SIZE 12
+#elif defined(__powerpc__) && !defined(__powerpc64__)
+#define STANDARD_EXAMPLE_M 8
+#define STANDARD_EXAMPLE_SIZE 12
+#define VARIANT_UNION 8
+#define VARIANT_SIZE 16
+#define THREE_LEVELS_TAIL 8
+#define THREE_LEVELS_SIZE 12
+#else
+#define STANDARD_EXAMPLE_M 16
+#define STANDARD_EXAMPLE_SIZE 24
+#define VARIANT_UNION 8
+#define VARIANT_SIZE 16
+#define THREE_LEVELS_TAIL 16
+#define THREE_LEVELS_SIZE 24
+#endif
+
 /* How many groups of checks ran, so that a group left out of main shows. */
 static int groups_run;
 
@@ -163,12 +198,12 @@ check_standard_example(void)
 	C17_CHECK(offsetof(struct standard_example, j) > offsetof(struct standard_example, i));
 	C17_CHECK(offsetof(struct standard_example, m) >= offsetof(struct standard_example, w) + sizeof(value.w));
 
-	/* 6.7.2.1p13 (implementation-defined layout): i at 0, j at 4, w at 0, m after the 16 bytes of w, 24 in all. */
+	/* 6.7.2.1p13 (implementation-defined layout): i at 0, j at 4, w at 0, m after the union (16 bytes of w with an 8-byte long, 8 with a 4-byte long). */
 	C17_CHECK(offsetof(struct standard_example, i) == 0);
 	C17_CHECK(offsetof(struct standard_example, j) == 4);
 	C17_CHECK(offsetof(struct standard_example, w) == 0);
-	C17_CHECK(offsetof(struct standard_example, m) == 16);
-	C17_CHECK(sizeof(struct standard_example) == 24);
+	C17_CHECK(offsetof(struct standard_example, m) == STANDARD_EXAMPLE_M);
+	C17_CHECK(sizeof(struct standard_example) == STANDARD_EXAMPLE_SIZE);
 
 	/* 6.7.2.1p13: the member keeps the type it was declared with. */
 	C17_CHECK(sizeof(value.i) == sizeof(int));
@@ -205,10 +240,10 @@ check_union_overlay(void)
 	variant_value.letter = 'q';
 	C17_CHECK(variant_value.letter == 'q');
 
-	/* 6.7.2.1p14 (implementation-defined layout): kind at 0, the union after the double alignment gap at 8, 16 in all. */
+	/* 6.7.2.1p14 (implementation-defined layout): kind at 0, the union after the gap the alignment of a double leaves (none on i386 and m68k). */
 	C17_CHECK(offsetof(struct variant, kind) == 0);
-	C17_CHECK(offsetof(struct variant, number) == 8);
-	C17_CHECK(sizeof(struct variant) == 16);
+	C17_CHECK(offsetof(struct variant, number) == VARIANT_UNION);
+	C17_CHECK(sizeof(struct variant) == VARIANT_SIZE);
 
 	/* Records that this group of checks ran. */
 	groups_run++;
@@ -280,13 +315,13 @@ check_nesting(void)
 	/* 6.7.2.1p16: the outer union is at least as large as its largest member, so the member that follows it comes after. */
 	C17_CHECK(offsetof(struct three_levels, tail) >= sizeof(value.wide));
 
-	/* 6.7.2.1p14 (implementation-defined layout): head at 0, the inner union at 4, wide at 0, tail at 16, 24 in all. */
+	/* 6.7.2.1p14 (implementation-defined layout): head at 0, the inner union at 4, wide at 0, tail after the outer union. */
 	C17_CHECK(offsetof(struct three_levels, head) == 0);
 	C17_CHECK(offsetof(struct three_levels, number) == 4);
 	C17_CHECK(offsetof(struct three_levels, bits) == 4);
 	C17_CHECK(offsetof(struct three_levels, wide) == 0);
-	C17_CHECK(offsetof(struct three_levels, tail) == 16);
-	C17_CHECK(sizeof(struct three_levels) == 24);
+	C17_CHECK(offsetof(struct three_levels, tail) == THREE_LEVELS_TAIL);
+	C17_CHECK(sizeof(struct three_levels) == THREE_LEVELS_SIZE);
 
 	/* Records that this group of checks ran. */
 	groups_run++;
