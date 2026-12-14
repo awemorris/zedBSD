@@ -17,6 +17,8 @@ enum lock_rank {
 	LOCK_RANK_FILEDESC = 30,
 	LOCK_RANK_READAHEAD_CONTROL = 34,
 	LOCK_RANK_WRITEBACK_CONTROL = 35,
+	/* System V and POSIX message-queue tables; taken before files and the VM. */
+	LOCK_RANK_SYSV_IPC = 38,
 	LOCK_RANK_FILE = 40,
 	LOCK_RANK_VFS_TRANSACTION = 45,
 	LOCK_RANK_NAMESPACE = 50,
@@ -32,6 +34,8 @@ enum lock_rank {
 	LOCK_RANK_VM_RESIZE = 85,
 	LOCK_RANK_VM_OBJECT = 90,
 	LOCK_RANK_SWAP = 95,
+	/* Leaf: the attach counts, taken under the VM locks. */
+	LOCK_RANK_SYSV_SHM_COUNT = 99,
 	LOCK_RANK_SOCKET_REGISTRY = 100,
 	LOCK_RANK_UNIX_STREAM_SEND = 102,
 	LOCK_RANK_UNIX_CONNECTION = 105,

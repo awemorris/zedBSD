@@ -30,6 +30,7 @@
 #include "kern/vmspace.h"
 #include "kern/filedesc.h"
 #include "kern/signal.h"
+#include "kern/sysv-ipc.h"
 #include "kern/resource-limit.h"
 #include "kern/test-checkpoint.h"
 #include <kern/kcrt.h>
@@ -1670,6 +1671,9 @@ process_exec_file(
 		(void)thread_wait(other, NULL);
 		thread_release(other);
 	}
+
+	/* Detaches the System V segments of the old image. */
+	sysv_ipc_exec(process);
 
 	/* Switches the task to the new image. */
 	irq_enabled = hal_irq_disable();

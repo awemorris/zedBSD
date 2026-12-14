@@ -42,6 +42,7 @@ void process_timer_cleanup(struct process *);
 #include "kern/sched_private.h"
 #include "kern/namei.h"
 #include "kern/sandbox.h"
+#include "kern/sysv-ipc.h"
 #include "kern/test-checkpoint.h"
 
 #include <uapi/errno.h>
@@ -3219,6 +3220,9 @@ process_exit_cleanup(
 			break;
 		sched_sleep(sched_ticks() + kern_ms_to_ticks(PROCESS_EXIT_POLL_MS));
 	}
+
+	/* Undoes the System V semaphores and detaches the segments. */
+	sysv_ipc_process_exit(process);
 
 	/* Closes the descriptors and the working directory. */
 	process_irq = spin_lock_irqsave(&process->lock);
