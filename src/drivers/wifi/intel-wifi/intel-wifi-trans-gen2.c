@@ -27,7 +27,8 @@
  * first 256 are used.  Each of the 256 command slots is 324 bytes (82944 bytes
  * in all), and a command too large for its slot goes through one 4 KiB
  * external buffer.  The receive transfer ring holds 512 descriptors of 16
- * bytes and the completion ring 512 entries of 32 bytes; the device's
+ * bytes and the completion ring 512 entries, of 32 bytes on the AX210
+ * register set and of 4 bytes on the BZ register set; the device's
  * completion index is one 16-bit word.  The first transfer buffer of a command
  * is always 20 bytes: the device copies it into its own memory before it reads
  * the rest.  The command families are the "group" byte of the wide header: 0
@@ -43,7 +44,8 @@
 #define IWIFI_COMMAND_SLOTS_SIZE 82944U
 #define IWIFI_COMMAND_EXTERNAL_SIZE 4096U
 #define IWIFI_RX_TRANSFER_SIZE 8192U
-#define IWIFI_RX_COMPLETION_SIZE 16384U
+#define IWIFI_RX_COMPLETION_MEMORY_AX210 16384U
+#define IWIFI_RX_COMPLETION_MEMORY_BZ 2048U
 #define IWIFI_RX_STATUS_SIZE 2U
 #define IWIFI_COMMAND_RING_ID 0U
 #define IWIFI_COMMAND_FIRST_TRANSFER_SIZE 20U
@@ -72,7 +74,10 @@
  *   the device may fill receive buffers.  The activate-rx step writes 8
  *   after the firmware reported ALIVE; replenish then writes the
  *   index of the last returned buffer, rounded down to a multiple of eight,
- *   and only when it changed.
+ *   and only when it changed.  The BZ register set has no such register: it
+ *   writes the same index to QUEUE_WRITE_INDEX with the receive queue number
+ *   (queue 0 plus 512) from bit 16 up, which is a different value from a
+ *   transmit write of the same register.
  * - The MSI-X block at 0x2800: QUEUE_CAUSES and EVENT_CAUSES hold the
  *   pending causes of the two cause registers and are cleared by writing
  *   back what was read; QUEUE_MASK and EVENT_MASK disable a cause when its
@@ -85,6 +90,11 @@
  * (the registers and the unit of the interrupt delay) and
  * drivers/net/wireless/intel/iwlwifi/iwl-fh.h (the receive free index).
  *
+ * Value referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_pcie_rxq_inc_wr_ptr, the receive write pointer of the BZ family) and
+ * drivers/net/wireless/intel/iwlwifi/iwl-csr.h (HBUS_TARG_WRPTR).
+ *
  * Value referenced: OpenBSD 0f464d413c50 sys/dev/pci/if_iwx.c (iwx_nic_init,
  * the write shadowing value).
  */
@@ -94,6 +104,7 @@
 #define IWIFI_CSR_WRITE_SHADOWING 0x0a8U
 #define IWIFI_CSR_QUEUE_WRITE_INDEX 0x460U
 #define IWIFI_CSR_RX_FREE_INDEX 0x1c80U
+#define IWIFI_CSR_RX_WRITE_INDEX_BZ IWIFI_CSR_QUEUE_WRITE_INDEX
 #define IWIFI_CSR_MSIX_QUEUE_CAUSES 0x2800U
 #define IWIFI_CSR_MSIX_QUEUE_MASK 0x2804U
 #define IWIFI_CSR_MSIX_EVENT_CAUSES 0x2808U
@@ -120,6 +131,8 @@
 #define IWIFI_VECTOR_MAP_MANUAL_CLEAR 0x80U
 #define IWIFI_VECTOR_MAP_TARGET 0U
 #define IWIFI_SELF_MASK_VECTOR0 1U
+#define IWIFI_RX_DOORBELL_QUEUE_BZ 512U
+#define IWIFI_RX_DOORBELL_QUEUE_SHIFT_BZ 16U
 
 /*
  * The queue causes: the first of the two MSI-X cause registers.
@@ -164,7 +177,8 @@
  */
 #define IWIFI_EVENT_CAUSE_ALIVE INTEL_WIFI_TRANSPORT_EVENT_CAUSE_ALIVE
 #define IWIFI_EVENT_CAUSE_WAKE 0x00000002U
-#define IWIFI_EVENT_CAUSE_RESET_FINISHED 0x00000004U
+#define IWIFI_EVENT_CAUSE_RESET_FINISHED                                      \
+	INTEL_WIFI_TRANSPORT_EVENT_CAUSE_RESET_DONE
 #define IWIFI_EVENT_CAUSE_FIRMWARE_FAULT_V2                                    \
 	INTEL_WIFI_TRANSPORT_EVENT_CAUSE_FIRMWARE_FAULT_V2
 #define IWIFI_EVENT_CAUSE_THERMAL_STOP 0x00000040U
@@ -185,6 +199,46 @@
 	 IWIFI_EVENT_CAUSE_FIRMWARE_FAULT | IWIFI_EVENT_CAUSE_SCHEDULER |      \
 	 IWIFI_EVENT_CAUSE_TX_DMA | IWIFI_EVENT_CAUSE_HARDWARE_FAULT |         \
 	 IWIFI_EVENT_CAUSE_HOST_WAKE)
+
+/*
+ * The event causes of the BZ register set.
+ *
+ * The BZ set routes the same causes and one more, TOP_FATAL (bit 3), a fault
+ * of the shared TOP block.  It unmasks the same causes except RESET_DONE
+ * (bit 2), which is mapped to vector 0 but stays masked: the end of a reset
+ * is waited for only by polling with the interrupts disabled, and a reset the
+ * Bluetooth side leads while the firmware runs is not taken as an interrupt.
+ * Bit 25 is no fault cause on this set; the fatal causes are bits 5, 29 and 3
+ * (INTEL_WIFI_TRANSPORT_EVENT_FATAL_CAUSES_BZ).
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/iwl-csr.h (enum msix_hw_int_causes) and
+ * pcie/gen1_2/trans.c (causes_list_common and causes_list_bz).
+ */
+#define IWIFI_EVENT_CAUSE_TOP_FATAL INTEL_WIFI_TRANSPORT_EVENT_CAUSE_TOP_FATAL
+#define IWIFI_EVENT_CAUSES_ROUTED_BZ                                           \
+	(IWIFI_EVENT_CAUSES_ROUTED | IWIFI_EVENT_CAUSE_TOP_FATAL)
+#define IWIFI_EVENT_CAUSES_UNMASKED_BZ                                         \
+	((IWIFI_EVENT_CAUSES_ROUTED & ~IWIFI_EVENT_CAUSE_RESET_FINISHED) |     \
+	 IWIFI_EVENT_CAUSE_TOP_FATAL)
+
+/*
+ * The reset handshake of the BZ register set.
+ *
+ * The driver asks the device to finish its reset by writing 3 (the handshake
+ * request in bit 0 and bit 1) to the doorbell vector register (0x130), then
+ * waits for RESET_DONE in the event-cause register, polling every 1000 us.
+ * On the Sc family the IPC state register (INTEL_WIFI_TRANSPORT_CSR_IPC_STATE)
+ * tells which reset the device reached.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/iwl-csr.h (CSR_DOORBELL_VECTOR),
+ * iwl-prph.h (UREG_DOORBELL_TO_ISR6_RESET_HANDSHAKE) and
+ * pcie/gen1_2/trans-gen2.c (the handshake request and its wait).
+ */
+#define IWIFI_CSR_DOORBELL_VECTOR 0x130U
+#define IWIFI_DOORBELL_RESET_HANDSHAKE 0x00000003U
+#define IWIFI_RESET_DONE_POLL_US 1000U
 
 /*
  * The periphery registers the transport uses.
@@ -210,7 +264,13 @@
 
 static int iwifi_ops_valid(const struct intel_wifi_transport_ops *ops);
 static int iwifi_profile_valid(const struct intel_wifi_mmio_profile *profile);
-static int iwifi_memory_valid(const struct intel_wifi_transport_ring_memory *memory);
+static int iwifi_memory_valid(const struct intel_wifi_transport_ring_memory *memory, const struct intel_wifi_mmio_profile *profile);
+static int iwifi_is_bz(const struct intel_wifi_transport *transport);
+static size_t iwifi_rx_completion_bytes(const struct intel_wifi_transport *transport);
+static int iwifi_rx_doorbell_write(struct intel_wifi_transport *transport, uint16_t index);
+static uint32_t iwifi_event_causes_routed(const struct intel_wifi_transport *transport);
+static uint32_t iwifi_event_causes_unmasked(const struct intel_wifi_transport *transport);
+static uint32_t iwifi_fatal_event_causes(const struct intel_wifi_transport *transport);
 static int iwifi_transport_valid(const struct intel_wifi_transport *transport);
 static int iwifi_mask_all(struct intel_wifi_transport *transport);
 static int iwifi_csr_write(struct intel_wifi_transport *transport, uint32_t offset, uint32_t value);
@@ -261,7 +321,7 @@ drv_intel_wifi_trans_gen2_init(
 		return INTEL_WIFI_TRANSPORT_INVALID;
 
 	/* Refuses ring memory of other sizes or alignments. */
-	valid = iwifi_memory_valid(memory);
+	valid = iwifi_memory_valid(memory, profile);
 	if (!valid)
 		return INTEL_WIFI_TRANSPORT_INVALID;
 
@@ -618,7 +678,7 @@ drv_intel_wifi_trans_gen2_enable_runtime_interrupts(
 	if (result == INTEL_WIFI_TRANSPORT_OK) {
 		result = iwifi_csr_write(transport,
 					 IWIFI_CSR_MSIX_EVENT_MASK,
-					 ~IWIFI_EVENT_CAUSES_ROUTED);
+					 ~iwifi_event_causes_unmasked(transport));
 	}
 
 	/* A failed unmask fails the transport. */
@@ -631,7 +691,7 @@ drv_intel_wifi_trans_gen2_enable_runtime_interrupts(
 
 	/* Succeeded: every routed cause is enabled. */
 	transport->enabled_queue_causes = IWIFI_QUEUE_CAUSES_ROUTED;
-	transport->enabled_event_causes = IWIFI_EVENT_CAUSES_ROUTED;
+	transport->enabled_event_causes = iwifi_event_causes_unmasked(transport);
 	transport->interrupts_enabled = 1U;
 	transport->firmware_load_mode = 0U;
 	return INTEL_WIFI_TRANSPORT_OK;
@@ -828,8 +888,7 @@ drv_intel_wifi_trans_gen2_activate_rx(
 
 	/* Gives the first eight buffers to the device. */
 	if (result == INTEL_WIFI_TRANSPORT_OK) {
-		result = iwifi_csr_write(transport,
-					 IWIFI_CSR_RX_FREE_INDEX, 8U);
+		result = iwifi_rx_doorbell_write(transport, 8U);
 	}
 
 	/* A failed publication or credit fails the transport. */
@@ -902,6 +961,7 @@ drv_intel_wifi_trans_gen2_rx_next(
 	struct intel_wifi_transport_rx_completion *completion)
 {
 	const uint8_t *descriptor;
+	size_t completion_bytes;
 	size_t offset;
 	uint16_t buffer_id;
 	uint8_t flags;
@@ -933,19 +993,26 @@ drv_intel_wifi_trans_gen2_rx_next(
 		return INTEL_WIFI_TRANSPORT_STALE;
 
 	/* Acquires and decodes exactly one completion descriptor. */
-	offset = (size_t)transport->rx_tail *
-		 INTEL_WIFI_TRANSPORT_RX_COMPLETION_SIZE;
+	completion_bytes = iwifi_rx_completion_bytes(transport);
+	offset = (size_t)transport->rx_tail * completion_bytes;
 	result = iwifi_dma_sync(transport,
 				INTEL_WIFI_TRANSPORT_DMA_RX_COMPLETION, offset,
-				INTEL_WIFI_TRANSPORT_RX_COMPLETION_SIZE,
+				completion_bytes,
 				INTEL_WIFI_TRANSPORT_DMA_POSTREAD);
 	if (result != INTEL_WIFI_TRANSPORT_OK)
 		return result;
 
 	/* Refuses an undecodable descriptor and a buffer out of range. */
 	descriptor = transport->memory.rx_completion + offset;
-	core_result = drv_intel_wifi_rx_completion_descriptor_decode(
-		descriptor, &buffer_id, &flags);
+	if (iwifi_is_bz(transport)) {
+		core_result = drv_intel_wifi_rx_completion_descriptor_decode_bz(
+			descriptor, &buffer_id, &flags);
+		if (core_result == INTEL_WIFI_TRANSPORT_OK)
+			core_result = INTEL_WIFI_SUCCESS;
+	} else {
+		core_result = drv_intel_wifi_rx_completion_descriptor_decode(
+			descriptor, &buffer_id, &flags);
+	}
 	if (core_result != INTEL_WIFI_SUCCESS ||
 	    buffer_id >= INTEL_WIFI_TRANSPORT_RX_DESCRIPTOR_COUNT) {
 		return INTEL_WIFI_TRANSPORT_INVALID;
@@ -975,6 +1042,7 @@ drv_intel_wifi_trans_gen2_rx_replenish(
 	struct intel_wifi_transport *transport,
 	uint64_t device_address)
 {
+	size_t completion_bytes;
 	size_t completion_offset;
 	uint16_t credit;
 	uint16_t previous;
@@ -1010,11 +1078,12 @@ drv_intel_wifi_trans_gen2_rx_replenish(
 	}
 
 	/* Hands the completion entry back to the device. */
+	completion_bytes = iwifi_rx_completion_bytes(transport);
 	completion_offset = (size_t)transport->rx_pending_index *
-			    INTEL_WIFI_TRANSPORT_RX_COMPLETION_SIZE;
+			    completion_bytes;
 	result = iwifi_dma_sync(
 		transport, INTEL_WIFI_TRANSPORT_DMA_RX_COMPLETION,
-		completion_offset, INTEL_WIFI_TRANSPORT_RX_COMPLETION_SIZE,
+		completion_offset, completion_bytes,
 		INTEL_WIFI_TRANSPORT_DMA_PREREAD);
 	if (result != INTEL_WIFI_TRANSPORT_OK) {
 		transport->failed = 1U;
@@ -1041,8 +1110,7 @@ drv_intel_wifi_trans_gen2_rx_replenish(
 		return INTEL_WIFI_TRANSPORT_OK;
 
 	/* Reports only a complete group of eight replenished descriptors. */
-	result = iwifi_csr_write(transport, IWIFI_CSR_RX_FREE_INDEX,
-				 credit);
+	result = iwifi_rx_doorbell_write(transport, credit);
 	if (result != INTEL_WIFI_TRANSPORT_OK) {
 		transport->rx_tail = previous;
 		transport->rx_pending = 1U;
@@ -1935,8 +2003,14 @@ iwifi_ops_valid(
 }
 
 /*
- * Reports whether profile is the exact SO-or-SOF plus GF MMIO profile: 1 when
- * it is, 0 when not.
+ * Reports whether profile is a profile this transport runs: 1 when it is, 0
+ * when not.
+ *
+ * The AX210 register set takes the So, SoF, Ty and Ma MACs with a Garfield
+ * Peak radio, not integrated; the BZ register set takes the Bz and Sc
+ * families with the MACs of those generations and a GF, FM or WH radio.  The
+ * radio must be known: unlike the MMIO layer, the transport refuses
+ * INTEL_WIFI_ANY, because the radio is bound before a transport is made.
  */
 static int
 iwifi_profile_valid(
@@ -1946,26 +2020,146 @@ iwifi_profile_valid(
 	if (profile == NULL)
 		return 0;
 
-	/* Rejects another MAC. */
-	if (profile->mac_type != INTEL_WIFI_MMIO_MAC_SO &&
-	    profile->mac_type != INTEL_WIFI_MMIO_MAC_SOF) {
-		return 0;
-	}
-
-	/* Rejects another radio and concurrent bands. */
-	if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF ||
-	    profile->concurrent_bands != 0U) {
-		return 0;
-	}
-
-	/* Rejects an integrated device and another periphery base. */
-	if (profile->integrated != 0U ||
+	/* Rejects concurrent bands and another periphery base. */
+	if (profile->concurrent_bands != 0U ||
 	    profile->upper_cpu_prph_base != INTEL_WIFI_MMIO_UPPER_CPU_PRPH_BASE) {
 		return 0;
 	}
 
-	/* The profile is the expected one. */
+	/* The BZ set: the families Bz and Sc and a known radio. */
+	if (profile->register_set == INTEL_WIFI_REGISTERS_BZ) {
+		/* Rejects a family that does not run this set. */
+		if (profile->family != INTEL_WIFI_FAMILY_BZ &&
+		    profile->family != INTEL_WIFI_FAMILY_SC) {
+			return 0;
+		}
+
+		/* Rejects a MAC that is not of these generations. */
+		if (profile->mac_type != INTEL_WIFI_MMIO_MAC_BZ &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_BZ_W &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_GL &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_SC &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_SC2 &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_SC2F) {
+			return 0;
+		}
+
+		/* Rejects another radio and a radio not yet bound. */
+		if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF &&
+		    profile->rf_type != INTEL_WIFI_MMIO_RF_FM &&
+		    profile->rf_type != INTEL_WIFI_MMIO_RF_WH) {
+			return 0;
+		}
+
+		/* The profile is a BZ one. */
+		return 1;
+	}
+
+	/* Rejects a register set other than the AX210 one. */
+	if (profile->register_set != INTEL_WIFI_REGISTERS_AX210)
+		return 0;
+
+	/* Rejects another family. */
+	if (profile->family != 0U && profile->family != INTEL_WIFI_FAMILY_AX210)
+		return 0;
+
+	/* Rejects another MAC. */
+	if (profile->mac_type != INTEL_WIFI_MMIO_MAC_SO &&
+	    profile->mac_type != INTEL_WIFI_MMIO_MAC_SOF &&
+	    profile->mac_type != INTEL_WIFI_MMIO_MAC_TY &&
+	    profile->mac_type != INTEL_WIFI_MMIO_MAC_MA) {
+		return 0;
+	}
+
+	/* Rejects another radio and an integrated device. */
+	if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF ||
+	    profile->integrated != 0U) {
+		return 0;
+	}
+
+	/* The profile is an AX210 one. */
 	return 1;
+}
+
+/* Reports whether transport runs the BZ register set: 1 when it does. */
+static int
+iwifi_is_bz(
+	const struct intel_wifi_transport *transport)
+{
+	/* The register set decides. */
+	if (transport->profile.register_set == INTEL_WIFI_REGISTERS_BZ)
+		return 1;
+	return 0;
+}
+
+/* Gives the size of one receive completion descriptor of transport. */
+static size_t
+iwifi_rx_completion_bytes(
+	const struct intel_wifi_transport *transport)
+{
+	/* The BZ set writes 4 bytes, the AX210 set 32. */
+	if (iwifi_is_bz(transport))
+		return INTEL_WIFI_TRANSPORT_RX_COMPLETION_SIZE_BZ;
+	return INTEL_WIFI_TRANSPORT_RX_COMPLETION_SIZE;
+}
+
+/*
+ * Tells the device how far it may fill receive buffers.
+ *
+ * The AX210 set writes the index to its receive free register.  The BZ set
+ * writes the index with the receive queue (512 for queue 0) in bits 31:16 to
+ * the write-pointer register it shares with the transmit queues.
+ */
+static int
+iwifi_rx_doorbell_write(
+	struct intel_wifi_transport *transport,
+	uint16_t index)
+{
+	uint32_t value;
+
+	/* Writes the plain index on the AX210 set. */
+	if (!iwifi_is_bz(transport)) {
+		return iwifi_csr_write(transport, IWIFI_CSR_RX_FREE_INDEX,
+				       index);
+	}
+
+	/* Adds the receive queue number on the BZ set. */
+	value = (uint32_t)index |
+		(IWIFI_RX_DOORBELL_QUEUE_BZ << IWIFI_RX_DOORBELL_QUEUE_SHIFT_BZ);
+	return iwifi_csr_write(transport, IWIFI_CSR_RX_WRITE_INDEX_BZ, value);
+}
+
+/* Gives the event causes of transport that have a vector. */
+static uint32_t
+iwifi_event_causes_routed(
+	const struct intel_wifi_transport *transport)
+{
+	/* The BZ set adds the TOP fault. */
+	if (iwifi_is_bz(transport))
+		return IWIFI_EVENT_CAUSES_ROUTED_BZ;
+	return IWIFI_EVENT_CAUSES_ROUTED;
+}
+
+/* Gives the event causes transport unmasks at runtime. */
+static uint32_t
+iwifi_event_causes_unmasked(
+	const struct intel_wifi_transport *transport)
+{
+	/* The BZ set adds the TOP fault and keeps RESET_DONE masked. */
+	if (iwifi_is_bz(transport))
+		return IWIFI_EVENT_CAUSES_UNMASKED_BZ;
+	return IWIFI_EVENT_CAUSES_ROUTED;
+}
+
+/* Gives the event causes that make an interrupt fatal on transport. */
+static uint32_t
+iwifi_fatal_event_causes(
+	const struct intel_wifi_transport *transport)
+{
+	/* The BZ set reads bits 5, 29 and 3; the AX210 set 5, 25 and 29. */
+	if (iwifi_is_bz(transport))
+		return INTEL_WIFI_TRANSPORT_EVENT_FATAL_CAUSES_BZ;
+	return INTEL_WIFI_TRANSPORT_EVENT_FATAL_CAUSES;
 }
 
 /*
@@ -1974,11 +2168,19 @@ iwifi_profile_valid(
  */
 static int
 iwifi_memory_valid(
-	const struct intel_wifi_transport_ring_memory *memory)
+	const struct intel_wifi_transport_ring_memory *memory,
+	const struct intel_wifi_mmio_profile *profile)
 {
+	size_t completion_memory;
+
 	/* Rejects missing memory. */
 	if (memory == NULL)
 		return 0;
+
+	/* The completion ring holds 512 completions of the set's size. */
+	completion_memory = IWIFI_RX_COMPLETION_MEMORY_AX210;
+	if (profile->register_set == INTEL_WIFI_REGISTERS_BZ)
+		completion_memory = IWIFI_RX_COMPLETION_MEMORY_BZ;
 
 	/* Rejects a missing or other-sized TFD array. */
 	if (memory->command_tfd == NULL ||
@@ -2022,7 +2224,7 @@ iwifi_memory_valid(
 
 	/* Rejects a missing or other-sized completion ring. */
 	if (memory->rx_completion == NULL ||
-	    memory->rx_completion_size != IWIFI_RX_COMPLETION_SIZE) {
+	    memory->rx_completion_size != completion_memory) {
 		return 0;
 	}
 
@@ -2061,7 +2263,7 @@ iwifi_transport_valid(
 		return 0;
 
 	/* Rejects invalid memory. */
-	valid = iwifi_memory_valid(&transport->memory);
+	valid = iwifi_memory_valid(&transport->memory, &transport->profile);
 	if (!valid)
 		return 0;
 
@@ -2167,7 +2369,7 @@ iwifi_configure_msix_routes(
 		cause_mask = UINT32_C(1) << cause_bit;
 
 		/* Leaves a cause that is never unmasked without a route. */
-		if ((IWIFI_EVENT_CAUSES_ROUTED & cause_mask) == 0U)
+		if ((iwifi_event_causes_routed(transport) & cause_mask) == 0U)
 			continue;
 
 		/* Places the event causes after the sixteen DMA cause bytes. */
@@ -2652,7 +2854,7 @@ iwifi_gen2_interrupt_claim(
 	if ((claimed.hardware & INTEL_WIFI_TRANSPORT_EVENT_CAUSE_ALIVE) != 0U)
 		causes->alive = 1U;
 	if ((claimed.queue_causes & INTEL_WIFI_TRANSPORT_QUEUE_CAUSE_FAULT) != 0U ||
-	    (claimed.hardware & INTEL_WIFI_TRANSPORT_EVENT_FATAL_CAUSES) != 0U) {
+	    (claimed.hardware & iwifi_fatal_event_causes(transport)) != 0U) {
 		causes->fatal = 1U;
 	}
 
@@ -2960,7 +3162,16 @@ drv_intel_wifi_trans_gen2_of_const(
 /*
  * Waits for the end of a reset on the BZ register set.
  *
- * Not implemented yet: reports no reset state and refuses.
+ * Polls the event-cause register for RESET_DONE every 1000 us until
+ * timeout_us has passed on the clock, acknowledges the cause by writing its
+ * bit back, and reports the reset state the device reached: bits 5:4 of the
+ * IPC state register on the Sc family, the driver's own reset (SW_READY) on
+ * the Bz family.  Touches only registers, so it runs in every transport state.
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_trans_pcie_handle_reset_interrupt, the reset-done cause and the IPC
+ * state read) and iwl-csr.h (CSR_IPC_STATE, CSR_IPC_STATE_RESET).
  */
 int
 drv_intel_wifi_trans_gen2_wait_reset_done(
@@ -2968,58 +3179,208 @@ drv_intel_wifi_trans_gen2_wait_reset_done(
 	uint32_t timeout_us,
 	uint8_t *ipc_reset_state)
 {
-	(void)transport;
-	(void)timeout_us;
+	uint64_t start;
+	uint64_t deadline;
+	uint64_t previous;
+	uint64_t current;
+	uint32_t cause = 0U;
+	uint32_t ipc;
+	uint32_t iteration;
+	int valid;
+	int result;
 
-	/* Leaves the state at "no reset" for a caller that ignores the result. */
-	if (ipc_reset_state != NULL)
-		*ipc_reset_state = INTEL_WIFI_TRANSPORT_IPC_RESET_NONE;
+	/* Refuses a missing output; the state is "no reset" until a reset. */
+	if (ipc_reset_state == NULL)
+		return INTEL_WIFI_TRANSPORT_INVALID;
+	*ipc_reset_state = INTEL_WIFI_TRANSPORT_IPC_RESET_NONE;
 
-	/* Not implemented yet. */
-	return INTEL_WIFI_TRANSPORT_INVALID;
+	/* Refuses an uninitialized transport. */
+	valid = iwifi_transport_valid(transport);
+	if (!valid)
+		return INTEL_WIFI_TRANSPORT_INVALID;
+
+	/* Touches nothing on another register set. */
+	if (!iwifi_is_bz(transport))
+		return INTEL_WIFI_TRANSPORT_UNSUPPORTED;
+
+	/* Creates a checked absolute deadline. */
+	result = transport->ops->clock_us(transport->argument, &start);
+	if (result != 0)
+		return INTEL_WIFI_TRANSPORT_CLOCK;
+	if (start > UINT64_MAX - timeout_us)
+		return INTEL_WIFI_TRANSPORT_CLOCK;
+	deadline = start + timeout_us;
+
+	/* Polls with independent elapsed-time and iteration bounds. */
+	previous = start;
+	for (iteration = 0U;
+	     iteration < timeout_us / IWIFI_RESET_DONE_POLL_US + 2U;
+	     iteration++) {
+		/* Reads the pending event causes. */
+		result = iwifi_csr_read(transport, IWIFI_CSR_MSIX_EVENT_CAUSES,
+				       &cause);
+		if (result != INTEL_WIFI_TRANSPORT_OK)
+			return result;
+
+		/* Sees the end of the reset. */
+		if ((cause & INTEL_WIFI_TRANSPORT_EVENT_CAUSE_RESET_DONE) != 0U)
+			break;
+
+		/* Waits one poll interval. */
+		result = transport->ops->delay_us(transport->argument,
+						  IWIFI_RESET_DONE_POLL_US);
+		if (result != 0)
+			return INTEL_WIFI_TRANSPORT_IO;
+
+		/* Refuses a clock that went backwards or did not advance. */
+		result = transport->ops->clock_us(transport->argument,
+						  &current);
+		if (result != 0)
+			return INTEL_WIFI_TRANSPORT_CLOCK;
+		if (current <= previous)
+			return INTEL_WIFI_TRANSPORT_CLOCK;
+		previous = current;
+
+		/* The deadline passed. */
+		if (current >= deadline)
+			return INTEL_WIFI_TRANSPORT_TIMEOUT;
+	}
+
+	/* The iteration bound ran out. */
+	if ((cause & INTEL_WIFI_TRANSPORT_EVENT_CAUSE_RESET_DONE) == 0U)
+		return INTEL_WIFI_TRANSPORT_TIMEOUT;
+
+	/* Acknowledges the cause by writing its bit back. */
+	result = iwifi_csr_write(transport, IWIFI_CSR_MSIX_EVENT_CAUSES,
+				 INTEL_WIFI_TRANSPORT_EVENT_CAUSE_RESET_DONE);
+	if (result != INTEL_WIFI_TRANSPORT_OK)
+		return result;
+
+	/* The Bz family has no IPC state: its reset is the driver's own. */
+	if (transport->profile.family != INTEL_WIFI_FAMILY_SC) {
+		*ipc_reset_state = INTEL_WIFI_TRANSPORT_IPC_RESET_SW_READY;
+		return INTEL_WIFI_TRANSPORT_OK;
+	}
+
+	/* The Sc family reports the state in bits 5:4 of its IPC register. */
+	result = iwifi_csr_read(transport, INTEL_WIFI_TRANSPORT_CSR_IPC_STATE,
+				&ipc);
+	if (result != INTEL_WIFI_TRANSPORT_OK)
+		return result;
+
+	/* Succeeded: reports the state the device reached. */
+	*ipc_reset_state = (uint8_t)((ipc & INTEL_WIFI_TRANSPORT_IPC_RESET_MASK) >>
+				     INTEL_WIFI_TRANSPORT_IPC_RESET_SHIFT);
+	return INTEL_WIFI_TRANSPORT_OK;
 }
 
 /*
  * Runs the reset handshake of the BZ register set.
  *
- * Not implemented yet: writes nothing and refuses.
+ * Asks the device to finish its reset, waits for RESET_DONE, and takes the
+ * driver's own reset and a reset the Bluetooth side led as done.
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans-gen2.c
+ * (_iwl_trans_pcie_fw_reset_handshake) and pcie/gen1_2/rx.c
+ * (iwl_trans_pcie_handle_reset_interrupt, the states taken as done).
  */
 int
 drv_intel_wifi_trans_gen2_reset_handshake(
 	struct intel_wifi_transport *transport,
 	uint32_t timeout_us)
 {
-	(void)transport;
-	(void)timeout_us;
+	uint8_t state;
+	int valid;
+	int result;
 
-	/* Not implemented yet. */
-	return INTEL_WIFI_TRANSPORT_INVALID;
+	/* Refuses an uninitialized transport. */
+	valid = iwifi_transport_valid(transport);
+	if (!valid)
+		return INTEL_WIFI_TRANSPORT_INVALID;
+
+	/* Writes nothing on another register set. */
+	if (!iwifi_is_bz(transport))
+		return INTEL_WIFI_TRANSPORT_UNSUPPORTED;
+
+	/* Asks the device to finish its reset. */
+	result = iwifi_csr_write(transport, IWIFI_CSR_DOORBELL_VECTOR,
+				 IWIFI_DOORBELL_RESET_HANDSHAKE);
+	if (result != INTEL_WIFI_TRANSPORT_OK)
+		return result;
+
+	/* Waits for the end of the reset. */
+	result = drv_intel_wifi_trans_gen2_wait_reset_done(transport,
+							    timeout_us, &state);
+	if (result != INTEL_WIFI_TRANSPORT_OK)
+		return result;
+
+	/* Takes the driver's reset and the Bluetooth side's as done. */
+	if (state == INTEL_WIFI_TRANSPORT_IPC_RESET_SW_READY ||
+	    state == INTEL_WIFI_TRANSPORT_IPC_RESET_TOP_FOLLOWER) {
+		return INTEL_WIFI_TRANSPORT_OK;
+	}
+
+	/* Any other state is no completed reset. */
+	return INTEL_WIFI_TRANSPORT_TIMEOUT;
 }
 
 /*
  * Reports whether the firmware asks for a TOP reset.
  *
- * Not implemented yet: reports no request and refuses.
+ * Only the Sc family keeps the request, in bit 6 of the IPC state register.
+ *
+ * Value referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+ * (iwl_pcie_irq_handle_error, the TOP reset request) and iwl-csr.h
+ * (CSR_IPC_STATE_TOP_RESET_REQ).
  */
 int
 drv_intel_wifi_trans_gen2_top_reset_requested(
 	struct intel_wifi_transport *transport,
 	int *requested)
 {
-	(void)transport;
+	uint32_t ipc;
+	int valid;
+	int result;
 
-	/* Reports no request to a caller that ignores the result. */
-	if (requested != NULL)
-		*requested = 0;
+	/* Refuses a missing output; no request is reported after an error. */
+	if (requested == NULL)
+		return INTEL_WIFI_TRANSPORT_INVALID;
+	*requested = 0;
 
-	/* Not implemented yet. */
-	return INTEL_WIFI_TRANSPORT_INVALID;
+	/* Refuses an uninitialized transport. */
+	valid = iwifi_transport_valid(transport);
+	if (!valid)
+		return INTEL_WIFI_TRANSPORT_INVALID;
+
+	/* Touches nothing on another register set. */
+	if (!iwifi_is_bz(transport))
+		return INTEL_WIFI_TRANSPORT_UNSUPPORTED;
+
+	/* The Bz family never asks. */
+	if (transport->profile.family != INTEL_WIFI_FAMILY_SC)
+		return INTEL_WIFI_TRANSPORT_OK;
+
+	/* Reads the IPC state of the Sc family. */
+	result = iwifi_csr_read(transport, INTEL_WIFI_TRANSPORT_CSR_IPC_STATE,
+				&ipc);
+	if (result != INTEL_WIFI_TRANSPORT_OK)
+		return result;
+
+	/* Succeeded: reports bit 6. */
+	if ((ipc & INTEL_WIFI_TRANSPORT_IPC_TOP_RESET_REQUEST) != 0U)
+		*requested = 1;
+	return INTEL_WIFI_TRANSPORT_OK;
 }
 
 /*
- * Decodes one receive completion descriptor of the BZ register set.
+ * Decodes one receive completion descriptor of the BZ register set: the
+ * little-endian buffer id at byte 0 and the flags at byte 2.
  *
- * Not implemented yet: refuses every descriptor.
+ * Value referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/internal.h
+ * (struct iwl_rx_completion_desc_bz).
  */
 int
 drv_intel_wifi_rx_completion_descriptor_decode_bz(
@@ -3027,10 +3388,12 @@ drv_intel_wifi_rx_completion_descriptor_decode_bz(
 	uint16_t *buffer_id,
 	uint8_t *flags)
 {
-	(void)input;
-	(void)buffer_id;
-	(void)flags;
+	/* Refuses missing arguments. */
+	if (input == NULL || buffer_id == NULL || flags == NULL)
+		return INTEL_WIFI_TRANSPORT_INVALID;
 
-	/* Not implemented yet. */
-	return INTEL_WIFI_TRANSPORT_INVALID;
+	/* Succeeded: reads the id and the flags. */
+	*buffer_id = iwifi_get_le16(input);
+	*flags = input[2];
+	return INTEL_WIFI_TRANSPORT_OK;
 }
