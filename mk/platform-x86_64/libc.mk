@@ -185,7 +185,17 @@ $(BUILTIN_OBJS): $(LIBC_OBJ_DIR)/builtins/%.o: $(LLVM_BUILTIN_DIR)/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(X86_64_LIBC_STATIC_CFLAGS) -Wno-unused-parameter -I$(LLVM_BUILTIN_DIR) -c $< -o $@
 
-$(LIBC_OUT_DIR)/libclang_rt.builtins.a: $(BUILTIN_OBJS)
+# cpu_model/x86.c defines __cpu_model and __cpu_indicator_init, which clang
+# references for __builtin_cpu_supports()/__builtin_cpu_init().  It needs
+# -fPIC (the objects are linked into PIE and -shared programs) and the
+# compiler's cpuid.h.  The resource directory is looked up lazily.
+X86_64_CLANG_RESOURCE_INCLUDE = $(shell $(CC) -print-resource-dir)/include
+BUILTIN_CPU_MODEL_OBJ := $(LIBC_OBJ_DIR)/builtins/cpu_model/x86.o
+$(BUILTIN_CPU_MODEL_OBJ): $(LLVM_BUILTIN_DIR)/cpu_model/x86.c
+	@mkdir -p $(dir $@)
+	$(CC) $(filter-out -fno-pic -fno-pie,$(X86_64_LIBC_STATIC_CFLAGS)) -fPIC -Wno-unused-parameter -I$(LLVM_BUILTIN_DIR) -isystem $(X86_64_CLANG_RESOURCE_INCLUDE) -c $< -o $@
+
+$(LIBC_OUT_DIR)/libclang_rt.builtins.a: $(BUILTIN_OBJS) $(BUILTIN_CPU_MODEL_OBJ)
 	@mkdir -p $(dir $@)
 	@rm -f $@
 	$(AR) rcsD $@ $^
