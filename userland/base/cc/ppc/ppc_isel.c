@@ -87,6 +87,19 @@ static const cg_reg ppc_ctr_list[] = { PPC_CTR, CG_REG_NONE };
 static const cg_reg ppc_xer_list[] = { PPC_XER, CG_REG_NONE };
 
 /*
+ * The fixed registers of the two reservation loops.  The read-modify-write loop reads the address in r3 and the
+ * operand in r4, leaves the old value in r5 and destroys r6, r7, r8 and cr0.  The compare-and-exchange loop reads
+ * the address in r3, the expected value in r4 and the new value in r5, leaves the value it found in r6 and destroys
+ * r7, r8 and cr0.  r0, r11 and r12 are not allocated, so the expansion may use them without saying so.
+ */
+static const cg_reg ppc_rmw_uses[] = { PPC_R3, PPC_R4, CG_REG_NONE };
+static const cg_reg ppc_rmw_results[] = { PPC_R5, CG_REG_NONE };
+static const cg_reg ppc_rmw_clobbers[] = { PPC_R6, PPC_R7, PPC_R8, PPC_CR0, CG_REG_NONE };
+static const cg_reg ppc_cmpxchg_uses[] = { PPC_R3, PPC_R4, PPC_R5, CG_REG_NONE };
+static const cg_reg ppc_cmpxchg_results[] = { PPC_R6, CG_REG_NONE };
+static const cg_reg ppc_cmpxchg_clobbers[] = { PPC_R7, PPC_R8, PPC_CR0, CG_REG_NONE };
+
+/*
  * The registers a call destroys: r0, r3 to r12, f0 to f13, the CR fields
  * cr0, cr1 and cr5 to cr7, the link, count and exception registers.
  *
@@ -241,6 +254,15 @@ static void ppc_lower_conditional_branch(struct ppc_isel *isel, const struct ir_
 static void ppc_lower_switch_table(struct ppc_isel *isel, const struct ir_inst *inst, cg_reg value);
 static void ppc_lower_switch_chain(struct ppc_isel *isel, const struct ir_inst *inst, cg_reg value);
 static void ppc_compare_constant(struct ppc_isel *isel, cg_reg value, uint64_t bits, enum ir_type type);
+static void ppc_emit_barrier(struct ppc_isel *isel, uint32_t opcode);
+static void ppc_barrier_before(struct ppc_isel *isel, enum ir_memory_order order);
+static void ppc_barrier_after(struct ppc_isel *isel, enum ir_memory_order order);
+static unsigned ppc_atomic_size(struct ppc_isel *isel, const struct ir_inst *inst);
+static void ppc_lower_atomic_load(struct ppc_isel *isel, const struct ir_inst *inst);
+static void ppc_lower_atomic_store(struct ppc_isel *isel, const struct ir_inst *inst);
+static void ppc_lower_atomic_rmw(struct ppc_isel *isel, const struct ir_inst *inst);
+static void ppc_lower_cmpxchg(struct ppc_isel *isel, const struct ir_inst *inst);
+static void ppc_lower_fence(struct ppc_isel *isel, const struct ir_inst *inst);
 
 /*
  * Reports the register operands and the properties of one MIR instruction.
@@ -510,6 +532,19 @@ ppc_operand_info(
 			info->implicit_uses = ppc_call_uses[0][general_count][float_count];
 		else
 			info->implicit_uses = ppc_call_uses[1][general_count][float_count];
+		break;
+
+	case PPC_ATOMIC_RMW_LOOP:
+		/* The loop works in fixed registers; its text is fixed by the pseudo-instruction. */
+		info->implicit_uses = ppc_rmw_uses;
+		info->implicit_defs = ppc_rmw_results;
+		info->clobbers = ppc_rmw_clobbers;
+		break;
+
+	case PPC_CMPXCHG_LOOP:
+		info->implicit_uses = ppc_cmpxchg_uses;
+		info->implicit_defs = ppc_cmpxchg_results;
+		info->clobbers = ppc_cmpxchg_clobbers;
 		break;
 
 	case PPC_CR6_SET:
@@ -849,6 +884,57 @@ ppc_isel_fp_op(
 
 	default:
 		zc_internal_error(__FILE__, __LINE__, "operation that is not a floating operation");
+		break;
+	}
+}
+
+/*
+ * Lowers an atomic load, an atomic store, an atomic read-modify-write, a
+ * compare-and-exchange or a fence.
+ *
+ * A load and a store of one to eight bytes are single accesses (an aligned
+ * access is single-copy atomic) with the barriers their memory order needs.
+ * A read-modify-write and a compare-and-exchange of a word or a doubleword
+ * are one pseudo-instruction that the text writer expands to a loop of a
+ * load-and-reserve and a store-conditional in fixed registers, so that no
+ * spill code can come between the two and lose the reservation; the barriers
+ * go around it.  The 64-bit CPU orders with lwsync where it can, and with a
+ * sync for the sequentially consistent cases; the 32-bit CPU has no lwsync
+ * (the bit it is made of is reserved there) and uses sync for every barrier.
+ * An access that follows a load-and-reserve loop is ordered by isync.
+ *
+ * Values referenced: [PEM64] 8 "sync" (L = 1 is lwsync) and D.4 (the forms of
+ * a lock's acquire and release), [PEM32] 8 "lwarx" and "stwcx." and E.
+ */
+void
+ppc_isel_atomic(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	/* Lowers the instruction by its operation. */
+	switch (inst->op) {
+	case IR_ATOMIC_LOAD:
+		ppc_lower_atomic_load(isel, inst);
+		break;
+
+	case IR_ATOMIC_STORE:
+		ppc_lower_atomic_store(isel, inst);
+		break;
+
+	case IR_ATOMIC_RMW:
+		ppc_lower_atomic_rmw(isel, inst);
+		break;
+
+	case IR_CMPXCHG:
+		ppc_lower_cmpxchg(isel, inst);
+		break;
+
+	case IR_FENCE:
+		ppc_lower_fence(isel, inst);
+		break;
+
+	default:
+		zc_internal_error(__FILE__, __LINE__, "operation that is not an atomic operation");
 		break;
 	}
 }
@@ -3066,4 +3152,293 @@ ppc_lower_switch_chain(
 
 	/* No case matched. */
 	ppc_emit1(isel, PPC_B, cg_opd_block(ppc_ir_block(isel, table->default_block)));
+}
+
+/* Appends a barrier instruction, which has no operand. */
+static void
+ppc_emit_barrier(
+	struct ppc_isel *isel,
+	uint32_t opcode)
+{
+	/* The barrier names no register. */
+	ppc_append(isel, opcode, 0);
+}
+
+/*
+ * Appends the barrier that must come before an access of the given memory order.
+ *
+ * A release access, and an acquire-release one, is preceded by lwsync on the 64-bit CPU; a sequentially consistent
+ * one by sync.  The 32-bit CPU uses sync for each of them.  A relaxed, a consume and an acquire access need nothing
+ * before.
+ */
+static void
+ppc_barrier_before(
+	struct ppc_isel *isel,
+	enum ir_memory_order order)
+{
+	/* No barrier before a relaxed, a consume or an acquire access. */
+	if (order == IR_ORDER_RELAXED || order == IR_ORDER_CONSUME || order == IR_ORDER_ACQUIRE)
+		return;
+
+	/* A sequentially consistent access is fenced by sync on both CPUs, and so is every release on the 32-bit CPU. */
+	if (order == IR_ORDER_SEQ_CST || isel->variant.word == 4) {
+		ppc_emit_barrier(isel, PPC_SYNC);
+		return;
+	}
+
+	/* A release or an acquire-release access on the 64-bit CPU. */
+	ppc_emit_barrier(isel, PPC_LWSYNC);
+}
+
+/*
+ * Appends the barrier that must come after a load-and-reserve loop of the given memory order.
+ *
+ * An acquire, an acquire-release and a sequentially consistent read-modify-write is followed by isync, which keeps
+ * the later accesses from starting before the store-conditional has succeeded.
+ */
+static void
+ppc_barrier_after(
+	struct ppc_isel *isel,
+	enum ir_memory_order order)
+{
+	/* A relaxed or a release operation orders nothing after it. */
+	if (order == IR_ORDER_RELAXED || order == IR_ORDER_RELEASE)
+		return;
+
+	/* Every other order keeps the later accesses behind the loop. */
+	ppc_emit_barrier(isel, PPC_ISYNC);
+}
+
+/* Returns the access size of an atomic instruction in bytes, after refusing a size the reservation loops do not cover. */
+static unsigned
+ppc_atomic_size(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	unsigned size;
+
+	/* An integer of this CPU's registers, and a size of a word or a doubleword. */
+	ppc_check_integer(isel, inst->type);
+	size = ir_type_size(inst->type);
+	if (size != 4 && size != 8)
+		zc_error(isel->diag, &inst->loc, "%s: the PowerPC lowering has no atomic update of %u bytes", isel->out->name, size);
+
+	/* Succeeded: 4 or 8. */
+	return size;
+}
+
+/*
+ * Lowers an atomic load.
+ *
+ * A relaxed load is the plain load.  An acquire or a consume load is followed by a barrier (lwsync, sync on the
+ * 32-bit CPU); a sequentially consistent load is also preceded by sync, which orders it after an earlier
+ * sequentially consistent store.  An order that a load cannot have (release, acquire-release) is taken as sequentially
+ * consistent.
+ */
+static void
+ppc_lower_atomic_load(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand memory;
+	cg_reg dest;
+	unsigned size;
+	int doubleword_form;
+
+	ppc_check_integer(isel, inst->type);
+	size = ir_type_size(inst->type);
+	doubleword_form = 0;
+	if (size == 8)
+		doubleword_form = 1;
+
+	/* A sequentially consistent load starts after a sync. */
+	if (inst->order != IR_ORDER_RELAXED && inst->order != IR_ORDER_CONSUME && inst->order != IR_ORDER_ACQUIRE)
+		ppc_emit_barrier(isel, PPC_SYNC);
+
+	/* The load itself. */
+	dest = ppc_result(isel, inst);
+	memory = ppc_memory(isel, &inst->a[0], 0, size, doubleword_form, size);
+	ppc_emit2(isel, PPC_LOAD, ppc_reg(dest, ppc_value_size(inst->type)), memory);
+
+	/* Every order but relaxed ends with the barrier that keeps later accesses behind the load. */
+	if (inst->order == IR_ORDER_RELAXED)
+		return;
+
+	if (isel->variant.word == 4)
+		ppc_emit_barrier(isel, PPC_SYNC);
+	else
+		ppc_emit_barrier(isel, PPC_LWSYNC);
+}
+
+/*
+ * Lowers an atomic store.
+ *
+ * A relaxed store is the plain store.  A release store is preceded by a barrier (lwsync, sync on the 32-bit CPU); a
+ * sequentially consistent store is preceded by sync.  An order that a store cannot have (acquire, consume,
+ * acquire-release) is taken as sequentially consistent.
+ */
+static void
+ppc_lower_atomic_store(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand memory;
+	cg_reg value;
+	unsigned size;
+	int doubleword_form;
+
+	ppc_check_integer(isel, inst->type);
+	size = ir_type_size(inst->type);
+	doubleword_form = 0;
+	if (size == 8)
+		doubleword_form = 1;
+
+	/* The value is made before the barrier, so that the barrier is the last thing before the store. */
+	value = ppc_value(isel, &inst->a[1], inst->type);
+	memory = ppc_memory(isel, &inst->a[0], 0, size, doubleword_form, size);
+
+	/* A release store waits for the earlier accesses; the others that are not relaxed wait for all of them. */
+	if (inst->order == IR_ORDER_RELEASE)
+		ppc_barrier_before(isel, IR_ORDER_RELEASE);
+	else if (inst->order != IR_ORDER_RELAXED)
+		ppc_barrier_before(isel, IR_ORDER_SEQ_CST);
+
+	/* The store itself. */
+	ppc_emit2(isel, PPC_STORE, memory, ppc_reg(value, ppc_value_size(inst->type)));
+}
+
+/*
+ * Lowers an atomic read-modify-write.
+ *
+ * The address goes to r3 and the operand to r4, the loop leaves the old value in r5, and the old value is the result.
+ * The loop is the same for every order; the barriers are around it.
+ */
+static void
+ppc_lower_atomic_rmw(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_inst *loop;
+	cg_reg address;
+	cg_reg value;
+	cg_reg result;
+	unsigned size;
+	unsigned value_size;
+
+	size = ppc_atomic_size(isel, inst);
+	value_size = ppc_value_size(inst->type);
+	address = ppc_address_register(isel, &inst->a[0]);
+	value = ppc_value(isel, &inst->a[1], inst->type);
+
+	/* The address and the operand go to the registers the loop uses. */
+	ppc_emit2(isel, PPC_MR, ppc_reg(PPC_R3, isel->variant.word), ppc_reg(address, isel->variant.word));
+	ppc_emit2(isel, PPC_MR, ppc_reg(PPC_R4, value_size), ppc_reg(value, value_size));
+
+	/* The loop carries the operation and the width of the access in its one operand. */
+	ppc_barrier_before(isel, inst->order);
+	loop = ppc_append(isel, PPC_ATOMIC_RMW_LOOP, 1);
+	loop->op[0] = ppc_imm((int64_t)inst->rmw_op | ((int64_t)size << 8));
+	ppc_barrier_after(isel, inst->order);
+
+	/* The old value is the result. */
+	if (inst->result != 0) {
+		result = ppc_result(isel, inst);
+		ppc_emit2(isel, PPC_MR, ppc_reg(result, value_size), ppc_reg(PPC_R5, value_size));
+	}
+}
+
+/*
+ * Lowers a compare-and-exchange.
+ *
+ * The expected value is read from its place before the loop, which leaves the value it found in r6.  The result is
+ * whether that is the expected value, and a failed exchange writes it where the expected value was.  The barriers
+ * of the memory order of a successful exchange are around the loop and hold on the failing path too, which is
+ * stronger than the order on failure asks for.
+ */
+static void
+ppc_lower_cmpxchg(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_inst *loop;
+	struct cg_operand expected_place;
+	cg_reg object;
+	cg_reg expected;
+	cg_reg desired;
+	cg_reg result;
+	cg_reg found;
+	uint32_t store_block;
+	uint32_t done_block;
+	unsigned size;
+	unsigned value_size;
+
+	size = ppc_atomic_size(isel, inst);
+	value_size = ppc_value_size(inst->type);
+	object = ppc_address_register(isel, &inst->a[0]);
+	expected = ppc_address_register(isel, &inst->a[1]);
+	desired = ppc_value(isel, &inst->a[2], inst->type);
+	expected_place = cg_opd_mem(expected, CG_REG_NONE, 1, 0, size);
+
+	/* The object's address, the expected value and the new value go to the registers the loop uses. */
+	ppc_emit2(isel, PPC_MR, ppc_reg(PPC_R3, isel->variant.word), ppc_reg(object, isel->variant.word));
+	ppc_emit2(isel, PPC_LOAD, ppc_reg(PPC_R4, value_size), expected_place);
+	ppc_emit2(isel, PPC_MR, ppc_reg(PPC_R5, value_size), ppc_reg(desired, value_size));
+
+	/* The loop carries the width of the access in its one operand. */
+	ppc_barrier_before(isel, inst->order);
+	loop = ppc_append(isel, PPC_CMPXCHG_LOOP, 1);
+	loop->op[0] = ppc_imm((int64_t)size);
+	ppc_barrier_after(isel, inst->order);
+
+	/* The result is whether the value found was the expected one. */
+	ppc_emit2(isel, PPC_CMP, ppc_reg(PPC_R6, value_size), ppc_reg(PPC_R4, value_size));
+	if (inst->result != 0) {
+		result = ppc_result(isel, inst);
+		ppc_emit3(isel, PPC_SETCC, ppc_reg(result, 4), ppc_imm(0), ppc_imm(PPC_CC_EQ));
+	}
+
+	found = ppc_new_gpr(isel);
+	ppc_emit2(isel, PPC_MR, ppc_reg(found, value_size), ppc_reg(PPC_R6, value_size));
+
+	/* A failed exchange writes the value found where the expected one was. */
+	store_block = cg_block_new(isel->out)->index;
+	done_block = cg_block_new(isel->out)->index;
+	ppc_emit3(isel, PPC_BC, ppc_imm(0), ppc_imm(PPC_CC_EQ), cg_opd_block(done_block));
+	ppc_emit1(isel, PPC_B, cg_opd_block(store_block));
+
+	isel->current = store_block;
+	ppc_emit2(isel, PPC_STORE, expected_place, ppc_reg(found, value_size));
+	ppc_emit1(isel, PPC_B, cg_opd_block(done_block));
+
+	/* The rest of the function goes on in the block both paths join. */
+	isel->current = done_block;
+}
+
+/*
+ * Lowers a fence.
+ *
+ * A sequentially consistent fence is sync; an acquire, a release, an acquire-release and a consume fence is lwsync on
+ * the 64-bit CPU and sync on the 32-bit CPU.  A relaxed fence and a signal fence order nothing between processors and
+ * write nothing.
+ */
+static void
+ppc_lower_fence(
+	struct ppc_isel *isel,
+	const struct ir_inst *inst)
+{
+	/* A signal fence and a relaxed fence only constrain the compiler. */
+	if ((inst->flags & IR_FLAG_SIGNAL_FENCE) != 0)
+		return;
+
+	if (inst->order == IR_ORDER_RELAXED)
+		return;
+
+	/* The full barrier for sequential consistency, and for every order on the 32-bit CPU. */
+	if (inst->order == IR_ORDER_SEQ_CST || isel->variant.word == 4) {
+		ppc_emit_barrier(isel, PPC_SYNC);
+		return;
+	}
+
+	/* The lighter barrier of the 64-bit CPU. */
+	ppc_emit_barrier(isel, PPC_LWSYNC);
 }

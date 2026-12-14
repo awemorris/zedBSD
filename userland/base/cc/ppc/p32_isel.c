@@ -2449,6 +2449,14 @@ p32_lower_inst(
 		p32_lower_switch(state, inst);
 		break;
 
+	case IR_ATOMIC_LOAD:
+	case IR_ATOMIC_STORE:
+	case IR_ATOMIC_RMW:
+	case IR_CMPXCHG:
+	case IR_FENCE:
+		ppc_isel_atomic(isel, inst);
+		break;
+
 	default:
 		p32_lower_unsupported(state, inst);
 		break;
@@ -2748,7 +2756,7 @@ p32_lower_stackrestore(
 	isel->has_alloca = 1;
 }
 
-/* Reports an operation this lowering has no form for: the atomics. */
+/* Reports an operation this lowering has no form for. */
 static void
 p32_lower_unsupported(
 	struct p32_isel *state,

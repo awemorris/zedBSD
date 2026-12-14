@@ -162,6 +162,8 @@ opcode_name(
 	case PPC_SYNC: return "SYNC";
 	case PPC_LWSYNC: return "LWSYNC";
 	case PPC_ISYNC: return "ISYNC";
+	case PPC_ATOMIC_RMW_LOOP: return "ATOMIC_RMW_LOOP";
+	case PPC_CMPXCHG_LOOP: return "CMPXCHG_LOOP";
 	default: return "?";
 	}
 }
@@ -4348,7 +4350,9 @@ static const struct info_case info_cases[] = {
 	{ PPC_STDCX, "mr", 0, 0, "-U", "", "%cr0", 0, 0, 0 },
 	{ PPC_SYNC, "", 0, 0, "", "", "", 0, 0, 0 },
 	{ PPC_LWSYNC, "", 0, 0, "", "", "", 0, 0, 0 },
-	{ PPC_ISYNC, "", 0, 0, "", "", "", 0, 0, 0 }
+	{ PPC_ISYNC, "", 0, 0, "", "", "", 0, 0, 0 },
+	{ PPC_ATOMIC_RMW_LOOP, "i", 0x401, 0, "-", "%r3,%r4", "%r5", 0, 0, 0 },
+	{ PPC_CMPXCHG_LOOP, "i", 4, 0, "-", "%r3,%r4,%r5", "%r6", 0, 0, 0 }
 };
 
 /* Checks what ppc_operand_info says of every opcode, and that the table covers every opcode. */
@@ -4361,6 +4365,7 @@ test_ppc_operand_info(void)
 	char flags[CG_MAX_OPERANDS + 1];
 	char uses[256];
 	char defs[256];
+	char clobbers[256];
 	unsigned number;
 	unsigned position;
 	unsigned count;
@@ -4440,6 +4445,24 @@ test_ppc_operand_info(void)
 			list_text(uses, info.implicit_uses);
 			CHECK_STR(uses, "%r3,%r4");
 			CHECK(info.clobbers == NULL);
+		} else if (inst.opcode == PPC_ATOMIC_RMW_LOOP) {
+			/* The loop destroys r6 (the new value), r7, r8 and cr0, and nothing the operands name. */
+			list_text(uses, info.implicit_uses);
+			list_text(defs, info.implicit_defs);
+			CHECK_STR(uses, info_cases[number].uses);
+			CHECK_STR(defs, info_cases[number].defs);
+			CHECK(info.clobbers != NULL);
+			list_text(clobbers, info.clobbers);
+			CHECK_STR(clobbers, "%r6,%r7,%r8,%cr0");
+		} else if (inst.opcode == PPC_CMPXCHG_LOOP) {
+			/* The loop destroys r7, r8 and cr0. */
+			list_text(uses, info.implicit_uses);
+			list_text(defs, info.implicit_defs);
+			CHECK_STR(uses, info_cases[number].uses);
+			CHECK_STR(defs, info_cases[number].defs);
+			CHECK(info.clobbers != NULL);
+			list_text(clobbers, info.clobbers);
+			CHECK_STR(clobbers, "%r7,%r8,%cr0");
 		} else {
 			list_text(uses, info.implicit_uses);
 			list_text(defs, info.implicit_defs);
