@@ -60,6 +60,7 @@ LIBC_SOURCES := \
 	src/libc/openbsd-sha2.c \
 	src/libc/posix.c \
 	src/libc/environment.c \
+	src/libc/sysconf.c \
 	src/libc/dlfcn.c \
 	src/libc/static-tls.c \
 	src/libc/poll.c \
