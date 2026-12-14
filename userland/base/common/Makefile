@@ -8,9 +8,11 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 COMMON_SOURCES := \
 	userland/base/common/account.c \
 	userland/base/common/archive.c \
+	userland/base/common/archive_index.c \
 	userland/base/common/builtin-standalone.c \
 	userland/base/common/c_parser.c \
 	userland/base/common/command.c \
+	userland/base/common/elf_strip.c \
 	userland/base/common/elf_symbols.c \
 	userland/base/common/format-file.c \
 	userland/base/common/lzw.c \

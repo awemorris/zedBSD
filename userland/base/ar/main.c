@@ -10,7 +10,6 @@
  */
 
 #include "userland/base/common/archive.h"
-#include "userland/base/common/elf_symbols.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -23,11 +22,6 @@
 #include "include/kern/os-name.h"
 
 static const char *program = "ar";
-
-struct index_symbol {
-	const char *name;
-	size_t member;
-};
 
 static void usage(void);
 static void error_path(const char *path);
@@ -44,9 +38,6 @@ static int move_members(struct archive_file *archive, const char *anchor, int af
 static size_t position(const struct archive_file *archive, const char *name, int after);
 static int read_regular(const char *path, struct archive_member *member);
 static int insert(struct archive_file *archive, size_t index, struct archive_member *member);
-static int build_symbol_index(struct archive_file *archive);
-static void put_be32(unsigned char *destination, uint32_t value);
-static size_t stored_member_size(const struct archive_member *member);
 
 /*
  * Runs the ar command.
@@ -74,6 +65,7 @@ main(
 	const char *archive_path;
 	int after, before, create_silent, update, verbose;
 	int modify, failed;
+	int index_status;
 	int argi;
 
 	operation = 0;
@@ -358,8 +350,13 @@ main(
 		modify = 1;
 	}
 
+	/* Rebuilds the symbol index after a change. */
+	index_status = 0;
+	if (modify)
+		index_status = archive_build_symbol_index(&archive);
+
 	/* Handles a failed build symbol index operation. */
-	if (modify && build_symbol_index(&archive) != 0) {
+	if (index_status != 0) {
 		error_path(archive_path);
 		failed = 1;
 		modify = 0;
@@ -911,198 +908,4 @@ insert(
 
 	/* Reports successful completion. */
 	return 0;
-}
-
-/* Supports the build symbol index operation. */
-static int
-build_symbol_index(
-	struct archive_file *archive)
-{
-	struct elf_symbol_record *symbol;
-	struct index_symbol *grown;
-	size_t name_length;
-	size_t stored;
-	size_t length;
-	unsigned char *names;
-	size_t member_for;
-	size_t item_for;
-	size_t member_for1, item_for2;
-	size_t item_for3;
-	size_t member_for4;
-	size_t member_for5;
-	struct elf_symbol_table *tables;
-	struct index_symbol *symbols;
-	size_t symbol_count;
-	size_t names_size;
-	size_t data_size;
-	size_t member_offset;
-	struct archive_member index_member;
-
-	symbols = NULL;
-	symbol_count = 0;
-	names_size = 0;
-	memset(&index_member, 0, sizeof(index_member));
-
-	tables = calloc(archive->count ? archive->count : 1U, sizeof(*tables));
-
-	/* Handles the tables availability. */
-	if (tables == NULL)
-		return -1;
-
-	/* Process each remaining element. */
-	for (member_for = 0; member_for < archive->count; member_for++) {
-		/* Handles a failed elf symbols read operation. */
-		if (elf_symbols_read(archive->members[member_for].data,
-				     archive->members[member_for].size, 0,
-				     &tables[member_for]) != 0) {
-			/* Handles the reported system error. */
-			if (errno == EINVAL || errno == ENOENT)
-				continue;
-			goto fail;
-		}
-
-		/* Process each remaining element. */
-		for (item_for = 0; item_for < tables[member_for].count; item_for++) {
-			symbol = &tables[member_for].symbols[item_for];
-
-			/* Handles the symbol condition. */
-			if ((symbol->binding != 1U && symbol->binding != 2U) ||
-			    symbol->section == 0U || symbol->name[0] == '\0')
-				continue;
-			name_length = strlen(symbol->name) + 1U;
-
-			/* Handles the symbol count condition. */
-			if (symbol_count == SIZE_MAX / sizeof(*symbols) ||
-			    names_size > SIZE_MAX - name_length)
-				goto overflow;
-			grown = realloc(symbols,
-					(symbol_count + 1U) * sizeof(*symbols));
-
-			/* Handles the grown availability. */
-			if (grown == NULL)
-				goto fail;
-			symbols = grown;
-			symbols[symbol_count].name = symbol->name;
-			symbols[symbol_count].member = member_for;
-			symbol_count++;
-			names_size += name_length;
-		}
-	}
-
-	/* Handles the symbol count condition. */
-	if (symbol_count > UINT32_MAX ||
-	    symbol_count > (SIZE_MAX - 4U - names_size) / 4U)
-		goto overflow;
-
-	data_size = 4U + symbol_count * 4U + names_size;
-	index_member.name = strdup("/");
-	index_member.data = malloc(data_size ? data_size : 1U);
-
-	/* Handles the name availability. */
-	if (index_member.name == NULL || index_member.data == NULL)
-		goto fail;
-
-	index_member.size = data_size;
-	index_member.mode = 0;
-	index_member.special = 1;
-
-	put_be32(index_member.data, (uint32_t)symbol_count);
-
-	member_offset = 8U + 60U + data_size + (data_size & 1U);
-
-	/* Process each remaining element. */
-	for (member_for1 = 0, item_for2 = 0; member_for1 < archive->count; member_for1++) {
-		stored = stored_member_size(&archive->members[member_for1]);
-
-		/* Handles the stored condition. */
-		if (stored == SIZE_MAX || member_offset > UINT32_MAX)
-			goto overflow;
-
-		/* Process each remaining element. */
-		while (item_for2 < symbol_count && symbols[item_for2].member == member_for1) {
-			put_be32(index_member.data + 4U + item_for2++ * 4U,
-				 (uint32_t)member_offset);
-		}
-
-		/* Handles the member offset condition. */
-		if (member_offset > SIZE_MAX - stored)
-			goto overflow;
-		member_offset += stored;
-	}
-
-	names = index_member.data + 4U + symbol_count * 4U;
-
-	/* Process each remaining element. */
-	for (item_for3 = 0; item_for3 < symbol_count; item_for3++) {
-		length = strlen(symbols[item_for3].name) + 1U;
-
-		(void)memcpy(names, symbols[item_for3].name, length);
-		names += length;
-	}
-
-	/* Handles a failed insert operation. */
-	if (insert(archive, 0, &index_member) != 0)
-		goto fail;
-
-	/* Process each remaining element. */
-	for (member_for4 = 0; member_for4 + 1U < archive->count; member_for4++)
-		elf_symbols_free(&tables[member_for4]);
-	free(tables);
-	free(symbols);
-
-	/* Reports successful completion. */
-	return 0;
-
-overflow:
-	errno = EOVERFLOW;
-fail:
-
-	/* Process each remaining element. */
-	for (member_for5 = 0; member_for5 < archive->count; member_for5++)
-		elf_symbols_free(&tables[member_for5]);
-	free(tables);
-	free(symbols);
-	member_release(&index_member);
-
-	/* Reports operation failure. */
-	return -1;
-}
-
-/* Supports the put be32 operation. */
-static void
-put_be32(
-	unsigned char *destination,
-	uint32_t value)
-{
-	destination[0] = (unsigned char)(value >> 24);
-	destination[1] = (unsigned char)(value >> 16);
-	destination[2] = (unsigned char)(value >> 8);
-	destination[3] = (unsigned char)value;
-}
-
-/* Supports the stored member size operation. */
-static size_t
-stored_member_size(
-	const struct archive_member *member)
-{
-	size_t name_length;
-	size_t stored;
-
-	name_length = strlen(member->name);
-	stored = member->size;
-
-	/* Handles a failed strchr operation. */
-	if (name_length > 15U || strchr(member->name, ' ') != NULL) {
-		/* Handles the stored condition. */
-		if (stored > SIZE_MAX - name_length)
-			return SIZE_MAX;
-		stored += name_length;
-	}
-
-	/* Handles the stored condition. */
-	if (stored > SIZE_MAX - 60U - (stored & 1U))
-		return SIZE_MAX;
-
-	/* Returns the computed result. */
-	return 60U + stored + (stored & 1U);
 }
