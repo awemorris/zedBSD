@@ -379,12 +379,22 @@ drv_xe_pipe_dbuf_begin(
 		return error;
 	}
 
-	/* The first plane's levels that its smaller part cannot hold turned off, then both ranges, armed by their surfaces. */
+	/* The first plane's levels that its smaller part cannot hold turned off. */
 	blocks = ((split->plane_after & XE_DE_BUFFER_END_MASK) >> XE_DE_BUFFER_END_SHIFT) + 1U - (split->plane_after & XE_DE_BUFFER_START_MASK);
 	for (level = 0U; level < XE_WM_LEVELS; level++) {
 		word = drv_xe_de_read(de, XE_DE_PLANE_WM + level * 4U);
 		drv_xe_de_write(de, XE_DE_PLANE_WM + level * 4U, drv_xe_wm_fit_word(word, blocks));
 	}
+
+	/* Its transition and SAGV levels too. */
+	word = drv_xe_de_read(de, XE_DE_PLANE_WM_TRANS);
+	drv_xe_de_write(de, XE_DE_PLANE_WM_TRANS, drv_xe_wm_fit_word(word, blocks));
+	word = drv_xe_de_read(de, XE_DE_PLANE_WM_SAGV);
+	drv_xe_de_write(de, XE_DE_PLANE_WM_SAGV, drv_xe_wm_fit_word(word, blocks));
+	word = drv_xe_de_read(de, XE_DE_PLANE_WM_SAGV_TRANS);
+	drv_xe_de_write(de, XE_DE_PLANE_WM_SAGV_TRANS, drv_xe_wm_fit_word(word, blocks));
+
+	/* Both ranges, armed by their surfaces. */
 	drv_xe_de_write(de, XE_DE_PLANE_BUFFER, split->plane_after);
 	drv_xe_de_write(de, XE_DE_CURSOR_BUFFER, split->cursor_after);
 	base = drv_xe_de_read(de, XE_DE_CURSOR_BASE);

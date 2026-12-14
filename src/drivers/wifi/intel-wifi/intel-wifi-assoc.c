@@ -269,6 +269,31 @@ drv_intel_wifi_assoc_mac_power_encode(
 }
 
 /*
+ * Encodes the MAC power command in a given layout.
+ *
+ * Not implemented yet: refuses every layout.
+ */
+int
+drv_intel_wifi_assoc_mac_power_encode_layout(
+	uint8_t layout,
+	uint8_t dtim_period,
+	uint32_t beacon_interval_ms,
+	uint8_t *output,
+	size_t output_capacity,
+	size_t *length)
+{
+	(void)layout;
+	(void)dtim_period;
+	(void)beacon_interval_ms;
+	(void)output;
+	(void)output_capacity;
+	(void)length;
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_ASSOC_UNSUPPORTED;
+}
+
+/*
  * Checks the power-save command's answer.
  */
 int

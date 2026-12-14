@@ -513,6 +513,30 @@ as their bring-up is not finished.
   frame counts and the first beacon of each BSSID with its PHY rate word,
   and the WLAN layer logs each scan's summary and the records it dropped.
   Frames the parser or the decoder refused are logged either way.
+- **Bz and Sc generations (not implemented).**  The headers already carry
+  the newer adapters (Bz, Gl, Sc and the Ma variant of the AX211 family);
+  the functions behind them are stubs that refuse, so no new adapter is
+  enabled yet.  The design:
+  - Two-stage selection.  A PCI row gives the generation and the platform
+    (transport, register set, receive descriptor size, the subsystems it
+    takes).  A row that chooses a variant reads the MAC and radio identity
+    from the device's registers after power-up, and a board variant table
+    picks the firmware image, its API or core number, and the PNVM source.
+    A board with no variant is not published as a network device: the
+    driver logs its identity and the firmware name it would need.
+  - Register sets and command profiles.  The MMIO layer and the transport
+    choose their register sequences by the row's register set (AX210, Bz,
+    or the first generation), not by device numbers.  The image's API words
+    pick one of three command profiles (API 89 as the AX211 uses today,
+    API 100, and core 107); encoders and decoders branch on the layout the
+    profile names, and a command a profile does not send is marked as not
+    sent rather than skipped by version checks.
+  - PNVM.  The AX210 family with a GF radio keeps its separate `.pnvm`
+    file; the Bz and Sc families take the platform data from the payload
+    record inside the firmware file.
+  - Bands.  Only the 2.4 and 5 GHz bands with HE (Wi-Fi 6) are planned:
+    frames the firmware reports on 6 GHz are dropped, and Wi-Fi 7 (EHT) is
+    not registered, so the fields of EHT in the commands stay zero.
 
 ### 1.2.3 MediaTek MT792x Wi-Fi Driver
 

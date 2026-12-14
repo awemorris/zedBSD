@@ -213,6 +213,20 @@
 #define XE_CTA_EXTENDED_HDR_STATIC	6U
 #define XE_CTA_HDR_MIN_LENGTH		6U
 #define XE_CTA_HDR_TYPE1		0x01U
+
+/*
+ * The EDID base block's fixed parts: the 8-byte header, the version byte,
+ * and the maximum image size in centimetres (width, then height; 0 is
+ * unknown or an aspect ratio).
+ *
+ * Values referenced: VESA E-EDID Release A Revision 2 (EDID 1.4) section 3.
+ */
+#define XE_EDID_HEADER_BYTES		8U
+#define XE_EDID_VERSION_BYTE		18U
+#define XE_EDID_VERSION			1U
+#define XE_EDID_WIDTH_CM_BYTE		21U
+#define XE_EDID_HEIGHT_CM_BYTE		22U
+#define XE_EDID_MM_PER_CM		10U
 static const uint8_t xe_luminance_steps[32] = {
 	50, 51, 52, 53, 55, 56, 57, 58, 59, 61, 62, 63, 65, 66, 68, 69,
 	71, 72, 74, 75, 77, 79, 81, 82, 84, 86, 88, 90, 92, 94, 96, 98
@@ -621,9 +635,15 @@ drv_xe_light_percent(
 }
 
 /*
- * Reads the panel's physical size from its EDID's base block.
+ * Reads the panel's physical size from its EDID's base block: the
+ * maximum image size in centimetres (bytes 21 and 22) times 10.  The
+ * block must be whole, start with the EDID header, sum to 0 modulo 256 and
+ * be version 1; a zero size byte (unknown, or an aspect ratio) gives no
+ * size.  The centimetres are rounded values, so the size is within about
+ * 5 mm.  Returns 0 with the size, or ENOENT (both sizes 0).
  *
- * XXX: not read yet; the size is unknown.
+ * Values referenced: VESA E-EDID Release A Revision 2 (EDID 1.4) section
+ * 3.6.2.
  */
 int
 drv_xe_edid_size_mm(
@@ -632,19 +652,54 @@ drv_xe_edid_size_mm(
 	uint32_t *width_mm,
 	uint32_t *height_mm)
 {
-	UNUSED_PARAMETER(edid);
-	UNUSED_PARAMETER(length);
+	static const uint8_t header[XE_EDID_HEADER_BYTES] = { 0x00U, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0xffU, 0x00U };
+	uint32_t sum;
+	unsigned index;
 
-	/* Unknown. */
+	/* Nothing is known until the block checks. */
 	*width_mm = 0U;
 	*height_mm = 0U;
-	return ENOENT;
+
+	/* A whole base block. */
+	if (length < XE_EDID_BLOCK_BYTES)
+		return ENOENT;
+
+	/* The header. */
+	for (index = 0U; index < XE_EDID_HEADER_BYTES; index++) {
+		if (edid[index] != header[index])
+			return ENOENT;
+	}
+
+	/* The block's bytes sum to 0 modulo 256. */
+	sum = 0U;
+	for (index = 0U; index < XE_EDID_BLOCK_BYTES; index++)
+		sum += edid[index];
+	if ((sum & 0xffU) != 0U)
+		return ENOENT;
+
+	/* Version 1 (1.3 and 1.4 lay the size out alike). */
+	if (edid[XE_EDID_VERSION_BYTE] != XE_EDID_VERSION)
+		return ENOENT;
+
+	/* A zero is unknown, or an aspect ratio in place of a size. */
+	if (edid[XE_EDID_WIDTH_CM_BYTE] == 0U)
+		return ENOENT;
+	if (edid[XE_EDID_HEIGHT_CM_BYTE] == 0U)
+		return ENOENT;
+
+	/* Succeeded: the size in millimetres. */
+	*width_mm = (uint32_t)edid[XE_EDID_WIDTH_CM_BYTE] * XE_EDID_MM_PER_CM;
+	*height_mm = (uint32_t)edid[XE_EDID_HEIGHT_CM_BYTE] * XE_EDID_MM_PER_CM;
+	return 0;
 }
 
 /*
- * Reads the physical size of the panel the firmware's pipe shows.
- *
- * XXX: not read yet; the size is unknown.
+ * Reads the physical size of the panel the firmware's pipe shows: its
+ * EDID's base block over the AUX channel of the port the pipe's transcoder
+ * drives.  The channel's power is left asked for, as the report of the
+ * panel's capability bytes leaves it.  Returns 0 with the size, ENOTSUP
+ * for a port without a channel, the AUX error, or ENOENT for an EDID that
+ * gives no size.
  */
 int
 drv_xe_panel_size_mm(
@@ -653,13 +708,37 @@ drv_xe_panel_size_mm(
 	uint32_t *width_mm,
 	uint32_t *height_mm)
 {
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(pipe);
+	struct xe_de de;
+	struct xe_aux aux;
+	uint8_t block[XE_EDID_BLOCK_BYTES];
+	uint32_t ddi;
+	unsigned port;
+	unsigned channel;
+	int error;
 
-	/* Unknown. */
+	/* Nothing is known yet. */
 	*width_mm = 0U;
 	*height_mm = 0U;
-	return ENOENT;
+
+	/* The port the pipe's transcoder drives (bits 30:27 hold the port plus one). */
+	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+	ddi = drv_xe_de_read(&de, XE_DE_DDI_FUNCTION + pipe * XE_DE_PLANE_PIPE_STRIDE);
+	port = ((ddi >> 27) & 0x0fU) - 1U;
+	error = xe_backlight_channel(port, &channel);
+	if (error != 0)
+		return error;
+	error = drv_xe_aux_init(&aux, &de, channel);
+	if (error != 0)
+		return error;
+
+	/* The base block over the channel. */
+	drv_xe_aux_power(&aux, 1);
+	error = drv_xe_aux_edid_block(&aux, 0U, block);
+	if (error != 0)
+		return error;
+
+	/* Succeeded or not, by the block's own size bytes. */
+	return drv_xe_edid_size_mm(block, XE_EDID_BLOCK_BYTES, width_mm, height_mm);
 }
 
 /*

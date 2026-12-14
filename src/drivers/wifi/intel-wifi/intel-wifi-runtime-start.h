@@ -31,10 +31,16 @@
 
 /*
  * The sizes of the answers the start accepts: the smallest and largest country
- * answer, and the one-word status answer.
+ * answer, and the one-word status answer.  The largest country answer is that
+ * of version 10, 24 header bytes and 110 channel words (464); version 6 has
+ * 20 header bytes (at most 460).
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h (struct
+ * iwl_mcc_update_resp_v8 and struct iwl_mcc_update_resp_v4).
  */
 #define INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MIN 20U
-#define INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MAX 460U
+#define INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MAX 464U
 #define INTEL_WIFI_RUNTIME_START_GENERIC_RESPONSE_SIZE 4U
 
 /* The results of the operational start coordinator. */
@@ -101,7 +107,7 @@ struct intel_wifi_runtime_start {
 	struct intel_wifi_runtime_profile profile;
 	struct intel_wifi_runtime_state runtime;
 	struct intel_wifi_runtime_mcc mcc;
-	uint8_t command_version_bytes[INTEL_WIFI_PROTOCOL_API89_COMMAND_BYTES];
+	uint8_t command_version_bytes[INTEL_WIFI_PROTOCOL_COMMAND_BYTES_MAX];
 	struct intel_wifi_fw_api api;
 	uint8_t event_bytes[INTEL_WIFI_RUNTIME_START_EVENT_CAPACITY];
 	uint8_t response_bytes[INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MAX];
@@ -127,6 +133,27 @@ struct intel_wifi_runtime_start {
 	uint8_t dma_release_deferred;
 	uint8_t state;
 	uint8_t last_error;
+
+	/*
+	 * The length in bytes of the table in command_version_bytes (the
+	 * pinned image's command_count x 4; 0 when none), and whether the
+	 * stop's reset handshake of the BZ register set was attempted in this
+	 * run (0 at every run start, so a retried stop does not wait again).
+	 */
+	size_t command_version_length;
+	uint8_t reset_handshake_done;
+
+	/*
+	 * The board variant (NULL for a row that does not choose one) and the
+	 * revision written as the scratch MAC id.  Init sets NULL and the given
+	 * revision; the controller sets them after init and before the run.
+	 * For a row that chooses a variant, init takes the radio from
+	 * mmio->profile.rf_type (refused while INTEL_WIFI_ANY) and accepts the
+	 * MAC with drv_intel_wifi_device_mac_accepted(row, NULL, mac); the run
+	 * refuses such a row whose variant is NULL or does not accept the MAC.
+	 */
+	const struct intel_wifi_variant *variant;
+	uint32_t scratch_revision;
 };
 
 int

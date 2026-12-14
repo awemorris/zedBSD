@@ -12,6 +12,8 @@
 #include "intel-wifi-devices.h"
 #include "intel-wifi-internal.h"
 
+#include <uapi/errno.h>
+
 /*
  * The command queue slots of the first-generation transport.
  *
@@ -41,6 +43,10 @@
  * (IWL_SO_A_GF_A_FW_PRE, the AX210 API range and iwl_so_long_latency_mac_cfg),
  * iwl-fh.h (RX_QUEUE_SIZE), iwl-config.h (IWL_NUM_RBDS_NON_HE) and
  * pcie/gen1_2/trans.c (the 36-bit TFD address size of the older transport).
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/cfg/ax210.c (mac_addr_from_csr of the
+ * AX210 MAC configurations) and pcie/gen1_2/internal.h (struct
+ * iwl_rx_completion_desc, the 32-byte completion of the AX210 family).
  */
 static const struct intel_wifi_device intel_wifi_devices[] = {
 	/*
@@ -84,6 +90,16 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		22U,
 		36U,
 		NULL,
+		/*
+		 * register_set, chooses_variant, mac_address_csr,
+		 * rx_completion_bytes, subdevices, subdevice_count
+		 */
+		INTEL_WIFI_REGISTERS_GEN1,
+		0U,
+		0U,
+		0U,
+		NULL,
+		0U,
 		/* enabled */
 		1U
 	},
@@ -127,6 +143,16 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		30U,
 		46U,
 		NULL,
+		/*
+		 * register_set, chooses_variant, mac_address_csr,
+		 * rx_completion_bytes, subdevices, subdevice_count
+		 */
+		INTEL_WIFI_REGISTERS_GEN1,
+		0U,
+		0U,
+		0U,
+		NULL,
+		0U,
 		/* enabled */
 		0U
 	},
@@ -167,6 +193,16 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		30U,
 		46U,
 		NULL,
+		/*
+		 * register_set, chooses_variant, mac_address_csr,
+		 * rx_completion_bytes, subdevices, subdevice_count
+		 */
+		INTEL_WIFI_REGISTERS_GEN1,
+		0U,
+		0U,
+		0U,
+		NULL,
+		0U,
 		/* enabled */
 		0U
 	},
@@ -207,6 +243,16 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		30U,
 		46U,
 		NULL,
+		/*
+		 * register_set, chooses_variant, mac_address_csr,
+		 * rx_completion_bytes, subdevices, subdevice_count
+		 */
+		INTEL_WIFI_REGISTERS_GEN1,
+		0U,
+		0U,
+		0U,
+		NULL,
+		0U,
 		/* enabled */
 		0U
 	},
@@ -250,6 +296,16 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		30U,
 		46U,
 		NULL,
+		/*
+		 * register_set, chooses_variant, mac_address_csr,
+		 * rx_completion_bytes, subdevices, subdevice_count
+		 */
+		INTEL_WIFI_REGISTERS_GEN1,
+		0U,
+		0U,
+		0U,
+		NULL,
+		0U,
 		/* enabled */
 		0U
 	},
@@ -290,6 +346,16 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		30U,
 		46U,
 		NULL,
+		/*
+		 * register_set, chooses_variant, mac_address_csr,
+		 * rx_completion_bytes, subdevices, subdevice_count
+		 */
+		INTEL_WIFI_REGISTERS_GEN1,
+		0U,
+		0U,
+		0U,
+		NULL,
+		0U,
 		/* enabled */
 		0U
 	},
@@ -330,6 +396,16 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		30U,
 		46U,
 		NULL,
+		/*
+		 * register_set, chooses_variant, mac_address_csr,
+		 * rx_completion_bytes, subdevices, subdevice_count
+		 */
+		INTEL_WIFI_REGISTERS_GEN1,
+		0U,
+		0U,
+		0U,
+		NULL,
+		0U,
 		/* enabled */
 		0U
 	},
@@ -374,6 +450,16 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		30U,
 		46U,
 		NULL,
+		/*
+		 * register_set, chooses_variant, mac_address_csr,
+		 * rx_completion_bytes, subdevices, subdevice_count
+		 */
+		INTEL_WIFI_REGISTERS_GEN1,
+		0U,
+		0U,
+		0U,
+		NULL,
+		0U,
 		/* enabled */
 		0U
 	},
@@ -419,6 +505,16 @@ static const struct intel_wifi_device intel_wifi_devices[] = {
 		89U,
 		89U,
 		"iwlwifi-so-a0-gf-a0.pnvm",
+		/*
+		 * register_set, chooses_variant, mac_address_csr,
+		 * rx_completion_bytes, subdevices, subdevice_count
+		 */
+		INTEL_WIFI_REGISTERS_AX210,
+		0U,
+		INTEL_WIFI_DEVICE_MAC_ADDRESS_CSR_AX210,
+		INTEL_WIFI_RX_COMPLETION_DESCRIPTOR_SIZE,
+		NULL,
+		0U,
 		/* enabled */
 		1U
 	}
@@ -563,4 +659,154 @@ drv_intel_wifi_device_radio_type(
 
 	/* Reports the 12-bit radio type. */
 	return (uint16_t)radio_type;
+}
+
+/*
+ * Reports whether a MAC type is one the firmware of a row or of a board
+ * variant was built for.
+ *
+ * Not implemented yet: refuses every MAC type.
+ */
+int
+drv_intel_wifi_device_mac_accepted(
+	const struct intel_wifi_device *row,
+	const struct intel_wifi_variant *variant,
+	uint16_t mac_type)
+{
+	(void)row;
+	(void)variant;
+	(void)mac_type;
+
+	/* Not implemented yet: no MAC type is accepted. */
+	return 0;
+}
+
+/*
+ * Reads the normalised MAC step of a device from its identity words.
+ *
+ * Not implemented yet: reports step A.
+ */
+uint8_t
+drv_intel_wifi_device_mac_step(
+	uint32_t hardware_revision,
+	uint32_t cnv_id)
+{
+	(void)hardware_revision;
+	(void)cnv_id;
+
+	/* Not implemented yet: every device reads as step A. */
+	return 0U;
+}
+
+/*
+ * Reads the normalised radio step from the radio identity register.
+ *
+ * Not implemented yet: reports step A.
+ */
+uint8_t
+drv_intel_wifi_device_radio_step(
+	uint32_t radio_identity)
+{
+	(void)radio_identity;
+
+	/* Not implemented yet: every radio reads as step A. */
+	return 0U;
+}
+
+/*
+ * Chooses the board variant of a device from its identity words.
+ *
+ * Not implemented yet: no board has a variant.
+ */
+const struct intel_wifi_variant *
+drv_intel_wifi_variant_find(
+	const struct intel_wifi_device *row,
+	uint32_t hardware_revision,
+	uint32_t cnv_id,
+	uint32_t radio_identity)
+{
+	(void)row;
+	(void)hardware_revision;
+	(void)cnv_id;
+	(void)radio_identity;
+
+	/* Not implemented yet: the variant table is empty. */
+	return NULL;
+}
+
+/*
+ * Writes the firmware-name prefix a board would need, for the attach log.
+ *
+ * Not implemented yet.
+ */
+int
+drv_intel_wifi_device_firmware_prefix(
+	uint32_t hardware_revision,
+	uint8_t mac_step,
+	uint32_t radio_identity,
+	char *buffer,
+	size_t capacity)
+{
+	(void)hardware_revision;
+	(void)mac_step;
+	(void)radio_identity;
+	(void)buffer;
+	(void)capacity;
+
+	/* Not implemented yet. */
+	return ENOSYS;
+}
+
+/*
+ * Writes the firmware image path of a board variant.
+ *
+ * Not implemented yet.
+ */
+int
+drv_intel_wifi_variant_firmware_name(
+	const struct intel_wifi_variant *variant,
+	char *buffer,
+	size_t capacity)
+{
+	(void)variant;
+	(void)buffer;
+	(void)capacity;
+
+	/* Not implemented yet. */
+	return ENOSYS;
+}
+
+/*
+ * Writes the PNVM file path of a board variant.
+ *
+ * Not implemented yet.
+ */
+int
+drv_intel_wifi_variant_pnvm_name(
+	const struct intel_wifi_variant *variant,
+	char *buffer,
+	size_t capacity)
+{
+	(void)variant;
+	(void)buffer;
+	(void)capacity;
+
+	/* Not implemented yet. */
+	return ENOSYS;
+}
+
+/*
+ * Reports the revision a device is driven with.
+ *
+ * Not implemented yet: reports the silicon revision unchanged.
+ */
+uint32_t
+drv_intel_wifi_device_effective_revision(
+	uint32_t hardware_revision,
+	uint8_t mac_step)
+{
+	(void)mac_step;
+
+	/* Not implemented yet: no step is folded into the revision. */
+	return hardware_revision;
 }

@@ -184,6 +184,57 @@ drv_intel_wifi_protocol_command_table_validate_api89(
 }
 
 /*
+ * Checks that a command-version table speaks the core 107 command set the
+ * driver encodes.
+ *
+ * Not implemented yet: refuses every table.
+ */
+int
+drv_intel_wifi_protocol_command_table_validate_core107(
+	const struct intel_wifi_protocol_command_table *table)
+{
+	(void)table;
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+}
+
+/*
+ * Checks that a command-version table speaks the API 100 command set the
+ * driver encodes.
+ *
+ * Not implemented yet: refuses every table.
+ */
+int
+drv_intel_wifi_protocol_command_table_validate_api100(
+	const struct intel_wifi_protocol_command_table *table)
+{
+	(void)table;
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+}
+
+/*
+ * Decodes an ALIVE notification of version 8.
+ *
+ * Not implemented yet: refuses every notification.
+ */
+int
+drv_intel_wifi_protocol_alive_decode_v8(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	struct intel_wifi_protocol_alive *alive)
+{
+	(void)message;
+	(void)generation;
+	(void)alive;
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+}
+
+/*
  * Checks that an answer is the one a pending command waits for.
  */
 int

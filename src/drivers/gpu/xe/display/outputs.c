@@ -372,15 +372,30 @@ drv_xe_outputs_publish(
 
 /*
  * Moves the device's display event sequence on for a change of the
- * panel's display and tells the GPU framework.
- *
- * XXX: nothing is moved or told yet.
+ * panel's display and tells the GPU framework.  Called without the
+ * bootfb's lease mutex.
  */
 void
 drv_xe_outputs_panel_changed(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_outputs *outputs;
+	uint64_t sequence;
+
+	/* A device without outputs has no event sequence to move. */
+	outputs = device->outputs;
+	if (outputs == NULL)
+		return;
+
+	/* The next sequence, under the outputs' mutex like the poll's. */
+	mutex_lock(&outputs->lock);
+
+	sequence = xe_outputs_advance(outputs);
+
+	mutex_unlock(&outputs->lock);
+
+	/* The hotplug registrations and the pollers hear of it. */
+	xe_outputs_tell(outputs, sequence);
 }
 
 /*
@@ -1651,8 +1666,10 @@ xe_outputs_light(
 	if (error != 0)
 		goto fail;
 
-	/* The display buffer split for two pipes, pipe A's planes kept in their half. */
+	/* The display buffer split for two pipes, pipe A's planes kept in their half; the panel's switch does not write the first plane meanwhile. */
+	drv_xe_native_plane_hold(outputs->device);
 	error = drv_xe_pipe_dbuf_begin(outputs->de, &outputs->split);
+	drv_xe_native_plane_release(outputs->device);
 	if (error != 0)
 		goto fail;
 	outputs->steps |= XE_LIT_DBUF;
@@ -2138,8 +2155,11 @@ xe_outputs_off(
 	/* What the second pipe took of the display: its well, its slices, its power demand. */
 	if ((steps & XE_LIT_POWER) != 0U)
 		(void)drv_xe_pipe_power(outputs->de, 0);
-	if ((steps & XE_LIT_DBUF) != 0U)
+	if ((steps & XE_LIT_DBUF) != 0U) {
+		drv_xe_native_plane_hold(outputs->device);
 		drv_xe_pipe_dbuf_end(outputs->de, &outputs->split);
+		drv_xe_native_plane_release(outputs->device);
+	}
 	if ((steps & XE_LIT_PMDEMAND) != 0U)
 		drv_xe_pipe_pmdemand_restore(outputs->de, outputs->pmdemand_saved);
 

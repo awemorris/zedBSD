@@ -1369,6 +1369,14 @@ p64_lower_inst(
 		ppc_isel_switch(isel, inst);
 		break;
 
+	case IR_ATOMIC_LOAD:
+	case IR_ATOMIC_STORE:
+	case IR_ATOMIC_RMW:
+	case IR_CMPXCHG:
+	case IR_FENCE:
+		ppc_isel_atomic(isel, inst);
+		break;
+
 	default:
 		zc_error(isel->diag, &inst->loc, "the 64-bit PowerPC cannot lower the operation %s yet", ir_op_name(inst->op));
 		break;
