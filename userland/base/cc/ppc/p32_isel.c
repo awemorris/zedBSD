@@ -18,9 +18,19 @@
  * The parameters are read from r3 to r10, f1 to f8 and the caller's parameter
  * area, which is reached through the back chain (the word at 0(r1)), so the
  * size of the frame does not matter to the entry.  The arguments of a call
- * are written to the same registers and to 8(r1) and above.  A comparison of
- * 64-bit values that decides by the high words and then by the low ones adds
- * blocks of its own, and so does the fetch of a variable argument.
+ * are written to the same registers and to 8(r1) and above.
+ *
+ * Position-independent code (the small model of [PPC32ABI] 5.2.5.2) keeps the
+ * start of the global offset table in r30, which a function that needs it makes
+ * as its first instruction (GOT_BASE).  A symbol with internal linkage is at a
+ * distance from the code that the link knows, so its address is made from the
+ * place (PCREL_ADDR); any other symbol's address is read from its slot of the
+ * table (lwz rt, name@got(r30)), and a call to a name another module may
+ * replace is written name@plt, whose stub reads the table through r30.
+ *
+ * A comparison of 64-bit values that decides by the high words and then by the
+ * low ones adds blocks of its own, and so does the fetch of a variable
+ * argument.
  *
  * The halves of a 64-bit value are given to the shared core as 32-bit IR
  * instructions over a few extra IR registers (stand-ins) that are bound, for
