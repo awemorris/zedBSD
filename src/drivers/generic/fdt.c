@@ -871,6 +871,8 @@ drv_fdt_stdout_baud(
 	error = drv_fdt_property(fdt, chosen, "stdout-path", &value, &length);
 	if (error == ENOENT)
 		error = drv_fdt_property(fdt, chosen, "linux,stdout-path", &value, &length);
+
+	/* Gives no speed when the tree names no console. */
 	if (error != 0)
 		return 0U;
 
@@ -878,8 +880,12 @@ drv_fdt_stdout_baud(
 	index = 0;
 	while (index < length && value[index] != ':' && value[index] != 0)
 		index++;
+
+	/* A name without a colon gives no speed. */
 	if (index >= length || value[index] != ':')
 		return 0U;
+
+	/* Steps over the colon. */
 	index++;
 
 	/* Reads the decimal digits after the colon; anything else ends the speed. */
@@ -888,6 +894,8 @@ drv_fdt_stdout_baud(
 		speed = speed * 10U + (uint32_t)(value[index] - '0');
 		if (speed > FDT_STDOUT_BAUD_MAX)
 			return 0U;
+
+		/* Goes on to the next digit. */
 		index++;
 	}
 
@@ -1185,6 +1193,8 @@ find_chosen(
 		/* Moves on to the token after this one. */
 		offset = token.next;
 	}
+
+	/* The token the loop stopped at is the root. */
 	root = offset;
 
 	/* Looks at each child of the root for the one named chosen. */
@@ -1203,6 +1213,8 @@ find_chosen(
 		/* The name must be exactly "chosen". */
 		if (token.payload_length != 6U)
 			continue;
+
+		/* Compares the child's name with the wanted one. */
 		difference = kern_memcmp(fdt->blob + token.payload, "chosen", 6U);
 		if (difference == 0)
 			break;

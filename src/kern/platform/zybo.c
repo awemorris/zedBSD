@@ -433,10 +433,12 @@ uart_reference_clock(
 	if (parent == 0U)
 		return ZYBO_UART_CLOCK_DEFAULT_HZ;
 
-	/* Divides the PLL's rate; a zero divisor means one. */
+	/* Reads the divisor; a zero divisor means one. */
 	divisor = (control >> ZYBO_UART_CLK_DIVISOR_SHIFT) & ZYBO_UART_CLK_DIVISOR_MASK;
 	if (divisor == 0U)
 		divisor = 1U;
+
+	/* Divides the PLL's rate. */
 	rate = parent / divisor;
 
 	/* A rate no 32-bit clock holds is not one. */

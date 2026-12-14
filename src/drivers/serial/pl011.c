@@ -418,10 +418,16 @@ drv_pl011_receive_error(
 	/* A break is reported before the parity and framing errors it also causes. */
 	if ((data & PL011_DATA_BREAK) != 0)
 		return TTY_LINE_ERROR_BREAK;
+
+	/* Names a parity error. */
 	if ((data & PL011_DATA_PARITY) != 0)
 		return TTY_LINE_ERROR_PARITY;
+
+	/* Names a framing error. */
 	if ((data & PL011_DATA_FRAMING) != 0)
 		return TTY_LINE_ERROR_FRAMING;
+
+	/* Names an overrun. */
 	if ((data & PL011_DATA_OVERRUN) != 0)
 		return TTY_LINE_ERROR_OVERRUN;
 
@@ -571,6 +577,8 @@ drain_receiver(
 	/* Hands the bytes on, unless they are ones from before the start. */
 	if (!deliver)
 		return;
+
+	/* Hands each byte on. */
 	for (drained = 0; drained < count; drained++)
 		port->receive(bytes[drained], errors[drained]);
 }
@@ -827,6 +835,8 @@ build_line_control(
 	if ((items & TTY_LINE_ITEM_STOP_BITS) != 0 && (wanted->stop_bits == 1U || wanted->stop_bits == 2U)) {
 		if (wanted->stop_bits == 2U)
 			line_control |= PL011_LINE_STOP_TWO;
+
+		/* Records that the stop bits were taken. */
 		*attempted |= TTY_LINE_ITEM_STOP_BITS;
 	} else {
 		line_control |= before->line_control & PL011_LINE_STOP_TWO;
@@ -839,6 +849,8 @@ build_line_control(
 		} else if (wanted->parity == TTY_LINE_PARITY_ODD) {
 			line_control |= PL011_LINE_PARITY;
 		}
+
+		/* Records that the parity was taken. */
 		*attempted |= TTY_LINE_ITEM_PARITY;
 	} else {
 		line_control |= before->line_control & (PL011_LINE_PARITY | PL011_LINE_PARITY_EVEN);
@@ -871,6 +883,8 @@ set_break(
 	} else {
 		line_control &= ~PL011_LINE_BREAK;
 	}
+
+	/* Writes the register back. */
 	write_register(port, PL011_LINE_CONTROL, line_control);
 
 	/* Lets the other processors at the line. */
@@ -1009,10 +1023,16 @@ line_set(
 	changed = 0U;
 	if ((attempted & TTY_LINE_ITEM_CHAR_BITS) != 0 && after.settings.char_bits == wanted->char_bits)
 		changed |= TTY_LINE_ITEM_CHAR_BITS;
+
+	/* Counts the stop bits when taken. */
 	if ((attempted & TTY_LINE_ITEM_STOP_BITS) != 0 && after.settings.stop_bits == wanted->stop_bits)
 		changed |= TTY_LINE_ITEM_STOP_BITS;
+
+	/* Names a parity error. */
 	if ((attempted & TTY_LINE_ITEM_PARITY) != 0 && after.settings.parity == wanted->parity)
 		changed |= TTY_LINE_ITEM_PARITY;
+
+	/* Counts the speed when taken. */
 	if ((attempted & TTY_LINE_ITEM_BAUD) != 0 && after.baud_known && after.settings.baud == wanted->baud)
 		changed |= TTY_LINE_ITEM_BAUD;
 
@@ -1044,6 +1064,8 @@ line_modem(
 	} else {
 		control &= ~(PL011_CONTROL_DTR | PL011_CONTROL_RTS);
 	}
+
+	/* Writes the control register back. */
 	write_register(port, PL011_CONTROL, control);
 
 	/* Lets the other processors at the line. */

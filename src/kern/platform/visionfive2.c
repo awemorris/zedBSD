@@ -682,6 +682,8 @@ kern_platform_input_init(
 	fallback_baud = 0U;
 	if (soc_ready)
 		fallback_baud = drv_fdt_stdout_baud(&soc_tree);
+
+	/* Takes the default speed when the tree names none. */
 	if (fallback_baud == 0U)
 		fallback_baud = DRV_UART_BAUD_DEFAULT;
 
