@@ -31,14 +31,27 @@ returns the next record, opening the file for reading first if it is not open.
 .PP
 .B getutxid
 reads forward from the current position and returns the first record that matches
-.IR key :
-if either
+.IR key .
+If the type of
 .I key
-or the record has the type
+is
 .BR BOOT_TIME ,
-the types must be equal, otherwise the 8-byte
+.B OLD_TIME
+or
+.BR NEW_TIME ,
+a record matches when it has the same type.
+If it is
+.BR INIT_PROCESS ,
+.BR LOGIN_PROCESS ,
+.B USER_PROCESS
+or
+.BR DEAD_PROCESS ,
+a record matches when it has one of those four types and the same 8-byte
 .I ut_id
-fields must be equal.
+field.
+Any other type of
+.I key
+matches nothing.
 .PP
 .B getutxline
 reads forward from the current position and returns the first record whose type is
@@ -53,11 +66,22 @@ and whose
 .B pututxline
 writes
 .IR entry .
-It opens the file for reading and writing, creating it with mode 0644 if necessary, takes an exclusive lock on the whole file, searches from the start of the file for a record with the same match rule as
+It opens the file for reading and writing, creating it with mode 0644 if necessary (a file that a read function opened for reading only is reopened), takes an exclusive lock on the whole file, and looks for the record to replace.
+If the record that the last read function returned matches
+.I entry
+by the rule of
 .BR getutxid ,
-and overwrites that record or, if there is none, appends the entry.
-It then flushes the file, releases the lock, and returns a pointer to a static copy of the record.
-The search always starts at the beginning, independent of the position of the read functions, which is not changed by the write.
+that record is replaced.
+Otherwise the search goes forward from the current position, as
+.B getutxid
+would, and the matching record is overwritten or, if there is none, the entry is appended.
+A program that has read past an older record with the same id therefore appends a second one; call
+.B setutxent
+first to search the whole file.
+It then flushes the file, releases the lock, leaves the position after the record written, and returns a pointer to a static copy of the record.
+The copy is made before the search, so
+.I entry
+may be a pointer that a read function returned.
 .PP
 .B setutxent
 resets the read position to the start of the file without reopening it.
