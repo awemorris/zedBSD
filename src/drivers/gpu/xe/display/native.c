@@ -380,6 +380,30 @@ drv_xe_native_extent(
 }
 
 /*
+ * Holds the first plane of the panel's pipe.
+ *
+ * XXX: no hold yet; the holders are not serialized.
+ */
+void
+drv_xe_native_plane_hold(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+}
+
+/*
+ * Lets the first plane of the panel's pipe go.
+ *
+ * XXX: no hold yet.
+ */
+void
+drv_xe_native_plane_release(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+}
+
+/*
  * Reports the refresh the panel runs at.
  */
 uint32_t
@@ -861,7 +885,7 @@ drv_xe_native_panel_plan(
  *
  * XXX: not computed yet; every word is off.
  */
-void
+int
 drv_xe_native_panel_wm(
 	const struct xe_wm_pipe *pipe,
 	uint32_t width,
@@ -877,6 +901,48 @@ drv_xe_native_panel_wm(
 	/* Every word off. */
 	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
 		words[index] = 0U;
+
+	/* Succeeded: the words are written. */
+	return 0;
+}
+
+/*
+ * Works out the scanlines the panel's switch does not start on.
+ *
+ * XXX: not worked out yet; the window is empty.
+ */
+int
+drv_xe_native_evade_plan(
+	const struct xe_native_firmware *firmware,
+	uint32_t pixel_rate_khz,
+	struct xe_native_evade *evade)
+{
+	UNUSED_PARAMETER(pixel_rate_khz);
+
+	/* The whole frame, no window. */
+	evade->vtotal = (firmware->vertical >> 16) + 1U;
+	evade->min = 1U;
+	evade->max = 0U;
+
+	/* Succeeded: the window is placed. */
+	return 0;
+}
+
+/*
+ * Reports whether the switch may start on the scanline the register holds.
+ *
+ * XXX: not decided yet; every line is clear.
+ */
+int
+drv_xe_native_evade_clear(
+	const struct xe_native_evade *evade,
+	uint32_t scanline)
+{
+	UNUSED_PARAMETER(evade);
+	UNUSED_PARAMETER(scanline);
+
+	/* Succeeded: the line is clear. */
+	return 1;
 }
 
 /*

@@ -203,6 +203,28 @@
 #define XE_DE_VERTICAL_TOTAL		0x6000cU
 
 /*
+ * The transcoder's vertical blank (its start less one in bits 15:0), its
+ * set context latency (the lines the delayed vertical blank, where the
+ * double-buffered registers latch, follows the active area by on display
+ * 13 and later), and the pipe's scanline counter (bits 19:0, which reads
+ * one less than the line being scanned: vtotal less one on the first
+ * active line).
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (_TRANS_VBLANK_A,
+ * _TRANS_A_SET_CONTEXT_LATENCY, TRANS_SET_CONTEXT_LATENCY_MASK,
+ * _PIPEADSL, PIPEDSL_LINE_MASK), intel_display.c
+ * (intel_get_transcoder_timings(): the vertical blank start of display 13
+ * and later) and intel_vblank.c (intel_crtc_scanline_offset(): 1 on
+ * display 20).
+ */
+#define XE_DE_VERTICAL_BLANK		0x60010U
+#define XE_DE_CONTEXT_LATENCY		0x6007cU
+#define XE_DE_CONTEXT_LATENCY_MASK	0x0000ffffU
+#define XE_DE_SCANLINE			0x70000U
+#define XE_DE_SCANLINE_MASK		0x000fffffU
+
+/*
  * A pipe's two scalers (the second 256 bytes after the first, the next
  * pipe's 2 KiB further): the control (the enable, and the binding in bits
  * 27:25: 0 for the pipe itself, a plane's number plus one otherwise), the
@@ -224,13 +246,47 @@
 #define XE_DE_SCALER_BINDING_MASK	0x0e000000U
 
 /*
- * A pipe's interrupt identity (the next pipe's 16 bytes further) and its
- * FIFO underrun bit, which stays set until a 1 is written to it.
+ * A scaler's vertical and horizontal initial phases, at the same strides,
+ * and the control's filter (bits 24:23, 1 for coefficients the driver
+ * programmed) and programmed scale factor (bit 19).  A switch that turns
+ * the scaler off puts the phases back with the rest.
  *
  * Values referenced: Linux 6.18.67
- * drivers/gpu/drm/i915/display/intel_display_regs.h (GEN8_DE_PIPE_IIR(),
- * GEN8_PIPE_FIFO_UNDERRUN).
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (_PS_VPHASE_1A,
+ * _PS_HPHASE_1A, PS_FILTER_MASK, PS_FILTER_PROGRAMMED,
+ * PS_PROG_SCALE_FACTOR) and skl_scaler.c (skl_pfit_enable()).
  */
+#define XE_DE_SCALER_VPHASE		0x68188U
+#define XE_DE_SCALER_HPHASE		0x68194U
+#define XE_DE_SCALER_FILTER_MASK	0x01800000U
+#define XE_DE_SCALER_FILTER_PROGRAMMED	0x00800000U
+#define XE_DE_SCALER_PROGRAM_FACTOR	0x00080000U
+
+/*
+ * The first frame buffer compressor's control and its enable.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_fbc_regs.h (ILK_DPFC_CONTROL(),
+ * DPFC_CTL_EN).
+ */
+#define XE_DE_FBC_CONTROL		0x43208U
+#define XE_DE_FBC_ENABLE		0x80000000U
+
+/*
+ * A pipe's interrupt mask, identity and enable (the next pipe's 16 bytes
+ * further) and its FIFO underrun bit.  The identity latches the underrun
+ * only while the mask lets it through, and keeps it until a 1 is written
+ * to it; the enable decides whether it is raised as an interrupt.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (GEN8_DE_PIPE_IMR(),
+ * GEN8_DE_PIPE_IIR(), GEN8_DE_PIPE_IER(), GEN8_PIPE_FIFO_UNDERRUN) and
+ * intel_fifo_underrun.c (bdw_set_fifo_underrun_reporting()) and
+ * intel_display_irq.c (bdw_update_pipe_irq(): the mask alone turns the
+ * reporting on).
+ */
+#define XE_DE_PIPE_MASK			0x44404U
+#define XE_DE_PIPE_ENABLE		0x4440cU
 #define XE_DE_PIPE_IDENTITY		0x44408U
 #define XE_DE_PIPE_IDENTITY_STRIDE	0x10U
 #define XE_DE_PIPE_UNDERRUN		0x80000000U

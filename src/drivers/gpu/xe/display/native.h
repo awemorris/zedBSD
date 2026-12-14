@@ -54,7 +54,9 @@ struct xe_wm_pipe;
  * (drv_xe_native_panel_plan()): nothing (its source is the panel's extent
  * already), or turning its pipe scalers off so a source of the panel's
  * extent reaches the panel unscaled; otherwise why the pipe keeps the
- * firmware's source.
+ * firmware's source.  The last two are the native display's own: the
+ * plane's part of the display buffer cannot hold the panel's watermarks,
+ * or the buffers of the panel's extent could not be made.
  */
 #define XE_PANEL_SAME			0
 #define XE_PANEL_SWITCH			1
@@ -62,6 +64,10 @@ struct xe_wm_pipe;
 #define XE_PANEL_DOWNSCALE		3
 #define XE_PANEL_NO_SCALER		4
 #define XE_PANEL_TOO_LARGE		5
+#define XE_PANEL_FILTER			6
+#define XE_PANEL_COMPRESSED		7
+#define XE_PANEL_NO_ROOM		8
+#define XE_PANEL_NO_MEMORY		9
 
 /* The scalers of a pipe on display 20. */
 #define XE_NATIVE_SCALERS		2U
@@ -76,6 +82,20 @@ struct xe_wm_pipe;
  */
 #define XE_NATIVE_PANEL_MAX_WIDTH	5120U
 #define XE_NATIVE_PANEL_MAX_HEIGHT	4320U
+
+/* The largest frame of the panel's extent, in bytes: the largest frame the display reports. */
+#define XE_NATIVE_PANEL_MAX_BYTES	(64U * 1024U * 1024U)
+
+/*
+ * How long before the delayed vertical blank the panel's switch does not
+ * start its writes, in microseconds, and how many times the scanline is
+ * read for a line outside that window before the switch gives up.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_crtc.h (VBLANK_EVASION_TIME_US).
+ */
+#define XE_NATIVE_EVADE_US		100U
+#define XE_NATIVE_EVADE_READS		100000U
 
 /*
  * The first plane's watermark words in the order the panel's switch
@@ -137,9 +157,14 @@ struct xe_native_firmware {
 	uint32_t dp2;
 	uint32_t horizontal;
 	uint32_t vertical;
+	uint32_t vblank;
+	uint32_t context_latency;
+	uint32_t fbc_control;
 	uint32_t scaler_control[XE_NATIVE_SCALERS];
 	uint32_t scaler_position[XE_NATIVE_SCALERS];
 	uint32_t scaler_size[XE_NATIVE_SCALERS];
+	uint32_t scaler_vphase[XE_NATIVE_SCALERS];
+	uint32_t scaler_hphase[XE_NATIVE_SCALERS];
 };
 
 /*
@@ -156,6 +181,17 @@ struct xe_native_panel {
 	uint32_t source;
 	uint32_t plane_size;
 	unsigned scalers;
+};
+
+/*
+ * The scanlines the panel's switch does not start its writes on
+ * (drv_xe_native_evade_plan()): min to max, inclusive, the lines just
+ * before the delayed vertical blank, of a frame of vtotal lines.
+ */
+struct xe_native_evade {
+	uint32_t vtotal;
+	uint32_t min;
+	uint32_t max;
 };
 
 /*
@@ -202,6 +238,19 @@ drv_xe_native_extent(
 uint32_t
 drv_xe_native_refresh_millihz(
 	const struct xe_device *device);
+
+/*
+ * Holds and lets go the first plane of the panel's pipe: its watermarks,
+ * its size and its surface are written by one holder at a time (the
+ * panel's switch and its way back, and the display buffer's split for a
+ * second pipe).  May sleep.  Without the native display both do nothing.
+ */
+void
+drv_xe_native_plane_hold(
+	struct xe_device *device);
+void
+drv_xe_native_plane_release(
+	struct xe_device *device);
 
 /*
  * Starts a lease: both buffers are cleared, and when the switch is
@@ -358,14 +407,38 @@ drv_xe_native_panel_plan(
  * Computes the first plane's watermark words (XE_NATIVE_WM_WORDS, in the
  * order of XE_NATIVE_WM_*) for a linear 32-bit surface of the given width
  * on the pipe, each turned off when the plane's part of plane_blocks
- * blocks cannot hold it.
+ * blocks cannot hold it.  Returns 0, or ENOSPC when the part cannot hold
+ * level 0, or the SAGV level while the pipe has a SAGV block time (the
+ * words are written either way).
  */
-void
+int
 drv_xe_native_panel_wm(
 	const struct xe_wm_pipe *pipe,
 	uint32_t width,
 	uint32_t plane_blocks,
 	uint32_t *words);
+
+/*
+ * Works out the scanlines the panel's switch does not start on from the
+ * firmware's transcoder (its vertical total, its active height and its set
+ * context latency) and the pixel rate in kHz.  Returns 0, or EINVAL for
+ * timings it cannot place the window in (a pixel rate or a total of 0, or
+ * the delayed vertical blank past the total).
+ */
+int
+drv_xe_native_evade_plan(
+	const struct xe_native_firmware *firmware,
+	uint32_t pixel_rate_khz,
+	struct xe_native_evade *evade);
+
+/*
+ * Reports nonzero when the scanline register's value is a line the
+ * switch may start its writes on (outside the evade window).
+ */
+int
+drv_xe_native_evade_clear(
+	const struct xe_native_evade *evade,
+	uint32_t scanline);
 
 /* Reports the plane's stride field for a stride in bytes, linear or in Tile4 (0 for one the plane cannot take). */
 uint32_t
