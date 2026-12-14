@@ -631,6 +631,44 @@ test_designated_union(void)
 }
 
 /*
+ * Checks designations that go into a member of a union the initializer has
+ * written already.
+ *
+ * Values referenced: [C17] 6.7.9p17 and p19 (each initializer overrides only
+ * the earlier initializer of the same subobject; the subobjects not
+ * initialized explicitly are zero), 6.7.2.1p13 (the members of an unnamed
+ * structure or union are members of the containing one), 6.7.2.1p16 (a union
+ * holds at most one member); the offsets by the x86_64 alignments (int 4,
+ * long 8, short 2) and float 1.0 as 0x3f800000.
+ */
+static void
+test_designated_union_member_again(void)
+{
+	static const struct image_case cases[] = {
+		/* The same member of an unnamed union named twice, through its unnamed structure: both stay. */
+		{ "struct { char k; union { struct { int x; int y; }; long p[2]; }; int last; } n = { .k = 'k', .x = 10, .y = 20, .last = 30 };\n", "n", 32, { { 0, 1, 'k' }, { 8, 4, 10 }, { 12, 4, 20 }, { 24, 4, 30 } } },
+		/* The same with named members. */
+		{ "struct { char k; union { struct { int x; int y; } s; long p[2]; } u; int last; } m = { .k = 'k', .u.s.x = 10, .u.s.y = 20, .last = 30 };\n", "m", 32, { { 0, 1, 'k' }, { 8, 4, 10 }, { 12, 4, 20 }, { 24, 4, 30 } } },
+		/* A union inside an element of an array of structures, with another member of the element between. */
+		{ "struct e { int t; union { struct { short a, b; } s; int w; } u; } arr[2] = { [1].u.s.a = 1, [1].t = 5, [1].u.s.b = 2 };\n", "arr", 16, { { 8, 4, 5 }, { 12, 2, 1 }, { 14, 2, 2 } } },
+		/* Another member and back: the switch drops the first member's stores, the way back the second's. */
+		{ "union { struct { short a, b; } s; int w; } v = { .s.a = 1, .w = 0x70007, .s.b = 2 };\n", "v", 4, { { 2, 2, 2 } } },
+		{ "union { struct { short a, b; } s; int w; } v = { .s.a = 1, .w = 0x70007 };\n", "v", 4, { { 0, 4, 0x70007 } } },
+		/* A union at the same offset inside the member of another union: the outer union keeps its member and the other subobject. */
+		{ "union { struct { union { int a; float f; } u2; int z; } m; long q; } x = { .m.z = 5, .m.u2.f = 1.0f, .m.u2.a = 3 };\n", "x", 8, { { 0, 4, 3 }, { 4, 4, 5 } } },
+		/* The inner union switched under an outer member chosen again keeps the outer one's other subobject. */
+		{ "union { struct { union { int a; float f; } u2; int z; } m; long q; } y = { .m.u2.f = 1.0f, .m.z = 5, .m.u2.f = 2.0f };\n", "y", 8, { { 0, 4, 0x40000000 }, { 4, 4, 5 } } }
+	};
+
+	check_images(cases, ZC_COUNTOF(cases));
+
+	/* In automatic objects: 10 + 20 + 30; a = 0 after the switch and back with b = 2; t = 2, a = 1, b = 2 and the element 0 zero. */
+	check_value("int main(void) { struct { char k; union { struct { int x; int y; }; long p[2]; }; int last; } n = { .k = 'k', .x = 10, .y = 20, .last = 30 }; return n.x + n.y + n.last; }\n", 60);
+	check_value("int main(void) { union { struct { short a, b; } s; int w; } v = { .s.a = 1, .w = 0x70007, .s.b = 2 }; return v.s.a * 10 + v.s.b; }\n", 2);
+	check_value("int main(void) { struct e { int t; union { struct { short a, b; } s; int w; } u; } arr[2] = { [1].u.s.a = 1, [1].t = 2, [1].u.s.b = 2 }; return arr[1].t * 100 + arr[1].u.s.a * 10 + arr[1].u.s.b + arr[0].t; }\n", 212);
+}
+
+/*
  * Checks designators that name members of unnamed structures and unions.
  *
  * Values referenced: [C11] 6.7.2.1p13 (the members of an unnamed union are
@@ -993,6 +1031,7 @@ main(void)
 	test_designated_override();
 	test_designated_unknown_size();
 	test_designated_union();
+	test_designated_union_member_again();
 	test_designated_anonymous_member();
 	test_designator_errors();
 	test_compound_literal_block();
