@@ -50,7 +50,7 @@ struct as_fixup {
 	struct as_expr expr;
 	int pc_relative;
 	unsigned size;
-	unsigned flags;			/* AS_FIXUP_KEEP_SYMBOL, AS_FIXUP_DATA */
+	unsigned flags;			/* AS_FIXUP_KEEP_SYMBOL, AS_FIXUP_DATA, AS_FIXUP_DIFFERENCE */
 };
 
 /* A temporary target stays a local symbol (riscv64 %pcrel_lo). */
@@ -58,6 +58,9 @@ struct as_fixup {
 
 /* The fixup is the value of a data directive; a value known at the end of assembly is written as a data constant, whatever type the target chose for the relocation. */
 #define AS_FIXUP_DATA		2U
+
+/* The field holds the difference A - B itself (the PowerPC REL16 family); when the difference folds to a constant, the target gets it as a constant even though the fixup is PC-relative. */
+#define AS_FIXUP_DIFFERENCE	4U
 
 struct as_ctx;				/* assembler state: object, current section, symbols, diag */
 struct as_lexer;			/* line tokenizer */
