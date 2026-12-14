@@ -47,6 +47,9 @@
  */
 #define GHCI_DISPLAY_ADOPTION_MS	(GHCI_HANG_MS + 2000U)
 
+/* Reports whether the platform's boot framebuffer lies in one of the device's BARs: 1 when it does. */
+int ghci_scan_boot_in_bars(const struct ghci_device *device);
+
 /* Reports whether the ring can take the display's packets now: 1 when it can. */
 int ghci_scan_ring_usable(struct ghci_device *device);
 

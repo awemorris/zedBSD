@@ -3157,26 +3157,10 @@ test_complex_split_between_float_and_general_register(void)
 	expect_function("complex split between float and general register", ir, expected);
 }
 
-/* Checks the forms the lowering refuses: an atomic update of a byte, a compare-exchange of a halfword and extended floating types are reported as errors. */
+/* Checks the form the lowering refuses: an extended floating type is reported as an error. */
 static void
 test_refusals(void)
 {
-	static const char *const ir_atomic[] = {
-		"func $f global (i64 v1, i8 v2) -> i8 {",
-		"b0:",
-		"  v3 = atomic.rmw.add.i8 [v1], v2 seq_cst",
-		"  ret v3",
-		"}",
-		NULL
-	};
-	static const char *const ir_halfword[] = {
-		"func $f global (i64 v1, i64 v2, i16 v3) -> i32 {",
-		"b0:",
-		"  v4 = cmpxchg.i16 [v1], [v2], v3 seq_cst seq_cst",
-		"  ret v4",
-		"}",
-		NULL
-	};
 	static const char *const ir_extended[] = {
 		"func $f global () -> void {",
 		"b0:",
@@ -3185,14 +3169,14 @@ test_refusals(void)
 		"}",
 		NULL
 	};
-	static const char *const *const cases[3] = { ir_atomic, ir_halfword, ir_extended };
+	static const char *const *const cases[1] = { ir_extended };
 	struct fixture fx;
 	unsigned number;
 	int status;
 
 	/* Each function is parsed, lowered and found to have reported an error. */
 	for (number = 0;
-	     number < 3;
+	     number < 1;
 	     number++) {
 		status = fixture_parse(&fx, cases[number]);
 		if (status == 0) {
@@ -3403,7 +3387,7 @@ test_p64_atomic_isel_access(void)
 	}
 }
 
-/* Checks the read-modify-writes of a word and of a doubleword: the six operations in every order, the operation and the width in the loop's operand. */
+/* Checks the read-modify-writes of every size: the six operations in every order, the operation and the width in the loop's operand. */
 static void
 test_p64_atomic_isel_update(void)
 {
@@ -3416,8 +3400,8 @@ test_p64_atomic_isel_update(void)
 	unsigned size;
 	unsigned register_size;
 
-	/* The word is the type i32 and the doubleword i64 (sizes 2 and 3 of the table). */
-	for (size = 2;
+	/* Every size of the table: a byte, a halfword, a word and a doubleword. */
+	for (size = 0;
 	     size < 4;
 	     size++) {
 		register_size = atomic_register[size];
@@ -3449,7 +3433,7 @@ test_p64_atomic_isel_update(void)
 	}
 }
 
-/* Checks the compare-and-exchange of a word and of a doubleword: the expected value read into r4, the compare of the value found at the width, and the failing path that writes it back. */
+/* Checks the compare-and-exchange of every size: the expected value read into r4, the compare of the value found at the width, and the failing path that writes it back. */
 static void
 test_p64_atomic_isel_cmpxchg(void)
 {
@@ -3460,7 +3444,7 @@ test_p64_atomic_isel_cmpxchg(void)
 	unsigned size;
 	unsigned register_size;
 
-	for (size = 2;
+	for (size = 0;
 	     size < 4;
 	     size++) {
 		register_size = atomic_register[size];
@@ -4942,7 +4926,7 @@ sim_call_doubleword(
 }
 
 /*
- * Executes a read-modify-write loop whole, as the one thread sees it: the word or doubleword at the address in r3 is
+ * Executes a read-modify-write loop whole, as the one thread sees it: the object at the address in r3 is
  * read (zero extended), the operation of the loop's operand is made with r4, the result is written back at the size
  * of the access, and r5 holds the old value.  The registers the loop destroys (r6, r7, r8 and cr0) are given values
  * that no correct lowering reads afterwards.
@@ -4962,14 +4946,14 @@ sim_update_loop(
 
 	operation = (unsigned)(inst->op[0].u.imm & 255);
 	size = (unsigned)(inst->op[0].u.imm >> 8);
-	if (size != 4 && size != 8) {
+	if (size != 1 && size != 2 && size != 4 && size != 8) {
 		sprintf(m->error, "update loop of %u bytes", size);
 		return -1;
 	}
 
 	mask = Q(0xffffffffU, 0xffffffffU);
-	if (size == 4)
-		mask = 0xffffffffU;
+	if (size != 8)
+		mask = ((uint64_t)1 << (8 * size)) - 1;
 
 	address = sim_reg_get(m, PPC_R3);
 	operand = sim_reg_get(m, PPC_R4);
@@ -5014,8 +4998,8 @@ sim_update_loop(
 }
 
 /*
- * Executes a compare-and-exchange loop whole: the word or doubleword at the address in r3 is read into r6, and r5 is
- * written to it when it equals r4 (a word is compared as a word).  A test that sets interfere has another thread
+ * Executes a compare-and-exchange loop whole: the object at the address in r3 is read into r6, and r5 is
+ * written to it when it equals r4 (an object narrower than a doubleword is compared at its width).  A test that sets interfere has another thread
  * change the object first.
  */
 static int
@@ -5029,14 +5013,14 @@ sim_exchange_loop(
 	unsigned size;
 
 	size = (unsigned)inst->op[0].u.imm;
-	if (size != 4 && size != 8) {
+	if (size != 1 && size != 2 && size != 4 && size != 8) {
 		sprintf(m->error, "exchange loop of %u bytes", size);
 		return -1;
 	}
 
 	mask = Q(0xffffffffU, 0xffffffffU);
-	if (size == 4)
-		mask = 0xffffffffU;
+	if (size != 8)
+		mask = ((uint64_t)1 << (8 * size)) - 1;
 
 	address = sim_reg_get(m, PPC_R3);
 	if (m->interfere) {
@@ -7603,12 +7587,18 @@ static const uint64_t sim_atomic_values[] = {
 
 #define SIM_ATOMIC_COUNT	(sizeof(sim_atomic_values) / sizeof(sim_atomic_values[0]))
 
-/* Returns what a function that returns a value of the size has in r3 for it: a word is sign extended, a doubleword is whole. */
+/* Returns what a function that returns a value of the size has in r3 for it: a byte, a halfword and a word are sign extended, a doubleword is whole. */
 static uint64_t
 sim_atomic_result(
 	uint64_t value,
 	unsigned size)
 {
+	if (size == 1)
+		return (uint64_t)sim_sext(value, 8);
+
+	if (size == 2)
+		return (uint64_t)sim_sext(value, 16);
+
 	if (size == 4)
 		return (uint64_t)sim_sext(value, 32);
 
@@ -7646,20 +7636,20 @@ sim_atomic_apply(
 		break;
 	}
 
-	if (size == 4)
-		result &= 0xffffffffU;
+	if (size != 8)
+		result &= ((uint64_t)1 << (8 * size)) - 1;
 
 	return result;
 }
 
-/* Checks the six read-modify-writes of a word and of a doubleword on every pair of values: the old value is the result and the memory holds what C computes. */
+/* Checks the six read-modify-writes of every size on every pair of values: the old value is the result and the memory holds what C computes. */
 static void
 test_sem_atomic_update(void)
 {
 	static const char *const operation_names[6] = { "xchg", "add", "sub", "and", "or", "xor" };
 	static const char *const used_orders[3] = { "relaxed", "acq_rel", "seq_cst" };
-	static const char *const types[2] = { "i32", "i64" };
-	static const unsigned sizes[2] = { 4, 8 };
+	static const char *const types[4] = { "i8", "i16", "i32", "i64" };
+	static const unsigned sizes[4] = { 1, 2, 4, 8 };
 	char text[512];
 	char name[64];
 	struct fixture fx;
@@ -7675,11 +7665,11 @@ test_sem_atomic_update(void)
 
 	m = &the_sim;
 	for (type = 0;
-	     type < 2;
+	     type < 4;
 	     type++) {
 		mask = Q(0xffffffffU, 0xffffffffU);
-		if (sizes[type] == 4)
-			mask = 0xffffffffU;
+		if (sizes[type] != 8)
+			mask = ((uint64_t)1 << (8 * sizes[type])) - 1;
 
 		for (operation = 0;
 		     operation < 6;
@@ -7723,13 +7713,13 @@ test_sem_atomic_update(void)
 	}
 }
 
-/* Checks the compare-and-exchange of a word and of a doubleword: on a match the new value is stored and the place of the expected one is left; on a mismatch the value found goes there. */
+/* Checks the compare-and-exchange of every size: on a match the new value is stored and the place of the expected one is left; on a mismatch the value found goes there. */
 static void
 test_sem_atomic_cmpxchg(void)
 {
 	static const char *const used_orders[3] = { "relaxed", "acq_rel", "seq_cst" };
-	static const char *const types[2] = { "i32", "i64" };
-	static const unsigned sizes[2] = { 4, 8 };
+	static const char *const types[4] = { "i8", "i16", "i32", "i64" };
+	static const unsigned sizes[4] = { 1, 2, 4, 8 };
 	char text[512];
 	char name[64];
 	struct fixture fx;
@@ -7746,11 +7736,11 @@ test_sem_atomic_cmpxchg(void)
 
 	m = &the_sim;
 	for (type = 0;
-	     type < 2;
+	     type < 4;
 	     type++) {
 		mask = Q(0xffffffffU, 0xffffffffU);
-		if (sizes[type] == 4)
-			mask = 0xffffffffU;
+		if (sizes[type] != 8)
+			mask = ((uint64_t)1 << (8 * sizes[type])) - 1;
 
 		for (order = 0;
 		     order < 3;
@@ -7881,8 +7871,157 @@ test_sem_atomic_access(void)
 }
 
 /*
+ * Checks the updates and the compare-and-exchange of a byte and of a halfword at every place in a doubleword: the
+ * neighbours are not changed, a halfword add wraps at its width, and a failing exchange leaves the value found in a
+ * place of its own width with the bytes around it as they were.
+ */
+static void
+test_sem_atomic_subword(void)
+{
+	static const char *const types[2] = { "i8", "i16" };
+	static const unsigned sizes[2] = { 1, 2 };
+	static const char *const operation_names[6] = { "xchg", "add", "sub", "and", "or", "xor" };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	struct sim *m;
+	unsigned type;
+	unsigned operation;
+	unsigned offset;
+	unsigned first;
+	unsigned number;
+	uint64_t mask;
+	uint64_t old_value;
+	uint64_t operand;
+	uint64_t part;
+	uint64_t new_value;
+
+	m = &the_sim;
+	for (type = 0;
+	     type < 2;
+	     type++) {
+		mask = ((uint64_t)1 << (8 * sizes[type])) - 1;
+		for (operation = 0;
+		     operation < 6;
+		     operation++) {
+			sprintf(text, "func $f global (i64 v1, %s v2) -> %s {\nb0:\n  v3 = atomic.rmw.%s.%s [v1], v2 seq_cst\n  ret v3\n}\n", types[type], types[type], operation_names[operation], types[type]);
+			sprintf(name, "subword %s %s", operation_names[operation], types[type]);
+			if (!sim_prepare(&fx, text)) {
+				fixture_free(&fx);
+				continue;
+			}
+
+			for (offset = 0;
+			     offset < 8;
+			     offset += sizes[type]) {
+				for (first = 0;
+				     first < SIM_ATOMIC_COUNT;
+				     first++) {
+					old_value = sim_atomic_values[first] & mask;
+					operand = sim_atomic_values[(first + 5) % SIM_ATOMIC_COUNT];
+					sim_start(m, &fx, 0);
+					for (number = 0;
+					     number < 16;
+					     number++)
+						sim_write(m, SIM_ATOMIC_OBJECT + number, 1, 0x30U + number);
+
+					sim_write(m, SIM_ATOMIC_OBJECT + offset, sizes[type], old_value);
+					sim_set_doubleword(m, 0, SIM_ATOMIC_OBJECT + offset);
+					sim_set_doubleword(m, 1, operand);
+					if (sim_run(m, name) != 0)
+						continue;
+
+					/* The old value comes back, the object is the new value, and each other byte is as it was. */
+					new_value = sim_atomic_apply(operation, old_value, operand, sizes[type]);
+					sim_check(name, "the old value", m->regs[PPC_R3], sim_atomic_result(old_value, sizes[type]));
+					for (number = 0;
+					     number < 16;
+					     number++) {
+						part = 0x30U + number;
+						if (number >= offset && number < offset + sizes[type])
+							part = (new_value >> (8 * (offset + sizes[type] - 1 - number))) & 0xffU;
+
+						sim_check(name, "a byte of the object", sim_read(m, SIM_ATOMIC_OBJECT + number, 1), part);
+					}
+				}
+			}
+
+			fixture_free(&fx);
+		}
+
+		/* The halfword's wrap and the byte's: the largest value plus one is zero, and the next byte does not take the carry. */
+		sprintf(text, "func $f global (i64 v1) -> %s {\nb0:\n  v2 = atomic.rmw.add.%s [v1], 1 seq_cst\n  ret v2\n}\n", types[type], types[type]);
+		sprintf(name, "wrap %s", types[type]);
+		if (sim_prepare(&fx, text)) {
+			sim_start(m, &fx, 0);
+			sim_write(m, SIM_ATOMIC_OBJECT, 4, Q(0, 0x11223344U));
+			sim_write(m, SIM_ATOMIC_OBJECT, sizes[type], mask);
+			sim_set_doubleword(m, 0, SIM_ATOMIC_OBJECT);
+			if (sim_run(m, name) == 0) {
+				sim_check(name, "the object", sim_read(m, SIM_ATOMIC_OBJECT, sizes[type]), 0);
+				sim_check(name, "the next byte", sim_read(m, SIM_ATOMIC_OBJECT + sizes[type], 1), type == 0 ? 0x22U : 0x33U);
+			}
+		}
+
+		fixture_free(&fx);
+
+		/* A failing exchange: the expected place takes the value found at its width, and its neighbours stay. */
+		sprintf(text, "func $f global (i64 v1, i64 v2, %s v3) -> i32 {\nb0:\n  v4 = cmpxchg.%s [v1], [v2], v3 seq_cst relaxed\n  ret v4\n}\n", types[type], types[type]);
+		sprintf(name, "failing exchange %s", types[type]);
+		if (!sim_prepare(&fx, text)) {
+			fixture_free(&fx);
+			continue;
+		}
+
+		for (offset = 0;
+		     offset < 8;
+		     offset += sizes[type]) {
+			for (first = 0;
+			     first < SIM_ATOMIC_COUNT;
+			     first++) {
+				old_value = sim_atomic_values[first] & mask;
+				sim_start(m, &fx, 0);
+				for (number = 0;
+				     number < 16;
+				     number++) {
+					sim_write(m, SIM_ATOMIC_OBJECT + number, 1, 0x30U + number);
+					sim_write(m, SIM_ATOMIC_EXPECTED + number, 1, 0x50U + number);
+				}
+
+				sim_write(m, SIM_ATOMIC_OBJECT + offset, sizes[type], old_value);
+				sim_write(m, SIM_ATOMIC_EXPECTED + offset, sizes[type], old_value ^ 1U);
+				sim_set_doubleword(m, 0, SIM_ATOMIC_OBJECT + offset);
+				sim_set_doubleword(m, 1, SIM_ATOMIC_EXPECTED + offset);
+				sim_set_doubleword(m, 2, 0x77U);
+				if (sim_run(m, name) != 0)
+					continue;
+
+				/* No exchange: the result is 0, the object is unchanged, and the expected place holds the value found. */
+				sim_check(name, "the result", m->regs[PPC_R3], 0);
+				for (number = 0;
+				     number < 16;
+				     number++) {
+					part = 0x30U + number;
+					if (number >= offset && number < offset + sizes[type])
+						part = (old_value >> (8 * (offset + sizes[type] - 1 - number))) & 0xffU;
+
+					sim_check(name, "a byte of the object", sim_read(m, SIM_ATOMIC_OBJECT + number, 1), part);
+					part = 0x50U + number;
+					if (number >= offset && number < offset + sizes[type])
+						part = (old_value >> (8 * (offset + sizes[type] - 1 - number))) & 0xffU;
+
+					sim_check(name, "a byte of the expected place", sim_read(m, SIM_ATOMIC_EXPECTED + number, 1), part);
+				}
+			}
+		}
+
+		fixture_free(&fx);
+	}
+}
+
+/*
  * Checks programs made of atomics: "a += 3" and its old value, "a ^= 5", a fence between two updates, and the
- * increment as a compare-and-exchange loop of a word and of a doubleword, which also runs when another thread changes
+ * increment as a compare-and-exchange loop of every size, which also runs when another thread changes
  * the object under it.
  */
 static void
@@ -7917,8 +8056,8 @@ test_sem_atomic_programs(void)
 		"}",
 		NULL
 	};
-	static const char *const types[2] = { "i32", "i64" };
-	static const unsigned sizes[2] = { 4, 8 };
+	static const char *const types[4] = { "i8", "i16", "i32", "i64" };
+	static const unsigned sizes[4] = { 1, 2, 4, 8 };
 	char text[1024];
 	struct fixture fx;
 	struct sim *m;
@@ -7955,12 +8094,12 @@ test_sem_atomic_programs(void)
 
 	/* The increment loop: one pass, and two when another thread adds 100 under the first compare. */
 	for (type = 0;
-	     type < 2;
+	     type < 4;
 	     type++) {
 		sprintf(text, increment_text, types[type], sizes[type], sizes[type], types[type], types[type], sizes[type], types[type], sizes[type], types[type], types[type]);
 		mask = Q(0xffffffffU, 0xffffffffU);
-		if (sizes[type] == 4)
-			mask = 0xffffffffU;
+		if (sizes[type] != 8)
+			mask = ((uint64_t)1 << (8 * sizes[type])) - 1;
 
 		if (!sim_prepare(&fx, text)) {
 			fixture_free(&fx);
@@ -8068,6 +8207,7 @@ main(void)
 	test_sem_atomic_update();
 	test_sem_atomic_cmpxchg();
 	test_sem_atomic_access();
+	test_sem_atomic_subword();
 	test_sem_atomic_programs();
 	printf("test_p64_isel: simulated machine cases: direct %lu, indirect %lu, float %lu, aggregate %lu, ", sim_counts[SIM_COUNT_DIRECT], sim_counts[SIM_COUNT_INDIRECT], sim_counts[SIM_COUNT_FLOAT], sim_counts[SIM_COUNT_AGGREGATE]);
 	printf("return %lu, toc %lu, variadic %lu, long %lu, random %lu\n", sim_counts[SIM_COUNT_RETURN], sim_counts[SIM_COUNT_TOC], sim_counts[SIM_COUNT_VARIADIC], sim_counts[SIM_COUNT_LONG], sim_counts[SIM_COUNT_RANDOM]);
