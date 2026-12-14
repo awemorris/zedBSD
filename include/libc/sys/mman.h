@@ -15,6 +15,34 @@ extern "C" {
 #include <stddef.h>
 #include <sys/types.h>
 #include <uapi/mman.h>
+/*
+ * The open flags of <fcntl.h> that shm_open() and posix_typed_mem_open()
+ * take, which <sys/mman.h> must also define, spelled as in <fcntl.h>.
+ */
+#ifndef O_RDONLY
+#define O_RDONLY    0x0000
+#endif
+#ifndef O_WRONLY
+#define O_WRONLY    0x0001
+#endif
+#ifndef O_RDWR
+#define O_RDWR      0x0002
+#endif
+#ifndef O_CREAT
+#define O_CREAT     0x0100
+#endif
+#ifndef O_EXCL
+#define O_EXCL      0x0200
+#endif
+#ifndef O_TRUNC
+#define O_TRUNC     0x0400
+#endif
+#ifndef O_CLOEXEC
+#define O_CLOEXEC   0x4000
+#endif
+#ifndef O_CLOFORK
+#define O_CLOFORK   0x80000
+#endif
 
 void *mmap(void *, size_t, int, int, int, off_t);
 int munmap(void *, size_t);
