@@ -31,6 +31,7 @@
 #include "../../i915/vk/vk-codec.h"
 #include "vk-batch.h"
 #include "vk-gfx.h"
+#include "vk-genxml.h"
 #include "vk-internal.h"
 #include "vk-object.h"
 #include "vk-query.h"
@@ -39,6 +40,7 @@
 #include "vk-video-hcp.h"
 #include "vk-video-mfx.h"
 #include "vk-video-wire.h"
+#include "../session.h"
 
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -214,6 +216,24 @@ static int xe_video_parameters_update(struct xe_vk_session *session, struct i915
 static int xe_video_parameters_destroy(struct xe_vk_session *session, struct i915_wire_reader *reader);
 static void xe_video_session_free(struct xe_vk_session *session, struct xe_video_session *video);
 static uint32_t xe_video_mbs(uint32_t pixels);
+static struct xe_video_simulation *xe_video_simulated(struct xe_video_simulation *table, uint32_t *count, struct xe_vk_session *session, uint64_t identity);
+static int xe_video_simulate(struct xe_vk_session *session, const struct xe_gfx_op *const *lists, const uint32_t *counts, uint32_t list_count, int apply);
+static int xe_video_simulate_begin(struct xe_vk_session *session, const struct xe_video_command *command, struct xe_video_simulation *state);
+static int xe_video_simulate_decode(struct xe_vk_session *session, const struct xe_video_command *command, const struct xe_video_command *begin, struct xe_video_simulation *state);
+static int xe_video_bound(struct xe_vk_session *session, const struct xe_video_session *video);
+static const struct xe_video_slot_info *xe_video_begin_slot(const struct xe_video_command *begin, int32_t index);
+static int xe_video_begin_picture(const struct xe_video_command *begin, const struct xe_video_resource *picture);
+static int xe_video_same_picture(const struct xe_video_resource *first, const struct xe_video_resource *second);
+static const char *xe_video_check(struct xe_vk_session *session, const struct xe_video_command *command, const struct xe_video_command *begin, struct xe_video_session *video, struct xe_video_mfx_decode *decode);
+static const char *xe_video_check_slices(struct xe_vk_session *session, const struct xe_video_command *command, struct xe_video_session *video, struct xe_video_mfx_decode *decode);
+static const char *xe_video_check_picture(struct xe_vk_session *session, const struct xe_video_resource *picture, uint32_t width_mbs, uint32_t height_mbs, const struct xe_gfx_image *reference);
+static const char *xe_video_check_binds(struct xe_vk_session *session, const struct xe_video_session *video);
+static const struct xe_gfx_image *xe_video_view_image(struct xe_vk_session *session, uint64_t view);
+static int xe_video_is_reference(const struct xe_video_command *command);
+static void xe_video_skip(const char *reason);
+static uint64_t xe_video_bind_address(struct xe_vk_session *session, const struct xe_video_session *video, uint32_t index);
+static uint64_t xe_video_picture_address(struct xe_vk_session *session, uint64_t view);
+static const char *xe_video_h265_prepare(struct xe_vk_session *session, const struct xe_video_command *command, const struct xe_video_command *begin, struct xe_video_session *video);
 
 /*
  * Runs one of the video commands the dispatcher routes here.
@@ -285,6 +305,12 @@ drv_xe_video_dispatch(
 
 /*
  * Decodes one recorded video coding command into a new record.
+ *
+ * The reader stands after the command buffer's identity.  The record is the
+ * caller's to keep in an operation or to free.  Returns ENOMEM when the
+ * record cannot be made (the command is still decoded to its end), EINVAL
+ * for a malformed command, and ENOTSUP on a device without video decode or
+ * for an opcode that is not a decode recording.
  */
 int
 drv_xe_video_record(
@@ -293,29 +319,142 @@ drv_xe_video_record(
 	struct i915_wire_reader *reader,
 	struct xe_video_command **result)
 {
-	UNUSED_PARAMETER(session);
-	UNUSED_PARAMETER(opcode);
+	struct xe_video_command scratch;
+	struct xe_video_command *command;
+	struct xe_video_chain chain;
+	uint64_t present;
+	uint32_t type;
+	uint32_t index;
 
-	/* XXX unimplemented: nothing is recorded yet. */
+	/* Nothing is handed out on failure. */
 	*result = NULL;
-	reader->error = 1;
-	return ENOTSUP;
+
+	/* Refuses video commands on a device without video decode, and the recordings it does not take. */
+	if (!session->vk->video) {
+		reader->error = 1;
+		return ENOTSUP;
+	}
+	if (opcode != GPU_OP_CMD_BEGIN_VIDEO_CODING &&
+	    opcode != GPU_OP_CMD_END_VIDEO_CODING &&
+	    opcode != GPU_OP_CMD_CONTROL_VIDEO_CODING &&
+	    opcode != GPU_OP_CMD_DECODE_VIDEO) {
+		reader->error = 1;
+		return ENOTSUP;
+	}
+
+	/* Makes the record; without one the command is decoded into scratch and dropped. */
+	command = kern_calloc(1U, sizeof(*command));
+	if (command == NULL) {
+		kern_memset(&scratch, 0, sizeof(scratch));
+		command = &scratch;
+	}
+	command->opcode = opcode;
+
+	/* Reads the structure's presence, its type and its chain. */
+	kern_memset(&chain, 0, sizeof(chain));
+	present = drv_i915_wire_read_u64(reader);
+	type = drv_i915_wire_read_u32(reader);
+	if (present != 1U)
+		reader->error = 1;
+	drv_xe_video_read_chain(reader, &chain, 0U);
+
+	/* Reads the fields of the command's structure. */
+	switch (opcode) {
+	case GPU_OP_CMD_BEGIN_VIDEO_CODING:
+		/* [flags][session][parameters][count][array]{slot}. */
+		if (type != XE_VIDEO_TYPE_BEGIN)
+			reader->error = 1;
+		command->flags = drv_i915_wire_read_u32(reader);
+		command->session = drv_i915_wire_read_u64(reader);
+		command->parameters = drv_i915_wire_read_u64(reader);
+		drv_xe_video_record_slots(reader, command->slots, XE_VIDEO_MAX_BEGIN_SLOTS, &command->slot_count, &command->oversize);
+		break;
+	case GPU_OP_CMD_END_VIDEO_CODING:
+		/* [flags]. */
+		if (type != XE_VIDEO_TYPE_END)
+			reader->error = 1;
+		command->flags = drv_i915_wire_read_u32(reader);
+		break;
+	case GPU_OP_CMD_CONTROL_VIDEO_CODING:
+		/* [flags]. */
+		if (type != XE_VIDEO_TYPE_CONTROL)
+			reader->error = 1;
+		command->flags = drv_i915_wire_read_u32(reader);
+		break;
+	default:
+		/* vkCmdDecodeVideoKHR: [flags][buffer][offset][range][resource][present]{setup}[count][array]{slot}. */
+		if (type != XE_VIDEO_TYPE_DECODE)
+			reader->error = 1;
+		command->flags = drv_i915_wire_read_u32(reader);
+		command->buffer = drv_i915_wire_read_u64(reader);
+		command->offset = drv_i915_wire_read_u64(reader);
+		command->range = drv_i915_wire_read_u64(reader);
+		drv_xe_video_read_resource(reader, &command->destination);
+		present = drv_i915_wire_read_u64(reader);
+		if (present != 0U) {
+			command->has_setup = 1;
+			drv_xe_video_read_slot(reader, &command->setup);
+		}
+		drv_xe_video_record_slots(reader, command->references, XE_VIDEO_MAX_REFERENCES, &command->reference_count, &command->oversize);
+
+		/* Keeps the H.264 picture the chain carried. */
+		command->has_picture = chain.has_picture;
+		command->picture_flags = chain.picture_flags;
+		command->sps_id = chain.sps_id;
+		command->pps_id = chain.pps_id;
+		command->frame_num = chain.picture_frame_num;
+		command->idr_pic_id = chain.idr_pic_id;
+		command->poc[0] = chain.picture_poc[0];
+		command->poc[1] = chain.picture_poc[1];
+		command->slice_count = chain.slice_count;
+		for (index = 0U; index < chain.slice_count && index < XE_VIDEO_MAX_SLICES; index++)
+			command->slices[index] = chain.slices[index];
+
+		/* Or the H.265 picture: its flags carry IsReference as their own bit. */
+		command->has_h265_picture = chain.has_h265_picture;
+		command->h265_picture = chain.h265_picture;
+		break;
+	}
+
+	/* A chain that carried parameter sets here is not this command's. */
+	drv_xe_video_chain_free(&chain);
+
+	/* Refuses a malformed command. */
+	if (reader->error != 0) {
+		if (command != &scratch)
+			kern_free(command);
+		return EINVAL;
+	}
+
+	/* Without a record the command was decoded but cannot be kept. */
+	if (command == &scratch)
+		return ENOMEM;
+
+	/* Succeeded: the caller holds the record. */
+	*result = command;
+	return 0;
 }
 
 /*
  * Frees one recorded video command.
- *
- * XXX unimplemented: no record is made yet, so there is none to free.
  */
 void
 drv_xe_video_command_free(
 	struct xe_video_command *command)
 {
-	UNUSED_PARAMETER(command);
+	/* The record is one allocation. */
+	kern_free(command);
 }
 
 /*
  * Runs the command buffers of a submission on the video decode queue family.
+ *
+ * Every operation of every command buffer is checked first, and the slot
+ * transitions simulated on a copy of the sessions' state; a use against the
+ * API's rules refuses the submission before anything runs.  Then the
+ * operations run in order: the slots move, and each decode is checked
+ * against what the decoder takes and skipped when it does not.  Returns the
+ * VkResult of the submission.
  */
 uint32_t
 drv_xe_video_submit(
@@ -324,13 +463,26 @@ drv_xe_video_submit(
 	const uint32_t *counts,
 	uint32_t list_count)
 {
-	UNUSED_PARAMETER(session);
-	UNUSED_PARAMETER(lists);
-	UNUSED_PARAMETER(counts);
-	UNUSED_PARAMETER(list_count);
+	int error;
 
-	/* XXX unimplemented: a video submission is not run yet. */
-	return (uint32_t)VK_ERROR_FEATURE_NOT_PRESENT;
+	/* Checks and simulates the whole submission before anything runs. */
+	error = xe_video_simulate(session, lists, counts, list_count, 0);
+	if (error != 0)
+		return (uint32_t)VK_ERROR_DEVICE_LOST;
+
+	/* Runs it: the slots move, and every decode is checked and skipped or run. */
+	error = xe_video_simulate(session, lists, counts, list_count, 1);
+	if (error == ENOTSUP)
+		return (uint32_t)VK_ERROR_FEATURE_NOT_PRESENT;
+	if (error == ENOSPC)
+		return (uint32_t)VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	if (error == ENOMEM)
+		return (uint32_t)VK_ERROR_OUT_OF_HOST_MEMORY;
+	if (error != 0)
+		return (uint32_t)VK_ERROR_DEVICE_LOST;
+
+	/* Succeeded: every operation ran or was skipped. */
+	return 0U;
 }
 
 /*
@@ -1239,4 +1391,1018 @@ xe_video_mbs(
 {
 	/* Rounds up to whole macroblocks. */
 	return (pixels + XE_VIDEO_MB - 1U) / XE_VIDEO_MB;
+}
+
+/* Finds the simulated state of a session in a submission's table, adding it the first time. */
+static struct xe_video_simulation *
+xe_video_simulated(
+	struct xe_video_simulation *table,
+	uint32_t *count,
+	struct xe_vk_session *session,
+	uint64_t identity)
+{
+	struct xe_video_session *video;
+	uint32_t index;
+
+	/* A session met before in the submission. */
+	for (index = 0U; index < *count; index++) {
+		if (table[index].identity == identity)
+			return &table[index];
+	}
+
+	/* An unknown session, a lost one, or one past the table's room, is refused. */
+	video = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION, identity);
+	if (video == NULL || video->lost != 0 || *count >= XE_VIDEO_SUBMIT_SESSIONS)
+		return NULL;
+
+	/* Starts from the session's own state. */
+	table[*count].identity = identity;
+	table[*count].session = video;
+	kern_memcpy(table[*count].slots, video->slots, sizeof(video->slots));
+	table[*count].reset_done = video->reset_done;
+	*count = *count + 1U;
+
+	/* Succeeded: reports the session's simulated state. */
+	return &table[*count - 1U];
+}
+
+/*
+ * Walks the operations of a video submission.
+ *
+ * Without `apply` it is the simulation: every rule of the API is checked
+ * and the slots move on copies; the first broken rule returns EBADMSG.  With
+ * `apply` it runs: the same walk on the sessions themselves, where every
+ * decode is checked against what the decoder takes and skipped.  A result
+ * status query is begun and ended within a coding scope, one at a time; its
+ * end writes COMPLETE, or ERROR when a decode within it was skipped.
+ *
+ * XXX unimplemented: a decode that passes every check is not resolved,
+ * written or run yet; the walk stops at the first one with ENOTSUP, after
+ * the slots and queries of the operations before it.
+ */
+static int
+xe_video_simulate(
+	struct xe_vk_session *session,
+	const struct xe_gfx_op *const *lists,
+	const uint32_t *counts,
+	uint32_t list_count,
+	int apply)
+{
+	struct xe_video_simulation table[XE_VIDEO_SUBMIT_SESSIONS];
+	struct xe_video_mfx_decode decode;
+	struct xe_video_simulation *state;
+	const struct xe_video_command *begin;
+	const struct xe_video_command *command;
+	const struct xe_gfx_op *op;
+	struct xe_gfx_query_pool *query_pool;
+	const char *reason;
+	uint32_t simulated;
+	uint32_t list;
+	uint32_t index;
+	uint32_t slot;
+	uint32_t query_index;
+	uint32_t query_decodes;
+	int32_t query_status;
+	int query_active;
+	int error;
+
+	/* Starts with no session met. */
+	simulated = 0U;
+	kern_memset(table, 0, sizeof(table));
+
+	/* Walks every command buffer; a coding scope starts and ends within one. */
+	for (list = 0U; list < list_count; list++) {
+		begin = NULL;
+		state = NULL;
+		query_pool = NULL;
+		query_index = 0U;
+		query_status = XE_VIDEO_STATUS_COMPLETE;
+		query_decodes = 0U;
+		query_active = 0;
+		for (index = 0U; index < counts[list]; index++) {
+			op = &lists[list][index];
+
+			/* Only video commands and the queries run on the video family. */
+			if (op->kind == XE_GFX_OP_QUERY_RESET) {
+				/* A reset belongs outside a coding scope, and within its pool. */
+				if (begin != NULL) {
+					kern_logf("xe: video: submission refused: a query reset within a coding scope\n");
+					return EBADMSG;
+				}
+				if (drv_xe_gfx_query_in_range(op->u.query.pool, op->u.query.first, op->u.query.count) != 0) {
+					kern_logf("xe: video: submission refused: a query reset past its pool\n");
+					return EBADMSG;
+				}
+
+				/* A result status pool's reset runs on the CPU now. */
+				if (apply) {
+					error = drv_xe_gfx_query_execute(session, op);
+					if (error != 0)
+						return error;
+				}
+				continue;
+			}
+			if (op->kind == XE_GFX_OP_QUERY_BEGIN) {
+				/* A result status query, begun in a scope, while no other is. */
+				if (begin == NULL ||
+				    !drv_xe_gfx_query_pool_is_status(op->u.query.pool) ||
+				    query_active) {
+					kern_logf("xe: video: submission refused: a query begun outside a coding scope, of another type, or within another\n");
+					return EBADMSG;
+				}
+
+				/* The query takes what the decode within it does. */
+				query_pool = op->u.query.pool;
+				query_index = op->u.query.first;
+				query_status = XE_VIDEO_STATUS_COMPLETE;
+				query_decodes = 0U;
+				query_active = 1;
+				continue;
+			}
+			if (op->kind == XE_GFX_OP_QUERY_END) {
+				/* The end of the query begun in this scope. */
+				if (begin == NULL ||
+				    !query_active ||
+				    op->u.query.pool != query_pool ||
+				    op->u.query.first != query_index) {
+					kern_logf("xe: video: submission refused: a query ended that was not begun in the coding scope\n");
+					return EBADMSG;
+				}
+				if (apply)
+					drv_xe_gfx_query_status_end(query_pool, query_index, query_status);
+
+				/* No query is active in the scope from here. */
+				query_active = 0;
+				continue;
+			}
+			if (op->kind != XE_GFX_OP_VIDEO_BEGIN &&
+			    op->kind != XE_GFX_OP_VIDEO_CONTROL &&
+			    op->kind != XE_GFX_OP_VIDEO_DECODE &&
+			    op->kind != XE_GFX_OP_VIDEO_END) {
+				kern_logf("xe: video: submission refused: operation kind %u on the video family\n", (unsigned)op->kind);
+				return EBADMSG;
+			}
+
+			/* A command that carried more than it could hold breaks the API's limits. */
+			command = op->u.video;
+			if (command == NULL || command->oversize) {
+				kern_logf("xe: video: submission refused: too many slots or references\n");
+				return EBADMSG;
+			}
+
+			/* Moves the scope and the slots by the command. */
+			switch (op->kind) {
+			case XE_GFX_OP_VIDEO_BEGIN:
+				/* A begin inside a scope breaks the rules; a new scope starts. */
+				if (begin != NULL)
+					return EBADMSG;
+				state = xe_video_simulated(table, &simulated, session, command->session);
+				if (state == NULL) {
+					kern_logf("xe: video: submission refused: unknown, lost or too many video sessions\n");
+					return EBADMSG;
+				}
+				error = xe_video_simulate_begin(session, command, state);
+				if (error != 0)
+					return error;
+				begin = command;
+
+				/* Running, the session's slots are the simulated ones. */
+				if (apply)
+					kern_memcpy(state->session->slots, state->slots, sizeof(state->slots));
+				break;
+			case XE_GFX_OP_VIDEO_CONTROL:
+				/* A control outside a scope breaks the rules; a reset makes every slot inactive. */
+				if (begin == NULL)
+					return EBADMSG;
+				if ((command->flags & XE_VIDEO_CONTROL_RESET) != 0U) {
+					for (slot = 0U; slot < XE_VIDEO_MAX_DPB_SLOTS; slot++)
+						state->slots[slot].active = 0;
+					state->reset_done = 1;
+				}
+
+				/* Running, the session takes the reset. */
+				if (apply) {
+					kern_memcpy(state->session->slots, state->slots, sizeof(state->slots));
+					state->session->reset_done = state->reset_done;
+				}
+				break;
+			case XE_GFX_OP_VIDEO_DECODE:
+				/* A decode outside a scope, a second one within a query, or one breaking the slot rules, refuses the submission. */
+				if (begin == NULL)
+					return EBADMSG;
+				if (query_active && query_decodes != 0U) {
+					kern_logf("xe: video: submission refused: a second decode within one query\n");
+					return EBADMSG;
+				}
+				if (query_active)
+					query_decodes++;
+				error = xe_video_simulate_decode(session, command, begin, state);
+				if (error != 0)
+					return error;
+
+				/* Running, the decode is checked against what the decoder takes; a skipped decode still moves the slots. */
+				if (apply) {
+					if (state->session->codec == XE_VIDEO_CODEC_H265)
+						reason = xe_video_h265_prepare(session, command, begin, state->session);
+					else
+						reason = xe_video_check(session, command, begin, state->session, &decode);
+					if (reason == NULL)
+						return ENOTSUP;
+					xe_video_skip(reason);
+					query_status = XE_VIDEO_STATUS_ERROR;
+					kern_memcpy(state->session->slots, state->slots, sizeof(state->slots));
+				}
+				break;
+			default:
+				/* An end closes the scope, and the queries begun in it must have ended. */
+				if (begin == NULL)
+					return EBADMSG;
+				if (query_active) {
+					kern_logf("xe: video: submission refused: a query not ended in its coding scope\n");
+					return EBADMSG;
+				}
+				begin = NULL;
+				state = NULL;
+				break;
+			}
+		}
+
+		/* A scope left open at the end of a command buffer breaks the rules. */
+		if (begin != NULL) {
+			kern_logf("xe: video: submission refused: a coding scope is not ended\n");
+			return EBADMSG;
+		}
+	}
+
+	/* Succeeded: the submission follows the rules, or has run. */
+	return 0;
+}
+
+/*
+ * Simulates a begin: the session must be bound and its parameters its own
+ * (of its codec); the slots it binds must be in range and given once, and a
+ * slot that holds a picture must be bound to that picture; a slot without a
+ * picture is deactivated.
+ */
+static int
+xe_video_simulate_begin(
+	struct xe_vk_session *session,
+	const struct xe_video_command *command,
+	struct xe_video_simulation *state)
+{
+	const struct xe_video_parameters *parameters;
+	const struct xe_video_slot_info *slot;
+	uint32_t index;
+	uint32_t other;
+
+	/* Every binding of the session must hold memory that still has storage. */
+	if (!xe_video_bound(session, state->session)) {
+		kern_logf("xe: video: submission refused: the video session's memory is not bound\n");
+		return EBADMSG;
+	}
+
+	/* Parameters, when given, must be of the session and of its codec. */
+	if (command->parameters != 0U) {
+		parameters = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, command->parameters);
+		if (parameters == NULL ||
+		    parameters->session != command->session ||
+		    parameters->codec != state->session->codec) {
+			kern_logf("xe: video: submission refused: parameters not of the video session\n");
+			return EBADMSG;
+		}
+	}
+
+	/* Checks and applies every slot the begin names. */
+	for (index = 0U; index < command->slot_count; index++) {
+		slot = &command->slots[index];
+
+		/* A slot index past the session's, or below the no-slot -1, breaks the rules. */
+		if (slot->index < -1 || slot->index >= (int32_t)state->session->max_dpb_slots)
+			return EBADMSG;
+
+		/* A picture without a slot is a setup picture; it moves no slot. */
+		if (slot->index < 0) {
+			if (!slot->has_picture)
+				return EBADMSG;
+			continue;
+		}
+
+		/* A slot index given twice breaks the rules. */
+		for (other = 0U; other < index; other++) {
+			if (command->slots[other].index == slot->index)
+				return EBADMSG;
+		}
+
+		/* A slot without a picture is deactivated. */
+		if (!slot->has_picture) {
+			state->slots[slot->index].active = 0;
+			continue;
+		}
+
+		/* An active slot must be bound to the picture it holds. */
+		if (state->slots[slot->index].active &&
+		    (state->slots[slot->index].view != slot->picture.view ||
+		     state->slots[slot->index].layer != slot->picture.layer)) {
+			kern_logf("xe: video: submission refused: slot %d bound to a picture it does not hold\n", (int)slot->index);
+			return EBADMSG;
+		}
+	}
+
+	/* Succeeded: the begin follows the rules. */
+	return 0;
+}
+
+/*
+ * Simulates a decode: the session must have been reset; the bitstream's
+ * buffer must exist, be bound and hold the range; the output's and every
+ * reference's picture view must exist with its image; every reference must
+ * be an active slot the begin bound, given once; a setup slot must be a slot
+ * the begin bound to the decode's output.  After the decode the setup slot
+ * holds the output when the picture is a reference, and is inactive
+ * otherwise.
+ */
+static int
+xe_video_simulate_decode(
+	struct xe_vk_session *session,
+	const struct xe_video_command *command,
+	const struct xe_video_command *begin,
+	struct xe_video_simulation *state)
+{
+	const struct xe_video_slot_info *reference;
+	const struct xe_video_slot_info *bound;
+	const struct xe_gfx_buffer *buffer;
+	uint32_t index;
+	uint32_t other;
+	int found;
+
+	/* A decode before the session's first reset breaks the rules. */
+	if (!state->reset_done) {
+		kern_logf("xe: video: submission refused: decode before the video session was reset\n");
+		return EBADMSG;
+	}
+
+	/* The bitstream's buffer must exist, be bound and hold the range. */
+	buffer = drv_xe_vk_object_lookup(session, XE_VK_OBJ_BUFFER, command->buffer);
+	if (buffer == NULL || buffer->memory == NULL) {
+		kern_logf("xe: video: submission refused: the bitstream buffer is unknown or not bound\n");
+		return EBADMSG;
+	}
+	if (command->offset > buffer->size || command->range > buffer->size - command->offset) {
+		kern_logf("xe: video: submission refused: the bitstream range runs past its buffer\n");
+		return EBADMSG;
+	}
+
+	/* The output's picture view must exist, with its image. */
+	if (xe_video_view_image(session, command->destination.view) == NULL) {
+		kern_logf("xe: video: submission refused: the output's image view is unknown or its image destroyed\n");
+		return EBADMSG;
+	}
+
+	/* The references must not be more than the session takes. */
+	if (command->reference_count > state->session->max_references)
+		return EBADMSG;
+
+	/* Every reference is an active slot bound in the begin, given once, whose picture view still has its image. */
+	for (index = 0U; index < command->reference_count; index++) {
+		reference = &command->references[index];
+		if (reference->index < 0 || reference->index >= (int32_t)state->session->max_dpb_slots)
+			return EBADMSG;
+		if (!state->slots[reference->index].active)
+			return EBADMSG;
+		bound = xe_video_begin_slot(begin, reference->index);
+		if (bound == NULL || !bound->has_picture)
+			return EBADMSG;
+		if (xe_video_view_image(session, bound->picture.view) == NULL) {
+			kern_logf("xe: video: submission refused: a reference's image view is unknown or its image destroyed\n");
+			return EBADMSG;
+		}
+		for (other = 0U; other < index; other++) {
+			if (command->references[other].index == reference->index)
+				return EBADMSG;
+		}
+	}
+
+	/* A decode without a setup slot moves no slot. */
+	if (!command->has_setup)
+		return 0;
+
+	/* The setup slot is a slot of the session whose picture was bound in the begin. */
+	if (command->setup.index < 0 || command->setup.index >= (int32_t)state->session->max_dpb_slots)
+		return EBADMSG;
+	if (!command->setup.has_picture)
+		return EBADMSG;
+	if (!xe_video_same_picture(&command->setup.picture, &command->destination))
+		return EBADMSG;
+	found = xe_video_begin_picture(begin, &command->setup.picture);
+	if (!found)
+		return EBADMSG;
+
+	/* A reference picture fills the setup slot; any other leaves it inactive. */
+	state->slots[command->setup.index].active = 0;
+	if (xe_video_is_reference(command)) {
+		state->slots[command->setup.index].active = 1;
+		state->slots[command->setup.index].view = command->setup.picture.view;
+		state->slots[command->setup.index].layer = command->setup.picture.layer;
+	}
+
+	/* Succeeded: the decode follows the rules. */
+	return 0;
+}
+
+/*
+ * Reports whether every binding of a session holds memory that still has
+ * storage: each memory is looked up again, and the bound range must lie
+ * inside both the memory's size and its storage.
+ */
+static int
+xe_video_bound(
+	struct xe_vk_session *session,
+	const struct xe_video_session *video)
+{
+	const struct xe_gfx_memory *memory;
+	const struct xe_video_bind *bind;
+	uint32_t index;
+
+	/* Every binding was bound. */
+	if (video->bound_mask != (1U << video->bind_count) - 1U)
+		return 0;
+
+	/* Each one's memory still exists, has its storage and holds the range. */
+	for (index = 0U; index < video->bind_count; index++) {
+		bind = &video->binds[index];
+		memory = drv_xe_vk_object_lookup(session, XE_VK_OBJ_MEMORY, bind->memory);
+		if (memory == NULL || memory->object == NULL)
+			return 0;
+		if (bind->offset > memory->size || bind->size > memory->size - bind->offset)
+			return 0;
+		if (bind->offset > memory->object->bytes || bind->size > memory->object->bytes - bind->offset)
+			return 0;
+	}
+
+	/* Succeeded: the session is bound. */
+	return 1;
+}
+
+/* Finds the slot of an index a begin bound, or NULL. */
+static const struct xe_video_slot_info *
+xe_video_begin_slot(
+	const struct xe_video_command *begin,
+	int32_t index)
+{
+	uint32_t item;
+
+	/* The begin's slots. */
+	for (item = 0U; item < begin->slot_count; item++) {
+		if (begin->slots[item].index == index)
+			return &begin->slots[item];
+	}
+
+	/* The begin did not bind the slot. */
+	return NULL;
+}
+
+/* Reports whether a begin bound a picture, with or without a slot. */
+static int
+xe_video_begin_picture(
+	const struct xe_video_command *begin,
+	const struct xe_video_resource *picture)
+{
+	uint32_t item;
+
+	/* The begin's slots that carry a picture. */
+	for (item = 0U; item < begin->slot_count; item++) {
+		if (begin->slots[item].has_picture && xe_video_same_picture(&begin->slots[item].picture, picture))
+			return 1;
+	}
+
+	/* The begin did not bind the picture. */
+	return 0;
+}
+
+/* Reports whether two picture resources name the same view and layer. */
+static int
+xe_video_same_picture(
+	const struct xe_video_resource *first,
+	const struct xe_video_resource *second)
+{
+	/* The view and the layer decide. */
+	if (first->view != second->view || first->layer != second->layer)
+		return 0;
+
+	/* Succeeded: the same picture. */
+	return 1;
+}
+
+/*
+ * Checks an H.264 decode against what the decoder takes: returns NULL when
+ * it can be decoded, or why it is skipped.  A decode that passes has its
+ * sets, its slices and its bitstream's addresses in `decode`.
+ */
+static const char *
+xe_video_check(
+	struct xe_vk_session *session,
+	const struct xe_video_command *command,
+	const struct xe_video_command *begin,
+	struct xe_video_session *video,
+	struct xe_video_mfx_decode *decode)
+{
+	const struct xe_video_parameters *parameters;
+	const struct xe_video_sps *sps;
+	const struct xe_video_pps *pps;
+	const struct xe_gfx_image *destination;
+	const struct xe_gfx_image *reference;
+	const struct xe_video_slot_info *bound;
+	const char *reason;
+	uint32_t index;
+
+	/* The picture's sets must be in the scope's parameters. */
+	parameters = NULL;
+	if (begin->parameters != 0U)
+		parameters = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, begin->parameters);
+	if (parameters == NULL || !command->has_picture)
+		return "no parameters or picture information";
+	pps = drv_xe_video_find_pps(parameters, command->sps_id, command->pps_id);
+	if (pps == NULL)
+		return "picture parameter set not found";
+	if (pps->sps_id >= XE_VIDEO_SPS_IDS || parameters->sps[pps->sps_id] == NULL)
+		return "sequence parameter set not found";
+	sps = parameters->sps[pps->sps_id];
+
+	/* The sets' values must be ones the decoder takes. */
+	reason = drv_xe_video_mfx_check_sets(sps, pps);
+	if (reason != NULL)
+		return reason;
+
+	/* The picture must fit the session. */
+	if (sps->pic_width_in_mbs_minus1 + 1U > video->width_mbs ||
+	    sps->pic_height_in_map_units_minus1 + 1U > video->height_mbs)
+		return "picture larger than the video session";
+
+	/* The slices must lie in the bitstream range, each with its start code. */
+	reason = xe_video_check_slices(session, command, video, decode);
+	if (reason != NULL)
+		return reason;
+
+	/* The output must hold the picture; every reference must be laid out as it. */
+	destination = xe_video_view_image(session, command->destination.view);
+	reason = xe_video_check_picture(session, &command->destination, sps->pic_width_in_mbs_minus1 + 1U, sps->pic_height_in_map_units_minus1 + 1U, NULL);
+	if (reason != NULL)
+		return reason;
+	for (index = 0U; index < command->reference_count; index++) {
+		bound = xe_video_begin_slot(begin, command->references[index].index);
+		if (bound == NULL)
+			return "reference not bound";
+		reference = xe_video_view_image(session, bound->picture.view);
+		if (reference == NULL || destination == NULL)
+			return "reference picture without an image";
+		reason = xe_video_check_picture(session, &bound->picture, sps->pic_width_in_mbs_minus1 + 1U, sps->pic_height_in_map_units_minus1 + 1U, destination);
+		if (reason != NULL)
+			return reason;
+	}
+
+	/* The session's bindings must be page-aligned addresses. */
+	reason = xe_video_check_binds(session, video);
+	if (reason != NULL)
+		return reason;
+
+	/* Keeps the sets the picture decodes with. */
+	decode->sps = sps;
+	decode->pps = pps;
+
+	/* Succeeded: the decoder takes the picture. */
+	return NULL;
+}
+
+/*
+ * Checks a decode's slices: one to 256 of them, strictly increasing
+ * offsets at least four bytes apart, inside the range (which is inside the
+ * bitstream buffer), each starting with a start code (three or four bytes)
+ * in its first four bytes.  Each slice's bounds go into the session's
+ * scratch, and the bitstream's addresses into `decode`: the page the range
+ * starts in, the bytes into that page, and the end of the buffer rounded up
+ * to its page (the MFX's and HCP's upper bound is a 4 KiB-aligned address;
+ * the memory is bound in whole pages, so the rest of that page is the
+ * buffer's memory).  The range is read on the CPU after its cache lines
+ * were flushed, as the memory may be uncached.
+ */
+static const char *
+xe_video_check_slices(
+	struct xe_vk_session *session,
+	const struct xe_video_command *command,
+	struct xe_video_session *video,
+	struct xe_video_mfx_decode *decode)
+{
+	const struct xe_gfx_buffer *buffer;
+	const uint8_t *bytes;
+	uint64_t end;
+	uint64_t start;
+	uint64_t buffer_va;
+	uint32_t index;
+	uint32_t next;
+	uint32_t at;
+	int found;
+
+	/* One to 256 slices. */
+	if (command->slice_count == 0U)
+		return "no slice";
+	if (command->slice_count > XE_VIDEO_MAX_SLICES)
+		return "more than 256 slices";
+
+	/* The range must lie in a bound buffer. */
+	buffer = drv_xe_vk_object_lookup(session, XE_VK_OBJ_BUFFER, command->buffer);
+	if (buffer == NULL || buffer->memory == NULL)
+		return "bitstream buffer not bound";
+	if (command->offset > buffer->size || command->range > buffer->size - command->offset)
+		return "bitstream range past the buffer";
+	if ((command->offset % 32U) != 0U)
+		return "bitstream offset not a multiple of 32";
+
+	/* The CPU view of the range, to find the start codes. */
+	bytes = drv_xe_gfx_memory_cpu(buffer->memory, buffer->offset + command->offset, command->range);
+	if (bytes == NULL)
+		return "bitstream buffer has no storage";
+	drv_xe_gfx_memory_flush(buffer->memory, bytes, command->range);
+
+	/* Each slice: increasing offsets at least 4 bytes apart, in the range, with a start code. */
+	for (index = 0U; index < command->slice_count; index++) {
+		/* Where the next slice starts, or the range's end for the last one. */
+		end = command->range;
+		if (index + 1U < command->slice_count)
+			end = command->slices[index + 1U];
+		if (end > command->range || (uint64_t)command->slices[index] + 4U > end)
+			return "slice shorter than 4 bytes, out of order or past the range";
+
+		/* A start code, 00 00 01, in the slice's first four bytes; the slice begins after it. */
+		found = 0;
+		for (at = 0U; at + 2U < 4U && !found; at++) {
+			next = command->slices[index] + at;
+			if (bytes[next] == 0U && bytes[next + 1U] == 0U && bytes[next + 2U] == 1U) {
+				found = 1;
+				video->slice_starts[index] = next + 3U;
+				video->slice_ends[index] = (uint32_t)end;
+			}
+		}
+		if (!found)
+			return "slice without a start code";
+	}
+
+	/* The GPU addresses of the range and of the buffer's end. */
+	buffer_va = drv_xe_gfx_memory_va(buffer->memory, buffer->offset);
+	if (buffer_va == 0U)
+		return "bitstream buffer without an address";
+	start = buffer_va + command->offset;
+	decode->bitstream_base = start & ~(uint64_t)(XE_VIDEO_ALIGN - 1U);
+	decode->skew = (uint32_t)(start - decode->bitstream_base);
+	decode->bitstream_end = (buffer_va + buffer->size + XE_VIDEO_ALIGN - 1U) & ~(uint64_t)(XE_VIDEO_ALIGN - 1U);
+
+	/* The slices, from the session's scratch. */
+	decode->slice_count = command->slice_count;
+	decode->slice_starts = video->slice_starts;
+	decode->slice_ends = video->slice_ends;
+
+	/* Succeeded: the slices lie in the bitstream. */
+	return NULL;
+}
+
+/*
+ * Checks one picture of a decode: its view's image must be an NV12 picture
+ * in Tile4 with a decode usage, large enough for the sequence, at a coded
+ * offset and layer of zero, page-aligned, and, for a reference, laid out as
+ * the output is.
+ */
+static const char *
+xe_video_check_picture(
+	struct xe_vk_session *session,
+	const struct xe_video_resource *picture,
+	uint32_t width_mbs,
+	uint32_t height_mbs,
+	const struct xe_gfx_image *reference)
+{
+	const struct xe_gfx_image *image;
+	uint64_t va;
+
+	/* The picture's image must exist, be an NV12 picture of the decoder and bound. */
+	image = xe_video_view_image(session, picture->view);
+	if (image == NULL || image->memory == NULL)
+		return "picture without a bound image";
+	if (image->format != XE_VIDEO_FORMAT_NV12 || image->planar == 0U)
+		return "picture not NV12";
+	if (image->linear != 0U)
+		return "picture not in Tile4";
+	if ((image->usage & (XE_VIDEO_USAGE_DECODE_DST | XE_VIDEO_USAGE_DECODE_DPB)) == 0U)
+		return "picture image without a decode usage";
+
+	/* The whole picture from the image's origin. */
+	if (picture->x != 0 || picture->y != 0 || picture->layer != 0U)
+		return "coded offset or layer not zero";
+	if (width_mbs > xe_video_mbs(image->width) || height_mbs > xe_video_mbs(image->height))
+		return "picture larger than its image";
+
+	/* A reference must be laid out as the output: same format, pitch and CbCr plane row. */
+	if (reference != NULL &&
+	    (image->format != reference->format ||
+	     image->pitch != reference->pitch ||
+	     image->chroma_rows != reference->chroma_rows))
+		return "reference laid out unlike the output";
+
+	/* The image's address must be page-aligned. */
+	va = drv_xe_gfx_memory_va(image->memory, image->offset);
+	if (va == 0U || (va % XE_VIDEO_ALIGN) != 0U)
+		return "picture address not page-aligned";
+
+	/* Succeeded: the decoder takes the picture. */
+	return NULL;
+}
+
+/* Checks that every binding of a session has a page-aligned GPU address. */
+static const char *
+xe_video_check_binds(
+	struct xe_vk_session *session,
+	const struct xe_video_session *video)
+{
+	uint64_t va;
+	uint32_t index;
+
+	/* Each binding's address. */
+	for (index = 0U; index < video->bind_count; index++) {
+		va = xe_video_bind_address(session, video, index);
+		if (va == 0U || (va % XE_VIDEO_ALIGN) != 0U)
+			return "session memory address not page-aligned";
+	}
+
+	/* Succeeded: every binding is addressable. */
+	return NULL;
+}
+
+/* Finds the image of a view identity, or NULL (the view is unknown or its image was destroyed). */
+static const struct xe_gfx_image *
+xe_video_view_image(
+	struct xe_vk_session *session,
+	uint64_t view)
+{
+	const struct xe_gfx_view *found;
+
+	/* The view, then its image. */
+	found = drv_xe_vk_object_lookup(session, XE_VK_OBJ_IMAGE_VIEW, view);
+	if (found == NULL)
+		return NULL;
+
+	/* Succeeded: reports the view's image. */
+	return found->image;
+}
+
+/* Reports whether a decode's picture is a reference picture (H.264's or H.265's flag). */
+static int
+xe_video_is_reference(
+	const struct xe_video_command *command)
+{
+	/* The H.265 picture's IsReference, else the H.264 picture's is_reference. */
+	if (command->has_h265_picture)
+		return (command->h265_picture.flags & XE_VIDEO_H265_PICTURE_REFERENCE) != 0U;
+	if (command->has_picture)
+		return (command->picture_flags & XE_VIDEO_PICTURE_IS_REFERENCE) != 0U;
+
+	/* No picture information: not a reference. */
+	return 0;
+}
+
+/* Logs a skipped decode, the first 32 of them. */
+static void
+xe_video_skip(
+	const char *reason)
+{
+	static unsigned said;
+
+	/* Only the first ones. */
+	if (said >= 32U)
+		return;
+	said++;
+	kern_logf("xe: video: skip decode: %s\n", reason);
+}
+
+/* Reports the GPU address of one binding of a session's memory; 0 when its memory has none. */
+static uint64_t
+xe_video_bind_address(
+	struct xe_vk_session *session,
+	const struct xe_video_session *video,
+	uint32_t index)
+{
+	struct xe_gfx_memory *memory;
+
+	/* The binding's memory, looked up by its identity, then the address at the binding's offset. */
+	memory = drv_xe_vk_object_lookup(session, XE_VK_OBJ_MEMORY, video->binds[index].memory);
+	return drv_xe_gfx_memory_va(memory, video->binds[index].offset);
+}
+
+/* Reports the GPU address of the picture of a view (its image's start, the Y plane); 0 without one. */
+static uint64_t
+xe_video_picture_address(
+	struct xe_vk_session *session,
+	uint64_t view)
+{
+	const struct xe_gfx_image *image;
+
+	/* The view's image. */
+	image = xe_video_view_image(session, view);
+	if (image == NULL)
+		return 0U;
+
+	/* The image's address in its memory. */
+	return drv_xe_gfx_memory_va(image->memory, image->offset);
+}
+
+/*
+ * Checks an H.265 decode against what the decoder takes and resolves it into
+ * the session's HCP decode: returns NULL when it can be decoded, or why it
+ * is skipped.
+ *
+ * The picture's sets must be in the scope's parameters and taken by the
+ * decoder, the picture must fit the session, the slice segments must lie in
+ * the bitstream range each with its start code, the output and the
+ * references must be NV12 pictures laid out alike, and the session's
+ * bindings addressable (as an H.264 decode's).  Then each slice segment's
+ * header is read from the bitstream with the picture's reference sets: the
+ * first starts the picture, every segment's address follows the last's, and
+ * the current references are at most the decoder's eight.
+ */
+static const char *
+xe_video_h265_prepare(
+	struct xe_vk_session *session,
+	const struct xe_video_command *command,
+	const struct xe_video_command *begin,
+	struct xe_video_session *video)
+{
+	struct xe_video_mfx_decode bitstream;
+	struct xe_video_h265_geometry geometry;
+	struct xe_video_hcp_decode *hcp;
+	const struct xe_video_parameters *parameters;
+	const struct xe_video_h265_picture *picture;
+	const struct xe_video_h265_sps *sps;
+	const struct xe_video_h265_pps *pps;
+	const struct xe_video_h265_slice *independent;
+	const struct xe_video_slot_info *slot;
+	const struct xe_video_slot_info *bound;
+	const struct xe_gfx_image *destination;
+	const struct xe_gfx_image *reference;
+	const struct xe_gfx_buffer *buffer;
+	const uint8_t *bytes;
+	const uint8_t *sets[3];
+	const char *reason;
+	uint32_t width_mbs;
+	uint32_t height_mbs;
+	uint32_t index;
+	uint32_t set;
+	uint32_t entry;
+	uint32_t start;
+	uint32_t end;
+	uint32_t motion;
+	uint8_t chosen;
+
+	hcp = video->hcp;
+	kern_memset(hcp, 0, sizeof(*hcp));
+	picture = &command->h265_picture;
+
+	/* The picture's sets must be in the scope's parameters, and the decoder take them. */
+	parameters = NULL;
+	if (begin->parameters != 0U)
+		parameters = drv_xe_vk_object_lookup(session, XE_VK_OBJ_VIDEO_SESSION_PARAMETERS, begin->parameters);
+	if (parameters == NULL || parameters->codec != XE_VIDEO_CODEC_H265 || !command->has_h265_picture)
+		return "no parameters or picture information";
+	pps = drv_xe_video_h265_find_pps(parameters, picture->vps_id, picture->sps_id, picture->pps_id);
+	if (pps == NULL)
+		return "picture parameter set not found";
+	sps = drv_xe_video_h265_find_sps(parameters, picture->vps_id, picture->sps_id);
+	if (sps == NULL)
+		return "sequence parameter set not found";
+	reason = drv_xe_video_h265_check(sps, pps);
+	if (reason != NULL)
+		return reason;
+
+	/* The picture must fit the session. */
+	if (sps->width > video->width || sps->height > video->height)
+		return "picture larger than the video session";
+
+	/* The slice segments must lie in the bitstream range, each with its start code. */
+	kern_memset(&bitstream, 0, sizeof(bitstream));
+	reason = xe_video_check_slices(session, command, video, &bitstream);
+	if (reason != NULL)
+		return reason;
+
+	/* The output must hold the picture; every reference must be laid out as it. */
+	width_mbs = xe_video_mbs(sps->width);
+	height_mbs = xe_video_mbs(sps->height);
+	destination = xe_video_view_image(session, command->destination.view);
+	reason = xe_video_check_picture(session, &command->destination, width_mbs, height_mbs, NULL);
+	if (reason != NULL)
+		return reason;
+	for (index = 0U; index < command->reference_count; index++) {
+		bound = xe_video_begin_slot(begin, command->references[index].index);
+		if (bound == NULL)
+			return "reference not bound";
+		reference = xe_video_view_image(session, bound->picture.view);
+		if (reference == NULL || destination == NULL)
+			return "reference picture without an image";
+		reason = xe_video_check_picture(session, &bound->picture, width_mbs, height_mbs, destination);
+		if (reason != NULL)
+			return reason;
+	}
+
+	/* The session's bindings must be page-aligned addresses. */
+	reason = xe_video_check_binds(session, video);
+	if (reason != NULL)
+		return reason;
+
+	/* The references the decode names: each slot's order count and long-term mark. */
+	for (index = 0U; index < XE_VIDEO_H265_SLOTS; index++)
+		hcp->place[index] = XE_VIDEO_H265_NO_SLOT;
+	for (index = 0U; index < command->reference_count; index++) {
+		slot = &command->references[index];
+		if (slot->index < 0 || slot->index >= (int32_t)XE_VIDEO_H265_SLOTS || !slot->has_reference)
+			continue;
+		hcp->slots[slot->index].present = true;
+		hcp->slots[slot->index].poc = slot->poc[0];
+		hcp->slots[slot->index].long_term = (slot->reference_flags & XE_VIDEO_H265_REFERENCE_LONG_TERM) != 0U;
+	}
+
+	/* The decoder's places: each slot of the three current sets the decode has, in their order, at most eight. */
+	sets[0] = picture->before;
+	sets[1] = picture->after;
+	sets[2] = picture->long_term;
+	for (set = 0U; set < 3U; set++) {
+		for (entry = 0U; entry < XE_VIDEO_H265_SET_ENTRIES; entry++) {
+			chosen = sets[set][entry];
+			if (chosen >= XE_VIDEO_H265_SLOTS || !hcp->slots[chosen].present || hcp->place[chosen] != XE_VIDEO_H265_NO_SLOT)
+				continue;
+			if (hcp->reference_count >= XE_VIDEO_HCP_REFERENCES)
+				return "more than eight current reference pictures";
+			bound = xe_video_begin_slot(begin, (int32_t)chosen);
+			if (bound == NULL)
+				return "current reference not bound";
+			hcp->place[chosen] = (uint8_t)hcp->reference_count;
+			hcp->references[hcp->reference_count].picture = xe_video_picture_address(session, bound->picture.view);
+			hcp->references[hcp->reference_count].motion = xe_video_bind_address(session, video, video->row_stores + chosen);
+			hcp->reference_count++;
+		}
+	}
+
+	/* Each slice segment's header, read from the bitstream. */
+	drv_xe_video_h265_geometry(sps, pps, &geometry);
+	buffer = drv_xe_vk_object_lookup(session, XE_VK_OBJ_BUFFER, command->buffer);
+	bytes = drv_xe_gfx_memory_cpu(buffer->memory, buffer->offset + command->offset, command->range);
+	if (bytes == NULL)
+		return "bitstream buffer has no storage";
+	independent = NULL;
+	for (index = 0U; index < command->slice_count; index++) {
+		start = command->slices[index];
+		end = (uint32_t)command->range;
+		if (index + 1U < command->slice_count)
+			end = command->slices[index + 1U];
+		reason = drv_xe_video_h265_slice_read(bytes + start, end - start, sps, pps, picture, hcp->slots, independent, &video->h265_slices[index]);
+		if (reason != NULL)
+			return reason;
+
+		/* The first segment starts the picture, every later one follows the last in the tile scan. */
+		if ((index == 0U) != video->h265_slices[index].first_in_picture)
+			return "slice segments do not start the picture once";
+		if (index != 0U &&
+		    drv_xe_video_h265_tile_scan(&geometry, video->h265_slices[index].address) <=
+		    drv_xe_video_h265_tile_scan(&geometry, video->h265_slices[index - 1U].address))
+			return "slice segment addresses not increasing in the tile scan";
+		if (!video->h265_slices[index].dependent)
+			independent = &video->h265_slices[index];
+	}
+
+	/* The picture, its sets and its scaling matrices. */
+	hcp->sps = sps;
+	hcp->pps = pps;
+	hcp->poc = picture->poc;
+	drv_xe_video_h265_matrices(sps, pps, &hcp->matrices);
+
+	/* The output: its address, pitch and the row its CbCr plane starts at. */
+	hcp->destination = xe_video_picture_address(session, command->destination.view);
+	hcp->pitch = destination->pitch;
+	hcp->chroma_rows = destination->chroma_rows;
+
+	/* The line buffers, and the motion vectors the picture writes: its setup slot's for a reference picture, else the spare buffer. */
+	for (index = 0U; index < XE_VIDEO_HCP_LINE_BUFFERS; index++)
+		hcp->line_buffers[index] = xe_video_bind_address(session, video, index);
+	motion = video->row_stores + video->max_dpb_slots;
+	if (command->has_setup && xe_video_is_reference(command))
+		motion = video->row_stores + (uint32_t)command->setup.index;
+	hcp->motion_write = xe_video_bind_address(session, video, motion);
+
+	/* The bitstream and the segments. */
+	hcp->bitstream_base = bitstream.bitstream_base;
+	hcp->bitstream_end = bitstream.bitstream_end;
+	hcp->skew = bitstream.skew;
+	hcp->slice_count = command->slice_count;
+	hcp->slices = video->h265_slices;
+	hcp->slice_starts = video->slice_starts;
+	hcp->slice_ends = video->slice_ends;
+
+	/* Every buffer is cached, as the executor's other surfaces are. */
+	hcp->mocs = XE2_MOCS_CACHED;
+
+	/* Succeeded: the decoder takes the picture. */
+	return NULL;
 }
