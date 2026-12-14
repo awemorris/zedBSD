@@ -294,7 +294,7 @@ kind that advances a `generation`) through `GPU_DISPLAY_EVENTS` and `poll`.
   acknowledgement), it moves no `sequence` and signals no
   `GPU_DISPLAY_FENCE_HOTPLUG` registration, and `poll` with `POLLPRI` reports it
   until a reply did. It asks the lease holder to compose what the overlay
-  showed; a later commit may show it again. The i915 node raises it.
+  showed; a later commit may show it again. The i915 and xe nodes raise it.
 - The request runs outside the admission, so it works while another thread of the
   same open presents or waits.
 
@@ -378,8 +378,9 @@ driver may also answer it for an output without the plane.
 `GPU_DISPLAY_COMMIT` changes several planes of one leased output at once. Only
 drivers with a commit operation support it; in the tree those are the Raspberry
 Pi VideoCore display (bcm2711), which has two overlays, the VisionFive 2's
-PowerVR node (one overlay) and the i915 node's resident output (one NV12
-overlay on display 13, see below); any other node fails with `EOPNOTSUPP`. The
+PowerVR node (one overlay), the i915 node's resident output (one NV12
+overlay on display 13, see below) and the xe node's panel (one NV12 overlay on
+display 20, see below); any other node fails with `EOPNOTSUPP`. The
 same holds for `GPU_DISPLAY_OVERLAY_INFO`.
 
 - **Planes.** Plane 0 (`GPU_DISPLAY_PLANE_PRIMARY`) shows the whole output,
@@ -464,6 +465,84 @@ fail with `ENOSPC`). The descriptor's colour space 0 (BT.601) is shown as BT.709
 limited range for now, as the compositor's own NV12 composition shows it, since
 no producer names the colour space yet.
 
+**xe.** The panel of a display 20 node (display 1; Meteor Lake, Arrow Lake and
+Lunar Lake) has one overlay plane (`plane_count` 2, `GPU_DISPLAY_HAS_OVERLAYS`,
+`formats` including `GPU_DISPLAY_FORMAT_NV12`) and the driver declares
+`GPU_DISPLAY_OVERLAY_BELOW`. It is offered only while all of these hold, and
+the query, `GPU_DISPLAY_OVERLAY_INFO` and `GPU_IMAGE_LAYOUTS` for NV12 follow
+it as the state changes (a program asks again after a change of the output's
+generation or after an `EOPNOTSUPP`):
+
+- the kernel was built with the overlay (the build option `XE_OVERLAY_ENABLE`;
+  the default build does not offer it yet, so a program meets `plane_count` 1
+  and no NV12 scanout layout there);
+- the panel's plane is flipped natively (section 3.1 of
+  [the xe driver](../architecture/intel-xe-gpu.md); with the copies there is no
+  second plane);
+- the driver has not given the overlays up for the boot (the native display
+  failing does it, see below);
+- no external output is lit (lighting one splits the display buffer in two and
+  takes half of it from the panel).
+
+The external outputs have none: `GPU_DISPLAY_OVERLAY_INFO` on one is `ENOENT`,
+a commit on its lease `EOPNOTSUPP`; the same answers a commit gets on the panel
+while the overlay is not offered (`EOPNOTSUPP`; the info request too).
+
+- **Picture.** An NV12 picture of the overlay's plane (plane 1) is an image with
+  a descriptor, as for i915: Tile4 (`GPU_IMAGE_INTEL_TILE_4`) or linear rows,
+  at most 4096 by 4320 luma pixels. The plane names the descriptor's `stride`
+  and `offset` (the offset on a page); a linear picture's pitch is a multiple of
+  64 bytes at least its width, and its CbCr rows follow the Y rows or lie where
+  the layout parameter says. The source rectangle starts and ends on even
+  coordinates, is at least 20 by 16 and inside the picture; the destination is
+  not empty and inside the output. A scaled picture goes through one of the
+  pipe's two scalers (the first may shrink in both directions, the second only
+  across); a source more than about three times the destination in a direction
+  a scaler can shrink is `EINVAL`, and so is a size no scaler takes.
+  `GPU_DISPLAY_OVERLAY_INFO` reports the largest source (4096 by 4320), the
+  destination as the output's size, scaling up and down and `BELOW`.
+  `GPU_IMAGE_LAYOUTS` for NV12 names Tile4 and linear rows as scanout
+  (together with sampled and shared) when the question names display 1 and the
+  overlay is offered.
+- **Stacking.** The picture shows under the primary (`GPU_DISPLAY_PLANE_BELOW`;
+  the primary is blended over it with its premultiplied alpha) or over it. The
+  primary's state must be shown, cover the whole output unscaled and not be
+  `BELOW`; it is never hidden. A commit may name the primary, the overlay or
+  both, and all of its states show at one vertical blank. A presentation of the
+  primary alone keeps the picture.
+- **Colour.** Colour space 0 (BT.601) is shown as BT.709, as i915 does, so the
+  picture agrees with what a compositor makes of the same NV12 picture; BT.709
+  and BT.2020 are shown as named, and the full-range flag is honoured.
+- **`ENOSPC`, nothing changed.** The picture is refused, and the program
+  composes it into the primary, when: the display buffer's share of the pipe
+  cannot hold the lowest watermark level of the primary and the two halves of
+  the picture (a large picture needs more than the part of the buffer the
+  panel has, and the part is half after an external output was lit once); the
+  memory's slow points (SAGV) would not be kept; the frame buffer compressor is
+  running (it compresses the primary's frames and an NV12 plane next to it is
+  not allowed; a commit that hides the picture is never refused for this); no
+  scaler is free for the scale; a plane's pixel rate is beyond the CD clock
+  (not checked yet: the driver does not know the CD clock); or the driver has
+  no binding left for a new picture (it keeps up to 24 pictures bound and
+  frees the one least recently used that no plane reads). The memory
+  bandwidth is not checked.
+- **Numbers and waits.** A commit that records a state takes the panel's next
+  number, the same count a presentation uses. Like a presentation it waits under
+  the lease for the update before it to latch and returns once its own update is
+  armed (a primary scanned out where it lies waits for its own latch), so
+  `adopted` is usually below `sequence`; `COMMIT_WAIT` and `GPU_DISPLAY_WAIT`
+  wait for the vertical blank. A session that does not hold the panel's lease
+  gets `EBUSY`; a commit of another generation `ESTALE`.
+- **Taking the picture off.** The driver takes the picture off by itself and
+  raises `GPU_DISPLAY_EVENT_OVERLAY_LOST` (section 6) when an external output is
+  about to be lit and when the native display fails (a flip or an update of the
+  planes does not latch); after the failure the overlays stay given up for the
+  boot (frames are copied from then on, and later commits are `EOPNOTSUPP`). Lighting an external output
+  never goes on over a picture: if the picture cannot be taken off, the output
+  stays dark and the present fails with `EIO`. The end of the lease takes the
+  picture off before the plane goes back to the firmware's framebuffer and
+  tells nobody. A commit that hides the picture does not raise the event.
+
 ## 10. Legacy whole-frame present
 
 `GPU_PRESENT` (writable open, `GPU_CAP_PRESENT`) shows one complete frame on the
@@ -492,6 +571,13 @@ node is ungated but its `GPU_DISPLAY_PRESENT` and `GPU_DISPLAY_COMMIT` still wai
 under the lease, for the flip of the record before them (and a zero-copy frame for
 its own flip) before they return, as presentations did under admission; its
 adoption wait therefore answers at once.
+The xe node is ungated the same way on its panel: a presentation or commit waits
+under the lease for the flip or update before it (a frame scanned out where it
+lies for its own flip as well) and returns once its own is armed; its adoption
+wait does not wait, it answers the highest number whose flip it has seen latch
+(`EBUSY` when the open does not hold the lease), and an external output's answers
+the number asked about. The cursor requests do not take the lease's lock; they
+check the lease under a lock of the cursor's own.
 See [the device interface](gpu-interface.md) for the general rules.
 
 ## 12. User-visible side effects
