@@ -12,7 +12,7 @@ An implementation that sets `_XOPEN_UNIX` to a value other than `-1` claims the 
 | Requirement | Status | Depth | Evidence |
 | --- | --- | --- | --- |
 | `_XOPEN_VERSION` is `800` | partial | P | `include/libc/features.h` defines `700` (the value of Issue 7) |
-| Every XSI function and header | partial | R | 123 functions: 115 supported and 8 partial (the System V IPC functions), none missing (table below); 13 XSI headers, all present; all 185 XSI items in headers are present |
+| Every XSI function and header | supported | R | 123 functions: all supported, none missing (table below); 13 XSI headers, all present; all 185 XSI items in headers are present |
 | `_POSIX_FSYNC` | supported | P | `202405L`; `fsync` is a kernel call; `aio_fsync` completes inside the call, which the standard allows ([threads and realtime](threads-realtime.md)) |
 | `_POSIX_THREAD_ATTR_STACKADDR`, `_POSIX_THREAD_ATTR_STACKSIZE` | supported | P | `202405L` and `200809L`; the functions are present (the value `200809L` is not one the standard allows, see [options](options.md)) |
 | `_POSIX_THREAD_PROCESS_SHARED` | supported | R | the four `pthread_*attr_setpshared` functions and the four `pthread_*attr_getpshared` functions exist and the synchronization objects honor the flag (the value `200809L` is not one the standard allows, see [options](options.md)) |
@@ -34,12 +34,12 @@ The 123 functions whose synopsis carries the `XSI` margin code, by result:
 | Result | Functions |
 | --- | --- |
 | supported, depth H (run in a host test against a reference or against expected values) | 46 |
-| supported, depth R (source read against the reference page) | 55 |
+| supported, depth R (source read against the reference page) | 63 |
 | supported, depth P (declared and defined; wrappers of kernel calls) | 14 |
-| partial | 8: `msgget`, `msgsnd`, `msgrcv`, `msgctl`, `semop`, `semctl`, `shmat`, `shmctl` |
+| partial | 0 |
 | missing | none |
 
-The partial rows say what is wrong in their Evidence column. The largest piece is the System V IPC emulation (`msgget` family, `semget` family, `shmget` family in `src/libc/sysv-ipc.c`), which maps the objects onto POSIX message queues, semaphores and shared memory in the C library: a queue holds 16 messages of 248 bytes, `semop` is not atomic as a set and has no `SEM_UNDO`, `semctl` `GETALL` and `SETALL` handle only the first semaphore, and `IPC_SET` does nothing. The host tests ran the C library's own source files compiled for the host, renamed, against the host's implementation: `drand48` and `random` families, `basename`, `dirname`, `tsearch`, `hsearch`, `lsearch`, `insque`, and the Bessel and `lgamma` functions (linked from the objects of `src/libc/math`). `strptime`, `getdate`, `fmtmsg`, `a64l`, `l64a`, `crypt`, the `dbm_*` functions, `nftw`, `getutxid`, `pututxline` and the other `utmpx` functions were run against expected values worked out from the standard, with a fake file system or database where they use one; none of these ran on a target machine.
+The System V IPC functions (`msgget` family, `semget` family, `shmget` family) are implemented in the kernel (`src/kern/sysv-msg.c`, `src/kern/sysv-ipc.c`, `src/kern/sysv-shm.c`), and the C library (`src/libc/sysv-ipc.c`) only reshapes the arguments. Their rows were read against the reference pages and have no gap left in the error cases, `IPC_SET`, `SEM_UNDO` or the counts of `IPC_STAT`; the limits are small fixed numbers (128 objects of each kind, 8192 bytes per message, 16384 bytes per queue, 256 semaphores per set, 1 GiB per segment) and are listed in [syscalls](syscalls.md). The survey read their source and did not run them. The host tests ran the C library's own source files compiled for the host, renamed, against the host's implementation: `drand48` and `random` families, `basename`, `dirname`, `tsearch`, `hsearch`, `lsearch`, `insque`, and the Bessel and `lgamma` functions (linked from the objects of `src/libc/math`). `strptime`, `getdate`, `fmtmsg`, `a64l`, `l64a`, `crypt`, the `dbm_*` functions, `nftw`, `getutxid`, `pututxline` and the other `utmpx` functions were run against expected values worked out from the standard, with a fake file system or database where they use one; none of these ran on a target machine.
 
 ## XSI passages inside other functions
 
@@ -55,7 +55,7 @@ Many functions that are Base carry a few XSI-marked sentences. They were collect
 | `NLSPATH` for the messages of every utility | partial | R | only the `gettext` command uses message catalogs; the other utilities print English messages. Translated catalogs for the utilities are not planned (`catopen`, `catgets` and `gencat` are present) |
 | `exec`: alternate stack cleared, `ST_NOSUID` filesystems give no set-id privilege, mapped shared memory not inherited | supported | R | `src/kern/signal.c` clears the alternate stack; `src/kern/exec.c` honors `MNT_NOSUID` |
 | `exec`: the nice value is kept | supported | P | the process record keeps `nice_value`; not run |
-| `fork` and `_Exit`: `semadj` values cleared and applied | partial | R | there is no `SEM_UNDO`, so none exist (see `semop`) |
+| `fork` and `_Exit`: `semadj` values cleared and applied | supported | R | `src/kern/sysv-ipc.c`: the undo records belong to the process that made them, so a forked child starts with none, and a process's records are applied when it ends (kept across `exec`) |
 | `fork`: interval timers reset in the child | not examined | - | not read in this survey |
 | `_Exit`: attached shared memory detached; `SA_NOCLDWAIT` honored for the parent | supported | R | the mappings die with the address space; `src/kern/process.c` honors `SA_NOCLDWAIT` |
 | `waitpid`, `wait`, `waitid`: `WCONTINUED`, `WIFCONTINUED` | supported | R | `src/kern/process.c` handles `WCONTINUED` |
@@ -63,7 +63,7 @@ Many functions that are Base carry a few XSI-marked sentences. They were collect
 | `close` of the manager side of a pseudo-terminal sends `SIGHUP` to the controlling process | supported | R | `src/kern/tty.c` sends `SIGHUP` to the process group; not run |
 | `open`: `O_SYNC` on regular files even without the Synchronized I/O option | supported | R | `src/kern/file.c` |
 | `mmap`: `MAP_FIXED` | supported | R | `src/kern/syscall.c` |
-| `mq_open`, `sem_open`, `shm_open` names up to `_XOPEN_PATH_MAX` and `_XOPEN_NAME_MAX` | not examined | - | the limits are defined (1024 and 255); the checks of `mq_open` and `sem_open` were not read; `shm_open` takes a slash and one part of at most `NAME_MAX` (255) bytes |
+| `mq_open`, `sem_open`, `shm_open` names up to `_XOPEN_PATH_MAX` and `_XOPEN_NAME_MAX` | not examined | - | the limits are defined (1024 and 255); `shm_open` takes a slash and one part of at most `NAME_MAX` (255) bytes; `mq_open` (`ipc_logic_mq_name` in `src/kern/posix-mq-logic.c`) takes a slash and one part of 1 to 255 bytes (`ENAMETOOLONG` beyond, `EINVAL` for another shape), so both fit; the check of `sem_open` was not read |
 | `rand`, `srand`: period of at least 2^32 | supported | R | `src/libc/strto.c`: 32-bit linear congruential state |
 | `clock`: `CLOCKS_PER_SEC` is one million | supported | R | `include/libc/time.h` |
 | `ilogb`, `ilogbf`, `ilogbl`: domain error for zero, NaN and infinity; `tan` range errors | supported | H | linked from the objects of `src/libc/math`: `EDOM` and `INT_MIN`/`INT_MAX` |
