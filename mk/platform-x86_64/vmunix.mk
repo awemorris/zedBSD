@@ -51,6 +51,8 @@ KERN_SOURCES += \
 	src/hal/x86/io.c \
 	src/hal/x86_64/asm.c \
 	src/hal/x86_64/cr4-policy.c \
+	src/hal/x86_64/xstate-policy.c \
+	src/hal/x86_64/xstate.c \
 	src/hal/x86_64/lib.c \
 	src/hal/x86_64/page.c \
 	src/hal/x86_64/pmem-range.c \
