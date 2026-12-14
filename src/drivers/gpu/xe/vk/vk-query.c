@@ -723,3 +723,34 @@ xe_query_reply_zeros(
 		bytes -= chunk;
 	}
 }
+
+/*
+ * Tells whether a pool is an encode feedback pool.
+ */
+int
+drv_xe_gfx_query_pool_is_feedback(
+	const struct xe_gfx_query_pool *pool)
+{
+	/* Not implemented yet: no pool is an encode feedback pool. */
+	(void)pool;
+	return 0;
+}
+
+/*
+ * Ends one encode feedback query on the CPU.
+ */
+void
+drv_xe_gfx_query_feedback_end(
+	struct xe_gfx_query_pool *pool,
+	uint32_t query,
+	uint64_t offset,
+	uint64_t bytes,
+	uint32_t overrides)
+{
+	/* Not implemented yet: the pool is left as it is. */
+	(void)pool;
+	(void)query;
+	(void)offset;
+	(void)bytes;
+	(void)overrides;
+}
