@@ -24,7 +24,7 @@
  *
  * What is refused: instructions outside the subset (the privileged
  * instructions, the immediate operations on the condition code register and
- * the status register, movep, chk, cas, moves, bit fields, the decimal
+ * the status register, movep, chk, cas2, moves, bit fields, the decimal
  * instructions, exg, cmpm, tas, the memory indirect forms of the full
  * extension word and the suppressed base register, packed decimal operands,
  * every coprocessor other than the floating-point unit and its save,
@@ -111,6 +111,7 @@ enum m68kdec_shape {
 	M68KDEC_S_IMM_EA,	/* ori andi subi addi eori cmpi: size, immediate, ea */
 	M68KDEC_S_BIT_DYN,	/* btst bchg bclr bset with the bit number in a data register */
 	M68KDEC_S_BIT_STATIC,	/* the same with the bit number in an extension word */
+	M68KDEC_S_CAS,		/* cas: size, a register word, a memory alterable ea */
 	M68KDEC_S_MOVE,		/* move and movea */
 	M68KDEC_S_EA_SIZED,	/* clr neg negx not tst: size, ea */
 	M68KDEC_S_EXT,		/* ext.w ext.l extb.l */
@@ -296,7 +297,10 @@ static const struct m68kdec_fp_op m68kdec_fp_ops[] = {
  * Values referenced: [M68KPRM] 8.2 Table 8-2 (bits 15-12 of the operation code) and 8 (the instruction format of each instruction: the fixed bits of the first word, the size field, the opmode field and the mode and register fields).
  */
 static const struct m68kdec_row m68kdec_rows[] = {
-	/* Group 0000: the immediate operations and the bit operations. */
+	/* Group 0000: the immediate operations and the bit operations; cas takes the size code 11 that those leave unused. */
+	{ 0x0AC0, 0xFFC0, M68KDEC_S_CAS, 0, "cas" },
+	{ 0x0CC0, 0xFFC0, M68KDEC_S_CAS, 0, "cas" },
+	{ 0x0EC0, 0xFFC0, M68KDEC_S_CAS, 0, "cas" },
 	{ 0x0000, 0xFF00, M68KDEC_S_IMM_EA, 0, "ori" },
 	{ 0x0200, 0xFF00, M68KDEC_S_IMM_EA, 0, "andi" },
 	{ 0x0400, 0xFF00, M68KDEC_S_IMM_EA, 0, "subi" },
@@ -403,6 +407,7 @@ static int m68kdec_size_suffix(unsigned size_code, const char **suffix);
 static unsigned m68kdec_immediate_for_size(unsigned size_code);
 static int m68kdec_shape_imm_ea(struct m68kdec_state *state, const struct m68kdec_row *row, unsigned word);
 static int m68kdec_shape_bit(struct m68kdec_state *state, unsigned word, int dynamic);
+static int m68kdec_shape_cas(struct m68kdec_state *state, const struct m68kdec_row *row, unsigned word);
 static int m68kdec_shape_move(struct m68kdec_state *state, unsigned word);
 static int m68kdec_shape_ea_sized(struct m68kdec_state *state, const struct m68kdec_row *row, unsigned word);
 static int m68kdec_shape_misc(struct m68kdec_state *state, const struct m68kdec_row *row, unsigned word);
@@ -485,6 +490,9 @@ m68kdec_decode(
 		break;
 	case M68KDEC_S_BIT_STATIC:
 		status = m68kdec_shape_bit(&state, word, 0);
+		break;
+	case M68KDEC_S_CAS:
+		status = m68kdec_shape_cas(&state, row, word);
 		break;
 	case M68KDEC_S_MOVE:
 		status = m68kdec_shape_move(&state, word);
@@ -1360,6 +1368,57 @@ m68kdec_shape_imm_ea(
 	/* Reads the destination. */
 	destination = m68kdec_slot(state, 1);
 	status = m68kdec_ea(state, (word >> 3) & 7U, word & 7U, allowed, M68KDEC_IMM_NONE, destination);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the instruction is read. */
+	return 0;
+}
+
+/*
+ * Reads cas: the size from bits 10-9, the register word, then the memory operand.
+ *
+ * The first word is 0000 1SS0 11 mode register, with SS 01 byte, 10 word and 11 long.  The register word is 0000 000u uu00 0ccc: the update register Du in bits 8-6 and the compare register Dc in bits 2-0, the other bits zero.  The operand is written Dc, Du, ea.  The same first word with the immediate effective address 111:100 is cas2, which this decoder leaves outside its subset.
+ *
+ * Values referenced: [M68KPRM] 4 CAS and CAS2 (Instruction Format, the size field, the effective address table of the memory alterable modes, the Du and Dc fields).
+ */
+static int
+m68kdec_shape_cas(
+	struct m68kdec_state *state,
+	const struct m68kdec_row *row,
+	unsigned word)
+{
+	unsigned size_code;
+	unsigned extension;
+	const char *suffix;
+	char *compare;
+	char *update;
+	char *operand;
+	int status;
+
+	/* Takes the size: the codes 01, 10 and 11 of bits 10-9 are byte, word and long. */
+	size_code = ((word >> 9) & 3U) - 1U;
+	status = m68kdec_size_suffix(size_code, &suffix);
+	if (status != 0)
+		return -1;
+	m68kdec_set_name(state, row->name, suffix);
+
+	/* Reads the register word, whose fixed bits must be zero. */
+	status = m68kdec_fetch16(state, &extension);
+	if (status != 0)
+		return -1;
+	if ((extension & 0xFE38U) != 0)
+		return -1;
+
+	/* Writes the compare register, then the update register. */
+	compare = m68kdec_slot(state, 0);
+	m68kdec_cat_data(state, compare, M68KDEC_OPERAND_SIZE, extension & 7U);
+	update = m68kdec_slot(state, 1);
+	m68kdec_cat_data(state, update, M68KDEC_OPERAND_SIZE, (extension >> 6) & 7U);
+
+	/* Reads the memory operand: only the memory alterable modes are allowed, which also leaves the cas2 word out. */
+	operand = m68kdec_slot(state, 2);
+	status = m68kdec_ea(state, (word >> 3) & 7U, word & 7U, M68KDEC_EA_MALT, M68KDEC_IMM_NONE, operand);
 	if (status != 0)
 		return -1;
 
