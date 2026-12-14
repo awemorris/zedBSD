@@ -142,6 +142,12 @@ print_operand(
 		break;
 
 	case CG_OPD_MEM:
+		/* The word at %gs:0 is a thread-local reference that names no symbol. */
+		if (operand->u.mem.slot < 0 && operand->u.mem.symbol == 0 && operand->u.mem.ref == CG_REF_TLS_LE) {
+			zc_buf_printf(out, "[gs:%ld].%u", (long)operand->u.mem.disp, operand->size);
+			break;
+		}
+
 		zc_buf_putc(out, '[');
 		if (operand->u.mem.slot >= 0) {
 			zc_buf_printf(out, "s%ld", (long)operand->u.mem.slot);
@@ -172,6 +178,10 @@ print_operand(
 			reference = "pcrel";
 			if (operand->u.mem.ref == CG_REF_GOT)
 				reference = "got";
+			else if (operand->u.mem.ref == CG_REF_TLS_LE)
+				reference = "tls_le";
+			else if (operand->u.mem.ref == CG_REF_TLS_IE)
+				reference = "tls_ie";
 
 			zc_buf_printf(out, " %s", reference);
 		}
@@ -321,8 +331,9 @@ show_log(
 	fseek(log, 0, SEEK_END);
 }
 
-/* Whether the modules the fixtures parse are position independent. */
+/* Whether the modules the fixtures parse are position independent, and whether they may go into a shared object. */
 static int fixture_pic;
+static int fixture_shared;
 
 /* The level of the instruction set of the modules the fixtures parse: 0 is the target's default (the 386), 4 the 486, 5 the 586 and 6 the 686. */
 static unsigned fixture_level;
@@ -347,6 +358,7 @@ fixture_parse(
 	if (soft)
 		fx->module.features |= ZC_FEAT_SOFT_FLOAT;
 	fx->module.pic = fixture_pic;
+	fx->module.may_be_shared = fixture_shared;
 
 	/* A module of a newer CPU has the instructions of the older ones and its own; the target's default is the 386, which has none of them. */
 	if (fixture_level >= 4)
@@ -3106,6 +3118,197 @@ test_lower_narrow_extensions(void)
 	fixture_close(&fx);
 }
 
+/*
+ * Checks the thread-local access sequences of an executable: a symbol defined in the module is local-exec (the thread pointer, which is the
+ * word at %gs:0, then the symbol's constant offset from it added by an lea), and any other symbol is initial-exec (the offset read by an
+ * absolute address, added to the thread pointer); the offset into the object is added with the symbol (local-exec) or after the add
+ * (initial-exec).
+ *
+ * Values referenced: [TLS] 4.3 (IA-32 local-exec: movl %gs:0, %eax; leal x@ntpoff(%eax), %eax; initial-exec: movl x@indntpoff, %ecx;
+ * movl %gs:0, %eax; addl %ecx, %eax).
+ */
+static void
+test_tls_local_exec(void)
+{
+	static const char *const ir[] = {
+		"object $t size 8 align 4 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: JMP b1",
+		"1: MOV v0.4, [gs:0].4",
+		"1: LEA v0.4, [$t+v0+0 tls_le].4",
+		"1: MOV %eax.4, v0.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const local_ir[] = {
+		"object $t size 8 align 4 local tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		NULL
+	};
+
+	expect_function_with("local-exec", ir, "f", 0, 0, expected);
+
+	/* A static object is as much in the module as a global one is. */
+	expect_function_with("local-exec of a static object", local_ir, "f", 0, 0, expected);
+}
+
+/* Checks the initial-exec sequence: a symbol the module does not define. */
+static void
+test_tls_initial_exec(void)
+{
+	static const char *const ir[] = {
+		"declare object $u tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $u",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: JMP b1",
+		"1: MOV v1.4, [$u+0 tls_ie].4",
+		"1: MOV v0.4, [gs:0].4",
+		"1: ADD v0.4, v1.4",
+		"1: MOV %eax.4, v0.4",
+		"1: RET mask=1",
+		NULL
+	};
+
+	expect_function_with("initial-exec", ir, "f", 0, 0, expected);
+}
+
+/* Checks the offset of a thread-local address: it goes with the symbol in local-exec and is added at the end in initial-exec, and a negative offset is added as a negative number. */
+static void
+test_tls_offset(void)
+{
+	static const char *const local_ir[] = {
+		"object $t size 16 align 4 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t+8",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const local_expected[] = {
+		"0: JMP b1",
+		"1: MOV v0.4, [gs:0].4",
+		"1: LEA v0.4, [$t+v0+8 tls_le].4",
+		"1: MOV %eax.4, v0.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const initial_ir[] = {
+		"declare object $u tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $u+8",
+		"  v2 = globaladdr $u-4",
+		"  v3 = add.i32 v1, v2",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const initial_expected[] = {
+		"0: JMP b1",
+		"1: MOV v3.4, [$u+0 tls_ie].4",
+		"1: MOV v0.4, [gs:0].4",
+		"1: ADD v0.4, v3.4",
+		"1: ADD v0.4, $8",
+		"1: MOV v4.4, [$u+0 tls_ie].4",
+		"1: MOV v1.4, [gs:0].4",
+		"1: ADD v1.4, v4.4",
+		"1: ADD v1.4, $-4",
+		"1: MOV v2.4, v0.4",
+		"1: ADD v2.4, v1.4",
+		"1: MOV %eax.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
+
+	expect_function_with("local-exec with an offset", local_ir, "f", 0, 0, local_expected);
+	expect_function_with("initial-exec with offsets", initial_ir, "f", 0, 0, initial_expected);
+}
+
+/* Checks a load through a thread-local address: the address is made in a register, and the load's own offset is its displacement; a load named by the symbol and an offset has the offset as its displacement too. */
+static void
+test_tls_folded_load(void)
+{
+	static const char *const local_ir[] = {
+		"object $t size 16 align 4 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const local_expected[] = {
+		"0: JMP b1",
+		"1: MOV v0.4, [gs:0].4",
+		"1: LEA v0.4, [$t+v0+0 tls_le].4",
+		"1: MOV v1.4, [v0+4].4",
+		"1: MOV %eax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const initial_ir[] = {
+		"declare object $u tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $u",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const initial_expected[] = {
+		"0: JMP b1",
+		"1: MOV v2.4, [$u+0 tls_ie].4",
+		"1: MOV v0.4, [gs:0].4",
+		"1: ADD v0.4, v2.4",
+		"1: MOV v1.4, [v0+4].4",
+		"1: MOV %eax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const direct_ir[] = {
+		"object $t size 16 align 4 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = load.i32 [$t+4] align 4",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const direct_expected[] = {
+		"0: JMP b1",
+		"1: MOV v1.4, [gs:0].4",
+		"1: LEA v1.4, [$t+v1+0 tls_le].4",
+		"1: MOV v0.4, [v1+4].4",
+		"1: MOV %eax.4, v0.4",
+		"1: RET mask=1",
+		NULL
+	};
+
+	expect_function_with("local-exec load", local_ir, "f", 0, 0, local_expected);
+	expect_function_with("initial-exec load", initial_ir, "f", 0, 0, initial_expected);
+	expect_function_with("local-exec load named by the symbol", direct_ir, "f", 0, 0, direct_expected);
+}
+
 /* Checks lower refusals: what this selection does not do is reported, naming the function and the operation, and lowering fails. */
 static void
 test_lower_refusals(void)
@@ -3193,9 +3396,11 @@ test_lower_refusals(void)
 	expect_refusal("64-bit variable shift", shift_ir, "f", 0, "variable count by a call");
 	expect_refusal("software float addition", float_ir, "f", 1, "software floating point does fadd by a call");
 
-	/* A thread-local object has no access sequence yet. */
-	expect_refusal("thread-local", thread_ir, "f", 0, "thread-local");
-	expect_refusal("thread-local address in a register", thread_vreg_ir, "f", 0, "thread-local");
+	/* A thread-local object of a module that may be shared needs the general-dynamic sequence, which is not here yet. */
+	fixture_shared = 1;
+	expect_refusal("thread-local", thread_ir, "f", 0, "general-dynamic thread-local");
+	expect_refusal("thread-local address in a register", thread_vreg_ir, "f", 0, "general-dynamic thread-local");
+	fixture_shared = 0;
 
 	/* va_start in a function that does not take "..." is a mistake of the caller. */
 	expect_refusal("va_start", start_ir, "f", 0, "not variadic");
@@ -4498,10 +4703,14 @@ static unsigned long semantic_runs;
 #define MACHINE_SYMBOL_SIZE	0x40U
 #define MACHINE_SYMBOL_LIMIT	128U
 #define MACHINE_GOT		0x4800U
+#define MACHINE_TLS_GOT		0x4a00U
 #define MACHINE_SLOTS		0x5000U
 #define MACHINE_SLOT_AREA	0x800U
 #define MACHINE_SLOT_LIMIT	64U
 #define MACHINE_DEPTH		6U
+#define MACHINE_TP		0x8800U
+#define MACHINE_TLS_STEP	0x40U
+#define MACHINE_TLS_LIMIT	32U
 #define MACHINE_STACK_LOW	0x9000U
 #define MACHINE_ARGS		0xe000U
 #define MACHINE_REGISTERS	1024U
@@ -4702,6 +4911,40 @@ machine_symbol_address(
 	return MACHINE_SYMBOLS + MACHINE_SYMBOL_SIZE * (symbol - 1);
 }
 
+/* Returns the number, from one, of a thread-local symbol among the thread-local symbols of the module in the order they were met, or 0 after a failure. */
+static unsigned
+machine_tls_number(
+	struct machine *machine,
+	uint32_t symbol)
+{
+	const struct ir_module *module;
+	unsigned number;
+	uint32_t index;
+
+	/* The symbols are numbered from one in the operand. */
+	if (machine->program == NULL || symbol == 0 || symbol > ir_symbol_count(&machine->program->fx.module)) {
+		machine_fail(machine, "thread-local symbol out of range");
+		return 0;
+	}
+
+	/* Counts the thread-local symbols up to this one. */
+	module = &machine->program->fx.module;
+	number = 0;
+	for (index = 0;
+	     index < symbol;
+	     index++) {
+		if (ir_symbol_at(module, index)->thread_local)
+			number++;
+	}
+
+	if (!ir_symbol_at(module, symbol - 1)->thread_local || number > MACHINE_TLS_LIMIT) {
+		machine_fail(machine, "symbol that is not thread-local or out of range");
+		return 0;
+	}
+
+	return number;
+}
+
 /* Returns the byte address of the memory operand of an instruction: a frame slot, a symbol or a base register, an index, and the displacement. */
 static uint32_t
 machine_address(
@@ -4709,6 +4952,17 @@ machine_address(
 	const struct cg_operand *operand)
 {
 	uint32_t address;
+	unsigned number;
+
+	/* The word at %gs:0 is the thread pointer's own address: the segment's base plus the displacement. */
+	if (operand->u.mem.slot < 0 && operand->u.mem.symbol == 0 && operand->u.mem.ref == CG_REF_TLS_LE) {
+		if (operand->u.mem.base != CG_REG_NONE || operand->u.mem.index != CG_REG_NONE) {
+			machine_fail(machine, "thread pointer reference with a register");
+			return 0;
+		}
+
+		return MACHINE_TP + (uint32_t)operand->u.mem.disp;
+	}
 
 	/* A frame slot, a symbol or a base register is where the address starts. */
 	address = 0;
@@ -4719,6 +4973,29 @@ machine_address(
 		}
 
 		address = machine->slot_address[machine->depth][operand->u.mem.slot];
+	} else if (operand->u.mem.symbol != 0 && (operand->u.mem.ref == CG_REF_TLS_LE || operand->u.mem.ref == CG_REF_TLS_IE)) {
+		/* A thread-local symbol is a negative offset from the thread pointer (variant II), the same for every thread. */
+		number = machine_tls_number(machine, operand->u.mem.symbol);
+		if (number == 0)
+			return 0;
+
+		if (operand->u.mem.ref == CG_REF_TLS_LE) {
+			/* Local-exec: the offset is a constant, which an instruction adds to a register. */
+			if (operand->u.mem.base == CG_REG_NONE) {
+				machine_fail(machine, "local-exec offset without a register");
+				return 0;
+			}
+
+			address = 0U - MACHINE_TLS_STEP * number;
+		} else {
+			/* Initial-exec: the offset is in a word of the linker's, read by its absolute address. */
+			if (operand->u.mem.base != CG_REG_NONE || operand->u.mem.index != CG_REG_NONE) {
+				machine_fail(machine, "initial-exec word read through a register");
+				return 0;
+			}
+
+			address = MACHINE_TLS_GOT + 4U * (number - 1U);
+		}
 	} else if (operand->u.mem.symbol != 0) {
 		address = machine_symbol_address(machine, operand->u.mem.symbol);
 
@@ -5837,6 +6114,13 @@ machine_boot(
 	machine->state = seed | 1U;
 	machine->pic = program != NULL && program->fx.module.pic;
 
+	/* The thread pointer's word holds its own address, and the word the linker keeps for each thread-local symbol holds the symbol's offset from it. */
+	machine_store(machine, MACHINE_TP, 4, MACHINE_TP);
+	for (number = 0;
+	     number < MACHINE_TLS_LIMIT;
+	     number++)
+		machine_store(machine, MACHINE_TLS_GOT + 4U * number, 4, 0U - MACHINE_TLS_STEP * (number + 1U));
+
 	/* The slot of each symbol of the table holds the symbol's address. */
 	if (machine->pic) {
 		for (number = 0;
@@ -6589,7 +6873,8 @@ enum job_kind {
 	JK_VA_CALL, JK_VA_WIDE, JK_VA_SUM, JK_VA_I64, JK_VA_BLOCK,
 	JK_FP_PASS64, JK_FP_PASS32, JK_FP_DSUM, JK_FP_DMIX, JK_FP_FHALF, JK_FP_DROP, JK_FP_TWICE,
 	JK_SFP_PASS64, JK_SFP_DSUM, JK_SFP_FHALF,
-	JK_ATOMIC_LOAD, JK_ATOMIC_STORE, JK_ATOMIC_RMW, JK_ATOMIC_CAS, JK_ATOMIC_MUL, JK_ATOMIC_FENCE, JK_ATOMIC_SPILL
+	JK_ATOMIC_LOAD, JK_ATOMIC_STORE, JK_ATOMIC_RMW, JK_ATOMIC_CAS, JK_ATOMIC_MUL, JK_ATOMIC_FENCE, JK_ATOMIC_SPILL,
+	JK_TLS_ADDRESS, JK_TLS_STORE_LOAD, JK_TLS_DIFFERENCE, JK_TLS_CALL
 };
 
 /* The parameters of one function a test builds: its kind and the widths, offsets and sizes its text was made with. */
@@ -7021,6 +7306,24 @@ job_reference(
 
 	case JK_GLOBAL:
 		*result = (uint32_t)(a + 3 * b);
+		break;
+
+	case JK_TLS_ADDRESS:
+		/* The thread pointer, less the symbol's distance from it, plus the offset into the object. */
+		*result = (uint32_t)(MACHINE_TP - MACHINE_TLS_STEP * job->size + job->offset);
+		break;
+
+	case JK_TLS_STORE_LOAD:
+		*result = a;
+		break;
+
+	case JK_TLS_DIFFERENCE:
+		/* The two symbols are the size-th and the count-th of the module's thread-local ones, so the addresses differ by the distance between them. */
+		*result = (uint32_t)((MACHINE_TP - MACHINE_TLS_STEP * job->size) - (MACHINE_TP - MACHINE_TLS_STEP * job->count));
+		break;
+
+	case JK_TLS_CALL:
+		*result = (uint32_t)(a + 1);
 		break;
 
 	case JK_MEMCPY:
@@ -7460,6 +7763,19 @@ job_check_memory(
 		job_put(expected, 0, 4, a);
 		job_put(expected, 4, 4, 2 * a);
 		job_put(expected, 8, 4, 3 * a);
+		break;
+
+	case JK_TLS_STORE_LOAD:
+		/* The word four bytes into the symbol's block holds the value. */
+		address = MACHINE_TP - MACHINE_TLS_STEP * job->size;
+		job_put(expected, 4, 4, a);
+		window = 8;
+		break;
+
+	case JK_TLS_CALL:
+		address = MACHINE_TP - MACHINE_TLS_STEP * job->size;
+		job_put(expected, 4, 4, (uint32_t)(a + 1));
+		window = 8;
 		break;
 
 	default:
@@ -7941,6 +8257,75 @@ job_start(
 	job->check_memory = job_check_memory;
 	job->prepare = job_prepare;
 	job_widths(job, letters);
+}
+
+/*
+ * Runs the thread-local programs: the address of a thread-local symbol is the thread pointer (the word at %gs:0, which holds its own
+ * address) plus the symbol's offset from it plus the offset into the object, for a symbol the module defines (local-exec) and for
+ * one it does not (initial-exec, the offset read from the word the linker keeps), and a value stored through it is where that address is.
+ * The machine gives the n-th thread-local symbol of the module the offset -0x40 * n.
+ */
+static void
+test_program_tls(void)
+{
+	static const char *const local_address_text =
+		"object $t size 16 align 4 global tls zero\n"
+		"func $f global () -> i32 {\nb0:\n  v1 = globaladdr $t+4\n  ret v1\n}\n";
+	static const char *const initial_address_text =
+		"declare object $u tls\n"
+		"func $f global () -> i32 {\nb0:\n  v1 = globaladdr $u+8\n  ret v1\n}\n";
+	static const char *const local_store_text =
+		"object $t size 16 align 4 global tls zero\n"
+		"func $f global (i32 v1) -> i32 {\nb0:\n  store.i32 [$t+4], v1 align 4\n  v2 = load.i32 [$t+4] align 4\n  ret v2\n}\n";
+	static const char *const initial_store_text =
+		"declare object $u tls\n"
+		"func $f global (i32 v1) -> i32 {\nb0:\n  v2 = globaladdr $u\n  store.i32 [v2+4], v1 align 4\n  v3 = load.i32 [v2+4] align 4\n  ret v3\n}\n";
+	static const char *const difference_text =
+		"declare object $u tls\n"
+		"object $t size 16 align 4 global tls zero\n"
+		"func $f global () -> i32 {\nb0:\n  v1 = globaladdr $t\n  v2 = globaladdr $u\n  v3 = sub.i32 v1, v2\n  ret v3\n}\n";
+	static const char *const initial_call_text =
+		"declare object $u tls\n"
+		"declare func $word\n"
+		"func $f global (i32 v1) -> i32 {\nb0:\n  v2 = globaladdr $u\n  v3 = call.i32 $word(i32 v1)\n  store.i32 [v2+4], v3 align 4\n  ret v3\n}\n";
+	static const char *const local_call_text =
+		"object $t size 16 align 4 global tls zero\n"
+		"declare func $word\n"
+		"func $f global (i32 v1) -> i32 {\nb0:\n  v2 = globaladdr $t\n  v3 = call.i32 $word(i32 v1)\n  store.i32 [v2+4], v3 align 4\n  ret v3\n}\n";
+	struct job_case job_case;
+	struct job job;
+
+	/* The address of a defined symbol and of an undefined one, with an offset into the object. */
+	job_start(&job, &job_case, "local-exec address", local_address_text, JK_TLS_ADDRESS, "", 32);
+	job_case.size = 1;
+	job_case.offset = 4;
+	job_run(&job);
+	job_start(&job, &job_case, "initial-exec address", initial_address_text, JK_TLS_ADDRESS, "", 32);
+	job_case.size = 1;
+	job_case.offset = 8;
+	job_run(&job);
+
+	/* A value stored through the address is read back and is in the symbol's block. */
+	job_start(&job, &job_case, "local-exec store and load", local_store_text, JK_TLS_STORE_LOAD, "w", 32);
+	job_case.size = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "initial-exec store and load", initial_store_text, JK_TLS_STORE_LOAD, "w", 32);
+	job_case.size = 1;
+	job_run(&job);
+
+	/* Each symbol has its own offset: the second symbol is 0x40 below the first. */
+	job_start(&job, &job_case, "two thread-local symbols", difference_text, JK_TLS_DIFFERENCE, "", 32);
+	job_case.size = 2;
+	job_case.count = 1;
+	job_run(&job);
+
+	/* The address is made before a call and used after it. */
+	job_start(&job, &job_case, "initial-exec address across a call", initial_call_text, JK_TLS_CALL, "w", 32);
+	job_case.size = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "local-exec address across a call", local_call_text, JK_TLS_CALL, "w", 32);
+	job_case.size = 1;
+	job_run(&job);
 }
 
 /* Runs the memory programs: values of each width are stored through a pointer and read back, and their bytes are where a little-endian machine puts them. */
@@ -9100,6 +9485,10 @@ main(void)
 	test_lower_hard_float_moves();
 	test_lower_soft_float_moves();
 	test_lower_runtime_calls();
+	test_tls_local_exec();
+	test_tls_initial_exec();
+	test_tls_offset();
+	test_tls_folded_load();
 	test_lower_refusals();
 	test_atomic_load_store_486();
 	test_atomic_rmw_486();
@@ -9123,6 +9512,7 @@ main(void)
 	test_program_variadic();
 	test_program_floats();
 	test_program_atomics();
+	test_program_tls();
 
 	/* The same programs as position-independent code: every symbol is reached from the table whose start the function puts in ebx, and a call through the PLT needs it there. */
 	job_pic = 1;
@@ -9134,6 +9524,7 @@ main(void)
 	test_program_variadic();
 	test_program_floats();
 	test_program_atomics();
+	test_program_tls();
 	job_pic = 0;
 	test_every_ir_opcode_covered();
 

@@ -46,7 +46,8 @@ static const char *const opcode_names[M68K_OP_LIMIT] = {
 	"CMP", "CMPA", "TST", "SCC",
 	"BCC", "BRA", "JMP_TABLE", "JT_TARGET", "BSR", "JSR", "RTS",
 	"LINK", "UNLK", "MOVEM", "ALLOCA_ADDR", "SP_ADJUST",
-	"FMOVE", "FARITH", "FNEG", "FCMP", "FBCC", "FSCC", "FMOVE_FPCR"
+	"FMOVE", "FARITH", "FNEG", "FCMP", "FBCC", "FSCC", "FMOVE_FPCR",
+	"CAS"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3952,6 +3953,9 @@ test_operand_info_every_opcode(void)
 	seen[M68K_BSR]++;
 	seen[M68K_JSR]++;
 	seen[M68K_RTS]++;
+
+	/* The compare and swap has no operand information yet: nothing produces it. */
+	seen[M68K_CAS]++;
 
 	/* Every opcode has exactly one description. */
 	for (opcode = 1;

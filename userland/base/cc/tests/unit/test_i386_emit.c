@@ -877,6 +877,58 @@ test_emit_symbols(void)
 	fixture_close(&fx);
 }
 
+/* Checks the thread-local forms: the thread pointer is the word at %gs:0, a local-exec offset is a symbol with @NTPOFF added to a register, and an initial-exec offset is read by the symbol's absolute address with @INDNTPOFF. */
+static void
+test_emit_tls(void)
+{
+	static const char *const expected[] = {
+		".L@.0:",
+		"\tmovl\t%gs:0, %eax",
+		"\tleal\tsym_d@NTPOFF(%eax), %eax",
+		"\tmovl\t%gs:0, %ecx",
+		"\tleal\tsym_d@NTPOFF+8(%ecx), %ecx",
+		"\tmovl\tsym_d@INDNTPOFF, %edx",
+		"\tmovl\t%gs:0, %ebx",
+		"\taddl\t%edx, %ebx",
+		"\taddl\t$-4, %ebx",
+		"\tmovl\t%gs:4, %esi",
+		NULL
+	};
+	struct emit_fixture fx;
+	struct cg_block *block;
+	struct cg_operand thread_pointer;
+	struct cg_operand place;
+	uint32_t symbol;
+
+	fixture_open(&fx);
+	symbol = fx.data_symbol + 1;
+	block = cg_block_new(&fx.func);
+
+	/* The thread pointer: a thread-local reference that names no symbol. */
+	thread_pointer = cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 0, 4);
+	thread_pointer.u.mem.ref = CG_REF_TLS_LE;
+
+	/* Local-exec: the offset of the symbol is added to the register that holds the thread pointer. */
+	add2(block, I386_MOV, reg4(I386_EAX), thread_pointer);
+	place = symmem_indexed(symbol, 0, CG_REF_TLS_LE, I386_EAX, CG_REG_NONE, 1);
+	add2(block, I386_LEA, reg4(I386_EAX), place);
+	add2(block, I386_MOV, reg4(I386_ECX), thread_pointer);
+	place = symmem_indexed(symbol, 8, CG_REF_TLS_LE, I386_ECX, CG_REG_NONE, 1);
+	add2(block, I386_LEA, reg4(I386_ECX), place);
+
+	/* Initial-exec: the offset is read by the absolute address of the symbol's word and added to the thread pointer. */
+	add2(block, I386_MOV, reg4(I386_EDX), cg_opd_symmem(symbol, 0, CG_REF_TLS_IE, 4));
+	add2(block, I386_MOV, reg4(I386_EBX), thread_pointer);
+	add2(block, I386_ADD, reg4(I386_EBX), reg4(I386_EDX));
+	add2(block, I386_ADD, reg4(I386_EBX), imm(-4));
+
+	/* A displacement from the thread pointer is written after the segment. */
+	thread_pointer.u.mem.disp = 4;
+	add2(block, I386_MOV, reg4(I386_ESI), thread_pointer);
+	expect_text("thread-local", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* Checks the x87 instructions in the forms the code generator writes them. */
 static void
 test_emit_x87(void)
@@ -1531,6 +1583,7 @@ main(void)
 	test_emit_atomic_sizes();
 	test_emit_jump_table();
 	test_emit_pic();
+	test_emit_tls();
 	test_emit_block_labels();
 	test_emit_compiled_functions();
 

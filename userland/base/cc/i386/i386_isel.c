@@ -257,6 +257,7 @@ static struct cg_operand i386_memory_at(const struct cg_operand *memory, int64_t
 static cg_reg i386_memory_address(struct i386_isel *isel, const struct cg_operand *memory);
 static struct cg_operand i386_address(struct i386_isel *isel, const struct ir_operand *base, int64_t offset, unsigned size);
 static void i386_lower_global_address(struct i386_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
+static void i386_lower_tls_address(struct i386_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
 static int i386_symbol_is_local(const struct ir_module *module, uint32_t symbol);
 static struct cg_operand i386_call_target(struct i386_isel *isel, uint32_t symbol);
 static struct cg_operand i386_symbol_memory(struct i386_isel *isel, uint32_t symbol, int64_t offset, unsigned size);
@@ -2034,7 +2035,7 @@ i386_address(
 			return result;
 		}
 
-		/* A thread-local symbol's address is made by its own sequence, which is not written for this target yet. */
+		/* A thread-local symbol's address is made by its own sequence, which leaves the address in a register. */
 		base_reg = i386_new_register(isel);
 		i386_lower_global_address(isel, base_reg, base->u.global.symbol, base->u.global.offset);
 		break;
@@ -2082,10 +2083,10 @@ i386_lower_global_address(
 	const struct ir_symbol *definition;
 	struct cg_operand slot;
 
-	/* A thread-local symbol is reached through the thread pointer by a sequence this target does not have yet. */
+	/* A thread-local symbol is reached through the thread pointer. */
 	definition = ir_symbol_at(isel->module, symbol);
 	if (definition->thread_local) {
-		zc_error(isel->diag, NULL, "%s: i386 has no thread-local access yet", isel->out->name);
+		i386_lower_tls_address(isel, result, symbol, offset);
 		return;
 	}
 
@@ -2106,6 +2107,63 @@ i386_lower_global_address(
 
 	/* Any other symbol's address is an immediate the linker fills. */
 	i386_emit2(isel, I386_MOV, cg_opd_reg(result, 4), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
+}
+
+/*
+ * Lowers the address of a thread-local symbol plus an offset into a register.
+ *
+ * The thread pointer is the first word at %gs:0, which holds its own address (variant II: the thread-local blocks are
+ * below it, so an offset from it is negative).  A symbol defined here has a constant offset from the thread pointer
+ * (local-exec: leal sym@ntpoff+off(%r), %r); any other symbol of an executable has its offset in a word the linker
+ * knows by the symbol's name, which is read with an absolute address (initial-exec: movl sym@indntpoff, %t, then
+ * addl %t, %r).  A module that may go into a shared object needs the general-dynamic call, which this target does not
+ * have yet.
+ *
+ * Values referenced: [TLS] 4.3 (IA-32 local-exec and initial-exec, and the @ntpoff and @indntpoff expressions); [I386ABI]
+ * 3.3.1 Table 3.6 (R_386_TLS_LE, R_386_TLS_IE).
+ */
+static void
+i386_lower_tls_address(
+	struct i386_isel *isel,
+	cg_reg result,
+	uint32_t symbol,
+	int64_t offset)
+{
+	const struct ir_symbol *definition;
+	struct cg_operand thread_pointer;
+	struct cg_operand place;
+	cg_reg slot_value;
+	int64_t displacement;
+
+	/* The general-dynamic model is for a later selection. */
+	if (isel->module->may_be_shared) {
+		zc_error(isel->diag, NULL, "%s: i386 has no general-dynamic thread-local access yet", isel->out->name);
+		return;
+	}
+
+	definition = ir_symbol_at(isel->module, symbol);
+	displacement = i386_sign_extend((uint64_t)offset & 0xffffffffU, 4);
+
+	/* The thread pointer: a memory operand that is the word at %gs:0, which is how the machine keeps a base the registers cannot hold. */
+	thread_pointer = cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 0, 4);
+	thread_pointer.u.mem.ref = CG_REF_TLS_LE;
+
+	/* Local-exec: the symbol is in this executable, so its offset from the thread pointer is a constant of the link. */
+	if (definition->defined) {
+		i386_emit2(isel, I386_MOV, cg_opd_reg(result, 4), thread_pointer);
+		place = cg_opd_symmem(symbol + 1, displacement, CG_REF_TLS_LE, 4);
+		place.u.mem.base = result;
+		i386_emit2(isel, I386_LEA, cg_opd_reg(result, 4), place);
+		return;
+	}
+
+	/* Initial-exec: the offset is read from a word of the linker's by an absolute address, and added to the thread pointer. */
+	slot_value = i386_new_register(isel);
+	i386_emit2(isel, I386_MOV, cg_opd_reg(slot_value, 4), cg_opd_symmem(symbol + 1, 0, CG_REF_TLS_IE, 4));
+	i386_emit2(isel, I386_MOV, cg_opd_reg(result, 4), thread_pointer);
+	i386_emit2(isel, I386_ADD, cg_opd_reg(result, 4), cg_opd_reg(slot_value, 4));
+	if (displacement != 0)
+		i386_emit2(isel, I386_ADD, cg_opd_reg(result, 4), cg_opd_imm(displacement, 4));
 }
 
 /*

@@ -59,11 +59,12 @@
 #include "ppc/ppc.h"
 
 /*
- * The size of one entry of the procedure linkage table: the five
- * instructions of a call stub (save r2, address of the slot, load it, move
- * it to the count register, branch) and a padding word.
+ * The size of one call stub of the procedure linkage table: the five
+ * instructions (save r2, address of the slot, load it, move it to the count
+ * register, branch) and a padding word, which keeps every stub on a
+ * doubleword.
  */
-#define P64_PLT_ENTRY_SIZE	24U
+#define P64_CALL_STUB_SIZE	24U
 
 /*
  * The bias of the offsets in a thread-local block: the one the tree's
@@ -103,6 +104,21 @@
 #define P64_ADDIS_R3_R13	0x3c6d0000UL
 #define P64_ADDI_R3_R3		0x38630000UL
 #define P64_ADDIS_RT_R13	0x3c0d0000UL
+
+/*
+ * The instruction words of a call stub and of the restore of the TOC pointer after a call through one.
+ *
+ * Values referenced: [ELFV2] 2.3.6 and 4.2.5.3 (the PLT call stub: the caller's TOC pointer is saved in its stack
+ * frame at 24(r1), the address of the function is loaded from the slot into r12 and entered through the count
+ * register, and the nop after the call becomes the load that puts the TOC pointer back) and the Power ISA forms:
+ * std r2, 24(r1); addis r12, r2, 0; ld r12, 0(r12); mtctr r12; bctr; ld r2, 24(r1).
+ */
+#define P64_STD_R2_24_R1	0xf8410018UL
+#define P64_ADDIS_R12_R2	0x3d820000UL
+#define P64_LD_R12_R12		0xe98c0000UL
+#define P64_MTCTR_R12		0x7d8903a6UL
+#define P64_BCTR		0x4e800420UL
+#define P64_LD_R2_24_R1		0xe8410018UL
 
 /*
  * The groups of the thread-local relocations this part makes.
@@ -248,7 +264,14 @@ static int p64_tls_scan(struct lk_ctx *ctx, const struct lk_reloc_site *site, en
 static int p64_tls_apply(struct lk_ctx *ctx, const struct lk_reloc_site *site, enum p64_tls_kind kind, uint32_t plain);
 static int p64_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int p64_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
-static void p64_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+static int p64_needs_load_time_fixup(const struct lk_ctx *ctx, const struct lk_reloc_site *site);
+static int p64_is_absolute_half(uint32_t type);
+static int p64_scan_pic(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int p64_scan_call(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int p64_apply_pic(struct lk_ctx *ctx, struct lk_reloc_site *site, int *done);
+static int p64_tls_scan_dynamic(struct lk_ctx *ctx, const struct lk_reloc_site *site, enum p64_tls_kind kind);
+static int p64_tls_apply_dynamic(struct lk_ctx *ctx, const struct lk_reloc_site *site, enum p64_tls_kind kind, uint32_t plain);
+static void p64_lk_write_call_stub(const struct lk_ctx *ctx, unsigned char *stub, uint64_t stub_address, uint64_t got_slot_address);
 
 /*
  * The relocation part of the 64-bit PowerPC linker.
@@ -257,8 +280,17 @@ static void p64_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address,
  * (the TOC base, .TOC., lies 0x8000 bytes into .got, and the GOT types read the symbol's slot there), a branch goes
  * to the local entry point its symbol's st_other gives, and every thread-local access is rewritten to local-exec:
  * the offset types are written as they are and the general-dynamic, local-dynamic and initial-exec sequences have
- * their instructions replaced ([ELFV2] 3.7.4).  The dynamic outputs, the call stubs of the procedure linkage
- * table and the types that only a dynamic linker writes are refused with a diagnostic.
+ * their instructions replaced ([ELFV2] 3.7.4).
+ *
+ * A position-independent executable and a shared object are placed by the run-time linker.  A pointer to a symbol
+ * of the output is made with R_PPC64_RELATIVE, one to a name found at run time with R_PPC64_ADDR64, a GOT slot
+ * with RELATIVE or R_PPC64_GLOB_DAT, and the slot of a call through the procedure linkage table with
+ * R_PPC64_JMP_SLOT.  The call goes to a call stub (the PLT holds no address table: the slot is in .got and the stub
+ * is code), and the nop the compiler leaves after the call becomes the load of the TOC pointer the stub saved.
+ * Thread-local accesses stay dynamic, since the run-time linker places every thread-local block itself: the
+ * general-dynamic and local-dynamic sequences read a module and offset pair that R_PPC64_DTPMOD64 and
+ * R_PPC64_DTPREL64 fill, and the local-exec and initial-exec models (a thread pointer offset the loader would have to
+ * write with R_PPC64_TPREL64, which it does not apply) are refused.
  *
  * Values referenced: [ELFV2] 1.5, 3.5.3 (Table 3.2: R_PPC64_ADDR64 38, GLOB_DAT 20, JMP_SLOT 21,
  * RELATIVE 22, DTPMOD64 68, TPREL64 73, DTPREL64 78); the thread vector bias 0x8000 is the one
@@ -269,8 +301,8 @@ const struct lk_target_ops p64_lk_target_ops = {
 	&zc_target_ppc64,
 	p64_lk_scan,
 	p64_lk_apply,
-	P64_PLT_ENTRY_SIZE,
-	p64_lk_write_plt_entry,
+	0,
+	NULL,
 	ZC_R_PPC64_RELATIVE,
 	ZC_R_PPC64_GLOB_DAT,
 	ZC_R_PPC64_JMP_SLOT,
@@ -280,8 +312,8 @@ const struct lk_target_ops p64_lk_target_ops = {
 	ZC_R_PPC64_DTPREL64,
 	P64_TLS_DTV_BIAS,
 	0,
-	0,
-	NULL
+	P64_CALL_STUB_SIZE,
+	p64_lk_write_call_stub
 };
 
 /*
@@ -1203,6 +1235,12 @@ p64_tls_scan(
 	int is_ds;
 	int status;
 
+	/* A position-independent output keeps the dynamic models. */
+	if (lk_output_is_pic(ctx) != 0) {
+		status = p64_tls_scan_dynamic(ctx, site, kind);
+		return status;
+	}
+
 	/* Every model but the local-dynamic one needs a symbol this executable defines. */
 	if (kind != P64_TLS_LD_HA && kind != P64_TLS_LD_LO && kind != P64_TLS_LD_CALL) {
 		if (site->symbol == NULL)
@@ -1306,6 +1344,12 @@ p64_tls_apply(
 	int is_ds;
 	int status;
 
+	/* A position-independent output keeps the dynamic models. */
+	if (lk_output_is_pic(ctx) != 0) {
+		status = p64_tls_apply_dynamic(ctx, site, kind, plain);
+		return status;
+	}
+
 	/* The symbol's offset from the thread pointer plus the addend: what a local-exec field holds. */
 	tp = 0;
 	if (site->symbol != NULL)
@@ -1387,10 +1431,12 @@ p64_tls_apply(
 }
 
 /*
- * Checks that a relocation can be made in a static executable and records what it needs.
+ * Checks that a relocation can be made in the output and records what it needs.
  *
  * The TOC base and the global offset table are made in .got, so a type that reads them marks the table as
- * referenced and a GOT type reserves the symbol's slot.  Thread-local relocations are all rewritten to local-exec.
+ * referenced and a GOT type reserves the symbol's slot.  A static executable rewrites every thread-local access to
+ * local-exec; a position-independent executable and a shared object keep the dynamic models, and ask the loader to
+ * write what the load address changes (p64_scan_pic).
  * Returns 0, or -1 after a diagnostic.
  */
 static int
@@ -1407,10 +1453,6 @@ p64_lk_scan(
 	const char *message;
 	int status;
 
-	/* Only a static executable is linked for now: a dynamic output needs relocations of its own. */
-	if (ctx->options->kind != LK_OUTPUT_EXEC)
-		return lk_reloc_error(ctx, site, "a dynamic ppc64 output is not supported");
-
 	/* A thread-local symbol only goes with thread-local relocations. */
 	kind = p64_tls_classify(site->reloc->type, &plain);
 	status = p64_check_thread_local(ctx, site, kind);
@@ -1423,8 +1465,8 @@ p64_lk_scan(
 		return status;
 	}
 
-	/* The branch that is the call of a thread-local sequence is not made, whichever of the pair of relocations of the call the core scans first. */
-	if (site->reloc->type == ZC_R_PPC64_REL24 && p64_find_sibling(site, &partner) != 0) {
+	/* In a static executable the branch that is the call of a thread-local sequence is not made, whichever of the pair of relocations of the call the core scans first (a dynamic output keeps the call). */
+	if (site->reloc->type == ZC_R_PPC64_REL24 && lk_output_is_pic(ctx) == 0 && p64_find_sibling(site, &partner) != 0) {
 		lk_reloc_consume(ctx, site->section, site->reloc_index);
 		return 0;
 	}
@@ -1450,6 +1492,10 @@ p64_lk_scan(
 	if (status != 0)
 		return lk_reloc_error(ctx, site, "%s", message);
 
+	/* A position-independent output asks the loader for what the load address changes, and sends calls to names found at run time through the PLT. */
+	if (lk_output_is_pic(ctx) != 0)
+		return p64_scan_pic(ctx, site);
+
 	/* Succeeded. */
 	return 0;
 }
@@ -1472,6 +1518,8 @@ p64_lk_apply(
 	unsigned field_size;
 	unsigned local_entry;
 	const char *message;
+	int call_stub;
+	int done;
 	int status;
 
 	/* The thread-local relocations rewrite their instructions. */
@@ -1495,8 +1543,22 @@ p64_lk_apply(
 	if (p64_lk_needs_slot(site->reloc->type))
 		input.G = lk_got_slot_address(ctx, lk_symbol_got_index(site->symbol));
 
+	/* A pointer the loader has to write is made here, and what follows is for the fields the link makes itself. */
+	if (lk_output_is_pic(ctx) != 0) {
+		status = p64_apply_pic(ctx, site, &done);
+		if (done != 0)
+			return status;
+	}
+
+	/* A call to a name found at run time goes to its call stub, which is entered at its start, and the nop after the call becomes the restore of the TOC pointer the stub saved. */
+	call_stub = 0;
+	if (site->reloc->type == ZC_R_PPC64_REL24 && site->symbol != NULL && lk_has_plt_entry(site->symbol) != 0) {
+		call_stub = 1;
+		input.S = lk_call_stub_address(ctx, site->symbol);
+	}
+
 	/* A branch goes to the local entry point of a function that has one. */
-	if (site->reloc->type == ZC_R_PPC64_REL24) {
+	if (site->reloc->type == ZC_R_PPC64_REL24 && call_stub == 0) {
 		status = p64_local_entry_offset(site->symbol, &local_entry);
 		if (status != 0)
 			return lk_reloc_error(ctx, site, "the symbol `%s' has a reserved local entry point offset", lk_symbol_name(site->symbol));
@@ -1526,22 +1588,391 @@ p64_lk_apply(
 	if (status != 0)
 		return lk_reloc_error(ctx, site, "%s", message);
 
+	/* The call through a stub is followed by the load that restores the TOC pointer: the scan saw the nop it replaces. */
+	if (call_stub != 0)
+		ppc_put_be32(site->bytes + 4, P64_LD_R2_24_R1);
+
 	/* Succeeded. */
 	return 0;
 }
 
 /*
- * Writes one entry of the procedure linkage table.
+ * Tells whether the pointer at the place needs the loader to write it: a position-independent output and a symbol
+ * that moves or is found at run time.
+ *
+ * Returns 1 or 0.
+ */
+static int
+p64_needs_load_time_fixup(
+	const struct lk_ctx *ctx,
+	const struct lk_reloc_site *site)
+{
+	const struct lk_symbol *symbol;
+	int dynamic;
+	int local;
+
+	/* A static executable keeps every address as the link made it. */
+	if (lk_output_is_pic(ctx) == 0)
+		return 0;
+
+	/* A relocation with no symbol is a plain number. */
+	symbol = site->symbol;
+	if (symbol == NULL)
+		return 0;
+
+	/* An absolute value does not move with the load address. */
+	if (symbol->state == LK_SYM_DEFINED && symbol->section == NULL)
+		return 0;
+
+	/* A name nothing defines resolves to 0, which needs no help from the loader. */
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	local = lk_symbol_is_local_definition(ctx, symbol);
+	if (dynamic == 0 && local == 0)
+		return 0;
+
+	/* The loader must add the base or look the name up. */
+	return 1;
+}
+
+/*
+ * Tells whether a type writes the address of its symbol itself (S + A) into a field that is not a pointer.
+ *
+ * Returns 1 or 0.
+ */
+static int
+p64_is_absolute_half(
+	uint32_t type)
+{
+	/* The 32-bit word and the halves of an absolute address. */
+	switch (type) {
+	case ZC_R_PPC64_ADDR32:
+	case ZC_R_PPC64_ADDR16_LO:
+	case ZC_R_PPC64_ADDR16_HI:
+	case ZC_R_PPC64_ADDR16_HA:
+	case ZC_R_PPC64_ADDR16_HIGHER:
+	case ZC_R_PPC64_ADDR16_HIGHERA:
+	case ZC_R_PPC64_ADDR16_HIGHEST:
+	case ZC_R_PPC64_ADDR16_HIGHESTA:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Every other type. */
+	return 0;
+}
+
+/*
+ * Checks a branch to a name found at run time and gives the name a call stub.
+ *
+ * The compiler writes a nop after the call of every function, and the linker puts the load of the TOC pointer
+ * there ([ELFV2] 2.3.6), so a call without one cannot go through a stub.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+p64_scan_call(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+
+	/* A name bound at link time is reached directly. */
+	symbol = site->symbol;
+	if (symbol == NULL)
+		return 0;
+	if (lk_symbol_is_dynamic(ctx, symbol) == 0)
+		return 0;
+
+	/* The stub enters the symbol itself, so an addend has nowhere to go. */
+	if (site->reloc->addend != 0)
+		return lk_reloc_error(ctx, site, "the call to the run-time symbol `%s' has an addend", lk_symbol_name(symbol));
+
+	/* The instruction after the call is the nop the restore of the TOC pointer takes over. */
+	if (site->bytes == NULL || (site->reloc->offset & 3U) != 0 || p64_in_section(site, 0, 8) == 0)
+		return lk_reloc_error(ctx, site, "the call to the run-time symbol `%s' has no instruction after it", lk_symbol_name(symbol));
+	if (ppc_get_be32(site->bytes + 4) != P64_NOP)
+		return lk_reloc_error(ctx, site, "the call to the run-time symbol `%s' is not followed by a nop for the TOC pointer", lk_symbol_name(symbol));
+
+	/* The symbol's entry of the procedure linkage table is its call stub. */
+	lk_plt_entry(ctx, symbol);
+	return 0;
+}
+
+/*
+ * The first pass of a position-independent output: what the load address changes.
+ *
+ * A pointer to a symbol the loader places (a doubleword of ADDR64, or the TOC base of R_PPC64_TOC) is a run-time
+ * relocation, which needs a section the loader may write.  Anything narrower, and every field counted from a symbol's
+ * address (PC-relative, TOC-relative) to a name found at run time, cannot be made.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+p64_scan_pic(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	const struct lk_symbol *symbol;
+	uint32_t type;
+	int status;
+
+	/* The relocation's type decides what the load address changes. */
+	type = site->reloc->type;
+	symbol = site->symbol;
+	switch (type) {
+	case ZC_R_PPC64_ADDR64:
+		/* A pointer needs a run-time relocation when its symbol moves. */
+		if (p64_needs_load_time_fixup(ctx, site) == 0)
+			return 0;
+		if (lk_section_is_writable(site->section) == 0)
+			return lk_reloc_error(ctx, site, "R_PPC64_ADDR64 against `%s' in a read-only section would need a text relocation", lk_symbol_name(symbol));
+
+		/* One dynamic relocation is made when the place is applied. */
+		lk_reserve_dynamic(ctx, 1);
+		return 0;
+
+	case ZC_R_PPC64_TOC:
+		/* The TOC base moves with the load address. */
+		if (lk_section_is_writable(site->section) == 0)
+			return lk_reloc_error(ctx, site, "R_PPC64_TOC in a read-only section would need a text relocation");
+		lk_reserve_dynamic(ctx, 1);
+		return 0;
+
+	case ZC_R_PPC64_REL24:
+		/* A branch to a name found at run time goes through a call stub. */
+		status = p64_scan_call(ctx, site);
+		return status;
+
+	default:
+		break;
+	}
+
+	/* A narrow absolute value cannot be relocated at run time. */
+	if (p64_is_absolute_half(type) != 0) {
+		if (p64_needs_load_time_fixup(ctx, site) != 0)
+			return lk_reloc_error(ctx, site, "relocation type %lu against `%s' cannot be used in a position-independent output; recompile with -fPIC", (unsigned long)type, lk_symbol_name(symbol));
+		return 0;
+	}
+
+	/* A displacement from the place or from the TOC base to a name found at run time has no value now, and there is no copy relocation. */
+	if (symbol != NULL && lk_symbol_is_dynamic(ctx, symbol) != 0 && p64_lk_needs_slot(type) == 0 && type != ZC_R_PPC64_NONE) {
+		return lk_reloc_error(ctx, site, "relocation type %lu against the run-time symbol `%s'; recompile with -fPIC", (unsigned long)type, lk_symbol_name(symbol));
+	}
+
+	/* The value is known when the output is linked. */
+	return 0;
+}
+
+/*
+ * The second pass of a position-independent output for the relocations the loader completes.
+ *
+ * ADDR64 of a symbol that moves and R_PPC64_TOC write the value as the link made it and ask the loader to add the
+ * load address (a name found at run time is written 0 and looked up).  *done is 1 when this made the relocation, and
+ * 0 for every other type, which the caller makes as in a static executable.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+p64_apply_pic(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site,
+	int *done)
+{
+	const char *message;
+	uint64_t value;
+	int status;
+
+	/* Only these two types are the loader's. */
+	*done = 0;
+	if (site->reloc->type != ZC_R_PPC64_ADDR64 && site->reloc->type != ZC_R_PPC64_TOC)
+		return 0;
+	if (site->reloc->type == ZC_R_PPC64_ADDR64 && p64_needs_load_time_fixup(ctx, site) == 0)
+		return 0;
+
+	/* The relocation is made here. */
+	*done = 1;
+	if (p64_in_section(site, 0, 8) == 0)
+		return lk_reloc_error(ctx, site, "the 8-byte field extends past the end of the section");
+
+	/* A name found at run time: the loader writes the address, the field starts as 0. */
+	if (site->reloc->type == ZC_R_PPC64_ADDR64 && lk_symbol_is_dynamic(ctx, site->symbol) != 0) {
+		status = lk_emit_dynamic(ctx, site->place, p64_lk_target_ops.dyn_abs64, site->symbol, site->reloc->addend);
+		if (status != 0)
+			return -1;
+		status = ppc_field_put(site->bytes, PPC_FIELD_DWORD64, 0, &message);
+		if (status != 0)
+			return lk_reloc_error(ctx, site, "%s", message);
+		return 0;
+	}
+
+	/* A place in this output: the loader adds the base to the value written. */
+	if (site->reloc->type == ZC_R_PPC64_TOC)
+		value = lk_got_address(ctx) + P64_TOC_BASE_OFFSET + (uint64_t)site->reloc->addend;
+	else
+		value = site->value + (uint64_t)site->reloc->addend;
+	status = lk_emit_dynamic(ctx, site->place, p64_lk_target_ops.dyn_relative, NULL, (int64_t)value);
+	if (status != 0)
+		return -1;
+	status = ppc_field_put(site->bytes, PPC_FIELD_DWORD64, value, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * The first pass of a thread-local relocation of a position-independent output.
+ *
+ * Every access stays dynamic: the general-dynamic and local-dynamic sequences read the pair of slots the loader fills,
+ * and the offsets of the local-dynamic model (DTPREL) count from the block the call returns.  A fixed offset from the
+ * thread pointer (the local-exec and initial-exec models) would need the loader to place the block at load time and
+ * to write TPREL64, which it does not.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+p64_tls_scan_dynamic(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site,
+	enum p64_tls_kind kind)
+{
+	struct lk_symbol *symbol;
+	int status;
+
+	/* The groups that need a fixed offset from the thread pointer cannot be made. */
+	symbol = site->symbol;
+	switch (kind) {
+	case P64_TLS_TPREL:
+	case P64_TLS_IE_HA:
+	case P64_TLS_IE_LOAD:
+	case P64_TLS_IE_USE:
+		return lk_reloc_error(ctx, site, "a thread-local access at a fixed offset from the thread pointer cannot be used in a position-independent output, whose thread-local blocks the run-time linker places; recompile with -fPIC");
+
+	case P64_TLS_DTPREL:
+		/* An offset in the block of this output: the symbol must be bound here. */
+		if (symbol == NULL || symbol->state == LK_SYM_UNDEFINED || lk_symbol_is_dynamic(ctx, symbol) != 0)
+			return lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not bound in this output", lk_symbol_name(symbol));
+		if (p64_in_section(site, 0, 2) == 0)
+			return lk_reloc_error(ctx, site, "the 2-byte field extends past the end of the section");
+		return 0;
+
+	case P64_TLS_GD_HA:
+	case P64_TLS_GD_LO:
+		/* The pair of slots is the symbol's, so an addend has nowhere to go. */
+		if (symbol == NULL)
+			return lk_reloc_error(ctx, site, "thread-local relocation needs a symbol");
+		if (site->reloc->addend != 0)
+			return lk_reloc_error(ctx, site, "the thread-local relocation against `%s' has an addend", lk_symbol_name(symbol));
+		if (p64_in_section(site, 0, 2) == 0)
+			return lk_reloc_error(ctx, site, "the 2-byte field extends past the end of the section");
+		lk_tls_gd_slots(ctx, symbol);
+		return 0;
+
+	case P64_TLS_LD_HA:
+	case P64_TLS_LD_LO:
+		/* The module's own pair. */
+		if (p64_in_section(site, 0, 2) == 0)
+			return lk_reloc_error(ctx, site, "the 2-byte field extends past the end of the section");
+		lk_tls_ld_slots(ctx);
+		return 0;
+
+	case P64_TLS_GD_CALL:
+	case P64_TLS_LD_CALL:
+		/* The call is kept (it goes through the PLT like any other), and needs its nop. */
+		status = p64_tls_call_scan(ctx, site);
+		return status;
+
+	default:
+		break;
+	}
+
+	/* Not a group this part knows; the caller sent a wrong kind. */
+	zc_internal_error(__FILE__, __LINE__, "a relocation that is not thread-local reached the TLS scan");
+	return -1;
+}
+
+/*
+ * Applies one thread-local relocation of a position-independent output.
+ *
+ * The halves of the general-dynamic and local-dynamic sequences name the pair of slots from the TOC base; the
+ * markers of the calls write nothing; a DTPREL half counts from the block the local-dynamic call returns, which is
+ * the bias of the dynamic vector above the block's start.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+p64_tls_apply_dynamic(
+	struct lk_ctx *ctx,
+	const struct lk_reloc_site *site,
+	enum p64_tls_kind kind,
+	uint32_t plain)
+{
+	uint32_t slot;
+	int64_t offset;
+	int status;
+
+	/* Each group computes its own field. */
+	switch (kind) {
+	case P64_TLS_DTPREL:
+		/* The offset in the block less the bias, which the call's result has added. */
+		offset = (int64_t)lk_tls_dtp_offset(ctx, site->value) - p64_lk_target_ops.tls_dtv_bias;
+		status = p64_write_half(ctx, site, site->bytes, plain, offset, site->reloc->addend);
+		return status;
+
+	case P64_TLS_GD_HA:
+	case P64_TLS_GD_LO:
+	case P64_TLS_LD_HA:
+	case P64_TLS_LD_LO:
+		/* The distance of the pair of slots from the TOC base. */
+		if (kind == P64_TLS_GD_HA || kind == P64_TLS_GD_LO)
+			slot = lk_symbol_tls_gd_index(site->symbol);
+		else
+			slot = lk_tls_ld_slots(ctx);
+		offset = (int64_t)(lk_got_slot_address(ctx, slot) - (lk_got_address(ctx) + P64_TOC_BASE_OFFSET));
+		if (kind == P64_TLS_GD_HA || kind == P64_TLS_LD_HA)
+			status = p64_write_half(ctx, site, site->bytes, ZC_R_PPC64_ADDR16_HA, offset, 0);
+		else
+			status = p64_write_half(ctx, site, site->bytes, ZC_R_PPC64_ADDR16_LO, offset, 0);
+		return status;
+
+	case P64_TLS_GD_CALL:
+	case P64_TLS_LD_CALL:
+		/* The marker writes nothing: the call's own relocation goes to the PLT. */
+		return 0;
+
+	default:
+		break;
+	}
+
+	/* Not a group a position-independent output keeps; the scan refused it. */
+	zc_internal_error(__FILE__, __LINE__, "a refused thread-local relocation reached the apply of a dynamic output");
+	return -1;
+}
+
+/*
+ * Writes one call stub of the procedure linkage table.
+ *
+ * The stub saves the caller's TOC pointer where the call's nop will load it back, builds the slot's address from the
+ * TOC base (the slot is in .got, counted from the base 0x8000 bytes in), loads the function's address into r12, which
+ * is where the global entry point of a function expects it, and enters it through the count register
+ * ([ELFV2] 2.3.6 and 4.2.5.3).  The word after the five instructions is a zero, which is an illegal instruction.
  */
 static void
-p64_lk_write_plt_entry(
-	unsigned char *entry,
-	uint64_t entry_address,
+p64_lk_write_call_stub(
+	const struct lk_ctx *ctx,
+	unsigned char *stub,
+	uint64_t stub_address,
 	uint64_t got_slot_address)
 {
-	ZC_UNUSED_PARAMETER(entry);
-	ZC_UNUSED_PARAMETER(entry_address);
-	ZC_UNUSED_PARAMETER(got_slot_address);
+	uint64_t offset;
+	uint32_t high;
+	uint32_t low;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(stub_address);
+
+	/* The slot's distance from the TOC base, split the way the pair addis and ld takes it (the high half adjusted for the sign of the low). */
+	offset = got_slot_address - (lk_got_address(ctx) + P64_TOC_BASE_OFFSET);
+	high = (uint32_t)(((offset + 0x8000U) >> 16) & 0xffffU);
+	low = (uint32_t)(offset & 0xffffU);
+
+	/* std r2, 24(r1); addis r12, r2, high; ld r12, low(r12); mtctr r12; bctr; and a padding word. */
+	ppc_put_be32(stub, P64_STD_R2_24_R1);
+	ppc_put_be32(stub + 4, P64_ADDIS_R12_R2 | high);
+	ppc_put_be32(stub + 8, P64_LD_R12_R12 | (low & 0xfffcU));
+	ppc_put_be32(stub + 12, P64_MTCTR_R12);
+	ppc_put_be32(stub + 16, P64_BCTR);
+	ppc_put_be32(stub + 20, 0);
 }

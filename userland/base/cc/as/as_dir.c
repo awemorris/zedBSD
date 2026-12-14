@@ -51,7 +51,7 @@ struct as_section_default {
 #define AS_ALIGN_MAX_LOG2 24U
 
 /* The max-skip value of an alignment that has no maximum. */
-#define AS_NO_MAX_SKIP ((uint64_t)0xffffffffffffffffUL)
+#define AS_NO_MAX_SKIP (~(uint64_t)0)
 
 /* The most bytes .zero, .skip and .space may reserve in a section with contents. */
 #define AS_SPACE_MAX 0x40000000UL
@@ -1141,7 +1141,7 @@ as_dir_space(
 			zc_error(ctx->diag, &ctx->loc, "non-zero data in the NOBITS section '%s'", section->name);
 			return -1;
 		}
-		if ((uint64_t)count > (uint64_t)0x7fffffffffffUL - section->size) {
+		if ((uint64_t)count > (((uint64_t)0x7fffUL << 32) | 0xffffffffUL) - section->size) {
 			zc_error(ctx->diag, &ctx->loc, "section is too large");
 			return -1;
 		}

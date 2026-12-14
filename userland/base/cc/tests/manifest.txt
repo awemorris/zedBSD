@@ -356,7 +356,9 @@ tests/unit/test_ld_i386_dyn.c
 tests/unit/test_ld_layout.c
 tests/unit/test_ld_m68k.c
 tests/unit/test_ld_p32.c
+tests/unit/test_ld_p32_dyn.c
 tests/unit/test_ld_p64.c
+tests/unit/test_ld_p64_dyn.c
 tests/unit/test_ld_rv.c
 tests/unit/test_ld_stub.c
 tests/unit/test_ld_sym.c
@@ -376,6 +378,7 @@ tests/unit/test_p32_abi.c
 tests/unit/test_p32_fp.c
 tests/unit/test_p32_frame.c
 tests/unit/test_p32_isel.c
+tests/unit/test_p32_isel_pic.c
 tests/unit/test_p32_reloc.c
 tests/unit/test_p64_abi.c
 tests/unit/test_p64_fp.c
