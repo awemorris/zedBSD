@@ -618,15 +618,20 @@
 /*
  * MFX encode opcodes and packet lengths.
  *
+ * MFX_PAK_INSERT_OBJECT is Command Type 3, Pipeline 2, Media Command
+ * Opcode 0, SubOpcode A 2, SubOpcode B 8 (0x7048); 0x7108 would be
+ * Media Command Opcode 1 and is not an AVC command (BUG-740).
+ *
  * Values referenced: Mesa 25.0.7 src/intel/genxml/gen120.xml
  * (MFX_FQM_STATE, MFX_AVC_SLICE_STATE, MFX_AVC_REF_IDX_STATE,
- * MFX_AVC_WEIGHTOFFSET_STATE, MFX_PAK_INSERT_OBJECT).
+ * MFX_AVC_WEIGHTOFFSET_STATE, MFX_PAK_INSERT_OBJECT), Intel media-driver
+ * mhw_vdbox_mfx_hwcmd_g12_X.h (MFX_PAK_INSERT_OBJECT_CMD).
  */
 #define GEN12_VIDEO_MFX_FQM_STATE		0x7008U
 #define GEN12_VIDEO_MFX_AVC_SLICE_STATE		0x7103U
 #define GEN12_VIDEO_MFX_AVC_REF_IDX_STATE	0x7104U
 #define GEN12_VIDEO_MFX_AVC_WEIGHTOFFSET_STATE	0x7105U
-#define GEN12_VIDEO_MFX_PAK_INSERT_OBJECT	0x7108U
+#define GEN12_VIDEO_MFX_PAK_INSERT_OBJECT	0x7048U
 
 #define GEN12_VIDEO_MFX_FQM_STATE_DWORDS		34U
 #define GEN12_VIDEO_MFX_AVC_SLICE_STATE_DWORDS		11U
