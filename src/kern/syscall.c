@@ -48,6 +48,7 @@
 #include "kern/thread.h"
 #include "kern/uaccess.h"
 #include "kern/usync.h"
+#include "kern/sysv-ipc.h"
 #include "kern/vm-object.h"
 #include "kern/vmspace.h"
 #include "kern/vm-device.h"
@@ -585,6 +586,7 @@ syscall_init(
 {
 	poll_init();
 	usync_init();
+	sysv_ipc_init();
 	(void)mutex_init(&user_atomic_lock, LOCK_RANK_USER_ATOMIC,
 	    "user atomic");
 	signal_init();
@@ -10697,6 +10699,17 @@ syscall_dispatch_body(
 		break;
 #endif
 
+	/* Runs a System V semaphore, message queue or shared memory operation. */
+	case KERN_SYS_sysv_sem:
+		result = sys_sysv_sem_call(args);
+		break;
+	case KERN_SYS_sysv_msg:
+		result = sys_sysv_msg_call(args);
+		break;
+	case KERN_SYS_sysv_shm:
+		result = sys_sysv_shm_call(args);
+		break;
+
 	/* Changes the mode and the ownership of a file. */
 	case KERN_SYS_chmod:
 		result = sys_chmod_common(AT_FDCWD, args[0], -1,
@@ -10789,6 +10802,16 @@ syscall_restartable(
 	case KERN_SYS_recvmsg:
 	case KERN_SYS_thread_join:
 	case KERN_SYS_socketpair:
+
+	/*
+	 * The System V calls restart after a handler installed with
+	 * SA_RESTART.  Get and control calls never sleep, so restarting them
+	 * does no harm; a pthread cancellation ends a wait with EINTR without
+	 * running a handler, so it is not restarted.
+	 */
+	case KERN_SYS_sysv_sem:
+	case KERN_SYS_sysv_msg:
+	case KERN_SYS_sysv_shm:
 		return 1;
 	default:
 		return 0;

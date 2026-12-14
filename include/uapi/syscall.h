@@ -216,6 +216,11 @@ enum syscall_number {
 	 * it; elsewhere it fails with ENOSYS.
 	 */
 	KERN_SYS_riscv_flush_icache = 174,
+
+	/* System V semaphores, message queues and shared memory (uapi/sysv-ipc.h). */
+	KERN_SYS_sysv_sem = 175,
+	KERN_SYS_sysv_msg = 176,
+	KERN_SYS_sysv_shm = 177,
 };
 
 #endif

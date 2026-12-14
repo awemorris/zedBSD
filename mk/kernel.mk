@@ -75,6 +75,14 @@ KERN_SOURCES := \
 	src/kern/freeze.c \
 	src/kern/handle.c \
 	src/kern/record-lock.c \
+	src/kern/ipc-logic.c \
+	src/kern/sysv-ipc.c \
+	src/kern/sysv-msg.c \
+	src/kern/sysv-msg-logic.c \
+	src/kern/sysv-shm.c \
+	src/kern/sysv-shm-logic.c \
+	src/kern/posix-mq.c \
+	src/kern/posix-mq-logic.c \
 	src/kern/cred.c \
 	src/kern/signal.c \
 	src/kern/cwdinfo.c \
