@@ -91,3 +91,17 @@ amd64_xmm_store:
 	movdqu %xmm0, (%rdi)
 	ret
 .size amd64_xmm_store, .-amd64_xmm_store
+
+.global amd64_ymm_load
+.type amd64_ymm_load, @function
+amd64_ymm_load:
+	vmovdqu (%rdi), %ymm0
+	ret
+.size amd64_ymm_load, .-amd64_ymm_load
+
+.global amd64_ymm_store
+.type amd64_ymm_store, @function
+amd64_ymm_store:
+	vmovdqu %ymm0, (%rdi)
+	ret
+.size amd64_ymm_store, .-amd64_ymm_store
