@@ -123,6 +123,7 @@ static int read_escape(struct pp_expr_state *state, const struct pp_token *token
 static uint64_t decode_utf8(const char *text, size_t *index, size_t end);
 static int enter_nest(struct pp_expr_state *state);
 static void note_overflow(struct pp_expr_state *state, const struct pp_token *token);
+ZC_STUB_STATIC static int replace_has_operators(struct pp_state *pp, struct zc_vec *line);
 
 /*
  * Reads the rest of the line; 0 ok (value is 0 or 1), -1 after a diagnostic (value 0).
@@ -206,6 +207,44 @@ pp_eval_if(
 		return -1;
 
 	/* Succeeded: *value is the truth of the expression. */
+	return 0;
+}
+
+/*
+ * Evaluates the constant expression of an embed parameter limit ( ... ).
+ */
+int
+pp_eval_limit(
+	struct pp_state *pp,
+	const struct pp_token *tokens,
+	size_t count,
+	const struct zc_loc *loc,
+	uint64_t *value)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(tokens);
+	ZC_UNUSED_PARAMETER(count);
+	ZC_UNUSED_PARAMETER(loc);
+	ZC_UNUSED_PARAMETER(value);
+
+	ZC_STUB();
+	return -1;
+}
+
+/*
+ * Returns the value of __has_c_attribute for one attribute token.
+ */
+long
+pp_c_attribute_value(
+	const char *prefix,
+	const char *name,
+	enum pp_standard standard)
+{
+	ZC_UNUSED_PARAMETER(prefix);
+	ZC_UNUSED_PARAMETER(name);
+	ZC_UNUSED_PARAMETER(standard);
+
+	ZC_STUB();
 	return 0;
 }
 
@@ -1313,4 +1352,17 @@ note_overflow(
 		return;
 
 	zc_warning(state->pp->diag, &token->loc, "integer overflow in preprocessor expression");
+}
+
+/* Replaces every __has_include, __has_embed and __has_c_attribute operator of a #if line by its value; 0, or -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+replace_has_operators(
+	struct pp_state *pp,
+	struct zc_vec *line)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(line);
+
+	ZC_STUB();
+	return -1;
 }

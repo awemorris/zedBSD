@@ -53,6 +53,8 @@ static uint32_t hide_set_make(struct pp_state *pp, const uint32_t *ids, unsigned
 static void push_context(struct pp_state *pp, struct zc_vec *tokens);
 static int parse_variadic_params(struct pp_state *pp, struct pp_macro *macro, struct zc_vec *line, size_t position);
 static int collect_variadic_argument(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments);
+ZC_STUB_STATIC static int check_va_opt(struct pp_state *pp, const struct pp_macro *macro, const struct zc_loc *loc);
+ZC_STUB_STATIC static int substitute_va_opt(struct pp_state *pp, const struct pp_macro *macro, struct zc_vec *arguments, const struct pp_token *tokens, unsigned count, struct zc_vec *result);
 
 /*
  * #define: reads the rest of the line.
@@ -1865,4 +1867,40 @@ collect_variadic_argument(
 
 	/* Succeeded: the call has an argument for every parameter. */
 	return 0;
+}
+
+/* Checks the uses of __VA_OPT__ in a new definition's replacement list; 0, or -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+check_va_opt(
+	struct pp_state *pp,
+	const struct pp_macro *macro,
+	const struct zc_loc *loc)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(macro);
+	ZC_UNUSED_PARAMETER(loc);
+
+	ZC_STUB();
+	return -1;
+}
+
+/* Appends the replacement of one __VA_OPT__ ( tokens ) to result; 0, or -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+substitute_va_opt(
+	struct pp_state *pp,
+	const struct pp_macro *macro,
+	struct zc_vec *arguments,
+	const struct pp_token *tokens,
+	unsigned count,
+	struct zc_vec *result)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(macro);
+	ZC_UNUSED_PARAMETER(arguments);
+	ZC_UNUSED_PARAMETER(tokens);
+	ZC_UNUSED_PARAMETER(count);
+	ZC_UNUSED_PARAMETER(result);
+
+	ZC_STUB();
+	return -1;
 }
