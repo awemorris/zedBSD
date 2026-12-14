@@ -87,6 +87,15 @@ LIBC_SOURCES := \
 	src/libc/regex/regerror.c \
 	src/libc/regex/tre-mem.c
 
+# The libraries whose functions the C library carries, each an empty archive
+# the platform's libc.mk makes beside libc.a.
+LIBC_EMPTY_ARCHIVE_NAMES := \
+	libm.a \
+	libpthread.a \
+	libdl.a \
+	librt.a \
+	libxnet.a
+
 CRT0_ASM := \
 	src/libc/crt/crt0-$(ZEDBSD_ARCHITECTURE).S
 

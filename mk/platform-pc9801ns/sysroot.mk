@@ -39,7 +39,7 @@ $(SYSROOT_COMPLETE_STAMP): $(HEADERS_INSTALLED_STAMP) $(LIBC_ALL_TARGETS)
 	@echo 'Copying libraries from libc build into sysroot...'
 	@mkdir -p $(SYSROOT_LIB)/zedbsd/i386 $(SYSROOT_LIB)/zedbsd/pc9801ns $(BUILD)/dynamic
 	cp -f $(LIBC_OUT_DIR)/libc.a $(LIBC_OUT_DIR)/libc.so $(SYSROOT_LIB)/
-	cp -f $(LIBC_OUT_DIR)/libm.a $(SYSROOT_LIB)/
+	cp -f $(LIBC_EMPTY_ARCHIVES) $(SYSROOT_LIB)/
 	@# No libm.so is kept beside the libraries, so that -lm finds the
 	@# empty libm.a and a program needs only libc.so.
 	rm -f $(SYSROOT_LIB)/libm.so $(BUILD)/dynamic/libm.so
