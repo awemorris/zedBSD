@@ -951,7 +951,9 @@ drv_mt792x_devices_rx_band_mask(
 		return 0x1U;
 
 	/* Both bands belong to the station. */
-	if (row->band_mode == MT792X_BAND_AUTO || row->band_mode == MT792X_BAND_DBDC)
+	if (row->band_mode == MT792X_BAND_AUTO)
+		return 0x3U;
+	if (row->band_mode == MT792X_BAND_DBDC)
 		return 0x3U;
 
 	/* An unknown band mode receives nothing. */

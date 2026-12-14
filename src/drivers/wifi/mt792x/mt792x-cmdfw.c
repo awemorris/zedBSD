@@ -635,8 +635,14 @@ drv_mt792x_cmd_efuse_mode_build(
 		return error;
 
 	/* Connac3 sends the unified form of the same setting. */
-	if (gen == MT792X_GEN_CONNAC3)
-		return cmdfw_uni_efuse_mode(out, capacity, length, command);
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = cmdfw_uni_efuse_mode(out, capacity, length, command);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the unified command is built. */
+		return 0;
+	}
 
 	/* Refuses a destination that cannot hold the payload. */
 	error = cmdfw_check_room(capacity, 4U);
@@ -771,8 +777,14 @@ drv_mt792x_cmd_efuse_read_build(
 		return error;
 
 	/* Connac3 sends the unified form of the same query. */
-	if (gen == MT792X_GEN_CONNAC3)
-		return cmdfw_uni_efuse_read(offset, out, capacity, length, command);
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = cmdfw_uni_efuse_read(offset, out, capacity, length, command);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the unified command is built. */
+		return 0;
+	}
 
 	/* Refuses a destination that cannot hold the request. */
 	error = cmdfw_check_room(capacity, EFUSE_ACCESS_BYTES);
@@ -867,8 +879,14 @@ drv_mt792x_cmd_rts_threshold_build(
 		return error;
 
 	/* Connac3 sends the unified form of the same setting. */
-	if (gen == MT792X_GEN_CONNAC3)
-		return cmdfw_uni_rts_threshold(bytes, out, capacity, length, command);
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = cmdfw_uni_rts_threshold(bytes, out, capacity, length, command);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the unified command is built. */
+		return 0;
+	}
 
 	/* Refuses a destination that cannot hold the payload. */
 	error = cmdfw_check_room(capacity, RTS_THRESHOLD_BYTES);
@@ -1089,10 +1107,12 @@ drv_mt792x_cmd_chip_config_build(
 	if (gen != MT792X_GEN_CONNAC3)
 		return ENOTSUP;
 
-	/* Counts the text, refusing an empty one or one that fills the limit. */
+	/* Counts the text up to its NUL or the limit, without reading past the limit. */
 	count = 0;
 	while (count < MT792X_CHIP_CONFIG_TEXT_MAX && text[count] != '\0')
 		count++;
+
+	/* Refuses an empty text and one that fills the limit. */
 	if (count == 0U)
 		return EINVAL;
 	if (count >= MT792X_CHIP_CONFIG_TEXT_MAX)
@@ -1103,9 +1123,11 @@ drv_mt792x_cmd_chip_config_build(
 	if (error != 0)
 		return error;
 
-	/* Writes the tag, the data size and the text; the rest stays 0. */
+	/* Writes the tag and the data size; the rest stays 0. */
 	cmdfw_uni_head(out, CHIP_CONFIG_TEXT_BYTES, CHIP_CONFIG_TAG_TEXT, CHIP_CONFIG_TEXT_TAG_LENGTH);
 	mt792x_le16_store(out + CHIP_CONFIG_TEXT_SIZE_OFFSET, (uint16_t)(count + 1U));
+
+	/* Copies the text, without its NUL, behind the configuration header. */
 	for (index = 0; index < count; index++)
 		out[CHIP_CONFIG_TEXT_DATA_OFFSET + index] = (uint8_t)text[index];
 
@@ -1328,6 +1350,7 @@ cmdfw_nic_walk_connac3(
 	size_t remaining;
 	uint32_t tag;
 	uint32_t element_length;
+	uint32_t data_length;
 	unsigned int count;
 	unsigned int index;
 
@@ -1353,10 +1376,15 @@ cmdfw_nic_walk_connac3(
 		if (element_length > remaining)
 			break;
 
-		/* Takes what the element says, unless it is a short PHY element. */
-		if (tag != NIC_ELEMENT_PHY || element_length - NIC3_ELEMENT_HEADER_BYTES >= NIC3_PHY_BYTES)
-			cmdfw_caps_read_element(caps, tag, payload + position + NIC3_ELEMENT_HEADER_BYTES,
-				element_length - NIC3_ELEMENT_HEADER_BYTES);
+		/* Leaves a PHY element too short for its 13 fields unread. */
+		data_length = element_length - NIC3_ELEMENT_HEADER_BYTES;
+		if (tag == NIC_ELEMENT_PHY && data_length < NIC3_PHY_BYTES) {
+			position += element_length;
+			continue;
+		}
+
+		/* Takes what the element says about the radio. */
+		cmdfw_caps_read_element(caps, tag, payload + position + NIC3_ELEMENT_HEADER_BYTES, data_length);
 		position += element_length;
 	}
 }

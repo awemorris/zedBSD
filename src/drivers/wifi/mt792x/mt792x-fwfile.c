@@ -949,8 +949,7 @@ drv_mt792x_fwfile_clc3_table_applies(
 		return 0;
 
 	/* Only the two power tables are sent. */
-	if (table->index != MT792X_CLC3_TABLE_POWER &&
-	    table->index != MT792X_CLC3_TABLE_POWER_EXT)
+	if (table->index > MT792X_CLC3_TABLE_POWER_EXT)
 		return 0;
 
 	/* Compares the variant of the table with the module's. */

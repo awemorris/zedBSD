@@ -650,27 +650,41 @@ drv_mt792x_mcu_event_identify(
 	enum mt792x_gen gen,
 	const struct mt792x_mcu_event *event)
 {
+	enum mt792x_mcu_event_id id;
+
 	/* A missing event means nothing. */
 	if (event == NULL)
 		return MT792X_MCU_EVENT_ID_OTHER;
 
 	/* Connac2 names legacy events by identifier and one unified event. */
 	if (gen == MT792X_GEN_CONNAC2) {
-		if (event->kind == MT792X_MCU_EVENT_LEGACY_UNSOLICITED)
-			return event_identify_connac2_legacy(event->eid);
-		if (event->kind == MT792X_MCU_EVENT_UNI_UNSOLICITED && event->eid == EVENT2_UNI_ROC_GRANT)
+		if (event->kind == MT792X_MCU_EVENT_LEGACY_UNSOLICITED) {
+			/* Looks the legacy identifier up. */
+			id = event_identify_connac2_legacy(event->eid);
+
+			/* Reports what the identifier means. */
+			return id;
+		}
+		if (event->kind != MT792X_MCU_EVENT_UNI_UNSOLICITED)
+			return MT792X_MCU_EVENT_ID_OTHER;
+		if (event->eid == EVENT2_UNI_ROC_GRANT)
 			return MT792X_MCU_EVENT_ID_ROC_GRANT;
 
 		/* The event is not one the driver names. */
 		return MT792X_MCU_EVENT_ID_OTHER;
 	}
 
-	/* Connac3 names unified events only. */
-	if (gen == MT792X_GEN_CONNAC3 && event->kind == MT792X_MCU_EVENT_UNI_UNSOLICITED)
-		return event_identify_connac3_uni(event->eid);
+	/* An answer, a legacy event of connac3 or an unknown generation is not named. */
+	if (gen != MT792X_GEN_CONNAC3)
+		return MT792X_MCU_EVENT_ID_OTHER;
+	if (event->kind != MT792X_MCU_EVENT_UNI_UNSOLICITED)
+		return MT792X_MCU_EVENT_ID_OTHER;
 
-	/* An answer, a legacy event of connac3 or an unknown generation. */
-	return MT792X_MCU_EVENT_ID_OTHER;
+	/* Looks the unified identifier up. */
+	id = event_identify_connac3_uni(event->eid);
+
+	/* Reports what the identifier means. */
+	return id;
 }
 
 /* Names a legacy event of connac2 by its identifier. */
