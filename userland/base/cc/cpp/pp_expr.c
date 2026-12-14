@@ -775,7 +775,7 @@ char_constant(
 			zc_warning(state->pp->diag, &token->loc, "wide character constant has more than one character");
 
 		if (wchar_is_signed != 0 && (first & 0x80000000UL) != 0) {
-			value->bits = first | 0xffffffff00000000UL;
+			value->bits = first | ((uint64_t)0xffffffffUL << 32);
 			value->is_unsigned = 0;
 		} else {
 			value->bits = first;
@@ -792,7 +792,7 @@ char_constant(
 		/* One character: the byte as a char, widened to int. */
 		value->bits = first;
 		if (char_is_signed != 0 && first >= 0x80)
-			value->bits = first | 0xffffffffffffff00UL;
+			value->bits = first | ~(uint64_t)0xffUL;
 		return 0;
 	}
 
@@ -803,7 +803,7 @@ char_constant(
 
 	value->bits = accumulated;
 	if ((accumulated & 0x80000000UL) != 0)
-		value->bits = (uint64_t)accumulated | 0xffffffff00000000UL;
+		value->bits = (uint64_t)accumulated | ((uint64_t)0xffffffffUL << 32);
 
 	/* Succeeded: *value is the constant. */
 	return 0;

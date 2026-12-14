@@ -1225,12 +1225,29 @@ i386_emit_memory(
 	if (mem->slot >= 0)
 		zc_internal_error(__FILE__, __LINE__, "frame slot left after frame layout");
 
+	/* The thread pointer is the word at %gs:0, written as a thread-local reference to no symbol. */
+	if (mem->symbol == 0 && mem->ref == CG_REF_TLS_LE) {
+		if (mem->base != CG_REG_NONE || mem->index != CG_REG_NONE)
+			zc_internal_error(__FILE__, __LINE__, "thread pointer reference with a register");
+
+		zc_buf_puts(out, "%gs:");
+		i386_emit_number(out, mem->disp);
+		return;
+	}
+
 	/* A symbol is an absolute address with its displacement as an addend; through the table it is an offset from the table pointer in a register. */
 	if (mem->symbol != 0) {
 		if (mem->ref == CG_REF_GOT && mem->base == CG_REG_NONE)
 			zc_internal_error(__FILE__, __LINE__, "global offset table reference without a base register");
 
-		if (mem->ref != CG_REF_PCREL && mem->ref != CG_REF_GOT)
+		/* The offset of a thread-local symbol from the thread pointer is added to a register; the word that holds the offset of one the linker places is read by its absolute address. */
+		if (mem->ref == CG_REF_TLS_LE && mem->base == CG_REG_NONE)
+			zc_internal_error(__FILE__, __LINE__, "local-exec reference without a base register");
+
+		if (mem->ref == CG_REF_TLS_IE && (mem->base != CG_REG_NONE || mem->index != CG_REG_NONE))
+			zc_internal_error(__FILE__, __LINE__, "initial-exec reference with a register");
+
+		if (mem->ref != CG_REF_PCREL && mem->ref != CG_REF_GOT && mem->ref != CG_REF_TLS_LE && mem->ref != CG_REF_TLS_IE)
 			zc_internal_error(__FILE__, __LINE__, "symbol memory with a reference kind that has no text yet");
 
 		/* A symbol with ebx as its base is a distance from the global offset table, whose start ebx holds. */
@@ -1287,9 +1304,13 @@ i386_emit_symbol(
 		zc_buf_puts(out, "@GOT");
 		break;
 	case CG_REF_TLS_LE:
+		zc_buf_puts(out, "@NTPOFF");
+		break;
 	case CG_REF_TLS_IE:
+		zc_buf_puts(out, "@INDNTPOFF");
+		break;
 	case CG_REF_TLS_GD:
-		zc_internal_error(__FILE__, __LINE__, "thread-local reference has no text yet");
+		zc_internal_error(__FILE__, __LINE__, "general-dynamic reference has no text yet");
 		break;
 	default:
 		zc_internal_error(__FILE__, __LINE__, "unknown symbol reference kind");

@@ -287,7 +287,7 @@ const struct zc_target zc_target_ppc64 = {
 	{ 1, 2, 4, 8, 8, 8, 4, 8, 8 },
 	{ 1, 2, 4, 8, 8, 8, 4, 8, 8 },
 	0, ZC_CT_INT, 1, ZC_FP_BINARY64, 16,
-	ZC_EM_PPC64, ZC_EF_PPC64_ABI_V2, 4096, 0x100400000, "/lib/ld.so",
+	ZC_EM_PPC64, ZC_EF_PPC64_ABI_V2, 4096, ((uint64_t)0x1UL << 32) | 0x00400000UL, "/lib/ld.so",
 	zc_ppc64_runtime,
 	ZC_ELFCLASS64, 1, 0, ZC_CT_LONG, 0, ZC_FEAT_PPC_FSQRT
 };

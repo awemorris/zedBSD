@@ -118,6 +118,15 @@ static const struct dec_vector table_vectors[] = {
 	{ "20 3A 00 08", "move.l\t8(%pc), %d0", "source 111:010 is d16(PC): the word is written as it is" },
 	{ "20 3A FF F0", "move.l\t-16(%pc), %d0", "d16(PC) FFF0 is -16" },
 
+	/* CAS: 0000 1SS0 11 mode register, then 0000 000u uu00 0ccc; the text is Dc, Du, ea.  SS is 01 byte, 10 word, 11 long. */
+	{ "0A D0 00 40", "cas.b\t%d0, %d1, (%a0)", "0000 1 01 0 11 010 000: byte, (a0); register word Du=1 in bits 8-6 (0040), Dc=0" },
+	{ "0C E9 00 C2 00 08", "cas.w\t%d2, %d3, 8(%a1)", "0000 1 10 0 11 101 001: word, d16(a1); register word Du=3 (00C0) | Dc=2 is 00C2; the displacement word 0008 follows it" },
+	{ "0E F2 01 C4 3C 00", "cas.l\t%d4, %d7, (0,%a2,%d3.l*4)", "0000 1 11 0 11 110 010: long, (d8,a2,Xn); register word Du=7 (01C0) | Dc=4 is 01C4; index word 0 011 1 10 0 00000000 is 3C00" },
+	{ "0E F8 00 00 10 00", "cas.l\t%d0, %d0, 4096:w", "0000 1 11 0 11 111 000: absolute short, address word 1000 after the register word" },
+	{ "0C F9 01 46 00 01 00 00", "cas.w\t%d6, %d5, 65536", "0000 1 10 0 11 111 001: absolute long; register word Du=5 (0140) | Dc=6 is 0146" },
+	{ "0A E7 01 C7", "cas.b\t%d7, %d7, -(%sp)", "0000 1 01 0 11 100 111: pre-decrement of a7; both registers 7 (01C0 | 7)" },
+	{ "0E D9 00 01", "cas.l\t%d1, %d0, (%a1)+", "0000 1 11 0 11 011 001: post-increment of a1; Du=0, Dc=1" },
+
 	/* MOVE with the index modes: the brief extension word D/A reg W/L scale 0 disp8. */
 	{ "20 30 1C 08", "move.l\t(8,%a0,%d1.l*4), %d0", "ext 0 001 1 10 0 00001000: index d1 long, scale field 10 is 4, disp 8" },
 	{ "20 30 90 00", "move.l\t(0,%a0,%a1.w*1), %d0", "ext 1 001 0 00 0 00000000: index register is a1, word, scale 1" },
@@ -513,7 +522,16 @@ static const struct dec_vector reject_vectors[] = {
 	{ "48 48", NULL, "bkpt is outside the subset" },
 	{ "41 80", NULL, "chk is outside the subset" },
 	{ "01 08 00 00", NULL, "movep is outside the subset" },
-	{ "0A FC 00 00 00 00", NULL, "cas is outside the subset" },
+	{ "0A FC 00 00 00 00", NULL, "cas.b with the immediate effective address 111:100 is no memory alterable mode" },
+	{ "0C FC 80 40 90 80", NULL, "cas2.w (0000 1 10 0 11 111 100) is outside the subset" },
+	{ "0E FC 00 40 00 41", NULL, "cas2.l (0000 1 11 0 11 111 100) is outside the subset" },
+	{ "0A C0 00 00", NULL, "cas on a data register: only memory alterable modes" },
+	{ "0C C8 00 00", NULL, "cas on an address register: only memory alterable modes" },
+	{ "0E FA 00 00 00 00", NULL, "cas on d16(PC): not alterable" },
+	{ "0E FB 00 00 00 00", NULL, "cas on (d8,PC,Xn): not alterable" },
+	{ "0A D0 80 00", NULL, "cas with bit 15 of the register word set" },
+	{ "0A D0 02 00", NULL, "cas with bit 9 of the register word set" },
+	{ "0A D0 00 08", NULL, "cas with bit 3 of the register word set" },
 	{ "E8 C0 00 00", NULL, "bftst is outside the subset" },
 	{ "C1 00", NULL, "abcd is outside the subset" },
 	{ "81 00", NULL, "sbcd is outside the subset" },

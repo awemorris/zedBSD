@@ -54,6 +54,13 @@
 #define PPC_TABLE_JUMP_WORDS_64		11U
 
 /*
+ * The words of the sequence that makes the address of a place that moves with the load address (the global offset
+ * table's start, or a symbol bound at link time): the call to the next word, the read of the link register and the two
+ * additions of the distance.
+ */
+#define PPC_PLACE_ADDRESS_WORDS		4U
+
+/*
  * The registers of the PowerPC by their names in the assembly text, without
  * the percent sign.
  */
@@ -125,7 +132,8 @@ static void ppc_emit_inst(const struct ppc_emit_state *state, uint32_t block_num
 static void ppc_emit_register(struct zc_buf *out, cg_reg reg);
 static void ppc_emit_operand(const struct ppc_emit_state *state, const struct cg_operand *operand, int part, struct zc_buf *out);
 static void ppc_emit_operands(const struct ppc_emit_state *state, const struct cg_inst *inst, unsigned first, unsigned count, int part, struct zc_buf *out);
-static void ppc_emit_memory(const struct cg_mem *mem, struct zc_buf *out);
+static void ppc_emit_memory(const struct ppc_emit_state *state, const struct cg_mem *mem, struct zc_buf *out);
+static void ppc_emit_place_address(const struct ppc_emit_state *state, const struct cg_inst *inst, uint32_t number, struct zc_buf *out);
 static void ppc_emit_symbol(const struct ppc_emit_state *state, const struct cg_operand *operand, int part, struct zc_buf *out);
 static void ppc_emit_mnemonic(struct zc_buf *out, const char *mnemonic);
 static const char *ppc_plain_mnemonic(const struct cg_inst *inst);
@@ -189,6 +197,13 @@ ppc_emit_body(
 				while (inst_number < inst_count && cg_inst_at(block, inst_number)->opcode == PPC_JT_TARGET)
 					inst_number++;
 
+				continue;
+			}
+
+			/* The address of a place that moves with the load address is written with a label of its own. */
+			if (inst->opcode == PPC_GOT_BASE || inst->opcode == PPC_PCREL_ADDR) {
+				ppc_emit_place_address(&state, inst, state.first_inst[block_number] + inst_number, out);
+				inst_number++;
 				continue;
 			}
 
@@ -328,6 +343,10 @@ ppc_inst_words(
 
 		return 2;
 	}
+
+	/* The address of a place that moves with the load address is a call to the next instruction and three more. */
+	if (inst->opcode == PPC_GOT_BASE || inst->opcode == PPC_PCREL_ADDR)
+		return PPC_PLACE_ADDRESS_WORDS;
 
 	/* A table jump is several words before its table. */
 	if (inst->opcode == PPC_JMP_TABLE) {
@@ -493,20 +512,42 @@ ppc_emit_register(
 /*
  * Writes a memory operand: the displacement and the base register.
  *
- * A slot or a symbol must have been resolved before the text is written.
+ * A slot must have been given its place before the text is written.  A symbol is only written for the slot of the
+ * global offset table, which the 32-bit CPU names name@got(base).
  */
 static void
 ppc_emit_memory(
+	const struct ppc_emit_state *state,
 	const struct cg_mem *mem,
 	struct zc_buf *out)
 {
-	/* A reference that is not a register and a displacement cannot be written. */
-	if (mem->slot >= 0 || mem->symbol != 0)
+	int64_t addend;
+
+	/* A slot of the frame must have been given its place. */
+	if (mem->slot >= 0)
 		zc_internal_error(__FILE__, __LINE__, "memory operand that is not resolved");
 
 	/* A displacement form has no index register. */
 	if (mem->index != CG_REG_NONE)
 		zc_internal_error(__FILE__, __LINE__, "indexed memory operand in a displacement form");
+
+	/* The slot of a symbol in the global offset table is named from the table's pointer: name@got(base). */
+	if (mem->symbol != 0) {
+		if (mem->ref != CG_REF_GOT || state->is_64 || mem->base == CG_REG_NONE)
+			zc_internal_error(__FILE__, __LINE__, "memory operand that is not resolved");
+
+		cg_emit_symbol_name(state->module, mem->symbol, out);
+		addend = mem->disp;
+		if (addend > 0)
+			zc_buf_printf(out, "+%ld", (long)addend);
+		else if (addend < 0)
+			zc_buf_printf(out, "%ld", (long)addend);
+
+		zc_buf_puts(out, "@got(");
+		ppc_emit_register(out, mem->base);
+		zc_buf_putc(out, ')');
+		return;
+	}
 
 	zc_buf_printf(out, "%ld(", (long)mem->disp);
 	ppc_emit_register(out, mem->base);
@@ -598,7 +639,7 @@ ppc_emit_operand(
 		break;
 
 	case CG_OPD_MEM:
-		ppc_emit_memory(&operand->u.mem, out);
+		ppc_emit_memory(state, &operand->u.mem, out);
 		break;
 
 	case CG_OPD_SYM:
@@ -1196,6 +1237,80 @@ ppc_emit_table_jump(
 }
 
 /*
+ * Writes the sequence that puts an address made from the place of the code in a register: a call to the next word
+ * (which reads the address without upsetting the return prediction), the read of the link register, and the addition of
+ * the distance from that word to the target in two halves.
+ *
+ * A GOT_BASE has the table's start for its target and r30 for its register; a PCREL_ADDR names a symbol and an addend
+ * as its second operand.  number names the label after the call, which no other instruction of the function shares.
+ *
+ * Values referenced: [PPC32ABI] 1.0, 5.2.5.2 (the PIC call stub's register r30 holds the _GLOBAL_OFFSET_TABLE_ pointer)
+ * and 4.13.6 (R_PPC_REL16_HA and R_PPC_REL16_LO, which the assembler makes from a difference of labels); [PEM32] 8 "bcl".
+ */
+static void
+ppc_emit_place_address(
+	const struct ppc_emit_state *state,
+	const struct cg_inst *inst,
+	uint32_t number,
+	struct zc_buf *out)
+{
+	int part;
+
+	/* A table's pointer is made in r30 and the target is named by the table's symbol; any other address names its symbol. */
+	if (inst->opcode == PPC_GOT_BASE) {
+		if (inst->operand_count != 1 || inst->op[0].kind != CG_OPD_REG)
+			zc_internal_error(__FILE__, __LINE__, "table pointer without a register");
+	} else if (inst->operand_count != 2 || inst->op[0].kind != CG_OPD_REG || inst->op[1].kind != CG_OPD_SYM) {
+		zc_internal_error(__FILE__, __LINE__, "place address without a register and a symbol");
+	}
+
+	/* The call to the next word, and the label there. */
+	zc_buf_puts(out, "\tbcl\t20, 31, ");
+	cg_emit_local_label(state->module, state->symbol, 'g', number, out);
+	zc_buf_putc(out, '\n');
+	cg_emit_local_label(state->module, state->symbol, 'g', number, out);
+	zc_buf_puts(out, ":\n");
+
+	/* The link register holds the label's address. */
+	ppc_emit_mnemonic(out, "mflr");
+	zc_buf_putc(out, '\t');
+	ppc_emit_register(out, inst->op[0].u.reg);
+	zc_buf_putc(out, '\n');
+
+	/* The two halves of the distance from the label to the target. */
+	for (part = 1;
+	     part <= 2;
+	     part++) {
+		if (part == 1)
+			ppc_emit_mnemonic(out, "addis");
+		else
+			ppc_emit_mnemonic(out, "addi");
+
+		zc_buf_putc(out, '\t');
+		ppc_emit_register(out, inst->op[0].u.reg);
+		zc_buf_puts(out, ", ");
+		ppc_emit_register(out, inst->op[0].u.reg);
+		zc_buf_puts(out, ", (");
+		if (inst->opcode == PPC_GOT_BASE) {
+			zc_buf_puts(out, "_GLOBAL_OFFSET_TABLE_");
+		} else {
+			cg_emit_symbol_name(state->module, inst->op[1].u.sym.symbol, out);
+			if (inst->op[1].u.sym.addend > 0)
+				zc_buf_printf(out, "+%ld", (long)inst->op[1].u.sym.addend);
+			else if (inst->op[1].u.sym.addend < 0)
+				zc_buf_printf(out, "%ld", (long)inst->op[1].u.sym.addend);
+		}
+
+		zc_buf_putc(out, '-');
+		cg_emit_local_label(state->module, state->symbol, 'g', number, out);
+		if (part == 1)
+			zc_buf_puts(out, ")@ha\n");
+		else
+			zc_buf_puts(out, ")@l\n");
+	}
+}
+
+/*
  * Writes one instruction, which may be several lines.
  *
  * block_number is the block it is in, which tells whether a jump goes to the
@@ -1230,8 +1345,12 @@ ppc_emit_inst(
 		return;
 
 	case PPC_BL:
+		/* A call to a name the linker may send through the procedure linkage table says so. */
 		ppc_emit_mnemonic(out, "bl");
 		ppc_emit_operands(state, inst, 0, 1, 0, out);
+		if (inst->op[0].kind == CG_OPD_SYM && inst->op[0].u.sym.ref == CG_REF_CALL && !state->is_64 && state->module->pic)
+			zc_buf_puts(out, "@plt");
+
 		zc_buf_putc(out, '\n');
 		return;
 

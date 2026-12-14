@@ -143,6 +143,8 @@ opcode_name(
 	case PPC_TOC_RESTORE: return "TOC_RESTORE";
 	case PPC_NOP_AFTER_CALL: return "NOP_AFTER_CALL";
 	case PPC_ALLOCA_ADDR: return "ALLOCA_ADDR";
+	case PPC_GOT_BASE: return "GOT_BASE";
+	case PPC_PCREL_ADDR: return "PCREL_ADDR";
 	case PPC_FADD: return "FADD";
 	case PPC_FSUB: return "FSUB";
 	case PPC_FMUL: return "FMUL";
@@ -4330,6 +4332,8 @@ static const struct info_case info_cases[] = {
 	{ PPC_TOC_RESTORE, "", 0, 0, "", "", "", 0, 0, 0 },
 	{ PPC_NOP_AFTER_CALL, "", 0, 0, "", "", "", 0, 0, 0 },
 	{ PPC_ALLOCA_ADDR, "r", 0, 0, "D", "", "", 0, 0, 0 },
+	{ PPC_GOT_BASE, "r", 0, 0, "D", "", "%lr", 0, 0, 0 },
+	{ PPC_PCREL_ADDR, "rs", 0, 0, "D-", "", "%lr", 0, 0, 0 },
 	{ PPC_FADD, "rrr", 0, 0, "DUU", "", "", 0, 0, 0 },
 	{ PPC_FSUB, "rrr", 0, 0, "DUU", "", "", 0, 0, 0 },
 	{ PPC_FMUL, "rrr", 0, 0, "DUU", "", "", 0, 0, 0 },
