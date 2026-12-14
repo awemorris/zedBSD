@@ -100,6 +100,15 @@
  * (struct iwl_mcc_update_resp_v8).
  */
 #define INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V10_VERSION 10U
+/*
+ * The country answer version of the HR images: the layout of version 6,
+ * with the capability word in the version-1 bit positions.
+ *
+ * Value referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h
+ * (struct iwl_mcc_update_resp_v4) and iwl-nvm-parse.c (iwl_get_reg_capa,
+ * enum iwl_reg_capa_flags_v1).
+ */
+#define INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V5_VERSION 5U
 #define INTEL_WIFI_RUNTIME_BEACON_FILTER_VERSION 4U
 
 #define INTEL_WIFI_RUNTIME_TRANSMIT_CHAINS_SIZE 4U
@@ -248,9 +257,13 @@ struct intel_wifi_runtime_profile {
 
 	/*
 	 * The country answer version the image sends
-	 * (INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_VERSION or
+	 * (INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V5_VERSION,
+	 * INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_VERSION or
 	 * INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V10_VERSION); 0 is read as
-	 * INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_VERSION.
+	 * INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_VERSION.  The profile check
+	 * accepts these values, and drv_intel_wifi_runtime_command_encode()
+	 * writes the value as the country update's response_version (5
+	 * included).
 	 */
 	uint8_t country_response_version;
 };
@@ -278,9 +291,9 @@ struct intel_wifi_runtime_mcc {
 	uint32_t channel[INTEL_WIFI_RUNTIME_COUNTRY_CHANNEL_LIMIT];
 
 	/*
-	 * The raw capability word as the answer carried it (16 bits in version
-	 * 6, 32 bits in version 10) and the answer's version.  capabilities
-	 * above always holds the bits in the version 6 positions.
+	 * The raw capability word as the answer carried it (16 bits in versions
+	 * 5 and 6, 32 bits in version 10) and the answer's version.
+	 * capabilities above always holds the bits in the version 6 positions.
 	 */
 	uint32_t capability_word;
 	uint8_t answer_version;
@@ -310,7 +323,7 @@ drv_intel_wifi_runtime_profile_from_manifest(
 
 /*
  * Checks that the image's runtime command layouts are ones the encoder
- * writes; the country answer layout may be 6 or 10.
+ * writes; the country answer layout may be 5, 6 or 10.
  *
  * Reports OK or UNSUPPORTED, and INVALID for a missing argument.
  */
@@ -326,7 +339,14 @@ drv_intel_wifi_runtime_command_encode(
 	struct intel_wifi_runtime_command *command);
 
 /*
- * Decodes the answer to the country update, version 6 or 10.
+ * Decodes the answer to the country update, version 5, 6 or 10.
+ *
+ * Version 5 has the layout of version 6, but its 16-bit capability word uses
+ * the version-1 bit positions; the decoder writes capabilities in the
+ * version 6 positions the caps module reads: bit 3 (160 MHz) = word bit 2,
+ * bit 4 (80 MHz) = word bit 3, bit 8 (40 MHz allowed) = NOT word bit 7 (40
+ * MHz forbidden), bit 10 (11ax disabled) = word bit 10, every other bit 0.
+ * capability_word is then the raw word and answer_version 5.
  *
  * Input: a message from the firmware (untrusted), the current firmware epoch.
  * Output: mcc with capabilities in the version 6 bit positions,
@@ -337,7 +357,12 @@ drv_intel_wifi_runtime_command_encode(
  * count.  A failure leaves mcc unchanged.
  *
  * Value referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h
- * (struct iwl_mcc_update_resp_v8).
+ * (struct iwl_mcc_update_resp_v8 and struct iwl_mcc_update_resp_v4) and
+ * iwl-nvm-parse.c (iwl_get_reg_capa and the version-1 and version-2
+ * capability flags).  Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/mvm/nvm.c (iwl_mvm_update_mcc, the
+ * version-4 layout for answers below version 8 when the image has the 11ax
+ * country-answer capability, which every HR image has).
  */
 int
 drv_intel_wifi_runtime_mcc_decode(

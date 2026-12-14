@@ -95,21 +95,25 @@ drv_intel_wifi_firmware_files_load(
  * for INTEL_WIFI_PNVM_EMBEDDED a new buffer holding a copy of the manifest's
  * type-74 payload, with pnvm_embedded = 1.  Both are inspected with
  * drv_intel_wifi_pnvm_inspect_hardware() for the variant's MAC, alternate MAC
- * and radio.  The files are read into a candidate set first; the caller's set
- * is replaced (and its old buffers freed) only on success and left unchanged
- * on error.
+ * and radio.  For INTEL_WIFI_PNVM_NONE the image is read, verified and parsed
+ * as for the other sources, and no PNVM is read, copied or inspected:
+ * pnvm_bytes is NULL, pnvm_size 0 and pnvm_embedded 0.  The files are read
+ * into a candidate set first; the caller's set is replaced (and its old
+ * buffers freed) only on success and left unchanged on error.
  * Preconditions: called from a context that may sleep (file reads, heap).
- * Errors: EINVAL for NULL arguments or a variant whose names cannot be built;
- * ENOENT when a file the table names is missing; EILSEQ for a file that is
- * not pinned (size or SHA-256), a parse failure, a version record, loader
- * length or command count that differs from the pinned image id
- * (drv_intel_wifi_firmware_variant_image()), an embedded payload that is
- * absent or longer than 1 MiB, or a PNVM without a supported hardware
+ * Errors: EINVAL for NULL arguments, a variant whose names cannot be built, or
+ * a pnvm_source other than INTEL_WIFI_PNVM_NONE, INTEL_WIFI_PNVM_FILE and
+ * INTEL_WIFI_PNVM_EMBEDDED; ENOENT when a file the table names is missing;
+ * EILSEQ for a file that is not pinned (size or SHA-256), a parse failure, a
+ * version record, loader length or command count that differs from the pinned
+ * image id (drv_intel_wifi_firmware_variant_image()), an embedded payload that
+ * is absent or longer than 1 MiB, or a PNVM without a supported hardware
  * record; ENOMEM when a buffer cannot be allocated; the error of a file read
  * otherwise.
  * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/iwl-drv.c (the image
- * request), fw/pnvm.c (iwl_select_pnvm_source and the embedded payload) and
- * fw/file.h (IWL_UCODE_TLV_PNVM_DATA).
+ * request), fw/pnvm.c (iwl_select_pnvm_source, the embedded payload, and no
+ * PNVM for the AX210 family with a radio other than GF) and fw/file.h
+ * (IWL_UCODE_TLV_PNVM_DATA).
  * Untrusted input: only pinned files are parsed; every record is bounded by
  * the file length and the copy by the 1 MiB limit.
  */

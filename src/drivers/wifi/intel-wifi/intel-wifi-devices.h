@@ -220,6 +220,27 @@
 #define INTEL_WIFI_DEVICE_A840_SUBDEVICE_COUNT 35U
 
 /*
+ * The PCI subsystem device numbers that limit the channel width of an HR
+ * radio, and the two widths drv_intel_wifi_device_radio_width_limit()
+ * returns, in MHz.
+ *
+ * - SUBDEVICE_WIDTH_LIMITED: the subsystem bit that marks an HR2 board
+ *   limited to 80 MHz.
+ * - SUBDEVICE_HR_KILLER_S and _I: the two Killer boards whose HR radio runs
+ *   at 160 MHz whatever the subsystem bit says.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/iwl-config.h (IWL_SUBDEVICE_BW_LIM) and
+ * pcie/drv.c (iwl_dev_info_table, the HR RF lines and the Killer lines of
+ * subsystems 0x1651 and 0x1652).
+ */
+#define INTEL_WIFI_DEVICE_SUBDEVICE_WIDTH_LIMITED 0x0200U
+#define INTEL_WIFI_DEVICE_SUBDEVICE_HR_KILLER_S 0x1651U
+#define INTEL_WIFI_DEVICE_SUBDEVICE_HR_KILLER_I 0x1652U
+#define INTEL_WIFI_DEVICE_WIDTH_80_MHZ 80U
+#define INTEL_WIFI_DEVICE_WIDTH_160_MHZ 160U
+
+/*
  * The transport generations the table names.
  *
  * Generation 2 is the context-information transport (22000 and AX210 families).
@@ -442,9 +463,10 @@ struct intel_wifi_device {
  *   e.g. "iwlwifi-bz-b0-fm-c0".
  * - name_scheme and number: enum intel_wifi_firmware_name_scheme and the one
  *   API or core number the package holds (89, 100 or 107).
- * - pnvm_source: INTEL_WIFI_PNVM_FILE or INTEL_WIFI_PNVM_EMBEDDED, never NONE
- *   in the table; pnvm_name: the .pnvm file name without directory for
- *   FILE, NULL otherwise.
+ * - pnvm_source: INTEL_WIFI_PNVM_FILE, INTEL_WIFI_PNVM_EMBEDDED or
+ *   INTEL_WIFI_PNVM_NONE (a variant whose firmware takes no platform data:
+ *   the AX210 family with an HR radio, and Bz with HR1); pnvm_name: the
+ *   .pnvm file name without directory for FILE, NULL otherwise.
  * - enabled: zero keeps the variant out of the lookup.
  */
 struct intel_wifi_variant {
@@ -649,5 +671,34 @@ int drv_intel_wifi_variant_pnvm_name(const struct intel_wifi_variant *variant, c
  * Untrusted input: only bit operations.
  */
 uint32_t drv_intel_wifi_device_effective_revision(uint32_t hardware_revision, uint8_t mac_step);
+
+/*
+ * Reports the widest channel the radio may use on this board, from the
+ * radio type and the PCI subsystem device number.
+ *
+ * Input: rf_type is the radio type (bits 23:12 of the radio identity
+ * register, drv_intel_wifi_device_radio_type()), any value; subdevice is the
+ * PCI subsystem device number, any value.
+ * Output: in MHz.  For INTEL_WIFI_DEVICE_RF_HR1 and INTEL_WIFI_DEVICE_RF_HR2:
+ * INTEL_WIFI_DEVICE_WIDTH_160_MHZ when subdevice is
+ * INTEL_WIFI_DEVICE_SUBDEVICE_HR_KILLER_S or _HR_KILLER_I; else
+ * INTEL_WIFI_DEVICE_WIDTH_80_MHZ for HR1; else
+ * INTEL_WIFI_DEVICE_WIDTH_80_MHZ for HR2 when
+ * INTEL_WIFI_DEVICE_SUBDEVICE_WIDTH_LIMITED is set in subdevice; else
+ * INTEL_WIFI_DEVICE_WIDTH_160_MHZ.  Every other radio type (GF, FM, WH,
+ * INTEL_WIFI_ANY, an unknown value): INTEL_WIFI_DEVICE_WIDTH_160_MHZ (the
+ * caller's family rule decides the width).
+ * Preconditions: none.  Pure: reads only its arguments.
+ * Errors: none (no error value).
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/pcie/drv.c
+ * (iwl_pci_find_dev_info, which searches iwl_dev_info_table from its end and
+ * takes the first match: the HR RF lines AX201 for HR2 without a limit,
+ * AX101 for HR1 at 80 MHz and AX203 for HR2 with the limit bit at 80 MHz,
+ * then the later Killer AX1650 lines of subsystems 0x1651 and 0x1652 for any
+ * radio without a limit, which therefore win) and iwl-config.h
+ * (IWL_SUBDEVICE_BW_LIM).
+ * Untrusted input: both values are only compared and masked.
+ */
+uint16_t drv_intel_wifi_device_radio_width_limit(uint16_t rf_type, uint16_t subdevice);
 
 #endif

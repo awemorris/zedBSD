@@ -374,6 +374,27 @@ drv_intel_wifi_protocol_alive_decode_v8(
 }
 
 /*
+ * Decodes the ALIVE notification of a device whose firmware was chosen from
+ * the board-variant table.
+ *
+ * Not implemented yet: every message is refused as unsupported, and nothing
+ * calls it.
+ */
+int
+drv_intel_wifi_protocol_alive_decode_variant(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	struct intel_wifi_protocol_alive *alive)
+{
+	(void)message;
+	(void)generation;
+	(void)alive;
+
+	/* Refuses every message until the decoder is written. */
+	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+}
+
+/*
  * Checks that an answer is the one a pending command waits for.
  */
 int

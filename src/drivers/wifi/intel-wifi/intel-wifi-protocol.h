@@ -414,7 +414,9 @@ drv_intel_wifi_protocol_command_table_validate_core107(
  * Input, output, preconditions, errors and untrusted input as
  * drv_intel_wifi_protocol_command_table_validate_core107(), with the API 100
  * lists; the ALIVE notification version may be 7 or 8 (the two pinned API
- * 100 images differ there), every other entry is exact.
+ * 100 images differ there), and the country answer entry (group 1, opcode
+ * 0xc8) requires command version 1 and notification version 5 or 6 (5 in the
+ * HR image, 6 in the GF images); every other entry is exact.
  * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/mvm/ (the command
  * versions the mvm driver accepts) and linux-firmware 20261124 (the
  * command-version records of the pinned API 100 images).
@@ -458,6 +460,36 @@ drv_intel_wifi_protocol_alive_decode(
  */
 int
 drv_intel_wifi_protocol_alive_decode_v8(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	struct intel_wifi_protocol_alive *alive);
+
+/*
+ * Decodes the ALIVE notification of a device whose firmware was chosen from
+ * the board-variant table, by the version the message carries.
+ *
+ * Input: message (must not be NULL) with any version; generation is the
+ * epoch the message must carry; alive (must not be NULL).
+ * Output: for version 6 or 7 as drv_intel_wifi_protocol_alive_decode()
+ * (exactly INTEL_WIFI_PROTOCOL_ALIVE_SIZE payload bytes), for version 8 as
+ * drv_intel_wifi_protocol_alive_decode_v8() (exactly
+ * INTEL_WIFI_PROTOCOL_ALIVE_V8_SIZE bytes), with every check of those
+ * decoders (generation, status, length, restore region) except one: a SKU
+ * whose three words are all zero is accepted and stored as zero (the two
+ * decoders above keep refusing it).  OK with *alive decoded; *alive is
+ * untouched on error.
+ * Preconditions: none.  Pure apart from writing alive.
+ * Errors: INTEL_WIFI_PROTOCOL_UNSUPPORTED for a version other than 6, 7 and
+ * 8; otherwise as drv_intel_wifi_protocol_alive_decode() (INVALID,
+ * TRUNCATED, OVERSIZED, UNSUPPORTED, STALE, FAILED for the error status).
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/alive.h (struct
+ * iwl_alive_ntf) and fw/pnvm.c (iwl_pnvm_load: a SKU of all zeros means no
+ * platform-data step).
+ * Untrusted input: the length is checked exactly for the chosen version
+ * before any byte is read.
+ */
+int
+drv_intel_wifi_protocol_alive_decode_variant(
 	const struct intel_wifi_protocol_message *message,
 	uint32_t generation,
 	struct intel_wifi_protocol_alive *alive);
