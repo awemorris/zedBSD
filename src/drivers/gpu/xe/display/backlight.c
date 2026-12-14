@@ -621,6 +621,48 @@ drv_xe_light_percent(
 }
 
 /*
+ * Reads the panel's physical size from its EDID's base block.
+ *
+ * XXX: not read yet; the size is unknown.
+ */
+int
+drv_xe_edid_size_mm(
+	const uint8_t *edid,
+	size_t length,
+	uint32_t *width_mm,
+	uint32_t *height_mm)
+{
+	UNUSED_PARAMETER(edid);
+	UNUSED_PARAMETER(length);
+
+	/* Unknown. */
+	*width_mm = 0U;
+	*height_mm = 0U;
+	return ENOENT;
+}
+
+/*
+ * Reads the physical size of the panel the firmware's pipe shows.
+ *
+ * XXX: not read yet; the size is unknown.
+ */
+int
+drv_xe_panel_size_mm(
+	struct xe_device *device,
+	unsigned pipe,
+	uint32_t *width_mm,
+	uint32_t *height_mm)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(pipe);
+
+	/* Unknown. */
+	*width_mm = 0U;
+	*height_mm = 0U;
+	return ENOENT;
+}
+
+/*
  * Reads the luminance range from an EDID's HDR static metadata: the CTA
  * extension block's data blocks are walked for the extended block of the
  * static metadata, which must name metadata type 1 and carry the minimum

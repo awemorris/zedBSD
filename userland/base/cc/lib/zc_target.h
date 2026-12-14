@@ -67,6 +67,7 @@ struct zc_target {
 	enum zc_ctype size_type;	/* ZC_CT_LONG (LP64) or ZC_CT_INT (ILP32): size_t is its unsigned type, ptrdiff_t its signed */
 	unsigned default_features;	/* ZC_FEAT_* when the driver is given none */
 	unsigned allowed_features;	/* ZC_FEAT_* this target accepts */
+	int atomic_align_to_size;	/* 1 when an atomic type of 1, 2, 4, 8 or 16 bytes is aligned to its size; 0 (m68k) when it keeps the alignment of its type */
 };
 
 /*

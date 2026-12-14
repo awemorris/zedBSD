@@ -84,6 +84,19 @@ drv_xe_backlight_power(
 	struct xe_device *device,
 	int on);
 
+/*
+ * Reads the physical size of the panel the firmware's pipe shows from its
+ * EDID over the eDP AUX channel of the port that pipe's transcoder drives.
+ * Returns 0 with the size in millimetres, or the reason it is not known
+ * (ENOENT, or the AUX channel's error).
+ */
+int
+drv_xe_panel_size_mm(
+	struct xe_device *device,
+	unsigned pipe,
+	uint32_t *width_mm,
+	uint32_t *height_mm);
+
 /* Withdraws the light and turns it on again; nothing may use it any more. */
 void
 drv_xe_backlight_fini(
@@ -116,6 +129,19 @@ drv_xe_edid_luminance(
 	size_t length,
 	uint32_t *min_nits,
 	uint32_t *max_nits);
+
+/*
+ * Reads the panel's physical size in millimetres from its EDID's base
+ * block (the maximum image size in centimetres, bytes 21 and 22, times
+ * 10).  Returns 0 with the size, or ENOENT for a block that does not check
+ * or gives no size (a zero byte: unknown, or an aspect ratio).
+ */
+int
+drv_xe_edid_size_mm(
+	const uint8_t *edid,
+	size_t length,
+	uint32_t *width_mm,
+	uint32_t *height_mm);
 
 /* Reports the PWM duty for a percentage between the least duty and the period. */
 uint32_t
