@@ -1018,7 +1018,8 @@ xe_video_reply_quality(
  * [bytes].
  *
  * The bytes are the Annex-B SPS then PPS asked for.  The size and the bytes
- * are what fits the buffer (all of them when none is given).
+ * are what fits the buffer (all of them when none is given), the bytes
+ * padded with zeros to a whole word.
  *
  * Procedure referenced: Vulkan 1.3 specification,
  * vkGetEncodedVideoSessionParametersKHR.
@@ -1032,6 +1033,7 @@ xe_video_encoded_parameters(
 	struct xe_video_parameters *parameters;
 	struct xe_video_chain chain;
 	uint8_t bytes[XE_VIDEO_ENCODED_MAX_BYTES];
+	static const uint8_t zeros[3] = { 0U, 0U, 0U };
 	uint32_t types[XE_VIDEO_MAX_CHAIN];
 	uint32_t count;
 	uint32_t index;
@@ -1124,8 +1126,11 @@ xe_video_encoded_parameters(
 		xe_video_reply_feedback(reply, types, count);
 	}
 	drv_i915_wire_reply_u64(reply, (uint64_t)emit);
-	if (has_buffer != 0U && emit != 0U)
+	if (has_buffer != 0U && emit != 0U) {
+		/* The library reads a byte run padded to whole words. */
 		drv_i915_wire_reply_bytes(reply, bytes, emit);
+		drv_i915_wire_reply_bytes(reply, zeros, (4U - (emit & 3U)) & 3U);
+	}
 
 	/* Succeeded: the encoded parameters are reported. */
 	return 0;
