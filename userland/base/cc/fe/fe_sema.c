@@ -3123,7 +3123,8 @@ sema_va(
 		return node;
 	}
 
-	if ((expr->kind == FE_E_VA_START || expr->kind == FE_E_VA_COPY) && expr->right == NULL) {
+	/* va_start may have the list alone; va_copy needs its source. */
+	if (expr->kind == FE_E_VA_COPY && expr->right == NULL) {
 		node = fe_sema_error(ctx, &expr->loc);
 		return node;
 	}
@@ -3171,19 +3172,27 @@ sema_va(
 			return node;
 		}
 
-		/* The second operand should be the last named parameter. */
-		is_last = 0;
-		if (function->param_count > 0) {
-			last = function->params[function->param_count - 1];
-			if (other->kind == FE_E_IDENT && other->symbol != NULL) {
-				different = strcmp(other->symbol->name, last->name);
-				if (other->symbol == last || different == 0)
-					is_last = 1;
+		/*
+		 * The second operand, when there is one, should be the last named
+		 * parameter.  The list alone, and every argument after the list
+		 * in C23, are not looked at.
+		 *
+		 * Procedure referenced: [C23] 7.16.1.4p4.
+		 */
+		if (other != NULL) {
+			is_last = 0;
+			if (function->param_count > 0 && function->params != NULL) {
+				last = function->params[function->param_count - 1];
+				if (last != NULL && other->kind == FE_E_IDENT && other->symbol != NULL) {
+					different = strcmp(other->symbol->name, last->name);
+					if (other->symbol == last || different == 0)
+						is_last = 1;
+				}
 			}
-		}
 
-		if (is_last == 0)
-			zc_warning(ctx->diag, &other->loc, "the second operand of va_start is not the last named parameter");
+			if (is_last == 0)
+				zc_warning(ctx->diag, &other->loc, "the second operand of va_start is not the last named parameter");
+		}
 
 		mark_address_taken(list);
 		break;

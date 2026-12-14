@@ -1916,10 +1916,20 @@ parse_parameter_list(
 	info = zc_arena_alloc(&ctx->arena, sizeof(*info), 8);
 	derive->func = info;
 
-	/* An empty list says nothing about the parameters. */
+	/*
+	 * An empty list says nothing about the parameters before C23, and is
+	 * the same prototype as "(void)" from C23.
+	 *
+	 * Procedure referenced: [C23] 6.7.7.4p13 (a function declarator
+	 * without a parameter type list is declared as if it had the keyword
+	 * void, and provides a prototype).
+	 */
 	is_close = token_is_punct(ctx, 0, FE_P_RPAREN);
 	if (is_close != 0) {
 		fe_advance(&ctx->lexer);
+		if (ctx->options->standard >= FE_STD_C23)
+			info->prototyped = 1;
+
 		return 0;
 	}
 
@@ -1958,7 +1968,8 @@ parse_parameter_list(
 			token = fe_peek(&ctx->lexer, 0);
 			loc = token->loc;
 			fe_advance(&ctx->lexer);
-			if (params.count == 0) {
+			/* Before C23 the ellipsis follows a named parameter; C23 allows it alone (6.7.7.4). */
+			if (params.count == 0 && ctx->options->standard < FE_STD_C23) {
 				zc_error(ctx->diag, &loc, "'...' needs a named parameter before it");
 				failed = 1;
 			}
@@ -3416,12 +3427,25 @@ parse_function_definition(
 
 	base = declspec_type(ctx, spec);
 
-	/* An identifier list is followed by the declarations of the parameters, and a prototype has to name them all. */
+	/*
+	 * An identifier list is followed by the declarations of the
+	 * parameters; C23 has no such definition, and a prototype names all its
+	 * parameters before C23 only.
+	 *
+	 * Values referenced: [C23] 6.9.2 (the grammar of a function
+	 * definition has no identifier list; a parameter needs no name),
+	 * Annex M.2.
+	 */
 	if (derive->identifier_count != 0) {
+		if (ctx->options->standard >= FE_STD_C23) {
+			zc_error(ctx->diag, &loc, "function definitions with identifier lists are not allowed in C23");
+			failed = 1;
+		}
+
 		status = parse_old_style_declarations(ctx, derive);
 		if (status != 0)
 			failed = 1;
-	} else if (derive->func->prototyped != 0 && derive->param_symbols != NULL) {
+	} else if (derive->func->prototyped != 0 && derive->param_symbols != NULL && ctx->options->standard < FE_STD_C23) {
 		for (index = 0; index < derive->func->param_count; index++) {
 			if (derive->param_symbols[index] == NULL) {
 				zc_error(ctx->diag, &loc, "a parameter of '%s' has no name", declarator->name);
@@ -3611,10 +3635,13 @@ parse_old_style_declarations(
 			continue;
 
 		loc = derive->identifier_locs[index];
-		if (ctx->options->standard != FE_STD_C89)
+		if (ctx->options->standard >= FE_STD_C23) {
+			/* The identifier list itself was refused already, once for the whole definition. */
+		} else if (ctx->options->standard != FE_STD_C89) {
 			zc_error(ctx->diag, &loc, "no declaration for parameter '%s'", derive->identifiers[index]);
-		else if (ctx->options->warn_all != 0)
+		} else if (ctx->options->warn_all != 0) {
 			zc_warning(ctx->diag, &loc, "type of parameter '%s' defaults to 'int'", derive->identifiers[index]);
+		}
 
 		symbol = fe_scope_declare(ctx, derive->identifiers[index], FE_SYM_OBJECT, &loc);
 		symbol->type = ctx->basic[FE_TY_INT];
