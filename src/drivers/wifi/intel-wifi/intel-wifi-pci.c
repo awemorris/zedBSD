@@ -3727,6 +3727,7 @@ iwifi_pci_receive_event(
 	size_t room;
 	unsigned long enabled;
 	int delay_result;
+	int requested;
 	int result;
 
 	/* Refuses missing arguments. */
@@ -3783,6 +3784,31 @@ iwifi_pci_receive_event(
 
 			/* Logs the firmware's error tables, which name the cause. */
 			iwifi_pci_firmware_error_dump(controller);
+
+			/*
+			 * Marks a firmware of the Sc family that asks for a TOP
+			 * reset; the next boot takes it.
+			 *
+			 * Procedure referenced: Linux v7.3
+			 * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/rx.c
+			 * (iwl_pcie_irq_handle_error, the TOP reset request in
+			 * the IPC state).
+			 */
+			if (controller->model->family ==
+			    INTEL_WIFI_FAMILY_SC) {
+				requested = 0;
+				result =
+				    drv_intel_wifi_trans_gen2_top_reset_requested(
+					drv_intel_wifi_trans_gen2_of(
+						&controller->trans),
+					&requested);
+				if (result == INTEL_WIFI_TRANSPORT_OK &&
+				    requested != 0) {
+					controller->top_reset_pending = 1U;
+					kern_logf("intel-wifi: firmware "
+						   "requested a TOP reset\n");
+				}
+			}
 
 			/*
 			 * The operational firmware is dead, whichever path
@@ -12057,6 +12083,15 @@ iwifi_pci_firmware_start_unified(
 	if (error == 0) {
 		*stage = "firmware-boot";
 		controller->boot_initialized = 1U;
+
+		/*
+		 * Hands the TOP reset mark to the boot and clears it first, so
+		 * that the pass is taken once and a fatal cause of this boot
+		 * itself marks the next one.
+		 */
+		controller->boot.top_reset_pending =
+			controller->top_reset_pending;
+		controller->top_reset_pending = 0U;
 		boot_result = drv_intel_wifi_boot_run(
 			&controller->boot, nvm);
 		if (boot_result != INTEL_WIFI_BOOT_OK)
