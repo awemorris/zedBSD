@@ -157,9 +157,9 @@
 
 /*
  * The utilities' options: the C binding and terminals are there, localedef
- * is a base utility; the C development utilities (c17), FORTRAN, the
- * software development utilities and the user portability utilities are
- * not claimed.
+ * is a base utility; the C development utilities (c17 together with lex
+ * and yacc, which are not there), FORTRAN, the software development
+ * utilities and the user portability utilities are not claimed.
  */
 #define _POSIX2_C_BIND			202405L
 #define _POSIX2_C_DEV			(-1)
