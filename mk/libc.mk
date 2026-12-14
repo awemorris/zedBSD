@@ -74,6 +74,7 @@ LIBC_SOURCES := \
 	src/libc/pthread.c \
 	src/libc/pthread-pshared.c \
 	src/libc/timer.c \
+	src/libc/sigev-thread.c \
 	src/libc/shm.c \
 	src/libc/semaphore.c \
 	src/libc/mqueue.c \
