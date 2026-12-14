@@ -1337,13 +1337,63 @@ drv_xe_native_evade_clear(
 }
 
 /*
+ * Reports nonzero when the firmware runs the panel on the variable
+ * refresh timing generator at one fixed refresh.
+ *
+ * The control's enable and flip line enable are set, its CMRR enable is
+ * clear, the push control's enable is set, and the minimum vertical
+ * total, the maximum vertical total and the flip line (each held less
+ * one, so as the vertical total's field is) all equal that field.  The
+ * guardband and the control's other bits do not change the answer, since
+ * the generator is only stopped.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vrr.c (intel_vrr_is_fixed_rr(),
+ * intel_vrr_get_config(), intel_vrr_flipline_offset(): no offset on
+ * display 13 and later).
+ */
+int
+drv_xe_native_vrr_fixed(
+	const struct xe_native_firmware *firmware)
+{
+	uint32_t total;
+
+	/* The vertical total less one, which the generator's totals equal. */
+	total = firmware->vertical >> 16;
+
+	/* The generator is on, and its flip line is in use. */
+	if ((firmware->vrr_control & XE_DE_VRR_ENABLE) == 0U)
+		return 0;
+	if ((firmware->vrr_control & XE_DE_VRR_FLIP_LINE_ENABLE) == 0U)
+		return 0;
+
+	/* CMRR makes the refresh from a ratio, which is another form. */
+	if ((firmware->vrr_control & XE_DE_VRR_CMRR_ENABLE) != 0U)
+		return 0;
+
+	/* Without the push control's enable the frames are not started. */
+	if ((firmware->vrr_push & XE_DE_VRR_PUSH_ENABLE) == 0U)
+		return 0;
+
+	/* One fixed refresh: the minimum, the maximum and the flip line all are the total. */
+	if ((firmware->vrr_vmin & XE_DE_VRR_VMIN_MASK) != total)
+		return 0;
+	if ((firmware->vrr_vmax & XE_DE_VRR_LINE_MASK) != total)
+		return 0;
+	if ((firmware->vrr_flipline & XE_DE_VRR_LINE_MASK) != total)
+		return 0;
+	return 1;
+}
+
+/*
  * Decides the refreshes the panel can run at.
  *
  * The firmware's timing is found in the panel's EDID, and the other
  * timings of the same pixel clock, line and visible height, which differ
  * only in the vertical total, are offered when the sink can take a change
  * of the vertical total alone (inside its range, with variable refresh
- * off) and the vertical blank of each holds the watermarks.
+ * off or at one fixed refresh) and the vertical blank of each holds the
+ * watermarks.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display.c
@@ -1468,8 +1518,8 @@ drv_xe_native_refresh_list(
 
 	/* Tells why no other refresh is offered, when the sink cannot take a change of the vertical total alone. */
 	why = XE_REFRESH_OFFERED;
-	if ((firmware->vrr_control & XE_DE_VRR_ENABLE) != 0U) {
-		/* Variable refresh is on: the vertical total is not the panel's to change. */
+	if ((firmware->vrr_control & XE_DE_VRR_ENABLE) != 0U && !drv_xe_native_vrr_fixed(firmware)) {
+		/* Variable refresh is on in a form other than one fixed refresh: the vertical total is not the panel's to change. */
 		why = XE_REFRESH_VRR;
 	} else if (!input->msa_ignored) {
 		/* The sink reads the timing from the stream, so the stream's must not change. */
@@ -2246,10 +2296,14 @@ xe_native_read(
 	firmware->horizontal = drv_xe_de_read(de, XE_DE_HORIZONTAL_TOTAL + at);
 	firmware->vertical = drv_xe_de_read(de, XE_DE_VERTICAL_TOTAL + at);
 
-	/* The transcoder's syncs and its variable refresh control. */
+	/* The transcoder's syncs and its variable refresh timing generator. */
 	firmware->hsync = drv_xe_de_read(de, XE_DE_HORIZONTAL_SYNC + at);
 	firmware->vsync = drv_xe_de_read(de, XE_DE_VERTICAL_SYNC + at);
 	firmware->vrr_control = drv_xe_de_read(de, XE_DE_VRR_CONTROL + at);
+	firmware->vrr_vmin = drv_xe_de_read(de, XE_DE_VRR_VMIN + at);
+	firmware->vrr_vmax = drv_xe_de_read(de, XE_DE_VRR_VMAX + at);
+	firmware->vrr_flipline = drv_xe_de_read(de, XE_DE_VRR_FLIPLINE + at);
+	firmware->vrr_push = drv_xe_de_read(de, XE_DE_VRR_PUSH + at);
 
 	/* The panel's self refresh and replay controls. */
 	firmware->psr1 =drv_xe_de_read(de, XE_DE_PSR1_CONTROL + at);

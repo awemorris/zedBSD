@@ -21,11 +21,14 @@
  * firmware's pixel clock, line and active height: those differ from the
  * firmware's timing only in the transcoder's vertical total, blank and
  * sync, which a lease's presentation changes between frames, without
- * touching the link, the clocks or the watermarks.  The list is made once
- * at the start (drv_xe_native_refresh_init()); a change that does not
- * take puts the firmware's timing back and leaves its refresh the only
- * one listed until the next boot.  Without a lease the panel always runs
- * the firmware's timing.
+ * touching the link, the clocks or the watermarks.  A firmware that runs
+ * the panel on the variable refresh timing generator at one fixed refresh
+ * has that generator stopped before the first change, for the rest of
+ * the lease.  The list is made once at the start
+ * (drv_xe_native_refresh_init()); a change that does not take puts the
+ * firmware's timing back and leaves its refresh the only one listed until
+ * the next boot.  Without a lease the panel always runs the firmware's
+ * timing on the firmware's timing generator.
  */
 
 #ifndef DRIVERS_GPU_XE_DISPLAY_NATIVE_H
@@ -131,19 +134,31 @@ struct xe_user_object;
 #define XE_NATIVE_REFRESH_MEASURE_MS	200U
 
 /*
+ * How long a refresh change waits for the variable refresh timing
+ * generator to stop, and the end of a lease for it to run again, in
+ * microseconds.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vrr.c (intel_vrr_disable(): 1000 ms
+ * for the live enable to clear).
+ */
+#define XE_NATIVE_VRR_WAIT_US		1000000U
+
+/*
  * Why the panel's list holds no refresh but the firmware's
  * (drv_xe_native_refresh_list()): another is offered; the EDID could not
  * be read or names no timing; the firmware's timing is none of the
- * EDID's; the firmware runs variable refresh; the sink cannot ignore the
- * stream's timing parameters (DPCD 0x007 bit 6 clear, or the DPCD not
+ * EDID's; the firmware runs variable refresh in a form other than the one
+ * fixed refresh drv_xe_native_vrr_fixed() accepts; the sink cannot ignore
+ * the stream's timing parameters (DPCD 0x007 bit 6 clear, or the DPCD not
  * read); the EDID has no range a sink takes any timing inside of (none,
  * not "range limits only", or not continuous frequency in EDID 1.4), or
- * the firmware's refresh is outside it;
- * the EDID names no other timing at the same clock, line and active
- * height; there were such timings, but none has a vertical blank that
- * holds the watermarks' latencies and a window to change in.  The last is
- * not the function's: the graphics safe mode of the boot (the GPU core's
- * drv_gpu_safe_mode()), which leaves the list unmade.
+ * the firmware's refresh is outside it; the EDID names no other timing at
+ * the same clock, line and active height; there were such timings, but
+ * none has a vertical blank that holds the watermarks' latencies and a
+ * window to change in.  The last is not the function's: the boot command
+ * line's xe.safe=1, a development switch that is temporary and goes
+ * without notice, which leaves the list unmade.
  */
 #define XE_REFRESH_OFFERED		0
 #define XE_REFRESH_NO_EDID		1
@@ -190,9 +205,10 @@ struct xe_direct {
  * driver writes any: what drv_xe_native_check() decides on.  The
  * transcoder's timing words (its horizontal total and sync, its vertical
  * total, blank and sync, in the de-regs.h layouts) and its variable
- * refresh control are
- * what the panel's refreshes are decided from and what the end of a
- * lease puts back.
+ * refresh timing generator's control, minimum and maximum vertical
+ * totals, flip line and push control (as their registers hold them) are
+ * what the panel's refreshes are decided from and what the end of a lease
+ * puts back.
  */
 struct xe_native_firmware {
 	unsigned pipe;
@@ -214,6 +230,10 @@ struct xe_native_firmware {
 	uint32_t vblank;
 	uint32_t vsync;
 	uint32_t vrr_control;
+	uint32_t vrr_vmin;
+	uint32_t vrr_vmax;
+	uint32_t vrr_flipline;
+	uint32_t vrr_push;
 	uint32_t context_latency;
 	uint32_t fbc_control;
 	uint32_t scaler_control[XE_NATIVE_SCALERS];
@@ -368,9 +388,10 @@ drv_xe_native_refresh_millihz(
  * display (after drv_xe_native_init() succeeded, before the panel's light
  * is taken and before any lease).
  *
- * In the graphics safe mode (drv_gpu_safe_mode() nonzero) the list is not
- * made (count 0, XE_REFRESH_SAFE, a log line): the way back when a
- * refresh kept from an earlier boot leaves the panel dark, since the
+ * With xe.safe=1 on the boot command line (a development switch,
+ * temporary: it goes without notice) the list is not made and the sink is
+ * not looked at (count 0, XE_REFRESH_SAFE, a log line): the way back when
+ * a refresh kept from an earlier boot leaves the panel dark, since the
  * frame counter that measures a change runs whether the panel shows a
  * picture or not.  Otherwise the sink's EDID (sink NULL, or fewer than
  * 128 bytes of it: none) is decoded (its DisplayID timings included), the
@@ -415,26 +436,37 @@ drv_xe_native_refresh_at(
 	unsigned index);
 
 /*
- * Changes the panel to a listed refresh before a frame is shown: the
- * transcoder's vertical sync, vertical blank and vertical total (the
- * total last) are written in the active lines before the undelayed
- * vertical blank, then two frames are waited for and the refresh is
- * measured over XE_NATIVE_REFRESH_MEASURE_MS.
+ * Changes the panel to a listed refresh before a frame is shown.  When
+ * the firmware runs the variable refresh timing generator at one fixed
+ * refresh (drv_xe_native_vrr_fixed()) and it runs still, it is stopped
+ * first, outside any window: its control without the enable, a wait of
+ * up to XE_NATIVE_VRR_WAIT_US for the live enable to clear, then the push
+ * control 0; it stays stopped, at any listed refresh, until the lease
+ * ends.  Then the transcoder's vertical sync, vertical blank and vertical
+ * total (the total last) are written in the active lines before the
+ * undelayed vertical blank, two frames are waited for, and the refresh
+ * is measured over XE_NATIVE_REFRESH_MEASURE_MS.
  *
  * refresh_millihz must be the same rate (gpu_display_timing_same_rate())
  * as a listed one.  The caller holds the display's lease mutex, in a
  * lease; may sleep for about XE_NATIVE_REFRESH_MEASURE_MS and a few
- * frames.
+ * frames, and up to XE_NATIVE_VRR_WAIT_US more the first time.
  *
  * Returns 0 when the panel runs at it (already, or after the change), or:
  *   EINVAL  it is not listed, the list holds fewer than 2, or a change
  *           failed earlier in the boot (nothing written);
  *   ENODEV  without the native display, or after its flips failed;
- *   ESTALE  the change failed (no window to write in, the sink could not
- *           be readied, or the measure is off by more than an eighth): the
- *           firmware's timing is written back, and the list holds the
- *           firmware's refresh alone until the next boot, so the caller
- *           moves the display's generation on.
+ *   ESTALE  the change failed (the variable refresh timing generator did
+ *           not stop, no window to write in, or the measure is off by
+ *           more than an eighth): the firmware's timing is written back
+ *           (and the control of a generator that did not stop), and the
+ *           list holds the firmware's refresh alone until the next boot,
+ *           so the caller moves the display's generation on.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vrr.c (intel_vrr_disable() of a
+ * display before 30) and intel_display.c (intel_pre_plane_update(): the
+ * variable refresh stopped before a change of the vertical timing).
  */
 int
 drv_xe_native_refresh_set(
@@ -491,11 +523,19 @@ drv_xe_native_wait(
 
 /*
  * Ends a lease: the transcoder goes back to the firmware's vertical
- * timing first (when another refresh runs), then the pipe to the
- * firmware's source and scalers and the plane to the firmware's
- * framebuffer, so its picture is on the screen again, and every frame
- * scanned out where it lay is given back.  A failed flip and the stop put
- * the firmware's timing back the same way.
+ * timing first (when another refresh runs), and the firmware's variable
+ * refresh timing generator runs again when a refresh change stopped it
+ * (the push control, then the control, as the firmware left them, and a
+ * wait of up to XE_NATIVE_VRR_WAIT_US for the live enable); then the pipe
+ * goes back to the firmware's source and scalers and the plane to the
+ * firmware's framebuffer, so its picture is on the screen again, and
+ * every frame scanned out where it lay is given back.  A failed flip and
+ * the stop put the firmware's timing and timing generator back the same
+ * way.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vrr.c (intel_vrr_enable(): the push
+ * control before the control).
  */
 void
 drv_xe_native_lease_end(
@@ -506,7 +546,8 @@ drv_xe_native_lease_end(
  * without the native display (the plane was never moved), or when the
  * plane's live surface, control and stride, the pipe's source and the
  * scalers' controls are the ones the firmware left, and, with a list of
- * refreshes, the transcoder's vertical total is the firmware's.
+ * refreshes, the transcoder's vertical total and the enable of its
+ * variable refresh control are the firmware's.
  * The live registers are read, not the surface last armed, which a failed
  * flip back also sets to the firmware's.  The caller holds the display's
  * lease mutex.
@@ -647,6 +688,26 @@ drv_xe_native_evade_clear(
 	uint32_t scanline);
 
 /*
+ * Reports nonzero when the firmware runs the panel on the variable
+ * refresh timing generator at one fixed refresh, the form a refresh
+ * change may stop for the rest of a lease: in vrr_control the enable and
+ * the flip line enable set and the CMRR enable clear, the push control's
+ * enable set, and the minimum vertical total (bits 15:0), the maximum
+ * vertical total and the flip line (bits 19:0), each held less one, all
+ * equal to the vertical total less one in bits 31:16 of the vertical
+ * word.  0 when the generator is off, or runs any other form (a variable
+ * refresh between two totals, or CMRR).  Pure; firmware must not be NULL.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vrr.c (intel_vrr_is_fixed_rr(),
+ * intel_vrr_get_config(), intel_vrr_flipline_offset(): no offset on
+ * display 13 and later).
+ */
+int
+drv_xe_native_vrr_fixed(
+	const struct xe_native_firmware *firmware);
+
+/*
  * Decides the refreshes the panel can run at from input, into *list
  * (which is zeroed first): pure, and it only reads input.
  *
@@ -664,11 +725,12 @@ drv_xe_native_evade_clear(
  *     (bits 15:0 of its register; 0 when they are at least the total),
  *     its window as in 8 (when none can be made its timing_evade is
  *     zeroed).  count 1.
- *  5. In this order, count 1 with the reason: the VRR enable in
- *     vrr_control, XE_REFRESH_VRR; msa_ignored zero, XE_REFRESH_MSA; no
- *     range in the EDID, a range that is not range_limits_only, an EDID
- *     that is not continuous, or t's refresh outside the range,
- *     XE_REFRESH_NO_RANGE.
+ *  5. In this order, count 1 with the reason: the VRR enable set in
+ *     vrr_control while drv_xe_native_vrr_fixed() is 0 (variable refresh
+ *     in another form than one fixed refresh), XE_REFRESH_VRR;
+ *     msa_ignored zero, XE_REFRESH_MSA; no range in the EDID, a range
+ *     that is not range_limits_only, an EDID that is not continuous, or
+ *     t's refresh outside the range, XE_REFRESH_NO_RANGE.
  *     A refresh is inside the range when v_min_hz * 1000 <= refresh + 50
  *     and refresh <= v_max_hz * 1000 + 50 (in millihertz).
  *  6. The candidates, in the EDID's order: every other timing u with t's
