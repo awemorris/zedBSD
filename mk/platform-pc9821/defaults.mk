@@ -120,6 +120,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	lspci \
 	lsusb \
 	m4 \
+	mail-deliver \
 	mailx \
 	make \
 	man \
