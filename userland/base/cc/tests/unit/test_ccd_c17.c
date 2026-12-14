@@ -348,6 +348,9 @@ test_c17_defaults(void)
 	/* A C source is not an assembler source. */
 	CHECK_I64(expands_to(host_bin, "c17", "", "__ASSEMBLER__\n", "\n__ASSEMBLER__\n"), 1);
 
+	/* An assembler source says so, a C source does not. */
+	CHECK_I64(expands_to(host_bin, "c17", "-x assembler-with-cpp", "__ASSEMBLER__\n", "\n1\n"), 1);
+
 	/* cc without a version stays C90: neither macro is defined. */
 	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
 }
