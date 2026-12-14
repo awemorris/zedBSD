@@ -43,7 +43,8 @@ const struct zc_target lk_fake32_target = {
 	0, ZC_CT_INT, 1, ZC_FP_BINARY64, 16,
 	ZC_EM_PPC, 0, 4096, 0x40400000, "/lib/ld.so",
 	NULL,
-	ZC_ELFCLASS32, 1, 0, ZC_CT_INT, 0, 0
+	ZC_ELFCLASS32, 1, 0, ZC_CT_INT, 0, 0,
+	1
 };
 
 /*
