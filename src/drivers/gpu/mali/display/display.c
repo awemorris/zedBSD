@@ -41,8 +41,12 @@
  * A resource the plane shows outlives its destruction by the session:
  * it is freed once the plane shows something else.  While a lease is
  * held the text console does not draw; the screen is cleared for the
- * lease's frames and given back to the console, with the plane on the
- * framebuffer, when the lease is released or its holder closes.
+ * lease's frames and given back, with the plane on the framebuffer, when
+ * the lease is released or its holder closes.  The GPU core moves the
+ * console off the display at the first flip of any node; once no lease is
+ * left in the system for its delay, it asks the node (console_surface)
+ * whether the plane shows the framebuffer as the bootloader left it, and
+ * has the console draw on it again.
  *
  * Procedure referenced:
  * src/drivers/gpu/powervr/display/display.c (the display operations'
@@ -214,6 +218,7 @@ static int output_wait(void *device, void *session, struct gpu_display_wait *req
 static int output_device(void *device, void *session, struct gpu_device_info *info);
 static int output_constraints(void *device, void *session, struct gpu_scanout_constraints *request);
 static int import_image(void *device, void *session, const struct gpu_image_descriptor *image, const struct drv_gpu_scanout_backing *backing, void **result);
+static int output_console_surface(void *device, struct kern_boot_framebuffer *surface);
 
 /* The display operations of the node. */
 static const struct drv_gpu_display_ops display_operations = {
@@ -223,6 +228,7 @@ static const struct drv_gpu_display_ops display_operations = {
 	.release = output_release,
 	.present = output_present,
 	.wait = output_wait,
+	.console_surface = output_console_surface,
 };
 
 /* The scanout operations: the node's role and constraints, and the import of the render node's images. */
@@ -1426,8 +1432,10 @@ point_plane(
 }
 
 /*
- * Ends the lease: the plane goes back to the framebuffer and the text
- * console draws its retained text again.  The caller holds the mutex.
+ * Ends the lease: the plane goes back to the framebuffer, and the text
+ * console draws its retained text again unless the GPU core moved it off
+ * the display, which then restarts it (output_console_surface).  The
+ * caller holds the mutex.
  */
 static void
 end_lease(
@@ -1442,6 +1450,58 @@ end_lease(
 	display->lease = 0U;
 	display->sequence = 0U;
 	kern_text_resume();
+}
+
+/*
+ * Answers the GPU core's question whether the boot framebuffer is shown
+ * again as it was, so the text console may draw on it.
+ *
+ * It is when no lease is held and the plane reads the framebuffer, not a
+ * resource.  The node is made on the bootloader's screen, so the screen is
+ * the boot framebuffer.
+ */
+static int
+output_console_surface(
+	void *device,
+	struct kern_boot_framebuffer *surface)
+{
+	struct gpu_console_scan scan;
+	struct display *display;
+	int error;
+
+	display = device;
+
+	/* Reads the lease and the plane together. */
+	mutex_lock(&display->mutex);
+
+	/* The node exists only on the bootloader's screen. */
+	scan.on_device = 1U;
+
+	/* A lease is held while the node has an owner. */
+	scan.leased = 0U;
+	if (display->owner != NULL)
+		scan.leased = 1U;
+
+	/* The plane's address register is the only thing the node writes; nothing can fail for good. */
+	scan.failed = 0U;
+
+	/* The plane shows the framebuffer when no resource is on it. */
+	scan.shows_boot = 0U;
+	if (display->front == NULL)
+		scan.shows_boot = 1U;
+
+	error = drv_gpu_console_answer(&scan);
+	if (error == 0)
+		*surface = display->screen;
+
+	mutex_unlock(&display->mutex);
+
+	/* Reports why the boot framebuffer is not shown again. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the boot framebuffer is shown as it was. */
+	return 0;
 }
 
 /* Frees one resource's run, or its hold on an imported object, and its record. */
