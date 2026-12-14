@@ -3405,8 +3405,10 @@ test_lower_refusals(void)
 	/* va_start in a function that does not take "..." is a mistake of the caller. */
 	expect_refusal("va_start", start_ir, "f", 0, "not variadic");
 
-	/* A thread-local object is refused in position-independent code too. */
+	/* A thread-local object of a module that may be shared is refused in position-independent code too. */
+	fixture_shared = 1;
 	fixture_parse(&fx, thread_ir, 0);
+	fixture_shared = 0;
 	if (fx.parsed) {
 		fx.module.pic = 1;
 		fx.ir = fixture_function(&fx, "f");
@@ -6873,8 +6875,8 @@ enum job_kind {
 	JK_VA_CALL, JK_VA_WIDE, JK_VA_SUM, JK_VA_I64, JK_VA_BLOCK,
 	JK_FP_PASS64, JK_FP_PASS32, JK_FP_DSUM, JK_FP_DMIX, JK_FP_FHALF, JK_FP_DROP, JK_FP_TWICE,
 	JK_SFP_PASS64, JK_SFP_DSUM, JK_SFP_FHALF,
-	JK_ATOMIC_LOAD, JK_ATOMIC_STORE, JK_ATOMIC_RMW, JK_ATOMIC_CAS, JK_ATOMIC_MUL, JK_ATOMIC_FENCE, JK_ATOMIC_SPILL,
-	JK_TLS_ADDRESS, JK_TLS_STORE_LOAD, JK_TLS_DIFFERENCE, JK_TLS_CALL
+	JK_TLS_ADDRESS, JK_TLS_STORE_LOAD, JK_TLS_DIFFERENCE, JK_TLS_CALL,
+	JK_ATOMIC_LOAD, JK_ATOMIC_STORE, JK_ATOMIC_RMW, JK_ATOMIC_CAS, JK_ATOMIC_MUL, JK_ATOMIC_FENCE, JK_ATOMIC_SPILL
 };
 
 /* The parameters of one function a test builds: its kind and the widths, offsets and sizes its text was made with. */
