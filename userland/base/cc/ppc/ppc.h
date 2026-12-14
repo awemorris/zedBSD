@@ -107,6 +107,17 @@ enum ppc_op {
 	PPC_FCTIWZ, PPC_FCTIDZ, PPC_FCFID,
 	/* C11 atomics */
 	PPC_LWARX, PPC_STWCX, PPC_LDARX, PPC_STDCX, PPC_SYNC, PPC_LWSYNC, PPC_ISYNC,
+	/*
+	 * The reservation loops, one pseudo-instruction each that the text writer expands, so that no spill code can
+	 * come between the load-and-reserve and the store-conditional.  They work in fixed registers.
+	 *
+	 * PPC_ATOMIC_RMW_LOOP imm: imm is the operation (an enum ir_rmw_op) | access size (4 or 8) << 8; reads r3 (the
+	 * address) and r4 (the operand), writes r5 (the old value), destroys r6, r7, r8 and cr0.
+	 *
+	 * PPC_CMPXCHG_LOOP imm: imm is the access size (4 or 8); reads r3 (the address), r4 (the expected value) and r5
+	 * (the new value), writes r6 (the value found), destroys r7, r8 and cr0.
+	 */
+	PPC_ATOMIC_RMW_LOOP, PPC_CMPXCHG_LOOP,
 	PPC_OP_LIMIT
 };
 
@@ -593,6 +604,13 @@ cg_reg ppc_isel_constant(struct ppc_isel *isel, uint64_t value, unsigned size);
  * truncation instruction.
  */
 void ppc_isel_fp_op(struct ppc_isel *isel, const struct ir_inst *inst);
+
+/*
+ * Lowers an atomic load, store or read-modify-write, a compare-and-exchange or
+ * a fence: the barriers its memory order needs and, for the last two, the
+ * reservation loop.
+ */
+void ppc_isel_atomic(struct ppc_isel *isel, const struct ir_inst *inst);
 
 /*
  * Instruction selection of the 32-bit CPU (p32_isel.c, p32_fp.c)
