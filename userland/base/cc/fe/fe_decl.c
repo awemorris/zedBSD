@@ -1415,6 +1415,7 @@ parse_enum(
 	unsigned count;
 	int has_brace;
 	int has_equal;
+	int has_negative;
 	int is_comma;
 	int is_brace;
 	int from_system;
@@ -1491,6 +1492,7 @@ parse_enum(
 	/* Reads enumerators; each is in scope as soon as it is read, so the next one can use it. */
 	next = 0;
 	count = 0;
+	has_negative = 0;
 	for (;;) {
 		is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
 		if (is_brace != 0)
@@ -1531,6 +1533,9 @@ parse_enum(
 			value = 0;
 		}
 
+		if (value < 0)
+			has_negative = 1;
+
 		declare_enumerator(ctx, name, &name_loc, (uint64_t)value);
 		count++;
 		next = value + 1;
@@ -1557,8 +1562,9 @@ parse_enum(
 	if (count == 0)
 		zc_error(ctx->diag, &loc, "an enumeration needs at least one enumerator");
 
-	/* The enumeration is complete once its list is read. */
+	/* The enumeration is complete once its list is read; one with no negative enumerator reads as unsigned in a bit-field. */
 	record->complete = 1;
+	record->enum_unsigned = has_negative == 0;
 
 	/* Attributes after the list are read and not applied. */
 	memset(&attrs, 0, sizeof(attrs));
@@ -4305,14 +4311,19 @@ parse_member_declarator(
 		if (status != 0)
 			return -1;
 
-		/* Only int, unsigned int and _Bool may be bit-field types (C90 6.5.2.1). */
+		/* A bit-field has an integer type; C90 6.5.2.1 allows only int, unsigned int and _Bool, and C17 6.7.2.1p5 leaves the others to the implementation, which accepts them and refuses _Atomic. */
 		bad = 0;
 		width = 0;
-		if (type->kind != FE_TY_INT &&
+		if (fe_type_is_integer(type) == 0) {
+			zc_error(ctx->diag, &loc, "bit-field '%s' has a type that is not an integer type", entry.name != NULL ? entry.name : "<unnamed>");
+			bad = 1;
+		} else if ((type->quals & FE_QUAL_ATOMIC) != 0) {
+			zc_error(ctx->diag, &loc, "bit-field '%s' has an atomic type", entry.name != NULL ? entry.name : "<unnamed>");
+			bad = 1;
+		} else if (type->kind != FE_TY_INT &&
 		    type->kind != FE_TY_UINT &&
 		    type->kind != FE_TY_BOOL) {
-			zc_error(ctx->diag, &loc, "a bit-field must have type int, unsigned int or _Bool");
-			bad = 1;
+			fe_extension(ctx, &loc, from_system, FE_EXT_BITFIELD_TYPE, "bit-fields of types other than int");
 		}
 
 		/* A bit-field of a valid width is recorded as one. */

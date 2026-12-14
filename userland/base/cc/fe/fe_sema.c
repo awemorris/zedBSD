@@ -3260,9 +3260,11 @@ arith_convert(
  * Returns the type a bit-field operand has after the integral promotions
  * (C90 6.2.1.1).
  *
- * An int, a narrower type and an enumeration become int.  An unsigned int
- * field narrower than int becomes int too, since int holds every value of
- * it; one as wide as int stays unsigned int.  A wider type is unchanged.
+ * Procedure referenced: clang's ASTContext::isPromotableBitField: a field
+ * narrower than int becomes int; one as wide as int becomes int when it
+ * reads as signed and unsigned int when it does not; a wider field keeps its
+ * declared type (gcc differs for a width above that of int, which
+ * C17 6.3.1.1p2 leaves to the implementation).
  */
 static const struct fe_type *
 bitfield_promoted(
@@ -3272,6 +3274,7 @@ bitfield_promoted(
 	const struct fe_type *type;
 	unsigned width;
 	unsigned int_width;
+	int is_signed;
 
 	type = expr->type;
 	width = 0;
@@ -3280,31 +3283,20 @@ bitfield_promoted(
 
 	int_width = ctx->target->size[ZC_CT_INT] * 8;
 
-	/* Chooses by the declared type of the field. */
-	switch (type->kind) {
-	case FE_TY_UINT:
-		/* An unsigned field that is narrower than int fits an int. */
-		if (width < int_width)
-			return ctx->basic[FE_TY_INT];
-
-		return ctx->basic[FE_TY_UINT];
-
-	case FE_TY_BOOL:
-	case FE_TY_CHAR:
-	case FE_TY_SCHAR:
-	case FE_TY_UCHAR:
-	case FE_TY_SHORT:
-	case FE_TY_USHORT:
-	case FE_TY_INT:
-	case FE_TY_ENUM:
+	/* A field narrower than int fits an int. */
+	if (width < int_width)
 		return ctx->basic[FE_TY_INT];
 
-	default:
-		break;
-	}
+	/* A wider field is not promoted. */
+	if (width > int_width)
+		return type->unqualified;
 
-	/* Succeeded: a wider type is not promoted. */
-	return type->unqualified;
+	/* A field as wide as int is an int when its values are signed, else an unsigned int. */
+	is_signed = fe_type_bitfield_signed(ctx, type);
+	if (is_signed != 0)
+		return ctx->basic[FE_TY_INT];
+
+	return ctx->basic[FE_TY_UINT];
 }
 
 /* Tells whether two pointer types point to compatible types, qualifiers aside: 1 or 0. */

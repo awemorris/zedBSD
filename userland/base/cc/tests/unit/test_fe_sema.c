@@ -153,6 +153,23 @@ static const struct typing_case arith_cases[] = {
 };
 
 /*
+ * The types of bit-fields of types wider than int after the promotions, with
+ * the declarations of the case that uses this table; the values are those of
+ * clang's _Generic.
+ */
+static const struct typing_case wide_bitfield_cases[] = {
+	{ "b.a + 0", "int", 0, 0 },
+	{ "b.b + 0", "unsigned int", 0, 0 },
+	{ "b.c + 0", "int", 0, 0 },
+	{ "b.d + 0", "unsigned long", 0, 0 },
+	{ "b.e + 0", "int", 0, 0 },
+	{ "b.f + 0", "int", 0, 0 },
+	{ "b.h + 0", "int", 0, 0 },
+	{ "b.f32 + 0", "unsigned int", 0, 0 },
+	{ "b.s32 + 0", "int", 0, 0 }
+};
+
+/*
  * The types of bit-fields and enumerations in arithmetic (6.2.1.1), with the
  * declarations "struct B { int f:3; unsigned u:3; unsigned w:32; } b; enum E
  * { EA, EB } e;".
@@ -725,6 +742,9 @@ test_sema_arith_types(void)
 
 	/* A bit-field is promoted by its width, and an enumeration is an int. */
 	check_typings("x86_64", "struct B { int f:3; unsigned u:3; unsigned w:32; } b; enum E { EA, EB } e;", bitfield_cases, ZC_COUNTOF(bitfield_cases));
+
+	/* A bit-field of a type wider than int is promoted by its width: narrower than int is int, as wide as int is int or unsigned int by its sign, wider keeps its type. */
+	check_typings("x86_64", "enum EU { EU0, EU3 = 3 }; enum ES { ESN = -1, ES1 }; struct B { unsigned long a:4; unsigned long b:32; long c:32; unsigned long d:33; unsigned long long e:31; enum EU f:2; unsigned char h:8; enum EU f32:32; enum ES s32:32; } b;", wide_bitfield_cases, ZC_COUNTOF(wide_bitfield_cases));
 
 	/* The operand that is of another type than the result is converted by a node. */
 	root = open_expression(&unit, "x86_64", "int i; long l;", "i + l", FE_TEST_NO_CODEGEN);

@@ -1146,6 +1146,70 @@ test_irgen_bitfield_bytes(void)
 }
 
 /*
+ * Checks bit-fields of types other than int: layout, reading and writing, the
+ * sign of an enum, and the promotion, on every target.
+ *
+ * Values referenced: [C17] 6.7.2.1p5, the layout rules of each target's psABI
+ * (the declared type's storage unit, the window of the type's alignment on
+ * i386 and m68k) and, for the promotion, the rule of clang's
+ * isPromotableBitField (a field narrower than int is int, as wide as int is
+ * int or unsigned int by its sign, wider is its declared type).  The values
+ * are what clang 23 returns from main for the LP64 and the 32-bit big endian
+ * targets and i386; those of m68k follow the window rule and are worked out
+ * by hand.  An exit status is taken modulo 256, so none is above 255.
+ */
+static void
+test_irgen_bitfield_types(void)
+{
+#define CLR "unsigned char *p = (unsigned char *)&s; unsigned i; for (i = 0; i < sizeof s; i++) p[i] = 0;"
+	static const struct target_case cases[] = {
+		/* c1 tcp size */
+		{"struct S { unsigned char o; unsigned char snd:4, rcv:4; unsigned int rto; }; int main(void) { return (int)sizeof(struct S) * 10 + (int)__builtin_offsetof(struct S, rto); }", {84, 84, 84, 84, 84, 84, 62}},
+		/* c2 tcp byte */
+		{"struct S { unsigned char o; unsigned char snd:4, rcv:4; unsigned int rto; }; int main(void) { struct S s; " CLR " s.snd = 0xa; s.rcv = 5; return p[1]; }", {90, 90, 90, 90, 165, 165, 165}},
+		/* c3 tcp read */
+		{"struct S { unsigned char o; unsigned char snd:4, rcv:4; unsigned int rto; }; int main(void) { struct S s; " CLR " p[1] = 0x5a; return s.snd * 16 + s.rcv; }", {165, 165, 165, 165, 90, 90, 90}},
+		/* c4 short after char */
+		{"struct S { char c; short n:9; char d; }; int main(void) { struct S s; s.c = 1; s.d = 2; s.n = -3; return (int)sizeof(struct S) * 10 + (s.n == -3 && s.c == 1 && s.d == 2); }", {61, 61, 61, 61, 61, 61, 61}},
+		/* c5 ull:20 size */
+		{"struct S { char m[6]; unsigned long long x:20; }; int main(void) { struct S s; " CLR " s.x = 0xabcde; return (int)sizeof(struct S) * 10 + (s.x == 0xabcde); }", {161, 161, 161, 121, 161, 161, 101}},
+		/* c6 ull:20 align */
+		{"struct S { char m[6]; unsigned long long x:20; }; struct A { char c; struct S s; }; int main(void) { return (int)__builtin_offsetof(struct A, s); }", {8, 8, 8, 4, 8, 8, 2}},
+		/* c7 ull:20 byte6 */
+		{"struct S { char m[6]; unsigned long long x:20; }; int main(void) { struct S s; " CLR " s.x = 0xabcde; return p[6]; }", {0, 0, 0, 222, 0, 0, 171}},
+		/* c8 ull:20 byte8 */
+		{"struct S { char m[6]; unsigned long long x:20; }; int main(void) { struct S s; " CLR " s.x = 0xabcde; return p[8]; }", {222, 222, 222, 10, 171, 171, 224}},
+		/* c9 int+ull:60 */
+		{"struct S { int a; unsigned long long x:60; }; int main(void) { struct S s; s.a = 7; s.x = 0x123456789abcdefULL; return (int)sizeof(struct S) * 10 + (s.x == 0x123456789abcdefULL && s.a == 7); }", {161, 161, 161, 121, 161, 161, 121}},
+		/* c10 ll :0 */
+		{"struct S { char c; long long :0; char d; }; int main(void) { return (int)sizeof(struct S) * 10 + (int)__builtin_offsetof(struct S, d); }", {98, 168, 98, 54, 98, 98, 32}},
+		/* c11 short :4 */
+		{"struct S { char c; short :4; char d; }; int main(void) { return (int)sizeof(struct S) * 10 + (int)__builtin_offsetof(struct S, d); }", {32, 42, 32, 32, 32, 32, 32}},
+		/* c12 enum unsigned */
+		{"enum EU { EU0, EU3 = 3 }; struct S { enum EU e:2; }; int main(void) { struct S s; s.e = EU3; return (s.e == EU3) * 10 + (s.e > 0); }", {11, 11, 11, 11, 11, 11, 11}},
+		/* c13 enum signed */
+		{"enum ES { ESn = -1, ES1 = 1 }; struct S { enum ES e:2; }; int main(void) { struct S s; s.e = ESn; return (s.e == ESn) * 10 + (s.e < 0); }", {11, 11, 11, 11, 11, 11, 11}},
+		/* c14 promo sizes */
+		{"struct S { unsigned long a:4; unsigned long b:32; unsigned long long d:33; unsigned char h:8; } s; int main(void) { return (sizeof(s.a + 0) == 4) * 100 + (sizeof(s.b + 0) == 4) * 10 + (sizeof(s.d + 0) == 8) + (sizeof(s.h + 0) == 4) * 0; }", {111, 111, 111, 111, 111, 111, 111}},
+		/* c15 promo signs */
+		{"struct S { unsigned long a:4; unsigned long b:32; unsigned long long c:31; } s; int main(void) { s.a = 15; s.b = 0xffffffffUL; s.c = 1; return ((s.a - 16) < 0) * 100 + (s.b + 1 == 0) * 10 + ((s.c - 2) < 0); }", {111, 111, 111, 111, 111, 111, 111}},
+		/* c16 union ull:3 */
+		{"union U { unsigned long long x:3; char c; }; int main(void) { union U u; u.c = 0; u.x = 5; return (int)sizeof(union U) * 10 + (u.x == 5); }", {81, 81, 81, 41, 81, 81, 21}},
+		/* c17 plain char */
+		{"struct S { signed char a:3; char b:5; }; int main(void) { struct S s; s.a = -3; s.b = 31; return (s.a == -3) * 10 + (s.b == 31); }", {10, 11, 11, 10, 11, 11, 10}},
+		/* c18 bool+cshort */
+		{"struct S { _Bool f:1; const unsigned short h:9; int g:3; }; int main(void) { struct S s = { 1, 300, -2 }; return (int)sizeof(struct S) * 10 + (s.f == 1 && s.h == 300 && s.g == -2); }", {41, 41, 41, 41, 41, 41, 21}},
+		/* c19 long:L-1 */
+		{"struct S { char c; long x:(int)(sizeof(long) * 8 - 1); }; int main(void) { struct S s; s.c = 3; s.x = -5; return (int)sizeof(struct S) * 10 + (s.x == -5 && s.c == 3); }", {161, 161, 161, 81, 81, 161, 61}},
+		/* c20 arm64 union :N */
+		{"union U { char c; int :4; }; struct A { char c; union U u; }; int main(void) { return (int)sizeof(union U) * 10 + (int)__builtin_offsetof(struct A, u); }", {11, 44, 11, 11, 11, 11, 11}}
+	};
+
+	run_target_cases(cases, sizeof(cases) / sizeof(cases[0]));
+#undef CLR
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1168,6 +1232,7 @@ main(void)
 	test_irgen_pointer_type();
 	test_irgen_target_rules();
 	test_irgen_bitfield_bytes();
+	test_irgen_bitfield_types();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_irgen_expr");

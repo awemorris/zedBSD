@@ -59,6 +59,7 @@ struct fe_value;
 #define FE_EXT_ANON_MEMBER		10U
 #define FE_EXT_FLEXIBLE_MEMBER		11U
 #define FE_EXT_ENUM_COMMA		12U
+#define FE_EXT_BITFIELD_TYPE		13U
 
 
 /*
@@ -385,6 +386,7 @@ struct fe_record {
 	unsigned forced_align;		/* __attribute__((aligned(n))) on the tag */
 	int has_const_member;		/* any member (recursively) const: not a modifiable lvalue (6.2.2.1) */
 	int has_flexible_member;	/* the last member is a flexible array */
+	int enum_unsigned;		/* ENUM only: no enumerator is negative, so a bit-field of this type reads as unsigned */
 	const struct ir_agg *agg;	/* built on first need by fe_type_agg */
 	const struct fe_type *type;	/* the unqualified type of this tag */
 	struct zc_loc loc;
@@ -445,6 +447,13 @@ int fe_type_is_scalar(const struct fe_type *type);
  * Plain char by target.
  */
 int fe_type_is_signed(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * Tells whether a bit-field of type reads as signed: 1 or 0.  Like
+ * fe_type_is_signed, except that an enum with no negative enumerator is
+ * unsigned.
+ */
+int fe_type_bitfield_signed(struct fe_ctx *ctx, const struct fe_type *type);
 
 /*
  * Tells whether the size of type is known: 1 or 0.
