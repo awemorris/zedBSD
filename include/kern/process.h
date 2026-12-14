@@ -167,9 +167,15 @@ struct process {
 	 * is attached, and the parent it displaced is kept here and put
 	 * back when it detaches.  trace_signal is what the tracer said to
 	 * deliver when it let the process go, or -1 for nothing.
+	 *
+	 * trace_attach_stop is set while the SIGSTOP that an attach sent has
+	 * not been taken yet.  A process stopped by an earlier trap (exec's)
+	 * still has it pending, and it would stop the process again once let
+	 * go, so a release drops it while this is set.
 	 */
 	unsigned traced;
 	unsigned trace_stopped;
+	unsigned trace_attach_stop;
 	struct process *trace_parent;
 	int trace_stop_kind;
 	int trace_signal;
@@ -457,6 +463,14 @@ int
 process_trace_is_tracer(
 	const struct process *process,
 	const struct process *tracer);
+
+/*
+ * Drops the SIGSTOP an attach sent when it is still pending, so a process
+ * let go does not stop again for it.  Called before the process is resumed.
+ */
+void
+process_trace_drop_attach_stop(
+	struct process *process);
 
 /*
  * Stops the calling process for its tracer and reports why.  Returns the

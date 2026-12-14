@@ -1650,6 +1650,29 @@ signal_timer_completion_add(
 	(*count)++;
 }
 
+/* Removes every pending instance of a signal set from a process. */
+void
+signal_discard_process(
+	struct process *process,
+	sigset_t set)
+{
+	struct signal_timer_completion completions[SIGNAL_TIMER_COMPLETION_MAX];
+	unsigned long irq;
+	unsigned completion_count;
+
+	completion_count = 0;
+
+	/* Ignores a missing process or the kernel process. */
+	if (process == NULL || process == &process0)
+		return;
+
+	irq = spin_lock_irqsave(&process->lock);
+	signal_discard_locked(process, set, completions, &completion_count);
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	signal_timer_completions_run(process, completions, completion_count);
+}
+
 /* Completes the remembered timer notifications outside the process lock. */
 static void
 signal_timer_completions_run(
@@ -1715,6 +1738,10 @@ signal_take_process_locked(
 
 	selected = SIGNAL_QUEUE_MAX;
 
+	/* The SIGSTOP an attach sent is taken now, so it is no longer owed. */
+	if (signo == SIGSTOP)
+		process->trace_attach_stop = 0;
+
 	/* A queued instance is taken before the unqueued record. */
 	for (i = 0; i < process->signal_queue_count; i++) {
 		if (process->signal_queue[i].signo == signo) {
@@ -1770,6 +1797,10 @@ signal_discard_locked(
 	 */
 	process->signal_pending &= ~set;
 	process->signal_unqueued_pending &= ~set;
+
+	/* The SIGSTOP an attach sent is gone with the others. */
+	if ((set & SIGNAL_BIT(SIGSTOP)) != 0)
+		process->trace_attach_stop = 0;
 	for (signo = 1; signo < NSIG; signo++) {
 		if ((set & SIGNAL_BIT(signo)) != 0) {
 			signal_timer_completion_add(completions, completion_count,

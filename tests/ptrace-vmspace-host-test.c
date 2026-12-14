@@ -201,8 +201,24 @@ int process_trace_is_tracer(const struct process *process,
 /* Calls the requests under test make that these checks do not look at. */
 void hal_icache_invalidate_range(uintptr_t address, size_t length)
 { (void)address; (void)length; }
+
+/* The order a detach calls its steps in. */
+static char detach_log[8];
+static unsigned detach_steps;
+
+static void
+detach_note(char step)
+{
+	CHECK(detach_steps < sizeof(detach_log));
+	detach_log[detach_steps++] = step;
+}
+
 int process_continue(struct process *process, int report)
-{ (void)process; (void)report; return 0; }
+{ (void)process; (void)report; detach_note('c'); return 0; }
+int process_trace_detach(struct process *process, struct process *who)
+{ (void)process; (void)who; detach_note('d'); return 0; }
+void process_trace_drop_attach_stop(struct process *process)
+{ (void)process; detach_note('p'); }
 int signal_send_process(struct process *process, int signo)
 { (void)process; (void)signo; return 0; }
 #define UNUSED_STUB(name)						\
@@ -221,7 +237,6 @@ UNUSED_STUB(hal_task_set_user_gpregs);
 UNUSED_STUB(hal_task_set_user_vregs);
 UNUSED_STUB(process_cred_ref_set_id);
 UNUSED_STUB(process_trace_attach);
-UNUSED_STUB(process_trace_detach);
 UNUSED_STUB(process_trace_self);
 
 static void
@@ -250,6 +265,7 @@ world_init(void)
 	allocated = 0;
 	protect_count = 0;
 	released_subject = 0;
+	detach_steps = 0;
 }
 
 /* Asks the kernel for a block transfer, as a debugger's PT_IO does. */
@@ -382,6 +398,19 @@ test_word_forms(void)
 	CHECK(protect_count == 2);
 }
 
+/* A detach drops the attach's SIGSTOP after the detach and before the resume. */
+static void
+test_detach_drops_attach_stop(void)
+{
+	intptr_t result;
+
+	world_init();
+	CHECK(kern_ptrace(PT_DETACH, tracee.pid, 0, 0, &result) == 0);
+	CHECK(detach_steps == 3);
+	CHECK(detach_log[0] == 'd' && detach_log[1] == 'p' &&
+	    detach_log[2] == 'c');
+}
+
 int
 main(void)
 {
@@ -391,6 +420,7 @@ main(void)
 	test_io_write_dead();
 	test_write_refused();
 	test_word_forms();
+	test_detach_drops_attach_stop();
 	printf("ptrace-vmspace-host-test: PASS\n");
 	return 0;
 }
