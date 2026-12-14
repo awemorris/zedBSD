@@ -184,6 +184,155 @@ static const struct iwifi_fwapi_probe iwifi_fwapi_unified_gen3_probes[] = {
 };
 
 /*
+ * The versions the API 100 images (Bz and Sc with a GF radio) list for the
+ * commands the driver encodes.
+ *
+ * The rows are those of the API 89 list with this profile's versions, without
+ * the receive-chains command, which the profile does not send.
+ *
+ * Values referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+ * intel/iwlwifi/iwlwifi-bz-b0-gf-a0-100.ucode and
+ * intel/iwlwifi/iwlwifi-sc-a0-gf-a0-100.ucode (command version record, type
+ * 48, read by zedBSD).
+ */
+static const struct iwifi_fwapi_probe iwifi_fwapi_api100_probes[] = {
+	/* Runtime commands. */
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0x98U, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0x9bU, 6U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_PLATFORM, 0x01U, 2U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, INTEL_WIFI_RUNTIME_LATENCY_TOLERANCE_OPCODE, 3U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_CAPABILITY_SELF_LATENCY},
+	{INTEL_WIFI_RUNTIME_FAMILY_RADIO, 0x04U, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0x77U, 7U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0xc8U, 1U, 6U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0xd2U, 4U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+
+	/* Scan commands. */
+	{INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE, INTEL_WIFI_PROTOCOL_SCAN_SETUP_OPCODE, 5U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE, INTEL_WIFI_SCAN_REQUEST_OPCODE, 17U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE, INTEL_WIFI_SCAN_CANCEL_OPCODE, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+
+	/* Association commands. */
+	{INTEL_WIFI_ASSOC_FAMILY_CLASSIC_WIDE, INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_OPCODE, 4U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_INTERFACE_SETUP_OPCODE, 3U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_LINK_SETUP_OPCODE, 7U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_PEER_SETUP_OPCODE, 2U, 0U, IWIFI_FWAPI_OPTIONAL, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_PEER_REMOVE_OPCODE, INTEL_WIFI_ASSOC_PEER_REMOVE_VERSION, 0U, IWIFI_FWAPI_OPTIONAL, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_TRAFFIC, INTEL_WIFI_ASSOC_QUEUE_SETUP_OPCODE, 3U, 2U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_TIME_RESERVATION_OPCODE, 2U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_TIME_RESERVATION_NOTICE_OPCODE, INTEL_WIFI_PROTOCOL_UNKNOWN_VERSION, 3U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_CLASSIC_WIDE, INTEL_WIFI_ASSOC_MULTICAST_LIST_OPCODE, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_CLASSIC_WIDE, INTEL_WIFI_ASSOC_POWER_SAVE_OPCODE, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+
+	/* Key, transmit and receive. */
+	{INTEL_WIFI_KEY_FAMILY, INTEL_WIFI_KEY_OPCODE, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_TX_FAMILY, INTEL_WIFI_TX_OPCODE, 10U, 8U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_TX_QUEUE_SETUP_FAMILY, INTEL_WIFI_TX_QUEUE_SETUP_OPCODE, 3U, 2U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RX_FRAME_FAMILY, INTEL_WIFI_RX_FRAME_OPCODE, INTEL_WIFI_PROTOCOL_UNKNOWN_VERSION, 5U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+
+	/* Commands the image must not list. */
+	{INTEL_WIFI_INIT_FAMILY_PLATFORM, INTEL_WIFI_INIT_STAGE_SELECT_OPCODE, 0U, 0U, IWIFI_FWAPI_ABSENT, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC, INTEL_WIFI_PROTOCOL_INIT_FINISHED_OPCODE, 0U, 0U, IWIFI_FWAPI_ABSENT, IWIFI_FWAPI_NO_SKIP},
+	{5U, 0x00U, 0U, 0U, IWIFI_FWAPI_ABSENT, IWIFI_FWAPI_NO_SKIP}
+};
+
+/*
+ * The versions the core 107 images (Bz, Gl, Sc and Sc2 with an FM or WH
+ * radio) list for the commands the driver encodes.
+ *
+ * The rows are those of the API 89 list with this profile's versions, without
+ * the receive-chains command, which the profile does not send.
+ *
+ * Values referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+ * intel/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode and the five other
+ * *-c107.ucode images of the same tag (command version record, type 48, read
+ * by zedBSD).
+ */
+static const struct iwifi_fwapi_probe iwifi_fwapi_core107_probes[] = {
+	/* Runtime commands. */
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0x98U, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0x9bU, 6U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_PLATFORM, 0x01U, 2U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, INTEL_WIFI_RUNTIME_LATENCY_TOLERANCE_OPCODE, 3U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_CAPABILITY_SELF_LATENCY},
+	{INTEL_WIFI_RUNTIME_FAMILY_RADIO, 0x04U, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0x77U, 7U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0xc8U, 1U, 10U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE, 0xd2U, 4U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+
+	/* Scan commands. */
+	{INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE, INTEL_WIFI_PROTOCOL_SCAN_SETUP_OPCODE, 5U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE, INTEL_WIFI_SCAN_REQUEST_OPCODE, 18U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_SCAN_FAMILY_CLASSIC_WIDE, INTEL_WIFI_SCAN_CANCEL_OPCODE, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+
+	/* Association commands. */
+	{INTEL_WIFI_ASSOC_FAMILY_CLASSIC_WIDE, INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_OPCODE, 6U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_INTERFACE_SETUP_OPCODE, 4U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_LINK_SETUP_OPCODE, 8U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_PEER_SETUP_OPCODE, 3U, 0U, IWIFI_FWAPI_OPTIONAL, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_PEER_REMOVE_OPCODE, INTEL_WIFI_ASSOC_PEER_REMOVE_VERSION, 0U, IWIFI_FWAPI_OPTIONAL, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_TRAFFIC, INTEL_WIFI_ASSOC_QUEUE_SETUP_OPCODE, 3U, 2U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_TIME_RESERVATION_OPCODE, 2U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP, INTEL_WIFI_ASSOC_TIME_RESERVATION_NOTICE_OPCODE, INTEL_WIFI_PROTOCOL_UNKNOWN_VERSION, 3U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_CLASSIC_WIDE, INTEL_WIFI_ASSOC_MULTICAST_LIST_OPCODE, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_ASSOC_FAMILY_CLASSIC_WIDE, INTEL_WIFI_ASSOC_POWER_SAVE_OPCODE, 3U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+
+	/* Key, transmit and receive. */
+	{INTEL_WIFI_KEY_FAMILY, INTEL_WIFI_KEY_OPCODE, 1U, 0U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_TX_FAMILY, INTEL_WIFI_TX_OPCODE, 12U, 9U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_TX_QUEUE_SETUP_FAMILY, INTEL_WIFI_TX_QUEUE_SETUP_OPCODE, 3U, 2U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_RX_FRAME_FAMILY, INTEL_WIFI_RX_FRAME_OPCODE, INTEL_WIFI_PROTOCOL_UNKNOWN_VERSION, 9U, IWIFI_FWAPI_REQUIRED, IWIFI_FWAPI_NO_SKIP},
+
+	/* Commands the image must not list. */
+	{INTEL_WIFI_INIT_FAMILY_PLATFORM, INTEL_WIFI_INIT_STAGE_SELECT_OPCODE, 0U, 0U, IWIFI_FWAPI_ABSENT, IWIFI_FWAPI_NO_SKIP},
+	{INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC, INTEL_WIFI_PROTOCOL_INIT_FINISHED_OPCODE, 0U, 0U, IWIFI_FWAPI_ABSENT, IWIFI_FWAPI_NO_SKIP},
+	{5U, 0x00U, 0U, 0U, IWIFI_FWAPI_ABSENT, IWIFI_FWAPI_NO_SKIP}
+};
+
+/*
+ * The layouts a profile fixes for the commands that changed after API 89.
+ *
+ * Select copies one of these into the instance it fills, with the ALIVE
+ * layout taken from the table because the API 100 images differ there.  Each
+ * field is the version of one command or notification: the rate word
+ * format, the station configuration, the MAC power command, the NVM answer,
+ * the block-ack notice, the PHY context, the scan request, the MAC and link
+ * configurations, the transmit command and its response, the received
+ * frame, the country answer, and the firmware rate configuration and notice.
+ *
+ * Values referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5) the *-100.ucode and *-c107.ucode
+ * images (command version record, type 48, read by zedBSD).
+ */
+struct iwifi_fwapi_profile_layouts {
+	uint8_t rate_format;
+	uint8_t peer_setup;
+	uint8_t mac_power;
+	uint8_t nvm_info;
+	uint8_t ba_notice;
+	uint8_t phy_context;
+	uint8_t scan_request;
+	uint8_t mac_config;
+	uint8_t link_config;
+	uint8_t tx;
+	uint8_t tx_response;
+	uint8_t rx;
+	uint8_t mcc_response;
+	uint8_t ratefw_config;
+	uint8_t ratefw_notice;
+};
+
+/* The layouts of the API 100 profile; ALIVE is the table's version. */
+static const struct iwifi_fwapi_profile_layouts iwifi_fwapi_api100_layouts = {
+	2U, 2U, 1U, 4U, 5U, 4U, 17U, 3U, 7U, 10U, 8U, 5U, 6U, 4U, 3U
+};
+
+/* The layouts of the core 107 profile; ALIVE is version 8. */
+static const struct iwifi_fwapi_profile_layouts iwifi_fwapi_core107_layouts = {
+	3U, 3U, 3U, 5U, 7U, 6U, 18U, 4U, 8U, 12U, 9U, 9U, 10U, 6U, 4U
+};
+
+/*
  * The classic commands a split image may list, with the newest version each
  * layout of the driver matches.
  *
@@ -228,13 +377,15 @@ static const struct iwifi_fwapi_known iwifi_fwapi_split_known[] = {
 static int iwifi_fwapi_bit(const uint32_t *words, unsigned int word_count, unsigned int bit);
 static int iwifi_fwapi_command_version(const struct intel_wifi_protocol_command_table *table, uint8_t opcode, uint8_t fallback, uint8_t *version);
 static int iwifi_fwapi_notification_version(const struct intel_wifi_protocol_command_table *table, uint8_t group, uint8_t opcode, uint8_t fallback, uint8_t *version);
-static int iwifi_fwapi_select_mld(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], struct intel_wifi_fw_api *selected);
+static int iwifi_fwapi_select_mld(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], const struct intel_wifi_device *device, struct intel_wifi_fw_api *selected);
+static int iwifi_fwapi_mld_profile(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_device *device, uint8_t *profile);
+static int iwifi_fwapi_profile_apply(const struct intel_wifi_protocol_command_table *table, uint8_t profile, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_select_split(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_split_scan(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_split_station(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_split_data(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_probe_check(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], const struct iwifi_fwapi_probe *probe);
-static int iwifi_fwapi_rate_control_mld(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], struct intel_wifi_fw_api *selected);
+static int iwifi_fwapi_rate_control_mld(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], uint8_t config_layout, uint8_t notice_layout, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_rx_session_mld(const struct intel_wifi_protocol_command_table *table, struct intel_wifi_fw_api *selected);
 static int iwifi_fwapi_rate_control_split(const struct intel_wifi_protocol_command_table *table, const uint32_t capabilities[5], struct intel_wifi_fw_api *selected);
 
@@ -277,7 +428,7 @@ drv_intel_wifi_fwapi_select(
 	kern_memset(&selected, 0, sizeof(selected));
 	if (device->boot_flow == INTEL_WIFI_BOOT_UNIFIED_GEN3) {
 		result = iwifi_fwapi_select_mld(table, manifest->capabilities,
-						&selected);
+						device, &selected);
 	} else if (device->boot_flow == INTEL_WIFI_BOOT_SPLIT) {
 		result = iwifi_fwapi_select_split(table, manifest, device,
 						  &selected);
@@ -305,8 +456,12 @@ drv_intel_wifi_fwapi_select(
  * Maps the notification version the receive side pins for a message to the
  * version the running image uses.
  *
- * Not implemented yet: reports the pinned version, which is the running
- * image's for API 89.
+ * Only the API 100 and core 107 profiles differ from the pinned values; every
+ * other instance, and a command answer (pinned 0), keeps the pinned version.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/commands.h (the opcodes) and the
+ * command-version records of the pinned images.
  */
 uint8_t
 drv_intel_wifi_fwapi_notification_version(
@@ -315,46 +470,129 @@ drv_intel_wifi_fwapi_notification_version(
 	uint8_t opcode,
 	uint8_t pinned)
 {
-	(void)api;
-	(void)group;
-	(void)opcode;
+	/* Keeps the pinned version when there is no running image. */
+	if (api == NULL)
+		return pinned;
 
-	/* Not implemented yet: every message keeps its pinned version. */
+	/* Keeps the pinned version for the profiles that pinned it. */
+	if (api->profile != INTEL_WIFI_FWAPI_PROFILE_API100 &&
+	    api->profile != INTEL_WIFI_FWAPI_PROFILE_CORE107) {
+		return pinned;
+	}
+
+	/* Keeps a command answer's version, which the command layer sets. */
+	if (pinned == 0U)
+		return pinned;
+
+	/* Maps the ALIVE notification. */
+	if (group == INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC &&
+	    opcode == INTEL_WIFI_PROTOCOL_ALIVE_OPCODE) {
+		return api->alive_layout;
+	}
+
+	/* Maps the transmit response, which arrives in either group. */
+	if ((group == INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC ||
+	     group == INTEL_WIFI_TX_FAMILY) &&
+	    opcode == INTEL_WIFI_TX_OPCODE) {
+		return api->tx_response_layout;
+	}
+
+	/* Maps the received frame. */
+	if (group == INTEL_WIFI_RX_FRAME_FAMILY &&
+	    opcode == INTEL_WIFI_RX_FRAME_OPCODE) {
+		return api->rx_layout;
+	}
+
+	/* Maps the block-ack notice. */
+	if (group == INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC &&
+	    opcode == INTEL_WIFI_BLOCKACK_NOTICE_OPCODE) {
+		return api->ba_notice_layout;
+	}
+
+	/* Maps the country answer notification. */
+	if (group == INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC_WIDE &&
+	    opcode == IWIFI_FWAPI_OPCODE_COUNTRY_UPDATE) {
+		return api->mcc_response_layout;
+	}
+
+	/* Maps the rate notice. */
+	if (group == INTEL_WIFI_RATEFW_GROUP &&
+	    opcode == INTEL_WIFI_RATEFW_NOTICE_OPCODE) {
+		return api->ratefw_notice_layout;
+	}
+
+	/* Keeps the pinned version of every other message. */
 	return pinned;
 }
 
 /*
  * Converts a rate word of the image's format to the version-2 format.
  *
- * Not implemented yet: reports the word unchanged, which is right for
- * format 2.
+ * A word of format 3 holds the MCS in five bits and the two-stream flag in
+ * bit 5 where format 2 holds them in four bits and bit 4.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/rs.h (the rate word versions 2
+ * and 3, iwl_v3_rate_from_v2_v3).
  */
 uint32_t
 drv_intel_wifi_rate_to_v2(
 	uint32_t word,
 	uint8_t format)
 {
-	(void)format;
+	uint32_t modulation;
+	uint32_t mcs;
+	uint32_t two_streams;
 
-	/* Not implemented yet: every word is taken as format 2. */
-	return word;
+	/* Leaves a word of any other format as it is. */
+	if (format != INTEL_WIFI_RATE_WORD_FORMAT_V3)
+		return word;
+
+	/* Takes the modulation, bits 10:8. */
+	modulation = (word >> 8) & 0x7U;
+
+	/* Leaves the legacy modulations (CCK, OFDM) as they are. */
+	if (modulation == 0U || modulation == 1U)
+		return word;
+
+	/* Refuses the modulations that no format-3 word names. */
+	if (modulation > 5U)
+		return INTEL_WIFI_RATE_WORD_UNKNOWN;
+
+	/* Takes the MCS, bits 4:0, and the two-stream flag, bit 5. */
+	mcs = word & 0x1fU;
+	two_streams = (word >> 5) & 0x1U;
+
+	/* Refuses an MCS that format 2 cannot hold. */
+	if (mcs > 15U)
+		return INTEL_WIFI_RATE_WORD_UNKNOWN;
+
+	/* Rebuilds bits 5:0 as MCS in bits 3:0 and the flag in bit 4. */
+	return (word & ~0x3fU) | mcs | (two_streams << 4);
 }
 
 /*
  * Chooses the layouts of the unified image, which speaks the MLD command set.
  *
- * Only the pinned image is known: its table must list every command the
- * encoders implement at the encoders' versions.
+ * Only the pinned images are known: the table must be one of the three
+ * profiles the adapter's family takes, and must list every command the
+ * encoders implement at the profile's versions.
  */
 static int
 iwifi_fwapi_select_mld(
 	const struct intel_wifi_protocol_command_table *table,
 	const uint32_t capabilities[5],
+	const struct intel_wifi_device *device,
 	struct intel_wifi_fw_api *selected)
 {
+	const struct iwifi_fwapi_probe *probes;
 	size_t count;
 	size_t probe_index;
+	uint8_t profile;
+	uint8_t config_layout;
+	uint8_t notice_layout;
 	int mld;
+	int offload;
 	int result;
 
 	/* Refuses an image without the MLD command set. */
@@ -363,18 +601,38 @@ iwifi_fwapi_select_mld(
 	if (!mld)
 		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
 
-	/* Refuses a table that is not the pinned image's. */
-	result = drv_intel_wifi_protocol_command_table_validate_api89(table);
+	/* Refuses a table that is not a pinned image's, or not the family's. */
+	result = iwifi_fwapi_mld_profile(table, device, &profile);
 	if (result != INTEL_WIFI_PROTOCOL_OK)
 		return result;
 
-	/* Checks every command the driver encodes against the table. */
+	/*
+	 * Refuses a newer profile's image whose firmware does not choose the
+	 * rate; the API 89 image keeps the fixed rate in that case.
+	 */
+	offload = iwifi_fwapi_bit(capabilities, 5U,
+				  INTEL_WIFI_FWAPI_CAPABILITY_RATE_CONTROL);
+	if (profile != INTEL_WIFI_FWAPI_PROFILE_API89 && !offload)
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+
+	/* Takes the list of commands of the profile. */
+	probes = iwifi_fwapi_unified_gen3_probes;
 	count = sizeof(iwifi_fwapi_unified_gen3_probes) /
 		sizeof(iwifi_fwapi_unified_gen3_probes[0]);
+	if (profile == INTEL_WIFI_FWAPI_PROFILE_API100) {
+		probes = iwifi_fwapi_api100_probes;
+		count = sizeof(iwifi_fwapi_api100_probes) /
+			sizeof(iwifi_fwapi_api100_probes[0]);
+	} else if (profile == INTEL_WIFI_FWAPI_PROFILE_CORE107) {
+		probes = iwifi_fwapi_core107_probes;
+		count = sizeof(iwifi_fwapi_core107_probes) /
+			sizeof(iwifi_fwapi_core107_probes[0]);
+	}
+
+	/* Checks every command the driver encodes against the table. */
 	for (probe_index = 0U; probe_index < count; probe_index++) {
-		result = iwifi_fwapi_probe_check(
-			table, capabilities,
-			&iwifi_fwapi_unified_gen3_probes[probe_index]);
+		result = iwifi_fwapi_probe_check(table, capabilities,
+						 &probes[probe_index]);
 		if (result != INTEL_WIFI_PROTOCOL_OK)
 			return result;
 	}
@@ -424,8 +682,26 @@ iwifi_fwapi_select_mld(
 	selected->nvm_info_layout = INTEL_WIFI_PROTOCOL_NVM_QUERY_VERSION;
 	selected->ba_notice_layout = 5U;
 
-	/* Chooses who picks the transmit rate. */
-	result = iwifi_fwapi_rate_control_mld(table, capabilities, selected);
+	/* Replaces the layouts the later profiles changed. */
+	if (profile != INTEL_WIFI_FWAPI_PROFILE_API89) {
+		result = iwifi_fwapi_profile_apply(table, profile, selected);
+		if (result != INTEL_WIFI_PROTOCOL_OK)
+			return result;
+	}
+
+	/*
+	 * Chooses who picks the transmit rate, by the configuration and notice
+	 * layouts of the profile.
+	 */
+	config_layout = INTEL_WIFI_RATEFW_CONFIG_LAYOUT;
+	notice_layout = INTEL_WIFI_RATEFW_NOTICE_LAYOUT;
+	if (profile == INTEL_WIFI_FWAPI_PROFILE_CORE107) {
+		config_layout = INTEL_WIFI_RATEFW_CONFIG_V6_LAYOUT;
+		notice_layout = INTEL_WIFI_RATEFW_NOTICE_V4_LAYOUT;
+	}
+	result = iwifi_fwapi_rate_control_mld(table, capabilities,
+					      config_layout, notice_layout,
+					      selected);
 	if (result != INTEL_WIFI_PROTOCOL_OK)
 		return result;
 
@@ -433,6 +709,112 @@ iwifi_fwapi_select_mld(
 	result = iwifi_fwapi_rx_session_mld(table, selected);
 	if (result != INTEL_WIFI_PROTOCOL_OK)
 		return result;
+
+	/* Succeeded. */
+	return INTEL_WIFI_PROTOCOL_OK;
+}
+
+/*
+ * Finds which profile a table of the unified image is, and checks that the
+ * adapter's family takes it.
+ *
+ * The API 89 list is tried first, then the API 100 list, then the core 107
+ * list.  The AX210 family takes only API 89; the Bz and Sc families take API
+ * 100 or core 107.
+ */
+static int
+iwifi_fwapi_mld_profile(
+	const struct intel_wifi_protocol_command_table *table,
+	const struct intel_wifi_device *device,
+	uint8_t *profile)
+{
+	/* Takes the first list the table satisfies. */
+	if (drv_intel_wifi_protocol_command_table_validate_api89(table) ==
+	    INTEL_WIFI_PROTOCOL_OK) {
+		*profile = INTEL_WIFI_FWAPI_PROFILE_API89;
+	} else if (drv_intel_wifi_protocol_command_table_validate_api100(
+			   table) == INTEL_WIFI_PROTOCOL_OK) {
+		*profile = INTEL_WIFI_FWAPI_PROFILE_API100;
+	} else if (drv_intel_wifi_protocol_command_table_validate_core107(
+			   table) == INTEL_WIFI_PROTOCOL_OK) {
+		*profile = INTEL_WIFI_FWAPI_PROFILE_CORE107;
+	} else {
+		/* Refuses a table that is none of the pinned images'. */
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
+	/* The AX210 family takes only the API 89 image. */
+	if (device->family == INTEL_WIFI_FAMILY_AX210) {
+		if (*profile != INTEL_WIFI_FWAPI_PROFILE_API89)
+			return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+		return INTEL_WIFI_PROTOCOL_OK;
+	}
+
+	/* The Bz and Sc families take the API 100 and the core 107 images. */
+	if (device->family == INTEL_WIFI_FAMILY_BZ ||
+	    device->family == INTEL_WIFI_FAMILY_SC) {
+		if (*profile == INTEL_WIFI_FWAPI_PROFILE_API89)
+			return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+		return INTEL_WIFI_PROTOCOL_OK;
+	}
+
+	/* No other family speaks the unified command set. */
+	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+}
+
+/*
+ * Writes the layouts of the API 100 or core 107 profile over the API 89 ones.
+ *
+ * Every field the profile changes is written, the receive-chains layout as
+ * not sent, so that none is left at a value that would be read as API 89's.
+ * The ALIVE layout is the table's own for API 100, whose two images list 7
+ * and 8, and 8 for core 107.
+ *
+ * Values referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5) the *-100.ucode and *-c107.ucode
+ * images (command version record, type 48, read by zedBSD) and Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/mvm/mvm.h (iwl_mvm_has_rlc_offload).
+ */
+static int
+iwifi_fwapi_profile_apply(
+	const struct intel_wifi_protocol_command_table *table,
+	uint8_t profile,
+	struct intel_wifi_fw_api *selected)
+{
+	struct intel_wifi_protocol_command_version alive;
+	const struct iwifi_fwapi_profile_layouts *layouts;
+	int result;
+
+	/* Takes the layouts of the profile and the ALIVE layout. */
+	if (profile == INTEL_WIFI_FWAPI_PROFILE_API100) {
+		layouts = &iwifi_fwapi_api100_layouts;
+		result = drv_intel_wifi_protocol_command_version_lookup(
+			table, INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+			INTEL_WIFI_PROTOCOL_ALIVE_OPCODE, &alive);
+		if (result != INTEL_WIFI_PROTOCOL_OK)
+			return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+		selected->alive_layout = alive.notification_version;
+	} else {
+		layouts = &iwifi_fwapi_core107_layouts;
+		selected->alive_layout = INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION;
+	}
+
+	/* Names the profile and the layouts it fixes. */
+	selected->profile = profile;
+	selected->rate_format = layouts->rate_format;
+	selected->receive_chains_layout = INTEL_WIFI_FWAPI_LAYOUT_NOT_SENT;
+	selected->peer_setup_layout = layouts->peer_setup;
+	selected->mac_power_layout = layouts->mac_power;
+	selected->nvm_info_layout = layouts->nvm_info;
+	selected->ba_notice_layout = layouts->ba_notice;
+	selected->phy_context_layout = layouts->phy_context;
+	selected->scan_request_layout = layouts->scan_request;
+	selected->mac_config_layout = layouts->mac_config;
+	selected->link_config_layout = layouts->link_config;
+	selected->tx_layout = layouts->tx;
+	selected->tx_response_layout = layouts->tx_response;
+	selected->rx_layout = layouts->rx;
+	selected->mcc_response_layout = layouts->mcc_response;
 
 	/* Succeeded. */
 	return INTEL_WIFI_PROTOCOL_OK;
@@ -969,7 +1351,7 @@ iwifi_fwapi_probe_check(
  *
  * The firmware picks the rate when the image has the rate control capability
  * and lists the configuration command and its notification at the layouts
- * the driver encodes; otherwise the image keeps the fixed basic rate.  Only a
+ * the profile names (config_layout and notice_layout); otherwise the image keeps the fixed basic rate.  Only a
  * table that cannot be read is refused.
  *
  * Procedure referenced: Linux 7.2
@@ -979,6 +1361,8 @@ static int
 iwifi_fwapi_rate_control_mld(
 	const struct intel_wifi_protocol_command_table *table,
 	const uint32_t capabilities[5],
+	uint8_t config_layout,
+	uint8_t notice_layout,
 	struct intel_wifi_fw_api *selected)
 {
 	struct intel_wifi_protocol_command_version config;
@@ -1017,15 +1401,15 @@ iwifi_fwapi_rate_control_mld(
 		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
 
 	/* Another layout of either keeps the fixed rate. */
-	if (config.command_version != INTEL_WIFI_RATEFW_CONFIG_LAYOUT)
+	if (config.command_version != config_layout)
 		return INTEL_WIFI_PROTOCOL_OK;
-	if (notice.notification_version != INTEL_WIFI_RATEFW_NOTICE_LAYOUT)
+	if (notice.notification_version != notice_layout)
 		return INTEL_WIFI_PROTOCOL_OK;
 
 	/* Succeeded: the firmware picks the rate. */
 	selected->rate_control = INTEL_WIFI_RATE_CONTROL_FIRMWARE;
-	selected->ratefw_config_layout = INTEL_WIFI_RATEFW_CONFIG_LAYOUT;
-	selected->ratefw_notice_layout = INTEL_WIFI_RATEFW_NOTICE_LAYOUT;
+	selected->ratefw_config_layout = config_layout;
+	selected->ratefw_notice_layout = notice_layout;
 	return INTEL_WIFI_PROTOCOL_OK;
 }
 
