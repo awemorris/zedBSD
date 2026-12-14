@@ -114,7 +114,9 @@ struct mt792x_channel_info {
  * The hardware scan of one channel (connac2: CE START_HW_SCAN, version 1,
  * one channel of type "specified", wildcard SSID when active, split scan,
  * dwell 0 = firmware default, BSSID broadcast ff:ff:ff:ff:ff:ff, no extra
- * information elements).  Answer NONE: completion is the scan-done event.
+ * information elements).  Answer NEVER: the firmware does not answer the
+ * command (completion is the scan-done event), so its sequence number is not
+ * held back.
  *
  * Connac3: unified SCAN_REQ, {seq | (band_index << 7) (8 bits), bss_index,
  * le16 count of the TLVs that follow (the reference's TLV helper counts
@@ -135,7 +137,7 @@ int drv_mt792x_cmd_scan_build(enum mt792x_gen gen,
 	size_t *length, struct mt792x_mcu_command *command);
 
 /*
- * Cancels the scan seq.  No answer.  Connac3: unified SCAN_REQ, {seq, bss
+ * Cancels the scan seq.  Connac2: answer NEVER, as the scan itself.  Connac3: unified SCAN_REQ, {seq, bss
  * index 0, 2 pad (0: the reference builds this one without its TLV
  * helper)} then the cancel TLV {is_ext_channel 0}; answer kind PAYLOAD.
  *
