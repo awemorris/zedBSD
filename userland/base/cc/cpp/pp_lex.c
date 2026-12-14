@@ -596,9 +596,9 @@ scan_identifier(
  * The text ends in a NUL, which is no continuation byte, so a sequence cut
  * short by the end of the text is not one.
  *
- * Values referenced: the well-formed UTF-8 byte sequences of RFC 3629
- * section 4 and [C23] 5.2.1.2 and 6.4.2.1 (multibyte characters in
- * identifiers).
+ * Values referenced: the well-formed UTF-8 byte sequences of RFC 3629 (its
+ * syntax of UTF-8 octet sequences) and [C23] 5.2.1.2 and 6.4.2.1 (multibyte
+ * characters in identifiers).
  */
 static size_t
 utf8_sequence_length(
