@@ -1,0 +1,158 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host tests for src/hal/x86_64/cr4-policy.c: the CR4 every amd64 CPU runs
+ * with is built from the kernel's allow-list, so the boot CPU's leftover
+ * firmware bits (OSXSAVE, FSGSBASE, SMEP, ...) never differ from an
+ * application CPU that starts from CR4 = PAE only (BUG-772).
+ *
+ * Build and run:
+ *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -I. -Iinclude \
+ *     -fsanitize=address,undefined -fno-sanitize-recover=all \
+ *     tests/amd64-cr4-policy-host-test.c -o build/amd64-cr4-policy-host-test && \
+ *     ./build/amd64-cr4-policy-host-test
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "../src/hal/x86_64/cr4-policy.c"
+
+#define CR4_PSE      ((uint64_t)1U << 4)
+#define CR4_MCE      ((uint64_t)1U << 6)
+#define CR4_PGE      ((uint64_t)1U << 7)
+#define CR4_FSGSBASE ((uint64_t)1U << 16)
+#define CR4_PCIDE    ((uint64_t)1U << 17)
+#define CR4_SMEP     ((uint64_t)1U << 20)
+#define CR4_SMAP     ((uint64_t)1U << 21)
+#define CR4_PKE      ((uint64_t)1U << 22)
+#define CR4_CET      ((uint64_t)1U << 23)
+#define CR4_UMIP     ((uint64_t)1U << 11)
+
+static void expect(int condition, const char *what);
+static void test_ap_and_bsp_match(void);
+static void test_osxsave_dropped(void);
+static void test_required_and_keep(void);
+static void test_other_bits_dropped(void);
+
+/* How many checks failed. */
+static int failures;
+
+/*
+ * Runs every check and reports whether all passed.
+ */
+int
+main(
+	void)
+{
+	/* Runs the checks. */
+	test_ap_and_bsp_match();
+	test_osxsave_dropped();
+	test_required_and_keep();
+	test_other_bits_dropped();
+
+	/* Reports the outcome. */
+	if (failures != 0) {
+		printf("FAIL: %d checks failed\n", failures);
+		return 1;
+	}
+	printf("PASS\n");
+	return 0;
+}
+
+/*
+ * Records one failed check without stopping the run.
+ */
+static void
+expect(
+	int condition,
+	const char *what)
+{
+	/* Names the failed check so a run shows every failure. */
+	if (!condition) {
+		printf("FAIL: %s\n", what);
+		failures++;
+	}
+}
+
+/*
+ * The boot CPU (firmware CR4) and an application CPU (CR4 = PAE) end equal.
+ */
+static void
+test_ap_and_bsp_match(void)
+{
+	uint64_t firmware;
+	uint64_t ap;
+	uint64_t bsp;
+
+	/* Models a Lunar Lake style firmware CR4 with OSXSAVE and more. */
+	firmware = AMD64_CR4_PAE | CR4_PSE | CR4_MCE | CR4_PGE |
+	    AMD64_CR4_OSFXSR | AMD64_CR4_OSXMMEXCPT | CR4_UMIP |
+	    CR4_FSGSBASE | CR4_PCIDE | AMD64_CR4_OSXSAVE | CR4_SMEP |
+	    CR4_SMAP | CR4_PKE | CR4_CET;
+	ap = amd64_cr4_compose(AMD64_CR4_PAE);
+	bsp = amd64_cr4_compose(firmware);
+	expect(ap == bsp, "boot CPU and application CPU get the same CR4");
+	expect(amd64_cr4_compose(0x668U) == ap, "OVMF-style CR4 matches too");
+}
+
+/*
+ * OSXSAVE is never produced, whatever the input.
+ */
+static void
+test_osxsave_dropped(void)
+{
+	/* Checks the bit that made the AVX state differ between CPUs. */
+	expect((amd64_cr4_compose(AMD64_CR4_OSXSAVE | AMD64_CR4_PAE) &
+	    AMD64_CR4_OSXSAVE) == 0U, "OSXSAVE dropped");
+	expect((amd64_cr4_compose(~(uint64_t)0) & AMD64_CR4_OSXSAVE) == 0U,
+	    "OSXSAVE dropped from all-ones");
+}
+
+/*
+ * FXSAVE and SSE exception support are always on, and the long-mode bits
+ * carried over from the current value.
+ */
+static void
+test_required_and_keep(void)
+{
+	uint64_t out;
+
+	/* Requires FXSAVE and SIMD exception support even from zero. */
+	out = amd64_cr4_compose(0);
+	expect((out & AMD64_CR4_OSFXSR) != 0U, "OSFXSR set from zero");
+	expect((out & AMD64_CR4_OSXMMEXCPT) != 0U, "OSXMMEXCPT set from zero");
+
+	/* Keeps PAE and LA57 when the current CR4 has them. */
+	out = amd64_cr4_compose(AMD64_CR4_PAE | AMD64_CR4_LA57);
+	expect((out & AMD64_CR4_PAE) != 0U, "PAE kept");
+	expect((out & AMD64_CR4_LA57) != 0U, "LA57 kept");
+	out = amd64_cr4_compose(AMD64_CR4_PAE);
+	expect((out & AMD64_CR4_LA57) == 0U, "LA57 not invented");
+}
+
+/*
+ * Every bit the kernel does not use is dropped.
+ */
+static void
+test_other_bits_dropped(void)
+{
+	uint64_t allowed;
+	uint64_t out;
+
+	/* Checks that nothing outside the allow-list survives. */
+	allowed = AMD64_CR4_PAE | AMD64_CR4_LA57 | AMD64_CR4_OSFXSR |
+	    AMD64_CR4_OSXMMEXCPT;
+	out = amd64_cr4_compose(~(uint64_t)0);
+	expect((out & ~allowed) == 0U, "only allow-listed bits remain");
+	expect((amd64_cr4_compose(CR4_FSGSBASE | CR4_SMEP | CR4_SMAP |
+	    CR4_PKE | CR4_CET | CR4_PCIDE | CR4_UMIP | CR4_PGE) &
+	    ~(AMD64_CR4_OSFXSR | AMD64_CR4_OSXMMEXCPT)) == 0U,
+	    "firmware-only bits dropped");
+}

@@ -10,6 +10,7 @@
  */
 
 #include "asm.h"
+#include "cr4-policy.h"
 #include "defs.h"
 #include <hal/hal.h>
 
@@ -393,6 +394,24 @@ amd64_pat_configure(void)
 		HAL_FATAL("IA32_PAT write-combining programming failed");
 }
 
+/* The boot CPU's CR4 as the firmware left it, and the value it runs with. */
+static uint64_t cr4_firmware;
+static uint64_t cr4_final;
+static int cr4_recorded;
+
+/*
+ * Prints the boot CPU's firmware CR4 and the CR4 every CPU runs with.
+ */
+void
+amd64_cpu_report_cr4(
+	void)
+{
+	/* Leaves a record that tells whether firmware bits were dropped. */
+	hal_printf("A64 CR4 firmware=%llx final=%llx\n",
+	    (unsigned long long)cr4_firmware,
+	    (unsigned long long)cr4_final);
+}
+
 /*
  * Enables the amd64 floating-point and SSE execution environment.
  */
@@ -412,10 +431,19 @@ amd64_cpu_init(
 	cr0 |= 1U << 1;
 	__asm__ volatile("movq %0,%%cr0" : : "r"(cr0) : "memory");
 
-	/* Enables operating-system management of FXSAVE and SIMD exceptions. */
+	/*
+	 * Replaces CR4 with the kernel's allow-list so that every CPU runs
+	 * with the same value, whatever the firmware left on the boot CPU.
+	 */
 	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4));
-	cr4 |= (uint64_t)(1U << 9) | (uint64_t)(1U << 10);
+	if (!cr4_recorded) {
+		cr4_firmware = cr4;
+		cr4_recorded = 1;
+	}
+	cr4 = amd64_cr4_compose(cr4);
 	__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
+	if (cr4_final == 0U)
+		cr4_final = cr4;
 
 	/* Initializes the x87 state after enabling the execution environment. */
 	__asm__ volatile("fninit");
