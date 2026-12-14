@@ -99,6 +99,12 @@ struct scan_spec {
 
 	/* The conversion character itself ('d', 's', '[', ...). */
 	int conversion;
+
+	/* Whether the item's buffer is allocated for the caller (%ms, %mc, %m[). */
+	int allocate;
+
+	/* The argument a %n$ specification names (1 for the first); 0 for a plain %. */
+	unsigned position;
 };
 
 /*
@@ -130,9 +136,36 @@ struct scan_set {
 	unsigned char member[UCHAR_MAX + 1];
 };
 
+/*
+ * Where a %c, %s or %[ item's characters go: the caller's array, a buffer
+ * allocated for the caller (the m flag), or nowhere (a suppressed item).
+ *
+ * It lives for one item.  A buffer allocated here belongs to the sink until
+ * scan_sink_deliver hands it to the caller or scan_sink_release frees it.
+ */
+struct scan_sink {
+	/* The caller's array, or NULL when allocating or discarding. */
+	void *fixed;
+
+	/* The buffer allocated so far for an m item, or NULL. */
+	void *heap;
+
+	/* How many elements heap has room for. */
+	size_t capacity;
+
+	/* The size of one element: 1 for bytes, sizeof(wchar_t) for wide characters. */
+	size_t element;
+
+	/* Whether the item allocates (m given and not suppressed). */
+	int allocate;
+};
+
 static int scan_format(struct scan_source *source, const char *format, va_list ap);
+static int scan_format_numbering(const char *format);
+static void *scan_numbered_argument(va_list *start, unsigned position);
 static const char *scan_skip_format_space(const char *format);
 static const char *scan_parse_spec(const char *format, struct scan_spec *spec);
+static const char *scan_parse_position(const char *format, unsigned *position);
 static const char *scan_parse_set(const char *format, struct scan_set *set);
 static enum scan_outcome scan_convert(struct scan_source *source, const struct scan_spec *spec, const struct scan_set *set, void *target);
 static int scan_get(struct scan_source *source);
@@ -164,12 +197,16 @@ static int scan_float_nan(struct scan_source *source, size_t *remaining, struct 
 static int scan_float_number(struct scan_source *source, size_t *remaining, struct scan_text *text, int character);
 static int scan_float_exponent(struct scan_source *source, size_t *remaining, struct scan_text *text, int *character, int exponent);
 static int scan_float_store(const struct scan_text *text, enum scan_size size, void *target);
-static enum scan_outcome scan_string(struct scan_source *source, const struct scan_spec *spec, char *target);
-static enum scan_outcome scan_chars(struct scan_source *source, const struct scan_spec *spec, char *target);
-static enum scan_outcome scan_in_set(struct scan_source *source, const struct scan_spec *spec, const struct scan_set *set, char *target);
+static void scan_sink_begin(struct scan_sink *sink, const struct scan_spec *spec, void *target);
+static int scan_sink_put(struct scan_sink *sink, size_t index, wchar_t value);
+static void scan_sink_release(struct scan_sink *sink);
+static void scan_sink_deliver(struct scan_sink *sink, void *target);
+static enum scan_outcome scan_string(struct scan_source *source, const struct scan_spec *spec, struct scan_sink *sink);
+static enum scan_outcome scan_chars(struct scan_source *source, const struct scan_spec *spec, struct scan_sink *sink);
+static enum scan_outcome scan_in_set(struct scan_source *source, const struct scan_spec *spec, const struct scan_set *set, struct scan_sink *sink);
 static enum scan_outcome scan_wide_one(struct scan_source *source, int first, mbstate_t *state, wchar_t *character);
-static enum scan_outcome scan_wide_chars(struct scan_source *source, const struct scan_spec *spec, wchar_t *target);
-static enum scan_outcome scan_wide_run(struct scan_source *source, const struct scan_spec *spec, const struct scan_set *set, wchar_t *target);
+static enum scan_outcome scan_wide_chars(struct scan_source *source, const struct scan_spec *spec, struct scan_sink *sink);
+static enum scan_outcome scan_wide_run(struct scan_source *source, const struct scan_spec *spec, const struct scan_set *set, struct scan_sink *sink);
 
 /*
  * Reads formatted input from a string.
@@ -322,9 +359,27 @@ scan_format(
 	struct scan_spec spec;
 	struct scan_set set;
 	enum scan_outcome outcome;
+	va_list start;
 	void *target;
+	int numbering;
 	int assigned;
 	int space;
+
+	/*
+	 * Refuses a format that mixes %n$ with plain % specifications, or that
+	 * names an argument number outside 1 to NL_ARGMAX.  The standard says
+	 * the two forms cannot be mixed; this library refuses before it reads
+	 * any input, so a refused call leaves the input and every argument
+	 * untouched.
+	 */
+	numbering = scan_format_numbering(format);
+	if (numbering < 0) {
+		errno = EINVAL;
+		return EOF;
+	}
+
+	/* Keeps the first argument, which a %n$ specification counts from. */
+	va_copy(start, ap);
 
 	/* Nothing assigned yet. */
 	assigned = 0;
@@ -372,8 +427,12 @@ scan_format(
 
 		/* The object the item goes to: none for %%, nor for a suppressed item. */
 		target = NULL;
-		if (spec.suppress == 0 && spec.conversion != '%')
-			target = va_arg(ap, void *);
+		if (spec.suppress == 0 && spec.conversion != '%') {
+			if (spec.position == 0)
+				target = va_arg(ap, void *);
+			else
+				target = scan_numbered_argument(&start, spec.position);
+		}
 
 		/* Reads and stores the item. */
 		outcome = scan_convert(source, &spec, &set, target);
@@ -385,12 +444,115 @@ scan_format(
 			assigned++;
 	}
 
-	/* An input failure before anything was assigned is reported as EOF. */
+	/* The copy of the first argument is no longer needed. */
+	va_end(start);
+
+	/*
+	 * An input failure before anything was assigned is reported as EOF.
+	 * No buffer allocated for an m item is alive then: an item that
+	 * succeeded counts as assigned, so EOF cannot follow it, and an item
+	 * that failed freed its own buffer.
+	 */
 	if (outcome == SCAN_INPUT_FAILURE && assigned == 0)
 		return EOF;
 
 	/* Succeeded or stopped at a mismatch: the items assigned. */
 	return assigned;
+}
+
+/*
+ * Reads a format once to see how it names its arguments; returns -1 for a
+ * format that mixes %n$ with plain % specifications or that names an
+ * argument number above NL_ARGMAX (or 0), 1 for a format with %n$
+ * specifications, and 0 otherwise.
+ *
+ * A %% and a suppressed item take no argument, so they fit either form.  A
+ * set that has no closing ']' ends the reading: the scan itself fails there.
+ */
+static int
+scan_format_numbering(
+	const char *format)
+{
+	struct scan_spec spec;
+	struct scan_set set;
+	unsigned numbered;
+	unsigned plain;
+
+	/* No specification has been seen yet. */
+	numbered = 0;
+	plain = 0;
+
+	/* Reads each specification of the format. */
+	while (*format != '\0') {
+		/* Anything but a specification takes no argument. */
+		if (*format != '%') {
+			format++;
+			continue;
+		}
+
+		/* The specification, without reading any input. */
+		format = scan_parse_spec(format + 1, &spec);
+
+		/* An argument number past the limit (or the marker of a bad one) is refused. */
+		if (spec.position > (unsigned)NL_ARGMAX)
+			return -1;
+
+		/* The set of a %[, which decides where the specification ends. */
+		if (spec.conversion == '[') {
+			format = scan_parse_set(format, &set);
+			if (format == NULL)
+				break;
+		}
+
+		/* A numbered item names its argument, a plain item takes the next one. */
+		if (spec.position != 0) {
+			numbered++;
+		} else if (spec.suppress == 0 && spec.conversion != '%') {
+			plain++;
+		}
+	}
+
+	/* The two forms cannot be mixed. */
+	if (numbered != 0 && plain != 0)
+		return -1;
+
+	/* A numbered format. */
+	if (numbered != 0)
+		return 1;
+
+	/* Succeeded: a format of plain specifications. */
+	return 0;
+}
+
+/*
+ * Gives the argument a %n$ specification names: the position-th void
+ * pointer, counting the first argument as 1.
+ *
+ * Every argument before a %n$ target is a pointer, so each one can be passed
+ * over as a void pointer.  The caller's list is not moved.
+ */
+static void *
+scan_numbered_argument(
+	va_list *start,
+	unsigned position)
+{
+	va_list walk;
+	void *argument;
+	unsigned index;
+
+	/* Walks a copy of the list, so the next lookup starts from the first argument again. */
+	va_copy(walk, *start);
+
+	/* Passes over the arguments before the one named. */
+	for (index = 1; index < position; index++)
+		argument = va_arg(walk, void *);
+
+	/* The argument named. */
+	argument = va_arg(walk, void *);
+	va_end(walk);
+
+	/* The pointer the specification stores through. */
+	return argument;
 }
 
 /* Skips the white space of a format; returns the format after it. */
@@ -420,10 +582,15 @@ scan_parse_spec(
 {
 	size_t digit;
 
-	/* No suppression, width or length modifier until the format gives one. */
+	/* No suppression, width, allocation, argument number or length modifier until the format gives one. */
 	spec->suppress = 0;
 	spec->width = 0;
 	spec->size = SCAN_SIZE_DEFAULT;
+	spec->allocate = 0;
+	spec->position = 0;
+
+	/* The argument number of a %n$ specification. */
+	format = scan_parse_position(format, &spec->position);
 
 	/* The assignment suppression. */
 	if (*format == '*') {
@@ -436,6 +603,12 @@ scan_parse_spec(
 		digit = (size_t)(*format - '0');
 		if (spec->width <= (SIZE_MAX - digit) / 10U)
 			spec->width = spec->width * 10U + digit;
+		format++;
+	}
+
+	/* The flag that has the library allocate the buffer of a %c, %s or %[ item. */
+	if (*format == 'm') {
+		spec->allocate = 1;
 		format++;
 	}
 
@@ -471,8 +644,64 @@ scan_parse_spec(
 	if (*format != '\0')
 		format++;
 
+	/* %C and %S are %lc and %ls. */
+	if (spec->conversion == 'C') {
+		spec->conversion = 'c';
+		spec->size = SCAN_SIZE_LONG;
+	} else if (spec->conversion == 'S') {
+		spec->conversion = 's';
+		spec->size = SCAN_SIZE_LONG;
+	}
+
 	/* The format after the specification. */
 	return format;
+}
+
+/*
+ * Reads the argument number of a %n$ specification; returns the format after
+ * its '$', or the format itself when digits are not followed by '$'.
+ *
+ * The number stops growing once it is past NL_ARGMAX, so a long run of digits
+ * cannot overflow; any number past the limit is refused by the caller.  A
+ * number that starts with a zero is no argument number either, and gets one
+ * past NL_ARGMAX as its value.
+ */
+static const char *
+scan_parse_position(
+	const char *format,
+	unsigned *position)
+{
+	const char *digits;
+	unsigned number;
+
+	/* Looks ahead over the digits without moving the format. */
+	digits = format;
+	while (*digits >= '0' && *digits <= '9')
+		digits++;
+
+	/* Digits not followed by '$' are a width, which the caller reads. */
+	if (digits == format || *digits != '$')
+		return format;
+
+	/* A leading zero marks a number outside 1 to NL_ARGMAX. */
+	if (*format == '0') {
+		*position = (unsigned)NL_ARGMAX + 1U;
+		return digits + 1;
+	}
+
+	/* The number, which stops growing once it is past the limit. */
+	number = 0;
+	while (format < digits) {
+		if (number <= (unsigned)NL_ARGMAX)
+			number = number * 10U + (unsigned)(*format - '0');
+		format++;
+	}
+
+	/* The argument number the specification names. */
+	*position = number;
+
+	/* Succeeded: the format after the '$'. */
+	return digits + 1;
 }
 
 /*
@@ -556,7 +785,19 @@ scan_convert(
 	void *target)
 {
 	struct scan_spec pointer_spec;
+	struct scan_sink sink;
 	enum scan_outcome outcome;
+
+	/* The m flag means something only for %c, %s and %[. */
+	if (spec->allocate != 0) {
+		if (spec->conversion != 'c' &&
+		    spec->conversion != 's' &&
+		    spec->conversion != '[')
+			return SCAN_MATCHING_FAILURE;
+	}
+
+	/* Where the characters of a %c, %s or %[ item go; the other conversions do not use it. */
+	scan_sink_begin(&sink, spec, target);
 
 	/* Chooses the reader of the conversion. */
 	switch (spec->conversion) {
@@ -598,23 +839,23 @@ scan_convert(
 	case 's':
 		/* %ls reads wide characters, %s bytes. */
 		if (spec->size == SCAN_SIZE_LONG)
-			outcome = scan_wide_run(source, spec, NULL, target);
+			outcome = scan_wide_run(source, spec, NULL, &sink);
 		else
-			outcome = scan_string(source, spec, target);
+			outcome = scan_string(source, spec, &sink);
 		break;
 	case 'c':
 		/* %lc reads wide characters, %c bytes. */
 		if (spec->size == SCAN_SIZE_LONG)
-			outcome = scan_wide_chars(source, spec, target);
+			outcome = scan_wide_chars(source, spec, &sink);
 		else
-			outcome = scan_chars(source, spec, target);
+			outcome = scan_chars(source, spec, &sink);
 		break;
 	case '[':
 		/* %l[ reads wide characters, %[ bytes. */
 		if (spec->size == SCAN_SIZE_LONG)
-			outcome = scan_wide_run(source, spec, set, target);
+			outcome = scan_wide_run(source, spec, set, &sink);
 		else
-			outcome = scan_in_set(source, spec, set, target);
+			outcome = scan_in_set(source, spec, set, &sink);
 		break;
 	case 'n':
 		/* The count of the characters used so far; nothing is read. */
@@ -627,6 +868,10 @@ scan_convert(
 		outcome = SCAN_MATCHING_FAILURE;
 		break;
 	}
+
+	/* A buffer allocated for a finished item is the caller's from now on. */
+	if (outcome == SCAN_MATCHED)
+		scan_sink_deliver(&sink, target);
 
 	/* What became of the item. */
 	return outcome;
@@ -1513,30 +1758,177 @@ scan_float_store(
 	return 0;
 }
 
+/*
+ * Prepares the sink of one item: the caller's array, a buffer to allocate
+ * (the m flag), or nowhere when the item is suppressed (target NULL).
+ */
+static void
+scan_sink_begin(
+	struct scan_sink *sink,
+	const struct scan_spec *spec,
+	void *target)
+{
+	/* An empty sink: nothing stored, nothing allocated. */
+	sink->fixed = NULL;
+	sink->heap = NULL;
+	sink->capacity = 0;
+	sink->element = 1;
+	sink->allocate = 0;
+
+	/* %lc, %ls and %l[ store wide characters. */
+	if (spec->size == SCAN_SIZE_LONG)
+		sink->element = sizeof(wchar_t);
+
+	/* A suppressed item stores nothing: the sink stays empty. */
+	if (target == NULL)
+		return;
+
+	/* An m item gets a buffer, any other item goes to the caller's array. */
+	if (spec->allocate != 0)
+		sink->allocate = 1;
+	else
+		sink->fixed = target;
+}
+
+/*
+ * Stores one character as the index-th element of a sink; returns 0, or -1
+ * with errno ENOMEM when the buffer of an m item cannot grow.
+ *
+ * The buffer holds 32 elements at first and doubles when it is full, so an
+ * item costs a few allocations however long it is.  A suppressed item
+ * stores nothing.  On failure the buffer stays in the sink for the caller
+ * to release.
+ */
+static int
+scan_sink_put(
+	struct scan_sink *sink,
+	size_t index,
+	wchar_t value)
+{
+	void *grown;
+	void *base;
+	size_t new_capacity;
+
+	/* A suppressed item stores nothing. */
+	if (sink->fixed == NULL && sink->allocate == 0)
+		return 0;
+
+	/* The buffer of an m item grows when the element does not fit. */
+	if (sink->allocate != 0 && index >= sink->capacity) {
+		/* The size after growing: 32 elements at first, then twice as many. */
+		if (sink->capacity == 0U) {
+			new_capacity = 32U;
+		} else {
+			/* A buffer that cannot double is as large as it can be. */
+			if (sink->capacity > SIZE_MAX / 2U) {
+				errno = ENOMEM;
+				return -1;
+			}
+
+			/* Twice the room. */
+			new_capacity = sink->capacity * 2U;
+		}
+
+		/* The size in bytes must not overflow. */
+		if (new_capacity > SIZE_MAX / sink->element) {
+			errno = ENOMEM;
+			return -1;
+		}
+
+		/* Grows the buffer; the old one stays valid when this fails. */
+		grown = realloc(sink->heap, new_capacity * sink->element);
+		if (grown == NULL) {
+			errno = ENOMEM;
+			return -1;
+		}
+
+		/* The buffer the item stores into from now on. */
+		sink->heap = grown;
+		sink->capacity = new_capacity;
+	}
+
+	/* The array the element goes into: the caller's, or the buffer of an m item. */
+	base = sink->fixed;
+	if (sink->allocate != 0)
+		base = sink->heap;
+
+	/* Stores the element as a byte or as a wide character. */
+	if (sink->element == 1U)
+		((char *)base)[index] = (char)value;
+	else
+		((wchar_t *)base)[index] = value;
+
+	/* Succeeded: the element is stored. */
+	return 0;
+}
+
+/* Frees the buffer of an m item that did not finish, so a failed item leaks nothing. */
+static void
+scan_sink_release(
+	struct scan_sink *sink)
+{
+	/* Frees the buffer, if one was allocated. */
+	free(sink->heap);
+	sink->heap = NULL;
+	sink->capacity = 0;
+}
+
+/* Hands the buffer of a finished m item to the caller, through the pointer argument target. */
+static void
+scan_sink_deliver(
+	struct scan_sink *sink,
+	void *target)
+{
+	/* Only an m item has a buffer to hand over. */
+	if (sink->allocate == 0)
+		return;
+
+	/* The caller's pointer is a char pointer, or a wide-character pointer for %lc, %ls and %l[. */
+	if (sink->element == 1U)
+		*(char **)target = (char *)sink->heap;
+	else
+		*(wchar_t **)target = (wchar_t *)sink->heap;
+
+	/* The buffer is the caller's now. */
+	sink->heap = NULL;
+	sink->capacity = 0;
+}
+
 /* Reads a %s item: the characters up to white space, NUL-terminated. */
 static enum scan_outcome
 scan_string(
 	struct scan_source *source,
 	const struct scan_spec *spec,
-	char *target)
+	struct scan_sink *sink)
 {
 	size_t remaining;
 	size_t count;
 	int character;
 	int space;
+	int stored;
 
 	/* The characters up to white space, the end or the width. */
 	remaining = scan_width(spec);
 	count = 0;
 	character = scan_next(source, &remaining);
 	for (;;) {
+		/* The input ended or the width is used up. */
 		if (character == EOF)
 			break;
+
+		/* White space ends the word. */
 		space = scan_is_space(character);
 		if (space)
 			break;
-		if (target != NULL)
-			target[count] = (char)character;
+
+		/* Stores the character, growing an allocated buffer if need be. */
+		stored = scan_sink_put(sink, count, (wchar_t)character);
+		if (stored != 0) {
+			scan_sink_release(sink);
+			return SCAN_INPUT_FAILURE;
+		}
+
+		/* The word is one character longer. */
 		count++;
 		character = scan_next(source, &remaining);
 	}
@@ -1548,9 +1940,12 @@ scan_string(
 	if (count == 0U)
 		return SCAN_INPUT_FAILURE;
 
-	/* The string's end. */
-	if (target != NULL)
-		target[count] = '\0';
+	/* The string's end, which an allocated buffer has room for too. */
+	stored = scan_sink_put(sink, count, L'\0');
+	if (stored != 0) {
+		scan_sink_release(sink);
+		return SCAN_INPUT_FAILURE;
+	}
 
 	/* Succeeded: the word is stored. */
 	return SCAN_MATCHED;
@@ -1561,11 +1956,12 @@ static enum scan_outcome
 scan_chars(
 	struct scan_source *source,
 	const struct scan_spec *spec,
-	char *target)
+	struct scan_sink *sink)
 {
 	size_t wanted;
 	size_t index;
 	int character;
+	int stored;
 
 	/* One character unless the width asks for more. */
 	wanted = spec->width;
@@ -1575,10 +1971,17 @@ scan_chars(
 	/* Each character; the input ending first is an input failure. */
 	for (index = 0; index < wanted; index++) {
 		character = scan_get(source);
-		if (character == EOF)
+		if (character == EOF) {
+			scan_sink_release(sink);
 			return SCAN_INPUT_FAILURE;
-		if (target != NULL)
-			target[index] = (char)character;
+		}
+
+		/* Stores the character, growing an allocated buffer if need be. */
+		stored = scan_sink_put(sink, index, (wchar_t)character);
+		if (stored != 0) {
+			scan_sink_release(sink);
+			return SCAN_INPUT_FAILURE;
+		}
 	}
 
 	/* Succeeded: the characters are stored. */
@@ -1591,19 +1994,26 @@ scan_in_set(
 	struct scan_source *source,
 	const struct scan_spec *spec,
 	const struct scan_set *set,
-	char *target)
+	struct scan_sink *sink)
 {
 	size_t remaining;
 	size_t count;
 	int character;
+	int stored;
 
 	/* The characters while the set accepts them. */
 	remaining = scan_width(spec);
 	count = 0;
 	character = scan_next(source, &remaining);
 	while (character != EOF && set->member[character] != 0) {
-		if (target != NULL)
-			target[count] = (char)character;
+		/* Stores the character, growing an allocated buffer if need be. */
+		stored = scan_sink_put(sink, count, (wchar_t)character);
+		if (stored != 0) {
+			scan_sink_release(sink);
+			return SCAN_INPUT_FAILURE;
+		}
+
+		/* The run is one character longer. */
 		count++;
 		character = scan_next(source, &remaining);
 	}
@@ -1618,9 +2028,12 @@ scan_in_set(
 		return SCAN_MATCHING_FAILURE;
 	}
 
-	/* The string's end. */
-	if (target != NULL)
-		target[count] = '\0';
+	/* The string's end, which an allocated buffer has room for too. */
+	stored = scan_sink_put(sink, count, L'\0');
+	if (stored != 0) {
+		scan_sink_release(sink);
+		return SCAN_INPUT_FAILURE;
+	}
 
 	/* Succeeded: the run is stored. */
 	return SCAN_MATCHED;
@@ -1673,7 +2086,7 @@ static enum scan_outcome
 scan_wide_chars(
 	struct scan_source *source,
 	const struct scan_spec *spec,
-	wchar_t *target)
+	struct scan_sink *sink)
 {
 	enum scan_outcome outcome;
 	mbstate_t state;
@@ -1681,6 +2094,7 @@ scan_wide_chars(
 	size_t wanted;
 	size_t index;
 	int first;
+	int stored;
 
 	/* One character unless the width asks for more, decoded from the initial shift state. */
 	wanted = spec->width;
@@ -1691,13 +2105,24 @@ scan_wide_chars(
 	/* Each character; the input ending first is an input failure. */
 	for (index = 0; index < wanted; index++) {
 		first = scan_get(source);
-		if (first == EOF)
+		if (first == EOF) {
+			scan_sink_release(sink);
 			return SCAN_INPUT_FAILURE;
+		}
+
+		/* The whole character, which may take several bytes. */
 		outcome = scan_wide_one(source, first, &state, &character);
-		if (outcome != SCAN_MATCHED)
+		if (outcome != SCAN_MATCHED) {
+			scan_sink_release(sink);
 			return outcome;
-		if (target != NULL)
-			target[index] = character;
+		}
+
+		/* Stores the character, growing an allocated buffer if need be. */
+		stored = scan_sink_put(sink, index, character);
+		if (stored != 0) {
+			scan_sink_release(sink);
+			return SCAN_INPUT_FAILURE;
+		}
 	}
 
 	/* Succeeded: the characters are stored. */
@@ -1715,7 +2140,7 @@ scan_wide_run(
 	struct scan_source *source,
 	const struct scan_spec *spec,
 	const struct scan_set *set,
-	wchar_t *target)
+	struct scan_sink *sink)
 {
 	enum scan_outcome outcome;
 	mbstate_t state;
@@ -1724,6 +2149,7 @@ scan_wide_run(
 	size_t count;
 	int space;
 	int first;
+	int stored;
 
 	/* An empty item, decoded from the initial shift state. */
 	remaining = scan_width(spec);
@@ -1744,10 +2170,19 @@ scan_wide_run(
 
 		/* The whole character. */
 		outcome = scan_wide_one(source, first, &state, &character);
-		if (outcome != SCAN_MATCHED)
+		if (outcome != SCAN_MATCHED) {
+			scan_sink_release(sink);
 			return outcome;
-		if (target != NULL)
-			target[count] = character;
+		}
+
+		/* Stores the character, growing an allocated buffer if need be. */
+		stored = scan_sink_put(sink, count, character);
+		if (stored != 0) {
+			scan_sink_release(sink);
+			return SCAN_INPUT_FAILURE;
+		}
+
+		/* The run is one character longer. */
 		count++;
 		first = scan_next(source, &remaining);
 	}
@@ -1762,9 +2197,12 @@ scan_wide_run(
 		return SCAN_MATCHING_FAILURE;
 	}
 
-	/* The string's end. */
-	if (target != NULL)
-		target[count] = L'\0';
+	/* The string's end, which an allocated buffer has room for too. */
+	stored = scan_sink_put(sink, count, L'\0');
+	if (stored != 0) {
+		scan_sink_release(sink);
+		return SCAN_INPUT_FAILURE;
+	}
 
 	/* Succeeded: the run is stored. */
 	return SCAN_MATCHED;
