@@ -58,9 +58,9 @@ does `logo=`.
 
 A driver, or the network stack when it starts, may also read further tokens
 from the loader's raw line (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`,
-and the tokens of [section 12](#12-network-and-tcp)); the parser does not
-know them, does not check them, and counts them as unknown. The old names
-`boot=`, `root=` and a singular `swap=` do not exist.
+`xe.safe=`, and the tokens of [section 12](#12-network-and-tcp)); the parser
+does not know them, does not check them, and counts them as unknown. The old
+names `boot=`, `root=` and a singular `swap=` do not exist.
 
 ## 2. Block-device selectors
 
@@ -366,6 +366,12 @@ until that write.
 
 **`xe.debug=off|gt`.** `gt` logs what the bring-up reads of each GT: its DSS
 fuses and the targets its replicated registers are read from.
+
+**`xe.safe=1`.** For development only: temporary, and removed without notice.
+The xe driver lists only the firmware's refresh for the built-in panel, so that
+a refresh kept from an earlier session which leaves the panel dark is not used
+on this boot. The common parser does not know the token and counts it as unknown
+(section 1).
 
 **`dc8200.zerocopy=off|test`.** VisionFive 2 display. By default (and with
 `test`) a program's render buffer is scanned out directly when possible; `off`
