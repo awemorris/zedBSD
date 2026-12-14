@@ -2530,6 +2530,8 @@ irgen_atomic_compare_exchange(
 	struct ir_operand outcome;
 	unsigned success_raw;
 	unsigned failure_raw;
+	int success_rank;
+	int failure_rank;
 	ir_vreg exchanged;
 	ir_vreg truth;
 	int status;
@@ -2561,8 +2563,9 @@ irgen_atomic_compare_exchange(
 	failure = atomic_order_of(failure_raw, ATOMIC_USE_LOAD);
 
 	/* A failure that orders more than the success is read as seq_cst for both. */
-	status = atomic_order_rank(failure);
-	if (status > atomic_order_rank(success)) {
+	failure_rank = atomic_order_rank(failure);
+	success_rank = atomic_order_rank(success);
+	if (failure_rank > success_rank) {
 		success = IR_ORDER_SEQ_CST;
 		failure = IR_ORDER_SEQ_CST;
 	}
