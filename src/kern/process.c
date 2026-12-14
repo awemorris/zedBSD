@@ -43,6 +43,7 @@ void process_timer_cleanup(struct process *);
 #include "kern/namei.h"
 #include "kern/sandbox.h"
 #include "kern/sysv-ipc.h"
+#include "kern/robust.h"
 #include "kern/test-checkpoint.h"
 
 #include <uapi/errno.h>
@@ -3571,6 +3572,15 @@ process_exit_final(
 	/* The kernel process never exits. */
 	if (process == NULL || process == &process0)
 		HAL_FATAL("process0 exit");
+
+	/*
+	 * Hands the robust mutexes this thread still holds to their waiters
+	 * (XSH pthread_mutex_lock, EOWNERDEAD), as thread_exit() does.  Every
+	 * thread of an exiting process passes here, the owner of the exit and
+	 * each thread it kills alike, while the address space is still in
+	 * place; the walk may fault and sleep, so it comes before the locks.
+	 */
+	robust_release_current();
 
 	/* The first thread to exit the process owns the cleanup. */
 	tree_irq = spin_lock_irqsave(&process_tree_lock);
