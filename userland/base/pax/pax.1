@@ -2,11 +2,13 @@
 .SH NAME
 pax \- portable archive interchange
 .SH SYNOPSIS
-\fBpax\fR [\fB\-rv\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
+\fBpax\fR [\fB\-cdnv\fR] [\fB\-H\fR|\fB\-L\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
 .br
-\fBpax\fR \fB\-w\fR [\fB\-adv\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-o\fR \fIkeyword\fR=\fIvalue\fR[,...]]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
+\fBpax\fR \fB\-r\fR [\fB\-c\fR|\fB\-n\fR] [\fB\-dikuv\fR] [\fB\-H\fR|\fB\-L\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIpattern\fR...]
 .br
-\fBpax\fR \fB\-rw\fR [\fB\-dv\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...] \fIdirectory\fR
+\fBpax\fR \fB\-w\fR [\fB\-adituvX\fR] [\fB\-H\fR|\fB\-L\fR] [\fB\-b\fR \fIblocksize\fR] [\fB\-f\fR \fIarchive\fR] [\fB\-x\fR \fIformat\fR] [\fB\-o\fR \fIkeyword\fR=\fIvalue\fR[,...]]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...]
+.br
+\fBpax\fR \fB\-rw\fR [\fB\-dikltuvX\fR] [\fB\-H\fR|\fB\-L\fR] [\fB\-p\fR \fIstring\fR]... [\fB\-s\fR \fIreplacement\fR]... [\fIfile\fR...] \fIdirectory\fR
 .SH DESCRIPTION
 \fBpax\fR reads, writes and lists archives, and copies a tree of files. The archive is in the \fBustar\fR format; a member whose name or size does not fit it is written with a \fBpax\fR extended header, and a reader also takes the long\-name headers of GNU \fBtar\fR.
 .PP
@@ -42,8 +44,41 @@ With \fB\-w\fR (or \fB\-rw\fR), write a directory, named as a \fIfile\fR operand
 \fB\-o\fR \fIkeyword\fR=\fIvalue\fR
 With \fB\-w\fR, write these owner fields in every member header instead of the file's own. The keywords are \fBuid\fR and \fBgid\fR (a number up to 2097151, the most a ustar header holds) and \fBuname\fR and \fBgname\fR (a name of at most 31 characters). Several keywords may be given, separated by commas or by repeating \fB\-o\fR. An ID given without its name leaves the name field of the header empty, so that a reader takes the ID, rather than pairing it with the name of the file's real owner. Any other keyword, or a value that does not fit, is refused with a usage error. With \fB\-d\fR, a sorted list of names and these owner fields make an archive that does not depend on the user who writes it or on the order of the directory.
 .TP
+\fB\-b\fR \fIblocksize\fR
+With \fB\-w\fR, write the archive as a whole number of blocks of \fIblocksize\fR bytes, the last one filled with zeros. The size is a multiple of 512 and at most 32256. Without \fB\-b\fR the blocks are 10240 bytes.
+.TP
+\fB\-c\fR
+Select the archive members that no \fIpattern\fR matches (with \fB\-r\fR or in list mode). It cannot be used with \fB\-n\fR.
+.TP
+\fB\-n\fR
+Select only the first archive member each \fIpattern\fR matches (with \fB\-r\fR or in list mode). With \fB\-u\fR, a member is chosen only when it is newer than the file it would replace.
+.TP
+\fB\-i\fR
+Rename files or members interactively. For each one selected, the name is written to \fI/dev/tty\fR and a line is read from it: a blank line leaves the file out, a single period keeps the name, and any other line is the new name. If \fI/dev/tty\fR cannot be opened or ends, \fBpax\fR exits at once with status 1.
+.TP
+\fB\-k\fR
+With \fB\-r\fR or \fB\-rw\fR, do not overwrite a file that exists; it is left as it is, and that is not an error.
+.TP
+\fB\-u\fR
+With \fB\-r\fR or \fB\-rw\fR, take only a member that is newer than the file of its name. With \fB\-w \-a\fR, add only a file that is newer than the member of its name already in the archive.
+.TP
+\fB\-t\fR
+With \fB\-w\fR or \fB\-rw\fR, put back the access time that each file read had before it was read, as far as the permissions allow.
+.TP
+\fB\-l\fR
+With \fB\-rw\fR, make hard links to the files of the source tree where that can be done, and copy the others. With \fB\-H\fR or \fB\-L\fR the link is to the file a symbolic link names.
+.TP
+\fB\-H\fR
+When a symbolic link named on the command line names a file, archive that file under the name of the link, or the file hierarchy when it is a directory. The default is to archive the link itself. The later of \fB\-H\fR and \fB\-L\fR decides.
+.TP
+\fB\-L\fR
+Like \fB\-H\fR for every symbolic link met, not only those named on the command line. A directory that leads back into one above it is reported (\fIdirectory loop\fR), left out, and makes the exit status 1.
+.TP
+\fB\-X\fR
+When walking a file hierarchy, archive a directory on another device than the one named on the command line but do not enter it.
+.TP
 \fB\-v\fR
-Write the name of each member as it is read or written (a long listing in list mode).
+Write the name of each member as it is read or written. In list mode, write a long listing instead; a hard link is shown as a file followed by \fB==\fR and the name it links to.
 .SH EXIT STATUS
 .TP
 0
