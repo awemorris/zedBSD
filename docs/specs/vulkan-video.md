@@ -1,7 +1,8 @@
 # Vulkan Video and media playback
 
 Status: specification. The decode and playback paths below are implemented;
-playback on a physical Intel video engine has not been verified.
+playback on a physical Intel video engine has not been verified, on either
+Intel driver.
 
 zedBSD offers hardware video decode and encode to programs through the Khronos
 Vulkan Video extensions. There is no separate video API such as VA-API. The
@@ -12,14 +13,19 @@ H.264 decoder otherwise.
 Sources: [`libvulkan/video.c`](../../userland/desktop/libvulkan/video.c) (the
 application-facing layer, which forwards the calls to the GPU driver's
 Vulkan executor), [`i915/vk/vk-video.c`](../../src/drivers/gpu/i915/vk/vk-video.c)
-(Intel), [`libmedia`](../../userland/desktop/libmedia).
+and [`xe/vk/vk-video.c`](../../src/drivers/gpu/xe/vk/vk-video.c) (Intel),
+[`libmedia`](../../userland/desktop/libmedia).
 
 ## 1. Vulkan Video on Intel graphics
 
 The reference implementation is the `i915` driver on Intel Gen12 and later
 integrated graphics (Alder Lake and newer). It drives the video engine VCS0
-(the MFX/HCP/VDEnc units). A decoded picture is read back from memory by the
-program; the pictures can also be sampled or copied (section 1.5).
+(the MFX/HCP/VDEnc units). The `xe` driver ([Intel xe GPU
+driver](../architecture/intel-xe-gpu.md)) offers decode on the media GT's first
+video engine (also VCS0, in the second GT that holds the media engines) with
+the same limits, queue family and results; where it differs, the sections
+below say so. A decoded picture is read back from memory by the program; the
+pictures can also be sampled or copied (section 1.5).
 
 Other GPU drivers (`amdrdna`, `nvrtx`, `powervr`) contain their own video
 paths behind the same extensions. Their limits are not described here.
@@ -31,6 +37,16 @@ Venus path of a virtual machine) and the graphics generation is 12 or higher
 (older GTs have no decoder the driver drives). It is on by default, also in a
 release image. The boot word `i915.debug=video` is still accepted and changes
 nothing visible.
+
+The `xe` driver offers video decode when the device has a media GT with the
+first video engine (VCS0), which the driver starts on Lunar Lake; the media
+GT of Meteor Lake and Arrow Lake is not started by the driver yet, so those
+devices offer no video. It offers decode only: no encode (the VDEnc unit's
+commands differ on Xe2 and are not written) and no AV1 decode, so the encode
+extensions of section 1.2 do not appear and the node's capability set
+([GPU interface](gpu-interface.md), capability set 4) names H.264 and H.265
+decode and no encode. Decode does not need the HuC; a device whose HuC did
+not load decodes the same way.
 
 A program detects video as on any Vulkan implementation: a queue family whose
 `queueFlags` contains `VK_QUEUE_VIDEO_DECODE_BIT_KHR`, and the device
@@ -52,6 +68,11 @@ exposes two queue families: family 0 is graphics, compute and transfer; family
 `VK_QUEUE_VIDEO_ENCODE_BIT_KHR`, no timestamps (`timestampValidBits` 0), and the
 operations H.264 decode, H.265 decode and H.264 encode. Video commands submitted
 on family 0 lose the device (`VK_ERROR_DEVICE_LOST`).
+
+On `xe` the two encode extensions are absent. Family 1 has one queue with
+`VK_QUEUE_VIDEO_DECODE_BIT_KHR` alone and the operations H.264 decode and H.265
+decode, and no timestamps. The rest is as above: a video command submitted on
+family 0 loses the device, and the submission is refused before anything runs.
 
 ### 1.3 What decodes
 
@@ -80,15 +101,16 @@ exists in the driver; its finer limits are not covered here.
 H.264 encode runs on the VDEnc unit in constant-QP mode (rate control
 `DEFAULT` or `DISABLED`), level 5.1, one quality level, 16 x 16 granularity, one
 slice per picture, one P reference in list 0, QP 0 to 51. The driver is newer
-and less exercised than decode.
+and less exercised than decode. `i915` only: `xe` has no encode.
 
 ### 1.5 Pictures
 
 The image format of pictures is `VK_FORMAT_G8_B8R8_2PLANE_420_UNORM` (NV12), 2D,
 one mip level, one layer, one sample, at most 4096 on a side. Two tilings:
 
-- `VK_IMAGE_TILING_OPTIMAL` (Intel Tile Y): usage `DECODE_DST`, `DECODE_DPB`,
-  `ENCODE_SRC`, `ENCODE_DPB`, `TRANSFER_SRC`, `TRANSFER_DST`, `SAMPLED`.
+- `VK_IMAGE_TILING_OPTIMAL` (Intel Tile Y; Tile4 on `xe`): usage `DECODE_DST`,
+  `DECODE_DPB`, `ENCODE_SRC`, `ENCODE_DPB`, `TRANSFER_SRC`, `TRANSFER_DST`,
+  `SAMPLED`. On `xe` the two encode usages are not accepted.
 - `VK_IMAGE_TILING_LINEAR`: usage `TRANSFER_SRC`, `TRANSFER_DST`, `STORAGE`,
   `SAMPLED`. Pitch is 64-byte aligned.
 
@@ -98,6 +120,27 @@ picture with `vkCmdCopyImageToBuffer`. To read a bound image directly, use
 `vkGetImageSubresourceLayout` with `VK_IMAGE_ASPECT_PLANE_0_BIT` (luma) and
 `PLANE_1_BIT` (interleaved CbCr); the layout is the decoder's tiled layout
 (Y tiles of 128 bytes by 32 rows).
+
+On `xe` a picture's tiles are Tile4, not Y tiles. The tile has the same size
+(128 bytes by 32 rows, 4 KiB), but the bytes inside it are in Tile4's own
+order, which a program reading the picture directly must follow (the header
+[`uapi/gpu.h`](../../include/uapi/gpu.h) gives the formula for
+`GPU_IMAGE_INTEL_TILE_4`). The extent is rounded up to whole 16-pixel
+macroblocks first. In an optimal picture the pitch is that width rounded up
+to whole tiles, a multiple of 128 bytes; the CbCr plane starts on a tile-row
+boundary right after the Y plane's rows (the Y rows are the height, rounded
+to macroblocks and then to 32 rows, at the pitch), and both planes have the
+image's pitch. A linear picture has a pitch that is the macroblock-rounded
+width rounded to 64 bytes, with the CbCr plane right after the Y rows. The
+image is rounded up to whole 4 KiB pages. Copying a decoded picture to a
+buffer with `vkCmdCopyImageToBuffer` (or sampling a plane through its view)
+hides the tiling, as on `i915`. The format's own features carry no
+`VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT` on either driver; sample a plane
+through an `R8` or `R8G8` view of an image created with `SAMPLED`.
+
+A picture can be exported to another process in Tile4 or linear rows; see
+[GPU memory and sharing](gpu-memory-and-sharing.md) for how the export
+describes it.
 
 ### 1.6 Results and errors
 
@@ -125,6 +168,23 @@ stream that keeps hanging it stops video until the GPU is reset. A session that
 hangs the engine itself is quarantined and decodes nothing more. Drawing on
 family 0 continues in every case.
 
+On `xe` the picture checks and the skipped-decode rule are the same, and a
+decode that runs makes its query `COMPLETE`. A decode is one job on the video
+context, which the driver waits for (up to ten seconds). If that job fails or
+does not finish, the submission returns `VK_ERROR_DEVICE_LOST`, the video
+session it named is lost (every later submission naming it is refused, and the
+memory its commands were read from is never reused), and the query stays
+`NOT_READY`; the slot moves of the failed decode are kept. The GT's hang
+handling then acts as for any context ([Intel xe GPU driver](../architecture/intel-xe-gpu.md),
+section 4): a context that ran past its time limit is stopped and the engine
+reset, and the node session (the program's open of the device) it belongs to
+fails; a GT reset fails every session. How a hung video engine behaves on
+real hardware is not verified. When the driver cannot make the memory for a
+decode's commands, the submission returns `VK_ERROR_OUT_OF_DEVICE_MEMORY` or
+`VK_ERROR_OUT_OF_HOST_MEMORY` and the session stays usable. The limit of three
+hangs above is `i915`'s; `xe` follows its own recovery rule (three asked GT
+resets within ten seconds fail the device).
+
 ### 1.7 Differences from the specification
 
 - NV12 and its plane aspects are used without
@@ -135,6 +195,15 @@ family 0 continues in every case.
 - A result-status query pool's profile is not checked against the session it
   is used with.
 - Inline queries (`VK_KHR_video_maintenance1`) are not verified to be offered.
+- On `xe`, the video queue (family 1) runs only the video coding commands and
+  query resets. A graphics or transfer command recorded in a command buffer
+  that is submitted on family 1 is not run, and a pipeline barrier is accepted
+  without effect; the API's rules say such a command is invalid on that
+  family, and a program that follows them is not affected. A command buffer with
+  a video coding command submitted on family 0 is refused with
+  `VK_ERROR_DEVICE_LOST` before anything runs, as on `i915`.
+- On `xe`, the picture's Tile4 order is not described by the Vulkan
+  specification; a program reads a decoded picture with a copy (section 1.5).
 
 ## 2. The media library
 

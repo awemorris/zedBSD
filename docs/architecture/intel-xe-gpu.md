@@ -48,9 +48,66 @@ timing), SPIR-V front end and command stream codec.
 | Memory | Stolen memory, the global GTT (keeping the range the firmware's display uses), page attribute tables, per-process page tables, objects and TLB invalidation through the GuC. |
 | Firmware | Microcontroller images read from the root file system: the GuC image is placed in the global GTT and copied into the microcontrollers' memory by DMA; the display DMC program is written by the driver through registers. |
 | Submission | Contexts registered with the GuC; jobs, fences, recovery and session failure through the GPU framework. |
-| Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). It answers the Vulkan 1.1 and 1.2 queries and offers the features and limits i915's executor offers on Gen12, except the geometry stage (its compiler has no geometry backend yet, so the device offers no geometry shader and libGL stops at OpenGL 3.1) and video. |
+| Vulkan executor | Decodes the command stream into Xe2 state and commands, one command at a time ([submission](../specs/gpu-submission-and-sync.md)). It answers the Vulkan 1.1 and 1.2 queries and offers the features and limits i915's executor offers on Gen12, except the geometry stage (its compiler has no geometry backend yet, so the device offers no geometry shader and libGL stops at OpenGL 3.1) and video encode. |
+| Video decode | A part of the executor ([Vulkan Video](../specs/vulkan-video.md)): H.264 decode on the MFX unit and H.265 decode on the HCP unit of the media GT's first video engine (VCS0), offered when the device has that engine. Section 2.1 says how it is divided. |
 | Shader compiler | Lowers the shared intermediate representation to the EU instruction set of each supported generation. |
 | Display | Takes over the head the firmware lit (section 3.1): on display 20 it keeps the firmware's mode and flips the firmware's plane to the frames itself (with the DMC loaded, the power wells and DC states taken over, a cursor plane and the panel's light); otherwise, or when a flip fails, it copies frames into the firmware's framebuffer. On display 20 the external ports the VBT names are further outputs (section 3.2): listed with hotplug, lit on pipe B only for a lease holder's frames, in the mode the frames pick. The panel's mode is not changed. |
+
+### 2.1 Video decode
+
+The decode part is a set of files in the executor's directory
+([`vk/`](../../src/drivers/gpu/xe/vk)), divided by what each needs:
+
+| File | Holds |
+| --- | --- |
+| `vk-video.c` | The part that touches the session and the hardware: the capability and format queries, the video session and parameters objects, the recording of the four video coding commands, and the submission on queue family 1 (checking the whole submission, resolving each decode into addresses, writing and running its batch). |
+| `vk-video-wire.c` | The readers of what libvulkan's video layer writes (profiles, picture resources, reference slots, parameters, the codec's chained records) and the parameters object that keeps the parameter sets. It touches no hardware and no session, and bounds every length by the bytes left in the stream. |
+| `vk-video-h264.h`, `vk-video-h265.c` and `.h` | The parameter sets and the picture of a decode as the executor keeps them. For H.265 the file also holds the checks of what the decoder takes and the reading of the slice segment headers from the bitstream (the decoder runs in the long format, so the executor reads them itself). |
+| `vk-video-mfx.c`, `vk-video-hcp.c` | The command builders: given one resolved picture, each writes the MFX commands (H.264) or the HCP commands (H.265) into a batch. A builder reads nothing else and touches no object. |
+| `vk-genxml-video.h` | The opcodes, packet lengths and the fields of the video commands. |
+| `vk-video-h264-tables.c` | Tables the H.264 builder uses. |
+
+The wire readers and the H.264 parameter-set types are in files of their own
+(`i915` keeps its readers inside its one video file), so that each part
+depends only on what it reads and a reader can be exercised without a device.
+Nothing is kept by pointer between a recorded command and its submission: a
+record names its objects (the session, the parameters, the bitstream buffer,
+the picture views) by identity and the submission looks them up again, so an
+object destroyed in between refuses the submission instead of being read.
+
+How a decode runs:
+
+1. A submission on queue family 1 is checked as a whole before anything runs
+   (coding scopes, bound session memory, slot activity and the pictures'
+   views), and the slot changes are first simulated on a copy of the
+   sessions' state. A refused submission changes nothing.
+2. Each decode is then checked against what the decoder takes. A decode that
+   fails is skipped with a log line and still moves the DPB slots the command
+   says. A decode that passes is resolved into addresses (the output picture,
+   the references, the bitstream, the session's row stores and the motion
+   buffers) and the builder writes its commands into the session's own batch
+   object. The object is made at the session's first decode, kept, and written
+   again for each decode.
+3. The batch runs as one job on the session's video context (section 4.2) and
+   the driver waits for it. The video buffers use the same cached
+   memory-object attributes as the executor's other surfaces.
+4. The result status query around the decode is ended: complete if the decode
+   ran, error if it was skipped.
+
+Pictures are NV12 images in Tile4 (section 5). The limits (coded extent,
+slots, profiles) are those of [Vulkan Video](../specs/vulkan-video.md)
+section 1.3.
+
+Not done: encode (the VDEnc commands differ on Xe2 and the video family
+offers decode only), AV1 decode (the AVP unit), 10 bit, 4:2:2, 4:4:4 and
+interlaced content, and protected content (it needs the GSC).
+
+Not verified on hardware: that the batch runs on a real VCS0 and that the
+decoder reads Tile4 NV12 pictures as the commands describe them (the commands
+follow Mesa's for Xe2; Intel's public documentation stops before Xe2);
+whether the memory-object attributes suit the video engine; the media GT's
+forcewake around a decode; the media GT's translation invalidation; and the
+HuC's authentication on a real part.
 
 ---
 
@@ -321,12 +378,25 @@ lease holder's first frame.
   by state), a GT's GuC log as the GuC wrote it (root's only: it holds the
   firmware's records and the kernel's GPU addresses), and a GT's contexts
   one by one.
-- The HuC is loaded into the media GT before its GuC and authenticated by the
-  GuC, which is what unprotected media work needs. The Vulkan video paths
-  (fixed-function decode, constant-QP encode) do not use it. The GSC
-  microcontroller is not loaded: only protected content and HDCP 2.x need it,
-  and both also need the host's management-engine interface, which the
-  system does not drive.
+- The HuC is a microcontroller of the media GT; the primary GT has none. The
+  driver reads the family's HuC image at start (Lunar Lake's
+  `xe/lnl_huc.bin`; the platform description names each family's file) and
+  checks the image's headers and sizes before it keeps the file. The WOPCM
+  split gives the HuC room at its bottom, and the base register is marked so
+  that the GuC is the agent that loads it. On every start of the media GT the
+  DMA engine copies the HuC's header and code there just before the GuC's own
+  load, and once the GuC's transport answers the driver asks the GuC to
+  authenticate the HuC with the image's RSA key and waits for the status bit.
+  A HuC that survived a GT reset and is still authenticated is not asked
+  again.
+- The HuC is optional. A missing or unusable file, a WOPCM that an earlier
+  owner locked with no room for it, a failed copy and a refused
+  authentication are each logged and the GT starts without it; the device's
+  start is not stopped. The Vulkan video paths (fixed-function decode) do not
+  use it, so decode is the same with or without it. The GSC microcontroller
+  is not loaded: only protected content and HDCP 2.x need it, and both also
+  need the host's management-engine interface, which the system does not
+  drive.
 - Before the machine restarts, the driver resets the function, so the next
   boot finds the microcontrollers stopped and the WOPCM unlocked.
 - Every firmware file xe needs comes from linux-firmware in one package,
@@ -367,7 +437,10 @@ lease holder's first frame.
 - Each open of the node has its own GPU address space, with an address
   space ID no other live open has (the GPU tags its translations with
   it). Its contexts on the render and copy engines are made at their
-  first job.
+  first job; its video context, on the media GT's first video engine, is made
+  at the first video decode and registered with that GT's GuC like the
+  others. From then on, freeing memory drops the GPU's translations of it on
+  the media GT too.
 - A session's memory (storage resources and blobs) is one physically
   contiguous run of system memory each, seen by the CPU through the direct
   map and by the GPU with the cached coherent page attribute, so neither
@@ -444,9 +517,30 @@ lease holder's first frame.
   samples colour images in linear rows only, so a question that names
   drawing or sampling, as a swapchain's does, gets linear rows alone, the
   answer of a device without layouts; a swapchain keeps linear rows until
-  the executor draws colour images in Tile4. NV12 is linear rows, and an
-  NV12 export that names no layout is refused until the video decoder
-  describes its pictures.
+  the executor draws colour images in Tile4.
+- The video decoder's NV12 pictures (`VK_FORMAT_G8_B8R8_2PLANE_420_UNORM`,
+  on a device that offers video decode) are the exception to the rule below
+  that colour images are linear rows. Their extent is rounded up to whole
+  16-pixel macroblocks. An optimal picture is Tile4: the pitch is the width
+  rounded to whole 128-byte tiles, the Y plane takes the height in whole
+  32-row tile rows, and the CbCr plane follows on a tile-row boundary, half
+  the height, also in whole tile rows. A linear picture has a pitch that is a
+  multiple of 64 bytes, with the CbCr rows right after the Y rows. Both are
+  rounded up to whole pages and are at most 4096 on a side. The planes are
+  sampled through views of their own formats (`R8` and `R8G8`) and copied to
+  and from buffers and images plane by plane.
+- The node answers `GPU_IMAGE_LAYOUTS` for NV12 with Tile4 first (its
+  `layout_parameter` carries the CbCr plane's offset, in 64-byte units, for
+  that extent) and then linear rows, each for the uses sampled and shared; it
+  names no render use and no scanout, since the display has no NV12 plane. An
+  export that names no layout (tiling 0) is described by the picture the
+  executor bound to the allocation: its layout, pitch, offset and CbCr offset,
+  with the colour space and range as the exporter gave them. It is refused with
+  `ENOENT` when no NV12 picture is bound to the allocation (or the node has no
+  executor), and with `EINVAL` when more than one picture is bound, since the
+  export cannot say which it means, or the bound one is not the extent
+  described. An export that names Tile4 is checked against the bytes the
+  picture takes in that layout.
 - Inside the Vulkan executor a colour image is linear rows whatever tiling
   the program asks for, as with i915: shaders read storage images as
   buffers of texels and the executor's CPU paths copy texels by row. Its
