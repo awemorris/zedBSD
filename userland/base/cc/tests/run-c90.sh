@@ -18,7 +18,9 @@
 # The --interp mode runs every program of the suite that has one translation
 # unit (the ones listed in multi.list have two or more, which the
 # interpreter, with one module for one file, cannot link; they run under
-# QEMU), through ccrun with the tree's headers.  The ccrun to use is
+# QEMU), through ccrun with the tree's headers.  The programs listed in
+# qemu.list (threads, library functions the interpreter does not run) are
+# also left to the guest.  The ccrun to use is
 # $ZCC_HOST_BIN/ccrun, or build/ws425-host/bin/ccrun of the tree (made by
 # run-host.sh).  A program passes when ccrun ends with "ccrun: exit 0", the
 # line before is "c90: NAME PASS n" (or "c99:"/"c17:" for the other suites)
@@ -179,6 +181,7 @@ fi
 
 suite_dir=$script_dir/$suite
 multi_list=$suite_dir/multi.list
+guest_list=$suite_dir/qemu.list
 
 # Lists the programs to run: the names given, or every program of the suite with one translation unit.
 if [ -z "$names" ]; then
@@ -207,6 +210,7 @@ total=0
 passed=0
 failed=
 skipped=
+guest_only=
 
 # Prints the arguments a program is run with: the ones the program's own
 # comment names (c90-5-1-2-2-main checks "one" and "two" in argv).
@@ -252,6 +256,11 @@ for name in $names; do
 	fi
 	if [ $is_multi -eq 1 ] && [ "$mode" = --interp ]; then
 		skipped="$skipped $name"
+		continue
+	fi
+	# A program of qemu.list runs only in the QEMU mode (on a guest or the real machine).
+	if [ "$mode" = --interp ] && [ -f "$guest_list" ] && grep -qx "$name" "$guest_list"; then
+		guest_only="$guest_only $name"
 		continue
 	fi
 
@@ -312,6 +321,9 @@ done
 
 if [ -n "$skipped" ]; then
 	echo "run-c90: left for QEMU (two or more units):$skipped"
+fi
+if [ -n "$guest_only" ]; then
+	echo "run-c90: left for QEMU (qemu.list):$guest_only"
 fi
 
 # The summary line.

@@ -1545,6 +1545,237 @@ test_emit_compiled_functions(void)
 	check_compiled("soft float", soft_ir, 1, 1, NULL);
 }
 
+/* The C objects the register-name test declares: every spelling of a register the assembler knows, as a symbol. */
+static const char *const register_named_objects[] = {
+	"a0", "a1", "a3", "d0", "sp", "fp", "pc", "fp0", "fpcr"
+};
+
+/*
+ * Tells how many times an instruction line of the text uses a name as a bare operand: not after a '%' (that is a
+ * register) and not inside a longer word.
+ */
+static unsigned
+count_bare_operands(
+	const char *text,
+	const char *name)
+{
+	const char *cursor;
+	const char *found;
+	size_t length;
+	size_t line_length;
+	unsigned count;
+	char before;
+	char after;
+
+	/* Walks the instruction lines: a tab, then a name that does not start with a dot. */
+	length = strlen(name);
+	count = 0;
+	cursor = text;
+	while (*cursor != '\0') {
+		line_length = strcspn(cursor, "\n");
+		if (cursor[0] == '\t' && cursor[1] != '.') {
+			/* Looks at every place the name stands in the operands of the line. */
+			found = cursor;
+			while (found < cursor + line_length) {
+				found = memchr(found, name[0], (size_t)(cursor + line_length - found));
+				if (found == NULL)
+					break;
+				if ((size_t)(cursor + line_length - found) >= length && memcmp(found, name, length) == 0) {
+					before = found[-1];
+					after = found[length];
+					if (before != '%' && !(before >= 'a' && before <= 'z') && !(before >= '0' && before <= '9') && before != '_' &&
+					    !(after >= 'a' && after <= 'z') && !(after >= '0' && after <= '9') && after != '_' && after != '.')
+						count++;
+				}
+				found++;
+			}
+		}
+		cursor += line_length;
+		if (*cursor == '\n')
+			cursor++;
+	}
+
+	/* Succeeded: the number of uses. */
+	return count;
+}
+
+/*
+ * Counts the relocations of the code section that name a symbol.
+ */
+static unsigned
+count_relocations_against(
+	const struct zc_obj *obj,
+	const char *name)
+{
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	uint32_t section_index;
+	size_t index;
+	unsigned count;
+
+	/* Finds the code section. */
+	section_index = zc_obj_find_section(obj, ".text");
+	if (section_index == ZC_OBJ_NONE)
+		return 0;
+
+	/* Counts the relocations against the symbol. */
+	section = zc_obj_section_at(obj, section_index);
+	count = 0;
+	for (index = 0;
+	     index < section->relocs.count;
+	     index++) {
+		reloc = zc_vec_at(&section->relocs, index);
+		symbol = zc_obj_symbol_at(obj, reloc->symbol);
+		if (strcmp(symbol->name, name) == 0)
+			count++;
+	}
+
+	/* Succeeded: the number of relocations. */
+	return count;
+}
+
+/*
+ * Compiles a function that reads and writes objects named like registers, at one optimization level, and checks that the
+ * assembler makes one relocation for every use of a name: a name without '%' is a symbol, never a register (so no movea,
+ * and no operand of the wrong kind).
+ */
+static void
+check_register_named_symbols(
+	int optimize)
+{
+	static const char *const ir_lines[] = {
+		"declare object $a0",
+		"declare object $a1",
+		"declare object $a3",
+		"declare object $d0",
+		"declare object $sp",
+		"declare object $fp",
+		"declare object $pc",
+		"declare object $fp0",
+		"declare object $fpcr",
+		"func $f global (i16 v1, i8 v2, i32 v3) -> i32 {",
+		"b0:",
+		"  v10 = globaladdr $a3",
+		"  store.i16 [v10+0], v1 align 2",
+		"  v11 = globaladdr $a1",
+		"  store.i8 [v11+0], v2 align 1",
+		"  v12 = globaladdr $a1",
+		"  v13 = load.i8 [v12+0] align 1",
+		"  v14 = zext.i32.i8 v13",
+		"  v15 = globaladdr $a0",
+		"  store.i32 [v15+0], -1 align 4",
+		"  v16 = globaladdr $a0",
+		"  v17 = load.i32 [v16+0] align 4",
+		"  v18 = add.i32 v14, v17",
+		"  v19 = globaladdr $d0",
+		"  v20 = load.i32 [v19+0] align 4",
+		"  v21 = add.i32 v18, v20",
+		"  v22 = globaladdr $sp",
+		"  v23 = load.i32 [v22+0] align 4",
+		"  v24 = add.i32 v21, v23",
+		"  v25 = globaladdr $fp",
+		"  v26 = load.i32 [v25+0] align 4",
+		"  v27 = add.i32 v24, v26",
+		"  v28 = globaladdr $pc",
+		"  v29 = load.i32 [v28+0] align 4",
+		"  v30 = add.i32 v27, v29",
+		"  v31 = globaladdr $fp0",
+		"  v32 = load.i32 [v31+0] align 4",
+		"  v33 = add.i32 v30, v32",
+		"  v34 = globaladdr $fpcr",
+		"  store.i32 [v34+0], v3 align 4",
+		"  v35 = globaladdr $fpcr",
+		"  v36 = load.i32 [v35+0] align 4",
+		"  v37 = add.i32 v33, v36",
+		"  ret v37",
+		"}",
+		NULL
+	};
+	struct zc_diag diag;
+	struct ir_module module;
+	struct zc_buf ir_text;
+	struct zc_buf text;
+	struct zc_buf source;
+	struct zc_obj obj;
+	const char *code;
+	unsigned expected;
+	unsigned found;
+	size_t number;
+	int status;
+
+	/* Reads the IR text into a module of the target. */
+	zc_diag_init(&diag, "test_m68k_emit", stderr);
+	ir_module_init(&module, &zc_target_m68k, &diag);
+	zc_buf_init(&ir_text);
+	for (number = 0;
+	     ir_lines[number] != NULL;
+	     number++) {
+		zc_buf_puts(&ir_text, ir_lines[number]);
+		zc_buf_putc(&ir_text, '\n');
+	}
+	status = ir_parse((const char *)ir_text.data, ir_text.length, "case.ir", &module);
+	CHECK_I64(status, 0);
+	zc_buf_free(&ir_text);
+	if (status != 0) {
+		ir_module_free(&module);
+		return;
+	}
+
+	/* Compiles it. */
+	zc_buf_init(&text);
+	status = cg_compile_with(&module, &m68k_cg_target_ops, optimize, &text, &diag);
+	CHECK_I64(status, 0);
+	zc_buf_putc(&text, 0);
+	if (status != 0) {
+		zc_buf_free(&text);
+		ir_module_free(&module);
+		return;
+	}
+	code = (const char *)text.data;
+
+	/* No address register is written to by a move: the objects are memory, and the function writes no address register. */
+	CHECK(strstr(code, "\tmovea") == NULL);
+
+	/* Assembles it. */
+	zc_buf_init(&source);
+	zc_buf_puts(&source, "\t.text\n");
+	zc_buf_puts(&source, code);
+	zc_diag_init(&diag, "test_m68k_emit", stderr);
+	zc_obj_init(&obj, &zc_target_m68k);
+	status = as_assemble("emit.s", (const char *)source.data, source.length, &zc_target_m68k, &obj, &diag);
+	CHECK_I64(status, 0);
+	CHECK_U64(diag.error_count, 0);
+	if (status == 0) {
+		/* Every use of a name in the text is a relocation against the symbol, and each name is used. */
+		for (number = 0;
+		     number < ZC_COUNTOF(register_named_objects);
+		     number++) {
+			expected = count_bare_operands(code, register_named_objects[number]);
+			found = count_relocations_against(&obj, register_named_objects[number]);
+			CHECK(expected >= 1);
+			CHECK_U64(found, expected);
+			if (found != expected || expected < 1)
+				printf("  in case register named symbols at O%d: %s is used %u times, relocated %u times\n%s\n",
+				       optimize, register_named_objects[number], expected, found, code);
+		}
+	}
+
+	zc_obj_free(&obj);
+	zc_buf_free(&source);
+	zc_buf_free(&text);
+	ir_module_free(&module);
+}
+
+/* Compiles objects named like registers (a0, d0, sp, fp0, fpcr...) at optimization 0 and 1: the assembler reads a name without '%' as a symbol. */
+static void
+test_emit_register_named_symbols(void)
+{
+	/* The two optimization levels pick different operand forms for the same objects. */
+	check_register_named_symbols(0);
+	check_register_named_symbols(1);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1566,6 +1797,7 @@ main(void)
 	test_emit_block_labels();
 	test_emit_far_slot();
 	test_emit_compiled_functions();
+	test_emit_register_named_symbols();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_m68k_emit");

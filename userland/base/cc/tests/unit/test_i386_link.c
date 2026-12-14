@@ -204,8 +204,10 @@ test_tables(void)
 	CHECK(lk_ops->target == &zc_target_i386);
 	CHECK(lk_ops->scan != NULL);
 	CHECK(lk_ops->apply != NULL);
-	CHECK(lk_ops->write_plt_entry != NULL);
+	CHECK(lk_ops->write_plt_entry == NULL);
+	CHECK(lk_ops->write_call_stub != NULL);
 	CHECK_U64(lk_ops->plt_entry_size, 16);
+	CHECK_U64(lk_ops->stub_size, 16);
 	CHECK_U64(lk_ops->dyn_relative, ZC_R_386_RELATIVE);
 	CHECK_U64(lk_ops->dyn_glob_dat, ZC_R_386_GLOB_DAT);
 	CHECK_U64(lk_ops->dyn_jump_slot, ZC_R_386_JUMP_SLOT);
@@ -424,9 +426,9 @@ test_refused(void)
 	/* A 32-bit field at the last two bytes of the section reaches past its end. */
 	check_refused(LK_OUTPUT_EXEC, ZC_R_386_32, 0, TEXT_SIZE - 2U, 0, "extends past the end");
 
-	/* The outputs that need dynamic relocations are not made yet, even for a relocation that needs nothing. */
-	check_refused(LK_OUTPUT_PIE, ZC_R_386_PC32, 0, 0, -4, "dynamic i386 output");
-	check_refused(LK_OUTPUT_SHARED, ZC_R_386_PC32, 0, 0, -4, "dynamic i386 output");
+	/* A position-independent output cannot hold a small absolute address, nor reach a name found at run time without the PLT (the dynamic outputs are checked by test_ld_i386_dyn). */
+	check_refused(LK_OUTPUT_PIE, ZC_R_386_16, 1, 0, 0, "position-independent output");
+	check_refused(LK_OUTPUT_SHARED, ZC_R_386_PC32, 0, 0, -4, "recompile with -fPIC");
 }
 
 /* Runs a command of a host program of the tools: the exit status, or -1 when it cannot be run. */
