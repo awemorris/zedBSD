@@ -1693,8 +1693,8 @@ output_hotplug_register(
 }
 
 /*
- * Registers an overlay-lost fence of the device (zedBSD's device event of
- * VK_EXT_display_control): it signals when an output of the device took an
+ * Registers an overlay-lost fence of the device (the backend's device event
+ * of VK_EXT_display_control): it signals when an output of the device took an
  * overlay picture off by itself.  Returns the registration's result; fence
  * is VK_NULL_HANDLE on a failure (a device without the event).
  */
@@ -1706,11 +1706,12 @@ output_overlay_lost_register(
 	VkDeviceEventInfoEXT event;
 	VkResult result;
 
-	/* The overlay-lost event. */
+	/* The overlay-lost event, which a system without an overlay plane has none of. */
 	memset(&event, 0, sizeof(event));
 	event.sType = VK_STRUCTURE_TYPE_DEVICE_EVENT_INFO_EXT;
-	event.deviceEvent = VK_DEVICE_EVENT_TYPE_DISPLAY_OVERLAY_LOST_ZEDBSD;
 	*fence = VK_NULL_HANDLE;
+	if (kl_backend_gpu_overlay_lost_event(&event.deviceEvent) != 0)
+		return VK_ERROR_FEATURE_NOT_PRESENT;
 	result = hotplug->register_device_event(hotplug->device, &event, NULL, fence);
 	if (result != VK_SUCCESS) {
 		*fence = VK_NULL_HANDLE;

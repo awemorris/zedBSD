@@ -6260,7 +6260,7 @@ compose_op_run(
 	 */
 	outcome->overlay_result = VK_SUCCESS;
 	if (slot->overlay_valid)
-		outcome->overlay_result = vkScheduleOverlayZEDBSD(compose->output.swapchain, &slot->overlay);
+		outcome->overlay_result = kl_backend_gpu_overlay_schedule(compose->output.swapchain, &slot->overlay);
 	outcome->present_result = vkQueuePresentKHR(compose->queue, &present);
 
 	/* Each head's image to its display after the commands. */
