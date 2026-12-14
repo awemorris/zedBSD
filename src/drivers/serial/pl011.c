@@ -6,12 +6,14 @@
  */
 
 /*
- * The receiving side of an ARM PrimeCell UART (PL011) behind a GIC.
+ * The receiving side and the polled sending side of an ARM PrimeCell UART
+ * (PL011) behind a GIC.
  *
  * The device tree says where the registers are and which GIC interrupt
  * the UART raises.  The line's speed, framing and enables are the
- * hardware layer's, which writes the console through the same UART: the
- * driver writes only the interrupt mask and the interrupt clear register.
+ * hardware layer's and the driver does not write them: it writes the
+ * interrupt mask, the interrupt clear register and, to send a byte, the
+ * data register.
  *
  * Reading is by interrupt: a received character and the receive timeout
  * (a character that waits in the FIFO below its trigger level) both raise
@@ -20,8 +22,13 @@
  * byte to the receiver function its starter gave.  A byte that arrives
  * after the drain raises the interrupt again.
  *
+ * Sending is by polling, so that the console may write from an interrupt
+ * and on a fatal stop; one byte is sent at a time under a lock the sender
+ * takes for a bounded time.
+ *
  * Values referenced: ARM DDI 0183G, PrimeCell UART (PL011) Technical
- * Reference Manual (UARTDR 0x000, UARTFR 0x018 and its RXFE bit 4,
+ * Reference Manual (UARTDR 0x000, UARTFR 0x018 and its RXFE bit 4 and
+ * TXFF bit 5,
  * UARTIMSC 0x038, UARTICR 0x044; the receive interrupt bit 4 and the
  * receive timeout bit 5 of the mask and clear registers, and the eleven
  * interrupt bits 0 to 10); the binding "arm,pl011" and the GIC's
@@ -49,8 +56,9 @@
 #define PL011_INTERRUPT_MASK	0x038U
 #define PL011_INTERRUPT_CLEAR	0x044U
 
-/* The flag register's bit that says the receiver holds nothing. */
+/* The flag register's bits that say the receiver holds nothing and the transmitter is full. */
 #define PL011_FLAGS_RX_EMPTY	0x010U
+#define PL011_FLAGS_TX_FULL	0x020U
 
 /* The receive and receive-timeout interrupts, and every interrupt the UART has. */
 #define PL011_INTERRUPT_RX	0x010U
@@ -76,6 +84,15 @@
 
 /* How much address space the registers take when the tree gives no size. */
 #define PL011_DEFAULT_WINDOW	0x1000U
+
+/*
+ * How many times a sender reads the flags for room in the transmitter
+ * before it drops the byte, and how many times it tries for the line
+ * before it sends without it (a holder that stopped on a fatal error never
+ * lets go).
+ */
+#define PL011_TRANSMIT_WAIT_LIMIT	100000U
+#define PL011_LOCK_SPIN_LIMIT		1000000U
 
 /* Marks a parameter the interrupt handler's signature carries but the driver does not need. */
 #define UNUSED_PARAMETER(parameter)	((void)(parameter))
@@ -136,6 +153,7 @@ drv_pl011_probe(
 	port->irq = irq;
 	port->receive = NULL;
 	port->input_started = false;
+	port->output_lock = 0;
 
 	/* Succeeded: the UART's registers are reachable. */
 	return 0;
@@ -188,6 +206,69 @@ drv_pl011_start_input(
 
 	/* Succeeded: received bytes go to the receiver. */
 	return 0;
+}
+
+/*
+ * Sends one byte once the transmitter has room, or drops it.
+ *
+ * Interrupts stay off and the other processors are kept out for a bounded
+ * time, and the function never sleeps, so the console may use it from an
+ * interrupt and on a fatal stop.
+ */
+void
+drv_pl011_putc_polled(
+	struct drv_pl011 *port,
+	uint8_t byte)
+{
+	bool interrupts_enabled;
+	unsigned previous;
+	unsigned spins;
+	unsigned waited;
+	uint32_t flags;
+	bool owned;
+
+	/* Ignores a missing port. */
+	if (port == NULL)
+		return;
+
+	/* Keeps an interrupt's byte from coming between this one's wait and its write. */
+	interrupts_enabled = kern_irq_disable();
+
+	/*
+	 * Takes the line from the other processors.  A holder that never lets
+	 * go (one stopped on a fatal error, or this processor interrupted by
+	 * a fatal stop inside the send) is waited for a bounded time only,
+	 * and the byte then goes out without the line.
+	 */
+	owned = false;
+	for (spins = 0; spins < PL011_LOCK_SPIN_LIMIT; spins++) {
+		/* Stops once this processor holds the line. */
+		previous = __atomic_exchange_n(&port->output_lock, 1U, __ATOMIC_ACQUIRE);
+		if (previous == 0U) {
+			owned = true;
+			break;
+		}
+	}
+
+	/* Waits a bounded time for room in the transmitter. */
+	for (waited = 0; waited < PL011_TRANSMIT_WAIT_LIMIT; waited++) {
+		/* Stops once the transmitter can take a byte. */
+		flags = read_register(port, PL011_FLAGS);
+		if ((flags & PL011_FLAGS_TX_FULL) == 0)
+			break;
+	}
+
+	/* Sends the byte, unless the transmitter never had room. */
+	if (waited < PL011_TRANSMIT_WAIT_LIMIT)
+		write_register(port, PL011_DATA, byte);
+
+	/* Lets the other processors send. */
+	if (owned)
+		__atomic_store_n(&port->output_lock, 0U, __ATOMIC_RELEASE);
+
+	/* Restores interrupts only when they were on. */
+	if (interrupts_enabled)
+		kern_irq_enable();
 }
 
 /* Finds the first present node of a PL011. */

@@ -6,8 +6,9 @@
  */
 
 /*
- * A teletype console: /dev/console's output goes to the hardware layer's
- * console, and what a serial line receives is typed into it.
+ * A teletype console: /dev/console's output goes to the board's UART driver
+ * (or, before the board gives one, to the hardware layer's console), and
+ * what a serial line receives is typed into it.
  */
 
 #ifndef KERN_DRIVERS_GENERIC_SERIAL_CONSOLE_H
@@ -19,6 +20,17 @@ struct kern_text_ops;
 
 /* Publishes the console output; call once, before /dev/console opens. */
 void drv_serial_console_init(void);
+
+/*
+ * Sends the console's characters with write from now on, and takes the
+ * kernel's characters over from the hardware layer by publishing
+ * kernel_putc, unless another console already has.
+ *
+ * write sends one character to the serial line, a carriage return before
+ * a newline; it must never sleep and must take only IRQ-safe locks.  A
+ * board calls this once, after its UART driver has mapped the port.
+ */
+void drv_serial_console_set_output(void (*write)(int character));
 
 /*
  * Reports the console's text operations without publishing them.

@@ -6,12 +6,13 @@
  */
 
 /*
- * The receiving side of a Cadence UART, the Zynq-7000's.
+ * The receiving side and the polled sending side of a Cadence UART, the
+ * Zynq-7000's.
  *
  * The board names the UART's address and GIC interrupt.  The line's speed,
- * framing and enables are the hardware layer's, which writes the console
- * through the same UART: the driver writes only the receive trigger level,
- * the receive timeout and the interrupt registers.
+ * framing and enables are the hardware layer's and the driver does not
+ * write them: it writes the receive trigger level, the receive timeout,
+ * the interrupt registers and, to send a byte, the FIFO.
  *
  * Reading is by interrupt: the receive trigger (a byte in the FIFO, with
  * the trigger level at one) and the receive timeout both raise it.  The
@@ -20,11 +21,16 @@
  * byte to the receiver function its starter gave.  A byte that arrives
  * after the drain raises the interrupt again.
  *
+ * Sending is by polling, so that the console may write from an interrupt
+ * and on a fatal stop; one byte is sent at a time under a lock the sender
+ * takes for a bounded time.
+ *
  * Values referenced: Linux v6.12 drivers/tty/serial/xilinx_uartps.c, the
  * register offsets CDNS_UART_IER 0x08, IDR 0x0c, ISR 0x14, RXTOUT 0x1c,
  * RXWM 0x20, SR 0x2c and FIFO 0x30, the interrupt bits
  * CDNS_UART_IXR_RXTRIG (bit 0) and CDNS_UART_IXR_TOUT (bit 8), the status
- * bit CDNS_UART_SR_RXEMPTY (bit 1), the default receive timeout of 10 and
+ * bits CDNS_UART_SR_RXEMPTY (bit 1) and CDNS_UART_SR_TXFULL (bit 4), the
+ * default receive timeout of 10 and
  * the write of the read status back to the ISR to clear it.
  */
 
@@ -56,8 +62,18 @@
 #define CDNS_UART_INTERRUPT_RX_TIMEOUT	0x0100U
 #define CDNS_UART_INTERRUPT_ALL		0x3fffU
 
-/* The status register's bit that says the receiver holds nothing. */
+/* The status register's bits that say the receiver holds nothing and the transmitter is full. */
 #define CDNS_UART_STATUS_RX_EMPTY	0x002U
+#define CDNS_UART_STATUS_TX_FULL	0x010U
+
+/*
+ * How many times a sender reads the status for room in the transmitter
+ * before it drops the byte, and how many times it tries for the line
+ * before it sends without it (a holder that stopped on a fatal error never
+ * lets go).
+ */
+#define CDNS_UART_TRANSMIT_WAIT_LIMIT	100000U
+#define CDNS_UART_LOCK_SPIN_LIMIT	1000000U
 
 /*
  * The receive trigger level, one byte, so each byte is taken as it
@@ -112,6 +128,7 @@ drv_cdns_uart_attach(
 	port->irq = irq;
 	port->receive = NULL;
 	port->input_started = false;
+	port->output_lock = 0;
 
 	/* No interrupt until the input starts: the console's output is polled. */
 	write_register(port, CDNS_UART_INTERRUPT_DISABLE, CDNS_UART_INTERRUPT_ALL);
@@ -168,6 +185,69 @@ drv_cdns_uart_start_input(
 
 	/* Succeeded: received bytes go to the receiver. */
 	return 0;
+}
+
+/*
+ * Sends one byte once the transmitter has room, or drops it.
+ *
+ * Interrupts stay off and the other processors are kept out for a bounded
+ * time, and the function never sleeps, so the console may use it from an
+ * interrupt and on a fatal stop.
+ */
+void
+drv_cdns_uart_putc_polled(
+	struct drv_cdns_uart *port,
+	uint8_t byte)
+{
+	bool interrupts_enabled;
+	unsigned previous;
+	unsigned spins;
+	unsigned waited;
+	uint32_t status;
+	bool owned;
+
+	/* Ignores a missing port. */
+	if (port == NULL)
+		return;
+
+	/* Keeps an interrupt's byte from coming between this one's wait and its write. */
+	interrupts_enabled = kern_irq_disable();
+
+	/*
+	 * Takes the line from the other processors.  A holder that never lets
+	 * go (one stopped on a fatal error, or this processor interrupted by
+	 * a fatal stop inside the send) is waited for a bounded time only,
+	 * and the byte then goes out without the line.
+	 */
+	owned = false;
+	for (spins = 0; spins < CDNS_UART_LOCK_SPIN_LIMIT; spins++) {
+		/* Stops once this processor holds the line. */
+		previous = __atomic_exchange_n(&port->output_lock, 1U, __ATOMIC_ACQUIRE);
+		if (previous == 0U) {
+			owned = true;
+			break;
+		}
+	}
+
+	/* Waits a bounded time for room in the transmitter. */
+	for (waited = 0; waited < CDNS_UART_TRANSMIT_WAIT_LIMIT; waited++) {
+		/* Stops once the transmitter can take a byte. */
+		status = read_register(port, CDNS_UART_STATUS);
+		if ((status & CDNS_UART_STATUS_TX_FULL) == 0)
+			break;
+	}
+
+	/* Sends the byte, unless the transmitter never had room. */
+	if (waited < CDNS_UART_TRANSMIT_WAIT_LIMIT)
+		write_register(port, CDNS_UART_FIFO, byte);
+
+	/* Lets the other processors send. */
+	if (owned)
+		__atomic_store_n(&port->output_lock, 0U, __ATOMIC_RELEASE);
+
+	/* Restores interrupts only when they were on. */
+	if (interrupts_enabled)
+		kern_irq_enable();
 }
 
 /* Reads one 32-bit register. */

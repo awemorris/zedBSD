@@ -6,11 +6,12 @@
  */
 
 /*
- * The receiving side of an ARM PrimeCell UART (PL011) behind a GIC.
+ * The receiving side and the polled sending side of an ARM PrimeCell UART
+ * (PL011) behind a GIC.
  *
- * The hardware layer has already set the line up and writes the
- * console's output through it; this driver leaves that alone and takes
- * what the line receives, by interrupt, for whoever started it.
+ * The hardware layer has already set the line up; this driver leaves that
+ * alone, takes what the line receives, by interrupt, for whoever started
+ * it, and sends the console's bytes by polling.
  */
 
 #ifndef KERN_DRIVERS_SERIAL_PL011_H
@@ -28,9 +29,10 @@ typedef void (*drv_pl011_receive_t)(uint8_t byte);
  * One UART the device tree describes.
  *
  * The caller owns it and keeps it for the life of the system once input is
- * started, because the interrupt handler reads it.  drv_pl011_probe()
- * fills every field but receive and input_started, which
- * drv_pl011_start_input() sets once.
+ * started or bytes are sent, because the interrupt handler and the senders
+ * read it.  drv_pl011_probe() fills every field but receive and
+ * input_started, which drv_pl011_start_input() sets once.  output_lock is
+ * nonzero while one processor sends a byte; zero is free.
  */
 struct drv_pl011 {
 	uint64_t physical;
@@ -38,6 +40,7 @@ struct drv_pl011 {
 	int irq;
 	drv_pl011_receive_t receive;
 	bool input_started;
+	unsigned output_lock;
 };
 
 /*
@@ -54,5 +57,13 @@ int drv_pl011_probe(const struct drv_fdt *fdt, struct drv_pl011 *port);
  * refused with EBUSY.  Returns 0 or an errno.
  */
 int drv_pl011_start_input(struct drv_pl011 *port, drv_pl011_receive_t receive);
+
+/*
+ * Sends one byte by polling, with interrupts off and the other processors
+ * kept out for a bounded time; the byte is dropped if the transmitter never
+ * frees.  Never sleeps, so it may be used from an interrupt and on a fatal
+ * stop.
+ */
+void drv_pl011_putc_polled(struct drv_pl011 *port, uint8_t byte);
 
 #endif

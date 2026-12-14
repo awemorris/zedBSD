@@ -51,6 +51,7 @@
 #include <kern/partition.h>
 #include <kern/platform.h>
 #include <kern/pmem.h>
+#include <kern/text-display.h>
 #include <uapi/errno.h>
 
 /* The console's UART, UART1 of the PS: its registers and its GIC interrupt. */
@@ -114,6 +115,7 @@ static struct disk *boot_disks[ZYBO_BOOT_DEVICE_MAX];
 static size_t boot_disk_count;
 
 static void attach_uart(void);
+static void console_uart_putc(int character);
 static int publish_ramdisk(void);
 static void add_boot_device(const struct kern_boot_handoff *handoff, struct kern_boot_device *devices, struct disk *disk);
 
@@ -270,8 +272,18 @@ void
 kern_platform_debug_write(
 	const char *text)
 {
+	void (*console)(int character);
+
 	/* Ignores a missing string. */
 	if (text == NULL)
+		return;
+
+	/*
+	 * Writes nothing once the kernel's console is published: the log
+	 * already wrote the record there, UART included.
+	 */
+	console = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	if (console != NULL)
 		return;
 
 	/* Emits every byte through the hardware layer. */
@@ -342,6 +354,25 @@ attach_uart(
 	kern_logf("zybo: serial port at %llx, interrupt %d\n",
 		  (unsigned long long)uart.physical,
 		  uart.irq);
+
+	/* Has the console's output, and the kernel's own, go through the UART driver from now on. */
+	drv_serial_console_set_output(console_uart_putc);
+}
+
+/*
+ * Writes one character of the console to its UART, ending each line with
+ * a carriage return as the firmware's console did.  Never sleeps.
+ */
+static void
+console_uart_putc(
+	int character)
+{
+	/* A new line returns the carriage first. */
+	if (character == '\n')
+		drv_cdns_uart_putc_polled(&uart, (uint8_t)'\r');
+
+	/* The character itself. */
+	drv_cdns_uart_putc_polled(&uart, (uint8_t)character);
 }
 
 /*
