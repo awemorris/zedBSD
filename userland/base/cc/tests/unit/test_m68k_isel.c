@@ -1299,6 +1299,25 @@ test_tls_local_exec(void)
 		"1: RTS mask=1",
 		NULL
 	};
+	static const char *const offset_ir[] = {
+		"object $t size 16 align 4 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = load.i32 [$t+8+4] align 4",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const offset_expected[] = {
+		"0: BRA b1",
+		"1: JSR [read_tp+0].4, {stack=0}, {hidden=0}",
+		"1: MOVEA %a0.4, v1.4",
+		"1: ADD $t+8 tls_le, v1.4",
+		"1: MOVE [v1+4].4, v0.4",
+		"1: MOVE v0.4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
 	static const char *const address_ir[] = {
 		"object $t size 16 align 4 global tls zero",
 		"func $f global () -> i32 {",
@@ -1323,6 +1342,7 @@ test_tls_local_exec(void)
 	};
 
 	expect_function_with("thread-local load", load_ir, "f", 0, 0, load_expected);
+	expect_function_with("thread-local load at an offset", offset_ir, "f", 0, 0, offset_expected);
 	expect_function_with("thread-local address", address_ir, "f", 0, 0, address_expected);
 }
 
@@ -7069,7 +7089,7 @@ test_tls_offset(void)
 		"  store.i32 [v2+0], v1 align 4",
 		"  v4 = call.i32 $word(i32 v1)",
 		"  store.i32 [v3+0], v4 align 4",
-		"  v5 = load.i32 [$t+4] align 4",
+		"  v5 = load.i32 [$t+2+2] align 4",
 		"  v6 = load.i32 [$u+0] align 4",
 		"  v7 = add.i32 v5, v6",
 		"  ret v7",
