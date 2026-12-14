@@ -32,6 +32,7 @@ cc_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \
 	fe/fe_decl.c \
@@ -138,6 +139,7 @@ c89_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \
 	fe/fe_decl.c \
@@ -244,6 +246,7 @@ c99_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \
 	fe/fe_decl.c \
@@ -350,6 +353,221 @@ c17_SRCS := \
 	cpp/pp_lex.c \
 	cpp/pp_macro.c \
 	cpp/pp_out.c \
+	fe/fe_attr.c \
+	fe/fe_builtin.c \
+	fe/fe_const.c \
+	fe/fe_decl.c \
+	fe/fe_expr.c \
+	fe/fe_init.c \
+	fe/fe_irgen.c \
+	fe/fe_main.c \
+	fe/fe_scope.c \
+	fe/fe_sema.c \
+	fe/fe_stmt.c \
+	fe/fe_tok.c \
+	fe/fe_type.c \
+	ir/ir_core.c \
+	ir/ir_interp.c \
+	ir/ir_lower.c \
+	ir/ir_opt.c \
+	ir/ir_parse.c \
+	ir/ir_print.c \
+	ir/ir_verify.c \
+	cg/cg_emit.c \
+	cg/cg_frame.c \
+	cg/cg_live.c \
+	cg/cg_main.c \
+	cg/cg_mir.c \
+	cg/cg_pair.c \
+	cg/cg_ra.c \
+	x86_64/x64_abi.c \
+	x86_64/x64_emit.c \
+	x86_64/x64_enc.c \
+	x86_64/x64_fp.c \
+	x86_64/x64_isel.c \
+	x86_64/x64_reloc.c \
+	arm64/a64_abi.c \
+	arm64/a64_bits.c \
+	arm64/a64_emit.c \
+	arm64/a64_enc.c \
+	arm64/a64_fp.c \
+	arm64/a64_isel.c \
+	arm64/a64_reloc.c \
+	riscv64/rv_abi.c \
+	riscv64/rv_emit.c \
+	riscv64/rv_enc.c \
+	riscv64/rv_fp.c \
+	riscv64/rv_isel.c \
+	riscv64/rv_reloc.c \
+	i386/i386_abi.c \
+	i386/i386_emit.c \
+	i386/i386_enc.c \
+	i386/i386_isel.c \
+	i386/i386_pair.c \
+	i386/i386_reloc.c \
+	i386/i386_x87.c \
+	ppc/p32_abi.c \
+	ppc/p32_fp.c \
+	ppc/p32_isel.c \
+	ppc/p32_reloc.c \
+	ppc/p64_abi.c \
+	ppc/p64_fp.c \
+	ppc/p64_isel.c \
+	ppc/p64_reloc.c \
+	ppc/ppc_bits.c \
+	ppc/ppc_emit.c \
+	ppc/ppc_enc.c \
+	ppc/ppc_isel.c \
+	m68k/m68k_abi.c \
+	m68k/m68k_emit.c \
+	m68k/m68k_enc.c \
+	m68k/m68k_fp.c \
+	m68k/m68k_isel.c \
+	m68k/m68k_reloc.c \
+	as/as_dir.c \
+	as/as_lex.c \
+	as/as_parse.c \
+	as/as_sym.c \
+	ld/ld_archive.c \
+	ld/ld_dyn.c \
+	ld/ld_input.c \
+	ld/ld_layout.c \
+	ld/ld_link.c \
+	ld/ld_out.c \
+	ld/ld_reloc.c \
+	ld/ld_sym.c \
+	ld/ld_tls.c \
+	driver/ccd_opt.c \
+	driver/ccd_run.c \
+	driver/ccd_target.c
+
+c11_SRCS := \
+	driver/ccd_c11.c \
+	lib/zc_diag.c \
+	lib/zc_elfr.c \
+	lib/zc_elfw.c \
+	lib/zc_file.c \
+	lib/zc_float.c \
+	lib/zc_hash.c \
+	lib/zc_mem.c \
+	lib/zc_num.c \
+	lib/zc_obj.c \
+	lib/zc_str.c \
+	lib/zc_target.c \
+	lib/zc_vec.c \
+	cpp/pp_dir.c \
+	cpp/pp_expr.c \
+	cpp/pp_lex.c \
+	cpp/pp_macro.c \
+	cpp/pp_out.c \
+	fe/fe_attr.c \
+	fe/fe_builtin.c \
+	fe/fe_const.c \
+	fe/fe_decl.c \
+	fe/fe_expr.c \
+	fe/fe_init.c \
+	fe/fe_irgen.c \
+	fe/fe_main.c \
+	fe/fe_scope.c \
+	fe/fe_sema.c \
+	fe/fe_stmt.c \
+	fe/fe_tok.c \
+	fe/fe_type.c \
+	ir/ir_core.c \
+	ir/ir_interp.c \
+	ir/ir_lower.c \
+	ir/ir_opt.c \
+	ir/ir_parse.c \
+	ir/ir_print.c \
+	ir/ir_verify.c \
+	cg/cg_emit.c \
+	cg/cg_frame.c \
+	cg/cg_live.c \
+	cg/cg_main.c \
+	cg/cg_mir.c \
+	cg/cg_pair.c \
+	cg/cg_ra.c \
+	x86_64/x64_abi.c \
+	x86_64/x64_emit.c \
+	x86_64/x64_enc.c \
+	x86_64/x64_fp.c \
+	x86_64/x64_isel.c \
+	x86_64/x64_reloc.c \
+	arm64/a64_abi.c \
+	arm64/a64_bits.c \
+	arm64/a64_emit.c \
+	arm64/a64_enc.c \
+	arm64/a64_fp.c \
+	arm64/a64_isel.c \
+	arm64/a64_reloc.c \
+	riscv64/rv_abi.c \
+	riscv64/rv_emit.c \
+	riscv64/rv_enc.c \
+	riscv64/rv_fp.c \
+	riscv64/rv_isel.c \
+	riscv64/rv_reloc.c \
+	i386/i386_abi.c \
+	i386/i386_emit.c \
+	i386/i386_enc.c \
+	i386/i386_isel.c \
+	i386/i386_pair.c \
+	i386/i386_reloc.c \
+	i386/i386_x87.c \
+	ppc/p32_abi.c \
+	ppc/p32_fp.c \
+	ppc/p32_isel.c \
+	ppc/p32_reloc.c \
+	ppc/p64_abi.c \
+	ppc/p64_fp.c \
+	ppc/p64_isel.c \
+	ppc/p64_reloc.c \
+	ppc/ppc_bits.c \
+	ppc/ppc_emit.c \
+	ppc/ppc_enc.c \
+	ppc/ppc_isel.c \
+	m68k/m68k_abi.c \
+	m68k/m68k_emit.c \
+	m68k/m68k_enc.c \
+	m68k/m68k_fp.c \
+	m68k/m68k_isel.c \
+	m68k/m68k_reloc.c \
+	as/as_dir.c \
+	as/as_lex.c \
+	as/as_parse.c \
+	as/as_sym.c \
+	ld/ld_archive.c \
+	ld/ld_dyn.c \
+	ld/ld_input.c \
+	ld/ld_layout.c \
+	ld/ld_link.c \
+	ld/ld_out.c \
+	ld/ld_reloc.c \
+	ld/ld_sym.c \
+	ld/ld_tls.c \
+	driver/ccd_opt.c \
+	driver/ccd_run.c \
+	driver/ccd_target.c
+
+c23_SRCS := \
+	driver/ccd_c23.c \
+	lib/zc_diag.c \
+	lib/zc_elfr.c \
+	lib/zc_elfw.c \
+	lib/zc_file.c \
+	lib/zc_float.c \
+	lib/zc_hash.c \
+	lib/zc_mem.c \
+	lib/zc_num.c \
+	lib/zc_obj.c \
+	lib/zc_str.c \
+	lib/zc_target.c \
+	lib/zc_vec.c \
+	cpp/pp_dir.c \
+	cpp/pp_expr.c \
+	cpp/pp_lex.c \
+	cpp/pp_macro.c \
+	cpp/pp_out.c \
+	fe/fe_attr.c \
 	fe/fe_builtin.c \
 	fe/fe_const.c \
 	fe/fe_decl.c \
@@ -521,6 +739,8 @@ cc_INSTALL_DIR := usr/bin
 c89_INSTALL_DIR := usr/bin
 c99_INSTALL_DIR := usr/bin
 c17_INSTALL_DIR := usr/bin
+c11_INSTALL_DIR := usr/bin
+c23_INSTALL_DIR := usr/bin
 cpp_INSTALL_DIR := usr/bin
 as_INSTALL_DIR := usr/bin
 ld_INSTALL_DIR := usr/bin
