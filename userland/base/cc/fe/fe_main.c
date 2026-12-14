@@ -247,7 +247,8 @@ fe_extension(
  * Values referenced: [C99] 6.4.4.1 (long long), 6.7.3 (restrict), 6.7.4
  * (inline), 6.2.5 (_Bool), 6.7.8 (initializers of aggregates are not limited
  * to constants), 6.7.2.1 (flexible array member), 6.7.2.2 (the comma after
- * the last enumerator); [C17] 6.7.10 (_Static_assert), 6.7.2.1 (anonymous
+ * the last enumerator), 6.7.2.1p4 (a bit-field of a type the implementation
+ * allows); [C17] 6.7.10 (_Static_assert), 6.7.2.1 (anonymous
  * structures and unions); [C99] 6.9 paragraph 1 (a translation unit has at
  * least one external declaration, in every standard).
  */
@@ -267,7 +268,8 @@ extension_is_standard(
 	    extension == FE_EXT_BOOL ||
 	    extension == FE_EXT_NONCONST_AGG_INIT ||
 	    extension == FE_EXT_FLEXIBLE_MEMBER ||
-	    extension == FE_EXT_ENUM_COMMA)
+	    extension == FE_EXT_ENUM_COMMA ||
+	    extension == FE_EXT_BITFIELD_TYPE)
 		return 1;
 
 	/* _Static_assert and anonymous members came with C11. */

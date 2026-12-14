@@ -49,6 +49,7 @@ static void check_type(struct fe_test_unit *unit, const char *name, const char *
 static void print_type(const struct fe_type *type, char *text, size_t size);
 static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
 static int open_unit(struct fe_test_unit *unit, const char *source, unsigned flags);
+static void diagnostics_of(const char *source, unsigned flags, enum fe_standard standard, int pedantic_errors, unsigned long *warnings, unsigned long *errors);
 
 /* Checks decl declarators. */
 static void
@@ -1244,6 +1245,76 @@ test_decl_anonymous_flexible(void)
 	fe_test_close(&unit);
 }
 
+/* Checks bit-fields of types other than int (C99 6.7.2.1p4, C17 6.7.2.1p5). */
+static void
+test_decl_bitfield_types(void)
+{
+	struct fe_test_unit unit;
+	const struct fe_record *record;
+	unsigned long warnings;
+	unsigned long errors;
+	unsigned index;
+	int status;
+
+	/* The integer types, a qualified one, a typedef and an enum make bit-fields. */
+	status = open_unit(&unit,
+	    "typedef unsigned char u8;\n"
+	    "enum E { E0, E1 };\n"
+	    "struct T { unsigned char a : 4; short b : 3; long c : 5; long long d : 40; enum E e : 2; const unsigned short f : 9; u8 g : 4; };\n", FE_TEST_SYNTAX_ONLY);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	record = tag_record_of(&unit, "T");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_U64(record->member_count, 7);
+		for (index = 0; index < record->member_count && index < 7; index++)
+			CHECK_U64(record->members[index].is_bitfield, 1);
+		CHECK_U64(record->members[0].bit_width, 4);
+		CHECK_U64(record->members[3].bit_width, 40);
+		CHECK_U64(record->members[5].bit_width, 9);
+	}
+
+	fe_test_close(&unit);
+
+	/* A type that is not an integer type is an error. */
+	CHECK_U64(errors_of("struct B { float x : 3; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct B { int *p : 3; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(errors_of("struct B { int pad; float : 3; };\n", FE_TEST_SYNTAX_ONLY), 1);
+
+	/* An atomic type is an error, whichever spelling makes it. */
+	diagnostics_of("struct A { int pad; _Atomic int x : 3; };\n", FE_TEST_SYNTAX_ONLY, FE_STD_C17, 0, &warnings, &errors);
+	CHECK_U64(errors, 1);
+	diagnostics_of("struct A { int pad; _Atomic(unsigned char) y : 2; };\n", FE_TEST_SYNTAX_ONLY, FE_STD_C17, 0, &warnings, &errors);
+	CHECK_U64(errors, 1);
+
+	/* C90 with -pedantic warns once; -pedantic-errors makes it an error; int and unsigned int never. */
+	diagnostics_of("struct S { unsigned char a : 4; short b : 3; };\n", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 1);
+	CHECK_U64(errors, 0);
+	diagnostics_of("struct S { unsigned char a : 4; };\n", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(errors, 1);
+	diagnostics_of("struct S { unsigned char a : 4; };\n", FE_TEST_SYNTAX_ONLY, FE_STD_C89, 0, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("struct S { int a : 4; unsigned b : 3; };\n", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* C99 and C17 have it, so nothing is said under -pedantic. */
+	diagnostics_of("struct S { unsigned char a : 4; };\n", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC, FE_STD_C99, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+	diagnostics_of("struct S { unsigned char a : 4; };\n", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC, FE_STD_C17, 1, &warnings, &errors);
+	CHECK_U64(warnings, 0);
+	CHECK_U64(errors, 0);
+
+	/* A system header may use the extension even in C90 with -pedantic-errors. */
+	diagnostics_of("#include <netinet/tcp.h>\n", FE_TEST_SYNTAX_ONLY | FE_TEST_PEDANTIC, FE_STD_C89, 1, &warnings, &errors);
+	CHECK_U64(errors, 0);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1265,6 +1336,7 @@ main(void)
 	test_decl_attributes_syntax();
 	test_decl_recovery();
 	test_decl_anonymous_flexible();
+	test_decl_bitfield_types();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_decl");
@@ -1394,4 +1466,33 @@ tag_record_of(
 
 	/* Succeeded: the record the tag names. */
 	return symbol->record;
+}
+
+/* Parses source under a standard and pedantic setting and returns the warning and error counts. */
+static void
+diagnostics_of(
+	const char *source,
+	unsigned flags,
+	enum fe_standard standard,
+	int pedantic_errors,
+	unsigned long *warnings,
+	unsigned long *errors)
+{
+	struct fe_test_unit unit;
+	int status;
+
+	/* Reports 999 for both when the unit cannot be opened. */
+	*warnings = 999;
+	*errors = 999;
+	status = open_unit(&unit, source, flags);
+	if (status != 0)
+		return;
+
+	/* The context reads the options when it meets an extension, so they can be changed after the open. */
+	unit.options.standard = standard;
+	unit.options.pedantic_errors = pedantic_errors;
+	fe_test_parse(&unit);
+	*warnings = unit.diag.warning_count;
+	*errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
 }

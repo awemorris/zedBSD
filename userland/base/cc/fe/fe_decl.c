@@ -4305,14 +4305,19 @@ parse_member_declarator(
 		if (status != 0)
 			return -1;
 
-		/* Only int, unsigned int and _Bool may be bit-field types (C90 6.5.2.1). */
+		/* A bit-field has an integer type; C90 6.5.2.1 allows only int, unsigned int and _Bool, and C17 6.7.2.1p5 leaves the others to the implementation, which accepts them and refuses _Atomic. */
 		bad = 0;
 		width = 0;
-		if (type->kind != FE_TY_INT &&
+		if (fe_type_is_integer(type) == 0) {
+			zc_error(ctx->diag, &loc, "bit-field '%s' has a type that is not an integer type", entry.name != NULL ? entry.name : "<unnamed>");
+			bad = 1;
+		} else if ((type->quals & FE_QUAL_ATOMIC) != 0) {
+			zc_error(ctx->diag, &loc, "bit-field '%s' has an atomic type", entry.name != NULL ? entry.name : "<unnamed>");
+			bad = 1;
+		} else if (type->kind != FE_TY_INT &&
 		    type->kind != FE_TY_UINT &&
 		    type->kind != FE_TY_BOOL) {
-			zc_error(ctx->diag, &loc, "a bit-field must have type int, unsigned int or _Bool");
-			bad = 1;
+			fe_extension(ctx, &loc, from_system, FE_EXT_BITFIELD_TYPE, "bit-fields of types other than int");
 		}
 
 		/* A bit-field of a valid width is recorded as one. */
