@@ -146,7 +146,8 @@ is set.
 .B E2BIG
 .I size
 is greater than 4096, or a byte of the part that the kernel does not know is
-not 0; or the argument strings exceed 16 KiB.
+not 0; or the argument strings and their pointer table exceed 256 KiB
+.RB ( ARG_MAX ).
 .TP
 .B EACCES
 The image is not a regular file, is not executable, or is on a file system

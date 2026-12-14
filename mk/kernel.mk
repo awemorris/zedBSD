@@ -92,6 +92,7 @@ KERN_SOURCES := \
 	src/kern/cwdinfo.c \
 	src/kern/elf.c \
 	src/kern/exec.c \
+	src/kern/exec-args.c \
 	src/kern/sandbox.c \
 	src/kern/user-probe.c \
 	src/kern/syscall.c \

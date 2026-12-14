@@ -86,6 +86,14 @@ const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 #define UNAME_OS_RELEASE	"/etc/os-release"
 #define UNAME_OS_RELEASE_SIZE	2048U
 
+/*
+ * The most entries (null included) of an exec argument vector that exec_varargs
+ * and exec_with_shell build on the stack.  A longer vector is built in an
+ * anonymous mapping instead, so the stack of a caller never has to hold a
+ * vector as large as the kernel accepts.
+ */
+#define EXEC_VECTOR_STACK_ITEMS 64U
+
 static unsigned secure_execution;
 extern void __pthread_cancel_point(void) __attribute__((weak));
 extern void __pthread_fork_prepare(void) __attribute__((weak));
@@ -214,6 +222,8 @@ static const char *spawn_environment_path(char *const environment[]);
 static int exec_search(const char *file, char *const argv[], char *const envp[]);
 static int exec_with_shell(const char *path, char *const argv[], char *const envp[]);
 static int exec_varargs(const char *path, const char *first, va_list arguments, int search, int explicit_environment);
+static char **exec_vector_take(char **small, size_t small_items, size_t items, size_t *mapped_bytes);
+static void exec_vector_give(char **vector, size_t mapped_bytes);
 static void stream_register(FILE *stream);
 static void stream_registry_acquire(void);
 static void stream_registry_release(void);
@@ -8919,46 +8929,80 @@ exec_search(
 	return -1;
 }
 
-/* Supports the exec with shell operation. */
+/*
+ * Runs a file that is not an executable image as a shell script.
+ *
+ * The shell's argument vector is the shell name, the script path, and the
+ * operands the caller gave after its own program name.
+ */
 static int
 exec_with_shell(
 	const char *path,
 	char *const argv[],
 	char *const envp[])
 {
-	int function_result;
-	size_t index_for;
-	char *shell_argv[KERN_SPAWN_ARG_MAX + 2U];
+	char *stack_vector[EXEC_VECTOR_STACK_ITEMS];
+	char **shell_argv;
+	size_t mapped_bytes;
+	size_t operands;
 	size_t count;
+	size_t index;
+	int result;
 
+	/* Counts the operands after the program name, within the limit of one vector. */
+	operands = 0;
+	if (argv != NULL) {
+		for (index = 1;
+		     argv[index] != NULL;
+		     index++) {
+			if (index + 2U > KERN_EXEC_VECTOR_MAX) {
+				errno = E2BIG;
+
+				/* Reports an argument vector longer than the kernel takes. */
+				return -1;
+			}
+			operands++;
+		}
+	}
+
+	/* Takes room for the shell name, the path, the operands, and the null. */
+	shell_argv = exec_vector_take(stack_vector,
+				      EXEC_VECTOR_STACK_ITEMS,
+				      operands + 3U,
+				      &mapped_bytes);
+	if (shell_argv == NULL) {
+		/* Reports that no room could be had for the vector. */
+		return -1;
+	}
+
+	/* Builds the shell's argument vector. */
 	count = 0;
 	shell_argv[count++] = (char *)"sh";
 	shell_argv[count++] = (char *)(uintptr_t)path;
-
-	/* Validates the command-line arguments. */
-	if (argv != NULL) {
-		/* Process each remaining command-line operand. */
-		for (index_for = 1; argv[index_for] != NULL; index_for++) {
-			/* Checks the remaining item count. */
-			if (count == KERN_SPAWN_ARG_MAX + 1U) {
-				errno = E2BIG;
-
-				/* Reports operation failure. */
-				return -1;
-			}
-			shell_argv[count++] = argv[index_for];
-		}
-	}
+	for (index = 1;
+	     index <= operands;
+	     index++)
+		shell_argv[count++] = argv[index];
 	shell_argv[count] = NULL;
 
-	/* Obtains the execve result. */
-	function_result = execve("/bin/sh", shell_argv, envp);
+	/* Runs the shell; the call returns only when it fails. */
+	result = execve("/bin/sh", shell_argv, envp);
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Gives back the room taken for the vector, keeping the error of the exec. */
+	exec_vector_give(shell_argv, mapped_bytes);
+
+	/* Reports the failure of the exec. */
+	return result;
 }
 
-/* Supports the exec varargs operation. */
+/*
+ * Runs the program an execl-family call names, from its argument list.
+ *
+ * The list is counted first so the vector can be sized to it: a short list
+ * is built on the stack, and a longer one in an anonymous mapping, so the
+ * stack of the caller is never asked to hold a vector as large as the kernel
+ * accepts.  An environment follows the list's null when the call takes one.
+ */
 static int
 exec_varargs(
 	const char *path,
@@ -8967,39 +9011,133 @@ exec_varargs(
 	int search,
 	int explicit_environment)
 {
-	int function_result;
-	char *argv[KERN_SPAWN_ARG_MAX + 1U];
-	char *const *envp = environ;
-	size_t count;
+	char *stack_vector[EXEC_VECTOR_STACK_ITEMS];
+	char **argv;
+	char *const *envp;
 	const char *argument;
+	va_list counter;
+	size_t mapped_bytes;
+	size_t count;
+	size_t index;
+	int result;
 
+	envp = environ;
+
+	/* Counts the arguments, which end at the first null, on a copy of the list. */
 	count = 0;
 	argument = first;
-
-	/* Continue while the operation condition remains true. */
+	va_copy(counter, arguments);
 	while (argument != NULL) {
-		/* Checks the remaining item count. */
-		if (count == KERN_SPAWN_ARG_MAX) {
+		if (count >= KERN_EXEC_VECTOR_MAX) {
+			va_end(counter);
 			errno = E2BIG;
 
-			/* Reports operation failure. */
+			/* Reports an argument list longer than the kernel takes. */
 			return -1;
 		}
-		argv[count++] = (char *)(uintptr_t)argument;
+		count++;
+		argument = va_arg(counter, const char *);
+	}
+	va_end(counter);
+
+	/* Takes room for the arguments and the null. */
+	argv = exec_vector_take(stack_vector,
+				EXEC_VECTOR_STACK_ITEMS,
+				count + 1U,
+				&mapped_bytes);
+	if (argv == NULL) {
+		/* Reports that no room could be had for the vector. */
+		return -1;
+	}
+
+	/* Builds the argument vector from the list. */
+	argument = first;
+	for (index = 0;
+	     index < count;
+	     index++) {
+		argv[index] = (char *)(uintptr_t)argument;
 		argument = va_arg(arguments, const char *);
 	}
 	argv[count] = NULL;
 
-	/* Handles the explicit environment condition. */
+	/* Takes the environment the call passes after the null. */
 	if (explicit_environment)
 		envp = va_arg(arguments, char *const *);
 
-	/* Computes the function result. */
-	function_result = search ? exec_search(path, argv, (char *const *)envp)
-		      : execve(path, argv, (char *const *)envp);
+	/* Runs the program, searching the path when the call asks for it. */
+	if (search)
+		result = exec_search(path, argv, (char *const *)envp);
+	else
+		result = execve(path, argv, (char *const *)envp);
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Gives back the room taken for the vector, keeping the error of the exec. */
+	exec_vector_give(argv, mapped_bytes);
+
+	/* Reports the failure of the exec. */
+	return result;
+}
+
+/*
+ * Takes room for an argument vector of the given number of entries.
+ *
+ * A vector that fits the caller's small array uses it.  A larger one is an
+ * anonymous mapping, which the caller gives back with exec_vector_give();
+ * mapped_bytes is the size to give back, and zero when the small array was
+ * used.  The mapping rather than the heap is used because an exec call must
+ * be safe to make from a signal handler.
+ */
+static char **
+exec_vector_take(
+	char **small,
+	size_t small_items,
+	size_t items,
+	size_t *mapped_bytes)
+{
+	void *block;
+	size_t bytes;
+
+	/* Uses the small array when the vector fits it. */
+	*mapped_bytes = 0;
+	if (items <= small_items)
+		return small;
+
+	/* Maps room for the vector. */
+	bytes = items * sizeof(char *);
+	block = mmap(NULL,
+		     bytes,
+		     PROT_READ | PROT_WRITE,
+		     MAP_PRIVATE | MAP_ANON,
+		     -1,
+		     0);
+	if (block == MAP_FAILED)
+		return NULL;
+	*mapped_bytes = bytes;
+
+	/* Succeeded: the mapping holds the vector. */
+	return (char **)block;
+}
+
+/*
+ * Gives back the room exec_vector_take() mapped, keeping errno.
+ *
+ * The caller reports the error of the exec that failed, and unmapping must
+ * not replace it.
+ */
+static void
+exec_vector_give(
+	char **vector,
+	size_t mapped_bytes)
+{
+	int saved_errno;
+
+	/* Nothing was mapped when the small array held the vector. */
+	if (mapped_bytes == 0)
+		return;
+
+	/* Unmaps the room and restores the error of the failed exec. */
+	saved_errno = errno;
+	(void)munmap(vector, mapped_bytes);
+	errno = saved_errno;
 }
 
 /* Supports the stream register operation. */
