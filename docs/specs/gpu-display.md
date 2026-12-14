@@ -238,6 +238,13 @@ the tree, the nvrtx and venus drivers set it, and xe on its external outputs):
 An output without the flag does not promise that a frame of another size changes
 the mode: the driver may show it at its fixed mode or refuse it.
 
+An output without the flag may still list several refresh rates at one size and
+change between them when a present asks for a listed one; a present at a rate
+not listed is shown at the present rate. When such a change fails, the driver
+may withdraw the other rates: it returns to a listed mode, moves `generation`
+on, since the set of modes is no longer the one queried (§1), and fails the
+present with `ESTALE`.
+
 ### 5.4 Scanout routes
 
 `GPU_DISPLAY_CONSTRAINTS` tells which routes a program may use to get a frame to
