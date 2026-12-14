@@ -298,7 +298,9 @@ static const struct iwifi_fwapi_probe iwifi_fwapi_core107_probes[] = {
  * format, the station configuration, the MAC power command, the NVM answer,
  * the block-ack notice, the PHY context, the scan request, the MAC and link
  * configurations, the transmit command and its response, the received
- * frame, the country answer, and the firmware rate configuration and notice.
+ * frame and the country answer.  The firmware rate layouts are not here:
+ * they are written by the rate control choice, which compares the table
+ * against the profile's versions.
  *
  * Values referenced: linux-firmware 20261124 (commit
  * c46910a4cbd8332ac45205424c5383dfbcb99ac5) the *-100.ucode and *-c107.ucode
@@ -318,18 +320,16 @@ struct iwifi_fwapi_profile_layouts {
 	uint8_t tx_response;
 	uint8_t rx;
 	uint8_t mcc_response;
-	uint8_t ratefw_config;
-	uint8_t ratefw_notice;
 };
 
 /* The layouts of the API 100 profile; ALIVE is the table's version. */
 static const struct iwifi_fwapi_profile_layouts iwifi_fwapi_api100_layouts = {
-	2U, 2U, 1U, 4U, 5U, 4U, 17U, 3U, 7U, 10U, 8U, 5U, 6U, 4U, 3U
+	2U, 2U, 1U, 4U, 5U, 4U, 17U, 3U, 7U, 10U, 8U, 5U, 6U
 };
 
 /* The layouts of the core 107 profile; ALIVE is version 8. */
 static const struct iwifi_fwapi_profile_layouts iwifi_fwapi_core107_layouts = {
-	3U, 3U, 3U, 5U, 7U, 6U, 18U, 4U, 8U, 12U, 9U, 9U, 10U, 6U, 4U
+	3U, 3U, 3U, 5U, 7U, 6U, 18U, 4U, 8U, 12U, 9U, 9U, 10U
 };
 
 /*
