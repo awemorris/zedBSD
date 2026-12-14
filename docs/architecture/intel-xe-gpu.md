@@ -86,7 +86,8 @@ nonzero, finds `/dev/gpu0`.
   shows and the start kept at least one lit plane; a framebuffer elsewhere
   is another device's picture.
 - The node's first output (display 1), as i915's boot framebuffer display
-  does: the built-in panel, connected, in the firmware's mode; FIFO
+  does: the built-in panel, connected, in the panel's own extent when the
+  firmware scaled a smaller source (below), else the firmware's mode; FIFO
   presentation of copied or shared frames in BGRA or RGBA; one lease at a
   time; no overlays and no EDID (`GPU_DISPLAY_EDID` answers `EOPNOTSUPP`).
   How frames reach the panel depends on the display version. On display 20
@@ -111,6 +112,27 @@ nonzero, finds `/dev/gpu0`.
   within a second puts the plane back on the firmware's framebuffer and the
   copies below take over for the rest of the boot. The end of a lease, and
   the device's stop, put the plane back on the firmware's framebuffer.
+- **The panel's own extent (display 20).** The firmware may light the panel
+  at its own timing and show a smaller source through a pipe scaler (a GOP
+  mode chosen for the boot splash). The transcoder's active extent is the
+  panel's; the pipe's source is the firmware's. When every enabled scaler of
+  the pipe is the pipe's own, uses a built-in filter, and the source is
+  smaller, frames are shown at the panel's extent: the display reports it as
+  current, preferred and largest, and the two buffers are made at it. A
+  claim switches the pipe to it on the black buffer: the source is set to
+  the panel's extent, the first plane gets its size and watermarks for that
+  width, then the pipe scalers are turned off. The end of a lease, and a
+  failed flip, put the plane back first, then the firmware's source and
+  scalers. The writes are made outside the lines just before the delayed
+  vertical blank, with interrupts off, so that they normally latch at one
+  vertical blank; the order keeps every intermediate frame unscaled or
+  scaled 1:1 with the plane inside the pipe's source. The timing, the link
+  and the clocks are not touched: the pipe's pixel rate does not change, and
+  the plane is no longer upscaled. The text console, which draws only while
+  no lease holds the display, keeps the firmware's scaled picture. If the
+  flips fail during a lease, the display's generation moves on, so the
+  compositor queries the firmware's extent again. The panel's physical size
+  comes from its EDID's base block over the eDP AUX channel.
 - **Cursor plane (display 20).** The pipe's cursor plane shows the lease
   holder's cursor in 64x64 ARGB from two buffers. It needs a part of the
   display buffer: the start moves the end of the first plane's part to the
