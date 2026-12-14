@@ -1034,6 +1034,49 @@ test_emit_atomic(void)
 	fixture_close(&fx);
 }
 
+/* Checks emit atomic sizes: the exchanges and the compare-and-exchange take their suffix from the register, and the locked operation on memory its operation from the third operand and its suffix from the memory. */
+static void
+test_emit_atomic_sizes(void)
+{
+	static const char *const expected[] = {
+		".L@.0:",
+		"\txchgb\t%dl, (%ebx)",
+		"\txchgw\t%cx, 2(%ebx)",
+		"\tlock xaddw\t%cx, 8(%esi)",
+		"\tlock xaddb\t%dl, (%ebx)",
+		"\tlock cmpxchgb\t%dl, (%ebx)",
+		"\tlock cmpxchgw\t%cx, 4(%ebx)",
+		"\tlock orl\t$0, (%esp)",
+		"\tlock andb\t%dl, 2(%ebx)",
+		"\tlock xorw\t%cx, 4(%ebx)",
+		"\tlock andl\t%ecx, (%esi)",
+		"\tlock xorb\t$-56, (%esi)",
+		NULL
+	};
+	struct emit_fixture fx;
+	struct cg_block *block;
+
+	fixture_open(&fx);
+	block = cg_block_new(&fx.func);
+
+	/* A byte register is dl, a half register cx. */
+	add2(block, I386_XCHG, cg_opd_reg(I386_EDX, 1), cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 0, 1));
+	add2(block, I386_XCHG, cg_opd_reg(I386_ECX, 2), cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 2, 2));
+	add2(block, I386_LOCK_XADD, cg_opd_reg(I386_ECX, 2), cg_opd_mem(I386_ESI, CG_REG_NONE, 1, 8, 2));
+	add2(block, I386_LOCK_XADD, cg_opd_reg(I386_EDX, 1), cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 0, 1));
+	add3(block, I386_LOCK_CMPXCHG, cg_opd_reg(I386_EAX, 1), cg_opd_reg(I386_EDX, 1), cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 0, 1));
+	add3(block, I386_LOCK_CMPXCHG, cg_opd_reg(I386_EAX, 2), cg_opd_reg(I386_ECX, 2), cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 4, 2));
+
+	/* The fence is a locked OR of zero into the top of the stack; the other forms name the operation by the opcode of the ordinary instruction. */
+	add3(block, I386_LOCK_ARITH, mem4(I386_ESP, 0), imm(0), imm(I386_OR));
+	add3(block, I386_LOCK_ARITH, cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 2, 1), cg_opd_reg(I386_EDX, 1), imm(I386_AND));
+	add3(block, I386_LOCK_ARITH, cg_opd_mem(I386_EBX, CG_REG_NONE, 1, 4, 2), cg_opd_reg(I386_ECX, 2), imm(I386_XOR));
+	add3(block, I386_LOCK_ARITH, mem4(I386_ESI, 0), reg4(I386_ECX), imm(I386_AND));
+	add3(block, I386_LOCK_ARITH, cg_opd_mem(I386_ESI, CG_REG_NONE, 1, 0, 1), cg_opd_imm(-56, 1), imm(I386_XOR));
+	expect_text("atomic sizes", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* Checks the jump table: the jump through the table, the table of block addresses, and the way a second table is numbered. */
 static void
 test_emit_jump_table(void)
@@ -1537,6 +1580,7 @@ main(void)
 	test_emit_symbols();
 	test_emit_x87();
 	test_emit_atomic();
+	test_emit_atomic_sizes();
 	test_emit_jump_table();
 	test_emit_pic();
 	test_emit_tls();
