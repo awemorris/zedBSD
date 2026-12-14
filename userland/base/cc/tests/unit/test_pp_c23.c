@@ -18,7 +18,11 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
@@ -26,6 +30,69 @@
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
 
+/*
+ * The most tokens one run records, the longest text and diagnostic a result
+ * keeps, the longest path of the header tree, and the most tokens one run
+ * reads before it is judged not to end.
+ */
+#define RUN_TOKENS_MAX	64
+#define RUN_TEXT_MAX	8192
+#define RUN_DIAG_MAX	2048
+#define PATH_MAX_TEST	512
+#define RUN_GUARD	20000
+
+/*
+ * What one run is told: the standard, the text, the directory that holds
+ * the main file and is searched for <...> headers, and the switches of the
+ * preprocessor; write_text asks for the -E output instead of the tokens.
+ */
+struct run_config {
+	enum pp_standard standard;
+	const char *source;
+	const char *directory;
+	int pedantic;
+	int pedantic_errors;
+	int write_text;
+};
+
+/*
+ * What one run produced: the kinds of the tokens it returned, their
+ * spellings joined by one space (or the -E output), the counts of errors and
+ * warnings, the text of the diagnostics and the number of headers the run
+ * listed as dependencies.
+ */
+struct run_result {
+	enum pp_token_kind kinds[RUN_TOKENS_MAX];
+	unsigned count;
+	char text[RUN_TEXT_MAX];
+	char diagnostics[RUN_DIAG_MAX];
+	unsigned long errors;
+	unsigned long warnings;
+	unsigned long dependencies;
+	int finished;
+};
+
+/*
+ * The directory the header tests write their files under: the temporary
+ * directory and a private name made once by the test that needs it.
+ */
+static char tree_root[PATH_MAX_TEST];
+
+static void run_text(const struct run_config *config, struct run_result *result);
+static void run_standard(enum pp_standard standard, const char *source, struct run_result *result);
+static void run_pedantic(enum pp_standard standard, const char *source, struct run_result *result);
+static void run_output(enum pp_standard standard, const char *source, struct run_result *result);
+static void expect_text(const struct run_result *result, const char *expected, unsigned long errors, unsigned long warnings);
+static void expect_kind(const struct run_result *result, unsigned index, enum pp_token_kind expected);
+static void expect_standard(enum pp_standard standard, const char *source, const char *expected, unsigned long errors, unsigned long warnings);
+static void expect_if(enum pp_standard standard, const char *condition, int expected_true);
+static void expect_if_error(enum pp_standard standard, const char *condition);
+static void check_undefined(enum pp_standard standard, const char *name);
+static void check_attribute(enum pp_standard standard, const char *attribute, int supported);
+static void tree_path(char *out, size_t size, const char *relative);
+static void tree_make_dir(const char *relative);
+static void tree_write(const char *relative, const char *contents);
+static void tree_setup(void);
 static void test_elifdef(void);
 static void test_warning_directive(void);
 static void test_has_include(void);
@@ -43,116 +110,1229 @@ static void test_separator_output(void);
 static void test_c23_regression(void);
 static void test_line_limit_c23(void);
 
+/*
+ * Runs config's text through the preprocessor and records what came out.
+ */
+static void
+run_text(
+	const struct run_config *config,
+	struct run_result *result)
+{
+	struct pp_options options;
+	struct zc_diag diag;
+	struct pp_state *pp;
+	struct pp_token token;
+	struct zc_buf out;
+	const struct zc_vec *dependencies;
+	const char **slot;
+	char name[PATH_MAX_TEST];
+	FILE *stream;
+	char *text;
+	size_t length;
+	size_t used;
+	size_t read_count;
+	unsigned guard;
+	int status;
+
+	memset(result, 0, sizeof(*result));
+
+	/* Starts from options with no target and no standard header directory. */
+	pp_options_init(&options, NULL);
+	options.standard_dir = NULL;
+	options.standard = config->standard;
+	options.pedantic = config->pedantic;
+	options.pedantic_errors = config->pedantic_errors;
+	strcpy(name, "t.c");
+	if (config->directory != NULL) {
+		slot = zc_vec_push(&options.include_dirs);
+		*slot = config->directory;
+		CHECK(strlen(config->directory) + 8 < sizeof(name));
+		strcpy(name, config->directory);
+		strcat(name, "/main.c");
+	}
+
+	/* Sends the diagnostics to a scratch stream, where they are counted and read back. */
+	stream = tmpfile();
+	CHECK(stream != NULL);
+	zc_diag_init(&diag, "test", stream);
+
+	/* Opens the text, ended by a new-line, as a file. */
+	length = strlen(config->source);
+	text = zc_xmalloc(length + 2);
+	memcpy(text, config->source, length);
+	if (length == 0 || text[length - 1] != '\n') {
+		text[length] = '\n';
+		length++;
+	}
+
+	text[length] = '\0';
+	pp = pp_open_memory(&options, name, text, length, &diag);
+	free(text);
+	CHECK(pp != NULL);
+
+	/* Reads the run as the -E text when asked. */
+	if (pp != NULL && config->write_text != 0) {
+		zc_buf_init(&out);
+		status = pp_write_text(pp, 0, &out);
+		CHECK_I64(status, 0);
+		CHECK(out.length < sizeof(result->text));
+		if (out.length < sizeof(result->text)) {
+			if (out.length > 0)
+				memcpy(result->text, out.data, out.length);
+			result->text[out.length] = '\0';
+		}
+
+		result->finished = 1;
+		zc_buf_free(&out);
+	}
+
+	/* Otherwise reads token by token, joining the spellings with one space and bounding a run that does not end. */
+	if (pp != NULL && config->write_text == 0) {
+		used = 0;
+		guard = 0;
+		for (;;) {
+			status = pp_next(pp, &token);
+			if (status <= 0) {
+				result->finished = 1;
+				break;
+			}
+
+			guard++;
+			if (guard > RUN_GUARD)
+				break;
+
+			if (result->count < RUN_TOKENS_MAX)
+				result->kinds[result->count] = token.kind;
+			result->count++;
+
+			if (used + token.length + 2 < sizeof(result->text)) {
+				if (used > 0) {
+					result->text[used] = ' ';
+					used++;
+				}
+
+				memcpy(result->text + used, token.spelling, token.length);
+				used += token.length;
+				result->text[used] = '\0';
+			}
+		}
+	}
+
+	/* Counts the headers the run listed as dependencies. */
+	if (pp != NULL) {
+		dependencies = pp_dependencies(pp);
+		result->dependencies = dependencies->count;
+	}
+
+	/* Records the counts and what the diagnostics wrote. */
+	result->errors = diag.error_count;
+	result->warnings = diag.warning_count;
+	fflush(stream);
+	rewind(stream);
+	read_count = fread(result->diagnostics, 1, sizeof(result->diagnostics) - 1, stream);
+	result->diagnostics[read_count] = '\0';
+
+	/* Releases everything. */
+	if (pp != NULL)
+		pp_close(pp);
+	pp_options_free(&options);
+	fclose(stream);
+}
+
+/*
+ * Runs a text under a standard with no other switch.
+ */
+static void
+run_standard(
+	enum pp_standard standard,
+	const char *source,
+	struct run_result *result)
+{
+	struct run_config config;
+
+	/* Zero is the default of every switch. */
+	memset(&config, 0, sizeof(config));
+	config.standard = standard;
+	config.source = source;
+	run_text(&config, result);
+}
+
+/*
+ * Runs a text under a standard with -pedantic.
+ */
+static void
+run_pedantic(
+	enum pp_standard standard,
+	const char *source,
+	struct run_result *result)
+{
+	struct run_config config;
+
+	/* Zero is the default of every other switch. */
+	memset(&config, 0, sizeof(config));
+	config.standard = standard;
+	config.source = source;
+	config.pedantic = 1;
+	run_text(&config, result);
+}
+
+/*
+ * Runs a text under a standard and records the -E output.
+ */
+static void
+run_output(
+	enum pp_standard standard,
+	const char *source,
+	struct run_result *result)
+{
+	struct run_config config;
+
+	/* Zero is the default of every switch; the text is written as -E does. */
+	memset(&config, 0, sizeof(config));
+	config.standard = standard;
+	config.source = source;
+	config.write_text = 1;
+	run_text(&config, result);
+}
+
+/*
+ * Checks the joined text of a result and the counts of errors and warnings.
+ */
+static void
+expect_text(
+	const struct run_result *result,
+	const char *expected,
+	unsigned long errors,
+	unsigned long warnings)
+{
+	/* A mismatch prints what the run said, to tell which expectation it was. */
+	if (strcmp(result->text, expected) != 0 || result->errors != errors || result->warnings != warnings)
+		printf("diagnostics:\n%s", result->diagnostics);
+
+	/* The run must have come to its end, and said what the rules give. */
+	CHECK_I64(result->finished, 1);
+	CHECK_STR(result->text, expected);
+	CHECK_U64(result->errors, errors);
+	CHECK_U64(result->warnings, warnings);
+}
+
+/*
+ * Checks the kind of the token at index in a result.
+ */
+static void
+expect_kind(
+	const struct run_result *result,
+	unsigned index,
+	enum pp_token_kind expected)
+{
+	/* A missing token is one failure, not an invalid read. */
+	CHECK(index < result->count);
+	if (index >= result->count || index >= RUN_TOKENS_MAX)
+		return;
+
+	/* Compares the kind. */
+	CHECK_I64(result->kinds[index], expected);
+}
+
+/*
+ * Runs a text under a standard and checks its text and its counts.
+ */
+static void
+expect_standard(
+	enum pp_standard standard,
+	const char *source,
+	const char *expected,
+	unsigned long errors,
+	unsigned long warnings)
+{
+	struct run_result result;
+
+	/* Runs and compares. */
+	run_standard(standard, source, &result);
+	expect_text(&result, expected, errors, warnings);
+}
+
+/*
+ * Checks that a #if condition is true or false under a standard, with no diagnostic.
+ */
+static void
+expect_if(
+	enum pp_standard standard,
+	const char *condition,
+	int expected_true)
+{
+	struct run_result result;
+	char source[512];
+
+	/* Writes a text that shows T for a true condition and F for a false one. */
+	CHECK(strlen(condition) + 40 < sizeof(source));
+	sprintf(source, "#if %s\nT\n#else\nF\n#endif\n", condition);
+
+	/* Runs it and expects the one letter. */
+	run_standard(standard, source, &result);
+	if (strcmp(result.text, expected_true != 0 ? "T" : "F") != 0)
+		printf("condition: %s\ndiagnostics:\n%s", condition, result.diagnostics);
+	expect_text(&result, expected_true != 0 ? "T" : "F", 0, 0);
+}
+
+/*
+ * Checks that a #if condition is one error under a standard, and takes no group.
+ */
+static void
+expect_if_error(
+	enum pp_standard standard,
+	const char *condition)
+{
+	struct run_result result;
+	char source[512];
+
+	/* Writes the same text; an error leaves the group not taken, so F is shown. */
+	CHECK(strlen(condition) + 40 < sizeof(source));
+	sprintf(source, "#if %s\nT\n#else\nF\n#endif\n", condition);
+
+	/* Runs it and expects one error. */
+	run_standard(standard, source, &result);
+	if (result.errors != 1)
+		printf("condition: %s\ndiagnostics:\n%s", condition, result.diagnostics);
+	CHECK_I64(result.finished, 1);
+	CHECK_U64(result.errors, 1);
+	CHECK_STR(result.text, "F");
+}
+
+/*
+ * Checks that a macro name is not defined under a standard: an #ifdef on it is false.
+ */
+static void
+check_undefined(
+	enum pp_standard standard,
+	const char *name)
+{
+	char source[256];
+
+	/* Writes a text that shows BAD only when the name is defined. */
+	CHECK(strlen(name) + 40 < sizeof(source));
+	sprintf(source, "#ifdef %s\nBAD\n#endif\nGOOD\n", name);
+
+	/* Runs it and expects only GOOD. */
+	expect_standard(standard, source, "GOOD", 0, 0);
+}
+
+/*
+ * Checks the value of __has_c_attribute for the operand text: nonzero or 0.
+ */
+static void
+check_attribute(
+	enum pp_standard standard,
+	const char *attribute,
+	int supported)
+{
+	char condition[256];
+
+	/* The value of a supported attribute is 202311L; every other one is 0. */
+	CHECK(strlen(attribute) + 64 < sizeof(condition));
+	if (supported != 0)
+		sprintf(condition, "__has_c_attribute(%s) == 202311L", attribute);
+	else
+		sprintf(condition, "__has_c_attribute(%s) == 0", attribute);
+	expect_if(standard, condition, 1);
+}
+
+/*
+ * Makes the path of a file or directory of the header tests' tree.
+ */
+static void
+tree_path(
+	char *out,
+	size_t size,
+	const char *relative)
+{
+	size_t root_length;
+	size_t relative_length;
+
+	/* The path is the root, a slash and the relative name. */
+	root_length = strlen(tree_root);
+	relative_length = strlen(relative);
+	CHECK(root_length + relative_length + 2 < size);
+	memcpy(out, tree_root, root_length);
+	out[root_length] = '/';
+	memcpy(out + root_length + 1, relative, relative_length + 1);
+}
+
+/*
+ * Makes a directory of the tree (one level).
+ */
+static void
+tree_make_dir(
+	const char *relative)
+{
+	char path[PATH_MAX_TEST];
+	int status;
+
+	/* The directory is new, since the root is private to this run. */
+	tree_path(path, sizeof(path), relative);
+	status = mkdir(path, 0777);
+	CHECK_I64(status, 0);
+}
+
+/*
+ * Writes a file of the tree with the given contents.
+ */
+static void
+tree_write(
+	const char *relative,
+	const char *contents)
+{
+	char path[PATH_MAX_TEST];
+	int error;
+
+	/* Writes the whole file at once. */
+	tree_path(path, sizeof(path), relative);
+	error = zc_file_write(path, contents, strlen(contents), 0644);
+	CHECK_I64(error, 0);
+}
+
+/*
+ * Makes the tree of headers the __has_include tests use, under the temporary directory.
+ *
+ *   a.h        next to main.c and in the search path
+ *   errno.h    a header whose name is also a macro of the test
+ *   sub/       a directory with no header, for the name "sub" and for sub/../a.h
+ */
+static void
+tree_setup(void)
+{
+	const char *temporary;
+	size_t length;
+
+	/* The root is a private one, made afresh in the temporary directory. */
+	temporary = getenv("TMPDIR");
+	if (temporary == NULL || temporary[0] == '\0')
+		temporary = "/tmp";
+	length = strlen(temporary);
+	CHECK(length + 40 < sizeof(tree_root));
+	strcpy(tree_root, temporary);
+	strcpy(tree_root + length, "/zcc-test-pp-c23-XXXXXX");
+	CHECK(mkdtemp(tree_root) != NULL);
+
+	/* The directory and the two headers. */
+	tree_make_dir("sub");
+	tree_write("a.h", "A\n");
+	tree_write("errno.h", "E\n");
+}
+
 /* Checks #elifdef and #elifndef. */
 static void
 test_elifdef(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* An #elifdef is an #elif defined: a defined name takes the group. */
+	expect_standard(PP_STD_C23, "#define A\n#if 0\n#elifdef A\nx\n#endif\n", "x", 0, 0);
+
+	/* An #elifndef is an #elif !defined: an undefined name takes the group. */
+	expect_standard(PP_STD_C23, "#ifdef B\ny\n#elifndef B\nz\n#endif\n", "z", 0, 0);
+	expect_standard(PP_STD_C23, "#define A\n#if 0\n#elifndef A\nn\n#else\ne\n#endif\n", "e", 0, 0);
+
+	/* A name that is not defined leaves the group skipped, and the next one is tried. */
+	expect_standard(PP_STD_C23, "#if 0\n#elifdef A\nq\n#elifndef A\nr\n#endif\n", "r", 0, 0);
+
+	/* Once a group was taken, the later #elifdef is not looked at. */
+	expect_standard(PP_STD_C23, "#define A\n#if 1\np\n#elifdef A\nq\n#else\nr\n#endif\n", "p", 0, 0);
+	expect_standard(PP_STD_C23, "#define A\n#if 0\n#elifdef A\nq\n#elif 1\nr\n#endif\n", "q", 0, 0);
+
+	/* A group in a skipped group is counted and never taken. */
+	expect_standard(PP_STD_C23, "#define A\n#if 0\nno\n#if 0\n#elifdef A\nno2\n#endif\n#endif\nafter\n", "after", 0, 0);
+	expect_standard(PP_STD_C23, "#define A\n#if 0\n#if 1\n#elifdef A\nno\n#endif\n#endif\nok\n", "ok", 0, 0);
+	expect_standard(PP_STD_C23, "#define A\n#if 0\n#if 0\n#elifndef B\nno\n#endif\n#endif\nok\n", "ok", 0, 0);
+
+	/* After an #else, an #elifdef is an error and the group goes on. */
+	expect_standard(PP_STD_C23, "#if 0\n#else\ne\n#elifdef A\nf\n#endif\n", "e f", 1, 0);
+	expect_standard(PP_STD_C23, "#if 0\n#else\ne\n#elifndef A\nf\n#endif\n", "e f", 1, 0);
+
+	/* Without an #if it is an error. */
+	expect_standard(PP_STD_C23, "#elifdef A\n", "", 1, 0);
+
+	/* A missing name is an error, a name that is no identifier too, and the group is not taken. */
+	expect_standard(PP_STD_C23, "#if 0\n#elifdef\nx\n#endif\n", "", 1, 0);
+	expect_standard(PP_STD_C23, "#if 0\n#elifdef 3\nx\n#endif\n", "", 1, 0);
+
+	/* A token after the name is a warning, and the test still counts. */
+	expect_standard(PP_STD_C23, "#define A\n#if 0\n#elifdef A junk\nx\n#endif\n", "x", 0, 1);
+
+	/* A skipped #elifdef does not read its name, so it cannot be an error. */
+	expect_standard(PP_STD_C23, "#if 1\np\n#elifdef\nq\n#endif\n", "p", 0, 0);
+
+	/* The test sees the macros defined in the group before it. */
+	expect_standard(PP_STD_C23, "#if 0\n#else\n#define Z\n#endif\n#if 0\n#elifdef Z\nzz\n#endif\n", "zz", 0, 0);
+
+	/* Before C23 the directives are not known: in a skipped group they are ignored. */
+	expect_standard(PP_STD_C17, "#if 0\n#elifdef A\nw\n#endif\nafter\n", "after", 0, 0);
+	expect_standard(PP_STD_C99, "#define A\n#if 0\n#elifdef A\nw\n#endif\nafter\n", "after", 0, 0);
+	expect_standard(PP_STD_C17, "#define A\n#if 0\n#elifndef B\nw\n#endif\nafter\n", "after", 0, 0);
+
+	/* And in a group that is read they are an unknown directive. */
+	run_standard(PP_STD_C17, "#if 1\n#elifdef A\n#endif\n", &result);
+	expect_text(&result, "", 1, 0);
+	CHECK(strstr(result.diagnostics, "invalid preprocessing directive #elifdef") != NULL);
+	run_standard(PP_STD_C11, "#if 1\n#elifndef A\n#endif\n", &result);
+	expect_text(&result, "", 1, 0);
 }
 
 /* Checks #warning. */
 static void
 test_warning_directive(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+
+	/* The warning carries the text of the line and the translation goes on. */
+	run_standard(PP_STD_C23, "#warning hello world\nafter\n", &result);
+	expect_text(&result, "after", 0, 1);
+	CHECK(strstr(result.diagnostics, "hello world") != NULL);
+
+	/* With -pedantic there is nothing more to say in C23. */
+	run_pedantic(PP_STD_C23, "#warning hello world\nafter\n", &result);
+	expect_text(&result, "after", 0, 1);
+
+	/* Before C23 the directive is accepted, and -pedantic adds a warning that it is a C23 feature. */
+	run_standard(PP_STD_C17, "#warning hello\nafter\n", &result);
+	expect_text(&result, "after", 0, 1);
+	run_pedantic(PP_STD_C17, "#warning hello\nafter\n", &result);
+	expect_text(&result, "after", 0, 2);
+	CHECK(strstr(result.diagnostics, "#warning is a C23 feature") != NULL);
+	run_pedantic(PP_STD_C89, "#warning hello\nafter\n", &result);
+	expect_text(&result, "after", 0, 2);
+
+	/* With -pedantic-errors the feature warning is an error. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C17;
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	config.source = "#warning hello\nafter\n";
+	run_text(&config, &result);
+	expect_text(&result, "after", 1, 1);
+
+	/* A line with no text is a warning too. */
+	expect_standard(PP_STD_C23, "#warning\nz\n", "z", 0, 1);
+
+	/* The text may hold quotes and other tokens a program would not lex alone; macros are not expanded. */
+	run_standard(PP_STD_C23, "#define X 1\n#warning X is not 2\nz\n", &result);
+	expect_text(&result, "z", 0, 1);
+	CHECK(strstr(result.diagnostics, "X is not 2") != NULL);
+
+	/* A skipped group does not carry the directive out. */
+	expect_standard(PP_STD_C23, "#if 0\n#warning no\n#endif\nz\n", "z", 0, 0);
 }
 
 /* Checks __has_include. */
 static void
 test_has_include(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+	char directory[PATH_MAX_TEST];
+
+	/* Writes the headers under a private directory and searches it. */
+	tree_setup();
+	strcpy(directory, tree_root);
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C23;
+	config.directory = directory;
+
+	/* A header that exists gives 1, in both forms of the name. */
+	config.source = "#if __has_include(\"a.h\")\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#if __has_include(<a.h>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+
+	/* A header that does not exist gives 0. */
+	config.source = "#if __has_include(<no_such.h>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 0, 0);
+	config.source = "#if __has_include(\"no_such.h\")\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 0, 0);
+
+	/* A directory is not a header. */
+	config.source = "#if __has_include(\"sub\")\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 0, 0);
+
+	/* The second form: a macro that stands for a header name. */
+	config.source = "#define H \"a.h\"\n#if __has_include(H)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#define H <a.h>\n#if __has_include(H)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#define H \"nope.h\"\n#if __has_include(H)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 0, 0);
+
+	/* The operator is a defined name. */
+	config.source = "#ifdef __has_include\nyes\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+
+	/* The name of a header is read as a header name, so a macro of the same name is not expanded. */
+	config.source = "#define errno X\n#if __has_include(<errno.h>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#define a X\n#define h Y\n#if __has_include(<a.h>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+
+	/* The search is the one of #include: a path with .. is followed. */
+	config.source = "#if __has_include(<sub/../a.h>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#if __has_include(\"sub/../a.h\")\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+
+	/* The operator is an expression: it combines with the others. */
+	config.source = "#if __has_include(\"a.h\") && !__has_include(<no_such.h>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+
+	/* In an #elif it works the same. */
+	config.source = "#if 0\n#elif __has_include(\"a.h\")\nyes\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+
+	/* Looking for a header lists no dependency. */
+	config.source = "#if __has_include(\"a.h\")\nyes\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	CHECK_U64(result.dependencies, 0);
+
+	/* The value is the same in the earlier standards, where the operator is an extension. */
+	config.standard = PP_STD_C89;
+	config.source = "#if __has_include(<a.h>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.standard = PP_STD_C17;
+	config.source = "#if __has_include(\"a.h\")\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.standard = PP_STD_C23;
+
+	/* Malformed uses are one error each. */
+	expect_if_error(PP_STD_C23, "__has_include");
+	expect_if_error(PP_STD_C23, "__has_include()");
+	expect_if_error(PP_STD_C23, "__has_include(<a.h)");
+	expect_if_error(PP_STD_C23, "__has_include(1)");
+	expect_if_error(PP_STD_C23, "__has_include(\"a.h\" junk)");
+	expect_if_error(PP_STD_C23, "__has_include(\"a.h\"");
 }
 
 /* Checks __has_c_attribute. */
 static void
 test_has_c_attribute(void)
 {
-	CHECK_TODO();
+	/* Every standard attribute gives 202311L, in either spelling. */
+	check_attribute(PP_STD_C23, "nodiscard", 1);
+	check_attribute(PP_STD_C23, "deprecated", 1);
+	check_attribute(PP_STD_C23, "fallthrough", 1);
+	check_attribute(PP_STD_C23, "maybe_unused", 1);
+	check_attribute(PP_STD_C23, "noreturn", 1);
+	check_attribute(PP_STD_C23, "_Noreturn", 1);
+	check_attribute(PP_STD_C23, "unsequenced", 1);
+	check_attribute(PP_STD_C23, "reproducible", 1);
+	check_attribute(PP_STD_C23, "__nodiscard__", 1);
+	check_attribute(PP_STD_C23, "__deprecated__", 1);
+	check_attribute(PP_STD_C23, "__fallthrough__", 1);
+	check_attribute(PP_STD_C23, "__maybe_unused__", 1);
+	check_attribute(PP_STD_C23, "__noreturn__", 1);
+	check_attribute(PP_STD_C23, "__unsequenced__", 1);
+	check_attribute(PP_STD_C23, "__reproducible__", 1);
+
+	/* An attribute with a prefix is a vendor attribute, which is not supported. */
+	check_attribute(PP_STD_C23, "vendor::x", 0);
+	check_attribute(PP_STD_C23, "gnu::nodiscard", 0);
+
+	/* Other names are not attributes of the implementation; neither is a name that only starts or ends alike. */
+	check_attribute(PP_STD_C23, "unknown", 0);
+	check_attribute(PP_STD_C23, "nodiscar", 0);
+	check_attribute(PP_STD_C23, "nodiscardx", 0);
+	check_attribute(PP_STD_C23, "__nodiscard", 0);
+	check_attribute(PP_STD_C23, "nodiscard__", 0);
+	check_attribute(PP_STD_C23, "____", 0);
+	check_attribute(PP_STD_C23, "__a__", 0);
+	check_attribute(PP_STD_C23, "Nodiscard", 0);
+
+	/* The value is a number that can be used where a number is: it is not 0 and it is not 1. */
+	expect_if(PP_STD_C23, "__has_c_attribute(nodiscard) > 1", 1);
+	expect_if(PP_STD_C23, "__has_c_attribute(nodiscard) && __has_c_attribute(deprecated)", 1);
+	expect_if(PP_STD_C23, "!__has_c_attribute(unknown)", 1);
+
+	/* Before C23 no attribute is supported, in any spelling, and the operator is accepted. */
+	check_attribute(PP_STD_C17, "nodiscard", 0);
+	check_attribute(PP_STD_C17, "__nodiscard__", 0);
+	check_attribute(PP_STD_C17, "vendor::x", 0);
+	check_attribute(PP_STD_C11, "deprecated", 0);
+	check_attribute(PP_STD_C99, "fallthrough", 0);
+	check_attribute(PP_STD_C89, "noreturn", 0);
+
+	/* An operand that is not an attribute token is an error. */
+	expect_if_error(PP_STD_C23, "__has_c_attribute");
+	expect_if_error(PP_STD_C23, "__has_c_attribute()");
+	expect_if_error(PP_STD_C23, "__has_c_attribute(1)");
+	expect_if_error(PP_STD_C23, "__has_c_attribute(a b)");
+	expect_if_error(PP_STD_C23, "__has_c_attribute(a::)");
+	expect_if_error(PP_STD_C23, "__has_c_attribute(a::b::c)");
+	expect_if_error(PP_STD_C23, "__has_c_attribute(nodiscard");
 }
 
 /* Checks true and false in #if. */
 static void
 test_if_true_false(void)
 {
-	CHECK_TODO();
+	/* In C23, true is 1 and false is 0. */
+	expect_if(PP_STD_C23, "true", 1);
+	expect_if(PP_STD_C23, "false", 0);
+	expect_if(PP_STD_C23, "true + true == 2", 1);
+	expect_if(PP_STD_C23, "!false", 1);
+	expect_if(PP_STD_C23, "!true", 0);
+	expect_if(PP_STD_C23, "true && !false", 1);
+
+	/* Other names are 0, and a name of the same spelling in other case is another name. */
+	expect_if(PP_STD_C23, "True", 0);
+	expect_if(PP_STD_C23, "truex", 0);
+	expect_if(PP_STD_C23, "tru", 0);
+	expect_if(PP_STD_C23, "bool", 0);
+
+	/* A macro of that name is expanded first. */
+	expect_standard(PP_STD_C23, "#define true 0\n#if true\nT\n#else\nF\n#endif\n", "F", 0, 0);
+
+	/* Before C23 every name is 0. */
+	expect_if(PP_STD_C17, "true", 0);
+	expect_if(PP_STD_C17, "!true", 1);
+	expect_if(PP_STD_C11, "true", 0);
+	expect_if(PP_STD_C99, "true", 0);
+	expect_if(PP_STD_C89, "true", 0);
 }
 
 /* Checks binary constants in #if. */
 static void
 test_binary_constants(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+	struct run_config config;
+
+	/* A binary constant has its value, in every standard. */
+	expect_if(PP_STD_C23, "0b101 == 5", 1);
+	expect_if(PP_STD_C17, "0b101 == 5", 1);
+	expect_if(PP_STD_C99, "0b101 == 5", 1);
+	expect_if(PP_STD_C89, "0b101 == 5", 1);
+	expect_if(PP_STD_C23, "0B11 == 3", 1);
+	expect_if(PP_STD_C23, "0b0 == 0", 1);
+	expect_if(PP_STD_C23, "0b1111 == 15", 1);
+	expect_if(PP_STD_C23, "0b11111111 == 255", 1);
+	expect_if(PP_STD_C23, "0b1 + 0b10 == 3", 1);
+
+	/* A suffix goes with it as with the other bases. */
+	expect_if(PP_STD_C23, "0b11u == 3", 1);
+	expect_if(PP_STD_C23, "0b11ul == 3", 1);
+
+	/* A hexadecimal constant with a b is not a binary one. */
+	expect_if(PP_STD_C23, "0xb == 11", 1);
+	expect_if(PP_STD_C23, "0x1b == 27", 1);
+
+	/* Before C23 -pedantic says that it is a feature of C23. */
+	run_pedantic(PP_STD_C17, "#if 0b101 == 5\nY\n#endif\n", &result);
+	expect_text(&result, "Y", 0, 1);
+	CHECK(strstr(result.diagnostics, "binary constants are a C23 feature") != NULL);
+	run_pedantic(PP_STD_C23, "#if 0b101 == 5\nY\n#endif\n", &result);
+	expect_text(&result, "Y", 0, 0);
+	expect_standard(PP_STD_C17, "#if 0b101 == 5\nY\n#endif\n", "Y", 0, 0);
+
+	/* With -pedantic-errors it is an error. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	config.source = "#if 0b101 == 5\nY\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "", 1, 0);
+
+	/* A digit that is not 0 or 1, or no digit, is an error. */
+	expect_if_error(PP_STD_C23, "0b102");
+	expect_if_error(PP_STD_C23, "0b2");
+	expect_if_error(PP_STD_C23, "0b");
+	expect_if_error(PP_STD_C17, "0b102");
 }
 
 /* Checks digit separators in pp-numbers and #if. */
 static void
 test_digit_separators(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* The three examples of the standard with a valid separator are the numbers without them. */
+	expect_if(PP_STD_C23, "11'22 == 1122", 1);
+	expect_if(PP_STD_C23, "0x1'2'3'4AB'C'D == 0x1234ABCD", 1);
+	expect_if(PP_STD_C23, "0b11'10'11'01 == 0b11101101", 1);
+
+	/* More numbers, worked out by hand. */
+	expect_if(PP_STD_C23, "1'000'000 == 1000000", 1);
+	expect_if(PP_STD_C23, "100'000'000'000 == 100000000000", 1);
+	expect_if(PP_STD_C23, "1'0 == 10", 1);
+	expect_if(PP_STD_C23, "0'7 == 7", 1);
+	expect_if(PP_STD_C23, "0x1'f == 31", 1);
+	expect_if(PP_STD_C23, "0xA'B == 171", 1);
+	expect_if(PP_STD_C23, "1'0u == 10", 1);
+	expect_if(PP_STD_C23, "1'0 + 1'0 == 20", 1);
+
+	/* A separator must stand between two digits. */
+	expect_if_error(PP_STD_C23, "0x'FFFF'FFFF");
+	expect_if_error(PP_STD_C23, "0x'1");
+	expect_if_error(PP_STD_C23, "0b'1");
+	expect_if_error(PP_STD_C23, "1'a");
+	expect_if_error(PP_STD_C23, "1'u");
+	expect_if_error(PP_STD_C23, "1''2");
+	expect_if_error(PP_STD_C23, "0x1'g");
+
+	/* A separator at the end is not part of the number: the quote begins a character constant that is not closed. */
+	run_standard(PP_STD_C23, "#if 12'\nT\n#endif\n", &result);
+	CHECK(result.errors >= 1);
+	CHECK_I64(result.finished, 1);
+
+	/* A number with separators is one token; a quote before a digit that follows a character constant is not a separator. */
+	run_standard(PP_STD_C23, "11'22", &result);
+	expect_text(&result, "11'22", 0, 0);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_PP_NUMBER);
+	run_standard(PP_STD_C23, "0x1'2'3'4AB'C'D", &result);
+	expect_text(&result, "0x1'2'3'4AB'C'D", 0, 0);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "'1'2", &result);
+	expect_text(&result, "'1' 2", 0, 0);
+	CHECK_U64(result.count, 2);
+	expect_kind(&result, 0, PP_TOKEN_CHAR_CONSTANT);
+	expect_kind(&result, 1, PP_TOKEN_PP_NUMBER);
+
+	/* A letter after a separator continues the number as an identifier character does. */
+	run_standard(PP_STD_C23, "1'a", &result);
+	expect_text(&result, "1'a", 0, 0);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "1'_x", &result);
+	expect_text(&result, "1'_x", 0, 0);
+	CHECK_U64(result.count, 1);
+
+	/* A floating number may have separators in its digits. */
+	run_standard(PP_STD_C23, "1'000.5'5e+1", &result);
+	expect_text(&result, "1'000.5'5e+1", 0, 0);
+	CHECK_U64(result.count, 1);
+
+	/* A quote followed by a space does not continue the number: it starts a character constant, which is not closed. */
+	run_standard(PP_STD_C23, "1' x", &result);
+	CHECK_U64(result.errors, 1);
+	CHECK_U64(result.count, 2);
+	expect_kind(&result, 0, PP_TOKEN_PP_NUMBER);
+
+	/* Before C23 the quote is the beginning of a character constant. */
+	run_standard(PP_STD_C17, "11'22'", &result);
+	expect_text(&result, "11 '22'", 0, 0);
+	CHECK_U64(result.count, 2);
+	expect_kind(&result, 0, PP_TOKEN_PP_NUMBER);
+	expect_kind(&result, 1, PP_TOKEN_CHAR_CONSTANT);
+	run_standard(PP_STD_C17, "11'22", &result);
+	CHECK_U64(result.errors, 1);
+	CHECK_U64(result.count, 2);
+	run_standard(PP_STD_C99, "1'2", &result);
+	CHECK_U64(result.errors, 1);
 }
 
 /* Checks the wb and uwb suffixes in #if. */
 static void
 test_bitint_suffix_in_if(void)
 {
-	CHECK_TODO();
+	/* The suffix gives a signed or unsigned integer of the same value. */
+	expect_if(PP_STD_C23, "3wb == 3", 1);
+	expect_if(PP_STD_C23, "3WB == 3", 1);
+	expect_if(PP_STD_C23, "3uwb == 3", 1);
+	expect_if(PP_STD_C23, "3UWB == 3", 1);
+	expect_if(PP_STD_C23, "3wbu == 3", 1);
+	expect_if(PP_STD_C23, "3WBU == 3", 1);
+	expect_if(PP_STD_C23, "3Uwb == 3", 1);
+	expect_if(PP_STD_C23, "0x1fwb == 31", 1);
+	expect_if(PP_STD_C23, "0b11wb == 3", 1);
+	expect_if(PP_STD_C23, "010wb == 8", 1);
+
+	/* The signed one is signed: its negation is below 0. */
+	expect_if(PP_STD_C23, "-1wb < 0", 1);
+	expect_if(PP_STD_C23, "3wb - 4 < 0", 1);
+
+	/* The unsigned one is unsigned: 3 - 4 wraps around and is above 0. */
+	expect_if(PP_STD_C23, "3uwb - 4 > 0", 1);
+	expect_if(PP_STD_C23, "3wb - 4u > 0", 1);
+
+	/* A suffix that is not allowed is an error: wb takes no l, no second wb, no mixed case. */
+	expect_if_error(PP_STD_C23, "3wbl");
+	expect_if_error(PP_STD_C23, "3lwb");
+	expect_if_error(PP_STD_C23, "3wbwb");
+	expect_if_error(PP_STD_C23, "3wB");
+	expect_if_error(PP_STD_C23, "3Wb");
+	expect_if_error(PP_STD_C23, "3uwbu");
+	expect_if_error(PP_STD_C23, "3w");
+	expect_if_error(PP_STD_C23, "3b");
+
+	/* Before C23 the suffix is not known. */
+	expect_if_error(PP_STD_C17, "3wb");
+	expect_if_error(PP_STD_C99, "3uwb");
 }
 
 /* Checks u8 character constants. */
 static void
 test_u8_char_prefix(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* In C23 u8'a' is one character constant. */
+	run_standard(PP_STD_C23, "u8'a'", &result);
+	expect_text(&result, "u8'a'", 0, 0);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_CHAR_CONSTANT);
+
+	/* Its value is the code point, as an unsigned code unit. */
+	expect_if(PP_STD_C23, "u8'a' == 97", 1);
+	expect_if(PP_STD_C23, "u8'\\x7f' == 127", 1);
+	expect_if(PP_STD_C23, "u8'\\xff' == 255", 1);
+	expect_if(PP_STD_C23, "u8'\\xff' > 0", 1);
+
+	/* More than one character is an error. */
+	expect_if_error(PP_STD_C23, "u8'ab'");
+	expect_if_error(PP_STD_C23, "u8'\\x100' == 0");
+
+	/* The u8 prefix of a string literal is as before, and u8 alone is a name. */
+	run_standard(PP_STD_C23, "u8\"a\" u8 x", &result);
+	expect_text(&result, "u8\"a\" u8 x", 0, 0);
+	expect_kind(&result, 0, PP_TOKEN_STRING_LITERAL);
+	expect_kind(&result, 1, PP_TOKEN_IDENTIFIER);
+
+	/* A name that ends in u8 is a name, followed by a character constant. */
+	run_standard(PP_STD_C23, "xu8'a'", &result);
+	expect_text(&result, "xu8 'a'", 0, 0);
+
+	/* Before C23 u8 is a name and the constant follows. */
+	run_standard(PP_STD_C17, "u8'a'", &result);
+	expect_text(&result, "u8 'a'", 0, 0);
+	CHECK_U64(result.count, 2);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+	expect_kind(&result, 1, PP_TOKEN_CHAR_CONSTANT);
+	run_standard(PP_STD_C11, "u8'a'", &result);
+	expect_text(&result, "u8 'a'", 0, 0);
 }
 
 /* Checks the :: punctuator. */
 static void
 test_coloncolon(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* In C23 two colons are one punctuator. */
+	run_standard(PP_STD_C23, "a::b", &result);
+	expect_text(&result, "a :: b", 0, 0);
+	CHECK_U64(result.count, 3);
+	expect_kind(&result, 1, PP_TOKEN_PUNCTUATOR);
+
+	/* The digraph comes first: <: is a token and the colon after it is one. */
+	run_standard(PP_STD_C23, "<::", &result);
+	expect_text(&result, "<: :", 0, 0);
+	CHECK_U64(result.count, 2);
+
+	/* The longest match takes :: first, then the rest. */
+	run_standard(PP_STD_C23, ":::", &result);
+	expect_text(&result, ":: :", 0, 0);
+	CHECK_U64(result.count, 2);
+	run_standard(PP_STD_C23, "::>", &result);
+	expect_text(&result, ":: >", 0, 0);
+	run_standard(PP_STD_C23, "a:>", &result);
+	expect_text(&result, "a :>", 0, 0);
+	run_standard(PP_STD_C23, "a : : b", &result);
+	expect_text(&result, "a : : b", 0, 0);
+	CHECK_U64(result.count, 4);
+	run_standard(PP_STD_C23, "a:b", &result);
+	expect_text(&result, "a : b", 0, 0);
+
+	/* Before C23 they are two tokens. */
+	run_standard(PP_STD_C17, "a::b", &result);
+	expect_text(&result, "a : : b", 0, 0);
+	CHECK_U64(result.count, 4);
+	run_standard(PP_STD_C99, "a::b", &result);
+	expect_text(&result, "a : : b", 0, 0);
+	run_standard(PP_STD_C89, "a::b", &result);
+	expect_text(&result, "a : : b", 0, 0);
 }
 
 /* Checks UTF-8 characters in identifiers. */
 static void
 test_utf8_identifiers(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* A name with a two-byte character is one identifier, and it is the same name each time it is written. */
+	run_standard(PP_STD_C23, "caf" "\xc3\xa9", &result);
+	expect_text(&result, "caf" "\xc3\xa9", 0, 0);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+	run_standard(PP_STD_C23, "#define caf" "\xc3\xa9" " 1\ncaf" "\xc3\xa9" "\n", &result);
+	expect_text(&result, "1", 0, 0);
+
+	/* The character may be first, in the middle or last, and of three or four bytes. */
+	run_standard(PP_STD_C23, "\xc3\xa9" "a a" "\xc3\xa9" "b", &result);
+	expect_text(&result, "\xc3\xa9" "a a" "\xc3\xa9" "b", 0, 0);
+	CHECK_U64(result.count, 2);
+	run_standard(PP_STD_C23, "\xe6\x97\xa5\xe6\x9c\xac", &result);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+	run_standard(PP_STD_C23, "x" "\xf0\x9f\x98\x80" "y", &result);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+
+	/* The ends of every range of well-formed sequences are accepted. */
+	run_standard(PP_STD_C23, "\xc2\x80", &result);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+	run_standard(PP_STD_C23, "\xdf\xbf", &result);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "\xe0\xa0\x80", &result);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "\xed\x9f\xbf", &result);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "\xee\x80\x80", &result);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "\xef\xbf\xbf", &result);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "\xf0\x90\x80\x80", &result);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "\xf4\x8f\xbf\xbf", &result);
+	CHECK_U64(result.count, 1);
+
+	/* A byte that is no start of a sequence is a token of its own between two names. */
+	run_standard(PP_STD_C23, "a\xff" "b", &result);
+	CHECK_U64(result.count, 3);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+	expect_kind(&result, 1, PP_TOKEN_OTHER);
+	expect_kind(&result, 2, PP_TOKEN_IDENTIFIER);
+	run_standard(PP_STD_C23, "a\x80" "b", &result);
+	CHECK_U64(result.count, 3);
+	run_standard(PP_STD_C23, "a\xc3\n", &result);
+	CHECK_U64(result.count, 2);
+	run_standard(PP_STD_C23, "a\xc3" "b", &result);
+	CHECK_U64(result.count, 3);
+
+	/* A sequence that is not the shortest form, a surrogate and a value above U+10FFFF are not characters. */
+	run_standard(PP_STD_C23, "a\xc0\x80" "b", &result);
+	CHECK_U64(result.count, 4);
+	run_standard(PP_STD_C23, "a\xc1\xbf" "b", &result);
+	CHECK_U64(result.count, 4);
+	run_standard(PP_STD_C23, "a\xe0\x80\x80" "b", &result);
+	CHECK_U64(result.count, 5);
+	run_standard(PP_STD_C23, "a\xe0\x9f\xbf" "b", &result);
+	CHECK_U64(result.count, 5);
+	run_standard(PP_STD_C23, "a\xed\xa0\x80" "b", &result);
+	CHECK_U64(result.count, 5);
+	run_standard(PP_STD_C23, "a\xf0\x80\x80\x80" "b", &result);
+	CHECK_U64(result.count, 6);
+	run_standard(PP_STD_C23, "a\xf0\x8f\xbf\xbf" "b", &result);
+	CHECK_U64(result.count, 6);
+	run_standard(PP_STD_C23, "a\xf4\x90\x80\x80" "b", &result);
+	CHECK_U64(result.count, 6);
+	run_standard(PP_STD_C23, "a\xf5\x80\x80\x80" "b", &result);
+	CHECK_U64(result.count, 6);
+	run_standard(PP_STD_C23, "a\xe3\x81" "b", &result);
+	CHECK_U64(result.count, 4);
+
+	/* The same character continues a number, as an identifier character does. */
+	run_standard(PP_STD_C23, "1" "\xc3\xa9", &result);
+	expect_text(&result, "1" "\xc3\xa9", 0, 0);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_PP_NUMBER);
+	run_standard(PP_STD_C23, "1'" "\xc3\xa9", &result);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "1\xff", &result);
+	CHECK_U64(result.count, 2);
+
+	/* Before C23 the bytes are not identifier characters. */
+	run_standard(PP_STD_C17, "caf" "\xc3\xa9", &result);
+	CHECK_U64(result.count, 3);
+	expect_kind(&result, 0, PP_TOKEN_IDENTIFIER);
+	expect_kind(&result, 1, PP_TOKEN_OTHER);
+	expect_kind(&result, 2, PP_TOKEN_OTHER);
+	run_standard(PP_STD_C17, "1" "\xc3\xa9", &result);
+	CHECK_U64(result.count, 3);
+	run_standard(PP_STD_C89, "caf" "\xc3\xa9", &result);
+	CHECK_U64(result.count, 3);
 }
 
 /* Checks the predefined macros of C23. */
 static void
 test_c23_predefines(void)
 {
-	CHECK_TODO();
+	/* The values of C23 are the ones of the standard. */
+	expect_standard(PP_STD_C23, "__STDC_VERSION__", "202311L", 0, 0);
+	expect_standard(PP_STD_C23, "__STDC_EMBED_NOT_FOUND__", "0", 0, 0);
+	expect_standard(PP_STD_C23, "__STDC_EMBED_FOUND__", "1", 0, 0);
+	expect_standard(PP_STD_C23, "__STDC_EMBED_EMPTY__", "2", 0, 0);
+	expect_standard(PP_STD_C23, "__STDC_UTF_16__", "1", 0, 0);
+	expect_standard(PP_STD_C23, "__STDC_UTF_32__", "1", 0, 0);
+	expect_standard(PP_STD_C23, "__STDC_HOSTED__", "1", 0, 0);
+	expect_standard(PP_STD_C23, "__BITINT_MAXWIDTH__", "64", 0, 0);
+
+	/* The macros of the optional annexes are not defined in any standard: the implementation does not claim them. */
+	check_undefined(PP_STD_C23, "__STDC_IEC_60559_DFP__");
+	check_undefined(PP_STD_C23, "__STDC_IEC_60559_BFP__");
+	check_undefined(PP_STD_C23, "__STDC_IEC_60559_COMPLEX__");
+	check_undefined(PP_STD_C23, "__STDC_IEC_60559_TYPES__");
+	check_undefined(PP_STD_C23, "__STDC_IEC_559__");
+	check_undefined(PP_STD_C23, "__STDC_NO_VLA__");
+	check_undefined(PP_STD_C17, "__STDC_IEC_60559_DFP__");
+	check_undefined(PP_STD_C17, "__STDC_IEC_60559_BFP__");
+	check_undefined(PP_STD_C17, "__STDC_IEC_60559_COMPLEX__");
+	check_undefined(PP_STD_C17, "__STDC_IEC_60559_TYPES__");
+	check_undefined(PP_STD_C17, "__STDC_NO_VLA__");
+	check_undefined(PP_STD_C99, "__STDC_IEC_60559_DFP__");
+
+	/* The macros of C23 are not defined before it. */
+	check_undefined(PP_STD_C17, "__STDC_EMBED_FOUND__");
+	check_undefined(PP_STD_C17, "__STDC_EMBED_NOT_FOUND__");
+	check_undefined(PP_STD_C17, "__STDC_EMBED_EMPTY__");
+	check_undefined(PP_STD_C17, "__BITINT_MAXWIDTH__");
+	check_undefined(PP_STD_C11, "__BITINT_MAXWIDTH__");
+	check_undefined(PP_STD_C99, "__STDC_EMBED_FOUND__");
+
+	/* The earlier editions keep their values. */
+	expect_standard(PP_STD_C17, "__STDC_VERSION__", "201710L", 0, 0);
+	expect_standard(PP_STD_C11, "__STDC_VERSION__", "201112L", 0, 0);
+	expect_standard(PP_STD_C99, "__STDC_VERSION__", "199901L", 0, 0);
 }
 
 /* Checks the __has operators as defined names. */
 static void
 test_has_operators_in_ifdef(void)
 {
-	CHECK_TODO();
+	/* The three operators count as defined macros in every standard. */
+	expect_standard(PP_STD_C23, "#ifdef __has_c_attribute\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C23, "#ifdef __has_include\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C23, "#ifdef __has_embed\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C23, "#ifndef __has_include\nN\n#else\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C17, "#ifdef __has_include\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C89, "#ifdef __has_c_attribute\nY\n#endif\n", "Y", 0, 0);
+
+	/* So they do for the defined operator, with or without parentheses; the operand is not read as an operator. */
+	expect_standard(PP_STD_C23, "#if defined(__has_embed)\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C23, "#if defined __has_include && defined(__has_c_attribute)\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C23, "#if !defined(__has_include)\nN\n#else\nY\n#endif\n", "Y", 0, 0);
+
+	/* A name that is not one of them is still not defined. */
+	expect_standard(PP_STD_C23, "#ifdef __has_nothing\nN\n#else\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C23, "#if defined(__has_includes)\nN\n#else\nY\n#endif\n", "Y", 0, 0);
+
+	/* #elifdef and #elifndef see them too. */
+	expect_standard(PP_STD_C23, "#if 0\n#elifdef __has_include\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C23, "#if 0\n#elifndef __has_embed\nN\n#else\nE\n#endif\n", "E", 0, 0);
+	expect_standard(PP_STD_C23, "#if 0\n#elifndef __has_nothing\nY\n#endif\n", "Y", 0, 0);
 }
 
 /* Checks the -E text of :: and digit separators. */
 static void
 test_separator_output(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* Tokens that were not apart in the source stay together. */
+	run_output(PP_STD_C23, "a::b\n", &result);
+	expect_text(&result, "a::b\n", 0, 0);
+	run_output(PP_STD_C23, "1'2\n", &result);
+	expect_text(&result, "1'2\n", 0, 0);
+	run_output(PP_STD_C23, "x ? 1 : 2\n", &result);
+	expect_text(&result, "x ? 1 : 2\n", 0, 0);
+
+	/* Two colons that meet through a macro would be read back as one token in C23, so a space is written. */
+	run_output(PP_STD_C23, "#define COL :\n:COL\n", &result);
+	expect_text(&result, ": :\n", 0, 0);
+
+	/* Before C23 they stay two tokens and need no space. */
+	run_output(PP_STD_C17, "#define COL :\n:COL\n", &result);
+	expect_text(&result, "::\n", 0, 0);
+
+	/* A number and a character constant that meet would run into a digit separator in C23. */
+	run_output(PP_STD_C23, "#define F(x) x'2'\nF(1)\n", &result);
+	expect_text(&result, "1 '2'\n", 0, 0);
+	run_output(PP_STD_C17, "#define F(x) x'2'\nF(1)\n", &result);
+	expect_text(&result, "1'2'\n", 0, 0);
 }
 
 /* Checks that the C17 lexing results hold in C23. */
 static void
 test_c23_regression(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* The prefixes of literals and the numbers of C17 are the same. */
+	run_standard(PP_STD_C23, "u8\"a\" u\"a\" U\"a\"", &result);
+	expect_text(&result, "u8\"a\" u\"a\" U\"a\"", 0, 0);
+	CHECK_U64(result.count, 3);
+	expect_kind(&result, 0, PP_TOKEN_STRING_LITERAL);
+	expect_kind(&result, 1, PP_TOKEN_STRING_LITERAL);
+	expect_kind(&result, 2, PP_TOKEN_STRING_LITERAL);
+	run_standard(PP_STD_C23, "u'a' U'a' L'a' L\"a\"", &result);
+	expect_text(&result, "u'a' U'a' L'a' L\"a\"", 0, 0);
+	CHECK_U64(result.count, 4);
+	run_standard(PP_STD_C23, "0x1p-2", &result);
+	expect_text(&result, "0x1p-2", 0, 0);
+	CHECK_U64(result.count, 1);
+	expect_kind(&result, 0, PP_TOKEN_PP_NUMBER);
+	run_standard(PP_STD_C23, "1e+5 0x1P+3f 1.5e-3 .5", &result);
+	expect_text(&result, "1e+5 0x1P+3f 1.5e-3 .5", 0, 0);
+	CHECK_U64(result.count, 4);
+
+	/* A single colon is a single token, and a conditional expression is read as before. */
+	run_standard(PP_STD_C23, "a?b:c", &result);
+	expect_text(&result, "a ? b : c", 0, 0);
+	expect_if(PP_STD_C23, "(1 ? 2 : 3) == 2", 1);
+	expect_if(PP_STD_C23, "(0 ? 2 : 3) == 3", 1);
+
+	/* A character constant after a number that has a space is still a character constant. */
+	run_standard(PP_STD_C23, "1 'a'", &result);
+	expect_text(&result, "1 'a'", 0, 0);
+	CHECK_U64(result.count, 2);
+	expect_kind(&result, 1, PP_TOKEN_CHAR_CONSTANT);
+
+	/* The constants of the earlier lexing give the same values. */
+	expect_if(PP_STD_C23, "'a' == 97", 1);
+	expect_if(PP_STD_C23, "0x10 == 16", 1);
+	expect_if(PP_STD_C23, "010 == 8", 1);
+	expect_if(PP_STD_C23, "10ul == 10", 1);
+	expect_if(PP_STD_C23, "L'a' == 97", 1);
+	expect_if_error(PP_STD_C23, "1.5");
+	expect_if_error(PP_STD_C23, "08");
+	expect_if_error(PP_STD_C23, "1x");
+
+	/* The identifiers and the operators of the earlier standards keep their meaning. */
+	run_standard(PP_STD_C23, "a->b a++ <: :> %: ... <<= >>=", &result);
+	expect_text(&result, "a -> b a ++ <: :> %: ... <<= >>=", 0, 0);
 }
 
 /* Checks the #line limit in C23. */
 static void
 test_line_limit_c23(void)
 {
-	CHECK_TODO();
+	struct run_result result;
+
+	/* C23 allows a line number up to 2147483647, as C99 does. */
+	run_pedantic(PP_STD_C23, "#line 40000\nx\n", &result);
+	expect_text(&result, "x", 0, 0);
+	run_pedantic(PP_STD_C23, "#line 2147483647\nx\n", &result);
+	expect_text(&result, "x", 0, 0);
+
+	/* One more is an error. */
+	run_pedantic(PP_STD_C23, "#line 2147483648\nx\n", &result);
+	CHECK_U64(result.errors, 1);
 }
 
 /*

@@ -105,16 +105,17 @@ static const struct digraph_entry digraph_table[] = {
 static void map_add(struct pp_source *source, size_t offset, unsigned long line, unsigned long column);
 static int trigraph_replacement(int third);
 static size_t skip_white(struct pp_state *pp, struct pp_source *source, int *saw_space, int loose);
-static size_t scan_identifier(const char *text, size_t position);
-static size_t scan_pp_number(const char *text, size_t position, int c99);
+static size_t scan_identifier(const char *text, size_t position, int utf8);
+static size_t scan_pp_number(const char *text, size_t position, int c99, int c23);
 static size_t scan_quoted(struct pp_state *pp, struct pp_source *source, size_t position, int quote, int loose, int *terminated);
-static size_t scan_punctuator(const char *text, size_t position);
+static size_t scan_punctuator(const char *text, size_t position, int c23);
 static int is_identifier_start(int character);
 static int is_identifier_char(int character);
 static size_t skip_line_comment(const char *text, size_t position);
 static size_t scan_digraph(const char *text, size_t position, const char **spelling);
 static size_t scan_ucn(struct pp_state *pp, struct pp_source *source, size_t position, int in_identifier, int mode);
-static size_t scan_encoding_prefix(const char *text, size_t position);
+static size_t scan_encoding_prefix(const char *text, size_t position, enum pp_standard standard);
+static size_t utf8_sequence_length(const char *text, size_t position);
 static size_t ucn_length(const char *text, size_t position);
 static int hex_digit_value(int character);
 static const char *intern_identifier(struct pp_state *pp, const char *text, size_t length, size_t *interned_length);
@@ -544,22 +545,39 @@ skip_white(
 	return position;
 }
 
-/* Returns the end of the identifier starting at position. */
+/*
+ * Returns the end of the identifier starting at position.
+ *
+ * With utf8 set, a well-formed UTF-8 sequence of a character from U+0080 on
+ * continues the identifier as well (see utf8_sequence_length).
+ */
 static size_t
 scan_identifier(
 	const char *text,
-	size_t position)
+	size_t position,
+	int utf8)
 {
 	size_t end;
+	size_t sequence;
 	int continues;
 
 	/* Takes letters, digits and underscores; the first one was tested by the caller. */
 	end = position;
 	for (;;) {
 		continues = is_identifier_char((unsigned char)text[end]);
-		if (!continues)
+		if (continues) {
+			end++;
+			continue;
+		}
+
+		/* A well-formed UTF-8 character outside ASCII is an identifier character where it is accepted. */
+		sequence = 0;
+		if (utf8)
+			sequence = utf8_sequence_length(text, end);
+		if (sequence == 0)
 			break;
-		end++;
+
+		end += sequence;
 	}
 
 	/* Succeeded: the end of the longest identifier. */
@@ -567,21 +585,94 @@ scan_identifier(
 }
 
 /*
+ * Returns the length of the well-formed UTF-8 sequence of a character from
+ * U+0080 on that starts at position, or 0 when none does.
+ *
+ * A sequence is two to four bytes: a lead byte and one to three
+ * continuation bytes (10xxxxxx).  The shortest form must be used (no lead
+ * byte C0 or C1, E0 followed by less than A0, F0 followed by less than
+ * 90), no surrogate (ED followed by more than 9F) and no value above
+ * U+10FFFF (a lead byte above F4, F4 followed by more than 8F) is allowed.
+ * The text ends in a NUL, which is no continuation byte, so a sequence cut
+ * short by the end of the text is not one.
+ *
+ * Values referenced: the well-formed UTF-8 byte sequences of RFC 3629
+ * section 4 and [C23] 5.2.1.2 and 6.4.2.1 (multibyte characters in
+ * identifiers).
+ */
+static size_t
+utf8_sequence_length(
+	const char *text,
+	size_t position)
+{
+	unsigned lead;
+	unsigned second;
+	size_t length;
+	size_t index;
+	unsigned low;
+	unsigned high;
+
+	/* ASCII, a stray continuation byte and the shortest-form violations C0 and C1 are no lead byte. */
+	lead = (unsigned char)text[position];
+	if (lead < 0xC2 || lead > 0xF4)
+		return 0;
+
+	/* The lead byte tells how many bytes the sequence has. */
+	length = 2;
+	if (lead >= 0xF0)
+		length = 4;
+	else if (lead >= 0xE0)
+		length = 3;
+
+	/* The second byte has a narrower range after E0, ED, F0 and F4, which excludes overlong forms, surrogates and values above U+10FFFF. */
+	low = 0x80;
+	high = 0xBF;
+	if (lead == 0xE0)
+		low = 0xA0;
+	else if (lead == 0xED)
+		high = 0x9F;
+	else if (lead == 0xF0)
+		low = 0x90;
+	else if (lead == 0xF4)
+		high = 0x8F;
+
+	second = (unsigned char)text[position + 1];
+	if (second < low || second > high)
+		return 0;
+
+	/* Every byte after the second is any continuation byte. */
+	for (index = 2; index < length; index++) {
+		if (((unsigned char)text[position + index] & 0xC0) != 0x80)
+			return 0;
+	}
+
+	/* Succeeded: the sequence is well formed. */
+	return length;
+}
+
+/*
  * Returns the end of the pp-number starting at position (C90 6.1.8).
  *
  * With c99 set, a sign also follows p and P (C99 6.4.8, for hexadecimal
  * floating constants) and a universal character name continues the number.
+ * With c23 set, a single quote followed by a digit or a nondigit is a digit
+ * separator that continues the number, and a well-formed UTF-8 character
+ * from U+0080 on continues it like an identifier character.
  *
- * Values referenced: pp-number grammar, C90 3.1.8 and C99 6.4.8.
+ * Values referenced: pp-number grammar, C90 3.1.8 and C99 6.4.8;
+ * [C23] 6.4.8 (pp-number ' digit, pp-number ' nondigit and
+ * pp-number identifier-continue).
  */
 static size_t
 scan_pp_number(
 	const char *text,
 	size_t position,
-	int c99)
+	int c99,
+	int c23)
 {
 	size_t end;
 	size_t ucn;
+	size_t sequence;
 	int character;
 	int next;
 	int continues;
@@ -608,6 +699,40 @@ scan_pp_number(
 			ucn = ucn_length(text, end);
 			if (ucn > 0) {
 				end += ucn;
+				continue;
+			}
+		}
+
+		/* A digit separator is part of the number only when a digit or a nondigit follows it. */
+		if (c23 && character == '\'') {
+			next = (unsigned char)text[end + 1];
+			continues = is_identifier_char(next);
+			if (!continues && next == '\\') {
+				ucn = ucn_length(text, end + 1);
+				if (ucn > 0)
+					continues = 1;
+			}
+
+			if (!continues) {
+				sequence = utf8_sequence_length(text, end + 1);
+				if (sequence > 0)
+					continues = 1;
+			}
+
+			/* Takes the quote alone: the character after it is read by the next round. */
+			if (continues) {
+				end++;
+				continue;
+			}
+
+			break;
+		}
+
+		/* A UTF-8 character outside ASCII continues the number as it continues an identifier. */
+		if (c23 && character >= 0x80) {
+			sequence = utf8_sequence_length(text, end);
+			if (sequence > 0) {
+				end += sequence;
 				continue;
 			}
 		}
@@ -683,11 +808,18 @@ scan_quoted(
 	return end;
 }
 
-/* Length of the longest punctuator at position, 0 if none. */
+/*
+ * Length of the longest punctuator at position, 0 if none.
+ *
+ * With c23 set, two colons are one punctuator.
+ *
+ * Values referenced: [C23] 6.4.6 paragraph 1 (the punctuator ::).
+ */
 static size_t
 scan_punctuator(
 	const char *text,
-	size_t position)
+	size_t position,
+	int c23)
 {
 	size_t index;
 	int matched;
@@ -708,6 +840,13 @@ scan_punctuator(
 	     index < ZC_COUNTOF(punctuators_2);
 	     index++) {
 		matched = matches_at(text, position, punctuators_2[index]);
+		if (matched)
+			return 2;
+	}
+
+	/* C23 adds the scope punctuator :: to them. */
+	if (c23) {
+		matched = matches_at(text, position, "::");
 		if (matched)
 			return 2;
 	}
@@ -1031,20 +1170,24 @@ scan_ucn(
  * Reads a u8, u or U prefix of a string literal or character constant and returns its length, or 0.
  *
  * Only a prefix that is followed by the opening quote counts.  u8 has no
- * character constants in C17.
+ * character constants before C23.
  *
- * Values referenced: C17 6.4.4.4 and 6.4.5 (encoding prefixes).
+ * Values referenced: [C17] 6.4.4.4 and 6.4.5 (encoding prefixes);
+ * [C23] 6.4.4.5 (the encoding prefix u8 of a character constant).
  */
 static size_t
 scan_encoding_prefix(
 	const char *text,
-	size_t position)
+	size_t position,
+	enum pp_standard standard)
 {
-	/* u8 is a prefix of string literals only. */
-	if (text[position] == 'u' &&
-	    text[position + 1] == '8' &&
-	    text[position + 2] == '"')
-		return 2;
+	/* u8 prefixes string literals, and from C23 on character constants too. */
+	if (text[position] == 'u' && text[position + 1] == '8') {
+		if (text[position + 2] == '"')
+			return 2;
+		if (standard >= PP_STD_C23 && text[position + 2] == '\'')
+			return 2;
+	}
 
 	/* u and U prefix both string literals and character constants. */
 	if (text[position] == 'u' || text[position] == 'U') {
@@ -1280,6 +1423,7 @@ scan_token(
 	size_t end;
 	size_t prefix;
 	size_t after;
+	size_t sequence;
 	size_t operator_length;
 	const char *digraph_spelling;
 	int character;
@@ -1287,6 +1431,7 @@ scan_token(
 	int terminated;
 	int is_start;
 	int c99;
+	int c23;
 
 	text = source->text;
 	length = source->length;
@@ -1306,7 +1451,7 @@ scan_token(
 	if (character == 'L' && (text[start + 1] == '\'' || text[start + 1] == '"'))
 		prefix = 1;
 	else if (pp->options->standard >= PP_STD_C11)
-		prefix = scan_encoding_prefix(text, start);
+		prefix = scan_encoding_prefix(text, start, pp->options->standard);
 
 	/* Reads a character constant or a string literal. */
 	quote = (unsigned char)text[start + prefix];
@@ -1332,8 +1477,19 @@ scan_token(
 		}
 	}
 
+	/* C23 reads a well-formed UTF-8 character outside ASCII as an identifier character (an extension of the permitted set). */
+	c23 = 0;
+	if (pp->options->standard >= PP_STD_C23)
+		c23 = 1;
+
 	/* In the later standards a universal character name may begin an identifier too (C99 6.4.2.1). */
 	is_start = is_identifier_start(character);
+	if (!is_start && c23) {
+		sequence = utf8_sequence_length(text, start);
+		if (sequence > 0)
+			is_start = 1;
+	}
+
 	after = start;
 	if (!is_start &&
 	    character == '\\' &&
@@ -1342,13 +1498,13 @@ scan_token(
 
 	/* Reads an identifier; the later standards may continue it with universal character names. */
 	if (is_start || after > start) {
-		end = scan_identifier(text, after);
+		end = scan_identifier(text, after, c23);
 		if (pp->options->standard != PP_STD_C89) {
 			while (text[end] == '\\' && (text[end + 1] == 'u' || text[end + 1] == 'U')) {
 				after = scan_ucn(pp, source, end, 1, mode);
 				if (after <= end)
 					break;
-				end = scan_identifier(text, after);
+				end = scan_identifier(text, after, c23);
 			}
 		}
 		*kind = PP_TOKEN_IDENTIFIER;
@@ -1362,7 +1518,7 @@ scan_token(
 		c99 = 0;
 		if (pp->options->standard != PP_STD_C89)
 			c99 = 1;
-		end = scan_pp_number(text, start, c99);
+		end = scan_pp_number(text, start, c99, c23);
 		return end;
 	}
 
@@ -1377,7 +1533,7 @@ scan_token(
 	}
 
 	/* Reads the longest punctuator. */
-	operator_length = scan_punctuator(text, start);
+	operator_length = scan_punctuator(text, start, c23);
 	if (operator_length > 0) {
 		*kind = PP_TOKEN_PUNCTUATOR;
 		return start + operator_length;
