@@ -8,8 +8,11 @@
 /*
  * The inode cache and the generic inode operations.
  *
- * Every live inode sits in one cache slot; a slot is reclaimed from an
- * unreferenced clean inode when the cache is full.  The generic
+ * Every live inode of a disk filesystem, devfs, a pipe or a socket sits in
+ * one cache slot; a slot is reclaimed from an unreferenced clean inode when
+ * the cache is full.  The inodes of a filesystem marked FILESYSTEM_RESIDENT
+ * (tmpfs) are the files themselves: they sit on a list of their mount, take
+ * no slot, and are never evicted.  The generic
  * operations validate a request, check the read-only state of the
  * mount, call the filesystem's callback, and then maintain the
  * timestamps, the directory sequence, and the name cache so that every
@@ -63,11 +66,11 @@ extern int vm_object_discard_mount_refs(struct mount *, struct inode *, unsigned
 #define INODE_COMMON_MAX 512U
 #endif
 /*
- * The inode cache's slots.  A tmpfs file keeps its inode for as long as the
- * file exists, so this is also the ceiling on the files all tmpfs mounts
- * hold together (BUG-029).  A 32-bit machine keeps a smaller table, and a
- * machine of a few MiB, whose memory holds no more files than that, a
- * smaller one still.
+ * The inode cache's slots.  A slot holds an inode that can be evicted when
+ * nothing uses it (a disk filesystem's, a device's), so this bounds how many
+ * of those stay in memory.  The inodes of a FILESYSTEM_RESIDENT filesystem
+ * take no slot.  A 32-bit machine keeps a smaller table, and a machine of a
+ * few MiB, whose memory holds no more inodes than that, a smaller one still.
  */
 #if CONFIG_KERN_SMALL_MEMORY
 #define INODE_CACHE_MAX 1024U
@@ -111,6 +114,17 @@ static struct spinlock inode_cache_lock = {
 	{ 0 }, LOCK_RANK_INODE, "inode cache", 0, 0
 };
 
+/*
+ * The inodes of every FILESYSTEM_RESIDENT mount together.
+ *
+ * It is what inode_cache_count() adds to the occupied slots, so that the
+ * number of inodes in memory includes the files of tmpfs, which no slot
+ * holds.  It rises when a resident inode joins its mount's list and falls
+ * when it leaves; zero when no such mount holds a file.  Kept under
+ * inode_cache_lock.
+ */
+static unsigned inode_resident_total;
+
 static int inode_create_locked(struct inode *i, const struct componentname *n, const struct inode_creation_request *request, struct inode **r);
 static int inode_mkdir_locked(struct inode *i, const struct componentname *n, const struct inode_creation_request *request, struct inode **r);
 static int inode_mknod_locked(struct inode *i, const struct componentname *n, const struct inode_creation_request *request, struct inode **r);
@@ -127,6 +141,11 @@ static unsigned inode_hash_bucket(const struct mount *mountp, ino_t ino);
 static void inode_hash_insert_locked(unsigned slot);
 static void inode_hash_remove_locked(unsigned slot);
 static int cache_index(const struct inode *inode);
+static int inode_mount_resident(const struct mount *mountp);
+static void inode_resident_link_locked(struct inode *inode);
+static void inode_resident_unlink_locked(struct inode *inode);
+static int inode_busy_beyond_cache(const struct mount *mountp, const struct inode *inode);
+static void inode_initialize(struct inode *inode, struct mount *mountp);
 static void destroy_inode(struct inode *inode);
 static int reserve_cache_slot(struct inode **victim);
 static int readonly(const struct inode *inode);
@@ -169,8 +188,12 @@ inode_type_mode(
 }
 
 /*
- * Allocates an inode for a mount and enters it in the cache with one
- * cache reference and one caller reference.
+ * Allocates an inode for a mount with one cache reference and one caller
+ * reference.
+ *
+ * The inode enters the inode cache, or, when the mount's filesystem is
+ * FILESYSTEM_RESIDENT, the mount's list of resident inodes, which takes no
+ * cache slot.  Only memory can make a resident inode fail.
  */
 struct inode *
 inode_alloc(
@@ -178,11 +201,33 @@ inode_alloc(
 {
 	struct inode *inode;
 	struct inode *victim;
-	enum inode_storage storage;
 	unsigned long irq;
 	int slot;
+	int resident;
 
 	inode = NULL;
+
+	/* Decides whether the inode is cached in a slot or stays resident. */
+	resident = inode_mount_resident(mountp);
+	if (resident) {
+		/* Takes storage from the filesystem, the pool, or the heap. */
+		inode = inode_storage_take(mountp);
+		if (inode == NULL)
+			return NULL;
+
+		/* Starts the inode with the list's reference and the caller's. */
+		inode_initialize(inode, mountp);
+
+		/* Publishes the inode on its mount's list of resident inodes. */
+		irq = spin_lock_irqsave(&inode_cache_lock);
+
+		inode_resident_link_locked(inode);
+
+		spin_unlock_irqrestore(&inode_cache_lock, irq);
+
+		/* Succeeded: the resident inode, which no slot holds. */
+		return inode;
+	}
 
 	/* Reserves a cache slot, evicting a clean inode when needed. */
 	slot = reserve_cache_slot(&victim);
@@ -201,16 +246,7 @@ inode_alloc(
 	}
 
 	/* One cache reference and one reference returned to the caller. */
-	storage = inode->i_storage;
-	kern_memset(inode, 0, sizeof(*inode));
-	inode->i_storage = storage;
-	inode->i_mount = mountp;
-	inode->i_dirseq = 1;
-	refcount_init(&inode->i_refs, 2);
-	(void)mutex_init(&inode->i_io_lock, LOCK_RANK_INODE_IO, "inode I/O");
-	spin_init(&inode->i_vm_lock, LOCK_RANK_VM_RESIZE, "inode VM resize");
-	waitq_init(&inode->i_vm_waitq, "inode VM resize");
-	(void)mutex_init(&inode->i_lock, LOCK_RANK_INODE, "inode");
+	inode_initialize(inode, mountp);
 	irq = spin_lock_irqsave(&inode_cache_lock);
 
 	/* Publishes the inode in its slot, indexed by its number (none yet). */
@@ -221,6 +257,7 @@ inode_alloc(
 
 	spin_unlock_irqrestore(&inode_cache_lock, irq);
 
+	/* Succeeded: the cached inode. */
 	return inode;
 }
 
@@ -252,7 +289,8 @@ inode_set_number(
 }
 
 /*
- * Removes a clean inode held only by the cache and destroys it.
+ * Removes a clean inode held only by the cache, or by its mount's list of
+ * resident inodes, and destroys it.
  */
 void
 inode_free(
@@ -268,6 +306,22 @@ inode_free(
 
 	/* Rechecks the reference count under the cache lock. */
 	irq = spin_lock_irqsave(&inode_cache_lock);
+
+	/* A resident inode leaves its mount's list instead of a cache slot. */
+	if (inode->i_resident) {
+		if (refcount_load(&inode->i_refs) != 1) {
+			spin_unlock_irqrestore(&inode_cache_lock, irq);
+			return;
+		}
+
+		inode_resident_unlink_locked(inode);
+		(void)refcount_put(&inode->i_refs);
+
+		spin_unlock_irqrestore(&inode_cache_lock, irq);
+
+		destroy_inode(inode);
+		return;
+	}
 
 	cindex = cache_index(inode);
 	if (cindex < 0 || refcount_load(&inode->i_refs) != 1) {
@@ -387,6 +441,7 @@ inode_cache_retire_namespace(
 	struct mount *mountp)
 {
 	struct inode *inode;
+	struct inode *next;
 	unsigned long irq;
 	unsigned i;
 
@@ -399,6 +454,12 @@ inode_cache_retire_namespace(
 		    inode->i_mount == mountp)
 			inode_ref(inode);
 	}
+
+	/* The resident inodes of the mount, which no slot holds, are pinned the same way. */
+	for (inode = mountp->m_resident;
+	     inode != NULL;
+	     inode = inode->i_resident_next)
+		inode_ref(inode);
 
 	spin_unlock_irqrestore(&inode_cache_lock, irq);
 
@@ -420,6 +481,26 @@ inode_cache_retire_namespace(
 		}
 	}
 
+	/*
+	 * Retires the namespace of each resident inode.  The pins keep every
+	 * one of them on the list, so the walk resumes from the inode it just
+	 * retired after taking the lock again.
+	 */
+	irq = spin_lock_irqsave(&inode_cache_lock);
+
+	inode = mountp->m_resident;
+	while (inode != NULL) {
+		spin_unlock_irqrestore(&inode_cache_lock, irq);
+
+		if (inode->i_op != NULL && inode->i_op->retire_namespace != NULL)
+			inode->i_op->retire_namespace(inode);
+
+		irq = spin_lock_irqsave(&inode_cache_lock);
+		inode = inode->i_resident_next;
+	}
+
+	spin_unlock_irqrestore(&inode_cache_lock, irq);
+
 	/* All namespaces are empty before any pin can release a dead inode. */
 	for (i = 0; i < INODE_CACHE_MAX; i++) {
 		irq = spin_lock_irqsave(&inode_cache_lock);
@@ -435,6 +516,27 @@ inode_cache_retire_namespace(
 		if (inode != NULL)
 			inode_release(inode);
 	}
+
+	/*
+	 * Releases the pins of the resident inodes.  A release may free the
+	 * inode it drops, so the next one is read first; it is still pinned,
+	 * and therefore still on the list.
+	 */
+	irq = spin_lock_irqsave(&inode_cache_lock);
+
+	inode = mountp->m_resident;
+	while (inode != NULL) {
+		next = inode->i_resident_next;
+
+		spin_unlock_irqrestore(&inode_cache_lock, irq);
+
+		inode_release(inode);
+
+		irq = spin_lock_irqsave(&inode_cache_lock);
+		inode = next;
+	}
+
+	spin_unlock_irqrestore(&inode_cache_lock, irq);
 }
 
 /*
@@ -448,22 +550,43 @@ inode_cache_purge_mount(
 	unsigned long irq;
 	unsigned i;
 	struct inode *inode;
+	int resident;
+
+	/* A resident mount's inodes are on its list, never in a slot. */
+	resident = inode_mount_resident(mountp);
 
 	/* Takes one victim per pass so destruction runs without the lock. */
 	for (;;) {
 		victim = NULL;
 		irq = spin_lock_irqsave(&inode_cache_lock);
-		for (i = 0; i < INODE_CACHE_MAX; i++) {
-			inode = inode_cache[i];
-			if (inode != NULL &&
-			    inode != INODE_CACHE_RESERVED &&
-			    inode->i_mount == mountp &&
-			    refcount_load(&inode->i_refs) == 1 &&
-			    (inode->i_flags & INODE_DIRTY) == 0) {
-				inode_cache_clear_slot(i);
-				(void)refcount_put(&inode->i_refs);
-				victim = inode;
-				break;
+
+		if (resident) {
+			/* Looks along the list for a clean inode only the list holds. */
+			for (inode = mountp->m_resident;
+			     inode != NULL;
+			     inode = inode->i_resident_next) {
+				if (refcount_load(&inode->i_refs) == 1 &&
+				    (inode->i_flags & INODE_DIRTY) == 0) {
+					inode_resident_unlink_locked(inode);
+					(void)refcount_put(&inode->i_refs);
+					victim = inode;
+					break;
+				}
+			}
+		} else {
+			/* Looks through the slots for a clean inode of the mount only the cache holds. */
+			for (i = 0; i < INODE_CACHE_MAX; i++) {
+				inode = inode_cache[i];
+				if (inode != NULL &&
+				    inode != INODE_CACHE_RESERVED &&
+				    inode->i_mount == mountp &&
+				    refcount_load(&inode->i_refs) == 1 &&
+				    (inode->i_flags & INODE_DIRTY) == 0) {
+					inode_cache_clear_slot(i);
+					(void)refcount_put(&inode->i_refs);
+					victim = inode;
+					break;
+				}
 			}
 		}
 
@@ -489,6 +612,10 @@ inode_cache_mount_revoked_check(
 
 	if (mountp == NULL)
 		return EINVAL;
+
+	/* A resident filesystem has no disk to lose, so no revoked teardown. */
+	if (inode_mount_resident(mountp))
+		return EOPNOTSUPP;
 	if (mountp->m_state != MOUNT_STATE_DYING)
 		return EBUSY;
 	if (vm_object_discard_mount_refs == NULL)
@@ -588,8 +715,6 @@ inode_cache_mount_busy(
 	unsigned i;
 	unsigned long irq;
 	struct inode *inode;
-	unsigned allowed;
-	unsigned internal;
 	int busy;
 
 	busy = 0;
@@ -603,23 +728,18 @@ inode_cache_mount_busy(
 		    inode == INODE_CACHE_RESERVED ||
 		    inode->i_mount != mountp)
 			continue;
-		if (inode == mountp->m_root)
-			allowed = 2U;
-		else
-			allowed = 1U;
-
-		/* Directory entries retire only after this entire mount is admitted. */
-		internal = atomic_load_acquire(&inode->i_namespace_refs);
-		if (internal > UINT_MAX - allowed) {
+		if (inode_busy_beyond_cache(mountp, inode)) {
 			busy = 1;
 			break;
 		}
+	}
 
-		allowed += internal;
-		if (refcount_load(&inode->i_refs) > allowed) {
+	/* The resident inodes of the mount are judged the same way. */
+	for (inode = mountp->m_resident;
+	     inode != NULL && !busy;
+	     inode = inode->i_resident_next) {
+		if (inode_busy_beyond_cache(mountp, inode))
 			busy = 1;
-			break;
-		}
 	}
 
 	spin_unlock_irqrestore(&inode_cache_lock, irq);
@@ -630,7 +750,7 @@ inode_cache_mount_busy(
 }
 
 /*
- * Counts the cached inodes of a mount.
+ * Counts the cached inodes of a mount, resident ones included.
  */
 INODE_HIGH unsigned
 inode_cache_mount_count(
@@ -651,6 +771,9 @@ inode_cache_mount_count(
 			count++;
 	}
 
+	/* The mount's resident inodes are cached by the mount itself. */
+	count += mountp->m_resident_count;
+
 	spin_unlock_irqrestore(&inode_cache_lock, irq);
 
 	/* Reports the count. */
@@ -659,6 +782,9 @@ inode_cache_mount_count(
 
 /*
  * Destroys every clean, unreferenced cached inode of every mount.
+ *
+ * It runs before any mount exists, so no resident inode is left to destroy;
+ * the resident inodes of a mount end with its purge.
  */
 void
 inode_cache_reset(
@@ -1661,7 +1787,8 @@ inode_sync(
 }
 
 /*
- * Counts the cached inodes.
+ * Counts the inodes in memory: the occupied cache slots and the resident
+ * inodes of every mount.
  */
 unsigned
 inode_cache_count(
@@ -1680,6 +1807,9 @@ inode_cache_count(
 		    inode_cache[i] != INODE_CACHE_RESERVED)
 			count++;
 	}
+
+	/* The resident inodes take no slot, so they are added. */
+	count += inode_resident_total;
 
 	spin_unlock_irqrestore(&inode_cache_lock, irq);
 
@@ -2619,6 +2749,10 @@ inode_storage_take(
 				return inode;
 			}
 
+			/* A resident filesystem's inodes are not in the cache, so none can be given back. */
+			if (inode_mount_resident(mountp))
+				break;
+
 			/* Stops when nothing of the type can be given back. */
 			if (i == INODE_STORAGE_EVICT_MAX)
 				break;
@@ -2796,18 +2930,123 @@ inode_hash_remove_locked(
 	inode_cache_hashed[slot] = 0U;
 }
 
-/*
- * Reports how many inodes the cache can hold.
- *
- * A filesystem whose inodes stay cached for as long as its files exist
- * (tmpfs) keeps its total below this, so that other filesystems still
- * find slots.
- */
-unsigned
-inode_cache_capacity(void)
+/* Tells whether a mount's filesystem keeps its inodes resident instead of in the cache. */
+static int
+inode_mount_resident(
+	const struct mount *mountp)
 {
-	/* The number of cache slots, fixed at build time. */
-	return INODE_CACHE_MAX;
+	if (mountp == NULL)
+		return 0;
+	if (mountp->m_type == NULL)
+		return 0;
+	if ((mountp->m_type->fs_flags & FILESYSTEM_RESIDENT) == 0)
+		return 0;
+
+	/* The filesystem's inodes are the files themselves. */
+	return 1;
+}
+
+/* Puts an inode at the head of its mount's list of resident inodes; the caller holds the cache lock. */
+static void
+inode_resident_link_locked(
+	struct inode *inode)
+{
+	struct mount *mountp;
+
+	/* The list is doubly linked so that one inode can leave it in constant time. */
+	mountp = inode->i_mount;
+	inode->i_resident_prev = NULL;
+	inode->i_resident_next = mountp->m_resident;
+	if (mountp->m_resident != NULL)
+		mountp->m_resident->i_resident_prev = inode;
+	mountp->m_resident = inode;
+
+	/* The counts say how many inodes the mount and the whole system keep resident. */
+	mountp->m_resident_count++;
+	inode_resident_total++;
+	inode->i_resident = 1;
+}
+
+/* Takes an inode off its mount's list of resident inodes; the caller holds the cache lock. */
+static void
+inode_resident_unlink_locked(
+	struct inode *inode)
+{
+	struct mount *mountp;
+
+	mountp = inode->i_mount;
+
+	/* Joins the neighbours, or moves the head when the inode was first. */
+	if (inode->i_resident_prev != NULL)
+		inode->i_resident_prev->i_resident_next = inode->i_resident_next;
+	else
+		mountp->m_resident = inode->i_resident_next;
+	if (inode->i_resident_next != NULL)
+		inode->i_resident_next->i_resident_prev = inode->i_resident_prev;
+
+	/* The inode names no neighbour and no longer counts as resident. */
+	inode->i_resident_prev = NULL;
+	inode->i_resident_next = NULL;
+	inode->i_resident = 0;
+	if (mountp->m_resident_count != 0)
+		mountp->m_resident_count--;
+	if (inode_resident_total != 0)
+		inode_resident_total--;
+}
+
+/*
+ * Tells whether an inode of a mount is referenced beyond the cache's own
+ * reference, the mount's reference to its root, and the references that
+ * directory entries hold; the caller holds the cache lock.
+ */
+static int
+inode_busy_beyond_cache(
+	const struct mount *mountp,
+	const struct inode *inode)
+{
+	unsigned allowed;
+	unsigned internal;
+
+	/* The root inode also carries the mount's own reference. */
+	if (inode == mountp->m_root)
+		allowed = 2U;
+	else
+		allowed = 1U;
+
+	/* Directory entries retire only after this entire mount is admitted. */
+	internal = atomic_load_acquire(&inode->i_namespace_refs);
+	if (internal > UINT_MAX - allowed)
+		return 1;
+
+	allowed += internal;
+	if (refcount_load(&inode->i_refs) > allowed)
+		return 1;
+
+	/* Nothing outside the mount holds the inode. */
+	return 0;
+}
+
+/* Starts a freshly taken inode with the cache's reference and the caller's, and no state. */
+static void
+inode_initialize(
+	struct inode *inode,
+	struct mount *mountp)
+{
+	enum inode_storage storage;
+
+	/* Clears the inode but for the record of where its storage came from. */
+	storage = inode->i_storage;
+	kern_memset(inode, 0, sizeof(*inode));
+	inode->i_storage = storage;
+	inode->i_mount = mountp;
+	inode->i_dirseq = 1;
+
+	/* One cache reference and one reference returned to the caller. */
+	refcount_init(&inode->i_refs, 2);
+	(void)mutex_init(&inode->i_io_lock, LOCK_RANK_INODE_IO, "inode I/O");
+	spin_init(&inode->i_vm_lock, LOCK_RANK_VM_RESIZE, "inode VM resize");
+	waitq_init(&inode->i_vm_waitq, "inode VM resize");
+	(void)mutex_init(&inode->i_lock, LOCK_RANK_INODE, "inode");
 }
 
 /* Reports the cache slot of an inode, or -1; the caller holds the cache lock. */

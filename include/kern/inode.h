@@ -385,8 +385,16 @@ struct inode {
 	volatile uint64_t i_dirseq;
 
 	unsigned i_flags;
-	struct inode *i_hash_next;
-	struct inode *i_mount_next;
+
+	/*
+	 * The links of the mount's list of resident inodes (a filesystem marked
+	 * FILESYSTEM_RESIDENT keeps its inodes there instead of in a cache slot)
+	 * and whether the inode is on that list.  All three are kept under the
+	 * inode cache lock; they stay zero for an inode that has a cache slot.
+	 */
+	struct inode *i_resident_prev;
+	struct inode *i_resident_next;
+	unsigned i_resident;
 };
 
 struct inode *
@@ -403,6 +411,11 @@ inode_set_number(
 	struct inode *inode,
 	ino_t ino);
 
+/*
+ * Finds a cached inode of a mount by number and takes a reference.  The
+ * inodes of a FILESYSTEM_RESIDENT mount are never in the cache, so none of
+ * them is found: such a filesystem reaches its inodes from its own structures.
+ */
 int
 inode_get(
 	struct mount *mount,
@@ -443,9 +456,6 @@ inode_cache_count(void);
 
 void
 inode_cache_reset(void);
-
-unsigned
-inode_cache_capacity(void);
 
 int
 inode_lookup(
