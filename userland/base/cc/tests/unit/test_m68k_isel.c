@@ -26,6 +26,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 
 #define CHECK_IMPLEMENTATION
 #include "tests/check.h"
@@ -3044,14 +3048,6 @@ test_lower_refusals(void)
 		"}",
 		NULL
 	};
-	static const char *const fence_ir[] = {
-		"func $f global () -> void {",
-		"b0:",
-		"  fence seq_cst",
-		"  ret",
-		"}",
-		NULL
-	};
 	static const char *const division_ir[] = {
 		"func $f global (i64 v1, i64 v2) -> i64 {",
 		"b0:",
@@ -3104,10 +3100,6 @@ test_lower_refusals(void)
 	};
 	struct fixture fx;
 	int status;
-
-	/* The operations that are for a later selection say so. */
-	expect_refusal("atomic", atomic_ir, "f", 0, "no lowering for the operation atomic.load");
-	expect_refusal("fence", fence_ir, "f", 0, "no lowering for the operation fence");
 
 	/* The operations that become calls say where the call comes from. */
 	expect_refusal("64-bit division", division_ir, "f", 0, "divides 64-bit values by a call");
@@ -3902,7 +3894,8 @@ static const struct info_row info_rows[] = {
 	{ M68K_FCMP, 0, 0, 0, 0, 0, 0, 0, 0 },
 	{ M68K_FBCC, 0, 0, 0, 0, 0, 0, 1, 0 },
 	{ M68K_FSCC, 0, CG_DEF, 0, 0, 0, 0, 0, 0 },
-	{ M68K_FMOVE_FPCR, CG_USE, CG_DEF, 0, 0, 0, 0, 0, 0 }
+	{ M68K_FMOVE_FPCR, CG_USE, CG_DEF, 0, 0, 0, 0, 0, 0 },
+	{ M68K_CAS, CG_USE | CG_DEF, CG_USE, 0, 0, 0, 0, 0, 0 }
 };
 
 /* Counts the registers of a CG_REG_NONE-terminated list; a NULL list is empty. */
@@ -4011,9 +4004,6 @@ test_operand_info_every_opcode(void)
 	seen[M68K_BSR]++;
 	seen[M68K_JSR]++;
 	seen[M68K_RTS]++;
-
-	/* The compare and swap has no operand information yet: nothing produces it. */
-	seen[M68K_CAS]++;
 
 	/* Every opcode has exactly one description. */
 	for (opcode = 1;
@@ -4406,14 +4396,14 @@ test_lower_allocates_with_target_tables(void)
 	fixture_close(&fx);
 }
 
-/* Checks every ir opcode covered: every IR operation but the ones named here has a lowering test. */
+/* Checks every ir opcode covered: every IR operation but the floating ones named here has a lowering test. */
 static void
 test_every_ir_opcode_covered(void)
 {
 	unsigned op;
 	int excluded;
 
-	/* The atomics and the fence are for a later selection, and the floating operations are lowered by the floating point and software-float code, which is tested apart. */
+	/* The floating operations are lowered by the floating point and software-float code, which is tested apart. */
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
@@ -4431,11 +4421,6 @@ test_every_ir_opcode_covered(void)
 		case IR_FPTOUI:
 		case IR_FPEXT:
 		case IR_FPTRUNC:
-		case IR_ATOMIC_LOAD:
-		case IR_ATOMIC_STORE:
-		case IR_ATOMIC_RMW:
-		case IR_CMPXCHG:
-		case IR_FENCE:
 			excluded = 1;
 			break;
 
@@ -4493,6 +4478,10 @@ static unsigned long semantic_runs;
 /* How far the frame slots and the stack pointer start from a multiple of 4: the tests that need a frame as a caller built by another compiler leaves it (a multiple of 2 only) set them. */
 static uint32_t machine_slot_bias;
 static uint32_t machine_stack_bias;
+
+/* The bytes the tests that look at memory put at MACHINE_POINTER before a run, and how many; none when the pointer is NULL. */
+static const unsigned char *machine_preload;
+static unsigned machine_preload_size;
 
 /* The state of the machine: registers by register number (physical and virtual), the flags, the memory and the function being run. */
 struct machine {
@@ -5302,6 +5291,27 @@ machine_step(
 		machine_write(machine, &inst->op[0], 4, machine->reg[M68K_A7]);
 		break;
 
+	case M68K_CAS:
+		/* Dc and Du are data registers and the memory is reached through a register, never relative to the program counter. */
+		if (inst->op[0].kind != CG_OPD_REG || inst->op[1].kind != CG_OPD_REG || inst->op[2].kind != CG_OPD_MEM ||
+		    inst->op[2].u.mem.symbol != 0 || machine_is_address(machine, inst->op[0].u.reg) ||
+		    machine_is_address(machine, inst->op[1].u.reg) || inst->op[0].size != inst->op[1].size || inst->op[0].size != inst->op[2].size) {
+			machine->failed = 1;
+			break;
+		}
+
+		/* The flags are those of the memory minus Dc; equal memory takes Du, and any other memory goes to Dc. */
+		size = inst->op[0].size;
+		left = machine_read(machine, &inst->op[2], size);
+		right = machine_read(machine, &inst->op[0], size);
+		machine_add_sub(machine, 1, left, right, 0, size);
+		if (machine->z)
+			machine_write(machine, &inst->op[2], size, machine_read(machine, &inst->op[1], size));
+		else
+			machine_write(machine, &inst->op[0], size, left);
+
+		break;
+
 	case M68K_RTS:
 		return 0;
 
@@ -5399,6 +5409,10 @@ machine_run(
 		machine_write_memory(machine, MACHINE_FRAME + 8 + 4 * number, 4, words[number]);
 
 	machine_load_tables(machine);
+
+	/* The memory the function is given to work on. */
+	if (machine_preload != NULL)
+		memcpy(machine->memory + MACHINE_POINTER, machine_preload, machine_preload_size);
 
 	/* Follows the jumps from the entry block until a return. */
 	block_number = 0;
@@ -7289,6 +7303,578 @@ test_alloca_aligned(void)
 }
 
 /*
+ * The tests of the atomic operations and the fence.
+ *
+ * The expected machine code is written from the rules of the selection: a load and a store are the plain move of their width
+ * whatever the memory order, a fence is nothing, a read-modify-write is a loop of compare and swap in blocks of its own (the
+ * old value is read before the loop, the loop copies it, applies the operation to the copy and swaps, and goes round while the
+ * swap leaves the Z flag clear), and a compare-and-exchange is one swap and two blocks that set the result and write the value
+ * found back.  The old value of a loop is in the register the swap compares, so a failed swap leaves the value found there.
+ */
+
+/* Lowers a function that is a signature, one instruction and a return, and compares it with the expected machine code. */
+static void
+expect_atomic_function(
+	const char *name,
+	const char *signature,
+	const char *body,
+	const char *tail,
+	const char *const *expected)
+{
+	const char *lines[6];
+
+	/* The function is the signature, the entry block, the instruction, the return and the end. */
+	lines[0] = signature;
+	lines[1] = "b0:";
+	lines[2] = body;
+	lines[3] = tail;
+	lines[4] = "}";
+	lines[5] = NULL;
+	expect_function_with(name, lines, "f", 0, 0, expected);
+}
+
+/* Checks atomic load store: every memory order and width is the plain move, and a constant is stored as it is. */
+static void
+test_atomic_load_store(void)
+{
+	static const char *const memory_ir[] = {
+		"func $f global (i32 v1, i8 v2, i16 v3, i32 v4) -> i32 {",
+		"b0:",
+		"  v5 = atomic.load.i8 [v1] relaxed",
+		"  v6 = atomic.load.i16 [v1] acquire",
+		"  v7 = atomic.load.i32 [v1] seq_cst",
+		"  atomic.store.i8 [v1], v2 release",
+		"  atomic.store.i16 [v1], v3 seq_cst",
+		"  atomic.store.i32 [v1], v4 relaxed",
+		"  atomic.store.i32 [v1], 5 seq_cst",
+		"  ret v7",
+		"}",
+		NULL
+	};
+	static const char *const memory_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+15].1, v1.1",
+		"0: MOVE [%a6+18].2, v2.2",
+		"0: MOVE [%a6+20].4, v3.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v7.4",
+		"1: MOVE [v7+0].1, v4.1",
+		"1: MOVEA v0.4, v8.4",
+		"1: MOVE [v8+0].2, v5.2",
+		"1: MOVEA v0.4, v9.4",
+		"1: MOVE [v9+0].4, v6.4",
+		"1: MOVEA v0.4, v10.4",
+		"1: MOVE v1.1, [v10+0].1",
+		"1: MOVEA v0.4, v11.4",
+		"1: MOVE v2.2, [v11+0].2",
+		"1: MOVEA v0.4, v12.4",
+		"1: MOVE v3.4, [v12+0].4",
+		"1: MOVEA v0.4, v13.4",
+		"1: MOVE $5, [v13+0].4",
+		"1: MOVE v6.4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
+	static const char *const global_ir[] = {
+		"object $g size 4 align 4 global zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = atomic.load.i32 [$g+0] seq_cst",
+		"  atomic.store.i32 [$g+0], v1 seq_cst",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const global_expected[] = {
+		"0: BRA b1",
+		"1: MOVE [$g+0 pcrel].4, v0.4",
+		"1: MOVE v0.4, [$g+0 pcrel].4",
+		"1: MOVE v0.4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
+
+	expect_function_with("atomic loads and stores", memory_ir, "f", 0, 0, memory_expected);
+	expect_function_with("atomic access of a symbol", global_ir, "f", 0, 0, global_expected);
+}
+
+/* Checks atomic rmw: the six operations at the three widths, in a loop that copies the old value, applies the operation and swaps. */
+static void
+test_atomic_rmw(void)
+{
+	static const char *const add_word[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE [v3+0].4, v4.4",
+		"1: BRA b2",
+		"2: MOVE v4.4, v5.4",
+		"2: ADD v1.4, v5.4",
+		"2: CAS v4.4, v5.4, [v3+0].4",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v2.4",
+		"3: MOVE v2.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const sub_word[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE [v3+0].4, v4.4",
+		"1: BRA b2",
+		"2: MOVE v4.4, v5.4",
+		"2: SUB v1.4, v5.4",
+		"2: CAS v4.4, v5.4, [v3+0].4",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v2.4",
+		"3: MOVE v2.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const and_word[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE [v3+0].4, v4.4",
+		"1: BRA b2",
+		"2: MOVE v4.4, v5.4",
+		"2: AND v1.4, v5.4",
+		"2: CAS v4.4, v5.4, [v3+0].4",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v2.4",
+		"3: MOVE v2.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const or_word[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE [v3+0].4, v4.4",
+		"1: BRA b2",
+		"2: MOVE v4.4, v5.4",
+		"2: OR v1.4, v5.4",
+		"2: CAS v4.4, v5.4, [v3+0].4",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v2.4",
+		"3: MOVE v2.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const xor_word[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE [v3+0].4, v4.4",
+		"1: BRA b2",
+		"2: MOVE v4.4, v5.4",
+		"2: EOR v1.4, v5.4",
+		"2: CAS v4.4, v5.4, [v3+0].4",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v2.4",
+		"3: MOVE v2.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const xchg_word[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE [v3+0].4, v4.4",
+		"1: BRA b2",
+		"2: MOVE v1.4, v5.4",
+		"2: CAS v4.4, v5.4, [v3+0].4",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v2.4",
+		"3: MOVE v2.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const add_half[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+14].2, v1.2",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE [v3+0].2, v4.2",
+		"1: BRA b2",
+		"2: MOVE v4.2, v5.2",
+		"2: ADD v1.2, v5.2",
+		"2: CAS v4.2, v5.2, [v3+0].2",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v2.4",
+		"3: MOVE v2.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const xor_byte[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+15].1, v1.1",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE [v3+0].1, v4.1",
+		"1: BRA b2",
+		"2: MOVE v4.1, v5.1",
+		"2: EOR v1.1, v5.1",
+		"2: CAS v4.1, v5.1, [v3+0].1",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v2.4",
+		"3: MOVE v2.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const xchg_byte[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+15].1, v1.1",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE [v3+0].1, v4.1",
+		"1: BRA b2",
+		"2: MOVE v1.1, v5.1",
+		"2: CAS v4.1, v5.1, [v3+0].1",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v2.4",
+		"3: MOVE v2.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const add_constant[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v2.4",
+		"1: MOVEQ $3, v3.4",
+		"1: MOVE [v2+0].4, v4.4",
+		"1: BRA b2",
+		"2: MOVE v4.4, v5.4",
+		"2: ADD v3.4, v5.4",
+		"2: CAS v4.4, v5.4, [v2+0].4",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v4.4, v1.4",
+		"3: MOVE v1.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const global_xchg[] = {
+		"0: BRA b1",
+		"1: LEA [$g+0 pcrel].4, v1.4",
+		"1: MOVEQ $9, v2.4",
+		"1: MOVE [v1+0].4, v3.4",
+		"1: BRA b2",
+		"2: MOVE v2.4, v4.4",
+		"2: CAS v3.4, v4.4, [v1+0].4",
+		"2: BCC NE, b2",
+		"2: BRA b3",
+		"3: MOVE v3.4, v0.4",
+		"3: MOVE v0.4, %d0.4",
+		"3: RTS mask=1",
+		NULL
+	};
+	static const char *const global_ir[] = {
+		"object $g size 4 align 4 global zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = atomic.rmw.xchg.i32 [$g+0], 9 acq_rel",
+		"  ret v1",
+		"}",
+		NULL
+	};
+
+	expect_atomic_function("rmw add word", "func $f global (i32 v1, i32 v2) -> i32 {", "  v3 = atomic.rmw.add.i32 [v1], v2 seq_cst", "  ret v3", add_word);
+	expect_atomic_function("rmw sub word", "func $f global (i32 v1, i32 v2) -> i32 {", "  v3 = atomic.rmw.sub.i32 [v1], v2 acq_rel", "  ret v3", sub_word);
+	expect_atomic_function("rmw and word", "func $f global (i32 v1, i32 v2) -> i32 {", "  v3 = atomic.rmw.and.i32 [v1], v2 relaxed", "  ret v3", and_word);
+	expect_atomic_function("rmw or word", "func $f global (i32 v1, i32 v2) -> i32 {", "  v3 = atomic.rmw.or.i32 [v1], v2 release", "  ret v3", or_word);
+	expect_atomic_function("rmw xor word", "func $f global (i32 v1, i32 v2) -> i32 {", "  v3 = atomic.rmw.xor.i32 [v1], v2 acquire", "  ret v3", xor_word);
+	expect_atomic_function("rmw xchg word", "func $f global (i32 v1, i32 v2) -> i32 {", "  v3 = atomic.rmw.xchg.i32 [v1], v2 seq_cst", "  ret v3", xchg_word);
+	expect_atomic_function("rmw add half", "func $f global (i32 v1, i16 v2) -> i16 {", "  v3 = atomic.rmw.add.i16 [v1], v2 seq_cst", "  ret v3", add_half);
+	expect_atomic_function("rmw xor byte", "func $f global (i32 v1, i8 v2) -> i8 {", "  v3 = atomic.rmw.xor.i8 [v1], v2 seq_cst", "  ret v3", xor_byte);
+	expect_atomic_function("rmw xchg byte", "func $f global (i32 v1, i8 v2) -> i8 {", "  v3 = atomic.rmw.xchg.i8 [v1], v2 seq_cst", "  ret v3", xchg_byte);
+	expect_atomic_function("rmw add constant", "func $f global (i32 v1) -> i32 {", "  v2 = atomic.rmw.add.i32 [v1], 3 seq_cst", "  ret v2", add_constant);
+	expect_function_with("rmw exchange of a symbol", global_ir, "f", 0, 0, global_xchg);
+}
+
+/* Checks cmpxchg: one swap, then a block that writes the value found back and sets 0 and a block that sets 1. */
+static void
+test_cmpxchg(void)
+{
+	static const char *const word_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: MOVE [%a6+16].4, v2.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v4.4",
+		"1: MOVEA v1.4, v5.4",
+		"1: MOVE [v5+0].4, v6.4",
+		"1: CAS v6.4, v2.4, [v4+0].4",
+		"1: BCC EQ, b3",
+		"1: BRA b2",
+		"2: MOVE v6.4, [v5+0].4",
+		"2: MOVEQ $0, v3.4",
+		"2: BRA b4",
+		"3: MOVEQ $1, v3.4",
+		"3: BRA b4",
+		"4: MOVE v3.4, %d0.4",
+		"4: RTS mask=1",
+		NULL
+	};
+	static const char *const byte_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: MOVE [%a6+19].1, v2.1",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v4.4",
+		"1: MOVEA v1.4, v5.4",
+		"1: MOVE [v5+0].1, v6.1",
+		"1: CAS v6.1, v2.1, [v4+0].1",
+		"1: BCC EQ, b3",
+		"1: BRA b2",
+		"2: MOVE v6.1, [v5+0].1",
+		"2: MOVEQ $0, v3.4",
+		"2: BRA b4",
+		"3: MOVEQ $1, v3.4",
+		"3: BRA b4",
+		"4: MOVE v3.4, %d0.4",
+		"4: RTS mask=1",
+		NULL
+	};
+	static const char *const half_constant_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: MOVE [%a6+12].4, v1.4",
+		"0: BRA b1",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVEA v1.4, v4.4",
+		"1: MOVE $300, v5.4",
+		"1: MOVE [v4+0].2, v6.2",
+		"1: CAS v6.2, v5.2, [v3+0].2",
+		"1: BCC EQ, b3",
+		"1: BRA b2",
+		"2: MOVE v6.2, [v4+0].2",
+		"2: MOVEQ $0, v2.4",
+		"2: BRA b4",
+		"3: MOVEQ $1, v2.4",
+		"3: BRA b4",
+		"4: MOVE v2.4, %d0.4",
+		"4: RTS mask=1",
+		NULL
+	};
+
+	expect_atomic_function("cmpxchg word", "func $f global (i32 v1, i32 v2, i32 v3) -> i32 {", "  v4 = cmpxchg.i32 [v1], [v2], v3 seq_cst seq_cst", "  ret v4", word_expected);
+	expect_atomic_function("cmpxchg byte", "func $f global (i32 v1, i32 v2, i8 v3) -> i32 {", "  v4 = cmpxchg.i8 [v1], [v2], v3 acq_rel acquire", "  ret v4", byte_expected);
+	expect_atomic_function("cmpxchg half, constant desired", "func $f global (i32 v1, i32 v2) -> i32 {", "  v3 = cmpxchg.i16 [v1], [v2], 300 relaxed relaxed", "  ret v3", half_constant_expected);
+}
+
+/* Checks fence empty: every memory order of a fence, and a signal fence, makes no instruction. */
+static void
+test_fence_empty(void)
+{
+	static const char *const fences_ir[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  fence relaxed",
+		"  fence consume",
+		"  fence acquire",
+		"  fence release",
+		"  fence acq_rel",
+		"  fence seq_cst",
+		"  fence.signal seq_cst",
+		"  fence.signal acquire",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const fences_expected[] = {
+		"0: BRA b1",
+		"1: RTS mask=0",
+		NULL
+	};
+
+	expect_function_with("fences", fences_ir, "f", 0, 0, fences_expected);
+}
+
+/* Runs the lowering of a function in a child process and tells whether it aborted with an internal error. */
+static int
+atomic_lowering_aborts(
+	const char *const *lines)
+{
+	struct fixture fx;
+	int wait_status;
+	pid_t child;
+	pid_t waited;
+
+	/* Flushes the output so that the child does not repeat it. */
+	fflush(stdout);
+	child = fork();
+	if (child == 0) {
+		check_child_no_core();
+		freopen("/dev/null", "w", stderr);
+		fixture_parse(&fx, lines, 0);
+		fixture_lower(&fx, "f");
+		_exit(0);
+	}
+
+	/* Waits for the child and looks at how it ended. */
+	waited = waitpid(child, &wait_status, 0);
+	CHECK(waited == child);
+	if (WIFSIGNALED(wait_status) && WTERMSIG(wait_status) == SIGABRT)
+		return 1;
+
+	return 0;
+}
+
+/* Checks atomic wide: an access wider than a word is a call made before selection, and selection itself stops on one. */
+static void
+test_atomic_wide(void)
+{
+	static const char *const wide_ir[] = {
+		"func $f global (i32 v1, i64 v2) -> i64 {",
+		"b0:",
+		"  v3 = atomic.rmw.add.i64 [v1], v2 seq_cst",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const wide_load_ir[] = {
+		"func $f global (i32 v1) -> i64 {",
+		"b0:",
+		"  v2 = atomic.load.i64 [v1] relaxed",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const wide_store_ir[] = {
+		"func $f global (i32 v1, i64 v2) -> void {",
+		"b0:",
+		"  atomic.store.i64 [v1], v2 release",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const wide_cmpxchg_ir[] = {
+		"func $f global (i32 v1, i32 v2, i64 v3) -> i32 {",
+		"b0:",
+		"  v4 = cmpxchg.i64 [v1], [v2], v3 seq_cst seq_cst",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const load_expected[] = {
+		"0: MOVE [%a6+8].4, v2.4",
+		"0: BRA b1",
+		"1: MOVE v2.4, [%a7+0].4",
+		"1: MOVE $0, [%a7+4].4",
+		"1: JSR $__atomic_load_8+0 call, {stack=8}, {hidden=0}",
+		"1: MOVE %d0.4, v1.4",
+		"1: MOVE %d1.4, v0.4",
+		"1: MOVE v1.4, %d0.4",
+		"1: MOVE v0.4, %d1.4",
+		"1: RTS mask=3",
+		NULL
+	};
+	struct fixture fx;
+	struct zc_buf actual;
+	int status;
+
+	/* A load, as the runtime function the IR lowering names, with the address and the order as its two arguments. */
+	expect_function_with("wide load is a call", wide_load_ir, "f", 0, 1, load_expected);
+
+	/* The other three are calls too, and no compare and swap is made for any of them. */
+	fixture_parse(&fx, wide_ir, 0);
+	if (fx.parsed) {
+		status = ir_lower_run(&fx.module);
+		CHECK_I64(status, 0);
+		fixture_lower(&fx, "f");
+	}
+
+	if (fx.lowered) {
+		zc_buf_init(&actual);
+		print_function(&actual, &fx.module, &fx.func);
+		CHECK(strstr((const char *)actual.data, "$__atomic_fetch_add_8+0 call") != NULL);
+		CHECK(strstr((const char *)actual.data, "CAS") == NULL);
+		zc_buf_free(&actual);
+	}
+
+	fixture_close(&fx);
+	fixture_parse(&fx, wide_store_ir, 0);
+	if (fx.parsed) {
+		status = ir_lower_run(&fx.module);
+		CHECK_I64(status, 0);
+		fixture_lower(&fx, "f");
+	}
+
+	if (fx.lowered) {
+		zc_buf_init(&actual);
+		print_function(&actual, &fx.module, &fx.func);
+		CHECK(strstr((const char *)actual.data, "$__atomic_store_8+0 call") != NULL);
+		CHECK(strstr((const char *)actual.data, "CAS") == NULL);
+		zc_buf_free(&actual);
+	}
+
+	fixture_close(&fx);
+	fixture_parse(&fx, wide_cmpxchg_ir, 0);
+	if (fx.parsed) {
+		status = ir_lower_run(&fx.module);
+		CHECK_I64(status, 0);
+		fixture_lower(&fx, "f");
+	}
+
+	if (fx.lowered) {
+		zc_buf_init(&actual);
+		print_function(&actual, &fx.module, &fx.func);
+		CHECK(strstr((const char *)actual.data, "$__atomic_compare_exchange_8+0 call") != NULL);
+		CHECK(strstr((const char *)actual.data, "CAS") == NULL);
+		zc_buf_free(&actual);
+	}
+
+	fixture_close(&fx);
+
+	/* Selection that is given such an access without the call being made is a mistake of the caller. */
+	CHECK_I64(atomic_lowering_aborts(wide_load_ir), 1);
+	CHECK_I64(atomic_lowering_aborts(wide_store_ir), 1);
+	CHECK_I64(atomic_lowering_aborts(wide_ir), 1);
+	CHECK_I64(atomic_lowering_aborts(wide_cmpxchg_ir), 1);
+}
+
+/* Checks cas operand info: the compare register is read and written, the update register is read and the memory names only its base. */
+static void
+test_cas_operand_info(void)
+{
+	struct cg_operand_info info;
+	struct cg_inst inst;
+
+	memset(&inst, 0, sizeof(inst));
+	inst.opcode = M68K_CAS;
+	inst.operand_count = 3;
+	inst.op[0] = cg_opd_reg(CG_VREG_BASE, 4);
+	inst.op[1] = cg_opd_reg(CG_VREG_BASE + 1, 4);
+	inst.op[2] = cg_opd_mem(CG_VREG_BASE + 2, CG_REG_NONE, 1, 0, 4);
+	ask_operand_info(&inst, &info);
+	CHECK_U64(info.flags[0], CG_USE | CG_DEF);
+	CHECK_U64(info.flags[1], CG_USE);
+	CHECK_U64(info.flags[2], 0);
+	CHECK_U64(info.is_terminator, 0);
+	CHECK_U64(info.is_call, 0);
+	CHECK_U64(info.is_copy, 0);
+	CHECK_U64(list_length(info.clobbers), 0);
+	CHECK_U64(list_length(info.implicit_defs), 0);
+	CHECK_U64(list_length(info.implicit_uses), 0);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -7341,6 +7927,12 @@ main(void)
 	test_overaligned_slot();
 	test_tls_offset();
 	test_alloca_aligned();
+	test_atomic_load_store();
+	test_atomic_rmw();
+	test_cmpxchg();
+	test_fence_empty();
+	test_atomic_wide();
+	test_cas_operand_info();
 	test_every_ir_opcode_covered();
 
 	/* The semantic tests must have run the functions they build, on enough inputs. */

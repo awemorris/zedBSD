@@ -1084,6 +1084,18 @@ m68k_emit_inst(
 		m68k_emit_float(func, module, inst, out);
 		break;
 
+	case M68K_CAS:
+		/* The register compared, the register stored, and the memory they act on. */
+		m68k_emit_head(out, "cas", NULL, m68k_size_suffix(inst->op[0].size));
+		zc_buf_putc(out, '\t');
+		m68k_emit_operand(func, module, &inst->op[0], out);
+		zc_buf_puts(out, ", ");
+		m68k_emit_operand(func, module, &inst->op[1], out);
+		zc_buf_puts(out, ", ");
+		m68k_emit_operand(func, module, &inst->op[2], out);
+		zc_buf_putc(out, '\n');
+		break;
+
 	default:
 		zc_internal_error(__FILE__, __LINE__, "opcode without a mnemonic");
 		break;
