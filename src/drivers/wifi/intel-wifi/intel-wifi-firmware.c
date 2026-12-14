@@ -290,6 +290,58 @@ static const struct intel_wifi_firmware_image_id iwifi_firmware_images[] = {
 		0xb9e887a2U,
 		35896U,
 		242U
+	},
+	/*
+	 * The images of the board variants with an HR radio (V12 to V17).
+	 *
+	 * Value referenced: linux-firmware 20260410 (commit
+	 * dc85ccedc9c973682fbcf4d628ca61174bcc3120)
+	 * intel/iwlwifi/iwlwifi-ma-b0-hr-b0-89.ucode and
+	 * intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode (sizes and digests
+	 * measured by zedBSD; API and minor words read from the version record;
+	 * the loader length and the command count read from the same file).
+	 * Value referenced: linux-firmware 20261124 (commit
+	 * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+	 * intel/iwlwifi/iwlwifi-bz-b0-hr-b0-100.ucode (measured the same way).
+	 */
+	{
+		"intel/iwlwifi/iwlwifi-ma-b0-hr-b0-89.ucode",
+		1539788U,
+		{
+			0xb9U, 0xbeU, 0xe7U, 0x66U, 0xcaU, 0x9aU, 0xb0U, 0xd2U,
+			0xe7U, 0xd8U, 0xccU, 0x3eU, 0x95U, 0xcbU, 0x24U, 0x85U,
+			0xb5U, 0x8aU, 0x00U, 0x47U, 0xa8U, 0x23U, 0x92U, 0xf6U,
+			0x7bU, 0xafU, 0x51U, 0xf7U, 0x32U, 0x8dU, 0x42U, 0x91U},
+		89U,
+		0x735b75a4U,
+		13944U,
+		217U
+	},
+	{
+		"intel/iwlwifi/iwlwifi-bz-b0-hr-b0-100.ucode",
+		1584768U,
+		{
+			0x58U, 0x9aU, 0xccU, 0x51U, 0xddU, 0x27U, 0x53U, 0xbeU,
+			0x24U, 0xc0U, 0x35U, 0x5aU, 0xf8U, 0x07U, 0x4aU, 0x72U,
+			0xa4U, 0x3dU, 0xbaU, 0xbcU, 0xbfU, 0x2aU, 0x34U, 0xd7U,
+			0x09U, 0xf7U, 0xd8U, 0xaaU, 0xe4U, 0xffU, 0xc2U, 0xedU},
+		100U,
+		0x25f6c331U,
+		13944U,
+		230U
+	},
+	{
+		"intel/iwlwifi/iwlwifi-so-a0-hr-b0-89.ucode",
+		1526956U,
+		{
+			0x97U, 0xa4U, 0xe5U, 0x63U, 0x8eU, 0x57U, 0x9aU, 0xfeU,
+			0xd5U, 0xe8U, 0x60U, 0x72U, 0xc5U, 0xb3U, 0x68U, 0x7fU,
+			0x17U, 0x19U, 0xc5U, 0x16U, 0xcfU, 0x42U, 0x0aU, 0x7cU,
+			0xf7U, 0xb6U, 0xeeU, 0xd3U, 0xb8U, 0xc5U, 0xceU, 0xeeU},
+		89U,
+		0x735b75a4U,
+		13944U,
+		217U
 	}
 };
 
@@ -465,6 +517,8 @@ drv_intel_wifi_firmware_files_load(
  * only when the image matched its digest, parsed and agreed with the table's
  * version, loader length and command count, and the PNVM (a pinned file or the
  * copy of the image's own payload) holds a record for the variant's hardware.
+ * A variant whose firmware takes no platform data has no PNVM: none is read,
+ * copied or inspected, and the set holds no PNVM bytes.
  */
 int
 drv_intel_wifi_firmware_files_load_variant(
@@ -536,13 +590,14 @@ drv_intel_wifi_firmware_files_load_variant(
 		   variant->pnvm_source == INTEL_WIFI_PNVM_EMBEDDED) {
 		/* Copies the platform data out of the image. */
 		error = iwifi_copy_embedded_pnvm(&candidate);
-	} else if (error == 0) {
+	} else if (error == 0 &&
+		   variant->pnvm_source != INTEL_WIFI_PNVM_NONE) {
 		/* Refuses a variant whose platform data is not described. */
 		error = EINVAL;
 	}
 
 	/* Inspects the PNVM for a record of the variant's hardware. */
-	if (error == 0) {
+	if (error == 0 && variant->pnvm_source != INTEL_WIFI_PNVM_NONE) {
 		parsed = drv_intel_wifi_pnvm_inspect_hardware(
 			candidate.pnvm_bytes, candidate.pnvm_size,
 			variant->mac_type, variant->mac_type_alternate,
@@ -553,6 +608,7 @@ drv_intel_wifi_firmware_files_load_variant(
 
 	/* Refuses a PNVM without a record for the variant's hardware. */
 	if (error == 0 &&
+	    variant->pnvm_source != INTEL_WIFI_PNVM_NONE &&
 	    candidate.pnvm_inventory.supported_hardware_type_count == 0U) {
 		error = EILSEQ;
 	}
