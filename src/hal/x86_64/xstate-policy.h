@@ -133,7 +133,9 @@
 
 /*
  * Why a component the kernel allows was not enabled, as bits of
- * struct amd64_xstate_layout.dropped.  ABSENT means the processor lacks
+ * struct amd64_xstate_layout.dropped.  NO_XSAVE means the processor cannot
+ * use the XSAVE feature set at all, so every extended component is
+ * unavailable.  ABSENT means the processor lacks
  * the feature, which is not an error; LAYOUT means it reported a size or
  * offset the policy refuses; DISABLED means the caller did not allow it;
  * SIZE_MISMATCH means the processor's own size after XSETBV disagreed

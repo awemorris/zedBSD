@@ -92,6 +92,7 @@ amd64_xmm_store:
 	ret
 .size amd64_xmm_store, .-amd64_xmm_store
 
+/* Loads 32 bytes into YMM0 so the context self test has a wide register to track. */
 .global amd64_ymm_load
 .type amd64_ymm_load, @function
 amd64_ymm_load:
@@ -99,6 +100,7 @@ amd64_ymm_load:
 	ret
 .size amd64_ymm_load, .-amd64_ymm_load
 
+/* Stores YMM0 into 32 bytes so the context self test can read the wide register back. */
 .global amd64_ymm_store
 .type amd64_ymm_store, @function
 amd64_ymm_store:

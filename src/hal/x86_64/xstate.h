@@ -46,7 +46,9 @@
  * boot_cpu nonzero: the first CPU, once, before any other CPU starts and
  * before CR4 is written.  Collects this CPU's CPUID values, decides the
  * boot layout with amd64_xstate_choose(..., allow_avx512 = 1, ...) and
- * stores it.  Returns 1 when the layout uses XSAVE, 0 for FXSAVE.  When
+ * stores it, and records whether this processor leaves the x87 pointers of
+ * the previous context in place across a restore.  Returns 1 when the
+ * layout uses XSAVE, 0 for FXSAVE.  When
  * the build has the extended state switched off (the private switch in
  * xstate.c), it stores the FXSAVE layout with the dropped bits the choice
  * gave plus AMD64_XSTATE_DROP_BUILD_DISABLED, and returns 0.
@@ -93,9 +95,10 @@ void amd64_xstate_boot_finish(void);
 
 /*
  * Prints the boot layout as one line,
- * "A64 XSTATE mode=%s xcr0=%llx size=%u alloc=%u dropped=%x".  Boot CPU,
- * after amd64_xstate_cpu_select(1); may be called more than once (each
- * call prints the line).
+ * "A64 XSTATE mode=%s xcr0=%llx size=%u alloc=%u dropped=%x", and then
+ * whether a restore starts by clearing the x87 pointers,
+ * "A64 XSTATE fxleak=%d".  Boot CPU, after amd64_xstate_cpu_select(1); may
+ * be called more than once (each call prints both lines).
  */
 void amd64_xstate_report(void);
 
@@ -180,7 +183,9 @@ void amd64_xstate_save_switch(
 
 /*
  * Loads the calling CPU's state from area: FXRSTOR64 in FXSAVE mode,
- * otherwise XRSTOR64 with EDX:EAX = xcr0.
+ * otherwise XRSTOR64 with EDX:EAX = xcr0.  On a processor whose restore
+ * leaves the x87 pointers (FIP, FDP, FOP) of the previous context in place,
+ * FNINIT runs first so that none of them reaches the next context.
  *
  * area: not NULL; an area of this module or the initial image, whose
  * header amd64_xstate_header_valid() accepts and whose MXCSR has no bit

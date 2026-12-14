@@ -71,9 +71,11 @@ amd64_xstate_choose(
 	int xsave_usable;
 	int valid;
 
-	/* Refuses a missing argument without touching the layout. */
+	/* Refuses a missing CPUID record without touching the layout. */
 	if (cpuid == NULL)
 		return -1;
+
+	/* Refuses a missing layout to write. */
 	if (layout == NULL)
 		return -1;
 
@@ -170,8 +172,11 @@ amd64_xstate_choose(
 	for (index = XSTATE_POLICY_FIRST_EXTENDED;
 	     index <= XSTATE_POLICY_LAST_EXTENDED;
 	     index++) {
+		/* A component that was not enabled takes no room. */
 		if (chosen.component_size[index] == 0U)
 			continue;
+
+		/* Takes the end of this component when it lies further out. */
 		component_end = chosen.component_offset[index] +
 		    chosen.component_size[index];
 		if (component_end > end)
@@ -232,9 +237,11 @@ amd64_xstate_compatible(
 	uint64_t supported;
 	uint32_t index;
 
-	/* Refuses a missing argument. */
+	/* Refuses a missing boot layout. */
 	if (boot == NULL)
 		return 0;
+
+	/* Refuses a missing CPUID record. */
 	if (cpuid == NULL)
 		return 0;
 
@@ -242,9 +249,11 @@ amd64_xstate_compatible(
 	if (boot->mode == AMD64_XSTATE_MODE_FXSAVE)
 		return 1;
 
-	/* The CPU must enumerate XSAVE state at all. */
+	/* The CPU must have the leaf that enumerates XSAVE state. */
 	if (cpuid->max_basic_leaf < XSTATE_POLICY_LEAF_XSTATE)
 		return 0;
+
+	/* The CPU must report the XSAVE feature set. */
 	if ((cpuid->leaf1_ecx & AMD64_CPUID1_ECX_XSAVE) == 0U)
 		return 0;
 
@@ -275,10 +284,15 @@ amd64_xstate_compatible(
 	for (index = XSTATE_POLICY_FIRST_EXTENDED;
 	     index <= XSTATE_POLICY_LAST_EXTENDED;
 	     index++) {
+		/* A component the boot CPU did not enable need not match. */
 		if ((boot->xcr0 & ((uint64_t)1U << index)) == 0U)
 			continue;
+
+		/* Refuses a component that sits elsewhere on this CPU. */
 		if (cpuid->component_offset[index] != boot->component_offset[index])
 			return 0;
+
+		/* Refuses a component whose size differs on this CPU. */
 		if (cpuid->component_size[index] != boot->component_size[index])
 			return 0;
 	}
@@ -324,9 +338,11 @@ amd64_xstate_header_valid(
 	uint64_t state_bv;
 	uint32_t offset;
 
-	/* Refuses a missing argument. */
+	/* Refuses a missing layout. */
 	if (layout == NULL)
 		return 0;
+
+	/* Refuses a missing area. */
 	if (area == NULL)
 		return 0;
 

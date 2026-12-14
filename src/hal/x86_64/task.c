@@ -123,6 +123,7 @@ struct amd64_task *
 amd64_task_init_cpu(
 	int run_selftest)
 {
+	const struct amd64_xstate_layout *layout;
 	struct amd64_task *task;
 	hal_cpu_id_t cpu;
 
@@ -153,6 +154,8 @@ amd64_task_init_cpu(
 
 	/* Puts this CPU in the initial state, as the first XRSTOR of the area. */
 	amd64_xstate_restore(task->fp_area);
+
+	/* Publishes the task as this CPU's running task. */
 	tasklist_add(task);
 	amd64_percpu_current()->running_task = task;
 
@@ -160,8 +163,11 @@ amd64_task_init_cpu(
 	if (run_selftest) {
 		xmm_context_selftest();
 
+		/* Reads whether the processor was given the upper register halves. */
+		layout = amd64_xstate_get_layout();
+
 		/* Verifies the upper register halves where AVX is enabled. */
-		if ((amd64_xstate_get_layout()->xcr0 & AMD64_XFEATURE_AVX) != 0)
+		if ((layout->xcr0 & AMD64_XFEATURE_AVX) != 0U)
 			ymm_context_selftest();
 	}
 
@@ -214,12 +220,14 @@ hal_task_create(
 		return NULL;
 	hal_memset(task, 0, sizeof(*task));
 
-	/* Allocates the save area, and for a user task the signal areas. */
+	/* Allocates the task's own save area. */
 	task->fp_area = amd64_xstate_area_alloc(1U, &task->fp_area_raw);
 	if (task->fp_area == NULL) {
 		kernel_free(task);
 		return NULL;
 	}
+
+	/* Allocates the signal areas, which only a user task has. */
 	if (space != HAL_SPACE_SYS) {
 		task->signal_fp_areas = amd64_xstate_area_alloc(
 			HAL_SIGNAL_NEST_MAX,
@@ -292,6 +300,8 @@ hal_task_fork_current(
 	struct amd64_interrupt_frame *copy;
 	struct amd64_task *child;
 	uintptr_t *resume;
+	void *child_area;
+	void *parent_area;
 	unsigned depth;
 
 	/* Requires an active user frame and a user child address space. */
@@ -339,9 +349,9 @@ hal_task_fork_current(
 	 */
 	for (depth = 0; depth < current_task->signal_depth; depth++) {
 		child->signal_frame[depth] = current_task->signal_frame[depth];
-		amd64_xstate_copy(
-			amd64_xstate_area_at(child->signal_fp_areas, depth),
-			amd64_xstate_area_at(current_task->signal_fp_areas, depth));
+		child_area = amd64_xstate_area_at(child->signal_fp_areas, depth);
+		parent_area = amd64_xstate_area_at(current_task->signal_fp_areas, depth);
+		amd64_xstate_copy(child_area, parent_area);
 		child->signal_token[depth] = current_task->signal_token[depth];
 	}
 
@@ -504,6 +514,7 @@ hal_task_signal_enter(
 	uint32_t token)
 {
 	struct amd64_interrupt_frame *frame;
+	void *area;
 	unsigned depth;
 
 	UNUSED_PARAMETER(restorer);
@@ -526,8 +537,8 @@ hal_task_signal_enter(
 	/* Saves the interrupted integer and floating-point contexts. */
 	depth = current_task->signal_depth;
 	current_task->signal_frame[depth] = *frame;
-	amd64_xstate_save(
-		amd64_xstate_area_at(current_task->signal_fp_areas, depth));
+	area = amd64_xstate_area_at(current_task->signal_fp_areas, depth);
+	amd64_xstate_save(area);
 	current_task->signal_token[depth] = token;
 	current_task->signal_depth = depth + 1U;
 
@@ -551,6 +562,7 @@ hal_task_signal_return(
 	intptr_t *value)
 {
 	struct amd64_interrupt_frame *frame;
+	void *area;
 	unsigned depth;
 
 	/* Resolves the active frame when a current task exists. */
@@ -574,8 +586,8 @@ hal_task_signal_return(
 	/* Restores the integer result and floating-point context. */
 	*frame = current_task->signal_frame[depth];
 	*value = (intptr_t)frame->rax;
-	amd64_xstate_restore(
-		amd64_xstate_area_at(current_task->signal_fp_areas, depth));
+	area = amd64_xstate_area_at(current_task->signal_fp_areas, depth);
+	amd64_xstate_restore(area);
 	current_task->signal_token[depth] = 0;
 	current_task->signal_depth = depth;
 
@@ -1063,15 +1075,19 @@ ymm_context_selftest(
 	hal_task_context_switch(ymm_selftest_task);
 	amd64_ymm_store(observed);
 
-	/* Verifies the child stage and preserved main pattern in order. */
+	/* Requires the child to have run its first half. */
 	if (ymm_selftest_stage != 1)
 		HAL_FATAL("amd64 YMM initial task context corruption");
+
+	/* Requires the main pattern to have survived the switch to the child. */
 	equal = ymm_equal(observed, ymm_main_pattern);
 	if (!equal)
 		HAL_FATAL("amd64 YMM initial task context corruption");
 
 	/* Completes the second child round trip. */
 	hal_task_context_switch(ymm_selftest_task);
+
+	/* Requires the child to have run its second half. */
 	if (ymm_selftest_stage != 2)
 		HAL_FATAL("amd64 YMM self-test did not complete");
 
@@ -1551,13 +1567,18 @@ static void
 task_fp_wait_off_cpu(
 	struct amd64_task *task)
 {
+	int run_cpu;
+
 	/* The running task is handled by the caller with interrupts off. */
 	if (task == current_task)
 		return;
 
 	/* The CPU that is switching the task away saves its state last. */
-	while (__atomic_load_n(&task->run_cpu, __ATOMIC_ACQUIRE) >= 0)
+	run_cpu = __atomic_load_n(&task->run_cpu, __ATOMIC_ACQUIRE);
+	while (run_cpu >= 0) {
 		__asm__ volatile("pause");
+		run_cpu = __atomic_load_n(&task->run_cpu, __ATOMIC_ACQUIRE);
+	}
 }
 
 /*
@@ -1575,6 +1596,7 @@ task_fp_read(
 	size_t length;
 	bool enabled;
 
+	/* Takes the bytes the processor writes: the legacy region alone in FXSAVE mode. */
 	layout = amd64_xstate_get_layout();
 	if (layout->mode == AMD64_XSTATE_MODE_FXSAVE)
 		length = AMD64_XSTATE_LEGACY_SIZE;
@@ -1583,12 +1605,16 @@ task_fp_read(
 
 	/* A task that is on a processor has its live state written out first. */
 	if (task == current_task) {
+		/* Keeps a context switch from saving over the copy. */
 		enabled = hal_irq_disable();
 		amd64_xstate_save(task->fp_area);
 		hal_memcpy(copy, task->fp_area, length);
+
+		/* Gives the interrupts back to a caller that had them on. */
 		if (enabled)
 			hal_irq_enable();
 	} else {
+		/* Waits until the CPU switching the task away has saved it, then copies. */
 		task_fp_wait_off_cpu(task);
 		hal_memcpy(copy, task->fp_area, length);
 	}
@@ -1610,21 +1636,28 @@ task_fp_write_begin(
 	struct amd64_task *task,
 	bool *enabled)
 {
+	const struct amd64_xstate_layout *layout;
 	uint8_t *area;
 
+	/* Starts with the interrupts left as they were. */
 	area = task->fp_area;
 	*enabled = false;
 
 	/* A task that is on a processor has its live state written out first. */
 	if (task == current_task) {
+		/* Keeps a context switch from saving over the change. */
 		*enabled = hal_irq_disable();
 		amd64_xstate_save(area);
 	} else {
+		/* Waits until the CPU switching the task away has saved it. */
 		task_fp_wait_off_cpu(task);
 	}
 
 	/* Makes the legacy region hold values the caller may overwrite. */
-	amd64_xstate_materialize_legacy(amd64_xstate_get_layout(), area);
+	layout = amd64_xstate_get_layout();
+	amd64_xstate_materialize_legacy(layout, area);
+
+	/* Succeeded: the task's area, ready to be written. */
 	return area;
 }
 
@@ -1638,13 +1671,22 @@ task_fp_write_end(
 	uint8_t *area,
 	bool enabled)
 {
+	const struct amd64_xstate_layout *layout;
+	int valid;
+
+	/* Asks whether the processor would accept the area's header. */
+	layout = amd64_xstate_get_layout();
+	valid = amd64_xstate_header_valid(layout, area);
+
 	/* A header the processor would refuse is a kernel fault, not user input. */
-	if (!amd64_xstate_header_valid(amd64_xstate_get_layout(), area))
+	if (!valid)
 		HAL_FATAL("amd64 xstate header corrupt");
 
 	/* Returns the saved area to the live registers. */
 	if (task == current_task) {
 		amd64_xstate_restore(area);
+
+		/* Gives the interrupts back to a caller that had them on. */
 		if (enabled)
 			hal_irq_enable();
 	}
@@ -1661,13 +1703,17 @@ hal_task_get_user_fpregs(
 	struct amd64_task *task;
 	uint8_t area[AMD64_XSTATE_MIN_SIZE];
 
+	/* Resolves the task the debugger named. */
 	task = handle;
 
 	/* Requires a task and somewhere to report. */
 	if (task == NULL || registers == NULL)
 		return -1;
+
+	/* Takes a copy of the task's saved state with the x87 values in it. */
 	task_fp_read(task, area);
 
+	/* Reports the x87 control, status, pointers and registers. */
 	registers->control = (uint16_t)(area[AMD64_FX_FCW] |
 	    ((uint16_t)area[AMD64_FX_FCW + 1U] << 8));
 	registers->status = (uint16_t)(area[AMD64_FX_FSW] |
@@ -1695,13 +1741,17 @@ hal_task_set_user_fpregs(
 	uint8_t *area;
 	bool enabled;
 
+	/* Resolves the task the debugger named. */
 	task = handle;
 
 	/* Requires a task and something to write. */
 	if (task == NULL || registers == NULL)
 		return -1;
+
+	/* Opens the task's saved state for the change. */
 	area = task_fp_write_begin(task, &enabled);
 
+	/* Stores the x87 control, status, pointers and registers, then loads them. */
 	area[AMD64_FX_FCW] = (uint8_t)(registers->control & 0xffU);
 	area[AMD64_FX_FCW + 1U] = (uint8_t)((registers->control >> 8) & 0xffU);
 	area[AMD64_FX_FSW] = (uint8_t)(registers->status & 0xffU);
@@ -1729,13 +1779,17 @@ hal_task_get_user_vregs(
 	struct amd64_task *task;
 	uint8_t area[AMD64_XSTATE_MIN_SIZE];
 
+	/* Resolves the task the debugger named. */
 	task = handle;
 
 	/* Requires a task and somewhere to report. */
 	if (task == NULL || registers == NULL)
 		return -1;
+
+	/* Takes a copy of the task's saved state with the SSE values in it. */
 	task_fp_read(task, area);
 
+	/* Reports MXCSR, the mask of its writable bits, and the XMM registers. */
 	hal_memcpy(&registers->control, area + AMD64_FX_MXCSR, 4U);
 	registers->control_mask = amd64_xstate_mxcsr_mask();
 	hal_memcpy(registers->xmm, area + AMD64_FX_XMM, sizeof(registers->xmm));
@@ -1757,11 +1811,14 @@ hal_task_set_user_vregs(
 	uint32_t control;
 	bool enabled;
 
+	/* Resolves the task the debugger named. */
 	task = handle;
 
 	/* Requires a task and something to write. */
 	if (task == NULL || registers == NULL)
 		return -1;
+
+	/* Opens the task's saved state for the change. */
 	area = task_fp_write_begin(task, &enabled);
 
 	/*

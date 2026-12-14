@@ -55,8 +55,11 @@ prekern_amd64_cmain(
 	if (error != 0)
 		HAL_FATAL("amd64 boot CPU initialization failed");
 
+	/* Records the CR4 and extended-state decisions in the boot log. */
 	amd64_cpu_report_cr4();
 	amd64_xstate_report();
+
+	/* Establishes and selects the boot CPU's private state. */
 	prekern_amd64_percpu_bootstrap();
 
 	hal_puts("\nzedBSD " ZEDBSD_VERSION "\n");
