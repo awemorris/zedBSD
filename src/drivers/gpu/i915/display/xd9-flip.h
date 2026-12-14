@@ -84,8 +84,22 @@ struct i915_xd9_flip_frame {
 };
 
 /*
+ * The plane registers the console's check compares: the live surface's
+ * address, and the stride, control and size registers.
+ */
+struct i915_xd9_flip_plane {
+	uint32_t surface;
+	uint32_t stride;
+	uint32_t control;
+	uint32_t size;
+};
+
+/*
  * ==== The arithmetic (host-tested) ====
  */
+
+/* Decides whether the plane shows the firmware's picture again from the registers read now and the firmware's. */
+int drv_i915_xd9_flip_plane_is_firmware(int kept, int mode_restored, int panel_off, const struct i915_xd9_flip_plane *live, const struct i915_xd9_flip_plane *firmware);
 
 /* Reports the display window pages two buffers of the given size need. */
 unsigned drv_i915_xd9_flip_window_pages(uint32_t buffer_bytes);
@@ -153,6 +167,9 @@ int drv_i915_xd9_panel_set_mode(struct i915_device *device, uint32_t width, uint
 
 /* Gives the plane back the firmware's surface at the end of a lease. */
 int drv_i915_xd9_flip_release(struct i915_device *device);
+
+/* Reports nonzero when the panel's plane shows the firmware's picture, as it does when the flips never ran. */
+int drv_i915_xd9_flip_shows_firmware(void);
 
 /* Gives the flips up for the rest of the boot after a flip did not latch. */
 void drv_i915_xd9_flip_stop(struct i915_device *device);

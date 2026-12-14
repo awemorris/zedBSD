@@ -1658,8 +1658,10 @@ drv_i915_present_window(
 	 * and each line it paints is a whole-screen repaint of the boot
 	 * framebuffer, which is mapped uncached, so a run that logs as it
 	 * lights the panel would hold the worker, and every request behind
-	 * it, for seconds.  The console ends for good with the first flip
-	 * the node accepts.
+	 * it, for seconds.  The console leaves the screen with the first flip
+	 * the node accepts; the display core brings it back once no lease is
+	 * left, if a display driver then says the firmware's screen is shown
+	 * (the resident display adds no such operation, so it stays off).
 	 *
 	 * Procedure referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_driver.c
 	 * (i915_driver_hw_probe: the firmware framebuffer's console is

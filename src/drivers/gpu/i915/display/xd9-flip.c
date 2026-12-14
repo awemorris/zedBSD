@@ -232,7 +232,18 @@ struct i915_xd9_flip {
 	struct i915_xd9_fw_readout readout;
 	uint32_t firmware_stride;
 	uint32_t firmware_control;
+	uint32_t firmware_size;
 	uint32_t control;
+
+	/*
+	 * Whether the last end of a lease put the panel's active mode back to
+	 * the native one (a failure leaves the scaler on a smaller mode), and
+	 * whether a flip back to the firmware's surface that did not latch
+	 * left the plane on a buffer of the driver's.  The latter stays for
+	 * the boot: nothing shows that the plane has left the buffer.
+	 */
+	int mode_restored;
+	int kept;
 
 	/* Saved panel mode, eDP link parameters, PPS delays, and VBT fallback for modeset/recovery. */
 	uint32_t native_width;
@@ -691,7 +702,9 @@ drv_i915_xd9_flip_start(
 	flip->gm = &gt->mem;
 	flip->firmware_stride = registers.plane_stride[flip->readout.pipe];
 	flip->firmware_control = registers.plane_ctl[flip->readout.pipe];
+	flip->firmware_size = registers.plane_size[flip->readout.pipe];
 	flip->control = flip->firmware_control;
+	flip->mode_restored = 1;
 
 	/* The display window's pages for the panel's two buffers, the frames scanned out directly and the cursor's buffers. */
 	pages = drv_i915_xd9_flip_panel_window_pages(flip->readout.stride_bytes * flip->readout.height);
@@ -1365,9 +1378,12 @@ drv_i915_xd9_flip_release(
 	if (!flip->ready)
 		return 0;
 
-	/* Restores native scaler/plane size before flipping back the firmware's surface. */
-	if (flip->active_width != flip->native_width || flip->active_height != flip->native_height)
-		(void)drv_i915_xd9_panel_set_mode(device, flip->native_width, flip->native_height);
+	/* Restores native scaler/plane size before flipping back the firmware's surface; a mode that stays is told to the console's check. */
+	flip->mode_restored = 1;
+	if (flip->active_width != flip->native_width || flip->active_height != flip->native_height) {
+		if (drv_i915_xd9_panel_set_mode(device, flip->native_width, flip->native_height) != 0)
+			flip->mode_restored = 0;
+	}
 	error = i915_xd9_flip_restore(flip);
 
 	/* The waits need the interrupt no longer, and the session's space no longer names the buffers. */
@@ -1381,6 +1397,7 @@ drv_i915_xd9_flip_release(
 	if (error != 0) {
 		kern_logf("i915: xd9-flip: the firmware's surface 0x%08x did not come back at the end of the lease\n", flip->readout.surf);
 		drv_i915_xd9_step_fail(I915_XD9_STEP_FLIP, "the firmware's surface did not come back", error);
+		flip->kept = 1;
 		flip->ready = 0;
 		return error;
 	}
@@ -1392,6 +1409,107 @@ drv_i915_xd9_flip_release(
 
 	/* Succeeded: the firmware's surface is on the screen. */
 	return 0;
+}
+
+/*
+ * Decides whether the plane shows the firmware's picture again, from the
+ * registers read now and the ones the firmware left.
+ *
+ * Nonzero only when no flip back failed to latch (kept), the last lease's
+ * end put the panel's mode back, the panel is on, and the live surface and
+ * the stride, control and size registers are the firmware's.  The surface
+ * is compared by its address.
+ */
+int
+drv_i915_xd9_flip_plane_is_firmware(
+	int kept,
+	int mode_restored,
+	int panel_off,
+	const struct i915_xd9_flip_plane *live,
+	const struct i915_xd9_flip_plane *firmware)
+{
+	/* A flip back that did not latch: the plane may still read a buffer of the driver's. */
+	if (kept)
+		return 0;
+
+	/* The scaler may still be on a smaller mode than the firmware's. */
+	if (!mode_restored)
+		return 0;
+
+	/* A panel that is off shows nothing of it. */
+	if (panel_off)
+		return 0;
+
+	/* The surface, then the registers that shape it. */
+	if ((live->surface & I915_XD9_PLANE_SURF_ADDRESS) != (firmware->surface & I915_XD9_PLANE_SURF_ADDRESS))
+		return 0;
+	if (live->stride != firmware->stride)
+		return 0;
+	if (live->control != firmware->control)
+		return 0;
+	if (live->size != firmware->size)
+		return 0;
+
+	/* Succeeded: the firmware's picture is on the plane. */
+	return 1;
+}
+
+/*
+ * Reports nonzero when the panel's plane shows the firmware's picture, as
+ * it does when the flips never ran.  The caller holds the lease mutex with
+ * no lease held.
+ *
+ * The answer comes from the registers as they are now: the surface the
+ * plane scans out live, and its stride, control and size.  What the driver
+ * last armed does not tell, since a flip back that did not latch is armed
+ * all the same.
+ */
+int
+drv_i915_xd9_flip_shows_firmware(void)
+{
+	struct i915_xd9_flip *flip;
+	struct i915_xd9_flip_plane live;
+	struct i915_xd9_flip_plane firmware;
+	unsigned pipe;
+	int shows;
+
+	flip = &i915_xd9_flip_state;
+
+	/* Flips that never started left the plane as the firmware set it. */
+	if (flip->mmio == NULL)
+		return 1;
+
+	/* The plane as it is now. */
+	pipe = flip->readout.pipe;
+	live.surface = drv_i915_xd9_plane_surf_live(&flip->io, pipe);
+	live.stride = drv_i915_xd_io_read(&flip->io, I915_XD9_PLANE_STRIDE(pipe));
+	live.control = drv_i915_xd_io_read(&flip->io, I915_XD9_PLANE_CTL(pipe));
+	live.size = drv_i915_xd_io_read(&flip->io, I915_XD9_PLANE_SIZE(pipe));
+
+	/* The plane as the firmware left it. */
+	firmware.surface = flip->readout.surf;
+	firmware.stride = flip->firmware_stride;
+	firmware.control = flip->firmware_control;
+	firmware.size = flip->firmware_size;
+
+	shows = drv_i915_xd9_flip_plane_is_firmware(flip->kept, flip->mode_restored, flip->panel_is_off, &live, &firmware);
+	if (shows == 0) {
+		kern_logf("i915: xd9-flip: the plane is not the firmware's yet (surface 0x%08x stride 0x%x control 0x%08x size 0x%08x; the firmware's 0x%08x 0x%x 0x%08x 0x%08x; kept %d, mode restored %d, panel off %d)\n",
+		    (unsigned)live.surface,
+		    (unsigned)live.stride,
+		    (unsigned)live.control,
+		    (unsigned)live.size,
+		    (unsigned)firmware.surface,
+		    (unsigned)firmware.stride,
+		    (unsigned)firmware.control,
+		    (unsigned)firmware.size,
+		    flip->kept,
+		    flip->mode_restored,
+		    flip->panel_is_off);
+	}
+
+	/* Succeeded: the answer. */
+	return shows;
 }
 
 /*
@@ -1429,8 +1547,10 @@ drv_i915_xd9_flip_stop(
 	faults = flip->faults;
 	live = drv_i915_xd9_plane_surf_live(&flip->io, flip->readout.pipe);
 
-	/* Writes the firmware's surface back and gives it the same time to latch. */
+	/* Writes the firmware's surface back and gives it the same time to latch; one that does not latch leaves the plane on a buffer. */
 	error = i915_xd9_flip_restore(flip);
+	if (error != 0)
+		flip->kept = 1;
 
 	/* No more waits, no more mapping in the session's space, and no frame bound but one the plane still shows. */
 	i915_xd9_flip_irq_disable(flip);

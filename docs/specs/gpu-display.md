@@ -502,7 +502,7 @@ See [the device interface](gpu-interface.md) for the general rules.
   cancels the return, so handing the display from one client to the next does
   not show the console. `KERN_SYSTEM_SHOW_CONSOLE` asks for the return at once
   when no lease is held. If a device cannot say (it has no such operation, as every
-  driver at present), is busy or not showing the boot screen, the console stays
+  driver does except xe and the i915 boot framebuffer display on Gen9), is busy or not showing the boot screen, the console stays
   off the display, and the kernel logs the reason once per boot. The boot's splash
   and logo and `/dev/graphics` do not come back. The console never comes back on a
   board where the display driver gave the boot framebuffer's memory away for good

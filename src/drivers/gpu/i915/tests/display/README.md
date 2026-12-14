@@ -7,6 +7,7 @@ The host tests of the i915 display, built with the host compiler and never by th
   script runs all of them, together with the check that no `xd-*.c` reaches `internal.h`.
 - `host-gen9-*-test.c` test the display 9 code (`display/gen9-*.c`) on `gen9-fake-hw.c`.
 - `host-bootfb-test.c` and `host-capture-test.c` test the boot framebuffer and the capture display.
+- `host-bootfb-console-test.c` tests the boot framebuffer display's answer to the display core's question whether the text console may draw again (`console_surface`, and the flipped plane's check in `xd9-flip.c`).
 
 Every test is built by the display host library: all of `display/*.c` (each its own
 translation unit) plus `trace.c`, `host-kernel.c`, `host-test.c` and the test's own sources, under
