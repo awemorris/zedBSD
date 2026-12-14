@@ -44,6 +44,8 @@ struct mount;
 #define VM_OBJECT_FAULT_RECLAIM_RETRIES	4U
 #define VM_OBJECT_BACKING_SNAPSHOT_MAX	1024U
 #define VM_OBJECT_CACHE_OBJECTS		256U
+/* How many cheapest objects one eviction tries when a page walk finds them busy. */
+#define VM_OBJECT_EVICT_ATTEMPTS	8U
 #define VM_OBJECT_CACHE_PAGES		16U /* Bounded transfer vector, not retention. */
 /* A read with at least MIN bytes left goes to its buffer in runs of up to MAX bytes, not through pages. */
 #define VM_OBJECT_READ_THROUGH_MIN	(256U * 1024U)
