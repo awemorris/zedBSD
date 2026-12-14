@@ -80,7 +80,7 @@ static int place_union_bitfield(struct fe_ctx *ctx, struct fe_member *member);
 static int member_has_const(const struct fe_type *type);
 static void agg_collect(struct fe_ctx *ctx, const struct fe_type *type, uint64_t base, struct zc_vec *leaves);
 static void agg_sort(struct zc_vec *leaves);
-static void print_type(const struct fe_type *type, struct zc_buf *out);
+static void print_type(const struct fe_type *type, struct zc_buf *out, const char *bool_name);
 static void layout_flexible_member(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *member, uint64_t *bit_cursor);
 static enum zc_ctype basic_ctype(enum fe_type_kind kind);
 static int type_size_status(struct fe_ctx *ctx, const struct fe_type *type, uint64_t *size);
@@ -547,6 +547,7 @@ fe_type_size(
 	const struct zc_loc *loc)
 {
 	struct zc_buf text;
+	const char *bool_name;
 	uint64_t size;
 	int status;
 
@@ -555,9 +556,15 @@ fe_type_size(
 	if (status == SIZE_OK)
 		return size;
 
-	/* Names the type in the diagnostic. */
+	/* Names the type in the diagnostic, with the spelling of the standard. */
 	zc_buf_init(&text);
-	fe_type_print(type, &text);
+	bool_name = "_Bool";
+	if (ctx->options->standard >= FE_STD_C23)
+		bool_name = "bool";
+
+	print_type(type, &text, bool_name);
+	zc_buf_putc(&text, 0);
+	text.length--;
 
 	/* Reports why the type has no size. */
 	if (status == SIZE_INCOMPLETE)
@@ -1193,7 +1200,7 @@ fe_type_print(
 	struct zc_buf *out)
 {
 	/* Writes the words. */
-	print_type(type, out);
+	print_type(type, out, "_Bool");
 
 	/* Ends the text with a NUL that is not part of the length. */
 	zc_buf_putc(out, 0);
@@ -2183,11 +2190,18 @@ agg_sort(
 	}
 }
 
-/* Writes a type in words, as fe_type_print does. */
+/*
+ * Writes a type in words, as fe_type_print does, with bool_name as the
+ * name of the boolean type.
+ *
+ * Values referenced: [C23] 6.4.1 paragraph 3 (bool is the spelling of _Bool
+ * in C23, so its diagnostics name the type bool).
+ */
 static void
 print_type(
 	const struct fe_type *type,
-	struct zc_buf *out)
+	struct zc_buf *out,
+	const char *bool_name)
 {
 	const struct fe_func_info *info;
 	const char *tag;
@@ -2200,7 +2214,7 @@ print_type(
 	switch (type->kind) {
 	case FE_TY_POINTER:
 		zc_buf_puts(out, "pointer to ");
-		print_type(type->base, out);
+		print_type(type->base, out, bool_name);
 		return;
 
 	case FE_TY_ARRAY:
@@ -2211,7 +2225,7 @@ print_type(
 		else
 			zc_buf_puts(out, "array[] of ");
 
-		print_type(type->base, out);
+		print_type(type->base, out, bool_name);
 		return;
 
 	case FE_TY_FUNCTION:
@@ -2225,7 +2239,7 @@ print_type(
 				if (index != 0)
 					zc_buf_puts(out, ", ");
 
-				print_type(info->params[index].type, out);
+				print_type(info->params[index].type, out, bool_name);
 			}
 
 			if (info->variadic != 0)
@@ -2233,7 +2247,7 @@ print_type(
 		}
 
 		zc_buf_puts(out, ") returning ");
-		print_type(type->base, out);
+		print_type(type->base, out, bool_name);
 		return;
 
 	case FE_TY_STRUCT:
@@ -2254,7 +2268,10 @@ print_type(
 	}
 
 	/* The basic types are named by their keywords. */
-	zc_buf_puts(out, basic_name(type->kind));
+	if (type->kind == FE_TY_BOOL)
+		zc_buf_puts(out, bool_name);
+	else
+		zc_buf_puts(out, basic_name(type->kind));
 }
 
 /* Places a flexible array member at the end of a struct. */

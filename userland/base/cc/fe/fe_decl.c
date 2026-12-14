@@ -762,6 +762,23 @@ parse_declspec(
 			fe_advance(&ctx->lexer);
 			break;
 
+		case FE_KW_DECIMAL32:
+		case FE_KW_DECIMAL64:
+		case FE_KW_DECIMAL128:
+			/*
+			 * Values referenced: [C23] 6.7.3.1p3 (a decimal floating type
+			 * shall not be used when the implementation does not support
+			 * them), 6.10.10.4 (the support is conditional).
+			 *
+			 * The declaration goes on as one of double, so that one
+			 * diagnostic is all it costs.
+			 */
+			zc_error(ctx->diag, &loc, "decimal floating types are not supported");
+			spec->counts[FE_SPEC_DOUBLE]++;
+			spec->has_type_word = 1;
+			fe_advance(&ctx->lexer);
+			break;
+
 		case FE_KW_STRUCT:
 		case FE_KW_UNION:
 		case FE_KW_ENUM:
@@ -3634,7 +3651,12 @@ parse_old_style_declarations(
 	return 0;
 }
 
-/* Parses and checks a _Static_assert declaration. */
+/*
+ * Parses and checks a static assertion.
+ *
+ * Procedure referenced: [C23] 6.7.12 (the message of a static assertion is
+ * optional; a condition that is zero is a diagnosed error); [C17] 6.7.10.
+ */
 static int
 parse_static_assert(
 	struct fe_ctx *ctx)
@@ -3649,6 +3671,8 @@ parse_static_assert(
 	int from_system;
 	int status;
 	int known;
+	int is_comma;
+	int is_close;
 
 	/* Takes the keyword, which is an extension of the dialect. */
 	token = fe_peek(&ctx->lexer, 0);
@@ -3676,31 +3700,43 @@ parse_static_assert(
 		return -1;
 	}
 
-	status = fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the static assertion condition");
-	if (status == 0) {
-		skip_declaration(ctx);
-		return -1;
+	/* Without a comma the assertion has no message, which is C23 and an extension before it. */
+	shown = NULL;
+	is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
+	is_close = token_is_punct(ctx, 0, FE_P_RPAREN);
+	if (is_comma == 0 && is_close != 0) {
+		fe_extension(ctx, &loc, from_system, FE_EXT_STATIC_ASSERT_MESSAGE, "a static assertion without a message");
+	} else {
+		status = fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the static assertion condition");
+		if (status == 0) {
+			skip_declaration(ctx);
+			return -1;
+		}
+
+		/* Reads the message, a string literal. */
+		token = fe_peek(&ctx->lexer, 0);
+		message_loc = token->loc;
+		message = token->bytes;
+		if (token->kind != FE_T_STRING) {
+			zc_error(ctx->diag, &message_loc, "expected a string literal in the static assertion");
+			skip_declaration(ctx);
+			return -1;
+		}
+
+		shown = "";
+		if (message != NULL && token->element_size == 1)
+			shown = (const char *)message;
+
+		fe_advance(&ctx->lexer);
 	}
 
-	/* Reads the message, a string literal. */
-	token = fe_peek(&ctx->lexer, 0);
-	message_loc = token->loc;
-	message = token->bytes;
-	if (token->kind != FE_T_STRING) {
-		zc_error(ctx->diag, &message_loc, "expected a string literal in the static assertion");
-		skip_declaration(ctx);
-		return -1;
+	/* A condition that is false stops the translation with the message, when there is one. */
+	if (known == 1 && value == 0) {
+		if (shown != NULL)
+			zc_error(ctx->diag, &loc, "static assertion failed: %s", shown);
+		else
+			zc_error(ctx->diag, &loc, "static assertion failed");
 	}
-
-	shown = "";
-	if (message != NULL && token->element_size == 1)
-		shown = (const char *)message;
-
-	/* A condition that is false stops the translation with the message. */
-	if (known == 1 && value == 0)
-		zc_error(ctx->diag, &loc, "static assertion failed: %s", shown);
-
-	fe_advance(&ctx->lexer);
 
 	status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the static assertion");
 	if (status == 0) {
@@ -4763,6 +4799,9 @@ specifier_keyword(
 	case FE_KW_UNSIGNED:
 	case FE_KW_BOOL:
 	case FE_KW_COMPLEX:
+	case FE_KW_DECIMAL32:
+	case FE_KW_DECIMAL64:
+	case FE_KW_DECIMAL128:
 	case FE_KW_STRUCT:
 	case FE_KW_UNION:
 	case FE_KW_ENUM:

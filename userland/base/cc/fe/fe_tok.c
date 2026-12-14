@@ -70,6 +70,12 @@ struct punct_entry {
  * Every keyword spelling of C90 6.1.1, the extensions that zedBSD's headers
  * use, and the keywords of the later standards.  Constant for the life of
  * the program; fe_lexer_init interns the entries a standard accepts.
+ *
+ * Values referenced: [C23] 6.4.1 (the keywords and, in paragraph 3, the
+ * alternative spellings _Bool, _Alignas, _Alignof, _Static_assert and
+ * _Thread_local of bool, alignas, alignof, static_assert and thread_local),
+ * 6.4.4.6 (true and false), 6.7.3.6 (typeof and typeof_unqual), 6.7.3.1
+ * (_BitInt and the decimal floating types).
  */
 static const struct keyword_entry keyword_table[] = {
 	{ "auto", FE_KW_AUTO, KW_LEVEL_ALL },
@@ -133,12 +139,34 @@ static const struct keyword_entry keyword_table[] = {
 	{ "_Atomic", FE_KW_ATOMIC, KW_LEVEL_C11 },
 	{ "_Generic", FE_KW_GENERIC, KW_LEVEL_C99 },
 	{ "_Noreturn", FE_KW_NORETURN, KW_LEVEL_C11 },
-	{ "_Thread_local", FE_KW_THREAD_LOCAL, KW_LEVEL_C11 }
+	{ "_Thread_local", FE_KW_THREAD_LOCAL, KW_LEVEL_C11 },
+	{ "bool", FE_KW_BOOL, KW_LEVEL_C23 },
+	{ "true", FE_KW_TRUE, KW_LEVEL_C23 },
+	{ "false", FE_KW_FALSE, KW_LEVEL_C23 },
+	{ "alignas", FE_KW_ALIGNAS, KW_LEVEL_C23 },
+	{ "alignof", FE_KW_ALIGNOF, KW_LEVEL_C23 },
+	{ "static_assert", FE_KW_STATIC_ASSERT, KW_LEVEL_C23 },
+	{ "thread_local", FE_KW_THREAD_LOCAL, KW_LEVEL_C23 },
+	{ "nullptr", FE_KW_NULLPTR, KW_LEVEL_C23 },
+	{ "typeof", FE_KW_TYPEOF, KW_LEVEL_C23 },
+	{ "typeof_unqual", FE_KW_TYPEOF_UNQUAL, KW_LEVEL_C23 },
+	{ "constexpr", FE_KW_CONSTEXPR, KW_LEVEL_C23 },
+	{ "_BitInt", FE_KW_BITINT, KW_LEVEL_C23 },
+	{ "_Decimal32", FE_KW_DECIMAL32, KW_LEVEL_C23 },
+	{ "_Decimal64", FE_KW_DECIMAL64, KW_LEVEL_C23 },
+	{ "_Decimal128", FE_KW_DECIMAL128, KW_LEVEL_C23 },
+	{ "__typeof__", FE_KW_TYPEOF, KW_LEVEL_ALL },
+	{ "__typeof", FE_KW_TYPEOF, KW_LEVEL_ALL },
+	{ "__typeof_unqual__", FE_KW_TYPEOF_UNQUAL, KW_LEVEL_ALL },
+	{ "__typeof_unqual", FE_KW_TYPEOF_UNQUAL, KW_LEVEL_ALL }
 };
 
 /*
  * Every punctuator of C90 6.1.5 and 6.1.6 that reaches the parser, with
  * its spelling.  Constant for the life of the program.
+ *
+ * Values referenced: [C23] 6.4.6 paragraph 1 (the punctuator ::, which the
+ * preprocessor makes one token only in C23).
  */
 static const struct punct_entry punct_table[] = {
 	{ "[", FE_P_LBRACKET },
@@ -186,7 +214,8 @@ static const struct punct_entry punct_table[] = {
 	{ "|=", FE_P_OR_ASSIGN },
 	{ ",", FE_P_COMMA },
 	{ ";", FE_P_SEMICOLON },
-	{ "...", FE_P_ELLIPSIS }
+	{ "...", FE_P_ELLIPSIS },
+	{ "::", FE_P_COLONCOLON }
 };
 
 static int lexer_read_pp(struct fe_lexer *lexer, struct pp_token *token);
@@ -218,6 +247,10 @@ static void token_begin(struct fe_token *token, const struct pp_token *pp_token,
 static void token_set_zero_int(struct fe_token *token);
 static int convert_integer(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
 static int convert_float(struct fe_lexer *lexer, const struct pp_token *pp_token, struct fe_token *token);
+static int strip_digit_separators(struct fe_lexer *lexer, const struct pp_token *pp_token, int is_hex, int is_float, struct pp_token *stripped);
+static int has_decimal_float_suffix(const char *text, size_t length);
+static int separator_digit(int character, int is_hex_digit);
+static int parse_binary_digits(const char *digits, size_t length, uint64_t *value);
 static int hex_digit_value(int character);
 static int int_const_type_is_signed(enum fe_int_const_type type);
 static enum zc_ctype int_const_type_ctype(enum fe_int_const_type type);
@@ -395,7 +428,10 @@ fe_accept_keyword(
 /*
  * Converts a pp-number to an integer or floating constant token (C90 6.1.3.1, 6.1.3.2): 1, or 0 after a diagnostic.
  *
- * Procedure referenced: [C90] 6.1.3.1 (floating constants), 6.1.3.2 (integer constants).
+ * Procedure referenced: [C90] 6.1.3.1 (floating constants), 6.1.3.2 (integer constants);
+ * [C23] 6.4.4.2 (the binary prefix 0b and 0B, and the digit separator '
+ * between two digits of a digit sequence) and 6.4.4.3 (the digit separator in
+ * the digit sequences of a floating constant).
  *
  * A failed conversion leaves an int constant of value 0, so the parser can
  * go on.
@@ -406,11 +442,14 @@ fe_convert_pp_number(
 	const struct pp_token *pp_token,
 	struct fe_token *token)
 {
+	struct pp_token plain;
 	const char *text;
 	size_t length;
 	size_t index;
 	int is_hex;
+	int is_binary;
 	int is_float;
+	int has_separator;
 	int status;
 	int character;
 
@@ -420,27 +459,44 @@ fe_convert_pp_number(
 	text = pp_token->spelling;
 	length = pp_token->length;
 
-	/* A hexadecimal number starts with 0x or 0X. */
+	/* A hexadecimal number starts with 0x or 0X, a binary one with 0b or 0B. */
 	is_hex = 0;
+	is_binary = 0;
 	if (length >= 2 && text[0] == '0') {
 		if (text[1] == 'x' || text[1] == 'X')
 			is_hex = 1;
+		else if (text[1] == 'b' || text[1] == 'B')
+			is_binary = 1;
 	}
 
 	/*
 	 * A number is a floating constant when it has a decimal point, a
 	 * decimal exponent, or a hexadecimal binary exponent.  The letter e is
-	 * a digit in a hexadecimal number, so it does not count there.
+	 * a digit in a hexadecimal number, so it does not count there, and a
+	 * binary constant has no exponent.
 	 */
 	is_float = 0;
+	has_separator = 0;
 	for (index = 0; index < length; index++) {
 		character = (unsigned char)text[index];
-		if (character == '.')
+		if (character == '\'')
+			has_separator = 1;
+		else if (character == '.')
 			is_float = 1;
-		else if (is_hex == 0 && (character == 'e' || character == 'E'))
+		else if (is_hex == 0 && is_binary == 0 && (character == 'e' || character == 'E'))
 			is_float = 1;
 		else if (is_hex != 0 && (character == 'p' || character == 'P'))
 			is_float = 1;
+	}
+
+	/* The digit separators are taken out of the digits, which the conversions below read. */
+	plain = *pp_token;
+	if (has_separator != 0) {
+		status = strip_digit_separators(lexer, pp_token, is_hex, is_float, &plain);
+		if (status == 0) {
+			token_set_zero_int(token);
+			return 0;
+		}
 	}
 
 	/* A hexadecimal floating constant is a C99 feature. */
@@ -451,7 +507,9 @@ fe_convert_pp_number(
 			return 0;
 		}
 
-		status = parse_hex_float(lexer, pp_token, token);
+		status = parse_hex_float(lexer, &plain, token);
+		token->spelling = pp_token->spelling;
+		token->length = pp_token->length;
 		if (status == 0)
 			return 0;
 
@@ -461,7 +519,9 @@ fe_convert_pp_number(
 
 	/* Converts a decimal floating constant. */
 	if (is_float != 0) {
-		status = convert_float(lexer, pp_token, token);
+		status = convert_float(lexer, &plain, token);
+		token->spelling = pp_token->spelling;
+		token->length = pp_token->length;
 		if (status == 0)
 			return 0;
 
@@ -470,7 +530,9 @@ fe_convert_pp_number(
 	}
 
 	/* Converts an integer constant. */
-	status = convert_integer(lexer, pp_token, token);
+	status = convert_integer(lexer, &plain, token);
+	token->spelling = pp_token->spelling;
+	token->length = pp_token->length;
 	if (status == 0)
 		return 0;
 
@@ -481,7 +543,8 @@ fe_convert_pp_number(
 /*
  * Converts a character constant to its value (C90 6.1.3.4): 1, or 0 after a diagnostic.
  *
- * Procedure referenced: [C90] 6.1.3.4 (character constants); [C17] 6.4.4.4p10 and p11 (the u and U constants and their implementation-defined values).
+ * Procedure referenced: [C90] 6.1.3.4 (character constants); [C17] 6.4.4.4p10 and p11 (the u and U constants and their implementation-defined values);
+ * [C23] 6.4.4.5p9 to p12 (a u8, u or U constant is one character whose value is one code unit; the u8 constant has type char8_t).
  *
  * A narrow constant of one character has the value of its byte as the
  * target's char widened to int; one of several characters has the bytes
@@ -551,6 +614,13 @@ fe_convert_char_constant(
 		    element_array[1] >= 0xDC00 && element_array[1] <= 0xDFFF)
 			is_pair = 1;
 
+		/* C23 makes a character that needs two code units a constraint violation; C11 and C17 keep the first surrogate. */
+		if (is_pair != 0 && lexer->options->standard >= FE_STD_C23) {
+			zc_error(lexer->diag, &pp_token->loc, "the character does not fit in one char16_t code unit");
+			zc_vec_free(&elements);
+			return 0;
+		}
+
 		if (is_pair != 0) {
 			zc_warning(lexer->diag, &pp_token->loc, "the character does not fit in char16_t: its first surrogate is the value");
 		} else if (elements.count > 1) {
@@ -563,6 +633,26 @@ fe_convert_char_constant(
 		zc_vec_free(&elements);
 
 		/* Succeeded: the constant has its value. */
+		return 1;
+	}
+
+	/* A u8 constant is one UTF-8 code unit, of the unsigned type char8_t. */
+	if (kind == FE_CHAR_UTF8) {
+		if (elements.count > 1) {
+			/* The first byte of a character of several bytes starts with 11. */
+			if ((first & 0xC0) == 0xC0)
+				zc_error(lexer->diag, &pp_token->loc, "the character does not fit in one UTF-8 code unit");
+			else
+				zc_error(lexer->diag, &pp_token->loc, "a character constant with a u8 prefix has more than one character");
+
+			zc_vec_free(&elements);
+			return 0;
+		}
+
+		token->int_value = zc_int_wrap(first, 8, 0);
+		zc_vec_free(&elements);
+
+		/* Succeeded: the constant is its code unit. */
 		return 1;
 	}
 
@@ -1767,6 +1857,12 @@ token_set_zero_int(
 
 /*
  * Converts a pp-number that is an integer constant: 1, or 0 after a diagnostic.
+ *
+ * Procedure referenced: [C90] 6.1.3.2 (integer constants); [C23] 6.4.4.2
+ * (binary constants, whose type list is that of octal and hexadecimal ones,
+ * paragraph 6).
+ *
+ * The digit separators are already out of the text.
  */
 static int
 convert_integer(
@@ -1793,11 +1889,14 @@ convert_integer(
 	length = pp_token->length;
 	token_begin(token, pp_token, FE_T_INT_CONST);
 
-	/* The prefix gives the base: 0x or 0X is hexadecimal, a leading 0 octal, anything else decimal. */
+	/* The prefix gives the base: 0x or 0X is hexadecimal, 0b or 0B binary, a leading 0 octal, anything else decimal. */
 	base = 10;
 	start = 0;
 	if (length >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
 		base = 16;
+		start = 2;
+	} else if (length >= 2 && text[0] == '0' && (text[1] == 'b' || text[1] == 'B')) {
+		base = 2;
 		start = 2;
 	} else if (text[0] == '0') {
 		base = 8;
@@ -1808,6 +1907,8 @@ convert_integer(
 	while (end < length) {
 		if (base == 16)
 			digit = hex_digit_value((unsigned char)text[end]);
+		else if (base == 2 && text[end] != '0' && text[end] != '1')
+			digit = -1;
 		else if (text[end] >= '0' && text[end] <= '9')
 			digit = text[end] - '0';
 		else
@@ -1846,7 +1947,11 @@ convert_integer(
 	}
 
 	/* Reads the value; one past 64 bits is too large for any type. */
-	status = zc_int_parse(text + start, end - start, base, &value);
+	if (base == 2)
+		status = parse_binary_digits(text + start, end - start, &value);
+	else
+		status = zc_int_parse(text + start, end - start, base, &value);
+
 	if (status != 0) {
 		zc_error(lexer->diag, &pp_token->loc, "integer constant \"%s\" is too large", text);
 		token_set_zero_int(token);
@@ -1885,6 +1990,171 @@ convert_integer(
 }
 
 /*
+ * Converts length binary digits (0 and 1, no prefix, no suffix): 0, or 1 when the value does not fit in 64 bits.
+ *
+ * Values referenced: [C23] 6.4.4.2 paragraph 1 (a binary constant is the
+ * digits 0 and 1 after the prefix 0b or 0B).
+ */
+static int
+parse_binary_digits(
+	const char *digits,
+	size_t length,
+	uint64_t *value)
+{
+	size_t index;
+	uint64_t accumulated;
+
+	/* Shifts each digit in; a 1 shifted out of the top would be lost. */
+	accumulated = 0;
+	for (index = 0; index < length; index++) {
+		if ((accumulated >> 63) != 0)
+			return 1;
+
+		accumulated = (accumulated << 1) | (uint64_t)(digits[index] - '0');
+	}
+
+	/* Publishes the value. */
+	*value = accumulated;
+
+	/* Succeeded: the digits fit in 64 bits. */
+	return 0;
+}
+
+/*
+ * Tells whether a digit separator may stand next to character: 1 or 0.
+ *
+ * Values referenced: [C23] 6.4.4.2 and 6.4.4.3 (a separator is written
+ * between two digits of one digit sequence: decimal digits, or hexadecimal
+ * ones in the digits of a hexadecimal constant before its exponent).
+ */
+static int
+separator_digit(
+	int character,
+	int is_hex_digit)
+{
+	/* A hexadecimal digit sequence takes the letters a to f. */
+	if (is_hex_digit != 0)
+		return hex_digit_value(character) >= 0;
+
+	/* Any other digit sequence is decimal. */
+	return character >= '0' && character <= '9';
+}
+
+/*
+ * Copies a number without its digit separators into *stripped: 1, or 0 after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.4.4.2 (integer constants) and 6.4.4.3
+ * (floating constants): a separator is written between two digits of the
+ * same digit sequence, so none stands next to the prefix, the point, the
+ * exponent letter, the sign or the suffix, and two do not follow each other.
+ *
+ * *stripped is the token with the text changed; the arena keeps the text.
+ */
+static int
+strip_digit_separators(
+	struct fe_lexer *lexer,
+	const struct pp_token *pp_token,
+	int is_hex,
+	int is_float,
+	struct pp_token *stripped)
+{
+	const char *text;
+	char *copy;
+	size_t length;
+	size_t index;
+	size_t count;
+	int in_exponent;
+	int before;
+	int after;
+
+	text = pp_token->spelling;
+	length = pp_token->length;
+	copy = zc_arena_alloc(lexer->arena, length + 1, 1);
+
+	/* Walks the text; the exponent of a hexadecimal constant has decimal digits. */
+	in_exponent = 0;
+	count = 0;
+	for (index = 0; index < length; index++) {
+		if (is_hex != 0 && (text[index] == 'p' || text[index] == 'P'))
+			in_exponent = 1;
+
+		if (text[index] != '\'') {
+			copy[count] = text[index];
+			count++;
+			continue;
+		}
+
+		/* A separator needs a digit on each side. */
+		before = 0;
+		after = 0;
+		if (index > 0)
+			before = separator_digit((unsigned char)text[index - 1], is_hex != 0 && in_exponent == 0);
+
+		if (index + 1 < length)
+			after = separator_digit((unsigned char)text[index + 1], is_hex != 0 && in_exponent == 0);
+
+		if (before == 0 || after == 0) {
+			if (is_float != 0)
+				zc_error(lexer->diag, &pp_token->loc, "invalid digit separator in a floating constant");
+			else
+				zc_error(lexer->diag, &pp_token->loc, "invalid digit separator in an integer constant");
+
+			return 0;
+		}
+	}
+
+	copy[count] = '\0';
+	*stripped = *pp_token;
+	stripped->spelling = copy;
+	stripped->length = count;
+
+	/* Succeeded: the digits are one run. */
+	return 1;
+}
+
+/*
+ * Tells whether a floating constant ends in the suffix of a decimal floating type: 1 or 0.
+ *
+ * Values referenced: [C23] 6.4.4.3 (the decimal floating suffixes df, dd,
+ * dl, DF, DD and DL).  The text before the suffix must itself be a
+ * floating constant without a suffix.
+ */
+static int
+has_decimal_float_suffix(
+	const char *text,
+	size_t length)
+{
+	size_t mantissa_length;
+	enum fe_float_const_type type;
+	int first;
+	int second;
+	int valid;
+
+	/* The suffix is two letters of the same case, d first. */
+	if (length < 3)
+		return 0;
+
+	first = (unsigned char)text[length - 2];
+	second = (unsigned char)text[length - 1];
+	valid = 0;
+	if (first == 'd' && (second == 'f' || second == 'd' || second == 'l'))
+		valid = 1;
+	else if (first == 'D' && (second == 'F' || second == 'D' || second == 'L'))
+		valid = 1;
+
+	if (valid == 0)
+		return 0;
+
+	/* What comes before it has to be a whole floating constant. */
+	valid = float_syntax(text, length - 2, &mantissa_length, &type);
+	if (valid == 0 || mantissa_length != length - 2)
+		return 0;
+
+	/* Succeeded: a floating constant with a decimal suffix. */
+	return 1;
+}
+
+/*
  * Converts a pp-number that is a decimal floating constant: 1, or 0 after a diagnostic.
  */
 static int
@@ -1897,6 +2167,7 @@ convert_float(
 	enum fe_float_const_type type;
 	enum zc_fp_format format;
 	unsigned status;
+	int is_decimal_suffix;
 	int valid;
 
 	token_begin(token, pp_token, FE_T_FLOAT_CONST);
@@ -1904,7 +2175,16 @@ convert_float(
 	/* Checks the form and splits off the suffix. */
 	valid = float_syntax(pp_token->spelling, pp_token->length, &mantissa_length, &type);
 	if (valid == 0) {
-		zc_error(lexer->diag, &pp_token->loc, "invalid floating constant \"%s\"", pp_token->spelling);
+		/* C23 names the suffixes of the decimal floating types, which this compiler does not support. */
+		is_decimal_suffix = 0;
+		if (lexer->options->standard >= FE_STD_C23)
+			is_decimal_suffix = has_decimal_float_suffix(pp_token->spelling, pp_token->length);
+
+		if (is_decimal_suffix != 0)
+			zc_error(lexer->diag, &pp_token->loc, "decimal floating constants are not supported");
+		else
+			zc_error(lexer->diag, &pp_token->loc, "invalid floating constant \"%s\"", pp_token->spelling);
+
 		token_set_zero_int(token);
 		return 0;
 	}

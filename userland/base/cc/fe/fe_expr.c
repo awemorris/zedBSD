@@ -780,6 +780,10 @@ parse_primary(
 		return expr;
 
 	case FE_T_INT_CONST:
+		/* A binary constant is an extension before C23. */
+		if (token->length >= 2 && token->spelling[0] == '0' && (token->spelling[1] == 'b' || token->spelling[1] == 'B'))
+			fe_extension(ctx, &loc, token->from_system_header, FE_EXT_BINARY_CONSTANT, "binary constants");
+
 		/* An integer constant keeps the type its suffix and size gave it. */
 		expr = fe_expr_new(ctx, FE_E_INT, &loc);
 		expr->int_value = token->int_value;
@@ -831,6 +835,23 @@ parse_primary(
 		    keyword == FE_KW_VA_END ||
 		    keyword == FE_KW_VA_COPY) {
 			expr = parse_va_builtin(ctx, keyword);
+			return expr;
+		}
+
+		/*
+		 * The predefined constants true and false have type bool.
+		 *
+		 * Values referenced: [C23] 6.4.4.6 paragraph 3 (true has the value 1
+		 * and false the value 0, both of type bool).
+		 */
+		if (keyword == FE_KW_TRUE || keyword == FE_KW_FALSE) {
+			expr = fe_expr_new(ctx, FE_E_INT, &loc);
+			expr->int_value = 0;
+			if (keyword == FE_KW_TRUE)
+				expr->int_value = 1;
+
+			expr->int_type = FE_ICT_BOOL;
+			fe_advance(&ctx->lexer);
 			return expr;
 		}
 
