@@ -14,7 +14,7 @@
  * test checks su_required_directory_mode(), that the class rule still
  * preserves var as a whole, and that su_required_dirs_make() makes the
  * directory in a temporary root (missing, again, wrong mode, not a
- * directory).  That su_base_after() calls it is checked by
+ * directory; var/tmp, var/mail and shm).  That su_base_after() calls it is checked by
  * tests/sysinst-after-required-dirs-host-test.sh.
  *
  *   mkdir -p build/tmp/sysinst-include
@@ -70,16 +70,26 @@ path_mode(int root_fd, const char *path, mode_t *kind)
 }
 
 static void
-expect_made(int root_fd, const char *what)
+expect_dir(int root_fd, const char *what, const char *path)
 {
 	mode_t kind;
 	int mode;
 
-	mode = path_mode(root_fd, "var/tmp", &kind);
+	kind = 0;
+	mode = path_mode(root_fd, path, &kind);
 	if (mode < 0 || kind != S_IFDIR || mode != 01777) {
-		printf("FAIL %s: var/tmp kind %o mode %o, want directory 1777\n", what, (unsigned)kind, mode);
+		printf("FAIL %s: %s kind %o mode %o, want directory 1777\n", what, path, (unsigned)kind, mode);
 		failures++;
 	}
+}
+
+/* var/tmp, var/mail and shm are all made with the mode. */
+static void
+expect_made(int root_fd, const char *what)
+{
+	expect_dir(root_fd, what, "var/tmp");
+	expect_dir(root_fd, what, "var/mail");
+	expect_dir(root_fd, what, "shm");
 }
 
 static void
@@ -135,7 +145,8 @@ test_make(void)
 	expect_made(root_fd, "(b) again");
 
 	/* (c) Wrong mode: given the mode. */
-	if (fchmodat(root_fd, "var/tmp", 0755, 0) != 0) {
+	if (fchmodat(root_fd, "var/tmp", 0755, 0) != 0 || fchmodat(root_fd, "var/mail", 0755, 0) != 0 ||
+	    fchmodat(root_fd, "shm", 0755, 0) != 0) {
 		printf("FAIL (c) chmod: %s\n", strerror(errno));
 		failures++;
 	}
@@ -191,6 +202,8 @@ test_make(void)
 
 	/* Cleans up what the test made. */
 	(void)unlinkat(root_fd, "var/tmp", 0);
+	(void)unlinkat(root_fd, "var/mail", AT_REMOVEDIR);
+	(void)unlinkat(root_fd, "shm", AT_REMOVEDIR);
 	(void)unlinkat(root_fd, "var", AT_REMOVEDIR);
 	close(root_fd);
 	(void)rmdir(root);
@@ -204,12 +217,23 @@ main(void)
 	expect_mode("var", 0U);
 	expect_mode("var/tmpx", 0U);
 	expect_mode("var/tmp/x", 0U);
-	expect_mode("var/mail", 0U);
+	expect_mode("var/mail", 01777U);
+	expect_mode("/var/mail", 01777U);
+	expect_mode("var/mail/x", 0U);
+	expect_mode("var/mailx", 0U);
+	expect_mode("shm", 01777U);
+	expect_mode("/shm", 01777U);
+	expect_mode("shm/x", 0U);
+	expect_mode("shmx", 0U);
 	expect_mode("tmp", 0U);
 	expect_mode("", 0U);
 	expect_mode(NULL, 0U);
 	if (su_classify_path("var/tmp") != SU_CLASS_PRESERVE) {
 		printf("FAIL var/tmp is no longer preserved\n");
+		failures++;
+	}
+	if (su_classify_path("var/mail") != SU_CLASS_PRESERVE) {
+		printf("FAIL var/mail is no longer preserved\n");
 		failures++;
 	}
 	test_make();

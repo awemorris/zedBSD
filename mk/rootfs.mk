@@ -180,7 +180,7 @@ $(4)/.stamp: $(ROOTFS_CONFIG_STAMP) $(2) mk/rootfs.mk \
 		done; true
 # Every directory is 0755 (but the sticky ones) before the lists' modes,
 # so that a --mode a list gives a directory stays.
-	@find $(4) \( -path $(4)/tmp -o -path $(4)/shm -o -path $(4)/var/tmp \) \
+	@find $(4) \( -path $(4)/tmp -o -path $(4)/shm -o -path $(4)/var/mail -o -path $(4)/var/tmp \) \
 		-prune -o -type d -exec chmod 0755 {} +
 	@set -e; umask 022; \
 		cfg_items=""; \

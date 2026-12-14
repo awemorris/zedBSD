@@ -21,7 +21,7 @@ if [ -z "$tree" ] || [ ! -d "$tree" ]; then
 	exit 2
 fi
 
-for name in tmp shm var/tmp; do
+for name in tmp shm var/mail var/tmp; do
 	mode=$(stat -c %a "$tree/$name" 2>/dev/null)
 	if [ "$mode" = 1777 ]; then
 		echo "ok   tree /$name $mode"
@@ -31,22 +31,35 @@ for name in tmp shm var/tmp; do
 	fi
 done
 
+# The Sleuth Kit's fls may print junk after a name (it shows "mail" and "home"
+# as "mail^^" and "homea"), so a name matches by its prefix.
+#
+# Echoes the mode istat shows for the directory NAME (one or two components
+# under the root), or nothing when the image has no such directory.
+image_mode() {
+	LC_ALL=C; export LC_ALL
+	parent=
+	for part in $(echo "$1" | tr / ' '); do
+		inode=$(fls -f ufs2 "$image" $parent | awk -v want="$part" '{n = $2; sub(":", "", n); if (index($3, want) == 1) print n}' | head -n 1)
+		if [ -z "$inode" ]; then
+			return 0
+		fi
+		parent=$inode
+	done
+	istat -f ufs2 "$image" "$parent" | sed -n 's/^mode: //p'
+}
+
 if [ -n "$image" ]; then
 	if command -v fls >/dev/null 2>&1 && command -v istat >/dev/null 2>&1; then
-		var=$(fls -f ufs2 "$image" | awk '{n = $2; sub(":", "", n); if ($3 == "var") print n}' | head -n 1)
-		tmp=$(fls -f ufs2 "$image" "$var" | awk '{n = $2; sub(":", "", n); if ($3 == "tmp") print n}' | head -n 1)
-		if [ -z "$tmp" ]; then
-			echo "FAIL image has no /var/tmp"
-			failures=$((failures + 1))
-		else
-			mode=$(istat -f ufs2 "$image" "$tmp" | sed -n 's/^mode: //p')
+		for name in tmp shm var/mail var/tmp; do
+			mode=$(image_mode "$name")
 			if [ "$mode" = drwxrwxrwt ]; then
-				echo "ok   image /var/tmp $mode"
+				echo "ok   image /$name $mode"
 			else
-				echo "FAIL image /var/tmp mode '$mode', want drwxrwxrwt"
+				echo "FAIL image /$name mode '$mode', want drwxrwxrwt"
 				failures=$((failures + 1))
 			fi
-		fi
+		done
 	else
 		echo "skip image (fls/istat not installed)"
 	fi

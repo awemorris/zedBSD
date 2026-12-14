@@ -283,8 +283,9 @@ struct intel_wifi_transport {
  * INTEL_WIFI_TRANSPORT_RX_DESCRIPTOR_COUNT completions of that size), the
  * receive doorbell (AX210: CSR 0x1c80; BZ: CSR 0x460 with index | ((queue +
  * 512) << 16)), the fatal causes and the routing.  It accepts what the MMIO
- * layer accepts, except the radio INTEL_WIFI_ANY: the radio must be bound
- * before.
+ * layer accepts (radio GF, HR1 or HR2 on the AX210 set; GF, FM, WH, HR1 or
+ * HR2 on the BZ set), except the radio INTEL_WIFI_ANY: the radio must be
+ * bound before.
  */
 int drv_intel_wifi_trans_gen2_init(
 	struct intel_wifi_transport *transport,

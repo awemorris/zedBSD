@@ -35,21 +35,29 @@ fi
 
 failures=0
 
-# The call must be outside any "if (prune" or "if (packages" block: its line is indented by one tab only.
-if printf '%s\n' "$body" | grep -q '^	[^	].*su_required_dirs_make('; then
-	echo "ok   su_base_after calls su_required_dirs_make at its top level"
-elif printf '%s\n' "$body" | grep -q 'su_required_dirs_make('; then
-	echo "FAIL su_required_dirs_make is called inside a condition of su_base_after"
-	failures=$((failures + 1))
-else
+# Finds the calls and the statement of su_base_after (at one tab of indentation)
+# each is inside.  A call under a condition on prune, packages, placed or failed
+# (or on the call's own line) is not "always", so it does not count.
+result=$(printf '%s\n' "$body" | awk '
+	/^\t[^\t\n]/ && !/^\t\/\*/ { header = $0 }
+	/su_required_dirs_make\(/ {
+		calls++
+		if (header ~ /prune|packages|placed|failed/ || $0 ~ /(prune|packages|placed|failed)/)
+			conditional++
+	}
+	END { printf "%d %d\n", calls, conditional }
+')
+calls=${result% *}
+conditional=${result#* }
+
+if [ "$calls" -eq 0 ]; then
 	echo "FAIL su_base_after does not call su_required_dirs_make"
 	failures=$((failures + 1))
-fi
-
-# The call must not be under "if (prune" / "if (packages": no deeper-indented call line
-# is accepted above, so a call inside such a block is found by the elif.
-if printf '%s\n' "$body" | grep -q '^	if (.*su_required_dirs_make('; then
-	echo "FAIL the call is the condition of an if"
+elif [ "$conditional" -ne 0 ]; then
+	echo "FAIL su_required_dirs_make is called only under a condition in su_base_after"
+	failures=$((failures + 1))
+else
+	echo "ok   su_base_after calls su_required_dirs_make whatever prune and packages are"
 fi
 
 if [ "$failures" -ne 0 ]; then

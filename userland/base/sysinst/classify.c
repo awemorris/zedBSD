@@ -32,7 +32,9 @@ static const struct {
 	const char *path;
 	uint32_t mode;
 } su_required_directories[] = {
-	{ "var/tmp", 01777U }
+	{ "var/tmp", 01777U },
+	{ "var/mail", 01777U },
+	{ "shm", 01777U }
 };
 
 #define SU_REQUIRED_DIRECTORY_COUNT (sizeof(su_required_directories) / sizeof(su_required_directories[0]))

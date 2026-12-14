@@ -1917,6 +1917,24 @@ drv_intel_wifi_device_effective_revision(
 }
 
 /*
+ * Reports the widest channel the radio may use on this board.
+ *
+ * Not implemented yet: every board is reported at 160 MHz, the width the
+ * driver uses today.
+ */
+uint16_t
+drv_intel_wifi_device_radio_width_limit(
+	uint16_t rf_type,
+	uint16_t subdevice)
+{
+	(void)rf_type;
+	(void)subdevice;
+
+	/* Reports the width every board is driven with today. */
+	return INTEL_WIFI_DEVICE_WIDTH_160_MHZ;
+}
+
+/*
  * Reports whether a row takes a subsystem device number: 1 when it does, 0
  * when not.
  *
