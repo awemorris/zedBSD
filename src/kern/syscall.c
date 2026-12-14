@@ -8054,7 +8054,7 @@ sys_sigtimedwait_call(
 	info.si_pid = selected.pid;
 	info.si_uid = selected.uid;
 	info.si_status = selected.status;
-	info.si_addr = selected.address;
+	info.si_addr = (void *)selected.address;
 	kern_memcpy(&info.si_value, &selected.value, sizeof(selected.value));
 	if (args[1] != 0) {
 		error = copyout(&info, args[1], sizeof(info));
