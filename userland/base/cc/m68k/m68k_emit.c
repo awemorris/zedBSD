@@ -588,8 +588,9 @@ m68k_function_has_spill_slot(
  * Assigns slot offsets from a6 below the callee-saved saves and returns how far the lowest slot byte is below a6.
  *
  * The slots are placed as cg_frame_assign orders them, from the lowest address up, and the whole area is lowered
- * until its start keeps the largest alignment.  a6 is a multiple of 4 and no more is known of it, so a slot
- * aligned to more than 4 cannot be honoured.
+ * until its start keeps the largest alignment.  a6 is a multiple of 2 and no more is known of it (a caller built
+ * by another compiler keeps a7 only to 2), so a slot aligned to more than 4 cannot be honoured here: the selection
+ * gives such a slot room to round its address up and lays it out aligned to 4.
  */
 static uint64_t
 m68k_layout_slots(
@@ -605,9 +606,9 @@ m68k_layout_slots(
 	/* Places the slots upward from the lowest address of the area. */
 	area_end = cg_frame_assign(func, 0, &max_align);
 
-	/* A larger alignment than a6 has cannot be kept. */
+	/* A larger alignment than the frame keeps must have been taken care of by the selection. */
 	if (max_align > M68K_FRAME_ALIGN)
-		zc_internal_error(__FILE__, __LINE__, "frame slot aligned to more than 4 bytes");
+		zc_internal_error(__FILE__, __LINE__, "frame slot aligned to more than 4 bytes was not rounded by the selection");
 
 	/* The area ends where the saves begin, so its start is that far below a6, rounded so that every offset keeps its alignment. */
 	depth = cg_align_up(save_bytes + area_end, M68K_FRAME_ALIGN);
