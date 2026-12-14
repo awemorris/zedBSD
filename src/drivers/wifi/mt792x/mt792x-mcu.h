@@ -62,15 +62,19 @@ enum mt792x_mcu_kind {
  * STATUS_BYTE: one status byte (patch semaphore and finish).  UNI_STATUS:
  * the unified result (echoed command number and a 32-bit status).
  * PAYLOAD: the caller reads the payload.  NONE: the firmware is not
- * expected to answer (a stray answer is dropped by sequence).  A unified
- * command whose option asks for an acknowledgement is always answered, so
- * its builder never says NONE.
+ * expected to answer, but may (a stray answer is dropped by sequence), so
+ * the sequence number is held back for a while after the command.  NEVER:
+ * the firmware never answers (a scan request, for one), so the sequence
+ * number is free at once and no slot is kept.  A unified command whose
+ * option asks for an acknowledgement is always answered, so its builder
+ * never says NONE or NEVER.
  */
 enum mt792x_mcu_answer {
 	MT792X_MCU_ANSWER_NONE = 0,
 	MT792X_MCU_ANSWER_STATUS_BYTE = 1,
 	MT792X_MCU_ANSWER_UNI_STATUS = 2,
-	MT792X_MCU_ANSWER_PAYLOAD = 3
+	MT792X_MCU_ANSWER_PAYLOAD = 3,
+	MT792X_MCU_ANSWER_NEVER = 4
 };
 
 /*
@@ -185,8 +189,10 @@ int drv_mt792x_mcu_encode(enum mt792x_gen gen,
  * extended identifier 0x87, and sequence 0 are LEGACY_UNSOLICITED; the rest
  * is ANSWER.  (A legacy 0x27 is a debug message; a unified 0x27 is the
  * remain-on-channel grant, which arrives with option bit 2.)  payload is
- * the bytes after the header up to the header's length field or the frame's
- * end, whichever is shorter.  Returns 0; EINVAL for NULL or a frame shorter
+ * the bytes after the header up to the end the header's length field gives
+ * or the frame's end, whichever is shorter.  The length field counts from
+ * itself, so that end is the field's offset in the frame (24 on connac2, 32
+ * on connac3) plus its value.  Returns 0; EINVAL for NULL or a frame shorter
  * than the header.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
