@@ -11,7 +11,7 @@
 # in C89 and build with any C89 compiler, the tree's own included.
 #
 
-PROGS := cc c89 c99 c17 cpp as ld
+PROGS := cc c89 c99 c11 c17 cpp as ld
 
 cc_SRCS := \
 	driver/ccd_main.c \

@@ -74,6 +74,18 @@ enum i386_op {
 	I386_GOT_BASE,
 	/* C11 atomics */
 	I386_XCHG, I386_LOCK_XADD, I386_LOCK_CMPXCHG, I386_LOCK_CMPXCHG8B, I386_LOCK_ARITH,
+	/*
+	 * An 8-byte atomic access of a 586 or later, expanded when the text is
+	 * written.  Operand 0 is an immediate, the kind: 0 load, 1 store,
+	 * 2 exchange, 3 add, 4 subtract, 5 and, 6 or, 7 xor, 8 compare and
+	 * exchange.  Operand 1 is the slot of the addresses: the object's at
+	 * offset 0 and, for a compare and exchange, the expected value's at
+	 * offset 4.  Then the slot of the 8-byte value (every kind but a load)
+	 * and the slot of the result (every kind but a store): the old value
+	 * of 8 bytes, or 0 or 1 in 4 bytes for a compare and exchange.
+	 * Clobbers eax, ecx, edx, ebx and esi.
+	 */
+	I386_ATOMIC8,
 	I386_OP_LIMIT
 };
 

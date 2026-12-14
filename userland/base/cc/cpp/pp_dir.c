@@ -2081,31 +2081,36 @@ install_standard_predefines(
 }
 
 /*
- * Installs __STDC_VERSION__, __STDC_HOSTED__ and, for C17, __STDC_UTF_16__ and __STDC_UTF_32__.
+ * Installs __STDC_VERSION__, __STDC_HOSTED__ and, from C11 on, __STDC_UTF_16__ and __STDC_UTF_32__.
  *
  * The macros are defined like command-line ones.  __STDC_NO_COMPLEX__,
  * __STDC_NO_ATOMICS__, __STDC_NO_THREADS__, __STDC_NO_VLA__ and the Annex
  * macros are not defined: the compiler supports what they would deny, or
  * does not claim what they would state.
  *
- * Values referenced: C99 6.10.8 (__STDC_VERSION__ 199901L); C17 6.10.8.1
- * (__STDC_VERSION__ 201710L) and 6.10.8.2 (__STDC_UTF_16__, __STDC_UTF_32__).
+ * Values referenced: [C23] Annex M.4 and [C17] Annex M.3 (__STDC_VERSION__
+ * 199901L for C99, 201112L for C11, 201710L for C17 and 202311L for C23);
+ * [C17] 6.10.8.2 and [C23] 6.10.10.2 (__STDC_UTF_16__, __STDC_UTF_32__).
  */
 static void
 install_c99_predefines(
 	struct pp_state *pp)
 {
 	/* Names the language edition. */
-	if (pp->options->standard == PP_STD_C17)
+	if (pp->options->standard >= PP_STD_C23)
+		pp_define_option(pp, "__STDC_VERSION__=202311L", 0);
+	else if (pp->options->standard >= PP_STD_C17)
 		pp_define_option(pp, "__STDC_VERSION__=201710L", 0);
+	else if (pp->options->standard >= PP_STD_C11)
+		pp_define_option(pp, "__STDC_VERSION__=201112L", 0);
 	else
 		pp_define_option(pp, "__STDC_VERSION__=199901L", 0);
 
 	/* A hosted implementation says so. */
 	pp_define_option(pp, "__STDC_HOSTED__=1", 0);
 
-	/* C17 states that char16_t and char32_t literals are UTF-16 and UTF-32. */
-	if (pp->options->standard == PP_STD_C17) {
+	/* C11 and later state that char16_t and char32_t literals are UTF-16 and UTF-32. */
+	if (pp->options->standard >= PP_STD_C11) {
 		pp_define_option(pp, "__STDC_UTF_16__=1", 0);
 		pp_define_option(pp, "__STDC_UTF_32__=1", 0);
 	}
