@@ -230,15 +230,13 @@ work_setup(void)
 	const char *temporary;
 	int status;
 
-	/* The fixed directory under the temporary directory; one left by an earlier run is as good. */
+	/* A private directory under the temporary directory, made afresh. */
 	temporary = getenv("TMPDIR");
 	if (temporary == NULL || temporary[0] == '\0')
 		temporary = "/tmp";
 	CHECK(strlen(temporary) + 64 < sizeof(work_directory));
-	snprintf(work_directory, sizeof(work_directory), "%s/zcc-test-driver", temporary);
-	status = mkdir(work_directory, 0777);
-	if (status != 0)
-		CHECK(errno == EEXIST);
+	snprintf(work_directory, sizeof(work_directory), "%s/zcc-test-driver-XXXXXX", temporary);
+	CHECK(mkdtemp(work_directory) != NULL);
 
 	/* The directory of this run, which no earlier run has made. */
 	snprintf(run_directory, sizeof(run_directory), "%s/run-%ld-%ld", work_directory, (long)getpid(), (long)time(NULL));
