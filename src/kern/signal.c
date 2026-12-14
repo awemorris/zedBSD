@@ -909,7 +909,7 @@ signal_fill_user_info(
 	user_info->si_pid = info->pid;
 	user_info->si_uid = info->uid;
 	user_info->si_status = info->status;
-	user_info->si_addr = (uint64_t)info->address;
+	user_info->si_addr = (void *)info->address;
 	kern_memcpy(&user_info->si_value, &info->value, sizeof(info->value));
 }
 

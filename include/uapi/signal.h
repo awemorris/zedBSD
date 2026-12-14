@@ -83,8 +83,11 @@ extern "C" {
 
 /*
  * si_code values are positive for kernel-generated events and non-positive
- * for process-generated events.  All public signal records use fixed-width
- * fields so their layout is identical in the ILP32 and LP64 ABIs.
+ * for process-generated events.  The public signal records have the same
+ * size and offsets in the ILP32 and LP64 ABIs.  They use fixed-width fields;
+ * where POSIX gives a member a pointer type (sigev_notify_function,
+ * sigev_notify_attributes, si_addr), the pointer is followed or preceded by a
+ * pad that fills the eight bytes it takes on LP64.
  */
 #define SI_USER	0
 #define SI_QUEUE	(-1)
@@ -165,6 +168,12 @@ struct sigevent {
 #endif
 };
 
+/*
+ * si_addr is a pointer, as POSIX gives it.  On an ILP32 target it is
+ * padded to the eight bytes the member always took; the pad comes first on a
+ * big-endian target so the address stays at the same offset as the low half
+ * of the 64-bit value it replaced (36 rather than 32).
+ */
 typedef struct siginfo {
 	int32_t si_signo;
 	int32_t si_errno;
@@ -174,10 +183,25 @@ typedef struct siginfo {
 	uint32_t si_uid;
 	int32_t si_status;
 	uint32_t si_reserved1;
-	uint64_t si_addr;
+#ifdef KERN_USER_ABI_LP64
+	void *si_addr;
+#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	uint32_t __si_addr_pad;
+	void *si_addr;
+#else
+	void *si_addr;
+	uint32_t __si_addr_pad;
+#endif
 	union sigval si_value;
 	uint64_t si_reserved[10];
 } siginfo_t;
+
+_Static_assert(
+	sizeof(siginfo_t) == 128U,
+	"zedBSD siginfo must remain 128 bytes");
+_Static_assert(
+	offsetof(siginfo_t, si_value) == 40U,
+	"zedBSD siginfo value must stay at offset 40");
 
 struct sigaltstack_record {
 	uapi_ptr_t ss_sp;

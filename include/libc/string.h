@@ -2,6 +2,7 @@
 #ifndef KERN_STRING_H
 #define KERN_STRING_H
 
+#include <features.h>
 #include <locale.h>
 
 #ifdef __cplusplus
@@ -68,6 +69,11 @@ char *strsep(char **, const char *);
 int strverscmp(const char *, const char *);
 int timingsafe_bcmp(const void *, const void *, size_t);
 int timingsafe_memcmp(const void *, const void *, size_t);
+
+#if __LIBC_BSD_VISIBLE
+/* Also declared in <strings.h>, as FreeBSD and glibc have it in both. */
+void explicit_bzero(void *, size_t);
+#endif
 
 
 /*

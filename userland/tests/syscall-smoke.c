@@ -1162,7 +1162,7 @@ catch_fault_siginfo(
 	ucontext_t *context = opaque_context;
 	int valid = signo == SIGBUS && info != NULL && context != NULL &&
 		    info->si_signo == SIGBUS && info->si_code == BUS_ADRERR &&
-		    info->si_addr == expected_fault_address &&
+		    (uintptr_t)info->si_addr == expected_fault_address &&
 		    context->uc_mcontext.mc_pc != 0 &&
 		    context->uc_mcontext.mc_sp != 0;
 
