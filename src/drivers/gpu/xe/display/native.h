@@ -194,8 +194,9 @@ struct xe_direct {
 /*
  * The registers of the firmware's pipe and plane, as read before the
  * driver writes any: what drv_xe_native_check() decides on.  The
- * transcoder's timing words (horizontal and vertical totals, blank and
- * sync, in the de-regs.h layouts) and its variable refresh control are
+ * transcoder's timing words (its horizontal total and sync, its vertical
+ * total, blank and sync, in the de-regs.h layouts) and its variable
+ * refresh control are
  * what the panel's refreshes are decided from and what the end of a
  * lease puts back.
  */
@@ -381,8 +382,10 @@ drv_xe_native_refresh_millihz(
  * are read, and drv_xe_native_refresh_list() decides; msa_ignored is the
  * sink's DPCD 0x007 bit 6 when the DPCD was read.  When the refresh
  * measured at the start differs from the firmware's listed one by more
- * than an eighth of it, the list is dropped (count 0).  The decision, the
- * sink's bytes and every listed refresh are logged.
+ * than a quarter of it, the list is dropped (count 0): a coarse check
+ * only, since that measure counts whole frames over about 100 ms (one
+ * frame more or less is about 10 Hz).  The decision, the sink's bytes and
+ * every listed refresh are logged.
  *
  * sink may be NULL (it could not be read or allocated); it is only read.
  * Without the native display, or after its flips failed, nothing is done.
@@ -660,8 +663,10 @@ drv_xe_native_evade_clear(
  *     count 0, XE_REFRESH_NO_MATCH.
  *  4. The firmware's entry: t's refresh, and the firmware's vertical,
  *     vblank and vsync words as they are (not computed), its vblank_lines
- *     the total less the active and the context latency, its window as in
- *     8.  count 1.
+ *     the vertical total less the active height and the context latency
+ *     (bits 15:0 of its register; 0 when they are at least the total),
+ *     its window as in 8 (when none can be made its timing_evade is
+ *     zeroed).  count 1.
  *  5. In this order, count 1 with the reason: the VRR enable in
  *     vrr_control, XE_REFRESH_VRR; msa_ignored zero, XE_REFRESH_MSA; no
  *     range in the EDID or t's refresh outside it, XE_REFRESH_NO_RANGE.
@@ -677,7 +682,9 @@ drv_xe_native_evade_clear(
  *     vertical bits 15:0, vblank ((vtotal - 1) << 16) | the firmware's
  *     vblank bits 15:0, vsync ((vactive + vfront + vsync - 1) << 16) |
  *     (vactive + vfront - 1), vblank_lines as in 4.  It is dropped when
- *     vblank_lines is not above 0, its window cannot be made, or
+ *     the active height plus the context latency is at least its total
+ *     (compared, not subtracted, so nothing wraps), when its window or
+ *     the firmware's entry's window cannot be made, or
  *     drv_xe_native_vblank_fits() (the watermark inputs with t's pixel
  *     clock and the firmware's horizontal total, plane_width,
  *     vblank_lines, highest_level, sagv_enabled, scalers_on) says no;
@@ -693,9 +700,9 @@ drv_xe_native_evade_clear(
  *     the rest by refresh, highest first.  list->firmware is the
  *     firmware's entry's index.
  *
- * The decision is also in list->why.  The EDID is untrusted: the
- * arithmetic is done in 64 bits where a product may exceed 32, and the
- * function always ends.
+ * The decision is also in list->why.  input, input->firmware and list
+ * must not be NULL.  The EDID is untrusted: the arithmetic is done in 64
+ * bits where a product may exceed 32, and the function always ends.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_display.c
@@ -721,7 +728,8 @@ drv_xe_native_refresh_list(
  * prefill + wm0 exceeds vblank_lines, or, when sagv_enabled and the SAGV
  * block time is not 0, 1 + lines(sagv_block_us) + prefill + wm0 does.
  * The 1 is the frame start's delay.  0 for a pipe with no horizontal
- * total or pixel rate.
+ * total or pixel rate.  A highest_level past XE_WM_LEVELS - 1 is taken
+ * as XE_WM_LEVELS - 1.  pipe must not be NULL.
  *
  * A linear plane without compression is assumed (no DSC prefill, at most
  * one scaler).
@@ -747,6 +755,7 @@ drv_xe_native_vblank_fits(
  * that is in the active lines before the window just ahead of the
  * undelayed vertical blank, so the vertical total latches at that
  * frame's end.  0 inside the window, in the blank, or for a vtotal of 0.
+ * evade must not be NULL.
  */
 int
 drv_xe_native_timing_clear(

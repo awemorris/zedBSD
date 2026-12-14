@@ -104,7 +104,9 @@ int gpu_edid_decode(const uint8_t *bytes, uint32_t length, struct gpu_edid *edid
  * Type VII in a version 2 section) to a decode gpu_edid_decode() made of
  * the same bytes, each with the source GPU_DISPLAY_TIMING_DISPLAYID, in
  * the EDID's order and without repeats.  When the base block gave no
- * preferred timing, the first one marked preferred becomes edid->preferred.
+ * preferred timing, the first timing marked preferred that passes the
+ * checks below becomes edid->preferred (has_preferred set), whether it was
+ * added, was a repeat of one kept, or was dropped from a full list.
  *
  * The extensions read are blocks 1 to the least of the base block's count
  * (byte 126), the whole blocks length holds less one, and
@@ -115,9 +117,16 @@ int gpu_edid_decode(const uint8_t *bytes, uint32_t length, struct gpu_edid *edid
  * from byte 5 (a tag, a revision and a payload length, then the payload).
  * A version 1 section is read for tag 0x03 (Type I, the clock in 10 kHz
  * units), a version 2 section for tag 0x22 (Type VII, the clock in kHz);
- * each timing is 20 bytes.  A timing that is interlaced, has a front porch
- * and sync at least its blank, an active of fewer than 16, or no refresh
- * is not added.
+ * each timing is 20 bytes, its 16-bit fields little-endian: bytes 0 to 2
+ * the clock less one; byte 3 the options (bit 7 preferred, bit 4
+ * interlaced); then the horizontal active, blank, front porch (bit 15 the
+ * sync's positive polarity) and sync width at 4, 6, 8 and 10, and the
+ * vertical ones at 12, 14, 16 and 18, each less one.  The back porch is
+ * the blank less the front porch and the sync.  A timing that is
+ * interlaced, has a front porch and sync at least its blank, a horizontal
+ * or vertical active of fewer than 16, or no refresh
+ * (gpu_display_timing_refresh()) is not added.  The flags are the two
+ * polarities.
  *
  * A section whose checksum or header is bad (another version, the
  * checksum byte past 126, the bytes from 1 to the checksum byte not
@@ -138,7 +147,8 @@ int gpu_edid_decode(const uint8_t *bytes, uint32_t length, struct gpu_edid *edid
  * drivers/gpu/drm/drm_displayid_internal.h (struct displayid_header,
  * struct displayid_block, struct displayid_detailed_timings_1); the VESA
  * DisplayID Standard Versions 1.3 and 2.0 were not available to check
- * against.
+ * against, and Linux does not read the interlace bit: its place is the
+ * one the zedBSD loader reads (bootloader/uefi/video.c).
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/drm_edid.c
  * (drm_mode_displayid_detailed(), add_displayid_detailed_1_modes()) and

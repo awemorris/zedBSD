@@ -1716,7 +1716,14 @@ xe_native_read(
 	firmware->source = drv_xe_de_read(de, XE_DE_PIPE_SOURCE + at);
 	firmware->horizontal = drv_xe_de_read(de, XE_DE_HORIZONTAL_TOTAL + at);
 	firmware->vertical = drv_xe_de_read(de, XE_DE_VERTICAL_TOTAL + at);
-	firmware->psr1 = drv_xe_de_read(de, XE_DE_PSR1_CONTROL + at);
+
+	/* XXX: the transcoder's syncs and variable refresh control are not read yet. */
+	firmware->hsync = 0U;
+	firmware->vsync = 0U;
+	firmware->vrr_control = 0U;
+
+	/* The panel's self refresh and replay controls. */
+	firmware->psr1 =drv_xe_de_read(de, XE_DE_PSR1_CONTROL + at);
 	firmware->psr2 = drv_xe_de_read(de, XE_DE_PSR2_CONTROL + at);
 	firmware->dp2 = drv_xe_de_read(de, XE_DE_DP2_CONTROL + at);
 
