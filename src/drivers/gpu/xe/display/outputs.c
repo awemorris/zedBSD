@@ -372,15 +372,30 @@ drv_xe_outputs_publish(
 
 /*
  * Moves the device's display event sequence on for a change of the
- * panel's display and tells the GPU framework.
- *
- * XXX: nothing is moved or told yet.
+ * panel's display and tells the GPU framework.  Called without the
+ * bootfb's lease mutex.
  */
 void
 drv_xe_outputs_panel_changed(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_outputs *outputs;
+	uint64_t sequence;
+
+	/* A device without outputs has no event sequence to move. */
+	outputs = device->outputs;
+	if (outputs == NULL)
+		return;
+
+	/* The next sequence, under the outputs' mutex like the poll's. */
+	mutex_lock(&outputs->lock);
+
+	sequence = xe_outputs_advance(outputs);
+
+	mutex_unlock(&outputs->lock);
+
+	/* The hotplug registrations and the pollers hear of it. */
+	xe_outputs_tell(outputs, sequence);
 }
 
 /*
