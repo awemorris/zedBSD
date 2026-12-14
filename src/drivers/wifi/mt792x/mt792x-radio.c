@@ -2988,18 +2988,26 @@ radio_association_join(
 	if (error != 0)
 		return error;
 
-	/* Writes the station's own group record, which later takes the group keys. */
-	kern_memset(&station, 0, sizeof(station));
-	station.wcid = MT792X_WCID_GROUP;
-	station.aid = aid;
-	station.enable = 1U;
-	station.state = MT792X_STA_STATE_ASSOC;
-	station.group = 1U;
-	kern_memcpy(station.address, connection->bssid, 6U);
-	connection->group_record = 1U;
-	error = radio_station_send(controller, &station, deadline_ticks);
-	if (error != 0)
-		return error;
+	/*
+	 * Writes the station's own group record, which later takes the group
+	 * keys.  A record already written for this connection (the WLAN layer
+	 * associates again when the first handshake message does not come) is
+	 * not written again: the record always carries the "new" mark, which
+	 * the firmware refuses for a record it holds.
+	 */
+	if (connection->group_record == 0U) {
+		kern_memset(&station, 0, sizeof(station));
+		station.wcid = MT792X_WCID_GROUP;
+		station.aid = aid;
+		station.enable = 1U;
+		station.state = MT792X_STA_STATE_ASSOC;
+		station.group = 1U;
+		kern_memcpy(station.address, connection->bssid, 6U);
+		connection->group_record = 1U;
+		error = radio_station_send(controller, &station, deadline_ticks);
+		if (error != 0)
+			return error;
+	}
 
 	/* Sends the channel access parameters of a QoS access point, without waiting for an answer. */
 	if (bss_info.qos != 0U) {
