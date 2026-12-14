@@ -91,6 +91,12 @@
 /* The size of a data register and so of a word of memory. */
 #define M68K_WORD			4U
 
+/* The alignment the frame keeps for its slots: a6 is a multiple of 2, a slot offset from it a multiple of 4. */
+#define M68K_SLOT_ALIGN			4U
+
+/* The largest alignment of a stack allocation that is rounded up in the block. */
+#define M68K_ALLOCA_ALIGN_LIMIT		16U
+
 /* The largest displacement of a memory operand with a base register. */
 #define M68K_DISPLACEMENT_LIMIT		32767
 
@@ -214,6 +220,8 @@ static int64_t m68k_word_offset(enum ir_type type, unsigned word);
 static int m68k_in_fp_slot(const struct m68k_isel *isel, enum ir_type type);
 static void m68k_count_uses(struct m68k_isel *isel);
 static void m68k_note_use(unsigned *use_count, const struct ir_operand *operand);
+static int m68k_slot_overaligned(const struct m68k_isel *isel, uint32_t ir_slot);
+static void m68k_round_slot_address(struct m68k_isel *isel, uint32_t ir_slot, cg_reg result);
 static int m68k_foldable_address(const struct m68k_isel *isel, const struct ir_inst *inst);
 static void m68k_map_registers(struct m68k_isel *isel);
 static void m68k_lower_entry(struct m68k_isel *isel);
@@ -1283,6 +1291,49 @@ m68k_note_use(
 		use_count[operand->u.vreg]++;
 }
 
+/* Returns whether an IR slot is aligned to more than the frame keeps, so its address is rounded up where it is used. */
+static int
+m68k_slot_overaligned(
+	const struct m68k_isel *isel,
+	uint32_t ir_slot)
+{
+	const struct ir_slot *slot;
+
+	/* A slot that has no place in the frame has no address to round. */
+	slot = ir_slot_at(isel->func, ir_slot);
+	if (slot->size == 0)
+		return 0;
+
+	/* Succeeded: whether the alignment is more than the frame keeps. */
+	return slot->align > M68K_SLOT_ALIGN;
+}
+
+/*
+ * Puts the address of an over-aligned slot, rounded up to its alignment, in a data register.
+ *
+ * The slot has the alignment less 2 bytes more than its size, and its start is a multiple of 2, so the
+ * rounded address plus the size stays inside the slot.
+ */
+static void
+m68k_round_slot_address(
+	struct m68k_isel *isel,
+	uint32_t ir_slot,
+	cg_reg result)
+{
+	const struct ir_slot *slot;
+	cg_reg address;
+
+	/* The start of the slot. */
+	slot = ir_slot_at(isel->func, ir_slot);
+	address = m68k_new_address(isel);
+	m68k_emit2(isel, M68K_LEA, cg_opd_slot((uint32_t)isel->slot_map[ir_slot], 0, 4), cg_opd_reg(address, 4));
+	m68k_emit2(isel, M68K_MOVE, cg_opd_reg(address, 4), cg_opd_reg(result, 4));
+
+	/* Rounds it up to the alignment. */
+	m68k_emit2(isel, M68K_ADD, cg_opd_imm((int64_t)slot->align - 1, 4), cg_opd_reg(result, 4));
+	m68k_emit2(isel, M68K_AND, cg_opd_imm(-(int64_t)slot->align, 4), cg_opd_reg(result, 4));
+}
+
 /* Tells whether a definition can be folded into the address of the one load or store that uses it. */
 static int
 m68k_foldable_address(
@@ -1291,9 +1342,9 @@ m68k_foldable_address(
 {
 	const struct ir_symbol *symbol;
 
-	/* The address of a slot is a constant offset from the frame. */
+	/* The address of a slot is a constant offset from the frame, unless the slot's address has to be rounded up. */
 	if (inst->op == IR_SLOTADDR)
-		return 1;
+		return !m68k_slot_overaligned(isel, inst->slot);
 
 	/* Anything else must be the address of a symbol that is not thread-local: it is an absolute address. */
 	if (inst->op != IR_GLOBALADDR)
@@ -1430,9 +1481,11 @@ m68k_map_registers(
 	const struct ir_slot *ir_slot;
 	enum ir_type type;
 	size_t register_total;
+	uint64_t slot_size;
 	uint32_t slot_count;
 	uint32_t slot_number;
 	uint32_t register_number;
+	unsigned slot_align;
 	int in_pair;
 	int in_slot;
 
@@ -1456,7 +1509,16 @@ m68k_map_registers(
 	     slot_number < slot_count;
 	     slot_number++) {
 		ir_slot = ir_slot_at(func, slot_number);
-		isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, ir_slot->size, ir_slot->align);
+		slot_size = ir_slot->size;
+		slot_align = ir_slot->align;
+
+		/* a6 is only a multiple of 2, so a slot aligned to more than 4 gets room to round its address up to the alignment. */
+		if (slot_align > M68K_SLOT_ALIGN && slot_size != 0) {
+			slot_size += slot_align - 2;
+			slot_align = M68K_SLOT_ALIGN;
+		}
+
+		isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, slot_size, slot_align);
 	}
 
 	/* Gives each register of the function its form. */
@@ -1506,6 +1568,8 @@ m68k_lower_entry(
 	struct cg_operand object;
 	unsigned count;
 	unsigned number;
+	cg_reg base;
+	cg_reg rounded;
 
 	func = isel->func;
 	count = (unsigned)func->params.count;
@@ -1529,7 +1593,16 @@ m68k_lower_entry(
 
 		/* An aggregate parameter is rebuilt in its slot; the caller's copy is not ours to keep. */
 		if (param->type == IR_BLK) {
-			object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 4);
+			if (m68k_slot_overaligned(isel, param->slot)) {
+				rounded = m68k_new_data(isel);
+				m68k_round_slot_address(isel, param->slot, rounded);
+				base = m68k_new_address(isel);
+				m68k_emit2(isel, M68K_MOVEA, cg_opd_reg(rounded, 4), cg_opd_reg(base, 4));
+				object = cg_opd_mem(base, CG_REG_NONE, 1, 0, 4);
+			} else {
+				object = cg_opd_slot((uint32_t)isel->slot_map[param->slot], 0, 4);
+			}
+
 			m68k_copy_memory(isel, &object, &source, param->agg->size, param->agg->align);
 			continue;
 		}
@@ -1609,9 +1682,13 @@ m68k_lower_inst(
 		/* An address folded into its load or store makes no instruction; any other is made in an address register and copied. */
 		if (isel->folded_address[inst->result] == NULL) {
 			result = isel->vreg_map[inst->result];
-			address = m68k_new_address(isel);
-			m68k_emit2(isel, M68K_LEA, cg_opd_slot((uint32_t)isel->slot_map[inst->slot], 0, 4), cg_opd_reg(address, 4));
-			m68k_emit2(isel, M68K_MOVE, cg_opd_reg(address, 4), cg_opd_reg(result, 4));
+			if (m68k_slot_overaligned(isel, inst->slot)) {
+				m68k_round_slot_address(isel, inst->slot, result);
+			} else {
+				address = m68k_new_address(isel);
+				m68k_emit2(isel, M68K_LEA, cg_opd_slot((uint32_t)isel->slot_map[inst->slot], 0, 4), cg_opd_reg(address, 4));
+				m68k_emit2(isel, M68K_MOVE, cg_opd_reg(address, 4), cg_opd_reg(result, 4));
+			}
 		}
 		break;
 
@@ -3141,21 +3218,33 @@ m68k_lower_alloca(
 {
 	struct cg_operand size;
 	cg_reg rounded;
+	unsigned extra;
 
-	/* The stack is kept a multiple of 4 bytes, which is as much as this lowering can give. */
-	if (inst->align > 4)
-		zc_error(isel->diag, &inst->loc, "%s: an alloca aligned to more than 4 bytes is not supported", isel->out->name);
+	/* A larger alignment than this is not rounded for. */
+	if (inst->align > M68K_ALLOCA_ALIGN_LIMIT)
+		zc_error(isel->diag, &inst->loc, "%s: an alloca aligned to more than %u bytes is not supported", isel->out->name, M68K_ALLOCA_ALIGN_LIMIT);
+
+	/* The stack is kept a multiple of 2 bytes at least, so a block of more than that alignment has the alignment less 2 bytes more. */
+	extra = 0;
+	if (inst->align > M68K_SLOT_ALIGN)
+		extra = inst->align - 2;
 
 	/* Rounds the size up to a multiple of 4. */
 	size = m68k_value(isel, &inst->a[0], IR_I32);
 	rounded = m68k_new_data(isel);
 	m68k_put_operand(isel, rounded, size);
-	m68k_emit2(isel, M68K_ADD, cg_opd_imm(3, 4), cg_opd_reg(rounded, 4));
+	m68k_emit2(isel, M68K_ADD, cg_opd_imm((int64_t)extra + 3, 4), cg_opd_reg(rounded, 4));
 	m68k_emit2(isel, M68K_AND, cg_opd_imm(-4, 4), cg_opd_reg(rounded, 4));
 
 	/* Moves the stack pointer down; the block is at the bottom of what is left, above the outgoing arguments. */
 	m68k_emit2(isel, M68K_SUB, cg_opd_reg(rounded, 4), cg_opd_reg(M68K_A7, 4));
 	m68k_emit1(isel, M68K_ALLOCA_ADDR, cg_opd_reg(isel->vreg_map[inst->result], 4));
+
+	/* The address of an over-aligned block is rounded up inside the extra bytes. */
+	if (inst->align > M68K_SLOT_ALIGN) {
+		m68k_emit2(isel, M68K_ADD, cg_opd_imm((int64_t)inst->align - 1, 4), cg_opd_reg(isel->vreg_map[inst->result], 4));
+		m68k_emit2(isel, M68K_AND, cg_opd_imm(-(int64_t)inst->align, 4), cg_opd_reg(isel->vreg_map[inst->result], 4));
+	}
 
 	/* The slots stay reachable from the frame pointer while the stack pointer moves. */
 	isel->out->needs_frame_pointer = 1;

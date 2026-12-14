@@ -3034,7 +3034,7 @@ test_lower_refusals(void)
 	static const char *const alignment_ir[] = {
 		"func $f global (i32 v1) -> i32 {",
 		"b0:",
-		"  v2 = alloca v1 align 16",
+		"  v2 = alloca v1 align 32",
 		"  ret v2",
 		"}",
 		NULL
@@ -3059,8 +3059,8 @@ test_lower_refusals(void)
 	/* va_start in a function that does not take "..." is a mistake of the caller. */
 	expect_refusal("va_start", start_ir, "f", 0, "not variadic");
 
-	/* The stack is only as aligned as a call leaves it. */
-	expect_refusal("alloca alignment", alignment_ir, "f", 0, "aligned to more than 4 bytes");
+	/* An alloca aligned to more than 16 is not rounded for. */
+	expect_refusal("alloca alignment", alignment_ir, "f", 0, "aligned to more than 16 bytes");
 
 	/* Position-independent code has no form on this target, whatever the function. */
 	fixture_parse(&fx, atomic_ir, 0);
@@ -4425,6 +4425,10 @@ static unsigned long semantic_runs;
 #define MACHINE_BLOCK_SIZE	0x100U
 #define MACHINE_REGISTERS	4096U
 
+/* How far the frame slots and the stack pointer start from a multiple of 4: the tests that need a frame as a caller built by another compiler leaves it (a multiple of 2 only) set them. */
+static uint32_t machine_slot_bias;
+static uint32_t machine_stack_bias;
+
 /* The state of the machine: registers by register number (physical and virtual), the flags, the memory and the function being run. */
 struct machine {
 	uint32_t reg[MACHINE_REGISTERS];
@@ -4508,7 +4512,7 @@ machine_address(
 	/* A frame slot, a symbol or a base register is where the address starts. */
 	address = 0;
 	if (operand->u.mem.slot >= 0)
-		address = MACHINE_SLOTS + MACHINE_SLOT_SIZE * (uint32_t)operand->u.mem.slot;
+		address = MACHINE_SLOTS + MACHINE_SLOT_SIZE * (uint32_t)operand->u.mem.slot + machine_slot_bias;
 	else if (operand->u.mem.symbol != 0)
 		address = MACHINE_SYMBOLS + MACHINE_SYMBOL_SIZE * (operand->u.mem.symbol - 1);
 	else if (operand->u.mem.base != CG_REG_NONE)
@@ -5310,7 +5314,7 @@ machine_run(
 
 	/* The frame pointer and the stack pointer, the arguments above the return address, and the tables of the function. */
 	machine->reg[M68K_A6] = MACHINE_FRAME;
-	machine->reg[M68K_A7] = MACHINE_STACK;
+	machine->reg[M68K_A7] = MACHINE_STACK + machine_stack_bias;
 	for (number = 0;
 	     number < word_count;
 	     number++)
@@ -6642,6 +6646,502 @@ test_runtime_semantics(void)
 	}
 }
 
+/* Prepares the function "f" of the over-aligned tests as lowered (form 0) or as allocated (form 1); returns 0 when that failed. */
+static int
+aligned_prepare(
+	struct fixture *fx,
+	const char *const *lines,
+	unsigned form)
+{
+	int status;
+
+	/* Reads and lowers the function. */
+	fixture_parse(fx, lines, 0);
+	if (!fx->parsed)
+		return 0;
+
+	fixture_lower(fx, "f");
+	if (!fx->lowered)
+		return 0;
+
+	/* The allocated form still names its slots, which is what the machine addresses by slot; the frame layout is tested on its own. */
+	if (form == 1) {
+		status = cg_allocate(&fx->func, &m68k_cg_target_ops, 0, &fx->diag);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			show_log(fx->log);
+			return 0;
+		}
+
+	}
+
+	/* Succeeded: the function is ready to run. */
+	return 1;
+}
+
+/* Returns an address rounded up to a power of two. */
+static uint32_t
+aligned_up(
+	uint32_t address,
+	uint32_t align)
+{
+	/* The next multiple. */
+	return (address + align - 1) & ~(align - 1);
+}
+
+/* The distances from a multiple of 4 the machine starts its slots and its stack at: the frame of a caller that keeps only 2 is among them. */
+static const uint32_t aligned_biases[] = { 0, 2, 4, 6, 8, 10, 12, 14 };
+#define ALIGNED_BIAS_COUNT	8U
+
+/* Checks the text of an over-aligned slot: the slot is made larger and its address is rounded up where it is used; a slot of 4 or less keeps its form. */
+static void
+test_overaligned_slot_text(void)
+{
+	static const char *const address_ir[] = {
+		"func $f global () -> i32 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const address_expected[] = {
+		"0: BRA b1",
+		"1: LEA [s0+0].4, v1.4",
+		"1: MOVE v1.4, v0.4",
+		"1: ADD $7, v0.4",
+		"1: AND $-8, v0.4",
+		"1: MOVE v0.4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
+	static const char *const not_folded_ir[] = {
+		"func $f global () -> void {",
+		"  slot s0 size 16 align 16 taken",
+		"  slot s1 size 4 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  store.i32 [v1+4], 5 align 4",
+		"  v2 = slotaddr s1",
+		"  store.i32 [v2+0], 6 align 4",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const not_folded_expected[] = {
+		"0: BRA b1",
+		"1: LEA [s0+0].4, v2.4",
+		"1: MOVE v2.4, v0.4",
+		"1: ADD $15, v0.4",
+		"1: AND $-16, v0.4",
+		"1: MOVEA v0.4, v3.4",
+		"1: MOVE $5, [v3+4].4",
+		"1: MOVE $6, [s1+0].4",
+		"1: RTS mask=0",
+		NULL
+	};
+	static const char *const parameter_ir[] = {
+		"agg A0 size 8 align 8",
+		"func $f global (blk A0 s0) -> i32 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const parameter_expected[] = {
+		"0: LEA [s0+0].4, v3.4",
+		"0: MOVE v3.4, v2.4",
+		"0: ADD $7, v2.4",
+		"0: AND $-8, v2.4",
+		"0: MOVEA v2.4, v4.4",
+		"0: MOVE [%a6+8].4, [v4+0].4",
+		"0: MOVE [%a6+12].4, [v4+4].4",
+		"0: BRA b1",
+		"1: LEA [s0+0].4, v5.4",
+		"1: MOVE v5.4, v0.4",
+		"1: ADD $7, v0.4",
+		"1: AND $-8, v0.4",
+		"1: MOVEA v0.4, v6.4",
+		"1: MOVE [v6+4].4, v1.4",
+		"1: MOVE v1.4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
+	struct fixture fx;
+
+	/* An address of an aligned-to-8 slot, rounded by adding 7 and clearing the low 3 bits. */
+	expect_function_with("aligned 8 slot address", address_ir, "f", 0, 0, address_expected);
+
+	/* An aligned-to-16 slot is not folded into its access; the aligned-to-4 slot beside it still is. */
+	expect_function_with("aligned 16 slot is not folded", not_folded_ir, "f", 0, 0, not_folded_expected);
+
+	/* An aggregate parameter of alignment 8 is copied to the rounded address, and read from the same one. */
+	expect_function_with("aligned 8 aggregate parameter", parameter_ir, "f", 0, 0, parameter_expected);
+
+	/* The machine slot of an over-aligned slot is the size plus the alignment less 2, aligned to 4; the others keep their size and alignment. */
+	fixture_parse(&fx, not_folded_ir, 0);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		CHECK_U64(cg_slot_at(&fx.func, 0)->size, 30);
+		CHECK_U64(cg_slot_at(&fx.func, 0)->align, 4);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->size, 4);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->align, 4);
+	}
+
+	fixture_close(&fx);
+}
+
+/* Runs the over-aligned slot functions on a machine whose slots start at every distance from a multiple of 4 and checks the addresses they use. */
+static void
+test_overaligned_slot_run(void)
+{
+	static const unsigned aligns[2] = { 8, 16 };
+	static const unsigned sizes[3] = { 4, 8, 16 };
+	static const char *const store_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"  slot s0 size 16 align 16 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  store.i32 [v2+4], v1 align 4",
+		"  v3 = slotaddr s0",
+		"  v4 = load.i32 [v3+4] align 4",
+		"  ret v4",
+		"}",
+		NULL
+	};
+	static const char *const long_long_ir[] = {
+		"func $f global (i64 v1) -> i64 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  store.i64 [v2+0], v1 align 8",
+		"  v3 = load.i64 [v2+0] align 8",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const parameter_ir[] = {
+		"agg A0 size 8 align 8",
+		"func $f global (blk A0 s0) -> i32 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	struct machine *machine;
+	struct zc_buf text;
+	uint32_t words[2];
+	uint32_t base;
+	uint32_t rounded;
+	uint32_t slot_size;
+	uint64_t result;
+	unsigned align_number;
+	unsigned size_number;
+	unsigned bias_number;
+	unsigned form;
+	const char *line_array[2];
+
+	machine = malloc(sizeof(*machine));
+	CHECK(machine != NULL);
+	if (machine == NULL)
+		return;
+
+	/* The address of a slot: a multiple of its alignment, not before the slot's start, with the whole object inside the slot's bytes. */
+	for (align_number = 0;
+	     align_number < 2;
+	     align_number++) {
+		for (size_number = 0;
+		     size_number < 3;
+		     size_number++) {
+			zc_buf_init(&text);
+			zc_buf_printf(&text, "func $f global () -> i32 {\n  slot s0 size %u align %u taken\nb0:\n  v1 = slotaddr s0\n  ret v1\n}\n", sizes[size_number], aligns[align_number]);
+			zc_buf_putc(&text, 0);
+			line_array[0] = (const char *)text.data;
+			line_array[1] = NULL;
+			for (form = 0;
+			     form < 2;
+			     form++) {
+				if (!aligned_prepare(&fx, line_array, form)) {
+					fixture_close(&fx);
+					continue;
+				}
+
+				slot_size = (uint32_t)cg_slot_at(&fx.func, 0)->size;
+				CHECK_U64(slot_size, sizes[size_number] + aligns[align_number] - 2);
+				for (bias_number = 0;
+				     bias_number < ALIGNED_BIAS_COUNT;
+				     bias_number++) {
+					machine_slot_bias = aligned_biases[bias_number];
+					machine_stack_bias = 0;
+					base = MACHINE_SLOTS + machine_slot_bias;
+					result = machine_run(machine, &fx.func, &fx.module, NULL, 0, 0x1234567U + bias_number) >> 32;
+					CHECK(!machine->failed);
+					CHECK_U64(result % aligns[align_number], 0);
+					CHECK(result >= base);
+					CHECK(result + sizes[size_number] <= base + slot_size);
+				}
+
+				fixture_close(&fx);
+			}
+
+			zc_buf_free(&text);
+		}
+	}
+
+	/* A store and a load through two addresses of an aligned-to-16 slot meet in the same memory, at the rounded address. */
+	for (form = 0;
+	     form < 2;
+	     form++) {
+		if (!aligned_prepare(&fx, store_ir, form)) {
+			fixture_close(&fx);
+			continue;
+		}
+
+		for (bias_number = 0;
+		     bias_number < ALIGNED_BIAS_COUNT;
+		     bias_number++) {
+			machine_slot_bias = aligned_biases[bias_number];
+			machine_stack_bias = 0;
+			words[0] = 0xc0ffee00U + bias_number;
+			result = machine_run(machine, &fx.func, &fx.module, words, 1, 0x7654321U + bias_number) >> 32;
+			CHECK(!machine->failed);
+			CHECK_U64(result, words[0]);
+			rounded = aligned_up(MACHINE_SLOTS + machine_slot_bias, 16);
+			CHECK_U64(machine_read_memory(machine, rounded + 4, 4), words[0]);
+		}
+
+		fixture_close(&fx);
+	}
+
+	/* A long long (alignment 8) kept in a local is written and read at one rounded address. */
+	for (form = 0;
+	     form < 2;
+	     form++) {
+		if (!aligned_prepare(&fx, long_long_ir, form)) {
+			fixture_close(&fx);
+			continue;
+		}
+
+		for (bias_number = 0;
+		     bias_number < ALIGNED_BIAS_COUNT;
+		     bias_number++) {
+			machine_slot_bias = aligned_biases[bias_number];
+			machine_stack_bias = 0;
+			words[0] = 0x01234567U;
+			words[1] = 0x89abcdefU;
+			result = machine_run(machine, &fx.func, &fx.module, words, 2, 0x2468aceU + bias_number);
+			CHECK(!machine->failed);
+			CHECK_U64(result, ((uint64_t)words[0] << 32) | words[1]);
+			rounded = aligned_up(MACHINE_SLOTS + machine_slot_bias, 8);
+			CHECK_U64(machine_read_memory(machine, rounded, 4), words[0]);
+			CHECK_U64(machine_read_memory(machine, rounded + 4, 4), words[1]);
+		}
+
+		fixture_close(&fx);
+	}
+
+	/* An aggregate parameter of alignment 8 is copied to the address the body reads. */
+	for (form = 0;
+	     form < 2;
+	     form++) {
+		if (!aligned_prepare(&fx, parameter_ir, form)) {
+			fixture_close(&fx);
+			continue;
+		}
+
+		for (bias_number = 0;
+		     bias_number < ALIGNED_BIAS_COUNT;
+		     bias_number++) {
+			machine_slot_bias = aligned_biases[bias_number];
+			machine_stack_bias = 0;
+			words[0] = 0x0badf00dU;
+			words[1] = 0xfeedfaceU + bias_number;
+			result = machine_run(machine, &fx.func, &fx.module, words, 2, 0x13579bdU + bias_number) >> 32;
+			CHECK(!machine->failed);
+			CHECK_U64(result, words[1]);
+			rounded = aligned_up(MACHINE_SLOTS + machine_slot_bias, 8);
+			CHECK_U64(machine_read_memory(machine, rounded, 4), words[0]);
+			CHECK_U64(machine_read_memory(machine, rounded + 4, 4), words[1]);
+		}
+
+		fixture_close(&fx);
+	}
+
+	machine_slot_bias = 0;
+	machine_stack_bias = 0;
+	free(machine);
+}
+
+/* Checks over-aligned local slots: the text of the lowering, and the addresses they use on a machine whose frame starts anywhere a multiple of 2 does. */
+static void
+test_overaligned_slot(void)
+{
+	test_overaligned_slot_text();
+	test_overaligned_slot_run();
+}
+
+/* Checks alloca aligned to 8 and 16: the text, the refusal beyond 16, and the block on a machine whose stack pointer is only a multiple of 2. */
+static void
+test_alloca_aligned(void)
+{
+	static const char *const alloca_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = alloca v1 align 8",
+		"  v3 = alloca 40 align 16",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const alloca_expected[] = {
+		"0: MOVE [%a6+8].4, v0.4",
+		"0: BRA b1",
+		"1: MOVE v0.4, v3.4",
+		"1: ADD $9, v3.4",
+		"1: AND $-4, v3.4",
+		"1: SUB v3.4, %a7.4",
+		"1: ALLOCA_ADDR v1.4",
+		"1: ADD $7, v1.4",
+		"1: AND $-8, v1.4",
+		"1: MOVEQ $40, v4.4",
+		"1: ADD $17, v4.4",
+		"1: AND $-4, v4.4",
+		"1: SUB v4.4, %a7.4",
+		"1: ALLOCA_ADDR v2.4",
+		"1: ADD $15, v2.4",
+		"1: AND $-16, v2.4",
+		"1: MOVE v1.4, %d0.4",
+		"1: RTS mask=1",
+		NULL
+	};
+	static const char *const too_aligned_ir[] = {
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = alloca v1 align 32",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const two_blocks_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = alloca 8 align 8",
+		"  store.i32 [v1+0], 11 align 4",
+		"  store.i32 [v1+4], 12 align 4",
+		"  v2 = alloca 8 align 16",
+		"  store.i32 [v2+0], 21 align 4",
+		"  store.i32 [v2+4], 22 align 4",
+		"  v3 = load.i32 [v1+4] align 4",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const unsigned aligns[2] = { 8, 16 };
+	static const unsigned sizes[6] = { 1, 4, 5, 8, 17, 40 };
+	struct fixture fx;
+	struct machine *machine;
+	struct zc_buf text;
+	const char *line_array[2];
+	uint32_t words[1];
+	uint32_t stack_before;
+	uint32_t stack_after;
+	uint32_t address;
+	uint64_t result;
+	unsigned align_number;
+	unsigned size_number;
+	unsigned bias_number;
+	unsigned form;
+
+	/* The sequence for an alloca aligned to 8 and one aligned to 16: the size gains the alignment less 2 and the address is rounded up. */
+	expect_function_with("aligned alloca", alloca_ir, "f", 0, 0, alloca_expected);
+
+	/* A larger alignment is still refused. */
+	expect_refusal("alloca alignment", too_aligned_ir, "f", 0, "aligned to more than 16 bytes");
+
+	machine = malloc(sizeof(*machine));
+	CHECK(machine != NULL);
+	if (machine == NULL)
+		return;
+
+	/* The block is aligned, lies between the new and the old stack pointer, and the stack pointer keeps its distance from a multiple of 4. */
+	for (align_number = 0;
+	     align_number < 2;
+	     align_number++) {
+		for (size_number = 0;
+		     size_number < 6;
+		     size_number++) {
+			zc_buf_init(&text);
+			zc_buf_printf(&text, "func $f global (i32 v1) -> i32 {\nb0:\n  v2 = alloca v1 align %u\n  ret v2\n}\n", aligns[align_number]);
+			zc_buf_putc(&text, 0);
+			line_array[0] = (const char *)text.data;
+			line_array[1] = NULL;
+			for (form = 0;
+			     form < 2;
+			     form++) {
+				if (!aligned_prepare(&fx, line_array, form)) {
+					fixture_close(&fx);
+					continue;
+				}
+
+				for (bias_number = 0;
+				     bias_number < ALIGNED_BIAS_COUNT;
+				     bias_number++) {
+					machine_slot_bias = 0;
+					machine_stack_bias = aligned_biases[bias_number];
+					words[0] = sizes[size_number];
+					stack_before = MACHINE_STACK + machine_stack_bias;
+					address = (uint32_t)(machine_run(machine, &fx.func, &fx.module, words, 1, 0x55aa55U + bias_number) >> 32);
+					stack_after = machine->reg[M68K_A7];
+					CHECK(!machine->failed);
+					CHECK_U64(address % aligns[align_number], 0);
+					CHECK(address >= stack_after);
+					CHECK(address + sizes[size_number] <= stack_before);
+					CHECK_U64(stack_after % 4, stack_before % 4);
+				}
+
+				fixture_close(&fx);
+			}
+
+			zc_buf_free(&text);
+		}
+	}
+
+	/* Two blocks of different alignments do not overlap: the first keeps what was stored in it. */
+	for (form = 0;
+	     form < 2;
+	     form++) {
+		if (!aligned_prepare(&fx, two_blocks_ir, form)) {
+			fixture_close(&fx);
+			continue;
+		}
+
+		for (bias_number = 0;
+		     bias_number < ALIGNED_BIAS_COUNT;
+		     bias_number++) {
+			machine_slot_bias = 0;
+			machine_stack_bias = aligned_biases[bias_number];
+			result = machine_run(machine, &fx.func, &fx.module, NULL, 0, 0x77bb77U + bias_number) >> 32;
+			CHECK(!machine->failed);
+			CHECK_U64(result, 12);
+		}
+
+		fixture_close(&fx);
+	}
+
+	machine_stack_bias = 0;
+	free(machine);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -6691,6 +7191,8 @@ main(void)
 	test_switch_semantics();
 	test_call_semantics();
 	test_runtime_semantics();
+	test_overaligned_slot();
+	test_alloca_aligned();
 	test_every_ir_opcode_covered();
 
 	/* The semantic tests must have run the functions they build, on enough inputs. */
