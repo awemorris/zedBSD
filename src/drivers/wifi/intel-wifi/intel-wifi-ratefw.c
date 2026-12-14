@@ -62,6 +62,33 @@
 #define RATEFW_CONFIG_CHAINS_MASK 0x03U
 
 /*
+ * The layout of the configuration command of the core 107 images (44 bytes).
+ *
+ * Bytes 0-3 are the station mask (bit n for station n), 4-7 the PHY context
+ * id, byte 8 is the largest channel width code, 9 the mode, 10 the transmit
+ * chains, 11 the bitmap of widths that allow the short guard interval, 12-13
+ * the flags, 14-15 the allowed legacy rates, 16-39 the MCS sets as six
+ * 32-bit values (stream 1 for the three width groups, then stream 2),
+ * 40-41 the largest MPDU length for A-MSDU and 42-43 the TXOP limit.  Every
+ * multi-byte field is little endian.
+ *
+ * Values referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * rs.h (struct iwl_tlc_config_cmd, version 6).
+ */
+#define RATEFW_CONFIG_V6_STATION_MASK_OFFSET 0U
+#define RATEFW_CONFIG_V6_PHY_OFFSET 4U
+#define RATEFW_CONFIG_V6_WIDTH_OFFSET 8U
+#define RATEFW_CONFIG_V6_MODE_OFFSET 9U
+#define RATEFW_CONFIG_V6_CHAINS_OFFSET 10U
+#define RATEFW_CONFIG_V6_SHORT_GI_OFFSET 11U
+#define RATEFW_CONFIG_V6_FLAGS_OFFSET 12U
+#define RATEFW_CONFIG_V6_LEGACY_OFFSET 14U
+#define RATEFW_CONFIG_V6_MCS_OFFSET 16U
+#define RATEFW_CONFIG_V6_MPDU_OFFSET 40U
+#define RATEFW_CONFIG_V6_TXOP_OFFSET 42U
+#define RATEFW_CONFIG_V6_STATION_MAX 31U
+
+/*
  * The layout of the rate-change notification (20 bytes).
  *
  * Byte 0 is the station, 1-3 are reserved, 4-7 the flags, 8-11 the rate
@@ -163,6 +190,12 @@ static uint16_t ratefw_he_flags(const struct wlan_link_capabilities *link, uint8
 /* Stores a 16-bit little endian value. */
 static void ratefw_put_le16(uint8_t *bytes, uint16_t value);
 
+/* Stores a 32-bit little endian value. */
+static void ratefw_put_le32(uint8_t *bytes, uint32_t value);
+
+/* Writes the configuration in the 44-byte layout of version 6. */
+static void ratefw_encode_v6(const struct intel_wifi_ratefw_config *config, uint8_t *payload);
+
 /* Reads a 32-bit little endian value. */
 static uint32_t ratefw_get_le32(const uint8_t *bytes);
 
@@ -171,7 +204,7 @@ static uint32_t ratefw_get_le32(const uint8_t *bytes);
  * encodes.
  *
  * Reports UNSUPPORTED when the image leaves rate control to the host or
- * lists another layout of the command or the notification.
+ * lists another layout of the command (4 or 6) or the notification (3 or 4).
  */
 int
 drv_intel_wifi_ratefw_validate(
@@ -186,12 +219,16 @@ drv_intel_wifi_ratefw_validate(
 		return INTEL_WIFI_RATEFW_UNSUPPORTED;
 
 	/* Refuses another layout of the configuration command. */
-	if (api->ratefw_config_layout != INTEL_WIFI_RATEFW_CONFIG_LAYOUT)
+	if (api->ratefw_config_layout != INTEL_WIFI_RATEFW_CONFIG_LAYOUT &&
+	    api->ratefw_config_layout != INTEL_WIFI_RATEFW_CONFIG_V6_LAYOUT) {
 		return INTEL_WIFI_RATEFW_UNSUPPORTED;
+	}
 
 	/* Refuses another layout of the rate-change notification. */
-	if (api->ratefw_notice_layout != INTEL_WIFI_RATEFW_NOTICE_LAYOUT)
+	if (api->ratefw_notice_layout != INTEL_WIFI_RATEFW_NOTICE_LAYOUT &&
+	    api->ratefw_notice_layout != INTEL_WIFI_RATEFW_NOTICE_V4_LAYOUT) {
 		return INTEL_WIFI_RATEFW_UNSUPPORTED;
+	}
 
 	/* Succeeded: the image speaks the layouts this module encodes. */
 	return INTEL_WIFI_RATEFW_OK;
@@ -387,8 +424,11 @@ drv_intel_wifi_ratefw_config_from_link(
 /*
  * Encodes a configuration into a command payload.
  *
- * Reports TRUNCATED when capacity is below INTEL_WIFI_RATEFW_CONFIG_SIZE and
- * INVALID for a code out of range.
+ * The layout is the configuration's layout (0 is read as layout 4): layout 4
+ * is 28 bytes, layout 6 is 44 bytes with the station mask and the PHY id.
+ * Reports TRUNCATED when capacity is below the layout's size and INVALID for
+ * a layout this module does not encode, a code out of range, or, in layout
+ * 6, a station above 31 that no mask bit names.
  */
 int
 drv_intel_wifi_ratefw_config_encode(
@@ -400,13 +440,26 @@ drv_intel_wifi_ratefw_config_encode(
 	unsigned stream;
 	unsigned group;
 	unsigned offset;
+	size_t size;
+	uint8_t layout;
 
 	/* Refuses missing arguments. */
 	if (config == NULL || payload == NULL || length == NULL)
 		return INTEL_WIFI_RATEFW_INVALID;
 
+	/* Names the layout (0 is layout 4) and refuses one not encoded here. */
+	layout = config->layout;
+	if (layout == 0U)
+		layout = INTEL_WIFI_RATEFW_CONFIG_LAYOUT;
+	if (layout == INTEL_WIFI_RATEFW_CONFIG_LAYOUT)
+		size = INTEL_WIFI_RATEFW_CONFIG_SIZE;
+	else if (layout == INTEL_WIFI_RATEFW_CONFIG_V6_LAYOUT)
+		size = INTEL_WIFI_RATEFW_CONFIG_V6_SIZE;
+	else
+		return INTEL_WIFI_RATEFW_INVALID;
+
 	/* Refuses a buffer too small, writing nothing. */
-	if (capacity < INTEL_WIFI_RATEFW_CONFIG_SIZE)
+	if (capacity < size)
 		return INTEL_WIFI_RATEFW_TRUNCATED;
 
 	/* Refuses codes the command does not define. */
@@ -420,6 +473,21 @@ drv_intel_wifi_ratefw_config_encode(
 		return INTEL_WIFI_RATEFW_INVALID;
 	if ((config->legacy_rates & ~RATEFW_CONFIG_LEGACY_MASK) != 0U)
 		return INTEL_WIFI_RATEFW_INVALID;
+
+	/* Refuses a station the 32-bit mask of layout 6 cannot name. */
+	if (layout == INTEL_WIFI_RATEFW_CONFIG_V6_LAYOUT &&
+	    config->station > RATEFW_CONFIG_V6_STATION_MAX) {
+		return INTEL_WIFI_RATEFW_INVALID;
+	}
+
+	/* Writes the 44 bytes of layout 6. */
+	if (layout == INTEL_WIFI_RATEFW_CONFIG_V6_LAYOUT) {
+		ratefw_encode_v6(config, payload);
+
+		/* Succeeded: the command is 44 bytes long. */
+		*length = INTEL_WIFI_RATEFW_CONFIG_V6_SIZE;
+		return INTEL_WIFI_RATEFW_OK;
+	}
 
 	/* Clears the payload so the reserved bytes are zero. */
 	kern_memset(payload, 0, INTEL_WIFI_RATEFW_CONFIG_SIZE);
@@ -458,7 +526,10 @@ drv_intel_wifi_ratefw_config_encode(
  *
  * Reports INVALID for a message of another group or opcode and TRUNCATED
  * for a payload shorter than INTEL_WIFI_RATEFW_NOTICE_SIZE.  A rate word the
- * decoder does not know leaves rate_valid clear rather than failing.
+ * decoder does not know leaves rate_valid clear rather than failing.  When
+ * the message's version is INTEL_WIFI_RATEFW_NOTICE_V4_LAYOUT the rate word
+ * is converted from format 3 to format 2 and rate_word holds the converted
+ * word; any other version decodes the word as it is.
  */
 int
 drv_intel_wifi_ratefw_notice_decode(
@@ -489,6 +560,16 @@ drv_intel_wifi_ratefw_notice_decode(
 	decoded.station = message->payload[RATEFW_NOTICE_STATION_OFFSET];
 	decoded.flags = ratefw_get_le32(message->payload + RATEFW_NOTICE_FLAGS_OFFSET);
 	decoded.rate_word = ratefw_get_le32(message->payload + RATEFW_NOTICE_RATE_OFFSET);
+
+	/*
+	 * Version 4 carries the rate in format 3; the decoder reads format 2,
+	 * so the word is converted first and the converted word is kept.  Any
+	 * other version is read as it is.
+	 */
+	if (message->version == INTEL_WIFI_RATEFW_NOTICE_V4_LAYOUT) {
+		decoded.rate_word = drv_intel_wifi_rate_to_v2(decoded.rate_word,
+							      INTEL_WIFI_RATE_WORD_FORMAT_V3);
+	}
 	decoded.amsdu_size = ratefw_get_le32(message->payload + RATEFW_NOTICE_AMSDU_SIZE_OFFSET);
 	decoded.amsdu_enabled = ratefw_get_le32(message->payload + RATEFW_NOTICE_AMSDU_ENABLED_OFFSET);
 
@@ -781,6 +862,65 @@ ratefw_put_le16(
 {
 	bytes[0] = (uint8_t)(value & 0xffU);
 	bytes[1] = (uint8_t)((value >> 8) & 0xffU);
+}
+
+/* Stores a 32-bit little endian value. */
+static void
+ratefw_put_le32(
+	uint8_t *bytes,
+	uint32_t value)
+{
+	bytes[0] = (uint8_t)(value & 0xffU);
+	bytes[1] = (uint8_t)((value >> 8) & 0xffU);
+	bytes[2] = (uint8_t)((value >> 16) & 0xffU);
+	bytes[3] = (uint8_t)((value >> 24) & 0xffU);
+}
+
+/*
+ * Writes the configuration in the 44-byte layout of version 6.
+ *
+ * The station mask is 1 << station (the caller has checked the station is
+ * at most 31); the MCS sets are the 16-bit sets widened to 32 bits.
+ */
+static void
+ratefw_encode_v6(
+	const struct intel_wifi_ratefw_config *config,
+	uint8_t *payload)
+{
+	unsigned stream;
+	unsigned group;
+	unsigned offset;
+
+	/* Clears the payload so the reserved bytes are zero. */
+	kern_memset(payload, 0, INTEL_WIFI_RATEFW_CONFIG_V6_SIZE);
+
+	/* Writes the station mask and the PHY id. */
+	ratefw_put_le32(payload + RATEFW_CONFIG_V6_STATION_MASK_OFFSET,
+			(uint32_t)1U << config->station);
+	ratefw_put_le32(payload + RATEFW_CONFIG_V6_PHY_OFFSET, (uint32_t)config->phy_id);
+
+	/* Writes the single-byte fields. */
+	payload[RATEFW_CONFIG_V6_WIDTH_OFFSET] = config->max_width;
+	payload[RATEFW_CONFIG_V6_MODE_OFFSET] = config->mode;
+	payload[RATEFW_CONFIG_V6_CHAINS_OFFSET] = config->chains;
+	payload[RATEFW_CONFIG_V6_SHORT_GI_OFFSET] = config->short_gi_widths;
+
+	/* Writes the flags and the legacy rates. */
+	ratefw_put_le16(payload + RATEFW_CONFIG_V6_FLAGS_OFFSET, config->flags);
+	ratefw_put_le16(payload + RATEFW_CONFIG_V6_LEGACY_OFFSET, config->legacy_rates);
+
+	/* Writes the MCS sets as 32-bit words, stream by stream. */
+	offset = RATEFW_CONFIG_V6_MCS_OFFSET;
+	for (stream = 0U; stream < INTEL_WIFI_RATEFW_STREAMS; stream++) {
+		for (group = 0U; group < INTEL_WIFI_RATEFW_WIDTH_GROUPS; group++) {
+			ratefw_put_le32(payload + offset, (uint32_t)config->mcs_rates[stream][group]);
+			offset += 4U;
+		}
+	}
+
+	/* Writes the A-MSDU and TXOP limits. */
+	ratefw_put_le16(payload + RATEFW_CONFIG_V6_MPDU_OFFSET, config->max_mpdu_length);
+	ratefw_put_le16(payload + RATEFW_CONFIG_V6_TXOP_OFFSET, config->max_txop);
 }
 
 /* Reads a 32-bit little endian value. */
