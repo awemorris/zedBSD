@@ -141,6 +141,13 @@ struct intel_wifi_rx_delivery {
 	 * path that zero-fills a delivery sets it).
 	 */
 	uint8_t band;
+
+	/*
+	 * The rate word of the descriptor in format 2 (converted from format 3
+	 * for notification version 6 and later), 0 for a decoder that does not
+	 * read it (the pair decoder).
+	 */
+	uint32_t rate_flags;
 };
 
 /*
