@@ -613,7 +613,8 @@ fe_type_align(
 
 	/*
 	 * An atomic type of a size the target can access in one piece is aligned to
-	 * its size, so that the access cannot straddle a boundary.
+	 * its size, so that the access cannot straddle a boundary; a target whose
+	 * atomic_align_to_size is 0 (m68k) keeps the alignment of the type.
 	 *
 	 * Values referenced: [C17] 6.2.5p27 (the size, representation and
 	 * alignment of an atomic type need not be those of the unqualified type).
@@ -621,7 +622,8 @@ fe_type_align(
 	 * piece; the alignment of any other size is that of its type, an
 	 * implementation-defined layout.
 	 */
-	if ((type->quals & FE_QUAL_ATOMIC) != 0 && type->kind != FE_TY_ARRAY) {
+	if ((type->quals & FE_QUAL_ATOMIC) != 0 && type->kind != FE_TY_ARRAY &&
+	    ctx->target->atomic_align_to_size != 0) {
 		status = type_size_status(ctx, type, &size);
 		if (status == SIZE_OK &&
 		    (size == 1 || size == 2 || size == 4 || size == 8 || size == 16) &&
