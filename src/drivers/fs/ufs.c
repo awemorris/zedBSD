@@ -62,6 +62,7 @@
 #include "kern/panic.h"
 #include "ufs-ordered.h"
 #include "ufs-j3-gate.h"
+#include "ufs-j3-pace.h"
 
 #define UFS_SECTOR_SIZE			512U
 /* The boot parameter that keeps the page cache from reading the files from the disk itself. */
@@ -616,6 +617,8 @@ struct ufs_j3_stats {
 	uint64_t interval_skip_closing;
 	uint64_t interval_skip_drain;
 	uint64_t interval_seal_waits;
+	/* The flusher's interval that waited out the pace of a slow device. */
+	uint64_t interval_skip_pace;
 	/* The microseconds the seals took in all, and the part spent writing zeroes. */
 	uint64_t seal_time_total;
 	uint64_t seal_zero_time_total;
@@ -820,6 +823,15 @@ struct ufs_j3 {
 	 * the journal lock.
 	 */
 	uint64_t short_since;
+
+	/*
+	 * The pace of the flusher's interval (ufs-j3-pace.h): the tick at
+	 * which the last commit ended and the microseconds it took, valid
+	 * once a commit has ended.  Under the journal lock.
+	 */
+	int pace_valid;
+	uint64_t pace_end_ticks;
+	uint64_t pace_last_us;
 
 	/*
 	 * A descriptor of the largest size, taken when the journal opens,
@@ -26344,6 +26356,11 @@ j3_finish_commit(
 		j3->stats.seal_wait_max = waited;
 	j3->stats.seal_time_total += waited;
 
+	/* Notes when this commit ended and how long it took, for the interval's pace. */
+	j3->pace_last_us = waited;
+	j3->pace_end_ticks = sched_ticks();
+	j3->pace_valid = 1;
+
 	/* The commit is over, sealed or not; a close waiting for it may go on. */
 	j3->closing = 0;
 	waitq_wake_all(&j3->commit_idle);
@@ -27641,11 +27658,29 @@ j3_hook(
 {
 	struct ufs_mount_state *ms;
 	struct mount *mountp;
+	struct ufs_j3 *j3;
+	int due;
 
 	/* The mount the hook was registered for; none once the journal is going out of service. */
 	ms = argument;
-	mountp = ms->j3.mountp;
+	j3 = &ms->j3;
+	mountp = j3->mountp;
 	if (mountp == NULL)
+		return;
+
+	/*
+	 * Gives a slow device the time it needs between commits: a commit
+	 * that took long is followed by an interval several times as long, so
+	 * that the device is not kept busy by the journal alone.
+	 */
+	due = 1;
+	mutex_lock(&j3->lock);
+	if (j3->pace_valid)
+		due = j3_pace_due(kern_ticks_to_us(sched_ticks() - j3->pace_end_ticks), j3->pace_last_us);
+	if (!due)
+		j3->stats.interval_skip_pace++;
+	mutex_unlock(&j3->lock);
+	if (!due)
 		return;
 
 	/* Closes and seals the running transaction unless another closer or seal is at it. */
