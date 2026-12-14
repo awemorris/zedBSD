@@ -627,4 +627,487 @@
  */
 #define XE_VCMD_HCP_BSD_START_MASK		0x1fffffffU
 
+/*
+ * The H.264 encode: the VDEnc commands and the MFX commands of the encode
+ * of an AVC picture on the media GT's VCS0, the MI_STORE_REGISTER_MEM that
+ * reads the frame's byte count, and the dwords and bits of the fields the
+ * encode programs -- those the reference encoders set for a constant
+ * quantizer, and those a Gen12.0 builder has set that mean the same on
+ * Xe2.  The decode's lengths above stay as they are; the two encode
+ * commands that are longer on Xe2 have their own names (ENCODE_DWORDS).
+ * Mesa's xe2.xml takes most of these commands from the files it imports
+ * (gen125.xml, gen120.xml, gen110.xml, gen90.xml, gen70.xml and older), so
+ * the references below name xe2.xml, the file Mesa builds the Xe2 packers
+ * from.
+ */
+
+/*
+ * MI_STORE_REGISTER_MEM: MI Command Opcode 36, four dwords, DWord Length 2.
+ * Dword 0 bit 19 is Add CS MMIO Start Offset: the register address is then
+ * the offset from the start of the engine's own register block, and dword 1
+ * holds that offset (bits 22:2); dwords 2 and 3 are the destination
+ * address.  A register of the media GT (0x1c0000 up to 0x200000) is given
+ * as its low fourteen bits with that bit set.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/gen110.xml
+ * (MI_STORE_REGISTER_MEM); Intel media-driver intel-media-26.3.5
+ * media_softlet/agnostic/common/hw/mhw_mi_impl.h (the relative register
+ * address) and media_softlet/agnostic/Xe2_M_plus/Xe2_LPM_base/hw/
+ * mhw_mmio_xe2_lpm_base.h (the frame byte count register).
+ */
+#define XE_VCMD_MI_STORE_REGISTER_MEM		0x12000002U
+#define XE_VCMD_MI_STORE_REGISTER_MEM_DWORDS	4U
+#define XE_VCMD_MI_SRM_MMIO_RELATIVE		(1U << 19)
+#define XE_VCMD_MFC_BITSTREAM_BYTECOUNT_FRAME	0x8a0U
+
+/*
+ * MFX_PIPE_MODE_SELECT, dword 1, the bits of an encode: Codec Select (4,
+ * Encode 1), Frame Statistics Stream Out Enable (6), Scaled Surface Enable
+ * (7), Pre Deblocking Output Enable (8), Stream Out Enable (10), VDEnc Mode
+ * (13) and Decoder Short Format Mode (17, the long format driver interface
+ * 1); the Post Deblocking Output Enable (9) is above.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (MFX_PIPE_MODE_SELECT).
+ */
+#define XE_VCMD_MODE_CODEC_ENCODE		(1U << 4)
+#define XE_VCMD_MODE_FRAME_STATISTICS		(1U << 6)
+#define XE_VCMD_MODE_SCALED_SURFACE		(1U << 7)
+#define XE_VCMD_MODE_PRE_DEBLOCKING		(1U << 8)
+#define XE_VCMD_MODE_STREAM_OUT			(1U << 10)
+#define XE_VCMD_MODE_VDENC			(1U << 13)
+#define XE_VCMD_MODE_LONG_FORMAT		(1U << 17)
+
+/*
+ * MFX_SURFACE_STATE of an encode: Surface ID (dword 1, 3:0) is the
+ * reference picture 0, the source input picture 4 or the reconstructed
+ * down-scaled reference picture 5; the Y Offset for U(Cb) is dword 4 bits
+ * 14:0 and the Y Offset for V(Cr) dword 5 bits 15:0 (the VDEnc surface
+ * states below have the same two dwords).
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (MFX_SURFACE_STATE, VDENC_SURFACE_STATE_FIELDS).
+ */
+#define XE_VCMD_SURFACE_ID_REFERENCE		0U
+#define XE_VCMD_SURFACE_ID_SOURCE		4U
+#define XE_VCMD_SURFACE_ID_SCALED_RECONSTRUCTION	5U
+#define XE_VCMD_SURFACE_Y_OFFSET_U_MASK		0x7fffU
+#define XE_VCMD_SURFACE_Y_OFFSET_V_MASK		0xffffU
+
+/*
+ * MFX_PIPE_BUF_ADDR_STATE and MFX_AVC_SLICE_STATE are longer on Xe2 than
+ * the lengths the decode keeps: the encode's pipe buffer command is 68
+ * dwords (dwords 65 to 67, a slice size stream-out destination, stay zero)
+ * and its slice state 11 (dword 10 holds clamp values that stay zero).
+ *
+ * Values referenced: Intel media-driver intel-media-26.3.5
+ * media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/hw/vdbox/
+ * mhw_vdbox_mfx_hwcmd_xe2_lpm.h (the sizes of the two commands).
+ */
+#define XE_VCMD_MFX_PIPE_BUF_ADDR_STATE_ENCODE_DWORDS	68U
+#define XE_VCMD_MFX_AVC_SLICE_STATE_ENCODE_DWORDS	11U
+
+/*
+ * MFX_IND_OBJ_BASE_ADDR_STATE of an encode: the PAK bitstream object is the
+ * fifth object (dword 21 on); each object is an address (two dwords), an
+ * attributes dword (two dwords after the address) and an upper bound (two
+ * dwords from the third).
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (MFX_IND_OBJ_BASE_ADDR_STATE).
+ */
+#define XE_VCMD_IND_PAK_BSE_OBJECT		4U
+#define XE_VCMD_IND_OBJECT_ATTRIBUTES		2U
+#define XE_VCMD_IND_OBJECT_UPPER_BOUND		3U
+
+/*
+ * MFX_FQM_STATE: dword 1 the matrix (1:0, the same four values as the
+ * MFX_QM_STATE's); dwords 2 to 33 the Forward Quantizer Matrix, 128 bytes of
+ * sixteen-bit entries, four bytes to a dword from the low byte.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml (MFX_FQM_STATE).
+ */
+#define XE_VCMD_MFX_FQM_STATE			0x7008U
+#define XE_VCMD_MFX_FQM_STATE_DWORDS		34U
+#define XE_VCMD_MFX_FQM_BYTES			128U
+
+/*
+ * MFX_AVC_IMG_STATE, the fields an encode programs besides the decode's
+ * above.
+ *   dword 3: Rho Domain Rate Control Enable (13)
+ *   dword 4: MB MV Format (8, follow the MB type 1), MV Unpacked Enable (12)
+ *   dword 5: Intra MB Max Bit Control (0), Inter MB Max Bit Control (1),
+ *            Frame Bitrate Max Report (2), Frame Bitrate Min Report (3),
+ *            Force IPCM Control (7)
+ *   dword 6: Intra MB Conformance Max Size (11:0) and Inter MB Conformance
+ *            Max Size (27:16), in bits
+ *   dword 10: Frame Bitrate Min (13:0), its Unit Mode (14) and Unit (15),
+ *            Frame Bitrate Max (29:16), its Unit Mode (30) and Unit (31)
+ *   dword 17: Extended Rho Domain Statistics Enable (8)
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (MFX_AVC_IMG_STATE).
+ */
+#define XE_VCMD_IMG_RHO_DOMAIN			(1U << 13)
+#define XE_VCMD_IMG_MB_MV_FOLLOW		(1U << 8)
+#define XE_VCMD_IMG_MV_UNPACKED			(1U << 12)
+#define XE_VCMD_IMG_INTRA_MB_MAX_BIT		(1U << 0)
+#define XE_VCMD_IMG_INTER_MB_MAX_BIT		(1U << 1)
+#define XE_VCMD_IMG_BITRATE_MAX_REPORT		(1U << 2)
+#define XE_VCMD_IMG_BITRATE_MIN_REPORT		(1U << 3)
+#define XE_VCMD_IMG_FORCE_IPCM			(1U << 7)
+#define XE_VCMD_IMG_INTRA_MB_SIZE_MASK		0xfffU
+#define XE_VCMD_IMG_INTER_MB_SIZE_SHIFT		16U
+#define XE_VCMD_IMG_INTER_MB_SIZE_MASK		0xfffU
+#define XE_VCMD_IMG_BITRATE_MIN_UNIT_MODE	(1U << 14)
+#define XE_VCMD_IMG_BITRATE_MIN_UNIT		(1U << 15)
+#define XE_VCMD_IMG_BITRATE_MAX_SHIFT		16U
+#define XE_VCMD_IMG_BITRATE_MAX_MASK		0x3fffU
+#define XE_VCMD_IMG_BITRATE_MAX_UNIT_MODE	(1U << 30)
+#define XE_VCMD_IMG_BITRATE_MAX_UNIT		(1U << 31)
+#define XE_VCMD_IMG_EXTENDED_RHO_DOMAIN		(1U << 8)
+
+/*
+ * MFX_AVC_SLICE_STATE.  Dword 1: Slice Type (3:0, P 0, B 1, I 2).
+ *   dword 2: Log2 Weight Denominator Luma (2:0) and Chroma (10:8), Number
+ *            of Reference Pictures in Inter Prediction List 0 (21:16) and
+ *            List 1 (29:24)
+ *   dword 3: Slice Alpha C0 Offset Div2 (3:0) and Beta Offset Div2 (11:8),
+ *            both signed, Slice Quantization Parameter (21:16), CABAC Init
+ *            IDC (25:24), Disable Deblocking Filter Indicator (28:27),
+ *            Direct Prediction Type (29, spatial 1), Weighted Prediction
+ *            Indicator (31:30)
+ *   dword 4: Slice Start MB Number (14:0), Slice Horizontal Position
+ *            (23:16) and Vertical Position (31:24)
+ *   dword 5: Next Slice Horizontal Position (7:0) and Vertical Position
+ *            (23:16)
+ *   dword 6: Slice ID (7:4), CABAC Zero Word Insertion Enable (12), Emulation
+ *            Byte Slice Insert Enable (13), Slice Data Insertion Present
+ *            (16), Header Insertion Present (17), Last Slice Group (19),
+ *            Rate Control Panic Type (22, CBP panic 1), Rate Control
+ *            Triggle Mode (29:28, loose 2), Reset Rate Control Counter
+ *            (30)
+ *   dword 7: Indirect PAK-BSE Data Start Address (28:0, bytes)
+ *   dword 9: Round Intra (26:24) with its enable (27), Round Inter (30:28)
+ *            with its enable (31)
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (MFX_AVC_SLICE_STATE).
+ */
+#define XE_VCMD_SLICE_TYPE_P			0U
+#define XE_VCMD_SLICE_TYPE_B			1U
+#define XE_VCMD_SLICE_TYPE_I			2U
+#define XE_VCMD_SLICE_LOG2_CHROMA_SHIFT		8U
+#define XE_VCMD_SLICE_L0_SHIFT			16U
+#define XE_VCMD_SLICE_L1_SHIFT			24U
+#define XE_VCMD_SLICE_OFFSET_MASK		0xfU
+#define XE_VCMD_SLICE_BETA_SHIFT		8U
+#define XE_VCMD_SLICE_QP_SHIFT			16U
+#define XE_VCMD_SLICE_QP_MASK			0x3fU
+#define XE_VCMD_SLICE_CABAC_INIT_SHIFT		24U
+#define XE_VCMD_SLICE_DEBLOCKING_SHIFT		27U
+#define XE_VCMD_SLICE_DIRECT_SPATIAL		(1U << 29)
+#define XE_VCMD_SLICE_WEIGHTED_SHIFT		30U
+#define XE_VCMD_SLICE_START_MASK		0x7fffU
+#define XE_VCMD_SLICE_HPOS_SHIFT		16U
+#define XE_VCMD_SLICE_VPOS_SHIFT		24U
+#define XE_VCMD_SLICE_POSITION_MASK		0xffU
+#define XE_VCMD_SLICE_NEXT_VPOS_SHIFT		16U
+#define XE_VCMD_SLICE_ID_SHIFT			4U
+#define XE_VCMD_SLICE_CABAC_ZERO_WORD		(1U << 12)
+#define XE_VCMD_SLICE_EMULATION_INSERT		(1U << 13)
+#define XE_VCMD_SLICE_DATA_INSERT		(1U << 16)
+#define XE_VCMD_SLICE_HEADER_INSERT		(1U << 17)
+#define XE_VCMD_SLICE_LAST			(1U << 19)
+#define XE_VCMD_SLICE_PANIC_CBP			(1U << 22)
+#define XE_VCMD_SLICE_TRIGGER_SHIFT		28U
+#define XE_VCMD_SLICE_TRIGGER_LOOSE		2U
+#define XE_VCMD_SLICE_RESET_COUNTER		(1U << 30)
+#define XE_VCMD_SLICE_BSE_START_MASK		0x1fffffffU
+#define XE_VCMD_SLICE_ROUND_INTRA_SHIFT		24U
+#define XE_VCMD_SLICE_ROUND_INTRA_ENABLE	(1U << 27)
+#define XE_VCMD_SLICE_ROUND_INTER_SHIFT		28U
+#define XE_VCMD_SLICE_ROUND_INTER_ENABLE	(1U << 31)
+
+/*
+ * MFX_AVC_REF_IDX_STATE.  Dword 1 bit 0 is the Reference Picture List Select
+ * (L0 0, L1 1); the 32 Reference List Entries are one byte each from dword
+ * 2, four to a dword from the low byte.  An entry names the reference
+ * picture by its place in MFX_PIPE_BUF_ADDR_STATE's references (bits 4:1,
+ * so the place shifted left by one; bit 0 is the bottom field flag); 0x80 is
+ * an entry no reference uses, and every entry past the active ones is that.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (MFX_AVC_REF_IDX_STATE) and src/intel/vulkan/genX_cmd_video_enc.c
+ * (anv_h264_emit_mfx_avc_ref_idx_state); Intel media-driver
+ * intel-media-26.3.5 media_softlet/agnostic/common/codec/hal/enc/avc/
+ * features/encode_avc_basic_feature.h (the layout of an entry).
+ */
+#define XE_VCMD_REF_IDX_ENTRIES			32U
+#define XE_VCMD_REF_IDX_PLACE_SHIFT		1U
+#define XE_VCMD_REF_IDX_UNUSED			0x80U
+
+/*
+ * MFX_PAK_INSERT_OBJECT: Command Type 3, Pipeline 2, Media Command Opcode
+ * 0, SubOpcode A 2, SubOpcode B 8; its length is 2 plus the inserted
+ * dwords (DWord Length is variable), so it has no length constant.  Dword
+ * 1: Bitstream Start Reset (0), End of Slice (1), Last Header (2),
+ * Emulation Byte Bits Insert Enable (3), Skip Emulation Byte Count (7:4),
+ * Data Bits in Last DW (13:8, the valid bits of the last dword, 32 for a
+ * full one), Slice Header Indicator (14), Header Length Excluded From Size
+ * (15) and Data Byte Offset (17:16).  The bytes follow from dword 2.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/gen70.xml
+ * (MFX_PAK_INSERT_OBJECT); Intel media-driver intel-media-26.3.5
+ * media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/hw/vdbox/
+ * mhw_vdbox_mfx_hwcmd_xe2_lpm.h (the opcode of the command).
+ */
+#define XE_VCMD_MFX_PAK_INSERT_OBJECT		0x7048U
+#define XE_VCMD_PAK_INSERT_BITSTREAM_START_RESET	(1U << 0)
+#define XE_VCMD_PAK_INSERT_END_OF_SLICE		(1U << 1)
+#define XE_VCMD_PAK_INSERT_LAST_HEADER		(1U << 2)
+#define XE_VCMD_PAK_INSERT_EMULATION		(1U << 3)
+#define XE_VCMD_PAK_INSERT_SKIP_EMUL_SHIFT	4U
+#define XE_VCMD_PAK_INSERT_DATABITS_SHIFT	8U
+#define XE_VCMD_PAK_INSERT_SLICE_HEADER		(1U << 14)
+#define XE_VCMD_PAK_INSERT_HEADER_LENGTH_EXCLUDED	(1U << 15)
+
+/*
+ * VD_PIPELINE_FLUSH, dword 1, the bits of an AVC VDEnc encode besides the
+ * Parser Done (4) above: VDEnc Pipeline Done (1), MFX Pipeline Done (3)
+ * and VDEnc Pipeline Command Flush (17).
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (VD_PIPELINE_FLUSH).
+ */
+#define XE_VCMD_VD_PIPELINE_FLUSH_VDENC_DONE	(1U << 1)
+#define XE_VCMD_VD_PIPELINE_FLUSH_MFX_DONE	(1U << 3)
+#define XE_VCMD_VD_PIPELINE_FLUSH_VDENC_COMMAND	(1U << 17)
+
+/*
+ * The opcodes of the VDEnc commands (Media Command Opcode 1) and their
+ * packet lengths, in dwords.  VDENC_AVC_IMG_STATE is 26 dwords here: Mesa's
+ * genxml has 20, and the last six are unnamed.  VDENC_CMD3 is 22 values of
+ * a dword each from dword 1, the table the encoder takes for the
+ * quantizer.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml and the files it
+ * imports (the opcode fields and the "length" of each command below);
+ * Intel media-driver intel-media-26.3.5 media_softlet/agnostic/Xe2_M_plus/
+ * Xe2_LPM/hw/vdbox/mhw_vdbox_vdenc_hwcmd_xe2_lpm.h (the size of
+ * VDENC_AVC_IMG_STATE).
+ */
+#define XE_VCMD_VDENC_PIPE_MODE_SELECT		0x7080U
+#define XE_VCMD_VDENC_SRC_SURFACE_STATE		0x7081U
+#define XE_VCMD_VDENC_REF_SURFACE_STATE		0x7082U
+#define XE_VCMD_VDENC_DS_REF_SURFACE_STATE	0x7083U
+#define XE_VCMD_VDENC_PIPE_BUF_ADDR_STATE	0x7084U
+#define XE_VCMD_VDENC_AVC_IMG_STATE		0x7085U
+#define XE_VCMD_VDENC_WALKER_STATE		0x7087U
+#define XE_VCMD_VDENC_WEIGHTSOFFSETS_STATE	0x7088U
+#define XE_VCMD_VDENC_CMD3			0x708aU
+#define XE_VCMD_VDENC_CONTROL_STATE		0x708bU
+#define XE_VCMD_VDENC_AVC_SLICE_STATE		0x708cU
+
+#define XE_VCMD_VDENC_PIPE_MODE_SELECT_DWORDS	6U
+#define XE_VCMD_VDENC_SRC_SURFACE_STATE_DWORDS	6U
+#define XE_VCMD_VDENC_REF_SURFACE_STATE_DWORDS	6U
+#define XE_VCMD_VDENC_DS_REF_SURFACE_STATE_DWORDS	10U
+#define XE_VCMD_VDENC_PIPE_BUF_ADDR_STATE_DWORDS	89U
+#define XE_VCMD_VDENC_AVC_IMG_STATE_DWORDS	26U
+#define XE_VCMD_VDENC_WALKER_STATE_DWORDS	3U
+#define XE_VCMD_VDENC_WEIGHTSOFFSETS_STATE_DWORDS	7U
+#define XE_VCMD_VDENC_CMD3_DWORDS		23U
+#define XE_VCMD_VDENC_CONTROL_STATE_DWORDS	2U
+#define XE_VCMD_VDENC_AVC_SLICE_STATE_DWORDS	4U
+#define XE_VCMD_VDENC_CMD3_VALUES		22U
+
+/*
+ * VDENC_CONTROL_STATE dword 1 bit 1: VDEnc Initialization.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (VDENC_CONTROL_STATE).
+ */
+#define XE_VCMD_VDENC_INITIALIZATION		(1U << 1)
+
+/*
+ * VDENC_PIPE_MODE_SELECT.
+ *   dword 1: Standard Select (3:0, AVC 2, as MFX_PIPE_MODE_SELECT's), Frame
+ *            Statistics Stream Out Enable (5), TLB Prefetch Enable (7), PAK
+ *            Chroma Sub Sampling Type (16:15, 4:2:0 1), Output Range
+ *            Control After Color Space Conversion (17), Primary Channel
+ *            Selection for RGB Encoding (22:21) and First Secondary
+ *            Channel Selection (24:23)
+ *   dword 2: HME Region Prefetch Enable (0), Top Prefetch Enable Mode
+ *            (2:1), Left Prefetch At Wrap Around (3), Hz Shift 32 Minus 1
+ *            (11:8), Number of Vertical Requests (19:16) and of
+ *            Horizontal Requests (23:20)
+ *   dword 3: Source Luma Packed Data TLB Prefetch Enable (0), Source Chroma
+ *            TLB Prefetch Enable (1), Hz Shift 32 Minus 1 for the source
+ *            (11:8) and Prefetch Offset for Source (27:24)
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (VDENC_PIPE_MODE_SELECT).
+ */
+#define XE_VCMD_VDENC_MODE_FRAME_STATISTICS	(1U << 5)
+#define XE_VCMD_VDENC_MODE_TLB_PREFETCH		(1U << 7)
+#define XE_VCMD_VDENC_MODE_CHROMA_SHIFT		15U
+#define XE_VCMD_VDENC_MODE_CHROMA_420		1U
+#define XE_VCMD_VDENC_MODE_OUTPUT_RANGE		(1U << 17)
+#define XE_VCMD_VDENC_MODE_RGB_PRIMARY_SHIFT	21U
+#define XE_VCMD_VDENC_MODE_RGB_SECONDARY_SHIFT	23U
+#define XE_VCMD_VDENC_MODE_HME_PREFETCH		(1U << 0)
+#define XE_VCMD_VDENC_MODE_TOP_PREFETCH_SHIFT	1U
+#define XE_VCMD_VDENC_MODE_LEFT_PREFETCH	(1U << 3)
+#define XE_VCMD_VDENC_MODE_HZ_SHIFT_SHIFT	8U
+#define XE_VCMD_VDENC_MODE_VERTICAL_SHIFT	16U
+#define XE_VCMD_VDENC_MODE_HORIZONTAL_SHIFT	20U
+#define XE_VCMD_VDENC_MODE_SOURCE_LUMA_TLB	(1U << 0)
+#define XE_VCMD_VDENC_MODE_SOURCE_CHROMA_TLB	(1U << 1)
+#define XE_VCMD_VDENC_MODE_SOURCE_HZ_SHIFT	8U
+#define XE_VCMD_VDENC_MODE_SOURCE_OFFSET_SHIFT	24U
+
+/*
+ * VDENC_SRC_SURFACE_STATE, VDENC_REF_SURFACE_STATE and the first surface of
+ * VDENC_DS_REF_SURFACE_STATE (dwords 2 to 5 of each; the second surface of
+ * the down-scaled one is dwords 6 to 9 and stays zero).  The fields the
+ * MFX_SURFACE_STATE above names have the same places: Width (dword 2, 17:4)
+ * and Height (31:18), both less one; Tile Walk (dword 3, 0), Tiled Surface
+ * (1) and Surface Pitch (19:3, bytes less one); Y Offset for U(Cb) (dword
+ * 4) and for V(Cr) (dword 5).  Dword 2 bit 3 is the Color Space Selection
+ * (the source sets it).  Dword 3 also has the Chroma Downsample Filter
+ * Control (22:20) and the Surface Format (31:27, PLANAR_420_8 4).
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (VDENC_SRC_SURFACE_STATE, VDENC_REF_SURFACE_STATE,
+ * VDENC_DS_REF_SURFACE_STATE, VDENC_SURFACE_STATE_FIELDS).
+ */
+#define XE_VCMD_VDENC_SURFACE_COLORSPACE	(1U << 3)
+#define XE_VCMD_VDENC_SURFACE_FILTER_SHIFT	20U
+#define XE_VCMD_VDENC_SURFACE_FORMAT_SHIFT	27U
+#define XE_VCMD_VDENC_SURFACE_PLANAR_420_8	4U
+
+/*
+ * VDENC_PIPE_BUF_ADDR_STATE: the dword each buffer's address starts at (two
+ * dwords, the low and the high; the attributes dword, with the MOCS in
+ * XE_VCMD_ATTRIBUTES_MOCS_MASK, is two dwords after the address).  The
+ * down-scaled references, the intra prediction row store and the collocated
+ * motion vector write buffer are the ones an AVC encode with one reference
+ * uses.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (VDENC_PIPE_BUF_ADDR_STATE, VDENC_PICTURE, VDENC_SURFACE_CONTROL_BITS).
+ */
+#define XE_VCMD_VDENC_BUF_DS_FWD_REF0		1U
+#define XE_VCMD_VDENC_BUF_DS_FWD_REF1		4U
+#define XE_VCMD_VDENC_BUF_DS_BWD_REF0		7U
+#define XE_VCMD_VDENC_BUF_ORIGINAL		10U
+#define XE_VCMD_VDENC_BUF_STREAM_IN		13U
+#define XE_VCMD_VDENC_BUF_ROW_STORE		16U
+#define XE_VCMD_VDENC_BUF_COLOCATED_READ	19U
+#define XE_VCMD_VDENC_BUF_FWD_REF0		22U
+#define XE_VCMD_VDENC_BUF_FWD_REF1		25U
+#define XE_VCMD_VDENC_BUF_FWD_REF2		28U
+#define XE_VCMD_VDENC_BUF_BWD_REF0		31U
+#define XE_VCMD_VDENC_BUF_STATISTICS		34U
+#define XE_VCMD_VDENC_BUF_DS_FWD_REF0_4X	37U
+#define XE_VCMD_VDENC_BUF_DS_FWD_REF1_4X	40U
+#define XE_VCMD_VDENC_BUF_DS_BWD_REF0_4X	43U
+#define XE_VCMD_VDENC_BUF_LCU_PAK_OBJECT	46U
+#define XE_VCMD_VDENC_BUF_SCALED_8X		49U
+#define XE_VCMD_VDENC_BUF_SCALED_4X		52U
+#define XE_VCMD_VDENC_BUF_INTRA_ROW_STORE	77U
+#define XE_VCMD_VDENC_BUF_COLOCATED_WRITE	83U
+#define XE_VCMD_VDENC_BUF_ADDITIONAL_DS		86U
+
+/*
+ * VDENC_AVC_IMG_STATE.  The fields below are where the Intel media
+ * driver's description of Xe2 puts them; Mesa's genxml has the
+ * picture height and width as sixteen-bit fields (15:0 and 31:16) and the
+ * number of L1 references as four bits (27:24), and has no field at dword
+ * 12 bit 29.
+ *   dword 1: Picture Type (3:2, I 0, P 1, B 2), Transform 8x8 Flag (4),
+ *            Colloc MV WR En (5), Subpel Mode (7:6)
+ *   dword 2: Colloc MV RD En (13), Bidirectional Weight (23:18)
+ *   dword 3: Picture Height Minus One (7:0), Picture Width (24:16), in
+ *            macroblocks
+ *   dword 5: Fwd Ref Idx 0 (3:0), Bwd Ref Idx 0 (7:4), Fwd Ref Idx 1 (11:8),
+ *            Fwd Ref Idx 2 (19:16), Number of L0 References Minus One
+ *            (23:20), Number of L1 References Minus One (26:24)
+ *   dword 12: Min Qp (7:0), Max Qp (15:8), Num B Frames Between Fwd And Bwd
+ *            (30:29)
+ *   dword 14: Qp Prime Y (7:0), Trellis Quant En (19)
+ *   dwords 15 to 19: POC Number for the current picture, Fwd Ref 0, 1, 2
+ *            and Bwd Ref 0, one each, in bits 15:8
+ *
+ * Values referenced: Intel media-driver intel-media-26.3.5
+ * media_softlet/agnostic/Xe2_M_plus/Xe2_LPM/hw/vdbox/
+ * mhw_vdbox_vdenc_hwcmd_xe2_lpm.h (VDENC_AVC_IMG_STATE_CMD); Mesa 26.3.1
+ * src/intel/genxml/gen125.xml (VDENC_AVC_IMG_STATE) and
+ * src/intel/vulkan/genX_cmd_video_enc.c (anv_vdenc_h264_picture_type).
+ */
+#define XE_VCMD_VDENC_IMG_PICTURE_SHIFT		2U
+#define XE_VCMD_VDENC_IMG_PICTURE_I		0U
+#define XE_VCMD_VDENC_IMG_PICTURE_P		1U
+#define XE_VCMD_VDENC_IMG_PICTURE_B		2U
+#define XE_VCMD_VDENC_IMG_TRANSFORM_8X8		(1U << 4)
+#define XE_VCMD_VDENC_IMG_COLOCATED_WRITE	(1U << 5)
+#define XE_VCMD_VDENC_IMG_SUBPEL_SHIFT		6U
+#define XE_VCMD_VDENC_IMG_COLOCATED_READ	(1U << 13)
+#define XE_VCMD_VDENC_IMG_BIDIR_WEIGHT_SHIFT	18U
+#define XE_VCMD_VDENC_IMG_HEIGHT_MASK		0xffU
+#define XE_VCMD_VDENC_IMG_WIDTH_SHIFT		16U
+#define XE_VCMD_VDENC_IMG_WIDTH_MASK		0x1ffU
+#define XE_VCMD_VDENC_IMG_FWD_REF0_SHIFT	0U
+#define XE_VCMD_VDENC_IMG_BWD_REF0_SHIFT	4U
+#define XE_VCMD_VDENC_IMG_FWD_REF1_SHIFT	8U
+#define XE_VCMD_VDENC_IMG_FWD_REF2_SHIFT	16U
+#define XE_VCMD_VDENC_IMG_L0_SHIFT		20U
+#define XE_VCMD_VDENC_IMG_L1_SHIFT		24U
+#define XE_VCMD_VDENC_IMG_L1_MASK		0x7U
+#define XE_VCMD_VDENC_IMG_MAX_QP_SHIFT		8U
+#define XE_VCMD_VDENC_IMG_B_FRAMES_SHIFT	29U
+#define XE_VCMD_VDENC_IMG_TRELLIS		(1U << 19)
+#define XE_VCMD_VDENC_IMG_POC_SHIFT		8U
+
+/*
+ * VDENC_AVC_SLICE_STATE.  Dword 1: Round Intra (2:0) with its enable (3),
+ * Round Inter (6:4) with its enable (7).  Dword 3: Log2 Weight Denominator
+ * Luma (2:0).
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (VDENC_AVC_SLICE_STATE).
+ */
+#define XE_VCMD_VDENC_SLICE_ROUND_INTRA_ENABLE	(1U << 3)
+#define XE_VCMD_VDENC_SLICE_ROUND_INTER_SHIFT	4U
+#define XE_VCMD_VDENC_SLICE_ROUND_INTER_ENABLE	(1U << 7)
+
+/*
+ * VDENC_WALKER_STATE.  Dword 1: MB/LCU Start Y Position (8:0), Start X
+ * Position (24:16) and First Super Slice (28).  Dword 2: Next Slice MB Start
+ * Y Position (9:0) and MB/LCU Start X Position (25:16).
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (VDENC_WALKER_STATE).
+ */
+#define XE_VCMD_VDENC_WALKER_START_X_SHIFT	16U
+#define XE_VCMD_VDENC_WALKER_FIRST_SLICE	(1U << 28)
+#define XE_VCMD_VDENC_WALKER_NEXT_Y_MASK	0x3ffU
+#define XE_VCMD_VDENC_WALKER_NEXT_X_SHIFT	16U
+
+/*
+ * VDENC_WEIGHTSOFFSETS_STATE: one byte for each of the weights and offsets
+ * of the luma, from dword 1: Weights Forward Reference 0 (7:0), Offset
+ * Forward Reference 0 (15:8), Weights Forward Reference 1 (23:16), Offset
+ * (31:24); dword 2: Weights Forward Reference 2 (7:0), its offset (15:8),
+ * Weights Backward Reference 0 (23:16) and its offset (31:24).  The Cb and
+ * Cr weights and offsets (dwords 3 to 6) stay zero.
+ *
+ * Values referenced: Mesa 26.3.1 src/intel/genxml/xe2.xml
+ * (VDENC_WEIGHTSOFFSETS_STATE).
+ */
+#define XE_VCMD_VDENC_WEIGHTS_OFFSET_SHIFT	8U
+#define XE_VCMD_VDENC_WEIGHTS_REF1_SHIFT	16U
+#define XE_VCMD_VDENC_WEIGHTS_BWD_SHIFT		16U
+
 #endif
