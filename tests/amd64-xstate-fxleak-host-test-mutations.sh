@@ -1,5 +1,5 @@
 #!/bin/sh
-# Mutation check of tests/amd64-xstate-fxleak-host-test.c (BUG-784).
+# Mutation check of tests/amd64-xstate-fxleak-host-test.c.
 #
 #   sh tests/amd64-xstate-fxleak-host-test-mutations.sh [WORKDIR]
 #
@@ -95,7 +95,7 @@ mutate M6 "$FN" '' \
 # M7: the AMD vendor string is not recognized (one word wrong).
 mutate M7 '#define CPUID_VENDOR_AMD_ECX		0x444d4163U' '#define CPUID_VENDOR_AMD_ECX		0x444d4164U'
 # M8: Hygon is not named.
-mutate M8 'hygon = vendor_ebx == CPUID_VENDOR_HYGON_EBX &&' 'hygon = 0 && vendor_ebx == CPUID_VENDOR_HYGON_EBX &&'
+mutate M8 'if (vendor_ebx == CPUID_VENDOR_HYGON_EBX &&' 'if (0 && vendor_ebx == CPUID_VENDOR_HYGON_EBX &&'
 # M9: the AMD vendor check ignores the EDX word.
 mutate M9 'vendor_edx == CPUID_VENDOR_AMD_EDX &&' '1 &&'
 # M10: the XSaveErPtr bit is read as bit 3.

@@ -655,10 +655,12 @@ fp_state_prepare(
 	uint32_t low;
 	uint32_t high;
 
-	/* Leaves the FXSAVE path when the kernel has not enabled XSAVE. */
+	/* Reads the feature flags, whose OSXSAVE bit says whether the kernel enabled XSAVE. */
 	eax = 1U;
 	ecx = 0U;
 	__asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+
+	/* Leaves the FXSAVE path when the kernel has not enabled XSAVE. */
 	if ((ecx & UEFI_CPUID_OSXSAVE) == 0U) {
 		uefi_runtime.fp_mask = 0U;
 		return 0;
@@ -668,10 +670,12 @@ fp_state_prepare(
 	__asm__ volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(0U));
 	uefi_runtime.fp_mask = ((uint64_t)high << 32) | low;
 
-	/* Refuses an enabled state larger than the save area. */
+	/* Reads how large an area the enabled components need. */
 	eax = 0x0dU;
 	ecx = 0U;
 	__asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+
+	/* Refuses an enabled state larger than the save area. */
 	if (ebx > UEFI_XSTATE_AREA_SIZE) {
 		kern_logf("uefi: the processor state of %u bytes does not fit the save area; variables are off\n",
 			  (unsigned int)ebx);
@@ -707,8 +711,7 @@ firmware_enter(
 	/* Keeps this processor to the call. */
 	enabled = kern_irq_disable();
 
-	/* Saves the floating-point state the call may change, and gives the firmware its own. */
-	mxcsr = UEFI_MXCSR;
+	/* Saves the floating-point state the call may change: all of it when XSAVE is enabled. */
 	if (uefi_runtime.fp_mask == 0U) {
 		__asm__ volatile("fxsave64 %0" : "+m"(uefi_runtime.fp_area));
 	} else {
@@ -716,6 +719,9 @@ firmware_enter(
 		high = (uint32_t)(uefi_runtime.fp_mask >> 32);
 		__asm__ volatile("xsave64 %0" : "+m"(uefi_runtime.fp_area) : "a"(low), "d"(high) : "memory");
 	}
+
+	/* Gives the firmware its own x87 and MXCSR state. */
+	mxcsr = UEFI_MXCSR;
 	__asm__ volatile("fninit");
 	__asm__ volatile("ldmxcsr %0" : : "m"(mxcsr));
 

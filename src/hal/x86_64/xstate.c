@@ -132,6 +132,7 @@ amd64_xstate_cpu_select(
 
 	/* A secondary CPU must be able to run the boot CPU's layout. */
 	if (!boot_cpu) {
+		/* Checks this CPU's CPUID values against the boot CPU's layout. */
 		compatible = amd64_xstate_compatible(&boot_layout, &cpuid);
 		if (compatible == 0)
 			return -1;
@@ -140,7 +141,10 @@ amd64_xstate_cpu_select(
 		return 1;
 	}
 
-	/* Decides which components the boot CPU's processor can be given. */
+	/*
+	 * Decides which components the boot CPU's processor can be given.  A
+	 * choice that cannot be made leaves the FXSAVE layout.
+	 */
 	error = amd64_xstate_choose(&cpuid, 1, &chosen);
 	if (error != 0)
 		amd64_xstate_fxsave_layout(&chosen, 0U);
@@ -196,22 +200,26 @@ amd64_xstate_cpu_enable(
 	agrees = 1;
 	if (readback != boot_layout.xcr0)
 		agrees = 0;
+
+	/* A processor whose area for this XCR0 differs in size does not agree. */
 	if (size != boot_layout.size)
 		agrees = 0;
 
-	/* Succeeded: the processor's view matches the layout. */
-	if (agrees)
-		return 0;
+	/* Refuses a CPU whose view differs from the layout. */
+	if (!agrees) {
+		/* The boot CPU falls back to FXSAVE and keeps the reasons it had. */
+		if (boot_cpu) {
+			amd64_xstate_fxsave_layout(
+				&boot_layout,
+				boot_layout.dropped | AMD64_XSTATE_DROP_SIZE_MISMATCH);
+		}
 
-	/* The boot CPU falls back to FXSAVE and keeps the reasons it had. */
-	if (boot_cpu) {
-		amd64_xstate_fxsave_layout(
-			&boot_layout,
-			boot_layout.dropped | AMD64_XSTATE_DROP_SIZE_MISMATCH);
+		/* Reports that this CPU cannot run the layout. */
+		return -1;
 	}
 
-	/* Reports that this CPU cannot run the layout. */
-	return -1;
+	/* Succeeded: the processor's view matches the layout. */
+	return 0;
 }
 
 /*
@@ -230,13 +238,17 @@ amd64_xstate_boot_finish(void)
 			 : "r"(mask_scratch)
 			 : "memory");
 
-	/* A stored zero means the architectural default mask. */
+	/* Joins the four little-endian bytes the processor stored. */
 	stored = (uint32_t)mask_scratch[AMD64_FX_MXCSR_MASK];
 	stored |= (uint32_t)mask_scratch[AMD64_FX_MXCSR_MASK + 1U] << 8;
 	stored |= (uint32_t)mask_scratch[AMD64_FX_MXCSR_MASK + 2U] << 16;
 	stored |= (uint32_t)mask_scratch[AMD64_FX_MXCSR_MASK + 3U] << 24;
+
+	/* A stored zero means the architectural default mask. */
 	if (stored == 0U)
 		stored = AMD64_MXCSR_MASK_DEFAULT;
+
+	/* Publishes the mask for every later reader. */
 	mxcsr_mask = stored;
 
 	/* Builds the area every new context starts from. */
@@ -365,10 +377,10 @@ amd64_xstate_area_at(
 {
 	uint8_t *first;
 
-	/* Steps past the earlier areas, each alloc_size bytes. */
+	/* Views the block as bytes so the index can step in alloc_size units. */
 	first = areas;
 
-	/* Succeeded: the index-th area. */
+	/* Succeeded: the index-th area, past the earlier areas of alloc_size bytes each. */
 	return first + (size_t)index * boot_layout.alloc_size;
 }
 
@@ -499,13 +511,21 @@ fx_pointer_leak_decide(
 	int amd;
 	int hygon;
 
-	/* Names the two vendors whose processors may leak. */
-	amd = vendor_ebx == CPUID_VENDOR_AMD_EBX &&
-	      vendor_edx == CPUID_VENDOR_AMD_EDX &&
-	      vendor_ecx == CPUID_VENDOR_AMD_ECX;
-	hygon = vendor_ebx == CPUID_VENDOR_HYGON_EBX &&
-		vendor_edx == CPUID_VENDOR_HYGON_EDX &&
-		vendor_ecx == CPUID_VENDOR_HYGON_ECX;
+	/* Recognizes the AMD vendor string. */
+	amd = 0;
+	if (vendor_ebx == CPUID_VENDOR_AMD_EBX &&
+	    vendor_edx == CPUID_VENDOR_AMD_EDX &&
+	    vendor_ecx == CPUID_VENDOR_AMD_ECX)
+		amd = 1;
+
+	/* Recognizes the Hygon vendor string. */
+	hygon = 0;
+	if (vendor_ebx == CPUID_VENDOR_HYGON_EBX &&
+	    vendor_edx == CPUID_VENDOR_HYGON_EDX &&
+	    vendor_ecx == CPUID_VENDOR_HYGON_ECX)
+		hygon = 1;
+
+	/* Only the two vendors whose processors may leak need the clearing. */
 	if (!amd && !hygon)
 		return 0;
 
@@ -536,6 +556,7 @@ detect_fx_pointer_leak(void)
 	uint32_t vendor_edx;
 	uint32_t max_extended;
 	uint32_t ext8_ebx;
+	int leak;
 
 	/* Reads the vendor string. */
 	cpuid_count(CPUID_LEAF_BASIC, 0U, &eax, &vendor_ebx, &vendor_ecx, &vendor_edx);
@@ -550,8 +571,11 @@ detect_fx_pointer_leak(void)
 		ext8_ebx = ebx;
 	}
 
+	/* Decides from the values just read whether this CPU leaks. */
+	leak = fx_pointer_leak_decide(vendor_ebx, vendor_edx, vendor_ecx, max_extended, ext8_ebx);
+
 	/* Succeeded: the decision for this CPU. */
-	return fx_pointer_leak_decide(vendor_ebx, vendor_edx, vendor_ecx, max_extended, ext8_ebx);
+	return leak;
 }
 
 /*

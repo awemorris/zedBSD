@@ -433,8 +433,8 @@ amd64_cpu_init(
 	int boot_cpu;
 	int selected;
 	int use_osxsave;
-	int enabled;
-	int result;
+	int enable_error;
+	int error;
 
 	/* Program IA32_PAT (index 4 = WC) using the full cache-safe sequence. */
 	amd64_pat_configure();
@@ -450,6 +450,9 @@ amd64_cpu_init(
 	if (!cr4_recorded)
 		boot_cpu = 1;
 
+	/* Nothing has stopped this CPU yet; a mismatch below turns this to -1. */
+	error = 0;
+
 	/* Reads CR4 as this CPU started with it; the boot CPU keeps it to show what the kernel dropped. */
 	__asm__ volatile("movq %%cr4,%0" : "=r"(cr4_before));
 	if (boot_cpu) {
@@ -460,33 +463,36 @@ amd64_cpu_init(
 	/* Decides, or checks against the boot CPU's decision, whether OSXSAVE is used. */
 	selected = amd64_xstate_cpu_select(boot_cpu);
 
+	/* Names whether the allow-list below includes OSXSAVE. */
+	use_osxsave = 0;
+	if (selected == 1)
+		use_osxsave = 1;
+
 	/*
 	 * Replaces CR4 with the kernel's allow-list so that every CPU runs
 	 * with the same value, whatever the firmware left on the boot CPU.
 	 * OSXSAVE is in the list only when the extended state is used.
 	 */
-	result = 0;
-	use_osxsave = 0;
-	if (selected == 1)
-		use_osxsave = 1;
 	cr4 = amd64_cr4_compose(cr4_before, use_osxsave);
 	__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
 
 	/* Programs XCR0, which needs OSXSAVE, and checks the processor agrees. */
 	if (selected == 1) {
-		enabled = amd64_xstate_cpu_enable(boot_cpu);
-		if (enabled != 0) {
+		enable_error = amd64_xstate_cpu_enable(boot_cpu);
+		if (enable_error != 0) {
 			/* Takes OSXSAVE away again; the boot CPU now runs FXSAVE. */
 			cr4 = amd64_cr4_compose(cr4_before, 0);
 			__asm__ volatile("movq %0,%%cr4" : : "r"(cr4) : "memory");
+
+			/* A secondary CPU that cannot run the boot layout must stop. */
 			if (!boot_cpu)
-				result = -1;
+				error = -1;
 		}
 	}
 
 	/* A secondary CPU that does not fit the boot CPU's decision cannot go on. */
 	if (selected < 0)
-		result = -1;
+		error = -1;
 
 	/* Initializes the x87 state after enabling the execution environment. */
 	__asm__ volatile("fninit");
@@ -497,8 +503,12 @@ amd64_cpu_init(
 		amd64_xstate_boot_finish();
 	}
 
-	/* Succeeded when result is 0; otherwise this secondary CPU must stop. */
-	return result;
+	/* Refuses a secondary CPU whose extended state cannot match the boot CPU's. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: this CPU runs the same CR4 and XCR0 as the boot CPU. */
+	return 0;
 }
 
 /*

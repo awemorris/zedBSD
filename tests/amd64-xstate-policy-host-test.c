@@ -36,6 +36,9 @@
 static void expect(int condition, const char *what);
 static void expect_layout(const char *label, const struct amd64_xstate_layout *layout, enum amd64_xstate_mode mode, uint64_t xcr0, uint32_t size, uint32_t alloc_size, uint32_t dropped, const uint32_t *places);
 static void expect_range(const char *label, const uint8_t *area, uint32_t from, uint32_t to, uint8_t value);
+static void expect_compatible(const struct amd64_xstate_layout *boot, const struct amd64_xstate_cpuid *cpuid, int expected, const char *what);
+static void expect_header_valid(const struct amd64_xstate_layout *layout, const uint8_t *area, int expected, const char *what);
+static void expect_mode_name(enum amd64_xstate_mode mode, const char *expected, const char *what);
 static void fixture_f1(struct amd64_xstate_cpuid *cpuid);
 static void fixture_f2(struct amd64_xstate_cpuid *cpuid);
 static void choose_ok(const char *label, const struct amd64_xstate_cpuid *cpuid, int allow_avx512, struct amd64_xstate_layout *layout);
@@ -86,6 +89,8 @@ main(
 		printf("FAIL: %d checks failed\n", failures);
 		return 1;
 	}
+
+	/* Reports that every check passed. */
 	printf("PASS\n");
 	return 0;
 }
@@ -135,6 +140,8 @@ expect_layout(
 		expected_offset[index] = 0U;
 		expected_size[index] = 0U;
 	}
+
+	/* Fills in the places given for components 2, 5, 6 and 7. */
 	for (index = 0;
 	     index < 4U;
 	     index++) {
@@ -194,9 +201,63 @@ expect_range(
 		if (area[offset] != value)
 			wrong++;
 	}
+
+	/* Fails when any byte of the range differs. */
 	snprintf(what, sizeof(what), "%s: bytes %u..%u are %02x", label,
 	    from, to, value);
 	expect(wrong == 0U, what);
+}
+
+/*
+ * Checks the answer of the application CPU check for one pair.
+ */
+static void
+expect_compatible(
+	const struct amd64_xstate_layout *boot,
+	const struct amd64_xstate_cpuid *cpuid,
+	int expected,
+	const char *what)
+{
+	int answer;
+
+	/* Asks whether the CPU can run the boot CPU's layout. */
+	answer = amd64_xstate_compatible(boot, cpuid);
+	expect(answer == expected, what);
+}
+
+/*
+ * Checks the answer of the header check for one area.
+ */
+static void
+expect_header_valid(
+	const struct amd64_xstate_layout *layout,
+	const uint8_t *area,
+	int expected,
+	const char *what)
+{
+	int answer;
+
+	/* Asks whether XRSTOR would accept the area's header. */
+	answer = amd64_xstate_header_valid(layout, area);
+	expect(answer == expected, what);
+}
+
+/*
+ * Checks the log name of one mode.
+ */
+static void
+expect_mode_name(
+	enum amd64_xstate_mode mode,
+	const char *expected,
+	const char *what)
+{
+	const char *name;
+	int difference;
+
+	/* Asks for the name the boot log prints. */
+	name = amd64_xstate_mode_name(mode);
+	difference = strcmp(name, expected);
+	expect(difference == 0, what);
 }
 
 /*
@@ -634,7 +695,7 @@ test_compatible(void)
 
 	/* Boot F1: the same CPU passes. */
 	fixture_f1(&ap);
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 1, "F1 on F1");
+	expect_compatible(&boot_f1, &ap, 1, "F1 on F1");
 
 	/* Boot F1: a CPU without AVX does not. */
 	memset(&ap, 0, sizeof(ap));
@@ -642,87 +703,87 @@ test_compatible(void)
 	ap.leaf1_ecx = AMD64_CPUID1_ECX_XSAVE;
 	ap.leafd0_eax = 0x3U;
 	ap.leafd1_eax = AMD64_CPUIDD1_EAX_XSAVEOPT;
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 0, "F12 on F1");
+	expect_compatible(&boot_f1, &ap, 0, "F12 on F1");
 
 	/* Boot F1: AVX in a different place does not. */
 	fixture_f1(&ap);
 	ap.component_offset[2] = 600U;
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 0, "AVX at 600 on F1");
+	expect_compatible(&boot_f1, &ap, 0, "AVX at 600 on F1");
 
 	/* Boot F1: AVX with a different size does not. */
 	fixture_f1(&ap);
 	ap.component_size[2] = 128U;
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 0, "AVX size on F1");
+	expect_compatible(&boot_f1, &ap, 0, "AVX size on F1");
 
 	/* Boot F1 uses XSAVEOPT, so a CPU without it does not pass. */
 	fixture_f1(&ap);
 	ap.leafd1_eax = 0U;
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 0, "F14 on F1");
+	expect_compatible(&boot_f1, &ap, 0, "F14 on F1");
 
 	/* Boot F14 uses XSAVE: either an XSAVEOPT CPU or not passes. */
 	fixture_f1(&ap);
 	ap.leafd1_eax = 0U;
-	expect(amd64_xstate_compatible(&boot_f14, &ap) == 1, "F14 on F14");
+	expect_compatible(&boot_f14, &ap, 1, "F14 on F14");
 	fixture_f1(&ap);
-	expect(amd64_xstate_compatible(&boot_f14, &ap) == 1, "F1 on F14");
+	expect_compatible(&boot_f14, &ap, 1, "F1 on F14");
 
 	/* A CPU with more than the boot CPU enabled passes. */
 	fixture_f2(&ap);
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 1, "F2 on F1");
+	expect_compatible(&boot_f1, &ap, 1, "F2 on F1");
 
 	/* Boot F2: one AVX-512 component in a different place does not pass. */
 	fixture_f2(&ap);
-	expect(amd64_xstate_compatible(&boot_f2, &ap) == 1, "F2 on F2");
+	expect_compatible(&boot_f2, &ap, 1, "F2 on F2");
 	ap.component_offset[6] = 1216U;
-	expect(amd64_xstate_compatible(&boot_f2, &ap) == 0, "ZMM_Hi256 moved on F2");
+	expect_compatible(&boot_f2, &ap, 0, "ZMM_Hi256 moved on F2");
 	fixture_f2(&ap);
 	ap.component_size[5] = 32U;
-	expect(amd64_xstate_compatible(&boot_f2, &ap) == 0, "opmask size on F2");
+	expect_compatible(&boot_f2, &ap, 0, "opmask size on F2");
 	fixture_f2(&ap);
 	ap.component_offset[7] = 1672U;
-	expect(amd64_xstate_compatible(&boot_f2, &ap) == 0, "Hi16_ZMM moved on F2");
+	expect_compatible(&boot_f2, &ap, 0, "Hi16_ZMM moved on F2");
 
 	/* Boot F2: no AVX512F in leaf 7 does not pass. */
 	fixture_f2(&ap);
 	ap.leaf7_ebx = 0U;
-	expect(amd64_xstate_compatible(&boot_f2, &ap) == 0, "F4 on F2");
+	expect_compatible(&boot_f2, &ap, 0, "F4 on F2");
 
 	/* Boot F2: an XCR0 that cannot enable bit 6 does not pass. */
 	fixture_f2(&ap);
 	ap.leafd0_eax = 0x2a7U;
-	expect(amd64_xstate_compatible(&boot_f2, &ap) == 0, "XCR0 bit 6 on F2");
+	expect_compatible(&boot_f2, &ap, 0, "XCR0 bit 6 on F2");
 
 	/* Boot F2: the 64-bit supported set matters through leafd0_edx only above bit 31. */
 	fixture_f2(&ap);
 	ap.leafd0_edx = 0xffffffffU;
-	expect(amd64_xstate_compatible(&boot_f2, &ap) == 1, "high bits do no harm");
+	expect_compatible(&boot_f2, &ap, 1, "high bits do no harm");
 
 	/* Boot F1: a CPU that cannot do XSAVE at all does not pass. */
 	fixture_f1(&ap);
 	ap.leaf1_ecx = AMD64_CPUID1_ECX_AVX;
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 0, "F16 on F1");
+	expect_compatible(&boot_f1, &ap, 0, "F16 on F1");
 	fixture_f1(&ap);
 	ap.max_basic_leaf = 0xcU;
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 0, "F15 on F1");
+	expect_compatible(&boot_f1, &ap, 0, "F15 on F1");
 
 	/* Boot F1: an AVX bit missing from leaf 1 does not pass. */
 	fixture_f1(&ap);
 	ap.leaf1_ecx = AMD64_CPUID1_ECX_XSAVE;
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 0, "no AVX in leaf 1");
+	expect_compatible(&boot_f1, &ap, 0, "no AVX in leaf 1");
 
 	/* Boot F1: an XCR0 that cannot enable AVX does not pass. */
 	fixture_f1(&ap);
 	ap.leafd0_eax = 0x203U;
-	expect(amd64_xstate_compatible(&boot_f1, &ap) == 0, "XCR0 without AVX");
+	expect_compatible(&boot_f1, &ap, 0, "XCR0 without AVX");
 
 	/* A boot CPU in FXSAVE mode accepts anything, even all-zero CPUID. */
 	memset(&ap, 0, sizeof(ap));
-	expect(amd64_xstate_compatible(&boot_f15, &ap) == 1, "zero CPU on F15");
+	expect_compatible(&boot_f15, &ap, 1, "zero CPU on F15");
 
 	/* A missing argument is refused. */
 	fixture_f1(&ap);
-	expect(amd64_xstate_compatible(NULL, &ap) == 0, "NULL boot");
-	expect(amd64_xstate_compatible(&boot_f1, NULL) == 0, "NULL cpuid");
+	expect_compatible(NULL, &ap, 0, "NULL boot");
+	expect_compatible(&boot_f1, NULL, 0, "NULL cpuid");
 }
 
 /*
@@ -741,13 +802,18 @@ test_init_image(void)
 	for (index = 0;
 	     index < 5U;
 	     index++) {
+		/* Round 0 is the AVX CPU, round 1 the AVX-512 one. */
 		fixture_f1(&cpuid);
 		if (index == 1U)
 			fixture_f2(&cpuid);
+
+		/* Round 2 moves Hi16_ZMM so the end is not 64-byte aligned. */
 		if (index == 2U) {
 			fixture_f2(&cpuid);
 			cpuid.component_offset[7] = 1672U;
 		}
+
+		/* Round 3 is a CPU with XSAVE and no AVX. */
 		if (index == 3U) {
 			memset(&cpuid, 0, sizeof(cpuid));
 			cpuid.max_basic_leaf = 0xdU;
@@ -755,8 +821,12 @@ test_init_image(void)
 			cpuid.leafd0_eax = 0x3U;
 			cpuid.leafd1_eax = AMD64_CPUIDD1_EAX_XSAVEOPT;
 		}
+
+		/* Round 4 is a CPU below leaf 0DH, which uses FXSAVE. */
 		if (index == 4U)
 			cpuid.max_basic_leaf = 0xcU;
+
+		/* Decides the layout of this round's CPU. */
 		snprintf(label, sizeof(label), "init image %u", index);
 		choose_ok(label, &cpuid, 1, &layout);
 
@@ -767,6 +837,8 @@ test_init_image(void)
 			failures++;
 			return;
 		}
+
+		/* Writes the image over the marker. */
 		memset(area, 0xcc, layout.alloc_size + 64U);
 		amd64_xstate_init_image(&layout, area);
 
@@ -784,9 +856,9 @@ test_init_image(void)
 		    layout.alloc_size + 64U, 0xccU);
 
 		/* The image is something XRSTOR accepts. */
-		expect(amd64_xstate_header_valid(&layout, area) == 1,
-		    "init image: header accepted");
+		expect_header_valid(&layout, area, 1, "init image: header accepted");
 
+		/* Releases this round's area. */
 		free(area);
 	}
 }
@@ -815,51 +887,51 @@ test_header_valid(void)
 	/* F1: the initial image and every XSTATE_BV inside XCR0 are accepted. */
 	memset(area, 0, sizeof(area));
 	amd64_xstate_init_image(&layout_f1, area);
-	expect(amd64_xstate_header_valid(&layout_f1, area) == 1, "header: init");
+	expect_header_valid(&layout_f1, area, 1, "header: init");
 	area[512] = 0x07U;
-	expect(amd64_xstate_header_valid(&layout_f1, area) == 1, "header: BV 7");
+	expect_header_valid(&layout_f1, area, 1, "header: BV 7");
 
 	/* F1: a component XCR0 lacks is refused. */
 	area[512] = 0x08U;
-	expect(amd64_xstate_header_valid(&layout_f1, area) == 0, "header: BV 8");
+	expect_header_valid(&layout_f1, area, 0, "header: BV 8");
 	area[512] = 0x00U;
 	area[519] = 0x80U;
-	expect(amd64_xstate_header_valid(&layout_f1, area) == 0, "header: BV bit 63");
+	expect_header_valid(&layout_f1, area, 0, "header: BV bit 63");
 	area[519] = 0x00U;
 
 	/* F1: every reserved byte of the header is checked, up to the last. */
 	area[520] = 0x01U;
-	expect(amd64_xstate_header_valid(&layout_f1, area) == 0, "header: byte 520");
+	expect_header_valid(&layout_f1, area, 0, "header: byte 520");
 	area[520] = 0x00U;
 	area[535] = 0x01U;
-	expect(amd64_xstate_header_valid(&layout_f1, area) == 0, "header: byte 535");
+	expect_header_valid(&layout_f1, area, 0, "header: byte 535");
 	area[535] = 0x00U;
 	area[536] = 0x01U;
-	expect(amd64_xstate_header_valid(&layout_f1, area) == 0, "header: byte 536");
+	expect_header_valid(&layout_f1, area, 0, "header: byte 536");
 	area[536] = 0x00U;
 	area[575] = 0x01U;
-	expect(amd64_xstate_header_valid(&layout_f1, area) == 0, "header: byte 575");
+	expect_header_valid(&layout_f1, area, 0, "header: byte 575");
 	area[575] = 0x00U;
 
 	/* A byte past the header is data and not checked. */
 	area[576] = 0xffU;
-	expect(amd64_xstate_header_valid(&layout_f1, area) == 1, "header: byte 576");
+	expect_header_valid(&layout_f1, area, 1, "header: byte 576");
 
 	/* F2: the AVX-512 bits are allowed, bit 8 is not. */
 	memset(area, 0, sizeof(area));
 	amd64_xstate_init_image(&layout_f2, area);
 	area[512] = 0xe7U;
-	expect(amd64_xstate_header_valid(&layout_f2, area) == 1, "header F2: BV E7");
+	expect_header_valid(&layout_f2, area, 1, "header F2: BV E7");
 	area[513] = 0x01U;
-	expect(amd64_xstate_header_valid(&layout_f2, area) == 0, "header F2: BV 1E7");
+	expect_header_valid(&layout_f2, area, 0, "header F2: BV 1E7");
 
 	/* FXSAVE mode has no header: every byte is accepted. */
 	memset(fx_area, 0xff, sizeof(fx_area));
-	expect(amd64_xstate_header_valid(&layout_fx, fx_area) == 1, "header: FXSAVE");
+	expect_header_valid(&layout_fx, fx_area, 1, "header: FXSAVE");
 
 	/* A missing argument is refused. */
-	expect(amd64_xstate_header_valid(NULL, area) == 0, "header: NULL layout");
-	expect(amd64_xstate_header_valid(&layout_f1, NULL) == 0, "header: NULL area");
+	expect_header_valid(NULL, area, 0, "header: NULL layout");
+	expect_header_valid(&layout_f1, NULL, 0, "header: NULL area");
 }
 
 /*
@@ -887,6 +959,8 @@ test_materialize(void)
 	alloc_size = layout.alloc_size;
 	area = malloc(alloc_size);
 	before = malloc(alloc_size);
+
+	/* Stops when the buffers could not be had. */
 	if (area == NULL || before == NULL) {
 		printf("FAIL: malloc\n");
 		failures++;
@@ -902,6 +976,8 @@ test_materialize(void)
 		memset(area + 513U, 0x33, 63U);
 		area[512] = (uint8_t)state_bv;
 		memcpy(before, area, alloc_size);
+
+		/* Materializes the area and names the case for the checks. */
 		amd64_xstate_materialize_legacy(&layout, area);
 		snprintf(label, sizeof(label), "materialize BV %x", state_bv);
 
@@ -956,6 +1032,8 @@ test_materialize(void)
 		failures++;
 		return;
 	}
+
+	/* Materializes the copy, whose header is zero. */
 	memset(copy, 0x5a, 576U);
 	memset(copy + 512U, 0, 64U);
 	amd64_xstate_materialize_legacy(&layout, copy);
@@ -969,11 +1047,14 @@ test_materialize(void)
 		failures++;
 		return;
 	}
+
+	/* Materializes the copy, which must stay as it was. */
 	memset(copy, 0x5a, 512U);
 	amd64_xstate_materialize_legacy(&layout_fx, copy);
 	expect_range("materialize FX copy", copy, 0U, 512U, 0x5aU);
 	free(copy);
 
+	/* Releases the buffers of the earlier cases. */
 	free(before);
 	free(area);
 }
@@ -985,14 +1066,10 @@ static void
 test_mode_name(void)
 {
 	/* Checks the three defined modes and a value no mode has. */
-	expect(strcmp(amd64_xstate_mode_name(AMD64_XSTATE_MODE_FXSAVE), "fxsave") == 0,
-	    "name: fxsave");
-	expect(strcmp(amd64_xstate_mode_name(AMD64_XSTATE_MODE_XSAVE), "xsave") == 0,
-	    "name: xsave");
-	expect(strcmp(amd64_xstate_mode_name(AMD64_XSTATE_MODE_XSAVEOPT), "xsaveopt") == 0,
-	    "name: xsaveopt");
-	expect(strcmp(amd64_xstate_mode_name((enum amd64_xstate_mode)7), "unknown") == 0,
-	    "name: unknown");
+	expect_mode_name(AMD64_XSTATE_MODE_FXSAVE, "fxsave", "name: fxsave");
+	expect_mode_name(AMD64_XSTATE_MODE_XSAVE, "xsave", "name: xsave");
+	expect_mode_name(AMD64_XSTATE_MODE_XSAVEOPT, "xsaveopt", "name: xsaveopt");
+	expect_mode_name((enum amd64_xstate_mode)7, "unknown", "name: unknown");
 }
 
 /*
@@ -1098,12 +1175,15 @@ random_cpuid(
 			cpuid->component_size[index] = 64U << (random_next() % 5U);
 			cpuid->component_offset[index] = 576U + (uint32_t)(random_next() % 3600U);
 		}
+
+		/* Shape 3 makes the leading fields random too, so most results are FXSAVE. */
 		if (shape == 3U) {
-			/* A fully random one, mostly FXSAVE. */
 			cpuid->max_basic_leaf = (uint32_t)random_next();
 			cpuid->leaf1_ecx = (uint32_t)random_next();
 			cpuid->leafd0_eax = (uint32_t)random_next();
 		}
+
+		/* A random set is used as it is, without spoiling. */
 		return;
 	}
 
@@ -1145,6 +1225,8 @@ check_invariants(
 		if (layout->xcr0 != 0U || layout->size != 512U ||
 		    layout->alloc_size != 512U)
 			bad = 1;
+
+		/* No component has a place in the FXSAVE layout. */
 		for (i = 0;
 		     i < 8U;
 		     i++) {
@@ -1152,42 +1234,60 @@ check_invariants(
 			    layout->component_size[i] != 0U)
 				bad = 1;
 		}
+
+		/* Reports a violated invariant. */
 		if (bad) {
 			printf("FAIL: random FXSAVE layout invariants\n");
 			failures++;
 		}
+
+		/* The FXSAVE layout has nothing more to check. */
 		return;
 	}
 
-	/* Only the three XCR0 values the design allows can come out. */
+	/* Only the three XCR0 values the kernel allows can come out. */
 	if (layout->xcr0 != 0x3U && layout->xcr0 != 0x7U &&
 	    layout->xcr0 != 0xe7U)
 		bad = 1;
 
-	/* XCR0 asks only for what the processor supports and the kernel allows. */
+	/* XCR0 asks only for what the processor supports. */
 	supported = ((uint64_t)cpuid->leafd0_edx << 32) | cpuid->leafd0_eax;
 	if ((layout->xcr0 & ~supported) != 0U)
 		bad = 1;
+
+	/* XCR0 asks only for what the kernel allows. */
 	if ((layout->xcr0 & ~AMD64_XFEATURE_KERNEL_ALLOWED) != 0U)
 		bad = 1;
 
-	/* The XSETBV rules: bit 0, bits 2:1 not 10b, bits 7:5 all or nothing. */
+	/* XSETBV rule: bit 0 (x87) is always set. */
 	if ((layout->xcr0 & 1U) == 0U)
 		bad = 1;
+
+	/* XSETBV rule: bits 2:1 are never 10b, so AVX needs SSE. */
 	if ((layout->xcr0 & 6U) == 4U)
 		bad = 1;
+
+	/* XSETBV rule: bits 7:5 are all set or all clear. */
 	if ((layout->xcr0 & 0xe0U) != 0U && (layout->xcr0 & 0xe0U) != 0xe0U)
 		bad = 1;
+
+	/* XSETBV rule: bits 7:5 need bits 2:1 both set. */
 	if ((layout->xcr0 & 0xe0U) == 0xe0U && (layout->xcr0 & 6U) != 6U)
 		bad = 1;
+
+	/* AVX-512 is never enabled when the caller disallowed it. */
 	if ((layout->xcr0 & 0xe0U) == 0xe0U && allow_avx512 == 0)
 		bad = 1;
 
-	/* The size is within the limits and the allocation unit is a 64 multiple. */
+	/* The size is within the limits. */
 	if (layout->size < 576U || layout->size > 4096U)
 		bad = 1;
+
+	/* The allocation unit is a multiple of 64 bytes. */
 	if (layout->alloc_size % 64U != 0U)
 		bad = 1;
+
+	/* The allocation unit is the smallest multiple of 64 that holds the size. */
 	if (layout->alloc_size < layout->size || layout->alloc_size >= layout->size + 64U)
 		bad = 1;
 
@@ -1196,22 +1296,32 @@ check_invariants(
 	for (i = 2U;
 	     i < 8U;
 	     i++) {
+		/* A component that is not enabled has no place. */
 		if ((layout->xcr0 & ((uint64_t)1U << i)) == 0U) {
 			if (layout->component_offset[i] != 0U ||
 			    layout->component_size[i] != 0U)
 				bad = 1;
 			continue;
 		}
+
+		/* An enabled component lies after the header and inside the area. */
 		end_i = (uint64_t)layout->component_offset[i] + layout->component_size[i];
 		if (layout->component_offset[i] < 576U || end_i > layout->size)
 			bad = 1;
+
+		/* Keeps the end of the furthest component so far. */
 		if (end_i > furthest)
 			furthest = (uint32_t)end_i;
+
+		/* No later enabled component overlaps this one. */
 		for (j = i + 1U;
 		     j < 8U;
 		     j++) {
+			/* A component that is not enabled cannot overlap. */
 			if ((layout->xcr0 & ((uint64_t)1U << j)) == 0U)
 				continue;
+
+			/* Two enabled components must not share a byte. */
 			end_j = (uint64_t)layout->component_offset[j] + layout->component_size[j];
 			if ((uint64_t)layout->component_offset[i] < end_j &&
 			    (uint64_t)layout->component_offset[j] < end_i)
@@ -1222,6 +1332,8 @@ check_invariants(
 	/* The size is exactly the end of the furthest component. */
 	if (layout->size != furthest)
 		bad = 1;
+
+	/* Reports a violated invariant. */
 	if (bad) {
 		printf("FAIL: random layout invariants (xcr0 %llx size %u)\n",
 		    (unsigned long long)layout->xcr0, layout->size);
@@ -1241,9 +1353,12 @@ test_random(void)
 	uint8_t *area;
 	uint64_t seen[4];
 	uint32_t count;
+	uint32_t draw;
 	uint32_t index;
 	int allow_avx512;
+	int compatible;
 	int status;
+	int valid;
 
 	/* Counts how many results had each XCR0 so the test cannot be vacuous. */
 	for (index = 0;
@@ -1255,8 +1370,14 @@ test_random(void)
 	for (count = 0;
 	     count < RANDOM_CASES;
 	     count++) {
+		/* Draws a set of CPUID values; AVX-512 is allowed in three cases of four. */
 		random_cpuid(&cpuid);
-		allow_avx512 = (int)(random_next() % 4U) != 0;
+		draw = (uint32_t)(random_next() % 4U);
+		allow_avx512 = 0;
+		if (draw != 0U)
+			allow_avx512 = 1;
+
+		/* Decides the layout over a marker so an untouched field shows. */
 		memset(&layout, 0xa5, sizeof(layout));
 		status = amd64_xstate_choose(&cpuid, allow_avx512, &layout);
 		if (status != 0) {
@@ -1264,6 +1385,8 @@ test_random(void)
 			failures++;
 			return;
 		}
+
+		/* Checks the properties every layout promises. */
 		check_invariants(&cpuid, allow_avx512, &layout);
 
 		/* Tallies the outcome. */
@@ -1277,7 +1400,8 @@ test_random(void)
 			seen[3]++;
 
 		/* The CPU that produced a layout is compatible with it. */
-		if (amd64_xstate_compatible(&layout, &cpuid) != 1) {
+		compatible = amd64_xstate_compatible(&layout, &cpuid);
+		if (compatible != 1) {
 			printf("FAIL: random layout not compatible with its own CPU\n");
 			failures++;
 		}
@@ -1289,16 +1413,24 @@ test_random(void)
 			failures++;
 			return;
 		}
+
+		/* Writes the initial image and asks whether its header is accepted. */
 		amd64_xstate_init_image(&layout, area);
-		if (amd64_xstate_header_valid(&layout, area) != 1) {
+		valid = amd64_xstate_header_valid(&layout, area);
+		if (valid != 1) {
 			printf("FAIL: random init image rejected\n");
 			failures++;
 		}
+
+		/* Materializes the image and asks again. */
 		amd64_xstate_materialize_legacy(&layout, area);
-		if (amd64_xstate_header_valid(&layout, area) != 1) {
+		valid = amd64_xstate_header_valid(&layout, area);
+		if (valid != 1) {
 			printf("FAIL: random materialized image rejected\n");
 			failures++;
 		}
+
+		/* Releases this case's area. */
 		free(area);
 	}
 

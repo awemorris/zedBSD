@@ -64,6 +64,8 @@ main(
 		printf("FAIL: %d checks failed\n", failures);
 		return 1;
 	}
+
+	/* Succeeded: every check passed. */
 	printf("PASS\n");
 	return 0;
 }
@@ -92,6 +94,7 @@ test_ap_and_bsp_match(void)
 	uint64_t firmware;
 	uint64_t ap;
 	uint64_t bsp;
+	uint64_t ovmf;
 
 	/* Models a Lunar Lake style firmware CR4 with OSXSAVE and more. */
 	firmware = AMD64_CR4_PAE | CR4_PSE | CR4_MCE | CR4_PGE |
@@ -101,7 +104,10 @@ test_ap_and_bsp_match(void)
 	ap = amd64_cr4_compose(AMD64_CR4_PAE, 0);
 	bsp = amd64_cr4_compose(firmware, 0);
 	expect(ap == bsp, "boot CPU and application CPU get the same CR4");
-	expect(amd64_cr4_compose(0x668U, 0) == ap, "OVMF-style CR4 matches too");
+
+	/* Models the CR4 a typical emulator firmware leaves. */
+	ovmf = amd64_cr4_compose(0x668U, 0);
+	expect(ovmf == ap, "OVMF-style CR4 matches too");
 }
 
 /*
@@ -110,11 +116,15 @@ test_ap_and_bsp_match(void)
 static void
 test_osxsave_dropped(void)
 {
+	uint64_t out;
+
 	/* Checks the bit that made the AVX state differ between CPUs. */
-	expect((amd64_cr4_compose(AMD64_CR4_OSXSAVE | AMD64_CR4_PAE, 0) &
-	    AMD64_CR4_OSXSAVE) == 0U, "OSXSAVE dropped");
-	expect((amd64_cr4_compose(~(uint64_t)0, 0) & AMD64_CR4_OSXSAVE) == 0U,
-	    "OSXSAVE dropped from all-ones");
+	out = amd64_cr4_compose(AMD64_CR4_OSXSAVE | AMD64_CR4_PAE, 0);
+	expect((out & AMD64_CR4_OSXSAVE) == 0U, "OSXSAVE dropped");
+
+	/* Checks that an all-ones input does not bring it back. */
+	out = amd64_cr4_compose(~(uint64_t)0, 0);
+	expect((out & AMD64_CR4_OSXSAVE) == 0U, "OSXSAVE dropped from all-ones");
 }
 
 /*
@@ -146,6 +156,7 @@ static void
 test_other_bits_dropped(void)
 {
 	uint64_t allowed;
+	uint64_t firmware_only;
 	uint64_t out;
 
 	/* Checks that nothing outside the allow-list survives. */
@@ -153,9 +164,12 @@ test_other_bits_dropped(void)
 	    AMD64_CR4_OSXMMEXCPT;
 	out = amd64_cr4_compose(~(uint64_t)0, 0);
 	expect((out & ~allowed) == 0U, "only allow-listed bits remain");
-	expect((amd64_cr4_compose(CR4_FSGSBASE | CR4_SMEP | CR4_SMAP |
-	    CR4_PKE | CR4_CET | CR4_PCIDE | CR4_UMIP | CR4_PGE, 0) &
-	    ~(AMD64_CR4_OSFXSR | AMD64_CR4_OSXMMEXCPT)) == 0U,
+
+	/* Checks that the bits only firmware leaves are dropped. */
+	firmware_only = CR4_FSGSBASE | CR4_SMEP | CR4_SMAP | CR4_PKE |
+	    CR4_CET | CR4_PCIDE | CR4_UMIP | CR4_PGE;
+	out = amd64_cr4_compose(firmware_only, 0);
+	expect((out & ~(AMD64_CR4_OSFXSR | AMD64_CR4_OSXMMEXCPT)) == 0U,
 	    "firmware-only bits dropped");
 }
 
@@ -167,22 +181,30 @@ test_osxsave_requested(void)
 {
 	uint64_t state;
 	uint64_t input;
+	uint64_t out;
 	uint64_t without;
 	uint64_t with;
 	int bad_set;
 	int bad_other;
 	int index;
 
-	/* Checks the bit from zero and from all-ones input. */
-	expect((amd64_cr4_compose(0, 1) & AMD64_CR4_OSXSAVE) != 0U,
-	    "OSXSAVE set on request from zero");
-	expect((amd64_cr4_compose(~(uint64_t)0, 1) & AMD64_CR4_OSXSAVE) != 0U,
-	    "OSXSAVE set on request from all-ones");
-	expect((amd64_cr4_compose(AMD64_CR4_OSXSAVE, 0) & AMD64_CR4_OSXSAVE) == 0U,
+	/* Checks the bit from zero input. */
+	out = amd64_cr4_compose(0, 1);
+	expect((out & AMD64_CR4_OSXSAVE) != 0U, "OSXSAVE set on request from zero");
+
+	/* Checks the bit from all-ones input. */
+	out = amd64_cr4_compose(~(uint64_t)0, 1);
+	expect((out & AMD64_CR4_OSXSAVE) != 0U, "OSXSAVE set on request from all-ones");
+
+	/* Checks that the bit in the input does not survive without a request. */
+	out = amd64_cr4_compose(AMD64_CR4_OSXSAVE, 0);
+	expect((out & AMD64_CR4_OSXSAVE) == 0U,
 	    "OSXSAVE in the input does not survive without a request");
-	expect(amd64_cr4_compose(AMD64_CR4_PAE, 5) ==
-	    (amd64_cr4_compose(AMD64_CR4_PAE, 0) | AMD64_CR4_OSXSAVE),
-	    "any nonzero request counts");
+
+	/* Checks that any nonzero request counts as one. */
+	with = amd64_cr4_compose(AMD64_CR4_PAE, 5);
+	without = amd64_cr4_compose(AMD64_CR4_PAE, 0);
+	expect(with == (without | AMD64_CR4_OSXSAVE), "any nonzero request counts");
 
 	/* Compares the two outcomes of 10000 pseudo-random CR4 values. */
 	state = 0x9e3779b97f4a7c15ULL;
@@ -197,11 +219,17 @@ test_osxsave_requested(void)
 		input = state;
 		without = amd64_cr4_compose(input, 0);
 		with = amd64_cr4_compose(input, 1);
+
+		/* The request must show as the OSXSAVE bit. */
 		if ((with & AMD64_CR4_OSXSAVE) == 0U)
 			bad_set++;
+
+		/* The request must add that bit and change nothing else. */
 		if (with != (without | AMD64_CR4_OSXSAVE))
 			bad_other++;
 	}
+
+	/* Reports whether any random input broke either property. */
 	expect(bad_set == 0, "OSXSAVE set for every random input");
 	expect(bad_other == 0, "request adds OSXSAVE and nothing else");
 }
