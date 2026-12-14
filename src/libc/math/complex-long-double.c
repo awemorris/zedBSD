@@ -7,14 +7,15 @@
 
 /*
  * The complex functions of long double precision: creall, cimagl, conjl,
- * cprojl, cabsl, cargl, cexpl, clogl, cpowl and csqrtl.
+ * cprojl, cabsl, cargl, cexpl, clogl, cpowl and csqrtl, and ccoshl, csinhl,
+ * ctanhl, ccosl, csinl and ctanl.
  *
  * creall, cimagl, conjl and cprojl work on the long double parts directly.
- * The other six narrow the parts to double, call the function of complex.c
- * and widen the result, so their precision and range are those of double
- * (a value beyond the double range becomes an infinity or a zero).  This is
- * the limit that src/libc/math/long-double.c records for the real functions
- * of long double.
+ * The others narrow the parts to double, call the function of complex.c or
+ * complex-hyperbolic.c and widen the result, so their precision and range are
+ * those of double (a value beyond the double range becomes an infinity or a
+ * zero).  This is the limit that src/libc/math/long-double.c records for the
+ * real functions of long double.
  */
 
 #include <complex.h>
@@ -293,5 +294,197 @@ cpowl(
 	result = CMPLXL((long double)real_part, (long double)imaginary_part);
 
 	/* Succeeded: the power of x. */
+	return result;
+}
+
+/*
+ * Returns the hyperbolic cosine of a long double complex value.
+ */
+long double complex
+ccoshl(
+	long double complex z)
+{
+	long double complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Narrows the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the hyperbolic cosine in double. */
+	wide_result = ccosh(wide_z);
+
+	/* Rounds the parts of the double result to long double. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXL((long double)real_part, (long double)imaginary_part);
+
+	/* Succeeded: the hyperbolic cosine of z. */
+	return result;
+}
+
+/*
+ * Returns the hyperbolic sine of a long double complex value.
+ */
+long double complex
+csinhl(
+	long double complex z)
+{
+	long double complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Narrows the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the hyperbolic sine in double. */
+	wide_result = csinh(wide_z);
+
+	/* Rounds the parts of the double result to long double. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXL((long double)real_part, (long double)imaginary_part);
+
+	/* Succeeded: the hyperbolic sine of z. */
+	return result;
+}
+
+/*
+ * Returns the hyperbolic tangent of a long double complex value.
+ */
+long double complex
+ctanhl(
+	long double complex z)
+{
+	long double complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Narrows the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the hyperbolic tangent in double. */
+	wide_result = ctanh(wide_z);
+
+	/* Rounds the parts of the double result to long double. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXL((long double)real_part, (long double)imaginary_part);
+
+	/* Succeeded: the hyperbolic tangent of z. */
+	return result;
+}
+
+/*
+ * Returns the cosine of a long double complex value.
+ */
+long double complex
+ccosl(
+	long double complex z)
+{
+	long double complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Narrows the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the cosine in double. */
+	wide_result = ccos(wide_z);
+
+	/* Rounds the parts of the double result to long double. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXL((long double)real_part, (long double)imaginary_part);
+
+	/* Succeeded: the cosine of z. */
+	return result;
+}
+
+/*
+ * Returns the sine of a long double complex value.
+ */
+long double complex
+csinl(
+	long double complex z)
+{
+	long double complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Narrows the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the sine in double. */
+	wide_result = csin(wide_z);
+
+	/* Rounds the parts of the double result to long double. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXL((long double)real_part, (long double)imaginary_part);
+
+	/* Succeeded: the sine of z. */
+	return result;
+}
+
+/*
+ * Returns the tangent of a long double complex value.
+ */
+long double complex
+ctanl(
+	long double complex z)
+{
+	long double complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Narrows the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the tangent in double. */
+	wide_result = ctan(wide_z);
+
+	/* Rounds the parts of the double result to long double. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXL((long double)real_part, (long double)imaginary_part);
+
+	/* Succeeded: the tangent of z. */
 	return result;
 }
