@@ -113,8 +113,12 @@ main(
 	fe_options.standard = FE_STD_C89;
 	if (command.standard == PP_STD_C99)
 		fe_options.standard = FE_STD_C99;
+	if (command.standard == PP_STD_C11)
+		fe_options.standard = FE_STD_C11;
 	if (command.standard == PP_STD_C17)
 		fe_options.standard = FE_STD_C17;
+	if (command.standard == PP_STD_C23)
+		fe_options.standard = FE_STD_C23;
 	if (command.syntax_only != 0)
 		fe_options.no_codegen = 1;
 
@@ -426,9 +430,16 @@ find_standard(
 		{ "iso9899:1990", PP_STD_C89 },
 		{ "c99", PP_STD_C99 },
 		{ "iso9899:1999", PP_STD_C99 },
+		{ "c11", PP_STD_C11 },
+		{ "c1x", PP_STD_C11 },
+		{ "iso9899:2011", PP_STD_C11 },
 		{ "c17", PP_STD_C17 },
 		{ "c18", PP_STD_C17 },
-		{ "iso9899:2017", PP_STD_C17 }
+		{ "iso9899:2017", PP_STD_C17 },
+		{ "iso9899:2018", PP_STD_C17 },
+		{ "c23", PP_STD_C23 },
+		{ "c2x", PP_STD_C23 },
+		{ "iso9899:2024", PP_STD_C23 }
 	};
 	size_t index;
 	int comparison;

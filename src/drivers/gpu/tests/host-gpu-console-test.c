@@ -337,6 +337,93 @@ test_verdict(void)
 	check("no index wanted", drv_gpu_console_verdict(answers, 1U, &boot_screen, NULL), GPU_CONSOLE_RESTART);
 }
 
+/* The answer a driver gives from its four facts, in every combination. */
+static void
+test_answer(void)
+{
+	struct gpu_console_scan scan;
+	unsigned combination;
+	int expected;
+	char name[64];
+
+	/* Each of the sixteen combinations of the four facts. */
+	for (combination = 0U; combination < 16U; combination++) {
+		scan.on_device = (combination & 1U) != 0U;
+		scan.leased = (combination & 2U) != 0U;
+		scan.failed = (combination & 4U) != 0U;
+		scan.shows_boot = (combination & 8U) != 0U;
+
+		/* The boot framebuffer is another device's first, whatever else holds. */
+		expected = 0;
+		if (scan.on_device == 0U)
+			expected = ENODEV;
+		else if (scan.leased != 0U || scan.failed != 0U || scan.shows_boot == 0U)
+			expected = EBUSY;
+
+		snprintf(name, sizeof(name), "answer %u", combination);
+		check(name, drv_gpu_console_answer(&scan), expected);
+	}
+
+	/* Spot checks of the named cases, so a wrong table above cannot hide a wrong order. */
+	scan.on_device = 0U;
+	scan.leased = 1U;
+	scan.failed = 1U;
+	scan.shows_boot = 0U;
+	check("another device's screen is ENODEV even when busy", drv_gpu_console_answer(&scan), ENODEV);
+	scan.on_device = 1U;
+	scan.leased = 0U;
+	scan.failed = 1U;
+	scan.shows_boot = 1U;
+	check("a failed display is EBUSY", drv_gpu_console_answer(&scan), EBUSY);
+	scan.failed = 0U;
+	check("the one answer of 0", drv_gpu_console_answer(&scan), 0);
+}
+
+/* Where the boot framebuffer lies against a range, with the edges and the wraps. */
+static void
+test_within(void)
+{
+	struct kern_boot_framebuffer screen;
+
+	screen = boot_screen;
+
+	/* The range is exactly the framebuffer. */
+	check("exact", drv_gpu_console_within(&screen, 0xc0000000ULL, 0x800000ULL), 1);
+
+	/* A range that holds the whole framebuffer. */
+	check("inside", drv_gpu_console_within(&screen, 0xbf000000ULL, 0x2000000ULL), 1);
+
+	/* A range that ends one byte short of the framebuffer's end. */
+	check("one byte short at the end", drv_gpu_console_within(&screen, 0xc0000000ULL, 0x7fffffULL), 0);
+
+	/* A range that starts one byte after the framebuffer starts. */
+	check("one byte late at the start", drv_gpu_console_within(&screen, 0xc0000001ULL, 0x800000ULL), 0);
+
+	/* A range wholly elsewhere. */
+	check("elsewhere", drv_gpu_console_within(&screen, 0x1000ULL, 0x1000ULL), 0);
+
+	/* A range of no bytes. */
+	check("range of no bytes", drv_gpu_console_within(&screen, 0xc0000000ULL, 0U), 0);
+
+	/* A framebuffer of no bytes. */
+	screen.size = 0U;
+	check("framebuffer of no bytes", drv_gpu_console_within(&screen, 0xc0000000ULL, 0x800000ULL), 0);
+
+	/* A range that wraps past the end of the address space. */
+	screen = boot_screen;
+	check("range wraps", drv_gpu_console_within(&screen, UINT64_MAX - 0x1000ULL, 0x10000000ULL), 0);
+
+	/* A framebuffer that wraps past the end of the address space. */
+	screen.physical_base = UINT64_MAX - 0x1000ULL;
+	screen.size = 0x2000ULL;
+	check("framebuffer wraps", drv_gpu_console_within(&screen, 0ULL, UINT64_MAX), 0);
+
+	/* A framebuffer that ends at the very top of the address space is not a wrap. */
+	screen.physical_base = UINT64_MAX - 0xfffULL;
+	screen.size = 0xfffULL;
+	check("framebuffer ends at the top", drv_gpu_console_within(&screen, UINT64_MAX - 0xfffULL, 0xfffULL), 1);
+}
+
 /* The result of a restart, and the reasons logged once. */
 static void
 test_returned_log(void)
@@ -433,6 +520,8 @@ main(void)
 	test_flip();
 	test_due();
 	test_verdict();
+	test_answer();
+	test_within();
 	test_returned_log();
 
 	/* The orders of events. */

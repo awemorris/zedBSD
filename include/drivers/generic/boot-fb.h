@@ -104,23 +104,40 @@ drv_boot_fb_register_backend(
 	void);
 
 /*
- * Gives the framebuffer up for good once the console has left the display.
+ * Gives the framebuffer up until the display core restarts the console on
+ * it.
  *
- * Nothing is drawn on it again, and the driver's mapping of it and the
- * early console's, which the kernel hands over as a mapping of exactly the
+ * Nothing is drawn on it, and the driver's mapping of it and the early
+ * console's, which the kernel hands over as a mapping of exactly the
  * screen once the console prints through the kernel, are removed (the
  * hardware is not written).  Returns 0 when no mapping of the screen is
  * left or the screen lies outside the count ranges, the error of a failed
  * removal, or EBUSY for a mapping kept for good, when the screen lies in
  * them.  A later call waits for the first one and judges against its own
- * ranges.
+ * ranges; one that follows a restart removes only the driver's mapping,
+ * because the early console's is gone already.
  * The caller stopped the console's drawing first, and holds /dev/graphics's
  * lock when /dev/graphics draws here; thread context, it may sleep.  It is
- * also /dev/graphics's backend end.
+ * also /dev/graphics's backend end, which a restart does not undo:
+ * /dev/graphics does not come back.
  */
 int
 drv_boot_fb_end(
 	const struct kern_text_range *ranges,
 	unsigned count);
+
+/*
+ * Maps the screen again after an end, for the text console to draw on.
+ *
+ * The screen must be the one that was mapped (physical base, width, height,
+ * pitch and format; the size aside).  Returns 0 with the framebuffer
+ * drawable again, also when it was never ended; ENOTSUP, changing nothing,
+ * when nothing was ever mapped; EINVAL for no screen; ESTALE, changing
+ * nothing, for another screen; or the error of the mapping, which leaves
+ * the framebuffer ended.  Thread context; it may sleep.
+ */
+int
+drv_boot_fb_restart(
+	const struct kern_boot_framebuffer *surface);
 
 #endif
