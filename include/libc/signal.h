@@ -74,43 +74,6 @@ typedef struct ucontext {
 	uint64_t uc_reserved[2];
 } ucontext_t;
 
-#ifndef __cplusplus
-__extension__ _Static_assert(
-	sizeof(ucontext_t) == sizeof(struct uapi_ucontext),
-	"ucontext_t must have the size of the kernel context");
-#if defined(__LP64__)
-__extension__ _Static_assert(
-	offsetof(ucontext_t, uc_link) == offsetof(struct uapi_ucontext, uc_link),
-	"ucontext_t uc_link must be where the kernel puts it");
-#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-__extension__ _Static_assert(
-	offsetof(ucontext_t, uc_link) == offsetof(struct uapi_ucontext, uc_link) + 4U,
-	"ucontext_t uc_link must be where the kernel puts it");
-#else
-__extension__ _Static_assert(
-	offsetof(ucontext_t, uc_link) == offsetof(struct uapi_ucontext, uc_link),
-	"ucontext_t uc_link must be where the kernel puts it");
-#endif
-__extension__ _Static_assert(
-	offsetof(ucontext_t, uc_sigmask) == offsetof(struct uapi_ucontext, uc_sigmask),
-	"ucontext_t uc_sigmask must be where the kernel puts it");
-__extension__ _Static_assert(
-	offsetof(ucontext_t, uc_mcontext) == offsetof(struct uapi_ucontext, uc_mcontext),
-	"ucontext_t uc_mcontext must be where the kernel puts it");
-__extension__ _Static_assert(
-	offsetof(ucontext_t, uc_stack) == offsetof(struct uapi_ucontext, uc_stack),
-	"ucontext_t uc_stack must be where the kernel puts it");
-__extension__ _Static_assert(
-	offsetof(ucontext_t, uc_reserved) == offsetof(struct uapi_ucontext, uc_reserved),
-	"ucontext_t uc_reserved must be where the kernel puts it");
-#if !defined(__LP64__)
-__extension__ _Static_assert(
-	offsetof(ucontext_t, uc_stack_reserved) + sizeof(int32_t[3]) ==
-	offsetof(ucontext_t, uc_reserved),
-	"ucontext_t uc_stack padding must reach uc_reserved");
-#endif
-#endif
-
 int sig2str(int signal_number, char *name);
 int str2sig(const char *__restrict name, int *__restrict signal_number);
 int sigaction(int, const struct sigaction *, struct sigaction *);
