@@ -1474,6 +1474,75 @@ test_half_relocations(void)
 }
 
 /*
+ * Checks that the halves of a difference of two labels of one section are written as constants, with no relocation.
+ *
+ * The label 1 is at 0 and the label 2 at 0x9014, after five instructions (20 bytes) and a space of 0x9000, so
+ * 2f - 1b is 0x9014: @ha is 1 (the carry of the low half, which is above 0x8000 as a signed half), @l is 0x9014
+ * and @h is 0.  The backward difference 1b - 2f is -0x9014: @ha is 0xffff and @l is 0x6fec.  The words are the
+ * instruction formats of addis (opcode 15) and addi (opcode 14) with rD and rA at bits 6 to 10 and 11 to 15.
+ * Both targets give the same bytes as GNU as, and no relocation.
+ */
+static void
+test_folded_half_differences(void)
+{
+	static const char source[] =
+		"\t.text\n"
+		"1:\taddis %r3, %r3, (2f-1b)@ha\n"
+		"\taddi %r3, %r3, (2f-1b)@l\n"
+		"\taddis %r4, %r4, (1b-2f)@ha\n"
+		"\taddi %r4, %r4, (1b-2f)@l\n"
+		"\taddis %r5, %r5, (2f-1b)@h\n"
+		"\t.space 0x9000\n"
+		"2:\tnop\n";
+	static const unsigned char expected_bytes[] = {
+		0x3c, 0x63, 0x00, 0x01,
+		0x38, 0x63, 0x90, 0x14,
+		0x3c, 0x84, 0xff, 0xff,
+		0x38, 0x84, 0x6f, 0xec,
+		0x3c, 0xa5, 0x00, 0x00
+	};
+	const struct zc_target *target;
+	struct zc_obj obj;
+	struct zc_buf dump;
+	const struct zc_obj_section *text;
+	uint32_t text_index;
+	size_t mode;
+	int status;
+	int dump_status;
+
+	/* Each target in turn. */
+	for (mode = 0; mode < 2; mode++) {
+		target = &zc_target_ppc32;
+		if (mode == 1)
+			target = &zc_target_ppc64;
+
+		/* Assembles the source and dumps the object. */
+		work_setup();
+		status = assemble_text(target, "fold.s", source, strlen(source), "fold.o", &obj);
+		if (status != 0)
+			return;
+		dump_status = run_dump("fold.o", NULL, &dump);
+		CHECK_I64(dump_status, 0);
+
+		/* The instructions hold the halves, and the section is the five instructions, the space and the nop. */
+		text_index = zc_obj_find_section(&obj, ".text");
+		CHECK(text_index != ZC_OBJ_NONE);
+		if (text_index != ZC_OBJ_NONE) {
+			text = zc_obj_section_at(&obj, text_index);
+			CHECK_U64(text->data.length, 0x9014 + 4);
+			if (text->data.length >= sizeof(expected_bytes))
+				CHECK_MEM(text->data.data, expected_bytes, sizeof(expected_bytes));
+		}
+
+		/* Nothing is left for the linker. */
+		CHECK_U64(count_lines(&dump, "reloc ", NULL, NULL), 0);
+
+		zc_buf_free(&dump);
+		zc_obj_free(&obj);
+	}
+}
+
+/*
  * Checks the relocations of the data directives, whose type depends on the directive's size, on whether the value
  * is relative to the place, and on a modifier.
  *
@@ -1740,6 +1809,7 @@ main(void)
 	test_abiversion();
 	test_localentry();
 	test_half_relocations();
+	test_folded_half_differences();
 	test_data_relocations();
 	test_padding();
 

@@ -291,6 +291,29 @@ test_sym_local_resolution(void)
 	run_free(&result);
 }
 
+/* Checks that a difference of two labels of one section is written when the field holds a difference. */
+static void
+test_sym_difference_flag(void)
+{
+	static const unsigned char forward[] = { 0, 7, 0, 0, 0, 0, 0, 0 };
+	static const unsigned char backward[] = { 0, 0, 0, 0, 0xfd, 0xff, 0xff, 0xff };
+	struct run result;
+
+	/* The label 1 is at 0 and the label 2 at 7, so 2f - 1b is 7, and there is no relocation. */
+	run_toy(&result, "1: t.nop\nt.reldiff 2f-1b\n.byte 0,0\n2: t.nop\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".text", forward, sizeof(forward));
+	CHECK_U64(run_section(&result, ".text")->relocs.count, 0);
+	run_free(&result);
+
+	/* A difference that is negative is written as a negative value: 0 - 3. */
+	run_toy(&result, "1: t.nop\n.byte 0,0\n2: t.nop\nt.reldiff 1b-2b\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".text", backward, sizeof(backward));
+	CHECK_U64(run_section(&result, ".text")->relocs.count, 0);
+	run_free(&result);
+}
+
 /* Checks sym global same section relocates. */
 static void
 test_sym_global_same_section_relocates(void)
@@ -441,6 +464,7 @@ test_sym_constant_fixup_range(void)
 
 	/* A PC-relative field with no symbol is an error of the assembler. */
 	expect_failure("t.rel32 5\n", "absolute value in a PC-relative field");
+	expect_failure("1: t.nop\nt.rel32 2f-1b\n2: t.nop\n", "absolute value in a PC-relative field");
 	expect_failure("t.relkeep 7\n", "absolute value in a PC-relative field");
 }
 
@@ -770,6 +794,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_sym_local_resolution();
+	test_sym_difference_flag();
 	test_sym_global_same_section_relocates();
 	test_sym_temporary_to_section_symbol();
 	test_sym_keep_symbol();

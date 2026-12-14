@@ -51,7 +51,9 @@ static int toy_emit_with_fixup(struct as_ctx *ctx, struct as_lexer *lex, unsigne
  * The toy target's operations; it borrows the x86_64 description for the
  * object's machine.  Its instructions are 1 or 4 zero bytes, some with a
  * fixup: t.abs8, t.abs32, t.rel32 (PC-relative, bias -4), t.keep (keeps
- * its symbol) and t.relkeep (PC-relative, bias -4, left as a relocation).
+ * its symbol), t.relkeep (PC-relative, bias -4, left as a relocation) and
+ * t.reldiff (PC-relative, no bias, AS_FIXUP_DIFFERENCE: a difference that
+ * folds to a constant is written).
  */
 const struct as_target_ops as_toy_ops = {
 	&zc_target_x86_64,
@@ -84,8 +86,8 @@ toy_emit_with_fixup(
 	if (status != 0)
 		return -1;
 
-	/* A PC-relative field counts from the end of the 4-byte field, so the addend is lower by 4. */
-	if (pc_relative)
+	/* A PC-relative field counts from the end of the 4-byte field, so the addend is lower by 4; a field that holds a difference has no bias. */
+	if (pc_relative && (flags & AS_FIXUP_DIFFERENCE) == 0)
 		expr.value -= 4;
 
 	/* Asks for the fixup at the place of the bytes, and writes the bytes as zeros. */
@@ -141,6 +143,13 @@ toy_instruction(
 	different = strcmp(mnemonic, "t.rel32");
 	if (different == 0) {
 		status = toy_emit_with_fixup(ctx, lex, 4, TOY_RELOC_REL32, 1, 0);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+	different = strcmp(mnemonic, "t.reldiff");
+	if (different == 0) {
+		status = toy_emit_with_fixup(ctx, lex, 4, TOY_RELOC_REL32, 1, AS_FIXUP_DIFFERENCE);
 		if (status != 0)
 			return -1;
 		return 0;

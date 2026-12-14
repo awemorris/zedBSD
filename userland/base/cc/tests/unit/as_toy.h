@@ -7,7 +7,7 @@
 
 /*
  * A toy assembler target for the tests of the assembler core: instructions
- * t.nop, t.abs8, t.abs32, t.rel32, t.keep and t.relkeep, data relocation
+ * t.nop, t.abs8, t.abs32, t.rel32, t.keep, t.relkeep and t.reldiff, data relocation
  * numbers 110 to 115, code padding with 0xCC, and the directives .toyflag
  * and .toystate.
  */

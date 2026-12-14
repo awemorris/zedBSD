@@ -732,8 +732,14 @@ static const struct fixup_case fixup_cases[] = {
 	{ ZC_R_PPC64_ADDR64, 8, 0, 0x123456789ABCDEF0, "AAAAAAAAAAAAAAAA", 0, "123456789ABCDEF0" },
 	{ ZC_R_PPC64_REL64, 8, 1, -8, "AAAAAAAAAAAAAAAA", 0, "FFFFFFFFFFFFFFF8" },
 	{ ZC_R_PPC64_ADDR64, 4, 0, 1, "AAAAAAAA", -1, "" },
+	/* The halves of a folded difference are written like the absolute halves. */
+	{ ZC_R_PPC64_REL16_HA, 2, 1, 0x12348000, "AAAA", 0, "1235" },
+	{ ZC_R_PPC64_REL16_HA, 2, 1, -1, "AAAA", 0, "0000" },
+	{ ZC_R_PPC64_REL16_LO, 2, 1, 0x12345678, "AAAA", 0, "5678" },
+	{ ZC_R_PPC64_REL16_HI, 2, 1, -65536, "AAAA", 0, "FFFF" },
+	{ ZC_R_PPC64_REL16_HI, 2, 1, 0x12348000, "AAAA", 0, "1234" },
 	/* The types the linker computes stay relocations when PC-relative, and refuse a constant otherwise. */
-	{ ZC_R_PPC64_REL16_HA, 2, 1, 8, "AAAA", 1, "" },
+	{ ZC_R_PPC64_REL16_HIGH, 2, 1, 8, "AAAA", 1, "" },
 	{ ZC_R_PPC64_TOC16_HA, 2, 0, 8, "AAAA", -1, "" },
 	{ ZC_R_PPC_GOT16, 2, 0, 8, "AAAA", -1, "" },
 	{ ZC_R_PPC_TPREL16, 2, 0, 8, "AAAA", -1, "" },
