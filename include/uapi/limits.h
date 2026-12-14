@@ -34,6 +34,21 @@
 #define ARG_MAX 16384
 
 /*
+ * The bytes a pipe or FIFO writes whole, without interleaving with another
+ * writer's data (KERN_PIPE_BUF of the kernel).
+ */
+#define PIPE_BUF 512
+
+/* The supplementary groups a process may have (KERN_NGROUPS_MAX of the kernel). */
+#define NGROUPS_MAX 16
+
+/*
+ * The symbolic links one pathname resolution follows before it fails with
+ * ELOOP (KERN_SYMLOOP_MAX of the kernel).
+ */
+#define SYMLOOP_MAX 40
+
+/*
  * The least a conforming system may offer.  A program that will not
  * assume this system's own limit reads this one instead: every system
  * promises at least this much.

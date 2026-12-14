@@ -376,6 +376,32 @@ gpu_edid_decode(
 	return 0;
 }
 
+/*
+ * Adds the detailed timings of the DisplayID sections in the extensions
+ * to a decode of the same bytes.
+ *
+ * XXX: not read yet; nothing is added.
+ */
+int
+gpu_edid_displayid(
+	const uint8_t *bytes,
+	uint32_t length,
+	struct gpu_edid *edid,
+	uint32_t *added)
+{
+	/* Nothing is read: the arguments are unused until the walk is written. */
+	(void)bytes;
+	(void)length;
+	(void)edid;
+
+	/* Nothing is added. */
+	if (added != NULL)
+		*added = 0U;
+
+	/* Not implemented. */
+	return ENOSYS;
+}
+
 /* Empties a decode, so every field reads as not given. */
 static void
 edid_clear(

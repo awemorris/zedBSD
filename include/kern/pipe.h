@@ -7,6 +7,8 @@
 #ifndef KERN_KERN_PIPE_H
 #define KERN_KERN_PIPE_H
 
+#include <uapi/limits.h>
+
 struct file;
 struct file_ops;
 
@@ -17,6 +19,10 @@ struct file_ops;
 _Static_assert(
 	KERN_PIPE_CAPACITY >= KERN_PIPE_BUF,
 	"pipe capacity must preserve PIPE_BUF atomic writes");
+
+#if !KERN_UAPI_HOST_LIBC
+_Static_assert(KERN_PIPE_BUF == PIPE_BUF, "PIPE_BUF of <limits.h> is the kernel's");
+#endif
 
 int
 pipe_create(
