@@ -753,6 +753,31 @@ test_emit_arithmetic(void)
 	fixture_close(&fx);
 }
 
+/* Checks the compare and swap: the width is the one of its register operands and the registers come before the memory. */
+static void
+test_emit_compare_and_swap(void)
+{
+	static const char *const expected[] = {
+		".L@.0:",
+		"\tcas.b\t%d0, %d1, (%a0)",
+		"\tcas.w\t%d2, %d3, 8(%a1)",
+		"\tcas.l\t%d4, %d5, (%a2)",
+		"\trts",
+		NULL
+	};
+	struct emit_fixture fx;
+	struct cg_block *block;
+
+	fixture_open(&fx);
+	block = cg_block_new(&fx.func);
+	add3(block, M68K_CAS, reg(M68K_D0, 1), reg(M68K_D1, 1), mem(M68K_A0, 0, 1));
+	add3(block, M68K_CAS, reg(M68K_D2, 2), reg(M68K_D3, 2), mem(M68K_A1, 8, 2));
+	add3(block, M68K_CAS, reg4(M68K_D4), reg4(M68K_D5), mem(M68K_A2, 0, 4));
+	add1(block, M68K_RTS, imm(0));
+	expect_text("compare and swap", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* Checks the compares, the tests, and the set and branch on every integer condition. */
 static void
 test_emit_conditions(void)
@@ -1819,6 +1844,7 @@ main(void)
 	test_emit_moves();
 	test_emit_arithmetic();
 	test_emit_conditions();
+	test_emit_compare_and_swap();
 	test_emit_control();
 	test_emit_movem_all();
 	test_emit_symbols();
