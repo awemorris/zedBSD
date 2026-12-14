@@ -16,7 +16,9 @@
  * with: the same timing, the same output resource (SOR) and control, so the
  * output keeps running.  The window then shows the firmware's console, kept at
  * the VRAM's start (layout and vram-window), so the console goes on where it
- * was; the GPU device (gpu-device) flips away from it and back.  With
+ * was; the GPU device (gpu-device) flips away from it and back, and the GPU
+ * core has the text console draw on it again once every lease is over (the
+ * display's console_surface operation).  With
  * nvrtx.disp.test=1 the window shows a surface of the driver's own instead, a
  * flip moves it to a second one, and each step waits 5 s so the monitor can be
  * watched.

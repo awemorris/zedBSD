@@ -23,6 +23,7 @@
 #include <limits.h>
 #include <stdint.h>
 #include <kern/text-display.h>
+#include <drivers/gpu/gpu-display.h>
 
 /* The console's place (gpu_console_state.console). */
 #define GPU_CONSOLE_DRAWING	0U	/* draws on the display */
@@ -104,6 +105,11 @@ struct gpu_console_answer {
 	struct kern_boot_framebuffer surface;
 };
 
+/*
+ * drv_gpu_console_answer() and drv_gpu_console_within(), the helpers a
+ * display driver calls to answer the console_surface operation, are declared
+ * for the drivers in <drivers/gpu/gpu-display.h>.
+ */
 int drv_gpu_console_reserve(struct gpu_console_state *state);
 int drv_gpu_console_give(struct gpu_console_state *state, unsigned count, uint64_t now);
 int drv_gpu_console_flip(struct gpu_console_state *state, unsigned kind);

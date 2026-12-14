@@ -15,10 +15,12 @@
  * the firmware's (lowest) priority, so a later display driver can take
  * the screen over.
  *
- * The end gives the screen up for good: the driver's own mapping, and the
- * mapping of exactly the screen the kernel hands over once the console
- * prints through the kernel (the hardware layer's early console drew
- * through it), both removed, as the PC/AT graphics backend does.
+ * The end gives the screen up until the display core restarts the console
+ * (drv_boot_fb_restart) on it: the driver's own mapping, and the mapping of
+ * exactly the screen the kernel hands over once the console prints through
+ * the kernel (the hardware layer's early console drew through it), both
+ * removed, as the PC/AT graphics backend does.  A restart maps the screen
+ * again for the text console only; /dev/graphics does not come back.
  *
  * A pixel is four bytes, the colour's components in the order the format
  * names, or one byte, an index into the display's colour table.  The
@@ -180,10 +182,19 @@ static struct mutex fb_end_lock;
 static int fb_end_lock_ready;
 
 /*
- * Whether the end has run: nothing is drawn or mapped again.  Written once
- * under fb_end_lock (or, with no lock yet, before anything was mapped).
+ * Whether the end has run and no restart has followed: nothing is drawn or
+ * mapped.  Set by the end and cleared by a restart, both under fb_end_lock
+ * (or, with no lock yet, before anything was mapped).
  */
 static int fb_ended;
+
+/*
+ * Whether an end has already removed the early console's view of the
+ * screen, which is handed over only once: a restart's later end finds it
+ * gone and does not map the screen just to remove it again.  Set once by
+ * the first end under fb_end_lock, never cleared.
+ */
+static int fb_early_released;
 
 /*
  * Whether the end left a mapping of the screen in place, and the error of
@@ -436,7 +447,7 @@ drv_boot_fb_register_backend(
 }
 
 /*
- * Gives the framebuffer up for good once the console has left the display.
+ * Gives the framebuffer up until the console is restarted on it.
  */
 int
 drv_boot_fb_end(
@@ -481,9 +492,10 @@ drv_boot_fb_end(
 		 * The early console's mapping, handed over by a mapping of exactly
 		 * the screen once the console prints through the kernel, and
 		 * removed at once.  Without the hand-over the mapping made is an
-		 * ordinary one, and it goes the same way.
+		 * ordinary one, and it goes the same way.  Only the first end has
+		 * it to remove: an end after a restart skips it.
 		 */
-		if (fb_screen_bytes != 0) {
+		if (fb_screen_bytes != 0 && !fb_early_released) {
 			error = kern_device_map(fb_physical, (size_t)fb_screen_bytes, KERN_DEVICE_UNCACHED, &handed);
 			if (error == 0) {
 #ifdef KERN_TEST_TEXT_END_SECONDS
@@ -494,6 +506,9 @@ drv_boot_fb_end(
 				fb_end_leave(error);
 			}
 		}
+
+		/* The early console's view is gone for the rest of the boot, whether or not this end had to remove it. */
+		fb_early_released = 1;
 	}
 
 	/* A screen left mapped counts against the caller's ranges. */
@@ -514,6 +529,78 @@ drv_boot_fb_end(
 		return error;
 
 	/* Succeeded: nothing of the framebuffer lies in the ranges. */
+	return 0;
+}
+
+/*
+ * Maps the screen again after an end, for the text console to draw on.
+ */
+int
+drv_boot_fb_restart(
+	const struct kern_boot_framebuffer *surface)
+{
+	struct kern_boot_framebuffer recorded;
+	void *mapped;
+	int same;
+	int error;
+
+	/* Without the lock nothing was ever mapped, so there is nothing to map again. */
+	if (!fb_end_lock_ready)
+		return ENOTSUP;
+
+	/* A restart needs the screen to come back to. */
+	if (surface == NULL)
+		return EINVAL;
+
+	/* The decision and the mapping are one step against an end. */
+	mutex_lock(&fb_end_lock);
+
+	/* A framebuffer that was never given up draws already. */
+	if (!fb_ended) {
+		mutex_unlock(&fb_end_lock);
+		return 0;
+	}
+
+	/* A screen that was never recorded has nothing to map again. */
+	if (fb_screen_bytes == 0) {
+		mutex_unlock(&fb_end_lock);
+		return ENOTSUP;
+	}
+
+	/* The shape the console drew on, to compare with the screen it is asked to come back to. */
+	recorded.physical_base = fb_physical;
+	recorded.size = fb_screen_bytes;
+	recorded.width = fb_width;
+	recorded.height = fb_height;
+	recorded.pitch = fb_pitch;
+	recorded.format = fb_format;
+
+	/* Refuses a screen that is not the one the console drew on. */
+	same = kern_text_surface_same(surface, &recorded);
+	if (same == 0) {
+		mutex_unlock(&fb_end_lock);
+		return ESTALE;
+	}
+
+	/* Maps every row again; a failure leaves the framebuffer ended. */
+	error = kern_device_map(fb_physical, fb_bytes, KERN_DEVICE_UNCACHED, &mapped);
+	if (error != 0) {
+		mutex_unlock(&fb_end_lock);
+		return error;
+	}
+
+	/*
+	 * The mapping is recorded before the pixels are published, and the
+	 * pixels before the framebuffer counts as drawable again, so a reader
+	 * that sees it drawable sees the mapping.
+	 */
+	fb_mapping = mapped;
+	__atomic_store_n(&fb_pixels, (volatile uint8_t *)mapped, __ATOMIC_RELEASE);
+	fb_ended = 0;
+
+	mutex_unlock(&fb_end_lock);
+
+	/* Succeeded: the framebuffer can be drawn again. */
 	return 0;
 }
 
