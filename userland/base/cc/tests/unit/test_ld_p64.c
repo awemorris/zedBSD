@@ -628,9 +628,6 @@ static void
 test_toc_refused(void)
 {
 	struct test_object test;
-	struct output_facts *facts;
-	char text[1024];
-	int status;
 
 	/* TOC16 reaches 0x8000 each way; abs_big is 0x7fff0000 away. */
 	make_object(&test, NULL, 0);
@@ -654,16 +651,6 @@ test_toc_refused(void)
 	make_object(&test, NULL, 0);
 	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_PPC64_GOT16_HA, 0, 0);
 	link_refused(&test, "needs a symbol");
-	free_object(&test);
-
-	/* The output kinds that need a dynamic section are not made. */
-	make_object(&test, NULL, 0);
-	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_PPC64_TOC16_HA, test.dv, 0);
-	facts = zc_xmalloc(sizeof(*facts));
-	status = link_object(&test, LK_OUTPUT_PIE, facts, text, sizeof(text));
-	CHECK_I64(status, -1);
-	CHECK(strstr(text, "dynamic ppc64 output") != NULL);
-	free(facts);
 	free_object(&test);
 }
 

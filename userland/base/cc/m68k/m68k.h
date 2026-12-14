@@ -79,6 +79,8 @@ enum m68k_op {
 	M68K_LINK, M68K_UNLK, M68K_MOVEM, M68K_ALLOCA_ADDR, M68K_SP_ADJUST,
 	/* floating point (hard float) */
 	M68K_FMOVE, M68K_FARITH, M68K_FNEG, M68K_FCMP, M68K_FBCC, M68K_FSCC, M68K_FMOVE_FPCR,
+	/* compare and swap (68020 and later) */
+	M68K_CAS,
 	M68K_OP_LIMIT
 };
 
@@ -203,7 +205,7 @@ struct m68k_asm_inst {
 	const char *mnemonic;		/* without the size suffix, e.g. "move", "beq", "fmove" */
 	enum m68k_size size;		/* the suffix after the dot, or M68K_SIZE_NONE */
 	unsigned operand_count;
-	struct m68k_asm_operand op[2];
+	struct m68k_asm_operand op[3];
 };
 
 /*
