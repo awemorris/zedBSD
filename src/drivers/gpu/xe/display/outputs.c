@@ -192,6 +192,7 @@ drv_xe_outputs_init(
 	struct xe_de *de;
 	struct thread *thread;
 	unsigned index;
+	uint32_t cdclk_khz;
 	int native;
 	int error;
 
@@ -258,9 +259,10 @@ drv_xe_outputs_init(
 		}
 	}
 
-	/* The live status needs the ports' hotplug detection. */
+	/* The live status needs the ports' hotplug detection; the CD clock is read for the log. */
 	drv_xe_de_dc_off_get(de);
 	drv_xe_ports_detect_enable(de, &outputs->ports);
+	cdclk_khz = drv_xe_pipe_cdclk_khz(de);
 	drv_xe_de_dc_off_put(de);
 
 	/* The device has the outputs from here on, so the thread's first poll finds them. */
@@ -281,10 +283,12 @@ drv_xe_outputs_init(
 	thread->detached = 1U;
 	thread_start(thread);
 
-	kern_logf("xe: outputs: %u external port(s), displays %u to %u; lit only for a lease holder's frames\n",
+	kern_logf("xe: outputs: %u external port(s), displays %u to %u; lit only for a lease holder's frames; CD clock %u kHz (modes to %u kHz)\n",
 	    outputs->ports.count,
 	    XE_OUTPUTS_FIRST_ID,
-	    XE_OUTPUTS_FIRST_ID + outputs->ports.count - 1U);
+	    XE_OUTPUTS_FIRST_ID + outputs->ports.count - 1U,
+	    cdclk_khz,
+	    2U * cdclk_khz);
 
 	/* Succeeded: the outputs are listed and watched. */
 	return 0;
