@@ -6,7 +6,7 @@
  */
 
 /*
- * System V shared memory over zedBSD POSIX shared memory.
+ * System V shared memory, which the kernel keeps.
  */
 
 #ifndef LIBC_SYS_SHM_H
@@ -22,6 +22,9 @@ extern "C" {
 #define SHM_RDONLY 010000
 #define SHM_RND    020000
 #define SHMLBA 4096
+
+/* What shmat returns when it fails. */
+#define SHM_FAILED ((void *)-1)
 
 /* The count of attachments of a shared memory segment. */
 typedef unsigned long shmatt_t;
