@@ -6,7 +6,7 @@
  */
 
 /*
- * System V message queues over zedBSD kernel message queues.
+ * System V message queues, which the kernel keeps.
  */
 
 #ifndef LIBC_SYS_MSG_H

@@ -27,7 +27,10 @@ extern "C" {
 #define IPC_STAT 2
 
 struct ipc_perm {
-	uid_t uid, gid, cuid, cgid;
+	uid_t uid;
+	gid_t gid;
+	uid_t cuid;
+	gid_t cgid;
 	mode_t mode;
 	unsigned short seq;
 	key_t key;

@@ -52,6 +52,7 @@ LIBC_SOURCES := \
 	src/libc/syslog.c \
 	src/libc/syslog-expand.c \
 	src/libc/sysv-ipc.c \
+	src/libc/sysv-ipc-convert.c \
 	src/libc/catalog.c \
 	src/libc/locale-db.c \
 	src/libc/strfmon.c \
