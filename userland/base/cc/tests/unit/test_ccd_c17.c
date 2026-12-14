@@ -353,13 +353,13 @@ test_c17_defaults(void)
 	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
 }
 
-/* Checks c17 standard restriction: -std= names C17 only (its three names), and a usage error ends the command with status 2; -ansi is C90 and is refused likewise. */
+/* Checks c17 standard restriction: -std= names C17 only (its four names), and a usage error ends the command with status 2; -ansi is C90 and is refused likewise. */
 static void
 test_c17_standard_restriction(void)
 {
-	static const char *const accepted[] = { "-std=c17", "-std=c18", "-std=iso9899:2017" };
-	static const char *const refused[] = { "-std=c99", "-std=iso9899:1999", "-std=c89", "-std=c90", "-std=iso9899:1990", "-ansi" };
-	static const char *const unknown[] = { "-std=c11", "-std=gnu17", "-std=c2x" };
+	static const char *const accepted[] = { "-std=c17", "-std=c18", "-std=iso9899:2017", "-std=iso9899:2018" };
+	static const char *const refused[] = { "-std=c99", "-std=iso9899:1999", "-std=c89", "-std=c90", "-std=iso9899:1990", "-std=c11", "-std=c1x", "-std=iso9899:2011", "-std=c23", "-std=c2x", "-std=iso9899:2024", "-ansi" };
+	static const char *const unknown[] = { "-std=gnu11", "-std=gnu17", "-std=gnu2x" };
 	struct ccd_options options;
 	const char *host_bin;
 	char text[PATH_MAX_TEST];

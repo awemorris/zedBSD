@@ -741,7 +741,7 @@ test_usage_errors(void)
 
 	/* Values no option accepts. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -std=gnu89 a.c", "unknown language standard");
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -std=c11 a.c", "unknown language standard");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -std=gnu11 a.c", "unknown language standard");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -x fortran a.c", "unknown language");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target nosuch a.c", "unknown target");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target=-unknown a.c", "unknown target");

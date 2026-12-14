@@ -44,7 +44,8 @@
 enum keyword_level {
 	KW_LEVEL_ALL,		/* every standard (the extensions of C89 included) */
 	KW_LEVEL_C99,		/* C99 and later */
-	KW_LEVEL_C17,		/* C17 only */
+	KW_LEVEL_C11,		/* C11 and later */
+	KW_LEVEL_C23,		/* C23 and later */
 	KW_LEVEL_BOOL		/* C99 and later, and C89 when options->allow_bool */
 };
 
@@ -127,12 +128,12 @@ static const struct keyword_entry keyword_table[] = {
 	{ "__builtin_va_copy", FE_KW_VA_COPY, KW_LEVEL_ALL },
 	{ "__builtin_offsetof", FE_KW_OFFSETOF, KW_LEVEL_ALL },
 	{ "_Complex", FE_KW_COMPLEX, KW_LEVEL_C99 },
-	{ "_Alignas", FE_KW_ALIGNAS, KW_LEVEL_C17 },
-	{ "_Alignof", FE_KW_ALIGNOF, KW_LEVEL_C17 },
-	{ "_Atomic", FE_KW_ATOMIC, KW_LEVEL_C17 },
+	{ "_Alignas", FE_KW_ALIGNAS, KW_LEVEL_C11 },
+	{ "_Alignof", FE_KW_ALIGNOF, KW_LEVEL_C11 },
+	{ "_Atomic", FE_KW_ATOMIC, KW_LEVEL_C11 },
 	{ "_Generic", FE_KW_GENERIC, KW_LEVEL_C99 },
-	{ "_Noreturn", FE_KW_NORETURN, KW_LEVEL_C17 },
-	{ "_Thread_local", FE_KW_THREAD_LOCAL, KW_LEVEL_C17 }
+	{ "_Noreturn", FE_KW_NORETURN, KW_LEVEL_C11 },
+	{ "_Thread_local", FE_KW_THREAD_LOCAL, KW_LEVEL_C11 }
 };
 
 /*
@@ -1697,7 +1698,7 @@ keyword_accepted(
 	if (level == KW_LEVEL_ALL)
 		return 1;
 
-	/* C99's keywords need C99 or C17. */
+	/* C99's keywords need C99 or a later standard. */
 	if (level == KW_LEVEL_C99) {
 		if (options->standard != FE_STD_C89)
 			return 1;
@@ -1705,9 +1706,17 @@ keyword_accepted(
 		return 0;
 	}
 
-	/* C11's keywords need C17. */
-	if (level == KW_LEVEL_C17) {
-		if (options->standard == FE_STD_C17)
+	/* C11's keywords need C11 or a later standard. */
+	if (level == KW_LEVEL_C11) {
+		if (options->standard >= FE_STD_C11)
+			return 1;
+
+		return 0;
+	}
+
+	/* C23's keywords need C23. */
+	if (level == KW_LEVEL_C23) {
+		if (options->standard >= FE_STD_C23)
 			return 1;
 
 		return 0;
