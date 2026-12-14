@@ -20,9 +20,11 @@ main(
 	int argc,
 	char **argv)
 {
-	ZC_UNUSED_PARAMETER(argc);
-	ZC_UNUSED_PARAMETER(argv);
+	int status;
 
-	ZC_STUB();
-	return 2;
+	/* Runs the driver with the c17 defaults. */
+	status = ccd_main(argc, argv, CCD_UTILITY_C17);
+
+	/* Reports the driver's exit status. */
+	return status;
 }
