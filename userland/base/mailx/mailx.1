@@ -94,6 +94,44 @@ Mark messages deleted, or take the mark away. The message after the last one del
 .TP
 \fBhold\fR (\fBho\fR), \fBpreserve\fR (\fBpre\fR), \fBmbox\fR (\fBmb\fR), \fBtouch\fR (\fBtou\fR)
 \fBhold\fR and \fBpreserve\fR keep messages in the system mailbox. \fBmbox\fR marks messages to go to the mbox when the session ends, even with \fBhold\fR set; \fBtouch\fR does the same but leaves a saved message saved. These work only in the system mailbox.
+.PP
+These work on messages and leave the mailbox as it is:
+.TP
+\fBtop\fR (\fBto\fR) [\fImsglist\fR]
+Write each message with the header fields \fBprint\fR writes and the first \fBtoplines\fR lines of the body. The messages become read.
+.TP
+\fBdp\fR [\fImsglist\fR], \fBdt\fR [\fImsglist\fR]
+Delete the messages, as \fBdelete\fR does with \fBautoprint\fR having no effect, and write the first message after the last one deleted (which becomes read), or \fBAt EOF\fR if there is none.
+.TP
+\fBsave\fR (\fBs\fR) [[\fImsglist\fR] \fIfile\fR], \fBwrite\fR (\fBw\fR) [\fImsglist\fR] \fIfile\fR
+Add the messages to \fIfile\fR, which is made (with mode 0600) if it is not there; with no argument \fBsave\fR adds the current message to the mbox. The last argument is always the file, even if it looks like a message number. \fBsave\fR writes each message whole, from the From line, with an empty line after it; \fBwrite\fR writes only the bodies, with nothing between them. Each writes \fB"\fR\fIfile\fR\fB" [New file]\fR or \fB[Appended]\fR and the number of lines and bytes of the messages. The messages become saved: when the session of the system mailbox ends they are dropped, or moved to the mbox if \fBkeepsave\fR is set.
+.TP
+\fBSave\fR (\fBS\fR) [\fImsglist\fR]
+Do the same as \fBsave\fR, with the file named for the author of the first message: the part of the address before \fB@\fR. The name is in \fBfolder\fR if \fBoutfolder\fR is set. Because the author is what the sender wrote, a name that is empty, begins with a period or has a slash is refused.
+.TP
+\fBcopy\fR (\fBc\fR) [[\fImsglist\fR] \fIfile\fR], \fBCopy\fR (\fBC\fR) [\fImsglist\fR]
+Do the same as \fBsave\fR and \fBSave\fR, except that the messages become read, not saved.
+.TP
+\fBpipe\fR (\fBpi\fR) [[\fImsglist\fR] \fIcommand\fR], \fB|\fR [[\fImsglist\fR] \fIcommand\fR]
+Write the messages, as \fBprint\fR does, to the standard input of one run of \fIcommand\fR, which \fBSHELL\fR runs with the arguments \fB\-c\fR, \fB\-\-\fR and the command. The last argument is the command; quote it to make it one word. With no argument the current message goes to the command that the variable \fBcmd\fR holds. If \fBpage\fR is set a form feed follows each message. The messages become read.
+.TP
+\fBsize\fR (\fBsi\fR) [\fImsglist\fR]
+Write the number of each message and its size in bytes.
+.TP
+\fBedit\fR (\fBe\fR) [\fImsglist\fR], \fBvisual\fR (\fBv\fR) [\fImsglist\fR]
+Put each message, one after another, in a temporary file and run \fBEDITOR\fR (default \fBed\fR) or \fBVISUAL\fR (default \fBvi\fR) on it. The mailbox is not changed.
+.TP
+\fB!\fR\fIcommand\fR
+Run \fIcommand\fR with \fBSHELL\fR (default \fB/bin/sh\fR) and the arguments \fB\-c\fR, \fB\-\-\fR and the command. If \fBbang\fR is set an \fB!\fR that is not preceded by a backslash stands for the previous command that \fB!\fR or \fB~!\fR ran, and \fB\e!\fR is an \fB!\fR.
+.TP
+\fBshell\fR (\fBsh\fR)
+Run \fBSHELL\fR without arguments and wait for it.
+.TP
+\fBhelp\fR (\fBhel\fR), \fB?\fR
+Write a line for each command form.
+.TP
+\fBlist\fR (\fBl\fR)
+Write the names of all the commands.
 .SS Variables of Receive Mode
 .TP
 \fBallnet\fR
@@ -104,6 +142,9 @@ Add messages to the end of the mbox.
 .TP
 \fBautoprint\fR
 Write the message that \fBdelete\fR or \fBundelete\fR makes current.
+.TP
+\fBcmd\fR
+The command \fBpipe\fR with no argument runs.
 .TP
 \fBcrt\fR
 Page output longer than this many lines (a plain \fBset\fR means the height of the terminal).
@@ -116,6 +157,9 @@ Make a mailbox that has nothing left an empty file, not remove it.
 .TP
 \fBkeepsave\fR
 Move saved messages to the mbox when the session ends.
+.TP
+\fBpage\fR
+Write a form feed after each message \fBpipe\fR sends.
 .TP
 \fBscreen\fR
 The number of summaries in a page.
