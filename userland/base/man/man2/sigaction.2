@@ -64,11 +64,13 @@ Run the handler on the alternate signal stack.
 For
 .B SIGCHLD
 only: do not signal when a child stops or continues.
+It is ignored for any other signal.
 .TP
 .B SA_NOCLDWAIT
 For
 .B SIGCHLD
 only: children that exit are reaped automatically.
+It is ignored for any other signal.
 .PP
 When the new action ignores the signal, a signal of that kind that is
 pending is discarded.
@@ -96,11 +98,6 @@ and
 is not NULL;
 .I sa_flags
 has an unknown bit;
-.B SA_NOCLDSTOP
-or
-.B SA_NOCLDWAIT
-is used for a signal other than
-.BR SIGCHLD ;
 or the handler address is outside user space.
 .SH STANDARDS
 POSIX.1-2008.
