@@ -20,6 +20,11 @@
  * takes no slot of the inode cache.  What bounds the files is a share of
  * physical memory for the nodes of all mounts together (tmpfs-limits.h),
  * not the size of any table.
+ *
+ * The inode, its tmpfs node and the directory entries are not taken from
+ * the kernel heap one by one: the inode and the node share one object, and
+ * both that and the entries come from slabs that pack several into a page
+ * (tmpfs-slab.c), so a file costs about a kilobyte and not a page or more.
  */
 
 #include "kern/mount.h"
@@ -35,21 +40,13 @@
 #include "kern/vm-reclaim.h"
 #include "tmpfs-limits.h"
 #include "tmpfs-pages.h"
+#include "tmpfs-slab.h"
 #include <kern/kcrt.h>
 
 #include <uapi/errno.h>
 #include <stdint.h>
 #include <uapi/statvfs.h>
 #include <hal/hal.h>
-
-/*
- * What one node costs in kernel memory, at worst: its inode, its tmpfs node
- * and its directory entry, each taken from the kernel heap, which falls back
- * to a whole physical page once its fixed area is used up.  The ceiling on
- * the nodes of all tmpfs mounts together divides physical memory by this
- * (tmpfs-limits.h).
- */
-#define TMPFS_NODE_BYTES (3U * KERN_PAGE_SIZE)
 
 /*
  * The smallest byte quota a mount gets.  The quota itself is half of
@@ -99,9 +96,22 @@ struct tmpfs_node {
 
 	/*
 	 * A regular file's data pages, under inode->i_lock.  The zeroed node of
-	 * kern_calloc() is an empty index; pages.count is what stat reports.
+	 * tmpfs_slab_alloc() is an empty index; pages.count is what stat reports.
 	 */
 	struct tmpfs_pages pages;
+};
+
+/*
+ * The storage of one tmpfs file: its inode and its node in one object.
+ *
+ * The inode comes first, so the pointer the generic layer holds is also the
+ * object's address and free_inode gives back the same object.  One instance
+ * lives from the inode's allocation until its reclaim, and the node's
+ * address is the inode's i_data for all of that time.
+ */
+struct tmpfs_inode {
+	struct inode inode;
+	struct tmpfs_node node;
 };
 
 struct tmpfs_state {
@@ -134,6 +144,21 @@ static size_t tmpfs_nodes_in_use;
 static size_t tmpfs_nodes_limit_value;
 
 /*
+ * The slab of the files' inodes with their nodes, and the slab of the
+ * directory entries.  They are prepared once, by the first mount, and last
+ * for the kernel's lifetime: their pages come and go with the demand.
+ */
+static struct tmpfs_slab_cache tmpfs_inode_cache;
+static struct tmpfs_slab_cache tmpfs_entry_cache;
+
+/*
+ * Whether the two slabs have been prepared.  It is zero until the first
+ * mount succeeds in preparing both, and never goes back.  tmpfs_nodes_lock
+ * protects it, so two mounts at once prepare the slabs only once.
+ */
+static int tmpfs_slabs_ready;
+
+/*
  * Serializes changes of tmpfs_nodes_in_use for the kernel's lifetime.  It
  * is taken inside a mount's quota lock, so it ranks above it.
  */
@@ -151,6 +176,11 @@ static int tmpfs_removexattr(struct inode *inode, const char *name);
 static int component_valid(const struct componentname *component);
 static int component_equal(const struct componentname *component, const struct tmpfs_dirent *entry);
 static struct tmpfs_dirent ** find_entry_link(struct tmpfs_node *directory, const struct componentname *component);
+static int tmpfs_slabs_ensure(void);
+static size_t tmpfs_node_bytes(void);
+static struct inode * tmpfs_alloc_inode(struct mount *mountp);
+static void tmpfs_free_inode(struct inode *inode);
+static void free_entry(struct tmpfs_dirent *entry);
 static size_t tmpfs_nodes_limit(void);
 static size_t tmpfs_nodes_shared_free(void);
 static int charge_shared_node(void);
@@ -237,6 +267,8 @@ const struct filesystem_type tmpfs_type = {
 	.mount = tmpfs_mount_impl,
 	.statvfs = tmpfs_statvfs,
 	.unmount = tmpfs_unmount,
+	.alloc_inode = tmpfs_alloc_inode,
+	.free_inode = tmpfs_free_inode,
 };
 
 /* Reports the tmpfs node of an inode, or NULL. */
@@ -550,6 +582,111 @@ charge_node(
 }
 
 /*
+ * Prepares the slabs of inodes and of directory entries, once.
+ *
+ * The first mount calls it before it takes any node.  Reports 0 when both
+ * slabs are ready, or the error that kept one from being prepared.
+ */
+static int
+tmpfs_slabs_ensure(
+	void)
+{
+	unsigned long irq;
+	int error;
+
+	/* Prepares the two caches under the lock that makes it happen only once. */
+	error = 0;
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
+
+	if (!tmpfs_slabs_ready) {
+		error = tmpfs_slab_init(&tmpfs_inode_cache, sizeof(struct tmpfs_inode), "tmpfs inode");
+		if (error == 0)
+			error = tmpfs_slab_init(&tmpfs_entry_cache, sizeof(struct tmpfs_dirent), "tmpfs entry");
+		if (error == 0)
+			tmpfs_slabs_ready = 1;
+	}
+
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+
+	/* Reports a cache that could not be prepared. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both slabs can hand out objects. */
+	return 0;
+}
+
+/*
+ * Reports what one node costs in kernel memory: its share of a page of
+ * inodes with their nodes, and of a page of directory entries.
+ *
+ * The ceiling on the nodes of all tmpfs mounts together divides a share of
+ * physical memory by this (tmpfs-limits.h).  Before the slabs are prepared
+ * it is the worst case, a whole page for each of the two.
+ */
+static size_t
+tmpfs_node_bytes(
+	void)
+{
+	unsigned long irq;
+	size_t bytes;
+	int ready;
+
+	/* Samples whether the slabs are prepared. */
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
+
+	ready = tmpfs_slabs_ready;
+
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+
+	/* Without the slabs a node would cost a page for its inode and one for its entry. */
+	if (!ready)
+		return 2U * KERN_PAGE_SIZE;
+
+	/* Adds the cost of the two objects a node holds; the caches do not change once ready. */
+	bytes = tmpfs_slab_object_cost(&tmpfs_inode_cache);
+	bytes += tmpfs_slab_object_cost(&tmpfs_entry_cache);
+
+	/* Succeeded: the memory one node costs. */
+	return bytes;
+}
+
+/*
+ * Takes the storage of a new tmpfs inode: one zeroed object that holds the
+ * inode and its node.
+ *
+ * Reports the inode, or NULL when no page can be had for the slab.
+ */
+static struct inode *
+tmpfs_alloc_inode(
+	struct mount *mountp)
+{
+	struct tmpfs_inode *object;
+
+	(void)mountp;
+
+	/* Takes an object from the slab; it comes zeroed, node included. */
+	object = tmpfs_slab_alloc(&tmpfs_inode_cache);
+	if (object == NULL)
+		return NULL;
+
+	/* Succeeded: the inode is the object's first member. */
+	return &object->inode;
+}
+
+/* Gives the storage of a reclaimed tmpfs inode back to its slab. */
+static void
+tmpfs_free_inode(
+	struct inode *inode)
+{
+	struct tmpfs_inode *object;
+
+	/* The inode is the object's first member, so both name one address. */
+	object = (struct tmpfs_inode *)inode;
+	tmpfs_slab_free(&tmpfs_inode_cache, object);
+}
+
+/*
  * Reports how many nodes all tmpfs mounts may hold together.
  *
  * It is the share of physical memory their nodes may use, divided by what
@@ -578,7 +715,7 @@ tmpfs_nodes_limit(void)
 
 	/* Divides the memory share among the nodes. */
 	limit = tmpfs_nodes_for_memory((uint64_t)memory.physical_total,
-				       TMPFS_NODE_BYTES);
+				       tmpfs_node_bytes());
 
 	/* Keeps the value for the later calls. */
 	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
@@ -738,8 +875,8 @@ allocate_entry(
 {
 	struct tmpfs_dirent *entry;
 
-	/* Allocates the directory entry. */
-	entry = kern_calloc(1, sizeof(*entry));
+	/* Allocates the directory entry, zeroed, from the slab of entries. */
+	entry = tmpfs_slab_alloc(&tmpfs_entry_cache);
 	if (entry == NULL)
 		return NULL;
 
@@ -751,6 +888,14 @@ allocate_entry(
 
 	/* Reports the new entry. */
 	return entry;
+}
+
+/* Gives a directory entry back to the slab of entries. */
+static void
+free_entry(
+	struct tmpfs_dirent *entry)
+{
+	tmpfs_slab_free(&tmpfs_entry_cache, entry);
 }
 
 /* Allocates an unpublished inode and node of the requested type. */
@@ -777,24 +922,21 @@ allocate_node(
 	if (state == NULL || request == NULL)
 		return EINVAL;
 
-	/* Charges the quota and allocates the node and inode. */
+	/* Charges the quota and allocates the inode, which holds the node. */
 	type = request->type;
 	error = charge_node(state);
 	if (error != 0)
 		return error;
-	node = kern_calloc(1, sizeof(*node));
-	if (node == NULL) {
-		uncharge_node(state);
-		return ENOMEM;
-	}
 
 	/* A resident inode fails only for want of memory. */
 	inode = inode_alloc(directory->i_mount);
 	if (inode == NULL) {
-		kern_free(node);
 		uncharge_node(state);
 		return ENOMEM;
 	}
+
+	/* The node is the zeroed second half of the inode's own object. */
+	node = &((struct tmpfs_inode *)inode)->node;
 
 	/* Links the node and inode; a directory starts with two links. */
 	node->state = state;
@@ -866,7 +1008,7 @@ publish_new(
 	link = find_entry_link(parent, component);
 	if (*link != NULL) {
 		mutex_unlock(&state->namespace_lock);
-		kern_free(entry);
+		free_entry(entry);
 		return EEXIST;
 	}
 
@@ -1152,7 +1294,7 @@ tmpfs_link(
 	link = find_entry_link(parent, component);
 	if (*link != NULL) {
 		mutex_unlock(&parent->state->namespace_lock);
-		kern_free(entry);
+		free_entry(entry);
 		return EEXIST;
 	}
 
@@ -1229,7 +1371,7 @@ detach_entry(
 
 	/* Drops the namespace reference and frees the entry. */
 	inode_namespace_release(entry->inode);
-	kern_free(entry);
+	free_entry(entry);
 
 	/* Reports the removed entry. */
 	return 0;
@@ -1384,7 +1526,7 @@ tmpfs_rename(
 	/* Drops the replaced target outside the lock. */
 	if (replaced != NULL) {
 		inode_namespace_release(replaced->inode);
-		kern_free(replaced);
+		free_entry(replaced);
 	}
 
 	/* Reports the completed rename. */
@@ -1804,7 +1946,7 @@ tmpfs_retire_namespace(
 	while (entry != NULL) {
 		next = entry->next;
 		inode_namespace_release(entry->inode);
-		kern_free(entry);
+		free_entry(entry);
 		entry = next;
 	}
 }
@@ -1839,10 +1981,9 @@ tmpfs_reclaim(
 		attribute = next_attribute;
 	}
 
-	/* Frees the symlink target and the node itself. */
+	/* Frees the symlink target; the node itself goes with the inode's object. */
 	kern_free(node->symlink);
 	uncharge_node(node->state);
-	kern_free(node);
 	inode->i_data = NULL;
 }
 
@@ -1856,14 +1997,15 @@ tmpfs_mount_impl(
 	struct inode *root;
 	int error;
 
-	/* Allocates the mount state and the root node together. */
+	/* Prepares the slabs before the first node is counted, so the ceiling knows what a node costs. */
+	error = tmpfs_slabs_ensure();
+	if (error != 0)
+		return error;
+
+	/* Allocates the mount state. */
 	state = kern_calloc(1, sizeof(*state));
-	node = kern_calloc(1, sizeof(*node));
-	if (state == NULL || node == NULL) {
-		kern_free(node);
-		kern_free(state);
+	if (state == NULL)
 		return ENOMEM;
-	}
 
 	/* The root counts as the first node; cookies below three are reserved. */
 	(void)mutex_init(&state->namespace_lock, LOCK_RANK_NAMESPACE,
@@ -1877,7 +2019,6 @@ tmpfs_mount_impl(
 	/* The root is the mount's first node, counted under the shared ceiling too. */
 	error = charge_shared_node();
 	if (error != 0) {
-		kern_free(node);
 		kern_free(state);
 		return error;
 	}
@@ -1886,12 +2027,12 @@ tmpfs_mount_impl(
 	root = inode_alloc(mountp);
 	if (root == NULL) {
 		uncharge_shared_node();
-		kern_free(node);
 		kern_free(state);
 		return ENOMEM;
 	}
 
-	/* The root is its own parent and is world-writable with the sticky bit. */
+	/* The root's node is the zeroed second half of its inode's object; the root is its own parent and is world-writable with the sticky bit. */
+	node = &((struct tmpfs_inode *)root)->node;
 	node->state = state;
 	node->inode = root;
 	node->parent = root;
