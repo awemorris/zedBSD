@@ -658,12 +658,29 @@ forkpty(
 	return child;
 }
 
-/* Supports the speed valid operation. */
+/*
+ * Reports whether a speed is one of the named ones, the same set the kernel
+ * accepts; any other value is not a valid baud rate and is refused with EINVAL.
+ */
 static int
 speed_valid(
 	speed_t speed)
 {
-	/* Returns the computed result. */
-	return speed == B0 || speed == B9600 || speed == B19200 ||
-	       speed == B38400;
+	static const speed_t named[] = {
+		B0, B50, B75, B110, B134, B150, B200, B300, B600, B1200,
+		B1800, B2400, B4800, B9600, B19200, B38400, B57600, B115200,
+		B230400
+	};
+	unsigned index;
+
+	/* Process each named speed. */
+	for (index = 0; index < sizeof(named) / sizeof(named[0]); index++) {
+		if (speed == named[index]) {
+			/* Reports that the speed is named. */
+			return 1;
+		}
+	}
+
+	/* Reports operation failure. */
+	return 0;
 }
