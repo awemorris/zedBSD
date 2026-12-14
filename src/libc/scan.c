@@ -661,9 +661,10 @@ scan_parse_spec(
  * Reads the argument number of a %n$ specification; returns the format after
  * its '$', or the format itself when digits are not followed by '$'.
  *
- * The number is held one past NL_ARGMAX when it is larger, so a long run of
- * digits cannot overflow.  A number that starts with a zero is no argument
- * number either, and gets the same marker.
+ * The number stops growing once it is past NL_ARGMAX, so a long run of digits
+ * cannot overflow; any number past the limit is refused by the caller.  A
+ * number that starts with a zero is no argument number either, and gets one
+ * past NL_ARGMAX as its value.
  */
 static const char *
 scan_parse_position(
@@ -688,17 +689,13 @@ scan_parse_position(
 		return digits + 1;
 	}
 
-	/* The number, stopped at one past the limit. */
+	/* The number, which stops growing once it is past the limit. */
 	number = 0;
 	while (format < digits) {
 		if (number <= (unsigned)NL_ARGMAX)
 			number = number * 10U + (unsigned)(*format - '0');
 		format++;
 	}
-
-	/* A number past the limit is held one past it. */
-	if (number > (unsigned)NL_ARGMAX)
-		number = (unsigned)NL_ARGMAX + 1U;
 
 	/* The argument number the specification names. */
 	*position = number;
