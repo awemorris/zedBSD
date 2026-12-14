@@ -68,6 +68,22 @@
 #endif
 
 /*
+ * Whether the names that BSD and the other UNIX systems have always had beside
+ * the standard ones (u_int, major() and the like) are shown.  A program that
+ * asks for a POSIX or X/Open namespace sees only the standard names; one that
+ * asks for nothing, or that also asks for _BSD_SOURCE, _DEFAULT_SOURCE or
+ * _GNU_SOURCE, sees these too.  Only defined() is tested, so a feature-test
+ * macro defined with no value is read the same as one with a value.
+ */
+#if defined(_BSD_SOURCE) || defined(_DEFAULT_SOURCE) || defined(_GNU_SOURCE)
+#define __LIBC_BSD_VISIBLE	1
+#elif !defined(_POSIX_C_SOURCE) && !defined(_XOPEN_SOURCE)
+#define __LIBC_BSD_VISIBLE	1
+#else
+#define __LIBC_BSD_VISIBLE	0
+#endif
+
+/*
  * POSIX.1-2024 system interfaces,
  */
 #define _POSIX_VERSION			202405L
