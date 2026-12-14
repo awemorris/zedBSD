@@ -43,13 +43,15 @@
 
 /*
  * What one run is told: the standard, the text, the directory that holds
- * the main file and is searched for <...> headers, and the switches of the
+ * the main file and is searched for <...> headers (include_directory, when
+ * set, is searched in its place), and the switches of the
  * preprocessor; write_text asks for the -E output instead of the tokens.
  */
 struct run_config {
 	enum pp_standard standard;
 	const char *source;
 	const char *directory;
+	const char *include_directory;
 	int pedantic;
 	int pedantic_errors;
 	int write_text;
@@ -109,6 +111,7 @@ static void test_has_operators_in_ifdef(void);
 static void test_separator_output(void);
 static void test_c23_regression(void);
 static void test_line_limit_c23(void);
+static void test_operand_edges(void);
 
 /*
  * Runs config's text through the preprocessor and records what came out.
@@ -146,6 +149,8 @@ run_text(
 	if (config->directory != NULL) {
 		slot = zc_vec_push(&options.include_dirs);
 		*slot = config->directory;
+		if (config->include_directory != NULL)
+			*slot = config->include_directory;
 		CHECK(strlen(config->directory) + 8 < sizeof(name));
 		strcpy(name, config->directory);
 		strcat(name, "/main.c");
@@ -496,7 +501,10 @@ tree_write(
  *
  *   a.h        next to main.c and in the search path
  *   errno.h    a header whose name is also a macro of the test
- *   sub/       a directory with no header, for the name "sub" and for sub/../a.h
+ *   sub/       a directory, for the name "sub" and for sub/../a.h, and sub/s.h
+ *   a b.h      a header whose name has a space in it
+ *   z          a file whose name has no dot, one character long
+ *   g.h, n.h   headers that look like guarded ones but have an #elifdef or #elifndef
  */
 static void
 tree_setup(void)
@@ -518,6 +526,11 @@ tree_setup(void)
 	tree_make_dir("sub");
 	tree_write("a.h", "A\n");
 	tree_write("errno.h", "E\n");
+	tree_write("a b.h", "AB\n");
+	tree_write("z", "Z\n");
+	tree_write("sub/s.h", "S\n");
+	tree_write("g.h", "#ifndef G\n#define G\nfirst\n#elifdef Q\nsecond\n#endif\n");
+	tree_write("n.h", "#ifndef N\n#define N\nfirst\n#elifndef Q\nsecond\n#endif\n");
 }
 
 /* Checks #elifdef and #elifndef. */
@@ -1335,6 +1348,153 @@ test_line_limit_c23(void)
 	CHECK_U64(result.errors, 1);
 }
 
+/* Checks the corners of numbers, header names and attribute operands. */
+static void
+test_operand_edges(void)
+{
+	struct run_result result;
+	struct run_config config;
+	char directory[PATH_MAX_TEST];
+	char include_directory[PATH_MAX_TEST];
+
+	/* A separator after a hexadecimal prefix of either case needs the hexadecimal digits of both cases. */
+	expect_if(PP_STD_C23, "0X1'F == 31", 1);
+	expect_if(PP_STD_C23, "0X1'f == 31", 1);
+	expect_if(PP_STD_C23, "0xA'b == 171", 1);
+	expect_if(PP_STD_C23, "0x1'a == 26", 1);
+	expect_if(PP_STD_C23, "0x1'A == 26", 1);
+	expect_if(PP_STD_C23, "0x9'9 == 153", 1);
+	expect_if(PP_STD_C23, "9'9 == 99", 1);
+	expect_if(PP_STD_C23, "0x0'0 == 0", 1);
+	expect_if(PP_STD_C23, "0x1'0 == 16", 1);
+	expect_if(PP_STD_C23, "0B1'1 == 3", 1);
+	expect_if(PP_STD_C23, "0X1'1 == 17", 1);
+
+	/* A separator is not a digit of its own: it may not follow the prefix or stand next to a letter that is no digit. */
+	expect_if_error(PP_STD_C23, "0X'1");
+	expect_if_error(PP_STD_C23, "0B'1");
+	expect_if_error(PP_STD_C23, "0x1'g");
+	expect_if_error(PP_STD_C23, "0x1'G");
+	expect_if_error(PP_STD_C23, "1'e");
+
+	/* A binary constant of 63 and 64 digits fits 64 bits; one of 65 digits does not. */
+	expect_if(PP_STD_C23, "0b111111111111111111111111111111111111111111111111111111111111111 == 0x7FFFFFFFFFFFFFFF", 1);
+	expect_if(PP_STD_C23, "0b1111111111111111111111111111111111111111111111111111111111111111 == 0xFFFFFFFFFFFFFFFF", 1);
+	expect_if(PP_STD_C23, "0b1000000000000000000000000000000000000000000000000000000000000000 == 0x8000000000000000", 1);
+	expect_if(PP_STD_C23, "0b0001111111111111111111111111111111111111111111111111111111111111111 == 0xFFFFFFFFFFFFFFFF", 1);
+	expect_if_error(PP_STD_C23, "0b11111111111111111111111111111111111111111111111111111111111111111");
+	expect_if_error(PP_STD_C23, "0b10000000000000000000000000000000000000000000000000000000000000000");
+
+	/* A quote followed by a universal character name is a separator; one followed by a backslash that is no name is not. */
+	run_standard(PP_STD_C23, "1'\\u00e9", &result);
+	expect_text(&result, "1'\\u00e9", 0, 0);
+	CHECK_U64(result.count, 1);
+	run_standard(PP_STD_C23, "1'\\q", &result);
+	CHECK_U64(result.errors, 1);
+	CHECK_U64(result.count, 2);
+
+	/* Before C23 the two colons of an attribute scope are two tokens, and each must be a colon. */
+	expect_if(PP_STD_C17, "__has_c_attribute(a::b) == 0", 1);
+	expect_if(PP_STD_C17, "__has_c_attribute(a : : b) == 0", 1);
+	expect_if(PP_STD_C17, "__has_c_attribute(nodiscard) == 0", 1);
+	expect_if_error(PP_STD_C17, "__has_c_attribute(a : b c)");
+	expect_if_error(PP_STD_C17, "__has_c_attribute(a b : c)");
+	expect_if_error(PP_STD_C17, "__has_c_attribute(a : : 1)");
+	expect_if_error(PP_STD_C23, "__has_c_attribute(a : : b)");
+	expect_if_error(PP_STD_C23, "__has_c_attribute(1::b)");
+	expect_if_error(PP_STD_C23, "__has_c_attribute(a::1)");
+	expect_if_error(PP_STD_C23, "__has_c_attribute(a:b)");
+
+	/* A name that has underscores in its second character and at its end is not the __name__ form. */
+	check_attribute(PP_STD_C23, "x_nodiscard__", 0);
+	check_attribute(PP_STD_C23, "_xnodiscard__", 0);
+	check_attribute(PP_STD_C23, "__nodiscard_x", 0);
+
+	/* A #elifdef that follows a group already taken is not looked at, whatever its name says. */
+	expect_standard(PP_STD_C23, "#define A\n#if 1\np\n#elifdef A\nq\n#elifdef A\nr\n#endif\n", "p", 0, 0);
+	expect_standard(PP_STD_C23, "#if 1\np\n#elifndef B\nq\n#elifndef B\nr\n#endif\n", "p", 0, 0);
+	expect_standard(PP_STD_C23, "#define A\n#if 0\n#elifdef A\nq\n#elifdef A\nr\n#endif\n", "q", 0, 0);
+	expect_standard(PP_STD_C23, "#define A\n#if 1\np\n#elifdef A\nq\n#elifdef A\nA\nr\n#endif\n", "p", 0, 0);
+
+	/* Writes the header tree, and searches the main file's directory for "..." and another one for <...>. */
+	tree_setup();
+	strcpy(directory, tree_root);
+	strcpy(include_directory, tree_root);
+	CHECK(strlen(include_directory) + 8 < sizeof(include_directory));
+	strcat(include_directory, "/sub");
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C23;
+	config.directory = directory;
+	config.include_directory = include_directory;
+
+	/* A quoted name is looked for next to the main file; an angled one only in the search path. */
+	config.source = "#if __has_include(\"a.h\")\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#if __has_include(<a.h>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 0, 0);
+	config.source = "#if __has_include(<s.h>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#if __has_include(\"s.h\")\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+
+	/* The names that a macro stands for are searched the same way. */
+	config.source = "#define H <a.h>\n#if __has_include(H)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 0, 0);
+	config.source = "#define H \"a.h\"\n#if __has_include(H)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#define H <s.h>\n#if __has_include(H)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.include_directory = NULL;
+
+	/* A name of one character, with no dot, is a name. */
+	config.source = "#if __has_include(\"z\")\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+
+	/* A space inside a name made of tokens is kept; the ones next to the angle brackets are not. */
+	config.source = "#define E <a b.h>\n#if __has_include(E)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#define E < a.h >\n#if __has_include(E)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#define E <a  b.h>\n#if __has_include(E)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "yes", 0, 0);
+	config.source = "#define E <ab.h>\n#if __has_include(E)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 0, 0);
+
+	/* The first ">" ends the name, so tokens after it are an error, and so is an empty name. */
+	config.source = "#define E <>a.h>\n#if __has_include(E)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 1, 0);
+	config.source = "#define E <a.h> junk\n#if __has_include(E)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 1, 0);
+	config.source = "#if __has_include(\"\")\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 1, 0);
+	config.source = "#if __has_include(<>)\nyes\n#else\nno\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "no", 1, 0);
+
+	/* A header with an #elifdef or #elifndef is no include guard: it is read again by the next #include. */
+	config.source = "#include \"g.h\"\n#define Q\n#include \"g.h\"\n";
+	run_text(&config, &result);
+	expect_text(&result, "first second", 0, 0);
+	config.source = "#include \"n.h\"\n#include \"n.h\"\n";
+	run_text(&config, &result);
+	expect_text(&result, "first second", 0, 0);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1360,6 +1520,7 @@ main(void)
 	test_separator_output();
 	test_c23_regression();
 	test_line_limit_c23();
+	test_operand_edges();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_pp_c23");

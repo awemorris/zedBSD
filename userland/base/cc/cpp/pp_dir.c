@@ -121,8 +121,8 @@ static int pp_present_marker;
 /*
  * The names of #if group directives and the others, searched in order.
  *
- * #warning is accepted in every standard as an extension before C23, which
- * makes it a directive; #elifdef and #elifndef are C23's only, because a
+ * #warning is accepted in every standard, as an extension before C23;
+ * #elifdef and #elifndef are C23's only, because a
  * program of an earlier standard may have such a line in a skipped group.
  *
  * Values referenced: [C23] 6.10.2 paragraphs 16 and 17 (#elifdef and
@@ -1066,6 +1066,7 @@ pp_has_include(
 	int status;
 	int named;
 
+	/* Starts with nothing found and no name read. */
 	*found = 0;
 	name = NULL;
 	angled = 0;
@@ -1090,6 +1091,7 @@ pp_has_include(
 		zc_vec_free(&expanded);
 	}
 
+	/* Tokens of no header-name form are an error. */
 	if (named != 0) {
 		zc_error(pp->diag, &tokens[0].loc, "malformed __has_include");
 		return -1;
@@ -1099,6 +1101,8 @@ pp_has_include(
 	system = 0;
 	path = search_include(pp, name, angled, &system);
 	free(name);
+
+	/* A path means the header exists. */
 	if (path != NULL) {
 		*found = 1;
 		free(path);
