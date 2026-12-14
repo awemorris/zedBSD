@@ -4747,6 +4747,7 @@ i915_video_encode_run(
 	enc.bitstream_end = dst_va + command->range;
 	enc.feedback_addr = video->feedback_obj->va;
 	enc.mocs = GEN12_MOCS(I915_MOCS_UNCACHED_INDEX);
+	enc.mmio_base = drv_i915_worker_video_mmio_base(session->vk->i915);
 	enc.slice.slice_type = command->enc_slice_type;
 	enc.slice.qp = command->enc_qp;
 	enc.slice.cabac_init_idc = command->enc_cabac_init_idc;

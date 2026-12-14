@@ -1094,6 +1094,8 @@ vdenc_emit_tail(
 	struct i915_gfx_batch *batch,
 	const struct i915_video_vdenc_encode *enc)
 {
+	uint32_t mmio_base;
+
 	/* Wait for VDEnc + MFX pipelines, then MI_FLUSH_DW, then read back MFC_BITSTREAM_BYTECOUNT_FRAME. */
 	drv_i915_batch_emit(batch, GEN12_VIDEO_MFX_WAIT | GEN12_VIDEO_MFX_WAIT_SYNC);
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VD_PIPELINE_FLUSH,
@@ -1104,8 +1106,11 @@ vdenc_emit_tail(
 	vdenc_emit_zeros(batch, GEN12_VIDEO_MI_FLUSH_DW_DWORDS - 1U);
 
 	if (enc->feedback_addr != 0U) {
+		/* The byte count register of the engine the batch runs on (VCS0's when the caller names none). */
+		mmio_base = (enc->mmio_base != 0U) ? enc->mmio_base : GEN12_VIDEO_VCS0_MMIO_BASE;
+
 		drv_i915_batch_emit(batch, GEN12_VIDEO_MI_STORE_REGISTER_MEM);
-		drv_i915_batch_emit(batch, GEN12_VIDEO_VCS0_MFC_BYTECOUNT_FRAME);
+		drv_i915_batch_emit(batch, mmio_base + GEN12_VIDEO_MFC_BYTECOUNT_FRAME_OFFSET);
 		vdenc_emit_addr(batch, enc->feedback_addr);
 	}
 

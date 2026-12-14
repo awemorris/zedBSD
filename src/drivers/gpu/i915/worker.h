@@ -115,6 +115,7 @@ int drv_i915_worker_context_create(struct i915_device *device, struct i915_engin
 void drv_i915_worker_context_destroy(struct i915_device *device, struct i915_context *context);
 int drv_i915_worker_context_attach(struct i915_device *device, struct i915_context *context);
 int drv_i915_worker_video_state(struct i915_device *device);
+uint32_t drv_i915_worker_video_mmio_base(struct i915_device *device);
 void drv_i915_worker_video_reclaim(struct i915_device *device);
 void drv_i915_worker_kick(struct i915_engine *engine);
 int drv_i915_worker_run_sync(struct i915_device *device, struct i915_context *context, uint64_t batch_va);

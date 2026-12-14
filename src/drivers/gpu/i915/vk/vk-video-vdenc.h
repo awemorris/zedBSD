@@ -98,6 +98,9 @@ struct i915_video_vdenc_encode {
 	struct i915_video_vdenc_slice slice;
 
 	uint32_t mocs;
+
+	/* The register block of the video engine the batch runs on (0: VCS0's), for the byte count read. */
+	uint32_t mmio_base;
 };
 
 const char *drv_i915_video_vdenc_check_sets(const struct i915_video_sps *sps, const struct i915_video_pps *pps);

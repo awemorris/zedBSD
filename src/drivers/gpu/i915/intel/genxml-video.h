@@ -613,7 +613,16 @@
 #define GEN12_VIDEO_MI_STORE_REGISTER_MEM	0x12000002U
 #define GEN12_VIDEO_MI_STORE_REGISTER_MEM_DWORDS 4U
 #define GEN12_VIDEO_MI_BATCH_BUFFER_END		0x05000000U
-#define GEN12_VIDEO_VCS0_MFC_BYTECOUNT_FRAME	0x1c08a0U
+
+/*
+ * The MFC bitstream byte count of the frame is the register at offset
+ * 0x8a0 of the video engine's register block: 0x1c08a0 on VCS0 (block
+ * 0x1c0000) and 0x1d08a0 on VCS2 (block 0x1d0000).  The encode reads it
+ * with MI_STORE_REGISTER_MEM from the block of the engine it runs on
+ * (BUG-740: the register was fixed to VCS0's).
+ */
+#define GEN12_VIDEO_VCS0_MMIO_BASE		0x1c0000U
+#define GEN12_VIDEO_MFC_BYTECOUNT_FRAME_OFFSET	0x8a0U
 
 /*
  * MFX encode opcodes and packet lengths.
