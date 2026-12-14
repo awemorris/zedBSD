@@ -256,6 +256,7 @@ drv_xe_bootfb_init(
 	struct kern_boot_framebuffer boot_framebuffer;
 	struct xe_bootfb_layout layout;
 	struct xe_memory *memory;
+	struct xe_panel_sink *sink;
 	struct xe_bootfb *bootfb;
 	int inside;
 	int error;
@@ -347,6 +348,21 @@ drv_xe_bootfb_init(
 	/* The panel's physical size from its EDID, where the display is driven natively. */
 	if (error == 0 && memory->plane_count >= 1U)
 		xe_bootfb_read_size(device, bootfb, memory->planes[0].pipe);
+
+	/*
+	 * The panel's sink and the refreshes it can run at.  The panel's AUX
+	 * channel has no lock: its sink is read here, on this thread, before
+	 * the backlight starts to use the channel, and nothing else reads it
+	 * afterwards.
+	 */
+	if (error == 0 && memory->plane_count >= 1U) {
+		sink = kern_malloc(sizeof(*sink));
+		if (sink != NULL)
+			(void)drv_xe_panel_sink(device, memory->planes[0].pipe, sink);
+		drv_xe_native_refresh_init(device, sink);
+		if (sink != NULL)
+			kern_free(sink);
+	}
 
 	/* The panel's light, where the display version's registers are known: a backlight device and the display's power. */
 	if (device->display != NULL && device->display->native != 0U && memory->plane_count >= 1U)
