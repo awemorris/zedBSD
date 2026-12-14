@@ -1799,8 +1799,7 @@ display_send_rotation(
 		(void)snprintf(display->rotation_asked_key, sizeof(display->rotation_asked_key), "%s", display->displays[index].key);
 		display->rotation_asked = angle;
 		display->rotation_shown = 0;
-	}
-	if (error != 0) {
+	} else {
 		display->rotation_request = 0U;
 		display_message(display, kl_tr("This desktop cannot rotate the displays."), 1);
 	}
@@ -3260,8 +3259,7 @@ display_send_scale(
 		(void)snprintf(display->scale_asked_key, sizeof(display->scale_asked_key), "%s", key);
 		display->scale_asked = scale96;
 		display->scale_shown = 0;
-	}
-	if (error != 0) {
+	} else {
 		display->scale_request = 0U;
 		display_scale_message(display, kl_tr("This desktop cannot change the scale."), 1);
 	}
