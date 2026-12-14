@@ -15,4 +15,7 @@ struct process;
 /* Removes every message-queue notification the process registered. */
 void posix_mq_process_exit(struct process *process);
 
+/* The message-queue system call; the first argument selects the operation. */
+intptr_t sys_posix_mq_call(const uintptr_t args[6]);
+
 #endif

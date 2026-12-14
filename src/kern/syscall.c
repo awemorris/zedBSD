@@ -49,6 +49,7 @@
 #include "kern/uaccess.h"
 #include "kern/usync.h"
 #include "kern/sysv-ipc.h"
+#include "kern/posix-mq.h"
 #include "kern/vm-object.h"
 #include "kern/vmspace.h"
 #include "kern/vm-device.h"
@@ -10710,6 +10711,11 @@ syscall_dispatch_body(
 		result = sys_sysv_shm_call(args);
 		break;
 
+	/* Runs a POSIX message queue operation. */
+	case KERN_SYS_posix_mq:
+		result = sys_posix_mq_call(args);
+		break;
+
 	/* Changes the mode and the ownership of a file. */
 	case KERN_SYS_chmod:
 		result = sys_chmod_common(AT_FDCWD, args[0], -1,
@@ -10812,6 +10818,14 @@ syscall_restartable(
 	case KERN_SYS_sysv_sem:
 	case KERN_SYS_sysv_msg:
 	case KERN_SYS_sysv_shm:
+
+	/*
+	 * A message queue send or receive restarts after a handler installed
+	 * with SA_RESTART.  A timed wait carries an absolute time, so starting
+	 * it again does not lengthen it; a pthread cancellation ends the wait
+	 * with EINTR and is not restarted.
+	 */
+	case KERN_SYS_posix_mq:
 		return 1;
 	default:
 		return 0;

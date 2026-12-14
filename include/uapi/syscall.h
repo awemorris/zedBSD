@@ -221,6 +221,9 @@ enum syscall_number {
 	KERN_SYS_sysv_sem = 175,
 	KERN_SYS_sysv_msg = 176,
 	KERN_SYS_sysv_shm = 177,
+
+	/* POSIX message queues (uapi/posix-mq.h). */
+	KERN_SYS_posix_mq = 178,
 };
 
 #endif

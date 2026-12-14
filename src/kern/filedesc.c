@@ -48,6 +48,7 @@ static atomic_uint_t filedesc_live;
 static void slot_make_free(struct filedesc_entry *entry);
 static void slot_make_live(struct filedesc_entry *entry, const struct fd_object *object, unsigned flags);
 static void descriptor_record_unlock(struct filedesc *fd, const struct fd_object *object);
+static void descriptor_closed_notify(struct filedesc *fd, const struct fd_object *object);
 static void descriptor_readahead_cancel(const struct fd_object *object);
 static int filedesc_take_kind(struct filedesc *fd, int descriptor, enum fd_object_type kind, struct fd_object *result);
 static void slot_make_reserved(struct filedesc_entry *entry, uint64_t id);
@@ -140,10 +141,12 @@ filedesc_destroy(
 	/* Wake readiness scans after withdrawing the whole namespace. */
 	notify_table_pollers(fd);
 
-	/* Every process record lock goes first, before any file backend closes. */
+	/* Every process record lock and close notice goes first, before any file backend closes. */
 	for (descriptor = 0; descriptor < capacity; descriptor++) {
-		if (entries[descriptor].state == FILEDESC_SLOT_LIVE)
+		if (entries[descriptor].state == FILEDESC_SLOT_LIVE) {
 			descriptor_record_unlock(fd, &entries[descriptor].object);
+			descriptor_closed_notify(fd, &entries[descriptor].object);
+		}
 	}
 
 	/* Each live slot gives up its one ownership reference. */
@@ -680,6 +683,7 @@ filedesc_dup2(
 
 	/* File record locks and either backend's destruction stay outside the lock. */
 	descriptor_record_unlock(fd, &displaced);
+	descriptor_closed_notify(fd, &displaced);
 	descriptor_readahead_cancel(&displaced);
 	(void)fd_object_put(&displaced);
 
@@ -1019,6 +1023,7 @@ filedesc_close_on_exec(
 	unsigned descriptor;
 	unsigned count;
 	unsigned index;
+	unsigned marked;
 
 	/* A process without a table has nothing to discard. */
 	if (fd == NULL)
@@ -1036,9 +1041,27 @@ filedesc_close_on_exec(
 		/* Close flags belong to descriptors, independently of their object class. */
 		for (descriptor = 0; descriptor < fd->capacity &&
 		     count < FILEDESC_BATCH; descriptor++) {
-			/* Unmarked and reserved slots do not belong to this close pass. */
-			if (fd->entries[descriptor].state != FILEDESC_SLOT_LIVE ||
-			    (fd->entries[descriptor].flags & FILEDESC_CLOEXEC) == 0)
+			/* A reserved or free slot does not belong to this close pass. */
+			if (fd->entries[descriptor].state != FILEDESC_SLOT_LIVE)
+				continue;
+
+			/* A descriptor marked close-on-exec is closed. */
+			marked = 0;
+			if ((fd->entries[descriptor].flags & FILEDESC_CLOEXEC) != 0)
+				marked = 1;
+
+			/*
+			 * So is the descriptor of a file whose operations close it on
+			 * every exec, whatever its mark; the operations of a file never
+			 * change while it lives, so reading them here is safe.
+			 */
+			if (fd->entries[descriptor].object.type == FD_OBJECT_FILE &&
+			    fd->entries[descriptor].object.data.file->f_ops != NULL &&
+			    fd->entries[descriptor].object.data.file->f_ops->close_on_exec != 0)
+				marked = 1;
+
+			/* Any other descriptor stays open across the exec. */
+			if (marked == 0)
 				continue;
 
 			/* Each withdrawn slot transfers one ownership reference to cleanup. */
@@ -1053,8 +1076,10 @@ filedesc_close_on_exec(
 			notify_table_pollers(fd);
 
 		/* Drop file record locks before closing any file backend. */
-		for (index = 0; index < count; index++)
+		for (index = 0; index < count; index++) {
 			descriptor_record_unlock(fd, &detached[index]);
+			descriptor_closed_notify(fd, &detached[index]);
+		}
 
 		/* Handle callbacks cannot execute while the descriptor lock is held. */
 		for (index = 0; index < count; index++) {
@@ -1505,6 +1530,38 @@ descriptor_record_unlock(
 	return;
 }
 
+/*
+ * Tells a file that this process closed one of its descriptors.
+ *
+ * It runs at the same places and with the same meaning as the record-lock
+ * release above, but also for files without an inode: the process no longer
+ * holds the file through that descriptor.  Only a file whose operations
+ * ask for it is told.
+ */
+static void
+descriptor_closed_notify(
+	struct filedesc *fd,
+	const struct fd_object *object)
+{
+	/* Handles are not files and have no operations to tell. */
+	if (object->type != FD_OBJECT_FILE)
+		return;
+
+	/* A file with no operations is not told. */
+	if (object->data.file->f_ops == NULL)
+		return;
+
+	/* Nor is a file whose operations take no interest. */
+	if (object->data.file->f_ops->descriptor_closed == NULL)
+		return;
+
+	/* Names the file and the process whose table gave the descriptor up. */
+	object->data.file->f_ops->descriptor_closed(object->data.file, fd->owner);
+
+	/* Succeeded: the file has seen this descriptor close. */
+	return;
+}
+
 /* Cancels descriptor-owned readahead without applying file policy to handles. */
 static void
 descriptor_readahead_cancel(
@@ -1568,6 +1625,7 @@ filedesc_take_kind(
 	/* Descriptor side effects run before returning the ownership to its caller. */
 	notify_slot_pollers(fd, descriptor);
 	descriptor_record_unlock(fd, result);
+	descriptor_closed_notify(fd, result);
 	descriptor_readahead_cancel(result);
 
 	/* Succeeded: the caller owns the reference and the descriptor is free. */
