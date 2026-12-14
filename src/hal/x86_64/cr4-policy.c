@@ -21,9 +21,9 @@
 
 /*
  * The bits the kernel needs on every CPU: FXSAVE and SSE exception support.
- * CR4.OSXSAVE is deliberately absent.  The context switch saves only the
- * FXSAVE area and never programs XCR0, so a CPU running with OSXSAVE would
- * advertise AVX to user code that the kernel cannot save and restore.
+ * CR4.OSXSAVE is added only when the caller says the kernel saves extended
+ * state with XSAVE and programs XCR0; otherwise a CPU running with OSXSAVE
+ * would advertise AVX to user code that the kernel cannot save and restore.
  * CR4.PGE is absent as well: the BSP enables it when paging is set up.
  */
 #define CR4_KERNEL_REQUIRED (AMD64_CR4_OSFXSR | AMD64_CR4_OSXMMEXCPT)
@@ -32,11 +32,22 @@
  * Builds the CR4 value a CPU runs with from the allow-list of bits the
  * kernel uses, so that the firmware's leftover bits on the boot CPU (for
  * example OSXSAVE, FSGSBASE, SMEP) never differ from an application CPU.
+ * OSXSAVE is set when osxsave is nonzero and never taken from current.
  */
 uint64_t
 amd64_cr4_compose(
-	uint64_t current)
+	uint64_t current,
+	int osxsave)
 {
-	/* Reports only the bits the kernel needs plus the long-mode ones. */
-	return (current & CR4_LONG_MODE_KEEP) | CR4_KERNEL_REQUIRED;
+	uint64_t cr4;
+
+	/* Keeps the long-mode bits and adds the bits the kernel needs. */
+	cr4 = (current & CR4_LONG_MODE_KEEP) | CR4_KERNEL_REQUIRED;
+
+	/* Adds OSXSAVE only for a kernel that manages extended state. */
+	if (osxsave != 0)
+		cr4 |= AMD64_CR4_OSXSAVE;
+
+	/* Reports the CR4 value to run with. */
+	return cr4;
 }
