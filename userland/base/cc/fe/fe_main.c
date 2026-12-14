@@ -656,6 +656,10 @@ warn_unused(
 		if (entity->used != 0 || entity->attrs.used != 0)
 			continue;
 
+		/* A name marked maybe_unused is meant to stay unused (C23 6.7.13.4). */
+		if (entity->attrs.maybe_unused != 0)
+			continue;
+
 		/* A function is dead when it has a body; a static inline one is meant to be dropped, so it is not warned about. */
 		if (entity->kind == FE_SYM_FUNCTION) {
 			if (entity->function == NULL || entity->is_inline != 0)

@@ -25,6 +25,17 @@
 #include "fe/fe.h"
 #include "tests/unit/fe_testlib.h"
 
+static void use_standard(struct fe_test_unit *unit, enum fe_standard standard);
+static int open_unit(struct fe_test_unit *unit, const char *source, enum fe_standard standard, unsigned flags);
+static void print_diagnostics(struct fe_test_unit *unit, const char *source);
+static void check_case(const char *source, enum fe_standard standard, unsigned flags, unsigned long errors, unsigned long warnings);
+static void check_translated(const char *source, unsigned flags, unsigned long errors, unsigned long warnings);
+static void check_text(const char *source, unsigned long errors, unsigned long warnings, const char *text);
+static void check_ok(const char *source);
+static void check_error(const char *source);
+static void check_warning(const char *source);
+static void check_some_error(const char *source, enum fe_standard standard);
+
 static void test_attr_syntax(void);
 static void test_attr_underscored(void);
 static void test_attr_unknown(void);
@@ -37,89 +48,883 @@ static void test_function_type_attrs(void);
 static void test_attr_keyword_as_identifier(void);
 static void test_attr_c17_not_parsed(void);
 static void test_attr_names_match_cpp(void);
+static void test_block_item_forms(void);
 
-/* Checks the syntax of attribute specifier sequences. */
+/*
+ * Makes the preprocessor and the front end of a unit follow standard.
+ *
+ * The test library opens every unit as C90, so the keyword table is built
+ * again after the options change.
+ */
+static void
+use_standard(
+	struct fe_test_unit *unit,
+	enum fe_standard standard)
+{
+	/* The preprocessor reads its options when it scans, so changing them before the first token is enough. */
+	unit->options.standard = standard;
+	if (standard == FE_STD_C23)
+		unit->pp_options.standard = PP_STD_C23;
+	else if (standard == FE_STD_C17)
+		unit->pp_options.standard = PP_STD_C17;
+	else if (standard == FE_STD_C11)
+		unit->pp_options.standard = PP_STD_C11;
+	else
+		unit->pp_options.standard = PP_STD_C99;
+
+	/* The keyword table depends on the standard. */
+	fe_lexer_init(&unit->ctx.lexer, unit->pp, &unit->ctx.arena, unit->target, &unit->options, &unit->diag);
+}
+
+/*
+ * Opens source under standard for analysis without code generation: 0, or -1.
+ */
+static int
+open_unit(
+	struct fe_test_unit *unit,
+	const char *source,
+	enum fe_standard standard,
+	unsigned flags)
+{
+	int status;
+
+	/* Opens the unit; the caller parses it. */
+	status = fe_test_open(unit, "x86_64", source, flags | FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return -1;
+
+	use_standard(unit, standard);
+
+	/* Succeeded: the unit is open. */
+	return 0;
+}
+
+/*
+ * Prints the source and the diagnostics of a unit, to help read a failure.
+ */
+static void
+print_diagnostics(
+	struct fe_test_unit *unit,
+	const char *source)
+{
+	char chunk[512];
+	size_t count;
+
+	printf("  source: %s", source);
+
+	/* Reads back everything written to the diagnostics file and prints it. */
+	fflush(unit->diag.stream);
+	fseek(unit->diag.stream, 0, SEEK_SET);
+	printf("  diagnostics:\n");
+
+	/* Prints the file a chunk at a time until it ends. */
+	for (;;) {
+		count = fread(chunk, 1, sizeof(chunk) - 1, unit->diag.stream);
+		if (count == 0)
+			break;
+
+		chunk[count] = 0;
+		printf("%s", chunk);
+	}
+}
+
+/*
+ * Checks that source gives exactly the errors and the warnings expected under standard with the flags.
+ */
+static void
+check_case(
+	const char *source,
+	enum fe_standard standard,
+	unsigned flags,
+	unsigned long errors,
+	unsigned long warnings)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	int status;
+
+	status = open_unit(&unit, source, standard, flags);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings)
+		print_diagnostics(&unit, source);
+
+	CHECK_U64(found, errors);
+	CHECK_U64(unit.diag.warning_count, warnings);
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks the errors and the warnings a C23 source gives when the whole unit is translated, which is where the unused names are reported.
+ */
+static void
+check_translated(
+	const char *source,
+	unsigned flags,
+	unsigned long errors,
+	unsigned long warnings)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	int status;
+
+	status = fe_test_open(&unit, "x86_64", source, flags);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	use_standard(&unit, FE_STD_C23);
+	fe_test_compile(&unit);
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings)
+		print_diagnostics(&unit, source);
+
+	CHECK_U64(found, errors);
+	CHECK_U64(unit.diag.warning_count, warnings);
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks the counts of a C23 source and that the diagnostics contain text.
+ */
+static void
+check_text(
+	const char *source,
+	unsigned long errors,
+	unsigned long warnings,
+	const char *text)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	int status;
+
+	status = open_unit(&unit, source, FE_STD_C23, 0);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings)
+		print_diagnostics(&unit, source);
+
+	CHECK_U64(found, errors);
+	CHECK_U64(unit.diag.warning_count, warnings);
+	CHECK_I64(fe_test_diag_contains(&unit, text), 1);
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks that a C23 source gives no error and no warning.
+ */
+static void
+check_ok(
+	const char *source)
+{
+	check_case(source, FE_STD_C23, 0, 0, 0);
+}
+
+/*
+ * Checks that a C23 source gives exactly one error and no warning.
+ */
+static void
+check_error(
+	const char *source)
+{
+	check_case(source, FE_STD_C23, 0, 1, 0);
+}
+
+/*
+ * Checks that a C23 source gives exactly one warning and no error.
+ */
+static void
+check_warning(
+	const char *source)
+{
+	check_case(source, FE_STD_C23, 0, 0, 1);
+}
+
+/*
+ * Checks that source gives at least one error under standard: the rule is broken, and how many messages one break causes is not part of it.
+ */
+static void
+check_some_error(
+	const char *source,
+	enum fe_standard standard)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	int status;
+
+	status = open_unit(&unit, source, standard, 0);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	found = fe_test_error_count(&unit);
+	if (found == 0)
+		print_diagnostics(&unit, source);
+
+	CHECK(found >= 1);
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks the syntax of attribute specifier sequences.
+ *
+ * Expectations: [C23] 6.7.13.2p1 (the grammar: an attribute may be empty,
+ * a list is separated by commas, a token is an identifier or prefix::identifier
+ * and the argument clause is a balanced token sequence), 6.7.13.3p1 and
+ * 6.7.13.5p2 (the clause of deprecated is exactly one string literal),
+ * 6.7.13.6p1 (no clause for fallthrough).
+ */
 static void
 test_attr_syntax(void)
 {
-	CHECK_TODO();
+	/* Empty attributes and lists, several sequences in a row and in the other places are all well formed. */
+	check_ok("[[]] int a;\n");
+	check_ok("[[,,]] int b;\n");
+	check_ok("[[deprecated, maybe_unused]] int c;\n");
+	check_ok("[[deprecated]] [[maybe_unused]] int d;\n");
+	check_ok("int e [[maybe_unused]];\n");
+	check_ok("[[vendor::x(1, (2), [3], {4})]] int f;\n");
+	check_ok("[[vendor::x]] [[vendor::y(1)]] int g;\n");
+
+	/* The attribute after the identifier comes before an array suffix. */
+	check_ok("int h [[vendor::x]][3];\n");
+
+	/* A sequence that is not closed is one error. */
+	check_error("[[deprecated int g;\n");
+
+	/* The clause of deprecated is a string literal and only that. */
+	check_ok("[[deprecated(\"reason\")]] int m;\n");
+	check_error("[[deprecated(1)]] int n;\n");
+	check_error("[[deprecated()]] int o;\n");
+	check_error("[[deprecated(\"a\", \"b\")]] int p;\n");
+	check_text("[[deprecated(\"a\", \"b\")]] int p;\n", 1, 0, "the argument of the 'deprecated' attribute has to be a string literal in parentheses");
+	check_text("[[nodiscard(\"a\" 1)]] int f(void);\n", 1, 0, "the argument of the 'nodiscard' attribute has to be a string literal in parentheses");
+	check_warning("[[deprecated(L\"wide\")]] int w;\nint h(void) { return w; }\n");
+	check_text("[[deprecated(\"a\" \"b\")]] int q;\nint g(void) { return q; }\n", 0, 1, "'q' is deprecated: ab");
+
+	/* The clause of an attribute without one is an error. */
+	check_error("[[maybe_unused(1)]] int q;\n");
+	check_error("[[noreturn(1)]] void r(void);\n");
+	check_error("void s(int x) { switch (x) { case 1: [[fallthrough(1)]]; case 2: ; } }\n");
+
+	/* An argument clause that the input ends in is one error. */
+	check_text("[[vendor::x(1 int g;\n", 1, 0, "is not closed at the end of the input");
+
+	/* An attribute declaration at file scope is a declaration too. */
+	check_ok("[[vendor::x]];\n");
+	check_ok("[[]];\n");
 }
 
-/* Checks the __name__ spelling of attributes. */
+/*
+ * Checks the __name__ spelling of attributes.
+ *
+ * Expectations: [C23] 6.7.13.1p3 (an attribute token spelled with two leading
+ * and two trailing underscores is the same attribute), 6.7.13.7p1 (_Noreturn
+ * is the noreturn attribute).
+ */
 static void
 test_attr_underscored(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	const struct fe_symbol *symbol;
+	int status;
+
+	/* A use of a name marked __deprecated__ warns once. */
+	check_warning("[[__deprecated__]] int a;\nint f(void) { return a; }\n");
+	check_text("[[__deprecated__(\"m\")]] int a;\nint f(void) { return a; }\n", 0, 1, "m");
+
+	/* __nodiscard__ marks a function, and the message is kept. */
+	check_text("[[__nodiscard__(\"r\")]] int f(void);\nvoid g(void) { f(); }\n", 0, 1, "r");
+
+	/* __fallthrough__ is a fallthrough declaration. */
+	check_ok("void f(int x) { switch (x) { case 1: [[__fallthrough__]]; case 2: ; } }\n");
+
+	/* __maybe_unused__ keeps a name from the unused warning. */
+	check_translated("[[__maybe_unused__]] static int x;\n", FE_TEST_WALL, 0, 0);
+
+	/* __noreturn__, _Noreturn and ___Noreturn__ all mark the function. */
+	status = open_unit(&unit, "[[__noreturn__]] void a(void);\n[[_Noreturn]] void b(void);\n[[___Noreturn__]] void c(void);\n", FE_STD_C23, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		symbol = fe_scope_lookup(&unit.ctx, "a");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_I64(symbol->is_noreturn, 1);
+
+		symbol = fe_scope_lookup(&unit.ctx, "b");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_I64(symbol->is_noreturn, 1);
+
+		symbol = fe_scope_lookup(&unit.ctx, "c");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_I64(symbol->is_noreturn, 1);
+
+		fe_test_close(&unit);
+	}
+
+	/* A spelling that only looks like one is an unknown attribute. */
+	check_text("[[__nodiscardx__]] int a;\n", 0, 1, "unknown attribute '__nodiscardx__' ignored");
+	check_text("[[_deprecated_]] int a;\n", 0, 1, "unknown attribute '_deprecated_' ignored");
 }
 
-/* Checks unknown and prefixed attributes. */
+/*
+ * Checks unknown and prefixed attributes.
+ *
+ * Expectations: [C23] 6.7.13.2p2 (an attribute token without a prefix that is
+ * not a standard attribute violates a constraint, which a warning reports),
+ * 6.7.13.1p2 (an attribute with a prefix that the implementation does not
+ * know is ignored).
+ */
 static void
 test_attr_unknown(void)
 {
-	CHECK_TODO();
+	/* An unknown name without a prefix warns once, whatever the options. */
+	check_text("[[frobnicate]] int a;\n", 0, 1, "unknown attribute 'frobnicate' ignored");
+	check_text("[[frobnicate(1, 2)]] int a;\n", 0, 1, "unknown attribute 'frobnicate' ignored");
+	check_text("int a [[Deprecated]];\n", 0, 1, "unknown attribute 'Deprecated' ignored");
+
+	/* Two unknown names are two warnings. */
+	check_case("[[x, y]] int a;\n", FE_STD_C23, 0, 0, 2);
+
+	/* A prefixed attribute is ignored without a word, and has no effect even when the name is a standard one. */
+	check_ok("[[vendor::frob]] int a;\n");
+	check_ok("[[vendor::frob(1)]] int a;\n");
+	check_ok("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
+	check_ok("[[gnu::noreturn]] int a;\n");
 }
 
-/* Checks the deprecated attribute. */
+/*
+ * Checks the deprecated attribute.
+ *
+ * Expectations: [C23] 6.7.13.5p1 (the places), p2 (the clause), p5 (a later
+ * declaration can mark a name), p6 (a reference other than a declaration warns
+ * and the message includes the string), and the EXAMPLE of p7 (struct S, enum
+ * E1 whose enumerators are diagnosed, enumerator two with a message, typedef
+ * Foo).
+ */
 static void
 test_deprecated(void)
 {
-	CHECK_TODO();
+	/* A use of a marked object warns; the declaration does not. */
+	check_warning("[[deprecated]] int old;\nint f(void) { return old; }\n");
+	check_ok("[[deprecated]] int old;\n");
+	check_case("[[deprecated]] int old;\nint f(void) { return old + old; }\n", FE_STD_C23, 0, 0, 2);
+
+	/* The message of the attribute is part of the warning. */
+	check_text("[[deprecated(\"use new\")]] void g(void);\nvoid h(void) { g(); }\n", 0, 1, "use new");
+
+	/* The attribute after the declarator marks the name. */
+	check_warning("int old [[deprecated]];\nint f(void) { return old; }\n");
+
+	/* A tag marked deprecated warns at the references to it, not at its definition. */
+	check_warning("struct [[deprecated]] S { int x; };\nstruct S s;\n");
+	check_ok("struct [[deprecated]] S { int x; };\n");
+	check_warning("struct [[deprecated]] S { int x; };\nvoid f(void *p) { struct S *q = p; (void)q; }\n");
+
+	/* An enumerator marked deprecated warns at its use. */
+	check_warning("enum { A [[deprecated]] = 1 };\nint f(void) { return A; }\n");
+	check_text("enum E2 { two [[deprecated(\"use 'three' instead\")]], three };\nint f(void) { return two + three; }\n", 0, 1, "use 'three' instead");
+
+	/* The enumerators of a deprecated enumeration are diagnosed as uses of it (6.7.13.5p7). */
+	check_warning("enum [[deprecated]] E1 { one };\nint f(void) { int i = one; return i; }\n");
+
+	/* A typedef name marked deprecated warns at the use of the name. */
+	check_warning("[[deprecated]] typedef int Foo;\nFoo f;\n");
+
+	/* A member marked deprecated warns at a use of the member. */
+	check_warning("struct T { int a [[deprecated]]; int b; };\nint f(struct T *p) { return p->b + p->a; }\n");
+	check_warning("struct T { [[deprecated]] int a; int b; };\nint f(struct T t) { return t.a + t.b; }\n");
+
+	/* A parameter marked deprecated warns at a use of it. */
+	check_warning("int f([[deprecated]] int p) { return p; }\n");
+
+	/* A later declaration can mark a name that was declared without (6.7.13.5p5). */
+	check_warning("int v;\n[[deprecated]] int v;\nint f(void) { return v; }\n");
+
+	/* The mark stays when a later declaration leaves it out. */
+	check_warning("[[deprecated]] int v;\nint v;\nint f(void) { return v; }\n");
+
+	/* A name without the mark gives no warning. */
+	check_ok("int v;\nint f(void) { return v; }\n");
+
+	/* The clause must be one string literal. */
+	check_error("[[deprecated(1)]] int h;\n");
+
+	/* A function marked deprecated warns at a call. */
+	check_warning("[[deprecated]] int g(void);\nint h(void) { return g(); }\n");
+
+	/* An attribute that does not apply to an entity is an error: a statement. */
+	check_error("void f(void) { [[deprecated]] return; }\n");
 }
 
-/* Checks the nodiscard attribute. */
+/*
+ * Checks the nodiscard attribute.
+ *
+ * Expectations: [C23] 6.7.13.3p1 (applies to a function or to the declaration
+ * of a structure, union or enumeration type), p2 (the clause is a string
+ * literal), p4 (a call that is a void expression is diagnosed unless it is
+ * cast to void; the message of the attribute is part of the diagnostic),
+ * 6.5.18 (the left operand of a comma is evaluated as a void expression).
+ */
 static void
 test_nodiscard(void)
 {
-	CHECK_TODO();
+	/* A discarded result warns once. */
+	check_warning("[[nodiscard]] int f(void);\nvoid g(void) { f(); }\n");
+	check_text("[[nodiscard(\"check it\")]] int f(void);\nvoid g(void) { f(); }\n", 0, 1, "check it");
+
+	/* A cast to void is the way to say the result is thrown away on purpose. */
+	check_ok("[[nodiscard]] int f(void);\nvoid g(void) { (void)f(); }\n");
+
+	/* A result that is used is not discarded. */
+	check_ok("[[nodiscard]] int f(void);\nint g(void) { int x = f(); return x + f(); }\n");
+	check_ok("[[nodiscard]] int f(void);\nvoid g(void) { f() + 1; }\n");
+
+	/* The left operand of a comma is a void expression, and so is its right operand when the comma is the statement. */
+	check_warning("[[nodiscard]] int f(void);\nvoid g(void) { f(), 0; }\n");
+	check_warning("[[nodiscard]] int f(void);\nvoid g(void) { 0, f(); }\n");
+
+	/* A call of an unmarked function is fine. */
+	check_ok("int f(void);\nvoid g(void) { f(); }\n");
+
+	/* A later declaration can mark the function. */
+	check_warning("int f(void);\n[[nodiscard]] int f(void);\nvoid g(void) { f(); }\n");
+
+	/* A function returning a structure or an enumeration marked nodiscard. */
+	check_warning("struct [[nodiscard]] R { int a; };\nstruct R mk(void);\nvoid g(void) { mk(); }\n");
+	check_ok("struct [[nodiscard]] R { int a; };\nstruct R mk(void);\nvoid g(void) { (void)mk(); }\n");
+	check_warning("enum [[nodiscard]] E { e1 };\nenum E ef(void);\nvoid g(void) { ef(); }\n");
+
+	/* The arms of a conditional operator are not looked at. */
+	check_ok("[[nodiscard]] int f(void);\nvoid g(int x) { x ? f() : 0; }\n");
+
+	/* An object cannot be marked. */
+	check_error("[[nodiscard]] int v;\n");
+	check_error("[[nodiscard]] typedef int T;\n");
+	check_error("struct S { [[nodiscard]] int a; };\n");
+
+	/* A tag attribute that does not apply is one error, and the tag is still declared. */
+	check_error("struct [[fallthrough]] S { int a; };\nstruct S s;\n");
+
+	/* A tag is marked where it is defined, not in a declaration that only names it. */
+	check_error("struct [[nodiscard]] S;\n");
+
+	/* The clause of nodiscard is a string literal. */
+	check_error("[[nodiscard(1)]] int f(void);\n");
 }
 
-/* Checks the maybe_unused attribute. */
+/*
+ * Checks the maybe_unused attribute.
+ *
+ * Expectations: [C23] 6.7.13.4p1 (applies to a name or entity, including
+ * a label, a member, an enumerator, a parameter, a tag and a typedef name),
+ * p2 (no clause), p3 (the unused-name diagnostic is not issued).  The
+ * compiler warns of unused names only for objects and functions with internal
+ * linkage at file scope under -Wall, so the check uses those.
+ */
 static void
 test_maybe_unused(void)
 {
-	CHECK_TODO();
+	/* Both names are unused with -Wall; only the unmarked one warns. */
+	check_translated("static int a;\nstatic int b;\n", FE_TEST_WALL, 0, 2);
+	check_translated("[[maybe_unused]] static int x;\nstatic int y;\n", FE_TEST_WALL, 0, 1);
+	check_translated("static int x [[maybe_unused]];\n", FE_TEST_WALL, 0, 0);
+	check_translated("[[maybe_unused]] static void f(void) { }\n", FE_TEST_WALL, 0, 0);
+
+	/* A later declaration can mark the name. */
+	check_translated("static int x;\n[[maybe_unused]] static int x;\n", FE_TEST_WALL, 0, 0);
+
+	/* The places the attribute may stand in are all well formed. */
+	check_ok("struct S { [[maybe_unused]] int a; int b [[maybe_unused]]; };\n");
+	check_ok("enum E { e1 [[maybe_unused]], e2 };\n");
+	check_ok("[[maybe_unused]] typedef int T;\n");
+	check_ok("void f([[maybe_unused]] int p) { }\n");
+	check_ok("struct [[maybe_unused]] S { int a; };\n");
+	check_ok("void f(void) { [[maybe_unused]] int v = 0; }\n");
+	check_ok("void f(void) { [[maybe_unused]] lbl: ; }\n");
+
+	/* A clause is an error. */
+	check_error("[[maybe_unused(1)]] int a;\n");
+
+	/* A statement and an attribute declaration are not names. */
+	check_error("void f(void) { [[maybe_unused]] return; }\n");
+	check_error("void f(void) { [[maybe_unused]]; }\n");
 }
 
-/* Checks the fallthrough attribute. */
+/*
+ * Checks the fallthrough attribute.
+ *
+ * Expectations: [C23] 6.7.13.6p1 (only in an attribute declaration, within an
+ * enclosing switch; the next block item shall be a case or default label of
+ * the innermost switch and, in an iteration statement, in the same execution
+ * of the secondary block) and the EXAMPLE of p4, which has four constraint
+ * violations: the two do statements, the while, and the last declaration
+ * before the closing brace of the switch.
+ */
 static void
 test_fallthrough(void)
 {
-	CHECK_TODO();
+	/* A fallthrough declaration before a case or default label is well formed. */
+	check_ok("void f(int x) { switch (x) { case 1: x++; [[fallthrough]]; case 2: x++; } }\n");
+	check_ok("void f(int x) { switch (x) { case 1: [[fallthrough]]; default: ; } }\n");
+
+	/* An attribute before the label is the label's, and the declaration still finds the label. */
+	check_ok("void f(int x) { switch (x) { case 1: x++; [[fallthrough]]; [[maybe_unused]] case 2: x++; } }\n");
+
+	/* In a nested if the next block item that would be encountered is the label after it. */
+	check_ok("void f(int x) { switch (x) { case 1: if (x) { x++; [[fallthrough]]; } case 2: x++; } }\n");
+	check_ok("void f(int x) { switch (x) { case 1: if (x) { [[fallthrough]]; } else { x--; } case 2: x++; } }\n");
+	check_ok("void f(int x) { switch (x) { case 1: if (x) { x++; [[fallthrough]]; } else { x--; [[fallthrough]]; } case 2: x++; } }\n");
+
+	/* A fallthrough declaration after an inner switch is followed by a label of the outer switch. */
+	check_ok("void f(int x, int y) { switch (x) { case 1: switch (y) { default: ; } [[fallthrough]]; case 2: ; } }\n");
+
+	/* A fallthrough declaration at the end of the switch has nothing to fall into. */
+	check_error("void f(int x) { switch (x) { case 1: [[fallthrough]]; } }\n");
+
+	/* Outside a switch there is nothing to fall through. */
+	check_error("void f(void) { [[fallthrough]]; }\n");
+	check_error("void f(int x) { while (x) { [[fallthrough]]; } }\n");
+
+	/* The next block item has to be a label. */
+	check_error("void f(int x) { switch (x) { case 1: [[fallthrough]]; x++; case 2: ; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: [[fallthrough]]; lbl: case 2: ; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: if (x) { [[fallthrough]]; } x++; case 2: ; } }\n");
+
+	/* The label has to belong to the innermost switch. */
+	check_error("void f(int x, int y) { switch (x) { case 1: switch (y) { case 3: [[fallthrough]]; } case 2: ; } }\n");
+
+	/* In a loop the next statement has to be in the same execution of the body. */
+	check_error("void f(int x) { switch (x) { case 1: while (x) { [[fallthrough]]; } case 2: ; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: do { [[fallthrough]]; } while (x); case 2: ; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: for (;;) { [[fallthrough]]; } case 2: ; } }\n");
+
+	/* The attribute is only for an attribute declaration. */
+	check_error("void f(int x) { switch (x) { case 1: [[fallthrough]] int y; y = 0; case 2: ; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: if (x) [[fallthrough]]; case 2: ; } }\n");
+	check_error("int a [[fallthrough]];\n");
+
+	/* The EXAMPLE of 6.7.13.6p4: four constraint violations. */
+	check_case(
+	    "void f(int n) {\n"
+	    "	void g(void), h(void), i(void);\n"
+	    "	switch (n) {\n"
+	    "	case 1:\n"
+	    "	case 2:\n"
+	    "		g();\n"
+	    "		[[fallthrough]];\n"
+	    "	case 3:\n"
+	    "		do {\n"
+	    "			[[fallthrough]];\n"
+	    "		} while(false);\n"
+	    "	case 6:\n"
+	    "		do {\n"
+	    "			[[fallthrough]];\n"
+	    "		} while (n--);\n"
+	    "	case 7:\n"
+	    "		while (false) {\n"
+	    "			[[fallthrough]];\n"
+	    "		}\n"
+	    "	case 5:\n"
+	    "		h();\n"
+	    "	case 4:\n"
+	    "		i();\n"
+	    "		[[fallthrough]];\n"
+	    "	}\n"
+	    "}\n", FE_STD_C23, 0, 4, 0);
 }
 
-/* Checks the noreturn attribute. */
+/*
+ * Checks the noreturn attribute.
+ *
+ * Expectations: [C23] 6.7.13.7p1 (_Noreturn as an attribute token is the same
+ * attribute), p2 (applied to a function, no clause), p3 (the first declaration
+ * of a function shall specify the attribute if any declaration does).
+ */
 static void
 test_noreturn_attr(void)
 {
-	CHECK_TODO();
+	struct fe_test_unit unit;
+	const struct fe_symbol *symbol;
+	int status;
+
+	/* The attribute marks the function that was declared. */
+	status = open_unit(&unit, "[[noreturn]] void die(void);\nvoid live(void);\n", FE_STD_C23, 0);
+	if (status == 0) {
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		CHECK_U64(unit.diag.warning_count, 0);
+		symbol = fe_scope_lookup(&unit.ctx, "die");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_I64(symbol->is_noreturn, 1);
+
+		symbol = fe_scope_lookup(&unit.ctx, "live");
+		CHECK(symbol != NULL);
+		if (symbol != NULL)
+			CHECK_I64(symbol->is_noreturn, 0);
+
+		fe_test_close(&unit);
+	}
+
+	/* A definition can carry it, and so can a declaration after the first one that has it. */
+	check_ok("[[noreturn]] void f(void) { for (;;) ; }\n");
+	check_ok("[[noreturn]] void f(void);\nvoid f(void);\n");
+	check_ok("[[noreturn]] void f(void);\n[[noreturn]] void f(void);\n");
+	check_ok("[[_Noreturn]] void f(void);\n");
+
+	/* An object cannot be marked, and the attribute has no clause. */
+	check_error("[[noreturn]] int v;\n");
+	check_error("[[noreturn(1)]] void d(void);\n");
+	check_error("[[noreturn]] typedef int T;\n");
+
+	/* A declaration that adds the attribute after one without it is diagnosed, each time. */
+	check_text("void f(void);\n[[noreturn]] void f(void);\n", 0, 1, "the first declaration of 'f' does not have the 'noreturn' attribute");
+	check_case("void f(void);\n[[noreturn]] void f(void);\n[[noreturn]] void f(void);\n", FE_STD_C23, 0, 0, 2);
+
+	/* The function specifier does not count as the standard attribute of the first declaration. */
+	check_warning("_Noreturn void f(void);\n[[noreturn]] void f(void);\n");
 }
 
-/* Checks the function type attributes. */
+/*
+ * Checks the function type attributes.
+ *
+ * Expectations: [C23] 6.7.13.8.1p1 (unsequenced and reproducible appear in
+ * the attribute specifier sequence of a function declarator or in the type of a
+ * function, not on an entity), 6.7.13.8.3 EXAMPLE 1 and 2, 6.7.13.8.2 EXAMPLE 3
+ * (the declarations written as in the standard), 6.7.13.2p2 for the places of
+ * the other attributes.
+ */
 static void
 test_function_type_attrs(void)
 {
-	CHECK_TODO();
+	/* The examples of the standard are well formed. */
+	check_ok("bool tendency(signed char) [[unsequenced]];\n");
+	check_ok("typedef struct toto toto;\ntoto const* toto_zero(void) [[unsequenced]];\n");
+	check_ok("inline double distance (double const x[static 2]) [[reproducible]] { return x[0]; }\n");
+
+	/* A function declarator with the attribute in a parameter's type. */
+	check_ok("int apply(int (*p)(int) [[unsequenced]]);\n");
+
+	/* The attribute is not for an entity, and not for a pointer, an array or an object. */
+	check_error("[[unsequenced]] int a;\n");
+	check_error("int h [[reproducible]];\n");
+	check_error("int *[[unsequenced]] p;\n");
+	check_error("int b[3] [[reproducible]];\n");
+
+	/* The attribute has no clause. */
+	check_error("int g(void) [[unsequenced(1)]];\n");
+
+	/* Other attributes in these places: a prefixed one is ignored, deprecated is not for them. */
+	check_ok("int * [[vendor::x]] q;\n");
+	check_ok("int c[3] [[vendor::x]];\n");
+	check_error("int *[[deprecated]] r;\n");
+	check_error("int d[3] [[deprecated]];\n");
+
+	/* A misplaced attribute is one error, and the declarator is still declared. */
+	check_error("int d[3] [[deprecated]];\nint f(void) { return d[0]; }\n");
+	check_error("int *[[deprecated]] p;\nint f(void) { return *p; }\n");
+	check_error("int e(void) [[deprecated]];\n");
 }
 
-/* Checks keywords in attribute tokens. */
+/*
+ * Checks keywords in attribute tokens.
+ *
+ * Expectations: [C23] 6.7.13.2p1 (an attribute token is an identifier or a
+ * prefix and an identifier; at this level a keyword is an identifier, as 6.4.2
+ * says identifiers are the words after translation phase 7 that are not
+ * keywords only where the grammar needs them).
+ */
 static void
 test_attr_keyword_as_identifier(void)
 {
-	CHECK_TODO();
+	/* A keyword after a prefix is a vendor name. */
+	check_ok("[[vendor::int(1)]] int a;\n");
+	check_ok("[[vendor::if]] int b;\n");
+
+	/* A keyword without a prefix is an unknown standard attribute. */
+	check_text("[[int]] int a;\n", 0, 1, "unknown attribute 'int' ignored");
+	check_text("[[bool]] int a;\n", 0, 1, "unknown attribute 'bool' ignored");
+
+	/* _Noreturn is a keyword and the standard attribute at once. */
+	check_ok("[[_Noreturn]] void f(void);\n");
+
+	/* The words of the standard attributes are not reserved: they name objects. */
+	check_ok("int deprecated;\nint f(void) { return deprecated; }\n");
+	check_ok("int fallthrough;\nint maybe_unused;\nint nodiscard;\nint noreturn;\n");
 }
 
-/* Checks that [[ is not an attribute before C23. */
+/*
+ * Checks that [[ is not an attribute before C23.
+ *
+ * Expectations: [C23] 6.7.13 (the syntax is new in C23); in C17 [[ are two
+ * brackets, which no declaration or statement starts with.
+ */
 static void
 test_attr_c17_not_parsed(void)
 {
-	CHECK_TODO();
+	/* In C17 and C11 the declaration is a syntax error. */
+	check_some_error("[[deprecated]] int a;\n", FE_STD_C17);
+	check_some_error("[[deprecated]] int a;\n", FE_STD_C11);
+	check_some_error("int f(void) { [[deprecated]] int a; return a; }\n", FE_STD_C17);
+
+	/* Two brackets in a subscript are no attribute in either standard. */
+	check_some_error("int a[1];\nint b = a[ [0] ];\n", FE_STD_C17);
+	check_some_error("int a[1];\nint b = a[ [0] ];\n", FE_STD_C23);
+
+	/* The same declaration is fine in C23. */
+	check_case("[[deprecated]] int a;\n", FE_STD_C23, 0, 0, 0);
+
+	/* A subscript of a subscript is not touched by the attribute syntax. */
+	check_case("int a[2][2];\nint f(void) { return a[1][0]; }\n", FE_STD_C23, 0, 0, 0);
+	check_case("int a[2][2];\nint f(void) { return a[1][0]; }\n", FE_STD_C17, 0, 0, 0);
 }
 
-/* Checks that the front end and the preprocessor know the same attributes. */
+/*
+ * Checks that the front end and the preprocessor know the same attributes.
+ *
+ * Expectations: [C23] 6.7.13.3p3 to 6.7.13.8.3 (each standard attribute makes
+ * __has_c_attribute give 202311L), 6.7.13.1p3 (the __name__ spelling is the
+ * same attribute).
+ */
 static void
 test_attr_names_match_cpp(void)
 {
-	CHECK_TODO();
+	static const char *const known[] = {
+		"deprecated", "fallthrough", "maybe_unused", "nodiscard",
+		"noreturn", "_Noreturn", "reproducible", "unsequenced"
+	};
+	static const char *const unknown[] = {
+		"frobnicate", "____", "Deprecated", "nodiscard_", "__nodiscard", "nodiscard__"
+	};
+	struct fe_test_unit unit;
+	struct fe_attr_seq seq;
+	const char *name;
+	char source[160];
+	char underscored[128];
+	size_t index;
+	int status;
+	int pass;
+
+	/* Every name the preprocessor accepts is a standard attribute of the front end, plain and underscored. */
+	for (index = 0; index < sizeof(known) / sizeof(known[0]); index++) {
+		/* The plain spelling first, then the underscored one. */
+		for (pass = 0; pass < 2; pass++) {
+			sprintf(underscored, "__%s__", known[index]);
+			name = known[index];
+			if (pass != 0)
+				name = underscored;
+
+			sprintf(source, "[[%s]]\n", name);
+			status = open_unit(&unit, source, FE_STD_C23, 0);
+			if (status != 0)
+				continue;
+
+			status = fe_attr_parse_sequence(&unit.ctx, &seq);
+			CHECK_I64(status, 0);
+			CHECK_U64(seq.count, 1);
+			if (status == 0 && seq.count == 1)
+				CHECK(seq.attrs[0].kind != FE_ATTR_UNKNOWN && seq.attrs[0].kind != FE_ATTR_PREFIXED);
+
+			fe_test_close(&unit);
+			CHECK_I64(pp_c_attribute_value(NULL, name, PP_STD_C23), 202311L);
+		}
+	}
+
+	/* Every other name is unknown to both. */
+	for (index = 0; index < sizeof(unknown) / sizeof(unknown[0]); index++) {
+		sprintf(source, "[[%s]]\n", unknown[index]);
+		status = open_unit(&unit, source, FE_STD_C23, 0);
+		if (status != 0)
+			continue;
+
+		status = fe_attr_parse_sequence(&unit.ctx, &seq);
+		CHECK_I64(status, 0);
+		CHECK_U64(seq.count, 1);
+		if (status == 0 && seq.count == 1)
+			CHECK_I64(seq.attrs[0].kind, FE_ATTR_UNKNOWN);
+
+		fe_test_close(&unit);
+		CHECK_I64(pp_c_attribute_value(NULL, unknown[index], PP_STD_C23), 0);
+	}
+
+	/* A prefixed name is a prefixed attribute and not a standard one, and the preprocessor does not know it. */
+	status = open_unit(&unit, "[[vendor::deprecated]]\n", FE_STD_C23, 0);
+	if (status == 0) {
+		status = fe_attr_parse_sequence(&unit.ctx, &seq);
+		CHECK_I64(status, 0);
+		CHECK_U64(seq.count, 1);
+		if (status == 0 && seq.count == 1)
+			CHECK_I64(seq.attrs[0].kind, FE_ATTR_PREFIXED);
+
+		fe_test_close(&unit);
+	}
+
+	CHECK_I64(pp_c_attribute_value("vendor", "deprecated", PP_STD_C23), 0);
+}
+
+/*
+ * Checks how a block item that starts with an attribute is told apart.
+ *
+ * Expectations: [C23] 6.8.1 and 6.8.3 (a block item is a declaration, an
+ * unlabeled statement or a label), 6.7.13.2p1 (a declaration starts with an
+ * attribute specifier sequence, an attribute declaration is a sequence and a
+ * semicolon), 6.8.2 (a label may start with an attribute specifier sequence),
+ * 6.8.4.1 (an expression statement may).
+ */
+static void
+test_block_item_forms(void)
+{
+	/* A declaration. */
+	check_ok("void f(void) { [[maybe_unused]] int a = 1; [[deprecated]] int b = 2; }\n");
+	check_ok("void f(void) { [[maybe_unused]] static int a; }\n");
+
+	/* An attribute declaration holds no declarator. */
+	check_ok("void f(void) { [[vendor::x]]; }\n");
+	check_ok("void f(int x) { switch (x) { case 1: [[fallthrough]]; case 2: ; } }\n");
+
+	/* An expression statement and other statements take the attributes of the statement. */
+	check_ok("void f(void) { int a; [[vendor::x]] a = 1; }\n");
+	check_ok("void f(int a) { [[vendor::x]] if (a) a = 0; }\n");
+	check_ok("void f(int a) { [[vendor::x]] { a = 0; } }\n");
+	check_ok("void f(int a) { [[vendor::x]] while (a) a--; }\n");
+	check_ok("int f(void) { [[vendor::x]] return 0; }\n");
+	check_text("void f(int a) { [[frob]] a = 0; }\n", 0, 1, "unknown attribute 'frob' ignored");
+
+	/* A standard attribute that is not for a statement is an error in each of those forms. */
+	check_error("void f(int a) { [[deprecated]] a = 0; }\n");
+	check_error("void f(int a) { [[nodiscard]] a = 0; }\n");
+	check_error("void f(int a) { [[noreturn]] a = 0; }\n");
+
+	/* A label: an identifier label, case and default. */
+	check_ok("void f(int a) { [[maybe_unused]] l: a = 0; goto l; }\n");
+	check_ok("void f(int a) { switch (a) { [[vendor::x]] case 1: a = 0; [[vendor::y]] default: a = 1; } }\n");
+	check_error("void f(int a) { [[deprecated]] l: a = 0; goto l; }\n");
+
+	/* The declaration, the statement and the label of one block, all with attributes. */
+	check_ok("int f(int a) { [[maybe_unused]] int b = a; [[vendor::x]] b++; [[maybe_unused]] l: ; return b; }\n");
+
+	/* A declaration that starts the first part of a for statement. */
+	check_ok("void f(void) { for ([[maybe_unused]] int i = 0; i < 2; i++) ; }\n");
+	check_error("void f(void) { for ([[nodiscard]] int i = 0; i < 2; i++) ; }\n");
+
+	/* Attributes with no declarator, no statement and no label after them are errors. */
+	check_error("void f(void) { [[maybe_unused]] int; }\n");
+	check_text("void f(void) { [[maybe_unused]] int; }\n", 1, 0, "attributes at the start of a declaration need a declarator");
+	check_text("[[deprecated]] struct S2 { int a; };\n", 1, 0, "attributes at the start of a declaration need a declarator");
+	check_text("struct S3 { [[deprecated]] struct S4 { int a; }; int b; };\n", 1, 0, "need a declarator");
+	check_ok("struct S5 { int a; };\nvoid f(void) { struct S5; int b; (void)b; }\n");
+	check_some_error("void f(void) { [[vendor::x]] }\n", FE_STD_C23);
 }
 
 /*
@@ -143,6 +948,7 @@ main(void)
 	test_attr_keyword_as_identifier();
 	test_attr_c17_not_parsed();
 	test_attr_names_match_cpp();
+	test_block_item_forms();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_attr");
