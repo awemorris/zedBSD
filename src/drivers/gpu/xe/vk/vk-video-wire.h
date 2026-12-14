@@ -313,11 +313,15 @@ struct xe_video_chain {
 	int has_usage;
 	uint32_t usage_hints;
 
-	/* A profile list: how many profiles, and whether every one of them is a decode profile the executor takes. */
+	/*
+	 * A profile list: how many profiles, whether every one of them is a profile the executor takes, and the
+	 * codec operations (XE_VIDEO_OP_*) of the ones it takes.
+	 */
 	int has_profile_list;
 	uint32_t profile_count;
 	int profiles_supported;
 	int profile_error;
+	uint32_t profile_ops;
 
 	/* A create record's capacity of each kind of set (the video set count is the H.265 one's). */
 	int has_h264_create;
