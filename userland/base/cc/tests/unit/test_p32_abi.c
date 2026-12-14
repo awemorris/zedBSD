@@ -544,6 +544,204 @@ test_null_aggregates(void)
 	zc_arena_free(&arena);
 }
 
+/* The layouts of float _Complex (two floats, 8 bytes) and double _Complex (two doubles, 16 bytes; long double is binary64 too). */
+static const struct ir_agg_leaf complex_float_leaves[] = { { 0, IR_F32 }, { 4, IR_F32 } };
+static const struct ir_agg_leaf complex_double_leaves[] = { { 0, IR_F64 }, { 8, IR_F64 } };
+static const struct ir_agg complex_float = { 8, 4, 2, complex_float_leaves, IR_AGG_COMPLEX };
+static const struct ir_agg complex_double = { 16, 8, 2, complex_double_leaves, IR_AGG_COMPLEX };
+
+/* The most arguments a complex case passes. */
+#define COMPLEX_MAX_ARGS	10
+
+/*
+ * One case of a call with complex values.  Each argument is an int, a double, a long long or a complex number
+ * ('i', 'd', 'l', 'f' for float _Complex, 'c' for double _Complex), and the result is one of 'v' (void), 'i', 'f' or 'c'.
+ * The expected places are in the field order of struct p32_arg_loc.
+ */
+struct complex_case {
+	const char *name;
+	const char *args;
+	char result;
+	unsigned gpr_used;
+	unsigned fpr_used;
+	uint64_t param_bytes;
+	struct p32_arg_loc places[COMPLEX_MAX_ARGS];
+	struct p32_arg_loc ret;
+};
+
+/* The place of an int in a register, of the address of a complex in a register, and of the same two on the stack. */
+#define REG(number)		{ 1, (number), 0, 0, 0, 0, 0, 0 }
+#define REF_REG(number)		{ 1, (number), 0, 0, 0, 0, 1, 0 }
+#define STACK(offset)		{ 0, 0, 0, 1, (offset), 4, 0, 0 }
+#define REF_STACK(offset)	{ 0, 0, 0, 1, (offset), 4, 1, 0 }
+#define NONE			{ 0, 0, 0, 0, 0, 0, 0, 0 }
+
+/*
+ * Values referenced: the complex types are passed like a structure of their two members, by the address of the
+ * caller's copy in one word (r3..r10, then a stack word of 4 bytes), and an 8-byte one comes back in r3:r4 and a
+ * 16-byte one through the buffer whose address is the hidden first argument in r3 (the named arguments then start at
+ * r4).  No floating-point register carries a complex number or its address, whether the target uses the hardware
+ * floating point or not, so the walk is the same for both and fr moves only for a double.
+ */
+static const struct complex_case complex_cases[] = {
+	/* int, float _Complex: r3 and the address in r4. */
+	{ "int, float complex", "if", 'v', 2, 0, 0, { REG(3), REF_REG(4) }, NONE },
+
+	/* int, int, double _Complex, int: r3, r4, the address in r5, then r6. */
+	{ "int, int, double complex, int", "iici", 'v', 4, 0, 0, { REG(3), REG(4), REF_REG(5), REG(6) }, NONE },
+
+	/* Seven ints take r3..r9, so the address of the complex is r10, and the next int is the first stack word. */
+	{ "seven ints then float complex", "iiiiiiifi", 'v', 8, 0, 4, { REG(3), REG(4), REG(5), REG(6), REG(7), REG(8), REG(9), REF_REG(10), STACK(0) }, NONE },
+
+	/* Eight ints take r3..r10, so the address is the stack word at 0 and the next int is the word at 4. */
+	{ "eight ints then float complex", "iiiiiiiifi", 'v', 8, 0, 8, { REG(3), REG(4), REG(5), REG(6), REG(7), REG(8), REG(9), REG(10), REF_STACK(0), STACK(4) }, NONE },
+
+	/* The same with a double complex: still one word. */
+	{ "eight ints then double complex", "iiiiiiiici", 'v', 8, 0, 8, { REG(3), REG(4), REG(5), REG(6), REG(7), REG(8), REG(9), REG(10), REF_STACK(0), STACK(4) }, NONE },
+
+	/* double, float _Complex, double: f1, the address in r3, f2; the complex takes no floating-point register. */
+	{ "double, float complex, double", "dfd", 'v', 1, 2, 0, { { 1, 1, 1, 0, 0, 0, 0, 0 }, REF_REG(3), { 1, 2, 1, 0, 0, 0, 0, 0 } }, NONE },
+
+	/* double _Complex, double: the address in r3, f1. */
+	{ "double complex, double", "cd", 'v', 1, 1, 0, { REF_REG(3), { 1, 1, 1, 0, 0, 0, 0, 0 } }, NONE },
+
+	/* float _Complex, long long: the address in r3, gr = 4 is even so the pair is r5:r6. */
+	{ "float complex, long long", "fl", 'v', 4, 0, 0, { REF_REG(3), { 2, 5, 0, 0, 0, 0, 0, 0 } }, NONE },
+
+	/* float _Complex result: r3 (real) and r4 (imaginary), no hidden pointer, the first named int is r3. */
+	{ "float complex result", "i", 'f', 1, 0, 0, { REG(3) }, { 2, 3, 0, 0, 0, 0, 0, 0 } },
+
+	/* double _Complex result: the buffer in r3, the first named int is r4. */
+	{ "double complex result", "i", 'c', 2, 0, 0, { REG(4) }, { 1, 3, 0, 0, 0, 0, 0, 1 } },
+
+	/* float _Complex both ways: the argument is the address in r3. */
+	{ "float complex both ways", "f", 'f', 1, 0, 0, { REF_REG(3) }, { 2, 3, 0, 0, 0, 0, 0, 0 } },
+
+	/* double _Complex both ways: the buffer in r3, the address of the argument in r4. */
+	{ "double complex both ways", "c", 'c', 2, 0, 0, { REF_REG(4) }, { 1, 3, 0, 0, 0, 0, 0, 1 } },
+
+	/* double _Complex result with a double: the buffer is r3, the double is f1. */
+	{ "double complex result, double", "d", 'c', 1, 1, 0, { { 1, 1, 1, 0, 0, 0, 0, 0 } }, { 1, 3, 0, 0, 0, 0, 0, 1 } },
+
+	/* The hidden pointer shifts the words: seven ints fill r4..r10 and the address of a float _Complex is the stack word at 0. */
+	{ "double complex result, seven ints and float complex", "iiiiiiif", 'c', 8, 0, 4, { REG(4), REG(5), REG(6), REG(7), REG(8), REG(9), REG(10), REF_STACK(0) }, { 1, 3, 0, 0, 0, 0, 0, 1 } }
+};
+
+#undef REG
+#undef REF_REG
+#undef STACK
+#undef REF_STACK
+#undef NONE
+
+/* The number of complex cases. */
+#define COMPLEX_CASE_COUNT	(sizeof(complex_cases) / sizeof(complex_cases[0]))
+
+/* Makes the call of one complex case and checks the whole layout. */
+static void
+run_complex_case(
+	const struct complex_case *test)
+{
+	struct zc_arena arena;
+	struct p32_call_layout layout;
+	enum ir_type types[COMPLEX_MAX_ARGS];
+	const struct ir_agg *aggs[COMPLEX_MAX_ARGS];
+	enum ir_type ret_type;
+	const struct ir_agg *ret_agg;
+	unsigned long failures_before;
+	unsigned count;
+	unsigned index;
+
+	/* Turns the letters of the arguments into types and layouts. */
+	count = (unsigned)strlen(test->args);
+	memset(aggs, 0, sizeof(aggs));
+	for (index = 0;
+	     index < count;
+	     index++) {
+		/* Picks the type and the layout of the letter. */
+		switch (test->args[index]) {
+		case 'i':
+			types[index] = IR_I32;
+			break;
+		case 'd':
+			types[index] = IR_F64;
+			break;
+		case 'l':
+			types[index] = IR_I64;
+			break;
+		case 'f':
+			types[index] = IR_BLK;
+			aggs[index] = &complex_float;
+			break;
+		default:
+			types[index] = IR_BLK;
+			aggs[index] = &complex_double;
+			break;
+		}
+	}
+
+	/* The result. */
+	ret_type = IR_VOID;
+	ret_agg = NULL;
+	if (test->result == 'f') {
+		ret_type = IR_BLK;
+		ret_agg = &complex_float;
+	} else if (test->result == 'c') {
+		ret_type = IR_BLK;
+		ret_agg = &complex_double;
+	}
+
+	/* Makes the call. */
+	zc_arena_init(&arena, 0);
+	p32_layout_call(count, types, aggs, count, 0, ret_type, ret_agg, &arena, &layout);
+
+	/* Checks the places, the result and the totals. */
+	failures_before = check_failures;
+	CHECK_U64(layout.arg_count, count);
+	note_case(test->name, 0, failures_before);
+	for (index = 0;
+	     index < count;
+	     index++)
+		check_place(test->name, index, &layout.args[index], &test->places[index]);
+	check_place(test->name, COMPLEX_MAX_ARGS, &layout.ret, &test->ret);
+	failures_before = check_failures;
+	CHECK_U64(layout.gpr_used, test->gpr_used);
+	CHECK_U64(layout.fpr_used, test->fpr_used);
+	CHECK_U64(layout.param_bytes, test->param_bytes);
+	CHECK_I64(layout.sets_cr6, 0);
+	note_case(test->name, COMPLEX_MAX_ARGS + 1, failures_before);
+	zc_arena_free(&arena);
+}
+
+/* Checks the complex numbers passed as arguments: by the address of a copy, in a general register or a stack word, never in a floating-point register. */
+static void
+test_complex_args(void)
+{
+	unsigned index;
+
+	/* The cases whose result is void: the arguments are what is looked at. */
+	for (index = 0;
+	     index < COMPLEX_CASE_COUNT;
+	     index++) {
+		if (complex_cases[index].result == 'v')
+			run_complex_case(&complex_cases[index]);
+	}
+}
+
+/* Checks the complex numbers returned: 8 bytes in r3:r4, 16 bytes through the hidden buffer in r3. */
+static void
+test_complex_return(void)
+{
+	unsigned index;
+
+	/* The cases that return a complex number. */
+	for (index = 0;
+	     index < COMPLEX_CASE_COUNT;
+	     index++) {
+		if (complex_cases[index].result != 'v')
+			run_complex_case(&complex_cases[index]);
+	}
+}
+
 /*
  * Checks the 12-byte va_list.
  *
@@ -708,6 +906,8 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_layouts();
 	test_null_aggregates();
+	test_complex_args();
+	test_complex_return();
 	test_va_list();
 	test_internal_errors();
 
