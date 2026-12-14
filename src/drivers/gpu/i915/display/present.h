@@ -84,8 +84,28 @@ struct i915_present_console_facts {
 	uint64_t boot_size;
 	uint32_t boot_width;
 	uint32_t boot_height;
-	uint32_t boot_pitch;
 	uint32_t boot_format;
+
+	/*
+	 * The handoff's row length, as the platform gave it: in PIXELS (the pcat
+	 * handoff's pitch is the loader's stride, hal/x86_64/bsp-pcat/boot.c's
+	 * framebuffer_values comment; i915 is x86 only, so it is read as pixels),
+	 * and the same in bytes (pixels times 4, the plane's unit; 0 when that
+	 * does not fit 32 bits).  The rule and the plane's flip use the bytes.
+	 */
+	uint32_t boot_pitch_pixels;
+	uint32_t boot_pitch_bytes;
+
+	/*
+	 * The primary plane of the firmware's output pipe as the takeover read it
+	 * (the words of the record; fw_plane_read is nonzero when the pipe was
+	 * read lit, 0 when there is no such record, which skips the cross-check).
+	 */
+	int fw_plane_read;
+	uint32_t fw_plane_ctl;
+	uint32_t fw_plane_stride;
+	uint32_t fw_plane_size;
+	uint32_t fw_plane_surface;
 };
 
 /*

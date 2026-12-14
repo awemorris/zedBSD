@@ -393,9 +393,10 @@ drv_i915_xd_firmware_output_name(
 }
 
 /*
- * Logs the record and its decision in two lines: the firmware's display
+ * Logs the record and its decision in three lines: the firmware's display
  * (the lit and unread pipes, the output, the framebuffer's pages, the
- * VT-d unit) and the decision with its walls.
+ * VT-d unit), the output pipe's primary plane words, and the decision with
+ * its walls.
  */
 void
 drv_i915_xd_firmware_log(
@@ -415,6 +416,16 @@ drv_i915_xd_firmware_log(
 	    firmware->vtd_enabled ? "on" : "off",
 	    firmware->vtd_status,
 	    firmware->vtd_protect);
+
+	/* The output's primary plane as the readout read it (a record already held; no register is read here). */
+	if (firmware->output_pipe < I915_XD_FW_PIPES) {
+		kern_logf("i915: xd-takeover: the firmware's plane on pipe %c: PLANE_CTL=0x%08x PLANE_STRIDE=0x%08x PLANE_SIZE=0x%08x PLANE_SURF=0x%08x\n",
+		    'A' + (int)firmware->output_pipe,
+		    firmware->pipe[firmware->output_pipe].plane_ctl,
+		    firmware->pipe[firmware->output_pipe].plane_stride,
+		    firmware->pipe[firmware->output_pipe].plane_size,
+		    firmware->pipe[firmware->output_pipe].plane_surface);
+	}
 
 	/* The decision. */
 	kern_logf("i915: xd-takeover: %s, take over %d, walls 0x%x, stop 0x%x: %s\n",

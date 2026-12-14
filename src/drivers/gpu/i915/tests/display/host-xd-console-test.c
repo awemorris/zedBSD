@@ -16,8 +16,11 @@
  * its backend), included here whole; its families are not run again (its
  * main is renamed).  The panel is lit on buffer A and the display around
  * it holds the 5330's firmware framebuffer (aperture pages 0..2024,
- * surface 0, 1920x1080, rows of 7680 bytes, which BUG-652's boot log of
- * the real machine shows).  Families: the plane flipped to surface 0 and
+ * surface 0, 1920x1080, rows of 7680 bytes = a handoff pitch of 1920
+ * PIXELS, the pcat handoff's unit; the first version of this test gave
+ * the pitch in bytes and so missed that the display read pixels as bytes
+ * (the 5330's stride-short), and the firmware's plane record the takeover
+ * read: PLANE_STRIDE 120 units, surface 0).  Families: the plane flipped to surface 0 and
  * its live surface read as a surface (a surface of 0 is one, a read that
  * failed is not); the rule that tells whether the framebuffer can be shown
  * again, one reason at a time; the hold's ends (KEEP, LEAVE, CONSOLE); the
@@ -83,6 +86,11 @@ main(void)
 #define I915_XD_PT_FB_PAGES		2025U
 #define I915_XD_PT_FB_BYTES		(7680U * 1080U)
 #define I915_XD_PT_DRIVER_PAGE		0x1000U
+
+/* The handoff's pitch in pixels (the pcat unit), the firmware plane's control (the 5330's: enabled, XRGB8888, linear) and its stride in 64-byte units. */
+#define I915_XD_PT_PITCH_PIXELS		1920U
+#define I915_XD_PT_FW_PLANE_CTL		0x94000008U
+#define I915_XD_PT_FW_PLANE_STRIDE	120U
 
 /* The plane's live surface register (plane 1 of pipe A), the one the model mirrors the surface into. */
 #define I915_XD_PT_PLANE_SURFLIVE_A	0x701acU
@@ -260,6 +268,15 @@ i915_xd_pt_console_setup(void)
 	display->xd.firmware.fb_pages = I915_XD_PT_FB_PAGES;
 	display->xd.firmware.driver_first_page = I915_XD_PT_DRIVER_PAGE;
 
+	/* The firmware's output plane as the takeover read it: pipe A lit, linear XRGB8888, 120 units of 64 bytes, surface 0. */
+	display->xd.firmware.output_pipe = 0U;
+	memset(&display->xd.firmware.pipe[0], 0, sizeof(display->xd.firmware.pipe[0]));
+	display->xd.firmware.pipe[0].state = I915_XD_FW_PIPE_LIT;
+	display->xd.firmware.pipe[0].plane_ctl = I915_XD_PT_FW_PLANE_CTL;
+	display->xd.firmware.pipe[0].plane_stride = I915_XD_PT_FW_PLANE_STRIDE;
+	display->xd.firmware.pipe[0].plane_size = ((1080U - 1U) << 16) | (1920U - 1U);
+	display->xd.firmware.pipe[0].plane_surface = 0U;
+
 	/* The resident buffers: 1920x1080 at 7680 bytes a row, A with pixels. */
 	for (index = 0U; index < 2U; index++) {
 		display->resident_buf[index].width = 1920U;
@@ -283,7 +300,7 @@ i915_xd_pt_console_setup(void)
 	i915_xd_pt_boot.size = I915_XD_PT_FB_BYTES;
 	i915_xd_pt_boot.width = 1920U;
 	i915_xd_pt_boot.height = 1080U;
-	i915_xd_pt_boot.pitch = 7680U;
+	i915_xd_pt_boot.pitch = I915_XD_PT_PITCH_PIXELS;
 	i915_xd_pt_boot.format = KERN_BOOT_FRAMEBUFFER_BGRX8888;
 	i915_xd_pt_boot_error = 0;
 
@@ -437,8 +454,14 @@ i915_xd_pt_test_console_facts(void)
 	good.boot_size = I915_XD_PT_FB_BYTES;
 	good.boot_width = 1920U;
 	good.boot_height = 1080U;
-	good.boot_pitch = 7680U;
+	good.boot_pitch_pixels = I915_XD_PT_PITCH_PIXELS;
+	good.boot_pitch_bytes = I915_XD_PT_PITCH_PIXELS * 4U;
 	good.boot_format = KERN_BOOT_FRAMEBUFFER_BGRX8888;
+	good.fw_plane_read = 1;
+	good.fw_plane_ctl = I915_XD_PT_FW_PLANE_CTL;
+	good.fw_plane_stride = I915_XD_PT_FW_PLANE_STRIDE;
+	good.fw_plane_size = ((1080U - 1U) << 16) | (1920U - 1U);
+	good.fw_plane_surface = 0U;
 	i915_xd_pt_console_reason(&good, NULL, "K1: the 5330's firmware framebuffer can be shown again");
 
 	/* The firmware's framebuffer: none, outside the aperture, over the driver's pages, past a surface address. */
@@ -485,24 +508,83 @@ i915_xd_pt_test_console_facts(void)
 	facts.boot_format = KERN_BOOT_FRAMEBUFFER_RGBX8888;
 	i915_xd_pt_console_reason(&facts, "format", "K14: a handoff in the other byte order");
 
-	/* The rows: shorter than the width, not whole units, longer than the plane steps, and bytes past the framebuffer. */
+	/*
+	 * The rows: the handoff's pitch is in pixels.  Shorter than the width (compared in pixels), a row in bytes
+	 * that does not fit 32 bits, not whole 64-byte units, longer than the plane steps, and bytes past the framebuffer.
+	 */
 	facts = good;
-	facts.boot_pitch = 7616U;
-	i915_xd_pt_console_reason(&facts, "stride-short", "K15: rows shorter than the width");
+	facts.boot_pitch_pixels = 1919U;
+	facts.boot_pitch_bytes = 1919U * 4U;
+	i915_xd_pt_console_reason(&facts, "stride-short", "K15: rows shorter than the width (1919 pixels of 1920)");
 	facts = good;
-	facts.boot_pitch = 7700U;
-	i915_xd_pt_console_reason(&facts, "stride-align", "K16: rows not in whole 64-byte units");
+	facts.boot_width = 1366U;
+	facts.width = 1366U;
+	facts.boot_pitch_pixels = 1366U;
+	facts.boot_pitch_bytes = 1366U * 4U;
+	i915_xd_pt_console_reason(&facts, "stride-align", "K16: 1366 pixels = 5464 bytes, not whole 64-byte units");
 	facts = good;
-	facts.boot_pitch = 64U * 1024U;
-	facts.width = 1920U;
-	facts.boot_size = 64U * 1024U * 1080U;
-	i915_xd_pt_console_reason(&facts, "stride-max", "K17: rows longer than the plane steps");
+	facts.boot_pitch_pixels = 1936U;
+	facts.boot_pitch_bytes = 1936U * 4U;
+	facts.boot_size = 1936ULL * 4U * 1080U;
+	facts.fw_plane_stride = 1936U * 4U / 64U;
+	i915_xd_pt_console_reason(&facts, NULL, "K16b: 1936 pixels = 7744 bytes (121 units), a row wider than the width, can be shown");
+	facts = good;
+	facts.boot_pitch_pixels = 16384U;
+	facts.boot_pitch_bytes = 16384U * 4U;
+	facts.boot_size = 16384ULL * 4U * 1080U;
+	i915_xd_pt_console_reason(&facts, "stride-max", "K17: 16384 pixels = 65536 bytes, longer than the plane steps");
+	facts = good;
+	facts.boot_pitch_pixels = 8192U;
+	facts.boot_pitch_bytes = 8192U * 4U;
+	facts.boot_size = 8192ULL * 4U * 1080U;
+	facts.fw_plane_stride = 8192U * 4U / 64U;
+	i915_xd_pt_console_reason(&facts, NULL, "K17b: 8192 pixels = 32768 bytes, exactly the plane's limit, can be shown");
+	facts = good;
+	facts.boot_pitch_pixels = 8193U;
+	facts.boot_pitch_bytes = 8193U * 4U;
+	i915_xd_pt_console_reason(&facts, "stride-align", "K17c: 8193 pixels = 32772 bytes is not whole 64-byte units");
+	facts = good;
+	facts.boot_pitch_pixels = 0x40000000U;
+	facts.boot_pitch_bytes = 0U;
+	i915_xd_pt_console_reason(&facts, "stride-max", "K17d: a pitch whose bytes overflow 32 bits (bytes 0) is stride-max");
+	facts = good;
+	facts.boot_pitch_pixels = 7680U;
+	facts.boot_pitch_bytes = 7680U * 4U;
+	i915_xd_pt_console_reason(&facts, "bounds", "K20: bytes put in the pixels field (7680 pixels = 30720 bytes) cannot show: bounds");
 	facts = good;
 	facts.boot_size = I915_XD_PT_FB_BYTES - 4U;
 	i915_xd_pt_console_reason(&facts, "bounds", "K18: a framebuffer a pixel short of what the plane reads");
 	facts = good;
 	facts.boot_size = I915_XD_PT_FB_BYTES;
 	i915_xd_pt_console_reason(&facts, NULL, "K19: a framebuffer exactly what the plane reads");
+
+	/* The firmware's own plane (the takeover's record) must be the framebuffer the handoff describes. */
+	facts = good;
+	facts.fw_plane_stride = 119U;
+	i915_xd_pt_console_reason(&facts, "stride-differs", "K21: the firmware's PLANE_STRIDE (119 units) is not the handoff's row (7680 bytes)");
+	facts = good;
+	facts.fw_plane_stride = I915_XD_PT_FW_PLANE_STRIDE | 0x00001000U;
+	i915_xd_pt_console_reason(&facts, NULL, "K21b: only the units field of PLANE_STRIDE is compared");
+	facts = good;
+	facts.fw_plane_surface = 0x1000U;
+	i915_xd_pt_console_reason(&facts, "surface-differs", "K22: the firmware's PLANE_SURF (0x1000) is not the framebuffer's first page");
+	facts = good;
+	facts.fb_first_page = 16U;
+	facts.fw_plane_surface = 0x10000U;
+	i915_xd_pt_console_reason(&facts, NULL, "K22b: the firmware's PLANE_SURF at page 16 matches a framebuffer that starts at page 16");
+	facts = good;
+	facts.fw_plane_ctl |= 0x00000400U;
+	i915_xd_pt_console_reason(&facts, "firmware-tiled", "K23: a tiled firmware plane cannot be read at the handoff's pitch");
+	facts = good;
+	facts.fw_plane_read = 0;
+	facts.fw_plane_stride = 119U;
+	facts.fw_plane_surface = 0x1000U;
+	facts.fw_plane_ctl |= 0x00000400U;
+	i915_xd_pt_console_reason(&facts, NULL, "K24: a firmware plane that was not read skips the cross-check");
+	facts = good;
+	facts.fw_plane_ctl = I915_XD_PT_FW_PLANE_CTL & ~0x80000000U;
+	facts.fw_plane_stride = 119U;
+	i915_xd_pt_console_reason(&facts, NULL, "K24b: a firmware plane that is not enabled skips the cross-check");
 }
 
 /* The window of the hold: where a hold is, when it ends, and what it ends in. */
@@ -578,6 +660,44 @@ i915_xd_pt_test_console_hold(void)
 	started = i915_xd_pt_console_hold();
 	i915_host_check(started == 1 && display->window.console_possible == 0, "L15: a hold prepared with no handoff framebuffer cannot end in the console picture");
 	i915_xd_pt_boot_error = 0;
+
+	/* The handoff's pitch is in pixels: the preparation converts it, so the 5330's 1920 can be shown and a pitch given in bytes cannot. */
+	i915_xd_pt_console_setup();
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 1, "L16: a hold prepared with the handoff's pitch of 1920 pixels can end in the console picture");
+	i915_xd_pt_console_setup();
+	i915_xd_pt_boot.pitch = 7680U;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 0, "L17: a pitch of 7680 (bytes put in the pixel field) cannot end in the console picture");
+	i915_xd_pt_console_setup();
+	i915_xd_pt_boot.pitch = 0x40000000U;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 0, "L18: a pitch whose bytes overflow 32 bits (to 0) cannot end in the console picture");
+	/* An overflow that wraps to a plausible row (64 bytes, the unit the firmware plane here is made to show) is refused as well. */
+	i915_xd_pt_console_setup();
+	i915_xd_pt_boot.pitch = 0x40000010U;
+	display->xd.firmware.pipe[0].plane_stride = 1U;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 0, "L18b: a pitch whose bytes wrap to 64 cannot end in the console picture");
+
+	/* The takeover's record of the firmware's plane is read: a stride of another size, another surface, a tiled plane say no; a pipe not read lit is skipped. */
+	i915_xd_pt_console_setup();
+	display->xd.firmware.pipe[0].plane_stride = 119U;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 0, "L19: a firmware plane stride that is not the handoff's row cannot end in the console picture");
+	i915_xd_pt_console_setup();
+	display->xd.firmware.pipe[0].plane_surface = 0x1000U;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 0, "L20: a firmware plane surface that is not the framebuffer's first page cannot end in the console picture");
+	i915_xd_pt_console_setup();
+	display->xd.firmware.pipe[0].plane_ctl |= 0x00000400U;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 0, "L21: a tiled firmware plane cannot end in the console picture");
+	i915_xd_pt_console_setup();
+	display->xd.firmware.pipe[0].plane_stride = 119U;
+	display->xd.firmware.pipe[0].state = I915_XD_FW_PIPE_DARK;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 1, "L22: a pipe the takeover did not read lit has no plane record to check against");
 }
 
 /* The display core's question, and the worker's flip that answers it. */
@@ -644,13 +764,13 @@ i915_xd_pt_test_console_op(void)
 			"N11: the flip is done: the plane is the console's, the core is told to ask again, the hold does not run out");
 	i915_host_check(i915_xd_fake_get(I915_XD_PT_PLANE_SURF_A) == 0U && i915_xd_fake_get(I915_XD_PT_PLANE_STRIDE_A) == 7680U / 64U &&
 			i915_xd_fake_get(I915_XD_PT_PLANE_CTL_A) == I915_XD_PT_CTL_5330,
-			"N12: the plane scans the firmware's pages at the firmware's pitch");
+			"N12: the plane scans the firmware's pages at the firmware's pitch (the handoff's 1920 pixels written as 120 units of 64 bytes, not 30)");
 	i915_host_check(i915_xd_pt_console_over() == I915_PRESENT_HOLD_KEEP, "N13: the plane stays in the console picture");
 
 	/* The answer: yes, with the handoff framebuffer as the screen. */
 	memset(&surface, 0, sizeof(surface));
 	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
-	i915_host_check(error == 0 && surface.physical_base == I915_XD_PT_FB_BASE && surface.width == 1920U && surface.pitch == 7680U,
+	i915_host_check(error == 0 && surface.physical_base == I915_XD_PT_FB_BASE && surface.width == 1920U && surface.pitch == I915_XD_PT_PITCH_PIXELS,
 			"N14: shown, the question is answered yes with the boot framebuffer");
 
 	/* A lease, a failed display, a plane that is not on the pages: no. */
@@ -729,8 +849,10 @@ i915_xd_pt_test_console_op(void)
 	/* A framebuffer that does not start at page 0 and has a longer row: its pages and its pitch are the plane's. */
 	i915_xd_pt_console_setup();
 	display->xd.firmware.fb_first_page = 16U;
-	i915_xd_pt_boot.pitch = 8192U;
+	i915_xd_pt_boot.pitch = 2048U;
 	i915_xd_pt_boot.size = 8192U * 1080U;
+	display->xd.firmware.pipe[0].plane_stride = 8192U / 64U;
+	display->xd.firmware.pipe[0].plane_surface = 0x10000U;
 	(void)i915_xd_pt_console_hold();
 	display->window.console_asked = 1;
 	drv_i915_present_hold_console(&i915_xd_pt_device);
@@ -738,7 +860,7 @@ i915_xd_pt_test_console_op(void)
 			i915_xd_fake_get(I915_XD_PT_PLANE_STRIDE_A) == 8192U / 64U,
 			"N27: the plane is given the framebuffer's first page and its own row length");
 	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
-	i915_host_check(error == 0 && surface.pitch == 8192U, "N28: the question is answered yes for a framebuffer at its first page");
+	i915_host_check(error == 0 && surface.pitch == 2048U, "N28: the question is answered yes for a framebuffer at its first page");
 	i915_xd_fake_set(I915_XD_PT_PLANE_SURFLIVE_A, 0U);
 	error = drv_i915_present_console_surface(&i915_xd_pt_device, &surface);
 	i915_host_check(error == EBUSY, "N29: the plane on page 0 is not the framebuffer that starts at page 16");

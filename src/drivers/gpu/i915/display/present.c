@@ -1922,14 +1922,35 @@ drv_i915_present_hold_prepare(
 
 	/* Says what the hold ends in. */
 	if (reason == NULL) {
-		kern_logf("i915: resident display: the firmware's framebuffer (%ux%u, pitch %u, GGTT pages %u..%u) can be shown again: the hold ends in the console picture\n",
+		kern_logf("i915: resident display: the firmware's framebuffer (%ux%u, pitch %u px = %u bytes, GGTT pages %u..%u, firmware PLANE_STRIDE %u units, PLANE_SURF 0x%08x) can be shown again: the hold ends in the console picture\n",
 		    facts.boot_width,
 		    facts.boot_height,
-		    facts.boot_pitch,
+		    facts.boot_pitch_pixels,
+		    facts.boot_pitch_bytes,
 		    facts.fb_first_page,
-		    facts.fb_first_page + facts.fb_pages);
+		    facts.fb_first_page + facts.fb_pages,
+		    facts.fw_plane_stride & I915_XD_PLANE_STRIDE_UNITS,
+		    facts.fw_plane_surface);
 	} else {
-		kern_logf("i915: resident display: the firmware's framebuffer cannot be shown again (%s): the hold ends by stopping the output\n", reason);
+		kern_logf("i915: resident display: the firmware's framebuffer cannot be shown again (%s: boot %ux%u pitch %u px = %u bytes size %llu format %u base 0x%llx; plane %ux%u; GGTT pages %u..%u driver from %u; firmware PLANE_CTL 0x%08x PLANE_STRIDE 0x%08x PLANE_SIZE 0x%08x PLANE_SURF 0x%08x read %d): the hold ends by stopping the output\n",
+		    reason,
+		    facts.boot_width,
+		    facts.boot_height,
+		    facts.boot_pitch_pixels,
+		    facts.boot_pitch_bytes,
+		    (unsigned long long)facts.boot_size,
+		    facts.boot_format,
+		    (unsigned long long)facts.boot_base,
+		    facts.width,
+		    facts.height,
+		    facts.fb_first_page,
+		    facts.fb_first_page + facts.fb_pages,
+		    facts.driver_first_page,
+		    facts.fw_plane_ctl,
+		    facts.fw_plane_stride,
+		    facts.fw_plane_size,
+		    facts.fw_plane_surface,
+		    facts.fw_plane_read);
 	}
 
 	/* Says which buffer the output holds, and for how long at most. */
@@ -1951,7 +1972,11 @@ drv_i915_present_hold_prepare(
  * one, as large as the plane shows, in the byte order the plane reads by
  * default (B, G, R, X), with rows the plane can step (whole 64-byte units, no
  * longer than the plane's limit) and every byte the plane reads inside it.
- * The reasons are short words for the log.
+ * The handoff's pitch is in pixels (pcat): rows are compared with the width
+ * in pixels and stepped in bytes (pixels times 4).  When the takeover read
+ * the output's plane enabled, it must also be the framebuffer the handoff
+ * describes: linear, a row step of that many bytes, the framebuffer's first
+ * page as its surface.  The reasons are short words for the log.
  */
 const char *
 drv_i915_present_console_possible(
@@ -1997,18 +2022,37 @@ drv_i915_present_console_possible(
 	if (facts->boot_format != KERN_BOOT_FRAMEBUFFER_BGRX8888)
 		return "format";
 
-	/* A row holds the width, the plane steps rows in whole 64-byte units, and no longer than its limit. */
-	if ((uint64_t)facts->boot_pitch < (uint64_t)facts->boot_width * I915_PRESENT_DIRECT_PIXEL_BYTES)
+	/*
+	 * A row holds the width (the handoff's pitch is in pixels, as the platform gave it), the row in bytes
+	 * fits 32 bits, the plane steps rows in whole 64-byte units, and no longer than its limit.
+	 */
+	if (facts->boot_pitch_pixels < facts->boot_width)
 		return "stride-short";
-	if ((facts->boot_pitch % I915_PRESENT_DIRECT_STRIDE_UNIT) != 0U)
+	if (facts->boot_pitch_bytes == 0U)
+		return "stride-max";
+	if ((facts->boot_pitch_bytes % I915_PRESENT_DIRECT_STRIDE_UNIT) != 0U)
 		return "stride-align";
-	if (facts->boot_pitch > I915_PRESENT_DIRECT_MAX_STRIDE)
+	if (facts->boot_pitch_bytes > I915_PRESENT_DIRECT_MAX_STRIDE)
 		return "stride-max";
 
 	/* Every byte the plane reads is inside the framebuffer. */
-	span = (uint64_t)facts->boot_pitch * (uint64_t)(facts->height - 1U) + (uint64_t)facts->width * I915_PRESENT_DIRECT_PIXEL_BYTES;
+	span = (uint64_t)facts->boot_pitch_bytes * (uint64_t)(facts->height - 1U) + (uint64_t)facts->width * I915_PRESENT_DIRECT_PIXEL_BYTES;
 	if (span > facts->boot_size)
 		return "bounds";
+
+	/*
+	 * The plane the firmware scanned out is the framebuffer the handoff describes: when the takeover read
+	 * the output's plane enabled, it is linear, its row step is the handoff's row in bytes, and its surface
+	 * is the framebuffer's first page.  A firmware that left another plane is not shown again.
+	 */
+	if (facts->fw_plane_read && (facts->fw_plane_ctl & I915_XD_PLANE_CTL_ENABLE) != 0U) {
+		if ((facts->fw_plane_ctl & I915_XD_PLANE_CTL_TILING) != 0U)
+			return "firmware-tiled";
+		if ((uint64_t)(facts->fw_plane_stride & I915_XD_PLANE_STRIDE_UNITS) * I915_PRESENT_DIRECT_STRIDE_UNIT != (uint64_t)facts->boot_pitch_bytes)
+			return "stride-differs";
+		if ((uint64_t)(facts->fw_plane_surface & I915_XD_PLANE_SURF_ADDRESS) != ((uint64_t)facts->fb_first_page << I915_PRESENT_CONSOLE_PAGE_SHIFT))
+			return "surface-differs";
+	}
 
 	/* Succeeded: the plane can scan the firmware's framebuffer out again. */
 	return NULL;
@@ -2105,7 +2149,7 @@ drv_i915_present_hold_console(
 	/* The plane to the firmware's pages, at the firmware's pitch, in the driver's byte order. */
 	surface = facts.fb_first_page << I915_PRESENT_CONSOLE_PAGE_SHIFT;
 	kern_memset(&result, 0, sizeof(result));
-	armed = drv_i915_xd_picture_flip_frame(&display->xd.pictures, I915_XD_PICTURE_RESIDENT, surface, facts.boot_pitch, 0, &result);
+	armed = drv_i915_xd_picture_flip_frame(&display->xd.pictures, I915_XD_PICTURE_RESIDENT, surface, facts.boot_pitch_bytes, 0, &result);
 	if (armed != I915_XD_PICTURE_OK) {
 		kern_logf("i915: resident display: the plane could not be flipped to the firmware's framebuffer at 0x%08x: result=%d update_errors=%d live 0x%08x\n",
 		    surface,
@@ -2146,9 +2190,9 @@ drv_i915_present_hold_console(
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
-	kern_logf("i915: resident display: the plane shows the firmware's framebuffer (surface 0x%08x, pitch %u) after holding the last picture for %llu ms; the text console may draw on it\n",
+	kern_logf("i915: resident display: the plane shows the firmware's framebuffer (surface 0x%08x, pitch %u bytes) after holding the last picture for %llu ms; the text console may draw on it\n",
 	    surface,
-	    facts.boot_pitch,
+	    facts.boot_pitch_bytes,
 	    (unsigned long long)kern_ticks_to_ms(held));
 
 	/* The display core asks the drivers again: the answer is yes now. */
@@ -3845,6 +3889,15 @@ i915_present_console_facts(
 	facts->width = display->resident_buf[0].width;
 	facts->height = display->resident_buf[0].height;
 
+	/* The primary plane of the firmware's output pipe as the takeover read it (a pipe that was not read lit has no record to check against). */
+	if (firmware->output_pipe < I915_XD_FW_PIPES && firmware->pipe[firmware->output_pipe].state == I915_XD_FW_PIPE_LIT) {
+		facts->fw_plane_read = 1;
+		facts->fw_plane_ctl = firmware->pipe[firmware->output_pipe].plane_ctl;
+		facts->fw_plane_stride = firmware->pipe[firmware->output_pipe].plane_stride;
+		facts->fw_plane_size = firmware->pipe[firmware->output_pipe].plane_size;
+		facts->fw_plane_surface = firmware->pipe[firmware->output_pipe].plane_surface;
+	}
+
 	/* The framebuffer the platform handed over. */
 	error = drv_gpu_boot_framebuffer(&boot);
 	if (error != 0)
@@ -3853,7 +3906,9 @@ i915_present_console_facts(
 	facts->boot_size = boot.size;
 	facts->boot_width = boot.width;
 	facts->boot_height = boot.height;
-	facts->boot_pitch = boot.pitch;
+	facts->boot_pitch_pixels = boot.pitch;
+	if (boot.pitch <= UINT32_MAX / I915_PRESENT_DIRECT_PIXEL_BYTES)
+		facts->boot_pitch_bytes = boot.pitch * I915_PRESENT_DIRECT_PIXEL_BYTES;
 	facts->boot_format = boot.format;
 }
 
