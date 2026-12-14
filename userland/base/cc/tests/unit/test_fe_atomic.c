@@ -49,6 +49,8 @@ static void expect_error(const char *source, const char *message);
 static void expect_type(const char *source, const char *name, const char *text);
 static void expect_returns_result_of(const char *source, const char *name, const char *producer);
 static void expect_run_everywhere(const char *source, int expected);
+static void expect_calls(const char *source, const char *name, unsigned long count);
+static void expect_copy_from_temporary(const char *source, const char *name);
 
 /*
  * Opens source as C17 for a translation: 0, or -1.
@@ -393,6 +395,117 @@ expect_returns_result_of(
 }
 
 /*
+ * Checks the calls of the function name: how many there are, and that each is a direct call of a prototyped function of no variable arguments, with its arguments all fixed.
+ */
+static void
+expect_calls(
+	const char *source,
+	const char *name,
+	unsigned long count)
+{
+	struct ir_text result;
+	const struct ir_symbol *symbol;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_number;
+	uint32_t index;
+	uint32_t found;
+	unsigned long calls;
+	int status;
+
+	/* Translates the unit. */
+	status = compile_function(&result, source, name);
+	if (status != 0)
+		return;
+
+	/* Walks every instruction of the function. */
+	symbol = ir_symbol_at(&result.unit.module, ir_symbol_find(&result.unit.module, name));
+	calls = 0;
+	for (block_number = 0;
+	     block_number < ir_block_count(symbol->func);
+	     block_number++) {
+		block = ir_block_at(symbol->func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->op != IR_CALL)
+				continue;
+
+			calls++;
+			CHECK_I64(inst->call->unprototyped, 0);
+			CHECK_I64(inst->call->variadic, 0);
+			CHECK_U64(inst->call->fixed_count, inst->call->arg_count);
+
+			/* The size and the objects are pointer wide and the orders are int. */
+			found = 0;
+			while (found < inst->call->arg_count) {
+				CHECK_I64(inst->call->args[found].type == IR_I64 || inst->call->args[found].type == IR_I32, 1);
+				found++;
+			}
+		}
+	}
+
+	CHECK_U64(calls, count);
+	close_function(&result);
+}
+
+/*
+ * Checks that the copy of an aggregate that was read atomically takes it from the temporary the read made, not from the atomic object.
+ */
+static void
+expect_copy_from_temporary(
+	const char *source,
+	const char *name)
+{
+	struct ir_text result;
+	const char *line;
+	const char *start;
+	const char *end;
+	char register_name[32];
+	char needle[64];
+	size_t length;
+	int status;
+
+	/* Translates the unit and prints the function. */
+	status = compile_function(&result, source, name);
+	if (status != 0)
+		return;
+
+	/* The second operand of the copy is where it reads from. */
+	line = strstr((const char *)result.text.data, "memcpy [");
+	CHECK(line != NULL);
+	if (line == NULL) {
+		close_function(&result);
+		return;
+	}
+
+	start = strstr(line, "], [");
+	CHECK(start != NULL);
+	if (start == NULL) {
+		close_function(&result);
+		return;
+	}
+
+	start += 4;
+	end = strchr(start, ']');
+	length = (size_t)(end - start);
+	if (length >= sizeof(register_name))
+		length = sizeof(register_name) - 1;
+
+	memcpy(register_name, start, length);
+	register_name[length] = '\0';
+
+	/* That register holds the address of a slot. */
+	sprintf(needle, "%s = slotaddr", register_name);
+	CHECK(strstr((const char *)result.text.data, needle) != NULL);
+	if (strstr((const char *)result.text.data, needle) == NULL)
+		printf("--- %s: the copy does not read from a temporary:\n%s\n", name, (const char *)result.text.data);
+
+	close_function(&result);
+}
+
+/*
  * Checks the exit status of a program on the three targets that matter.
  */
 static void
@@ -476,6 +589,9 @@ test_atomic_types(void)
 	expect_errors("_Static_assert(sizeof(_Atomic(long double)) == 16 && _Alignof(_Atomic(long double)) == 16, \"long double\");", 0);
 	expect_errors("_Static_assert(sizeof(_Atomic(struct { short s; char c; })) == 4 && _Alignof(_Atomic(struct { short s; char c; })) == 4, \"padded\");", 0);
 
+	/* A type that is not atomic keeps its own alignment. */
+	expect_errors("_Static_assert(_Alignof(struct { char c[4]; }) == 1 && _Alignof(struct { char c[16]; }) == 1 && _Alignof(char[8]) == 1, \"plain\");", 0);
+
 	/* The assertions can fail: a wrong alignment is an error. */
 	expect_error("_Static_assert(_Alignof(_Atomic(struct { char c[4]; })) == 1, \"plain\");", "static assertion failed");
 
@@ -486,6 +602,10 @@ test_atomic_types(void)
 	expect_text("_Atomic float f; void g(void) { f = 1.5f; }", "g", "atomic.store.i32", 1);
 	expect_text("_Atomic float f; void g(void) { f = 1.5f; }", "g", "store.f32", 1);
 	expect_text("_Atomic float f; void g(void) { f = 1.5f; }", "g", "load.i32", 1);
+	expect_text("_Atomic float f; void g(void) { f = 1.5f; }", "g", "seq_cst", 1);
+	expect_text("_Atomic float f; float g(void) { return f; }", "g", "atomic.load.i32 [v1] seq_cst", 1);
+	expect_text("_Atomic float f; float g(void) { return f; }", "g", "= load.f32", 1);
+	expect_text("_Atomic float f; float g(void) { return f; }", "g", "volatile", 0);
 }
 
 /*
@@ -535,6 +655,60 @@ test_atomic_type_errors(void)
 }
 
 /*
+ * Checks fe_type_atomic on the types the callers have diagnosed.
+ *
+ * Expected values: the other qualifiers stay, and an array, a function or an
+ * atomic type is returned as it is (the contract of the function).
+ */
+static void
+test_atomic_type_function(void)
+{
+	struct fe_test_unit unit;
+	const struct fe_symbol *array;
+	const struct fe_symbol *function;
+	const struct fe_symbol *atomic;
+	const struct fe_symbol *constant;
+	const struct fe_type *type;
+	struct zc_buf text;
+	int status;
+
+	/* Opens the declarations. */
+	status = open_c17(&unit, "x86_64", "int arr[2]; void fn(void); _Atomic int a; const int c; volatile char v;", FE_TEST_NO_CODEGEN);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	array = fe_scope_lookup(&unit.ctx, "arr");
+	function = fe_scope_lookup(&unit.ctx, "fn");
+	atomic = fe_scope_lookup(&unit.ctx, "a");
+	constant = fe_scope_lookup(&unit.ctx, "c");
+
+	/* The types the function does not change. */
+	type = fe_type_atomic(&unit.ctx, array->type);
+	CHECK(type == array->type);
+	type = fe_type_atomic(&unit.ctx, function->type);
+	CHECK(type == function->type);
+	type = fe_type_atomic(&unit.ctx, atomic->type);
+	CHECK(type == atomic->type);
+
+	/* The other qualifiers are kept. */
+	type = fe_type_atomic(&unit.ctx, constant->type);
+	zc_buf_init(&text);
+	fe_type_print(type, &text);
+	zc_buf_putc(&text, 0);
+	CHECK_STR((const char *)text.data, "const _Atomic int");
+	zc_buf_free(&text);
+
+	/* The result differs from its operand only by the qualifier. */
+	type = fe_type_atomic(&unit.ctx, unit.ctx.basic[FE_TY_INT]);
+	CHECK(type != unit.ctx.basic[FE_TY_INT]);
+	CHECK_U64(type->quals, FE_QUAL_ATOMIC);
+	CHECK(type->unqualified == unit.ctx.basic[FE_TY_INT]);
+
+	fe_test_close(&unit);
+}
+
+/*
  * Checks the code of the reads and writes of atomic objects.
  *
  * Expected values: an lvalue of atomic type is read by an atomic load
@@ -567,6 +741,10 @@ test_atomic_lvalue_ir(void)
 
 	/* The value of an assignment is the value written, not a second read. */
 	expect_text("_Atomic int a; int g(int v) { return a = v; }", "g", "atomic.load", 0);
+
+	/* The structure of 4 bytes is read into a temporary and copied from it, and the temporary is what a copy of the read value takes. */
+	expect_copy_from_temporary("struct t { char c[4]; }; _Atomic struct t s; struct t v; void g(void) { v = s; }", "g");
+	expect_copy_from_temporary("struct t { char c[16]; }; _Atomic struct t s; struct t v; void g(void) { v = s; }", "g");
 
 	/* An object that is not atomic is read by a plain load. */
 	expect_text("int b; int h(void) { return b; }", "h", "atomic.", 0);
@@ -633,6 +811,9 @@ test_atomic_compound_ir(void)
 	expect_text("_Atomic int a; void f(void) { a += 2.5; }", "f", "atomic.rmw", 0);
 	expect_text("_Atomic _Bool b; void f(void) { b++; }", "f", "cmpxchg.i8", 1);
 
+	/* The temporary of the old value is written before the first round. */
+	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "store.i32", 1);
+
 	/* The loop ends when the exchange succeeds and starts again when it fails. */
 	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "cbr v7, b2, b1", 1);
 	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "br b1", 1);
@@ -671,6 +852,11 @@ test_atomic_float_compound_ir(void)
 	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "fadd.f64", 1);
 	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "store.f64", 1);
 	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "atomic.rmw", 0);
+
+	/* The first read goes to the old value's temporary, which is plain memory, and no access is marked volatile. */
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "store.i64", 1);
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "volatile", 0);
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "seq_cst relaxed", 1);
 
 	/* The other operators of the floating types. */
 	expect_text("_Atomic double d; void f(void) { d *= 2.0; }", "f", "fmul.f64", 1);
@@ -712,11 +898,15 @@ test_atomic_large_calls(void)
 	/* The read of 16 bytes is one call into a temporary. */
 	expect_text(sixteen, "g", "$__atomic_load(i64 16, i64 v", 1);
 	expect_text(sixteen, "g", ", i32 5)", 1);
+	expect_text(sixteen, "g", "volatile", 0);
+	expect_calls(sixteen, "g", 1);
 	expect_text(sixteen, "g", "atomic.load", 0);
 
 	/* The write of 16 bytes. */
 	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void g(void) { s = v; }", "g", "$__atomic_store(i64 16, i64 v", 1);
 	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void g(void) { s = v; }", "g", "atomic.store", 0);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void g(void) { s = v; }", "g", "call.void $__atomic_store(i64 16, i64 v1, i64 v2, i32 5)", 1);
+	expect_calls("struct t { char c[16]; }; _Atomic struct t s; struct t v; void g(void) { s = v; }", "g", 1);
 
 	/* The sizes in between are no better off. */
 	expect_text(three, "g", "$__atomic_load(i64 3, i64 v", 1);
@@ -729,6 +919,8 @@ test_atomic_large_calls(void)
 	expect_text(long_double, "g", ", i32 5, i32 0)", 1);
 	expect_text(long_double, "g", "\nb1:", 1);
 	expect_text(long_double, "g", "cbr v8, b2, b1", 1);
+	expect_text(long_double, "g", "i64 v3, i32 5)", 1);
+	expect_calls(long_double, "g", 2);
 	expect_text(long_double, "g", "fadd.f80", 1);
 	expect_text(long_double, "g", "cmpxchg", 0);
 	expect_text(long_double, "g", "= zext.i32.i8", 1);
@@ -839,6 +1031,7 @@ test_atomic_use_sites(void)
 	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t f(void) { return s; }", "f", "atomic.load.i32", 1);
 	expect_text("struct t { char c[4]; }; _Atomic struct t s; void h(struct t); void f(void) { h(s); }", "f", "atomic.load.i32", 1);
 	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(void) { s = v; }", "f", "atomic.store.i32", 1);
+	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(void) { s = v; }", "f", "seq_cst", 1);
 	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(int c) { v = c ? s : s; }", "f", "atomic.load.i32", 2);
 
 	/* A local of atomic type stays in memory, where the instructions find it, and one that is not atomic can live in a register. */
@@ -898,6 +1091,16 @@ test_atomic_run(void)
 	expect_run_everywhere("int main(void) { _Atomic _Bool b = 0; b += 5; return b; }", 1);
 	expect_run_everywhere("int main(void) { _Atomic _Bool b = 0; b++; int r = b; b--; return r * 10 + b; }", 10);
 
+	/* The value of an assignment to an atomic object: the scalar written, and the structure written. */
+	expect_run_everywhere("_Atomic int a; int main(void) { int r = (a = 7); return r + a; }", 14);
+	expect_run_everywhere("struct p { char c[4]; }; int main(void) { _Atomic struct p s; struct p u = {{7, 8, 9, 10}}; struct p t; t = (s = u); return t.c[1] + t.c[3]; }", 18);
+
+	/* A shift by a count of another type, and a _Bool stepped from 1 and from 0 downwards (1 + 1 is true, 1 - 1 is false, 0 - 1 is true). */
+	expect_run_everywhere("int main(void) { _Atomic long long x = 1; int n = 40; x <<= n; return (int)(x >> 38); }", 4);
+	expect_run_everywhere("int main(void) { _Atomic _Bool b = 1; b++; return b; }", 1);
+	expect_run_everywhere("int main(void) { _Atomic _Bool b = 1; b--; return b; }", 0);
+	expect_run_everywhere("int main(void) { _Atomic _Bool b = 0; b--; return b; }", 1);
+
 	/* A structure of 4 bytes is copied in and out by one integer access. */
 	expect_run_everywhere("struct p { char c[4]; }; int main(void) { _Atomic struct p s = {{1, 2, 3, 4}}; struct p t; struct p u = {{7, 8, 9, 10}}; t = s; s = u; struct p w; w = s; return t.c[0] + t.c[3] + w.c[1]; }", 13);
 
@@ -954,6 +1157,7 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_atomic_types();
 	test_atomic_type_errors();
+	test_atomic_type_function();
 	test_atomic_lvalue_ir();
 	test_atomic_compound_ir();
 	test_atomic_float_compound_ir();
