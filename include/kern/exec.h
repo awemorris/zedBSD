@@ -34,7 +34,7 @@ struct vmspace;
 #define EXEC_SHEBANG_DEPTH_MAX		4U
 
 #ifndef PATH_MAX
-#define PATH_MAX			256U
+#define PATH_MAX			4096U
 #endif
 
 struct exec_shebang {

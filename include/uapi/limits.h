@@ -22,7 +22,13 @@
 #define KERN_UAPI_LIMITS_H
 
 #define NAME_MAX 255
-#define PATH_MAX 256
+
+/*
+ * Longest path, terminator included.  It is at least {_XOPEN_PATH_MAX}
+ * (1024) and the 4096 that most programs assume.
+ */
+
+#define PATH_MAX 4096
 
 /*
  * Longest host name gethostname may report, not counting the

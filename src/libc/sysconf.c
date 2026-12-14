@@ -46,11 +46,19 @@
  */
 #define SYSCONF_FAT_TIMESTAMP_RESOLUTION 86400000000000LL
 
+/*
+ * The longest path, terminator included, that the FAT and overlay file
+ * systems take inside one volume: their drivers keep a path relative to the
+ * volume in 255 bytes and a terminator.
+ */
+#define SYSCONF_SMALL_FS_PATH_MAX 256L
+
 /* sysconf() reports NSIG as the number of signals <limits.h> bounds. */
 _Static_assert(NSIG == NSIG_MAX, "NSIG_MAX of <limits.h> is NSIG");
 
 static long path_limit(int name, const struct stat *status, const struct statvfs *file_system, int have_file_system);
 static int path_on_fat(const struct statvfs *file_system, int have_file_system);
+static int path_on_overlay(const struct statvfs *file_system, int have_file_system);
 static const char *confstr_value(int name);
 
 /*
@@ -539,6 +547,27 @@ path_on_fat(
 	return 1;
 }
 
+/* Tells whether the file system is an overlay, whose paths are short like a FAT volume's. */
+static int
+path_on_overlay(
+	const struct statvfs *file_system,
+	int have_file_system)
+{
+	int different;
+
+	/* Cannot tell without the file system. */
+	if (!have_file_system)
+		return 0;
+
+	/* Compares the file system's name with the one the overlay driver registers. */
+	different = strcmp(file_system->f_basetype, "overlay");
+	if (different != 0)
+		return 0;
+
+	/* Succeeded: the file is on an overlay. */
+	return 1;
+}
+
 /*
  * Gives the limit or option of a pathconf() name for one file.
  *
@@ -558,9 +587,13 @@ path_limit(
 	long file_system_bits;
 	int regular;
 	int fat;
+	int overlay;
 
 	/* Decides whether the file is on a FAT volume, which changes several answers. */
 	fat = path_on_fat(file_system, have_file_system);
+
+	/* Decides whether it is on an overlay, whose paths are short too. */
+	overlay = path_on_overlay(file_system, have_file_system);
 
 	/* Gives the answer of the name asked. */
 	switch (name) {
@@ -581,6 +614,10 @@ path_limit(
 		/* The longest file name the kernel takes. */
 		return NAME_MAX;
 	case _PC_PATH_MAX:
+		/* The FAT and overlay file systems take less than the kernel does (XSH fpathconf, _PC_PATH_MAX). */
+		if (fat || overlay)
+			return SYSCONF_SMALL_FS_PATH_MAX;
+
 		/* The longest path the kernel takes. */
 		return PATH_MAX;
 	case _PC_PIPE_BUF:

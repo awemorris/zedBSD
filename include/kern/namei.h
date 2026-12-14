@@ -22,7 +22,7 @@
 #define NAME_MAX		255U
 #endif
 #ifndef PATH_MAX
-#define PATH_MAX		256U
+#define PATH_MAX		4096U
 #endif
 #ifndef KERN_PATH_MAX
 # define KERN_PATH_MAX	PATH_MAX

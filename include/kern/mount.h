@@ -26,7 +26,7 @@
 #include <uapi/types.h>
 
 #ifndef PATH_MAX
-#define PATH_MAX		256U
+#define PATH_MAX		4096U
 #endif
 #ifndef NAME_MAX
 #define NAME_MAX		255U
