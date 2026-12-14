@@ -575,10 +575,14 @@ ppc_emit_memory(
 	if (mem->index != CG_REG_NONE)
 		zc_internal_error(__FILE__, __LINE__, "indexed memory operand in a displacement form");
 
-	/* The 64-bit CPU reads the offset of a thread-local symbol through the low half of the address of its word of the table: name@got@tprel@l(base). */
-	if (mem->symbol != 0 && mem->ref == CG_REF_TLS_IE && state->is_64 && mem->base != CG_REG_NONE) {
+	/* The offset of a thread-local symbol is read through its word of the table: the 64-bit CPU names the low half of the address, name@got@tprel@l(base), and the 32-bit CPU the offset from the table's pointer, name@got@tprel(base). */
+	if (mem->symbol != 0 && mem->ref == CG_REF_TLS_IE && mem->base != CG_REG_NONE) {
 		cg_emit_symbol_name(state->module, mem->symbol, out);
-		zc_buf_puts(out, "@got@tprel@l(");
+		if (state->is_64)
+			zc_buf_puts(out, "@got@tprel@l(");
+		else
+			zc_buf_puts(out, "@got@tprel(");
+
 		ppc_emit_register(out, mem->base);
 		zc_buf_putc(out, ')');
 		return;
@@ -672,10 +676,13 @@ ppc_emit_symbol(
 		/* The high half of the address of the symbol's word of the table; the low half is in the load that reads it. */
 		modifier = "@got@tprel@ha";
 	} else if (operand->u.sym.ref == CG_REF_TLS_GD) {
-		/* The halves of the address of the symbol's pair of words of the table. */
+		/* The halves of the address of the symbol's pair of words of the table; the 32-bit CPU's table is small, so one addi names it whole. */
 		modifier = "@got@tlsgd@ha";
 		if (part == 2)
 			modifier = "@got@tlsgd@l";
+
+		if (!state->is_64)
+			modifier = "@got@tlsgd";
 	}
 
 	/* A call target is not an address half. */
@@ -1761,7 +1768,13 @@ ppc_emit_inst(
 			ppc_emit_mnemonic(out, "bl");
 			zc_buf_puts(out, "\t__tls_get_addr(");
 			cg_emit_symbol_name(state->module, inst->op[0].u.sym.symbol, out);
-			zc_buf_puts(out, "@tlsgd)\n");
+			zc_buf_puts(out, "@tlsgd)");
+
+			/* The 32-bit CPU reaches the function through the procedure linkage table. */
+			if (!state->is_64)
+				zc_buf_puts(out, "@plt");
+
+			zc_buf_putc(out, '\n');
 			return;
 		}
 

@@ -1083,6 +1083,49 @@ test_neighbour_call(void)
 }
 
 /*
+ * The sequences the compiler writes for position-independent code, with the registers it uses (the table's pointer is
+ * r30), become local-exec in a static link.
+ *    0  80 9e 00 00   lwz 4, 0(30)      [GOT_TPREL16 tv8 at 2]     -> addis 4, 2, 0       (3c 82 00 00)
+ *    4  7c a4 12 14   add 5, 4, 2       [TLS tv8 at 4]             -> addi 5, 4, 0x9008   (38 a4 90 08)
+ *    8  38 7e 00 00   addi 3, 30, 0     [GOT_TLSGD16 tbfar at 10]  -> addis 3, 2, 1       (3c 62 00 01)
+ *   12  48 00 00 01   bl                [TLSGD tbfar at 12, PLTREL24 __tls_get_addr at 12]  -> addi 3, 3, 0x9010  (38 63 90 10)
+ * The marker is before the call's own relocation here, as the assembler writes them.  The slot, the pair of words and
+ * the call are not made: there is no table, and __tls_get_addr needs no definition.
+ */
+static void
+test_compiler_sequences(void)
+{
+	static const unsigned char expected[16] = {
+		0x3c, 0x82, 0x00, 0x00, 0x38, 0xa4, 0x90, 0x08,
+		0x3c, 0x62, 0x00, 0x01, 0x38, 0x63, 0x90, 0x10
+	};
+	unsigned char text[16];
+	struct test_object test;
+	struct output_facts *facts;
+
+	/* The sequences and the relocations at their fields. */
+	memset(text, 0, sizeof(text));
+	put32(text + 0, 0x809e0000UL);
+	put32(text + 4, 0x7ca41214UL);
+	put32(text + 8, 0x387e0000UL);
+	put32(text + 12, BL);
+	make_object(&test, text, sizeof(text));
+	zc_obj_add_reloc(test.object, test.text, 2, ZC_R_PPC_GOT_TPREL16, test.tv8, 0);
+	zc_obj_add_reloc(test.object, test.text, 4, ZC_R_PPC_TLS, test.tv8, 0);
+	zc_obj_add_reloc(test.object, test.text, 10, ZC_R_PPC_GOT_TLSGD16, test.tbfar, 0);
+	zc_obj_add_reloc(test.object, test.text, 12, ZC_R_PPC_TLSGD, test.tbfar, 0);
+	zc_obj_add_reloc(test.object, test.text, 12, ZC_R_PPC_PLTREL24, test.get_addr, 0);
+	facts = zc_xmalloc(sizeof(*facts));
+	link_ok(&test, facts);
+
+	/* The words are as worked out, and no table was made. */
+	CHECK_MEM(facts->bytes + TEXT_OFFSET, expected, sizeof(expected));
+	CHECK_U64(facts->has_got, 0);
+	free(facts);
+	free_object(&test);
+}
+
+/*
  * The sequences the compiler does not write are refused with the reason, and a sequence that does not fit in its
  * section.
  */
@@ -1432,6 +1475,7 @@ main(void)
 	test_initial_exec();
 	test_initial_exec_forms();
 	test_neighbour_call();
+	test_compiler_sequences();
 	test_sequences_refused();
 	test_isel_static_link();
 
