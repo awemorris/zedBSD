@@ -36,7 +36,8 @@ su_required_directory_mode(const char *rel_path)
 		return 0U;
 	while (*rel_path == '/')
 		rel_path++;
-	if (strcmp(rel_path, "var/tmp") == 0)
+	if (strcmp(rel_path, "var/tmp") == 0 || strcmp(rel_path, "var/mail") == 0 ||
+	    strcmp(rel_path, "shm") == 0)
 		return 01777U;
 	return 0U;
 }

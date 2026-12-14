@@ -59,12 +59,23 @@ main(void)
 	expect_mode("var", 0U);
 	expect_mode("var/tmpx", 0U);
 	expect_mode("var/tmp/x", 0U);
-	expect_mode("var/mail", 0U);
+	expect_mode("var/mail", 01777U);
+	expect_mode("/var/mail", 01777U);
+	expect_mode("var/mail/x", 0U);
+	expect_mode("var/mailx", 0U);
+	expect_mode("shm", 01777U);
+	expect_mode("/shm", 01777U);
+	expect_mode("shm/x", 0U);
+	expect_mode("shmx", 0U);
 	expect_mode("tmp", 0U);
 	expect_mode("", 0U);
 	expect_mode(NULL, 0U);
 	if (su_classify_path("var/tmp") != SU_CLASS_PRESERVE) {
 		printf("FAIL var/tmp is no longer preserved\n");
+		failures++;
+	}
+	if (su_classify_path("var/mail") != SU_CLASS_PRESERVE) {
+		printf("FAIL var/mail is no longer preserved\n");
 		failures++;
 	}
 	if (failures != 0) {
