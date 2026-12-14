@@ -46,6 +46,37 @@ struct atomic_pair {
 #define LOCK_FREE_MACROS_USABLE 0
 #endif
 
+/*
+ * The value the lock-free macros have on the target.
+ *
+ * LOCK_FREE_NARROW is the value of the macros of the types up to the size of a
+ * long and a pointer on the 32-bit targets (and of every type on the LP64
+ * targets, where the 8-byte operations are lock-free), and LOCK_FREE_LLONG that
+ * of long long.  A macro is 2 when the target does an operation of that size in
+ * its own instructions and 1 when it calls the C library.  The default is the
+ * LP64 targets.  ppc32 and m68k do 4 bytes in instructions and 8 bytes in the
+ * library.  i386 does 4 bytes from the 486 (cmpxchg, xadd) and 8 bytes from the
+ * 586 (cmpxchg8b), and below the 486 every operation is in the library.
+ */
+#if defined(__i386__)
+#if defined(__i586__) || defined(__i686__)
+#define LOCK_FREE_NARROW 2
+#define LOCK_FREE_LLONG 2
+#elif defined(__i486__)
+#define LOCK_FREE_NARROW 2
+#define LOCK_FREE_LLONG 1
+#else
+#define LOCK_FREE_NARROW 1
+#define LOCK_FREE_LLONG 1
+#endif
+#elif defined(__m68k__) || (defined(__powerpc__) && !defined(__powerpc64__))
+#define LOCK_FREE_NARROW 2
+#define LOCK_FREE_LLONG 1
+#else
+#define LOCK_FREE_NARROW 2
+#define LOCK_FREE_LLONG 2
+#endif
+
 /* How many times each thread adds one with atomic_fetch_add. */
 #define FETCH_ROUNDS 100000
 
@@ -189,11 +220,22 @@ check_types(void)
 	C17_CHECK(sizeof(_Atomic double) == sizeof(double));
 	C17_CHECK(sizeof(_Atomic(int *)) == sizeof(int *));
 
+#if defined(__i386__) || defined(__m68k__)
+	/*
+	 * 7.17.6p1 (implementation-defined): an atomic type of 1, 2, 4 or 8 bytes is aligned to its size, which
+	 * is more than the regular type's alignment on i386 (long long and double at 4) and m68k (everything at 2).
+	 */
+	C17_CHECK(_Alignof(atomic_int) == 4);
+	C17_CHECK(_Alignof(atomic_long) == 4);
+	C17_CHECK(_Alignof(atomic_llong) == 8);
+	C17_CHECK(_Alignof(_Atomic double) == 8);
+#else
 	/* 7.17.6p1 (implementation-defined): the alignment equals that of the regular type for the types up to eight bytes. */
 	C17_CHECK(_Alignof(atomic_int) == _Alignof(int));
 	C17_CHECK(_Alignof(atomic_long) == _Alignof(long));
 	C17_CHECK(_Alignof(atomic_llong) == _Alignof(long long));
 	C17_CHECK(_Alignof(_Atomic double) == _Alignof(double));
+#endif
 
 	/* Records that this group of checks ran. */
 	groups_run++;
@@ -600,14 +642,14 @@ check_flag_fence_and_query(void)
 	C17_CHECK(lock_free == 0);
 #endif
 
-	/* 7.17.5p1 (implementation-defined): the types of one, two, four and eight bytes are always lock-free on the 64-bit targets. */
-	C17_CHECK(ATOMIC_BOOL_LOCK_FREE == 2);
-	C17_CHECK(ATOMIC_CHAR_LOCK_FREE == 2);
-	C17_CHECK(ATOMIC_SHORT_LOCK_FREE == 2);
-	C17_CHECK(ATOMIC_INT_LOCK_FREE == 2);
-	C17_CHECK(ATOMIC_LONG_LOCK_FREE == 2);
-	C17_CHECK(ATOMIC_LLONG_LOCK_FREE == 2);
-	C17_CHECK(ATOMIC_POINTER_LOCK_FREE == 2);
+	/* 7.17.5p1 (implementation-defined): the types of one, two, four and eight bytes are lock-free where the target has the instructions. */
+	C17_CHECK(ATOMIC_BOOL_LOCK_FREE == LOCK_FREE_NARROW);
+	C17_CHECK(ATOMIC_CHAR_LOCK_FREE == LOCK_FREE_NARROW);
+	C17_CHECK(ATOMIC_SHORT_LOCK_FREE == LOCK_FREE_NARROW);
+	C17_CHECK(ATOMIC_INT_LOCK_FREE == LOCK_FREE_NARROW);
+	C17_CHECK(ATOMIC_LONG_LOCK_FREE == LOCK_FREE_NARROW);
+	C17_CHECK(ATOMIC_LLONG_LOCK_FREE == LOCK_FREE_LLONG);
+	C17_CHECK(ATOMIC_POINTER_LOCK_FREE == LOCK_FREE_NARROW);
 
 	/* Records that this group of checks ran. */
 	groups_run++;

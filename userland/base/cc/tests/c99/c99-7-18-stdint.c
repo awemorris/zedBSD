@@ -17,8 +17,9 @@
  * types.  7.8.1 gives each format macro as a string literal that holds an
  * optional length modifier followed by the conversion specifier of its
  * name, so only the last character of a macro is fixed by the standard.
- * This implementation has 8-bit bytes, 64-bit pointers and a 64-bit
- * ptrdiff_t and size_t; the checks of that kind say so.
+ * This implementation has 8-bit bytes, and pointers, ptrdiff_t and size_t that
+ * are 64 bits wide on the LP64 targets and 32 bits wide on i386, ppc32 and
+ * m68k; the checks of that kind say so.
  */
 
 #include <inttypes.h>
@@ -27,6 +28,24 @@
 #include <stdint.h>
 
 #include "c99check.h"
+
+/*
+ * The width of a pointer, and the limits of ptrdiff_t and size_t, on the target.
+ *
+ * The default is the LP64 data model with 64-bit pointers; i386, ppc32 and m68k
+ * have 32-bit pointers, and ptrdiff_t is int and size_t is unsigned int.
+ */
+#if defined(__i386__) || defined(__m68k__) || (defined(__powerpc__) && !defined(__powerpc64__))
+#define POINTER_BYTES 4
+#define POINTER_DIFF_MAX INT32_MAX
+#define POINTER_DIFF_MIN INT32_MIN
+#define POINTER_SIZE_MAX UINT32_MAX
+#else
+#define POINTER_BYTES 8
+#define POINTER_DIFF_MAX INT64_MAX
+#define POINTER_DIFF_MIN INT64_MIN
+#define POINTER_SIZE_MAX UINT64_MAX
+#endif
 
 /*
  * One format macro with the conversion specifier that ends it.
@@ -434,10 +453,10 @@ check_pointer_and_widest(void)
 	C99_CHECK(UINTPTR_MAX >= 65535);
 	C99_CHECK(UINTPTR_MAX == (uintptr_t)-1);
 
-	/* Implementation: pointers have 64 bits, and so do the types that hold them. */
+	/* Implementation: the types that hold a pointer are as wide as a pointer, 64 bits or 32 bits by the target. */
 	C99_CHECK(sizeof(uintptr_t) == sizeof(void *));
 	C99_CHECK(sizeof(intptr_t) == sizeof(void *));
-	C99_CHECK(sizeof(void *) == 8);
+	C99_CHECK(sizeof(void *) == POINTER_BYTES);
 
 	/* 7.18.1.5: the greatest-width types hold every value of long long and unsigned long long. */
 	C99_CHECK(sizeof(intmax_t) >= sizeof(long long));
@@ -474,10 +493,10 @@ check_pointer_and_widest(void)
 		C99_CHECK(WINT_MAX >= 65535);
 	}
 
-	/* Implementation: ptrdiff_t and size_t are 64 bits wide. */
-	C99_CHECK(PTRDIFF_MAX == INT64_MAX);
-	C99_CHECK(PTRDIFF_MIN == INT64_MIN);
-	C99_CHECK(SIZE_MAX == UINT64_MAX);
+	/* Implementation: ptrdiff_t and size_t are as wide as a pointer. */
+	C99_CHECK(PTRDIFF_MAX == POINTER_DIFF_MAX);
+	C99_CHECK(PTRDIFF_MIN == POINTER_DIFF_MIN);
+	C99_CHECK(SIZE_MAX == POINTER_SIZE_MAX);
 }
 
 /* Checks the macros that make constants of the types. */
