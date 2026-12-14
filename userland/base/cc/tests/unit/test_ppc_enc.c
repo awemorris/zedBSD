@@ -616,6 +616,35 @@ static const struct ppc_reloc_vector ppc_reloc_vectors[] = {
 	{ "ba foo", 0, "48000002", 2, 0, 0, "ADDR24" },
 	{ "bca 12, 2, foo", 1, "41820002", 7, 0, 0, "ADDR14" },
 	{ "nop\nnop\nbl foo", 1, "60000000 60000000 48000001", 10, 8, 0, "the offset of the field is that of the instruction" },
+	/* The thread-local halves, 64-bit mode: r13 is the thread pointer; the types are those of the 64-bit ELF table. */
+	{ "addis %r3, %r13, foo@tprel@ha", 1, "3C6D0000", 72, 2, 0, "addis 15<<26 | rD 3<<21 | rA 13<<16; TPREL16_HA" },
+	{ "addi %r3, %r3, foo@tprel@l", 1, "38630000", 70, 2, 0, "addi 14<<26 | rD 3<<21 | rA 3<<16; TPREL16_LO (D form)" },
+	{ "addis %r3, %r13, foo@tprel@h", 1, "3C6D0000", 71, 2, 0, "TPREL16_HI" },
+	{ "addi %r3, %r13, foo@tprel", 1, "386D0000", 69, 2, 0, "TPREL16" },
+	{ "lwz %r3, foo@tprel@l(%r3)", 1, "80630000", 70, 2, 0, "a D-form load keeps TPREL16_LO" },
+	{ "ld %r3, foo@tprel@l(%r3)", 1, "E8630000", 96, 2, 0, "ld 58<<26 | rD 3<<21 | rA 3<<16; a DS-form load takes TPREL16_LO_DS" },
+	{ "ld %r3, foo@tprel(%r13)", 1, "E86D0000", 95, 2, 0, "a DS-form load takes TPREL16_DS" },
+	{ "addis %r9, %r2, foo@got@tprel@ha", 1, "3D220000", 90, 2, 0, "rD 9<<21 | rA 2<<16; GOT_TPREL16_HA" },
+	{ "ld %r9, foo@got@tprel@l(%r9)", 1, "E9290000", 88, 2, 0, "ld rD 9<<21 | rA 9<<16; GOT_TPREL16_LO_DS (the DS form of _LO)" },
+	{ "ld %r9, foo@got@tprel(%r2)", 1, "E9220000", 87, 2, 0, "GOT_TPREL16_DS" },
+	{ "addis %r3, %r2, foo@got@tlsgd@ha", 1, "3C620000", 82, 2, 0, "GOT_TLSGD16_HA" },
+	{ "addi %r3, %r3, foo@got@tlsgd@l", 1, "38630000", 80, 2, 0, "GOT_TLSGD16_LO" },
+	{ "addi %r3, %r2, foo@got@tlsgd", 1, "38620000", 79, 2, 0, "GOT_TLSGD16" },
+	{ "add %r9, %r9, foo@tls", 1, "7D296A14", 67, 0, 0, "add 31<<26 | rD 9<<21 | rA 9<<16 | rB 13<<11 | xo 266<<1; TLS marks the instruction" },
+	{ "lwzx %r0, %r9, foo@tls", 1, "7C09682E", 67, 0, 0, "lwzx xo 23<<1 with rB 13; TLS" },
+	/* The same in the 32-bit mode: r2 is the thread pointer; the types are those of the 32-bit ELF table. */
+	{ "addis %r3, %r2, foo@tprel@ha", 0, "3C620000", 72, 2, 0, "TPREL16_HA" },
+	{ "addi %r3, %r3, foo@tprel@l", 0, "38630000", 70, 2, 0, "TPREL16_LO" },
+	{ "addis %r3, %r2, foo@tprel@h", 0, "3C620000", 71, 2, 0, "TPREL16_HI" },
+	{ "addi %r3, %r2, foo@tprel", 0, "38620000", 69, 2, 0, "TPREL16" },
+	{ "lwz %r9, foo@got@tprel(%r30)", 0, "813E0000", 87, 2, 0, "lwz 32<<26 | rD 9<<21 | rA 30<<16; GOT_TPREL16" },
+	{ "lwz %r9, foo@got@tprel@l(%r9)", 0, "81290000", 88, 2, 0, "GOT_TPREL16_LO" },
+	{ "addis %r9, %r30, foo@got@tprel@ha", 0, "3D3E0000", 90, 2, 0, "GOT_TPREL16_HA" },
+	{ "addi %r3, %r30, foo@got@tlsgd", 0, "387E0000", 79, 2, 0, "GOT_TLSGD16" },
+	{ "addis %r3, %r30, foo@got@tlsgd@ha", 0, "3C7E0000", 82, 2, 0, "GOT_TLSGD16_HA" },
+	{ "addi %r3, %r3, foo@got@tlsgd@l", 0, "38630000", 80, 2, 0, "GOT_TLSGD16_LO" },
+	{ "add %r9, %r9, foo@tls", 0, "7D291214", 67, 0, 0, "rB 2<<11; R_PPC_TLS" },
+	{ "lwzx %r0, %r9, foo@tls", 0, "7C09102E", 67, 0, 0, "lwzx with rB 2" },
 	{ "nop\naddi %r3, %r4, foo@l", 0, "60000000 38640000", 4, 6, 0, "the halfword of the second word is at offset 6" },
 };
 
@@ -954,6 +983,10 @@ static const struct format_row format_rows[] = {
 	{ 1, "ldu r3,d8:r4", "ldu\t%r3, 8(%r4)", "ldu has xo 1" },
 	{ 0, "addis r2,r2,s7~8@m3", "addis\t%r2, %r2, sym7-sym8@ha", "a difference of two symbols with its modifier" },
 	{ 0, "addi r3,r4,s7+4~8", "addi\t%r3, %r4, sym7-sym8+4", "a difference with a constant" },
+	{ 1, "add r9,r9,s1@m28", "add\t%r9, %r9, sym1@tls", "the thread pointer operand keeps its modifier" },
+	{ 0, "addi r3,r3,s2@m19", "addi\t%r3, %r3, sym2@tprel@l", "the half of a thread-pointer offset" },
+	{ 1, "ld r9,ds3@m23:r9", "ld\t%r9, sym3@got@tprel@l(%r9)", "a DS-form load of a GOT entry of the thread-pointer offset" },
+	{ 0, "addi r3,r3,s4@m27", "addi\t%r3, %r3, sym4@got@tlsgd@ha", "the adjusted high half of the general-dynamic entry" },
 };
 static void open_diagnostic_stream(void);
 static void make_test_ops(void);
@@ -983,6 +1016,8 @@ static void test_enc_apply_fixup(void);
 static void test_enc_errors(void);
 static void test_enc_format(void);
 static void test_enc_data_and_fill(void);
+static void check_tls_call(int mode64, const char *text, uint32_t first_type, uint32_t second_type);
+static void test_enc_tls(void);
 
 /*
  * Opens the scratch file the assembler's messages are written to, once.
@@ -1983,7 +2018,11 @@ test_enc_modifiers(void)
 	CHECK_U64(ppc_as_modifier(""), 0);
 	CHECK_U64(ppc_as_modifier("lo"), 0);
 	CHECK_U64(ppc_as_modifier("hi"), 0);
-	CHECK_U64(ppc_as_modifier("tls"), 0);
+	CHECK_U64(ppc_as_modifier("tprel"), PPC_MOD_TPREL);
+	CHECK_U64(ppc_as_modifier("tls"), PPC_MOD_TLS);
+	CHECK_U64(ppc_as_modifier("tlsgd"), PPC_MOD_TLSGD);
+	CHECK_U64(ppc_as_modifier("tprel@l"), 0);
+	CHECK_U64(ppc_as_modifier("dtprel"), 0);
 	CHECK_U64(ppc_as_modifier("hab"), 0);
 
 	/* The idioms of the start files: the TOC or GOT pointer from the place of a bcl, the frame set-up, and the calls. */
@@ -1994,6 +2033,8 @@ test_enc_modifiers(void)
 	/* The numbers are the ones the header lists, in its order. */
 	CHECK_U64(PPC_MOD_L, 1);
 	CHECK_U64(PPC_MOD_LOCALENTRY, 17);
+	CHECK_U64(PPC_MOD_TPREL, 18);
+	CHECK_U64(PPC_MOD_TLSGD, 29);
 }
 
 /*
@@ -2359,6 +2400,194 @@ test_enc_data_and_fill(void)
 }
 
 /*
+ * Checks a call that names a thread-local variable: the two relocations, the marker first and the call target second, both at the instruction.
+ */
+static void
+check_tls_call(
+	int mode64,
+	const char *text,
+	uint32_t first_type,
+	uint32_t second_type)
+{
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	unsigned char expected[4];
+	size_t expected_length;
+	int status;
+
+	/* The text must assemble to the call word with its field zero. */
+	status = assemble_text(mode64, text, &obj, &diag);
+	check_count++;
+	if (status != 0 || diag.error_count != 0) {
+		sprintf(check_message, "[%.300s] did not assemble in the %d-bit mode", text, mode64 ? 64 : 32);
+		check_fail(__FILE__, __LINE__, check_message);
+		zc_obj_free(&obj);
+		return;
+	}
+	expected_length = parse_hex("48000001", expected, sizeof(expected));
+	section = text_section(&obj);
+	check_bytes(text, section->data.data, section->data.length, expected, expected_length);
+
+	/* Two relocations at offset 0 with no addend. */
+	check_count++;
+	if (section->relocs.count != 2) {
+		sprintf(check_message, "[%.300s] left %lu relocations, expected 2", text, (unsigned long)section->relocs.count);
+		check_fail(__FILE__, __LINE__, check_message);
+		zc_obj_free(&obj);
+		return;
+	}
+
+	/* The first marks the argument setup and names the variable. */
+	reloc = zc_vec_at(&section->relocs, 0);
+	CHECK_U64(reloc->type, first_type);
+	CHECK_U64(reloc->offset, 0);
+	CHECK_I64(reloc->addend, 0);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_STR(symbol->name, "x");
+
+	/* The second is the call and names the function. */
+	reloc = zc_vec_at(&section->relocs, 1);
+	CHECK_U64(reloc->type, second_type);
+	CHECK_U64(reloc->offset, 0);
+	CHECK_I64(reloc->addend, 0);
+	symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+	CHECK_STR(symbol->name, "__tls_get_addr");
+	zc_obj_free(&obj);
+}
+
+/*
+ * Checks the thread-local forms: the call with its two relocations in the order of the table of the ABI, the encoder alone, the thread pointer register, and the texts that must be refused.
+ */
+static void
+test_enc_tls(void)
+{
+	static const char *const refused[] = {
+		"addi %r3, %r3, foo@tls",		/* @tls is a register, not a 16-bit field */
+		"add %r3, %r3, foo@tls+4",		/* the register has no offset */
+		"add %r3, foo@tls, %r3",		/* only rB is the thread pointer */
+		"add %r3, %r3, 5@tls",			/* a number has no thread-local symbol */
+		"bl foo(bar)",				/* the argument is a variable with @tlsgd */
+		"bl foo(bar@tprel)",			/* any other modifier is refused */
+		"bl foo(%r3)",				/* a register is not a variable (and bl takes no base) */
+		"bl 8(x@tlsgd)",			/* the call target must be a symbol */
+		"beq foo(x@tlsgd)",			/* only b and bl take the argument */
+		"bl foo(x@tlsgd",			/* the parenthesis is closed */
+		"addi %r3, %r3, foo@tprel@tprel",	/* the modifiers do not combine */
+		"addi %r3, %r3, foo@tls@l",
+		"addis %r3, %r3, foo@got@tprel@h",	/* no HI type is made for the GOT entry of the thread pointer offset */
+		"addis %r3, %r3, foo@got@tlsgd@h",
+		"addi %r3, %r3, foo@dtprel",		/* the dynamic offsets are not made */
+		"bl foo@tlsgd"				/* @tlsgd belongs in the parentheses */
+	};
+	static const char *const refused_64[] = {
+		"addi %r3, %r3, foo@got@tprel@l",	/* the 64-bit type of the low half is the DS one only */
+		"lwz %r3, foo@got@tprel(%r2)",		/* the same: a D-form field has no GOT_TPREL16 in the 64-bit table */
+		"addi %r3, %r3, foo@got@tprel",
+		"ld %r3, foo@got@tlsgd(%r2)"		/* no DS type for the general-dynamic entry */
+	};
+	struct ppc_asm_inst inst;
+	struct ppc_encoded encoded;
+	const char *message;
+	unsigned index;
+	int status;
+
+	/* The call: the marker for the argument setup comes first, then the call target. */
+	check_tls_call(1, "bl __tls_get_addr(x@tlsgd)", ZC_R_PPC64_TLSGD, ZC_R_PPC64_REL24);
+	check_tls_call(0, "bl __tls_get_addr(x@tlsgd)", ZC_R_PPC_TLSGD, ZC_R_PPC_REL24);
+	check_tls_call(0, "bl __tls_get_addr(x@tlsgd)@plt", ZC_R_PPC_TLSGD, ZC_R_PPC_PLTREL24);
+
+	/* The encoder alone gives the same two fixups in the same order. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "bl";
+	inst.operand_count = 1;
+	inst.op[0] = op_symbol(2, 0, 0, 0);
+	inst.op[0].has_argument = 1;
+	inst.op[0].argument = op_symbol(1, 0, 0, PPC_MOD_TLSGD).expr;
+	message = "";
+	status = ppc_encode(&inst, PPC_MODE_64, &encoded, &message);
+	CHECK_I64(status, 0);
+	CHECK_U64(encoded.word, 0x48000001U);
+	CHECK_U64(encoded.fixup_count, 2);
+	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_PPC64_TLSGD);
+	CHECK_U64(encoded.fixups[0].field, PPC_FIELD_NONE);
+	CHECK_U64(encoded.fixups[0].offset, 0);
+	CHECK_U64(encoded.fixups[0].expr.symbol, 1);
+	CHECK_I64(encoded.fixups[0].pc_relative, 0);
+	CHECK_U64(encoded.fixups[1].reloc_type, ZC_R_PPC64_REL24);
+	CHECK_U64(encoded.fixups[1].field, PPC_FIELD_LOW24);
+	CHECK_U64(encoded.fixups[1].offset, 0);
+	CHECK_U64(encoded.fixups[1].expr.symbol, 2);
+	CHECK_I64(encoded.fixups[1].pc_relative, 1);
+
+	/* An argument that is not a variable with @tlsgd is refused by the encoder too. */
+	inst.op[0].argument.modifier = PPC_MOD_TPREL;
+	message = NULL;
+	status = ppc_encode(&inst, PPC_MODE_64, &encoded, &message);
+	CHECK_I64(status, -1);
+	CHECK(message != NULL && message[0] != '\0');
+
+	/* The thread pointer register in the encoder alone: r13 in the 64-bit mode, r2 in the 32-bit mode, with the marker at offset 0 and no field. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "add";
+	inst.operand_count = 3;
+	inst.op[0] = op_gpr(9);
+	inst.op[1] = op_gpr(9);
+	inst.op[2] = op_symbol(1, 0, 0, PPC_MOD_TLS);
+	check_encode_fixup("add rb=x@tls (64)", PPC_MODE_64, &inst, 0x7D296A14U, 1, 0, PPC_FIELD_NONE, ZC_R_PPC64_TLS, 0);
+	check_encode_fixup("add rb=x@tls (32)", PPC_MODE_32, &inst, 0x7D291214U, 1, 0, PPC_FIELD_NONE, ZC_R_PPC_TLS, 0);
+
+	/* The same words through the record form, and no marker when the register is a plain register. */
+	inst.mnemonic = "add.";
+	check_encode_fixup("add. rb=x@tls (64)", PPC_MODE_64, &inst, 0x7D296A15U, 1, 0, PPC_FIELD_NONE, ZC_R_PPC64_TLS, 0);
+	inst.mnemonic = "add";
+	inst.op[2] = op_gpr(13);
+	check_encode_fixup("add rb=r13", PPC_MODE_64, &inst, 0x7D296A14U, 0, 0, PPC_FIELD_NONE, 0, 0);
+
+	/* The 16-bit halves in the encoder alone name the DS and the D types apart: _LO_DS is a different number from _LO. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "ld";
+	inst.operand_count = 2;
+	inst.op[0] = op_gpr(9);
+	inst.op[1] = op_symbol(1, 0, 0, PPC_MOD_GOT_TPREL_L);
+	inst.op[1] = op_mem(&inst.op[1], 9);
+	check_encode_fixup("ld x@got@tprel@l(r9)", PPC_MODE_64, &inst, 0xE9290000U, 1, 2, PPC_FIELD_HALF16DS, ZC_R_PPC64_GOT_TPREL16_LO_DS, 0);
+	inst.mnemonic = "lwz";
+	message = NULL;
+	status = ppc_encode(&inst, PPC_MODE_64, &encoded, &message);
+	CHECK_I64(status, -1);
+	CHECK(message != NULL && message[0] != '\0');
+	check_encode_fixup("lwz x@got@tprel@l(r9)", PPC_MODE_32, &inst, 0x81290000U, 1, 2, PPC_FIELD_HALF16, ZC_R_PPC_GOT_TPREL16_LO, 0);
+	inst.mnemonic = "ld";
+	inst.op[1].expr.modifier = PPC_MOD_TPREL_L;
+	check_encode_fixup("ld x@tprel@l(r9)", PPC_MODE_64, &inst, 0xE9290000U, 1, 2, PPC_FIELD_HALF16DS, ZC_R_PPC64_TPREL16_LO_DS, 0);
+	inst.mnemonic = "lwz";
+	check_encode_fixup("lwz x@tprel@l(r9)", PPC_MODE_64, &inst, 0x81290000U, 1, 2, PPC_FIELD_HALF16, ZC_R_PPC64_TPREL16_LO, 0);
+
+	/* The refused texts. */
+	for (index = 0;
+	     index < ZC_COUNTOF(refused);
+	     index++) {
+		check_rejected(0, refused[index]);
+		check_rejected(1, refused[index]);
+	}
+	for (index = 0;
+	     index < ZC_COUNTOF(refused_64);
+	     index++)
+		check_rejected(1, refused_64[index]);
+
+	/* The same text is accepted where the type exists: the 32-bit mode has the plain GOT_TPREL16 for a D-form field. */
+	check_accepted(0, "lwz %r3, foo@got@tprel(%r30)");
+	check_accepted(0, "addi %r3, %r3, foo@got@tprel@l");
+
+	/* A whole initial-exec and general-dynamic sequence of the 64-bit table assembles, with the relocations in order of the instructions. */
+	check_idiom(1, "addis %r9, %r2, x@got@tprel@ha\nld %r9, x@got@tprel@l(%r9)\nadd %r9, %r9, x@tls\naddis %r3, %r2, x@got@tlsgd@ha\naddi %r3, %r3, x@got@tlsgd@l\nbl __tls_get_addr(x@tlsgd)\nnop", 7 * 4, 7);
+	check_idiom(0, "addis %r9, %r30, x@got@tprel@ha\nlwz %r9, x@got@tprel@l(%r9)\nadd %r9, %r9, x@tls", 3 * 4, 3);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2378,6 +2607,7 @@ main(void)
 	test_enc_errors();
 	test_enc_format();
 	test_enc_data_and_fill();
+	test_enc_tls();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ppc_enc");
