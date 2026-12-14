@@ -890,31 +890,70 @@ describe_fail(
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * The band index to use before any grant.
  *
- * It returns MT792X_BAND_INDEX_AUTO to say the operation is not available yet.
+ * SINGLE chips have one band, 0; AUTO chips let the firmware choose; DBDC
+ * chips run 2.4 GHz as band 0 and 5 GHz as band 1.
+ *
+ * Value(s) referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/main.c (the band_idx an interface gets, 0xff for the MT7925) and
+ * mt7925/mt7925.h (mt7927_band_idx).
  */
 uint8_t
 drv_mt792x_devices_band_index(
 	const struct mt792x_device *row,
 	uint8_t wlan_band)
 {
-	(void)row;
-	(void)wlan_band;
+	/* A missing row names no band mode. */
+	if (row == NULL)
+		return MT792X_BAND_INDEX_AUTO;
 
+	/* A single-band chip always uses band 0. */
+	if (row->band_mode == MT792X_BAND_SINGLE)
+		return 0U;
+
+	/* The firmware chooses the band of an automatic chip. */
+	if (row->band_mode == MT792X_BAND_AUTO)
+		return MT792X_BAND_INDEX_AUTO;
+
+	/* A dual-band chip maps the bands to fixed indexes. */
+	if (row->band_mode == MT792X_BAND_DBDC) {
+		if (wlan_band == WLAN_BAND_2GHZ)
+			return 0U;
+		if (wlan_band == WLAN_BAND_5GHZ)
+			return 1U;
+	}
+
+	/* An unknown band mode or band gets the automatic index. */
 	return MT792X_BAND_INDEX_AUTO;
 }
 
 /*
- * Stands in for the real definition until the module is written.
+ * The mask of hardware bands whose received frames belong to the station.
  *
- * It returns 0 to say the operation is not available yet.
+ * A single-band chip receives band 0 only.  The automatic and dual-band
+ * chips accept both: the reference driver does not filter received frames by
+ * band.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mac.c (mt7925_mac_fill_rx).
  */
 uint32_t
 drv_mt792x_devices_rx_band_mask(
 	const struct mt792x_device *row)
 {
-	(void)row;
+	/* A missing row receives nothing. */
+	if (row == NULL)
+		return 0U;
 
+	/* A single-band chip has band 0 only. */
+	if (row->band_mode == MT792X_BAND_SINGLE)
+		return 0x1U;
+
+	/* Both bands belong to the station. */
+	if (row->band_mode == MT792X_BAND_AUTO || row->band_mode == MT792X_BAND_DBDC)
+		return 0x3U;
+
+	/* An unknown band mode receives nothing. */
 	return 0U;
 }
