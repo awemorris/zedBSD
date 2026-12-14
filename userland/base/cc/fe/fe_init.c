@@ -78,6 +78,7 @@ static void clear_range(struct fe_ctx *ctx, struct fe_init *init, uint64_t offse
 static void clear_bitfield(struct fe_init *init, uint64_t offset, const struct fe_member *bitfield);
 static void choose_union_member(struct fe_ctx *ctx, struct fe_init *init, struct zc_vec *choices, const struct fe_type *type, uint64_t offset, int depth, unsigned position, int designated);
 static void forget_choices(struct zc_vec *choices, uint64_t offset, uint64_t size, int depth);
+ZC_STUB_STATIC static int constexpr_value_exact(struct fe_ctx *ctx, const struct fe_expr *value_expr, const struct fe_type *target_type);
 
 /*
  * Parses an initializer for an object of type and flattens it into scalar stores (C90 6.5.7).
@@ -232,6 +233,23 @@ fe_init_static(
 
 	/* Succeeded: the image and its relocations. */
 	return 0;
+}
+
+/*
+ * Checks the initializer of a constexpr object.
+ */
+int
+fe_init_check_constexpr(
+	struct fe_ctx *ctx,
+	const struct fe_init *init,
+	const struct zc_loc *loc)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(init);
+	ZC_UNUSED_PARAMETER(loc);
+
+	ZC_STUB();
+	return -1;
 }
 
 /*
@@ -1998,4 +2016,19 @@ forget_choices(
 	}
 
 	zc_vec_truncate(choices, kept);
+}
+
+/* Tells whether a constant keeps its value when converted to target_type: 1 or 0. */
+ZC_STUB_STATIC static int
+constexpr_value_exact(
+	struct fe_ctx *ctx,
+	const struct fe_expr *value_expr,
+	const struct fe_type *target_type)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(value_expr);
+	ZC_UNUSED_PARAMETER(target_type);
+
+	ZC_STUB();
+	return 0;
 }

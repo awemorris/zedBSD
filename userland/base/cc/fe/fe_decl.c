@@ -230,6 +230,12 @@ static int declare_enumerator(struct fe_ctx *ctx, const char *name, const struct
 static struct fe_function *function_new(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_type *type, struct fe_derive *derive);
 static int enter_parameters(struct fe_ctx *ctx, const struct fe_derive *derive);
 static int check_object_type(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int has_initializer);
+ZC_STUB_STATIC static int parse_typeof(struct fe_ctx *ctx, struct fe_declspec *spec, int unqual);
+ZC_STUB_STATIC static const struct fe_type *infer_auto_type(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, struct fe_expr *init_expr);
+ZC_STUB_STATIC static int parse_bitint_specifier(struct fe_ctx *ctx, struct fe_declspec *spec);
+ZC_STUB_STATIC static int parse_enum_type_specifier(struct fe_ctx *ctx, struct fe_record *record);
+ZC_STUB_STATIC static const struct fe_type *check_constexpr_object(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc);
+ZC_STUB_STATIC static int same_tag_content(struct fe_ctx *ctx, const struct fe_record *old_record, const struct fe_record *new_record);
 
 /*
  * Parses external declarations until the end of the input.
@@ -5197,5 +5203,95 @@ expect_semicolon(
 		return -1;
 
 	/* Succeeded: the semicolon is taken. */
+	return 0;
+}
+
+/* Reads typeof ( ... ) or typeof_unqual ( ... ) into the specifiers; 0, or -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+parse_typeof(
+	struct fe_ctx *ctx,
+	struct fe_declspec *spec,
+	int unqual)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(spec);
+	ZC_UNUSED_PARAMETER(unqual);
+
+	ZC_STUB();
+	return -1;
+}
+
+/* Infers the type of an auto declaration from its initializer, or NULL after a diagnostic. */
+ZC_STUB_STATIC static const struct fe_type *
+infer_auto_type(
+	struct fe_ctx *ctx,
+	const struct fe_declspec *spec,
+	const struct fe_declarator *declarator,
+	struct fe_expr *init_expr)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(spec);
+	ZC_UNUSED_PARAMETER(declarator);
+	ZC_UNUSED_PARAMETER(init_expr);
+
+	ZC_STUB();
+	return NULL;
+}
+
+/* Reads _BitInt ( constant-expression ) into the specifiers; 0, or -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+parse_bitint_specifier(
+	struct fe_ctx *ctx,
+	struct fe_declspec *spec)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(spec);
+
+	ZC_STUB();
+	return -1;
+}
+
+/* Reads the enum type specifier : type of an enum and fixes its underlying type; 0, or -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+parse_enum_type_specifier(
+	struct fe_ctx *ctx,
+	struct fe_record *record)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(record);
+
+	ZC_STUB();
+	return -1;
+}
+
+/* Checks the type of a constexpr object and returns it const-qualified, or NULL after a diagnostic. */
+ZC_STUB_STATIC static const struct fe_type *
+check_constexpr_object(
+	struct fe_ctx *ctx,
+	const struct fe_declspec *spec,
+	const struct fe_type *type,
+	const struct zc_loc *loc)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(spec);
+	ZC_UNUSED_PARAMETER(type);
+	ZC_UNUSED_PARAMETER(loc);
+
+	ZC_STUB();
+	return NULL;
+}
+
+/* Tells whether two definitions of one tag have the same content: 1 or 0. */
+ZC_STUB_STATIC static int
+same_tag_content(
+	struct fe_ctx *ctx,
+	const struct fe_record *old_record,
+	const struct fe_record *new_record)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(old_record);
+	ZC_UNUSED_PARAMETER(new_record);
+
+	ZC_STUB();
 	return 0;
 }
