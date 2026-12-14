@@ -129,9 +129,19 @@ static int vla_pointee_size(struct fe_irgen *gen, const struct fe_type *pointer_
 static struct ir_operand scale_index_by(struct fe_irgen *gen, struct ir_operand index, const struct fe_type *index_type, struct ir_operand size);
 static int gen_sizeof_vla(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static void gen_vla_restore_to(struct fe_irgen *gen, unsigned depth);
-ZC_STUB_STATIC static int gen_atomic_load(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type, struct fe_value *value);
-ZC_STUB_STATIC static int gen_atomic_store(struct fe_irgen *gen, const struct fe_value *address, enum ir_type type, struct ir_operand value);
-ZC_STUB_STATIC static int gen_atomic_compound(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static const struct fe_type *atomic_type_of(const struct fe_type *type);
+static const struct fe_type *lvalue_atomic_type(const struct fe_expr *expr);
+static int atomic_is_lock_free(uint64_t size);
+static struct ir_call *atomic_call_new(struct fe_irgen *gen, const char *name, unsigned arg_count);
+static void atomic_call_arg(struct ir_call *call, unsigned index, struct ir_operand value, enum ir_type type, enum ir_ext ext);
+static struct ir_operand atomic_call_emit(struct fe_irgen *gen, struct ir_call *call, int returns_bool);
+static void atomic_slot_store(struct fe_irgen *gen, struct ir_operand address, unsigned align, enum ir_type type, struct ir_operand value);
+static struct ir_operand atomic_slot_load(struct fe_irgen *gen, struct ir_operand address, unsigned align, enum ir_type type);
+static int gen_atomic_load(struct fe_irgen *gen, const struct fe_value *address, const struct fe_type *atomic_type, struct fe_value *value);
+static int gen_atomic_store(struct fe_irgen *gen, const struct fe_value *address, const struct fe_type *atomic_type, const struct fe_value *source);
+static int atomic_rmw_operation(enum fe_punct punct, enum ir_rmw_op *rmw, enum ir_op *op);
+static struct ir_operand atomic_step_value(struct fe_irgen *gen, const struct fe_type *type, int is_increment, struct ir_operand old);
+static int gen_atomic_compound(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_complex_arith(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_complex_compare(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_complex_convert(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
@@ -622,7 +632,9 @@ fe_irgen_rvalue(
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
+	struct fe_value object;
 	struct ir_operand loaded;
+	const struct fe_type *atomic_type;
 	enum ir_type type;
 	int status;
 
@@ -630,6 +642,17 @@ fe_irgen_rvalue(
 	status = fe_irgen_expr(gen, expr, value);
 	if (status != 0)
 		return -1;
+
+	/* An atomic object is read by an atomic operation, an aggregate too. */
+	atomic_type = NULL;
+	if (value->kind == FE_VALUE_ADDRESS)
+		atomic_type = lvalue_atomic_type(expr);
+
+	if (atomic_type != NULL) {
+		object = *value;
+		status = gen_atomic_load(gen, &object, atomic_type, value);
+		return status;
+	}
 
 	/* A scalar object is read from its address. */
 	if (value->kind == FE_VALUE_ADDRESS && value->type != IR_BLK) {
@@ -1941,6 +1964,7 @@ local_slot(
 {
 	struct ir_slot *slot;
 	const struct fe_type *type;
+	const struct fe_type *atomic_type;
 	uint64_t size;
 	unsigned align;
 	uint32_t number;
@@ -1964,11 +1988,13 @@ local_slot(
 	number = ir_slot_new(gen->func, size, align, symbol->name);
 	symbol->slot = number + 1;
 
-	/* A scalar whose address is never taken may live in a register; the others stay in memory. */
+	/* A scalar whose address is never taken may live in a register; a volatile or atomic object and the others stay in memory. */
 	is_scalar = fe_type_is_scalar(type);
 	is_volatile = type_is_volatile(type);
+	atomic_type = atomic_type_of(type);
 	if (is_scalar != 0 &&
 	    is_volatile == 0 &&
+	    atomic_type == NULL &&
 	    symbol->address_taken == 0 &&
 	    gen->function->calls_returns_twice == 0) {
 		slot = ir_slot_at(gen->func, number);
@@ -2764,6 +2790,7 @@ gen_assign(
 	struct ir_operand destination;
 	struct ir_operand source;
 	struct ir_operand stored;
+	const struct fe_type *atomic_type;
 	enum ir_type ir_type;
 	uint64_t size;
 	unsigned align;
@@ -2777,6 +2804,24 @@ gen_assign(
 	status = fe_irgen_rvalue(gen, expr->right, &right);
 	if (status != 0)
 		return -1;
+
+	/* An atomic object takes the value by an atomic write; the value of the assignment is the value written. */
+	atomic_type = lvalue_atomic_type(expr->left);
+	if (atomic_type != NULL) {
+		status = gen_atomic_store(gen, &left, atomic_type, &right);
+		if (status != 0)
+			return -1;
+
+		if (left.type == IR_BLK) {
+			align = fe_type_align(gen->ctx, expr->type);
+			set_address(value, address_operand(gen, &right), IR_BLK, 0, align, 0);
+			return 0;
+		}
+
+		ir_type = fe_type_ir(gen->ctx, expr->type);
+		set_scalar(value, ir_type, right.operand);
+		return 0;
+	}
 
 	/* An aggregate is copied byte for byte. */
 	if (left.kind == FE_VALUE_ADDRESS && left.type == IR_BLK) {
@@ -2814,6 +2859,7 @@ gen_compound_assign(
 	struct ir_operand result;
 	struct ir_operand stored;
 	const struct fe_type *computation;
+	const struct fe_type *atomic_type;
 	struct ir_operand size;
 	enum ir_type ir_type;
 	int is_complex;
@@ -2823,6 +2869,13 @@ gen_compound_assign(
 	is_complex = fe_type_is_complex(expr->type_operand);
 	if (is_complex != 0) {
 		status = gen_complex_arith(gen, expr, value);
+		return status;
+	}
+
+	/* An atomic object is read and written as one operation. */
+	atomic_type = lvalue_atomic_type(expr->left);
+	if (atomic_type != NULL) {
+		status = gen_atomic_compound(gen, expr, value);
 		return status;
 	}
 
@@ -2882,6 +2935,7 @@ gen_incdec(
 	struct ir_operand stored;
 	struct ir_operand truth;
 	const struct fe_type *type;
+	const struct fe_type *atomic_type;
 	struct ir_operand size;
 	enum ir_type ir_type;
 	enum ir_op op;
@@ -2889,6 +2943,13 @@ gen_incdec(
 	int is_post;
 	int is_float;
 	int status;
+
+	/* An atomic object is read and written as one operation. */
+	atomic_type = lvalue_atomic_type(expr->left);
+	if (atomic_type != NULL) {
+		status = gen_atomic_compound(gen, expr, value);
+		return status;
+	}
 
 	/* The object is addressed once and read. */
 	status = fe_irgen_expr(gen, expr->left, &left);
@@ -4843,52 +4904,691 @@ gen_sizeof_vla(
 	return 0;
 }
 
-/* Generates an atomic load. */
-ZC_STUB_STATIC static int
-gen_atomic_load(
-	struct fe_irgen *gen,
-	const struct fe_value *address,
-	enum ir_type type,
-	struct fe_value *value)
+/*
+ * Returns the type when it is an atomic object type, NULL otherwise.
+ *
+ * Procedure referenced: [C17] 6.7.3p3 (the atomic qualifier is never applied
+ * to an array type, so an array of atomic objects has atomic elements and is
+ * not itself atomic).
+ */
+static const struct fe_type *
+atomic_type_of(
+	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(value);
+	/* An array is not atomic; its elements are. */
+	if (type->kind == FE_TY_ARRAY)
+		return NULL;
 
-	ZC_STUB();
+	/* The qualifier makes the object atomic. */
+	if ((type->quals & FE_QUAL_ATOMIC) != 0)
+		return type;
+
+	/* Nothing makes it atomic. */
+	return NULL;
+}
+
+/*
+ * Returns the atomic type of the object an lvalue designates, or NULL when the object is not atomic.
+ *
+ * The typing strips the qualifiers from the type of an lvalue that is read,
+ * so the answer is found from the object itself.  A member of an atomic
+ * structure is refused by the typing, so only a member that is atomic by
+ * itself counts.
+ */
+static const struct fe_type *
+lvalue_atomic_type(
+	const struct fe_expr *expr)
+{
+	const struct fe_type *atomic_type;
+
+	/* Each kind of lvalue keeps its qualifiers in a different place. */
+	switch (expr->kind) {
+	case FE_E_IDENT:
+		if (expr->symbol == NULL)
+			return NULL;
+
+		atomic_type = atomic_type_of(expr->symbol->type);
+		return atomic_type;
+
+	case FE_E_DEREF:
+		if (expr->left->type->kind != FE_TY_POINTER)
+			return NULL;
+
+		atomic_type = atomic_type_of(expr->left->type->base);
+		return atomic_type;
+
+	case FE_E_ARROW:
+	case FE_E_MEMBER:
+		atomic_type = atomic_type_of(expr->member->type);
+		return atomic_type;
+
+	default:
+		break;
+	}
+
+	/* Any other node is not an object with a declared type. */
+	return NULL;
+}
+
+/*
+ * Tells whether an atomic object of the size is accessed by one instruction: 1 or 0.
+ *
+ * Values referenced: [C17] 7.17.5 and the sizes of the integer types of the
+ * three targets (a lock-free access is one of 1, 2, 4 or 8 bytes; any other
+ * size goes through the generic functions of the library).
+ */
+static int
+atomic_is_lock_free(
+	uint64_t size)
+{
+	/* The sizes of the integer types. */
+	if (size == 1 || size == 2 || size == 4 || size == 8)
+		return 1;
+
+	/* Anything else is not lock-free. */
 	return 0;
 }
 
-/* Generates an atomic store. */
-ZC_STUB_STATIC static int
-gen_atomic_store(
+/* Starts a call to a generic atomic function of the library: a direct call of a function declared by its name. */
+static struct ir_call *
+atomic_call_new(
 	struct fe_irgen *gen,
-	const struct fe_value *address,
+	const char *name,
+	unsigned arg_count)
+{
+	struct ir_call *call;
+	uint32_t number;
+
+	/* The library function is an undefined external symbol of the module. */
+	number = ir_symbol_get(gen->module, name, IR_SYM_FUNCTION);
+
+	call = ir_call_new(gen->module, arg_count);
+	call->callee = ir_opd_global(number, 0);
+	call->arg_count = arg_count;
+	call->fixed_count = arg_count;
+	call->variadic = 0;
+	call->unprototyped = 0;
+
+	/* Succeeded: the call, whose arguments the caller fills. */
+	return call;
+}
+
+/* Sets one argument of a call to a generic atomic function. */
+static void
+atomic_call_arg(
+	struct ir_call *call,
+	unsigned index,
+	struct ir_operand value,
+	enum ir_type type,
+	enum ir_ext ext)
+{
+	/* The value, its type and how a narrow integer is widened. */
+	call->args[index].value = value;
+	call->args[index].type = type;
+	call->args[index].ext = ext;
+}
+
+/*
+ * Emits a call to a generic atomic function and returns its truth result as an I32 operand, or none for a function without a result.
+ *
+ * Values referenced: the generic functions of the library (__atomic_load,
+ * __atomic_store, __atomic_compare_exchange) take the size as a size_t, the
+ * objects as pointers and the orders as int; the compare-exchange returns a
+ * _Bool.
+ */
+static struct ir_operand
+atomic_call_emit(
+	struct fe_irgen *gen,
+	struct ir_call *call,
+	int returns_bool)
+{
+	struct ir_operand widened;
+	ir_vreg result;
+
+	/* A function with a result returns a _Bool, which is an I8 that is zero extended. */
+	call->ret_type = IR_VOID;
+	call->ret_ext = IR_EXT_NONE;
+	if (returns_bool != 0) {
+		call->ret_type = IR_I8;
+		call->ret_ext = IR_EXT_ZERO;
+	}
+
+	current_block(gen);
+	result = ir_emit_call(&gen->builder, call);
+	if (returns_bool == 0)
+		return ir_opd_none();
+
+	/* The truth value is widened to the type a branch tests. */
+	widened = emit_convert(gen, IR_ZEXT, IR_I32, IR_I8, ir_opd_vreg(result));
+
+	/* Succeeded: the truth value. */
+	return widened;
+}
+
+/* Stores a value of an IR type to a temporary of the function. */
+static void
+atomic_slot_store(
+	struct fe_irgen *gen,
+	struct ir_operand address,
+	unsigned align,
 	enum ir_type type,
 	struct ir_operand value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(address);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_value holder;
 
-	ZC_STUB();
+	/* The temporary is plain memory, written as the type the value has. */
+	set_address(&holder, address, type, 0, align, 0);
+	emit_store(gen, &holder, type, value);
+}
+
+/* Loads a value of an IR type from a temporary of the function. */
+static struct ir_operand
+atomic_slot_load(
+	struct fe_irgen *gen,
+	struct ir_operand address,
+	unsigned align,
+	enum ir_type type)
+{
+	struct fe_value holder;
+	ir_vreg loaded;
+
+	/* The temporary is plain memory, read as the type the caller asks for. */
+	set_address(&holder, address, type, 0, align, 0);
+	loaded = emit_load(gen, &holder, type);
+
+	/* Succeeded: the register that holds the value. */
+	return ir_opd_vreg(loaded);
+}
+
+/*
+ * Generates the atomic load of an object of an atomic type.
+ *
+ * A lock-free integer or pointer is one instruction.  A floating or aggregate
+ * object of a lock-free size is read as the integer of the same width and
+ * passes through a temporary, because the IR has no cast of bits; any other
+ * size goes through the generic function of the library.  The value is
+ * sequentially consistent.
+ *
+ * Procedure referenced: [C17] 6.3.2.1p2 (an lvalue that has atomic type is
+ * converted by an atomic read of the object) and 7.17.7.2p1 (the load of
+ * the generic function is sequentially consistent).
+ */
+static int
+gen_atomic_load(
+	struct fe_irgen *gen,
+	const struct fe_value *address,
+	const struct fe_type *atomic_type,
+	struct fe_value *value)
+{
+	struct ir_call *call;
+	struct ir_operand object;
+	struct ir_operand slot_address;
+	struct ir_operand loaded;
+	enum ir_type ir_type;
+	enum ir_type integer_type;
+	uint64_t size;
+	unsigned align;
+	uint32_t slot;
+	ir_vreg vreg;
+	int is_lock_free;
+	int is_float;
+	int is_block;
+
+	size = fe_type_size(gen->ctx, atomic_type, &gen->builder.loc);
+	align = fe_type_align(gen->ctx, atomic_type);
+	ir_type = fe_type_ir(gen->ctx, atomic_type);
+	is_block = 0;
+	if (ir_type == IR_BLK)
+		is_block = 1;
+
+	is_float = is_float_type(atomic_type);
+	is_lock_free = atomic_is_lock_free(size);
+	object = address_operand(gen, address);
+
+	/* A lock-free integer or pointer is read by one instruction. */
+	if (is_lock_free != 0 && is_float == 0 && is_block == 0) {
+		current_block(gen);
+		vreg = ir_emit_atomic_load(&gen->builder, ir_type, object, IR_ORDER_SEQ_CST);
+		set_scalar(value, ir_type, ir_opd_vreg(vreg));
+		return 0;
+	}
+
+	/* The other values arrive in a temporary of the function. */
+	slot = temporary_slot(gen, size, align);
+	slot_address = emit_slot_address(gen, slot);
+
+	/* A lock-free size is read as the integer of the same width. */
+	if (is_lock_free != 0) {
+		integer_type = unit_ir_type((unsigned)size);
+		current_block(gen);
+		vreg = ir_emit_atomic_load(&gen->builder, integer_type, object, IR_ORDER_SEQ_CST);
+		atomic_slot_store(gen, slot_address, align, integer_type, ir_opd_vreg(vreg));
+	} else {
+		/* Any other size is read by the generic function of the library. */
+		call = atomic_call_new(gen, "__atomic_load", 4);
+		atomic_call_arg(call, 0, immediate(address_ir_type(gen), size), address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 1, object, address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 2, slot_address, address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 3, immediate(IR_I32, IR_ORDER_SEQ_CST), IR_I32, IR_EXT_SIGN);
+		atomic_call_emit(gen, call, 0);
+	}
+
+	/* An aggregate is the address of the temporary. */
+	if (is_block != 0) {
+		set_address(value, slot_address, IR_BLK, 0, align, 0);
+		return 0;
+	}
+
+	/* A floating value is read from the temporary as the type it has. */
+	loaded = atomic_slot_load(gen, slot_address, align, ir_type);
+	set_scalar(value, ir_type, loaded);
+
+	/* Succeeded: the value the object held. */
 	return 0;
 }
 
-/* Generates an atomic compound assignment (C11 6.5.16.2) */
-ZC_STUB_STATIC static int
+/*
+ * Generates the atomic store of a value to an object of an atomic type.
+ *
+ * The source is a scalar value or the address of an aggregate of the same
+ * type.  The sizes and the passes through a temporary are those of the load.
+ *
+ * Procedure referenced: [C17] 6.5.16.1p2 (the value of the right operand is
+ * stored in the object by an atomic write) and 7.17.7.1p1.
+ */
+static int
+gen_atomic_store(
+	struct fe_irgen *gen,
+	const struct fe_value *address,
+	const struct fe_type *atomic_type,
+	const struct fe_value *source)
+{
+	struct ir_call *call;
+	struct ir_operand object;
+	struct ir_operand source_address;
+	struct ir_operand integer;
+	enum ir_type ir_type;
+	enum ir_type integer_type;
+	uint64_t size;
+	unsigned align;
+	unsigned source_align;
+	uint32_t slot;
+	int is_lock_free;
+	int is_float;
+	int is_block;
+
+	size = fe_type_size(gen->ctx, atomic_type, &gen->builder.loc);
+	align = fe_type_align(gen->ctx, atomic_type);
+	ir_type = fe_type_ir(gen->ctx, atomic_type);
+	is_block = 0;
+	if (ir_type == IR_BLK)
+		is_block = 1;
+
+	is_float = is_float_type(atomic_type);
+	is_lock_free = atomic_is_lock_free(size);
+	object = address_operand(gen, address);
+
+	/* A lock-free integer or pointer is written by one instruction. */
+	if (is_lock_free != 0 && is_float == 0 && is_block == 0) {
+		current_block(gen);
+		ir_emit_atomic_store(&gen->builder, ir_type, object, source->operand, IR_ORDER_SEQ_CST);
+		return 0;
+	}
+
+	/* An aggregate is already in memory, with the alignment its own type has. */
+	if (is_block != 0) {
+		source_address = address_operand(gen, source);
+		source_align = fe_type_align(gen->ctx, atomic_type->unqualified);
+	} else {
+		/* A floating value is put in a temporary so that its bits can be read as an integer. */
+		slot = temporary_slot(gen, size, align);
+		source_address = emit_slot_address(gen, slot);
+		source_align = align;
+		atomic_slot_store(gen, source_address, source_align, ir_type, source->operand);
+	}
+
+	/* A lock-free size is written as the integer of the same width. */
+	if (is_lock_free != 0) {
+		integer_type = unit_ir_type((unsigned)size);
+		integer = atomic_slot_load(gen, source_address, source_align, integer_type);
+		current_block(gen);
+		ir_emit_atomic_store(&gen->builder, integer_type, object, integer, IR_ORDER_SEQ_CST);
+		return 0;
+	}
+
+	/* Any other size is written by the generic function of the library. */
+	call = atomic_call_new(gen, "__atomic_store", 4);
+	atomic_call_arg(call, 0, immediate(address_ir_type(gen), size), address_ir_type(gen), IR_EXT_NONE);
+	atomic_call_arg(call, 1, object, address_ir_type(gen), IR_EXT_NONE);
+	atomic_call_arg(call, 2, source_address, address_ir_type(gen), IR_EXT_NONE);
+	atomic_call_arg(call, 3, immediate(IR_I32, IR_ORDER_SEQ_CST), IR_I32, IR_EXT_SIGN);
+	atomic_call_emit(gen, call, 0);
+
+	/* Succeeded: the object holds the value. */
+	return 0;
+}
+
+/*
+ * Maps the operator of a compound assignment to the read-modify-write operation that does it, and the IR operation that repeats it on the old value.
+ *
+ * Returns 1 with both set for + - & | ^, and 0 for an operator only a compare-exchange loop can do.
+ */
+static int
+atomic_rmw_operation(
+	enum fe_punct punct,
+	enum ir_rmw_op *rmw,
+	enum ir_op *op)
+{
+	/* The operators an atomic read-modify-write instruction has. */
+	switch (punct) {
+	case FE_P_PLUS:
+		*rmw = IR_RMW_ADD;
+		*op = IR_ADD;
+		return 1;
+
+	case FE_P_MINUS:
+		*rmw = IR_RMW_SUB;
+		*op = IR_SUB;
+		return 1;
+
+	case FE_P_AMP:
+		*rmw = IR_RMW_AND;
+		*op = IR_AND;
+		return 1;
+
+	case FE_P_PIPE:
+		*rmw = IR_RMW_OR;
+		*op = IR_OR;
+		return 1;
+
+	case FE_P_CARET:
+		*rmw = IR_RMW_XOR;
+		*op = IR_XOR;
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Every other operator needs the loop. */
+	return 0;
+}
+
+/* Steps a value of an atomic floating type or _Bool by one for ++ and -- and returns the new value. */
+static struct ir_operand
+atomic_step_value(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	int is_increment,
+	struct ir_operand old)
+{
+	struct ir_operand one;
+	struct ir_operand updated;
+	struct ir_operand wide;
+	struct ir_operand truth;
+	enum ir_type ir_type;
+	enum ir_op op;
+	int is_float;
+
+	ir_type = fe_type_ir(gen->ctx, type);
+	is_float = is_float_type(type);
+
+	/* A floating value moves by 1.0. */
+	if (is_float != 0) {
+		one = float_one(gen, type);
+		op = IR_FSUB;
+		if (is_increment != 0)
+			op = IR_FADD;
+
+		updated = emit_binary(gen, op, ir_type, old, one);
+		return updated;
+	}
+
+	/* A _Bool moves by one and becomes 1 unless the result is 0. */
+	wide = emit_convert(gen, IR_ZEXT, IR_I32, IR_I8, old);
+	op = IR_SUB;
+	if (is_increment != 0)
+		op = IR_ADD;
+
+	updated = emit_binary(gen, op, IR_I32, wide, ir_opd_imm(1));
+	truth = emit_compare(gen, IR_ICMP, IR_NE, IR_I32, updated, ir_opd_imm(0));
+	updated = emit_convert(gen, IR_TRUNC, IR_I8, IR_I32, truth);
+
+	/* Succeeded: the stepped value. */
+	return updated;
+}
+
+/*
+ * Generates a compound assignment, ++ or -- on an object of an atomic type, with the object read and written as one operation.
+ *
+ * An integer or pointer of a lock-free size with + - & | ^ ++ -- is one
+ * atomic read-modify-write instruction.  Every other operation, and every one
+ * on a floating or _Bool object or one of a size that is not lock-free, loops
+ * on a compare-exchange: read the old value, compute the new one, replace the
+ * old by the new if nothing changed in between, else try again with the
+ * value the failed exchange saw.  The value of the expression is the new
+ * value, except for the postfix forms, whose value is the old one.
+ *
+ * Procedure referenced: [C17] 6.5.16.2p3 (a compound assignment of an
+ * atomic object is a read-modify-write operation with sequentially
+ * consistent order, and the footnote's compare-exchange loop does it in
+ * general) and 6.5.2.4p2, 6.5.3.1p2 (the postfix and prefix forms are the
+ * same operation with 1 as the right operand).
+ */
+static int
 gen_atomic_compound(
 	struct fe_irgen *gen,
 	const struct fe_expr *expr,
 	struct fe_value *value)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(expr);
-	ZC_UNUSED_PARAMETER(value);
+	struct fe_value left;
+	struct fe_value right;
+	struct ir_call *call;
+	struct ir_block *head;
+	struct ir_block *done;
+	struct ir_operand object;
+	struct ir_operand delta;
+	struct ir_operand count;
+	struct ir_operand size_operand;
+	struct ir_operand old;
+	struct ir_operand updated;
+	struct ir_operand desired;
+	struct ir_operand old_address;
+	struct ir_operand new_address;
+	struct ir_operand exchanged;
+	struct ir_operand current;
+	struct ir_operand result;
+	const struct fe_type *atomic_type;
+	const struct fe_type *type;
+	const struct fe_type *computation;
+	enum ir_rmw_op rmw;
+	enum ir_op op;
+	enum ir_type ir_type;
+	enum ir_type integer_type;
+	uint64_t size;
+	unsigned align;
+	uint32_t slot;
+	ir_vreg vreg;
+	int is_increment;
+	int is_post;
+	int is_incdec;
+	int is_lock_free;
+	int is_float;
+	int is_pointer;
+	int is_integer;
+	int is_rmw;
+	int status;
 
-	ZC_STUB();
+	/* The object is addressed once. */
+	status = fe_irgen_expr(gen, expr->left, &left);
+	if (status != 0)
+		return -1;
+
+	atomic_type = lvalue_atomic_type(expr->left);
+	type = atomic_type->unqualified;
+	ir_type = fe_type_ir(gen->ctx, type);
+	size = fe_type_size(gen->ctx, atomic_type, &gen->builder.loc);
+	align = fe_type_align(gen->ctx, atomic_type);
+	is_float = is_float_type(type);
+	is_pointer = 0;
+	if (type->kind == FE_TY_POINTER)
+		is_pointer = 1;
+
+	is_lock_free = atomic_is_lock_free(size);
+	object = address_operand(gen, &left);
+
+	/* The form of the expression: ++ and -- step by one, and a postfix form yields the old value. */
+	is_incdec = 1;
+	is_increment = 1;
+	is_post = 0;
+	computation = type;
+	if (expr->kind == FE_E_COMPOUND) {
+		is_incdec = 0;
+		computation = expr->type_operand;
+	} else if (expr->kind == FE_E_POST_DEC || expr->kind == FE_E_PRE_DEC) {
+		is_increment = 0;
+	}
+
+	if (expr->kind == FE_E_POST_INC || expr->kind == FE_E_POST_DEC)
+		is_post = 1;
+
+	/* The right operand is evaluated once, before the object is touched. */
+	delta = ir_opd_none();
+	count = ir_opd_none();
+	if (is_incdec == 0) {
+		status = fe_irgen_rvalue(gen, expr->right, &right);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Chooses between the instruction and the loop. */
+	is_integer = fe_type_is_integer(computation);
+	is_rmw = 0;
+	rmw = IR_RMW_ADD;
+	op = IR_ADD;
+	if (is_lock_free != 0 && is_float == 0 && type->kind != FE_TY_BOOL) {
+		if (is_incdec != 0) {
+			is_rmw = 1;
+			if (is_increment == 0) {
+				rmw = IR_RMW_SUB;
+				op = IR_SUB;
+			}
+		} else if (is_pointer != 0 || is_integer != 0) {
+			is_rmw = atomic_rmw_operation(expr->op, &rmw, &op);
+		}
+	}
+
+	/* The instruction takes the operand as a value of the object's type. */
+	if (is_rmw != 0) {
+		if (is_pointer != 0) {
+			status = vla_pointee_size(gen, type, &size_operand);
+			if (status != 0)
+				return -1;
+
+			if (is_incdec != 0)
+				delta = size_operand;
+			else
+				delta = scale_index_by(gen, right.operand, expr->right->type, size_operand);
+		} else if (is_incdec != 0) {
+			delta = immediate(ir_type, 1);
+		} else {
+			delta = convert_operand(gen, right.operand, expr->right->type, type);
+		}
+
+		current_block(gen);
+		vreg = ir_emit_atomic_rmw(&gen->builder, rmw, ir_type, object, delta, IR_ORDER_SEQ_CST);
+		old = ir_opd_vreg(vreg);
+
+		/* The new value is the old one with the operation done again. */
+		updated = emit_binary(gen, op, ir_type, old, delta);
+		result = updated;
+		if (is_post != 0)
+			result = old;
+
+		set_scalar(value, ir_type, result);
+		return 0;
+	}
+
+	/* The right operand of the loop is brought to the type the operation is done in. */
+	if (is_incdec == 0) {
+		count = right.operand;
+		if (expr->op == FE_P_SHL || expr->op == FE_P_SHR)
+			count = convert_operand(gen, right.operand, expr->right->type, computation);
+	}
+
+	/* The old value and the new one are kept in temporaries, which the exchange reads and writes. */
+	slot = temporary_slot(gen, size, align);
+	old_address = emit_slot_address(gen, slot);
+	slot = temporary_slot(gen, size, align);
+	new_address = emit_slot_address(gen, slot);
+
+	/* The loop starts from the value the object has now. */
+	integer_type = ir_type;
+	if (is_lock_free != 0) {
+		integer_type = unit_ir_type((unsigned)size);
+		current_block(gen);
+		vreg = ir_emit_atomic_load(&gen->builder, integer_type, object, IR_ORDER_RELAXED);
+		atomic_slot_store(gen, old_address, align, integer_type, ir_opd_vreg(vreg));
+	} else {
+		call = atomic_call_new(gen, "__atomic_load", 4);
+		atomic_call_arg(call, 0, immediate(address_ir_type(gen), size), address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 1, object, address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 2, old_address, address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 3, immediate(IR_I32, IR_ORDER_SEQ_CST), IR_I32, IR_EXT_SIGN);
+		atomic_call_emit(gen, call, 0);
+	}
+
+	head = new_block(gen);
+	done = new_block(gen);
+	branch_to(gen, head);
+	start_block(gen, head);
+
+	/* Each round computes the new value from the old one the temporary holds. */
+	old = atomic_slot_load(gen, old_address, align, ir_type);
+	if (is_incdec != 0) {
+		updated = atomic_step_value(gen, type, is_increment, old);
+	} else {
+		current = convert_operand(gen, old, type, computation);
+		updated = arithmetic_operation(gen, expr->op, computation, current, count);
+		updated = convert_operand(gen, updated, computation, type);
+	}
+
+	/* The exchange replaces the old value by the new one only if the object still holds the old one. */
+	if (is_lock_free != 0) {
+		desired = updated;
+		if (is_float != 0) {
+			atomic_slot_store(gen, new_address, align, ir_type, updated);
+			desired = atomic_slot_load(gen, new_address, align, integer_type);
+		}
+
+		current_block(gen);
+		vreg = ir_emit_cmpxchg(&gen->builder, integer_type, object, old_address, desired, IR_ORDER_SEQ_CST, IR_ORDER_RELAXED);
+		exchanged = ir_opd_vreg(vreg);
+	} else {
+		atomic_slot_store(gen, new_address, align, ir_type, updated);
+		call = atomic_call_new(gen, "__atomic_compare_exchange", 6);
+		atomic_call_arg(call, 0, immediate(address_ir_type(gen), size), address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 1, object, address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 2, old_address, address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 3, new_address, address_ir_type(gen), IR_EXT_NONE);
+		atomic_call_arg(call, 4, immediate(IR_I32, IR_ORDER_SEQ_CST), IR_I32, IR_EXT_SIGN);
+		atomic_call_arg(call, 5, immediate(IR_I32, IR_ORDER_RELAXED), IR_I32, IR_EXT_SIGN);
+		exchanged = atomic_call_emit(gen, call, 1);
+	}
+
+	/* A failed exchange leaves the value it saw in the old temporary, and the loop starts again from it. */
+	current_block(gen);
+	ir_emit_cbr(&gen->builder, exchanged, done, head);
+	start_block(gen, done);
+
+	/* The value of the expression: the old value of a postfix form, the new one otherwise. */
+	result = updated;
+	if (is_post != 0)
+		result = old;
+
+	set_scalar(value, ir_type, result);
+
+	/* Succeeded: the value of the expression. */
 	return 0;
 }
 

@@ -15,6 +15,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK_IMPLEMENTATION
@@ -26,72 +27,814 @@
 #include "fe/fe.h"
 #include "tests/unit/fe_testlib.h"
 
-/* Checks atomic types. */
+
+/*
+ * The IR text of one function of a translated unit, for the tests that look at the instructions.
+ */
+struct ir_text {
+	struct fe_test_unit unit;
+	struct zc_buf text;
+	int ok;
+};
+
+static int open_c17(struct fe_test_unit *unit, const char *target, const char *source, unsigned flags);
+static unsigned long count_c17_errors(const char *source);
+static unsigned long count_c99_errors(const char *source);
+static int compile_function(struct ir_text *result, const char *source, const char *name);
+static void close_function(struct ir_text *result);
+static unsigned long count_substring(const char *text, const char *needle);
+static void expect_text(const char *source, const char *name, const char *needle, unsigned long count);
+static void expect_errors(const char *source, unsigned long errors);
+static void expect_error(const char *source, const char *message);
+static void expect_type(const char *source, const char *name, const char *text);
+static void expect_returns_result_of(const char *source, const char *name, const char *producer);
+static void expect_run_everywhere(const char *source, int expected);
+
+/*
+ * Opens source as C17 for a translation: 0, or -1.
+ *
+ * The test library opens every unit as C90, so the preprocessor options are
+ * set and the keyword table is built again.
+ */
+static int
+open_c17(
+	struct fe_test_unit *unit,
+	const char *target,
+	const char *source,
+	unsigned flags)
+{
+	int status;
+
+	/* Opens the unit with the flags. */
+	status = fe_test_open(unit, target, source, flags);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return -1;
+
+	/* The preprocessor and the lexer follow the standard. */
+	unit->options.standard = FE_STD_C17;
+	unit->pp_options.standard = PP_STD_C17;
+	fe_lexer_init(&unit->ctx.lexer, unit->pp, &unit->ctx.arena, unit->target, &unit->options, &unit->diag);
+
+	/* Succeeded: the unit is ready. */
+	return 0;
+}
+
+/*
+ * Parses source as C17 and counts the errors it reports.
+ */
+static unsigned long
+count_c17_errors(
+	const char *source)
+{
+	struct fe_test_unit unit;
+	unsigned long errors;
+	int status;
+
+	/* Parses and types the whole unit without code generation. */
+	status = open_c17(&unit, "x86_64", source, FE_TEST_NO_CODEGEN);
+	if (status != 0)
+		return 999;
+
+	fe_test_parse(&unit);
+	errors = fe_test_error_count(&unit);
+	if (errors != 0 && getenv("P056_SHOW") != NULL) {
+		char chunk[1024];
+		size_t got;
+
+		fflush(unit.diag.stream);
+		fseek(unit.diag.stream, 0, SEEK_SET);
+		got = fread(chunk, 1, sizeof(chunk) - 1, unit.diag.stream);
+		chunk[got] = '\0';
+		printf("diagnostics of %s\n%s\n", source, chunk);
+	}
+
+	fe_test_close(&unit);
+
+	/* Succeeded: the number of errors. */
+	return errors;
+}
+
+/*
+ * Parses source as C99 and counts the errors it reports.
+ */
+static unsigned long
+count_c99_errors(
+	const char *source)
+{
+	struct fe_test_unit unit;
+	unsigned long errors;
+	int status;
+
+	/* Opens the unit as C90 and switches it to C99. */
+	status = fe_test_open(&unit, "x86_64", source, FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return 999;
+
+	unit.options.standard = FE_STD_C99;
+	unit.pp_options.standard = PP_STD_C99;
+	fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+
+	/* Parses the whole unit. */
+	fe_test_parse(&unit);
+	errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
+
+	/* Succeeded: the number of errors. */
+	return errors;
+}
+
+/*
+ * Translates source as C17 for x86_64 and prints the IR of the function name into result->text: result->ok is 1 when it did.
+ */
+static int
+compile_function(
+	struct ir_text *result,
+	const char *source,
+	const char *name)
+{
+	const struct ir_symbol *symbol;
+	uint32_t index;
+	int status;
+
+	result->ok = 0;
+	zc_buf_init(&result->text);
+
+	/* Opens and translates the unit. */
+	status = open_c17(&result->unit, "x86_64", source, 0);
+	if (status != 0)
+		return -1;
+
+	status = fe_test_compile(&result->unit);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		printf("does not translate: %s\n%s\n", source, (const char *)result->unit.diag_text.data);
+		fe_test_close(&result->unit);
+		return -1;
+	}
+
+	/* The IR obeys the rules of the IR. */
+	status = ir_verify(&result->unit.module, &result->unit.diag);
+	CHECK_I64(status, 0);
+
+	/* The function is a symbol of the module. */
+	index = ir_symbol_find(&result->unit.module, name);
+	CHECK(index != IR_NONE);
+	if (index == IR_NONE) {
+		fe_test_close(&result->unit);
+		return -1;
+	}
+
+	symbol = ir_symbol_at(&result->unit.module, index);
+	ir_print_func(&result->unit.module, symbol->func, &result->text);
+	zc_buf_putc(&result->text, 0);
+	result->ok = 1;
+
+	/* Succeeded: the text is ready; the caller closes it. */
+	return 0;
+}
+
+/*
+ * Frees what compile_function made.
+ */
+static void
+close_function(
+	struct ir_text *result)
+{
+	/* The text and the unit were made together. */
+	zc_buf_free(&result->text);
+	fe_test_close(&result->unit);
+}
+
+/*
+ * Counts the places the needle occurs in the text.
+ */
+static unsigned long
+count_substring(
+	const char *text,
+	const char *needle)
+{
+	const char *found;
+	unsigned long count;
+	size_t length;
+
+	count = 0;
+	length = strlen(needle);
+
+	/* Looks for the next place after the last one found. */
+	found = strstr(text, needle);
+	while (found != NULL) {
+		count++;
+		found = strstr(found + length, needle);
+	}
+
+	/* Succeeded: the number of places. */
+	return count;
+}
+
+/*
+ * Checks that the IR of the function name of source has the needle count times.
+ */
+static void
+expect_text(
+	const char *source,
+	const char *name,
+	const char *needle,
+	unsigned long count)
+{
+	struct ir_text result;
+	unsigned long found;
+	int status;
+
+	/* Translates the unit and prints the function. */
+	status = compile_function(&result, source, name);
+	if (status != 0)
+		return;
+
+	/* Counts the needle. */
+	found = count_substring((const char *)result.text.data, needle);
+	CHECK_U64(found, count);
+	if (found != count)
+		printf("--- %s: %s expected %lu found %lu\n%s\n", name, needle, count, found, (const char *)result.text.data);
+
+	close_function(&result);
+}
+
+/*
+ * Checks how many errors source reports as C17.
+ */
+static void
+expect_errors(
+	const char *source,
+	unsigned long errors)
+{
+	unsigned long found;
+
+	/* Parses and types the unit. */
+	found = count_c17_errors(source);
+	CHECK_U64(found, errors);
+	if (found != errors)
+		printf("expected %lu errors, found %lu:\n%s\n", errors, found, source);
+}
+
+/*
+ * Checks that source reports one error, which says message.
+ */
+static void
+expect_error(
+	const char *source,
+	const char *message)
+{
+	struct fe_test_unit unit;
+	unsigned long found;
+	int has_message;
+	int status;
+
+	/* Parses and types the unit without code generation. */
+	status = open_c17(&unit, "x86_64", source, FE_TEST_NO_CODEGEN);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	found = fe_test_error_count(&unit);
+	CHECK_U64(found, 1);
+
+	/* The error is the one asked for. */
+	has_message = fe_test_diag_contains(&unit, message);
+	CHECK(has_message != 0);
+	if (found != 1 || has_message == 0)
+		printf("expected one error '%s' for:\n%s\n", message, source);
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks the printed type of the object name declared by source.
+ */
+static void
+expect_type(
+	const char *source,
+	const char *name,
+	const char *text)
+{
+	struct fe_test_unit unit;
+	const char *printed;
+	int status;
+
+	/* Parses the declarations. */
+	status = open_c17(&unit, "x86_64", source, FE_TEST_NO_CODEGEN);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+
+	/* Prints the type of the name. */
+	printed = fe_test_type_of(&unit, name);
+	CHECK(printed != NULL);
+	if (printed != NULL)
+		CHECK_STR(printed, text);
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks that the function name returns the register the first line holding the producer defines.
+ */
+static void
+expect_returns_result_of(
+	const char *source,
+	const char *name,
+	const char *producer)
+{
+	struct ir_text result;
+	const char *line;
+	const char *start;
+	char register_name[32];
+	char needle[64];
+	size_t length;
+	int status;
+
+	/* Translates the unit and prints the function. */
+	status = compile_function(&result, source, name);
+	if (status != 0)
+		return;
+
+	/* The line with the producer starts with the register it defines. */
+	line = strstr((const char *)result.text.data, producer);
+	CHECK(line != NULL);
+	if (line == NULL) {
+		close_function(&result);
+		return;
+	}
+
+	start = line;
+	while (start > (const char *)result.text.data && start[-1] != '\n')
+		start--;
+
+	while (*start == ' ')
+		start++;
+
+	length = 0;
+	while (start[length] != ' ' && length < sizeof(register_name) - 1) {
+		register_name[length] = start[length];
+		length++;
+	}
+
+	register_name[length] = '\0';
+
+	/* The return names that register. */
+	sprintf(needle, "ret %s ", register_name);
+	CHECK(strstr((const char *)result.text.data, needle) != NULL);
+	if (strstr((const char *)result.text.data, needle) == NULL)
+		printf("--- %s: no '%s' in\n%s\n", name, needle, (const char *)result.text.data);
+
+	close_function(&result);
+}
+
+/*
+ * Checks the exit status of a program on the three targets that matter.
+ */
+static void
+expect_run_everywhere(
+	const char *source,
+	int expected)
+{
+	static const char *const target_names[] = {"x86_64", "arm64", "riscv64"};
+	struct fe_test_unit unit;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	unsigned target;
+	int status;
+
+	/* The same program is translated and run for each target. */
+	for (target = 0; target < 3; target++) {
+		status = open_c17(&unit, target_names[target], source, 0);
+		if (status != 0)
+			continue;
+
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			printf("does not translate: %s\n%s\n", source, (const char *)unit.diag_text.data);
+			fe_test_close(&unit);
+			continue;
+		}
+
+		status = ir_verify(&unit.module, &unit.diag);
+		CHECK_I64(status, 0);
+
+		ir_interp_options_init(&options);
+		status = ir_interp_run(&unit.module, &options, &result);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			fe_test_close(&unit);
+			continue;
+		}
+
+		CHECK_I64(result.status, IR_INTERP_EXIT);
+		CHECK_I64(result.exit_code & 255, expected);
+		if (result.status != IR_INTERP_EXIT || (result.exit_code & 255) != expected)
+			printf("%s: expected %d (status %d, code %d, %s):\n%s\n", target_names[target], expected, (int)result.status, (int)result.exit_code, result.message, source);
+
+		ir_interp_result_free(&result);
+		fe_test_close(&unit);
+	}
+}
+
+/*
+ * Checks the types of atomic declarations, their sizes and alignments.
+ *
+ * Expected values: the specifier and the qualifier make the same type
+ * (C17 6.7.2.4p5), printed with the qualifier; the size of an atomic type
+ * is that of its type and its alignment is the size for a size of 1, 2, 4,
+ * 8 or 16 and that of the type otherwise (the layout is implementation-
+ * defined, C17 6.2.5p27).
+ */
 static void
 test_atomic_types(void)
 {
-	CHECK_TODO();
+	/* The specifier and the qualifier name the same type. */
+	expect_type("_Atomic int a;", "a", "_Atomic int");
+	expect_type("_Atomic(int) b;", "b", "_Atomic int");
+	expect_type("_Atomic(int *) p;", "p", "_Atomic pointer to int");
+	expect_type("int *_Atomic q;", "q", "_Atomic pointer to int");
+	expect_type("_Atomic int *r;", "r", "pointer to _Atomic int");
+	expect_type("const _Atomic int c = 1;", "c", "const _Atomic int");
+	expect_type("typedef _Atomic(int) ai; ai x;", "x", "_Atomic int");
+
+	/* Sizes and alignments by the size of the type. */
+	expect_errors("_Static_assert(sizeof(_Atomic(char)) == 1 && _Alignof(_Atomic(char)) == 1, \"char\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(short)) == 2 && _Alignof(_Atomic(short)) == 2, \"short\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(struct { char c[2]; })) == 2 && _Alignof(_Atomic(struct { char c[2]; })) == 2, \"two\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(struct { char c[3]; })) == 3 && _Alignof(_Atomic(struct { char c[3]; })) == 1, \"three\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(struct { char c[4]; })) == 4 && _Alignof(_Atomic(struct { char c[4]; })) == 4, \"four\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(struct { char c[5]; })) == 5 && _Alignof(_Atomic(struct { char c[5]; })) == 1, \"five\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(struct { char c[8]; })) == 8 && _Alignof(_Atomic(struct { char c[8]; })) == 8, \"eight\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(struct { char c[12]; })) == 12 && _Alignof(_Atomic(struct { char c[12]; })) == 1, \"twelve\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(struct { char c[16]; })) == 16 && _Alignof(_Atomic(struct { char c[16]; })) == 16, \"sixteen\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(long double)) == 16 && _Alignof(_Atomic(long double)) == 16, \"long double\");", 0);
+	expect_errors("_Static_assert(sizeof(_Atomic(struct { short s; char c; })) == 4 && _Alignof(_Atomic(struct { short s; char c; })) == 4, \"padded\");", 0);
+
+	/* The assertions can fail: a wrong alignment is an error. */
+	expect_error("_Static_assert(_Alignof(_Atomic(struct { char c[4]; })) == 1, \"plain\");", "static assertion failed");
+
+	/* The layout of a structure follows the alignment of an atomic member. */
+	expect_errors("struct s { char c; _Atomic(struct { char d[4]; }) t; }; _Static_assert(sizeof(struct s) == 8, \"layout\");", 0);
+
+	/* A floating atomic is stored through a temporary as an integer of its width. */
+	expect_text("_Atomic float f; void g(void) { f = 1.5f; }", "g", "atomic.store.i32", 1);
+	expect_text("_Atomic float f; void g(void) { f = 1.5f; }", "g", "store.f32", 1);
+	expect_text("_Atomic float f; void g(void) { f = 1.5f; }", "g", "load.i32", 1);
 }
 
-/* Checks atomic type errors. */
+/*
+ * Checks the diagnostics of the atomic type specifier and qualifier.
+ *
+ * Expected values: C17 6.7.2.4p3 (the type name shall not be an array,
+ * function, atomic or qualified type) and 6.7.3p3 (the qualifier is not
+ * applied to an array or function type) are constraints, one diagnostic
+ * each; in C99 _Atomic is no keyword.
+ */
 static void
 test_atomic_type_errors(void)
 {
-	CHECK_TODO();
+	unsigned long found;
+
+	/* The type names the specifier refuses. */
+	expect_error("_Atomic(int[2]) x;", "_Atomic cannot name an array or a function type");
+	expect_error("_Atomic(int(void)) f;", "_Atomic cannot name an array or a function type");
+	expect_error("_Atomic(const int) y;", "_Atomic cannot name a qualified type");
+	expect_error("_Atomic(volatile int) y;", "_Atomic cannot name a qualified type");
+	expect_error("_Atomic(_Atomic int) z;", "_Atomic cannot name an atomic type");
+	expect_error("typedef int A[2]; _Atomic(A) x;", "_Atomic cannot name an array or a function type");
+
+	/* The qualifier is refused on the types of arrays and functions. */
+	expect_error("typedef int A[2]; _Atomic A x;", "the _Atomic qualifier cannot apply to an array or a function type");
+	expect_error("typedef void F(void); _Atomic F f;", "the _Atomic qualifier cannot apply to an array or a function type");
+
+	/* A missing parenthesis or type name is reported. */
+	found = count_c17_errors("_Atomic(int x;");
+	CHECK(found > 0);
+	expect_error("_Atomic() x;", "expected a type name after '_Atomic('");
+
+	/* Declarations that are allowed. */
+	expect_errors("_Atomic int a; _Atomic(int) b; _Atomic(int *) p; int *_Atomic q; const _Atomic int c = 1;", 0);
+	expect_errors("_Atomic _Atomic int twice; _Atomic(int) _Atomic again;", 0);
+	expect_errors("_Atomic int *_Atomic r; _Atomic(_Atomic(int) *) s;", 0);
+	expect_errors("int *_Atomic pointers[3]; _Atomic int values[4];", 0);
+
+	/* In C99 _Atomic is an identifier, so the declaration is a syntax error. */
+	found = count_c99_errors("_Atomic int a;");
+	CHECK(found > 0);
 }
 
-/* Checks atomic lvalue ir. */
+/*
+ * Checks the code of the reads and writes of atomic objects.
+ *
+ * Expected values: an lvalue of atomic type is read by an atomic load
+ * (C17 6.3.2.1p2) and assigned by an atomic store (6.5.16.1), both with the
+ * sequentially consistent order that is the default (7.17.7.2, 7.17.7.1);
+ * the width of the instruction is the size of the object.
+ */
 static void
 test_atomic_lvalue_ir(void)
 {
-	CHECK_TODO();
+	/* A read and a write of an int. */
+	expect_text("_Atomic int a; int f(void) { return a; }", "f", "atomic.load.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a; }", "f", "seq_cst", 1);
+	expect_text("_Atomic int a; void g(int v) { a = v; }", "g", "atomic.store.i32", 1);
+	expect_text("_Atomic int a; void g(int v) { a = v; }", "g", "seq_cst", 1);
+
+	/* The width follows the object. */
+	expect_text("_Atomic char c; char f(void) { return c; }", "f", "atomic.load.i8", 1);
+	expect_text("_Atomic short s; short f(void) { return s; }", "f", "atomic.load.i16", 1);
+	expect_text("_Atomic long long l; long long f(void) { return l; }", "f", "atomic.load.i64", 1);
+	expect_text("_Atomic(int *) p; int *f(void) { return p; }", "f", "atomic.load.i64", 1);
+	expect_text("_Atomic _Bool b; _Bool f(void) { return b; }", "f", "atomic.load.i8", 1);
+
+	/* The object reached through a pointer, a member and an array element is atomic too. */
+	expect_text("int f(_Atomic int *p) { return *p; }", "f", "atomic.load.i32", 1);
+	expect_text("void g(_Atomic int *p) { *p = 3; }", "g", "atomic.store.i32", 1);
+	expect_text("struct s { int pad; _Atomic int x; } v; int f(struct s *p) { return p->x; }", "f", "atomic.load.i32", 1);
+	expect_text("struct s { int pad; _Atomic int x; } v; void g(void) { v.x = 4; }", "g", "atomic.store.i32", 1);
+	expect_text("_Atomic int a[4]; int f(int i) { return a[i]; }", "f", "atomic.load.i32", 1);
+
+	/* The value of an assignment is the value written, not a second read. */
+	expect_text("_Atomic int a; int g(int v) { return a = v; }", "g", "atomic.load", 0);
+
+	/* An object that is not atomic is read by a plain load. */
+	expect_text("int b; int h(void) { return b; }", "h", "atomic.", 0);
+	expect_text("int b; int h(void) { return b; }", "h", "= load.i32", 1);
+
+	/* Each use of an atomic object is a read: two uses are two loads. */
+	expect_text("_Atomic int a; int f(void) { return a + a; }", "f", "atomic.load.i32", 2);
 }
 
-/* Checks atomic compound ir. */
+/*
+ * Checks the code of the compound assignments and the increments of atomic objects.
+ *
+ * Expected values: + - & | ^ ++ -- of an integer or pointer of a size of 1,
+ * 2, 4 or 8 bytes are one atomic read-modify-write (C17 6.5.16.2p3 and its
+ * footnote), with the pointer step scaled by the size of the pointee; the
+ * value of the expression is the old value operated on again, and of a
+ * postfix form the old value; every other operator is the loop of the
+ * footnote: read relaxed, compute, compare-exchange, again on failure.
+ */
 static void
 test_atomic_compound_ir(void)
 {
-	CHECK_TODO();
+	/* The operators an instruction has. */
+	expect_text("_Atomic int a; int f(void) { return a += 2; }", "f", "atomic.rmw.add.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a -= 2; }", "f", "atomic.rmw.sub.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a &= 6; }", "f", "atomic.rmw.and.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a |= 4; }", "f", "atomic.rmw.or.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a ^= 1; }", "f", "atomic.rmw.xor.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a += 2; }", "f", "seq_cst", 1);
+	expect_text("_Atomic int a; int f(void) { return a += 2; }", "f", "cmpxchg", 0);
+
+	/* The increments are additions and subtractions of 1. */
+	expect_text("_Atomic int a; int f(void) { return a++; }", "f", "atomic.rmw.add.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a--; }", "f", "atomic.rmw.sub.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return ++a; }", "f", "atomic.rmw.add.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return --a; }", "f", "atomic.rmw.sub.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a++; }", "f", "], 1 seq_cst", 1);
+
+	/* The value of a postfix form is the old value, of the other forms the operated one. */
+	expect_returns_result_of("_Atomic int a; int f(void) { return a++; }", "f", "atomic.rmw.add.i32");
+	expect_returns_result_of("_Atomic int a; int f(void) { return a--; }", "f", "atomic.rmw.sub.i32");
+	expect_returns_result_of("_Atomic int a; int f(void) { return ++a; }", "f", "= add.i32 ");
+	expect_returns_result_of("_Atomic int a; int f(void) { return --a; }", "f", "= sub.i32 ");
+	expect_returns_result_of("_Atomic int a; int f(void) { return a += 2; }", "f", "= add.i32 ");
+	expect_returns_result_of("_Atomic int a; int f(void) { return a |= 4; }", "f", "= or.i32 ");
+
+	/* The width follows the object. */
+	expect_text("_Atomic char c; void f(void) { c += 1; }", "f", "atomic.rmw.add.i8", 1);
+	expect_text("_Atomic short s; void f(void) { s -= 1; }", "f", "atomic.rmw.sub.i16", 1);
+	expect_text("_Atomic long long l; void f(void) { l ^= 1; }", "f", "atomic.rmw.xor.i64", 1);
+
+	/* The operators without an instruction are the loop. */
+	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "cmpxchg.i32", 1);
+	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "atomic.load.i32 [v1] relaxed", 1);
+	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "seq_cst relaxed", 1);
+	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "\nb1:", 1);
+	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "atomic.rmw", 0);
+	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "mul.i32", 1);
+	expect_text("_Atomic int a; void f(void) { a /= 3; }", "f", "cmpxchg.i32", 1);
+	expect_text("_Atomic int a; void f(void) { a %= 3; }", "f", "cmpxchg.i32", 1);
+	expect_text("_Atomic int a; void f(void) { a <<= 3; }", "f", "cmpxchg.i32", 1);
+	expect_text("_Atomic int a; void f(void) { a >>= 3; }", "f", "cmpxchg.i32", 1);
+	expect_text("_Atomic int a; void f(void) { a += 2.5; }", "f", "cmpxchg.i32", 1);
+	expect_text("_Atomic int a; void f(void) { a += 2.5; }", "f", "atomic.rmw", 0);
+	expect_text("_Atomic _Bool b; void f(void) { b++; }", "f", "cmpxchg.i8", 1);
+
+	/* The loop's value is the value it stored, or the old one for a postfix form. */
+	expect_returns_result_of("_Atomic int a; int f(void) { return a *= 3; }", "f", "= mul.i32 ");
+
+	/* A pointer moves by the size of what it points to. */
+	expect_text("_Atomic(int *) p; int *f(void) { return p += 1; }", "f", "atomic.rmw.add.i64", 1);
+	expect_text("_Atomic(int *) p; int *f(void) { return p += 1; }", "f", "], 4 seq_cst", 1);
+	expect_text("_Atomic(int *) p; int *f(void) { return p += 1; }", "f", "= add.i64 v", 1);
+	expect_text("_Atomic(int *) p; void f(void) { p += 2; }", "f", "], 8 seq_cst", 1);
+	expect_text("_Atomic(int *) p; void f(void) { p--; }", "f", "atomic.rmw.sub.i64 [v1], 4 seq_cst", 1);
+	expect_text("_Atomic(char *) p; void f(void) { p++; }", "f", "], 1 seq_cst", 1);
+	expect_text("_Atomic(long *) p; void f(void) { p++; }", "f", "], 8 seq_cst", 1);
 }
 
-/* Checks atomic float compound ir. */
+/*
+ * Checks the compare-exchange loop of the floating atomics.
+ *
+ * Expected values: there is no atomic floating instruction, so the loop
+ * (C17 6.5.16.2 footnote) reads and exchanges the integer of the same
+ * width and reads the floating value back through a temporary.
+ */
 static void
 test_atomic_float_compound_ir(void)
 {
-	CHECK_TODO();
+	/* A double: the integer of 8 bytes is read and exchanged, the value goes through memory as f64. */
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "atomic.load.i64", 1);
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "atomic.load.i64 [v1] relaxed", 1);
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "cmpxchg.i64", 1);
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "= load.f64", 1);
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "fadd.f64", 1);
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "store.f64", 1);
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "atomic.rmw", 0);
+
+	/* The other operators of the floating types. */
+	expect_text("_Atomic double d; void f(void) { d *= 2.0; }", "f", "fmul.f64", 1);
+	expect_text("_Atomic double d; void f(void) { d -= 2.0; }", "f", "fsub.f64", 1);
+	expect_text("_Atomic double d; void f(void) { d /= 2.0; }", "f", "fdiv.f64", 1);
+
+	/* The increments of a float, with its 4 byte integer. */
+	expect_text("_Atomic float f; void g(void) { f++; }", "g", "cmpxchg.i32", 1);
+	expect_text("_Atomic float f; void g(void) { f++; }", "g", "fadd.f32", 1);
+	expect_text("_Atomic float f; void g(void) { --f; }", "g", "fsub.f32", 1);
+	expect_text("_Atomic float f; void g(void) { f++; }", "g", "atomic.rmw", 0);
 }
 
-/* Checks atomic builtins sema. */
+/*
+ * Checks the generic functions of the library the sizes without an instruction use.
+ *
+ * Expected values: an atomic object of a size other than 1, 2, 4 and 8 is
+ * read, written and exchanged by __atomic_load(size, object, result, order),
+ * __atomic_store(size, object, value, order) and
+ * __atomic_compare_exchange(size, object, expected, desired, success,
+ * failure), with the order 5 (seq_cst) of C17 7.17.3.
+ */
+static void
+test_atomic_large_calls(void)
+{
+	const char *sixteen;
+	const char *long_double;
+	const char *three;
+	struct ir_text result;
+	int status;
+
+	sixteen = "struct t { char c[16]; }; _Atomic struct t s; struct t v; void g(void) { v = s; }";
+	long_double = "_Atomic long double l; long double g(void) { return l += 1.0L; }";
+	three = "struct t { char c[3]; }; _Atomic struct t s; struct t v; void g(void) { v = s; }";
+
+	/* The read of 16 bytes is one call into a temporary. */
+	expect_text(sixteen, "g", "$__atomic_load(i64 16, i64 v", 1);
+	expect_text(sixteen, "g", ", i32 5)", 1);
+	expect_text(sixteen, "g", "atomic.load", 0);
+
+	/* The write of 16 bytes. */
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void g(void) { s = v; }", "g", "$__atomic_store(i64 16, i64 v", 1);
+	expect_text("struct t { char c[16]; }; _Atomic struct t s; struct t v; void g(void) { s = v; }", "g", "atomic.store", 0);
+
+	/* The sizes in between are no better off. */
+	expect_text(three, "g", "$__atomic_load(i64 3, i64 v", 1);
+
+	/* A long double is read and written by the library, and the compound assignment is a loop around the exchange. */
+	expect_text("_Atomic long double l; long double g(void) { return l; }", "g", "$__atomic_load(i64 16, i64 v", 1);
+	expect_text("_Atomic long double l; void g(void) { l = 2.0L; }", "g", "$__atomic_store(i64 16, i64 v", 1);
+	expect_text(long_double, "g", "$__atomic_load(i64 16, i64 v", 1);
+	expect_text(long_double, "g", "$__atomic_compare_exchange(i64 16, i64 v", 1);
+	expect_text(long_double, "g", ", i32 5, i32 0)", 1);
+	expect_text(long_double, "g", "\nb1:", 1);
+	expect_text(long_double, "g", "fadd.f80", 1);
+	expect_text(long_double, "g", "cmpxchg", 0);
+	expect_text(long_double, "g", "= zext.i32.i8", 1);
+	expect_returns_result_of(long_double, "g", "= fadd.f80 ");
+
+	/* The library functions are undefined symbols of the module. */
+	status = compile_function(&result, long_double, "g");
+	if (status == 0) {
+		CHECK(ir_symbol_find(&result.unit.module, "__atomic_load") != IR_NONE);
+		CHECK(ir_symbol_find(&result.unit.module, "__atomic_compare_exchange") != IR_NONE);
+		close_function(&result);
+	}
+}
+
+/*
+ * Checks the refusal of a member access of an atomic structure or union.
+ *
+ * Expected values: C17 6.5.2.3p5 makes it undefined, the compiler gives one
+ * diagnostic for each access; a member that is atomic by itself is fine.
+ */
+static void
+test_atomic_member_access_error(void)
+{
+	/* The access through the object and through a pointer. */
+	expect_error("_Atomic struct { int x; } s; void f(void) { s.x = 1; }", "accessing a member of an atomic structure or union");
+	expect_error("_Atomic struct { int x; } s; int f(void) { return (&s)->x; }", "accessing a member of an atomic structure or union");
+	expect_error("struct t { int x; }; _Atomic struct t s; int f(void) { return (&s)->x; }", "accessing a member of an atomic structure or union");
+	expect_error("_Atomic union { int x; float y; } u; int f(void) { return u.x; }", "accessing a member of an atomic structure or union");
+
+	/* The whole atomic structure can be copied. */
+	expect_errors("struct t { int x; }; _Atomic struct t s; void f(struct t v) { s = v; }", 0);
+
+	/* A member that is itself atomic can be accessed. */
+	expect_errors("struct t { _Atomic int x; } s; void f(void) { s.x = 1; }", 0);
+	expect_errors("struct t { _Atomic int x; } s; int f(struct t *p) { return p->x; }", 0);
+	expect_text("struct t { _Atomic int x; } s; void f(void) { s.x = 1; }", "f", "atomic.store.i32", 1);
+}
+
+/*
+ * Checks the results of atomic operations in the interpreter, on the three targets.
+ *
+ * Expected values are worked out by hand from the C rules.
+ */
+static void
+test_atomic_run(void)
+{
+	/* 5 + 3 = 8, * 2 = 16, - 1 = 15. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 5; a += 3; a *= 2; a--; return a; }", 15);
+
+	/* 1.5 + 2.0 = 3.5, times 2 = 7. */
+	expect_run_everywhere("int main(void) { _Atomic double d = 1.5; d += 2.0; return (int)(d * 2); }", 7);
+
+	/* The values of the four forms: 10 then 11 (post), 12 (pre), 12 then 11 (post), 10 (pre); the object ends at 10. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 10; int x = a++; int y = ++a; int z = a--; int w = --a; return x + y + z + w + (a == 10 ? 100 : 0); }", 144);
+
+	/* 6 & 3 = 2; 2 | 8 = 10; 10 ^ 1 = 11; the values are the new ones: 2 + 10 + 11 = 23, times 3 plus 11 is 80. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 6; int r = (a &= 3); r += (a |= 8); r += (a ^= 1); return r * 3 + a; }", 80);
+
+	/* 127 + 1 wraps to -128 in a signed char; 250 + 10 = 260 wraps to 4. */
+	expect_run_everywhere("int main(void) { _Atomic signed char c = 127; c++; return c < 0; }", 1);
+	expect_run_everywhere("int main(void) { _Atomic unsigned char u = 250; u += 10; return u; }", 4);
+
+	/* 1 << 4 = 16, >> 1 = 8; 17 / 3 = 5, % 4 = 1; 5 - 7 wraps to 4294967294. */
+	expect_run_everywhere("int main(void) { _Atomic unsigned x = 1; x <<= 4; x >>= 1; return x; }", 8);
+	expect_run_everywhere("int main(void) { _Atomic int a = 17; a /= 3; a %= 4; return a; }", 1);
+	expect_run_everywhere("int main(void) { _Atomic unsigned u = 5; u -= 7; return u == 4294967294u; }", 1);
+
+	/* The pointer moves by elements: arr + 2 holds 30, then one back holds 20. */
+	expect_run_everywhere("int main(void) { int arr[4] = {10, 20, 30, 40}; _Atomic(int *) p = arr; p += 2; int v = *p; p--; return v + *p; }", 50);
+
+	/* 10 * 2.5 = 25, - 1 = 24, / 4 = 6; float 1.5 + 1 + 1 = 3.5, times 2 = 7. */
+	expect_run_everywhere("int main(void) { _Atomic double d = 10.0; d *= 2.5; d -= 1.0; d /= 4.0; return (int)d; }", 6);
+	expect_run_everywhere("int main(void) { _Atomic float f = 1.5f; f++; ++f; return (int)(f * 2); }", 7);
+
+	/* An integer object with a floating operand: 5 + 2.5 = 7.5 becomes 7. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 5; a += 2.5; return a; }", 7);
+
+	/* A _Bool becomes 1 for any nonzero result, and the steps of 0 and 1. */
+	expect_run_everywhere("int main(void) { _Atomic _Bool b = 0; b += 5; return b; }", 1);
+	expect_run_everywhere("int main(void) { _Atomic _Bool b = 0; b++; int r = b; b--; return r * 10 + b; }", 10);
+
+	/* A structure of 4 bytes is copied in and out by one integer access. */
+	expect_run_everywhere("struct p { char c[4]; }; int main(void) { _Atomic struct p s = {{1, 2, 3, 4}}; struct p t; struct p u = {{7, 8, 9, 10}}; t = s; s = u; struct p w; w = s; return t.c[0] + t.c[3] + w.c[1]; }", 13);
+
+	/* An element of an array, a member and a member reached through a pointer. */
+	expect_run_everywhere("int main(void) { _Atomic int arr[3]; arr[1] = 5; arr[1] += 4; return arr[1]; }", 9);
+	expect_run_everywhere("struct s { int pad; _Atomic int x; }; int main(void) { struct s v; v.x = 3; v.x *= 4; struct s *p = &v; p->x += 1; return p->x; }", 13);
+
+	/* An atomic object as a condition and as an operand: the loop runs 3 times, then a is -1. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 3; int n = 0; while (a-- > 0) n++; return n * 10 + (a == -1); }", 31);
+	expect_run_everywhere("int main(void) { _Atomic int a = 4; return a ? a + 1 : 100; }", 5);
+
+	/* Through a pointer to the object. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 1; _Atomic int *p = &a; *p += 4; return a; }", 5);
+
+	/* An atomic structure returned by value, an atomic with static storage, and an atomic loop counter: 7; 7 + 1 = 8; 2.5 * 2 = 5; 0 + 1 + 2 + 3 + 4 = 10. */
+	expect_run_everywhere("struct p { char c[4]; }; _Atomic struct p g = {{5, 6, 7, 8}}; struct p get(void) { return g; } int main(void) { struct p t = get(); return t.c[2]; }", 7);
+	expect_run_everywhere("static _Atomic int g = 7; int main(void) { g += 1; return g; }", 8);
+	expect_run_everywhere("_Atomic double gd = 2.5; int main(void) { gd *= 2; return (int)gd; }", 5);
+	expect_run_everywhere("int main(void) { int n = 0; for (_Atomic int i = 0; i < 5; i++) n += i; return n; }", 10);
+
+	/* The type of an atomic lvalue in a generic selection is the type without the qualifier (C17 6.5.1.1p2), and sizeof is the size of the object. */
+	expect_run_everywhere("int main(void) { _Atomic int a = 1; return _Generic(a, int: 1, default: 2) * 10 + (int)sizeof(a); }", 14);
+
+	/* A 64 bit integer: 1 << 40, then right by 38 is 4. */
+	expect_run_everywhere("int main(void) { _Atomic long long x = 1; x <<= 40; return (int)(x >> 38); }", 4);
+}
+
+/*
+ * Checks the typing of the builtins.
+ */
 static void
 test_atomic_builtins_sema(void)
 {
 	CHECK_TODO();
 }
 
-/* Checks atomic builtins ir. */
+/*
+ * Checks the code of the builtins.
+ */
 static void
 test_atomic_builtins_ir(void)
-{
-	CHECK_TODO();
-}
-
-/* Checks atomic large calls. */
-static void
-test_atomic_large_calls(void)
-{
-	CHECK_TODO();
-}
-
-/* Checks atomic member access error. */
-static void
-test_atomic_member_access_error(void)
-{
-	CHECK_TODO();
-}
-
-/* Checks atomic run. */
-static void
-test_atomic_run(void)
 {
 	CHECK_TODO();
 }
