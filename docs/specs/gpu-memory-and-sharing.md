@@ -118,7 +118,8 @@ rows with the uses its capabilities give. The nvrtx driver names its own
 (NVIDIA block linear, `GPU_IMAGE_NV_BLOCK_LINEAR`); the i915 driver offers NV12 in
 `GPU_IMAGE_INTEL_TILE_Y` (with the video decoder's CbCr offset) and then linear
 rows, and answers RGB exactly as a device without layouts does (linear rows), so
-a swapchain's choice of layout is the same on it. A
+a swapchain's choice of layout is the same on it. The xe driver offers NV12
+the same way in `GPU_IMAGE_INTEL_TILE_4` and then linear rows. A
 `tiling` value has the layout family in its high 16 bits (`GPU_IMAGE_FAMILY_*`)
 and the layout in the low 16; `GPU_IMAGE_LINEAR` (1) is common to every device.
 `GPU_IMAGE_INTEL_TILE_Y` is Intel's legacy Y tiles (128 bytes by 32 rows, stride
@@ -131,13 +132,16 @@ a tile in the order the header's formula gives. The xe driver names Tile4 for
 samples colour images in linear rows only, so its answer to a question that names
 drawing or sampling is linear rows alone. It records an export's description with
 the allocation, refuses a later export with another, and its display lays a
-presented blob out as recorded; it describes no NV12 picture, so an NV12 export
-with tiling 0 is refused there (`EOPNOTSUPP`). The export checks an NV12 picture's parameter and shape in every
+presented blob out as recorded. For NV12 it offers Tile4 first, with the CbCr
+offset of the decoder's picture of that extent in `layout_parameter`, then
+linear rows, each for sampled and shared use and neither for scanout (its
+display has no NV12 plane); an NV12 export with tiling 0 is described by the
+picture its Vulkan executor bound to the allocation, as for i915 (below). The export checks an NV12 picture's parameter and shape in every
 layout, bounds a linear one by its rows and any other by the bytes the device's
 layout says it takes. A display commit hands the backend the descriptor each
 imported image carried; a plane of a layout other than linear rows must name its
 descriptor's stride and offset. The i915 driver exports Intel's layout for an
-optimal NV12 picture (below).
+optimal NV12 picture (below); the xe driver exports Tile4 for an optimal one.
 Which display generations take an image is still the answer of
 `GPU_DISPLAY_CONSTRAINTS`.
 
@@ -243,7 +247,10 @@ nothing about its rows. A device that names no layouts takes the given stride
 and offsets as linear rows; one that names layouts but cannot say refuses
 (`EOPNOTSUPP`, or `ENOENT` when no picture is bound, `EINVAL` when the bound one is
 not the picture described). On i915 an optimal picture is
-`GPU_IMAGE_INTEL_TILE_Y`, a linear one linear rows.
+`GPU_IMAGE_INTEL_TILE_Y`, a linear one linear rows; on xe an optimal picture is
+`GPU_IMAGE_INTEL_TILE_4` (its CbCr half starts on a tile-row boundary after the Y
+half), a linear one linear rows. xe answers `ENOENT` when no NV12 picture is
+bound to the blob's allocation and `EINVAL` when two or more are.
 
 **`GPU_RESOURCE_IMPORT`** (open W). Needs `SHARE` or a display driver with an
 import operation. Inputs: `fd` and `flags`; everything else, including the
