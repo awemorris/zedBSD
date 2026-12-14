@@ -476,6 +476,27 @@ struct i915_present_window {
 	int hold_cut;
 
 	/*
+	 * The console picture: the hold of the last picture ends, not by
+	 * stopping the output, but by flipping the plane to the firmware's
+	 * framebuffer and staying in the window, so the text console draws on
+	 * the screen again (drv_i915_present_hold_over(), the display core's
+	 * question through the console operation).  console_possible says the
+	 * firmware's framebuffer can be shown (decided when the hold starts, by
+	 * drv_i915_present_console_possible()); console_asked says the display
+	 * core asked, with the output held and no lease, so the hold ends now;
+	 * console_shown says the plane shows the firmware's framebuffer
+	 * (checked against the live surface by the operation).  The hold of
+	 * the last picture, which ran out, does not end while it is shown.
+	 * The device IRQ lock guards all three: the worker writes
+	 * console_possible and console_shown, the operation writes
+	 * console_asked, and a lease's first frame, the window's end and a new
+	 * hold clear them.
+	 */
+	int console_possible;
+	int console_asked;
+	int console_shown;
+
+	/*
 	 * Bit i is set while resident buffer i still holds a picture of a
 	 * lease that ended.  A frame that does not cover the whole buffer
 	 * clears it first, so nothing of the ended lease shows around it.

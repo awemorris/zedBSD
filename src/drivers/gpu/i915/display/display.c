@@ -181,7 +181,10 @@ static void i915_display_edid_log(struct i915_display *display, int panel, const
  * Power and refresh check the display here and are done by
  * the display control (control.c).  The cursor plane's three operations
  * are the present path's.  Every output's EDID is given as its sink sent
- * it.  The table never changes.
+ * it.  The console operation, which tells the display core whether the
+ * firmware's screen is shown again (the text console draws on it), is the
+ * present path's: the hold of the last picture ends in it.  The table never
+ * changes.
  *
  * Presentation is ungated (DRV_GPU_DISPLAY_UNGATED): present, wait and
  * the cursor run outside the open's admission, at the same time as each
@@ -219,7 +222,7 @@ static const struct drv_gpu_display_ops i915_display_ops = {
 	drv_i915_overlay_display_info,
 	NULL,
 	i915_display_edid,
-	NULL
+	drv_i915_present_console_surface
 };
 
 /*

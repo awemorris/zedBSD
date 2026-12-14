@@ -1440,6 +1440,59 @@ drv_i915_xd_picture_flip_poll(
 }
 
 /*
+ * Reads the surface the plane of a screen's buffer scans out now.
+ *
+ * It is the live register (PLANE_SURFLIVE) and not the flip's record: a
+ * flip that did not latch leaves the record on the new buffer.  The display
+ * is kept out of DC states for the read, as a poll's is.  Returns 0 with
+ * the surface (its page address, the low bits cleared) in *surface, EINVAL
+ * for a screen out of range or never prepared, or EIO when the register
+ * could not be read (the backend cannot, or the display could not be kept
+ * out of DC states), so a surface of 0 is a surface and never a failed read.
+ */
+int
+drv_i915_xd_picture_live_surface(
+	struct i915_xd_pictures *pictures,
+	unsigned screen,
+	uint32_t *surface)
+{
+	const struct i915_xd_backend *backend;
+	struct i915_xd_picture *pic;
+	uint32_t live;
+	int domain;
+	int dc_off;
+
+	/* Nothing read yet. */
+	*surface = 0U;
+
+	/* A screen out of range, or never prepared, has no plane to read. */
+	pic = i915_xd_picture_of(pictures, screen);
+	if (pic == NULL || pic->backend == NULL)
+		return EINVAL;
+
+	/* A backend that cannot read sees nothing. */
+	backend = pic->backend;
+	if (backend->read32 == NULL)
+		return EIO;
+
+	/* The display stays out of DC states for the read: the DMC may have taken it into DC5 or DC6. */
+	domain = i915_xd_picture_dc_domain(pic);
+	dc_off = backend->power_get(backend->ctx, domain);
+	if (dc_off == 0)
+		return EIO;
+
+	/* The live surface of the plane the screen's buffer is on. */
+	live = backend->read32(backend->ctx, I915_XD_PLANE_N(I915_XD_PLANE_SURFLIVE(pic->config.pipe), drv_i915_xd_plane_index(&pic->plane)));
+
+	/* The DC states may come back after the delay that spans a frame. */
+	backend->power_put_async(backend->ctx, domain, dc_off, I915_XD_PICTURE_DC_OFF_DELAY_MS);
+
+	/* Succeeded: the page address of the surface. */
+	*surface = live & I915_XD_PLANE_SURF_ADDRESS;
+	return 0;
+}
+
+/*
  * Waits until the armed flip of a screen has latched, from a thread that
  * is not the display owner's (the presenting thread, so the owner can
  * render the next frame meanwhile).  Nothing of the screen changes: the

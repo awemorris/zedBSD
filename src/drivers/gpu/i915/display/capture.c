@@ -97,6 +97,7 @@
 #include <kern/clock.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
+#include <kern/platform.h>
 #include <kern/pmem.h>
 #include <kern/sched.h>
 
@@ -152,6 +153,7 @@ static int i915_capture_mode(void *device, void *session, struct gpu_display_mod
 static int i915_capture_claim(void *device, void *session, struct gpu_display_claim *request);
 static int i915_capture_release(void *device, void *session, const struct gpu_display_release *request);
 static int i915_capture_present(void *device, void *session, void *object, struct gpu_display_present *request);
+static int i915_capture_console_surface(void *device, struct kern_boot_framebuffer *surface);
 static int i915_capture_copy(struct i915_device *device, void *session, void *object, const struct gpu_display_present *request, unsigned slot, uint32_t stride_bytes);
 static int i915_capture_map(struct i915_device *device, struct i915_ppgtt *vm);
 static void i915_capture_unmap(struct i915_device *device);
@@ -166,7 +168,9 @@ static volatile struct i915_capture_slot *i915_capture_slot_header(uint8_t *area
  * the wait and the event sequence are the panel's, which read only the
  * lease and never change.  The capture area has no display control (no
  * power, no refresh), no cursor plane, and presents wait under the open's
- * admission (no DRV_GPU_DISPLAY_UNGATED).  The table never changes.
+ * admission (no DRV_GPU_DISPLAY_UNGATED).  The console operation says the
+ * boot framebuffer is shown again when it lies in the device's aperture,
+ * which the capture display never touches.  The table never changes.
  */
 static const struct drv_gpu_display_ops i915_capture_ops = {
 	i915_capture_query,
@@ -187,7 +191,7 @@ static const struct drv_gpu_display_ops i915_capture_ops = {
 	NULL,
 	NULL,
 	NULL,
-	NULL
+	i915_capture_console_surface
 };
 
 /*
@@ -220,6 +224,60 @@ drv_i915_capture_bind_ops(
 	ops->display = &i915_capture_ops;
 	ops->scanout = &drv_i915_capture_scanout_ops;
 	ops->capabilities |= GPU_CAP_DISPLAY | GPU_CAP_DISPLAY_EVENTS;
+}
+
+/*
+ * Tells the display core whether the boot framebuffer is shown again as it
+ * was, so the text console may draw on it (the display's console operation).
+ *
+ * The capture display never touches the firmware's display (no modeset, no
+ * plane), so a boot framebuffer in this device's aperture is still scanned
+ * out as the firmware left it once no lease is held; one outside it is
+ * another device's.  No line of the boot framebuffer is reused for a
+ * capture: the area is system memory.
+ */
+static int
+i915_capture_console_surface(
+	void *private_data,
+	struct kern_boot_framebuffer *surface)
+{
+	struct gpu_console_scan scan;
+	struct kern_boot_framebuffer boot;
+	struct i915_resident_display *rd;
+	struct i915_device *device;
+	int error;
+
+	device = private_data;
+
+	/* The framebuffer the platform handed over: without one nothing is the device's. */
+	kern_memset(&scan, 0, sizeof(scan));
+	error = drv_gpu_boot_framebuffer(&boot);
+	if (error != 0)
+		return ENODEV;
+
+	/* It is the device's when it lies in the aperture. */
+	if (device->display == NULL)
+		return ENODEV;
+	scan.on_device = (unsigned)drv_gpu_console_within(&boot, device->gt.gmadr_base, device->gt.gmadr_size);
+	if (!scan.on_device)
+		return drv_i915_present_console_answer(&scan, surface);
+
+	/* A lease is held: the lease mutex is the lock of its owner. */
+	rd = &device->display->rd;
+	if (rd->inited) {
+		mutex_lock(&rd->mutex);
+
+		if (rd->owner != NULL)
+			scan.leased = 1U;
+
+		mutex_unlock(&rd->mutex);
+	}
+
+	/* The display was never touched: the boot framebuffer is shown as it was. */
+	scan.shows_boot = 1U;
+
+	/* Succeeded: the answer of the four facts. */
+	return drv_i915_present_console_answer(&scan, surface);
 }
 
 /*

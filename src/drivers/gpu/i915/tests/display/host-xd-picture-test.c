@@ -17,18 +17,22 @@
  * model's discard that is its only way out; an external DisplayPort
  * sink on TC1 reserving its port's PLL and the Thunderbolt PLL; and the
  * panel flipped to presented frames where they lie, at their own pitch
- * and byte order, and back to a buffer of the driver's.
+ * and byte order, and back to a buffer of the driver's.  The pictures
+ * live in a display on a device, as the present path reaches them
+ * (host-xd-console-test.c builds on this file's model).
  */
 
 #include "host-test.h"
 #include "xd-fake-regs.h"
 
+#include "../../display/internal.h"
 #include "../../display/xd-io.h"
 #include "../../display/xd-picture.h"
 #include "../../display/xd-platform.h"
 #include "../../display/xd-screen.h"
 #include "../../intel/display-dpcd-xd.h"
 #include "../../intel/display-regs-xd.h"
+#include "../../i915.h"
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -90,7 +94,13 @@ struct i915_xd_pt_backend {
 	unsigned slices_asked;
 };
 
-static struct i915_xd_pictures i915_xd_pt_pictures;
+/*
+ * The pictures live in a display (the console picture's code reaches them
+ * there), which sits on a device.
+ */
+static struct i915_device i915_xd_pt_device;
+static struct i915_display i915_xd_pt_display;
+#define i915_xd_pt_pictures		(i915_xd_pt_display.xd.pictures)
 
 /* The order of the overlay update's writes the test watches: each register written, in turn. */
 #define I915_XD_PT_LOG			64U
@@ -221,6 +231,8 @@ i915_xd_pt_setup(void)
 	error = drv_i915_xd_platform_choose(I915_XD_PT_ADLP, I915_XD_PT_ADLP_REVID, 0, 0U, &choice);
 	if (error != 0)
 		return NULL;
+	memset(&i915_xd_pt_display, 0, sizeof(i915_xd_pt_display));
+	memset(&i915_xd_pt_device, 0, sizeof(i915_xd_pt_device));
 	drv_i915_xd_pictures_init(&i915_xd_pt_pictures, choice.platform);
 
 	/* Succeeded: the description. */
