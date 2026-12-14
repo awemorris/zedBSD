@@ -5786,7 +5786,7 @@ fopen(
 {
 	off_t position;
 	FILE *stream;
-	int flags;
+	int flags, saved;
 
 	/* Handles the mode availability. */
 	if (mode == NULL || mode[0] == '\0') {
@@ -5836,6 +5836,16 @@ fopen(
 	if (strchr(mode, '+') != NULL)
 		stream->mode = 3U;
 	stream->buffering_mode = _IOFBF;
+
+	/* Makes a stream that writes to a terminal line buffered (ISO C 7.21.5.3). */
+	if (stream->mode != 1U) {
+		saved = errno;
+
+		/* Handles an interactive device. */
+		if (isatty(flags))
+			stream->buffering_mode = _IOLBF;
+		errno = saved;
+	}
 	stream->ungot_character = EOF;
 	stream->heap_allocated = 1;
 
@@ -5859,6 +5869,7 @@ fdopen(
 	const char *mode)
 {
 	FILE *stream;
+	int saved;
 
 	/* Handles the mode availability. */
 	if (descriptor < 0 || mode == NULL ||
@@ -5880,6 +5891,16 @@ fdopen(
 	if (strchr(mode, '+') != NULL)
 		stream->mode = 3U;
 	stream->buffering_mode = _IOFBF;
+
+	/* Makes a stream that writes to a terminal line buffered (ISO C 7.21.5.3). */
+	if (stream->mode != 1U) {
+		saved = errno;
+
+		/* Handles an interactive device. */
+		if (isatty(descriptor))
+			stream->buffering_mode = _IOLBF;
+		errno = saved;
+	}
 	stream->ungot_character = EOF;
 	stream->heap_allocated = 1;
 	stream_register(stream);
