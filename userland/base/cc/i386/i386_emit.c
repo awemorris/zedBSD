@@ -124,6 +124,14 @@ static void i386_emit_operand(const struct cg_func *func, const struct ir_module
 static void i386_emit_memory(const struct ir_module *module, const struct cg_mem *mem, struct zc_buf *out);
 static void i386_emit_symbol(const struct ir_module *module, uint32_t symbol, int64_t addend, enum cg_sym_ref ref, int from_table, struct zc_buf *out);
 static void i386_emit_got_base(const struct cg_func *func, const struct ir_module *module, struct zc_buf *out);
+static void i386_emit_atomic8(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, uint32_t number, struct zc_buf *out);
+static void i386_emit_atomic8_loop(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, uint32_t number, struct zc_buf *out);
+static void i386_emit_atomic8_cmpxchg(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, uint32_t number, struct zc_buf *out);
+static void i386_emit_atomic8_label(const struct cg_func *func, const struct ir_module *module, uint32_t number, struct zc_buf *out);
+static void i386_emit_atomic8_jump(const struct cg_func *func, const struct ir_module *module, const char *mnemonic, uint32_t number, struct zc_buf *out);
+static void i386_emit_atomic8_text(struct zc_buf *out, const char *text);
+static void i386_emit_atomic8_from_slot(const struct cg_func *func, const struct ir_module *module, const char *mnemonic, const struct cg_operand *slot, int64_t extra, const char *reg, struct zc_buf *out);
+static void i386_emit_atomic8_to_slot(const struct cg_func *func, const struct ir_module *module, const char *mnemonic, const char *reg, const struct cg_operand *slot, int64_t extra, struct zc_buf *out);
 static void i386_emit_jump_table(const struct cg_func *func, const struct ir_module *module, const struct cg_block *block, size_t first, struct zc_buf *out);
 static void i386_emit_reversed(const struct cg_func *func, const struct ir_module *module, const struct cg_inst *inst, struct zc_buf *out);
 static void i386_emit_stack_adjust(const struct cg_inst *inst, struct zc_buf *out);
@@ -237,6 +245,10 @@ i386_emit_body(
 	uint32_t func_symbol;
 	uint32_t block_number;
 	uint32_t inst_number;
+	uint32_t atomic_number;
+
+	/* The expansions of 8-byte atomic accesses name their labels by their order in the function. */
+	atomic_number = 0;
 
 	/* The labels are numbered by the symbol of the function. */
 	func_symbol = ir_symbol_find(module, func->name);
@@ -262,6 +274,13 @@ i386_emit_body(
 				while (inst_number + 1 < cg_inst_count(block) && cg_inst_at(block, inst_number + 1)->opcode == I386_JT_TARGET)
 					inst_number++;
 
+				continue;
+			}
+
+			/* An 8-byte atomic access is several lines of text, with a label of its own. */
+			if (inst->opcode == I386_ATOMIC8) {
+				i386_emit_atomic8(func, module, inst, atomic_number, out);
+				atomic_number++;
 				continue;
 			}
 
@@ -392,6 +411,11 @@ i386_register_is_named(
 		     inst_number < cg_inst_count(block);
 		     inst_number++) {
 			inst = cg_inst_at(block, inst_number);
+
+			/* The expansion of an 8-byte atomic access uses ebx and esi without naming them. */
+			if (inst->opcode == I386_ATOMIC8 && (reg == I386_EBX || reg == I386_ESI))
+				return 1;
+
 			for (position = 0;
 			     position < inst->operand_count;
 			     position++) {
@@ -1148,6 +1172,308 @@ i386_emit_got_base(
 	zc_buf_putc(out, '\n');
 	cg_emit_local_label(module, func_symbol, 'g', 0, out);
 	zc_buf_puts(out, ":\n\tpopl\t%ebx\n\taddl\t$_GLOBAL_OFFSET_TABLE_+1, %ebx\n");
+}
+
+/*
+ * Writes the text of an I386_ATOMIC8: the lines the 8-byte access expands to.
+ *
+ * The slots of the operands are ebp offsets by now.  esi holds the object's address; a locked CMPXCHG8B on it takes edx:eax and
+ * ecx:ebx.  Position-independent code keeps its table pointer in ebx, so the expansion saves it on the stack, which the slots
+ * (from ebp) do not feel, and restores it at the end.
+ *
+ * With an x87 a load and a store that is not ordered with later loads are one 64-bit integer access of the x87, which does one
+ * access when the object is 8-byte aligned and which does not write the memory a load reads.  Without an x87 a load is a locked
+ * compare-and-exchange of a value with itself, which writes the memory, and a store is the loop of an exchange.
+ *
+ * Procedure referenced: [SDM2] Vol.2 CMPXCHG8B, FILD and FISTP pages; [SDM3] Vol.3A 8.1.1 "Guaranteed Atomic Operations".
+ */
+static void
+i386_emit_atomic8(
+	const struct cg_func *func,
+	const struct ir_module *module,
+	const struct cg_inst *inst,
+	uint32_t number,
+	struct zc_buf *out)
+{
+	const struct cg_operand *addresses;
+	const struct cg_operand *value;
+	const struct cg_operand *result;
+	int soft_float;
+	int64_t kind;
+
+	kind = inst->op[0].u.imm;
+	addresses = &inst->op[1];
+	soft_float = (module->features & ZC_FEAT_SOFT_FLOAT) != 0;
+
+	/* The operands after the addresses are the value (all but a load) and then the result (all but a store). */
+	value = NULL;
+	result = NULL;
+	if (kind == 0) {
+		result = &inst->op[2];
+	} else {
+		value = &inst->op[2];
+		if (inst->operand_count == 4)
+			result = &inst->op[3];
+	}
+
+	/* The table pointer of position-independent code is in ebx, which the expansion uses. */
+	if (module->pic)
+		i386_emit_atomic8_text(out, "pushl\t%ebx");
+
+	/* The object's address is in esi in every kind. */
+	i386_emit_atomic8_from_slot(func, module, "movl", addresses, 0, "%esi", out);
+
+	/* Picks the sequence by the kind and by whether the x87 is there. */
+	if (kind == 0 && !soft_float) {
+		/* The x87 loads the 64-bit integer without changing the memory and stores it into the result slot. */
+		i386_emit_atomic8_text(out, "fildll\t(%esi)");
+		zc_buf_puts(out, "\tfistpll\t");
+		i386_emit_operand(func, module, result, out);
+		zc_buf_putc(out, '\n');
+	} else if (kind == 0) {
+		/* A compare-and-exchange of a value with itself reads it: ecx:ebx are copies of edx:eax, whatever those hold. */
+		i386_emit_atomic8_text(out, "xorl\t%eax, %eax");
+		i386_emit_atomic8_text(out, "xorl\t%edx, %edx");
+		i386_emit_atomic8_text(out, "movl\t%eax, %ebx");
+		i386_emit_atomic8_text(out, "movl\t%edx, %ecx");
+		i386_emit_atomic8_text(out, "lock cmpxchg8b\t(%esi)");
+		i386_emit_atomic8_to_slot(func, module, "movl", "%eax", result, 0, out);
+		i386_emit_atomic8_to_slot(func, module, "movl", "%edx", result, 4, out);
+	} else if (kind == 1 && !soft_float) {
+		/* The x87 stores the 64-bit integer in one access. */
+		zc_buf_puts(out, "\tfildll\t");
+		i386_emit_operand(func, module, value, out);
+		zc_buf_putc(out, '\n');
+		i386_emit_atomic8_text(out, "fistpll\t(%esi)");
+	} else if (kind == 8) {
+		i386_emit_atomic8_cmpxchg(func, module, inst, number, out);
+	} else {
+		i386_emit_atomic8_loop(func, module, inst, number, out);
+	}
+
+	/* The table pointer comes back. */
+	if (module->pic)
+		i386_emit_atomic8_text(out, "popl\t%ebx");
+}
+
+/*
+ * Writes the loop of a read-modify-write, an exchange or a store: read the old value into edx:eax, make the new one in ecx:ebx,
+ * and try a locked compare-and-exchange until memory still held the old value.  The old value is left in edx:eax and goes to the
+ * result when there is one.
+ */
+static void
+i386_emit_atomic8_loop(
+	const struct cg_func *func,
+	const struct ir_module *module,
+	const struct cg_inst *inst,
+	uint32_t number,
+	struct zc_buf *out)
+{
+	const struct cg_operand *value;
+	const char *low_operation;
+	const char *high_operation;
+	int64_t kind;
+
+	kind = inst->op[0].u.imm;
+	value = &inst->op[2];
+
+	/* The first look at memory is two reads; the compare-and-exchange finds out whether they were one value. */
+	i386_emit_atomic8_text(out, "movl\t(%esi), %eax");
+	i386_emit_atomic8_text(out, "movl\t4(%esi), %edx");
+	i386_emit_atomic8_label(func, module, number, out);
+
+	/* The new value starts as the old one, and is replaced or combined with the operand. */
+	i386_emit_atomic8_text(out, "movl\t%eax, %ebx");
+	i386_emit_atomic8_text(out, "movl\t%edx, %ecx");
+
+	/* An exchange and a store take the operand; an add and a subtract carry from the low word to the high; the bit operations work on each word. */
+	switch (kind) {
+	case 3:
+		low_operation = "addl";
+		high_operation = "adcl";
+		break;
+
+	case 4:
+		low_operation = "subl";
+		high_operation = "sbbl";
+		break;
+
+	case 5:
+		low_operation = "andl";
+		high_operation = "andl";
+		break;
+
+	case 6:
+		low_operation = "orl";
+		high_operation = "orl";
+		break;
+
+	case 7:
+		low_operation = "xorl";
+		high_operation = "xorl";
+		break;
+
+	default:
+		low_operation = "movl";
+		high_operation = "movl";
+		break;
+	}
+
+	i386_emit_atomic8_from_slot(func, module, low_operation, value, 0, "%ebx", out);
+	i386_emit_atomic8_from_slot(func, module, high_operation, value, 4, "%ecx", out);
+
+	/* Memory still holding the old value takes the new one; otherwise edx:eax is the value it holds and the loop goes again. */
+	i386_emit_atomic8_text(out, "lock cmpxchg8b\t(%esi)");
+	i386_emit_atomic8_jump(func, module, "jne", number, out);
+
+	/* The old value is what the access returns. */
+	if (inst->operand_count == 4) {
+		i386_emit_atomic8_to_slot(func, module, "movl", "%eax", &inst->op[3], 0, out);
+		i386_emit_atomic8_to_slot(func, module, "movl", "%edx", &inst->op[3], 4, out);
+	}
+}
+
+/*
+ * Writes a compare-and-exchange: the expected value is read through the expected object's address, the new value is in ecx:ebx,
+ * and a failure writes the value found back to the expected object.  The outcome is made in bl before the write-back, since
+ * SETcc and the moves leave the flags alone, and ebx is widened after it.  ecx holds the new value's high word during the
+ * exchange, so the expected object's address is read from its slot again for the write-back.
+ */
+static void
+i386_emit_atomic8_cmpxchg(
+	const struct cg_func *func,
+	const struct ir_module *module,
+	const struct cg_inst *inst,
+	uint32_t number,
+	struct zc_buf *out)
+{
+	const struct cg_operand *addresses;
+	const struct cg_operand *value;
+	const struct cg_operand *result;
+
+	addresses = &inst->op[1];
+	value = &inst->op[2];
+	result = &inst->op[3];
+
+	/* The expected value is read through its address. */
+	i386_emit_atomic8_from_slot(func, module, "movl", addresses, 4, "%ecx", out);
+	i386_emit_atomic8_text(out, "movl\t(%ecx), %eax");
+	i386_emit_atomic8_text(out, "movl\t4(%ecx), %edx");
+
+	/* The new value goes to ecx:ebx and the locked exchange is tried once. */
+	i386_emit_atomic8_from_slot(func, module, "movl", value, 0, "%ebx", out);
+	i386_emit_atomic8_from_slot(func, module, "movl", value, 4, "%ecx", out);
+	i386_emit_atomic8_text(out, "lock cmpxchg8b\t(%esi)");
+	i386_emit_atomic8_text(out, "sete\t%bl");
+
+	/* A failure tells the caller what memory held. */
+	i386_emit_atomic8_jump(func, module, "je", number, out);
+	i386_emit_atomic8_from_slot(func, module, "movl", addresses, 4, "%ecx", out);
+	i386_emit_atomic8_text(out, "movl\t%eax, (%ecx)");
+	i386_emit_atomic8_text(out, "movl\t%edx, 4(%ecx)");
+	i386_emit_atomic8_label(func, module, number, out);
+
+	/* The outcome is 1 when it succeeded and 0 when not. */
+	i386_emit_atomic8_text(out, "movzbl\t%bl, %ebx");
+	i386_emit_atomic8_to_slot(func, module, "movl", "%ebx", result, 0, out);
+}
+
+/* Writes the label of an expansion, a colon and a newline after it. */
+static void
+i386_emit_atomic8_label(
+	const struct cg_func *func,
+	const struct ir_module *module,
+	uint32_t number,
+	struct zc_buf *out)
+{
+	uint32_t func_symbol;
+
+	/* The labels are numbered by the function's symbol and the order of the expansion. */
+	func_symbol = ir_symbol_find(module, func->name);
+	cg_emit_local_label(module, func_symbol, 'a', number, out);
+	zc_buf_puts(out, ":\n");
+}
+
+/* Writes a jump to the label of an expansion. */
+static void
+i386_emit_atomic8_jump(
+	const struct cg_func *func,
+	const struct ir_module *module,
+	const char *mnemonic,
+	uint32_t number,
+	struct zc_buf *out)
+{
+	uint32_t func_symbol;
+
+	/* The mnemonic, then the label. */
+	func_symbol = ir_symbol_find(module, func->name);
+	zc_buf_putc(out, '\t');
+	zc_buf_puts(out, mnemonic);
+	zc_buf_putc(out, '\t');
+	cg_emit_local_label(module, func_symbol, 'a', number, out);
+	zc_buf_putc(out, '\n');
+}
+
+/* Writes one line of the expansion: a tab, the text and a newline. */
+static void
+i386_emit_atomic8_text(
+	struct zc_buf *out,
+	const char *text)
+{
+	/* The text is the mnemonic, a tab and the operands. */
+	zc_buf_putc(out, '\t');
+	zc_buf_puts(out, text);
+	zc_buf_putc(out, '\n');
+}
+
+/* Writes an instruction that reads a word of a slot into a register: the slot moved by extra bytes is the source. */
+static void
+i386_emit_atomic8_from_slot(
+	const struct cg_func *func,
+	const struct ir_module *module,
+	const char *mnemonic,
+	const struct cg_operand *slot,
+	int64_t extra,
+	const char *reg,
+	struct zc_buf *out)
+{
+	struct cg_operand moved;
+
+	/* The mnemonic, the moved slot, then the register. */
+	moved = *slot;
+	moved.u.mem.disp += extra;
+	zc_buf_putc(out, '\t');
+	zc_buf_puts(out, mnemonic);
+	zc_buf_putc(out, '\t');
+	i386_emit_operand(func, module, &moved, out);
+	zc_buf_puts(out, ", ");
+	zc_buf_puts(out, reg);
+	zc_buf_putc(out, '\n');
+}
+
+/* Writes an instruction that writes a register to a word of a slot: the slot moved by extra bytes is the destination. */
+static void
+i386_emit_atomic8_to_slot(
+	const struct cg_func *func,
+	const struct ir_module *module,
+	const char *mnemonic,
+	const char *reg,
+	const struct cg_operand *slot,
+	int64_t extra,
+	struct zc_buf *out)
+{
+	struct cg_operand moved;
+
+	/* The mnemonic, the register, then the moved slot. */
+	moved = *slot;
+	moved.u.mem.disp += extra;
+	zc_buf_putc(out, '\t');
+	zc_buf_puts(out, mnemonic);
+	zc_buf_putc(out, '\t');
+	zc_buf_puts(out, reg);
+	zc_buf_puts(out, ", ");
+	i386_emit_operand(func, module, &moved, out);
+	zc_buf_putc(out, '\n');
 }
 
 /* Writes the instruction that moves esp by the amount: a subtract for a negative one, an add for the rest. */

@@ -183,6 +183,14 @@ static const cg_reg i386_cmpxchg8b_defs[] = {
 };
 
 /*
+ * The registers the expansion of an 8-byte atomic access uses: the compare-and-exchange's two pairs, the address in esi, and the
+ * byte flag in the low part of ebx.
+ */
+static const cg_reg i386_atomic8_clobbers[] = {
+	I386_EAX, I386_ECX, I386_EDX, I386_EBX, I386_ESI, CG_REG_NONE
+};
+
+/*
  * The registers a widening multiply reads and writes: eax is read, edx:eax is written.
  */
 static const cg_reg i386_mul_uses[] = {
@@ -308,6 +316,9 @@ static void i386_lower_vastart(struct i386_isel *isel, const struct ir_inst *ins
 static void i386_lower_vaarg(struct i386_isel *isel, const struct ir_inst *inst);
 static void i386_lower_unsupported(struct i386_isel *isel, const struct ir_inst *inst);
 static unsigned i386_atomic_width(struct i386_isel *isel, const struct ir_inst *inst);
+static void i386_lower_atomic8(struct i386_isel *isel, const struct ir_inst *inst);
+static unsigned i386_atomic8_kind(const struct ir_inst *inst);
+static void i386_atomic8_put_value(struct i386_isel *isel, const struct cg_operand *slot, const struct ir_operand *value, enum ir_type type);
 static void i386_lower_atomic_load(struct i386_isel *isel, const struct ir_inst *inst);
 static void i386_lower_atomic_store(struct i386_isel *isel, const struct ir_inst *inst);
 static void i386_lower_atomic_rmw(struct i386_isel *isel, const struct ir_inst *inst);
@@ -594,6 +605,11 @@ i386_operand_info(
 		/* The expected value is in edx:eax and the new one in ecx:ebx. */
 		info->implicit_uses = i386_cmpxchg8b_uses;
 		info->implicit_defs = i386_cmpxchg8b_defs;
+		break;
+
+	case I386_ATOMIC8:
+		/* Everything it touches is in frame slots; it uses the four registers of the compare-and-exchange and esi. */
+		info->clobbers = i386_atomic8_clobbers;
 		break;
 
 	case I386_LOCK_ARITH:
@@ -1239,10 +1255,10 @@ i386_lower_unsupported(
 }
 
 /*
- * Returns the width in bytes of the integer an atomic operation works on, or 0 after a diagnostic.
+ * Returns the width in bytes of the integer an atomic operation works on.
  *
  * A width the module's features do not reach with the CPU's own instructions was made a call before this selection, so one that
- * arrives here is a broken invariant.  The 8-byte operations of a 586 are not selected by this lowering.
+ * arrives here is a broken invariant.  The 8 bytes of a 586 or later are the one case that is done by i386_lower_atomic8.
  */
 static unsigned
 i386_atomic_width(
@@ -1262,13 +1278,7 @@ i386_atomic_width(
 	if (size > inline_max)
 		zc_internal_error(__FILE__, __LINE__, "atomic wider than the target's inline width reached the i386 selection");
 
-	/* The compare-and-exchange of eight bytes is a different sequence, which this lowering does not have. */
-	if (size > I386_WORD) {
-		zc_error(isel->diag, &inst->loc, "%s: the 8-byte atomic of i386 is not implemented", isel->out->name);
-		return 0;
-	}
-
-	/* Succeeded: 1, 2 or 4. */
+	/* Succeeded: 1, 2, 4 or 8. */
 	return size;
 }
 
@@ -1308,6 +1318,159 @@ i386_atomic_load_accumulator(
 }
 
 /*
+ * Returns the kind an I386_ATOMIC8 takes for an 8-byte atomic instruction: 0 load, 1 store, 2 exchange (a sequentially consistent
+ * store is an exchange whose old value is dropped), 3 add, 4 subtract, 5 and, 6 or, 7 xor and 8 compare and exchange.
+ */
+static unsigned
+i386_atomic8_kind(
+	const struct ir_inst *inst)
+{
+	/* Picks the kind by the instruction. */
+	switch (inst->op) {
+	case IR_ATOMIC_LOAD:
+		return 0;
+
+	case IR_ATOMIC_STORE:
+		/* Only a store that is ordered with later loads has to be locked. */
+		if (inst->order == IR_ORDER_SEQ_CST)
+			return 2;
+
+		return 1;
+
+	case IR_CMPXCHG:
+		return 8;
+
+	default:
+		break;
+	}
+
+	/* The read-modify-writes are numbered in the order of their operations, the exchange first. */
+	switch (inst->rmw_op) {
+	case IR_RMW_XCHG:
+		return 2;
+
+	case IR_RMW_ADD:
+		return 3;
+
+	case IR_RMW_SUB:
+		return 4;
+
+	case IR_RMW_AND:
+		return 5;
+
+	case IR_RMW_OR:
+		return 6;
+
+	default:
+		break;
+	}
+
+	/* Succeeded: the one that is left. */
+	return 7;
+}
+
+/* Writes the two words of an IR value into the 8-byte slot, the low one first. */
+static void
+i386_atomic8_put_value(
+	struct i386_isel *isel,
+	const struct cg_operand *slot,
+	const struct ir_operand *value,
+	enum ir_type type)
+{
+	unsigned word;
+
+	/* Each word is a register, a half of a pair or a constant, and goes to the slot with one move. */
+	for (word = 0;
+	     word < 2;
+	     word++)
+		i386_emit2(isel, I386_MOV, i386_memory_at(slot, 4 * (int64_t)word, 4), i386_source_word(isel, value, type, word));
+}
+
+/*
+ * Lowers an 8-byte atomic access of a 586 or later.
+ *
+ * CMPXCHG8B takes edx:eax, ecx:ebx and an address, which leaves no register of the four the allocator hands out for anything else,
+ * so the access is one I386_ATOMIC8 that the text writer expands.  Everything the expansion reads is in frame slots: the object's
+ * address (and the expected object's) is put in one, the value in another, and the old value is read from a third afterwards.
+ *
+ * Procedure referenced: [SDM2] Vol.2 CMPXCHG8B page; [SDM3] Vol.3A 8.1.1 "Guaranteed Atomic Operations".
+ */
+static void
+i386_lower_atomic8(
+	struct i386_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand memory;
+	struct cg_operand expected;
+	struct cg_operand addresses;
+	struct cg_operand value;
+	struct cg_operand result;
+	struct cg_inst *access;
+	cg_reg address;
+	unsigned kind;
+	unsigned word;
+
+	/* The kind says what the expansion does. */
+	kind = i386_atomic8_kind(inst);
+
+	/* The addresses wait in a slot: the object's first and, for a compare and exchange, the expected object's after it. */
+	memory = i386_address(isel, &inst->a[0], 0, 8);
+	address = i386_memory_address(isel, &memory);
+	addresses = cg_opd_slot(cg_slot_new(isel->out, 8, I386_WORD), 0, 4);
+	i386_emit2(isel, I386_MOV, addresses, cg_opd_reg(address, 4));
+	if (kind == 8) {
+		expected = i386_address(isel, &inst->a[1], 0, 8);
+		address = i386_memory_address(isel, &expected);
+		i386_emit2(isel, I386_MOV, i386_memory_at(&addresses, 4, 4), cg_opd_reg(address, 4));
+	}
+
+	/* The value to write, when the access has one, waits in a slot of its own. */
+	value = cg_opd_none();
+	if (kind != 0) {
+		value = cg_opd_slot(cg_slot_new(isel->out, 8, I386_WORD), 0, 4);
+		if (kind == 8)
+			i386_atomic8_put_value(isel, &value, &inst->a[2], inst->type);
+		else
+			i386_atomic8_put_value(isel, &value, &inst->a[1], inst->type);
+	}
+
+	/* The result, when the access has one, is where the expansion leaves the old value. */
+	result = cg_opd_none();
+	if (inst->op != IR_ATOMIC_STORE)
+		result = cg_opd_slot(cg_slot_new(isel->out, 8, I386_WORD), 0, 4);
+
+	/* The load has no value and the store no result, so the operands are the kind, the addresses and the ones it has. */
+	access = i386_append(isel, I386_ATOMIC8, 3);
+	access->op[0] = cg_opd_imm(kind, 4);
+	access->op[1] = addresses;
+	if (kind == 0) {
+		access->op[2] = result;
+	} else if (inst->op == IR_ATOMIC_STORE) {
+		access->op[2] = value;
+	} else {
+		access->operand_count = 4;
+		access->op[2] = value;
+		access->op[3] = result;
+	}
+
+	/* A store has no result to read back. */
+	if (inst->op == IR_ATOMIC_STORE)
+		return;
+
+	/* A compare and exchange leaves 0 or 1 in the first word. */
+	if (kind == 8) {
+		i386_emit2(isel, I386_MOV, cg_opd_reg(isel->vreg_map[inst->result], 4), i386_memory_at(&result, 0, 4));
+		return;
+	}
+
+	/* The old value is read back into the two registers of the result. */
+	for (word = 0;
+	     word < 2;
+	     word++)
+		i386_emit2(isel, I386_MOV, i386_result_word(isel, inst->result, word), i386_memory_at(&result, 4 * (int64_t)word, 4));
+}
+
+/*
  * Lowers an atomic load: every order is a plain load, because a load that is aligned is one access and loads are not reordered with
  * later loads and stores.
  *
@@ -1322,10 +1485,12 @@ i386_lower_atomic_load(
 	struct cg_operand source;
 	unsigned size;
 
-	/* Only the widths of the CPU's own instructions are selected. */
+	/* Only the widths of the CPU's own instructions are selected; 8 bytes are an expansion of the text writer. */
 	size = i386_atomic_width(isel, inst);
-	if (size == 0)
+	if (size == 8) {
+		i386_lower_atomic8(isel, inst);
 		return;
+	}
 
 	/* The access is one load of the width of the type. */
 	source = i386_address(isel, &inst->a[0], 0, size);
@@ -1348,10 +1513,12 @@ i386_lower_atomic_store(
 	cg_reg exchanged;
 	unsigned size;
 
-	/* Only the widths of the CPU's own instructions are selected. */
+	/* Only the widths of the CPU's own instructions are selected; 8 bytes are an expansion of the text writer. */
 	size = i386_atomic_width(isel, inst);
-	if (size == 0)
+	if (size == 8) {
+		i386_lower_atomic8(isel, inst);
 		return;
+	}
 
 	destination = i386_address(isel, &inst->a[0], 0, size);
 
@@ -1395,10 +1562,12 @@ i386_lower_atomic_rmw(
 	uint32_t opcode;
 	unsigned size;
 
-	/* Only the widths of the CPU's own instructions are selected. */
+	/* Only the widths of the CPU's own instructions are selected; 8 bytes are an expansion of the text writer. */
 	size = i386_atomic_width(isel, inst);
-	if (size == 0)
+	if (size == 8) {
+		i386_lower_atomic8(isel, inst);
 		return;
+	}
 
 	old_value = isel->vreg_map[inst->result];
 	memory = i386_address(isel, &inst->a[0], 0, size);
@@ -1496,10 +1665,12 @@ i386_lower_cmpxchg(
 	uint32_t done_block;
 	unsigned size;
 
-	/* Only the widths of the CPU's own instructions are selected. */
+	/* Only the widths of the CPU's own instructions are selected; 8 bytes are an expansion of the text writer. */
 	size = i386_atomic_width(isel, inst);
-	if (size == 0)
+	if (size == 8) {
+		i386_lower_atomic8(isel, inst);
 		return;
+	}
 
 	result = isel->vreg_map[inst->result];
 	object = i386_address(isel, &inst->a[0], 0, size);
