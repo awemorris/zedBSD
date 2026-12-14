@@ -612,7 +612,7 @@ static const struct i386_register_name i386_register_names[] = {
  * The names of the relocation modifiers written after '@'.
  *
  * Values referenced: the names of the Intel386 relocation types of [I386ABI] 3.3.1 (PLT32, GOT32, GOTOFF) and
- * of [TLS] 4.3 and 4.4 (the @ntpoff, @gotntpoff, @tlsgd and @dtpoff expressions).
+ * of [TLS] 4.3 and 4.4 (the @ntpoff, @indntpoff, @gotntpoff, @tlsgd and @dtpoff expressions).
  */
 static const struct i386_modifier_name i386_modifier_names[] = {
 	{ "plt", I386_MOD_PLT },
@@ -620,6 +620,7 @@ static const struct i386_modifier_name i386_modifier_names[] = {
 	{ "gotoff", I386_MOD_GOTOFF },
 	{ "ntpoff", I386_MOD_NTPOFF },
 	{ "gotntpoff", I386_MOD_GOTNTPOFF },
+	{ "indntpoff", I386_MOD_INDNTPOFF },
 	{ "tlsgd", I386_MOD_TLSGD },
 	{ "dtpoff", I386_MOD_DTPOFF },
 
@@ -1124,6 +1125,7 @@ i386_as_apply_fixup(
 	case ZC_R_386_GOT32:
 	case ZC_R_386_GOTOFF:
 	case ZC_R_386_GOTPC:
+	case ZC_R_386_TLS_IE:
 	case ZC_R_386_TLS_GOTIE:
 	case ZC_R_386_TLS_LE:
 	case ZC_R_386_TLS_GD:
@@ -1181,7 +1183,7 @@ i386_as_modifier(
 			return entry->number;
 	}
 
-	/* The target has no such modifier (@tlsldm, @indntpoff and @tpoff are not used). */
+	/* The target has no such modifier (@tlsldm and @tpoff are not used). */
 	return 0;
 }
 
@@ -2045,7 +2047,8 @@ i386_add_fixup(
  * Chooses the relocation type of a displacement that holds a symbol: 0, or a negative I386_ERR_* code.
  *
  * Values referenced: [I386ABI] 3.3.1 Table 3.6 (32, GOT32, GOTOFF), and [TLS] 4.2 and 4.4 (the
- * @gotntpoff, @tlsgd, @ntpoff and @dtpoff expressions create TLS_GOTIE, TLS_GD, TLS_LE and TLS_LDO_32).
+ * @gotntpoff, @indntpoff, @tlsgd, @ntpoff and @dtpoff expressions create TLS_GOTIE, TLS_IE, TLS_GD, TLS_LE and
+ * TLS_LDO_32).
  */
 static int
 i386_displacement_type(
@@ -2072,6 +2075,10 @@ i386_displacement_type(
 
 	case I386_MOD_GOTNTPOFF:
 		*type = ZC_R_386_TLS_GOTIE;
+		return 0;
+
+	case I386_MOD_INDNTPOFF:
+		*type = ZC_R_386_TLS_IE;
 		return 0;
 
 	case I386_MOD_TLSGD:

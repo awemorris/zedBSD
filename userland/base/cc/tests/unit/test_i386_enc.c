@@ -929,6 +929,11 @@ static const struct i386_reloc_vector reloc_vectors[] = {
 	{ "movl %gs:0, %eax\nleal foo@ntpoff(%eax), %eax", "65 8B 05 00 00 00 00 8D 80 00 00 00 00", 1, { { 17, 9, 0, "foo" }, { 0, 0, 0, NULL } }, "the TLS local-exec sequence: LEA = 8D /r, ModRM 10 000 000, R_386_TLS_LE (17) at the disp32" },
 	{ "leal foo@ntpoff(%eax), %eax", "8D 80 00 00 00 00", 1, { { 17, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "R_386_TLS_LE" },
 	{ "movl $foo@ntpoff, %eax", "B8 00 00 00 00", 1, { { 17, 1, 0, "foo" }, { 0, 0, 0, NULL } }, "an immediate may carry @ntpoff too" },
+	{ "movl foo@indntpoff, %ecx", "8B 0D 00 00 00 00", 1, { { 15, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "MOV r32,r/m32 = 8B /r; a bare disp32 is ModRM 00 001 101 (reg=ecx(1)), not the A1 form; R_386_TLS_IE (15), the absolute address of the slot" },
+	{ "movl foo@indntpoff, %eax", "8B 05 00 00 00 00", 1, { { 15, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "into eax too the encoder writes the ModRM form: ModRM 00 000 101" },
+	{ "movl foo@indntpoff+4, %edx", "8B 15 00 00 00 00", 1, { { 15, 2, 4, "foo" }, { 0, 0, 0, NULL } }, "ModRM 00 010 101; addend 4" },
+	{ "addl foo@indntpoff, %edx", "03 15 00 00 00 00", 1, { { 15, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "ADD r32,r/m32 = 03 /r; ModRM 00 010 101" },
+	{ "movl foo@indntpoff, %ecx\nmovl %gs:0, %edx\naddl %ecx, %edx", "8B 0D 00 00 00 00 65 8B 15 00 00 00 00 01 CA", 1, { { 15, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "the TLS initial-exec sequence: the slot's offset into ecx, the thread pointer (65 8B /r with a bare disp32 0) into edx, then ADD r/m32,r32 = 01 /r with reg=ecx(1) rm=edx(2): ModRM 11 001 010" },
 	{ "movl foo@gotntpoff(%ebx), %eax", "8B 83 00 00 00 00", 1, { { 16, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "R_386_TLS_GOTIE (16)" },
 	{ "addl foo@gotntpoff(%ebx), %eax", "03 83 00 00 00 00", 1, { { 16, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "ADD r32,r/m32 = 03 /r" },
 	{ "leal foo@tlsgd(,%ebx,1), %eax", "8D 04 1D 00 00 00 00", 1, { { 18, 3, 0, "foo" }, { 0, 0, 0, NULL } }, "ModRM 00 000 100; SIB 00 011 101 (index ebx, no base); R_386_TLS_GD (18)" },
@@ -994,7 +999,7 @@ static const struct fixup_case fixup_cases[] = {
 	{ 22, 1, 255, 0, "FF" }, { 22, 1, -128, 0, "80" }, { 22, 1, 256, -1, NULL }, { 22, 1, -129, -1, NULL },
 	{ 23, 1, 127, 0, "7F" }, { 23, 1, -128, 0, "80" }, { 23, 1, 128, -1, NULL }, { 23, 1, -129, -1, NULL },
 	{ 3, 4, -4, 1, NULL }, { 9, 4, -4, 1, NULL }, { 10, 4, -4, 1, NULL },
-	{ 16, 4, 0, 1, NULL }, { 17, 4, 0, 1, NULL }, { 18, 4, 0, 1, NULL }, { 32, 4, 0, 1, NULL },
+	{ 15, 4, 0, 1, NULL }, { 16, 4, 0, 1, NULL }, { 17, 4, 0, 1, NULL }, { 18, 4, 0, 1, NULL }, { 32, 4, 0, 1, NULL },
 	{ 0, 4, 0, -1, NULL }, { 5, 4, 0, -1, NULL }, { 6, 4, 0, -1, NULL }, { 7, 4, 0, -1, NULL },
 	{ 8, 4, 0, -1, NULL }, { 14, 4, 0, -1, NULL }, { 35, 4, 0, -1, NULL }, { 100, 4, 0, -1, NULL },
 	{ 1, 2, 0, -1, NULL }, { 1, 1, 0, -1, NULL }, { 2, 2, 0, -1, NULL }, { 23, 4, 0, -1, NULL }, { 20, 4, 0, -1, NULL }
@@ -1047,7 +1052,7 @@ static const char *const rejected_texts[] = {
 
 	/* A relocation modifier the operand does not allow, or one that does not exist. */
 	"movl foo@PLT(%ebx), %eax", "movl $foo@GOT, %eax", "movl $foo@PLT, %eax", "leal foo@bar(%ebx), %eax", "call foo@GOT",
-	"call foo@GOTOFF", "jmp foo@ntpoff", "movl $foo@gotntpoff, %eax", "movl $foo@tlsgd, %eax", "movl foo@tlsdesc(%ebx), %eax",
+	"call foo@GOTOFF", "jmp foo@ntpoff", "movl $foo@gotntpoff, %eax", "movl $foo@indntpoff, %eax", "jmp foo@indntpoff", "call foo@indntpoff", "movl $foo@tlsgd, %eax", "movl foo@tlsdesc(%ebx), %eax",
 	"movl foo@gotpcrel(%ebx), %eax", "jne foo@dtpoff", "call foo@tlsgd",
 
 	/* A directive of another mode. */
@@ -2596,6 +2601,7 @@ test_enc_fill_and_data_reloc(void)
 	CHECK_U64(test_ops.data_reloc(4, 0, I386_MOD_PLT), 0);
 	CHECK_U64(test_ops.data_reloc(4, 0, I386_MOD_GOT), 0);
 	CHECK_U64(test_ops.data_reloc(4, 0, I386_MOD_DTPOFF), 0);
+	CHECK_U64(test_ops.data_reloc(4, 0, I386_MOD_INDNTPOFF), 0);
 
 	/* The numbers of the modifiers, in either case, and the names that are none. */
 	CHECK_U64(test_ops.modifier("PLT"), I386_MOD_PLT);
@@ -2604,6 +2610,8 @@ test_enc_fill_and_data_reloc(void)
 	CHECK_U64(test_ops.modifier("GOTOFF"), 3);
 	CHECK_U64(test_ops.modifier("NTPOFF"), 4);
 	CHECK_U64(test_ops.modifier("gotntpoff"), 5);
+	CHECK_U64(test_ops.modifier("indntpoff"), I386_MOD_INDNTPOFF);
+	CHECK_U64(test_ops.modifier("INDNTPOFF"), 8);
 	CHECK_U64(test_ops.modifier("TLSGD"), 6);
 	CHECK_U64(test_ops.modifier("dtpoff"), 7);
 	CHECK_U64(test_ops.modifier("GOTPCREL"), 0);
