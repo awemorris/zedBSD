@@ -9,9 +9,9 @@
  * The instruction selection the two PowerPC targets share: the integer
  * instructions of at most the word size, loads and stores, branches and
  * switches, constants, floating-point arithmetic and comparisons, the
- * atomics of a word and a doubleword (the barriers of each memory order and
- * the reservation loops), and the description of each MIR instruction the
- * allocator reads.
+ * atomics of a byte, a halfword, a word and a doubleword (the barriers of
+ * each memory order and the reservation loops), and the description of each
+ * MIR instruction the allocator reads.
  *
  * The word size (4 or 8) comes from the variant in struct ppc_isel; what
  * differs between the two CPUs (the calling convention, the way a symbol is
@@ -3226,7 +3226,7 @@ ppc_barrier_after(
 	ppc_emit_barrier(isel, PPC_ISYNC);
 }
 
-/* Returns the access size of an atomic instruction in bytes, after refusing a size the reservation loops do not cover. */
+/* Returns the access size of an atomic instruction in bytes, after refusing a size the reservation loops do not cover (a byte, a halfword, a word or a doubleword are covered). */
 static unsigned
 ppc_atomic_size(
 	struct ppc_isel *isel,
@@ -3237,10 +3237,10 @@ ppc_atomic_size(
 	/* An integer of this CPU's registers, and a size of a word or a doubleword. */
 	ppc_check_integer(isel, inst->type);
 	size = ir_type_size(inst->type);
-	if (size != 4 && size != 8)
+	if (size != 1 && size != 2 && size != 4 && size != 8)
 		zc_error(isel->diag, &inst->loc, "%s: the PowerPC lowering has no atomic update of %u bytes", isel->out->name, size);
 
-	/* Succeeded: 4 or 8. */
+	/* Succeeded: 1, 2, 4 or 8. */
 	return size;
 }
 
