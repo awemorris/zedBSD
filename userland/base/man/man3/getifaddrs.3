@@ -31,6 +31,10 @@ a
 .BR "struct sockaddr_l2" ),
 with the 6-byte Ethernet address if one is available and the interface is not a loopback, and the interface statistics in
 .IR ifa_data ;
+the same address can be read as a
+.B struct sockaddr_ll
+from
+.IR <netpacket/packet.h> ;
 .IP \(bu 2
 an IPv4 entry with the address, the netmask and, if
 .B IFF_BROADCAST
