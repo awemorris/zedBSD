@@ -163,8 +163,6 @@ static int ttyname_is_alias(const char *name);
 static int uname_sysctl_string(int leaf, char *dst, size_t dst_size);
 static void uname_release(struct utsname *name);
 static void uname_field(const char *text, const char *key, char *value, size_t size);
-static int aio_submit(struct aiocb *control, int writing, int notify);
-static void aio_notify(const struct sigevent *event);
 static struct __spawn_action *spawn_action_add(posix_spawn_file_actions_t *actions);
 static int posix_spawn_common(pid_t *result, const char *path, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr, char *const argv[], char *const envp[], int search);
 static int posix_spawn_fork(pid_t *result, const char *path, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr, char *const argv[], char *const envp[], int search);
@@ -1944,221 +1942,6 @@ clock_settime(
 
 	/* Returns the computed result. */
 	return function_result;
-}
-
-/*
- * Implements the aio read operation.
- */
-int
-aio_read(
-	struct aiocb *control)
-{
-	int function_result;
-
-	/* Obtains the aio submit result. */
-	function_result = aio_submit(control, 0, 1);
-
-	/* Returns the computed result. */
-	return function_result;
-}
-
-/*
- * Implements the aio write operation.
- */
-int
-aio_write(
-	struct aiocb *control)
-{
-	int function_result;
-
-	/* Obtains the aio submit result. */
-	function_result = aio_submit(control, 1, 1);
-
-	/* Returns the computed result. */
-	return function_result;
-}
-
-/*
- * Implements the aio error operation.
- */
-int
-aio_error(
-	const struct aiocb *control)
-{
-	/* Returns the computed result. */
-	return control != NULL && control->__aio_submitted
-		   ? control->__aio_error
-		   : EINVAL;
-}
-
-/*
- * Implements the aio return operation.
- */
-ssize_t
-aio_return(
-	struct aiocb *control)
-{
-	/* Handles the control availability. */
-	if (control == NULL || !control->__aio_submitted ||
-	    control->__aio_returned) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	control->__aio_returned = 1;
-
-	/* Handles an operation failure. */
-	if (control->__aio_error != 0) {
-		errno = control->__aio_error;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* Returns the computed result. */
-	return control->__aio_result;
-}
-
-/*
- * Implements the aio cancel operation.
- */
-int
-aio_cancel(
-	int descriptor,
-	struct aiocb *control)
-{
-	/* Handles the control availability. */
-	if (control != NULL && control->aio_fildes != descriptor) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* Returns the computed result. */
-	return AIO_ALLDONE;
-}
-
-/*
- * Implements the aio suspend operation.
- */
-int
-aio_suspend(
-	const struct aiocb *const controls[],
-	int count,
-	const struct timespec *timeout)
-{
-	int index;
-
-	/* Handles the controls availability. */
-	if (controls == NULL || count < 0 ||
-	    (timeout != NULL && (timeout->tv_sec < 0 || timeout->tv_nsec < 0 ||
-				 timeout->tv_nsec >= 1000000000L))) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* Process each remaining element. */
-	for (index = 0; index < count; index++) {
-		/* Handles the controls condition. */
-		if (controls[index] != NULL && controls[index]->__aio_submitted)
-			return 0;
-	}
-
-	/* Handles a failed nanosleep operation. */
-	if (timeout != NULL && nanosleep(timeout, NULL) != 0)
-		return -1;
-	errno = EAGAIN;
-
-	/* Reports operation failure. */
-	return -1;
-}
-
-/*
- * Implements the aio fsync operation.
- */
-int
-aio_fsync(
-	int operation,
-	struct aiocb *control)
-{
-	int result;
-
-	/* Handles the control availability. */
-	if (control == NULL || (operation != O_SYNC && operation != O_DSYNC)) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	control->__aio_submitted = 1;
-	control->__aio_returned = 0;
-	result = operation == O_DSYNC ? fdatasync(control->aio_fildes)
-				      : fsync(control->aio_fildes);
-	control->__aio_result = result;
-	control->__aio_error = result < 0 ? errno : 0;
-	aio_notify(&control->aio_sigevent);
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/*
- * Implements the lio listio operation.
- */
-int
-lio_listio(
-	int mode,
-	struct aiocb *restrict const controls[restrict],
-	int count,
-	struct sigevent *restrict event)
-{
-	struct aiocb *control;
-	int index, failed;
-
-	failed = 0;
-
-	/* Handles the controls availability. */
-	if ((mode != LIO_WAIT && mode != LIO_NOWAIT) || count < 0 ||
-	    (count != 0 && controls == NULL)) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* Process each remaining element. */
-	for (index = 0; index < count; index++) {
-		control = controls[index];
-
-		/* Handles the control availability. */
-		if (control == NULL || control->aio_lio_opcode == LIO_NOP)
-			continue;
-
-		/* Handles the control condition. */
-		if (control->aio_lio_opcode == LIO_READ) {
-			/* Handles a failed aio submit operation. */
-			if (aio_submit(control, 0, 0) != 0)
-				failed = 1;
-		} else if (control->aio_lio_opcode == LIO_WRITE) {
-			/* Handles a failed aio submit operation. */
-			if (aio_submit(control, 1, 0) != 0)
-				failed = 1;
-		} else {
-			errno = EINVAL;
-			failed = 1;
-		}
-	}
-
-	/* Handles the event availability. */
-	if (event != NULL)
-		aio_notify(event);
-
-	/* Returns the computed result. */
-	return failed ? -1 : 0;
 }
 
 /*
@@ -6376,6 +6159,7 @@ fseek(
 {
 	off_t at;
 	int old;
+	size_t adjust;
 
 	/* Handles the stream availability. */
 	if (stream == NULL ||
@@ -6397,7 +6181,37 @@ fseek(
 
 	/* Handles the cookie seek availability. */
 	if (stream->cookie_seek != NULL) {
-		at = stream->cookie_seek(stream->context, offset, whence);
+		/*
+		 * The cookie's position is ahead of the stream's by the bytes
+		 * a read buffered and by a pushed-back character, so a seek
+		 * relative to the current position takes them off.  It stays
+		 * a relative seek rather than becoming an absolute one because
+		 * the cookie of open_wmemstream counts wide characters, which
+		 * is not the unit of the stream's own position.
+		 */
+		adjust = 0;
+		if (whence == SEEK_CUR) {
+			/* The bytes a read took into the buffer and has not given out. */
+			if (stream->last_operation == 1)
+				adjust = stream->buffer_length - stream->buffer_start;
+
+			/* The pushed-back character. */
+			if (stream->ungot_character != EOF)
+				adjust++;
+		}
+
+		/* Refuses an offset that the adjustment would overflow. */
+		if (offset < LONG_MIN + (long)adjust) {
+			stream_leave(stream, old);
+			errno = EINVAL;
+
+			/* Reports operation failure. */
+			return -1;
+		}
+
+		/* Moves the cookie relative to where the stream is. */
+		at = stream->cookie_seek(stream->context, offset - (long)adjust,
+					 whence);
 	} else if (whence == SEEK_CUR) {
 		/* Checks the current offset. */
 		if ((offset < 0 &&
@@ -8168,53 +7982,6 @@ ioctl_has_argument(
 	/* Returns the computed result. */
 	return request == SIOCADDRT || request == SIOCDELRT ||
 	       request == SIOCGRTENTRY;
-}
-
-/* Supports the aio submit operation. */
-static int
-aio_submit(
-	struct aiocb *control,
-	int writing,
-	int notify)
-{
-	ssize_t result;
-
-	/* Handles the control availability. */
-	if (control == NULL || control->aio_reqprio != 0 ||
-	    (control->aio_nbytes != 0 && control->aio_buf == NULL)) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	control->__aio_submitted = 1;
-	control->__aio_returned = 0;
-	result = writing ? pwrite(control->aio_fildes,
-				  (const void *)control->aio_buf,
-				  control->aio_nbytes, control->aio_offset)
-			 : pread(control->aio_fildes, (void *)control->aio_buf,
-				 control->aio_nbytes, control->aio_offset);
-	control->__aio_result = result;
-	control->__aio_error = result < 0 ? errno : 0;
-
-	/* Handles the notify condition. */
-	if (notify)
-		aio_notify(&control->aio_sigevent);
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/* zedBSD currently completes AIO requests synchronously.  POSIX permits an operation to have completed by the time the submission function returns. */
-static void
-aio_notify(
-	const struct sigevent *event)
-{
-	/* Handles the event condition. */
-	if (event->sigev_notify == SIGEV_SIGNAL) {
-		(void)sigqueue(getpid(), event->sigev_signo,
-			       event->sigev_value);
-	}
 }
 
 /* Supports the spawn action add operation. */

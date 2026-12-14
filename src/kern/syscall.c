@@ -7918,15 +7918,30 @@ sys_sigqueue_call(
 	pid_t pid;
 	int signo;
 	int error;
+	unsigned flags;
 	const struct ucred *cred;
 
 	sender = current_process();
 	cred = cred_current();
 	pid = (pid_t)args[0];
+	flags = (unsigned)args[3];
 
 	/* A null signal only checks permission. */
 	signo = (int)args[1];
 	if (sender == NULL || pid <= 0 || signo < 0 || signo >= NSIG)
+		return -EINVAL;
+
+	/*
+	 * Only KERN_SIGQUEUE_ASYNCIO is defined.  It sets si_code to
+	 * SI_ASYNCIO (the code table of XSH 2.4.3) for libc's asynchronous
+	 * I/O, and a process may use it only on itself so that it cannot
+	 * make another process see a code the kernel did not choose.
+	 */
+	if ((flags & ~KERN_SIGQUEUE_ASYNCIO) != 0)
+		return -EINVAL;
+
+	/* A flagged signal goes only to the sender itself. */
+	if ((flags & KERN_SIGQUEUE_ASYNCIO) != 0 && pid != sender->pid)
 		return -EINVAL;
 	error = signal_kill(sender, pid, 0);
 	if (error != 0)
@@ -7939,7 +7954,12 @@ sys_sigqueue_call(
 	if (target == NULL)
 		return -ESRCH;
 	kern_memset(&info, 0, sizeof(info));
-	info.code = SI_QUEUE;
+	if ((flags & KERN_SIGQUEUE_ASYNCIO) != 0)
+		info.code = SI_ASYNCIO;
+	else
+		info.code = SI_QUEUE;
+
+	/* The sender's identity travels with the signal. */
 	info.pid = sender->pid;
 	if (cred != NULL)
 		info.uid = cred->ruid;

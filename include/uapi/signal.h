@@ -91,6 +91,14 @@ extern "C" {
 #define SI_TIMER	(-2)
 #define SI_MESGQ	(-3)
 #define SI_ASYNCIO	(-4)
+
+/*
+ * sigqueue(2)'s fourth argument: KERN_SIGQUEUE_ASYNCIO asks for si_code
+ * SI_ASYNCIO instead of SI_QUEUE.  libc's asynchronous I/O completes
+ * synchronously and announces the completion this way; the kernel accepts
+ * the flag only for a signal a process sends to itself.
+ */
+#define KERN_SIGQUEUE_ASYNCIO	0x1U
 #define SI_KERNEL	0x80
 #define ILL_ILLOPC	1
 #define FPE_INTDIV	1

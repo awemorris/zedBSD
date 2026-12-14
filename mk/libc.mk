@@ -65,6 +65,7 @@ LIBC_SOURCES := \
 	src/libc/openbsd-digest.c \
 	src/libc/openbsd-sha2.c \
 	src/libc/posix.c \
+	src/libc/aio.c \
 	src/libc/environment.c \
 	src/libc/sysconf.c \
 	src/libc/dlfcn.c \
