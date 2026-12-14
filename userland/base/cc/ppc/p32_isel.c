@@ -26,7 +26,9 @@
  * distance from the code that the link knows, so its address is made from the
  * place (PCREL_ADDR); any other symbol's address is read from its slot of the
  * table (lwz rt, name@got(r30)), and a call to a name another module may
- * replace is written name@plt, whose stub reads the table through r30.
+ * replace is written name@plt, whose stub reads the table through r30.  The
+ * thread-local models that read the table (initial-exec for a symbol of
+ * another module, and general-dynamic) are made from r30 the same way.
  *
  * A comparison of 64-bit values that decides by the high words and then by the
  * low ones adds blocks of its own, and so does the fetch of a variable
@@ -1237,9 +1239,9 @@ p32_frame_fix_displacements(
 				continue;
 			}
 
-			/* A slot of the global offset table is named by its symbol and r30, which the assembler turns into the offset. */
+			/* A slot of the global offset table (or a thread-local one) is named by its symbol and r30, which the assembler turns into the offset. */
 			mem = &inst->op[position].u.mem;
-			if (inst->op[position].kind == CG_OPD_MEM && mem->symbol != 0 && mem->ref == CG_REF_GOT && mem->base == PPC_R30) {
+			if (inst->op[position].kind == CG_OPD_MEM && mem->symbol != 0 && (mem->ref == CG_REF_GOT || mem->ref == CG_REF_TLS_IE) && mem->base == PPC_R30) {
 				inst_number++;
 				continue;
 			}
@@ -1381,13 +1383,22 @@ p32_symbol_address(
 /*
  * Puts the address of a thread-local symbol plus an offset in a register.
  *
- * The thread pointer is r2, and the thread-local blocks are above it (variant I).  A symbol in an object that may not
- * go into a shared object has a constant offset from the thread pointer once the link is made, so its address is the
- * high half of the offset added to r2 and then the low half (local-exec).  The same sequence is used for a symbol
- * this module does not define: the link is static, and a static link knows the offset of every thread-local symbol of
- * the output.  The general-dynamic call, which an object that may go into a shared object needs, is not selected.
+ * The thread pointer is r2, and the thread-local blocks are above it (variant I).  Which sequence is written depends on
+ * where the code may run:
  *
- * Values referenced: [PPC32ABI] thread-local storage (local-exec: the @tprel@ha and @tprel@l halves added to r2).
+ * - Code that may go into a shared object (general-dynamic) asks __tls_get_addr, through the procedure linkage table,
+ *   for the address: r3 is made from the pair of words the link keeps for the symbol in the global offset table (r30
+ *   holds the table's start), and the call returns the address in r3.
+ * - A symbol this module does not define, in position-independent code (initial-exec): the offset from the thread
+ *   pointer is read from the symbol's word of the table and added to r2.  The table, and so r30, is only there in
+ *   position-independent code.
+ * - Any other symbol has a constant offset from the thread pointer once the link is made, so its address is the high
+ *   half of the offset added to r2 and then the low half (local-exec).  A static link, which knows the offset of every
+ *   thread-local symbol of the output, takes this for the symbol of another module too.
+ *
+ * Values referenced: [PPC32ABI] thread-local storage (local-exec: the @tprel@ha and @tprel@l halves added to r2;
+ * initial-exec: lwz of x@got@tprel(r30) and an add whose operand is x@tls; general-dynamic: addi r3, r30, x@got@tlsgd
+ * and bl __tls_get_addr(x@tlsgd)@plt).
  */
 static void
 p32_lower_tls_address(
@@ -1396,13 +1407,50 @@ p32_lower_tls_address(
 	uint32_t symbol,
 	int64_t offset)
 {
-	/* The general-dynamic model is for a later selection. */
+	const struct ir_symbol *definition;
+	struct cg_operand slot;
+	struct cg_inst *call;
+	cg_reg word;
+
+	definition = ir_symbol_at(isel->module, symbol);
+
+	/* General-dynamic: the call finds the address in r3, and the offset is added after it. */
 	if (isel->module->may_be_shared) {
-		zc_error(isel->diag, NULL, "%s: ppc32 has no general-dynamic thread-local access yet", isel->out->name);
+		/* The pair of words is named from the table's pointer, which only position-independent code keeps. */
+		if (!isel->pic) {
+			zc_error(isel->diag, NULL, "%s: ppc32 general-dynamic thread-local access needs position-independent code", isel->out->name);
+			return;
+		}
+
+		p32_emit3(isel, PPC_ADDI, p32_reg(PPC_R3), p32_reg(PPC_R30), cg_opd_sym(symbol + 1, 0, CG_REF_TLS_GD));
+
+		/* The call's first operand names the thread-local symbol; the text of the call names the function. */
+		call = p32_append(isel, PPC_BL, 2);
+		call->op[0] = cg_opd_sym(symbol + 1, 0, CG_REF_TLS_GD);
+		call->op[1] = p32_imm(1);
+		isel->out->has_calls = 1;
+
+		p32_move(isel, dest, PPC_R3);
+		if (offset != 0)
+			p32_add_constant(isel, dest, dest, offset);
+
 		return;
 	}
 
-	/* The high half of the offset from the thread pointer, then the low half added to it. */
+	/* Initial-exec: the offset is read from the symbol's word of the table, and added to the thread pointer by an add that names the symbol. */
+	if (isel->pic && !definition->defined) {
+		word = p32_new_gpr(isel);
+		slot = cg_opd_symmem(symbol + 1, 0, CG_REF_TLS_IE, 4);
+		slot.u.mem.base = PPC_R30;
+		p32_emit2(isel, PPC_LOAD, p32_reg(word), slot);
+		p32_emit3(isel, PPC_ADD, p32_reg(dest), p32_reg(word), cg_opd_sym(symbol + 1, 0, CG_REF_TLS_IE));
+		if (offset != 0)
+			p32_add_constant(isel, dest, dest, offset);
+
+		return;
+	}
+
+	/* Local-exec: the high half of the offset from the thread pointer, then the low half added to it. */
 	p32_emit3(isel, PPC_ADDIS, p32_reg(dest), p32_reg(PPC_R2), cg_opd_sym(symbol + 1, offset, CG_REF_TLS_LE));
 	p32_emit3(isel, PPC_ADDI, p32_reg(dest), p32_reg(dest), cg_opd_sym(symbol + 1, offset, CG_REF_TLS_LE));
 }
@@ -1449,8 +1497,8 @@ p32_operand_needs_got(
 	if (operand->kind == CG_OPD_MEM && operand->u.mem.base == PPC_R30)
 		return 1;
 
-	/* A call through the procedure linkage table. */
-	if (operand->kind == CG_OPD_SYM && operand->u.sym.ref == CG_REF_CALL)
+	/* A call through the procedure linkage table, and the general-dynamic call, which names the table's pair of words. */
+	if (operand->kind == CG_OPD_SYM && (operand->u.sym.ref == CG_REF_CALL || operand->u.sym.ref == CG_REF_TLS_GD))
 		return 1;
 
 	/* Nothing else does. */
