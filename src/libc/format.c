@@ -6,6 +6,7 @@
  */
 
 #include <errno.h>
+#include <float.h>
 #include <limits.h>
 #include <locale.h>
 #include <stdarg.h>
@@ -92,6 +93,38 @@ struct float_sink {
 	const char *grouping;
 };
 
+/* What kind of number a floating value is. */
+enum float_kind {
+	FLOAT_KIND_ZERO,
+	FLOAT_KIND_FINITE,
+	FLOAT_KIND_INFINITY,
+	FLOAT_KIND_NAN
+};
+
+/*
+ * A floating value of any type as a sign, an integer mantissa and a power of
+ * two: the magnitude is mantissa * 2^exponent.  mantissa has at most 113 bits,
+ * least significant word first.  Zero, infinity and not-a-number have no
+ * mantissa.  The value is read from the bytes of the argument, so that no
+ * arithmetic of the argument's type is needed.
+ */
+struct float_parts {
+	int negative;
+	enum float_kind kind;
+	uint32_t mantissa[4];
+	int exponent;
+};
+
+/*
+ * The mantissa of a hexadecimal conversion, shifted left until its top bit is
+ * bit 127, so that the first digit is the 1 at bit 127 and the hexadecimal
+ * digits after the point are the groups of four bits below it.
+ */
+struct float_hex {
+	uint64_t high;
+	uint64_t low;
+};
+
 static void sink_character(struct float_sink *sink, char character);
 static void sink_separator(struct float_sink *sink);
 static char decimal_character(const struct float_decimal *decimal, int index);
@@ -109,6 +142,18 @@ static void format_exponential(struct float_sink *sink, const struct float_decim
 static void format_general(struct float_sink *sink, const struct float_decimal *exact, int precision, int upper, int alternate);
 static void format_magnitude(struct float_sink *sink, const struct float_decimal *exact, const char *special, char conversion, int precision, int alternate);
 static void emit_float(struct format_output *output, double value, char conversion, int alternate, int left, int plus, int space, int zero, int width, int precision, const char *separator, const char *grouping);
+static void float_parts_from_double(double value, struct float_parts *parts);
+#if LDBL_MANT_DIG != 53
+static uint32_t float_read_word(const unsigned char *bytes);
+#endif
+static void float_parts_from_long_double(long double value, struct float_parts *parts);
+static void float_hex_normalize(const struct float_parts *parts, struct float_hex *hex, int *top);
+static int float_hex_bit(const struct float_hex *hex, int index);
+static int float_hex_sticky(const struct float_hex *hex, int below);
+static int float_hex_add(struct float_hex *hex, int index);
+static int float_hex_digit(const struct float_hex *hex, int position);
+static void sink_hex_exponent(struct float_sink *sink, int exponent, int upper);
+static void format_hex(struct float_sink *sink, const struct float_parts *parts, int precision, int upper, int alternate);
 #endif
 
 static int format_group_before(const char *grouping, size_t digits_right);
@@ -899,6 +944,533 @@ emit_float(
 	if (left && width > 0 && (size_t)width > total)
 		emit_repeat(output, ' ', (size_t)width - total);
 }
+
+/*
+ * Splits a double into its parts.
+ *
+ * The bits are read through a union, as emit_float reads them.  A subnormal
+ * double has no implicit leading bit and the smallest exponent.
+ */
+static void
+float_parts_from_double(
+	double value,
+	struct float_parts *parts)
+{
+	union double_shape shape;
+	uint64_t fraction;
+	unsigned int field;
+
+	/* The sign, the exponent field and the fraction. */
+	shape.value = value;
+	parts->negative = (int)(shape.bits >> 63);
+	field = (unsigned int)((shape.bits >> 52) & 0x7ffU);
+	fraction = shape.bits & 0x000fffffffffffffULL;
+	parts->kind = FLOAT_KIND_FINITE;
+	parts->mantissa[0] = 0;
+	parts->mantissa[1] = 0;
+	parts->mantissa[2] = 0;
+	parts->mantissa[3] = 0;
+	parts->exponent = 0;
+
+	/* All ones in the exponent field is infinity, or not-a-number with a fraction. */
+	if (field == 0x7ffU) {
+		parts->kind = FLOAT_KIND_INFINITY;
+		if (fraction != 0) {
+			parts->kind = FLOAT_KIND_NAN;
+		}
+
+		/* Infinity and not-a-number have no mantissa. */
+		return;
+	}
+
+	/* A zero exponent field is zero, or a subnormal number without the implicit bit. */
+	if (field == 0) {
+		if (fraction == 0) {
+			parts->kind = FLOAT_KIND_ZERO;
+			return;
+		}
+
+		/* A subnormal number: the fraction as it is, at the smallest exponent. */
+		parts->mantissa[0] = (uint32_t)(fraction & 0xffffffffU);
+		parts->mantissa[1] = (uint32_t)(fraction >> 32);
+		parts->exponent = -1074;
+		return;
+	}
+
+	/* A normal number: the implicit bit 52 is set, and the field is biased by 1075. */
+	fraction |= 0x0010000000000000ULL;
+	parts->mantissa[0] = (uint32_t)(fraction & 0xffffffffU);
+	parts->mantissa[1] = (uint32_t)(fraction >> 32);
+	parts->exponent = (int)field - 1075;
+}
+
+#if LDBL_MANT_DIG != 53
+/* Reads four bytes as a 32-bit word, least significant byte first. */
+static uint32_t
+float_read_word(
+	const unsigned char *bytes)
+{
+	uint32_t word;
+
+	/* The bytes are little-endian in both of the long double forms read here. */
+	word = (uint32_t)bytes[0];
+	word |= (uint32_t)bytes[1] << 8;
+	word |= (uint32_t)bytes[2] << 16;
+	word |= (uint32_t)bytes[3] << 24;
+
+	/* Succeeded: the word. */
+	return word;
+}
+#endif
+
+/*
+ * Splits a long double into its parts, by the form of long double the
+ * compiler has.
+ *
+ * The value is never converted or added: its bytes are copied, because the
+ * arithmetic of a binary128 value would call into the soft-float library.
+ */
+static void
+float_parts_from_long_double(
+	long double value,
+	struct float_parts *parts)
+{
+#if LDBL_MANT_DIG == 53
+	/* long double is double: the same bits, so the conversion keeps the value. */
+	float_parts_from_double((double)value, parts);
+#elif LDBL_MANT_DIG == 64
+	unsigned char bytes[sizeof(long double)];
+	uint32_t high_word;
+	unsigned int field;
+	uint32_t mantissa_high;
+
+	/* The x87 80-bit form is little-endian on every platform that has it. */
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "format.c: long double bytes are read little-endian"
+#endif
+
+	/* The bytes: 8 of mantissa with the explicit integer bit, then sign and exponent. */
+	memcpy(bytes, &value, sizeof(bytes));
+	parts->mantissa[0] = float_read_word(bytes);
+	parts->mantissa[1] = float_read_word(bytes + 4);
+	parts->mantissa[2] = 0;
+	parts->mantissa[3] = 0;
+	parts->exponent = 0;
+	parts->kind = FLOAT_KIND_FINITE;
+	high_word = (uint32_t)bytes[8] | ((uint32_t)bytes[9] << 8);
+	parts->negative = (int)((high_word >> 15) & 1U);
+	field = (unsigned int)(high_word & 0x7fffU);
+	mantissa_high = parts->mantissa[1];
+
+	/*
+	 * All ones in the exponent field is infinity or not-a-number.  Bit 63 is
+	 * not looked at, so a pseudo-infinity and a pseudo-NaN are read like the
+	 * real ones.
+	 */
+	if (field == 0x7fffU) {
+		parts->kind = FLOAT_KIND_NAN;
+		if (parts->mantissa[0] == 0 && (mantissa_high & 0x7fffffffU) == 0) {
+			parts->kind = FLOAT_KIND_INFINITY;
+		}
+
+		/* Infinity and not-a-number have no mantissa. */
+		parts->mantissa[0] = 0;
+		parts->mantissa[1] = 0;
+		return;
+	}
+
+	/* A mantissa of zero is zero, whatever the exponent field says. */
+	if (parts->mantissa[0] == 0 && mantissa_high == 0) {
+		parts->kind = FLOAT_KIND_ZERO;
+		return;
+	}
+
+	/* A zero exponent field has the smallest exponent: a subnormal or a pseudo-denormal. */
+	if (field == 0) {
+		parts->exponent = -16445;
+		return;
+	}
+
+	/*
+	 * Any other field: the value is mantissa * 2^(field - 16446).  An unnormal
+	 * number, whose bit 63 is clear, is read as that value too.
+	 */
+	parts->exponent = (int)field - 16446;
+#elif LDBL_MANT_DIG == 113
+	unsigned char bytes[sizeof(long double)];
+	unsigned int field;
+	int fraction_is_zero;
+
+	/* The binary128 form is little-endian on every platform that has it. */
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+#error "format.c: long double bytes are read little-endian"
+#endif
+
+	/* The bytes: 112 bits of fraction, 15 of exponent, and the sign. */
+	memcpy(bytes, &value, sizeof(bytes));
+	parts->mantissa[0] = float_read_word(bytes);
+	parts->mantissa[1] = float_read_word(bytes + 4);
+	parts->mantissa[2] = float_read_word(bytes + 8);
+	parts->mantissa[3] = (uint32_t)bytes[12] | ((uint32_t)bytes[13] << 8);
+	parts->negative = (int)(bytes[15] >> 7);
+	field = (unsigned int)bytes[14] | (((unsigned int)bytes[15] & 0x7fU) << 8);
+	parts->kind = FLOAT_KIND_FINITE;
+	parts->exponent = 0;
+	fraction_is_zero = 0;
+	if (parts->mantissa[0] == 0 && parts->mantissa[1] == 0 &&
+	    parts->mantissa[2] == 0 && parts->mantissa[3] == 0)
+		fraction_is_zero = 1;
+
+	/* All ones in the exponent field is infinity, or not-a-number with a fraction. */
+	if (field == 0x7fffU) {
+		parts->kind = FLOAT_KIND_INFINITY;
+		if (!fraction_is_zero) {
+			parts->kind = FLOAT_KIND_NAN;
+		}
+
+		/* Infinity and not-a-number have no mantissa. */
+		parts->mantissa[0] = 0;
+		parts->mantissa[1] = 0;
+		parts->mantissa[2] = 0;
+		parts->mantissa[3] = 0;
+		return;
+	}
+
+	/* A zero exponent field is zero, or a subnormal number without the implicit bit. */
+	if (field == 0) {
+		if (fraction_is_zero) {
+			parts->kind = FLOAT_KIND_ZERO;
+			return;
+		}
+
+		/* A subnormal number: the fraction as it is, at the smallest exponent. */
+		parts->exponent = -16494;
+		return;
+	}
+
+	/* A normal number: the implicit bit 112 is set, and the field is biased by 16495. */
+	parts->mantissa[3] |= 0x10000U;
+	parts->exponent = (int)field - 16495;
+#else
+#error "format.c: unknown long double form"
+#endif
+}
+
+/*
+ * Shifts the mantissa of a finite value left until its top bit is bit 127.
+ *
+ * top receives the position of that top bit in the mantissa: the value is
+ * 1.xxx times 2^(exponent + top).
+ */
+static void
+float_hex_normalize(
+	const struct float_parts *parts,
+	struct float_hex *hex,
+	int *top)
+{
+	int length;
+	int shift;
+	int bit;
+
+	/* The mantissa as one 128-bit number. */
+	hex->low = (uint64_t)parts->mantissa[0] | ((uint64_t)parts->mantissa[1] << 32);
+	hex->high = (uint64_t)parts->mantissa[2] | ((uint64_t)parts->mantissa[3] << 32);
+
+	/* The number of bits the mantissa has, from its highest set bit. */
+	length = 128;
+	while (length > 0) {
+		bit = float_hex_bit(hex, length - 1);
+		if (bit != 0)
+			break;
+
+		/* The bit is clear: the number is shorter. */
+		length--;
+	}
+
+	/* The position of the top bit; a mantissa of zero has none. */
+	*top = length - 1;
+
+	/* A mantissa of zero is left as it is. */
+	if (length == 0) {
+		*top = 0;
+		return;
+	}
+
+	/* Shifts by 128 - length: a whole word, part of a word, or not at all. */
+	shift = 128 - length;
+	if (shift >= 64) {
+		hex->high = hex->low << (shift - 64);
+		hex->low = 0;
+	} else if (shift > 0) {
+		hex->high = (hex->high << shift) | (hex->low >> (64 - shift));
+		hex->low = hex->low << shift;
+	}
+}
+
+/* Returns bit index (0 to 127) of the 128-bit number. */
+static int
+float_hex_bit(
+	const struct float_hex *hex,
+	int index)
+{
+	uint64_t bit;
+
+	/* The bit of the high word or of the low word. */
+	if (index >= 64)
+		bit = (hex->high >> (index - 64)) & 1U;
+	else
+		bit = (hex->low >> index) & 1U;
+
+	/* Succeeded: the bit, 0 or 1. */
+	return (int)bit;
+}
+
+/* Returns 1 when any bit below index below is set, and 0 when they are all clear. */
+static int
+float_hex_sticky(
+	const struct float_hex *hex,
+	int below)
+{
+	uint64_t mask;
+
+	/* No bits are below bit 0. */
+	if (below <= 0)
+		return 0;
+
+	/* Below bit 64 only the low word's bits count. */
+	if (below < 64) {
+		mask = ((uint64_t)1 << below) - 1U;
+		if ((hex->low & mask) != 0) {
+			return 1;
+		}
+
+		/* Every bit of the low word below the index is clear. */
+		return 0;
+	}
+
+	/* The whole low word, then the low bits of the high word. */
+	if (hex->low != 0)
+		return 1;
+
+	/* The high word has no bit below index 64. */
+	if (below == 64)
+		return 0;
+
+	/* The bits of the high word below the index. */
+	mask = ((uint64_t)1 << (below - 64)) - 1U;
+	if ((hex->high & mask) != 0)
+		return 1;
+
+	/* Succeeded: every bit below is clear. */
+	return 0;
+}
+
+/*
+ * Adds 2^index to the 128-bit number.  It returns 1 when the sum does not fit
+ * in 128 bits (the number is then the sum modulo 2^128), and 0 otherwise.
+ */
+static int
+float_hex_add(
+	struct float_hex *hex,
+	int index)
+{
+	uint64_t before;
+
+	/* An addend in the high word cannot carry into anything else. */
+	if (index >= 64) {
+		before = hex->high;
+		hex->high += (uint64_t)1 << (index - 64);
+		if (hex->high < before) {
+			return 1;
+		}
+
+		/* The sum fits in 128 bits. */
+		return 0;
+	}
+
+	/* An addend in the low word may carry into the high word. */
+	before = hex->low;
+	hex->low += (uint64_t)1 << index;
+	if (hex->low >= before)
+		return 0;
+
+	/* The low word wrapped: the carry goes into the high word. */
+	before = hex->high;
+	hex->high += 1U;
+	if (hex->high < before)
+		return 1;
+
+	/* Succeeded: the carry was absorbed by the high word. */
+	return 0;
+}
+
+/*
+ * Returns the hexadecimal digit at a position after the point (1 for the
+ * first): the four bits below the leading 1 at bit 127, in order.  A position
+ * past the 31 that 128 bits hold is 0.
+ */
+static int
+float_hex_digit(
+	const struct float_hex *hex,
+	int position)
+{
+	uint64_t group;
+	int shift;
+
+	/* Positions past the last group have only zeros. */
+	if (position < 1 || position > 31)
+		return 0;
+
+	/* The group starts at bit 127 - 4 * position: in the high word, or across both words. */
+	shift = 127 - 4 * position;
+	if (shift >= 64)
+		group = (hex->high >> (shift - 64)) & 0xfU;
+	else
+		group = ((hex->low >> shift) | (hex->high << (64 - shift))) & 0xfU;
+
+	/* Succeeded: the digit. */
+	return (int)group;
+}
+
+/*
+ * Writes the exponent of %a: the letter p, the sign (always), and the decimal
+ * digits, at least one.
+ */
+static void
+sink_hex_exponent(
+	struct float_sink *sink,
+	int exponent,
+	int upper)
+{
+	char reverse[12];
+	unsigned int magnitude;
+	int count;
+
+	/* The letter, and the sign: a hexadecimal exponent always has one. */
+	if (upper)
+		sink_character(sink, 'P');
+	else
+		sink_character(sink, 'p');
+
+	/* The sign, and the magnitude without it. */
+	if (exponent < 0) {
+		sink_character(sink, '-');
+		magnitude = (unsigned int)(-exponent);
+	} else {
+		sink_character(sink, '+');
+		magnitude = (unsigned int)exponent;
+	}
+
+	/* The digits, from the last, then written from the first. */
+	count = 0;
+	do {
+		reverse[count] = (char)('0' + magnitude % 10U);
+		count++;
+		magnitude /= 10U;
+	} while (magnitude != 0);
+	while (count > 0) {
+		count--;
+		sink_character(sink, reverse[count]);
+	}
+}
+
+/*
+ * Writes the hexadecimal form of a finite or zero value, without the 0x:
+ * the first digit, the point, the digits after it, and the exponent of two.
+ *
+ * The first digit is 1 for every nonzero value, a subnormal one included, and
+ * 0 for zero.  Without a precision the digits are exact and end at the last
+ * one that is not zero.  With a precision they are rounded to nearest, ties to
+ * even.
+ */
+static void
+format_hex(
+	struct float_sink *sink,
+	const struct float_parts *parts,
+	int precision,
+	int upper,
+	int alternate)
+{
+	struct float_hex hex;
+	const char *letters;
+	int top;
+	int exponent;
+	int shown;
+	int position;
+	int half;
+	int sticky;
+	int last;
+	int carry;
+	int digit;
+
+	/* Zero is 0 with every bit clear; a finite value is shifted to the top. */
+	hex.high = 0;
+	hex.low = 0;
+	top = 0;
+	exponent = 0;
+	if (parts->kind == FLOAT_KIND_FINITE) {
+		float_hex_normalize(parts, &hex, &top);
+		exponent = parts->exponent + top;
+	}
+
+	/* How many digits follow the point when there is no precision: up to the last that is not zero. */
+	shown = 0;
+	for (position = 1; position <= 31; position++) {
+		digit = float_hex_digit(&hex, position);
+		if (digit != 0)
+			shown = position;
+	}
+
+	/* A precision below 31 rounds: to nearest, and to even on a tie. */
+	if (precision >= 0) {
+		shown = precision;
+		if (precision < 31) {
+			half = float_hex_bit(&hex, 126 - 4 * precision);
+			sticky = float_hex_sticky(&hex, 126 - 4 * precision);
+
+			/* The digit kept last is odd; before the point it is the leading 1, which is odd. */
+			last = 1;
+			if (precision >= 1)
+				last = float_hex_bit(&hex, 127 - 4 * precision);
+
+			/* A tie goes to the even digit; anything above the tie goes up. */
+			if (half != 0 && (sticky != 0 || last != 0)) {
+				carry = float_hex_add(&hex, 127 - 4 * precision);
+
+				/* A carry out of the leading 1 makes 2, which is written as 1 with the exponent one higher. */
+				if (carry != 0) {
+					hex.high = (uint64_t)1 << 63;
+					hex.low = 0;
+					exponent++;
+				}
+			}
+		}
+	}
+
+	/* The first digit. */
+	if (parts->kind == FLOAT_KIND_FINITE)
+		sink_character(sink, '1');
+	else
+		sink_character(sink, '0');
+
+	/* The point, written for a digit after it or by the # flag. */
+	if (shown > 0 || alternate)
+		sink_character(sink, '.');
+
+	/* The digits after the point. */
+	letters = "0123456789abcdef";
+	if (upper)
+		letters = "0123456789ABCDEF";
+
+	/* Every digit up to the one the precision or the value ends at. */
+	for (position = 1; position <= shown; position++) {
+		digit = float_hex_digit(&hex, position);
+		sink_character(sink, letters[digit]);
+	}
+
+	/* The exponent of two. */
+	sink_hex_exponent(sink, exponent, upper);
+}
 #endif
 
 static size_t
@@ -1100,7 +1672,8 @@ enum length_modifier {
 	LENGTH_LONG_LONG,
 	LENGTH_INTMAX,
 	LENGTH_PTRDIFF,
-	LENGTH_SIZE
+	LENGTH_SIZE,
+	LENGTH_LONG_DOUBLE
 };
 
 /* One conversion specification of a printf format, as parsed. */
@@ -1141,7 +1714,8 @@ enum format_type {
 	FORMAT_TYPE_PTRDIFF,
 	FORMAT_TYPE_WINT,
 	FORMAT_TYPE_POINTER,
-	FORMAT_TYPE_DOUBLE
+	FORMAT_TYPE_DOUBLE,
+	FORMAT_TYPE_LONG_DOUBLE
 };
 
 /* One argument, taken by its type. */
@@ -1159,6 +1733,7 @@ union format_argument {
 	wint_t as_wint;
 	void *as_pointer;
 	double as_double;
+	long double as_long_double;
 };
 
 /* Where a call's arguments come from: in order, or numbered (%n$). */
@@ -1186,7 +1761,7 @@ static enum format_type format_signed_type(enum length_modifier length);
 static enum format_type format_unsigned_type(enum length_modifier length);
 static enum format_type format_type_of(const struct format_spec *spec);
 static enum format_type format_type_class(enum format_type type);
-static union format_argument format_take(struct format_arguments *arguments, enum format_type type, unsigned position);
+static void format_take(struct format_arguments *arguments, enum format_type type, unsigned position, union format_argument *value);
 static int format_note(struct format_census *census, unsigned position, enum format_type type);
 static int format_collect(const char *format, va_list *list, union format_argument *numbered);
 static int64_t format_signed_value(const struct format_spec *spec, const union format_argument *argument);
@@ -1199,6 +1774,11 @@ static void format_resolve_sizes(struct format_spec *spec, struct format_argumen
 static int format_convert_string(struct format_output *output, const struct format_spec *spec, const union format_argument *argument);
 static int format_convert_character(struct format_output *output, const struct format_spec *spec, const union format_argument *argument);
 static void format_convert_integer(struct format_output *output, const struct format_spec *spec, const union format_argument *argument, const char *separator, const char *grouping);
+#ifndef KERN_NO_PRINTF_FLOAT
+static void format_parts_body(struct float_sink *sink, const struct float_parts *parts, const struct format_spec *spec, const char *special);
+static void emit_parts(struct format_output *output, const struct float_parts *parts, const struct format_spec *spec, const char *separator, const char *grouping);
+static void format_convert_float(struct format_output *output, const struct format_spec *spec, const union format_argument *argument, const char *separator, const char *grouping);
+#endif
 static int format_convert(struct format_output *output, struct format_spec *spec, struct format_arguments *arguments);
 static int format_core(char *buffer, size_t size, const char *format, va_list arguments, int count_characters);
 
@@ -1379,6 +1959,9 @@ format_parse_spec(
 	} else if (*format == 't') {
 		format++;
 		spec->length = LENGTH_PTRDIFF;
+	} else if (*format == 'L') {
+		format++;
+		spec->length = LENGTH_LONG_DOUBLE;
 	}
 
 	/* The conversion character; the end of the format stays where it is. */
@@ -1406,10 +1989,14 @@ format_signed_type(
 {
 	enum format_type type;
 
-	/* hh and h take an int; z and t take a type of the size of ptrdiff_t. */
+	/*
+	 * hh and h take an int; z and t take a type of the size of ptrdiff_t.  C
+	 * does not define L on an integer conversion; it is read as ll, as glibc
+	 * and the BSD libraries read it.
+	 */
 	if (length == LENGTH_LONG) {
 		type = FORMAT_TYPE_LONG;
-	} else if (length == LENGTH_LONG_LONG) {
+	} else if (length == LENGTH_LONG_LONG || length == LENGTH_LONG_DOUBLE) {
 		type = FORMAT_TYPE_LONG_LONG;
 	} else if (length == LENGTH_INTMAX) {
 		type = FORMAT_TYPE_INTMAX;
@@ -1430,10 +2017,10 @@ format_unsigned_type(
 {
 	enum format_type type;
 
-	/* hh and h take an unsigned int; z and t are read as size_t. */
+	/* hh and h take an unsigned int; z and t are read as size_t; L is read as ll. */
 	if (length == LENGTH_LONG) {
 		type = FORMAT_TYPE_ULONG;
-	} else if (length == LENGTH_LONG_LONG) {
+	} else if (length == LENGTH_LONG_LONG || length == LENGTH_LONG_DOUBLE) {
 		type = FORMAT_TYPE_ULONG_LONG;
 	} else if (length == LENGTH_INTMAX) {
 		type = FORMAT_TYPE_UINTMAX;
@@ -1481,13 +2068,21 @@ format_type_of(
 	case 'n':
 		type = FORMAT_TYPE_POINTER;
 		break;
+	case 'a':
+	case 'A':
 	case 'f':
 	case 'F':
 	case 'e':
 	case 'E':
 	case 'g':
 	case 'G':
+		/* A floating conversion takes a long double after L, and a double otherwise. */
 		type = FORMAT_TYPE_DOUBLE;
+		if (spec->length == LENGTH_LONG_DOUBLE) {
+			type = FORMAT_TYPE_LONG_DOUBLE;
+		}
+
+		/* The type is chosen. */
 		break;
 	default:
 		/* % and an unknown conversion take no argument. */
@@ -1539,74 +2134,75 @@ format_type_class(
  * Takes one argument of a type: the next one of the call, or, when a
  * position is given, the one the scan stored under that number.
  */
-static union format_argument
+static void
 format_take(
 	struct format_arguments *arguments,
 	enum format_type type,
-	unsigned position)
+	unsigned position,
+	union format_argument *value)
 {
-	union format_argument value;
-
 	/* A value of zero for anything the scan did not store. */
-	memset(&value, 0, sizeof(value));
+	memset(value, 0, sizeof(*value));
 
 	/* A numbered argument was read by the scan of the format. */
 	if (position != 0) {
 		if (position <= NL_ARGMAX) {
-			value = arguments->numbered[position];
+			*value = arguments->numbered[position];
 		}
 
 		/* The stored argument, or zero for a number the scan never stored. */
-		return value;
+		return;
 	}
 
 	/* The next argument of the call, by its type. */
 	switch (type) {
 	case FORMAT_TYPE_INT:
-		value.as_int = va_arg(*arguments->list, int);
+		value->as_int = va_arg(*arguments->list, int);
 		break;
 	case FORMAT_TYPE_UINT:
-		value.as_uint = va_arg(*arguments->list, unsigned int);
+		value->as_uint = va_arg(*arguments->list, unsigned int);
 		break;
 	case FORMAT_TYPE_LONG:
-		value.as_long = va_arg(*arguments->list, long);
+		value->as_long = va_arg(*arguments->list, long);
 		break;
 	case FORMAT_TYPE_ULONG:
-		value.as_ulong = va_arg(*arguments->list, unsigned long);
+		value->as_ulong = va_arg(*arguments->list, unsigned long);
 		break;
 	case FORMAT_TYPE_LONG_LONG:
-		value.as_long_long = va_arg(*arguments->list, long long);
+		value->as_long_long = va_arg(*arguments->list, long long);
 		break;
 	case FORMAT_TYPE_ULONG_LONG:
-		value.as_ulong_long = va_arg(*arguments->list, unsigned long long);
+		value->as_ulong_long = va_arg(*arguments->list, unsigned long long);
 		break;
 	case FORMAT_TYPE_INTMAX:
-		value.as_intmax = va_arg(*arguments->list, intmax_t);
+		value->as_intmax = va_arg(*arguments->list, intmax_t);
 		break;
 	case FORMAT_TYPE_UINTMAX:
-		value.as_uintmax = va_arg(*arguments->list, uintmax_t);
+		value->as_uintmax = va_arg(*arguments->list, uintmax_t);
 		break;
 	case FORMAT_TYPE_SIZE:
-		value.as_size = va_arg(*arguments->list, size_t);
+		value->as_size = va_arg(*arguments->list, size_t);
 		break;
 	case FORMAT_TYPE_PTRDIFF:
-		value.as_ptrdiff = va_arg(*arguments->list, ptrdiff_t);
+		value->as_ptrdiff = va_arg(*arguments->list, ptrdiff_t);
 		break;
 	case FORMAT_TYPE_WINT:
-		value.as_wint = va_arg(*arguments->list, wint_t);
+		value->as_wint = va_arg(*arguments->list, wint_t);
 		break;
 	case FORMAT_TYPE_POINTER:
-		value.as_pointer = va_arg(*arguments->list, void *);
+		value->as_pointer = va_arg(*arguments->list, void *);
 		break;
 	case FORMAT_TYPE_DOUBLE:
-		value.as_double = va_arg(*arguments->list, double);
+		value->as_double = va_arg(*arguments->list, double);
+		break;
+	case FORMAT_TYPE_LONG_DOUBLE:
+		value->as_long_double = va_arg(*arguments->list, long double);
 		break;
 	case FORMAT_TYPE_NONE:
 		break;
 	}
 
-	/* Succeeded: the argument. */
-	return value;
+	/* Succeeded: the argument is stored. */
 }
 
 /*
@@ -1744,7 +2340,7 @@ format_collect(
 	arguments.list = list;
 	arguments.numbered = NULL;
 	for (number = 1; number <= census.maximum; number++)
-		numbered[number] = format_take(&arguments, census.types[number], 0);
+		format_take(&arguments, census.types[number], 0, &numbered[number]);
 
 	/* Succeeded: the arguments are numbered and read. */
 	return 1;
@@ -1762,7 +2358,7 @@ format_signed_value(
 	/* The argument is stored under the member the length reads. */
 	if (spec->length == LENGTH_LONG) {
 		value = argument->as_long;
-	} else if (spec->length == LENGTH_LONG_LONG) {
+	} else if (spec->length == LENGTH_LONG_LONG || spec->length == LENGTH_LONG_DOUBLE) {
 		value = argument->as_long_long;
 	} else if (spec->length == LENGTH_INTMAX) {
 		value = argument->as_intmax;
@@ -1801,7 +2397,7 @@ format_unsigned_value(
 	/* The argument is stored under the member the length reads. */
 	if (spec->length == LENGTH_LONG) {
 		value = argument->as_ulong;
-	} else if (spec->length == LENGTH_LONG_LONG) {
+	} else if (spec->length == LENGTH_LONG_LONG || spec->length == LENGTH_LONG_DOUBLE) {
 		value = argument->as_ulong_long;
 	} else if (spec->length == LENGTH_INTMAX) {
 		value = argument->as_uintmax;
@@ -1825,7 +2421,7 @@ format_unsigned_value(
  * Stores the number of bytes written so far through the pointer of %n.
  *
  * The pointer's type is the one the length names: int, signed char, short,
- * long, long long, intmax_t, or, for z and t, the signed type of size_t, which
+ * long, long long (L too), intmax_t, or, for z and t, the signed type of size_t, which
  * has the size of ptrdiff_t.  A count that does not fit keeps its low bits;
  * it is computed as unsigned and copied, so no implementation-defined
  * conversion to a signed type is involved.
@@ -1859,6 +2455,7 @@ format_store_count(
 		memcpy(pointer, &wide, sizeof(wide));
 		break;
 	case LENGTH_LONG_LONG:
+	case LENGTH_LONG_DOUBLE:
 		wider = (unsigned long long)count;
 		memcpy(pointer, &wider, sizeof(wider));
 		break;
@@ -1959,7 +2556,7 @@ format_resolve_sizes(
 
 	/* The width from an argument; a negative one is the - flag and a width. */
 	if (spec->width_from_argument) {
-		argument = format_take(arguments, FORMAT_TYPE_INT, spec->width_position);
+		format_take(arguments, FORMAT_TYPE_INT, spec->width_position, &argument);
 		value = argument.as_int;
 		spec->width = value;
 		if (value < 0) {
@@ -1976,7 +2573,7 @@ format_resolve_sizes(
 
 	/* The precision from an argument; a negative one is no precision. */
 	if (spec->precision_from_argument) {
-		argument = format_take(arguments, FORMAT_TYPE_INT, spec->precision_position);
+		format_take(arguments, FORMAT_TYPE_INT, spec->precision_position, &argument);
 		value = argument.as_int;
 		spec->precision = value;
 		if (value < 0)
@@ -2137,6 +2734,199 @@ format_convert_integer(
 		     separator, grouping);
 }
 
+#ifndef KERN_NO_PRINTF_FLOAT
+/*
+ * Writes the part of a floating conversion after the sign and the 0x:
+ * the digits, or the text of infinity or not-a-number when special is given.
+ */
+static void
+format_parts_body(
+	struct float_sink *sink,
+	const struct float_parts *parts,
+	const struct format_spec *spec,
+	const char *special)
+{
+	int upper;
+
+	/* Infinity and not-a-number are words. */
+	if (special != NULL) {
+		while (*special != '\0') {
+			sink_character(sink, *special);
+			special++;
+		}
+
+		/* Nothing else to write. */
+		return;
+	}
+
+	/* The hexadecimal conversions. */
+	upper = 0;
+	if (spec->conversion == 'A' || spec->conversion == 'E' ||
+	    spec->conversion == 'F' || spec->conversion == 'G')
+		upper = 1;
+	if (spec->conversion == 'a' || spec->conversion == 'A') {
+		format_hex(sink, parts, spec->precision, upper, spec->alternate);
+		return;
+	}
+
+	/* The decimal conversions of a long double are written elsewhere. */
+	special = "[float]";
+	while (*special != '\0') {
+		sink_character(sink, *special);
+		special++;
+	}
+}
+
+/*
+ * Writes a value given as parts by %a, %e, %f or %g with its flags, width and
+ * precision.  The conversion is measured first, so that it can be padded to
+ * the width.
+ */
+static void
+emit_parts(
+	struct format_output *output,
+	const struct float_parts *parts,
+	const struct format_spec *spec,
+	const char *separator,
+	const char *grouping)
+{
+	struct float_sink sink;
+	const char *special;
+	size_t total;
+	size_t prefix_length;
+	char sign;
+	char conversion;
+	int upper;
+	int hexadecimal;
+	int zero;
+
+	/* The sign, which a not-a-number has too. */
+	sign = '\0';
+	if (parts->negative)
+		sign = '-';
+	else if (spec->plus)
+		sign = '+';
+	else if (spec->space)
+		sign = ' ';
+
+	/* The upper-case conversions write upper-case letters. */
+	conversion = spec->conversion;
+	upper = 0;
+	if (conversion == 'A' || conversion == 'E' || conversion == 'F' || conversion == 'G') {
+		upper = 1;
+	}
+
+	/* Only %a and %A write 0x before the digits. */
+	hexadecimal = 0;
+	if (conversion == 'a' || conversion == 'A') {
+		hexadecimal = 1;
+	}
+
+	/* Infinity and not-a-number, which are never padded with zeros. */
+	zero = spec->zero;
+	special = NULL;
+	if (parts->kind == FLOAT_KIND_NAN) {
+		special = "nan";
+		if (upper) {
+			special = "NAN";
+		}
+
+		/* The 0 flag does not apply. */
+		zero = 0;
+	} else if (parts->kind == FLOAT_KIND_INFINITY) {
+		special = "inf";
+		if (upper) {
+			special = "INF";
+		}
+
+		/* The 0 flag does not apply. */
+		zero = 0;
+	}
+
+	/* What goes before the digits: the sign, and 0x for a hexadecimal number. */
+	prefix_length = 0;
+	if (sign != '\0')
+		prefix_length++;
+
+	/* The 0x or 0X is two characters. */
+	if (hexadecimal && special == NULL)
+		prefix_length += 2U;
+
+	/* The length, measured without writing. */
+	sink.output = NULL;
+	sink.length = 0;
+	sink.separator = separator;
+	sink.grouping = grouping;
+	format_parts_body(&sink, parts, spec, special);
+	total = sink.length + prefix_length;
+
+	/* The spaces before, unless the - flag or the 0 flag takes their place. */
+	if (!spec->left && !zero && spec->width > 0 && (size_t)spec->width > total)
+		emit_repeat(output, ' ', (size_t)spec->width - total);
+
+	/* The sign. */
+	if (sign != '\0')
+		emit_character(output, sign);
+
+	/* The 0x or 0X of a hexadecimal number, before the zeros of the 0 flag. */
+	if (hexadecimal && special == NULL) {
+		emit_character(output, '0');
+		if (upper)
+			emit_character(output, 'X');
+		else
+			emit_character(output, 'x');
+	}
+
+	/* The zeros of the 0 flag, between the sign and the digits. */
+	if (!spec->left && zero && spec->width > 0 && (size_t)spec->width > total)
+		emit_repeat(output, '0', (size_t)spec->width - total);
+
+	/* The digits, written this time. */
+	sink.output = output;
+	format_parts_body(&sink, parts, spec, special);
+
+	/* The spaces after, for the - flag. */
+	if (spec->left && spec->width > 0 && (size_t)spec->width > total)
+		emit_repeat(output, ' ', (size_t)spec->width - total);
+}
+
+/*
+ * Writes %a, %e, %f or %g of a double or a long double argument.
+ *
+ * A double keeps its own %e, %f and %g path; %a, and every conversion of a
+ * long double, go through the parts of the value.
+ */
+static void
+format_convert_float(
+	struct format_output *output,
+	const struct format_spec *spec,
+	const union format_argument *argument,
+	const char *separator,
+	const char *grouping)
+{
+	struct float_parts parts;
+	char conversion;
+
+	/* A double's %e, %f and %g are written by their own conversion. */
+	conversion = spec->conversion;
+	if (spec->length != LENGTH_LONG_DOUBLE && conversion != 'a' && conversion != 'A') {
+		emit_float(output, argument->as_double, conversion, spec->alternate,
+			   spec->left, spec->plus, spec->space, spec->zero,
+			   spec->width, spec->precision, separator, grouping);
+		return;
+	}
+
+	/* The parts of the value, from the bytes of the argument. */
+	if (spec->length == LENGTH_LONG_DOUBLE)
+		float_parts_from_long_double(argument->as_long_double, &parts);
+	else
+		float_parts_from_double(argument->as_double, &parts);
+
+	/* The conversion, with its flags, width and precision. */
+	emit_parts(output, &parts, spec, separator, grouping);
+}
+#endif
+
 /*
  * Writes one conversion: takes its width, precision and argument, and
  * writes the converted text with the padding.
@@ -2161,7 +2951,7 @@ format_convert(
 	format_resolve_sizes(spec, arguments);
 
 	/* The converted argument. */
-	argument = format_take(arguments, format_type_of(spec), spec->position);
+	format_take(arguments, format_type_of(spec), spec->position, &argument);
 
 	/* The ' flag groups the integer part of d, i, u, f, F, g and G. */
 	conversion = spec->conversion;
@@ -2200,13 +2990,12 @@ format_convert(
 		   conversion == 'p') {
 		format_convert_integer(output, spec, &argument, separator, grouping);
 	} else if (conversion == 'f' || conversion == 'F' || conversion == 'e' ||
-		   conversion == 'E' || conversion == 'g' || conversion == 'G') {
+		   conversion == 'E' || conversion == 'g' || conversion == 'G' ||
+		   conversion == 'a' || conversion == 'A') {
 #ifdef KERN_NO_PRINTF_FLOAT
 		emit_bytes(output, "[float]", 7U);
 #else
-		emit_float(output, argument.as_double, conversion, spec->alternate,
-			   spec->left, spec->plus, spec->space, spec->zero,
-			   spec->width, spec->precision, separator, grouping);
+		format_convert_float(output, spec, &argument, separator, grouping);
 #endif
 	} else {
 		/* An unknown conversion is written as it was given. */
