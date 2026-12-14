@@ -462,6 +462,17 @@
 #define XE_DE_FBC_ENABLE		0x80000000U
 
 /*
+ * The display's second arbitration control and its isochronous priority
+ * control enable.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (DISP_ARB_CTL2,
+ * DISP_IPC_ENABLE).
+ */
+#define XE_DE_ARB_CONTROL2		0x45004U
+#define XE_DE_IPC_ENABLE		0x00000008U
+
+/*
  * A pipe's interrupt mask, identity and enable (the next pipe's 16 bytes
  * further) and its FIFO underrun bit.  The identity latches the underrun
  * only while the mask lets it through, and keeps it until a 1 is written
