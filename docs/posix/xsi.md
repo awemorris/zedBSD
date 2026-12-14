@@ -13,7 +13,7 @@ An implementation that sets `_XOPEN_UNIX` to a value other than `-1` claims the 
 | --- | --- | --- | --- |
 | `_XOPEN_VERSION` is `800` | partial | P | `include/libc/features.h` defines `700` (the value of Issue 7) |
 | Every XSI function and header | partial | R | 123 functions: 115 supported and 8 partial (the System V IPC functions), none missing (table below); 13 XSI headers, all present; all 185 XSI items in headers are present |
-| `_POSIX_FSYNC` | supported | P | `202405L`; `fsync` is a kernel call; `aio_fsync` is partial ([threads and realtime](threads-realtime.md)) |
+| `_POSIX_FSYNC` | supported | P | `202405L`; `fsync` is a kernel call; `aio_fsync` completes inside the call, which the standard allows ([threads and realtime](threads-realtime.md)) |
 | `_POSIX_THREAD_ATTR_STACKADDR`, `_POSIX_THREAD_ATTR_STACKSIZE` | supported | P | `202405L` and `200809L`; the functions are present (the value `200809L` is not one the standard allows, see [options](options.md)) |
 | `_POSIX_THREAD_PROCESS_SHARED` | supported | R | the four `pthread_*attr_setpshared` functions and the four `pthread_*attr_getpshared` functions exist and the synchronization objects honor the flag (the value `200809L` is not one the standard allows, see [options](options.md)) |
 | User Portability Utilities option | missing | R | `_POSIX2_UPE` is `-1`; of the 11 UP utilities `ex` has no command (it is the line mode of `vi`) and `crontab` lacks `-e` ([utilities](utilities.md)) |

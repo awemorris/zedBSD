@@ -14,12 +14,12 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 
 | Function | Hdr | Code | Status | Depth | Evidence |
 | --- | --- | --- | --- | --- | --- |
-| `aio_cancel` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:2027`) |
-| `aio_error` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:1985`) |
-| `aio_fsync` | aio.h | FSC | partial | R | src/libc/posix.c: synchronous; `SIGEV_THREAD` notification ignored; see `aio_read()` |
-| `aio_read` | aio.h | Base | partial | R | src/libc/posix.c: the request completes synchronously inside the call (POSIX allows it); only `SIGEV_SIGNAL` notification is delivered, `SIGEV_THREAD` is ignored; `aio_reqprio` must be 0; `_POSIX_ASYNCHRONOUS_IO` is reported as -1 although the interface is provided |
-| `aio_return` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:1998`) |
-| `aio_suspend` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:2047`) |
+| `aio_cancel` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/aio.c:125`); every request has completed before it is asked, so it reports `AIO_ALLDONE` (`EINVAL` when the descriptor is not the request's) |
+| `aio_error` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/aio.c:79`) |
+| `aio_fsync` | aio.h | FSC | supported | R | src/libc/aio.c: `fsync` or `fdatasync` runs inside the call (POSIX allows it); the result is read with `aio_error` and `aio_return`, and the completion is announced as for `aio_read()`; a `sigevent` that cannot be announced fails with `EINVAL` |
+| `aio_read` | aio.h | Base | partial | R | src/libc/aio.c: the request completes synchronously inside the call (`pread`, POSIX allows it), so the call returns after the transfer. The completion is announced as the request's `sigevent` says: `SIGEV_NONE` nothing; `SIGEV_SIGNAL` queues the signal to the calling process with the code `SI_ASYNCIO` and the request's value (the kernel gives that code only to a process that signals itself); `SIGEV_THREAD` runs the function in a new thread made by the service that timers and message queues share (the thread starts with the mask of the thread that submitted the request, with the service's reserved signal blocked). A `sigevent` that cannot be announced (a signal number outside `1` to `SIGRTMAX`, no function for `SIGEV_THREAD`, an unknown kind) fails the call with `EINVAL`. A `SIGEV_THREAD` thread that cannot be created loses the notification, because the caller has already returned. `aio_reqprio` other than 0 fails with `EINVAL` (prioritized I/O is not provided). `_POSIX_ASYNCHRONOUS_IO` is `202405L`, `sysconf(_SC_ASYNCHRONOUS_IO)` reports it and `pathconf(_PC_ASYNC_IO)` reports 1 |
+| `aio_return` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/aio.c:94`) |
+| `aio_suspend` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/aio.c:145`); a submitted request has completed, so it returns 0 at once when any request of the list was submitted, and otherwise waits out the timeout and fails with `EAGAIN` |
 | `aio_write` | aio.h | Base | partial | R | same as `aio_read()` |
 | `call_once` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:2910`) |
 | `clock_getcpuclockid` | time.h | CPT | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_CPUTIME` is -1) |
@@ -29,13 +29,13 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `cnd_signal` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:2963`) |
 | `cnd_timedwait` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:2979`) |
 | `cnd_wait` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:2997`) |
-| `lio_listio` | aio.h | Base | partial | R | src/libc/posix.c: synchronous; `SIGEV_THREAD` notification ignored; see `aio_read()` |
+| `lio_listio` | aio.h | Base | partial | R | src/libc/aio.c: each entry is submitted as `aio_read()` or `aio_write()` submits it (a `LIO_NOP` or null entry is skipped) and announced with its own `sigevent`, so the limits of `aio_read()` hold. With `LIO_NOWAIT` the `sigevent` of the call (`SIGEV_SIGNAL` or `SIGEV_THREAD`) is announced after the last entry, and is checked before any entry starts; with `LIO_WAIT` it is ignored. A refused or unknown entry, or with `LIO_WAIT` a transfer that failed, makes the call fail with `EIO` after the other entries have run |
 | `mlock` | sys/mman.h | MLR | supported | R | src/kern/vm/vmspace-unmap.c pins the pages; but `_POSIX_MEMLOCK_RANGE` is -1, so the option is implemented and not advertised |
 | `mlockall` | sys/mman.h | ML | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_MEMLOCK` is -1) |
 | `mq_close` | mqueue.h | MSG | supported | R | src/libc/mqueue.c |
 | `mq_getattr` | mqueue.h | MSG | supported | R | src/libc/mqueue.c |
-| `mq_notify` | mqueue.h | MSG | partial | R | src/libc/mqueue.c: `SIGEV_NONE` and `SIGEV_SIGNAL` only; `SIGEV_THREAD` fails with `ENOTSUP` (timers do support `SIGEV_THREAD`) |
-| `mq_open` | mqueue.h | MSG | partial | R | src/libc/mqueue.c: the queue holds at most 16 messages of 256 bytes and a process 16 open descriptors; a larger `mq_maxmsg` or `mq_msgsize` fails with `EINVAL` |
+| `mq_notify` | mqueue.h | MSG | supported | R | src/libc/mqueue.c: `SIGEV_NONE`, `SIGEV_SIGNAL` and `SIGEV_THREAD`; a `SIGEV_THREAD` registration keeps a record in libc, and the service that timers and asynchronous I/O share starts the function; any other kind fails with `EINVAL` |
+| `mq_open` | mqueue.h | MSG | partial | R | src/libc/mqueue.c and src/kern/posix-mq.c: the queue lives in the kernel and its descriptor is an ordinary file descriptor; the default is 10 messages of 8192 bytes, and a queue holds at most 1024 messages of 65536 bytes with at most 4 MiB in all (a larger `mq_maxmsg`, `mq_msgsize` or product fails with `ENOSPC`, a value of 0 or less with `EINVAL`); 256 queues exist at once and together reserve at most 16 MiB |
 | `mq_receive` | mqueue.h | MSG | supported | R | src/libc/mqueue.c |
 | `mq_send` | mqueue.h | MSG | supported | R | src/libc/mqueue.c: priority order, `O_NONBLOCK` |
 | `mq_setattr` | mqueue.h | MSG | supported | R | src/libc/mqueue.c |
@@ -178,7 +178,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `sem_wait` | semaphore.h | Base | supported | P | declared, defined in libc (`src/libc/semaphore.c:120`) |
 | `shm_open` | sys/mman.h | SHM | supported | H | `src/libc/shm.c:45`: the object is the regular file `/dev/shm/<name>`; the name must be a slash and one name part that is neither `.` nor `..` and is at most `NAME_MAX` bytes (a longer one is `ENAMETOOLONG`, any other violation `EINVAL`). The access mode must be `O_RDONLY` or `O_RDWR` (`O_WRONLY` is `EINVAL`), `O_RDONLY` with `O_TRUNC` is `EINVAL`, `O_CREAT`, `O_EXCL` and `O_TRUNC` are passed on and every other flag is dropped. The descriptor always has `FD_CLOEXEC` set, whether or not the caller passed `O_CLOEXEC`; a symbolic link and any file that is not a regular file are refused with `EINVAL`. Checked in a host test with a fake file system; not run on a target |
 | `shm_unlink` | sys/mman.h | SHM | supported | H | `src/libc/shm.c:145`: removes `/dev/shm/<name>` after the same name check as `shm_open()` |
-| `sigqueue` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:505`); kernel call `sigqueue` |
+| `sigqueue` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:505`); kernel call `sigqueue`, which also takes a flag that gives the signal the code `SI_ASYNCIO` instead of `SI_QUEUE`; the C library uses it for asynchronous I/O, and the kernel accepts it only for a signal that a process sends to itself (any other process or an unknown flag fails with `EINVAL`) |
 | `sigtimedwait` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:424`); kernel call `sigtimedwait` |
 | `sigwait` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:478`) |
 | `sigwaitinfo` | signal.h | Base | supported | P | declared, defined in libc (`src/libc/signal.c:461`) |
