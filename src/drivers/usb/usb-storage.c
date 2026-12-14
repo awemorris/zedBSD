@@ -14,6 +14,7 @@
 #include <drivers/usb/usb-storage-scsi.h>
 #include <drivers/usb/usb-storage-removal.h>
 #include <drivers/usb/usb-storage-media.h>
+#include <drivers/usb/usb-storage-sched.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
 #include <kern/disk.h>
@@ -24,6 +25,7 @@
 #include <kern/lock.h>
 #include <kern/sched.h>
 #include <kern/clock.h>
+#include <kern/waitq.h>
 #include <kern/thread.h>
 #include "kern/klog.h"
 #include "kern/kmem.h"
@@ -121,6 +123,14 @@ struct usb_storage {
 	struct disk *disk;
 	struct mutex lock;
 	struct mutex control_lock;
+	/*
+	 * Orders the commands waiting for lock: reads go before writes, and
+	 * one write at a time.  sched_lock guards sched, and sched_wait is
+	 * where a write sleeps.  See storage_sched_enter().
+	 */
+	struct spinlock sched_lock;
+	struct wait_queue sched_wait;
+	struct drv_usb_storage_sched sched;
 	struct thread *control_worker;
 	volatile unsigned control_ready;
 	volatile unsigned control_stopping;
@@ -209,6 +219,9 @@ static void scsi_configure_flush_policy(struct usb_storage *storage);
 static int scsi_probe(struct usb_storage *storage, int *medium_absent);
 static int storage_probe_luns(struct usb_storage *storage, int *medium_absent);
 static int storage_submit(struct disk *disk, struct bio *bio);
+static void storage_sched_enter(struct usb_storage *storage, int is_read);
+static void storage_sched_granted(struct usb_storage *storage, int is_read);
+static void storage_sched_finished(struct usb_storage *storage, int is_read);
 static void storage_trace_note(struct usb_storage *storage, const struct drv_usb_urb *urb);
 static void storage_trace_report(struct usb_storage *storage, uint8_t opcode, const struct bio *bio, int error);
 static unsigned long storage_trace_us(uint64_t from, uint64_t to);
@@ -1561,6 +1574,113 @@ storage_probe_luns(
 	return 0;
 }
 
+/*
+ * Holds a write or a flush back while a read is pending or another write
+ * is let through, so that a read waits for the one command that is running
+ * and not for every write queued before it (see usb-storage-sched.h).  A
+ * read is counted as pending and goes straight on to the command mutex.  A
+ * write sleeps here until it may go; the time it has waited for the reads
+ * is limited, so it does not starve, and the time it waited for another
+ * write is not counted.
+ */
+static void
+storage_sched_enter(
+	struct usb_storage *storage,
+	int is_read)
+{
+	unsigned long irq;
+	uint64_t observed;
+	uint64_t started;
+	uint64_t deadline;
+	uint64_t waited_ms;
+	int behind_write;
+
+	irq = spin_lock_irqsave(&storage->sched_lock);
+
+	/* A read only announces itself. */
+	if (is_read != 0) {
+		drv_usb_storage_sched_read_arrive(&storage->sched);
+		spin_unlock_irqrestore(&storage->sched_lock, irq);
+		return;
+	}
+
+	/* A write waits for the reads and for the write ahead of it. */
+	started = sched_ticks();
+	behind_write = 0;
+	drv_usb_storage_sched_write_wait(&storage->sched);
+	for (;;) {
+		/* The wait for another write is not a wait for the reads. */
+		if (storage->sched.write_admitted != 0U) {
+			behind_write = 1;
+		} else if (behind_write != 0) {
+			behind_write = 0;
+			started = sched_ticks();
+		}
+
+		waited_ms = kern_ticks_to_ms(sched_ticks() - started);
+		if (drv_usb_storage_may_dispatch(0,
+				storage->sched.reads_pending,
+				storage->sched.write_admitted, waited_ms,
+				storage->sched.reads_in_row) != 0)
+			break;
+
+		/*
+		 * Sleeps until a read or the write ahead ends.  Behind a
+		 * write there is no limit to wait for; otherwise the
+		 * limit on the wait for the reads is the deadline.
+		 */
+		deadline = 0;
+		if (behind_write == 0)
+			deadline = started +
+				kern_ms_to_ticks(DRV_USB_STORAGE_WRITE_WAIT_MS);
+		observed = waitq_sequence(&storage->sched_wait);
+		(void)waitq_sleep(&storage->sched_wait, &storage->sched_lock,
+				  observed, deadline, 0U);
+	}
+
+	/* This write is the one let through. */
+	drv_usb_storage_sched_write_admit(&storage->sched);
+	spin_unlock_irqrestore(&storage->sched_lock, irq);
+}
+
+/* Notes that a read has the device. */
+static void
+storage_sched_granted(
+	struct usb_storage *storage,
+	int is_read)
+{
+	unsigned long irq;
+
+	if (is_read == 0)
+		return;
+
+	irq = spin_lock_irqsave(&storage->sched_lock);
+	drv_usb_storage_sched_read_granted(&storage->sched);
+	spin_unlock_irqrestore(&storage->sched_lock, irq);
+}
+
+/*
+ * Notes that the command has ended and wakes the writes that wait, which
+ * check again whether they may go.
+ */
+static void
+storage_sched_finished(
+	struct usb_storage *storage,
+	int is_read)
+{
+	unsigned long irq;
+
+	irq = spin_lock_irqsave(&storage->sched_lock);
+
+	if (is_read != 0)
+		drv_usb_storage_sched_read_finish(&storage->sched);
+	else
+		drv_usb_storage_sched_write_finish(&storage->sched);
+	waitq_wake_all(&storage->sched_wait);
+
+	spin_unlock_irqrestore(&storage->sched_lock, irq);
+}
+
 /* Serves one block request against this device. */
 static int
 storage_submit(
@@ -1574,6 +1694,7 @@ storage_submit(
 	size_t actual = 0;
 	size_t expected = 0;
 	uint64_t arrived_ns;
+	int is_read;
 	int tracing;
 	int error;
 
@@ -1585,7 +1706,11 @@ storage_submit(
 	if (tracing)
 		arrived_ns = drv_usb_trace_now_ns();
 
+	/* Reads go before writes and flushes; see storage_sched_enter(). */
+	is_read = bio->b_op == BIO_READ;
+	storage_sched_enter(storage, is_read);
 	mutex_lock(&storage->lock);
+	storage_sched_granted(storage, is_read);
 
 	/* And when it got the device. */
 	kern_memset(&storage->trace, 0, sizeof(storage->trace));
@@ -1672,6 +1797,7 @@ out:
 	}
 
 	mutex_unlock(&storage->lock);
+	storage_sched_finished(storage, is_read);
 
 	/* Checks the operation status. */
 	if (error != 0 && (opcode != 0 || bio->b_op == BIO_FLUSH)) {
@@ -2281,6 +2407,8 @@ storage_attach(
 	(void)mutex_init(&storage->lock, LOCK_RANK_DISK, "usb-storage");
 	(void)mutex_init(&storage->control_lock, LOCK_RANK_DEVICE,
 			 "usb-storage control");
+	spin_init(&storage->sched_lock, LOCK_RANK_DISK, "usb-storage sched");
+	waitq_init(&storage->sched_wait, "usb-storage sched");
 
 	/* Checks the operation status. */
 	error = storage_urbs_alloc(storage);

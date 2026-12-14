@@ -27,6 +27,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "syslogd-policy.h"
+
 #define LOG_SOCKET "/run/log"
 #define LOG_PATH "/var/log/messages"
 #define BOOT_LOG_PATH "/run/dmesg.boot"
@@ -42,7 +44,14 @@
 #define KERNEL_LOG_PATH "/var/log/kernel.log"
 #define KERNEL_LOG_OLD_PATH "/var/log/kernel.log.old"
 
-/* How often the kernel log is followed and the logs are flushed, in seconds. */
+/*
+ * How often the kernel log is followed and the log files are written, in
+ * seconds.  The files are made durable (fsync) only when syslogd-policy.h
+ * says so: a flush every interval made the file system commit its journal
+ * every interval, which starves reads on a slow device such as a USB memory.
+ * Ordinary lines therefore reach the disk with the file system's own commit,
+ * and a sudden power cut can lose the lines of that last stretch.
+ */
 #define KERNEL_LOG_INTERVAL_SECONDS 2
 
 /*
@@ -59,11 +68,13 @@
  *
  * The ring drops its oldest bytes when full and counts them, so the bytes it
  * ever took are the dropped count plus what it holds; written is that sum at
- * the last copy.  The descriptor is -1 while the file cannot be written.
+ * the last copy.  The descriptor is -1 while the file cannot be written, and
+ * dirty is nonzero while written bytes have not been flushed to the disk.
  */
 struct kernel_log_follow {
 	int descriptor;
 	uint64_t written;
+	int dirty;
 };
 
 /* One received message waiting to be written, its newline included. */
@@ -104,6 +115,7 @@ static int open_output(void);
 static void handle_signal(int number);
 static void kernel_log_open(struct kernel_log_follow *follow);
 static void kernel_log_copy(struct kernel_log_follow *follow);
+static void kernel_log_sync(struct kernel_log_follow *follow);
 static int kernel_log_total(uint64_t *total);
 static int kernel_log_dropped(uint64_t *dropped);
 static time_t monotonic_seconds(void);
@@ -112,7 +124,7 @@ static void queue_add(const char *text, size_t length);
 static void queue_signal(int stop, int reopen);
 static void *writer_main(void *argument);
 static void writer_take(time_t deadline, struct log_message **list, uint64_t *dropped, int *reopen, int *stop);
-static int writer_write(int output, struct log_message *list, uint64_t dropped);
+static int writer_write(int output, struct log_message *list, uint64_t dropped, int *durable);
 
 /*
  * Runs the syslogd command.
@@ -386,6 +398,7 @@ kernel_log_open(
 	/* Nothing is on disk yet. */
 	follow->descriptor = -1;
 	follow->written = 0;
+	follow->dirty = 0;
 
 	/* Keeps the previous boot's file; a first boot has none. */
 	renamed = rename(KERNEL_LOG_PATH, KERNEL_LOG_OLD_PATH);
@@ -405,10 +418,12 @@ kernel_log_open(
 }
 
 /*
- * Appends the kernel log's new bytes to the file and flushes it.
+ * Appends the kernel log's new bytes to the file.
  *
- * Bytes the ring dropped before they could be copied are gone; a line in the
- * file says how many.
+ * The file is flushed to the disk at once when the new bytes hold a panic
+ * line; otherwise it is left dirty for the file system's commit or the
+ * daemon's last flush.  Bytes the ring dropped before they could be copied
+ * are gone; a line in the file says how many.
  */
 static void
 kernel_log_copy(
@@ -423,6 +438,7 @@ kernel_log_copy(
 	size_t length;
 	int error;
 	int written;
+	int panic;
 
 	/* A file that could not be opened takes nothing. */
 	if (follow->descriptor < 0)
@@ -466,6 +482,10 @@ kernel_log_copy(
 		(void)write_all(follow->descriptor, note, strlen(note));
 	}
 
+	/* Looks for a panic line in the newest bytes before the copy is freed. */
+	panic = syslogd_kernel_text_has_panic(buffer + (length - (size_t)fresh),
+					      (size_t)fresh);
+
 	/* Appends the newest bytes, which are at the end of the ring's copy. */
 	written = write_all(follow->descriptor,
 			    buffer + (length - (size_t)fresh),
@@ -477,9 +497,24 @@ kernel_log_copy(
 		return;
 	}
 
-	/* Puts the copy on the disk before the next interval. */
-	(void)fsync(follow->descriptor);
+	/* Puts the copy on the disk at once only for a panic line. */
 	follow->written = total;
+	follow->dirty = 1;
+	if (syslogd_fsync_needed(SYSLOGD_PRIORITY_NONE, panic, 0))
+		kernel_log_sync(follow);
+}
+
+/* Flushes the kernel log file to the disk when bytes written to it are not. */
+static void
+kernel_log_sync(
+	struct kernel_log_follow *follow)
+{
+	/* Nothing to flush for a file that is not open or is already flushed. */
+	if (follow->descriptor < 0 || !follow->dirty)
+		return;
+
+	(void)fsync(follow->descriptor);
+	follow->dirty = 0;
 }
 
 /*
@@ -677,11 +712,13 @@ queue_signal(
 }
 
 /*
- * Writes the queued messages, follows the kernel log and flushes both files.
+ * Writes the queued messages and follows the kernel log.
  *
- * Every interval the kernel log's new lines are copied and the files are
- * flushed; a flush on a slow disk holds only this thread.  On a stop the
- * remaining messages are written and both files flushed before it returns.
+ * Messages are written as they come and the kernel log's new lines are copied
+ * every interval.  A file is flushed to the disk only when syslogd-policy.h
+ * asks for it: after a message of priority critical or more urgent, after a
+ * kernel panic line, and, for both files, on a stop, once the remaining
+ * messages are written.  A flush on a slow disk holds only this thread.
  */
 static void *
 writer_main(
@@ -695,6 +732,7 @@ writer_main(
 	int output;
 	int replacement;
 	int output_dirty;
+	int durable;
 	int reopen;
 	int stop;
 	int failed;
@@ -724,23 +762,35 @@ writer_main(
 
 		/* Writes the batch; it waits for the next flush. */
 		if (list != NULL || dropped != 0) {
-			failed = writer_write(output, list, dropped);
+			durable = 0;
+			failed = writer_write(output, list, dropped, &durable);
 			if (failed != 0) {
 				fprintf(stderr, "syslogd: log write failed: %s\n",
 					strerror(errno));
 			}
 
 			output_dirty = 1;
+
+			/* An urgent message is on the disk before the next one is taken. */
+			if (durable) {
+				(void)fsync(output);
+				output_dirty = 0;
+			}
 		}
 
-		/* Copies new kernel lines and flushes both logs every interval, and at the stop. */
+		/* Copies new kernel lines every interval, and at the stop. */
 		now = monotonic_seconds();
 		if (stop || now >= next_flush) {
 			kernel_log_copy(&follow);
+			next_flush = now + KERNEL_LOG_INTERVAL_SECONDS;
+		}
+
+		/* Puts whatever is still unflushed on the disk before the exit. */
+		if (syslogd_fsync_needed(SYSLOGD_PRIORITY_NONE, 0, stop)) {
 			if (output_dirty)
 				(void)fsync(output);
 			output_dirty = 0;
-			next_flush = now + KERNEL_LOG_INTERVAL_SECONDS;
+			kernel_log_sync(&follow);
 		}
 
 		/* The last batch is written and flushed. */
@@ -802,13 +852,16 @@ writer_take(
 /*
  * Writes a count of dropped messages, then the messages, freeing each.
  *
- * Returns 0, or -1 when a write failed (the rest are still freed).
+ * Sets *durable to 1 when a message written needs the file flushed to the
+ * disk (syslogd_fsync_needed), and leaves it alone otherwise.  Returns 0, or
+ * -1 when a write failed (the rest are still freed).
  */
 static int
 writer_write(
 	int output,
 	struct log_message *list,
-	uint64_t dropped)
+	uint64_t dropped,
+	int *durable)
 {
 	struct log_message *next;
 	char note[96];
@@ -829,6 +882,10 @@ writer_write(
 	/* Writes each message in the order received. */
 	while (list != NULL) {
 		next = list->next;
+		if (syslogd_fsync_needed(
+			    syslogd_message_priority(list->text, list->length),
+			    0, 0))
+			*durable = 1;
 		if (failed == 0) {
 			written = write_all(output, list->text, list->length);
 			if (written != 0)
