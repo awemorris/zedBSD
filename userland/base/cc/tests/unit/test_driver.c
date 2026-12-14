@@ -2398,6 +2398,94 @@ test_machine_end_to_end(void)
 	CHECK_I64(status, 2);
 }
 
+/* Checks that the cc program turns the operations a target cannot do with instructions into runtime calls. */
+static void
+test_runtime_lowering_end_to_end(void)
+{
+	static const char source_small[] =
+		"double add(double a, double b) { return a + b; }\n"
+		"int lt(float a, float b) { return a < b; }\n"
+		"double u2d(unsigned long u) { return u; }\n"
+		"unsigned long d2u(double d) { return (unsigned long)d; }\n"
+		"float l2f(long l) { return (float)l; }\n"
+		"int d2i(double d) { return (int)d; }\n";
+	static const char source_long[] =
+		"long long m(long long a, long long b) { return a * b; }\n"
+		"long long d(long long a, long long b) { return a / b; }\n"
+		"long long s(long long a, int n) { return a << n; }\n";
+	static const struct {
+		const char *arguments;
+		const char *file;
+		const char *present[7];
+		const char *absent[5];
+	} cases[] = {
+		{ "--target i386 -march=i386 -msoft-float -std=c89", "l.c",
+			{ "call\t__adddf3", "call\t__ltsf2", "call\t__floatunsidf", "call\t__fixunsdfsi",
+			  "call\t__floatsisf", "call\t__fixdfsi", NULL }, { NULL } },
+		{ "--target i386 -march=i686 -std=c99", "ll.c",
+			{ "call\t__muldi3", "call\t__divdi3", "call\t__ashldi3", NULL }, { NULL } },
+		{ "--target ppc64 -std=c89", "l.c",
+			{ "bl\t__floatundidf", "bl\t__fixunsdfdi", "bl\t__floatdisf", NULL }, { NULL } },
+		{ "--target ppc32 -std=c89", "l.c",
+			{ "bl\t__fixunsdfsi", NULL }, { NULL } },
+		{ "--target ppc32 -std=c99", "ll.c",
+			{ "bl\t__muldi3", NULL }, { NULL } },
+		{ "--target m68k -std=c89", "l.c",
+			{ "jsr\t__floatunsidf", "jsr\t__fixunsdfsi", NULL }, { NULL } },
+		{ "--target m68k -msoft-float -std=c89", "l.c",
+			{ "jsr\t__adddf3", "jsr\t__ltsf2", NULL }, { NULL } },
+		{ "--target x86_64 -std=c89", "l.c",
+			{ NULL }, { "__adddf3", "__floatundidf", "__fixunsdfdi", "__ltsf2", NULL } },
+		{ "--target arm64 -std=c89", "l.c",
+			{ NULL }, { "__adddf3", "__floatundidf", "__fixunsdfdi", "__ltsf2", NULL } },
+		{ "--target riscv64 -std=c89", "l.c",
+			{ NULL }, { "__adddf3", "__floatundidf", "__fixunsdfdi", "__ltsf2", NULL } }
+	};
+	char command[PATH_MAX_TEST];
+	char path[PATH_MAX_TEST];
+	struct zc_buf output;
+	const char *host_bin;
+	size_t index;
+	size_t name;
+	int status;
+	int found;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_runtime_lowering_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* Each case compiles to assembly, which has the calls the lowering makes and none where the target has instructions. */
+	write_file_in_run("l.c", source_small);
+	write_file_in_run("ll.c", source_long);
+	snprintf(path, sizeof(path), "%s/l.s", run_directory);
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S %s --sysroot /s -nostdinc -o l.s %s > l.out 2> l.err", run_directory, host_bin, cases[index].arguments, cases[index].file);
+		status = run_command(command);
+		if (status != 0)
+			printf("  `%s' failed with status %d\n", cases[index].arguments, status);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+		read_text(path, &output);
+		for (name = 0; cases[index].present[name] != NULL; name++) {
+			found = strstr((const char *)output.data, cases[index].present[name]) != NULL;
+			if (found == 0)
+				printf("  `%s' lacks %s\n", cases[index].arguments, cases[index].present[name]);
+			CHECK_I64(found, 1);
+		}
+		for (name = 0; cases[index].absent[name] != NULL; name++) {
+			found = strstr((const char *)output.data, cases[index].absent[name]) != NULL;
+			if (found != 0)
+				printf("  `%s' has %s\n", cases[index].arguments, cases[index].absent[name]);
+			CHECK_I64(found, 0);
+		}
+		zc_buf_free(&output);
+	}
+}
+
 /* Checks the cc program: usage errors, the stages, the objects and executables it makes, and that it builds every C90 test. */
 static void
 test_end_to_end(void)
@@ -2886,6 +2974,7 @@ main(void)
 	test_machine_features();
 	test_machine_pic_and_link();
 	test_machine_end_to_end();
+	test_runtime_lowering_end_to_end();
 	test_end_to_end();
 
 	/* Prints the summary line the test runner reads. */

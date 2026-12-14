@@ -341,7 +341,7 @@ set_module_options(
 		module->may_be_shared = 1;
 }
 
-/* Fe + opt + cg. */
+/* Fe + opt + lower + cg. */
 static int
 compile_to_assembly(
 	const struct ccd_options *options,
@@ -380,6 +380,16 @@ compile_to_assembly(
 
 	/* Optimizes at the level asked for. */
 	ir_opt_run(&module, options->optimize);
+
+	/* Turns the operations the target cannot do with instructions into runtime calls, and checks the module again. */
+	status = ir_lower_run(&module);
+	if (status != 0) {
+		ir_module_free(&module);
+		return -1;
+	}
+	status = ir_verify(&module, diag);
+	if (status != 0)
+		zc_internal_error(__FILE__, __LINE__, "the lowering made IR that does not verify");
 
 	/* Writes the assembly text of the target. */
 	status = cg_compile(&module, options->optimize, assembly, diag);
