@@ -138,6 +138,12 @@ print_operand(
 			break;
 		}
 
+		/* The target of the call that finds a thread-local block is a memory operand that names no symbol. */
+		if (operand->u.mem.slot < 0 && operand->u.mem.symbol == 0 && operand->u.mem.ref == CG_REF_TLS_GD) {
+			zc_buf_printf(out, "[tls_get_addr].%u", operand->size);
+			break;
+		}
+
 		zc_buf_putc(out, '[');
 		if (operand->u.mem.slot >= 0) {
 			zc_buf_printf(out, "s%ld", (long)operand->u.mem.slot);
@@ -172,6 +178,8 @@ print_operand(
 				reference = "tls_le";
 			else if (operand->u.mem.ref == CG_REF_TLS_IE)
 				reference = "tls_ie";
+			else if (operand->u.mem.ref == CG_REF_TLS_GD)
+				reference = "tls_gd";
 
 			zc_buf_printf(out, " %s", reference);
 		}
@@ -3286,6 +3294,115 @@ test_tls_folded_load(void)
 	expect_function_with("local-exec load named by the symbol", direct_ir, "f", 0, 0, direct_expected);
 }
 
+/*
+ * Checks the general-dynamic sequence of a module that may go into a shared object: the address of the symbol's pair of words
+ * in eax (an lea indexed by ebx, which the function sets up from the table), the call that finds the block, the result copied
+ * out of eax, and the offset into the object added after it.  The call reads eax and destroys the caller-saved registers, and
+ * a module that is not position independent has no ebx to name the pair from.
+ *
+ * Values referenced: [TLS] 4.1 (IA-32 general-dynamic: leal x@tlsgd(,%ebx,1), %eax; call ___tls_get_addr@PLT; the result is in eax).
+ */
+static void
+test_tls_general_dynamic(void)
+{
+	static const char *const defined_ir[] = {
+		"object $t size 16 align 4 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const defined_expected[] = {
+		"0: GOT_BASE %ebx.4",
+		"0: JMP b1",
+		"1: LEA %eax.4, [$t+%ebx*1+0 tls_gd].4",
+		"1: CALL [tls_get_addr].4, {stack=0}",
+		"1: MOV v0.4, %eax.4",
+		"1: MOV %eax.4, v0.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const offset_ir[] = {
+		"declare object $u tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $u+8",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const offset_expected[] = {
+		"0: GOT_BASE %ebx.4",
+		"0: JMP b1",
+		"1: LEA %eax.4, [$u+%ebx*1+0 tls_gd].4",
+		"1: CALL [tls_get_addr].4, {stack=0}",
+		"1: MOV v0.4, %eax.4",
+		"1: ADD v0.4, $8",
+		"1: MOV v1.4, [v0+4].4",
+		"1: MOV %eax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const two_ir[] = {
+		"declare object $u tls",
+		"object $t size 16 align 4 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  v2 = globaladdr $u",
+		"  v3 = sub.i32 v1, v2",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const two_expected[] = {
+		"0: GOT_BASE %ebx.4",
+		"0: JMP b1",
+		"1: LEA %eax.4, [$t+%ebx*1+0 tls_gd].4",
+		"1: CALL [tls_get_addr].4, {stack=0}",
+		"1: MOV v0.4, %eax.4",
+		"1: LEA %eax.4, [$u+%ebx*1+0 tls_gd].4",
+		"1: CALL [tls_get_addr].4, {stack=0}",
+		"1: MOV v1.4, %eax.4",
+		"1: MOV v2.4, v0.4",
+		"1: SUB v2.4, v1.4",
+		"1: MOV %eax.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
+	struct cg_operand target;
+	struct cg_inst call;
+	struct cg_operand_info info;
+
+	fixture_pic = 1;
+	fixture_shared = 1;
+	expect_function_with("general-dynamic of a defined symbol", defined_ir, "f", 0, 0, defined_expected);
+	expect_function_with("general-dynamic with an offset and a load", offset_ir, "f", 0, 0, offset_expected);
+	expect_function_with("general-dynamic of two symbols", two_ir, "f", 0, 0, two_expected);
+	fixture_shared = 0;
+	fixture_pic = 0;
+
+	/* The call that finds a block reads eax and destroys the registers any call destroys; a call of a symbol does not read eax. */
+	target = cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 0, 4);
+	target.u.mem.ref = CG_REF_TLS_GD;
+	memset(&call, 0, sizeof(call));
+	call.opcode = I386_CALL;
+	call.operand_count = 2;
+	call.op[0] = target;
+	call.op[1] = cg_opd_imm(0, 4);
+	i386_operand_info(&call, &info);
+	CHECK(info.is_call);
+	CHECK_U64(info.implicit_uses != NULL ? info.implicit_uses[0] : CG_REG_NONE, I386_EAX);
+	CHECK_U64(info.implicit_uses != NULL ? info.implicit_uses[1] : 0, CG_REG_NONE);
+	CHECK_U64(info.clobbers[0], I386_EAX);
+	call.op[0] = cg_opd_sym(1, 0, CG_REF_CALL);
+	i386_operand_info(&call, &info);
+	CHECK(info.implicit_uses == NULL);
+}
+
 /* Checks lower refusals: what this selection does not do is reported, naming the function and the operation, and lowering fails. */
 static void
 test_lower_refusals(void)
@@ -3380,7 +3497,7 @@ test_lower_refusals(void)
 	expect_refusal("64-bit variable shift", shift_ir, "f", 0, "variable count by a call");
 	expect_refusal("software float addition", float_ir, "f", 1, "software floating point does fadd by a call");
 
-	/* A thread-local object of a module that may be shared needs the general-dynamic sequence, which is not here yet. */
+	/* A thread-local object of a module that may be shared is reached by the general-dynamic sequence, which names its pair of words from ebx, so the module must be position independent. */
 	fixture_shared = 1;
 	expect_refusal("thread-local", thread_ir, "f", 0, "general-dynamic thread-local");
 	expect_refusal("thread-local address in a register", thread_vreg_ir, "f", 0, "general-dynamic thread-local");
@@ -4120,6 +4237,7 @@ static unsigned long semantic_runs;
 #define MACHINE_SYMBOL_LIMIT	128U
 #define MACHINE_GOT		0x4800U
 #define MACHINE_TLS_GOT		0x4a00U
+#define MACHINE_TLS_PAIRS	0x4c00U
 #define MACHINE_SLOTS		0x5000U
 #define MACHINE_SLOT_AREA	0x800U
 #define MACHINE_SLOT_LIMIT	64U
@@ -4389,6 +4507,24 @@ machine_address(
 		}
 
 		address = machine->slot_address[machine->depth][operand->u.mem.slot];
+	} else if (operand->u.mem.symbol != 0 && operand->u.mem.ref == CG_REF_TLS_GD) {
+		/* General-dynamic: the pair of words of the symbol is in the table, named from the table's start that ebx holds, as the index of an operand with no base. */
+		if (operand->u.mem.base != CG_REG_NONE || operand->u.mem.index != I386_EBX || operand->u.mem.scale != 1) {
+			machine_fail(machine, "general-dynamic pair named other than by ebx as the index");
+			return 0;
+		}
+
+		if (!machine->pic || machine->reg[I386_EBX] != MACHINE_GOT) {
+			machine_fail(machine, "general-dynamic pair named without the table's start in ebx");
+			return 0;
+		}
+
+		number = machine_tls_number(machine, operand->u.mem.symbol);
+		if (number == 0)
+			return 0;
+
+		/* The field is the distance of the pair from the table's start; ebx is added below. */
+		address = MACHINE_TLS_PAIRS + 8U * (number - 1U) - MACHINE_GOT;
 	} else if (operand->u.mem.symbol != 0 && (operand->u.mem.ref == CG_REF_TLS_LE || operand->u.mem.ref == CG_REF_TLS_IE)) {
 		/* A thread-local symbol is a negative offset from the thread pointer (variant II), the same for every thread. */
 		number = machine_tls_number(machine, operand->u.mem.symbol);
@@ -4902,6 +5038,7 @@ machine_host_function(
 }
 
 static void machine_call(struct machine *machine, const struct cg_inst *inst);
+static void machine_tls_get_addr(struct machine *machine);
 
 /* Runs one instruction; returns 1 to go on, 0 after a return, and sets the block to jump to when it jumps. */
 static int
@@ -5159,6 +5296,40 @@ machine_step(
 
 static void machine_invoke(struct machine *machine, const struct cg_func *func, uint32_t args_base);
 
+/* Runs the function that finds a thread-local block: the symbol's pair of words is at the address in eax, the executable's block starts at the thread pointer. */
+static void
+machine_tls_get_addr(
+	struct machine *machine)
+{
+	uint32_t pair;
+	uint32_t module_number;
+	uint32_t offset;
+
+	/* The stub the PLT enters needs the table's start in ebx. */
+	if (!machine->pic || machine->reg[I386_EBX] != MACHINE_GOT) {
+		machine_fail(machine, "call through the PLT without the table's start in ebx");
+		return;
+	}
+
+	/* The argument is the address of one of the pairs. */
+	pair = machine->reg[I386_EAX];
+	if (pair < MACHINE_TLS_PAIRS || pair >= MACHINE_TLS_PAIRS + 8U * MACHINE_TLS_LIMIT || (pair - MACHINE_TLS_PAIRS) % 8U != 0) {
+		machine_fail(machine, "thread-local lookup of an address that is no pair of words");
+		return;
+	}
+
+	module_number = machine_load(machine, pair, 4);
+	offset = machine_load(machine, pair + 4U, 4);
+	if (module_number != 1) {
+		machine_fail(machine, "thread-local lookup of a module that is not the executable");
+		return;
+	}
+
+	/* The result is in eax, and the caller-saved registers are destroyed. */
+	machine->ret_pop = 0;
+	machine_result(machine, (uint32_t)(MACHINE_TP + offset), 0);
+}
+
 /* Runs a call instruction: the function it names (a function of the program or one the machine provides) is run on the arguments at the stack pointer. */
 static void
 machine_call(
@@ -5187,6 +5358,12 @@ machine_call(
 	/* A call through the PLT enters a stub that jumps through a slot named from ebx, which must hold the table's start. */
 	if (inst->op[0].kind == CG_OPD_SYM && inst->op[0].u.sym.ref == CG_REF_CALL && machine->pic && machine->reg[I386_EBX] != MACHINE_GOT) {
 		machine_fail(machine, "call through the PLT without the table's start in ebx");
+		return;
+	}
+
+	/* The call that finds a thread-local block goes through the PLT, reads the address of a symbol's pair of words in eax and returns the block's address in eax. */
+	if (inst->op[0].kind == CG_OPD_MEM && inst->op[0].u.mem.symbol == 0 && inst->op[0].u.mem.ref == CG_REF_TLS_GD) {
+		machine_tls_get_addr(machine);
 		return;
 	}
 
@@ -5435,6 +5612,14 @@ machine_boot(
 	     number < MACHINE_TLS_LIMIT;
 	     number++)
 		machine_store(machine, MACHINE_TLS_GOT + 4U * number, 4, 0U - MACHINE_TLS_STEP * (number + 1U));
+
+	/* The pair of words of each symbol (the module's number, 1 for the executable, and the offset in its block) the general-dynamic call reads. */
+	for (number = 0;
+	     number < MACHINE_TLS_LIMIT;
+	     number++) {
+		machine_store(machine, MACHINE_TLS_PAIRS + 8U * number, 4, 1);
+		machine_store(machine, MACHINE_TLS_PAIRS + 8U * number + 4U, 4, 0U - MACHINE_TLS_STEP * (number + 1U));
+	}
 
 	/* The slot of each symbol of the table holds the symbol's address. */
 	if (machine->pic) {
@@ -6188,7 +6373,7 @@ enum job_kind {
 	JK_VA_CALL, JK_VA_WIDE, JK_VA_SUM, JK_VA_I64, JK_VA_BLOCK,
 	JK_FP_PASS64, JK_FP_PASS32, JK_FP_DSUM, JK_FP_DMIX, JK_FP_FHALF, JK_FP_DROP, JK_FP_TWICE,
 	JK_SFP_PASS64, JK_SFP_DSUM, JK_SFP_FHALF,
-	JK_TLS_ADDRESS, JK_TLS_STORE_LOAD, JK_TLS_DIFFERENCE, JK_TLS_CALL
+	JK_TLS_ADDRESS, JK_TLS_STORE_LOAD, JK_TLS_DIFFERENCE, JK_TLS_CALL, JK_TLS_LIVE
 };
 
 /* The parameters of one function a test builds: its kind and the widths, offsets and sizes its text was made with. */
@@ -6416,6 +6601,11 @@ job_reference(
 
 	case JK_TLS_CALL:
 		*result = (uint32_t)(a + 1);
+		break;
+
+	case JK_TLS_LIVE:
+		/* The sum a + b, plus the stored a + b + a read back. */
+		*result = (uint32_t)((a + b + a) + (a + b));
 		break;
 
 	case JK_MEMCPY:
@@ -6848,6 +7038,12 @@ job_check_memory(
 	case JK_TLS_CALL:
 		address = MACHINE_TP - MACHINE_TLS_STEP * job->size;
 		job_put(expected, 4, 4, (uint32_t)(a + 1));
+		window = 8;
+		break;
+
+	case JK_TLS_LIVE:
+		address = MACHINE_TP - MACHINE_TLS_STEP * job->size;
+		job_put(expected, 4, 4, (uint32_t)(a + b + a));
 		window = 8;
 		break;
 
@@ -7378,6 +7574,67 @@ test_program_tls(void)
 	job_start(&job, &job_case, "local-exec address across a call", local_call_text, JK_TLS_CALL, "w", 32);
 	job_case.size = 1;
 	job_run(&job);
+}
+
+/*
+ * Runs the thread-local programs of a module that may go into a shared object (position independent, general-dynamic): the call that finds
+ * the block returns the thread pointer plus the symbol's offset, the same address the executable's models make, whether the symbol is
+ * defined here or not; the offset into the object is added to it; a value stored through the address is read back and is in the symbol's
+ * block; two symbols are told apart; and the address made before a call is used after it.
+ */
+static void
+test_program_tls_general_dynamic(void)
+{
+	static const char *const local_address_text =
+		"object $t size 16 align 4 global tls zero\n"
+		"func $f global () -> i32 {\nb0:\n  v1 = globaladdr $t+4\n  ret v1\n}\n";
+	static const char *const undefined_address_text =
+		"declare object $u tls\n"
+		"func $f global () -> i32 {\nb0:\n  v1 = globaladdr $u+8\n  ret v1\n}\n";
+	static const char *const store_text =
+		"declare object $u tls\n"
+		"func $f global (i32 v1) -> i32 {\nb0:\n  v2 = globaladdr $u\n  store.i32 [v2+4], v1 align 4\n  v3 = load.i32 [v2+4] align 4\n  ret v3\n}\n";
+	static const char *const difference_text =
+		"declare object $u tls\n"
+		"object $t size 16 align 4 global tls zero\n"
+		"func $f global () -> i32 {\nb0:\n  v1 = globaladdr $t\n  v2 = globaladdr $u\n  v3 = sub.i32 v1, v2\n  ret v3\n}\n";
+	static const char *const call_text =
+		"declare object $u tls\n"
+		"declare func $word\n"
+		"func $f global (i32 v1) -> i32 {\nb0:\n  v2 = globaladdr $u\n  v3 = call.i32 $word(i32 v1)\n  store.i32 [v2+4], v3 align 4\n  ret v3\n}\n";
+	static const char *const live_text =
+		"declare object $u tls\n"
+		"func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = add.i32 v1, v2\n  v4 = globaladdr $u\n  v5 = add.i32 v3, v1\n  store.i32 [v4+4], v5 align 4\n  v6 = load.i32 [v4+4] align 4\n  v7 = add.i32 v6, v3\n  ret v7\n}\n";
+	struct job_case job_case;
+	struct job job;
+
+	fixture_shared = 1;
+
+	job_start(&job, &job_case, "general-dynamic address of a defined symbol", local_address_text, JK_TLS_ADDRESS, "", 32);
+	job_case.size = 1;
+	job_case.offset = 4;
+	job_run(&job);
+	job_start(&job, &job_case, "general-dynamic address of an undefined symbol", undefined_address_text, JK_TLS_ADDRESS, "", 32);
+	job_case.size = 1;
+	job_case.offset = 8;
+	job_run(&job);
+	job_start(&job, &job_case, "general-dynamic store and load", store_text, JK_TLS_STORE_LOAD, "w", 32);
+	job_case.size = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "two general-dynamic symbols", difference_text, JK_TLS_DIFFERENCE, "", 32);
+	job_case.size = 2;
+	job_case.count = 1;
+	job_run(&job);
+	job_start(&job, &job_case, "general-dynamic address across a call", call_text, JK_TLS_CALL, "w", 32);
+	job_case.size = 1;
+	job_run(&job);
+
+	/* Values live across the call that finds the block survive it: they are not in the registers the call destroys. */
+	job_start(&job, &job_case, "general-dynamic call with live values", live_text, JK_TLS_LIVE, "ww", 32);
+	job_case.size = 1;
+	job_run(&job);
+
+	fixture_shared = 0;
 }
 
 /* Runs the memory programs: values of each width are stored through a pointer and read back, and their bytes are where a little-endian machine puts them. */
@@ -8318,6 +8575,7 @@ main(void)
 	test_tls_initial_exec();
 	test_tls_offset();
 	test_tls_folded_load();
+	test_tls_general_dynamic();
 	test_lower_refusals();
 	test_lower_frame_pointer();
 	test_operand_info_every_opcode();
@@ -8346,6 +8604,7 @@ main(void)
 	test_program_variadic();
 	test_program_floats();
 	test_program_tls();
+	test_program_tls_general_dynamic();
 	job_pic = 0;
 	test_every_ir_opcode_covered();
 

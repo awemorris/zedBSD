@@ -162,6 +162,13 @@ static const cg_reg i386_pop_return_uses[] = {
 };
 
 /*
+ * The registers the call that finds a thread-local block reads: eax, which holds the address of the symbol's pair of words.
+ */
+static const cg_reg i386_tls_call_uses[] = {
+	I386_EAX, CG_REG_NONE
+};
+
+/*
  * The registers the 64-bit compare-and-exchange reads: the expected value in edx:eax and the new one in ecx:ebx.
  */
 static const cg_reg i386_cmpxchg8b_uses[] = {
@@ -258,6 +265,7 @@ static cg_reg i386_memory_address(struct i386_isel *isel, const struct cg_operan
 static struct cg_operand i386_address(struct i386_isel *isel, const struct ir_operand *base, int64_t offset, unsigned size);
 static void i386_lower_global_address(struct i386_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
 static void i386_lower_tls_address(struct i386_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
+static int i386_is_tls_call_target(const struct cg_operand *operand);
 static int i386_symbol_is_local(const struct ir_module *module, uint32_t symbol);
 static struct cg_operand i386_call_target(struct i386_isel *isel, uint32_t symbol);
 static struct cg_operand i386_symbol_memory(struct i386_isel *isel, uint32_t symbol, int64_t offset, unsigned size);
@@ -510,6 +518,10 @@ i386_operand_info(
 		info->clobbers = i386_call_clobbers;
 		info->implicit_defs = i386_call_results;
 		info->is_call = 1;
+
+		/* The call that finds a thread-local block takes its argument in eax. */
+		if (i386_is_tls_call_target(&inst->op[0]))
+			info->implicit_uses = i386_tls_call_uses;
 		break;
 
 	case I386_RET:
@@ -1746,14 +1758,18 @@ i386_lower_global_address(
  * Lowers the address of a thread-local symbol plus an offset into a register.
  *
  * The thread pointer is the first word at %gs:0, which holds its own address (variant II: the thread-local blocks are
- * below it, so an offset from it is negative).  A symbol defined here has a constant offset from the thread pointer
- * (local-exec: leal sym@ntpoff+off(%r), %r); any other symbol of an executable has its offset in a word the linker
- * knows by the symbol's name, which is read with an absolute address (initial-exec: movl sym@indntpoff, %t, then
- * addl %t, %r).  A module that may go into a shared object needs the general-dynamic call, which this target does not
- * have yet.
+ * below it, so an offset from it is negative).  A module that may go into a shared object cannot know where its blocks
+ * are (general-dynamic: leal sym@tlsgd(,%ebx,1), %eax, which puts in eax the address of the symbol's pair of words in
+ * the global offset table, then call ___tls_get_addr@PLT, which returns the symbol's address in eax; the offset into the
+ * object is added after it).  The call destroys the caller-saved registers like any call, and the function that goes
+ * through the PLT needs ebx to hold the table's start.  Otherwise a symbol defined here has a constant offset from the
+ * thread pointer (local-exec: leal sym@ntpoff+off(%r), %r); any other symbol of an executable has its offset in a word
+ * the linker knows by the symbol's name, which is read with an absolute address (initial-exec: movl sym@indntpoff, %t,
+ * then addl %t, %r).
  *
- * Values referenced: [TLS] 4.3 (IA-32 local-exec and initial-exec, and the @ntpoff and @indntpoff expressions); [I386ABI]
- * 3.3.1 Table 3.6 (R_386_TLS_LE, R_386_TLS_IE).
+ * Values referenced: [TLS] 4.1 (IA-32 general-dynamic: leal x@tlsgd(,%ebx,1), %eax; call ___tls_get_addr@PLT), 4.3 (IA-32
+ * local-exec and initial-exec, and the @ntpoff and @indntpoff expressions); [I386ABI] 3.3.1 Table 3.6 (R_386_TLS_GD,
+ * R_386_TLS_LE, R_386_TLS_IE).
  */
 static void
 i386_lower_tls_address(
@@ -1765,17 +1781,40 @@ i386_lower_tls_address(
 	const struct ir_symbol *definition;
 	struct cg_operand thread_pointer;
 	struct cg_operand place;
+	struct cg_inst *call;
 	cg_reg slot_value;
 	int64_t displacement;
 
-	/* The general-dynamic model is for a later selection. */
+	displacement = i386_sign_extend((uint64_t)offset & 0xffffffffU, 4);
+
+	/* General-dynamic: the call finds the address in eax, and the offset is added after it. */
 	if (isel->module->may_be_shared) {
-		zc_error(isel->diag, NULL, "%s: i386 has no general-dynamic thread-local access yet", isel->out->name);
+		/* The pair of words is named from ebx, which only position-independent code keeps. */
+		if (!isel->pic) {
+			zc_error(isel->diag, NULL, "%s: i386 general-dynamic thread-local access needs position-independent code", isel->out->name);
+			return;
+		}
+
+		/* The index is ebx with no base, which is how the pair of the symbol is named from the table's start. */
+		place = cg_opd_symmem(symbol + 1, 0, CG_REF_TLS_GD, 4);
+		place.u.mem.index = I386_EBX;
+		i386_emit2(isel, I386_LEA, cg_opd_reg(I386_EAX, 4), place);
+
+		/* The function is named by no symbol of the module: a memory operand of no symbol and the general-dynamic kind stands for it. */
+		call = i386_append(isel, I386_CALL, 2);
+		call->op[0] = cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 0, 4);
+		call->op[0].u.mem.ref = CG_REF_TLS_GD;
+		call->op[1] = cg_opd_imm(0, 4);
+		isel->out->has_calls = 1;
+
+		i386_emit2(isel, I386_MOV, cg_opd_reg(result, 4), cg_opd_reg(I386_EAX, 4));
+		if (displacement != 0)
+			i386_emit2(isel, I386_ADD, cg_opd_reg(result, 4), cg_opd_imm(displacement, 4));
+
 		return;
 	}
 
 	definition = ir_symbol_at(isel->module, symbol);
-	displacement = i386_sign_extend((uint64_t)offset & 0xffffffffU, 4);
 
 	/* The thread pointer: a memory operand that is the word at %gs:0, which is how the machine keeps a base the registers cannot hold. */
 	thread_pointer = cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 0, 4);
@@ -1797,6 +1836,33 @@ i386_lower_tls_address(
 	i386_emit2(isel, I386_ADD, cg_opd_reg(result, 4), cg_opd_reg(slot_value, 4));
 	if (displacement != 0)
 		i386_emit2(isel, I386_ADD, cg_opd_reg(result, 4), cg_opd_imm(displacement, 4));
+}
+
+/*
+ * Tells whether an operand is the target of the call that finds a thread-local block.
+ *
+ * The function is ___tls_get_addr, which no symbol of the module stands for (the module does not list it, and an operand
+ * that names a symbol of number zero is refused by the machine-code checks).  So, as the thread pointer at %gs:0 is a
+ * memory operand of no symbol and the local-exec kind, the target is a memory operand of no symbol, no register and the
+ * general-dynamic kind; the emitter writes it as ___tls_get_addr@PLT.  The call takes the address of the symbol's pair
+ * of words in eax (the lea before it, whose memory operand names the symbol, has ebx as its index and no base, and is
+ * written symbol@TLSGD(,%ebx,1)), and the assembler makes the two relocations R_386_TLS_GD and, 5 bytes on, R_386_PLT32
+ * against the undefined ___tls_get_addr, in that order, which the linker's rewriting of the sequence needs.
+ */
+static int
+i386_is_tls_call_target(
+	const struct cg_operand *operand)
+{
+	if (operand->kind != CG_OPD_MEM)
+		return 0;
+
+	if (operand->u.mem.symbol != 0 || operand->u.mem.slot >= 0)
+		return 0;
+
+	if (operand->u.mem.ref != CG_REF_TLS_GD)
+		return 0;
+
+	return 1;
 }
 
 /*
@@ -1842,12 +1908,16 @@ static int
 i386_operand_needs_got(
 	const struct cg_operand *operand)
 {
-	/* A memory operand based on ebx (a distance from the table, or a slot of it). */
-	if (operand->kind == CG_OPD_MEM && operand->u.mem.base == I386_EBX)
+	/* A memory operand based on ebx (a distance from the table, or a slot of it), or indexed by it (a general-dynamic pair). */
+	if (operand->kind == CG_OPD_MEM && (operand->u.mem.base == I386_EBX || operand->u.mem.index == I386_EBX))
 		return 1;
 
 	/* A call through the PLT needs ebx to hold the table's start. */
 	if (operand->kind == CG_OPD_SYM && operand->u.sym.ref == CG_REF_CALL)
+		return 1;
+
+	/* So does the call that finds a thread-local block, which goes through the PLT. */
+	if (i386_is_tls_call_target(operand))
 		return 1;
 
 	/* Nothing else does. */

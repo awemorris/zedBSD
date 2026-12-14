@@ -929,6 +929,38 @@ test_emit_tls(void)
 	fixture_close(&fx);
 }
 
+/* Checks the general-dynamic forms: the pair of a symbol is named from ebx as an index with no base (@TLSGD), and the call that finds the block is to ___tls_get_addr through the PLT. */
+static void
+test_emit_tls_general_dynamic(void)
+{
+	static const char *const expected[] = {
+		".L@.0:",
+		"\tleal\tsym_d@TLSGD(,%ebx,1), %eax",
+		"\tcall\t___tls_get_addr@PLT",
+		"\tmovl\t%eax, %ecx",
+		NULL
+	};
+	struct emit_fixture fx;
+	struct cg_block *block;
+	struct cg_operand place;
+	struct cg_operand target;
+
+	fixture_open(&fx);
+	block = cg_block_new(&fx.func);
+
+	/* The lea: a symbol with ebx as its index and no base. */
+	place = symmem_indexed(fx.data_symbol + 1, 0, CG_REF_TLS_GD, CG_REG_NONE, I386_EBX, 1);
+	add2(block, I386_LEA, reg4(I386_EAX), place);
+
+	/* The call: a memory operand that names no symbol, of the general-dynamic kind. */
+	target = cg_opd_mem(CG_REG_NONE, CG_REG_NONE, 1, 0, 4);
+	target.u.mem.ref = CG_REF_TLS_GD;
+	add2(block, I386_CALL, target, imm(0));
+	add2(block, I386_MOV, reg4(I386_ECX), reg4(I386_EAX));
+	expect_text("general-dynamic", &fx, expected);
+	fixture_close(&fx);
+}
+
 /* Checks the x87 instructions in the forms the code generator writes them. */
 static void
 test_emit_x87(void)
@@ -1540,6 +1572,7 @@ main(void)
 	test_emit_jump_table();
 	test_emit_pic();
 	test_emit_tls();
+	test_emit_tls_general_dynamic();
 	test_emit_block_labels();
 	test_emit_compiled_functions();
 
