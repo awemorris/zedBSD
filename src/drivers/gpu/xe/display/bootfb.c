@@ -53,6 +53,7 @@
 #include "native.h"
 #include "backlight.h"
 #include "outputs.h"
+#include "overlay.h"
 #include "../image-layout.h"
 #include "../session.h"
 #include <kern/kcrt.h>
@@ -201,6 +202,8 @@ static int xe_bootfb_cursor_set(void *opaque, void *private_session, void *priva
 static int xe_bootfb_cursor_move(void *opaque, void *private_session, const struct gpu_display_cursor_move *request);
 static int xe_bootfb_cursor_hide(void *opaque, void *private_session, const struct gpu_display_cursor_hide *request);
 static int xe_bootfb_edid(void *opaque, void *private_session, struct gpu_display_edid *request);
+static int xe_bootfb_commit(void *opaque, void *private_session, void *const *objects, const struct gpu_image_descriptor *const *images, struct gpu_display_commit *request);
+static int xe_bootfb_overlay_info(void *opaque, void *private_session, struct gpu_display_overlay_info *request);
 static int xe_bootfb_cursor_lease(struct xe_bootfb *bootfb, void *private_session, uint64_t lease, uint64_t generation);
 static void xe_bootfb_cursor_copy(struct xe_bootfb *bootfb);
 static void xe_bootfb_cursor_forget(struct xe_bootfb *bootfb);
@@ -210,8 +213,11 @@ static int xe_bootfb_console_surface(void *opaque, struct kern_boot_framebuffer 
  * The display operations of the boot framebuffer display and the
  * external outputs.
  *
- * Every request runs under the open's admission (no ungated flag); no
- * display has overlays, and only the external outputs keep an EDID.  The
+ * The presentation, the wait, the cursor operations, the commit and the
+ * overlay query run outside the open's admission (ungated): each checks
+ * the lease itself, and the adoption wait answers for the numbers they
+ * leave.  Only the panel has an overlay plane, shown under the desktop
+ * (below) or over it, and only the external outputs keep an EDID.  The
  * cursor operations work on the panel while the native display offers
  * its cursor plane (the query says so) and answer EOPNOTSUPP otherwise.
  * The table never changes.
@@ -229,10 +235,10 @@ static const struct drv_gpu_display_ops xe_bootfb_ops = {
 	xe_bootfb_cursor_set,
 	xe_bootfb_cursor_move,
 	xe_bootfb_cursor_hide,
-	NULL,
-	0,
-	NULL,
-	NULL,
+	drv_xe_bootfb_adoption_wait,
+	DRV_GPU_DISPLAY_UNGATED | DRV_GPU_DISPLAY_PLANE_BELOW,
+	xe_bootfb_commit,
+	xe_bootfb_overlay_info,
 	NULL,
 	xe_bootfb_edid,
 	xe_bootfb_console_surface
@@ -261,6 +267,7 @@ static uint64_t xe_bootfb_generation(struct xe_bootfb *bootfb);
 static void xe_bootfb_end_lease(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_lease_value(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_clock_locked(struct xe_bootfb *bootfb);
+static uint64_t xe_bootfb_adopted_locked(struct xe_device *device, struct xe_bootfb *bootfb);
 
 /*
  * Prepares the display on the firmware's framebuffer while the device is
@@ -285,6 +292,7 @@ drv_xe_bootfb_init(
 	struct xe_bootfb *bootfb;
 	uint32_t refreshes[XE_NATIVE_REFRESHES];
 	int inside;
+	int overlay_error;
 	int error;
 
 	/* The stolen memory and the planes the start kept. */
@@ -366,6 +374,13 @@ drv_xe_bootfb_init(
 	error = drv_xe_native_init(device, &layout);
 	if (error == 0)
 		bootfb->refresh_millihz = drv_xe_native_refresh_millihz(device);
+
+	/* The panel's overlay plane, where the display is driven natively; without it the panel has one plane. */
+	if (error == 0) {
+		overlay_error = drv_xe_overlay_init(device);
+		if (overlay_error == ENOMEM)
+			kern_logf("xe: bootfb: the overlay plane could not be made: %d\n", overlay_error);
+	}
 
 	/* The first generation, with the extent the display reports. */
 	bootfb->generation = 1U;
@@ -506,10 +521,7 @@ drv_xe_bootfb_adoption_wait(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	uint64_t newest;
-	uint64_t latched;
 	int external;
-	int native;
-	int error;
 
 	device = opaque;
 	bootfb = device->bootfb;
@@ -535,18 +547,7 @@ drv_xe_bootfb_adoption_wait(
 	}
 
 	/* The newest presentation or commit is adopted when its flip is seen latched; a look at the live surface, without a wait. */
-	newest = bootfb->sequence;
-	native = drv_xe_native_ready(device);
-	if (native) {
-		error = drv_xe_native_wait(device, 0U, &latched);
-		if (error == 0) {
-			bootfb->present_tick = latched;
-		} else if (error == ETIMEDOUT) {
-			/* Not latched yet: the number before it is the one the presentation waited for, and none is before the lease's first. */
-			if (newest > bootfb->lease_start)
-				newest = newest - 1U;
-		}
-	}
+	newest = xe_bootfb_adopted_locked(device, bootfb);
 
 	/* The number asked about stays as it is. */
 	if (adopted != NULL)
@@ -561,7 +562,9 @@ drv_xe_bootfb_adoption_wait(
 /*
  * Removes the framebuffer's view and forgets the display.
  *
- * The node is gone, so no session can use the display any more.
+ * The node is gone, so no session can use the display any more.  Every
+ * session closed first (the node's removal waits for them), so no lease is
+ * left and the overlay holds no picture here.
  */
 void
 drv_xe_bootfb_fini(
@@ -575,9 +578,10 @@ drv_xe_bootfb_fini(
 	if (bootfb == NULL)
 		return;
 
-	/* The external outputs dark, the light withdrawn and on, then the firmware's plane back on the framebuffer. */
+	/* The external outputs dark, the light withdrawn and on, the overlay forgotten, then the firmware's plane back on the framebuffer. */
 	drv_xe_outputs_fini(device);
 	drv_xe_backlight_fini(device);
+	drv_xe_overlay_fini(device);
 	drv_xe_native_fini(device);
 
 	/* Removes the view. */
@@ -788,6 +792,7 @@ xe_bootfb_query(
 	int cursor;
 	int light;
 	int off;
+	int overlay;
 
 	UNUSED_PARAMETER(private_session);
 
@@ -820,6 +825,9 @@ xe_bootfb_query(
 
 	mutex_unlock(&bootfb->lock);
 
+	/* Whether the panel offers its overlay plane; asked outside the lease mutex, because the overlay's lock is taken after it. */
+	overlay = drv_xe_overlay_available(device);
+
 	/* The display and its state: active while a lease has frames on it. */
 	request->display_id = XE_BOOTFB_DISPLAY_ID;
 	request->generation = generation;
@@ -838,9 +846,14 @@ xe_bootfb_query(
 	if (active)
 		request->flags |= GPU_DISPLAY_ACTIVE;
 
-	/* One plane, the two packed formats, and the largest frame taken. */
+	/* One plane, the two packed formats, and the largest frame taken; with the overlay, the picture's plane and NV12 too. */
 	request->plane_count = 1U;
 	request->formats = GPU_DISPLAY_FORMAT_BGRA8888 | GPU_DISPLAY_FORMAT_RGBA8888;
+	if (overlay) {
+		request->flags |= GPU_DISPLAY_HAS_OVERLAYS;
+		request->plane_count = 2U;
+		request->formats |= GPU_DISPLAY_FORMAT_NV12;
+	}
 	request->max_frame_bytes = XE_BOOTFB_MAX_FRAME_BYTES;
 
 	/* The extent frames are shown at (the panel's own, or the firmware's) is current, preferred and the largest. */
@@ -1053,6 +1066,13 @@ xe_bootfb_claim(
 	if (native)
 		drv_xe_native_lease_start(device);
 
+	/*
+	 * The overlay starts the lease with no picture recorded and its serials
+	 * counted from 1.  This is not in the branch above: the lease's serial
+	 * counts from its first state even when the native display failed.
+	 */
+	drv_xe_overlay_claim(device);
+
 	mutex_unlock(&bootfb->lock);
 
 	kern_logf("xe: bootfb: lease %llu claimed; the text console is suspended\n", (unsigned long long)request->lease);
@@ -1134,8 +1154,32 @@ xe_bootfb_present(
 
 	/* An external output's lease is the outputs'. */
 	external = drv_xe_outputs_holds(device, private_session, request->lease);
-	if (external)
-		return drv_xe_outputs_present(device, private_session, frame, request);
+	if (external) {
+		/*
+		 * Lighting an external output takes the overlay's picture off the
+		 * panel's planes, which writes and waits on the native display and
+		 * so needs the lease mutex; a mode change's off and light are not
+		 * split by a commit of the panel either.  Without an overlay
+		 * nothing of the panel is touched, and the mutex is not taken.
+		 */
+		if (device->overlay == NULL) {
+			/* Presents on the external output. */
+			error = drv_xe_outputs_present(device, private_session, frame, request);
+
+			/* Reports the outputs' answer. */
+			return error;
+		}
+
+		/* Presents on the external output under the lease mutex, which comes before the outputs' mutex. */
+		mutex_lock(&bootfb->lock);
+
+		error = drv_xe_outputs_present(device, private_session, frame, request);
+
+		mutex_unlock(&bootfb->lock);
+
+		/* Reports the outputs' answer. */
+		return error;
+	}
 
 	/* A change of the extent frames are shown at is told first. */
 	xe_bootfb_sync(device, bootfb);
@@ -1214,6 +1258,142 @@ xe_bootfb_present(
 	mutex_unlock(&bootfb->lock);
 
 	/* Succeeded: the frame is on the screen. */
+	return 0;
+}
+
+/*
+ * Records a change of the panel's planes of the lease holder (the display
+ * commit operation).
+ *
+ * The overlay plane's commit (overlay.h) runs under the lease mutex, after
+ * the lease and the generation are checked; a commit that recorded a state
+ * takes the panel's next number from the count the presentations share, and
+ * one that recorded none reports the last.  Returns 0 with the number and
+ * the highest adopted number in the request, EOPNOTSUPP for an external
+ * output's lease (it has no overlay), EBUSY for a session that does not
+ * hold the panel's lease, ESTALE for another generation, or the overlay's
+ * answer (EOPNOTSUPP while it is not offered, or its refusal).
+ */
+static int
+xe_bootfb_commit(
+	void *opaque,
+	void *private_session,
+	void *const *objects,
+	const struct gpu_image_descriptor *const *images,
+	struct gpu_display_commit *request)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	int recorded;
+	int external;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* An external output's lease has no overlay. */
+	external = drv_xe_outputs_holds(device, private_session, request->lease);
+	if (external)
+		return EOPNOTSUPP;
+
+	/* A change of the extent frames are shown at is told first. */
+	xe_bootfb_sync(device, bootfb);
+
+	/* Checks the lease and the generation under the lease mutex, and records the change. */
+	mutex_lock(&bootfb->lock);
+
+	/* Only the lease holder commits; the uapi answers EBUSY for a lease that is not this open's, where a present answers EINVAL. */
+	if (bootfb->owner != private_session || bootfb->lease != request->lease) {
+		mutex_unlock(&bootfb->lock);
+		return EBUSY;
+	}
+
+	/* Only the current generation of the display is served. */
+	if (request->generation != bootfb->generation) {
+		mutex_unlock(&bootfb->lock);
+		return ESTALE;
+	}
+
+	/* The overlay checks the states, plans the planes and writes the update; on an error nothing was recorded and the number stays. */
+	recorded = 0;
+	error = drv_xe_overlay_display_commit(device, objects, images, request, &recorded);
+	if (error != 0) {
+		mutex_unlock(&bootfb->lock);
+		return error;
+	}
+
+	/*
+	 * A recorded state is a presentation of the display: the number
+	 * advances and the lease shows a frame.  The frames shown in all count
+	 * the copies and flips of presentations, which a commit is not.
+	 */
+	if (recorded) {
+		bootfb->sequence++;
+		bootfb->active = 1;
+		bootfb->present_tick = sched_ticks();
+	}
+
+	/* The number the commit got (the last one when nothing was recorded), and what is adopted of the display's numbers now. */
+	request->sequence = bootfb->sequence;
+	request->adopted = xe_bootfb_adopted_locked(device, bootfb);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Succeeded: the change is recorded. */
+	return 0;
+}
+
+/*
+ * Reports the overlay plane's limits of the panel (the display overlay info
+ * operation).
+ *
+ * Returns 0 with the limits, ENOENT for a display other than the panel (an
+ * external output has no overlay), ESTALE for another generation, or what
+ * the overlay answers (EOPNOTSUPP while it is not offered).
+ */
+static int
+xe_bootfb_overlay_info(
+	void *opaque,
+	void *private_session,
+	struct gpu_display_overlay_info *request)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	uint64_t generation;
+	int error;
+
+	UNUSED_PARAMETER(private_session);
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* Only the panel has an overlay. */
+	if (request->display_id != XE_BOOTFB_DISPLAY_ID)
+		return ENOENT;
+
+	/* Samples the generation under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	generation = bootfb->generation;
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Only the current generation of the display is answered. */
+	if (request->generation != generation)
+		return ESTALE;
+
+	/*
+	 * Asks the overlay without the lease mutex, because its lock is taken
+	 * after it.  A change of the display between the check and the answer
+	 * shows in the next commit, which refuses.
+	 */
+	error = drv_xe_overlay_display_info(device, request);
+
+	/* Reports the overlay's refusal. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the limits are in the request. */
 	return 0;
 }
 
@@ -2006,6 +2186,42 @@ xe_bootfb_time(
 }
 
 /*
+ * Reports the highest number of the panel that is adopted with every lower
+ * one: the newest presentation or commit when its flip or update is seen
+ * latched, else the number before it, which the presentation waited for
+ * (none is before the lease's first); the newest number when the frames
+ * are copied onto the firmware's framebuffer.  A look at the live surface,
+ * without a wait.  The caller holds the lease mutex.
+ */
+static uint64_t
+xe_bootfb_adopted_locked(
+	struct xe_device *device,
+	struct xe_bootfb *bootfb)
+{
+	uint64_t newest;
+	uint64_t latched;
+	int native;
+	int error;
+
+	/* The newest presentation or commit is adopted when its flip is seen latched. */
+	newest = bootfb->sequence;
+	native = drv_xe_native_ready(device);
+	if (native) {
+		error = drv_xe_native_wait(device, 0U, &latched);
+		if (error == 0) {
+			bootfb->present_tick = latched;
+		} else if (error == ETIMEDOUT) {
+			/* Not latched yet: the number before it is the one the presentation waited for, and none is before the lease's first. */
+			if (newest > bootfb->lease_start)
+				newest = newest - 1U;
+		}
+	}
+
+	/* Succeeded: the highest adopted number. */
+	return newest;
+}
+
+/*
  * Ends the current lease.  The framebuffer keeps the lease's last frame
  * until the console draws.  The console draws at once only when no frame
  * was presented, since one that stopped drawing at a flip comes back by the
@@ -2017,6 +2233,9 @@ xe_bootfb_end_lease(
 {
 	/* No cursor operation reaches the native display for this lease from here on, before the plane is put back. */
 	xe_bootfb_cursor_forget(bootfb);
+
+	/* The overlay's picture comes off the planes before the plane goes back to the firmware's framebuffer. */
+	drv_xe_overlay_lease_end(bootfb->device);
 
 	/* The display shows no frame of a lease any more; a flipped plane goes back to the framebuffer, the light comes on. */
 	bootfb->active = 0;

@@ -21,6 +21,7 @@
 #include "display/bootfb.h"
 #include "display/native.h"
 #include "display/outputs.h"
+#include "display/overlay.h"
 #include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -135,8 +136,9 @@ drv_xe_node_publish(
 		return error;
 	}
 
-	/* The external outputs' hotplug changes are told through the node from here on. */
+	/* The external outputs' hotplug changes are told through the node from here on; the overlay tells lost pictures through the same handle. */
 	drv_xe_outputs_publish(device, node->gpu);
+	drv_xe_overlay_publish(device, node->gpu);
 
 	/* Says how the node's display shows frames: flipped natively, copied onto the firmware's framebuffer, or not at all. */
 	display = "no display";
@@ -169,13 +171,15 @@ drv_xe_node_unpublish(
 	if (node == NULL)
 		return 0;
 
-	/* The external outputs stop telling changes through the handle the unregistration frees. */
+	/* The external outputs and the overlay stop telling changes through the handle the unregistration frees. */
 	drv_xe_outputs_publish(device, NULL);
+	drv_xe_overlay_publish(device, NULL);
 
-	/* Open sessions keep the registration, and the outputs tell through it again. */
+	/* Open sessions keep the registration, and the outputs and the overlay tell through it again. */
 	error = drv_gpu_unregister(node->gpu);
 	if (error != 0) {
 		drv_xe_outputs_publish(device, node->gpu);
+		drv_xe_overlay_publish(device, node->gpu);
 		return error;
 	}
 

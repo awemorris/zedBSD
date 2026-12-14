@@ -25,9 +25,10 @@
  * the CbCr half on a tile row boundary at pitch times those rows), a
  * linear one in rows of a pitch a multiple of 64 with the CbCr half right
  * after the Y rows.  The node offers NV12 in Tile4 first, then in linear
- * rows, both sampled and shared (its display shows no NV12 plane); an
- * export of a picture that names no layout is described by the picture
- * the executor bound to the allocation.
+ * rows, both sampled and shared, and shown by the panel's display while
+ * that display offers its overlay plane (the other displays show no NV12
+ * plane); an export of a picture that names no layout is described by the
+ * picture the executor bound to the allocation.
  *
  * A frame the display presents lies where its blob's export recorded it
  * when the record names Tile4, else in linear rows as the presentation
@@ -63,6 +64,9 @@
 
 /* The video decoder's macroblock, to which its pictures' extent is rounded. */
 #define XE_IMAGE_VIDEO_MB		16U
+
+/* The panel's display, as bootfb.c numbers it; only the panel has an overlay plane that shows an NV12 picture. */
+#define XE_IMAGE_PANEL_DISPLAY		1U
 
 /*
  * Where an NV12 picture bound to an allocation lies, as the executor laid
@@ -228,14 +232,17 @@ xe_image_nv12_tile4_bytes(
 
 /*
  * Answers GPU_IMAGE_LAYOUTS for an NV12 picture on a node whose
- * capabilities are given: Tile4 with the CbCr offset the decoder gives a
- * picture of that extent, then linear rows, both sampled and shared; each
- * only when it has every use asked for (no scanout: the display shows no
- * NV12 plane).
+ * capabilities are given, and scanout_nv12 nonzero while the panel shows
+ * an overlay plane: Tile4 with the CbCr offset the decoder gives a picture
+ * of that extent, then linear rows, both sampled and shared, and shown
+ * when the question names the panel's display and the panel's overlay is
+ * offered; each only when it has every use asked for (another display
+ * shows no NV12 plane).
  */
 static inline void
 xe_image_layouts_nv12(
 	uint32_t capabilities,
+	int scanout_nv12,
 	struct gpu_image_layouts *request)
 {
 	uint64_t pitch;
@@ -249,6 +256,12 @@ xe_image_layouts_nv12(
 		flags |= GPU_LAYOUT_SAMPLE;
 	if ((capabilities & GPU_CAP_SHARE) != 0U)
 		flags |= GPU_LAYOUT_SHARE;
+
+	/* Shown by the panel's overlay plane, both in Tile4 and in linear rows, while the panel offers it. */
+	if (scanout_nv12 &&
+	    request->display_id == XE_IMAGE_PANEL_DISPLAY &&
+	    (capabilities & GPU_CAP_DISPLAY) != 0U)
+		flags |= GPU_LAYOUT_SCANOUT;
 
 	/* No layout has every use asked for. */
 	if (flags == 0U || (flags & request->uses) != request->uses)
@@ -303,7 +316,8 @@ xe_image_layouts_add(
 
 /*
  * Answers GPU_IMAGE_LAYOUTS for the node, whose capabilities are given,
- * and scanout_tile4 nonzero while its display scans Tile4 frames out:
+ * scanout_tile4 nonzero while its display scans Tile4 frames out, and
+ * scanout_nv12 nonzero while the panel shows an overlay plane:
  * NV12 as xe_image_layouts_nv12() answers; linear rows alone, as the core
  * answers a device without layouts, for a question that names drawing or
  * sampling; else Tile4
@@ -314,6 +328,7 @@ static inline void
 xe_image_layouts_answer(
 	uint32_t capabilities,
 	int scanout_tile4,
+	int scanout_nv12,
 	struct gpu_image_layouts *request)
 {
 	uint32_t tile4;
@@ -321,7 +336,7 @@ xe_image_layouts_answer(
 
 	/* NV12: the decoder's pictures. */
 	if (request->format == GPU_PIXEL_NV12) {
-		xe_image_layouts_nv12(capabilities, request);
+		xe_image_layouts_nv12(capabilities, scanout_nv12, request);
 		return;
 	}
 

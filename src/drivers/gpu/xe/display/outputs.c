@@ -60,6 +60,7 @@
 #include "gmbus.h"
 #include "hdmi.h"
 #include "native.h"
+#include "overlay.h"
 #include "power-well.h"
 #include "../image-layout.h"
 #include "../session.h"
@@ -131,6 +132,10 @@
 /* The pipes and display buffer slices two pipes need. */
 #define XE_OUTPUTS_PIPES		2U
 #define XE_OUTPUTS_DBUFS		4U
+
+/* The panel's planes 2 to 5 of pipe A, which the overlay's picture may be on and which a lighting finds off. */
+#define XE_OUTPUTS_OVERLAY_FIRST	2U
+#define XE_OUTPUTS_OVERLAY_LAST		5U
 
 static void xe_outputs_thread(void *argument);
 static int xe_outputs_change(struct xe_outputs *outputs, struct xe_output *output, unsigned live);
@@ -1610,7 +1615,9 @@ xe_outputs_probe(
  * steps every output takes and those of its signal, the plane on the
  * first buffer.  The caller holds the mutex and no output is lit; it
  * shows the frame next.  Returns 0 with the output lit, or the failing
- * step's error with everything done undone.
+ * step's error with everything done undone.  When the panel has an
+ * overlay the caller also holds the panel's lease mutex (the overlay's
+ * yield writes and waits on the native display's planes).
  */
 static int
 xe_outputs_light(
@@ -1621,16 +1628,54 @@ xe_outputs_light(
 	struct xe_connector *connector;
 	struct xe_pmdemand demand;
 	uint32_t clock_khz;
+	uint32_t control;
 	unsigned lanes;
+	unsigned plane;
+	int still_on;
 	int error;
 
 	connector = &output->connector;
 
-	/* The output is lit from here on, nothing done yet, in the mode asked. */
-	outputs->lit = output;
+	/*
+	 * The output is lit from here on, nothing done yet, in the mode asked.
+	 * The overlay reads lit without the mutex, so a commit after the
+	 * store sees an output lit and answers that it has no overlay.
+	 */
+	__atomic_store_n(&outputs->lit, output, __ATOMIC_RELEASE);
 	outputs->steps = 0U;
 	outputs->mode_index = mode_index;
 	outputs->timing = connector->modes.modes[mode_index];
+
+	/*
+	 * The panel's overlay picture is taken off the planes before the
+	 * display buffer is split for two pipes.  The caller holds the panel's
+	 * lease mutex when the panel has an overlay, because this writes and
+	 * waits on the native display's planes.
+	 */
+	drv_xe_overlay_yield(outputs->device);
+
+	/*
+	 * Looks for an overlay plane the picture could not be taken off.
+	 * Without an overlay the firmware's planes are not looked at.
+	 */
+	still_on = 0;
+	if (outputs->device->overlay != NULL) {
+		/* Reads the control of each of the planes 2 to 5. */
+		for (plane = XE_OUTPUTS_OVERLAY_FIRST;
+		     plane <= XE_OUTPUTS_OVERLAY_LAST;
+		     plane++) {
+			control = drv_xe_de_read(outputs->de, XE_DE_PLANE_CONTROL + XE_DE_PLANE_AT(0U, plane));
+			if ((control & XE_DE_PLANE_ENABLE) != 0U)
+				still_on = 1;
+		}
+	}
+
+	/* A plane still on reads buffers the split would take away, so the output stays dark. */
+	if (still_on) {
+		kern_logf("xe: outputs: XXX the panel's overlay planes are still on; display %u is not lit\n", output->display_id);
+		error = EIO;
+		goto fail;
+	}
 
 	/* The port clock and lanes: DisplayPort's lowest link that carries the mode, or TMDS at the pixel clock on four lanes. */
 	if (connector->signal == XE_CONNECTOR_DP) {
@@ -2178,8 +2223,8 @@ xe_outputs_off(
 
 	kern_logf("xe: outputs: display %u is dark\n", output->display_id);
 
-	/* No output is lit. */
-	outputs->lit = NULL;
+	/* No output is lit; the overlay reads this without the mutex. */
+	__atomic_store_n(&outputs->lit, NULL, __ATOMIC_RELEASE);
 	outputs->steps = 0U;
 	outputs->armed_surface = 0U;
 	outputs->armed_latched = 0U;
