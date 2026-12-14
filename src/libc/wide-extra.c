@@ -183,9 +183,9 @@ int fwprintf(FILE *s,const wchar_t *f,...) { va_list ap;va_start(ap,f);int r=vfw
 int vwprintf(const wchar_t *f,va_list ap) { return vfwprintf(stdout,f,ap); }
 int wprintf(const wchar_t *f,...) { va_list ap;va_start(ap,f);int r=vwprintf(f,ap);va_end(ap);return r; }
 int vswscanf(const wchar_t *input,const wchar_t *format,va_list ap)
-{ char *i=wide_to_bytes(input,NULL),*f=wide_format_to_bytes(format); if(!i||!f){free(i);free(f);return EOF;} int r=vsscanf(i,f,ap);free(i);free(f);return r; }
+{ char *i=wide_to_bytes(input,NULL),*f=wide_format_to_bytes(format); if(!i||!f){free(i);free(f);return EOF;} int r=__libc_vsscanf_wide(i,f,ap);free(i);free(f);return r; }
 int swscanf(const wchar_t *i,const wchar_t *f,...) {va_list ap;va_start(ap,f);int r=vswscanf(i,f,ap);va_end(ap);return r;}
-int vfwscanf(FILE *s,const wchar_t *f,va_list ap) {char *x=wide_format_to_bytes(f);if(!x)return EOF;int r=vfscanf(s,x,ap);free(x);return r;}
+int vfwscanf(FILE *s,const wchar_t *f,va_list ap) {char *x=wide_format_to_bytes(f);if(!x)return EOF;int r=__libc_vfscanf_wide(s,x,ap);free(x);return r;}
 int fwscanf(FILE *s,const wchar_t *f,...) {va_list ap;va_start(ap,f);int r=vfwscanf(s,f,ap);va_end(ap);return r;}
 int vwscanf(const wchar_t *f,va_list ap) {return vfwscanf(stdin,f,ap);}
 int wscanf(const wchar_t *f,...) {va_list ap;va_start(ap,f);int r=vwscanf(f,ap);va_end(ap);return r;}
