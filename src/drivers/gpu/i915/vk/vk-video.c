@@ -4547,6 +4547,9 @@ i915_video_encode_quality(
 
 /*
  * vkGetEncodedVideoSessionParametersKHR: packs Annex-B SPS/PPS from parameters.
+ * The reply holds the result, the feedback records (when asked), the size of
+ * the bytes (0 when the buffer is too small, with VK_INCOMPLETE), and, when a
+ * buffer was given, the byte run padded to a multiple of 4 bytes.
  */
 static int
 i915_video_encoded_parameters(
@@ -4637,12 +4640,14 @@ i915_video_encoded_parameters(
 		}
 	}
 
+	/* A buffer too small for the bytes gets none of them: VK_INCOMPLETE and a size of 0. */
+	if (result == VK_INCOMPLETE)
+		total = 0U;
 	drv_i915_wire_reply_u64(reply, (uint64_t)total);
-	if (has_data != 0U && total != 0U) {
-		size_t emit = (total <= cap) ? total : (size_t)cap;
 
-		drv_i915_wire_reply_bytes(reply, buf, emit);
-	}
+	/* The library reads a byte run padded to whole words. */
+	if (has_data != 0U && total != 0U)
+		i915_vkc_reply_bytes(reply, buf, total);
 	return 0;
 }
 
