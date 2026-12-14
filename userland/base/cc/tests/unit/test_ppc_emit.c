@@ -66,6 +66,7 @@ enum spec_kind {
 	SPEC_IMM,		/* value */
 	SPEC_MEM,		/* value: base register, extra: displacement, size: access size */
 	SPEC_INDEXED,		/* value: base register, extra: index register, size: access size */
+	SPEC_GOTSLOT,		/* the data symbol's slot of the global offset table: value: base register, size: access size */
 	SPEC_DATA,		/* the data symbol: value: reference kind, extra: addend */
 	SPEC_CALL		/* the function symbol: value: reference kind, extra: addend */
 };
@@ -259,6 +260,11 @@ operand_of(
 
 	case SPEC_INDEXED:
 		operand = cg_opd_mem((cg_reg)spec->value, (cg_reg)spec->extra, 1, 0, spec->size);
+		break;
+
+	case SPEC_GOTSLOT:
+		operand = cg_opd_symmem(fx->data_symbol + 1, spec->extra, CG_REF_GOT, spec->size);
+		operand.u.mem.base = (cg_reg)spec->value;
 		break;
 
 	case SPEC_DATA:
@@ -901,7 +907,11 @@ test_symbols(void)
 		{ PPC_ADDI, { { SPEC_REG, PPC_R4, 0, 8 }, { SPEC_REG, PPC_R4, 0, 8 }, { SPEC_DATA, CG_REF_PCREL, 8, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r4, %r4, sym_d+8@toc@l" },
 		{ PPC_ADDIS, { { SPEC_REG, PPC_R5, 0, 8 }, { SPEC_REG, PPC_R2, 0, 8 }, { SPEC_DATA, CG_REF_PCREL, -24, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddis\t%r5, %r2, sym_d-24@toc@ha" },
 		{ PPC_ADDIS, { { SPEC_REG, PPC_R6, 0, 8 }, { SPEC_REG, PPC_R2, 0, 8 }, { SPEC_DATA, CG_REF_GOT, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddis\t%r6, %r2, sym_d@got@ha" },
-		{ PPC_ADDI, { { SPEC_REG, PPC_R6, 0, 8 }, { SPEC_REG, PPC_R6, 0, 8 }, { SPEC_DATA, CG_REF_GOT, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r6, %r6, sym_d@got@l" }
+		{ PPC_ADDI, { { SPEC_REG, PPC_R6, 0, 8 }, { SPEC_REG, PPC_R6, 0, 8 }, { SPEC_DATA, CG_REF_GOT, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r6, %r6, sym_d@got@l" },
+
+		/* The load of a symbol's address from its slot of the table: the low half of the slot's offset from the TOC pointer. */
+		{ PPC_ADDIS, { { SPEC_REG, PPC_R3, 0, 8 }, { SPEC_REG, PPC_R2, 0, 8 }, { SPEC_DATA, CG_REF_GOT, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddis\t%r3, %r2, sym_d@got@ha" },
+		{ PPC_LOAD, { { SPEC_REG, PPC_R3, 0, 8 }, { SPEC_GOTSLOT, PPC_R3, 0, 8 }, { SPEC_NONE, 0, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\tld\t%r3, sym_d@got@l(%r3)" }
 	};
 	static const struct text_case cases_32[] = {
 		{ PPC_ADDIS, { { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_REG, PPC_R0, 0, 4 }, { SPEC_DATA, CG_REF_PCREL, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddis\t%r3, %r0, sym_d@ha" },
@@ -918,7 +928,10 @@ test_symbols(void)
 
 		/* The address of a function (a function pointer constant) is made the same way. */
 		{ PPC_LIS, { { SPEC_REG, PPC_R7, 0, 4 }, { SPEC_CALL, CG_REF_PCREL, 0, 0 }, { SPEC_NONE, 0, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\tlis\t%r7, sym_g@ha" },
-		{ PPC_ADDI, { { SPEC_REG, PPC_R7, 0, 4 }, { SPEC_REG, PPC_R7, 0, 4 }, { SPEC_CALL, CG_REF_PCREL, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r7, %r7, sym_g@l" }
+		{ PPC_ADDI, { { SPEC_REG, PPC_R7, 0, 4 }, { SPEC_REG, PPC_R7, 0, 4 }, { SPEC_CALL, CG_REF_PCREL, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\taddi\t%r7, %r7, sym_g@l" },
+
+		/* The slot of a symbol in the table is named from the table's pointer in r30. */
+		{ PPC_LOAD, { { SPEC_REG, PPC_R3, 0, 4 }, { SPEC_GOTSLOT, PPC_R30, 0, 4 }, { SPEC_NONE, 0, 0, 0 }, { SPEC_NONE, 0, 0, 0 } }, "\tlwz\t%r3, sym_d@got(%r30)" }
 	};
 
 	/* On the 64-bit CPU a symbol is relative to r2 (or its GOT slot); on the 32-bit one the halves are absolute. */
