@@ -3066,7 +3066,7 @@ gen_member(
 		value->align = 1;
 		value->bit_offset = member->bit_offset;
 		value->bit_width = member->bit_width;
-		value->bit_signed = fe_type_is_signed(gen->ctx, member->type);
+		value->bit_signed = fe_type_bitfield_signed(gen->ctx, member->type);
 		value->bit_type = ir_type;
 		value->is_volatile = is_volatile;
 		return 0;
@@ -3777,7 +3777,7 @@ gen_initialization(
 			target.align = 1;
 			target.bit_offset = item->bit_offset;
 			target.bit_width = item->bit_width;
-			target.bit_signed = fe_type_is_signed(gen->ctx, item->type);
+			target.bit_signed = fe_type_bitfield_signed(gen->ctx, item->type);
 			target.bit_type = ir_type;
 			target.is_volatile = is_volatile;
 			stored = write_lvalue(gen, &target, source.operand);

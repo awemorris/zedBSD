@@ -1415,6 +1415,7 @@ parse_enum(
 	unsigned count;
 	int has_brace;
 	int has_equal;
+	int has_negative;
 	int is_comma;
 	int is_brace;
 	int from_system;
@@ -1491,6 +1492,7 @@ parse_enum(
 	/* Reads enumerators; each is in scope as soon as it is read, so the next one can use it. */
 	next = 0;
 	count = 0;
+	has_negative = 0;
 	for (;;) {
 		is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
 		if (is_brace != 0)
@@ -1531,6 +1533,9 @@ parse_enum(
 			value = 0;
 		}
 
+		if (value < 0)
+			has_negative = 1;
+
 		declare_enumerator(ctx, name, &name_loc, (uint64_t)value);
 		count++;
 		next = value + 1;
@@ -1557,8 +1562,9 @@ parse_enum(
 	if (count == 0)
 		zc_error(ctx->diag, &loc, "an enumeration needs at least one enumerator");
 
-	/* The enumeration is complete once its list is read. */
+	/* The enumeration is complete once its list is read; one with no negative enumerator reads as unsigned in a bit-field. */
 	record->complete = 1;
+	record->enum_unsigned = has_negative == 0;
 
 	/* Attributes after the list are read and not applied. */
 	memset(&attrs, 0, sizeof(attrs));

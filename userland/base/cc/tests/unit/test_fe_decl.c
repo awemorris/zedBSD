@@ -1278,6 +1278,41 @@ test_decl_bitfield_types(void)
 
 	fe_test_close(&unit);
 
+	/* An enumeration with no negative enumerator reads as unsigned in a bit-field. */
+	status = open_unit(&unit,
+	    "enum EU { EU0, EU3 = 3 };\n"
+	    "enum ES { ESN = -1, ES1 = 1 };\n"
+	    "enum EZ { EZ0 = 0 };\n"
+	    "struct W { enum EU a : 2; enum ES b : 2; };\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	record = tag_record_of(&unit, "EU");
+	CHECK(record != NULL);
+	if (record != NULL)
+		CHECK_I64(record->enum_unsigned, 1);
+
+	record = tag_record_of(&unit, "ES");
+	CHECK(record != NULL);
+	if (record != NULL)
+		CHECK_I64(record->enum_unsigned, 0);
+
+	record = tag_record_of(&unit, "EZ");
+	CHECK(record != NULL);
+	if (record != NULL)
+		CHECK_I64(record->enum_unsigned, 1);
+
+	record = tag_record_of(&unit, "W");
+	CHECK(record != NULL);
+	if (record != NULL) {
+		CHECK_I64(fe_type_bitfield_signed(&unit.ctx, record->members[0].type), 0);
+		CHECK_I64(fe_type_bitfield_signed(&unit.ctx, record->members[1].type), 1);
+		CHECK_I64(fe_type_bitfield_signed(&unit.ctx, unit.ctx.basic[FE_TY_INT]), 1);
+		CHECK_I64(fe_type_bitfield_signed(&unit.ctx, unit.ctx.basic[FE_TY_UINT]), 0);
+	}
+
+	fe_test_close(&unit);
+
 	/* A type that is not an integer type is an error. */
 	CHECK_U64(errors_of("struct B { float x : 3; };\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("struct B { int *p : 3; };\n", FE_TEST_SYNTAX_ONLY), 1);

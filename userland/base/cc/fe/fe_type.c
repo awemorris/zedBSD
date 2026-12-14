@@ -468,6 +468,27 @@ fe_type_is_signed(
 }
 
 /*
+ * Tells whether a bit-field of type reads as signed: 1 or 0.
+ *
+ * Values referenced: [AAPCS64] "Enumerated types" (an enumeration is an
+ * unsigned int unless it has a negative enumerator); gcc and clang give a C
+ * enumeration with no negative enumerator the type unsigned int for the
+ * bit-field.  The enumeration's type stays int everywhere else.
+ */
+int
+fe_type_bitfield_signed(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	/* An enumeration without a negative enumerator is unsigned. */
+	if (type->kind == FE_TY_ENUM && type->record->enum_unsigned != 0)
+		return 0;
+
+	/* Every other type is as fe_type_is_signed says. */
+	return fe_type_is_signed(ctx, type);
+}
+
+/*
  * Tells whether the size of type is known: 1 or 0.
  */
 int
