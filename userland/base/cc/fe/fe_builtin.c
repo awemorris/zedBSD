@@ -132,9 +132,10 @@ struct builtin_entry {
 /*
  * The function-like builtins that are typed here.
  *
- * A name is looked up only when it begins with __builtin_ or is
- * __zcc_complex, the builtin that builds a complex value from its two
- * parts.  The table is read-only and lives for the whole run.
+ * A name is looked up only when it begins with __builtin_ or __zcc_atomic_,
+ * or is __zcc_complex, the builtin that builds a complex value from its two
+ * parts.  The __zcc_atomic_ names are the operations of <stdatomic.h>.  The
+ * table is read-only and lives for the whole run.
  */
 static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_bswap16", FE_BUILTIN_BSWAP16, 1 },
@@ -151,7 +152,57 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_nanl", FE_BUILTIN_NANL, 1 },
 	{ "__builtin_alloca", FE_BUILTIN_ALLOCA, 1 },
 	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
-	{ "__zcc_complex", FE_BUILTIN_COMPLEX, 2 }
+	{ "__zcc_complex", FE_BUILTIN_COMPLEX, 2 },
+	{ "__zcc_atomic_load", FE_BUILTIN_ATOMIC_LOAD, 2 },
+	{ "__zcc_atomic_store", FE_BUILTIN_ATOMIC_STORE, 3 },
+	{ "__zcc_atomic_exchange", FE_BUILTIN_ATOMIC_EXCHANGE, 3 },
+	{ "__zcc_atomic_compare_exchange_strong", FE_BUILTIN_ATOMIC_CMPXCHG_STRONG, 5 },
+	{ "__zcc_atomic_compare_exchange_weak", FE_BUILTIN_ATOMIC_CMPXCHG_WEAK, 5 },
+	{ "__zcc_atomic_fetch_add", FE_BUILTIN_ATOMIC_FETCH_ADD, 3 },
+	{ "__zcc_atomic_fetch_sub", FE_BUILTIN_ATOMIC_FETCH_SUB, 3 },
+	{ "__zcc_atomic_fetch_and", FE_BUILTIN_ATOMIC_FETCH_AND, 3 },
+	{ "__zcc_atomic_fetch_or", FE_BUILTIN_ATOMIC_FETCH_OR, 3 },
+	{ "__zcc_atomic_fetch_xor", FE_BUILTIN_ATOMIC_FETCH_XOR, 3 },
+	{ "__zcc_atomic_thread_fence", FE_BUILTIN_ATOMIC_THREAD_FENCE, 1 },
+	{ "__zcc_atomic_signal_fence", FE_BUILTIN_ATOMIC_SIGNAL_FENCE, 1 },
+	{ "__zcc_atomic_is_lock_free", FE_BUILTIN_ATOMIC_IS_LOCK_FREE, 1 }
+};
+
+/*
+ * How an object of an atomic builtin is accessed, found from its type.
+ *
+ * A size of 1, 2, 4 or 8 bytes is accessed by one instruction as the integer
+ * of that width; an integer or a pointer is that integer itself, and any
+ * other value (a floating number, a structure) is moved through memory.
+ * Every other size goes through the generic functions of the library.
+ */
+struct atomic_shape {
+	uint64_t size;			/* bytes of the object */
+	unsigned align;			/* alignment of a temporary that holds it: that of the type, raised to the size when one instruction accesses it */
+	unsigned natural_align;		/* alignment of the type, the most that is known of memory the program owns */
+	enum ir_type ir_type;		/* IR type of the value: a scalar type, or IR_BLK for an aggregate */
+	enum ir_type integer_type;	/* the integer of the same width; set when one instruction accesses the object */
+	int is_lock_free;		/* 1 when one instruction accesses the object */
+	int is_direct;			/* 1 when the value is an integer or a pointer, which the instruction takes as it is */
+	int is_block;			/* 1 for a structure, a union or a complex number, which are kept in memory */
+};
+
+/*
+ * What an order is used for: a load and a store accept fewer orders than the
+ * other operations do.
+ */
+enum atomic_order_use {
+	ATOMIC_USE_ANY,
+	ATOMIC_USE_LOAD,
+	ATOMIC_USE_STORE
+};
+
+/*
+ * The mark of an order that is not a constant in 0 to 5, which is read as
+ * the strongest order.  It is above every memory order.
+ */
+enum atomic_order_limit {
+	ATOMIC_ORDER_UNKNOWN = 100
 };
 
 static const char *attribute_base_name(struct fe_ctx *ctx, const char *spelling, size_t length);
@@ -175,6 +226,32 @@ static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_complex(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_complex(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_bswap(struct fe_irgen *gen, const struct fe_expr *call, unsigned bytes, struct fe_value *value);
+static int irgen_atomic(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static void atomic_shape_of(struct fe_irgen *gen, const struct fe_expr *call, const struct fe_type *type, struct atomic_shape *shape);
+static void atomic_open_block(struct fe_irgen *gen);
+static void atomic_set_none(struct fe_value *value);
+static void atomic_set_scalar(struct fe_value *value, enum ir_type type, struct ir_operand operand);
+static struct ir_operand atomic_address_of(struct fe_irgen *gen, const struct fe_value *address);
+static struct ir_operand atomic_temporary(struct fe_irgen *gen, const struct atomic_shape *shape);
+static struct ir_operand atomic_to_memory(struct fe_irgen *gen, const struct atomic_shape *shape, const struct fe_value *value);
+static void atomic_from_memory(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand address, struct fe_value *value);
+static struct ir_operand atomic_to_integer(struct fe_irgen *gen, const struct atomic_shape *shape, const struct fe_value *value);
+static void atomic_from_integer(struct fe_irgen *gen, const struct atomic_shape *shape, struct ir_operand integer, struct fe_value *value);
+static struct ir_operand atomic_library_call(struct fe_irgen *gen, const char *name, unsigned count, const struct ir_operand *operands, const enum ir_type *types, int returns_bool);
+static int atomic_order_read(struct fe_irgen *gen, const struct fe_expr *expr, unsigned *raw);
+static enum ir_memory_order atomic_order_of(unsigned raw, enum atomic_order_use use);
+static int atomic_order_rank(enum ir_memory_order order);
+static int irgen_atomic_load(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static int irgen_atomic_store(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static int irgen_atomic_compare_exchange(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static int irgen_atomic_fetch(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static int irgen_atomic_fence(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+static const struct fe_type *atomic_pointee(struct fe_ctx *ctx, const struct fe_expr *call, unsigned index);
+static struct fe_expr *atomic_value_argument(struct fe_ctx *ctx, const struct fe_expr *call, unsigned index, const struct fe_type *base);
+static int atomic_order_arguments(struct fe_ctx *ctx, struct fe_expr *call, unsigned first, unsigned count);
+static struct fe_expr *builtin_atomic_fold_lock_free(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_atomic_fetch(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *base);
+static struct fe_expr *builtin_atomic(struct fe_ctx *ctx, struct fe_expr *call);
 
 /*
  * Reads zero or more __attribute__((...)) lists into attrs: 0, or -1 after a diagnostic.
@@ -420,6 +497,22 @@ fe_builtin_sema(
 		node = builtin_complex(ctx, call);
 		break;
 
+	case FE_BUILTIN_ATOMIC_LOAD:
+	case FE_BUILTIN_ATOMIC_STORE:
+	case FE_BUILTIN_ATOMIC_EXCHANGE:
+	case FE_BUILTIN_ATOMIC_CMPXCHG_STRONG:
+	case FE_BUILTIN_ATOMIC_CMPXCHG_WEAK:
+	case FE_BUILTIN_ATOMIC_FETCH_ADD:
+	case FE_BUILTIN_ATOMIC_FETCH_SUB:
+	case FE_BUILTIN_ATOMIC_FETCH_AND:
+	case FE_BUILTIN_ATOMIC_FETCH_OR:
+	case FE_BUILTIN_ATOMIC_FETCH_XOR:
+	case FE_BUILTIN_ATOMIC_THREAD_FENCE:
+	case FE_BUILTIN_ATOMIC_SIGNAL_FENCE:
+	case FE_BUILTIN_ATOMIC_IS_LOCK_FREE:
+		node = builtin_atomic(ctx, call);
+		break;
+
 	default:
 		node = builtin_expect(ctx, call);
 		break;
@@ -494,8 +587,24 @@ fe_builtin_irgen(
 		status = irgen_complex(gen, call, value);
 		break;
 
+	case FE_BUILTIN_ATOMIC_LOAD:
+	case FE_BUILTIN_ATOMIC_STORE:
+	case FE_BUILTIN_ATOMIC_EXCHANGE:
+	case FE_BUILTIN_ATOMIC_CMPXCHG_STRONG:
+	case FE_BUILTIN_ATOMIC_CMPXCHG_WEAK:
+	case FE_BUILTIN_ATOMIC_FETCH_ADD:
+	case FE_BUILTIN_ATOMIC_FETCH_SUB:
+	case FE_BUILTIN_ATOMIC_FETCH_AND:
+	case FE_BUILTIN_ATOMIC_FETCH_OR:
+	case FE_BUILTIN_ATOMIC_FETCH_XOR:
+	case FE_BUILTIN_ATOMIC_THREAD_FENCE:
+	case FE_BUILTIN_ATOMIC_SIGNAL_FENCE:
+		/* Each is an atomic instruction, or a call of the library for a size without one. */
+		status = irgen_atomic(gen, call, value);
+		break;
+
 	default:
-		/* The typing folds the infinities and NaNs, and the atomics wait for their standard. */
+		/* The typing folds the infinities and NaNs, and is_lock_free folds to a constant. */
 		zc_internal_error(__FILE__, __LINE__, "a builtin the code generator does not know");
 		status = -1;
 		break;
@@ -1432,5 +1541,1226 @@ irgen_bswap(
 	value->operand = merged;
 
 	/* Succeeded: the swapped value. */
+	return 0;
+}
+
+/*
+ * Returns the type, without qualifiers, of the object the pointer argument number index points to: the type, or NULL after a diagnostic.
+ *
+ * Values referenced: [C17] 7.17.7 (the object of an atomic operation has a
+ * complete object type; a function, an array and void are not objects an
+ * operation can read or write as one value).
+ */
+static const struct fe_type *
+atomic_pointee(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	unsigned index)
+{
+	const struct fe_expr *argument;
+	const struct fe_type *base;
+	int is_complete;
+
+	argument = call->args[index];
+
+	/* The argument has to be a pointer. */
+	if (argument->type->kind != FE_TY_POINTER) {
+		zc_error(ctx->diag, &argument->loc, "argument %u of '%s' is not a pointer to an object", index + 1, call->name);
+		return NULL;
+	}
+
+	/* What it points to is a complete object that is not void, a function or an array. */
+	base = argument->type->base;
+	if (base->kind == FE_TY_VOID || base->kind == FE_TY_FUNCTION || base->kind == FE_TY_ARRAY) {
+		zc_error(ctx->diag, &argument->loc, "argument %u of '%s' does not point to an object that can be atomic", index + 1, call->name);
+		return NULL;
+	}
+
+	is_complete = fe_type_is_complete(base);
+	if (is_complete == 0) {
+		zc_error(ctx->diag, &argument->loc, "argument %u of '%s' points to an incomplete type", index + 1, call->name);
+		return NULL;
+	}
+
+	/* Succeeded: the type the object has once its qualifiers are dropped. */
+	return base->unqualified;
+}
+
+/*
+ * Converts the value argument number index of an atomic operation to the type of the object: the converted argument, or NULL after a diagnostic.
+ *
+ * The value is taken as the right operand of an assignment is: an arithmetic
+ * object takes an arithmetic value, a pointer takes a pointer or a null
+ * pointer constant, a structure or union takes a compatible one.
+ *
+ * Procedure referenced: [C17] 6.5.16.1 (simple assignment constraints) and
+ * 7.17.7.1 paragraph 2 (the value stored is the converted argument).
+ */
+static struct fe_expr *
+atomic_value_argument(
+	struct fe_ctx *ctx,
+	const struct fe_expr *call,
+	unsigned index,
+	const struct fe_type *base)
+{
+	struct fe_expr *argument;
+	struct fe_expr *converted;
+	struct fe_const constant;
+	const struct fe_type *type;
+	int is_valid;
+	int is_integer;
+	int status;
+
+	argument = call->args[index];
+	type = argument->type;
+	is_valid = 0;
+
+	/* Each kind of object accepts its own kind of value. */
+	if (base->kind == FE_TY_STRUCT || base->kind == FE_TY_UNION) {
+		is_valid = fe_type_compatible_unqualified(type, base);
+	} else if (base->kind == FE_TY_POINTER) {
+		/* A pointer to a compatible type or to void, or the null pointer constant. */
+		if (type->kind == FE_TY_POINTER) {
+			if (type->base->kind == FE_TY_VOID || base->base->kind == FE_TY_VOID)
+				is_valid = 1;
+			else
+				is_valid = fe_type_compatible_unqualified(type->base, base->base);
+		} else {
+			is_integer = fe_type_is_integer(type);
+			if (is_integer != 0) {
+				status = fe_const_eval(ctx, argument, FE_CONST_INTEGRAL, &constant);
+				if (status == 1 && constant.kind == FE_CONST_INT && constant.bits == 0)
+					is_valid = 1;
+			}
+		}
+	} else if (base->kind == FE_TY_BOOL) {
+		is_valid = fe_type_is_scalar(type);
+	} else {
+		is_valid = fe_type_is_arithmetic(type);
+	}
+
+	if (is_valid == 0) {
+		zc_error(ctx->diag, &argument->loc, "argument %u of '%s' cannot be stored in the object", index + 1, call->name);
+		return NULL;
+	}
+
+	/* A structure or union is used as it is; everything else is converted to the object's type. */
+	if (base->kind == FE_TY_STRUCT || base->kind == FE_TY_UNION)
+		return argument;
+
+	converted = fe_sema_convert(ctx, argument, base);
+
+	/* Succeeded: the value of the object's type. */
+	return converted;
+}
+
+/*
+ * Converts count memory order arguments from number first on to int: 0, or -1 after a diagnostic.
+ *
+ * Values referenced: [C17] 7.17.3 (memory_order is an enumeration; its
+ * constants are the integers 0 to 5).
+ */
+static int
+atomic_order_arguments(
+	struct fe_ctx *ctx,
+	struct fe_expr *call,
+	unsigned first,
+	unsigned count)
+{
+	struct fe_expr *converted;
+	unsigned index;
+	int failed;
+
+	failed = 0;
+
+	/* Each order is an integer, whether or not an earlier one was wrong. */
+	for (index = first;
+	     index < first + count;
+	     index++) {
+		converted = convert_integer_argument(ctx, call, index, ctx->basic[FE_TY_INT]);
+		if (converted == NULL)
+			failed = 1;
+		else
+			call->args[index] = converted;
+	}
+
+	/* Reports whether an order was wrong. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: every order is an int. */
+	return 0;
+}
+
+/*
+ * Types __zcc_atomic_is_lock_free(size) and folds it to an int constant: 1 when an object of that many bytes is accessed by one instruction.
+ *
+ * Values referenced: [C17] 7.17.5.2 (atomic_is_lock_free); the sizes of the
+ * integers of the three targets, 1, 2, 4 and 8 bytes, are accessed by one
+ * instruction and every other size goes through the library.
+ */
+static struct fe_expr *
+builtin_atomic_fold_lock_free(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	struct fe_const constant;
+	int is_integer;
+	int status;
+
+	/* The size is an integer. */
+	is_integer = fe_type_is_integer(call->args[0]->type);
+	if (is_integer == 0) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the argument of '%s' is not an integer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The answer is a constant, so the size has to be one. */
+	status = fe_const_eval(ctx, call->args[0], FE_CONST_INTEGRAL, &constant);
+	if (status < 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	if (status == 0 || constant.kind != FE_CONST_INT) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the argument of '%s' is not an integer constant expression", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The call becomes the constant. */
+	call->kind = FE_E_INT;
+	call->type = ctx->basic[FE_TY_INT];
+	call->int_type = FE_ICT_INT;
+	call->int_value = 0;
+	if (constant.bits == 1 || constant.bits == 2 || constant.bits == 4 || constant.bits == 8)
+		call->int_value = 1;
+
+	call->is_lvalue = 0;
+
+	/* Succeeded: the constant. */
+	return call;
+}
+
+/*
+ * Types __zcc_atomic_fetch_add and the other fetch operations: the type of the object is an integer or, for add and subtract, a pointer.
+ *
+ * A pointer moves by whole elements, so the value is converted to ptrdiff_t
+ * and the code multiplies it by the size of what is pointed to.
+ *
+ * Values referenced: [C17] 7.17.7.5 paragraphs 1 and 2 (the operations are
+ * for the integer atomic types except atomic_bool, and add and subtract for
+ * atomic pointers).
+ */
+static struct fe_expr *
+builtin_atomic_fetch(
+	struct fe_ctx *ctx,
+	struct fe_expr *call,
+	const struct fe_type *base)
+{
+	struct fe_expr *node;
+	struct fe_expr *converted;
+	const struct fe_type *pointee;
+	uint64_t size;
+	int is_pointer;
+	int is_integer;
+	int is_complete;
+	int status;
+
+	is_pointer = 0;
+	if (base->kind == FE_TY_POINTER)
+		is_pointer = 1;
+
+	is_integer = fe_type_is_integer(base);
+	if (base->kind == FE_TY_BOOL)
+		is_integer = 0;
+
+	/* Only an integer, or a pointer for the two that move it, is a fetch operation's object. */
+	if (is_integer == 0 && is_pointer == 0) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the object of '%s' is not an integer or a pointer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	if (is_pointer != 0 && call->builtin != FE_BUILTIN_ATOMIC_FETCH_ADD && call->builtin != FE_BUILTIN_ATOMIC_FETCH_SUB) {
+		zc_error(ctx->diag, &call->args[0]->loc, "'%s' cannot change a pointer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The object is accessed by one instruction. */
+	size = fe_type_size(ctx, base, &call->loc);
+	if (size != 1 && size != 2 && size != 4 && size != 8) {
+		zc_error(ctx->diag, &call->args[0]->loc, "'%s' needs an object that is accessed by one instruction", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* A pointer moves by the size of what it points to, which has to be known. */
+	if (is_pointer != 0) {
+		pointee = base->base;
+		is_complete = fe_type_is_complete(pointee);
+		if (pointee->kind == FE_TY_VOID || pointee->kind == FE_TY_FUNCTION || is_complete == 0) {
+			zc_error(ctx->diag, &call->args[0]->loc, "the object of '%s' points to a type without a size", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		converted = convert_integer_argument(ctx, call, 1, ctx->ptrdiff_type);
+	} else {
+		converted = convert_integer_argument(ctx, call, 1, base);
+	}
+
+	if (converted == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	call->args[1] = converted;
+
+	/* The order is the last argument. */
+	status = atomic_order_arguments(ctx, call, 2, 1);
+	if (status != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The result is the value the object had. */
+	call->type = base;
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types the __zcc_atomic builtins of <stdatomic.h>.
+ *
+ * The first argument is a pointer to the object, an atomic one or not.  The
+ * result is the type of the object without its qualifiers, void for store
+ * and the fences, and _Bool for compare-exchange.
+ *
+ * Values referenced: [C17] 7.17.7 (the generic functions of <stdatomic.h>),
+ * 7.17.4 (fences).
+ */
+static struct fe_expr *
+builtin_atomic(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	struct fe_expr *converted;
+	const struct fe_type *base;
+	const struct fe_type *expected_base;
+	unsigned value_index;
+	unsigned order_index;
+	unsigned order_count;
+	int is_compare;
+	int status;
+
+	/* The size query is a constant, and a fence has only an order. */
+	if (call->builtin == FE_BUILTIN_ATOMIC_IS_LOCK_FREE) {
+		node = builtin_atomic_fold_lock_free(ctx, call);
+		return node;
+	}
+
+	if (call->builtin == FE_BUILTIN_ATOMIC_THREAD_FENCE || call->builtin == FE_BUILTIN_ATOMIC_SIGNAL_FENCE) {
+		status = atomic_order_arguments(ctx, call, 0, 1);
+		if (status != 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		call->type = ctx->basic[FE_TY_VOID];
+		call->is_lvalue = 0;
+		return call;
+	}
+
+	/* Every other operation names the object by a pointer. */
+	base = atomic_pointee(ctx, call, 0);
+	if (base == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The fetch operations have their own rules for the object and the value. */
+	if (call->builtin >= FE_BUILTIN_ATOMIC_FETCH_ADD && call->builtin <= FE_BUILTIN_ATOMIC_FETCH_XOR) {
+		node = builtin_atomic_fetch(ctx, call, base);
+		return node;
+	}
+
+	/* Where the value and the orders are, and what the result is, by operation. */
+	is_compare = 0;
+	value_index = 0;
+	order_index = 1;
+	order_count = 1;
+	if (call->builtin == FE_BUILTIN_ATOMIC_STORE || call->builtin == FE_BUILTIN_ATOMIC_EXCHANGE) {
+		value_index = 1;
+		order_index = 2;
+	} else if (call->builtin != FE_BUILTIN_ATOMIC_LOAD) {
+		is_compare = 1;
+		value_index = 2;
+		order_index = 3;
+		order_count = 2;
+	}
+
+	/* A compare-exchange also names the expected value by a pointer to an object of the same type. */
+	if (is_compare != 0) {
+		expected_base = atomic_pointee(ctx, call, 1);
+		if (expected_base == NULL) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		status = fe_type_compatible_unqualified(expected_base, base);
+		if (status == 0) {
+			zc_error(ctx->diag, &call->args[1]->loc, "the expected value of '%s' does not have the type of the object", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* The value to store, exchange or install. */
+	if (value_index != 0) {
+		converted = atomic_value_argument(ctx, call, value_index, base);
+		if (converted == NULL) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		call->args[value_index] = converted;
+	}
+
+	/* The orders are the arguments after the value. */
+	status = atomic_order_arguments(ctx, call, order_index, order_count);
+	if (status != 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The type of the result. */
+	call->type = base;
+	if (call->builtin == FE_BUILTIN_ATOMIC_STORE)
+		call->type = ctx->basic[FE_TY_VOID];
+	else if (is_compare != 0)
+		call->type = ctx->basic[FE_TY_BOOL];
+
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Makes the shape of the object an atomic builtin works on: its size, its alignment and how its value is moved.
+ *
+ * Values referenced: the sizes of the integers of the three targets (1, 2,
+ * 4 and 8 bytes are accessed by one instruction, any other size goes through
+ * the library) and [C17] 6.2.5 paragraph 27 (an atomic object is aligned at
+ * least to its size when the size is a power of two the hardware handles).
+ */
+static void
+atomic_shape_of(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	const struct fe_type *type,
+	struct atomic_shape *shape)
+{
+	int is_float;
+
+	memset(shape, 0, sizeof(*shape));
+	shape->size = fe_type_size(gen->ctx, type, &call->loc);
+	shape->natural_align = fe_type_align(gen->ctx, type);
+	shape->align = shape->natural_align;
+	shape->ir_type = fe_type_ir(gen->ctx, type);
+	if (shape->ir_type == IR_BLK)
+		shape->is_block = 1;
+
+	is_float = 0;
+	if (type->kind == FE_TY_FLOAT || type->kind == FE_TY_DOUBLE || type->kind == FE_TY_LDOUBLE)
+		is_float = 1;
+
+	/* The sizes of the integers are accessed by one instruction, as the integer of the same width. */
+	switch (shape->size) {
+	case 1:
+		shape->integer_type = IR_I8;
+		shape->is_lock_free = 1;
+		break;
+
+	case 2:
+		shape->integer_type = IR_I16;
+		shape->is_lock_free = 1;
+		break;
+
+	case 4:
+		shape->integer_type = IR_I32;
+		shape->is_lock_free = 1;
+		break;
+
+	case 8:
+		shape->integer_type = IR_I64;
+		shape->is_lock_free = 1;
+		break;
+
+	default:
+		break;
+	}
+
+	/* A temporary that holds such an object is aligned to its size. */
+	if (shape->is_lock_free != 0 && shape->align < shape->size)
+		shape->align = (unsigned)shape->size;
+
+	/* An integer or a pointer is its own integer; the others pass through memory. */
+	if (shape->is_lock_free != 0 && is_float == 0 && shape->is_block == 0)
+		shape->is_direct = 1;
+}
+
+/* Opens a block when the code after a jump has none. */
+static void
+atomic_open_block(
+	struct fe_irgen *gen)
+{
+	struct ir_block *block;
+
+	/* The builder has no block after a terminator. */
+	if (gen->builder.block == NULL) {
+		block = ir_block_new(gen->func);
+		ir_builder_set_block(&gen->builder, block);
+	}
+}
+
+/* Makes the value of an expression that has none. */
+static void
+atomic_set_none(
+	struct fe_value *value)
+{
+	/* Nothing is held. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_VALUE_NONE;
+	value->type = IR_VOID;
+}
+
+/* Makes a scalar value. */
+static void
+atomic_set_scalar(
+	struct fe_value *value,
+	enum ir_type type,
+	struct ir_operand operand)
+{
+	/* The operand holds the value in the IR type. */
+	memset(value, 0, sizeof(*value));
+	value->kind = FE_VALUE_SCALAR;
+	value->type = type;
+	value->operand = operand;
+}
+
+/* Returns the address an address value stands for: its base moved by its offset. */
+static struct ir_operand
+atomic_address_of(
+	struct fe_irgen *gen,
+	const struct fe_value *address)
+{
+	struct ir_operand operand;
+	enum ir_type pointer_type;
+	ir_vreg sum;
+
+	/* No offset: the base is the address. */
+	operand = address->operand;
+	if (address->offset == 0)
+		return operand;
+
+	/* Otherwise the sum is a register of its own. */
+	pointer_type = ir_pointer_type(gen->module);
+	sum = ir_emit_binary(&gen->builder, IR_ADD, pointer_type, address->operand, ir_opd_imm((uint64_t)address->offset));
+	operand = ir_opd_vreg(sum);
+
+	/* Succeeded: the address. */
+	return operand;
+}
+
+/* Makes a temporary the size of the object and returns its address. */
+static struct ir_operand
+atomic_temporary(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape)
+{
+	uint32_t slot;
+	ir_vreg address;
+
+	/* The temporary is a slot of the frame. */
+	slot = ir_slot_new(gen->func, shape->size, shape->align, NULL);
+	address = ir_emit_slotaddr(&gen->builder, slot);
+
+	/* Succeeded: the address of the slot. */
+	return ir_opd_vreg(address);
+}
+
+/* Puts the value of an object into memory and returns where it is: the address of an aggregate, or a temporary that holds a scalar. */
+static struct ir_operand
+atomic_to_memory(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	const struct fe_value *value)
+{
+	struct ir_operand address;
+
+	/* An aggregate is in memory already. */
+	if (shape->is_block != 0) {
+		address = atomic_address_of(gen, value);
+		return address;
+	}
+
+	/* A scalar is stored to a temporary. */
+	address = atomic_temporary(gen, shape);
+	ir_emit_store(&gen->builder, shape->ir_type, address, 0, value->operand, shape->natural_align, 0);
+
+	/* Succeeded: the temporary. */
+	return address;
+}
+
+/* Makes the value of an object that is in memory at address. */
+static void
+atomic_from_memory(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	struct ir_operand address,
+	struct fe_value *value)
+{
+	ir_vreg loaded;
+
+	/* An aggregate stays where it is, as an address. */
+	if (shape->is_block != 0) {
+		memset(value, 0, sizeof(*value));
+		value->kind = FE_VALUE_ADDRESS;
+		value->type = IR_BLK;
+		value->operand = address;
+		value->align = shape->align;
+		return;
+	}
+
+	/* A scalar is loaded as the type it has. */
+	loaded = ir_emit_load(&gen->builder, shape->ir_type, address, 0, shape->natural_align, 0);
+	atomic_set_scalar(value, shape->ir_type, ir_opd_vreg(loaded));
+}
+
+/*
+ * Returns the value of an object of a size with an instruction as the integer of the same width.
+ *
+ * The IR has no cast of bits, so a floating value or an aggregate goes
+ * through memory and is read again as an integer.
+ */
+static struct ir_operand
+atomic_to_integer(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	const struct fe_value *value)
+{
+	struct ir_operand address;
+	ir_vreg integer;
+
+	/* An integer or a pointer is the integer. */
+	if (shape->is_direct != 0)
+		return value->operand;
+
+	/* The others are read from memory as an integer. */
+	address = atomic_to_memory(gen, shape, value);
+	integer = ir_emit_load(&gen->builder, shape->integer_type, address, 0, shape->natural_align, 0);
+
+	/* Succeeded: the integer. */
+	return ir_opd_vreg(integer);
+}
+
+/* Makes the value of an object from the integer of the same width. */
+static void
+atomic_from_integer(
+	struct fe_irgen *gen,
+	const struct atomic_shape *shape,
+	struct ir_operand integer,
+	struct fe_value *value)
+{
+	struct ir_operand address;
+
+	/* An integer or a pointer is the value. */
+	if (shape->is_direct != 0) {
+		atomic_set_scalar(value, shape->ir_type, integer);
+		return;
+	}
+
+	/* The others are written to a temporary as an integer and read as what they are. */
+	address = atomic_temporary(gen, shape);
+	ir_emit_store(&gen->builder, shape->integer_type, address, 0, integer, shape->natural_align, 0);
+	atomic_from_memory(gen, shape, address, value);
+}
+
+/*
+ * Calls a generic atomic function of the library and returns its truth result, or none for one without a result.
+ *
+ * Values referenced: the generic functions of the library take the size as a
+ * size_t, the objects as pointers and the orders as int; compare-exchange
+ * returns a _Bool, an I8 that is zero extended.
+ */
+static struct ir_operand
+atomic_library_call(
+	struct fe_irgen *gen,
+	const char *name,
+	unsigned count,
+	const struct ir_operand *operands,
+	const enum ir_type *types,
+	int returns_bool)
+{
+	struct ir_call *call;
+	uint32_t number;
+	unsigned index;
+	ir_vreg result;
+
+	/* The library function is an undefined external symbol of the module. */
+	number = ir_symbol_get(gen->module, name, IR_SYM_FUNCTION);
+	call = ir_call_new(gen->module, count);
+	call->callee = ir_opd_global(number, 0);
+	call->arg_count = count;
+	call->fixed_count = count;
+	call->variadic = 0;
+	call->unprototyped = 0;
+
+	/* An int is sign extended and the rest are as wide as a pointer. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		call->args[index].value = operands[index];
+		call->args[index].type = types[index];
+		call->args[index].ext = IR_EXT_NONE;
+		if (types[index] == IR_I32)
+			call->args[index].ext = IR_EXT_SIGN;
+	}
+
+	call->ret_type = IR_VOID;
+	call->ret_ext = IR_EXT_NONE;
+	if (returns_bool != 0) {
+		call->ret_type = IR_I8;
+		call->ret_ext = IR_EXT_ZERO;
+	}
+
+	result = ir_emit_call(&gen->builder, call);
+	if (returns_bool == 0)
+		return ir_opd_none();
+
+	/* Succeeded: the _Bool the function returned. */
+	return ir_opd_vreg(result);
+}
+
+/*
+ * Reads the memory order argument: the value 0 to 5 of a constant, or ATOMIC_ORDER_UNKNOWN for anything else.
+ *
+ * An order that is not a constant is evaluated, since it may have effects.
+ */
+static int
+atomic_order_read(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	unsigned *raw)
+{
+	struct fe_const constant;
+	struct fe_value discarded;
+	int status;
+
+	/* A constant in range is the order. */
+	*raw = ATOMIC_ORDER_UNKNOWN;
+	status = fe_const_eval(gen->ctx, expr, FE_CONST_INTEGRAL, &constant);
+	if (status == 1 && constant.kind == FE_CONST_INT) {
+		if (constant.bits <= 5)
+			*raw = (unsigned)constant.bits;
+
+		return 0;
+	}
+
+	/* Anything else is computed at run time, and the strongest order is used. */
+	status = fe_irgen_rvalue(gen, expr, &discarded);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the order is not known. */
+	return 0;
+}
+
+/*
+ * Chooses the order the instruction uses for the order the program wrote.
+ *
+ * An order outside 0 to 5 and an order that has no meaning for the operation
+ * (release or acq_rel for a load, acquire, consume or acq_rel for a store)
+ * are read as seq_cst, which orders at least as much as any of them.
+ *
+ * Procedure referenced: [C17] 7.17.7.1 paragraph 2 (store: relaxed, release
+ * or seq_cst), 7.17.7.2 paragraph 2 (load: relaxed, consume, acquire or
+ * seq_cst), 7.17.3 (the order constants).
+ */
+static enum ir_memory_order
+atomic_order_of(
+	unsigned raw,
+	enum atomic_order_use use)
+{
+	/* An order that was not a constant in range. */
+	if (raw > 5)
+		return IR_ORDER_SEQ_CST;
+
+	/* A load cannot release. */
+	if (use == ATOMIC_USE_LOAD && (raw == IR_ORDER_RELEASE || raw == IR_ORDER_ACQ_REL))
+		return IR_ORDER_SEQ_CST;
+
+	/* A store cannot acquire. */
+	if (use == ATOMIC_USE_STORE && (raw == IR_ORDER_CONSUME || raw == IR_ORDER_ACQUIRE || raw == IR_ORDER_ACQ_REL))
+		return IR_ORDER_SEQ_CST;
+
+	/* Succeeded: the order the program wrote. */
+	return (enum ir_memory_order)raw;
+}
+
+/*
+ * Gives how much an order orders, so that a failure order can be compared with a success order.
+ *
+ * Procedure referenced: [C17] 7.17.7.4 paragraph 2 (the failure order shall
+ * be no stronger than the success order).
+ */
+static int
+atomic_order_rank(
+	enum ir_memory_order order)
+{
+	/* The orders from the weakest to the strongest; release and consume are on the same step. */
+	switch (order) {
+	case IR_ORDER_RELAXED:
+		return 0;
+
+	case IR_ORDER_CONSUME:
+	case IR_ORDER_RELEASE:
+		return 1;
+
+	case IR_ORDER_ACQUIRE:
+		return 2;
+
+	case IR_ORDER_ACQ_REL:
+		return 3;
+
+	default:
+		break;
+	}
+
+	/* seq_cst. */
+	return 4;
+}
+
+/* Generates __zcc_atomic_load(p, order). */
+static int
+irgen_atomic_load(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value pointer;
+	struct atomic_shape shape;
+	struct ir_operand operands[4];
+	enum ir_type types[4];
+	const struct fe_type *base;
+	enum ir_memory_order order;
+	struct ir_operand temporary;
+	unsigned raw;
+	ir_vreg loaded;
+	int status;
+
+	/* The pointer first, then the order. */
+	status = fe_irgen_rvalue(gen, call->args[0], &pointer);
+	if (status != 0)
+		return -1;
+
+	status = atomic_order_read(gen, call->args[1], &raw);
+	if (status != 0)
+		return -1;
+
+	base = call->args[0]->type->base->unqualified;
+	atomic_shape_of(gen, call, base, &shape);
+	order = atomic_order_of(raw, ATOMIC_USE_LOAD);
+	atomic_open_block(gen);
+
+	/* A size with an instruction is read by it, as an integer. */
+	if (shape.is_lock_free != 0) {
+		loaded = ir_emit_atomic_load(&gen->builder, shape.integer_type, pointer.operand, order);
+		atomic_from_integer(gen, &shape, ir_opd_vreg(loaded), value);
+		return 0;
+	}
+
+	/* Any other size is read by the library into a temporary. */
+	temporary = atomic_temporary(gen, &shape);
+	operands[0] = ir_opd_imm(shape.size);
+	types[0] = ir_pointer_type(gen->module);
+	operands[1] = pointer.operand;
+	types[1] = types[0];
+	operands[2] = temporary;
+	types[2] = types[0];
+	operands[3] = ir_opd_imm(order);
+	types[3] = IR_I32;
+	atomic_library_call(gen, "__atomic_load", 4, operands, types, 0);
+	atomic_from_memory(gen, &shape, temporary, value);
+
+	/* Succeeded: the value the object held. */
+	return 0;
+}
+
+/*
+ * Generates __zcc_atomic_store(p, v, order) and __zcc_atomic_exchange(p, v, order).
+ *
+ * The exchange is a store whose result is the old value.
+ */
+static int
+irgen_atomic_store(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value pointer;
+	struct fe_value desired;
+	struct atomic_shape shape;
+	struct ir_operand operands[5];
+	enum ir_type types[5];
+	const struct fe_type *base;
+	enum ir_memory_order order;
+	struct ir_operand temporary;
+	struct ir_operand source;
+	struct ir_operand integer;
+	unsigned raw;
+	unsigned count;
+	ir_vreg old;
+	int is_exchange;
+	int status;
+
+	is_exchange = 0;
+	if (call->builtin == FE_BUILTIN_ATOMIC_EXCHANGE)
+		is_exchange = 1;
+
+	/* The pointer, the value, then the order. */
+	status = fe_irgen_rvalue(gen, call->args[0], &pointer);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[1], &desired);
+	if (status != 0)
+		return -1;
+
+	status = atomic_order_read(gen, call->args[2], &raw);
+	if (status != 0)
+		return -1;
+
+	base = call->args[0]->type->base->unqualified;
+	atomic_shape_of(gen, call, base, &shape);
+	if (is_exchange != 0)
+		order = atomic_order_of(raw, ATOMIC_USE_ANY);
+	else
+		order = atomic_order_of(raw, ATOMIC_USE_STORE);
+
+	atomic_open_block(gen);
+
+	/* A size with an instruction is written by it, as an integer. */
+	if (shape.is_lock_free != 0) {
+		integer = atomic_to_integer(gen, &shape, &desired);
+		if (is_exchange == 0) {
+			ir_emit_atomic_store(&gen->builder, shape.integer_type, pointer.operand, integer, order);
+			atomic_set_none(value);
+			return 0;
+		}
+
+		old = ir_emit_atomic_rmw(&gen->builder, IR_RMW_XCHG, shape.integer_type, pointer.operand, integer, order);
+		atomic_from_integer(gen, &shape, ir_opd_vreg(old), value);
+		return 0;
+	}
+
+	/* Any other size goes through the library, which reads the new value from memory. */
+	source = atomic_to_memory(gen, &shape, &desired);
+	types[0] = ir_pointer_type(gen->module);
+	operands[0] = ir_opd_imm(shape.size);
+	operands[1] = pointer.operand;
+	types[1] = types[0];
+	operands[2] = source;
+	types[2] = types[0];
+	count = 4;
+	if (is_exchange != 0) {
+		temporary = atomic_temporary(gen, &shape);
+		operands[3] = temporary;
+		types[3] = types[0];
+		count = 5;
+	}
+
+	operands[count - 1] = ir_opd_imm(order);
+	types[count - 1] = IR_I32;
+	if (is_exchange == 0) {
+		atomic_library_call(gen, "__atomic_store", count, operands, types, 0);
+		atomic_set_none(value);
+		return 0;
+	}
+
+	atomic_library_call(gen, "__atomic_exchange", count, operands, types, 0);
+	atomic_from_memory(gen, &shape, temporary, value);
+
+	/* Succeeded: the value the object held. */
+	return 0;
+}
+
+/*
+ * Generates __zcc_atomic_compare_exchange_strong and _weak (p, e, v, success, failure).
+ *
+ * The weak form is the strong one: no exchange fails without a cause.
+ *
+ * Procedure referenced: [C17] 7.17.7.4 paragraphs 2 and 4.
+ */
+static int
+irgen_atomic_compare_exchange(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value pointer;
+	struct fe_value expected;
+	struct fe_value desired;
+	struct atomic_shape shape;
+	struct ir_operand operands[6];
+	enum ir_type types[6];
+	const struct fe_type *base;
+	enum ir_memory_order success;
+	enum ir_memory_order failure;
+	struct ir_operand source;
+	struct ir_operand integer;
+	struct ir_operand outcome;
+	unsigned success_raw;
+	unsigned failure_raw;
+	ir_vreg exchanged;
+	ir_vreg truth;
+	int status;
+
+	/* The pointer, the expected value's pointer, the value and the two orders. */
+	status = fe_irgen_rvalue(gen, call->args[0], &pointer);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[1], &expected);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[2], &desired);
+	if (status != 0)
+		return -1;
+
+	status = atomic_order_read(gen, call->args[3], &success_raw);
+	if (status != 0)
+		return -1;
+
+	status = atomic_order_read(gen, call->args[4], &failure_raw);
+	if (status != 0)
+		return -1;
+
+	base = call->args[0]->type->base->unqualified;
+	atomic_shape_of(gen, call, base, &shape);
+	success = atomic_order_of(success_raw, ATOMIC_USE_ANY);
+	failure = atomic_order_of(failure_raw, ATOMIC_USE_LOAD);
+
+	/* A failure that orders more than the success is read as seq_cst for both. */
+	status = atomic_order_rank(failure);
+	if (status > atomic_order_rank(success)) {
+		success = IR_ORDER_SEQ_CST;
+		failure = IR_ORDER_SEQ_CST;
+	}
+
+	atomic_open_block(gen);
+
+	/* A size with an instruction exchanges by it, as an integer. */
+	if (shape.is_lock_free != 0) {
+		integer = atomic_to_integer(gen, &shape, &desired);
+		exchanged = ir_emit_cmpxchg(&gen->builder, shape.integer_type, pointer.operand, expected.operand, integer, success, failure);
+		truth = ir_emit_convert(&gen->builder, IR_TRUNC, IR_I8, IR_I32, ir_opd_vreg(exchanged));
+		atomic_set_scalar(value, IR_I8, ir_opd_vreg(truth));
+		return 0;
+	}
+
+	/* Any other size goes through the library, which reads the new value from memory. */
+	source = atomic_to_memory(gen, &shape, &desired);
+	types[0] = ir_pointer_type(gen->module);
+	operands[0] = ir_opd_imm(shape.size);
+	operands[1] = pointer.operand;
+	types[1] = types[0];
+	operands[2] = expected.operand;
+	types[2] = types[0];
+	operands[3] = source;
+	types[3] = types[0];
+	operands[4] = ir_opd_imm(success);
+	types[4] = IR_I32;
+	operands[5] = ir_opd_imm(failure);
+	types[5] = IR_I32;
+	outcome = atomic_library_call(gen, "__atomic_compare_exchange", 6, operands, types, 1);
+	atomic_set_scalar(value, IR_I8, outcome);
+
+	/* Succeeded: whether the object was replaced. */
+	return 0;
+}
+
+/*
+ * Generates __zcc_atomic_fetch_add, _sub, _and, _or and _xor (p, v, order): one read-modify-write instruction whose result is the old value.
+ *
+ * A pointer object moves by whole elements, so the value is multiplied by the
+ * size of what it points to.
+ *
+ * Procedure referenced: [C17] 7.17.7.5 paragraph 2 (the value is added to,
+ * subtracted from, or combined with the object by the operator of the C
+ * language).
+ */
+static int
+irgen_atomic_fetch(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	struct fe_value pointer;
+	struct fe_value operand;
+	struct atomic_shape shape;
+	const struct fe_type *base;
+	struct ir_operand delta;
+	enum ir_memory_order order;
+	enum ir_rmw_op operation;
+	uint64_t element_size;
+	unsigned raw;
+	ir_vreg old;
+	ir_vreg scaled;
+	int status;
+
+	/* The pointer, the value, then the order. */
+	status = fe_irgen_rvalue(gen, call->args[0], &pointer);
+	if (status != 0)
+		return -1;
+
+	status = fe_irgen_rvalue(gen, call->args[1], &operand);
+	if (status != 0)
+		return -1;
+
+	status = atomic_order_read(gen, call->args[2], &raw);
+	if (status != 0)
+		return -1;
+
+	base = call->args[0]->type->base->unqualified;
+	atomic_shape_of(gen, call, base, &shape);
+	order = atomic_order_of(raw, ATOMIC_USE_ANY);
+	atomic_open_block(gen);
+
+	/* The instruction is chosen by the operation. */
+	operation = IR_RMW_ADD;
+	switch (call->builtin) {
+	case FE_BUILTIN_ATOMIC_FETCH_SUB:
+		operation = IR_RMW_SUB;
+		break;
+
+	case FE_BUILTIN_ATOMIC_FETCH_AND:
+		operation = IR_RMW_AND;
+		break;
+
+	case FE_BUILTIN_ATOMIC_FETCH_OR:
+		operation = IR_RMW_OR;
+		break;
+
+	case FE_BUILTIN_ATOMIC_FETCH_XOR:
+		operation = IR_RMW_XOR;
+		break;
+
+	default:
+		break;
+	}
+
+	/* A pointer moves by the size of what it points to. */
+	delta = operand.operand;
+	if (base->kind == FE_TY_POINTER) {
+		element_size = fe_type_size(gen->ctx, base->base, &call->loc);
+		if (element_size != 1) {
+			scaled = ir_emit_binary(&gen->builder, IR_MUL, shape.ir_type, operand.operand, ir_opd_imm(element_size));
+			delta = ir_opd_vreg(scaled);
+		}
+	}
+
+	old = ir_emit_atomic_rmw(&gen->builder, operation, shape.ir_type, pointer.operand, delta, order);
+	atomic_set_scalar(value, shape.ir_type, ir_opd_vreg(old));
+
+	/* Succeeded: the value the object had. */
+	return 0;
+}
+
+/*
+ * Generates __zcc_atomic_thread_fence(order) and __zcc_atomic_signal_fence(order).
+ *
+ * Procedure referenced: [C17] 7.17.4.1 and 7.17.4.2 (a fence of the given
+ * order; a signal fence orders against a signal handler of the same thread
+ * only).
+ */
+static int
+irgen_atomic_fence(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	enum ir_memory_order order;
+	unsigned raw;
+	int is_signal;
+	int status;
+
+	is_signal = 0;
+	if (call->builtin == FE_BUILTIN_ATOMIC_SIGNAL_FENCE)
+		is_signal = 1;
+
+	/* Every order has a meaning for a fence. */
+	status = atomic_order_read(gen, call->args[0], &raw);
+	if (status != 0)
+		return -1;
+
+	order = atomic_order_of(raw, ATOMIC_USE_ANY);
+	atomic_open_block(gen);
+	ir_emit_fence(&gen->builder, order, is_signal);
+	atomic_set_none(value);
+
+	/* Succeeded: the fence is emitted. */
+	return 0;
+}
+
+/* Generates an atomic builtin by its kind. */
+static int
+irgen_atomic(
+	struct fe_irgen *gen,
+	const struct fe_expr *call,
+	struct fe_value *value)
+{
+	int status;
+
+	/* Each group of operations has its own generation. */
+	switch (call->builtin) {
+	case FE_BUILTIN_ATOMIC_LOAD:
+		status = irgen_atomic_load(gen, call, value);
+		break;
+
+	case FE_BUILTIN_ATOMIC_STORE:
+	case FE_BUILTIN_ATOMIC_EXCHANGE:
+		status = irgen_atomic_store(gen, call, value);
+		break;
+
+	case FE_BUILTIN_ATOMIC_CMPXCHG_STRONG:
+	case FE_BUILTIN_ATOMIC_CMPXCHG_WEAK:
+		status = irgen_atomic_compare_exchange(gen, call, value);
+		break;
+
+	case FE_BUILTIN_ATOMIC_THREAD_FENCE:
+	case FE_BUILTIN_ATOMIC_SIGNAL_FENCE:
+		status = irgen_atomic_fence(gen, call, value);
+		break;
+
+	default:
+		status = irgen_atomic_fetch(gen, call, value);
+		break;
+	}
+
+	/* Reports whether the builtin was generated. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the value of the builtin. */
 	return 0;
 }
