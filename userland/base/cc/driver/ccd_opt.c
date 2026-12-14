@@ -318,8 +318,12 @@ ccd_options_init(
 	/* The utilities of the later standards start in their own language. */
 	if (utility == CCD_UTILITY_C99)
 		options->standard = PP_STD_C99;
+	if (utility == CCD_UTILITY_C11)
+		options->standard = PP_STD_C11;
 	if (utility == CCD_UTILITY_C17)
 		options->standard = PP_STD_C17;
+	if (utility == CCD_UTILITY_C23)
+		options->standard = PP_STD_C23;
 
 	/* c89 warns about every extension of its own code by default. */
 	if (utility == CCD_UTILITY_C89)
@@ -441,6 +445,10 @@ ccd_finish_options(
 
 	/* Counts the errors of this call, so that earlier ones do not decide it. */
 	errors_before = diag->error_count;
+
+	/* The front end does not translate C23 yet, so asking for it is a usage error. */
+	if (options->standard == PP_STD_C23)
+		zc_error(diag, NULL, "-std=c23 is not supported yet");
 
 	/* The CPU: the one the command line named, or the one this tool runs on. */
 	if (options->target == NULL)
@@ -577,9 +585,16 @@ parse_standard(
 		{ "iso9899:1990", PP_STD_C89 },
 		{ "c99", PP_STD_C99 },
 		{ "iso9899:1999", PP_STD_C99 },
+		{ "c11", PP_STD_C11 },
+		{ "c1x", PP_STD_C11 },
+		{ "iso9899:2011", PP_STD_C11 },
 		{ "c17", PP_STD_C17 },
 		{ "c18", PP_STD_C17 },
-		{ "iso9899:2017", PP_STD_C17 }
+		{ "iso9899:2017", PP_STD_C17 },
+		{ "iso9899:2018", PP_STD_C17 },
+		{ "c23", PP_STD_C23 },
+		{ "c2x", PP_STD_C23 },
+		{ "iso9899:2024", PP_STD_C23 }
 	};
 	size_t index;
 	int comparison;
@@ -599,15 +614,23 @@ parse_standard(
 			zc_error(diag, NULL, "-std=%s is not accepted by c99: only c99 and iso9899:1999 are", value);
 			return -1;
 		}
+		if (options->utility == CCD_UTILITY_C11 && names[index].standard != PP_STD_C11) {
+			zc_error(diag, NULL, "-std=%s is not accepted by c11: only c11, c1x and iso9899:2011 are", value);
+			return -1;
+		}
 		if (options->utility == CCD_UTILITY_C17 && names[index].standard != PP_STD_C17) {
-			zc_error(diag, NULL, "-std=%s is not accepted by c17: only c17, c18 and iso9899:2017 are", value);
+			zc_error(diag, NULL, "-std=%s is not accepted by c17: only c17, c18, iso9899:2017 and iso9899:2018 are", value);
+			return -1;
+		}
+		if (options->utility == CCD_UTILITY_C23 && names[index].standard != PP_STD_C23) {
+			zc_error(diag, NULL, "-std=%s is not accepted by c23: only c23, c2x and iso9899:2024 are", value);
 			return -1;
 		}
 		options->standard = names[index].standard;
 		return 0;
 	}
 
-	/* The dialects of other compilers (gnu89, c11, ...) are not made. */
+	/* The dialects of other compilers (gnu89, gnu11, ...) are not made. */
 	zc_error(diag, NULL, "unknown language standard `%s'", value);
 	return -1;
 }
@@ -920,14 +943,24 @@ apply_flag(
 		options->no_default_libraries = 1;
 		break;
 	case FLAG_ANSI:
-		/* -ansi names C90, which c99 and c17 do not translate (the same reason -std=c89 is refused there). */
+		/* -ansi names C90, which c99, c11, c17 and c23 do not translate (the same reason -std=c89 is refused there). */
 		if (options->utility == CCD_UTILITY_C99) {
 			zc_error(diag, NULL, "-ansi is not accepted by c99: it selects C90");
 			return -1;
 		}
 
+		if (options->utility == CCD_UTILITY_C11) {
+			zc_error(diag, NULL, "-ansi is not accepted by c11: it selects C90");
+			return -1;
+		}
+
 		if (options->utility == CCD_UTILITY_C17) {
 			zc_error(diag, NULL, "-ansi is not accepted by c17: it selects C90");
+			return -1;
+		}
+
+		if (options->utility == CCD_UTILITY_C23) {
+			zc_error(diag, NULL, "-ansi is not accepted by c23: it selects C90");
 			return -1;
 		}
 
