@@ -18,9 +18,10 @@
  * While a lease is held the text console does not draw; the screen is
  * cleared for the lease's frames, and given back to the console when the
  * lease is released, also when its holder closes or exits without
- * releasing it.  The console draws its retained text again only when no
- * flip of the system has ended it (the GPU framework ends it at the first
- * flip of any node).
+ * releasing it.  The GPU framework moves the console off the display at
+ * the first flip of any node; once no lease is left in the system for its
+ * delay, it asks the node (console_surface) whether the plane shows the
+ * framebuffer as the loader left it, and has the console draw on it again.
  *
  * A presentation copies the frame with the CPU from a resource this node
  * allocated (ordinary cacheable RAM the session writes or maps) onto the
@@ -434,6 +435,7 @@ static int output_commit(void *device, void *session, void *const *objects, cons
 static int output_overlay_info(void *device, void *session, struct gpu_display_overlay_info *request);
 static int output_device(void *device, void *session, struct gpu_device_info *info);
 static int output_constraints(void *device, void *session, struct gpu_scanout_constraints *request);
+static int output_console_surface(void *device, struct kern_boot_framebuffer *surface);
 static int import_image(void *device, void *session, const struct gpu_image_descriptor *image, const struct drv_gpu_scanout_backing *backing, void **result);
 static int output_cursor_set(void *device, void *session, void *resource, const struct gpu_display_cursor_image *request);
 static int output_cursor_move(void *device, void *session, const struct gpu_display_cursor_move *request);
@@ -456,6 +458,7 @@ static const struct drv_gpu_display_ops display_operations = {
 	.cursor_move = output_cursor_move,
 	.cursor_hide = output_cursor_hide,
 	.overlay_info = output_overlay_info,
+	.console_surface = output_console_surface,
 };
 
 /* The scanout operations: the node's role, its constraints, and the import that waits for the render node. */
@@ -2012,8 +2015,73 @@ end_lease(
 	display->sequence = 0U;
 	display->zero_copy = 0;
 
-	/* The console repaints the whole screen from its grid. */
+	/*
+	 * The console repaints the whole screen from its grid, when the GPU
+	 * core has not moved it off the display; otherwise the core restarts
+	 * it once no lease is left in the system (output_console_surface).
+	 */
 	kern_text_resume();
+}
+
+/*
+ * Answers the GPU core's question whether the boot framebuffer is shown
+ * again as it was, so the text console may draw on it.
+ *
+ * It is when no lease is held, the plane shows the framebuffer and nothing
+ * else (no buffer on the primary or the overlay, no change under way, no
+ * cursor), and the output was not lost.  The node is made on the loader's
+ * screen, so the screen is the boot framebuffer once the node is ready.
+ */
+static int
+output_console_surface(
+	void *device,
+	struct kern_boot_framebuffer *surface)
+{
+	struct gpu_console_scan scan;
+	struct powervr_display *display;
+	int error;
+
+	display = device;
+
+	/* Reads the lease and the plane together. */
+	mutex_lock(&display->mutex);
+
+	/* The node exists only on the loader's screen, so a ready node owns it. */
+	scan.on_device = 0U;
+	if (display->ready)
+		scan.on_device = 1U;
+
+	/* A lease is held while the node has an owner. */
+	scan.leased = 0U;
+	if (display->owner != NULL)
+		scan.leased = 1U;
+
+	/* A commit that was not seen taken has lost the output. */
+	scan.failed = 0U;
+	if (display->commit_lost)
+		scan.failed = 1U;
+
+	/* The plane shows the framebuffer when no buffer, overlay, change or cursor is on it. */
+	scan.shows_boot = 0U;
+	if (display->flip.front == NULL &&
+	    display->overlay_active == NULL &&
+	    !display->overlay_hw.shown &&
+	    !display->flipping &&
+	    !display->cursor_shown)
+		scan.shows_boot = 1U;
+
+	error = drv_gpu_console_answer(&scan);
+	if (error == 0)
+		*surface = display->screen;
+
+	mutex_unlock(&display->mutex);
+
+	/* Reports why the boot framebuffer is not shown again. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the boot framebuffer is shown as it was. */
+	return 0;
 }
 
 /*
