@@ -130,6 +130,10 @@ char *fgetln(FILE *, size_t *);
 const char *fmtcheck(const char *, const char *);
 int fpurge(FILE *);
 FILE *funopen(const void *, int (*)(void *, char *, int), int (*)(void *, const char *, int), fpos_t (*)(void *, fpos_t, int), int (*)(void *));
+
+/* Streams on memory buffers. */
+FILE *fmemopen(void *, size_t, const char *);
+FILE *open_memstream(char **, size_t *);
 void setbuffer(FILE *, char *, int);
 int setlinebuf(FILE *);
 

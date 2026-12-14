@@ -133,6 +133,7 @@ opcode_name(
 	case PPC_ISYNC: return "ISYNC";
 	case PPC_ATOMIC_RMW_LOOP: return "ATOMIC_RMW_LOOP";
 	case PPC_CMPXCHG_LOOP: return "CMPXCHG_LOOP";
+	case PPC_GOT_BASE: return "GOT_BASE";
 	default: return "?";
 	}
 }
@@ -173,6 +174,12 @@ reference_name(
 
 	if (ref == CG_REF_TLS_LE)
 		return "tls_le";
+
+	if (ref == CG_REF_TLS_IE)
+		return "tls_ie";
+
+	if (ref == CG_REF_TLS_GD)
+		return "tls_gd";
 
 	/* Any other symbol is named by its address. */
 	return "pcrel";
@@ -243,6 +250,12 @@ print_operand(
 			zc_buf_printf(out, "s%ld", (long)operand->u.mem.slot);
 		else
 			print_register(out, operand->u.mem.base);
+
+		/* A slot of a table is named by its symbol too. */
+		if (operand->u.mem.symbol != 0) {
+			symbol = ir_symbol_at(module, operand->u.mem.symbol - 1);
+			zc_buf_printf(out, " $%s %s", symbol->name, reference_name(operand->u.mem.ref));
+		}
 
 		zc_buf_printf(out, "%+ld", (long)operand->u.mem.disp);
 		zc_buf_printf(out, "].%u", operand->size);
@@ -608,22 +621,27 @@ fixture_close(
 		fclose(fx->log);
 }
 
-/* Lowers a function of the module and compares its machine code with the expected lines. */
+/* Lowers a function of the module made as the options say (position independent, or for a shared object) and compares its machine code with the expected lines. */
 static void
-expect_function(
+expect_function_with(
 	const char *name,
 	const char *const *ir_lines,
 	const char *function,
-	const char *const *expected_lines)
+	const char *const *expected_lines,
+	int pic,
+	int may_be_shared)
 {
 	struct fixture fx;
 	struct zc_buf actual;
 	struct zc_buf expected;
 
-	/* Reads the module and lowers the function. */
+	/* Reads the module, sets the options and lowers the function. */
 	fixture_parse(&fx, ir_lines);
-	if (fx.parsed)
+	if (fx.parsed) {
+		fx.module.pic = pic;
+		fx.module.may_be_shared = may_be_shared;
 		fixture_lower(&fx, function);
+	}
 
 	/* Compares the printed machine code with the hand-written text. */
 	if (fx.lowered) {
@@ -638,6 +656,17 @@ expect_function(
 	}
 
 	fixture_close(&fx);
+}
+
+/* Lowers a function of the module and compares its machine code with the expected lines. */
+static void
+expect_function(
+	const char *name,
+	const char *const *ir_lines,
+	const char *function,
+	const char *const *expected_lines)
+{
+	expect_function_with(name, ir_lines, function, expected_lines, 0, 0);
 }
 
 /* Checks the carry chains: an add, a subtract and a negate of 64-bit values. */
@@ -1396,7 +1425,181 @@ test_p32_tls_local_exec(void)
 	expect_function("tls load", ir, "k", expected_load);
 }
 
-/* Lowers a function of a module that may go into a shared object, and checks that the general-dynamic model is refused with a report that names it. */
+/*
+ * Checks the initial-exec model: in position-independent code a symbol this module does not define has its offset from
+ * the thread pointer read from its word of the table (a load based on r30, which the function makes first) and added to
+ * r2 by an add that names the symbol; an offset is added after it; a symbol this module defines, and any symbol where
+ * the code is not position independent, keeps the local-exec sequence.
+ *
+ * Values referenced: [PPC32ABI] thread-local storage (lwz of x@got@tprel(r30) and add of x@tls).
+ */
+static void
+test_p32_tls_initial_exec(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"declare object $e tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $e",
+		"  ret v1",
+		"}",
+		"func $g global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $e+8",
+		"  ret v1",
+		"}",
+		"func $h global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		"func $k global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $e",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: GOT_BASE %r30.4",
+		"0: B b1",
+		"1: LOAD v1.4, [%r30 $e tls_ie+0].4",
+		"1: ADD v0.4, v1.4, $e+0 tls_ie",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_offset[] = {
+		"0: GOT_BASE %r30.4",
+		"0: B b1",
+		"1: LOAD v1.4, [%r30 $e tls_ie+0].4",
+		"1: ADD v0.4, v1.4, $e+0 tls_ie",
+		"1: ADDI v0.4, v0.4, $8",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_defined[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $t+0 tls_le",
+		"1: ADDI v0.4, v0.4, $t+0 tls_le",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_load[] = {
+		"0: GOT_BASE %r30.4",
+		"0: B b1",
+		"1: LOAD v2.4, [%r30 $e tls_ie+0].4",
+		"1: ADD v0.4, v2.4, $e+0 tls_ie",
+		"1: LOAD v1.4, [v0+4].4",
+		"1: MR %r3.4, v1.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_static[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $e+0 tls_le",
+		"1: ADDI v0.4, v0.4, $e+0 tls_le",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	expect_function_with("tls initial exec", ir, "f", expected, 1, 0);
+	expect_function_with("tls initial exec with an offset", ir, "g", expected_offset, 1, 0);
+	expect_function_with("tls of this module in position-independent code", ir, "h", expected_defined, 1, 0);
+	expect_function_with("tls initial exec load", ir, "k", expected_load, 1, 0);
+	expect_function_with("tls of another module without position independence", ir, "f", expected_static, 0, 0);
+}
+
+/*
+ * Checks the general-dynamic model: r3 is made from the symbol's pair of words of the table (an addi on r30, which the
+ * function makes first), the call to __tls_get_addr names the symbol, and the address is moved out of r3 with the offset
+ * added after it; it is the same for a symbol this module defines and one it does not.  The call is a call: the function
+ * saves the link register.
+ *
+ * Values referenced: [PPC32ABI] thread-local storage (addi r3, r30, x@got@tlsgd and bl __tls_get_addr(x@tlsgd)@plt).
+ */
+static void
+test_p32_tls_general_dynamic(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"declare object $e tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		"func $g global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $e+8",
+		"  ret v1",
+		"}",
+		"func $k global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: GOT_BASE %r30.4",
+		"0: B b1",
+		"1: ADDI %r3.4, %r30.4, $t+0 tls_gd",
+		"1: BL $t+0 tls_gd, {gpr=1 fpr=0}",
+		"1: MR v0.4, %r3.4",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_offset[] = {
+		"0: GOT_BASE %r30.4",
+		"0: B b1",
+		"1: ADDI %r3.4, %r30.4, $e+0 tls_gd",
+		"1: BL $e+0 tls_gd, {gpr=1 fpr=0}",
+		"1: MR v0.4, %r3.4",
+		"1: ADDI v0.4, v0.4, $8",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_load[] = {
+		"0: GOT_BASE %r30.4",
+		"0: B b1",
+		"1: ADDI %r3.4, %r30.4, $t+0 tls_gd",
+		"1: BL $t+0 tls_gd, {gpr=1 fpr=0}",
+		"1: MR v0.4, %r3.4",
+		"1: LOAD v1.4, [v0+4].4",
+		"1: MR %r3.4, v1.4",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	struct fixture fx;
+
+	expect_function_with("tls general dynamic", ir, "f", expected, 1, 1);
+	expect_function_with("tls general dynamic of another module with an offset", ir, "g", expected_offset, 1, 1);
+	expect_function_with("tls general dynamic load", ir, "k", expected_load, 1, 1);
+
+	/* The function is marked as one that calls, as the call it makes is. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.module.pic = 1;
+		fx.module.may_be_shared = 1;
+		fixture_lower(&fx, "f");
+		if (fx.lowered)
+			CHECK(fx.func.has_calls);
+	}
+
+	fixture_close(&fx);
+}
+
+/* Lowers a function of a module that may go into a shared object but is not position independent, and checks that the general-dynamic model is refused with a report that names it. */
 static void
 test_p32_tls_general_dynamic_refused(void)
 {
@@ -1423,12 +1626,12 @@ test_p32_tls_general_dynamic_refused(void)
 		status = p32_cg_target_ops.lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
 		CHECK_I64(status, -1);
 
-		/* The report names the model that is not selected. */
+		/* The report names the model and what it needs. */
 		fflush(fx.log);
 		rewind(fx.log);
 		found = 0;
 		while (fgets(line, (int)sizeof(line), fx.log) != NULL) {
-			if (strstr(line, "general-dynamic") != NULL)
+			if (strstr(line, "general-dynamic") != NULL && strstr(line, "position-independent") != NULL)
 				found = 1;
 		}
 
@@ -1509,6 +1712,148 @@ test_p32_tls_relocations(void)
 	zc_obj_free(&obj);
 	zc_buf_free(&text);
 	fixture_close(&fx);
+}
+
+/*
+ * Compiles the module made as the options say to assembly text, assembles it, and returns the relocations of the code
+ * of the thread-local sequences (those of the types given) in order, as the type, the symbol's name and the offset of
+ * the field.  Returns the number found.
+ */
+static unsigned
+tls_relocations(
+	const char *const *ir_lines,
+	int may_be_shared,
+	const uint32_t *types,
+	unsigned type_count,
+	uint32_t *found_types,
+	char found_names[][16],
+	uint32_t *found_offsets,
+	unsigned limit)
+{
+	struct fixture fx;
+	struct zc_buf text;
+	struct zc_obj obj;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	uint32_t text_index;
+	unsigned found;
+	unsigned index;
+	unsigned number;
+	int status;
+
+	found = 0;
+	fixture_parse(&fx, ir_lines);
+	if (!fx.parsed) {
+		fixture_close(&fx);
+		return 0;
+	}
+
+	/* The code of a module that is position independent, with the shared-object choice the case asks for. */
+	fx.module.pic = 1;
+	fx.module.may_be_shared = may_be_shared;
+	zc_buf_init(&text);
+	zc_obj_init(&obj, &zc_target_ppc32);
+	status = cg_compile(&fx.module, 0, &text, &fx.diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		status = as_assemble("case.s", (const char *)text.data, text.length, &zc_target_ppc32, &obj, &fx.diag);
+		CHECK_I64(status, 0);
+	}
+
+	/* Keeps the relocations of the types asked for. */
+	if (status == 0) {
+		text_index = zc_obj_find_section(&obj, ".text");
+		CHECK(text_index != ZC_OBJ_NONE);
+		section = zc_obj_section_at(&obj, text_index);
+		for (index = 0;
+		     index < section->relocs.count;
+		     index++) {
+			reloc = (const struct zc_obj_reloc *)zc_vec_at((struct zc_vec *)&section->relocs, index);
+			for (number = 0;
+			     number < type_count;
+			     number++) {
+				if (reloc->type != types[number] || found >= limit)
+					continue;
+
+				symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+				found_types[found] = reloc->type;
+				found_offsets[found] = (uint32_t)reloc->offset;
+				strncpy(found_names[found], symbol->name, 15);
+				found_names[found][15] = '\0';
+				found++;
+			}
+		}
+	}
+
+	zc_obj_free(&obj);
+	zc_buf_free(&text);
+	fixture_close(&fx);
+	return found;
+}
+
+/*
+ * Checks the relocations of the initial-exec and general-dynamic sequences in the object the assembler makes: the load
+ * of the symbol's word of the table is GOT_TPREL16 at the half-word of its instruction (the instruction's offset plus
+ * 2) followed by the add's TLS marker one word later; the addi of the pair of words is GOT_TLSGD16 at its half-word,
+ * and the call has the TLSGD marker first and then the PLTREL24 call to __tls_get_addr, both at the call's offset.
+ *
+ * Values referenced: [PPC32ABI] thread-local storage and the numbers in the relocation table of the ABI
+ * (R_PPC_GOT_TPREL16, R_PPC_TLS, R_PPC_GOT_TLSGD16, R_PPC_TLSGD, R_PPC_PLTREL24).
+ */
+static void
+test_p32_tls_dynamic_relocations(void)
+{
+	static const char *const ir_ie[] = {
+		"declare object $e tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $e",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const ir_gd[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const uint32_t types[5] = {
+		ZC_R_PPC_GOT_TPREL16, ZC_R_PPC_TLS, ZC_R_PPC_GOT_TLSGD16, ZC_R_PPC_TLSGD, ZC_R_PPC_PLTREL24
+	};
+	uint32_t found_types[8];
+	uint32_t found_offsets[8];
+	char found_names[8][16];
+	unsigned found;
+
+	/* Initial-exec: the load and then the add, against the symbol. */
+	found = tls_relocations(ir_ie, 0, types, 5, found_types, found_names, found_offsets, 8);
+	CHECK_U64(found, 2);
+	if (found == 2) {
+		CHECK_U64(found_types[0], ZC_R_PPC_GOT_TPREL16);
+		CHECK_STR(found_names[0], "e");
+		CHECK_U64(found_types[1], ZC_R_PPC_TLS);
+		CHECK_STR(found_names[1], "e");
+		CHECK_U64(found_offsets[1], found_offsets[0] + 2U);
+	}
+
+	/* General-dynamic: the addi, then the marker, then the call to the function that finds the block. */
+	found = tls_relocations(ir_gd, 1, types, 5, found_types, found_names, found_offsets, 8);
+	CHECK_U64(found, 3);
+	if (found == 3) {
+		CHECK_U64(found_types[0], ZC_R_PPC_GOT_TLSGD16);
+		CHECK_STR(found_names[0], "t");
+		CHECK_U64(found_types[1], ZC_R_PPC_TLSGD);
+		CHECK_STR(found_names[1], "t");
+		CHECK_U64(found_offsets[1], found_offsets[0] + 2U);
+		CHECK_U64(found_types[2], ZC_R_PPC_PLTREL24);
+		CHECK_STR(found_names[2], "__tls_get_addr");
+		CHECK_U64(found_offsets[2], found_offsets[1]);
+	}
 }
 
 /* Checks the aggregates: an argument copied to a slot of the caller, a small result stored by the pieces its alignment allows, and a parameter copied from the pointer. */
@@ -2628,6 +2973,14 @@ test_p32_atomic_isel(void)
 #define TLS_BIAS		0x7000U
 #define THREAD_POINTER		(TLS_BLOCK_ADDRESS + TLS_BIAS)
 
+/*
+ * The global offset table of the simulated module, which r30 points to once the function has made it: the word of
+ * symbol n (for the offset from the thread pointer) and its pair of words (the module number and the offset in the
+ * block, for the general-dynamic call) are at GOT_ENTRIES + 8 * (n - 1) from the table's start.
+ */
+#define GOT_ADDRESS		0x3e000U
+#define GOT_ENTRIES		0x100U
+
 /* The most instructions one run may execute, and the most calls it may record. */
 #define RUN_LIMIT		200000U
 #define CALL_LIMIT		8U
@@ -2746,6 +3099,14 @@ tls_block_offset(
 	return 0x20U + 0x100U * (symbol - 1U);
 }
 
+/* Returns the distance from the start of the table of the word (or the pair of words) of a thread-local symbol. */
+static uint32_t
+got_offset(
+	uint32_t symbol)
+{
+	return GOT_ENTRIES + 8U * (symbol - 1U);
+}
+
 /* Returns the address of a symbol operand, or for a thread-local reference the distance of the variable and the addend from the thread pointer. */
 static uint32_t
 symbol_address(
@@ -2753,6 +3114,10 @@ symbol_address(
 {
 	if (operand->u.sym.ref == CG_REF_TLS_LE)
 		return tls_block_offset((uint32_t)operand->u.sym.symbol) - TLS_BIAS + (uint32_t)operand->u.sym.addend;
+
+	/* The general-dynamic addi names the pair of words of the table. */
+	if (operand->u.sym.ref == CG_REF_TLS_GD)
+		return got_offset((uint32_t)operand->u.sym.symbol);
 
 	return SYMBOLS_ADDRESS + SYMBOL_SPACING * (uint32_t)(operand->u.sym.symbol - 1) + (uint32_t)operand->u.sym.addend;
 }
@@ -2770,6 +3135,10 @@ effective_address(
 		base = SLOTS_ADDRESS + SLOT_SPACING * (uint32_t)operand->u.mem.slot;
 	else
 		base = reg_get(m, operand->u.mem.base);
+
+	/* The slot of a symbol of the table is at the symbol's distance from the table's start, which the link makes. */
+	if (operand->u.mem.symbol != 0)
+		base += got_offset((uint32_t)operand->u.mem.symbol);
 
 	/* Succeeded: the address, modulo the word. */
 	return base + (uint32_t)operand->u.mem.disp;
@@ -3201,6 +3570,7 @@ execute_data(
 	unsigned long length;
 	unsigned long position;
 	uint32_t destination;
+	uint32_t pair;
 
 	/* The fields of the instruction must fit the encoding. */
 	if (check_fields(m, inst) != 0)
@@ -3236,7 +3606,15 @@ execute_data(
 		break;
 
 	case PPC_ADD:
-		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + opd_get(m, inst, 2));
+		/* An add that names a thread-local symbol adds the thread pointer. */
+		if (inst->op[2].kind == CG_OPD_SYM)
+			reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + reg_get(m, PPC_R2));
+		else
+			reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + opd_get(m, inst, 2));
+		break;
+
+	case PPC_GOT_BASE:
+		reg_put(m, inst->op[0].u.reg, GOT_ADDRESS);
 		break;
 
 	case PPC_ADDC:
@@ -3457,6 +3835,23 @@ execute_data(
 		break;
 
 	case PPC_BL:
+		/* The call that finds a thread-local block: r3 must hold the symbol's pair of words, which has the module and the offset in the block. */
+		if (inst->op[0].u.sym.ref == CG_REF_TLS_GD) {
+			pair = reg_get(m, PPC_R3);
+			if (pair != GOT_ADDRESS + got_offset((uint32_t)inst->op[0].u.sym.symbol)) {
+				strcpy(m->error, "the general-dynamic call is not given the symbol's pair of words");
+				return -1;
+			}
+
+			if (guest_read(m, pair, 4) != 1U) {
+				strcpy(m->error, "the pair of words is not of the executable's module");
+				return -1;
+			}
+
+			reg_put(m, PPC_R3, TLS_BLOCK_ADDRESS + (uint32_t)guest_read(m, pair + 4U, 4));
+			break;
+		}
+
 		/* The library functions the lowering may call, and any other function is recorded. */
 		name = ir_symbol_at(m->module, inst->op[0].u.sym.symbol - 1)->name;
 		if (strcmp(name, "memcpy") == 0) {
@@ -4460,6 +4855,131 @@ test_semantic_tls(void)
 	fixture_close(&fx);
 }
 
+/*
+ * Lowers the function f of IR text as a position-independent module, for a shared object or not; returns 1 when it is
+ * ready to run.
+ */
+static int
+prepare_dynamic(
+	struct fixture *fx,
+	const char *text,
+	int may_be_shared)
+{
+	fixture_parse_text(fx, text, strlen(text));
+	if (fx->parsed) {
+		fx->module.pic = 1;
+		fx->module.may_be_shared = may_be_shared;
+		fixture_lower(fx, "f");
+	}
+
+	return fx->lowered;
+}
+
+/*
+ * Checks the address of a thread-local symbol by the initial-exec and the general-dynamic models: the machine's table
+ * holds, as the link would make it, the offset of the variable from the thread pointer in the symbol's word and the
+ * module number and the offset in the block in its pair of words; the address r3 gets is the start of the thread-local
+ * block plus the variable's place in it plus the offset (offsets that are small, negative and past 16 bits), r30 is the
+ * table's start, and the thread pointer is not changed.  A load through the address reads the variable.
+ */
+static void
+test_semantic_tls_dynamic(void)
+{
+	static const int offsets[4] = { 0, 8, -12, 70000 };
+	char text[512];
+	char name[96];
+	struct fixture fx;
+	struct machine *m;
+	uint32_t none[1];
+	uint32_t symbol;
+	uint32_t variable;
+	unsigned trial;
+	unsigned external;
+	unsigned shared;
+
+	none[0] = 0;
+	m = &the_machine;
+
+	/* Each model, a symbol this module defines and one it does not, each with the offsets. */
+	for (shared = 0;
+	     shared < 2;
+	     shared++) {
+		for (external = 0;
+		     external < 2;
+		     external++) {
+			/* Initial-exec is for the symbol of another module; the symbol of this one is local-exec in code that is not for a shared object. */
+			if (!shared && !external)
+				continue;
+
+			for (trial = 0;
+			     trial < 4;
+			     trial++) {
+				sprintf(text,
+					"object $t size 65536 align 8 global tls zero\n"
+					"declare object $e tls\n"
+					"func $f global () -> i32 {\n"
+					"b0:\n"
+					"  v1 = globaladdr $%s%+d\n"
+					"  ret v1\n"
+					"}\n",
+					external ? "e" : "t",
+					offsets[trial]);
+				sprintf(name, "tls %s %s offset %d", shared ? "general dynamic" : "initial exec", external ? "external" : "defined", offsets[trial]);
+				if (prepare_dynamic(&fx, text, (int)shared)) {
+					symbol = ir_symbol_find(&fx.module, external ? "e" : "t");
+					machine_start(m, &fx);
+					if (shared) {
+						guest_write(m, GOT_ADDRESS + got_offset(symbol + 1), 4, 1);
+						guest_write(m, GOT_ADDRESS + got_offset(symbol + 1) + 4U, 4, tls_block_offset(symbol + 1));
+					} else {
+						guest_write(m, GOT_ADDRESS + got_offset(symbol + 1), 4, tls_block_offset(symbol + 1) - TLS_BIAS);
+					}
+
+					machine_arguments(m, none, 0, NULL, 0);
+					if (machine_run(m, name) == 0) {
+						CHECK_U64(m->regs[PPC_R3], (uint32_t)(TLS_BLOCK_ADDRESS + tls_block_offset(symbol + 1) + (uint32_t)offsets[trial]));
+						CHECK_U64(m->regs[PPC_R2], THREAD_POINTER);
+						CHECK_U64(m->regs[PPC_R30], GOT_ADDRESS);
+					}
+				}
+
+				fixture_close(&fx);
+			}
+		}
+	}
+
+	/* A load through the address of the variable reads the variable. */
+	for (shared = 0;
+	     shared < 2;
+	     shared++) {
+		sprintf(text,
+			"declare object $e tls\n"
+			"func $f global () -> i32 {\n"
+			"b0:\n"
+			"  v1 = load.i32 [$e+4] align 4\n"
+			"  ret v1\n"
+			"}\n");
+		sprintf(name, "tls %s load", shared ? "general dynamic" : "initial exec");
+		if (prepare_dynamic(&fx, text, (int)shared)) {
+			symbol = ir_symbol_find(&fx.module, "e");
+			variable = TLS_BLOCK_ADDRESS + tls_block_offset(symbol + 1);
+			machine_start(m, &fx);
+			if (shared) {
+				guest_write(m, GOT_ADDRESS + got_offset(symbol + 1), 4, 1);
+				guest_write(m, GOT_ADDRESS + got_offset(symbol + 1) + 4U, 4, tls_block_offset(symbol + 1));
+			} else {
+				guest_write(m, GOT_ADDRESS + got_offset(symbol + 1), 4, tls_block_offset(symbol + 1) - TLS_BIAS);
+			}
+
+			guest_write(m, variable + 4U, 4, 0x600dcafeU);
+			if (machine_run(m, name) == 0)
+				CHECK_U64(m->regs[PPC_R3], 0x600dcafeU);
+		}
+
+		fixture_close(&fx);
+	}
+}
+
 /* Checks the argument registers of a call and the result: an odd-even pair, a gap that holds 0, and a 64-bit result in r3 and r4. */
 static void
 test_semantic_call(void)
@@ -5278,6 +5798,401 @@ test_semantic_aggregate(void)
 	}
 }
 
+/* The layouts of float _Complex and double _Complex, as the IR text writes them. */
+#define COMPLEX_LAYOUTS \
+	"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n" \
+	"agg A1 size 16 align 8 complex leaves 0:f64 8:f64\n"
+
+/*
+ * Checks the complex numbers, which pass like a structure of their two members: an argument is copied to a slot of the
+ * caller and the callee gets the address in one general register or one stack word, a float _Complex result comes back
+ * in r3:r4 and a double _Complex result through the buffer whose address is in r3, and no floating-point register is
+ * used for either.
+ *
+ * Values referenced: [PPC32ABI] 3.2.3.1 (a structure is passed by the address of a copy, as one word), 3.2.5 (the
+ * BSD variant returns an aggregate of up to 8 bytes in r3:r4, a larger one through the buffer).
+ */
+static void
+test_semantic_complex(void)
+{
+	static const char *const variadic_register[] = {
+		COMPLEX_LAYOUTS,
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  vaarg.blk A1 [v2], [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const variadic_float[] = {
+		COMPLEX_LAYOUTS,
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  vaarg.blk A0 [v2], [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const variadic_stack[] = {
+		COMPLEX_LAYOUTS,
+		"func $f global (i32 v1, ...) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  vastart [v2]",
+		"  v3 = vaarg.i32 [v2]",
+		"  v4 = vaarg.i32 [v2]",
+		"  v5 = vaarg.i32 [v2]",
+		"  v6 = vaarg.i32 [v2]",
+		"  v7 = vaarg.i32 [v2]",
+		"  v8 = vaarg.i32 [v2]",
+		"  v9 = vaarg.i32 [v2]",
+		"  store.i32 [v1+16], v9 align 4",
+		"  vaarg.blk A1 [v2], [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	char text[1024];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	uint32_t registers[10];
+	uint32_t stack[4];
+	uint32_t copy;
+	unsigned number;
+	unsigned byte;
+	unsigned size;
+	unsigned seven;
+
+	m = &the_machine;
+
+	/* A float _Complex argument after an int: r3 is the int and r4 the address of a copy, and no floating-point register is loaded. */
+	for (size = 8; size <= 16; size += 8) {
+		sprintf(text, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.void $g(i32 v2, blk A%u v1)\n  ret\n}\n", size / 8 - 1);
+		sprintf(name, "complex argument %u", size);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			fill_pattern(m, 0x25000U, size, 0x40);
+			registers[0] = 0x25000U;
+			registers[1] = 0x1234abcdU;
+			machine_arguments(m, registers, 2, NULL, 0);
+			for (number = 0;
+			     number < 8;
+			     number++)
+				m->fregs[PPC_F1 + number] = 0;
+
+			if (machine_run(m, name) == 0) {
+				CHECK_U64(m->call_count, 1);
+				CHECK_U64(m->calls[0].gpr[0], 0x1234abcdU);
+				copy = m->calls[0].gpr[1];
+				CHECK(copy != 0x25000U);
+				for (byte = 0;
+				     byte < size;
+				     byte++)
+					CHECK_U64(guest_read(m, copy + byte, 1), (0x40U + 7 * byte) & 0xffU);
+
+				for (number = 0;
+				     number < 8;
+				     number++)
+					CHECK_U64(m->calls[0].fpr[number], 0);
+			}
+		}
+
+		fixture_close(&fx);
+	}
+
+	/* Seven ints take r3..r9, so the address of the copy is in r10 and the int after it is the first stack word. */
+	sprintf(text, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.void $g(i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, blk A1 v1, i32 v2)\n  ret\n}\n");
+	if (prepare(&fx, text)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0x50);
+		registers[0] = 0x25000U;
+		registers[1] = 0x5a5a5a5aU;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "complex argument in r10") == 0) {
+			CHECK_U64(m->call_count, 1);
+			for (number = 0;
+			     number < 7;
+			     number++)
+				CHECK_U64(m->calls[0].gpr[number], 0x5a5a5a5aU);
+
+			copy = m->calls[0].gpr[7];
+			CHECK(copy != 0x25000U);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, copy + byte, 1), (0x50U + 7 * byte) & 0xffU);
+
+			CHECK_U64(m->calls[0].stack[0], 0x5a5a5a5aU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Eight ints take r3..r10, so the address of the copy is the first stack word and the int after it the second. */
+	sprintf(text, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.void $g(i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, i32 v2, blk A0 v1, i32 v2)\n  ret\n}\n");
+	if (prepare(&fx, text)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 8, 0x60);
+		registers[0] = 0x25000U;
+		registers[1] = 0x5b5b5b5bU;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "complex argument on the stack") == 0) {
+			CHECK_U64(m->call_count, 1);
+			for (number = 0;
+			     number < 8;
+			     number++)
+				CHECK_U64(m->calls[0].gpr[number], 0x5b5b5b5bU);
+
+			copy = m->calls[0].stack[0];
+			CHECK(copy != 0x25000U);
+			for (byte = 0;
+			     byte < 8;
+			     byte++)
+				CHECK_U64(guest_read(m, copy + byte, 1), (0x60U + 7 * byte) & 0xffU);
+
+			CHECK_U64(m->calls[0].stack[1], 0x5b5b5b5bU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A float _Complex result of a call comes back in r3 (real) and r4 (imaginary) and is stored as the two words, the first named int staying r3. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.blk $g(i32 v2) ret A0 [v1]\n  ret\n}\n")) {
+		machine_start(m, &fx);
+		for (byte = 0;
+		     byte < 16;
+		     byte++)
+			guest_write(m, 0x25000U + byte, 1, 0xaaU);
+
+		registers[0] = 0x25000U;
+		registers[1] = 0x1234abcdU;
+		machine_arguments(m, registers, 2, NULL, 0);
+		m->result_high = 0x01020304U;
+		m->result_low = 0x05060708U;
+		if (machine_run(m, "float complex result of a call") == 0) {
+			CHECK_U64(m->call_count, 1);
+			CHECK_U64(m->calls[0].gpr[0], 0x1234abcdU);
+			for (byte = 0;
+			     byte < 16;
+			     byte++) {
+				if (byte < 8)
+					CHECK_U64(guest_read(m, 0x25000U + byte, 1), byte + 1);
+				else
+					CHECK_U64(guest_read(m, 0x25000U + byte, 1), 0xaaU);
+			}
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A double _Complex result of a call goes through the buffer whose address is r3, and the first named int is r4; the caller stores nothing. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "declare func $g\nfunc $f global (i32 v1, i32 v2) -> void {\nb0:\n  call.blk $g(i32 v2) ret A1 [v1]\n  ret\n}\n")) {
+		machine_start(m, &fx);
+		for (byte = 0;
+		     byte < 20;
+		     byte++)
+			guest_write(m, 0x25000U + byte, 1, 0xaaU);
+
+		registers[0] = 0x25000U;
+		registers[1] = 0x1234abcdU;
+		machine_arguments(m, registers, 2, NULL, 0);
+		m->result_high = 0x01020304U;
+		m->result_low = 0x05060708U;
+		if (machine_run(m, "double complex result of a call") == 0) {
+			CHECK_U64(m->call_count, 1);
+			CHECK_U64(m->calls[0].gpr[0], 0x25000U);
+			CHECK_U64(m->calls[0].gpr[1], 0x1234abcdU);
+			for (byte = 0;
+			     byte < 20;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x25000U + byte, 1), 0xaaU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A function that returns a float _Complex loads the two words of the value into r3 and r4. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "func $f global (i32 v1) -> blk A0 {\nb0:\n  ret v1\n}\n")) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 8, 0x51);
+		registers[0] = 0x25000U;
+		machine_arguments(m, registers, 1, NULL, 0);
+		if (machine_run(m, "float complex result") == 0) {
+			CHECK_U64(m->regs[PPC_R3], 0x51585f66U);
+			CHECK_U64(m->regs[PPC_R4], 0x6d747b82U);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A function that returns a double _Complex copies it to the buffer in r3 and returns the address; the named int is r5. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "func $f global (i32 v1, i32 v2) -> blk A1 {\nb0:\n  ret v1\n}\n")) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0x61);
+		for (byte = 0;
+		     byte < 20;
+		     byte++)
+			guest_write(m, 0x26000U + byte, 1, 0xaaU);
+
+		registers[0] = 0x26000U;
+		registers[1] = 0x25000U;
+		registers[2] = 0x1234abcdU;
+		machine_arguments(m, registers, 3, NULL, 0);
+		if (machine_run(m, "double complex result") == 0) {
+			CHECK_U64(m->regs[PPC_R3], 0x26000U);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x26000U + byte, 1), (0x61U + 7 * byte) & 0xffU);
+
+			CHECK_U64(guest_read(m, 0x26000U + 16, 1), 0xaaU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A complex parameter is the address in one word: r3, then the address in r4, then the int in r5, and the value is copied into the slot. */
+	for (size = 8; size <= 16; size += 8) {
+		sprintf(text, COMPLEX_LAYOUTS "func $f global (i32 v1, blk A%u s0, i32 v2) -> i32 {\n  slot s0 size %u align %u taken\nb0:\n  ret v2\n}\n", size / 8 - 1, size, size / 2);
+		sprintf(name, "complex parameter %u", size);
+		if (prepare(&fx, text)) {
+			machine_start(m, &fx);
+			fill_pattern(m, 0x25000U, size, 0x71);
+			registers[0] = 0x11111111U;
+			registers[1] = 0x25000U;
+			registers[2] = 0x0badcafeU;
+			machine_arguments(m, registers, 3, NULL, 0);
+			if (machine_run(m, name) == 0) {
+				CHECK_U64(m->regs[PPC_R3], 0x0badcafeU);
+				for (byte = 0;
+				     byte < size;
+				     byte++)
+					CHECK_U64(guest_read(m, SLOTS_ADDRESS + byte, 1), (0x71U + 7 * byte) & 0xffU);
+			}
+		}
+
+		fixture_close(&fx);
+	}
+
+	/* With seven int parameters the address of a complex parameter is r10 and the next int is the first word of the caller's parameter area. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "func $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, blk A1 s0, i32 v8) -> i32 {\n  slot s0 size 16 align 8 taken\nb0:\n  ret v8\n}\n")) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0x81);
+		for (number = 0;
+		     number < 7;
+		     number++)
+			registers[number] = 0x11111111U * (number + 1);
+
+		registers[7] = 0x25000U;
+		stack[0] = 0x0badcafeU;
+		machine_arguments(m, registers, 8, stack, 1);
+		if (machine_run(m, "complex parameter in r10") == 0) {
+			CHECK_U64(m->regs[PPC_R3], 0x0badcafeU);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, SLOTS_ADDRESS + byte, 1), (0x81U + 7 * byte) & 0xffU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* With eight int parameters the address is the first stack word and the next int is the second. */
+	if (prepare(&fx, COMPLEX_LAYOUTS "func $f global (i32 v1, i32 v2, i32 v3, i32 v4, i32 v5, i32 v6, i32 v7, i32 v8, blk A0 s0, i32 v9) -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n  ret v9\n}\n")) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 8, 0x91);
+		for (number = 0;
+		     number < 8;
+		     number++)
+			registers[number] = 0x11111111U * (number + 1);
+
+		stack[0] = 0x25000U;
+		stack[1] = 0x0badcafeU;
+		machine_arguments(m, registers, 8, stack, 2);
+		if (machine_run(m, "complex parameter on the stack") == 0) {
+			CHECK_U64(m->regs[PPC_R3], 0x0badcafeU);
+			for (byte = 0;
+			     byte < 8;
+			     byte++)
+				CHECK_U64(guest_read(m, SLOTS_ADDRESS + byte, 1), (0x91U + 7 * byte) & 0xffU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* va_arg of a double _Complex takes the address from the next general register and copies 16 bytes. */
+	if (prepare_lines(&fx, variadic_register)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0xa1);
+		registers[0] = 0x24000U;
+		registers[1] = 0x25000U;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "vaarg double complex") == 0) {
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x24000U + byte, 1), (0xa1U + 7 * byte) & 0xffU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* va_arg of a float _Complex takes the address the same way and copies 8 bytes. */
+	if (prepare_lines(&fx, variadic_float)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 8, 0xb1);
+		for (byte = 0;
+		     byte < 12;
+		     byte++)
+			guest_write(m, 0x24000U + byte, 1, 0xaaU);
+
+		registers[0] = 0x24000U;
+		registers[1] = 0x25000U;
+		machine_arguments(m, registers, 2, NULL, 0);
+		if (machine_run(m, "vaarg float complex") == 0) {
+			for (byte = 0;
+			     byte < 8;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x24000U + byte, 1), (0xb1U + 7 * byte) & 0xffU);
+
+			CHECK_U64(guest_read(m, 0x24000U + 8, 1), 0xaaU);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* Seven variable ints take r4..r10, so the address of the complex is the first word of the overflow area. */
+	if (prepare_lines(&fx, variadic_stack)) {
+		machine_start(m, &fx);
+		fill_pattern(m, 0x25000U, 16, 0xc1);
+		registers[0] = 0x24000U;
+		for (seven = 1;
+		     seven < 8;
+		     seven++)
+			registers[seven] = 0x01010101U * seven;
+
+		stack[0] = 0x25000U;
+		machine_arguments(m, registers, 8, stack, 1);
+		if (machine_run(m, "vaarg complex in the overflow area") == 0) {
+			CHECK_U64(guest_read(m, 0x24000U + 16, 4), 0x07070707U);
+			for (byte = 0;
+			     byte < 16;
+			     byte++)
+				CHECK_U64(guest_read(m, 0x24000U + byte, 1), (0xc1U + 7 * byte) & 0xffU);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* The addresses the atomic programs use: the object, and the place that holds the expected value. */
 #define ATOMIC_OBJECT		0x22000U
 #define ATOMIC_EXPECTED		0x22100U
@@ -5879,8 +6794,11 @@ main(void)
 	test_text_symbol();
 	test_text_symbol_pair();
 	test_p32_tls_local_exec();
+	test_p32_tls_initial_exec();
+	test_p32_tls_general_dynamic();
 	test_p32_tls_general_dynamic_refused();
 	test_p32_tls_relocations();
+	test_p32_tls_dynamic_relocations();
 	test_text_aggregate();
 	test_text_variadic();
 	test_text_pair_switch();
@@ -5899,6 +6817,7 @@ main(void)
 	test_semantic_switch();
 	test_semantic_symbol();
 	test_semantic_tls();
+	test_semantic_tls_dynamic();
 	test_semantic_call();
 	test_semantic_stack();
 	test_semantic_long_list();
@@ -5907,6 +6826,7 @@ main(void)
 	test_semantic_call_widening();
 	test_semantic_vaarg();
 	test_semantic_aggregate();
+	test_semantic_complex();
 	test_semantic_atomic_update();
 	test_semantic_atomic_cmpxchg();
 	test_semantic_atomic_access();

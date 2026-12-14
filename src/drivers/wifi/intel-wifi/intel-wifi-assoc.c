@@ -134,6 +134,11 @@
  * position 7 (fourth channel above the centre), A-MPDU start spacing code 7
  * (16 microseconds) and A-MPDU length exponent 7 (1048575 bytes).
  */
+/* The layout versions the newer images' commands add, by number. */
+#define IWIFI_ASSOC_INTERFACE_SETUP_V4_VERSION 4U
+#define IWIFI_ASSOC_LINK_SETUP_V8_VERSION 8U
+#define IWIFI_ASSOC_PEER_SETUP_V2_VERSION 2U
+#define IWIFI_ASSOC_PEER_SETUP_V3_VERSION 3U
 #define IWIFI_ASSOC_LINK_WIDTH_CODE_MAX 3U
 #define IWIFI_ASSOC_LINK_POSITION_MAX 7U
 #define IWIFI_ASSOC_LINK_SPACING_MAX 7U
@@ -215,8 +220,8 @@ drv_intel_wifi_assoc_mcast_filter_encode(
 }
 
 /*
- * Encodes the power-save command: power save off and a keep-alive period of
- * three DTIM intervals.
+ * Encodes the power-save command in layout 1: power save off and a
+ * keep-alive period of three DTIM intervals.
  */
 int
 drv_intel_wifi_assoc_mac_power_encode(
@@ -225,16 +230,54 @@ drv_intel_wifi_assoc_mac_power_encode(
 	uint8_t *output,
 	size_t output_capacity)
 {
+	size_t length;
+	int result;
+
+	/* Encodes layout 1; the length is the layout's fixed size. */
+	result = drv_intel_wifi_assoc_mac_power_encode_layout(
+		1U, dtim_period, beacon_interval_ms, output, output_capacity,
+		&length);
+	return result;
+}
+
+/*
+ * Encodes the power-save command in a given layout: power save off and a
+ * keep-alive period of three DTIM intervals.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/power.h (struct
+ * iwl_mac_power_cmd_v2 for the 40 bytes of layout 1 and struct
+ * iwl_mac_power_cmd for the 20 bytes of layout 3; the id and colour word at
+ * byte 0, the flags at 4 and the keep-alive seconds at 6 are common).
+ */
+int
+drv_intel_wifi_assoc_mac_power_encode_layout(
+	uint8_t layout,
+	uint8_t dtim_period,
+	uint32_t beacon_interval_ms,
+	uint8_t *output,
+	size_t output_capacity,
+	size_t *length)
+{
 	uint64_t keep_alive_milliseconds;
 	uint64_t keep_alive_seconds;
 	uint32_t effective_dtim;
+	size_t size;
 
-	/* Refuses a missing buffer and a zero beacon interval. */
-	if (output == NULL || beacon_interval_ms == 0U)
+	/* Refuses missing arguments and a zero beacon interval. */
+	if (output == NULL || length == NULL || beacon_interval_ms == 0U)
 		return INTEL_WIFI_ASSOC_INVALID;
 
+	/* Refuses a layout this driver does not encode. */
+	if (layout == 1U)
+		size = INTEL_WIFI_ASSOC_POWER_SAVE_SIZE;
+	else if (layout == 3U)
+		size = INTEL_WIFI_ASSOC_POWER_SAVE_V3_SIZE;
+	else
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
+
 	/* Refuses a buffer smaller than the command. */
-	if (output_capacity < INTEL_WIFI_ASSOC_POWER_SAVE_SIZE)
+	if (output_capacity < size)
 		return INTEL_WIFI_ASSOC_BUFFER_TOO_SMALL;
 
 	/* Treats an unknown DTIM period as every beacon. */
@@ -261,36 +304,12 @@ drv_intel_wifi_assoc_mac_power_encode(
 		return INTEL_WIFI_ASSOC_OVERSIZED;
 
 	/* Succeeded: fills the command. */
-	kern_memset(output, 0, INTEL_WIFI_ASSOC_POWER_SAVE_SIZE);
+	kern_memset(output, 0, size);
 	iwifi_assoc_put_le32(output, INTEL_WIFI_ASSOC_INTERFACE_SLOT);
 	iwifi_assoc_put_le16(output + 4U, 0U);
 	iwifi_assoc_put_le16(output + 6U, (uint16_t)keep_alive_seconds);
+	*length = size;
 	return INTEL_WIFI_ASSOC_OK;
-}
-
-/*
- * Encodes the MAC power command in a given layout.
- *
- * Not implemented yet: refuses every layout.
- */
-int
-drv_intel_wifi_assoc_mac_power_encode_layout(
-	uint8_t layout,
-	uint8_t dtim_period,
-	uint32_t beacon_interval_ms,
-	uint8_t *output,
-	size_t output_capacity,
-	size_t *length)
-{
-	(void)layout;
-	(void)dtim_period;
-	(void)beacon_interval_ms;
-	(void)output;
-	(void)output_capacity;
-	(void)length;
-
-	/* Not implemented yet. */
-	return INTEL_WIFI_ASSOC_UNSUPPORTED;
 }
 
 /*
@@ -356,12 +375,33 @@ drv_intel_wifi_assoc_validate(
 		return INTEL_WIFI_ASSOC_UNSUPPORTED;
 
 	/* Refuses another channel context layout. */
-	if (api->phy_context_layout != INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_VERSION)
+	if (api->phy_context_layout != INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_VERSION &&
+	    api->phy_context_layout != INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_V6_VERSION) {
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
+	}
+
+	/* Refuses another interface layout. */
+	if (api->mac_config_layout != INTEL_WIFI_ASSOC_INTERFACE_SETUP_VERSION &&
+	    api->mac_config_layout != INTEL_WIFI_ASSOC_INTERFACE_SETUP_V3_VERSION &&
+	    api->mac_config_layout != IWIFI_ASSOC_INTERFACE_SETUP_V4_VERSION) {
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
+	}
+
+	/* Refuses another link layout. */
+	if (api->link_config_layout != INTEL_WIFI_ASSOC_LINK_SETUP_VERSION &&
+	    api->link_config_layout != INTEL_WIFI_ASSOC_LINK_SETUP_V7_VERSION &&
+	    api->link_config_layout != IWIFI_ASSOC_LINK_SETUP_V8_VERSION) {
+		return INTEL_WIFI_ASSOC_UNSUPPORTED;
+	}
+
+	/* Refuses another station layout (0 is layout 1). */
+	if (api->peer_setup_layout > IWIFI_ASSOC_PEER_SETUP_V3_VERSION)
 		return INTEL_WIFI_ASSOC_UNSUPPORTED;
 
-	/* Refuses another interface or link layout. */
-	if (api->mac_config_layout != INTEL_WIFI_ASSOC_INTERFACE_SETUP_VERSION ||
-	    api->link_config_layout != INTEL_WIFI_ASSOC_LINK_SETUP_VERSION) {
+	/* Refuses another receive chains layout (0 is layout 2). */
+	if (api->receive_chains_layout != 0U &&
+	    api->receive_chains_layout != INTEL_WIFI_ASSOC_RECEIVE_CHAINS_VERSION &&
+	    api->receive_chains_layout != INTEL_WIFI_FWAPI_LAYOUT_NOT_SENT) {
 		return INTEL_WIFI_ASSOC_UNSUPPORTED;
 	}
 
@@ -444,6 +484,11 @@ drv_intel_wifi_assoc_begin(
 	state->failure = INTEL_WIFI_ASSOC_OK;
 	state->initialized = 1U;
 	state->station_api = api->station_api;
+	state->layouts.phy = api->phy_context_layout;
+	state->layouts.mac = api->mac_config_layout;
+	state->layouts.link = api->link_config_layout;
+	state->layouts.peer = api->peer_setup_layout;
+	state->layouts.receive_chains = api->receive_chains_layout;
 
 	/* The older images start with their MAC context and their choices. */
 	first = INTEL_WIFI_ASSOC_STEP_MAC_ADD;
@@ -1524,9 +1569,13 @@ iwifi_assoc_mac_config_encode(
 	command->group = INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP;
 	command->opcode = INTEL_WIFI_ASSOC_INTERFACE_SETUP_OPCODE;
 	command->wire_version = 0U;
-	command->layout_version = INTEL_WIFI_ASSOC_INTERFACE_SETUP_VERSION;
+	command->layout_version = state->layouts.mac;
 	command->response_kind = INTEL_WIFI_ASSOC_RESPONSE_EMPTY;
 	command->payload_length = INTEL_WIFI_ASSOC_INTERFACE_SETUP_SIZE;
+
+	/* Layout 4 adds four bytes after the client data (the NAN union). */
+	if (state->layouts.mac == IWIFI_ASSOC_INTERFACE_SETUP_V4_VERSION)
+		command->payload_length = INTEL_WIFI_ASSOC_INTERFACE_SETUP_V4_SIZE;
 	iwifi_assoc_put_le32(command->payload, INTEL_WIFI_ASSOC_INTERFACE_SLOT);
 	iwifi_assoc_put_le32(command->payload + 4U, action);
 
@@ -1559,10 +1608,15 @@ iwifi_assoc_mac_config_encode(
 		/*
 		 * An HE link tells the firmware the interface uses HE.
 		 *
-		 * Values referenced: Linux v7.2
+		 * Layout 2 holds he_support as a 16-bit word at byte 24;
+		 * layouts 3 and 4 hold it as a byte there, followed by he_ap_support,
+		 * eht_support and uhr_support (all 0) and a reserved word at 28.
+		 * The bytes are the same in all three.
+		 *
+		 * Values referenced: Linux v7.3
 		 * drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h (struct
-		 * iwl_mac_config_cmd, he_support at byte 24 of the layout of
-		 * version 2).
+		 * iwl_mac_config_cmd, struct iwl_mac_wifi_gen_support and
+		 * struct iwl_mac_wifi_gen_support_v2, he_support at byte 24).
 		 *
 		 * Procedure referenced: Linux v7.2
 		 * drivers/net/wireless/intel/iwlwifi/mvm/mld-mac.c
@@ -1570,7 +1624,7 @@ iwifi_assoc_mac_config_encode(
 		 */
 		link = iwifi_assoc_agreed_link(state);
 		if (link != NULL && link->he != 0U)
-			iwifi_assoc_put_le16(command->payload + 24U, 1U);
+			command->payload[24U] = 1U;
 	} else {
 		command->payload[36U] = 0U;
 	}
@@ -1596,7 +1650,7 @@ iwifi_assoc_link_config_encode(
 	command->group = INTEL_WIFI_ASSOC_FAMILY_LINK_SETUP;
 	command->opcode = INTEL_WIFI_ASSOC_LINK_SETUP_OPCODE;
 	command->wire_version = 0U;
-	command->layout_version = INTEL_WIFI_ASSOC_LINK_SETUP_VERSION;
+	command->layout_version = state->layouts.link;
 	command->response_kind = INTEL_WIFI_ASSOC_RESPONSE_EMPTY;
 	command->payload_length = INTEL_WIFI_ASSOC_LINK_SETUP_SIZE;
 	iwifi_assoc_put_le32(command->payload, action);
@@ -1669,7 +1723,11 @@ iwifi_assoc_link_config_encode(
 	 * stay zero, and so does the trigger-based packet extension byte.
 	 * Linux sends them only after the association too.
 	 *
-	 * Values referenced: Linux v7.2
+	 * Layouts 7 and 8 are the same 208-byte structure: the bytes at 32 to
+	 * 35 (block_tx, modify_bandwidth), the NPCA parameters at 176 and the
+	 * priority EDCA parameters at 184 stay 0.
+	 *
+	 * Values referenced: Linux v7.3
 	 * drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h (struct
 	 * iwl_link_config_cmd: htc_trig_based_pkt_ext at byte 100,
 	 * frame_time_rts_th at 146, flags at 148, flags_mask at 152, bss_color
@@ -1689,8 +1747,17 @@ iwifi_assoc_link_config_encode(
 		if (link->he_color_disabled != 0U) {
 			iwifi_assoc_put_le32(command->payload + 148U,
 					     IWIFI_ASSOC_HE_COLOR_DISABLED);
-			iwifi_assoc_put_le32(command->payload + 152U,
-					     IWIFI_ASSOC_HE_COLOR_DISABLED);
+
+			/*
+			 * Layouts 7 and 8 have no mask of changed flags (it
+			 * was removed in layout 6); only layout 2 sends it.
+			 */
+			if (state->layouts.link ==
+			    INTEL_WIFI_ASSOC_LINK_SETUP_VERSION) {
+				iwifi_assoc_put_le32(
+					command->payload + 152U,
+					IWIFI_ASSOC_HE_COLOR_DISABLED);
+			}
 		}
 	}
 
@@ -1766,7 +1833,7 @@ iwifi_assoc_phy_encode(
 	command->header = INTEL_WIFI_ASSOC_HEADER_LEGACY;
 	command->group = INTEL_WIFI_ASSOC_FAMILY_CLASSIC;
 	command->opcode = INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_OPCODE;
-	command->layout_version = INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_VERSION;
+	command->layout_version = state->layouts.phy;
 	command->response_kind = INTEL_WIFI_ASSOC_RESPONSE_EMPTY;
 	command->payload_length = INTEL_WIFI_ASSOC_CHANNEL_CONTEXT_SIZE;
 	iwifi_assoc_put_le32(command->payload + 4U, action);
@@ -1775,7 +1842,14 @@ iwifi_assoc_phy_encode(
 	 * ULTRA_HB_CHANNELS selects the 32-byte PHY_CONTEXT v4 variant.  Its
 	 * CHANNEL_CONFIG v2 stores channel as LE32, followed by
 	 * band/width/control; lmac_id at offset 16 remains zero because this
-	 * AX211 is not CDB.
+	 * AX211 is not CDB.  Layout 6 has the same 32 bytes: the bytes at 20 to
+	 * 23 (the former receive chain word) become the sub-band width and
+	 * control position and the puncture mask, all 0, and the word at 24
+	 * (DSP flags) stays 0.
+	 *
+	 * Values referenced: Linux v7.3
+	 * drivers/net/wireless/intel/iwlwifi/fw/api/phy-ctxt.h (struct
+	 * iwl_phy_context_cmd).
 	 */
 	iwifi_assoc_put_le32(command->payload + 8U, state->profile.channel);
 	if (state->profile.channel <= 14U)
@@ -1839,8 +1913,31 @@ iwifi_assoc_station_config_encode(
 	command->layout_version = INTEL_WIFI_ASSOC_PEER_SETUP_VERSION;
 	command->response_kind = INTEL_WIFI_ASSOC_RESPONSE_EMPTY;
 	command->payload_length = INTEL_WIFI_ASSOC_PEER_SETUP_SIZE;
+
+	/*
+	 * Layout 2 adds eight bytes (0) after the 96 of layout 1; layout 3
+	 * adds eight bytes (0), the local NDI address (0) and two reserved
+	 * bytes, and names the link by a mask at byte 4.
+	 *
+	 * Values referenced: Linux v7.3
+	 * drivers/net/wireless/intel/iwlwifi/fw/api/mac-cfg.h (struct
+	 * iwl_sta_cfg_cmd_v2 and struct iwl_sta_cfg_cmd).
+	 */
+	if (state->layouts.peer == IWIFI_ASSOC_PEER_SETUP_V2_VERSION) {
+		command->layout_version = IWIFI_ASSOC_PEER_SETUP_V2_VERSION;
+		command->payload_length = INTEL_WIFI_ASSOC_PEER_SETUP_V2_SIZE;
+	} else if (state->layouts.peer == IWIFI_ASSOC_PEER_SETUP_V3_VERSION) {
+		command->layout_version = IWIFI_ASSOC_PEER_SETUP_V3_VERSION;
+		command->payload_length = INTEL_WIFI_ASSOC_PEER_SETUP_V3_SIZE;
+	}
 	iwifi_assoc_put_le32(command->payload, INTEL_WIFI_ASSOC_PEER_SLOT);
-	iwifi_assoc_put_le32(command->payload + 4U, INTEL_WIFI_ASSOC_LINK_SLOT);
+	if (state->layouts.peer == IWIFI_ASSOC_PEER_SETUP_V3_VERSION) {
+		iwifi_assoc_put_le32(command->payload + 4U,
+				     UINT32_C(1) << INTEL_WIFI_ASSOC_LINK_SLOT);
+	} else {
+		iwifi_assoc_put_le32(command->payload + 4U,
+				     INTEL_WIFI_ASSOC_LINK_SLOT);
+	}
 	kern_memcpy(command->payload + 8U, state->profile.bssid, 6U);
 	kern_memcpy(command->payload + 16U, state->profile.bssid, 6U);
 	iwifi_assoc_put_le32(command->payload + 24U,
@@ -2432,7 +2529,13 @@ iwifi_assoc_advance(
 		next = INTEL_WIFI_ASSOC_STEP_PHY_ADD;
 		break;
 	case INTEL_WIFI_ASSOC_STEP_PHY_ADD:
-		next = INTEL_WIFI_ASSOC_STEP_RECEIVE_CHAINS;
+		/* The firmware that offloads the receive chains is not told. */
+		if (state->layouts.receive_chains ==
+		    INTEL_WIFI_FWAPI_LAYOUT_NOT_SENT) {
+			next = INTEL_WIFI_ASSOC_STEP_LINK_ASSIGN;
+		} else {
+			next = INTEL_WIFI_ASSOC_STEP_RECEIVE_CHAINS;
+		}
 		break;
 	case INTEL_WIFI_ASSOC_STEP_RECEIVE_CHAINS:
 		next = INTEL_WIFI_ASSOC_STEP_LINK_ASSIGN;

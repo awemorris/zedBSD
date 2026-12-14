@@ -58,6 +58,8 @@
  *   ALLOCA_ADDR dst        the lowest address of the block the last allocation made
  *   FMOVE src, dst         between a frame slot (or memory) and fp0 or fp1; the size of the memory
  *                          operand (4 or 8) is single or double precision
+ *   CAS dc, du, mem        compares dc with the memory at the width of the operands: when they are equal
+ *                          du is stored and Z is set, else the memory is read into dc and Z is clear
  * A flag changing instruction (CMP, TST, the carry chains) is followed by the
  * instruction that reads the flags with nothing between but instructions that
  * do not change what that instruction reads.
@@ -298,6 +300,12 @@ static void m68k_lower_switch_pair(struct m68k_isel *isel, const struct ir_inst 
 static void m68k_lower_vastart(struct m68k_isel *isel, const struct ir_inst *inst);
 static void m68k_lower_vaarg(struct m68k_isel *isel, const struct ir_inst *inst);
 static void m68k_lower_unsupported(struct m68k_isel *isel, const struct ir_inst *inst);
+static unsigned m68k_atomic_size(const struct ir_inst *inst);
+static struct cg_operand m68k_atomic_object(struct m68k_isel *isel, const struct ir_operand *address, unsigned size);
+static void m68k_lower_atomic_load(struct m68k_isel *isel, const struct ir_inst *inst);
+static void m68k_lower_atomic_store(struct m68k_isel *isel, const struct ir_inst *inst);
+static void m68k_lower_atomic_rmw(struct m68k_isel *isel, const struct ir_inst *inst);
+static void m68k_lower_cmpxchg(struct m68k_isel *isel, const struct ir_inst *inst);
 static cg_reg m68k_pair_new_data(struct m68k_isel *isel);
 static void m68k_pair_emit1(struct m68k_isel *isel, uint32_t opcode, struct cg_operand first);
 static void m68k_pair_emit2(struct m68k_isel *isel, uint32_t opcode, struct cg_operand first, struct cg_operand second);
@@ -537,6 +545,12 @@ m68k_operand_info(
 
 	case M68K_FSCC:
 		info->flags[1] = CG_DEF;
+		break;
+
+	case M68K_CAS:
+		/* The compare register is read and, when the memory differs from it, written; the update register is only read. */
+		info->flags[0] = CG_USE | CG_DEF;
+		info->flags[1] = CG_USE;
 		break;
 
 	default:
@@ -1862,13 +1876,249 @@ m68k_lower_inst(
 		m68k_lower_return(isel, inst);
 		break;
 
+	case IR_ATOMIC_LOAD:
+		m68k_lower_atomic_load(isel, inst);
+		break;
+
+	case IR_ATOMIC_STORE:
+		m68k_lower_atomic_store(isel, inst);
+		break;
+
+	case IR_ATOMIC_RMW:
+		m68k_lower_atomic_rmw(isel, inst);
+		break;
+
+	case IR_CMPXCHG:
+		m68k_lower_cmpxchg(isel, inst);
+		break;
+
+	case IR_FENCE:
+		/* The only processor of a zedBSD m68k machine sees its own accesses in program order, so no fence has an instruction. */
+		break;
+
 	default:
 		m68k_lower_unsupported(isel, inst);
 		break;
 	}
 }
 
-/* Reports an operation this lowering has no form for: the atomics and the fence. */
+/* Returns the access size of an atomic instruction in bytes; a type wider than a word was made a call before selection. */
+static unsigned
+m68k_atomic_size(
+	const struct ir_inst *inst)
+{
+	/* The compare and swap instruction reaches a byte, a half and a word. */
+	if (inst->type != IR_I8 && inst->type != IR_I16 && inst->type != IR_I32)
+		zc_internal_error(__FILE__, __LINE__, "atomic access of a type that is not a call and not one word or less");
+
+	/* Succeeded: 1, 2 or 4. */
+	return ir_type_size(inst->type);
+}
+
+/*
+ * Returns the memory operand of an atomic access: the object through an address register.
+ *
+ * The compare and swap instruction needs a memory alterable address that is not relative to the program counter, so the
+ * address of a symbol or of a slot is made in a register first.
+ */
+static struct cg_operand
+m68k_atomic_object(
+	struct m68k_isel *isel,
+	const struct ir_operand *address,
+	unsigned size)
+{
+	struct cg_operand memory;
+	cg_reg base;
+
+	/* The address as an operand, then its register. */
+	memory = m68k_address(isel, address, 0, size);
+	base = m68k_memory_address(isel, &memory);
+
+	/* Succeeded: the object at the register. */
+	return cg_opd_mem(base, CG_REG_NONE, 1, 0, size);
+}
+
+/*
+ * Lowers an atomic load: the plain load of every memory order.
+ *
+ * A load of one machine word or less is one access, and the accesses of the one processor are seen in program order.
+ */
+static void
+m68k_lower_atomic_load(
+	struct m68k_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand source;
+	cg_reg scratch;
+	unsigned size;
+
+	size = m68k_atomic_size(inst);
+	source = m68k_address(isel, &inst->a[0], 0, M68K_WORD);
+
+	/* A load whose result is not used still reads the object. */
+	if (inst->result == 0) {
+		scratch = m68k_new_data(isel);
+		m68k_emit2(isel, M68K_MOVE, m68k_memory_at(&source, 0, size), cg_opd_reg(scratch, size));
+		return;
+	}
+
+	m68k_load_value(isel, inst->type, inst->result, &source);
+}
+
+/* Lowers an atomic store: the plain store of every memory order. */
+static void
+m68k_lower_atomic_store(
+	struct m68k_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand destination;
+
+	m68k_atomic_size(inst);
+	destination = m68k_address(isel, &inst->a[0], 0, M68K_WORD);
+	m68k_store_value(isel, inst->type, &destination, &inst->a[1]);
+}
+
+/*
+ * Lowers an atomic read-modify-write as a loop of compare and swap.
+ *
+ * The old value is read, the loop makes the new value from a copy of it and the operand, and the compare and swap stores
+ * it only when the object still holds the old value; when it does not, the instruction leaves the value it found in the
+ * old register and the loop goes round again.  The loop compares values, so a register saved and restored in the middle
+ * of it changes nothing.  The old value is the result.
+ */
+static void
+m68k_lower_atomic_rmw(
+	struct m68k_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand object;
+	struct cg_operand operand;
+	cg_reg old;
+	cg_reg update;
+	uint32_t loop_block;
+	uint32_t done_block;
+	uint32_t opcode;
+	unsigned size;
+
+	size = m68k_atomic_size(inst);
+	object = m68k_atomic_object(isel, &inst->a[0], size);
+
+	/* The operand is made once, before the loop. */
+	operand = m68k_register_value(isel, &inst->a[1], inst->type);
+	operand.size = size;
+	old = m68k_new_data(isel);
+	update = m68k_new_data(isel);
+	loop_block = m68k_new_block(isel);
+	done_block = m68k_new_block(isel);
+
+	/* The first value is read before the loop. */
+	m68k_emit2(isel, M68K_MOVE, object, cg_opd_reg(old, size));
+	m68k_emit1(isel, M68K_BRA, cg_opd_block(loop_block));
+
+	/* The new value is the old value and the operand, or the operand alone for an exchange. */
+	isel->current = loop_block;
+	if (inst->rmw_op == IR_RMW_XCHG) {
+		m68k_emit2(isel, M68K_MOVE, operand, cg_opd_reg(update, size));
+	} else {
+		switch (inst->rmw_op) {
+		case IR_RMW_ADD:
+			opcode = M68K_ADD;
+			break;
+
+		case IR_RMW_SUB:
+			opcode = M68K_SUB;
+			break;
+
+		case IR_RMW_AND:
+			opcode = M68K_AND;
+			break;
+
+		case IR_RMW_OR:
+			opcode = M68K_OR;
+			break;
+
+		default:
+			opcode = M68K_EOR;
+			break;
+		}
+
+		m68k_emit2(isel, M68K_MOVE, cg_opd_reg(old, size), cg_opd_reg(update, size));
+		m68k_emit2(isel, opcode, operand, cg_opd_reg(update, size));
+	}
+
+	/* The swap that succeeds ends the loop; one that fails has put the value found in the old register. */
+	m68k_emit3(isel, M68K_CAS, cg_opd_reg(old, size), cg_opd_reg(update, size), object);
+	m68k_emit2(isel, M68K_BCC, cg_opd_imm(M68K_CC_NE, 4), cg_opd_block(loop_block));
+	m68k_emit1(isel, M68K_BRA, cg_opd_block(done_block));
+
+	/* The rest of the function goes on after the loop, with the old value as the result. */
+	isel->current = done_block;
+	if (inst->result != 0)
+		m68k_emit2(isel, M68K_MOVE, cg_opd_reg(old, 4), cg_opd_reg(isel->vreg_map[inst->result], 4));
+}
+
+/*
+ * Lowers a compare-and-exchange.
+ *
+ * The expected value is read from where the expected pointer points, and one compare and swap tries the exchange.  A
+ * failed swap has put the value found in the expected register, which is written back where the expected value was, and the
+ * result is 0; a successful one has no write back and the result is 1.
+ */
+static void
+m68k_lower_cmpxchg(
+	struct m68k_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand object;
+	struct cg_operand place;
+	struct cg_operand desired;
+	cg_reg expected;
+	cg_reg result;
+	uint32_t failed_block;
+	uint32_t ok_block;
+	uint32_t done_block;
+	unsigned size;
+
+	size = m68k_atomic_size(inst);
+	object = m68k_atomic_object(isel, &inst->a[0], size);
+	place = m68k_atomic_object(isel, &inst->a[1], size);
+	desired = m68k_register_value(isel, &inst->a[2], inst->type);
+	desired.size = size;
+	expected = m68k_new_data(isel);
+	failed_block = m68k_new_block(isel);
+	ok_block = m68k_new_block(isel);
+	done_block = m68k_new_block(isel);
+
+	/* One try: the flags say whether the object held the expected value. */
+	m68k_emit2(isel, M68K_MOVE, place, cg_opd_reg(expected, size));
+	m68k_emit3(isel, M68K_CAS, cg_opd_reg(expected, size), desired, object);
+	m68k_emit2(isel, M68K_BCC, cg_opd_imm(M68K_CC_EQ, 4), cg_opd_block(ok_block));
+	m68k_emit1(isel, M68K_BRA, cg_opd_block(failed_block));
+
+	/* A failed exchange writes the value found where the expected one was. */
+	result = CG_REG_NONE;
+	if (inst->result != 0)
+		result = isel->vreg_map[inst->result];
+
+	isel->current = failed_block;
+	m68k_emit2(isel, M68K_MOVE, cg_opd_reg(expected, size), place);
+	if (result != CG_REG_NONE)
+		m68k_emit2(isel, M68K_MOVEQ, cg_opd_imm(0, 4), cg_opd_reg(result, 4));
+
+	m68k_emit1(isel, M68K_BRA, cg_opd_block(done_block));
+
+	/* A successful one is done. */
+	isel->current = ok_block;
+	if (result != CG_REG_NONE)
+		m68k_emit2(isel, M68K_MOVEQ, cg_opd_imm(1, 4), cg_opd_reg(result, 4));
+
+	m68k_emit1(isel, M68K_BRA, cg_opd_block(done_block));
+
+	/* The rest of the function goes on in the block both paths join. */
+	isel->current = done_block;
+}
+
+/* Reports an operation this lowering has no form for. */
 static void
 m68k_lower_unsupported(
 	struct m68k_isel *isel,

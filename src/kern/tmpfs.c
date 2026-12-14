@@ -14,6 +14,12 @@
  * mount's node and byte quotas and the system commit limit.  Directory
  * entries carry monotonic cookies so that readdir survives concurrent
  * renames.
+ *
+ * A node's inode is the file itself: the filesystem is FILESYSTEM_RESIDENT,
+ * so the inode lives on its mount's list for as long as the file exists and
+ * takes no slot of the inode cache.  What bounds the files is a share of
+ * physical memory for the nodes of all mounts together (tmpfs-limits.h),
+ * not the size of any table.
  */
 
 #include "kern/mount.h"
@@ -27,6 +33,7 @@
 #include "kern/pmem.h"
 #include "kern/vm-commit.h"
 #include "kern/vm-reclaim.h"
+#include "tmpfs-limits.h"
 #include "tmpfs-pages.h"
 #include <kern/kcrt.h>
 
@@ -36,10 +43,13 @@
 #include <hal/hal.h>
 
 /*
- * The smallest node quota a mount gets.  The quota itself is the share of
- * the inode cache that all tmpfs mounts may hold together (below).
+ * What one node costs in kernel memory, at worst: its inode, its tmpfs node
+ * and its directory entry, each taken from the kernel heap, which falls back
+ * to a whole physical page once its fixed area is used up.  The ceiling on
+ * the nodes of all tmpfs mounts together divides physical memory by this
+ * (tmpfs-limits.h).
  */
-#define TMPFS_DEFAULT_NODES 1024U
+#define TMPFS_NODE_BYTES (3U * KERN_PAGE_SIZE)
 
 /*
  * The smallest byte quota a mount gets.  The quota itself is half of
@@ -108,13 +118,20 @@ struct tmpfs_state {
 /*
  * The nodes all tmpfs mounts hold together, roots included.
  *
- * Every tmpfs node keeps an inode in the inode cache for as long as it
- * exists, so together they must leave the cache room for every other
- * filesystem (BUG-029: a full /tmp made even /dev/null fail to open).
- * tmpfs_nodes_lock protects it; charge_node() and the mount raise it,
- * uncharge_node() lowers it.
+ * They are bounded by tmpfs_nodes_limit(), a share of physical memory, so
+ * that a full /tmp cannot take the kernel memory the rest of the system
+ * needs.  tmpfs_nodes_lock protects it; charge_node() and the mount raise
+ * it, uncharge_node() lowers it.
  */
 static size_t tmpfs_nodes_in_use;
+
+/*
+ * How many nodes all tmpfs mounts may hold together, once computed from the
+ * machine's physical memory; zero until the first mount asks.  Physical
+ * memory does not change, so every computation gives the same value and a
+ * race between two of them is harmless.  tmpfs_nodes_lock protects it.
+ */
+static size_t tmpfs_nodes_limit_value;
 
 /*
  * Serializes changes of tmpfs_nodes_in_use for the kernel's lifetime.  It
@@ -135,6 +152,7 @@ static int component_valid(const struct componentname *component);
 static int component_equal(const struct componentname *component, const struct tmpfs_dirent *entry);
 static struct tmpfs_dirent ** find_entry_link(struct tmpfs_node *directory, const struct componentname *component);
 static size_t tmpfs_nodes_limit(void);
+static size_t tmpfs_nodes_shared_free(void);
 static int charge_shared_node(void);
 static void uncharge_shared_node(void);
 static int charge_node(struct tmpfs_state *state);
@@ -215,7 +233,7 @@ static const struct file_ops tmpfs_regular_ops = {
 
 const struct filesystem_type tmpfs_type = {
 	.fs_name = "tmpfs",
-	.fs_flags = FILESYSTEM_NODEV,
+	.fs_flags = FILESYSTEM_NODEV | FILESYSTEM_RESIDENT,
 	.mount = tmpfs_mount_impl,
 	.statvfs = tmpfs_statvfs,
 	.unmount = tmpfs_unmount,
@@ -534,22 +552,72 @@ charge_node(
 /*
  * Reports how many nodes all tmpfs mounts may hold together.
  *
- * It is the inode cache less an eighth, which stays for the inodes of every
- * other filesystem, of devices, pipes and sockets.
+ * It is the share of physical memory their nodes may use, divided by what
+ * one node costs.  The first call computes it; later calls read it back.
  */
 static size_t
 tmpfs_nodes_limit(void)
 {
-	size_t capacity;
+	struct kern_memstat memory;
+	unsigned long irq;
+	size_t limit;
 
-	/* The cache's slots, less the part kept for everything else. */
-	capacity = inode_cache_capacity();
+	/* Reads the limit once it has been computed. */
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
 
-	/* Succeeded: the tmpfs share of the cache. */
-	return capacity - capacity / 8U;
+	limit = tmpfs_nodes_limit_value;
+
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+
+	/* Succeeded: the limit an earlier call computed. */
+	if (limit != 0)
+		return limit;
+
+	/* Reads the machine's physical memory, outside the lock because the statistics take locks of their own. */
+	kern_memstat(&memory);
+
+	/* Divides the memory share among the nodes. */
+	limit = tmpfs_nodes_for_memory((uint64_t)memory.physical_total,
+				       TMPFS_NODE_BYTES);
+
+	/* Keeps the value for the later calls. */
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
+
+	tmpfs_nodes_limit_value = limit;
+
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+
+	/* Succeeded: the limit just computed. */
+	return limit;
 }
 
-/* Takes one node from the share of the inode cache all tmpfs mounts hold. */
+/* Reports how many more nodes all tmpfs mounts together may take. */
+static size_t
+tmpfs_nodes_shared_free(void)
+{
+	unsigned long irq;
+	size_t limit;
+	size_t in_use;
+
+	/* The limit is read before the lock because its first computation takes other locks. */
+	limit = tmpfs_nodes_limit();
+
+	/* Samples how many nodes the mounts hold now. */
+	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
+
+	in_use = tmpfs_nodes_in_use;
+
+	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
+
+	/* Nothing is left when the mounts hold the whole limit. */
+	if (in_use >= limit)
+		return 0;
+
+	/* Succeeded: the nodes still available to all mounts. */
+	return limit - in_use;
+}
+
+/* Takes one node from the ceiling all tmpfs mounts share. */
 static int
 charge_shared_node(void)
 {
@@ -557,11 +625,11 @@ charge_shared_node(void)
 	size_t limit;
 	int error;
 
-	/* Refuses a node once the share is used up. */
+	/* Refuses a node once the ceiling is reached. */
 	limit = tmpfs_nodes_limit();
 	irq = spin_lock_irqsave(&tmpfs_nodes_lock);
 
-	/* Counts the node unless the share is full. */
+	/* Counts the node unless the ceiling is reached. */
 	error = 0;
 	if (tmpfs_nodes_in_use >= limit)
 		error = ENOSPC;
@@ -571,15 +639,15 @@ charge_shared_node(void)
 	/* Lets other mounts count their nodes again. */
 	spin_unlock_irqrestore(&tmpfs_nodes_lock, irq);
 
-	/* Reports a share that was used up. */
+	/* Reports a ceiling that was reached. */
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the node is counted in the share. */
+	/* Succeeded: the node is counted under the ceiling. */
 	return 0;
 }
 
-/* Gives one node back to the share of the inode cache. */
+/* Gives one node back to the ceiling all tmpfs mounts share. */
 static void
 uncharge_shared_node(void)
 {
@@ -608,7 +676,7 @@ uncharge_node(
 
 	mutex_unlock(&state->quota_lock);
 
-	/* Gives the node back to the share of the inode cache. */
+	/* Gives the node back to the ceiling all tmpfs mounts share. */
 	uncharge_shared_node();
 }
 
@@ -720,11 +788,12 @@ allocate_node(
 		return ENOMEM;
 	}
 
+	/* A resident inode fails only for want of memory. */
 	inode = inode_alloc(directory->i_mount);
 	if (inode == NULL) {
 		kern_free(node);
 		uncharge_node(state);
-		return ENOSPC;
+		return ENOMEM;
 	}
 
 	/* Links the node and inode; a directory starts with two links. */
@@ -1803,11 +1872,9 @@ tmpfs_mount_impl(
 	state->next_ino = 2;
 	state->next_cookie = 3;
 	state->max_nodes = tmpfs_nodes_limit();
-	if (state->max_nodes < TMPFS_DEFAULT_NODES)
-		state->max_nodes = TMPFS_DEFAULT_NODES;
 	state->max_bytes = tmpfs_default_bytes();
 
-	/* The root is the mount's first node, counted in the shared share too. */
+	/* The root is the mount's first node, counted under the shared ceiling too. */
 	error = charge_shared_node();
 	if (error != 0) {
 		kern_free(node);
@@ -1821,7 +1888,7 @@ tmpfs_mount_impl(
 		uncharge_shared_node();
 		kern_free(node);
 		kern_free(state);
-		return ENOSPC;
+		return ENOMEM;
 	}
 
 	/* The root is its own parent and is world-writable with the sticky bit. */
@@ -1863,6 +1930,8 @@ tmpfs_statvfs(
 	struct statvfs *result)
 {
 	struct tmpfs_state *state;
+	size_t shared_free;
+	size_t mount_free;
 
 	if (mountp != NULL)
 		state = mountp->m_data;
@@ -1872,6 +1941,9 @@ tmpfs_statvfs(
 	/* Rejects a missing mount state or result. */
 	if (state == NULL || result == NULL)
 		return EINVAL;
+
+	/* Samples how many nodes all mounts together may still take, which can be fewer than this mount's own quota leaves. */
+	shared_free = tmpfs_nodes_shared_free();
 
 	/* Samples the quotas under their lock. */
 	mutex_lock(&state->quota_lock);
@@ -1884,7 +1956,10 @@ tmpfs_statvfs(
 	    state->used_bytes / KERN_PAGE_SIZE;
 	result->f_bavail = result->f_bfree;
 	result->f_files = state->max_nodes;
-	result->f_ffree = state->max_nodes - state->used_nodes;
+	mount_free = state->max_nodes - state->used_nodes;
+	if (mount_free > shared_free)
+		mount_free = shared_free;
+	result->f_ffree = mount_free;
 	result->f_favail = result->f_ffree;
 	result->f_namemax = NAME_MAX;
 

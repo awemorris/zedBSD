@@ -27,6 +27,7 @@ LIBC_SOURCES := \
 	src/libc/sort.c \
 	src/libc/time-extra.c \
 	src/libc/stdio-extra.c \
+	src/libc/memstream.c \
 	src/libc/scan.c \
 	src/libc/setjmp.c \
 	src/libc/setjmp-compat.c \
@@ -36,6 +37,7 @@ LIBC_SOURCES := \
 	src/libc/iconv.c \
 	src/libc/random48.c \
 	src/libc/random.c \
+	src/libc/des.c \
 	src/libc/xsi-crypto.c \
 	src/libc/ftw.c \
 	src/libc/ndbm.c \
@@ -84,6 +86,15 @@ LIBC_SOURCES := \
 	src/libc/regex/regexec.c \
 	src/libc/regex/regerror.c \
 	src/libc/regex/tre-mem.c
+
+# The libraries whose functions the C library carries, each an empty archive
+# the platform's libc.mk makes beside libc.a.
+LIBC_EMPTY_ARCHIVE_NAMES := \
+	libm.a \
+	libpthread.a \
+	libdl.a \
+	librt.a \
+	libxnet.a
 
 CRT0_ASM := \
 	src/libc/crt/crt0-$(ZEDBSD_ARCHITECTURE).S

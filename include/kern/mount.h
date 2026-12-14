@@ -53,6 +53,14 @@
 #define MOUNT_NOEXEC		0x00000010U
 #define MOUNT_PRIVATE_INTERNAL	0x00000002U
 #define FILESYSTEM_NODEV	0x00000001U
+/*
+ * The inodes of the filesystem are the files themselves: each one stays in
+ * memory for as long as its file exists and is never evicted, so it takes no
+ * slot of the inode cache and is not found by inode_get().  The filesystem
+ * reaches its inodes through its own structures, and the mount lists them
+ * for unmount (m_resident).
+ */
+#define FILESYSTEM_RESIDENT	0x00000002U
 
 struct file;
 struct inode;
@@ -168,6 +176,15 @@ struct mount {
 	struct mount *m_sibling;
 	void *m_data;
 	struct mount *m_next;
+
+	/*
+	 * The inodes of a FILESYSTEM_RESIDENT filesystem, which the inode cache
+	 * does not hold: the head of their list and how many are on it.  Both
+	 * are kept under the inode cache lock; the list stays empty for any
+	 * other filesystem.
+	 */
+	struct inode *m_resident;
+	unsigned m_resident_count;
 };
 
 /*

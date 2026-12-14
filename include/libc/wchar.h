@@ -78,6 +78,9 @@ long long wcstoll(const wchar_t *, wchar_t **, int);
 unsigned long long wcstoull(const wchar_t *, wchar_t **, int);
 size_t wcsftime(wchar_t *, size_t, const wchar_t *, const struct tm *);
 
+/* A stream that writes wide characters to a growing memory buffer. */
+FILE *open_wmemstream(wchar_t **, size_t *);
+
 int fwide(FILE *, int);
 wint_t fgetwc(FILE *);
 wint_t getwc(FILE *);

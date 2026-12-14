@@ -7,6 +7,11 @@
 
 /*
  * Implements the zedBSD C library crypt support.
+ *
+ * A setting that begins with "$6$" selects SHA-512.  A setting that begins
+ * with two characters of "./0-9A-Za-z" selects the traditional DES, which is
+ * kept to check old password hashes and for XSI conformance and is not used
+ * for new passwords.
  */
 
 #include <crypt.h>
@@ -16,6 +21,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "des-internal.h"
 
 #if defined(KERN_DYNAMIC_LIBC) || defined(KERN_STATIC_TLS)
 #define CRYPT_THREAD_LOCAL _Thread_local
@@ -70,6 +77,8 @@ static void sha_final(struct sha512_ctx *c, uint8_t out[64]);
 static void store64(uint8_t *p, uint64_t v);
 static void add_repeat(struct sha512_ctx *c, const uint8_t *p, size_t plen, size_t n);
 static void b64(char **out, unsigned b2, unsigned b1, unsigned b0, unsigned count);
+static int crypt64_index(char c);
+static char *crypt_des(const char *password, const char *setting, char output[14]);
 
 /*
  * Implements the crypt operation.
@@ -89,15 +98,41 @@ crypt(
 	size_t plen, slen, i;
 	unsigned long rounds = 5000;
 	int custom = 0;
+	int is_sha512;
+	int first_salt;
+	int second_salt;
 	char *end, *o;
 
 	/* Handles the password condition. */
-	if (!password || !setting || strncmp(setting, "$6$", 3)) {
+	if (!password || !setting) {
 		errno = EINVAL;
 
 		/* Reports that no result is available. */
 		return NULL;
 	}
+
+	/* Chooses between SHA-512 and the traditional DES by the start of the setting. */
+	is_sha512 = strncmp(setting, "$6$", 3) == 0;
+	if (!is_sha512) {
+		/* Takes the first two characters as the salt of the traditional DES. */
+		first_salt = crypt64_index(setting[0]);
+		second_salt = -1;
+		if (first_salt >= 0)
+			second_salt = crypt64_index(setting[1]);
+
+		/* Refuses a setting that is neither SHA-512 nor a two-character salt. */
+		if (second_salt < 0) {
+			errno = EINVAL;
+
+			/* Reports that no result is available. */
+			return NULL;
+		}
+
+		/* Returns the traditional DES hash. */
+		return crypt_des(password, setting, output);
+	}
+
+	/* Takes the salt that follows the "$6$" prefix. */
 	salt = setting + 3;
 
 	/* Selects the matching prefix. */
@@ -479,4 +514,118 @@ b64(
 		*(*out)++ = crypt64[v & 0x3fU];
 		v >>= 6;
 	}
+}
+
+/* Finds the number of a character in the 64 characters of crypt64, or -1. */
+static int
+crypt64_index(
+	char c)
+{
+	int i;
+
+	/* Rejects the terminator, which strchr would find. */
+	if (c == '\0')
+		return -1;
+
+	/* Searches the table. */
+	for (i = 0; i < 64; i++) {
+		if (crypt64[i] == c)
+			return i;
+	}
+
+	/* Reports that the character is not in the table. */
+	return -1;
+}
+
+/*
+ * Hashes a password with the traditional DES and a salt of two characters.
+ *
+ * The key is the low 7 bits of the first 8 characters of the password.  The
+ * salt exchanges pairs of entries of the expansion table.  A block of zeros
+ * is enciphered 25 times and its 64 bits, with 2 zero bits added, are written
+ * as 11 characters.  The result is the 2 salt characters and the 11 characters.
+ */
+static char *
+crypt_des(
+	const char *password,
+	const char *setting,
+	char output[14])
+{
+	unsigned char key[64];
+	unsigned char subkeys[16][48];
+	unsigned char block[66];
+	unsigned char expansion[48];
+	unsigned char swapped;
+	int salt_value[2];
+	unsigned byte;
+	unsigned i;
+	unsigned j;
+	unsigned group;
+	unsigned value;
+
+	/* Makes the 64 bits of the key from the first 8 characters; the parity bits stay 0. */
+	memset(key, 0, sizeof(key));
+	for (i = 0; i < 8; i++) {
+		/* Stops at the end of a short password. */
+		if (password[i] == '\0')
+			break;
+
+		/* Moves the low 7 bits of the character up and leaves the parity bit 0. */
+		byte = (((unsigned)(unsigned char)password[i]) << 1) & 0xffU;
+
+		/* Stores the 8 bits of the byte, most significant first. */
+		for (j = 0; j < 8; j++)
+			key[i * 8 + j] = (unsigned char)((byte >> (7 - j)) & 1U);
+	}
+
+	/* Makes the 16 round keys. */
+	__libc_des_schedule(key, subkeys);
+
+	/* Reads the salt characters as numbers. */
+	salt_value[0] = crypt64_index(setting[0]);
+	salt_value[1] = crypt64_index(setting[1]);
+
+	/* Makes the expansion table of this salt: a set bit exchanges two entries. */
+	memcpy(expansion, __libc_des_expansion, sizeof(expansion));
+	for (i = 0; i < 2; i++) {
+		for (j = 0; j < 6; j++) {
+			/* Leaves the pair alone when the salt bit is clear. */
+			if (((salt_value[i] >> j) & 1) == 0)
+				continue;
+
+			/* Exchanges the entry with the one 24 places later. */
+			swapped = expansion[6 * i + j];
+			expansion[6 * i + j] = expansion[6 * i + j + 24];
+			expansion[6 * i + j + 24] = swapped;
+		}
+	}
+
+	/* Enciphers a block of zeros 25 times. */
+	memset(block, 0, sizeof(block));
+	for (i = 0; i < 25; i++)
+		__libc_des_crypt_block(block, subkeys, expansion, 0);
+
+	/* Writes the salt and then the 66 bits (64 and 2 zero bits) as 11 characters. */
+	output[0] = setting[0];
+	output[1] = setting[1];
+	for (group = 0; group < 11; group++) {
+		/* Reads 6 bits, most significant first. */
+		value = 0;
+		for (j = 0; j < 6; j++)
+			value = (value << 1) | block[group * 6 + j];
+
+		/* Writes the character of the value. */
+		output[2 + group] = crypt64[value];
+	}
+
+	/* Ends the string. */
+	output[13] = '\0';
+
+	/* Leaves no secret behind. */
+	memset(key, 0, sizeof(key));
+	memset(subkeys, 0, sizeof(subkeys));
+	memset(block, 0, sizeof(block));
+
+	/* Returns the hash. */
+	return output;
 }

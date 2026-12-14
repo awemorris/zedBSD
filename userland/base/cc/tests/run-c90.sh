@@ -9,10 +9,13 @@
 # (--interp) or as zedBSD programs under QEMU (--qemu), and judges each by
 # its exit status, the absence of "not ok" lines and its last line.  The
 # last line is "run-c90: PASS n/m" or "run-c90: FAIL <names>".  Each suite
-# is compiled in its own language: -std=c89 for c90, -std=c99 for c99 and
-# -std=c17 for c17.
+# is compiled in its own language: -std=c89 for c90, -std=c99 for c99,
+# -std=c11 for c11, -std=c17 for c17 and -std=c23 for c23.  The c11 suite
+# runs the programs of tests/c17 (without the ones that check a value only
+# C17 defines), the other suites the programs of the directory of the same
+# name.
 #
-# usage: sh run-c90.sh --interp [-O0|-O1] [--target T] [--suite c90|c99|c17] [NAME...]
+# usage: sh run-c90.sh --interp [-O0|-O1] [--target T] [--suite c90|c99|c11|c17|c23] [NAME...]
 #        sh run-c90.sh --qemu ARCH [--static|--dynamic] [-O0|-O1] [--suite S] --tools DIR --sysroot DIR --out DIR [NAME...]
 #
 # The --interp mode runs every program of the suite that has one translation
@@ -23,8 +26,9 @@
 # also left to the guest.  The ccrun to use is
 # $ZCC_HOST_BIN/ccrun, or build/ws425-host/bin/ccrun of the tree (made by
 # run-host.sh).  A program passes when ccrun ends with "ccrun: exit 0", the
-# line before is "c90: NAME PASS n" (or "c99:"/"c17:" for the other suites)
-# and no line starts with "not ok".
+# line before is "c90: NAME PASS n" (or "c99:"/"c17:"/"c23:" for the other
+# suites; the c11 suite's programs say "c17:") and no line starts with
+# "not ok".
 #
 # The --qemu mode builds every program of the suite (a program listed in
 # multi.list from all of its NAME-*.c files, and NAME.c too when there is
@@ -41,7 +45,7 @@
 
 set -u
 
-usage="usage: sh run-c90.sh --interp [-O0|-O1] [--target T] [--suite c90|c99|c17] [NAME...] | --qemu ARCH [--static|--dynamic] [-O0|-O1] [--suite S] --tools DIR --sysroot DIR --out DIR [NAME...]"
+usage="usage: sh run-c90.sh --interp [-O0|-O1] [--target T] [--suite c90|c99|c11|c17|c23] [NAME...] | --qemu ARCH [--static|--dynamic] [-O0|-O1] [--suite S] --tools DIR --sysroot DIR --out DIR [NAME...]"
 
 # Refuses a call without arguments with the usage line.
 if [ $# -eq 0 ]; then
@@ -134,10 +138,13 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
-# The language of the suite: -std=c89 for c90, -std=c99 and -std=c17 for the others.
+# The language of the suite, the directory of its programs and the prefix of
+# their last lines: -std=c89 for c90, -std=c11 over the programs of tests/c17
+# for c11, -std=NAME over the programs of tests/NAME for the others.
 case $suite in
-c90) standard=c89 ;;
-c99|c17) standard=$suite ;;
+c90) standard=c89 program_suite=c90 ;;
+c11) standard=c11 program_suite=c17 ;;
+c99|c17|c23) standard=$suite program_suite=$suite ;;
 *)
 	echo "$usage" >&2
 	exit 2
@@ -179,16 +186,26 @@ else
 	mkdir -p "$outdir/bin" "$outdir/log"
 fi
 
-suite_dir=$script_dir/$suite
+# The programs the c11 suite leaves out: they check a value C17 alone defines.
+suite_excluded=
+if [ "$suite" = c11 ]; then
+	suite_excluded=" c17-6-10-8-predefined "
+fi
+
+suite_dir=$script_dir/$program_suite
 multi_list=$suite_dir/multi.list
 guest_list=$suite_dir/qemu.list
 
 # Lists the programs to run: the names given, or every program of the suite with one translation unit.
+names_given=$names
 if [ -z "$names" ]; then
 	for file in "$suite_dir"/*.c; do
 		name=$(basename "$file" .c)
 		case $name in
 		*-a|*-b) continue ;;
+		esac
+		case "$suite_excluded" in
+		*" $name "*) continue ;;
 		esac
 		# The first unit of a program of multi.list may be NAME.c; the program is listed once, below.
 		if [ -f "$multi_list" ] && grep -qx "$name" "$multi_list"; then
@@ -302,7 +319,7 @@ for name in $names; do
 		bad=1
 	fi
 	case $summary in
-	"$suite: $name PASS "*) ;;
+	"$program_suite: $name PASS "*) ;;
 	*) bad=1 ;;
 	esac
 	if grep -q '^not ok' "$output"; then
@@ -324,6 +341,10 @@ if [ -n "$skipped" ]; then
 fi
 if [ -n "$guest_only" ]; then
 	echo "run-c90: left for QEMU (qemu.list):$guest_only"
+fi
+
+if [ -n "$suite_excluded" ] && [ -z "$names_given" ]; then
+	echo "run-c90: left out of $suite (check a C17-only value):$suite_excluded"
 fi
 
 # The summary line.

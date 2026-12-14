@@ -14,6 +14,25 @@
 #include "intel-wifi-runtime.h"
 #include <kern/kcrt.h>
 
+/* The header sizes of the country answer versions 6 and 10, in bytes. */
+#define IWIFI_RUNTIME_MCC_V6_HEADER 20U
+#define IWIFI_RUNTIME_MCC_V10_HEADER 24U
+
+/*
+ * The bits of the version 10 capability word that the caps module reads, and
+ * where it reads them in the 16-bit word of version 6.
+ *
+ * Values referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/
+ * iwl-nvm-parse.c (iwl_get_reg_capa and the REG_CAPA_V* bit definitions).
+ */
+#define IWIFI_RUNTIME_MCC_V10_BIT_160 0x00000008U
+#define IWIFI_RUNTIME_MCC_V10_BIT_80 0x00000010U
+#define IWIFI_RUNTIME_MCC_V10_BIT_11AX_DISABLED 0x00002000U
+#define IWIFI_RUNTIME_MCC_V6_BIT_160 0x0008U
+#define IWIFI_RUNTIME_MCC_V6_BIT_80 0x0010U
+#define IWIFI_RUNTIME_MCC_V6_BIT_40 0x0100U
+#define IWIFI_RUNTIME_MCC_V6_BIT_11AX_DISABLED 0x0400U
+
 static int iwifi_runtime_profile_valid(const struct intel_wifi_runtime_profile *profile);
 static int iwifi_runtime_bit(const uint32_t *words, size_t count, unsigned int bit);
 static int iwifi_runtime_step_enabled(enum intel_wifi_runtime_step step, const struct intel_wifi_runtime_profile *profile);
@@ -21,6 +40,7 @@ static void iwifi_runtime_put_le32(uint8_t *bytes, uint32_t value);
 static void iwifi_runtime_put_le16(uint8_t *bytes, uint16_t value);
 static uint32_t iwifi_runtime_get_le32(const uint8_t *bytes);
 static uint16_t iwifi_runtime_get_le16(const uint8_t *bytes);
+static uint16_t iwifi_runtime_mcc_capabilities_v10(uint32_t word);
 static enum intel_wifi_runtime_step iwifi_runtime_next_step(enum intel_wifi_runtime_step step, const struct intel_wifi_runtime_profile *profile);
 
 /*
@@ -97,8 +117,12 @@ drv_intel_wifi_runtime_validate(
 		return INTEL_WIFI_RUNTIME_INVALID;
 
 	/* Refuses another country update answer layout. */
-	if (api->mcc_response_layout != 6U)
+	if (api->mcc_response_layout !=
+		    INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_VERSION &&
+	    api->mcc_response_layout !=
+		    INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V10_VERSION) {
 		return INTEL_WIFI_RUNTIME_UNSUPPORTED;
+	}
 
 	/* Refuses another power layout, beacon filter layout or station API. */
 	if (api->power_layout != 7U ||
@@ -217,6 +241,8 @@ drv_intel_wifi_runtime_command_encode(
 		encoded.opcode = INTEL_WIFI_RUNTIME_COUNTRY_UPDATE_OPCODE;
 		encoded.layout_version = INTEL_WIFI_RUNTIME_COUNTRY_UPDATE_VERSION;
 		encoded.response_version =
+			profile->country_response_version != 0U ?
+			profile->country_response_version :
 			INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_VERSION;
 		encoded.payload_length = INTEL_WIFI_RUNTIME_COUNTRY_UPDATE_SIZE;
 		iwifi_runtime_put_le16(encoded.payload,
@@ -254,7 +280,16 @@ drv_intel_wifi_runtime_command_encode(
 }
 
 /*
- * Decodes the answer to the country update: the country and its channels.
+ * Decodes the answer to the country update, version 6 or 10: the country and
+ * its channels.
+ *
+ * Version 6 has a 20-byte header with a 16-bit capability word; version 10
+ * has a 24-byte header with a 32-bit capability word.  Both are followed by
+ * one 32-bit flag word per channel.
+ *
+ * Values referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/
+ * nvm-reg.h (struct iwl_mcc_update_resp_v8: the field offsets of the version
+ * 10 header).
  */
 int
 drv_intel_wifi_runtime_mcc_decode(
@@ -264,6 +299,7 @@ drv_intel_wifi_runtime_mcc_decode(
 {
 	struct intel_wifi_runtime_mcc parsed;
 	size_t expected;
+	size_t header;
 	size_t index;
 	const uint8_t *bytes;
 
@@ -278,7 +314,8 @@ drv_intel_wifi_runtime_mcc_decode(
 	/* Refuses a message other than the country answer. */
 	if (message->group != INTEL_WIFI_RUNTIME_FAMILY_CLASSIC_WIDE ||
 	    message->opcode != INTEL_WIFI_RUNTIME_COUNTRY_UPDATE_OPCODE ||
-	    message->version != INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_VERSION) {
+	    (message->version != INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_VERSION &&
+	     message->version != INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V10_VERSION)) {
 		return INTEL_WIFI_RUNTIME_UNSUPPORTED;
 	}
 
@@ -286,23 +323,39 @@ drv_intel_wifi_runtime_mcc_decode(
 	if ((message->flags & INTEL_WIFI_PROTOCOL_COMMAND_FAILED_MASK) != 0U)
 		return INTEL_WIFI_RUNTIME_FAILED;
 
-	/* Refuses a payload shorter than the 20-byte header. */
-	if (message->payload == NULL || message->payload_length < 20U)
+	/* Refuses a payload shorter than the header of its version. */
+	if (message->version == INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V10_VERSION)
+		header = IWIFI_RUNTIME_MCC_V10_HEADER;
+	else
+		header = IWIFI_RUNTIME_MCC_V6_HEADER;
+	if (message->payload == NULL || message->payload_length < header)
 		return INTEL_WIFI_RUNTIME_TRUNCATED;
 
 	/*
-	 * Decodes the header.  Versions 4, 5 and 6 share this layout; the
-	 * reserved padding carries nothing.
+	 * Decodes the header.  Versions 4, 5 and 6 share the 20-byte layout;
+	 * the reserved padding carries nothing.
 	 */
 	bytes = message->payload;
 	kern_memset(&parsed, 0, sizeof(parsed));
 	parsed.status = iwifi_runtime_get_le32(bytes);
 	parsed.mcc = iwifi_runtime_get_le16(bytes + 4U);
-	parsed.capabilities = iwifi_runtime_get_le16(bytes + 6U);
-	parsed.time = iwifi_runtime_get_le16(bytes + 8U);
-	parsed.geographic_info = iwifi_runtime_get_le16(bytes + 10U);
-	parsed.source = bytes[12U];
-	parsed.channel_count = iwifi_runtime_get_le32(bytes + 16U);
+	parsed.answer_version = message->version;
+	if (message->version == INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V10_VERSION) {
+		parsed.capability_word = iwifi_runtime_get_le32(bytes + 8U);
+		parsed.capabilities =
+			iwifi_runtime_mcc_capabilities_v10(parsed.capability_word);
+		parsed.time = iwifi_runtime_get_le16(bytes + 12U);
+		parsed.geographic_info = iwifi_runtime_get_le16(bytes + 14U);
+		parsed.source = bytes[16U];
+		parsed.channel_count = iwifi_runtime_get_le32(bytes + 20U);
+	} else {
+		parsed.capabilities = iwifi_runtime_get_le16(bytes + 6U);
+		parsed.capability_word = parsed.capabilities;
+		parsed.time = iwifi_runtime_get_le16(bytes + 8U);
+		parsed.geographic_info = iwifi_runtime_get_le16(bytes + 10U);
+		parsed.source = bytes[12U];
+		parsed.channel_count = iwifi_runtime_get_le32(bytes + 16U);
+	}
 
 	/* Every documented status still carries a usable channel list. */
 	if (parsed.status > INTEL_WIFI_RUNTIME_COUNTRY_STATUS_MAX)
@@ -317,7 +370,7 @@ drv_intel_wifi_runtime_mcc_decode(
 		return INTEL_WIFI_RUNTIME_OVERSIZED;
 
 	/* Refuses a payload shorter than its channel list. */
-	expected = 20U + (size_t)parsed.channel_count * 4U;
+	expected = header + (size_t)parsed.channel_count * 4U;
 	if (message->payload_length < expected)
 		return INTEL_WIFI_RUNTIME_TRUNCATED;
 
@@ -328,7 +381,7 @@ drv_intel_wifi_runtime_mcc_decode(
 	/* Decodes the flag word of every channel. */
 	for (index = 0U; index < parsed.channel_count; index++) {
 		parsed.channel[index] =
-			iwifi_runtime_get_le32(bytes + 20U + index * 4U);
+			iwifi_runtime_get_le32(bytes + header + index * 4U);
 	}
 
 	/* Succeeded: publishes the answer. */
@@ -586,6 +639,32 @@ drv_intel_wifi_runtime_expire(
 }
 
 /*
+ * Returns the capability word of a version 10 answer in the bit positions of
+ * version 6, which the caps module reads: 160 MHz and 80 MHz as carried, 40
+ * MHz always allowed, and the 11ax disable bit moved from bit 13 to bit 10.
+ */
+static uint16_t
+iwifi_runtime_mcc_capabilities_v10(
+	uint32_t word)
+{
+	uint16_t capabilities;
+
+	/* The 40 MHz width is allowed in every country of this version. */
+	capabilities = IWIFI_RUNTIME_MCC_V6_BIT_40;
+
+	/* Moves the 160 MHz, 80 MHz and 11ax bits to their old places. */
+	if ((word & IWIFI_RUNTIME_MCC_V10_BIT_160) != 0U)
+		capabilities |= IWIFI_RUNTIME_MCC_V6_BIT_160;
+	if ((word & IWIFI_RUNTIME_MCC_V10_BIT_80) != 0U)
+		capabilities |= IWIFI_RUNTIME_MCC_V6_BIT_80;
+	if ((word & IWIFI_RUNTIME_MCC_V10_BIT_11AX_DISABLED) != 0U)
+		capabilities |= IWIFI_RUNTIME_MCC_V6_BIT_11AX_DISABLED;
+
+	/* Succeeded: the version 6 positions. */
+	return capabilities;
+}
+
+/*
  * Reports whether a runtime profile is one the runtime can run: 1 when it is,
  * 0 when not.
  */
@@ -606,6 +685,15 @@ iwifi_runtime_profile_valid(
 	    profile->rx_chain_mask > 0x07U ||
 	    profile->firmware_regulatory > 1U ||
 	    profile->ltr_enabled > 1U) {
+		return 0;
+	}
+
+	/* Rejects a country answer version the decoder does not read. */
+	if (profile->country_response_version != 0U &&
+	    profile->country_response_version !=
+		    INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_VERSION &&
+	    profile->country_response_version !=
+		    INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V10_VERSION) {
 		return 0;
 	}
 

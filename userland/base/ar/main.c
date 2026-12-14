@@ -32,6 +32,9 @@ struct index_symbol {
 static void usage(void);
 static void error_path(const char *path);
 static int selected(const struct archive_member *member, int argc, char **argv);
+static int take_operand(const struct archive_member *member, int argc, char **argv, unsigned char *taken);
+static int delete_members(struct archive_file *archive, int argc, char **argv, int verbose);
+static ssize_t replaceable(const struct archive_file *archive, const char *name, size_t added_first, size_t added_end, const unsigned char *claimed, size_t *original);
 static void verbose_name(const struct archive_member *member);
 static int print_member(const struct archive_member *member);
 static int extract_member(const struct archive_member *member, int verbose);
@@ -58,10 +61,12 @@ main(
 	int moved;
 	ssize_t found;
 	size_t target;
+	size_t added_first;
+	size_t original;
+	unsigned char *claimed;
+	unsigned char *taken;
 	size_t i_index_for;
 	size_t i_index_for1;
-	size_t i_index_for2;
-	size_t i_index_for3;
 	struct archive_file archive = {0};
 	char operation;
 	const char *position_name;
@@ -196,13 +201,28 @@ main(
 
 	/* Validates the selected operation. */
 	if (operation == 't' || operation == 'p' || operation == 'x') {
+		/* Marks the operands that already selected a member. */
+		taken = calloc(argc > argi ? (size_t)(argc - argi) : 1U,
+			       sizeof(*taken));
+		if (taken == NULL) {
+			error_path(archive_path);
+			archive_free(&archive);
+
+			/* Reports operation failure. */
+			return 1;
+		}
+
 		/* Process each remaining element. */
 		for (i_index_for = 0; i_index_for < archive.count; i_index_for++) {
 			member_local = &archive.members[i_index_for];
 
-			/* Validates the command-line arguments. */
-			if (member_local->special ||
-			    !selected(member_local, argc - argi, argv + argi))
+			/* Skips the symbol table. */
+			if (member_local->special)
+				continue;
+
+			/* Skips a member no operand selects. */
+			if (!take_operand(member_local, argc - argi, argv + argi,
+					  taken))
 				continue;
 
 			/* Validates the selected operation. */
@@ -227,6 +247,7 @@ main(
 				failed = 1;
 			}
 		}
+		free(taken);
 		archive_free(&archive);
 
 		/* Returns the computed result. */
@@ -250,22 +271,9 @@ main(
 
 	/* Validates the selected operation. */
 	if (operation == 'd') {
-		/* Process each remaining element. */
-		for (i_index_for2 = 0; i_index_for2 < archive.count;) {
-			/* Validates the command-line arguments. */
-			if (selected(&archive.members[i_index_for2], argc - argi,
-				     argv + argi)) {
-				/* Handles the verbose condition. */
-				if (verbose) {
-					printf("d - %s\n",
-					       archive.members[i_index_for2].name);
-				}
-				remove_at(&archive, i_index_for2);
-				modify = 1;
-			} else {
-				i_index_for2++;
-			}
-		}
+		/* Deletes one member for each operand. */
+		if (delete_members(&archive, argc - argi, argv + argi, verbose))
+			modify = 1;
 	} else if (operation == 'm') {
 		moved = move_members(&archive, position_name, after,
 			 argc - argi, argv + argi, verbose);
@@ -281,6 +289,22 @@ main(
 		target = position_name
 		    ? position(&archive, position_name, after)
 		    : archive.count;
+		added_first = target;
+
+		/*
+		 * Marks, by the member's place before this command, the
+		 * members an operand already replaced, so that several
+		 * operands with one name each take a member of their own.
+		 */
+		claimed = calloc(archive.count ? archive.count : 1U,
+				 sizeof(*claimed));
+		if (claimed == NULL) {
+			error_path(archive_path);
+			archive_free(&archive);
+
+			/* Reports operation failure. */
+			return 1;
+		}
 
 		/* Process each remaining command-line operand. */
 		for (; argi < argc; argi++) {
@@ -295,16 +319,14 @@ main(
 
 			/* Validates the selected operation. */
 			if (operation == 'r') {
-				/* Process each remaining element. */
-				for (i_index_for3 = 0; i_index_for3 < archive.count; i_index_for3++) {
-					/* Selects the matching value. */
-					if (!strcmp(archive.members[i_index_for3].name,
-						    member_local1.name)) {
-						found = (ssize_t)i_index_for3;
-						break;
-					}
-				}
+				found = replaceable(&archive, member_local1.name,
+						    added_first, target, claimed,
+						    &original);
 			}
+
+			/* Claims the member this operand replaces or keeps. */
+			if (found >= 0)
+				claimed[original] = 1;
 
 			/* Handles the found condition. */
 			if (found >= 0 && update &&
@@ -331,6 +353,7 @@ main(
 			}
 			modify = 1;
 		}
+		free(claimed);
 	} else if (operation == 's') {
 		modify = 1;
 	}
@@ -394,6 +417,138 @@ selected(
 
 	/* Reports successful completion. */
 	return 0;
+}
+
+/*
+ * Selects a member for -t, -p and -x.  With no operand every member is
+ * selected.  Otherwise each operand selects one member, the first one with
+ * its name that an earlier operand did not select, as BSD, GNU and LLVM ar
+ * do: "x.o" given twice selects both members named x.o, given once only the
+ * first.
+ */
+static int
+take_operand(
+	const struct archive_member *member,
+	int argc,
+	char **argv,
+	unsigned char *taken)
+{
+	int operand_for;
+
+	/* Selects every member when no operand is given. */
+	if (!argc)
+		return 1;
+
+	/* Takes the first operand with the member's name not yet taken. */
+	for (operand_for = 0; operand_for < argc; operand_for++) {
+		/* Skips an operand that already selected a member. */
+		if (taken[operand_for])
+			continue;
+
+		/* Selects the member with the operand's name. */
+		if (!strcmp(member->name, archive_basename(argv[operand_for]))) {
+			taken[operand_for] = 1;
+
+			/* Reports that the member is selected. */
+			return 1;
+		}
+	}
+
+	/* Reports that no operand selects the member. */
+	return 0;
+}
+
+/*
+ * Deletes, for each operand, the first member with its name, as BSD, GNU and
+ * LLVM ar do: an archive with two members of one name keeps the second when
+ * the name is given once.  Returns whether a member was deleted.
+ */
+static int
+delete_members(
+	struct archive_file *archive,
+	int argc,
+	char **argv,
+	int verbose)
+{
+	const char *name;
+	size_t index_for;
+	int operand_for;
+	int deleted;
+
+	deleted = 0;
+
+	/* Deletes the first member named by each operand. */
+	for (operand_for = 0; operand_for < argc; operand_for++) {
+		name = archive_basename(argv[operand_for]);
+
+		/* Finds the first member with the operand's name. */
+		for (index_for = 0; index_for < archive->count; index_for++) {
+			/* Stops at the member with the operand's name. */
+			if (!strcmp(archive->members[index_for].name, name))
+				break;
+		}
+
+		/* Skips an operand no member has the name of. */
+		if (index_for == archive->count)
+			continue;
+
+		/* Handles the verbose condition. */
+		if (verbose)
+			printf("d - %s\n", archive->members[index_for].name);
+		remove_at(archive, index_for);
+		deleted = 1;
+	}
+
+	/* Returns the computed result. */
+	return deleted;
+}
+
+/*
+ * Finds the member an -r operand named name replaces: the first member that
+ * was in the archive before this command and that no earlier operand
+ * replaced.  The members this command added sit at [added_first, added_end)
+ * and are never replaced, so two operands with one basename both stay, as
+ * BSD, GNU and LLVM ar keep them.  Stores the member's place before this
+ * command in *original and returns its index, or returns -1.
+ */
+static ssize_t
+replaceable(
+	const struct archive_file *archive,
+	const char *name,
+	size_t added_first,
+	size_t added_end,
+	const unsigned char *claimed,
+	size_t *original)
+{
+	size_t index_for;
+	size_t before;
+
+	/* Searches the members that were in the archive before this command. */
+	for (index_for = 0; index_for < archive->count; index_for++) {
+		/* Skips the members this command added. */
+		if (index_for >= added_first && index_for < added_end)
+			continue;
+
+		/* Maps the index to the member's place before this command. */
+		before = index_for;
+		if (index_for >= added_end)
+			before = index_for - (added_end - added_first);
+
+		/* Skips a member an earlier operand already replaced. */
+		if (claimed[before])
+			continue;
+
+		/* Selects the member with the operand's name. */
+		if (!strcmp(archive->members[index_for].name, name)) {
+			*original = before;
+
+			/* Returns the computed result. */
+			return (ssize_t)index_for;
+		}
+	}
+
+	/* Reports that no member is replaced. */
+	return -1;
 }
 
 /* Supports the verbose name operation. */

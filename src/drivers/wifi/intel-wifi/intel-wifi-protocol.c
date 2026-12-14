@@ -27,6 +27,8 @@ static uint16_t iwifi_protocol_get_le16(const uint8_t *bytes);
 static void iwifi_protocol_lmac_decode(const uint8_t *bytes, struct intel_wifi_protocol_lmac_alive *lmac);
 static uint32_t iwifi_protocol_get_le32(const uint8_t *bytes);
 static uint64_t iwifi_protocol_get_le64(const uint8_t *bytes);
+static int iwifi_protocol_table_validate(const struct intel_wifi_protocol_command_table *table, const struct iwifi_required_version *required, size_t required_count);
+static int iwifi_protocol_alive_decode_layout(const struct intel_wifi_protocol_message *message, uint32_t generation, uint8_t version, size_t size, struct intel_wifi_protocol_alive *alive);
 
 /*
  * The command versions the boot path depends on, as the pinned firmware
@@ -57,6 +59,118 @@ static const struct iwifi_required_version iwifi_api89_required[] = {
 	{0x0cU, 0xfeU, 99U, 1U}};
 
 /*
+ * The commands the driver sends and the notifications it reads when it runs a
+ * core 107 image, as the six core 107 images list them.
+ *
+ * Each row is family, opcode, command layout version and notification layout
+ * version; 99 is the image's "no version".  The six images list the same
+ * versions for these commands and differ only in commands the driver does not
+ * use.  The driver is refused an image that lists any of them differently,
+ * because the layouts it writes and reads are those versions.
+ *
+ * Value referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+ * intel/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode (command version record, type
+ * 48, read by zedBSD) and the five other *-c107.ucode images of the same tag.
+ */
+static const struct iwifi_required_version iwifi_core107_required[] = {
+	{0x00U, 0x01U, 99U, 8U},
+	{0x00U, 0xc1U, 99U, 9U},
+	{0x00U, 0xc5U, 99U, 7U},
+	{0x01U, 0x08U, 6U, 0U},
+	{0x01U, 0x0cU, 5U, 0U},
+	{0x01U, 0x0dU, 18U, 0U},
+	{0x01U, 0x0eU, 1U, 0U},
+	{0x01U, 0x1cU, 12U, 9U},
+	{0x01U, 0x77U, 7U, 0U},
+	{0x01U, 0x98U, 1U, 0U},
+	{0x01U, 0x9bU, 6U, 0U},
+	{0x01U, 0xa9U, 3U, 0U},
+	{0x01U, 0xc8U, 1U, 10U},
+	{0x01U, 0xd0U, 1U, 0U},
+	{0x01U, 0xd2U, 4U, 0U},
+	{0x01U, 0xeeU, 3U, 0U},
+	{0x02U, 0x01U, 2U, 0U},
+	{0x03U, 0x05U, 2U, 0U},
+	{0x03U, 0x08U, 4U, 0U},
+	{0x03U, 0x09U, 8U, 0U},
+	{0x03U, 0x0aU, 3U, 0U},
+	{0x03U, 0xfbU, 99U, 3U},
+	{0x04U, 0x04U, 1U, 0U},
+	{0x05U, 0x08U, 3U, 0U},
+	{0x05U, 0x0fU, 6U, 0U},
+	{0x05U, 0x16U, 2U, 1U},
+	{0x05U, 0x17U, 3U, 2U},
+	{0x05U, 0x18U, 1U, 0U},
+	{0x05U, 0xf7U, 99U, 4U},
+	{0x0cU, 0x00U, 1U, 0U},
+	{0x0cU, 0x02U, 1U, 5U},
+	{0x0cU, 0xfeU, 99U, 1U}};
+
+/*
+ * The same list for the API 100 images, without the ALIVE row, which is
+ * checked separately because the two API 100 images list its notification at
+ * version 7 and at version 8.
+ *
+ * Value referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+ * intel/iwlwifi/iwlwifi-bz-b0-gf-a0-100.ucode and
+ * intel/iwlwifi/iwlwifi-sc-a0-gf-a0-100.ucode (command version record, type
+ * 48, read by zedBSD).
+ */
+static const struct iwifi_required_version iwifi_api100_required[] = {
+	{0x00U, 0xc1U, 99U, 5U},
+	{0x00U, 0xc5U, 99U, 5U},
+	{0x01U, 0x08U, 4U, 0U},
+	{0x01U, 0x0cU, 5U, 0U},
+	{0x01U, 0x0dU, 17U, 0U},
+	{0x01U, 0x0eU, 1U, 0U},
+	{0x01U, 0x1cU, 10U, 8U},
+	{0x01U, 0x77U, 7U, 0U},
+	{0x01U, 0x98U, 1U, 0U},
+	{0x01U, 0x9bU, 6U, 0U},
+	{0x01U, 0xa9U, 1U, 0U},
+	{0x01U, 0xc8U, 1U, 6U},
+	{0x01U, 0xd0U, 1U, 0U},
+	{0x01U, 0xd2U, 4U, 0U},
+	{0x01U, 0xeeU, 3U, 0U},
+	{0x02U, 0x01U, 2U, 0U},
+	{0x03U, 0x05U, 2U, 0U},
+	{0x03U, 0x08U, 3U, 0U},
+	{0x03U, 0x09U, 7U, 0U},
+	{0x03U, 0x0aU, 2U, 0U},
+	{0x03U, 0xfbU, 99U, 3U},
+	{0x04U, 0x04U, 1U, 0U},
+	{0x05U, 0x08U, 3U, 0U},
+	{0x05U, 0x0fU, 4U, 0U},
+	{0x05U, 0x16U, 2U, 1U},
+	{0x05U, 0x17U, 3U, 2U},
+	{0x05U, 0x18U, 1U, 0U},
+	{0x05U, 0xf7U, 99U, 3U},
+	{0x0cU, 0x00U, 1U, 0U},
+	{0x0cU, 0x02U, 1U, 4U},
+	{0x0cU, 0xfeU, 99U, 1U}};
+
+/*
+ * The commands that neither the API 100 nor the core 107 images list.  The
+ * versions of a row are not used.
+ *
+ * Value referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+ * intel/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode and
+ * iwlwifi-bz-b0-gf-a0-100.ucode (command version record, type 48, read by
+ * zedBSD).
+ */
+static const struct iwifi_required_version iwifi_profile_absent[] = {
+	{0x02U, 0x03U, 0U, 0U},
+	{0x00U, 0x04U, 0U, 0U},
+	{0x05U, 0x00U, 0U, 0U}};
+
+/* The ALIVE notification versions the two API 100 images list. */
+#define IWIFI_API100_ALIVE_VERSION_LOW 7U
+#define IWIFI_API100_ALIVE_VERSION_HIGH 8U
+
+/*
  * Takes the command version record of an image as a table, without copying it.
  */
 int
@@ -77,9 +191,9 @@ drv_intel_wifi_protocol_command_table_parse(
 		return INTEL_WIFI_PROTOCOL_TRUNCATED;
 	}
 
-	/* Refuses more entries than the pinned image carries. */
+	/* Refuses more entries than any pinned image carries. */
 	parsed.count = length / INTEL_WIFI_PROTOCOL_COMMAND_VERSION_ENTRY_SIZE;
-	if (parsed.count > INTEL_WIFI_PROTOCOL_API89_COMMAND_COUNT)
+	if (parsed.count > INTEL_WIFI_PROTOCOL_COMMAND_COUNT_MAX)
 		return INTEL_WIFI_PROTOCOL_OVERSIZED;
 
 	/* Publishes the table. */
@@ -110,7 +224,7 @@ drv_intel_wifi_protocol_command_version_lookup(
 	    version == NULL ||
 	    table->bytes == NULL ||
 	    table->count == 0U ||
-	    table->count > INTEL_WIFI_PROTOCOL_API89_COMMAND_COUNT) {
+	    table->count > INTEL_WIFI_PROTOCOL_COMMAND_COUNT_MAX) {
 		return INTEL_WIFI_PROTOCOL_INVALID;
 	}
 
@@ -187,38 +301,65 @@ drv_intel_wifi_protocol_command_table_validate_api89(
  * Checks that a command-version table speaks the core 107 command set the
  * driver encodes.
  *
- * Not implemented yet: refuses every table.
+ * The count is not checked here: the six core 107 images share the list and
+ * their count is checked against the pinned image when the file is loaded.
  */
 int
 drv_intel_wifi_protocol_command_table_validate_core107(
 	const struct intel_wifi_protocol_command_table *table)
 {
-	(void)table;
-
-	/* Not implemented yet. */
-	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	/* Requires the core 107 list and the absent list. */
+	return iwifi_protocol_table_validate(
+		table, iwifi_core107_required,
+		sizeof(iwifi_core107_required) /
+			sizeof(iwifi_core107_required[0]));
 }
 
 /*
  * Checks that a command-version table speaks the API 100 command set the
  * driver encodes.
  *
- * Not implemented yet: refuses every table.
+ * The two API 100 images differ in the ALIVE notification version, 7 for the
+ * Bz image and 8 for the Sc image, and both are accepted.
  */
 int
 drv_intel_wifi_protocol_command_table_validate_api100(
 	const struct intel_wifi_protocol_command_table *table)
 {
-	(void)table;
+	struct intel_wifi_protocol_command_version alive;
+	int result;
 
-	/* Not implemented yet. */
-	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	/* Requires the API 100 list and the absent list. */
+	result = iwifi_protocol_table_validate(
+		table, iwifi_api100_required,
+		sizeof(iwifi_api100_required) /
+			sizeof(iwifi_api100_required[0]));
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return result;
+
+	/* Finds the ALIVE notification, which has no command version. */
+	result = drv_intel_wifi_protocol_command_version_lookup(
+		table, INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+		INTEL_WIFI_PROTOCOL_ALIVE_OPCODE, &alive);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return result;
+
+	/* Refuses an ALIVE command version other than "none". */
+	if (alive.command_version != INTEL_WIFI_PROTOCOL_UNKNOWN_VERSION)
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+
+	/* Refuses an ALIVE notification version other than 7 and 8. */
+	if (alive.notification_version != IWIFI_API100_ALIVE_VERSION_LOW &&
+	    alive.notification_version != IWIFI_API100_ALIVE_VERSION_HIGH) {
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
+	/* Succeeded: the table is one of the two pinned API 100 images'. */
+	return INTEL_WIFI_PROTOCOL_OK;
 }
 
 /*
  * Decodes an ALIVE notification of version 8.
- *
- * Not implemented yet: refuses every notification.
  */
 int
 drv_intel_wifi_protocol_alive_decode_v8(
@@ -226,12 +367,10 @@ drv_intel_wifi_protocol_alive_decode_v8(
 	uint32_t generation,
 	struct intel_wifi_protocol_alive *alive)
 {
-	(void)message;
-	(void)generation;
-	(void)alive;
-
-	/* Not implemented yet. */
-	return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	/* Decodes the 152-byte layout. */
+	return iwifi_protocol_alive_decode_layout(
+		message, generation, INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION,
+		INTEL_WIFI_PROTOCOL_ALIVE_V8_SIZE, alive);
 }
 
 /*
@@ -282,7 +421,7 @@ drv_intel_wifi_protocol_command_response_validate(
 }
 
 /*
- * Decodes the ALIVE notification of a firmware start.
+ * Decodes the ALIVE notification of a firmware start, version 6 or 7.
  */
 int
 drv_intel_wifi_protocol_alive_decode(
@@ -290,79 +429,19 @@ drv_intel_wifi_protocol_alive_decode(
 	uint32_t generation,
 	struct intel_wifi_protocol_alive *alive)
 {
-	struct intel_wifi_protocol_alive decoded;
-	const uint8_t *bytes;
-	int result;
+	uint8_t version;
 
-	/* Refuses a missing output. */
-	if (alive == NULL)
-		return INTEL_WIFI_PROTOCOL_INVALID;
-
-	/* Checks the notification's identity and exact size. */
-	result = iwifi_protocol_message_validate(
-		message, INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
-		INTEL_WIFI_PROTOCOL_ALIVE_OPCODE,
-		INTEL_WIFI_PROTOCOL_ALIVE_VERSION, generation,
-		INTEL_WIFI_PROTOCOL_ALIVE_SIZE,
-		INTEL_WIFI_PROTOCOL_ALIVE_SIZE);
-	if (result != INTEL_WIFI_PROTOCOL_OK)
-		return result;
-
-	/* Decodes every field of the notification. */
-	bytes = message->payload;
-	kern_memset(&decoded, 0, sizeof(decoded));
-	decoded.status = iwifi_protocol_get_le16(bytes);
-	decoded.flags = iwifi_protocol_get_le16(bytes + 2U);
-	iwifi_protocol_lmac_decode(bytes + 4U, &decoded.lmac[0]);
-	iwifi_protocol_lmac_decode(bytes + 52U, &decoded.lmac[1]);
-	decoded.umac.major = iwifi_protocol_get_le32(bytes + 100U);
-	decoded.umac.minor = iwifi_protocol_get_le32(bytes + 104U);
-	decoded.umac.upper_error_log_address = iwifi_protocol_get_le32(bytes + 108U);
-	decoded.umac.trace_buffer_address = iwifi_protocol_get_le32(bytes + 112U);
-	decoded.sku[0] = iwifi_protocol_get_le32(bytes + 116U);
-	decoded.sku[1] = iwifi_protocol_get_le32(bytes + 120U);
-	decoded.sku[2] = iwifi_protocol_get_le32(bytes + 124U);
-	decoded.restore_region_base = iwifi_protocol_get_le64(bytes + 128U);
-	decoded.restore_region_size = iwifi_protocol_get_le32(bytes + 136U);
-	decoded.restore_region_enabled = iwifi_protocol_get_le32(bytes + 140U);
-
-	/* Refuses a firmware that reports an error status. */
-	if (decoded.status != INTEL_WIFI_PROTOCOL_ALIVE_HEALTHY)
-		return INTEL_WIFI_PROTOCOL_FAILED;
-
-	/* Refuses a notification without a board signature. */
-	if ((decoded.sku[0] | decoded.sku[1] | decoded.sku[2]) == 0U)
-		return INTEL_WIFI_PROTOCOL_MISSING;
-
-	/*
-	 * Refuses a firmware that asks for a restore region: the driver has
-	 * none.
-	 */
-	if (decoded.restore_region_enabled != 0U) {
-		/*
-		 * A restore region must be inside the address space even to be
-		 * refused as unsupported.
-		 */
-	if (decoded.restore_region_base == 0U ||
-	    decoded.restore_region_size == 0U ||
-	    UINT64_MAX - decoded.restore_region_base <
-		    decoded.restore_region_size) {
-			return INTEL_WIFI_PROTOCOL_INVALID;
-		}
-
-		/* Refuses the restore region the driver cannot provide. */
-		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	/* Takes the version the message carries when it is 7, else 6. */
+	version = INTEL_WIFI_PROTOCOL_ALIVE_VERSION;
+	if (message != NULL &&
+	    message->version == INTEL_WIFI_PROTOCOL_ALIVE_V7_VERSION) {
+		version = INTEL_WIFI_PROTOCOL_ALIVE_V7_VERSION;
 	}
 
-	/* Refuses a restore region that is described but not enabled. */
-	if (decoded.restore_region_base != 0U ||
-	    decoded.restore_region_size != 0U) {
-		return INTEL_WIFI_PROTOCOL_INVALID;
-	}
-
-	/* Succeeded: publishes the decoded notification. */
-	*alive = decoded;
-	return INTEL_WIFI_PROTOCOL_OK;
+	/* Decodes the 144-byte layout. */
+	return iwifi_protocol_alive_decode_layout(
+		message, generation, version, INTEL_WIFI_PROTOCOL_ALIVE_SIZE,
+		alive);
 }
 
 /*
@@ -516,6 +595,7 @@ drv_intel_wifi_protocol_nvm_query_decode(
 	const uint8_t *bytes;
 	uint32_t tx_chains, rx_chains;
 	size_t index, channel_count, channel_offset;
+	size_t answer_size;
 	int result;
 
 	/* Refuses missing arguments. */
@@ -524,13 +604,32 @@ drv_intel_wifi_protocol_nvm_query_decode(
 
 	/* Refuses a pending command other than the NVM query. */
 	if (pending->group != INTEL_WIFI_PROTOCOL_FAMILY_REGULATORY_STORE ||
-	    pending->opcode != INTEL_WIFI_PROTOCOL_NVM_QUERY_OPCODE ||
-	    pending->response_version !=
-		    INTEL_WIFI_PROTOCOL_NVM_QUERY_VERSION ||
-	    pending->minimum_response_length !=
-		    INTEL_WIFI_PROTOCOL_NVM_QUERY_SIZE ||
-	    pending->maximum_response_length !=
-		    INTEL_WIFI_PROTOCOL_NVM_QUERY_SIZE) {
+	    pending->opcode != INTEL_WIFI_PROTOCOL_NVM_QUERY_OPCODE) {
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
+	/*
+	 * Takes the answer size of the version the command waits for: 468
+	 * bytes for version 4, 488 for version 5, whose five more channel words
+	 * follow the first 110 that both versions read.
+	 *
+	 * Values referenced: Linux v7.3
+	 * drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h (struct
+	 * iwl_nvm_get_info_rsp, IWL_NUM_CHANNELS_V3).
+	 */
+	if (pending->response_version == INTEL_WIFI_PROTOCOL_NVM_QUERY_VERSION) {
+		answer_size = INTEL_WIFI_PROTOCOL_NVM_QUERY_SIZE;
+	} else if (pending->response_version ==
+		   INTEL_WIFI_PROTOCOL_NVM_QUERY_V5_VERSION) {
+		answer_size = INTEL_WIFI_PROTOCOL_NVM_QUERY_V5_SIZE;
+	} else {
+		/* Refuses an answer version the driver does not read. */
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
+	/* Refuses a command whose answer length is not that size exactly. */
+	if (pending->minimum_response_length != answer_size ||
+	    pending->maximum_response_length != answer_size) {
 		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
 	}
 
@@ -743,6 +842,158 @@ iwifi_protocol_required_version(
 	}
 
 	/* Succeeded: the table lists the required versions. */
+	return INTEL_WIFI_PROTOCOL_OK;
+}
+
+/*
+ * Checks a command-version table against a profile's required list and the
+ * absent list.
+ *
+ * The table must end with the all-zero mark, list every row of the required
+ * list at exactly its versions, and list none of the absent commands.
+ */
+static int
+iwifi_protocol_table_validate(
+	const struct intel_wifi_protocol_command_table *table,
+	const struct iwifi_required_version *required,
+	size_t required_count)
+{
+	struct intel_wifi_protocol_command_version sentinel;
+	struct intel_wifi_protocol_command_version listed;
+	size_t index;
+	int result;
+
+	/* Refuses a missing table and a count the lookup cannot take. */
+	if (table == NULL || table->bytes == NULL || table->count == 0U ||
+	    table->count > INTEL_WIFI_PROTOCOL_COMMAND_COUNT_MAX) {
+		return INTEL_WIFI_PROTOCOL_INVALID;
+	}
+
+	/* Reads the last entry, which must be the all-zero end mark. */
+	iwifi_protocol_version_at(table, table->count - 1U, &sentinel);
+	if (sentinel.opcode != 0U ||
+	    sentinel.group != 0U ||
+	    sentinel.command_version != 0U ||
+	    sentinel.notification_version != 0U) {
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
+	/* Requires every version of the profile's list. */
+	for (index = 0U; index < required_count; index++) {
+		/* Refuses the table at the first version that differs. */
+		result = iwifi_protocol_required_version(table,
+							 &required[index]);
+		if (result != INTEL_WIFI_PROTOCOL_OK)
+			return result;
+	}
+
+	/* Requires that the commands of the absent list are not listed. */
+	for (index = 0U; index < sizeof(iwifi_profile_absent) /
+					 sizeof(iwifi_profile_absent[0]);
+	     index++) {
+		/* A command listed, even twice, refuses the table. */
+		result = drv_intel_wifi_protocol_command_version_lookup(
+			table, iwifi_profile_absent[index].group,
+			iwifi_profile_absent[index].opcode, &listed);
+		if (result != INTEL_WIFI_PROTOCOL_MISSING)
+			return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
+	/* Succeeded: the table lists the profile's versions. */
+	return INTEL_WIFI_PROTOCOL_OK;
+}
+
+/*
+ * Decodes an ALIVE notification of one of the two layouts: the 144-byte
+ * layout of versions 6 and 7, or the 152-byte layout of version 8, whose last
+ * eight bytes are the platform id.
+ *
+ * Value referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/alive.h (struct iwl_alive_ntf_v7
+ * and struct iwl_alive_ntf).
+ */
+static int
+iwifi_protocol_alive_decode_layout(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	uint8_t version,
+	size_t size,
+	struct intel_wifi_protocol_alive *alive)
+{
+	struct intel_wifi_protocol_alive decoded;
+	const uint8_t *bytes;
+	int result;
+
+	/* Refuses a missing output. */
+	if (alive == NULL)
+		return INTEL_WIFI_PROTOCOL_INVALID;
+
+	/* Checks the notification's identity and exact size. */
+	result = iwifi_protocol_message_validate(
+		message, INTEL_WIFI_PROTOCOL_FAMILY_CLASSIC,
+		INTEL_WIFI_PROTOCOL_ALIVE_OPCODE, version, generation, size,
+		size);
+	if (result != INTEL_WIFI_PROTOCOL_OK)
+		return result;
+
+	/* Decodes every field of the notification. */
+	bytes = message->payload;
+	kern_memset(&decoded, 0, sizeof(decoded));
+	decoded.status = iwifi_protocol_get_le16(bytes);
+	decoded.flags = iwifi_protocol_get_le16(bytes + 2U);
+	iwifi_protocol_lmac_decode(bytes + 4U, &decoded.lmac[0]);
+	iwifi_protocol_lmac_decode(bytes + 52U, &decoded.lmac[1]);
+	decoded.umac.major = iwifi_protocol_get_le32(bytes + 100U);
+	decoded.umac.minor = iwifi_protocol_get_le32(bytes + 104U);
+	decoded.umac.upper_error_log_address = iwifi_protocol_get_le32(bytes + 108U);
+	decoded.umac.trace_buffer_address = iwifi_protocol_get_le32(bytes + 112U);
+	decoded.sku[0] = iwifi_protocol_get_le32(bytes + 116U);
+	decoded.sku[1] = iwifi_protocol_get_le32(bytes + 120U);
+	decoded.sku[2] = iwifi_protocol_get_le32(bytes + 124U);
+	decoded.restore_region_base = iwifi_protocol_get_le64(bytes + 128U);
+	decoded.restore_region_size = iwifi_protocol_get_le32(bytes + 136U);
+	decoded.restore_region_enabled = iwifi_protocol_get_le32(bytes + 140U);
+
+	/* Reads the platform id that follows the 144 bytes of the older layout. */
+	if (size == INTEL_WIFI_PROTOCOL_ALIVE_V8_SIZE)
+		decoded.platform_id = iwifi_protocol_get_le64(bytes + 144U);
+
+	/* Refuses a firmware that reports an error status. */
+	if (decoded.status != INTEL_WIFI_PROTOCOL_ALIVE_HEALTHY)
+		return INTEL_WIFI_PROTOCOL_FAILED;
+
+	/* Refuses a notification without a board signature. */
+	if ((decoded.sku[0] | decoded.sku[1] | decoded.sku[2]) == 0U)
+		return INTEL_WIFI_PROTOCOL_MISSING;
+
+	/*
+	 * Refuses a firmware that asks for a restore region: the driver has
+	 * none.
+	 */
+	if (decoded.restore_region_enabled != 0U) {
+		/*
+		 * A restore region must be inside the address space even to be
+		 * refused as unsupported.
+		 */
+		if (decoded.restore_region_base == 0U ||
+		    decoded.restore_region_size == 0U ||
+		    UINT64_MAX - decoded.restore_region_base <
+			    decoded.restore_region_size) {
+			return INTEL_WIFI_PROTOCOL_INVALID;
+		}
+
+		/* Refuses the restore region the driver cannot provide. */
+		return INTEL_WIFI_PROTOCOL_UNSUPPORTED;
+	}
+
+	/* Refuses a restore region that is described but not enabled. */
+	if (decoded.restore_region_base != 0U ||
+	    decoded.restore_region_size != 0U) {
+		return INTEL_WIFI_PROTOCOL_INVALID;
+	}
+
+	/* Succeeded: publishes the decoded notification. */
+	*alive = decoded;
 	return INTEL_WIFI_PROTOCOL_OK;
 }
 

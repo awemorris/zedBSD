@@ -97,6 +97,58 @@ drv_xe_panel_size_mm(
 	uint32_t *width_mm,
 	uint32_t *height_mm);
 
+/* The bytes of the panel's EDID read at most: the base block and three extensions. */
+#define XE_PANEL_EDID_BYTES		(4U * 128U)
+
+/*
+ * What the panel's sink says over the eDP AUX channel: its EDID (the base
+ * block and as many extensions as it counts, at most three), the bytes
+ * read (0 when the base block failed) and the error of the first block
+ * that failed (0 when none), and the DPCD's DOWN_STREAM_PORT_COUNT (0x007)
+ * and DOWNSPREAD_CTRL (0x107) bytes with the error of their read (0 when
+ * both were read).
+ *
+ * The caller owns it (about 530 bytes: a kernel caller allocates it);
+ * drv_xe_panel_sink() fills all of it.
+ */
+struct xe_panel_sink {
+	uint8_t edid[XE_PANEL_EDID_BYTES];
+	uint32_t edid_length;
+	int edid_error;
+	uint8_t port_count;
+	uint8_t downspread;
+	int dpcd_error;
+};
+
+/*
+ * Reads what the panel the firmware's pipe shows says of itself over the
+ * eDP AUX channel of the port that pipe's transcoder drives (found as
+ * drv_xe_panel_size_mm() finds it): the EDID's base block, then each
+ * extension it counts (byte 126, at most three) until the first that
+ * fails, then the DPCD bytes 0x007 and 0x107, one byte each.  The
+ * channel's power is asked for first and left asked for.
+ *
+ * *sink is zeroed first.  When the port has no channel or the channel
+ * cannot be set up, edid_length is 0 and edid_error and dpcd_error are
+ * that error, which is returned.  Otherwise 0 is returned, and the reads'
+ * errors (ENXIO, ETIMEDOUT, EIO from the AUX channel) are in the sink's
+ * fields: edid_length 0 with edid_error when the base block failed, the
+ * blocks before the failed one when an extension failed.
+ *
+ * Called only at the start, before the panel's light is taken, while
+ * nothing else uses the channel.  May sleep.
+ *
+ * XXX: whether a refresh change also needs the sink told to ignore the
+ * stream's timing parameters (DPCD 0x107 bit 7 set, the other bits kept,
+ * read back) is not known; when it does, the function that sets it is
+ * declared here, taking the light's lock while the light uses the channel.
+ */
+int
+drv_xe_panel_sink(
+	struct xe_device *device,
+	unsigned pipe,
+	struct xe_panel_sink *sink);
+
 /* Withdraws the light and turns it on again; nothing may use it any more. */
 void
 drv_xe_backlight_fini(

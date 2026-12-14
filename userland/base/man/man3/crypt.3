@@ -13,9 +13,15 @@ Standard C Library (libc)
 .B crypt
 hashes
 .I password
-with the SHA-512 based scheme.
+with the scheme that
 .I setting
-has the form
+selects.
+.PP
+A
+.I setting
+that begins with
+.I $6$
+selects the SHA-512 based scheme and has the form
 .IR $6$[rounds=N$]salt[$...] .
 Of the salt, at most 16 characters are used.
 .I N
@@ -32,6 +38,23 @@ The result of a previous call can therefore be passed as
 .I setting
 to check a password.
 .PP
+A
+.I setting
+whose first two characters are both in the alphabet
+.B ./0\-9A\-Za\-z
+selects the traditional DES scheme.
+Only these two characters are the salt; the rest of
+.I setting
+is not looked at, so the result of a previous call can be passed as
+.I setting
+to check a password.
+Only the first 8 characters of
+.I password
+are used, and only their low 7 bits.
+The result is the 2 salt characters followed by 11 characters of the hash in the same alphabet, 13 characters in all.
+This scheme is kept to check old hashes and for XSI conformance; new passwords use
+.IR $6$ .
+.PP
 The result is in a static buffer of 192 bytes.
 .SH RETURN VALUE
 The hashed string, or a null pointer on failure.
@@ -43,16 +66,20 @@ or
 .I setting
 is a null pointer, or
 .I setting
-does not begin with
-.IR $6$ ,
-or
+begins neither with
+.I $6$
+nor with two characters of the alphabet above, or, in the
+.I $6$
+scheme,
 .I rounds=
 is not followed by a number ended with
 .BR $ .
 .TP
 .B E2BIG
 .I password
-is longer than 4096 bytes.
+is longer than 4096 bytes (the
+.I $6$
+scheme).
 .TP
 .B ENOMEM
 Memory allocation for the computation failed.
@@ -61,8 +88,8 @@ Not in POSIX as implemented here; the algorithm follows the published SHA-crypt 
 .SH NOTES
 Only the
 .I $6$
-scheme is supported.
-The traditional DES, MD5
+scheme and the traditional DES are supported.
+The MD5
 .RI ( $1$ ),
 SHA-256
 .RI ( $5$ )
