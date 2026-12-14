@@ -513,6 +513,12 @@ test_c23_keywords(void)
 		fe_test_close(&unit);
 	}
 
+	/* The diagnostics call the type bool in C23 and _Bool before. */
+	CHECK_I64(diagnostics_have("bool *p;\nint *q = p;\n", FE_STD_C23, "from 'pointer to bool' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("_Bool *p;\nint *q = p;\n", FE_STD_C17, "from 'pointer to _Bool' to 'pointer to int'"), 1);
+	CHECK_I64(diagnostics_have("extern bool a[];\nunsigned long n = sizeof(a);\n", FE_STD_C23, "size of incomplete type 'array[] of bool'"), 1);
+	CHECK_I64(diagnostics_have("extern _Bool a[];\nunsigned long n = sizeof(a);\n", FE_STD_C17, "size of incomplete type 'array[] of _Bool'"), 1);
+
 	/* The old spellings are still keywords. */
 	CHECK_U64(count_errors("_Bool b;\n_Alignas(8) int a;\n_Static_assert(_Alignof(char) == 1, \"a\");\n_Thread_local static int t;\n", FE_STD_C23), 0);
 

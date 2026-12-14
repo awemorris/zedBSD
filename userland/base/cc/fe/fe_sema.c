@@ -1047,8 +1047,8 @@ is_returns_twice(
  * Values referenced: [C23] 6.4.1 paragraph 3 (bool is the spelling of _Bool
  * in C23).
  *
- * The words are those of fe_type_print; the word _Bool that stands for the
- * type (not the tag of a structure) becomes bool in C23.
+ * The words are those of fe_type_print; the word _Bool becomes bool in C23
+ * (a keyword is no tag, so every _Bool in the words is the type).
  */
 static void
 print_type_words(
@@ -1060,9 +1060,8 @@ print_type_words(
 	const char *text;
 	size_t length;
 	size_t index;
-	int is_word_start;
-	int is_word_end;
-	int is_tag;
+	int is_word;
+	int differs;
 
 	/* A standard before C23 has the words as they are. */
 	if (ctx->options->standard < FE_STD_C23) {
@@ -1077,27 +1076,21 @@ print_type_words(
 
 	/* Copies the words, changing the whole word _Bool. */
 	for (index = 0; index < length; index++) {
-		is_word_start = 0;
-		if (index == 0 || text[index - 1] == ' ')
-			is_word_start = 1;
+		/* The word is five letters, after the start or a space, and before the end, a space, a comma or a parenthesis. */
+		is_word = 0;
+		if (index + 5 <= length) {
+			differs = strncmp(text + index, "_Bool", 5);
+			if (differs == 0)
+				is_word = 1;
+		}
 
-		/* The word is five letters and ends at the end, a space, a comma or a parenthesis. */
-		is_word_end = 0;
-		if (index + 5 == length)
-			is_word_end = 1;
-		else if (index + 5 < length && (text[index + 5] == ' ' || text[index + 5] == ',' || text[index + 5] == ')'))
-			is_word_end = 1;
+		if (is_word != 0 && index > 0 && text[index - 1] != ' ')
+			is_word = 0;
 
-		/* The tag of a structure, union or enumeration is a name, not the type. */
-		is_tag = 0;
-		if (index >= 7 && strncmp(text + index - 7, "struct ", 7) == 0)
-			is_tag = 1;
-		else if (index >= 6 && strncmp(text + index - 6, "union ", 6) == 0)
-			is_tag = 1;
-		else if (index >= 5 && strncmp(text + index - 5, "enum ", 5) == 0)
-			is_tag = 1;
+		if (is_word != 0 && index + 5 < length && text[index + 5] != ' ' && text[index + 5] != ',' && text[index + 5] != ')')
+			is_word = 0;
 
-		if (is_word_start != 0 && is_tag == 0 && is_word_end != 0 && strncmp(text + index, "_Bool", 5) == 0) {
+		if (is_word != 0) {
 			zc_buf_puts(out, "bool");
 			index += 4;
 			continue;

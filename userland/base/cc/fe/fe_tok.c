@@ -2032,12 +2032,23 @@ separator_digit(
 	int character,
 	int is_hex_digit)
 {
+	int digit;
+
 	/* A hexadecimal digit sequence takes the letters a to f. */
-	if (is_hex_digit != 0)
-		return hex_digit_value(character) >= 0;
+	if (is_hex_digit != 0) {
+		digit = hex_digit_value(character);
+		if (digit >= 0)
+			return 1;
+
+		return 0;
+	}
 
 	/* Any other digit sequence is decimal. */
-	return character >= '0' && character <= '9';
+	if (character >= '0' && character <= '9')
+		return 1;
+
+	/* Succeeded: no other character is a digit. */
+	return 0;
 }
 
 /*
