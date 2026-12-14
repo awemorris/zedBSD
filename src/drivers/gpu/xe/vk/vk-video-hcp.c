@@ -30,6 +30,7 @@
 
 static void xe_hcp_address(struct xe_gfx_batch *batch, uint64_t address);
 static void xe_hcp_buffer(struct xe_gfx_batch *batch, uint64_t address, uint32_t mocs);
+static uint32_t xe_hcp_picture_attributes(uint32_t mocs);
 static void xe_hcp_zeros(struct xe_gfx_batch *batch, unsigned count);
 static void xe_hcp_head(struct xe_gfx_batch *batch);
 static void xe_hcp_surfaces(struct xe_gfx_batch *batch, const struct xe_video_hcp_decode *decode);
@@ -202,6 +203,15 @@ xe_hcp_buffer(
 	drv_xe_batch_emit(batch, mocs & XE_VCMD_ATTRIBUTES_MOCS_MASK);
 }
 
+/* The attributes dword of a decoded or a reference picture: the MOCS and the Tile4 mode. */
+static uint32_t
+xe_hcp_picture_attributes(
+	uint32_t mocs)
+{
+	return (mocs & XE_VCMD_ATTRIBUTES_MOCS_MASK) |
+	    (XE_VCMD_ATTRIBUTES_TILE_MODE_TILE4 << XE_VCMD_ATTRIBUTES_TILE_MODE_SHIFT);
+}
+
 /* Writes a run of zero dwords: fields the decode does not use. */
 static void
 xe_hcp_zeros(
@@ -261,7 +271,7 @@ xe_hcp_head(
  * Writes the output picture's surface and the references' (Xe2 takes
  * both): NV12 at the output's pitch, the CbCr plane below the Y plane at
  * its row.  The surface state has no tiling field, so the Tile4 layout of
- * the picture is not named here.  The references are read through the same
+ * the picture is named in HCP_PIPE_BUF_ADDR_STATE's attributes instead.  The references are read through the same
  * surface, which is why they must be laid out as the output is.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_video.c
@@ -293,10 +303,14 @@ xe_hcp_surfaces(
  * motion vectors the picture writes, the eight reference pictures, and
  * the eight references' motion vectors (an unused place repeats a used
  * one).  The buffers a decode does not use have address zero and still
- * carry the MOCS.
+ * carry the MOCS.  The decoded and the reference pictures' attributes name
+ * Tile4; every other buffer is linear.
  *
  * Procedure referenced: Mesa 25.0.7 src/intel/vulkan/genX_cmd_video.c
- * (anv_h265_decode_video, HCP_PIPE_BUF_ADDR_STATE).
+ * (anv_h265_decode_video, HCP_PIPE_BUF_ADDR_STATE); Mesa 26.3.1
+ * src/intel/vulkan/genX_cmd_video.c (anv_h265_decode_video,
+ * HCP_PIPE_BUF_ADDR_STATE: TiledResourceMode TRMODE_TILEF of the decoded and
+ * reference pictures for GFX_VERx10 >= 125).
  */
 static void
 xe_hcp_buffers(
@@ -309,7 +323,8 @@ xe_hcp_buffers(
 
 	/* The header and the decoded picture. */
 	drv_xe_batch_emit(batch, XE_VCMD_HEADER(XE_VCMD_HCP_PIPE_BUF_ADDR_STATE, XE_VCMD_HCP_PIPE_BUF_ADDR_STATE_DWORDS));
-	xe_hcp_buffer(batch, decode->destination, decode->mocs);
+	xe_hcp_address(batch, decode->destination);
+	drv_xe_batch_emit(batch, xe_hcp_picture_attributes(decode->mocs));
 
 	/* The deblocking, metadata and SAO line buffers, then the motion vectors written (dword 31). */
 	for (index = 0U; index < XE_VIDEO_HCP_LINE_BUFFERS; index++)
@@ -332,7 +347,7 @@ xe_hcp_buffers(
 		else
 			xe_hcp_address(batch, fallback_picture);
 	}
-	drv_xe_batch_emit(batch, decode->mocs & XE_VCMD_ATTRIBUTES_MOCS_MASK);
+	drv_xe_batch_emit(batch, xe_hcp_picture_attributes(decode->mocs));
 
 	/* The encoder's source and stream-out, the status and the ILDB stream-out buffers the decode does not use. */
 	for (index = 0U; index < 4U; index++)
