@@ -1097,6 +1097,14 @@ mbsinit(const mbstate_t *state)
 	return state == NULL || state->needed == 0;
 }
 
+/*
+ * Convert the next multibyte character to a wide character.
+ *
+ * POSIX.1-2024 XBD 6.2 makes the POSIX locale a set of 256 single-byte
+ * characters, so every byte is a valid character there.  zedBSD maps the
+ * byte value b to the wide character value b; the value is implementation
+ * defined as long as 0 to 0x7f stay the same as ASCII.  See also XSH mbrtowc.
+ */
 size_t
 mbrtowc(wchar_t *result, const char *bytes, size_t count, mbstate_t *state)
 {
@@ -1115,10 +1123,6 @@ mbrtowc(wchar_t *result, const char *bytes, size_t count, mbstate_t *state)
 		if (count == 0)
 			return (size_t)-2;
 		byte = (unsigned char)bytes[0];
-		if (byte > 0x7fU) {
-			errno = EILSEQ;
-			return (size_t)-1;
-		}
 		if (result != NULL)
 			*result = (wchar_t)byte;
 		return byte == 0 ? 0 : 1;
@@ -1183,36 +1187,68 @@ mbrlen(const char *s, size_t n, mbstate_t *st)
 	return mbrtowc(NULL, s, n, st);
 }
 
+/*
+ * Convert one wide character to its multibyte form.
+ *
+ * POSIX.1-2024 XBD 6.2 and XSH wcrtomb: in the POSIX locale every wide
+ * character value from 0 to 0xff is the single byte of that value (see
+ * mbrtowc for the mapping), and a larger value is not a character.
+ */
 size_t
 wcrtomb(char *bytes, wchar_t character, mbstate_t *state)
 {
 	mbstate_t *s = state != NULL ? state : internal_state(1);
 	uint32_t value = (uint32_t)character;
+	int utf8;
+
+	/* Converting a character always leaves the state initial. */
 	memset(s, 0, sizeof(*s));
 	if (bytes == NULL)
 		return 1;
-	if (value > 0x10ffffU || (value >= 0xd800U && value <= 0xdfffU) ||
-	    (!zed_locale_record_utf8(
-		 effective_locale()->categories[LC_CTYPE]) &&
-	     value > 0x7fU)) {
+
+	/* Which encoding the locale of the calling thread uses. */
+	utf8 = zed_locale_record_utf8(effective_locale()->categories[LC_CTYPE]);
+
+	/* A single-byte locale: the value is the byte itself. */
+	if (!utf8) {
+		if (value > 0xffU) {
+			errno = EILSEQ;
+			return (size_t)-1;
+		}
+
+		/* The byte is the value. */
+		bytes[0] = (char)value;
+		return 1;
+	}
+
+	/* UTF-8 has no code above 0x10ffff and none for a surrogate. */
+	if (value > 0x10ffffU || (value >= 0xd800U && value <= 0xdfffU)) {
 		errno = EILSEQ;
 		return (size_t)-1;
 	}
+
+	/* One byte: ASCII. */
 	if (value < 0x80U) {
 		bytes[0] = (char)value;
 		return 1;
 	}
+
+	/* Two bytes. */
 	if (value < 0x800U) {
 		bytes[0] = (char)(0xc0U | (value >> 6));
 		bytes[1] = (char)(0x80U | (value & 0x3fU));
 		return 2;
 	}
+
+	/* Three bytes. */
 	if (value < 0x10000U) {
 		bytes[0] = (char)(0xe0U | (value >> 12));
 		bytes[1] = (char)(0x80U | ((value >> 6) & 0x3fU));
 		bytes[2] = (char)(0x80U | (value & 0x3fU));
 		return 3;
 	}
+
+	/* Four bytes. */
 	bytes[0] = (char)(0xf0U | (value >> 18));
 	bytes[1] = (char)(0x80U | ((value >> 12) & 0x3fU));
 	bytes[2] = (char)(0x80U | ((value >> 6) & 0x3fU));
@@ -1220,18 +1256,56 @@ wcrtomb(char *bytes, wchar_t character, mbstate_t *state)
 	return 4;
 }
 
+/*
+ * Convert one byte to a wide character.
+ *
+ * POSIX.1-2024 XBD 6.2 and XSH btowc: the POSIX locale has 256 single-byte
+ * characters, and the wide character value is the byte value (see mbrtowc).
+ * A UTF-8 locale only has ASCII as single-byte characters.
+ */
 wint_t
 btowc(int byte)
 {
-	if (byte == EOF || (unsigned)byte > 0x7fU)
+	int utf8;
+
+	/* EOF and any value that is not a byte are not characters. */
+	if (byte == EOF || byte < 0 || byte > 0xff)
 		return WEOF;
-	return (wint_t)(unsigned char)byte;
+
+	/* A UTF-8 locale has only ASCII as single-byte characters. */
+	utf8 = zed_locale_record_utf8(effective_locale()->categories[LC_CTYPE]);
+	if (utf8 && byte > 0x7f)
+		return WEOF;
+
+	/* The wide character has the value of the byte. */
+	return (wint_t)byte;
 }
 
+/*
+ * Convert a wide character to the single byte of the same character.
+ *
+ * POSIX.1-2024 XBD 6.2 and XSH wctob: in the POSIX locale the values 0 to
+ * 0xff are single-byte characters (see mbrtowc); a UTF-8 locale only has
+ * ASCII as single-byte characters.  Anything else, WEOF included, gives EOF.
+ */
 int
 wctob(wint_t value)
 {
-	return value <= 0x7fU ? (int)value : EOF;
+	int utf8;
+	wint_t limit;
+
+	/* The largest value that is a single-byte character here. */
+	utf8 = zed_locale_record_utf8(effective_locale()->categories[LC_CTYPE]);
+	limit = 0xffU;
+	if (utf8)
+		limit = 0x7fU;
+
+	/* A single-byte character has the value of its byte. */
+	if (value <= limit)
+		return (int)value;
+
+	/* Anything larger, WEOF included, is not a single-byte character. */
+	return EOF;
 }
 
 size_t
