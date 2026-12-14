@@ -214,11 +214,11 @@ $(LIBC_OBJ_DIR)/dynamic/src/rtld/tlsdesc.o: src/rtld/tlsdesc-amd64.S
 
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/rtld.o: src/rtld/rtld.c
 	@mkdir -p $(dir $@)
-	$(CC) $(X86_64_LIBC_DYNAMIC_CFLAGS) -DKERN_DYNAMIC_LIBC -c $< -o $@
+	$(CC) $(X86_64_LIBC_DYNAMIC_CFLAGS) -mgeneral-regs-only -DKERN_DYNAMIC_LIBC -c $< -o $@
 
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/string.o: src/rtld/string.c
 	@mkdir -p $(dir $@)
-	$(CC) $(X86_64_LIBC_DYNAMIC_CFLAGS) -DKERN_DYNAMIC_LIBC -c $< -o $@
+	$(CC) $(X86_64_LIBC_DYNAMIC_CFLAGS) -mgeneral-regs-only -DKERN_DYNAMIC_LIBC -c $< -o $@
 
 $(LIBC_OUT_DIR)/ld.so: $(LIBC_OBJ_DIR)/dynamic/src/rtld/entry.o \
 	$(LIBC_OBJ_DIR)/dynamic/src/rtld/tlsdesc.o \
