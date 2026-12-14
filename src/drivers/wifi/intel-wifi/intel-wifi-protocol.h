@@ -40,6 +40,26 @@
 #define INTEL_WIFI_PROTOCOL_COMMAND_RESPONSE_MAX 4088U
 
 /*
+ * The command-version tables of the images after API 89.
+ *
+ * The API 100 images (Bz and Sc with a GF radio) carry 230 entries and the
+ * core 107 images (Bz, Gl, Sc and Sc2 with an FM or WH radio) 242, the zero
+ * end mark included.  A table of up to 256 entries (1024 bytes) is accepted
+ * by the lookup; the exact count of each image is checked at load against its
+ * pinned image id, not by the validators.
+ *
+ * Value referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+ * intel/iwlwifi/iwlwifi-bz-b0-gf-a0-100.ucode,
+ * iwlwifi-sc-a0-gf-a0-100.ucode and the six *-c107.ucode images (the
+ * command-version records, counted by zedBSD).
+ */
+#define INTEL_WIFI_PROTOCOL_CORE107_COMMAND_COUNT 242U
+#define INTEL_WIFI_PROTOCOL_API100_COMMAND_COUNT 230U
+#define INTEL_WIFI_PROTOCOL_COMMAND_COUNT_MAX 256U
+#define INTEL_WIFI_PROTOCOL_COMMAND_BYTES_MAX 1024U
+
+/*
  * The command families (the "group" byte of the wide header) used here.
  *
  * Every command and notification of the driver is identified by its family and
@@ -105,6 +125,26 @@
 #define INTEL_WIFI_PROTOCOL_INIT_FINISHED_SIZE 4U
 #define INTEL_WIFI_PROTOCOL_PNVM_ACCEPTED_SIZE 4U
 #define INTEL_WIFI_PROTOCOL_NVM_QUERY_SIZE 468U
+
+/*
+ * The later ALIVE and NVM layouts.
+ *
+ * ALIVE version 7 has the 144-byte layout of version 6; version 8 is 152
+ * bytes, the version-7 layout followed by a little-endian 64-bit platform id
+ * at byte 144.  The NVM answer version 5 is 488 bytes (468 plus five more
+ * channel words); its first 110 channel words are read as in version 4.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/fw/api/alive.h (struct iwl_alive_ntf_v7
+ * and struct iwl_alive_ntf) and fw/api/nvm-reg.h (struct
+ * iwl_nvm_get_info_rsp and IWL_NUM_CHANNELS_V3).
+ */
+#define INTEL_WIFI_PROTOCOL_ALIVE_V7_VERSION 7U
+#define INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION 8U
+#define INTEL_WIFI_PROTOCOL_ALIVE_V8_SIZE 152U
+#define INTEL_WIFI_PROTOCOL_NVM_QUERY_V5_VERSION 5U
+#define INTEL_WIFI_PROTOCOL_NVM_QUERY_V5_SIZE 488U
+#define INTEL_WIFI_PROTOCOL_NVM_QUERY_SIZE_MAX 488U
 
 /*
  * The channel list of the NVM answer.
@@ -266,6 +306,8 @@ struct intel_wifi_protocol_umac_alive {
 /*
  * The decoded ALIVE notification: the firmware's status, where its error and
  * trace tables are, and the board signature that selects the PNVM sections.
+ * platform_id is the version-8 platform id, 0 for versions 6 and 7 and the
+ * split images.
  */
 struct intel_wifi_protocol_alive {
 	uint16_t status;
@@ -276,6 +318,7 @@ struct intel_wifi_protocol_alive {
 	uint64_t restore_region_base;
 	uint32_t restore_region_size;
 	uint32_t restore_region_enabled;
+	uint64_t platform_id;
 };
 
 /*
@@ -323,6 +366,7 @@ drv_intel_wifi_protocol_command_table_parse(
 	size_t length,
 	struct intel_wifi_protocol_command_table *table);
 
+/* Finds one command's versions in a table of up to 256 entries. */
 int
 drv_intel_wifi_protocol_command_version_lookup(
 	const struct intel_wifi_protocol_command_table *table,
@@ -334,13 +378,86 @@ int
 drv_intel_wifi_protocol_command_table_validate_api89(
 	const struct intel_wifi_protocol_command_table *table);
 
+/*
+ * Checks that a command-version table speaks the core 107 command set the
+ * driver encodes.
+ *
+ * Input: table (must not be NULL) as parsed by
+ * drv_intel_wifi_protocol_command_table_parse(), up to
+ * INTEL_WIFI_PROTOCOL_COMMAND_COUNT_MAX entries.
+ * Output: OK when the table ends with the zero end mark, every (group,
+ * opcode, command version, notification version) of the core 107 required
+ * list is present with exactly those versions, and every command of its
+ * absent list is absent.  The count is not checked here (the six core 107
+ * images share the list).
+ * Preconditions: none.  Pure.
+ * Errors: INTEL_WIFI_PROTOCOL_INVALID for a NULL table or bytes, or a count
+ * of 0 or above INTEL_WIFI_PROTOCOL_COMMAND_COUNT_MAX; otherwise the results
+ * of drv_intel_wifi_protocol_command_table_validate_api89() for the same
+ * faults: UNSUPPORTED for no end mark, a required entry with other versions
+ * or an absent-list command present, and the result of the required-entry
+ * search (MISSING, DUPLICATE) for a required entry not found or listed
+ * twice.
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/mld/ (the command
+ * versions the mld driver accepts) and linux-firmware 20261124 (the
+ * command-version records of the pinned core 107 images).
+ * Untrusted input: every entry read is within count x 4 bytes.
+ */
+int
+drv_intel_wifi_protocol_command_table_validate_core107(
+	const struct intel_wifi_protocol_command_table *table);
+
+/*
+ * Checks that a command-version table speaks the API 100 command set the
+ * driver encodes.
+ *
+ * Input, output, preconditions, errors and untrusted input as
+ * drv_intel_wifi_protocol_command_table_validate_core107(), with the API 100
+ * lists; the ALIVE notification version may be 7 or 8 (the two pinned API
+ * 100 images differ there), every other entry is exact.
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/mvm/ (the command
+ * versions the mvm driver accepts) and linux-firmware 20261124 (the
+ * command-version records of the pinned API 100 images).
+ */
+int
+drv_intel_wifi_protocol_command_table_validate_api100(
+	const struct intel_wifi_protocol_command_table *table);
+
 int
 drv_intel_wifi_protocol_command_response_validate(
 	const struct intel_wifi_protocol_message *message,
 	const struct intel_wifi_protocol_pending_command *pending);
 
+/*
+ * Decodes an ALIVE notification of the 144-byte layout: version 6 or 7 (the
+ * version the caller passes is the one the image's table states).
+ * platform_id is written 0.
+ */
 int
 drv_intel_wifi_protocol_alive_decode(
+	const struct intel_wifi_protocol_message *message,
+	uint32_t generation,
+	struct intel_wifi_protocol_alive *alive);
+
+/*
+ * Decodes an ALIVE notification of version 8.
+ *
+ * Input: message (must not be NULL) with version
+ * INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION and exactly
+ * INTEL_WIFI_PROTOCOL_ALIVE_V8_SIZE payload bytes; generation is the epoch
+ * the message must carry; alive (must not be NULL).
+ * Output: OK with *alive decoded with the checks of
+ * drv_intel_wifi_protocol_alive_decode() and platform_id read as a
+ * little-endian 64-bit word at byte 144.  *alive is untouched on error.
+ * Preconditions: none.  Pure apart from writing alive.
+ * Errors: as drv_intel_wifi_protocol_alive_decode() (INVALID, TRUNCATED,
+ * OVERSIZED, UNSUPPORTED, STALE, FAILED for the error status).
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/alive.h (struct
+ * iwl_alive_ntf) and mld/fw.c (the ALIVE handling).
+ * Untrusted input: the length is checked exactly before any byte is read.
+ */
+int
+drv_intel_wifi_protocol_alive_decode_v8(
 	const struct intel_wifi_protocol_message *message,
 	uint32_t generation,
 	struct intel_wifi_protocol_alive *alive);
@@ -361,6 +478,11 @@ drv_intel_wifi_protocol_init_finished(
 	const struct intel_wifi_protocol_message *message,
 	uint32_t generation);
 
+/*
+ * Decodes the answer to the NVM query: the pending command's answer version 4
+ * (468 bytes) or 5 (488 bytes); the first 110 channel words are read in
+ * both.
+ */
 int
 drv_intel_wifi_protocol_nvm_query_decode(
 	const struct intel_wifi_protocol_message *message,

@@ -107,17 +107,23 @@
  * The host test of the pinned files found 60 runtime entries in the image (15
  * LMAC, 17 UMAC and 26 paged sections plus the two marks below, none longer
  * than 32 KiB) and 8 sections for 4 boards in the PNVM file; the 8000 and
- * 9000 images hold at most 13 entries in each of their images.  A
- * command-version table holds at most 256 entries of four bytes (217 in the
- * API 89 image).
+ * 9000 images hold at most 13 entries in each of their images.  The largest
+ * image of the Bz and Sc families the package pins,
+ * iwlwifi-sc2-a0-wh-b0-c107.ucode, holds 79 section records, so the section
+ * limit is 96.  A command-version table holds at most 256 entries of four
+ * bytes (217 in the API 89 image, 230 in the API 100 and 242 in the core 107
+ * images).
  *
  * Values referenced: Linux v6.17 drivers/net/wireless/intel/iwlwifi/fw/file.h
  * (struct iwl_tlv_ucode_header, struct iwl_ucode_tlv).
+ * Value referenced: linux-firmware 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5)
+ * intel/iwlwifi/iwlwifi-sc2-a0-wh-b0-c107.ucode (the 79 section records).
  */
 #define INTEL_WIFI_FIRMWARE_FILE_MAGIC		0x0a4c5749U
 #define INTEL_WIFI_FIRMWARE_FILE_HEADER_SIZE	88U
 #define INTEL_WIFI_FIRMWARE_RECORD_HEADER_SIZE	8U
-#define INTEL_WIFI_FIRMWARE_SECTION_LIMIT	69U
+#define INTEL_WIFI_FIRMWARE_SECTION_LIMIT	96U
 #define INTEL_WIFI_PNVM_SECTION_LIMIT		64U
 #define INTEL_WIFI_FIRMWARE_COMMAND_TABLE_LIMIT	1024U
 
@@ -296,6 +302,16 @@ struct intel_wifi_firmware_manifest {
 	uint32_t api_changes[4];
 	uint32_t capabilities[5];
 	uint32_t scan_channels;
+
+	/*
+	 * Where the PNVM payload record (type 74) of the file lies: the offset
+	 * of its body in the file and its length; both 0 when the file has no
+	 * such record.  Values referenced: Linux v7.3
+	 * drivers/net/wireless/intel/iwlwifi/fw/file.h
+	 * (IWL_UCODE_TLV_PNVM_DATA).
+	 */
+	size_t pnvm_payload_offset;
+	size_t pnvm_payload_length;
 };
 
 /*
@@ -480,6 +496,36 @@ int drv_intel_wifi_pnvm_select(const uint8_t *bytes, size_t length,
 			       struct intel_wifi_pnvm_manifest *manifest);
 int drv_intel_wifi_pnvm_inspect(const uint8_t *bytes, size_t length,
 				 struct intel_wifi_pnvm_inventory *inventory);
+
+/*
+ * Counts what a PNVM holds, taking a hardware record as supported for one
+ * MAC and radio.
+ *
+ * Input: bytes and length are the PNVM record stream (a .pnvm file or the
+ * copy of a firmware file's embedded payload; NULL or 0 refused); mac_type
+ * and mac_type_alternate (0 when there is none) are the MAC types and
+ * rf_type the radio type of the board; inventory (must not be NULL).
+ * Output: INTEL_WIFI_SUCCESS with *inventory counted as
+ * drv_intel_wifi_pnvm_inspect() counts it, except that a hardware-kind
+ * record is counted as supported when its MAC equals mac_type or a non-zero
+ * mac_type_alternate and its radio equals rf_type.
+ * drv_intel_wifi_pnvm_inspect() is this function with So, SoF and GF.
+ * *inventory is zero on error.
+ * Preconditions: none.  Pure apart from writing inventory.
+ * Errors: INTEL_WIFI_INVALID for NULL arguments or an empty stream; the
+ * errors of drv_intel_wifi_pnvm_inspect() for a malformed stream (truncated
+ * record, too many sections).
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/pnvm.c
+ * (iwl_pnvm_handle_section, the hardware-type record) and fw/file.h
+ * (IWL_UCODE_TLV_HW_TYPE).
+ * Untrusted input: every record header and body is checked against length
+ * before it is read; the walk always advances and terminates.
+ */
+int drv_intel_wifi_pnvm_inspect_hardware(const uint8_t *bytes, size_t length,
+					  uint16_t mac_type,
+					  uint16_t mac_type_alternate,
+					  uint16_t rf_type,
+					  struct intel_wifi_pnvm_inventory *inventory);
 
 int drv_intel_wifi_boot_context_encode(
 	uint8_t output[104],

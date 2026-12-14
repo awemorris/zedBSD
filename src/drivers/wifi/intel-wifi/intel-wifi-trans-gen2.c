@@ -2956,3 +2956,81 @@ drv_intel_wifi_trans_gen2_of_const(
 		return NULL;
 	return trans->impl;
 }
+
+/*
+ * Waits for the end of a reset on the BZ register set.
+ *
+ * Not implemented yet: reports no reset state and refuses.
+ */
+int
+drv_intel_wifi_trans_gen2_wait_reset_done(
+	struct intel_wifi_transport *transport,
+	uint32_t timeout_us,
+	uint8_t *ipc_reset_state)
+{
+	(void)transport;
+	(void)timeout_us;
+
+	/* Leaves the state at "no reset" for a caller that ignores the result. */
+	if (ipc_reset_state != NULL)
+		*ipc_reset_state = INTEL_WIFI_TRANSPORT_IPC_RESET_NONE;
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_TRANSPORT_INVALID;
+}
+
+/*
+ * Runs the reset handshake of the BZ register set.
+ *
+ * Not implemented yet: writes nothing and refuses.
+ */
+int
+drv_intel_wifi_trans_gen2_reset_handshake(
+	struct intel_wifi_transport *transport,
+	uint32_t timeout_us)
+{
+	(void)transport;
+	(void)timeout_us;
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_TRANSPORT_INVALID;
+}
+
+/*
+ * Reports whether the firmware asks for a TOP reset.
+ *
+ * Not implemented yet: reports no request and refuses.
+ */
+int
+drv_intel_wifi_trans_gen2_top_reset_requested(
+	struct intel_wifi_transport *transport,
+	int *requested)
+{
+	(void)transport;
+
+	/* Reports no request to a caller that ignores the result. */
+	if (requested != NULL)
+		*requested = 0;
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_TRANSPORT_INVALID;
+}
+
+/*
+ * Decodes one receive completion descriptor of the BZ register set.
+ *
+ * Not implemented yet: refuses every descriptor.
+ */
+int
+drv_intel_wifi_rx_completion_descriptor_decode_bz(
+	const uint8_t input[4],
+	uint16_t *buffer_id,
+	uint8_t *flags)
+{
+	(void)input;
+	(void)buffer_id;
+	(void)flags;
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_TRANSPORT_INVALID;
+}

@@ -302,6 +302,45 @@ drv_intel_wifi_fwapi_select(
 }
 
 /*
+ * Maps the notification version the receive side pins for a message to the
+ * version the running image uses.
+ *
+ * Not implemented yet: reports the pinned version, which is the running
+ * image's for API 89.
+ */
+uint8_t
+drv_intel_wifi_fwapi_notification_version(
+	const struct intel_wifi_fw_api *api,
+	uint8_t group,
+	uint8_t opcode,
+	uint8_t pinned)
+{
+	(void)api;
+	(void)group;
+	(void)opcode;
+
+	/* Not implemented yet: every message keeps its pinned version. */
+	return pinned;
+}
+
+/*
+ * Converts a rate word of the image's format to the version-2 format.
+ *
+ * Not implemented yet: reports the word unchanged, which is right for
+ * format 2.
+ */
+uint32_t
+drv_intel_wifi_rate_to_v2(
+	uint32_t word,
+	uint8_t format)
+{
+	(void)format;
+
+	/* Not implemented yet: every word is taken as format 2. */
+	return word;
+}
+
+/*
  * Chooses the layouts of the unified image, which speaks the MLD command set.
  *
  * Only the pinned image is known: its table must list every command the
@@ -362,6 +401,28 @@ iwifi_fwapi_select_mld(
 	selected->send_time_quota = 0U;
 	selected->send_dqa_enable = 0U;
 	selected->uses_paging = 0U;
+
+	/*
+	 * Names the API 89 profile and the layouts of the commands the later
+	 * profiles changed: the rate word format 2, the receive-chains command
+	 * version 2, the station configuration version 1, the MAC power command
+	 * version 1, the NVM answer version 4 and the block-ack notice version
+	 * 5.
+	 *
+	 * Values referenced: linux-firmware 20260410 (commit
+	 * dc85ccedc9c973682fbcf4d628ca61174bcc3120)
+	 * intel/iwlwifi/iwlwifi-so-a0-gf-a0-89.ucode (the command-version
+	 * record) and Linux v7.3 drivers/net/wireless/intel/iwlwifi/mvm/ops.c
+	 * (the rate format rule).
+	 */
+	selected->profile = INTEL_WIFI_FWAPI_PROFILE_API89;
+	selected->rate_format = 2U;
+	selected->receive_chains_layout =
+		INTEL_WIFI_ASSOC_RECEIVE_CHAINS_VERSION;
+	selected->peer_setup_layout = INTEL_WIFI_ASSOC_PEER_SETUP_VERSION;
+	selected->mac_power_layout = INTEL_WIFI_ASSOC_POWER_SAVE_VERSION;
+	selected->nvm_info_layout = INTEL_WIFI_PROTOCOL_NVM_QUERY_VERSION;
+	selected->ba_notice_layout = 5U;
 
 	/* Chooses who picks the transmit rate. */
 	result = iwifi_fwapi_rate_control_mld(table, capabilities, selected);
@@ -436,6 +497,14 @@ iwifi_fwapi_select_split(
 	selected->station_api = INTEL_WIFI_STATION_API_LEGACY;
 	selected->unified = 0U;
 	selected->alive_layout = INTEL_WIFI_FWAPI_ALIVE_BY_LENGTH;
+
+	/*
+	 * Names the split profile and its rate word format; the layouts added
+	 * for the later unified profiles are not read under the legacy station
+	 * commands and stay 0.
+	 */
+	selected->profile = INTEL_WIFI_FWAPI_PROFILE_SPLIT;
+	selected->rate_format = 1U;
 
 	/* Chooses the scan layouts. */
 	result = iwifi_fwapi_split_scan(table, manifest, device, selected);

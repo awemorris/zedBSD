@@ -82,6 +82,32 @@ enum intel_wifi_station_api {
 #define INTEL_WIFI_FWAPI_DEFAULT_SCAN_CHANNELS 40U
 
 /*
+ * The command profiles of an image: which fixed set of layouts it speaks.
+ *
+ * SPLIT is the split image of the 8000 and 9000 families.  API89 is the API
+ * 89 image of the AX210 family (So, Ma).  CORE107 is the core 107 image of
+ * the Bz and Sc families with an FM or WH radio.  API100 is the API 100 image
+ * of the Bz and Sc families with a GF radio.  0 is no profile: an instance
+ * not filled by drv_intel_wifi_fwapi_select() is read as API89.
+ */
+#define INTEL_WIFI_FWAPI_PROFILE_SPLIT 1U
+#define INTEL_WIFI_FWAPI_PROFILE_API89 2U
+#define INTEL_WIFI_FWAPI_PROFILE_CORE107 3U
+#define INTEL_WIFI_FWAPI_PROFILE_API100 4U
+
+/*
+ * A layout field value that says the command is not sent at all (the
+ * receive-chains command of the API 100 and core 107 images, whose version 3
+ * or later means the firmware chooses the chains itself).  Zero in a field
+ * added for these profiles means the API 89 value, not "absent".
+ *
+ * Value referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/mvm/mvm.h (iwl_mvm_has_rlc_offload,
+ * RLC_CONFIG version 3 or later).
+ */
+#define INTEL_WIFI_FWAPI_LAYOUT_NOT_SENT 0xffU
+
+/*
  * The layouts the driver encodes, chosen once for one firmware image.
  *
  * Every layout field holds the version of one command or notification layout,
@@ -96,6 +122,34 @@ enum intel_wifi_station_api {
  * receive session).  An image without a usable rate control is not refused.
  * An instance is filled by drv_intel_wifi_fwapi_select() and then only read;
  * it lives as long as the image it describes.
+ *
+ * The fields after capability_words were added for the API 100 and core 107
+ * profiles.  In each of them 0 means the API 89 value, so an instance its
+ * callers or tests build by hand with zeros keeps today's behaviour; select
+ * writes the profile's value explicitly in every profile (the API 89 values
+ * as well):
+ * - profile: INTEL_WIFI_FWAPI_PROFILE_*; 0 is read as API89.
+ * - rate_format: the rate word format the image uses, 1 (the split images'),
+ *   2 (API 89 and API 100) or 3 (core 107); 0 is read as today's format (2
+ *   under the MLD station API, 1 under the legacy one).
+ * - receive_chains_layout: the receive-chains command (5/0x08) layout, 2 under
+ *   API 89; INTEL_WIFI_FWAPI_LAYOUT_NOT_SENT when the command is not sent
+ *   (API 100, core 107); 0 is read as 2.
+ * - peer_setup_layout: the station configuration (STA_CONFIG) layout 1, 2 or
+ *   3; 0 is read as 1.
+ * - mac_power_layout: the MAC power command (1/0xa9) layout 1 or 3; 0 is
+ *   read as 1.
+ * - nvm_info_layout: the NVM answer version 4 or 5; 0 is read as 4.
+ * - ba_notice_layout: the block-ack notice (0/0xc5) version 5 or 7; 0 is read
+ *   as 5.
+ * The split images fill profile SPLIT and rate_format 1 and leave the other
+ * new fields 0 (their engines do not read them).
+ *
+ * Values referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/mvm/ops.c
+ * (the rate format rule) and the command-version records of the pinned
+ * images, linux-firmware 20260410 (commit
+ * dc85ccedc9c973682fbcf4d628ca61174bcc3120) and 20261124 (commit
+ * c46910a4cbd8332ac45205424c5383dfbcb99ac5).
  */
 struct intel_wifi_fw_api {
 	uint8_t station_api;
@@ -127,12 +181,73 @@ struct intel_wifi_fw_api {
 	uint16_t scan_channel_slots;
 	uint32_t api_words[4];
 	uint32_t capability_words[5];
+	uint8_t profile;
+	uint8_t rate_format;
+	uint8_t receive_chains_layout;
+	uint8_t peer_setup_layout;
+	uint8_t mac_power_layout;
+	uint8_t nvm_info_layout;
+	uint8_t ba_notice_layout;
 };
 
 /*
  * Chooses the layouts of an image from its command-version table, its
  * interface and capability words and its scan-channel count, for one adapter.
+ *
+ * For a row of boot flow UNIFIED_GEN3 the profile is API89 when
+ * drv_intel_wifi_protocol_command_table_validate_api89() accepts the table,
+ * else API100 when _validate_api100() does, else CORE107 when
+ * _validate_core107() does; a row of family AX210 takes only API89, families
+ * BZ and SC only API100 or CORE107; anything else is
+ * INTEL_WIFI_PROTOCOL_UNSUPPORTED.  The MLD capability and the TLC offload
+ * capability are required in all three.  Under API100 and CORE107 the
+ * profile's own probe list is checked instead of the API 89 one.
  */
 int drv_intel_wifi_fwapi_select(const struct intel_wifi_protocol_command_table *table, const struct intel_wifi_firmware_manifest *manifest, const struct intel_wifi_device *device, struct intel_wifi_fw_api *api);
+
+/*
+ * Maps the notification version the receive side pins for a message to the
+ * version the running image uses.
+ *
+ * Input: api is the running image's layouts (NULL allowed); group and opcode
+ * name the notification; pinned is the version pinned today for it (0 for a
+ * command answer, whose version the command layer sets).
+ * Output: pinned unchanged when api is NULL, its profile is 0, SPLIT or
+ * API89, or pinned is 0.  Otherwise: ALIVE (0/0x01) alive_layout; the
+ * transmit response (opcode 0x1c in group 0 or in INTEL_WIFI_TX_FAMILY, the
+ * group the receive side gives a transmit event) tx_response_layout; a
+ * received frame (0/0xc1) rx_layout; the block-ack notice (0/0xc5)
+ * ba_notice_layout; the country answer notification (1/0xc8)
+ * mcc_response_layout; the rate notice (5/0xf7) ratefw_notice_layout; pinned
+ * for anything else.  For API 89 the result is today's value for every
+ * message.
+ * Preconditions: none.  Pure.
+ * Errors: none.
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/commands.h (the
+ * opcodes) and the command-version records of the pinned images.
+ * Untrusted input: only compared.
+ */
+uint8_t drv_intel_wifi_fwapi_notification_version(const struct intel_wifi_fw_api *api, uint8_t group, uint8_t opcode, uint8_t pinned);
+
+/*
+ * Converts a rate word of the image's format to the version-2 format every
+ * decoder of the driver reads.
+ *
+ * Input: word is the rate word as the firmware wrote it; format is its
+ * format (INTEL_WIFI_RATE_WORD_FORMAT_V2 or _V3; any other value).
+ * Output: for format 3: when the modulation (bits 10:8) is HT (2), VHT (3),
+ * HE (4) or EHT (5), the MCS is bits 4:0 and NSS 2 is bit 5;
+ * INTEL_WIFI_RATE_WORD_UNKNOWN when the MCS exceeds 15, else the word with
+ * bits 5:0 replaced by the MCS in bits 3:0 and the NSS bit in bit 4.  CCK and
+ * OFDM (0, 1) are returned unchanged; modulation 6 or 7 gives
+ * INTEL_WIFI_RATE_WORD_UNKNOWN.  For format 2 and any other value: word
+ * unchanged.
+ * Preconditions: none.  Pure.
+ * Errors: none (INTEL_WIFI_RATE_WORD_UNKNOWN is the refusal).
+ * Spec: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/rs.h (the rate
+ * word versions 2 and 3, iwl_v3_rate_from_v2_v3).
+ * Untrusted input: only masks and shifts of a 32-bit word.
+ */
+uint32_t drv_intel_wifi_rate_to_v2(uint32_t word, uint8_t format);
 
 #endif

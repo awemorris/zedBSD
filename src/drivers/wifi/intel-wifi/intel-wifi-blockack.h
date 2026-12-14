@@ -61,6 +61,16 @@
 #define INTEL_WIFI_BLOCKACK_LEGACY_NOTICE_SIZE 28U
 
 /*
+ * The block-ack notice version of the core 107 images: the same layout, with
+ * the rate word in format 3.  The notice decoder converts the rate when the
+ * message's version is 7 and decodes any other version as today.
+ *
+ * Value referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/api/tx.h
+ * (struct iwl_compressed_ba_notif, version 7).
+ */
+#define INTEL_WIFI_BLOCKACK_NOTICE_V7_VERSION 7U
+
+/*
  * The release notifications of the newer images (classic group): the
  * firmware's timer released a session up to a sequence number (opcode 0xc3,
  * 4 bytes), or a block-ack request of the access point did (opcode 0xc2,

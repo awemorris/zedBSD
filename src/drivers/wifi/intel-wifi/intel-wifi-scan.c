@@ -428,6 +428,29 @@ drv_intel_wifi_scan_request_encode(
 }
 
 /*
+ * Encodes the scan request of the unified images in a given layout.
+ *
+ * Not implemented yet: refuses every layout.
+ */
+int
+drv_intel_wifi_scan_request_encode_layout(
+	const struct intel_wifi_scan_profile *profile,
+	uint8_t layout,
+	uint8_t *payload,
+	size_t capacity,
+	size_t *length)
+{
+	(void)profile;
+	(void)layout;
+	(void)payload;
+	(void)capacity;
+	(void)length;
+
+	/* Not implemented yet. */
+	return INTEL_WIFI_SCAN_UNSUPPORTED;
+}
+
+/*
  * Encodes the passive scan request of a two-image device.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/intel/iwlwifi/mvm/

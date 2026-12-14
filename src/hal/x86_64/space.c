@@ -16,6 +16,7 @@
 #include "acpi-window.h"
 #include "asm.h"
 #include "bootloader/include/amd64-handoff.h"
+#include "bootloader/include/amd64-kernel-image.h"
 #include "bsp.h"
 #include "bsp-pcat/lapic.h"
 #include "defs.h"
@@ -195,6 +196,10 @@ struct amd64_fb_window {
 	unsigned pd_count;
 };
 
+typedef char amd64_kernel_pt_count_assert[
+	AMD64_KERNEL_LINK_PHYS_START % AMD64_KERNEL_PHYS_ALIGN == 0 &&
+	AMD64_KERNEL_MAX_BYTES % AMD64_KERNEL_PHYS_ALIGN == 0 ? 1 : -1];
+
 typedef char amd64_user_pointer_window_assert[
 	AMD64_USER_LIMIT - 1U <= (uintptr_t)INTPTR_MAX ? 1 : -1];
 
@@ -212,7 +217,8 @@ extern char __kernel_data_phys_end[];
 static uint64_t system_pml4[512] __attribute__((aligned(PAGE_SIZE)));
 static uint64_t system_pdpt[512] __attribute__((aligned(PAGE_SIZE)));
 static uint64_t system_pd[512] __attribute__((aligned(PAGE_SIZE)));
-static uint64_t system_kernel_pt[8][512]
+static uint64_t
+system_kernel_pt[AMD64_KERNEL_MAX_BYTES / AMD64_KERNEL_PHYS_ALIGN][512]
 	__attribute__((aligned(PAGE_SIZE)));
 static uint64_t system_identity_pdpt[512] __attribute__((aligned(PAGE_SIZE)));
 static uint64_t system_identity_pd[512] __attribute__((aligned(PAGE_SIZE)));
