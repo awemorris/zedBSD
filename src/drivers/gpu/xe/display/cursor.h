@@ -18,8 +18,11 @@
  * measured refresh times the totals).  The first plane's watermark levels
  * the smaller part cannot hold are turned off.
  *
- * Every function but the arithmetic runs under the boot framebuffer
- * display's lease mutex, as the flips do.
+ * Every function but the arithmetic runs under the native display's
+ * cursor lock (native.h drv_xe_native_cursor_lock()), not the lease mutex
+ * the flips run under: the cursor's registers and buffers are its own, so
+ * a cursor change does not wait for a flip.  The start (drv_xe_cursor_init())
+ * runs before any lease and needs no lock.
  */
 
 #ifndef DRIVERS_GPU_XE_DISPLAY_CURSOR_H

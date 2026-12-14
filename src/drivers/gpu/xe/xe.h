@@ -638,6 +638,7 @@ struct xe_backlight;
 struct xe_bootfb;
 struct xe_native;
 struct xe_outputs;
+struct xe_overlay;
 
 struct xe_device {
 	struct drv_pci_device *pci;
@@ -716,6 +717,9 @@ struct xe_device {
 
 	/* The external outputs (display/outputs.h), NULL without the native display or without a port. */
 	struct xe_outputs *outputs;
+
+	/* The panel's overlay plane (display/overlay.h), NULL without the native display or before it is made. */
+	struct xe_overlay *overlay;
 };
 
 /*
