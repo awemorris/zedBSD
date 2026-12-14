@@ -14,8 +14,8 @@
  * function bodies are kept as trees until the end of the unit, when IR is
  * generated for the functions that are referenced or have external
  * linkage.  The language is C90 with the extensions zedBSD's headers need,
- * accepted silently in system headers; the C99 and C17 parts are declared
- * here and filled in later.  Everything except fe_options_init and
+ * accepted silently in system headers, and the C99, C11, C17 and C23
+ * editions selected by fe_options.standard.  Everything except fe_options_init and
  * fe_translate is internal to the front end and its tests.
  */
 
@@ -31,6 +31,7 @@
 #include "cpp/pp.h"
 #include "ir/ir.h"
 
+struct fe_attrs;
 struct fe_ctx;
 struct fe_expr;
 struct fe_function;
@@ -60,15 +61,27 @@ struct fe_value;
 #define FE_EXT_FLEXIBLE_MEMBER		11U
 #define FE_EXT_ENUM_COMMA		12U
 #define FE_EXT_BITFIELD_TYPE		13U
+#define FE_EXT_BINARY_CONSTANT		14U	/* 0b and 0B integer constants: standard from C23 */
+#define FE_EXT_TYPEOF			15U	/* __typeof__ and __typeof_unqual__: standard (as typeof) from C23 */
+#define FE_EXT_STATIC_ASSERT_MESSAGE	16U	/* a static assertion without a message: standard from C23 */
 
 
 /*
  * The language the source is read as (-std=).
+ *
+ * The values are in the order of the editions, so a rule that holds from one
+ * edition on is written as standard >= FE_STD_Cnn.  C11 is read by the rules
+ * of C17, which only corrected it; the two differ in the name the
+ * diagnostics give the edition.
+ *
+ * Values referenced: [C23] Annex M.4 and [C17] Annex M.3 (the editions).
  */
 enum fe_standard {
 	FE_STD_C89,		/* ISO C90 with the E1 extensions */
 	FE_STD_C99,		/* ISO/IEC 9899:1999 */
-	FE_STD_C17		/* ISO/IEC 9899:2018 */
+	FE_STD_C11,		/* ISO/IEC 9899:2011, read by the rules of C17 */
+	FE_STD_C17,		/* ISO/IEC 9899:2018 */
+	FE_STD_C23		/* ISO/IEC 9899:2024 */
 };
 
 /*
@@ -97,9 +110,9 @@ void fe_options_init(struct fe_options *options);
  * Translates one translation unit from pp into module.
  *
  * Pulls every token of pp, adds the functions and objects to module and
- * checks the result with ir_verify.  A standard other than C89 is refused
- * with an error until the later standards are supported.  Returns 0, or -1
- * when errors were reported.
+ * checks the result with ir_verify.  Every standard of enum fe_standard is
+ * read; the driver refuses a standard that is not supported yet before it
+ * calls this function.  Returns 0, or -1 when errors were reported.
  */
 int fe_translate(const struct fe_options *options, struct pp_state *pp, struct ir_module *module, struct zc_diag *diag);
 
@@ -119,7 +132,10 @@ enum fe_token_kind {
 
 /*
  * Keywords of C90 6.1.1, then the reserved-name keywords of the extensions,
- * then the C99 and C11 keywords.
+ * then the C99 and C11 keywords, then the C23 keywords that have no older
+ * spelling.  The C23 spellings bool, alignas, alignof, static_assert and
+ * thread_local are the keywords _Bool, _Alignas, _Alignof, _Static_assert
+ * and _Thread_local (C23 6.4.1p3).
  */
 enum fe_keyword {
 	FE_KW_NONE,
@@ -150,6 +166,17 @@ enum fe_keyword {
 	FE_KW_GENERIC,		/* _Generic (C11) */
 	FE_KW_NORETURN,		/* _Noreturn (C11) */
 	FE_KW_THREAD_LOCAL,	/* _Thread_local (C11) */
+	/* C23 keywords (C23 6.4.1): recognized only in C23, except the reserved spellings __typeof__, __typeof, __typeof_unqual__ and __typeof_unqual, which every standard reads */
+	FE_KW_TYPEOF,		/* typeof (C23 6.7.3.6) */
+	FE_KW_TYPEOF_UNQUAL,	/* typeof_unqual (C23 6.7.3.6) */
+	FE_KW_CONSTEXPR,	/* constexpr (C23 6.7.2) */
+	FE_KW_NULLPTR,		/* nullptr (C23 6.4.4.6) */
+	FE_KW_TRUE,		/* true (C23 6.4.4.6) */
+	FE_KW_FALSE,		/* false (C23 6.4.4.6) */
+	FE_KW_BITINT,		/* _BitInt (C23 6.7.3.1) */
+	FE_KW_DECIMAL32,	/* _Decimal32: read only to diagnose it (decimal floating types are not supported) */
+	FE_KW_DECIMAL64,	/* _Decimal64: as _Decimal32 */
+	FE_KW_DECIMAL128,	/* _Decimal128: as _Decimal32 */
 	FE_KW_COUNT
 };
 
@@ -165,14 +192,20 @@ enum fe_punct {
 	FE_P_ANDAND, FE_P_OROR, FE_P_QUESTION, FE_P_COLON, FE_P_ASSIGN,
 	FE_P_MUL_ASSIGN, FE_P_DIV_ASSIGN, FE_P_MOD_ASSIGN, FE_P_ADD_ASSIGN,
 	FE_P_SUB_ASSIGN, FE_P_SHL_ASSIGN, FE_P_SHR_ASSIGN, FE_P_AND_ASSIGN,
-	FE_P_XOR_ASSIGN, FE_P_OR_ASSIGN, FE_P_COMMA, FE_P_SEMICOLON, FE_P_ELLIPSIS
+	FE_P_XOR_ASSIGN, FE_P_OR_ASSIGN, FE_P_COMMA, FE_P_SEMICOLON, FE_P_ELLIPSIS,
+	FE_P_COLONCOLON		/* :: (C23 6.4.6), in attribute prefixes only; two colons before C23 */
 };
 
 /*
- * Which type an integer constant received by the list of C90 6.1.3.2.
+ * Which type an integer constant received by the list of C90 6.1.3.2, or by
+ * the C23 rules for bit-precise constants (C23 6.4.4.2p6) and for the
+ * predefined constants true and false (C23 6.4.4.6p3).
  */
 enum fe_int_const_type {
-	FE_ICT_INT, FE_ICT_UINT, FE_ICT_LONG, FE_ICT_ULONG, FE_ICT_LLONG, FE_ICT_ULLONG
+	FE_ICT_INT, FE_ICT_UINT, FE_ICT_LONG, FE_ICT_ULONG, FE_ICT_LLONG, FE_ICT_ULLONG,
+	FE_ICT_BITINT,		/* wb suffix: _BitInt(N), N in fe_token.bit_width or fe_expr.int_bit_width */
+	FE_ICT_UBITINT,		/* wb suffix with u: unsigned _BitInt(N), N as for FE_ICT_BITINT */
+	FE_ICT_BOOL		/* true or false: type bool, value 1 or 0 */
 };
 
 /*
@@ -205,6 +238,7 @@ struct fe_token {
 	enum fe_punct punct;		/* FE_T_PUNCT */
 	uint64_t int_value;		/* FE_T_INT_CONST (bits), FE_T_CHAR_CONST (value as int, sign-extended) */
 	enum fe_int_const_type int_type;	/* FE_T_INT_CONST; FE_ICT_INT for a narrow char constant */
+	unsigned bit_width;		/* FE_T_INT_CONST of FE_ICT_BITINT or FE_ICT_UBITINT: the N of its _BitInt(N) type, 1 to FE_BITINT_MAXWIDTH; 0 otherwise */
 	int wide;			/* FE_T_CHAR_CONST, FE_T_STRING: L prefix */
 	enum fe_char_kind char_kind;	/* FE_T_CHAR_CONST, FE_T_STRING: prefix (u, U, u8 are C11) */
 	int hex_float;			/* FE_T_FLOAT_CONST written in hexadecimal (C99) */
@@ -296,8 +330,22 @@ enum fe_type_kind {
 	FE_TY_POINTER, FE_TY_ARRAY, FE_TY_FUNCTION,
 	FE_TY_STRUCT, FE_TY_UNION,
 	FE_TY_COMPLEX_FLOAT, FE_TY_COMPLEX_DOUBLE, FE_TY_COMPLEX_LDOUBLE,	/* C99 _Complex */
+	FE_TY_BITINT,		/* C23 _BitInt(N): one type per N in fe_type.bit_width, made by fe_type_bitint (not a basic type) */
+	FE_TY_UBITINT,		/* C23 unsigned _BitInt(N): as FE_TY_BITINT */
+	FE_TY_NULLPTR,		/* C23 nullptr_t (6.2.5p26, 7.21.2): a basic type, the size and alignment of char * */
 	FE_TY_COUNT
 };
+
+/*
+ * The largest N of _BitInt(N) and unsigned _BitInt(N): the width of
+ * unsigned long long, the least BITINT_MAXWIDTH the standard allows.  A
+ * bit-precise type lives in the smallest integer container of 1, 2, 4 or 8
+ * bytes, so the IR's integer types hold every one of them.
+ *
+ * Values referenced: [C23] 5.2.5.3.2 (BITINT_MAXWIDTH, at least
+ * ULLONG_WIDTH), 6.7.3.1p4 (N up to BITINT_MAXWIDTH).
+ */
+#define FE_BITINT_MAXWIDTH	64U
 
 #define FE_QUAL_CONST		1U
 #define FE_QUAL_VOLATILE	2U
@@ -351,6 +399,7 @@ struct fe_type {
 	const struct fe_func_info *func;	/* FUNCTION */
 	struct fe_record *record;	/* STRUCT, UNION, ENUM: shared tag information */
 	unsigned forced_align;		/* __attribute__((aligned)) on a typedef or declaration; 0 none */
+	unsigned bit_width;		/* BITINT, UBITINT: the N of _BitInt(N), 1 to FE_BITINT_MAXWIDTH (2 at least for BITINT); 0 for every other kind */
 };
 
 /*
@@ -368,6 +417,7 @@ struct fe_member {
 	unsigned forced_align;		/* C11 _Alignas or __attribute__((aligned)) on the member */
 	struct zc_loc loc;
 	unsigned bit_unit;		/* bit-field: size in bytes (1, 2, 4 or 8) of the storage unit that is read and written whole */
+	const struct fe_attrs *attrs;	/* C23 standard attributes of the member ([[deprecated]], [[maybe_unused]]: deprecated, maybe_unused and their messages are read); NULL for none (arena) */
 };
 
 /*
@@ -390,6 +440,10 @@ struct fe_record {
 	const struct ir_agg *agg;	/* built on first need by fe_type_agg */
 	const struct fe_type *type;	/* the unqualified type of this tag */
 	struct zc_loc loc;
+	const struct fe_type *enum_underlying;	/* ENUM only: the unqualified integer type the enum is compatible with, whose size, alignment, promotion and arithmetic it has (C23 6.7.3.3p2, p13, p16): the fixed underlying type, or the type chosen when a C23 enum is completed; NULL means int (every enum before C23, and a C23 enum all of whose values fit int) */
+	int enum_fixed;			/* ENUM only: declared with an enum type specifier ": type" (C23 6.7.3.3p5), complete from that declaration on */
+	int c23_tags;			/* made in C23: the tag compatibility rules of C23 6.2.7p1 and the same-scope redefinition of C23 6.7.3.4p1 apply to it */
+	struct fe_attrs *attrs;		/* C23 standard attributes of the tag (after struct, union or enum): deprecated, nodiscard, maybe_unused and their messages are read; NULL for none (arena) */
 };
 
 
@@ -578,6 +632,57 @@ const struct fe_type *fe_type_complex_part(struct fe_ctx *ctx, const struct fe_t
 const struct fe_type *fe_type_atomic(struct fe_ctx *ctx, const struct fe_type *type);
 
 /*
+ * Returns the bit-precise integer type _BitInt(width), or unsigned
+ * _BitInt(width) when is_unsigned is nonzero.
+ *
+ * Each width and signedness has one shared unqualified node (kind
+ * FE_TY_BITINT or FE_TY_UBITINT, bit_width = width), made on first use in
+ * ctx->bitint_types and kept for the translation unit, so two uses of the
+ * same type compare equal as pointers.  The type lives in the smallest
+ * container of 1, 2, 4 or 8 bytes that holds width bits, with that size and
+ * alignment.  ctx must not be NULL.  The caller has checked the width
+ * against the constraint (2 to FE_BITINT_MAXWIDTH for _BitInt, 1 to
+ * FE_BITINT_MAXWIDTH for unsigned _BitInt) and diagnosed a violation; a
+ * width outside that range here is an internal error.  Never returns NULL.
+ *
+ * Values referenced: [C23] 6.2.5p5 (a distinct type for each N),
+ * 6.7.3.1p4 (the range of N), [X64] and [AAPCS64] (the container of
+ * _BitInt(N) for N up to 64: the smallest integer type that holds it).
+ */
+const struct fe_type *fe_type_bitint(struct fe_ctx *ctx, unsigned width, int is_unsigned);
+
+/*
+ * Tells whether type is a bit-precise integer type, _BitInt(N) or unsigned
+ * _BitInt(N), qualified or not: 1 or 0.  type must not be NULL.  An enum
+ * is never bit-precise (its underlying type cannot be, C23 6.7.3.3p5).
+ *
+ * Values referenced: [C23] 6.2.5p5 (bit-precise integer types).
+ */
+int fe_type_is_bitint(const struct fe_type *type);
+
+/*
+ * Returns a key that orders the integer conversion ranks of the target.
+ *
+ * type is an integer type, qualified or not: bool, a character, standard
+ * integer, enumerated or bit-precise type (any other kind is an internal
+ * error); ctx gives the target's widths.  A greater key is a greater rank
+ * and equal keys are equal ranks.  The key orders by width first (the
+ * width of the type on this target, so it changes with the data model),
+ * then a standard type above a bit-precise type of the same width, then
+ * the order of the standard types (bool, char, short, int, long, long
+ * long) among standard types of the same width, as long and long long on
+ * an LP64 target.  An unsigned type has the key of its signed partner
+ * (unsigned _BitInt(1), which has none, has the key of its width); plain
+ * char, signed char and unsigned char share one key; bool is below every
+ * other standard type; an enum has the key of its compatible integer type
+ * (enum_underlying, or int).  There is no error.
+ *
+ * Values referenced: [C23] 6.3.1.1p1 (the integer conversion rank),
+ * 6.7.3.3p2, p13 and p16 (the compatible type of an enumeration).
+ */
+unsigned fe_type_rank_key(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
  * The scope of one variable length array declaration (C99 6.8.6.1,
  * 6.8.4.2): it begins at the declaration and ends at the end of the
  * enclosing block.  The nodes of a function form a tree through parent;
@@ -626,7 +731,8 @@ enum fe_scope_kind {
 };
 
 /*
- * Attributes collected from __attribute__ lists.
+ * Attributes collected from __attribute__ lists and, in C23, from the
+ * standard attributes in [[ ]] (C23 6.7.13).  Zero means no attribute.
  */
 struct fe_attrs {
 	int packed;
@@ -636,7 +742,13 @@ struct fe_attrs {
 	unsigned visibility;		/* ZC_STV_* */
 	const char *section;		/* interned, or NULL */
 	int used;
-	int noreturn;
+	int noreturn;			/* __attribute__((noreturn)), [[noreturn]] or [[_Noreturn]] */
+	int deprecated;			/* [[deprecated]] (C23 6.7.13.5): a use of the name warns */
+	const char *deprecated_message;	/* the string of [[deprecated("...")]], interned without quotes; NULL without one */
+	int nodiscard;			/* [[nodiscard]] (C23 6.7.13.3): discarding the result of a call warns */
+	const char *nodiscard_message;	/* the string of [[nodiscard("...")]], interned without quotes; NULL without one */
+	int maybe_unused;		/* [[maybe_unused]] (C23 6.7.13.4): no unused warning */
+	int std_noreturn;		/* the standard attribute [[noreturn]] or [[_Noreturn]] only, not __attribute__((noreturn)) nor the _Noreturn specifier: for the rule of the first declaration (C23 6.7.13.7p3) */
 };
 
 /*
@@ -645,7 +757,7 @@ struct fe_attrs {
 struct fe_symbol {
 	const char *name;		/* interned */
 	enum fe_symbol_kind kind;
-	const struct fe_type *type;	/* OBJECT, FUNCTION, TYPEDEF, ENUM_CONST (int) */
+	const struct fe_type *type;	/* OBJECT, FUNCTION, TYPEDEF; ENUM_CONST: the constant's type (int before C23; in C23 the type the rules of 6.7.3.3 give it, the enumerated type once the enum is complete) */
 	enum fe_storage storage;
 	enum fe_linkage linkage;
 	struct zc_loc loc;
@@ -662,7 +774,7 @@ struct fe_symbol {
 	int address_taken;		/* & applied, or array/aggregate escaping (sets the slot flag) */
 	int implicit;			/* implicitly declared function (6.3.2.2) */
 	int inline_external;		/* FUNCTION entity, C99 6.7.4p7: some file-scope declaration lacked inline or said extern, so an inline definition is an external definition */
-	uint64_t enum_value;		/* ENUM_CONST: value as int, sign-extended */
+	uint64_t enum_value;		/* ENUM_CONST: the constant's value in its type, sign- or zero-extended from the type's width to 64 bits */
 	struct fe_record *record;	/* TAG */
 	struct fe_function *function;	/* FUNCTION entity with a definition: the parsed body, kept until the end of the translation unit */
 	struct fe_attrs attrs;
@@ -673,6 +785,9 @@ struct fe_symbol {
 	int label_defined;		/* LABEL */
 	const struct fe_vla_scope *vla_scope;	/* LABEL: the innermost variable length array in scope where it is defined, NULL for none (C99 6.8.6.1) */
 	struct fe_symbol *shadowed;	/* same name in the enclosing scope (lookup chain) */
+	int is_constexpr;		/* OBJECT declared constexpr (C23 6.7.2): a named constant (6.6p7) whose value is constexpr_init */
+	const struct fe_init *constexpr_init;	/* OBJECT with is_constexpr: the checked initializer, the source of the named constant's value (items converted to the member types; a part with no item is zero); NULL otherwise */
+	int in_own_initializer;		/* the identifier of an underspecified declaration (auto type inference or constexpr, C23 6.7.1p12) while its initializer is parsed: it hides the outer name and a use of it is an error (C23 6.2.1p7); 0 once the definition is complete */
 };
 
 /*
@@ -773,7 +888,9 @@ enum fe_expr_kind {
 	FE_E_GENERIC,		/* _Generic(left, associations) */
 	FE_E_ALIGNOF,		/* _Alignof(type_operand): folded to FE_E_INT */
 	FE_E_FUNC_NAME,		/* __func__: the function's name as a static const char array */
-	FE_E_SIZEOF_VLA		/* sizeof of a variable length array: evaluated at run time */
+	FE_E_SIZEOF_VLA,	/* sizeof of a variable length array: evaluated at run time */
+	/* C23 */
+	FE_E_NULLPTR		/* nullptr (C23 6.4.4.6): type nullptr_t, a null pointer constant */
 };
 
 /*
@@ -803,6 +920,8 @@ enum fe_builtin {
 	FE_BUILTIN_ATOMIC_THREAD_FENCE, FE_BUILTIN_ATOMIC_SIGNAL_FENCE, FE_BUILTIN_ATOMIC_IS_LOCK_FREE,
 	/* C99 complex: __zcc_complex(re, im), the value re + im*i, a constant expression when both are */
 	FE_BUILTIN_COMPLEX,
+	/* C23 <stddef.h> unreachable(): __zcc_unreachable(), no argument, type void; reaching it is undefined (C23 7.21.1) */
+	FE_BUILTIN_UNREACHABLE,
 	FE_BUILTIN_COUNT
 };
 
@@ -852,6 +971,7 @@ struct fe_expr {
 	const struct fe_type *type_operand;	/* CAST, SIZEOF_TYPE, VA_ARG, OFFSETOF */
 	uint64_t int_value;		/* INT (bits of the type) */
 	enum fe_int_const_type int_type;	/* INT from an integer constant: its type by the suffix rules */
+	unsigned int_bit_width;		/* INT of FE_ICT_BITINT or FE_ICT_UBITINT: the N of its _BitInt(N) type; 0 otherwise */
 	int is_char_constant;		/* INT from a character constant: type int, or the prefix's type */
 	enum fe_char_kind char_kind;	/* INT from a character constant: its prefix */
 	struct zc_fp float_value;	/* FLOAT */
@@ -901,6 +1021,7 @@ struct fe_switch_info {
 struct fe_local_decl {
 	struct fe_symbol *symbol;
 	struct fe_init *init;		/* NULL without an initializer */
+	struct fe_expr *typeof_expr;	/* the typeof operand expression of a variably modified type in the declaration specifiers, evaluated before the declaration (C23 6.7.3.6p4); NULL for none */
 };
 
 /*
@@ -957,6 +1078,8 @@ struct fe_function {
 	struct zc_loc static_object_loc;	/* the first such definition */
 	int refers_internal;		/* C99 6.7.4p3: the body refers to an identifier with internal linkage */
 	struct zc_loc internal_ref_loc;	/* the first such reference */
+	int fallthrough_pending;	/* a [[fallthrough]]; was parsed and the next block item in execution order has not been seen yet (C23 6.7.13.6p1): that item must be a case or default label of the innermost switch */
+	struct zc_loc fallthrough_loc;	/* the pending [[fallthrough]], for its diagnostic */
 };
 
 /*
@@ -1016,6 +1139,31 @@ struct fe_init *fe_init_parse(struct fe_ctx *ctx, const struct fe_type *type, in
  * Writes a static object's initial image and pointer relocations into data: 0, or -1 after a diagnostic.
  */
 int fe_init_static(struct fe_ctx *ctx, const struct fe_init *init, struct ir_data *data);
+
+/*
+ * Checks the initializer of a constexpr object.
+ *
+ * init is the initializer fe_init_parse made for the object (its items
+ * already converted to the types of the sub-objects); loc is the
+ * declaration, for the diagnostics.  Every scalar the initializer sets must
+ * be a constant of the kind the sub-object's type requires (a null pointer
+ * for a pointer, an integer constant expression for an integer, an
+ * arithmetic constant expression for a floating type, with an integer or
+ * real floating value for a real floating object), and its value must be
+ * represented exactly in that type: the conversion to the type does not
+ * change the value (no integer out of range, no floating rounding or
+ * overflow).  The characters of a string initializer must be represented
+ * in the element type.  ctx, init and loc must not be NULL; init is not
+ * changed.
+ *
+ * Returns 0 when every value passes; -1 after diagnosing each value that
+ * does not ("constexpr initializer is not a constant expression",
+ * "constexpr initializer changes value when converted to 'type'").
+ *
+ * Procedure referenced: [C23] 6.7.2p5 and p6 (constexpr initializers and
+ * the exact representation), 6.6 (constant expressions).
+ */
+int fe_init_check_constexpr(struct fe_ctx *ctx, const struct fe_init *init, const struct zc_loc *loc);
 
 /*
  * What kind of constant an expression evaluated to.
@@ -1095,6 +1243,7 @@ struct fe_ctx {
 	unsigned long static_count;	/* names of block-scope statics */
 	unsigned long extension_warned;	/* bit per E1 extension already warned under pedantic */
 	unsigned long compound_literal_count;	/* names of file-scope compound literal objects (C99) */
+	const struct fe_type *bitint_types[2][FE_BITINT_MAXWIDTH + 1];	/* C23: [0][N] is _BitInt(N), [1][N] unsigned _BitInt(N), made on first use by fe_type_bitint; NULL before */
 };
 
 
@@ -1219,6 +1368,28 @@ struct fe_expr *fe_sema_assign_convert(struct fe_ctx *ctx, struct fe_expr *expr,
 struct fe_expr *fe_sema_condition(struct fe_ctx *ctx, struct fe_expr *expr);
 
 /*
+ * Warns when an expression statement discards the result of a nodiscard
+ * call.
+ *
+ * expr is the typed full expression of an expression statement (after
+ * fe_sema_full_expr); it may be NULL after an error, and then nothing is
+ * done.  The value is discarded, so a call of a function declared
+ * [[nodiscard]], or of a function whose return type is a structure, union
+ * or enumeration whose tag was declared [[nodiscard]], warns "ignoring
+ * return value of 'f' declared with attribute nodiscard" (with ": message"
+ * when the attribute had one), unless the outermost operator is a cast to
+ * void.  The left operand of a comma operator is discarded too and is
+ * checked the same way; the right operand is the statement's value; the
+ * arms of a conditional operator are not checked.  ctx must not be NULL.
+ * There is no error.
+ *
+ * Procedure referenced: [C23] 6.7.13.3p4 (a nodiscard call evaluated as a
+ * void expression), 6.5.18 (the comma operator), 6.8.4 (expression
+ * statements).
+ */
+void fe_sema_check_discard(struct fe_ctx *ctx, const struct fe_expr *expr);
+
+/*
  * 6.2.2.3.
  */
 int fe_is_null_pointer_constant(struct fe_ctx *ctx, const struct fe_expr *expr);
@@ -1262,6 +1433,157 @@ struct fe_expr *fe_builtin_sema(struct fe_ctx *ctx, struct fe_expr *call);
  * IR for a typed FE_E_BUILTIN_CALL.
  */
 int fe_builtin_irgen(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
+
+/*
+ * The attributes of C23 6.7.13 that the front end tells apart: the standard
+ * attributes, an unknown attribute without a prefix (a constraint violation
+ * of 6.7.13.2p2, diagnosed with a warning and ignored), and an attribute
+ * with a prefix (ignored without a diagnostic: no vendor attribute is
+ * supported, 6.7.13.1p2).
+ */
+enum fe_std_attr {
+	FE_ATTR_DEPRECATED,		/* deprecated, __deprecated__ (6.7.13.5) */
+	FE_ATTR_FALLTHROUGH,		/* fallthrough, __fallthrough__ (6.7.13.6) */
+	FE_ATTR_MAYBE_UNUSED,		/* maybe_unused, __maybe_unused__ (6.7.13.4) */
+	FE_ATTR_NODISCARD,		/* nodiscard, __nodiscard__ (6.7.13.3) */
+	FE_ATTR_NORETURN,		/* noreturn, __noreturn__, _Noreturn, ___Noreturn__ (6.7.13.7) */
+	FE_ATTR_UNSEQUENCED,		/* unsequenced, __unsequenced__ (6.7.13.8.3) */
+	FE_ATTR_REPRODUCIBLE,		/* reproducible, __reproducible__ (6.7.13.8.2) */
+	FE_ATTR_UNKNOWN,		/* any other identifier without a prefix */
+	FE_ATTR_PREFIXED		/* prefix :: identifier */
+};
+
+/*
+ * One attribute of an attribute specifier sequence, as fe_attr_parse_sequence
+ * read it.  Lives in the context's arena until the end of the translation
+ * unit.
+ */
+struct fe_attr {
+	enum fe_std_attr kind;
+	struct zc_loc loc;		/* the attribute token */
+	const char *name;		/* interned spelling of the attribute token, "prefix::name" for FE_ATTR_PREFIXED */
+	const char *message;		/* deprecated and nodiscard: the string of the argument clause, interned without quotes; NULL without a clause */
+	int is_noreturn_keyword;	/* FE_ATTR_NORETURN spelled _Noreturn or ___Noreturn__ (obsolescent, 6.7.13.7p2) */
+};
+
+/*
+ * The attributes of one attribute specifier sequence: every [[ ]] in a row,
+ * in source order (6.7.13.2p1).  Filled by fe_attr_parse_sequence; the array
+ * lives in the context's arena.  count 0 means no attribute (an empty
+ * sequence, or [[ ]] that held none).
+ */
+struct fe_attr_seq {
+	unsigned count;
+	struct fe_attr *attrs;		/* arena; NULL when count is 0 */
+	struct zc_loc loc;		/* the first [[ */
+};
+
+/*
+ * Where an attribute specifier sequence stands, which decides what it
+ * appertains to (6.7.13.1p3) and so which attributes are allowed there.
+ */
+enum fe_attr_place {
+	FE_AP_DECLARATION,	/* [[...]] at the start of a declaration: each declared entity */
+	FE_AP_DECLARATOR,	/* after the identifier of a declarator: that entity */
+	FE_AP_DECLSPEC,		/* after the declaration specifiers: the type (ignored after checking) */
+	FE_AP_POINTER,		/* after * in a pointer declarator: the pointer type */
+	FE_AP_ARRAY,		/* after ] of an array declarator: the array type */
+	FE_AP_FUNCTION_TYPE,	/* after ) of a function declarator: the function type */
+	FE_AP_TAG,		/* after struct/union/enum: the tag */
+	FE_AP_ENUMERATOR,	/* after an enumeration constant */
+	FE_AP_MEMBER,		/* start of a member declaration */
+	FE_AP_PARAMETER,	/* start of a parameter declaration */
+	FE_AP_STATEMENT,	/* start of a statement (not a declaration) */
+	FE_AP_ATTRIBUTE_DECLARATION,	/* [[...]] ; */
+	FE_AP_LABEL		/* start of a label */
+};
+
+/*
+ * Tells whether an attribute specifier sequence starts at the current token.
+ *
+ * In C23 (options->standard >= FE_STD_C23), returns 1 when the current
+ * token and the next one are both [ (two FE_P_LBRACKET tokens, adjacent or
+ * not), and 0 otherwise; before C23 it always returns 0, so [[ is never
+ * read as an attribute there.  ctx must not be NULL.  No token is consumed
+ * and nothing is diagnosed.
+ *
+ * Procedure referenced: [C23] 6.7.13.2p1 (attribute-specifier: [ [
+ * attribute-list ] ]).
+ */
+int fe_attr_at_start(struct fe_ctx *ctx);
+
+/*
+ * Reads zero or more attribute specifiers [[ attribute-list ]] in a row.
+ *
+ * Reads while fe_attr_at_start is 1, so a sequence of zero specifiers reads
+ * nothing.  An attribute list may hold empty attributes and repeated
+ * commas.  An attribute token is an identifier or "prefix :: identifier"
+ * (a keyword is read as an identifier there, 6.7.13.2p3), and its argument
+ * clause is a balanced token sequence of (), [] and {} pairs.  The seven
+ * standard attributes, also spelled __name__, get their kind; another name
+ * without a prefix is FE_ATTR_UNKNOWN and warns "unknown attribute 'name'
+ * ignored" once for that attribute (whatever -Wall says); a prefixed one is
+ * FE_ATTR_PREFIXED and is not diagnosed.  The argument clause of deprecated
+ * and nodiscard must be ( string-literal ) and is kept in message; any
+ * other clause of theirs is an error, and so is any clause of fallthrough,
+ * maybe_unused, noreturn, unsequenced and reproducible.  ctx and seq must
+ * not be NULL; seq is overwritten.
+ *
+ * Returns 0 with seq filled (count 0 when there was no attribute); -1
+ * after a diagnostic for a list that does not end in ]], an unbalanced
+ * argument clause, a bad argument clause or the end of the file, with
+ * the attributes read before the error in seq.  The tokens are source text
+ * (untrusted): reading stops at the end of the file, so it always ends.
+ *
+ * Procedure referenced: [C23] 6.7.13.2 (syntax, constraint p2, p3), the
+ * constraints of 6.7.13.3 to 6.7.13.8 (the argument clause each standard
+ * attribute takes), 6.7.13.1p4 (the __name__ spelling).
+ */
+int fe_attr_parse_sequence(struct fe_ctx *ctx, struct fe_attr_seq *seq);
+
+/*
+ * Checks that each attribute of seq may appertain to what stands at place,
+ * and records its effect in attrs.
+ *
+ * deprecated sets deprecated and deprecated_message; nodiscard sets
+ * nodiscard and nodiscard_message; maybe_unused sets maybe_unused;
+ * noreturn and _Noreturn set noreturn and std_noreturn; fallthrough,
+ * unsequenced, reproducible, unknown and prefixed attributes record
+ * nothing.  An attribute that may not appertain to place (for example
+ * nodiscard on an object, fallthrough anywhere but an attribute
+ * declaration, unsequenced on anything but a function type) is the error
+ * "'name' attribute cannot be applied here".  The places each attribute
+ * allows are those of the standard's subclause for it; a place that
+ * depends on what is declared (a function or an object) is checked by the
+ * caller, which passes the place of what it declares.  ctx and seq must
+ * not be NULL; attrs may be NULL for a place that records nothing
+ * (FE_AP_DECLSPEC, FE_AP_POINTER, FE_AP_ARRAY, FE_AP_FUNCTION_TYPE,
+ * FE_AP_STATEMENT, FE_AP_ATTRIBUTE_DECLARATION).  Attributes already in
+ * attrs stay (a later declaration adds to an earlier one).
+ *
+ * Returns 0, or -1 after at least one such error (the attributes that may
+ * appertain are still recorded).
+ *
+ * Procedure referenced: [C23] 6.7.13.1p3 (appertaining attributes), the
+ * constraints of 6.7.13.3 to 6.7.13.8 (what each attribute may appertain
+ * to).
+ */
+int fe_attr_apply(struct fe_ctx *ctx, const struct fe_attr_seq *seq, enum fe_attr_place place, struct fe_attrs *attrs);
+
+/*
+ * Warns about the use of a deprecated name.
+ *
+ * Called for every use of a name: an identifier in an expression, a
+ * typedef name, a tag, a member access and an enumeration constant.  When
+ * attrs is not NULL and attrs->deprecated is set, warns "'name' is
+ * deprecated" at loc, followed by ": message" when the attribute had one;
+ * otherwise does nothing.  name is the name as written (NUL-terminated);
+ * ctx, name and loc must not be NULL.  There is no error.
+ *
+ * Procedure referenced: [C23] 6.7.13.5 (deprecated, recommended practice
+ * p6).
+ */
+void fe_attr_note_use(struct fe_ctx *ctx, const struct fe_attrs *attrs, const char *name, const struct zc_loc *loc);
 
 /*
  * An expression's result while generating IR.
