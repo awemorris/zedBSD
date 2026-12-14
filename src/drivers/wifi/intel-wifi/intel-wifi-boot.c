@@ -42,6 +42,9 @@ static int iwifi_boot_notification_kind(const struct intel_wifi_protocol_message
 static int iwifi_boot_notification_duplicate(const struct intel_wifi_boot *boot, int kind);
 static int iwifi_boot_notification_accept(struct intel_wifi_boot *boot, int kind, const struct intel_wifi_protocol_message *message);
 static int iwifi_boot_select_and_publish_pnvm(struct intel_wifi_boot *boot);
+static int iwifi_boot_pnvm_absent(const struct intel_wifi_boot *boot);
+static int iwifi_boot_sku_zero(const struct intel_wifi_boot *boot);
+static int iwifi_boot_publish_pnvm_and_wait(struct intel_wifi_boot *boot);
 static int iwifi_boot_prepare_pnvm(struct intel_wifi_boot *boot, const struct intel_wifi_pnvm_manifest *manifest);
 static int iwifi_boot_run_nvm_commands(struct intel_wifi_boot *boot);
 static int iwifi_boot_nvm_layout(const struct intel_wifi_boot *boot, uint8_t *version, size_t *size);
@@ -464,11 +467,19 @@ iwifi_boot_load_and_pin(
 		return INTEL_WIFI_BOOT_FIRMWARE;
 	boot->files_loaded = 1U;
 
-	/* Requires both exact file buffers and the full API89 version table. */
+	/* Requires the exact image buffer and the full version table. */
 	if (boot->files.ucode_bytes == NULL ||
-	    boot->files.ucode_size == 0U ||
-	    boot->files.pnvm_bytes == NULL ||
-	    boot->files.pnvm_size == 0U) {
+	    boot->files.ucode_size == 0U) {
+		return INTEL_WIFI_BOOT_FIRMWARE;
+	}
+
+	/*
+	 * Requires the exact PNVM buffer of every row but a variant whose
+	 * firmware takes no platform data, which has none to load.
+	 */
+	if (!iwifi_boot_pnvm_absent(boot) &&
+	    (boot->files.pnvm_bytes == NULL ||
+	     boot->files.pnvm_size == 0U)) {
 		return INTEL_WIFI_BOOT_FIRMWARE;
 	}
 
@@ -1250,9 +1261,16 @@ iwifi_boot_notification_accept(
 
 	/* Validates the notification by its kind and records a valid one. */
 	if (kind == IWIFI_BOOT_NOTIFICATION_ALIVE) {
-		/* Decodes ALIVE into the coordinator. */
-		if (message->version ==
-		    INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION) {
+		/*
+		 * Decodes ALIVE into the coordinator.  A board variant's
+		 * decoder also takes a SKU of all zeros, which means the
+		 * board has no platform data.
+		 */
+		if (boot->variant != NULL) {
+			result = drv_intel_wifi_protocol_alive_decode_variant(
+				message, boot->generation, &boot->alive);
+		} else if (message->version ==
+			   INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION) {
 			result = drv_intel_wifi_protocol_alive_decode_v8(
 				message, boot->generation, &boot->alive);
 		} else {
@@ -1286,7 +1304,60 @@ iwifi_boot_notification_accept(
 	return INTEL_WIFI_BOOT_OK;
 }
 
-/* Selects the ALIVE SKU and publishes an exact copied PNVM image. */
+/*
+ * Reports whether the board variant of this run has no platform data at all:
+ * 1 for a variant whose firmware takes none, 0 for every other row.
+ */
+static int
+iwifi_boot_pnvm_absent(
+	const struct intel_wifi_boot *boot)
+{
+	/* A row without a variant always has its own PNVM. */
+	if (boot->variant == NULL)
+		return 0;
+
+	/* Reports whether the variant is the one that takes none. */
+	if (boot->variant->pnvm_source == INTEL_WIFI_PNVM_NONE)
+		return 1;
+
+	/* The variant has a PNVM file or an embedded one. */
+	return 0;
+}
+
+/*
+ * Reports whether a board variant's ALIVE named no SKU at all: 1 when the
+ * variant is set and the three SKU words are all zero, 0 otherwise.
+ *
+ * Procedure referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/pnvm.c
+ * (iwl_pnvm_load: a SKU of all zeros ends the platform-data step).
+ */
+static int
+iwifi_boot_sku_zero(
+	const struct intel_wifi_boot *boot)
+{
+	/* Only a row that chooses a board variant may have a zero SKU. */
+	if (boot->variant == NULL)
+		return 0;
+
+	/* Any non-zero SKU word names a board. */
+	if (boot->alive.sku[0] != 0U ||
+	    boot->alive.sku[1] != 0U ||
+	    boot->alive.sku[2] != 0U) {
+		return 0;
+	}
+
+	/* The three words are all zero. */
+	return 1;
+}
+
+/*
+ * Selects the ALIVE SKU and publishes an exact copied PNVM image, or an
+ * empty one, or none at all.
+ *
+ * Procedure referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/pnvm.c
+ * (iwl_select_pnvm_source and iwl_pnvm_load: no step for a SKU of all zeros,
+ * otherwise the doorbell is rung with or without sections).
+ */
 static int
 iwifi_boot_select_and_publish_pnvm(
 	struct intel_wifi_boot *boot)
@@ -1294,6 +1365,32 @@ iwifi_boot_select_and_publish_pnvm(
 	struct intel_wifi_pnvm_manifest manifest;
 	struct intel_wifi_board_signature sku;
 	int result;
+
+	/*
+	 * A board that named no SKU has no platform-data step: the files are
+	 * released and the transport goes on as after a published PNVM.
+	 */
+	if (iwifi_boot_sku_zero(boot)) {
+		iwifi_boot_release_files(boot);
+		result = boot->ops->after_alive(boot->argument, &boot->alive);
+		if (result != 0)
+			return INTEL_WIFI_BOOT_IO;
+
+		/* Succeeded: no radio tuning data is expected. */
+		return INTEL_WIFI_BOOT_OK;
+	}
+
+	/*
+	 * A variant whose firmware takes no platform data gets the doorbell
+	 * with empty sections and no selection.
+	 */
+	if (iwifi_boot_pnvm_absent(boot)) {
+		result = drv_intel_wifi_dma_prepare_pnvm_empty(&boot->dma);
+		if (result != 0)
+			return INTEL_WIFI_BOOT_DMA;
+		iwifi_boot_release_files(boot);
+		return iwifi_boot_publish_pnvm_and_wait(boot);
+	}
 
 	/* Selects only the exact three-word SKU from accepted ALIVE. */
 	kern_memset(&sku, 0, sizeof(sku));
@@ -1331,6 +1428,18 @@ iwifi_boot_select_and_publish_pnvm(
 			return INTEL_WIFI_BOOT_DMA;
 	}
 	iwifi_boot_release_files(boot);
+	return iwifi_boot_publish_pnvm_and_wait(boot);
+}
+
+/*
+ * Rings the PNVM doorbell, waits for the firmware to accept what the
+ * doorbell announced, and applies the transport's post-ALIVE transition.
+ */
+static int
+iwifi_boot_publish_pnvm_and_wait(
+	struct intel_wifi_boot *boot)
+{
+	int result;
 
 	/* Synchronizes and rings the controller-owned PNVM doorbell. */
 	result = boot->ops->publish_pnvm(boot->argument, &boot->dma);
