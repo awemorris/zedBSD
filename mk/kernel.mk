@@ -43,6 +43,8 @@ KERN_SOURCES := \
 	src/kern/timer.c \
 	src/kern/sched.c \
 	src/kern/thread.c \
+	src/kern/robust.c \
+	src/kern/robust-logic.c \
 	src/kern/sleep.c \
 	src/kern/buf.c \
 	src/kern/readahead.c \
@@ -58,6 +60,7 @@ KERN_SOURCES := \
 	src/kern/vfs.c \
 	src/kern/file.c \
 	src/kern/namei.c \
+	src/kern/path-buffer.c \
 	src/kern/namecache.c \
 	src/kern/mount.c \
 	src/kern/backing-claim.c \
@@ -66,6 +69,9 @@ KERN_SOURCES := \
 	src/kern/quota.c \
 	src/kern/tty.c \
 	src/kern/tty-csi.c \
+	src/kern/tty-input.c \
+	src/kern/tty-output.c \
+	src/kern/tty-line.c \
 	src/kern/text-display.c \
 	src/kern/partition.c \
 	src/kern/klog.c \
@@ -73,11 +79,20 @@ KERN_SOURCES := \
 	src/kern/freeze.c \
 	src/kern/handle.c \
 	src/kern/record-lock.c \
+	src/kern/ipc-logic.c \
+	src/kern/sysv-ipc.c \
+	src/kern/sysv-msg.c \
+	src/kern/sysv-msg-logic.c \
+	src/kern/sysv-shm.c \
+	src/kern/sysv-shm-logic.c \
+	src/kern/posix-mq.c \
+	src/kern/posix-mq-logic.c \
 	src/kern/cred.c \
 	src/kern/signal.c \
 	src/kern/cwdinfo.c \
 	src/kern/elf.c \
 	src/kern/exec.c \
+	src/kern/exec-args.c \
 	src/kern/sandbox.c \
 	src/kern/user-probe.c \
 	src/kern/syscall.c \
@@ -732,6 +747,8 @@ KERN_SOURCES += \
 	src/drivers/gpu/xe/display/connector.c \
 	src/drivers/gpu/xe/display/pipe.c \
 	src/drivers/gpu/xe/display/outputs.c \
+	src/drivers/gpu/xe/display/planes.c \
+	src/drivers/gpu/xe/display/overlay.c \
 	src/drivers/gpu/xe/compiler/compile.c \
 	src/drivers/gpu/xe/compiler/eu.c \
 	src/drivers/gpu/xe/vk/vk-batch.c \

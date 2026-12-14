@@ -60,6 +60,7 @@
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
 #include <drivers/gpu/gpu-scanout.h>
+#include <drivers/gpu/display/timing.h>
 #include <drivers/pci/pci.h>
 #include <kern/clock.h>
 #include <kern/klog.h>
@@ -128,11 +129,17 @@ struct xe_bootfb {
 	 * The display's generation (from 1) and the extent last reported
 	 * with it.  A change of the extent frames are shown at (the native
 	 * display's flips failed) moves the generation on, so the sessions
-	 * that queried before query again.  Changed under the lease mutex.
+	 * that queried before query again, and so does a change of the number
+	 * of modes (a change of the refresh that did not take).  Changed under
+	 * the lease mutex.
 	 */
 	uint64_t generation;
 	uint32_t reported_width;
 	uint32_t reported_height;
+	unsigned reported_modes;
+
+	/* Whether this lease's log of a present at a refresh the panel does not list was made; reset by each lease. */
+	int refresh_noted;
 
 	/* The panel's physical size in millimetres (its EDID's), or 0 where it is not known. */
 	uint32_t panel_width_mm;
@@ -143,8 +150,10 @@ struct xe_bootfb {
 
 	/*
 	 * The lease: its holder (NULL while free), its value, the value the
-	 * next claim gives (from 1, never reused), the sequence of its newest
-	 * presentation (0 before the first), and the tick that presentation
+	 * next claim gives (from 1, never reused), the number of the
+	 * display's newest presentation (0 before the first of the boot; a
+	 * claim does not reset it), the number before the lease's first
+	 * presentation (lease_start), and the tick the newest presentation
 	 * completed at.  active is nonzero while the lease has a frame on the
 	 * screen.
 	 */
@@ -152,8 +161,21 @@ struct xe_bootfb {
 	uint64_t lease;
 	uint64_t next_lease;
 	uint64_t sequence;
+	uint64_t lease_start;
 	uint64_t present_tick;
 	int active;
+
+	/*
+	 * The copy of the lease (holder, value and generation) the cursor
+	 * operations check under the native display's cursor lock, without
+	 * the lease mutex.  Written with both the lease mutex and the cursor
+	 * lock held: by a claim, by the end of a lease (which clears the
+	 * holder and the value first of all) and by the change of the
+	 * generation.
+	 */
+	void *cursor_owner;
+	uint64_t cursor_lease;
+	uint64_t cursor_generation;
 
 	/* Frames shown in all, and the copy ticks summed since the last timing line. */
 	uint64_t frames;
@@ -180,6 +202,8 @@ static int xe_bootfb_cursor_move(void *opaque, void *private_session, const stru
 static int xe_bootfb_cursor_hide(void *opaque, void *private_session, const struct gpu_display_cursor_hide *request);
 static int xe_bootfb_edid(void *opaque, void *private_session, struct gpu_display_edid *request);
 static int xe_bootfb_cursor_lease(struct xe_bootfb *bootfb, void *private_session, uint64_t lease, uint64_t generation);
+static void xe_bootfb_cursor_copy(struct xe_bootfb *bootfb);
+static void xe_bootfb_cursor_forget(struct xe_bootfb *bootfb);
 static int xe_bootfb_console_surface(void *opaque, struct kern_boot_framebuffer *surface);
 
 /*
@@ -231,6 +255,7 @@ static void xe_bootfb_clear(struct xe_bootfb *bootfb);
 static void xe_bootfb_time(struct xe_bootfb *bootfb, uint64_t ticks, uint32_t width, uint32_t height);
 static void xe_bootfb_extent(const struct xe_device *device, const struct xe_bootfb *bootfb, uint32_t *width, uint32_t *height);
 static void xe_bootfb_sync(struct xe_device *device, struct xe_bootfb *bootfb);
+static unsigned xe_bootfb_refreshes(struct xe_device *device, uint32_t *refreshes);
 static void xe_bootfb_read_size(struct xe_device *device, struct xe_bootfb *bootfb, unsigned pipe);
 static uint64_t xe_bootfb_generation(struct xe_bootfb *bootfb);
 static void xe_bootfb_end_lease(struct xe_bootfb *bootfb);
@@ -256,7 +281,9 @@ drv_xe_bootfb_init(
 	struct kern_boot_framebuffer boot_framebuffer;
 	struct xe_bootfb_layout layout;
 	struct xe_memory *memory;
+	struct xe_panel_sink *sink;
 	struct xe_bootfb *bootfb;
+	uint32_t refreshes[XE_NATIVE_REFRESHES];
 	int inside;
 	int error;
 
@@ -342,11 +369,36 @@ drv_xe_bootfb_init(
 
 	/* The first generation, with the extent the display reports. */
 	bootfb->generation = 1U;
+	bootfb->cursor_generation = 1U;
 	xe_bootfb_extent(device, bootfb, &bootfb->reported_width, &bootfb->reported_height);
 
 	/* The panel's physical size from its EDID, where the display is driven natively. */
 	if (error == 0 && memory->plane_count >= 1U)
 		xe_bootfb_read_size(device, bootfb, memory->planes[0].pipe);
+
+	/*
+	 * The panel's sink and the refreshes it can run at.  The panel's AUX
+	 * channel has no lock: its sink is read here, on this thread, before
+	 * the backlight starts to use the channel, and nothing else reads it
+	 * afterwards.
+	 */
+	if (error == 0 && memory->plane_count >= 1U) {
+		sink = kern_malloc(sizeof(*sink));
+		if (sink != NULL)
+			(void)drv_xe_panel_sink(device, memory->planes[0].pipe, sink);
+		drv_xe_native_refresh_init(device, sink);
+		if (sink != NULL)
+			kern_free(sink);
+	}
+
+	/* The number of modes the display reports with its first generation. */
+	mutex_lock(&bootfb->lock);
+
+	bootfb->reported_modes = xe_bootfb_refreshes(device, refreshes);
+	if (bootfb->reported_modes == 0U)
+		bootfb->reported_modes = 1U;
+
+	mutex_unlock(&bootfb->lock);
 
 	/* The panel's light, where the display version's registers are known: a backlight device and the display's power. */
 	if (device->display != NULL && device->display->native != 0U && memory->plane_count >= 1U)
@@ -435,6 +487,75 @@ drv_xe_bootfb_session_close(
 
 	/* Ends the session's leases of the external outputs. */
 	drv_xe_outputs_session_close(device, session);
+}
+
+/*
+ * Answers the core's wait for the adoption of an ungated presentation or
+ * commit, without waiting (the display adoption_wait operation).
+ *
+ * The specification is in bootfb.h.
+ */
+int
+drv_xe_bootfb_adoption_wait(
+	void *opaque,
+	void *private_session,
+	uint64_t lease,
+	uint64_t *sequence,
+	uint64_t *adopted)
+{
+	struct xe_device *device;
+	struct xe_bootfb *bootfb;
+	uint64_t newest;
+	uint64_t latched;
+	int external;
+	int native;
+	int error;
+
+	device = opaque;
+	bootfb = device->bootfb;
+
+	/* An external output answers with the number asked about; its lock is not taken. */
+	external = drv_xe_outputs_holds(device, private_session, lease);
+	if (external) {
+		if (adopted != NULL)
+			*adopted = *sequence;
+		return 0;
+	}
+
+	/* A device without the display has no lease. */
+	if (bootfb == NULL)
+		return EBUSY;
+
+	/* Only the panel's lease holder asks, under the lease mutex. */
+	mutex_lock(&bootfb->lock);
+
+	if (bootfb->owner == NULL || bootfb->owner != private_session || bootfb->lease != lease) {
+		mutex_unlock(&bootfb->lock);
+		return EBUSY;
+	}
+
+	/* The newest presentation or commit is adopted when its flip is seen latched; a look at the live surface, without a wait. */
+	newest = bootfb->sequence;
+	native = drv_xe_native_ready(device);
+	if (native) {
+		error = drv_xe_native_wait(device, 0U, &latched);
+		if (error == 0) {
+			bootfb->present_tick = latched;
+		} else if (error == ETIMEDOUT) {
+			/* Not latched yet: the number before it is the one the presentation waited for, and none is before the lease's first. */
+			if (newest > bootfb->lease_start)
+				newest = newest - 1U;
+		}
+	}
+
+	/* The number asked about stays as it is. */
+	if (adopted != NULL)
+		*adopted = newest;
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Succeeded: the number is answered. */
+	return 0;
 }
 
 /*
@@ -661,6 +782,7 @@ xe_bootfb_query(
 	uint64_t generation;
 	uint32_t width;
 	uint32_t height;
+	uint32_t refresh;
 	int active;
 	int native;
 	int cursor;
@@ -686,11 +808,15 @@ xe_bootfb_query(
 	if (request->index != 0U)
 		return drv_xe_outputs_query(device, request->index - 1U, request);
 
-	/* Samples whether a lease has frames on the screen, and the generation. */
+	/* Samples whether a lease has frames on the screen, the generation and the refresh the panel runs at (a change moves it). */
 	mutex_lock(&bootfb->lock);
 
 	active = bootfb->active;
 	generation = bootfb->generation;
+	native = drv_xe_native_ready(device);
+	refresh = bootfb->refresh_millihz;
+	if (native)
+		refresh = drv_xe_native_refresh_millihz(device);
 
 	mutex_unlock(&bootfb->lock);
 
@@ -698,7 +824,6 @@ xe_bootfb_query(
 	request->display_id = XE_BOOTFB_DISPLAY_ID;
 	request->generation = generation;
 	request->flags = GPU_DISPLAY_CONNECTED | GPU_DISPLAY_FIFO | GPU_DISPLAY_BLOB | GPU_DISPLAY_REFRESH_COUNTER;
-	native = drv_xe_native_ready(device);
 	if (!native)
 		request->flags |= GPU_DISPLAY_VIRTUAL_CLOCK;
 	cursor = drv_xe_native_cursor_ready(device);
@@ -726,7 +851,7 @@ xe_bootfb_query(
 	request->preferred_height = height;
 	request->max_width = width;
 	request->max_height = height;
-	request->refresh_millihz = bootfb->refresh_millihz;
+	request->refresh_millihz = refresh;
 
 	/* The panel's physical size from its EDID; 0 where it is not known. */
 	request->physical_width_mm = bootfb->panel_width_mm;
@@ -751,9 +876,10 @@ xe_bootfb_query(
 
 /*
  * Enumerates or checks a mode of the node's display (the display mode
- * operation): the extent frames are shown at alone is listed, and it or any
- * smaller extent passes at the display's refresh (a smaller frame is shown
- * unscaled in the top-left).
+ * operation): the extent frames are shown at is listed, once for each
+ * refresh the panel offers (one without a list of them), and it or any
+ * smaller extent passes at one of those refreshes (a smaller frame is
+ * shown unscaled in the top-left).
  */
 static int
 xe_bootfb_mode(
@@ -763,8 +889,12 @@ xe_bootfb_mode(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	uint32_t refreshes[XE_NATIVE_REFRESHES];
+	uint32_t refresh;
 	uint32_t width;
 	uint32_t height;
+	unsigned count;
+	unsigned index;
 	int refused;
 
 	UNUSED_PARAMETER(private_session);
@@ -783,36 +913,59 @@ xe_bootfb_mode(
 	if (request->generation != xe_bootfb_generation(bootfb))
 		return ESTALE;
 
-	/* The extent frames are shown at: the one mode, and the largest. */
+	/* The extent frames are shown at: the largest mode. */
 	xe_bootfb_extent(device, bootfb, &width, &height);
 
-	/* Enumeration: that mode alone. */
-	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
-		request->count = 1U;
+	/* The refreshes the panel offers now, copied under the lease mutex (a change that did not take shortens the list). */
+	mutex_lock(&bootfb->lock);
 
-		/* Only the count was asked for, or a mode past the one. */
+	count = xe_bootfb_refreshes(device, refreshes);
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Enumeration: that extent at each of the refreshes, or at the display's alone. */
+	if (request->operation == GPU_DISPLAY_MODE_ENUMERATE) {
+		request->count = (count >= 1U) ? count : 1U;
+
+		/* Only the count was asked for, or a mode past the last. */
 		if (request->index == GPU_DISPLAY_COUNT_ONLY)
 			return 0;
-		if (request->index != 0U)
+		if (request->index >= request->count)
 			return EINVAL;
 
-		/* That extent at the display's refresh. */
+		/* That extent at the refresh of the mode. */
 		request->width = width;
 		request->height = height;
-		request->refresh_millihz = bootfb->refresh_millihz;
+		request->refresh_millihz = (count >= 1U) ? refreshes[request->index] : bootfb->refresh_millihz;
 		return 0;
 	}
 
-	/* Validation: an extent that fits, at the display's refresh (0 asks for it). */
+	/* The refresh a request of 0 asks for, and the refresh the panel offers that is the rate asked for. */
+	refresh = bootfb->refresh_millihz;
+	if (count >= 1U)
+		refresh = refreshes[0];
 	refused = 0;
+	if (request->refresh_millihz != 0U) {
+		refused = 1;
+		if (count >= 1U) {
+			for (index = 0U; index < count; index++) {
+				if (gpu_display_timing_same_rate(refreshes[index], request->refresh_millihz)) {
+					refresh = refreshes[index];
+					refused = 0;
+					break;
+				}
+			}
+		} else if (request->refresh_millihz == bootfb->refresh_millihz) {
+			refused = 0;
+		}
+	}
+
+	/* Validation: an extent that fits, at a refresh the panel offers (0 asks for the first). */
 	if (request->width == 0U || request->height == 0U) {
 		/* An empty extent shows nothing. */
 		refused = 1;
 	} else if (request->width > width || request->height > height) {
 		/* The display has no room for a larger one. */
-		refused = 1;
-	} else if (request->refresh_millihz != 0U && request->refresh_millihz != bootfb->refresh_millihz) {
-		/* The display has one refresh. */
 		refused = 1;
 	}
 
@@ -824,12 +977,12 @@ xe_bootfb_mode(
 		    request->refresh_millihz,
 		    width,
 		    height,
-		    bootfb->refresh_millihz);
+		    (count >= 1U) ? refreshes[0] : bootfb->refresh_millihz);
 		return EINVAL;
 	}
 
-	/* The display's refresh is the mode's. */
-	request->refresh_millihz = bootfb->refresh_millihz;
+	/* The refresh the panel offers is the mode's. */
+	request->refresh_millihz = refresh;
 
 	/* Succeeded: the mode is shown unscaled. */
 	return 0;
@@ -885,9 +1038,13 @@ xe_bootfb_claim(
 	bootfb->owner = private_session;
 	bootfb->lease = bootfb->next_lease;
 	bootfb->next_lease++;
-	bootfb->sequence = 0U;
+	bootfb->lease_start = bootfb->sequence;
 	bootfb->present_tick = 0U;
+	bootfb->refresh_noted = 0;
 	request->lease = bootfb->lease;
+
+	/* The cursor operations see the new lease from here. */
+	xe_bootfb_cursor_copy(bootfb);
 
 	/* The text console stops drawing over the frames, which start on a cleared framebuffer (and cleared buffers when flipped). */
 	kern_text_suspend();
@@ -1010,6 +1167,27 @@ xe_bootfb_present(
 		return error;
 	}
 
+	/* The panel changes to the refresh the present asks for, when it is another that it lists; before the frame is shown. */
+	native = drv_xe_native_ready(device);
+	if (native && request->refresh_millihz != 0U && !gpu_display_timing_same_rate(request->refresh_millihz, drv_xe_native_refresh_millihz(device))) {
+		error = drv_xe_native_refresh_set(device, request->refresh_millihz);
+
+		/* A refresh not listed is shown at the one the panel runs, said once in a lease. */
+		if (error == EINVAL) {
+			if (bootfb->refresh_noted == 0) {
+				bootfb->refresh_noted = 1;
+				kern_logf("xe: bootfb: a present at %u mHz is shown at the panel's %u mHz\n",
+				    (unsigned)request->refresh_millihz,
+				    (unsigned)drv_xe_native_refresh_millihz(device));
+			}
+		} else if (error != 0) {
+			/* A change that did not take, or a native display that failed: the modes changed, and the session queries again. */
+			mutex_unlock(&bootfb->lock);
+			xe_bootfb_sync(device, bootfb);
+			return ESTALE;
+		}
+	}
+
 	/* The plane is flipped to the frame when the display is native; else, or when the flips failed, the CPU copies the rows on to the framebuffer. */
 	started = sched_ticks();
 	error = EIO;
@@ -1078,8 +1256,8 @@ xe_bootfb_wait(
 		return EINVAL;
 	}
 
-	/* Nothing has been presented yet. */
-	if (bootfb->sequence == 0U) {
+	/* Nothing has been presented in this lease yet. */
+	if (bootfb->sequence == bootfb->lease_start) {
 		mutex_unlock(&bootfb->lock);
 		return EAGAIN;
 	}
@@ -1279,9 +1457,9 @@ xe_bootfb_edid(
 }
 
 /*
- * Checks a cursor request's lease and generation under the lease mutex,
- * which the caller holds: EBUSY when the lease is not this session's,
- * ESTALE for another generation.
+ * Checks a cursor request's lease and generation against the copy kept
+ * under the cursor lock, which the caller holds: EBUSY when the lease is
+ * not this session's, ESTALE for another generation.
  */
 static int
 xe_bootfb_cursor_lease(
@@ -1291,15 +1469,51 @@ xe_bootfb_cursor_lease(
 	uint64_t generation)
 {
 	/* Only the lease holder moves the cursor. */
-	if (bootfb->owner == NULL || bootfb->owner != private_session || bootfb->lease != lease)
+	if (bootfb->cursor_owner == NULL || bootfb->cursor_owner != private_session || bootfb->cursor_lease != lease)
 		return EBUSY;
 
 	/* Only the current generation of the display is served. */
-	if (generation != bootfb->generation)
+	if (generation != bootfb->cursor_generation)
 		return ESTALE;
 
 	/* Succeeded: the session holds the lease. */
 	return 0;
+}
+
+/*
+ * Makes the copy of the lease the cursor operations check equal to the
+ * lease.  The caller holds the lease mutex.
+ */
+static void
+xe_bootfb_cursor_copy(
+	struct xe_bootfb *bootfb)
+{
+	/* Both locks are held while the copy is written, the lease mutex first. */
+	drv_xe_native_cursor_lock(bootfb->device);
+
+	bootfb->cursor_owner = bootfb->owner;
+	bootfb->cursor_lease = bootfb->lease;
+	bootfb->cursor_generation = bootfb->generation;
+
+	drv_xe_native_cursor_unlock(bootfb->device);
+}
+
+/*
+ * Makes the cursor operations refuse the lease from now on, which the
+ * end of a lease does before it touches the plane.  The caller holds the
+ * lease mutex.
+ */
+static void
+xe_bootfb_cursor_forget(
+	struct xe_bootfb *bootfb)
+{
+	/* Both locks are held while the copy is written, the lease mutex first. */
+	drv_xe_native_cursor_lock(bootfb->device);
+
+	bootfb->cursor_owner = NULL;
+	bootfb->cursor_lease = 0U;
+
+	drv_xe_native_cursor_unlock(bootfb->device);
 }
 
 /*
@@ -1328,17 +1542,14 @@ xe_bootfb_cursor_set(
 	if (external)
 		return EOPNOTSUPP;
 
-	/* A change of the extent frames are shown at is told first. */
-	xe_bootfb_sync(device, bootfb);
-
-	/* The lease, then the image, under the lease mutex. */
-	mutex_lock(&bootfb->lock);
+	/* The lease, then the image, under the cursor lock; the lease mutex is not taken, so a flip in progress is not waited for. */
+	drv_xe_native_cursor_lock(device);
 
 	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
 	if (error == 0)
 		error = drv_xe_native_cursor_set(device, private_object, request);
 
-	mutex_unlock(&bootfb->lock);
+	drv_xe_native_cursor_unlock(device);
 
 	/* Reports a refusal. */
 	if (error != 0)
@@ -1372,17 +1583,14 @@ xe_bootfb_cursor_move(
 	if (external)
 		return EOPNOTSUPP;
 
-	/* A change of the extent frames are shown at is told first. */
-	xe_bootfb_sync(device, bootfb);
-
-	/* The lease, then the place, under the lease mutex. */
-	mutex_lock(&bootfb->lock);
+	/* The lease, then the place, under the cursor lock; the lease mutex is not taken, so a flip in progress is not waited for. */
+	drv_xe_native_cursor_lock(device);
 
 	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
 	if (error == 0)
 		error = drv_xe_native_cursor_move(device, request->x, request->y);
 
-	mutex_unlock(&bootfb->lock);
+	drv_xe_native_cursor_unlock(device);
 
 	/* Reports a refusal. */
 	if (error != 0)
@@ -1415,17 +1623,14 @@ xe_bootfb_cursor_hide(
 	if (external)
 		return EOPNOTSUPP;
 
-	/* A change of the extent frames are shown at is told first. */
-	xe_bootfb_sync(device, bootfb);
-
-	/* The lease, then the hide, under the lease mutex. */
-	mutex_lock(&bootfb->lock);
+	/* The lease, then the hide, under the cursor lock; the lease mutex is not taken, so a flip in progress is not waited for. */
+	drv_xe_native_cursor_lock(device);
 
 	error = xe_bootfb_cursor_lease(bootfb, private_session, request->lease, request->generation);
 	if (error == 0)
 		error = drv_xe_native_cursor_hide(device);
 
-	mutex_unlock(&bootfb->lock);
+	drv_xe_native_cursor_unlock(device);
 
 	/* Reports a refusal. */
 	if (error != 0)
@@ -1663,8 +1868,9 @@ xe_bootfb_read_size(
 
 /*
  * Moves the display's generation on when the extent frames are shown at
- * is not the one reported with the current generation (the native
- * display's flips failed), and tells the outputs, so the sessions that
+ * or the number of modes is not the one reported with the current
+ * generation (the native display's flips failed, or a change of the
+ * refresh did not take), and tells the outputs, so the sessions that
  * queried before see the display changed.  Called without the lease
  * mutex.
  */
@@ -1673,26 +1879,37 @@ xe_bootfb_sync(
 	struct xe_device *device,
 	struct xe_bootfb *bootfb)
 {
+	uint32_t refreshes[XE_NATIVE_REFRESHES];
 	uint32_t width;
 	uint32_t height;
+	unsigned modes;
 	int changed;
 
 	/* The extent frames are shown at now. */
 	xe_bootfb_extent(device, bootfb, &width, &height);
 
-	/* Compares it with the reported one, and takes it as the reported one, under the lease mutex. */
+	/* Compares it, and the number of modes, with the reported ones, and takes them as the reported ones, under the lease mutex. */
 	changed = 0;
 
 	mutex_lock(&bootfb->lock);
 
+	modes = xe_bootfb_refreshes(device, refreshes);
+	if (modes == 0U)
+		modes = 1U;
 	if (width != bootfb->reported_width)
 		changed = 1;
 	if (height != bootfb->reported_height)
 		changed = 1;
+	if (modes != bootfb->reported_modes)
+		changed = 1;
 	if (changed) {
 		bootfb->reported_width = width;
 		bootfb->reported_height = height;
+		bootfb->reported_modes = modes;
 		bootfb->generation++;
+
+		/* The cursor operations serve the new generation from here. */
+		xe_bootfb_cursor_copy(bootfb);
 	}
 
 	mutex_unlock(&bootfb->lock);
@@ -1700,6 +1917,35 @@ xe_bootfb_sync(
 	/* The outputs hear of it without the lease mutex held. */
 	if (changed)
 		drv_xe_outputs_panel_changed(device);
+}
+
+/*
+ * Copies the refreshes the panel offers, the first the default, into
+ * refreshes (XE_NATIVE_REFRESHES at most) and returns how many: 0 without
+ * the native display, or after its flips failed, or without a list of
+ * them.  The caller holds the lease mutex.
+ */
+static unsigned
+xe_bootfb_refreshes(
+	struct xe_device *device,
+	uint32_t *refreshes)
+{
+	unsigned count;
+	unsigned index;
+
+	/* Only the native display, while it flips, has a list. */
+	if (!drv_xe_native_ready(device))
+		return 0U;
+
+	/* The list, copied. */
+	count = drv_xe_native_refresh_count(device);
+	if (count > XE_NATIVE_REFRESHES)
+		count = XE_NATIVE_REFRESHES;
+	for (index = 0U; index < count; index++)
+		refreshes[index] = drv_xe_native_refresh_at(device, index);
+
+	/* Succeeded: the number copied. */
+	return count;
 }
 
 /*
@@ -1769,6 +2015,9 @@ static void
 xe_bootfb_end_lease(
 	struct xe_bootfb *bootfb)
 {
+	/* No cursor operation reaches the native display for this lease from here on, before the plane is put back. */
+	xe_bootfb_cursor_forget(bootfb);
+
 	/* The display shows no frame of a lease any more; a flipped plane goes back to the framebuffer, the light comes on. */
 	bootfb->active = 0;
 	drv_xe_native_lease_end(bootfb->device);
@@ -1776,13 +2025,12 @@ xe_bootfb_end_lease(
 
 	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer\n",
 	    (unsigned long long)bootfb->lease,
-	    (unsigned long long)bootfb->sequence,
+	    (unsigned long long)(bootfb->sequence - bootfb->lease_start),
 	    (unsigned long long)bootfb->frames);
 
 	/* The display is free. */
 	bootfb->owner = NULL;
 	bootfb->lease = 0U;
-	bootfb->sequence = 0U;
 
 	/* The console draws its retained screen again, when a lease that showed no frame stopped it. */
 	kern_text_resume();

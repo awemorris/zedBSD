@@ -19,7 +19,9 @@
  * cursor queries programs make.
  *
  * Input arrives from a UART driver, one byte at a time in interrupt
- * context, and is typed into the console's line discipline.
+ * context, with the error the line reported for it, and is fed to the
+ * console's line discipline as it came: the terminal's own settings, not
+ * this file, decide what a carriage return or a delete means.
  */
 
 #include <stddef.h>
@@ -34,14 +36,6 @@
 /* The grid a serial terminal is assumed to have. */
 #define SERIAL_CONSOLE_COLUMNS	80U
 #define SERIAL_CONSOLE_ROWS	24U
-
-/* What a terminal sends for Enter and for backspace. */
-#define SERIAL_CONSOLE_CARRIAGE_RETURN	0x0dU
-#define SERIAL_CONSOLE_DELETE		0x7fU
-
-/* What the line discipline reads as the end of a line and as an erase. */
-#define SERIAL_CONSOLE_NEWLINE		0x0aU
-#define SERIAL_CONSOLE_BACKSPACE	0x08U
 
 /* Marks a parameter the text operations' signatures carry but a teletype does not need. */
 #define UNUSED_PARAMETER(parameter)	((void)(parameter))
@@ -139,24 +133,19 @@ drv_serial_console_ops(
 }
 
 /*
- * Types one received byte into the console.
+ * Types one received byte into the console, with the error the line
+ * reported for it.
  *
- * A terminal sends a carriage return for Enter and a delete for backspace;
- * the line discipline expects a newline and a backspace.
+ * Nothing is translated: whether a carriage return becomes a newline and
+ * which byte erases are the terminal's settings.
  */
 void
 drv_serial_console_receive(
-	uint8_t byte)
+	uint8_t byte,
+	enum tty_line_error error)
 {
-	/* Translates Enter and backspace to what the discipline reads. */
-	if (byte == SERIAL_CONSOLE_CARRIAGE_RETURN) {
-		byte = SERIAL_CONSOLE_NEWLINE;
-	} else if (byte == SERIAL_CONSOLE_DELETE) {
-		byte = SERIAL_CONSOLE_BACKSPACE;
-	}
-
 	/* Hands the byte to the console's line discipline. */
-	tty_console_input_byte(byte);
+	tty_console_input_byte_status(byte, error);
 }
 
 /* Reports the assumed terminal grid. */

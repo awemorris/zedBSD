@@ -6,7 +6,7 @@
  */
 
 /*
- * System V semaphore sets over zedBSD named semaphores.
+ * System V semaphore sets, which the kernel keeps.
  */
 
 #ifndef LIBC_SYS_SEM_H
@@ -28,7 +28,7 @@ extern "C" {
 #define SETVAL 16
 #define SETALL 17
 
-struct semid_ds { struct ipc_perm sem_perm; time_t sem_otime,sem_ctime; unsigned long sem_nsems; };
+struct semid_ds { struct ipc_perm sem_perm; time_t sem_otime,sem_ctime; unsigned short sem_nsems; };
 struct sembuf { unsigned short sem_num; short sem_op; short sem_flg; };
 
 int semget(key_t,int,int);

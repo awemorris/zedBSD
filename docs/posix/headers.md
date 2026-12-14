@@ -96,7 +96,7 @@ Items that are not Base are judged by the same check (depth `P`): the XSI items 
 | `<threads.h>` | Base | supported | P | 34/34 | all found | - | - |
 | `<time.h>` | Base | supported | P | 54/54 | all found | 7 found | 1 found, 3 n/a (option reported unsupported): `CLOCK_PROCESS_CPUTIME_ID(CPT)`, `CLOCK_THREAD_CPUTIME_ID(TCT)`, `clock_getcpuclockid(CPT)` |
 | `<uchar.h>` | Base | supported | P | 7/7 | all found | - | - |
-| `<unistd.h>` | Base | partial | P | 332/337 | 5 not defined: `_POSIX_ASYNC_IO`, `_POSIX_FALLOC`, `_POSIX_SYNC_IO`, `_POSIX_TIMESTAMP_RESOLUTION` and `_POSIX2_SYMLINKS`, which the standard lets a system leave undefined (the value then comes from `pathconf()`); every `_SC_*`, `_PC_*` and `_CS_*` name of the standard is defined. The partial status is the option macros below, whose values are not those the standard requires | 21 found | 2 found |
+| `<unistd.h>` | Base | partial | P | 332/337 | 5 not defined: `_POSIX_ASYNC_IO`, `_POSIX_FALLOC`, `_POSIX_SYNC_IO`, `_POSIX_TIMESTAMP_RESOLUTION` and `_POSIX2_SYMLINKS`, which the standard lets a system leave undefined (the value then comes from `pathconf()`, which reports 1 for `_PC_ASYNC_IO`); every `_SC_*`, `_PC_*` and `_CS_*` name of the standard is defined. The partial status is the option macros below, whose values are not those the standard requires | 21 found | 2 found |
 | `<utmpx.h>` | XSI | supported | P | 0/0 | all items found | 24 found | - |
 | `<wchar.h>` | Base | supported | P | 82/82 | all found | 2 found | - |
 | `<wctype.h>` | Base | supported | P | 40/40 | all found | - | - |
@@ -150,7 +150,7 @@ POSIX.1-2024 section 2.1.3 requires these symbols to be defined with a value oth
 | `_POSIX_VERSION` | 202405L | `202405L` | supported |
 | `_POSIX_CHOWN_RESTRICTED` | not -1 | `1` | supported |
 | `_POSIX_NO_TRUNC` | not -1 | `1` | supported |
-| `_POSIX_ASYNCHRONOUS_IO` | 202405L | `(-1)` | partial |
+| `_POSIX_ASYNCHRONOUS_IO` | 202405L | `202405L` | supported |
 | `_POSIX_BARRIERS` | 202405L | `202405L` | supported |
 | `_POSIX_CLOCK_SELECTION` | 202405L | `202405L` | supported |
 | `_POSIX_MAPPED_FILES` | 202405L | `202405L` | supported |

@@ -23,6 +23,7 @@
 #include "kern/inode.h"
 #include "kern/namecache.h"
 #include "kern/namei.h"
+#include "kern/path-buffer.h"
 #include "kern/vm-object.h"
 #include "kern/klog.h"
 #include <hal/hal.h>
@@ -1274,17 +1275,26 @@ mount_context(
 	struct path target;
 	struct path parent;
 	struct componentname component;
-	char canonical[KERN_PATH_MAX];
+	char *canonical;
 	char name[NAME_MAX + 1U];
 	int error;
+
+	/* Takes the buffer the resolved path of the directory is built in. */
+	canonical = kern_path_buffer_get();
+	if (canonical == NULL)
+		return ENOMEM;
 
 	/* A private directory-state copy prevents a concurrent chdir from retargeting us. */
 	snapshot = NULL;
 	path_init(&target);
 	path_init(&parent);
 	error = cwdinfo_clone(context, &snapshot);
-	if (error != 0)
+	if (error != 0) {
+		kern_path_buffer_put(canonical);
 		return error;
+	}
+
+	/* Walks to the directory the new mount covers. */
 	error = namei_path_at(snapshot, directory, &target);
 	if (error == 0 && target.p_inode->i_type != INODE_DIR)
 		error = ENOTDIR;
@@ -1295,7 +1305,7 @@ mount_context(
 	if (error == 0)
 		error = fs_chdir_path(snapshot, &target);
 	if (error == 0)
-		error = fs_getcwd(snapshot, canonical, sizeof(canonical));
+		error = fs_getcwd(snapshot, canonical, KERN_PATH_BUFFER_BYTES);
 	if (error == 0 && !kern_strcmp(canonical, "/"))
 		error = EBUSY;
 	if (error == 0)
@@ -1316,6 +1326,9 @@ mount_context(
 	path_release(&parent);
 	path_release(&target);
 	cwdinfo_release(snapshot);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(canonical);
 	if (error != 0)
 		return error;
 
@@ -2293,26 +2306,35 @@ set_mount_path(
 	const char *name)
 {
 	struct cwdinfo context;
-	char base[KERN_PATH_MAX];
+	char *base;
 	size_t base_length, name_length = kern_strlen(name);
 	int error;
+
+	/* Takes the buffer the covered directory's path is built in. */
+	base = kern_path_buffer_get();
+	if (base == NULL)
+		return ENOMEM;
 
 	/* Resolves the covered directory to an absolute path. */
 	kern_memset(&context, 0, sizeof(context));
 	spin_init(&context.lock, LOCK_RANK_PROCESS_RESOURCE, "mount path");
 	path_set(&context.root, root_mount, root_mount->m_root);
 	path_set(&context.cwd, directory->p_mount, directory->p_inode);
-	error = fs_getcwd(&context, base, sizeof(base));
+	error = fs_getcwd(&context, base, KERN_PATH_BUFFER_BYTES);
 	path_release(&context.cwd);
 	path_release(&context.root);
-	if (error != 0)
+	if (error != 0) {
+		kern_path_buffer_put(base);
 		return error;
+	}
 
 	/* Refuses a mount point whose path would not fit. */
 	base_length = kern_strlen(base);
 	if (base_length + (base_length > 1U ? 1U : 0U) + name_length >=
-	    sizeof(mountp->m_path))
+	    sizeof(mountp->m_path)) {
+		kern_path_buffer_put(base);
 		return ENAMETOOLONG;
+	}
 
 	/* Joins the directory and the name into the mount's path. */
 	kern_strcpy(mountp->m_path, base);
@@ -2320,6 +2342,9 @@ set_mount_path(
 		kern_strcat(mountp->m_path, "/");
 	kern_strcat(mountp->m_path, name);
 	kern_strcpy(mountp->m_name, name);
+
+	/* Gives the buffer back. */
+	kern_path_buffer_put(base);
 
 	/* Reports the recorded path. */
 	return 0;

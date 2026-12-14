@@ -72,7 +72,7 @@ struct signal_timer_completion {
 struct signal_frame {
 	struct hal_task_signal_frame_head head;
 	siginfo_t info;
-	ucontext_t context;
+	struct uapi_ucontext context;
 };
 
 static int signal_valid(int signo);
@@ -568,6 +568,8 @@ signal_send_process_info(
 	if (info != NULL &&
 	    (info->code == SI_QUEUE ||
 	     info->code == SI_TIMER ||
+	     info->code == SI_MESGQ ||
+	     info->code == SI_ASYNCIO ||
 	     signo >= SIGRTMIN))
 		queued_notification = 1;
 	if (queued_notification) {
@@ -933,7 +935,7 @@ signal_deliver_on_user_return(
 	intptr_t interrupted_return;
 	struct signal_frame frame;
 	siginfo_t user_info;
-	ucontext_t user_context;
+	struct uapi_ucontext user_context;
 	sigset_t pending;
 	uintptr_t sp;
 	uintptr_t restorer;
@@ -1161,6 +1163,21 @@ retry:
 	user_context.uc_mcontext.mc_pc = (uint64_t)interrupted_pc;
 	user_context.uc_mcontext.mc_sp = (uint64_t)interrupted_sp;
 	user_context.uc_mcontext.mc_retval = (int64_t)interrupted_return;
+
+	/*
+	 * Reports the alternate stack the handler may be running on: none when
+	 * it is disabled, and on it when the interrupted code already was.
+	 */
+	user_context.uc_stack.ss_sp = (uapi_ptr_t)thread->signal_altstack_base;
+	user_context.uc_stack.ss_size = (uapi_ptr_t)thread->signal_altstack_size;
+	if ((thread->signal_altstack_flags & SS_DISABLE) != 0)
+		user_context.uc_stack.ss_flags = SS_DISABLE;
+	else if (signal_on_altstack(thread, interrupted_sp))
+		user_context.uc_stack.ss_flags = SS_ONSTACK;
+	else
+		user_context.uc_stack.ss_flags = 0;
+
+	/* Keeps the context to compare with the one the handler returns. */
 	level->saved_ucontext = user_context;
 	thread->signal_depth++;
 	thread->signal_token = token;

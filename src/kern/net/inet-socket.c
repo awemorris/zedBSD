@@ -395,8 +395,9 @@ inet_socket_connect(
  *
  * Two sockets conflict when they share a port and their addresses are
  * equal or one is the wildcard; SO_REUSEADDR on both sides lifts the
- * wildcard case only.  The protocol chooses the sockets to compare: TCP
- * leaves its connections out for a candidate bound under SO_REUSEADDR.
+ * wildcard case only.  The protocol chooses the sockets to compare: TCP and
+ * UDP leave their connected sockets out for a candidate bound under
+ * SO_REUSEADDR.
  */
 int
 inet_socket_local_conflict(

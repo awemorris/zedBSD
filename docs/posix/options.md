@@ -20,11 +20,11 @@ The function counts are the rows of the tables [libc](libc.md), [syscalls](sysca
 | `_POSIX_ADVISORY_INFO` | Advisory information | ADV | `202405L` | 4 / 0 / 0 / 0 | provided | `posix_fadvise` accepts and ignores the advice (allowed), `posix_madvise` calls `madvise`, `posix_memalign` and `posix_fallocate` work. Claim stays; the value must be `202405L` (it is). |
 | `_POSIX_CPUTIME` | Process CPU-time clocks | CPT | `(-1)` | 0 / 0 / 0 / 1 | not provided, reported | `clock_getcpuclockid` and `CLOCK_PROCESS_CPUTIME_ID` are absent. Consistent. |
 | `_POSIX_DEVICE_CONTROL` | Device control | DC | `202405L` | 1 / 0 / 0 / 0 | provided | `posix_devctl` wraps `ioctl`; the header has the two items. Claim stays. |
-| `_POSIX_FSYNC` | File synchronization | FSC | `202405L` | 1 / 1 / 0 / 0 | provided | `fsync` is a kernel call; `aio_fsync` is synchronous (see the asynchronous I/O gap). Claim stays (XSI requires it). |
+| `_POSIX_FSYNC` | File synchronization | FSC | `202405L` | 2 / 0 / 0 / 0 | provided | `fsync` is a kernel call; `aio_fsync` completes inside the call, which the standard allows. Claim stays (XSI requires it). |
 | `_POSIX_IPV6` | IPv6 | IP6 | `202405L` | 2 / 0 / 0 / 0 | provided | the kernel network stack has IPv6 for TCP, UDP and ICMP; `in6addr_any`, `in6addr_loopback` and the 32 header items are present. Claim stays. |
 | `_POSIX_MEMLOCK` | Process memory locking | ML | `(-1)` | 0 / 0 / 0 / 2 | not provided, reported | `mlockall`, `munlockall`, `MCL_CURRENT`, `MCL_FUTURE` are absent. Consistent. |
 | `_POSIX_MEMLOCK_RANGE` | Range memory locking | MLR | `(-1)` | 2 / 0 / 0 / 0 | provided, not advertised | `mlock` and `munlock` pin pages in the kernel (`vmspace_lock_range`) and the header names are present, but the macro is `-1`. Advertise `202405L` (effort S) or accept the mismatch; `sysconf(_SC_MEMLOCK_RANGE)` is not handled either. |
-| `_POSIX_MESSAGE_PASSING` | Message passing | MSG | `200809L` | 8 / 2 / 0 / 0 | provided with small limits | `mq_*` work between processes through shared memory, with at most 16 messages of 256 bytes per queue; `mq_notify` does not do `SIGEV_THREAD`. The macro is `200809L`; the standard allows `-1`, `0` or `202405L`. |
+| `_POSIX_MESSAGE_PASSING` | Message passing | MSG | `200809L` | 9 / 1 / 0 / 0 | provided with limits | `mq_*` work between processes through the kernel (a queue is a file descriptor), with at most 1024 messages of 65536 bytes per queue and 4 MiB in all; `mq_notify` takes `SIGEV_NONE`, `SIGEV_SIGNAL` and `SIGEV_THREAD`. The macro is `200809L`; the standard allows `-1`, `0` or `202405L`. |
 | `_POSIX_PRIORITIZED_IO` | Prioritized I/O | PIO | `(-1)` | - | not provided, reported | `aio_reqprio` other than 0 is rejected. Consistent. |
 | `_POSIX_PRIORITY_SCHEDULING` | Process scheduling | PS | `(-1)` | 0 / 0 / 0 / 7 | not provided, reported | the seven `sched_*` functions and the `SCHED_FIFO`/`SCHED_RR` policies are absent; `sched_yield` exists. Consistent. Needed by `_XOPEN_REALTIME`. |
 | `_POSIX_RAW_SOCKETS` | Raw sockets | RS | `(-1)` | - | not provided, reported | the kernel has raw ICMP/IP sockets for its own tools; the macro is `-1`. Not examined further. |
@@ -58,7 +58,7 @@ The utility groups (CD, FR, SD, UP, UU) count programs, not functions; they are 
 | `_XOPEN_UNIX` | XSI option | claimed (`1`), requirements unmet | `_XOPEN_VERSION` is `700` (800 required), `c17` is missing, the UP option is not advertised. **Do not claim** until these are fixed (see [xsi](xsi.md)). |
 | `_XOPEN_CRYPT` | Encryption group | claimed (`1`), provided | `crypt` accepts a `$6$` setting and the two-character salt of the traditional DES (see [libc](libc.md)). Keep the claim. |
 | `_XOPEN_ENH_I18N` | Enhanced internationalization group | claimed (`1`) | must not be `-1` on an XSI system. The wide-character limits are in [environment](environment.md). |
-| `_XOPEN_SHM` | Shared memory group | claimed (`1`), partial | must not be `-1` on an XSI system. The System V shared memory functions exist as an emulation (see [libc](libc.md)). |
+| `_XOPEN_SHM` | Shared memory group | claimed (`1`), provided | must not be `-1` on an XSI system. The System V shared memory functions are in the kernel (see [syscalls](syscalls.md) `shmget`, `shmat`, `shmctl`, `shmdt`). Keep the claim. |
 | `_XOPEN_REALTIME` | Realtime group | not claimed (`-1`) | needs `_POSIX_MEMLOCK` (absent), `_POSIX_PRIORITY_SCHEDULING` (absent) and the rest of the list. Consistent. Do not claim. |
 | `_XOPEN_REALTIME_THREADS` | Realtime threads group | not claimed (`-1`) | needs priority inheritance, protection and thread scheduling (absent). Consistent. Do not claim. |
 
@@ -70,8 +70,8 @@ Judged from the macros above. A group is listed when it is advertised, or when a
 
 | Claim | Why not | To claim it |
 | --- | --- | --- |
-| `_XOPEN_UNIX` (the XSI option) | `_XOPEN_VERSION` is 700; no `c17`; the UP option is not advertised; 8 XSI functions (System V IPC) are partial | the three items above; the partial functions need not all be fixed |
-| `_POSIX_MESSAGE_PASSING` with the value `200809L` | the value is not allowed; `SIGEV_THREAD` for `mq_notify` unsupported | value `202405L`; the notification gap is optional |
+| `_XOPEN_UNIX` (the XSI option) | `_XOPEN_VERSION` is 700; no `c17`; the UP option is not advertised | the three items above |
+| `_POSIX_MESSAGE_PASSING` with the value `200809L` | the value is not allowed | value `202405L` |
 | `_XOPEN_REALTIME`, `_XOPEN_REALTIME_THREADS`, `_POSIX_PRIORITY_SCHEDULING`, `_POSIX_MEMLOCK`, `_POSIX_TYPED_MEMORY_OBJECTS`, `_POSIX_THREAD_PRIO_*`, `_POSIX_THREAD_PRIORITY_SCHEDULING`, the CPU-time clocks, sporadic servers | the functions are absent | do not claim; the current `-1` is right |
 
 The Base options that Issue 8 made mandatory (`_POSIX_ASYNCHRONOUS_IO`, `_POSIX_THREAD_SAFE_FUNCTIONS` and the others with the wrong value) are Base gaps, not claims to withdraw; see [headers](headers.md).

@@ -20,11 +20,13 @@
 #include "kern/sched_private.h"
 #include "kern/cred.h"
 #include "kern/process.h"
+#include "kern/robust.h"
 #include "kern/vmspace.h"
 #include "kern/kmem.h"
 #include "kern/test-checkpoint.h"
 
 #include <uapi/errno.h>
+#include <uapi/thread.h>
 #include <hal/hal.h>
 #include <kern/kcrt.h>
 
@@ -497,6 +499,9 @@ thread_exit(
 	if (thread == NULL)
 		HAL_FATAL("thread_exit without current thread");
 
+	/* Hands the robust mutexes the thread still holds to their waiters (XSH pthread_mutex_lock, EOWNERDEAD). */
+	robust_release_current();
+
 	/* The last thread of a user process takes the process with it. */
 	if (thread->proc != NULL && thread->proc != &process0)
 		process_exit_if_last_thread(status);
@@ -723,7 +728,13 @@ attach_thread(
 	return 0;
 }
 
-/* Assigns the next free positive thread identifier. */
+/*
+ * Assigns the next free positive thread identifier.
+ *
+ * The lock word of a robust mutex holds a thread identifier in 30 bits and
+ * uses the value 0x3fffffff as its not-recoverable mark, so identifiers stay
+ * below that value.
+ */
 static int
 reserve_tid(
 	struct thread *thread)
@@ -750,7 +761,7 @@ reserve_tid(
 
 		if (!collision)
 			break;
-		if (assigned == INT32_MAX)
+		if (assigned == KERN_THREAD_TID_MAX)
 			assigned = 1;
 		else
 			assigned = assigned + 1;
@@ -764,7 +775,7 @@ reserve_tid(
 
 	/* Records the identifier and registers the thread. */
 	thread->tid = assigned;
-	if (assigned == INT32_MAX)
+	if (assigned == KERN_THREAD_TID_MAX)
 		next_tid = 1;
 	else
 		next_tid = assigned + 1;

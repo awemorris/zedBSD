@@ -106,8 +106,28 @@ static int formats_compatible(const char *a, const char *b)
 const char *fmtcheck(const char *user, const char *safe)
 { return user && safe && formats_compatible(user, safe) ? user : safe; }
 
+/*
+ * Reopens a stream on a file and keeps the descriptor number it had, as the
+ * strong definition in posix.c does: the new file is moved onto the old
+ * number with dup2 and the stream is made again over that number.
+ */
 __attribute__((weak)) FILE *freopen(const char *path, const char *mode, FILE *stream)
-{ if (stream) fclose(stream); return fopen(path, mode); }
+{
+	FILE *next;
+	int oldfd, newfd;
+
+	if (stream == NULL) { errno = EINVAL; return NULL; }
+	oldfd = fileno(stream);
+	(void)fflush(stream);
+	(void)fclose(stream);
+	next = fopen(path, mode);
+	if (next == NULL || oldfd < 0) return next;
+	newfd = fileno(next);
+	if (newfd < 0 || newfd == oldfd) return next;
+	if (dup2(newfd, oldfd) < 0) return next;
+	(void)fclose(next);
+	return fdopen(oldfd, mode);
+}
 char *tmpnam(char *result)
 { static char storage[L_tmpnam]; static unsigned counter; char *out = result ? result : storage;
 	(void)snprintf(out, L_tmpnam, "/tmp/z%u-%u", (unsigned)getpid(), counter++); return out; }

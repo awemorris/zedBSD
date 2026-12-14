@@ -29,6 +29,13 @@
  * firmware's timing back and leaves its refresh the only one listed until
  * the next boot.  Without a lease the panel always runs the firmware's
  * timing on the firmware's timing generator.
+ *
+ * The overlay (overlay.h) may move the desktop to another universal plane
+ * of the pipe (plane 2 while a picture is shown under it) through a plane
+ * update; presentations then flip that plane, and the end of a lease and a
+ * failure put the desktop back on the first plane.  The cursor plane has a
+ * lock of its own (drv_xe_native_cursor_lock()), so the cursor operations
+ * run beside presentations without waiting for their flips.
  */
 
 #ifndef DRIVERS_GPU_XE_DISPLAY_NATIVE_H
@@ -38,6 +45,7 @@
 
 #include "../xe.h"
 #include "cursor.h"
+#include "planes.h"
 
 struct gpu_display_cursor_image;
 struct gpu_display_present;
@@ -568,15 +576,35 @@ drv_xe_native_refresh(
 	uint64_t timeout_ns,
 	uint64_t *sequence);
 
-/* Reports nonzero while the native display offers its cursor plane. */
+/* Reports nonzero while the native display offers its cursor plane (any context, no lock). */
 int
 drv_xe_native_cursor_ready(
 	const struct xe_device *device);
 
 /*
+ * Takes and lets go the cursor lock: the mutex that serializes the cursor
+ * plane (cursor.c) between the cursor operations, which run outside the
+ * panel's lease mutex, and the native display's own uses of the cursor
+ * (the end of a lease and a failure hide it).  The panel's lease mutex is
+ * taken before it when both are held; nothing under it takes the lease
+ * mutex, the overlay's lock or the plane lock, and nothing under it waits
+ * for a latch.  The boot framebuffer display keeps under it the copy of the
+ * panel's lease (holder, value, generation) a cursor operation checks.
+ * Without the native display both do nothing.  May sleep.
+ */
+void
+drv_xe_native_cursor_lock(
+	struct xe_device *device);
+void
+drv_xe_native_cursor_unlock(
+	struct xe_device *device);
+
+/*
  * Sets the cursor's image from an object of the lease holder's session
- * (the core bounded the request's rows by it).  Returns 0, EOPNOTSUPP
- * without the cursor plane, or EBUSY for a moment (cursor.h).
+ * (the core bounded the request's rows by it).  The caller holds the
+ * cursor lock, not the lease mutex.  Returns 0, EOPNOTSUPP without the
+ * cursor plane or after the flips failed, or EBUSY for a moment
+ * (cursor.h).
  */
 int
 drv_xe_native_cursor_set(
@@ -584,14 +612,21 @@ drv_xe_native_cursor_set(
 	const struct xe_user_object *object,
 	const struct gpu_display_cursor_image *request);
 
-/* Shows the cursor at (x, y).  Returns 0, EOPNOTSUPP without the cursor plane, or EINVAL without an image. */
+/*
+ * Shows the cursor at (x, y).  The caller holds the cursor lock.  Returns
+ * 0, EOPNOTSUPP without the cursor plane or after the flips failed, or
+ * EINVAL without an image.
+ */
 int
 drv_xe_native_cursor_move(
 	struct xe_device *device,
 	int32_t x,
 	int32_t y);
 
-/* Hides the cursor.  Returns 0, or EOPNOTSUPP without the cursor plane. */
+/*
+ * Hides the cursor.  The caller holds the cursor lock.  Returns 0, or
+ * EOPNOTSUPP without the cursor plane or after the flips failed.
+ */
 int
 drv_xe_native_cursor_hide(
 	struct xe_device *device);
@@ -623,6 +658,108 @@ drv_xe_direct_free(
 void
 drv_xe_native_fini(
 	struct xe_device *device);
+
+/*
+ * ==== The overlay (overlay.c calls these; the lease mutex and the overlay's lock held) ====
+ */
+
+/*
+ * Reports the panel's pipe as a plan of its planes needs it (planes.h):
+ * the watermark inputs (latencies, SAGV block time, the pixel rate made
+ * from the measured refresh, the line total), the extent frames are shown
+ * at, the blocks of the display buffer the universal planes share (from
+ * the first plane's start, as the firmware or the cursor's plan left it,
+ * to the cursor's start), the scalers that are off (the panel's switch
+ * turns the firmware's off), the CD clock (0 while not known), and
+ * whether isochronous priority control is on.  Returns 0, or ENODEV
+ * without the native display or after its flips failed (*pipe zeroed).
+ */
+int
+drv_xe_native_planes_pipe(
+	struct xe_device *device,
+	struct xe_planes_pipe *pipe);
+
+/*
+ * The desktop's frame of a commit, made ready for the desktop's plane
+ * without arming it: the surface's GGTT address, the stride in bytes, the
+ * pixel format (GPU_PIXEL_BGRA8888 or _RGBA8888) and whether it is Tile4.
+ */
+struct xe_native_desktop {
+	uint32_t surface;
+	uint32_t stride;
+	uint32_t format;
+	int tile4;
+};
+
+/*
+ * Makes a commit's primary frame ready, as a presentation would show it but
+ * without arming the plane: waits for the flip or update before it to
+ * latch, then binds a shared frame (blob nonzero) the plane reads where it
+ * lies, or copies any other frame into the buffer the plane does not show
+ * (and makes that buffer the next one).  Returns 0 with *desktop, or EIO
+ * when the flips failed or the flip before did not latch (the flips then
+ * fail for the boot, as for a presentation).
+ */
+int
+drv_xe_native_desktop_surface(
+	struct xe_device *device,
+	struct xe_user_object *frame,
+	const struct xe_frame_layout *layout,
+	int blob,
+	struct xe_native_desktop *desktop);
+
+/* The most register writes one part of a plane update holds. */
+#define XE_NATIVE_UPDATE_WRITES		64U
+
+/* One register write of a plane update: the register's offset in the display engine and the value. */
+struct xe_native_write {
+	uint32_t offset;
+	uint32_t value;
+};
+
+/*
+ * A change of the pipe's planes the overlay made: the writes made before
+ * the window, in order (the words that do not arm a plane and that no
+ * frame before the change reads: a plane that is off now, the scaler's
+ * phases), the writes made in one window before the vertical blank, in
+ * order (each plane's words, its surface last, which arms it; a plane's
+ * part of the display buffer is written so that no plane's new part
+ * overlaps a part another plane still has), the plane the desktop is on
+ * from now on (1 to 5; presentations flip it), and the plane and surface
+ * whose live surface tells the update latched (the last surface written in
+ * the window).
+ *
+ * Owned by the caller; read only.
+ */
+struct xe_native_plane_update {
+	unsigned before_count;
+	struct xe_native_write before[XE_NATIVE_UPDATE_WRITES];
+	unsigned window_count;
+	struct xe_native_write window[XE_NATIVE_UPDATE_WRITES];
+	unsigned desktop_plane;
+	unsigned latch_plane;
+	uint32_t latch_surface;
+};
+
+/*
+ * Writes a plane update: the flip or update before it latched first, the
+ * writes before the window, then the window's writes inside the window
+ * the panel's switch uses (drv_xe_native_evade_plan()), with the pipe
+ * watched for a FIFO underrun over the next two frames (logged).  From
+ * then on the armed surface is latch_surface on latch_plane (what
+ * drv_xe_native_wait() and the next presentation wait for), and
+ * presentations flip desktop_plane.  Does not wait for the update to
+ * latch.
+ *
+ * Returns 0 once armed, or (nothing written in the window): EINVAL for a
+ * count above XE_NATIVE_UPDATE_WRITES or a plane outside 1 to 5;
+ * ETIMEDOUT when no window was found; EIO when the flips failed or the
+ * flip before did not latch (the flips then fail for the boot).
+ */
+int
+drv_xe_native_plane_update(
+	struct xe_device *device,
+	const struct xe_native_plane_update *update);
 
 /*
  * ==== The arithmetic (host-tested) ====

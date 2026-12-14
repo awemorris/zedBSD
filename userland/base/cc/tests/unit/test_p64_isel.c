@@ -1609,6 +1609,169 @@ test_symbols(void)
 	expect_function("symbol addresses", ir, expected);
 }
 
+/* Lowers the function f of the IR lines for a module that is position independent or not and may go into a shared object or not, and compares the MIR with the expected lines. */
+static void
+expect_pic_function(
+	const char *case_name,
+	const char *const *ir_lines,
+	int pic,
+	int shared,
+	const char *const *expected_lines)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+	struct zc_buf expected;
+	int status;
+
+	/* The module is parsed, told how it is built, and lowered. */
+	status = fixture_parse(&fx, ir_lines);
+	if (status == 0) {
+		fx.module.pic = pic;
+		fx.module.may_be_shared = shared;
+		status = fixture_lower(&fx, "f");
+	}
+
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		check_memory_operands(&fx.out);
+		zc_buf_init(&actual);
+		print_function(&actual, &fx.module, &fx.out);
+		zc_buf_init(&expected);
+		join_lines(&expected, expected_lines);
+		zc_buf_putc(&expected, 0);
+		compare_text(case_name, (const char *)actual.data, (const char *)expected.data);
+		zc_buf_free(&actual);
+		zc_buf_free(&expected);
+	}
+
+	fixture_free(&fx);
+}
+
+/*
+ * Checks the address of a symbol in position-independent code: a symbol that may be somebody else's (no definition, or
+ * an exported definition in a module that may go into a shared object) is read from its slot of the global offset table,
+ * and any other symbol, or any symbol of code that is not position independent, is relative to the TOC pointer.
+ *
+ * Values referenced: [ELFV2] 3.7.2 (the table of contents holds the addresses of symbols that are not known at link time; addis r, r2, x@got@ha then ld r, x@got@l(r)).
+ */
+static void
+test_p64_pic_symbol_address(void)
+{
+	static const char *const ir_extern[] = {
+		"declare object $e",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $e",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const ir_extern_offset[] = {
+		"declare object $e",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $e+8",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const ir_extern_func[] = {
+		"declare func $e",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $e",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const ir_global[] = {
+		"object $d size 8 align 8 global zero",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $d",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const ir_local[] = {
+		"object $d size 8 align 8 local zero",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $d",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const ir_hidden[] = {
+		"object $d size 8 align 8 global hidden zero",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $d",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected_got[] = {
+		"0: B b1",
+		"1: ADDIS v0.8, %r2.8, $e got",
+		"1: LOAD v0.8, [$e got v0+0].8",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_got_offset[] = {
+		"0: B b1",
+		"1: ADDIS v0.8, %r2.8, $e got",
+		"1: LOAD v0.8, [$e got v0+0].8",
+		"1: ADDI v0.8, v0.8, $8",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_toc_e[] = {
+		"0: B b1",
+		"1: ADDIS v0.8, %r2.8, $e toc",
+		"1: ADDI v0.8, v0.8, $e toc",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_got_d[] = {
+		"0: B b1",
+		"1: ADDIS v0.8, %r2.8, $d got",
+		"1: LOAD v0.8, [$d got v0+0].8",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_toc_d[] = {
+		"0: B b1",
+		"1: ADDIS v0.8, %r2.8, $d toc",
+		"1: ADDI v0.8, v0.8, $d toc",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	/* An undefined data symbol, with and without an offset, and an undefined function, are in the table. */
+	expect_pic_function("pic undefined data", ir_extern, 1, 0, expected_got);
+	expect_pic_function("pic undefined data in a shared object", ir_extern, 1, 1, expected_got);
+	expect_pic_function("pic undefined data with an offset", ir_extern_offset, 1, 0, expected_got_offset);
+	expect_pic_function("pic undefined function address", ir_extern_func, 1, 0, expected_got);
+
+	/* An exported definition is in the table when the module may go into a shared object, and relative to the TOC pointer when it may not. */
+	expect_pic_function("pic exported definition, shared", ir_global, 1, 1, expected_got_d);
+	expect_pic_function("pic exported definition, program", ir_global, 1, 0, expected_toc_d);
+
+	/* A static definition and a hidden one cannot be replaced. */
+	expect_pic_function("pic static definition, shared", ir_local, 1, 1, expected_toc_d);
+	expect_pic_function("pic hidden definition, shared", ir_hidden, 1, 1, expected_toc_d);
+
+	/* Code that is not position independent leaves it all to the linker. */
+	expect_pic_function("no pic undefined data", ir_extern, 0, 0, expected_toc_e);
+	expect_pic_function("no pic exported definition", ir_global, 0, 1, expected_toc_d);
+}
+
 /* Lowers the function f of the IR lines, for a module that may go into a shared object or not, and compares the MIR with the expected lines. */
 static void
 expect_tls_function(
@@ -8172,6 +8335,7 @@ main(void)
 	test_conservative_forms();
 	test_variable_argument_small_and_floating();
 	test_symbols();
+	test_p64_pic_symbol_address();
 	test_p64_tls_local_exec();
 	test_p64_tls_initial_exec();
 	test_p64_tls_general_dynamic();

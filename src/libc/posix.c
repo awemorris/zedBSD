@@ -86,12 +86,20 @@ const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 #define UNAME_OS_RELEASE	"/etc/os-release"
 #define UNAME_OS_RELEASE_SIZE	2048U
 
+/*
+ * The most entries (null included) of an exec argument vector that exec_varargs
+ * and exec_with_shell build on the stack.  A longer vector is built in an
+ * anonymous mapping instead, so the stack of a caller never has to hold a
+ * vector as large as the kernel accepts.
+ */
+#define EXEC_VECTOR_STACK_ITEMS 64U
+
 static unsigned secure_execution;
 extern void __pthread_cancel_point(void) __attribute__((weak));
 extern void __pthread_fork_prepare(void) __attribute__((weak));
 extern void __pthread_fork_parent(void) __attribute__((weak));
 extern void __pthread_fork_child(void) __attribute__((weak));
-extern void __timer_sigev_thread_fork_child(void) __attribute__((weak));
+extern void __libc_sigev_fork_child(void) __attribute__((weak));
 
 /*
  * The atomic runtime's fork hooks (atomic-runtime.c).  They hold and give
@@ -163,8 +171,6 @@ static int ttyname_is_alias(const char *name);
 static int uname_sysctl_string(int leaf, char *dst, size_t dst_size);
 static void uname_release(struct utsname *name);
 static void uname_field(const char *text, const char *key, char *value, size_t size);
-static int aio_submit(struct aiocb *control, int writing, int notify);
-static void aio_notify(const struct sigevent *event);
 static struct __spawn_action *spawn_action_add(posix_spawn_file_actions_t *actions);
 static int posix_spawn_common(pid_t *result, const char *path, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr, char *const argv[], char *const envp[], int search);
 static int posix_spawn_fork(pid_t *result, const char *path, const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr, char *const argv[], char *const envp[], int search);
@@ -214,6 +220,8 @@ static const char *spawn_environment_path(char *const environment[]);
 static int exec_search(const char *file, char *const argv[], char *const envp[]);
 static int exec_with_shell(const char *path, char *const argv[], char *const envp[]);
 static int exec_varargs(const char *path, const char *first, va_list arguments, int search, int explicit_environment);
+static char **exec_vector_take(char **small, size_t small_items, size_t items, size_t *mapped_bytes);
+static void exec_vector_give(char **vector, size_t mapped_bytes);
 static void stream_register(FILE *stream);
 static void stream_registry_acquire(void);
 static void stream_registry_release(void);
@@ -1947,221 +1955,6 @@ clock_settime(
 }
 
 /*
- * Implements the aio read operation.
- */
-int
-aio_read(
-	struct aiocb *control)
-{
-	int function_result;
-
-	/* Obtains the aio submit result. */
-	function_result = aio_submit(control, 0, 1);
-
-	/* Returns the computed result. */
-	return function_result;
-}
-
-/*
- * Implements the aio write operation.
- */
-int
-aio_write(
-	struct aiocb *control)
-{
-	int function_result;
-
-	/* Obtains the aio submit result. */
-	function_result = aio_submit(control, 1, 1);
-
-	/* Returns the computed result. */
-	return function_result;
-}
-
-/*
- * Implements the aio error operation.
- */
-int
-aio_error(
-	const struct aiocb *control)
-{
-	/* Returns the computed result. */
-	return control != NULL && control->__aio_submitted
-		   ? control->__aio_error
-		   : EINVAL;
-}
-
-/*
- * Implements the aio return operation.
- */
-ssize_t
-aio_return(
-	struct aiocb *control)
-{
-	/* Handles the control availability. */
-	if (control == NULL || !control->__aio_submitted ||
-	    control->__aio_returned) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	control->__aio_returned = 1;
-
-	/* Handles an operation failure. */
-	if (control->__aio_error != 0) {
-		errno = control->__aio_error;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* Returns the computed result. */
-	return control->__aio_result;
-}
-
-/*
- * Implements the aio cancel operation.
- */
-int
-aio_cancel(
-	int descriptor,
-	struct aiocb *control)
-{
-	/* Handles the control availability. */
-	if (control != NULL && control->aio_fildes != descriptor) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* Returns the computed result. */
-	return AIO_ALLDONE;
-}
-
-/*
- * Implements the aio suspend operation.
- */
-int
-aio_suspend(
-	const struct aiocb *const controls[],
-	int count,
-	const struct timespec *timeout)
-{
-	int index;
-
-	/* Handles the controls availability. */
-	if (controls == NULL || count < 0 ||
-	    (timeout != NULL && (timeout->tv_sec < 0 || timeout->tv_nsec < 0 ||
-				 timeout->tv_nsec >= 1000000000L))) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* Process each remaining element. */
-	for (index = 0; index < count; index++) {
-		/* Handles the controls condition. */
-		if (controls[index] != NULL && controls[index]->__aio_submitted)
-			return 0;
-	}
-
-	/* Handles a failed nanosleep operation. */
-	if (timeout != NULL && nanosleep(timeout, NULL) != 0)
-		return -1;
-	errno = EAGAIN;
-
-	/* Reports operation failure. */
-	return -1;
-}
-
-/*
- * Implements the aio fsync operation.
- */
-int
-aio_fsync(
-	int operation,
-	struct aiocb *control)
-{
-	int result;
-
-	/* Handles the control availability. */
-	if (control == NULL || (operation != O_SYNC && operation != O_DSYNC)) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	control->__aio_submitted = 1;
-	control->__aio_returned = 0;
-	result = operation == O_DSYNC ? fdatasync(control->aio_fildes)
-				      : fsync(control->aio_fildes);
-	control->__aio_result = result;
-	control->__aio_error = result < 0 ? errno : 0;
-	aio_notify(&control->aio_sigevent);
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/*
- * Implements the lio listio operation.
- */
-int
-lio_listio(
-	int mode,
-	struct aiocb *restrict const controls[restrict],
-	int count,
-	struct sigevent *restrict event)
-{
-	struct aiocb *control;
-	int index, failed;
-
-	failed = 0;
-
-	/* Handles the controls availability. */
-	if ((mode != LIO_WAIT && mode != LIO_NOWAIT) || count < 0 ||
-	    (count != 0 && controls == NULL)) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* Process each remaining element. */
-	for (index = 0; index < count; index++) {
-		control = controls[index];
-
-		/* Handles the control availability. */
-		if (control == NULL || control->aio_lio_opcode == LIO_NOP)
-			continue;
-
-		/* Handles the control condition. */
-		if (control->aio_lio_opcode == LIO_READ) {
-			/* Handles a failed aio submit operation. */
-			if (aio_submit(control, 0, 0) != 0)
-				failed = 1;
-		} else if (control->aio_lio_opcode == LIO_WRITE) {
-			/* Handles a failed aio submit operation. */
-			if (aio_submit(control, 1, 0) != 0)
-				failed = 1;
-		} else {
-			errno = EINVAL;
-			failed = 1;
-		}
-	}
-
-	/* Handles the event availability. */
-	if (event != NULL)
-		aio_notify(event);
-
-	/* Returns the computed result. */
-	return failed ? -1 : 0;
-}
-
-/*
  * Implements the mount operation.
  */
 int
@@ -3780,8 +3573,8 @@ fork(
  * Kernel timers are not inherited.  Reset libc's SIGEV_THREAD
 		 * generation and reserved signal before user atfork handlers
 		 * run. */
-		if (__timer_sigev_thread_fork_child != NULL)
-			__timer_sigev_thread_fork_child();
+		if (__libc_sigev_fork_child != NULL)
+			__libc_sigev_fork_child();
 
 		/* Handles the pthread fork child availability. */
 		if (__pthread_fork_child != NULL)
@@ -5786,7 +5579,7 @@ fopen(
 {
 	off_t position;
 	FILE *stream;
-	int flags;
+	int flags, saved;
 
 	/* Handles the mode availability. */
 	if (mode == NULL || mode[0] == '\0') {
@@ -5836,10 +5629,23 @@ fopen(
 	if (strchr(mode, '+') != NULL)
 		stream->mode = 3U;
 	stream->buffering_mode = _IOFBF;
+
+	/* Makes a stream that writes to a terminal line buffered (ISO C 7.21.5.3). */
+	if (stream->mode != 1U) {
+		saved = errno;
+
+		/* Handles an interactive device. */
+		if (isatty(flags))
+			stream->buffering_mode = _IOLBF;
+		errno = saved;
+	}
 	stream->ungot_character = EOF;
 	stream->heap_allocated = 1;
 
+	/* A descriptor that cannot seek (a terminal) must not leave ESPIPE in errno. */
+	saved = errno;
 	position = lseek(flags, 0, SEEK_CUR);
+	errno = saved;
 
 	/* Handles the position condition. */
 	if (position >= 0)
@@ -5859,6 +5665,7 @@ fdopen(
 	const char *mode)
 {
 	FILE *stream;
+	int saved;
 
 	/* Handles the mode availability. */
 	if (descriptor < 0 || mode == NULL ||
@@ -5880,6 +5687,16 @@ fdopen(
 	if (strchr(mode, '+') != NULL)
 		stream->mode = 3U;
 	stream->buffering_mode = _IOFBF;
+
+	/* Makes a stream that writes to a terminal line buffered (ISO C 7.21.5.3). */
+	if (stream->mode != 1U) {
+		saved = errno;
+
+		/* Handles an interactive device. */
+		if (isatty(descriptor))
+			stream->buffering_mode = _IOLBF;
+		errno = saved;
+	}
 	stream->ungot_character = EOF;
 	stream->heap_allocated = 1;
 	stream_register(stream);
@@ -6376,6 +6193,7 @@ fseek(
 {
 	off_t at;
 	int old;
+	size_t adjust;
 
 	/* Handles the stream availability. */
 	if (stream == NULL ||
@@ -6397,7 +6215,37 @@ fseek(
 
 	/* Handles the cookie seek availability. */
 	if (stream->cookie_seek != NULL) {
-		at = stream->cookie_seek(stream->context, offset, whence);
+		/*
+		 * The cookie's position is ahead of the stream's by the bytes
+		 * a read buffered and by a pushed-back character, so a seek
+		 * relative to the current position takes them off.  It stays
+		 * a relative seek rather than becoming an absolute one because
+		 * the cookie of open_wmemstream counts wide characters, which
+		 * is not the unit of the stream's own position.
+		 */
+		adjust = 0;
+		if (whence == SEEK_CUR) {
+			/* The bytes a read took into the buffer and has not given out. */
+			if (stream->last_operation == 1)
+				adjust = stream->buffer_length - stream->buffer_start;
+
+			/* The pushed-back character. */
+			if (stream->ungot_character != EOF)
+				adjust++;
+		}
+
+		/* Refuses an offset that the adjustment would overflow. */
+		if (offset < LONG_MIN + (long)adjust) {
+			stream_leave(stream, old);
+			errno = EINVAL;
+
+			/* Reports operation failure. */
+			return -1;
+		}
+
+		/* Moves the cookie relative to where the stream is. */
+		at = stream->cookie_seek(stream->context, offset - (long)adjust,
+					 whence);
 	} else if (whence == SEEK_CUR) {
 		/* Checks the current offset. */
 		if ((offset < 0 &&
@@ -6945,6 +6793,7 @@ freopen(
 {
 	FILE *replacement;
 	unsigned allocated;
+	int oldfd, newfd, saved;
 
 	/* Handles the stream availability. */
 	if (stream == NULL) {
@@ -6962,18 +6811,43 @@ freopen(
 		/* Reports that no result is available. */
 		return NULL;
 	}
+	(void)fflush(stream);
+
+	/*
+	 * Keeps the descriptor number of the stream, as POSIX asks: the new
+	 * file is moved onto the old number, which replaces and closes the
+	 * old file in one step, so that a freopen of stdin, stdout or stderr
+	 * leaves 0, 1 and 2 in use and later descriptors do not take them.
+	 */
+	if (stream->cookie_close == NULL) {
+		oldfd = stream_fd(stream);
+		newfd = stream_fd(replacement);
+
+		/* Handles a stream that has a descriptor. */
+		if (oldfd >= 0 && newfd >= 0 && newfd != oldfd) {
+			/* Handles a failed dup2 operation. */
+			if (dup2(newfd, oldfd) < 0) {
+				saved = errno;
+				(void)fclose(replacement);
+				(void)fclose(stream);
+				errno = saved;
+
+				/* Reports that no result is available. */
+				return NULL;
+			}
+			(void)close(newfd);
+			replacement->context = (void *)(intptr_t)(oldfd + 1);
+		}
+	}
 	allocated = stream->heap_allocated;
 	stream_registry_acquire();
 	stream_unregister_locked(stream);
 	stream_unregister_locked(replacement);
 	stream_registry_release();
-	(void)fflush(stream);
 
 	/* Handles the cookie close availability. */
 	if (stream->cookie_close != NULL)
 		(void)stream->cookie_close(stream->context);
-	else
-		(void)close(stream_fd(stream));
 
 	/* Handles the stream condition. */
 	if (stream->buffer_owned)
@@ -8170,53 +8044,6 @@ ioctl_has_argument(
 	       request == SIOCGRTENTRY;
 }
 
-/* Supports the aio submit operation. */
-static int
-aio_submit(
-	struct aiocb *control,
-	int writing,
-	int notify)
-{
-	ssize_t result;
-
-	/* Handles the control availability. */
-	if (control == NULL || control->aio_reqprio != 0 ||
-	    (control->aio_nbytes != 0 && control->aio_buf == NULL)) {
-		errno = EINVAL;
-
-		/* Reports operation failure. */
-		return -1;
-	}
-	control->__aio_submitted = 1;
-	control->__aio_returned = 0;
-	result = writing ? pwrite(control->aio_fildes,
-				  (const void *)control->aio_buf,
-				  control->aio_nbytes, control->aio_offset)
-			 : pread(control->aio_fildes, (void *)control->aio_buf,
-				 control->aio_nbytes, control->aio_offset);
-	control->__aio_result = result;
-	control->__aio_error = result < 0 ? errno : 0;
-
-	/* Handles the notify condition. */
-	if (notify)
-		aio_notify(&control->aio_sigevent);
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/* zedBSD currently completes AIO requests synchronously.  POSIX permits an operation to have completed by the time the submission function returns. */
-static void
-aio_notify(
-	const struct sigevent *event)
-{
-	/* Handles the event condition. */
-	if (event->sigev_notify == SIGEV_SIGNAL) {
-		(void)sigqueue(getpid(), event->sigev_signo,
-			       event->sigev_value);
-	}
-}
-
 /* Supports the spawn action add operation. */
 static struct __spawn_action *
 spawn_action_add(
@@ -8872,46 +8699,80 @@ exec_search(
 	return -1;
 }
 
-/* Supports the exec with shell operation. */
+/*
+ * Runs a file that is not an executable image as a shell script.
+ *
+ * The shell's argument vector is the shell name, the script path, and the
+ * operands the caller gave after its own program name.
+ */
 static int
 exec_with_shell(
 	const char *path,
 	char *const argv[],
 	char *const envp[])
 {
-	int function_result;
-	size_t index_for;
-	char *shell_argv[KERN_SPAWN_ARG_MAX + 2U];
+	char *stack_vector[EXEC_VECTOR_STACK_ITEMS];
+	char **shell_argv;
+	size_t mapped_bytes;
+	size_t operands;
 	size_t count;
+	size_t index;
+	int result;
 
+	/* Counts the operands after the program name, within the limit of one vector. */
+	operands = 0;
+	if (argv != NULL) {
+		for (index = 1;
+		     argv[index] != NULL;
+		     index++) {
+			if (index + 2U > KERN_EXEC_VECTOR_MAX) {
+				errno = E2BIG;
+
+				/* Reports an argument vector longer than the kernel takes. */
+				return -1;
+			}
+			operands++;
+		}
+	}
+
+	/* Takes room for the shell name, the path, the operands, and the null. */
+	shell_argv = exec_vector_take(stack_vector,
+				      EXEC_VECTOR_STACK_ITEMS,
+				      operands + 3U,
+				      &mapped_bytes);
+	if (shell_argv == NULL) {
+		/* Reports that no room could be had for the vector. */
+		return -1;
+	}
+
+	/* Builds the shell's argument vector. */
 	count = 0;
 	shell_argv[count++] = (char *)"sh";
 	shell_argv[count++] = (char *)(uintptr_t)path;
-
-	/* Validates the command-line arguments. */
-	if (argv != NULL) {
-		/* Process each remaining command-line operand. */
-		for (index_for = 1; argv[index_for] != NULL; index_for++) {
-			/* Checks the remaining item count. */
-			if (count == KERN_SPAWN_ARG_MAX + 1U) {
-				errno = E2BIG;
-
-				/* Reports operation failure. */
-				return -1;
-			}
-			shell_argv[count++] = argv[index_for];
-		}
-	}
+	for (index = 1;
+	     index <= operands;
+	     index++)
+		shell_argv[count++] = argv[index];
 	shell_argv[count] = NULL;
 
-	/* Obtains the execve result. */
-	function_result = execve("/bin/sh", shell_argv, envp);
+	/* Runs the shell; the call returns only when it fails. */
+	result = execve("/bin/sh", shell_argv, envp);
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Gives back the room taken for the vector, keeping the error of the exec. */
+	exec_vector_give(shell_argv, mapped_bytes);
+
+	/* Reports the failure of the exec. */
+	return result;
 }
 
-/* Supports the exec varargs operation. */
+/*
+ * Runs the program an execl-family call names, from its argument list.
+ *
+ * The list is counted first so the vector can be sized to it: a short list
+ * is built on the stack, and a longer one in an anonymous mapping, so the
+ * stack of the caller is never asked to hold a vector as large as the kernel
+ * accepts.  An environment follows the list's null when the call takes one.
+ */
 static int
 exec_varargs(
 	const char *path,
@@ -8920,39 +8781,133 @@ exec_varargs(
 	int search,
 	int explicit_environment)
 {
-	int function_result;
-	char *argv[KERN_SPAWN_ARG_MAX + 1U];
-	char *const *envp = environ;
-	size_t count;
+	char *stack_vector[EXEC_VECTOR_STACK_ITEMS];
+	char **argv;
+	char *const *envp;
 	const char *argument;
+	va_list counter;
+	size_t mapped_bytes;
+	size_t count;
+	size_t index;
+	int result;
 
+	envp = environ;
+
+	/* Counts the arguments, which end at the first null, on a copy of the list. */
 	count = 0;
 	argument = first;
-
-	/* Continue while the operation condition remains true. */
+	va_copy(counter, arguments);
 	while (argument != NULL) {
-		/* Checks the remaining item count. */
-		if (count == KERN_SPAWN_ARG_MAX) {
+		if (count >= KERN_EXEC_VECTOR_MAX) {
+			va_end(counter);
 			errno = E2BIG;
 
-			/* Reports operation failure. */
+			/* Reports an argument list longer than the kernel takes. */
 			return -1;
 		}
-		argv[count++] = (char *)(uintptr_t)argument;
+		count++;
+		argument = va_arg(counter, const char *);
+	}
+	va_end(counter);
+
+	/* Takes room for the arguments and the null. */
+	argv = exec_vector_take(stack_vector,
+				EXEC_VECTOR_STACK_ITEMS,
+				count + 1U,
+				&mapped_bytes);
+	if (argv == NULL) {
+		/* Reports that no room could be had for the vector. */
+		return -1;
+	}
+
+	/* Builds the argument vector from the list. */
+	argument = first;
+	for (index = 0;
+	     index < count;
+	     index++) {
+		argv[index] = (char *)(uintptr_t)argument;
 		argument = va_arg(arguments, const char *);
 	}
 	argv[count] = NULL;
 
-	/* Handles the explicit environment condition. */
+	/* Takes the environment the call passes after the null. */
 	if (explicit_environment)
 		envp = va_arg(arguments, char *const *);
 
-	/* Computes the function result. */
-	function_result = search ? exec_search(path, argv, (char *const *)envp)
-		      : execve(path, argv, (char *const *)envp);
+	/* Runs the program, searching the path when the call asks for it. */
+	if (search)
+		result = exec_search(path, argv, (char *const *)envp);
+	else
+		result = execve(path, argv, (char *const *)envp);
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Gives back the room taken for the vector, keeping the error of the exec. */
+	exec_vector_give(argv, mapped_bytes);
+
+	/* Reports the failure of the exec. */
+	return result;
+}
+
+/*
+ * Takes room for an argument vector of the given number of entries.
+ *
+ * A vector that fits the caller's small array uses it.  A larger one is an
+ * anonymous mapping, which the caller gives back with exec_vector_give();
+ * mapped_bytes is the size to give back, and zero when the small array was
+ * used.  The mapping rather than the heap is used because an exec call must
+ * be safe to make from a signal handler.
+ */
+static char **
+exec_vector_take(
+	char **small,
+	size_t small_items,
+	size_t items,
+	size_t *mapped_bytes)
+{
+	void *block;
+	size_t bytes;
+
+	/* Uses the small array when the vector fits it. */
+	*mapped_bytes = 0;
+	if (items <= small_items)
+		return small;
+
+	/* Maps room for the vector. */
+	bytes = items * sizeof(char *);
+	block = mmap(NULL,
+		     bytes,
+		     PROT_READ | PROT_WRITE,
+		     MAP_PRIVATE | MAP_ANON,
+		     -1,
+		     0);
+	if (block == MAP_FAILED)
+		return NULL;
+	*mapped_bytes = bytes;
+
+	/* Succeeded: the mapping holds the vector. */
+	return (char **)block;
+}
+
+/*
+ * Gives back the room exec_vector_take() mapped, keeping errno.
+ *
+ * The caller reports the error of the exec that failed, and unmapping must
+ * not replace it.
+ */
+static void
+exec_vector_give(
+	char **vector,
+	size_t mapped_bytes)
+{
+	int saved_errno;
+
+	/* Nothing was mapped when the small array held the vector. */
+	if (mapped_bytes == 0)
+		return;
+
+	/* Unmaps the room and restores the error of the failed exec. */
+	saved_errno = errno;
+	(void)munmap(vector, mapped_bytes);
+	errno = saved_errno;
 }
 
 /* Supports the stream register operation. */

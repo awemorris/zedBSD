@@ -871,7 +871,7 @@ drv_xe_outputs_claim(
 
 	spin_unlock_irqrestore(&outputs->lease_lock, irq);
 
-	output->sequence = 0U;
+	output->lease_start = output->sequence;
 	output->present_tick = 0U;
 	request->lease = lease;
 
@@ -1082,8 +1082,8 @@ drv_xe_outputs_wait(
 		return EINVAL;
 	}
 
-	/* Nothing has been presented yet. */
-	if (output->sequence == 0U) {
+	/* Nothing has been presented in this lease yet. */
+	if (output->sequence == output->lease_start) {
 		mutex_unlock(&outputs->lock);
 		return EAGAIN;
 	}
@@ -2413,7 +2413,7 @@ xe_outputs_end_lease(
 	kern_logf("xe: outputs: display %u: lease %llu released after %llu frame(s)\n",
 	    output->display_id,
 	    (unsigned long long)output->lease,
-	    (unsigned long long)output->sequence);
+	    (unsigned long long)(output->sequence - output->lease_start));
 
 	/* The output is free. */
 	irq = spin_lock_irqsave(&outputs->lease_lock);
@@ -2422,8 +2422,6 @@ xe_outputs_end_lease(
 	output->lease = 0U;
 
 	spin_unlock_irqrestore(&outputs->lease_lock, irq);
-
-	output->sequence = 0U;
 }
 
 /* Reports nonzero when an external output other than this one is claimed; the caller holds the mutex. */

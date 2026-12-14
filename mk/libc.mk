@@ -52,6 +52,7 @@ LIBC_SOURCES := \
 	src/libc/syslog.c \
 	src/libc/syslog-expand.c \
 	src/libc/sysv-ipc.c \
+	src/libc/sysv-ipc-convert.c \
 	src/libc/catalog.c \
 	src/libc/locale-db.c \
 	src/libc/strfmon.c \
@@ -65,6 +66,7 @@ LIBC_SOURCES := \
 	src/libc/openbsd-digest.c \
 	src/libc/openbsd-sha2.c \
 	src/libc/posix.c \
+	src/libc/aio.c \
 	src/libc/environment.c \
 	src/libc/sysconf.c \
 	src/libc/dlfcn.c \
@@ -72,11 +74,15 @@ LIBC_SOURCES := \
 	src/libc/poll.c \
 	src/libc/termios.c \
 	src/libc/pthread.c \
+	src/libc/pthread-robust.c \
+	src/libc/pthread-robust-logic.c \
 	src/libc/pthread-pshared.c \
 	src/libc/timer.c \
+	src/libc/sigev-thread.c \
 	src/libc/shm.c \
 	src/libc/semaphore.c \
 	src/libc/mqueue.c \
+	src/libc/mqueue-token.c \
 	src/libc/socket.c \
 	src/libc/resolver.c \
 	src/libc/resolver-dns.c \
@@ -127,6 +133,8 @@ LIBM_SOURCES := \
 	src/libc/math/complex.c \
 	src/libc/math/complex-float.c \
 	src/libc/math/complex-long-double.c \
+	src/libc/math/complex-hyperbolic.c \
+	src/libc/math/complex-inverse.c \
 	src/libc/math/erf.c \
 	src/libc/math/gamma.c \
 	src/libc/math/bessel.c

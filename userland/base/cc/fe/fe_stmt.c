@@ -63,8 +63,9 @@ static struct fe_stmt *parse_while(struct fe_ctx *ctx);
 static struct fe_stmt *parse_do(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for(struct fe_ctx *ctx);
 static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
-static struct fe_stmt *parse_labeled(struct fe_ctx *ctx);
-static struct fe_stmt *parse_label_body(struct fe_ctx *ctx);
+static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int is_block_item);
+static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int is_block_item);
+static int label_follows(struct fe_ctx *ctx);
 static int for_symbol_is_allowed(const struct fe_symbol *symbol);
 static void check_for_declaration(struct fe_ctx *ctx, const struct zc_loc *loc, unsigned count);
 static struct fe_stmt *parse_expression_statement(struct fe_ctx *ctx);
@@ -166,7 +167,7 @@ fe_parse_statement(
 			return stmt;
 		case FE_KW_CASE:
 		case FE_KW_DEFAULT:
-			stmt = parse_labeled(ctx);
+			stmt = parse_labeled(ctx, 0);
 			return stmt;
 		default:
 			break;
@@ -177,7 +178,7 @@ fe_parse_statement(
 	if (token->kind == FE_T_IDENT) {
 		is_colon = token_is_punct(ctx, 1, FE_P_COLON);
 		if (is_colon != 0) {
-			stmt = parse_labeled(ctx);
+			stmt = parse_labeled(ctx, 0);
 			return stmt;
 		}
 	}
@@ -779,10 +780,13 @@ parse_jump(
  *
  * A case and a default are recorded in the case list of the innermost switch;
  * outside a switch they are errors, but the statement is still read.
+ * is_block_item says that the label stands directly in a compound statement,
+ * where C23 lets it be followed by a declaration or by the closing brace.
  */
 static struct fe_stmt *
 parse_labeled(
-	struct fe_ctx *ctx)
+	struct fe_ctx *ctx,
+	int is_block_item)
 {
 	struct fe_stmt *stmt;
 	struct fe_expr *expr;
@@ -818,7 +822,7 @@ parse_labeled(
 		label->vla_scope = function->vla_scope;
 		stmt = fe_stmt_new(ctx, FE_S_LABEL, &loc);
 		stmt->label = label;
-		stmt->body = parse_label_body(ctx);
+		stmt->body = parse_label_body(ctx, is_block_item);
 		return stmt;
 	}
 
@@ -849,7 +853,7 @@ parse_labeled(
 		else
 			zc_error(ctx->diag, &loc, "a case label is not inside a switch");
 
-		stmt->body = parse_label_body(ctx);
+		stmt->body = parse_label_body(ctx, is_block_item);
 		return stmt;
 	}
 
@@ -873,10 +877,38 @@ parse_labeled(
 			add_case(info, stmt, value, 0);
 	}
 
-	stmt->body = parse_label_body(ctx);
+	stmt->body = parse_label_body(ctx, is_block_item);
 
 	/* Succeeded: the labeled statement. */
 	return stmt;
+}
+
+/*
+ * Tells whether the next tokens start a label: an identifier and a colon, a
+ * case or a default: 1 or 0.
+ */
+static int
+label_follows(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	int is_colon;
+
+	token = fe_peek(&ctx->lexer, 0);
+
+	/* A case or default starts a label. */
+	if (token->kind == FE_T_KEYWORD && (token->keyword == FE_KW_CASE || token->keyword == FE_KW_DEFAULT))
+		return 1;
+
+	/* An identifier and a colon make a label. */
+	if (token->kind == FE_T_IDENT) {
+		is_colon = token_is_punct(ctx, 1, FE_P_COLON);
+		if (is_colon != 0)
+			return 1;
+	}
+
+	/* Anything else is not a label. */
+	return 0;
 }
 
 /*
@@ -885,19 +917,39 @@ parse_labeled(
  * In C99 and C17 a declaration is not a statement, so a declaration after a
  * label is one error; the declaration is still read, so the names it
  * declares are known to the code that follows (C99 6.8.1, 6.8.2).
+ *
+ * Procedure referenced: [C23] 6.8.2p4 and 6.8.3p2 (a label is a block item
+ * of its own and is translated as if a null statement followed it).  In
+ * C23 a label that stands in a compound statement and is followed by a
+ * declaration, another label or the closing brace therefore labels a null
+ * statement and leaves what follows to the block.
  */
 static struct fe_stmt *
 parse_label_body(
-	struct fe_ctx *ctx)
+	struct fe_ctx *ctx,
+	int is_block_item)
 {
 	struct fe_stmt *body;
 	const struct fe_token *token;
 	struct zc_vec locals;
 	struct zc_loc loc;
 	int starts_declaration;
+	int is_close;
+	int is_label;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
+
+	/* In a C23 block the label labels a null statement when a declaration, a label or the end of the block follows. */
+	if (is_block_item != 0 && ctx->options->standard >= FE_STD_C23) {
+		is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
+		is_label = label_follows(ctx);
+		starts_declaration = fe_is_declaration_start(ctx);
+		if (is_close != 0 || is_label != 0 || starts_declaration != 0) {
+			body = null_statement(ctx, &loc);
+			return body;
+		}
+	}
 
 	/* A statement is read as usual. */
 	starts_declaration = 0;
@@ -1245,7 +1297,7 @@ dump_stmt(
  * Procedure referenced: [C99] 6.8.2 (a compound statement is a list of block
  * items, each a declaration or a statement), 6.8.1 (a label is followed by a
  * statement, so a declaration after a label is read as a statement and
- * fails there).
+ * fails there); [C23] 6.8.3p1 (a label is a block item).
  *
  * The objects a declaration makes are appended to locals and become one
  * declaration item, as in the compound statement of C90.  The caller goes on
@@ -1267,10 +1319,25 @@ parse_block_item_c99(
 	unsigned added;
 	unsigned index;
 	int starts_declaration;
+	int is_label;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 	errors_before = ctx->diag->error_count;
+
+	/* A C23 label is a block item of its own, so it is read here and leaves what follows to the next item. */
+	is_label = 0;
+	if (ctx->options->standard >= FE_STD_C23)
+		is_label = label_follows(ctx);
+
+	if (is_label != 0) {
+		item = parse_labeled(ctx, 1);
+		*(struct fe_stmt **)zc_vec_push(items) = item;
+		if (ctx->diag->error_count != errors_before)
+			return -1;
+
+		return 0;
+	}
 
 	/* A declaration is read by the declaration parser; a statement by the statement parser. */
 	starts_declaration = fe_is_declaration_start(ctx);

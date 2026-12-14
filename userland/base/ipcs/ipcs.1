@@ -1,12 +1,16 @@
 .TH IPCS 1
 .SH NAME
-ipcs \- report the System V IPC objects
+ipcs \- report the System V IPC status
 .SH SYNOPSIS
-\fBipcs\fR [\fB\-qms\fR]
+\fBipcs\fR [\fB\-qms\fR] [\fB\-a\fR | \fB\-bcopt\fR]
 .SH DESCRIPTION
-Write a table of each System V inter\-process communication object that the user may see: message queues, shared memory segments and semaphore sets, with the key, the identifier, the owning user and group IDs, and the size or count. The objects are found as files in \fB/dev/shm\fR, so the list is that of this system only. Objects the user has no permission to inspect are left out. With none of \fB\-q\fR, \fB\-m\fR and \fB\-s\fR, all three kinds are written.
+Write a report of the System V inter\-process communication objects that the user may see: message queues, shared memory segments and semaphore sets. The report is made from the tables of the kernel. It begins with the line \fBIPC status from kernel as of\fR and the time of the report, in the form \fBdate\fR writes it in the POSIX locale. Then each report begins with its title (\fBMessage Queues:\fR, \fBShared Memory:\fR or \fBSemaphores:\fR) and a line of column headings, followed by one line for each object. A facility that is present but holds no object is written as its title and headings alone. A facility the system does not have is written as one line, \fBMessage Queue facility not in system.\fR and the like.
 .PP
-The columns are, for message queues, \fBkey msqid owner group bytes messages\fR; for shared memory, \fBkey shmid owner group bytes nattch\fR; and for semaphores, \fBkey semid owner group nsems\fR. The key is in hexadecimal.
+Objects the user has no permission to read are left out. With none of \fB\-q\fR, \fB\-m\fR and \fB\-s\fR, all three reports are written, in that order.
+.PP
+The columns every report has are \fBT\fR (the type: \fBq\fR, \fBm\fR or \fBs\fR), \fBID\fR, \fBKEY\fR (in hexadecimal), \fBMODE\fR, \fBOWNER\fR and \fBGROUP\fR. The owner and group are written as names; a number the user or group database does not know is written as the number. \fBCTIME\fR, the time of the last change, ends the line when times are asked for. A time that never happened is written as \fBno\-entry\fR; any other is the local hours, minutes and seconds.
+.PP
+The \fBMODE\fR column is eleven characters and a space. The first is \fBS\fR when a process waits to send to the message queue, the second \fBR\fR when a process waits to receive from it; both are \fB\-\fR for the other facilities and when nobody waits. The next nine are the owner, group and other permissions, each three characters: \fBr\fR for read, \fBw\fR for write (\fBa\fR for alter on a semaphore set), and a third that is always \fB\-\fR.
 .SH OPTIONS
 .TP
 \fB\-q\fR
@@ -18,27 +22,37 @@ Write the shared memory segments.
 \fB\-s\fR
 Write the semaphore sets.
 .TP
-\fB\-a\fR, \fB\-b\fR, \fB\-c\fR, \fB\-o\fR, \fB\-p\fR, \fB\-t\fR
-Accepted and ignored; the columns are always the same.
-.SH FILES
+\fB\-a\fR
+Write all the columns of \fB\-b\fR, \fB\-c\fR, \fB\-o\fR, \fB\-p\fR and \fB\-t\fR.
 .TP
-/dev/shm
-The directory in which the objects are kept.
+\fB\-b\fR
+Write the size: \fBQBYTES\fR (the most bytes a queue may hold), \fBSEGSZ\fR (the bytes of a segment) and \fBNSEMS\fR (the semaphores in a set).
+.TP
+\fB\-c\fR
+Write the creator: \fBCREATOR\fR and \fBCGROUP\fR.
+.TP
+\fB\-o\fR
+Write what is outstanding: \fBCBYTES\fR and \fBQNUM\fR (the bytes and messages now in a queue) and \fBNATTCH\fR (the processes attached to a segment).
+.TP
+\fB\-p\fR
+Write the processes: \fBLSPID\fR and \fBLRPID\fR (the last to send and to receive on a queue), \fBCPID\fR and \fBLPID\fR (the creator and the last to attach or detach a segment).
+.TP
+\fB\-t\fR
+Write the times: \fBSTIME\fR and \fBRTIME\fR (the last send and receive), \fBATIME\fR and \fBDTIME\fR (the last attach and detach), \fBOTIME\fR (the last semaphore operation) and \fBCTIME\fR.
+.SH LIMITS
+A shared memory segment that has been removed leaves the table at once, even while processes are still attached to it, so it is not written. An object the user may not read is not written.
 .SH EXIT STATUS
 .TP
 0
 Success.
 .TP
-1
-The directory could not be read or an object could not be inspected.
-.TP
-2
-The usage was wrong.
+>0
+A table could not be read, or the usage was wrong.
 .SH EXAMPLES
-Write the shared memory segments:
+Write the shared memory segments with all the columns:
 .RS
 .EX
-ipcs \-m
+ipcs \-ma
 .EE
 .RE
 .SH SEE ALSO

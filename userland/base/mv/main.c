@@ -648,7 +648,7 @@ static int
 remove_children(
 	const char *path)
 {
-	char child[PATH_MAX + 1];
+	char *child;
 	struct dirent *entry;
 	DIR *stream;
 	int count;
@@ -661,6 +661,14 @@ remove_children(
 	stream = opendir(path);
 	if (stream == NULL) {
 		fprintf(stderr, "mv: %s: %s\n", path, strerror(errno));
+		return -1;
+	}
+
+	/* Takes the name buffer from the heap, so a deep tree does not fill the stack. */
+	child = malloc(PATH_MAX + 1U);
+	if (child == NULL) {
+		fprintf(stderr, "mv: %s: %s\n", path, strerror(ENOMEM));
+		closedir(stream);
 		return -1;
 	}
 
@@ -682,8 +690,8 @@ remove_children(
 			continue;
 
 		/* Names the entry. */
-		count = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
-		if (count < 0 || (size_t)count >= sizeof(child)) {
+		count = snprintf(child, PATH_MAX + 1U, "%s/%s", path, entry->d_name);
+		if (count < 0 || (size_t)count >= PATH_MAX + 1U) {
 			fprintf(stderr, "mv: %s: %s\n", path, strerror(ENAMETOOLONG));
 			failed = 1;
 			continue;
@@ -697,6 +705,7 @@ remove_children(
 
 	/* Closes the directory. */
 	closedir(stream);
+	free(child);
 
 	/* Reports whether anything was left. */
 	if (failed)

@@ -9,6 +9,8 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 # archive engine, with gzip run as a filter for compressed archives.
 TAR_SOURCES := \
 	userland/base/pax/main.c \
+	userland/base/pax/options.c \
+	userland/base/pax/listopt.c \
 	userland/base/pax/tar.c
 
 $(eval $(call USERLAND_PACKAGE,tar,tar,*,y,basic,$(TAR_SOURCES),y,base,))

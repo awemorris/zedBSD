@@ -49,6 +49,31 @@ typedef struct {
 	int ss_flags;
 } stack_t;
 
+/*
+ * The context a signal handler is given as its third argument.  The layout
+ * is the kernel's (struct uapi_ucontext); uc_link takes eight bytes on
+ * every target.
+ */
+typedef struct ucontext {
+	uint64_t uc_flags;
+#if defined(__LP64__)
+	struct ucontext *uc_link;
+#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	uint32_t uc_link_reserved;
+	struct ucontext *uc_link;
+#else
+	struct ucontext *uc_link;
+	uint32_t uc_link_reserved;
+#endif
+	sigset_t uc_sigmask;
+	mcontext_t uc_mcontext;
+	stack_t uc_stack;
+#if !defined(__LP64__)
+	int32_t uc_stack_reserved[3];
+#endif
+	uint64_t uc_reserved[2];
+} ucontext_t;
+
 int sig2str(int signal_number, char *name);
 int str2sig(const char *__restrict name, int *__restrict signal_number);
 int sigaction(int, const struct sigaction *, struct sigaction *);

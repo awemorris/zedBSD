@@ -2,29 +2,44 @@
 .SH NAME
 at \- run commands at a later time
 .SH SYNOPSIS
-\fBat\fR [\fB\-f\fR \fIfile\fR] \fItime\fR
+\fBat\fR [\fB\-m\fR] [\fB\-f\fR \fIfile\fR] [\fB\-q\fR \fIqueuename\fR] \fB\-t\fR \fItime_arg\fR
 .br
-\fBat\fR \fB\-l\fR
+\fBat\fR [\fB\-m\fR] [\fB\-f\fR \fIfile\fR] [\fB\-q\fR \fIqueuename\fR] \fItimespec\fR...
 .br
-\fBat\fR \fB\-r\fR \fIjob\fR...
+\fBat\fR \fB\-r\fR \fIat_job_id\fR...
+.br
+\fBat\fR \fB\-l\fR \fB\-q\fR \fIqueuename\fR
+.br
+\fBat\fR \fB\-l\fR [\fIat_job_id\fR...]
 .SH DESCRIPTION
-Read commands from standard input, or from \fIfile\fR, and queue them to run once at \fItime\fR. \fBcron\fR runs the job when it is due. The job is kept in \fB/var/spool/at\fR.
+Read commands from standard input, or from \fIfile\fR, and queue them to run once at the given time. \fBcron\fR runs the job when it is due, in a separate shell (\fB/bin/sh\fR), in its own process group with no controlling terminal. The job is kept in \fB/var/spool/at\fR.
+.PP
+The job runs as it was submitted: the environment variables, the working directory and the file creation mask in effect when \fBat\fR ran are kept (except \fBSHELL\fR, because the job always runs under \fB/bin/sh\fR; \fBat\fR warns when \fBSHELL\fR names another shell). When the job is queued, its \fIat_job_id\fR and the time it is due are written to the standard error as \fBjob \fR\fIat_job_id\fB at \fR\fIdate\fR.
 .PP
 Only root may write \fB/var/spool/at\fR, so \fBat\fR is set-user-ID root. It runs with the rights of the calling user, and takes root's only to read \fB/etc/at.allow\fR and \fB/etc/at.deny\fR and to make, list or remove the caller's own jobs. A job is a file named \fItime\fB.\fIuid\fB.\fIpid\fB.\fIqueue\fR, owned by the caller with the mode 0600, and \fBcron\fR runs it as the user who owns it. The \fIfile\fR is opened with the caller's rights. A job of more than 1048576 bytes is refused.
 .PP
 When \fB/etc/at.allow\fR exists, only the users it names may use \fBat\fR; otherwise, when \fB/etc/at.deny\fR exists, everyone but the users it names may; when neither exists, only root may. Each file holds one user name a line. Root may whatever the files say, and sees and removes every job.
 .PP
-A \fItime\fR is \fBHH:MM\fR (today, or tomorrow if that time has passed), \fBnow\fR, or \fBnow + \fR\fIn\fR\fB minutes\fR or \fBnow + \fR\fIn\fR\fB hours\fR.
+The \fItimespec\fR operands are read as if separated by spaces, in the time zone of \fBTZ\fR unless a time zone name follows the time. A \fItimespec\fR is a \fItime\fR, optionally followed by a \fIdate\fR and then an \fIincrement\fR, or \fBnow\fR with an optional \fIincrement\fR. A \fItime\fR is one or two digits (an hour), four digits (hour and minute) or \fIhour\fB:\fIminute\fR, optionally followed by \fBam\fR or \fBpm\fR (then the hour is 1 to 12) and by \fButc\fR, \fBgmt\fR or \fBz\fR; or \fBnoon\fR or \fBmidnight\fR. A \fIdate\fR is a month name and a day, optionally followed by a comma and a four-digit year; a day of the week; \fBtoday\fR; or \fBtomorrow\fR. An \fIincrement\fR is \fB+\fR \fIn\fR or \fBnext\fR (one), and then \fBminutes\fR, \fBhours\fR, \fBdays\fR, \fBweeks\fR, \fBmonths\fR or \fByears\fR (the singular forms are also accepted). Names are matched without regard to case, and a month or day name may be its first three letters. With no \fIdate\fR, the time is today if it is still ahead and tomorrow otherwise. A month and day with no year is this year's if it is still ahead, and next year's if it has passed (unless it is in the current month).
 .SH OPTIONS
 .TP
 \fB\-f\fR \fIfile\fR
 Read the commands from \fIfile\fR.
 .TP
 \fB\-l\fR
-List the queued jobs.
+List the queued jobs of the calling user, or only those named by the \fIat_job_id\fR operands; with \fB\-q\fR, only those of that queue. Each job is written as its \fIat_job_id\fR, a tab and the date it is due, in the order they are due.
 .TP
-\fB\-r\fR \fIjob\fR...
+\fB\-m\fR
+Send mail to the user when the job has run, even when it wrote no output.
+.TP
+\fB\-q\fR \fIqueuename\fR
+Queue the job in the queue \fIqueuename\fR, one letter from \fBa\fR to \fBz\fR. The default is \fBa\fR; \fBb\fR is the queue of \fBbatch\fR. With \fB\-l\fR, list only the jobs of that queue.
+.TP
+\fB\-r\fR \fIat_job_id\fR...
 Remove jobs. Only the jobs of the calling user can be removed.
+.TP
+\fB\-t\fR \fItime_arg\fR
+Run the job at \fItime_arg\fR, which has the form of the argument of \fBtouch \-t\fR: [[CC]YY]MMDDhhmm[.SS].
 .SH FILES
 .TP
 /var/spool/at/
@@ -36,12 +51,12 @@ The users who may use \fBat\fR, when it exists.
 /etc/at.deny
 The users who may not, when \fB/etc/at.allow\fR does not exist.
 .SH EXIT STATUS
-0 on success, nonzero on an error.
+0 on success, 1 on an error, 2 when the command line is none of the forms above.
 .SH EXAMPLES
 Run a command in an hour:
 .RS
 .EX
-echo '/bin/sync' | at now + 1 hours
+echo '/bin/sync' | at now + 1 hour
 .EE
 .RE
 .SH SEE ALSO

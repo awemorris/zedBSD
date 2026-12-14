@@ -48,48 +48,37 @@
 
 #include "userland/base/pax/archive.h"
 
-#define BLOCK_SIZE 512U
-
 /* The largest extension header body this reader accepts. */
 #define EXTENSION_MAX 1048576U
 
-struct tar_header {
-	char name[100];
-	char mode[8];
-	char uid[8];
-	char gid[8];
-	char size[12];
-	char mtime[12];
-	char checksum[8];
-	char type;
-	char linkname[100];
-	char magic[6];
-	char version[2];
-	char uname[32];
-	char gname[32];
-	char devmajor[8];
-	char devminor[8];
-	char prefix[155];
-	char padding[12];
-};
+/* The block size of a ustar or pax archive written without -b. */
+#define DEFAULT_BLOCK_SIZE 10240U
+
+/* The largest block size -b takes: the most a portable application may ask for. */
+#define OUTPUT_BLOCK_MAX 32256U
+
+/* The largest size or time the 11 octal digits of a ustar header field hold. */
+#define USTAR_SIZE_MAX 077777777777ULL
+
+/* The largest user or group ID the 7 octal digits of a ustar header field hold. */
+#define USTAR_ID_MAX 07777777ULL
 
 /*
- * The owner fields -o replaces in every member header written.
- *
- * One instance is filled while the command line is parsed and read while
- * members are written.  A field with no "have" flag is taken from the file
- * as usual.
+ * The modes of operation, as bits, so that the table of what each option
+ * may be used with can name several of them at once.
  */
-struct owner_override {
-	int any;		/* some keyword was given */
-	int have_uid;
-	uint64_t uid;
-	int have_gid;
-	uint64_t gid;
-	int have_uname;
-	char uname[32];
-	int have_gname;
-	char gname[32];
+enum run_mode {
+	RUN_MODE_LIST = 1,
+	RUN_MODE_READ = 2,
+	RUN_MODE_WRITE = 4,
+	RUN_MODE_COPY = 8
+};
+
+/* How -H and -L follow the symbolic links met while a file hierarchy is archived. */
+enum follow_mode {
+	FOLLOW_NONE,
+	FOLLOW_OPERANDS,
+	FOLLOW_ALL
 };
 
 struct hard_link {
@@ -99,29 +88,85 @@ struct hard_link {
 	struct hard_link *next;
 };
 
+/*
+ * One -s replacement.
+ *
+ * The replacements are tried in the order they were given, and the first
+ * that matches a name decides it.  A replacement that ends in p reports
+ * what it did, and one that ends in S (and not in a later s) is also
+ * applied to the contents of a symbolic link.
+ */
 struct substitution {
 	regex_t expression;
 	char *replacement;
 	int global;
+	int print;
+	int link_contents;
 	struct substitution *next;
+};
+
+/*
+ * What one option of the command line may be used with.
+ *
+ * The table of these is read once the command line is parsed, so that an
+ * option the mode of operation has no use for is refused rather than
+ * ignored.
+ */
+struct option_modes {
+	int letter;
+	int modes;
+};
+
+/*
+ * One directory on the path from the operand of a write down to the
+ * directory being visited.
+ *
+ * The chain lives on the stack of the walk, one link per level, and tells
+ * a directory that leads back into one of its own ancestors.
+ */
+struct tree_ancestor {
+	dev_t device;
+	ino_t inode;
+	const struct tree_ancestor *parent;
+};
+
+/*
+ * A member already in the archive that -u -a appends to: its name and the
+ * time it was modified, so that a file is added only when it is newer.
+ */
+struct archived_time {
+	char *name;
+	uint64_t modification;
+	struct archived_time *next;
+};
+
+/*
+ * A file a copy with -l may link to instead of copying.
+ *
+ * The copy writes the source tree as an archive and reads it back into the
+ * destination.  One record per regular file names where the member of the
+ * archive came from, so that the reading half can link the destination to it.
+ */
+struct copy_source {
+	char *member;
+	char *source;
+	int through_link;
+	struct copy_source *next;
 };
 
 /*
  * What the extension headers before a member say about it.
  *
  * A pax extended header (type x) or a GNU long name header (type L or K)
- * describes the ustar header that follows it.  The fields it overrides
- * collect here and are taken by that next member, which empties it again.
+ * describes the ustar header that follows it.  What it holds collects
+ * here and is taken by that next member, which empties it again.  The
+ * records of a pax header are kept as they are, and the member resolves
+ * them against the global header, the -o options and its own header.
  */
 struct extension {
-	char *path;
-	char *linkpath;
-	int have_size;
-	uint64_t size;
-	int have_mtime;
-	uint64_t mtime;
-	int have_atime;
-	uint64_t atime;
+	char *path;			/* a GNU long name */
+	char *linkpath;		/* a GNU long link name */
+	struct keyword_record *records;
 };
 
 /*
@@ -239,11 +284,46 @@ static int write_access_times;
 static int write_no_descent;
 
 /*
- * The owner replacement asked for with -o, all zero (no replacement) unless
- * the command line gave a keyword.  It is read for every member written and
- * is never changed after the command line is parsed.
+ * Whether the members written carry pax extended headers: the records a
+ * name, a size or an owner too large for the ustar header needs, those of
+ * -o, and the times.  It is set for a write in the pax format and for a
+ * copy, and is zero for a ustar archive, which has no extended header.
  */
-static struct owner_override owner_override;
+static int write_extended;
+
+/*
+ * Whether the numbers a ustar header field cannot hold are left as zero in
+ * the header, because an extended header record carries them.  It is set
+ * while a header of a member is filled when write_extended is.
+ */
+static int clip_header_numbers;
+
+/*
+ * How many global extended headers the archive being written has had, which
+ * -o globexthdr.name numbers its names by.
+ */
+static unsigned global_header_count;
+
+/*
+ * Whether the -s replacements are left alone.  A copy applies them while it
+ * writes the files and must not apply them again when it reads them back.
+ */
+static int skip_substitutions;
+
+/*
+ * The records of the global extended headers read so far, which hold for the
+ * members after them until another global header gives a keyword a new value.
+ * Emptied when an archive is begun.
+ */
+static struct keyword_record *archive_global_records;
+
+/*
+ * The records in effect for the member read last: the global header, -o,
+ * the member's own extended header and -o keyword:=value, merged by their
+ * precedence.  The listing of the member reads it, and the next member
+ * replaces it.
+ */
+static struct keyword_record *current_records;
 
 /* The owners looked up last: by ID when writing, by name when extracting. */
 static struct name_cache user_name_cache;
@@ -251,11 +331,104 @@ static struct name_cache group_name_cache;
 static struct name_cache user_id_cache;
 static struct name_cache group_id_cache;
 
+/*
+ * The block size the archive written is a whole number of: -b, or the format's own
+ * for pax, and 0 (no padding) for tar.  It is set while the command line is
+ * parsed and is never changed after.
+ */
+static size_t output_block_size;
+
+/*
+ * How many bytes have been written to archive_file so far.  finish_archive
+ * pads the archive to a block of output_block_size by it; an archive
+ * appended to starts at the place the new members begin.
+ */
+static uint64_t archive_bytes_written;
+
+/*
+ * Selection by -c: whether the members that no pattern matches are the
+ * ones selected.  Set while the command line is parsed.
+ */
+static int select_inverted;
+
+/*
+ * Selection by -n: whether each pattern selects only the first member that
+ * matches it.  Set while the command line is parsed.
+ */
+static int select_first_only;
+
+/*
+ * Which patterns -n has used up: one flag per pattern operand, allocated
+ * for the archive being read and empty (NULL) the rest of the time.
+ */
+static unsigned char *pattern_used;
+
+/* Whether each file or member is shown to the user to be renamed (-i). */
+static int rename_interactively;
+
+/* The terminal the -i prompts go to and the answers come from, once it is opened. */
+static FILE *terminal;
+
+/* Whether a file that already exists is left as it is on extraction (-k). */
+static int keep_existing;
+
+/*
+ * Whether only files newer than the one of the same name are taken (-u):
+ * a member newer than the file it would replace, a file newer than the
+ * member already in the archive it is appended to.
+ */
+static int update_only;
+
+/* Whether the access time of each file read is put back as it was (-t). */
+static int restore_access_time;
+
+/* Whether a copy links the files of the destination to the source (-l). */
+static int link_on_copy;
+
+/* How symbolic links are followed while a file hierarchy is archived (-H, -L). */
+static int follow_links = FOLLOW_NONE;
+
+/* Whether the walk of a file hierarchy stays on the device of its operand (-X). */
+static int stay_on_device;
+
+/*
+ * Whether the listing of -v is the table POSIX gives for pax: a hard link
+ * is shown as a plain file followed by " == " and its target.  tar's
+ * listing, which marks the hard link with an h, is the default.
+ */
+static int list_pax_form;
+
+/*
+ * The members already in the archive that -u -a appends to, with their
+ * times.  Empty unless -u and -a were both given.
+ */
+static struct archived_time *archived_times;
+
+/*
+ * The regular files a copy with -l may link to, kept while the copy runs,
+ * and the directory the copy was started in, which their names are relative
+ * to.  The directory is -1 outside a copy.
+ */
+static struct copy_source *copy_sources;
+static int copy_source_directory = -1;
+
 static int add_substitution(const char *argument);
+static int parse_block_size(const char *argument, size_t *size);
+static int check_option_modes(const unsigned char *given, int mode);
+static int walk_tree(const char *filesystem_name, const char *stored_name, const struct tree_ancestor *ancestors, int operand, dev_t root_device);
+static int crosses_device(dev_t root_device, const struct stat *status);
+static int is_own_ancestor(const struct tree_ancestor *ancestors, const struct stat *status);
+static char *interactive_name(const char *name);
+static int path_exists(const char *path);
+static int member_is_newer(const char *name, uint64_t modification);
+static int select_member(const char *name, char **patterns, int pattern_count);
+static int load_archived_times(void);
+static int file_is_newer_than_archived(const char *name, uint64_t modification);
+static void restore_file_access_time(FILE *input, const struct stat *status);
+static int remember_copy_source(const char *member, const char *source, int through_link);
+static int link_copy_source(const char *member);
+static void forget_copy_sources(void);
 static void usage(void);
-static int parse_owner_keywords(const char *argument);
-static int parse_owner_id(const char *value, uint64_t *id);
-static int parse_owner_name(const char *value, size_t length, char *field, size_t field_size);
 static int copy_operands(char **operands, int count, const char *destination);
 static int write_operands(char **operands, int count);
 static void write_standard_input_names(void);
@@ -271,7 +444,13 @@ static int read_all(FILE *file, void *buffer, size_t length);
 static int pad_output(uint64_t length);
 static int remember_link(const struct stat *status, const char *name);
 static int parse_preserve(const char *string);
-static int write_access_header(const struct stat *status);
+static int name_fits_header(const char *name);
+static int has_high_byte(const char *name);
+static void format_time_value(char *text, size_t size, time_t seconds, long nanoseconds);
+static int build_member_records(struct record_buffer *buffer, const char *stored_name, const char *link_target, const struct stat *status, uint64_t size, int *skipped);
+static int write_extended_header(char type, const char *path, const struct stat *status, const struct record_buffer *records);
+static int write_global_header(void);
+static char *transform_link(const char *name);
 static void fill_owner_names(struct tar_header *header, const struct stat *status);
 static void fill_file_owner_name(struct tar_header *header, const struct stat *status);
 static void fill_file_group_name(struct tar_header *header, const struct stat *status);
@@ -284,11 +463,14 @@ static void apply_deferred_directories(void);
 static void extract_link(const char *name, const char *linkname, int symbolic, const struct member_metadata *metadata);
 static void extract_fifo(const char *name, const struct member_metadata *metadata);
 static int read_extension(char type, uint64_t size, struct extension *extension);
-static int parse_extension_records(const char *records, size_t length, struct extension *extension);
-static int apply_extension_record(const char *key, size_t key_length, const char *value, size_t value_length, struct extension *extension);
-static int key_is(const char *key, size_t key_length, const char *word);
+static int parse_extension_records(const char *records, size_t length, struct keyword_record **target);
+static int store_extension_record(const char *key, size_t key_length, const char *value, size_t value_length, struct keyword_record **target);
 static int parse_decimal(const char *text, size_t length, uint64_t *value);
-static int take_extension(struct extension *extension, const struct tar_header *header, char **raw_name, char **linkname, uint64_t *size, uint64_t *mtime, uint64_t *atime);
+static int merge_records(const struct extension *extension, struct keyword_record **merged);
+static int take_extension(struct extension *extension, const struct tar_header *header, char **raw_name, char **linkname, uint64_t *size, uint64_t *mtime, uint64_t *atime, int *untranslatable);
+static void overlay_owner_records(struct tar_header *header);
+static char *apply_substitutions(const char *name, int links_only, int report);
+static char *transform_target(const char *name);
 static char *header_linkname(const struct tar_header *header);
 static void clear_extension(struct extension *extension);
 static int zero_block(const unsigned char *block);
@@ -296,7 +478,7 @@ static int parse_octal(const char *field, size_t length, uint64_t *value);
 static char *archive_name(const struct tar_header *header);
 static char *transform_name(const char *name);
 static char *replace_once(const char *input, const struct substitution *rule, int *matched);
-static int matches_patterns(const char *name, char **patterns, int pattern_count);
+static int pattern_selects(const char *pattern, const char *name);
 static int skip_payload(uint64_t length);
 static int safe_path(const char *path);
 static int extract_regular(const char *path, uint64_t size, const struct member_metadata *metadata);
@@ -331,6 +513,10 @@ main(
 	int invoked_as_tar;
 	int tar_status;
 	int error;
+	int mode;
+	int rejected;
+	off_t append_position;
+	unsigned char given_options[256];
 
 	/* The engine writes the names of -v to standard error unless the command says otherwise. */
 	verbose_stream = stderr;
@@ -362,10 +548,56 @@ main(
 	preserve_owner = 0;
 	keep_set_id = 0;
 
+	/* No option has been given yet; the table of modes is checked against these. */
+	memset(given_options, 0, sizeof(given_options));
+
 	/* Parse each command-line option. */
-	while ((option = getopt(argc, argv, "rwaf:x:s:vp:do:")) != -1) {
+	while ((option = getopt(argc, argv, "ab:cdf:HiklLno:p:rs:tuvwx:X")) != -1) {
+		/* Remembers the option, whatever it means, for the check of the mode. */
+		given_options[(unsigned char)option] = 1;
+
 		/* Dispatch the selected command-line option. */
 		switch (option) {
+		case 'b':
+			/* Takes the size the output is a multiple of. */
+			error = parse_block_size(optarg, &output_block_size);
+			if (error != 0) {
+				fprintf(stderr, "pax: invalid block size: %s\n", optarg);
+				return 2;
+			}
+
+			break;
+		case 'c':
+			select_inverted = 1;
+			break;
+		case 'n':
+			select_first_only = 1;
+			break;
+		case 'i':
+			rename_interactively = 1;
+			break;
+		case 'k':
+			keep_existing = 1;
+			break;
+		case 'u':
+			update_only = 1;
+			break;
+		case 't':
+			restore_access_time = 1;
+			break;
+		case 'l':
+			link_on_copy = 1;
+			break;
+		case 'H':
+			/* The later of -H and -L decides. */
+			follow_links = FOLLOW_OPERANDS;
+			break;
+		case 'L':
+			follow_links = FOLLOW_ALL;
+			break;
+		case 'X':
+			stay_on_device = 1;
+			break;
 		case 'r':
 			read_mode = 1;
 			break;
@@ -400,13 +632,10 @@ main(
 			write_no_descent = 1;
 			break;
 		case 'o':
-			/* Takes the owner fields to write in place of the files' own. */
-			error = parse_owner_keywords(optarg);
-			if (error != 0) {
-				fprintf(stderr, "pax: invalid -o option: %s\n", optarg);
-				usage();
+			/* Takes the keywords of the option, in the order they are given. */
+			error = parse_pax_option(optarg);
+			if (error != 0)
 				return 2;
-			}
 
 			/* Every keyword was taken. */
 			break;
@@ -429,6 +658,44 @@ main(
 		}
 	}
 
+	/* Names the mode of operation the options select. */
+	mode = RUN_MODE_LIST;
+	if (read_mode && write_mode)
+		mode = RUN_MODE_COPY;
+	else if (read_mode)
+		mode = RUN_MODE_READ;
+	else if (write_mode)
+		mode = RUN_MODE_WRITE;
+
+	/* Refuses an option the mode of operation has no use for. */
+	rejected = check_option_modes(given_options, mode);
+	if (rejected != 0) {
+		fprintf(stderr, "pax: -%c cannot be used in this mode\n", rejected);
+		usage();
+		return 2;
+	}
+
+	/*
+	 * An archive written without -b is blocked as the format says: ustar and
+	 * pax archives at 10240 bytes.  A copy reads its archive straight back and
+	 * is not blocked.  tar does not come this way and keeps its own output.
+	 */
+	if (mode == RUN_MODE_WRITE && output_block_size == 0)
+		output_block_size = DEFAULT_BLOCK_SIZE;
+
+	/* -c selects what the patterns do not, -n only the first of what they do: not both. */
+	if (select_inverted && select_first_only) {
+		fprintf(stderr, "pax: -c and -n cannot be used together\n");
+		usage();
+		return 2;
+	}
+
+	/* The listing of -v in list mode is the table POSIX gives for pax. */
+	if (mode == RUN_MODE_LIST && verbose) {
+		list_long = 1;
+		list_pax_form = 1;
+	}
+
 	/* Handles the append mode condition. */
 	if (append_mode && !write_mode) {
 		fprintf(stderr, "pax: -a requires -w\n");
@@ -444,16 +711,13 @@ main(
 		return 2;
 	}
 
-	/* -o replaces the owner in the headers a plain write makes, not those of a copy. */
-	if (owner_override.any && !write_mode) {
-		fprintf(stderr, "pax: -o requires -w\n");
-		usage();
-		return 2;
-	}
-	if (owner_override.any && read_mode) {
-		fprintf(stderr, "pax: -o cannot be used with -r\n");
-		usage();
-		return 2;
+	/* A list format is checked before any member is listed. */
+	if (pax_options.listopt != NULL) {
+		error = listopt_render(pax_options.listopt, NULL, NULL);
+		if (error != 0) {
+			fprintf(stderr, "pax: invalid listopt format: %s\n", pax_options.listopt);
+			return 2;
+		}
 	}
 
 	/* Handles the read mode condition. */
@@ -486,6 +750,14 @@ main(
 		return 2;
 	}
 
+	/* The extended headers of -o and of the long names are the pax format's; a ustar archive has none. */
+	if (write_mode && !read_mode) {
+		write_extended = strcmp(format, "pax") == 0;
+		if (!write_extended && pax_options.pax_only_given) {
+			fprintf(stderr, "pax: warning: -o keywords other than listopt and the owner fields apply to the pax format only; ignored\n");
+		}
+	}
+
 	/* Handles the write mode condition. */
 	if (write_mode) {
 		/* Handles the archive name value availability. */
@@ -513,6 +785,25 @@ main(
 				return 1;
 			}
 
+			/*
+			 * With -u the members already in the archive are read first, so that
+			 * a file is added only when it is newer than the member of its name.
+			 */
+			if (append_mode && update_only) {
+				error = load_archived_times();
+				if (error == 0)
+					error = fseeko(archive_file, 0, SEEK_SET);
+
+				/* An archive that cannot be read to its end blocks cannot be appended to. */
+				if (error != 0) {
+					fprintf(stderr,
+						"pax: invalid archive for append: %s\n",
+						archive_name_value);
+					fclose(archive_file);
+					return 1;
+				}
+			}
+
 			/* Handles a failed position for append operation. */
 			if (append_mode &&
 			    position_for_append(archive_file) != 0) {
@@ -523,6 +814,13 @@ main(
 
 				/* Reports operation failure. */
 				return 1;
+			}
+
+			/* The new members begin where the old ones end, which the padding of -b counts from. */
+			if (append_mode) {
+				append_position = ftello(archive_file);
+				if (append_position >= 0)
+					archive_bytes_written = (uint64_t)append_position;
 			}
 		}
 
@@ -577,6 +875,7 @@ add_substitution(
 	const char *replacement_end;
 	char *expression;
 	struct substitution *rule;
+	struct substitution *last;
 
 	/* Handles the argument condition. */
 	if (argument[0] == '\0')
@@ -619,12 +918,22 @@ add_substitution(
 	}
 	free(expression);
 
-	/* Process each element required by the operation. */
+	/*
+	 * Takes the flags after the last delimiter: g replaces every match, p
+	 * reports the replacement, S applies it to the contents of a symbolic
+	 * link as well and s does not.  The later of s and S decides.
+	 */
 	for (replacement_end++; *replacement_end != '\0'; replacement_end++) {
 		/* Handles the replacement end condition. */
 		if (*replacement_end == 'g')
 			rule->global = 1;
-		else if (*replacement_end != 'p') {
+		else if (*replacement_end == 'p')
+			rule->print = 1;
+		else if (*replacement_end == 's')
+			rule->link_contents = 0;
+		else if (*replacement_end == 'S')
+			rule->link_contents = 1;
+		else {
 			regfree(&rule->expression);
 			free(rule->replacement);
 			free(rule);
@@ -633,8 +942,17 @@ add_substitution(
 			return -1;
 		}
 	}
-	rule->next = substitutions;
-	substitutions = rule;
+
+	/* The replacements are tried in the order they were given. */
+	rule->next = NULL;
+	if (substitutions == NULL) {
+		substitutions = rule;
+	} else {
+		last = substitutions;
+		while (last->next != NULL)
+			last = last->next;
+		last->next = rule;
+	}
 
 	/* Reports successful completion. */
 	return 0;
@@ -646,143 +964,101 @@ usage(
 	void)
 {
 	fprintf(stderr,
-		"usage: pax [-rv] [-f archive] [-p string] [-s replacement] [pattern ...]\n"
-		"       pax -w [-adv] [-f archive] [-x ustar] [-o keyword=value[,...]] [file ...]\n"
-		"           keywords: uid=N gid=N uname=NAME gname=NAME\n"
-		"       pax -rw [-dv] [-p string] [file ...] directory\n");
+		"usage: pax [-cdnv] [-H|-L] [-f archive] [-o option] [-s replacement] [pattern ...]\n"
+		"       pax -r [-c|-n] [-dikuv] [-H|-L] [-f archive] [-o option] [-p string] [-s replacement] [pattern ...]\n"
+		"       pax -w [-adituvX] [-H|-L] [-b blocksize] [-f archive] [-x format] [-o option] [-s replacement] [file ...]\n"
+		"       pax -rw [-dikltuvX] [-H|-L] [-o option] [-p string] [-s replacement] [file ...] directory\n"
+		"       options: keyword[[:]=value][,...]: delete= exthdr.name= globexthdr.name= invalid= linkdata\n"
+		"                listopt= times uid= gid= uname= gname= and the pax extended header keywords\n");
 }
 
 /*
- * Takes the argument of one -o: owner keywords separated by commas, each
- * keyword=value.  uid and gid take a number that fits the ustar field, and
- * uname and gname a name that fits it with its terminator; any other
- * keyword is refused, and so is a value that does not fit.  Returns 0 when
- * every keyword was taken, else -1 and nothing of a refused keyword is kept.
+ * Takes the argument of -b: a decimal number of bytes that is a multiple
+ * of 512 and no more than 32256.  Returns 0 and the size, or -1 for any
+ * other text.
  */
 static int
-parse_owner_keywords(
-	const char *argument)
+parse_block_size(
+	const char *argument,
+	size_t *size)
 {
-	const char *start;
-	const char *end;
-	const char *comma;
-	const char *equals;
-	const char *value;
-	size_t key_length;
-	size_t value_length;
-	uint64_t id;
-	int error;
-
-	/* Takes each comma-separated keyword in turn. */
-	start = argument;
-	for (;;) {
-		comma = strchr(start, ',');
-		end = start + strlen(start);
-		if (comma != NULL)
-			end = comma;
-
-		/* A keyword is name=value; a bare word or an empty keyword is not one. */
-		equals = memchr(start, '=', (size_t)(end - start));
-		if (equals == NULL)
-			return -1;
-		key_length = (size_t)(equals - start);
-		value = equals + 1;
-		value_length = (size_t)(end - value);
-		if (value_length == 0)
-			return -1;
-
-		/* Stores the value under the keyword it names. */
-		if (key_length == 3 && memcmp(start, "uid", 3) == 0) {
-			error = parse_owner_id(value, &id);
-			if (error != 0)
-				return -1;
-			owner_override.uid = id;
-			owner_override.have_uid = 1;
-		} else if (key_length == 3 && memcmp(start, "gid", 3) == 0) {
-			error = parse_owner_id(value, &id);
-			if (error != 0)
-				return -1;
-			owner_override.gid = id;
-			owner_override.have_gid = 1;
-		} else if (key_length == 5 && memcmp(start, "uname", 5) == 0) {
-			error = parse_owner_name(value, value_length, owner_override.uname, sizeof(owner_override.uname));
-			if (error != 0)
-				return -1;
-			owner_override.have_uname = 1;
-		} else if (key_length == 5 && memcmp(start, "gname", 5) == 0) {
-			error = parse_owner_name(value, value_length, owner_override.gname, sizeof(owner_override.gname));
-			if (error != 0)
-				return -1;
-			owner_override.have_gname = 1;
-		} else {
-			/* No other keyword is supported. */
-			return -1;
-		}
-		owner_override.any = 1;
-
-		/* The last keyword ends the argument. */
-		if (comma == NULL)
-			break;
-		start = comma + 1;
-	}
-
-	/* Succeeded: every keyword was taken. */
-	return 0;
-}
-
-/*
- * Reads a decimal owner ID.  It must be digits only and fit the seven octal
- * digits of a ustar uid or gid field (at most 2097151).  Returns 0 and the
- * ID, or -1.  The text ends at the end of the string or at a comma.
- */
-static int
-parse_owner_id(
-	const char *value,
-	uint64_t *id)
-{
-	uint64_t result;
+	uint64_t value;
+	uint64_t remainder;
 	int digit;
 
-	/* Accumulates the digits, refusing a value that no longer fits. */
-	result = 0;
-	if (*value < '0' || *value > '9')
+	/* A number starts with a digit. */
+	if (*argument < '0' || *argument > '9')
 		return -1;
-	while (*value >= '0' && *value <= '9') {
-		digit = *value - '0';
-		result = result * 10 + (uint64_t)digit;
-		if (result > 2097151U)
+
+	/* Reads the digits, refusing a value past the largest block. */
+	value = 0;
+	while (*argument >= '0' && *argument <= '9') {
+		digit = *argument - '0';
+		value = value * 10 + (uint64_t)digit;
+		if (value > OUTPUT_BLOCK_MAX)
 			return -1;
-		value++;
+
+		/* Moves on to the next digit. */
+		argument++;
 	}
 
-	/* Anything left that is not the end of the keyword is not a number. */
-	if (*value != '\0' && *value != ',')
+	/* Anything after the digits is not a number of bytes. */
+	if (*argument != '\0')
 		return -1;
-	*id = result;
 
-	/* Succeeded: the ID fits its header field. */
+	/* A block holds whole 512-byte records of the archive. */
+	remainder = value % BLOCK_SIZE;
+	if (value == 0 || remainder != 0)
+		return -1;
+
+	/* Hands the size to the caller. */
+	*size = (size_t)value;
+
+	/* Succeeded: the size is one the archive can be blocked at. */
 	return 0;
 }
 
 /*
- * Copies an owner name into its field of the replacement.  It must fit the
- * ustar uname or gname field with its terminator (31 characters).  Returns 0,
- * or -1 for a name that is too long.
+ * Looks for an option that was given and that the mode of operation does
+ * not allow, by the table of what each option may be used with.  Returns
+ * the letter of the first one found, or 0 when every option fits the mode.
  */
 static int
-parse_owner_name(
-	const char *value,
-	size_t length,
-	char *field,
-	size_t field_size)
+check_option_modes(
+	const unsigned char *given,
+	int mode)
 {
-	/* A name as long as the field would lose its terminator. */
-	if (length >= field_size)
-		return -1;
-	memset(field, 0, field_size);
-	memcpy(field, value, length);
+	/*
+	 * The modes each option the selection and the walk added may be used in,
+	 * which are the forms of the synopsis the option appears in.  The older
+	 * options are not listed: they keep the checks they have always had.
+	 */
+	static const struct option_modes option_mode_table[] = {
+		{ 'b', RUN_MODE_WRITE },
+		{ 'c', RUN_MODE_LIST | RUN_MODE_READ },
+		{ 'i', RUN_MODE_READ | RUN_MODE_WRITE | RUN_MODE_COPY },
+		{ 'k', RUN_MODE_READ | RUN_MODE_COPY },
+		{ 'l', RUN_MODE_COPY },
+		{ 'n', RUN_MODE_LIST | RUN_MODE_READ },
+		{ 't', RUN_MODE_WRITE | RUN_MODE_COPY },
+		{ 'u', RUN_MODE_READ | RUN_MODE_WRITE | RUN_MODE_COPY },
+		{ 'X', RUN_MODE_WRITE | RUN_MODE_COPY },
+		{ 0, 0 }
+	};
+	int index;
 
-	/* Succeeded: the name fits its header field. */
+	/* Looks at each option of the table in turn. */
+	for (index = 0; option_mode_table[index].letter != 0; index++) {
+		/* An option not given has nothing to check. */
+		if (!given[option_mode_table[index].letter])
+			continue;
+
+		/* An option given in a mode its synopsis does not name is refused. */
+		if ((option_mode_table[index].modes & mode) == 0)
+			return option_mode_table[index].letter;
+	}
+
+	/* Succeeded: every option given fits the mode. */
 	return 0;
 }
 
@@ -861,8 +1137,19 @@ copy_operands(
 	 * access times the ustar header has no field for.
 	 */
 	write_access_times = 1;
+	write_extended = 1;
 	error = write_operands(operands, count);
 	write_access_times = 0;
+	write_extended = 0;
+
+	/* The replacements of -s were applied to the names written; the read back does not apply them again. */
+	skip_substitutions = 1;
+
+	/*
+	 * The names were put to the user while the files were written; the
+	 * archive read back is not put to them a second time.
+	 */
+	rename_interactively = 0;
 
 	/* The archive is read back from its start. */
 	if (error == 0)
@@ -883,7 +1170,16 @@ copy_operands(
 		/* Reports operation failure. */
 		return -1;
 	}
+
+	/*
+	 * Reads the archive into the destination.  With -l a file is linked to
+	 * its source, which is found from the directory the copy began in.
+	 */
+	copy_source_directory = saved_directory;
 	(void)read_archive(1, NULL, 0);
+	copy_source_directory = -1;
+	skip_substitutions = 0;
+	forget_copy_sources();
 
 	/* Handles a failed fchdir operation. */
 	if (fchdir(saved_directory) != 0) {
@@ -906,6 +1202,14 @@ write_operands(
 	int function_result;
 	const char *stored;
 	int index;
+	int error;
+
+	/* The records of -o keyword=value open the archive in a global header. */
+	error = write_global_header();
+	if (error != 0) {
+		warn_path("write archive member", "global extended header");
+		return -1;
+	}
 
 	/* Process each remaining element. */
 	for (index = 0; index < count; index++) {
@@ -994,30 +1298,163 @@ write_tree(
 	const char *filesystem_name,
 	const char *stored_name)
 {
+	int error;
+
+	/* Walks the operand as the root of its file hierarchy. */
+	error = walk_tree(filesystem_name, stored_name, NULL, 1, 0);
+
+	/* Reports whether the operand could be archived. */
+	return error;
+}
+
+/*
+ * Archives one file of a file hierarchy, and the files under it when it is
+ * a directory.
+ *
+ * The operand is the file the walk began at, and root_device is the device
+ * it is on, which -X keeps the walk to.  The ancestors are the directories
+ * above this one on the path from the operand.
+ */
+static int
+walk_tree(
+	const char *filesystem_name,
+	const char *stored_name,
+	const struct tree_ancestor *ancestors,
+	int operand,
+	dev_t root_device)
+{
 	char *child_fs;
 	char *child_stored;
+	char *renamed;
+	char *substituted;
+	const char *member_name;
 	size_t fs_length;
 	size_t stored_length;
 	struct stat status;
+	struct stat target;
+	struct tree_ancestor here;
 	DIR *directory;
 	struct dirent *entry;
+	int follow;
+	int through_link;
+	int is_link;
+	int is_directory;
+	int is_regular;
+	int looped;
+	int crossed;
+	int written;
+	int newer;
+	int error;
 
-	/* Handles a failed lstat operation. */
-	if (lstat(filesystem_name, &status) != 0) {
+	/* Reads the file's own status, the link itself when it is one. */
+	error = lstat(filesystem_name, &status);
+	if (error != 0) {
 		warn_path("stat", filesystem_name);
-
-		/* Reports operation failure. */
 		return -1;
 	}
-	(void)write_member(filesystem_name, stored_name, &status);
 
-	/* Handles a failed S ISDIR operation. */
-	if (!S_ISDIR(status.st_mode))
+	/*
+	 * A symbolic link is followed when -L says every one is, or -H says so
+	 * and it is named on the command line.  A link to nothing is archived
+	 * as the link, since there is no file to take the place of it.
+	 */
+	follow = 0;
+	if (follow_links == FOLLOW_ALL)
+		follow = 1;
+	else if (follow_links == FOLLOW_OPERANDS && operand)
+		follow = 1;
+
+	/* Only a link has a file to follow to. */
+	is_link = S_ISLNK(status.st_mode);
+	through_link = 0;
+	if (follow && is_link) {
+		error = stat(filesystem_name, &target);
+		if (error == 0) {
+			status = target;
+			through_link = 1;
+		}
+	}
+
+	/* The device the walk keeps to is that of the file it began at. */
+	if (operand)
+		root_device = status.st_dev;
+
+	/* A directory that leads back into one above it would be walked for ever. */
+	is_directory = S_ISDIR(status.st_mode);
+	if (is_directory) {
+		looped = is_own_ancestor(ancestors, &status);
+		if (looped) {
+			fprintf(stderr, "%s: %s: directory loop\n", program_name, filesystem_name);
+			exit_status = 1;
+			return -1;
+		}
+	}
+
+	/*
+	 * Chooses the name the member is written under.  A file that is not
+	 * newer than the member the archive has of its name is left out with
+	 * -u; then -s changes the name of a file that is kept, and the user
+	 * may rename it or leave it out with -i.
+	 */
+	member_name = stored_name;
+	substituted = NULL;
+	renamed = NULL;
+	newer = 1;
+	if (update_only)
+		newer = file_is_newer_than_archived(stored_name, (uint64_t)status.st_mtime);
+
+	/* With -s the replacements change the name; a file whose name becomes empty is left out. */
+	if (newer && substitutions != NULL && !skip_substitutions) {
+		substituted = transform_name(stored_name);
+		if (substituted == NULL) {
+			exit_status = 1;
+			return -1;
+		}
+		if (substituted[0] == '\0')
+			newer = 0;
+		else
+			member_name = substituted;
+	}
+
+	/* With -i the user may rename the member or leave it out. */
+	if (newer && rename_interactively) {
+		renamed = interactive_name(member_name);
+		if (renamed == NULL)
+			newer = 0;
+		else
+			member_name = renamed;
+	}
+
+	/* Writes the member. */
+	written = -1;
+	if (newer)
+		written = write_member(filesystem_name, member_name, &status);
+
+	/* Notes where a copy with -l may link the member's file from. */
+	is_regular = S_ISREG(status.st_mode);
+	if (written == 0 && link_on_copy && is_regular)
+		(void)remember_copy_source(member_name, filesystem_name, through_link);
+
+	/* The names the replacements and the user gave are not needed once the member is written. */
+	free(substituted);
+	free(renamed);
+
+	/* Only a directory has files under it. */
+	if (!is_directory)
 		return 0;
 
 	/* With -d the directory is the whole entry and nothing under it is visited. */
 	if (write_no_descent)
 		return 0;
+
+	/* With -X a directory on another device is archived but not entered. */
+	if (stay_on_device) {
+		crossed = crosses_device(root_device, &status);
+		if (crossed)
+			return 0;
+	}
+
+	/* Opens the directory to visit what is in it. */
 	directory = opendir(filesystem_name);
 
 	/* Handles the directory availability. */
@@ -1027,6 +1464,11 @@ write_tree(
 		/* Reports operation failure. */
 		return -1;
 	}
+
+	/* This directory is an ancestor of everything the walk meets under it. */
+	here.device = status.st_dev;
+	here.inode = status.st_ino;
+	here.parent = ancestors;
 	while ((entry = readdir(directory)) != NULL) {
 		/* Selects the matching value. */
 		if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
@@ -1047,7 +1489,7 @@ write_tree(
 			       entry->d_name);
 		(void)snprintf(child_stored, stored_length, "%s/%s",
 			       stored_name, entry->d_name);
-		(void)write_tree(child_fs, child_stored);
+		(void)walk_tree(child_fs, child_stored, &here, 0, root_device);
 		free(child_fs);
 		free(child_stored);
 	}
@@ -1058,6 +1500,118 @@ write_tree(
 
 	/* Reports successful completion. */
 	return 0;
+}
+
+/*
+ * Tells whether a directory is on another device than the file the walk
+ * began at, which -X does not enter.  Returns 1 when it is, else 0.
+ */
+static int
+crosses_device(
+	dev_t root_device,
+	const struct stat *status)
+{
+	/* A directory on the device of the operand is part of its hierarchy. */
+	if (status->st_dev == root_device)
+		return 0;
+
+	/* Succeeded: the directory is on another device. */
+	return 1;
+}
+
+/*
+ * Tells whether a directory is one of the directories the walk is already
+ * inside, so that entering it would not end.  Returns 1 when it is, else 0.
+ */
+static int
+is_own_ancestor(
+	const struct tree_ancestor *ancestors,
+	const struct stat *status)
+{
+	const struct tree_ancestor *ancestor;
+	int same_device;
+	int same_inode;
+
+	/* Compares the directory with each one above it. */
+	for (ancestor = ancestors;
+	     ancestor != NULL;
+	     ancestor = ancestor->parent) {
+		/* The same device and i-node name the same directory. */
+		same_device = ancestor->device == status->st_dev;
+		same_inode = ancestor->inode == status->st_ino;
+		if (same_device && same_inode)
+			return 1;
+	}
+
+	/* Succeeded: the directory is not one of its own ancestors. */
+	return 0;
+}
+
+/*
+ * Asks the user, at the terminal, what to call a file or member of a name.
+ * A blank line leaves it out and a single period keeps the name.  Returns
+ * the name to use in memory the caller frees, or NULL when it is left out.
+ * A terminal that cannot be opened or that has no more input ends the
+ * command with a failure, as -i requires.
+ */
+static char *
+interactive_name(
+	const char *name)
+{
+	char *line;
+	char *answer;
+	size_t capacity;
+	ssize_t length;
+	int different;
+
+	/* Opens the terminal the first time a name has to be asked for. */
+	if (terminal == NULL) {
+		terminal = fopen("/dev/tty", "r+");
+		if (terminal == NULL) {
+			fprintf(stderr, "%s: cannot open /dev/tty: %s\n",
+				program_name, strerror(errno));
+			exit(1);
+		}
+	}
+
+	/* Puts the name to the user and reads the line that answers it. */
+	fprintf(terminal, "%s: ", name);
+	fflush(terminal);
+	line = NULL;
+	capacity = 0;
+	length = getline(&line, &capacity, terminal);
+	if (length < 0) {
+		fprintf(stderr, "%s: end of input on /dev/tty\n", program_name);
+		free(line);
+		exit(1);
+	}
+
+	/* Drops the newline that ended the answer. */
+	if (length > 0 && line[length - 1] == '\n')
+		line[--length] = '\0';
+
+	/* A blank answer leaves the file out. */
+	if (length == 0) {
+		free(line);
+		return NULL;
+	}
+
+	/* A period keeps the name as it was. */
+	different = strcmp(line, ".");
+	if (different == 0) {
+		free(line);
+		answer = strdup(name);
+		if (answer == NULL) {
+			exit_status = 1;
+			return NULL;
+		}
+
+		/* Succeeded: the name is kept. */
+		return answer;
+	}
+
+	/* Succeeded: the line is the new name. */
+	return line;
 }
 
 /*
@@ -1073,7 +1627,10 @@ warn_path(
 	exit_status = 1;
 }
 
-/* Supports the write member operation. */
+/*
+ * Writes one member: its extended header when it needs one, its ustar
+ * header, and its contents.
+ */
 static int
 write_member(
 	const char *filesystem_name,
@@ -1083,15 +1640,25 @@ write_member(
 	ssize_t count;
 	struct tar_header header;
 	char linkname[PATH_MAX + 1];
+	char header_name[sizeof(header.name) + 1];
+	char header_link[sizeof(header.linkname) + 1];
 	const char *hardlink;
+	const char *link_target;
+	const char *name_in_header;
+	const char *link_in_header;
+	char *replaced;
 	char type;
 	off_t size;
 	FILE *input;
+	int copies_contents;
+	int skipped;
 	int error;
+	struct record_buffer records;
 
 	hardlink = NULL;
 	size = 0;
 	input = NULL;
+	memset(&records, 0, sizeof(records));
 
 	/* Handles a failed S ISREG operation. */
 	if (S_ISREG(status->st_mode)) {
@@ -1100,6 +1667,10 @@ write_member(
 			hardlink = known_link(status);
 		type = hardlink == NULL ? '0' : '1';
 		size = hardlink == NULL ? status->st_size : 0;
+
+		/* With -o linkdata a hard link carries the contents of its file too. */
+		if (hardlink != NULL && write_extended && pax_options.link_data)
+			size = status->st_size;
 	} else if (S_ISDIR(status->st_mode))
 		type = '5';
 	else if (S_ISLNK(status->st_mode)) {
@@ -1114,6 +1685,15 @@ write_member(
 		}
 		linkname[count] = '\0';
 		type = '2';
+
+		/* With -s ... S the replacements change what the link holds as well. */
+		if (!skip_substitutions && substitutions != NULL) {
+			replaced = transform_link(linkname);
+			if (replaced != NULL && strlen(replaced) <= PATH_MAX) {
+				strcpy(linkname, replaced);
+			}
+			free(replaced);
+		}
 	} else if (S_ISFIFO(status->st_mode)) {
 		type = '6';
 	} else {
@@ -1125,29 +1705,66 @@ write_member(
 		return -1;
 	}
 
-	/* While copying, a pax extended header carries the access time first. */
-	if (write_access_times) {
-		error = write_access_header(status);
+	/* What a link member names: the first member of its file, or what a symbolic link holds. */
+	link_target = NULL;
+	if (type == '1')
+		link_target = hardlink;
+	else if (type == '2')
+		link_target = linkname;
+
+	/* The names as the ustar header holds them, cut to fit when an extended header carries them whole. */
+	name_in_header = stored_name;
+	link_in_header = link_target;
+	if (write_extended) {
+		if (!name_fits_header(stored_name)) {
+			memcpy(header_name, stored_name, sizeof(header.name));
+			header_name[sizeof(header.name)] = '\0';
+			name_in_header = header_name;
+		}
+		if (link_target != NULL && strlen(link_target) > sizeof(header.linkname)) {
+			memcpy(header_link, link_target, sizeof(header.linkname));
+			header_link[sizeof(header.linkname)] = '\0';
+			link_in_header = header_link;
+		}
+	}
+
+	/* In the pax format, what the ustar header cannot hold goes in an extended header first. */
+	if (write_extended) {
+		skipped = 0;
+		error = build_member_records(&records, stored_name, link_target, status, (uint64_t)size, &skipped);
 		if (error != 0) {
+			free_record_buffer(&records);
 			warn_path("write archive member", stored_name);
 			return -1;
+		}
+		if (skipped) {
+			free_record_buffer(&records);
+			return -1;
+		}
+		if (records.length != 0) {
+			error = write_extended_header('x', stored_name, status, &records);
+			free_record_buffer(&records);
+			if (error != 0) {
+				warn_path("write archive member", stored_name);
+				return -1;
+			}
 		}
 	}
 
 	/* Handles a failed fill header operation. */
-	if (fill_header(&header, stored_name, status, type,
-			type == '1'   ? hardlink
-			: type == '2' ? linkname
-				      : NULL,
-			size) != 0) {
+	clip_header_numbers = write_extended;
+	error = fill_header(&header, name_in_header, status, type, link_in_header, size);
+	clip_header_numbers = 0;
+	if (error != 0) {
 		warn_path("archive name", stored_name);
 
 		/* Reports operation failure. */
 		return -1;
 	}
 
-	/* Handles the type condition. */
-	if (type == '0') {
+	/* The contents of a regular file, and of a hard link when -o linkdata asks for them. */
+	copies_contents = type == '0' || (type == '1' && size != 0);
+	if (copies_contents) {
 		input = fopen(filesystem_name, "rb");
 
 		/* Handles the input availability. */
@@ -1174,6 +1791,10 @@ write_member(
 		return -1;
 	}
 
+	/* With -t, reading the file does not leave a mark on its access time. */
+	if (input != NULL && restore_access_time)
+		restore_file_access_time(input, status);
+
 	/* Handles a failed fclose operation. */
 	if (input != NULL && fclose(input) != 0)
 		warn_path("close", filesystem_name);
@@ -1192,62 +1813,611 @@ write_member(
 }
 
 /*
- * Writes a pax extended header (type x) with the access time of the member
- * that follows: one record, "LENGTH atime=SECONDS\n", whose LENGTH counts
- * the whole record with its own digits.
+ * Tells whether a name fits the name and prefix fields of a ustar header.
  */
 static int
-write_access_header(
-	const struct stat *status)
+name_fits_header(
+	const char *name)
 {
-	struct tar_header header;
-	char record[64];
-	char body[48];
-	int body_length;
-	int length;
-	int digits;
-	int limit;
+	struct tar_header scratch;
 	int error;
 
-	/* The record without its length, then the length that includes itself. */
-	body_length = snprintf(body, sizeof(body), " atime=%lld\n",
-			       (long long)status->st_atime);
-	if (body_length < 0 || (size_t)body_length >= sizeof(body))
-		return -1;
+	/* The split into prefix and name is made on a header nothing else reads. */
+	memset(&scratch, 0, sizeof(scratch));
+	error = split_header_name(&scratch, name);
+	if (error != 0)
+		return 0;
 
-	/* The length counts its own digits: one more when they carry it over a power of ten. */
-	digits = 1;
-	limit = 10;
-	while (body_length + digits >= limit) {
-		digits++;
-		limit *= 10;
+	/* Succeeded: the name fits. */
+	return 1;
+}
+
+/* Tells whether a name has a byte outside the ASCII characters. */
+static int
+has_high_byte(
+	const char *name)
+{
+	const unsigned char *cursor;
+
+	/* Looks at each byte of the name. */
+	for (cursor = (const unsigned char *)name; *cursor != '\0'; cursor++) {
+		if (*cursor >= 0x80U)
+			return 1;
 	}
 
-	/* The whole record. */
-	length = snprintf(record, sizeof(record), "%d%s", body_length + digits,
-			  body);
-	if (length < 0 || (size_t)length >= sizeof(record))
+	/* Succeeded: the name is ASCII. */
+	return 0;
+}
+
+/*
+ * Writes a time as an extended header holds it: the seconds since the
+ * Epoch, then a point and the fraction of a second without its trailing
+ * zeros when there is one.
+ */
+static void
+format_time_value(
+	char *text,
+	size_t size,
+	time_t seconds,
+	long nanoseconds)
+{
+	size_t length;
+
+	/* A whole number of seconds, or a time before the Epoch, has no fraction. */
+	if (nanoseconds == 0 || seconds < 0) {
+		(void)snprintf(text, size, "%lld", (long long)seconds);
+		return;
+	}
+
+	/* The fraction has nine digits, of which the zeros at the end are not kept. */
+	(void)snprintf(text, size, "%lld.%09ld", (long long)seconds, nanoseconds);
+	length = strlen(text);
+	while (length > 0 && text[length - 1] == '0') {
+		text[length - 1] = '\0';
+		length--;
+	}
+}
+
+/*
+ * Collects the extended header records a member needs: the -o keyword:=value
+ * records, then the name, the link name, the size, the owner IDs and the
+ * modification time when the ustar header cannot hold them, then the times
+ * -o times asks for.  Sets *skipped when the member is left out because
+ * a name cannot be encoded and -o invalid= says to bypass it.  Returns 0,
+ * or -1 when memory ran out.
+ */
+static int
+build_member_records(
+	struct record_buffer *buffer,
+	const char *stored_name,
+	const char *link_target,
+	const struct stat *status,
+	uint64_t size,
+	int *skipped)
+{
+	const struct keyword_record *entry;
+	char value[64];
+	int need_path;
+	int need_link;
+	int binary;
+	int untranslatable;
+	int error;
+
+	/* The records -o keyword:=value gives, for every file; the owner fields are in the header. */
+	for (entry = pax_options.forced_records; entry != NULL; entry = entry->next) {
+		if (is_owner_keyword(entry->keyword))
+			continue;
+		error = append_record(buffer, entry->keyword, entry->value, entry->value_length);
+		if (error != 0)
+			return -1;
+	}
+
+	/* A name that does not fit the header, or is not ASCII, is held whole by a path record. */
+	need_path = !name_fits_header(stored_name) || has_high_byte(stored_name);
+	need_link = 0;
+	if (link_target != NULL)
+		need_link = strlen(link_target) > sizeof(((struct tar_header *)0)->linkname) || has_high_byte(link_target);
+
+	/* A name that is not UTF-8 cannot be held in a record: -o invalid= says what to do. */
+	binary = 0;
+	untranslatable = !name_is_translatable(stored_name);
+	if (link_target != NULL && !name_is_translatable(link_target))
+		untranslatable = 1;
+	if (untranslatable) {
+		if (pax_options.invalid_action == INVALID_BYPASS) {
+			fprintf(stderr, "%s: %s: name cannot be encoded in UTF-8, left out\n", program_name, stored_name);
+			exit_status = 1;
+			*skipped = 1;
+			return 0;
+		}
+		if (pax_options.invalid_action == INVALID_BINARY)
+			binary = 1;
+	}
+	if (binary) {
+		error = append_record(buffer, "hdrcharset", "BINARY", 6);
+		if (error != 0)
+			return -1;
+	}
+	if (need_path) {
+		error = append_record(buffer, "path", stored_name, strlen(stored_name));
+		if (error != 0)
+			return -1;
+	}
+	if (need_link) {
+		error = append_record(buffer, "linkpath", link_target, strlen(link_target));
+		if (error != 0)
+			return -1;
+	}
+
+	/* A size, an owner ID or a time past what the octal fields hold. */
+	if (size > USTAR_SIZE_MAX) {
+		(void)snprintf(value, sizeof(value), "%llu", (unsigned long long)size);
+		error = append_record(buffer, "size", value, strlen(value));
+		if (error != 0)
+			return -1;
+	}
+	if (!owner_override.have_uid && (uint64_t)status->st_uid > USTAR_ID_MAX) {
+		(void)snprintf(value, sizeof(value), "%llu", (unsigned long long)status->st_uid);
+		error = append_record(buffer, "uid", value, strlen(value));
+		if (error != 0)
+			return -1;
+	}
+	if (!owner_override.have_gid && (uint64_t)status->st_gid > USTAR_ID_MAX) {
+		(void)snprintf(value, sizeof(value), "%llu", (unsigned long long)status->st_gid);
+		error = append_record(buffer, "gid", value, strlen(value));
+		if (error != 0)
+			return -1;
+	}
+
+	/* The times: both with -o times, else the modification time when the octal field cannot hold it. */
+	if (pax_options.record_times) {
+		format_time_value(value, sizeof(value), status->st_atim.tv_sec, status->st_atim.tv_nsec);
+		error = append_record(buffer, "atime", value, strlen(value));
+		if (error != 0)
+			return -1;
+		format_time_value(value, sizeof(value), status->st_mtim.tv_sec, status->st_mtim.tv_nsec);
+		error = append_record(buffer, "mtime", value, strlen(value));
+		if (error != 0)
+			return -1;
+	} else {
+		if (status->st_mtime < 0 || (uint64_t)status->st_mtime > USTAR_SIZE_MAX) {
+			format_time_value(value, sizeof(value), status->st_mtim.tv_sec, status->st_mtim.tv_nsec);
+			error = append_record(buffer, "mtime", value, strlen(value));
+			if (error != 0)
+				return -1;
+		}
+		if (write_access_times) {
+			(void)snprintf(value, sizeof(value), "%lld", (long long)status->st_atime);
+			error = append_record(buffer, "atime", value, strlen(value));
+			if (error != 0)
+				return -1;
+		}
+	}
+
+	/* Succeeded: the records are collected. */
+	return 0;
+}
+
+/*
+ * Writes an extended header of a type (x for one file, g for the files that
+ * follow): its ustar header, named from -o exthdr.name or globexthdr.name,
+ * then the records and their padding.
+ */
+static int
+write_extended_header(
+	char type,
+	const char *path,
+	const struct stat *status,
+	const struct record_buffer *records)
+{
+	struct tar_header header;
+	char name_field[sizeof(header.name) + 1];
+	char *name;
+	const char *name_in_header;
+	const char *format;
+	int error;
+
+	/* The name of the header: the one -o gave, else the standard's default. */
+	if (type == 'x') {
+		format = pax_options.exthdr_name;
+		if (format == NULL)
+			format = "%d/PaxHeaders.%p/%f";
+		name = expand_header_name(format, 0, 0, path);
+	} else {
+		name = expand_header_name(path, 1, global_header_count, "");
+	}
+	if (name == NULL)
 		return -1;
 
-	/* The header of the record, which a reader takes for the next member. */
-	error = fill_header(&header, "PaxHeader", status, 'x', NULL,
-			    (off_t)length);
+	/* A name too long for the header is cut, as the header is for readers that know nothing of it. */
+	name_in_header = name;
+	if (!name_fits_header(name)) {
+		memcpy(name_field, name, sizeof(header.name));
+		name_field[sizeof(header.name)] = '\0';
+		name_in_header = name_field;
+	}
+
+	/* Fills the header; the numbers its fields cannot hold are not meaningful here. */
+	clip_header_numbers = 1;
+	error = fill_header(&header, name_in_header, status, type, NULL, (off_t)records->length);
+	clip_header_numbers = 0;
+	free(name);
 	if (error != 0)
 		return -1;
 
-	/* The header, the record and its padding. */
+	/* The header, the records and their padding. */
 	error = write_all(archive_file, &header, sizeof(header));
 	if (error != 0)
 		return -1;
-	error = write_all(archive_file, record, (size_t)length);
+	error = write_all(archive_file, records->data, records->length);
 	if (error != 0)
 		return -1;
-	error = pad_output((uint64_t)length);
+	error = pad_output((uint64_t)records->length);
 	if (error != 0)
 		return -1;
 
 	/* Succeeded: the next header is the member's. */
 	return 0;
+}
+
+/*
+ * Writes the global extended header that holds the -o keyword=value records,
+ * when there are any, ahead of the members.  Returns 0, or -1.
+ */
+static int
+write_global_header(
+	void)
+{
+	struct record_buffer buffer;
+	const struct keyword_record *entry;
+	struct stat status;
+	const char *directory;
+	char *format;
+	size_t length;
+	size_t index;
+	size_t used;
+	int error;
+
+	/* Only the pax format has a global header. */
+	if (!write_extended)
+		return 0;
+	memset(&buffer, 0, sizeof(buffer));
+
+	/* The records of -o keyword=value; the owner fields are in the headers. */
+	for (entry = pax_options.global_records; entry != NULL; entry = entry->next) {
+		if (is_owner_keyword(entry->keyword))
+			continue;
+		error = append_record(&buffer, entry->keyword, entry->value, entry->value_length);
+		if (error != 0) {
+			free_record_buffer(&buffer);
+			return -1;
+		}
+	}
+
+	/* With no record there is no header. */
+	if (buffer.length == 0)
+		return 0;
+	global_header_count++;
+
+	/* The name: the one -o gave, else a file in the temporary directory, with a % of the path made literal. */
+	if (pax_options.globexthdr_name != NULL) {
+		format = strdup(pax_options.globexthdr_name);
+	} else {
+		directory = getenv("TMPDIR");
+		if (directory == NULL || directory[0] == '\0')
+			directory = "/tmp";
+		length = strlen(directory);
+		format = malloc(2 * length + sizeof("/GlobalHead.%p.%n"));
+		if (format != NULL) {
+			used = 0;
+			for (index = 0; index < length; index++) {
+				if (directory[index] == '%')
+					format[used++] = '%';
+				format[used++] = directory[index];
+			}
+			strcpy(format + used, "/GlobalHead.%p.%n");
+		}
+	}
+	if (format == NULL) {
+		free_record_buffer(&buffer);
+		return -1;
+	}
+
+	/* The header describes a plain file of the process's owner, with no time. */
+	memset(&status, 0, sizeof(status));
+	status.st_mode = S_IFREG | 0644;
+	status.st_uid = getuid();
+	status.st_gid = getgid();
+	error = write_extended_header('g', format, &status, &buffer);
+	free(format);
+	free_record_buffer(&buffer);
+	return error;
+}
+
+/*
+ * Puts the access time of a file that was read back as it was before.
+ * A file the user may not change the times of keeps the time the read
+ * gave it, without a word: -t asks only for what the permissions allow.
+ */
+static void
+restore_file_access_time(
+	FILE *input,
+	const struct stat *status)
+{
+	struct timespec times[2];
+
+	/* The access time of the status read before the file was opened; the modification time stays. */
+	times[0] = status->st_atim;
+	times[1].tv_sec = 0;
+	times[1].tv_nsec = UTIME_OMIT;
+
+	/* Sets the access time through the open file, ignoring a refusal. */
+	(void)futimens(fileno(input), times);
+}
+
+/*
+ * Notes that the member of a copy came from a regular file, so that the
+ * reading half can link the destination to it.  A source reached through a
+ * symbolic link (-H, -L) is linked to what the link names.  Returns 0, or
+ * -1 when memory ran out; the file is then copied as without -l.
+ */
+static int
+remember_copy_source(
+	const char *member,
+	const char *source,
+	int through_link)
+{
+	struct copy_source *entry;
+
+	/* Allocates the record. */
+	entry = malloc(sizeof(*entry));
+	if (entry == NULL)
+		return -1;
+
+	/* Copies the member's name, which the walk does not keep. */
+	entry->member = strdup(member);
+	if (entry->member == NULL) {
+		free(entry);
+		return -1;
+	}
+
+	/* Copies the source's name likewise. */
+	entry->source = strdup(source);
+	if (entry->source == NULL) {
+		free(entry->member);
+		free(entry);
+		return -1;
+	}
+
+	/* Puts the record at the head of the list. */
+	entry->through_link = through_link;
+	entry->next = copy_sources;
+	copy_sources = entry;
+
+	/* Succeeded: the member's source is known. */
+	return 0;
+}
+
+/*
+ * Makes the destination file of a member a hard link to the source file
+ * it was archived from, in place of copying it.  Returns 1 when the link
+ * was made, and 0 when the file has to be copied: no source is known, or
+ * the link could not be made (another file system, say).
+ */
+static int
+link_copy_source(
+	const char *member)
+{
+	const struct copy_source *entry;
+	int different;
+	int flags;
+	int error;
+
+	/* Only a copy with -l, which knows where it began, links. */
+	if (!link_on_copy || copy_source_directory < 0)
+		return 0;
+
+	/* Finds the source the member came from. */
+	for (entry = copy_sources; entry != NULL; entry = entry->next) {
+		different = strcmp(entry->member, member);
+		if (different == 0)
+			break;
+	}
+
+	/* A member with no known source is copied. */
+	if (entry == NULL)
+		return 0;
+
+	/* Clears the way for the link, as extraction would for the file. */
+	error = make_parents(member);
+	if (error == 0)
+		error = remove_existing(member, 0);
+
+	/* A way that cannot be cleared leaves the file to be copied. */
+	if (error != 0)
+		return 0;
+
+	/* A source reached through a symbolic link is linked by what the link names. */
+	flags = 0;
+	if (entry->through_link)
+		flags = AT_SYMLINK_FOLLOW;
+
+	/* Links the destination to the source, found from the directory the copy began in. */
+	error = linkat(copy_source_directory, entry->source, AT_FDCWD, member, flags);
+
+	/* A link that cannot be made leaves the file to be copied. */
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the file is the source's own. */
+	return 1;
+}
+
+/* Forgets the sources a copy kept for -l. */
+static void
+forget_copy_sources(
+	void)
+{
+	struct copy_source *entry;
+
+	/* Releases each record. */
+	while (copy_sources != NULL) {
+		entry = copy_sources;
+		copy_sources = entry->next;
+		free(entry->member);
+		free(entry->source);
+		free(entry);
+	}
+}
+
+/*
+ * Reads the members of the archive being appended to, from its start, and
+ * keeps the name and modification time of each, so that -u adds only the
+ * files newer than what the archive has.  Returns 0, or -1 when the
+ * archive cannot be read as far as its end blocks.
+ */
+static int
+load_archived_times(
+	void)
+{
+	struct extension extension;
+	struct tar_header *header;
+	struct archived_time *entry;
+	uint64_t size;
+	uint64_t mode;
+	uint64_t mtime;
+	uint64_t atime;
+	uint64_t stored_checksum;
+	unsigned computed_checksum;
+	char *raw_name;
+	char *linkname;
+	unsigned char block[BLOCK_SIZE];
+	int result;
+	int is_end;
+	int untranslatable;
+	int error;
+
+	/* No extension header has been read yet. */
+	memset(&extension, 0, sizeof(extension));
+
+	/* Reads one header per member until the end blocks. */
+	for (;;) {
+		header = (struct tar_header *)block;
+		result = read_all(archive_file, block, sizeof(block));
+
+		/* An archive that ends before its end blocks cannot be appended to. */
+		if (result != 1) {
+			clear_extension(&extension);
+			return -1;
+		}
+
+		/* The first zero block is where the new members begin. */
+		is_end = zero_block(block);
+		if (is_end) {
+			clear_extension(&extension);
+			return 0;
+		}
+
+		/* Refuses a header whose checksum is bad. */
+		error = parse_octal(header->checksum, sizeof(header->checksum), &stored_checksum);
+		computed_checksum = header_checksum(header);
+		if (error != 0 || stored_checksum != computed_checksum) {
+			clear_extension(&extension);
+			return -1;
+		}
+
+		/* Refuses a header whose size is bad. */
+		error = parse_octal(header->size, sizeof(header->size), &size);
+		if (error != 0) {
+			clear_extension(&extension);
+			return -1;
+		}
+
+		/* Refuses a header whose mode is bad. */
+		error = parse_octal(header->mode, sizeof(header->mode), &mode);
+		if (error != 0) {
+			clear_extension(&extension);
+			return -1;
+		}
+
+		/* Refuses a header whose time is bad. */
+		error = parse_octal(header->mtime, sizeof(header->mtime), &mtime);
+		if (error != 0) {
+			clear_extension(&extension);
+			return -1;
+		}
+
+		/* An extension header describes the member that follows it. */
+		if (header->type == 'x' || header->type == 'g' ||
+		    header->type == 'L' || header->type == 'K') {
+			error = read_extension(header->type, size, &extension);
+			if (error != 0) {
+				clear_extension(&extension);
+				return -1;
+			}
+
+			/* The member it describes is the next header. */
+			continue;
+		}
+
+		/* Resolves the member's name and time, as reading it would. */
+		atime = UINT64_MAX;
+		untranslatable = 0;
+		error = take_extension(&extension, header, &raw_name, &linkname, &size, &mtime, &atime, &untranslatable);
+		if (error != 0)
+			return -1;
+
+		/* The link target is not needed. */
+		free(linkname);
+
+		/* Allocates the record of the member's name and time. */
+		entry = malloc(sizeof(*entry));
+		if (entry == NULL) {
+			free(raw_name);
+			return -1;
+		}
+
+		/* Keeps the member's name and time. */
+		entry->name = raw_name;
+		entry->modification = mtime;
+		entry->next = archived_times;
+		archived_times = entry;
+
+		/* Passes over the member's body. */
+		error = skip_payload(size);
+		if (error != 0)
+			return -1;
+	}
+}
+
+/*
+ * Tells whether a file is to be added to the archive appended to with -u:
+ * it is when the archive holds no member of its name, or its member is
+ * older than the file.  Returns 1 to add it, else 0.
+ */
+static int
+file_is_newer_than_archived(
+	const char *name,
+	uint64_t modification)
+{
+	const struct archived_time *entry;
+	int different;
+	int found;
+
+	/* A member of the name that is not older than the file keeps the file out. */
+	found = 0;
+	for (entry = archived_times; entry != NULL; entry = entry->next) {
+		different = strcmp(entry->name, name);
+		if (different == 0 && entry->modification >= modification)
+			found = 1;
+	}
+
+	/* A member as new as the file leaves the file out. */
+	if (found)
+		return 0;
+
+	/* Succeeded: no member of the archive is as new as the file. */
+	return 1;
 }
 
 /* Supports the known link operation. */
@@ -1284,6 +2454,8 @@ fill_header(
 	unsigned checksum;
 	uint64_t owner_id;
 	uint64_t group_id;
+	uint64_t size_field;
+	uint64_t mtime_field;
 
 	memset(header, 0, sizeof(*header));
 
@@ -1295,15 +2467,31 @@ fill_header(
 	if (owner_override.have_gid)
 		group_id = owner_override.gid;
 
+	/*
+	 * A number the field cannot hold is left zero when an extended header
+	 * record carries it, which the reader takes in its place.
+	 */
+	size_field = (uint64_t)size;
+	mtime_field = (uint64_t)status->st_mtime;
+	if (clip_header_numbers) {
+		if (owner_id > USTAR_ID_MAX)
+			owner_id = 0;
+		if (group_id > USTAR_ID_MAX)
+			group_id = 0;
+		if (size_field > USTAR_SIZE_MAX)
+			size_field = 0;
+		if (status->st_mtime < 0 || mtime_field > USTAR_SIZE_MAX)
+			mtime_field = 0;
+	}
+
 	/* Handles a failed split header name operation. */
 	if (split_header_name(header, name) != 0 ||
 	    format_octal(header->mode, sizeof(header->mode),
 			 status->st_mode & 07777) ||
 	    format_octal(header->uid, sizeof(header->uid), owner_id) ||
 	    format_octal(header->gid, sizeof(header->gid), group_id) ||
-	    format_octal(header->size, sizeof(header->size), (uint64_t)size) ||
-	    format_octal(header->mtime, sizeof(header->mtime),
-			 (uint64_t)status->st_mtime))
+	    format_octal(header->size, sizeof(header->size), size_field) ||
+	    format_octal(header->mtime, sizeof(header->mtime), mtime_field))
 
 		/* Reports operation failure. */
 		return -1;
@@ -1541,6 +2729,10 @@ write_all(
 		/* Checks the remaining item count. */
 		if (count == 0)
 			return -1;
+
+		/* What goes to the archive is counted, for the padding of -b. */
+		if (file == archive_file)
+			archive_bytes_written += (uint64_t)count;
 		cursor += count;
 		length -= count;
 	}
@@ -1665,10 +2857,38 @@ finish_archive(
 	void)
 {
 	static const unsigned char zeros[BLOCK_SIZE * 2];
+	uint64_t padding;
+	size_t amount;
+	int error;
+
+	/* Writes the two zero blocks that end the archive. */
+	error = write_all(archive_file, zeros, sizeof(zeros));
+
+	/*
+	 * With -b the archive is filled out with zeros to a whole number of
+	 * blocks, the last one included.
+	 */
+	padding = 0;
+	if (output_block_size != 0)
+		padding = (output_block_size - archive_bytes_written % output_block_size) % output_block_size;
+
+	/* Writes the padding a block of zeros at a time. */
+	while (error == 0 && padding != 0) {
+		amount = sizeof(zeros);
+		if (padding < amount)
+			amount = (size_t)padding;
+
+		/* Writes one block of the padding. */
+		error = write_all(archive_file, zeros, amount);
+		padding -= amount;
+	}
+
+	/* Pushes the archive out to the file. */
+	if (error == 0)
+		error = fflush(archive_file);
 
 	/* Handles a failed write all operation. */
-	if (write_all(archive_file, zeros, sizeof(zeros)) != 0 ||
-	    fflush(archive_file) != 0) {
+	if (error != 0) {
 		fprintf(stderr, "%s: could not finish archive: %s\n",
 			program_name, strerror(errno));
 
@@ -1696,12 +2916,25 @@ read_archive(
 	creation_mask = umask(0);
 	(void)umask(creation_mask);
 
+	/* With -n each pattern remembers whether it has selected its member. */
+	pattern_used = NULL;
+	if (select_first_only && pattern_count > 0) {
+		pattern_used = calloc((size_t)pattern_count, 1);
+		if (pattern_used == NULL)
+			return -1;
+	}
+
 	/*
 	 * Reads the members, then gives the directories their metadata, which
 	 * the members created in them would otherwise have changed.
 	 */
+	free_records(&archive_global_records);
 	result = read_members(extract, patterns, pattern_count);
 	apply_deferred_directories();
+	free(pattern_used);
+	pattern_used = NULL;
+	free_records(&archive_global_records);
+	free_records(&current_records);
 	return result;
 }
 
@@ -1716,10 +2949,15 @@ read_members(
 	struct extension extension;
 	struct tar_header *header;
 	uint64_t size, mode, mtime, atime, stored_checksum;
-	char *raw_name;
 	char *name;
 	char *linkname;
 	int selected;
+	int newer;
+	int exists;
+	char *renamed;
+	char *replaced;
+	int untranslatable;
+	struct list_member information;
 	int regular;
 	int skip;
 	int safe;
@@ -1795,18 +3033,14 @@ read_members(
 
 		/* Resolves the member's name, link target, size and time. */
 		atime = UINT64_MAX;
-		error = take_extension(&extension, header, &raw_name, &linkname,
-				       &size, &mtime, &atime);
+		untranslatable = 0;
+		error = take_extension(&extension, header, &name, &linkname,
+				       &size, &mtime, &atime, &untranslatable);
 		if (error != 0)
 			return -1;
 
-		/* Applies the -s substitutions to the name. */
-		name = transform_name(raw_name);
-		free(raw_name);
-		if (name == NULL) {
-			free(linkname);
-			return -1;
-		}
+		/* The owner the extended header records name replaces the owner of the header. */
+		overlay_owner_records(header);
 
 		/*
 		 * Drops the leading components --strip-components asks to drop,
@@ -1822,9 +3056,48 @@ read_members(
 				return -1;
 			}
 		}
+
+		/*
+		 * Selects the member: by the patterns as -c and -n bend them, and with
+		 * -u only when it is newer than the file it would replace.
+		 */
 		selected = 0;
-		if (name != NULL)
-			selected = matches_patterns(name, patterns, pattern_count);
+		newer = 1;
+		if (name != NULL && update_only && extract)
+			newer = member_is_newer(name, mtime);
+
+		/* A member that -u leaves out is not offered to the patterns. */
+		if (name != NULL && newer)
+			selected = select_member(name, patterns, pattern_count);
+
+		/*
+		 * With -s the replacements change the name of a selected member, and
+		 * the name of the member a hard link names; a member left with no name
+		 * is passed over.
+		 */
+		if (name != NULL && selected && substitutions != NULL && !skip_substitutions) {
+			replaced = transform_name(name);
+			free(name);
+			name = replaced;
+			if (name == NULL) {
+				free(linkname);
+				return -1;
+			}
+			if (name[0] == '\0')
+				selected = 0;
+			if (selected && (header->type == '1' || header->type == '2')) {
+				if (header->type == '1')
+					replaced = transform_target(linkname);
+				else
+					replaced = transform_link(linkname);
+				free(linkname);
+				linkname = replaced;
+				if (linkname == NULL) {
+					free(name);
+					return -1;
+				}
+			}
+		}
 
 		/* Decides whether the member is extracted or only passed over. */
 		skip = 0;
@@ -1832,8 +3105,20 @@ read_members(
 			/* A member whose whole name was dropped is passed over. */
 			skip = 1;
 		} else if (!extract) {
-			/* Lists a selected member instead of extracting it, at length for tar -tv. */
-			if (selected && list_long)
+			/* Lists a selected member instead of extracting it: by the format of -o listopt, at length for -v, or by name. */
+			if (selected && pax_options.listopt != NULL) {
+				information.header = header;
+				information.records = current_records;
+				information.name = name;
+				information.linkname = linkname;
+				information.size = size;
+				information.mode = mode;
+				information.mtime = mtime;
+				error = listopt_render(pax_options.listopt, &information, stdout);
+				if (error != 0)
+					exit_status = 1;
+				fputc('\n', stdout);
+			} else if (selected && list_long)
 				list_member(header, name, linkname, size, mode, mtime);
 			else if (selected)
 				printf("%s\n", name);
@@ -1841,9 +3126,38 @@ read_members(
 		} else if (!selected) {
 			skip = 1;
 		} else {
-			safe = safe_path(name);
+			/* With -i the user may rename the member or leave it out. */
+			if (rename_interactively) {
+				renamed = interactive_name(name);
+				free(name);
+				name = renamed;
+				if (name == NULL)
+					skip = 1;
+			}
+		}
 
-			/* Refuses a name that would escape the destination. */
+		/*
+		 * A name an extended header gave that cannot be translated is dealt
+		 * with as -o invalid= says: left out, or asked for again, or used as
+		 * it is.
+		 */
+		if (extract && selected && !skip && untranslatable && !name_is_translatable(name)) {
+			if (pax_options.invalid_action == INVALID_BYPASS) {
+				fprintf(stderr, "%s: %s: name cannot be translated, left out\n", program_name, name);
+				exit_status = 1;
+				skip = 1;
+			} else if (pax_options.invalid_action == INVALID_RENAME) {
+				renamed = interactive_name(name);
+				free(name);
+				name = renamed;
+				if (name == NULL)
+					skip = 1;
+			}
+		}
+
+		/* Refuses a name that would escape the destination. */
+		if (extract && selected && !skip) {
+			safe = safe_path(name);
 			if (!safe) {
 				fprintf(stderr,
 					"%s: refusing unsafe archive path: %s\n",
@@ -1852,6 +3166,13 @@ read_members(
 				exit_status = 1;
 				skip = 1;
 			}
+		}
+
+		/* With -k a file that already exists is left as it is. */
+		if (extract && selected && !skip && keep_existing) {
+			exists = path_exists(name);
+			if (exists)
+				skip = 1;
 		}
 
 		/* Passes over the body of a member that is not extracted. */
@@ -1912,9 +3233,25 @@ extract_member(
 	const struct member_metadata *metadata)
 {
 	int error;
+	int linked;
 
 	/* A regular file (7, contiguous, is one too) is its body; nothing else has one worth reading. */
 	if (type == '0' || type == '\0' || type == '7') {
+		/*
+		 * A copy with -l links the file to its source in place of copying
+		 * it; the body in the archive is then passed over.
+		 */
+		linked = link_copy_source(name);
+		if (linked) {
+			error = skip_payload(size);
+			if (error != 0)
+				return -1;
+
+			/* Succeeded: the file is linked to its source. */
+			return 0;
+		}
+
+		/* Extracts the file from the archive. */
 		error = extract_regular(name, size, metadata);
 		if (error != 0) {
 			warn_path("extract", name);
@@ -2199,16 +3536,23 @@ read_extension(
 	}
 
 	/*
-	 * A global header (g) sets defaults for the rest of the archive.  GNU
-	 * tar only puts a comment there, so its records are not applied.
+	 * A global header (g) sets values for the members after it, until
+	 * another global header gives the same keyword a new one.
 	 */
 	if (type == 'g') {
+		error = parse_extension_records(body, length, &archive_global_records);
 		free(body);
+		if (error != 0) {
+			fprintf(stderr, "%s: corrupt extended header\n", program_name);
+			return -1;
+		}
+
+		/* Succeeded: the records hold for the members that follow. */
 		return 0;
 	}
 
 	/* A pax extended header (x) is a list of records for the next member. */
-	error = parse_extension_records(body, length, extension);
+	error = parse_extension_records(body, length, &extension->records);
 	free(body);
 	if (error != 0) {
 		fprintf(stderr, "%s: corrupt extended header\n", program_name);
@@ -2219,12 +3563,12 @@ read_extension(
 	return 0;
 }
 
-/* Applies every "length key=value" record of a pax extended header. */
+/* Keeps every "length key=value" record of a pax extended header. */
 static int
 parse_extension_records(
 	const char *records,
 	size_t length,
-	struct extension *extension)
+	struct keyword_record **target)
 {
 	size_t offset;
 	size_t cursor;
@@ -2274,9 +3618,9 @@ parse_extension_records(
 		value = records + cursor + 1;
 		value_length = end - (cursor + 1);
 
-		/* Keeps the record when it is one this reader understands. */
-		error = apply_extension_record(key, key_length, value,
-					       value_length, extension);
+		/* Keeps the record, unless -o delete= removes its keyword. */
+		error = store_extension_record(key, key_length, value,
+					       value_length, target);
 		if (error != 0)
 			return -1;
 		offset += record_length;
@@ -2286,110 +3630,41 @@ parse_extension_records(
 	return 0;
 }
 
-/* Stores one extended header record that overrides a ustar field. */
+/*
+ * Keeps one extended header record under its keyword in a list, a later
+ * record replacing an earlier one of the same keyword.  A keyword that -o
+ * delete= matches is not kept.  Returns 0, or -1 when memory ran out.
+ */
 static int
-apply_extension_record(
+store_extension_record(
 	const char *key,
 	size_t key_length,
 	const char *value,
 	size_t value_length,
-	struct extension *extension)
+	struct keyword_record **target)
 {
-	char *copy;
-	int is_path;
-	int is_linkpath;
-	int is_size;
-	int is_mtime;
-	int is_atime;
+	char *keyword;
+	int removed;
 	int error;
 
-	/* Recognizes the keywords this reader applies. */
-	is_path = key_is(key, key_length, "path");
-	is_linkpath = key_is(key, key_length, "linkpath");
-	is_size = key_is(key, key_length, "size");
-	is_mtime = key_is(key, key_length, "mtime");
-	is_atime = key_is(key, key_length, "atime");
+	/* The keyword as a string. */
+	keyword = malloc(key_length + 1);
+	if (keyword == NULL)
+		return -1;
+	memcpy(keyword, key, key_length);
+	keyword[key_length] = '\0';
 
-	/* path and linkpath replace the name and link name of the member. */
-	if (is_path || is_linkpath) {
-		copy = malloc(value_length + 1);
-		if (copy == NULL)
-			return -1;
-		memcpy(copy, value, value_length);
-		copy[value_length] = '\0';
-
-		/* The later of two records for the same field wins. */
-		if (is_path) {
-			free(extension->path);
-			extension->path = copy;
-		} else {
-			free(extension->linkpath);
-			extension->linkpath = copy;
-		}
-
-		/* Succeeded: the string waits for the next member. */
+	/* A keyword that -o delete= matches is ignored. */
+	removed = keyword_is_deleted(keyword);
+	if (removed) {
+		free(keyword);
 		return 0;
 	}
 
-	/* size is the true length of a body the octal field cannot hold. */
-	if (is_size) {
-		error = parse_decimal(value, value_length, &extension->size);
-		if (error != 0)
-			return -1;
-		extension->have_size = 1;
-
-		/* Succeeded: the size waits for the next member. */
-		return 0;
-	}
-
-	/* mtime may carry a fraction; whole seconds are all this reader keeps. */
-	if (is_mtime) {
-		error = parse_decimal(value, value_length, &extension->mtime);
-		if (error != 0)
-			return -1;
-		extension->have_mtime = 1;
-
-		/* Succeeded: the time waits for the next member. */
-		return 0;
-	}
-
-	/* atime likewise; it has no ustar field at all. */
-	if (is_atime) {
-		error = parse_decimal(value, value_length, &extension->atime);
-		if (error != 0)
-			return -1;
-		extension->have_atime = 1;
-
-		/* Succeeded: the time waits for the next member. */
-		return 0;
-	}
-
-	/* Succeeded: any other keyword (uid, gid, charset, ...) is ignored. */
-	return 0;
-}
-
-/* Reports whether a record keyword is the given word. */
-static int
-key_is(
-	const char *key,
-	size_t key_length,
-	const char *word)
-{
-	size_t word_length;
-	int difference;
-	int same;
-
-	/* The keyword must match the whole word, not just a prefix of it. */
-	word_length = strlen(word);
-	same = 0;
-	if (key_length == word_length) {
-		difference = memcmp(key, word, key_length);
-		if (difference == 0)
-			same = 1;
-	}
-
-	/* Reports the comparison. */
-	return same;
+	/* Keeps the value under it. */
+	error = set_record(target, keyword, value, value_length);
+	free(keyword);
+	return error;
 }
 
 /* Parses the whole-number part of a decimal record value. */
@@ -2429,9 +3704,51 @@ parse_decimal(
 }
 
 /*
- * Takes the member's name, link target, size and times from the pending
- * extension, else the ustar header; *atime is left alone when the archive
- * holds no access time.
+ * Merges the records in effect for a member into one list, in the order
+ * the standard gives them precedence: those of the global headers, then
+ * -o keyword=value, then the member's own extended header, and last -o
+ * keyword:=value, which overrides all of them.  A keyword -o delete=
+ * matches is left out.  Returns 0, or -1 when memory ran out.
+ */
+static int
+merge_records(
+	const struct extension *extension,
+	struct keyword_record **merged)
+{
+	const struct keyword_record *layers[4];
+	const struct keyword_record *entry;
+	int index;
+	int removed;
+	int error;
+
+	/* From the weakest layer to the strongest. */
+	layers[0] = archive_global_records;
+	layers[1] = pax_options.global_records;
+	layers[2] = extension->records;
+	layers[3] = pax_options.forced_records;
+
+	/* Each layer's records replace those of the layers before it. */
+	for (index = 0; index < 4; index++) {
+		for (entry = layers[index]; entry != NULL; entry = entry->next) {
+			removed = keyword_is_deleted(entry->keyword);
+			if (removed)
+				continue;
+			error = set_record(merged, entry->keyword, entry->value, entry->value_length);
+			if (error != 0)
+				return -1;
+		}
+	}
+
+	/* Succeeded: the records are merged. */
+	return 0;
+}
+
+/*
+ * Takes the member's name, link target, size and times from the records
+ * in effect for it (which are kept as the records of the member read last),
+ * else from the long name of GNU tar, else from the ustar header.  *atime
+ * is left alone when no record holds an access time.  *untranslatable is
+ * set when a name that came from a record is not well formed UTF-8.
  */
 static int
 take_extension(
@@ -2441,33 +3758,72 @@ take_extension(
 	char **linkname,
 	uint64_t *size,
 	uint64_t *mtime,
-	uint64_t *atime)
+	uint64_t *atime,
+	int *untranslatable)
 {
-	/* The extension's path replaces the ustar prefix and name. */
-	if (extension->path != NULL) {
+	const struct keyword_record *record;
+	uint64_t value;
+	int error;
+
+	/* The records in effect replace those of the member before. */
+	free_records(&current_records);
+	error = merge_records(extension, &current_records);
+	if (error != 0) {
+		clear_extension(extension);
+		return -1;
+	}
+
+	/* A path record replaces the ustar prefix and name, and the long name of GNU tar. */
+	*raw_name = NULL;
+	record = find_record(current_records, "path");
+	if (record != NULL && record->value_length != 0) {
+		*raw_name = strdup(record->value);
+		if (!name_is_translatable(record->value))
+			*untranslatable = 1;
+	} else if (extension->path != NULL) {
 		*raw_name = extension->path;
 		extension->path = NULL;
 	} else {
 		*raw_name = archive_name(header);
 	}
 
-	/* The extension's link path replaces the ustar link name. */
-	if (extension->linkpath != NULL) {
+	/* A linkpath record replaces the ustar link name likewise. */
+	*linkname = NULL;
+	record = find_record(current_records, "linkpath");
+	if (record != NULL && record->value_length != 0) {
+		*linkname = strdup(record->value);
+		if (!name_is_translatable(record->value))
+			*untranslatable = 1;
+	} else if (extension->linkpath != NULL) {
 		*linkname = extension->linkpath;
 		extension->linkpath = NULL;
 	} else {
 		*linkname = header_linkname(header);
 	}
 
-	/* The extension's size and time replace the octal fields. */
-	if (extension->have_size)
-		*size = extension->size;
-	if (extension->have_mtime)
-		*mtime = extension->mtime;
+	/* A size record is the true length of a body the octal field cannot hold. */
+	record = find_record(current_records, "size");
+	if (record != NULL) {
+		error = parse_decimal(record->value, record->value_length, &value);
+		if (error == 0)
+			*size = value;
+	}
 
-	/* The access time is only in an extension. */
-	if (extension->have_atime)
-		*atime = extension->atime;
+	/* A time record may carry a fraction; whole seconds are all this reader keeps. */
+	record = find_record(current_records, "mtime");
+	if (record != NULL) {
+		error = parse_decimal(record->value, record->value_length, &value);
+		if (error == 0)
+			*mtime = value;
+	}
+
+	/* The access time is only in a record. */
+	record = find_record(current_records, "atime");
+	if (record != NULL) {
+		error = parse_decimal(record->value, record->value_length, &value);
+		if (error == 0)
+			*atime = value;
+	}
 	clear_extension(extension);
 
 	/* Reports an allocation failure with nothing left behind. */
@@ -2479,6 +3835,57 @@ take_extension(
 
 	/* Succeeded: the caller owns both strings. */
 	return 0;
+}
+
+/*
+ * Puts the owner the records in effect name into the header of the member
+ * read last, where the listing and the extraction look for it.  An empty
+ * record deletes the field.  A name too long for the header field is cut.
+ */
+static void
+overlay_owner_records(
+	struct tar_header *header)
+{
+	const struct keyword_record *record;
+	uint64_t id;
+	size_t length;
+	int error;
+
+	/* The user name, which overrides the user ID too. */
+	record = find_record(current_records, "uname");
+	if (record != NULL) {
+		length = record->value_length;
+		if (length >= sizeof(header->uname))
+			length = sizeof(header->uname) - 1;
+		memset(header->uname, 0, sizeof(header->uname));
+		memcpy(header->uname, record->value, length);
+	}
+
+	/* The group name likewise. */
+	record = find_record(current_records, "gname");
+	if (record != NULL) {
+		length = record->value_length;
+		if (length >= sizeof(header->gname))
+			length = sizeof(header->gname) - 1;
+		memset(header->gname, 0, sizeof(header->gname));
+		memcpy(header->gname, record->value, length);
+	}
+
+	/* The user ID, when it fits the octal field the readers look at. */
+	record = find_record(current_records, "uid");
+	if (record != NULL) {
+		error = parse_decimal(record->value, record->value_length, &id);
+		if (error == 0)
+			(void)format_octal(header->uid, sizeof(header->uid), id);
+	}
+
+	/* The group ID likewise. */
+	record = find_record(current_records, "gid");
+	if (record != NULL) {
+		error = parse_decimal(record->value, record->value_length, &id);
+		if (error == 0)
+			(void)format_octal(header->gid, sizeof(header->gid), id);
+	}
 }
 
 /*
@@ -2561,6 +3968,7 @@ clear_extension(
 	/* Drops the strings and forgets the numeric overrides. */
 	free(extension->path);
 	free(extension->linkpath);
+	free_records(&extension->records);
 	memset(extension, 0, sizeof(*extension));
 }
 
@@ -2646,10 +4054,66 @@ archive_name(
 	return name;
 }
 
-/* Supports the transform name operation. */
+/*
+ * Changes a member's name or a file's name by the -s replacements, in the
+ * order they were given: the first that matches decides it.  A replacement
+ * that ends in p reports the change on standard error.  Returns the name in
+ * memory the caller frees, which is the name itself when nothing matches,
+ * or NULL when memory ran out.
+ */
 static char *
 transform_name(
 	const char *name)
+{
+	char *result;
+
+	/* The names of members and files are what every replacement may change. */
+	result = apply_substitutions(name, 0, 1);
+	return result;
+}
+
+/*
+ * Changes what a symbolic link holds by the -s replacements that end in S.
+ * Returns the contents in memory the caller frees, or NULL when memory ran
+ * out.
+ */
+static char *
+transform_link(
+	const char *name)
+{
+	char *result;
+
+	/* Only the replacements that were asked to reach symbolic links apply. */
+	result = apply_substitutions(name, 1, 0);
+	return result;
+}
+
+/*
+ * Changes the name a hard link names, which is the name of another member,
+ * as the name of that member was changed.  Returns it in memory the caller
+ * frees, or NULL when memory ran out.
+ */
+static char *
+transform_target(
+	const char *name)
+{
+	char *result;
+
+	/* The change is the one the member's name had, and is not reported again. */
+	result = apply_substitutions(name, 0, 0);
+	return result;
+}
+
+/*
+ * Applies the -s replacements to a name: with links_only the ones that
+ * reach symbolic links, and with report each replacement that ends in p says
+ * what it changed.
+ */
+static char *
+apply_substitutions(
+	const char *name,
+	int links_only,
+	int report)
 {
 	int matched;
 	char *next;
@@ -2662,19 +4126,28 @@ transform_name(
 	if (current == NULL)
 		return NULL;
 
-	/* Process each linked entry. */
+	/* Tries each replacement in turn. */
 	for (rule = substitutions; rule != NULL; rule = rule->next) {
+		/* A name of a symbolic link's contents meets only the replacements that reach them. */
+		if (links_only && !rule->link_contents)
+			continue;
 		next = replace_once(current, rule, &matched);
-		free(current);
 
 		/* Handles the next availability. */
-		if (next == NULL)
+		if (next == NULL) {
+			free(current);
 			return NULL;
-		current = next;
+		}
 
-		/* Handles the matched condition. */
-		if (matched)
+		/* The first replacement that matches decides the name. */
+		if (matched) {
+			if (report && rule->print)
+				fprintf(stderr, "%s >> %s\n", current, next);
+			free(current);
+			current = next;
 			break;
+		}
+		free(next);
 	}
 
 	/* Returns the computed result. */
@@ -2779,40 +4252,132 @@ replace_once(
 	return output;
 }
 
-/* Supports the matches patterns operation. */
+/*
+ * Tells how a pattern selects a name: 1 when it matches the whole name,
+ * 2 when it names a directory above it (for tar), and 0 when it does not.
+ */
 static int
-matches_patterns(
+pattern_selects(
+	const char *pattern,
+	const char *name)
+{
+	size_t length;
+	int matched;
+	int different;
+
+	/* The pattern matches the whole name. */
+	matched = fnmatch(pattern, name, 0);
+	if (matched == 0)
+		return 1;
+
+	/* For tar, a pattern that names a directory selects what lies under it as well. */
+	if (pattern_selects_subtree) {
+		length = strlen(pattern);
+		different = strncmp(pattern, name, length);
+		if (different == 0 && name[length] == '/')
+			return 2;
+	}
+
+	/* The pattern does not select the name. */
+	return 0;
+}
+
+/*
+ * Tells whether the patterns select a member of a name, as -c and -n bend
+ * them.  With none every member is selected.  With -c a member is selected
+ * when no pattern selects it.  With -n a pattern selects the first member
+ * that matches it and no other, though what lies under a directory it
+ * selected still is.  Returns 1 when the member is selected, else 0.
+ */
+static int
+select_member(
 	const char *name,
 	char **patterns,
 	int pattern_count)
 {
-	size_t length;
 	int index;
-	int matched;
-	int different;
+	int how;
 
 	/* With no pattern every member is selected. */
 	if (pattern_count == 0)
 		return 1;
 
-	/* Tries each pattern in turn. */
+	/* Looks for a pattern that selects the member. */
 	for (index = 0; index < pattern_count; index++) {
-		/* The pattern matches the whole name. */
-		matched = fnmatch(patterns[index], name, 0);
-		if (matched == 0)
-			return 1;
+		how = pattern_selects(patterns[index], name);
+		if (how == 0)
+			continue;
 
-		/* For tar, a pattern that names a directory selects what lies under it as well. */
-		if (pattern_selects_subtree) {
-			length = strlen(patterns[index]);
-			different = strncmp(patterns[index], name, length);
-			if (different == 0 && name[length] == '/')
-				return 1;
+		/* With -c a member a pattern selects is the one left out. */
+		if (select_inverted)
+			return 0;
+
+		/* With -n a pattern that has selected its member selects no other. */
+		if (select_first_only && how == 1 && pattern_used != NULL) {
+			if (pattern_used[index])
+				continue;
+
+			/* The pattern has now selected its one member. */
+			pattern_used[index] = 1;
 		}
+
+		/* Succeeded: the pattern selects the member. */
+		return 1;
 	}
+
+	/* With -c what no pattern selects is what is wanted. */
+	if (select_inverted)
+		return 1;
 
 	/* No pattern selects the member. */
 	return 0;
+}
+
+/* Tells whether anything is at a path, a symbolic link itself counting. */
+static int
+path_exists(
+	const char *path)
+{
+	struct stat status;
+	int error;
+
+	/* Looks at the path without following a link. */
+	error = lstat(path, &status);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: something is there. */
+	return 1;
+}
+
+/*
+ * Tells whether an archive member is newer than the file it would replace,
+ * which -u requires.  A name with no file is one nothing is newer than.
+ * Returns 1 when the member is to be taken, else 0.
+ */
+static int
+member_is_newer(
+	const char *name,
+	uint64_t modification)
+{
+	struct stat status;
+	int error;
+
+	/* No file of the name means nothing to be older than. */
+	error = lstat(name, &status);
+	if (error != 0)
+		return 1;
+
+	/* A file with a time before the epoch is older than any member. */
+	if (status.st_mtime < 0)
+		return 1;
+
+	/* A member no newer than the file leaves the file as it is. */
+	if (modification <= (uint64_t)status.st_mtime)
+		return 0;
+
+	/* Succeeded: the member is newer than the file. */
+	return 1;
 }
 
 /* Supports the skip payload operation. */
@@ -3328,7 +4893,9 @@ list_member(
 	} else if (header->type == '2') {
 		permissions[0] = 'l';
 	} else if (header->type == '1') {
-		permissions[0] = 'h';
+		/* ls has no letter for a hard link, so pax shows it as the file it is. */
+		if (!list_pax_form)
+			permissions[0] = 'h';
 	} else if (header->type == '6') {
 		permissions[0] = 'p';
 	} else if (header->type == '3') {
@@ -3381,7 +4948,10 @@ list_member(
 	if (header->type == '2') {
 		printf(" -> %s", linkname);
 	} else if (header->type == '1') {
-		printf(" link to %s", linkname);
+		if (list_pax_form)
+			printf(" == %s", linkname);
+		else
+			printf(" link to %s", linkname);
 	}
 	printf("\n");
 }

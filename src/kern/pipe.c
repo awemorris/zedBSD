@@ -36,6 +36,8 @@ struct pipe {
 	size_t used;
 	unsigned readers;
 	unsigned writers;
+	uint64_t reader_generation;
+	uint64_t writer_generation;
 	refcount_t endpoints;
 	struct spinlock lock;
 	struct wait_queue read_waitq;
@@ -477,6 +479,7 @@ fifo_open_file(
 	struct pipe *candidate;
 	uint64_t read_sequence;
 	uint64_t write_sequence;
+	uint64_t generation;
 	unsigned long irq;
 	int access;
 	int error;
@@ -542,18 +545,29 @@ fifo_open_file(
 		goto fail_locked;
 	}
 
-	/* Joins the pipe and wakes the openers waiting for this side. */
-	if (access == O_RDONLY || access == O_RDWR)
+	/*
+	 * Joins the pipe and wakes the openers waiting for this side.  The
+	 * generations count the joins, so an opener that waits for the other
+	 * side still returns when that side joined and left again before this
+	 * opener ran.
+	 */
+	if (access == O_RDONLY || access == O_RDWR) {
 		pipe->readers++;
-	if (access == O_WRONLY || access == O_RDWR)
+		pipe->reader_generation++;
+	}
+	if (access == O_WRONLY || access == O_RDWR) {
 		pipe->writers++;
+		pipe->writer_generation++;
+	}
 	waitq_wake_all(&pipe->read_waitq);
 	waitq_wake_all(&pipe->write_waitq);
 
-	/* A blocking read open waits for a writer. */
+	/* A blocking read open waits until a writer has joined. */
+	generation = pipe->writer_generation;
 	while (access == O_RDONLY &&
 	    (file_status_flags_get(file) & O_NONBLOCK) == 0 &&
-	    pipe->writers == 0) {
+	    pipe->writers == 0 &&
+	    pipe->writer_generation == generation) {
 		read_sequence = waitq_sequence(&pipe->read_waitq);
 		error = waitq_sleep(&pipe->read_waitq, &pipe->lock, read_sequence, 0,
 		    WAITQ_INTERRUPTIBLE);
@@ -561,8 +575,11 @@ fifo_open_file(
 			goto undo_locked;
 	}
 
-	/* A write open waits for a reader. */
-	while (access == O_WRONLY && pipe->readers == 0) {
+	/* A write open waits until a reader has joined. */
+	generation = pipe->reader_generation;
+	while (access == O_WRONLY &&
+	    pipe->readers == 0 &&
+	    pipe->reader_generation == generation) {
 		write_sequence = waitq_sequence(&pipe->write_waitq);
 		error = waitq_sleep(&pipe->write_waitq, &pipe->lock, write_sequence, 0,
 		    WAITQ_INTERRUPTIBLE);
@@ -586,6 +603,13 @@ undo_locked:
 		pipe->writers--;
 	waitq_wake_all(&pipe->read_waitq);
 	waitq_wake_all(&pipe->write_waitq);
+
+	/* Empties the ring once nobody is left on either side. */
+	if (pipe->readers == 0 && pipe->writers == 0) {
+		pipe->read_pos = 0;
+		pipe->write_pos = 0;
+		pipe->used = 0;
+	}
 fail_locked:
 
 	spin_unlock_irqrestore(&pipe->lock, irq);

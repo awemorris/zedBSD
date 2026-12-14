@@ -111,6 +111,11 @@ vfs_may_rename(
 	const struct ucred *cred);
 
 int
+vfs_may_link(
+	const struct inode *source,
+	const struct ucred *cred);
+
+int
 vfs_may_chown(
 	const struct inode *inode,
 	const struct ucred *cred,

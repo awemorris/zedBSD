@@ -14,11 +14,52 @@
 #include <errno.h>
 #include <signal.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 extern void __signal_restorer(void);
+
+/*
+ * The public ucontext_t is the kernel's struct uapi_ucontext with POSIX's
+ * member types.  The checks live here and not in <signal.h>, which a C89
+ * compiler with -pedantic must still read.
+ */
+_Static_assert(
+	sizeof(ucontext_t) == sizeof(struct uapi_ucontext),
+	"ucontext_t must have the size of the kernel context");
+#if defined(__LP64__)
+_Static_assert(
+	offsetof(ucontext_t, uc_link) == offsetof(struct uapi_ucontext, uc_link),
+	"ucontext_t uc_link must be where the kernel puts it");
+#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+_Static_assert(
+	offsetof(ucontext_t, uc_link) == offsetof(struct uapi_ucontext, uc_link) + 4U,
+	"ucontext_t uc_link must be where the kernel puts it");
+#else
+_Static_assert(
+	offsetof(ucontext_t, uc_link) == offsetof(struct uapi_ucontext, uc_link),
+	"ucontext_t uc_link must be where the kernel puts it");
+#endif
+_Static_assert(
+	offsetof(ucontext_t, uc_sigmask) == offsetof(struct uapi_ucontext, uc_sigmask),
+	"ucontext_t uc_sigmask must be where the kernel puts it");
+_Static_assert(
+	offsetof(ucontext_t, uc_mcontext) == offsetof(struct uapi_ucontext, uc_mcontext),
+	"ucontext_t uc_mcontext must be where the kernel puts it");
+_Static_assert(
+	offsetof(ucontext_t, uc_stack) == offsetof(struct uapi_ucontext, uc_stack),
+	"ucontext_t uc_stack must be where the kernel puts it");
+_Static_assert(
+	offsetof(ucontext_t, uc_reserved) == offsetof(struct uapi_ucontext, uc_reserved),
+	"ucontext_t uc_reserved must be where the kernel puts it");
+#if !defined(__LP64__)
+_Static_assert(
+	offsetof(ucontext_t, uc_stack_reserved) + sizeof(int32_t[3]) ==
+	offsetof(ucontext_t, uc_reserved),
+	"ucontext_t uc_stack padding must reach uc_reserved");
+#endif
 
 #define PUBLIC_SIGNAL_MASK (((sigset_t)1ULL << (unsigned)SIGRTMAX) - 1ULL)
 

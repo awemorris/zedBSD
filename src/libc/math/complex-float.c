@@ -7,13 +7,16 @@
 
 /*
  * The complex functions of single precision: crealf, cimagf, conjf, cprojf,
- * cabsf, cargf, cexpf, clogf, cpowf and csqrtf.
+ * cabsf, cargf, cexpf, clogf, cpowf and csqrtf, ccoshf, csinhf, ctanhf,
+ * ccosf, csinf and ctanf, and cacosf, casinf, catanf, cacoshf, casinhf and
+ * catanhf.
  *
  * crealf, cimagf, conjf and cprojf work on the float parts directly.  The
- * others widen the parts to double, call the function of complex.c and round
- * the parts back to float once, so the float result has the precision of
- * the double computation rounded once (a result beyond the float range
- * becomes an infinity or a zero when it is narrowed).
+ * others widen the parts to double, call the function of complex.c,
+ * complex-hyperbolic.c or complex-inverse.c and round the parts back to float
+ * once, so the float result has the precision of the double computation
+ * rounded once (a result beyond the float range becomes an infinity or a zero
+ * when it is narrowed).
  */
 
 #include <complex.h>
@@ -292,5 +295,389 @@ cpowf(
 	result = CMPLXF((float)real_part, (float)imaginary_part);
 
 	/* Succeeded: the power of x. */
+	return result;
+}
+
+/*
+ * Returns the hyperbolic cosine of a float complex value.
+ */
+float complex
+ccoshf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the hyperbolic cosine in double. */
+	wide_result = ccosh(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the hyperbolic cosine of z. */
+	return result;
+}
+
+/*
+ * Returns the hyperbolic sine of a float complex value.
+ */
+float complex
+csinhf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the hyperbolic sine in double. */
+	wide_result = csinh(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the hyperbolic sine of z. */
+	return result;
+}
+
+/*
+ * Returns the hyperbolic tangent of a float complex value.
+ */
+float complex
+ctanhf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the hyperbolic tangent in double. */
+	wide_result = ctanh(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the hyperbolic tangent of z. */
+	return result;
+}
+
+/*
+ * Returns the cosine of a float complex value.
+ */
+float complex
+ccosf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the cosine in double. */
+	wide_result = ccos(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the cosine of z. */
+	return result;
+}
+
+/*
+ * Returns the sine of a float complex value.
+ */
+float complex
+csinf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the sine in double. */
+	wide_result = csin(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the sine of z. */
+	return result;
+}
+
+/*
+ * Returns the tangent of a float complex value.
+ */
+float complex
+ctanf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the tangent in double. */
+	wide_result = ctan(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the tangent of z. */
+	return result;
+}
+
+/*
+ * Returns the inverse cosine of a float complex value.
+ */
+float complex
+cacosf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the inverse cosine in double. */
+	wide_result = cacos(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the inverse cosine of z. */
+	return result;
+}
+
+/*
+ * Returns the inverse sine of a float complex value.
+ */
+float complex
+casinf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the inverse sine in double. */
+	wide_result = casin(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the inverse sine of z. */
+	return result;
+}
+
+/*
+ * Returns the inverse tangent of a float complex value.
+ */
+float complex
+catanf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the inverse tangent in double. */
+	wide_result = catan(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the inverse tangent of z. */
+	return result;
+}
+
+/*
+ * Returns the inverse hyperbolic cosine of a float complex value.
+ */
+float complex
+cacoshf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the inverse hyperbolic cosine in double. */
+	wide_result = cacosh(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the inverse hyperbolic cosine of z. */
+	return result;
+}
+
+/*
+ * Returns the inverse hyperbolic sine of a float complex value.
+ */
+float complex
+casinhf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the inverse hyperbolic sine in double. */
+	wide_result = casinh(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the inverse hyperbolic sine of z. */
+	return result;
+}
+
+/*
+ * Returns the inverse hyperbolic tangent of a float complex value.
+ */
+float complex
+catanhf(
+	float complex z)
+{
+	float complex result;
+	double complex wide_z;
+	double complex wide_result;
+	double x;
+	double y;
+	double real_part;
+	double imaginary_part;
+
+	/* Widens the parts of z to double. */
+	x = (double)__real__ z;
+	y = (double)__imag__ z;
+	wide_z = CMPLX(x, y);
+
+	/* Computes the inverse hyperbolic tangent in double. */
+	wide_result = catanh(wide_z);
+
+	/* Rounds the parts of the double result to float. */
+	real_part = __real__ wide_result;
+	imaginary_part = __imag__ wide_result;
+	result = CMPLXF((float)real_part, (float)imaginary_part);
+
+	/* Succeeded: the inverse hyperbolic tangent of z. */
 	return result;
 }

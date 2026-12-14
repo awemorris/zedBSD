@@ -17,7 +17,7 @@
  * byte budget.  The vector bound is derived from the budget, so an otherwise
  * valid small-string invocation is not rejected by an unrelated item count.
  */
-#define KERN_ARG_MAX	(16U * 1024U)
+#define KERN_ARG_MAX	(256U * 1024U)
 #define KERN_EXEC_VECTOR_MAX	(KERN_ARG_MAX / sizeof(uintptr_t))
 #define KERN_SPAWN_ARG_MAX	KERN_EXEC_VECTOR_MAX
 #define KERN_SPAWN_ENV_MAX	KERN_EXEC_VECTOR_MAX

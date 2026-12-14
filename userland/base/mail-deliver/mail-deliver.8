@@ -1,0 +1,31 @@
+.TH MAIL-DELIVER 8
+.SH NAME
+mail-deliver \- put a message in the mailboxes of local users
+.SH SYNOPSIS
+\fB/usr/libexec/mail\-deliver\fR \fIlogin\fR...
+.SH DESCRIPTION
+The helper that writes the system mailboxes in \fB/var/mail\fR. It is run by \fBmailx\fR(1) and is not in \fBPATH\fR. The message is read from standard input, header and body, and is appended to the mailbox of each \fIlogin\fR. A name given twice gets one copy. There are no options; an argument that starts with \fB\-\fR, or no argument, is a usage error.
+.PP
+The helper is set\-user\-ID root, because the mailbox of a user belongs to that user and mode 0600. It does not trust its caller. The sender in the \fBFrom\fR line it writes is the login of the real user ID of the caller, never one the caller names, and the time is in UTC whatever the environment says. The environment is not used at all, and the signals, timers and resource limits the caller arranged for it are put aside before anything is written. A message of more than 16 MiB is refused.
+.PP
+The caller writes the header fields of the message, \fBFrom:\fR among them, so they can be anything; only the \fBFrom\fR line of the mailbox, which \fBmailx\fR(1) shows when a header has no \fBFrom:\fR, is the helper's. The \fBStatus:\fR and \fBX\-Status:\fR header fields are dropped, so that a message cannot arrive marked as read. A line that starts with \fBFrom\fR and a space gets a \fB>\fR in front.
+.PP
+Every name is checked before any mailbox is written: it must be a user of the system, and a login name of 1 to 32 letters, digits, dots, hyphens and underscores that does not start with a hyphen or a dot. If one is wrong, none of them gets the message. Without root's rights the helper delivers only to the user who runs it.
+.PP
+The directory \fB/var/mail\fR is owned by root with the sticky bit, so that every user can make a mailbox and none can replace another's. It is made when it is missing. A mailbox is written only if it is a regular file of its user with the mode exactly 0600 and a single name; the mode is not repaired. So a user who makes the file for another user before that user has a mailbox, and a mailbox that was given a second name, are refused with \fBmailbox is unsafe\fR. That denial of service is not prevented. A mailbox is locked while it is written, the message is forced to disk, and a failed write is cut back.
+.SH FILES
+.TP
+/var/mail/\fIlogin\fR
+The mailbox of a user.
+.SH EXIT STATUS
+.TP
+0
+Every mailbox got the message.
+.TP
+1
+A name was wrong, the message could not be read, or a mailbox could not be written; the reason is on standard error, one line each.
+.TP
+2
+The command line was wrong.
+.SH SEE ALSO
+.BR mailx (1)

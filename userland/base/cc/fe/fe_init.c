@@ -57,6 +57,7 @@ static void sort_items(struct fe_init *init);
 static int write_item(struct fe_ctx *ctx, const struct fe_init_item *item, struct ir_data *data);
 static int write_address(struct fe_ctx *ctx, const struct fe_const *value, uint64_t offset, struct ir_data *data);
 static int init_string(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset);
+static int init_scalar_empty(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int is_static);
 static int init_whole_object(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, int is_static);
 static int store_value(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, const struct fe_member *bitfield, int is_static, struct fe_expr *expr, const struct zc_loc *loc, int from_system);
 static int constant_fits(struct fe_ctx *ctx, const struct fe_type *type, const struct fe_member *bitfield, const struct fe_const *constant);
@@ -104,6 +105,7 @@ fe_init_parse(
 	unsigned long errors_before;
 	int is_aggregate;
 	int is_brace;
+	int is_close;
 	int is_char;
 	int status;
 
@@ -119,6 +121,28 @@ fe_init_parse(
 	 * is not a variable length array type).
 	 */
 	if (type->kind == FE_TY_ARRAY && type->is_vla != 0) {
+		/*
+		 * From C23 the empty initializer is the one initializer such an
+		 * array has: it makes no stores, and the code that allocates the
+		 * array clears it.
+		 *
+		 * Procedure referenced: [C23] 6.7.11p4 (an entity of variable length
+		 * array type shall not be initialized except by an empty
+		 * initializer).
+		 */
+		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+		is_close = token_is_punct(ctx, 1, FE_P_RBRACE);
+		if (ctx->options->standard >= FE_STD_C23 && is_brace != 0 && is_close != 0) {
+			fe_advance(&ctx->lexer);
+			fe_advance(&ctx->lexer);
+			init = zc_arena_alloc(&ctx->arena, sizeof(*init), 8);
+			memset(init, 0, sizeof(*init));
+			init->type = type;
+			init->is_aggregate = 1;
+			zc_vec_init(&init->strings, sizeof(struct fe_init_string));
+			return init;
+		}
+
 		token = fe_peek(&ctx->lexer, 0);
 		zc_error(ctx->diag, &token->loc, "a variable length array cannot be initialized");
 		skip_initializer_tail(ctx);
@@ -658,6 +682,53 @@ init_aggregate_list(
 }
 
 /*
+ * Finishes the empty initializer of a scalar, whose opening brace is read.
+ *
+ * A scalar that is a whole object and has automatic storage is given an
+ * integer zero converted to its type, since nothing else clears it.  A static
+ * object starts as zeros, and a scalar inside an aggregate is cleared with
+ * the aggregate, so those need no store.  Returns 0, or -1 after a
+ * diagnostic.
+ */
+static int
+init_scalar_empty(
+	struct fe_ctx *ctx,
+	struct fe_init *init,
+	const struct fe_type *type,
+	uint64_t offset,
+	int is_static)
+{
+	struct fe_expr *zero;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	int from_system;
+	int status;
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	from_system = token->from_system_header;
+
+	/* A zero of type int, which every scalar type takes as an initial value. */
+	if (is_static == 0 && init->is_aggregate == 0) {
+		zero = fe_expr_new(ctx, FE_E_INT, &loc);
+		zero->type = ctx->basic[FE_TY_INT];
+		zero->int_type = FE_ICT_INT;
+		zero->int_value = 0;
+		status = store_value(ctx, init, type, offset, NULL, is_static, zero, &loc, from_system);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The closing brace of the empty initializer. */
+	status = close_braces(ctx);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the scalar has its initial value. */
+	return 0;
+}
+
+/*
  * Initializes a scalar (or a bit-field) from one expression, which may be in braces.
  *
  * The expression is typed and converted as an assignment to the type is
@@ -699,6 +770,23 @@ init_scalar(
 
 		fe_advance(&ctx->lexer);
 		braces++;
+	}
+
+	/*
+	 * A pair of braces with nothing in them is the empty initializer, which
+	 * gives the scalar the value zero.
+	 *
+	 * Procedure referenced: [C23] 6.7.11p12 (the initializer for a scalar
+	 * shall be a single expression, optionally enclosed in braces, or an
+	 * empty initializer), p11 (an object initialized with an empty
+	 * initializer is subject to default initialization).
+	 */
+	is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
+	if (braces == 1 && is_close != 0) {
+		/* Before C23 it is an extension that -pedantic reports, as for an aggregate. */
+		warn_empty_braces(ctx);
+		status = init_scalar_empty(ctx, init, type, offset, is_static);
+		return status;
 	}
 
 	/* Reads the expression and types it. */
@@ -1395,10 +1483,10 @@ token_is_punct(
 /*
  * Diagnoses an initializer list with nothing in it when the next token closes it.
  *
- * C90 6.5.7 needs at least one initializer in the braces; the empty list is
- * a later addition that compilers accept, so it is only reported when
- * -pedantic asks, as an error under -pedantic-errors, and never for a token
- * of a system header.
+ * C90 6.5.7 and the standards up to C17 need at least one initializer in
+ * the braces; the empty list is a later addition ([C23] 6.7.11), so before
+ * C23 it is only reported when -pedantic asks, as an error under
+ * -pedantic-errors, and never for a token of a system header.
  */
 static void
 warn_empty_braces(
@@ -1417,17 +1505,27 @@ warn_empty_braces(
 	if (token->from_system_header != 0)
 		return;
 
-	if (ctx->options->standard != FE_STD_C89)
+	/* C23 has the empty initializer in its grammar. */
+	if (ctx->options->standard >= FE_STD_C23)
 		return;
 
 	if (ctx->options->pedantic == 0 && ctx->options->pedantic_errors == 0)
 		return;
 
 	/* Reports the extension by the level the options ask. */
+	if (ctx->options->standard == FE_STD_C89) {
+		if (ctx->options->pedantic_errors != 0)
+			zc_error(ctx->diag, &token->loc, "ISO C90 does not allow an empty initializer list");
+		else
+			zc_warning(ctx->diag, &token->loc, "ISO C90 does not allow an empty initializer list");
+
+		return;
+	}
+
 	if (ctx->options->pedantic_errors != 0)
-		zc_error(ctx->diag, &token->loc, "ISO C90 does not allow an empty initializer list");
+		zc_error(ctx->diag, &token->loc, "empty initializer is a C23 feature");
 	else
-		zc_warning(ctx->diag, &token->loc, "ISO C90 does not allow an empty initializer list");
+		zc_warning(ctx->diag, &token->loc, "empty initializer is a C23 feature");
 }
 
 /* Reads the closing brace of a list: 0, or -1 after a diagnostic. */

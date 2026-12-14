@@ -18,6 +18,8 @@
 #include "kern/page.h"
 #include "kern/sched.h"
 #include "kern/swap.h"
+#include "kern/sysv-ipc.h"
+#include "kern/ipc-logic.h"
 #include "kern/vm-commit.h"
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
@@ -1044,6 +1046,7 @@ split_region_prepared(
 	struct vm_region *left;
 	struct vm_region *right;
 	size_t left_size;
+	unsigned keeps;
 
 	/* Rejects a split outside the region or of a busy or immutable one. */
 	if (region == NULL ||
@@ -1082,6 +1085,16 @@ split_region_prepared(
 
 	/* Gives each half its range, its share of the data window and of the commitment. */
 	split_region_halves(&whole, address, left, right);
+
+	/* Lets the piece that starts the attach keep the mark and takes it off the other. */
+	keeps = ipc_logic_shm_split_keeps(whole.start, left->start);
+	if (keeps == 0)
+		left->flags &= ~VM_REGION_SYSV_SHM;
+
+	/* Does the same for the other piece. */
+	keeps = ipc_logic_shm_split_keeps(whole.start, right->start);
+	if (keeps == 0)
+		right->flags &= ~VM_REGION_SYSV_SHM;
 
 	/* The new record holds its own references to what the region maps. */
 	if (fresh->file != NULL)
@@ -1305,6 +1318,10 @@ release_retired_regions(
 	while (region != NULL) {
 		retired = region->next;
 		vmspace_release_detached_region_pages(region);
+		if ((region->flags & VM_REGION_SYSV_SHM) != 0)
+			sysv_shm_region_detached(region->file);
+
+		/* Gives back the file the region held. */
 		if (region->file != NULL)
 			(void)file_close(region->file);
 		if (region->object != NULL)
@@ -1548,6 +1565,9 @@ vmspace_can_merge_regions(
 		return 0;
 	if ((a->flags & VM_REGION_IMMUTABLE) != 0 ||
 	    (b->flags & VM_REGION_IMMUTABLE) != 0)
+		return 0;
+	if ((a->flags & VM_REGION_SYSV_SHM) != 0 ||
+	    (b->flags & VM_REGION_SYSV_SHM) != 0)
 		return 0;
 	if (a->prot != b->prot ||
 	    a->max_prot != b->max_prot ||

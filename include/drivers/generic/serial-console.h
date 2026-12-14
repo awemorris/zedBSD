@@ -16,6 +16,8 @@
 
 #include <stdint.h>
 
+#include <kern/tty.h>
+
 struct kern_text_ops;
 
 /* Publishes the console output; call once, before /dev/console opens. */
@@ -43,10 +45,13 @@ void drv_serial_console_set_output(void (*write)(int character));
 const struct kern_text_ops *drv_serial_console_ops(void);
 
 /*
- * Types one byte the serial line received into the console.
+ * Types one byte the serial line received into the console, with the error
+ * the line reported for it (TTY_LINE_ERROR_NONE for none).
  *
  * A UART driver calls it, in interrupt context, for each byte it takes.
+ * The byte is not translated: what a carriage return or a delete means is
+ * the terminal's setting.
  */
-void drv_serial_console_receive(uint8_t byte);
+void drv_serial_console_receive(uint8_t byte, enum tty_line_error error);
 
 #endif

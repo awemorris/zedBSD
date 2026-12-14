@@ -82,6 +82,7 @@
  */
 
 #include "native.h"
+#include "backlight.h"
 #include "bootfb.h"
 #include "cursor.h"
 #include "de-regs.h"
@@ -95,10 +96,12 @@
 #include <drivers/gpu/display/modes.h>
 #include <drivers/gpu/display/timing.h>
 #include <drivers/gpu/gpu-display.h>
+#include <kern/boot.h>
 #include <kern/clock.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
+#include <kern/platform.h>
 #include <kern/sched.h>
 
 #include <uapi/errno.h>
@@ -145,6 +148,23 @@
 #define XE_NATIVE_PIXEL_BYTES		4U
 
 /*
+ * The token of the boot command line that keeps the panel's list of
+ * refreshes unmade.
+ *
+ * It is a development switch, temporary: it goes without notice.
+ */
+#define XE_NATIVE_SAFE_TOKEN		"xe.safe=1"
+
+/* The bit of the sink's DPCD byte 0x007 that says it can ignore the stream's timing parameters. */
+#define XE_NATIVE_MSA_IGNORED		0x40U
+
+/* The bit of a watermark word that enables it. */
+#define XE_NATIVE_WM_ENABLE		0x80000000U
+
+/* How many of the plane's and the cursor's level words there are (levels 0 to 5). */
+#define XE_NATIVE_WM_LEVELS		6U
+
+/*
  * The native display of one device.
  *
  * Made by drv_xe_native_init() and kept until the device stops.  The
@@ -187,6 +207,7 @@ struct xe_native {
 	uint32_t fw_wm[XE_NATIVE_WM_WORDS];
 	uint32_t panel_wm[XE_NATIVE_WM_WORDS];
 	struct mutex plane_lock;
+	struct mutex cursor_lock;
 	struct spinlock window_lock;
 	unsigned long window_flags;
 	uint32_t window_before;
@@ -210,12 +231,36 @@ struct xe_native {
 	/* The frames scanned out where they lie. */
 	struct xe_direct direct;
 
-	/* The pipe's cursor plane, and whether it is offered. */
+	/*
+	 * The pipe's cursor plane, and whether it is offered.  The cursor
+	 * lock serializes every use of the cursor plane: the cursor
+	 * operations, the end of a lease and a failure (the flips' failed
+	 * flag is set under it, so a cursor operation after the failure
+	 * finds the plane gone).  The lease mutex is taken before it; the
+	 * plane lock, the window lock and the lease mutex are never taken
+	 * under it, and it is never held while a latch is waited for.
+	 */
 	struct xe_cursor cursor;
 	int cursor_ready;
 
 	/* Nonzero once the flips failed for the boot. */
 	unsigned failed;
+
+	/*
+	 * The panel's refreshes (made once, read-only after), the one the
+	 * panel runs now, the refresh of it, whether a change failed (the
+	 * list then holds the firmware's alone), whether the firmware runs
+	 * the variable refresh timing generator at one fixed refresh, and
+	 * whether a change stopped that generator and the end of the lease
+	 * has yet to start it again.  All but the list change only under the
+	 * boot framebuffer display's lease mutex.
+	 */
+	struct xe_native_refreshes refreshes;
+	unsigned refresh_index;
+	uint32_t refresh_now;
+	unsigned refresh_dropped;
+	int vrr_fixed;
+	unsigned vrr_off;
 
 	/* The frame count extended to 64 bits, under its lock. */
 	struct spinlock count_lock;
@@ -242,8 +287,15 @@ static void xe_native_restore_plane(struct xe_native *native);
 static void xe_native_restore_panel(struct xe_native *native);
 static void xe_native_enter_panel(struct xe_native *native);
 static void xe_native_panel_writes(struct xe_native *native);
-static int xe_native_window_enter(struct xe_native *native);
-static void xe_native_window_exit(struct xe_native *native);
+static int xe_native_window_enter(struct xe_native *native, const struct xe_native_evade *evade, int active_only);
+static int xe_native_window_exit(struct xe_native *native, int say);
+static uint32_t xe_native_measure_for(struct xe_native *native, unsigned milliseconds);
+static void xe_native_timing_write(struct xe_native *native, const struct xe_native_refresh *entry);
+static void xe_native_timing_restore(struct xe_native *native, const struct xe_native_refresh *running);
+static int xe_native_vrr_stop(struct xe_native *native);
+static void xe_native_vrr_start(struct xe_native *native);
+static void xe_native_restore_refresh(struct xe_native *native);
+static void xe_native_refresh_fail(struct xe_native *native, const struct xe_native_refresh *target, const struct xe_native_refresh *running, int written, const char *why, uint32_t measured);
 static void xe_native_underrun_begin(struct xe_native *native);
 static void xe_native_underrun_end(struct xe_native *native, const char *what, uint32_t width, uint32_t height, uint32_t level0, uint32_t sagv, uint32_t blocks);
 static void xe_native_wait_frames(struct xe_native *native, unsigned frames);
@@ -253,6 +305,10 @@ static uint32_t xe_native_scaler_at(const struct xe_native *native, unsigned ind
 static void xe_native_keep_source(struct xe_native *native, int decision);
 static void xe_native_free_buffers(struct xe_native *native);
 static void xe_native_wm_inputs(struct xe_native *native);
+static void xe_native_wm_latencies(struct xe_native *native, struct xe_wm_pipe *pipe);
+static void xe_native_refresh_levels(struct xe_native *native, unsigned *highest_level, int *sagv_enabled, int *scalers_on);
+static void xe_native_log_refreshes(const struct xe_native *native, const struct xe_panel_sink *sink, const struct xe_native_refresh_input *input, const char *dropped);
+static const char *xe_native_refresh_why(int why);
 static void xe_native_log_panel(const struct xe_native *native);
 static const char *xe_native_panel_reason(int decision);
 static void xe_native_fail(struct xe_native *native, const char *why);
@@ -347,6 +403,7 @@ drv_xe_native_init(
 	native->armed_latched = 1U;
 	spin_init(&native->count_lock, LOCK_RANK_DEVICE, "xe native frame count");
 	(void)mutex_init(&native->plane_lock, LOCK_RANK_DEVICE, "xe native plane");
+	(void)mutex_init(&native->cursor_lock, LOCK_RANK_DEVICE, "xe native cursor");
 	spin_init(&native->window_lock, LOCK_RANK_DEVICE, "xe native window");
 
 	/* How the firmware's pipe shows frames of the panel's extent. */
@@ -528,12 +585,18 @@ drv_xe_native_plane_release(
 }
 
 /*
- * Reports the refresh the panel runs at.
+ * Reports the refresh the panel runs at: the listed refresh it was last
+ * changed to when the panel has a list, else the one measured at the
+ * start.
  */
 uint32_t
 drv_xe_native_refresh_millihz(
 	const struct xe_device *device)
 {
+	/* With a list, the refresh the panel runs now. */
+	if (device->native->refreshes.count >= 1U)
+		return device->native->refresh_now;
+
 	/* Succeeded: the measured refresh. */
 	return device->native->refresh_millihz;
 }
@@ -542,64 +605,256 @@ drv_xe_native_refresh_millihz(
  * Makes the panel's list of refreshes from its sink and the firmware's
  * registers.
  *
- * XXX: no list is made yet; the panel keeps the firmware's refresh alone.
+ * With the token of the boot command line no list is made and the sink is
+ * not looked at.  Otherwise the sink's EDID is decoded, the watermark
+ * inputs are read, and the list is decided and logged; a list whose
+ * firmware refresh is far from the measured one is dropped.
  */
 void
 drv_xe_native_refresh_init(
 	struct xe_device *device,
 	const struct xe_panel_sink *sink)
 {
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(sink);
+	struct xe_native_refresh_input input;
+	struct xe_native_refreshes *list;
+	struct xe_native *native;
+	struct gpu_edid *edid;
+	const char *line;
+	const char *dropped;
+	uint32_t difference;
+	uint32_t listed;
+	int token;
+	int error;
+
+	native = device->native;
+
+	/* Without the native display, or after its flips failed, there is no panel to list. */
+	if (native == NULL || native->failed != 0U)
+		return;
+
+	/* Starts with no list, the firmware's refresh the one the panel runs. */
+	list = &native->refreshes;
+	kern_memset(list, 0, sizeof(*list));
+	native->refresh_index = 0U;
+	native->refresh_now = 0U;
+	native->refresh_dropped = 0U;
+	native->vrr_fixed = 0;
+	native->vrr_off = 0U;
+
+	/* The boot command line may keep the list unmade. */
+	line = kern_boot_handoff("boot.command-line");
+	token = 0;
+	if (line != NULL)
+		token = kern_boot_parameters_token_present(line, XE_NATIVE_SAFE_TOKEN);
+	if (token) {
+		list->why = XE_REFRESH_SAFE;
+		kern_logf("xe: display: xe.safe=1 (a temporary development switch): the panel's refresh stays the firmware's (%u mHz)\n",
+		    (unsigned)native->refresh_millihz);
+		return;
+	}
+
+	/* The sink's EDID with its DisplayID timings; one that cannot be read or decoded is none. */
+	edid = NULL;
+	if (sink != NULL && sink->edid_length >= 128U) {
+		edid = kern_malloc(sizeof(*edid));
+		if (edid != NULL) {
+			error = gpu_edid_decode(sink->edid, sink->edid_length, edid);
+			if (error != 0) {
+				kern_free(edid);
+				edid = NULL;
+			}
+		}
+	}
+
+	/* What the list is decided from. */
+	kern_memset(&input, 0, sizeof(input));
+	input.firmware = &native->firmware;
+	input.edid = edid;
+	input.msa_ignored = 0;
+	if (sink != NULL && sink->dpcd_error == 0 && (sink->port_count & XE_NATIVE_MSA_IGNORED) != 0U)
+		input.msa_ignored = 1;
+	xe_native_wm_latencies(native, &input.wm);
+	input.plane_width = native->width;
+	xe_native_refresh_levels(native, &input.highest_level, &input.sagv_enabled, &input.scalers_on);
+
+	/* Decides the list. */
+	(void)drv_xe_native_refresh_list(&input, list);
+	native->refresh_index = list->firmware;
+	native->vrr_fixed = drv_xe_native_vrr_fixed(&native->firmware);
+
+	/* With the firmware's timing found, the refresh it runs; a measure far from it drops the list. */
+	dropped = NULL;
+	if (list->count >= 1U) {
+		listed = list->modes[list->firmware].refresh_millihz;
+		native->refresh_now = listed;
+		if (native->refresh_millihz > listed)
+			difference = native->refresh_millihz - listed;
+		else
+			difference = listed - native->refresh_millihz;
+		if (difference > listed / 4U) {
+			list->count = 0U;
+			native->refresh_now = 0U;
+			dropped = "the measured refresh differs";
+		}
+	}
+
+	/* Says what was decided, and from what. */
+	xe_native_log_refreshes(native, sink, &input, dropped);
+
+	/* The EDID is not kept. */
+	if (edid != NULL)
+		kern_free(edid);
 }
 
 /*
  * Reports how many refreshes the panel's display lists.
- *
- * XXX: no list yet.
  */
 unsigned
 drv_xe_native_refresh_count(
 	const struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	/* Without the native display, no list. */
+	if (device->native == NULL)
+		return 0U;
 
-	/* No list: the display keeps its one mode. */
-	return 0U;
+	/* A change that failed left the firmware's refresh alone. */
+	if (device->native->refresh_dropped != 0U)
+		return 1U;
+
+	/* Succeeded: the list's count. */
+	return device->native->refreshes.count;
 }
 
 /*
  * Reports one refresh of the panel's list.
- *
- * XXX: no list yet.
  */
 uint32_t
 drv_xe_native_refresh_at(
 	const struct xe_device *device,
 	unsigned index)
 {
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(index);
+	const struct xe_native *native;
 
-	/* No list: every index is past it. */
-	return 0U;
+	native = device->native;
+
+	/* Without the native display, or past the list, none. */
+	if (index >= drv_xe_native_refresh_count(device))
+		return 0U;
+
+	/* After a failed change the firmware's refresh alone is listed. */
+	if (native->refresh_dropped != 0U)
+		return native->refreshes.modes[native->refreshes.firmware].refresh_millihz;
+
+	/* Succeeded: the listed refresh. */
+	return native->refreshes.modes[index].refresh_millihz;
 }
 
 /*
- * Changes the panel to a listed refresh.
+ * Changes the panel to a listed refresh before a frame is shown.
  *
- * XXX: no change is made yet.
+ * A variable refresh timing generator the firmware runs at one fixed
+ * refresh is stopped first (once in a lease), then the transcoder's
+ * vertical sync, blank and total are written in an active line before the
+ * undelayed vertical blank, two frames are waited for, and the refresh is
+ * measured.  A change that does not take puts the firmware's timing back
+ * and leaves its refresh the only one listed until the next boot.
  */
 int
 drv_xe_native_refresh_set(
 	struct xe_device *device,
 	uint32_t refresh_millihz)
 {
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(refresh_millihz);
+	const struct xe_native_refresh *target;
+	const struct xe_native_refresh *running;
+	struct xe_native *native;
+	char what[48];
+	uint32_t measured;
+	uint32_t difference;
+	unsigned count;
+	unsigned index;
+	unsigned found;
+	int crossed;
+	int error;
 
-	/* Not implemented. */
-	return ENOSYS;
+	native = device->native;
+
+	/* Without the native display, or after its flips failed, there is nothing to change. */
+	if (native == NULL || native->failed != 0U)
+		return ENODEV;
+
+	/* Fewer than two refreshes listed, or a change that failed earlier, leave nothing to change to. */
+	count = native->refreshes.count;
+	if (count < 2U || native->refresh_dropped != 0U)
+		return EINVAL;
+
+	/* The listed refresh that is the rate asked for. */
+	found = count;
+	for (index = 0U; index < count; index++) {
+		if (gpu_display_timing_same_rate(native->refreshes.modes[index].refresh_millihz, refresh_millihz)) {
+			found = index;
+			break;
+		}
+	}
+	if (found == count)
+		return EINVAL;
+
+	/* The refresh the panel runs already needs nothing written. */
+	if (found == native->refresh_index)
+		return 0;
+
+	/* What the panel runs now and what it is changed to; the change is watched for an underrun. */
+	target = &native->refreshes.modes[found];
+	running = &native->refreshes.modes[native->refresh_index];
+	xe_native_underrun_begin(native);
+
+	/* A variable refresh timing generator at one fixed refresh is stopped before the first change, outside any window. */
+	if (native->vrr_fixed != 0 && native->vrr_off == 0U) {
+		error = xe_native_vrr_stop(native);
+		if (error != 0) {
+			xe_native_refresh_fail(native, target, running, 0, "the variable refresh timing generator did not stop", 0U);
+			return ESTALE;
+		}
+	}
+
+	/* The writes are made in an active line before the undelayed vertical blank; without one nothing is written. */
+	error = xe_native_window_enter(native, &running->timing_evade, 1);
+	if (error != 0) {
+		xe_native_refresh_fail(native, target, running, 0, "no window", 0U);
+		return ESTALE;
+	}
+	xe_native_timing_write(native, target);
+	crossed = xe_native_window_exit(native, 0);
+	if (crossed != 0)
+		kern_logf("xe: display: the refresh change to %u mHz crossed a vertical blank\n", (unsigned)target->refresh_millihz);
+
+	/* The total takes effect at the end of the frame it was written in; two frames are waited for, and the refresh measured. */
+	xe_native_wait_frames(native, 2U);
+	measured = xe_native_measure_for(native, XE_NATIVE_REFRESH_MEASURE_MS);
+
+	/* A measure off by more than an eighth of the refresh is a change that did not take. */
+	if (measured > target->refresh_millihz)
+		difference = measured - target->refresh_millihz;
+	else
+		difference = target->refresh_millihz - measured;
+	if (difference > target->refresh_millihz / 8U) {
+		xe_native_refresh_fail(native, target, target, 1, "the refresh did not change", measured);
+		return ESTALE;
+	}
+
+	/* The panel runs the refresh; a switch's window follows the frame's new length. */
+	native->refresh_index = found;
+	native->refresh_now = target->refresh_millihz;
+	if (native->evade.vtotal != 0U)
+		native->evade.vtotal = (target->vertical >> 16) + 1U;
+
+	/* Two frames of the new refresh are watched. */
+	kern_snprintf(what, sizeof(what), "refresh change to %u mHz of", (unsigned)target->refresh_millihz);
+	xe_native_underrun_end(native, what, native->width, native->height, drv_xe_de_read(&native->de, XE_DE_PLANE_WM + native->plane_offset),
+	    drv_xe_de_read(&native->de, XE_DE_PLANE_WM_SAGV + native->plane_offset), xe_native_plane_blocks(native));
+	kern_logf("xe: display: the panel runs at %u mHz (measured %u mHz)\n", (unsigned)target->refresh_millihz, (unsigned)measured);
+
+	/* Succeeded: the panel runs the refresh. */
+	return 0;
 }
 
 /*
@@ -757,10 +1012,12 @@ drv_xe_native_lease_end(
 		return;
 	}
 
-	/* No frame of the lease is read any more, and its cursor is hidden and forgotten. */
+	/* No frame of the lease is read any more, and its cursor is hidden and forgotten, under the cursor lock. */
 	drv_xe_direct_free(&native->direct);
+	mutex_lock(&native->cursor_lock);
 	if (native->cursor_ready)
 		drv_xe_cursor_hide(&native->cursor, 1);
+	mutex_unlock(&native->cursor_lock);
 
 	/* The way back is watched for two frames. */
 	if (switched != 0U)
@@ -784,6 +1041,8 @@ drv_xe_native_shows_firmware(
 	uint32_t control;
 	uint32_t stride;
 	uint32_t source;
+	uint32_t total;
+	uint32_t control_vrr;
 	uint32_t scaler[XE_NATIVE_SCALERS];
 	unsigned index;
 	unsigned same;
@@ -831,22 +1090,40 @@ drv_xe_native_shows_firmware(
 		if (scaler[index] != native->firmware.scaler_control[index])
 			same = 0U;
 	}
+
+	/*
+	 * With a list of refreshes, the transcoder's vertical total and the
+	 * enable of its variable refresh control are the firmware's too (the
+	 * control's other bits follow the enable and are not compared).
+	 */
+	total = drv_xe_de_read(&native->de, XE_DE_VERTICAL_TOTAL + native->plane_offset);
+	control_vrr = drv_xe_de_read(&native->de, XE_DE_VRR_CONTROL + native->plane_offset);
+	if (native->refreshes.count >= 1U) {
+		if (total != native->firmware.vertical)
+			same = 0U;
+		if (((control_vrr ^ native->firmware.vrr_control) & XE_DE_VRR_ENABLE) != 0U)
+			same = 0U;
+	}
 	if (same != 0U)
 		return 1;
 
-	kern_logf("xe: display: the plane is not the firmware's yet (surface 0x%08x control 0x%08x stride 0x%x source 0x%08x scalers 0x%08x 0x%08x; the firmware's 0x%08x 0x%08x 0x%x 0x%08x 0x%08x 0x%08x)\n",
+	kern_logf("xe: display: the plane is not the firmware's yet (surface 0x%08x control 0x%08x stride 0x%x source 0x%08x scalers 0x%08x 0x%08x, vertical total 0x%08x, variable refresh control 0x%08x; the firmware's 0x%08x 0x%08x 0x%x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x)\n",
 	    (unsigned)surface,
 	    (unsigned)control,
 	    (unsigned)stride,
 	    (unsigned)source,
 	    (unsigned)scaler[0],
 	    (unsigned)scaler[1],
+	    (unsigned)total,
+	    (unsigned)control_vrr,
 	    (unsigned)native->firmware.surface,
 	    (unsigned)native->firmware.control,
 	    (unsigned)native->firmware.stride,
 	    (unsigned)native->firmware.source,
 	    (unsigned)native->firmware.scaler_control[0],
-	    (unsigned)native->firmware.scaler_control[1]);
+	    (unsigned)native->firmware.scaler_control[1],
+	    (unsigned)native->firmware.vertical,
+	    (unsigned)native->firmware.vrr_control);
 
 	/* Succeeded: another picture is on the plane. */
 	return 0;
@@ -913,8 +1190,43 @@ drv_xe_native_cursor_ready(
 }
 
 /*
+ * Takes the cursor lock; without the native display there is none.
+ */
+void
+drv_xe_native_cursor_lock(
+	struct xe_device *device)
+{
+	struct xe_native *native;
+
+	/* A device without the native display has no cursor plane to guard. */
+	native = device->native;
+	if (native == NULL)
+		return;
+
+	mutex_lock(&native->cursor_lock);
+}
+
+/*
+ * Lets go the cursor lock; without the native display there is none.
+ */
+void
+drv_xe_native_cursor_unlock(
+	struct xe_device *device)
+{
+	struct xe_native *native;
+
+	/* A device without the native display has no cursor plane to guard. */
+	native = device->native;
+	if (native == NULL)
+		return;
+
+	mutex_unlock(&native->cursor_lock);
+}
+
+/*
  * Sets the cursor's image from an object of the lease holder's session:
- * its lines the GPU wrote without snooping are dropped first.
+ * its lines the GPU wrote without snooping are dropped first.  The
+ * caller holds the cursor lock.
  */
 int
 drv_xe_native_cursor_set(
@@ -946,7 +1258,7 @@ drv_xe_native_cursor_set(
 }
 
 /*
- * Shows the cursor at (x, y).
+ * Shows the cursor at (x, y).  The caller holds the cursor lock.
  */
 int
 drv_xe_native_cursor_move(
@@ -972,7 +1284,7 @@ drv_xe_native_cursor_move(
 }
 
 /*
- * Hides the cursor; its image is kept.
+ * Hides the cursor; its image is kept.  The caller holds the cursor lock.
  */
 int
 drv_xe_native_cursor_hide(
@@ -2680,6 +2992,9 @@ xe_native_restore(
 {
 	int error;
 
+	/* The firmware's timing and variable refresh timing generator first, when a change of the refresh moved them. */
+	xe_native_restore_refresh(native);
+
 	/* A pipe never switched needs the plane only. */
 	if (native->panel_mode == 0U) {
 		xe_native_restore_plane(native);
@@ -2687,10 +3002,10 @@ xe_native_restore(
 	}
 
 	/* The writes are made in a window; without one they are made all the same, in the same order. */
-	error = xe_native_window_enter(native);
+	error = xe_native_window_enter(native, &native->evade, 0);
 	if (error == 0) {
 		xe_native_restore_panel(native);
-		xe_native_window_exit(native);
+		(void)xe_native_window_exit(native, 1);
 	} else {
 		kern_logf("xe: display: no switch window; the firmware's pipe is put back unaligned\n");
 		drv_xe_native_plane_hold(native->device);
@@ -2700,6 +3015,208 @@ xe_native_restore(
 
 	/* The pipe is the firmware's from here. */
 	native->panel_mode = 0U;
+}
+
+/*
+ * Writes the firmware's timing back when a refresh change moved it, and
+ * starts the variable refresh timing generator a change stopped, before
+ * the pipe's source, scalers and plane go back.
+ */
+static void
+xe_native_restore_refresh(
+	struct xe_native *native)
+{
+	/* The transcoder runs another refresh: the firmware's timing goes back, two frames waited for. */
+	if (native->refresh_index != native->refreshes.firmware)
+		xe_native_timing_restore(native, &native->refreshes.modes[native->refresh_index]);
+
+	/* The generator the change stopped runs again as the firmware left it. */
+	if (native->vrr_off != 0U)
+		xe_native_vrr_start(native);
+}
+
+/*
+ * Writes a listed refresh's vertical sync, blank and total, the total
+ * last, so every frame between has its sync inside the frame it is part
+ * of.  The caller holds the plane's lock (a window, or the plane held).
+ */
+static void
+xe_native_timing_write(
+	struct xe_native *native,
+	const struct xe_native_refresh *entry)
+{
+	/* The sync first, then the blank, then the total that sets the frame's length. */
+	drv_xe_de_write(&native->de, XE_DE_VERTICAL_SYNC + native->plane_offset, entry->vsync);
+	drv_xe_de_write(&native->de, XE_DE_VERTICAL_BLANK + native->plane_offset, entry->vblank);
+	drv_xe_de_write(&native->de, XE_DE_VERTICAL_TOTAL + native->plane_offset, entry->vertical);
+}
+
+/*
+ * Puts the firmware's refresh's timing back over the one running: written
+ * in the running refresh's window, or, with no window to be had, without
+ * one; two frames are waited for.  The firmware's refresh is the panel's
+ * from here, and the switch's window follows the frame's length.
+ */
+static void
+xe_native_timing_restore(
+	struct xe_native *native,
+	const struct xe_native_refresh *running)
+{
+	const struct xe_native_refresh *entry;
+	int error;
+
+	entry = &native->refreshes.modes[native->refreshes.firmware];
+
+	/* The writes are made in a window; without one they are made all the same. */
+	error = xe_native_window_enter(native, &running->timing_evade, 1);
+	if (error == 0) {
+		xe_native_timing_write(native, entry);
+		(void)xe_native_window_exit(native, 0);
+	} else {
+		kern_logf("xe: display: no window for the refresh change; the firmware's timing is put back unaligned\n");
+		drv_xe_native_plane_hold(native->device);
+		xe_native_timing_write(native, entry);
+		drv_xe_native_plane_release(native->device);
+	}
+
+	/* The firmware's timing takes effect at the end of the frame it was written in. */
+	xe_native_wait_frames(native, 2U);
+
+	/* The firmware's refresh is the panel's. */
+	native->refresh_index = native->refreshes.firmware;
+	native->refresh_now = entry->refresh_millihz;
+	if (native->evade.vtotal != 0U)
+		native->evade.vtotal = (entry->vertical >> 16) + 1U;
+}
+
+/*
+ * Stops the variable refresh timing generator the firmware runs at one
+ * fixed refresh: the control without its enable, a wait for the live
+ * enable to clear, then the push control 0.  Returns 0 with the generator
+ * stopped, or ETIMEDOUT with the control as the firmware left it.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vrr.c (intel_vrr_disable() of a
+ * display before 30).
+ */
+static int
+xe_native_vrr_stop(
+	struct xe_native *native)
+{
+	uint32_t last;
+	int error;
+
+	/* The enable goes first. */
+	drv_xe_de_write(&native->de, XE_DE_VRR_CONTROL + native->plane_offset, native->firmware.vrr_control & ~XE_DE_VRR_ENABLE);
+
+	/* The generator is stopped when its live enable clears. */
+	last = 0U;
+	error = drv_xe_de_wait(&native->de, XE_DE_VRR_STATUS + native->plane_offset, XE_DE_VRR_LIVE, 0U, XE_NATIVE_VRR_WAIT_US, &last);
+	if (error != 0) {
+		drv_xe_de_write(&native->de, XE_DE_VRR_CONTROL + native->plane_offset, native->firmware.vrr_control);
+		kern_logf("xe: display: the variable refresh timing generator did not stop (status 0x%08x); its control is put back\n", (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* Then the push control goes. */
+	drv_xe_de_write(&native->de, XE_DE_VRR_PUSH + native->plane_offset, 0U);
+	native->vrr_off = 1U;
+	kern_logf("xe: display: the variable refresh timing generator is stopped for the refresh change\n");
+
+	/* Succeeded: the legacy timing generator makes the frames. */
+	return 0;
+}
+
+/*
+ * Starts the variable refresh timing generator a change stopped, as the
+ * firmware left it: the push control, then the control, then a wait for
+ * the live enable.  A generator that does not run is logged, not failed:
+ * the legacy timing generator makes the firmware's frames all the same.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vrr.c (intel_vrr_enable(): the push
+ * control before the control).
+ */
+static void
+xe_native_vrr_start(
+	struct xe_native *native)
+{
+	uint32_t last;
+	int error;
+
+	/* The push control, then the control. */
+	drv_xe_de_write(&native->de, XE_DE_VRR_PUSH + native->plane_offset, native->firmware.vrr_push);
+	drv_xe_de_write(&native->de, XE_DE_VRR_CONTROL + native->plane_offset, native->firmware.vrr_control);
+
+	/* The generator runs when its live enable is set. */
+	last = 0U;
+	error = drv_xe_de_wait(&native->de, XE_DE_VRR_STATUS + native->plane_offset, XE_DE_VRR_LIVE, XE_DE_VRR_LIVE, XE_NATIVE_VRR_WAIT_US, &last);
+	if (error == 0)
+		kern_logf("xe: display: the variable refresh timing generator runs again as the firmware left it\n");
+	else
+		kern_logf("xe: display: the variable refresh timing generator did not run again (status 0x%08x); the panel stays on the legacy timing generator\n", (unsigned)last);
+
+	/* Either way the firmware's registers are back; another change stops the generator again. */
+	native->vrr_off = 0U;
+}
+
+/*
+ * A change that did not take: the firmware's timing goes back when the
+ * transcoder runs another (written over the running refresh's window),
+ * the firmware's refresh becomes the only one listed, and the watch for an
+ * underrun ends.  The generator a change stopped stays stopped: the end of
+ * the lease starts it.
+ */
+static void
+xe_native_refresh_fail(
+	struct xe_native *native,
+	const struct xe_native_refresh *target,
+	const struct xe_native_refresh *running,
+	int written,
+	const char *why,
+	uint32_t measured)
+{
+	const struct xe_native_refresh *entry;
+
+	entry = &native->refreshes.modes[native->refreshes.firmware];
+
+	/* The firmware's timing goes back when the target's was written or another's runs. */
+	if (written != 0 || running != entry)
+		xe_native_timing_restore(native, running);
+	native->refresh_dropped = 1U;
+	xe_native_underrun_end(native, NULL, 0U, 0U, 0U, 0U, 0U);
+
+	kern_logf("xe: display: the change to %u mHz did not take (%s, measured %u mHz); the panel is back at %u mHz, the only refresh offered until the next boot\n",
+	    (unsigned)target->refresh_millihz,
+	    why,
+	    (unsigned)measured,
+	    (unsigned)entry->refresh_millihz);
+}
+
+/*
+ * Measures the refresh over a time: the pipe's frame counter is read, the
+ * driver sleeps, and the frames counted over the time slept give the
+ * rate.  Returns the refresh in millihertz, 0 when none was counted.
+ */
+static uint32_t
+xe_native_measure_for(
+	struct xe_native *native,
+	unsigned milliseconds)
+{
+	uint32_t first;
+	uint32_t last;
+	uint64_t started;
+	uint64_t ended;
+
+	/* The counter, the time slept, the counter again. */
+	first = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+	started = sched_ticks();
+	sched_sleep(started + kern_ms_to_ticks(milliseconds));
+	ended = sched_ticks();
+	last = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+
+	/* Succeeded: the rate of the frames counted. */
+	return drv_xe_native_refresh_from(last - first, kern_ticks_to_us(ended - started));
 }
 
 /* Arms the flip back to the firmware's framebuffer, with the firmware's stride and control. */
@@ -2793,14 +3310,14 @@ xe_native_enter_panel(
 	xe_native_underrun_begin(native);
 
 	/* Without a window nothing is written. */
-	error = xe_native_window_enter(native);
+	error = xe_native_window_enter(native, &native->evade, 0);
 	if (error != 0) {
 		xe_native_underrun_end(native, NULL, 0U, 0U, 0U, 0U, 0U);
 		xe_native_fail(native, "no switch window");
 		return;
 	}
 	xe_native_panel_writes(native);
-	xe_native_window_exit(native);
+	(void)xe_native_window_exit(native, 1);
 
 	/* The pipe is the panel's, showing the black buffer. */
 	native->panel_mode = 1U;
@@ -2857,9 +3374,12 @@ xe_native_panel_writes(
 
 /*
  * Starts a window: takes the first plane's lock and reads the scanline,
- * with interrupts off, until it is a line outside the lines just before the
- * delayed vertical blank; the spin lock is kept and the frame counter noted.
- * Returns 0 with the window open, or ETIMEDOUT with nothing held after
+ * with interrupts off, until it is a line the writes may start on; the
+ * spin lock is kept and the frame counter noted.  The switch's window
+ * (active_only 0) is a line outside the lines just before the delayed
+ * vertical blank; a refresh change's (active_only 1) is an active line
+ * before the lines just before the undelayed vertical blank.  Returns 0
+ * with the window open, or ETIMEDOUT with nothing held after
  * XE_NATIVE_EVADE_READS reads.
  *
  * Procedure referenced: Linux 6.18.67
@@ -2869,7 +3389,9 @@ xe_native_panel_writes(
  */
 static int
 xe_native_window_enter(
-	struct xe_native *native)
+	struct xe_native *native,
+	const struct xe_native_evade *evade,
+	int active_only)
 {
 	unsigned long enabled;
 	uint32_t scanline;
@@ -2883,7 +3405,10 @@ xe_native_window_enter(
 	for (reads = 0U; reads < XE_NATIVE_EVADE_READS; reads++) {
 		enabled = spin_lock_irqsave(&native->window_lock);
 		scanline = drv_xe_de_read(&native->de, XE_DE_SCANLINE + native->plane_offset);
-		clear = drv_xe_native_evade_clear(&native->evade, scanline);
+		if (active_only != 0)
+			clear = drv_xe_native_timing_clear(evade, scanline);
+		else
+			clear = drv_xe_native_evade_clear(evade, scanline);
 		if (clear) {
 			/* The window is open: the lock stays held. */
 			native->window_flags = enabled;
@@ -2900,11 +3425,14 @@ xe_native_window_enter(
 
 /*
  * Ends a window.  Writes that crossed a vertical blank are not repeated:
- * the order they are made in keeps every frame between safe.
+ * the order they are made in keeps every frame between safe.  Returns
+ * nonzero when they crossed one; with say the switch's first crossing is
+ * logged, once.
  */
-static void
+static int
 xe_native_window_exit(
-	struct xe_native *native)
+	struct xe_native *native,
+	int say)
 {
 	uint32_t after;
 	unsigned crossed;
@@ -2920,10 +3448,13 @@ xe_native_window_exit(
 	crossed = 0U;
 	if (after != native->window_before)
 		crossed = 1U;
-	if (crossed != 0U && native->crossed_logged == 0U) {
+	if (say != 0 && crossed != 0U && native->crossed_logged == 0U) {
 		native->crossed_logged = 1U;
 		kern_logf("xe: display: the pipe %c switch's writes crossed a vertical blank\n", 'A' + (int)native->firmware.pipe);
 	}
+
+	/* Succeeded: whether the writes crossed one. */
+	return (int)crossed;
 }
 
 /*
@@ -3123,14 +3654,206 @@ xe_native_wm_inputs(
 
 	/* The latencies, the SAGV block time, the line total and the pixel rate. */
 	pipe = &native->wm_pipe;
+	xe_native_wm_latencies(native, pipe);
+	pipe->pixel_rate_khz = drv_xe_wm_pixel_rate(native->refresh_millihz, pipe->htotal, (native->firmware.vertical >> 16) + 1U);
+}
+
+/* Reads the pipe's watermark latencies, its SAGV block time and the firmware's line total into a pipe's inputs; the pixel rate is left 0. */
+static void
+xe_native_wm_latencies(
+	struct xe_native *native,
+	struct xe_wm_pipe *pipe)
+{
+	/* Starts from nothing. */
 	kern_memset(pipe, 0, sizeof(*pipe));
+
+	/* The latencies, the SAGV block time and the line total. */
 	drv_xe_wm_latency(drv_xe_de_read(&native->de, XE_DE_LATENCY_LP0_LP1),
 			  drv_xe_de_read(&native->de, XE_DE_LATENCY_LP2_LP3),
 			  drv_xe_de_read(&native->de, XE_DE_LATENCY_LP4_LP5),
 			  pipe->latency_us);
 	pipe->sagv_block_us = drv_xe_de_read(&native->de, XE_DE_LATENCY_SAGV) & XE_DE_LATENCY_MASK;
 	pipe->htotal = (native->firmware.horizontal >> 16) + 1U;
-	pipe->pixel_rate_khz = drv_xe_wm_pixel_rate(native->refresh_millihz, pipe->htotal, (native->firmware.vertical >> 16) + 1U);
+}
+
+/*
+ * Works out what the panel's list decides the vertical blank against: the
+ * highest watermark level the first plane's or the cursor's words enable,
+ * whether either's SAGV word is enabled, and whether a pipe scaler stays
+ * on while the refresh changes.  The plane's words are the panel's own
+ * when the switch is planned, else the registers' (the firmware's).
+ */
+static void
+xe_native_refresh_levels(
+	struct xe_native *native,
+	unsigned *highest_level,
+	int *sagv_enabled,
+	int *scalers_on)
+{
+	uint32_t plane;
+	uint32_t cursor;
+	unsigned index;
+
+	/* Starts with nothing enabled. */
+	*highest_level = 0U;
+	*sagv_enabled = 0;
+	*scalers_on = 0;
+
+	/* The highest level either plane enables. */
+	for (index = 0U; index < XE_NATIVE_WM_LEVELS; index++) {
+		if (native->panel.decision == XE_PANEL_SWITCH)
+			plane = native->panel_wm[index];
+		else
+			plane = drv_xe_de_read(&native->de, xe_native_wm_register(index) + native->plane_offset);
+		cursor = drv_xe_de_read(&native->de, XE_DE_CURSOR_WM + native->plane_offset + index * 4U);
+		if (((plane | cursor) & XE_NATIVE_WM_ENABLE) != 0U)
+			*highest_level = index;
+	}
+
+	/* The SAGV word of either plane. */
+	if (native->panel.decision == XE_PANEL_SWITCH)
+		plane = native->panel_wm[XE_NATIVE_WM_SAGV];
+	else
+		plane = drv_xe_de_read(&native->de, XE_DE_PLANE_WM_SAGV + native->plane_offset);
+	cursor = drv_xe_de_read(&native->de, XE_DE_CURSOR_WM_SAGV + native->plane_offset);
+	if (((plane | cursor) & XE_NATIVE_WM_ENABLE) != 0U)
+		*sagv_enabled = 1;
+
+	/* A switch turns the scalers off; any other pipe keeps the firmware's. */
+	if (native->panel.decision == XE_PANEL_SWITCH)
+		return;
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+		if ((native->firmware.scaler_control[index] & XE_DE_SCALER_ENABLE) != 0U)
+			*scalers_on = 1;
+	}
+}
+
+/* Names why the list holds no refresh but the firmware's. */
+static const char *
+xe_native_refresh_why(
+	int why)
+{
+	/* The reason's sentence. */
+	switch (why) {
+	case XE_REFRESH_OFFERED:
+		return "the others change the vertical total only";
+	case XE_REFRESH_VRR:
+		return "variable refresh is on";
+	case XE_REFRESH_MSA:
+		return "the sink does not ignore the stream's timing";
+	case XE_REFRESH_NO_RANGE:
+		return "the EDID has no range for it";
+	case XE_REFRESH_ONE:
+		return "the EDID names no other refresh at this clock";
+	case XE_REFRESH_VBLANK:
+		return "the other refreshes' vertical blank is too short";
+	default:
+		break;
+	}
+
+	/* Succeeded: not a reason of the list. */
+	return "other";
+}
+
+/* Says what the sink told, what the firmware runs on, and the list that was decided. */
+static void
+xe_native_log_refreshes(
+	const struct xe_native *native,
+	const struct xe_panel_sink *sink,
+	const struct xe_native_refresh_input *input,
+	const char *dropped)
+{
+	const struct xe_native_refreshes *list;
+	const struct xe_native_firmware *firmware;
+	const char *state;
+	char names[64];
+	size_t length;
+	unsigned index;
+	unsigned port_count;
+	unsigned downspread;
+	unsigned edid_length;
+	int dpcd_error;
+	int edid_error;
+
+	list = &native->refreshes;
+	firmware = &native->firmware;
+
+	/* What the sink answered; a sink that could not be read answers nothing. */
+	port_count = 0U;
+	downspread = 0U;
+	edid_length = 0U;
+	dpcd_error = ENOENT;
+	edid_error = ENOENT;
+	if (sink != NULL) {
+		port_count = sink->port_count;
+		downspread = sink->downspread;
+		edid_length = sink->edid_length;
+		dpcd_error = sink->dpcd_error;
+		edid_error = sink->edid_error;
+	}
+	kern_logf("xe: display: panel DPCD 0x007 0x%02x 0x107 0x%02x (%d), EDID %u bytes (%d), watermark latencies %u %u %u %u %u %u us, SAGV %u us, highest level %u%s\n",
+	    port_count,
+	    downspread,
+	    dpcd_error,
+	    edid_length,
+	    edid_error,
+	    (unsigned)input->wm.latency_us[0],
+	    (unsigned)input->wm.latency_us[1],
+	    (unsigned)input->wm.latency_us[2],
+	    (unsigned)input->wm.latency_us[3],
+	    (unsigned)input->wm.latency_us[4],
+	    (unsigned)input->wm.latency_us[5],
+	    (unsigned)input->wm.sagv_block_us,
+	    input->highest_level,
+	    (input->sagv_enabled != 0) ? " with SAGV" : "");
+
+	/* What the firmware runs the panel on. */
+	state = "variable";
+	if ((firmware->vrr_control & XE_DE_VRR_ENABLE) == 0U)
+		state = "off";
+	else if (native->vrr_fixed != 0)
+		state = "one fixed refresh, stopped while another refresh runs";
+	kern_logf("xe: display: the firmware's variable refresh: control 0x%08x, minimum %u, maximum %u, flip line %u (each less one), push 0x%08x: %s\n",
+	    (unsigned)firmware->vrr_control,
+	    (unsigned)(firmware->vrr_vmin & XE_DE_VRR_VMIN_MASK),
+	    (unsigned)(firmware->vrr_vmax & XE_DE_VRR_LINE_MASK),
+	    (unsigned)(firmware->vrr_flipline & XE_DE_VRR_LINE_MASK),
+	    (unsigned)firmware->vrr_push,
+	    state);
+
+	/* Without the firmware's timing in the EDID the measured refresh is offered alone. */
+	if (list->count == 0U) {
+		if (dropped == NULL)
+			dropped = (list->why == XE_REFRESH_NO_EDID) ? "no EDID" : "no timing matches";
+		kern_logf("xe: display: the panel's timing is not found in its EDID (%s); %u mHz is offered alone\n",
+		    dropped,
+		    (unsigned)native->refresh_millihz);
+		return;
+	}
+
+	/* The refreshes, the default first. */
+	names[0] = '\0';
+	length = 0U;
+	for (index = 0U; index < list->count; index++) {
+		length += (size_t)kern_snprintf(names + length, sizeof(names) - length, "%s%u",
+		    (index == 0U) ? "" : " ",
+		    (unsigned)list->modes[index].refresh_millihz);
+	}
+	kern_logf("xe: display: the panel's refreshes (mHz): %s; the firmware runs it at %u (%s)\n",
+	    names,
+	    (unsigned)list->modes[list->firmware].refresh_millihz,
+	    xe_native_refresh_why(list->why));
+
+	/* Each refresh of an offered list: its vertical total, blank lines and the line its change must start before. */
+	if (list->why != XE_REFRESH_OFFERED)
+		return;
+	for (index = 0U; index < list->count; index++) {
+		kern_logf("xe: display: refresh %u mHz: vertical total %u, %u blank lines, timing changes before line %u\n",
+		    (unsigned)list->modes[index].refresh_millihz,
+		    (unsigned)((list->modes[index].vertical >> 16) + 1U),
+		    (unsigned)list->modes[index].vblank_lines,
+		    (unsigned)list->modes[index].timing_evade.min);
+	}
 }
 
 /* Says what the panel's extent is and what is done about it, when the firmware's source is not it already. */
@@ -3229,11 +3952,15 @@ xe_native_fail(
 	armed = native->armed_surface;
 	live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset);
 
-	/* The plane goes back to the firmware's framebuffer with the cursor hidden, and no flip follows. */
-	xe_native_restore(native);
+	/* The flips fail and the cursor is hidden, under the cursor lock, so no cursor operation is under way once this is let go. */
+	mutex_lock(&native->cursor_lock);
+	native->failed = 1U;
 	if (native->cursor_ready)
 		drv_xe_cursor_hide(&native->cursor, 1);
-	native->failed = 1U;
+	mutex_unlock(&native->cursor_lock);
+
+	/* The plane goes back to the firmware's framebuffer, with no lock of the cursor held. */
+	xe_native_restore(native);
 
 	kern_logf("xe: display: %s (armed 0x%08x, live 0x%08x); presentations are copied from here on\n",
 	    why,

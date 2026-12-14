@@ -744,6 +744,10 @@ ppc_as_instruction_mode(
 		fixup.size = 4;
 		if (encoded.fixups[index].field == PPC_FIELD_HALF16 || encoded.fixups[index].field == PPC_FIELD_HALF16DS)
 			fixup.size = 2;
+
+		/* A half of the difference of two labels is written as a constant when both are in one section, like GNU as. */
+		if (fixup.pc_relative && fixup.expr.minus_symbol != 0 && encoded.fixups[index].field == PPC_FIELD_HALF16)
+			fixup.flags |= AS_FIXUP_DIFFERENCE;
 		as_add_fixup(ctx, &fixup);
 	}
 
@@ -757,8 +761,10 @@ ppc_as_instruction_mode(
  * Branch fields (a same-section distance), halfwords and data words are
  * written big endian after their range is checked.  A constant that reaches
  * a modifier type is cut to the half the type names first.  The types that
- * need the linker (the table and GOT offsets, the PLT call, the PC-relative
- * halves) stay relocations.  Returns 0 when patched, 1 when kept, or -1
+ * need the linker (the table and GOT offsets, the PLT call) stay
+ * relocations.  The REL16 halves are written only when the assembler folded
+ * a difference of two labels of one section into a constant (the fixup
+ * carries AS_FIXUP_DIFFERENCE); otherwise they stay relocations.  Returns 0 when patched, 1 when kept, or -1
  * after a diagnostic.
  *
  * Values referenced: the PowerPC and 64-bit PowerPC ELF relocation tables:
@@ -815,18 +821,21 @@ ppc_as_apply_fixup(
 		signed_only = 1;
 		break;
 
+	case ZC_R_PPC_REL16_LO:
 	case ZC_R_PPC_ADDR16_LO:
 		field = PPC_FIELD_HALF16;
 		size = 2;
 		written = ppc_lo((uint64_t)value);
 		break;
 
+	case ZC_R_PPC_REL16_HI:
 	case ZC_R_PPC_ADDR16_HI:
 		field = PPC_FIELD_HALF16;
 		size = 2;
 		written = ppc_hi((uint64_t)value);
 		break;
 
+	case ZC_R_PPC_REL16_HA:
 	case ZC_R_PPC_ADDR16_HA:
 		field = PPC_FIELD_HALF16;
 		size = 2;

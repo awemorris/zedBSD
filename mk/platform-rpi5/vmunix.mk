@@ -89,6 +89,8 @@ KERN_SOURCES += \
 	src/drivers/disklabel/mbr.c \
 	src/drivers/platform/rpi-common/rpi-sdhci.c \
 	src/drivers/platform/rpi-common/rpi-console.c \
+	src/drivers/serial/pl011.c \
+	src/drivers/serial/uart-line.c \
 	src/drivers/platform/rpi-common/rpi-mmc-irq.c \
 	src/drivers/platform/rpi-common/rpi-sdio-host.c \
 	src/drivers/platform/rpi-common/rpi-sdio.c \

@@ -91,6 +91,12 @@ struct vm_device_mapping;
  * protection may be writable and executable at once.
  */
 #define VM_REGION_JIT			0x0080U
+/*
+ * The region that starts one attach of a System V shared-memory segment.
+ * It is counted in the segment's attach count while it lives; a piece cut
+ * from it does not carry the mark.
+ */
+#define VM_REGION_SYSV_SHM		0x0100U
 
 enum vm_region_backing {
 	VM_BACKING_ANON = 0,
@@ -517,6 +523,32 @@ vmspace_map_file_shared_find(
 	off_t offset,
 	size_t data_size,
 	uintptr_t *mapped);
+
+/*
+ * Maps a System V segment's file shared, at address or (address 0) at a
+ * free range, marked VM_REGION_SYSV_SHM and counted as one attach; with
+ * readonly, writing can never be enabled.  EINVAL when address is taken.
+ */
+int
+vmspace_map_sysv_shm(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size,
+	unsigned readonly,
+	struct file *file,
+	uintptr_t *mapped);
+
+/*
+ * Finds the attach that starts at address (or, with address 0, the
+ * lowest one) and returns its start and a reference to its file; ENOENT
+ * or EINVAL when there is none.
+ */
+int
+vmspace_sysv_shm_find(
+	struct vmspace *vm,
+	uintptr_t address,
+	uintptr_t *start,
+	struct file **file);
 
 int
 vmspace_unmap(

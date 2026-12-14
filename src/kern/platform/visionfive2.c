@@ -91,6 +91,7 @@
 #endif
 #include <drivers/platform/visionfive2/vf2-syscon.h>
 #include <drivers/serial/ns16550.h>
+#include <drivers/serial/uart-line.h>
 #include <kern/boot.h>
 #include <kern/device-io.h>
 #include <kern/disk.h>
@@ -100,6 +101,7 @@
 #include <kern/text-display.h>
 #include <kern/platform.h>
 #include <kern/pmem.h>
+#include <kern/tty.h>
 #include <uapi/errno.h>
 
 /* The block size the ramdisk is cut into; a disk image is laid out in it. */
@@ -640,6 +642,10 @@ int
 kern_platform_input_init(
 	void)
 {
+	struct drv_vf2_clock baud_clock;
+	uint64_t baud_rate;
+	uint32_t clock_hz;
+	uint32_t fallback_baud;
 	int error;
 
 	/* Lets USB keyboards type into the console. */
@@ -655,6 +661,35 @@ kern_platform_input_init(
 		kern_logf("visionfive2: serial input unavailable (%d)\n", error);
 		return error;
 	}
+
+	/*
+	 * Finds the clock the UART's divisor divides: the tree gives none, and
+	 * the clock generator is initialized only after the UART is mapped, so
+	 * it is asked now.  A tree or generator that cannot say leaves the
+	 * line's speed unchangeable rather than guessed.
+	 */
+	clock_hz = 0U;
+	if (soc_ready) {
+		error = drv_vf2_clock_lookup(&soc_tree, console_uart.node, "baudclk", &baud_clock);
+		if (error == 0) {
+			error = drv_vf2_clock_get_rate(&baud_clock, &baud_rate);
+			if (error == 0 && baud_rate <= 0xffffffffULL)
+				clock_hz = (uint32_t)baud_rate;
+		}
+	}
+
+	/* Takes the speed the tree names for the line as the one to report until it can be read. */
+	fallback_baud = 0U;
+	if (soc_ready)
+		fallback_baud = drv_fdt_stdout_baud(&soc_tree);
+
+	/* Takes the default speed when the tree names none. */
+	if (fallback_baud == 0U)
+		fallback_baud = DRV_UART_BAUD_DEFAULT;
+
+	/* Shows the console's terminals the serial line, so that they can read and change its settings. */
+	drv_ns16550_line_init(&console_uart, clock_hz, fallback_baud);
+	tty_console_set_line(&drv_ns16550_line_ops, &console_uart);
 
 	/* Succeeded: the serial line and USB keyboards type into the console. */
 	return 0;

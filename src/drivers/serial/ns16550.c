@@ -42,10 +42,13 @@
 #include <drivers/serial/ns16550.h>
 
 #include <drivers/generic/fdt.h>
+#include <drivers/serial/uart-line.h>
+#include <kern/clock.h>
 #include <kern/device-io.h>
 #include <kern/kcrt.h>
 #include <kern/irq.h>
 #include <kern/pmem.h>
+#include <kern/sched.h>
 #include <uapi/errno.h>
 
 /*
@@ -79,6 +82,76 @@
  */
 #define DW_UART_STATUS			0x1fU
 #define DW_UART_IDENTITY_BUSY		0x07U
+
+/*
+ * The registers the line operations use besides those above, as register
+ * numbers, and the bits of them: the divisor latch's two bytes (reached
+ * through the line control register's latch-access bit), the FIFO control,
+ * line control and modem control registers.
+ *
+ * Values referenced: Linux 7.2 include/uapi/linux/serial_reg.h (FCR 2,
+ * LCR 3, MCR 4, DLL 0, DLM 1; FCR enable 0x01, clear receive 0x02, clear
+ * transmit 0x04; LCR word length 1:0, stop 0x04, parity 0x08, even 0x10,
+ * stick 0x20, break 0x40, divisor latch access 0x80; MCR DTR 0x01, RTS
+ * 0x02, OUT2 0x08, loopback 0x10; LSR overrun 0x02, parity 0x04, framing
+ * 0x08, break 0x10, transmitter empty 0x40).
+ */
+#define NS16550_DIVISOR_LOW		0U
+#define NS16550_DIVISOR_HIGH		1U
+#define NS16550_FIFO_CONTROL		2U
+#define NS16550_LINE_CONTROL		3U
+#define NS16550_MODEM_CONTROL		4U
+#define NS16550_FIFO_ENABLE		0x01U
+#define NS16550_FIFO_CLEAR		0x06U
+#define NS16550_LINE_WORD_MASK		0x03U
+#define NS16550_LINE_WORD_5		0x00U
+#define NS16550_LINE_STOP_TWO		0x04U
+#define NS16550_LINE_PARITY		0x08U
+#define NS16550_LINE_PARITY_EVEN	0x10U
+#define NS16550_LINE_PARITY_STICK	0x20U
+#define NS16550_LINE_BREAK		0x40U
+#define NS16550_LINE_LATCH_ACCESS	0x80U
+#define NS16550_MODEM_DTR		0x01U
+#define NS16550_MODEM_RTS		0x02U
+#define NS16550_MODEM_LOOPBACK		0x10U
+#define NS16550_STATUS_OVERRUN		0x02U
+#define NS16550_STATUS_PARITY_ERROR	0x04U
+#define NS16550_STATUS_FRAMING_ERROR	0x08U
+#define NS16550_STATUS_BREAK		0x10U
+#define NS16550_STATUS_TRANSMITTER_EMPTY 0x40U
+
+/*
+ * The DesignWare UART's busy bit in its status register, and the byte
+ * offset of its fractional divisor register, which does not move with the
+ * device tree's register spacing.
+ *
+ * Values referenced: Linux 7.2 drivers/tty/serial/8250/8250_dw.c (the
+ * status register's busy bit 0) and 8250_dwlib.h (the divisor latch
+ * fraction register at 0xc0).
+ */
+#define DW_UART_STATUS_BUSY		0x01U
+#define DW_UART_FRACTION		0xc0U
+
+/*
+ * How long the line operations wait for the transmitter to empty with
+ * interrupts off, and how many times a busy DesignWare UART is asked to
+ * go idle before the change is given up.
+ *
+ * Procedure referenced: Linux 7.2 drivers/tty/serial/8250/8250_dw.c
+ * (dw8250_idle_enter retries four times to clear the FIFOs until the
+ * status register says the UART is not busy).
+ */
+#define NS16550_EMPTY_WAIT_MILLISECONDS	5U
+#define NS16550_IDLE_ATTEMPTS		4U
+
+/* The deepest FIFO a drain has to wait out: a DesignWare UART's may be this deep. */
+#define NS16550_FIFO_DEPTH		64U
+
+/* How long a drain sleeps between two looks at the transmitter, in ticks. */
+#define NS16550_DRAIN_SLEEP_TICKS	1U
+
+/* How much longer than asked a break may last: the sleep's slack, in microseconds. */
+#define NS16550_BREAK_SLACK_MICROSECONDS 10000U
 
 /*
  * How many bytes one interrupt takes.  A line that never stops delivering
@@ -127,12 +200,52 @@ struct ns16550_compatible {
 };
 
 /*
+ * What a busy DesignWare UART's registers held before it was brought to
+ * rest for a change, so that they can be put back.
+ */
+struct ns16550_idle {
+	uint32_t interrupt_enable;
+	uint32_t modem_control;
+};
+
+/*
+ * What one look at the line's registers found: the settings as the
+ * terminal sees them, the line control register itself, and whether the
+ * speed could be worked out from the divisor.
+ */
+struct ns16550_line_state {
+	struct tty_line_settings settings;
+	uint32_t line_control;
+	bool baud_known;
+};
+
+/*
  * The UARTs the driver recognizes, fixed at build time.
  */
 static const struct ns16550_compatible ns16550_compatibles[] = {
 	{"ns16550a", false},
 	{"ns16550", false},
 	{"snps,dw-apb-uart", true}
+};
+
+static void line_get(void *line, struct tty_line_settings *actual);
+static unsigned line_set(void *line, const struct tty_line_settings *wanted, unsigned items, struct tty_line_settings *actual);
+static void line_modem(void *line, int assert);
+static void line_send_break(void *line, unsigned milliseconds);
+static int line_drain(void *line);
+static void line_send_control(void *line, uint8_t byte);
+
+/*
+ * The line operations of a console UART, for tty_console_set_line() with
+ * the port as the line.  Constant for the life of the system.
+ */
+const struct tty_line_ops drv_ns16550_line_ops = {
+	.get = line_get,
+	.set = line_set,
+	.modem = line_modem,
+	.send_break = line_send_break,
+	.drain = line_drain,
+	.send_control = line_send_control
 };
 
 static int find_uart(const struct drv_fdt *fdt, uint32_t *node, bool *busy_detect);
@@ -150,6 +263,20 @@ static uint32_t read_register(const struct drv_ns16550 *port, unsigned number);
 static void write_register(const struct drv_ns16550 *port, unsigned number, uint32_t value);
 static void drain_receiver(struct drv_ns16550 *port, bool deliver);
 static void uart_interrupt(int irq, kern_irq_ack_t acknowledge, void *argument);
+static bool lock_output(struct drv_ns16550 *port, bool *interrupts_enabled);
+static void unlock_output(struct drv_ns16550 *port, bool owned, bool interrupts_enabled);
+static bool wait_transmitter_empty(struct drv_ns16550 *port);
+static bool idle_enter(struct drv_ns16550 *port, struct ns16550_idle *idle);
+static void idle_exit(struct drv_ns16550 *port, const struct ns16550_idle *idle);
+static bool begin_change(struct drv_ns16550 *port, struct ns16550_idle *idle);
+static void end_change(struct drv_ns16550 *port, const struct ns16550_idle *idle);
+static void read_line(struct drv_ns16550 *port, struct ns16550_line_state *state);
+static void read_line_unlatched(struct drv_ns16550 *port, struct ns16550_line_state *state);
+static uint32_t build_line_control(const struct ns16550_line_state *before, const struct tty_line_settings *wanted, unsigned items, unsigned *attempted);
+static void write_line(struct drv_ns16550 *port, uint32_t line_control, bool change_baud, uint32_t divisor);
+static void set_break(struct drv_ns16550 *port, bool on);
+static enum tty_line_error receive_error(uint32_t status);
+static uint32_t fallback_speed(const struct drv_ns16550 *port);
 
 /*
  * Finds the first present UART the device tree describes and maps it.
@@ -334,6 +461,25 @@ drv_ns16550_putc_polled(
 }
 
 /*
+ * Gives a port the clock its divisor divides and the speed to report while
+ * the speed cannot be read.
+ */
+void
+drv_ns16550_line_init(
+	struct drv_ns16550 *port,
+	uint32_t clock_hz,
+	uint32_t fallback_baud)
+{
+	/* Ignores a missing port. */
+	if (port == NULL)
+		return;
+
+	/* Records what the board knows of the line, for the operations to use. */
+	port->clock_hz = clock_hz;
+	port->fallback_baud = fallback_baud;
+}
+
+/*
  * Maps one UART's registers from its node and fills the port.  A UART read
  * by interrupt needs one (need_interrupt); without it irq is 0.
  */
@@ -350,7 +496,9 @@ map_uart(
 	uint32_t shift;
 	uint32_t width;
 	uint32_t irq;
+	uint32_t clock_hz;
 	void *mapped;
+	int clock_error;
 	int error;
 
 	/* Reads where the registers are; a missing size takes the whole window. */
@@ -380,6 +528,16 @@ map_uart(
 	if (width != 1 && width != 4)
 		return EINVAL;
 
+	/*
+	 * Reads the clock the divisor divides; a tree that does not say, or says
+	 * it unreadably, leaves the speed unchangeable rather than refusing the
+	 * UART.
+	 */
+	clock_error = 0;
+	clock_hz = read_cell_property(fdt, node, "clock-frequency", 0, &clock_error);
+	if (clock_error != 0)
+		clock_hz = 0;
+
 	/* Reads the interrupt the UART raises at its controller. */
 	irq = read_cell_property(fdt, node, "interrupts", 0, &error);
 	if (error != 0)
@@ -404,6 +562,10 @@ map_uart(
 	port->receive = NULL;
 	port->input_started = false;
 	port->output_lock = 0U;
+	port->node = node;
+	port->clock_hz = clock_hz;
+	port->fallback_baud = 0U;
+	port->baud = 0U;
 
 	/* Succeeded: the UART's registers are reachable. */
 	return 0;
@@ -552,31 +714,55 @@ write_register(
 
 /*
  * Takes what the receiver holds, at most one interrupt's worth, and hands
- * each byte to the receiver when deliver is set.
+ * each byte, with the error the line reported for it, to the receiver when
+ * deliver is set.
+ *
+ * The registers are read with the output lock held, because another
+ * processor changing the divisor has the receiver's register showing the
+ * divisor's low byte.  The bytes are kept aside and handed on after the
+ * lock is let go, because the receiver may echo and an echo takes the lock
+ * again.
  */
 static void
 drain_receiver(
 	struct drv_ns16550 *port,
 	bool deliver)
 {
+	uint8_t bytes[NS16550_DRAIN_LIMIT];
+	enum tty_line_error errors[NS16550_DRAIN_LIMIT];
+	bool interrupts_enabled;
 	unsigned drained;
+	unsigned count;
 	uint32_t status;
-	uint8_t byte;
+	bool owned;
+
+	/* Keeps the receiver's registers to this processor while they are read. */
+	owned = lock_output(port, &interrupts_enabled);
 
 	/* Takes each byte the receiver holds. */
+	count = 0;
 	for (drained = 0; drained < NS16550_DRAIN_LIMIT; drained++) {
 		/* Stops once the receiver holds nothing. */
 		status = read_register(port, NS16550_LINE_STATUS);
 		if ((status & NS16550_STATUS_DATA_READY) == 0)
-			return;
+			break;
 
-		/* Takes the byte, which also frees its place in the receiver. */
-		byte = (uint8_t)read_register(port, NS16550_RECEIVER_BUFFER);
-
-		/* Hands the byte on, unless it is one from before the start. */
-		if (deliver)
-			port->receive(byte);
+		/* Takes the byte, which also frees its place in the receiver, and what the line said of it. */
+		errors[count] = receive_error(status);
+		bytes[count] = (uint8_t)read_register(port, NS16550_RECEIVER_BUFFER);
+		count++;
 	}
+
+	/* Lets the other processors at the registers. */
+	unlock_output(port, owned, interrupts_enabled);
+
+	/* Hands the bytes on, unless they are ones from before the start. */
+	if (!deliver)
+		return;
+
+	/* Hands each byte on. */
+	for (drained = 0; drained < count; drained++)
+		port->receive(bytes[drained], errors[drained]);
 }
 
 /*
@@ -612,6 +798,762 @@ uart_interrupt(
 
 	/* Ends the interrupt at its controller. */
 	kern_irq_send_eoi(acknowledge);
+}
+
+/*
+ * Takes the line from the other processors with interrupts off, for a
+ * bounded time.  A holder that never lets go (one stopped on a fatal
+ * error, or this processor interrupted by a fatal stop inside its
+ * section) is waited for that long only.
+ *
+ * Returns whether this processor holds the line now; the caller passes
+ * that and what is put in interrupts_enabled to unlock_output().
+ */
+static bool
+lock_output(
+	struct drv_ns16550 *port,
+	bool *interrupts_enabled)
+{
+	unsigned previous;
+	unsigned spins;
+	bool owned;
+
+	/* Keeps an interrupt from coming into the section. */
+	*interrupts_enabled = kern_irq_disable();
+
+	/* Waits a bounded time for the line. */
+	owned = false;
+	for (spins = 0; spins < NS16550_LOCK_SPIN_LIMIT; spins++) {
+		/* Stops once this processor holds the line. */
+		previous = __atomic_exchange_n(&port->output_lock, 1U, __ATOMIC_ACQUIRE);
+		if (previous == 0U) {
+			owned = true;
+			break;
+		}
+	}
+
+	/* Succeeded: whether the line is held. */
+	return owned;
+}
+
+/* Lets the other processors have the line, and restores interrupts only when they were on. */
+static void
+unlock_output(
+	struct drv_ns16550 *port,
+	bool owned,
+	bool interrupts_enabled)
+{
+	/* Lets the other processors at the line. */
+	if (owned)
+		__atomic_store_n(&port->output_lock, 0U, __ATOMIC_RELEASE);
+
+	/* Restores interrupts only when they were on. */
+	if (interrupts_enabled)
+		kern_irq_enable();
+}
+
+/*
+ * Waits a bounded time, by the clock and with interrupts off, for the
+ * transmitter to send everything it holds.  Reports whether it did.
+ */
+static bool
+wait_transmitter_empty(
+	struct drv_ns16550 *port)
+{
+	uint64_t deadline;
+	uint64_t now;
+	uint32_t status;
+
+	/* Works out when the wait ends: the clock runs with interrupts off. */
+	now = clock_ticks();
+	deadline = now + kern_ms_to_ticks(NS16550_EMPTY_WAIT_MILLISECONDS);
+
+	/* Looks at the transmitter until it is empty or the time is up. */
+	for (;;) {
+		/* Stops once the shift register and the holding register are both empty. */
+		status = read_register(port, NS16550_LINE_STATUS);
+		if ((status & NS16550_STATUS_TRANSMITTER_EMPTY) != 0)
+			return true;
+
+		/* Gives up when the time is up. */
+		now = clock_ticks();
+		if (now >= deadline)
+			return false;
+	}
+}
+
+/*
+ * Brings a DesignWare UART to rest so that its line control register and
+ * divisor can be written: the interrupts off, the transmitter empty, the
+ * receiver looped back so that nothing arrives, and the FIFOs cleared
+ * until the UART says it is not busy.  Reports whether it is at rest;
+ * when it is not, everything is put back.
+ *
+ * Procedure referenced: Linux 7.2 drivers/tty/serial/8250/8250_dw.c
+ * (dw8250_idle_enter: the interrupt enable register to zero, the
+ * transmitter empty, loopback on, up to four rounds of clearing the FIFOs
+ * and reading the busy bit, one received byte read and dropped, and the
+ * busy bit read again).
+ */
+static bool
+idle_enter(
+	struct drv_ns16550 *port,
+	struct ns16550_idle *idle)
+{
+	uint32_t status;
+	uint32_t busy;
+	unsigned attempt;
+	bool empty;
+
+	/* Silences the UART's interrupts while it is changed. */
+	idle->interrupt_enable = read_register(port, NS16550_INTERRUPT_ENABLE);
+	write_register(port, NS16550_INTERRUPT_ENABLE, 0U);
+
+	/* Gives up, with nothing changed, when the transmitter does not empty. */
+	empty = wait_transmitter_empty(port);
+	if (!empty) {
+		write_register(port, NS16550_INTERRUPT_ENABLE, idle->interrupt_enable);
+		return false;
+	}
+
+	/* Loops the transmitter back so that no byte arrives while the FIFOs are cleared. */
+	idle->modem_control = read_register(port, NS16550_MODEM_CONTROL);
+	write_register(port, NS16550_MODEM_CONTROL, idle->modem_control | NS16550_MODEM_LOOPBACK);
+
+	/* Clears the FIFOs until the UART is no longer busy, a few times at most. */
+	for (attempt = 0; attempt < NS16550_IDLE_ATTEMPTS; attempt++) {
+		/* Empties both FIFOs. */
+		write_register(port, NS16550_FIFO_CONTROL, NS16550_FIFO_ENABLE);
+		write_register(port, NS16550_FIFO_CONTROL, NS16550_FIFO_ENABLE | NS16550_FIFO_CLEAR);
+
+		/* Stops once the UART is not busy. */
+		busy = read_register(port, DW_UART_STATUS);
+		if ((busy & DW_UART_STATUS_BUSY) == 0)
+			break;
+	}
+
+	/* Drops a byte the receiver still holds. */
+	status = read_register(port, NS16550_LINE_STATUS);
+	if ((status & NS16550_STATUS_DATA_READY) != 0)
+		(void)read_register(port, NS16550_RECEIVER_BUFFER);
+
+	/* Gives up, with everything put back, when the UART is still busy. */
+	busy = read_register(port, DW_UART_STATUS);
+	if ((busy & DW_UART_STATUS_BUSY) != 0) {
+		idle_exit(port, idle);
+		return false;
+	}
+
+	/* Succeeded: the UART is at rest. */
+	return true;
+}
+
+/*
+ * Puts a DesignWare UART back to work: the FIFOs on and cleared, then the
+ * modem control and interrupt enable registers as they were.
+ *
+ * Procedure referenced: Linux 7.2 drivers/tty/serial/8250/8250_dw.c
+ * (dw8250_idle_exit restores the FIFO control, the modem control and the
+ * interrupt enable registers).
+ */
+static void
+idle_exit(
+	struct drv_ns16550 *port,
+	const struct ns16550_idle *idle)
+{
+	/* Turns the FIFOs back on, empty. */
+	write_register(port, NS16550_FIFO_CONTROL, NS16550_FIFO_ENABLE | NS16550_FIFO_CLEAR);
+
+	/* Takes the receiver off the loop and lets the interrupts through again. */
+	write_register(port, NS16550_MODEM_CONTROL, idle->modem_control);
+	write_register(port, NS16550_INTERRUPT_ENABLE, idle->interrupt_enable);
+}
+
+/*
+ * Gets the line ready for a write of its line control register or
+ * divisor.  A DesignWare UART is brought to rest; any other waits for the
+ * transmitter to empty.  Reports whether the line may be written.
+ */
+static bool
+begin_change(
+	struct drv_ns16550 *port,
+	struct ns16550_idle *idle)
+{
+	bool ready;
+
+	/* A DesignWare UART ignores such writes while it is busy. */
+	if (port->busy_detect) {
+		ready = idle_enter(port, idle);
+		return ready;
+	}
+
+	/* A 16550 only has to have sent what it holds. */
+	ready = wait_transmitter_empty(port);
+
+	/* Succeeded: whether the line may be written. */
+	return ready;
+}
+
+/* Puts the line back to work after a change that begin_change() allowed. */
+static void
+end_change(
+	struct drv_ns16550 *port,
+	const struct ns16550_idle *idle)
+{
+	/* Only a DesignWare UART was brought to rest. */
+	if (port->busy_detect)
+		idle_exit(port, idle);
+}
+
+/*
+ * Reads the line's settings from its registers.  The caller holds the
+ * line, and has made the line ready if it is a DesignWare UART, since the
+ * divisor is reached by writing the line control register.
+ */
+static void
+read_line(
+	struct drv_ns16550 *port,
+	struct ns16550_line_state *state)
+{
+	uint32_t divisor_low;
+	uint32_t divisor_high;
+	uint32_t divisor;
+	uint32_t fraction;
+	uint64_t speed;
+	uint32_t named;
+
+	/* Decodes the line control register. */
+	read_line_unlatched(port, state);
+
+	/* Opens the divisor latch, reads the divisor's two bytes and closes it again. */
+	write_register(port, NS16550_LINE_CONTROL, state->line_control | NS16550_LINE_LATCH_ACCESS);
+	divisor_low = read_register(port, NS16550_DIVISOR_LOW) & 0xffU;
+	divisor_high = read_register(port, NS16550_DIVISOR_HIGH) & 0xffU;
+	write_register(port, NS16550_LINE_CONTROL, state->line_control);
+	divisor = (divisor_high << 8) | divisor_low;
+
+	/* A DesignWare UART may have a fraction, which the speed here does not include. */
+	fraction = 0U;
+	if (port->busy_detect) {
+		if (port->io_width == 4) {
+			fraction = kern_mmio_read32((const volatile void *)(port->base + DW_UART_FRACTION));
+		} else {
+			fraction = kern_mmio_read8((const volatile void *)(port->base + DW_UART_FRACTION));
+		}
+	}
+
+	/* Names the speed the divisor gives, when the clock and the divisor allow it. */
+	named = 0U;
+	if (port->clock_hz != 0U && divisor != 0U && fraction == 0U) {
+		speed = drv_uart_16550_baud(port->clock_hz, divisor);
+		named = drv_uart_named_baud(speed);
+	}
+
+	/* Reports the speed when it is known, and the board's idea of it otherwise. */
+	if (named != 0U) {
+		state->baud_known = true;
+		state->settings.baud = named;
+		port->baud = named;
+	} else {
+		state->baud_known = false;
+		state->settings.baud = fallback_speed(port);
+	}
+}
+
+/*
+ * Reads the line's settings but its speed, from the line control register
+ * alone, which needs neither the divisor latch nor a quiet line.  The
+ * speed is the last one known, or the board's idea of it.
+ */
+static void
+read_line_unlatched(
+	struct drv_ns16550 *port,
+	struct ns16550_line_state *state)
+{
+	uint32_t line_control;
+
+	/* Reads the line control register. */
+	line_control = read_register(port, NS16550_LINE_CONTROL);
+	state->line_control = line_control & ~NS16550_LINE_LATCH_ACCESS;
+
+	/* The word length is the register's two low bits above five. */
+	state->settings.char_bits = 5U + (line_control & NS16550_LINE_WORD_MASK);
+
+	/* One stop bit, or two. */
+	if ((line_control & NS16550_LINE_STOP_TWO) != 0) {
+		state->settings.stop_bits = 2U;
+	} else {
+		state->settings.stop_bits = 1U;
+	}
+
+	/* The parity the register enables, and whether it is even. */
+	if ((line_control & NS16550_LINE_PARITY) == 0) {
+		state->settings.parity = TTY_LINE_PARITY_NONE;
+	} else if ((line_control & NS16550_LINE_PARITY_EVEN) != 0) {
+		state->settings.parity = TTY_LINE_PARITY_EVEN;
+	} else {
+		state->settings.parity = TTY_LINE_PARITY_ODD;
+	}
+
+	/* The speed is not read here; the last one known stands in for it. */
+	state->baud_known = false;
+	state->settings.baud = port->baud;
+	if (state->settings.baud == 0U)
+		state->settings.baud = fallback_speed(port);
+}
+
+/*
+ * Works out the line control register a change asks for: the items the
+ * wanted settings name and the register can hold are taken from them, and
+ * everything else, the break and stick parity bits included, stays as it
+ * is.  The items it took are put in attempted.
+ */
+static uint32_t
+build_line_control(
+	const struct ns16550_line_state *before,
+	const struct tty_line_settings *wanted,
+	unsigned items,
+	unsigned *attempted)
+{
+	uint32_t line_control;
+	uint32_t kept;
+
+	/* Starts from the bits that are not an item: break and stick parity. */
+	kept = NS16550_LINE_BREAK | NS16550_LINE_PARITY_STICK;
+	line_control = before->line_control & kept;
+	*attempted = 0U;
+
+	/* The word length: the five to eight bits the register holds. */
+	if ((items & TTY_LINE_ITEM_CHAR_BITS) != 0 && wanted->char_bits >= 5U && wanted->char_bits <= 8U) {
+		line_control |= NS16550_LINE_WORD_5 + (wanted->char_bits - 5U);
+		*attempted |= TTY_LINE_ITEM_CHAR_BITS;
+	} else {
+		line_control |= before->line_control & NS16550_LINE_WORD_MASK;
+	}
+
+	/* The stop bits: one, or two. */
+	if ((items & TTY_LINE_ITEM_STOP_BITS) != 0 && (wanted->stop_bits == 1U || wanted->stop_bits == 2U)) {
+		if (wanted->stop_bits == 2U)
+			line_control |= NS16550_LINE_STOP_TWO;
+
+		/* Records that the stop bits were taken. */
+		*attempted |= TTY_LINE_ITEM_STOP_BITS;
+	} else {
+		line_control |= before->line_control & NS16550_LINE_STOP_TWO;
+	}
+
+	/* The parity: none, even or odd. */
+	if ((items & TTY_LINE_ITEM_PARITY) != 0) {
+		if (wanted->parity == TTY_LINE_PARITY_EVEN) {
+			line_control |= NS16550_LINE_PARITY | NS16550_LINE_PARITY_EVEN;
+		} else if (wanted->parity == TTY_LINE_PARITY_ODD) {
+			line_control |= NS16550_LINE_PARITY;
+		}
+
+		/* Records that the parity was taken. */
+		*attempted |= TTY_LINE_ITEM_PARITY;
+	} else {
+		line_control |= before->line_control & (NS16550_LINE_PARITY | NS16550_LINE_PARITY_EVEN);
+	}
+
+	/* Succeeded: the register's new value. */
+	return line_control;
+}
+
+/*
+ * Writes the line control register, and the divisor when the speed
+ * changes: the latch is opened by the register's top bit, the divisor's
+ * low byte then high byte are written, and the register's new value
+ * closes the latch.  A latch that did not open (a busy DesignWare UART
+ * ignored the write) leaves the divisor alone.
+ *
+ * Procedure referenced: Linux 7.2 drivers/tty/serial/8250/8250_port.c
+ * (serial8250_do_set_divisor and serial8250_do_set_termios write the line
+ * control register with the latch bit, the divisor's two bytes, and then
+ * the line control register).
+ */
+static void
+write_line(
+	struct drv_ns16550 *port,
+	uint32_t line_control,
+	bool change_baud,
+	uint32_t divisor)
+{
+	uint32_t readback;
+
+	/* Without a new speed only the framing is written. */
+	if (!change_baud) {
+		write_register(port, NS16550_LINE_CONTROL, line_control);
+		return;
+	}
+
+	/* Opens the divisor latch together with the new framing. */
+	write_register(port, NS16550_LINE_CONTROL, line_control | NS16550_LINE_LATCH_ACCESS);
+
+	/* A latch that did not open leaves the divisor registers showing data: the speed stays. */
+	readback = read_register(port, NS16550_LINE_CONTROL);
+	if ((readback & NS16550_LINE_LATCH_ACCESS) == 0) {
+		write_register(port, NS16550_LINE_CONTROL, line_control);
+		return;
+	}
+
+	/* Writes the divisor's low byte, then its high byte. */
+	write_register(port, NS16550_DIVISOR_LOW, divisor & 0xffU);
+	write_register(port, NS16550_DIVISOR_HIGH, (divisor >> 8) & 0xffU);
+
+	/* Closes the latch with the new framing. */
+	write_register(port, NS16550_LINE_CONTROL, line_control);
+}
+
+/*
+ * Raises or drops the line's break, a bit of the line control register,
+ * with the line held and, for a DesignWare UART, at rest.
+ */
+static void
+set_break(
+	struct drv_ns16550 *port,
+	bool on)
+{
+	struct ns16550_idle idle;
+	bool interrupts_enabled;
+	uint32_t line_control;
+	bool owned;
+	bool ready;
+
+	/* Keeps the line to this processor while the register is changed. */
+	owned = lock_output(port, &interrupts_enabled);
+
+	/* Gets the line ready. */
+	ready = begin_change(port, &idle);
+
+	/*
+	 * Raises the break only on a line that is ready, but always tries to
+	 * drop it, so that a line that was busy then does not stay in a break.
+	 */
+	if (ready || !on) {
+		/* Sets or clears the break bit and nothing else. */
+		line_control = read_register(port, NS16550_LINE_CONTROL);
+		if (on) {
+			line_control |= NS16550_LINE_BREAK;
+		} else {
+			line_control &= ~NS16550_LINE_BREAK;
+		}
+
+		/* Writes the register back. */
+		write_register(port, NS16550_LINE_CONTROL, line_control);
+	}
+
+	/* Puts the line back to work. */
+	if (ready)
+		end_change(port, &idle);
+
+	/* Lets the other processors at the line. */
+	unlock_output(port, owned, interrupts_enabled);
+}
+
+/* Names the error a line status says the byte just received carried. */
+static enum tty_line_error
+receive_error(
+	uint32_t status)
+{
+	/* A break is reported before the parity and framing errors it also causes. */
+	if ((status & NS16550_STATUS_BREAK) != 0)
+		return TTY_LINE_ERROR_BREAK;
+
+	/* Names a parity error. */
+	if ((status & NS16550_STATUS_PARITY_ERROR) != 0)
+		return TTY_LINE_ERROR_PARITY;
+
+	/* Names a framing error. */
+	if ((status & NS16550_STATUS_FRAMING_ERROR) != 0)
+		return TTY_LINE_ERROR_FRAMING;
+
+	/* Names an overrun. */
+	if ((status & NS16550_STATUS_OVERRUN) != 0)
+		return TTY_LINE_ERROR_OVERRUN;
+
+	/* Succeeded: the byte came in clean. */
+	return TTY_LINE_ERROR_NONE;
+}
+
+/* Reports the speed a board that does not know the line's gives, never zero. */
+static uint32_t
+fallback_speed(
+	const struct drv_ns16550 *port)
+{
+	/* A board that gave none gets the default. */
+	if (port->fallback_baud == 0U)
+		return DRV_UART_BAUD_DEFAULT;
+
+	/* Succeeded: the board's idea of the speed. */
+	return port->fallback_baud;
+}
+
+/*
+ * Reads the console line's settings from the hardware.
+ */
+static void
+line_get(
+	void *line,
+	struct tty_line_settings *actual)
+{
+	struct drv_ns16550 *port;
+	struct ns16550_line_state state;
+	struct ns16550_idle idle;
+	bool interrupts_enabled;
+	bool owned;
+	bool ready;
+
+	/* Finds the port the line is. */
+	port = (struct drv_ns16550 *)line;
+
+	/* Keeps the line to this processor while the divisor latch is opened. */
+	owned = lock_output(port, &interrupts_enabled);
+
+	/* Gets the line ready; one that cannot be left alone is read without its divisor. */
+	ready = begin_change(port, &idle);
+	if (ready) {
+		read_line(port, &state);
+		end_change(port, &idle);
+	} else {
+		read_line_unlatched(port, &state);
+	}
+
+	/* Lets the other processors at the line. */
+	unlock_output(port, owned, interrupts_enabled);
+
+	/* Reports the settings. */
+	*actual = state.settings;
+}
+
+/*
+ * Changes the line's items, once the transmitter has sent what it holds.
+ */
+static unsigned
+line_set(
+	void *line,
+	const struct tty_line_settings *wanted,
+	unsigned items,
+	struct tty_line_settings *actual)
+{
+	struct drv_ns16550 *port;
+	struct ns16550_line_state before;
+	struct ns16550_line_state after;
+	struct ns16550_idle idle;
+	bool interrupts_enabled;
+	uint32_t line_control;
+	uint32_t divisor;
+	unsigned attempted;
+	unsigned changed;
+	bool change_baud;
+	bool owned;
+	bool ready;
+
+	/* Finds the port the line is. */
+	port = (struct drv_ns16550 *)line;
+
+	/* Lets the transmitter send what the terminal wrote, sleeping while it does; a timeout is caught below. */
+	(void)line_drain(port);
+
+	/* Keeps the line to this processor while it is changed. */
+	owned = lock_output(port, &interrupts_enabled);
+
+	/* Changes nothing when the line could not be had. */
+	if (!owned) {
+		read_line_unlatched(port, &after);
+		unlock_output(port, owned, interrupts_enabled);
+		*actual = after.settings;
+		return 0U;
+	}
+
+	/* Changes nothing when the transmitter does not empty in time, or a busy UART does not rest. */
+	ready = begin_change(port, &idle);
+	if (!ready) {
+		read_line_unlatched(port, &after);
+		unlock_output(port, owned, interrupts_enabled);
+		*actual = after.settings;
+		return 0U;
+	}
+
+	/* Reads what the line is now. */
+	read_line(port, &before);
+
+	/* Works out the framing the change asks for. */
+	line_control = build_line_control(&before, wanted, items, &attempted);
+
+	/* A speed is changed only when the line's own speed is known and the clock gives the one asked for. */
+	change_baud = false;
+	divisor = 0U;
+	if ((items & TTY_LINE_ITEM_BAUD) != 0 && before.baud_known) {
+		divisor = drv_uart_16550_divisor(port->clock_hz, wanted->baud);
+		if (divisor != 0U) {
+			change_baud = true;
+			attempted |= TTY_LINE_ITEM_BAUD;
+		}
+	}
+
+	/* Writes the change. */
+	write_line(port, line_control, change_baud, divisor);
+
+	/* Reads what the line is now, whatever the writes did. */
+	read_line(port, &after);
+
+	/* Puts the line back to work and lets the other processors at it. */
+	end_change(port, &idle);
+	unlock_output(port, owned, interrupts_enabled);
+
+	/* Reports every item as the hardware has it. */
+	*actual = after.settings;
+
+	/* Counts the items asked for and taken whose value the hardware now has. */
+	changed = 0U;
+	if ((attempted & TTY_LINE_ITEM_CHAR_BITS) != 0 && after.settings.char_bits == wanted->char_bits)
+		changed |= TTY_LINE_ITEM_CHAR_BITS;
+
+	/* Counts the stop bits when taken. */
+	if ((attempted & TTY_LINE_ITEM_STOP_BITS) != 0 && after.settings.stop_bits == wanted->stop_bits)
+		changed |= TTY_LINE_ITEM_STOP_BITS;
+
+	/* Names a parity error. */
+	if ((attempted & TTY_LINE_ITEM_PARITY) != 0 && after.settings.parity == wanted->parity)
+		changed |= TTY_LINE_ITEM_PARITY;
+
+	/* Counts the speed when taken. */
+	if ((attempted & TTY_LINE_ITEM_BAUD) != 0 && after.baud_known && after.settings.baud == wanted->baud)
+		changed |= TTY_LINE_ITEM_BAUD;
+
+	/* Succeeded: the items that changed. */
+	return changed;
+}
+
+/*
+ * Raises or drops DTR and RTS, leaving the other modem control bits as
+ * they are (OUT2 gates the interrupt line on some boards).
+ */
+static void
+line_modem(
+	void *line,
+	int assert)
+{
+	struct drv_ns16550 *port;
+	bool interrupts_enabled;
+	uint32_t modem_control;
+	bool owned;
+
+	/* Finds the port the line is. */
+	port = (struct drv_ns16550 *)line;
+
+	/* Keeps the line to this processor while the register is changed. */
+	owned = lock_output(port, &interrupts_enabled);
+
+	/* Raises or drops the two lines. */
+	modem_control = read_register(port, NS16550_MODEM_CONTROL);
+	if (assert != 0) {
+		modem_control |= NS16550_MODEM_DTR | NS16550_MODEM_RTS;
+	} else {
+		modem_control &= ~(NS16550_MODEM_DTR | NS16550_MODEM_RTS);
+	}
+
+	/* Writes the modem control register back. */
+	write_register(port, NS16550_MODEM_CONTROL, modem_control);
+
+	/* Lets the other processors at the line. */
+	unlock_output(port, owned, interrupts_enabled);
+}
+
+/*
+ * Holds the line in a break for about the given time, sleeping while it
+ * lasts.  What the kernel writes to the console meanwhile is lost.
+ */
+static void
+line_send_break(
+	void *line,
+	unsigned milliseconds)
+{
+	struct drv_ns16550 *port;
+
+	/* Finds the port the line is. */
+	port = (struct drv_ns16550 *)line;
+
+	/* Starts the break. */
+	set_break(port, true);
+
+	/* Lets the break last, with the line and interrupts free. */
+	kern_usleep_range(milliseconds * 1000U, milliseconds * 1000U + NS16550_BREAK_SLACK_MICROSECONDS);
+
+	/* Ends the break. */
+	set_break(port, false);
+}
+
+/*
+ * Waits, sleeping, for the transmitter to send what it holds, for as long
+ * as a full FIFO takes at the line's speed.
+ */
+static int
+line_drain(
+	void *line)
+{
+	struct drv_ns16550 *port;
+	uint64_t deadline;
+	uint64_t now;
+	unsigned milliseconds;
+	uint32_t status;
+	uint32_t speed;
+	bool emptied;
+
+	/* Finds the port the line is. */
+	port = (struct drv_ns16550 *)line;
+
+	/* Works out how long a full FIFO takes at the speed the line last had. */
+	speed = port->baud;
+	if (speed == 0U)
+		speed = fallback_speed(port);
+
+	/* Works out how long a full FIFO takes at that speed. */
+	milliseconds = drv_uart_drain_milliseconds(speed, NS16550_FIFO_DEPTH);
+	now = sched_ticks();
+	deadline = now + kern_ms_to_ticks(milliseconds);
+
+	/* Looks at the transmitter, sleeping a tick between looks, until it is empty or the time is up. */
+	emptied = false;
+	for (;;) {
+		/* Stops once the shift register and the holding register are both empty. */
+		status = read_register(port, NS16550_LINE_STATUS);
+		if ((status & NS16550_STATUS_TRANSMITTER_EMPTY) != 0) {
+			emptied = true;
+			break;
+		}
+
+		/* Gives up when the time is up. */
+		now = sched_ticks();
+		if (now >= deadline)
+			break;
+
+		/* Lets other work run until the next look. */
+		sched_sleep(now + NS16550_DRAIN_SLEEP_TICKS);
+	}
+
+	/* Reports a transmitter that did not empty. */
+	if (!emptied)
+		return ETIMEDOUT;
+
+	/* Succeeded: the transmitter is empty. */
+	return 0;
+}
+
+/* Sends one byte for the terminal's flow control, by the polled path. */
+static void
+line_send_control(
+	void *line,
+	uint8_t byte)
+{
+	struct drv_ns16550 *port;
+
+	/* Finds the port the line is. */
+	port = (struct drv_ns16550 *)line;
+
+	/* Sends it the way the console's characters go: never sleeping. */
+	drv_ns16550_putc_polled(port, byte);
 }
 
 /*
