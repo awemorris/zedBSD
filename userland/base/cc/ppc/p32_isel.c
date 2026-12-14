@@ -252,6 +252,9 @@ struct p32_argument_value {
 
 static int p32_is_pair(enum ir_type type);
 static void p32_symbol_address(struct ppc_isel *isel, cg_reg dest, uint32_t symbol, int64_t offset);
+static int p32_symbol_is_bound_here(const struct ir_module *module, uint32_t symbol);
+static int p32_operand_needs_got(const struct cg_operand *operand);
+static void p32_insert_got_base(struct cg_func *func);
 static struct p32_isel *p32_state(struct ppc_isel *isel);
 static struct cg_inst *p32_append(struct ppc_isel *isel, uint32_t opcode, unsigned operand_count);
 static void p32_emit0(struct ppc_isel *isel, uint32_t opcode);
@@ -376,12 +379,6 @@ p32_lower_function(
 	state.entry_base = CG_REG_NONE;
 	errors_before = diag->error_count;
 
-	/* Position-independent code needs the global offset table pointer, which this selection does not make. */
-	if (module->pic) {
-		zc_error(diag, NULL, "%s: position-independent code is not supported on ppc32 yet", out->name);
-		return -1;
-	}
-
 	/* Counts the uses of each register, then gives every register and slot its machine form. */
 	p32_count_uses(&state);
 	p32_map_registers(&state);
@@ -411,6 +408,10 @@ p32_lower_function(
 	/* Reports a function that had a form this lowering cannot do. */
 	if (diag->error_count != errors_before)
 		return -1;
+
+	/* A function that reaches a symbol through the table, or calls through the procedure linkage table, makes the table's pointer first. */
+	if (isel->pic)
+		p32_insert_got_base(out);
 
 	/* Succeeded: the function is in machine form with virtual registers. */
 	return 0;
@@ -592,6 +593,9 @@ p32_isel_call(
 		symbol = call->callee.u.global.symbol;
 		branch = p32_append(isel, PPC_BL, 2);
 		branch->op[0] = cg_opd_sym(symbol + 1, call->callee.u.global.offset, CG_REF_CALL);
+		if (isel->pic && p32_symbol_is_bound_here(isel->module, symbol))
+			branch->op[0].u.sym.ref = CG_REF_PCREL;
+
 		branch->op[1] = p32_imm((int64_t)packed);
 	} else {
 		p32_emit1(isel, PPC_MTCTR, p32_reg(callee));
@@ -843,6 +847,10 @@ p32_frame_scan(
 
 			if (inst->opcode == PPC_ALLOCA_ADDR)
 				alloca_seen = 1;
+
+			/* The sequences that read the place of the code overwrite the link register as a call does. */
+			if (inst->opcode == PPC_GOT_BASE || inst->opcode == PPC_PCREL_ADDR)
+				frame->has_calls = 1;
 
 			/* A register an instruction names is in use even when the allocation did not record it. */
 			for (position = 0;
@@ -1218,8 +1226,14 @@ p32_frame_fix_displacements(
 				continue;
 			}
 
-			/* Every slot has been named by a register by now. */
+			/* A slot of the global offset table is named by its symbol and r30, which the assembler turns into the offset. */
 			mem = &inst->op[position].u.mem;
+			if (inst->op[position].kind == CG_OPD_MEM && mem->symbol != 0 && mem->ref == CG_REF_GOT && mem->base == PPC_R30) {
+				inst_number++;
+				continue;
+			}
+
+			/* Every slot has been named by a register by now. */
 			if (inst->op[position].kind != CG_OPD_MEM || mem->slot >= 0 || mem->symbol != 0)
 				zc_internal_error(__FILE__, __LINE__, "memory operand that is not resolved");
 
@@ -1293,8 +1307,13 @@ p32_is_pair(
 }
 
 /*
- * Puts the address of a symbol plus an offset in a register: the high half
- * made by lis and the low half added by addi, both named by the symbol.
+ * Puts the address of a symbol plus an offset in a register.
+ *
+ * Code that is not position independent names the symbol's address: the high half made by lis and the low half added
+ * by addi, both named by the symbol.  In position-independent code a symbol with internal linkage is at a distance
+ * from the place that the link knows, so the address is made from the place (the assembler makes a section's symbol
+ * and an offset of it, which the table's slots cannot name); any other symbol's address is read from its slot of the
+ * global offset table, whose start r30 holds, and the offset is added to it.
  *
  * The shared core calls this for every operand that is a symbol.
  */
@@ -1306,7 +1325,9 @@ p32_symbol_address(
 	int64_t offset)
 {
 	const struct ir_symbol *definition;
+	struct cg_operand slot;
 	cg_reg high;
+	cg_reg amount;
 
 	/* A thread-local symbol is reached through the thread pointer by a sequence this selection does not have yet. */
 	definition = ir_symbol_at(isel->module, symbol);
@@ -1315,10 +1336,144 @@ p32_symbol_address(
 		return;
 	}
 
+	/* In position-independent code a symbol with internal linkage is the distance from the place that made its address. */
+	if (isel->pic && definition->linkage == IR_LINK_INTERNAL) {
+		p32_emit2(isel, PPC_PCREL_ADDR, p32_reg(dest), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
+		return;
+	}
+
+	/* Any other symbol's address is read from its slot of the table, and the offset is added. */
+	if (isel->pic) {
+		slot = cg_opd_symmem(symbol + 1, 0, CG_REF_GOT, 4);
+		slot.u.mem.base = PPC_R30;
+		p32_emit2(isel, PPC_LOAD, p32_reg(dest), slot);
+		if (offset == 0)
+			return;
+
+		/* An offset that fits the 16-bit field is added directly, any other is made in a register first. */
+		if (offset >= -32768 && offset <= 32767) {
+			p32_emit3(isel, PPC_ADDI, p32_reg(dest), p32_reg(dest), p32_imm(offset));
+			return;
+		}
+
+		amount = ppc_isel_constant(isel, offset, 4);
+		p32_emit3(isel, PPC_ADD, p32_reg(dest), p32_reg(dest), p32_reg(amount));
+		return;
+	}
+
 	/* The high half, then the low half added to it; the assembler text names which half each one is. */
 	high = p32_new_gpr(isel);
 	p32_emit2(isel, PPC_LIS, p32_reg(high), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
 	p32_emit3(isel, PPC_ADDI, p32_reg(dest), p32_reg(high), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
+}
+
+/*
+ * Tells whether a symbol is defined in this module with internal linkage.
+ *
+ * No other module can replace such a symbol, and the assembler does not export it, so a call to it needs no procedure
+ * linkage table entry in position-independent code.
+ */
+static int
+p32_symbol_is_bound_here(
+	const struct ir_module *module,
+	uint32_t symbol)
+{
+	const struct ir_symbol *definition;
+
+	/* A symbol this module does not define is somebody else's. */
+	definition = ir_symbol_at(module, symbol);
+	if (!definition->defined)
+		return 0;
+
+	/* A static definition cannot be interposed. */
+	if (definition->linkage == IR_LINK_INTERNAL)
+		return 1;
+
+	/* A definition that is not exported cannot be replaced at run time either. */
+	if (definition->visibility == ZC_STV_HIDDEN || definition->visibility == ZC_STV_PROTECTED || definition->visibility == ZC_STV_INTERNAL)
+		return 1;
+
+	/* Succeeded: an exported definition may be replaced. */
+	return 0;
+}
+
+/*
+ * Tells whether an operand needs the table's pointer in r30: a slot of the table (a memory operand based on r30) or a
+ * call that may go through the procedure linkage table, whose stub reads the table through r30.
+ */
+static int
+p32_operand_needs_got(
+	const struct cg_operand *operand)
+{
+	/* A slot of the table. */
+	if (operand->kind == CG_OPD_MEM && operand->u.mem.base == PPC_R30)
+		return 1;
+
+	/* A call through the procedure linkage table. */
+	if (operand->kind == CG_OPD_SYM && operand->u.sym.ref == CG_REF_CALL)
+		return 1;
+
+	/* Nothing else does. */
+	return 0;
+}
+
+/*
+ * Puts the instruction that makes the table's pointer at the start of a function that uses it.
+ *
+ * It overwrites the link register, so the function counts as one that calls: the frame saves the return address first.
+ * A function that never touches the table does not set it up.
+ */
+static void
+p32_insert_got_base(
+	struct cg_func *func)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	struct cg_inst *got;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned position;
+	int needed;
+
+	/* Looks at every operand of every instruction. */
+	needed = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func) && !needed;
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block) && !needed;
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			for (position = 0;
+			     position < inst->operand_count;
+			     position++) {
+				if (p32_operand_needs_got(&inst->op[position]))
+					needed = 1;
+			}
+		}
+	}
+
+	/* The first instruction of the entry block puts the table's start in r30. */
+	if (needed) {
+		got = cg_insert(cg_block_at(func, 0), 0, PPC_GOT_BASE, 1, NULL);
+		got->op[0] = cg_opd_reg(PPC_R30, 4);
+		func->has_calls = 1;
+	}
+
+	/* A symbol made from the place also overwrites the link register. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode == PPC_PCREL_ADDR)
+				func->has_calls = 1;
+		}
+	}
 }
 
 /* Returns the state of this CPU's lowering that the shared state is the first member of. */
