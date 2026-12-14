@@ -5642,7 +5642,10 @@ fopen(
 	stream->ungot_character = EOF;
 	stream->heap_allocated = 1;
 
+	/* A descriptor that cannot seek (a terminal) must not leave ESPIPE in errno. */
+	saved = errno;
 	position = lseek(flags, 0, SEEK_CUR);
+	errno = saved;
 
 	/* Handles the position condition. */
 	if (position >= 0)
