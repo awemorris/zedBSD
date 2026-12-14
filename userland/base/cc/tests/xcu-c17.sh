@@ -13,7 +13,7 @@
 # The last line is "xcu-c17: PASS <n>" or "xcu-c17: FAIL <cases>".
 #
 # usage: sh xcu-c17.sh --c17 PATH [--c99 PATH] [--run RUNNER] [--elfdump PATH]
-#                      [--ar PATH] [--work DIR]
+#                      [--ar PATH] [--work DIR] [--getconf PATH]
 #
 #   --c17 PATH     the c17 utility under test (/usr/bin/c17 on zedBSD).
 #   --c99 PATH     also checks the cases the c99 page shares with c17; their
@@ -26,6 +26,9 @@
 #                  cases that look into the files made; without it those
 #                  cases fail with "no elfdump".
 #   --ar PATH      the archiver for the .a files (default ar).
+#   --getconf PATH the getconf utility of this machine, for the case of the
+#                  c17 page EXAMPLES 2 (case 16; without it the case is
+#                  not run).  It runs here, not through --run.
 #   --work DIR     the work directory, which must not exist (default a new
 #                  directory under ${TMPDIR:-/tmp}); it is left in place.
 #
@@ -36,7 +39,7 @@
 set -u
 
 usage() {
-	echo "usage: sh xcu-c17.sh --c17 PATH [--c99 PATH] [--run RUNNER] [--elfdump PATH] [--ar PATH] [--work DIR]" >&2
+	echo "usage: sh xcu-c17.sh --c17 PATH [--c99 PATH] [--run RUNNER] [--elfdump PATH] [--ar PATH] [--work DIR] [--getconf PATH]" >&2
 	exit 2
 }
 
@@ -51,6 +54,7 @@ runner=
 elfdump=
 archiver=ar
 work=
+getconf=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--c17) [ $# -ge 2 ] || usage; c17=$2; shift 2 ;;
@@ -58,6 +62,7 @@ while [ $# -gt 0 ]; do
 	--run) [ $# -ge 2 ] || usage; runner=$2; shift 2 ;;
 	--elfdump) [ $# -ge 2 ] || usage; elfdump=$2; shift 2 ;;
 	--ar) [ $# -ge 2 ] || usage; archiver=$2; shift 2 ;;
+	--getconf) [ $# -ge 2 ] || usage; getconf=$2; shift 2 ;;
 	--work) [ $# -ge 2 ] || usage; work=$2; shift 2 ;;
 	*) usage ;;
 	esac
@@ -65,6 +70,7 @@ done
 [ -n "$c17" ] || usage
 [ -x "$c17" ] || { echo "xcu-c17: $c17 is not an executable file" >&2; exit 2; }
 [ -z "$c99" ] || [ -x "$c99" ] || { echo "xcu-c17: $c99 is not an executable file" >&2; exit 2; }
+[ -z "$getconf" ] || [ -x "$getconf" ] || { echo "xcu-c17: $getconf is not an executable file" >&2; exit 2; }
 
 # The work directory: new, so that no file of an earlier run is taken for a result.
 if [ -z "$work" ]; then
@@ -330,6 +336,32 @@ case_15() {
 	[ "$(run_program p)" = 202405 ] || bad "p did not print 202405" || return 1
 }
 
+# 16. The page EXAMPLES 2: a multi-threaded program is built with the flags
+# getconf gives for POSIX_V8_THREADS_CFLAGS and POSIX_V8_THREADS_LDFLAGS and
+# with -l pthread.  The flags are the confstr strings, empty on zedBSD (the
+# utility has no -pthread, the threads are in the C library), so getconf
+# writes an empty line and the compile accepts what it gave.
+case_16() {
+	for name in POSIX_V8_THREADS_CFLAGS POSIX_V8_THREADS_LDFLAGS; do
+		timeout 60 "$getconf" "$name" > "$case_dir/$name.out" 2> "$case_dir/$name.err"
+		[ $? -eq 0 ] || bad "getconf $name failed" || return 1
+		[ "$(wc -l < "$case_dir/$name.out")" -eq 1 ] || bad "getconf $name did not write one line" || return 1
+		[ -z "$(cat "$case_dir/$name.out")" ] || bad "getconf $name is not empty: $(cat "$case_dir/$name.out")" || return 1
+	done
+	cflags=$(cat "$case_dir/POSIX_V8_THREADS_CFLAGS.out")
+	ldflags=$(cat "$case_dir/POSIX_V8_THREADS_LDFLAGS.out")
+	printf '%s\n' '#include <pthread.h>' '#include <stdio.h>' \
+		'static void *run(void *arg)' '{' '	*(int *)arg = 16;' '	return arg;' '}' \
+		'int main(void)' '{' '	pthread_t thread;' '	void *result;' '	int value;' \
+		'	value = 0;' \
+		'	if (pthread_create(&thread, NULL, run, &value) != 0)' '		return 1;' \
+		'	if (pthread_join(thread, &result) != 0 || result != &value)' '		return 2;' \
+		'	printf("%d\n", value);' '	return 0;' '}' > "$case_dir/t.c"
+	# The flags are given as words, as the page writes the substitution.
+	u $cflags $ldflags -o t t.c -l pthread || bad "the compile with the getconf flags and -l pthread failed" || return 1
+	[ "$(run_program t)" = 16 ] || bad "t did not print 16" || return 1
+}
+
 # Runs the numbered cases with the utility NAME; writes one line per case
 # and leaves the failed numbers in failed and the count of passes in passed.
 run_cases() {
@@ -363,7 +395,9 @@ if [ -n "$c99" ]; then
 fi
 
 utility=$c17
-run_cases c17 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+c17_cases="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15"
+[ -z "$getconf" ] || c17_cases="$c17_cases 16"
+run_cases c17 $c17_cases
 if [ -z "$failed" ]; then
 	echo "xcu-c17: PASS $passed"
 	exit 0
