@@ -18,6 +18,7 @@
 #include "kern/page.h"
 #include "kern/sched.h"
 #include "kern/swap.h"
+#include "kern/sysv-ipc.h"
 #include "kern/vm-commit.h"
 #include "kern/vm-lock.h"
 #include "kern/vm-object.h"
@@ -33,6 +34,7 @@ static void discard_prepared_region(struct vm_region *region);
 static int vmspace_map_anon_fixed_noreplace_locked(struct vmspace *vm, uintptr_t start, size_t size, uint32_t prot, struct vm_region **result);
 static int vmspace_map_stack_locked(struct vmspace *vm, uintptr_t top, size_t size, size_t guard_size);
 static struct vm_object *private_file_object(struct file *file);
+static int map_file_shared_flags_locked(struct vmspace *vm, uintptr_t start, size_t size, uint32_t prot, struct file *file, off_t file_offset, size_t data_size, struct vm_object *object, unsigned flags, struct vm_region **result);
 
 /*
  * Writes back the shared object pages of a user range.
@@ -873,6 +875,140 @@ vmspace_map_file_shared_find(
 }
 
 /*
+ * Maps a System V segment's file shared and counts the attach.
+ *
+ * The region is marked as the start of one attach.  The count goes up
+ * under the address-space lock, together with the region's publication,
+ * so a concurrent unmap cannot take it down first.
+ */
+int
+vmspace_map_sysv_shm(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size,
+	unsigned readonly,
+	struct file *file,
+	uintptr_t *mapped)
+{
+	struct vm_object *object;
+	struct vm_region *region;
+	uintptr_t start;
+	uint32_t prot;
+	int error;
+
+	/* Rejects incomplete requests before taking a shared-object reference. */
+	if (vm == NULL || vm == &kernel_vmspace || mapped == NULL ||
+	    file == NULL || size == 0 || (size & (PAGE_SIZE - 1U)) != 0)
+		return EINVAL;
+
+	/* Resolves the file's shared object before taking the VM metadata locks. */
+	error = vm_object_get_shared(file, &object);
+	if (error != 0)
+		return error;
+
+	/* A read-only attach asks for no write access. */
+	prot = HAL_SPACE_READ;
+	if (readonly == 0)
+		prot |= HAL_SPACE_WRITE;
+
+	/* Selects and publishes the region while the object excludes formatting. */
+	vm_metadata_enter();
+	rwlock_wlock(&vm->lock);
+
+	/* Chooses a free range, or takes the address the caller named. */
+	start = address;
+	error = 0;
+	if (address == 0)
+		error = vmspace_find_free_range_locked(vm, 0, size, PAGE_SIZE, &start);
+
+	/* Maps the file; a range that is taken reports EINVAL. */
+	region = NULL;
+	if (error == 0)
+		error = map_file_shared_flags_locked(vm, start, size, prot, file, 0, size, object, VM_REGION_SHARED | VM_REGION_SYSV_SHM, &region);
+
+	/* Counts the attach with the region's publication. */
+	if (error == 0) {
+		/* The file is open for writing, so a read-only attach must not become writable. */
+		if (readonly != 0)
+			region->max_prot &= ~(uint32_t)HAL_SPACE_WRITE;
+
+		/* Counts the attach, and publishes the new space. */
+		sysv_shm_region_attached(file);
+		vmspace_generation_advance_locked(vm);
+		*mapped = start;
+	}
+
+	rwlock_wunlock(&vm->lock);
+	vm_metadata_leave();
+
+	/* Releases failed preparation outside address-space locks. */
+	if (error != 0)
+		vm_object_put(object);
+
+	/* Reports publication or its exact failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Finds a System V attach in an address space.
+ *
+ * With address 0 the lowest attach is found.  The file's reference is
+ * taken under the lock, so it outlives a region unmapped afterwards.
+ */
+int
+vmspace_sysv_shm_find(
+	struct vmspace *vm,
+	uintptr_t address,
+	uintptr_t *start,
+	struct file **file)
+{
+	struct vm_region *region;
+	int error;
+
+	/* Rejects an incomplete request. */
+	if (vm == NULL || vm == &kernel_vmspace || start == NULL || file == NULL)
+		return EINVAL;
+
+	/* Looks the attach up under the address-space read lock. */
+	rwlock_rlock(&vm->lock);
+
+	/* Walks the regions, which are sorted by address, to the first mark. */
+	region = vm->regions;
+	while (region != NULL) {
+		if ((region->flags & VM_REGION_SYSV_SHM) != 0 &&
+		    (address == 0 || region->start == address))
+			break;
+		region = region->next;
+	}
+
+	/* Reports what is missing: no attach at all, or none at the address. */
+	if (region == NULL || region->file == NULL) {
+		if (address == 0)
+			error = ENOENT;
+		else
+			error = EINVAL;
+	} else {
+		*start = region->start;
+		file_ref(region->file);
+		*file = region->file;
+		error = 0;
+	}
+
+	rwlock_runlock(&vm->lock);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
  * Publishes captured cache pages as a private mapping, never MAP_SHARED.
  */
 int
@@ -1148,6 +1284,34 @@ vmspace_map_file_shared_locked(
 	struct vm_object *object,
 	struct vm_region **result)
 {
+	int error;
+
+	/* Maps the region as an ordinary shared mapping. */
+	error = map_file_shared_flags_locked(vm, start, size, prot, file, file_offset, data_size, object, VM_REGION_SHARED, result);
+	if (error != 0)
+		return error;
+
+	/* Reports successful publication. */
+	return 0;
+}
+
+/*
+ * Maps a shared file region with the given region flags; the caller holds
+ * the VM locks.
+ */
+static int
+map_file_shared_flags_locked(
+	struct vmspace *vm,
+	uintptr_t start,
+	size_t size,
+	uint32_t prot,
+	struct file *file,
+	off_t file_offset,
+	size_t data_size,
+	struct vm_object *object,
+	unsigned flags,
+	struct vm_region **result)
+{
 	struct vm_region *region;
 	int error;
 
@@ -1169,7 +1333,7 @@ vmspace_map_file_shared_locked(
 			   file_offset,
 			   start,
 			   data_size,
-			   VM_REGION_SHARED,
+			   flags,
 			   0,
 			   &region);
 	if (error != 0)
