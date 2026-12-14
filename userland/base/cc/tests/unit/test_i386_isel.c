@@ -48,7 +48,8 @@ static const char *const opcode_names[I386_OP_LIMIT] = {
 	"FLD", "FSTP", "FILD", "FISTP", "FARITH", "FCHS",
 	"FUCOMPP", "FNSTSW_AX", "SAHF", "FUCOMIP", "FPOP", "FNSTCW", "FLDCW",
 	"GOT_BASE",
-	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_CMPXCHG8B", "LOCK_ARITH"
+	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_CMPXCHG8B", "LOCK_ARITH",
+	"ATOMIC8"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3779,6 +3780,7 @@ test_operand_info_every_opcode(void)
 	seen[I386_RET]++;
 	seen[I386_RET_POP]++;
 	seen[I386_LOCK_CMPXCHG8B]++;
+	seen[I386_ATOMIC8]++;
 
 	/* Every opcode has exactly one description. */
 	for (opcode = 1;
