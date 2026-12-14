@@ -7875,6 +7875,470 @@ test_cas_operand_info(void)
 }
 
 /*
+ * The semantic tests of the atomic operations.
+ *
+ * The lowered function runs on the machine, whose compare and swap follows the instruction set manual (the flags of the memory
+ * minus Dc; equal memory takes Du, any other memory goes to Dc).  A pattern of bytes is put around the object before the run, so
+ * a write that is too wide or at the wrong place changes a byte the test looks at.
+ *
+ * Values referenced: [M68KPRM] CAS (the condition codes are set as CMP sets them; on a match Du is written to the destination,
+ * otherwise the destination is written to Dc).
+ */
+
+/* The bytes of the area the atomic tests work on, where in it the object and the place of the expected value are. */
+#define ATOMIC_AREA		32U
+#define ATOMIC_PLACE_OFFSET	24U
+
+/* The names of the operations of a read-modify-write, in the order of enum ir_rmw_op. */
+static const char *const atomic_rmw_names[6] = { "xchg", "add", "sub", "and", "or", "xor" };
+
+/* Fills the area with a pattern no operand of the tests equals. */
+static void
+atomic_pattern(
+	unsigned char *area)
+{
+	unsigned number;
+
+	/* A different byte at every place. */
+	for (number = 0;
+	     number < ATOMIC_AREA;
+	     number++)
+		area[number] = (unsigned char)(0xa5U + 37U * number);
+}
+
+/* Writes a value of size bytes at an offset of the area, the most significant byte first. */
+static void
+atomic_put(
+	unsigned char *area,
+	unsigned offset,
+	unsigned size,
+	uint32_t value)
+{
+	unsigned number;
+
+	/* The big endian image of the value. */
+	for (number = 0;
+	     number < size;
+	     number++)
+		area[offset + number] = (unsigned char)(value >> (8 * (size - 1 - number)));
+}
+
+/* Returns the offset of the object of a size in the area: a byte at an odd place, a half at 2 mod 4, a word at a multiple of 4. */
+static unsigned
+atomic_offset(
+	unsigned size)
+{
+	/* The places differ so that a wider access than the size reaches neighbours that differ. */
+	if (size == 1)
+		return 5;
+
+	if (size == 2)
+		return 6;
+
+	return 4;
+}
+
+/* Returns what a read-modify-write of the IR operation makes of an old value and an operand, cut to the width. */
+static uint32_t
+atomic_rmw_reference(
+	unsigned operation,
+	uint32_t old,
+	uint32_t operand,
+	unsigned size)
+{
+	uint32_t result;
+
+	/* The operation as C computes it; the width is cut afterwards. */
+	switch (operation) {
+	case IR_RMW_XCHG:
+		result = operand;
+		break;
+
+	case IR_RMW_ADD:
+		result = old + operand;
+		break;
+
+	case IR_RMW_SUB:
+		result = old - operand;
+		break;
+
+	case IR_RMW_AND:
+		result = old & operand;
+		break;
+
+	case IR_RMW_OR:
+		result = old | operand;
+		break;
+
+	default:
+		result = old ^ operand;
+		break;
+	}
+
+	return result & machine_mask(size);
+}
+
+/*
+ * Prepares function "f" of the atomic tests in the lowered form (0) or the allocated form (1); returns 0 when that failed.
+ *
+ * The allocated form is checked as allocated code is, unless the function has frame slots, which the machine addresses by slot and
+ * which the check wants resolved by the frame layout (tested on its own).
+ */
+static int
+atomic_prepare(
+	struct fixture *fx,
+	const char *text,
+	unsigned form,
+	int verify)
+{
+	const char *lines[2];
+	int status;
+
+	/* Reads and lowers the function. */
+	lines[0] = text;
+	lines[1] = NULL;
+	fixture_parse(fx, lines, 0);
+	if (!fx->parsed)
+		return 0;
+
+	fixture_lower(fx, "f");
+	if (!fx->lowered)
+		return 0;
+
+	/* The allocated form must pass the checks of the allocated code too. */
+	if (form == 1) {
+		status = cg_allocate(&fx->func, &m68k_cg_target_ops, 0, &fx->diag);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			show_log(fx->log);
+			return 0;
+		}
+
+		if (verify) {
+			status = cg_verify(&fx->func, &m68k_cg_target_ops, 1, &fx->diag);
+			CHECK_I64(status, 0);
+			if (status != 0) {
+				show_log(fx->log);
+				return 0;
+			}
+		}
+	}
+
+	/* Succeeded: ready to run. */
+	return 1;
+}
+
+/* Runs a function on the machine with the area as it is given; returns the result registers and leaves the area after the run in the machine. */
+static uint64_t
+atomic_run(
+	struct machine *machine,
+	const struct fixture *fx,
+	const unsigned char *area,
+	const uint32_t *words,
+	unsigned word_count,
+	uint64_t seed)
+{
+	uint64_t result;
+
+	/* The area is copied in after the machine is reset. */
+	machine_preload = area;
+	machine_preload_size = ATOMIC_AREA;
+	result = machine_run(machine, &fx->func, &fx->module, words, word_count, seed);
+	machine_preload = NULL;
+	machine_preload_size = 0;
+	semantic_runs++;
+	return result;
+}
+
+/* Runs each operation of a read-modify-write at each width, with the operand in a register and as a constant, on many values. */
+static void
+test_atomic_rmw_semantics(void)
+{
+	static const uint32_t constants[3] = { 0x35U, 0x1234U, 0x7ab3c5d1U };
+	struct fixture fx;
+	struct machine *machine;
+	struct zc_buf text;
+	unsigned char area[ATOMIC_AREA];
+	unsigned char want[ATOMIC_AREA];
+	uint32_t words[2];
+	uint32_t mask;
+	uint32_t old;
+	uint32_t operand;
+	uint32_t result;
+	uint64_t seed;
+	unsigned operation;
+	unsigned width;
+	unsigned size;
+	unsigned offset;
+	unsigned constant;
+	unsigned form;
+	unsigned first;
+	unsigned second;
+	unsigned total;
+	unsigned long failures_before;
+
+	machine = malloc(sizeof(*machine));
+	CHECK(machine != NULL);
+	if (machine == NULL)
+		return;
+
+	total = (unsigned)(sizeof(sample_values) / sizeof(sample_values[0]));
+	seed = 0x5a5a1234U;
+	for (operation = 0;
+	     operation < 6;
+	     operation++) {
+		for (width = 0;
+		     width < 3;
+		     width++) {
+			size = 1U << width;
+			mask = machine_mask(size);
+			offset = atomic_offset(size);
+			for (constant = 0;
+			     constant < 2;
+			     constant++) {
+				/* The operand is the second parameter, or the constant the text names. */
+				zc_buf_init(&text);
+				if (constant)
+					zc_buf_printf(&text, "func $f global (i32 v1) -> i%u {\nb0:\n  v2 = atomic.rmw.%s.i%u [v1], %lu seq_cst\n  ret v2\n}\n",
+						      size * 8, atomic_rmw_names[operation], size * 8, (unsigned long)(constants[width] & mask));
+				else
+					zc_buf_printf(&text, "func $f global (i32 v1, i%u v2) -> i%u {\nb0:\n  v3 = atomic.rmw.%s.i%u [v1], v2 seq_cst\n  ret v3\n}\n",
+						      size * 8, size * 8, atomic_rmw_names[operation], size * 8);
+
+				zc_buf_putc(&text, 0);
+				for (form = 0;
+				     form < 2;
+				     form++) {
+					if (!atomic_prepare(&fx, (const char *)text.data, form, 1)) {
+						fixture_close(&fx);
+						continue;
+					}
+
+					semantic_functions++;
+					failures_before = check_failures;
+					for (first = 0;
+					     first < total && check_failures == failures_before;
+					     first++) {
+						for (second = 0;
+						     second < total && check_failures == failures_before;
+						     second++) {
+							old = sample_values[first].low & mask;
+							operand = sample_values[second].low & mask;
+							if (constant)
+								operand = constants[width] & mask;
+
+							atomic_pattern(area);
+							atomic_put(area, offset, size, old);
+							memcpy(want, area, sizeof(want));
+							atomic_put(want, offset, size, atomic_rmw_reference(operation, old, operand, size));
+							words[0] = MACHINE_POINTER + offset;
+							words[1] = operand | (0xdeadbeefU & ~mask);
+							sim_random(&seed);
+							result = (uint32_t)(atomic_run(machine, &fx, area, words, constant ? 1 : 2, seed) >> 32) & mask;
+							if (machine->failed || result != old || memcmp(machine->memory + MACHINE_POINTER, want, ATOMIC_AREA) != 0) {
+								printf("  atomic rmw %s, %u bytes, %s, %s: old %08lx operand %08lx: result %08lx, the machine %s\n", atomic_rmw_names[operation], size,
+								       constant ? "constant" : "register", form ? "allocated" : "lowered", (unsigned long)old, (unsigned long)operand,
+								       (unsigned long)result, machine->failed ? "failed" : "ran");
+								CHECK(0);
+							}
+
+							/* A constant operand does not change with the second index. */
+							if (constant)
+								break;
+						}
+					}
+
+					fixture_close(&fx);
+				}
+
+				zc_buf_free(&text);
+			}
+		}
+	}
+
+	free(machine);
+}
+
+/* Runs the compare-and-exchange at each width on pairs of values where the expected value is the object's and where it is not. */
+static void
+test_cmpxchg_semantics(void)
+{
+	struct fixture fx;
+	struct machine *machine;
+	struct zc_buf text;
+	unsigned char area[ATOMIC_AREA];
+	unsigned char want[ATOMIC_AREA];
+	uint32_t words[3];
+	uint32_t mask;
+	uint32_t object;
+	uint32_t expected;
+	uint32_t desired;
+	uint32_t result;
+	uint64_t seed;
+	unsigned width;
+	unsigned size;
+	unsigned offset;
+	unsigned form;
+	unsigned first;
+	unsigned second;
+	unsigned equal;
+	unsigned total;
+	unsigned long failures_before;
+	int success;
+
+	machine = malloc(sizeof(*machine));
+	CHECK(machine != NULL);
+	if (machine == NULL)
+		return;
+
+	total = (unsigned)(sizeof(sample_values) / sizeof(sample_values[0]));
+	seed = 0x77c3e1U;
+	for (width = 0;
+	     width < 3;
+	     width++) {
+		size = 1U << width;
+		mask = machine_mask(size);
+		offset = atomic_offset(size);
+		zc_buf_init(&text);
+		zc_buf_printf(&text, "func $f global (i32 v1, i32 v2, i%u v3) -> i32 {\nb0:\n  v4 = cmpxchg.i%u [v1], [v2], v3 seq_cst seq_cst\n  ret v4\n}\n", size * 8, size * 8);
+		zc_buf_putc(&text, 0);
+		for (form = 0;
+		     form < 2;
+		     form++) {
+			if (!atomic_prepare(&fx, (const char *)text.data, form, 1)) {
+				fixture_close(&fx);
+				continue;
+			}
+
+			semantic_functions++;
+			failures_before = check_failures;
+			for (first = 0;
+			     first < total && check_failures == failures_before;
+			     first++) {
+				for (second = 0;
+				     second < total && check_failures == failures_before;
+				     second++) {
+					for (equal = 0;
+					     equal < 2;
+					     equal++) {
+						object = sample_values[first].low & mask;
+						expected = sample_values[second].low & mask;
+						if (equal)
+							expected = object;
+
+						desired = sample_values[(first + second + 3) % total].low & mask;
+						success = (object & mask) == (expected & mask);
+
+						/* The area before the run, and after it by the rule: a success writes the object, a failure writes the place. */
+						atomic_pattern(area);
+						atomic_put(area, offset, size, object);
+						atomic_put(area, ATOMIC_PLACE_OFFSET, size, expected);
+						memcpy(want, area, sizeof(want));
+						if (success)
+							atomic_put(want, offset, size, desired);
+						else
+							atomic_put(want, ATOMIC_PLACE_OFFSET, size, object);
+
+						words[0] = MACHINE_POINTER + offset;
+						words[1] = MACHINE_POINTER + ATOMIC_PLACE_OFFSET;
+						words[2] = desired | (0xdeadbeefU & ~mask);
+						sim_random(&seed);
+						result = (uint32_t)(atomic_run(machine, &fx, area, words, 3, seed) >> 32);
+						if (machine->failed || result != (uint32_t)success || memcmp(machine->memory + MACHINE_POINTER, want, ATOMIC_AREA) != 0) {
+							printf("  cmpxchg, %u bytes, %s: object %08lx expected %08lx desired %08lx: result %08lx, the machine %s\n", size, form ? "allocated" : "lowered",
+							       (unsigned long)object, (unsigned long)expected, (unsigned long)desired, (unsigned long)result, machine->failed ? "failed" : "ran");
+							CHECK(0);
+						}
+					}
+				}
+			}
+
+			fixture_close(&fx);
+		}
+
+		zc_buf_free(&text);
+	}
+
+	free(machine);
+}
+
+/* Runs the loops a front end makes for what the swap does not do in one step: a multiply and an add that starts from a stale expected value. */
+static void
+test_atomic_loop_semantics(void)
+{
+	static const char *const programs[2] = {
+		"func $f global (i32 v1) -> i32 {\n  slot s0 size 4 align 4 taken\nb0:\n  v2 = slotaddr s0\n  v3 = atomic.load.i32 [v1] seq_cst\n  store.i32 [v2+0], v3 align 4\n  br b1\n"
+		"b1:\n  v4 = load.i32 [v2+0] align 4\n  v5 = mul.i32 v4, 2\n  v6 = cmpxchg.i32 [v1], [v2], v5 seq_cst seq_cst\n  cbr v6, b2, b1\nb2:\n  ret v4\n}\n",
+		"func $f global (i32 v1) -> i32 {\n  slot s0 size 4 align 4 taken\nb0:\n  v2 = slotaddr s0\n  v3 = atomic.load.i32 [v1] seq_cst\n  v7 = xor.i32 v3, 5\n  store.i32 [v2+0], v7 align 4\n  br b1\n"
+		"b1:\n  v4 = load.i32 [v2+0] align 4\n  v5 = add.i32 v4, 3\n  v6 = cmpxchg.i32 [v1], [v2], v5 seq_cst seq_cst\n  cbr v6, b2, b1\nb2:\n  ret v4\n}\n"
+	};
+	struct fixture fx;
+	struct machine *machine;
+	unsigned char area[ATOMIC_AREA];
+	unsigned char want[ATOMIC_AREA];
+	uint32_t words[1];
+	uint32_t object;
+	uint32_t result;
+	uint32_t after;
+	uint64_t seed;
+	unsigned program;
+	unsigned form;
+	unsigned number;
+	unsigned total;
+	unsigned long failures_before;
+
+	machine = malloc(sizeof(*machine));
+	CHECK(machine != NULL);
+	if (machine == NULL)
+		return;
+
+	total = (unsigned)(sizeof(sample_values) / sizeof(sample_values[0]));
+	seed = 0x31415926U;
+	for (program = 0;
+	     program < 2;
+	     program++) {
+		for (form = 0;
+		     form < 2;
+		     form++) {
+			if (!atomic_prepare(&fx, programs[program], form, 0)) {
+				fixture_close(&fx);
+				continue;
+			}
+
+			semantic_functions++;
+			failures_before = check_failures;
+			for (number = 0;
+			     number < total && check_failures == failures_before;
+			     number++) {
+				object = sample_values[number].low;
+				after = object * 2U;
+				if (program == 1)
+					after = object + 3U;
+
+				atomic_pattern(area);
+				atomic_put(area, 4, 4, object);
+				memcpy(want, area, sizeof(want));
+				atomic_put(want, 4, 4, after);
+				words[0] = MACHINE_POINTER + 4;
+				sim_random(&seed);
+				result = (uint32_t)(atomic_run(machine, &fx, area, words, 1, seed) >> 32);
+
+				/* The loop gives back the value it changed, and the stale first try cost nothing. */
+				if (machine->failed || result != object || memcmp(machine->memory + MACHINE_POINTER, want, ATOMIC_AREA) != 0) {
+					printf("  atomic loop %u, %s: object %08lx: result %08lx, the machine %s\n", program, form ? "allocated" : "lowered", (unsigned long)object,
+					       (unsigned long)result, machine->failed ? "failed" : "ran");
+					CHECK(0);
+				}
+			}
+
+			fixture_close(&fx);
+		}
+	}
+
+	free(machine);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -7933,6 +8397,9 @@ main(void)
 	test_fence_empty();
 	test_atomic_wide();
 	test_cas_operand_info();
+	test_atomic_rmw_semantics();
+	test_cmpxchg_semantics();
+	test_atomic_loop_semantics();
 	test_every_ir_opcode_covered();
 
 	/* The semantic tests must have run the functions they build, on enough inputs. */
