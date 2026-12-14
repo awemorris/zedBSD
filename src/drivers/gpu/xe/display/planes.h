@@ -203,8 +203,12 @@ struct xe_planes_pipe {
  * _LUMA), the plane (1 to XE_PLANES_PIPE_PLANES; 0 before the plan gives
  * one), the source's size in the surface's own samples (for the CbCr half,
  * half the picture's, rounded down), the size it covers on the pipe in
- * pixels, the bytes of a sample (4, 2 or 1), and how it lies
- * (XE_PLANES_LINEAR, _TILE4, or _EITHER for the desktop alone).
+ * pixels, the bytes of a sample (4, 2 or 1), how it lies
+ * (XE_PLANES_LINEAR, _TILE4, or _EITHER for the desktop alone), and the
+ * source size the scale of its rates is taken from (rate_src_width and
+ * rate_src_height: the picture's luma source for the CbCr half, so both
+ * halves of a picture cost what the picture costs, as Linux's do; 0 for
+ * either: the surface's own source size).
  *
  * A value: copied, never shared.
  */
@@ -217,6 +221,8 @@ struct xe_planes_surface {
 	uint32_t dst_height;
 	unsigned cpp;
 	unsigned layout;
+	uint32_t rate_src_width;
+	uint32_t rate_src_height;
 };
 
 /*
@@ -301,7 +307,8 @@ struct xe_plane_arrangement {
  *     cpp 4, desktop_layout.  With a picture: the CbCr half (src
  *     src_width / 2 by src_height / 2, cpp 2) and the Y half (src
  *     src_width by src_height, cpp 1), both with the picture's dst size and
- *     layout.
+ *     layout and with the picture's src_width by src_height as the source
+ *     size their rates' scale is taken from (rate_src_*).
  *  2. The planes: NONE puts the desktop on plane 1; UNDER the CbCr half on
  *     1, the desktop on 2, the Y half on XE_PLANES_Y_FIRST; OVER the desktop
  *     on 1, the CbCr half on 2, the Y half on XE_PLANES_Y_FIRST.
@@ -436,11 +443,12 @@ drv_xe_planes_ddb(
 
 /*
  * Reports a surface's pixel rate in kHz on a pipe of the given pixel
- * rate: the pipe's rate times the source's area over the area it is shown
- * at, each side of the destination taken as at most the source's (a picture
- * shown larger costs no more than at its size), rounded up; 0 for an empty
- * source or destination.  In 64 bits; a result above 0xffffffff is
- * reported as 0xffffffff.
+ * rate: the pipe's rate times the area of the surface's rate source (its
+ * rate_src_* size, or its own source when either is 0) over the area it is
+ * shown at, each side of the destination taken as at most the rate
+ * source's (a picture shown larger costs no more than at its size),
+ * rounded up; 0 for an empty source, rate source or destination.  In 64
+ * bits; a result above 0xffffffff is reported as 0xffffffff.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_plane.c (intel_adjusted_rate(),
@@ -453,10 +461,12 @@ drv_xe_planes_pixel_rate(
 
 /*
  * Reports a surface's relative data rate, its share of the leftover
- * display buffer: src_width * src_height * cpp, adjusted as
- * drv_xe_planes_pixel_rate() adjusts a rate (times the source's area over
- * the destination's, each destination side at most the source's, rounded
- * up); 0 for an empty source or destination.  In 64 bits.
+ * display buffer: src_width * src_height * cpp (the surface's own source),
+ * adjusted as drv_xe_planes_pixel_rate() adjusts a rate (times the rate
+ * source's area over the destination's, each destination side at most the
+ * rate source's, rounded up); 0 for an empty source, rate source or
+ * destination.  In 64 bits; a result above the largest 64-bit value is
+ * reported as the largest.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/intel_plane.c
