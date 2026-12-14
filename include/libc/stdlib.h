@@ -15,6 +15,47 @@ extern "C" {
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 #define RAND_MAX 2147483647
+/*
+ * The wait status macros of <sys/wait.h> and the open flags of <fcntl.h>
+ * that <stdlib.h> must also define (system(), mkostemp() and posix_openpt()
+ * take or return them).  Each is spelled exactly as in its own header, so a
+ * program may include both.
+ */
+#ifndef WNOHANG
+#define WIFEXITED(status) (((status) & 0x7f) == 0)
+#define WEXITSTATUS(status) (((status) >> 8) & 0xff)
+#define WIFSIGNALED(status) ((((status) & 0x7f) != 0) && (((status) & 0x7f) != 0x7f))
+#define WTERMSIG(status) ((status) & 0x7f)
+#define WIFSTOPPED(status) (((status) & 0xff) == 0x7f)
+#define WSTOPSIG(status) (((status) >> 8) & 0xff)
+#define WCOREDUMP(status) (((status) & 0x80) != 0)
+#define WNOHANG 0x0001
+#define WUNTRACED 0x0002
+#endif
+#ifndef O_RDWR
+#define O_RDWR      0x0002
+#endif
+#ifndef O_APPEND
+#define O_APPEND    0x0800
+#endif
+#ifndef O_CLOEXEC
+#define O_CLOEXEC   0x4000
+#endif
+#ifndef O_NOCTTY
+#define O_NOCTTY    0x8000
+#endif
+#ifndef O_DSYNC
+#define O_DSYNC     0x10000
+#endif
+#ifndef O_SYNC
+#define O_SYNC      0x20000
+#endif
+#ifndef O_CLOFORK
+#define O_CLOFORK   0x80000
+#endif
+#ifndef O_RSYNC
+#define O_RSYNC	O_SYNC
+#endif
 
 typedef struct {
 	int quot, rem;
