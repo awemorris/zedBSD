@@ -19,6 +19,13 @@ extern "C" {
 #include <sys/types.h>
 
 #include <uapi/unistd.h>
+/* The open flags that <unistd.h> must also define, spelled as in <fcntl.h>. */
+#ifndef O_CLOEXEC
+#define O_CLOEXEC   0x4000
+#endif
+#ifndef O_CLOFORK
+#define O_CLOFORK   0x80000
+#endif
 
 /* zedBSD closes the descriptor before completing the close operation. */
 #define POSIX_CLOSE_RESTART 0
