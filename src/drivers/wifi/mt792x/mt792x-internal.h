@@ -392,6 +392,15 @@ struct mt792x_controller {
 	/* The last number given to a channel reservation. */
 	uint8_t roc_token_seq;
 	uint8_t reserved_roc[7];
+	/*
+	 * Where the radio builds the commands that do not fit a small stack
+	 * buffer (the scan request is over 1 KB).  Used with the lifecycle lock
+	 * held, one command at a time; the command is copied to the ring before
+	 * the lock is released.
+	 */
+	uint8_t radio_payload[MT792X_MCU_PAYLOAD_MAX];
+	/* When a command that did not fit was last logged. */
+	uint64_t radio_build_log_ticks;
 
 	/* Written by mt792x-recover. */
 	enum mt792x_fatal fatal;
