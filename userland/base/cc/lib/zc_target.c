@@ -412,3 +412,43 @@ zc_target_for_machine(
 	/* Reports a machine none of the targets has. */
 	return NULL;
 }
+
+/*
+ * Returns the widest atomic access, in bytes, that code for the target with
+ * the features does with its own instructions: 0, 4 or 8.
+ */
+unsigned
+zc_target_atomic_inline_max(
+	const struct zc_target *target,
+	unsigned features)
+{
+	/* The widths follow the instructions each CPU has: no default, so a new CPU is a compiler warning. */
+	switch (target->arch) {
+	case ZC_ARCH_X86_64:
+	case ZC_ARCH_ARM64:
+	case ZC_ARCH_RISCV64:
+	case ZC_ARCH_PPC64:
+		/* Succeeded: the 64-bit CPUs do 8 bytes. */
+		return 8;
+
+	case ZC_ARCH_I386:
+		/* CMPXCHG8B is from the 586, CMPXCHG and XADD from the 486; a 386 has neither. */
+		if ((features & ZC_FEAT_X86_586) != 0)
+			return 8;
+
+		if ((features & ZC_FEAT_X86_486) != 0)
+			return 4;
+
+		/* Succeeded: the 386 does none in its own instructions. */
+		return 0;
+
+	case ZC_ARCH_PPC32:
+	case ZC_ARCH_M68K:
+		/* lwarx and stwcx. (PowerPC) and CAS (m68k) reach 4 bytes. */
+		return 4;
+	}
+
+	/* An arch outside the enumeration is a broken table. */
+	zc_internal_error(__FILE__, __LINE__, "target with an unknown arch");
+	return 0;
+}

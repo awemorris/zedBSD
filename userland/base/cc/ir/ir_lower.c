@@ -27,6 +27,12 @@
  * widens or narrows around the 32-bit helper.  What a target does with an
  * operation that has no rule is its back end's business.
  *
+ * An atomic operation wider than the target does in its own instructions
+ * (zc_target_atomic_inline_max) becomes a call of the sized __atomic_*
+ * function of the C library.  Those names are made when the call is written,
+ * not listed by the target, so a module that uses no atomic operation keeps
+ * every symbol number it had.
+ *
  * The result must give the same answers in the interpreter as the module it
  * was made from, which has the instructions: the interpreter computes each
  * helper itself in the way the instruction does, and traps on the same
@@ -38,6 +44,7 @@
  */
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "lib/zc.h"
@@ -173,6 +180,8 @@ static int emit_helper_call(struct ir_module *module, struct ir_func *func, stru
 static int lower_compare(struct ir_module *module, struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst);
 static int lower_narrow_conversion(struct ir_module *module, struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst);
 static int emit_runtime_call(struct ir_module *module, struct zc_vec *out, const struct ir_inst *inst, const char *name, enum ir_type result_type, ir_vreg result, unsigned arg_count, const struct ir_operand *values, const enum ir_type *types);
+static int lower_atomic(struct ir_module *module, struct ir_func *func, struct zc_vec *out, const struct ir_inst *inst);
+static void emit_call_symbol(struct ir_module *module, struct zc_vec *out, const struct ir_inst *inst, uint32_t symbol, enum ir_type result_type, ir_vreg result, unsigned arg_count, const struct ir_operand *values, const enum ir_type *types);
 static uint32_t runtime_symbol(const struct ir_module *module, const char *name, const struct zc_loc *loc);
 static struct ir_inst *push_inst(struct zc_vec *out, enum ir_op op, enum ir_type type, const struct zc_loc *loc);
 
@@ -412,6 +421,13 @@ lower_instruction(
 		/* A conversion with a narrow integer goes through the 32-bit helper. */
 		return lower_narrow_conversion(module, func, out, inst);
 
+	case IR_ATOMIC_LOAD:
+	case IR_ATOMIC_STORE:
+	case IR_ATOMIC_RMW:
+	case IR_CMPXCHG:
+		/* An atomic access wider than the target's instructions reaches the C library. */
+		return lower_atomic(module, func, out, inst);
+
 	default:
 		/* Every other operation stays: the back ends do it, or it is not arithmetic. */
 		return 0;
@@ -604,6 +620,121 @@ lower_narrow_conversion(
 }
 
 /*
+ * The names of the sized library functions of the read-modify-write
+ * operations, in the order of enum ir_rmw_op.
+ */
+static const char *const lower_rmw_names[] = {
+	"exchange", "fetch_add", "fetch_sub", "fetch_and", "fetch_or", "fetch_xor"
+};
+
+/*
+ * Rewrites an atomic operation wider than the target's instructions as a
+ * call of the library's function of the same size: 1 when it was rewritten,
+ * 0 when the target does it in instructions (or the type is not an integer).
+ *
+ * The functions take the object's address, the values, and the memory
+ * order as an int equal to the enumeration value (C17 7.17.3 and the
+ * library's __ATOMIC_* agree).  A compare-exchange returns a _Bool, which the
+ * call takes as an I8 and widens to the I32 truth value of the instruction.
+ */
+static int
+lower_atomic(
+	struct ir_module *module,
+	struct ir_func *func,
+	struct zc_vec *out,
+	const struct ir_inst *inst)
+{
+	char name[40];
+	struct ir_operand values[5];
+	enum ir_type types[5];
+	struct ir_inst *widen;
+	enum ir_type pointer;
+	const char *operation;
+	unsigned width;
+	unsigned size;
+	uint32_t symbol;
+	ir_vreg flag;
+
+	/* An integer access no wider than the target's instructions stays an instruction. */
+	if (!ir_type_is_int(inst->type))
+		return 0;
+
+	size = ir_type_size(inst->type);
+	width = zc_target_atomic_inline_max(module->target, module->features);
+	if (size <= width)
+		return 0;
+
+	/* The address comes first in every function, the order last. */
+	pointer = ir_pointer_type(module);
+	values[0] = inst->a[0];
+	types[0] = pointer;
+
+	switch (inst->op) {
+	case IR_ATOMIC_LOAD:
+		operation = "load";
+		values[1] = ir_opd_imm((uint64_t)inst->order);
+		types[1] = IR_I32;
+		break;
+
+	case IR_ATOMIC_STORE:
+		operation = "store";
+		values[1] = inst->a[1];
+		types[1] = inst->type;
+		values[2] = ir_opd_imm((uint64_t)inst->order);
+		types[2] = IR_I32;
+		break;
+
+	case IR_ATOMIC_RMW:
+		operation = lower_rmw_names[inst->rmw_op];
+		values[1] = inst->a[1];
+		types[1] = inst->type;
+		values[2] = ir_opd_imm((uint64_t)inst->order);
+		types[2] = IR_I32;
+		break;
+
+	default:
+		/* A compare-exchange: the object, the expected value's address, the desired value and the two orders. */
+		operation = "compare_exchange";
+		values[1] = inst->a[1];
+		types[1] = pointer;
+		values[2] = inst->a[2];
+		types[2] = inst->type;
+		values[3] = ir_opd_imm((uint64_t)inst->order);
+		types[3] = IR_I32;
+		values[4] = ir_opd_imm((uint64_t)inst->failure_order);
+		types[4] = IR_I32;
+		break;
+	}
+
+	/* The function's symbol is made now, so it follows every symbol the module had. */
+	snprintf(name, sizeof(name), "__atomic_%s_%u", operation, size);
+	symbol = ir_symbol_get(module, name, IR_SYM_FUNCTION);
+
+	/* A compare-exchange takes the library's _Bool in an I8 and widens it. */
+	if (inst->op == IR_CMPXCHG) {
+		flag = ir_vreg_new(func, IR_I8);
+		emit_call_symbol(module, out, inst, symbol, IR_I8, flag, 5, values, types);
+		widen = push_inst(out, IR_ZEXT, IR_I32, &inst->loc);
+		widen->from_type = IR_I8;
+		widen->result = inst->result;
+		widen->a[0] = ir_opd_vreg(flag);
+		return 1;
+	}
+
+	/* A store returns nothing. */
+	if (inst->op == IR_ATOMIC_STORE) {
+		emit_call_symbol(module, out, inst, symbol, IR_VOID, 0, 3, values, types);
+		return 1;
+	}
+
+	/* The others return the value of the object's type: the loaded or the old value. */
+	emit_call_symbol(module, out, inst, symbol, inst->type, inst->result, (inst->op == IR_ATOMIC_LOAD) ? 2 : 3, values, types);
+
+	/* Succeeded: the operation is a call. */
+	return 1;
+}
+
+/*
  * Appends a call of the runtime function name: arguments of the given
  * types with no extension, a fixed argument list, and the result register.
  * Returns 0, or -1 after a diagnostic when the target does not list the
@@ -621,15 +752,40 @@ emit_runtime_call(
 	const struct ir_operand *values,
 	const enum ir_type *types)
 {
-	struct ir_call *call;
-	struct ir_inst *call_inst;
 	uint32_t symbol;
-	unsigned arg_number;
 
 	/* Finds the helper's symbol, which the module holds from its start. */
 	symbol = runtime_symbol(module, name, &inst->loc);
 	if (symbol == IR_NONE)
 		return -1;
+
+	/* Appends the call of that symbol. */
+	emit_call_symbol(module, out, inst, symbol, result_type, result, arg_count, values, types);
+
+	/* Succeeded: the call is appended. */
+	return 0;
+}
+
+/*
+ * Appends a direct call of a function symbol: prototyped, fixed, with
+ * arguments of the given types and no extension, at the location of the
+ * instruction it stands for.
+ */
+static void
+emit_call_symbol(
+	struct ir_module *module,
+	struct zc_vec *out,
+	const struct ir_inst *inst,
+	uint32_t symbol,
+	enum ir_type result_type,
+	ir_vreg result,
+	unsigned arg_count,
+	const struct ir_operand *values,
+	const enum ir_type *types)
+{
+	struct ir_call *call;
+	struct ir_inst *call_inst;
+	unsigned arg_number;
 
 	/* Describes the call: a direct call of a prototyped function with exactly these arguments. */
 	call = ir_call_new(module, arg_count);
@@ -647,9 +803,6 @@ emit_runtime_call(
 	call_inst = push_inst(out, IR_CALL, result_type, &inst->loc);
 	call_inst->result = result;
 	call_inst->call = call;
-
-	/* Succeeded: the call is appended. */
-	return 0;
 }
 
 /*

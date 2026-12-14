@@ -269,6 +269,56 @@ static const struct helper_entry helper_table[] = {
 };
 
 /*
+ * The shapes of the sized atomic functions of the C library, which an
+ * atomic operation wider than the target's instructions was rewritten into.
+ */
+enum atomic_form {
+	ATOMIC_FORM_LOAD,		/* T f(ptr, int) */
+	ATOMIC_FORM_STORE,		/* void f(ptr, T, int) */
+	ATOMIC_FORM_RMW,		/* T f(ptr, T, int): the old value */
+	ATOMIC_FORM_COMPARE_EXCHANGE	/* i8 f(ptr, ptr, T, int, int) */
+};
+
+/*
+ * One sized atomic function: its name, shape, the operation of a
+ * read-modify-write, the type T of the object and the type of the result.
+ */
+struct atomic_helper_entry {
+	const char *name;
+	enum atomic_form form;
+	enum ir_rmw_op rmw;
+	enum ir_type value;
+	enum ir_type result;
+};
+
+/*
+ * The nine functions of one size: load, store, exchange, compare_exchange and
+ * the five fetch operations.  An operation is a trap on a call whose types
+ * differ from the shape.
+ */
+#define ATOMIC_ENTRIES(size, type) \
+	{ "__atomic_load_" #size, ATOMIC_FORM_LOAD, IR_RMW_XCHG, type, type }, \
+	{ "__atomic_store_" #size, ATOMIC_FORM_STORE, IR_RMW_XCHG, type, IR_VOID }, \
+	{ "__atomic_exchange_" #size, ATOMIC_FORM_RMW, IR_RMW_XCHG, type, type }, \
+	{ "__atomic_compare_exchange_" #size, ATOMIC_FORM_COMPARE_EXCHANGE, IR_RMW_XCHG, type, IR_I8 }, \
+	{ "__atomic_fetch_add_" #size, ATOMIC_FORM_RMW, IR_RMW_ADD, type, type }, \
+	{ "__atomic_fetch_sub_" #size, ATOMIC_FORM_RMW, IR_RMW_SUB, type, type }, \
+	{ "__atomic_fetch_and_" #size, ATOMIC_FORM_RMW, IR_RMW_AND, type, type }, \
+	{ "__atomic_fetch_or_" #size, ATOMIC_FORM_RMW, IR_RMW_OR, type, type }, \
+	{ "__atomic_fetch_xor_" #size, ATOMIC_FORM_RMW, IR_RMW_XOR, type, type }
+
+/*
+ * The sized atomic functions the interpreter runs itself, in a run of one
+ * thread: the order arguments are not looked at.
+ */
+static const struct atomic_helper_entry atomic_helper_table[] = {
+	ATOMIC_ENTRIES(1, IR_I8),
+	ATOMIC_ENTRIES(2, IR_I16),
+	ATOMIC_ENTRIES(4, IR_I32),
+	ATOMIC_ENTRIES(8, IR_I64)
+};
+
+/*
  * One region of interpreted memory: its base address, size, bytes, kind
  * (global, function, heap, stack), whether it is still live, and its owner.
  *
@@ -415,6 +465,9 @@ static int exec_builtin(struct interp *interp, const char *name, const uint64_t 
 static int builtin_printf(struct interp *interp, const uint64_t *args, unsigned count, uint64_t *result);
 static const struct helper_entry *helper_find(const char *name);
 static int helper_signature_ok(const struct helper_entry *helper, const struct ir_call *call);
+static const struct atomic_helper_entry *atomic_helper_find(const char *name);
+static int atomic_helper_signature_ok(const struct interp *interp, const struct atomic_helper_entry *helper, const struct ir_call *call);
+static int exec_atomic_helper(struct interp *interp, const struct ir_inst *inst, const struct atomic_helper_entry *helper, const uint64_t *args, uint64_t *value);
 static int exec_helper(struct interp *interp, const struct ir_inst *inst, const struct helper_entry *helper, const uint64_t *args, const struct zc_fp *fargs, uint64_t *value, struct zc_fp *fvalue);
 static int helper_integer(struct interp *interp, const struct ir_inst *inst, const struct helper_entry *helper, const uint64_t *args, uint64_t *value);
 static int helper_to_int(struct interp *interp, const struct ir_inst *inst, const struct helper_entry *helper, const struct zc_fp *fargs, uint64_t *value);
@@ -2719,6 +2772,7 @@ exec_call(
 	const struct ir_call_arg *arg;
 	const struct ir_symbol *symbol;
 	const struct helper_entry *helper;
+	const struct atomic_helper_entry *atomic;
 	struct interp_region *region;
 	struct zc_fp *fargs;
 	struct zc_fp fvalue;
@@ -2762,13 +2816,19 @@ exec_call(
 	value = 0;
 	memset(&fvalue, 0, sizeof(fvalue));
 	helper = NULL;
-	if (symbol->func == NULL)
+	atomic = NULL;
+	if (symbol->func == NULL) {
 		helper = helper_find(symbol->name);
+		if (helper == NULL)
+			atomic = atomic_helper_find(symbol->name);
+	}
 
 	if (symbol->func != NULL) {
 		status = interp_call(interp, symbol->func, args, fargs, call, frame, NULL, NULL);
 	} else if (helper != NULL) {
 		status = exec_helper(interp, inst, helper, args, fargs, &value, &fvalue);
+	} else if (atomic != NULL) {
+		status = exec_atomic_helper(interp, inst, atomic, args, &value);
 	} else {
 		status = exec_builtin(interp, symbol->name, args, count, &value);
 	}
@@ -3288,6 +3348,165 @@ helper_find(
 
 	/* No helper has this name. */
 	return NULL;
+}
+
+/*
+ * Returns the sized atomic function named name, or NULL when it is not one.
+ */
+static const struct atomic_helper_entry *
+atomic_helper_find(
+	const char *name)
+{
+	size_t index;
+	int difference;
+
+	/* Looks through the table for the name. */
+	for (index = 0;
+	     index < ZC_COUNTOF(atomic_helper_table);
+	     index++) {
+		difference = strcmp(name, atomic_helper_table[index].name);
+		if (difference == 0)
+			return &atomic_helper_table[index];
+	}
+
+	/* No sized atomic function has this name. */
+	return NULL;
+}
+
+/*
+ * Reports whether a call's result and argument types are the shape of the
+ * sized atomic function: 1 when they match, 0 otherwise.
+ *
+ * The address arguments are of the target's pointer type, the order
+ * arguments are ints.
+ */
+static int
+atomic_helper_signature_ok(
+	const struct interp *interp,
+	const struct atomic_helper_entry *helper,
+	const struct ir_call *call)
+{
+	enum ir_type expected[5];
+	unsigned count;
+	unsigned index;
+
+	/* The address is first in every shape. */
+	expected[0] = interp->pointer_type;
+
+	/* The rest of the argument types by shape. */
+	switch (helper->form) {
+	case ATOMIC_FORM_LOAD:
+		expected[1] = IR_I32;
+		count = 2;
+		break;
+
+	case ATOMIC_FORM_STORE:
+	case ATOMIC_FORM_RMW:
+		expected[1] = helper->value;
+		expected[2] = IR_I32;
+		count = 3;
+		break;
+
+	default:
+		expected[1] = interp->pointer_type;
+		expected[2] = helper->value;
+		expected[3] = IR_I32;
+		expected[4] = IR_I32;
+		count = 5;
+		break;
+	}
+
+	if (call->arg_count != count || call->ret_type != helper->result)
+		return 0;
+
+	for (index = 0;
+	     index < count;
+	     index++) {
+		if (call->args[index].type != expected[index])
+			return 0;
+	}
+
+	/* The types are the function's. */
+	return 1;
+}
+
+/*
+ * Runs a sized atomic function of the C library for the call inst, with the
+ * meaning of the instruction it stands for: one thread, the object checked
+ * like an atomic load or store, the orders ignored.
+ *
+ * An integer result goes to *value.  Returns 0, or 1 when the run stopped on
+ * a trap (a call of other types than the function takes, an object out of
+ * bounds or read-only).
+ */
+static int
+exec_atomic_helper(
+	struct interp *interp,
+	const struct ir_inst *inst,
+	const struct atomic_helper_entry *helper,
+	const uint64_t *args,
+	uint64_t *value)
+{
+	unsigned char *bytes;
+	unsigned char *expected_bytes;
+	uint64_t old;
+	uint64_t updated;
+	unsigned size;
+	int is_write;
+	int checked;
+	int ok;
+
+	/* A call that does not match the function's types is not run. */
+	ok = atomic_helper_signature_ok(interp, helper, inst->call);
+	if (!ok)
+		return trap_named(interp, inst, "bad call of runtime function", helper->name);
+
+	/* A load reads the object; every other function may write it. */
+	size = ir_type_size(helper->value);
+	is_write = helper->form != ATOMIC_FORM_LOAD;
+	checked = region_access(interp, args[0], size, is_write, &bytes);
+	if (checked != ACCESS_OK)
+		return trap_access(interp, inst, checked, is_write);
+
+	old = zc_get_endian(bytes, size, interp->big_endian);
+
+	/* Runs by shape; a write keeps the low size bytes of the value. */
+	switch (helper->form) {
+	case ATOMIC_FORM_LOAD:
+		*value = old;
+		break;
+
+	case ATOMIC_FORM_STORE:
+		zc_put_endian(bytes, args[1], size, interp->big_endian);
+		break;
+
+	case ATOMIC_FORM_RMW:
+		if (atomic_rmw_value(helper->rmw, old, args[1], &updated) != 0)
+			return trap(interp, inst, "unknown atomic operation");
+
+		zc_put_endian(bytes, updated, size, interp->big_endian);
+		*value = old;
+		break;
+
+	default:
+		/* A compare-exchange reads the expected value through its pointer too, and writes the object's value back on a mismatch. */
+		checked = region_access(interp, args[1], size, 1, &expected_bytes);
+		if (checked != ACCESS_OK)
+			return trap_access(interp, inst, checked, 1);
+
+		if (old == zc_get_endian(expected_bytes, size, interp->big_endian)) {
+			zc_put_endian(bytes, args[2], size, interp->big_endian);
+			*value = 1;
+		} else {
+			zc_put_endian(expected_bytes, old, size, interp->big_endian);
+			*value = 0;
+		}
+
+		break;
+	}
+
+	/* Succeeded: the function is done. */
+	return 0;
 }
 
 /*
