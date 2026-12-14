@@ -360,7 +360,7 @@ check_assembles(
 
 		/* A line that names a symbol or a label has a field the assembler leaves to the linker, so only its mnemonic is compared. */
 		exact = 1;
-		if (strstr(line, "sym_") != NULL || strstr(line, ".L") != NULL || strchr(line, '@') != NULL)
+		if (strstr(line, "sym_") != NULL || strstr(line, ".L") != NULL || strchr(line, '@') != NULL || strstr(line, "_GLOBAL_OFFSET_TABLE_") != NULL)
 			exact = 0;
 
 		/* A branch or a call has the distance to its target as its operand in the decoder's text. */
@@ -1029,6 +1029,87 @@ test_emit_jump_table(void)
 	fixture_close(&fx);
 }
 
+/*
+ * Checks position-independent code: the lines that put the global offset table's start in ebx, the distance of a symbol from
+ * it (a symbol operand with ebx as its base), the slot of a symbol, the call through the PLT, and the jump table of
+ * distances from the table.
+ */
+static void
+test_emit_pic(void)
+{
+	static const char *const expected[] = {
+		".L@.0:",
+		"\tcall\t.L@.g0",
+		".L@.g0:",
+		"\tpopl\t%ebx",
+		"\taddl\t$_GLOBAL_OFFSET_TABLE_+1, %ebx",
+		"\tleal\tsym_d@GOTOFF(%ebx), %eax",
+		"\tmovl\tsym_d@GOTOFF+4(%ebx), %ecx",
+		"\tmovl\t%ecx, sym_d@GOTOFF+8(%ebx)",
+		"\tmovl\tsym_d@GOT(%ebx), %edx",
+		"\tcall\tsym_g@PLT",
+		"\tret",
+		NULL
+	};
+	static const char *const table_expected[] = {
+		".L@.0:",
+		"\tmovl\t.L@.j0@GOTOFF(%ebx,%eax,4), %eax",
+		"\taddl\t%ebx, %eax",
+		"\tjmp\t*%eax",
+		"\t.p2align\t2",
+		".L@.j0:",
+		"\t.long\t.L@.1@GOTOFF",
+		"\t.long\t.L@.2@GOTOFF",
+		".L@.1:",
+		"\tret",
+		".L@.2:",
+		"\tret",
+		NULL
+	};
+	struct emit_fixture fx;
+	struct cg_block *block;
+	struct cg_operand slot;
+	struct cg_operand distance;
+	uint32_t symbol;
+
+	/* The table's pointer, the references to a symbol in the three ways, and the call. */
+	fixture_open(&fx);
+	fx.module.pic = 1;
+	symbol = fx.data_symbol + 1;
+	block = cg_block_new(&fx.func);
+	cg_append(block, I386_GOT_BASE, 1, NULL)->op[0] = reg4(I386_EBX);
+	distance = cg_opd_symmem(symbol, 0, CG_REF_PCREL, 4);
+	distance.u.mem.base = I386_EBX;
+	add2(block, I386_LEA, reg4(I386_EAX), distance);
+	distance = cg_opd_symmem(symbol, 4, CG_REF_PCREL, 4);
+	distance.u.mem.base = I386_EBX;
+	add2(block, I386_MOV, reg4(I386_ECX), distance);
+	distance = cg_opd_symmem(symbol, 8, CG_REF_PCREL, 4);
+	distance.u.mem.base = I386_EBX;
+	add2(block, I386_MOV, distance, reg4(I386_ECX));
+	slot = cg_opd_symmem(symbol, 0, CG_REF_GOT, 4);
+	slot.u.mem.base = I386_EBX;
+	add2(block, I386_MOV, reg4(I386_EDX), slot);
+	add2(block, I386_CALL, cg_opd_sym(fx.call_symbol + 1, 0, CG_REF_CALL), imm(0));
+	add1(block, I386_RET, imm(0));
+	expect_text("pic", &fx, expected);
+	fixture_close(&fx);
+
+	/* The jump table holds the blocks' distances from the table and the jump adds the table's start to the entry. */
+	fixture_open(&fx);
+	fx.module.pic = 1;
+	block = cg_block_new(&fx.func);
+	add2(block, I386_JMP_TABLE, reg4(I386_EAX), imm(0));
+	add1(block, I386_JT_TARGET, cg_opd_block(1));
+	add1(block, I386_JT_TARGET, cg_opd_block(2));
+	block = cg_block_new(&fx.func);
+	add1(block, I386_RET, imm(0));
+	block = cg_block_new(&fx.func);
+	add1(block, I386_RET, imm(0));
+	expect_text_with("pic jump table", &fx, table_expected, 0);
+	fixture_close(&fx);
+}
+
 /* Checks the labels: every block has one, the entry block and an empty block too, in the order of the blocks. */
 static void
 test_emit_block_labels(void)
@@ -1405,6 +1486,7 @@ main(void)
 	test_emit_x87();
 	test_emit_atomic();
 	test_emit_jump_table();
+	test_emit_pic();
 	test_emit_block_labels();
 	test_emit_compiled_functions();
 

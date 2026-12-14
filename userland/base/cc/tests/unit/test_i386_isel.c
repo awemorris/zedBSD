@@ -138,6 +138,12 @@ print_operand(
 		} else if (operand->u.mem.symbol != 0) {
 			symbol = ir_symbol_at(module, operand->u.mem.symbol - 1);
 			zc_buf_printf(out, "$%s", symbol->name);
+
+			/* A symbol with a base register is reached from that register (the table's start in position-independent code). */
+			if (operand->u.mem.base != CG_REG_NONE) {
+				zc_buf_putc(out, '+');
+				print_register(out, operand->u.mem.base);
+			}
 		} else {
 			print_register(out, operand->u.mem.base);
 		}
@@ -305,6 +311,9 @@ show_log(
 	fseek(log, 0, SEEK_END);
 }
 
+/* Whether the modules the fixtures parse are position independent. */
+static int fixture_pic;
+
 /* Parses IR text into a fresh module of the i386 target (software floating point when soft is set); the lines end with NULL. */
 static void
 fixture_parse(
@@ -324,6 +333,7 @@ fixture_parse(
 	fx->module.features = zc_target_i386.default_features & ~ZC_FEAT_SOFT_FLOAT;
 	if (soft)
 		fx->module.features |= ZC_FEAT_SOFT_FLOAT;
+	fx->module.pic = fixture_pic;
 
 	/* Reads the text. */
 	zc_buf_init(&text);
@@ -379,8 +389,8 @@ fixture_lower(
 	fx->lowered = 1;
 
 	/* The machine function must satisfy the rules every target's output satisfies. */
-	cg_func_compute_cfg(&fx->func, &i386_cg_target_ops);
-	status = cg_verify(&fx->func, &i386_cg_target_ops, 0, &fx->diag);
+	cg_func_compute_cfg(&fx->func, cg_target_ops_for_module(&fx->module));
+	status = cg_verify(&fx->func, cg_target_ops_for_module(&fx->module), 0, &fx->diag);
 	CHECK_I64(status, 0);
 
 	/* Remembers which operations were lowered. */
@@ -2230,6 +2240,165 @@ test_lower_struct_result(void)
 	expect_function_with("large aggregate by the library", large_aggregate_by_the_library_ir, "f", 0, 0, large_aggregate_by_the_library_expected);
 }
 
+/*
+ * Checks the _Complex float result: [I386ABI] Table 2.4 returns it in edx:eax,
+ * the real part in eax, with no hidden pointer and a plain ret.  A
+ * _Complex double is still in memory with ret $4.
+ */
+static void
+test_complex_float_return_isel(void)
+{
+	static const char *const callee_ir[] = {
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const callee_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV %eax.4, [v0+0].4",
+		"1: MOV %edx.4, [v0+4].4",
+		"1: RET mask=3",
+		NULL
+	};
+	static const char *const ignored_ir[] = {
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32",
+		"declare func $g",
+		"func $f global () -> i32 {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g() ret A0 [v1]",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const ignored_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: CALL $g+0 call, {stack=0}",
+		"1: MOV [v0+0].4, %eax.4",
+		"1: MOV [v0+4].4, %edx.4",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const used_ir[] = {
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32",
+		"declare func $g",
+		"func $f global () -> i32 {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g(i32 5) ret A0 [v1]",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const used_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV [%esp+0].4, $5",
+		"1: CALL $g+0 call, {stack=16}",
+		"1: MOV [v0+0].4, %eax.4",
+		"1: MOV [v0+4].4, %edx.4",
+		"1: MOV v1.4, [v0+4].4",
+		"1: MOV %eax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const forward_ir[] = {
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32",
+		"declare func $g",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g() ret A0 [v1]",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const forward_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: CALL $g+0 call, {stack=0}",
+		"1: MOV [v0+0].4, %eax.4",
+		"1: MOV [v0+4].4, %edx.4",
+		"1: MOV %eax.4, [v0+0].4",
+		"1: MOV %edx.4, [v0+4].4",
+		"1: RET mask=3",
+		NULL
+	};
+	static const char *const double_callee_ir[] = {
+		"agg A0 size 16 align 8 complex leaves 0:f64 8:f64",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const double_callee_expected[] = {
+		"0: MOV v1.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV v2.4, [v0+0].4",
+		"1: MOV [v1+0].4, v2.4",
+		"1: MOV v2.4, [v0+4].4",
+		"1: MOV [v1+4].4, v2.4",
+		"1: MOV v2.4, [v0+8].4",
+		"1: MOV [v1+8].4, v2.4",
+		"1: MOV v2.4, [v0+12].4",
+		"1: MOV [v1+12].4, v2.4",
+		"1: MOV %eax.4, v1.4",
+		"1: RET_POP $4",
+		NULL
+	};
+	static const char *const double_caller_ir[] = {
+		"agg A0 size 16 align 8 complex leaves 0:f64 8:f64",
+		"declare func $g",
+		"func $f global () -> i32 {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.blk $g() ret A0 [v1]",
+		"  ret 0",
+		"}",
+		NULL
+	};
+	static const char *const double_caller_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.4, [s0+0].4",
+		"1: MOV [%esp+0].4, v0.4",
+		"1: CALL $g+0 call, {stack=16}",
+		"1: SP_ADJUST $-4",
+		"1: MOV %eax.4, $0",
+		"1: RET mask=1",
+		NULL
+	};
+
+	/* The same code with the x87 and without: the result is in integer registers either way. */
+	expect_function_with("complex float callee", callee_ir, "f", 0, 0, callee_expected);
+	expect_function_with("complex float callee soft", callee_ir, "f", 1, 0, callee_expected);
+	expect_function_with("complex float result ignored", ignored_ir, "f", 0, 0, ignored_expected);
+	expect_function_with("complex float result ignored soft", ignored_ir, "f", 1, 0, ignored_expected);
+	expect_function_with("complex float result used", used_ir, "f", 0, 0, used_expected);
+	expect_function_with("complex float passed on", forward_ir, "f", 0, 0, forward_expected);
+	expect_function_with("complex float passed on soft", forward_ir, "f", 1, 0, forward_expected);
+
+	/* A _Complex double keeps the hidden pointer and the pop. */
+	expect_function_with("complex double callee", double_callee_ir, "f", 0, 0, double_callee_expected);
+	expect_function_with("complex double caller", double_caller_ir, "f", 0, 0, double_caller_expected);
+}
+
 /* Checks lower block memory: a block copy and fill: inline when small, by the library when large. */
 static void
 test_lower_block_memory(void)
@@ -3744,6 +3913,7 @@ static unsigned long semantic_runs;
 #define MACHINE_SYMBOLS		0x2800U
 #define MACHINE_SYMBOL_SIZE	0x40U
 #define MACHINE_SYMBOL_LIMIT	128U
+#define MACHINE_GOT		0x4800U
 #define MACHINE_SLOTS		0x5000U
 #define MACHINE_SLOT_AREA	0x800U
 #define MACHINE_SLOT_LIMIT	64U
@@ -3797,6 +3967,7 @@ struct machine {
 	uint32_t ret_pop;
 	double fp[MACHINE_FP_DEPTH];
 	unsigned fp_depth;
+	int pic;			/* the code is position independent: the symbols are reached from the table whose start ebx holds */
 };
 
 /* Finds a function of a program by name: its entry, or NULL for a function the machine itself provides. */
@@ -3966,6 +4137,23 @@ machine_address(
 		address = machine->slot_address[machine->depth][operand->u.mem.slot];
 	} else if (operand->u.mem.symbol != 0) {
 		address = machine_symbol_address(machine, operand->u.mem.symbol);
+
+		/* Position-independent code reaches a symbol as its distance from the table's start (the base register adds the start), or as the slot of the table that holds its address. */
+		if (machine->pic) {
+			if (operand->u.mem.base != I386_EBX) {
+				machine_fail(machine, "symbol reached without the table's pointer in position-independent code");
+				return 0;
+			}
+
+			if (operand->u.mem.ref == CG_REF_GOT)
+				address = MACHINE_GOT + 4U * (operand->u.mem.symbol - 1U);
+			else if (operand->u.mem.ref != CG_REF_PCREL) {
+				machine_fail(machine, "symbol reference of a kind the machine does not have");
+				return 0;
+			}
+
+			address -= MACHINE_GOT;
+		}
 	}
 
 	if (operand->u.mem.base != CG_REG_NONE) {
@@ -4016,8 +4204,14 @@ machine_read(
 		return (uint32_t)operand->u.imm;
 
 	/* The address of a symbol is a constant of the link. */
-	if (operand->kind == CG_OPD_SYM)
+	if (operand->kind == CG_OPD_SYM) {
+		if (machine->pic) {
+			machine_fail(machine, "absolute address of a symbol in position-independent code");
+			return 0;
+		}
+
 		return machine_symbol_address(machine, operand->u.sym.symbol) + (uint32_t)operand->u.sym.addend;
+	}
 
 	/* Anything else is memory, little endian, at the sum of the parts of the address. */
 	if (operand->kind != CG_OPD_MEM) {
@@ -4379,6 +4573,11 @@ machine_host_function(
 
 		result = pointer;
 		machine->ret_pop = 4;
+	} else if (strcmp(name, "cf") == 0) {
+		/* A _Complex float comes back in edx:eax, the real part in eax: the real part is 3a + 1 and the imaginary part 5a + 2. */
+		a = machine_word(machine, base, 0);
+		result = ((uint64_t)(uint32_t)(5 * a + 2) << 32) | (uint32_t)(3 * a + 1);
+		wide = 1;
 	} else if (strcmp(name, "dsum") == 0) {
 		/* Hard floating point: the result is on the x87 stack. */
 		a = machine_word64(machine, base, 0);
@@ -4643,6 +4842,11 @@ machine_step(
 		machine_call(machine, inst);
 		break;
 
+	case I386_GOT_BASE:
+		/* The start of the global offset table, wherever the code is. */
+		machine_write(machine, &inst->op[0], MACHINE_GOT);
+		break;
+
 	case I386_FLD:
 		/* A single or a double from memory is widened to the register's own width, which is at least a double here. */
 		if (inst->op[0].size == 4)
@@ -4700,6 +4904,12 @@ machine_call(
 
 	if (machine->program == NULL) {
 		machine_fail(machine, "call in a machine without a program");
+		return;
+	}
+
+	/* A call through the PLT enters a stub that jumps through a slot named from ebx, which must hold the table's start. */
+	if (inst->op[0].kind == CG_OPD_SYM && inst->op[0].u.sym.ref == CG_REF_CALL && machine->pic && machine->reg[I386_EBX] != MACHINE_GOT) {
+		machine_fail(machine, "call through the PLT without the table's start in ebx");
 		return;
 	}
 
@@ -4898,8 +5108,12 @@ machine_invoke(
 	if (machine->framed && machine_load(machine, args_base - 4, 4) != (uint32_t)MACHINE_RETURN)
 		machine_fail(machine, "return address changed");
 
-	if (machine->reg[I386_EBX] != entry_ebx)
+	/* A function before frame layout that sets up the table's pointer leaves ebx as it made it: the save and the restore are part of the frame. */
+	if (machine->reg[I386_EBX] != entry_ebx && (machine->framed || !machine->pic))
 		machine_fail(machine, "ebx not preserved");
+
+	if (!machine->framed && machine->pic)
+		machine->reg[I386_EBX] = entry_ebx;
 
 	if (machine->reg[I386_ESI] != entry_esi)
 		machine_fail(machine, "esi not preserved");
@@ -4936,6 +5150,15 @@ machine_boot(
 	machine->program = program;
 	machine->framed = framed;
 	machine->state = seed | 1U;
+	machine->pic = program != NULL && program->fx.module.pic;
+
+	/* The slot of each symbol of the table holds the symbol's address. */
+	if (machine->pic) {
+		for (number = 0;
+		     number < MACHINE_SYMBOL_LIMIT;
+		     number++)
+			machine_store(machine, MACHINE_GOT + 4U * number, 4, MACHINE_SYMBOLS + MACHINE_SYMBOL_SIZE * number);
+	}
 
 	/* A seed makes the registers, the flags and the stack below the arguments unrelated values. */
 	if (seed == 0)
@@ -4945,6 +5168,10 @@ machine_boot(
 	     number < MACHINE_REGISTERS;
 	     number++)
 		machine->reg[number] = machine_random(machine);
+
+	/* The code under test is entered with ebx not holding the table's start, so a function that calls through the PLT without setting it up is caught. */
+	if (machine->pic && machine->reg[I386_EBX] == MACHINE_GOT)
+		machine->reg[I386_EBX] ^= 1U;
 
 	machine->carry = machine_random(machine) & 1U;
 	machine->zero = machine_random(machine) & 1U;
@@ -5673,6 +5900,7 @@ enum job_kind {
 	JK_CALL_MIX, JK_CALL_MANY, JK_CALL_CHAIN, JK_CALL_INDIRECT, JK_CALL_LEAF, JK_CALL_HEAVY, JK_CALL_FACTORIAL,
 	JK_AGG_RETURN, JK_AGG_CALLER_MIR, JK_AGG_CALLER_HOST, JK_AGG_ARGUMENT, JK_AGG_PARAMETER, JK_AGG_FORWARD_PARAMETER, JK_AGG_FORWARD_RETURN,
 	JK_HEAVY10, JK_HEAVY64, JK_HEAVY_CALL, JK_ALIGNED,
+	JK_CX_RETURN, JK_CX_CALL_HOST, JK_CX_FORWARD_HOST, JK_CX_CALL_MIR,
 	JK_VA_CALL, JK_VA_WIDE, JK_VA_SUM, JK_VA_I64, JK_VA_BLOCK,
 	JK_FP_PASS64, JK_FP_PASS32, JK_FP_DSUM, JK_FP_DMIX, JK_FP_FHALF, JK_FP_DROP, JK_FP_TWICE,
 	JK_SFP_PASS64, JK_SFP_DSUM, JK_SFP_FHALF
@@ -5714,6 +5942,10 @@ struct job {
 	void (*prepare)(const void *context, struct machine *machine, const uint64_t *arguments);
 	const void *context;
 };
+
+/* Whether the programs are made as position-independent code, and how many runs of such programs there were. */
+static int job_pic;
+static unsigned long job_pic_runs;
 
 /* The machine and the program every run uses; they are large, so they are not on the stack. */
 static struct machine job_machine;
@@ -6050,6 +6282,25 @@ job_reference(
 		*result = (uint32_t)(a + 1);
 		break;
 
+	case JK_CX_RETURN:
+		/* The real part is the first argument and the imaginary part the second, in edx:eax. */
+		*result = ((uint64_t)b << 32) | a;
+		break;
+
+	case JK_CX_CALL_HOST:
+		/* cf(a) is { 3a + 1, 5a + 2 }; the function weighs the parts 1 and 7 and adds b. */
+		*result = (uint32_t)((3 * a + 1) + 7 * (5 * a + 2) + b);
+		break;
+
+	case JK_CX_FORWARD_HOST:
+		*result = ((uint64_t)(uint32_t)(5 * a + 2) << 32) | (uint32_t)(3 * a + 1);
+		break;
+
+	case JK_CX_CALL_MIR:
+		/* mk(p) is { p, 2p + 1 }; the function weighs the parts 1 and 10. */
+		*result = (uint32_t)(a + 10 * (2 * a + 1));
+		break;
+
 	case JK_VA_CALL:
 		*result = (uint32_t)(a + b + c);
 		break;
@@ -6320,9 +6571,13 @@ program_add(
 	const char *name,
 	unsigned form)
 {
+	const struct cg_target_ops *ops;
 	struct program_func *entry;
 	struct ir_func *ir;
 	int status;
+
+	/* The code generator of the module's kind of code: position independent code keeps ebx. */
+	ops = cg_target_ops_for_module(&program->fx.module);
 
 	/* The function is in the module. */
 	ir = fixture_function(&program->fx, name);
@@ -6347,8 +6602,8 @@ program_add(
 	}
 
 	/* The machine function must satisfy the rules every target's output satisfies. */
-	cg_func_compute_cfg(&entry->func, &i386_cg_target_ops);
-	status = cg_verify(&entry->func, &i386_cg_target_ops, 0, &program->fx.diag);
+	cg_func_compute_cfg(&entry->func, ops);
+	status = cg_verify(&entry->func, ops, 0, &program->fx.diag);
 	CHECK_I64(status, 0);
 	if (status != 0)
 		return 0;
@@ -6357,7 +6612,7 @@ program_add(
 		return 1;
 
 	/* The allocated forms: registers, then the frame, as the code generator does them. */
-	status = cg_allocate(&entry->func, &i386_cg_target_ops, form == 2, &program->fx.diag);
+	status = cg_allocate(&entry->func, ops, form == 2, &program->fx.diag);
 	CHECK_I64(status, 0);
 	if (status != 0) {
 		show_log(program->fx.log);
@@ -6365,7 +6620,7 @@ program_add(
 	}
 
 	i386_finish_frame(&entry->func);
-	status = cg_verify(&entry->func, &i386_cg_target_ops, 1, &program->fx.diag);
+	status = cg_verify(&entry->func, ops, 1, &program->fx.diag);
 	CHECK_I64(status, 0);
 	if (status != 0) {
 		show_log(program->fx.log);
@@ -6396,6 +6651,7 @@ program_open(
 
 	if (!program->fx.parsed)
 		return 0;
+	program->fx.module.pic = job_pic;
 
 	/* The widening of the arguments and the result, which the front end would have set from the C types. */
 	if (job->extensions != NULL)
@@ -6528,6 +6784,8 @@ job_run_once(
 	actual = machine_run_function(machine, &job_program.funcs[0].func, words, count);
 	job_runs++;
 	job_form_runs[form]++;
+	if (job_pic)
+		job_pic_runs++;
 	sim_text(text_a, arguments[0]);
 	sim_text(text_b, arguments[1]);
 	if (machine->failed) {
@@ -7291,6 +7549,58 @@ test_program_aggregates(void)
 	job_run(&job);
 }
 
+/* Runs the programs that return and receive a _Complex float: the two parts travel in edx:eax, and the aligned slots of a frame hold 16. */
+static void
+test_program_complex_float(void)
+{
+	static const char *const return_text =
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n"
+		"func $f global (i32 v1, i32 v2) -> blk A0 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  store.i32 [v3+0], v1 align 4\n  store.i32 [v3+4], v2 align 4\n  ret v3\n}\n";
+	static const char *const call_host_text =
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n"
+		"declare func $cf\n"
+		"func $f global (i32 v1, i32 v2) -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  call.blk $cf(i32 v1) ret A0 [v3]\n"
+		"  v4 = load.i32 [v3+0] align 4\n  v5 = load.i32 [v3+4] align 4\n  v6 = mul.i32 v5, 7\n  v7 = add.i32 v4, v6\n  v8 = add.i32 v7, v2\n  ret v8\n}\n";
+	static const char *const forward_host_text =
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n"
+		"declare func $cf\n"
+		"func $f global (i32 v1, i32 v2) -> blk A0 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  call.blk $cf(i32 v1) ret A0 [v3]\n  ret v3\n}\n";
+	static const char *const call_mir_text =
+		"agg A0 size 8 align 4 complex leaves 0:f32 4:f32\n"
+		"func $mk local (i32 v1) -> blk A0 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v2 = slotaddr s0\n  store.i32 [v2+0], v1 align 4\n  v3 = mul.i32 v1, 2\n  v4 = add.i32 v3, 1\n  store.i32 [v2+4], v4 align 4\n  ret v2\n}\n"
+		"func $f global (i32 v1, i32 v2) -> i32 {\n  slot s0 size 8 align 4 taken\nb0:\n"
+		"  v3 = slotaddr s0\n  call.blk $mk(i32 v1) ret A0 [v3]\n"
+		"  v4 = load.i32 [v3+0] align 4\n  v5 = load.i32 [v3+4] align 4\n  v6 = mul.i32 v5, 10\n  v7 = add.i32 v4, v6\n  ret v7\n}\n";
+	static const char *const aligned_text =
+		"declare func $word\n"
+		"func $f global (i32 v1) -> i32 {\n  slot s0 size 24 align 16 taken\n  slot s1 size 4 align 4 taken\nb0:\n"
+		"  v2 = call.i32 $word(i32 v1)\n  v3 = slotaddr s0\n  v4 = slotaddr s1\n  v5 = and.i32 v3, 15\n"
+		"  store.i32 [v4+0], v2 align 4\n  v6 = load.i32 [v4+0] align 4\n  v7 = mul.i32 v5, 1000\n  v8 = add.i32 v6, v7\n  ret v8\n}\n";
+	struct job_case job_case;
+	struct job job;
+
+	/* A function that returns a _Complex float: the parts are in eax and edx, nothing is popped and eax is not an address. */
+	job_start(&job, &job_case, "return of a complex float", return_text, JK_CX_RETURN, "ww", 64);
+	job_run(&job);
+
+	/* A function of C that returns one, called and its parts used; the same result passed on; a function of the program as the callee. */
+	job_start(&job, &job_case, "call of a function of C that returns a complex float", call_host_text, JK_CX_CALL_HOST, "ww", 32);
+	job_run(&job);
+	job_start(&job, &job_case, "pass on a complex float result", forward_host_text, JK_CX_FORWARD_HOST, "ww", 64);
+	job_run(&job);
+	job_start(&job, &job_case, "call of a function of the program that returns a complex float", call_mir_text, JK_CX_CALL_MIR, "ww", 32);
+	job.callees[0] = "mk";
+	job_run(&job);
+
+	/* A 24-byte slot aligned to 16 beside a smaller one, with a call that needs the stack pointer aligned: the entry has esp + 4 a multiple of 16. */
+	job_start(&job, &job_case, "aligned slot of 24 bytes", aligned_text, JK_ALIGNED, "w", 32);
+	job_run(&job);
+}
+
 /* Runs the programs that keep more values than the machine has registers and the ones that need a frame of their own: spills, saved registers, alignment. */
 static void
 test_program_spills(void)
@@ -7454,6 +7764,131 @@ test_program_floats(void)
 	job_run(&job);
 }
 
+
+/*
+ * Position-independent code: every symbol is reached from the table whose start ebx holds, the function sets ebx up first
+ * when it reaches one, and a function that reaches none does not.
+ *
+ * A symbol bound here ($loc, local; $h, a local function) is a distance from the table (a symbol operand with ebx as its
+ * base, written @GOTOFF).  Another (the exported object $pub, the undeclared $ext) is read from its slot of the table
+ * (the "got" reference with ebx as its base) and then accessed through the register.  A call to a symbol bound here is
+ * direct and one to any other goes through the PLT ("call").
+ */
+static void
+test_lower_pic(void)
+{
+	static const char *const symbols_ir[] = {
+		"object $loc size 16 align 4 local zero",
+		"object $pub size 16 align 4 global zero",
+		"declare object $ext",
+		"declare func $g",
+		"func $h local (i32 v1) -> i32 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $loc+4",
+		"  v2 = globaladdr $pub+4",
+		"  v3 = load.i32 [$loc+8] align 4",
+		"  v4 = load.i32 [$pub+0] align 4",
+		"  store.i32 [$ext+12], v3 align 4",
+		"  v5 = call.i32 $g(i32 v3)",
+		"  v6 = call.i32 $h(i32 v4)",
+		"  v7 = add.i32 v1, v2",
+		"  v8 = add.i32 v5, v6",
+		"  v9 = add.i32 v7, v8",
+		"  ret v9",
+		"}",
+		NULL
+	};
+	static const char *const symbols_expected[] = {
+		"0: GOT_BASE %ebx.4",
+		"0: JMP b1",
+		"1: LEA v0.4, [$loc+%ebx+4 pcrel].4",
+		"1: MOV v1.4, [$pub+%ebx+0 got].4",
+		"1: ADD v1.4, $4",
+		"1: MOV v2.4, [$loc+%ebx+8 pcrel].4",
+		"1: MOV v9.4, [$pub+%ebx+0 got].4",
+		"1: MOV v3.4, [v9+0].4",
+		"1: MOV v10.4, [$ext+%ebx+0 got].4",
+		"1: MOV [v10+12].4, v2.4",
+		"1: MOV [%esp+0].4, v2.4",
+		"1: CALL $g+0 call, {stack=16}",
+		"1: MOV v4.4, %eax.4",
+		"1: MOV [%esp+0].4, v3.4",
+		"1: CALL $h+0 pcrel, {stack=16}",
+		"1: MOV v5.4, %eax.4",
+		"1: MOV v6.4, v0.4",
+		"1: ADD v6.4, v1.4",
+		"1: MOV v7.4, v4.4",
+		"1: ADD v7.4, v5.4",
+		"1: MOV v8.4, v6.4",
+		"1: ADD v8.4, v7.4",
+		"1: MOV %eax.4, v8.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const bare_ir[] = {
+		"object $loc size 16 align 4 local zero",
+		"declare func $g",
+		"func $h local (i32 v1) -> i32 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		"func $f global (i32 v1) -> i32 {",
+		"b0:",
+		"  v2 = call.i32 $h(i32 v1)",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const bare_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: MOV [%esp+0].4, v0.4",
+		"1: CALL $h+0 pcrel, {stack=16}",
+		"1: MOV v1.4, %eax.4",
+		"1: MOV %eax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+
+	static const char *const folded_ir[] = {
+		"object $loc size 16 align 4 local zero",
+		"object $pub size 16 align 4 global zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $pub+4",
+		"  v2 = load.i32 [v1+8] align 4",
+		"  v3 = globaladdr $loc+4",
+		"  v4 = load.i32 [v3+8] align 4",
+		"  v5 = add.i32 v2, v4",
+		"  ret v5",
+		"}",
+		NULL
+	};
+	static const char *const folded_expected[] = {
+		"0: GOT_BASE %ebx.4",
+		"0: JMP b1",
+		"1: MOV v0.4, [$pub+%ebx+0 got].4",
+		"1: ADD v0.4, $4",
+		"1: MOV v1.4, [v0+8].4",
+		"1: MOV v3.4, [$loc+%ebx+12 pcrel].4",
+		"1: MOV v4.4, v1.4",
+		"1: ADD v4.4, v3.4",
+		"1: MOV %eax.4, v4.4",
+		"1: RET mask=1",
+		NULL
+	};
+
+	fixture_pic = 1;
+	expect_function_with("pic folded", folded_ir, "f", 0, 0, folded_expected);
+	expect_function_with("pic symbols", symbols_ir, "f", 0, 0, symbols_expected);
+	expect_function_with("pic bare", bare_ir, "f", 0, 0, bare_expected);
+	fixture_pic = 0;
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -7472,6 +7907,7 @@ main(void)
 	test_lower_conversions();
 	test_lower_load_store_sizes();
 	test_lower_globals();
+	test_lower_pic();
 	test_lower_calls();
 	test_lower_narrow_extensions();
 	test_lower_integer_pair_arithmetic();
@@ -7485,6 +7921,7 @@ main(void)
 	test_lower_switch_chain();
 	test_lower_struct_arguments();
 	test_lower_struct_result();
+	test_complex_float_return_isel();
 	test_lower_block_memory();
 	test_lower_alloca_and_stack();
 	test_lower_variadic();
@@ -7504,9 +7941,21 @@ main(void)
 	test_program_switch();
 	test_program_calls();
 	test_program_aggregates();
+	test_program_complex_float();
 	test_program_spills();
 	test_program_variadic();
 	test_program_floats();
+
+	/* The same programs as position-independent code: every symbol is reached from the table whose start the function puts in ebx, and a call through the PLT needs it there. */
+	job_pic = 1;
+	test_program_memory();
+	test_program_switch();
+	test_program_calls();
+	test_program_aggregates();
+	test_program_spills();
+	test_program_variadic();
+	test_program_floats();
+	job_pic = 0;
 	test_every_ir_opcode_covered();
 
 	/* The semantic tests must have run the functions they build, on enough inputs. */
@@ -7520,6 +7969,8 @@ main(void)
 	CHECK(job_form_runs[0] > 40000);
 	CHECK(job_form_runs[1] > 40000);
 	CHECK(job_form_runs[2] > 40000);
+	printf("  position-independent programs: %lu runs\n", job_pic_runs);
+	CHECK(job_pic_runs > 80000);
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_i386_isel");

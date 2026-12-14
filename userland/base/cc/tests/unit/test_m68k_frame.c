@@ -1041,6 +1041,91 @@ test_spill_keeps_flags(void)
 	fixture_close(&fx);
 }
 
+/*
+ * Checks the frame of slots the selection made for over-aligned objects: each has the alignment less 2 bytes more than
+ * its object and is laid out aligned to 4, and the rounded objects fit their slots without touching the others, whatever
+ * a multiple of 2 a6 is.
+ *
+ * The slots, as the selection makes them: A holds 8 bytes aligned to 8 (14 bytes), B 4 bytes aligned to 4, C 4 bytes
+ * aligned to 16 (18 bytes) and D one byte.  They are placed A at 0, B at 16, C at 20 and D at 38; the area ends at 39 and
+ * starts 40 below a6, so the offsets are -40, -24, -20 and -2 and the frame is 40 bytes.
+ */
+static void
+test_overaligned_frame(void)
+{
+	static const char *const expected[] = {
+		"0: LINK %a6.4, $-40",
+		"0: MOVE %d0.4, [%a6-40].4",
+		"0: MOVE %d0.4, [%a6-24].4",
+		"0: MOVE %d0.4, [%a6-20].4",
+		"0: MOVE %d0.1, [%a6-2].1",
+		"0: UNLK %a6.4",
+		"0: RTS $0",
+		NULL
+	};
+	static const uint64_t object_size[4] = { 8, 4, 4, 1 };
+	static const unsigned object_align[4] = { 8, 4, 16, 1 };
+	struct frame_fixture fx;
+	struct cg_block *block;
+	uint32_t slot[4];
+	uint32_t start[4];
+	uint32_t end[4];
+	uint32_t frame;
+	unsigned bias;
+	unsigned number;
+	unsigned other;
+
+	fixture_open(&fx);
+	slot[0] = cg_slot_new(&fx.func, 14, 4);
+	slot[1] = cg_slot_new(&fx.func, 4, 4);
+	slot[2] = cg_slot_new(&fx.func, 18, 4);
+	slot[3] = cg_slot_new(&fx.func, 1, 1);
+	block = cg_block_new(&fx.func);
+	add2(block, M68K_MOVE, cg_opd_reg(M68K_D0, 4), cg_opd_slot(slot[0], 0, 4));
+	add2(block, M68K_MOVE, cg_opd_reg(M68K_D0, 4), cg_opd_slot(slot[1], 0, 4));
+	add2(block, M68K_MOVE, cg_opd_reg(M68K_D0, 4), cg_opd_slot(slot[2], 0, 4));
+	add2(block, M68K_MOVE, cg_opd_reg(M68K_D0, 1), cg_opd_slot(slot[3], 0, 1));
+	add1(block, M68K_RTS, cg_opd_imm(0, 4));
+	expect_frame("over-aligned slots", &fx, expected);
+
+	/* Every a6 a multiple of 2 gives rounded objects that sit inside their slots and apart from each other. */
+	CHECK_I64(cg_slot_at(&fx.func, slot[0])->offset, -40);
+	CHECK_I64(cg_slot_at(&fx.func, slot[1])->offset, -24);
+	CHECK_I64(cg_slot_at(&fx.func, slot[2])->offset, -20);
+	CHECK_I64(cg_slot_at(&fx.func, slot[3])->offset, -2);
+	for (bias = 0;
+	     bias < 32;
+	     bias += 2) {
+		frame = 0x10000U + bias;
+		for (number = 0;
+		     number < 4;
+		     number++) {
+			start[number] = frame + (uint32_t)cg_slot_at(&fx.func, slot[number])->offset;
+			end[number] = start[number] + (uint32_t)cg_slot_at(&fx.func, slot[number])->size;
+
+			/* The object: the slot's start, rounded up to the object's alignment when that is more than 4 (the others are used where they are). */
+			if (object_align[number] > 4) {
+				start[number] = (start[number] + object_align[number] - 1) & ~((uint32_t)object_align[number] - 1);
+				CHECK_U64(start[number] % object_align[number], 0);
+			}
+
+			CHECK(start[number] + object_size[number] <= end[number]);
+			CHECK(start[number] + object_size[number] <= frame);
+		}
+
+		for (number = 0;
+		     number < 4;
+		     number++) {
+			for (other = number + 1;
+			     other < 4;
+			     other++)
+				CHECK(start[number] + object_size[number] <= start[other] || start[other] + object_size[other] <= start[number]);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 int
 main(void)
 {
@@ -1062,6 +1147,7 @@ main(void)
 	test_frame_passthrough();
 	test_spill_code();
 	test_spill_keeps_flags();
+	test_overaligned_frame();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_m68k_frame");

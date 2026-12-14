@@ -309,6 +309,21 @@ test_memory_functions(void)
 	CHECK_U64(block[0], 0);
 }
 
+/* feraiseexcept drops every flag it is given, writes nothing and returns 0. */
+static void
+test_feraiseexcept(void)
+{
+	unsigned long length;
+
+	/* Any mask of flags, the empty one included, gives 0 and no output. */
+	length = captured_length;
+	CHECK_I64(urun_feraiseexcept(0), 0);
+	CHECK_I64(urun_feraiseexcept(1), 0);
+	CHECK_I64(urun_feraiseexcept(0x3f), 0);
+	CHECK_I64(urun_feraiseexcept(-1), 0);
+	CHECK_U64(captured_length, length);
+}
+
 /*
  * malloc is a bump allocator: blocks are 8-aligned, the sizes are rounded up to 8, the blocks do not overlap, a zero
  * request and a request of the whole heap plus one fail, and the heap runs out after what fits.  The heap holds 1 MiB;
@@ -378,6 +393,7 @@ main(void)
 	test_putchar();
 	test_exit_abort();
 	test_memory_functions();
+	test_feraiseexcept();
 	test_malloc();
 
 	/* Prints the summary line the test runner reads. */

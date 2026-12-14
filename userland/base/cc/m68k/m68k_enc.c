@@ -766,8 +766,8 @@ m68k_encode(
  *
  * The forms are %d0, %a0, %sp, %fp (the address register a6), %fp0, %fpcr, %d1:%d0, %d0-%d3/%a2, #expr, (%a0), (%a0)+,
  * -(%sp), expr(%a0), (expr,%a0), expr(%a0,%d1.l*4), (expr,%a0,%d1.l*4), expr(%pc), (expr,%pc,%d1.w), expr, expr:w and
- * expr:l.  The % of a register may be left out.  A bare expression is an absolute long address (a branch takes it as
- * its target).  Returns 0, or -1 after a diagnostic.
+ * expr:l.  A register is always written with its %; a bare name is a symbol (so a C object named a0 or sp is an
+ * address).  A bare expression is an absolute long address (a branch takes it as its target).  Returns 0, or -1 after a diagnostic.
  */
 int
 m68k_parse_operand(
@@ -4169,7 +4169,8 @@ m68k_lookup_register(
 }
 
 /*
- * Reads a register, written with or without the '%': 1 and the register when one is next, 0 (nothing consumed) when not.
+ * Reads a register, written with its '%': 1 and the register when one is next, 0 (nothing consumed) when not.  A name
+ * without '%' is a symbol, not a register, even when it is spelled like one.
  */
 static int
 m68k_try_register(
@@ -4204,14 +4205,7 @@ m68k_try_register(
 		return 1;
 	}
 
-	/* Without a '%', a name that is a register. */
-	if (token.kind == AS_TOK_NAME) {
-		found = m68k_lookup_register(token.text, token.length, reference);
-		if (found)
-			return 1;
-	}
-
-	/* No register: gives the token back. */
+	/* No '%': no register, whatever the name is.  Gives the token back. */
 	*lex = saved;
 	return 0;
 }
@@ -4396,7 +4390,7 @@ m68k_parse_register_operand(
 }
 
 /*
- * Parses an index register: [%]dN or [%]aN, its size ".w" or ".l", and an optional "*scale".
+ * Parses an index register: %dN or %aN, its size ".w" or ".l", and an optional "*scale".
  */
 static int
 m68k_parse_index(
@@ -4412,8 +4406,12 @@ m68k_parse_index(
 	int found;
 	int status;
 
-	/* The register is written with or without '%', followed by its size in the same word: d1.l. */
+	/* The register is written with its '%', followed by its size in the same word: %d1.l. */
 	accepted = as_lex_accept(lex, '%');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected an index register");
+		return -1;
+	}
 	status = as_lex_next(lex, &token);
 	if (status != 0)
 		return -1;

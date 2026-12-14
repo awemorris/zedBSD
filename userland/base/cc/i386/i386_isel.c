@@ -39,6 +39,18 @@
  * scratch registers, and ebx is the global offset table pointer in code that
  * is position independent, so that table of allocatable registers is a
  * second table.
+ *
+ * Position-independent code reaches a symbol bound in the module (a static
+ * or a hidden definition) as its distance from the start of the global
+ * offset table, which ebx holds (an operand with ebx as its base, written
+ * name@GOTOFF), and any other symbol through its slot of the table
+ * (name@GOT(%ebx)), whose word is the address.  A call to a symbol bound
+ * here is direct; any other goes through the PLT, which needs ebx to hold the
+ * table's start at the call.  A function that reaches the table begins with
+ * GOT_BASE, which the emitter writes as a call to the next instruction, a pop
+ * of its address into ebx and the addition of the distance to the table;
+ * ebx is saved and restored like any callee-saved register.  A function that
+ * does not reach the table does not set ebx up.
  */
 
 #include <string.h>
@@ -247,6 +259,9 @@ static struct cg_operand i386_address(struct i386_isel *isel, const struct ir_op
 static void i386_lower_global_address(struct i386_isel *isel, cg_reg result, uint32_t symbol, int64_t offset);
 static int i386_symbol_is_local(const struct ir_module *module, uint32_t symbol);
 static struct cg_operand i386_call_target(struct i386_isel *isel, uint32_t symbol);
+static struct cg_operand i386_symbol_memory(struct i386_isel *isel, uint32_t symbol, int64_t offset, unsigned size);
+static int i386_operand_needs_got(const struct cg_operand *operand);
+static void i386_insert_got_base(struct cg_func *func);
 static void i386_copy_inline(struct i386_isel *isel, const struct cg_operand *dst, const struct cg_operand *src, uint64_t size);
 static void i386_copy_memory(struct i386_isel *isel, const struct cg_operand *dst, const struct cg_operand *src, uint64_t size);
 static void i386_store_byte(struct i386_isel *isel, const struct cg_operand *dst, struct cg_operand value);
@@ -313,11 +328,9 @@ i386_lower_function(
 	if ((module->features & ZC_FEAT_SOFT_FLOAT) != 0)
 		isel.soft_float = 1;
 
-	/* Position-independent code needs the global offset table pointer, which this selection does not make. */
-	if (module->pic) {
-		zc_error(diag, NULL, "%s: position-independent code is not supported on i386 yet", out->name);
-		return -1;
-	}
+	/* Position-independent code reaches every symbol through the global offset table pointer in ebx. */
+	if (module->pic)
+		isel.pic = 1;
 
 	/* Counts the uses of each register, then gives every register and slot its machine form. */
 	i386_count_uses(&isel);
@@ -348,6 +361,10 @@ i386_lower_function(
 	/* Reports a function that had a form this lowering cannot do. */
 	if (diag->error_count != errors_before)
 		return -1;
+
+	/* A function that reaches a symbol through the table makes the table's pointer first. */
+	if (isel.pic)
+		i386_insert_got_base(out);
 
 	/* Succeeded: the function is in machine form with virtual registers. */
 	return 0;
@@ -678,7 +695,11 @@ i386_foldable_address(
 	if (symbol->thread_local)
 		return 0;
 
-	/* Succeeded: the address is a constant of the link. */
+	/* In position-independent code a symbol another module may replace has its address in a slot of the table, which a load makes. */
+	if (isel->pic && !i386_symbol_is_local(isel->module, inst->a[0].u.global.symbol))
+		return 0;
+
+	/* Succeeded: the address is a constant of the link (or its distance from the table is). */
 	return 1;
 }
 
@@ -1639,10 +1660,10 @@ i386_address(
 	/* Finds the register or the symbol the address is made of. */
 	switch (base->kind) {
 	case IR_OPD_GLOBAL:
-		/* A symbol's address is a constant of the link, so the access names it directly. */
+		/* A symbol's address is a constant of the link, so the access names it directly; code that moves reaches it from the table, or through its slot. */
 		symbol = ir_symbol_at(isel->module, base->u.global.symbol);
 		if (!symbol->thread_local) {
-			result = cg_opd_symmem(base->u.global.symbol + 1, base->u.global.offset + displacement, CG_REF_PCREL, size);
+			result = i386_symbol_memory(isel, base->u.global.symbol, base->u.global.offset + displacement, size);
 			return result;
 		}
 
@@ -1660,7 +1681,7 @@ i386_address(
 				return result;
 			}
 
-			result = cg_opd_symmem(definition->a[0].u.global.symbol + 1, definition->a[0].u.global.offset + displacement, CG_REF_PCREL, size);
+			result = i386_symbol_memory(isel, definition->a[0].u.global.symbol, definition->a[0].u.global.offset + displacement, size);
 			return result;
 		}
 
@@ -1683,7 +1704,7 @@ i386_address(
 	return result;
 }
 
-/* Lowers the address of a symbol: the symbol's own address as a constant of the link. */
+/* Lowers the address of a symbol: the symbol's own address as a constant of the link, or in position-independent code from the table. */
 static void
 i386_lower_global_address(
 	struct i386_isel *isel,
@@ -1692,6 +1713,7 @@ i386_lower_global_address(
 	int64_t offset)
 {
 	const struct ir_symbol *definition;
+	struct cg_operand slot;
 
 	/* A thread-local symbol is reached through the thread pointer by a sequence this target does not have yet. */
 	definition = ir_symbol_at(isel->module, symbol);
@@ -1700,8 +1722,119 @@ i386_lower_global_address(
 		return;
 	}
 
+	/* In position-independent code a symbol bound here is a distance from the table, and any other is read from its slot of the table. */
+	if (isel->pic) {
+		if (i386_symbol_is_local(isel->module, symbol)) {
+			i386_emit2(isel, I386_LEA, cg_opd_reg(result, 4), i386_symbol_memory(isel, symbol, offset, 4));
+			return;
+		}
+
+		slot = cg_opd_symmem(symbol + 1, 0, CG_REF_GOT, 4);
+		slot.u.mem.base = I386_EBX;
+		i386_emit2(isel, I386_MOV, cg_opd_reg(result, 4), slot);
+		if (offset != 0)
+			i386_emit2(isel, I386_ADD, cg_opd_reg(result, 4), cg_opd_imm(i386_sign_extend((uint64_t)offset & 0xffffffffU, 4), 4));
+		return;
+	}
+
 	/* Any other symbol's address is an immediate the linker fills. */
 	i386_emit2(isel, I386_MOV, cg_opd_reg(result, 4), cg_opd_sym(symbol + 1, offset, CG_REF_PCREL));
+}
+
+/*
+ * Returns the memory operand of size bytes at a symbol plus an offset.
+ *
+ * Code that is not position independent names the symbol's address.  In position-independent code a symbol bound here is
+ * at its distance from the table whose start ebx holds: a symbol operand with ebx as its base and the direct kind of
+ * reference, which the assembler turns into @GOTOFF.  Any other symbol's address is in its slot of the table, so the
+ * address is loaded into a register first and the operand is based on that.
+ */
+static struct cg_operand
+i386_symbol_memory(
+	struct i386_isel *isel,
+	uint32_t symbol,
+	int64_t offset,
+	unsigned size)
+{
+	struct cg_operand result;
+	cg_reg base;
+
+	/* A symbol of code that does not move is named by its address. */
+	if (!isel->pic) {
+		result = cg_opd_symmem(symbol + 1, offset, CG_REF_PCREL, size);
+		return result;
+	}
+
+	/* A symbol bound here is a distance from the table. */
+	if (i386_symbol_is_local(isel->module, symbol)) {
+		result = cg_opd_symmem(symbol + 1, offset, CG_REF_PCREL, size);
+		result.u.mem.base = I386_EBX;
+		return result;
+	}
+
+	/* Any other symbol's address is read from its slot first. */
+	base = i386_new_register(isel);
+	i386_lower_global_address(isel, base, symbol, 0);
+	result = cg_opd_mem(base, CG_REG_NONE, 1, offset, size);
+	return result;
+}
+
+/* Tells whether an operand needs the table's pointer in ebx: a memory operand that has ebx for its base, or a call through the PLT. */
+static int
+i386_operand_needs_got(
+	const struct cg_operand *operand)
+{
+	/* A memory operand based on ebx (a distance from the table, or a slot of it). */
+	if (operand->kind == CG_OPD_MEM && operand->u.mem.base == I386_EBX)
+		return 1;
+
+	/* A call through the PLT needs ebx to hold the table's start. */
+	if (operand->kind == CG_OPD_SYM && operand->u.sym.ref == CG_REF_CALL)
+		return 1;
+
+	/* Nothing else does. */
+	return 0;
+}
+
+/* Puts the instruction that makes the table's pointer at the start of a function that uses it. */
+static void
+i386_insert_got_base(
+	struct cg_func *func)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	struct cg_inst *got;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned position;
+	int needed;
+
+	/* Looks at every operand of every instruction. */
+	needed = 0;
+	for (block_number = 0;
+	     block_number < cg_block_count(func) && !needed;
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block) && !needed;
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			for (position = 0;
+			     position < inst->operand_count;
+			     position++) {
+				if (i386_operand_needs_got(&inst->op[position]))
+					needed = 1;
+			}
+		}
+	}
+
+	/* A function that never touches the table does not set it up. */
+	if (!needed)
+		return;
+
+	/* The first instruction of the entry block puts the table's start in ebx. */
+	got = cg_insert(cg_block_at(func, 0), 0, I386_GOT_BASE, 1, NULL);
+	got->op[0] = cg_opd_reg(I386_EBX, 4);
 }
 
 /*
@@ -2749,6 +2882,7 @@ i386_lower_call(
 	cg_reg hidden_address;
 	unsigned count;
 	unsigned number;
+	int in_registers;
 
 	call = inst->call;
 	count = call->arg_count;
@@ -2781,6 +2915,11 @@ i386_lower_call(
 		i386_emit2(isel, I386_MOV, cg_opd_mem(I386_ESP, CG_REG_NONE, 1, 0, 4), cg_opd_reg(hidden_address, 4));
 	}
 
+	/* A _Complex float comes back in registers; its address is made before the call, which keeps eax and edx for the stores. */
+	in_registers = call->ret_type == IR_BLK && !layout.ret.by_hidden_pointer;
+	if (in_registers)
+		result_memory = i386_address(isel, &call->ret_address, 0, I386_WORD);
+
 	/* Stores the arguments. */
 	for (number = 0;
 	     number < count;
@@ -2799,6 +2938,12 @@ i386_lower_call(
 
 	/* Takes the result from where it comes back. */
 	i386_take_call_result(isel, inst);
+
+	/* The two words of a _Complex float in edx:eax go to the buffer of the result. */
+	if (in_registers) {
+		i386_emit2(isel, I386_MOV, i386_memory_at(&result_memory, 0, 4), cg_opd_reg(I386_EAX, 4));
+		i386_emit2(isel, I386_MOV, i386_memory_at(&result_memory, 4, 4), cg_opd_reg(I386_EDX, 4));
+	}
 }
 
 /* Lowers a return by the calling convention. */
@@ -2824,6 +2969,15 @@ i386_lower_return(
 	if (type == IR_VOID) {
 		/* Nothing is returned. */
 		i386_emit1(isel, I386_RET, cg_opd_imm(0, 4));
+		return;
+	}
+
+	if (type == IR_BLK && !isel->params.ret.by_hidden_pointer) {
+		/* A _Complex float is read from the object into eax and edx. */
+		object = i386_address(isel, &inst->a[0], 0, I386_WORD);
+		i386_emit2(isel, I386_MOV, cg_opd_reg(I386_EAX, 4), i386_memory_at(&object, 0, 4));
+		i386_emit2(isel, I386_MOV, cg_opd_reg(I386_EDX, 4), i386_memory_at(&object, 4, 4));
+		i386_emit1(isel, I386_RET, cg_opd_imm(3, 4));
 		return;
 	}
 
