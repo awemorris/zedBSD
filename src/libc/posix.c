@@ -6184,6 +6184,14 @@ fgets(
 
 /*
  * Implements the fseek operation.
+ *
+ * POSIX sets the error indicator only when a read or write error occurs.  A
+ * seek that cannot be done (ESPIPE on a pipe, a socket or a terminal, EINVAL
+ * for a bad offset) returns -1 with errno set and leaves the stream, its
+ * indicators and its buffers as they were.  Failing to write out the buffer
+ * before the seek is a write error, and sets the indicator.  BUG-778: flex
+ * calls fseek on a pipe and then skips fclose when ferror reports an error.
+ * fseeko, fsetpos and rewind go through this function.
  */
 int
 fseek(
@@ -6275,8 +6283,6 @@ fseek(
 		stream->ungot_character = EOF;
 		stream->buffer_start = stream->buffer_length = 0;
 		stream->last_operation = 0;
-	} else {
-		stream->error = 1;
 	}
 	stream_leave(stream, old);
 
@@ -8996,8 +9002,13 @@ stream_flush_locked(
 					      SEEK_CUR)
 			: lseek(stream_fd(stream), -unread, SEEK_CUR);
 
-		/* Checks the operation result. */
-		if (result < 0) {
+		/*
+		 * A stream that cannot seek (ESPIPE) has nowhere to give the
+		 * unread bytes back to: POSIX fflush and fclose set the file
+		 * offset only for a seekable file, so the bytes are dropped
+		 * and the call succeeds.  Any other failure is an error.
+		 */
+		if (result < 0 && errno != ESPIPE) {
 			stream->error = 1;
 
 			/* Reports that no result is available. */
