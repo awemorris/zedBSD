@@ -40,7 +40,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `dup` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:516`); kernel call `dup` |
 | `dup2` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:532`); kernel call `dup2` |
 | `dup3` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:549`); kernel call `dup3` |
-| `execve` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:3822`); kernel call `execve` |
+| `execve` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:3822`); kernel call `execve`; the argument and environment strings and their pointer tables together take at most `ARG_MAX` (262144) bytes, more fails with `E2BIG` |
 | `faccessat` | unistd.h, fcntl.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4425`); kernel call `faccessat` |
 | `fchdir` | unistd.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:1005`); kernel call `fchdir` |
 | `fchmod` | sys/stat.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:4462`); kernel call `fchmod` |
