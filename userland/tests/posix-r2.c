@@ -152,6 +152,7 @@ main(
 	socklen_t option_length;
 	int option_value, saved_flags;
 	int realtime_offset, realtime_round;
+	int login_status;
 
 	thread_result = NULL;
 
@@ -912,10 +913,18 @@ main(
 	(void)close(regular_fd);
 	(void)unlink("/tmp/posix-r2-file");
 
+	/*
+	 * Looks up the login name.  An automated run that did not log in on
+	 * a terminal has no record in the accounting database, which is
+	 * reported as an error number rather than as a name.
+	 */
+	login_status = getlogin_r(login_buffer, sizeof(login_buffer));
+
 	/* Handles a failed uname operation. */
 	if (uname(&uts) != 0 || strcmp(uts.sysname, "zedBSD") != 0 ||
-	    getlogin_r(login_buffer, sizeof(login_buffer)) != 0 ||
-	    strcmp(login_buffer, "root") != 0 ||
+	    (login_status != 0 && login_status != ENOENT &&
+	     login_status != ENOTTY && login_status != ENXIO) ||
+	    (login_status == 0 && login_buffer[0] == '\0') ||
 	    ttyname_r(1, tty_buffer, sizeof(tty_buffer)) != 0 ||
 	    strcmp(tty_buffer, "/dev/console") != 0) {
 		/* Obtains the fail errno result. */

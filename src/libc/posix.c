@@ -4665,42 +4665,6 @@ isatty(
 }
 
 /*
- * Implements the getlogin operation.
- */
-char *
-getlogin(
-	void)
-{
-	static char login[] = "root";
-
-	/* Returns the computed result. */
-	return login;
-}
-
-/*
- * Implements the getlogin r operation.
- */
-int
-getlogin_r(
-	char *buffer,
-	size_t size)
-{
-	static const char login[] = "root";
-
-	/* Handles the buffer availability. */
-	if (buffer == NULL)
-		return EINVAL;
-
-	/* Checks the current data size. */
-	if (size < sizeof(login))
-		return ERANGE;
-	memcpy(buffer, login, sizeof(login));
-
-	/* Reports successful completion. */
-	return 0;
-}
-
-/*
  * Implements the chroot operation.
  */
 int

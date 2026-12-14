@@ -82,6 +82,7 @@ LIBC_SOURCES := \
 	src/libc/account.c \
 	src/libc/crypt.c \
 	src/libc/utmpx.c \
+	src/libc/getlogin.c \
 	src/libc/atomic-runtime.c \
 	src/libc/resolv.c \
 	src/libc/regex/regcomp.c \
