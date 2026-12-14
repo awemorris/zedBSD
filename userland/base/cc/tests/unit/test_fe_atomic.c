@@ -633,7 +633,14 @@ test_atomic_compound_ir(void)
 	expect_text("_Atomic int a; void f(void) { a += 2.5; }", "f", "atomic.rmw", 0);
 	expect_text("_Atomic _Bool b; void f(void) { b++; }", "f", "cmpxchg.i8", 1);
 
+	/* The loop ends when the exchange succeeds and starts again when it fails. */
+	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "cbr v7, b2, b1", 1);
+	expect_text("_Atomic int a; int f(void) { return a *= 3; }", "f", "br b1", 1);
+
 	/* The loop's value is the value it stored, or the old one for a postfix form. */
+	expect_returns_result_of("_Atomic double d; double f(void) { return d++; }", "f", "= load.f64 ");
+	expect_returns_result_of("_Atomic double d; double f(void) { return ++d; }", "f", "= fadd.f64 ");
+	expect_returns_result_of("_Atomic double d; double f(void) { return d--; }", "f", "= load.f64 ");
 	expect_returns_result_of("_Atomic int a; int f(void) { return a *= 3; }", "f", "= mul.i32 ");
 
 	/* A pointer moves by the size of what it points to. */
@@ -669,6 +676,9 @@ test_atomic_float_compound_ir(void)
 	expect_text("_Atomic double d; void f(void) { d *= 2.0; }", "f", "fmul.f64", 1);
 	expect_text("_Atomic double d; void f(void) { d -= 2.0; }", "f", "fsub.f64", 1);
 	expect_text("_Atomic double d; void f(void) { d /= 2.0; }", "f", "fdiv.f64", 1);
+
+	/* The loop ends when the exchange succeeds. */
+	expect_text("_Atomic double d; void f(void) { d += 1.0; }", "f", "cbr v9, b2, b1", 1);
 
 	/* The increments of a float, with its 4 byte integer. */
 	expect_text("_Atomic float f; void g(void) { f++; }", "g", "cmpxchg.i32", 1);
@@ -718,6 +728,7 @@ test_atomic_large_calls(void)
 	expect_text(long_double, "g", "$__atomic_compare_exchange(i64 16, i64 v", 1);
 	expect_text(long_double, "g", ", i32 5, i32 0)", 1);
 	expect_text(long_double, "g", "\nb1:", 1);
+	expect_text(long_double, "g", "cbr v8, b2, b1", 1);
 	expect_text(long_double, "g", "fadd.f80", 1);
 	expect_text(long_double, "g", "cmpxchg", 0);
 	expect_text(long_double, "g", "= zext.i32.i8", 1);
@@ -749,6 +760,11 @@ test_atomic_member_access_error(void)
 
 	/* The whole atomic structure can be copied. */
 	expect_errors("struct t { int x; }; _Atomic struct t s; void f(struct t v) { s = v; }", 0);
+
+	/* A compound assignment with a complex operand has no atomic form. */
+	expect_error("_Atomic _Complex float z; void f(void) { z += 1.0f; }", "complex operand");
+	expect_error("_Atomic double d; void f(_Complex double c) { d += c; }", "complex operand");
+	expect_errors("_Atomic double d; void f(double c) { d += c; }", 0);
 
 	/* A member that is itself atomic can be accessed. */
 	expect_errors("struct t { _Atomic int x; } s; void f(void) { s.x = 1; }", 0);
@@ -825,6 +841,10 @@ test_atomic_use_sites(void)
 	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(void) { s = v; }", "f", "atomic.store.i32", 1);
 	expect_text("struct t { char c[4]; }; _Atomic struct t s; struct t v; void f(int c) { v = c ? s : s; }", "f", "atomic.load.i32", 2);
 
+	/* A local of atomic type stays in memory, where the instructions find it, and one that is not atomic can live in a register. */
+	expect_text("int f(void) { _Atomic int x = 1; return x; }", "f", " taken", 1);
+	expect_text("int f(void) { int x = 1; return x; }", "f", " taken", 0);
+
 	/* The parameter of an atomic type lives in memory and is read atomically. */
 	expect_text("int f(_Atomic int x) { return x; }", "f", "atomic.load.i32", 1);
 	expect_text("int f(void) { _Atomic int x = 1; return x; }", "f", "atomic.load.i32", 1);
@@ -865,6 +885,11 @@ test_atomic_run(void)
 	/* 10 * 2.5 = 25, - 1 = 24, / 4 = 6; float 1.5 + 1 + 1 = 3.5, times 2 = 7. */
 	expect_run_everywhere("int main(void) { _Atomic double d = 10.0; d *= 2.5; d -= 1.0; d /= 4.0; return (int)d; }", 6);
 	expect_run_everywhere("int main(void) { _Atomic float f = 1.5f; f++; ++f; return (int)(f * 2); }", 7);
+
+	/* The postfix forms of a floating object give the old value: 1.5 -> r = 1.5 (15), d = 2.5 (2); and the prefix of 1.5 is 2.5. */
+	expect_run_everywhere("int main(void) { _Atomic double d = 1.5; double r = d++; return (int)(r * 10) + (int)d; }", 17);
+	expect_run_everywhere("int main(void) { _Atomic double d = 1.5; double r = ++d; return (int)(r * 10) + (int)d; }", 27);
+	expect_run_everywhere("int main(void) { _Atomic _Bool b = 0; _Bool r = b++; return r * 10 + b; }", 1);
 
 	/* An integer object with a floating operand: 5 + 2.5 = 7.5 becomes 7. */
 	expect_run_everywhere("int main(void) { _Atomic int a = 5; a += 2.5; return a; }", 7);
