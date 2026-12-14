@@ -11,7 +11,10 @@
  * Declared in mt792x-hw.h.  A file is read whole from /lib/firmware and
  * kept only when its size and its SHA-256 are the ones the device table
  * pins, so a changed or damaged file never reaches the chip.  Nothing here
- * takes a lock: the read sleeps on the file system.
+ * takes a lock: the read sleeps on the file system.  The file is looked up
+ * from the mounted root file system directly, so it can be read as soon as
+ * the root is mounted, before the kernel's own working directory is bound
+ * to it.
  */
 
 #include <stddef.h>
@@ -21,6 +24,8 @@
 #include <kern/file.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
+#include <kern/mount.h>
+#include <kern/namei.h>
 #include <kern/sha256.h>
 #include <kern/vfs.h>
 #include <uapi/errno.h>
@@ -151,6 +156,9 @@ fwimage_read(
 	uint8_t *bytes)
 {
 	struct file_content_lease lease;
+	struct cwdinfo context;
+	struct path root_path;
+	struct mount *root;
 	struct file *file = NULL;
 	ssize_t count;
 	size_t offset = 0U;
@@ -158,10 +166,26 @@ fwimage_read(
 	int close_error;
 	int error;
 
+	/*
+	 * Roots a working directory of the driver's own at the mounted root.
+	 * The kernel's own working directory is bound to the root only late in
+	 * the boot, and this may run as soon as the root is mounted.
+	 */
+	root = mount_root_get_ref();
+	if (root == NULL)
+		return ENOENT;
+	path_init(&root_path);
+	path_set(&root_path, root, root->m_root);
+	error = cwdinfo_init(&context, &root_path);
+	path_release(&root_path);
+	mount_release(root);
+	if (error != 0)
+		return error;
+
 	/* Opens the file without following a symbolic link, then leases it. */
 	kern_memset(&lease, 0, sizeof(lease));
-	error = file_openat(&kern_cwdinfo, path, O_RDONLY | O_NOFOLLOW, 0,
-			    &file);
+	error = file_openat(&context, path, O_RDONLY | O_NOFOLLOW, 0, &file);
+	cwdinfo_destroy(&context);
 	if (error == 0) {
 		error = file_content_lease_begin(file, &lease);
 		if (error == 0)

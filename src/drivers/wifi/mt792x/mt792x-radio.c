@@ -84,8 +84,8 @@
 /* How long the radio LED command is given to leave the ring before the reset, in us. */
 #define MT792X_RADIO_LED_SETTLE_US 2000U
 
-/* The largest payload of the commands this file builds. */
-#define MT792X_RADIO_COMMAND_MAX 64U
+/* How often a command that did not fit its buffer is logged, at most, in ms. */
+#define MT792X_RADIO_BUILD_LOG_MS 1000U
 
 /* The firmware's index of the station interface's BSS. */
 #define MT792X_RADIO_SCAN_BSS 0U
@@ -184,6 +184,7 @@ static int radio_stop_retry(void *context);
 static int radio_station_close(struct wlan_station *station);
 static int radio_stop_locked(struct mt792x_controller *controller, struct wlan_station *station, int led);
 static void radio_led_off(struct mt792x_controller *controller);
+static void radio_build_failed(struct mt792x_controller *controller, const char *what, int error);
 static int radio_available(const struct mt792x_controller *controller);
 static int radio_channel_band(uint32_t channel, uint8_t *band, uint8_t *active);
 static int radio_command_send(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const uint8_t *payload, size_t length, uint64_t deadline_ticks);
@@ -481,7 +482,7 @@ radio_scan_channel_start(
 	struct mt792x_controller *controller;
 	struct mt792x_scan_request request;
 	struct mt792x_mcu_command command;
-	uint8_t payload[MT792X_RADIO_COMMAND_MAX];
+	uint8_t *payload;
 	size_t length;
 	uint8_t band;
 	uint8_t active;
@@ -523,9 +524,11 @@ radio_scan_channel_start(
 	request.channel = (uint8_t)channel;
 	request.active = active;
 
+	payload = controller->radio_payload;
 	error = drv_mt792x_cmd_scan_build(controller->row->gen, &request, payload,
-					  sizeof(payload), &length, &command);
+					  sizeof(controller->radio_payload), &length, &command);
 	if (error != 0) {
+		radio_build_failed(controller, "scan", error);
 		mutex_unlock(&controller->lifecycle_lock);
 		return error;
 	}
@@ -573,7 +576,7 @@ radio_scan_stop(
 {
 	struct mt792x_controller *controller;
 	struct mt792x_mcu_command command;
-	uint8_t payload[MT792X_RADIO_COMMAND_MAX];
+	uint8_t *payload;
 	size_t length;
 	uint64_t deadline;
 	int error;
@@ -595,9 +598,13 @@ radio_scan_stop(
 
 	/* Cancels the channel scan the firmware may still be running. */
 	if (controller->scan_outstanding != 0U && controller->state == MT792X_STATE_RUNNING) {
+		payload = controller->radio_payload;
 		error = drv_mt792x_cmd_scan_cancel_build(controller->row->gen,
 							 controller->scan_hw_seq, payload,
-							 sizeof(payload), &length, &command);
+							 sizeof(controller->radio_payload), &length,
+							 &command);
+		if (error != 0)
+			radio_build_failed(controller, "scan cancel", error);
 		if (error == 0) {
 			deadline = clock_ticks() + kern_ms_to_ticks(MT792X_RADIO_SEND_WAIT_MS);
 			error = radio_command_send(controller, &command, payload,
@@ -2030,16 +2037,19 @@ radio_led_off(
 	struct mt792x_controller *controller)
 {
 	struct mt792x_mcu_command command;
-	uint8_t payload[MT792X_RADIO_COMMAND_MAX];
+	uint8_t *payload;
 	size_t length;
 	int error;
 
 	/* Builds the command. */
+	payload = controller->radio_payload;
 	error = drv_mt792x_cmd_led_build(controller->row->gen, MT792X_LED_OFF,
-					 payload, sizeof(payload), &length,
+					 payload, sizeof(controller->radio_payload), &length,
 					 &command);
-	if (error != 0)
+	if (error != 0) {
+		radio_build_failed(controller, "led", error);
 		return;
+	}
 
 	/* Sends it; a halted firmware refuses and that is fine. */
 	error = drv_mt792x_mcuq_send_async(controller, &command, payload, length,
@@ -2189,6 +2199,36 @@ radio_interface(
 
 	/* Succeeded: the interface's own name. */
 	return controller->net_device->name;
+}
+
+/*
+ * Logs a command that did not fit its buffer, at most once a second.
+ *
+ * The WLAN layer only sees the failed operation; without this line the
+ * cause (a buffer too small for the command) is silent.
+ */
+static void
+radio_build_failed(
+	struct mt792x_controller *controller,
+	const char *what,
+	int error)
+{
+	uint64_t now;
+
+	/* Only a command that does not fit is logged here. */
+	if (error != ENOBUFS)
+		return;
+
+	/* Logs once a second. */
+	now = clock_ticks();
+	if (controller->radio_build_log_ticks != 0U &&
+	    now - controller->radio_build_log_ticks < kern_ms_to_ticks(MT792X_RADIO_BUILD_LOG_MS))
+		return;
+	controller->radio_build_log_ticks = now;
+	if (controller->radio_build_log_ticks == 0U)
+		controller->radio_build_log_ticks = 1U;
+	kern_logf("mt792x: %s %s command payload does not fit\n",
+		  radio_interface(controller), what);
 }
 
 /*
@@ -2644,16 +2684,20 @@ radio_roc_abort(
 	uint64_t deadline_ticks)
 {
 	struct mt792x_mcu_command command;
-	uint8_t payload[MT792X_RADIO_COMMAND_MAX];
+	uint8_t *payload;
 	size_t length;
 	int error;
 
 	/* Builds the command. */
+	payload = controller->radio_payload;
 	error = drv_mt792x_cmd_roc_abort_build(controller->row->gen, MT792X_RADIO_SCAN_BSS,
 					       controller->connection.roc_token, payload,
-					       sizeof(payload), &length, &command);
-	if (error != 0)
+					       sizeof(controller->radio_payload), &length,
+					       &command);
+	if (error != 0) {
+		radio_build_failed(controller, "channel reservation", error);
 		return error;
+	}
 
 	/* Sends it. */
 	error = radio_command_send(controller, &command, payload, length, deadline_ticks);
@@ -2676,7 +2720,7 @@ radio_channel_set(
 {
 	struct mt792x_channel_info info;
 	struct mt792x_mcu_command command;
-	uint8_t payload[MT792X_RADIO_COMMAND_MAX];
+	uint8_t *payload;
 	size_t length;
 	int error;
 
@@ -2690,10 +2734,14 @@ radio_channel_set(
 	info.rx_stream_mask = (uint8_t)((1U << controller->nic.rx_streams) - 1U);
 
 	/* Builds the command. */
+	payload = controller->radio_payload;
 	error = drv_mt792x_cmd_channel_build(controller->row->gen, &info, 0, payload,
-					     sizeof(payload), &length, &command);
-	if (error != 0)
+					     sizeof(controller->radio_payload), &length,
+					     &command);
+	if (error != 0) {
+		radio_build_failed(controller, "channel", error);
 		return error;
+	}
 
 	/* Sends it and waits for the answer. */
 	error = radio_command_wait(controller, &command, payload, length, deadline_ticks);
