@@ -302,6 +302,84 @@ drv_gpu_console_verdict(
 }
 
 /*
+ * Orders a display driver's four facts into the answer of the
+ * console_surface display operation.
+ *
+ * A boot framebuffer that is not the device's is ENODEV whatever else is
+ * true of the device.  A lease, a failed display, or an output that no
+ * longer scans out the boot framebuffer as it was are EBUSY.  Only a device
+ * that owns the screen and shows it again as it was answers 0.
+ */
+int
+drv_gpu_console_answer(
+	const struct gpu_console_scan *scan)
+{
+	/* The boot framebuffer is another device's, so the question is not this device's to answer. */
+	if (scan->on_device == 0U)
+		return ENODEV;
+
+	/* A client holds the display, so the screen is not shown again. */
+	if (scan->leased != 0U)
+		return EBUSY;
+
+	/* A broken, stopped or lost display cannot show the screen. */
+	if (scan->failed != 0U)
+		return EBUSY;
+
+	/* The output scans out something other than the boot framebuffer as it was. */
+	if (scan->shows_boot == 0U)
+		return EBUSY;
+
+	/* Succeeded: the device owns the screen and shows it as it was. */
+	return 0;
+}
+
+/*
+ * Tells whether the boot framebuffer lies wholly inside a range.
+ *
+ * A range or a framebuffer of no bytes, or either one wrapping past the end
+ * of the address space, is not inside anything.
+ */
+int
+drv_gpu_console_within(
+	const struct kern_boot_framebuffer *screen,
+	uint64_t base,
+	uint64_t bytes)
+{
+	uint64_t screen_end;
+	uint64_t range_end;
+
+	/* A framebuffer of no bytes is nowhere. */
+	if (screen->size == 0U)
+		return 0;
+
+	/* A range of no bytes holds nothing. */
+	if (bytes == 0U)
+		return 0;
+
+	/* Finds where the framebuffer ends; a sum smaller than the start wrapped. */
+	screen_end = screen->physical_base + screen->size;
+	if (screen_end < screen->physical_base)
+		return 0;
+
+	/* Finds where the range ends; a sum smaller than the start wrapped. */
+	range_end = base + bytes;
+	if (range_end < base)
+		return 0;
+
+	/* The framebuffer starts before the range. */
+	if (screen->physical_base < base)
+		return 0;
+
+	/* The framebuffer ends after the range. */
+	if (screen_end > range_end)
+		return 0;
+
+	/* Succeeded: the framebuffer lies inside the range. */
+	return 1;
+}
+
+/*
  * Records what restarting the console returned.
  *
  * 0 puts the console back on the display; ENOTSUP means the board cannot

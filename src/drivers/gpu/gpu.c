@@ -1241,6 +1241,28 @@ drv_gpu_console_ready(
 }
 
 /*
+ * Reads the boot framebuffer the platform handed over.
+ *
+ * Returns 0 with screen filled, whichever of the platform names it came
+ * under, or ENODEV when the platform handed none over.  It copies a record
+ * the platform keeps, so a driver may call it with its own locks held.
+ */
+int
+drv_gpu_boot_framebuffer(
+	struct kern_boot_framebuffer *screen)
+{
+	unsigned found;
+
+	/* The screen, under whichever name the platform used. */
+	found = gpu_boot_framebuffer_read(screen);
+	if (found == 0U)
+		return ENODEV;
+
+	/* Succeeded: the screen is filled. */
+	return 0;
+}
+
+/*
  * Publishes one session's loss while independent contexts remain available.
  */
 void
