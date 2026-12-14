@@ -557,7 +557,7 @@ ppc_emit_register(
  * Writes a memory operand: the displacement and the base register.
  *
  * A slot must have been given its place before the text is written.  A symbol is only written for the slot of the
- * global offset table, which the 32-bit CPU names name@got(base).
+ * global offset table, which the 32-bit CPU names name@got(base) and the 64-bit CPU name@got@l(base).
  */
 static void
 ppc_emit_memory(
@@ -583,6 +583,18 @@ ppc_emit_memory(
 		else
 			zc_buf_puts(out, "@got@tprel(");
 
+		ppc_emit_register(out, mem->base);
+		zc_buf_putc(out, ')');
+		return;
+	}
+
+	/* The slot of a symbol in the global offset table: the 64-bit CPU names the low half of the slot's offset from the TOC pointer, name@got@l(base), whose displacement is the symbol's own (the slot holds the symbol, so there is no addend). */
+	if (mem->symbol != 0 && mem->ref == CG_REF_GOT && state->is_64 && mem->base != CG_REG_NONE) {
+		if (mem->disp != 0)
+			zc_internal_error(__FILE__, __LINE__, "slot of the global offset table with a displacement");
+
+		cg_emit_symbol_name(state->module, mem->symbol, out);
+		zc_buf_puts(out, "@got@l(");
 		ppc_emit_register(out, mem->base);
 		zc_buf_putc(out, ')');
 		return;

@@ -222,6 +222,7 @@ static void p64_map_registers(struct ppc_isel *isel);
 static void p64_lower_block(struct ppc_isel *isel, const struct ir_block *block);
 static void p64_lower_inst(struct ppc_isel *isel, const struct ir_inst *inst, const struct ir_inst *next);
 static void p64_symbol_address(struct ppc_isel *isel, cg_reg dest, uint32_t symbol, int64_t offset);
+static int p64_symbol_is_bound_here(const struct ir_module *module, uint32_t symbol);
 static void p64_lower_tls_address(struct ppc_isel *isel, cg_reg dest, uint32_t symbol, int64_t offset);
 static void p64_add_immediate(struct ppc_isel *isel, cg_reg dest, cg_reg base, int64_t value);
 static cg_reg p64_value(struct ppc_isel *isel, const struct ir_operand *operand, enum ir_type type);
@@ -1386,7 +1387,49 @@ p64_lower_inst(
 }
 
 /*
- * Puts the address of a symbol plus offset in dest: the high half added to r2, then the low half.
+ * Tells whether a symbol is defined in this module and no other module can replace it at run time.
+ *
+ * A symbol is bound here when it has a definition and one of these holds: the module cannot go into a shared object (a
+ * program's definition is the one the dynamic linker uses), the definition has internal linkage, or it is not exported
+ * (hidden, protected or internal visibility).  The linker reaches such a symbol relative to the TOC pointer; any
+ * other symbol of a position-independent module is reached through its slot of the global offset table, which the
+ * dynamic linker fills in.
+ */
+static int
+p64_symbol_is_bound_here(
+	const struct ir_module *module,
+	uint32_t symbol)
+{
+	const struct ir_symbol *definition;
+
+	/* A symbol this module does not define is somebody else's. */
+	definition = ir_symbol_at(module, symbol);
+	if (!definition->defined)
+		return 0;
+
+	/* A module that cannot go into a shared object has the definition the dynamic linker uses. */
+	if (!module->may_be_shared)
+		return 1;
+
+	/* A static definition cannot be interposed. */
+	if (definition->linkage == IR_LINK_INTERNAL)
+		return 1;
+
+	/* A definition that is not exported cannot be replaced at run time either. */
+	if (definition->visibility == ZC_STV_HIDDEN || definition->visibility == ZC_STV_PROTECTED || definition->visibility == ZC_STV_INTERNAL)
+		return 1;
+
+	/* Succeeded: an exported definition of a shared object may be replaced. */
+	return 0;
+}
+
+/*
+ * Puts the address of a symbol plus offset in dest.
+ *
+ * The usual form is the high half added to r2, then the low half (relative to the TOC pointer).  In
+ * position-independent code a symbol that is not bound here (no definition, or an exported one in a module that may go
+ * into a shared object) is read from its slot of the global offset table instead: the high half of the slot's offset
+ * from r2 is added to r2, and the slot is loaded; the offset is then added to the loaded address.
  */
 static void
 p64_symbol_address(
@@ -1396,11 +1439,24 @@ p64_symbol_address(
 	int64_t offset)
 {
 	const struct ir_symbol *definition;
+	struct cg_operand slot;
 
 	/* A thread-local object has no address that does not depend on the thread, so it is reached through the thread pointer. */
 	definition = ir_symbol_at(isel->module, symbol);
 	if (definition->thread_local) {
 		p64_lower_tls_address(isel, dest, symbol, offset);
+		return;
+	}
+
+	/* The address of a symbol that may be somebody else's is in its slot of the table; the slot is the symbol's own, so the offset is added after the load. */
+	if (isel->module->pic && !p64_symbol_is_bound_here(isel->module, symbol)) {
+		p64_emit3(isel, PPC_ADDIS, p64_reg(dest, 8), p64_reg(PPC_R2, 8), cg_opd_sym(symbol + 1, 0, CG_REF_GOT));
+		slot = cg_opd_symmem(symbol + 1, 0, CG_REF_GOT, 8);
+		slot.u.mem.base = dest;
+		p64_emit2(isel, PPC_LOAD, p64_reg(dest, 8), slot);
+		if (offset != 0)
+			p64_add_immediate(isel, dest, dest, offset);
+
 		return;
 	}
 
@@ -3168,9 +3224,9 @@ p64_frame_fix_displacements(
 				continue;
 			}
 
-			/* The load of the offset of a thread-local symbol names the symbol, and the assembler writes the low half of the symbol's word of the table as its displacement. */
+			/* The load of the offset of a thread-local symbol or of the address of a symbol from the table names the symbol, and the assembler writes the low half of the symbol's word of the table as its displacement. */
 			mem = &inst->op[position].u.mem;
-			if (inst->op[position].kind == CG_OPD_MEM && mem->symbol != 0 && mem->ref == CG_REF_TLS_IE) {
+			if (inst->op[position].kind == CG_OPD_MEM && mem->symbol != 0 && (mem->ref == CG_REF_TLS_IE || mem->ref == CG_REF_GOT)) {
 				inst_number++;
 				continue;
 			}
