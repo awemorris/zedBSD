@@ -53,6 +53,7 @@ struct run_config {
 	const char *source;
 	unsigned stop_after;
 	int write_text;
+	int system_directory;		/* the tree's sys directory is searched as a system directory */
 };
 
 /*
@@ -63,7 +64,10 @@ struct run_config {
  */
 struct run_result {
 	enum pp_token_kind kinds[KIND_MAX];
+	unsigned flags[KIND_MAX];
+	unsigned long lines[KIND_MAX];
 	unsigned count;
+	unsigned system_tokens;
 	char text[RUN_TEXT_MAX];
 	char diagnostics[RUN_DIAG_MAX];
 	char first_dependency[PATH_MAX_TEST];
@@ -80,6 +84,12 @@ struct run_result {
  */
 static char tree_root[PATH_MAX_TEST];
 
+/*
+ * The directory of the tree that holds the system headers of the tests, made
+ * with the tree.
+ */
+static char system_root[PATH_MAX_TEST];
+
 static void run_text(const struct run_config *config, struct run_result *result);
 static void run_standard(enum pp_standard standard, const char *source, struct run_result *result);
 static void expect_text(const struct run_result *result, const char *expected, unsigned long errors);
@@ -89,6 +99,7 @@ static void expect_diagnostic(const struct run_result *result, const char *text)
 static void tree_path(char *out, size_t size, const char *relative);
 static void tree_write(const char *relative, const void *contents, size_t size);
 static void tree_setup(void);
+static void nest_calls(char *out, size_t size, const char *head, const char *innermost, const char *tail);
 
 /*
  * Runs config's text through the preprocessor and records what came out.
@@ -123,6 +134,11 @@ run_text(
 	options.standard = config->standard;
 	slot = zc_vec_push(&options.include_dirs);
 	*slot = tree_root;
+	if (config->system_directory != 0) {
+		slot = zc_vec_push(&options.system_dirs);
+		*slot = system_root;
+	}
+
 	CHECK(strlen(tree_root) + 8 < sizeof(name));
 	strcpy(name, tree_root);
 	strcat(name, "/main.c");
@@ -179,8 +195,14 @@ run_text(
 			if (config->stop_after != 0 && guard > config->stop_after)
 				break;
 
-			if (result->count < KIND_MAX)
+			if (result->count < KIND_MAX) {
 				result->kinds[result->count] = token.kind;
+				result->flags[result->count] = token.flags;
+				result->lines[result->count] = token.loc.line;
+			}
+
+			if ((token.flags & PP_TOKEN_SYSTEM_HEADER) != 0)
+				result->system_tokens++;
 			result->count++;
 
 			if (used + token.length + 2 < sizeof(result->text)) {
@@ -372,6 +394,13 @@ tree_setup(void)
 	strcpy(tree_root + length, "/zcc-test-pp-embed-XXXXXX");
 	CHECK(mkdtemp(tree_root) != NULL);
 
+	/* The system headers: one reads a resource, one defines a macro. */
+	strcpy(system_root, tree_root);
+	strcat(system_root, "/sys");
+	CHECK_I64(mkdir(system_root, 0777), 0);
+	tree_write("sys/e.h", "#embed <r.bin>\n", strlen("#embed <r.bin>\n"));
+	tree_write("sys/v.h", "#define SV(...) #__VA_OPT__(a) __VA_OPT__(b) c\n", strlen("#define SV(...) #__VA_OPT__(a) __VA_OPT__(b) c\n"));
+
 	/* The small resources. */
 	tree_write("r.bin", three, sizeof(three));
 	tree_write("empty.bin", "", 0);
@@ -408,6 +437,30 @@ static void test_embed_dependency(void);
 static void test_embed_too_large(void);
 static void test_va_opt(void);
 
+
+/* Writes head, 300 calls of the macro A nested in each other around innermost, and tail: more than the nesting an argument's expansion may have. */
+static void
+nest_calls(
+	char *out,
+	size_t size,
+	const char *head,
+	const char *innermost,
+	const char *tail)
+{
+	size_t index;
+
+	/* The text must fit: 600 characters for the calls and the parentheses. */
+	CHECK(strlen(head) + strlen(innermost) + strlen(tail) + 700 < size);
+
+	/* The head, the openings, the innermost text, the closings and the tail. */
+	strcpy(out, head);
+	for (index = 0; index < 300; index++)
+		strcat(out, "A(");
+	strcat(out, innermost);
+	for (index = 0; index < 300; index++)
+		strcat(out, ")");
+	strcat(out, tail);
+}
 
 /* Checks the expansion of a resource's bytes. */
 static void
@@ -451,6 +504,40 @@ test_embed_bytes(void)
 	CHECK_STR(result.text, "a\n65, 0, 255\nb\n");
 	CHECK_U64(result.errors, 0);
 
+	/* Every token stands at the directive's line, the first starts a line, a number after a comma has white space before it, a comma has none. */
+	run_standard(PP_STD_C23, "a\n#embed \"r.bin\"\nb\n", &result);
+	CHECK_U64(result.count, 7);
+	CHECK_U64(result.lines[0], 1);
+	CHECK_U64(result.lines[1], 2);
+	CHECK_U64(result.lines[2], 2);
+	CHECK_U64(result.lines[5], 2);
+	CHECK_U64(result.lines[6], 3);
+	CHECK((result.flags[1] & PP_TOKEN_LINE_START) != 0);
+	CHECK((result.flags[2] & PP_TOKEN_LINE_START) == 0);
+	CHECK((result.flags[2] & PP_TOKEN_LEADING_SPACE) == 0);
+	CHECK((result.flags[3] & PP_TOKEN_LEADING_SPACE) != 0);
+	CHECK((result.flags[3] & PP_TOKEN_LINE_START) == 0);
+	CHECK((result.flags[4] & PP_TOKEN_LEADING_SPACE) == 0);
+	CHECK((result.flags[5] & PP_TOKEN_LEADING_SPACE) != 0);
+	CHECK_U64(result.system_tokens, 0);
+
+	/* The parameters of one directive do not carry over to the next. */
+	expect_c23("#embed \"r.bin\" limit(1) prefix(p) suffix(s)\n#embed \"r.bin\"\n", "p 65 s 65 , 0 , 255", 0);
+	expect_c23("#embed \"r.bin\" limit(1) prefix(p) suffix(s)\n#embed \"empty.bin\"\n", "p 65 s", 0);
+	expect_c23("#embed \"empty.bin\" if_empty(e)\n#embed \"empty.bin\"\n", "e", 0);
+
+	/* A directive of a system header makes system tokens, one of the main file does not. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C23;
+	config.system_directory = 1;
+	config.source = "#include <e.h>\n";
+	run_text(&config, &result);
+	expect_text(&result, "65 , 0 , 255", 0);
+	CHECK_U64(result.system_tokens, 5);
+	config.source = "#include <e.h>\nx\n";
+	run_text(&config, &result);
+	CHECK_U64(result.system_tokens, 5);
+
 	/* The directive is no preprocessing directive before C23 (6.10.4 is new there). */
 	run_standard(PP_STD_C17, "#embed \"r.bin\"\n", &result);
 	CHECK_U64(result.errors, 1);
@@ -489,6 +576,18 @@ test_embed_limit(void)
 	expect_c23("#embed \"r.bin\" limit()\nz\n", "z", 1);
 	expect_c23("#define D\n#embed \"r.bin\" limit(defined D)\nz\n", "z", 1);
 	expect_c23("#embed \"r.bin\" limit(1 2)\nz\n", "z", 1);
+
+	/* A parameter after the failed one is still read, and the directive is not carried out. */
+	expect_c23("#embed \"r.bin\" limit(-1) if_empty(e)\nz\n", "z", 1);
+	expect_c23("#embed \"r.bin\" limit() if_empty(e)\nz\n", "z", 1);
+	expect_c23("#define D\n#embed \"r.bin\" limit(defined D) if_empty(e)\nz\n", "z", 1);
+	expect_c23("#define D\n#embed \"r.bin\" limit(1 + defined D) if_empty(e)\nz\n", "z", 1);
+	expect_c23("#embed \"r.bin\" limit(1 2) if_empty(e)\nz\n", "z", 1);
+	expect_c23("#define D\n#define M defined\n#embed \"r.bin\" limit(M D) if_empty(e)\nz\n", "z", 1);
+	expect_c23("#embed \"r.bin\" limit(1 +) if_empty(e)\nz\n", "z", 1);
+
+	/* The operators of #if may be used. */
+	expect_c23("#embed \"r.bin\" limit(__has_embed(\"r.bin\"))\n", "65", 0);
 
 	/* A value that is only a name that is not a macro is 0, as in #if. */
 	expect_c23("#embed \"r.bin\" limit(NOTHING)\n", "", 0);
@@ -537,6 +636,10 @@ static void
 test_embed_errors(void)
 {
 	struct run_result result;
+	static char deep_source[2048];
+
+	/* A macro that takes an argument, called with 300 of its own calls nested in each other. */
+	nest_calls(deep_source, sizeof(deep_source), "#define A(x) x\n#embed ", "\"r.bin\"", "\n");
 
 	/* A resource that is not found is an error. */
 	run_standard(PP_STD_C23, "#embed \"nope.bin\"\nz\n", &result);
@@ -586,6 +689,45 @@ test_embed_errors(void)
 	expect_c23("#embed\nz\n", "z", 1);
 	expect_c23("#embed 5\nz\n", "z", 1);
 	expect_c23("#embed \"\"\nz\n", "z", 1);
+
+	/* A limit that is empty or ends up as no expression is an error, and a macro that makes a header name is looked up by the name it spells. */
+	expect_c23("#define E\n#embed \"r.bin\" limit(E) if_empty(e)\nz\n", "z", 1);
+	expect_c23("#define H2 <r .bin>\n#embed H2\nz\n", "z", 1);
+	expect_c23("#define H3 <r.bin>\n#embed H3 limit(1)\n", "65", 0);
+
+	/* The diagnostics tell what was wrong. */
+	run_standard(PP_STD_C23, "#embed \"\"\nz\n", &result);
+	expect_text(&result, "z", 1);
+	expect_diagnostic(&result, "#embed expects");
+	run_standard(PP_STD_C23, "#embed limit(1)\nz\n", &result);
+	expect_text(&result, "z", 1);
+	expect_diagnostic(&result, "#embed expects");
+	run_standard(PP_STD_C23, "#embed \"r.bin\" foo :\nz\n", &result);
+	expect_text(&result, "z", 1);
+	expect_diagnostic(&result, "malformed #embed parameter ':'");
+	run_standard(PP_STD_C23, "#embed \"r.bin\" foo :x\nz\n", &result);
+	expect_text(&result, "z", 1);
+	expect_diagnostic(&result, "malformed #embed parameter");
+
+	/* A name made of tokens: a first token that is no "<" is no name, however the line goes on. */
+	expect_c23("#embed 5 r.bin >\nz\n", "z", 1);
+	expect_c23("#define H < r.bin >\n#embed H\n", "65 , 0 , 255", 0);
+
+	/* A name that is spelled like a standard parameter's but is not one is not supported. */
+	run_standard(PP_STD_C23, "#embed \"r.bin\" xxlimitxx(1)\nz\n", &result);
+	expect_text(&result, "z", 1);
+	expect_diagnostic(&result, "unsupported #embed parameter 'xxlimitxx'");
+	expect_c23("#embed \"r.bin\" _xlimit__(1)\nz\n", "z", 1);
+	expect_c23("#embed \"r.bin\" __limitxx(1)\nz\n", "z", 1);
+	expect_c23("#embed \"r.bin\" __limit_x(1)\nz\n", "z", 1);
+	expect_c23("#embed \"r.bin\" __limit_(1)\nz\n", "z", 1);
+	expect_c23("#embed \"r.bin\" ___limit__(1)\nz\n", "z", 1);
+
+	/* A directive that makes the run stop reports it once. */
+	run_standard(PP_STD_C23, deep_source, &result);
+	CHECK_I64(result.finished, 1);
+	CHECK_U64(result.errors, 1);
+	expect_diagnostic(&result, "nested more than");
 
 	/* Before C23 the directive is unknown; a group that is skipped carries out nothing. */
 	run_standard(PP_STD_C17, "#embed \"r.bin\"\nz\n", &result);
@@ -647,17 +789,54 @@ test_has_embed(void)
 	expect_if_value("R limit(0)", 2, 0);
 	expect_if_value("__FILE__", 0, 0);
 
+	/* The second form with parameters that are not supported or that are standard. */
+	expect_if_value("R foo", 0, 0);
+	expect_if_value("R vendor::x", 0, 0);
+	expect_if_value("R limit(5)", 1, 0);
+	expect_if_value("R if_empty(5)", 1, 0);
+
+	/* A vendor parameter that is named like a standard one does not make the standard one. */
+	expect_if_value("\"r.bin\" vendor::limit(1) limit(2)", 0, 0);
+	expect_if_value("\"r.bin\" xxlimitxx(1)", 0, 0);
+	expect_if_value("\"r.bin\" _xlimit__(1)", 0, 0);
+	expect_if_value("\"r.bin\" __limit_x(1)", 0, 0);
+	expect_if_value("\"r.bin\" __limitxx(1)", 0, 0);
+	expect_if_value("\"r.bin\" foo :", 0, 1);
+	expect_if_value("\"r.bin\" foo :x", 0, 1);
+
 	/* A limit that is no valid expression, a parameter given twice, and a missing name are errors. */
 	expect_if_value("\"r.bin\" limit(-1)", 0, 1);
 	expect_if_value("\"r.bin\" limit(1) limit(2)", 0, 1);
 	expect_if_value("", 0, 1);
 	expect_if_value("5", 0, 1);
+	expect_if_value("R limit(1) limit(2)", 0, 1);
+	expect_if_value("R limit(-1)", 0, 1);
+
+	/* A parameter name that only looks like a standard one (a second underscore pair, a prefix or a suffix) is another name. */
+	expect_if_value("\"r.bin\" x_limit__(1)", 0, 0);
+	expect_if_value("\"r.bin\" __limitx_(1)", 0, 0);
+	expect_if_value("\"r.bin\" __limit__x(1)", 0, 0);
+	expect_if_value("\"r.bin\" _limit_(1)", 0, 0);
+
+	/* The parameters follow a header name unexpanded; they are expanded after any other first token. */
+	run_standard(PP_STD_C23, "#define P limit(0)\n#if __has_embed(\"r.bin\" P) == 0\nT\n#else\nF\n#endif\n", &result);
+	expect_text(&result, "T", 0);
+	run_standard(PP_STD_C23, "#define P limit(0)\n#define R \"r.bin\"\n#if __has_embed(R P) == 2\nT\n#else\nF\n#endif\n", &result);
+	expect_text(&result, "T", 0);
 
 	/* The operator is the same in every standard, and the answer is a number that combines with others. */
 	run_standard(PP_STD_C17, "#if __has_embed(\"r.bin\") == 1\nT\n#endif\n", &result);
 	expect_text(&result, "T", 0);
 	run_standard(PP_STD_C23, "#if __has_embed(\"r.bin\") && __has_embed(\"empty.bin\") == 2 && !__has_embed(\"nope.bin\")\nT\n#endif\n", &result);
 	expect_text(&result, "T", 0);
+
+	/* Before C23 the scope is two colons, and the parameter is the same. */
+	run_standard(PP_STD_C17, "#if __has_embed(\"r.bin\" vendor::x) == 0\nT\n#endif\n", &result);
+	expect_text(&result, "T", 0);
+	run_standard(PP_STD_C17, "#if __has_embed(\"r.bin\" vendor : :x) == 0\nT\n#else\nF\n#endif\n", &result);
+	expect_text(&result, "F", 1);
+	run_standard(PP_STD_C17, "#if __has_embed(\"r.bin\" vendor::limit(1)) == 0 && __has_embed(\"r.bin\" vendor::) == 0\nT\n#else\nF\n#endif\n", &result);
+	expect_text(&result, "F", 1);
 
 	/* The predefined values are the three answers. */
 	expect_c23("#if __STDC_EMBED_NOT_FOUND__ == 0 && __STDC_EMBED_FOUND__ == 1 && __STDC_EMBED_EMPTY__ == 2\nT\n#endif\n", "T", 0);
@@ -805,8 +984,25 @@ test_va_opt(void)
 		"#define H5B(X) a ## X ## b\n"
 		"#define H5C(X) H5B(X)\n";
 	struct run_result result;
+	struct run_config config;
 	char source[1024];
+	static char deep[2048];
 	size_t index;
+	static const char *const bad_definitions[] = {
+		"#define H1(...) X __VA_OPT__(##) __VA_ARGS__\n",
+		"#define H1(...) __VA_OPT__(## x)\n",
+		"#define H1(...) __VA_OPT__(x ##)\n",
+		"#define H1(...) __VA_OPT__(__VA_OPT__())\n",
+		"#define H1(...) __VA_OPT__(x __VA_OPT__(y))\n",
+		"#define H1(x) __VA_OPT__(x)\n",
+		"#define H1(...) __VA_OPT__ x\n",
+		"#define H1(...) a __VA_OPT__\n",
+		"#define H1(...) __VA_OPT__(x\n",
+		"#define H1(...) __VA_OPT__(\n",
+		"#define H1(...) #__VA_OPT__\n",
+		"#define H1(...) #__VA_OPT__ x\n",
+		NULL
+	};
 	static const char *const uses[][2] = {
 		{ "F(a, b, c)", "f ( 0 , a , b , c )" },
 		{ "F()", "f ( 0 )" },
@@ -880,24 +1076,93 @@ test_va_opt(void)
 	expect_c23("#define H(...) #__VA_OPT__\n", "", 1);
 	expect_c23("#define PN(__VA_OPT__) 1\n", "", 1);
 
-	/* A macro that was not defined is not used afterwards. */
-	expect_c23("#define N(x) __VA_OPT__(x)\nN(1)\n", "N ( 1 )", 1);
+	/* A macro whose definition was refused is not defined: its name is an ordinary name afterwards. */
+	for (index = 0; bad_definitions[index] != NULL; index++) {
+		CHECK(strlen(bad_definitions[index]) + 16 < sizeof(source));
+		strcpy(source, bad_definitions[index]);
+		strcat(source, "H1(1)\n");
+		expect_c23(source, "H1 ( 1 )", 1);
+	}
 
-	/* A call with no argument for the "..." is allowed in C23, and a warning before it (6.10.5 paragraph 4). */
-	run_standard(PP_STD_C23, "#define G(X, ...) f(X __VA_OPT__(,) __VA_ARGS__)\nG(a)\n", &result);
-	expect_text(&result, "f ( a )", 0);
-	CHECK_U64(result.warnings, 0);
-	run_standard(PP_STD_C17, "#define G(X, ...) f(X, __VA_ARGS__)\nG(a)\n", &result);
-	expect_text(&result, "f ( a , )", 0);
-	CHECK_U64(result.warnings, 1);
+	expect_c23("#define O __VA_OPT__(x)\nO\n", "O", 1);
 
-	/* Outside a macro the name is a warning; before C23 it is an ordinary identifier in every place. */
-	run_standard(PP_STD_C23, "__VA_OPT__\n", &result);
-	expect_text(&result, "__VA_OPT__", 0);
-	CHECK_U64(result.warnings, 1);
-	run_standard(PP_STD_C17, "#define F(...) __VA_OPT__(x)\n#define N(a) __VA_OPT__(a)\nF(1) __VA_OPT__\n", &result);
-	expect_text(&result, "__VA_OPT__ ( x ) __VA_OPT__", 0);
+	/* The diagnostics tell which rule was broken. */
+	run_standard(PP_STD_C23, "#define U2(...) __VA_OPT__(\n", &result);
+	expect_diagnostic(&result, "missing ) after __VA_OPT__");
+	run_standard(PP_STD_C23, "#define U3(...) __VA_OPT__ x\n", &result);
+	expect_diagnostic(&result, "__VA_OPT__ must be followed by (");
+	run_standard(PP_STD_C23, "#define U4(...) __VA_OPT__(## x)\n", &result);
+	expect_diagnostic(&result, "## cannot begin");
+	run_standard(PP_STD_C23, "#define U5(...) __VA_OPT__(x ##)\n", &result);
+	expect_diagnostic(&result, "## cannot end");
+
+	/* A # whose operand makes no valid string is an error, and the string is not made. */
+	expect_c23("#define S(X, ...) #__VA_OPT__(X)\nS(\\, 1)\n", "", 1);
+
+	/* White space before the tokens a __VA_OPT__ gives is the white space before the __VA_OPT__. */
+	run_standard(PP_STD_C23, "#define F(...) a __VA_OPT__(b)\nF(1)\n", &result);
+	CHECK_U64(result.count, 2);
+	CHECK((result.flags[1] & PP_TOKEN_LEADING_SPACE) != 0);
+	run_standard(PP_STD_C23, "#define F(...) a(__VA_OPT__( b))\nF(1)\n", &result);
+	expect_text(&result, "a ( b )", 0);
+	CHECK((result.flags[2] & PP_TOKEN_LEADING_SPACE) == 0);
+	run_standard(PP_STD_C23, "#define F(...) a #__VA_OPT__(x)\nF(1)\n", &result);
+	expect_text(&result, "a \"x\"", 0);
+	CHECK((result.flags[1] & PP_TOKEN_LEADING_SPACE) != 0);
+
+	/* The placeholders go before the string is made. */
+	expect_c23("#define T3(X, ...) #__VA_OPT__(X ## X a)\nT3(, 1)\n", "\"a\"", 0);
+	expect_c23("#define T4(X, ...) #__VA_OPT__(a X ## X)\nT4(, 1)\n", "\"a\"", 0);
+	expect_c23("#define T5(X, ...) #__VA_OPT__(X)\nT5(, 1)\n", "\"\"", 0);
+
+	/* Tokens of a macro defined in a system header are system tokens, those of a __VA_OPT__ and of a # before it too. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C23;
+	config.system_directory = 1;
+	config.source = "#include <v.h>\nSV(1)\n";
+	run_text(&config, &result);
+	expect_text(&result, "\"a\" b c", 0);
+	CHECK_U64(result.system_tokens, 3);
+	config.source = "#include <v.h>\nSV()\n";
+	run_text(&config, &result);
+	expect_text(&result, "\"\" c", 0);
+	CHECK_U64(result.system_tokens, 2);
+	run_standard(PP_STD_C23, "#define SV(...) #__VA_OPT__(a) __VA_OPT__(b) c\nSV(1)\n", &result);
+	CHECK_U64(result.system_tokens, 0);
+
+	/* No variable arguments at all is fine from C23 on, and a warning before (the argument for the ... is missing). */
+	run_standard(PP_STD_C23, "#define G(X, ...) X\nG(a)\n", &result);
+	expect_text(&result, "a", 0);
 	CHECK_U64(result.warnings, 0);
+	run_standard(PP_STD_C17, "#define G(X, ...) X\nG(a)\n", &result);
+	expect_text(&result, "a", 0);
+	CHECK_U64(result.warnings, 1);
+	run_standard(PP_STD_C11, "#define G(X, ...) X\nG(a)\n", &result);
+	CHECK_U64(result.warnings, 1);
+	run_standard(PP_STD_C23, "#define G(X, ...) f(0, X __VA_OPT__(,) __VA_ARGS__)\nG(a) G(a, 1)\n", &result);
+	expect_text(&result, "f ( 0 , a ) f ( 0 , a , 1 )", 0);
+	CHECK_U64(result.warnings, 0);
+
+	/* A # before a parameter gives a string with the white space before the #; a system macro gives a system token. */
+	run_standard(PP_STD_C23, "#define F(X) a #X\nF(1)\n", &result);
+	expect_text(&result, "a \"1\"", 0);
+	CHECK((result.flags[1] & PP_TOKEN_LEADING_SPACE) != 0);
+	CHECK_U64(result.system_tokens, 0);
+
+	/* __VA_OPT__ as one of the last tokens of a body: the definition is an error and the macro is not defined. */
+	expect_c23("#define L(...) a __VA_OPT__(\nL(1)\n", "L ( 1 )", 1);
+	expect_c23("#define L(...) a __VA_OPT__\nL(1)\n", "L ( 1 )", 1);
+	expect_c23("#define L(...) __VA_OPT__ (a)\nL(1) L()\n", "a", 0);
+
+	/* An expansion that cannot go on stops the run, inside a __VA_OPT__ too. */
+	nest_calls(deep, sizeof(deep), "#define A(x) x\n#define V(...) __VA_OPT__(x)\nV(", "1", ")\n");
+	run_standard(PP_STD_C23, deep, &result);
+	expect_text(&result, "", 1);
+	expect_diagnostic(&result, "nested more than");
+	nest_calls(deep, sizeof(deep), "#define A(x) x\n#define V2(X, ...) __VA_OPT__(X)\nV2(", "1", ", 1)\n");
+	run_standard(PP_STD_C23, deep, &result);
+	expect_text(&result, "", 1);
+	expect_diagnostic(&result, "nested more than");
 }
 
 /*
