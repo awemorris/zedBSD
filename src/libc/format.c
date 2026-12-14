@@ -125,6 +125,56 @@ struct float_hex {
 	uint64_t low;
 };
 
+/*
+ * The size of the big integers of a long double's digits.
+ *
+ * The integer part of a long double is below 2^16384, which is 512 words and
+ * 4933 decimal digits.  The fraction of the smallest binary128 value has the
+ * denominator 2^16494; the fraction times ten has 16498 bits, which is 516
+ * words.  A few words more are kept for both.
+ */
+#define FLOAT_LONG_WORDS 520
+
+/* Groups of nine decimal digits of a long double's integer part: 549 are needed. */
+#define FLOAT_LONG_CHUNKS 552
+
+/*
+ * The exact decimal digits of a finite magnitude, made one at a time.
+ *
+ * Digit index 0 is the first integer digit, or the first fraction digit
+ * when the value is below 1; integer_count digits come before the point.
+ * Making the digits one at a time keeps the memory to a few kilobytes: the
+ * whole 16494-digit fraction of the smallest binary128 value is never held.
+ */
+struct float_digits {
+	/* The integer part, in base 10^9, most significant first. */
+	uint32_t chunks[FLOAT_LONG_CHUNKS];
+	int chunk_count;
+	int integer_count;
+
+	/* The fraction is fraction / 2^scale. */
+	uint32_t fraction[4];
+	int scale;
+
+	/* The fraction digits not yet made, times 2^scale; and how many words may be nonzero. */
+	uint32_t work[FLOAT_LONG_WORDS];
+	int work_count;
+
+	/* The index of the next digit. */
+	int position;
+};
+
+/*
+ * How the first digits of a value round, ties to even: whether they round up,
+ * and where the last digit that is not 9 and the last that is not 0 are.
+ * -1 means there is none.
+ */
+struct float_round {
+	int up;
+	int last_non_nine;
+	int last_nonzero;
+};
+
 static void sink_character(struct float_sink *sink, char character);
 static void sink_separator(struct float_sink *sink);
 static char decimal_character(const struct float_decimal *decimal, int index);
@@ -154,6 +204,24 @@ static int float_hex_add(struct float_hex *hex, int index);
 static int float_hex_digit(const struct float_hex *hex, int position);
 static void sink_hex_exponent(struct float_sink *sink, int exponent, int upper);
 static void format_hex(struct float_sink *sink, const struct float_parts *parts, int precision, int upper, int alternate);
+static uint32_t long_big_divide_small(uint32_t *words, int count, uint32_t divisor);
+static uint32_t long_big_multiply_small(uint32_t *words, int count, uint32_t multiplier);
+static int long_big_trim(const uint32_t *words, int count);
+static int float_chunk_digits(uint32_t chunk);
+static void float_digits_start(struct float_digits *digits, const struct float_parts *parts);
+static void float_digits_rewind(struct float_digits *digits);
+static int float_digits_integer(const struct float_digits *digits, int position);
+static int float_digits_next(struct float_digits *digits);
+static int float_digits_rest(const struct float_digits *digits);
+static int float_digits_first(struct float_digits *digits);
+static void float_digits_plan(struct float_digits *digits, int keep, struct float_round *round);
+static int float_round_digit(const struct float_round *round, int index, int digit);
+static int float_round_first(const struct float_round *round, int first);
+static void format_long_zero(struct float_sink *sink, char conversion, int precision, int upper, int alternate);
+static void format_long_fixed(struct float_sink *sink, struct float_digits *digits, int precision, int alternate, int strip);
+static void format_long_exponential(struct float_sink *sink, struct float_digits *digits, int precision, int upper, int alternate, int strip);
+static void format_long_general(struct float_sink *sink, struct float_digits *digits, int precision, int upper, int alternate);
+static void format_long_decimal(struct float_sink *sink, const struct float_parts *parts, char conversion, int precision, int alternate);
 #endif
 
 static int format_group_before(const char *grouping, size_t digits_right);
@@ -1471,6 +1539,782 @@ format_hex(
 	/* The exponent of two. */
 	sink_hex_exponent(sink, exponent, upper);
 }
+
+/*
+ * Divides a big integer of count words by a small number, in place.
+ *
+ * It returns the remainder.  The words are least significant first.
+ */
+static uint32_t
+long_big_divide_small(
+	uint32_t *words,
+	int count,
+	uint32_t divisor)
+{
+	uint64_t current;
+	uint64_t remainder;
+	int index;
+
+	/* Each word with the remainder of the one above it as its high half. */
+	remainder = 0;
+	for (index = count - 1; index >= 0; index--) {
+		current = (remainder << 32) | words[index];
+		words[index] = (uint32_t)(current / divisor);
+		remainder = current % divisor;
+	}
+
+	/* Succeeded: what is left after the division. */
+	return (uint32_t)remainder;
+}
+
+/*
+ * Multiplies a big integer of count words by a small number, in place.
+ *
+ * It returns the part that does not fit in count words, which is below the
+ * multiplier.
+ */
+static uint32_t
+long_big_multiply_small(
+	uint32_t *words,
+	int count,
+	uint32_t multiplier)
+{
+	uint64_t current;
+	uint64_t carry;
+	int index;
+
+	/* Each word times the multiplier, plus the carry of the word below. */
+	carry = 0;
+	for (index = 0; index < count; index++) {
+		current = (uint64_t)words[index] * multiplier + carry;
+		words[index] = (uint32_t)(current & 0xffffffffU);
+		carry = current >> 32;
+	}
+
+	/* Succeeded: the carry out of the top word. */
+	return (uint32_t)carry;
+}
+
+/* Returns the number of words of a big integer up to its highest word that is not zero. */
+static int
+long_big_trim(
+	const uint32_t *words,
+	int count)
+{
+	/* A zero word at the top is not counted. */
+	while (count > 0 && words[count - 1] == 0)
+		count--;
+
+	/* Succeeded: the words that matter. */
+	return count;
+}
+
+/* Returns how many decimal digits a chunk of up to nine digits has, at least one. */
+static int
+float_chunk_digits(
+	uint32_t chunk)
+{
+	int count;
+
+	/* One digit for each factor of ten the chunk reaches. */
+	count = 1;
+	while (chunk >= 10U) {
+		chunk /= 10U;
+		count++;
+	}
+
+	/* Succeeded: the number of digits. */
+	return count;
+}
+
+/*
+ * Sets up the digits of a finite nonzero value: the integer part as chunks of
+ * nine decimal digits, and the fraction as a numerator over 2^scale.
+ *
+ * The mantissa is read one bit at a time.  A bit whose place value is at
+ * least 1 goes into the integer part, which is built in work and then
+ * divided down into chunks; a bit below 1 goes into the fraction.
+ */
+static void
+float_digits_start(
+	struct float_digits *digits,
+	const struct float_parts *parts)
+{
+	uint32_t remainder;
+	uint32_t lead;
+	uint32_t swap;
+	int bit_index;
+	int place;
+	int low;
+	int high;
+	int bit;
+
+	/* Nothing is set yet. */
+	memset(digits->work, 0, sizeof(digits->work));
+	memset(digits->fraction, 0, sizeof(digits->fraction));
+	digits->chunk_count = 0;
+	digits->scale = 0;
+	if (parts->exponent < 0)
+		digits->scale = -parts->exponent;
+
+	/* Each set bit of the mantissa goes to the integer part or to the fraction. */
+	for (bit_index = 0; bit_index < 128; bit_index++) {
+		bit = (int)((parts->mantissa[bit_index / 32] >> (bit_index % 32)) & 1U);
+		if (bit == 0)
+			continue;
+
+		/* The place value of the bit is 2^place. */
+		place = bit_index + parts->exponent;
+		if (place >= 0)
+			digits->work[place / 32] |= (uint32_t)1 << (place % 32);
+		else
+			digits->fraction[bit_index / 32] |= (uint32_t)1 << (bit_index % 32);
+	}
+
+	/* The integer part, divided down by 10^9 into chunks, lowest first. */
+	digits->work_count = long_big_trim(digits->work, FLOAT_LONG_WORDS);
+	while (digits->work_count > 0) {
+		remainder = long_big_divide_small(digits->work, digits->work_count, 1000000000U);
+		digits->chunks[digits->chunk_count] = remainder;
+		digits->chunk_count++;
+		digits->work_count = long_big_trim(digits->work, digits->work_count);
+	}
+
+	/* The chunks, put in order with the most significant first. */
+	low = 0;
+	high = digits->chunk_count - 1;
+	while (low < high) {
+		swap = digits->chunks[low];
+		digits->chunks[low] = digits->chunks[high];
+		digits->chunks[high] = swap;
+		low++;
+		high--;
+	}
+
+	/* The digits before the point: those of the first chunk, and nine for each other. */
+	digits->integer_count = 0;
+	if (digits->chunk_count > 0) {
+		lead = digits->chunks[0];
+		digits->integer_count = float_chunk_digits(lead) + 9 * (digits->chunk_count - 1);
+	}
+
+	/* The fraction digits are made from the start. */
+	float_digits_rewind(digits);
+}
+
+/* Goes back to the first digit: the fraction digits not yet made are all of the fraction. */
+static void
+float_digits_rewind(
+	struct float_digits *digits)
+{
+	/* The next digit is the first, and the fraction is untouched. */
+	digits->position = 0;
+	memset(digits->work, 0, sizeof(digits->work));
+	memcpy(digits->work, digits->fraction, sizeof(digits->fraction));
+	digits->work_count = long_big_trim(digits->work, 4);
+}
+
+/*
+ * Returns the integer digit at a position before the point, read straight
+ * from the chunks: the first chunk has as many digits as it needs, and every
+ * other chunk has nine.
+ */
+static int
+float_digits_integer(
+	const struct float_digits *digits,
+	int position)
+{
+	uint32_t chunk;
+	uint32_t power;
+	int lead;
+	int offset;
+	int width;
+	int shift;
+	int digit;
+
+	/* The chunk that holds the digit, and the digit's place from the left of it. */
+	lead = float_chunk_digits(digits->chunks[0]);
+	if (position < lead) {
+		chunk = digits->chunks[0];
+		offset = position;
+		width = lead;
+	} else {
+		chunk = digits->chunks[1 + (position - lead) / 9];
+		offset = (position - lead) % 9;
+		width = 9;
+	}
+
+	/* The digit offset places from the left of a chunk that has width digits. */
+	power = 1;
+	for (shift = width - 1 - offset; shift > 0; shift--)
+		power *= 10U;
+
+	/* The digit is what is left of the chunk at that place. */
+	digit = (int)((chunk / power) % 10U);
+
+	/* Succeeded: the digit. */
+	return digit;
+}
+
+/*
+ * Makes the digit at the current position, from 0 to 9, and moves on.
+ *
+ * An integer digit is read from the chunks.  A fraction digit is made by
+ * multiplying the rest of the fraction by ten: the part at or above 2^scale
+ * is the digit, and the part below is what is left.  Once nothing is left
+ * every digit is 0 and no arithmetic is done.
+ */
+static int
+float_digits_next(
+	struct float_digits *digits)
+{
+	uint32_t carry;
+	uint64_t group;
+	int index;
+	int word;
+	int shift;
+	int digit;
+
+	/* An integer digit, read straight from its chunk. */
+	if (digits->position < digits->integer_count) {
+		digit = float_digits_integer(digits, digits->position);
+		digits->position++;
+		return digit;
+	}
+
+	/* The fraction is used up: every digit after it is 0. */
+	digits->position++;
+	if (digits->work_count == 0)
+		return 0;
+
+	/* The rest of the fraction times ten; a carry out of the top word is one more word. */
+	carry = long_big_multiply_small(digits->work, digits->work_count, 10U);
+	if (carry != 0) {
+		digits->work[digits->work_count] = carry;
+		digits->work_count++;
+	}
+
+	/* The digit is the four bits from bit scale up, which may span two words. */
+	word = digits->scale / 32;
+	shift = digits->scale % 32;
+	group = 0;
+	if (word < digits->work_count)
+		group = digits->work[word];
+
+	/* The next word is part of the digit when the digit spans two words. */
+	if (word + 1 < digits->work_count)
+		group |= (uint64_t)digits->work[word + 1] << 32;
+
+	/* The four bits from bit scale up. */
+	digit = (int)((group >> shift) & 0xfU);
+
+	/* The bits from scale up are the digit; they are taken out of the rest. */
+	if (word < digits->work_count) {
+		digits->work[word] &= ((uint32_t)1 << shift) - 1U;
+		for (index = word + 1; index < digits->work_count; index++)
+			digits->work[index] = 0;
+
+		/* The words that remain are those up to the one that held the digit. */
+		digits->work_count = word + 1;
+		digits->work_count = long_big_trim(digits->work, digits->work_count);
+	}
+
+	/* Succeeded: the digit. */
+	return digit;
+}
+
+/*
+ * Compares everything after the digits made so far with one half of the last
+ * digit made.  It returns -1 for less, 0 for equal and 1 for more, and does
+ * not change the digits.
+ */
+static int
+float_digits_rest(
+	const struct float_digits *digits)
+{
+	int digit;
+	int position;
+	int word;
+	int shift;
+	int index;
+	int rest_zero;
+
+	/* The digits still to come are integer digits: the next one decides, and a 5 needs the rest. */
+	if (digits->position < digits->integer_count) {
+		digit = float_digits_integer(digits, digits->position);
+		if (digit > 5)
+			return 1;
+
+		/* Below a half: the rest rounds down. */
+		if (digit < 5)
+			return -1;
+
+		/* A 5 is a tie only when every digit after it is 0, and the fraction too. */
+		rest_zero = 1;
+		for (position = digits->position + 1; position < digits->integer_count; position++) {
+			digit = float_digits_integer(digits, position);
+			if (digit != 0)
+				rest_zero = 0;
+		}
+
+		/* A fraction that is not zero is more than a tie. */
+		if (digits->work_count != 0)
+			rest_zero = 0;
+
+		/* A tie only when nothing at all follows the 5. */
+		if (rest_zero)
+			return 0;
+
+		/* Something follows the 5: more than a half. */
+		return 1;
+	}
+
+	/* The rest is the fraction work / 2^scale, compared with one half. */
+	if (digits->scale == 0 || digits->work_count == 0)
+		return -1;
+
+	/* One half is bit scale - 1; a rest without that bit is below it. */
+	word = (digits->scale - 1) / 32;
+	shift = (digits->scale - 1) % 32;
+	if (word >= digits->work_count)
+		return -1;
+
+	/* Without that bit the rest is below a half. */
+	if (((digits->work[word] >> shift) & 1U) == 0)
+		return -1;
+
+	/* That bit is set: any other bit below it makes the rest more than a half. */
+	if ((digits->work[word] & (((uint32_t)1 << shift) - 1U)) != 0)
+		return 1;
+
+	/* Any lower word that is not zero makes the rest more than a half. */
+	for (index = 0; index < word; index++) {
+		if (digits->work[index] != 0)
+			return 1;
+	}
+
+	/* Succeeded: exactly one half. */
+	return 0;
+}
+
+/*
+ * Returns the index of the first digit that is not zero, or -1 when there is
+ * none.  The digits are rewound first.
+ */
+static int
+float_digits_first(
+	struct float_digits *digits)
+{
+	int digit;
+
+	/* Reads digits until one is not zero, or until nothing but zeros can follow. */
+	float_digits_rewind(digits);
+	while (digits->position < digits->integer_count || digits->work_count != 0) {
+		digit = float_digits_next(digits);
+		if (digit != 0) {
+			return digits->position - 1;
+		}
+	}
+
+	/* Succeeded: no digit is not zero. */
+	return -1;
+}
+
+/*
+ * Finds how the first keep digits round, ties to even, and what they are
+ * when written.
+ *
+ * The digits are rewound and read up to keep, and what follows decides the
+ * rounding.  keep is 0 or more.
+ */
+static void
+float_digits_plan(
+	struct float_digits *digits,
+	int keep,
+	struct float_round *round)
+{
+	int index;
+	int digit;
+	int last;
+	int status;
+
+	/* Reads the kept digits, noting the last that is not 9 and the last that is not 0. */
+	float_digits_rewind(digits);
+	round->last_non_nine = -1;
+	round->last_nonzero = -1;
+	last = 0;
+	for (index = 0; index < keep; index++) {
+		digit = float_digits_next(digits);
+		if (digit != 9)
+			round->last_non_nine = index;
+
+		/* The last digit that is not zero, which a rounding that stops after a zero tail needs. */
+		if (digit != 0)
+			round->last_nonzero = index;
+
+		/* The last digit read decides a tie. */
+		last = digit;
+	}
+
+	/* The rest after them: above a half rounds up, a half rounds to the even last digit. */
+	status = float_digits_rest(digits);
+	round->up = 0;
+	if (status > 0)
+		round->up = 1;
+
+	/* A tie goes to the even digit, so an odd last digit rounds up. */
+	if (status == 0 && (last % 2) == 1)
+		round->up = 1;
+}
+
+/*
+ * Returns the digit at an index once rounded: the digit itself, or, for a
+ * rounding up, one more at the last digit that is not 9 and 0 after it.
+ */
+static int
+float_round_digit(
+	const struct float_round *round,
+	int index,
+	int digit)
+{
+	/* Without a rounding up, or before the digit that grows, nothing changes. */
+	if (!round->up || index < round->last_non_nine)
+		return digit;
+
+	/* The digit that grows by one. */
+	if (index == round->last_non_nine)
+		return digit + 1;
+
+	/* Succeeded: every digit after it was a 9 and is now 0. */
+	return 0;
+}
+
+/*
+ * Writes a number as the one digit it starts with, the point, and zeros, then
+ * the exponent for %e, as zero is written in %f, %e and %g.
+ *
+ * Zero has no digits to read, so no digit generator is used.  %g writes the
+ * point and the zeros only for the # flag.
+ */
+static void
+format_long_zero(
+	struct float_sink *sink,
+	char conversion,
+	int precision,
+	int upper,
+	int alternate)
+{
+	int zeros;
+	int index;
+
+	/* %f and %e write precision zeros; %g writes one fewer than the precision, with #. */
+	zeros = precision;
+	if (conversion == 'g') {
+		zeros = precision - 1;
+		if (!alternate)
+			zeros = 0;
+	}
+
+	/* The first digit, the point, and the zeros after it. */
+	sink_character(sink, '0');
+	if (zeros > 0 || alternate)
+		sink_character(sink, '.');
+
+	/* The zeros after the point. */
+	for (index = 0; index < zeros; index++)
+		sink_character(sink, '0');
+
+	/* %e ends with the exponent. */
+	if (conversion == 'e')
+		sink_exponent(sink, 0, upper);
+}
+
+/*
+ * Writes %f of the digits: every integer digit and precision fraction digits.
+ * strip drops the trailing zeros of the fraction (for %g).
+ */
+static void
+format_long_fixed(
+	struct float_sink *sink,
+	struct float_digits *digits,
+	int precision,
+	int alternate,
+	int strip)
+{
+	struct float_round round;
+	int integer_total;
+	int shown;
+	int last;
+	int carry;
+	int grouped;
+	int position;
+	int digit;
+
+	/* Rounds after the last fraction digit; all nines round up into a new first digit. */
+	float_digits_plan(digits, digits->integer_count + precision, &round);
+	carry = 0;
+	if (round.up && round.last_non_nine < 0)
+		carry = 1;
+
+	/* The integer digits, one more when the rounding carries. */
+	integer_total = digits->integer_count;
+	if (carry)
+		integer_total++;
+
+	/* How many fraction digits: trailing zeros go for %g. */
+	shown = precision;
+	if (strip) {
+		shown = 0;
+		if (!carry) {
+			last = round.last_nonzero;
+			if (round.up)
+				last = round.last_non_nine;
+
+			/* The fraction digits that are not zeros: from the integer part's end to the last nonzero digit. */
+			shown = last - digits->integer_count + 1;
+			if (shown < 0)
+				shown = 0;
+
+			/* No more than the precision. */
+			if (shown > precision)
+				shown = precision;
+		}
+	}
+
+	/* The integer part; 0 when the value is below 1. */
+	float_digits_rewind(digits);
+	if (integer_total == 0)
+		sink_character(sink, '0');
+
+	/* The integer digits, with separators for the ' flag. */
+	for (position = 0; position < integer_total; position++) {
+		/* The ' flag puts a separator before a digit that starts a group. */
+		if (position > 0 && sink->separator != NULL) {
+			grouped = format_group_before(sink->grouping, (size_t)(integer_total - position));
+			if (grouped)
+				sink_separator(sink);
+		}
+
+		/* A carry makes a 1 and zeros; otherwise the next digit, rounded. */
+		if (carry) {
+			digit = 0;
+			if (position == 0)
+				digit = 1;
+		} else {
+			digit = float_digits_next(digits);
+			digit = float_round_digit(&round, position, digit);
+		}
+
+		/* The digit, as a character. */
+		sink_character(sink, (char)('0' + digit));
+	}
+
+	/* The point, then the fraction digits. */
+	if (shown > 0 || alternate)
+		sink_character(sink, '.');
+
+	/* The fraction digits, as many as shown. */
+	for (position = 0; position < shown; position++) {
+		digit = 0;
+		if (!carry) {
+			digit = float_digits_next(digits);
+			digit = float_round_digit(&round, integer_total + position, digit);
+		}
+
+		/* The digit, as a character. */
+		sink_character(sink, (char)('0' + digit));
+	}
+}
+
+/*
+ * Finds where the first digit of the rounded value is: the index of the
+ * first nonzero digit, or the one before it when rounding makes a new first
+ * digit.  -1 means a new digit before the integer part.
+ */
+static int
+float_round_first(
+	const struct float_round *round,
+	int first)
+{
+	/* An all-nine rounding up carries into a digit before the first. */
+	if (round->up && round->last_non_nine < first)
+		return round->last_non_nine;
+
+	/* Succeeded: the first nonzero digit stays first. */
+	return first;
+}
+
+/*
+ * Writes %e of the digits: the first digit, the point, precision more digits,
+ * and the exponent.  strip drops the trailing zeros (%g).
+ */
+static void
+format_long_exponential(
+	struct float_sink *sink,
+	struct float_digits *digits,
+	int precision,
+	int upper,
+	int alternate,
+	int strip)
+{
+	struct float_round round;
+	int first;
+	int low;
+	int exponent;
+	int shown;
+	int last;
+	int position;
+	int digit;
+
+	/* Rounds after the last digit shown, which is precision places after the first. */
+	first = float_digits_first(digits);
+	float_digits_plan(digits, first + precision + 1, &round);
+	low = float_round_first(&round, first);
+	exponent = digits->integer_count - 1 - low;
+
+	/* How many digits follow the first: trailing zeros go for %g. */
+	shown = precision;
+	if (strip) {
+		shown = 0;
+		if (low >= first) {
+			last = round.last_nonzero;
+			if (round.up)
+				last = round.last_non_nine;
+
+			/* The digits after the first that are not zeros. */
+			shown = last - low;
+			if (shown < 0)
+				shown = 0;
+
+			/* No more than the precision. */
+			if (shown > precision)
+				shown = precision;
+		}
+	}
+
+	/* Skips the zeros before the first digit; a new first digit has none to skip. */
+	float_digits_rewind(digits);
+	if (low >= first) {
+		for (position = 0; position < first; position++)
+			digit = float_digits_next(digits);
+	}
+
+	/* The first digit: a new one is 1. */
+	digit = 1;
+	if (low >= first) {
+		digit = float_digits_next(digits);
+		digit = float_round_digit(&round, first, digit);
+	}
+
+	/* The first digit, as a character. */
+	sink_character(sink, (char)('0' + digit));
+
+	/* The point, then the digits after the first. */
+	if (shown > 0 || alternate)
+		sink_character(sink, '.');
+
+	/* The digits after the first, as many as shown. */
+	for (position = 1; position <= shown; position++) {
+		digit = 0;
+		if (low >= first) {
+			digit = float_digits_next(digits);
+			digit = float_round_digit(&round, first + position, digit);
+		}
+
+		/* The digit, as a character. */
+		sink_character(sink, (char)('0' + digit));
+	}
+
+	/* The exponent. */
+	sink_exponent(sink, exponent, upper);
+}
+
+/*
+ * Writes %g of the digits: with precision P (0 is 1) and the exponent X that
+ * %e would write, %f with precision P - 1 - X when P > X >= -4, and %e with
+ * precision P - 1 otherwise; trailing zeros go unless # is given.
+ */
+static void
+format_long_general(
+	struct float_sink *sink,
+	struct float_digits *digits,
+	int precision,
+	int upper,
+	int alternate)
+{
+	struct float_round round;
+	int first;
+	int low;
+	int exponent;
+	int strip;
+
+	/* The exponent %e would write with this precision. */
+	first = float_digits_first(digits);
+	float_digits_plan(digits, first + precision, &round);
+	low = float_round_first(&round, first);
+	exponent = digits->integer_count - 1 - low;
+
+	/* Succeeded: the style the exponent chooses. */
+	strip = 1;
+	if (alternate)
+		strip = 0;
+
+	/* The exponent chooses the style. */
+	if (precision > exponent && exponent >= -4)
+		format_long_fixed(sink, digits, precision - 1 - exponent, alternate, strip);
+	else
+		format_long_exponential(sink, digits, precision - 1, upper, alternate, strip);
+}
+
+/*
+ * Writes %f, %e or %g of a finite or zero value of any size, exactly.
+ *
+ * The digits of the value are made one at a time, so a long double of any form
+ * fits in a few kilobytes of stack.
+ */
+static void
+format_long_decimal(
+	struct float_sink *sink,
+	const struct float_parts *parts,
+	char conversion,
+	int precision,
+	int alternate)
+{
+	struct float_digits digits;
+	char kind;
+	int upper;
+
+	/* The conversion in lower case, and whether it was written in upper case. */
+	upper = 0;
+	kind = conversion;
+	if (conversion == 'F' || conversion == 'E' || conversion == 'G') {
+		upper = 1;
+		kind = (char)(conversion - 'A' + 'a');
+	}
+
+	/* The default precision is 6 for %f and %e and for %g, and 0 is 1 for %g. */
+	if (precision < 0)
+		precision = 6;
+
+	/* %g with precision 0 is %g with precision 1. */
+	if (kind == 'g' && precision == 0)
+		precision = 1;
+
+	/* Zero has no digits to make. */
+	if (parts->kind == FLOAT_KIND_ZERO) {
+		format_long_zero(sink, kind, precision, upper, alternate);
+		return;
+	}
+
+	/* The digits of a finite value, then the conversion. */
+	float_digits_start(&digits, parts);
+	if (kind == 'g')
+		format_long_general(sink, &digits, precision, upper, alternate);
+	else if (kind == 'e')
+		format_long_exponential(sink, &digits, precision, upper, alternate, 0);
+	else
+		format_long_fixed(sink, &digits, precision, alternate, 0);
+}
 #endif
 
 static size_t
@@ -2769,12 +3613,8 @@ format_parts_body(
 		return;
 	}
 
-	/* The decimal conversions of a long double are written elsewhere. */
-	special = "[float]";
-	while (*special != '\0') {
-		sink_character(sink, *special);
-		special++;
-	}
+	/* The decimal conversions: %e, %f and %g, from the digits of the value. */
+	format_long_decimal(sink, parts, spec->conversion, spec->precision, spec->alternate);
 }
 
 /*
