@@ -107,8 +107,30 @@ The flags are
 .BR # ,
 .BR \- ,
 .BR + ,
-a space, and
-.BR 0 .
+a space,
+.BR 0 ,
+and
+.BR ' .
+The
+.B '
+flag groups the integer digits of
+.BR d ,
+.BR i ,
+.BR u ,
+.BR f ,
+.BR F ,
+.BR g ,
+and
+.B G
+with the
+.I thousands_sep
+and
+.I grouping
+of the current locale; in the C locale nothing is grouped.
+The zeros that the
+.B 0
+flag adds for the width are not grouped; those that a precision adds are.
+The radix character is always a period.
 The width is a decimal number or
 .BR * ,
 which takes an
@@ -122,6 +144,24 @@ a negative
 .B *
 value means no precision is given.
 .PP
+A conversion may name its argument by number:
+.BI % n $
+takes the
+.IR n -th
+argument, and the width and precision may be
+.BI * m $
+and
+.BI . * m $ .
+Either every argument is numbered or none is.
+Numbers run from 1 to
+.BR NL_ARGMAX ,
+none may be left out below the largest, and one number may be used more
+than once if the types have the same size.
+A format that breaks these rules is refused: the call returns \-1 and sets
+.I errno
+to
+.BR EINVAL .
+.PP
 The length modifiers are
 .BR hh ,
 .BR h ,
@@ -132,8 +172,10 @@ The length modifiers are
 and
 .BR t .
 .B j
-is treated as
-.BR ll ,
+takes an
+.IR intmax_t
+or
+.IR uintmax_t ,
 .B z
 and
 .B t
@@ -142,8 +184,17 @@ take an argument of the width of
 .B h
 and
 .B hh
-do not truncate the value: an argument is formatted as an
-.IR int .
+take an
+.IR int ,
+convert it to
+.I short
+or
+.IR "signed char"
+(for the unsigned conversions,
+.I "unsigned short"
+or
+.IR "unsigned char" ),
+and format the result.
 .PP
 The conversions are:
 .TP
@@ -159,6 +210,9 @@ An
 converted to an unsigned character.
 .B %lc
 takes a wide character and writes its multibyte form.
+.B %C
+is the same as
+.BR %lc .
 .TP
 .B s
 A string; a null pointer prints as
@@ -166,6 +220,9 @@ A string; a null pointer prints as
 A precision limits the number of bytes read.
 .B %ls
 takes a wide string and writes it in multibyte form.
+.B %S
+is the same as
+.BR %ls .
 .TP
 .B p
 A pointer as hexadecimal with a
@@ -185,18 +242,34 @@ and a not-a-number as
 .BR nan ;
 the upper-case conversions print them in upper case.
 .TP
+.B n
+Stores the number of bytes written so far, including those that a
+.I size
+that is too small cut off, through the pointer argument, which points to the
+type the length modifier names:
+.IR int ,
+.IR "signed char" ,
+.IR short ,
+.IR long ,
+.IR "long long" ,
+.I intmax_t
+or, for
+.B z
+and
+.BR t ,
+the signed type of
+.IR size_t .
+A value that does not fit keeps its low bits.
+Nothing is written, and flags, width and precision are ignored.
+.TP
 .B %
 A literal percent sign.
 .PP
 Any other conversion character, such as
-.BR n ,
 .BR a ,
 .BR A ,
-.BR S ,
-.BR C ,
+or
 .BR m ,
-or a positional argument form such as
-.BR %1$d ,
 is not supported.
 The characters
 .B %
@@ -205,9 +278,7 @@ The length modifiers
 .B L
 and
 .B q
-and the
-.B '
-flag are not recognized either.
+are not recognized either.
 A format that ends in
 .B %
 ends the output at that point.
@@ -255,7 +326,8 @@ return \-1 when a
 .B %lc
 or
 .B %ls
-argument cannot be converted to a multibyte sequence.
+argument cannot be converted to a multibyte sequence, or when a numbered
+format is refused.
 .SH ERRORS
 .TP
 .B EINVAL
@@ -266,7 +338,8 @@ or
 .I result
 is a null pointer
 .RB ( asprintf ,
-.BR vasprintf ).
+.BR vasprintf ),
+or the format numbers its arguments wrongly.
 .TP
 .B EILSEQ
 A wide character given to

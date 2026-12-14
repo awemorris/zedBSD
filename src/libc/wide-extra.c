@@ -19,6 +19,8 @@
 #include <wchar.h>
 #include <wctype.h>
 
+#include "format-internal.h"
+
 extern void *__libc_internal_mbstate(unsigned) __attribute__((weak));
 
 static mbstate_t *
@@ -140,14 +142,60 @@ int ungetwc(wint_t c, FILE *stream)
 int vswprintf(wchar_t *output, size_t size, const wchar_t *format, va_list ap)
 {
 	char *narrow_format = wide_format_to_bytes(format); if (!narrow_format) return -1;
-	va_list copy; va_copy(copy, ap); int bytes = vsnprintf(NULL, 0, narrow_format, copy); va_end(copy);
+	va_list copy; va_copy(copy, ap); int bytes = __libc_vsnprintf_wide(NULL, 0, narrow_format, copy); va_end(copy);
 	if (bytes < 0) { free(narrow_format); return -1; } char *text = malloc((size_t)bytes + 1); if (!text) { free(narrow_format); return -1; }
-	(void)vsnprintf(text, (size_t)bytes + 1, narrow_format, ap); const char *cursor = text; mbstate_t state = {0}; size_t chars = mbsrtowcs(output, &cursor, size, &state);
+	(void)__libc_vsnprintf_wide(text, (size_t)bytes + 1, narrow_format, ap); const char *cursor = text; mbstate_t state = {0}; size_t chars = mbsrtowcs(output, &cursor, size, &state);
 	free(text); free(narrow_format); if (chars == (size_t)-1 || chars >= size) { if (size) output[0] = 0; return -1; } return (int)chars;
 }
 int swprintf(wchar_t *o, size_t n, const wchar_t *f, ...) { va_list ap; va_start(ap,f); int r=vswprintf(o,n,f,ap); va_end(ap); return r; }
+
+/*
+ * Writes a formatted narrow format to a stream the way vfprintf does, with
+ * the %n of the wide-character functions: the number of characters so far.
+ *
+ * The result is the number of bytes written (or EOF), as vfwprintf has always
+ * returned it, not the number of wide characters.
+ */
+static int
+wide_format_print(FILE *stream, const char *format, va_list arguments)
+{
+	char local[256];
+	char *buffer;
+	va_list copy;
+	size_t written;
+	int length;
+
+	/* The length of the output, measured on a copy of the arguments. */
+	va_copy(copy, arguments);
+	length = __libc_vsnprintf_wide(NULL, 0, format, copy);
+	va_end(copy);
+	if (length < 0)
+		return EOF;
+
+	/* A local buffer for a short output, the heap for a long one. */
+	buffer = local;
+	if ((size_t)length >= sizeof(local)) {
+		buffer = malloc((size_t)length + 1U);
+		if (buffer == NULL)
+			return EOF;
+	}
+
+	/* The output, written to the buffer and then to the stream. */
+	(void)__libc_vsnprintf_wide(buffer, (size_t)length + 1U, format, arguments);
+	written = fwrite(buffer, 1, (size_t)length, stream);
+	if (buffer != local)
+		free(buffer);
+
+	/* A short write is a failure. */
+	if (written != (size_t)length)
+		return EOF;
+
+	/* Succeeded: the number of bytes written. */
+	return length;
+}
+
 int vfwprintf(FILE *stream, const wchar_t *format, va_list ap)
-{ char *f=wide_format_to_bytes(format); if(!f)return -1; int r=vfprintf(stream,f,ap); free(f); return r; }
+{ char *f=wide_format_to_bytes(format); if(!f)return -1; int r=wide_format_print(stream,f,ap); free(f); return r; }
 int fwprintf(FILE *s,const wchar_t *f,...) { va_list ap;va_start(ap,f);int r=vfwprintf(s,f,ap);va_end(ap);return r; }
 int vwprintf(const wchar_t *f,va_list ap) { return vfwprintf(stdout,f,ap); }
 int wprintf(const wchar_t *f,...) { va_list ap;va_start(ap,f);int r=vwprintf(f,ap);va_end(ap);return r; }
