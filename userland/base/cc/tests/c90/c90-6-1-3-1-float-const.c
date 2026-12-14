@@ -11,6 +11,8 @@
  * Clauses: 6.1.3.1.
  */
 
+#include <float.h>
+
 #include "c90check.h"
 
 /* Checks the forms of floating constants: fractions, exponents and the missing parts. */
@@ -153,7 +155,12 @@ check_values(void)
 	C90_CHECK(1e38f > 0.0f);
 	C90_CHECK(1e-307 > 0.0);
 
-	/* 6.1.3.1: a constant of the largest exponent is accepted for long double. */
+	/* 6.1.3.1: a constant of the largest exponent is accepted for long double; the range of the exponent depends on its format (binary64 on some targets). */
+#if LDBL_MAX_10_EXP >= 4000
 	C90_CHECK(1e4000L > 1e3999L);
 	C90_CHECK(1e4000L > 1e308);
+#else
+	C90_CHECK(1e308L > 1e307L);
+	C90_CHECK(1e308L >= 1e308);
+#endif
 }
