@@ -48,6 +48,7 @@
 #include "session.h"
 #include "display/bootfb.h"
 #include "display/native.h"
+#include "display/overlay.h"
 #include "vk/vk.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
@@ -879,7 +880,8 @@ xe_image_layout(
  * Answers the layouts of an image: Tile4 first for sharing and the
  * display's scanout while the plane is flipped natively (the copies take
  * Tile4 too, but slowly), then linear rows; linear rows alone for drawing
- * and sampling RGB; NV12 in Tile4 then linear rows, sampled and shared.
+ * and sampling RGB; NV12 in Tile4 then linear rows, sampled and shared, and
+ * shown by the panel while it offers its overlay plane.
  */
 static int
 xe_image_layouts(
@@ -889,6 +891,7 @@ xe_image_layouts(
 {
 	struct xe_device *device;
 	int native;
+	int overlay;
 
 	UNUSED_PARAMETER(private_session);
 
@@ -897,8 +900,13 @@ xe_image_layouts(
 	/* Whether the display scans Tile4 frames out where they lie. */
 	native = drv_xe_native_ready(device);
 
+	/* Whether the panel offers its overlay plane, asked only for NV12 because it takes the overlay's lock. */
+	overlay = 0;
+	if (request->format == GPU_PIXEL_NV12)
+		overlay = drv_xe_overlay_available(device);
+
 	/* Succeeded: the node's layouts, fastest first. */
-	xe_image_layouts_answer(device->node->ops.capabilities, native, request);
+	xe_image_layouts_answer(device->node->ops.capabilities, native, overlay, request);
 	return 0;
 }
 
