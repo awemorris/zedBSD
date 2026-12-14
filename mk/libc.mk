@@ -27,6 +27,7 @@ LIBC_SOURCES := \
 	src/libc/sort.c \
 	src/libc/time-extra.c \
 	src/libc/stdio-extra.c \
+	src/libc/memstream.c \
 	src/libc/scan.c \
 	src/libc/setjmp.c \
 	src/libc/setjmp-compat.c \
