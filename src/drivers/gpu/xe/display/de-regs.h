@@ -241,6 +241,32 @@
 #define XE_DE_VRR_ENABLE		0x80000000U
 
 /*
+ * The rest of the transcoder's variable refresh timing generator: its
+ * control's flip line enable and CMRR enable, the minimum vertical total
+ * (less one, bits 15:0), the maximum vertical total and the flip line
+ * (each less one, bits 19:0), the status with its live enable, and the
+ * push control with its enable.  One per transcoder, 4 KiB apart.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vrr_regs.h (VRR_CTL_FLIP_LINE_EN,
+ * VRR_CTL_CMRR_ENABLE, _TRANS_VRR_VMAX_A, VRR_VMAX_MASK,
+ * _TRANS_VRR_VMIN_A, VRR_VMIN_MASK, _TRANS_VRR_FLIPLINE_A,
+ * VRR_FLIPLINE_MASK, _TRANS_VRR_STATUS_A, VRR_STATUS_VRR_EN_LIVE,
+ * _TRANS_PUSH_A, TRANS_PUSH_EN).
+ */
+#define XE_DE_VRR_FLIP_LINE_ENABLE	0x20000000U
+#define XE_DE_VRR_CMRR_ENABLE		0x08000000U
+#define XE_DE_VRR_VMAX			0x60424U
+#define XE_DE_VRR_VMIN			0x60434U
+#define XE_DE_VRR_FLIPLINE		0x60438U
+#define XE_DE_VRR_VMIN_MASK		0x0000ffffU
+#define XE_DE_VRR_LINE_MASK		0x000fffffU
+#define XE_DE_VRR_STATUS		0x6042cU
+#define XE_DE_VRR_LIVE			0x08000000U
+#define XE_DE_VRR_PUSH			0x60a70U
+#define XE_DE_VRR_PUSH_ENABLE		0x80000000U
+
+/*
  * A pipe's two scalers (the second 256 bytes after the first, the next
  * pipe's 2 KiB further): the control (the enable, and the binding in bits
  * 27:25: 0 for the pipe itself, a plane's number plus one otherwise), the
