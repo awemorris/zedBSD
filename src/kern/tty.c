@@ -41,6 +41,8 @@
 #include <hal/hal.h>
 #include "kern/text-display.h"
 #include "tty-csi.h"
+#include "tty-input.h"
+#include "tty-output.h"
 #include <uapi/poll.h>
 #include <uapi/termios.h>
 
@@ -52,6 +54,16 @@
  */
 #define TTY_INPUT_MAX ((unsigned)MAX_INPUT)
 #define TTY_INPUT_MARK_BYTES (TTY_INPUT_MAX / 8U)
+
+/*
+ * The fill of the input queue at which IXOFF asks the sender to stop
+ * (three quarters), and the fill at which it asks the sender to go on
+ * (one quarter).  POSIX leaves the point to the implementation; the gap
+ * between the two keeps a reader that is only a little slower from
+ * sending a stop and a start for every few bytes.
+ */
+#define TTY_IXOFF_HIGH (TTY_INPUT_MAX / 4U * 3U)
+#define TTY_IXOFF_LOW (TTY_INPUT_MAX / 4U)
 
 /*
  * The longest canonical line, {MAX_CANON}, its terminator included.  The
@@ -123,6 +135,12 @@ struct tty {
 	unsigned output_stopped;
 	unsigned output_stopped_by_ixon;
 	unsigned literal_next;
+
+	/* The column the terminal's cursor is in, kept by the output processing. */
+	unsigned output_column;
+
+	/* Whether IXOFF has sent VSTOP and not yet VSTART, so the sender is stopped. */
+	unsigned input_stopped_sent;
 };
 
 enum tty_background_operation {
@@ -157,6 +175,10 @@ struct tty_input_result {
 	unsigned notify;
 	unsigned flow_changed;
 	unsigned output_stopped;
+
+	/* The flow-control character IXOFF asks the caller to send, when control_pending is set. */
+	uint8_t control_byte;
+	unsigned control_pending;
 };
 
 /*
@@ -285,6 +307,7 @@ static unsigned tty_console_columns(void);
 static void tty_console_csi(unsigned vt);
 static void tty_console_text(unsigned vt, const char *bytes, unsigned length);
 static void tty_console_attributed_byte(char byte, uint8_t attribute);
+static int tty_render_is_text(unsigned char byte);
 static void tty_render(unsigned vt, const char *bytes, size_t length);
 static void tty_echo(struct tty *tty, const char *bytes, size_t length);
 static unsigned tty_input_index(const struct tty *tty, unsigned offset);
@@ -322,6 +345,17 @@ static ssize_t tty_instance_read(struct tty *tty, struct file *file, void *buffe
 static ssize_t tty_instance_write(struct tty *tty, struct file *file, const void *buffer, size_t size);
 static int tty_instance_poll(struct tty *tty, struct file *file, short events, short *revents);
 static ssize_t tty_backend_write(struct tty *tty, struct file *file, const void *buffer, size_t size);
+static ssize_t tty_output_send(struct tty *tty, struct file *file, const uint8_t *bytes, size_t size, int echo);
+static int tty_output_nonblocking(struct file *file);
+static int tty_output_sleep(struct tty *tty, unsigned milliseconds);
+static void tty_output_snapshot(struct tty *tty, unsigned *oflag, unsigned *column);
+static void tty_output_set_column(struct tty *tty, unsigned oflag, unsigned column);
+static ssize_t tty_output_console(struct tty *tty, struct file *file, const uint8_t *bytes, size_t size, int echo);
+static ssize_t tty_output_pty(struct tty *tty, struct pty_pair *pair, struct file *file, const uint8_t *bytes, size_t size, int echo);
+static int tty_send_control_now(struct tty *tty, uint8_t byte);
+static void tty_input_unthrottle(struct tty *tty);
+static void tty_input_deliver_stop(struct tty *tty, const struct tty_input_result *result);
+static void tty_ixoff_check_locked(struct tty *tty, struct tty_input_result *result);
 static struct tty *tty_controlling(void);
 static int pty_handle_valid_locked(const struct pty_handle *handle);
 static ssize_t pty_output_bytes(struct pty_pair *pair, const uint8_t *bytes, size_t length, int nonblocking);
@@ -635,8 +669,19 @@ tty_console_input_byte(
 
 	if (result.notify)
 		poll_notify();
+
+	/* Shows the echo under the output flags unless output is stopped. */
 	if (!result.output_stopped)
-		tty_echo(tty, (const char *)result.echo, result.echo_length);
+		(void)tty_output_send(tty, NULL, result.echo, result.echo_length, 1);
+
+	/* Asks the sender to stop when IXOFF found the queue filling up. */
+	tty_input_deliver_stop(tty, &result);
+
+	/* A signal character may have flushed the queue, which lets a stopped sender go on. */
+	if (result.signal_number != 0)
+		tty_input_unthrottle(tty);
+
+	/* Delivers a signal character's signal. */
 	if (result.signal_number != 0 &&
 	    result.signal_session > 0 &&
 	    result.signal_pgrp > 0)
@@ -725,7 +770,8 @@ tty_instance_write(
  * A virtual console renders it; a pseudo terminal queues it for whoever
  * holds the other end.  Writing to the controlling terminal has to reach
  * the right one of those, and a console's renderer ignores a pseudo
- * terminal, so the choice cannot be left to it.
+ * terminal, so the choice cannot be left to it.  Either way the output
+ * flags are applied first.
  */
 static ssize_t
 tty_backend_write(
@@ -734,92 +780,319 @@ tty_backend_write(
 	const void *buffer,
 	size_t size)
 {
-	struct pty_pair *pair;
-	const uint8_t *bytes;
-	const uint8_t *output;
-	size_t output_length;
-	size_t done;
-	size_t start;
-	size_t i;
-	unsigned oflag;
-	unsigned long irq;
-	int nonblocking;
 	ssize_t written;
 
-	bytes = buffer;
-	pair = tty_backend_pair(tty);
+	/* Sends the bytes through the output processing. */
+	written = tty_output_send(tty, file, buffer, size, 0);
 
-	/* Expands newlines to carriage return and newline under ONLCR. */
+	/* Reports the bytes written. */
+	return written;
+}
+
+/*
+ * Sends bytes to a terminal's end under its output flags.
+ *
+ * A write waits out the delay a byte asks for (a timed delay of the output
+ * flags) by sleeping, so the program that writes is the one that is held
+ * back.  An echo is sent from the input path, which may run where sleeping
+ * is not allowed, and a file with O_NONBLOCK must not sleep, so neither
+ * waits.  The result is the bytes of the write that were taken, or a
+ * negative error when none was.
+ */
+static ssize_t
+tty_output_send(
+	struct tty *tty,
+	struct file *file,
+	const uint8_t *bytes,
+	size_t size,
+	int echo)
+{
+	struct pty_pair *pair;
+	ssize_t written;
+
+	/* A console takes the whole run and cannot refuse it; a pseudo terminal can. */
+	pair = tty_backend_pair(tty);
+	if (pair == NULL) {
+		written = tty_output_console(tty, file, bytes, size, echo);
+	} else {
+		written = tty_output_pty(tty, pair, file, bytes, size, echo);
+	}
+
+	/* Reports the bytes taken. */
+	return written;
+}
+
+/* Tells whether a file refuses to sleep; no file at all (an echo) may. */
+static int
+tty_output_nonblocking(
+	struct file *file)
+{
+	unsigned status;
+
+	/* An echo has no file, and blocks as a write to a pseudo terminal's master does. */
+	if (file == NULL)
+		return 0;
+
+	/* Reads the file's status flags afresh, since they may change between bytes. */
+	status = (unsigned)file_status_flags_get(file);
+	if ((status & O_NONBLOCK) != 0)
+		return 1;
+
+	/* The file is allowed to block. */
+	return 0;
+}
+
+/*
+ * Waits out the time a delay of the output flags asks for.
+ *
+ * The wait is cut short by a signal, which is reported as EINTR, and does
+ * not happen on a hung-up terminal, whose output goes nowhere.  A thread
+ * that cannot sleep (no current thread) skips the wait.
+ */
+static int
+tty_output_sleep(
+	struct tty *tty,
+	unsigned milliseconds)
+{
+	uint64_t deadline;
+	uint64_t sequence;
+	uint64_t now;
+	unsigned long irq;
+	int error;
+
+	/* A wait never ends early, so the deadline rounds the time up. */
+	deadline = clock_ticks_ceil() + kern_ms_to_ticks(milliseconds);
+
+	/* Sleeps until the deadline, going back to sleep after a wakeup that is not it. */
 	irq = spin_lock_irqsave(&tty->lock);
 
-	oflag = tty->termios.c_oflag;
+	for (;;) {
+		/* A hung-up terminal sends nowhere, so there is nothing to wait for. */
+		if (tty->hungup)
+			break;
+
+		/* The time has passed. */
+		now = clock_ticks();
+		if (now >= deadline)
+			break;
+
+		/*
+		 * Sleeps on the output queue.  EAGAIN means a wakeup came while
+		 * the sleep had the lock dropped to look for signals, and the
+		 * loop looks again.
+		 */
+		sequence = waitq_sequence(&tty->write_waitq);
+		error = waitq_sleep(&tty->write_waitq, &tty->lock, sequence,
+				    deadline, WAITQ_INTERRUPTIBLE);
+		if (error == ETIMEDOUT)
+			break;
+
+		/* A signal ends the wait; the caller reports what was written so far. */
+		if (error == EINTR) {
+			spin_unlock_irqrestore(&tty->lock, irq);
+			return EINTR;
+		}
+
+		/* A sleep that cannot be made ends the wait; the delay is not kept. */
+		if (error != 0 && error != EAGAIN)
+			break;
+	}
 
 	spin_unlock_irqrestore(&tty->lock, irq);
 
-	/* A console takes the whole run at once and cannot refuse it. */
-	if (pair == NULL) {
-		if ((oflag & (OPOST | ONLCR)) == (OPOST | ONLCR)) {
-			start = 0;
-			for (i = 0; i < size; i++) {
-				if (bytes[i] == '\n') {
-					if (i != start) {
-						tty_echo(tty,
-						    (const char *)bytes + start,
-						    i - start);
-					}
-					tty_echo(tty, "\r\n", 2);
-					start = i + 1U;
-				}
-			}
+	/* Succeeded: the delay has passed or does not apply. */
+	return 0;
+}
 
-			if (start < size) {
-				tty_echo(tty, (const char *)bytes + start,
-				    size - start);
-			}
-		} else {
-			tty_echo(tty, (const char *)bytes, size);
+/*
+ * Reads the output flags and the column of a terminal.
+ *
+ * The two are taken together so that a byte is processed against a column
+ * that belongs to the flags.
+ */
+static void
+tty_output_snapshot(
+	struct tty *tty,
+	unsigned *oflag,
+	unsigned *column)
+{
+	unsigned long irq;
+
+	/* Reads both under the lock, so that they belong together. */
+	irq = spin_lock_irqsave(&tty->lock);
+
+	*oflag = tty->termios.c_oflag;
+	*column = tty->output_column;
+
+	spin_unlock_irqrestore(&tty->lock, irq);
+}
+
+/* Records the column the terminal's cursor is in after output. */
+static void
+tty_output_set_column(
+	struct tty *tty,
+	unsigned oflag,
+	unsigned column)
+{
+	unsigned long irq;
+
+	/* Without OPOST the column is not kept, so there is nothing to record. */
+	if ((oflag & OPOST) == 0)
+		return;
+
+	/* Records the column under the lock that the flags are read under. */
+	irq = spin_lock_irqsave(&tty->lock);
+
+	tty->output_column = column;
+
+	spin_unlock_irqrestore(&tty->lock, irq);
+}
+
+/*
+ * Renders a run of bytes on a virtual console under its output flags.
+ *
+ * The processed bytes are gathered and handed to the console in runs, since
+ * the console's history and screen take a run far more cheaply than one
+ * byte at a time.  A delay ends the run, so the bytes before it are on the
+ * screen while the writer waits.
+ */
+static ssize_t
+tty_output_console(
+	struct tty *tty,
+	struct file *file,
+	const uint8_t *bytes,
+	size_t size,
+	int echo)
+{
+	struct tty_output_step step;
+	uint8_t pending[256];
+	size_t pending_used;
+	size_t done;
+	unsigned oflag;
+	unsigned column;
+	int nonblocking;
+	int error;
+
+	/* Processes each byte, gathering what it sends. */
+	pending_used = 0;
+	for (done = 0;
+	     done < size;
+	     done++) {
+		/* Reads the flags and the column the byte is processed against. */
+		tty_output_snapshot(tty, &oflag, &column);
+		tty_output_process(oflag, &column, bytes[done], &step);
+
+		/* Hands the gathered run to the console when this byte's bytes would not fit. */
+		if (pending_used + step.length > sizeof(pending)) {
+			tty_echo(tty, (const char *)pending, pending_used);
+			pending_used = 0;
 		}
 
-		/* Reports the bytes written. */
-		return (ssize_t)size;
+		/* Gathers the bytes this byte is sent as. */
+		kern_memcpy(pending + pending_used, step.bytes, step.length);
+		pending_used += step.length;
+
+		/* Records the column the cursor is left in. */
+		tty_output_set_column(tty, oflag, column);
+
+		/* An echo and a file that must not sleep do not wait out a delay. */
+		if (echo || step.delay_milliseconds == 0)
+			continue;
+
+		/* A file that must not sleep does not wait either; its flags may have changed. */
+		nonblocking = tty_output_nonblocking(file);
+		if (nonblocking)
+			continue;
+
+		/* Shows what was sent so far, then waits out the delay. */
+		tty_echo(tty, (const char *)pending, pending_used);
+		pending_used = 0;
+		error = tty_output_sleep(tty, step.delay_milliseconds);
+		if (error != 0) {
+			/* Interrupted: this byte was sent, and the rest of the write is not. */
+			done++;
+			return (ssize_t)done;
+		}
 	}
 
-	/* Process each remaining element. */
+	/* Shows the last run. */
+	tty_echo(tty, (const char *)pending, pending_used);
+
+	/* Reports the bytes written. */
+	return (ssize_t)size;
+}
+
+/*
+ * Queues a run of bytes for the master of a pseudo terminal under the
+ * slave's output flags.
+ *
+ * What one byte becomes is queued as a unit, so that a newline and its
+ * carriage return are not split by a full queue.
+ */
+static ssize_t
+tty_output_pty(
+	struct tty *tty,
+	struct pty_pair *pair,
+	struct file *file,
+	const uint8_t *bytes,
+	size_t size,
+	int echo)
+{
+	struct tty_output_step step;
+	size_t done;
+	unsigned oflag;
+	unsigned column;
+	int nonblocking;
+	int error;
+	ssize_t written;
+
+	/* Queues the bytes each byte is sent as, one byte at a time. */
 	done = 0;
 	while (done < size) {
-		output = bytes + done;
-		output_length = 1;
-		if (bytes[done] == '\n' &&
-		    (oflag & (OPOST | ONLCR)) == (OPOST | ONLCR)) {
-			output = (const uint8_t *)"\r\n";
-			output_length = 2;
-		}
+		nonblocking = tty_output_nonblocking(file);
 
-		nonblocking = (file_status_flags_get(file) & O_NONBLOCK) != 0;
-		written = pty_output_bytes(pair, output, output_length,
-		    nonblocking);
-		if (written != (ssize_t)output_length) {
-			/*
-			 * A transformed byte is emitted atomically for
-			 * nonblocking files; blocking writes complete it
-			 * before returning.
-			 */
-			if (written > 0) {
-				/* Rechecks flags changed while output waited. */
-				nonblocking = (file_status_flags_get(file) &
-				    O_NONBLOCK) != 0;
-				if (!nonblocking)
-					continue;
+		/* Reads the flags and the column the byte is processed against. */
+		tty_output_snapshot(tty, &oflag, &column);
+		tty_output_process(oflag, &column, bytes[done], &step);
+
+		/* A byte that is dropped (a carriage return at column 0 under ONOCR) queues nothing. */
+		if (step.length != 0) {
+			written = pty_output_bytes(pair, step.bytes, step.length, nonblocking);
+
+			/* Nothing was queued: reports what was written before, or why not. */
+			if (written <= 0) {
+				if (done != 0)
+					return (ssize_t)done;
+				if (written < 0)
+					return written;
+				return -EAGAIN;
 			}
 
-			if (done != 0)
+			/* Part of the byte's bytes were queued before the end of the wait; the byte counts as written. */
+			if (written != (ssize_t)step.length) {
+				tty_output_set_column(tty, oflag, column);
+				done++;
 				return (ssize_t)done;
-			if (written < 0)
-				return written;
-			return -EAGAIN;
+			}
 		}
 
+		/* The byte is on its way, so the column moves with it. */
+		tty_output_set_column(tty, oflag, column);
 		done++;
+
+		/* An echo and a file that must not sleep do not wait out a delay. */
+		if (echo || step.delay_milliseconds == 0)
+			continue;
+
+		/* A file that must not sleep does not wait either; its flags may have changed. */
+		nonblocking = tty_output_nonblocking(file);
+		if (nonblocking)
+			continue;
+
+		/* Waits out the delay; a signal ends the write with what was sent. */
+		error = tty_output_sleep(tty, step.delay_milliseconds);
+		if (error != 0)
+			return (ssize_t)done;
 	}
 
 	/* Reports the bytes written. */
@@ -1742,6 +2015,27 @@ tty_console_attributed_byte(
 	kern_text_write(before_row, before_column, attribute, cell);
 }
 
+/* Tells whether a byte is shown as it is when no escape sequence is open. */
+static int
+tty_render_is_text(
+	unsigned char byte)
+{
+	/* An escape starts a sequence. */
+	if (byte == 0x1bU)
+		return 0;
+
+	/* NUL is a fill character and shows nothing. */
+	if (byte == 0x00U)
+		return 0;
+
+	/* So is DEL. */
+	if (byte == 0x7fU)
+		return 0;
+
+	/* Any other byte is shown. */
+	return 1;
+}
+
 /* Renders bytes on the HAL console, reading escape sequences across calls. */
 static void
 tty_render(
@@ -1754,6 +2048,7 @@ tty_render(
 	enum tty_csi_result meaning;
 	size_t index;
 	size_t start;
+	int is_text;
 	char byte;
 
 	/* Ignores an empty write. */
@@ -1767,8 +2062,14 @@ tty_render(
 		/* Finds the run of text before the next escape while no sequence is open. */
 		if (parser->state == TTY_CSI_GROUND) {
 			start = index;
-			while (index < length && (unsigned char)bytes[index] != 0x1bU)
+			while (index < length) {
+				is_text = tty_render_is_text((unsigned char)bytes[index]);
+				if (!is_text)
+					break;
+
+				/* The byte is text, so the run goes on. */
 				index++;
+			}
 
 			/* Writes the run in one go. */
 			if (index != start)
@@ -1777,6 +2078,15 @@ tty_render(
 			/* Stops at the end of the write. */
 			if (index == length)
 				break;
+
+			/*
+			 * A NUL or DEL shows nothing, as on a VT100, and is what the
+			 * fill characters of the output flags are made of.
+			 */
+			if (bytes[index] == 0x00 || bytes[index] == 0x7f) {
+				index++;
+				continue;
+			}
 		}
 
 		/* Feeds one byte of an escape sequence to the console's reader. */
@@ -2191,8 +2501,10 @@ tty_canonical_byte_locked(
 	unsigned edit_length;
 	unsigned ends_file;
 	unsigned index;
+	unsigned count;
 	unsigned i;
 	uint8_t erased;
+	uint8_t bytes[TTY_INPUT_BYTES_MAX];
 
 	/* The line being edited is what follows the completed lines. */
 	lflag = tty->termios.c_lflag;
@@ -2267,15 +2579,26 @@ tty_canonical_byte_locked(
 		break;
 	case TTY_EDIT_TEXT:
 	default:
+		/*
+		 * PARMRK doubles a 0xff, which then takes two places in the
+		 * queue and in the line.
+		 */
+		count = tty_input_data_bytes(tty->termios.c_iflag, byte, bytes);
+
 		/* Text may not take the byte kept for the end of the line. */
-		if (tty->input_used >= TTY_INPUT_MAX - 1U ||
-		    edit_length >= TTY_CANON_MAX - 1U) {
+		if (tty->input_used + count > TTY_INPUT_MAX - 1U ||
+		    edit_length + count > TTY_CANON_MAX - 1U) {
 			tty_echo_queue_full(tty, result);
 			break;
 		}
 
-		/* Adds the byte to the line. */
-		tty_input_append_locked(tty, byte);
+		/* Adds the byte to the line; it is echoed once however many places it takes. */
+		for (i = 0;
+		     i < count;
+		     i++)
+			tty_input_append_locked(tty, bytes[i]);
+
+		/* Echoes the character once, however many places it took. */
 		if ((lflag & ECHO) != 0)
 			tty_echo_character(tty, result, byte);
 
@@ -2347,6 +2670,40 @@ tty_switch_mode_locked(
 	}
 }
 
+/*
+ * Asks the sender to stop when the input queue has filled up (IXOFF).
+ *
+ * The caller holds the terminal lock and sends the character after it
+ * releases the lock.  The stop is asked for once; tty_input_unthrottle()
+ * lets the sender go on when the queue has drained.
+ */
+static void
+tty_ixoff_check_locked(
+	struct tty *tty,
+	struct tty_input_result *result)
+{
+	/* Only a terminal with IXOFF asks the sender to stop. */
+	if ((tty->termios.c_iflag & IXOFF) == 0)
+		return;
+
+	/* A sender already asked to stop is not asked again. */
+	if (tty->input_stopped_sent)
+		return;
+
+	/* The queue is not yet full enough to matter. */
+	if (tty->input_used < TTY_IXOFF_HIGH)
+		return;
+
+	/* A disabled VSTOP cannot be sent. */
+	if (tty->termios.c_cc[VSTOP] == TTY_VDISABLE)
+		return;
+
+	/* Records that the sender is stopped and hands the character to the caller. */
+	tty->input_stopped_sent = 1;
+	result->control_byte = tty->termios.c_cc[VSTOP];
+	result->control_pending = 1;
+}
+
 /* Runs the line discipline on one input byte; the caller delivers the echo unlocked. */
 static void
 tty_input_byte_locked(
@@ -2355,7 +2712,13 @@ tty_input_byte_locked(
 	struct tty_input_result *result)
 {
 	unsigned lflag;
+	unsigned iflag;
+	unsigned count;
+	unsigned i;
 	int quoted;
+	int is_stop;
+	int matches;
+	uint8_t bytes[TTY_INPUT_BYTES_MAX];
 
 	quoted = 0;
 
@@ -2373,6 +2736,30 @@ tty_input_byte_locked(
 	if ((tty->termios.c_iflag & ISTRIP) != 0)
 		byte &= 0x7fU;
 	lflag = tty->termios.c_lflag;
+
+	/*
+	 * IXANY lets any character restart output that IXON stopped, other
+	 * than the VSTOP that would stop it again.  A stop made by TCOOFF is
+	 * not one IXON made, so no character restarts it.
+	 */
+	if ((tty->termios.c_iflag & (IXON | IXANY)) == (IXON | IXANY) &&
+	    tty->output_stopped_by_ixon) {
+		is_stop = 0;
+		if (!tty->literal_next) {
+			matches = tty_cc_matches(tty, VSTOP, byte);
+			if (matches)
+				is_stop = 1;
+		}
+
+		/* Restarts the output the way VSTART does; the character is then handled as usual. */
+		if (!is_stop) {
+			tty->output_stopped = 0;
+			tty->output_stopped_by_ixon = 0;
+			waitq_wake_all(&tty->write_waitq);
+			result->flow_changed = 1;
+			result->notify = 1;
+		}
+	}
 
 	/*
 	 * VLNEXT quotes every special character interpreted by the line
@@ -2442,13 +2829,27 @@ tty_input_byte_locked(
 	/* Canonical mode edits the line; otherwise the byte is queued as is. */
 	if ((lflag & ICANON) != 0) {
 		tty_canonical_byte_locked(tty, byte, quoted, result);
-	} else if (tty->input_used < TTY_INPUT_MAX) {
+	} else {
+		/* PARMRK doubles a 0xff, which then takes two places in the queue. */
+		iflag = tty->termios.c_iflag;
+		count = tty_input_data_bytes(iflag, byte, bytes);
+
 		/* A character is readable as soon as it is queued. */
-		tty_input_append_locked(tty, byte);
-		waitq_wake_all(&tty->read_waitq);
-		if ((lflag & ECHO) != 0)
-			tty_echo_character(tty, result, byte);
+		if (tty->input_used + count <= TTY_INPUT_MAX) {
+			for (i = 0;
+			     i < count;
+			     i++)
+				tty_input_append_locked(tty, bytes[i]);
+
+			/* Wakes the readers and echoes the character once. */
+			waitq_wake_all(&tty->read_waitq);
+			if ((lflag & ECHO) != 0)
+				tty_echo_character(tty, result, byte);
+		}
 	}
+
+	/* The queue may have filled far enough to ask the sender to stop. */
+	tty_ixoff_check_locked(tty, result);
 
 	result->notify = 1;
 out:
@@ -3034,6 +3435,9 @@ tty_read(
 	/* Tells pollers that the queue has room again. */
 	poll_notify();
 
+	/* Lets a sender that IXOFF stopped go on, now that the queue has room. */
+	tty_input_unthrottle(tty);
+
 	/* Reports the bytes read. */
 	return (ssize_t)count;
 }
@@ -3164,6 +3568,9 @@ tty_ioctl_instance(
 		if (flow_resumed)
 			tty_backend_set_flow(tty, 0);
 		poll_notify();
+
+		/* A flush or turning IXOFF off lets a sender that IXOFF stopped go on. */
+		tty_input_unthrottle(tty);
 		return 0;
 	case TIOCGWINSZ:
 		/* Copies the window size out. */
@@ -3254,6 +3661,9 @@ tty_ioctl_instance(
 			tty_flush_input_locked(tty);
 			spin_unlock_irqrestore(&tty->lock, irq);
 			poll_notify();
+
+			/* The queue is empty, so a sender that IXOFF stopped may go on. */
+			tty_input_unthrottle(tty);
 		}
 
 		if (queue != TCIFLUSH) {
@@ -3558,6 +3968,118 @@ tty_backend_send_control(
 	return EIO;
 }
 
+/*
+ * Sends a flow-control character to the sender of the input without waiting.
+ *
+ * The input path may not sleep for room, so a pseudo terminal's master that
+ * has none leaves the byte unsent, and the caller tries again with the next
+ * byte or read.  A console has no line to send on yet.
+ */
+static int
+tty_send_control_now(
+	struct tty *tty,
+	uint8_t byte)
+{
+	struct pty_pair *pair;
+	ssize_t written;
+
+	/* A virtual console has no peer line to receive a flow character. */
+	pair = tty_backend_pair(tty);
+	if (pair == NULL)
+		return 0;
+
+	/* Queues the single byte for the master, refusing to wait for room. */
+	written = pty_output_bytes(pair, &byte, 1, 1);
+	if (written != 1)
+		return EAGAIN;
+
+	/* Succeeded: the master has the byte. */
+	return 0;
+}
+
+/*
+ * Sends the VSTOP that IXOFF asked for while the lock was held.
+ *
+ * A VSTOP that could not be sent is forgotten, so the next byte received
+ * asks for it again.
+ */
+static void
+tty_input_deliver_stop(
+	struct tty *tty,
+	const struct tty_input_result *result)
+{
+	unsigned long irq;
+	int error;
+
+	/* Nothing to send when IXOFF did not ask. */
+	if (!result->control_pending)
+		return;
+
+	/* Sends the character to the sender. */
+	error = tty_send_control_now(tty, result->control_byte);
+	if (error == 0)
+		return;
+
+	/* Forgets the stop that was not sent, so that the next byte asks again. */
+	irq = spin_lock_irqsave(&tty->lock);
+
+	tty->input_stopped_sent = 0;
+
+	spin_unlock_irqrestore(&tty->lock, irq);
+}
+
+/*
+ * Lets a sender go on when IXOFF has stopped it and the queue has room.
+ *
+ * It sends VSTART once the queue has drained to the low mark or IXOFF has
+ * been turned off.  A VSTART that could not be sent is remembered as still
+ * owed, so the next read tries again.
+ */
+static void
+tty_input_unthrottle(
+	struct tty *tty)
+{
+	unsigned long irq;
+	unsigned owed;
+	int error;
+	uint8_t byte;
+
+	/* Decides under the lock whether the sender has been stopped and may go on. */
+	owed = 0;
+	byte = TTY_VDISABLE;
+	irq = spin_lock_irqsave(&tty->lock);
+
+	if (tty->input_stopped_sent) {
+		if (tty->input_used <= TTY_IXOFF_LOW || (tty->termios.c_iflag & IXOFF) == 0) {
+			tty->input_stopped_sent = 0;
+			byte = tty->termios.c_cc[VSTART];
+			owed = 1;
+		}
+	}
+
+	spin_unlock_irqrestore(&tty->lock, irq);
+
+	/* Nothing to do while the sender is not stopped or the queue is still full. */
+	if (!owed)
+		return;
+
+	/* A disabled VSTART cannot be sent. */
+	if (byte == TTY_VDISABLE)
+		return;
+
+	/* Sends the character to the sender. */
+	error = tty_send_control_now(tty, byte);
+	if (error == 0)
+		return;
+
+	/* Remembers the VSTART still owed. */
+	irq = spin_lock_irqsave(&tty->lock);
+
+	tty->input_stopped_sent = 1;
+
+	spin_unlock_irqrestore(&tty->lock, irq);
+}
+
 /* Feeds one byte from the master through the slave's line discipline. */
 static void
 pty_input_byte(
@@ -3567,7 +4089,6 @@ pty_input_byte(
 	struct tty *tty;
 	struct tty_input_result result;
 	unsigned long irq;
-	size_t index;
 
 	tty = &pair->slave;
 
@@ -3583,14 +4104,15 @@ pty_input_byte(
 	if (result.notify)
 		poll_notify();
 
-	/* Echoes back to the master, expanding newlines under ONLCR. */
-	for (index = 0; index < result.echo_length; index++) {
-		if (result.echo[index] == '\n' &&
-		    (result.output_flags & (OPOST | ONLCR)) == (OPOST | ONLCR))
-			(void)pty_output_bytes(pair, (const uint8_t *)"\r\n", 2, 0);
-		else
-			(void)pty_output_bytes(pair, &result.echo[index], 1, 0);
-	}
+	/* Echoes back to the master under the output flags. */
+	(void)tty_output_send(tty, NULL, result.echo, result.echo_length, 1);
+
+	/* Asks the sender to stop when IXOFF found the queue filling up. */
+	tty_input_deliver_stop(tty, &result);
+
+	/* A signal character may have flushed the queue, which lets a stopped sender go on. */
+	if (result.signal_number != 0)
+		tty_input_unthrottle(tty);
 
 	/* Delivers a signal character's signal. */
 	if (result.signal_number != 0 &&
@@ -3692,6 +4214,8 @@ pty_master_open(
 	pair->slave.output_stopped = 0;
 	pair->slave.output_stopped_by_ixon = 0;
 	pair->slave.literal_next = 0;
+	pair->slave.output_column = 0;
+	pair->slave.input_stopped_sent = 0;
 
 	spin_unlock_irqrestore(&pair->slave.lock, irq);
 
