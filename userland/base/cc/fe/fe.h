@@ -1586,6 +1586,16 @@ int fe_attr_apply(struct fe_ctx *ctx, const struct fe_attr_seq *seq, enum fe_att
 void fe_attr_note_use(struct fe_ctx *ctx, const struct fe_attrs *attrs, const char *name, const struct zc_loc *loc);
 
 /*
+ * One block-scope declaration after an attribute specifier sequence the
+ * caller has read already; appends struct fe_local_decl; 0 / -1.
+ *
+ * leading is the sequence at the start of the declaration (C23 6.7.13.2p1),
+ * or NULL, and then the sequence is read here.  A sequence of attributes
+ * followed by a semicolon is an attribute declaration.
+ */
+int fe_parse_block_declaration_after_attrs(struct fe_ctx *ctx, struct zc_vec *locals, const struct fe_attr_seq *leading);
+
+/*
  * An expression's result while generating IR.
  */
 enum fe_value_kind {
