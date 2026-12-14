@@ -7542,8 +7542,6 @@ sys_sigaction_call(
 		    (action.sa_flags & ~(SA_RESTART | SA_NOCLDSTOP |
 		    SA_NOCLDWAIT | SA_NODEFER | SA_RESETHAND |
 		    SA_SIGINFO | SA_ONSTACK)) != 0 ||
-		    (signo != SIGCHLD && (action.sa_flags &
-		    (SA_NOCLDSTOP | SA_NOCLDWAIT)) != 0) ||
 		    (action.__sa_handler_value > 1U &&
 		     !vmspace_user_range_valid(
 			 (uintptr_t)action.__sa_handler_value, 1)) ||

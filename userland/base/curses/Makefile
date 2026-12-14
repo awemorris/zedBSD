@@ -7,9 +7,8 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
 override CFLAGS += -fPIC
 
-ifdef TOPLEVEL_BUILD
-CURSES_DATA := /lib/libcurses.a=$(BUILD)/lib/libcurses.a
-endif
+# The archive goes to /usr/lib: rootfs.mk copies $(BUILD)/usr/lib to the root.
+CURSES_DATA = /usr/lib/libcurses.a=$(STANDALONE_LIB_DIR)/libcurses.a
 
 CURSES_SOURCES := \
 	userland/base/curses/curses.c \

@@ -15,9 +15,9 @@
 /*
  * XXX: Rename __KERN_* to __LIBC_*
  */
-#if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 202405L
+#if defined(_POSIX_C_SOURCE) && (_POSIX_C_SOURCE - 0) >= 202405L
 #define __KERN_POSIX_2024_VISIBLE	1
-#elif defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 800
+#elif defined(_XOPEN_SOURCE) && (_XOPEN_SOURCE - 0) >= 800
 #define __KERN_POSIX_2024_VISIBLE	1
 #else
 #define __KERN_POSIX_2024_VISIBLE	0
@@ -28,9 +28,9 @@
  */
 #if !defined(_POSIX_C_SOURCE) && !defined(_XOPEN_SOURCE)
 #define __KERN_LEGACY_VISIBLE	1
-#elif defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE < 202405L
+#elif defined(_POSIX_C_SOURCE) && (_POSIX_C_SOURCE - 0) < 202405L
 #define __KERN_LEGACY_VISIBLE	1
-#elif defined(_XOPEN_SOURCE) && _XOPEN_SOURCE < 800
+#elif defined(_XOPEN_SOURCE) && (_XOPEN_SOURCE - 0) < 800
 #define __KERN_LEGACY_VISIBLE	1
 #else
 #define __KERN_LEGACY_VISIBLE	0
@@ -49,9 +49,9 @@
 #define __LIBC_C99_VISIBLE	1
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
 #define __LIBC_C99_VISIBLE	1
-#elif defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L
+#elif defined(_POSIX_C_SOURCE) && (_POSIX_C_SOURCE - 0) >= 200112L
 #define __LIBC_C99_VISIBLE	1
-#elif defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 600
+#elif defined(_XOPEN_SOURCE) && (_XOPEN_SOURCE - 0) >= 600
 #define __LIBC_C99_VISIBLE	1
 #else
 #define __LIBC_C99_VISIBLE	0
