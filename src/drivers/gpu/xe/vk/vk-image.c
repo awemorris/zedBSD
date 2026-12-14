@@ -28,6 +28,7 @@
 #include <kern/kmem.h>
 
 #include <libc/vulkan/vulkan_core.h>
+#include <libc/vulkan/vulkan_video.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -1307,13 +1308,13 @@ xe_gfx_float_bits(
 }
 
 /*
- * Decides whether an NV12 image is a picture the video decoder takes: only
- * on a device that offers video decode, 2D, one level, one layer, one
+ * Decides whether an NV12 image is a picture the video decoder or encoder
+ * takes: only on a device that offers video, 2D, one level, one layer, one
  * sample, optimal (Tile4) or linear, no create flags but the ones that let
  * the planes be viewed in their own formats, at most 4096 a side; an
- * optimal one used as decode output, reference pictures, a transfer's
- * source or destination or sampled, a linear one for staging, storage or
- * sampling.
+ * optimal one used as decode output, encode input, reference pictures, a
+ * transfer's source or destination or sampled, a linear one for staging,
+ * storage or sampling.
  */
 static int
 xe_gfx_video_image_supported(
@@ -1350,6 +1351,8 @@ xe_gfx_video_image_supported(
 	} else {
 		video_usage = VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR |
 			      VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR |
+			      VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR |
+			      VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR |
 			      VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
 			      VK_IMAGE_USAGE_TRANSFER_DST_BIT |
 			      VK_IMAGE_USAGE_SAMPLED_BIT;

@@ -880,6 +880,7 @@ xe_command_ops_clear(
 		if (op->kind == XE_GFX_OP_VIDEO_BEGIN ||
 		    op->kind == XE_GFX_OP_VIDEO_CONTROL ||
 		    op->kind == XE_GFX_OP_VIDEO_DECODE ||
+		    op->kind == XE_GFX_OP_VIDEO_ENCODE ||
 		    op->kind == XE_GFX_OP_VIDEO_END) {
 			drv_xe_video_command_free(op->u.video);
 			op->u.video = NULL;
@@ -2753,9 +2754,11 @@ xe_record_video(
 	struct xe_gfx_op *op;
 	int error;
 
-	/* The operation kind of the command (an encode is refused by the record below). */
+	/* The operation kind of the command. */
 	kind = XE_GFX_OP_VIDEO_DECODE;
-	if (opcode == GPU_OP_CMD_BEGIN_VIDEO_CODING)
+	if (opcode == GPU_OP_CMD_ENCODE_VIDEO)
+		kind = XE_GFX_OP_VIDEO_ENCODE;
+	else if (opcode == GPU_OP_CMD_BEGIN_VIDEO_CODING)
 		kind = XE_GFX_OP_VIDEO_BEGIN;
 	else if (opcode == GPU_OP_CMD_END_VIDEO_CODING)
 		kind = XE_GFX_OP_VIDEO_END;
@@ -2798,6 +2801,7 @@ xe_command_has_video(
 		if (cmdbuf->ops[index].kind == XE_GFX_OP_VIDEO_BEGIN ||
 		    cmdbuf->ops[index].kind == XE_GFX_OP_VIDEO_CONTROL ||
 		    cmdbuf->ops[index].kind == XE_GFX_OP_VIDEO_DECODE ||
+		    cmdbuf->ops[index].kind == XE_GFX_OP_VIDEO_ENCODE ||
 		    cmdbuf->ops[index].kind == XE_GFX_OP_VIDEO_END)
 			return 1;
 	}
