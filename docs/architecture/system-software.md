@@ -98,7 +98,8 @@ those an install on the target makes.
   sysinst still reads it, `zedbsd-system-ARCH.tar` with both. A part is taken
   from its own archive; a release with none is taken from the system archive,
   which has the part's files among the rest. The loader (`BOOTX64.EFI`) is in
-  the kernel archive as an `esp:` record that sysinst does not place.
+  the kernel archive as an `esp:` record, and the logo as `/boot/logo.ppm`;
+  `upgrade kernel` places both (see below).
 - `upgrade kernel` and `upgrade rootfs` each fetch the archive, check its
   size and SHA-256, read its index, stage the part (the unpacked units, or the
   kernel copied beside `/boot`, each checked against the index), and only then
@@ -106,6 +107,23 @@ those an install on the target makes.
   that keeps the previous one as `vmunix.old`. A failure before that leaves
   the system as it was. What was fetched is removed at the end, together with
   what an older sysinst left in the helper's directory.
+- After the kernel is in place (also when it already was the release's, as
+  with `-f`), the loader and the logo of the same archive are placed, each
+  staged and checked like the kernel. The logo goes to `/boot/logo.ppm`. The
+  loader goes to the ESP that the kernel publishes at `/boot/efi`: to
+  `EFI/ZEDBSD/BOOTX64.EFI` if that file is there, else to
+  `EFI/BOOT/BOOTX64.EFI`, but only when that file holds the UTF-16LE text
+  `\ZEDBSD.CFG` (the mark of zedBSD's loader), so another system's loader is
+  never replaced; sysinst never makes a loader that is not there. A file that
+  is the release's already is not written. A new file is written beside the old
+  one as `BOOTX64.NEW`, flushed, read back and renamed over it. No ESP at
+  `/boot/efi`, no loader in it, or one that is not zedBSD's is a
+  `NOTE loader-not-updated: REASON` line, not a failure; a write that fails is
+  a `WARN` and exit status 3, the kernel being in place already. Because the
+  kernel is placed by the sysinst that is running (the new one is brought by
+  the root file system), the first upgrade to a release that has this does not
+  place the loader; the next that replaces the kernel, or `upgrade -f kernel`,
+  does.
 - The release is chosen from the description of the releases: the newest that
   is not a nightly build; with `-p` the newest nightly build; with `-p VER` the
   release of that tag, which is taken even when older than what is installed.
