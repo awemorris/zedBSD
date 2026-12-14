@@ -81,6 +81,7 @@ static int eval_complex_binary(struct fe_ctx *ctx, const struct fe_expr *expr, e
 static void complex_fold(struct fe_ctx *ctx, enum fe_punct op, const struct fe_type *part, int left_complex, int right_complex, const struct zc_fp *a, const struct zc_fp *b, const struct zc_fp *c, const struct zc_fp *d, struct zc_fp *real, struct zc_fp *imag, const struct zc_loc *loc);
 static void negate_fp(struct zc_fp *fp);
 static int set_complex(struct fe_const *value, const struct fe_type *type, const struct zc_fp *real, const struct zc_fp *imag);
+ZC_STUB_STATIC static int eval_named_constant(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
 
 /*
  * Evaluates a typed expression as a constant of context (C90 6.4).
@@ -2243,4 +2244,19 @@ eval_complex(
 
 	/* Reports what the node folded to. */
 	return status;
+}
+
+/* Evaluates a named constant (a constexpr object or a member of one): 1 with value, 0 when it is none, -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+eval_named_constant(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	struct fe_const *value)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(expr);
+	ZC_UNUSED_PARAMETER(value);
+
+	ZC_STUB();
+	return 0;
 }

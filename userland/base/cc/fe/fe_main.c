@@ -298,6 +298,9 @@ build_basic_types(
 	for (kind = (unsigned)FE_TY_COMPLEX_FLOAT; kind <= (unsigned)FE_TY_COMPLEX_LDOUBLE; kind++)
 		ctx->basic[kind] = basic_node(ctx, (enum fe_type_kind)kind);
 
+	/* nullptr_t is one shared type too; the bit-precise types are made per width by fe_type_bitint. */
+	ctx->basic[FE_TY_NULLPTR] = basic_node(ctx, FE_TY_NULLPTR);
+
 	/* sizeof gives the unsigned type the target names for size_t and a pointer difference gives its signed type. */
 	target = ctx->target;
 	if (target->size_type == ZC_CT_INT) {

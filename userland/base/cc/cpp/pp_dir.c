@@ -79,6 +79,27 @@ struct directive_name {
 };
 
 /*
+ * The standard parameters of one #embed directive or __has_embed operand
+ * (C23 6.10.4.2 to 6.10.4.5), as parse_embed_parameters read them.  The
+ * token pointers point into the array the parameters were read from and
+ * live as long as it does.  All zero means no parameter.
+ */
+struct embed_params {
+	int has_limit;			/* limit ( ... ) or __limit__ ( ... ) was given */
+	uint64_t limit;			/* its value, 0 or more */
+	int has_prefix;			/* prefix ( ... ) was given */
+	const struct pp_token *prefix;	/* its balanced tokens, the parentheses excluded */
+	size_t prefix_count;
+	int has_suffix;			/* suffix ( ... ) was given */
+	const struct pp_token *suffix;	/* as prefix */
+	size_t suffix_count;
+	int has_if_empty;		/* if_empty ( ... ) was given */
+	const struct pp_token *if_empty;	/* as prefix */
+	size_t if_empty_count;
+	const struct pp_token *unsupported;	/* the first parameter that is not supported (a vendor one or an unknown name), NULL for none */
+};
+
+/*
  * The tombstone of an undefined macro name (see pp.h).  Only its address
  * matters; its fields stay zero for the life of the program.
  */
@@ -511,6 +532,12 @@ static int include_name_from_tokens(struct pp_state *pp, const struct zc_vec *to
 static int candidate_readable(const char *path);
 static void record_dependency(struct pp_state *pp, const char *path, int system);
 static void put_digits(char *out, long value, int width);
+ZC_STUB_STATIC static void directive_elifdef(struct pp_state *pp, const struct zc_loc *loc, int negate);
+ZC_STUB_STATIC static void directive_warning(struct pp_state *pp, const struct zc_loc *loc);
+ZC_STUB_STATIC static int directive_embed(struct pp_state *pp, const struct zc_loc *loc);
+ZC_STUB_STATIC static int parse_embed_parameters(struct pp_state *pp, const struct pp_token *tokens, size_t count, struct embed_params *params);
+ZC_STUB_STATIC static int read_embed_resource(struct pp_state *pp, const char *name, int angled, const struct embed_params *params, const struct zc_loc *loc, unsigned char **bytes, size_t *size);
+ZC_STUB_STATIC static void push_embed_tokens(struct pp_state *pp, unsigned char *bytes, size_t size, const struct embed_params *params, const struct zc_loc *loc);
 
 /*
  * Initializes options for target with the target's predefined macros.
@@ -996,6 +1023,45 @@ pp_macro_find(
 
 	/* Reports the definition, or NULL for a name never defined. */
 	return macro;
+}
+
+/*
+ * Tells whether the header named in a __has_include operand can be found.
+ */
+int
+pp_has_include(
+	struct pp_state *pp,
+	const struct pp_token *tokens,
+	size_t count,
+	int *found)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(tokens);
+	ZC_UNUSED_PARAMETER(count);
+	ZC_UNUSED_PARAMETER(found);
+
+	ZC_STUB();
+	return -1;
+}
+
+/*
+ * Tells whether the resource named in a __has_embed operand can be found and
+ * whether it is empty.
+ */
+int
+pp_has_embed(
+	struct pp_state *pp,
+	const struct pp_token *tokens,
+	size_t count,
+	long *value)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(tokens);
+	ZC_UNUSED_PARAMETER(count);
+	ZC_UNUSED_PARAMETER(value);
+
+	ZC_STUB();
+	return -1;
 }
 
 /* Adds every "name=value" of a NULL-terminated table to the predefined macros. */
@@ -2643,4 +2709,101 @@ put_digits(
 		out[index] = (char)('0' + (int)(value % 10));
 		value /= 10;
 	}
+}
+
+/* Carries out #elifdef, or #elifndef when negate is 1 (C23 only). */
+ZC_STUB_STATIC static void
+directive_elifdef(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	int negate)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(loc);
+	ZC_UNUSED_PARAMETER(negate);
+
+	ZC_STUB();
+}
+
+/* Carries out #warning: a warning with the line's text, and reading goes on. */
+ZC_STUB_STATIC static void
+directive_warning(
+	struct pp_state *pp,
+	const struct zc_loc *loc)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(loc);
+
+	ZC_STUB();
+}
+
+/* Carries out #embed: reads the resource and pushes its expansion; 0, or -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+directive_embed(
+	struct pp_state *pp,
+	const struct zc_loc *loc)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(loc);
+
+	ZC_STUB();
+	return -1;
+}
+
+/* Reads an embed parameter sequence into params; 0, or -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+parse_embed_parameters(
+	struct pp_state *pp,
+	const struct pp_token *tokens,
+	size_t count,
+	struct embed_params *params)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(tokens);
+	ZC_UNUSED_PARAMETER(count);
+	ZC_UNUSED_PARAMETER(params);
+
+	ZC_STUB();
+	return -1;
+}
+
+/* Finds and reads an #embed resource up to its limit: 1 found, 0 not found, -1 after a diagnostic. */
+ZC_STUB_STATIC static int
+read_embed_resource(
+	struct pp_state *pp,
+	const char *name,
+	int angled,
+	const struct embed_params *params,
+	const struct zc_loc *loc,
+	unsigned char **bytes,
+	size_t *size)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(name);
+	ZC_UNUSED_PARAMETER(angled);
+	ZC_UNUSED_PARAMETER(params);
+	ZC_UNUSED_PARAMETER(loc);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(size);
+
+	ZC_STUB();
+	return -1;
+}
+
+/* Pushes the expansion of a resource as a source of tokens made one at a time. */
+ZC_STUB_STATIC static void
+push_embed_tokens(
+	struct pp_state *pp,
+	unsigned char *bytes,
+	size_t size,
+	const struct embed_params *params,
+	const struct zc_loc *loc)
+{
+	ZC_UNUSED_PARAMETER(pp);
+	ZC_UNUSED_PARAMETER(bytes);
+	ZC_UNUSED_PARAMETER(size);
+	ZC_UNUSED_PARAMETER(params);
+	ZC_UNUSED_PARAMETER(loc);
+
+	ZC_STUB();
 }
