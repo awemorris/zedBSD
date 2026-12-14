@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -65,9 +66,12 @@ static int run_file_has(const char *name, const char *text);
 static const char *host_binaries(const char *test);
 static int parse_text(struct ccd_options *options, enum ccd_utility utility, const char *program, const char *text, const char *message, int *saw_message);
 static int expands_to(const char *host_bin, const char *tool, const char *arguments, const char *source, const char *expected);
+static int program_name_in_message(enum ccd_utility utility, const char *expected);
+static void check_predefines_in_process(enum pp_standard standard, const char *version, const char *utf16, const char *utf32);
 static int open_lexer(struct fe_test_unit *unit, const char *source, enum fe_standard standard);
 static void use_standard(struct fe_test_unit *unit, enum fe_standard standard);
 static void check_ordered_standard(enum fe_standard standard, const char *standard_name);
+static void check_keywords(enum fe_standard standard, int is_keyword);
 
 static void test_c11_defaults(void);
 static void test_c11_standard_restriction(void);
@@ -286,6 +290,95 @@ expands_to(
 	return run_file_has("out.txt", expected);
 }
 
+/*
+ * Runs ccd_main for utility with an empty program name and no operand in a
+ * child process whose standard error goes to the run's err.txt; returns 1
+ * when the message begins with the text expected (the name the driver gives
+ * itself when the command line has none), else 0.
+ */
+static int
+program_name_in_message(
+	enum ccd_utility utility,
+	const char *expected)
+{
+	char path[PATH_MAX_TEST];
+	char *words[2];
+	pid_t child;
+	pid_t waited;
+	int descriptor;
+	int status;
+	int exit_status;
+
+	/* The child writes its messages to a file that is read back. */
+	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
+	child = fork();
+	if (child < 0)
+		return 0;
+	if (child == 0) {
+		check_child_no_core();
+		descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (descriptor < 0)
+			_exit(125);
+		dup2(descriptor, 2);
+		words[0] = (char *)"";
+		words[1] = NULL;
+		exit_status = ccd_main(1, words, utility);
+		_exit(exit_status);
+	}
+
+	/* The command line has no operand, so the driver ends with a usage error. */
+	waited = waitpid(child, &status, 0);
+	if (waited != child)
+		return 0;
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 2)
+		return 0;
+
+	/* The first message starts with the program's name. */
+	return run_file_has("err.txt", expected);
+}
+
+/* Expands the three macros of the edition in the preprocessor itself and checks their spellings. */
+static void
+check_predefines_in_process(
+	enum pp_standard standard,
+	const char *version,
+	const char *utf16,
+	const char *utf32)
+{
+	static const char text[] = "__STDC_VERSION__ __STDC_UTF_16__ __STDC_UTF_32__\n";
+	struct pp_options options;
+	struct pp_state *pp;
+	struct pp_token token;
+	struct zc_diag diag;
+	int status;
+
+	/* Opens the text as the edition asked for. */
+	zc_diag_init(&diag, "test", stderr);
+	pp_options_init(&options, &zc_target_x86_64);
+	options.standard = standard;
+	options.no_standard_includes = 1;
+	pp = pp_open_memory(&options, "v.c", text, sizeof(text) - 1, &diag);
+	CHECK(pp != NULL);
+	if (pp == NULL) {
+		pp_options_free(&options);
+		return;
+	}
+
+	/* The version is the number the edition is given, and the UTF macros follow it. */
+	status = pp_next(pp, &token);
+	CHECK_I64(status, 1);
+	CHECK_STR(token.spelling, version);
+	status = pp_next(pp, &token);
+	CHECK_I64(status, 1);
+	CHECK_STR(token.spelling, utf16);
+	status = pp_next(pp, &token);
+	CHECK_I64(status, 1);
+	CHECK_STR(token.spelling, utf32);
+	CHECK_U64(diag.error_count, 0);
+	pp_close(pp);
+	pp_options_free(&options);
+}
+
 /* Opens source for reading tokens under standard: 0, or -1. */
 static int
 open_lexer(
@@ -364,6 +457,14 @@ test_c11_defaults(void)
 	CHECK_I64(options.standard, PP_STD_C89);
 	ccd_options_free(&options);
 
+	/* A command line that gives no name to go by is reported under the utility's own name. */
+	CHECK_I64(program_name_in_message(CCD_UTILITY_C11, "c11: "), 1);
+	CHECK_I64(program_name_in_message(CCD_UTILITY_C23, "c23: "), 1);
+	CHECK_I64(program_name_in_message(CCD_UTILITY_C17, "c17: "), 1);
+	CHECK_I64(program_name_in_message(CCD_UTILITY_C99, "c99: "), 1);
+	CHECK_I64(program_name_in_message(CCD_UTILITY_C89, "c89: "), 1);
+	CHECK_I64(program_name_in_message(CCD_UTILITY_CC, "cc: "), 1);
+
 	/* The editions are in order, so that a rule that holds from one edition on is a >= test. */
 	CHECK(PP_STD_C89 < PP_STD_C99);
 	CHECK(PP_STD_C99 < PP_STD_C11);
@@ -386,6 +487,12 @@ test_c11_standard_restriction(void)
 		"-std=c89", "-std=c90", "-std=iso9899:1990",
 		"-std=c23", "-std=c2x", "-std=iso9899:2024"
 	};
+	static const char *const c23_accepted[] = { "-std=c23", "-std=c2x", "-std=iso9899:2024" };
+	static const char *const c23_refused[] = { "-std=c11", "-std=c17", "-std=iso9899:2018", "-std=c99", "-std=c89" };
+	static const char *const unsupported[] = {
+		"c99", "iso9899:1999", "c11", "c1x", "iso9899:2011", "c17", "c18", "iso9899:2017", "iso9899:2018",
+		"c23", "c2x", "iso9899:2024"
+	};
 	struct ccd_options options;
 	const char *host_bin;
 	char text[PATH_MAX_TEST];
@@ -407,7 +514,7 @@ test_c11_standard_restriction(void)
 	/* Every name of another edition is a usage error that says so, and the standard stays C11. */
 	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++) {
 		snprintf(text, sizeof(text), "%s a.c", refused[index]);
-		status = parse_text(&options, CCD_UTILITY_C11, "c11", text, "is not accepted by c11", &saw);
+		status = parse_text(&options, CCD_UTILITY_C11, "c11", text, "is not accepted by c11: only c11, c1x and iso9899:2011 are", &saw);
 		CHECK_I64(status, -1);
 		CHECK_I64(saw, 1);
 		CHECK_I64(options.standard, PP_STD_C11);
@@ -452,10 +559,28 @@ test_c11_standard_restriction(void)
 	CHECK_I64(saw, 0);
 	CHECK_I64(options.standard, PP_STD_C17);
 	ccd_options_free(&options);
-	status = parse_text(&options, CCD_UTILITY_C17, "c17", "-std=c11 a.c", "is not accepted by c17", &saw);
+	status = parse_text(&options, CCD_UTILITY_C17, "c17", "-std=c11 a.c", "is not accepted by c17: only c17, c18, iso9899:2017 and iso9899:2018 are", &saw);
 	CHECK_I64(status, -1);
 	CHECK_I64(saw, 1);
 	ccd_options_free(&options);
+
+	/* The utility of C23 takes the three names of C23 and refuses every other edition. */
+	for (index = 0; index < sizeof(c23_accepted) / sizeof(c23_accepted[0]); index++) {
+		snprintf(text, sizeof(text), "%s a.c", c23_accepted[index]);
+		status = parse_text(&options, CCD_UTILITY_C23, "c23", text, "not accepted", &saw);
+		CHECK_I64(status, 0);
+		CHECK_I64(saw, 0);
+		CHECK_I64(options.standard, PP_STD_C23);
+		ccd_options_free(&options);
+	}
+	for (index = 0; index < sizeof(c23_refused) / sizeof(c23_refused[0]); index++) {
+		snprintf(text, sizeof(text), "%s a.c", c23_refused[index]);
+		status = parse_text(&options, CCD_UTILITY_C23, "c23", text, "is not accepted by c23: only c23, c2x and iso9899:2024 are", &saw);
+		CHECK_I64(status, -1);
+		CHECK_I64(saw, 1);
+		CHECK_I64(options.standard, PP_STD_C23);
+		ccd_options_free(&options);
+	}
 
 	/* The program ends with status 2 for the usage errors and 0 after the accepted names. */
 	host_bin = host_binaries("test_c11_standard_restriction");
@@ -482,28 +607,13 @@ test_c11_standard_restriction(void)
 	CHECK_I64(status, 2);
 	CHECK_I64(run_file_has("err.txt", "-std=c23 is not supported yet"), 1);
 
-	/* The preprocessor program knows the names and says they are not supported yet, not that they are unknown. */
-	status = run_tool(host_bin, "cpp", "-nostdinc -std=c11 r.c");
-	CHECK_I64(status, 2);
-	CHECK_I64(run_file_has("err.txt", "is not supported yet"), 1);
-	status = run_tool(host_bin, "cpp", "-nostdinc -std=c1x r.c");
-	CHECK_I64(status, 2);
-	CHECK_I64(run_file_has("err.txt", "is not supported yet"), 1);
-	status = run_tool(host_bin, "cpp", "-nostdinc -std=iso9899:2011 r.c");
-	CHECK_I64(status, 2);
-	CHECK_I64(run_file_has("err.txt", "is not supported yet"), 1);
-	status = run_tool(host_bin, "cpp", "-nostdinc -std=iso9899:2018 r.c");
-	CHECK_I64(status, 2);
-	CHECK_I64(run_file_has("err.txt", "is not supported yet"), 1);
-	status = run_tool(host_bin, "cpp", "-nostdinc -std=c23 r.c");
-	CHECK_I64(status, 2);
-	CHECK_I64(run_file_has("err.txt", "is not supported yet"), 1);
-	status = run_tool(host_bin, "cpp", "-nostdinc -std=c2x r.c");
-	CHECK_I64(status, 2);
-	CHECK_I64(run_file_has("err.txt", "is not supported yet"), 1);
-	status = run_tool(host_bin, "cpp", "-nostdinc -std=iso9899:2024 r.c");
-	CHECK_I64(status, 2);
-	CHECK_I64(run_file_has("err.txt", "is not supported yet"), 1);
+	/* The preprocessor program knows every name after C90 and says it is not supported yet, not that it is unknown. */
+	for (index = 0; index < sizeof(unsupported) / sizeof(unsupported[0]); index++) {
+		snprintf(arguments, sizeof(arguments), "-nostdinc -std=%s r.c", unsupported[index]);
+		status = run_tool(host_bin, "cpp", arguments);
+		CHECK_I64(status, 2);
+		CHECK_I64(run_file_has("err.txt", "is not supported yet"), 1);
+	}
 }
 
 /* Checks the predefined macros of c11 and cc -std=c11. */
@@ -576,6 +686,21 @@ test_c11_language(void)
 	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -c l.c");
 	CHECK_I64(status, 1);
 
+	/* The front end follows the edition asked for: -pedantic names it in the warning about a construct no edition has. */
+	write_file_in_run("e.c", "/* nothing */\n");
+	status = run_tool(host_bin, "c11", "--target x86_64 --sysroot /s -pedantic -c e.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("err.txt", "ISO C11 does not support an empty translation unit"), 1);
+	status = run_tool(host_bin, "cc", "--target x86_64 --sysroot /s -std=c1x -pedantic -c e.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("err.txt", "ISO C11 does not support an empty translation unit"), 1);
+	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -pedantic -c e.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("err.txt", "ISO C17 does not support an empty translation unit"), 1);
+	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -pedantic -c e.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("err.txt", "ISO C99 does not support an empty translation unit"), 1);
+
 	/* The u8 prefix alone is enough: in C99 it is the name u8 followed by a string. */
 	write_file_in_run("u.c", "const char *text(void)\n{\n\treturn u8\"x\";\n}\n");
 	status = run_tool(host_bin, "c11", "--target x86_64 --sysroot /s -c u.c");
@@ -595,6 +720,16 @@ test_c11_ansi_rejected(void)
 
 	/* -ansi selects C90, which c11 does not translate: a usage error that says so. */
 	status = parse_text(&options, CCD_UTILITY_C11, "c11", "-ansi a.c", "-ansi is not accepted by c11", &saw);
+	CHECK_I64(status, -1);
+	CHECK_I64(saw, 1);
+	ccd_options_free(&options);
+
+	/* c17 and c23 refuse it in the same way. */
+	status = parse_text(&options, CCD_UTILITY_C17, "c17", "-ansi a.c", "-ansi is not accepted by c17: it selects C90", &saw);
+	CHECK_I64(status, -1);
+	CHECK_I64(saw, 1);
+	ccd_options_free(&options);
+	status = parse_text(&options, CCD_UTILITY_C23, "c23", "-ansi a.c", "-ansi is not accepted by c23: it selects C90", &saw);
 	CHECK_I64(status, -1);
 	CHECK_I64(saw, 1);
 	ccd_options_free(&options);
@@ -620,6 +755,43 @@ test_c11_ansi_rejected(void)
 	CHECK_I64(status, 2);
 	status = run_tool(host_bin, "c11", "--target x86_64 --sysroot /s -std=c11 -c ok.c");
 	CHECK_I64(status, 0);
+}
+
+/* Checks that the five keywords C11 added are keywords from C11 on (is_keyword 1) or plain names before it (0). */
+static void
+check_keywords(
+	enum fe_standard standard,
+	int is_keyword)
+{
+	static const struct {
+		const char *spelling;
+		enum fe_keyword keyword;
+	} words[] = {
+		{ "_Alignas", FE_KW_ALIGNAS },
+		{ "_Alignof", FE_KW_ALIGNOF },
+		{ "_Atomic", FE_KW_ATOMIC },
+		{ "_Noreturn", FE_KW_NORETURN },
+		{ "_Thread_local", FE_KW_THREAD_LOCAL }
+	};
+	struct fe_test_unit unit;
+	const struct fe_token *current;
+	size_t index;
+	int status;
+
+	/* Reads each word as the first token of its own text. */
+	for (index = 0; index < sizeof(words) / sizeof(words[0]); index++) {
+		status = open_lexer(&unit, words[index].spelling, standard);
+		if (status != 0)
+			continue;
+		current = fe_peek(&unit.ctx.lexer, 0);
+		if (is_keyword != 0) {
+			CHECK_U64(current->kind, FE_T_KEYWORD);
+			CHECK_U64(current->keyword, words[index].keyword);
+		} else {
+			CHECK_U64(current->kind, FE_T_IDENT);
+		}
+		fe_test_close(&unit);
+	}
 }
 
 /* Checks the three C11 rules of the front end under one standard that is C11 or later. */
@@ -685,7 +857,6 @@ static void
 test_ordered_standards(void)
 {
 	struct fe_test_unit unit;
-	const struct fe_token *current;
 	struct zc_loc loc;
 	int status;
 
@@ -694,13 +865,17 @@ test_ordered_standards(void)
 	check_ordered_standard(FE_STD_C17, "ISO C17");
 	check_ordered_standard(FE_STD_C23, "ISO C23");
 
-	/* In C99 _Thread_local is only a name. */
-	status = open_lexer(&unit, "_Thread_local", FE_STD_C99);
-	if (status == 0) {
-		current = fe_peek(&unit.ctx.lexer, 0);
-		CHECK_U64(current->kind, FE_T_IDENT);
-		fe_test_close(&unit);
-	}
+	/* The five keywords of C11 are keywords from C11 on, and in C99 they are only names. */
+	check_keywords(FE_STD_C11, 1);
+	check_keywords(FE_STD_C17, 1);
+	check_keywords(FE_STD_C23, 1);
+	check_keywords(FE_STD_C99, 0);
+
+	/* The version macro and the UTF macros of each edition, read from the preprocessor itself. */
+	check_predefines_in_process(PP_STD_C99, "199901L", "__STDC_UTF_16__", "__STDC_UTF_32__");
+	check_predefines_in_process(PP_STD_C11, "201112L", "1", "1");
+	check_predefines_in_process(PP_STD_C17, "201710L", "1", "1");
+	check_predefines_in_process(PP_STD_C23, "202311L", "1", "1");
 
 	/* In C99 an anonymous member is still an extension: one warning, with the name of the edition. */
 	status = fe_test_open(&unit, "x86_64", "int x;\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC);
