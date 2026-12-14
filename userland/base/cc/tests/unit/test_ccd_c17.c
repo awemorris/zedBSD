@@ -987,6 +987,60 @@ test_c17_program(void)
 	CHECK_I64(file_exists_in_run("h.o"), 0);
 }
 
+/* Checks c17 on a .i operand: [POSIX] c17 treats it as preprocessed, so -D and the built-in macros are not applied to it again. */
+static void
+test_c17_preprocessed_operand(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = host_binaries("test_c17_preprocessed_operand");
+	if (host_bin == NULL)
+		return;
+
+	/* -D FOO="1 1" would make "int 1 1 = 3;" if FOO were expanded in t.i. */
+	write_file_in_run("t.i", "int FOO = 3;\n");
+	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -nostdinc -D 'FOO=1 1' -c t.i");
+	CHECK_I64(status, 0);
+	CHECK_I64(file_exists_in_run("t.o"), 1);
+
+	/* -E on a .i writes the text as it is: __LINE__ is not replaced. */
+	write_file_in_run("u.i", "int x = __LINE__;\n");
+	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -nostdinc -E u.i");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("out.txt", "int x = __LINE__;"), 1);
+
+	/* A .c file with the same text is expanded. */
+	write_file_in_run("v.c", "int x = __LINE__;\n");
+	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -nostdinc -E v.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("out.txt", "int x = 1;"), 1);
+}
+
+/* Checks c17 -E: [POSIX] c17 STDOUT has a line "# %d \"%s\"" for each included file, also for a header with no token. */
+static void
+test_c17_include_marker(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = host_binaries("test_c17_include_marker");
+	if (host_bin == NULL)
+		return;
+
+	/* A header of declarations and a header of only a #define. */
+	write_file_in_run("h.h", "int h;\n");
+	write_file_in_run("e.h", "#define E 1\n");
+	write_file_in_run("m.c", "#include \"h.h\"\n#include \"e.h\"\nint m;\n");
+	status = run_tool(host_bin, "c17", "--target x86_64 --sysroot /s -nostdinc -E m.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(run_file_has("out.txt", "\n# 1 \"h.h\"\n"), 1);
+	CHECK_I64(run_file_has("out.txt", "\n# 1 \"e.h\"\n"), 1);
+	CHECK_I64(run_file_has("out.txt", "\n# 3 \"m.c\" 2\n"), 1);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1006,6 +1060,8 @@ main(void)
 	test_c17_exit_status();
 	test_c17_operand_error_continues();
 	test_c17_program();
+	test_c17_preprocessed_operand();
+	test_c17_include_marker();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ccd_c17");

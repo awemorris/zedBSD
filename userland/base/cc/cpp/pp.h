@@ -111,7 +111,7 @@ struct pp_options {
 	struct zc_vec predefines;	/* struct pp_define, filled by pp_options_init from the target */
 	struct zc_vec defines;		/* struct pp_define, -D and -U from the command line */
 	int assembler;			/* preprocessing a .S file: unknown '#' lines are dropped, unterminated quotes are allowed */
-	int preprocessed;		/* input is already preprocessed (.i): only line markers are read */
+	int preprocessed;		/* input is already preprocessed (.i): only line markers and #pragma are read, no macro is expanded */
 	int pedantic;			/* -pedantic: warn on extensions (LL in #if, empty arguments) */
 	int pedantic_errors;		/* -pedantic-errors: those warnings are errors */
 	int has_source_epoch;		/* SOURCE_DATE_EPOCH given */
@@ -360,6 +360,18 @@ struct pp_embed_source {
 };
 
 /*
+ * A change of the file being read, recorded for pp_write_text: entered is 1
+ * for an entry into an included file and 0 for the return to its includer;
+ * line is the line of file that the next output line stands for.
+ */
+struct pp_file_change {
+	const char *file;
+	unsigned long line;
+	unsigned depth;
+	int entered;
+};
+
+/*
  * The state of one preprocessor run: options, diagnostics, the intern table
  * and arena, the macro table, hide sets, the stack of open files and pushed
  * tokens, and the include bookkeeping. Created by pp_open and freed by
@@ -385,6 +397,8 @@ struct pp_state {
 	char time_text[12];		/* "\"hh:mm:ss\"" */
 	unsigned expansion_depth;	/* nesting of argument pre-expansion, bounded */
 	int stopped;			/* a fatal error happened: pp_next returns 0 from now on */
+	struct zc_vec file_changes;	/* struct pp_file_change: changes of file not yet written by pp_write_text */
+	int keep_file_changes;		/* pp_write_text is reading with line markers: open_include and pop_source record file_changes */
 	int keep_pragmas;		/* pp_write_text is reading: #pragma lines are returned as PP_TOKEN_PRAGMA tokens */
 	int collecting_arguments;	/* a function-like macro's arguments are being read: a directive line there is an error */
 	int ended;			/* END was returned */
