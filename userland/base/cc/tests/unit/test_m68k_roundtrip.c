@@ -125,8 +125,8 @@ enum rt_kind {
 struct rt_form {
 	const char *mnemonic;
 	enum m68k_size size;
-	enum rt_kind kind[2];
-	unsigned mask[2];		/* RK_EA: the modes that may appear */
+	enum rt_kind kind[3];
+	unsigned mask[3];		/* RK_EA: the modes that may appear */
 };
 
 /*
@@ -208,6 +208,7 @@ static struct m68k_asm_operand rt_control_list(void);
 static struct m68k_asm_operand rt_operand(const struct rt_form *form, unsigned index);
 static unsigned size_bytes(enum m68k_size size);
 static void add_form(const char *mnemonic, enum m68k_size size, enum rt_kind kind0, unsigned mask0, enum rt_kind kind1, unsigned mask1);
+static void add_cas_forms(void);
 static void add_integer_forms(void);
 static unsigned float_source_mask(enum m68k_size size);
 static unsigned float_destination_mask(enum m68k_size size);
@@ -230,6 +231,8 @@ static void test_roundtrip_bytes(void);
 static void test_roundtrip_vectors(void);
 static void feed_decoder(const unsigned char *bytes, unsigned length);
 static void test_roundtrip_full_words(void);
+static void test_roundtrip_cas_words(void);
+static void test_roundtrip_cas2(void);
 static void test_roundtrip_extended_immediates(void);
 static void print_refusals(void);
 
@@ -246,6 +249,8 @@ main(void)
 	test_roundtrip_vectors();
 	test_roundtrip_bytes();
 	test_roundtrip_full_words();
+	test_roundtrip_cas_words();
+	test_roundtrip_cas2();
 	test_roundtrip_extended_immediates();
 	print_refusals();
 
@@ -788,8 +793,33 @@ add_form(
 	form->size = size;
 	form->kind[0] = kind0;
 	form->kind[1] = kind1;
+	form->kind[2] = RK_NONE;
 	form->mask[0] = mask0;
 	form->mask[1] = mask1;
+	form->mask[2] = 0;
+}
+
+/*
+ * Adds the forms of the compare and swap: three operands, the compare register, the update register (both data
+ * registers, possibly the same one) and a memory alterable address.
+ *
+ * Values referenced: [M68KPRM] CAS (Dc, Du, <ea>; the effective address is in the memory alterable category,
+ * Section 2 Table 2-4).
+ */
+static void
+add_cas_forms(void)
+{
+	static const enum m68k_size sizes[3] = { M68K_SIZE_B, M68K_SIZE_W, M68K_SIZE_L };
+	unsigned width;
+
+	/* One form for each size; add_form takes two operands, so the third is set on the form it stored. */
+	for (width = 0;
+	     width < 3;
+	     width++) {
+		add_form("cas", sizes[width], RK_DREG, 0, RK_DREG, 0);
+		rt_forms[rt_form_count - 1].kind[2] = RK_EA;
+		rt_forms[rt_form_count - 1].mask[2] = EA_MEMORY_ALT;
+	}
 }
 
 /*
@@ -1133,6 +1163,7 @@ build_forms(void)
 	/* The forms of the integer instructions, then those of the floating-point ones. */
 	rt_form_count = 0;
 	add_integer_forms();
+	add_cas_forms();
 	add_float_forms();
 }
 
@@ -1188,7 +1219,7 @@ run_roundtrip_case(
 	inst.mnemonic = form->mnemonic;
 	inst.size = form->size;
 	for (index = 0;
-	     index < 2 && form->kind[index] != RK_NONE;
+	     index < 3 && form->kind[index] != RK_NONE;
 	     index++) {
 		inst.op[index] = rt_operand(form, index);
 		inst.operand_count = index + 1;
@@ -1743,7 +1774,15 @@ static const struct rt_vector rt_vectors[] = {
 	{ "fnop", "F2 80 00 00", "the branch word F280 with a zero condition and a zero displacement word" },
 	{ "fmove.s\t#0x3f800000, %fp0", "F2 3C 44 00 3F 80 00 00", "F200 | 111 100, command 010 001 000 0000000, then the single 1.0" },
 	{ "fmove.d\t#0x3ff0000000000000, %fp1", "F2 3C 54 80 3F F0 00 00 00 00 00 00", "command 010 101 001 0000000, then the double 1.0" },
-	{ "fadd.x\t%fp1, %fp0", "F2 00 04 22", "command 000 001 000 0100010: source fp1, destination fp0" }
+	{ "fadd.x\t%fp1, %fp0", "F2 00 04 22", "command 000 001 000 0100010: source fp1, destination fp0" },
+	{ "cas.b\t%d2, %d3, (%a0)", "0A D0 00 C2", "0000 1 01 0 11 010 000; register word Du=3 (3 << 6 = 00C0) | Dc=2" },
+	{ "cas.w\t%d1, %d6, 8(%a1)", "0C E9 01 81 00 08", "0000 1 10 0 11 101 001; Du=6 (6 << 6 = 0180) | Dc=1; displacement word 0008" },
+	{ "cas.l\t%d7, %d0, (0,%a2,%d3.l*4)", "0E F2 00 07 3C 00", "0000 1 11 0 11 110 010; Du=0 | Dc=7; index word D/A 0, register 011, long, scale 10, displacement 0 is 3C00" },
+	{ "cas.l\t%d4, %d5, (%a0)", "0E D0 01 44", "0000 1 11 0 11 010 000; Du=5 (0140) | Dc=4" },
+	{ "cas.w\t%d0, %d0, 4096:w", "0C F8 00 00 10 00", "0000 1 10 0 11 111 000: absolute short; Du=0 | Dc=0; the address word 1000" },
+	{ "cas.l\t%d3, %d2, 65536", "0E F9 00 83 00 01 00 00", "0000 1 11 0 11 111 001: absolute long; Du=2 (0080) | Dc=3; the address 00010000" },
+	{ "cas.b\t%d5, %d7, -(%sp)", "0A E7 01 C5", "0000 1 01 0 11 100 111: pre-decrement of a7; Du=7 (01C0) | Dc=5" },
+	{ "cas.b\t%d6, %d1, (%a3)+", "0A DB 00 46", "0000 1 01 0 11 011 011: post-increment of a3; Du=1 (0040) | Dc=6" }
 };
 
 /*
@@ -1957,6 +1996,108 @@ test_roundtrip_full_words(void)
 	CHECK(rt_respelled - before_respelled > 1000UL);
 	CHECK_U64(rt_mismatches, 0);
 	CHECK_U64(rt_refused, 0);
+}
+
+/*
+ * Checks every first word and register word of the compare and swap with each memory alterable address.
+ *
+ * The random test draws these from the generator; this one takes all of them: the three sizes, every mode and
+ * register of the effective address field (the decoder reads the memory alterable ones and refuses the others),
+ * and every pair of the compare and update registers.  What the decoder reads must assemble to the same bytes.
+ * The words after the register word are fixed: 1000 then zeros, which is a short address, a brief index word, a
+ * displacement, or the high half of a long address, whichever the mode wants.
+ *
+ * Values referenced: [M68KPRM] CAS (0000 1 ss 0 11 mode register, ss 01 byte, 10 word, 11 long; the register word
+ * 0000 000 Du 000 Dc), Section 2 Table 2-4.
+ */
+static void
+test_roundtrip_cas_words(void)
+{
+	unsigned char bytes[12];
+	unsigned long before;
+	unsigned size_code;
+	unsigned field;
+	unsigned registers;
+	unsigned first;
+	unsigned extension;
+
+	/* Every size, effective address field and register word. */
+	rt_mismatches = 0;
+	rt_refused = 0;
+	before = rt_decoded;
+	for (size_code = 1;
+	     size_code < 4;
+	     size_code++) {
+		for (field = 0;
+		     field < 64;
+		     field++) {
+			for (registers = 0;
+			     registers < 64;
+			     registers++) {
+				first = 0x08C0U | (size_code << 9) | field;
+				extension = ((registers >> 3) << 6) | (registers & 7U);
+				bytes[0] = (unsigned char)(first >> 8);
+				bytes[1] = (unsigned char)(first & 0xFFU);
+				bytes[2] = (unsigned char)(extension >> 8);
+				bytes[3] = (unsigned char)(extension & 0xFFU);
+				memset(&bytes[4], 0, sizeof(bytes) - 4);
+				bytes[4] = 0x10;
+				feed_decoder(bytes, sizeof(bytes));
+			}
+		}
+	}
+
+	/* The memory alterable fields are 42 (the modes 2 to 6 of 8 registers each, and the two absolute ones): 3 sizes x 64 register pairs x 42. */
+	printf("test_roundtrip_cas_words: %lu compare and swap instructions decoded\n", rt_decoded - before);
+	CHECK_U64(rt_decoded - before, 3UL * 64UL * 42UL);
+	CHECK_U64(rt_mismatches, 0);
+	CHECK_U64(rt_refused, 0);
+}
+
+/*
+ * Checks that the double compare and swap is outside the subset on both sides.
+ *
+ * The assembler has no cas2, and the decoder reads its operation word (the effective address field 111 100, an
+ * immediate) as no instruction, with or without the two register words that follow.
+ *
+ * Values referenced: [M68KPRM] CAS2 (0000 1 ss 0 11 111 100, ss 10 word and 11 long, then two register words
+ * Rn1 Du1 Dc1 and Rn2 Du2 Dc2).
+ */
+static void
+test_roundtrip_cas2(void)
+{
+	static const char *const texts[3] = {
+		"cas2.w\t%d0:%d1, %d2:%d3, (%a0):(%a1)", "cas2.l\t%d0:%d1, %d2:%d3, (%d4):(%d5)", "cas2\t%d0:%d1, %d2:%d3, (%a0):(%a1)"
+	};
+	static const unsigned char word_bytes[6] = { 0x0C, 0xFC, 0x80, 0x40, 0x90, 0x80 };
+	static const unsigned char long_bytes[6] = { 0x0E, 0xFC, 0x80, 0x40, 0x90, 0x80 };
+	unsigned char bytes[BYTES_SIZE];
+	char text[TEXT_SIZE];
+	unsigned length;
+	unsigned count;
+	unsigned index;
+	int status;
+
+	/* The assembler refuses each spelling. */
+	make_roundtrip_ops();
+	for (index = 0;
+	     index < 3;
+	     index++) {
+		length = 0;
+		status = assemble_one(texts[index], bytes, sizeof(bytes), &length);
+		CHECK_I64(status, -1);
+	}
+
+	/* The decoder refuses the words, whole or cut short. */
+	count = 0;
+	status = m68kdec_decode(word_bytes, sizeof(word_bytes), text, sizeof(text), &count);
+	CHECK_I64(status, -1);
+	status = m68kdec_decode(long_bytes, sizeof(long_bytes), text, sizeof(text), &count);
+	CHECK_I64(status, -1);
+	status = m68kdec_decode(word_bytes, 2, text, sizeof(text), &count);
+	CHECK_I64(status, -1);
+	status = m68kdec_decode(long_bytes, 2, text, sizeof(text), &count);
+	CHECK_I64(status, -1);
 }
 
 /*
