@@ -16,7 +16,8 @@
  *
  * What it provides: putchar, printf (the conversions d i u x X c s % with the flags - and 0, a width or *,
  * and the length l), exit, abort, malloc (a bump allocator over a static array), free (does nothing),
- * memcpy, memset and strlen.  What it does not provide: stdio streams, a buffer that outlives one printf
+ * memcpy, memset, strlen and feraiseexcept (which drops the flags: the tree's software floating point calls it).
+ * What it does not provide: stdio streams, a buffer that outlives one printf
  * call, errno, the floating-point conversions, a precision, or any other function.  An unknown conversion
  * is written as it stands, without taking an argument.
  *
@@ -140,6 +141,22 @@ URUN_NAME(exit)(
 	/* The end of the process never comes back; a stray return would run on into other code. */
 	for (;;)
 		;
+}
+
+/*
+ * Drops the floating point exception flags the software floating point of the tree raises.
+ *
+ * The test programs never read the flags, so nothing is kept.  Returns 0, the value of success.
+ */
+int
+URUN_NAME(feraiseexcept)(
+	int exceptions)
+{
+	/* The flags are not kept. */
+	(void)exceptions;
+
+	/* Succeeded: every flag was raised, and none is recorded. */
+	return 0;
 }
 
 /*
