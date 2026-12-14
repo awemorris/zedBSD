@@ -2058,7 +2058,9 @@ test_roundtrip_cas_words(void)
  * Checks that the double compare and swap is outside the subset on both sides.
  *
  * The assembler has no cas2, and the decoder reads its operation word (the effective address field 111 100, an
- * immediate) as no instruction, with or without the two register words that follow.
+ * immediate) as no instruction, with or without the two register words that follow.  The register words here
+ * (Rn1 = d0 with Du1 = 1 and Dc1 = 0, then Du2 = 1 and Dc2 = 1) have the same fixed bits as those of cas, so that
+ * only the effective address field keeps the decoder from reading them as a cas with an immediate.
  *
  * Values referenced: [M68KPRM] CAS2 (0000 1 ss 0 11 111 100, ss 10 word and 11 long, then two register words
  * Rn1 Du1 Dc1 and Rn2 Du2 Dc2).
@@ -2069,8 +2071,8 @@ test_roundtrip_cas2(void)
 	static const char *const texts[3] = {
 		"cas2.w\t%d0:%d1, %d2:%d3, (%a0):(%a1)", "cas2.l\t%d0:%d1, %d2:%d3, (%d4):(%d5)", "cas2\t%d0:%d1, %d2:%d3, (%a0):(%a1)"
 	};
-	static const unsigned char word_bytes[6] = { 0x0C, 0xFC, 0x80, 0x40, 0x90, 0x80 };
-	static const unsigned char long_bytes[6] = { 0x0E, 0xFC, 0x80, 0x40, 0x90, 0x80 };
+	static const unsigned char word_bytes[6] = { 0x0C, 0xFC, 0x00, 0x40, 0x00, 0x41 };
+	static const unsigned char long_bytes[6] = { 0x0E, 0xFC, 0x00, 0x40, 0x00, 0x41 };
 	unsigned char bytes[BYTES_SIZE];
 	char text[TEXT_SIZE];
 	unsigned length;
