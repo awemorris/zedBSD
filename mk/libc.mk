@@ -26,6 +26,8 @@ LIBC_SOURCES := \
 	src/libc/stdlib-extra.c \
 	src/libc/sort.c \
 	src/libc/time-extra.c \
+	src/libc/strptime.c \
+	src/libc/getdate.c \
 	src/libc/stdio-extra.c \
 	src/libc/memstream.c \
 	src/libc/scan.c \
