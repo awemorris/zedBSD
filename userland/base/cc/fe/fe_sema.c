@@ -86,6 +86,7 @@ static struct fe_expr *typed_value(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *convert_node(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *type);
 static struct fe_expr *constant_node(struct fe_ctx *ctx, const struct zc_loc *loc, uint64_t value);
 static const struct fe_type *operand_type(struct fe_ctx *ctx, const struct fe_expr *expr);
+static void print_type_words(struct fe_ctx *ctx, const struct fe_type *type, struct zc_buf *out);
 static const struct fe_type *char_constant_type(struct fe_ctx *ctx, enum fe_char_kind kind);
 static const struct fe_type *string_element_type(struct fe_ctx *ctx, enum fe_char_kind kind);
 static struct fe_symbol *root_symbol(const struct fe_expr *expr);
@@ -817,7 +818,12 @@ operand_type(
 	return expr->type;
 }
 
-/* Returns the type of a character constant of the given prefix (C90 6.1.3.4). */
+/*
+ * Returns the type of a character constant of the given prefix (C90 6.1.3.4).
+ *
+ * Values referenced: [C23] 6.4.4.5p12 (a UTF-8 character constant has type
+ * char8_t, which is unsigned char: 7.30p3).
+ */
 static const struct fe_type *
 char_constant_type(
 	struct fe_ctx *ctx,
@@ -826,6 +832,10 @@ char_constant_type(
 	/* A wide character constant has the type wchar_t. */
 	if (kind == FE_CHAR_WIDE)
 		return ctx->wchar_type;
+
+	/* A u8 constant is a char8_t, which C23 adds. */
+	if (kind == FE_CHAR_UTF8 && ctx->options->standard >= FE_STD_C23)
+		return ctx->basic[FE_TY_UCHAR];
 
 	/* The prefixes of the later standards name the types char16_t and char32_t. */
 	if (kind == FE_CHAR_UTF16)
@@ -838,7 +848,12 @@ char_constant_type(
 	return ctx->basic[FE_TY_INT];
 }
 
-/* Returns the type of the elements of a string literal of the given prefix (C90 6.1.4). */
+/*
+ * Returns the type of the elements of a string literal of the given prefix (C90 6.1.4).
+ *
+ * Values referenced: [C23] 6.4.5p6 (the elements of a UTF-8 string literal
+ * have type char8_t, which is unsigned char: 7.30p3).
+ */
 static const struct fe_type *
 string_element_type(
 	struct fe_ctx *ctx,
@@ -847,6 +862,10 @@ string_element_type(
 	/* A wide string literal has elements of type wchar_t. */
 	if (kind == FE_CHAR_WIDE)
 		return ctx->wchar_type;
+
+	/* A u8 string has elements of type char8_t from C23 on. */
+	if (kind == FE_CHAR_UTF8 && ctx->options->standard >= FE_STD_C23)
+		return ctx->basic[FE_TY_UCHAR];
 
 	/* The prefixes of the later standards name the types char16_t and char32_t. */
 	if (kind == FE_CHAR_UTF16)
@@ -1022,6 +1041,70 @@ is_returns_twice(
 	return 0;
 }
 
+/*
+ * Writes type in words for a diagnostic, naming the boolean type as the standard spells it.
+ *
+ * Values referenced: [C23] 6.4.1 paragraph 3 (bool is the spelling of _Bool
+ * in C23).
+ *
+ * The words are those of fe_type_print; the word _Bool becomes bool in C23
+ * (a keyword is no tag, so every _Bool in the words is the type).
+ */
+static void
+print_type_words(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	struct zc_buf *out)
+{
+	struct zc_buf raw;
+	const char *text;
+	size_t length;
+	size_t index;
+	int is_word;
+	int differs;
+
+	/* A standard before C23 has the words as they are. */
+	if (ctx->options->standard < FE_STD_C23) {
+		fe_type_print(type, out);
+		return;
+	}
+
+	zc_buf_init(&raw);
+	fe_type_print(type, &raw);
+	text = (const char *)raw.data;
+	length = raw.length;
+
+	/* Copies the words, changing the whole word _Bool. */
+	for (index = 0; index < length; index++) {
+		/* The word is five letters, after the start, a space or a parenthesis, and before the end, a space, a comma or a parenthesis. */
+		is_word = 0;
+		if (index + 5 <= length) {
+			differs = strncmp(text + index, "_Bool", 5);
+			if (differs == 0)
+				is_word = 1;
+		}
+
+		if (is_word != 0 && index > 0 && text[index - 1] != ' ' && text[index - 1] != '(')
+			is_word = 0;
+
+		if (is_word != 0 && index + 5 < length && text[index + 5] != ' ' && text[index + 5] != ',' && text[index + 5] != ')')
+			is_word = 0;
+
+		if (is_word != 0) {
+			zc_buf_puts(out, "bool");
+			index += 4;
+			continue;
+		}
+
+		zc_buf_putc(out, text[index]);
+	}
+
+	/* Ends the text with a NUL that is not part of the length, as fe_type_print does. */
+	zc_buf_putc(out, 0);
+	out->length--;
+	zc_buf_free(&raw);
+}
+
 /* Reports an error that names the type of one operand. */
 static void
 report_operand(
@@ -1034,7 +1117,7 @@ report_operand(
 
 	/* Writes the type in words, then the message with it. */
 	zc_buf_init(&text);
-	fe_type_print(type, &text);
+	print_type_words(ctx, type, &text);
 	zc_error(ctx->diag, loc, "%s (have '%s')", message, (const char *)text.data);
 	zc_buf_free(&text);
 }
@@ -1054,8 +1137,8 @@ report_operands(
 	/* Writes both types in words, then the message with them. */
 	zc_buf_init(&left_text);
 	zc_buf_init(&right_text);
-	fe_type_print(left, &left_text);
-	fe_type_print(right, &right_text);
+	print_type_words(ctx, left, &left_text);
+	print_type_words(ctx, right, &right_text);
 	zc_error(ctx->diag, loc, "%s (have '%s' and '%s')", message, (const char *)left_text.data, (const char *)right_text.data);
 	zc_buf_free(&left_text);
 	zc_buf_free(&right_text);
@@ -1078,8 +1161,8 @@ report_conversion(
 	/* Writes both types in words. */
 	zc_buf_init(&from_text);
 	zc_buf_init(&to_text);
-	fe_type_print(from, &from_text);
-	fe_type_print(to, &to_text);
+	print_type_words(ctx, from, &from_text);
+	print_type_words(ctx, to, &to_text);
 
 	/* An error stops the translation, a warning only says what was done. */
 	if (is_error != 0)
@@ -1112,8 +1195,8 @@ report_pointer_order(
 	/* Writes both types in words. */
 	zc_buf_init(&left_text);
 	zc_buf_init(&right_text);
-	fe_type_print(left, &left_text);
-	fe_type_print(right, &right_text);
+	print_type_words(ctx, left, &left_text);
+	print_type_words(ctx, right, &right_text);
 
 	/* The pedantic-errors mode makes every violation of a constraint an error. */
 	is_error = 0;
