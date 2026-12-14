@@ -171,10 +171,10 @@ static const struct {
 	{ ZC_R_386_IRELATIVE, "R_386_IRELATIVE" }
 };
 
-/* The two passes of the linker's relocation part and the writing of a PLT entry. */
+/* The two passes of the linker's relocation part and the writing of a PLT entry (a call stub the linker's core asks the target for). */
 static int i386_lk_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int i386_lk_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
-static void i386_lk_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+static void i386_lk_write_call_stub(const struct lk_ctx *ctx, unsigned char *stub, uint64_t stub_address, uint64_t got_slot_address);
 static const char *i386_reloc_name(uint32_t type);
 static int i386_field_in_section(const struct lk_reloc_site *site, unsigned before, unsigned after);
 static int i386_write_field(struct lk_ctx *ctx, const struct lk_reloc_site *site, uint64_t value, unsigned size);
@@ -190,16 +190,28 @@ static void i386_rewrite_gd_to_le(unsigned char *start, uint32_t offset);
 static void i386_rewrite_ld_to_le(unsigned char *start);
 static int i386_scan_tls(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int i386_apply_tls(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int i386_scan_data(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int i386_scan_pc(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int i386_apply_data(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int i386_apply_pc(struct lk_ctx *ctx, struct lk_reloc_site *site);
+static int i386_is_absolute_symbol(const struct lk_symbol *symbol);
 
 /*
  * The relocation part of i386 for the linker.
  *
- * A static executable is linked: the absolute and PC-relative types, the
- * types that read the global offset table (a slot per symbol, filled with
- * the symbol's address) and every thread-local model, which becomes
- * local-exec (the sequences are rewritten around their fields; a slot holds
- * the offset only for an initial-exec load of an unfamiliar form).  A
- * dynamic output is refused with a diagnostic.
+ * A static executable gets the absolute and PC-relative types, the types that read the global offset table (a slot per
+ * symbol, filled with the symbol's address) and every thread-local model, which becomes local-exec (the sequences are
+ * rewritten around their fields; a slot holds the offset only for an initial-exec load of an unfamiliar form).
+ *
+ * A position-independent executable or a shared object gets the same types with the run-time relocations the loader
+ * understands: R_386_RELATIVE for an address bound here and R_386_32 for a name found at run time in a data word, a slot
+ * of the table per name for the GOT types, a PLT entry (a jump through the symbol's slot, 16 bytes) for a call to a name
+ * found at run time, and the general-dynamic and local-dynamic thread-local models through R_386_TLS_DTPMOD32 and
+ * R_386_TLS_DTPOFF32.  R_386_TLS_TPOFF is never made (the loader does not process it), so an initial-exec access works
+ * only where it becomes a constant.
+ *
+ * The PLT entry names its slot by the distance from the start of the table, which %ebx holds in position-independent code,
+ * so the entry is written through the call stub hook, which is given the link and can ask for the table's address.
  *
  * Values referenced: [I386ABI] 1.0, 4.4.1 (Table 4.9: R_386_RELATIVE 8, GLOB_DAT 6, JMP_SLOT 7, 32 1,
  * TLS_TPOFF 14, TLS_DTPMOD32 35, TLS_DTPOFF32 36) and 4.4.3 (the PLT entry is 16 bytes).
@@ -209,7 +221,7 @@ const struct lk_target_ops i386_lk_target_ops = {
 	i386_lk_scan,
 	i386_lk_apply,
 	I386_PLT_ENTRY_SIZE,
-	i386_lk_write_plt_entry,
+	NULL,
 	8,
 	6,
 	7,
@@ -219,8 +231,8 @@ const struct lk_target_ops i386_lk_target_ops = {
 	36,
 	0,
 	0xcc,
-	0,
-	NULL
+	I386_PLT_ENTRY_SIZE,
+	i386_lk_write_call_stub
 };
 
 /* Reads a 64-bit two's complement bit pattern as a signed number. */
@@ -438,7 +450,7 @@ i386_reloc_narrow(
 }
 
 /*
- * Checks that a relocation can be made in a static executable and records what it needs.
+ * Checks that a relocation can be made in the output and records what it needs: a slot of the table, a PLT entry, a run-time relocation.
  *
  * Returns 0, or -1 after a diagnostic.
  */
@@ -453,10 +465,8 @@ i386_lk_scan(
 	const char *message;
 	uint32_t type;
 	int status;
-
-	/* Only a static executable is linked for now: a dynamic output needs relocations of its own. */
-	if (ctx->options->kind != LK_OUTPUT_EXEC)
-		return lk_reloc_error(ctx, site, "a dynamic i386 output is not supported");
+	int pic;
+	int run_time;
 
 	/* A thread-local symbol belongs to the thread-local relocations, and they to it. */
 	status = i386_check_thread_local(ctx, site);
@@ -465,6 +475,7 @@ i386_lk_scan(
 
 	/* Each kind of relocation reserves what it needs. */
 	type = site->reloc->type;
+	pic = lk_output_is_pic(ctx);
 	switch (type) {
 	case ZC_R_386_NONE:
 		/* Does nothing, so it uses no symbol: both passes skip it. */
@@ -472,14 +483,24 @@ i386_lk_scan(
 		return 0;
 
 	case ZC_R_386_32:
-	case ZC_R_386_PC32:
-	case ZC_R_386_PLT32:
+		/* A word with an address: the loader must add the base or look the name up in a position-independent output. */
+		status = i386_scan_data(ctx, site);
+		return status;
+
 	case ZC_R_386_16:
 	case ZC_R_386_PC16:
 	case ZC_R_386_8:
 	case ZC_R_386_PC8:
-		/* The absolute and place-relative kinds need nothing: a static executable has no run-time relocation and no PLT. */
+		/* A static executable has no run-time relocation; a position-independent output cannot hold so small an address. */
+		if (pic != 0)
+			return lk_reloc_error(ctx, site, "%s cannot be used in a position-independent output; recompile with -fPIC", i386_reloc_name(type));
 		return 0;
+
+	case ZC_R_386_PC32:
+	case ZC_R_386_PLT32:
+		/* The place-relative kinds go through the PLT when the name is found at run time. */
+		status = i386_scan_pc(ctx, site);
+		return status;
 
 	case ZC_R_386_GOT32:
 		/* The offset of the symbol's slot: the slot must exist, and its symbol must be named. */
@@ -490,8 +511,17 @@ i386_lk_scan(
 		return 0;
 
 	case ZC_R_386_GOTOFF:
+		/* The distance to the start of the table: the table must exist, and a name found at run time has no distance a link can know. */
+		ctx->got_referenced = 1;
+		if (pic != 0 && site->symbol != NULL) {
+			run_time = lk_symbol_is_dynamic(ctx, site->symbol);
+			if (run_time != 0)
+				return lk_reloc_error(ctx, site, "%s against the run-time symbol `%s'; recompile with -fPIC", i386_reloc_name(type), lk_symbol_name(site->symbol));
+		}
+		return 0;
+
 	case ZC_R_386_GOTPC:
-		/* The distance to the start of the table: the table must exist. */
+		/* The distance from the place to the table: the table must exist. */
 		ctx->got_referenced = 1;
 		return 0;
 
@@ -524,7 +554,7 @@ i386_lk_scan(
 }
 
 /*
- * Computes one relocation and writes it into the output image.
+ * Computes one relocation and writes it into the output image, or makes its run-time relocation.
  *
  * Returns 0, or -1 after a diagnostic.
  */
@@ -552,6 +582,17 @@ i386_lk_apply(
 	case ZC_R_386_TLS_IE_32:
 	case ZC_R_386_TLS_LE_32:
 		status = i386_apply_tls(ctx, site);
+		return status;
+
+	case ZC_R_386_32:
+		/* S + A, or the run-time relocation of a word. */
+		status = i386_apply_data(ctx, site);
+		return status;
+
+	case ZC_R_386_PC32:
+	case ZC_R_386_PLT32:
+		/* S + A - P, or L + A - P for a call through the PLT. */
+		status = i386_apply_pc(ctx, site);
 		return status;
 
 	default:
@@ -587,19 +628,225 @@ i386_lk_apply(
 }
 
 /*
- * Writes one entry of the procedure linkage table.
+ * Writes one entry of the procedure linkage table: jmp *slot(%ebx), then padding.
+ *
+ * FF /4 is JMP r/m32 and ModRM A3 (mod 10, reg 4, r/m 011) makes the operand the word at %ebx plus a 32-bit
+ * displacement.  Position-independent code keeps the start of the global offset table in %ebx before a call through the
+ * PLT, so the displacement is the slot's distance from that start; the ten bytes that follow are int3, never reached.
  */
 static void
-i386_lk_write_plt_entry(
-	unsigned char *entry,
-	uint64_t entry_address,
+i386_lk_write_call_stub(
+	const struct lk_ctx *ctx,
+	unsigned char *stub,
+	uint64_t stub_address,
 	uint64_t got_slot_address)
 {
-	ZC_UNUSED_PARAMETER(entry);
-	ZC_UNUSED_PARAMETER(entry_address);
-	ZC_UNUSED_PARAMETER(got_slot_address);
+	uint64_t distance;
 
-	ZC_STUB();
+	ZC_UNUSED_PARAMETER(stub_address);
+
+	/* The jump through the slot, named from the start of the table. */
+	stub[0] = 0xff;
+	stub[1] = 0xa3;
+	distance = got_slot_address - lk_got_address(ctx);
+	zc_put_le(stub + 2, distance, 4);
+
+	/* The rest of the entry stops the processor. */
+	memset(stub + 6, 0xcc, I386_PLT_ENTRY_SIZE - 6);
+}
+
+/*
+ * Records the run-time relocation an absolute word needs.
+ *
+ * A static executable keeps every address as the link made it.  In a position-independent output an address bound here
+ * is made by the loader adding the base, and a name found at run time by the loader looking it up; a read-only place
+ * cannot be patched.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_scan_data(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+	int absolute;
+	int dynamic;
+	int local;
+	int pic;
+
+	/* A static executable keeps every address as the link made it. */
+	pic = lk_output_is_pic(ctx);
+	if (pic == 0)
+		return 0;
+
+	/* An absolute value, or a name that resolves to 0, needs no help from the loader. */
+	symbol = site->symbol;
+	if (symbol == NULL)
+		return 0;
+	absolute = i386_is_absolute_symbol(symbol);
+	if (absolute != 0)
+		return 0;
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	local = lk_symbol_is_local_definition(ctx, symbol);
+	if (dynamic == 0 && local == 0)
+		return 0;
+
+	/* The loader must add the base or look the name up, which needs a place it may write. */
+	if (lk_section_is_writable(site->section) == 0)
+		return lk_reloc_error(ctx, site, "R_386_32 against `%s' in a read-only section would need a text relocation; recompile with -fPIC", symbol->name);
+	lk_reserve_dynamic(ctx, 1);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Records the PLT entry a place-relative relocation needs.
+ *
+ * A name bound at link time is reached directly.  A call through the PLT to a name found at run time gets the symbol's
+ * entry; the entry jumps through %ebx, so only a relocation made for position-independent code (R_386_PLT32) may use
+ * it.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_scan_pc(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+	uint32_t type;
+	int dynamic;
+
+	/* A name bound at link time is reached directly. */
+	type = site->reloc->type;
+	symbol = site->symbol;
+	if (symbol == NULL)
+		return 0;
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	if (dynamic == 0)
+		return 0;
+
+	/* A call to a name found at run time goes through the symbol's PLT entry. */
+	if (type == ZC_R_386_PLT32) {
+		lk_plt_entry(ctx, symbol);
+		return 0;
+	}
+
+	/* Code that does not keep the table's start in %ebx cannot reach the entry, and there is no copy relocation for data. */
+	return lk_reloc_error(ctx, site, "%s against the run-time symbol `%s'; recompile with -fPIC", i386_reloc_name(type), symbol->name);
+}
+
+/*
+ * Writes an absolute word, S + A, or makes the loader do it.
+ *
+ * The loader adds the base to an address bound here (R_386_RELATIVE) and looks a run-time name up (R_386_32).  A target
+ * whose relocations have no addend field keeps the addend in the word, so the word is written by the relocation's own
+ * call.  Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_apply_data(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct lk_symbol *symbol;
+	uint64_t value;
+	int status;
+	int absolute;
+	int dynamic;
+	int local;
+	int pic;
+
+	/* The value every case writes when it is known at link time. */
+	value = site->value + (uint64_t)site->reloc->addend;
+	symbol = site->symbol;
+
+	/* A static executable writes the address as it is. */
+	pic = lk_output_is_pic(ctx);
+	if (pic == 0) {
+		status = i386_write_field(ctx, site, value, 4);
+		return status;
+	}
+
+	/* An absolute value or a name that resolves to 0 is written as it is in any output. */
+	absolute = 0;
+	if (symbol != NULL)
+		absolute = i386_is_absolute_symbol(symbol);
+	if (symbol == NULL || absolute != 0) {
+		status = i386_write_field(ctx, site, value, 4);
+		return status;
+	}
+	dynamic = lk_symbol_is_dynamic(ctx, symbol);
+	local = lk_symbol_is_local_definition(ctx, symbol);
+	if (dynamic == 0 && local == 0) {
+		status = i386_write_field(ctx, site, value, 4);
+		return status;
+	}
+
+	/* The field must lie inside the section it belongs to. */
+	status = i386_field_in_section(site, 0, 4);
+	if (status == 0)
+		return lk_reloc_error(ctx, site, "the 4-byte field extends past the end of the section");
+
+	/* A name found at run time: the loader writes it, the word holds the addend. */
+	if (dynamic != 0) {
+		status = lk_emit_dynamic(ctx, site->place, i386_lk_target_ops.dyn_abs64, symbol, site->reloc->addend);
+		return status;
+	}
+
+	/* A definition here: the loader adds the base to the address written. */
+	status = lk_emit_dynamic(ctx, site->place, i386_lk_target_ops.dyn_relative, NULL, (int64_t)(value & I386_RELOC_MASK32));
+	return status;
+}
+
+/*
+ * Writes a place-relative field: S + A - P, or L + A - P for a call through the PLT.
+ *
+ * Returns 0, or -1 after a diagnostic.
+ */
+static int
+i386_apply_pc(
+	struct lk_ctx *ctx,
+	struct lk_reloc_site *site)
+{
+	struct i386_reloc_input input;
+	struct lk_symbol *symbol;
+	uint64_t value;
+	unsigned field_size;
+	const char *message;
+	int status;
+
+	/* The address the relocation goes to: the symbol, or its PLT entry when it has one. */
+	symbol = site->symbol;
+	memset(&input, 0, sizeof(input));
+	input.type = site->reloc->type;
+	input.S = site->value;
+	input.P = site->place;
+	input.A = site->reloc->addend;
+	input.is_static = 1;
+	if (symbol != NULL && lk_has_plt_entry(symbol) != 0)
+		input.S = lk_plt_entry_address(ctx, lk_symbol_plt_index(symbol));
+
+	/* The calculation, with the entry's address standing for the symbol's. */
+	status = i386_reloc_compute(&input, &value, &field_size, &message);
+	if (status != 0)
+		return lk_reloc_error(ctx, site, "%s", message);
+
+	/* Writes the field. */
+	status = i386_write_field(ctx, site, value, field_size);
+	return status;
+}
+
+/*
+ * Tells whether a symbol has an address that does not depend on where the output is loaded: 1 or 0.
+ */
+static int
+i386_is_absolute_symbol(
+	const struct lk_symbol *symbol)
+{
+	/* A symbol of an absolute section index. */
+	if (symbol->state == LK_SYM_DEFINED && symbol->section == NULL)
+		return 1;
+
+	/* The linker's own symbols (even one with no section, the start of the headers) are places in the image, so they move with the load address. */
+	return 0;
 }
 
 /*
@@ -1043,10 +1290,14 @@ i386_rewrite_ld_to_le(
 }
 
 /*
- * Records the needs of a thread-local relocation of a static executable.
+ * Records the needs of a thread-local relocation.
  *
- * Every access becomes local-exec: the sequences are rewritten, and only an initial-exec load of an unfamiliar form keeps a
- * slot of the global offset table.  Returns 0, or -1 after a diagnostic.
+ * An executable's own accesses all become local-exec: the sequences are rewritten, and only an initial-exec load of an
+ * unfamiliar form keeps a slot of the global offset table, which holds the constant offset.  A shared object's accesses
+ * stay general-dynamic and local-dynamic: a pair of slots (R_386_TLS_DTPMOD32 and R_386_TLS_DTPOFF32) for a symbol and
+ * one for the module.  An executable that reaches a symbol of another module keeps the general-dynamic sequence too.
+ * Initial-exec and local-exec accesses to a name the loader must place would need R_386_TLS_TPOFF, which it does not
+ * process, so they are refused.  Returns 0, or -1 after a diagnostic.
  */
 static int
 i386_scan_tls(
@@ -1060,51 +1311,87 @@ i386_scan_tls(
 	unsigned before;
 	int relaxable;
 	int rewritable;
+	int shared;
+	int local;
 	int status;
 
-	/* Every model but the local-dynamic one (which names the module only) needs a symbol this executable defines. */
+	/* Every model but the local-dynamic one (which names the module only) needs a symbol. */
 	type = site->reloc->type;
 	symbol = site->symbol;
+	shared = lk_output_is_shared(ctx);
 	if (type != ZC_R_386_TLS_LDM) {
 		status = i386_needs_symbol(ctx, site);
 		if (status != 0)
 			return -1;
-		relaxable = lk_tls_relaxable(ctx, symbol);
-		if (relaxable == 0)
-			return lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(symbol));
 	}
 
 	/* Each model has its own rules. */
 	switch (type) {
 	case ZC_R_386_TLS_LE:
 	case ZC_R_386_TLS_LE_32:
+		/* A constant offset from the thread pointer: only an executable's own symbol has one. */
+		if (shared != 0)
+			return lk_reloc_error(ctx, site, "local-exec TLS in a shared object (%s against `%s')", i386_reloc_name(type), lk_symbol_name(symbol));
+		relaxable = lk_tls_relaxable(ctx, symbol);
+		if (relaxable == 0)
+			return lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(symbol));
+		return 0;
+
 	case ZC_R_386_TLS_LDO_32:
-		/* A constant offset from the thread pointer: nothing to reserve. */
+		/* An offset in the block of this output: the symbol must be defined and bind here. */
+		local = lk_symbol_is_local_definition(ctx, symbol);
+		if (local == 0)
+			return lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(symbol));
 		return 0;
 
 	case ZC_R_386_TLS_GD:
-		/* The sequence becomes a fixed offset, so its call is not made. */
-		status = i386_gd_sequence(ctx, site, &call_index, &before);
-		if (status != 0)
-			return -1;
-		if (site->reloc->addend != 0)
-			return lk_reloc_error(ctx, site, "unexpected addend in TLS sequence");
-		lk_reloc_consume(ctx, site->section, call_index);
+		/* A symbol of this executable: the sequence becomes a fixed offset, so its call is not made. */
+		relaxable = lk_tls_relaxable(ctx, symbol);
+		if (relaxable != 0) {
+			status = i386_gd_sequence(ctx, site, &call_index, &before);
+			if (status != 0)
+				return -1;
+			if (site->reloc->addend != 0)
+				return lk_reloc_error(ctx, site, "unexpected addend in TLS sequence");
+			lk_reloc_consume(ctx, site->section, call_index);
+			return 0;
+		}
+
+		/* A static executable has no loader to place any other symbol. */
+		if (ctx->options->kind == LK_OUTPUT_EXEC)
+			return lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(symbol));
+
+		/* Anywhere else the sequence stays and the loader fills a pair of slots. */
+		lk_tls_gd_slots(ctx, symbol);
 		return 0;
 
 	case ZC_R_386_TLS_LDM:
 		/* An executable keeps its own block at a fixed offset: the sequence is rewritten. */
-		status = i386_ldm_sequence(ctx, site, &call_index);
-		if (status != 0)
-			return -1;
-		if (site->reloc->addend != 0)
-			return lk_reloc_error(ctx, site, "unexpected addend in TLS sequence");
-		lk_reloc_consume(ctx, site->section, call_index);
+		if (shared == 0) {
+			status = i386_ldm_sequence(ctx, site, &call_index);
+			if (status != 0)
+				return -1;
+			if (site->reloc->addend != 0)
+				return lk_reloc_error(ctx, site, "unexpected addend in TLS sequence");
+			lk_reloc_consume(ctx, site->section, call_index);
+			return 0;
+		}
+
+		/* A shared object asks the loader for its own module. */
+		lk_tls_ld_slots(ctx);
 		return 0;
 
 	case ZC_R_386_TLS_IE:
 	case ZC_R_386_TLS_GOTIE:
 	case ZC_R_386_TLS_IE_32:
+		/* The offset is a constant only for an executable's own symbol; the loader cannot place any other. */
+		relaxable = lk_tls_relaxable(ctx, symbol);
+		if (relaxable == 0) {
+			if (ctx->options->kind == LK_OUTPUT_EXEC)
+				return lk_reloc_error(ctx, site, "the thread-local symbol `%s' is not defined in this output", lk_symbol_name(symbol));
+			return lk_reloc_error(ctx, site, "initial-exec TLS (%s against `%s') needs a relocation the run-time loader does not process; use the general-dynamic model", i386_reloc_name(type), lk_symbol_name(symbol));
+		}
+
 		/* The load becomes a constant when it has a usual form. */
 		rewritable = i386_ie_form(site, &form);
 		if (rewritable != 0)
@@ -1126,7 +1413,7 @@ i386_scan_tls(
 }
 
 /*
- * Applies a thread-local relocation of a static executable, rewriting the instructions around it when it relaxes.
+ * Applies a thread-local relocation, rewriting the instructions around it when it relaxes.
  *
  * Returns 0, or -1 after a diagnostic.
  */
@@ -1136,6 +1423,7 @@ i386_apply_tls(
 	struct lk_reloc_site *site)
 {
 	struct i386_ie_form form;
+	struct lk_symbol *symbol;
 	uint32_t type;
 	uint32_t call_index;
 	uint64_t value;
@@ -1143,20 +1431,32 @@ i386_apply_tls(
 	int64_t offset;
 	unsigned before;
 	int rewritable;
+	int relaxable;
+	int shared;
 	int status;
 
 	/* The symbol's offset from the thread pointer, below it, plus the addend: what a local-exec field holds. */
 	type = site->reloc->type;
+	symbol = site->symbol;
+	shared = lk_output_is_shared(ctx);
 	offset = 0;
-	if (type != ZC_R_386_TLS_LDM)
+	if (type != ZC_R_386_TLS_LDM && shared == 0)
 		offset = lk_tls_tp_offset(ctx, site->value);
 
 	/* Each model computes its own field. */
 	switch (type) {
 	case ZC_R_386_TLS_LE:
-	case ZC_R_386_TLS_LDO_32:
-		/* The offset from the thread pointer plus the addend (the local-dynamic base is the thread pointer itself once rewritten). */
+		/* The offset from the thread pointer plus the addend. */
 		value = (uint64_t)(offset + site->reloc->addend);
+		status = i386_write_field(ctx, site, value, 4);
+		return status;
+
+	case ZC_R_386_TLS_LDO_32:
+		/* A shared object's block is addressed from its own start (less the target's bias, which i386 has none of); an executable's is the thread pointer's offset (the local-dynamic base is the thread pointer itself once rewritten). */
+		if (shared != 0)
+			value = lk_tls_dtp_offset(ctx, site->value) + (uint64_t)site->reloc->addend - (uint64_t)ctx->ops->tls_dtv_bias;
+		else
+			value = (uint64_t)(offset + site->reloc->addend);
 		status = i386_write_field(ctx, site, value, 4);
 		return status;
 
@@ -1167,20 +1467,37 @@ i386_apply_tls(
 		return status;
 
 	case ZC_R_386_TLS_GD:
-		/* The 12 bytes become the thread pointer minus the distance. */
-		status = i386_gd_sequence(ctx, site, &call_index, &before);
-		if (status != 0)
-			return -1;
-		i386_rewrite_gd_to_le(site->bytes - before, (uint32_t)(0U - (uint32_t)offset));
-		return 0;
+		/* A symbol of this executable: the 12 bytes become the thread pointer minus the distance. */
+		relaxable = lk_tls_relaxable(ctx, symbol);
+		if (relaxable != 0) {
+			status = i386_gd_sequence(ctx, site, &call_index, &before);
+			if (status != 0)
+				return -1;
+			i386_rewrite_gd_to_le(site->bytes - before, (uint32_t)(0U - (uint32_t)offset));
+			return 0;
+		}
+
+		/* Otherwise the sequence stays and the field is the distance of the pair of slots from the table's start. */
+		slot = lk_got_slot_address(ctx, lk_symbol_tls_gd_index(symbol));
+		value = slot + (uint64_t)site->reloc->addend - lk_got_address(ctx);
+		status = i386_write_field(ctx, site, value, 4);
+		return status;
 
 	case ZC_R_386_TLS_LDM:
-		/* The 11 bytes become the load of the thread pointer. */
-		status = i386_ldm_sequence(ctx, site, &call_index);
-		if (status != 0)
-			return -1;
-		i386_rewrite_ld_to_le(site->bytes - 2);
-		return 0;
+		/* An executable: the 11 bytes become the load of the thread pointer. */
+		if (shared == 0) {
+			status = i386_ldm_sequence(ctx, site, &call_index);
+			if (status != 0)
+				return -1;
+			i386_rewrite_ld_to_le(site->bytes - 2);
+			return 0;
+		}
+
+		/* A shared object: the field is the distance of the module's pair of slots from the table's start. */
+		slot = lk_got_slot_address(ctx, ctx->tls_ld_index);
+		value = slot + (uint64_t)site->reloc->addend - lk_got_address(ctx);
+		status = i386_write_field(ctx, site, value, 4);
+		return status;
 
 	case ZC_R_386_TLS_IE:
 	case ZC_R_386_TLS_GOTIE:
