@@ -36,6 +36,7 @@
 #include "mt792x-caps.h"
 #include "mt792x-devices.h"
 #include "mt792x-fwfile.h"
+#include "mt792x-publish.h"
 #include "mt792x-mcu.h"
 #include "mt792x-report.h"
 #include "mt792x-ring.h"
@@ -338,6 +339,8 @@ struct mt792x_controller {
 	uint8_t station_attached;
 	uint8_t detaching;
 	uint8_t reserved_publish;
+	/* The claim the publication thread holds on the adapter; see mt792x-publish.h. */
+	struct mt792x_publish_state publish;
 	/* The MCU notice causes the poll acknowledged, and when it last logged one. */
 	unsigned mcu_notices;
 	uint64_t mcu_notice_log_ticks;
@@ -392,6 +395,15 @@ struct mt792x_controller {
 	/* The last number given to a channel reservation. */
 	uint8_t roc_token_seq;
 	uint8_t reserved_roc[7];
+	/*
+	 * Where the radio builds the commands that do not fit a small stack
+	 * buffer (the scan request is over 1 KB).  Used with the lifecycle lock
+	 * held, one command at a time; the command is copied to the ring before
+	 * the lock is released.
+	 */
+	uint8_t radio_payload[MT792X_MCU_PAYLOAD_MAX];
+	/* When a command that did not fit was last logged. */
+	uint64_t radio_build_log_ticks;
 
 	/* Written by mt792x-recover. */
 	enum mt792x_fatal fatal;
