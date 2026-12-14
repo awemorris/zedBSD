@@ -11,8 +11,9 @@
 #
 # Every program source of the tools (not the tests) is compiled with the
 # host compiler under AddressSanitizer and UndefinedBehaviorSanitizer into
-# OUTDIR/libzcc.a, without the seven files that hold a main; the programs
-# cc, c89, c99, c17, cpp, as and ld and the test tools are linked into OUTDIR/bin.
+# OUTDIR/libzcc.a, without the nine files that hold a main; the programs
+# cc, c89, c99, c11, c17, c23, cpp, as and ld and the test tools are linked
+# into OUTDIR/bin.
 # Each NAME (with or without the "test_" prefix) is tests/unit/test_NAME.c,
 # linked with libzcc.a and the helpers it includes, run with ZCC_HOST_BIN
 # set to OUTDIR/bin, and judged by its last output line.  The last line of
@@ -59,7 +60,7 @@ esac
 # Tests "all" leaves out (none now: an unwritten test only counts as TODO).
 deferred=""
 
-mains="driver/ccd_main.c driver/ccd_c89.c driver/ccd_c99.c driver/ccd_c17.c cpp/pp_main.c as/as_main.c ld/ld_main.c"
+mains="driver/ccd_main.c driver/ccd_c89.c driver/ccd_c99.c driver/ccd_c11.c driver/ccd_c17.c driver/ccd_c23.c cpp/pp_main.c as/as_main.c ld/ld_main.c"
 
 mkdir -p "$outdir/obj" "$outdir/bin" "$outdir/unit" "$outdir/log"
 
@@ -76,7 +77,7 @@ if [ $? -ne 0 ]; then
 	exit 1
 fi
 
-# Builds libzcc.a afresh from every object but the seven mains.
+# Builds libzcc.a afresh from every object but the nine mains.
 library_objects=
 for source in $(program_sources); do
 	skip=0
@@ -102,7 +103,9 @@ link_program() {
 link_program cc driver_ccd_main.o &&
 link_program c89 driver_ccd_c89.o &&
 link_program c99 driver_ccd_c99.o &&
+link_program c11 driver_ccd_c11.o &&
 link_program c17 driver_ccd_c17.o &&
+link_program c23 driver_ccd_c23.o &&
 link_program cpp cpp_pp_main.o &&
 link_program as as_as_main.o &&
 link_program ld ld_ld_main.o
@@ -123,13 +126,15 @@ build_tools() {
 	return 0
 }
 
-# Lists the extra sources a test links: its helpers and the tools it includes.
+# Lists the extra sources a test links: its helpers and the tools it
+# includes (two tests outside fe_ translate C with the front end's helpers).
 test_extras() {
 	extras=
 	case $1 in
 	cg_*) extras="$extras $script_dir/unit/cg_fake.c" ;;
 	as_*) extras="$extras $script_dir/unit/as_toy.c" ;;
 	fe_*) extras="$extras $script_dir/unit/fe_testlib.c" ;;
+	ccd_c11 | pp_embed) extras="$extras $script_dir/unit/fe_testlib.c" ;;
 	ld_*) extras="$extras $script_dir/unit/lk_fake32.c" ;;
 	esac
 	for decoder in x64dec a64dec rvdec x64run i386dec ppcdec m68kdec; do

@@ -43,9 +43,12 @@
 
 /*
  * The type that each kind of integer constant has (C90 6.1.3.2), indexed by
- * enum fe_int_const_type.  The table is read-only and lives for the whole run.
+ * enum fe_int_const_type.  The bit-precise kinds name only the kind of the
+ * type: their width comes from the constant.  The table is read-only and
+ * lives for the whole run.
  *
- * Values referenced: [C90] 6.1.3.2 (integer constants).
+ * Values referenced: [C90] 6.1.3.2 (integer constants), [C23] 6.4.4.2p6
+ * (the wb suffixes), 6.4.4.6p3 (true and false have type bool).
  */
 static const enum fe_type_kind int_constant_kinds[] = {
 	FE_TY_INT,
@@ -53,7 +56,10 @@ static const enum fe_type_kind int_constant_kinds[] = {
 	FE_TY_LONG,
 	FE_TY_ULONG,
 	FE_TY_LLONG,
-	FE_TY_ULLONG
+	FE_TY_ULLONG,
+	FE_TY_BITINT,
+	FE_TY_UBITINT,
+	FE_TY_BOOL
 };
 
 /*
@@ -140,6 +146,7 @@ static const struct fe_type *complex_type_of(struct fe_ctx *ctx, const struct fe
 static const struct fe_type *real_type_of(struct fe_ctx *ctx, const struct fe_type *type);
 static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct fe_expr *expr);
+ZC_STUB_STATIC static struct fe_expr *sema_nullptr(struct fe_ctx *ctx, struct fe_expr *expr);
 
 /*
  * Types a whole expression tree and calls the test hook with its root.
@@ -695,6 +702,21 @@ fe_sema_error(
 
 	/* Succeeded: the stand-in node. */
 	return node;
+}
+
+/*
+ * Warns when an expression statement discards the result of a nodiscard
+ * call.
+ */
+void
+fe_sema_check_discard(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(expr);
+
+	ZC_STUB();
 }
 
 /* Tells whether expr is the stand-in node a reported mistake leaves behind. */
@@ -4047,4 +4069,17 @@ sema_sizeof_vla(
 
 	/* Succeeded: the size as a constant. */
 	return expr;
+}
+
+/* Types nullptr and checks a conversion of a nullptr_t operand. */
+ZC_STUB_STATIC static struct fe_expr *
+sema_nullptr(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(expr);
+
+	ZC_STUB();
+	return NULL;
 }
