@@ -70,11 +70,21 @@ struct pp_define {
 
 /*
  * The language standard the preprocessor follows.
+ *
+ * The values are in the order of the editions, so a rule that holds from one
+ * edition on is written as standard >= PP_STD_Cnn (C11 and every later one
+ * for PP_STD_C11).  C11 follows the rules of C17, which only corrected it;
+ * the two differ in the value of __STDC_VERSION__.
+ *
+ * Values referenced: [C23] Annex M.4 and [C17] Annex M.3 (the editions and
+ * their __STDC_VERSION__ values 199901L, 201112L, 201710L and 202311L).
  */
 enum pp_standard {
 	PP_STD_C89,			/* ISO C90 (the default) */
 	PP_STD_C99,			/* ISO C99: //, __VA_ARGS__, _Pragma, UCNs, digraphs */
-	PP_STD_C17			/* ISO C17: as C99, plus u8/u/U prefixes and __STDC_UTF_16__/32__ */
+	PP_STD_C11,			/* ISO C11: as C17, with __STDC_VERSION__ 201112L */
+	PP_STD_C17,			/* ISO C17: as C99, plus u8/u/U prefixes and __STDC_UTF_16__/32__ */
+	PP_STD_C23			/* ISO C23: as C17, plus #elifdef, #embed, __VA_OPT__, __has_include, digit separators */
 };
 
 /*
@@ -202,6 +212,23 @@ const struct zc_vec *pp_dependencies(const struct pp_state *pp);
 #define PP_EXPANSION_DEPTH_MAX	256
 
 /*
+ * The largest #embed resource, in bytes, that one directive expands: 4 MiB.
+ * A larger resource is the error "#embed resource is too large", unless a
+ * limit parameter cuts it to this size or less.
+ *
+ * This is an implementation limit.  The preprocessor makes the tokens of a
+ * resource one at a time, but the front end keeps one initializer item for
+ * every byte of an array initialized from it, which costs some hundreds of
+ * bytes of memory per byte of the resource; the limit keeps that within the
+ * memory of an ordinary build host.
+ *
+ * Values referenced: [C23] 6.10.4.1 (a resource the implementation can
+ * process, constraint p3; the implementation resource width is
+ * implementation-defined, p1).
+ */
+#define PP_EMBED_MAX_BYTES	4194304UL
+
+/*
  * Where one piece of clean text (after translation phases 1 and 2) came from:
  * the physical line and column of the character at an offset.
  */
@@ -290,6 +317,49 @@ struct pp_hide_set {
 };
 
 /*
+ * Which token an #embed expansion makes next (C23 6.10.4.1p7, 6.10.4.3,
+ * 6.10.4.4): the prefix tokens, then the numbers of the bytes separated by
+ * commas, then the suffix tokens.
+ */
+enum pp_embed_step {
+	PP_EMBED_PREFIX,		/* the next token is prefix[token_position] */
+	PP_EMBED_NUMBER,		/* the next token is the number of bytes[position] */
+	PP_EMBED_COMMA,			/* the next token is the comma after a number that is not the last */
+	PP_EMBED_SUFFIX,		/* the next token is suffix[token_position] */
+	PP_EMBED_DONE			/* every token was made: the reader frees the source */
+};
+
+/*
+ * One #embed resource whose expansion is being read (C23 6.10.4).
+ *
+ * The directive reads the resource and its parameters and pushes one of
+ * these instead of the whole token sequence: pp_read_raw makes the tokens
+ * from it one at a time after the pushed contexts and before the text of
+ * the file, so a large resource costs its bytes, not a token per byte.
+ * Each number is the decimal spelling of one byte ("0" to "255", interned);
+ * the first token made carries PP_TOKEN_LINE_START and every number after a
+ * comma carries PP_TOKEN_LEADING_SPACE.  An empty resource (size 0) makes
+ * no prefix, number or suffix token; its if_empty tokens, if any, are
+ * pushed as an ordinary context instead.  Allocated with zc_xmalloc by the
+ * directive and freed, with bytes and the two vectors, by the reader when
+ * step reaches PP_EMBED_DONE (or by pp_close).
+ */
+struct pp_embed_source {
+	struct pp_embed_source *next;	/* the source below it (pushed earlier), NULL for none */
+	unsigned char *bytes;		/* the resource's bytes (zc_xmalloc); NULL when size is 0 */
+	size_t size;			/* bytes to expand: the smaller of the resource's size and the limit, at most PP_EMBED_MAX_BYTES */
+	size_t position;		/* index in bytes of the next number, from 0 to size */
+	struct zc_vec prefix;		/* struct pp_token: the prefix parameter's tokens, made before the first number */
+	struct zc_vec suffix;		/* struct pp_token: the suffix parameter's tokens, made after the last number */
+	size_t token_position;		/* index in prefix or suffix of the next token of those steps */
+	enum pp_embed_step step;	/* which token comes next */
+	struct zc_loc loc;		/* the #embed directive: the place of every number and comma */
+	unsigned depth;			/* include depth of the file that holds the directive */
+	unsigned flags;			/* PP_TOKEN_SYSTEM_HEADER when that file is a system header, else 0 */
+	int first;			/* no token has been made yet: the next one gets PP_TOKEN_LINE_START */
+};
+
+/*
  * The state of one preprocessor run: options, diagnostics, the intern table
  * and arena, the macro table, hide sets, the stack of open files and pushed
  * tokens, and the include bookkeeping. Created by pp_open and freed by
@@ -322,6 +392,11 @@ struct pp_state {
 	const char *name_pragma_once;	/* interned "once" */
 	const char *name_va_args;	/* interned "__VA_ARGS__" (C99 6.10.3): allowed only in the replacement list of a variadic macro */
 	const char *name_pragma_operator;	/* interned "_Pragma" (C99 6.10.9): an operator in C99 and C17, an ordinary identifier in C89 */
+	const char *name_va_opt;	/* interned "__VA_OPT__" (C23 6.10.5.1): allowed only in the replacement list of a variadic macro in C23 */
+	const char *name_has_include;	/* interned "__has_include" (C23 6.10.2): an operator of #if and #elif in every standard, and a defined name for #ifdef */
+	const char *name_has_embed;	/* interned "__has_embed" (C23 6.10.2): as name_has_include */
+	const char *name_has_c_attribute;	/* interned "__has_c_attribute" (C23 6.10.2): as name_has_include; 0 for every attribute before C23 */
+	struct pp_embed_source *embeds;	/* the #embed expansions being read, innermost first; NULL for none */
 };
 
 /*
@@ -423,6 +498,97 @@ uint32_t pp_name_id(struct pp_state *pp, const char *name);
  * Reads the rest of the line; 0 ok (value is 0 or 1), -1 after a diagnostic (value 0).
  */
 int pp_eval_if(struct pp_state *pp, const struct zc_loc *loc, int *value);
+
+/*
+ * Evaluates the constant expression of an embed parameter limit ( ... ).
+ *
+ * tokens and count are the tokens between the parentheses, the parentheses
+ * excluded.  They are macro-expanded as normal text and evaluated by the
+ * rules of #if (6.10.2: the arithmetic of intmax_t and uintmax_t, an
+ * identifier left after expansion is 0), except that defined is an error.
+ * loc is the parameter, for the diagnostics.  pp, loc and value must not be
+ * NULL; the tokens are untrusted and only read within count, and the
+ * evaluation is bounded as for #if.
+ *
+ * Returns 0 with *value the expression's value, which is 0 or more; -1
+ * after a diagnostic, with *value 0: no tokens ("limit needs an
+ * expression"), defined in the expression, a malformed expression (as for
+ * #if), or a negative value ("limit is negative").
+ *
+ * Procedure referenced: [C23] 6.10.4.2 (the limit parameter: constraints
+ * p1 and p2, evaluation p3).
+ */
+int pp_eval_limit(struct pp_state *pp, const struct pp_token *tokens, size_t count, const struct zc_loc *loc, uint64_t *value);
+
+/*
+ * Tells whether the header named in a __has_include operand can be found.
+ *
+ * tokens and count are the tokens between the parentheses of
+ * __has_include ( ... ), the parentheses excluded; count may be 0 (an
+ * error).  The first form is one header-name token (PP_TOKEN_HEADER_NAME,
+ * <...> or "...", which pp_eval_if lexes as a header name right after the
+ * opening parenthesis); otherwise the tokens are macro-expanded and must
+ * form a header name as for #include ([C23] 6.10.2p5).  The header is searched
+ * for as #include searches it (the "..." form from the directory of the
+ * current file first), and it is neither opened for reading nor recorded as
+ * a dependency.  pp, tokens and found must not be NULL; tokens may hold
+ * any tokens of a source line (untrusted input: they are only read within
+ * count).
+ *
+ * Returns 0 with *found 1 when the header exists and 0 when it does not;
+ * -1 after the error "malformed __has_include" (no tokens, or tokens that
+ * do not form a header name), with *found 0.
+ *
+ * Procedure referenced: [C23] 6.10.2p1, p5 and p6 (the __has_include expression),
+ * 6.10.3 (the places a header is searched for).
+ */
+int pp_has_include(struct pp_state *pp, const struct pp_token *tokens, size_t count, int *found);
+
+/*
+ * Tells whether the resource named in a __has_embed operand can be found and
+ * whether it is empty.
+ *
+ * tokens and count are the tokens between the parentheses of
+ * __has_embed ( ... ): a resource name (a header-name token, or tokens that
+ * macro-expand to one) followed by an embed parameter sequence.  The
+ * resource is searched for as #embed searches it.  pp, tokens and value
+ * must not be NULL; the tokens are untrusted and only read within count.
+ *
+ * Returns 0 with *value __STDC_EMBED_NOT_FOUND__ (0) when the resource is
+ * not found or a parameter is not supported (an unknown parameter, with a
+ * vendor prefix or without, is not an error here), __STDC_EMBED_FOUND__
+ * (1) when it is found and not empty, and __STDC_EMBED_EMPTY__ (2) when it
+ * is found and empty (including limit(0)); -1 after the error "malformed
+ * __has_embed" (no resource name, unbalanced parentheses in a parameter,
+ * a limit that is not a valid #if expression), with *value 0.
+ *
+ * Procedure referenced: [C23] 6.10.2p1, p5, p7 and p8 (the __has_embed expression),
+ * 6.10.4 (the resource and its parameters), 6.10.10.2 (the three values).
+ */
+int pp_has_embed(struct pp_state *pp, const struct pp_token *tokens, size_t count, long *value);
+
+/*
+ * Returns the value of __has_c_attribute for one attribute token.
+ *
+ * prefix is the attribute prefix of a "prefix :: name" token, or NULL for
+ * a standard attribute; name is the attribute's identifier, either as the
+ * standard spells it or with two underscores before and after it
+ * (__nodiscard__ is nodiscard).  Both are NUL-terminated and may be any
+ * text (untrusted input from a source line); neither is kept.  standard is
+ * the language standard of the run.
+ *
+ * Returns 202311L for deprecated, fallthrough, maybe_unused, nodiscard,
+ * noreturn, _Noreturn, unsequenced and reproducible when standard is
+ * PP_STD_C23 or later and prefix is NULL; 0 for every other name, for any
+ * name with a prefix (no vendor attribute is supported), and for every name
+ * before C23 (where [[ ]] is not read).  There is no error.
+ *
+ * Values referenced: [C23] 6.7.13.3p2, 6.7.13.4p3, 6.7.13.5p4, 6.7.13.6p2,
+ * 6.7.13.7p5, 6.7.13.8.2p2 and 6.7.13.8.3p2 (each standard attribute's
+ * value 202311L), 6.7.13.1p4 (the __name__ spelling), 6.10.2p9
+ * (__has_c_attribute).
+ */
+long pp_c_attribute_value(const char *prefix, const char *name, enum pp_standard standard);
 
 
 /*

@@ -1343,6 +1343,52 @@ fe_type_atomic(
 	return result;
 }
 
+/*
+ * Returns the bit-precise integer type _BitInt(width), or unsigned
+ * _BitInt(width) when is_unsigned is nonzero.
+ */
+const struct fe_type *
+fe_type_bitint(
+	struct fe_ctx *ctx,
+	unsigned width,
+	int is_unsigned)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(width);
+	ZC_UNUSED_PARAMETER(is_unsigned);
+
+	ZC_STUB();
+	return NULL;
+}
+
+/*
+ * Tells whether type is a bit-precise integer type: 1 or 0.
+ */
+int
+fe_type_is_bitint(
+	const struct fe_type *type)
+{
+	ZC_UNUSED_PARAMETER(type);
+
+	ZC_STUB();
+	return 0;
+}
+
+/*
+ * Returns a key that orders the integer conversion ranks of the target.
+ */
+unsigned
+fe_type_rank_key(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+	ZC_UNUSED_PARAMETER(type);
+
+	ZC_STUB();
+	return 0;
+}
+
 /* Returns a new zero-filled type node (arena) */
 static struct fe_type *
 type_new(
