@@ -6055,8 +6055,13 @@ fwrite(
 	stream->io_started = 1;
 
 	/* Handles the end-of-file condition. */
-	if (stream->last_operation == 1 && stream_flush_locked(stream) == EOF)
-		goto write_done;
+	if (stream->last_operation == 1) {
+		if (stream_flush_locked(stream) == EOF)
+			goto write_done;
+
+		/* The flush keeps the unread bytes of a stream that cannot seek. */
+		stream->buffer_start = stream->buffer_length = 0;
+	}
 	stream->last_operation = 2;
 
 	/* Handles the stream condition. */
@@ -9004,15 +9009,21 @@ stream_flush_locked(
 
 		/*
 		 * A stream that cannot seek (ESPIPE) has nowhere to give the
-		 * unread bytes back to: POSIX fflush and fclose set the file
-		 * offset only for a seekable file, so the bytes are dropped
-		 * and the call succeeds.  Any other failure is an error.
+		 * unread bytes back to.  They stay in the buffer, so that the
+		 * next read still returns them: fflush(NULL) and exit reach
+		 * every stream, including a pipe that is being read.  Any other
+		 * failure is an error.
 		 */
-		if (result < 0 && errno != ESPIPE) {
-			stream->error = 1;
+		if (result < 0) {
+			if (errno != ESPIPE) {
+				stream->error = 1;
 
-			/* Reports that no result is available. */
-			return EOF;
+				/* Reports that no result is available. */
+				return EOF;
+			}
+
+			/* Reports successful completion. */
+			return 0;
 		}
 		stream->buffer_start = stream->buffer_length = 0;
 	}

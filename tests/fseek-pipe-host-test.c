@@ -16,8 +16,10 @@
  * and close taken from the host.  It checks POSIX: the error indicator is set
  * by a read or write error only.  fseek on a pipe returns -1 with ESPIPE and
  * leaves the stream as it was, and fflush and fclose of a pipe that was read
- * drop the unread bytes and succeed, while a failed write of the buffer, or a
- * seek-back that fails for any other reason, still sets the indicator.
+ * succeed (fflush keeps the unread bytes, because there is nowhere to give
+ * them back to and fflush(NULL) reaches a pipe that is still being read: BUG-796),
+ * while a failed write of the buffer, or a seek-back that fails for any other
+ * reason, still sets the indicator.  fread and fwrite are cut out as well.
  *
  * Build and run with tests/fseek-pipe-host-test.sh (SRC is the posix.c to
  * test; the script builds the cut-out files and applies the mutations).
@@ -34,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -46,6 +49,8 @@
 #define fseek zed_fseek
 #define fflush zed_fflush
 #define fclose zed_fclose
+#define fread zed_fread
+#define fwrite zed_fwrite
 #define flockfile zed_flockfile
 #define funlockfile zed_funlockfile
 
@@ -58,6 +63,8 @@ static FILE *stream_registry;
 static int stream_flush_locked(FILE *stream);
 static int stream_write_direct(FILE *stream, const unsigned char *buffer,
 			       size_t length, size_t *written);
+static ssize_t stream_read_direct(FILE *stream, void *buffer, size_t length);
+static int stream_ensure_buffer(FILE *stream);
 static int stream_fd(FILE *stream);
 static void stream_enter(FILE *stream, int *cancel_state);
 static void stream_leave(FILE *stream, int cancel_state);
@@ -94,6 +101,10 @@ stream_leave(FILE *stream, int cancel_state)
 #include WRITE_BODY
 #include FFLUSH_BODY
 #include FCLOSE_BODY
+#include READ_BODY
+#include ENSURE_BODY
+#include FREAD_BODY
+#include FWRITE_BODY
 
 static void
 check(int condition, const char *what)
@@ -219,14 +230,15 @@ main(void)
 	check(stream.error == 1, "4: the write error sets the indicator");
 	(void)close(pipe_fd[1]);
 
-	/* 5. fflush of a pipe reader drops the unread bytes and succeeds. */
+	/* 5. fflush of a pipe reader succeeds and keeps the unread bytes (BUG-796). */
 	check(pipe(pipe_fd) == 0, "setup: pipe");
 	stream_make_reading(&stream, buffer, sizeof(buffer), pipe_fd[0], 5);
 	result = zed_fflush(&stream);
 	check(result == 0, "5: fflush of a pipe reader returns 0");
 	check(stream.error == 0, "5: fflush leaves the indicator clear");
-	check(stream.buffer_start == stream.buffer_length,
-	    "5: the unread bytes were dropped");
+	check(stream.buffer_start == 1 && stream.buffer_length == 3 &&
+		  stream.last_operation == 1,
+	    "5: the unread bytes were kept");
 
 	/* 6. fclose of a pipe reader returns 0 and closes the descriptor. */
 	stream_make_reading(&stream, buffer, sizeof(buffer), pipe_fd[0], 5);
@@ -264,6 +276,67 @@ main(void)
 	check(zed_fflush(&stream) == EOF && stream.error == 1,
 	    "9: fflush to a closed pipe fails and sets the indicator");
 	(void)close(pipe_fd[1]);
+
+	/* 10. Bytes read from a pipe are not lost by fflush(stream) or fflush(NULL). */
+	{
+		static unsigned char data[20000], all[20000], small[4096];
+		size_t total, n, i;
+		int round;
+
+		for (i = 0; i < sizeof(data); i++)
+			data[i] = (unsigned char)(i * 7 + i / 251);
+		for (round = 0; round < 2; round++) {
+			check(pipe(pipe_fd) == 0, "setup: pipe");
+			check(write(pipe_fd[1], data, sizeof(data)) ==
+			    (ssize_t)sizeof(data), "setup: fill the pipe");
+			(void)close(pipe_fd[1]);
+			stream_make(&stream, small, sizeof(small), pipe_fd[0]);
+			total = 0;
+			for (i = 0; i < 100; i++)
+				total += zed_fread(all + total, 1, 1, &stream);
+			if (round == 0) {
+				result = zed_fflush(&stream);
+			} else {
+				stream_registry = &stream;
+				result = zed_fflush(NULL);
+				stream_registry = NULL;
+			}
+			check(result == 0 && stream.error == 0,
+			    "10: fflush while reading a pipe succeeds");
+			while ((n = zed_fread(all + total, 1, sizeof(all) - total,
+					      &stream)) != 0)
+				total += n;
+			check(total == sizeof(data) && memcmp(all, data, total) == 0,
+			    round == 0 ?
+				"10: no byte lost after fflush(stream) of a pipe reader" :
+				"10: no byte lost after fflush(NULL) of a pipe reader");
+			(void)close(pipe_fd[0]);
+		}
+	}
+
+	/* 11. fwrite after a read of a stream that cannot seek writes only its own bytes. */
+	{
+		int pair[2];
+
+		check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0,
+		    "setup: socketpair");
+		/* A failure must not leave the read below waiting for ever. */
+		(void)fcntl(pair[1], F_SETFL, O_NONBLOCK);
+		stream_make_reading(&stream, buffer, sizeof(buffer), pair[0], 5);
+		check(zed_fwrite("QQ", 1, 2, &stream) == 2,
+		    "11: fwrite after a read returns the count");
+		check(stream.last_operation == 2 && stream.buffer_length == 2 &&
+			  memcmp(buffer, "QQ", 2) == 0,
+		    "11: the read bytes are not in the write buffer");
+		check(zed_fflush(&stream) == 0 && stream.error == 0,
+		    "11: fflush of the written bytes succeeds");
+		(void)memset(got, 0, sizeof(got));
+		check(read(pair[1], got, sizeof(got)) == 2 &&
+			  memcmp(got, "QQ", 2) == 0,
+		    "11: only the written bytes reached the peer");
+		(void)close(pair[0]);
+		(void)close(pair[1]);
+	}
 
 	(void)close(fd);
 	(void)unlink(file);
