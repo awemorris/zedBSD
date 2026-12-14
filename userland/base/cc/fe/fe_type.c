@@ -62,11 +62,24 @@
  */
 #define AGG_LEAF_LIMIT		64
 
+/*
+ * One pair of tagged types the compatibility test is in the middle of comparing.
+ *
+ * The pairs form a chain on the C stack, innermost first, so that a type
+ * that contains a pointer to itself meets the pair it started from again and
+ * the comparison stops there instead of going round for ever.
+ */
+struct compat_pair {
+	const struct fe_record *left;
+	const struct fe_record *right;
+	const struct compat_pair *outer;
+};
+
 static struct fe_type *type_new(struct fe_ctx *ctx, enum fe_type_kind kind);
 static uint64_t round_up(uint64_t value, uint64_t align);
 static unsigned basic_size(struct fe_ctx *ctx, enum fe_type_kind kind);
 static unsigned basic_align(struct fe_ctx *ctx, enum fe_type_kind kind);
-static int func_compatible(const struct fe_type *left, const struct fe_type *right);
+static int func_compatible(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
 static int params_survive_promotion(const struct fe_func_info *info);
 static int old_style_matches(const struct fe_func_info *prototype, const struct fe_func_info *old_style);
 static void layout_struct(struct fe_ctx *ctx, struct fe_record *record, struct fe_member *members, unsigned count);
@@ -85,7 +98,12 @@ static void layout_flexible_member(struct fe_ctx *ctx, struct fe_record *record,
 static enum zc_ctype basic_ctype(enum fe_type_kind kind);
 static int type_size_status(struct fe_ctx *ctx, const struct fe_type *type, uint64_t *size);
 static unsigned member_alignment(struct fe_ctx *ctx, const struct fe_member *member, int packed);
-static int types_match(const struct fe_type *left, const struct fe_type *right);
+static int types_match(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
+static int types_compatible_in(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
+static enum fe_type_kind enum_base_kind(const struct fe_type *type);
+static int tags_compatible(const struct fe_record *left, const struct fe_record *right, const struct compat_pair *outer);
+static int record_content_matches(const struct fe_record *left, const struct fe_record *right, const struct compat_pair *outer);
+static int enum_content_matches(const struct fe_record *left, const struct fe_record *right);
 static const struct fe_type *composite_function(struct fe_ctx *ctx, const struct fe_type *left, const struct fe_type *right);
 static int param_survives(const struct fe_type *type);
 static enum ir_type int_ir_type(unsigned size);
@@ -430,16 +448,24 @@ fe_type_is_scalar(
 /*
  * Plain char by target.
  *
- * An enumeration has the type int here, so it is signed; a floating type
- * is signed too.  A pointer, _Bool and the other unsigned types are not.
+ * An enumeration has the sign of the integer type it is compatible with
+ * (int before C23); a floating type is signed too.  A pointer, _Bool and the
+ * other unsigned types are not.
  */
 int
 fe_type_is_signed(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
+	enum fe_type_kind kind;
+
+	/* An enumeration has the sign of the integer type it is compatible with. */
+	kind = type->kind;
+	if (kind == FE_TY_ENUM)
+		kind = enum_base_kind(type);
+
 	/* The signedness of plain char is the target's. */
-	if (type->kind == FE_TY_CHAR) {
+	if (kind == FE_TY_CHAR) {
 		if (ctx->target->char_is_signed != 0)
 			return 1;
 
@@ -447,7 +473,7 @@ fe_type_is_signed(
 	}
 
 	/* The kinds that are signed whatever the target. */
-	switch (type->kind) {
+	switch (kind) {
 	case FE_TY_SCHAR:
 	case FE_TY_SHORT:
 	case FE_TY_INT:
@@ -480,8 +506,8 @@ fe_type_bitfield_signed(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	/* An enumeration without a negative enumerator is unsigned. */
-	if (type->kind == FE_TY_ENUM && type->record->enum_unsigned != 0)
+	/* An enumeration without a negative enumerator is unsigned, unless its underlying type is fixed: then it behaves as that type ([C23] 6.7.3.3p16). */
+	if (type->kind == FE_TY_ENUM && type->record->enum_unsigned != 0 && type->record->enum_fixed == 0)
 		return 0;
 
 	/* Every other type is as fe_type_is_signed says. */
@@ -613,6 +639,11 @@ fe_type_align(
 		align = 1;
 		break;
 
+	case FE_TY_ENUM:
+		/* An enumeration aligns as the integer type it is compatible with. */
+		align = basic_align(ctx, enum_base_kind(type));
+		break;
+
 	default:
 		align = basic_align(ctx, type->kind);
 		break;
@@ -653,8 +684,15 @@ unsigned
 fe_type_rank(
 	const struct fe_type *type)
 {
+	enum fe_type_kind kind;
+
+	/* An enumeration has the rank of the integer type it is compatible with. */
+	kind = type->kind;
+	if (kind == FE_TY_ENUM)
+		kind = enum_base_kind(type);
+
 	/* The rank of each integral kind. */
-	switch (type->kind) {
+	switch (kind) {
 	case FE_TY_BOOL:
 		return 0;
 
@@ -669,7 +707,6 @@ fe_type_rank(
 
 	case FE_TY_INT:
 	case FE_TY_UINT:
-	case FE_TY_ENUM:
 		return 3;
 
 	case FE_TY_LONG:
@@ -698,18 +735,10 @@ fe_type_compatible(
 {
 	int match;
 
-	/* The same node is compatible with itself. */
-	if (left == right)
-		return 1;
+	/* No tagged types are being compared yet. */
+	match = types_compatible_in(left, right, NULL);
 
-	/* Qualifiers must agree. */
-	if (left->quals != right->quals)
-		return 0;
-
-	/* Compares the types without their qualifiers. */
-	match = types_match(left, right);
-
-	/* Succeeded: whether the structures agree. */
+	/* Succeeded: whether the types agree. */
 	return match;
 }
 
@@ -827,8 +856,9 @@ fe_type_composite(
 /*
  * Returns the type of an integral value after the integral promotions (C90 6.2.1.1).
  *
- * Types narrower than int and enumerations become int, since int holds every
- * value of them; any other integral type is unchanged, with no qualifiers; a
+ * Types narrower than int become int, since int holds every value of them,
+ * and an enumeration promotes as the integer type it is compatible with (int
+ * before C23); any other integral type is unchanged, with no qualifiers; a
  * type that is not integral is returned as it is.
  */
 const struct fe_type *
@@ -837,17 +867,22 @@ fe_type_promote(
 	const struct fe_type *type)
 {
 	const struct fe_type *promoted;
+	enum fe_type_kind kind;
 	int integer;
 
-	/* The narrow types and enumerations become int. */
-	switch (type->kind) {
+	/* An enumeration promotes as the integer type it is compatible with ([C23] 6.7.3.3p16). */
+	kind = type->kind;
+	if (kind == FE_TY_ENUM)
+		kind = enum_base_kind(type);
+
+	/* The narrow types become int. */
+	switch (kind) {
 	case FE_TY_BOOL:
 	case FE_TY_CHAR:
 	case FE_TY_SCHAR:
 	case FE_TY_UCHAR:
 	case FE_TY_SHORT:
 	case FE_TY_USHORT:
-	case FE_TY_ENUM:
 		promoted = fe_type_basic(ctx, FE_TY_INT);
 
 		/* Succeeded: int. */
@@ -855,6 +890,14 @@ fe_type_promote(
 
 	default:
 		break;
+	}
+
+	/* An enumeration at least as wide as int becomes its own compatible type. */
+	if (type->kind == FE_TY_ENUM) {
+		promoted = fe_type_basic(ctx, kind);
+
+		/* Succeeded: the compatible type, unqualified. */
+		return promoted;
 	}
 
 	/* The value of an integral type has no qualifiers. */
@@ -1012,6 +1055,7 @@ fe_type_ir(
 	const struct fe_type *type)
 {
 	enum ir_type ir_type;
+	enum fe_type_kind kind;
 	unsigned size;
 
 	/* The kinds that are not an integer of their size. */
@@ -1048,7 +1092,11 @@ fe_type_ir(
 	}
 
 	/* The integral types, enumerations and pointers are integers of their size. */
-	size = basic_size(ctx, type->kind);
+	kind = type->kind;
+	if (kind == FE_TY_ENUM)
+		kind = enum_base_kind(type);
+
+	size = basic_size(ctx, kind);
 	ir_type = int_ir_type(size);
 
 	/* Succeeded: the integer type. */
@@ -1472,7 +1520,8 @@ basic_align(
 static int
 func_compatible(
 	const struct fe_type *left,
-	const struct fe_type *right)
+	const struct fe_type *right,
+	const struct compat_pair *outer)
 {
 	const struct fe_func_info *left_info;
 	const struct fe_func_info *right_info;
@@ -1482,7 +1531,7 @@ func_compatible(
 	int match;
 
 	/* The return types must agree. */
-	match = fe_type_compatible(left->base, right->base);
+	match = types_compatible_in(left->base, right->base, outer);
 	if (match == 0)
 		return 0;
 
@@ -1509,7 +1558,7 @@ func_compatible(
 			return 0;
 
 		for (index = 0; index < left_info->param_count; index++) {
-			match = fe_type_compatible_unqualified(left_info->params[index].type, right_info->params[index].type);
+			match = types_compatible_in(left_info->params[index].type->unqualified, right_info->params[index].type->unqualified, outer);
 			if (match == 0)
 				return 0;
 		}
@@ -2408,11 +2457,11 @@ type_size_status(
 		return SIZE_OK;
 
 	case FE_TY_ENUM:
-		/* An enumeration has the size of int once its list is known. */
+		/* An enumeration has the size of the integer type it is compatible with once its list is known. */
 		if (type->record->complete == 0)
 			return SIZE_INCOMPLETE;
 
-		*size = basic_size(ctx, FE_TY_ENUM);
+		*size = basic_size(ctx, enum_base_kind(type));
 		return SIZE_OK;
 
 	default:
@@ -2446,21 +2495,70 @@ member_alignment(
 	return align;
 }
 
+/* Tells whether two types are compatible, qualifiers included, while the tagged types in outer are being compared: 1 or 0. */
+static int
+types_compatible_in(
+	const struct fe_type *left,
+	const struct fe_type *right,
+	const struct compat_pair *outer)
+{
+	int match;
+
+	/* The same node is compatible with itself. */
+	if (left == right)
+		return 1;
+
+	/* Qualifiers must agree. */
+	if (left->quals != right->quals)
+		return 0;
+
+	/* Compares the types without their qualifiers. */
+	match = types_match(left, right, outer);
+
+	/* Succeeded: whether the structures agree. */
+	return match;
+}
+
+/* Returns the kind of the integer type an enumeration is compatible with: its underlying type's, or int. */
+static enum fe_type_kind
+enum_base_kind(
+	const struct fe_type *type)
+{
+	/* An enumeration without a recorded underlying type is compatible with int. */
+	if (type->record->enum_underlying == NULL)
+		return FE_TY_INT;
+
+	/* Succeeded: the kind of the fixed or chosen underlying type. */
+	return type->record->enum_underlying->kind;
+}
+
 /* Tells whether two types of the same qualifiers have the same structure (C90 6.1.2.6). */
 static int
 types_match(
 	const struct fe_type *left,
-	const struct fe_type *right)
+	const struct fe_type *right,
+	const struct compat_pair *outer)
 {
+	enum fe_type_kind base_kind;
 	int match;
 
-	/* An enumeration is compatible with int, its underlying type here. */
+	/* An enumeration is compatible with the integer type that is its underlying type, and with no other kind. */
 	if (left->kind != right->kind) {
-		if (left->kind == FE_TY_ENUM && right->kind == FE_TY_INT)
-			return 1;
+		if (left->kind == FE_TY_ENUM) {
+			base_kind = enum_base_kind(left);
+			if (base_kind == right->kind)
+				return 1;
 
-		if (left->kind == FE_TY_INT && right->kind == FE_TY_ENUM)
-			return 1;
+			return 0;
+		}
+
+		if (right->kind == FE_TY_ENUM) {
+			base_kind = enum_base_kind(right);
+			if (base_kind == left->kind)
+				return 1;
+
+			return 0;
+		}
 
 		return 0;
 	}
@@ -2468,7 +2566,7 @@ types_match(
 	/* Compares by kind. */
 	switch (left->kind) {
 	case FE_TY_POINTER:
-		match = fe_type_compatible(left->base, right->base);
+		match = types_compatible_in(left->base, right->base, outer);
 		return match;
 
 	case FE_TY_ARRAY:
@@ -2483,7 +2581,7 @@ types_match(
 		 * is a constant (its element is the variable one) keeps that length in
 		 * array_length, which is 0 for a length that is not constant.
 		 */
-		match = fe_type_compatible(left->base, right->base);
+		match = types_compatible_in(left->base, right->base, outer);
 		if (match == 0)
 			return 0;
 
@@ -2502,23 +2600,229 @@ types_match(
 		return 1;
 
 	case FE_TY_FUNCTION:
-		match = func_compatible(left, right);
+		match = func_compatible(left, right, outer);
 		return match;
 
 	case FE_TY_STRUCT:
 	case FE_TY_UNION:
 	case FE_TY_ENUM:
-		/* Two tagged types are the same only when they name the same tag. */
+		/* Two tagged types are the same when they name the same tag information. */
 		if (left->record == right->record)
 			return 1;
 
-		return 0;
+		/* C23 also makes two complete types of the same tag compatible when their content agrees. */
+		match = tags_compatible(left->record, right->record, outer);
+		return match;
 
 	default:
 		break;
 	}
 
 	/* The same basic kind is the same type. */
+	return 1;
+}
+
+/*
+ * Tells whether two different tag records declare compatible types: 1 or 0.
+ *
+ * Procedure referenced: [C23] 6.2.7p1 (two complete structure, union or
+ * enumerated types declared with the same tag are compatible when their
+ * content agrees; a type with no tag is compatible with no other type of
+ * the same translation unit), 6.7.3.4p9.
+ */
+static int
+tags_compatible(
+	const struct fe_record *left,
+	const struct fe_record *right,
+	const struct compat_pair *outer)
+{
+	int same;
+	int match;
+
+	/* Only records made under the C23 rules take part. */
+	if (left->c23_tags == 0 || right->c23_tags == 0)
+		return 0;
+
+	/* Both must be complete, and both must have a tag, the same one. */
+	if (left->complete == 0 || right->complete == 0)
+		return 0;
+
+	if (left->tag == NULL || right->tag == NULL)
+		return 0;
+
+	if (left->kind != right->kind)
+		return 0;
+
+	same = strcmp(left->tag, right->tag);
+	if (same != 0)
+		return 0;
+
+	/* The content decides. */
+	match = record_content_matches(left, right, outer);
+
+	/* Succeeded: whether the contents agree. */
+	return match;
+}
+
+/*
+ * Tells whether the content of two complete records of one kind satisfies the requirements of compatible types: 1 or 0.
+ *
+ * Procedure referenced: [C23] 6.2.7p1 (members correspond one to one, in the
+ * same order, with the same names, compatible types, equivalent alignment
+ * specifiers and the same bit-field widths; an unnamed structure or union
+ * member is a regular member of the type that contains it).  A pair that is
+ * already being compared further out is taken as agreeing, which ends the
+ * comparison of a type that points to itself.
+ */
+static int
+record_content_matches(
+	const struct fe_record *left,
+	const struct fe_record *right,
+	const struct compat_pair *outer)
+{
+	struct compat_pair pair;
+	const struct compat_pair *seen;
+	const struct fe_member *left_member;
+	const struct fe_member *right_member;
+	unsigned index;
+	int same;
+	int match;
+
+	/* The same record agrees with itself. */
+	if (left == right)
+		return 1;
+
+	/* A pair that is being compared already is assumed to agree. */
+	for (seen = outer; seen != NULL; seen = seen->outer) {
+		if (seen->left == left && seen->right == right)
+			return 1;
+
+		if (seen->left == right && seen->right == left)
+			return 1;
+	}
+
+	/* An enumeration has no member types to compare. */
+	if (left->kind == FE_TY_ENUM) {
+		match = enum_content_matches(left, right);
+		return match;
+	}
+
+	/* The members correspond one to one. */
+	if (left->member_count != right->member_count)
+		return 0;
+
+	pair.left = left;
+	pair.right = right;
+	pair.outer = outer;
+
+	/* Compares the members in order. */
+	for (index = 0; index < left->member_count; index++) {
+		left_member = &left->members[index];
+		right_member = &right->members[index];
+
+		/* A named member has the same name on both sides; an unnamed one has none on either. */
+		if ((left_member->name == NULL) != (right_member->name == NULL))
+			return 0;
+
+		if (left_member->name != NULL) {
+			same = strcmp(left_member->name, right_member->name);
+			if (same != 0)
+				return 0;
+		}
+
+		/* Bit-fields have the same widths, and an alignment specifier on one is on the other. */
+		if (left_member->is_bitfield != right_member->is_bitfield)
+			return 0;
+
+		if (left_member->bit_width != right_member->bit_width)
+			return 0;
+
+		if (left_member->forced_align != right_member->forced_align)
+			return 0;
+
+		/* An unnamed structure or union member is compared by its content. */
+		if (left_member->is_anonymous != right_member->is_anonymous)
+			return 0;
+
+		if (left_member->is_anonymous != 0) {
+			if (left_member->type->kind != right_member->type->kind)
+				return 0;
+
+			match = record_content_matches(left_member->type->record, right_member->type->record, &pair);
+			if (match == 0)
+				return 0;
+
+			continue;
+		}
+
+		/* The types of corresponding members are compatible. */
+		match = types_compatible_in(left_member->type, right_member->type, &pair);
+		if (match == 0)
+			return 0;
+	}
+
+	/* Succeeded: the contents agree. */
+	return 1;
+}
+
+/*
+ * Tells whether two enumerations have the same enumerators and compatible fixed underlying types: 1 or 0.
+ *
+ * Procedure referenced: [C23] 6.2.7p1 (corresponding members have the same
+ * values; one with a fixed underlying type needs a compatible one in the
+ * other).  The enumerators of a record are kept as members: the name, and
+ * the value in offset.
+ */
+static int
+enum_content_matches(
+	const struct fe_record *left,
+	const struct fe_record *right)
+{
+	const struct fe_member *left_member;
+	const struct fe_member *right_member;
+	unsigned left_index;
+	unsigned right_index;
+	int same;
+	int found;
+
+	/* The enumerators correspond one to one. */
+	if (left->member_count != right->member_count)
+		return 0;
+
+	/* A fixed underlying type needs a compatible fixed one on the other side. */
+	if (left->enum_fixed != right->enum_fixed)
+		return 0;
+
+	if (left->enum_underlying != right->enum_underlying) {
+		if (left->enum_underlying == NULL || right->enum_underlying == NULL)
+			return 0;
+
+		if (left->enum_underlying->kind != right->enum_underlying->kind)
+			return 0;
+	}
+
+	/* Every enumerator of the left has one of the same name and value on the right. */
+	for (left_index = 0; left_index < left->member_count; left_index++) {
+		left_member = &left->members[left_index];
+		found = 0;
+		for (right_index = 0; right_index < right->member_count; right_index++) {
+			right_member = &right->members[right_index];
+			same = strcmp(left_member->name, right_member->name);
+			if (same != 0)
+				continue;
+
+			if (left_member->offset != right_member->offset)
+				return 0;
+
+			found = 1;
+			break;
+		}
+
+		if (found == 0)
+			return 0;
+	}
+
+	/* Succeeded: the same enumerators. */
 	return 1;
 }
 
@@ -2626,8 +2930,15 @@ static int
 param_survives(
 	const struct fe_type *type)
 {
+	enum fe_type_kind kind;
+
+	/* An enumeration is passed as the integer type it is compatible with. */
+	kind = type->kind;
+	if (kind == FE_TY_ENUM)
+		kind = enum_base_kind(type);
+
 	/* The narrow integral types and float are widened by the promotions. */
-	switch (type->kind) {
+	switch (kind) {
 	case FE_TY_BOOL:
 	case FE_TY_CHAR:
 	case FE_TY_SCHAR:

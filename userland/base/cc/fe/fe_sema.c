@@ -1579,11 +1579,11 @@ sema_ident(
 		break;
 
 	case FE_SYM_ENUM_CONST:
-		/* An enumeration constant is an int constant of its value. */
+		/* An enumeration constant is a constant of its value, in the type its enumeration gave it (int before C23). */
 		expr->kind = FE_E_INT;
 		expr->int_value = symbol->enum_value;
 		expr->int_type = FE_ICT_INT;
-		expr->type = ctx->basic[FE_TY_INT];
+		expr->type = symbol->type;
 		expr->is_lvalue = 0;
 		break;
 

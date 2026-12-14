@@ -158,6 +158,59 @@ enum spec_head {
 	SPEC_HEAD_FLOAT, SPEC_HEAD_DOUBLE, SPEC_HEAD_INTEGER
 };
 
+/*
+ * The value of an enumerator while its list is read.
+ *
+ * The magnitude and the sign are kept apart so that every value from the
+ * least signed 64 bit integer to the greatest unsigned one has exactly one
+ * form; the type is the one the constant has at that point of the list.
+ */
+struct enum_value {
+	uint64_t magnitude;
+	int negative;
+	const struct fe_type *type;
+};
+
+/*
+ * One enumerator read from a list, kept until the enumeration is complete.
+ *
+ * The completion needs every value to choose the compatible type, and the
+ * declared constants to give them their final type.
+ */
+struct enum_entry {
+	const char *name;
+	struct enum_value value;
+	struct fe_symbol *symbol;	/* the constant declared for it, NULL when none was */
+};
+
+/*
+ * The integer types the constant after a signed one is tried against, from
+ * the one before it upward.
+ *
+ * Values referenced: [C23] 6.7.3.3p12 (a suitably sized signed integer type,
+ * the bit-precise ones excluded).
+ */
+static const enum fe_type_kind enum_signed_ladder[3] = {FE_TY_INT, FE_TY_LONG, FE_TY_LLONG};
+
+/*
+ * The integer types the constant after an unsigned one is tried against, from
+ * the one before it upward.
+ *
+ * Values referenced: [C23] 6.7.3.3p12 (a suitably sized unsigned integer
+ * type, the bit-precise ones excluded).
+ */
+static const enum fe_type_kind enum_unsigned_ladder[3] = {FE_TY_UINT, FE_TY_ULONG, FE_TY_ULLONG};
+
+/*
+ * The integer types an enumeration without a fixed underlying type may be
+ * compatible with, in the order of the choice: int, then unsigned int, long,
+ * unsigned long, long long and unsigned long long.
+ *
+ * Values referenced: [C23] 6.7.3.3p13 (the choice is implementation-defined
+ * and has to hold every value).
+ */
+static const enum fe_type_kind enum_completion_ladder[6] = {FE_TY_INT, FE_TY_UINT, FE_TY_LONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG};
+
 static int parse_external_declaration(struct fe_ctx *ctx);
 static int parse_declspec(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static const struct fe_type *declspec_type(struct fe_ctx *ctx, struct fe_declspec *spec);
@@ -226,16 +279,32 @@ static int anonymous_names_collide(struct fe_ctx *ctx, const struct fe_member *m
 static void apply_member_alignment(struct fe_ctx *ctx, struct fe_member *entry, const struct fe_type *type, unsigned requested_align, const struct zc_loc *loc);
 static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base, unsigned requested_align);
 static struct fe_record *tag_record(struct fe_ctx *ctx, const char *tag, enum fe_type_kind kind, const struct zc_loc *loc, int declare_here);
-static int declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value);
+static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, const struct fe_type *type);
+static struct fe_record *new_tag_record(struct fe_ctx *ctx, enum fe_type_kind kind, const char *tag, const struct zc_loc *loc);
+static const struct fe_type *parse_enum_definition(struct fe_ctx *ctx, const char *tag, const struct zc_loc *tag_loc, const struct zc_loc *loc, int has_spec);
+static int enum_type_specifier_follows(struct fe_ctx *ctx);
+static int parse_enumerators(struct fe_ctx *ctx, struct fe_record *record, const struct fe_record *old_record, const struct zc_loc *loc);
+static void complete_enumeration(struct fe_ctx *ctx, struct fe_record *record, const struct fe_record *old_record, const struct enum_entry *entries, unsigned count, int has_negative, const struct zc_loc *loc);
+static void enum_value_set_bits(struct fe_ctx *ctx, struct enum_value *value, uint64_t bits, const struct fe_type *type);
+static uint64_t enum_value_bits(const struct enum_value *value);
+static int enum_value_add_one(struct enum_value *value);
+static int enum_value_fits(struct fe_ctx *ctx, const struct enum_value *value, const struct fe_type *type, const struct zc_loc *loc);
+static const struct fe_type *enum_expression_type(struct fe_ctx *ctx, const struct enum_value *value, const struct zc_loc *loc);
+static const struct fe_type *enum_wider_type(struct fe_ctx *ctx, const struct enum_value *value, const struct fe_type *previous_type, const struct zc_loc *loc);
+static const struct fe_type *enum_first_fit(struct fe_ctx *ctx, const struct enum_value *value, const struct zc_loc *loc);
+static const struct fe_type *enum_completed_type(struct fe_ctx *ctx, const struct enum_entry *entries, unsigned count, const struct zc_loc *loc);
+static int enum_has_enumerator(const struct fe_record *record, const char *name, uint64_t bits);
+static int same_enumeration(const struct fe_record *old_record, const struct fe_record *new_record);
+static int types_identical(const struct fe_type *left, const struct fe_type *right);
 static struct fe_function *function_new(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_type *type, struct fe_derive *derive);
 static int enter_parameters(struct fe_ctx *ctx, const struct fe_derive *derive);
 static int check_object_type(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int has_initializer);
 ZC_STUB_STATIC static int parse_typeof(struct fe_ctx *ctx, struct fe_declspec *spec, int unqual);
 ZC_STUB_STATIC static const struct fe_type *infer_auto_type(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, struct fe_expr *init_expr);
 ZC_STUB_STATIC static int parse_bitint_specifier(struct fe_ctx *ctx, struct fe_declspec *spec);
-ZC_STUB_STATIC static int parse_enum_type_specifier(struct fe_ctx *ctx, struct fe_record *record);
+static int parse_enum_type_specifier(struct fe_ctx *ctx, struct fe_record *record);
 ZC_STUB_STATIC static const struct fe_type *check_constexpr_object(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc);
-ZC_STUB_STATIC static int same_tag_content(struct fe_ctx *ctx, const struct fe_record *old_record, const struct fe_record *new_record);
+static int same_tag_content(struct fe_ctx *ctx, const struct fe_record *old_record, const struct fe_record *new_record);
 
 /*
  * Parses external declarations until the end of the input.
@@ -1144,6 +1213,7 @@ parse_struct_or_union(
 	const struct fe_token *token;
 	struct fe_record *record;
 	struct fe_attrs attrs;
+	struct fe_record *old_record;
 	const char *tag;
 	struct zc_loc loc;
 	struct zc_loc tag_loc;
@@ -1152,6 +1222,8 @@ parse_struct_or_union(
 	int has_semicolon;
 	int has_attrs;
 	int declare_here;
+	int is_redefinition;
+	int same;
 	int status;
 
 	kind_name = "struct";
@@ -1186,15 +1258,30 @@ parse_struct_or_union(
 		if (tag != NULL)
 			record = tag_record(ctx, tag, kind, &tag_loc, 1);
 
-		/* A tag defined twice in one scope, or by another kind, gets a fresh record that is not entered in the scope, so the members still parse. */
+		/*
+		 * A tag defined twice in one scope, or by another kind, gets a fresh record that is not entered in the scope, so the members still parse.
+		 *
+		 * Procedure referenced: [C23] 6.7.3.4p1 (a second definition of the
+		 * same tag in the same scope is allowed when it agrees with the
+		 * first): the fresh record is compared with the first once its members
+		 * are read, and the first stays the type of the tag.
+		 */
+		old_record = NULL;
+		is_redefinition = 0;
 		if (record != NULL && record->complete != 0) {
-			zc_error(ctx->diag, &tag_loc, "redefinition of '%s %s'", kind_name, tag);
+			if (ctx->options->standard >= FE_STD_C23) {
+				old_record = record;
+				is_redefinition = 1;
+			} else {
+				zc_error(ctx->diag, &tag_loc, "redefinition of '%s %s'", kind_name, tag);
+			}
+
 			record = NULL;
 		}
 
 		/* A tag that cannot be used gets a fresh record so the members still parse. */
 		if (record == NULL)
-			record = fe_record_new(ctx, kind, tag, &loc);
+			record = new_tag_record(ctx, kind, tag, &loc);
 
 		/* Enters the member list; the layout attributes must be set before the record is completed. */
 		fe_advance(&ctx->lexer);
@@ -1202,7 +1289,16 @@ parse_struct_or_union(
 		if (has_attrs != 0)
 			fe_builtin_apply_record_attrs(ctx, record, &attrs);
 
-		parse_member_declarations(ctx, record);
+		status = parse_member_declarations(ctx, record);
+
+		/* A second definition that agrees with the first declares the first type; one that does not is a redefinition. */
+		if (is_redefinition != 0 && status == 0) {
+			same = same_tag_content(ctx, old_record, record);
+			if (same != 0)
+				return old_record->type;
+
+			zc_error(ctx->diag, &tag_loc, "redefinition of '%s %s'", kind_name, tag);
+		}
 
 		/* Succeeded: the completed type. */
 		return record->type;
@@ -1414,37 +1510,27 @@ parse_member_declarations(
 	return 0;
 }
 
-/* Parses an enum specifier and its enumerators. */
+/*
+ * Parses an enum specifier and its enumerators.
+ *
+ * A specifier with neither an enumerator list nor an enum type specifier
+ * names an enumeration seen before; every other form is a definition or a
+ * declaration with a fixed underlying type, which parse_enum_definition reads.
+ */
 static const struct fe_type *
 parse_enum(
 	struct fe_ctx *ctx)
 {
 	const struct fe_token *token;
-	struct fe_record *record;
 	struct fe_symbol *symbol;
 	struct fe_attrs attrs;
-	struct fe_expr *expr;
 	struct zc_loc loc;
 	struct zc_loc tag_loc;
-	struct zc_loc name_loc;
+	const struct fe_type *type;
 	const char *tag;
-	const char *name;
-	uint64_t value_bits;
-	uint64_t int_bytes;
-	int64_t next;
-	int64_t value;
-	int64_t maximum;
-	int64_t minimum;
-	unsigned count;
 	int has_brace;
-	int has_equal;
-	int has_negative;
-	int is_comma;
-	int is_brace;
-	int from_system;
+	int has_spec;
 	int status;
-
-	from_system = 0;
 
 	/* Takes the keyword. */
 	token = fe_peek(&ctx->lexer, 0);
@@ -1466,9 +1552,12 @@ parse_enum(
 		fe_advance(&ctx->lexer);
 	}
 
-	/* Without an enumerator list the tag must name an enumeration seen before. */
+	/* A colon and a type after the tag make an enum type specifier (C23 only). */
+	has_spec = enum_type_specifier_follows(ctx);
 	has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
-	if (has_brace == 0) {
+
+	/* Without an enumerator list the tag must name an enumeration seen before. */
+	if (has_brace == 0 && has_spec == 0) {
 		if (tag == NULL) {
 			zc_error(ctx->diag, &loc, "expected a tag or '{' after 'enum'");
 			return ctx->basic[FE_TY_INT];
@@ -1490,32 +1579,354 @@ parse_enum(
 		return symbol->record->type;
 	}
 
-	/* An enumerator list defines the type. */
-	record = NULL;
-	if (tag != NULL)
-		record = tag_record(ctx, tag, FE_TY_ENUM, &tag_loc, 1);
+	/* An enumerator list or an enum type specifier defines or declares the type. */
+	type = parse_enum_definition(ctx, tag, &tag_loc, &loc, has_spec);
 
-	/* A tag defined a second time in this scope is refused. */
-	if (record != NULL && record->complete != 0) {
-		zc_error(ctx->diag, &tag_loc, "redefinition of 'enum %s'", tag);
-		record = NULL;
+	/* Succeeded: the enumeration type. */
+	return type;
+}
+
+/*
+ * Parses an enumeration that has an enumerator list or an enum type specifier.
+ *
+ * Procedure referenced: [C23] 6.7.3.3p6 (the form enum identifier enum-type-specifier
+ * stands only in a declaration of that form unless an enumerator list follows),
+ * p7 (two specifiers of one type have compatible underlying types), p8 (a
+ * fixed underlying type goes with an enum type specifier in every
+ * declaration, and an enumeration without one never has one), 6.7.3.4p4
+ * and p6 (a type with a fixed underlying type is complete from its enum
+ * type specifier on), 6.7.3.4p1 (a second definition in the same scope that
+ * agrees with the first declares the same type).
+ */
+static const struct fe_type *
+parse_enum_definition(
+	struct fe_ctx *ctx,
+	const char *tag,
+	const struct zc_loc *tag_loc,
+	const struct zc_loc *loc,
+	int has_spec)
+{
+	struct fe_record *record;
+	struct fe_record *old_record;
+	struct fe_record *fresh;
+	struct fe_symbol *symbol;
+	struct fe_attrs attrs;
+	int c23;
+	int pre_existing;
+	int use_fresh;
+	int has_brace;
+	int is_semicolon;
+	int same;
+	int status;
+
+	c23 = 0;
+	if (ctx->options->standard >= FE_STD_C23)
+		c23 = 1;
+
+	/* Finds out whether the tag is already declared in this scope, and takes its record or makes one. */
+	record = NULL;
+	pre_existing = 0;
+	if (tag != NULL) {
+		symbol = fe_scope_lookup_tag(ctx, tag, 1);
+		if (symbol != NULL)
+			pre_existing = 1;
+
+		record = tag_record(ctx, tag, FE_TY_ENUM, tag_loc, 1);
 	}
 
-	/* A tag that cannot be used gets a fresh record that is not entered in the scope. */
 	if (record == NULL)
-		record = fe_record_new(ctx, FE_TY_ENUM, tag, &loc);
+		pre_existing = 0;
 
+	/* Decides whether the definition goes into the record the tag names, into a record that stands apart, or compares with the old one. */
+	old_record = NULL;
+	use_fresh = 0;
+	if (record == NULL) {
+		/* No tag, or one that cannot be used: a record that is not entered in the scope. */
+		use_fresh = 1;
+	} else if (pre_existing != 0 && has_spec == 0) {
+		/* An enumerator list with no enum type specifier over a tag declared before. */
+		if (record->complete == 0) {
+			/* The list of this very enumeration is still being read: the record is used as it is. */
+			use_fresh = 0;
+		} else if (c23 == 0) {
+			zc_error(ctx->diag, tag_loc, "redefinition of 'enum %s'", tag);
+			use_fresh = 1;
+		} else if (record->enum_fixed != 0) {
+			zc_error(ctx->diag, tag_loc, "'enum %s' has a fixed underlying type, so its definition needs the enum type specifier", tag);
+			use_fresh = 1;
+		} else {
+			/* A second definition in the same scope: it is read apart and compared with the first. */
+			old_record = record;
+			use_fresh = 1;
+		}
+	} else if (pre_existing != 0 && has_spec != 0) {
+		/* An enum type specifier over a tag that was declared without one. */
+		if (record->enum_fixed == 0) {
+			zc_error(ctx->diag, tag_loc, "'enum %s' was declared without a fixed underlying type", tag);
+			use_fresh = 1;
+		}
+	}
+
+	if (use_fresh != 0)
+		record = new_tag_record(ctx, FE_TY_ENUM, tag, loc);
+
+	/* Reads the enum type specifier: it fixes the underlying type of a new record and is checked against that of an old one. */
+	if (has_spec != 0) {
+		parse_enum_type_specifier(ctx, record);
+
+		has_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+		if (has_brace == 0) {
+			/* Without a list the specifier may only stand in a declaration of the form enum identifier : type ; */
+			is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+			if (tag == NULL || is_semicolon == 0)
+				zc_error(ctx->diag, loc, "an enum type specifier needs an enumerator list unless it makes the declaration 'enum identifier : type ;'");
+
+			/* Succeeded: the enumeration type, complete from its specifier on. */
+			return record->type;
+		}
+
+		/* A fixed enumeration that already has its enumerators is defined a second time: the new list is read apart and compared. */
+		if (use_fresh == 0 && pre_existing != 0 && record->member_count != 0) {
+			old_record = record;
+			fresh = new_tag_record(ctx, FE_TY_ENUM, tag, loc);
+			fresh->enum_underlying = old_record->enum_underlying;
+			fresh->enum_fixed = 1;
+			fresh->complete = 1;
+			fresh->size = old_record->size;
+			fresh->align = old_record->align;
+			record = fresh;
+		}
+	}
+
+	/* Takes the opening brace and reads the enumerators. */
+	fe_advance(&ctx->lexer);
+	status = parse_enumerators(ctx, record, old_record, loc);
+	if (status != 0)
+		return record->type;
+
+	/* Attributes after the list are read and not applied. */
+	memset(&attrs, 0, sizeof(attrs));
+	parse_attributes_if_present(ctx, &attrs);
+
+	/* A second definition in the same scope declares the first type when it agrees with it, and is a redefinition when it does not. */
+	if (old_record != NULL) {
+		same = same_tag_content(ctx, old_record, record);
+		if (same != 0)
+			return old_record->type;
+
+		zc_error(ctx->diag, tag_loc, "redefinition of 'enum %s'", tag);
+	}
+
+	/* Succeeded: the enumeration type. */
+	return record->type;
+}
+
+/*
+ * Tells whether the next tokens are a colon and a type, the enum type specifier of C23: 1 or 0.
+ *
+ * Procedure referenced: [C23] 6.7.3.3p5 (the longest sequence of tokens that
+ * is a specifier-qualifier-list is the enum type specifier); a colon that is
+ * followed by anything else is the colon of a bit-field, as in
+ * struct { enum E : 4; }.
+ */
+static int
+enum_type_specifier_follows(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	int is_colon;
+	int starts;
+
+	/* Before C23 a colon after an enumeration tag is always a bit-field's. */
+	if (ctx->options->standard < FE_STD_C23)
+		return 0;
+
+	is_colon = token_is_punct(ctx, 0, FE_P_COLON);
+	if (is_colon == 0)
+		return 0;
+
+	/* The words that start a type but that parse_declspec does not read yet count as well, so the error is about the type. */
+	token = fe_peek(&ctx->lexer, 1);
+	if (token->kind == FE_T_KEYWORD) {
+		if (token->keyword == FE_KW_BITINT)
+			return 1;
+
+		if (token->keyword == FE_KW_TYPEOF)
+			return 1;
+
+		if (token->keyword == FE_KW_TYPEOF_UNQUAL)
+			return 1;
+	}
+
+	/* A word that starts the specifiers of a type, or a typedef name. */
+	starts = token_starts_specifiers(ctx, 1, 1);
+
+	/* Succeeded: whether a type follows the colon. */
+	return starts;
+}
+
+/*
+ * Reads the enum type specifier : type of an enumeration and fixes its underlying type; 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.7.3.3p5 (the type is an integer type that is
+ * neither an enumeration nor a bit-precise integer type, and the
+ * underlying type is its unqualified, non-atomic version; an alignment
+ * specifier violates a constraint, footnote 135), p7 (the underlying types of
+ * two specifiers of one type are compatible), 6.7.3.4p6 (the type is complete
+ * from the specifier on).
+ *
+ * A record that already has a fixed underlying type is only checked.
+ */
+static int
+parse_enum_type_specifier(
+	struct fe_ctx *ctx,
+	struct fe_record *record)
+{
+	const struct fe_token *token;
+	const struct fe_type *type;
+	const struct fe_type *base;
+	struct fe_declspec spec;
+	struct zc_loc loc;
+	uint64_t size;
+	int integer;
+	int failed;
+	int status;
+
+	/* Takes the colon. */
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
 	fe_advance(&ctx->lexer);
 
-	/* The values must fit in int. */
-	int_bytes = fe_type_size(ctx, ctx->basic[FE_TY_INT], &loc);
-	maximum = ((int64_t)1 << (int_bytes * 8 - 1)) - 1;
-	minimum = -maximum - 1;
+	/* Reads the specifier-qualifier list; a storage class is refused there. */
+	failed = 0;
+	status = parse_declspec(ctx, &spec, DECL_STORAGE_NONE, 0);
+	if (status != 0)
+		failed = 1;
+
+	/* A function specifier or an alignment specifier is not allowed in the list. */
+	if (failed == 0) {
+		if (spec.is_inline != 0 || spec.is_noreturn != 0 || spec.is_thread_local != 0 || spec.alignas != 0) {
+			zc_error(ctx->diag, &loc, "a function specifier or an alignment specifier is not allowed in an enum type specifier");
+			failed = 1;
+		}
+	}
+
+	/* The underlying type is the unqualified, non-atomic integer type the specifiers name. */
+	base = ctx->basic[FE_TY_INT];
+	if (failed == 0) {
+		type = declspec_type(ctx, &spec);
+		base = type->unqualified;
+
+		/* An enumeration or a bit-precise integer type cannot be the underlying type. */
+		integer = fe_type_is_integer(base);
+		if (base->kind == FE_TY_ENUM || base->kind == FE_TY_BITINT || base->kind == FE_TY_UBITINT) {
+			integer = 0;
+		}
+
+		if (integer == 0) {
+			zc_error(ctx->diag, &loc, "the underlying type of an enumeration must be an integer type that is neither an enumeration nor a bit-precise integer type");
+			failed = 1;
+			base = ctx->basic[FE_TY_INT];
+		}
+	}
+
+	/* A record with a fixed underlying type already: the two have to be compatible. */
+	if (record->enum_fixed != 0) {
+		if (failed == 0) {
+			if (record->enum_underlying->kind != base->kind) {
+				zc_error(ctx->diag, &loc, "the underlying type of an enumeration is not the same as in its other declaration");
+				failed = 1;
+			}
+		}
+
+		if (failed != 0)
+			return -1;
+
+		return 0;
+	}
+
+	/* The underlying type is fixed, and the enumeration is complete from here on. */
+	record->enum_underlying = base;
+	record->enum_fixed = 1;
+	record->complete = 1;
+	size = fe_type_size(ctx, base, &loc);
+	record->size = size;
+	record->align = fe_type_align(ctx, base);
+
+	/* Reports whether the specifier was damaged. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the underlying type is fixed. */
+	return 0;
+}
+
+/*
+ * Reads the enumerators of a list and completes the enumeration; 0, or -1 when the list is cut short by a diagnostic.
+ *
+ * old_record is the first definition of the same tag in the scope when this
+ * list is a second definition, NULL otherwise: the constants of the first
+ * definition stay, and none is declared again.
+ *
+ * Procedure referenced: [C23] 6.7.3.3p3 (a value of a fixed type is
+ * representable in it, and an implicit value never steps past its maximum),
+ * p4 (a type exists that holds every value), p10 (the value of an enumerator),
+ * p12 (the type of a constant while the list is read: int when the value
+ * fits, else the type of the expression; after an implicit step the same
+ * type, or a larger one of the same sign), p13 and p15 (the compatible type
+ * chosen at completion, and the type of the constants after it), p14 (a
+ * constant may be declared again with the same value in a second definition
+ * of its enumeration).  Before C23 every value has to fit int.
+ */
+static int
+parse_enumerators(
+	struct fe_ctx *ctx,
+	struct fe_record *record,
+	const struct fe_record *old_record,
+	const struct zc_loc *loc)
+{
+	const struct fe_token *token;
+	struct fe_expr *expr;
+	struct fe_symbol *symbol;
+	struct enum_entry entry;
+	struct enum_entry *slot;
+	struct enum_value value;
+	struct enum_value previous;
+	struct zc_vec entries;
+	struct zc_loc name_loc;
+	struct zc_loc comma_loc;
+	const struct fe_type *enum_type;
+	const struct fe_type *chosen;
+	const char *name;
+	uint64_t value_bits;
+	uint64_t bits;
+	unsigned count;
+	int c23;
+	int fixed;
+	int has_previous;
+	int has_equal;
+	int has_value;
+	int has_negative;
+	int overflowed;
+	int fits;
+	int is_comma;
+	int is_brace;
+	int from_system;
+	int status;
+
+	c23 = 0;
+	if (ctx->options->standard >= FE_STD_C23)
+		c23 = 1;
+
+	fixed = record->enum_fixed;
+	enum_type = record->type;
+	from_system = 0;
+	has_previous = 0;
+	has_negative = 0;
+	memset(&previous, 0, sizeof(previous));
+	zc_vec_init(&entries, sizeof(struct enum_entry));
 
 	/* Reads enumerators; each is in scope as soon as it is read, so the next one can use it. */
-	next = 0;
-	count = 0;
-	has_negative = 0;
 	for (;;) {
 		is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
 		if (is_brace != 0)
@@ -1523,10 +1934,11 @@ parse_enum(
 
 		token = fe_peek(&ctx->lexer, 0);
 		if (token->kind != FE_T_IDENT) {
-			loc = token->loc;
-			zc_error(ctx->diag, &loc, "expected an enumerator name");
+			name_loc = token->loc;
+			zc_error(ctx->diag, &name_loc, "expected an enumerator name");
 			skip_declaration(ctx);
-			return record->type;
+			zc_vec_free(&entries);
+			return -1;
 		}
 
 		name = token->spelling;
@@ -1534,34 +1946,115 @@ parse_enum(
 		from_system = token->from_system_header;
 		fe_advance(&ctx->lexer);
 
-		/* An explicit value is a constant expression. */
-		value = next;
+		/* An explicit value is a constant expression; one that cannot be evaluated leaves the implicit value. */
+		has_value = 0;
+		memset(&value, 0, sizeof(value));
 		has_equal = token_is_punct(ctx, 0, FE_P_ASSIGN);
 		if (has_equal != 0) {
 			fe_advance(&ctx->lexer);
 			status = parse_constant_expression(ctx, "enumerator value", &expr);
 			if (status != 0) {
 				skip_declaration(ctx);
-				return record->type;
+				zc_vec_free(&entries);
+				return -1;
 			}
 
 			status = evaluate_constant(ctx, expr, "enumerator value", &value_bits);
-			if (status == 1)
-				value = (int64_t)value_bits;
+			if (status == 1) {
+				has_value = 1;
+				enum_value_set_bits(ctx, &value, value_bits, expr->type);
+				value.type = expr->type;
+			}
 		}
 
-		/* The value of an enumerator has to fit in int. */
-		if (value < minimum || value > maximum) {
-			zc_error(ctx->diag, &name_loc, "value of enumerator '%s' is outside the range of int", name);
-			value = 0;
+		/* Without an explicit value the first constant is 0 and every other is the one before it plus 1. */
+		overflowed = 0;
+		if (has_value == 0) {
+			if (has_previous == 0) {
+				value.magnitude = 0;
+				value.negative = 0;
+				value.type = ctx->basic[FE_TY_INT];
+			} else {
+				value = previous;
+				status = enum_value_add_one(&value);
+				if (status == 0)
+					overflowed = 1;
+			}
 		}
 
-		if (value < 0)
+		/* Checks the value against what the enumeration allows, and gives the constant its type. */
+		if (c23 != 0 && fixed != 0) {
+			/* A fixed underlying type holds every value; the constant has the enumerated type. */
+			fits = 0;
+			if (overflowed == 0)
+				fits = enum_value_fits(ctx, &value, record->enum_underlying, &name_loc);
+
+			if (fits == 0) {
+				if (has_value != 0)
+					zc_error(ctx->diag, &name_loc, "value of enumerator '%s' is not representable in the underlying type", name);
+				else
+					zc_error(ctx->diag, &name_loc, "the implicit value of enumerator '%s' is past the largest value of the underlying type", name);
+
+				value.magnitude = 0;
+				value.negative = 0;
+			}
+
+			value.type = enum_type;
+		} else if (c23 != 0) {
+			/* Without a fixed type the constant is an int when its value fits, else of the type the rules of the standard give. */
+			chosen = NULL;
+			if (overflowed == 0) {
+				fits = enum_value_fits(ctx, &value, ctx->basic[FE_TY_INT], &name_loc);
+				if (fits != 0) {
+					chosen = ctx->basic[FE_TY_INT];
+				} else if (has_value != 0) {
+					chosen = enum_expression_type(ctx, &value, &name_loc);
+				} else {
+					chosen = enum_wider_type(ctx, &value, previous.type, &name_loc);
+				}
+			}
+
+			if (chosen == NULL) {
+				zc_error(ctx->diag, &name_loc, "no integer type can represent the value of enumerator '%s'", name);
+				value.magnitude = 0;
+				value.negative = 0;
+				chosen = ctx->basic[FE_TY_INT];
+			}
+
+			value.type = chosen;
+		} else {
+			/* Before C23 the value has to fit int. */
+			fits = 0;
+			if (overflowed == 0)
+				fits = enum_value_fits(ctx, &value, ctx->basic[FE_TY_INT], &name_loc);
+
+			if (fits == 0) {
+				zc_error(ctx->diag, &name_loc, "value of enumerator '%s' is outside the range of int", name);
+				value.magnitude = 0;
+				value.negative = 0;
+			}
+
+			value.type = ctx->basic[FE_TY_INT];
+		}
+
+		if (value.negative != 0)
 			has_negative = 1;
 
-		declare_enumerator(ctx, name, &name_loc, (uint64_t)value);
-		count++;
-		next = value + 1;
+		/* Declares the constant. A second definition declares none: the constants of the first stay, and the list is judged when it ends. */
+		bits = enum_value_bits(&value);
+		symbol = NULL;
+		if (old_record == NULL)
+			symbol = declare_enumerator(ctx, name, &name_loc, bits, value.type);
+
+		/* Keeps the enumerator until the enumeration is complete. */
+		entry.name = name;
+		entry.value = value;
+		entry.symbol = symbol;
+		slot = zc_vec_push(&entries);
+		*slot = entry;
+
+		previous = value;
+		has_previous = 1;
 
 		/* A comma goes on to the next enumerator; a trailing comma is an extension. */
 		is_comma = token_is_punct(ctx, 0, FE_P_COMMA);
@@ -1569,11 +2062,11 @@ parse_enum(
 			break;
 
 		token = fe_peek(&ctx->lexer, 0);
-		loc = token->loc;
+		comma_loc = token->loc;
 		fe_advance(&ctx->lexer);
 		is_brace = token_is_punct(ctx, 0, FE_P_RBRACE);
 		if (is_brace != 0)
-			fe_extension(ctx, &loc, from_system, FE_EXT_ENUM_COMMA, "a trailing comma in an enumerator list");
+			fe_extension(ctx, &comma_loc, from_system, FE_EXT_ENUM_COMMA, "a trailing comma in an enumerator list");
 	}
 
 	/* Takes the closing brace. */
@@ -1582,19 +2075,385 @@ parse_enum(
 		skip_declaration(ctx);
 
 	/* An enumeration has at least one enumerator. */
+	count = (unsigned)entries.count;
 	if (count == 0)
-		zc_error(ctx->diag, &loc, "an enumeration needs at least one enumerator");
+		zc_error(ctx->diag, loc, "an enumeration needs at least one enumerator");
+
+	/* Completes the enumeration: its compatible type, the type of its constants and its enumerators. */
+	complete_enumeration(ctx, record, old_record, (const struct enum_entry *)entries.items, count, has_negative, loc);
+	zc_vec_free(&entries);
+
+	/* Succeeded: the enumeration is complete. */
+	return 0;
+}
+
+/*
+ * Completes an enumeration once its list is read.
+ *
+ * Before C23 the enumeration is compatible with int. In C23, one without a
+ * fixed underlying type is compatible with int when every value fits, and
+ * otherwise with the first of unsigned int, long, unsigned long, long long
+ * and unsigned long long that holds every value; its constants then have the
+ * enumerated type. A second definition keeps the constants of the first.
+ *
+ * Values referenced: [C23] 6.7.3.3p13 (the choice of the compatible type is
+ * implementation-defined and shall hold every value), p15 (the type of the
+ * constants after completion).
+ */
+static void
+complete_enumeration(
+	struct fe_ctx *ctx,
+	struct fe_record *record,
+	const struct fe_record *old_record,
+	const struct enum_entry *entries,
+	unsigned count,
+	int has_negative,
+	const struct zc_loc *loc)
+{
+	struct fe_member *members;
+	const struct fe_type *compatible;
+	uint64_t size;
+	unsigned index;
+	int c23;
+
+	c23 = 0;
+	if (ctx->options->standard >= FE_STD_C23)
+		c23 = 1;
+
+	/* An enumeration without a fixed underlying type picks the type that holds every value. */
+	if (c23 != 0 && record->enum_fixed == 0) {
+		compatible = enum_completed_type(ctx, entries, count, loc);
+		if (compatible == NULL) {
+			zc_error(ctx->diag, loc, "no integer type can represent every value of the enumeration");
+			compatible = ctx->basic[FE_TY_INT];
+		}
+
+		/* int stays the default, recorded as no type; another type is recorded, and the constants take the enumerated type. */
+		if (compatible->kind != FE_TY_INT) {
+			record->enum_underlying = compatible;
+			size = fe_type_size(ctx, compatible, loc);
+			record->size = size;
+			record->align = fe_type_align(ctx, compatible);
+
+			if (old_record == NULL) {
+				for (index = 0; index < count; index++) {
+					if (entries[index].symbol != NULL)
+						entries[index].symbol->type = record->type;
+				}
+			}
+		}
+	}
+
+	/* The enumerators are kept as members: the name, and the value in its type as the offset. */
+	if (c23 != 0 && count != 0) {
+		members = zc_arena_alloc(&ctx->arena, count * sizeof(*members), 8);
+		memset(members, 0, count * sizeof(*members));
+		for (index = 0; index < count; index++) {
+			members[index].name = entries[index].name;
+			members[index].type = record->type;
+			members[index].offset = enum_value_bits(&entries[index].value);
+		}
+
+		record->members = members;
+		record->member_count = count;
+	}
 
 	/* The enumeration is complete once its list is read; one with no negative enumerator reads as unsigned in a bit-field. */
 	record->complete = 1;
 	record->enum_unsigned = has_negative == 0;
+}
 
-	/* Attributes after the list are read and not applied. */
-	memset(&attrs, 0, sizeof(attrs));
-	parse_attributes_if_present(ctx, &attrs);
+/*
+ * Sets an enumerator value from the 64 bits a constant expression of type gave.
+ *
+ * The sign comes from the type, so that the least signed value and the
+ * greatest unsigned value of 64 bits both have a form.
+ */
+static void
+enum_value_set_bits(
+	struct fe_ctx *ctx,
+	struct enum_value *value,
+	uint64_t bits,
+	const struct fe_type *type)
+{
+	int is_signed;
 
-	/* Succeeded: the enumeration type. */
-	return record->type;
+	/* A constant with no type of its own (the syntax-only pass) is an int. */
+	is_signed = 1;
+	if (type != NULL)
+		is_signed = fe_type_is_signed(ctx, type);
+
+	/* A negative value of a signed type is its magnitude and a sign. */
+	value->negative = 0;
+	value->magnitude = bits;
+	if (is_signed != 0 && (int64_t)bits < 0) {
+		value->negative = 1;
+		value->magnitude = (uint64_t)0 - bits;
+	}
+}
+
+/* Returns the value as 64 bits, two's complement when it is negative: the value of the constant in its type, extended to 64 bits. */
+static uint64_t
+enum_value_bits(
+	const struct enum_value *value)
+{
+	/* A negative value is the two's complement of its magnitude. */
+	if (value->negative != 0)
+		return (uint64_t)0 - value->magnitude;
+
+	/* Succeeded: the value is its magnitude. */
+	return value->magnitude;
+}
+
+/* Adds 1 to a value: 1, or 0 when the result does not fit in 64 bits. */
+static int
+enum_value_add_one(
+	struct enum_value *value)
+{
+	/* A negative value moves toward zero. */
+	if (value->negative != 0) {
+		value->magnitude--;
+		if (value->magnitude == 0)
+			value->negative = 0;
+
+		return 1;
+	}
+
+	/* The largest unsigned 64 bit value has no successor. */
+	if (value->magnitude == (uint64_t)0 - 1)
+		return 0;
+
+	value->magnitude++;
+
+	/* Succeeded: the next value. */
+	return 1;
+}
+
+/* Tells whether a value is representable in an integer type: 1 or 0. */
+static int
+enum_value_fits(
+	struct fe_ctx *ctx,
+	const struct enum_value *value,
+	const struct fe_type *type,
+	const struct zc_loc *loc)
+{
+	uint64_t size;
+	uint64_t limit;
+	unsigned width;
+	int is_signed;
+
+	/* _Bool holds 0 and 1. */
+	if (type->kind == FE_TY_BOOL) {
+		if (value->negative != 0)
+			return 0;
+
+		if (value->magnitude > 1)
+			return 0;
+
+		return 1;
+	}
+
+	size = fe_type_size(ctx, type, loc);
+	width = (unsigned)(size * 8);
+	is_signed = fe_type_is_signed(ctx, type);
+
+	/* A negative value needs a signed type that reaches down to it. */
+	if (value->negative != 0) {
+		if (is_signed == 0)
+			return 0;
+
+		limit = (uint64_t)1 << (width - 1);
+		if (value->magnitude > limit)
+			return 0;
+
+		return 1;
+	}
+
+	/* A signed type reaches 2^(width-1) - 1. */
+	if (is_signed != 0) {
+		limit = ((uint64_t)1 << (width - 1)) - 1;
+		if (value->magnitude > limit)
+			return 0;
+
+		return 1;
+	}
+
+	/* An unsigned type reaches 2^width - 1, and 64 bits hold every magnitude. */
+	if (width >= 64)
+		return 1;
+
+	limit = ((uint64_t)1 << width) - 1;
+	if (value->magnitude > limit)
+		return 0;
+
+	/* Succeeded: the value is in range. */
+	return 1;
+}
+
+/*
+ * Returns the type of an enumeration constant whose explicit value does not fit int: the type of its expression, or the first integer type that holds it; NULL when none does.
+ *
+ * Procedure referenced: [C23] 6.7.3.3p12 (the type of the integer constant
+ * expression when its value is not representable by an int).
+ */
+static const struct fe_type *
+enum_expression_type(
+	struct fe_ctx *ctx,
+	const struct enum_value *value,
+	const struct zc_loc *loc)
+{
+	const struct fe_type *candidate;
+	const struct fe_type *first;
+	int integer;
+	int fits;
+
+	/* The type of the expression, when it is an integer type that holds the value. */
+	candidate = value->type;
+	if (candidate != NULL) {
+		if (candidate->kind == FE_TY_ENUM && candidate->record->enum_underlying != NULL)
+			candidate = candidate->record->enum_underlying;
+
+		candidate = candidate->unqualified;
+		integer = fe_type_is_integer(candidate);
+		if (integer != 0 && candidate->kind != FE_TY_ENUM && candidate->kind != FE_TY_BOOL) {
+			fits = enum_value_fits(ctx, value, candidate, loc);
+			if (fits != 0)
+				return candidate;
+		}
+	}
+
+	/* Otherwise the first type of the ladder that holds it. */
+	first = enum_first_fit(ctx, value, loc);
+
+	/* Succeeded: the type, or NULL when no type holds the value. */
+	return first;
+}
+
+/*
+ * Returns the type of the constant that follows previous_type by an implicit step: the same type when the value fits it, otherwise the next larger type of the same sign; NULL when none holds the value.
+ */
+static const struct fe_type *
+enum_wider_type(
+	struct fe_ctx *ctx,
+	const struct enum_value *value,
+	const struct fe_type *previous_type,
+	const struct zc_loc *loc)
+{
+	const enum fe_type_kind *ladder;
+	const struct fe_type *type;
+	unsigned start;
+	unsigned index;
+	int fits;
+	int is_signed;
+
+	/* A signed previous type steps through the signed types; an unsigned one through the unsigned types. */
+	ladder = enum_signed_ladder;
+	if (previous_type != NULL) {
+		is_signed = fe_type_is_signed(ctx, previous_type);
+		if (is_signed == 0)
+			ladder = enum_unsigned_ladder;
+	}
+
+	/* The search starts at the previous type itself. */
+	start = 0;
+	if (previous_type != NULL) {
+		for (index = 0; index < 3; index++) {
+			if (ladder[index] == previous_type->kind)
+				start = index;
+		}
+	}
+
+	/* Takes the first type that holds the value. */
+	for (index = start; index < 3; index++) {
+		type = fe_type_basic(ctx, ladder[index]);
+		fits = enum_value_fits(ctx, value, type, loc);
+		if (fits != 0)
+			return type;
+	}
+
+	/* No type holds the value. */
+	return NULL;
+}
+
+/* Returns the first integer type that holds an explicit or implicit value, in the order of the signed then the unsigned types of each rank; NULL when none does. */
+static const struct fe_type *
+enum_first_fit(
+	struct fe_ctx *ctx,
+	const struct enum_value *value,
+	const struct zc_loc *loc)
+{
+	const struct fe_type *type;
+	unsigned index;
+	int fits;
+
+	/* Tries the ladder from int up. */
+	for (index = 0; index < 6; index++) {
+		type = fe_type_basic(ctx, enum_completion_ladder[index]);
+		fits = enum_value_fits(ctx, value, type, loc);
+		if (fits != 0)
+			return type;
+	}
+
+	/* No type holds the value. */
+	return NULL;
+}
+
+/* Returns the first integer type of the completion ladder that holds every value of the enumerators; NULL when none does. */
+static const struct fe_type *
+enum_completed_type(
+	struct fe_ctx *ctx,
+	const struct enum_entry *entries,
+	unsigned count,
+	const struct zc_loc *loc)
+{
+	const struct fe_type *type;
+	unsigned index;
+	unsigned entry_index;
+	int fits;
+	int all_fit;
+
+	/* Tries each type of the ladder against every value. */
+	for (index = 0; index < 6; index++) {
+		type = fe_type_basic(ctx, enum_completion_ladder[index]);
+		all_fit = 1;
+		for (entry_index = 0; entry_index < count; entry_index++) {
+			fits = enum_value_fits(ctx, &entries[entry_index].value, type, loc);
+			if (fits == 0) {
+				all_fit = 0;
+				break;
+			}
+		}
+
+		if (all_fit != 0)
+			return type;
+	}
+
+	/* No type holds every value. */
+	return NULL;
+}
+
+/* Tells whether an enumeration has an enumerator of the name and the value: 1 or 0. */
+static int
+enum_has_enumerator(
+	const struct fe_record *record,
+	const char *name,
+	uint64_t bits)
+{
+	unsigned index;
+	int same;
+
+	/* Looks at every enumerator the record keeps. */
+	for (index = 0; index < record->member_count; index++) {
+		same = strcmp(record->members[index].name, name);
+		if (same != 0)
+			continue;
+
+		if (record->members[index].offset == bits)
+			return 1;
+	}
+
+	/* No enumerator has them. */
+	return 0;
 }
 
 /* Parses a declarator, abstract or named as allowed. */
@@ -2862,8 +3721,18 @@ declare(
 			if (existing->kind == FE_SYM_TYPEDEF)
 				compatible = fe_type_compatible(existing->type, type);
 
-			/* A system header may repeat a typedef that means the same thing. */
+			/*
+			 * A system header may repeat a typedef that means the same thing;
+			 * so may any code from C11 on, unless the type is variably modified.
+			 *
+			 * Procedure referenced: [C17] 6.7p3 and [C23] 6.7.1p4 (a typedef
+			 * name may be redefined to denote the same type as it currently
+			 * does, provided that type is not a variably modified type).
+			 */
 			if (compatible != 0 && from_system != 0)
+				return existing;
+
+			if (compatible != 0 && ctx->options->standard >= FE_STD_C11 && is_vm == 0)
 				return existing;
 
 			zc_error(ctx->diag, &loc, "redefinition of '%s'", name);
@@ -4603,20 +5472,46 @@ tag_record(
 	}
 
 	/* A tag that is new declares an incomplete type in the current scope. */
-	record = fe_record_new(ctx, kind, tag, loc);
+	record = new_tag_record(ctx, kind, tag, loc);
 	fe_scope_declare_tag(ctx, record, loc);
 
 	/* Succeeded: the new incomplete record. */
 	return record;
 }
 
-/* Declares one enumeration constant in the current scope. */
-static int
+/* Makes the incomplete record of a new tag, marked with the tag rules of the standard in force. */
+static struct fe_record *
+new_tag_record(
+	struct fe_ctx *ctx,
+	enum fe_type_kind kind,
+	const char *tag,
+	const struct zc_loc *loc)
+{
+	struct fe_record *record;
+
+	/* Makes the record and its type. */
+	record = fe_record_new(ctx, kind, tag, loc);
+
+	/* A record made in C23 follows the C23 rules for the compatibility of tags and for a second definition. */
+	if (ctx->options->standard >= FE_STD_C23)
+		record->c23_tags = 1;
+
+	/* Succeeded: the new incomplete record. */
+	return record;
+}
+
+/*
+ * Declares one enumeration constant in the current scope: the symbol, or NULL after a diagnostic.
+ *
+ * value is the constant's value in type, sign- or zero-extended to 64 bits.
+ */
+static struct fe_symbol *
 declare_enumerator(
 	struct fe_ctx *ctx,
 	const char *name,
 	const struct zc_loc *loc,
-	uint64_t value)
+	uint64_t value,
+	const struct fe_type *type)
 {
 	struct fe_symbol *existing;
 	struct fe_symbol *symbol;
@@ -4625,17 +5520,17 @@ declare_enumerator(
 	existing = fe_scope_lookup_current(ctx, name);
 	if (existing != NULL) {
 		zc_error(ctx->diag, loc, "redeclaration of '%s'", name);
-		return -1;
+		return NULL;
 	}
 
-	/* The constant has type int and the value written. */
+	/* The constant has the type the rules of its enumeration give it and the value written. */
 	symbol = fe_scope_declare(ctx, name, FE_SYM_ENUM_CONST, loc);
-	symbol->type = ctx->basic[FE_TY_INT];
+	symbol->type = type;
 	symbol->enum_value = value;
 	symbol->defined = 1;
 
 	/* Succeeded: the constant is declared. */
-	return 0;
+	return symbol;
 }
 
 /* Makes the record that keeps a function body until the end of the translation unit. */
@@ -5315,18 +6210,6 @@ parse_bitint_specifier(
 	return -1;
 }
 
-/* Reads the enum type specifier : type of an enum and fixes its underlying type; 0, or -1 after a diagnostic. */
-ZC_STUB_STATIC static int
-parse_enum_type_specifier(
-	struct fe_ctx *ctx,
-	struct fe_record *record)
-{
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(record);
-
-	ZC_STUB();
-	return -1;
-}
 
 /* Checks the type of a constexpr object and returns it const-qualified, or NULL after a diagnostic. */
 ZC_STUB_STATIC static const struct fe_type *
@@ -5345,17 +6228,245 @@ check_constexpr_object(
 	return NULL;
 }
 
-/* Tells whether two definitions of one tag have the same content: 1 or 0. */
-ZC_STUB_STATIC static int
+/*
+ * Tells whether two definitions of one tag have the same content: 1 or 0.
+ *
+ * Procedure referenced: [C23] 6.7.3.4p1 (both fulfill the requirements of
+ * compatible types, and corresponding members of structures and unions have
+ * the same, not merely compatible, types), 6.2.7p1 (members correspond one
+ * to one with the same names, in the same order, equivalent alignment
+ * specifiers and the same bit-field widths; an unnamed structure or union
+ * member is a regular member; enumerations have the same values and
+ * compatible fixed underlying types).
+ */
+static int
 same_tag_content(
 	struct fe_ctx *ctx,
 	const struct fe_record *old_record,
 	const struct fe_record *new_record)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(old_record);
-	ZC_UNUSED_PARAMETER(new_record);
+	const struct fe_member *old_member;
+	const struct fe_member *new_member;
+	unsigned index;
+	int same;
 
-	ZC_STUB();
-	return 0;
+	/* Both are complete records of one kind. */
+	if (old_record->kind != new_record->kind)
+		return 0;
+
+	if (old_record->complete == 0 || new_record->complete == 0)
+		return 0;
+
+	/* An enumeration compares its enumerators. */
+	if (old_record->kind == FE_TY_ENUM) {
+		same = same_enumeration(old_record, new_record);
+		return same;
+	}
+
+	/* The members correspond one to one, and the layout they make is the same. */
+	if (old_record->member_count != new_record->member_count)
+		return 0;
+
+	if (old_record->size != new_record->size)
+		return 0;
+
+	if (old_record->align != new_record->align)
+		return 0;
+
+	/* Compares the members in the order they are written. */
+	for (index = 0; index < old_record->member_count; index++) {
+		old_member = &old_record->members[index];
+		new_member = &new_record->members[index];
+
+		/* A named member has the same name, an unnamed one has none on either side. */
+		if ((old_member->name == NULL) != (new_member->name == NULL))
+			return 0;
+
+		if (old_member->name != NULL) {
+			same = strcmp(old_member->name, new_member->name);
+			if (same != 0)
+				return 0;
+		}
+
+		/* A bit-field has the same width, and an alignment specifier is on both or neither. */
+		if (old_member->is_bitfield != new_member->is_bitfield)
+			return 0;
+
+		if (old_member->bit_width != new_member->bit_width)
+			return 0;
+
+		if (old_member->forced_align != new_member->forced_align)
+			return 0;
+
+		if (old_member->is_flexible != new_member->is_flexible)
+			return 0;
+
+		/* An unnamed structure or union member is compared by its content. */
+		if (old_member->is_anonymous != new_member->is_anonymous)
+			return 0;
+
+		if (old_member->is_anonymous != 0) {
+			if (old_member->type->kind != new_member->type->kind)
+				return 0;
+
+			same = same_tag_content(ctx, old_member->type->record, new_member->type->record);
+			if (same == 0)
+				return 0;
+
+			continue;
+		}
+
+		/* The member types are the same type, not only compatible ones. */
+		same = types_identical(old_member->type, new_member->type);
+		if (same == 0)
+			return 0;
+	}
+
+	/* Succeeded: the two definitions agree. */
+	return 1;
+}
+
+/*
+ * Tells whether two enumerations have the same enumerators and the same fixed underlying type: 1 or 0.
+ *
+ * The enumerators of a record are kept as members: the name, and the value in offset.
+ */
+static int
+same_enumeration(
+	const struct fe_record *old_record,
+	const struct fe_record *new_record)
+{
+	unsigned index;
+	int found;
+
+	/* The enumerators correspond one to one. */
+	if (old_record->member_count != new_record->member_count)
+		return 0;
+
+	/* A fixed underlying type is on both or neither, and the two are the same type. */
+	if (old_record->enum_fixed != new_record->enum_fixed)
+		return 0;
+
+	if (old_record->enum_underlying != new_record->enum_underlying) {
+		if (old_record->enum_underlying == NULL || new_record->enum_underlying == NULL)
+			return 0;
+
+		if (old_record->enum_underlying->kind != new_record->enum_underlying->kind)
+			return 0;
+	}
+
+	/* Every enumerator of the new list is one of the old, with its value, in any order. */
+	for (index = 0; index < new_record->member_count; index++) {
+		found = enum_has_enumerator(old_record, new_record->members[index].name, new_record->members[index].offset);
+		if (found == 0)
+			return 0;
+	}
+
+	/* Succeeded: the same enumerators. */
+	return 1;
+}
+
+/*
+ * Tells whether two types are the same type: 1 or 0.
+ *
+ * Two types are the same when they have the same kind, qualifiers and
+ * alignment request and are built the same way from the same tags; two
+ * arrays of the same element type differ when only one length is known.
+ * Types of a second definition and of the first are the same when the tag
+ * records the second one names have been replaced by the first's.
+ */
+static int
+types_identical(
+	const struct fe_type *left,
+	const struct fe_type *right)
+{
+	const struct fe_func_info *left_info;
+	const struct fe_func_info *right_info;
+	unsigned index;
+	int same;
+
+	/* The same node is the same type. */
+	if (left == right)
+		return 1;
+
+	if (left->kind != right->kind)
+		return 0;
+
+	if (left->quals != right->quals)
+		return 0;
+
+	if (left->forced_align != right->forced_align)
+		return 0;
+
+	if (left->bit_width != right->bit_width)
+		return 0;
+
+	/* Compares by kind. */
+	switch (left->kind) {
+	case FE_TY_POINTER:
+		same = types_identical(left->base, right->base);
+		return same;
+
+	case FE_TY_ARRAY:
+		/* A variable length array is only the same as itself. */
+		if (left->is_vla != 0 || right->is_vla != 0)
+			return 0;
+
+		if (left->array_complete != right->array_complete)
+			return 0;
+
+		if (left->array_complete != 0 && left->array_length != right->array_length)
+			return 0;
+
+		same = types_identical(left->base, right->base);
+		return same;
+
+	case FE_TY_FUNCTION:
+		same = types_identical(left->base, right->base);
+		if (same == 0)
+			return 0;
+
+		left_info = left->func;
+		right_info = right->func;
+		if (left_info == right_info)
+			return 1;
+
+		if (left_info == NULL || right_info == NULL)
+			return 0;
+
+		if (left_info->prototyped != right_info->prototyped)
+			return 0;
+
+		if (left_info->variadic != right_info->variadic)
+			return 0;
+
+		if (left_info->old_style != right_info->old_style)
+			return 0;
+
+		if (left_info->param_count != right_info->param_count)
+			return 0;
+
+		for (index = 0; index < left_info->param_count; index++) {
+			same = types_identical(left_info->params[index].type, right_info->params[index].type);
+			if (same == 0)
+				return 0;
+		}
+
+		return 1;
+
+	case FE_TY_STRUCT:
+	case FE_TY_UNION:
+	case FE_TY_ENUM:
+		/* A tagged type is the same only as the type of its own record. */
+		if (left->record == right->record)
+			return 1;
+
+		return 0;
+
+	default:
+		break;
+	}
+
+	/* The same basic kind with the same qualifiers is the same type. */
+	return 1;
 }
