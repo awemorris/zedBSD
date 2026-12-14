@@ -370,7 +370,7 @@ jit_put_dword(
 		/* call *%eax */                IB(0xff); IB(0xd0);              \
 		/* addl $16, %esp */            IB(0x83); IB(0xc4); IB(16);      \
 										 \
-		/* cmpl $0, %eax */             IB(0x83); IB(0xf8); IB(0x00);    \
+		/* testb %al, %al */            IB(0x84); IB(0xc0); IB(0x90);    \
 		/* jne next */                  IB(0x75); IB(0x03);              \
 		/* jmp -12(%ebp) */             IB(0xff); IB(0x65); IB(0xf4);    \
 	/* next:*/                                                               \
@@ -396,7 +396,7 @@ jit_put_dword(
 		/* call *%eax */                IB(0xff); IB(0xd0);              \
 		/* addl $12, %esp */            IB(0x83); IB(0xc4); IB(12);      \
 										 \
-		/* cmpl $0, %eax */             IB(0x83); IB(0xf8); IB(0x00);    \
+		/* testb %al, %al */            IB(0x84); IB(0xc0); IB(0x90);    \
 		/* jne next */                  IB(0x75); IB(0x03);              \
 		/* jmp -12(%ebp) */             IB(0xff); IB(0x65); IB(0xf4);    \
 	/* next:*/                                                               \
@@ -647,7 +647,7 @@ jit_visit_sconst_op(
 		/* call *%eax */                  IB(0xff); IB(0xd0);
 		/* addl $20, %esp */              IB(0x83); IB(0xc4); IB(20);
 
-		/* cmpl $0, %eax */               IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */              IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                    IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */               IB(0xff); IB(0x65); IB(0xf4);
 		/* next:*/
@@ -684,7 +684,7 @@ jit_visit_aconst_op(
 		/* call *%eax */                        IB(0xff); IB(0xd0);
 		/* addl $8, %esp */                     IB(0x83); IB(0xc4); IB(8);
 
-		/* cmpl $0, %eax */                     IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */                    IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                          IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */                     IB(0xff); IB(0x65); IB(0xf4);
 		/* next:*/
@@ -722,7 +722,7 @@ jit_visit_dconst_op(
 		/* call *%eax */                        IB(0xff); IB(0xd0);
 		/* addl $8, %esp */                     IB(0x83); IB(0xc4); IB(8);
 
-		/* cmpl $0, %eax */                     IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */                    IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                          IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */                     IB(0xff); IB(0x65); IB(0xf4);
 		/* next:*/
@@ -1442,7 +1442,7 @@ jit_visit_loadsymbol_op(
 		/* call *%eax */                        IB(0xff); IB(0xd0);
 		/* addl $20, %esp */                    IB(0x83); IB(0xc4); IB(20);
 
-		/* cmpl $0, %eax */                     IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */                    IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                          IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */                     IB(0xff); IB(0x65); IB(0xf4);
 	/* next:*/
@@ -1488,7 +1488,7 @@ jit_visit_storesymbol_op(
 		/* call *%eax */                         IB(0xff); IB(0xd0);
 		/* addl $20, %esp */                     IB(0x83); IB(0xc4); IB(20);
 
-		/* cmpl $0, %eax */                      IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */                     IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                           IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */                      IB(0xff); IB(0x65); IB(0xf4);
 	/* next:*/
@@ -1539,7 +1539,7 @@ jit_visit_loaddot_op(
 		/* call *%eax */                     IB(0xff); IB(0xd0);
 		/* addl $24, %esp */                 IB(0x83); IB(0xc4); IB(24);
 
-		/* cmpl $0, %eax */                  IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */                 IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                       IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */                  IB(0xff); IB(0x65); IB(0xf4);
 	/* next:*/
@@ -1589,7 +1589,7 @@ jit_visit_storedot_op(
 		/* call *%eax */                        IB(0xff); IB(0xd0);
 		/* addl $24, %esp */                    IB(0x83); IB(0xc4); IB(24);
 
-		/* cmpl $0, %eax */                     IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */                    IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                          IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */                     IB(0xff); IB(0x65); IB(0xf4);
 	/* next:*/
@@ -1660,7 +1660,7 @@ jit_visit_call_op(
 		/* call *%eax */                 IB(0xff); IB(0xd0);
 		/* addl $20, %esp */             IB(0x83); IB(0xc4); IB(20);
 
-		/* cmpl $0, %eax */              IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */             IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                   IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */              IB(0xff); IB(0x65); IB(0xf4);
 		/* next:*/
@@ -1738,7 +1738,7 @@ jit_visit_thiscall_op(
 		/* call *%eax */                        IB(0xff); IB(0xd0);
 		/* addl $32, %esp */                    IB(0x83); IB(0xc4); IB(32);
 
-		/* cmpl $0, %eax */                     IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */                    IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                          IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */                     IB(0xff); IB(0x65); IB(0xf4);
 		/* next:*/
@@ -1918,7 +1918,7 @@ jit_visit_safepoint_op(
 		/* call *%eax */                     IB(0xff); IB(0xd0);
 		/* addl $4, %esp */                  IB(0x83); IB(0xc4); IB(4);
 
-		/* cmpl $0, %eax */                  IB(0x83); IB(0xf8); IB(0x00);
+		/* testb %al, %al */                 IB(0x84); IB(0xc0); IB(0x90);
 		/* jne next */                       IB(0x75); IB(0x03);
 		/* jmp -12(%ebp) */                  IB(0xff); IB(0x65); IB(0xf4);
 	/* next:*/
