@@ -77,10 +77,10 @@
 #define IWIFI_CSR_DMA_WAIT_TUNING		0x240U
 #define IWIFI_CSR_LINK_POWER_OVERRIDE		0x250U
 #define IWIFI_CSR_STATION_ADDRESS_BASE		0x380U
-#define IWIFI_CSR_STATION_ADDRESS_FUSE_FIRST	(IWIFI_CSR_STATION_ADDRESS_BASE + 0x00U)
-#define IWIFI_CSR_STATION_ADDRESS_FUSE_SECOND   (IWIFI_CSR_STATION_ADDRESS_BASE + 0x04U)
-#define IWIFI_CSR_STATION_ADDRESS_STRAP_FIRST   (IWIFI_CSR_STATION_ADDRESS_BASE + 0x08U)
-#define IWIFI_CSR_STATION_ADDRESS_STRAP_SECOND  (IWIFI_CSR_STATION_ADDRESS_BASE + 0x0cU)
+#define IWIFI_STATION_ADDRESS_FUSE_FIRST	0x00U
+#define IWIFI_STATION_ADDRESS_FUSE_SECOND	0x04U
+#define IWIFI_STATION_ADDRESS_STRAP_FIRST	0x08U
+#define IWIFI_STATION_ADDRESS_STRAP_SECOND	0x0cU
 
 /*
  * The bits of those registers, grouped by register.
@@ -236,6 +236,142 @@
 /* The length of an 802.11 station address in bytes. */
 #define IWIFI_MAC_ADDRESS_SIZE 6U
 
+/*
+ * The registers and bits of the BZ register set (Bz, Gl, Sc, Sc2 and their
+ * kin).
+ *
+ * The register at 0x024 changes meaning on this set: the whole-device reset,
+ * the power-up request, the keep-awake request and the bus master stop all
+ * live in it.  ACCESS_REQUEST (bit 21) holds the device awake for register
+ * access and MAC_STATUS (bit 20) reads set when it is.  MAC_INIT (bit 6)
+ * moves the device from its unpowered state to its active one.  ROM_START
+ * (bit 7) starts the firmware's loader.  MASTER_DISABLE_REQUEST (bit 29)
+ * asks the DMA engines to stop and MASTER_DISABLED (bit 28) reads set when
+ * they have.  SOFT_RESET (bit 31) resets the whole device.  FUNCTION_SCRATCH
+ * (0x02c) must hold 0x01010101 before the loader starts.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/iwl-csr.h (CSR_GP_CNTRL, CSR_FUNC_SCRATCH
+ * and CSR_FUNC_SCRATCH_INIT_VALUE, CSR_GP_CNTRL_REG_FLAG_MAC_INIT, _ROM_START,
+ * _MAC_STATUS, _BZ_MAC_ACCESS_REQ, _BUS_MASTER_DISABLE_STATUS,
+ * _BUS_MASTER_DISABLE_REQ and _SW_RESET).
+ */
+#define IWIFI_CSR_FUNCTION_SCRATCH		0x02cU
+#define IWIFI_FUNCTION_SCRATCH_BOOT_VALUE	0x01010101U
+#define IWIFI_POWER_BZ_MAC_INIT			0x00000040U
+#define IWIFI_POWER_BZ_ROM_START		0x00000080U
+#define IWIFI_POWER_BZ_MAC_STATUS		0x00100000U
+#define IWIFI_POWER_BZ_ACCESS_REQUEST		0x00200000U
+#define IWIFI_POWER_BZ_MASTER_DISABLED		0x10000000U
+#define IWIFI_POWER_BZ_MASTER_DISABLE_REQUEST	0x20000000U
+#define IWIFI_POWER_BZ_SOFT_RESET		0x80000000U
+
+/*
+ * The timing of the BZ register set's sequences.
+ *
+ * The software reset and the wait after a bus master stop each take 10 ms,
+ * the lower bound of the 10 to 20 ms Linux sleeps.  The clock, the keep-awake
+ * grant and the bus master stop use the bounds of the other set (25 ms, 150
+ * ms and 100 us); Linux grants a keep-awake request within 15 ms, and the
+ * longer bound here is the safer one for a device that is slow to wake.
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c
+ * (iwl_trans_pcie_sw_reset, iwl_pcie_apm_stop_master,
+ * iwl_pcie_gen1_2_activate_nic and _iwl_trans_pcie_grab_nic_access) and
+ * pcie/gen1_2/trans-gen2.c (iwl_pcie_gen2_apm_stop).
+ */
+#define IWIFI_BZ_RESET_DELAY_US 10000U
+#define IWIFI_BZ_MASTER_STOP_DELAY_US 10000U
+
+/*
+ * The identity registers of a device on the BZ register set.
+ *
+ * CSR 0x028 holds the hardware revision and CSR 0x09c the radio identity.
+ * The periphery words are read once, before the board variant is chosen:
+ * the radio's version (0xa2b800), the connectivity unit's chip word
+ * (0xa200b0) and, in the upper CPU's window, the OTP word (0xa03098) that
+ * tells whether a second band runs at once.  They are reachable only after
+ * bit 31 of the window's control word (upper 0xa03030) is set.  A Sc device
+ * first requests the CNVR TOP resource (bit 6 of upper 0xa033f8) and waits
+ * for its acknowledgement (bit 6 of upper 0xa033fc), polled every 10 us for
+ * 50 ms.
+ *
+ * Values referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/iwl-csr.h (CSR_HW_REV, CSR_HW_RF_ID) and
+ * iwl-prph.h (WFPM_CTRL_REG, WFPM_AUX_CTL_AUX_IF_MAC_OWNER_MSK,
+ * WFPM_OTP_CFG1_ADDR, CNVI_AUX_MISC_CHIP, SD_REG_VER_GEN2,
+ * WFPM_RSRCS_4PHS_REQ_STTS, WFPM_RSRCS_4PHS_ACK_STTS, RSRC_REQ_CNVR_TOP and
+ * RSRC_ACK_CNVR_TOP).
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c (get_crf_id and
+ * iwl_pci_gen1_2_probe); the 10 us poll interval from iwl-io.c
+ * (IWL_POLL_INTERVAL) and the 50 ms bound from get_crf_id.
+ */
+#define IWIFI_CSR_HARDWARE_REVISION		0x028U
+#define IWIFI_CSR_RADIO_IDENTITY		0x09cU
+#define IWIFI_PRPH_WINDOW_CONTROL		0xa03030U
+#define IWIFI_PRPH_WINDOW_OTP			0xa03098U
+#define IWIFI_PRPH_RESOURCE_REQUEST		0xa033f8U
+#define IWIFI_PRPH_RESOURCE_ACKNOWLEDGE		0xa033fcU
+#define IWIFI_PRPH_CHIP_WORD			0xa200b0U
+#define IWIFI_PRPH_RADIO_VERSION		0xa2b800U
+#define IWIFI_WINDOW_CONTROL_MAC_OWNER		0x80000000U
+#define IWIFI_RESOURCE_CNVR_TOP			0x00000040U
+#define IWIFI_RESOURCE_POLL_US			10U
+#define IWIFI_RESOURCE_TIMEOUT_US		50000U
+
+/*
+ * The values that differ between the register sets in the power sequences.
+ *
+ * One entry says which register and bit reset the whole device and how long
+ * to wait, which bits the power-up sets and which bit says the clock runs,
+ * and which bit holds the device awake, which bits say it is.  The AX210 set
+ * keeps its reset in RESTART_CONTROL and its power bits low in POWER_CONTROL;
+ * the BZ set keeps all of them in POWER_CONTROL.
+ */
+struct iwifi_power_set {
+	uint32_t reset_offset;
+	uint32_t reset_bits;
+	uint32_t reset_delay_us;
+	uint32_t power_up_bits;
+	uint32_t clock_ready;
+	uint32_t hold_request;
+	uint32_t hold_ready;
+	uint32_t hold_mask;
+};
+
+/*
+ * The two entries of the table, in the order of enum intel_wifi_register_set
+ * (the AX210 set first, the BZ set second).
+ *
+ * It is read-only and lives for the whole run; a profile picks its entry with
+ * iwifi_power_set_of().
+ */
+static const struct iwifi_power_set iwifi_power_sets[2] = {
+	{
+		IWIFI_CSR_RESTART_CONTROL,
+		IWIFI_RESTART_WHOLE_DEVICE,
+		IWIFI_SW_RESET_DELAY_US,
+		IWIFI_POWER_ACTIVE_STATE,
+		IWIFI_POWER_CLOCK_STABLE,
+		IWIFI_POWER_KEEP_AWAKE_REQUEST,
+		IWIFI_POWER_CLOCK_STABLE,
+		IWIFI_POWER_CLOCK_STABLE | IWIFI_POWER_ENTERING_SLEEP
+	},
+	{
+		IWIFI_CSR_POWER_CONTROL,
+		IWIFI_POWER_BZ_SOFT_RESET,
+		IWIFI_BZ_RESET_DELAY_US,
+		IWIFI_POWER_BZ_ACCESS_REQUEST | IWIFI_POWER_BZ_MAC_INIT,
+		IWIFI_POWER_BZ_MAC_STATUS,
+		IWIFI_POWER_BZ_ACCESS_REQUEST,
+		IWIFI_POWER_BZ_MAC_STATUS,
+		IWIFI_POWER_BZ_MAC_STATUS
+	}
+};
+
 static int iwifi_profile_valid(const struct intel_wifi_mmio_profile *profile);
 static int iwifi_mmio_valid(const struct intel_wifi_mmio *mmio);
 static int iwifi_request_ownership(struct intel_wifi_mmio *mmio);
@@ -253,6 +389,15 @@ static int iwifi_read_mac_words(struct intel_wifi_mmio *mmio, uint32_t first_off
 static void iwifi_decode_mac_words(uint32_t first, uint32_t second, uint8_t address[IWIFI_MAC_ADDRESS_SIZE]);
 static int iwifi_mac_valid(const uint8_t address[IWIFI_MAC_ADDRESS_SIZE]);
 static int iwifi_publish_address(struct intel_wifi_mmio *mmio, uint32_t offset, uint64_t address);
+static int iwifi_bz_set(const struct intel_wifi_mmio_profile *profile);
+static const struct iwifi_power_set *iwifi_power_set_of(const struct intel_wifi_mmio *mmio);
+static int iwifi_poll_prph(struct intel_wifi_mmio *mmio, uint32_t address, uint32_t expected, uint32_t timeout_us, uint32_t step_us);
+static int iwifi_poll_register(struct intel_wifi_mmio *mmio, int use_prph, uint32_t offset, uint32_t expected, uint32_t mask, uint32_t timeout_us, uint32_t step_us, int wait);
+static int iwifi_stop_bz(struct intel_wifi_mmio *mmio);
+static int iwifi_prph_set_bits(struct intel_wifi_mmio *mmio, uint32_t address, uint32_t bits);
+static int iwifi_read_resource(struct intel_wifi_mmio *mmio, struct intel_wifi_mmio_identity *identity, int *skip);
+static int iwifi_read_prph_words(struct intel_wifi_mmio *mmio, struct intel_wifi_mmio_identity *identity);
+static uint32_t iwifi_mac_address_base(const struct intel_wifi_mmio *mmio);
 
 /*
  * Initializes one exact-device MMIO state without touching hardware.
@@ -347,12 +492,14 @@ drv_intel_wifi_mmio_take_ownership(
 }
 
 /*
- * Applies the AX210-family software reset and its required five-ms delay.
+ * Applies the software reset of the register set and its required delay (5 ms
+ * on the AX210 set, 10 ms on the BZ set).
  */
 int
 drv_intel_wifi_mmio_sw_reset(
 	struct intel_wifi_mmio *mmio)
 {
+	const struct iwifi_power_set *set;
 	int valid;
 	int result;
 
@@ -371,13 +518,14 @@ drv_intel_wifi_mmio_sw_reset(
 	mmio->reset_done = 0;
 	mmio->apm_ready = 0;
 
-	/* Requests the AX210-family CSR reset. */
-	result = iwifi_csr_set_bits(mmio, IWIFI_CSR_RESTART_CONTROL, IWIFI_RESTART_WHOLE_DEVICE);
+	/* Requests the reset in the register of the register set. */
+	set = iwifi_power_set_of(mmio);
+	result = iwifi_csr_set_bits(mmio, set->reset_offset, set->reset_bits);
 	if (result != INTEL_WIFI_MMIO_OK)
 		return result;
 
 	/* Observes the documented reset settling time. */
-	result = iwifi_delay(mmio, IWIFI_SW_RESET_DELAY_US);
+	result = iwifi_delay(mmio, set->reset_delay_us);
 	if (result != INTEL_WIFI_MMIO_OK)
 		return result;
 
@@ -387,12 +535,13 @@ drv_intel_wifi_mmio_sw_reset(
 }
 
 /*
- * Powers the MAC clock through the bounded AX210-family APM sequence.
+ * Powers the MAC clock through the bounded APM sequence of the register set.
  */
 int
 drv_intel_wifi_mmio_apm_init(
 	struct intel_wifi_mmio *mmio)
 {
+	const struct iwifi_power_set *set;
 	int valid;
 	int result;
 
@@ -437,10 +586,14 @@ drv_intel_wifi_mmio_apm_init(
 	if (result != INTEL_WIFI_MMIO_OK)
 		return result;
 
-	/* Moves the adapter from D0U into its active power state. */
+	/*
+	 * Moves the adapter from D0U into its active power state; on the BZ
+	 * set the same write also requests register access.
+	 */
+	set = iwifi_power_set_of(mmio);
 	result = iwifi_csr_set_bits(mmio,
 				    IWIFI_CSR_POWER_CONTROL,
-				    IWIFI_POWER_ACTIVE_STATE);
+				    set->power_up_bits);
 	if (result != INTEL_WIFI_MMIO_OK)
 		return result;
 
@@ -454,8 +607,8 @@ drv_intel_wifi_mmio_apm_init(
 	/* Waits only for the clock indication required by PRPH access. */
 	result = iwifi_poll_csr(mmio,
 				IWIFI_CSR_POWER_CONTROL,
-				IWIFI_POWER_CLOCK_STABLE,
-				IWIFI_POWER_CLOCK_STABLE,
+				set->clock_ready,
+				set->clock_ready,
 				IWIFI_APM_CLOCK_TIMEOUT_US,
 				IWIFI_GENERAL_POLL_US,
 				INTEL_WIFI_MMIO_WAIT_APM_CLOCK);
@@ -468,7 +621,8 @@ drv_intel_wifi_mmio_apm_init(
 }
 
 /*
- * Quiesces AX210-family bus-master activity and finishes with a software reset.
+ * Quiesces bus-master activity and finishes with a software reset, in the
+ * order of the register set.
  *
  * Every stage runs even after an earlier one failed; the first failure is
  * reported.
@@ -492,6 +646,10 @@ drv_intel_wifi_mmio_stop(
 	mmio->reset_done = 0;
 	mmio->apm_ready = 0;
 	first_error = INTEL_WIFI_MMIO_OK;
+
+	/* The BZ register set stops in its own order, without the preamble. */
+	if (iwifi_bz_set(&mmio->profile))
+		return iwifi_stop_bz(mmio);
 
 	/* Releases a redundant or leaked request to keep the MAC awake. */
 	result = iwifi_csr_clear_bits(mmio, IWIFI_CSR_POWER_CONTROL,
@@ -580,6 +738,7 @@ int
 drv_intel_wifi_mmio_wake_hold(
 	struct intel_wifi_mmio *mmio)
 {
+	const struct iwifi_power_set *set;
 	int clear_result;
 	int valid;
 	int result;
@@ -605,9 +764,10 @@ drv_intel_wifi_mmio_wake_hold(
 	}
 
 	/* Requests access. */
+	set = iwifi_power_set_of(mmio);
 	result = iwifi_csr_set_bits(mmio,
 				    IWIFI_CSR_POWER_CONTROL,
-				    IWIFI_POWER_KEEP_AWAKE_REQUEST);
+				    set->hold_request);
 	if (result != INTEL_WIFI_MMIO_OK)
 		return result;
 
@@ -620,7 +780,7 @@ drv_intel_wifi_mmio_wake_hold(
 		/* A failed withdrawal leaves the clock state unknown. */
 		clear_result = iwifi_csr_clear_bits(mmio,
 						    IWIFI_CSR_POWER_CONTROL,
-						    IWIFI_POWER_KEEP_AWAKE_REQUEST);
+						    set->hold_request);
 		if (clear_result != INTEL_WIFI_MMIO_OK) {
 			mmio->apm_ready = 0;
 			return clear_result;
@@ -633,8 +793,8 @@ drv_intel_wifi_mmio_wake_hold(
 	/* Requires a running clock and a device which is not going to sleep. */
 	result = iwifi_poll_csr(mmio,
 				IWIFI_CSR_POWER_CONTROL,
-				IWIFI_POWER_CLOCK_STABLE,
-				IWIFI_POWER_CLOCK_STABLE | IWIFI_POWER_ENTERING_SLEEP,
+				set->hold_ready,
+				set->hold_mask,
 				IWIFI_NIC_OWNERSHIP_TIMEOUT_US,
 				IWIFI_GENERAL_POLL_US,
 				INTEL_WIFI_MMIO_WAIT_NIC_OWNERSHIP);
@@ -642,7 +802,7 @@ drv_intel_wifi_mmio_wake_hold(
 		/* A failed withdrawal leaves the clock state unknown. */
 		clear_result = iwifi_csr_clear_bits(mmio,
 						    IWIFI_CSR_POWER_CONTROL,
-						    IWIFI_POWER_KEEP_AWAKE_REQUEST);
+						    set->hold_request);
 		if (clear_result != INTEL_WIFI_MMIO_OK) {
 			mmio->apm_ready = 0;
 			return clear_result;
@@ -664,6 +824,7 @@ int
 drv_intel_wifi_mmio_wake_release(
 	struct intel_wifi_mmio *mmio)
 {
+	const struct iwifi_power_set *set;
 	int valid;
 	int result;
 
@@ -682,9 +843,10 @@ drv_intel_wifi_mmio_wake_release(
 		return INTEL_WIFI_MMIO_OK;
 
 	/* Drops the hardware request at the outermost boundary. */
+	set = iwifi_power_set_of(mmio);
 	result = iwifi_csr_clear_bits(mmio,
 				      IWIFI_CSR_POWER_CONTROL,
-				      IWIFI_POWER_KEEP_AWAKE_REQUEST);
+				      set->hold_request);
 	if (result != INTEL_WIFI_MMIO_OK) {
 		mmio->apm_ready = 0;
 		return result;
@@ -695,7 +857,8 @@ drv_intel_wifi_mmio_wake_release(
 }
 
 /*
- * Reads the fused station address transactionally under NIC ownership.
+ * Reads the station address transactionally under NIC ownership, from the
+ * four CSR words at the row's base (0x380 when the row names none).
  */
 int
 drv_intel_wifi_mmio_read_mac(
@@ -703,6 +866,7 @@ drv_intel_wifi_mmio_read_mac(
 	uint8_t mac_address[IWIFI_MAC_ADDRESS_SIZE])
 {
 	uint8_t candidate[IWIFI_MAC_ADDRESS_SIZE];
+	uint32_t base;
 	int result;
 	int unlock_result;
 	int valid;
@@ -725,9 +889,10 @@ drv_intel_wifi_mmio_read_mac(
 	}
 
 	/* Prefers the OEM strap value when it is a usable unicast address. */
+	base = iwifi_mac_address_base(mmio);
 	result = iwifi_read_mac_words(mmio,
-				      IWIFI_CSR_STATION_ADDRESS_STRAP_FIRST,
-				      IWIFI_CSR_STATION_ADDRESS_STRAP_SECOND,
+				      base + IWIFI_STATION_ADDRESS_STRAP_FIRST,
+				      base + IWIFI_STATION_ADDRESS_STRAP_SECOND,
 				      candidate);
 
 	/* Falls back to the fused value when the strap value is not usable. */
@@ -737,8 +902,8 @@ drv_intel_wifi_mmio_read_mac(
 		if (!valid) {
 			iwifi_scrub(candidate, sizeof(candidate));
 			result = iwifi_read_mac_words(mmio,
-						      IWIFI_CSR_STATION_ADDRESS_FUSE_FIRST,
-						      IWIFI_CSR_STATION_ADDRESS_FUSE_SECOND,
+						      base + IWIFI_STATION_ADDRESS_FUSE_FIRST,
+						      base + IWIFI_STATION_ADDRESS_FUSE_SECOND,
 						      candidate);
 		}
 	}
@@ -950,9 +1115,11 @@ drv_intel_wifi_mmio_publish_gen3(
 	if (boot->context_address == 0U || boot->iml_address == 0U)
 		return INTEL_WIFI_MMIO_INVALID;
 
-	/* Refuses a loader of another size. */
-	if (boot->iml_size != INTEL_WIFI_MMIO_LOADER_IMAGE_SIZE)
+	/* Refuses an empty loader and one longer than the maximum. */
+	if (boot->iml_size == 0U ||
+	    boot->iml_size > INTEL_WIFI_MMIO_LOADER_IMAGE_MAX) {
 		return INTEL_WIFI_MMIO_INVALID;
+	}
 
 	/*
 	 * Publishes the context physical address low word before its high word.
@@ -987,6 +1154,28 @@ drv_intel_wifi_mmio_publish_gen3(
 	if (result != INTEL_WIFI_MMIO_OK)
 		return result;
 
+	/*
+	 * The BZ register set boots from the scratch word and the ROM start
+	 * bit; it writes neither the latency tolerance nor the upper CPU start.
+	 *
+	 * Procedure referenced: Linux v7.3
+	 * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans-gen2.c
+	 * (iwl_trans_pcie_gen2_start_fw).
+	 */
+	if (iwifi_bz_set(&mmio->profile)) {
+		result = iwifi_csr_write(mmio, IWIFI_CSR_FUNCTION_SCRATCH,
+					 IWIFI_FUNCTION_SCRATCH_BOOT_VALUE);
+		if (result != INTEL_WIFI_MMIO_OK)
+			return result;
+		result = iwifi_csr_set_bits(mmio, IWIFI_CSR_POWER_CONTROL,
+					    IWIFI_POWER_BZ_ROM_START);
+		if (result != INTEL_WIFI_MMIO_OK)
+			return result;
+
+		/* Succeeded: the firmware boots on its own from here. */
+		return INTEL_WIFI_MMIO_OK;
+	}
+
 	/* Acquires ownership before the LTR bootstrap and UMAC PRPH write. */
 	result = drv_intel_wifi_mmio_wake_hold(mmio);
 	if (result != INTEL_WIFI_MMIO_OK)
@@ -1017,8 +1206,10 @@ drv_intel_wifi_mmio_publish_gen3(
 }
 
 /*
- * Reports whether a profile is the So or SoF MAC with a single-band Garfield
- * Peak radio the transport was established for: 1 when it is, 0 when not.
+ * Reports whether a profile is one of the register sets the sequences were
+ * established for (the AX210 set with a So, SoF, Ty or Ma MAC and a Garfield
+ * Peak radio, the BZ set, or the 8000 and 9000 families): 1 when it is, 0
+ * when not.  The radio may be INTEL_WIFI_ANY until it is bound.
  */
 static int
 iwifi_profile_valid(
@@ -1040,28 +1231,74 @@ iwifi_profile_valid(
 		return 1;
 	}
 
+	/* Rejects a register set other than the AX210 and BZ ones. */
+	if (profile->register_set != INTEL_WIFI_REGISTERS_AX210 &&
+	    profile->register_set != INTEL_WIFI_REGISTERS_BZ) {
+		return 0;
+	}
+
+	/* Rejects a radio that runs two bands at once. */
+	if (profile->concurrent_bands != 0U)
+		return 0;
+
+	/* Rejects another periphery base of the upper CPU. */
+	if (profile->upper_cpu_prph_base != INTEL_WIFI_MMIO_UPPER_CPU_PRPH_BASE)
+		return 0;
+
+	/*
+	 * The BZ set: the families Bz and Sc, the MACs of those generations and
+	 * a GF, FM or WH radio (or none known yet).  Whether the part is
+	 * integrated does not change any sequence of this layer.
+	 */
+	if (profile->register_set == INTEL_WIFI_REGISTERS_BZ) {
+		/* Rejects a family that does not run this set. */
+		if (profile->family != INTEL_WIFI_FAMILY_BZ &&
+		    profile->family != INTEL_WIFI_FAMILY_SC) {
+			return 0;
+		}
+
+		/* Rejects a MAC that is not of these generations. */
+		if (profile->mac_type != INTEL_WIFI_MMIO_MAC_BZ &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_BZ_W &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_GL &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_SC &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_SC2 &&
+		    profile->mac_type != INTEL_WIFI_MMIO_MAC_SC2F) {
+			return 0;
+		}
+
+		/* Rejects another radio. */
+		if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF &&
+		    profile->rf_type != INTEL_WIFI_MMIO_RF_FM &&
+		    profile->rf_type != INTEL_WIFI_MMIO_RF_WH &&
+		    profile->rf_type != INTEL_WIFI_ANY) {
+			return 0;
+		}
+
+		/* The profile is the expected one. */
+		return 1;
+	}
+
 	/* Rejects any other family than the AX210 one. */
 	if (profile->family != 0U && profile->family != INTEL_WIFI_FAMILY_AX210)
 		return 0;
 
 	/* Rejects another MAC type. */
 	if (profile->mac_type != INTEL_WIFI_MMIO_MAC_SO &&
-	    profile->mac_type != INTEL_WIFI_MMIO_MAC_SOF) {
+	    profile->mac_type != INTEL_WIFI_MMIO_MAC_SOF &&
+	    profile->mac_type != INTEL_WIFI_MMIO_MAC_TY &&
+	    profile->mac_type != INTEL_WIFI_MMIO_MAC_MA) {
 		return 0;
 	}
 
 	/* Rejects another radio. */
-	if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF)
+	if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF &&
+	    profile->rf_type != INTEL_WIFI_ANY) {
 		return 0;
+	}
 
-	/*
-	 * Rejects a radio that runs two bands at once and an integrated part.
-	 */
-	if (profile->concurrent_bands != 0U || profile->integrated != 0U)
-		return 0;
-
-	/* Rejects another periphery base of the upper CPU. */
-	if (profile->upper_cpu_prph_base != INTEL_WIFI_MMIO_UPPER_CPU_PRPH_BASE)
+	/* Rejects an integrated part. */
+	if (profile->integrated != 0U)
 		return 0;
 
 	/* The profile is the expected one. */
@@ -1206,6 +1443,58 @@ iwifi_poll_csr(
 	uint32_t step_us,
 	enum intel_wifi_mmio_wait wait)
 {
+	int result;
+
+	/* Polls the CSR window. */
+	result = iwifi_poll_register(mmio, 0, offset, expected, mask,
+				     timeout_us, step_us, (int)wait);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Succeeded. */
+	return INTEL_WIFI_MMIO_OK;
+}
+
+/*
+ * Polls one periphery register of the upper CPU's window (address already
+ * includes the window base) for the bits of expected, every step_us for up to
+ * timeout_us.  The device must be held awake.  No deadline trace is made.
+ */
+static int
+iwifi_poll_prph(
+	struct intel_wifi_mmio *mmio,
+	uint32_t address,
+	uint32_t expected,
+	uint32_t timeout_us,
+	uint32_t step_us)
+{
+	int result;
+
+	/* Polls the periphery window. */
+	result = iwifi_poll_register(mmio, 1, address, expected, expected,
+				     timeout_us, step_us, 0);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Succeeded. */
+	return INTEL_WIFI_MMIO_OK;
+}
+
+/*
+ * Polls one CSR or periphery register against an observable finite deadline.
+ * A wait of 0 makes no deadline trace.
+ */
+static int
+iwifi_poll_register(
+	struct intel_wifi_mmio *mmio,
+	int use_prph,
+	uint32_t offset,
+	uint32_t expected,
+	uint32_t mask,
+	uint32_t timeout_us,
+	uint32_t step_us,
+	int wait)
+{
 	uint64_t start;
 	uint64_t deadline;
 	uint64_t previous;
@@ -1230,9 +1519,9 @@ iwifi_poll_csr(
 
 	/* Lets the backend trace the wait. */
 	deadline = start + (uint64_t)timeout_us;
-	if (mmio->ops->trace_deadline != NULL) {
+	if (mmio->ops->trace_deadline != NULL && wait != 0) {
 		mmio->ops->trace_deadline(mmio->argument,
-					  wait,
+					  (enum intel_wifi_mmio_wait)wait,
 					  start,
 					  deadline);
 	}
@@ -1241,8 +1530,11 @@ iwifi_poll_csr(
 	previous = start;
 	maximum_iterations = timeout_us / step_us + 2U;
 	for (iteration = 0U; iteration < maximum_iterations; iteration++) {
-		/* Reads the register. */
-		result = iwifi_csr_read(mmio, offset, &value);
+		/* Reads the register of the window. */
+		if (use_prph)
+			result = drv_intel_wifi_mmio_prph_read32(mmio, offset, &value);
+		else
+			result = iwifi_csr_read(mmio, offset, &value);
 		if (result != INTEL_WIFI_MMIO_OK)
 			return result;
 
@@ -1665,39 +1957,365 @@ drv_intel_wifi_mmio_prph_write32_unheld(
 }
 
 /*
+ * Reports whether a profile runs the BZ register set: 1 when it does, 0 when
+ * not.
+ */
+static int
+iwifi_bz_set(
+	const struct intel_wifi_mmio_profile *profile)
+{
+	/* The BZ set is named by the register set of a Bz or Sc family row. */
+	if (profile->register_set != INTEL_WIFI_REGISTERS_BZ)
+		return 0;
+	if (profile->family != INTEL_WIFI_FAMILY_BZ &&
+	    profile->family != INTEL_WIFI_FAMILY_SC) {
+		return 0;
+	}
+
+	/* The profile runs the BZ set. */
+	return 1;
+}
+
+/* Picks the power sequence values of the profile's register set. */
+static const struct iwifi_power_set *
+iwifi_power_set_of(
+	const struct intel_wifi_mmio *mmio)
+{
+	int bz;
+
+	/* The BZ set is the second entry, every other set the first. */
+	bz = iwifi_bz_set(&mmio->profile);
+	if (bz)
+		return &iwifi_power_sets[1];
+
+	/* The AX210 set (and the 8000 and 9000 families) use the first. */
+	return &iwifi_power_sets[0];
+}
+
+/* The base of the station address words: the row's, or 0x380. */
+static uint32_t
+iwifi_mac_address_base(
+	const struct intel_wifi_mmio *mmio)
+{
+	/* A row that names no base uses the one of the AX210 family. */
+	if (mmio->profile.mac_address_csr == 0U)
+		return IWIFI_CSR_STATION_ADDRESS_BASE;
+
+	/* The row's own base. */
+	return mmio->profile.mac_address_csr;
+}
+
+/* Sets bits of one periphery register through a checked read-modify-write. */
+static int
+iwifi_prph_set_bits(
+	struct intel_wifi_mmio *mmio,
+	uint32_t address,
+	uint32_t bits)
+{
+	uint32_t value;
+	int result;
+
+	/* Reads the register. */
+	result = drv_intel_wifi_mmio_prph_read32(mmio, address, &value);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Writes it back with the bits set. */
+	value |= bits;
+	result = drv_intel_wifi_mmio_prph_write32(mmio, address, value);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Succeeded. */
+	return INTEL_WIFI_MMIO_OK;
+}
+
+/*
+ * Stops a device on the BZ register set: no hold, a bus master stop, a
+ * software reset and the MAC power bit dropped.  Every stage runs even after
+ * an earlier one failed; the first failure is reported.
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans-gen2.c
+ * (iwl_pcie_gen2_apm_stop) and pcie/gen1_2/trans.c
+ * (iwl_pcie_apm_stop_master, iwl_trans_pcie_sw_reset).
+ */
+static int
+iwifi_stop_bz(
+	struct intel_wifi_mmio *mmio)
+{
+	int first_error;
+	int result;
+
+	/* Releases a request to keep the MAC awake. */
+	first_error = INTEL_WIFI_MMIO_OK;
+	result = iwifi_csr_clear_bits(mmio, IWIFI_CSR_POWER_CONTROL,
+				      IWIFI_POWER_BZ_ACCESS_REQUEST);
+	iwifi_remember_error(&first_error, result);
+
+	/* Asks the DMA engines to stop and waits up to 100 us for the answer. */
+	result = iwifi_csr_set_bits(mmio, IWIFI_CSR_POWER_CONTROL,
+				    IWIFI_POWER_BZ_MASTER_DISABLE_REQUEST);
+	iwifi_remember_error(&first_error, result);
+	result = iwifi_poll_csr(mmio,
+				IWIFI_CSR_POWER_CONTROL,
+				IWIFI_POWER_BZ_MASTER_DISABLED,
+				IWIFI_POWER_BZ_MASTER_DISABLED,
+				IWIFI_STOP_MASTER_TIMEOUT_US,
+				IWIFI_GENERAL_POLL_US,
+				INTEL_WIFI_MMIO_WAIT_MASTER_DISABLED);
+
+	/* A missed 100-us deadline is only a warning; other failures count. */
+	if (result == INTEL_WIFI_MMIO_TIMEOUT)
+		mmio->master_disable_timed_out = 1;
+	else
+		iwifi_remember_error(&first_error, result);
+
+	/* Gives the engines time to settle after the request. */
+	result = iwifi_delay(mmio, IWIFI_BZ_MASTER_STOP_DELAY_US);
+	iwifi_remember_error(&first_error, result);
+
+	/* Resets the whole device and waits for the reset. */
+	result = iwifi_csr_set_bits(mmio, IWIFI_CSR_POWER_CONTROL,
+				    IWIFI_POWER_BZ_SOFT_RESET);
+	iwifi_remember_error(&first_error, result);
+	result = iwifi_delay(mmio, IWIFI_BZ_RESET_DELAY_US);
+	iwifi_remember_error(&first_error, result);
+
+	/* Returns the adapter to its unpowered state. */
+	result = iwifi_csr_clear_bits(mmio, IWIFI_CSR_POWER_CONTROL,
+				      IWIFI_POWER_BZ_MAC_INIT);
+	iwifi_remember_error(&first_error, result);
+
+	/* Reports the first stage that failed. */
+	if (first_error != INTEL_WIFI_MMIO_OK)
+		return first_error;
+
+	/* Succeeded: the device is stopped and reset. */
+	return INTEL_WIFI_MMIO_OK;
+}
+
+/*
  * Stores the radio type of the board variant in a profile created with the
  * radio INTEL_WIFI_ANY.
  *
- * Not implemented yet: refuses every radio.
+ * A radio is accepted when the register set takes it: GF on the AX210 set;
+ * GF, FM or WH on the BZ set.  The same radio may be stored again.
+ *
+ * Value referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/drv.c (iwl_dev_info_table, the
+ * radios each MAC configuration takes).
  */
 int
 drv_intel_wifi_mmio_bind_radio(
 	struct intel_wifi_mmio *mmio,
 	uint16_t rf_type)
 {
-	(void)mmio;
-	(void)rf_type;
+	int accepted;
+	int valid;
+	int bz;
 
-	/* Not implemented yet: no profile takes a radio this way. */
-	return INTEL_WIFI_MMIO_INVALID;
+	/* Refuses an uninitialized state. */
+	valid = iwifi_mmio_valid(mmio);
+	if (!valid)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Refuses the unknown radio: only a real radio can be bound. */
+	if (rf_type == INTEL_WIFI_ANY)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Accepts the radio the profile already holds. */
+	if (mmio->profile.rf_type == rf_type)
+		return INTEL_WIFI_MMIO_OK;
+
+	/* Refuses a profile already bound to another radio. */
+	if (mmio->profile.rf_type != INTEL_WIFI_ANY)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Learns which radios the register set takes. */
+	accepted = 0;
+	bz = iwifi_bz_set(&mmio->profile);
+	if (bz) {
+		if (rf_type == INTEL_WIFI_MMIO_RF_GF ||
+		    rf_type == INTEL_WIFI_MMIO_RF_FM ||
+		    rf_type == INTEL_WIFI_MMIO_RF_WH) {
+			accepted = 1;
+		}
+	} else if (mmio->profile.register_set == INTEL_WIFI_REGISTERS_AX210) {
+		if (rf_type == INTEL_WIFI_MMIO_RF_GF)
+			accepted = 1;
+	}
+
+	/* Refuses a radio the register set does not take. */
+	if (!accepted)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Succeeded: the profile is complete. */
+	mmio->profile.rf_type = rf_type;
+	return INTEL_WIFI_MMIO_OK;
+}
+
+/*
+ * Reads the Sc resource request and, when it is set, waits for the grant.
+ *
+ * Sets *skip when the request bit is clear, so the caller leaves the
+ * periphery words alone.  A grant that does not come in time leaves
+ * resource_ready 0 and is not an error.
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c (get_crf_id).
+ */
+static int
+iwifi_read_resource(
+	struct intel_wifi_mmio *mmio,
+	struct intel_wifi_mmio_identity *identity,
+	int *skip)
+{
+	uint32_t request;
+	int result;
+
+	/* Reads the resource request status. */
+	*skip = 0;
+	result = drv_intel_wifi_mmio_prph_read32(mmio,
+						 mmio->profile.upper_cpu_prph_base + IWIFI_PRPH_RESOURCE_REQUEST,
+						 &request);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Leaves the periphery words alone when nothing was requested. */
+	if ((request & IWIFI_RESOURCE_CNVR_TOP) == 0U) {
+		*skip = 1;
+		return INTEL_WIFI_MMIO_OK;
+	}
+
+	/* Waits for the grant of the resource. */
+	result = iwifi_poll_prph(mmio,
+				 mmio->profile.upper_cpu_prph_base + IWIFI_PRPH_RESOURCE_ACKNOWLEDGE,
+				 IWIFI_RESOURCE_CNVR_TOP,
+				 IWIFI_RESOURCE_TIMEOUT_US,
+				 IWIFI_RESOURCE_POLL_US);
+	if (result == INTEL_WIFI_MMIO_OK) {
+		identity->resource_ready = 1U;
+		return INTEL_WIFI_MMIO_OK;
+	}
+
+	/* A grant that does not come is only noted; the reads go on. */
+	if (result == INTEL_WIFI_MMIO_TIMEOUT)
+		return INTEL_WIFI_MMIO_OK;
+
+	/* Any other failure is the caller's. */
+	return result;
+}
+
+/*
+ * Opens the periphery window and reads the three identity words of the BZ
+ * register set.
+ *
+ * Procedure referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans.c (get_crf_id).
+ */
+static int
+iwifi_read_prph_words(
+	struct intel_wifi_mmio *mmio,
+	struct intel_wifi_mmio_identity *identity)
+{
+	int result;
+
+	/* Gives the host access to the periphery registers. */
+	result = iwifi_prph_set_bits(mmio,
+				     mmio->profile.upper_cpu_prph_base + IWIFI_PRPH_WINDOW_CONTROL,
+				     IWIFI_WINDOW_CONTROL_MAC_OWNER);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Reads the radio's version word. */
+	result = drv_intel_wifi_mmio_prph_read32(mmio, IWIFI_PRPH_RADIO_VERSION,
+						 &identity->crf_id);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Reads the connectivity unit's chip word. */
+	result = drv_intel_wifi_mmio_prph_read32(mmio, IWIFI_PRPH_CHIP_WORD,
+						 &identity->cnv_id);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Reads the OTP word of the upper CPU's window. */
+	result = drv_intel_wifi_mmio_prph_read32(mmio,
+						 mmio->profile.upper_cpu_prph_base + IWIFI_PRPH_WINDOW_OTP,
+						 &identity->wfpm_id);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Succeeded. */
+	return INTEL_WIFI_MMIO_OK;
 }
 
 /*
  * Reads the identity words that choose a device's board variant.
  *
- * Not implemented yet: reports zero words and refuses.
+ * The AX210 register set reads the two CSR words only.  The BZ set first
+ * reads the periphery words (an Sc device after its resource request), then
+ * the two CSR words.
  */
 int
 drv_intel_wifi_mmio_read_identity(
 	struct intel_wifi_mmio *mmio,
 	struct intel_wifi_mmio_identity *identity)
 {
-	(void)mmio;
+	int release_result;
+	int result;
+	int valid;
+	int skip;
+	int bz;
 
 	/* Leaves no stale word behind for a caller that ignores the result. */
 	if (identity != NULL)
 		kern_memset(identity, 0, sizeof(*identity));
 
-	/* Not implemented yet. */
-	return INTEL_WIFI_MMIO_INVALID;
+	/* Refuses an uninitialized state and a missing output. */
+	valid = iwifi_mmio_valid(mmio);
+	if (!valid || identity == NULL)
+		return INTEL_WIFI_MMIO_INVALID;
+
+	/* Refuses a read before power-up or while the device is held. */
+	if (!mmio->apm_ready || mmio->wake_hold_depth != 0U)
+		return INTEL_WIFI_MMIO_ORDER;
+
+	/* Holds the device awake for the reads. */
+	result = drv_intel_wifi_mmio_wake_hold(mmio);
+	if (result != INTEL_WIFI_MMIO_OK)
+		return result;
+
+	/* Reads the periphery words of the BZ set. */
+	skip = 0;
+	bz = iwifi_bz_set(&mmio->profile);
+	if (bz && mmio->profile.family == INTEL_WIFI_FAMILY_SC)
+		result = iwifi_read_resource(mmio, identity, &skip);
+	if (bz && result == INTEL_WIFI_MMIO_OK && !skip)
+		result = iwifi_read_prph_words(mmio, identity);
+
+	/* Reads the two CSR words every register set has. */
+	if (result == INTEL_WIFI_MMIO_OK) {
+		result = iwifi_csr_read(mmio, IWIFI_CSR_HARDWARE_REVISION,
+					&identity->hardware_revision);
+	}
+	if (result == INTEL_WIFI_MMIO_OK) {
+		result = iwifi_csr_read(mmio, IWIFI_CSR_RADIO_IDENTITY,
+					&identity->radio_identity);
+	}
+
+	/* Always releases the hold; the first failure is the one reported. */
+	release_result = drv_intel_wifi_mmio_wake_release(mmio);
+	if (result == INTEL_WIFI_MMIO_OK)
+		result = release_result;
+
+	/* Leaves no partial word behind after a failure. */
+	if (result != INTEL_WIFI_MMIO_OK) {
+		kern_memset(identity, 0, sizeof(*identity));
+		return result;
+	}
+
+	/* Succeeded: the words are filled. */
+	return INTEL_WIFI_MMIO_OK;
 }
