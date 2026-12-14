@@ -203,6 +203,15 @@ struct xe_native {
 	struct xe_native_panel panel;
 	struct xe_native_evade evade;
 	struct xe_wm_pipe wm_pipe;
+
+	/*
+	 * The window the overlay's plane updates are written in: planned at
+	 * the start whatever the panel's decision is, from the same timings.
+	 * A vertical total of 0 is no plan (the timings leave no window), so
+	 * the overlay plane is not offered (drv_xe_native_planes_pipe()
+	 * answers ENODEV).
+	 */
+	struct xe_native_evade planes_evade;
 	unsigned panel_mode;
 	uint32_t fw_wm[XE_NATIVE_WM_WORDS];
 	uint32_t panel_wm[XE_NATIVE_WM_WORDS];
@@ -420,9 +429,22 @@ drv_xe_native_init(
 	/* The refresh from the pipe's frame counter. */
 	error = xe_native_measure(native);
 
+	/* The pixel rate the windows are placed from. */
+	pixel_rate = 0U;
+	if (error == 0)
+		pixel_rate = drv_xe_wm_pixel_rate(native->refresh_millihz, (firmware.horizontal >> 16) + 1U, (firmware.vertical >> 16) + 1U);
+
+	/* The window the overlay's plane updates are written in; timings that leave none leave the overlay plane unoffered, since a plane written without one tears and arms in parts. */
+	if (error == 0) {
+		window = drv_xe_native_evade_plan(&firmware, pixel_rate, &native->planes_evade);
+		if (window != 0) {
+			native->planes_evade.vtotal = 0U;
+			kern_logf("xe: display: no window for plane updates; the overlay plane is not offered\n");
+		}
+	}
+
 	/* The window the switch writes in, placed from the pixel rate; timings that leave none keep the firmware's source. */
 	if (error == 0 && native->panel.decision == XE_PANEL_SWITCH) {
-		pixel_rate = drv_xe_wm_pixel_rate(native->refresh_millihz, (firmware.horizontal >> 16) + 1U, (firmware.vertical >> 16) + 1U);
 		window = drv_xe_native_evade_plan(&firmware, pixel_rate, &native->evade);
 		if (window != 0)
 			xe_native_keep_source(native, XE_PANEL_NO_WINDOW);
@@ -455,9 +477,11 @@ drv_xe_native_init(
 	if (error == 0)
 		native->cursor_ready = 1;
 
+	/* What the first plane's watermarks are computed from: the panel's switch and the overlay's planes (drv_xe_native_planes_pipe()) both need it. */
+	xe_native_wm_inputs(native);
+
 	/* The switch needs the first plane's part (less the cursor's) to hold the panel's watermarks; if not, the firmware's source stays. */
 	if (native->panel.decision == XE_PANEL_SWITCH) {
-		xe_native_wm_inputs(native);
 		error = drv_xe_native_panel_wm(&native->wm_pipe, native->width, xe_native_plane_blocks(native), native->panel_wm);
 		if (error != 0) {
 			xe_native_free_buffers(native);
@@ -846,6 +870,8 @@ drv_xe_native_refresh_set(
 	native->refresh_now = target->refresh_millihz;
 	if (native->evade.vtotal != 0U)
 		native->evade.vtotal = (target->vertical >> 16) + 1U;
+	if (native->planes_evade.vtotal != 0U)
+		native->planes_evade.vtotal = (target->vertical >> 16) + 1U;
 
 	/* Two frames of the new refresh are watched. */
 	kern_snprintf(what, sizeof(what), "refresh change to %u mHz of", (unsigned)target->refresh_millihz);
@@ -975,6 +1001,138 @@ drv_xe_native_wait(
 
 	/* Succeeded: the newest flip is on the screen. */
 	*latched_tick = native->latched_tick;
+	return 0;
+}
+
+/*
+ * Reports the pipe as the overlay's plan of the planes needs it (native.h
+ * says what each field is).  Beyond the header's ENODEV (no native display,
+ * flips failed) the overlay plane is not offered, and the answer is ENODEV
+ * too, when the firmware's pipe is not pipe A (the plane registers the
+ * overlay writes are pipe A's), when the pipe has no cursor plane (the
+ * universal planes' blocks end where the cursor's start), or when the
+ * timings leave no window to write the planes in.
+ */
+int
+drv_xe_native_planes_pipe(
+	struct xe_device *device,
+	struct xe_planes_pipe *pipe)
+{
+	struct xe_native *native;
+	uint32_t plane_buffer;
+	uint32_t cursor_buffer;
+	unsigned index;
+
+	/* Nothing is reported unless it is offered. */
+	kern_memset(pipe, 0, sizeof(*pipe));
+	native = device->native;
+	if (native == NULL || native->failed != 0U)
+		return ENODEV;
+	if (native->firmware.pipe != 0U || !native->cursor_ready || native->planes_evade.vtotal == 0U)
+		return ENODEV;
+
+	/* The watermark inputs and the extent frames are shown at. */
+	pipe->wm = native->wm_pipe;
+	pipe->width = native->width;
+	pipe->height = native->height;
+
+	/*
+	 * The blocks the universal planes share: from the first plane's start
+	 * to the cursor's start, as the registers hold them now (the cursor's
+	 * part follows the planes' range, and the first plane's end is not
+	 * where the range ends once other planes have parts).
+	 */
+	plane_buffer = drv_xe_de_read(&native->de, XE_DE_PLANE_BUFFER + native->plane_offset);
+	cursor_buffer = drv_xe_de_read(&native->de, XE_DE_CURSOR_BUFFER + native->plane_offset);
+	pipe->ddb_start = plane_buffer & XE_DE_BUFFER_START_MASK;
+	pipe->ddb_end = cursor_buffer & XE_DE_BUFFER_START_MASK;
+	if (pipe->ddb_end <= pipe->ddb_start) {
+		kern_logf("xe: display: the planes' blocks are empty (plane 0x%08x, cursor 0x%08x); the overlay plane is not offered\n",
+		    (unsigned)plane_buffer,
+		    (unsigned)cursor_buffer);
+		kern_memset(pipe, 0, sizeof(*pipe));
+		return ENODEV;
+	}
+
+	/* A scaler the firmware left off, or the panel's switch turned off, is free; the overlay's own use of one is not seen here. */
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+		if ((native->firmware.scaler_control[index] & XE_DE_SCALER_ENABLE) == 0U ||
+		    (native->panel_mode != 0U && (native->panel.scalers & (1U << index)) != 0U))
+			pipe->scalers_free |= 1U << index;
+	}
+
+	/*
+	 * The CD clock is not known to the native display (0).  Isochronous
+	 * priority control is what the firmware left in the display arbiter's
+	 * second control; Linux computes the transition watermarks only when
+	 * it is on.
+	 *
+	 * Values referenced: Linux 6.18.67
+	 * drivers/gpu/drm/i915/display/intel_display_regs.h (DISP_ARB_CTL2,
+	 * DISP_IPC_ENABLE) and skl_watermark.c (skl_watermark_ipc_enabled()).
+	 */
+	pipe->cdclk_khz = 0U;
+	pipe->ipc = (drv_xe_de_read(&native->de, XE_DE_ARB_CONTROL2) & XE_DE_IPC_ENABLE) != 0U;
+
+	/* Succeeded: the pipe is reported. */
+	return 0;
+}
+
+/*
+ * Makes a commit's primary frame ready as a presentation would show it,
+ * without arming the plane (native.h says what is returned).  The caller
+ * holds the lease mutex and the overlay's lock.
+ */
+int
+drv_xe_native_desktop_surface(
+	struct xe_device *device,
+	struct xe_user_object *frame,
+	const struct xe_frame_layout *layout,
+	int blob,
+	struct xe_native_desktop *desktop)
+{
+	struct xe_native *native;
+	uint32_t surface;
+	int error;
+
+	native = device->native;
+
+	/* Without the native display, or after a failure, there is no plane to prepare for. */
+	if (native == NULL || native->failed != 0U)
+		return EIO;
+
+	/* The flip or update before has latched, so the buffer it left is free. */
+	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	if (error != 0) {
+		xe_native_fail(native, "a flip did not latch");
+		return EIO;
+	}
+
+	/* A shared frame the plane reads where it lies needs no copy. */
+	if (blob != 0) {
+		error = xe_native_direct(native, frame, layout, &surface);
+		if (error == 0) {
+			desktop->surface = surface;
+			desktop->stride = layout->stride;
+			desktop->format = layout->format;
+			desktop->tile4 = layout->tile4;
+			native->direct_frames++;
+
+			/* Succeeded: the frame is bound for the plane. */
+			return 0;
+		}
+	}
+
+	/* Any other frame is copied into the buffer the plane does not show. */
+	xe_native_copy(native, frame, layout);
+	desktop->surface = (uint32_t)native->buffers[native->back].ggtt_address;
+	desktop->stride = native->buffer_stride;
+	desktop->format = layout->format;
+	desktop->tile4 = 0;
+	native->back ^= 1U;
+	native->copied_frames++;
+
+	/* Succeeded: the buffer is ready for the plane. */
 	return 0;
 }
 
@@ -3087,6 +3245,8 @@ xe_native_timing_restore(
 	native->refresh_now = entry->refresh_millihz;
 	if (native->evade.vtotal != 0U)
 		native->evade.vtotal = (entry->vertical >> 16) + 1U;
+	if (native->planes_evade.vtotal != 0U)
+		native->planes_evade.vtotal = (entry->vertical >> 16) + 1U;
 }
 
 /*
