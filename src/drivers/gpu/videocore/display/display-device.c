@@ -152,6 +152,7 @@ static int output_device(void *opaque, void *private_session, struct gpu_device_
 static int output_constraints(void *opaque, void *private_session, struct gpu_scanout_constraints *request);
 static int find_output(const struct display_device *controller, uint32_t identifier, uint64_t generation);
 static int restore_console(struct display_device *controller);
+static int output_console_surface(void *opaque, struct kern_boot_framebuffer *surface);
 static int copy_frame(struct display_device *controller, struct display_session *session, const struct display_resource *resource, const struct gpu_display_present *request, struct drv_bcm2711_boot_screen *frame);
 static int observe_frames(struct bcm2711_display *display);
 static void bind_operations(struct display_device *controller);
@@ -1013,16 +1014,12 @@ static int
 restore_console(
 	struct display_device *controller)
 {
-	struct bcm2711_flip_status status;
+	bool shown;
 	int error;
 
 	/* A confirmed console that names nothing needs no hardware transaction. */
-	bcm2711_display_flip_snapshot(controller->native, &status);
-	if (!status.uncertain &&
-	    status.active_list == 43U &&
-	    status.pending_count == 0 &&
-	    status.primary.hold == NULL &&
-	    status.retiring_count == 0)
+	shown = bcm2711_display_flip_console_shown(controller->native);
+	if (shown)
 		return 0;
 
 	/* An uncertain restore keeps private targets and shared allocations alive in the flip state. */
@@ -1031,6 +1028,67 @@ restore_console(
 		return error;
 
 	/* Succeeded: another lease may reuse the private copy buffers. */
+	return 0;
+}
+
+/*
+ * Answers the GPU core's question whether the boot framebuffer is shown
+ * again as it was, so the text console may draw on it.
+ *
+ * It is when the firmware's screen is the one this controller scans out, no
+ * lease is held, and the hardware shows the console list the firmware lit
+ * with nothing of a lease pending or borrowed.  A restore that could not
+ * prove the console list leaves the answer busy; the console then stays off.
+ */
+static int
+output_console_surface(
+	void *opaque,
+	struct kern_boot_framebuffer *surface)
+{
+	struct kern_boot_framebuffer boot;
+	struct gpu_console_scan scan;
+	struct display_device *controller;
+	int found;
+	int error;
+
+	controller = opaque;
+
+	/* The screen the platform handed over, to compare with the one this controller scans out. */
+	kern_memset(&boot, 0, sizeof(boot));
+	found = drv_gpu_boot_framebuffer(&boot);
+
+	/* Reads the lease and the list together. */
+	mutex_lock(&controller->mutex);
+
+	/* The firmware's screen is this controller's when its address is the one the display scans out. */
+	scan.on_device = 0U;
+	if (found == 0 && boot.physical_base == controller->native->screen.physical)
+		scan.on_device = 1U;
+
+	/* A lease is held while the controller has an owner. */
+	scan.leased = 0U;
+	if (controller->owner != NULL)
+		scan.leased = 1U;
+
+	/* Nothing in this display stops for good the way a broken one does. */
+	scan.failed = 0U;
+
+	/* The hardware shows the console list when no record, image or uncertain restore remains. */
+	scan.shows_boot = 0U;
+	if (bcm2711_display_flip_console_shown(controller->native))
+		scan.shows_boot = 1U;
+
+	mutex_unlock(&controller->mutex);
+
+	/* Orders the four facts into the answer. */
+	error = drv_gpu_console_answer(&scan);
+	if (error != 0)
+		return error;
+
+	/* Fills the screen the hardware scans out, which is the boot framebuffer. */
+	*surface = boot;
+
+	/* Succeeded: the boot framebuffer is shown as it was. */
 	return 0;
 }
 
@@ -1516,6 +1574,7 @@ bind_operations(
 	controller->display_operations.commit = output_commit;
 	controller->display_operations.overlay_info = output_overlay_info;
 	controller->display_operations.edid = output_edid;
+	controller->display_operations.console_surface = output_console_surface;
 
 	/* Publishes checked foreign native imports with actual physical constraints. */
 	controller->scanout_operations.query_device = output_device;

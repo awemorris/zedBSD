@@ -1360,6 +1360,39 @@ bcm2711_display_flip_snapshot(
 }
 
 /*
+ * Tells whether the console list is the one the hardware shows now and no
+ * record, borrowed image or uncertain restore remains.  An uninitialized
+ * display shows nothing.
+ */
+bool
+bcm2711_display_flip_console_shown(
+	struct bcm2711_display *display)
+{
+	unsigned long enabled;
+	bool shown;
+
+	/* An uninitialized display has no guard and shows nothing of the driver's. */
+	if (!display->flip.initialized)
+		return false;
+
+	/* Reads one coherent observation under the guard. */
+	enabled = spin_lock_irqsave(&display->flip.guard);
+
+	shown = false;
+	if (!display->flip.uncertain &&
+	    display->flip.active_list == console_list(display) &&
+	    display->flip.pending_count == 0 &&
+	    display->flip.primary.hold == NULL &&
+	    display->flip.retiring_count == 0)
+		shown = true;
+
+	spin_unlock_irqrestore(&display->flip.guard, enabled);
+
+	/* Succeeded: whether the console list is shown as it was. */
+	return shown;
+}
+
+/*
  * Observes the selected PV's frame with the caller's guard held.
  *
  * The current-list register says which published list the hardware took:
