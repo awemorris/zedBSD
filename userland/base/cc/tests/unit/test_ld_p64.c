@@ -32,6 +32,9 @@
 #include "lib/zc_elf.h"
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
+#include "ir/ir.h"
+#include "cg/cg.h"
+#include "as/as.h"
 #include "ld/ld.h"
 
 /* A 64-bit number from its two halves (C90 has no 64-bit constants). */
@@ -1399,6 +1402,299 @@ test_program(void)
 	remove(output);
 }
 
+/*
+ * Compiles IR text to an object of the 64-bit target: the instruction selection makes assembly text, and the
+ * assembler makes the object.  shared is what the driver tells the module for code that may go into a shared object.
+ */
+static void
+compile_ir_object(
+	const char *ir_text,
+	int shared,
+	struct zc_obj *object)
+{
+	struct ir_module module;
+	struct zc_diag diag;
+	struct zc_buf assembly;
+	int status;
+
+	/* Reads the module. */
+	zc_diag_init(&diag, "test_ld_p64", NULL);
+	ir_module_init(&module, &zc_target_ppc64, &diag);
+	status = ir_parse(ir_text, strlen(ir_text), "case.ir", &module);
+	CHECK_I64(status, 0);
+
+	/* Compiles it to assembly text and assembles that. */
+	zc_buf_init(&assembly);
+	zc_obj_init(object, &zc_target_ppc64);
+	if (status == 0) {
+		module.may_be_shared = shared;
+		status = cg_compile(&module, 0, &assembly, &diag);
+		CHECK_I64(status, 0);
+	}
+
+	if (status == 0) {
+		status = as_assemble("case.s", (const char *)assembly.data, assembly.length, &zc_target_ppc64, object, &diag);
+		CHECK_I64(status, 0);
+	}
+
+	zc_buf_free(&assembly);
+	ir_module_free(&module);
+}
+
+/*
+ * Links one or two objects as a static executable: the linker's status, with the output read into facts and the
+ * diagnostics into text.  second may be NULL.
+ */
+static int
+link_two_objects(
+	struct zc_obj *first,
+	struct zc_obj *second,
+	struct output_facts *facts,
+	char *text,
+	size_t text_size)
+{
+	struct lk_options options;
+	struct lk_input inputs[2];
+	struct zc_diag diag;
+	FILE *log;
+	char output[256];
+	size_t count;
+	int status;
+
+	/* The real relocation part of the target, the executable kind. */
+	lk_options_init(&options, &zc_target_ppc64);
+	options.kind = LK_OUTPUT_EXEC;
+	file_path(output, sizeof(output), "isel-out");
+	options.output = output;
+	memset(inputs, 0, sizeof(inputs));
+	inputs[0].object = first;
+	inputs[0].name = "first.o";
+	count = 1;
+	if (second != NULL) {
+		inputs[1].object = second;
+		inputs[1].name = "second.o";
+		count = 2;
+	}
+
+	/* The link, with its diagnostics kept. */
+	log = tmpfile();
+	CHECK(log != NULL);
+	zc_diag_init(&diag, "test_ld_p64", log);
+	status = lk_link(&options, inputs, count, &diag);
+	diag_text(log, text, text_size);
+	fclose(log);
+
+	/* The output, when there is one. */
+	facts->length = read_file(output, facts->bytes);
+	if (facts->length != 0)
+		read_facts(facts);
+
+	remove(output);
+	return status;
+}
+
+/* The register a word of an instruction names in its first field (RT or RS). */
+static uint32_t
+field_rt(
+	uint32_t word)
+{
+	return (word >> 21) & 31U;
+}
+
+/* The register a word of an instruction names in its second field (RA). */
+static uint32_t
+field_ra(
+	uint32_t word)
+{
+	return (word >> 16) & 31U;
+}
+
+/* The word of addis rt, ra, immediate and of addi rt, ra, immediate with the register fields left out. */
+#define ADDIS_WORD(ra, immediate)	(0x3c000000UL | ((uint32_t)(ra) << 16) | (uint32_t)(immediate))
+#define ADDI_WORD(ra, immediate)	(0x38000000UL | ((uint32_t)(ra) << 16) | (uint32_t)(immediate))
+
+/* The instruction word of nop (ori 0, 0, 0), which the linker's rewrite leaves where it removes an instruction. */
+#define NOP		0x60000000UL
+
+/* The registers the sequences name: the thread pointer r13 and r3, in which the dynamic model finds the address. */
+#define THREAD_POINTER	13U
+#define R3		3U
+
+/*
+ * The modules of the sequence tests: a 0xf000-byte pad before the variable, so that the variable is 0xf000 into the
+ * template, which is 0x8000 from the thread pointer, where the sign of the low half and the adjustment of the high
+ * half both show.  The function _start returns the address of the variable plus 8.
+ */
+static const char link_pad_and_variable[] =
+	"object $pad size 61440 align 16 global tls zero\n"
+	"object $t size 16 align 16 global tls zero\n";
+static const char link_function_local[] =
+	"func $_start global () -> i64 {\n"
+	"b0:\n"
+	"  v1 = globaladdr $t+8\n"
+	"  ret v1\n"
+	"}\n";
+static const char link_function_external[] =
+	"declare object $t tls\n"
+	"func $_start global () -> i64 {\n"
+	"b0:\n"
+	"  v1 = globaladdr $t+8\n"
+	"  ret v1\n"
+	"}\n";
+
+/*
+ * Compiles a function for one model and links it, then returns the words of its code.
+ *
+ * external makes the variable another object's, so that the compiled function uses the initial-exec sequence (the
+ * other object holds the pad and the variable); shared makes it the general-dynamic sequence.
+ */
+static struct output_facts *
+link_isel_function(
+	int external,
+	int shared)
+{
+	struct zc_obj first;
+	struct zc_obj second;
+	struct output_facts *facts;
+	char ir_text[1024];
+	char text[1024];
+	int status;
+
+	/* The function, and the pad and variable in the same module or in another. */
+	if (external) {
+		compile_ir_object(link_function_external, shared, &first);
+		compile_ir_object(link_pad_and_variable, 0, &second);
+	} else {
+		strcpy(ir_text, link_pad_and_variable);
+		strcat(ir_text, link_function_local);
+		compile_ir_object(ir_text, shared, &first);
+	}
+
+	/* The link is clean and makes a file with the code at the start of the text. */
+	facts = zc_xmalloc(sizeof(*facts));
+	status = link_two_objects(&first, external ? &second : NULL, facts, text, sizeof(text));
+	CHECK_I64(status, 0);
+	CHECK_STR(text, "");
+	CHECK(facts->length > TEXT_OFFSET + 64U);
+	CHECK_U64(facts->text_address, TEXT_ADDRESS);
+	zc_obj_free(&first);
+	if (external)
+		zc_obj_free(&second);
+
+	return facts;
+}
+
+/*
+ * The sequences the instruction selection makes, linked as a static executable: local-exec is left as it is with the
+ * value of the offset filled in, and general-dynamic and initial-exec are rewritten to local-exec.
+ *
+ * The variable is 0xf000 into the template, so its offset from the thread pointer is 0xf000 - 0x7000 = 0x8000 ([ELFV2]
+ * 3.7.4 and the bias of this system's thread pointer), and the function adds 8 to the address.  The halves are worked
+ * out from the definition: high 1 (0x8000 adjusted), low 0x8000 (negative as a half, so the high half is raised).
+ *
+ * Local-exec, after the 8 bytes of the entry that sets r2: addis rd, r13, 1; addi rd, rd, 0x8008 (the addend is part
+ * of the value: 0x8008 has high half 1 and low half 0x8008).
+ * Initial-exec: nop (the addis of the table's address); addis rt, r13, 1 (the load, rewritten); addi rd, rt, 0x8000 (the
+ * add of r13, rewritten); addi rd, rd, 8.
+ * General-dynamic: nop (addis r3, r2); addis r3, r13, 1 (the addi); nop (the call); addi r3, r3, 0x8000 (the nop after
+ * the call), then mr rd, r3 and addi rd, rd, 8, with no call left.
+ */
+static void
+test_isel_static_link(void)
+{
+	struct output_facts *facts;
+	const unsigned char *code;
+	uint32_t words[64];
+	uint32_t word_count;
+	uint32_t index;
+	uint32_t found;
+	uint32_t next;
+	uint32_t matches;
+	uint32_t destination;
+	uint32_t table;
+	uint64_t offset;
+
+	/* The offset of the variable from the thread pointer, and its two halves, worked from the definitions. */
+	offset = 0xf000U - 0x7000U;
+	CHECK_U64(ha16(offset), 1);
+	CHECK_U64(lo16(offset), 0x8000U);
+	CHECK_U64(ha16(offset + 8U), 1);
+	CHECK_U64(lo16(offset + 8U), 0x8008U);
+
+	/* Local-exec: the two instructions of the function, with the high half and the low half of the offset plus the addend. */
+	facts = link_isel_function(0, 0);
+	code = facts->bytes + TEXT_OFFSET;
+	for (index = 0; index < 64U; index++)
+		words[index] = get32(code + 4U * index);
+
+	CHECK_U64(words[2] & 0xfc1fffffUL, ADDIS_WORD(THREAD_POINTER, ha16(offset + 8U)));
+	destination = field_rt(words[2]);
+	CHECK_U64(words[3], ADDI_WORD(destination, lo16(offset + 8U)) | (destination << 21));
+	free(facts);
+
+	/* Initial-exec: the word of the table is not read, the thread pointer is added by the high half and the low half. */
+	facts = link_isel_function(1, 0);
+	code = facts->bytes + TEXT_OFFSET;
+	for (index = 0; index < 64U; index++)
+		words[index] = get32(code + 4U * index);
+
+	CHECK_U64(words[2], NOP);
+	CHECK_U64(words[3] & 0xfc1fffffUL, ADDIS_WORD(THREAD_POINTER, ha16(offset)));
+	table = field_rt(words[3]);
+	CHECK_U64(words[4] & 0xfc00ffffUL, ADDI_WORD(0, lo16(offset)));
+	CHECK_U64(field_ra(words[4]), table);
+	destination = field_rt(words[4]);
+	CHECK_U64(words[5], ADDI_WORD(destination, 8) | (destination << 21));
+	free(facts);
+
+	/* General-dynamic: the four words of the sequence are rewritten and no call is left in the function. */
+	facts = link_isel_function(0, 1);
+	code = facts->bytes + TEXT_OFFSET;
+	word_count = 64U;
+	for (index = 0; index < word_count; index++)
+		words[index] = get32(code + 4U * index);
+
+	matches = 0;
+	found = 0;
+	for (index = 0; index + 4U <= word_count; index++) {
+		if (words[index] != NOP)
+			continue;
+
+		if (words[index + 1] != (ADDIS_WORD(THREAD_POINTER, ha16(offset)) | (R3 << 21)))
+			continue;
+
+		if (words[index + 2] != NOP)
+			continue;
+
+		if (words[index + 3] != (ADDI_WORD(R3, lo16(offset)) | (R3 << 21)))
+			continue;
+
+		matches++;
+		found = index;
+	}
+
+	CHECK_U64(matches, 1);
+	if (matches == 1) {
+		/* The offset is added to r3 in place, or the result is first copied from r3 into another register and the offset added there. */
+		destination = R3;
+		next = found + 4U;
+		if (words[next] != (ADDI_WORD(R3, 8) | (R3 << 21))) {
+			CHECK_U64(words[next] & 0xffe0ffffUL, 0x7c601b78UL);
+			destination = field_ra(words[next]);
+			next++;
+			CHECK_U64(words[next], ADDI_WORD(destination, 8) | (destination << 21));
+		}
+	}
+
+	/* No word of the function is a call (a branch with the link bit). */
+	for (index = 0; index < word_count; index++) {
+		if ((words[index] >> 26) == 18U)
+			CHECK_U64(words[index] & 1U, 0);
+	}
+
+	free(facts);
+}
+
 int
 main(void)
 {
@@ -1421,6 +1717,7 @@ main(void)
 	test_initial_exec_forms();
 	test_sequences_refused();
 	test_program();
+	test_isel_static_link();
 
 	/* The summary line the runner reads. */
 	status = check_report("test_ld_p64");

@@ -162,6 +162,22 @@ print_register(
 		zc_buf_puts(out, "%?");
 }
 
+/* Returns the word that follows a symbol operand and says how the symbol is reached. */
+static const char *
+reference_name(
+	enum cg_sym_ref ref)
+{
+	/* A call, and a distance from the thread pointer. */
+	if (ref == CG_REF_CALL)
+		return "call";
+
+	if (ref == CG_REF_TLS_LE)
+		return "tls_le";
+
+	/* Any other symbol is named by its address. */
+	return "pcrel";
+}
+
 /* Writes one operand of an instruction. */
 static void
 print_operand(
@@ -234,7 +250,7 @@ print_operand(
 
 	case CG_OPD_SYM:
 		symbol = ir_symbol_at(module, operand->u.sym.symbol - 1);
-		zc_buf_printf(out, "$%s%+ld %s", symbol->name, (long)operand->u.sym.addend, operand->u.sym.ref == CG_REF_CALL ? "call" : "pcrel");
+		zc_buf_printf(out, "$%s%+ld %s", symbol->name, (long)operand->u.sym.addend, reference_name(operand->u.sym.ref));
 		break;
 
 	case CG_OPD_BLOCK:
@@ -1341,6 +1357,197 @@ test_text_symbol_pair(void)
 	};
 
 	expect_function("symbol pair", ir, "f", expected);
+}
+
+/*
+ * Checks the local-exec model: a thread-local symbol is the thread pointer r2 plus a constant, as the high half added to
+ * r2 and then the low half, with the offset in the relocation of both halves; a symbol this module does not define is
+ * made the same way, since the link is static; a load through the address has its own offset as its displacement.
+ *
+ * Values referenced: [PPC32ABI] thread-local storage (the @tprel@ha and @tprel@l halves of the offset from the thread pointer r2).
+ */
+static void
+test_p32_tls_local_exec(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"declare object $e tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		"func $g global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t+8",
+		"  ret v1",
+		"}",
+		"func $h global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $e",
+		"  ret v1",
+		"}",
+		"func $k global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $t+0 tls_le",
+		"1: ADDI v0.4, v0.4, $t+0 tls_le",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_offset[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $t+8 tls_le",
+		"1: ADDI v0.4, v0.4, $t+8 tls_le",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_external[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $e+0 tls_le",
+		"1: ADDI v0.4, v0.4, $e+0 tls_le",
+		"1: MR %r3.4, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const expected_load[] = {
+		"0: B b1",
+		"1: ADDIS v0.4, %r2.4, $t+0 tls_le",
+		"1: ADDI v0.4, v0.4, $t+0 tls_le",
+		"1: LOAD v1.4, [v0+4].4",
+		"1: MR %r3.4, v1.4",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	expect_function("tls local exec", ir, "f", expected);
+	expect_function("tls local exec with an offset", ir, "g", expected_offset);
+	expect_function("tls of another module", ir, "h", expected_external);
+	expect_function("tls load", ir, "k", expected_load);
+}
+
+/* Lowers a function of a module that may go into a shared object, and checks that the general-dynamic model is refused with a report that names it. */
+static void
+test_p32_tls_general_dynamic_refused(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	char line[512];
+	int status;
+	int found;
+
+	fixture_parse(&fx, ir);
+	if (fx.parsed) {
+		fx.module.may_be_shared = 1;
+		fx.ir = fixture_function(&fx, "f");
+		cg_func_init(&fx.func, &fx.arena, "f");
+		fx.lowered = 1;
+		status = p32_cg_target_ops.lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+		CHECK_I64(status, -1);
+
+		/* The report names the model that is not selected. */
+		fflush(fx.log);
+		rewind(fx.log);
+		found = 0;
+		while (fgets(line, (int)sizeof(line), fx.log) != NULL) {
+			if (strstr(line, "general-dynamic") != NULL)
+				found = 1;
+		}
+
+		CHECK(found);
+	}
+
+	fixture_close(&fx);
+}
+
+/*
+ * Compiles the module to assembly text and assembles it, and checks the relocations of the code in order: the types
+ * are those of the local-exec sequence, each at the half-word of its instruction (the instruction's offset plus 2),
+ * with the symbol and the addend of the access.
+ *
+ * Values referenced: [PPC32ABI] thread-local storage (R_PPC_TPREL16_HA and R_PPC_TPREL16_LO) and the numbers in the
+ * relocation table of the ABI.
+ */
+static void
+test_p32_tls_relocations(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t+8",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	struct fixture fx;
+	struct zc_buf text;
+	struct zc_obj obj;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	uint32_t text_index;
+	int status;
+
+	fixture_parse(&fx, ir);
+	if (!fx.parsed) {
+		fixture_close(&fx);
+		return;
+	}
+
+	/* Writes the assembly text of the module and assembles it. */
+	zc_buf_init(&text);
+	zc_obj_init(&obj, &zc_target_ppc32);
+	status = cg_compile(&fx.module, 0, &text, &fx.diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		status = as_assemble("case.s", (const char *)text.data, text.length, &zc_target_ppc32, &obj, &fx.diag);
+		CHECK_I64(status, 0);
+	}
+
+	/* The two halves: the high half first, 4 bytes before the low half, both against the symbol with the offset as the addend. */
+	if (status == 0) {
+		text_index = zc_obj_find_section(&obj, ".text");
+		CHECK(text_index != ZC_OBJ_NONE);
+		section = zc_obj_section_at(&obj, text_index);
+		CHECK_U64(section->relocs.count, 2);
+		if (section->relocs.count == 2) {
+			reloc = (const struct zc_obj_reloc *)zc_vec_at((struct zc_vec *)&section->relocs, 0);
+			symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+			CHECK_U64(reloc->type, ZC_R_PPC_TPREL16_HA);
+			CHECK_STR(symbol->name, "t");
+			CHECK_I64(reloc->addend, 8);
+			CHECK_U64(reloc->offset, 2);
+
+			reloc = (const struct zc_obj_reloc *)zc_vec_at((struct zc_vec *)&section->relocs, 1);
+			symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+			CHECK_U64(reloc->type, ZC_R_PPC_TPREL16_LO);
+			CHECK_STR(symbol->name, "t");
+			CHECK_I64(reloc->addend, 8);
+			CHECK_U64(reloc->offset, 6);
+		}
+	}
+
+	zc_obj_free(&obj);
+	zc_buf_free(&text);
+	fixture_close(&fx);
 }
 
 /* Checks the aggregates: an argument copied to a slot of the caller, a small result stored by the pieces its alignment allows, and a parameter copied from the pointer. */
@@ -2461,6 +2668,15 @@ test_p32_atomic_isel(void)
 #define SYMBOLS_ADDRESS		0x30000U
 #define SYMBOL_SPACING		0x1000U
 
+/*
+ * The thread-local block of the simulated thread, and the thread pointer r2, which is 0x7000 bytes past the start of
+ * the block (variant I).  The variable of a symbol is at a distance from the start of the block that the symbol's
+ * number gives.
+ */
+#define TLS_BLOCK_ADDRESS	0x3a000U
+#define TLS_BIAS		0x7000U
+#define THREAD_POINTER		(TLS_BLOCK_ADDRESS + TLS_BIAS)
+
 /* The most instructions one run may execute, and the most calls it may record. */
 #define RUN_LIMIT		200000U
 #define CALL_LIMIT		8U
@@ -2571,11 +2787,22 @@ opd_get(
 	return (uint32_t)inst->op[position].u.imm;
 }
 
-/* Returns the address of a symbol operand. */
+/* Returns the distance of the variable of a thread-local symbol from the start of the thread-local block. */
+static uint32_t
+tls_block_offset(
+	uint32_t symbol)
+{
+	return 0x20U + 0x100U * (symbol - 1U);
+}
+
+/* Returns the address of a symbol operand, or for a thread-local reference the distance of the variable and the addend from the thread pointer. */
 static uint32_t
 symbol_address(
 	const struct cg_operand *operand)
 {
+	if (operand->u.sym.ref == CG_REF_TLS_LE)
+		return tls_block_offset((uint32_t)operand->u.sym.symbol) - TLS_BIAS + (uint32_t)operand->u.sym.addend;
+
 	return SYMBOLS_ADDRESS + SYMBOL_SPACING * (uint32_t)(operand->u.sym.symbol - 1) + (uint32_t)operand->u.sym.addend;
 }
 
@@ -2762,6 +2989,10 @@ check_fields(
 		break;
 
 	case PPC_ADDIS:
+		if (inst->op[2].kind == CG_OPD_IMM)
+			is_signed16 = 1;
+		break;
+
 	case PPC_SUBFIC:
 	case PPC_MULLI:
 		is_signed16 = 1;
@@ -3040,7 +3271,10 @@ execute_data(
 		break;
 
 	case PPC_ADDIS:
-		reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + ((uint32_t)inst->op[2].u.imm << 16));
+		if (inst->op[2].kind == CG_OPD_SYM)
+			reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + (((symbol_address(&inst->op[2]) + 0x8000U) >> 16) << 16));
+		else
+			reg_put(m, inst->op[0].u.reg, opd_get(m, inst, 1) + ((uint32_t)inst->op[2].u.imm << 16));
 		break;
 
 	case PPC_ADD:
@@ -3419,6 +3653,9 @@ machine_start(
 	/* The stack pointer, and at its start the back chain: the caller's stack pointer. */
 	m->regs[PPC_R1] = FRAME_ADDRESS;
 	guest_write(m, FRAME_ADDRESS, 4, CALLER_ADDRESS);
+
+	/* The thread pointer is the machine's. */
+	m->regs[PPC_R2] = THREAD_POINTER;
 }
 
 /* Sets the first argument registers of a run, and the words of the caller's parameter area. */
@@ -4189,6 +4426,77 @@ test_semantic_symbol(void)
 	if (prepare(&fx, text)) {
 		symbol = ir_symbol_find(&fx.module, "g");
 		check_pair("symbol", 0, 0, run_words(&fx, "symbol", none, 0) >> 32, SYMBOLS_ADDRESS + SYMBOL_SPACING * symbol + 40000);
+	}
+
+	fixture_close(&fx);
+}
+
+/*
+ * Checks the address of a thread-local symbol: the thread pointer r2 plus the distance of the variable (the two
+ * halves, with the high half adjusted for the sign of the low half, for offsets that are small, negative and past 16
+ * bits) is the start of the thread-local block plus the variable's place in it and the offset, and a load through the
+ * address reads the variable.  The thread pointer is not changed.
+ */
+static void
+test_semantic_tls(void)
+{
+	static const int offsets[4] = { 0, 8, -12, 70000 };
+	char text[512];
+	char name[64];
+	struct fixture fx;
+	struct machine *m;
+	uint32_t none[1];
+	uint32_t symbol;
+	uint32_t variable;
+	unsigned trial;
+	unsigned external;
+
+	none[0] = 0;
+	m = &the_machine;
+
+	/* A symbol this module defines and one it does not, each with the offsets. */
+	for (external = 0;
+	     external < 2;
+	     external++) {
+		for (trial = 0;
+		     trial < 4;
+		     trial++) {
+			sprintf(text,
+				"object $t size 65536 align 8 global tls zero\n"
+				"declare object $e tls\n"
+				"func $f global () -> i32 {\n"
+				"b0:\n"
+				"  v1 = globaladdr $%s%+d\n"
+				"  ret v1\n"
+				"}\n",
+				external ? "e" : "t",
+				offsets[trial]);
+			sprintf(name, "tls %s offset %d", external ? "external" : "defined", offsets[trial]);
+			if (prepare(&fx, text)) {
+				symbol = ir_symbol_find(&fx.module, external ? "e" : "t");
+				check_pair(name, 0, 0, run_words(&fx, name, none, 0) >> 32, (uint32_t)(TLS_BLOCK_ADDRESS + tls_block_offset(symbol + 1) + (uint32_t)offsets[trial]));
+				CHECK_U64(m->regs[PPC_R2], THREAD_POINTER);
+			}
+
+			fixture_close(&fx);
+		}
+	}
+
+	/* A load through the address of the variable reads the variable. */
+	sprintf(text,
+		"object $t size 65536 align 8 global tls zero\n"
+		"func $f global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = load.i32 [$t+4] align 4\n"
+		"  ret v1\n"
+		"}\n");
+	if (prepare(&fx, text)) {
+		symbol = ir_symbol_find(&fx.module, "t");
+		variable = TLS_BLOCK_ADDRESS + tls_block_offset(symbol + 1);
+		machine_start(m, &fx);
+		guest_write(m, variable + 4U, 4, 0x600dcafeU);
+		if (machine_run(m, "tls load") == 0)
+			CHECK_U64(m->regs[PPC_R3], 0x600dcafeU);
 	}
 
 	fixture_close(&fx);
@@ -5380,6 +5688,9 @@ main(void)
 	test_text_call_indirect();
 	test_text_symbol();
 	test_text_symbol_pair();
+	test_p32_tls_local_exec();
+	test_p32_tls_general_dynamic_refused();
+	test_p32_tls_relocations();
 	test_text_aggregate();
 	test_text_variadic();
 	test_text_pair_switch();
@@ -5398,6 +5709,7 @@ main(void)
 	test_semantic_constant();
 	test_semantic_switch();
 	test_semantic_symbol();
+	test_semantic_tls();
 	test_semantic_call();
 	test_semantic_stack();
 	test_semantic_long_list();

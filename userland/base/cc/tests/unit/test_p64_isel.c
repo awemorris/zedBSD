@@ -209,6 +209,31 @@ print_symbol(
 		zc_buf_printf(out, "%+ld", (long)addend);
 }
 
+/* Returns the word that follows a symbol operand and says how the symbol is reached. */
+static const char *
+reference_name(
+	enum cg_sym_ref ref)
+{
+	/* The kinds of reference the selection makes. */
+	switch (ref) {
+	case CG_REF_CALL:
+		return " call";
+	case CG_REF_GOT:
+		return " got";
+	case CG_REF_TLS_LE:
+		return " tls_le";
+	case CG_REF_TLS_IE:
+		return " tls_ie";
+	case CG_REF_TLS_GD:
+		return " tls_gd";
+	default:
+		break;
+	}
+
+	/* Any other reference is relative to the TOC pointer. */
+	return " toc";
+}
+
 /* Writes one operand of an instruction. */
 static void
 print_operand(
@@ -268,6 +293,11 @@ print_operand(
 
 	case CG_OPD_MEM:
 		zc_buf_putc(out, '[');
+		if (operand->u.mem.symbol != 0) {
+			print_symbol(out, module, operand->u.mem.symbol, 0);
+			zc_buf_printf(out, "%s ", reference_name(operand->u.mem.ref));
+		}
+
 		if (operand->u.mem.slot >= 0)
 			zc_buf_printf(out, "s%ld", (long)operand->u.mem.slot);
 		else
@@ -279,7 +309,7 @@ print_operand(
 
 	case CG_OPD_SYM:
 		print_symbol(out, module, operand->u.sym.symbol, operand->u.sym.addend);
-		zc_buf_puts(out, operand->u.sym.ref == CG_REF_CALL ? " call" : (operand->u.sym.ref == CG_REF_GOT ? " got" : " toc"));
+		zc_buf_puts(out, reference_name(operand->u.sym.ref));
 		break;
 
 	case CG_OPD_BLOCK:
@@ -1579,6 +1609,422 @@ test_symbols(void)
 	expect_function("symbol addresses", ir, expected);
 }
 
+/* Lowers the function f of the IR lines, for a module that may go into a shared object or not, and compares the MIR with the expected lines. */
+static void
+expect_tls_function(
+	const char *case_name,
+	const char *const *ir_lines,
+	int shared,
+	const char *const *expected_lines)
+{
+	struct fixture fx;
+	struct zc_buf actual;
+	struct zc_buf expected;
+	int status;
+
+	/* The module is parsed, told whether it may go into a shared object, and lowered. */
+	status = fixture_parse(&fx, ir_lines);
+	if (status == 0) {
+		fx.module.may_be_shared = shared;
+		status = fixture_lower(&fx, "f");
+	}
+
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		check_memory_operands(&fx.out);
+		zc_buf_init(&actual);
+		print_function(&actual, &fx.module, &fx.out);
+		zc_buf_init(&expected);
+		join_lines(&expected, expected_lines);
+		zc_buf_putc(&expected, 0);
+		compare_text(case_name, (const char *)actual.data, (const char *)expected.data);
+		zc_buf_free(&actual);
+		zc_buf_free(&expected);
+	}
+
+	fixture_free(&fx);
+}
+
+/* Lowers the function f of the IR lines, for a module that may go into a shared object or not, and returns whether the machine function has calls. */
+static int
+tls_function_has_calls(
+	const char *const *ir_lines,
+	int shared)
+{
+	struct fixture fx;
+	int has_calls;
+	int status;
+
+	/* The module is parsed, told whether it may go into a shared object, and lowered. */
+	has_calls = -1;
+	status = fixture_parse(&fx, ir_lines);
+	if (status == 0) {
+		fx.module.may_be_shared = shared;
+		status = fixture_lower(&fx, "f");
+	}
+
+	CHECK_I64(status, 0);
+	if (status == 0)
+		has_calls = fx.out.has_calls;
+
+	fixture_free(&fx);
+	return has_calls;
+}
+
+/*
+ * Checks the local-exec model: a thread-local symbol this module defines, in an object that may not go into a shared
+ * object, is the thread pointer r13 plus a constant, as the high half added to r13 and then the low half.
+ *
+ * Values referenced: [ELFV2] 3.7.3.3 (the local-exec sequence addis r, r13, x@tprel@ha; addi r, r, x@tprel@l).
+ */
+static void
+test_p64_tls_local_exec(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: ADDIS v0.8, %r13.8, $t tls_le",
+		"1: ADDI v0.8, v0.8, $t tls_le",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	expect_tls_function("local exec", ir, 0, expected);
+}
+
+/*
+ * Checks the initial-exec model: a thread-local symbol of another module has its offset in a word of the table, which
+ * is read through r2 and added to the thread pointer by an add that names the symbol.
+ *
+ * Values referenced: [ELFV2] 3.7.3.2 (addis t, r2, x@got@tprel@ha; ld t, x@got@tprel@l(t); add r, t, x@tls).
+ */
+static void
+test_p64_tls_initial_exec(void)
+{
+	static const char *const ir[] = {
+		"declare object $e tls",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $e",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: ADDIS v1.8, %r2.8, $e tls_ie",
+		"1: LOAD v1.8, [$e tls_ie v1+0].8",
+		"1: ADD v0.8, v1.8, $e tls_ie",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	expect_tls_function("initial exec", ir, 0, expected);
+}
+
+/*
+ * Checks the general-dynamic model: an object that may go into a shared object asks __tls_get_addr, with the pair of
+ * words of the symbol in r3 and the call naming the symbol; a call has the parameter save area and the word after it.
+ *
+ * Values referenced: [ELFV2] 3.7.3.1 (addis r3, r2, x@got@tlsgd@ha; addi r3, r3, x@got@tlsgd@l; bl __tls_get_addr(x@tlsgd); nop).
+ */
+static void
+test_p64_tls_general_dynamic(void)
+{
+	static const char *const ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: ADDIS %r3.8, %r2.8, $t tls_gd",
+		"1: ADDI %r3.8, %r3.8, $t tls_gd",
+		"1: BL $t tls_gd, {gpr=1 fpr=0 psa=64}",
+		"1: NOP_AFTER_CALL",
+		"1: MR v0.8, %r3.8",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	expect_tls_function("general dynamic", ir, 1, expected);
+
+	/* The function that makes the call is one that has calls, so that it keeps its return address; a function that makes none is not. */
+	CHECK_I64(tls_function_has_calls(ir, 1), 1);
+	CHECK_I64(tls_function_has_calls(ir, 0), 0);
+}
+
+/*
+ * Checks an offset added to a thread-local address: local-exec puts it in the relocation of both halves, and the other
+ * two models add it after the address is found.
+ */
+static void
+test_p64_tls_offset(void)
+{
+	static const char *const local_ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $t+8",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const local_expected[] = {
+		"0: B b1",
+		"1: ADDIS v0.8, %r13.8, $t+8 tls_le",
+		"1: ADDI v0.8, v0.8, $t+8 tls_le",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const initial_ir[] = {
+		"declare object $e tls",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $e+16",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const initial_expected[] = {
+		"0: B b1",
+		"1: ADDIS v1.8, %r2.8, $e tls_ie",
+		"1: LOAD v1.8, [$e tls_ie v1+0].8",
+		"1: ADD v0.8, v1.8, $e tls_ie",
+		"1: ADDI v0.8, v0.8, $16",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const dynamic_expected[] = {
+		"0: B b1",
+		"1: ADDIS %r3.8, %r2.8, $t tls_gd",
+		"1: ADDI %r3.8, %r3.8, $t tls_gd",
+		"1: BL $t tls_gd, {gpr=1 fpr=0 psa=64}",
+		"1: NOP_AFTER_CALL",
+		"1: MR v0.8, %r3.8",
+		"1: ADDI v0.8, v0.8, $8",
+		"1: MR %r3.8, v0.8",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	expect_tls_function("local exec with an offset", local_ir, 0, local_expected);
+	expect_tls_function("initial exec with an offset", initial_ir, 0, initial_expected);
+	expect_tls_function("general dynamic with an offset", local_ir, 1, dynamic_expected);
+}
+
+/* Checks a load through a thread-local address: the address is made in a register and the load's own offset is its displacement, whether the load names the address or the symbol and an offset. */
+static void
+test_p64_tls_folded_load(void)
+{
+	static const char *const local_ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const local_expected[] = {
+		"0: B b1",
+		"1: ADDIS v0.8, %r13.8, $t tls_le",
+		"1: ADDI v0.8, v0.8, $t tls_le",
+		"1: LOAD v1.4, [v0+4].4",
+		"1: EXTSW %r3.8, v1.4",
+		"1: BLR mask=1",
+		NULL
+	};
+	static const char *const initial_ir[] = {
+		"declare object $e tls",
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = load.i32 [$e+4] align 4",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const initial_expected[] = {
+		"0: B b1",
+		"1: ADDIS v2.8, %r2.8, $e tls_ie",
+		"1: LOAD v2.8, [$e tls_ie v2+0].8",
+		"1: ADD v1.8, v2.8, $e tls_ie",
+		"1: LOAD v0.4, [v1+4].4",
+		"1: EXTSW %r3.8, v0.4",
+		"1: BLR mask=1",
+		NULL
+	};
+
+	expect_tls_function("local exec load", local_ir, 0, local_expected);
+	expect_tls_function("initial exec load named by the symbol", initial_ir, 0, initial_expected);
+}
+
+/* What the relocation of an instruction of a thread-local sequence is: its type, its symbol and addend, and how far after the first one of the sequence it is. */
+struct tls_relocation {
+	uint32_t type;
+	const char *symbol;
+	int64_t addend;
+	uint64_t distance;
+};
+
+/*
+ * Compiles the module of the IR lines to assembly text and assembles it, then compares the relocations of the code
+ * (those that name the TOC base left out, which belong to the entry of the function) with the expected list, in order.
+ */
+static void
+expect_tls_relocations(
+	const char *case_name,
+	const char *const *ir_lines,
+	int shared,
+	const struct tls_relocation *expected,
+	unsigned expected_count)
+{
+	struct fixture fx;
+	struct zc_buf text;
+	struct zc_obj obj;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	uint32_t text_index;
+	uint64_t first;
+	unsigned count;
+	size_t number;
+	int status;
+
+	status = fixture_parse(&fx, ir_lines);
+	if (status != 0) {
+		fixture_free(&fx);
+		return;
+	}
+
+	/* Writes the assembly text of the whole module, and assembles it. */
+	fx.module.may_be_shared = shared;
+	zc_buf_init(&text);
+	zc_obj_init(&obj, &zc_target_ppc64);
+	status = cg_compile(&fx.module, 0, &text, &fx.diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		status = as_assemble("case.s", (const char *)text.data, text.length, &zc_target_ppc64, &obj, &fx.diag);
+		CHECK_I64(status, 0);
+	}
+
+	/* Walks the relocations of the code in order. */
+	if (status == 0) {
+		text_index = zc_obj_find_section(&obj, ".text");
+		CHECK(text_index != ZC_OBJ_NONE);
+		section = zc_obj_section_at(&obj, text_index);
+		count = 0;
+		first = 0;
+		for (number = 0;
+		     number < section->relocs.count;
+		     number++) {
+			reloc = (const struct zc_obj_reloc *)zc_vec_at((struct zc_vec *)&section->relocs, number);
+			symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+			if (strcmp(symbol->name, ".TOC.") == 0)
+				continue;
+
+			if (count == 0)
+				first = reloc->offset;
+
+			if (count < expected_count) {
+				CHECK_U64(reloc->type, expected[count].type);
+				CHECK_STR(symbol->name, expected[count].symbol);
+				CHECK_I64(reloc->addend, expected[count].addend);
+				CHECK_U64(reloc->offset - first, expected[count].distance);
+			}
+
+			count++;
+		}
+
+		/* No relocation is missing or extra. */
+		if (count != expected_count)
+			printf("  in case %s: %u relocations, expected %u\n", case_name, count, expected_count);
+
+		CHECK_U64(count, expected_count);
+	}
+
+	zc_obj_free(&obj);
+	zc_buf_free(&text);
+	fixture_free(&fx);
+}
+
+/*
+ * Checks the relocations of the three models through the assembly text: the types are those of the sequences of the
+ * ABI, each at the half-word of its instruction (the instruction's offset plus 2) or at the instruction itself
+ * (R_PPC64_TLS and R_PPC64_TLSGD, which have no field), and the call of the dynamic model has the marker first and the
+ * branch second.
+ *
+ * Values referenced: [ELFV2] 3.7.3 (Tables 3.3 to 3.5, the relocations of each sequence) and 3.5.3 (the numbers).
+ */
+static void
+test_p64_tls_relocations(void)
+{
+	static const char *const local_ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $t+8",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const initial_ir[] = {
+		"declare object $e tls",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $e",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const dynamic_ir[] = {
+		"object $t size 16 align 8 global tls zero",
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = globaladdr $t",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const struct tls_relocation local_expected[2] = {
+		{ ZC_R_PPC64_TPREL16_HA, "t", 8, 0 },
+		{ ZC_R_PPC64_TPREL16_LO, "t", 8, 4 }
+	};
+	static const struct tls_relocation initial_expected[3] = {
+		{ ZC_R_PPC64_GOT_TPREL16_HA, "e", 0, 0 },
+		{ ZC_R_PPC64_GOT_TPREL16_LO_DS, "e", 0, 4 },
+		{ ZC_R_PPC64_TLS, "e", 0, 6 }
+	};
+	static const struct tls_relocation dynamic_expected[4] = {
+		{ ZC_R_PPC64_GOT_TLSGD16_HA, "t", 0, 0 },
+		{ ZC_R_PPC64_GOT_TLSGD16_LO, "t", 0, 4 },
+		{ ZC_R_PPC64_TLSGD, "t", 0, 6 },
+		{ ZC_R_PPC64_REL24, "__tls_get_addr", 0, 6 }
+	};
+
+	expect_tls_relocations("local exec relocations", local_ir, 0, local_expected, 2);
+	expect_tls_relocations("initial exec relocations", initial_ir, 0, initial_expected, 3);
+	expect_tls_relocations("general dynamic relocations", dynamic_ir, 1, dynamic_expected, 4);
+}
+
 /* Checks the dynamic stack allocation, the save and the restore of the stack position. */
 static void
 test_stack_allocation(void)
@@ -2711,7 +3157,7 @@ test_complex_split_between_float_and_general_register(void)
 	expect_function("complex split between float and general register", ir, expected);
 }
 
-/* Checks the forms the lowering refuses: an atomic update of a byte, thread-local objects and extended floating types are reported as errors. */
+/* Checks the forms the lowering refuses: an atomic update of a byte, a compare-exchange of a halfword and extended floating types are reported as errors. */
 static void
 test_refusals(void)
 {
@@ -2731,15 +3177,6 @@ test_refusals(void)
 		"}",
 		NULL
 	};
-	static const char *const ir_tls[] = {
-		"object $t size 4 align 4 global tls zero",
-		"func $f global () -> i64 {",
-		"b0:",
-		"  v1 = globaladdr $t",
-		"  ret v1",
-		"}",
-		NULL
-	};
 	static const char *const ir_extended[] = {
 		"func $f global () -> void {",
 		"b0:",
@@ -2748,14 +3185,14 @@ test_refusals(void)
 		"}",
 		NULL
 	};
-	static const char *const *const cases[4] = { ir_atomic, ir_halfword, ir_tls, ir_extended };
+	static const char *const *const cases[3] = { ir_atomic, ir_halfword, ir_extended };
 	struct fixture fx;
 	unsigned number;
 	int status;
 
 	/* Each function is parsed, lowered and found to have reported an error. */
 	for (number = 0;
-	     number < 4;
+	     number < 3;
 	     number++) {
 		status = fixture_parse(&fx, cases[number]);
 		if (status == 0) {
@@ -3838,6 +4275,20 @@ test_generated_signatures(void)
 #define SIM_CALLER		(SIM_BASE + 0x14000U)
 #define SIM_FRAME		(SIM_BASE + 0x2c000U)
 
+/*
+ * The thread-local block of the simulated thread, and the thread pointer r13, which is 0x7000 bytes past the start of
+ * the block (variant I).  The variable of a symbol is at a distance from the start of the block that the symbol's
+ * number gives, its word of the table is a distance from the TOC pointer that the number gives (the offset of the
+ * variable from the thread pointer, which the linker would have put there), and its pair of words for the dynamic
+ * model is another distance (the module number 1 and the distance from the start of the block).  The distances are
+ * chosen so that the low half of the second and the third is negative, and the high half is adjusted for it.
+ */
+#define SIM_TLS_BLOCK		(SIM_BASE + 0x34000U)
+#define SIM_TLS_BIAS		0x7000U
+#define SIM_THREAD_POINTER	(SIM_TLS_BLOCK + SIM_TLS_BIAS)
+#define SIM_TLS_WORD_DISTANCE	0x8008U
+#define SIM_TLS_PAIR_DISTANCE	0x8100U
+
 /* The TOC pointer of the function under test and of the module the calls through a pointer reach. */
 #define SIM_TOC			(SIM_SYMBOLS + 0x4000U)
 #define SIM_FOREIGN_TOC		Q(0x7000, 0x12340000U)
@@ -4124,12 +4575,37 @@ sim_slot_address(
 	return SIM_SLOTS + (uint64_t)SIM_SLOT_SPACING * (uint64_t)slot;
 }
 
-/* Returns the address of the symbol (its index plus 1 in the module) and its addend. */
-static uint64_t
-sim_symbol_address(
-	const struct cg_operand *operand)
+/* Returns the distance of the variable of a thread-local symbol from the start of the thread-local block. */
+static int64_t
+sim_tls_block_offset(
+	uint32_t symbol)
 {
-	return SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * (uint64_t)(operand->u.sym.symbol - 1) + (uint64_t)operand->u.sym.addend;
+	return 0x20 + 0x100 * (int64_t)(symbol - 1);
+}
+
+/*
+ * Returns the 32-bit value whose high and low halves a symbol reference makes: the distance from the TOC pointer for
+ * a data symbol, the distance from the thread pointer (and the addend) for local-exec, the distance of the symbol's
+ * word of the table from the TOC pointer for initial-exec, and the distance of its pair of words for general-dynamic.
+ */
+static int64_t
+sim_symbol_value(
+	uint32_t symbol,
+	int64_t addend,
+	enum cg_sym_ref ref)
+{
+	/* A thread-local reference is by its model. */
+	if (ref == CG_REF_TLS_LE)
+		return sim_tls_block_offset(symbol) - (int64_t)SIM_TLS_BIAS + addend;
+
+	if (ref == CG_REF_TLS_IE)
+		return (int64_t)SIM_TLS_WORD_DISTANCE + 8 * (int64_t)(symbol - 1);
+
+	if (ref == CG_REF_TLS_GD)
+		return (int64_t)SIM_TLS_PAIR_DISTANCE + 16 * (int64_t)(symbol - 1);
+
+	/* Any other symbol is a distance from the TOC pointer. */
+	return (int64_t)(SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * (uint64_t)(symbol - 1) + (uint64_t)addend - SIM_TOC);
 }
 
 /* Returns the effective address of a memory operand. */
@@ -4139,6 +4615,12 @@ sim_effective_address(
 	const struct cg_operand *operand)
 {
 	uint64_t base;
+
+	/* The low half of the offset of a thread-local symbol's word of the table, on the register that holds the high half added. */
+	if (operand->u.mem.symbol != 0 && operand->u.mem.ref == CG_REF_TLS_IE) {
+		base = sim_reg_get(m, operand->u.mem.base);
+		return base + (uint64_t)sim_sext((uint64_t)sim_symbol_value(operand->u.mem.symbol, 0, CG_REF_TLS_IE) & 0xffffU, 16);
+	}
 
 	if (operand->u.mem.symbol != 0) {
 		strcpy(m->error, "memory operand through a symbol");
@@ -4155,12 +4637,12 @@ sim_effective_address(
 	return base + (uint64_t)operand->u.mem.disp;
 }
 
-/* The value of a symbol relative to the TOC pointer: what the relocation of the high half and of the low half make of it. */
+/* The value of a symbol operand that a relocation of the high half and of the low half make of it. */
 static int64_t
 sim_toc_offset(
 	const struct cg_operand *operand)
 {
-	return (int64_t)(sim_symbol_address(operand) - SIM_TOC);
+	return sim_symbol_value(operand->u.sym.symbol, operand->u.sym.addend, operand->u.sym.ref);
 }
 
 /* The mask of the bits start to end, numbered from the most significant bit of 64 (wrapping when start is above end). */
@@ -4632,7 +5114,10 @@ sim_execute(
 		break;
 
 	case PPC_ADD:
-		sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) + sim_opd_get(m, inst, 2));
+		if (inst->op[2].kind == CG_OPD_SYM)
+			sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) + sim_reg_get(m, PPC_R13));
+		else
+			sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) + sim_opd_get(m, inst, 2));
 		break;
 
 	case PPC_SUBF:
@@ -4762,6 +5247,22 @@ sim_execute(
 		break;
 
 	case PPC_BL:
+		/* The call that finds a thread-local block: r3 holds the address of the pair of words the symbol has in the table, and the call returns the address of the variable. */
+		if (inst->op[0].u.sym.ref == CG_REF_TLS_GD) {
+			a = sim_reg_get(m, PPC_R3);
+			if (sim_reg_get(m, PPC_R2) != m->toc)
+				strcpy(m->error, "r2 is not the TOC pointer at the thread-local call");
+
+			if (sim_read(m, a, 8) != 1)
+				strcpy(m->error, "the module number of the pair is not 1");
+
+			b = sim_read(m, a + 8, 8);
+			sim_clobber(m);
+			sim_finish_call(m, 0);
+			sim_reg_put(m, PPC_R3, SIM_TLS_BLOCK + b);
+			break;
+		}
+
 		/* The library functions the lowering may call, and any other function is recorded. */
 		name = ir_symbol_at(m->module, inst->op[0].u.sym.symbol - 1)->name;
 		if (strcmp(name, "memcpy") == 0 || strcmp(name, "memset") == 0) {
@@ -4925,10 +5426,12 @@ sim_start(
 	m->regs[PPC_R1] = SIM_FRAME;
 	m->toc = SIM_TOC;
 	m->regs[PPC_R2] = SIM_TOC;
-	for (number = PPC_R13;
+	for (number = PPC_R14;
 	     number <= PPC_R31;
 	     number++)
 		m->regs[number] = SIM_CANARY + number;
+
+	m->regs[PPC_R13] = SIM_THREAD_POINTER;
 
 	for (number = PPC_F14;
 	     number <= PPC_F31;
@@ -4999,7 +5502,9 @@ sim_run(
 		}
 	}
 
-	for (number = PPC_R13;
+	/* The thread pointer is the machine's, and no function changes it. */
+	sim_check(name, "the thread pointer r13", m->regs[PPC_R13], SIM_THREAD_POINTER);
+	for (number = PPC_R14;
 	     number <= PPC_R31;
 	     number++) {
 		sprintf(what, "callee-saved r%u", number);
@@ -6143,6 +6648,129 @@ test_sem_toc_references(void)
 	}
 
 	fixture_free(&fx);
+}
+
+/* Lowers the function f of the IR text for a module that may go into a shared object or not; returns 1 when it is ready to run. */
+static int
+sim_prepare_tls(
+	struct fixture *fx,
+	const char *text,
+	int shared)
+{
+	int status;
+
+	/* The module is parsed and told what the driver would tell it before the function is lowered. */
+	status = fixture_parse_text(fx, text, strlen(text));
+	if (status == 0) {
+		fx->module.may_be_shared = shared;
+		status = fixture_lower(fx, "f");
+	}
+
+	return status == 0;
+}
+
+/*
+ * Checks the address of a thread-local symbol in each model: the same variable is found whether the thread pointer
+ * plus a constant, a word of the table added to the thread pointer, or the call of the dynamic model made the address,
+ * with offsets that are small, negative and past 16 bits, and a load through the address reads the variable.
+ *
+ * The expected address is the start of the thread-local block plus the variable's place in it and the offset.
+ */
+static void
+test_sem_tls(void)
+{
+	static const int64_t offsets[4] = { 0, 8, -12, 70000 };
+	static const char *const model_names[3] = { "local exec", "initial exec", "general dynamic" };
+	struct fixture fx;
+	struct sim *m;
+	char text[512];
+	char name[64];
+	const char *symbol_name;
+	uint64_t variable;
+	uint64_t block_offset;
+	uint32_t symbol;
+	unsigned model;
+	unsigned trial;
+
+	m = &the_sim;
+
+	/* Each model with each offset. */
+	for (model = 0;
+	     model < 3;
+	     model++) {
+		for (trial = 0;
+		     trial < 4;
+		     trial++) {
+			symbol_name = "t";
+			if (model == 1)
+				symbol_name = "e";
+
+			sprintf(text,
+				"%s\n"
+				"func $f global () -> i64 {\n"
+				"b0:\n"
+				"  v1 = globaladdr $%s%+ld\n"
+				"  ret v1\n"
+				"}\n",
+				model == 1 ? "declare object $e tls" : "object $t size 65536 align 8 global tls zero",
+				symbol_name,
+				(long)offsets[trial]);
+			sprintf(name, "%s, offset %ld", model_names[model], (long)offsets[trial]);
+			if (!sim_prepare_tls(&fx, text, model == 2)) {
+				fixture_free(&fx);
+				continue;
+			}
+
+			/* The table the linker would have made: the offset of the variable from the thread pointer, and the pair of the dynamic model. */
+			symbol = ir_symbol_find(&fx.module, symbol_name);
+			block_offset = (uint64_t)sim_tls_block_offset(symbol + 1);
+			sim_start(m, &fx, 0);
+			sim_write(m, SIM_TOC + SIM_TLS_WORD_DISTANCE + 8U * (uint64_t)symbol, 8, block_offset - SIM_TLS_BIAS);
+			sim_write(m, SIM_TOC + SIM_TLS_PAIR_DISTANCE + 16U * (uint64_t)symbol, 8, 1);
+			sim_write(m, SIM_TOC + SIM_TLS_PAIR_DISTANCE + 16U * (uint64_t)symbol + 8U, 8, block_offset);
+			if (sim_run(m, name) == 0)
+				sim_check(name, "the address", m->regs[PPC_R3], SIM_TLS_BLOCK + block_offset + (uint64_t)offsets[trial]);
+
+			fixture_free(&fx);
+		}
+	}
+
+	/* A load through the address of the variable reads the variable, in each model. */
+	for (model = 0;
+	     model < 3;
+	     model++) {
+		symbol_name = "t";
+		if (model == 1)
+			symbol_name = "e";
+
+		sprintf(text,
+			"%s\n"
+			"func $f global () -> i32 {\n"
+			"b0:\n"
+			"  v1 = load.i32 [$%s+4] align 4\n"
+			"  ret v1\n"
+			"}\n",
+			model == 1 ? "declare object $e tls" : "object $t size 65536 align 8 global tls zero",
+			symbol_name);
+		sprintf(name, "%s load", model_names[model]);
+		if (!sim_prepare_tls(&fx, text, model == 2)) {
+			fixture_free(&fx);
+			continue;
+		}
+
+		symbol = ir_symbol_find(&fx.module, symbol_name);
+		block_offset = (uint64_t)sim_tls_block_offset(symbol + 1);
+		variable = SIM_TLS_BLOCK + block_offset;
+		sim_start(m, &fx, 0);
+		sim_write(m, SIM_TOC + SIM_TLS_WORD_DISTANCE + 8U * (uint64_t)symbol, 8, block_offset - SIM_TLS_BIAS);
+		sim_write(m, SIM_TOC + SIM_TLS_PAIR_DISTANCE + 16U * (uint64_t)symbol, 8, 1);
+		sim_write(m, SIM_TOC + SIM_TLS_PAIR_DISTANCE + 16U * (uint64_t)symbol + 8U, 8, block_offset);
+		sim_write(m, variable + 4, 4, 0x600dcafeU);
+		if (sim_run(m, name) == 0)
+			sim_check(name, "the loaded value", m->regs[PPC_R3], 0x600dcafeU);
+
+		fixture_free(&fx);
+	}
 }
 
 /* Checks the calls through a pointer and the TOC pointer: the address goes to r12 and the count register, r2 is saved in the TOC word of the frame before the call and loaded back after it, so a reference to a global after the call still finds it; the same after a direct call, whose nop the linker may rewrite. */
@@ -7405,6 +8033,12 @@ main(void)
 	test_conservative_forms();
 	test_variable_argument_small_and_floating();
 	test_symbols();
+	test_p64_tls_local_exec();
+	test_p64_tls_initial_exec();
+	test_p64_tls_general_dynamic();
+	test_p64_tls_offset();
+	test_p64_tls_folded_load();
+	test_p64_tls_relocations();
 	test_stack_allocation();
 	test_variable_arguments();
 	test_float_values_and_fusion();
@@ -7426,6 +8060,7 @@ main(void)
 	test_sem_aggregates();
 	test_sem_aggregate_results();
 	test_sem_toc_references();
+	test_sem_tls();
 	test_sem_indirect_calls();
 	test_sem_variable_arguments();
 	test_sem_long_lists();

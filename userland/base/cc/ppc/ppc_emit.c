@@ -554,6 +554,15 @@ ppc_emit_memory(
 	if (mem->index != CG_REG_NONE)
 		zc_internal_error(__FILE__, __LINE__, "indexed memory operand in a displacement form");
 
+	/* The 64-bit CPU reads the offset of a thread-local symbol through the low half of the address of its word of the table: name@got@tprel@l(base). */
+	if (mem->symbol != 0 && mem->ref == CG_REF_TLS_IE && state->is_64 && mem->base != CG_REG_NONE) {
+		cg_emit_symbol_name(state->module, mem->symbol, out);
+		zc_buf_puts(out, "@got@tprel@l(");
+		ppc_emit_register(out, mem->base);
+		zc_buf_putc(out, ')');
+		return;
+	}
+
 	/* The slot of a symbol in the global offset table is named from the table's pointer: name@got(base). */
 	if (mem->symbol != 0) {
 		if (mem->ref != CG_REF_GOT || state->is_64 || mem->base == CG_REG_NONE)
@@ -607,9 +616,13 @@ ppc_emit_symbol(
 	else if (addend < 0)
 		zc_buf_printf(out, "%ld", (long)addend);
 
-	/* A whole symbol has no modifier. */
-	if (part == 0)
+	/* A whole symbol has no modifier, except the one an initial-exec add names to stand for the thread pointer. */
+	if (part == 0) {
+		if (operand->u.sym.ref == CG_REF_TLS_IE)
+			zc_buf_puts(out, "@tls");
+
 		return;
+	}
 
 	/* Chooses the modifier by how the symbol is reached. */
 	modifier = NULL;
@@ -629,9 +642,22 @@ ppc_emit_symbol(
 		modifier = "@got@ha";
 		if (part == 2)
 			modifier = "@got@l";
+	} else if (operand->u.sym.ref == CG_REF_TLS_LE) {
+		/* The halves of the offset from the thread pointer. */
+		modifier = "@tprel@ha";
+		if (part == 2)
+			modifier = "@tprel@l";
+	} else if (operand->u.sym.ref == CG_REF_TLS_IE) {
+		/* The high half of the address of the symbol's word of the table; the low half is in the load that reads it. */
+		modifier = "@got@tprel@ha";
+	} else if (operand->u.sym.ref == CG_REF_TLS_GD) {
+		/* The halves of the address of the symbol's pair of words of the table. */
+		modifier = "@got@tlsgd@ha";
+		if (part == 2)
+			modifier = "@got@tlsgd@l";
 	}
 
-	/* A thread-local reference or a call target is not an address half. */
+	/* A call target is not an address half. */
 	if (modifier == NULL)
 		zc_internal_error(__FILE__, __LINE__, "symbol half with a reference kind that has no text yet");
 
@@ -1473,6 +1499,15 @@ ppc_emit_inst(
 		return;
 
 	case PPC_BL:
+		/* The call that finds a thread-local block names the symbol in parentheses, which the linker's rewrite of the sequence needs. */
+		if (inst->op[0].kind == CG_OPD_SYM && inst->op[0].u.sym.ref == CG_REF_TLS_GD) {
+			ppc_emit_mnemonic(out, "bl");
+			zc_buf_puts(out, "\t__tls_get_addr(");
+			cg_emit_symbol_name(state->module, inst->op[0].u.sym.symbol, out);
+			zc_buf_puts(out, "@tlsgd)\n");
+			return;
+		}
+
 		/* A call to a name the linker may send through the procedure linkage table says so. */
 		ppc_emit_mnemonic(out, "bl");
 		ppc_emit_operands(state, inst, 0, 1, 0, out);
