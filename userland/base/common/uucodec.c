@@ -13,6 +13,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,7 +26,7 @@ struct output_file {
 	int descriptor;
 	int directory;
 	int standard_output;
-	char final_name[256];
+	char final_name[PATH_MAX];
 	char temporary_name[64];
 };
 

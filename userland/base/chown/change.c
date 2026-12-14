@@ -294,7 +294,7 @@ change_children(
 	const char *path,
 	unsigned depth)
 {
-	char child[PATH_MAX + 1];
+	char *child;
 	struct stat status_of_child;
 	struct dirent *entry;
 	DIR *stream;
@@ -308,6 +308,15 @@ change_children(
 	stream = opendir(path);
 	if (stream == NULL) {
 		report(change, path);
+		return -1;
+	}
+
+	/* Takes the name buffer from the heap, so a deep tree does not fill the stack. */
+	child = malloc(PATH_MAX + 1U);
+	if (child == NULL) {
+		errno = ENOMEM;
+		report(change, path);
+		closedir(stream);
 		return -1;
 	}
 
@@ -333,8 +342,8 @@ change_children(
 			continue;
 
 		/* Names the entry. */
-		count = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
-		if (count < 0 || (size_t)count >= sizeof(child)) {
+		count = snprintf(child, PATH_MAX + 1U, "%s/%s", path, entry->d_name);
+		if (count < 0 || (size_t)count >= PATH_MAX + 1U) {
 			errno = ENAMETOOLONG;
 			report(change, path);
 			failed = 1;
@@ -361,6 +370,7 @@ change_children(
 
 	/* Closes the directory. */
 	closedir(stream);
+	free(child);
 
 	/* Reports whether any entry failed. */
 	if (failed)
