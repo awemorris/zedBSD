@@ -26,7 +26,15 @@
  * the call reads is written before it, every register the callee reads at
  * its entry is one the call writes, and the save area size the call reports
  * is the one the layout gives.  Third, the description of the return in
- * every mask of registers (r3, r4 and f1 to f8) is checked.
+ * every mask of registers (r3, r4 and f1 to f8) is checked.  Fourth, the MIR
+ * of functions that pass, receive and return arguments of every kind (integers
+ * of each width, floats, homogeneous floating aggregates of one to nine
+ * members, aggregates of 1 to 96 bytes, variable arguments, calls through a
+ * pointer, references to data through the TOC pointer, very long argument
+ * lists, and generated signatures) is run on a small simulated machine with a
+ * callee that destroys what the convention lets it destroy; the registers and
+ * memory the callee sees and the values the function returns are compared with
+ * what the ELF V2 rules, written again in the test, say.
  */
 
 #include <stdio.h>
@@ -4364,7 +4372,7 @@ sim_random(void)
 	return next_random(&sim_state);
 }
 
-/* Starts the machine for the function of the fixture, the way the tests that run a call do: once with direct calls straight and once through a PLT stub. */
+/* The ways the tests that run a direct call try it: straight, and through a PLT stub. */
 #define SIM_MODES	2
 
 /* Checks the direct and the integer argument registers of a call: nine to ten arguments, the first eight in r3 to r10 and the rest in the save area. */
@@ -4474,8 +4482,10 @@ test_sem_narrow_arguments(void)
 
 			returned = sim_random();
 			m->result_gpr[0] = returned;
-			if (sim_run(m, name) != 0)
+			if (sim_run(m, name) != 0) {
+				fixture_free(&fx);
 				return;
+			}
 
 			sim_counts[SIM_COUNT_DIRECT]++;
 			sim_check(name, "r3", m->calls[0].gpr[0], (uint64_t)sim_sext(r[0], 8));
