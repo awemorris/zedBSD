@@ -526,6 +526,25 @@ struct intel_wifi_assoc_legacy_session {
 #define INTEL_WIFI_ASSOC_LEGACY_FLUSH_DONE	3U
 
 /*
+ * The command layouts of the selected firmware that the newer images'
+ * session encodes by; begin copies them from the selected firmware
+ * description.
+ *
+ * phy is the channel context layout (4 or 6), mac the interface setup layout
+ * (2, 3 or 4), link the link setup layout (2, 7 or 8), peer the station
+ * setup layout (1, 2 or 3; 0 is read as 1) and receive_chains the receive
+ * chains layout (2 sends the version 2 command, 0 is read as 2, and
+ * INTEL_WIFI_FWAPI_LAYOUT_NOT_SENT skips the step).
+ */
+struct intel_wifi_assoc_layouts {
+	uint8_t phy;
+	uint8_t mac;
+	uint8_t link;
+	uint8_t peer;
+	uint8_t receive_chains;
+};
+
+/*
  * One association session: the command set of the image, the current step
  * and its deadline, the firmware objects it has created, and the failure
  * that started a rollback.
@@ -549,6 +568,7 @@ struct intel_wifi_assoc_state {
 	uint8_t session_ended;
 	uint8_t station_api;
 	struct intel_wifi_assoc_legacy_session legacy;
+	struct intel_wifi_assoc_layouts layouts;
 };
 
 /*
