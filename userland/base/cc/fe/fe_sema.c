@@ -138,7 +138,7 @@ static int is_number(const struct fe_type *type);
 static int is_scalar_value(const struct fe_type *type);
 static const struct fe_type *complex_type_of(struct fe_ctx *ctx, const struct fe_type *part);
 static const struct fe_type *real_type_of(struct fe_ctx *ctx, const struct fe_type *type);
-ZC_STUB_STATIC static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct fe_expr *expr);
 
 /*
@@ -1804,6 +1804,11 @@ sema_member(
 	expr->type = type;
 	expr->is_bitfield = member->is_bitfield;
 
+	/* The members of an atomic structure or union are not accessed. */
+	node = sema_atomic_operand(ctx, expr);
+	if (node != expr)
+		return node;
+
 	/* A member selected through a pointer is an lvalue; one selected from an object is when the object is. */
 	expr->is_lvalue = 1;
 	if (is_arrow == 0)
@@ -2885,6 +2890,11 @@ sema_compound_assign(
 		return node;
 	}
 
+	/* An atomic object takes no complex operand. */
+	node = sema_atomic_operand(ctx, expr);
+	if (node != expr)
+		return node;
+
 	left_type = operand_type(ctx, left);
 	right_type = operand_type(ctx, right);
 	computation = NULL;
@@ -3937,17 +3947,57 @@ sema_complex_arith(
 	return expr;
 }
 
-/* Types an operand of atomic type (C11 6.5.16.2) */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Checks the use of an atomic object by a member selection or a compound assignment, and returns the node or an error node.
+ *
+ * Procedure referenced: [C17] 6.5.2.3p5 (accessing a member of an atomic
+ * structure or union is undefined, and is refused here), and 6.5.16.2p2
+ * (the operands of a compound assignment are arithmetic, or a pointer for
+ * + and -); of the arithmetic types the complex ones have no atomic
+ * read-modify-write here.  An atomic lvalue used as a value has the type
+ * without its qualifiers, which fe_sema_rvalue gives it.
+ */
+static struct fe_expr *
 sema_atomic_operand(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	const struct fe_type *record_type;
+	const struct fe_type *left_type;
+	struct fe_expr *node;
+	int is_complex;
 
-	ZC_STUB();
-	return NULL;
+	/* A member of an atomic structure or union cannot be selected. */
+	if (expr->kind == FE_E_MEMBER || expr->kind == FE_E_ARROW) {
+		record_type = expr->left->type;
+		if (expr->kind == FE_E_ARROW)
+			record_type = record_type->base;
+
+		if ((record_type->quals & FE_QUAL_ATOMIC) != 0) {
+			zc_error(ctx->diag, &expr->loc, "accessing a member of an atomic structure or union");
+			node = fe_sema_error(ctx, &expr->loc);
+			return node;
+		}
+
+		return expr;
+	}
+
+	/* A compound assignment to an atomic object is done by an integer or floating operation. */
+	left_type = expr->left->type;
+	if ((left_type->quals & FE_QUAL_ATOMIC) != 0 && left_type->kind != FE_TY_ARRAY) {
+		is_complex = fe_type_is_complex(left_type);
+		if (is_complex == 0)
+			is_complex = fe_type_is_complex(expr->right->type);
+
+		if (is_complex != 0) {
+			zc_error(ctx->diag, &expr->loc, "a compound assignment to an atomic object cannot have a complex operand");
+			node = fe_sema_error(ctx, &expr->loc);
+			return node;
+		}
+	}
+
+	/* Succeeded: the use is allowed. */
+	return expr;
 }
 
 /*

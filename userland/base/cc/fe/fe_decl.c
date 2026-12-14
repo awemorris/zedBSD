@@ -187,7 +187,7 @@ static int parse_old_style_declarations(struct fe_ctx *ctx, struct fe_derive *de
 static int parse_static_assert(struct fe_ctx *ctx);
 static void skip_declaration(struct fe_ctx *ctx);
 static int parse_alignas(struct fe_ctx *ctx, struct fe_declspec *spec);
-ZC_STUB_STATIC static const struct fe_type *parse_atomic_specifier(struct fe_ctx *ctx);
+static const struct fe_type *parse_atomic_specifier(struct fe_ctx *ctx);
 static int parse_vla_suffix(struct fe_ctx *ctx, struct fe_derive *derive);
 static void skip_array_bracket(struct fe_ctx *ctx);
 static int in_parameter_list(struct fe_ctx *ctx);
@@ -945,7 +945,18 @@ declspec_type(
 			type = spec->named;
 		}
 
-		/* The qualifiers written apply to the type that the word names. */
+		/*
+		 * The qualifiers written apply to the type that the word names.
+		 *
+		 * Procedure referenced: [C17] 6.7.3p3 (the type modified by the
+		 * atomic qualifier shall not be an array type or a function type).
+		 */
+		if ((spec->quals & FE_QUAL_ATOMIC) != 0 &&
+		    (type->kind == FE_TY_ARRAY || type->kind == FE_TY_FUNCTION)) {
+			zc_error(ctx->diag, &spec->loc, "the _Atomic qualifier cannot apply to an array or a function type");
+			spec->quals &= ~FE_QUAL_ATOMIC;
+		}
+
 		if (spec->quals != 0)
 			type = fe_type_qualified(ctx, type, spec->quals);
 
@@ -3835,15 +3846,68 @@ parse_alignas(
 	return 0;
 }
 
-/* Parses an _Atomic(type) specifier (C11 6.7.2.4) */
-ZC_STUB_STATIC static const struct fe_type *
+/*
+ * Parses an _Atomic(type-name) specifier and returns the atomic type, or int after a diagnostic.
+ *
+ * Procedure referenced: [C17] 6.7.2.4p3 (the type name in an atomic type
+ * specifier shall not refer to an array type, a function type, an atomic
+ * type, or a qualified type).  The current token is the word _Atomic and
+ * the next one the opening parenthesis.
+ */
+static const struct fe_type *
 parse_atomic_specifier(
 	struct fe_ctx *ctx)
 {
-	ZC_UNUSED_PARAMETER(ctx);
+	const struct fe_type *type;
+	const struct fe_type *result;
+	struct zc_loc loc;
+	const struct fe_token *token;
+	int status;
+	int starts_type;
 
-	ZC_STUB();
-	return NULL;
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "_Atomic");
+	if (status == 0)
+		return ctx->basic[FE_TY_INT];
+
+	/* The parentheses hold a type name. */
+	starts_type = fe_is_type_name_start(ctx, 0);
+	if (starts_type == 0) {
+		zc_error(ctx->diag, &loc, "expected a type name after '_Atomic('");
+		skip_to_close_paren(ctx);
+		return ctx->basic[FE_TY_INT];
+	}
+
+	type = fe_parse_type_name(ctx);
+	status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the atomic type specifier");
+	if (status == 0) {
+		skip_to_close_paren(ctx);
+		return ctx->basic[FE_TY_INT];
+	}
+
+	/* The types the specifier refuses are named by their kind and qualifiers. */
+	if (type->kind == FE_TY_ARRAY || type->kind == FE_TY_FUNCTION) {
+		zc_error(ctx->diag, &loc, "_Atomic cannot name an array or a function type");
+		return ctx->basic[FE_TY_INT];
+	}
+
+	if ((type->quals & FE_QUAL_ATOMIC) != 0) {
+		zc_error(ctx->diag, &loc, "_Atomic cannot name an atomic type");
+		return ctx->basic[FE_TY_INT];
+	}
+
+	if (type->quals != 0) {
+		zc_error(ctx->diag, &loc, "_Atomic cannot name a qualified type");
+		return ctx->basic[FE_TY_INT];
+	}
+
+	result = fe_type_atomic(ctx, type);
+
+	/* Succeeded: the atomic type. */
+	return result;
 }
 
 /*
