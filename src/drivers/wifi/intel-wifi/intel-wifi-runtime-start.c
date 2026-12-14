@@ -14,9 +14,9 @@
 #include <kern/klog.h>
 
 /*
- * The largest country answer of version 6: the 20-byte header and up to 110
- * channel words.  The answer buffer is sized for the longer version-10 answer
- * of the images that send it.
+ * The largest country answer of versions 5 and 6: the 20-byte header and up
+ * to 110 channel words.  The answer buffer is sized for the longer version-10
+ * answer of the images that send it.
  *
  * Value referenced: Linux v7.3
  * drivers/net/wireless/intel/iwlwifi/fw/api/nvm-reg.h (struct
@@ -56,6 +56,9 @@ static int iwifi_runtime_start_notification_duplicate(const struct intel_wifi_ru
 static int iwifi_runtime_start_notification_accept(struct intel_wifi_runtime_start *session, int kind, const struct intel_wifi_protocol_message *message);
 static int iwifi_runtime_start_protocol_result(int result);
 static int iwifi_runtime_start_select_and_publish_pnvm(struct intel_wifi_runtime_start *session);
+static int iwifi_runtime_start_pnvm_absent(const struct intel_wifi_runtime_start *session);
+static int iwifi_runtime_start_sku_zero(const struct intel_wifi_runtime_start *session);
+static int iwifi_runtime_start_publish_pnvm_and_wait(struct intel_wifi_runtime_start *session);
 static int iwifi_runtime_start_prepare_pnvm(struct intel_wifi_runtime_start *session, const struct intel_wifi_pnvm_manifest *manifest);
 static int iwifi_runtime_start_init_firmware(struct intel_wifi_runtime_start *session);
 static int iwifi_runtime_start_send_stage_select(struct intel_wifi_runtime_start *session);
@@ -605,11 +608,19 @@ iwifi_runtime_start_load_and_profile(
 		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
 	session->files_loaded = 1U;
 
-	/* Requires both exact file buffers. */
+	/* Requires the exact image buffer. */
 	if (session->files.ucode_bytes == NULL ||
-	    session->files.ucode_size == 0U ||
-	    session->files.pnvm_bytes == NULL ||
-	    session->files.pnvm_size == 0U) {
+	    session->files.ucode_size == 0U) {
+		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
+	}
+
+	/*
+	 * Requires the exact PNVM buffer of every row but a variant whose
+	 * firmware takes no platform data, which has none to load.
+	 */
+	if (!iwifi_runtime_start_pnvm_absent(session) &&
+	    (session->files.pnvm_bytes == NULL ||
+	     session->files.pnvm_size == 0U)) {
 		return INTEL_WIFI_RUNTIME_START_FIRMWARE;
 	}
 
@@ -1345,9 +1356,16 @@ iwifi_runtime_start_notification_accept(
 
 	/* Validates the notification by its kind and records a valid one. */
 	if (kind == IWIFI_RUNTIME_START_NOTIFICATION_ALIVE) {
-		/* Decodes ALIVE into the session. */
-		if (message->version ==
-		    INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION) {
+		/*
+		 * Decodes ALIVE into the session.  A board variant's decoder
+		 * also takes a SKU of all zeros, which means the board has no
+		 * platform data.
+		 */
+		if (session->variant != NULL) {
+			result = drv_intel_wifi_protocol_alive_decode_variant(
+				message, session->generation, &session->alive);
+		} else if (message->version ==
+			   INTEL_WIFI_PROTOCOL_ALIVE_V8_VERSION) {
 			result = drv_intel_wifi_protocol_alive_decode_v8(
 				message, session->generation, &session->alive);
 		} else {
@@ -1398,7 +1416,60 @@ iwifi_runtime_start_protocol_result(
 	return INTEL_WIFI_RUNTIME_START_PROTOCOL;
 }
 
-/* Selects the accepted-ALIVE SKU and publishes copied PNVM segments. */
+/*
+ * Reports whether the board variant of this session has no platform data at
+ * all: 1 for a variant whose firmware takes none, 0 for every other row.
+ */
+static int
+iwifi_runtime_start_pnvm_absent(
+	const struct intel_wifi_runtime_start *session)
+{
+	/* A row without a variant always has its own PNVM. */
+	if (session->variant == NULL)
+		return 0;
+
+	/* Reports whether the variant is the one that takes none. */
+	if (session->variant->pnvm_source == INTEL_WIFI_PNVM_NONE)
+		return 1;
+
+	/* The variant has a PNVM file or an embedded one. */
+	return 0;
+}
+
+/*
+ * Reports whether a board variant's ALIVE named no SKU at all: 1 when the
+ * variant is set and the three SKU words are all zero, 0 otherwise.
+ *
+ * Procedure referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/pnvm.c
+ * (iwl_pnvm_load: a SKU of all zeros ends the platform-data step).
+ */
+static int
+iwifi_runtime_start_sku_zero(
+	const struct intel_wifi_runtime_start *session)
+{
+	/* Only a row that chooses a board variant may have a zero SKU. */
+	if (session->variant == NULL)
+		return 0;
+
+	/* Any non-zero SKU word names a board. */
+	if (session->alive.sku[0] != 0U ||
+	    session->alive.sku[1] != 0U ||
+	    session->alive.sku[2] != 0U) {
+		return 0;
+	}
+
+	/* The three words are all zero. */
+	return 1;
+}
+
+/*
+ * Selects the accepted-ALIVE SKU and publishes copied PNVM segments, or an
+ * empty set, or nothing at all.
+ *
+ * Procedure referenced: Linux v7.3 drivers/net/wireless/intel/iwlwifi/fw/pnvm.c
+ * (iwl_select_pnvm_source and iwl_pnvm_load: no step for a SKU of all zeros,
+ * otherwise the doorbell is rung with or without sections).
+ */
 static int
 iwifi_runtime_start_select_and_publish_pnvm(
 	struct intel_wifi_runtime_start *session)
@@ -1406,6 +1477,33 @@ iwifi_runtime_start_select_and_publish_pnvm(
 	struct intel_wifi_pnvm_manifest manifest;
 	struct intel_wifi_board_signature sku;
 	int result;
+
+	/*
+	 * A board that named no SKU has no platform-data step: the files are
+	 * released and the transport goes on as after a published PNVM.
+	 */
+	if (iwifi_runtime_start_sku_zero(session)) {
+		iwifi_runtime_start_release_files(session);
+		result = session->ops->boot.after_alive(session->argument,
+						       &session->alive);
+		if (result != 0)
+			return INTEL_WIFI_RUNTIME_START_IO;
+
+		/* Succeeded: no radio tuning data is expected. */
+		return INTEL_WIFI_RUNTIME_START_OK;
+	}
+
+	/*
+	 * A variant whose firmware takes no platform data gets the doorbell
+	 * with empty sections and no selection.
+	 */
+	if (iwifi_runtime_start_pnvm_absent(session)) {
+		result = drv_intel_wifi_dma_prepare_pnvm_empty(&session->dma);
+		if (result != 0)
+			return INTEL_WIFI_RUNTIME_START_DMA;
+		iwifi_runtime_start_release_files(session);
+		return iwifi_runtime_start_publish_pnvm_and_wait(session);
+	}
 
 	/* Selects the platform image the reported SKU calls for. */
 	kern_memset(&sku, 0, sizeof(sku));
@@ -1443,6 +1541,18 @@ iwifi_runtime_start_select_and_publish_pnvm(
 			return INTEL_WIFI_RUNTIME_START_DMA;
 	}
 	iwifi_runtime_start_release_files(session);
+	return iwifi_runtime_start_publish_pnvm_and_wait(session);
+}
+
+/*
+ * Rings the PNVM doorbell, waits for the firmware to accept what the
+ * doorbell announced, and applies the transport's post-ALIVE transition.
+ */
+static int
+iwifi_runtime_start_publish_pnvm_and_wait(
+	struct intel_wifi_runtime_start *session)
+{
+	int result;
 
 	/* Synchronizes and rings the controller-owned PNVM doorbell. */
 	result = session->ops->boot.publish_pnvm(session->argument,
@@ -1965,7 +2075,11 @@ iwifi_runtime_start_send_step(
 		request.minimum_response_length =
 			INTEL_WIFI_RUNTIME_START_MCC_RESPONSE_MIN;
 
-		/* Takes the longest answer of the version the image sends. */
+		/*
+		 * Takes the longest answer of the version the image sends:
+		 * version 10 has the longer one, versions 5 and 6 share the
+		 * shorter one.
+		 */
 		if (command->response_version ==
 		    INTEL_WIFI_RUNTIME_COUNTRY_RESPONSE_V10_VERSION) {
 			response_capacity =
