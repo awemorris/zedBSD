@@ -98,8 +98,9 @@ struct i915_present_console_facts {
 
 	/*
 	 * The primary plane of the firmware's output pipe as the takeover read it
-	 * (the words of the record; fw_plane_read is nonzero when the pipe was
-	 * read lit, 0 when there is no such record, which skips the cross-check).
+	 * (the words of the record, kept after the takeover's stop; fw_plane_read
+	 * is nonzero when the firmware had an output, 0 when there is no such
+	 * record, which skips the cross-check).
 	 */
 	int fw_plane_read;
 	uint32_t fw_plane_ctl;

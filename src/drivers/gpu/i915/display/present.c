@@ -3889,8 +3889,14 @@ i915_present_console_facts(
 	facts->width = display->resident_buf[0].width;
 	facts->height = display->resident_buf[0].height;
 
-	/* The primary plane of the firmware's output pipe as the takeover read it (a pipe that was not read lit has no record to check against). */
-	if (firmware->output_pipe < I915_XD_FW_PIPES && firmware->pipe[firmware->output_pipe].state == I915_XD_FW_PIPE_LIT) {
+	/*
+	 * The primary plane of the firmware's output pipe as the takeover read it.
+	 * The record is read whatever the pipe's state is now: a hold is prepared
+	 * after the takeover, whose stop marked the pipe dark (and cleared the lit
+	 * count) but kept the words it had read.  Only a firmware that drove no
+	 * output has no record to check against.
+	 */
+	if (firmware->output != I915_XD_FW_OUTPUT_NONE && firmware->output_pipe < I915_XD_FW_PIPES) {
 		facts->fw_plane_read = 1;
 		facts->fw_plane_ctl = firmware->pipe[firmware->output_pipe].plane_ctl;
 		facts->fw_plane_stride = firmware->pipe[firmware->output_pipe].plane_stride;

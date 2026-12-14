@@ -882,6 +882,13 @@ i915_xd_to_test_stop_panel(void)
 	firmware.lit_pipes = 1U;
 	firmware.pipe[0].state = I915_XD_FW_PIPE_LIT;
 	firmware.panel_ddi = 0;
+	firmware.output = I915_XD_FW_OUTPUT_PANEL;
+	firmware.output_pipe = 0U;
+	firmware.output_ddi = 0;
+	firmware.pipe[0].plane_ctl = 0x94000008U;
+	firmware.pipe[0].plane_stride = 120U;
+	firmware.pipe[0].plane_size = ((1080U - 1U) << 16) | (1920U - 1U);
+	firmware.pipe[0].plane_surface = 0U;
 	i915_xd_to_test_hooks(&hooks);
 
 	/* Stops it. */
@@ -905,6 +912,9 @@ i915_xd_to_test_stop_panel(void)
 	i915_host_check(i915_xd_to_test_run.writes_before[0] == 3U && i915_xd_to_test_run.writes_before[1] > i915_xd_to_test_run.writes_before[0] + 8U,
 			"stop panel: the backlight after the plane's three writes, the sink after the transcoder, function, scalers and islands");
 	i915_host_check(firmware.lit_pipes == 0U && firmware.pipe[0].state == I915_XD_FW_PIPE_DARK, "stop panel: the record says pipe A is dark");
+	i915_host_check(firmware.output == I915_XD_FW_OUTPUT_PANEL && firmware.output_pipe == 0U && firmware.pipe[0].plane_ctl == 0x94000008U &&
+			firmware.pipe[0].plane_stride == 120U && firmware.pipe[0].plane_size == (((1080U - 1U) << 16) | (1920U - 1U)) && firmware.pipe[0].plane_surface == 0U,
+			"stop panel: the record's output and the plane's words are kept (the console picture checks the firmware's plane against them after the stop)");
 
 	/* A pipe that is not lit is refused. */
 	error = drv_i915_xd_takeover_stop(&i915_xd_to_test_io, platform, NULL, &firmware, 0U, &hooks, &report);

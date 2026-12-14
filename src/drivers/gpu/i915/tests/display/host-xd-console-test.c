@@ -268,10 +268,18 @@ i915_xd_pt_console_setup(void)
 	display->xd.firmware.fb_pages = I915_XD_PT_FB_PAGES;
 	display->xd.firmware.driver_first_page = I915_XD_PT_DRIVER_PAGE;
 
-	/* The firmware's output plane as the takeover read it: pipe A lit, linear XRGB8888, 120 units of 64 bytes, surface 0. */
+	/*
+	 * The firmware's output plane as it stands after the takeover (which is
+	 * where a hold is prepared): the output is the panel on pipe A, the pipe
+	 * is DARK (drv_i915_xd_takeover_stop() marked it so and cleared
+	 * lit_pipes), and the plane's words are the ones the record read: linear
+	 * XRGB8888, 120 units of 64 bytes, surface 0.
+	 */
+	display->xd.firmware.output = I915_XD_FW_OUTPUT_PANEL;
 	display->xd.firmware.output_pipe = 0U;
+	display->xd.firmware.lit_pipes = 0U;
 	memset(&display->xd.firmware.pipe[0], 0, sizeof(display->xd.firmware.pipe[0]));
-	display->xd.firmware.pipe[0].state = I915_XD_FW_PIPE_LIT;
+	display->xd.firmware.pipe[0].state = I915_XD_FW_PIPE_DARK;
 	display->xd.firmware.pipe[0].plane_ctl = I915_XD_PT_FW_PLANE_CTL;
 	display->xd.firmware.pipe[0].plane_stride = I915_XD_PT_FW_PLANE_STRIDE;
 	display->xd.firmware.pipe[0].plane_size = ((1080U - 1U) << 16) | (1920U - 1U);
@@ -680,7 +688,7 @@ i915_xd_pt_test_console_hold(void)
 	started = i915_xd_pt_console_hold();
 	i915_host_check(started == 1 && display->window.console_possible == 0, "L18b: a pitch whose bytes wrap to 64 cannot end in the console picture");
 
-	/* The takeover's record of the firmware's plane is read: a stride of another size, another surface, a tiled plane say no; a pipe not read lit is skipped. */
+	/* The takeover's record of the firmware's plane is read: a stride of another size, another surface, a tiled plane say no; a firmware that drove no output is skipped. */
 	i915_xd_pt_console_setup();
 	display->xd.firmware.pipe[0].plane_stride = 119U;
 	started = i915_xd_pt_console_hold();
@@ -695,9 +703,27 @@ i915_xd_pt_test_console_hold(void)
 	i915_host_check(started == 1 && display->window.console_possible == 0, "L21: a tiled firmware plane cannot end in the console picture");
 	i915_xd_pt_console_setup();
 	display->xd.firmware.pipe[0].plane_stride = 119U;
-	display->xd.firmware.pipe[0].state = I915_XD_FW_PIPE_DARK;
+	display->xd.firmware.output = I915_XD_FW_OUTPUT_NONE;
 	started = i915_xd_pt_console_hold();
-	i915_host_check(started == 1 && display->window.console_possible == 1, "L22: a pipe the takeover did not read lit has no plane record to check against");
+	i915_host_check(started == 1 && display->window.console_possible == 1, "L22: a firmware that drove no output has no plane record to check against");
+	i915_xd_pt_console_setup();
+	display->xd.firmware.pipe[0].plane_stride = 119U;
+	i915_host_check(display->xd.firmware.pipe[0].state == I915_XD_FW_PIPE_DARK && display->xd.firmware.lit_pipes == 0U, "L22a: the setup is the takeover's state: the pipe dark, no pipe lit");
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 0, "L22b: the record is checked although the takeover's stop left the pipe dark");
+	i915_xd_pt_console_setup();
+	display->xd.firmware.pipe[0].plane_stride = 119U;
+	display->xd.firmware.pipe[0].state = I915_XD_FW_PIPE_LIT;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 0, "L22c: the record is checked whatever the pipe's state is (lit, as before the takeover's stop)");
+	i915_xd_pt_console_setup();
+	display->xd.firmware.pipe[0].plane_stride = 121U;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 0, "L23: a firmware plane stride of 121 units (7744 bytes) is not the handoff's row (7680 bytes)");
+	i915_xd_pt_console_setup();
+	display->xd.firmware.pipe[0].plane_stride = 120U;
+	started = i915_xd_pt_console_hold();
+	i915_host_check(started == 1 && display->window.console_possible == 1, "L23b: a firmware plane stride of 120 units is the handoff's row, after the takeover has stopped the pipe");
 }
 
 /* The display core's question, and the worker's flip that answers it. */
