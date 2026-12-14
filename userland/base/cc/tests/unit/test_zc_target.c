@@ -183,6 +183,12 @@ test_new_rows(void)
 	/* Each row. */
 	for (index = 0; index < 4; index++)
 		check_row(&rows[index]);
+
+	/* Only m68k keeps the alignment of the type for an atomic type; the others align it to its size. */
+	CHECK_I64(zc_target_i386.atomic_align_to_size, 1);
+	CHECK_I64(zc_target_ppc32.atomic_align_to_size, 1);
+	CHECK_I64(zc_target_ppc64.atomic_align_to_size, 1);
+	CHECK_I64(zc_target_m68k.atomic_align_to_size, 0);
 }
 
 /* Checks that the three existing rows keep their behavior: the new fields say LP64, little endian, RELA, no features. */
@@ -205,6 +211,7 @@ test_existing_rows(void)
 		CHECK_U64(table[index]->size_type, ZC_CT_LONG);
 		CHECK_U64(table[index]->default_features, 0);
 		CHECK_U64(table[index]->allowed_features, 0);
+		CHECK_I64(table[index]->atomic_align_to_size, 1);
 	}
 }
 

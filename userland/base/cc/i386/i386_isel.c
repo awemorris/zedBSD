@@ -307,6 +307,14 @@ static void i386_lower_switch_pair(struct i386_isel *isel, const struct ir_inst 
 static void i386_lower_vastart(struct i386_isel *isel, const struct ir_inst *inst);
 static void i386_lower_vaarg(struct i386_isel *isel, const struct ir_inst *inst);
 static void i386_lower_unsupported(struct i386_isel *isel, const struct ir_inst *inst);
+static unsigned i386_atomic_width(struct i386_isel *isel, const struct ir_inst *inst);
+static void i386_lower_atomic_load(struct i386_isel *isel, const struct ir_inst *inst);
+static void i386_lower_atomic_store(struct i386_isel *isel, const struct ir_inst *inst);
+static void i386_lower_atomic_rmw(struct i386_isel *isel, const struct ir_inst *inst);
+static void i386_lower_cmpxchg(struct i386_isel *isel, const struct ir_inst *inst);
+static void i386_lower_fence(struct i386_isel *isel, const struct ir_inst *inst);
+static cg_reg i386_atomic_work_register(struct i386_isel *isel, const struct cg_operand *memory, cg_reg result);
+static void i386_atomic_load_accumulator(struct i386_isel *isel, const struct cg_operand *memory, unsigned size);
 
 /*
  * Lowers one IR function into MIR with virtual registers: the calling convention, then each instruction: 0, or -1 after a diagnostic.
@@ -459,9 +467,17 @@ i386_operand_info(
 
 	case I386_NEG:
 	case I386_NOT:
+		info->flags[0] = CG_USE | CG_DEF;
+		break;
+
 	case I386_XCHG:
 	case I386_LOCK_XADD:
 		info->flags[0] = CG_USE | CG_DEF;
+
+		/* A byte register is one of eax, ecx, edx and ebx: the exchanged byte is in dl. */
+		if (inst->op[0].kind == CG_OPD_REG && inst->op[0].size == 1)
+			info->fixed[0] = I386_EDX;
+
 		break;
 
 	case I386_SHL:
@@ -567,6 +583,11 @@ i386_operand_info(
 		info->flags[0] = CG_USE | CG_DEF;
 		info->fixed[0] = I386_EAX;
 		info->flags[1] = CG_USE;
+
+		/* The new byte is in dl: the compared byte is in al, and the other registers of the allocator have no byte form in the position-independent table. */
+		if (inst->op[1].kind == CG_OPD_REG && inst->op[1].size == 1)
+			info->fixed[1] = I386_EDX;
+
 		break;
 
 	case I386_LOCK_CMPXCHG8B:
@@ -576,7 +597,13 @@ i386_operand_info(
 		break;
 
 	case I386_LOCK_ARITH:
+		/* The memory is the first operand, the value the second and the operation (AND, OR or XOR) the third. */
 		info->flags[1] = CG_USE;
+
+		/* A byte in a register is dl. */
+		if (inst->op[1].kind == CG_OPD_REG && inst->op[1].size == 1)
+			info->fixed[1] = I386_EDX;
+
 		break;
 
 	default:
@@ -1175,13 +1202,33 @@ i386_lower_inst(
 		i386_lower_return(isel, inst);
 		break;
 
+	case IR_ATOMIC_LOAD:
+		i386_lower_atomic_load(isel, inst);
+		break;
+
+	case IR_ATOMIC_STORE:
+		i386_lower_atomic_store(isel, inst);
+		break;
+
+	case IR_ATOMIC_RMW:
+		i386_lower_atomic_rmw(isel, inst);
+		break;
+
+	case IR_CMPXCHG:
+		i386_lower_cmpxchg(isel, inst);
+		break;
+
+	case IR_FENCE:
+		i386_lower_fence(isel, inst);
+		break;
+
 	default:
 		i386_lower_unsupported(isel, inst);
 		break;
 	}
 }
 
-/* Reports an operation this lowering has no form for: the atomics and the fence. */
+/* Reports an operation this lowering has no form for. */
 static void
 i386_lower_unsupported(
 	struct i386_isel *isel,
@@ -1189,6 +1236,326 @@ i386_lower_unsupported(
 {
 	/* Names the operation and the function, so that the report says what to rewrite. */
 	zc_error(isel->diag, &inst->loc, "%s: i386 has no lowering for the operation %s", isel->out->name, ir_op_name(inst->op));
+}
+
+/*
+ * Returns the width in bytes of the integer an atomic operation works on, or 0 after a diagnostic.
+ *
+ * A width the module's features do not reach with the CPU's own instructions was made a call before this selection, so one that
+ * arrives here is a broken invariant.  The 8-byte operations of a 586 are not selected by this lowering.
+ */
+static unsigned
+i386_atomic_width(
+	struct i386_isel *isel,
+	const struct ir_inst *inst)
+{
+	unsigned inline_max;
+	unsigned size;
+
+	/* The front end gives every atomic an integer type; a floating one travels as the integer of its size. */
+	if (inst->type != IR_I8 && inst->type != IR_I16 && inst->type != IR_I32 && inst->type != IR_I64)
+		zc_internal_error(__FILE__, __LINE__, "atomic of a type that is no integer reached the i386 selection");
+
+	/* A width beyond what the features do in the CPU is a call by now. */
+	size = (unsigned)ir_type_size(inst->type);
+	inline_max = zc_target_atomic_inline_max(isel->module->target, isel->module->features);
+	if (size > inline_max)
+		zc_internal_error(__FILE__, __LINE__, "atomic wider than the target's inline width reached the i386 selection");
+
+	/* The compare-and-exchange of eight bytes is a different sequence, which this lowering does not have. */
+	if (size > I386_WORD) {
+		zc_error(isel->diag, &inst->loc, "%s: the 8-byte atomic of i386 is not implemented", isel->out->name);
+		return 0;
+	}
+
+	/* Succeeded: 1, 2 or 4. */
+	return size;
+}
+
+/*
+ * Returns the register an exchange or an add works in: the result register, or a new one when the result is also a register of the
+ * address, which must stay until the memory has been reached.
+ */
+static cg_reg
+i386_atomic_work_register(
+	struct i386_isel *isel,
+	const struct cg_operand *memory,
+	cg_reg result)
+{
+	/* A result that is also the base or the index of the address cannot be written before the memory is reached. */
+	if (memory->u.mem.base == result || memory->u.mem.index == result)
+		return i386_new_register(isel);
+
+	/* Succeeded: the result register itself. */
+	return result;
+}
+
+/* Puts the value of a byte, a half or a word of memory into eax, zero-extended. */
+static void
+i386_atomic_load_accumulator(
+	struct i386_isel *isel,
+	const struct cg_operand *memory,
+	unsigned size)
+{
+	struct cg_operand source;
+
+	/* A whole word is a plain move; a byte or a half is zero-extended so that the register is not left with old bits. */
+	source = i386_memory_at(memory, 0, size);
+	if (size == I386_WORD)
+		i386_emit2(isel, I386_MOV, cg_opd_reg(I386_EAX, 4), source);
+	else
+		i386_emit2(isel, I386_MOVZX, cg_opd_reg(I386_EAX, 4), source);
+}
+
+/*
+ * Lowers an atomic load: every order is a plain load, because a load that is aligned is one access and loads are not reordered with
+ * later loads and stores.
+ *
+ * Procedure referenced: [SDM3] Vol.3A 8.1.1 "Guaranteed Atomic Operations", 8.2.2 "Memory Ordering in P6 and More Recent Processor
+ * Families".
+ */
+static void
+i386_lower_atomic_load(
+	struct i386_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand source;
+	unsigned size;
+
+	/* Only the widths of the CPU's own instructions are selected. */
+	size = i386_atomic_width(isel, inst);
+	if (size == 0)
+		return;
+
+	/* The access is one load of the width of the type. */
+	source = i386_address(isel, &inst->a[0], 0, size);
+	i386_load_value(isel, inst->type, inst->result, &source);
+}
+
+/*
+ * Lowers an atomic store: a plain store, and for seq_cst an exchange, which is locked and so is not reordered with later loads.
+ * The byte of an exchange is in dl, the one byte register that is free here.
+ *
+ * Procedure referenced: [SDM2] Vol.2 XCHG page (a memory operand implies the lock); [SDM3] Vol.3A 8.1.2.2 "Software Controlled
+ * Bus Locking", 8.2.2.
+ */
+static void
+i386_lower_atomic_store(
+	struct i386_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand destination;
+	cg_reg exchanged;
+	unsigned size;
+
+	/* Only the widths of the CPU's own instructions are selected. */
+	size = i386_atomic_width(isel, inst);
+	if (size == 0)
+		return;
+
+	destination = i386_address(isel, &inst->a[0], 0, size);
+
+	/* A store that need not be ordered with later loads is a plain store. */
+	if (inst->order != IR_ORDER_SEQ_CST) {
+		i386_store_value(isel, inst->type, &destination, &inst->a[1]);
+		return;
+	}
+
+	/* A sequentially consistent store exchanges the value into memory; the old value is dropped. */
+	if (size == 1)
+		exchanged = I386_EDX;
+	else
+		exchanged = i386_new_register(isel);
+
+	i386_put_operand(isel, exchanged, i386_value(isel, &inst->a[1], inst->type));
+	i386_emit2(isel, I386_XCHG, cg_opd_reg(exchanged, size), destination);
+}
+
+/*
+ * Lowers an atomic read-modify-write.
+ *
+ * Exchange, add and subtract are one locked instruction on a register that holds the operand and takes the old value.  And, or and
+ * xor are one locked instruction on memory when nobody reads the old value; otherwise they are a loop of compare-and-exchange on a
+ * word-wide copy of the old value, so that only the compare-and-exchange needs a byte register.
+ *
+ * Procedure referenced: [SDM2] Vol.2 XCHG, XADD, CMPXCHG and LOCK pages; [SDM3] Vol.3A 8.1.2 "Bus Locking".
+ */
+static void
+i386_lower_atomic_rmw(
+	struct i386_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand memory;
+	struct cg_operand value;
+	cg_reg old_value;
+	cg_reg work;
+	cg_reg attempt;
+	uint32_t loop_block;
+	uint32_t done_block;
+	uint32_t opcode;
+	unsigned size;
+
+	/* Only the widths of the CPU's own instructions are selected. */
+	size = i386_atomic_width(isel, inst);
+	if (size == 0)
+		return;
+
+	old_value = isel->vreg_map[inst->result];
+	memory = i386_address(isel, &inst->a[0], 0, size);
+
+	/* Exchange, add and subtract put the operand in a register and swap it with or add it to memory. */
+	if (inst->rmw_op == IR_RMW_XCHG || inst->rmw_op == IR_RMW_ADD || inst->rmw_op == IR_RMW_SUB) {
+		if (size == 1)
+			work = I386_EDX;
+		else
+			work = i386_atomic_work_register(isel, &memory, old_value);
+
+		i386_put_operand(isel, work, i386_value(isel, &inst->a[1], inst->type));
+
+		/* A subtraction adds the negated operand. */
+		if (inst->rmw_op == IR_RMW_SUB)
+			i386_emit1(isel, I386_NEG, cg_opd_reg(work, 4));
+
+		if (inst->rmw_op == IR_RMW_XCHG)
+			i386_emit2(isel, I386_XCHG, cg_opd_reg(work, size), memory);
+		else
+			i386_emit2(isel, I386_LOCK_XADD, cg_opd_reg(work, size), memory);
+
+		/* The old value is in the work register. */
+		if (work != old_value)
+			i386_emit2(isel, I386_MOV, cg_opd_reg(old_value, 4), cg_opd_reg(work, 4));
+
+		return;
+	}
+
+	/* The bit operations pick their instruction. */
+	if (inst->rmw_op == IR_RMW_AND)
+		opcode = I386_AND;
+	else if (inst->rmw_op == IR_RMW_OR)
+		opcode = I386_OR;
+	else
+		opcode = I386_XOR;
+
+	/* Nobody reads the old value: one locked instruction on memory. */
+	if (isel->use_count[inst->result] == 0) {
+		value = i386_value(isel, &inst->a[1], inst->type);
+		if (value.kind == CG_OPD_IMM) {
+			value = cg_opd_imm(i386_sign_extend((uint64_t)value.u.imm, size), size);
+		} else if (size == 1) {
+			i386_put_operand(isel, I386_EDX, value);
+			value = cg_opd_reg(I386_EDX, 1);
+		} else {
+			value.size = size;
+		}
+
+		i386_emit3(isel, I386_LOCK_ARITH, memory, value, cg_opd_imm(opcode, 4));
+		return;
+	}
+
+	/* The old value is read: try the new value against the last value seen until memory still holds it. */
+	loop_block = i386_new_block(isel);
+	done_block = i386_new_block(isel);
+	i386_atomic_load_accumulator(isel, &memory, size);
+	i386_emit1(isel, I386_JMP, cg_opd_block(loop_block));
+	isel->current = loop_block;
+	if (size == 1)
+		attempt = I386_EDX;
+	else
+		attempt = i386_new_register(isel);
+
+	i386_emit2(isel, I386_MOV, cg_opd_reg(attempt, 4), cg_opd_reg(I386_EAX, 4));
+	i386_emit2(isel, opcode, cg_opd_reg(attempt, 4), i386_value(isel, &inst->a[1], inst->type));
+	i386_emit3(isel, I386_LOCK_CMPXCHG, cg_opd_reg(I386_EAX, size), cg_opd_reg(attempt, size), memory);
+	i386_emit2(isel, I386_JCC, cg_opd_imm(I386_CC_NE, 4), cg_opd_block(loop_block));
+	i386_emit1(isel, I386_JMP, cg_opd_block(done_block));
+	isel->current = done_block;
+	i386_emit2(isel, I386_MOV, cg_opd_reg(old_value, 4), cg_opd_reg(I386_EAX, 4));
+}
+
+/*
+ * Lowers a compare-and-exchange.
+ *
+ * The expected value is read into eax; a locked compare-and-exchange stores the desired value when memory holds it, and otherwise
+ * leaves the value it found in eax, which is written back to the expected object.  The result is a constant of each of the two
+ * blocks: a flag made by SETcc would be a write to al, which is the register that holds the value to write back.
+ *
+ * Procedure referenced: [SDM2] Vol.2 CMPXCHG page (eax is compared with the destination; ZF is set and the source stored when they
+ * are equal, ZF is cleared and the destination loaded into eax when not).
+ */
+static void
+i386_lower_cmpxchg(
+	struct i386_isel *isel,
+	const struct ir_inst *inst)
+{
+	struct cg_operand object;
+	struct cg_operand expected;
+	struct cg_operand desired;
+	cg_reg result;
+	uint32_t failed_block;
+	uint32_t succeeded_block;
+	uint32_t done_block;
+	unsigned size;
+
+	/* Only the widths of the CPU's own instructions are selected. */
+	size = i386_atomic_width(isel, inst);
+	if (size == 0)
+		return;
+
+	result = isel->vreg_map[inst->result];
+	object = i386_address(isel, &inst->a[0], 0, size);
+	expected = i386_address(isel, &inst->a[1], 0, size);
+	failed_block = i386_new_block(isel);
+	succeeded_block = i386_new_block(isel);
+	done_block = i386_new_block(isel);
+
+	/* The new value is in a register of the width; a byte of it is in dl. */
+	desired = cg_opd_reg(I386_EDX, 1);
+	if (size != 1) {
+		desired = i386_register_value(isel, &inst->a[2], inst->type);
+		desired.size = size;
+	}
+
+	i386_atomic_load_accumulator(isel, &expected, size);
+	if (size == 1)
+		i386_put_operand(isel, I386_EDX, i386_value(isel, &inst->a[2], inst->type));
+
+	i386_emit3(isel, I386_LOCK_CMPXCHG, cg_opd_reg(I386_EAX, size), desired, object);
+	i386_emit2(isel, I386_JCC, cg_opd_imm(I386_CC_E, 4), cg_opd_block(succeeded_block));
+	i386_emit1(isel, I386_JMP, cg_opd_block(failed_block));
+
+	/* A failed exchange tells the caller what memory held. */
+	isel->current = failed_block;
+	i386_emit2(isel, I386_MOV, expected, cg_opd_reg(I386_EAX, size));
+	i386_move_constant(isel, result, 0);
+	i386_emit1(isel, I386_JMP, cg_opd_block(done_block));
+
+	/* A successful one is a 1. */
+	isel->current = succeeded_block;
+	i386_move_constant(isel, result, 1);
+	i386_emit1(isel, I386_JMP, cg_opd_block(done_block));
+
+	/* The code after the exchange goes on in the block both reach. */
+	isel->current = done_block;
+}
+
+/*
+ * Lowers a fence: only a sequentially consistent thread fence is an instruction, a locked OR of zero into the top of the stack,
+ * which is not reordered with the loads and stores before and after it and exists on every CPU of the target (MFENCE needs SSE2).
+ * A signal fence and the weaker orders only order the compiler, and the code is written in the IR order.
+ *
+ * Procedure referenced: [SDM3] Vol.3A 8.2.2 (locked instructions have a total order, and loads and stores are not reordered with
+ * locked instructions), 8.1.2.2.
+ */
+static void
+i386_lower_fence(
+	struct i386_isel *isel,
+	const struct ir_inst *inst)
+{
+	/* A signal fence and every weaker order need no instruction. */
+	if ((inst->flags & IR_FLAG_SIGNAL_FENCE) != 0 || inst->order != IR_ORDER_SEQ_CST)
+		return;
+
+	i386_emit3(isel, I386_LOCK_ARITH, cg_opd_mem(I386_ESP, CG_REG_NONE, 1, 0, 4), cg_opd_imm(0, 4), cg_opd_imm(I386_OR, 4));
 }
 
 /*
