@@ -203,6 +203,39 @@
 #define XE_DE_VERTICAL_TOTAL		0x6000cU
 
 /*
+ * A pipe's two scalers (the second 256 bytes after the first, the next
+ * pipe's 2 KiB further): the control (the enable, and the binding in bits
+ * 27:25: 0 for the pipe itself, a plane's number plus one otherwise), the
+ * window's position and its size (x or width in bits 31:16, y or height
+ * below).  Writing the size arms the scaler's double-buffered registers.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (_PS_1A_CTRL,
+ * _PS_2A_CTRL, _PS_1B_CTRL, _PS_WIN_POS_1A, _PS_WIN_SZ_1A, PS_SCALER_EN,
+ * PS_BINDING_MASK, PS_BINDING_PIPE) and skl_scaler.c
+ * (skl_detach_scaler(): the control, the position and the size written 0).
+ */
+#define XE_DE_SCALER_CONTROL		0x68180U
+#define XE_DE_SCALER_POSITION		0x68170U
+#define XE_DE_SCALER_SIZE		0x68174U
+#define XE_DE_SCALER_STRIDE		0x100U
+#define XE_DE_SCALER_PIPE_STRIDE	0x800U
+#define XE_DE_SCALER_ENABLE		0x80000000U
+#define XE_DE_SCALER_BINDING_MASK	0x0e000000U
+
+/*
+ * A pipe's interrupt identity (the next pipe's 16 bytes further) and its
+ * FIFO underrun bit, which stays set until a 1 is written to it.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (GEN8_DE_PIPE_IIR(),
+ * GEN8_PIPE_FIFO_UNDERRUN).
+ */
+#define XE_DE_PIPE_IDENTITY		0x44408U
+#define XE_DE_PIPE_IDENTITY_STRIDE	0x10U
+#define XE_DE_PIPE_UNDERRUN		0x80000000U
+
+/*
  * The transcoder's panel self refresh controls: PSR1's and PSR2's
  * enable, and Panel Replay's enable in the DP 2 control.
  *

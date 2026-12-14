@@ -357,6 +357,29 @@ drv_xe_native_de(
 }
 
 /*
+ * Reports the extent the panel shows the lease holder's frames at.
+ *
+ * XXX: the extent is the firmware's until the panel's switch is written.
+ */
+void
+drv_xe_native_extent(
+	const struct xe_device *device,
+	uint32_t *width,
+	uint32_t *height)
+{
+	/* Without the native display, or after its flips failed, none. */
+	if (device->native == NULL || device->native->failed != 0U) {
+		*width = 0U;
+		*height = 0U;
+		return;
+	}
+
+	/* Succeeded: the plane's extent. */
+	*width = device->native->width;
+	*height = device->native->height;
+}
+
+/*
  * Reports the refresh the panel runs at.
  */
 uint32_t
@@ -809,6 +832,51 @@ drv_xe_native_check(
 
 	/* Succeeded: the pipe and plane can be taken over. */
 	return XE_NATIVE_TAKEN;
+}
+
+/*
+ * Decides how the firmware's pipe shows frames of the panel's own extent.
+ *
+ * XXX: the decision is not made yet; the firmware's source is kept.
+ */
+int
+drv_xe_native_panel_plan(
+	const struct xe_native_firmware *firmware,
+	struct xe_native_panel *panel)
+{
+	/* The firmware's source, kept. */
+	panel->decision = XE_PANEL_SAME;
+	panel->width = (firmware->source >> 16) + 1U;
+	panel->height = (firmware->source & 0xffffU) + 1U;
+	panel->source = firmware->source;
+	panel->plane_size = firmware->size;
+	panel->scalers = 0U;
+
+	/* Succeeded: the decision. */
+	return panel->decision;
+}
+
+/*
+ * Computes the first plane's watermark words for a surface of a width.
+ *
+ * XXX: not computed yet; every word is off.
+ */
+void
+drv_xe_native_panel_wm(
+	const struct xe_wm_pipe *pipe,
+	uint32_t width,
+	uint32_t plane_blocks,
+	uint32_t *words)
+{
+	unsigned index;
+
+	UNUSED_PARAMETER(pipe);
+	UNUSED_PARAMETER(width);
+	UNUSED_PARAMETER(plane_blocks);
+
+	/* Every word off. */
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+		words[index] = 0U;
 }
 
 /*

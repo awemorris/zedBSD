@@ -32,6 +32,7 @@ struct xe_de;
 struct xe_device;
 struct xe_frame_layout;
 struct xe_user_object;
+struct xe_wm_pipe;
 
 /* What a firmware's plane must be for the driver to take it over (drv_xe_native_check()). */
 #define XE_NATIVE_TAKEN			0
@@ -47,6 +48,44 @@ struct xe_user_object;
 #define XE_NATIVE_FRAMEBUFFER		10
 #define XE_NATIVE_SELF_REFRESH		11
 #define XE_NATIVE_STRIDE		12
+
+/*
+ * What the firmware's pipe needs to show frames of the panel's own extent
+ * (drv_xe_native_panel_plan()): nothing (its source is the panel's extent
+ * already), or turning its pipe scalers off so a source of the panel's
+ * extent reaches the panel unscaled; otherwise why the pipe keeps the
+ * firmware's source.
+ */
+#define XE_PANEL_SAME			0
+#define XE_PANEL_SWITCH			1
+#define XE_PANEL_PLANE_SCALER		2
+#define XE_PANEL_DOWNSCALE		3
+#define XE_PANEL_NO_SCALER		4
+#define XE_PANEL_TOO_LARGE		5
+
+/* The scalers of a pipe on display 20. */
+#define XE_NATIVE_SCALERS		2U
+
+/*
+ * The largest panel extent a plane shows, in pixels.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (icl_sdr_plane_max_width(), icl_hdr_plane_max_width() for a packed
+ * format: 5120; icl_plane_max_height(): 4320).
+ */
+#define XE_NATIVE_PANEL_MAX_WIDTH	5120U
+#define XE_NATIVE_PANEL_MAX_HEIGHT	4320U
+
+/*
+ * The first plane's watermark words in the order the panel's switch
+ * writes them: the levels 0 to 5, the transition, the SAGV level and the
+ * SAGV level's transition.
+ */
+#define XE_NATIVE_WM_TRANS		6U
+#define XE_NATIVE_WM_SAGV		7U
+#define XE_NATIVE_WM_SAGV_TRANS		8U
+#define XE_NATIVE_WM_WORDS		9U
 
 /* How many frames scanned out where they lie stay bound for one plane. */
 #define XE_DIRECT_SLOTS			4U
@@ -98,6 +137,25 @@ struct xe_native_firmware {
 	uint32_t dp2;
 	uint32_t horizontal;
 	uint32_t vertical;
+	uint32_t scaler_control[XE_NATIVE_SCALERS];
+	uint32_t scaler_position[XE_NATIVE_SCALERS];
+	uint32_t scaler_size[XE_NATIVE_SCALERS];
+};
+
+/*
+ * What drv_xe_native_panel_plan() decided: the decision (XE_PANEL_*),
+ * the extent frames are shown at (the transcoder's active extent for
+ * XE_PANEL_SWITCH, else the firmware's pipe source), the pipe source and
+ * plane size words of that extent, and the scalers (bit 0 the first) the
+ * switch turns off.
+ */
+struct xe_native_panel {
+	int decision;
+	uint32_t width;
+	uint32_t height;
+	uint32_t source;
+	uint32_t plane_size;
+	unsigned scalers;
 };
 
 /*
@@ -128,12 +186,29 @@ struct xe_de *
 drv_xe_native_de(
 	struct xe_device *device);
 
+/*
+ * Reports the extent the panel shows the lease holder's frames at: the
+ * panel's own when the switch is planned (drv_xe_native_panel_plan()), else
+ * the firmware's.  Without the native display, or after the flips failed,
+ * both are 0 and the caller uses the firmware's framebuffer's extent.
+ */
+void
+drv_xe_native_extent(
+	const struct xe_device *device,
+	uint32_t *width,
+	uint32_t *height);
+
 /* Reports the refresh the panel runs at, in millihertz. */
 uint32_t
 drv_xe_native_refresh_millihz(
 	const struct xe_device *device);
 
-/* Starts a lease: both buffers are cleared. */
+/*
+ * Starts a lease: both buffers are cleared, and when the switch is
+ * planned the pipe goes to the panel's extent (scalers off) showing the
+ * black front buffer.  A switch whose flip does not latch fails the
+ * flips (the firmware's pipe and plane are put back).
+ */
 void
 drv_xe_native_lease_start(
 	struct xe_device *device);
@@ -164,9 +239,9 @@ drv_xe_native_wait(
 	uint64_t *latched_tick);
 
 /*
- * Ends a lease: the plane goes back to the firmware's framebuffer, so its
- * picture is on the screen again, and every frame scanned out where it lay
- * is given back.
+ * Ends a lease: the pipe goes back to the firmware's source and scalers
+ * and the plane to the firmware's framebuffer, so its picture is on the
+ * screen again, and every frame scanned out where it lay is given back.
  */
 void
 drv_xe_native_lease_end(
@@ -175,7 +250,8 @@ drv_xe_native_lease_end(
 /*
  * Reports nonzero when the panel's plane shows the firmware's framebuffer:
  * without the native display (the plane was never moved), or when the
- * plane's live surface, control and stride are the ones the firmware left.
+ * plane's live surface, control and stride, the pipe's source and the
+ * scalers' controls are the ones the firmware left.
  * The live registers are read, not the surface last armed, which a failed
  * flip back also sets to the firmware's.  The caller holds the display's
  * lease mutex.
@@ -267,6 +343,29 @@ drv_xe_native_check(
 	uint32_t width,
 	uint32_t height,
 	uint64_t ggtt_address);
+
+/*
+ * Decides how the firmware's pipe shows frames of the panel's own extent
+ * (the transcoder's active extent): see XE_PANEL_* and struct
+ * xe_native_panel.  Returns the decision, which is also in *panel.
+ */
+int
+drv_xe_native_panel_plan(
+	const struct xe_native_firmware *firmware,
+	struct xe_native_panel *panel);
+
+/*
+ * Computes the first plane's watermark words (XE_NATIVE_WM_WORDS, in the
+ * order of XE_NATIVE_WM_*) for a linear 32-bit surface of the given width
+ * on the pipe, each turned off when the plane's part of plane_blocks
+ * blocks cannot hold it.
+ */
+void
+drv_xe_native_panel_wm(
+	const struct xe_wm_pipe *pipe,
+	uint32_t width,
+	uint32_t plane_blocks,
+	uint32_t *words);
 
 /* Reports the plane's stride field for a stride in bytes, linear or in Tile4 (0 for one the plane cannot take). */
 uint32_t
