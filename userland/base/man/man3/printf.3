@@ -168,9 +168,10 @@ The length modifiers are
 .BR l ,
 .BR ll ,
 .BR j ,
-.B z
+.BR z ,
+.B t
 and
-.BR t .
+.BR L .
 .B j
 takes an
 .IR intmax_t
@@ -195,6 +196,29 @@ or
 or
 .IR "unsigned char" ),
 and format the result.
+.B L
+takes a
+.I "long double"
+for
+.BR a ,
+.BR A ,
+.BR e ,
+.BR E ,
+.BR f ,
+.BR F ,
+.B g
+and
+.BR G .
+For the integer conversions and for
+.B n
+it is read as
+.BR ll ,
+as the C libraries of GNU and BSD systems read it, and
+.BR c ,
+.B s
+and
+.B p
+ignore it.
 .PP
 The conversions are:
 .TP
@@ -233,14 +257,47 @@ A null pointer prints as
 .TP
 .BR f ", " F ", " e ", " E ", " g ", " G
 A
-.IR double .
+.I double
+or, with
+.BR L ,
+a
+.IR "long double" .
 The decimal digits are derived from the exact value of the number and
-rounded to the nearest, ties to even.
+rounded to the nearest, ties to even; the direction of rounding of the
+floating-point environment is not read.
 An infinity prints as
 .B inf
 and a not-a-number as
 .BR nan ;
 the upper-case conversions print them in upper case.
+.TP
+.BR a ", " A
+A
+.I double
+or, with
+.BR L ,
+a
+.IR "long double" ,
+in hexadecimal: an optional sign,
+.B 0x
+or
+.BR 0X ,
+one digit, the point, hexadecimal digits, and
+.B p
+or
+.B P
+with a decimal exponent of two and its sign.
+The first digit is 1 for every value that is not zero, a subnormal one
+included, and 0 for zero.
+Without a precision the digits are exact and have no trailing zeros; with a
+precision they are rounded to the nearest, ties to even, and a carry out of
+the first digit makes it 1 again with the exponent one higher.
+The
+.B #
+flag writes the point even when no digit follows it, and the
+.B 0
+flag pads with zeros after the
+.BR 0x .
 .TP
 .B n
 Stores the number of bytes written so far, including those that a
@@ -266,19 +323,14 @@ Nothing is written, and flags, width and precision are ignored.
 A literal percent sign.
 .PP
 Any other conversion character, such as
-.BR a ,
-.BR A ,
-or
 .BR m ,
 is not supported.
 The characters
 .B %
 and the conversion character are written as they are, and no argument is consumed.
-The length modifiers
-.B L
-and
+The length modifier
 .B q
-are not recognized either.
+is not recognized either.
 A format that ends in
 .B %
 ends the output at that point.
