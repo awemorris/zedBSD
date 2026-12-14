@@ -21,10 +21,11 @@
  * else -- the CPUs' and the memory's -- is outside the tables and
  * therefore never touched, so the running system stays as it is.  The
  * console UART's core clock is in the table so that its rate can be read,
- * and, since the firmware writes to the same UART, it is never stopped.  The display's clocks are in the tables for the display's driver,
- * but nothing else starts or stops them; the bus clocks of the display's
- * domain are shared, so the picture the firmware left on the screen
- * keeps its bus.
+ * and, since the firmware writes to the same UART, it is never stopped.
+ * The display's clocks are in the tables for the display's driver, but
+ * nothing else starts or stops them; the bus clocks of the display's
+ * domain are shared, so the picture the firmware left on the screen keeps
+ * its bus.
  *
  * Rates are computed lock-free from the registers.  Gate, divider and
  * reset changes are read-modify-writes under crg_lock.
@@ -87,10 +88,10 @@
  * GATE: bit 31 starts and stops the clock.  DIVIDER: bits 0 to 23 divide
  * the source.  MUX: bits 24 to 29 select one of the sources.  SHARED:
  * several devices, or the firmware and the kernel, hang off the clock, so
- * it is never stopped.  SETTABLE:
- * the divider belongs to one device's driver, which may set its rate.
- * PASS: the register has no gate of its own (an inverter or a delay
- * line); starting and stopping it act on its first source.
+ * it is never stopped.  SETTABLE: the divider belongs to one device's
+ * driver, which may set its rate.  PASS: the register has no gate of its
+ * own (an inverter or a delay line); starting and stopping it act on its
+ * first source.
  */
 #define CLOCK_GATE		0x01U
 #define CLOCK_DIVIDER		0x02U
