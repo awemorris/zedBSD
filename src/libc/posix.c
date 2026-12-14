@@ -8529,6 +8529,16 @@ spawn_child_setup(
 		if ((attr->flags & POSIX_SPAWN_SETSIGDEF) != 0) {
 			/* Process each remaining element. */
 			for (index = 1; index <= SIGRTMAX; index++) {
+				/*
+				 * SIGKILL and SIGSTOP always have their
+				 * default action and the kernel refuses to
+				 * change it, so an attribute set that holds
+				 * them (libuv passes a full set) is not an
+				 * error.
+				 */
+				if (index == SIGKILL || index == SIGSTOP)
+					continue;
+
 				/* Handles a failed sigismember operation. */
 				if (sigismember(&attr->sigdefault,
 						(int)index) == 1) {
