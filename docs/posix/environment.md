@@ -3,7 +3,7 @@ POSIX.1-2024 environment and rules
 
 Status: survey (see [the survey overview](README.md) for the columns, status values and depth)
 
-Source tree compared: the zedBSD tree at commit `a8a987eb1a`. Spec: XBD chapters 7 (locale), 8 (environment variables), 9 (regular expressions), 10 (directory structure and files), 11 (general terminal interface), 3 and 4 (file names and path resolution) and XSH 2.4.3 (default signal actions).
+Source tree compared: the zedBSD tree at commit `a8a987eb1a` (rows read again since: see [Revisions after the survey](README.md#revisions-after-the-survey)). Spec: XBD chapters 7 (locale), 8 (environment variables), 9 (regular expressions), 10 (directory structure and files), 11 (general terminal interface), 3 and 4 (file names and path resolution) and XSH 2.4.3 (default signal actions).
 
 Depth is `P` for the environment variables (a string search of the source), and `R` for the other sections (the named source was read). Nothing in this document was run in a guest.
 
@@ -112,8 +112,9 @@ Summary of the 80 variables: 27 missing, 9 n/a, 44 supported. The variables with
 | --- | --- | --- | --- | --- |
 | `C` and `POSIX` locales | Base | supported | R | src/libc/locale.c defines the `C` locale and `C.UTF-8`; `POSIX` resolves to `C` |
 | Other locales from data (`LANG`, `LC_*`, `locale -a`) | Base | supported | R | src/libc/locale-db.c loads locale records; `localedef` and `locale` are in userland/base. The set of locales shipped was not enumerated |
-| `uselocale`, `newlocale`, `duplocale`, `freelocale` | Base | partial | R | `uselocale` fails with `ENOSYS` for a locale other than the global one when the thread library is not linked (src/libc/locale.c) |
-| Wide-character classification and case mapping outside Latin-1 | Base | partial | R | `towlower` and `towupper` in src/libc/wide.c map ASCII and Latin-1 only; `btowc` and `wctob` accept only values below 0x80 |
+| `uselocale`, `newlocale`, `duplocale`, `freelocale` | Base | partial | R | `uselocale` works with or without the thread library (without it the one thread keeps its locale in a variable); the `_l` forms of the character and string functions ignore their `locale` argument and use the locale of the calling thread (`btowc_l`, `wctob_l`, `mbrlen_l`, `strtold_l` and the others of src/libc/locale.c were read) |
+| Wide-character classification and case mapping outside Latin-1 | Base | partial | R | `towlower` and `towupper` in src/libc/wide.c map ASCII and Latin-1 only in a UTF-8 locale |
+| The 256 single-byte characters of the POSIX locale (XBD 6.2, 7.3.1) | Base | supported | H | in the `C` locale `mbrtowc`, `wcrtomb`, `btowc` and `wctob` convert every byte value 0 to 0xff (the wide character has the value of the byte), and the values 0x80 to 0xff belong to no class of `isw*()`, have no case partner and are not printable (src/libc/locale.c, src/libc/wide.c); a UTF-8 locale has only ASCII as single-byte characters; run in a host test, not on a target |
 
 ## Regular expressions (XBD chapter 9)
 
@@ -142,7 +143,7 @@ The terminal flags of `<termios.h>` are all defined (see [the header survey](hea
 | Symbolic link loops end with `ELOOP` | Base | supported | R | src/kern/namei.c checks the count against `KERN_SYMLOOP_MAX` |
 | Over-long names and paths end with `ENAMETOOLONG` | Base | supported | R | src/kern/namei.c; `NAME_MAX` is 255 |
 | `PATH_MAX` | Base | partial | R | include/uapi/limits.h defines it as 256, the smallest value the standard allows; programs that assume 4096 break on long paths |
-| `SYMLOOP_MAX` reported through `sysconf` and `limits.h` | Base | partial | R | not defined in the header and not handled by `sysconf` (see [the header survey](headers.md)) |
+| `SYMLOOP_MAX` reported through `sysconf` and `limits.h` | Base | supported | H | `<limits.h>` defines it as 40, a static assertion ties it to the kernel's `KERN_SYMLOOP_MAX`, and `sysconf(_SC_SYMLOOP_MAX)` reports it (see [the header survey](headers.md)) |
 | Trailing slash, `.` and `..` components, empty path, the rule for `//` | Base | supported | R | src/kern/namei.c: an empty path is `ENOENT`; a trailing slash needs a directory (`ENOTDIR`) and follows a final symbolic link; `.` stays and `..` goes up, across mounts, never above the root; repeated slashes, `//` included, count as one |
 
 ## Default signal actions (XSH 2.4.3)
