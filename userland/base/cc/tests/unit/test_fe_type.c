@@ -52,6 +52,10 @@ static const unsigned zero_width_align[] = { 1, 4, 1 };
 static const unsigned mixed_size[] = { 2, 4, 2 };
 static const unsigned mixed_align[] = { 2, 4, 2 };
 
+/* {char c; long long :0; char d;}: the zero width moves d to the next multiple of long long's alignment, and only arm64 lets that alignment count. */
+static const unsigned long_zero_size[] = { 9, 16, 9 };
+static const unsigned long_zero_align[] = { 1, 8, 1 };
+
 static int open_unit(struct fe_test_unit *unit, const char *target);
 static const struct fe_type *basic(struct fe_test_unit *unit, enum fe_type_kind kind);
 static void set_member(struct fe_member *member, const char *name, const struct fe_type *type);
@@ -714,6 +718,14 @@ test_type_bitfield_layout(void)
 		check_member(record, 1, 0, 2);
 		check_layout(record, 4, 4);
 
+		/* {char c; long long :0; char d;}: d moves to offset 8. */
+		set_member(&members[0], "c", plain_char);
+		set_bitfield(&members[1], NULL, basic(&unit, FE_TY_LLONG), 0);
+		set_member(&members[2], "d", plain_char);
+		record = build_record(&unit, FE_TY_STRUCT, "LZ", members, 3);
+		check_member(record, 2, 8, 0);
+		check_layout(record, long_zero_size[index], long_zero_align[index]);
+
 		/* {char c:3; char d:6;}: d would cross the end of its byte, so it starts the next byte. */
 		set_bitfield(&members[0], "c", plain_char, 3);
 		set_bitfield(&members[1], "d", plain_char, 6);
@@ -997,12 +1009,27 @@ test_type_bitfield_targets(void)
 		check_member(record, 2, pick(kind, 4, 4, 4, 2), 0);
 		check_layout(record, pick(kind, 5, 5, 5, 3), 1);
 
-		/* {char c; unsigned long long a:60}: ppc puts a in the next 8-byte unit (16 bytes, alignment 8, big endian 64 - 60 = 4).  i386 aligns long long to 4, but a unit of 8 bytes at a multiple of 8 holds the field: byte 8, 16 bytes, alignment 4.  m68k: bit 16 (the window [0, 64) does not hold bits 8..68), bytes 2..9, 64 - 0 - 60 = 4, 10 bytes. */
+		/* {char c; unsigned long long a:60}: ppc puts a in the next 8-byte unit (16 bytes, alignment 8, big endian 64 - 60 = 4).  i386 aligns long long to 4, and bits 8..68 lie within the window of 8 bytes that starts at the multiple of 4 at byte 4 (clang and gcc -m32 agree): the unit is bytes 4..11, 12 bytes, alignment 4.  m68k: bit 16 (the window [0, 64) does not hold bits 8..68), bytes 2..9, 64 - 0 - 60 = 4, 10 bytes. */
 		set_member(&members[0], "c", plain_char);
 		set_bitfield(&members[1], "a", ull, 60);
 		record = build_record(&unit, FE_TY_STRUCT, "M", members, 2);
-		check_layout(record, pick(kind, 16, 16, 16, 10), pick(kind, 4, 8, 8, 2));
-		check_bit(record, 1, pick(kind, 8, 8, 8, 2), pick(kind, 0, 4, 4, 4), 8);
+		check_layout(record, pick(kind, 12, 16, 16, 10), pick(kind, 4, 8, 8, 2));
+		check_bit(record, 1, pick(kind, 4, 8, 8, 2), pick(kind, 0, 4, 4, 4), 8);
+
+		/* {char c; long long :0; char d}: the zero width moves d to the next multiple of long long's alignment: byte 4 on i386 (alignment 4), byte 8 on ppc, byte 2 on m68k (alignment 2); no unnamed field gives its alignment to the struct. */
+		set_member(&members[0], "c", plain_char);
+		set_bitfield(&members[1], NULL, basic(&unit, FE_TY_LLONG), 0);
+		set_member(&members[2], "d", plain_char);
+		record = build_record(&unit, FE_TY_STRUCT, "LZ", members, 3);
+		check_member(record, 2, pick(kind, 4, 8, 8, 2), 0);
+		check_layout(record, pick(kind, 5, 9, 9, 3), 1);
+
+		/* {int f:20; long long g:1}: g shares the first 4 bytes on i386 (a 1-byte unit at byte 2, bit 4) and on m68k (byte 2, 8 - 4 - 1 = 3), where the window of 8 bytes reaches past the struct; ppc keeps the whole 8-byte unit (big endian 64 - 20 - 1 = 43). */
+		set_bitfield(&members[0], "f", plain_int, 20);
+		set_bitfield(&members[1], "g", basic(&unit, FE_TY_LLONG), 1);
+		record = build_record(&unit, FE_TY_STRUCT, "LG", members, 2);
+		check_layout(record, pick(kind, 4, 8, 8, 4), pick(kind, 4, 8, 8, 2));
+		check_bit(record, 1, pick(kind, 2, 0, 0, 2), pick(kind, 4, 43, 43, 3), pick(kind, 1, 8, 8, 1));
 
 		/* {unsigned long long a:64}: 8 bytes, the whole unit, on every target. */
 		set_bitfield(&members[0], "a", ull, 64);
