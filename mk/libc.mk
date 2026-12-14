@@ -42,6 +42,7 @@ LIBC_SOURCES := \
 	src/libc/des.c \
 	src/libc/xsi-crypto.c \
 	src/libc/ftw.c \
+	src/libc/wordexp.c \
 	src/libc/ndbm.c \
 	src/libc/realpath.c \
 	src/libc/tempnam.c \
