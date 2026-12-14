@@ -60,6 +60,7 @@ KERN_SOURCES := \
 	src/kern/vfs.c \
 	src/kern/file.c \
 	src/kern/namei.c \
+	src/kern/path-buffer.c \
 	src/kern/namecache.c \
 	src/kern/mount.c \
 	src/kern/backing-claim.c \

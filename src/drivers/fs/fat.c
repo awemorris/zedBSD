@@ -32,6 +32,15 @@
 #define FAT_PROGRESS_INTERVAL		(64U * 1024U)
 #define FAT_MOUNT_MAX			MOUNT_MAX
 #define FAT_INODE_MAX			256U
+
+/*
+ * The longest path inside a FAT volume, with its terminating NUL.
+ *
+ * Inode and metadata table entries each hold a path, so this stays small
+ * and apart from the kernel's own path limit.
+ */
+#define FAT_PATH_MAX			256U
+
 #define FAT_FILE_MAX			96U
 #define FAT_ATTRIBUTE_READ_ONLY		0x01U
 #define FAT_ATTRIBUTE_DIRECTORY		0x10U
@@ -76,7 +85,7 @@
  * volume stored, so nothing above this file has to know that FAT keeps two.
  */
 struct fat_dir_entry {
-	char name[KERN_PATH_MAX];
+	char name[FAT_PATH_MAX];
 	uint64_t size;
 	uint8_t attributes;
 };
@@ -92,7 +101,7 @@ enum fat_name_match {
 };
 
 struct fat_component {
-	char text[KERN_PATH_MAX];
+	char text[FAT_PATH_MAX];
 	char sfn[11];
 };
 
@@ -103,7 +112,7 @@ struct fat_component {
  * An entry lives for as long as the mount does and is never written to disk.
  */
 struct fat_metadata {
-	char path[KERN_PATH_MAX];
+	char path[FAT_PATH_MAX];
 	mode_t mode;
 	uid_t uid;
 	gid_t gid;
@@ -274,7 +283,7 @@ struct fat_lfn_state {
  */
 struct fat_inode_slot {
 	struct fat_inode_info info;
-	char path[KERN_PATH_MAX];
+	char path[FAT_PATH_MAX];
 	uint8_t used;
 };
 
@@ -536,13 +545,13 @@ static int fat_raw_find_entry(struct fat_mount_state *filesystem,
 	const struct fat_directory *directory,
 	const struct fat_component *component, enum fat_name_match match,
 	uint32_t *entry_lba, uint16_t *entry_offset, uint32_t *free_lba,
-	uint16_t *free_offset, char found_name[KERN_PATH_MAX]);
+	uint16_t *free_offset, char found_name[FAT_PATH_MAX]);
 static int fat_raw_resolve_parent(struct fat_mount_state *filesystem,
 	const char *path, struct fat_directory *parent,
 	struct fat_component *component);
 static int fat_raw_resolve_entry(struct fat_mount_state *filesystem,
 	const char *path, uint32_t *lba, uint16_t *offset, const uint8_t **raw,
-	enum fat_name_match match, char found_name[KERN_PATH_MAX]);
+	enum fat_name_match match, char found_name[FAT_PATH_MAX]);
 static int fat_raw_populate_file(struct fat_file_state *file, uint32_t lba,
 	uint16_t offset, const uint8_t raw[32]);
 static void fat_file_bind(struct fat_file_state *file,
@@ -603,7 +612,7 @@ static int fat_engine_stat_location_casefold(struct fat_mount_state *filesystem,
 static const char *fat_path(struct inode *inode);
 static struct inode *fat_alloc_inode(struct mount *mountp);
 static int join_path(const char *parent, const struct componentname *name,
-	char output[KERN_PATH_MAX]);
+	char output[FAT_PATH_MAX]);
 static int fat_creation_collision(struct fat_mount_state *state,
 	const char *path);
 static int fat_present_created_inode(const struct fat_mount_state *state, const char *path, struct inode *inode);
@@ -646,7 +655,7 @@ static FAT_MUTATION int fat_raw_update_dotdot(struct fat_mount_state *filesystem
 static FAT_MUTATION int fat_raw_restore_entry_payload(struct fat_mount_state *filesystem, uint32_t lba, uint16_t offset, const uint8_t raw[32]);
 static FAT_MUTATION void fat_raw_rename_rollback_destination(struct fat_mount_state *filesystem, const struct fat_directory *parent, uint32_t lba, uint16_t offset, int replacing, const uint8_t target[32]);
 static int fat_raw_canonical_basename(struct fat_mount_state *filesystem,
-	const char *path, char basename[KERN_PATH_MAX]);
+	const char *path, char basename[FAT_PATH_MAX]);
 static int fat_raw_readdir(struct fat_mount_state *filesystem, const char *path,
 			   uint32_t start, struct fat_dir_entry *entry, uint32_t *next);
 static int fat_stat_location_mode(struct fat_mount_state *filesystem,
@@ -5392,9 +5401,9 @@ fat_raw_find_entry(
 	uint16_t *entry_offset,
 	uint32_t *free_lba,
 	uint16_t *free_offset,
-	char found_name[KERN_PATH_MAX])
+	char found_name[FAT_PATH_MAX])
 {
-	char long_name[KERN_PATH_MAX];
+	char long_name[FAT_PATH_MAX];
 	struct fat_dir_entry short_entry;
 	int matches;
 	uint32_t lba;
@@ -5500,7 +5509,7 @@ fat_raw_find_entry(
 			/* Reports the name as the volume itself spells it. */
 			if (found_name != 0)
 				text_copy(found_name, long_name,
-					KERN_PATH_MAX);
+					FAT_PATH_MAX);
 		} else {
 			/* A short name is compared without regard to case. */
 			same = fat_sfn_equal(raw, component->sfn);
@@ -5511,7 +5520,7 @@ fat_raw_find_entry(
 			if (found_name != 0) {
 				fat_sfn_decode_lower(raw, &short_entry);
 				text_copy(found_name, short_entry.name,
-					KERN_PATH_MAX);
+					FAT_PATH_MAX);
 			}
 		}
 
@@ -5647,7 +5656,7 @@ fat_raw_resolve_entry(
 	uint16_t *offset,
 	const uint8_t **raw,
 	enum fat_name_match match,
-	char found_name[KERN_PATH_MAX])
+	char found_name[FAT_PATH_MAX])
 {
 	struct fat_directory parent;
 	struct fat_component component;
@@ -7852,7 +7861,7 @@ static int
 fat_raw_canonical_basename(
 	struct fat_mount_state *filesystem,
 	const char *path,
-	char basename[KERN_PATH_MAX])
+	char basename[FAT_PATH_MAX])
 {
 	struct fat_dir_entry decoded;
 	struct fat_directory parent;
@@ -7871,7 +7880,7 @@ fat_raw_canonical_basename(
 
 	/* A FAT32 volume stores the name as the caller spelled it. */
 	if (filesystem->type == KERN_FAT32) {
-		text_copy(basename, component.text, KERN_PATH_MAX);
+		text_copy(basename, component.text, FAT_PATH_MAX);
 
 		/* Succeeded. */
 		return 0;
@@ -7884,7 +7893,7 @@ fat_raw_canonical_basename(
 	clear_bytes(raw, sizeof(raw));
 	copy_bytes(raw, component.sfn, sizeof(component.sfn));
 	fat_sfn_decode_lower(raw, &decoded);
-	text_copy(basename, decoded.name, KERN_PATH_MAX);
+	text_copy(basename, decoded.name, FAT_PATH_MAX);
 
 	/* Succeeded. */
 	return 0;
@@ -8321,7 +8330,7 @@ fat_stat_location_mode(
 	enum fat_name_match match)
 {
 	const uint8_t *raw;
-	char found_name[KERN_PATH_MAX];
+	char found_name[FAT_PATH_MAX];
 	int result;
 
 	/* A call that names no volume, no path or no entry to fill in. */
@@ -8946,7 +8955,7 @@ static int
 join_path(
 	const char *parent,
 	const struct componentname *name,
-	char output[KERN_PATH_MAX])
+	char output[FAT_PATH_MAX])
 {
 	size_t parent_length;
 
@@ -8965,7 +8974,7 @@ join_path(
 	 */
 	parent_length = kern_strlen(parent);
 	if (parent_length + (parent_length != 0) + name->cn_namelen >=
-	    KERN_PATH_MAX)
+	    FAT_PATH_MAX)
 		return ENAMETOOLONG;
 
 	/*
@@ -9407,7 +9416,7 @@ fat_make_inode(
 	/* A path longer than a slot could hold. */
 	slot = fat_slot(inode);
 	path_length = kern_strlen(path);
-	if (slot == NULL || path_length >= KERN_PATH_MAX) {
+	if (slot == NULL || path_length >= FAT_PATH_MAX) {
 		inode_release(inode);
 
 		/* Failed. */
@@ -9483,7 +9492,7 @@ fat_stat_path(
 {
 	struct fat_mount_state *state = fat_mount_state(mountp);
 	struct fat_dir_entry entry;
-	char canonical[KERN_PATH_MAX];
+	char canonical[FAT_PATH_MAX];
 	const char *slash;
 	size_t prefix_length;
 	uint32_t lba, first_cluster;
@@ -9550,7 +9559,7 @@ fat_stat_path_casefold(
 {
 	struct fat_mount_state *state = fat_mount_state(mountp);
 	struct fat_dir_entry entry;
-	char canonical[KERN_PATH_MAX];
+	char canonical[FAT_PATH_MAX];
 	const char *slash;
 	size_t prefix_length;
 	uint32_t lba, first_cluster;
@@ -9615,7 +9624,7 @@ fat_lookup_unlocked(
 	struct inode **result)
 {
 	char *slash;
-	char path[KERN_PATH_MAX];
+	char path[FAT_PATH_MAX];
 	const char *parent = fat_path(directory);
 	int error;
 
@@ -9708,7 +9717,7 @@ fat_lookup_casefold_unlocked(
 	const struct componentname *name,
 	struct inode **result)
 {
-	char path[KERN_PATH_MAX];
+	char path[FAT_PATH_MAX];
 	const char *parent = fat_path(directory);
 	int error;
 
@@ -10470,7 +10479,7 @@ fat_readdir_unlocked(
 {
 	struct fat_mount_state *state = fat_mount_state(file->f_inode->i_mount);
 	struct fat_dir_entry decoded;
-	char child_path[KERN_PATH_MAX];
+	char child_path[FAT_PATH_MAX];
 	struct componentname component;
 	struct inode *child;
 	uint32_t next;
@@ -10796,7 +10805,7 @@ fat_create_unlocked(
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct fat_file_state file = {0};
 	struct inode *created = NULL;
-	char path[KERN_PATH_MAX];
+	char path[FAT_PATH_MAX];
 	int error, rollback;
 	int representable;
 
@@ -11006,7 +11015,7 @@ fat_mkdir_unlocked(
 	int deferred;
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *created = NULL;
-	char path[KERN_PATH_MAX];
+	char path[FAT_PATH_MAX];
 	uint32_t cluster = 0;
 	int error, rollback;
 	int representable;
@@ -11212,7 +11221,7 @@ fat_remove_inode_unlocked(
 {
 	struct fat_mount_state *state = fat_mount_state(directory->i_mount);
 	struct inode *victim = NULL;
-	char path[KERN_PATH_MAX];
+	char path[FAT_PATH_MAX];
 	int error;
 
 	*orphaned = NULL;
@@ -11347,7 +11356,7 @@ fat_repath_descendants(
 	const char *old_path,
 	const char *new_path)
 {
-	char replacement[KERN_PATH_MAX];
+	char replacement[FAT_PATH_MAX];
 	size_t suffix;
 	size_t old_length;
 	size_t new_length;
@@ -11436,7 +11445,7 @@ fat_repath_descendants_possible(
 		 * Refuses the rename when this inode's new path would not fit.
 		 */
 		suffix = kern_strlen(fat_inodes[i].path + old_length);
-		if (new_length + suffix >= KERN_PATH_MAX) {
+		if (new_length + suffix >= FAT_PATH_MAX) {
 			error = ENAMETOOLONG;
 			break;
 		}
@@ -11468,9 +11477,9 @@ fat_rename_unlocked(
 	struct fat_inode_info *info;
 	struct fat_rename_result renamed = {0};
 	struct componentname canonical_name;
-	char old_path[KERN_PATH_MAX], new_path[KERN_PATH_MAX];
-	char canonical_basename[KERN_PATH_MAX];
-	char old_canonical[KERN_PATH_MAX], new_canonical[KERN_PATH_MAX];
+	char old_path[FAT_PATH_MAX], new_path[FAT_PATH_MAX];
+	char canonical_basename[FAT_PATH_MAX];
+	char old_canonical[FAT_PATH_MAX], new_canonical[FAT_PATH_MAX];
 	unsigned i;
 	unsigned long irq;
 	int error, target_error;
