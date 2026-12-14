@@ -31,6 +31,7 @@
 #define URUN_NAME(name) urun_##name
 #define URUN_WRITE test_write
 #define URUN_EXIT test_exit
+#define URUN_TLS_SOURCE(address) (test_template)
 
 /* The most bytes the replaced write keeps. */
 #define CAPTURE_MAX 4096
@@ -41,6 +42,9 @@
 static char captured[CAPTURE_MAX];
 static unsigned long captured_length;
 static unsigned long write_calls;
+
+/* The initialized part of the thread-local template the test's program headers describe. */
+static const unsigned char test_template[6] = { 1, 2, 3, 4, 5, 6 };
 
 /* The status the replaced exit was called with, and where it jumps back to. */
 static int exit_status;
@@ -378,6 +382,119 @@ test_malloc(void)
 	CHECK(urun_malloc(8) != NULL);
 }
 
+/* Writes a big endian 32-bit number. */
+static void
+put_big_endian(
+	unsigned char *bytes,
+	unsigned long value)
+{
+	/* The most significant byte first. */
+	bytes[0] = (unsigned char)(value >> 24);
+	bytes[1] = (unsigned char)(value >> 16);
+	bytes[2] = (unsigned char)(value >> 8);
+	bytes[3] = (unsigned char)value;
+}
+
+/*
+ * Makes the headers of an ELF32 big-endian file with two program headers: a load segment and a thread-local one of
+ * the given address, sizes and alignment (the second program header has the type given, so that a program without a
+ * thread-local segment can be made).
+ */
+static void
+make_headers(
+	unsigned char *headers,
+	unsigned long type,
+	unsigned long address,
+	unsigned long file_size,
+	unsigned long memory_size,
+	unsigned long align)
+{
+	unsigned char *program;
+
+	/* The ELF header: the magic, the offset of the program headers (right after it, 52 bytes), their size (32) and number. */
+	memset(headers, 0, 52 + 2 * 32);
+	headers[0] = 0x7f;
+	headers[1] = 'E';
+	headers[2] = 'L';
+	headers[3] = 'F';
+	put_big_endian(headers + 28, 52);
+	headers[42] = 0;
+	headers[43] = 32;
+	headers[44] = 0;
+	headers[45] = 2;
+
+	/* A load segment first, which the setup passes over. */
+	program = headers + 52;
+	put_big_endian(program + 0, 1);
+
+	/* The second one, of the type asked for. */
+	program = headers + 52 + 32;
+	put_big_endian(program + 0, type);
+	put_big_endian(program + 8, address);
+	put_big_endian(program + 16, file_size);
+	put_big_endian(program + 20, memory_size);
+	put_big_endian(program + 28, align);
+}
+
+/*
+ * The block of thread-local storage the entry __m68k_read_tp builds.
+ *
+ * The thread pointer is 0x7000 above the start of the block, which is aligned as the segment says; the template starts
+ * after the padding that keeps the segment's address modulo its alignment (the linker counts the offsets of symbols
+ * that way, include/uapi/tls.h and ld/ld_tls.c); the initialized part is copied and the rest is zero.  The refusals
+ * (no PT_TLS, an alignment that is no power of two, an image larger than the block, no ELF magic) give a null pointer.
+ */
+static void
+test_tls_pointer(void)
+{
+	unsigned char headers[52 + 2 * 32];
+	unsigned char *pointer;
+	unsigned char *block;
+	unsigned char *again;
+	unsigned long used;
+	unsigned index;
+
+	/* A program without a thread-local segment has no thread pointer. */
+	make_headers(headers, 1, 0x40405002UL, 6, 12, 8);
+	CHECK(urun___urun_tls_pointer(headers) == NULL);
+
+	/* The loader's refusals: an alignment of 3 and of 8192, and an image of 13 bytes in a block of 12. */
+	make_headers(headers, 7, 0x40405002UL, 6, 12, 3);
+	CHECK(urun___urun_tls_pointer(headers) == NULL);
+	make_headers(headers, 7, 0x40405002UL, 6, 12, 8192);
+	CHECK(urun___urun_tls_pointer(headers) == NULL);
+	make_headers(headers, 7, 0x40405002UL, 13, 12, 8);
+	CHECK(urun___urun_tls_pointer(headers) == NULL);
+
+	/* Headers with no ELF magic are no headers. */
+	make_headers(headers, 7, 0x40405002UL, 6, 12, 8);
+	headers[1] = 'X';
+	CHECK(urun___urun_tls_pointer(headers) == NULL);
+	headers[1] = 'E';
+
+	/* The block of a template at an address 2 past a multiple of 8: 6 initialized bytes and 6 zero ones. */
+	used = urun_heap_used;
+	pointer = (unsigned char *)urun___urun_tls_pointer(headers);
+	CHECK(pointer != NULL);
+	if (pointer == NULL)
+		return;
+
+	/* The block starts 0x7000 below the thread pointer, at a multiple of 8, and the template 2 bytes after that. */
+	block = pointer - 0x7000;
+	CHECK_U64(((uintptr_t)block) % 8, 0);
+	for (index = 0; index < 6; index++)
+		CHECK_U64(block[2 + index], index + 1);
+	for (index = 6; index < 12; index++)
+		CHECK_U64(block[2 + index], 0);
+
+	/* The block was taken from the heap, and the second call gives the same pointer without taking another. */
+	CHECK(urun_heap_used > used);
+	used = urun_heap_used;
+	again = (unsigned char *)urun___urun_tls_pointer(headers);
+	CHECK(again == pointer);
+	CHECK_U64(urun_heap_used, used);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -394,6 +511,7 @@ main(void)
 	test_exit_abort();
 	test_memory_functions();
 	test_feraiseexcept();
+	test_tls_pointer();
 	test_malloc();
 
 	/* Prints the summary line the test runner reads. */
