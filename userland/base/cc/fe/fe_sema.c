@@ -1568,8 +1568,8 @@ sema_constant(
  * Types a call (C90 6.3.2.2).
  *
  * The callee is a function or a pointer to one.  An undeclared name that is
- * called is declared implicitly, and a name that begins with __builtin_
- * is a builtin the extension typing finishes.  The arguments are converted
+ * called is declared implicitly, and a name that begins with __builtin_ or
+ * __zcc_atomic_ is a builtin the extension typing finishes.  The arguments are converted
  * as the prototype says, or promoted when there is none.
  */
 static struct fe_expr *
@@ -1587,6 +1587,7 @@ sema_call(
 	int is_error;
 	int is_builtin_name;
 	int is_complex_name;
+	int is_atomic_name;
 	int is_twice;
 	int status;
 
@@ -1597,7 +1598,8 @@ sema_call(
 		symbol = fe_scope_lookup(ctx, callee->name);
 		is_builtin_name = strncmp(callee->name, "__builtin_", 10);
 		is_complex_name = strcmp(callee->name, "__zcc_complex");
-		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0)) {
+		is_atomic_name = strncmp(callee->name, "__zcc_atomic_", 13);
+		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0 || is_atomic_name == 0)) {
 			builtin = fe_builtin_lookup(ctx, callee->name);
 			if (builtin == FE_BUILTIN_NONE) {
 				zc_error(ctx->diag, &callee->loc, "unsupported builtin '%s'", callee->name);
