@@ -26,7 +26,15 @@
  * the call reads is written before it, every register the callee reads at
  * its entry is one the call writes, and the save area size the call reports
  * is the one the layout gives.  Third, the description of the return in
- * every mask of registers (r3, r4 and f1 to f8) is checked.
+ * every mask of registers (r3, r4 and f1 to f8) is checked.  Fourth, the MIR
+ * of functions that pass, receive and return arguments of every kind (integers
+ * of each width, floats, homogeneous floating aggregates of one to nine
+ * members, aggregates of 1 to 96 bytes, variable arguments, calls through a
+ * pointer, references to data through the TOC pointer, very long argument
+ * lists, and generated signatures) is run on a small simulated machine with a
+ * callee that destroys what the convention lets it destroy; the registers and
+ * memory the callee sees and the values the function returns are compared with
+ * what the ELF V2 rules, written again in the test, say.
  */
 
 #include <stdio.h>
@@ -3210,6 +3218,3028 @@ test_generated_signatures(void)
 	}
 }
 
+/*
+ * The simulated machine of the run tests: the registers by hardware number
+ * (the virtual registers of an unallocated function after them), cr0, the
+ * doubleword and floating registers, and a memory of 256 KiB at an address
+ * above 4 GiB (so that a pointer truncated to 32 bits is caught).
+ *
+ * It is written from the descriptions of the instructions in the PowerPC
+ * books and from the call rules of the ELF V2 ABI.  r1 starts at the frame of
+ * the function, whose back chain holds the stack pointer of its caller; the
+ * save area of the caller is 32 bytes above that caller's stack pointer, and
+ * the slot of size zero that stands for it has that address.  r2 holds the
+ * TOC pointer and symbols have addresses around it, so that the
+ * TOC-relative address of a symbol is negative for some and positive for
+ * others.  A call (a bl, or a bctrl) records the argument registers, the
+ * floating registers and the doublewords of the parameter area it was made
+ * with, then does what a callee may do: it destroys every volatile register,
+ * the link word and the home of r3 to r10 in the save area, and gives the
+ * results the test chose.  A call through a pointer ends in another module,
+ * so r2 comes back as that module's TOC pointer; a direct call does the
+ * same when the machine plays a PLT stub (the stub saves r2 in the TOC
+ * word, and the nop after the call, rewritten by the linker to load r2 from
+ * there, restores it).  A call must be followed at once by its nop, and a
+ * call through a pointer by the restore of r2.  After the function returns
+ * the stack pointer, r2, the TOC word's neighbours and every callee-saved
+ * register must be as they were at the start.
+ */
+
+/* A 64-bit number from its two halves (C90 has no 64-bit constants). */
+#define Q(high, low)	((((uint64_t)(high)) << 32) | (uint64_t)(low))
+
+/* The address of the first byte of the memory and the places in it. */
+#define SIM_BASE		Q(1, 0x00100000U)
+#define SIM_SIZE		0x40000UL
+#define SIM_DATA		(SIM_BASE + 0x0000U)
+#define SIM_SYMBOLS		(SIM_BASE + 0x4000U)
+#define SIM_SYMBOL_SPACING	0x400U
+#define SIM_SLOTS		(SIM_BASE + 0xc000U)
+#define SIM_SLOT_SPACING	0x800U
+#define SIM_CALLER		(SIM_BASE + 0x14000U)
+#define SIM_FRAME		(SIM_BASE + 0x2c000U)
+
+/* The TOC pointer of the function under test and of the module the calls through a pointer reach. */
+#define SIM_TOC			(SIM_SYMBOLS + 0x4000U)
+#define SIM_FOREIGN_TOC		Q(0x7000, 0x12340000U)
+
+/* What the callee-saved registers and the TOC word hold at the start. */
+#define SIM_CANARY		Q(0xca11ab1eU, 0x00000000U)
+
+/* The most instructions one run executes, and the most calls it records. */
+#define SIM_RUN_LIMIT		400000UL
+#define SIM_CALL_LIMIT		4U
+
+/* What one call of a function outside the function under test saw. */
+struct sim_call {
+	uint64_t gpr[8];
+	uint64_t fpr[13];
+	uint64_t psa[32];
+	uint64_t target;
+	uint64_t r1;
+	uint64_t r2;
+	uint64_t r12;
+	uint64_t ctr;
+	uint64_t toc_word;
+	int indirect;
+};
+
+/* The state of one run. */
+struct sim {
+	uint64_t *regs;
+	uint64_t *fregs;
+	size_t reg_count;
+	int lt;
+	int gt;
+	int eq;
+	uint64_t toc;
+	int plt;
+	int expect;
+	int stub_active;
+	const struct ir_module *module;
+	const struct cg_func *func;
+	struct sim_call calls[SIM_CALL_LIMIT];
+	unsigned call_count;
+	uint64_t result_gpr[2];
+	uint64_t result_fpr[8];
+	char error[160];
+	uint8_t memory[SIM_SIZE];
+};
+
+/* The machine every run uses; it is large, so it is not on the stack. */
+static struct sim the_sim;
+
+/* The kinds of case the run tests count, for the report at the end. */
+enum sim_kind {
+	SIM_COUNT_DIRECT,
+	SIM_COUNT_INDIRECT,
+	SIM_COUNT_FLOAT,
+	SIM_COUNT_AGGREGATE,
+	SIM_COUNT_RETURN,
+	SIM_COUNT_TOC,
+	SIM_COUNT_VARIADIC,
+	SIM_COUNT_LONG,
+	SIM_COUNT_RANDOM,
+	SIM_COUNT_KINDS
+};
+
+/* How many cases of each kind ran. */
+static unsigned long sim_counts[SIM_COUNT_KINDS];
+
+/* Writes a 64-bit value as hexadecimal text. */
+static void
+sim_hex(
+	char *text,
+	uint64_t value)
+{
+	sprintf(text, "0x%lx%08lx", (unsigned long)(value >> 32), (unsigned long)(value & 0xffffffffU));
+}
+
+/* Checks a value against the expected one, naming the case and the item. */
+static void
+sim_check(
+	const char *name,
+	const char *what,
+	uint64_t actual,
+	uint64_t expected)
+{
+	char text[2][24];
+
+	if (actual != expected) {
+		sim_hex(text[0], actual);
+		sim_hex(text[1], expected);
+		printf("  in case %s: %s is %s, expected %s\n", name, what, text[0], text[1]);
+	}
+
+	CHECK_U64(actual, expected);
+}
+
+/* Checks the bits of a value under a mask. */
+static void
+sim_check_masked(
+	const char *name,
+	const char *what,
+	uint64_t actual,
+	uint64_t expected,
+	uint64_t mask)
+{
+	sim_check(name, what, actual & mask, expected & mask);
+}
+
+/* The bits of a double and of a float widened to a double (what a floating register holds). */
+static uint64_t
+sim_double_bits(
+	double value)
+{
+	uint64_t bits;
+
+	memcpy(&bits, &value, 8);
+	return bits;
+}
+
+/* The double of the bits. */
+static double
+sim_bits_double(
+	uint64_t bits)
+{
+	double value;
+
+	memcpy(&value, &bits, 8);
+	return value;
+}
+
+/* The bits of a float. */
+static uint32_t
+sim_float_bits(
+	float value)
+{
+	uint32_t bits;
+
+	memcpy(&bits, &value, 4);
+	return bits;
+}
+
+/* The float of the bits. */
+static float
+sim_bits_float(
+	uint32_t bits)
+{
+	float value;
+
+	memcpy(&value, &bits, 4);
+	return value;
+}
+
+/* Sign-extends the low bits of a value. */
+static int64_t
+sim_sext(
+	uint64_t value,
+	unsigned bits)
+{
+	uint64_t low;
+
+	low = bits >= 64 ? value : (value & (((uint64_t)1 << bits) - 1));
+	if (bits < 64 && (low & ((uint64_t)1 << (bits - 1))) != 0)
+		return (int64_t)low - (int64_t)((uint64_t)1 << bits);
+
+	/* Succeeded: the value as it is. */
+	return (int64_t)low;
+}
+
+/* Returns the index in the memory of an address and size, or -1 when it is outside. */
+static long
+sim_index(
+	uint64_t address,
+	unsigned long size)
+{
+	if (address < SIM_BASE || address + size > SIM_BASE + SIM_SIZE)
+		return -1;
+
+	/* Succeeded: the offset. */
+	return (long)(address - SIM_BASE);
+}
+
+/* Reads size bytes at an address, big endian. */
+static uint64_t
+sim_read(
+	struct sim *m,
+	uint64_t address,
+	unsigned size)
+{
+	uint64_t value;
+	long index;
+	unsigned number;
+
+	index = sim_index(address, size);
+	if (index < 0) {
+		sprintf(m->error, "load outside the memory at 0x%lx", (unsigned long)address);
+		return 0;
+	}
+
+	value = 0;
+	for (number = 0;
+	     number < size;
+	     number++)
+		value = (value << 8) | m->memory[index + (long)number];
+
+	/* Succeeded: the value. */
+	return value;
+}
+
+/* Writes size bytes at an address, big endian. */
+static void
+sim_write(
+	struct sim *m,
+	uint64_t address,
+	unsigned size,
+	uint64_t value)
+{
+	long index;
+	unsigned number;
+
+	index = sim_index(address, size);
+	if (index < 0) {
+		sprintf(m->error, "store outside the memory at 0x%lx", (unsigned long)address);
+		return;
+	}
+
+	for (number = 0;
+	     number < size;
+	     number++)
+		m->memory[index + (long)number] = (uint8_t)(value >> (8 * (size - 1 - number)));
+}
+
+/* Reads a general register. */
+static uint64_t
+sim_reg_get(
+	const struct sim *m,
+	cg_reg reg)
+{
+	if (reg >= m->reg_count)
+		return 0;
+
+	/* Succeeded: the value. */
+	return m->regs[reg];
+}
+
+/* Writes a general register. */
+static void
+sim_reg_put(
+	struct sim *m,
+	cg_reg reg,
+	uint64_t value)
+{
+	if (reg >= m->reg_count) {
+		strcpy(m->error, "register out of range");
+		return;
+	}
+
+	m->regs[reg] = value;
+}
+
+/* Returns the value of a register or immediate operand. */
+static uint64_t
+sim_opd_get(
+	const struct sim *m,
+	const struct cg_inst *inst,
+	unsigned position)
+{
+	if (inst->op[position].kind == CG_OPD_REG)
+		return sim_reg_get(m, inst->op[position].u.reg);
+
+	/* Succeeded: an immediate. */
+	return (uint64_t)inst->op[position].u.imm;
+}
+
+/* Returns the address of a frame slot: the slot of size zero is the save area of the caller, the others have a place each. */
+static uint64_t
+sim_slot_address(
+	const struct sim *m,
+	int32_t slot)
+{
+	if (cg_slot_at(m->func, (uint32_t)slot)->size == 0)
+		return SIM_CALLER + 32;
+
+	/* Succeeded: the place of the slot. */
+	return SIM_SLOTS + (uint64_t)SIM_SLOT_SPACING * (uint64_t)slot;
+}
+
+/* Returns the address of the symbol (its index plus 1 in the module) and its addend. */
+static uint64_t
+sim_symbol_address(
+	const struct cg_operand *operand)
+{
+	return SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * (uint64_t)(operand->u.sym.symbol - 1) + (uint64_t)operand->u.sym.addend;
+}
+
+/* Returns the effective address of a memory operand. */
+static uint64_t
+sim_effective_address(
+	struct sim *m,
+	const struct cg_operand *operand)
+{
+	uint64_t base;
+
+	if (operand->u.mem.symbol != 0) {
+		strcpy(m->error, "memory operand through a symbol");
+		return 0;
+	}
+
+	/* A frame slot has a place; any other base is a register. */
+	if (operand->u.mem.slot >= 0)
+		base = sim_slot_address(m, operand->u.mem.slot);
+	else
+		base = sim_reg_get(m, operand->u.mem.base);
+
+	/* Succeeded: the address. */
+	return base + (uint64_t)operand->u.mem.disp;
+}
+
+/* The value of a symbol relative to the TOC pointer: what the relocation of the high half and of the low half make of it. */
+static int64_t
+sim_toc_offset(
+	const struct cg_operand *operand)
+{
+	return (int64_t)(sim_symbol_address(operand) - SIM_TOC);
+}
+
+/* The mask of the bits start to end, numbered from the most significant bit of 64 (wrapping when start is above end). */
+static uint64_t
+sim_mask_bits(
+	unsigned start,
+	unsigned end)
+{
+	uint64_t mask;
+	unsigned number;
+
+	mask = 0;
+	for (number = 0;
+	     number < 64;
+	     number++) {
+		if (start <= end) {
+			if (number >= start && number <= end)
+				mask |= (uint64_t)1 << (63 - number);
+		} else {
+			if (number >= start || number <= end)
+				mask |= (uint64_t)1 << (63 - number);
+		}
+	}
+
+	/* Succeeded: the mask. */
+	return mask;
+}
+
+/* Rotates a 64-bit value left. */
+static uint64_t
+sim_rotate(
+	uint64_t value,
+	unsigned count)
+{
+	count &= 63U;
+	if (count == 0)
+		return value;
+
+	/* Succeeded: the rotated value. */
+	return (value << count) | (value >> (64 - count));
+}
+
+/* Sets cr0 from a comparison of two values: signed or unsigned, on words or doublewords. */
+static void
+sim_compare(
+	struct sim *m,
+	uint64_t left,
+	uint64_t right,
+	unsigned size,
+	int is_signed)
+{
+	int64_t signed_left;
+	int64_t signed_right;
+
+	if (size == 4) {
+		left &= 0xffffffffU;
+		right &= 0xffffffffU;
+		signed_left = sim_sext(left, 32);
+		signed_right = sim_sext(right, 32);
+	} else {
+		signed_left = (int64_t)left;
+		signed_right = (int64_t)right;
+	}
+
+	if (is_signed) {
+		m->lt = signed_left < signed_right;
+		m->gt = signed_left > signed_right;
+		m->eq = signed_left == signed_right;
+	} else {
+		m->lt = left < right;
+		m->gt = left > right;
+		m->eq = left == right;
+	}
+}
+
+/* Tells whether the condition holds for cr0. */
+static int
+sim_condition(
+	const struct sim *m,
+	int64_t condition)
+{
+	switch (condition) {
+	case PPC_CC_LT: return m->lt;
+	case PPC_CC_GE: return !m->lt;
+	case PPC_CC_GT: return m->gt;
+	case PPC_CC_LE: return !m->gt;
+	case PPC_CC_EQ: return m->eq;
+	case PPC_CC_NE: return !m->eq;
+	default: return 0;
+	}
+}
+
+/* Checks that an immediate or a displacement of an instruction fits the field it is written in; returns 0, or -1 with the error set. */
+static int
+sim_check_fields(
+	struct sim *m,
+	const struct cg_inst *inst)
+{
+	int64_t value;
+	unsigned position;
+	unsigned count;
+	int is_signed16;
+	int is_unsigned16;
+
+	is_signed16 = 0;
+	is_unsigned16 = 0;
+	position = 2;
+	switch (inst->opcode) {
+	case PPC_LI:
+	case PPC_LIS:
+		position = 1;
+		is_signed16 = 1;
+		break;
+
+	case PPC_ADDI:
+		if (inst->op[1].kind != CG_OPD_MEM && inst->op[2].kind == CG_OPD_IMM)
+			is_signed16 = 1;
+		break;
+
+	case PPC_ADDIS:
+		if (inst->op[2].kind == CG_OPD_IMM)
+			is_signed16 = 1;
+		break;
+
+	case PPC_ORI:
+	case PPC_ORIS:
+		is_unsigned16 = 1;
+		break;
+
+	default:
+		break;
+	}
+
+	/* A field of 16 signed or unsigned bits. */
+	if (is_signed16 || is_unsigned16) {
+		if (inst->op[position].kind != CG_OPD_IMM) {
+			strcpy(m->error, "immediate field is no immediate");
+			return -1;
+		}
+
+		value = inst->op[position].u.imm;
+		if (is_signed16 && (value < -32768 || value > 32767)) {
+			sprintf(m->error, "immediate %ld out of 16 signed bits", (long)value);
+			return -1;
+		}
+
+		if (is_unsigned16 && (value < 0 || value > 65535)) {
+			sprintf(m->error, "immediate %ld out of 16 unsigned bits", (long)value);
+			return -1;
+		}
+	}
+
+	if (inst->opcode == PPC_RLDICL || inst->opcode == PPC_RLDICR) {
+		if (inst->op[2].u.imm < 0 || inst->op[2].u.imm > 63 || inst->op[3].u.imm < 0 || inst->op[3].u.imm > 63) {
+			strcpy(m->error, "rotate field out of range");
+			return -1;
+		}
+	}
+
+	/* The displacement of a load or a store: 16 signed bits, a multiple of 4 for a doubleword. */
+	if (inst->opcode == PPC_LOAD || inst->opcode == PPC_STORE || inst->opcode == PPC_LFS || inst->opcode == PPC_LFD || inst->opcode == PPC_STFS || inst->opcode == PPC_STFD) {
+		count = (inst->opcode == PPC_LOAD || inst->opcode == PPC_LFS || inst->opcode == PPC_LFD) ? 1 : 0;
+		value = inst->op[count].u.mem.disp;
+		if (value < -32768 || value > 32767) {
+			sprintf(m->error, "displacement %ld out of 16 signed bits", (long)value);
+			return -1;
+		}
+
+		if ((inst->opcode == PPC_LOAD || inst->opcode == PPC_STORE) && inst->op[count].size == 8 && (value & 3) != 0) {
+			sprintf(m->error, "doubleword displacement %ld is not a multiple of 4", (long)value);
+			return -1;
+		}
+	}
+
+	/* Succeeded: every field fits. */
+	return 0;
+}
+
+/* What a callee does to the machine: it destroys the registers the convention leaves to it, the link word of the frame and the home of r3 to r10. */
+static void
+sim_clobber(
+	struct sim *m)
+{
+	uint64_t r1;
+	unsigned number;
+
+	r1 = sim_reg_get(m, PPC_R1);
+	for (number = 3;
+	     number <= 12;
+	     number++)
+		sim_reg_put(m, number, Q(0xdead0000U, number));
+
+	sim_reg_put(m, PPC_R0, Q(0xdead0000U, 0));
+	for (number = 0;
+	     number <= 13;
+	     number++)
+		m->fregs[PPC_F0 + number] = Q(0xdeadf000U, number);
+
+	sim_reg_put(m, PPC_CTR, Q(0xdead0000U, 0x1000U));
+	m->lt = 0;
+	m->gt = 0;
+	m->eq = 0;
+	sim_write(m, r1 + 8, 8, Q(0x5a5a5a5aU, 0x5a5a5a08U));
+	sim_write(m, r1 + 16, 8, Q(0x5a5a5a5aU, 0x5a5a5a10U));
+	for (number = 0;
+	     number < 8;
+	     number++)
+		sim_write(m, r1 + 32 + 8 * (uint64_t)number, 8, Q(0x5a5a5a5aU, 0x5a5a5a20U + number));
+}
+
+/* Does the part of a call the callee decides: the results, and what happens to r2 and to the next instruction. */
+static void
+sim_finish_call(
+	struct sim *m,
+	int indirect)
+{
+	uint64_t r1;
+	unsigned number;
+
+	r1 = sim_reg_get(m, PPC_R1);
+	sim_reg_put(m, PPC_R3, m->result_gpr[0]);
+	sim_reg_put(m, PPC_R4, m->result_gpr[1]);
+	for (number = 0;
+	     number < 8;
+	     number++)
+		m->fregs[PPC_F1 + number] = m->result_fpr[number];
+
+	/* A call through a pointer ends in another module, whose TOC pointer is left in r2. */
+	if (indirect) {
+		sim_reg_put(m, PPC_R2, SIM_FOREIGN_TOC);
+		m->expect = 2;
+		return;
+	}
+
+	/* A direct call is followed by its nop; through a PLT stub the stub saved r2 and the callee left another one. */
+	m->expect = 1;
+	if (m->plt) {
+		sim_write(m, r1 + 24, 8, sim_reg_get(m, PPC_R2));
+		sim_reg_put(m, PPC_R2, SIM_FOREIGN_TOC);
+		m->stub_active = 1;
+	}
+}
+
+/* Records a call of a function outside the function under test. */
+static void
+sim_record_call(
+	struct sim *m,
+	uint64_t target,
+	int indirect)
+{
+	struct sim_call *record;
+	uint64_t r1;
+	unsigned number;
+
+	if (m->call_count >= SIM_CALL_LIMIT) {
+		strcpy(m->error, "too many calls");
+		return;
+	}
+
+	record = &m->calls[m->call_count];
+	m->call_count++;
+	r1 = sim_reg_get(m, PPC_R1);
+	record->target = target;
+	record->indirect = indirect;
+	record->r1 = r1;
+	record->r2 = sim_reg_get(m, PPC_R2);
+	record->r12 = sim_reg_get(m, PPC_R12);
+	record->ctr = sim_reg_get(m, PPC_CTR);
+	record->toc_word = sim_read(m, r1 + 24, 8);
+	for (number = 0;
+	     number < 8;
+	     number++)
+		record->gpr[number] = sim_reg_get(m, PPC_R3 + number);
+
+	for (number = 0;
+	     number < 13;
+	     number++)
+		record->fpr[number] = m->fregs[PPC_F1 + number];
+
+	for (number = 0;
+	     number < 32;
+	     number++)
+		record->psa[number] = sim_read(m, r1 + 32 + 8 * (uint64_t)number, 8);
+}
+
+/* Returns doubleword number of the parameters a call was made with: a register for the first eight, else the save area. */
+static uint64_t
+sim_call_doubleword(
+	const struct sim_call *call,
+	unsigned number)
+{
+	if (number < 8)
+		return call->gpr[number];
+
+	/* Succeeded: the doubleword of the save area. */
+	return call->psa[number];
+}
+
+/* Executes one MIR instruction other than a branch: returns 0, or -1 with the error set. */
+static int
+sim_execute(
+	struct sim *m,
+	const struct cg_inst *inst)
+{
+	uint64_t a;
+	uint64_t b;
+	uint64_t result;
+	const char *name;
+	unsigned long length;
+	unsigned long position;
+	double value;
+	int64_t offset;
+
+	/* The fields of the instruction must fit the encoding. */
+	if (sim_check_fields(m, inst) != 0)
+		return -1;
+
+	switch (inst->opcode) {
+	case PPC_LI:
+		sim_reg_put(m, inst->op[0].u.reg, (uint64_t)inst->op[1].u.imm);
+		break;
+
+	case PPC_LIS:
+		sim_reg_put(m, inst->op[0].u.reg, (uint64_t)(inst->op[1].u.imm * 65536));
+		break;
+
+	case PPC_ADDI:
+		if (inst->op[1].kind == CG_OPD_MEM) {
+			sim_reg_put(m, inst->op[0].u.reg, sim_effective_address(m, &inst->op[1]));
+		} else if (inst->op[2].kind == CG_OPD_SYM) {
+			/* The low half of the offset from the TOC pointer, as a signed 16-bit field. */
+			offset = sim_toc_offset(&inst->op[2]);
+			sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) + (uint64_t)sim_sext((uint64_t)offset & 0xffffU, 16));
+		} else {
+			sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) + (uint64_t)inst->op[2].u.imm);
+		}
+		break;
+
+	case PPC_ADDIS:
+		if (inst->op[2].kind == CG_OPD_SYM) {
+			/* The high half adjusted for the sign of the low half. */
+			offset = sim_toc_offset(&inst->op[2]);
+			a = (uint64_t)(offset + 0x8000) >> 16;
+			sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) + (uint64_t)(sim_sext(a & 0xffffU, 16) * 65536));
+		} else {
+			sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) + (uint64_t)(inst->op[2].u.imm * 65536));
+		}
+		break;
+
+	case PPC_ADD:
+		sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) + sim_opd_get(m, inst, 2));
+		break;
+
+	case PPC_SUBF:
+		sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 2) - sim_opd_get(m, inst, 1));
+		break;
+
+	case PPC_AND:
+		sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) & sim_opd_get(m, inst, 2));
+		break;
+
+	case PPC_OR:
+		sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) | sim_opd_get(m, inst, 2));
+		break;
+
+	case PPC_XOR:
+		sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) ^ sim_opd_get(m, inst, 2));
+		break;
+
+	case PPC_ORI:
+		sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1) | (uint64_t)inst->op[2].u.imm);
+		break;
+
+	case PPC_RLWINM:
+		a = sim_opd_get(m, inst, 1) & 0xffffffffU;
+		result = sim_rotate((a << 32) | a, (unsigned)inst->op[2].u.imm) & sim_mask_bits((unsigned)(inst->op[3].u.imm >> 8) + 32, (unsigned)(inst->op[3].u.imm & 255) + 32);
+		sim_reg_put(m, inst->op[0].u.reg, result);
+		break;
+
+	case PPC_RLDICL:
+		result = sim_rotate(sim_opd_get(m, inst, 1), (unsigned)inst->op[2].u.imm) & sim_mask_bits((unsigned)inst->op[3].u.imm, 63);
+		sim_reg_put(m, inst->op[0].u.reg, result);
+		break;
+
+	case PPC_RLDICR:
+		result = sim_rotate(sim_opd_get(m, inst, 1), (unsigned)inst->op[2].u.imm) & sim_mask_bits(0, (unsigned)inst->op[3].u.imm);
+		sim_reg_put(m, inst->op[0].u.reg, result);
+		break;
+
+	case PPC_EXTSB:
+		sim_reg_put(m, inst->op[0].u.reg, (uint64_t)sim_sext(sim_opd_get(m, inst, 1), 8));
+		break;
+
+	case PPC_EXTSH:
+		sim_reg_put(m, inst->op[0].u.reg, (uint64_t)sim_sext(sim_opd_get(m, inst, 1), 16));
+		break;
+
+	case PPC_EXTSW:
+		sim_reg_put(m, inst->op[0].u.reg, (uint64_t)sim_sext(sim_opd_get(m, inst, 1), 32));
+		break;
+
+	case PPC_MR:
+		sim_reg_put(m, inst->op[0].u.reg, sim_opd_get(m, inst, 1));
+		break;
+
+	case PPC_CMP:
+		sim_compare(m, sim_opd_get(m, inst, 0), sim_opd_get(m, inst, 1), inst->op[0].size, 1);
+		break;
+
+	case PPC_CMPL:
+		sim_compare(m, sim_opd_get(m, inst, 0), sim_opd_get(m, inst, 1), inst->op[0].size, 0);
+		break;
+
+	case PPC_CMPI:
+		sim_compare(m, sim_opd_get(m, inst, 0), (uint64_t)inst->op[1].u.imm, inst->op[0].size, 1);
+		break;
+
+	case PPC_CMPLI:
+		sim_compare(m, sim_opd_get(m, inst, 0), (uint64_t)inst->op[1].u.imm, inst->op[0].size, 0);
+		break;
+
+	case PPC_LOAD:
+		sim_reg_put(m, inst->op[0].u.reg, sim_read(m, sim_effective_address(m, &inst->op[1]), inst->op[1].size));
+		break;
+
+	case PPC_STORE:
+		sim_write(m, sim_effective_address(m, &inst->op[0]), inst->op[0].size, sim_opd_get(m, inst, 1));
+		break;
+
+	case PPC_LFD:
+		m->fregs[inst->op[0].u.reg] = sim_read(m, sim_effective_address(m, &inst->op[1]), 8);
+		break;
+
+	case PPC_STFD:
+		sim_write(m, sim_effective_address(m, &inst->op[0]), 8, m->fregs[inst->op[1].u.reg]);
+		break;
+
+	case PPC_LFS:
+		/* A single is widened to a double when it is loaded. */
+		value = (double)sim_bits_float((uint32_t)sim_read(m, sim_effective_address(m, &inst->op[1]), 4));
+		m->fregs[inst->op[0].u.reg] = sim_double_bits(value);
+		break;
+
+	case PPC_STFS:
+		/* A double is rounded to a single when it is stored. */
+		sim_write(m, sim_effective_address(m, &inst->op[0]), 4, sim_float_bits((float)sim_bits_double(m->fregs[inst->op[1].u.reg])));
+		break;
+
+	case PPC_FRSP:
+		value = (double)(float)sim_bits_double(m->fregs[inst->op[1].u.reg]);
+		m->fregs[inst->op[0].u.reg] = sim_double_bits(value);
+		break;
+
+	case PPC_FMR:
+		m->fregs[inst->op[0].u.reg] = m->fregs[inst->op[1].u.reg];
+		break;
+
+	case PPC_MTCTR:
+		sim_reg_put(m, PPC_CTR, sim_opd_get(m, inst, 0));
+		break;
+
+	case PPC_TOC_RESTORE:
+		sim_reg_put(m, PPC_R2, sim_read(m, sim_reg_get(m, PPC_R1) + 24, 8));
+		break;
+
+	case PPC_NOP_AFTER_CALL:
+		/* Through a PLT stub the linker has made the nop a load of r2 from the TOC word. */
+		if (m->stub_active) {
+			sim_reg_put(m, PPC_R2, sim_read(m, sim_reg_get(m, PPC_R1) + 24, 8));
+			m->stub_active = 0;
+		}
+		break;
+
+	case PPC_BCTRL:
+		sim_record_call(m, sim_reg_get(m, PPC_CTR), 1);
+		sim_clobber(m);
+		sim_finish_call(m, 1);
+		break;
+
+	case PPC_BL:
+		/* The library functions the lowering may call, and any other function is recorded. */
+		name = ir_symbol_at(m->module, inst->op[0].u.sym.symbol - 1)->name;
+		if (strcmp(name, "memcpy") == 0 || strcmp(name, "memset") == 0) {
+			a = sim_reg_get(m, PPC_R3);
+			b = sim_reg_get(m, PPC_R4);
+			length = (unsigned long)sim_reg_get(m, PPC_R5);
+			for (position = 0;
+			     position < length;
+			     position++) {
+				if (name[3] == 'c')
+					sim_write(m, a + position, 1, sim_read(m, b + position, 1));
+				else
+					sim_write(m, a + position, 1, b & 0xffU);
+			}
+
+			sim_clobber(m);
+			sim_finish_call(m, 0);
+			sim_reg_put(m, PPC_R3, a);
+		} else {
+			sim_record_call(m, (uint64_t)(inst->op[0].u.sym.symbol - 1), 0);
+			sim_clobber(m);
+			sim_finish_call(m, 0);
+		}
+		break;
+
+	default:
+		sprintf(m->error, "no semantics for %s", opcode_name(inst->opcode));
+		return -1;
+	}
+
+	/* Succeeded unless an access went wrong. */
+	if (m->error[0] != '\0')
+		return -1;
+
+	return 0;
+}
+
+/*
+ * Runs a lowered function until it returns: 0, or -1 with the error text
+ * set.
+ */
+static int
+sim_run_function(
+	struct sim *m)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned long steps;
+
+	block_number = 0;
+	inst_number = 0;
+	steps = 0;
+
+	/* Executes instructions one at a time, following branches. */
+	for (;;) {
+		steps++;
+		if (steps > SIM_RUN_LIMIT) {
+			strcpy(m->error, "step limit");
+			return -1;
+		}
+
+		block = cg_block_at(m->func, block_number);
+		if (inst_number >= cg_inst_count(block)) {
+			strcpy(m->error, "fell off the end of a block");
+			return -1;
+		}
+
+		inst = cg_inst_at(block, inst_number);
+
+		/* A call is followed at once by its nop, and a call through a pointer by the restore of r2. */
+		if (m->expect == 1 && inst->opcode != PPC_NOP_AFTER_CALL) {
+			strcpy(m->error, "a direct call is not followed by its nop");
+			return -1;
+		}
+
+		if (m->expect == 2 && inst->opcode != PPC_TOC_RESTORE) {
+			strcpy(m->error, "a call through a pointer is not followed by the restore of r2");
+			return -1;
+		}
+
+		if (m->expect != 0 && (inst->opcode == PPC_NOP_AFTER_CALL || inst->opcode == PPC_TOC_RESTORE)) {
+			if (sim_execute(m, inst) != 0)
+				return -1;
+
+			m->expect = 0;
+			inst_number++;
+			continue;
+		}
+
+		switch (inst->opcode) {
+		case PPC_B:
+			block_number = inst->op[0].u.block;
+			inst_number = 0;
+			break;
+
+		case PPC_BC:
+			if (sim_condition(m, inst->op[1].u.imm)) {
+				block_number = inst->op[2].u.block;
+				inst_number = 0;
+			} else {
+				inst_number++;
+			}
+			break;
+
+		case PPC_BLR:
+			return 0;
+
+		default:
+			if (sim_execute(m, inst) != 0)
+				return -1;
+
+			inst_number++;
+			break;
+		}
+	}
+}
+
+/* Starts a run: clears the machine, sets r1, r2 and the canaries, and chains the frame to the frame of the caller. */
+static void
+sim_start(
+	struct sim *m,
+	const struct fixture *fx,
+	int plt)
+{
+	unsigned number;
+
+	free(m->regs);
+	free(m->fregs);
+	memset(m, 0, sizeof(*m));
+	memset(m->memory, 0xa5, sizeof(m->memory));
+	m->reg_count = (size_t)CG_VREG_BASE + fx->out.vreg_count + 8;
+	m->regs = calloc(m->reg_count, sizeof(uint64_t));
+	m->fregs = calloc(m->reg_count, sizeof(uint64_t));
+	m->module = &fx->module;
+	m->func = &fx->out;
+	m->plt = plt;
+	m->regs[PPC_R1] = SIM_FRAME;
+	m->toc = SIM_TOC;
+	m->regs[PPC_R2] = SIM_TOC;
+	for (number = PPC_R13;
+	     number <= PPC_R31;
+	     number++)
+		m->regs[number] = SIM_CANARY + number;
+
+	for (number = PPC_F14;
+	     number <= PPC_F31;
+	     number++)
+		m->fregs[number] = SIM_CANARY + number;
+
+	sim_write(m, SIM_FRAME, 8, SIM_CALLER);
+	sim_write(m, SIM_FRAME + 24, 8, SIM_CANARY);
+}
+
+/* Sets the doubleword of the parameter area (the register for the first eight, else the save area of the caller). */
+static void
+sim_set_doubleword(
+	struct sim *m,
+	unsigned number,
+	uint64_t value)
+{
+	if (number < 8)
+		m->regs[PPC_R3 + number] = value;
+	else
+		sim_write(m, SIM_CALLER + 32 + 8 * (uint64_t)number, 8, value);
+}
+
+/* Sets floating register f(number), number from 1. */
+static void
+sim_set_float(
+	struct sim *m,
+	unsigned number,
+	uint64_t bits)
+{
+	m->fregs[PPC_F0 + number] = bits;
+}
+
+/* Runs the function and checks what has to hold after any function: the stack pointer, r2, the callee-saved registers and the back chain. */
+static int
+sim_run(
+	struct sim *m,
+	const char *name)
+{
+	char what[32];
+	unsigned number;
+	int status;
+
+	status = sim_run_function(m);
+	if (status != 0)
+		printf("  in case %s: machine error: %s\n", name, m->error);
+
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return status;
+
+	sim_check(name, "r1 after the function", m->regs[PPC_R1], SIM_FRAME);
+	sim_check(name, "r2 after the function", m->regs[PPC_R2], m->toc);
+	sim_check(name, "the back chain", sim_read(m, SIM_FRAME, 8), SIM_CALLER);
+	CHECK_I64(m->expect, 0);
+	CHECK_I64(m->stub_active, 0);
+
+	/* At every call the stack pointer and r2 are the function's own; a call through a pointer has the address in r12 and in the count register and has saved r2 in the TOC word. */
+	for (number = 0;
+	     number < m->call_count;
+	     number++) {
+		sim_check(name, "r1 at a call", m->calls[number].r1, SIM_FRAME);
+		sim_check(name, "r2 at a call", m->calls[number].r2, m->toc);
+		if (m->calls[number].indirect) {
+			sim_check(name, "r12 at a call through a pointer", m->calls[number].r12, m->calls[number].target);
+			sim_check(name, "ctr at a call through a pointer", m->calls[number].ctr, m->calls[number].target);
+			sim_check(name, "the TOC word at a call through a pointer", m->calls[number].toc_word, m->toc);
+		}
+	}
+
+	for (number = PPC_R13;
+	     number <= PPC_R31;
+	     number++) {
+		sprintf(what, "callee-saved r%u", number);
+		sim_check(name, what, m->regs[number], SIM_CANARY + number);
+	}
+
+	for (number = PPC_F14;
+	     number <= PPC_F31;
+	     number++) {
+		sprintf(what, "callee-saved f%u", number - PPC_F0);
+		sim_check(name, what, m->fregs[number], SIM_CANARY + number);
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Lowers the function f of the IR text and gives the arguments of its first call the extension of a C type (0 none, 1 sign, 2 zero); returns 1 when it is ready to run. */
+static int
+sim_prepare_ext(
+	struct fixture *fx,
+	const char *text,
+	const unsigned char *extensions,
+	unsigned extension_count)
+{
+	const struct ir_func *func;
+	struct ir_block *block;
+	struct ir_inst *inst;
+	uint32_t number;
+	unsigned index;
+	int status;
+
+	status = fixture_parse_text(fx, text, strlen(text));
+	if (status == 0) {
+		func = fixture_function(fx, "f");
+		block = func == NULL ? NULL : ir_block_at(func, 0);
+		for (number = 0;
+		     extension_count != 0 && block != NULL && number < ir_inst_count(block);
+		     number++) {
+			inst = ir_inst_at(block, number);
+			if (inst->call == NULL)
+				continue;
+
+			for (index = 0;
+			     index < extension_count && index < inst->call->arg_count;
+			     index++) {
+				if (extensions[index] == 1)
+					inst->call->args[index].ext = IR_EXT_SIGN;
+				else if (extensions[index] == 2)
+					inst->call->args[index].ext = IR_EXT_ZERO;
+			}
+
+			break;
+		}
+
+		status = fixture_lower(fx, "f");
+	}
+
+	return status == 0;
+}
+
+/* Lowers the function f of the IR text; returns 1 when it is ready to run. */
+static int
+sim_prepare(
+	struct fixture *fx,
+	const char *text)
+{
+	return sim_prepare_ext(fx, text, NULL, 0);
+}
+
+/* Lowers the function f of IR text given as lines ended by NULL; returns 1 when it is ready to run. */
+static int
+sim_prepare_lines(
+	struct fixture *fx,
+	const char *const *lines)
+{
+	int status;
+
+	status = fixture_parse(fx, lines);
+	if (status == 0)
+		status = fixture_lower(fx, "f");
+
+	return status == 0;
+}
+
+/* The state of the generator of the test values. */
+static uint64_t sim_state = Q(0x2545f491U, 0x4f6cdd1dU);
+
+/* Returns the next test value. */
+static uint64_t
+sim_random(void)
+{
+	return next_random(&sim_state);
+}
+
+/* The ways the tests that run a direct call try it: straight, and through a PLT stub. */
+#define SIM_MODES	2
+
+/* Checks the direct and the integer argument registers of a call: nine to ten arguments, the first eight in r3 to r10 and the rest in the save area. */
+static void
+test_sem_direct_integers(void)
+{
+	static const char text[] =
+		"declare func $g\n"
+		"func $f global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, i64 v9, i64 v10) -> i64 {\n"
+		"b0:\n"
+		"  v11 = call.i64 $g(i64 v10, i64 v9, i64 v8, i64 v7, i64 v6, i64 v5, i64 v4, i64 v3, i64 v2, i64 v1)\n"
+		"  ret v11\n"
+		"}\n";
+	struct fixture fx;
+	struct sim *m;
+	uint64_t p[10];
+	unsigned number;
+	int plt;
+	char name[48];
+	char what[32];
+
+	m = &the_sim;
+	if (!sim_prepare(&fx, text)) {
+		fixture_free(&fx);
+		return;
+	}
+
+	for (plt = 0;
+	     plt < SIM_MODES;
+	     plt++) {
+		sprintf(name, "direct integers plt=%d", plt);
+		sim_start(m, &fx, plt);
+
+		/* v1 to v8 arrive in r3 to r10, v9 and v10 in the save area of the caller after them. */
+		for (number = 0;
+		     number < 10;
+		     number++) {
+			p[number] = Q(0x1000U + number, 0x100U * number + 7);
+			sim_set_doubleword(m, number, p[number]);
+		}
+
+		m->result_gpr[0] = Q(0xabcdef01U, 0x23456789U);
+		if (sim_run(m, name) == 0) {
+			sim_counts[SIM_COUNT_DIRECT]++;
+			CHECK_U64(m->call_count, 1);
+
+			/* The arguments are v10 down to v1: eight in r3 to r10 and v2, v1 at 64 and 72 above the save area made for the call. */
+			for (number = 0;
+			     number < 8;
+			     number++) {
+				sprintf(what, "r%u", 3 + number);
+				sim_check(name, what, m->calls[0].gpr[number], p[9 - number]);
+			}
+
+			sim_check(name, "doubleword 8", m->calls[0].psa[8], p[1]);
+			sim_check(name, "doubleword 9", m->calls[0].psa[9], p[0]);
+			sim_check(name, "the result", m->regs[PPC_R3], Q(0xabcdef01U, 0x23456789U));
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* Checks that a narrow argument is widened by the signedness of its C type, and a narrow result by its own. */
+static void
+test_sem_narrow_arguments(void)
+{
+	static const char text[] =
+		"declare func $g\n"
+		"func $f global (i8 v1, i16 v2, i32 v3, i8 v4, i16 v5, i32 v6) -> i32 {\n"
+		"b0:\n"
+		"  v7 = call.i32 $g(i8 v1, i16 v2, i32 v3, i8 v4, i16 v5, i32 v6)\n"
+		"  ret v7\n"
+		"}\n";
+	static const unsigned char extensions[6] = { 1, 1, 1, 2, 2, 2 };
+	struct fixture fx;
+	struct sim *m;
+	uint64_t r[6];
+	uint64_t returned;
+	unsigned number;
+	unsigned trial;
+	int plt;
+	char name[48];
+
+	m = &the_sim;
+	if (!sim_prepare_ext(&fx, text, extensions, 6)) {
+		fixture_free(&fx);
+		return;
+	}
+
+	for (plt = 0;
+	     plt < SIM_MODES;
+	     plt++) {
+		for (trial = 0;
+		     trial < 60;
+		     trial++) {
+			sprintf(name, "narrow arguments plt=%d trial %u", plt, trial);
+			sim_start(m, &fx, plt);
+
+			/* The registers carry random bits above the width of the type. */
+			for (number = 0;
+			     number < 6;
+			     number++) {
+				r[number] = sim_random();
+				m->regs[PPC_R3 + number] = r[number];
+			}
+
+			returned = sim_random();
+			m->result_gpr[0] = returned;
+			if (sim_run(m, name) != 0) {
+				fixture_free(&fx);
+				return;
+			}
+
+			sim_counts[SIM_COUNT_DIRECT]++;
+			sim_check(name, "r3", m->calls[0].gpr[0], (uint64_t)sim_sext(r[0], 8));
+			sim_check(name, "r4", m->calls[0].gpr[1], (uint64_t)sim_sext(r[1], 16));
+			sim_check(name, "r5", m->calls[0].gpr[2], (uint64_t)sim_sext(r[2], 32));
+			sim_check(name, "r6", m->calls[0].gpr[3], r[3] & 0xffU);
+			sim_check(name, "r7", m->calls[0].gpr[4], r[4] & 0xffffU);
+			sim_check(name, "r8", m->calls[0].gpr[5], r[5] & 0xffffffffU);
+
+			/* The 32-bit result is returned sign-extended whatever the callee left above it. */
+			sim_check(name, "the 32-bit result", m->regs[PPC_R3], (uint64_t)sim_sext(returned, 32));
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* Checks floating arguments: thirteen in f1 to f13 (each skipping the general register of its doubleword), the next in the save area, floats widened in the register and in the low word of the doubleword, and the mix of integers and floats. */
+static void
+test_sem_float_arguments(void)
+{
+	static const char many[] =
+		"declare func $g\n"
+		"func $f global (f64 v1, f64 v2, f64 v3, f64 v4, f64 v5, f64 v6, f64 v7, f64 v8, f64 v9, f64 v10, f64 v11, f64 v12, f64 v13, f64 v14, f32 v15, f32 v16) -> f64 {\n"
+		"b0:\n"
+		"  v17 = call.f64 $g(f64 v13, f64 v12, f64 v11, f64 v10, f64 v9, f64 v8, f64 v7, f64 v6, f64 v5, f64 v4, f64 v3, f64 v2, f64 v1, f64 v14, f32 v15, f32 v16)\n"
+		"  ret v17\n"
+		"}\n";
+	static const char mixed[] =
+		"declare func $g\n"
+		"func $f global (i32 v1, f64 v2, f32 v3, i64 v4, f32 v5, f64 v6) -> void {\n"
+		"b0:\n"
+		"  call.void $g(i32 v1, f64 v2, f32 v3, i64 v4, f32 v5, f64 v6)\n"
+		"  ret\n"
+		"}\n";
+	static const unsigned char extensions[6] = { 1, 0, 0, 0, 0, 0 };
+	struct fixture fx;
+	struct sim *m;
+	uint64_t bits[16];
+	uint64_t garbage;
+	unsigned number;
+	int plt;
+	char name[48];
+	char what[32];
+
+	m = &the_sim;
+
+	/* Fourteen doubles and two floats: v1 to v13 in f1 to f13, v14 in the doubleword 13, v15 and v16 in the doublewords 14 and 15 (the low words). */
+	if (sim_prepare(&fx, many)) {
+		for (plt = 0;
+		     plt < SIM_MODES;
+		     plt++) {
+			sprintf(name, "many floats plt=%d", plt);
+			sim_start(m, &fx, plt);
+			for (number = 0;
+			     number < 14;
+			     number++)
+				bits[number] = sim_double_bits(1.25 * (double)(number + 1) + 0.0009765625);
+
+			bits[14] = sim_double_bits((double)2.5f);
+			bits[15] = sim_double_bits((double)-7.75f);
+			for (number = 0;
+			     number < 13;
+			     number++)
+				sim_set_float(m, number + 1, bits[number]);
+
+			sim_set_doubleword(m, 13, bits[13]);
+			garbage = sim_random();
+			sim_set_doubleword(m, 14, (garbage & Q(0xffffffffU, 0)) | sim_float_bits(2.5f));
+			sim_set_doubleword(m, 15, (garbage & Q(0xffffffffU, 0)) | sim_float_bits(-7.75f));
+			m->result_fpr[0] = sim_double_bits(123.5);
+			if (sim_run(m, name) == 0) {
+				sim_counts[SIM_COUNT_FLOAT]++;
+				for (number = 0;
+				     number < 13;
+				     number++) {
+					sprintf(what, "f%u", number + 1);
+					sim_check(name, what, m->calls[0].fpr[number], bits[12 - number]);
+				}
+
+				sim_check(name, "doubleword 13", m->calls[0].psa[13], bits[13]);
+				sim_check_masked(name, "doubleword 14", m->calls[0].psa[14], sim_float_bits(2.5f), 0xffffffffU);
+				sim_check_masked(name, "doubleword 15", m->calls[0].psa[15], sim_float_bits(-7.75f), 0xffffffffU);
+				sim_check(name, "the result", m->fregs[PPC_F1], sim_double_bits(123.5));
+			}
+		}
+	}
+
+	fixture_free(&fx);
+
+	/* The doubleword numbers are 0 (r3), 1 (f1), 2 (f2), 3 (r6), 4 (f3), 5 (f4). */
+	if (sim_prepare_ext(&fx, mixed, extensions, 6)) {
+		for (plt = 0;
+		     plt < SIM_MODES;
+		     plt++) {
+			for (number = 0;
+			     number < 40;
+			     number++) {
+				sprintf(name, "mixed floats plt=%d trial %u", plt, number);
+				sim_start(m, &fx, plt);
+				bits[0] = sim_random();
+				bits[1] = sim_double_bits(3.125 * (double)(number + 1));
+				bits[2] = sim_double_bits((double)(0.5f * (float)(number + 1)));
+				bits[3] = sim_random();
+				bits[4] = sim_double_bits((double)(0.125f * (float)(number + 3)));
+				bits[5] = sim_double_bits(-1.5 * (double)(number + 1));
+				m->regs[PPC_R3] = bits[0];
+				sim_set_float(m, 1, bits[1]);
+				sim_set_float(m, 2, bits[2]);
+				m->regs[PPC_R6] = bits[3];
+				sim_set_float(m, 3, bits[4]);
+				sim_set_float(m, 4, bits[5]);
+				if (sim_run(m, name) != 0)
+					break;
+
+				sim_counts[SIM_COUNT_FLOAT]++;
+				sim_check(name, "r3", m->calls[0].gpr[0], (uint64_t)sim_sext(bits[0], 32));
+				sim_check(name, "f1", m->calls[0].fpr[0], bits[1]);
+				sim_check(name, "f2", m->calls[0].fpr[1], bits[2]);
+				sim_check(name, "r6", m->calls[0].gpr[3], bits[3]);
+				sim_check(name, "f3", m->calls[0].fpr[2], bits[4]);
+				sim_check(name, "f4", m->calls[0].fpr[3], bits[5]);
+			}
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* Checks a call with no prototype (a floating argument goes to its floating register and to the general register of its doubleword) and a variable argument call (floating arguments go to the general registers only). */
+static void
+test_sem_prototype_modes(void)
+{
+	static const char unprototyped[] =
+		"declare func $g\n"
+		"func $f global (i32 v1, f64 v2, f64 v3) -> void {\n"
+		"b0:\n"
+		"  call.void $g(i32 v1, f64 v2, f64 v3) unprototyped\n"
+		"  ret\n"
+		"}\n";
+	static const char variadic[] =
+		"declare func $g\n"
+		"func $f global (i64 v1, f64 v2, f32 v3, i32 v4) -> i32 {\n"
+		"b0:\n"
+		"  v5 = call.i32 $g(i64 v1, f64 v2, f32 v3, i32 v4) fixed 1 variadic\n"
+		"  ret v5\n"
+		"}\n";
+	static const unsigned char extensions[4] = { 0, 0, 0, 1 };
+	static const unsigned char unprototyped_extensions[3] = { 1, 0, 0 };
+	struct fixture fx;
+	struct sim *m;
+	uint64_t b;
+	uint64_t c;
+	uint64_t a;
+	uint64_t d;
+	unsigned number;
+	int plt;
+	char name[48];
+
+	m = &the_sim;
+	if (sim_prepare_ext(&fx, unprototyped, unprototyped_extensions, 3)) {
+		for (plt = 0;
+		     plt < SIM_MODES;
+		     plt++) {
+			sprintf(name, "unprototyped plt=%d", plt);
+			sim_start(m, &fx, plt);
+			a = sim_random();
+			b = sim_double_bits(-2.75);
+			c = sim_double_bits(1024.0625);
+			m->regs[PPC_R3] = a;
+			sim_set_float(m, 1, b);
+			sim_set_float(m, 2, c);
+			if (sim_run(m, name) == 0) {
+				sim_counts[SIM_COUNT_FLOAT]++;
+				sim_check(name, "r3", m->calls[0].gpr[0], (uint64_t)sim_sext(a, 32));
+				sim_check(name, "f1", m->calls[0].fpr[0], b);
+				sim_check(name, "f2", m->calls[0].fpr[1], c);
+				sim_check(name, "r4 holds f1", m->calls[0].gpr[1], b);
+				sim_check(name, "r5 holds f2", m->calls[0].gpr[2], c);
+			}
+		}
+	}
+
+	fixture_free(&fx);
+
+	/* Unnamed arguments: the double in r4, the float in the low word of r5, the int (sign-extended) in r6; no floating register is made to carry them. */
+	if (sim_prepare_ext(&fx, variadic, extensions, 4)) {
+		for (plt = 0;
+		     plt < SIM_MODES;
+		     plt++) {
+			for (number = 0;
+			     number < 20;
+			     number++) {
+				sprintf(name, "variadic call plt=%d trial %u", plt, number);
+				sim_start(m, &fx, plt);
+				a = sim_random();
+				b = sim_double_bits(6.5 * (double)(number + 1));
+				c = sim_double_bits((double)(0.75f * (float)(number + 1)));
+				d = sim_random();
+				m->regs[PPC_R3] = a;
+				sim_set_float(m, 1, b);
+				sim_set_float(m, 2, c);
+				m->regs[PPC_R6] = d;
+				m->result_gpr[0] = sim_random();
+				if (sim_run(m, name) != 0)
+					break;
+
+				sim_counts[SIM_COUNT_VARIADIC]++;
+				sim_check(name, "r3", m->calls[0].gpr[0], a);
+				sim_check(name, "r4 holds the double", m->calls[0].gpr[1], b);
+				sim_check_masked(name, "r5 holds the float", m->calls[0].gpr[2], sim_float_bits(0.75f * (float)(number + 1)), 0xffffffffU);
+				sim_check(name, "r6", m->calls[0].gpr[3], (uint64_t)sim_sext(d, 32));
+				sim_check(name, "the result", m->regs[PPC_R3], (uint64_t)sim_sext(m->result_gpr[0], 32));
+			}
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* The image of doubleword number of an aggregate in a register, and the mask of its bits that are defined: a whole doubleword, the last bytes of an aggregate larger than a doubleword at the high end, and an aggregate smaller than a doubleword at the low end. */
+static void
+sim_aggregate_image(
+	const unsigned char *bytes,
+	unsigned size,
+	unsigned number,
+	uint64_t *image,
+	uint64_t *mask)
+{
+	unsigned first;
+	unsigned count;
+	unsigned position;
+	uint64_t value;
+
+	first = 8 * number;
+	count = size - first < 8 ? size - first : 8;
+	value = 0;
+	for (position = 0;
+	     position < count;
+	     position++)
+		value = (value << 8) | bytes[first + position];
+
+	if (count == 8) {
+		*image = value;
+		*mask = ~(uint64_t)0;
+	} else if (size < 8) {
+		*image = value;
+		*mask = ((uint64_t)1 << (8 * count)) - 1;
+	} else {
+		*image = value << (8 * (8 - count));
+		*mask = ~(uint64_t)0 << (8 * (8 - count));
+	}
+}
+
+/* The value a member of a homogeneous floating aggregate has in a floating register: a double as it is, a float widened. */
+static uint64_t
+sim_member_register(
+	const unsigned char *bytes,
+	unsigned member_size)
+{
+	uint64_t value;
+	unsigned position;
+
+	value = 0;
+	for (position = 0;
+	     position < member_size;
+	     position++)
+		value = (value << 8) | bytes[position];
+
+	if (member_size == 4)
+		return sim_double_bits((double)sim_bits_float((uint32_t)value));
+
+	/* Succeeded: the bits of the double. */
+	return value;
+}
+
+/* Writes the text of the aggregate A(index) of the given size, alignment and member size (0 for one with no floating members). */
+static void
+sim_aggregate_text(
+	struct zc_buf *text,
+	unsigned index,
+	unsigned size,
+	unsigned align,
+	unsigned member_size)
+{
+	unsigned offset;
+
+	zc_buf_printf(text, "agg A%u size %u align %u", index, size, align);
+	if (member_size != 0) {
+		zc_buf_puts(text, " leaves");
+		for (offset = 0;
+		     offset < size;
+		     offset += member_size)
+			zc_buf_printf(text, " %u:%s", offset, member_size == 8 ? "f64" : "f32");
+	}
+
+	zc_buf_puts(text, "\n");
+}
+
+/* Fills the bytes of an aggregate: floating members of a size, or a pattern. */
+static void
+sim_aggregate_bytes(
+	unsigned char *bytes,
+	unsigned size,
+	unsigned member_size,
+	unsigned seed)
+{
+	unsigned number;
+	unsigned position;
+	uint64_t bits;
+
+	if (member_size == 0) {
+		for (number = 0;
+		     number < size;
+		     number++)
+			bytes[number] = (unsigned char)((seed * 29 + 7 * number + 0x41) & 0xffU);
+
+		return;
+	}
+
+	for (number = 0;
+	     number * member_size < size;
+	     number++) {
+		if (member_size == 8)
+			bits = sim_double_bits(1.5 * (double)(number + 1) + (double)seed * 0.015625);
+		else
+			bits = sim_float_bits(0.25f * (float)(number + 1) + (float)seed * 0.5f);
+
+		for (position = 0;
+		     position < member_size;
+		     position++)
+			bytes[number * member_size + position] = (unsigned char)(bits >> (8 * (member_size - 1 - position)));
+	}
+}
+
+/* The number of an aggregate's alignment from its size. */
+static unsigned
+sim_aggregate_align(
+	unsigned size,
+	unsigned member_size)
+{
+	if (member_size != 0)
+		return member_size;
+
+	if ((size % 2) != 0)
+		return 1;
+
+	if ((size % 4) != 0)
+		return 2;
+
+	if ((size % 8) != 0)
+		return 4;
+
+	return 8;
+}
+
+/*
+ * Passes an aggregate through a function: f receives integers, doubles and the
+ * aggregate by value (the integers and doubles first, so that the aggregate
+ * starts at an arbitrary place of the parameter list), keeps the aggregate in
+ * a slot and calls g with the same parameters.  Both the entry and the call
+ * are checked: the registers and the doublewords of the parameter area are
+ * built from the aggregate's bytes by the rules of the ELF V2 ABI written
+ * here (a homogeneous floating aggregate of up to eight members of one type
+ * takes a floating register for each member while there are any, and the
+ * doublewords of the members that found none are passed whole in general
+ * registers or the save area; the others are doublewords of the memory image,
+ * a short aggregate at the low end of its register, the last part of a long
+ * one at the high end), the slot must hold the bytes, and the call's
+ * registers and doublewords must be the same.
+ */
+static void
+sim_aggregate_roundtrip(
+	const char *name,
+	const unsigned char *bytes,
+	unsigned size,
+	unsigned member_size,
+	unsigned ints,
+	unsigned floats,
+	int plt)
+{
+	struct zc_buf text;
+	struct fixture fx;
+	struct sim *m;
+	uint64_t ints_in[16];
+	uint64_t floats_in[16];
+	unsigned image_needed[24];
+	int in_register[16];
+	unsigned members;
+	unsigned doublewords;
+	unsigned first;
+	unsigned first_float;
+	unsigned number;
+	unsigned member_double;
+	uint64_t image;
+	uint64_t mask;
+	uint64_t actual;
+	char what[48];
+	int hfa;
+	int status;
+
+	/* The shape: a homogeneous floating aggregate has at most eight members. */
+	hfa = member_size != 0 && size / member_size <= 8;
+	members = member_size != 0 ? size / member_size : 0;
+	doublewords = (size + 7) / 8;
+	first = ints + floats;
+	first_float = floats + 1;
+
+	/* The text of the function: v1 to v(ints + floats) are the leading parameters, the aggregate is in s0. */
+	zc_buf_init(&text);
+	sim_aggregate_text(&text, 0, size, sim_aggregate_align(size, member_size), member_size);
+	zc_buf_puts(&text, "declare func $g\nfunc $f global (");
+	for (number = 0;
+	     number < ints + floats;
+	     number++)
+		zc_buf_printf(&text, "%s%s v%u", number == 0 ? "" : ", ", number < ints ? "i64" : "f64", number + 1);
+
+	zc_buf_printf(&text, "%sblk A0 s0) -> void {\n  slot s0 size %u align %u taken\nb0:\n  v%u = slotaddr s0\n  call.void $g(", first == 0 ? "" : ", ", size, sim_aggregate_align(size, member_size), first + 1);
+	for (number = 0;
+	     number < ints + floats;
+	     number++)
+		zc_buf_printf(&text, "%s%s v%u", number == 0 ? "" : ", ", number < ints ? "i64" : "f64", number + 1);
+
+	zc_buf_printf(&text, "%sblk A0 v%u)\n  ret\n}\n", first == 0 ? "" : ", ", first + 1);
+	zc_buf_putc(&text, 0);
+	status = fixture_parse_text(&fx, (const char *)text.data, text.length - 1);
+	zc_buf_free(&text);
+	if (status == 0)
+		status = fixture_lower(&fx, "f");
+
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		printf("  in case %s: did not lower\n", name);
+		fixture_free(&fx);
+		return;
+	}
+
+	m = &the_sim;
+	sim_start(m, &fx, plt);
+
+	/* The leading parameters: integers in the doublewords from 0, doubles after them (each in the next floating register, its doubleword skipped). */
+	for (number = 0;
+	     number < ints;
+	     number++) {
+		ints_in[number] = sim_random();
+		sim_set_doubleword(m, number, ints_in[number]);
+	}
+
+	for (number = 0;
+	     number < floats;
+	     number++) {
+		floats_in[number] = sim_double_bits(2.5 + 0.75 * (double)number);
+		sim_set_float(m, number + 1, floats_in[number]);
+	}
+
+	/* Which members of the aggregate are in a floating register, and which doublewords of it are passed whole. */
+	for (number = 0;
+	     number < 24;
+	     number++)
+		image_needed[number] = 0;
+
+	for (number = 0;
+	     number < 16;
+	     number++)
+		in_register[number] = 0;
+
+	for (number = 0;
+	     hfa && number < members;
+	     number++) {
+		in_register[number] = first_float + number <= 13;
+		member_double = member_size == 8 ? number : number / 2;
+		if (!in_register[number])
+			image_needed[member_double] = 1;
+	}
+
+	if (!hfa) {
+		for (number = 0;
+		     number < doublewords;
+		     number++)
+			image_needed[number] = 1;
+	}
+
+	/* The inputs of the aggregate: its floating registers and its doublewords, with random bits where the image has none defined. */
+	for (number = 0;
+	     hfa && number < members;
+	     number++) {
+		if (in_register[number])
+			sim_set_float(m, first_float + number, sim_member_register(bytes + number * member_size, member_size));
+	}
+
+	for (number = 0;
+	     number < doublewords;
+	     number++) {
+		if (!image_needed[number])
+			continue;
+
+		sim_aggregate_image(bytes, size, number, &image, &mask);
+		sim_set_doubleword(m, first + number, (image & mask) | (sim_random() & ~mask));
+	}
+
+	if (sim_run(m, name) == 0) {
+		sim_counts[SIM_COUNT_AGGREGATE]++;
+		CHECK_U64(m->call_count, 1);
+
+		/* The slot of the parameter holds the bytes, and nothing after them. */
+		for (number = 0;
+		     number < size;
+		     number++) {
+			sprintf(what, "byte %u of the slot", number);
+			sim_check(name, what, sim_read(m, SIM_SLOTS + number, 1), bytes[number]);
+		}
+
+		sim_check(name, "the byte after the slot's aggregate", sim_read(m, SIM_SLOTS + size, 1), 0xa5U);
+
+		/* The call has the leading arguments and the aggregate as the layout places it. */
+		for (number = 0;
+		     number < ints;
+		     number++) {
+			sprintf(what, "integer %u", number);
+			sim_check(name, what, sim_call_doubleword(&m->calls[0], number), ints_in[number]);
+		}
+
+		for (number = 0;
+		     number < floats;
+		     number++) {
+			sprintf(what, "double %u", number);
+			sim_check(name, what, m->calls[0].fpr[number], floats_in[number]);
+		}
+
+		for (number = 0;
+		     hfa && number < members;
+		     number++) {
+			if (!in_register[number])
+				continue;
+
+			sprintf(what, "member %u in f%u", number, first_float + number);
+			sim_check(name, what, m->calls[0].fpr[first_float - 1 + number], sim_member_register(bytes + number * member_size, member_size));
+		}
+
+		for (number = 0;
+		     number < doublewords;
+		     number++) {
+			if (!image_needed[number])
+				continue;
+
+			sim_aggregate_image(bytes, size, number, &image, &mask);
+			actual = sim_call_doubleword(&m->calls[0], first + number);
+			sprintf(what, "doubleword %u", first + number);
+			sim_check_masked(name, what, actual, image, mask);
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* Passes aggregates of many shapes through a function, with the leading parameters that put the aggregate at different places of the parameter list. */
+static void
+test_sem_aggregates(void)
+{
+	static const unsigned hfa_sizes[][2] = {
+		{ 8, 1 }, { 8, 2 }, { 8, 3 }, { 8, 4 }, { 8, 5 }, { 8, 8 }, { 8, 9 },
+		{ 4, 1 }, { 4, 2 }, { 4, 3 }, { 4, 4 }, { 4, 5 }, { 4, 7 }, { 4, 8 }, { 4, 9 }
+	};
+	static const unsigned hfa_leading[][2] = {
+		{ 0, 0 }, { 1, 0 }, { 0, 1 }, { 3, 2 }, { 7, 0 }, { 0, 7 }, { 0, 12 }, { 2, 9 }, { 6, 7 }, { 0, 13 }, { 9, 0 }
+	};
+	static const unsigned int_sizes[] = {
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 20, 24, 31, 32, 33, 40, 48, 63, 64, 65, 72, 80, 96
+	};
+	static const unsigned int_leading[][2] = {
+		{ 0, 0 }, { 1, 0 }, { 3, 0 }, { 6, 0 }, { 7, 0 }, { 8, 0 }, { 0, 3 }
+	};
+	unsigned char bytes[128];
+	char name[80];
+	unsigned number;
+	unsigned lead;
+	unsigned size;
+	int plt;
+
+	/* Homogeneous floating aggregates of doubles and floats, up to nine members (the ninth makes it an ordinary aggregate). */
+	for (number = 0;
+	     number < sizeof(hfa_sizes) / sizeof(hfa_sizes[0]);
+	     number++) {
+		for (lead = 0;
+		     lead < sizeof(hfa_leading) / sizeof(hfa_leading[0]);
+		     lead++) {
+			size = hfa_sizes[number][0] * hfa_sizes[number][1];
+			sim_aggregate_bytes(bytes, size, hfa_sizes[number][0], number + lead);
+			for (plt = 0;
+			     plt < SIM_MODES;
+			     plt++) {
+				sprintf(name, "%u x f%u after %u ints and %u doubles plt=%d", hfa_sizes[number][1], 8 * hfa_sizes[number][0], hfa_leading[lead][0], hfa_leading[lead][1], plt);
+				sim_aggregate_roundtrip(name, bytes, size, hfa_sizes[number][0], hfa_leading[lead][0], hfa_leading[lead][1], plt);
+			}
+		}
+	}
+
+	/* Aggregates of integers of every size from 1 to 96 bytes. */
+	for (number = 0;
+	     number < sizeof(int_sizes) / sizeof(int_sizes[0]);
+	     number++) {
+		for (lead = 0;
+		     lead < sizeof(int_leading) / sizeof(int_leading[0]);
+		     lead++) {
+			size = int_sizes[number];
+			sim_aggregate_bytes(bytes, size, 0, number + lead);
+			for (plt = 0;
+			     plt < SIM_MODES;
+			     plt++) {
+				sprintf(name, "%u bytes after %u ints and %u doubles plt=%d", size, int_leading[lead][0], int_leading[lead][1], plt);
+				sim_aggregate_roundtrip(name, bytes, size, 0, int_leading[lead][0], int_leading[lead][1], plt);
+			}
+		}
+	}
+}
+
+/* The place a test puts the aggregates it returns and receives. */
+#define SIM_RESULT_BUFFER	(SIM_DATA + 0x100U)
+#define SIM_RESULT_SOURCE	(SIM_DATA + 0x800U)
+
+/*
+ * Checks the return of an aggregate by a function: a homogeneous floating
+ * aggregate in f1 and on, another of up to 16 bytes in r3 and r4 (a short one
+ * at the low end, the last part of a long one at the high end), a larger one
+ * copied to the buffer whose address arrived in r3.
+ */
+static void
+sim_aggregate_returned(
+	const char *name,
+	const unsigned char *bytes,
+	unsigned size,
+	unsigned member_size)
+{
+	struct zc_buf text;
+	struct fixture fx;
+	struct sim *m;
+	uint64_t image;
+	uint64_t mask;
+	unsigned number;
+	unsigned members;
+	int hfa;
+	int hidden;
+	int status;
+	char what[40];
+
+	hfa = member_size != 0 && size / member_size <= 8;
+	members = member_size != 0 ? size / member_size : 0;
+	hidden = !hfa && size > 16;
+	zc_buf_init(&text);
+	sim_aggregate_text(&text, 0, size, sim_aggregate_align(size, member_size), member_size);
+	zc_buf_puts(&text, "func $f global (i64 v1) -> blk A0 {\nb0:\n  ret v1\n}\n");
+	zc_buf_putc(&text, 0);
+	status = fixture_parse_text(&fx, (const char *)text.data, text.length - 1);
+	zc_buf_free(&text);
+	if (status == 0)
+		status = fixture_lower(&fx, "f");
+
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		printf("  in case %s: did not lower\n", name);
+		fixture_free(&fx);
+		return;
+	}
+
+	m = &the_sim;
+	sim_start(m, &fx, 0);
+	for (number = 0;
+	     number < size;
+	     number++)
+		sim_write(m, SIM_RESULT_SOURCE + number, 1, bytes[number]);
+
+	if (hidden) {
+		m->regs[PPC_R3] = SIM_RESULT_BUFFER;
+		m->regs[PPC_R4] = SIM_RESULT_SOURCE;
+	} else {
+		m->regs[PPC_R3] = SIM_RESULT_SOURCE;
+	}
+
+	if (sim_run(m, name) == 0) {
+		sim_counts[SIM_COUNT_RETURN]++;
+		if (hfa) {
+			for (number = 0;
+			     number < members;
+			     number++) {
+				sprintf(what, "f%u", number + 1);
+				sim_check(name, what, m->fregs[PPC_F1 + number], sim_member_register(bytes + number * member_size, member_size));
+			}
+		} else if (hidden) {
+			sim_check(name, "r3", m->regs[PPC_R3], SIM_RESULT_BUFFER);
+			for (number = 0;
+			     number < size;
+			     number++) {
+				sprintf(what, "byte %u of the buffer", number);
+				sim_check(name, what, sim_read(m, SIM_RESULT_BUFFER + number, 1), bytes[number]);
+			}
+
+			sim_check(name, "the byte after the buffer's aggregate", sim_read(m, SIM_RESULT_BUFFER + size, 1), 0xa5U);
+		} else {
+			for (number = 0;
+			     number < (size + 7) / 8;
+			     number++) {
+				sim_aggregate_image(bytes, size, number, &image, &mask);
+				sprintf(what, "r%u", 3 + number);
+				sim_check_masked(name, what, m->regs[PPC_R3 + number], image, mask);
+			}
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* Checks a call that returns an aggregate: the result is stored where the call says, or the callee is given the address of the buffer. */
+static void
+sim_aggregate_received(
+	const char *name,
+	const unsigned char *bytes,
+	unsigned size,
+	unsigned member_size,
+	int plt)
+{
+	struct zc_buf text;
+	struct fixture fx;
+	struct sim *m;
+	uint64_t image;
+	uint64_t mask;
+	unsigned number;
+	unsigned members;
+	int hfa;
+	int hidden;
+	int status;
+	char what[40];
+
+	hfa = member_size != 0 && size / member_size <= 8;
+	members = member_size != 0 ? size / member_size : 0;
+	hidden = !hfa && size > 16;
+	zc_buf_init(&text);
+	sim_aggregate_text(&text, 0, size, sim_aggregate_align(size, member_size), member_size);
+	zc_buf_puts(&text, "declare func $g\nfunc $f global (i64 v1) -> void {\nb0:\n  call.blk $g(i32 5) ret A0 [v1]\n  ret\n}\n");
+	zc_buf_putc(&text, 0);
+	status = fixture_parse_text(&fx, (const char *)text.data, text.length - 1);
+	zc_buf_free(&text);
+	if (status == 0)
+		status = fixture_lower(&fx, "f");
+
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		printf("  in case %s: did not lower\n", name);
+		fixture_free(&fx);
+		return;
+	}
+
+	m = &the_sim;
+	sim_start(m, &fx, plt);
+	m->regs[PPC_R3] = SIM_RESULT_BUFFER;
+	if (hfa) {
+		for (number = 0;
+		     number < members;
+		     number++)
+			m->result_fpr[number] = sim_member_register(bytes + number * member_size, member_size);
+	} else if (hidden) {
+		/* The callee writes the aggregate into the buffer it was given. */
+		for (number = 0;
+		     number < size;
+		     number++)
+			sim_write(m, SIM_RESULT_BUFFER + number, 1, bytes[number]);
+	} else {
+		for (number = 0;
+		     number < (size + 7) / 8;
+		     number++) {
+			sim_aggregate_image(bytes, size, number, &image, &mask);
+			m->result_gpr[number] = (image & mask) | (sim_random() & ~mask);
+		}
+	}
+
+	if (sim_run(m, name) == 0) {
+		sim_counts[SIM_COUNT_RETURN]++;
+		CHECK_U64(m->call_count, 1);
+		if (hidden) {
+			sim_check(name, "the buffer given in r3", m->calls[0].gpr[0], SIM_RESULT_BUFFER);
+			sim_check(name, "the argument after it", m->calls[0].gpr[1], 5);
+		} else {
+			sim_check(name, "the argument in r3", m->calls[0].gpr[0], 5);
+		}
+
+		for (number = 0;
+		     number < size;
+		     number++) {
+			sprintf(what, "byte %u of the buffer", number);
+			sim_check(name, what, sim_read(m, SIM_RESULT_BUFFER + number, 1), bytes[number]);
+		}
+
+		sim_check(name, "the byte after the buffer's aggregate", sim_read(m, SIM_RESULT_BUFFER + size, 1), 0xa5U);
+	}
+
+	fixture_free(&fx);
+}
+
+/* Returns aggregates of many shapes, from a function and to a caller. */
+static void
+test_sem_aggregate_results(void)
+{
+	static const unsigned hfa_sizes[][2] = {
+		{ 8, 1 }, { 8, 2 }, { 8, 3 }, { 8, 4 }, { 8, 8 }, { 8, 9 },
+		{ 4, 1 }, { 4, 2 }, { 4, 3 }, { 4, 4 }, { 4, 5 }, { 4, 8 }, { 4, 9 }
+	};
+	static const unsigned int_sizes[] = {
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 20, 24, 31, 32, 33, 40, 64, 65, 80
+	};
+	unsigned char bytes[128];
+	char name[64];
+	unsigned number;
+	unsigned size;
+	int plt;
+
+	for (number = 0;
+	     number < sizeof(hfa_sizes) / sizeof(hfa_sizes[0]);
+	     number++) {
+		size = hfa_sizes[number][0] * hfa_sizes[number][1];
+		sim_aggregate_bytes(bytes, size, hfa_sizes[number][0], number);
+		sprintf(name, "return %u x f%u", hfa_sizes[number][1], 8 * hfa_sizes[number][0]);
+		sim_aggregate_returned(name, bytes, size, hfa_sizes[number][0]);
+		for (plt = 0;
+		     plt < SIM_MODES;
+		     plt++) {
+			sprintf(name, "receive %u x f%u plt=%d", hfa_sizes[number][1], 8 * hfa_sizes[number][0], plt);
+			sim_aggregate_received(name, bytes, size, hfa_sizes[number][0], plt);
+		}
+	}
+
+	for (number = 0;
+	     number < sizeof(int_sizes) / sizeof(int_sizes[0]);
+	     number++) {
+		size = int_sizes[number];
+		sim_aggregate_bytes(bytes, size, 0, number);
+		sprintf(name, "return %u bytes", size);
+		sim_aggregate_returned(name, bytes, size, 0);
+		for (plt = 0;
+		     plt < SIM_MODES;
+		     plt++) {
+			sprintf(name, "receive %u bytes plt=%d", size, plt);
+			sim_aggregate_received(name, bytes, size, 0, plt);
+		}
+	}
+}
+
+/* Checks the TOC-relative references: loads, stores and addresses of data symbols (an offset past 32767 from the TOC pointer needs the high half adjusted for the sign of the low half), and the move of the whole with the TOC pointer. */
+static void
+test_sem_toc_references(void)
+{
+	static const char text[] =
+		"object $a size 64 align 8 global zero\n"
+		"object $b size 64 align 8 global zero\n"
+		"func $f global (i64 v1, i32 v2, f64 v3) -> i64 {\n"
+		"b0:\n"
+		"  v4 = load.i64 [$a+8] align 8\n"
+		"  v5 = load.i32 [$b+4] align 4\n"
+		"  store.i64 [$b+16], v1 align 8\n"
+		"  store.i32 [$a+20], v2 align 4\n"
+		"  store.f64 [$a+24], v3 align 8\n"
+		"  v6 = globaladdr $b+60000\n"
+		"  store.i64 [$a+32], v6 align 8\n"
+		"  v7 = globaladdr $a+40000\n"
+		"  store.i64 [$a+40], v7 align 8\n"
+		"  store.i32 [$a+48], v5 align 4\n"
+		"  v8 = globaladdr $a+4\n"
+		"  store.i64 [$a+56], v8 align 8\n"
+		"  ret v4\n"
+		"}\n";
+	static const char address_only[] =
+		"object $a size 64 align 8 global zero\n"
+		"object $b size 64 align 8 global zero\n"
+		"func $f global () -> i64 {\n"
+		"b0:\n"
+		"  v1 = globaladdr $b+60000\n"
+		"  ret v1\n"
+		"}\n";
+	struct fixture fx;
+	struct sim *m;
+	uint64_t a;
+	uint64_t b;
+	uint64_t v1;
+	uint64_t v2;
+	uint64_t v3;
+	unsigned trial;
+
+	m = &the_sim;
+	if (sim_prepare(&fx, text)) {
+		a = SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * ir_symbol_find(&fx.module, "a");
+		b = SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * ir_symbol_find(&fx.module, "b");
+		for (trial = 0;
+		     trial < 20;
+		     trial++) {
+			sim_start(m, &fx, 0);
+			v1 = sim_random();
+			v2 = sim_random();
+			v3 = sim_double_bits(0.5 * (double)(trial + 1));
+			sim_write(m, a + 8, 8, Q(0x11223344U, 0x55667788U) + trial);
+			sim_write(m, b + 4, 4, 0x0badcafeU + trial);
+			m->regs[PPC_R3] = v1;
+			m->regs[PPC_R4] = v2;
+			sim_set_float(m, 1, v3);
+			if (sim_run(m, "toc references") == 0) {
+				sim_counts[SIM_COUNT_TOC]++;
+				sim_check("toc references", "the loaded value", m->regs[PPC_R3], Q(0x11223344U, 0x55667788U) + trial);
+				sim_check("toc references", "store to b+16", sim_read(m, b + 16, 8), v1);
+				sim_check("toc references", "store to a+20", sim_read(m, a + 20, 4), v2 & 0xffffffffU);
+				sim_check("toc references", "store to a+24", sim_read(m, a + 24, 8), v3);
+				sim_check("toc references", "address of b+60000", sim_read(m, a + 32, 8), b + 60000);
+				sim_check("toc references", "address of a+40000", sim_read(m, a + 40, 8), a + 40000);
+				sim_check("toc references", "the 32-bit load", sim_read(m, a + 48, 4), 0x0badcafeU + trial);
+				sim_check("toc references", "address of a+4", sim_read(m, a + 56, 8), a + 4);
+			}
+		}
+	}
+
+	fixture_free(&fx);
+
+	/* Everything is relative to r2: the same code loaded elsewhere (r2 moved) finds the symbols moved by as much. */
+	if (sim_prepare(&fx, address_only)) {
+		b = SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * ir_symbol_find(&fx.module, "b");
+		for (trial = 0;
+		     trial < 3;
+		     trial++) {
+			sim_start(m, &fx, 0);
+			m->toc = SIM_TOC + 0x1000000U * trial;
+			m->regs[PPC_R2] = m->toc;
+			if (sim_run(m, "moved toc") == 0) {
+				sim_counts[SIM_COUNT_TOC]++;
+				sim_check("moved toc", "address", m->regs[PPC_R3], b + 60000 + 0x1000000U * trial);
+			}
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* Checks the calls through a pointer and the TOC pointer: the address goes to r12 and the count register, r2 is saved in the TOC word of the frame before the call and loaded back after it, so a reference to a global after the call still finds it; the same after a direct call, whose nop the linker may rewrite. */
+static void
+test_sem_indirect_calls(void)
+{
+	static const char through_memory[] =
+		"object $fp size 16 align 8 global zero\n"
+		"func $f global (i64 v1) -> i64 {\n"
+		"b0:\n"
+		"  v2 = load.i64 [$fp] align 8\n"
+		"  v3 = call.i64 v2(i64 v1)\n"
+		"  v4 = load.i64 [$fp+8] align 8\n"
+		"  ret v4\n"
+		"}\n";
+	static const char by_address[] =
+		"object $fp size 16 align 8 global zero\n"
+		"declare func $callee\n"
+		"func $f global (i64 v1) -> i64 {\n"
+		"b0:\n"
+		"  v2 = globaladdr $callee\n"
+		"  v3 = call.i64 v2(i64 v1)\n"
+		"  v4 = load.i64 [$fp+8] align 8\n"
+		"  ret v4\n"
+		"}\n";
+	static const char direct[] =
+		"object $fp size 16 align 8 global zero\n"
+		"declare func $callee\n"
+		"func $f global (i64 v1) -> i64 {\n"
+		"b0:\n"
+		"  call.void $callee(i64 v1)\n"
+		"  v2 = load.i64 [$fp+8] align 8\n"
+		"  call.void $callee(i64 v2)\n"
+		"  v3 = load.i64 [$fp+8] align 8\n"
+		"  ret v3\n"
+		"}\n";
+	struct fixture fx;
+	struct sim *m;
+	uint64_t fp;
+	uint64_t pointer;
+	uint64_t callee;
+	unsigned trial;
+	int plt;
+	char name[48];
+
+	m = &the_sim;
+	if (sim_prepare(&fx, through_memory)) {
+		fp = SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * ir_symbol_find(&fx.module, "fp");
+		for (plt = 0;
+		     plt < SIM_MODES;
+		     plt++) {
+			for (trial = 0;
+			     trial < 8;
+			     trial++) {
+				sprintf(name, "call through a pointer plt=%d trial %u", plt, trial);
+				sim_start(m, &fx, plt);
+				pointer = Q(0x4000U + trial, 0x12345000U + 16 * trial);
+				sim_write(m, fp, 8, pointer);
+				sim_write(m, fp + 8, 8, Q(0xfeed0000U + trial, 0x0000beefU));
+				m->regs[PPC_R3] = Q(0x600dU, 0xf00d0000U + trial);
+				m->result_gpr[0] = 77;
+				if (sim_run(m, name) == 0) {
+					sim_counts[SIM_COUNT_INDIRECT]++;
+					CHECK_U64(m->call_count, 1);
+					sim_check(name, "the target", m->calls[0].target, pointer);
+					sim_check(name, "r3 at the call", m->calls[0].gpr[0], Q(0x600dU, 0xf00d0000U + trial));
+					sim_check(name, "the result", m->regs[PPC_R3], Q(0xfeed0000U + trial, 0x0000beefU));
+				}
+			}
+		}
+	}
+
+	fixture_free(&fx);
+
+	/* The address of a function is made through the TOC and goes to r12 like any other. */
+	if (sim_prepare(&fx, by_address)) {
+		fp = SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * ir_symbol_find(&fx.module, "fp");
+		callee = SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * ir_symbol_find(&fx.module, "callee");
+		sim_start(m, &fx, 0);
+		sim_write(m, fp + 8, 8, Q(0x1234U, 0x5678U));
+		m->regs[PPC_R3] = 9;
+		if (sim_run(m, "call by address") == 0) {
+			sim_counts[SIM_COUNT_INDIRECT]++;
+			sim_check("call by address", "the target", m->calls[0].target, callee);
+			sim_check("call by address", "the result", m->regs[PPC_R3], Q(0x1234U, 0x5678U));
+		}
+	}
+
+	fixture_free(&fx);
+
+	/* Two direct calls and a global between and after them. */
+	if (sim_prepare(&fx, direct)) {
+		fp = SIM_SYMBOLS + (uint64_t)SIM_SYMBOL_SPACING * ir_symbol_find(&fx.module, "fp");
+		for (plt = 0;
+		     plt < SIM_MODES;
+		     plt++) {
+			sprintf(name, "direct calls and a global plt=%d", plt);
+			sim_start(m, &fx, plt);
+			sim_write(m, fp + 8, 8, Q(0x4321U, 0x8765U));
+			m->regs[PPC_R3] = 31;
+			if (sim_run(m, name) == 0) {
+				sim_counts[SIM_COUNT_DIRECT]++;
+				CHECK_U64(m->call_count, 2);
+				sim_check(name, "the first argument", m->calls[0].gpr[0], 31);
+				sim_check(name, "the second argument", m->calls[1].gpr[0], Q(0x4321U, 0x8765U));
+				sim_check(name, "the result", m->regs[PPC_R3], Q(0x4321U, 0x8765U));
+			}
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/*
+ * Checks the fetch of variable arguments: the words of r4 to r10 saved in the
+ * home of the save area, a 32-bit value at the low end of its doubleword, a
+ * double as its bits, an aggregate aligned to 16 bytes starting on an even
+ * doubleword, a floating aggregate that the unnamed part passes in general
+ * registers, and the doublewords after the eighth in the save area.
+ */
+static void
+test_sem_variable_arguments(void)
+{
+	static const char *const mixed[] = {
+		"agg A0 size 16 align 16 leaves 0:i64 8:i64",
+		"agg A1 size 16 align 8 leaves 0:f64 8:f64",
+		"func $f global (i64 v1, ...) -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"  slot s1 size 16 align 16 taken",
+		"  slot s2 size 16 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  v3 = slotaddr s1",
+		"  v4 = slotaddr s2",
+		"  vastart [v2]",
+		"  v5 = vaarg.i32 [v2]",
+		"  v6 = vaarg.i64 [v2]",
+		"  v7 = vaarg.f64 [v2]",
+		"  v8 = vaarg.i32 [v2]",
+		"  vaarg.blk A0 [v2], [v3]",
+		"  v9 = vaarg.i64 [v2]",
+		"  v10 = vaarg.f64 [v2]",
+		"  vaarg.blk A1 [v2], [v4]",
+		"  store.i32 [v1+0], v5 align 4",
+		"  store.i64 [v1+8], v6 align 8",
+		"  store.f64 [v1+16], v7 align 8",
+		"  store.i32 [v1+24], v8 align 4",
+		"  v11 = load.i64 [v3+0] align 8",
+		"  store.i64 [v1+32], v11 align 8",
+		"  v12 = load.i64 [v3+8] align 8",
+		"  store.i64 [v1+40], v12 align 8",
+		"  store.i64 [v1+48], v9 align 8",
+		"  store.f64 [v1+56], v10 align 8",
+		"  v13 = load.i64 [v4+0] align 8",
+		"  store.i64 [v1+64], v13 align 8",
+		"  v14 = load.i64 [v4+8] align 8",
+		"  store.i64 [v1+72], v14 align 8",
+		"  vaend [v2]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char single[] =
+		"func $f global (i64 v1, ...) -> void {\n"
+		"  slot s0 size 8 align 8 taken\n"
+		"b0:\n"
+		"  v2 = slotaddr s0\n"
+		"  vastart [v2]\n"
+		"  v3 = vaarg.f32 [v2]\n"
+		"  store.f32 [v1+0], v3 align 4\n"
+		"  v4 = vaarg.i32 [v2]\n"
+		"  store.i32 [v1+8], v4 align 4\n"
+		"  ret\n"
+		"}\n";
+	static const char many_named[] =
+		"func $f global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, i64 v9, ...) -> void {\n"
+		"  slot s0 size 8 align 8 taken\n"
+		"b0:\n"
+		"  v10 = slotaddr s0\n"
+		"  vastart [v10]\n"
+		"  v11 = vaarg.i64 [v10]\n"
+		"  v12 = vaarg.f64 [v10]\n"
+		"  v13 = vaarg.i32 [v10]\n"
+		"  store.i64 [v1+0], v11 align 8\n"
+		"  store.f64 [v1+8], v12 align 8\n"
+		"  store.i32 [v1+16], v13 align 4\n"
+		"  store.i64 [v1+24], v9 align 8\n"
+		"  ret\n"
+		"}\n";
+	static const char call_many[] =
+		"declare func $g\n"
+		"func $f global (i64 v1) -> void {\n"
+		"b0:\n"
+		"  call.void $g(i64 v1, i64 2, i64 3, i64 4, i64 5, i64 6, i64 7, i64 8, i64 9, i64 10) fixed 1 variadic\n"
+		"  ret\n"
+		"}\n";
+	struct fixture fx;
+	struct sim *m;
+	uint64_t out;
+	uint64_t garbage;
+	uint64_t f1;
+	uint64_t f2;
+	unsigned trial;
+	unsigned number;
+
+	m = &the_sim;
+	out = SIM_DATA + 0x400U;
+
+	/* v1 is r3; the i32 is r4 (low word), the i64 r5, the double r6, the i32 r7, the aggregate of 16 bytes aligned to 16 skips r8 and takes r9 and r10, the i64 and the double are doublewords 8 and 9 of the save area, the floating aggregate doublewords 10 and 11. */
+	if (sim_prepare_lines(&fx, mixed)) {
+		for (trial = 0;
+		     trial < 10;
+		     trial++) {
+			sim_start(m, &fx, 0);
+			garbage = sim_random();
+			f1 = sim_double_bits(2.5 * (double)(trial + 1));
+			f2 = sim_double_bits(-8.25 * (double)(trial + 1));
+			m->regs[PPC_R3] = out;
+			m->regs[PPC_R4] = (garbage & Q(0xffffffffU, 0)) | (0x11223344U + trial);
+			m->regs[PPC_R5] = Q(0x01020304U, 0x05060708U) + trial;
+			m->regs[PPC_R6] = f1;
+			m->regs[PPC_R7] = (garbage & Q(0xffffffffU, 0)) | (0x55667788U + trial);
+			m->regs[PPC_R8] = Q(0xbadbadU, 0xbadbadU);
+			m->regs[PPC_R9] = Q(0xa0a1a2a3U, 0xa4a5a6a7U) + trial;
+			m->regs[PPC_R10] = Q(0xb0b1b2b3U, 0xb4b5b6b7U) + trial;
+			sim_write(m, SIM_CALLER + 32 + 64, 8, Q(0x99U, 0x88U) + trial);
+			sim_write(m, SIM_CALLER + 32 + 72, 8, f2);
+			sim_write(m, SIM_CALLER + 32 + 80, 8, Q(0xc0c1c2c3U, 0xc4c5c6c7U) + trial);
+			sim_write(m, SIM_CALLER + 32 + 88, 8, Q(0xd0d1d2d3U, 0xd4d5d6d7U) + trial);
+			if (sim_run(m, "variable arguments") == 0) {
+				sim_counts[SIM_COUNT_VARIADIC]++;
+				sim_check("variable arguments", "the 32-bit value", sim_read(m, out + 0, 4), 0x11223344U + trial);
+				sim_check("variable arguments", "the 64-bit value", sim_read(m, out + 8, 8), Q(0x01020304U, 0x05060708U) + trial);
+				sim_check("variable arguments", "the double", sim_read(m, out + 16, 8), f1);
+				sim_check("variable arguments", "the second 32-bit value", sim_read(m, out + 24, 4), 0x55667788U + trial);
+				sim_check("variable arguments", "the aligned aggregate, first half", sim_read(m, out + 32, 8), Q(0xa0a1a2a3U, 0xa4a5a6a7U) + trial);
+				sim_check("variable arguments", "the aligned aggregate, second half", sim_read(m, out + 40, 8), Q(0xb0b1b2b3U, 0xb4b5b6b7U) + trial);
+				sim_check("variable arguments", "the 64-bit value of the save area", sim_read(m, out + 48, 8), Q(0x99U, 0x88U) + trial);
+				sim_check("variable arguments", "the double of the save area", sim_read(m, out + 56, 8), f2);
+				sim_check("variable arguments", "the floating aggregate, first half", sim_read(m, out + 64, 8), Q(0xc0c1c2c3U, 0xc4c5c6c7U) + trial);
+				sim_check("variable arguments", "the floating aggregate, second half", sim_read(m, out + 72, 8), Q(0xd0d1d2d3U, 0xd4d5d6d7U) + trial);
+			}
+		}
+	}
+
+	fixture_free(&fx);
+
+	/* A float is fetched as a double and rounded; the next value is the next doubleword. */
+	if (sim_prepare(&fx, single)) {
+		for (trial = 0;
+		     trial < 10;
+		     trial++) {
+			sim_start(m, &fx, 0);
+			m->regs[PPC_R3] = out;
+			m->regs[PPC_R4] = sim_double_bits(1.625 * (double)(trial + 1));
+			m->regs[PPC_R5] = (sim_random() & Q(0xffffffffU, 0)) | (0x7f000000U + trial);
+			if (sim_run(m, "variable float") == 0) {
+				sim_counts[SIM_COUNT_VARIADIC]++;
+				sim_check("variable float", "the float", sim_read(m, out, 4), sim_float_bits((float)(1.625 * (double)(trial + 1))));
+				sim_check("variable float", "the word after it", sim_read(m, out + 8, 4), 0x7f000000U + trial);
+			}
+		}
+	}
+
+	fixture_free(&fx);
+
+	/* Nine named parameters fill r3 to r10 and the first doubleword of the save area; the unnamed ones follow in the save area. */
+	if (sim_prepare(&fx, many_named)) {
+		sim_start(m, &fx, 0);
+		m->regs[PPC_R3] = out;
+		for (number = 1;
+		     number < 8;
+		     number++)
+			m->regs[PPC_R3 + number] = Q(0x100U, number);
+
+		sim_write(m, SIM_CALLER + 32 + 64, 8, Q(0x7777U, 0x9999U));
+		sim_write(m, SIM_CALLER + 32 + 72, 8, Q(0x4a7aU, 0x1111U));
+		sim_write(m, SIM_CALLER + 32 + 80, 8, Q(0x4123U, 0x4567U));
+		sim_write(m, SIM_CALLER + 32 + 88, 8, Q(0xabcdU, 0xef01U));
+		if (sim_run(m, "variable arguments after nine named") == 0) {
+			sim_counts[SIM_COUNT_VARIADIC]++;
+			sim_check("variable arguments after nine named", "the first", sim_read(m, out, 8), Q(0x4a7aU, 0x1111U));
+			sim_check("variable arguments after nine named", "the second", sim_read(m, out + 8, 8), Q(0x4123U, 0x4567U));
+			sim_check("variable arguments after nine named", "the third", sim_read(m, out + 16, 4), 0xef01U);
+			sim_check("variable arguments after nine named", "the ninth named", sim_read(m, out + 24, 8), Q(0x7777U, 0x9999U));
+		}
+	}
+
+	fixture_free(&fx);
+
+	/* A variable argument call with ten integers: eight in registers and two in the save area. */
+	if (sim_prepare(&fx, call_many)) {
+		for (number = 0;
+		     number < SIM_MODES;
+		     number++) {
+			sim_start(m, &fx, (int)number);
+			m->regs[PPC_R3] = Q(0x5U, 0x6U);
+			if (sim_run(m, "variable argument call") == 0) {
+				sim_counts[SIM_COUNT_VARIADIC]++;
+				sim_check("variable argument call", "r3", m->calls[0].gpr[0], Q(0x5U, 0x6U));
+				for (trial = 1;
+				     trial < 8;
+				     trial++)
+					sim_check("variable argument call", "a register", m->calls[0].gpr[trial], trial + 1);
+
+				sim_check("variable argument call", "doubleword 8", m->calls[0].psa[8], 9);
+				sim_check("variable argument call", "doubleword 9", m->calls[0].psa[9], 10);
+			}
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* Checks a parameter list so long that the displacements of the save area outgrow 16 bits: 4200 parameters, and a call with 4200 arguments. */
+static void
+test_sem_long_lists(void)
+{
+	enum { COUNT = 4200 };
+	struct zc_buf text;
+	struct fixture fx;
+	struct sim *m;
+	unsigned number;
+	int status;
+	int plt;
+	char piece[48];
+
+	m = &the_sim;
+
+	/* The last parameter is doubleword 4199 of the save area of the caller, and so is the ninth at doubleword 8. */
+	zc_buf_init(&text);
+	zc_buf_puts(&text, "func $f global (");
+	for (number = 1;
+	     number <= COUNT;
+	     number++) {
+		sprintf(piece, "%si64 v%u", number == 1 ? "" : ", ", number);
+		zc_buf_puts(&text, piece);
+	}
+
+	sprintf(piece, ") -> i64 {\nb0:\n  ret v%u\n}\n", (unsigned)COUNT);
+	zc_buf_puts(&text, piece);
+	zc_buf_putc(&text, 0);
+	status = fixture_parse_text(&fx, (const char *)text.data, text.length - 1);
+	zc_buf_free(&text);
+	if (status == 0)
+		status = fixture_lower(&fx, "f");
+
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		sim_start(m, &fx, 0);
+		for (number = 0;
+		     number < COUNT;
+		     number++)
+			sim_set_doubleword(m, number, Q(0x5000U, number));
+
+		if (sim_run(m, "long parameter list") == 0) {
+			sim_counts[SIM_COUNT_LONG]++;
+			sim_check("long parameter list", "the last parameter", m->regs[PPC_R3], Q(0x5000U, COUNT - 1));
+		}
+	}
+
+	fixture_free(&fx);
+
+	/* The arguments after the eighth are stored at 32 + 8 * number above the stack pointer. */
+	zc_buf_init(&text);
+	zc_buf_puts(&text, "declare func $g\nfunc $f global (i64 v1) -> void {\nb0:\n  call.void $g(");
+	for (number = 1;
+	     number <= COUNT;
+	     number++) {
+		sprintf(piece, "%si64 %u", number == 1 ? "" : ", ", 1000 + number);
+		zc_buf_puts(&text, piece);
+	}
+
+	zc_buf_puts(&text, ")\n  ret\n}\n");
+	zc_buf_putc(&text, 0);
+	status = fixture_parse_text(&fx, (const char *)text.data, text.length - 1);
+	zc_buf_free(&text);
+	if (status == 0)
+		status = fixture_lower(&fx, "f");
+
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		for (plt = 0;
+		     plt < SIM_MODES;
+		     plt++) {
+			sim_start(m, &fx, plt);
+			if (sim_run(m, "long argument list") == 0) {
+				sim_counts[SIM_COUNT_LONG]++;
+				for (number = 0;
+				     number < 8;
+				     number++)
+					sim_check("long argument list", "a register", m->calls[0].gpr[number], 1001 + number);
+
+				for (number = 8;
+				     number < COUNT;
+				     number++) {
+					if (sim_read(m, SIM_FRAME + 32 + 8 * (uint64_t)number, 8) != 1001 + number) {
+						sim_check("long argument list", "an argument", sim_read(m, SIM_FRAME + 32 + 8 * (uint64_t)number, 8), 1001 + number);
+						break;
+					}
+
+					CHECK(1);
+				}
+			}
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* The kinds of parameter of the generated signatures: scalars, then the shapes of aggregates below. */
+#define SIM_SCALAR_KINDS	9U
+
+/* The aggregates of the generated signatures: size and member size (0 for none floating). */
+static const unsigned sim_shapes[][2] = {
+	{ 16, 8 }, { 16, 4 }, { 12, 4 }, { 64, 8 }, { 3, 0 }, { 12, 0 }, { 16, 0 }, { 24, 0 },
+	{ 72, 8 }, { 5, 0 }, { 8, 8 }, { 4, 4 }, { 8, 0 }, { 32, 4 }
+};
+
+#define SIM_SHAPE_COUNT		(sizeof(sim_shapes) / sizeof(sim_shapes[0]))
+
+/* The most parameters of a generated signature, and the most places (registers and doublewords) of them. */
+#define SIM_ARG_LIMIT		12U
+#define SIM_ITEM_LIMIT		96U
+#define SIM_DW_LIMIT		30U
+
+/* One place of a generated call: a floating register or a doubleword (a register or a place of the save area). */
+struct sim_item {
+	int is_float;
+	unsigned index;
+	uint64_t expected;
+	uint64_t mask;
+	uint64_t input;
+};
+
+/* The names of the scalar kinds in the IR. */
+static const char *const sim_scalar_names[SIM_SCALAR_KINDS] = {
+	"i8", "i8", "i16", "i16", "i32", "i32", "i64", "f32", "f64"
+};
+
+/*
+ * Makes one signature from a seed, calls a function of it that passes every
+ * parameter on to another, and checks every register and doubleword of the
+ * call against the rules of the ELF V2 ABI written in the test (one
+ * doubleword at a time; a floating scalar takes the next floating register
+ * while there is one, else a doubleword; the members of a homogeneous
+ * floating aggregate each take the next floating register while there is
+ * one).  The function's own entry reads the same places, so a wrong entry
+ * would pass on wrong values.
+ */
+static void
+sim_random_signature(
+	unsigned seed,
+	int plt)
+{
+	struct sim_item items[SIM_ITEM_LIMIT];
+	unsigned kinds[SIM_ARG_LIMIT];
+	unsigned shape_of[SIM_ARG_LIMIT];
+	unsigned char extensions[SIM_ARG_LIMIT];
+	unsigned char bytes[SIM_ARG_LIMIT][80];
+	unsigned slot_of[SIM_ARG_LIMIT];
+	unsigned index_of[SIM_SHAPE_COUNT];
+	unsigned used;
+	struct zc_buf text;
+	struct fixture fx;
+	struct sim *m;
+	uint64_t state;
+	uint64_t value;
+	uint64_t image;
+	uint64_t mask;
+	uint64_t actual;
+	unsigned count;
+	unsigned arg;
+	unsigned number;
+	unsigned dw;
+	unsigned fr;
+	unsigned item_count;
+	unsigned slots;
+	unsigned shape;
+	unsigned size;
+	unsigned member_size;
+	unsigned members;
+	unsigned doublewords;
+	unsigned total;
+	unsigned member_double;
+	unsigned kind;
+	int hfa;
+	int status;
+	int is_hfa_register;
+	char name[64];
+	char what[48];
+
+	state = Q(0x9e3779b9U, 0x7f4a7c15U) + (uint64_t)seed * Q(0x1000193U, 0x85ebca6bU);
+	next_random(&state);
+	next_random(&state);
+	sim_state = state;
+
+	/* The kinds: up to twelve parameters, mostly scalars, with the doublewords kept within what the machine records. */
+	count = 1 + (unsigned)(sim_random() % SIM_ARG_LIMIT);
+	slots = 0;
+	total = 0;
+	for (arg = 0;
+	     arg < count;
+	     arg++) {
+		kind = (unsigned)(sim_random() % (SIM_SCALAR_KINDS + 5U));
+		if (kind >= SIM_SCALAR_KINDS && sim_random() % 2 == 0)
+			kind = (unsigned)(sim_random() % SIM_SCALAR_KINDS);
+
+		if (kind >= SIM_SCALAR_KINDS) {
+			shape = (unsigned)(sim_random() % SIM_SHAPE_COUNT);
+			if (total + (sim_shapes[shape][0] + 7) / 8 > SIM_DW_LIMIT)
+				kind = 6;
+			else
+				total += (sim_shapes[shape][0] + 7) / 8;
+		}
+
+		if (kind < SIM_SCALAR_KINDS) {
+			total++;
+			shape_of[arg] = 0;
+		} else {
+			shape_of[arg] = shape;
+			kind = SIM_SCALAR_KINDS;
+		}
+
+		kinds[arg] = kind;
+		extensions[arg] = 0;
+		if (kind < 6)
+			extensions[arg] = (unsigned char)((kind % 2) == 0 ? 1 : 2);
+	}
+
+	/* The text: the aggregates used (numbered in the order of their first use), then f with the parameters and a call of g with them. */
+	zc_buf_init(&text);
+	used = 0;
+	for (number = 0;
+	     number < SIM_SHAPE_COUNT;
+	     number++)
+		index_of[number] = SIM_SHAPE_COUNT;
+
+	for (arg = 0;
+	     arg < count;
+	     arg++) {
+		if (kinds[arg] == SIM_SCALAR_KINDS && index_of[shape_of[arg]] == SIM_SHAPE_COUNT) {
+			index_of[shape_of[arg]] = used;
+			used++;
+		}
+	}
+
+	for (number = 0;
+	     number < used;
+	     number++) {
+		for (shape = 0;
+		     shape < SIM_SHAPE_COUNT;
+		     shape++) {
+			if (index_of[shape] == number)
+				sim_aggregate_text(&text, number, sim_shapes[shape][0], sim_aggregate_align(sim_shapes[shape][0], sim_shapes[shape][1]), sim_shapes[shape][1]);
+		}
+	}
+
+	zc_buf_puts(&text, "declare func $g\nfunc $f global (");
+	for (arg = 0;
+	     arg < count;
+	     arg++) {
+		zc_buf_puts(&text, arg == 0 ? "" : ", ");
+		if (kinds[arg] < SIM_SCALAR_KINDS) {
+			zc_buf_printf(&text, "%s v%u", sim_scalar_names[kinds[arg]], arg + 1);
+		} else {
+			slot_of[arg] = slots;
+			zc_buf_printf(&text, "blk A%u s%u", index_of[shape_of[arg]], slots);
+			slots++;
+		}
+	}
+
+	zc_buf_puts(&text, ") -> void {\n");
+	for (arg = 0;
+	     arg < count;
+	     arg++) {
+		if (kinds[arg] == SIM_SCALAR_KINDS)
+			zc_buf_printf(&text, "  slot s%u size %u align %u taken\n", slot_of[arg], sim_shapes[shape_of[arg]][0], sim_aggregate_align(sim_shapes[shape_of[arg]][0], sim_shapes[shape_of[arg]][1]));
+	}
+
+	zc_buf_puts(&text, "b0:\n");
+	for (arg = 0;
+	     arg < count;
+	     arg++) {
+		if (kinds[arg] == SIM_SCALAR_KINDS)
+			zc_buf_printf(&text, "  v%u = slotaddr s%u\n", count + 1 + slot_of[arg], slot_of[arg]);
+	}
+
+	zc_buf_puts(&text, "  call.void $g(");
+	for (arg = 0;
+	     arg < count;
+	     arg++) {
+		zc_buf_puts(&text, arg == 0 ? "" : ", ");
+		if (kinds[arg] < SIM_SCALAR_KINDS)
+			zc_buf_printf(&text, "%s v%u", sim_scalar_names[kinds[arg]], arg + 1);
+		else
+			zc_buf_printf(&text, "blk A%u v%u", index_of[shape_of[arg]], count + 1 + slot_of[arg]);
+	}
+
+	zc_buf_puts(&text, ")\n  ret\n}\n");
+	zc_buf_putc(&text, 0);
+	sprintf(name, "signature %u plt=%d", seed, plt);
+	status = fixture_parse_text(&fx, (const char *)text.data, text.length - 1);
+	if (status == 0) {
+		const struct ir_func *func;
+		struct ir_block *block;
+		struct ir_inst *inst;
+		uint32_t index;
+
+		func = fixture_function(&fx, "f");
+		block = func == NULL ? NULL : ir_block_at(func, 0);
+		for (index = 0;
+		     block != NULL && index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->call == NULL)
+				continue;
+
+			for (number = 0;
+			     number < count && number < inst->call->arg_count;
+			     number++) {
+				if (extensions[number] == 1)
+					inst->call->args[number].ext = IR_EXT_SIGN;
+				else if (extensions[number] == 2)
+					inst->call->args[number].ext = IR_EXT_ZERO;
+			}
+
+			break;
+		}
+
+		status = fixture_lower(&fx, "f");
+	}
+
+	if (status != 0) {
+		printf("  in case %s: did not lower:\n%s", name, (const char *)text.data);
+		CHECK_I64(status, 0);
+		zc_buf_free(&text);
+		fixture_free(&fx);
+		return;
+	}
+
+	zc_buf_free(&text);
+
+	/* The places of every parameter by the rules, with the values the entry gets and the call must pass. */
+	item_count = 0;
+	dw = 0;
+	fr = 1;
+	for (arg = 0;
+	     arg < count;
+	     arg++) {
+		kind = kinds[arg];
+		if (kind < 7) {
+			/* An integer: the whole doubleword, widened by the type of the parameter. */
+			value = sim_random();
+			items[item_count].is_float = 0;
+			items[item_count].index = dw;
+			items[item_count].input = value;
+			items[item_count].mask = ~(uint64_t)0;
+			if (kind == 6)
+				items[item_count].expected = value;
+			else if (extensions[arg] == 1)
+				items[item_count].expected = (uint64_t)sim_sext(value, kind < 2 ? 8 : (kind < 4 ? 16 : 32));
+			else
+				items[item_count].expected = value & ((kind < 2 ? (uint64_t)0xff : (kind < 4 ? (uint64_t)0xffff : (uint64_t)0xffffffffU)));
+
+			item_count++;
+			dw++;
+		} else if (kind < SIM_SCALAR_KINDS) {
+			/* A floating scalar: the next floating register, else a doubleword (a float at its low end). */
+			if (kind == 7)
+				value = sim_double_bits((double)(0.375f * (float)(1 + sim_random() % 100)));
+			else
+				value = sim_double_bits(0.0625 * (double)(1 + sim_random() % 1000));
+
+			items[item_count].is_float = fr <= 13;
+			if (fr <= 13) {
+				items[item_count].index = fr;
+				items[item_count].expected = value;
+				items[item_count].input = value;
+				items[item_count].mask = ~(uint64_t)0;
+				fr++;
+			} else if (kind == 7) {
+				items[item_count].index = dw;
+				items[item_count].expected = sim_float_bits((float)sim_bits_double(value));
+				items[item_count].mask = 0xffffffffU;
+				items[item_count].input = (sim_random() & Q(0xffffffffU, 0)) | items[item_count].expected;
+			} else {
+				items[item_count].index = dw;
+				items[item_count].expected = value;
+				items[item_count].mask = ~(uint64_t)0;
+				items[item_count].input = value;
+			}
+
+			item_count++;
+			dw++;
+		} else {
+			/* An aggregate. */
+			size = sim_shapes[shape_of[arg]][0];
+			member_size = sim_shapes[shape_of[arg]][1];
+			sim_aggregate_bytes(bytes[arg], size, member_size, seed + arg);
+			if (member_size == 0) {
+				for (number = 0;
+				     number < size;
+				     number++)
+					bytes[arg][number] = (unsigned char)(sim_random() & 0xffU);
+			}
+
+			hfa = member_size != 0 && size / member_size <= 8;
+			members = member_size != 0 ? size / member_size : 0;
+			doublewords = (size + 7) / 8;
+			for (number = 0;
+			     number < doublewords;
+			     number++) {
+				is_hfa_register = 0;
+				if (hfa) {
+					/* A doubleword of an HFA is passed whole if any member in it found no floating register. */
+					is_hfa_register = 1;
+					for (member_double = 0;
+					     member_double < members;
+					     member_double++) {
+						if ((member_size == 8 ? member_double : member_double / 2) == number && fr + member_double > 13)
+							is_hfa_register = 0;
+					}
+				}
+
+				if (is_hfa_register)
+					continue;
+
+				sim_aggregate_image(bytes[arg], size, number, &image, &mask);
+				items[item_count].is_float = 0;
+				items[item_count].index = dw + number;
+				items[item_count].expected = image;
+				items[item_count].mask = mask;
+				items[item_count].input = (image & mask) | (sim_random() & ~mask);
+				item_count++;
+			}
+
+			for (number = 0;
+			     hfa && number < members;
+			     number++) {
+				if (fr + number > 13)
+					continue;
+
+				items[item_count].is_float = 1;
+				items[item_count].index = fr + number;
+				items[item_count].expected = sim_member_register(bytes[arg] + number * member_size, member_size);
+				items[item_count].mask = ~(uint64_t)0;
+				items[item_count].input = items[item_count].expected;
+				item_count++;
+			}
+
+			if (hfa)
+				fr += members;
+
+			dw += doublewords;
+		}
+	}
+
+	m = &the_sim;
+	sim_start(m, &fx, plt);
+	for (number = 0;
+	     number < item_count;
+	     number++) {
+		if (items[number].is_float)
+			sim_set_float(m, items[number].index, items[number].input);
+		else
+			sim_set_doubleword(m, items[number].index, items[number].input);
+	}
+
+	if (sim_run(m, name) == 0) {
+		sim_counts[SIM_COUNT_RANDOM]++;
+		CHECK_U64(m->call_count, 1);
+		for (number = 0;
+		     number < item_count;
+		     number++) {
+			if (items[number].is_float) {
+				sprintf(what, "f%u", items[number].index);
+				actual = m->calls[0].fpr[items[number].index - 1];
+			} else {
+				sprintf(what, "doubleword %u", items[number].index);
+				actual = sim_call_doubleword(&m->calls[0], items[number].index);
+			}
+
+			sim_check_masked(name, what, actual, items[number].expected, items[number].mask);
+		}
+
+		/* The slots of the aggregate parameters hold their bytes. */
+		for (arg = 0;
+		     arg < count;
+		     arg++) {
+			if (kinds[arg] != SIM_SCALAR_KINDS)
+				continue;
+
+			size = sim_shapes[shape_of[arg]][0];
+			for (number = 0;
+			     number < size;
+			     number++) {
+				sprintf(what, "byte %u of the slot %u", number, slot_of[arg]);
+				sim_check(name, what, sim_read(m, SIM_SLOTS + (uint64_t)SIM_SLOT_SPACING * slot_of[arg] + number, 1), bytes[arg][number]);
+			}
+		}
+	}
+
+	fixture_free(&fx);
+}
+
+/* Generated signatures, each with direct calls straight and through a PLT stub. */
+static void
+test_sem_random_signatures(void)
+{
+	unsigned seed;
+
+	for (seed = 1;
+	     seed <= 400;
+	     seed++) {
+		sim_random_signature(seed, 0);
+		sim_random_signature(seed, 1);
+	}
+}
+
 int
 main(void)
 {
@@ -3259,6 +6289,21 @@ main(void)
 
 	/* Caller and callee against the layout. */
 	test_generated_signatures();
+
+	/* Calls, the TOC and aggregates run on a simulated machine. */
+	test_sem_direct_integers();
+	test_sem_narrow_arguments();
+	test_sem_float_arguments();
+	test_sem_prototype_modes();
+	test_sem_aggregates();
+	test_sem_aggregate_results();
+	test_sem_toc_references();
+	test_sem_indirect_calls();
+	test_sem_variable_arguments();
+	test_sem_long_lists();
+	test_sem_random_signatures();
+	printf("test_p64_isel: simulated machine cases: direct %lu, indirect %lu, float %lu, aggregate %lu, ", sim_counts[SIM_COUNT_DIRECT], sim_counts[SIM_COUNT_INDIRECT], sim_counts[SIM_COUNT_FLOAT], sim_counts[SIM_COUNT_AGGREGATE]);
+	printf("return %lu, toc %lu, variadic %lu, long %lu, random %lu\n", sim_counts[SIM_COUNT_RETURN], sim_counts[SIM_COUNT_TOC], sim_counts[SIM_COUNT_VARIADIC], sim_counts[SIM_COUNT_LONG], sim_counts[SIM_COUNT_RANDOM]);
 
 	return check_report("test_p64_isel");
 }
