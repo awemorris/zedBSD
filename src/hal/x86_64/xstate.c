@@ -29,6 +29,21 @@
 /* The first leaf 0DH subleaf that describes a component with its own place. */
 #define CPUID_XSTATE_FIRST_COMPONENT	2U
 
+/* The extended CPUID leaves the x87 pointer check reads. */
+#define CPUID_LEAF_EXT_BASE		0x80000000U
+#define CPUID_LEAF_EXT_ADDRESS		0x80000008U
+
+/* CPUID.80000008H:EBX bit 2, XSaveErPtr: FXSAVE and XSAVE always save FIP, FDP and FOP. */
+#define CPUID_EXT8_EBX_XSAVEERPTR	(1U << 2)
+
+/* The CPUID vendor strings "AuthenticAMD" and "HygonGenuine" as EBX, EDX and ECX. */
+#define CPUID_VENDOR_AMD_EBX		0x68747541U
+#define CPUID_VENDOR_AMD_EDX		0x69746e65U
+#define CPUID_VENDOR_AMD_ECX		0x444d4163U
+#define CPUID_VENDOR_HYGON_EBX		0x6f677948U
+#define CPUID_VENDOR_HYGON_EDX		0x6e65476eU
+#define CPUID_VENDOR_HYGON_ECX		0x656e6975U
+
 /*
  * The layout every CPU runs with.
  *
@@ -69,6 +84,18 @@ static uint8_t initial_image[AMD64_XSTATE_AREA_MAX]
 static uint8_t mask_scratch[AMD64_XSTATE_LEGACY_SIZE]
 	__attribute__((aligned(16)));
 
+/*
+ * Nonzero when FXRSTOR and XRSTOR leave the x87 pointers (FIP, FDP, FOP) of
+ * the previous context in the registers, so that a restore must start from
+ * FNINIT.
+ *
+ * The boot CPU writes it once, before any task exists, and it is only read
+ * afterwards.
+ */
+static int xstate_fx_pointer_leak;
+
+static int fx_pointer_leak_decide(uint32_t vendor_ebx, uint32_t vendor_edx, uint32_t vendor_ecx, uint32_t max_extended_leaf, uint32_t ext8_ebx);
+static int detect_fx_pointer_leak(void);
 static void cpuid_count(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);
 static void collect_cpuid(struct amd64_xstate_cpuid *cpuid);
 static void xsetbv_zero(uint64_t value);
@@ -98,6 +125,10 @@ amd64_xstate_cpu_select(
 
 	/* Reads what this CPU reports about its extended state. */
 	collect_cpuid(&cpuid);
+
+	/* Records whether a restore must clear the x87 pointers first. */
+	if (boot_cpu)
+		xstate_fx_pointer_leak = detect_fx_pointer_leak();
 
 	/* A secondary CPU must be able to run the boot CPU's layout. */
 	if (!boot_cpu) {
@@ -225,6 +256,9 @@ amd64_xstate_report(void)
 		   boot_layout.size,
 		   boot_layout.alloc_size,
 		   boot_layout.dropped);
+
+	/* Records whether restores clear the x87 pointers first. */
+	hal_printf("A64 XSTATE fxleak=%d\n", xstate_fx_pointer_leak);
 }
 
 /*
@@ -403,6 +437,14 @@ amd64_xstate_restore(
 	uint32_t low;
 	uint32_t high;
 
+	/*
+	 * Where FXRSTOR and XRSTOR keep the old FIP, FDP and FOP when no
+	 * exception is pending, FNINIT clears them first; the restore then
+	 * overwrites every other x87 register.
+	 */
+	if (xstate_fx_pointer_leak)
+		__asm__ volatile("fninit" : : : "memory");
+
 	/* An FXSAVE system loads only the legacy region. */
 	if (boot_layout.mode == AMD64_XSTATE_MODE_FXSAVE) {
 		__asm__ volatile("fxrstor64 (%0)"
@@ -431,6 +473,85 @@ amd64_xstate_copy(
 {
 	/* Moves every byte the layout allocates for an area. */
 	hal_memcpy(destination, source, boot_layout.alloc_size);
+}
+
+/*
+ * Decides from CPUID values whether FXRSTOR and XRSTOR leak the x87 pointers.
+ *
+ * AMD and Hygon processors before the ones that report XSaveErPtr save and
+ * load FIP, FDP and FOP only while an x87 exception is pending, so the
+ * previous context's values stay in the registers.  Intel processors always
+ * save and load them.  Returns 1 for a vendor and leaf 80000008H that show
+ * the leak, otherwise 0.
+ *
+ * Values referenced:
+ *   Intel SDM Volume 1, Section 8.1.8 (the pointers are always saved);
+ *   the CPUID Fn8000_0008 EBX bit 2 (XSaveErPtr) of the AMD APM.
+ */
+static int
+fx_pointer_leak_decide(
+	uint32_t vendor_ebx,
+	uint32_t vendor_edx,
+	uint32_t vendor_ecx,
+	uint32_t max_extended_leaf,
+	uint32_t ext8_ebx)
+{
+	int amd;
+	int hygon;
+
+	/* Names the two vendors whose processors may leak. */
+	amd = vendor_ebx == CPUID_VENDOR_AMD_EBX &&
+	      vendor_edx == CPUID_VENDOR_AMD_EDX &&
+	      vendor_ecx == CPUID_VENDOR_AMD_ECX;
+	hygon = vendor_ebx == CPUID_VENDOR_HYGON_EBX &&
+		vendor_edx == CPUID_VENDOR_HYGON_EDX &&
+		vendor_ecx == CPUID_VENDOR_HYGON_ECX;
+	if (!amd && !hygon)
+		return 0;
+
+	/* Without the leaf there is no XSaveErPtr, so the pointers leak. */
+	if (max_extended_leaf < CPUID_LEAF_EXT_ADDRESS)
+		return 1;
+
+	/* A processor that reports XSaveErPtr always saves the pointers. */
+	if ((ext8_ebx & CPUID_EXT8_EBX_XSAVEERPTR) != 0U)
+		return 0;
+
+	/* Succeeded: an AMD or Hygon processor without XSaveErPtr leaks. */
+	return 1;
+}
+
+/*
+ * Reads this CPU's vendor and extended leaves and decides whether it leaks.
+ */
+static int
+detect_fx_pointer_leak(void)
+{
+	uint32_t eax;
+	uint32_t ebx;
+	uint32_t ecx;
+	uint32_t edx;
+	uint32_t vendor_ebx;
+	uint32_t vendor_ecx;
+	uint32_t vendor_edx;
+	uint32_t max_extended;
+	uint32_t ext8_ebx;
+
+	/* Reads the vendor string. */
+	cpuid_count(CPUID_LEAF_BASIC, 0U, &eax, &vendor_ebx, &vendor_ecx, &vendor_edx);
+
+	/* Reads how many extended leaves exist. */
+	cpuid_count(CPUID_LEAF_EXT_BASE, 0U, &max_extended, &ebx, &ecx, &edx);
+
+	/* Reads the address-size leaf, which carries XSaveErPtr, when it exists. */
+	ext8_ebx = 0U;
+	if (max_extended >= CPUID_LEAF_EXT_ADDRESS) {
+		cpuid_count(CPUID_LEAF_EXT_ADDRESS, 0U, &eax, &ebx, &ecx, &edx);
+		ext8_ebx = ebx;
+	}
+
+	/* Succeeded: the decision for this CPU. */
+	return fx_pointer_leak_decide(vendor_ebx, vendor_edx, vendor_ecx, max_extended, ext8_ebx);
 }
 
 /*
