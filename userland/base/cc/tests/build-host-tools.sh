@@ -37,7 +37,7 @@ fi
 flags="-std=c89 -pedantic -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O1 -I $cc_dir"
 
 # The files that hold a main; every other program source goes into the library.
-mains="driver/ccd_main.c driver/ccd_c89.c driver/ccd_c99.c driver/ccd_c17.c cpp/pp_main.c as/as_main.c ld/ld_main.c"
+mains="driver/ccd_main.c driver/ccd_c89.c driver/ccd_c99.c driver/ccd_c11.c driver/ccd_c17.c driver/ccd_c23.c cpp/pp_main.c as/as_main.c ld/ld_main.c"
 
 mkdir -p "$outdir/obj"
 

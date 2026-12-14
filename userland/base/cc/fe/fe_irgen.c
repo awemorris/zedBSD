@@ -157,6 +157,7 @@ static struct ir_operand complex_truth(struct fe_irgen *gen, const struct fe_typ
 static struct ir_operand complex_to_scalar(struct fe_irgen *gen, const struct fe_type *part, struct ir_operand real, struct ir_operand imag, const struct fe_type *target);
 static int gen_func_name(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_for_decl(struct fe_irgen *gen, const struct fe_stmt *stmt);
+ZC_STUB_STATIC static ir_vreg bitint_normalize(struct fe_irgen *gen, ir_vreg value, const struct fe_type *type);
 
 /*
  * Returns the module symbol of an object or function, creating it on first use.
@@ -6337,4 +6338,19 @@ image_is_zero(
 
 	/* Every byte is zero. */
 	return 1;
+}
+
+/* Brings a bit-precise value to its canonical form in its container and returns the register that holds it. */
+ZC_STUB_STATIC static ir_vreg
+bitint_normalize(
+	struct fe_irgen *gen,
+	ir_vreg value,
+	const struct fe_type *type)
+{
+	ZC_UNUSED_PARAMETER(gen);
+	ZC_UNUSED_PARAMETER(value);
+	ZC_UNUSED_PARAMETER(type);
+
+	ZC_STUB();
+	return 0;
 }
