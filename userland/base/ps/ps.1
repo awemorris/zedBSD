@@ -40,7 +40,9 @@ Full format: user, PID, parent PID, terminal, time and arguments.
 Long format: state, user ID, PID, parent PID, priority, nice value, size, terminal, time and command. With \fB\-f\fR the arguments are shown.
 .TP
 \fB\-o\fR \fIformat\fR
-A list of columns to write, which replaces the default format. The names are \fBruser\fR, \fBuser\fR, \fBrgroup\fR, \fBgroup\fR, \fBpid\fR, \fBppid\fR, \fBpgid\fR, \fBsid\fR, \fBuid\fR, \fBgid\fR, \fBpcpu\fR, \fBvsz\fR, \fBnice\fR (\fBni\fR), \fBpri\fR, \fBetime\fR, \fBtime\fR, \fBtty\fR, \fBcomm\fR, \fBargs\fR (\fBcommand\fR) and \fBstate\fR (\fBstat\fR). May be repeated.
+A list of columns to write, which replaces the default format. The names are \fBruser\fR, \fBuser\fR, \fBrgroup\fR, \fBgroup\fR, \fBpid\fR, \fBppid\fR, \fBpgid\fR, \fBsid\fR, \fBuid\fR, \fBgid\fR, \fBpcpu\fR, \fBvsz\fR, \fBnice\fR (\fBni\fR), \fBpri\fR, \fBwchan\fR, \fBetime\fR, \fBtime\fR, \fBtty\fR, \fBcomm\fR, \fBargs\fR (\fBcommand\fR) and \fBstate\fR (\fBstat\fR). May be repeated.
+.IP
+The state is one letter: \fBR\fR running, \fBS\fR sleeping (every thread of the process waits in the kernel), \fBT\fR stopped, \fBX\fR exiting and \fBZ\fR zombie. \fBwchan\fR is the kernel address the first sleeping thread of the process entered its sleep from, in hexadecimal, for the super-user to look up in the kernel image; for any other user, and for a process none of whose threads sleeps, it is \fB\-\fR.
 .TP
 \fB\-n\fR \fInamelist\fR
 Accepted; the system's own name list is always used.

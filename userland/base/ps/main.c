@@ -37,6 +37,8 @@
 #include <uapi/process.h>
 #include <uapi/system.h>
 
+#include "state.h"
+
 /* The most processes a snapshot holds. */
 #define PS_MAX_PROCESSES	256
 
@@ -76,7 +78,8 @@ enum ps_field_kind {
 	PS_FIELD_GID,
 	PS_FIELD_SID,
 	PS_FIELD_STATE,
-	PS_FIELD_PRIORITY
+	PS_FIELD_PRIORITY,
+	PS_FIELD_WCHAN
 };
 
 /*
@@ -177,6 +180,7 @@ static const struct ps_field_definition ps_fields[] = {
 	{ "sid", PS_FIELD_SID, "SID", 1 },
 	{ "state", PS_FIELD_STATE, "S", 0 },
 	{ "stat", PS_FIELD_STATE, "S", 0 },
+	{ "wchan", PS_FIELD_WCHAN, "WCHAN", 0 },
 	{ "pri", PS_FIELD_PRIORITY, "PRI", 1 },
 	{ "ni", PS_FIELD_NICE, "NI", 1 },
 	{ "command", PS_FIELD_ARGS, "COMMAND", 0 }
@@ -225,7 +229,6 @@ static void ps_value(const struct ps_column *column, const struct ps_process *pr
 static void ps_time(unsigned long long seconds, char *buffer, size_t size);
 static void ps_print_cell(const struct ps_column *column, const char *text, int last);
 static void ps_usage(void);
-static char ps_state_name(unsigned state);
 
 /*
  * Runs the ps command.
@@ -924,7 +927,13 @@ ps_value(
 
 		break;
 	case PS_FIELD_STATE:
-		(void)snprintf(buffer, size, "%c", ps_state_name(info->state));
+		(void)snprintf(buffer, size, "%c",
+		    ps_state_letter(info->state, info->threads,
+		        info->sleeping_threads));
+		break;
+	case PS_FIELD_WCHAN:
+		/* Where the process waits: an address for root, "-" for others. */
+		ps_wchan_text(buffer, size, info->wait_pc);
 		break;
 	case PS_FIELD_COMM:
 		/* The command, argv[0] (the kernel's own processes have none). */
@@ -1000,19 +1009,4 @@ ps_usage(
 	/* The options ps takes. */
 	fprintf(stderr, "usage: ps [-aAdefl] [-g grouplist] [-G grouplist] [-n namelist] [-o format]... "
 			"[-p proclist] [-u userlist] [-U userlist]\n");
-}
-
-/* Gives the letter of a process's state (R running, T stopped, Z zombie). */
-static char
-ps_state_name(
-	unsigned state)
-{
-	static const char names[] = "?RTXZX";
-
-	/* A state the table does not have. */
-	if (state >= sizeof(names) - 1)
-		return '?';
-
-	/* Succeeded: the state's letter. */
-	return names[state];
 }

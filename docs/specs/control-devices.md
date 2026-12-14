@@ -104,7 +104,7 @@ privileged operation; each handler checks the caller.
 | 3 | `GET_VMSTAT` | `vm_statistics`: 64-bit memory accounting |
 | 4, 5, 16 | `HALT`, `REBOOT`, `POWEROFF` | PID 1 only (`EPERM`); the checked shutdown precedes the platform action. A platform that cannot cut power answers `EOPNOTSUPP` to `POWEROFF` and init halts instead. |
 | 6 | `GET_RESOURCES` | Live kernel object counts (not a history) |
-| 7 | `GET_PROCESS` | `process_info`: the next process after the PID cursor; `ENOENT` at the end |
+| 7 | `GET_PROCESS` | `process_info`: the next process after the PID cursor; `ENOENT` at the end. `sleeping_threads` says how many threads sleep; for root, `wait_pc`, `wait_name` and `uninterruptible_threads` say where the first sleeping thread waits |
 | 20 | `GET_PROCESS_ARGUMENTS` | `system_process_arguments`: a process's command line (at most 256 bytes), empty for another identity's process |
 | 8 | `GET_FILE_USAGE` | Who uses a path (cwd, root, executable, open, mapped, socket); own UID or root |
 | 9, 10 | `SWAP_ADD`, `SWAP_REMOVE` | `system_swap_control`; superuser |

@@ -84,6 +84,7 @@ waitq_sleep(
 	struct wait_token *token;
 	uint64_t interrupt_generation;
 	int pending;
+	int recorded;
 
 	thread = thread_current();
 	interrupt_generation = 0;
@@ -163,6 +164,11 @@ waitq_sleep(
 	 * from the thread and queue state below rather than from the
 	 * scheduler's result.
 	 */
+	recorded = thread_wait_begin(
+		thread,
+		(uintptr_t)__builtin_return_address(0),
+		queue->name,
+		(flags & WAITQ_INTERRUPTIBLE) != 0 ? 1U : 0U);
 	if ((flags & WAITQ_INTERRUPTIBLE) != 0)
 		(void)sched_sleep_locked_interruptible(
 			deadline,
@@ -170,6 +176,9 @@ waitq_sleep(
 			interrupt_generation);
 	else
 		sched_sleep_locked(deadline, condition_lock);
+
+	/* Awake: the thread no longer waits where it recorded. */
+	thread_wait_end(thread, recorded);
 
 	/* Unregisters a token that no wakeup removed. */
 	if (token->queue == queue)
