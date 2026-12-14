@@ -117,6 +117,8 @@ print_diagnostics(
 	fflush(unit->diag.stream);
 	fseek(unit->diag.stream, 0, SEEK_SET);
 	printf("  diagnostics:\n");
+
+	/* Prints the file a chunk at a time until it ends. */
 	for (;;) {
 		count = fread(chunk, 1, sizeof(chunk) - 1, unit->diag.stream);
 		if (count == 0)
@@ -139,6 +141,7 @@ check_case(
 	unsigned long warnings)
 {
 	struct fe_test_unit unit;
+	unsigned long found;
 	int status;
 
 	status = open_unit(&unit, source, standard, flags);
@@ -146,10 +149,11 @@ check_case(
 		return;
 
 	fe_test_parse(&unit);
-	if (fe_test_error_count(&unit) != errors || unit.diag.warning_count != warnings)
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings)
 		print_diagnostics(&unit, source);
 
-	CHECK_U64(fe_test_error_count(&unit), errors);
+	CHECK_U64(found, errors);
 	CHECK_U64(unit.diag.warning_count, warnings);
 	fe_test_close(&unit);
 }
@@ -165,6 +169,7 @@ check_translated(
 	unsigned long warnings)
 {
 	struct fe_test_unit unit;
+	unsigned long found;
 	int status;
 
 	status = fe_test_open(&unit, "x86_64", source, flags);
@@ -174,10 +179,11 @@ check_translated(
 
 	use_standard(&unit, FE_STD_C23);
 	fe_test_compile(&unit);
-	if (fe_test_error_count(&unit) != errors || unit.diag.warning_count != warnings)
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings)
 		print_diagnostics(&unit, source);
 
-	CHECK_U64(fe_test_error_count(&unit), errors);
+	CHECK_U64(found, errors);
 	CHECK_U64(unit.diag.warning_count, warnings);
 	fe_test_close(&unit);
 }
@@ -193,6 +199,7 @@ check_text(
 	const char *text)
 {
 	struct fe_test_unit unit;
+	unsigned long found;
 	int status;
 
 	status = open_unit(&unit, source, FE_STD_C23, 0);
@@ -200,10 +207,11 @@ check_text(
 		return;
 
 	fe_test_parse(&unit);
-	if (fe_test_error_count(&unit) != errors || unit.diag.warning_count != warnings)
+	found = fe_test_error_count(&unit);
+	if (found != errors || unit.diag.warning_count != warnings)
 		print_diagnostics(&unit, source);
 
-	CHECK_U64(fe_test_error_count(&unit), errors);
+	CHECK_U64(found, errors);
 	CHECK_U64(unit.diag.warning_count, warnings);
 	CHECK_I64(fe_test_diag_contains(&unit, text), 1);
 	fe_test_close(&unit);
@@ -248,6 +256,7 @@ check_some_error(
 	enum fe_standard standard)
 {
 	struct fe_test_unit unit;
+	unsigned long found;
 	int status;
 
 	status = open_unit(&unit, source, standard, 0);
@@ -255,10 +264,11 @@ check_some_error(
 		return;
 
 	fe_test_parse(&unit);
-	if (fe_test_error_count(&unit) == 0)
+	found = fe_test_error_count(&unit);
+	if (found == 0)
 		print_diagnostics(&unit, source);
 
-	CHECK(fe_test_error_count(&unit) >= 1);
+	CHECK(found >= 1);
 	fe_test_close(&unit);
 }
 
@@ -294,6 +304,10 @@ test_attr_syntax(void)
 	check_error("[[deprecated(1)]] int n;\n");
 	check_error("[[deprecated()]] int o;\n");
 	check_error("[[deprecated(\"a\", \"b\")]] int p;\n");
+	check_text("[[deprecated(\"a\", \"b\")]] int p;\n", 1, 0, "the argument of the 'deprecated' attribute has to be a string literal in parentheses");
+	check_text("[[nodiscard(\"a\" 1)]] int f(void);\n", 1, 0, "the argument of the 'nodiscard' attribute has to be a string literal in parentheses");
+	check_warning("[[deprecated(L\"wide\")]] int w;\nint h(void) { return w; }\n");
+	check_text("[[deprecated(\"a\" \"b\")]] int q;\nint g(void) { return q; }\n", 0, 1, "'q' is deprecated: ab");
 
 	/* The clause of an attribute without one is an error. */
 	check_error("[[maybe_unused(1)]] int q;\n");
@@ -495,6 +509,9 @@ test_nodiscard(void)
 	check_error("[[nodiscard]] int v;\n");
 	check_error("[[nodiscard]] typedef int T;\n");
 	check_error("struct S { [[nodiscard]] int a; };\n");
+
+	/* A tag attribute that does not apply is one error, and the tag is still declared. */
+	check_error("struct [[fallthrough]] S { int a; };\nstruct S s;\n");
 
 	/* A tag is marked where it is defined, not in a declaration that only names it. */
 	check_error("struct [[nodiscard]] S;\n");
@@ -794,6 +811,7 @@ test_attr_names_match_cpp(void)
 
 	/* Every name the preprocessor accepts is a standard attribute of the front end, plain and underscored. */
 	for (index = 0; index < sizeof(known) / sizeof(known[0]); index++) {
+		/* The plain spelling first, then the underscored one. */
 		for (pass = 0; pass < 2; pass++) {
 			sprintf(underscored, "__%s__", known[index]);
 			name = known[index];

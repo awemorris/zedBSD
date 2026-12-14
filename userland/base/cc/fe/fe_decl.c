@@ -1794,6 +1794,7 @@ parse_enum(
 		apply_tag_attrs(ctx, record, &tag_attrs, has_brace, &tag_loc);
 
 		if (tag_attrs.deprecated != 0 && has_brace != 0) {
+			/* Each constant the enumeration declared is deprecated as well, with the same message unless it has its own. */
 			for (index = 0;
 			     index < record->member_count;
 			     index++) {
@@ -6431,10 +6432,8 @@ parse_tag_attribute_sequence(
 
 	*present = attr_seq_present(&sequence);
 
-	/* The attributes appertain to the tag. */
-	status = fe_attr_apply(ctx, &sequence, FE_AP_TAG, tag_attrs);
-	if (status != 0)
-		return -1;
+	/* The attributes appertain to the tag; a misplaced one is reported and the tag is still read. */
+	fe_attr_apply(ctx, &sequence, FE_AP_TAG, tag_attrs);
 
 	/* Succeeded: the sequence is read and recorded. */
 	return 0;

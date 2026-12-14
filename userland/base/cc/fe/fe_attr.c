@@ -653,17 +653,19 @@ parse_message_clause(
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 
-	/* The clause is exactly one narrow string literal between the parentheses. */
+	/* The clause is exactly one string literal between the parentheses. */
 	is_string = 0;
 	token = fe_peek(&ctx->lexer, 1);
-	if (token->kind == FE_T_STRING && token->element_size == 1)
+	if (token->kind == FE_T_STRING)
 		is_string = 1;
 
 	is_close = token_is_punct(ctx, 2, FE_P_RPAREN);
 	if (is_string != 0 && is_close != 0) {
-		/* Keeps the text without its terminating zero. */
+		/* Keeps the text without its terminating zero; the text of a wide literal is not kept. */
 		token = fe_peek(&ctx->lexer, 1);
-		attr->message = pp_intern(ctx->pp, (const char *)token->bytes, token->element_count - 1);
+		if (token->element_size == 1)
+			attr->message = pp_intern(ctx->pp, (const char *)token->bytes, token->element_count - 1);
+
 		fe_advance(&ctx->lexer);
 		fe_advance(&ctx->lexer);
 		fe_advance(&ctx->lexer);
