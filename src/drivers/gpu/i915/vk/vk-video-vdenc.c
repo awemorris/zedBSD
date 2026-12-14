@@ -787,10 +787,18 @@ vdenc_emit_vdenc_pipe_mode(
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VDENC_PIPE_MODE_SELECT,
 						      GEN12_VIDEO_VDENC_PIPE_MODE_SELECT_DWORDS));
-	/* DW1: Standard Select = AVC (2), FrameStats (5), Output Range (17) -- no TLB prefetch. */
-	drv_i915_batch_emit(batch, GEN12_VIDEO_MODE_STANDARD_AVC | (1U << 5) | (1U << 17));
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, 0U);
+
+	/*
+	 * DW1: Standard Select = AVC (2), FrameStats (5), TLB Prefetch (7),
+	 * Output Range (17).  DW2 and DW3 are the AVC prefetch settings of
+	 * media-driver (DW3 has PrefetchOffsetForSource = 7).
+	 */
+	drv_i915_batch_emit(batch, GEN12_VIDEO_MODE_STANDARD_AVC |
+				   (1U << 5) |
+				   GEN12_VIDEO_VDENC_TLB_PREFETCH |
+				   (1U << 17));
+	drv_i915_batch_emit(batch, GEN12_VIDEO_VDENC_PIPE_MODE_DW2);
+	drv_i915_batch_emit(batch, GEN12_VIDEO_VDENC_PIPE_MODE_DW3);
 	drv_i915_batch_emit(batch, 0U);
 	drv_i915_batch_emit(batch, 0U);
 }
@@ -903,59 +911,85 @@ vdenc_emit_vdenc_img(
 	const struct i915_video_vdenc_encode *enc)
 {
 	int is_intra = (enc->slice.slice_type == I915_VIDEO_SLICE_I) ? 1 : 0;
+	int t8x8 = ((enc->pps->flags & I915_VIDEO_PPS_TRANSFORM_8X8) != 0U) ? 1 : 0;
 	uint32_t width_mbs = enc->sps->pic_width_in_mbs_minus1 + 1U;
 	uint32_t height_mbs_m1 = enc->sps->pic_height_in_map_units_minus1;
-	uint32_t dw1;
-	uint32_t dw4;
-	uint32_t dw5;
-	uint32_t dw8;
+	uint32_t dw[GEN12_VIDEO_VDENC_IMG_STATE_DWORDS];
+	uint32_t index;
 
-	dw1 = 0U;
-	if ((enc->pps->flags & I915_VIDEO_PPS_TRANSFORM_8X8) != 0U)
-		dw1 |= (1U << 7);
+	/*
+	 * The values follow Intel media-driver (AddVdencImgStateCmd of the
+	 * Gen12 AVC encoder) and Mesa's gen120 VDENC_IMG_STATE: an I frame
+	 * programs only the intra SAD and the intra mode costs, a P frame the
+	 * sub-pel, BME and inter SAD fields, the MV costs and the SAD Haar
+	 * thresholds.  Every dword not named stays zero.
+	 */
+	for (index = 0U; index < GEN12_VIDEO_VDENC_IMG_STATE_DWORDS; index++)
+		dw[index] = 0U;
 
-	dw4 = (3U << 12) | (1U << 18) | (2U << 20) | (0x70U << 24);
-	if (!is_intra)
-		dw4 &= ~(0x70U << 24);
+	/* DW1: VDEnc Extended PAK Object Command Enable (bit 6) and the 8x8 transform (bit 7). */
+	dw[1] = (1U << 6) | ((uint32_t)t8x8 << 7);
 
-	dw5 = (height_mbs_m1 & 0xffffU) | (1U << 16) | ((is_intra ? 0U : 1U) << 29);
-	dw8 = (((enc->pps->flags & I915_VIDEO_PPS_TRANSFORM_8X8) != 0U) ? 0U : 2U) |
-	      (1U << 5) | (1U << 6);
+	/* DW3: the picture width in macroblocks. */
+	dw[3] = (width_mbs & 0xffffU) << 16;
+
+	/* DW5: the picture height less one (15:0), bit 16, and the P frame bit (29). */
+	dw[5] = (height_mbs_m1 & 0xffffU) | (1U << 16) | ((is_intra != 0) ? 0U : (1U << 29));
+
+	/* DW6: Slice MB Height, the whole picture as one slice (the height less one). */
+	dw[6] = height_mbs_m1 & 0xffffU;
+
+	/* DW14: the frame quantizer. */
+	dw[14] = (uint32_t)enc->slice.qp & 0xffU;
+
+	/* DW20: the penalties for intra non-DC prediction. */
+	dw[20] = 36U | (12U << 8) | (4U << 16);
+
+	/* DW22: the Small MB Size and Large MB Size thresholds in words (0xff each). */
+	dw[22] = 0xffff0000U;
+
+	/* DW27: MaxHmvR (15:0) and MaxVmvR (31:16). */
+	dw[27] = 0x2000U | (0x200U << 16);
+
+	/* DW33. */
+	dw[33] = 0x33U | (0x0aU << 8) | (0x0fU << 24);
+
+	if (is_intra != 0) {
+		/* DW4: Intra SAD (23:22) = 2 and the intra mode mask (31:24) = 0x70; no sub-pel, BME or inter SAD. */
+		dw[4] = (2U << 22) | (0x70U << 24);
+
+		/* DW8: 8x8 intra off when the 8x8 transform is on. */
+		dw[8] = (t8x8 != 0) ? 0U : 2U;
+
+		/* DW9: the intra mode costs 0..3 = 10, 0, 3, 30; DW10..13 stay zero. */
+		dw[9] = 10U | (0U << 8) | (3U << 16) | (30U << 24);
+	} else {
+		/* DW2: the reference window bits of a P frame. */
+		dw[2] = 0x20U << 16;
+
+		/* DW4: sub-pel mode 3 (13:12), BME disable (18), inter SAD 2 (21:20) and intra SAD 2 (23:22); the mode mask stays 0. */
+		dw[4] = (3U << 12) | (1U << 18) | (2U << 20) | (2U << 22);
+
+		/* DW8. */
+		dw[8] = ((t8x8 != 0) ? 0U : 2U) | (1U << 5) | (1U << 6);
+
+		/* DW9..13: the mode and MV costs. */
+		dw[9] = 7U | (26U << 8) | (30U << 16) | (57U << 24);
+		dw[10] = 8U | (2U << 8) | (4U << 16) | (6U << 24);
+		dw[11] = 5U | (0U << 8) | (4U << 16) | (0U << 24);
+		dw[12] = 0U | (6U << 8) | (6U << 16) | (9U << 24);
+		dw[13] = 10U | (13U << 8) | (14U << 16) | (24U << 24);
+
+		/* DW31: SAD Haar Threshold 0 (31:16).  DW32: thresholds 1 and 2.  DW34: Midpoint SAD Haar (31:16). */
+		dw[31] = 800U << 16;
+		dw[32] = 1600U | (2400U << 16);
+		dw[34] = 0x640U << 16;
+	}
 
 	drv_i915_batch_emit(batch, GEN12_VIDEO_HEADER(GEN12_VIDEO_VDENC_IMG_STATE,
 						      GEN12_VIDEO_VDENC_IMG_STATE_DWORDS));
-	drv_i915_batch_emit(batch, dw1);
-	drv_i915_batch_emit(batch, is_intra ? 0U : (0x20U << 16));
-	drv_i915_batch_emit(batch, (width_mbs & 0xffffU) << 16);
-	drv_i915_batch_emit(batch, dw4);
-	drv_i915_batch_emit(batch, dw5 | (height_mbs_m1 & 0xffffU));
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, 0U);
-	drv_i915_batch_emit(batch, dw8);
-	/* DW9..13: Mode and MV costs. */
-	drv_i915_batch_emit(batch, 7U | (26U << 8) | (30U << 16) | (57U << 24));
-	drv_i915_batch_emit(batch, 8U | (2U << 8) | (4U << 16) | (6U << 24));
-	drv_i915_batch_emit(batch, 5U | (0U << 8) | (4U << 16) | (0U << 24));
-	drv_i915_batch_emit(batch, 0U | (6U << 8) | (6U << 16) | (9U << 24));
-	drv_i915_batch_emit(batch, 10U | (13U << 8) | (14U << 16) | (24U << 24));
-	/* DW14: QpPrimeY, DW15..19: zero. */
-	drv_i915_batch_emit(batch, (uint32_t)enc->slice.qp & 0xffU);
-	vdenc_emit_zeros(batch, 5U);
-	/* DW20: Intra non-DC penalties. */
-	drv_i915_batch_emit(batch, 36U | (12U << 8) | (4U << 16));
-	drv_i915_batch_emit(batch, 0U);
-	/* DW22: Small/Large MB size in words. */
-	drv_i915_batch_emit(batch, 0x00ff00ffU);
-	/* DW23..26: zero. */
-	vdenc_emit_zeros(batch, 4U);
-	/* DW27: MaxHmvR / MaxVmvR. */
-	drv_i915_batch_emit(batch, 0x2000U | (0x200U << 16));
-	vdenc_emit_zeros(batch, 3U);
-	/* DW31..34. */
-	drv_i915_batch_emit(batch, 800U);
-	drv_i915_batch_emit(batch, 1600U | (2400U << 16));
-	drv_i915_batch_emit(batch, 0x33U | (0x0aU << 8) | (0x0fU << 24));
-	drv_i915_batch_emit(batch, 0x640U);
+	for (index = 1U; index < GEN12_VIDEO_VDENC_IMG_STATE_DWORDS; index++)
+		drv_i915_batch_emit(batch, dw[index]);
 }
 
 static void

@@ -689,4 +689,19 @@
 #define GEN12_VIDEO_VDENC_CMD1_DWORDS			31U
 #define GEN12_VIDEO_VDENC_CONTROL_STATE_DWORDS		2U
 
+/*
+ * VDENC_PIPE_MODE_SELECT for AVC: dword 1 is the AVC Standard Select (bit
+ * 1), Frame Statistics Streamout Enable (bit 5), TLB Prefetch Enable (bit
+ * 7) and Output Range Control (bit 17); dwords 2 and 3 are the prefetch
+ * and memory-request settings media-driver programs for AVC (dword 3
+ * holds Prefetch Offset For Source 7).  BUG-740: the TLB Prefetch bit and
+ * the two values were missing.
+ *
+ * Values referenced: Intel media-driver mhw_vdbox_vdenc_g12_X.h and
+ * codechal_vdenc_avc_g12.cpp (VDENC_PIPE_MODE_SELECT for AVC).
+ */
+#define GEN12_VIDEO_VDENC_TLB_PREFETCH		(1U << 7)
+#define GEN12_VIDEO_VDENC_PIPE_MODE_DW2		0x002b030aU
+#define GEN12_VIDEO_VDENC_PIPE_MODE_DW3		0x07000303U
+
 #endif /* DRIVERS_GPU_I915_INTEL_GENXML_VIDEO_H */
