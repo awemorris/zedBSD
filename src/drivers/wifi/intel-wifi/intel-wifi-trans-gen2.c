@@ -2007,10 +2007,11 @@ iwifi_ops_valid(
  * when not.
  *
  * The AX210 register set takes the So, SoF, Ty and Ma MACs with a Garfield
- * Peak radio, not integrated; the BZ register set takes the Bz and Sc
- * families with the MACs of those generations and a GF, FM or WH radio.  The
- * radio must be known: unlike the MMIO layer, the transport refuses
- * INTEL_WIFI_ANY, because the radio is bound before a transport is made.
+ * Peak, HR1 or HR2 radio, not integrated; the BZ register set takes the Bz
+ * and Sc families with the MACs of those generations and a GF, FM, WH, HR1 or
+ * HR2 radio.  The radio must be known: unlike the MMIO layer, the transport
+ * refuses INTEL_WIFI_ANY, because the radio is bound before a transport is
+ * made.
  */
 static int
 iwifi_profile_valid(
@@ -2047,7 +2048,9 @@ iwifi_profile_valid(
 		/* Rejects another radio and a radio not yet bound. */
 		if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF &&
 		    profile->rf_type != INTEL_WIFI_MMIO_RF_FM &&
-		    profile->rf_type != INTEL_WIFI_MMIO_RF_WH) {
+		    profile->rf_type != INTEL_WIFI_MMIO_RF_WH &&
+		    profile->rf_type != INTEL_WIFI_MMIO_RF_HR1 &&
+		    profile->rf_type != INTEL_WIFI_MMIO_RF_HR2) {
 			return 0;
 		}
 
@@ -2072,7 +2075,9 @@ iwifi_profile_valid(
 	}
 
 	/* Rejects another radio and an integrated device. */
-	if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF ||
+	if ((profile->rf_type != INTEL_WIFI_MMIO_RF_GF &&
+	     profile->rf_type != INTEL_WIFI_MMIO_RF_HR1 &&
+	     profile->rf_type != INTEL_WIFI_MMIO_RF_HR2) ||
 	    profile->integrated != 0U) {
 		return 0;
 	}

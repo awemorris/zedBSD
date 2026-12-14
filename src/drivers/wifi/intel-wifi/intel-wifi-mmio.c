@@ -1208,8 +1208,15 @@ drv_intel_wifi_mmio_publish_gen3(
 /*
  * Reports whether a profile is one of the register sets the sequences were
  * established for (the AX210 set with a So, SoF, Ty or Ma MAC and a Garfield
- * Peak radio, the BZ set, or the 8000 and 9000 families): 1 when it is, 0
- * when not.  The radio may be INTEL_WIFI_ANY until it is bound.
+ * Peak, HR1 or HR2 radio, the BZ set, or the 8000 and 9000 families): 1 when
+ * it is, 0 when not.  The radio may be INTEL_WIFI_ANY until it is bound.
+ *
+ * The register sequences of this layer depend on the MAC family only, so an
+ * HR radio takes the sequences of the register set it sits in.
+ *
+ * Value referenced: Linux v7.3
+ * drivers/net/wireless/intel/iwlwifi/pcie/gen1_2/trans-gen2.c (the HR radio
+ * types appear only in the radio name of the debug output).
  */
 static int
 iwifi_profile_valid(
@@ -1247,8 +1254,8 @@ iwifi_profile_valid(
 
 	/*
 	 * The BZ set: the families Bz and Sc, the MACs of those generations and
-	 * a GF, FM or WH radio (or none known yet).  Whether the part is
-	 * integrated does not change any sequence of this layer.
+	 * a GF, FM, WH, HR1 or HR2 radio (or none known yet).  Whether the
+	 * part is integrated does not change any sequence of this layer.
 	 */
 	if (profile->register_set == INTEL_WIFI_REGISTERS_BZ) {
 		/* Rejects a family that does not run this set. */
@@ -1271,6 +1278,8 @@ iwifi_profile_valid(
 		if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF &&
 		    profile->rf_type != INTEL_WIFI_MMIO_RF_FM &&
 		    profile->rf_type != INTEL_WIFI_MMIO_RF_WH &&
+		    profile->rf_type != INTEL_WIFI_MMIO_RF_HR1 &&
+		    profile->rf_type != INTEL_WIFI_MMIO_RF_HR2 &&
 		    profile->rf_type != INTEL_WIFI_ANY) {
 			return 0;
 		}
@@ -1293,6 +1302,8 @@ iwifi_profile_valid(
 
 	/* Rejects another radio. */
 	if (profile->rf_type != INTEL_WIFI_MMIO_RF_GF &&
+	    profile->rf_type != INTEL_WIFI_MMIO_RF_HR1 &&
+	    profile->rf_type != INTEL_WIFI_MMIO_RF_HR2 &&
 	    profile->rf_type != INTEL_WIFI_ANY) {
 		return 0;
 	}
@@ -2099,8 +2110,9 @@ iwifi_stop_bz(
  * Stores the radio type of the board variant in a profile created with the
  * radio INTEL_WIFI_ANY.
  *
- * A radio is accepted when the register set takes it: GF on the AX210 set;
- * GF, FM or WH on the BZ set.  The same radio may be stored again.
+ * A radio is accepted when the register set takes it: GF, HR1 or HR2 on the
+ * AX210 set; GF, FM, WH, HR1 or HR2 on the BZ set.  The same radio may be
+ * stored again.
  *
  * Value referenced: Linux v7.3
  * drivers/net/wireless/intel/iwlwifi/pcie/drv.c (iwl_dev_info_table, the
@@ -2138,12 +2150,17 @@ drv_intel_wifi_mmio_bind_radio(
 	if (bz) {
 		if (rf_type == INTEL_WIFI_MMIO_RF_GF ||
 		    rf_type == INTEL_WIFI_MMIO_RF_FM ||
-		    rf_type == INTEL_WIFI_MMIO_RF_WH) {
+		    rf_type == INTEL_WIFI_MMIO_RF_WH ||
+		    rf_type == INTEL_WIFI_MMIO_RF_HR1 ||
+		    rf_type == INTEL_WIFI_MMIO_RF_HR2) {
 			accepted = 1;
 		}
 	} else if (mmio->profile.register_set == INTEL_WIFI_REGISTERS_AX210) {
-		if (rf_type == INTEL_WIFI_MMIO_RF_GF)
+		if (rf_type == INTEL_WIFI_MMIO_RF_GF ||
+		    rf_type == INTEL_WIFI_MMIO_RF_HR1 ||
+		    rf_type == INTEL_WIFI_MMIO_RF_HR2) {
 			accepted = 1;
+		}
 	}
 
 	/* Refuses a radio the register set does not take. */
