@@ -1409,6 +1409,16 @@ fork_process(
 	task = NULL;
 	if (error != 0)
 		goto fail;
+
+	/*
+	 * A forked child's thread is a copy of the calling thread, and its
+	 * thread control block sits at the same place in the child's address
+	 * space, so it inherits the registered list.  A vfork child borrows
+	 * the parent's address space, so it must not: its end would otherwise
+	 * mark the parent's mutexes.
+	 */
+	if (vfork_wait == NULL)
+		thread->robust_head = curthread->robust_head;
 	signal_fork(child, parent, thread, curthread);
 	process_publish(child);
 	thread_start(thread);

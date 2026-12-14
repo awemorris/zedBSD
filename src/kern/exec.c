@@ -23,6 +23,7 @@
 #include "kern/kmem.h"
 #include "kern/mount.h"
 #include "kern/process.h"
+#include "kern/robust.h"
 #include <uapi/ptrace.h>
 #include "kern/process-timer.h"
 #include "kern/thread.h"
@@ -1670,6 +1671,9 @@ process_exec_file(
 		(void)thread_wait(other, NULL);
 		thread_release(other);
 	}
+
+	/* The old image's robust mutexes end with it. */
+	robust_release_current();
 
 	/* Switches the task to the new image. */
 	irq_enabled = hal_irq_disable();
