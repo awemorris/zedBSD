@@ -471,14 +471,56 @@ i915_host_check_edp_scaler(void)
 	drv_i915_xd9_edp_func(i915_gen9_fake_xd(), 0U, 2U, &mode);
 	i915_host_check((i915_gen9_fake_get(I915_XD9_TRANS_DDI_FUNC_CTL_EDP) & I915_XD9_DDI_FUNC_ENABLE) != 0U, "edp DDI func enabled");
 
+	/* The eDP transcoder's configuration leaves the pixel multiplier alone. */
+	i915_host_check(i915_gen9_fake_written_at(I915_XD9_TRANS_MULT(I915_XD9_TRANS_EDP), 0U, 0U) < 0, "edp configure does not write TRANS_MULT");
+
 	drv_i915_xd_pipe_source(i915_gen9_fake_xd(), 0U, 1280U, 720U);
-	drv_i915_xd9_scaler_on(i915_gen9_fake_xd(), 0U, 1920U, 1080U);
+	drv_i915_xd9_scaler_on(i915_gen9_fake_xd(), 0U, 1280U, 720U, 1920U, 1080U);
 	i915_host_check(i915_gen9_fake_get(I915_XD9_PIPESRC(0U)) == ((1279U << 16) | 719U), "scaler PIPESRC");
 	i915_host_check(i915_gen9_fake_get(I915_XD_PS_WIN_SZ(0U, 0U)) == ((1920U << 16) | 1080U), "scaler PS_WIN_SZ");
 	i915_host_check((i915_gen9_fake_get(I915_XD_PS_CTRL(0U, 0U)) & I915_XD_PS_CTRL_ENABLE) != 0U, "scaler enabled");
 
 	drv_i915_xd9_scaler_off(i915_gen9_fake_xd(), 0U);
 	i915_host_check(i915_gen9_fake_get(I915_XD_PS_CTRL(0U, 0U)) == 0U, "scaler disabled");
+
+	/* 1280x800 to 1920x1200 on pipe A: the high quality mode, both phases of the 2/3 scale, the size armed last. */
+	i915_gen9_fake_reset();
+	drv_i915_xd9_scaler_on(i915_gen9_fake_xd(), 0U, 1280U, 800U, 1920U, 1200U);
+	i915_host_check(i915_gen9_fake_get(0x68180U) == 0x90000000U, "scaler pipe A PS_CTRL: enable and high quality");
+	i915_host_check(i915_gen9_fake_get(0x68188U) == 0x00003554U, "scaler pipe A PS_VPHASE");
+	i915_host_check(i915_gen9_fake_get(0x68194U) == 0x00003554U, "scaler pipe A PS_HPHASE");
+	i915_host_check(i915_gen9_fake_get(0x68174U) == 0x078004b0U, "scaler pipe A PS_WIN_SZ");
+	i915_host_check(i915_gen9_fake_get(0x68170U) == 0U, "scaler pipe A PS_WIN_POS");
+	i915_host_check(i915_gen9_fake.log_count == 5U && i915_gen9_fake.log_offset[4] == 0x68174U, "scaler writes PS_WIN_SZ last");
+	i915_host_check(i915_gen9_fake_written_at(0x68188U, 0xffffffffU, 0x00003554U) >= 0 && i915_gen9_fake_written_at(0x68194U, 0xffffffffU, 0x00003554U) >= 0, "scaler wrote both phases");
+
+	/* A different ratio moves the phases (1024x768 to 1920x1200: x 0.5333, y 0.64). */
+	i915_gen9_fake_reset();
+	drv_i915_xd9_scaler_on(i915_gen9_fake_xd(), 1U, 1024U, 768U, 1920U, 1200U);
+	i915_host_check(i915_gen9_fake_get(0x68980U) == 0x90000000U, "scaler pipe B PS_CTRL: high quality");
+	i915_host_check(i915_gen9_fake_get(0x68994U) == 0x00003110U && i915_gen9_fake_get(0x68988U) == 0x0000347aU, "scaler phases follow the scale");
+
+	/* Pipe C has one scaler: no high quality mode. */
+	i915_gen9_fake_reset();
+	drv_i915_xd9_scaler_on(i915_gen9_fake_xd(), 2U, 1280U, 800U, 1920U, 1200U);
+	i915_host_check(i915_gen9_fake_get(0x69180U) == 0x80000000U, "scaler pipe C PS_CTRL: enable only");
+
+	/* The eDP transcoder's MSA word lands at 0x6f410, not at transcoder D's place. */
+	{
+		struct i915_xd_msa msa;
+
+		i915_gen9_fake_reset();
+		memset(&msa, 0, sizeof(msa));
+		msa.bpp = 24U;
+		drv_i915_xd9_pipe_msa(i915_gen9_fake_xd(), I915_XD9_TRANS_EDP, &msa);
+		i915_host_check(i915_gen9_fake_get(0x6f410U) == 0x00000021U, "edp MSA word at 0x6f410");
+		i915_host_check(i915_gen9_fake_written_at(0x63410U, 0U, 0U) < 0, "edp MSA does not reach 0x63410");
+		i915_host_check(i915_gen9_fake_written_at(0x4614cU, 0U, 0U) < 0, "no TRANS_CLK_SEL write for the eDP transcoder");
+
+		/* Transcoder A's keeps its place. */
+		drv_i915_xd9_pipe_msa(i915_gen9_fake_xd(), 0U, &msa);
+		i915_host_check(i915_gen9_fake_get(0x60410U) == 0x00000021U, "transcoder A MSA word at 0x60410");
+	}
 }
 
 

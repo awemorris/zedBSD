@@ -235,6 +235,7 @@ void drv_i915_xd_pipe_misc(struct i915_xd_io *io, const struct i915_xd_platform 
 void drv_i915_xd_pipe_chicken(struct i915_xd_io *io, const struct i915_xd_platform *platform, unsigned pipe);
 void drv_i915_xd_pipe_colors(struct i915_xd_io *io, unsigned pipe, uint32_t gamma_mode, uint32_t csc_mode);
 void drv_i915_xd_pipe_msa(struct i915_xd_io *io, unsigned trans, const struct i915_xd_msa *msa);
+void drv_i915_xd9_pipe_msa(struct i915_xd_io *io, unsigned trans, const struct i915_xd_msa *msa);
 uint32_t drv_i915_xd_pipe_func_word(const struct i915_xd_trans_func *func);
 void drv_i915_xd_pipe_func_enable(struct i915_xd_io *io, unsigned trans, const struct i915_xd_trans_func *func);
 void drv_i915_xd_pipe_func_config(struct i915_xd_io *io, unsigned trans, const struct i915_xd_trans_func *func);
@@ -263,7 +264,7 @@ void drv_i915_xd_plane_off_arm_n(struct i915_xd_io *io, unsigned pipe, unsigned 
 uint32_t drv_i915_xd_plane_live_n(struct i915_xd_io *io, unsigned pipe, unsigned index);
 void drv_i915_xd9_edp_configure(struct i915_xd_io *io, unsigned pipe, const struct i915_display_mode *mode, const struct i915_xd_dp_m_n *m_n);
 void drv_i915_xd9_edp_func(struct i915_xd_io *io, unsigned pipe, unsigned lanes, const struct i915_display_mode *mode);
-void drv_i915_xd9_scaler_on(struct i915_xd_io *io, unsigned pipe, uint32_t dst_width, uint32_t dst_height);
+void drv_i915_xd9_scaler_on(struct i915_xd_io *io, unsigned pipe, uint32_t src_width, uint32_t src_height, uint32_t dst_width, uint32_t dst_height);
 void drv_i915_xd9_scaler_off(struct i915_xd_io *io, unsigned pipe);
 
 #endif /* DRIVERS_GPU_I915_DISPLAY_XD_PIPE_H */

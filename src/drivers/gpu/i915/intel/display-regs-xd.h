@@ -903,10 +903,13 @@
  * The first pipe scaler's control (the display turns scalers off).
  *
  * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
- * (_PS_1A_CTRL, _PS_1B_CTRL, PS_SCALER_EN).
+ * (_PS_1A_CTRL, _PS_1B_CTRL, PS_SCALER_EN, SKL_PS_SCALER_MODE_HQ).
+ * The high quality mode (bits 29:28 = 1) is the one a pipe of two scalers
+ * runs when it uses one.
  */
 #define I915_XD_PS_CTRL_1(pipe)			(0x68180U + 0x800U * (pipe))
 #define I915_XD_PS_CTRL_ENABLE			0x80000000U
+#define I915_XD_PS_CTRL_MODE_HQ			0x10000000U
 
 /*
  * A pipe's two scalers, each with its control, window position and

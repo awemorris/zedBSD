@@ -196,7 +196,8 @@
  *
  * Values referenced: Intel Kaby Lake PRM Volume 2c, Command Reference:
  * Registers (TRANS_MULT, TRANSCONF, TRANS_DDI_FUNC_CTL, PIPE_MISC,
- * PIPE_FRMCNT).
+ * PIPE_FRMCNT), and Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
+ * (_TRANSA_MSA_MISC, _TRANS_EDP_MSA_MISC).
  */
 #define I915_XD9_TRANS_EDP			3U
 #define I915_XD9_TRANS_OFFSET(trans)		((trans) == I915_XD9_TRANS_EDP ? 0xf000U : 0x1000U * (trans))
@@ -205,6 +206,7 @@
 #define I915_XD9_TRANSCONF_ENABLE		(1U << 31)
 #define I915_XD9_TRANSCONF_STATE		(1U << 30)
 #define I915_XD9_TRANS_DDI_FUNC(trans)		(0x60400U + I915_XD9_TRANS_OFFSET(trans))
+#define I915_XD9_TRANS_MSA_MISC(trans)		(0x60410U + I915_XD9_TRANS_OFFSET(trans))
 #define I915_XD9_DDI_FUNC_ENABLE		(1U << 31)
 #define I915_XD9_DDI_FUNC_DDI_SHIFT		28U
 #define I915_XD9_DDI_FUNC_DDI_MASK		(7U << 28)
@@ -404,5 +406,20 @@
  */
 #define I915_XD9_DISP_ARB_CTL2			0x45004U
 #define I915_XD9_IPC_ENABLE			(1U << 3)
+
+/*
+ * The PCODE mailbox's SAGV control (the system agent's voltage and clock
+ * changes, which block the display's memory reads while they happen): the
+ * mailbox, the request that stops it with the reply bit that says it is
+ * stopped, and the request that lets it run.
+ *
+ * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
+ * (GEN9_PCODE_SAGV_CONTROL, GEN9_SAGV_DISABLE, GEN9_SAGV_IS_DISABLED,
+ * GEN9_SAGV_ENABLE).
+ */
+#define I915_XD9_PCODE_SAGV_CONTROL		0x21U
+#define I915_XD9_SAGV_DISABLE			0x0U
+#define I915_XD9_SAGV_IS_DISABLED		0x1U
+#define I915_XD9_SAGV_ENABLE			0x3U
 
 #endif /* DRIVERS_GPU_I915_INTEL_DISPLAY_REGS_XD9_H */

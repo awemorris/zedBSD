@@ -859,9 +859,15 @@ drv_i915_xd9_flip_frame_count(
 
 /*
  * Describes the flipped panel for the external outputs (xd9-outputs.c):
- * its pipe, DDI and DPLL, its plane's width, and its line total and
+ * its pipe, DDI and DPLL, its pipe's width, and its line total and
  * pixel clock, which its watermarks are computed from.  Returns 0, or
  * ENOENT when the flips are not used or the pixel clock was not measured.
+ *
+ * The width is the native one whatever the active mode: the eDP
+ * transcoder keeps the native timing and the pipe scaler's enlargement
+ * adds no pixel rate, so the display buffer and the watermarks computed
+ * for the native width also suffice for a smaller plane, and a change of
+ * mode needs no new plan.
  */
 int
 drv_i915_xd9_flip_panel(
@@ -881,7 +887,7 @@ drv_i915_xd9_flip_panel(
 	panel->pipe = flip->readout.pipe;
 	panel->ddi = flip->readout.port;
 	panel->dpll = flip->readout.dpll;
-	panel->hdisplay = flip->active_width;
+	panel->hdisplay = flip->native_width;
 	panel->htotal = flip->readout.htotal;
 	panel->pixel_khz = flip->readout.pixel_khz;
 	return 0;
@@ -1126,7 +1132,6 @@ drv_i915_xd9_panel_off(
 	drv_i915_xd9_plane_off(&flip->io, flip->readout.pipe);
 	drv_i915_xd9_scaler_off(&flip->io, flip->readout.pipe);
 	drv_i915_xd9_pipe_stop(&flip->io, I915_XD9_TRANS_EDP);
-	drv_i915_xd_pipe_clock_off(&flip->io, I915_XD9_TRANS_EDP);
 	drv_i915_xd9_ddi_buffer_off(&flip->io, 0U);
 	if (device != NULL) {
 		error = drv_i915_xd_platform_choose_display9(device->product, 0U, 0, 0U, &choice);
@@ -1210,16 +1215,15 @@ drv_i915_xd9_panel_on(
 		return error;
 	}
 
-	drv_i915_xd_pipe_clock_on(&flip->io, choice.platform, I915_XD9_TRANS_EDP, 0U);
 	kern_memset(&msa, 0, sizeof(msa));
 	msa.bpp = 24U;
-	drv_i915_xd_pipe_msa(&flip->io, I915_XD9_TRANS_EDP, &msa);
+	drv_i915_xd9_pipe_msa(&flip->io, I915_XD9_TRANS_EDP, &msa);
 
 	drv_i915_xd_dp_m_n(24U * 16U, flip->edp_lanes, flip->native_mode.clock_khz, flip->edp_rate_khz, 1000000U, &m_n);
 	drv_i915_xd9_edp_configure(&flip->io, flip->readout.pipe, &flip->native_mode, &m_n);
 	if (src_w != flip->native_width || src_h != flip->native_height) {
 		drv_i915_xd_pipe_source(&flip->io, flip->readout.pipe, src_w, src_h);
-		drv_i915_xd9_scaler_on(&flip->io, flip->readout.pipe, flip->native_width, flip->native_height);
+		drv_i915_xd9_scaler_on(&flip->io, flip->readout.pipe, src_w, src_h, flip->native_width, flip->native_height);
 	} else {
 		drv_i915_xd9_scaler_off(&flip->io, flip->readout.pipe);
 	}
@@ -1227,7 +1231,6 @@ drv_i915_xd9_panel_on(
 	error = drv_i915_xd9_pipe_start(&flip->io, I915_XD9_TRANS_EDP);
 	if (error != 0) {
 		drv_i915_xd9_scaler_off(&flip->io, flip->readout.pipe);
-		drv_i915_xd_pipe_clock_off(&flip->io, I915_XD9_TRANS_EDP);
 		drv_i915_xd9_ddi_buffer_off(&flip->io, 0U);
 		(void)drv_i915_xd9_power_ddi_io(&flip->io, choice.platform, 0U, 0);
 		drv_i915_xd9_ddi_clock(&flip->io, 0U, 0U, 0);
@@ -1282,7 +1285,7 @@ drv_i915_xd9_panel_set_mode(
 
 		drv_i915_xd_pipe_source(&flip->io, flip->readout.pipe, width, height);
 		if (width != flip->native_width || height != flip->native_height)
-			drv_i915_xd9_scaler_on(&flip->io, flip->readout.pipe, flip->native_width, flip->native_height);
+			drv_i915_xd9_scaler_on(&flip->io, flip->readout.pipe, width, height, flip->native_width, flip->native_height);
 		else
 			drv_i915_xd9_scaler_off(&flip->io, flip->readout.pipe);
 
