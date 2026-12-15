@@ -111,8 +111,6 @@ struct copy_state {
 static void optimize_function(struct ir_func *func, const struct ir_module *module);
 static unsigned type_width(enum ir_type type);
 static enum zc_fp_format type_format(enum ir_type type);
-static unsigned inst_operand_count(const struct ir_inst *inst);
-static struct ir_operand *inst_operand_at(const struct ir_inst *inst, unsigned index);
 static unsigned terminator_target_count(const struct ir_inst *inst);
 static uint32_t *terminator_target_at(const struct ir_inst *inst, unsigned index);
 static int position_allows(const struct ir_inst *inst, unsigned index, enum ir_operand_kind kind);
@@ -352,11 +350,11 @@ ir_opt_copy_propagate(
 			inst = ir_inst_at(block, inst_number);
 
 			/* Replaces each register operand that is still a copy of something its position can hold. */
-			operand_count = inst_operand_count(inst);
+			operand_count = ir_inst_operand_count(inst);
 			for (operand_number = 0;
 			     operand_number < operand_count;
 			     operand_number++) {
-				operand = inst_operand_at(inst, operand_number);
+				operand = ir_inst_operand_at(inst, operand_number);
 				if (operand->kind != IR_OPD_VREG)
 					continue;
 
@@ -534,54 +532,6 @@ type_format(
 
 	/* F64, and anything that is not floating. */
 	return ZC_FP_BINARY64;
-}
-
-/*
- * Returns how many operands an instruction has: the three inline ones, and for a call the callee, each argument and the result address.
- */
-static unsigned
-inst_operand_count(
-	const struct ir_inst *inst)
-{
-	unsigned count;
-
-	count = OPT_INLINE_OPERANDS;
-
-	/* A call keeps its callee, arguments and result address in its description. */
-	if (inst->op == IR_CALL && inst->call != NULL)
-		count += inst->call->arg_count + 2;
-
-	/* The number of operand positions. */
-	return count;
-}
-
-/*
- * Returns the operand at a position below inst_operand_count: a[0] to a[2], then the callee, the arguments and the result address of a call.
- *
- * The instruction is only read through a const pointer by the callers that
- * do not change the operand.
- */
-static struct ir_operand *
-inst_operand_at(
-	const struct ir_inst *inst,
-	unsigned index)
-{
-	/* The inline operands come first. */
-	if (index < OPT_INLINE_OPERANDS)
-		return (struct ir_operand *)&inst->a[index];
-
-	/* The callee is the first of the call's operands. */
-	index -= OPT_INLINE_OPERANDS;
-	if (index == 0)
-		return &inst->call->callee;
-
-	/* Then the arguments in order. */
-	index--;
-	if (index < inst->call->arg_count)
-		return &inst->call->args[index].value;
-
-	/* The result address of an aggregate return is the last. */
-	return &inst->call->ret_address;
 }
 
 /*
@@ -853,7 +803,7 @@ block_max_operands(
 	     inst_number < inst_count;
 	     inst_number++) {
 		inst = ir_inst_at(block, inst_number);
-		operand_count = inst_operand_count(inst);
+		operand_count = ir_inst_operand_count(inst);
 		if (operand_count > most)
 			most = operand_count;
 	}
@@ -1136,7 +1086,7 @@ collect_use_def(
 /*
  * Lists the registers an instruction reads.
  *
- * uses must have room for inst_operand_count(inst) registers.  The callee,
+ * uses must have room for ir_inst_operand_count(inst) registers.  The callee,
  * the arguments and the result address of a call are read too.
  */
 static void
@@ -1153,11 +1103,12 @@ inst_uses(
 	found = 0;
 
 	/* Takes every operand that names a register. */
-	operand_count = inst_operand_count(inst);
+	operand_count = ir_inst_operand_count(inst);
 	for (operand_number = 0;
 	     operand_number < operand_count;
 	     operand_number++) {
-		operand = inst_operand_at(inst, operand_number);
+		/* Reads the operand only; it is not changed. */
+		operand = ir_inst_operand_at((struct ir_inst *)inst, operand_number);
 		if (operand->kind != IR_OPD_VREG)
 			continue;
 
@@ -1954,11 +1905,12 @@ slot_promotable(
 					rejected = 1;
 			}
 
-			operand_count = inst_operand_count(inst);
+			operand_count = ir_inst_operand_count(inst);
 			for (operand_number = 0;
 			     operand_number < operand_count && !rejected;
 			     operand_number++) {
-				operand = inst_operand_at(inst, operand_number);
+				/* Reads the operand only; it is not changed. */
+				operand = ir_inst_operand_at((struct ir_inst *)inst, operand_number);
 				if (operand->kind != IR_OPD_VREG || !mark[operand->u.vreg])
 					continue;
 
@@ -2775,11 +2727,11 @@ substitute_constants(
 	changes = 0;
 
 	/* Looks at every operand. */
-	operand_count = inst_operand_count(inst);
+	operand_count = ir_inst_operand_count(inst);
 	for (operand_number = 0;
 	     operand_number < operand_count;
 	     operand_number++) {
-		operand = inst_operand_at(inst, operand_number);
+		operand = ir_inst_operand_at(inst, operand_number);
 		if (operand->kind != IR_OPD_VREG)
 			continue;
 
