@@ -145,6 +145,7 @@ static void test_unmap_failure(void);
 static void test_out_of_memory(void);
 static void test_small_blocks_past_the_brk(void);
 static void test_thread_cache_with_segments(void);
+static void test_trim(void);
 static void test_random_operations(void);
 static unsigned random_next(unsigned *state);
 
@@ -164,6 +165,7 @@ main(void)
 	test_out_of_memory();
 	test_small_blocks_past_the_brk();
 	test_thread_cache_with_segments();
+	test_trim();
 	test_random_operations();
 
 	/* Reports the outcome. */
@@ -1334,6 +1336,73 @@ test_thread_cache_with_segments(void)
 	CHECK(heap_allocator_current(&heap) == 0);
 	CHECK(heap_allocator_error_count(&heap) == 0);
 	fake_use_cache = 0;
+}
+
+/*
+ * A free end of the grown memory is given back down to what is to be kept,
+ * never below the memory the heap started with, and the pages that went
+ * cannot be touched; the heap grows again afterwards.
+ */
+static void
+test_trim(void)
+{
+	enum { COUNT = 100, BLOCK_SIZE = 4000 };
+	uint8_t *blocks[COUNT];
+	size_t index;
+	size_t before;
+	size_t kept_size;
+
+	/* Grows the grown memory to about 400 KiB with small blocks. */
+	fake_start((size_t)16 << 20);
+	fake_enable_ops();
+	for (index = 0; index < COUNT; index++) {
+		blocks[index] = malloc(BLOCK_SIZE);
+		CHECK(blocks[index] != NULL);
+		if (blocks[index] == NULL)
+			return;
+		fake_fill(blocks[index], BLOCK_SIZE, (unsigned)index);
+	}
+	before = fake.brk_size;
+	CHECK(before > FAKE_ARENA * 4U);
+
+	/* Frees all but one in the middle: the free end behind it is given back. */
+	for (index = 0; index < COUNT; index++) {
+		if (index != 60U)
+			free(blocks[index]);
+	}
+	CHECK(fake.shrink_calls >= 1U);
+	CHECK(fake.brk_size < before);
+	CHECK((uint8_t *)heap.end == fake.base + fake.brk_size);
+	CHECK(!fake_page_mapped(fake.base + fake.brk_size));
+	CHECK(fake.commit == fake.brk_size);
+	CHECK(fake_verify(blocks[60], BLOCK_SIZE, 60));
+	CHECK(heap_allocator_validate(&heap));
+
+	/* What is kept is the free end's keep, past the block that stays. */
+	kept_size = (size_t)(heap.end - (uint8_t *)blocks[60]);
+	CHECK(kept_size >= fake_ops.trim_keep);
+	CHECK(kept_size < fake_ops.trim_keep + 2U * fake.page + BLOCK_SIZE + 64U);
+
+	/* Freeing the last block gives back down to the memory the heap started with. */
+	free(blocks[60]);
+	CHECK(fake.brk_size == FAKE_ARENA);
+	CHECK((uint8_t *)heap.end == fake.base + FAKE_ARENA);
+	CHECK(heap_allocator_validate(&heap));
+	CHECK(heap_allocator_current(&heap) == 0);
+
+	/* The heap grows again at the end it has now. */
+	for (index = 0; index < COUNT; index++) {
+		blocks[index] = malloc(BLOCK_SIZE);
+		CHECK(blocks[index] != NULL);
+		if (blocks[index] == NULL)
+			return;
+	}
+	CHECK(fake.brk_size > FAKE_ARENA * 4U);
+	CHECK(heap_allocator_validate(&heap));
+	for (index = 0; index < COUNT; index++)
+		free(blocks[index]);
+	CHECK(heap_allocator_validate(&heap));
+	CHECK(heap_allocator_error_count(&heap) == 0);
 }
 
 /* The next number of a fixed pseudo-random sequence, so that a failure repeats. */

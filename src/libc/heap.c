@@ -130,6 +130,7 @@ static int extend_brk(struct heap_allocator *heap, size_t minimum);
 static int segment_create_shared(struct heap_allocator *heap, size_t minimum);
 static void shared_block_freed(struct heap_allocator *heap, struct heap_block *block);
 static int segment_is_whole_free(const struct heap_segment *segment);
+static void trim_brk(struct heap_allocator *heap);
 static int extend_last_block(struct heap_allocator *heap, struct heap_block *block, size_t capacity);
 static struct heap_block *take_previous_free(struct heap_allocator *heap, struct heap_block *block, size_t capacity, size_t size);
 static void account_resize(struct heap_allocator *heap, size_t old_used, size_t size);
@@ -1091,6 +1092,63 @@ shared_block_freed(
 }
 
 /*
+ * Gives the system the free end of the grown memory when it is large.
+ *
+ * When the last block is free and at least the trim threshold, all of it but
+ * the amount to keep is given back, in whole pages and never below the
+ * memory the heap started with.  What is in the middle of the grown memory
+ * stays: a hole there cannot be unmapped without breaking the memory the end
+ * grows from.
+ */
+static void
+trim_brk(
+	struct heap_allocator *heap)
+{
+	const struct heap_memory_ops *ops;
+	struct heap_block *last;
+	size_t amount;
+	size_t room;
+	size_t page;
+	size_t given;
+
+	/* Only a heap with a way to give back, and a large free end, trims. */
+	ops = heap->ops;
+	if (ops == NULL || ops->shrink == NULL)
+		return;
+	last = heap->last;
+	if (last == NULL)
+		return;
+	if (last->state != HEAP_FREE)
+		return;
+	if (last->capacity < ops->trim_threshold)
+		return;
+	if (last->capacity <= ops->trim_keep)
+		return;
+
+	/* Measures what may go: all but the part to keep, within the memory the heap started with. */
+	page = ops->page_size;
+	amount = last->capacity - ops->trim_keep;
+	room = (size_t)(heap->end - heap->brk_floor);
+	if (amount > room)
+		amount = room;
+	amount &= ~(page - 1U);
+	if (amount == 0)
+		return;
+
+	/* Asks the system to take it. */
+	given = ops->shrink(ops->context, heap->end, amount);
+	if (given != amount)
+		return;
+
+	/* The last block and the heap's end are what is left. */
+	remove_free(heap, last);
+	last->capacity -= amount;
+	insert_free(heap, last);
+	__atomic_store_n(&heap->end, heap->end - amount, __ATOMIC_RELEASE);
+	heap->original_size -= amount;
+}
+
+/*
  * Grows the heap's end by at least a minimum.
  *
  * The growth joins the last block when that is free, and otherwise becomes a
@@ -1424,9 +1482,11 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 	}
 	insert_free(heap, block);
 
-	/* A mapping of small blocks that is now empty may go back. */
+	/* A mapping of small blocks that is now empty may go back, and a free end of the grown memory may be given back. */
 	if (!in_brk)
 		shared_block_freed(heap, block);
+	else
+		trim_brk(heap);
 }
 
 /*
@@ -1820,6 +1880,10 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 			merge_with_next(heap, tail);
 		block->used = size;
 		account_resize(heap, old_used, size);
+
+		/* What the block gave up may end the grown memory and be large. */
+		if (block_in_brk(heap, block))
+			trim_brk(heap);
 		return pointer;
 	}
 	if (block->next_physical != NULL &&

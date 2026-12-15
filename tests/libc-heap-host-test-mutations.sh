@@ -57,6 +57,8 @@ mutate M5 's/\tsegment->map_end \+= mapped;\n//'
 mutate M6 's/if \(heap->segments\[middle\]\.map_begin <= address\)/if (heap->segments[middle].map_begin < address)/'
 # M7: a block split off in a mapping becomes the last block of the grown memory.
 mutate M7 's/\telse if \(block_in_brk\(heap, tail\)\)\n\t\theap->last = tail;/\telse\n\t\theap->last = tail;/'
+# M8: a trim leaves the heap's end and its size where they were.
+mutate M8 's/\t__atomic_store_n\(&heap->end, heap->end - amount, __ATOMIC_RELEASE\);\n\theap->original_size -= amount;\n//'
 # M9: the heap never takes a mapping for small blocks.
 mutate M9 's/return segment_create_shared\(heap, minimum\);/return 0;/'
 # M13: no wholly free mapping of small blocks is kept as the spare.
