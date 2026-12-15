@@ -222,6 +222,7 @@ drv_xe_outputs_init(
 	outputs->device = device;
 	outputs->de = de;
 	outputs->direct.device = device;
+	outputs->cdclk_floor_khz = drv_xe_native_cdclk_floor(device);
 	(void)mutex_init(&outputs->lock, LOCK_RANK_DEVICE, "xe outputs");
 	(void)mutex_init(&outputs->publish_lock, LOCK_RANK_DEVICE, "xe outputs publish");
 	spin_init(&outputs->lease_lock, LOCK_RANK_DEVICE, "xe outputs lease");
@@ -264,11 +265,13 @@ drv_xe_outputs_init(
 		}
 	}
 
-	/* The live status needs the ports' hotplug detection; the CD clock is read for the log. */
+	/* The live status needs the ports' hotplug detection. */
 	drv_xe_de_dc_off_get(de);
 	drv_xe_ports_detect_enable(de, &outputs->ports);
-	cdclk_khz = drv_xe_pipe_cdclk_khz(de);
 	drv_xe_de_dc_off_put(de);
+
+	/* The CD clock the modes are limited by, for the log. */
+	cdclk_khz = outputs->cdclk_floor_khz;
 
 	/* The device has the outputs from here on, so the thread's first poll finds them. */
 	device->outputs = outputs;
@@ -1570,8 +1573,12 @@ xe_outputs_probe(
 		tc_lanes = output->tc.max_lanes;
 	}
 
-	/* The highest pixel clock the present CD clock carries. */
-	pixel_max_khz = 2U * drv_xe_pipe_cdclk_khz(outputs->de);
+	/*
+	 * The highest pixel clock the base CD clock carries: the overlay may run
+	 * the clock higher for a while but never lower, so a mode that the base
+	 * carries is carried at every moment, and one it does not is not offered.
+	 */
+	pixel_max_khz = 2U * outputs->cdclk_floor_khz;
 
 	/* A DisplayPort sink answers its capabilities over AUX. */
 	error = ENXIO;
