@@ -10,7 +10,7 @@ PYTHON         ?= python3
 
 KEILAND_WALLPAPERS          ?= $(if $(filter wayland,$(CONFIG_USERLAND_PROGRAMS) $(USERLAND_PROGRAMS) $(ZEDBSD_USER_PROGRAMS)),y,n)
 KEILAND_WALLPAPER_DEFAULT   := Dawn
-KEILAND_WALLPAPER_GENERATED := Aurora Dawn Lagoon Meadow Twilight
+KEILAND_WALLPAPER_GENERATED := Aurora Dawn Lagoon Meadow Tokyo Twilight
 KEILAND_WALLPAPER_NAMES     := $(filter-out $(KEILAND_WALLPAPER_DEFAULT),$(KEILAND_WALLPAPER_GENERATED))
 KEILAND_WALLPAPER_FILES     := $(addprefix $(BUILD)/wallpapers/,$(addsuffix .png,$(KEILAND_WALLPAPER_GENERATED)))
 
@@ -45,6 +45,6 @@ all: build
 build: $(KEILAND_WALLPAPER_FILES)
 endif
 
-$(KEILAND_WALLPAPER_FILES) &: $(WALLPAPERS_DIR)generate.py
+$(KEILAND_WALLPAPER_FILES) &: $(WALLPAPERS_DIR)generate.py $(WALLPAPERS_DIR)Tokyo-skyline.png
 	@mkdir -p $(BUILD)/wallpapers
 	$(PYTHON) $(WALLPAPERS_DIR)generate.py $(BUILD)/wallpapers >/dev/null

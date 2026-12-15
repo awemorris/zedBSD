@@ -184,9 +184,9 @@ KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_BUILD)/bin/keiland-desktop
 KEILAND_FREEBSD_INSTALL += bin/keiland-desktop
 
 # Bundled gradients are generated outside git (PNG); the default picture is the generated Dawn; the tree's Birch-Lake.png is in the catalogue.
-KEILAND_FREEBSD_WALLPAPER_NAMES := Aurora Dawn Lagoon Meadow Twilight
+KEILAND_FREEBSD_WALLPAPER_NAMES := Aurora Dawn Lagoon Meadow Tokyo Twilight
 KEILAND_FREEBSD_WALLPAPERS := $(addprefix $(KEILAND_FREEBSD_BUILD)/share/keiland/wallpapers/,$(addsuffix .png,$(KEILAND_FREEBSD_WALLPAPER_NAMES)))
-$(KEILAND_FREEBSD_WALLPAPERS) &: userland/desktop/wallpapers/generate.py
+$(KEILAND_FREEBSD_WALLPAPERS) &: userland/desktop/wallpapers/generate.py userland/desktop/wallpapers/Tokyo-skyline.png
 	$(KEILAND_FREEBSD_PYTHON) $< $(KEILAND_FREEBSD_BUILD)/share/keiland/wallpapers
 KEILAND_FREEBSD_WALLPAPER ?= $(KEILAND_FREEBSD_BUILD)/share/keiland/wallpapers/Dawn.png
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpaper.png,$(KEILAND_FREEBSD_WALLPAPER)))
