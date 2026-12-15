@@ -20,7 +20,6 @@
 #include "de-regs.h"
 #include "native.h"
 #include "outputs.h"
-#include "pipe.h"
 #include "power-well.h"
 #include "../image-layout.h"
 #include "../session.h"
@@ -272,7 +271,7 @@ static void xe_overlay_desktop_now(struct xe_overlay *overlay, unsigned plane, s
 static void xe_overlay_none(const struct xe_plane_arrangement *old_plan, struct xe_plane_arrangement *none);
 static int xe_overlay_frame_wait(struct xe_overlay *overlay);
 static int xe_overlay_write_none(struct xe_overlay *overlay);
-static int xe_overlay_take_off(struct xe_overlay *overlay, int tell);
+static int xe_overlay_take_off(struct xe_overlay *overlay, int tell, int settle);
 static void xe_overlay_failed_locked(struct xe_overlay *overlay);
 
 /*
@@ -534,16 +533,30 @@ drv_xe_overlay_lease_end(
 	struct xe_device *device)
 {
 	struct xe_overlay *overlay;
+	struct xe_output *lit;
+	int settle;
 
 	/* Does nothing without the overlay. */
 	overlay = device->overlay;
 	if (overlay == NULL)
 		return;
 
+	/*
+	 * The output that is lit, if any.  A lit external output holds the
+	 * power demand's words it saved when it came up, which carry the clock
+	 * of that moment, so the CD clock is not lowered while one is lit.
+	 */
+	lit = NULL;
+	if (device->outputs != NULL)
+		lit = __atomic_load_n(&device->outputs->lit, __ATOMIC_ACQUIRE);
+	settle = 0;
+	if (lit == NULL)
+		settle = 1;
+
 	/* Takes the picture off the planes. */
 	mutex_lock(&overlay->lock);
 
-	(void)xe_overlay_take_off(overlay, 0);
+	(void)xe_overlay_take_off(overlay, 0, settle);
 
 	/*
 	 * Forgets the picture and the arrangement even when the picture did
@@ -632,7 +645,7 @@ drv_xe_overlay_yield(
 	/* Takes the picture off the planes and tells the sessions that showed one. */
 	mutex_lock(&overlay->lock);
 
-	(void)xe_overlay_take_off(overlay, 1);
+	(void)xe_overlay_take_off(overlay, 1, 1);
 
 	mutex_unlock(&overlay->lock);
 }
@@ -2188,11 +2201,16 @@ xe_overlay_write_none(
  * (the picture stays on the planes; slot, record and arrangement are
  * kept); ETIMEDOUT when the picture came off but no frame boundary came
  * (the slots are kept).
+ *
+ * settle: nonzero lets the CD clock go back to the base once no plane reads
+ * a picture (the picture is off and a frame boundary passed, or nothing was
+ * written in this lease); the clock stays where it is on every other path.
  */
 static int
 xe_overlay_take_off(
 	struct xe_overlay *overlay,
-	int tell)
+	int tell,
+	int settle)
 {
 	struct xe_device *device;
 	int shown;
@@ -2217,6 +2235,11 @@ xe_overlay_take_off(
 	shown = overlay->record.shown;
 	if (overlay->arrangement.count == 0U) {
 		xe_overlay_slots_free(overlay);
+
+		/* No plane reads a picture, so the clock may go back. */
+		if (settle != 0)
+			drv_xe_native_cdclk_settle(device);
+
 		return 0;
 	}
 
@@ -2235,9 +2258,12 @@ xe_overlay_take_off(
 	/* Waits for a frame boundary, after which the planes read none of the pictures. */
 	error = xe_overlay_frame_wait(overlay);
 
-	/* Gives the slots back only when the boundary came. */
-	if (error == 0)
+	/* Gives the slots back, and lets the CD clock go back, only when the boundary came. */
+	if (error == 0) {
 		xe_overlay_slots_free(overlay);
+		if (settle != 0)
+			drv_xe_native_cdclk_settle(device);
+	}
 
 	/* The picture is off whether or not the boundary came, so the sessions that showed one are told. */
 	if (tell && shown)
@@ -3423,6 +3449,9 @@ xe_overlay_commit_locked(
 	uint32_t height;
 	uint64_t tick;
 	unsigned applied;
+	uint32_t need;
+	int raised;
+	int hide;
 	int error;
 
 	device = overlay->device;
@@ -3471,13 +3500,28 @@ xe_overlay_commit_locked(
 	if (error != 0)
 		return EIO;
 
-	/* The CD clock now running: the plan refuses a plane whose pixel rate is beyond twice it. */
-	change.pipe.cdclk_khz = drv_xe_pipe_cdclk_khz(drv_xe_native_de(device));
+	/* The highest CD clock the plan may count on: the planes' need is raised to before they are written. */
+	change.pipe.cdclk_khz = drv_xe_native_cdclk_ceiling(device);
 
 	/* Binds the picture and plans the planes. */
 	error = xe_overlay_commit_plan(overlay, &named, &change);
 	if (error != 0)
 		return error;
+
+	/*
+	 * Raises the CD clock to what the planes need before any is written.
+	 * The old picture is read until the new update latches, so the larger
+	 * of the two arrangements' needs is asked for.  A plan that fits the
+	 * ceiling but not the clock leaves the picture composed by the program.
+	 */
+	need = overlay->arrangement.min_cdclk_khz;
+	if (change.plan.min_cdclk_khz > need)
+		need = change.plan.min_cdclk_khz;
+	error = drv_xe_native_cdclk_raise(device, need);
+	if (error != 0) {
+		kern_logf("xe: overlay: the CD clock cannot carry the planes (%u kHz, error %d); the picture is composed\n", (unsigned)need, error);
+		return ENOSPC;
+	}
 
 	/* The desktop's words before and after, and the surface the old picture's planes scan. */
 	error = xe_overlay_commit_desktop(overlay, &named, &change);
@@ -3501,6 +3545,18 @@ xe_overlay_commit_locked(
 	*recorded = 1;
 	xe_overlay_results(&named);
 
+	/*
+	 * A commit that hides the picture while the clock runs raised lets it
+	 * go back once the hiding update has latched, since no plane reads a
+	 * shrunk picture after it.
+	 */
+	hide = 0;
+	if (change.picture.shown == 0) {
+		raised = drv_xe_native_cdclk_raised(device);
+		if (raised != 0)
+			hide = 1;
+	}
+
 	/* Waits for the update to latch when the commit asks for it. */
 	if ((request->flags & GPU_DISPLAY_COMMIT_WAIT) != 0U) {
 		error = drv_xe_native_wait(device, XE_OVERLAY_LATCH_NS, &tick);
@@ -3508,6 +3564,22 @@ xe_overlay_commit_locked(
 			return EIO;
 		if (error != 0)
 			kern_logf("xe: overlay: XXX the commit's update did not latch\n");
+
+		/* The hiding update latched: the clock goes back. */
+		if (error == 0 && hide != 0)
+			drv_xe_native_cdclk_settle(device);
+	} else if (hide != 0) {
+		/* The commit did not ask to wait, but the clock may not go back before the hiding update latches. */
+		error = drv_xe_native_wait(device, XE_OVERLAY_LATCH_NS, &tick);
+		if (error == EIO)
+			return EIO;
+		if (error != 0) {
+			kern_logf("xe: overlay: the CD clock stays raised (the hiding update did not latch)\n");
+			return 0;
+		}
+
+		/* The hiding update latched: the clock goes back. */
+		drv_xe_native_cdclk_settle(device);
 	}
 
 	/* Succeeded: the commit is recorded and armed. */

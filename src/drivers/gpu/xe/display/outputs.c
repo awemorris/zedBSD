@@ -222,6 +222,7 @@ drv_xe_outputs_init(
 	outputs->device = device;
 	outputs->de = de;
 	outputs->direct.device = device;
+	outputs->cdclk_floor_khz = drv_xe_native_cdclk_floor(device);
 	(void)mutex_init(&outputs->lock, LOCK_RANK_DEVICE, "xe outputs");
 	(void)mutex_init(&outputs->publish_lock, LOCK_RANK_DEVICE, "xe outputs publish");
 	spin_init(&outputs->lease_lock, LOCK_RANK_DEVICE, "xe outputs lease");
@@ -264,11 +265,13 @@ drv_xe_outputs_init(
 		}
 	}
 
-	/* The live status needs the ports' hotplug detection; the CD clock is read for the log. */
-	drv_xe_de_dc_off_get(de);
+	/* The live status needs the ports' hotplug detection. */
+	drv_xe_de_dc_off_get(de, XE_DC_OUTPUTS_START);
 	drv_xe_ports_detect_enable(de, &outputs->ports);
-	cdclk_khz = drv_xe_pipe_cdclk_khz(de);
-	drv_xe_de_dc_off_put(de);
+	drv_xe_de_dc_off_put(de, XE_DC_OUTPUTS_START);
+
+	/* The CD clock the modes are limited by, for the log. */
+	cdclk_khz = outputs->cdclk_floor_khz;
 
 	/* The device has the outputs from here on, so the thread's first poll finds them. */
 	device->outputs = outputs;
@@ -1557,21 +1560,25 @@ xe_outputs_probe(
 	kern_memset(&output->connector, 0, sizeof(output->connector));
 
 	/* The DC states stay off while the AUX channel and the DDC are used. */
-	drv_xe_de_dc_off_get(outputs->de);
+	drv_xe_de_dc_off_get(outputs->de, XE_DC_PROBE);
 
 	/* A Type-C port is owned first (its AUX channel needs the PICA); its pin assignment bounds the lanes. */
 	tc_lanes = 0U;
 	if (output->has_tc) {
 		error = drv_xe_tc_connect(&output->tc, output->live, 1U);
 		if (error != 0) {
-			drv_xe_de_dc_off_put(outputs->de);
+			drv_xe_de_dc_off_put(outputs->de, XE_DC_PROBE);
 			return error;
 		}
 		tc_lanes = output->tc.max_lanes;
 	}
 
-	/* The highest pixel clock the present CD clock carries. */
-	pixel_max_khz = 2U * drv_xe_pipe_cdclk_khz(outputs->de);
+	/*
+	 * The highest pixel clock the base CD clock carries: the overlay may run
+	 * the clock higher for a while but never lower, so a mode that the base
+	 * carries is carried at every moment, and one it does not is not offered.
+	 */
+	pixel_max_khz = 2U * outputs->cdclk_floor_khz;
 
 	/* A DisplayPort sink answers its capabilities over AUX. */
 	error = ENXIO;
@@ -1604,7 +1611,7 @@ xe_outputs_probe(
 	if (output->has_tc && outputs->lit != output)
 		drv_xe_tc_disconnect(&output->tc);
 
-	drv_xe_de_dc_off_put(outputs->de);
+	drv_xe_de_dc_off_put(outputs->de, XE_DC_PROBE);
 
 	/* Succeeded or not, the probe's answer. */
 	return error;
@@ -1697,7 +1704,7 @@ xe_outputs_light(
 	outputs->steps |= XE_LIT_FRAMES;
 
 	/* The DC states stay off while the output is lit. */
-	drv_xe_de_dc_off_get(outputs->de);
+	drv_xe_de_dc_off_get(outputs->de, XE_DC_LIT);
 	outputs->steps |= XE_LIT_DC_OFF;
 
 	/* A Type-C port is owned for the lanes the link needs. */
@@ -2216,7 +2223,7 @@ xe_outputs_off(
 	if ((steps & XE_LIT_TC) != 0U)
 		drv_xe_tc_disconnect(&output->tc);
 	if ((steps & XE_LIT_DC_OFF) != 0U)
-		drv_xe_de_dc_off_put(outputs->de);
+		drv_xe_de_dc_off_put(outputs->de, XE_DC_LIT);
 	drv_xe_direct_free(&outputs->direct);
 	if ((steps & XE_LIT_FRAMES) != 0U)
 		xe_outputs_frames_free(outputs);

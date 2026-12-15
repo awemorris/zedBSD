@@ -292,7 +292,7 @@ drv_xe_cdclk_set(
 		return error;
 
 	/* The DC states stay off for the whole change. */
-	drv_xe_de_dc_off_get(de);
+	drv_xe_de_dc_off_get(de, XE_DC_CDCLK);
 
 	/* The largest clock on the way: the old one, every step and the new one. */
 	larger_khz = cdclk->cdclk_khz;
@@ -308,7 +308,7 @@ drv_xe_cdclk_set(
 	if (error != 0) {
 		/* The PUnit is silent or still busy: no clock register was written, and no rise again this boot. */
 		cdclk->rise_off = 1U;
-		drv_xe_de_dc_off_put(de);
+		drv_xe_de_dc_off_put(de, XE_DC_CDCLK);
 		return error;
 	}
 
@@ -325,7 +325,7 @@ drv_xe_cdclk_set(
 		if (error != 0) {
 			/* The PLL did not acknowledge: where the clock is, from the registers, and the ratio and stamp for it. */
 			xe_cdclk_recover(de, cdclk);
-			drv_xe_de_dc_off_put(de);
+			drv_xe_de_dc_off_put(de, XE_DC_CDCLK);
 			return error;
 		}
 	}
@@ -349,13 +349,13 @@ drv_xe_cdclk_set(
 		if (error != 0) {
 			/* The clock fell; the PUnit's old demand stays and no rise again this boot. */
 			cdclk->rise_off = 1U;
-			drv_xe_de_dc_off_put(de);
+			drv_xe_de_dc_off_put(de, XE_DC_CDCLK);
 			return error;
 		}
 	}
 
 	/* Succeeded: the DC states may come back. */
-	drv_xe_de_dc_off_put(de);
+	drv_xe_de_dc_off_put(de, XE_DC_CDCLK);
 	return 0;
 }
 

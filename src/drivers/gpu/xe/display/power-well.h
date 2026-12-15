@@ -40,17 +40,18 @@
 struct xe_mmio;
 
 /*
- * The display engine of one device: its registers, the power wells the
- * driver took over, the DC states and the wake lock.
+ * The display power state of one device: the power wells the driver took
+ * over, the DC states, the "DC off" reference and the wake lock.  Every
+ * view of the display engine of the device (struct xe_de) shares it, so
+ * the native display, the external outputs, the backlight and the CD
+ * clock agree on who holds the DC states off.
  *
- * Made by the display's start.  The spinlock serializes the wake lock
- * and the DC state fields, which a register access from any context may
- * read; the well mask changes only during the start and the stop.
+ * Made once by the device's display attach (drv_xe_de_power_init()).  The
+ * spinlock serializes the wake lock and the DC state fields, which a
+ * register access from any context may read; the well mask changes only
+ * during the start and the stop.
  */
-struct xe_de {
-	/* The device's register block, through the primary GT's view, which moves no display register. */
-	const struct xe_mmio *mmio;
-
+struct xe_de_power {
 	/* Serializes the wake lock and the DC state fields. */
 	struct spinlock lock;
 
@@ -73,7 +74,23 @@ struct xe_de {
 	 */
 	uint32_t dc_enabled;
 	uint32_t dc_allowed;
-	unsigned dc_off_users;
+
+	/*
+	 * Who holds the DC states off (one bit per enum xe_dc_holder), under
+	 * dc_lock, which also orders the enable word's writes: a get or a put
+	 * decides and writes in one hold of it, so the states are off whenever
+	 * a holder runs and a put cannot enable them over a later get.  The
+	 * calls that were wrong (a holder that held already, one that held
+	 * nothing) are counted in dc_misuse.
+	 *
+	 * The order of the locks: the lease, the outputs, the overlay, the
+	 * display gate and the backlight's mutexes, then dc_lock, then the
+	 * spinlock.  No other mutex is taken under dc_lock, and it is never
+	 * taken under the spinlock or with interrupts off.
+	 */
+	struct mutex dc_lock;
+	uint32_t dc_holders;
+	unsigned dc_misuse;
 
 	/* The power wells whose request the driver took over, one bit per well index. */
 	uint32_t wells_taken;
@@ -84,33 +101,64 @@ struct xe_de {
 	/*
 	 * The device's display gate (xe.h), or NULL: an AUX message, a GMBUS
 	 * transfer and a CD clock change each hold it, so none runs while the
-	 * clock moves.  drv_xe_de_init() leaves it NULL; the engine's owner
-	 * names it once with drv_xe_de_gate_set().  Never taken under the
+	 * clock moves.  drv_xe_de_power_init() leaves it NULL; the engine's
+	 * owner names it with drv_xe_de_gate_set().  Never taken under the
 	 * spinlock.
 	 */
 	struct mutex *gate;
 };
 
 /*
- * Prepares a display engine; nothing is written.  The caller holds the
- * DC states off with drv_xe_de_dc_off_get() before it changes the
- * display.
+ * A view of the display engine of one device: its registers (through a
+ * GT's view of the register block) and the device's display power state.
+ */
+struct xe_de {
+	/* The device's register block, through the primary GT's view, which moves no display register. */
+	const struct xe_mmio *mmio;
+
+	/* The device's power state, or NULL for a view that only reads registers (no wake lock, no DC states). */
+	struct xe_de_power *power;
+};
+
+/*
+ * Prepares the device's display power state: the DC states as the
+ * firmware left them are read once, no state is allowed and no one holds
+ * the states off; nothing is written.  Call once, before any view of the
+ * engine is used.
+ */
+void
+drv_xe_de_power_init(
+	struct xe_de_power *power,
+	const struct xe_mmio *mmio,
+	unsigned wake_supported);
+
+/*
+ * Prepares a view of the display engine; nothing is read or written.  The
+ * caller holds the DC states off with drv_xe_de_dc_off_get() before it
+ * changes the display.  power is the device's power state, or NULL for a
+ * view that only reads registers.
  */
 void
 drv_xe_de_init(
 	struct xe_de *de,
 	const struct xe_mmio *mmio,
-	unsigned wake_supported);
+	struct xe_de_power *power);
 
 /*
  * Names the device's display gate that the engine's AUX messages, GMBUS
  * transfers and CD clock changes hold (NULL: none is held).  Call after
- * drv_xe_de_init(), before the engine is used by another thread.
+ * drv_xe_de_init(); the device has one gate, so naming it again changes
+ * nothing, and a view without a power state holds none.
  */
 void
 drv_xe_de_gate_set(
 	struct xe_de *de,
 	struct mutex *gate);
+
+/* Reports the device's display gate, or NULL when the view holds none. */
+struct mutex *
+drv_xe_de_gate(
+	const struct xe_de *de);
 
 /* Reads a display register, holding the wake lock around it when the register needs it. */
 uint32_t
@@ -157,25 +205,94 @@ drv_xe_de_wells_take(
 	struct xe_de *de,
 	uint32_t *taken);
 
-/* Holds the DC states off (another holder of the "DC off" reference). */
+/*
+ * Holds the DC states off for a holder (enum xe_dc_holder; each holds it
+ * at most once).  The first holder disables every DC state before it
+ * returns; another holder waits for that.  Sleeps (the DC lock): never
+ * call it with a spinlock held or interrupts off.
+ */
 void
 drv_xe_de_dc_off_get(
-	struct xe_de *de);
+	struct xe_de *de,
+	unsigned holder);
 
-/* Lets one "DC off" holder go; the last enables the allowed states. */
+/*
+ * Lets one holder go; the last enables the allowed states before it
+ * returns.  A holder that holds nothing is counted in dc_misuse and
+ * changes nothing.  Sleeps like drv_xe_de_dc_off_get().
+ */
 void
 drv_xe_de_dc_off_put(
-	struct xe_de *de);
+	struct xe_de *de,
+	unsigned holder);
 
 /*
  * Sets the DC states enabled once nobody holds them off: the display
  * version's states once the DMC is loaded, zero without it.  Takes effect
- * at the next drv_xe_de_dc_off_put() that ends the last holder.
+ * at the next drv_xe_de_dc_off_put() that ends the last holder.  Sleeps
+ * (the DC lock).
  */
 void
 drv_xe_de_dc_allow(
 	struct xe_de *de,
 	uint32_t allowed);
+
+/*
+ * The holders of the "DC off" reference.  Each holds it at most once at a
+ * time: a second get by the same holder, a put by one that holds nothing
+ * and a holder outside this list are misuse, which changes nothing.
+ */
+enum xe_dc_holder {
+	/* The native display's start, until the DMC is loaded and the display ready. */
+	XE_DC_START,
+
+	/* The external outputs' start. */
+	XE_DC_OUTPUTS_START,
+
+	/* A probe of the external ports. */
+	XE_DC_PROBE,
+
+	/* An external output lit by a presentation. */
+	XE_DC_LIT,
+
+	/* A change of the CD clock. */
+	XE_DC_CDCLK,
+
+	/* The native display is gone: the DC states stay off from then on. */
+	XE_DC_GONE,
+
+	/* The number of holders. */
+	XE_DC_HOLDERS
+};
+
+/* What a get or a put of the "DC off" reference does to the enable word. */
+enum xe_dc_action {
+	/* Nothing is written. */
+	XE_DC_NOTHING,
+
+	/* The first holder: every DC state is disabled. */
+	XE_DC_WRITE_OFF,
+
+	/* The last holder went and a state is allowed: the allowed states are enabled. */
+	XE_DC_WRITE_ALLOWED,
+
+	/* The call is wrong; no state changed. */
+	XE_DC_MISUSE
+};
+
+/*
+ * Decides what a get (nonzero get) or a put by one holder does, given the
+ * set of holders (one bit each) and the states allowed once nobody holds
+ * them off.  Stores the set after the call in *next (unchanged for
+ * XE_DC_MISUSE) and returns the action.  Pure (host-tested).
+ */
+int
+drv_xe_de_dc_decide(
+	uint32_t holders,
+	unsigned holder,
+	int get,
+	uint32_t allowed,
+	uint32_t *next);
 
 /*
  * Reports nonzero when the wake lock covers a register while the given

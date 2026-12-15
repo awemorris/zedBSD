@@ -115,6 +115,7 @@ drv_xe_planes_plan(
 	unsigned index;
 	uint64_t pixel_rate;
 	uint64_t limit;
+	uint64_t need;
 
 	/* Starts from an arrangement of zeros, which is what every refusal leaves. */
 	xe_planes_zero(arrangement, sizeof(*arrangement));
@@ -182,16 +183,26 @@ drv_xe_planes_plan(
 		work.scaler = scaler;
 	}
 
-	/* Step 4: the CD clock, when it is known, at two pixels a clock for each surface. */
-	if (pipe->cdclk_khz != 0U) {
-		limit = (uint64_t)pipe->cdclk_khz * 2U;
+	/*
+	 * Step 4: the CD clock.  Each surface needs half its pixel rate (two
+	 * pixels a clock, rounded up); the largest of them is what the plan
+	 * asks of the clock, and the clock the pipe offers, when it is known,
+	 * must carry every surface.
+	 */
+	limit = (uint64_t)pipe->cdclk_khz * 2U;
+	for (index = 0U; index < work.count; index++) {
+		pixel_rate = drv_xe_planes_pixel_rate(pipe->wm.pixel_rate_khz, &work.surface[index]);
 
-		/* Checks each surface's pixel rate against the clock. */
-		for (index = 0U; index < work.count; index++) {
-			pixel_rate = drv_xe_planes_pixel_rate(pipe->wm.pixel_rate_khz, &work.surface[index]);
-			if (pixel_rate > limit)
-				return ENOSPC;
-		}
+		/* The clock this surface needs at two pixels a clock, rounded up. */
+		need = (pixel_rate + 1U) / 2U;
+		if (need > UINT32_MAX)
+			need = UINT32_MAX;
+		if (need > work.min_cdclk_khz)
+			work.min_cdclk_khz = (uint32_t)need;
+
+		/* Refuses a surface the known clock cannot carry. */
+		if (pipe->cdclk_khz != 0U && pixel_rate > limit)
+			return ENOSPC;
 	}
 
 	/* Step 5: each surface's watermarks and relative data rate. */

@@ -24,6 +24,7 @@
 #define DRIVERS_GPU_XE_XE_H
 
 #include "context-state.h"
+#include "display/power-well.h"
 #include "guc-abi.h"
 #include "lrc.h"
 #include "memory.h"
@@ -677,6 +678,13 @@ struct xe_device {
 	 * engine's spinlock, the log and sleeps of the transfer's waits are.
 	 */
 	struct mutex display_gate;
+
+	/*
+	 * The display's power state every view of the display engine shares:
+	 * the "DC off" holders, the DC states and the wake lock.  Made by the
+	 * display's attach (bootfb.c) once the display version is known.
+	 */
+	struct xe_de_power de_power;
 
 	/* The device's one message interrupt, the handler's cookie, and what is held of them. */
 	struct drv_pci_irq irq;

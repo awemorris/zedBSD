@@ -347,7 +347,8 @@ drv_xe_backlight_init(
 	if (backlight == NULL)
 		return ENOMEM;
 	backlight->device = device;
-	drv_xe_de_init(&backlight->de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+	drv_xe_de_init(&backlight->de, &device->gts[XE_GT_PRIMARY].mmio, &device->de_power);
+	drv_xe_de_gate_set(&backlight->de, &device->display_gate);
 	(void)mutex_init(&backlight->lock, LOCK_RANK_DEVICE, "xe backlight");
 	backlight->percent = XE_LIGHT_PERCENT_MAX;
 
@@ -732,7 +733,8 @@ drv_xe_panel_size_mm(
 	*height_mm = 0U;
 
 	/* The port the pipe's transcoder drives (bits 30:27 hold the port plus one). */
-	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, &device->de_power);
+	drv_xe_de_gate_set(&de, &device->display_gate);
 	ddi = drv_xe_de_read(&de, XE_DE_DDI_FUNCTION + pipe * XE_DE_PLANE_PIPE_STRIDE);
 	port = ((ddi >> 27) & 0x0fU) - 1U;
 	error = xe_backlight_channel(port, &channel);
@@ -782,7 +784,8 @@ drv_xe_panel_sink(
 	kern_memset(sink, 0, sizeof(*sink));
 
 	/* The port the pipe's transcoder drives (bits 30:27 hold the port plus one), as the panel's size is read. */
-	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, &device->de_power);
+	drv_xe_de_gate_set(&de, &device->display_gate);
 	ddi = drv_xe_de_read(&de, XE_DE_DDI_FUNCTION + pipe * XE_DE_PLANE_PIPE_STRIDE);
 	port = ((ddi >> 27) & 0x0fU) - 1U;
 	error = xe_backlight_channel(port, &channel);
@@ -1063,7 +1066,8 @@ xe_backlight_report_dpcd(
 	intel = probe->intel;
 
 	/* The port the pipe's transcoder drives (bits 30:27 hold the port plus one). */
-	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, device->display->wake_lock);
+	drv_xe_de_init(&de, &device->gts[XE_GT_PRIMARY].mmio, &device->de_power);
+	drv_xe_de_gate_set(&de, &device->display_gate);
 	ddi = drv_xe_de_read(&de, XE_DE_DDI_FUNCTION + pipe * XE_DE_PLANE_PIPE_STRIDE);
 	port = ((ddi >> 27) & 0x0fU) - 1U;
 	if (xe_backlight_channel(port, &channel) != 0)
