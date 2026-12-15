@@ -46,6 +46,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <poll.h>
 #include <shadow.h>
 #include <stdarg.h>
@@ -56,6 +57,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/wait.h>
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
@@ -91,6 +93,18 @@
 
 /* How long, in nanoseconds, sessiond pauses before it looks for the display again. */
 #define MAIN_DISPLAY_POLL_NS	100000000L
+
+/*
+ * How long, in milliseconds, the probe of the GPU (an open that may reset
+ * a failed GPU, a few seconds) may take before it is ended, and the
+ * answer that says the probe itself did not work (no account, no fork, a
+ * start that failed, too long): the console's.
+ */
+#define MAIN_GPU_PROBE_LIMIT_MS	30000LL
+#define MAIN_GPU_PROBE_FAILED	(-1)
+
+/* The probe child's exit code when it could not become the greeter's account. */
+#define MAIN_GPU_PROBE_NOACCOUNT	255
 
 /* The file naming the account logged in by itself at boot (2026-09-29 user decision); without it, the greeter. */
 #define MAIN_AUTOLOGIN_PATH	"/etc/keiland/autologin"
@@ -143,6 +157,18 @@ static void main_console_back(const char *reason);
 static void main_desktop_mark(const char *why);
 static int main_session(struct sessiond *daemon, struct sessiond_account *account);
 
+/* What the console's due judgment does when the GPU may be waited for (main_gpu_decide). */
+enum main_gpu {
+	MAIN_GPU_CONSOLE,
+	MAIN_GPU_GREETER,
+	MAIN_GPU_STOP
+};
+
+static enum main_gpu main_gpu_decide(unsigned recoveries);
+static int main_gpu_probe(void);
+static int main_probe_open(const char *path, int flags);
+static int main_stop_wait(long long milliseconds);
+
 /*
  * Runs the session manager until it is stopped or gives the console back.
  */
@@ -155,13 +181,15 @@ main(
 	struct sessiond_account account;
 	enum sessiond_greeter_end end;
 	struct sigaction action;
+	struct sessiond_streak streak;
+	enum main_gpu gpu;
 	long long autologin_ms;
 	long long attempt_ms;
-	long long streak_ms;
 	long long elapsed_ms;
-	unsigned failures;
+	unsigned recoveries;
 	unsigned delay;
 	int due;
+	int took;
 	int graphical;
 	int console;
 	uid_t uid;
@@ -231,8 +259,8 @@ main(
 
 	/* The greeter, then a session for each login, until stopped. */
 	sessiond_log("SESSIOND START greeter=%s session=%s pid=%ld", daemon.greeter, daemon.session, (long)getpid());
-	failures = 0;
-	streak_ms = 0;
+	sessiond_streak_clear(&streak);
+	recoveries = 0U;
 
 	/* The account /etc/keiland/autologin names is logged in once at boot; its Log Out brings the greeter. */
 	memset(&account, 0, sizeof(account));
@@ -246,11 +274,11 @@ main(
 		daemon.session_bounded = 0;
 		memset(&account, 0, sizeof(account));
 
-		/* A session that never took the display is the first failure to start in a row. */
-		if (error != 0) {
+		/* A login none of whose sessions took the display is the first failure to start in a row. */
+		took = error == 0;
+		sessiond_streak_autologin(&streak, took, error, autologin_ms);
+		if (streak.failures != 0U) {
 			sessiond_log("SESSIOND AUTOLOGIN failed errno=%d", error);
-			failures = 1;
-			streak_ms = autologin_ms;
 
 			/* The desktop is not coming soon: what init holds back for it need not wait any longer. */
 			main_desktop_mark("failed");
@@ -265,22 +293,30 @@ main(
 		if (end == SESSIOND_GREETER_STOP)
 			break;
 
+		/* A greeter that took the display shows the GPU is usable: a recovery is not counted against the next failure. */
+		if (sessiond_greeter_last_ready())
+			recoveries = 0U;
+
 		/* A greeter that failed to start: after enough in a row (fallback-rules.c) the console's login takes over. */
 		if (end == SESSIOND_GREETER_FAILED) {
-			/* One more failure in a row; the first of them starts the time they keep the screen. */
-			failures++;
-			if (failures == 1U)
-				streak_ms = attempt_ms;
-
 			/* The desktop is not coming soon (no display, a GPU still starting): init need not hold the rest for it. */
 			main_desktop_mark("failed");
 
 			/* Enough of them, by count or by time, gives the screen back to the console. */
-			elapsed_ms = sessiond_milliseconds() - streak_ms;
-			due = sessiond_console_due(failures, elapsed_ms);
+			due = sessiond_streak_greeter_failed(&streak, attempt_ms, sessiond_milliseconds(), &elapsed_ms);
 			if (due) {
-				sessiond_log("SESSIOND CONSOLE reason=greeter-failed failures=%u streak_ms=%lld", failures, elapsed_ms);
-				syslog(LOG_ERR, "the greeter failed %u times; the console login takes over", failures);
+				/* Failing for want of a GPU that is failed and held: the console could not show itself, so the GPU is waited for. */
+				gpu = main_gpu_decide(recoveries);
+				if (gpu == MAIN_GPU_STOP)
+					break;
+				if (gpu == MAIN_GPU_GREETER) {
+					recoveries++;
+					sessiond_streak_clear(&streak);
+					continue;
+				}
+
+				sessiond_log("SESSIOND CONSOLE reason=greeter-failed failures=%u streak_ms=%lld", streak.failures, elapsed_ms);
+				syslog(LOG_ERR, "the greeter failed %u times; the console login takes over", streak.failures);
 				sessiond_seat_restore();
 				if (sessiond_reason_no_gpu(sessiond_greeter_last_reason()))
 					main_console_back("the graphical login failed to start: no GPU could be opened");
@@ -290,14 +326,14 @@ main(
 			}
 
 			/* Another try after a wait that grows with the failures (the GPU may still be recovering). */
-			delay = main_retry_delay(failures);
-			sessiond_log("SESSIOND GREETER retry failures=%u delay=%u", failures, delay);
+			delay = main_retry_delay(streak.failures);
+			sessiond_log("SESSIOND GREETER retry failures=%u delay=%u", streak.failures, delay);
 			sleep(delay);
 			continue;
 		}
 
 		/* A greeter that ended by itself is started again. */
-		failures = 0;
+		sessiond_streak_clear(&streak);
 		if (end == SESSIOND_GREETER_ENDED)
 			continue;
 
@@ -321,7 +357,9 @@ main(
  * with the lock screen when the session that crashed showed it, and with
  * the bound of a session without a greeter behind it (one that does not
  * take the display in time is ended, and the login screen comes).
- * Returns as the last sessiond_session_run.
+ * Returns 0 when any session of the login took the display (said READY),
+ * else the last sessiond_session_run's error: a session that took the
+ * display and crashed too often is not a login that failed to start.
  */
 static int
 main_session(
@@ -330,15 +368,19 @@ main_session(
 {
 	struct sessiond_crashes crashes;
 	int bounded;
+	int took;
 	int due;
 	int error;
 
 	/* A new login starts unlocked, with no crash behind it. */
+	took = 0;
 	sessiond_crashes_clear(&crashes);
 	bounded = daemon->session_bounded;
 	daemon->session_start_locked = 0;
 	for (;;) {
 		error = sessiond_session_run(daemon, account);
+		if (daemon->session_ready)
+			took = 1;
 		if (!daemon->session_crashed || sessiond_stopping)
 			break;
 
@@ -361,7 +403,7 @@ main_session(
 	/* The next login starts unlocked, with the caller's bound. */
 	daemon->session_start_locked = 0;
 	daemon->session_bounded = bounded;
-	return error;
+	return took ? 0 : error;
 }
 
 /*
@@ -950,4 +992,216 @@ main_console_back(
 
 	/* The console is not needed again. */
 	(void)close(descriptor);
+}
+
+/*
+ * Decides what happens when the console's login is due after greeters that
+ * failed: when the last one failed for want of a GPU, the GPU is probed
+ * (main_gpu_probe) before the screen is given to the console.  A GPU that
+ * failed and is held cannot show the console either (the text console stays
+ * off the display), so it is waited for, the probes at growing intervals,
+ * until it opens, the console becomes the answer for another reason, or
+ * sessiond is stopped.  A GPU that opens starts the greeter again, once
+ * without a READY in between (sessiond_gpu_spent).  Returns the step.
+ */
+static enum main_gpu
+main_gpu_decide(
+	unsigned recoveries)
+{
+	enum sessiond_gpu_step step;
+	long long waited_from;
+	unsigned interval;
+	unsigned probes;
+	int probe_errno;
+	int last_errno;
+	int waiting;
+	int no_gpu;
+	int stopped;
+
+	/* Not a failure for want of a GPU: the console's. */
+	no_gpu = sessiond_reason_no_gpu(sessiond_greeter_last_reason());
+	if (!no_gpu)
+		return MAIN_GPU_CONSOLE;
+
+	/* A GPU that opened once and still gave no READY is not waited for again. */
+	if (sessiond_gpu_spent(recoveries)) {
+		sessiond_log("SESSIOND GPU recovery without READY recoveries=%u; the console takes over", recoveries);
+		return MAIN_GPU_CONSOLE;
+	}
+
+	/* Probes, waiting between them while the GPU is failed and held. */
+	waiting = 0;
+	waited_from = 0;
+	last_errno = MAIN_GPU_PROBE_FAILED - 1;
+	probes = 0U;
+	for (;;) {
+		probe_errno = main_gpu_probe();
+		if (sessiond_stopping)
+			return MAIN_GPU_STOP;
+		step = sessiond_gpu_next(no_gpu, probe_errno, recoveries);
+		if (step != SESSIOND_GPU_WAIT)
+			break;
+
+		/* The first wait of this failure is said once, in the log and in syslog. */
+		if (!waiting) {
+			waiting = 1;
+			waited_from = sessiond_milliseconds();
+			sessiond_log("SESSIOND GPU wait start reason=failed");
+			syslog(LOG_ERR, "no GPU could be opened and the console cannot be shown; the graphical login waits for the GPU (find what holds %s)", MAIN_DISPLAY_PATH);
+		}
+
+		/* The probe's answer when it changes. */
+		interval = sessiond_gpu_interval(probes);
+		probes++;
+		if (probe_errno != last_errno)
+			sessiond_log("SESSIOND GPU probe errno=%d next_s=%u", probe_errno, interval);
+		last_errno = probe_errno;
+
+		/* Looks again after the interval, unless sessiond is stopped. */
+		stopped = main_stop_wait((long long)interval * 1000LL);
+		if (stopped)
+			return MAIN_GPU_STOP;
+	}
+
+	/* The wait is over, whichever way. */
+	if (waiting)
+		sessiond_log("SESSIOND GPU wait end waited_ms=%lld probe_errno=%d", sessiond_milliseconds() - waited_from, probe_errno);
+
+	/* Succeeded: the greeter again, or the console. */
+	if (step == SESSIOND_GPU_GREETER) {
+		sessiond_log("SESSIOND GPU recovered: the greeter starts again");
+		return MAIN_GPU_GREETER;
+	}
+	return MAIN_GPU_CONSOLE;
+}
+
+/* Opens a path as the probe does (open is variadic, so the seam takes it through this). */
+static int
+main_probe_open(
+	const char *path,
+	int flags)
+{
+	/* The seat's display node. */
+	return open(path, flags);
+}
+
+/*
+ * Probes the display: a child process that has become the greeter's
+ * account opens the node and closes it.  Only a process that is not root
+ * is told a failed GPU that is held (root's open goes through).  The seat
+ * stays the greeter's.  Returns 0 when it opened, the errno the open ended
+ * with, or MAIN_GPU_PROBE_FAILED when the probe did not work.
+ */
+static int
+main_gpu_probe(void)
+{
+	struct sessiond_account probe_account;
+	struct passwd *found;
+	long long deadline;
+	pid_t child;
+	pid_t waited;
+	int status;
+	int error;
+
+	/* The greeter's account. */
+	found = NULL;
+	error = getpwnam_r(SESSIOND_GREETER_USER, &probe_account.passwd, probe_account.buffer, sizeof(probe_account.buffer), &found);
+	if (error != 0 || found == NULL) {
+		sessiond_log("SESSIOND GPU probe no account=%s", SESSIOND_GREETER_USER);
+		return MAIN_GPU_PROBE_FAILED;
+	}
+
+	/* The child. */
+	child = fork();
+	if (child < 0) {
+		sessiond_log("SESSIOND GPU probe fork errno=%d", errno);
+		return MAIN_GPU_PROBE_FAILED;
+	}
+	if (child == 0) {
+		(void)signal(SIGTERM, SIG_DFL);
+		(void)signal(SIGINT, SIG_DFL);
+		error = initgroups(probe_account.passwd.pw_name, probe_account.passwd.pw_gid);
+		if (error != 0)
+			_exit(MAIN_GPU_PROBE_NOACCOUNT);
+		error = setgid(probe_account.passwd.pw_gid);
+		if (error != 0)
+			_exit(MAIN_GPU_PROBE_NOACCOUNT);
+		error = setuid(probe_account.passwd.pw_uid);
+		if (error != 0)
+			_exit(MAIN_GPU_PROBE_NOACCOUNT);
+		error = sessiond_gpu_probe_open(MAIN_DISPLAY_PATH, main_probe_open);
+		if (error > MAIN_GPU_PROBE_NOACCOUNT - 1)
+			error = MAIN_GPU_PROBE_NOACCOUNT;
+		_exit(error);
+	}
+
+	/* Its end, within the limit and unless sessiond is stopped. */
+	deadline = sessiond_milliseconds() + MAIN_GPU_PROBE_LIMIT_MS;
+	for (;;) {
+		waited = waitpid(child, &status, WNOHANG);
+		if (waited == child)
+			break;
+		if (waited < 0 && errno != EINTR) {
+			sessiond_log("SESSIOND GPU probe wait errno=%d", errno);
+			return MAIN_GPU_PROBE_FAILED;
+		}
+		if (sessiond_stopping || sessiond_milliseconds() >= deadline) {
+			if (!sessiond_stopping)
+				sessiond_log("SESSIOND GPU probe timeout waited_ms=%lld", MAIN_GPU_PROBE_LIMIT_MS);
+			(void)kill(child, SIGKILL);
+			(void)waitpid(child, &status, 0);
+			return MAIN_GPU_PROBE_FAILED;
+		}
+		(void)main_stop_wait(50LL);
+	}
+
+	/* A status that is not an exit, or the child that could not become the account, is not an answer. */
+	if (!WIFEXITED(status) || WEXITSTATUS(status) == MAIN_GPU_PROBE_NOACCOUNT) {
+		sessiond_log("SESSIOND GPU probe status=%d", status);
+		return MAIN_GPU_PROBE_FAILED;
+	}
+
+	/* Succeeded: 0 or the open's errno. */
+	return WEXITSTATUS(status);
+}
+
+/*
+ * Waits up to the time for sessiond to be asked to stop.  Returns 1 when
+ * it is (the stop pipe's byte, or SIGTERM or SIGINT), 0 when the time is up.
+ */
+static int
+main_stop_wait(
+	long long milliseconds)
+{
+	struct pollfd entry;
+	struct timespec pause;
+	long long deadline;
+	long long left;
+	int stop;
+	int ready;
+
+	/* Until the time is up or sessiond is stopping. */
+	deadline = sessiond_milliseconds() + milliseconds;
+	for (;;) {
+		if (sessiond_stopping)
+			return 1;
+		left = deadline - sessiond_milliseconds();
+		if (left <= 0)
+			return 0;
+
+		/* The stop pipe wakes the wait; without one a short pause does. */
+		stop = sessiond_stop_fd();
+		if (stop < 0) {
+			pause.tv_sec = 0;
+			pause.tv_nsec = left > 100 ? 100000000L : (long)left * 1000000L;
+			(void)nanosleep(&pause, NULL);
+			continue;
+		}
+		entry.fd = stop;
+		entry.events = POLLIN;
+		entry.revents = 0;
+		ready = poll(&entry, 1, left > 1000 ? 1000 : (int)left);
+		if (ready > 0)
+			return 1;
+	}
 }
