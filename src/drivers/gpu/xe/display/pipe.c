@@ -32,6 +32,7 @@
 #include "cdclk.h"
 #include "cx0.h"
 #include "de-regs.h"
+#include "planes.h"
 #include "power-well.h"
 #include <kern/kcrt.h>
 
@@ -316,6 +317,8 @@ static uint32_t xe_pipe_transcoder(uint32_t offset, unsigned transcoder);
 static int xe_pipe_dbuf_move_planes(struct xe_de *de, struct xe_dbuf_split *split);
 static void xe_pipe_dbuf_slice(struct xe_de *de, uint32_t control, int on);
 static int xe_pipe_wait_frame(struct xe_de *de, uint32_t frame_register);
+static int xe_pipe_plane_wm_either(const struct xe_wm_pipe *pipe, int ipc, const struct gpu_display_timing *timing, uint32_t blocks, uint32_t *words);
+static void xe_pipe_plane_wm_linear(const struct xe_wm_pipe *pipe, const struct gpu_display_timing *timing, uint32_t blocks, uint32_t *words);
 
 /*
  * Turns pipe B's power well on or off.
@@ -720,16 +723,136 @@ drv_xe_pipe_buffer_off(
 }
 
 /*
+ * Works out the watermark words of pipe B's first plane for frames of
+ * either layout (linear rows or Tile4) at the mode's active size: each
+ * level, the transition, the SAGV level and its transition, from
+ * drv_xe_planes_wm() for a 4-byte surface in XE_PLANES_EITHER (field by
+ * field the larger of both layouts'), each turned off where its smallest
+ * part is more than the blocks of the plane's part.  The words are in the
+ * order of the levels 0 to XE_WM_LEVELS - 1, the transition, the SAGV level
+ * and its transition.  Returns 0 with the words, or ENOSPC when level 0 is
+ * not held, or the SAGV level is not while the pipe has a SAGV block time,
+ * or EINVAL for a mode the arithmetic refuses (the words are then left).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c (skl_compute_plane_wm(),
+ * skl_check_wm_level()).
+ */
+static int
+xe_pipe_plane_wm_either(
+	const struct xe_wm_pipe *pipe,
+	int ipc,
+	const struct gpu_display_timing *timing,
+	uint32_t blocks,
+	uint32_t *words)
+{
+	struct xe_planes_pipe plan;
+	struct xe_planes_surface surface;
+	struct xe_planes_wm wm;
+	const struct xe_wm_level *level[XE_WM_LEVELS + 3U];
+	uint32_t made[XE_WM_LEVELS + 3U];
+	unsigned index;
+	int error;
+
+	/* The pipe's facts: the watermark inputs and the mode's active size. */
+	kern_memset(&plan, 0, sizeof(plan));
+	plan.wm = *pipe;
+	plan.width = timing->h_active;
+	plan.height = timing->v_active;
+	plan.ddb_end = blocks;
+	plan.ipc = ipc;
+
+	/* The desktop on the first plane, 4 bytes a pixel, in either layout. */
+	kern_memset(&surface, 0, sizeof(surface));
+	surface.role = XE_PLANES_DESKTOP;
+	surface.plane = 1U;
+	surface.src_width = timing->h_active;
+	surface.src_height = timing->v_active;
+	surface.dst_width = timing->h_active;
+	surface.dst_height = timing->v_active;
+	surface.cpp = 4U;
+	surface.layout = XE_PLANES_EITHER;
+	error = drv_xe_planes_wm(&plan, &surface, &wm);
+	if (error != 0)
+		return error;
+
+	/* The levels, then the transition, the SAGV level and its transition. */
+	for (index = 0U; index < XE_WM_LEVELS; index++)
+		level[index] = &wm.level[index];
+	level[XE_WM_LEVELS] = &wm.trans;
+	level[XE_WM_LEVELS + 1U] = &wm.sagv;
+	level[XE_WM_LEVELS + 2U] = &wm.sagv_trans;
+
+	/* Each word, off where the plane's part cannot hold the level. */
+	for (index = 0U; index < XE_WM_LEVELS + 3U; index++) {
+		made[index] = 0U;
+		if (level[index]->enable != 0U && level[index]->min_ddb <= blocks)
+			made[index] = drv_xe_wm_word(level[index]);
+	}
+
+	/* A part that holds no level 0, or no SAGV level where the pipe has one, cannot serve the plane. */
+	if (made[0] == 0U)
+		return ENOSPC;
+	if (pipe->sagv_block_us != 0U && made[XE_WM_LEVELS + 1U] == 0U)
+		return ENOSPC;
+
+	/* Succeeded: the words. */
+	for (index = 0U; index < XE_WM_LEVELS + 3U; index++)
+		words[index] = made[index];
+	return 0;
+}
+
+/*
+ * Works out the watermark words of pipe B's first plane for linear rows
+ * alone, in the order of xe_pipe_plane_wm_either(): each level, the
+ * transition and the SAGV levels off where the blocks of the plane's part
+ * cannot hold them.
+ */
+static void
+xe_pipe_plane_wm_linear(
+	const struct xe_wm_pipe *pipe,
+	const struct gpu_display_timing *timing,
+	uint32_t blocks,
+	uint32_t *words)
+{
+	struct xe_wm_level level[XE_WM_LEVELS];
+	struct xe_wm_level other;
+	unsigned index;
+
+	/* Each level, off without a latency. */
+	for (index = 0U; index < XE_WM_LEVELS; index++) {
+		kern_memset(&level[index], 0, sizeof(level[index]));
+		if (pipe->latency_us[index] != 0U)
+			drv_xe_wm_level(pipe, timing->h_active, pipe->latency_us[index], &level[index]);
+		words[index] = drv_xe_wm_fit_word(drv_xe_wm_word(&level[index]), blocks);
+	}
+
+	/* The transition from level 0. */
+	drv_xe_wm_transition(&level[0], &other);
+	words[XE_WM_LEVELS] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks);
+
+	/* The SAGV level, and its transition. */
+	kern_memset(&other, 0, sizeof(other));
+	if (pipe->sagv_block_us != 0U)
+		drv_xe_wm_level(pipe, timing->h_active, pipe->sagv_block_us + pipe->latency_us[0], &other);
+	words[XE_WM_LEVELS + 1U] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks);
+	drv_xe_wm_transition(&other, &other);
+	words[XE_WM_LEVELS + 2U] = drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks);
+}
+
+/*
  * Points pipe B's first plane at a frame: its part of the display buffer
  * (all of slices 2 and 3), its watermarks for the mode, its layout, and
- * its surface last (which arms it).
+ * its surface last (which arms it).  The watermarks are for either layout
+ * of a frame (linear rows or Tile4) when they fit the part; else for linear
+ * rows alone, and the plane must not be flipped to a Tile4 frame.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/skl_universal_plane.c
  * (icl_plane_update_noarm(), icl_plane_update_arm()), skl_watermark.c
  * (skl_write_plane_wm(), skl_ddb_entry_write()).
  */
-void
+int
 drv_xe_pipe_plane(
 	struct xe_de *de,
 	const struct gpu_display_timing *timing,
@@ -738,11 +861,12 @@ drv_xe_pipe_plane(
 	int rgbx)
 {
 	struct xe_wm_pipe pipe;
-	struct xe_wm_level level[XE_WM_LEVELS];
-	struct xe_wm_level other;
+	uint32_t words[XE_WM_LEVELS + 3U];
 	uint32_t blocks;
 	uint32_t control;
 	unsigned index;
+	int ipc;
+	int either;
 
 	/* What the watermarks are computed from. */
 	kern_memset(&pipe, 0, sizeof(pipe));
@@ -754,25 +878,26 @@ drv_xe_pipe_plane(
 	pipe.pixel_rate_khz = timing->pixel_khz;
 	pipe.htotal = timing->h_active + timing->h_front + timing->h_sync + timing->h_back;
 
+	/* Whether isochronous priority control is on, which decides whether the transition levels are computed. */
+	ipc = (drv_xe_de_read(de, XE_DE_ARB_CONTROL2) & XE_DE_IPC_ENABLE) != 0U;
+
 	/* The part: both slices of pipe B's half, counted from slice 2. */
 	blocks = 2U * XE_DBUF_SLICE_BLOCKS;
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_BUFFER), (blocks - 1U) << XE_DE_BUFFER_END_SHIFT);
 
-	/* Each level, the transition and the SAGV levels, off where the part cannot hold them. */
-	for (index = 0U; index < XE_WM_LEVELS; index++) {
-		kern_memset(&level[index], 0, sizeof(level[index]));
-		if (pipe.latency_us[index] != 0U)
-			drv_xe_wm_level(&pipe, timing->h_active, pipe.latency_us[index], &level[index]);
-		drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM + index * 4U), drv_xe_wm_fit_word(drv_xe_wm_word(&level[index]), blocks));
+	/* The words for either layout when they fit the part; else those for linear rows. */
+	either = 1;
+	if (xe_pipe_plane_wm_either(&pipe, ipc, timing, blocks, words) != 0) {
+		either = 0;
+		xe_pipe_plane_wm_linear(&pipe, timing, blocks, words);
 	}
-	drv_xe_wm_transition(&level[0], &other);
-	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_TRANS), drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks));
-	kern_memset(&other, 0, sizeof(other));
-	if (pipe.sagv_block_us != 0U)
-		drv_xe_wm_level(&pipe, timing->h_active, pipe.sagv_block_us + pipe.latency_us[0], &other);
-	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV), drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks));
-	drv_xe_wm_transition(&other, &other);
-	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV_TRANS), drv_xe_wm_fit_word(drv_xe_wm_word(&other), blocks));
+
+	/* Each level, the transition and the SAGV levels. */
+	for (index = 0U; index < XE_WM_LEVELS; index++)
+		drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM + index * 4U), words[index]);
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_TRANS), words[XE_WM_LEVELS]);
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV), words[XE_WM_LEVELS + 1U]);
+	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_WM_SAGV_TRANS), words[XE_WM_LEVELS + 2U]);
 
 	/* The memory bus credits of a split bus. */
 	drv_xe_de_write(de, xe_pipe_b(XE_PIPE_DBOX), XE_MBUS_DBOX | XE_MBUS_DBOX_A_SPLIT);
@@ -790,6 +915,9 @@ drv_xe_pipe_plane(
 		control |= XE_DE_PLANE_RGB_ORDER;
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_CONTROL), control);
 	drv_xe_de_write(de, xe_pipe_b(XE_DE_PLANE_SURFACE), ggtt_address & XE_DE_PLANE_SURFACE_MASK);
+
+	/* Succeeded: whether the watermarks are for either layout. */
+	return either;
 }
 
 /* Flips pipe B's first plane: the order, then the surface (which arms it). */

@@ -50,9 +50,12 @@
  * vertical blank.  The shared frames are given back when the output goes
  * dark.
  *
- * XXX: pipe B's watermarks are computed for linear rows; a Tile4 frame
- * fetches in other bursts and may need more (an underrun shows as a torn
- * or flickering picture), as on the panel.
+ * Pipe B's first plane has watermarks for either layout of a frame (a Tile4
+ * frame fetches in other bursts and may need more than linear rows: an
+ * underrun shows as a torn or flickering picture) when they fit its part of
+ * the display buffer; else for linear rows alone, and a Tile4 frame is then
+ * copied instead of scanned out where it lies
+ * (drv_xe_outputs_tile4_scanout()).
  */
 
 #include "outputs.h"
@@ -431,17 +434,19 @@ drv_xe_outputs_count(
 
 /*
  * Reports whether pipe B's first plane scans a Tile4 frame out where it
- * lies on watermarks made for it.  Its words are still made for linear
- * rows alone, so not yet.
+ * lies on watermarks made for it: no lit output's plane has words for
+ * linear rows alone (outputs.h).
  */
 bool
 drv_xe_outputs_tile4_scanout(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	/* Without outputs no external plane limits the layouts. */
+	if (device->outputs == NULL)
+		return true;
 
-	/* XXX p019-5w */
-	return false;
+	/* The words the latest lighting made. */
+	return __atomic_load_n(&device->outputs->linear_only, __ATOMIC_RELAXED) == 0U;
 }
 
 /*
@@ -2212,6 +2217,7 @@ xe_outputs_show(
 	const char *refusal;
 	uint32_t surface;
 	uint32_t stride_field;
+	int direct;
 	int rgbx;
 	int error;
 
@@ -2229,8 +2235,15 @@ xe_outputs_show(
 		return EIO;
 	}
 
+	/* A Tile4 frame is scanned out where it lies only on watermarks made for either layout; on linear rows' it is copied. */
+	direct = (flags & GPU_DISPLAY_PRESENT_BLOB) != 0U;
+	if (direct && layout->tile4 != 0 && outputs->linear_only != 0U) {
+		direct = 0;
+		xe_outputs_way(outputs, output, 2U, "the plane's watermarks are for linear rows");
+	}
+
 	/* A shared frame the plane reads where it lies is scanned out directly. */
-	if ((flags & GPU_DISPLAY_PRESENT_BLOB) != 0U) {
+	if (direct) {
 		error = drv_xe_direct_frame(&outputs->direct,
 					    frame,
 					    layout,
@@ -2308,11 +2321,17 @@ xe_outputs_plane_on(
 	struct xe_outputs *outputs)
 {
 	uint32_t surface;
+	int either;
 
-	/* The plane on the first buffer, in the frame's byte order. */
+	/* The plane on the first buffer, in the frame's byte order, on watermarks for either layout when they fit its part. */
 	surface = (uint32_t)outputs->buffers[0].ggtt_address;
-	drv_xe_pipe_plane(outputs->de, &outputs->timing, surface, outputs->buffer_stride, outputs->rgbx);
+	either = drv_xe_pipe_plane(outputs->de, &outputs->timing, surface, outputs->buffer_stride, outputs->rgbx);
 	outputs->steps |= XE_LIT_PLANE;
+
+	/* Words for linear rows alone: Tile4 frames are copied while this output is lit. */
+	__atomic_store_n(&outputs->linear_only, either == 0 ? 1U : 0U, __ATOMIC_RELAXED);
+	if (either == 0)
+		kern_logf("xe: outputs: the first plane's watermarks for either layout do not fit its part in %ux%u; frames in Tile4 are copied\n", outputs->timing.h_active, outputs->timing.v_active);
 
 	/* The first buffer armed, its latch not yet seen; the second is the back one. */
 	outputs->armed_surface = surface & XE_DE_PLANE_SURFACE_MASK;
@@ -2400,6 +2419,7 @@ xe_outputs_off(
 	outputs->armed_surface = 0U;
 	outputs->armed_latched = 0U;
 	outputs->way = 0U;
+	__atomic_store_n(&outputs->linear_only, 0U, __ATOMIC_RELAXED);
 
 	/* The output's user of the device goes with it, the last thing: nothing is lit, so the device may sleep. */
 	if ((steps & XE_LIT_USER) != 0U)

@@ -74,11 +74,19 @@
  * the scalers have no live copy: a write that is read back is the value
  * written, and the plane's live surface shows they latched.
  *
- * XXX: the panel's DBUF share and watermarks stay the firmware's (less the
- * cursor's part at its end), made for a linear 32-bit surface of the
- * plane's extent.  A Tile4 frame
- * fetches in other bursts and may need more; an underrun shows as a torn
- * or flickering picture.
+ * The first plane's watermarks a lease gives it are for either layout of a
+ * frame (drv_xe_planes_wm() with XE_PLANES_EITHER: field by field the larger
+ * of linear rows' and Tile4's, which fetches in other bursts and may need
+ * more), made for the extent frames are shown at, when they fit the plane's
+ * part of the display buffer as the firmware left it (less the cursor's
+ * part at its end).  The panel's switch writes them with the pipe's source
+ * and a lease on the firmware's own extent (the same source) writes them
+ * where it begins.  Words that do not fit leave the plane on words for
+ * linear rows alone (the switch's own, or the firmware's), and a Tile4
+ * frame is then copied instead of scanned out where it lies
+ * (drv_xe_native_tile4_scanout()); an underrun shows as a torn or
+ * flickering picture.  The firmware's source with a pipe scaler, or a
+ * scaled plane, keeps the firmware's words.
  */
 
 #include "native.h"
@@ -445,6 +453,14 @@ struct xe_native {
 	unsigned panel_mode;
 	uint32_t fw_wm[XE_NATIVE_WM_WORDS];
 	uint32_t panel_wm[XE_NATIVE_WM_WORDS];
+
+	/*
+	 * Whether the first plane's words a lease gives it are for either
+	 * layout (the latest computation of them fit the plane's part; 0:
+	 * linear rows alone).  Written under the lease mutex and read without a
+	 * lock by drv_xe_native_tile4_scanout().
+	 */
+	unsigned tile4_wm;
 	struct mutex plane_lock;
 	struct mutex cursor_lock;
 	struct spinlock window_lock;
@@ -703,6 +719,9 @@ static void xe_native_restore(struct xe_native *native);
 static void xe_native_restore_plane(struct xe_native *native);
 static void xe_native_restore_panel(struct xe_native *native);
 static void xe_native_enter_panel(struct xe_native *native);
+static int xe_native_either_wm(struct xe_native *native, uint32_t blocks, uint32_t *words);
+static int xe_native_lease_wm(struct xe_native *native, uint32_t blocks, uint32_t *words);
+static void xe_native_same_wm(struct xe_native *native);
 static void xe_native_panel_writes(struct xe_native *native);
 static int xe_native_window_enter(struct xe_native *native, const struct xe_native_evade *evade, int active_only);
 static int xe_native_window_exit(struct xe_native *native, int say);
@@ -837,6 +856,7 @@ drv_xe_native_init(
 	struct xe_native *native;
 	struct xe_memory *memory;
 	struct xe_de probe;
+	uint32_t unused[XE_NATIVE_WM_WORDS];
 	uint32_t pixel_rate;
 	int reason;
 	int window;
@@ -989,9 +1009,9 @@ drv_xe_native_init(
 	/* What the first plane's watermarks are computed from: the panel's switch and the overlay's planes (drv_xe_native_planes_pipe()) both need it. */
 	xe_native_wm_inputs(native);
 
-	/* The switch needs the first plane's part (less the cursor's) to hold the panel's watermarks; if not, the firmware's source stays. */
+	/* The switch needs the first plane's part (less the cursor's) to hold the panel's watermarks (for either layout when they fit, else for linear rows); if not, the firmware's source stays. */
 	if (native->panel.decision == XE_PANEL_SWITCH) {
-		error = drv_xe_native_panel_wm(&native->wm_pipe, native->width, xe_native_plane_blocks(native), native->panel_wm);
+		error = xe_native_lease_wm(native, xe_native_plane_blocks(native), native->panel_wm);
 		if (error != 0) {
 			xe_native_free_buffers(native);
 			xe_native_keep_source(native, XE_PANEL_NO_ROOM);
@@ -1011,6 +1031,10 @@ drv_xe_native_init(
 			}
 		}
 	}
+
+	/* The firmware's own source keeps its words until a lease; what the lease will give is worked out now, for the answer drv_xe_native_tile4_scanout() gives before one. */
+	if (native->panel.decision == XE_PANEL_SAME)
+		(void)xe_native_either_wm(native, xe_native_plane_blocks(native), unused);
 
 	/* The display buffer and the watermarks as the start leaves them, after the cursor's part was planned: what the cold light writes back. */
 	xe_native_read_rest(native);
@@ -1053,17 +1077,20 @@ drv_xe_native_ready(
 
 /*
  * Reports whether the panel's first plane scans a Tile4 frame out where it
- * lies on watermarks made for it.  The first plane's words are still made
- * for linear rows alone, so not yet.
+ * lies on watermarks made for it: the native display flips, and the words
+ * the lease gives the plane were last made for either layout and fit its
+ * part (native.h).
  */
 bool
 drv_xe_native_tile4_scanout(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	/* Without the native display, or after its flips failed, no. */
+	if (!drv_xe_native_ready(device))
+		return false;
 
-	/* XXX p019-5w */
-	return false;
+	/* The latest computation's answer. */
+	return __atomic_load_n(&device->native->tile4_wm, __ATOMIC_RELAXED) != 0U;
 }
 
 /*
@@ -1513,6 +1540,10 @@ drv_xe_native_lease_start(
 	/* The pipe goes to the panel's extent when that is planned and not done. */
 	if (native->failed == 0U && native->panel.decision == XE_PANEL_SWITCH && native->panel_mode == 0U)
 		xe_native_enter_panel(native);
+
+	/* The firmware's own source gets the lease's watermarks, which the first frame's surface arms. */
+	if (native->failed == 0U && native->panel.decision == XE_PANEL_SAME)
+		xe_native_same_wm(native);
 }
 
 /*
@@ -1549,8 +1580,8 @@ drv_xe_native_present(
 		return EIO;
 	}
 
-	/* A shared frame the plane reads where it lies is scanned out directly. */
-	if ((request->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U) {
+	/* A shared frame the plane reads where it lies is scanned out directly; a Tile4 one only on watermarks made for either layout, else it is copied. */
+	if ((request->flags & GPU_DISPLAY_PRESENT_BLOB) != 0U && (layout->tile4 == 0 || native->tile4_wm != 0U)) {
 		error = xe_native_direct(native, frame, layout, &surface);
 		if (error == 0) {
 			xe_native_arm(native, surface, layout->stride, layout->format, layout->tile4);
@@ -4842,9 +4873,9 @@ xe_native_enter_panel(
 	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
 		native->fw_wm[index] = drv_xe_de_read(&native->de, xe_native_wm_register(index) + native->plane_offset);
 
-	/* The panel's watermark words for the part the plane has now. */
+	/* The panel's watermark words for the part the plane has now: for either layout when they fit, else for linear rows. */
 	blocks = xe_native_plane_blocks(native);
-	error = drv_xe_native_panel_wm(&native->wm_pipe, native->width, blocks, native->panel_wm);
+	error = xe_native_lease_wm(native, blocks, native->panel_wm);
 	if (error != 0) {
 		xe_native_fail(native, "the panel's watermarks do not fit the plane's buffer");
 		return;
@@ -4877,6 +4908,155 @@ xe_native_enter_panel(
 
 	/* Two frames at the new extent are watched. */
 	xe_native_underrun_end(native, "switch to", native->width, native->height, native->panel_wm[0], native->panel_wm[XE_NATIVE_WM_SAGV], blocks);
+}
+
+/*
+ * Works out the first plane's watermark words for frames of either layout
+ * (linear rows or Tile4) at the extent frames are shown at, and keeps
+ * whether they fit.  Each level, the transition, the SAGV level and its
+ * transition is made by drv_xe_planes_wm() for the desktop surface in
+ * XE_PLANES_EITHER (field by field the larger of both layouts'), and is
+ * turned off where its smallest part (min_ddb) is more than the plane's
+ * part of the given blocks.  Returns 0 with the words (and tile4_wm 1), or
+ * ENOSPC when level 0 does not fit, or the SAGV level does not while the
+ * pipe has a SAGV block time, or EINVAL for inputs the arithmetic refuses
+ * (the words are left, tile4_wm 0 and a line says it).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c (skl_compute_plane_wm(),
+ * skl_check_wm_level(): a level whose smallest part is larger than the
+ * part is off).
+ */
+static int
+xe_native_either_wm(
+	struct xe_native *native,
+	uint32_t blocks,
+	uint32_t *words)
+{
+	struct xe_planes_pipe pipe;
+	struct xe_planes_surface surface;
+	struct xe_planes_wm wm;
+	const struct xe_wm_level *level[XE_NATIVE_WM_WORDS];
+	uint32_t made[XE_NATIVE_WM_WORDS];
+	unsigned index;
+	int error;
+
+	/* The pipe's facts: the watermark inputs, the extent, and whether isochronous priority control is on (as the overlay's plan reads it). */
+	kern_memset(&pipe, 0, sizeof(pipe));
+	pipe.wm = native->wm_pipe;
+	pipe.width = native->width;
+	pipe.height = native->height;
+	pipe.ddb_end = blocks;
+	pipe.ipc = (drv_xe_de_read(&native->de, XE_DE_ARB_CONTROL2) & XE_DE_IPC_ENABLE) != 0U;
+
+	/* The desktop on the first plane, 4 bytes a pixel, in either layout. */
+	kern_memset(&surface, 0, sizeof(surface));
+	surface.role = XE_PLANES_DESKTOP;
+	surface.plane = 1U;
+	surface.src_width = native->width;
+	surface.src_height = native->height;
+	surface.dst_width = native->width;
+	surface.dst_height = native->height;
+	surface.cpp = 4U;
+	surface.layout = XE_PLANES_EITHER;
+	error = drv_xe_planes_wm(&pipe, &surface, &wm);
+
+	/* The levels in the order of XE_NATIVE_WM_*. */
+	for (index = 0U; index < XE_WM_LEVELS; index++)
+		level[index] = &wm.level[index];
+	level[XE_NATIVE_WM_TRANS] = &wm.trans;
+	level[XE_NATIVE_WM_SAGV] = &wm.sagv;
+	level[XE_NATIVE_WM_SAGV_TRANS] = &wm.sagv_trans;
+
+	/* Each word, off where the plane's part cannot hold the level. */
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++) {
+		made[index] = 0U;
+		if (error == 0 && level[index]->enable != 0U && level[index]->min_ddb <= blocks)
+			made[index] = drv_xe_wm_word(level[index]);
+	}
+
+	/* A part that holds no level 0, or no SAGV level where the pipe has one, cannot serve the plane. */
+	if (error == 0 && made[0] == 0U)
+		error = ENOSPC;
+	if (error == 0 && native->wm_pipe.sagv_block_us != 0U && made[XE_NATIVE_WM_SAGV] == 0U)
+		error = ENOSPC;
+
+	/* Fits: the words are made. */
+	if (error == 0) {
+		for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+			words[index] = made[index];
+		__atomic_store_n(&native->tile4_wm, 1U, __ATOMIC_RELAXED);
+		return 0;
+	}
+
+	/* The plane stays on words for linear rows alone; Tile4 frames are copied. */
+	__atomic_store_n(&native->tile4_wm, 0U, __ATOMIC_RELAXED);
+	kern_logf("xe: display: the first plane's watermarks for either layout do not fit its %u blocks (%d); frames in Tile4 are copied\n", (unsigned)blocks, error);
+	return error;
+}
+
+/*
+ * Works out the first plane's words for the panel's switch: those for
+ * linear rows (drv_xe_native_panel_wm(), which the switch needs to fit),
+ * replaced by those for either layout when they fit too.  Returns 0, or
+ * the linear words' ENOSPC.
+ */
+static int
+xe_native_lease_wm(
+	struct xe_native *native,
+	uint32_t blocks,
+	uint32_t *words)
+{
+	uint32_t either[XE_NATIVE_WM_WORDS];
+	unsigned index;
+	int error;
+
+	/* The words for linear rows, which the panel needs in any case. */
+	error = drv_xe_native_panel_wm(&native->wm_pipe, native->width, blocks, words);
+	if (error != 0) {
+		__atomic_store_n(&native->tile4_wm, 0U, __ATOMIC_RELAXED);
+		return error;
+	}
+
+	/* The words for either layout, when they fit the part, are the ones written. */
+	error = xe_native_either_wm(native, blocks, either);
+	if (error == 0) {
+		for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+			words[index] = either[index];
+	}
+
+	/* Succeeded: the words. */
+	return 0;
+}
+
+/*
+ * Writes the first plane's words for either layout where the lease is on
+ * the firmware's own source (the same extent, no switch).  They are not
+ * armed here: the first frame's surface (or the lease's end, which arms the
+ * firmware's) latches them.  The lease's end leaves them: words for either
+ * layout suit the firmware's linear framebuffer too (each enabled level
+ * holds at least as many blocks).  Words that do not fit leave the plane's
+ * own, which whoever moved its part (the display buffer's split, the cold
+ * light) fit to the part.
+ */
+static void
+xe_native_same_wm(
+	struct xe_native *native)
+{
+	uint32_t words[XE_NATIVE_WM_WORDS];
+	unsigned index;
+	int error;
+
+	/* The words for either layout; none that fit leaves the plane's own. */
+	error = xe_native_either_wm(native, xe_native_plane_blocks(native), words);
+	if (error != 0)
+		return;
+
+	/* The first plane's words are written by one holder at a time. */
+	drv_xe_native_plane_hold(native->device);
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+		drv_xe_de_write(&native->de, xe_native_wm_register(index) + native->plane_offset, words[index]);
+	drv_xe_native_plane_release(native->device);
 }
 
 /*
@@ -6944,11 +7124,13 @@ xe_native_replay(
 	/* The pipe at the panel's extent, then the refresh, then the frame. */
 	if (native->held_panel_mode != 0U && native->panel_mode == 0U)
 		xe_native_enter_panel(native);
+	else if (native->failed == 0U && native->panel.decision == XE_PANEL_SAME)
+		xe_native_same_wm(native);
 	if (native->failed == 0U && native->refreshes.count >= 2U && native->held_refresh_millihz != 0U) {
 		if (xe_native_refresh_find(native, native->held_refresh_millihz, &found) == 0 && found != native->refresh_index)
 			(void)xe_native_refresh_to(native, found);
 	}
-	if (native->failed == 0U && native->held_frame_valid != 0U) {
+	if (native->failed == 0U && native->held_frame_valid != 0U && (native->held_tile4 == 0U || native->tile4_wm != 0U)) {
 		xe_native_arm(native, native->held_surface, native->held_stride, native->held_format, (int)native->held_tile4);
 
 		/* The buffer the plane does not show is the other one. */

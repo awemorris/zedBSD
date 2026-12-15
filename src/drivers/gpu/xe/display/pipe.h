@@ -284,9 +284,13 @@ drv_xe_pipe_buffer_off(
 /*
  * Points pipe B's first plane at a linear 32-bit frame in the GGTT, with
  * the display buffer slices 2 and 3 and watermarks for the mode, and
- * enables it.  rgbx says R in the low byte.
+ * enables it.  rgbx says R in the low byte.  The watermarks are those for
+ * either layout of a frame (linear rows or Tile4, drv_xe_planes_wm() in
+ * XE_PLANES_EITHER) when they fit the plane's part; else those for linear
+ * rows alone.  Returns nonzero for the first, 0 for the second (a Tile4
+ * frame must then not be flipped to).
  */
-void
+int
 drv_xe_pipe_plane(
 	struct xe_de *de,
 	const struct gpu_display_timing *timing,
