@@ -25,6 +25,7 @@
 
 #include "fallback-rules.h"
 
+#include <string.h>
 #include <sys/wait.h>
 
 /*
@@ -87,6 +88,30 @@ sessiond_console_due(
 
 	/* Succeeded: another greeter is tried. */
 	return 0;
+}
+
+/*
+ * Tells whether the line a greeter wrote about its end says it failed
+ * because no GPU could be opened: a compositor's KWL EXIT line with error
+ * 19 (ENODEV, what the compositor ends with when its wait for a GPU gave
+ * up).  Any other end, a stop (4) or another failure (5), is not.
+ */
+int
+sessiond_reason_no_gpu(
+	const char *line)
+{
+	/* No line, no reason. */
+	if (line == NULL)
+		return 0;
+
+	/* The exit line with the error's number as a whole word. */
+	if (strstr(line, "KWL EXIT") == NULL)
+		return 0;
+	if (strstr(line, " error=19 ") == NULL)
+		return 0;
+
+	/* Succeeded: it is the lack of a GPU. */
+	return 1;
 }
 
 /*
