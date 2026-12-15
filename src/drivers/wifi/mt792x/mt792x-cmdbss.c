@@ -13,7 +13,9 @@
  * the whole payload fits, so a refused call writes nothing.  The unified
  * commands (device, BSS and station-record updates) are lists of tag-length
  * values after a small request header; the station-record update also nests
- * a second list for the wireless table entry.  Only connac2 is built.
+ * a second list for the wireless table entry.  Connac3 builds the same
+ * commands as one flat list of tag-length-values each (no wireless table
+ * entry), and its EDCA command is a unified command.
  */
 
 #include <stddef.h>
@@ -609,6 +611,185 @@
 #define AIFSN_MAX 15U
 
 /*
+ * The connac3 BSS update.
+ *
+ * The request header is the BSS index, a reserved byte and the 16-bit count
+ * of the tag-length-values that follow (the same shape as the EDCA request).
+ * The tags are SEC 16, RATE 11, IFS_TIME 23, MLD 26 and 11V_MBSSID 6, next to
+ * the BASIC, RLM, BSS_COLOR, HE_BASIC and QBSS ones above.
+ *
+ * SEC (8 bytes): authentication mode, encryption status, cipher.  An open
+ * BSS is mode 0, status 1, cipher 0; a WPA2-PSK BSS with CCMP is mode 7,
+ * status 6, cipher 4.
+ *
+ * RATE (16 bytes): basic rate word at 6, short-preamble flag at 12, fixed
+ * rate indexes of broadcast and multicast frames at 13 and 14.  The basic
+ * rates are the four CCK and eight OFDM rates of 2.4 GHz (0x000f), or the
+ * 6, 12 and 24 Mbit/s OFDM rates (0x0540) of 5 GHz.  The fixed rate index is
+ * the band's lowest mandatory rate: 11 (1 Mbit/s) on 2.4 GHz, 15 (6 Mbit/s)
+ * on 5 GHz.
+ *
+ * MLD (20 bytes): the "no MLD" form: group id 0xff at 4, own id (BSS index +
+ * 32) at 5, the interface's address at 6, remap id 0xff at 12, link id 0xff
+ * at 13.
+ *
+ * IFS_TIME (20 bytes): slot-valid flag at 4 and slot time at 8, in
+ * microseconds.
+ *
+ * 11V_MBSSID (8 bytes): the three fields of an access point that is not part
+ * of a multiple-BSSID set are all 0.
+ *
+ * The connac3 BASIC differs from connac2's in the band index (byte 7), the
+ * connection state (1 while the BSS is not connected), the station index (the
+ * access point's), the non-HT PHY (a PHY type number) and the link index.
+ * The RLM tag-length-value has the band at 12, the secondary offset at 11 and
+ * the HT operation at 10 (no short-slot byte).
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.h (struct bss_rate_tlv, struct bss_mld_tlv, struct
+ * bss_ifs_time_tlv, struct bss_rlm_tlv), mt7925/mcu.c
+ * (mt7925_mcu_bss_sec_tlv, mt7925_mcu_bss_rate_tlv,
+ * mt7925_mcu_bss_mld_tlv, mt7925_mcu_bss_ifs_time_tlv,
+ * mt7925_mcu_bss_rlm_tlv, mt7925_mcu_bss_color_tlv), mt7925/mt7925.h
+ * (MODE_OPEN, MODE_WPA2_PSK), mt7925/mcu.h (CONNAC3_CIPHER_AES_CCMP) and
+ * mt76_connac_mcu.h (UNI_BSS_INFO_*, PHY_TYPE_ERP_INDEX,
+ * PHY_TYPE_OFDM_INDEX, HR_DSSS_ERP_BASIC_RATE, OFDM_BASIC_RATE).
+ */
+#define BSS3_REQUEST_COUNT 2U
+#define BSS3_TAG_MBSSID 6U
+#define BSS3_TAG_RATE 11U
+#define BSS3_TAG_SEC 16U
+#define BSS3_TAG_IFS_TIME 23U
+#define BSS3_TAG_MLD 26U
+#define BSS3_SEC_BYTES 8U
+#define BSS3_SEC_MODE 4U
+#define BSS3_SEC_STATUS 5U
+#define BSS3_SEC_CIPHER 6U
+#define BSS3_SEC_MODE_OPEN 0U
+#define BSS3_SEC_STATUS_OPEN 1U
+#define BSS3_SEC_CIPHER_NONE 0U
+#define BSS3_SEC_MODE_WPA2_PSK 7U
+#define BSS3_SEC_STATUS_WPA2 6U
+#define BSS3_SEC_CIPHER_CCMP 4U
+#define BSS3_RATE_BYTES 16U
+#define BSS3_RATE_BASIC 6U
+#define BSS3_RATE_SHORT_PREAMBLE 12U
+#define BSS3_RATE_BROADCAST 13U
+#define BSS3_RATE_MULTICAST 14U
+#define BSS3_BASIC_RATE_2GHZ 0x000fU
+#define BSS3_BASIC_RATE_5GHZ 0x0540U
+#define BSS3_FIXED_RATE_2GHZ 11U
+#define BSS3_FIXED_RATE_5GHZ 15U
+#define BSS3_MLD_BYTES 20U
+#define BSS3_MLD_GROUP 4U
+#define BSS3_MLD_OWN 5U
+#define BSS3_MLD_ADDRESS 6U
+#define BSS3_MLD_REMAP 12U
+#define BSS3_MLD_LINK 13U
+#define BSS3_MLD_NONE 0xffU
+#define BSS3_MLD_OWN_BASE 32U
+#define BSS3_IFS_BYTES 20U
+#define BSS3_IFS_SLOT_VALID 4U
+#define BSS3_IFS_SLOT_TIME 8U
+#define BSS3_SLOT_TIME_SHORT 9U
+#define BSS3_MBSSID_BYTES 8U
+#define BSS3_RLM_HT_OPERATION 10U
+#define BSS3_RLM_SECONDARY 11U
+#define BSS3_RLM_BAND 12U
+#define BSS3_RLM_BAND_2GHZ 1U
+#define BSS3_RLM_BAND_5GHZ 2U
+#define BSS3_PHY_TYPE_ERP_INDEX 1U
+#define BSS3_PHY_TYPE_OFDM_INDEX 3U
+
+/*
+ * The connac3 station record tags and TLVs.
+ *
+ * The tags are MLD 0x20, MLD_OFF 0x23, REMOVE 0x25, KEY_V3 0x27 and
+ * HDR_TRANS 0x2b, next to the ones above.
+ *
+ * PHY (12 bytes) adds the RTS policy at 8 and the maximum A-MPDU length at
+ * 10 to the connac2 layout.  STATE (16 bytes): the state at 4, a 32-bit flag
+ * word at 8, the VHT operating mode at 12 and an action byte at 13.  MLD
+ * (28 bytes): the peer address at 4, primary id at 10, secondary id at 12,
+ * station id at 14, link count at 16, then two link slots of 4 bytes at 20
+ * and 24 (station id, BSS index).  HDR_TRANS (8 bytes): from-DS at 4, to-DS
+ * at 5 and "receive header translation off" at 6.  REMOVE (8 bytes): the
+ * action at 4.  MLD_OFF is a tag-length-value header alone.
+ *
+ * KEY_V3 (68 bytes): the install flag at 4, transmit-key flag at 5, key type
+ * at 6, authenticator flag at 7, peer address at 8, BSS index at 14, cipher
+ * at 15, key index at 16, key length at 17, table index at 18, management
+ * protection at 19, the key at 20 (32 bytes) and the receive sequence at 52
+ * (16 bytes).  The cipher is CCMP (4), the key 16 bytes long.
+ *
+ * BA (16 bytes): TID at 4, type at 5, A-MSDU flag at 6, enable bits at 7,
+ * start sequence at 8, window at 10, RDD flag at 12.
+ *
+ * EDCA (12 bytes per category): the queue number at 4, the set mask (0x0f,
+ * all four values) at 5, the exponents at 6 and 7, TXOP at 8 and AIFS at 10.
+ * The queue numbers are voice 0, video 1, best effort 2, background 3.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.h (STA_REC_MLD, STA_REC_MLD_OFF, STA_REC_REMOVE,
+ * STA_REC_KEY_V3, STA_REC_HDR_TRANS, struct sta_rec_phy, struct
+ * sta_rec_remove), mt7925/mcu.h (struct sta_rec_mld, struct
+ * sta_rec_hdr_trans, struct sta_rec_sec_uni, struct sta_rec_ba_uni, struct
+ * edca, CONNAC3_CIPHER_AES_CCMP) and mt7925/mcu.c (the version 2 state
+ * record, mt7925_mcu_sta_key_tlv, mt7925_mcu_set_tx).
+ */
+#define STATION3_TAG_MLD 0x20U
+#define STATION3_TAG_MLD_OFF 0x23U
+#define STATION3_TAG_REMOVE 0x25U
+#define STATION3_TAG_KEY 0x27U
+#define STATION3_TAG_HDR_TRANS 0x2bU
+#define STATION3_PHY_RTS_POLICY 8U
+#define STATION3_PHY_MAX_AMPDU 10U
+#define STATION3_STATE_BYTES 16U
+#define STATION3_STATE_VALUE 4U
+#define STATION3_STATE_VHT_MODE 12U
+#define STATION3_MLD_BYTES 28U
+#define STATION3_MLD_ADDRESS 4U
+#define STATION3_MLD_PRIMARY 10U
+#define STATION3_MLD_SECONDARY 12U
+#define STATION3_MLD_STATION 14U
+#define STATION3_MLD_LINK_COUNT 16U
+#define STATION3_MLD_LINK 20U
+#define STATION3_MLD_LINK_BSS 2U
+#define STATION3_HDR_TRANS_BYTES 8U
+#define STATION3_HDR_TRANS_TO_DS 5U
+#define STATION3_HDR_TRANS_NO_RX 6U
+#define STATION3_REMOVE_BYTES 8U
+#define STATION3_KEY_BYTES 68U
+#define STATION3_KEY_ADD 4U
+#define STATION3_KEY_TX 5U
+#define STATION3_KEY_TYPE 6U
+#define STATION3_KEY_PEER 8U
+#define STATION3_KEY_BSS 14U
+#define STATION3_KEY_CIPHER 15U
+#define STATION3_KEY_INDEX 16U
+#define STATION3_KEY_LENGTH 17U
+#define STATION3_KEY_WCID 18U
+#define STATION3_KEY_MGMT_PROTECT 19U
+#define STATION3_KEY_BYTES_AT 20U
+#define STATION3_KEY_CIPHER_CCMP 4U
+#define STATION3_BA_BYTES 16U
+#define STATION3_BA_TID 4U
+#define STATION3_BA_TYPE 5U
+#define STATION3_BA_ENABLE 7U
+#define STATION3_BA_SEQUENCE 8U
+#define STATION3_BA_WINDOW 10U
+#define EDCA3_TAG 0U
+#define EDCA3_BYTES 12U
+#define EDCA3_QUEUE 4U
+#define EDCA3_SET 5U
+#define EDCA3_CW_MIN 6U
+#define EDCA3_CW_MAX 7U
+#define EDCA3_TXOP 8U
+#define EDCA3_AIFS 10U
+#define EDCA3_SET_ALL 0x0fU
+#define COMMAND_UNI_EDCA 0x04U
+
+/*
  * The limits of the inputs.
  *
  * A BA session has a window of at most 255 frames and the sequence numbers
@@ -665,9 +846,36 @@ static uint32_t he_flags(const uint8_t *mac, const uint8_t *phy);
 static uint8_t phy_type_of(const struct mt792x_sta_caps *caps);
 static uint8_t ampdu_byte(const struct mt792x_sta_caps *caps);
 static uint16_t ra_legacy_word(uint16_t rates);
-static int station_info_check(const struct mt792x_sta_info *info);
-static int bss_info_check(const struct mt792x_bss_info *info);
+static int station_info_check(enum mt792x_gen gen, const struct mt792x_sta_info *info);
+static int bss_info_check(enum mt792x_gen gen, const struct mt792x_bss_info *info);
 static int edca_info_check(const struct mt792x_edca_info *info);
+static uint8_t *counted_tlv_add(struct payload *payload, uint16_t tag, size_t bytes);
+static void bss_qbss_fill(uint8_t *tlv, const struct mt792x_bss_info *info);
+static void bss_he_basic_fill(uint8_t *tlv, const struct mt792x_bss_info *info);
+static void station_he_v2_fill(uint8_t *tlv, const struct mt792x_sta_caps *caps);
+static int station_ht_vht_add(struct payload *payload, const struct mt792x_sta_info *info);
+static int bss3_compose(struct payload *payload, const struct mt792x_bss_info *info);
+static int bss3_basic_add(struct payload *payload, const struct mt792x_bss_info *info);
+static int bss3_sec_add(struct payload *payload, const struct mt792x_bss_info *info);
+static int bss3_rate_add(struct payload *payload, const struct mt792x_bss_info *info);
+static int bss3_qos_add(struct payload *payload, const struct mt792x_bss_info *info);
+static int bss3_mld_add(struct payload *payload, const struct mt792x_bss_info *info);
+static int bss3_ifs_add(struct payload *payload);
+static int bss3_he_add(struct payload *payload, const struct mt792x_bss_info *info);
+static int bss3_color_add(struct payload *payload, const struct mt792x_bss_info *info);
+static int bss3_rlm_add(struct payload *payload, const struct mt792x_bss_info *info);
+static int bss3_mbssid_add(struct payload *payload);
+static int sta3_compose(struct payload *payload, const struct mt792x_sta_info *info);
+static int sta3_phy_add(struct payload *payload, const struct mt792x_sta_info *info);
+static int sta3_he_v2_add(struct payload *payload, const struct mt792x_sta_info *info);
+static int sta3_ra_add(struct payload *payload, const struct mt792x_sta_info *info);
+static int sta3_state_add(struct payload *payload, const struct mt792x_sta_info *info);
+static int sta3_mld_add(struct payload *payload, const struct mt792x_sta_info *info);
+static int sta3_hdr_trans_add(struct payload *payload);
+static int sta3_remove_add(struct payload *payload);
+static int sta3_key_add(struct payload *payload, const struct mt792x_key_info *info);
+static int sta3_ba_add(struct payload *payload, const struct mt792x_ba_info *info);
+static int edca3_compose(struct payload *payload, const struct mt792x_edca_info *info);
 
 /*
  * Builds the device information command.
@@ -697,11 +905,7 @@ drv_mt792x_cmd_dev_info_build(
 	if (info == NULL)
 		return EINVAL;
 
-	/* Refuses a generation whose commands are not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
-	/* Writes the request header. */
+	/* Writes the request header; both generations send the same bytes. */
 	kern_memset(&payload, 0, sizeof(payload));
 	reserve(&payload, DEVICE_REQUEST_BYTES);
 	payload.bytes[0] = info->own_mac_index;
@@ -734,9 +938,10 @@ drv_mt792x_cmd_dev_info_build(
 /*
  * Builds the BSS information command.
  *
- * The BASIC tag-length-value is always present.  A connected BSS adds the
- * QoS flag, the HE description and color when HE is used, and the channel
- * and width, in the order the reference driver sends them.
+ * Connac2: the BASIC tag-length-value is always present.  A connected BSS
+ * adds the QoS flag, the HE description and color when HE is used, and the
+ * channel and width, in the order the reference driver sends them.  Connac3
+ * sends the whole BSS description in one command (bss3_compose).
  */
 int
 drv_mt792x_cmd_bss_info_build(
@@ -760,12 +965,8 @@ drv_mt792x_cmd_bss_info_build(
 	if (info == NULL)
 		return EINVAL;
 
-	/* Refuses a generation whose commands are not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
 	/* Refuses a description outside the ranges the firmware takes. */
-	error = bss_info_check(info);
+	error = bss_info_check(gen, info);
 	if (error != 0)
 		return error;
 
@@ -773,6 +974,24 @@ drv_mt792x_cmd_bss_info_build(
 	kern_memset(&payload, 0, sizeof(payload));
 	reserve(&payload, BSS_REQUEST_BYTES);
 	payload.bytes[0] = info->bss_index;
+
+	/* Connac3 composes every tag-length-value in one command. */
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = bss3_compose(&payload, info);
+		if (error != 0)
+			return error;
+
+		/* Copies the payload out if it fits. */
+		error = finish(&payload, out, capacity, length);
+		if (error != 0)
+			return error;
+
+		/* Names the command: unified, answered with the unified result. */
+		describe(command, MT792X_MCU_UNI, COMMAND_UNI_BSS_INFO, MT792X_MCU_ANSWER_UNI_STATUS);
+
+		/* Succeeded: the connac3 BSS information command is built. */
+		return 0;
+	}
 
 	/* Writes the BASIC tag-length-value. */
 	error = bss_basic_add(&payload, info);
@@ -785,9 +1004,7 @@ drv_mt792x_cmd_bss_info_build(
 		if (tlv == NULL)
 			return EINVAL;
 
-		tlv[BSS_QBSS_QOS] = 0U;
-		if (info->qos != 0U)
-			tlv[BSS_QBSS_QOS] = 1U;
+		bss_qbss_fill(tlv, info);
 
 		if (info->he != 0U) {
 			error = bss_he_add(&payload, info);
@@ -815,11 +1032,11 @@ drv_mt792x_cmd_bss_info_build(
 /*
  * Builds the station record command.
  *
- * A record that is being removed carries the BASIC tag-length-value in the
- * disconnected state and an empty table entry.  Otherwise the record carries
- * BASIC, then (access point only) the capability tag-length-values when the
- * record is associated with capabilities, the STATE value, and the table
- * entry with its values.
+ * Connac2: a record that is being removed carries the BASIC tag-length-value
+ * in the disconnected state and an empty table entry.  Otherwise the record
+ * carries BASIC, then (access point only) the capability tag-length-values
+ * when the record is associated with capabilities, the STATE value, and the
+ * table entry with its values.  Connac3 is described at sta3_compose().
  */
 int
 drv_mt792x_cmd_sta_rec_build(
@@ -844,12 +1061,8 @@ drv_mt792x_cmd_sta_rec_build(
 	if (info == NULL)
 		return EINVAL;
 
-	/* Refuses a generation whose commands are not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
 	/* Refuses a record outside the ranges the firmware takes. */
-	error = station_info_check(info);
+	error = station_info_check(gen, info);
 	if (error != 0)
 		return error;
 
@@ -868,6 +1081,24 @@ drv_mt792x_cmd_sta_rec_build(
 	error = station_request_begin(&payload, info->bss_index, info->wcid, own_mac);
 	if (error != 0)
 		return error;
+
+	/* Connac3 lists the tag-length-values of the record without a table entry. */
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = sta3_compose(&payload, info);
+		if (error != 0)
+			return error;
+
+		/* Copies the payload out if it fits. */
+		error = finish(&payload, out, capacity, length);
+		if (error != 0)
+			return error;
+
+		/* Names the command: unified, answered with the unified result. */
+		describe(command, MT792X_MCU_UNI, COMMAND_UNI_STATION_RECORD, MT792X_MCU_ANSWER_UNI_STATUS);
+
+		/* Succeeded: the connac3 station record command is built. */
+		return 0;
+	}
 
 	/* Writes the BASIC tag-length-value. */
 	error = station_basic_add(&payload, info);
@@ -933,10 +1164,6 @@ drv_mt792x_cmd_sta_key_build(
 	if (info == NULL)
 		return EINVAL;
 
-	/* Refuses a generation whose commands are not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
 	/* Refuses a table index or key index the chip does not have. */
 	if (info->wcid >= MT792X_WCID_COUNT)
 		return EINVAL;
@@ -953,6 +1180,24 @@ drv_mt792x_cmd_sta_key_build(
 	error = station_request_begin(&payload, info->bss_index, info->wcid, own_mac);
 	if (error != 0)
 		return error;
+
+	/* Connac3 has its own key layout, with the peer address and flags. */
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = sta3_key_add(&payload, info);
+		if (error != 0)
+			return error;
+
+		/* Copies the payload out if it fits. */
+		error = finish(&payload, out, capacity, length);
+		if (error != 0)
+			return error;
+
+		/* Names the command: unified, answered with the unified result. */
+		describe(command, MT792X_MCU_UNI, COMMAND_UNI_STATION_RECORD, MT792X_MCU_ANSWER_UNI_STATUS);
+
+		/* Succeeded: the connac3 key command is built. */
+		return 0;
+	}
 
 	/* Writes the key tag-length-value at the reference driver's full size. */
 	tlv = station_tlv_add(&payload, STATION_TAG_KEY, KEY_TLV_BYTES);
@@ -1015,8 +1260,8 @@ drv_mt792x_cmd_sta_ba_build(
 	if (info == NULL)
 		return EINVAL;
 
-	/* Refuses a generation whose commands are not built. */
-	if (gen != MT792X_GEN_CONNAC2)
+	/* Connac3 has no wireless table step. */
+	if (gen == MT792X_GEN_CONNAC3 && info->wtbl != 0U)
 		return ENOTSUP;
 
 	/* Refuses an index or window outside the ranges the firmware takes. */
@@ -1034,6 +1279,24 @@ drv_mt792x_cmd_sta_ba_build(
 	error = station_request_begin(&payload, info->bss_index, info->wcid, 0U);
 	if (error != 0)
 		return error;
+
+	/* Connac3 carries the session in the unified block-ack record. */
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = sta3_ba_add(&payload, info);
+		if (error != 0)
+			return error;
+
+		/* Copies the payload out if it fits. */
+		error = finish(&payload, out, capacity, length);
+		if (error != 0)
+			return error;
+
+		/* Names the command: unified, answered with the unified result. */
+		describe(command, MT792X_MCU_UNI, COMMAND_UNI_STATION_RECORD, MT792X_MCU_ANSWER_UNI_STATUS);
+
+		/* Succeeded: the connac3 block-ack command is built. */
+		return 0;
+	}
 
 	/* The wireless table form nests a BA entry in a table tag-length-value. */
 	if (info->wtbl != 0U) {
@@ -1101,8 +1364,9 @@ drv_mt792x_cmd_sta_ba_build(
 /*
  * Builds the EDCA command.
  *
- * The four access categories are written in the firmware's order (video,
- * voice, best effort, background) with contention windows as 2^ecw - 1.
+ * Connac2: the four access categories are written in the firmware's order
+ * (video, voice, best effort, background) with contention windows as
+ * 2^ecw - 1.  Connac3: edca3_compose().
  */
 int
 drv_mt792x_cmd_edca_build(
@@ -1136,17 +1400,31 @@ drv_mt792x_cmd_edca_build(
 	if (info == NULL)
 		return EINVAL;
 
-	/* Refuses a generation whose commands are not built. */
-	if (gen != MT792X_GEN_CONNAC2)
-		return ENOTSUP;
-
 	/* Refuses an exponent or AIFS number the firmware does not take. */
 	error = edca_info_check(info);
 	if (error != 0)
 		return error;
 
-	/* Writes the four category records in the firmware's order. */
+	/* Connac3 sends the unified command, answered with a payload. */
 	kern_memset(&payload, 0, sizeof(payload));
+	if (gen == MT792X_GEN_CONNAC3) {
+		error = edca3_compose(&payload, info);
+		if (error != 0)
+			return error;
+
+		/* Copies the payload out if it fits. */
+		error = finish(&payload, out, capacity, length);
+		if (error != 0)
+			return error;
+
+		/* Names the command: unified, answered by seq only (the answer is not read). */
+		describe(command, MT792X_MCU_UNI, COMMAND_UNI_EDCA, MT792X_MCU_ANSWER_PAYLOAD);
+
+		/* Succeeded: the connac3 EDCA command is built. */
+		return 0;
+	}
+
+	/* Writes the four category records in the firmware's order. */
 	reserve(&payload, EDCA_BYTES);
 	for (position = 0U;
 	     position < EDCA_RECORD_COUNT;
@@ -1502,6 +1780,7 @@ bss_non_ht_phy(
 /* Checks the BSS description against the ranges the firmware takes. */
 static int
 bss_info_check(
+	enum mt792x_gen gen,
 	const struct mt792x_bss_info *info)
 {
 	/* The band is one of the two the driver supports. */
@@ -1516,9 +1795,17 @@ bss_info_check(
 	if (info->connected != 0U) {
 		if (info->primary == 0U || info->center == 0U)
 			return EINVAL;
-		if (info->tx_streams == 0U || info->rx_chains == 0U)
+		if (info->tx_streams == 0U)
+			return EINVAL;
+
+		/* Only connac2 sends the receive chain mask. */
+		if (gen == MT792X_GEN_CONNAC2 && info->rx_chains == 0U)
 			return EINVAL;
 	}
+
+	/* Connac3 sends the BSS's security: open or CCMP, nothing else. */
+	if (gen == MT792X_GEN_CONNAC3 && info->security > MT792X_BSS_SECURITY_CCMP)
+		return EINVAL;
 
 	/* Succeeded: the description is in range. */
 	return 0;
@@ -1615,6 +1902,35 @@ bss_rlm_add(
 	return 0;
 }
 
+/* Fills the QBSS (QoS flag) tag-length-value's body. */
+static void
+bss_qbss_fill(
+	uint8_t *tlv,
+	const struct mt792x_bss_info *info)
+{
+	/* The flag says whether the access point sent a WMM element. */
+	tlv[BSS_QBSS_QOS] = 0U;
+	if (info->qos != 0U)
+		tlv[BSS_QBSS_QOS] = 1U;
+}
+
+/* Fills the HE_BASIC tag-length-value's body: thresholds and the radio's MCS maps. */
+static void
+bss_he_basic_fill(
+	uint8_t *tlv,
+	const struct mt792x_bss_info *info)
+{
+	/* The RTS threshold and the packet extension duration are the defaults. */
+	mt792x_le16_store(tlv + BSS_HE_RTS_THRESHOLD, HE_RTS_THRESHOLD_DEFAULT);
+	tlv[BSS_HE_PE_DURATION] = HE_PE_DURATION_DEFAULT;
+	tlv[BSS_HE_SU_DISABLE] = 0U;
+
+	/* The radio's own HE transmit maps; 80+80 is not used. */
+	mt792x_le16_store(tlv + BSS_HE_MCS_80, info->he_tx_mcs_80);
+	mt792x_le16_store(tlv + BSS_HE_MCS_160, info->he_tx_mcs_160);
+	mt792x_le16_store(tlv + BSS_HE_MCS_8080, 0U);
+}
+
 /* Writes the BSS HE_BASIC and BSS_COLOR tag-length-values. */
 static int
 bss_he_add(
@@ -1628,12 +1944,7 @@ bss_he_add(
 	if (tlv == NULL)
 		return EINVAL;
 
-	mt792x_le16_store(tlv + BSS_HE_RTS_THRESHOLD, HE_RTS_THRESHOLD_DEFAULT);
-	tlv[BSS_HE_PE_DURATION] = HE_PE_DURATION_DEFAULT;
-	tlv[BSS_HE_SU_DISABLE] = 0U;
-	mt792x_le16_store(tlv + BSS_HE_MCS_80, info->he_tx_mcs_80);
-	mt792x_le16_store(tlv + BSS_HE_MCS_160, info->he_tx_mcs_160);
-	mt792x_le16_store(tlv + BSS_HE_MCS_8080, 0U);
+	bss_he_basic_fill(tlv, info);
 
 	/* Reserves the BSS color: enabled when the access point set a color. */
 	tlv = tlv_add(payload, BSS_TAG_BSS_COLOR, BSS_COLOR_BYTES);
@@ -1654,6 +1965,7 @@ bss_he_add(
 /* Checks the station record description against the firmware's ranges. */
 static int
 station_info_check(
+	enum mt792x_gen gen,
 	const struct mt792x_sta_info *info)
 {
 	/* The state is one of the two the driver uses. */
@@ -1675,6 +1987,20 @@ station_info_check(
 		if (info->caps.band > WLAN_BAND_5GHZ)
 			return EINVAL;
 		if (info->caps.width_code > WLAN_LINK_WIDTH_160)
+			return EINVAL;
+	}
+
+	/*
+	 * Connac3 reads the band and the legacy rates of an access point
+	 * record's capabilities even before association, so the band must be
+	 * a known one and the rates must have been filled in.
+	 */
+	if (gen == MT792X_GEN_CONNAC3 && info->enable != 0U && info->group == 0U) {
+		if (info->caps.band > WLAN_BAND_5GHZ)
+			return EINVAL;
+		if (info->caps.legacy_rates == 0U)
+			return EINVAL;
+		if (info->has_caps != 0U && info->caps.width_code > WLAN_LINK_WIDTH_160)
 			return EINVAL;
 	}
 
@@ -1733,8 +2059,43 @@ station_capabilities_add(
 	const struct mt792x_sta_info *info)
 {
 	const struct mt792x_sta_caps *caps;
-	uint8_t *tlv;
 	int error;
+
+	caps = &info->caps;
+
+	/* The HT and VHT capabilities, as the access point speaks them. */
+	error = station_ht_vht_add(payload, info);
+	if (error != 0)
+		return error;
+
+	/* The two HE forms. */
+	if ((caps->phy_modes & MT792X_PHY_HE) != 0U) {
+		error = station_he_add(payload, info);
+		if (error != 0)
+			return error;
+	}
+
+	/* The PHY and rate-adaptation tag-length-values. */
+	error = station_phy_add(payload, info);
+	if (error != 0)
+		return error;
+
+	error = station_ra_add(payload, info);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the capability tag-length-values are written. */
+	return 0;
+}
+
+/* Writes the HT and VHT tag-length-values of an associated access point. */
+static int
+station_ht_vht_add(
+	struct payload *payload,
+	const struct mt792x_sta_info *info)
+{
+	const struct mt792x_sta_caps *caps;
+	uint8_t *tlv;
 
 	caps = &info->caps;
 
@@ -1758,23 +2119,7 @@ station_capabilities_add(
 		mt792x_le16_store(tlv + STATION_VHT_TX_MCS_MAP, caps->vht_mcs_map);
 	}
 
-	/* The two HE forms. */
-	if ((caps->phy_modes & MT792X_PHY_HE) != 0U) {
-		error = station_he_add(payload, info);
-		if (error != 0)
-			return error;
-	}
-
-	/* The PHY and rate-adaptation tag-length-values. */
-	error = station_phy_add(payload, info);
-	if (error != 0)
-		return error;
-
-	error = station_ra_add(payload, info);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the capability tag-length-values are written. */
+	/* Succeeded: the HT and VHT tag-length-values are written. */
 	return 0;
 }
 
@@ -1871,15 +2216,27 @@ station_he_add(
 	if (tlv == NULL)
 		return EINVAL;
 
-	kern_memcpy(tlv + STATION_HE_V2_MAC, caps->he_mac, HE_MAC_BYTES);
-	kern_memcpy(tlv + STATION_HE_V2_PHY, caps->he_phy, HE_PHY_BYTES);
-	tlv[STATION_HE_V2_PACKET_EXTENSION] = HE_PACKET_EXTENSION_SECOND;
-	mt792x_le16_store(tlv + STATION_HE_V2_MCS_80, caps->he_mcs_80);
-	if (caps->width_code == WLAN_LINK_WIDTH_160)
-		mt792x_le16_store(tlv + STATION_HE_V2_MCS_160, caps->he_mcs_160);
+	station_he_v2_fill(tlv, caps);
 
 	/* Succeeded: both HE tag-length-values are written. */
 	return 0;
+}
+
+/* Fills the second HE form's body: the raw capability bytes and the MCS words. */
+static void
+station_he_v2_fill(
+	uint8_t *tlv,
+	const struct mt792x_sta_caps *caps)
+{
+	/* The access point's HE MAC and PHY capability bytes, unchanged. */
+	kern_memcpy(tlv + STATION_HE_V2_MAC, caps->he_mac, HE_MAC_BYTES);
+	kern_memcpy(tlv + STATION_HE_V2_PHY, caps->he_phy, HE_PHY_BYTES);
+	tlv[STATION_HE_V2_PACKET_EXTENSION] = HE_PACKET_EXTENSION_SECOND;
+
+	/* The 80 MHz map always; the 160 MHz map only for a 160 MHz link. */
+	mt792x_le16_store(tlv + STATION_HE_V2_MCS_80, caps->he_mcs_80);
+	if (caps->width_code == WLAN_LINK_WIDTH_160)
+		mt792x_le16_store(tlv + STATION_HE_V2_MCS_160, caps->he_mcs_160);
 }
 
 /* The PHY type byte of a station record. */
@@ -2146,6 +2503,776 @@ station_wtbl_add(
 	wtbl_finish(payload);
 
 	/* Succeeded: the wireless table entry is written. */
+	return 0;
+}
+
+/*
+ * Appends a tag-length-value of a connac3 request that keeps the count of its
+ * tag-length-values in bytes 2..3 of the request header (the BSS and EDCA
+ * requests), and counts it.
+ */
+static uint8_t *
+counted_tlv_add(
+	struct payload *payload,
+	uint16_t tag,
+	size_t bytes)
+{
+	uint8_t *tlv;
+
+	/* Appends the tag-length-value. */
+	tlv = tlv_add(payload, tag, bytes);
+	if (tlv == NULL)
+		return NULL;
+
+	/* Counts it in the request header. */
+	count_increment(payload, BSS3_REQUEST_COUNT);
+
+	/* The tag-length-value's first byte. */
+	return tlv;
+}
+
+/*
+ * Writes every tag-length-value of the connac3 BSS information command after
+ * its request header: BASIC, SEC, RATE, QBSS, MLD, IFS_TIME, then HE_BASIC and
+ * BSS_COLOR when HE is used, then (connected only) RLM and 11V_MBSSID.
+ */
+static int
+bss3_compose(
+	struct payload *payload,
+	const struct mt792x_bss_info *info)
+{
+	int error;
+
+	/* The always-present descriptions of the BSS. */
+	error = bss3_basic_add(payload, info);
+	if (error != 0)
+		return error;
+
+	error = bss3_sec_add(payload, info);
+	if (error != 0)
+		return error;
+
+	error = bss3_rate_add(payload, info);
+	if (error != 0)
+		return error;
+
+	error = bss3_qos_add(payload, info);
+	if (error != 0)
+		return error;
+
+	error = bss3_mld_add(payload, info);
+	if (error != 0)
+		return error;
+
+	error = bss3_ifs_add(payload);
+	if (error != 0)
+		return error;
+
+	/* The HE description and color, when HE is used. */
+	if (info->he != 0U) {
+		error = bss3_he_add(payload, info);
+		if (error != 0)
+			return error;
+
+		error = bss3_color_add(payload, info);
+		if (error != 0)
+			return error;
+	}
+
+	/* The channel and the multiple-BSSID description, once connected. */
+	if (info->connected != 0U) {
+		error = bss3_rlm_add(payload, info);
+		if (error != 0)
+			return error;
+
+		error = bss3_mbssid_add(payload);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 BSS BASIC tag-length-value. */
+static int
+bss3_basic_add(
+	struct payload *payload,
+	const struct mt792x_bss_info *info)
+{
+	uint8_t *tlv;
+	uint16_t station_wcid;
+
+	/* Reserves the tag-length-value. */
+	tlv = counted_tlv_add(payload, BSS_TAG_BASIC, BSS_BASIC_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* Names the interface: active flag, own MAC, hardware BSS and band. */
+	tlv[BSS_BASIC_ACTIVE] = 0U;
+	if (info->active != 0U)
+		tlv[BSS_BASIC_ACTIVE] = 1U;
+
+	tlv[BSS_BASIC_OWN_MAC] = info->own_mac_index;
+	tlv[BSS_BASIC_HW_BSS] = own_mac_hardware_index(info->own_mac_index);
+	tlv[BSS_BASIC_BAND] = info->band_index;
+
+	/* A station interface of an infrastructure network. */
+	mt792x_le32_store(tlv + BSS_BASIC_CONNECTION_TYPE, CONNECTION_STATION_INFRA);
+
+	/* The connection state is 1 until the BSS is connected. */
+	tlv[BSS_BASIC_CONNECTION_STATE] = 0U;
+	if (info->connected == 0U)
+		tlv[BSS_BASIC_CONNECTION_STATE] = 1U;
+
+	/* The WMM set, the BSSID and the broadcast table index. */
+	tlv[BSS_BASIC_WMM] = info->wmm_index;
+	address_copy(tlv + BSS_BASIC_BSSID, info->bssid);
+	mt792x_le16_store(tlv + BSS_BASIC_BROADCAST_WCID, info->group_wcid);
+
+	/* The access point's table index; before it has one, the group's. */
+	station_wcid = info->ap_wcid;
+	if (info->connected == 0U && info->ap_wcid == 0U)
+		station_wcid = info->group_wcid;
+
+	mt792x_le16_store(tlv + BSS_BASIC_STATION_WCID, station_wcid);
+
+	/* The beacon interval and the DTIM period. */
+	mt792x_le16_store(tlv + BSS_BASIC_BEACON_INTERVAL, info->beacon_interval);
+	tlv[BSS_BASIC_DTIM_PERIOD] = info->dtim_period;
+
+	/* The PHY modes the interface may use; the basic PHY is a type number. */
+	tlv[BSS_BASIC_PHY_MODE] = bss_phy_mode(info->band, info->he);
+	if (info->band == WLAN_BAND_2GHZ)
+		mt792x_le16_store(tlv + BSS_BASIC_NON_HT_PHY, BSS3_PHY_TYPE_ERP_INDEX);
+	else
+		mt792x_le16_store(tlv + BSS_BASIC_NON_HT_PHY, BSS3_PHY_TYPE_OFDM_INDEX);
+
+	tlv[BSS_BASIC_PHY_MODE_EXTENSION] = 0U;
+	tlv[BSS_BASIC_LINK_INDEX] = info->bss_index;
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 BSS SEC (security) tag-length-value. */
+static int
+bss3_sec_add(
+	struct payload *payload,
+	const struct mt792x_bss_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = counted_tlv_add(payload, BSS3_TAG_SEC, BSS3_SEC_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* An open BSS, or a WPA2-PSK one once its first key is on the way. */
+	tlv[BSS3_SEC_MODE] = BSS3_SEC_MODE_OPEN;
+	tlv[BSS3_SEC_STATUS] = BSS3_SEC_STATUS_OPEN;
+	tlv[BSS3_SEC_CIPHER] = BSS3_SEC_CIPHER_NONE;
+	if (info->security == MT792X_BSS_SECURITY_CCMP) {
+		tlv[BSS3_SEC_MODE] = BSS3_SEC_MODE_WPA2_PSK;
+		tlv[BSS3_SEC_STATUS] = BSS3_SEC_STATUS_WPA2;
+		tlv[BSS3_SEC_CIPHER] = BSS3_SEC_CIPHER_CCMP;
+	}
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 BSS RATE tag-length-value. */
+static int
+bss3_rate_add(
+	struct payload *payload,
+	const struct mt792x_bss_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = counted_tlv_add(payload, BSS3_TAG_RATE, BSS3_RATE_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/*
+	 * 2.4 GHz allows the CCK and OFDM rates, a short preamble, and sends
+	 * group frames at 1 Mbit/s; 5 GHz sends them at 6 Mbit/s.
+	 */
+	if (info->band == WLAN_BAND_2GHZ) {
+		mt792x_le16_store(tlv + BSS3_RATE_BASIC, BSS3_BASIC_RATE_2GHZ);
+		tlv[BSS3_RATE_SHORT_PREAMBLE] = 1U;
+		tlv[BSS3_RATE_BROADCAST] = BSS3_FIXED_RATE_2GHZ;
+		tlv[BSS3_RATE_MULTICAST] = BSS3_FIXED_RATE_2GHZ;
+	} else {
+		mt792x_le16_store(tlv + BSS3_RATE_BASIC, BSS3_BASIC_RATE_5GHZ);
+		tlv[BSS3_RATE_SHORT_PREAMBLE] = 0U;
+		tlv[BSS3_RATE_BROADCAST] = BSS3_FIXED_RATE_5GHZ;
+		tlv[BSS3_RATE_MULTICAST] = BSS3_FIXED_RATE_5GHZ;
+	}
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 BSS QBSS (QoS flag) tag-length-value. */
+static int
+bss3_qos_add(
+	struct payload *payload,
+	const struct mt792x_bss_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = counted_tlv_add(payload, BSS_TAG_QBSS, BSS_QBSS_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	bss_qbss_fill(tlv, info);
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 BSS MLD tag-length-value in its "not part of an MLD" form. */
+static int
+bss3_mld_add(
+	struct payload *payload,
+	const struct mt792x_bss_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = counted_tlv_add(payload, BSS3_TAG_MLD, BSS3_MLD_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* No group, no remap, no link; the interface's own id and address. */
+	tlv[BSS3_MLD_GROUP] = BSS3_MLD_NONE;
+	tlv[BSS3_MLD_OWN] = (uint8_t)(info->bss_index + BSS3_MLD_OWN_BASE);
+	address_copy(tlv + BSS3_MLD_ADDRESS, info->own_address);
+	tlv[BSS3_MLD_REMAP] = BSS3_MLD_NONE;
+	tlv[BSS3_MLD_LINK] = BSS3_MLD_NONE;
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 BSS IFS_TIME tag-length-value: a 9 us slot. */
+static int
+bss3_ifs_add(
+	struct payload *payload)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = counted_tlv_add(payload, BSS3_TAG_IFS_TIME, BSS3_IFS_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* Only the slot time is given; the other times keep the firmware's. */
+	tlv[BSS3_IFS_SLOT_VALID] = 1U;
+	mt792x_le16_store(tlv + BSS3_IFS_SLOT_TIME, BSS3_SLOT_TIME_SHORT);
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 BSS HE_BASIC tag-length-value. */
+static int
+bss3_he_add(
+	struct payload *payload,
+	const struct mt792x_bss_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = counted_tlv_add(payload, BSS_TAG_HE_BASIC, BSS_HE_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	bss_he_basic_fill(tlv, info);
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/*
+ * Writes the connac3 BSS_COLOR tag-length-value.
+ *
+ * The color is enabled only once connected and only when the access point
+ * announced one; before that both fields are 0.
+ */
+static int
+bss3_color_add(
+	struct payload *payload,
+	const struct mt792x_bss_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = counted_tlv_add(payload, BSS_TAG_BSS_COLOR, BSS_COLOR_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* Enables the color of a connected BSS that has one. */
+	tlv[BSS_COLOR_ENABLE] = 0U;
+	tlv[BSS_COLOR_VALUE] = 0U;
+	if (info->connected != 0U) {
+		tlv[BSS_COLOR_VALUE] = info->he_bss_color;
+		if (info->he_bss_color != 0U)
+			tlv[BSS_COLOR_ENABLE] = 1U;
+	}
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 BSS RLM (channel and width) tag-length-value. */
+static int
+bss3_rlm_add(
+	struct payload *payload,
+	const struct mt792x_bss_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = counted_tlv_add(payload, BSS_TAG_RLM, BSS_RLM_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* The channels, the bandwidth code, and the stream count twice. */
+	tlv[BSS_RLM_CONTROL] = info->primary;
+	tlv[BSS_RLM_CENTER] = info->center;
+	tlv[BSS_RLM_CENTER2] = 0U;
+	tlv[BSS_RLM_BANDWIDTH] = info->width_code;
+	tlv[BSS_RLM_TX_STREAMS] = info->tx_streams;
+	tlv[BSS_RLM_RX_CHAINS] = info->tx_streams;
+
+	/* A width above 20 MHz allows 40 MHz operation. */
+	tlv[BSS3_RLM_HT_OPERATION] = 0U;
+	if (info->width_code != WLAN_LINK_WIDTH_20)
+		tlv[BSS3_RLM_HT_OPERATION] = RLM_HT_OPERATION_40MHZ;
+
+	/* The control channel's side of the center channel. */
+	tlv[BSS3_RLM_SECONDARY] = 0U;
+	if (info->primary < info->center)
+		tlv[BSS3_RLM_SECONDARY] = RLM_SECONDARY_ABOVE;
+	else if (info->primary > info->center)
+		tlv[BSS3_RLM_SECONDARY] = RLM_SECONDARY_BELOW;
+
+	/* The band number: 1 for 2.4 GHz, 2 for 5 GHz. */
+	tlv[BSS3_RLM_BAND] = BSS3_RLM_BAND_5GHZ;
+	if (info->band == WLAN_BAND_2GHZ)
+		tlv[BSS3_RLM_BAND] = BSS3_RLM_BAND_2GHZ;
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 BSS 11V_MBSSID tag-length-value: not in a multiple-BSSID set. */
+static int
+bss3_mbssid_add(
+	struct payload *payload)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value; its three fields are all 0. */
+	tlv = counted_tlv_add(payload, BSS3_TAG_MBSSID, BSS3_MBSSID_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/*
+ * Writes the tag-length-values of a connac3 station record after its request
+ * header.
+ *
+ * A removal is REMOVE and MLD_OFF.  The group record is HDR_TRANS alone.  An
+ * access point record is BASIC, PHY, (HT, VHT and HE_V2 when it is associated
+ * with capabilities), RA, STATE, MLD (once it has a state other than NONE)
+ * and HDR_TRANS.
+ */
+static int
+sta3_compose(
+	struct payload *payload,
+	const struct mt792x_sta_info *info)
+{
+	int with_caps;
+	int error;
+
+	/* A removal names the record and clears its MLD binding. */
+	if (info->enable == 0U) {
+		error = sta3_remove_add(payload);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the removal is composed. */
+		return 0;
+	}
+
+	/* The group record only turns the receive header translation off. */
+	if (info->group != 0U) {
+		error = sta3_hdr_trans_add(payload);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the group record is composed. */
+		return 0;
+	}
+
+	/* Capabilities go only into an associated record that has them. */
+	with_caps = 0;
+	if (info->has_caps != 0U && info->state == MT792X_STA_STATE_ASSOC)
+		with_caps = 1;
+
+	/* The access point's basic identity and its PHY description. */
+	error = station_basic_add(payload, info);
+	if (error != 0)
+		return error;
+
+	error = sta3_phy_add(payload, info);
+	if (error != 0)
+		return error;
+
+	/* The HT, VHT and HE capabilities, as the access point speaks them. */
+	if (with_caps != 0) {
+		error = station_ht_vht_add(payload, info);
+		if (error != 0)
+			return error;
+
+		if ((info->caps.phy_modes & MT792X_PHY_HE) != 0U) {
+			error = sta3_he_v2_add(payload, info);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The rate-adaptation inputs and the state. */
+	error = sta3_ra_add(payload, info);
+	if (error != 0)
+		return error;
+
+	error = sta3_state_add(payload, info);
+	if (error != 0)
+		return error;
+
+	/* A record past state NONE binds itself to a one-link MLD. */
+	if (info->state != MT792X_STA_STATE_NONE) {
+		error = sta3_mld_add(payload, info);
+		if (error != 0)
+			return error;
+	}
+
+	/* The receive header translation is off. */
+	error = sta3_hdr_trans_add(payload);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the record is composed. */
+	return 0;
+}
+
+/* Writes the connac3 station PHY tag-length-value. */
+static int
+sta3_phy_add(
+	struct payload *payload,
+	const struct mt792x_sta_info *info)
+{
+	uint8_t *tlv;
+	uint16_t basic_rates;
+
+	/* Reserves the tag-length-value. */
+	tlv = station_tlv_add(payload, STATION_TAG_PHY, STATION_PHY_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* The basic rates are in the band's own rate order, as on connac2. */
+	basic_rates = info->basic_rates;
+	if (info->caps.band != WLAN_BAND_2GHZ)
+		basic_rates = (uint16_t)(basic_rates >> 4);
+
+	mt792x_le16_store(tlv + STATION_PHY_BASIC_RATE, basic_rates);
+
+	/* The RTS policy and the RCPI are not used. */
+	tlv[STATION_PHY_RCPI] = 0U;
+	tlv[STATION3_PHY_RTS_POLICY] = 0U;
+
+	/* An associated record with capabilities reports what it agreed. */
+	if (info->has_caps != 0U) {
+		tlv[STATION_PHY_TYPE] = phy_type_of(&info->caps);
+		tlv[STATION_PHY_AMPDU] = ampdu_byte(&info->caps);
+		tlv[STATION3_PHY_MAX_AMPDU] = info->caps.ampdu_exponent;
+	} else if (info->caps.band == WLAN_BAND_2GHZ) {
+		/* Before association 2.4 GHz is DSSS and ERP, no A-MPDU. */
+		tlv[STATION_PHY_TYPE] = (uint8_t)(PHY_TYPE_DSSS | PHY_TYPE_ERP);
+	} else {
+		/* Before association 5 GHz is OFDM, no A-MPDU. */
+		tlv[STATION_PHY_TYPE] = PHY_TYPE_OFDM;
+	}
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the HE_V2 tag-length-value of a connac3 station record. */
+static int
+sta3_he_v2_add(
+	struct payload *payload,
+	const struct mt792x_sta_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = station_tlv_add(payload, STATION_TAG_HE_V2, STATION_HE_V2_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	station_he_v2_fill(tlv, &info->caps);
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 station RA tag-length-value. */
+static int
+sta3_ra_add(
+	struct payload *payload,
+	const struct mt792x_sta_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = station_tlv_add(payload, STATION_TAG_RA, STATION_RA_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* The legacy rates always; the HT receive bitmask only with capabilities. */
+	mt792x_le16_store(tlv + STATION_RA_LEGACY, ra_legacy_word(info->caps.legacy_rates));
+	if (info->has_caps != 0U && (info->caps.phy_modes & MT792X_PHY_HT) != 0U) {
+		tlv[STATION_RA_HT_MASK] = info->caps.ht_mcs[0];
+		tlv[STATION_RA_HT_MASK + 1U] = info->caps.ht_mcs[1];
+	}
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 station STATE tag-length-value (the version 2 layout). */
+static int
+sta3_state_add(
+	struct payload *payload,
+	const struct mt792x_sta_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = station_tlv_add(payload, STATION_TAG_STATE, STATION3_STATE_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* The state itself; the flag word and the action stay 0. */
+	tlv[STATION3_STATE_VALUE] = info->state;
+
+	/* A VHT access point gets its width and stream count as the mode. */
+	if (info->has_caps != 0U && (info->caps.phy_modes & MT792X_PHY_VHT) != 0U)
+		tlv[STATION3_STATE_VHT_MODE] = (uint8_t)(info->caps.width_code |
+							 (info->caps.nss << VHT_MODE_STREAMS_SHIFT));
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 station MLD tag-length-value: a one-link binding. */
+static int
+sta3_mld_add(
+	struct payload *payload,
+	const struct mt792x_sta_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = station_tlv_add(payload, STATION3_TAG_MLD, STATION3_MLD_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* The peer's address, with the table index as primary and own id. */
+	address_copy(tlv + STATION3_MLD_ADDRESS, info->address);
+	mt792x_le16_store(tlv + STATION3_MLD_PRIMARY, info->wcid);
+	mt792x_le16_store(tlv + STATION3_MLD_SECONDARY, 0U);
+	mt792x_le16_store(tlv + STATION3_MLD_STATION, info->wcid);
+
+	/* One link: the table index and the BSS it belongs to. */
+	tlv[STATION3_MLD_LINK_COUNT] = 1U;
+	mt792x_le16_store(tlv + STATION3_MLD_LINK, info->wcid);
+	tlv[STATION3_MLD_LINK + STATION3_MLD_LINK_BSS] = info->bss_index;
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 HDR_TRANS tag-length-value: to-DS, receive translation off. */
+static int
+sta3_hdr_trans_add(
+	struct payload *payload)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = station_tlv_add(payload, STATION3_TAG_HDR_TRANS, STATION3_HDR_TRANS_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* Frames travel to the DS and the firmware keeps the 802.11 header. */
+	tlv[STATION3_HDR_TRANS_TO_DS] = 1U;
+	tlv[STATION3_HDR_TRANS_NO_RX] = 1U;
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 removal of a station record: REMOVE, then MLD_OFF. */
+static int
+sta3_remove_add(
+	struct payload *payload)
+{
+	uint8_t *tlv;
+
+	/* Reserves REMOVE; its action 0 is the plain removal. */
+	tlv = station_tlv_add(payload, STATION3_TAG_REMOVE, STATION3_REMOVE_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* Reserves MLD_OFF, which is a tag-length-value header alone. */
+	tlv = station_tlv_add(payload, STATION3_TAG_MLD_OFF, TLV_HEADER_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* Succeeded: both tag-length-values are written. */
+	return 0;
+}
+
+/*
+ * Writes the connac3 KEY_V3 tag-length-value.
+ *
+ * Every field but the key itself is written whether the key is installed or
+ * removed; a removal leaves the cipher, key index, length and bytes 0.
+ */
+static int
+sta3_key_add(
+	struct payload *payload,
+	const struct mt792x_key_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = station_tlv_add(payload, STATION3_TAG_KEY, STATION3_KEY_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* The access point's key is the pairwise one; the group record's the group key. */
+	tlv[STATION3_KEY_ADD] = 0U;
+	if (info->add != 0U)
+		tlv[STATION3_KEY_ADD] = 1U;
+
+	tlv[STATION3_KEY_TX] = 1U;
+	tlv[STATION3_KEY_TYPE] = 1U;
+	if (info->wcid == MT792X_WCID_GROUP) {
+		tlv[STATION3_KEY_TX] = 0U;
+		tlv[STATION3_KEY_TYPE] = 0U;
+	}
+
+	/* The peer, the BSS, the table index and management frame protection. */
+	address_copy(tlv + STATION3_KEY_PEER, info->peer_address);
+	tlv[STATION3_KEY_BSS] = info->bss_index;
+	tlv[STATION3_KEY_WCID] = (uint8_t)info->wcid;
+	tlv[STATION3_KEY_MGMT_PROTECT] = 1U;
+
+	/* An installed key names its cipher, index and the 16 key bytes. */
+	if (info->add != 0U) {
+		tlv[STATION3_KEY_CIPHER] = STATION3_KEY_CIPHER_CCMP;
+		tlv[STATION3_KEY_INDEX] = info->key_index;
+		tlv[STATION3_KEY_LENGTH] = KEY_BYTES;
+		kern_memcpy(tlv + STATION3_KEY_BYTES_AT, info->key, KEY_BYTES);
+	}
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/* Writes the connac3 block-ack tag-length-value. */
+static int
+sta3_ba_add(
+	struct payload *payload,
+	const struct mt792x_ba_info *info)
+{
+	uint8_t *tlv;
+
+	/* Reserves the tag-length-value. */
+	tlv = station_tlv_add(payload, STATION_TAG_BA, STATION3_BA_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	/* The TID and which side of the session the host is. */
+	tlv[STATION3_BA_TID] = info->tid;
+	tlv[STATION3_BA_TYPE] = BA_TYPE_RECIPIENT;
+	if (info->originator != 0U)
+		tlv[STATION3_BA_TYPE] = BA_TYPE_ORIGINATOR;
+
+	/* The TID's own enable bit; a stop keeps the start and window given. */
+	tlv[STATION3_BA_ENABLE] = 0U;
+	if (info->enable != 0U)
+		tlv[STATION3_BA_ENABLE] = (uint8_t)(1U << info->tid);
+
+	mt792x_le16_store(tlv + STATION3_BA_SEQUENCE, info->start_sequence);
+	mt792x_le16_store(tlv + STATION3_BA_WINDOW, info->window);
+
+	/* Succeeded: the tag-length-value is written. */
+	return 0;
+}
+
+/*
+ * Writes the connac3 EDCA command after its request header: one
+ * tag-length-value per access category in the queue order voice, video, best
+ * effort, background, each carrying the exponents as they are.
+ */
+static int
+edca3_compose(
+	struct payload *payload,
+	const struct mt792x_edca_info *info)
+{
+	/* The link's category of each queue number. */
+	static const uint8_t source_of_queue[EDCA_RECORD_COUNT] = {
+		WLAN_LINK_AC_VO, WLAN_LINK_AC_VI, WLAN_LINK_AC_BE, WLAN_LINK_AC_BK
+	};
+	const struct wlan_link_edca *category;
+	uint8_t *tlv;
+	size_t queue;
+
+	/* Writes the request header: the BSS index and 3 bytes of which two count. */
+	reserve(payload, BSS_REQUEST_BYTES);
+	payload->bytes[0] = info->bss_index;
+
+	/* Writes one tag-length-value per queue. */
+	for (queue = 0U;
+	     queue < EDCA_RECORD_COUNT;
+	     queue++) {
+		category = &info->ac[source_of_queue[queue]];
+		tlv = counted_tlv_add(payload, EDCA3_TAG, EDCA3_BYTES);
+		if (tlv == NULL)
+			return EINVAL;
+
+		tlv[EDCA3_QUEUE] = (uint8_t)queue;
+		tlv[EDCA3_SET] = EDCA3_SET_ALL;
+		tlv[EDCA3_CW_MIN] = category->ecw_min;
+		tlv[EDCA3_CW_MAX] = category->ecw_max;
+		mt792x_le16_store(tlv + EDCA3_TXOP, category->txop_32us);
+		tlv[EDCA3_AIFS] = category->aifsn;
+	}
+
+	/* Succeeded: the four categories are written. */
 	return 0;
 }
 
