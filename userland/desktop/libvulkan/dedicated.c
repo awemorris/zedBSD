@@ -13,7 +13,10 @@
  * the capability; the image, its memory requirements and its row layout must
  * read the allocation exactly as that description says, so that a client's
  * claim about its buffer cannot make the importer read the allocation as
- * another image.  The check has no side effect and is kept apart from the
+ * another image.  An NV12 picture of a tiled layout is placed by its tiling
+ * and CbCr offset alone, so its colour space bits and the uses are the
+ * client's claim: the claim may not name a use the picture was not made for
+ * and must include sampling.  The check has no side effect and is kept apart from the
  * import so that it can be tested on the host, as is the result an import
  * the kernel refused is reported with.
  */
@@ -28,7 +31,9 @@
  * The image is one linear 2D layer with one level and one sample of the
  * described size and pixel byte order; the memory is exactly the image's, in
  * a type it may use; the rows lie at the described offset and pitch; and the
- * capability itself is linear and may be sampled.
+ * capability itself may be sampled.  An image of a capability of another
+ * layout is optimal and placed in that layout; an NV12 one is checked by its
+ * tiling, CbCr offset and a subset of the described uses (see below).
  */
 VkResult
 vulkan_dedicated_check(
@@ -47,8 +52,10 @@ vulkan_dedicated_check(
 	/*
 	 * A linear capability is read by a linear image; one of another layout
 	 * by an optimal image placed in that same layout (its creation's
-	 * VkImageLayoutZEDBSD) with the described uses, which the placement
-	 * depends on.
+	 * VkImageLayoutZEDBSD).  Another layout is placed by its parameter and
+	 * the uses it is made for, so those must be the described ones, except
+	 * for an NV12 picture, which is placed by its tiling and CbCr offset
+	 * alone and is checked as the overlay import checks it.
 	 */
 	if (described->tiling == GPU_IMAGE_LINEAR) {
 		if (image->tiling != VK_IMAGE_TILING_LINEAR || image->layout_tiling != 0U)
@@ -56,10 +63,29 @@ vulkan_dedicated_check(
 	} else {
 		if (image->tiling != VK_IMAGE_TILING_OPTIMAL)
 			return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-		if (image->layout_tiling != described->tiling || image->layout_parameter != described->layout_parameter)
+		if (image->layout_tiling != described->tiling)
 			return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-		if (image->usage != described->usage)
-			return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+		if (described->format == GPU_PIXEL_NV12) {
+			/*
+			 * The renderer checks the CbCr offset when the image is made;
+			 * the colour space and range bits are the client's claim, which
+			 * the kernel does not record.  The image is sampled, with no
+			 * use the picture was not made for.
+			 */
+			if ((image->layout_parameter & ~GPU_IMAGE_NV12_KNOWN_MASK) != 0U)
+				return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+			if ((image->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK) !=
+			    (described->layout_parameter & GPU_IMAGE_NV12_UV_OFFSET_MASK))
+				return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+			if ((image->usage & VK_IMAGE_USAGE_SAMPLED_BIT) == 0U ||
+			    (image->usage & ~described->usage) != 0U)
+				return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+		} else {
+			if (image->layout_parameter != described->layout_parameter)
+				return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+			if (image->usage != described->usage)
+				return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+		}
 	}
 
 	/* The image is one 2D layer with one level and one sample, as the capability is. */
