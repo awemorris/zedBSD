@@ -28,6 +28,8 @@
 
 #include "../src/kern/vm/vm-commit-logic.h"
 
+#include <uapi/errno.h>
+
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -117,6 +119,15 @@ static void test_kmalloc(void);
 static void test_limits(void);
 static void test_check(void);
 static void test_saturation(void);
+static void test_floors(void);
+static void test_arena(void);
+static void test_token(void);
+static void test_phys(void);
+static void test_phys_torn(void);
+static void test_shortage(void);
+static void test_transient(void);
+static void test_fork_prealloc(void);
+static void test_pinned(void);
 static void test_property(uint64_t seed, unsigned long steps, unsigned small);
 static void model_init(struct model *model, unsigned small);
 static void model_find_edges(const struct model *model, uint64_t start, uint64_t end, struct vm_pt_edge *prev, struct vm_pt_edge *next);
@@ -688,55 +699,50 @@ test_exec(void)
 	check_u64("exec whole space", vm_exec_charge(0, UINT64_MAX), 2 * ((UINT64_MAX / PAGE) + 1));
 }
 
-/* Checks the book and pages of a kern_malloc of the page path at the page boundary. */
+/* Checks the book and pages of a kern_malloc of the page path: a block of an arena is free, any other is charged by its pages. */
 static void
 test_kmalloc(void)
 {
 	struct vm_kmalloc_charge charge;
 
-	/* Inside a token, a block of exactly one page with its header comes from the budget. */
+	/* A block taken from an arena is not charged, whatever its size. */
 	charge = vm_kmalloc_charge_pages(PAGE - 64, 64, 1);
-	check_u64("token exact kind", charge.kind, VM_KMALLOC_CHARGE_TOKEN_BUDGET);
-	check_u64("token exact pages", charge.pages, 1);
-
-	/* One byte more spills into the kernel's book, as two pages. */
-	charge = vm_kmalloc_charge_pages(PAGE - 63, 64, 1);
-	check_u64("token over kind", charge.kind, VM_KMALLOC_CHARGE_KERNEL);
-	check_u64("token over pages", charge.pages, 2);
-
-	/* One byte less is still inside the budget. */
-	charge = vm_kmalloc_charge_pages(PAGE - 65, 64, 1);
-	check_u64("token under kind", charge.kind, VM_KMALLOC_CHARGE_TOKEN_BUDGET);
-	check_u64("token under pages", charge.pages, 1);
-
-	/* An allocation of no bytes still holds its header. */
+	check_u64("arena small kind", charge.kind, VM_KMALLOC_CHARGE_ARENA);
+	check_u64("arena small pages", charge.pages, 0);
 	charge = vm_kmalloc_charge_pages(0, 64, 1);
-	check_u64("token zero kind", charge.kind, VM_KMALLOC_CHARGE_TOKEN_BUDGET);
+	check_u64("arena zero kind", charge.kind, VM_KMALLOC_CHARGE_ARENA);
+	check_u64("arena zero pages", charge.pages, 0);
 
-	/* Outside a token the same sizes are charged to the kernel. */
+	/* A large block of the arena (several pages, no limit of one page) is free too. */
+	charge = vm_kmalloc_charge_pages(5 * PAGE, 64, 1);
+	check_u64("arena big kind", charge.kind, VM_KMALLOC_CHARGE_ARENA);
+	check_u64("arena big pages", charge.pages, 0);
+	charge = vm_kmalloc_charge_pages(UINT64_MAX, 64, 1);
+	check_u64("arena max kind", charge.kind, VM_KMALLOC_CHARGE_ARENA);
+	check_u64("arena max pages", charge.pages, 0);
+
+	/* A block not from an arena is charged to the kernel for the pages it spans, at the page boundary. */
 	charge = vm_kmalloc_charge_pages(PAGE - 64, 64, 0);
 	check_u64("plain exact kind", charge.kind, VM_KMALLOC_CHARGE_KERNEL);
 	check_u64("plain exact pages", charge.pages, 1);
 	charge = vm_kmalloc_charge_pages(PAGE - 63, 64, 0);
 	check_u64("plain over pages", charge.pages, 2);
+	charge = vm_kmalloc_charge_pages(PAGE - 65, 64, 0);
+	check_u64("plain under pages", charge.pages, 1);
 	charge = vm_kmalloc_charge_pages(0, 64, 0);
 	check_u64("plain zero pages", charge.pages, 1);
-
-	/* The charge follows the pages that size and header span, up and down by one byte. */
 	charge = vm_kmalloc_charge_pages(2 * PAGE - 64, 64, 0);
 	check_u64("two pages exact", charge.pages, 2);
 	charge = vm_kmalloc_charge_pages(2 * PAGE - 63, 64, 0);
 	check_u64("two pages plus one", charge.pages, 3);
 	charge = vm_kmalloc_charge_pages(2 * PAGE - 65, 64, 0);
 	check_u64("two pages minus one", charge.pages, 2);
-
-	/* A big allocation inside a token is still the kernel's. */
-	charge = vm_kmalloc_charge_pages(5 * PAGE, 64, 1);
-	check_u64("token big kind", charge.kind, VM_KMALLOC_CHARGE_KERNEL);
-	check_u64("token big pages", charge.pages, 6);
+	charge = vm_kmalloc_charge_pages(5 * PAGE, 64, 0);
+	check_u64("big kind", charge.kind, VM_KMALLOC_CHARGE_KERNEL);
+	check_u64("big pages", charge.pages, 6);
 
 	/* A size at the end of the 64-bit space does not wrap to a small charge. */
-	charge = vm_kmalloc_charge_pages(UINT64_MAX, 64, 1);
+	charge = vm_kmalloc_charge_pages(UINT64_MAX, 64, 0);
 	check_u64("max size kind", charge.kind, VM_KMALLOC_CHARGE_KERNEL);
 	check_u64("max size pages", charge.pages, (UINT64_MAX / PAGE) + 1);
 	charge = vm_kmalloc_charge_pages(UINT64_MAX - 63, 64, 0);
@@ -1531,6 +1537,897 @@ model_verify(
 	return 1;
 }
 
+/* Builds the floor input of a machine by hand from the numbers of the design, without the helper that the code offers. */
+static struct vm_floor_input
+floor_input_by_hand(
+	uint64_t token_f,
+	uint64_t token_w,
+	uint64_t cpus,
+	uint64_t free_min_old)
+{
+	struct vm_floor_input input;
+
+	/* F: no large slot, 16 small pages, 51 below the floor.  W: one large slot, 16 small, 52.  WJ: two large, 32 small, 51.  A block of the arena is at most 17 pages. */
+	input.token_f = token_f;
+	input.token_w = token_w;
+	input.cpus = cpus;
+	input.free_min_old = free_min_old;
+	input.smax_pages = 17;
+	input.shape_f.large_slots = 0;
+	input.shape_f.small_pages = 16;
+	input.shape_f.budget = 51;
+	input.shape_w.large_slots = 1;
+	input.shape_w.small_pages = 16;
+	input.shape_w.budget = 52;
+	input.shape_wj.large_slots = 2;
+	input.shape_wj.small_pages = 32;
+	input.shape_wj.budget = 51;
+
+	/* Succeeded: the input. */
+	return input;
+}
+
+/* Checks one machine of the table of the design against the floors. */
+static void
+check_machine(
+	const char *name,
+	const struct vm_floors *floors,
+	uint64_t rline,
+	uint64_t rhal0,
+	uint64_t lk,
+	uint64_t delta_k,
+	uint64_t lf,
+	uint64_t rres,
+	uint64_t arena)
+{
+	char what[64];
+
+	/* Compares each column of the row. */
+	snprintf(what, sizeof(what), "%s rline", name);
+	check_u64(what, floors->rline, rline);
+	snprintf(what, sizeof(what), "%s rhal0", name);
+	check_u64(what, floors->rhal0, rhal0);
+	snprintf(what, sizeof(what), "%s lk", name);
+	check_u64(what, floors->lk, lk);
+	snprintf(what, sizeof(what), "%s delta_k", name);
+	check_u64(what, floors->delta_k, delta_k);
+	snprintf(what, sizeof(what), "%s lf", name);
+	check_u64(what, floors->lf, lf);
+	snprintf(what, sizeof(what), "%s rres", name);
+	check_u64(what, floors->rres, rres);
+	snprintf(what, sizeof(what), "%s arena", name);
+	check_u64(what, floors->arena_pages, arena);
+}
+
+/* Checks Rline, Lk, the gap, Lf, Rres and the arena of the three machines of the table, and the edges of the formulas. */
+static void
+test_floors(void)
+{
+	struct vm_floor_input input;
+	struct vm_floors floors;
+	struct vm_io_token_counts counts;
+
+	/* 8 GiB, 8 CPUs: 18 F tokens and 4 W; Rline 18*51 + 3*52 + 51 = 1125; the old free_min is a 512th of 2097152 pages = 4096. */
+	input = floor_input_by_hand(18, 4, 8, 4096);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("8G", &floors, 1125, 64, 1189, 594, 4096, 4161, 18 * 16 + 3 * 33 + 66);
+	check_u64("8G arena 453", floors.arena_pages, 453);
+
+	/* The helper gives the same input from the CPUs and the RAM. */
+	input = vm_floor_input_for(8, 2097152, 0);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("8G helper", &floors, 1125, 64, 1189, 594, 4096, 4161, 453);
+
+	/* 2 GiB, 16 CPUs: 34 F tokens; Rline 34*51 + 156 + 51 = 1941; Lk 2069; the gap 1034; Lf is Lk + gap = 3103 (above the old 1024). */
+	input = floor_input_by_hand(34, 4, 16, 1024);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("2G", &floors, 1941, 128, 2069, 1034, 3103, 3232, 34 * 16 + 3 * 33 + 66);
+	check_u64("2G arena 709", floors.arena_pages, 709);
+	input = vm_floor_input_for(16, 524288, 0);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("2G helper", &floors, 1941, 128, 2069, 1034, 3103, 3232, 709);
+
+	/* 512 MiB, 4 CPUs, small memory: 2 F and 3 W tokens; Rline 2*51 + 2*52 + 51 = 257; Lk 289; the gap is the 256 floor; Lf 545 above the old 256. */
+	input = floor_input_by_hand(2, 3, 4, 256);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("512M", &floors, 257, 32, 289, 256, 545, 578, 2 * 16 + 2 * 33 + 66);
+	check_u64("512M arena 164", floors.arena_pages, 164);
+	input = vm_floor_input_for(4, 131072, 1);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("512M helper", &floors, 257, 32, 289, 256, 545, 578, 164);
+
+	/* The small-memory build keeps 2 and 3 tokens whatever the CPUs. */
+	counts = vm_io_token_counts_for(64, 1);
+	check_u64("small f", counts.f, 2);
+	check_u64("small w", counts.w, 3);
+	counts = vm_io_token_counts_for(8, 0);
+	check_u64("8 cpu f", counts.f, 18);
+	check_u64("8 cpu w", counts.w, 4);
+	counts = vm_io_token_counts_for(0, 0);
+	check_u64("0 cpu f", counts.f, 2);
+	counts = vm_io_token_counts_for(UINT64_MAX, 0);
+	check_u64("max cpu f", counts.f, UINT64_MAX);
+
+	/* The old free_min: a 512th of the RAM, at least 256 pages, with the edge at 131072 pages. */
+	check_u64("free_min 8G", vm_free_min_old(2097152), 4096);
+	check_u64("free_min 2G", vm_free_min_old(524288), 1024);
+	check_u64("free_min 512M", vm_free_min_old(131072), 256);
+	check_u64("free_min just above", vm_free_min_old(131072 + 512), 257);
+	check_u64("free_min just below", vm_free_min_old(131072 - 1), 256);
+	check_u64("free_min tiny", vm_free_min_old(0), 256);
+
+	/* The gap is half of Lk, but never under 256: Lk 511 and 512 and 513 give 256, 514 gives 257.  One W token (the journal's) with the budget set to Lk and no HAL pages. */
+	input = floor_input_by_hand(0, 1, 0, 0);
+	input.shape_wj.budget = 511;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("gap lk 511", floors.delta_k, 256);
+	check_u64("lk 511", floors.lk, 511);
+	input.shape_wj.budget = 512;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("gap lk 512", floors.delta_k, 256);
+	input.shape_wj.budget = 513;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("gap lk 513", floors.delta_k, 256);
+	input.shape_wj.budget = 514;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("gap lk 514", floors.delta_k, 257);
+	check_u64("lf lk 514 old 0", floors.lf, 514 + 257);
+	input.shape_wj.budget = 100;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("gap lk 100", floors.delta_k, 256);
+	check_u64("lf lk 100", floors.lf, 356);
+
+	/* Lf is the larger of the old free_min and Lk + gap (771 here), with the edge at the tie. */
+	input.shape_wj.budget = 514;
+	input.free_min_old = 770;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("lf old 770", floors.lf, 771);
+	input.free_min_old = 771;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("lf old 771", floors.lf, 771);
+	input.free_min_old = 772;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("lf old 772", floors.lf, 772);
+	check_u64("rres old 772", floors.rres, 772 + 0 + 1);
+
+	/* Each term of Rline and of the reserve moves its own result. */
+	input = floor_input_by_hand(18, 4, 8, 4096);
+	input.cpus = 9;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("cpu rhal0", floors.rhal0, 72);
+	check_u64("cpu lk", floors.lk, 1125 + 72);
+	check_u64("cpu rres", floors.rres, 4096 + 72 + 1);
+	input = floor_input_by_hand(19, 4, 8, 4096);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("one more f rline", floors.rline, 1125 + 51);
+	check_u64("one more f arena", floors.arena_pages, 453 + 16);
+	input = floor_input_by_hand(18, 5, 8, 4096);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("one more w rline", floors.rline, 1125 + 52);
+	check_u64("one more w arena", floors.arena_pages, 453 + 33);
+	input = floor_input_by_hand(18, 4, 8, 4096);
+	input.shape_wj.large_slots = 1;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("wj one large arena", floors.arena_pages, 453 - 17);
+	check_u64("wj one large rline", floors.rline, 1125);
+
+	/* With Lf at the old free_min the reserve counts Lf, not Lk + gap. */
+	input = floor_input_by_hand(18, 4, 8, 5000);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("old larger lf", floors.lf, 5000);
+	check_u64("old larger rres", floors.rres, 5000 + 64 + 1);
+
+	/* The most tokens do not wrap; no W token at all does not wrap the count of shared ones. */
+	input = floor_input_by_hand(UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("max rline", floors.rline, UINT64_MAX);
+	check_u64("max arena", floors.arena_pages, UINT64_MAX);
+	check_u64("max lk", floors.lk, UINT64_MAX);
+	check_u64("max rres", floors.rres, UINT64_MAX);
+	input = floor_input_by_hand(0, 0, 0, 0);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("no w rline", floors.rline, 51);
+	check_u64("no w arena", floors.arena_pages, 66);
+
+	/* The reserve feeds the limits: 8 GiB with Rres 4161 leaves T of 2097152 - 4161 and 64 MiB for root's P. */
+	input = vm_floor_input_for(8, 2097152, 0);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("limits from computed rres t", vm_commit_limits_from_reserve(2097152, floors.rres, 0, 2097152).t_limit, 2097152 - 4161);
+}
+
+/* Checks the shapes, the arena layout and the sorting of blocks. */
+static void
+test_arena(void)
+{
+	struct vm_io_token_shape shape;
+	struct vm_io_token_shape wj;
+	uint64_t index;
+	uint64_t seen;
+
+	/* F, W, the page-out W and WJ at the sizes of the table. */
+	shape = vm_io_token_shape_for(VM_IO_TOKEN_F);
+	check_u64("F large", shape.large_slots, 0);
+	check_u64("F small", shape.small_pages, 16);
+	check_u64("F budget", shape.budget, 51);
+	check_u64("F arena", vm_io_arena_pages(&shape, 17), 16);
+	shape = vm_io_token_shape_for(VM_IO_TOKEN_W);
+	check_u64("W large", shape.large_slots, 1);
+	check_u64("W small", shape.small_pages, 16);
+	check_u64("W budget", shape.budget, 52);
+	check_u64("W arena", vm_io_arena_pages(&shape, 17), 33);
+	shape = vm_io_token_shape_for(VM_IO_TOKEN_W_PAGEOUT);
+	check_u64("W pageout large", shape.large_slots, 1);
+	check_u64("W pageout small", shape.small_pages, 16);
+	check_u64("W pageout budget", shape.budget, 52);
+	wj = vm_io_token_shape_for(VM_IO_TOKEN_WJ);
+	check_u64("WJ large", wj.large_slots, 2);
+	check_u64("WJ small", wj.small_pages, 32);
+	check_u64("WJ budget", wj.budget, 51);
+	check_u64("WJ arena", vm_io_arena_pages(&wj, 17), 66);
+	check_u64("arena with smax 9", vm_io_arena_pages(&wj, 9), 2 * 9 + 32);
+	check_u64("arena max", vm_io_arena_pages(&wj, UINT64_MAX), UINT64_MAX);
+
+	/* A block sorts by its pages with the header: one page is small, 2..17 large, more too big. */
+	check_u64("class empty", vm_io_arena_class_for(0, 0, 17), VM_IO_ARENA_SMALL);
+	check_u64("class one page", vm_io_arena_class_for(PAGE - 64, 64, 17), VM_IO_ARENA_SMALL);
+	check_u64("class one page plus one", vm_io_arena_class_for(PAGE - 63, 64, 17), VM_IO_ARENA_LARGE);
+	check_u64("class 17 pages", vm_io_arena_class_for(17 * PAGE - 64, 64, 17), VM_IO_ARENA_LARGE);
+	check_u64("class 17 pages plus one", vm_io_arena_class_for(17 * PAGE - 63, 64, 17), VM_IO_ARENA_TOO_BIG);
+	check_u64("class 64 KiB block with header", vm_io_arena_class_for(65536, 64, 17), VM_IO_ARENA_LARGE);
+	check_u64("class smax 9", vm_io_arena_class_for(9 * PAGE - 64, 64, 9), VM_IO_ARENA_LARGE);
+	check_u64("class smax 9 plus one", vm_io_arena_class_for(9 * PAGE - 63, 64, 9), VM_IO_ARENA_TOO_BIG);
+	check_u64("class max", vm_io_arena_class_for(UINT64_MAX, 64, 17), VM_IO_ARENA_TOO_BIG);
+
+	/* The layout is the large slots then the small pages: WJ has slots 0, 17 and then pages 34..65. */
+	check_u64("slot 0", vm_io_arena_slot_page(&wj, 17, 0), 0);
+	check_u64("slot 1", vm_io_arena_slot_page(&wj, 17, 1), 17);
+	check_u64("slot 2", vm_io_arena_slot_page(&wj, 17, 2), 34);
+	check_u64("slot 3", vm_io_arena_slot_page(&wj, 17, 3), 35);
+	check_u64("slot 33", vm_io_arena_slot_page(&wj, 17, 33), 65);
+	check_u64("slot 34 does not exist", vm_io_arena_slot_page(&wj, 17, 34), UINT64_MAX);
+
+	/* Every slot covers its own pages and the last ends at the arena's last page. */
+	seen = 0;
+	for (index = 0;
+	     index < 34;
+	     index++) {
+		uint64_t page;
+		uint64_t length;
+
+		page = vm_io_arena_slot_page(&wj, 17, index);
+		length = (index < 2) ? 17 : 1;
+		check_true("slot inside arena", page + length <= 66);
+		if (index > 0) {
+			uint64_t before;
+			uint64_t before_length;
+
+			before = vm_io_arena_slot_page(&wj, 17, index - 1);
+			before_length = (index - 1 < 2) ? 17 : 1;
+			check_true("slots do not overlap", before + before_length == page);
+		}
+		seen += length;
+	}
+	check_u64("slots cover the arena", seen, 66);
+}
+
+/* Checks the life of a token: arena slots, the budget, references, adoption and the draining state. */
+static void
+test_token(void)
+{
+	struct vm_io_token_shape wj;
+	struct vm_io_token_shape w;
+	struct vm_io_token_shape f;
+	struct vm_io_token_state token;
+	uint64_t slot;
+	uint64_t slots[40];
+	unsigned index;
+
+	wj = vm_io_token_shape_for(VM_IO_TOKEN_WJ);
+	w = vm_io_token_shape_for(VM_IO_TOKEN_W);
+	f = vm_io_token_shape_for(VM_IO_TOKEN_F);
+
+	/* A token that nobody holds gives no slot and no budget, and cannot be put or referred to. */
+	vm_io_token_init(&token, &wj);
+	check_u64("free alloc", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_NOT_HELD);
+	check_u64("free charge", vm_io_token_charge(&token, 1), EINVAL);
+	check_u64("free put", vm_io_token_put(&token), VM_IO_TOKEN_ERROR);
+	check_u64("free ref", vm_io_token_ref(&token), VM_IO_TOKEN_ERROR);
+	check_u64("free nest", vm_io_token_nest(&token), -1);
+	check_u64("free adopt", vm_io_token_adopt(&token), -1);
+	check_u64("free unref", vm_io_token_unref(&token), VM_IO_TOKEN_ERROR);
+	check_u64("free unadopt", vm_io_token_unadopt(&token), -1);
+
+	/* A token can be taken once. */
+	check_u64("take", vm_io_token_take(&token), 0);
+	check_u64("take twice", vm_io_token_take(&token), -1);
+
+	/* The journal's two large slots and 32 small pages are all that it gives. */
+	check_u64("large 0", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
+	check_u64("large 0 slot", slot, 0);
+	check_u64("large 1", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
+	check_u64("large 1 slot", slot, 1);
+	check_u64("large 2 refused", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_NO_SLOT);
+	for (index = 0;
+	     index < 32;
+	     index++) {
+		check_u64("small ok", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slots[index]), VM_IO_ALLOC_OK);
+		check_u64("small slot", slots[index], 2 + index);
+	}
+	check_u64("small 33 refused", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_NO_SLOT);
+	check_u64("too big", vm_io_token_alloc(&token, VM_IO_ARENA_TOO_BIG, &slot), VM_IO_ALLOC_TOO_BIG);
+	check_u64("live 34", token.live, 34);
+
+	/* The large and the small slots do not use each other's: a freed large slot does not help a small block. */
+	check_u64("free large 0", vm_io_token_free_slot(&token, 0), VM_IO_TOKEN_STILL);
+	check_u64("small still refused", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_NO_SLOT);
+	check_u64("large reused", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
+	check_u64("large reused slot", slot, 0);
+
+	/* A slot freed in the middle of a run is the one given next, and the others stay as they were. */
+	check_u64("free small 7", vm_io_token_free_slot(&token, 7), VM_IO_TOKEN_STILL);
+	check_u64("free small 11", vm_io_token_free_slot(&token, 11), VM_IO_TOKEN_STILL);
+	check_u64("hole first", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("hole first slot", slot, 7);
+	check_u64("hole second", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("hole second slot", slot, 11);
+	check_u64("hole none", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_NO_SLOT);
+
+	/* A slot freed twice, or one that does not exist, is a mistake. */
+	check_u64("free again", vm_io_token_free_slot(&token, 3), VM_IO_TOKEN_STILL);
+	check_u64("free twice", vm_io_token_free_slot(&token, 3), VM_IO_TOKEN_ERROR);
+	check_u64("free large twice", vm_io_token_free_slot(&token, 1), VM_IO_TOKEN_STILL);
+	check_u64("free large again", vm_io_token_free_slot(&token, 1), VM_IO_TOKEN_ERROR);
+	check_u64("free no such slot", vm_io_token_free_slot(&token, 34), VM_IO_TOKEN_ERROR);
+	check_u64("free huge slot", vm_io_token_free_slot(&token, UINT64_MAX), VM_IO_TOKEN_ERROR);
+	check_u64("live after frees", token.live, 32);
+
+	/* The holder puts the token while blocks are alive: it drains, and only the last block frees it. */
+	check_u64("put with live", vm_io_token_put(&token), VM_IO_TOKEN_DRAINING);
+	check_u64("draining not taken", vm_io_token_take(&token), -1);
+	for (index = 0;
+	     index < 34;
+	     index++) {
+		if (index == 1 || index == 3)
+			continue;
+		if (index == 33) {
+			check_u64("last block frees the token", vm_io_token_free_slot(&token, index), VM_IO_TOKEN_FREED);
+		} else {
+			check_u64("block frees, token drains", vm_io_token_free_slot(&token, index), VM_IO_TOKEN_STILL);
+			check_u64("still draining", token.state, VM_IO_TOKEN_STATE_DRAINING);
+		}
+	}
+	check_u64("free after the last block", token.state, VM_IO_TOKEN_STATE_FREE);
+
+	/* The state after the last free is whole: every slot and the budget clear. */
+	vm_io_token_init(&token, &wj);
+	check_u64("take again", vm_io_token_take(&token), 0);
+	check_u64("alloc one", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("charge before put", vm_io_token_charge(&token, 10), 0);
+	check_u64("put with one live", vm_io_token_put(&token), VM_IO_TOKEN_DRAINING);
+	check_u64("last free frees", vm_io_token_free_slot(&token, slot), VM_IO_TOKEN_FREED);
+	check_u64("freed state", token.state, VM_IO_TOKEN_STATE_FREE);
+	check_u64("freed budget", token.budget_used, 0);
+	check_u64("freed large bits", token.large_used, 0);
+	check_u64("freed small bits", token.small_used, 0);
+	check_u64("freed live", token.live, 0);
+	check_u64("taken after free", vm_io_token_take(&token), 0);
+	check_u64("first slot again", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("first slot again number", slot, 2);
+
+	/* A token with nothing alive is freed by its put at once. */
+	vm_io_token_init(&token, &w);
+	check_u64("empty take", vm_io_token_take(&token), 0);
+	check_u64("empty put", vm_io_token_put(&token), VM_IO_TOKEN_FREED);
+	check_u64("empty state", token.state, VM_IO_TOKEN_STATE_FREE);
+
+	/* Nested gets: only the outermost put frees the token. */
+	check_u64("nest take", vm_io_token_take(&token), 0);
+	check_u64("nest 1", vm_io_token_nest(&token), 0);
+	check_u64("nest 2", vm_io_token_nest(&token), 0);
+	check_u64("inner put 1", vm_io_token_put(&token), VM_IO_TOKEN_STILL);
+	check_u64("inner put 2", vm_io_token_put(&token), VM_IO_TOKEN_STILL);
+	check_u64("still in use", token.state, VM_IO_TOKEN_STATE_IN_USE);
+	check_u64("outer put", vm_io_token_put(&token), VM_IO_TOKEN_FREED);
+	check_u64("put again", vm_io_token_put(&token), VM_IO_TOKEN_ERROR);
+
+	/* The budget below the floor: 52 for a write, 51 for a read; one more is refused; uncharge gives back. */
+	check_u64("w take", vm_io_token_take(&token), 0);
+	check_u64("w charge 52", vm_io_token_charge(&token, 52), 0);
+	check_u64("w charge 1 more", vm_io_token_charge(&token, 1), ENOSPC);
+	check_u64("w used", token.budget_used, 52);
+	check_u64("w uncharge 2", vm_io_token_uncharge(&token, 2), 0);
+	check_u64("w charge 2 again", vm_io_token_charge(&token, 2), 0);
+	check_u64("w charge 0", vm_io_token_charge(&token, 0), 0);
+	check_u64("w uncharge too much", vm_io_token_uncharge(&token, 53), EINVAL);
+	check_u64("w uncharge unchanged", token.budget_used, 52);
+	check_u64("w uncharge all", vm_io_token_uncharge(&token, 52), 0);
+	check_u64("w charge max", vm_io_token_charge(&token, UINT64_MAX), ENOSPC);
+	check_u64("w uncharge 1 of none", vm_io_token_uncharge(&token, 1), EINVAL);
+	check_u64("w put", vm_io_token_put(&token), VM_IO_TOKEN_FREED);
+	vm_io_token_init(&token, &f);
+	check_u64("f take", vm_io_token_take(&token), 0);
+	check_u64("f charge 51", vm_io_token_charge(&token, 51), 0);
+	check_u64("f charge 1 more", vm_io_token_charge(&token, 1), ENOSPC);
+	check_u64("f no large slot", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_NO_SLOT);
+	check_u64("f small slot", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("f small slot number", slot, 0);
+
+	/* A request's reference: the token put by its holder stays until the request ends, and another thread may adopt it meanwhile. */
+	vm_io_token_init(&token, &w);
+	check_u64("ref take", vm_io_token_take(&token), 0);
+	check_u64("ref", vm_io_token_ref(&token), VM_IO_TOKEN_STILL);
+	check_u64("put with ref", vm_io_token_put(&token), VM_IO_TOKEN_DRAINING);
+	check_u64("adopt after put", vm_io_token_adopt(&token), 0);
+	check_u64("alloc by the borrower", vm_io_token_alloc(&token, VM_IO_ARENA_SMALL, &slot), VM_IO_ALLOC_OK);
+	check_u64("free by the borrower", vm_io_token_free_slot(&token, slot), VM_IO_TOKEN_STILL);
+	check_u64("still draining with ref", token.state, VM_IO_TOKEN_STATE_DRAINING);
+	check_u64("unadopt", vm_io_token_unadopt(&token), 0);
+	check_u64("unadopt twice", vm_io_token_unadopt(&token), -1);
+	check_u64("last unref frees", vm_io_token_unref(&token), VM_IO_TOKEN_FREED);
+	check_u64("unref state", token.state, VM_IO_TOKEN_STATE_FREE);
+	check_u64("unref again", vm_io_token_unref(&token), VM_IO_TOKEN_ERROR);
+
+	/* An adopt with no reference is a mistake; a token whose references are not all gone is not freed. */
+	check_u64("take for adopt", vm_io_token_take(&token), 0);
+	check_u64("adopt without ref", vm_io_token_adopt(&token), -1);
+	check_u64("ref a", vm_io_token_ref(&token), VM_IO_TOKEN_STILL);
+	check_u64("ref b", vm_io_token_ref(&token), VM_IO_TOKEN_STILL);
+	check_u64("put with two refs", vm_io_token_put(&token), VM_IO_TOKEN_DRAINING);
+	check_u64("unref a", vm_io_token_unref(&token), VM_IO_TOKEN_STILL);
+	check_u64("draining with one ref", token.state, VM_IO_TOKEN_STATE_DRAINING);
+	check_u64("unref b", vm_io_token_unref(&token), VM_IO_TOKEN_FREED);
+
+	/* A reference taken while the holder still has the token does not free it when it ends. */
+	check_u64("hold take", vm_io_token_take(&token), 0);
+	check_u64("hold ref", vm_io_token_ref(&token), VM_IO_TOKEN_STILL);
+	check_u64("hold unref", vm_io_token_unref(&token), VM_IO_TOKEN_STILL);
+	check_u64("hold still in use", token.state, VM_IO_TOKEN_STATE_IN_USE);
+	check_u64("hold put", vm_io_token_put(&token), VM_IO_TOKEN_FREED);
+
+	/* A token with a block and a reference needs both ended. */
+	check_u64("both take", vm_io_token_take(&token), 0);
+	check_u64("both alloc", vm_io_token_alloc(&token, VM_IO_ARENA_LARGE, &slot), VM_IO_ALLOC_OK);
+	check_u64("both ref", vm_io_token_ref(&token), VM_IO_TOKEN_STILL);
+	check_u64("both put", vm_io_token_put(&token), VM_IO_TOKEN_DRAINING);
+	check_u64("both free slot", vm_io_token_free_slot(&token, slot), VM_IO_TOKEN_STILL);
+	check_u64("both unref", vm_io_token_unref(&token), VM_IO_TOKEN_FREED);
+
+	/* A shape larger than a bitmap holds is cut to 64 slots. */
+	{
+		struct vm_io_token_shape big;
+
+		big.large_slots = 100;
+		big.small_pages = 100;
+		big.budget = 5;
+		vm_io_token_init(&token, &big);
+		check_u64("cut large", token.shape.large_slots, 64);
+		check_u64("cut small", token.shape.small_pages, 64);
+	}
+
+	/* The lines below the floor are held to Rline, and press when past half. */
+	check_true("lines allowed at the edge", vm_line_below_allowed(1100, 25, 1125) == 1);
+	check_true("lines refused one over", vm_line_below_allowed(1100, 26, 1125) == 0);
+	check_true("lines allowed none at rline", vm_line_below_allowed(1125, 0, 1125) == 1);
+	check_true("lines refused wrap", vm_line_below_allowed(UINT64_MAX, 2, 1125) == 0);
+	check_true("lines pressure at half", vm_line_below_pressure(562, 1125) == 0);
+	check_true("lines pressure past half", vm_line_below_pressure(563, 1125) == 1);
+	check_true("lines pressure of none", vm_line_below_pressure(0, 0) == 0);
+}
+
+/* Checks the book of the physical floor: claims, settling, the reading made in the middle of other allocations, and the torn pair. */
+static void
+test_phys(void)
+{
+	struct vm_phys_book book;
+	uint64_t t0;
+
+	/* A claim is counted at once, so the next one sees it. */
+	vm_phys_book_init(&book, 1000);
+	check_u64("estimate empty", vm_phys_book_estimate(&book), 1000);
+	vm_phys_book_claim(&book, 100);
+	check_u64("estimate claimed", vm_phys_book_estimate(&book), 900);
+	check_true("enough at the floor", vm_phys_book_enough(&book, 900) == 1);
+	check_true("not enough one over", vm_phys_book_enough(&book, 901) == 0);
+	vm_phys_book_claim(&book, 100);
+	check_u64("estimate two claims", vm_phys_book_estimate(&book), 800);
+
+	/* Settling moves a claim to taken; the estimate does not move. */
+	vm_phys_book_settle(&book, 100);
+	check_u64("estimate settled", vm_phys_book_estimate(&book), 800);
+	check_u64("taken", book.taken, 100);
+	check_u64("inflight", book.inflight, 100);
+
+	/* Cancelling returns a claim. */
+	vm_phys_book_cancel(&book, 100);
+	check_u64("estimate cancelled", vm_phys_book_estimate(&book), 900);
+	check_u64("taken after cancel", book.taken, 100);
+
+	/* More taken than the reading, or claims past it, stop at zero. */
+	vm_phys_book_init(&book, 10);
+	vm_phys_book_claim(&book, UINT64_MAX);
+	check_u64("estimate saturated", vm_phys_book_estimate(&book), 0);
+	check_true("saturated not enough", vm_phys_book_enough(&book, 1) == 0);
+	check_true("saturated floor zero", vm_phys_book_enough(&book, 0) == 1);
+
+	/* A reading made while 5 pages are settled: the reading came before the 5 were taken from the HAL, so they are subtracted once. */
+	vm_phys_book_init(&book, 1000);
+	t0 = vm_phys_book_refresh_start(&book);
+	check_u64("refresh start", t0, 0);
+	vm_phys_book_claim(&book, 5);
+	vm_phys_book_settle(&book, 5);
+	vm_phys_book_write_begin(&book);
+	vm_phys_book_write_set(&book, t0, 1000);
+	vm_phys_book_write_end(&book);
+	check_u64("reading before the take", vm_phys_book_estimate(&book), 995);
+	check_u64("base is the count at the start", book.base, 0);
+
+	/* The same, with the reading made after the 5 pages were taken: they are subtracted twice, which is the safe side. */
+	vm_phys_book_init(&book, 1000);
+	t0 = vm_phys_book_refresh_start(&book);
+	vm_phys_book_claim(&book, 5);
+	vm_phys_book_settle(&book, 5);
+	vm_phys_book_write_begin(&book);
+	vm_phys_book_write_set(&book, t0, 995);
+	vm_phys_book_write_end(&book);
+	check_u64("reading after the take", vm_phys_book_estimate(&book), 990);
+
+	/* A claim in flight when the reading is made stays in the estimate. */
+	vm_phys_book_init(&book, 1000);
+	t0 = vm_phys_book_refresh_start(&book);
+	vm_phys_book_claim(&book, 10);
+	vm_phys_book_write_begin(&book);
+	vm_phys_book_write_set(&book, t0, 1000);
+	vm_phys_book_write_end(&book);
+	check_u64("inflight stays", vm_phys_book_estimate(&book), 990);
+
+	/* A reading taken later replaces an older one; an older one does not replace a newer; at the same count the smaller free count stays. */
+	vm_phys_book_init(&book, 1000);
+	vm_phys_book_write_set(&book, 20, 500);
+	check_u64("newer snapshot", book.snapshot, 500);
+	check_u64("newer base", book.base, 20);
+	vm_phys_book_write_set(&book, 10, 700);
+	check_u64("older dropped snapshot", book.snapshot, 500);
+	check_u64("older dropped base", book.base, 20);
+	vm_phys_book_write_set(&book, 20, 600);
+	check_u64("same count larger dropped", book.snapshot, 500);
+	vm_phys_book_write_set(&book, 20, 400);
+	check_u64("same count smaller kept", book.snapshot, 400);
+	vm_phys_book_write_set(&book, 21, 900);
+	check_u64("later larger kept", book.snapshot, 900);
+	check_u64("later larger base", book.base, 21);
+
+	/* The estimate subtracts only what was taken after the reading. */
+	book.taken = 30;
+	check_u64("estimate after base", vm_phys_book_estimate(&book), 900 - 9);
+}
+
+/* The state of the interleaving check: the book, and what the reader has seen so far. */
+struct torn_state {
+	struct vm_phys_book book;
+	uint64_t seq;
+	uint64_t snapshot;
+	uint64_t base;
+	unsigned valid;
+};
+
+/*
+ * Runs one step of the reader (0 begin, 1 read the snapshot, 2 read the
+ * base, 3 ask whether the read was whole) or of the writer (4 begin, 5
+ * write the snapshot, 6 write the base, 7 end).  The writer writes the two
+ * fields in separate steps so that a reader can fall between them.
+ */
+static void
+torn_step(
+	struct torn_state *state,
+	unsigned step)
+{
+	/* Takes the step. */
+	switch (step) {
+	case 0:
+		state->seq = vm_phys_book_read_begin(&state->book);
+		break;
+	case 1:
+		state->snapshot = state->book.snapshot;
+		break;
+	case 2:
+		state->base = state->book.base;
+		break;
+	case 3:
+		state->valid = vm_phys_book_read_valid(&state->book, state->seq);
+		break;
+	case 4:
+		vm_phys_book_write_begin(&state->book);
+		break;
+	case 5:
+		state->book.snapshot = 400;
+		break;
+	case 6:
+		state->book.base = 50;
+		break;
+	default:
+		vm_phys_book_write_end(&state->book);
+		break;
+	}
+}
+
+/* Checks every order in which a reader's four steps can fall among a writer's four: a read that is valid saw the old pair or the new one, never half of each. */
+static void
+test_phys_torn(void)
+{
+	unsigned mask;
+	unsigned valid_old;
+	unsigned valid_new;
+	unsigned invalid;
+	unsigned torn_seen;
+	unsigned reader_pos;
+	unsigned writer_pos;
+	unsigned bit;
+	unsigned orders;
+	struct torn_state state;
+
+	/* Counts how the reads end, to see that all the outcomes occur. */
+	valid_old = 0;
+	valid_new = 0;
+	invalid = 0;
+	torn_seen = 0;
+	orders = 0;
+
+	/* A mask of eight bits with four ones is the places of the reader's steps among the eight. */
+	for (mask = 0;
+	     mask < 256U;
+	     mask++) {
+		if (__builtin_popcount(mask) != 4)
+			continue;
+		orders++;
+		memset(&state, 0, sizeof(state));
+		vm_phys_book_init(&state.book, 1000);
+		state.book.base = 10;
+		reader_pos = 0;
+		writer_pos = 4;
+		for (bit = 0;
+		     bit < 8;
+		     bit++) {
+			if ((mask & (1U << bit)) != 0)
+				torn_step(&state, reader_pos++);
+			else
+				torn_step(&state, writer_pos++);
+		}
+
+		/* Whether the reader got half of each pair, which it must then throw away. */
+		if ((state.snapshot == 1000) != (state.base == 10))
+			torn_seen++;
+		if (!state.valid) {
+			invalid++;
+			continue;
+		}
+		if (state.snapshot == 1000 && state.base == 10) {
+			valid_old++;
+		} else if (state.snapshot == 400 && state.base == 50) {
+			valid_new++;
+		} else {
+			check_true("a valid read saw half of a pair", 0);
+		}
+	}
+	check_u64("all 70 orders ran", orders, 70);
+	check_true("some reads saw the old pair", valid_old > 0);
+	check_true("some reads saw the new pair", valid_new > 0);
+	check_true("some reads were discarded", invalid > 0);
+	check_true("some reads were torn without the sequence", torn_seen > 0);
+	check_u64("every order is counted once", valid_old + valid_new + invalid, 70);
+
+	/* A read that began in the middle of a write is discarded even if nothing changes later. */
+	vm_phys_book_init(&state.book, 100);
+	vm_phys_book_write_begin(&state.book);
+	state.seq = vm_phys_book_read_begin(&state.book);
+	check_true("odd start is discarded", vm_phys_book_read_valid(&state.book, state.seq) == 0);
+	vm_phys_book_write_end(&state.book);
+	check_true("odd start stays discarded", vm_phys_book_read_valid(&state.book, state.seq) == 0);
+	state.seq = vm_phys_book_read_begin(&state.book);
+	check_true("later read is valid", vm_phys_book_read_valid(&state.book, state.seq) == 1);
+	check_u64("sequence after one write", state.book.sequence, 2);
+}
+
+/* Checks when a refused request may try again, and the clock review. */
+static void
+test_shortage(void)
+{
+	struct vm_shortage why;
+
+	/* A floor on frames waits for a freed page and the exact free pages to reach Lf and the request: Lf 1000, 4 pages. */
+	why.cause = VM_SHORTAGE_FLOOR_FRAME;
+	why.pages = 4;
+	why.freed_mark = 100;
+	why.ledger_mark = 7;
+	check_true("frame no progress", vm_shortage_ready(&why, 100, 7, 5000, 1000, 2000, 0) == 0);
+	check_true("frame progress short", vm_shortage_ready(&why, 101, 7, 1003, 1000, 2000, 0) == 0);
+	check_true("frame progress enough", vm_shortage_ready(&why, 101, 7, 1004, 1000, 2000, 0) == 1);
+	check_true("frame uses Lf, not Lk", vm_shortage_ready(&why, 101, 7, 1500, 1000, 2000, 0) == 1);
+	check_true("frame timed no progress short", vm_shortage_ready(&why, 100, 7, 1003, 1000, 2000, 1) == 0);
+	check_true("frame timed no progress enough", vm_shortage_ready(&why, 100, 7, 1004, 1000, 2000, 1) == 1);
+	check_true("frame ledger is not a reason", vm_shortage_ready(&why, 100, 8, 100, 1000, 2000, 0) == 0);
+	check_true("frame freed went back", vm_shortage_ready(&why, 99, 7, 5000, 1000, 2000, 0) == 0);
+
+	/* A floor on the kernel's allocations uses Lk. */
+	why.cause = VM_SHORTAGE_FLOOR_KERNEL;
+	check_true("kernel Lk short", vm_shortage_ready(&why, 101, 7, 2003, 1000, 2000, 0) == 0);
+	check_true("kernel Lk enough", vm_shortage_ready(&why, 101, 7, 2004, 1000, 2000, 0) == 1);
+	check_true("kernel no progress", vm_shortage_ready(&why, 100, 7, 9999, 1000, 2000, 0) == 0);
+	check_true("kernel timed", vm_shortage_ready(&why, 100, 7, 2004, 1000, 2000, 1) == 1);
+	check_true("kernel timed short", vm_shortage_ready(&why, 100, 7, 2003, 1000, 2000, 1) == 0);
+
+	/* A contiguous line of 8 pages waits for 8 pages to be freed and Lf plus 8 to be free. */
+	why.cause = VM_SHORTAGE_LINE_CONTIG;
+	why.pages = 8;
+	check_true("line 7 freed", vm_shortage_ready(&why, 107, 7, 9999, 1000, 2000, 0) == 0);
+	check_true("line 8 freed short", vm_shortage_ready(&why, 108, 7, 1007, 1000, 2000, 0) == 0);
+	check_true("line 8 freed enough", vm_shortage_ready(&why, 108, 7, 1008, 1000, 2000, 0) == 1);
+	check_true("line uses Lf", vm_shortage_ready(&why, 108, 7, 1100, 1000, 5000, 0) == 1);
+	check_true("line 1 freed", vm_shortage_ready(&why, 101, 7, 9999, 1000, 2000, 0) == 0);
+
+	/* A request the books refused waits for the books' release counter and nothing else. */
+	why.cause = VM_SHORTAGE_LEDGER;
+	check_true("ledger same", vm_shortage_ready(&why, 100, 7, 9999, 1000, 2000, 0) == 0);
+	check_true("ledger same timed", vm_shortage_ready(&why, 999, 7, 9999, 1000, 2000, 1) == 0);
+	check_true("ledger one more", vm_shortage_ready(&why, 100, 8, 0, 1000, 2000, 0) == 1);
+
+	/* A floor and a request that do not fit in a count stop at the maximum and wait. */
+	why.cause = VM_SHORTAGE_FLOOR_FRAME;
+	why.pages = UINT64_MAX;
+	check_true("wrap pages", vm_shortage_ready(&why, 101, 7, 1000, 1000, 2000, 0) == 0);
+
+	/* The wait of the clock review: 10, 20, 40, 80, 160, 320, 640, then 1000 ms. */
+	check_u64("review 0", vm_shortage_review_ms(0), 10);
+	check_u64("review 1", vm_shortage_review_ms(1), 20);
+	check_u64("review 2", vm_shortage_review_ms(2), 40);
+	check_u64("review 3", vm_shortage_review_ms(3), 80);
+	check_u64("review 4", vm_shortage_review_ms(4), 160);
+	check_u64("review 5", vm_shortage_review_ms(5), 320);
+	check_u64("review 6", vm_shortage_review_ms(6), 640);
+	check_u64("review 7", vm_shortage_review_ms(7), 1000);
+	check_u64("review 8", vm_shortage_review_ms(8), 1000);
+	check_u64("review many", vm_shortage_review_ms(1000000), 1000);
+}
+
+/* Checks which errors of a write may pass. */
+static void
+test_transient(void)
+{
+	/* The five that pass. */
+	check_true("EAGAIN", vm_writeback_error_transient(EAGAIN) == 1);
+	check_true("ENOMEM", vm_writeback_error_transient(ENOMEM) == 1);
+	check_true("ENOBUFS", vm_writeback_error_transient(ENOBUFS) == 1);
+	check_true("EBUSY", vm_writeback_error_transient(EBUSY) == 1);
+	check_true("EINTR", vm_writeback_error_transient(EINTR) == 1);
+
+	/* The others last. */
+	check_true("0", vm_writeback_error_transient(0) == 0);
+	check_true("EIO", vm_writeback_error_transient(EIO) == 0);
+	check_true("ENOSPC", vm_writeback_error_transient(ENOSPC) == 0);
+	check_true("EINVAL", vm_writeback_error_transient(EINVAL) == 0);
+	check_true("EROFS", vm_writeback_error_transient(EROFS) == 0);
+	check_true("ENOENT", vm_writeback_error_transient(ENOENT) == 0);
+	check_true("EFAULT", vm_writeback_error_transient(EFAULT) == 0);
+	check_true("negative EAGAIN", vm_writeback_error_transient(-EAGAIN) == 0);
+}
+
+/* Checks what a fork takes before it maps a run. */
+static void
+test_fork_prealloc(void)
+{
+	struct vm_pt_shape x86;
+	struct vm_pt_shape riscv;
+
+	x86 = vm_pt_shape_for_arch(VM_PT_ARCH_X86_64);
+	riscv = vm_pt_shape_for_arch(VM_PT_ARCH_RISCV64);
+
+	/* One page: 6 pages by the pages (2 for each of 3 levels), and 3 tables (6 pages) by the tables. */
+	check_u64("one page", vm_fork_prealloc_pages(0, PAGE, &x86), 6);
+
+	/* A whole leaf table of 512 pages needs 3 tables: 6 pages, not 3072. */
+	check_u64("2 MiB run", vm_fork_prealloc_pages(MIB2, 2 * MIB2, &x86), 6);
+
+	/* Two pages across a 2 MiB boundary: 4 tables (8 pages), under 12 by the pages. */
+	check_u64("across 2 MiB", vm_fork_prealloc_pages(MIB2 - PAGE, MIB2 + PAGE, &x86), 8);
+
+	/* Two pages across a 1 GiB boundary: 5 tables, 10 pages, under 12. */
+	check_u64("across 1 GiB", vm_fork_prealloc_pages(GIB1 - PAGE, GIB1 + PAGE, &x86), 10);
+
+	/* Two pages across a 512 GiB boundary: 6 tables, 12 pages, the same as by the pages. */
+	check_u64("across 512 GiB", vm_fork_prealloc_pages(GIB512 - PAGE, GIB512 + PAGE, &x86), 12);
+
+	/* Four pages in one table: 3 tables, 6 pages, under 24. */
+	check_u64("four pages", vm_fork_prealloc_pages(0, 4 * PAGE, &x86), 6);
+
+	/* Two levels (riscv64): one page is 2 tables, 4 pages. */
+	check_u64("riscv one page", vm_fork_prealloc_pages(0, PAGE, &riscv), 4);
+	check_u64("riscv two pages across 2 MiB", vm_fork_prealloc_pages(MIB2 - PAGE, MIB2 + PAGE, &riscv), 6);
+
+	/* A run that does not start on a page touches the pages it overlaps: 2 pages here, 8 by the tables. */
+	check_u64("unaligned run", vm_fork_prealloc_pages(MIB2 - PAGE / 2, MIB2 + PAGE / 2, &x86), 8);
+	check_u64("unaligned run riscv", vm_fork_prealloc_pages(MIB2 - PAGE / 2, MIB2 + PAGE / 2, &riscv), 6);
+
+	/* An empty run takes nothing. */
+	check_u64("empty run", vm_fork_prealloc_pages(PAGE, PAGE, &x86), 0);
+	check_u64("backwards run", vm_fork_prealloc_pages(2 * PAGE, PAGE, &x86), 0);
+
+	/* A run of the whole space stays finite. */
+	check_true("whole space", vm_fork_prealloc_pages(0, UINT64_MAX, &x86) > 0);
+}
+
+/* Checks the pinned book: each kind on its own, the total, the underflow and the limits. */
+static void
+test_pinned(void)
+{
+	struct vm_pinned_book book;
+	struct vm_commit_limits limits;
+	unsigned refused;
+	unsigned kind;
+
+	memset(&book, 0, sizeof(book));
+
+	/* Each kind counts on its own and the total is their sum. */
+	for (kind = 0;
+	     kind < VM_PINNED_KIND_COUNT;
+	     kind++)
+		vm_pinned_add(&book, (enum vm_pinned_kind)kind, 10U + kind);
+	for (kind = 0;
+	     kind < VM_PINNED_KIND_COUNT;
+	     kind++)
+		check_u64("kind value", book.kind[kind], 10U + kind);
+	check_u64("total of 9 kinds", vm_pinned_total(&book), 9 * 10 + 36);
+
+	/* Giving back exactly what a kind holds empties it and leaves the others. */
+	check_u64("sub exact", vm_pinned_sub(&book, VM_PINNED_PT, 14), 0);
+	check_u64("pt empty", book.kind[VM_PINNED_PT], 0);
+	check_u64("meta kept", book.kind[VM_PINNED_META], 13);
+	check_u64("total after sub", vm_pinned_total(&book), 9 * 10 + 36 - 14);
+
+	/* Giving back more than a kind holds is refused and changes nothing, even when another kind could cover it. */
+	check_u64("sub one over", vm_pinned_sub(&book, VM_PINNED_PT, 1), -1);
+	check_u64("sub over unchanged", book.kind[VM_PINNED_PT], 0);
+	check_u64("sub over meta", vm_pinned_sub(&book, VM_PINNED_META, 14), -1);
+	check_u64("sub over meta unchanged", book.kind[VM_PINNED_META], 13);
+	check_u64("sub meta exact", vm_pinned_sub(&book, VM_PINNED_META, 13), 0);
+	check_u64("sub zero of empty", vm_pinned_sub(&book, VM_PINNED_META, 0), 0);
+	check_u64("sub max", vm_pinned_sub(&book, VM_PINNED_KERNEL, UINT64_MAX), -1);
+
+	/* A kind that does not exist is refused, and adding to it does nothing. */
+	check_u64("sub no kind", vm_pinned_sub(&book, VM_PINNED_KIND_COUNT, 0), -1);
+	vm_pinned_add(&book, VM_PINNED_KIND_COUNT, 5);
+	check_u64("total unchanged by no kind", vm_pinned_total(&book), 9 * 10 + 36 - 14 - 13);
+
+	/* Sums that do not fit stop at the maximum. */
+	vm_pinned_add(&book, VM_PINNED_KERNEL, UINT64_MAX);
+	check_u64("kernel at max", book.kind[VM_PINNED_KERNEL], UINT64_MAX);
+	check_u64("total at max", vm_pinned_total(&book), UINT64_MAX);
+
+	/* A pin goes through the limits of the machine and is added only when they allow it. */
+	memset(&book, 0, sizeof(book));
+	limits.t_limit = 1000;
+	limits.p_limit = 600;
+	limits.wmin = 0;
+	limits.root_t = 100;
+	limits.root_p = 50;
+	refused = 9;
+	check_u64("try user ok", vm_pinned_try_add(&book, VM_PINNED_KERNEL, 550, VM_COMMIT_ACTOR_USER, &limits, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("try user added", book.kind[VM_PINNED_KERNEL], 550);
+	check_u64("try user refused flag", refused, 0);
+	check_u64("try user over", vm_pinned_try_add(&book, VM_PINNED_PIN, 1, VM_COMMIT_ACTOR_USER, &limits, 0, &refused), VM_COMMIT_CHECK_OVER_P);
+	check_u64("try user over not added", book.kind[VM_PINNED_PIN], 0);
+	check_u64("try user over flag", refused, 1);
+	check_u64("try priv uses the reserve", vm_pinned_try_add(&book, VM_PINNED_PIN, 50, VM_COMMIT_ACTOR_PRIV, &limits, 0, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("try priv added", book.kind[VM_PINNED_PIN], 50);
+	check_u64("try priv over", vm_pinned_try_add(&book, VM_PINNED_PIN, 1, VM_COMMIT_ACTOR_PRIV, &limits, 0, &refused), VM_COMMIT_CHECK_OVER_P);
+	check_u64("try priv over not added", book.kind[VM_PINNED_PIN], 50);
+
+	/* The anonymous reservation counts against T together with the pinned total. */
+	check_u64("try over t by anon", vm_pinned_try_add(&book, VM_PINNED_THREAD, 0, VM_COMMIT_ACTOR_PRIV, &limits, 1000, &refused), VM_COMMIT_CHECK_OK);
+	memset(&book, 0, sizeof(book));
+	check_u64("try t by anon", vm_pinned_try_add(&book, VM_PINNED_THREAD, 11, VM_COMMIT_ACTOR_USER, &limits, 890, &refused), VM_COMMIT_CHECK_OVER_T);
+	check_u64("try t by anon ok", vm_pinned_try_add(&book, VM_PINNED_THREAD, 10, VM_COMMIT_ACTOR_USER, &limits, 890, &refused), VM_COMMIT_CHECK_OK);
+	check_u64("try t by anon added", book.kind[VM_PINNED_THREAD], 10);
+}
+
 /* Runs the random sequence of address space operations and checks the count after each. */
 static void
 test_property(
@@ -1638,6 +2535,15 @@ main(
 	test_limits();
 	test_check();
 	test_saturation();
+	test_floors();
+	test_arena();
+	test_token();
+	test_phys();
+	test_phys_torn();
+	test_shortage();
+	test_transient();
+	test_fork_prealloc();
+	test_pinned();
 
 	/* Runs the property sequence on the small geometry (counted page by page) and on the real one. */
 	test_property(seed, steps, 1);
