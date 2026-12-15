@@ -803,6 +803,11 @@ panic_finish(void)
 	/* Each step moves the stage forward, so that a nested panic knows where this one was. */
 	panic_stage = KERN_PANIC_STAGE_STOP;
 	panic_stop_others();
+
+	/* Shows the console again: until the others stopped, one of them may have drawn over it or suspended it. */
+	if (panic_quiet == 0U)
+		kern_text_reveal_fatal();
+
 	panic_wait();
 	panic_reset_now();
 }
