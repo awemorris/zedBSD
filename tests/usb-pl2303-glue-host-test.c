@@ -327,6 +327,11 @@ test_attach_hx(void)
 
 	/* Nothing is on the bus before the first open. */
 	CHECK(fake_urb_pending_count(NULL) == 0U);
+
+	/* After the open each bulk IN transfer is 512 bytes, a whole number of the 64-byte packets. */
+	glue_open_default();
+	CHECK(fake_urb_pending_count(fake_bulk_in()) == 2U);
+	CHECK(fake_urb_length(fake_urb_pending(fake_bulk_in(), 0U)) == 512U);
 	glue_detach(0U);
 
 	/* H: a control endpoint of 8 bytes; its last startup write is 0x24 and its speed ends at 1228800. */
@@ -834,6 +839,7 @@ test_receive(void)
 	static const uint8_t short_status[8] = { 0x84U, 0x84U, 0x84U, 0x84U, 0x84U, 0x84U, 0x84U, 0x84U };
 	static const uint8_t first_status[1] = { 0x01U };
 	struct fake_adapter adapter;
+	unsigned modem_calls;
 	unsigned calls;
 
 	/* The status byte of an interrupt transfer is at index 8; CTS|BREAK (0x84) tells the terminal CTS. */
@@ -856,7 +862,9 @@ test_receive(void)
 
 	/* Parity (0x20) marks every byte of the next data. */
 	glue_status(0x20U);
+	calls = fake_tty_input_calls();
 	glue_complete(fake_bulk_in(), data_c, 3U);
+	CHECK(fake_tty_input_calls() == calls + 1U);
 	CHECK(fake_tty_received_count() == 6U);
 	CHECK(glue_received_is(3U, data_c, parity_errors, 3U));
 
@@ -868,7 +876,9 @@ test_receive(void)
 
 	/* Overrun (0x40) marks the first byte only. */
 	glue_status(0x40U);
+	calls = fake_tty_input_calls();
 	glue_complete(fake_bulk_in(), data_c, 3U);
+	CHECK(fake_tty_input_calls() == calls + 2U);
 	CHECK(fake_tty_received_count() == 11U);
 	CHECK(glue_received_is(8U, data_c, overrun_errors, 3U));
 
@@ -887,9 +897,9 @@ test_receive(void)
 	CHECK(glue_received_is(13U, data_c, plain_errors, 3U));
 
 	/* An interrupt transfer too short to reach the status byte says nothing. */
-	calls = fake_tty_modem_calls();
+	modem_calls = fake_tty_modem_calls();
 	glue_complete(fake_interrupt_in(), short_status, 8U);
-	CHECK(fake_tty_modem_calls() == calls);
+	CHECK(fake_tty_modem_calls() == modem_calls);
 	glue_complete(fake_bulk_in(), data_b, 1U);
 	CHECK(fake_tty_received_errors()[16] == TTY_LINE_ERROR_NONE);
 
@@ -943,6 +953,17 @@ test_drain(void)
 	CHECK(actual.baud == 75U);
 	before = fake_clock();
 	CHECK(fake_tty_ops()->drain(fake_tty_port()) == ETIMEDOUT);
+	CHECK(fake_clock() - before == 2000U);
+
+	/*
+	 * At 1280 baud the 256 characters take exactly 256 * 10 * 1000 / 1280 =
+	 * 2000 ms, which is the time there is: the wait is complete and not a
+	 * timeout.  (384000000 / 1280 is a divisor within 0.3% of the speed.)
+	 */
+	glue_line(&wanted, 8U, 1U, TTY_LINE_PARITY_NONE, 1280U, TTY_LINE_FLOW_NONE);
+	CHECK(fake_tty_ops()->set(fake_tty_port(), &wanted, 0xfU, &actual) == 0xfU);
+	before = fake_clock();
+	CHECK(fake_tty_ops()->drain(fake_tty_port()) == 0);
 	CHECK(fake_clock() - before == 2000U);
 	glue_detach(0U);
 }
