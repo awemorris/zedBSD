@@ -100,10 +100,10 @@ KERN_SOURCES := \
 	src/kern/syscall.c \
 	src/kern/uaccess.c \
 	src/kern/sha256.c \
-	src/kern/tmpfs.c \
-	src/kern/tmpfs-dir.c \
-	src/kern/tmpfs-pages.c \
-	src/kern/tmpfs-slab.c \
+	src/kern/tmpfs/tmpfs.c \
+	src/kern/tmpfs/tmpfs-dir.c \
+	src/kern/tmpfs/tmpfs-pages.c \
+	src/kern/tmpfs/tmpfs-slab.c \
 	src/kern/test-checkpoint.c \
 	src/kern/vm/swap.c \
 	src/kern/vm/swap-control.c \
