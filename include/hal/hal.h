@@ -1693,6 +1693,26 @@ kernel_sys_fault_handler(
 	uintptr_t error_code);
 
 /*
+ * Finish a fatal stop.
+ *
+ * hal_fatal(), hal_assert() and every other stop of the HAL for a
+ * condition it cannot continue from call this as their last step once
+ * kernel_entry() has been called: the HAL has printed its report and
+ * disabled interrupts on the calling CPU, and has asked every other CPU
+ * that is up to stop as hal_cpu_panic_all() asks (on x86_64 by NMI).
+ * Only the first CPU to stop calls it; a CPU that stops while another is
+ * stopping parks itself without calling it.  file, line and message are
+ * those of the stop (message is never NULL).  The kernel decides whether
+ * the machine stays stopped (it then calls hal_cpu_park()) or is reset;
+ * it does not return.  Before kernel_entry() the HAL halts as it did.
+ */
+_Noreturn void
+kernel_fatal_handler(
+	const char *file,
+	int line,
+	const char *message);
+
+/*
  * Called once on the way back to user mode, after a system call, a
  * fault or an interrupt has been handled.
  *

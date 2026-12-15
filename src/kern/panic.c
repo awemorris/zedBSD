@@ -185,6 +185,27 @@ __libc_panic(
 }
 
 /*
+ * Finishes a stop the HAL reported; until the panic path takes it over,
+ * parks this CPU as the HAL did.
+ */
+void
+kernel_fatal_handler(
+	const char *file,
+	int line,
+	const char *message)
+{
+	(void)file;
+	(void)line;
+	(void)message;
+
+	/* Nothing on this CPU interrupts the stop from here on. */
+	(void)hal_irq_disable();
+
+	/* The HAL has stopped the other CPUs; this one stops for good. */
+	hal_cpu_park();
+}
+
+/*
  * Reports a fatal kernel condition and stops the machine.
  *
  * The first CPU to get here owns the panic.  It records the stop in the
