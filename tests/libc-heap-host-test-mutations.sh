@@ -55,6 +55,12 @@ mutate M4 's/\tsegment_remove\(heap, index\);\n\}\n\n\/\*\n \* Resizes/}\n\n\/*\
 mutate M5 's/\tsegment->map_end \+= mapped;\n//'
 # M6: the search of the table puts an address at a mapping's start before it.
 mutate M6 's/if \(heap->segments\[middle\]\.map_begin <= address\)/if (heap->segments[middle].map_begin < address)/'
+# M7: a block split off in a mapping becomes the last block of the grown memory.
+mutate M7 's/\telse if \(block_in_brk\(heap, tail\)\)\n\t\theap->last = tail;/\telse\n\t\theap->last = tail;/'
+# M9: the heap never takes a mapping for small blocks.
+mutate M9 's/return segment_create_shared\(heap, minimum\);/return 0;/'
+# M13: no wholly free mapping of small blocks is kept as the spare.
+mutate M13 's/\tspare_free = 0;\n\tif \(heap->spare != NULL/\tspare_free = 1;\n\tif (0 \&\& heap->spare != NULL/'
 # M10: the size of a mapping is not checked for overflow.
 mutate M10 's/\tif \(capacity > SIZE_MAX - header\)\n\t\treturn NULL;\n\tneed = header \+ capacity;/\tneed = header + capacity;/'
 # M12: the table gets its room after the mapping was taken, which leaks the mapping when it fails.

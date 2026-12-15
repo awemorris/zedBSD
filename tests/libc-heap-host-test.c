@@ -143,6 +143,8 @@ static void test_aligned(void);
 static void test_invalid_pointers(void);
 static void test_unmap_failure(void);
 static void test_out_of_memory(void);
+static void test_small_blocks_past_the_brk(void);
+static void test_thread_cache_with_segments(void);
 static void test_random_operations(void);
 static unsigned random_next(unsigned *state);
 
@@ -160,6 +162,8 @@ main(void)
 	test_invalid_pointers();
 	test_unmap_failure();
 	test_out_of_memory();
+	test_small_blocks_past_the_brk();
+	test_thread_cache_with_segments();
 	test_random_operations();
 
 	/* Reports the outcome. */
@@ -1228,6 +1232,108 @@ test_out_of_memory(void)
 	CHECK(heap_allocator_validate(&heap));
 	CHECK(fake.commit == fake.brk_size);
 	CHECK(fake.bad_unmaps == 0);
+}
+
+/*
+ * Small blocks go on being given after the grown memory is full: they come
+ * from mappings, and when all are freed one mapping is kept and the rest go
+ * back.
+ */
+static void
+test_small_blocks_past_the_brk(void)
+{
+	enum { BLOCK_SIZE = 64 };
+	uint8_t **blocks;
+	size_t limit;
+	size_t count;
+	size_t index;
+	size_t total;
+
+	/* A grown memory of 256 KiB, filled four times over with 64-byte blocks. */
+	limit = (size_t)256 << 10;
+	fake_start(limit);
+	fake_enable_ops();
+	count = limit * 4U / BLOCK_SIZE;
+	blocks = mmap(NULL, count * sizeof(blocks[0]), PROT_READ | PROT_WRITE,
+		      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(blocks != MAP_FAILED);
+	if (blocks == MAP_FAILED)
+		return;
+	total = 0;
+	for (index = 0; index < count; index++) {
+		blocks[index] = malloc(BLOCK_SIZE);
+		if (blocks[index] == NULL)
+			break;
+		memset(blocks[index], (int)(index & 0xFFU), BLOCK_SIZE);
+		total++;
+	}
+	CHECK(total == count);
+	CHECK(heap.segment_count > 0);
+	CHECK(heap_allocator_validate(&heap));
+
+	/* The contents survived, and each block is the one that was written. */
+	for (index = 0; index < total; index++)
+		CHECK(blocks[index][0] == (uint8_t)(index & 0xFFU) &&
+		      blocks[index][BLOCK_SIZE - 1] == (uint8_t)(index & 0xFFU));
+
+	/* Frees all of them: one mapping is left, and the system holds what it should. */
+	for (index = 0; index < total; index++)
+		free(blocks[index]);
+	CHECK(heap_allocator_validate(&heap));
+	CHECK(heap_allocator_current(&heap) == 0);
+	CHECK(heap.segment_count == 1);
+	CHECK(heap.spare != NULL);
+	CHECK(fake.commit == fake.brk_size + fake_table_bytes() + fake_ops.segment_size);
+	CHECK(fake.bad_unmaps == 0);
+	CHECK(heap_allocator_error_count(&heap) == 0);
+
+	/* The kept mapping serves the next request without a map. */
+	index = fake.map_calls;
+	blocks[0] = malloc(BLOCK_SIZE);
+	CHECK(blocks[0] != NULL);
+	CHECK(fake.map_calls == index);
+	free(blocks[0]);
+	munmap(blocks, count * sizeof(blocks[0]));
+}
+
+/*
+ * Small blocks of a mapping pass through the thread's cache: one comes out of
+ * it and goes back, and the free of a pointer into a mapping takes the heap's
+ * own path.
+ */
+static void
+test_thread_cache_with_segments(void)
+{
+	enum { COUNT = 6000 };
+	static uint8_t *blocks[COUNT];
+	size_t index;
+	size_t limit;
+
+	/* A heap that the cache may serve, with a grown memory that fills early. */
+	fake_use_cache = 1;
+	limit = (size_t)128 << 10;
+	fake_start(limit);
+	fake_enable_ops();
+	for (index = 0; index < COUNT; index++) {
+		blocks[index] = heap_alloc_active(48);
+		CHECK(blocks[index] != NULL);
+		if (blocks[index] == NULL)
+			break;
+		memset(blocks[index], 0x5A, 48);
+	}
+	CHECK(heap.segment_count > 0);
+	CHECK(heap_allocator_validate(&heap));
+
+	/* Frees them all, and gives the cache's blocks back. */
+	for (index = 0; index < COUNT; index++) {
+		if (blocks[index] != NULL)
+			heap_free_active(blocks[index]);
+	}
+	__libc_heap_thread_exit();
+	CHECK(heap_allocator_validate(&heap));
+	CHECK(heap_allocator_current(&heap) == 0);
+	CHECK(heap_allocator_error_count(&heap) == 0);
+	fake_use_cache = 0;
 }
 
 /* The next number of a fixed pseudo-random sequence, so that a failure repeats. */

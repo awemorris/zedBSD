@@ -126,6 +126,10 @@ static int block_in_range(const uint8_t *low, const uint8_t *high, const struct 
 static int block_in_brk(const struct heap_allocator *heap, const struct heap_block *block);
 static struct heap_block *pointer_block(const struct heap_allocator *heap, void *pointer);
 static int extend_heap(struct heap_allocator *heap, size_t minimum, int allow_segment);
+static int extend_brk(struct heap_allocator *heap, size_t minimum);
+static int segment_create_shared(struct heap_allocator *heap, size_t minimum);
+static void shared_block_freed(struct heap_allocator *heap, struct heap_block *block);
+static int segment_is_whole_free(const struct heap_segment *segment);
 static int extend_last_block(struct heap_allocator *heap, struct heap_block *block, size_t capacity);
 static struct heap_block *take_previous_free(struct heap_allocator *heap, struct heap_block *block, size_t capacity, size_t size);
 static void account_resize(struct heap_allocator *heap, size_t old_used, size_t size);
@@ -933,12 +937,9 @@ heap_allocator_set_memory_ops(
 }
 
 /*
- * Grows the heap by at least a minimum at its end.
- *
- * The growth joins the last block when that is free, and otherwise becomes a
- * free block of its own after it.  It reports 1 when the heap grew.  A caller
- * that may be given memory elsewhere than at the end says so with
- * allow_segment.
+ * Grows the heap by at least a minimum, at its end or, when the end cannot
+ * grow and the caller allows it, in a mapping of its own.  It reports 1 when
+ * the heap grew.
  */
 static int
 extend_heap(
@@ -946,13 +947,164 @@ extend_heap(
 	size_t minimum,
 	int allow_segment)
 {
+	int grown;
+
+	/* Tries the end of the heap first. */
+	grown = extend_brk(heap, minimum);
+	if (grown)
+		return 1;
+
+	/* A caller that may be given memory elsewhere takes a mapping for small blocks. */
+	if (!allow_segment)
+		return 0;
+	return segment_create_shared(heap, minimum);
+}
+
+/*
+ * Takes a mapping for small blocks and makes it one free block.  It reports 1
+ * when the heap has the memory.
+ *
+ * The mapping is at least the size a mapping of small blocks is meant to be,
+ * and larger when the request needs it.
+ */
+static int
+segment_create_shared(
+	struct heap_allocator *heap,
+	size_t minimum)
+{
+	const struct heap_memory_ops *ops;
+	struct heap_block *block;
+	uint8_t *start;
+	void *mapped_start;
+	size_t wanted;
+	size_t mapped;
+	size_t header;
+	int reserved;
+
+	/* Refuses when the heap has no memory of its own to take. */
+	ops = heap->ops;
+	if (ops == NULL || heap->begin == NULL)
+		return 0;
+
+	/* Makes room in the table first, so that the mapping taken has its place. */
+	reserved = segment_reserve(heap);
+	if (!reserved)
+		return 0;
+
+	/* Takes the mapping. */
+	wanted = ops->segment_size;
+	if (wanted < minimum)
+		wanted = minimum;
+	mapped_start = NULL;
+	mapped = ops->map(ops->context, wanted, &mapped_start);
+	if (mapped == 0 || mapped_start == NULL)
+		return 0;
+	header = block_header_size();
+	if (mapped < minimum || mapped < header + HEAP_ALIGNMENT) {
+		(void)ops->unmap(ops->context, mapped_start, mapped);
+		return 0;
+	}
+
+	/* The mapping is one free block, entered in the table and on the lists. */
+	start = mapped_start;
+	block = (struct heap_block *)start;
+	block->magic = HEAP_MAGIC;
+	block->state = HEAP_FREE;
+	block->capacity = mapped - header;
+	block->used = 0;
+	block->previous_physical = NULL;
+	block->next_physical = NULL;
+	block->previous_free = NULL;
+	block->next_free = NULL;
+	segment_insert(heap, start, start + mapped, block, HEAP_SEGMENT_SHARED);
+	insert_free(heap, block);
+	return 1;
+}
+
+/* Returns whether a mapping of small blocks is one free block. */
+static int
+segment_is_whole_free(
+	const struct heap_segment *segment)
+{
+	/* One block, and it is free. */
+	if (segment->first->state != HEAP_FREE)
+		return 0;
+	if (segment->first->next_physical != NULL)
+		return 0;
+	return 1;
+}
+
+/*
+ * Decides the fate of a mapping of small blocks after a block of it was
+ * freed.
+ *
+ * A mapping that is wholly free goes back to the system, except that one such
+ * mapping is kept as the spare: a program that allocates and frees a little
+ * past the end of the grown memory would otherwise map and unmap on every
+ * round.
+ */
+static void
+shared_block_freed(
+	struct heap_allocator *heap,
+	struct heap_block *block)
+{
+	struct heap_segment *segment;
+	size_t index;
+	size_t spare_index;
+	size_t size;
+	int error;
+	int spare_free;
+
+	/* Only a mapping that is now one free block is a candidate. */
+	index = segment_find(heap, (const uint8_t *)block);
+	if (index == heap->segment_count)
+		return;
+	segment = &heap->segments[index];
+	if (segment->kind != HEAP_SEGMENT_SHARED)
+		return;
+	if (!segment_is_whole_free(segment))
+		return;
+
+	/* Finds out whether another mapping is already kept, and still wholly free. */
+	spare_free = 0;
+	if (heap->spare != NULL && heap->spare != segment->map_begin) {
+		spare_index = segment_find(heap, heap->spare);
+		if (spare_index != heap->segment_count)
+			spare_free = segment_is_whole_free(&heap->segments[spare_index]);
+	}
+
+	/* This one becomes the spare when there is none to keep. */
+	if (!spare_free) {
+		heap->spare = segment->map_begin;
+		return;
+	}
+
+	/* Otherwise it goes back; when the system keeps it, it stays free memory. */
+	remove_free(heap, segment->first);
+	size = (size_t)(segment->map_end - segment->map_begin);
+	error = heap->ops->unmap(heap->ops->context, segment->map_begin, size);
+	if (error != 0) {
+		insert_free(heap, segment->first);
+		return;
+	}
+	segment_remove(heap, index);
+}
+
+/*
+ * Grows the heap's end by at least a minimum.
+ *
+ * The growth joins the last block when that is free, and otherwise becomes a
+ * free block of its own after it.  It reports 1 when the heap grew.
+ */
+static int
+extend_brk(
+	struct heap_allocator *heap,
+	size_t minimum)
+{
 	struct heap_block *last;
 	struct heap_block *block;
 	size_t added;
 	size_t header;
-
-	/* No other place to take memory from exists yet. */
-	(void)allow_segment;
 
 	/* Refuses to grow a heap that has no way to grow. */
 	if (heap->grow == NULL || heap->end == NULL)
@@ -1271,6 +1423,10 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 		block = previous;
 	}
 	insert_free(heap, block);
+
+	/* A mapping of small blocks that is now empty may go back. */
+	if (!in_brk)
+		shared_block_freed(heap, block);
 }
 
 /*
