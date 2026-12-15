@@ -113,7 +113,7 @@ check_relational(void)
 	/* 6.3.8: the usual arithmetic conversions apply, so signed and unsigned operands compare by the converted type. */
 	C90_CHECK((-1 < 0) == 1);
 	C90_CHECK((-1 < 0U) == 0);
-	C90_CHECK((negative < 1U) == 1);
+	C90_CHECK((negative < 1U) == (sizeof(long) > sizeof(int)));
 	C90_CHECK((negative < 1UL) == 0);
 	C90_CHECK((big > 0) == 1);
 	C90_CHECK((big > negative) == 1);
