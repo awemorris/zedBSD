@@ -17,8 +17,8 @@
  */
 
 #include <drivers/i2c/i2c.h>
-#include <kern/kcrt.h>
-#include <kern/lock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 
 #if CONFIG_DRIVER_ACPI

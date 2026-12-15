@@ -15,15 +15,15 @@
  * namespace read in a guest compares with the host's line for line.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <drivers/acpi/acpi.h>
 
-#include "kern/cdev.h"
-#include "kern/file.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
 
 #include "acpi-text.h"
 #include "aml-internal.h"

@@ -28,6 +28,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <drivers/kapi/net/packet-buf.h>
 
 /*
  * The kinds of controller: the 82574, a discrete PCI Express MAC and PHY,

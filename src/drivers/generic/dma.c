@@ -12,14 +12,14 @@
 #include <drivers/generic/dma.h>
 #include <drivers/generic/dma-range.h>
 #include <uapi/errno.h>
-#include <kern/io-stats.h>
-#include <kern/cache-memory.h>
-#include <kern/lock.h>
+#include <drivers/kapi/io-stats.h>
+#include <drivers/kapi/cache-memory.h>
+#include <drivers/kapi/lock.h>
 #include <limits.h>
-#include <kern/pmem.h>
-#include "kern/kmem.h"
-#include "kern/panic.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/pmem.h>
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/panic.h"
+#include <drivers/kapi/kcrt.h>
 
 /*
  * One coherent allocation of a DMA device.

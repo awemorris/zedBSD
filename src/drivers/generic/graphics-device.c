@@ -9,14 +9,14 @@
  * Generic /dev/graphics front end over a registered backend
  */
 
-#include "kern/graphics-backend.h"
-#include "kern/graphics-device.h"
-#include "kern/text-display.h"
-#include "kern/cdev.h"
-#include "kern/file.h"
-#include "kern/lock.h"
-#include "kern/uaccess.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/graphics-backend.h"
+#include "drivers/kapi/graphics-device.h"
+#include "drivers/kapi/text-display.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/uaccess.h"
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/graphics.h>
 #include <uapi/errno.h>

@@ -23,20 +23,20 @@
 #include <drivers/generic/input-bridge.h>
 #include <drivers/generic/hid-input.h>
 #include <drivers/generic/hidraw.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 #include <uapi/input-bridge.h>
 #include <uapi/input.h>
 #include <uapi/poll.h>
 
-#include "kern/cdev.h"
-#include "kern/clock.h"
-#include "kern/cred.h"
-#include "kern/file.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/uaccess.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/cred.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/uaccess.h"
 
 /* The device number of /dev/input/bridge (the next free one after bt-hci's 0x00120000). */
 #define INPUT_BRIDGE_DEVICE_NUMBER	0x00130000U

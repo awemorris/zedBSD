@@ -10,7 +10,7 @@
  * rules of ACPI 6.5 section 5.3, and the walks and paths drivers use.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "aml-internal.h"

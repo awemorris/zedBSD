@@ -10,9 +10,10 @@
  */
 
 #include "drivers/ethernet/dp8390.h"
-#include "kern/net/net-device.h"
-#include "kern/net/packet-buf.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/net/net-device.h"
+#include "drivers/kapi/net/packet-buf.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 

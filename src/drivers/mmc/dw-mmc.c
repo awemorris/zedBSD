@@ -30,13 +30,13 @@
 
 #include <drivers/mmc/dw-mmc.h>
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/disk.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/cpu.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
 

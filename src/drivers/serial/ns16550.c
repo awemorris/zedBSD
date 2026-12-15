@@ -43,12 +43,13 @@
 
 #include <drivers/generic/fdt.h>
 #include <drivers/serial/uart-line.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/irq.h>
-#include <kern/pmem.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/tty.h>
 #include <uapi/errno.h>
 
 /*

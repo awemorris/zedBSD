@@ -24,7 +24,7 @@
 
 #include <drivers/acpi/acpi.h>
 #include <drivers/acpi/wmi.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>

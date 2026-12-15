@@ -32,6 +32,8 @@
  */
 
 #include <drivers/disklabel/disklabel.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/partition.h>
 
 /* The signatures of the Driver Descriptor Map and of a partition map entry. */
 #define APM_DDM_SIGNATURE		0x4552U

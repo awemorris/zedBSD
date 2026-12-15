@@ -10,10 +10,12 @@
  */
 
 #include <drivers/disklabel/disklabel.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/partition.h>
 
 #define MBR_TABLE 0x1beU
 #define MBR_ENTRY_SIZE 16U

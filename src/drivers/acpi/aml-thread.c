@@ -16,7 +16,7 @@
  * duration, so another thread may run AML meanwhile, and takes it back.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "aml-internal.h"

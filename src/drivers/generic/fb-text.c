@@ -30,15 +30,16 @@
 #include <drivers/generic/fb-text.h>
 #include "drivers/platform/pcat/graphics/vgafont.h"
 
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/graphics-backend.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/sched.h>
-#include <kern/text-display.h>
-#include <kern/thread.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/graphics-backend.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/cpu.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /* The grid a serial terminal is assumed to have when there is no screen. */

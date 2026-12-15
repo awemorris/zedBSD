@@ -22,9 +22,9 @@
 
 #include <drivers/generic/hidraw.h>
 
-#include "kern/klog.h"
-#include "kern/lock.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/lock.h"
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /* The report's size, and the data an initialization and a continuation packet carry. */

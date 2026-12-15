@@ -47,14 +47,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/file.h>
 #include <uapi/errno.h>
 #if WAVE5_VIDEO_TEST
-#include <kern/cdev.h>
-#include <kern/file.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/file.h>
 #endif
 
 #include "drivers/gpu/powervr/powervr.h"
