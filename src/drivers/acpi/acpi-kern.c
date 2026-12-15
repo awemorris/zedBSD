@@ -363,7 +363,7 @@ drv_acpi_os_sleep(
 
 	/* Finds the tick the time ends at. */
 	ticks = kern_ms_to_ticks(milliseconds);
-	deadline = sched_ticks() + ticks;
+	deadline = clock_ticks() + ticks;
 
 	/* Sleeps until that tick. */
 	sched_sleep(deadline);

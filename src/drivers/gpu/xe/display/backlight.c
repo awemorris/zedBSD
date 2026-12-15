@@ -1202,7 +1202,7 @@ xe_backlight_source_oui(
 		error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_SOURCE_OUI, current, 3U);
 		if (error != 0)
 			return error;
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(XE_INTEL_OUI_WAIT_MS));
+		sched_sleep(clock_ticks() + kern_ms_to_ticks(XE_INTEL_OUI_WAIT_MS));
 	}
 
 	/* Succeeded: the panel holds the OUI. */

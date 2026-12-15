@@ -1855,7 +1855,7 @@ port_alive(
 		return false;
 
 	/* Asks the firmware again when told to, or when the last answer is too old. */
-	now = sched_ticks();
+	now = clock_ticks();
 	period = kern_ms_to_ticks(WATCH_CLOCK_MS);
 	ask = ask_now;
 	if (!audio->clock_asked || now - audio->clock_tick >= period)
@@ -2359,7 +2359,7 @@ enter_clock(
 	}
 	atomic_raw_store_relaxed(&audio->mode, STREAM_CLOCK);
 	atomic_raw_store_relaxed(&audio->position, audio->current * DRV_RPI5_HDMI_AUDIO_PCM_FRAGMENT_BYTES);
-	audio->clock_base = sched_ticks();
+	audio->clock_base = clock_ticks();
 	audio->clock_done = 0;
 
 	spin_unlock_irqrestore(&audio->lock, enabled);
@@ -2407,7 +2407,7 @@ enter_dma(
 
 	/* Watches its progress from now. */
 	audio->last_source = 0;
-	audio->last_move_tick = sched_ticks();
+	audio->last_move_tick = clock_ticks();
 
 	/* Succeeded: the DMA plays the stream. */
 	return true;
@@ -2434,7 +2434,7 @@ run_clock(
 		spin_unlock_irqrestore(&audio->lock, enabled);
 		return;
 	}
-	elapsed_us = kern_ticks_to_us(sched_ticks() - audio->clock_base);
+	elapsed_us = kern_ticks_to_us(clock_ticks() - audio->clock_base);
 	due = drv_rpi5_hdmi_audio_clock_due(elapsed_us);
 
 	/* A clock far behind drops all but the last ring's worth. */
@@ -2515,7 +2515,7 @@ watch_once(
 	spin_unlock_irqrestore(&audio->lock, enabled);
 	if (!running)
 		return;
-	now = sched_ticks();
+	now = clock_ticks();
 
 	/* A stream on the clock goes on, and back to the DMA when it can. */
 	if (mode == STREAM_CLOCK) {
@@ -2604,7 +2604,7 @@ watch_thread(
 		spin_unlock_irqrestore(&audio->lock, enabled);
 
 		/* Waits for the period. */
-		deadline = sched_ticks() + kern_ms_to_ticks(WATCH_PERIOD_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(WATCH_PERIOD_MS);
 		sched_sleep(deadline);
 
 		/* Looks at the stream, in turn with prepare, start and stop. */
@@ -2694,7 +2694,7 @@ audio_start(
 	/* Brings the first fragments up to date, then runs the stream on the clock from the start. */
 	convert_fragment(audio, 0U, 0U);
 	convert_fragment(audio, 1U, 1U);
-	now = sched_ticks();
+	now = clock_ticks();
 	enabled = spin_lock_irqsave(&audio->lock);
 
 	audio->current = 0U;

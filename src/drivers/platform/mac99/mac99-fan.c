@@ -713,7 +713,7 @@ worker(
 
 		/* Sleeps to the next read. */
 		irq = spin_lock_irqsave(&sleep_lock);
-		sched_sleep_locked(sched_ticks() + kern_ms_to_ticks(FAN_READ_PERIOD_MS), &sleep_lock);
+		sched_sleep_locked(clock_ticks() + kern_ms_to_ticks(FAN_READ_PERIOD_MS), &sleep_lock);
 		spin_unlock_irqrestore(&sleep_lock, irq);
 	}
 }

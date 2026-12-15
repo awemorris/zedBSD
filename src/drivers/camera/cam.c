@@ -36,7 +36,6 @@
 #include <kern/page.h>
 #include <kern/pmem.h>
 #include <kern/poll.h>
-#include <kern/sched.h>
 #include <kern/uaccess.h>
 #include <kern/vm-device.h>
 #include <kern/waitq.h>
@@ -1814,7 +1813,7 @@ cam_dequeue_buffer(
 	/* The deadline of the wait, and whether to wait at all. */
 	deadline = 0U;
 	if (buffer.timeout_ms != 0U)
-		deadline = sched_ticks() + kern_ms_to_ticks(buffer.timeout_ms);
+		deadline = clock_ticks() + kern_ms_to_ticks(buffer.timeout_ms);
 	status = file_status_flags_get(file);
 	nonblocking = 0;
 	if ((status & O_NONBLOCK) != 0)

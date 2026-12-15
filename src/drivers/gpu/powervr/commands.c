@@ -156,7 +156,7 @@ powervr_command_wait(
 			continue;
 
 		/* The bound is spent without an answer. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -204,7 +204,7 @@ powervr_command_wait_executed(
 		}
 
 		/* The bound is spent without the count. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -246,7 +246,7 @@ powervr_command_run(
 			break;
 
 		/* The bound is spent with the buffer still full. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -389,5 +389,5 @@ ms_deadline(
 		ticks = 1;
 
 	/* Succeeded: the deadline. */
-	return sched_ticks() + ticks;
+	return clock_ticks() + ticks;
 }

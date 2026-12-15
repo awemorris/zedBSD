@@ -684,13 +684,13 @@ fb_end_test(
 	(void)argument;
 
 	/* Works out when the wait ends. */
-	now = sched_ticks();
+	now = clock_ticks();
 	wait_ticks = kern_ms_to_ticks((uint64_t)KERN_TEST_TEXT_END_SECONDS * 1000U);
 	deadline = now + wait_ticks;
 
 	/* Waits, whole even if the sleep comes back early. */
 	for (;;) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 

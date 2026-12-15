@@ -1004,7 +1004,7 @@ rtl_sleep_ms(
 		ticks = 1U;
 
 	/* Until the tick count passes the deadline. */
-	now = sched_ticks();
+	now = clock_ticks();
 	sched_sleep(now + ticks);
 }
 
@@ -3187,7 +3187,7 @@ rtl_watch(
 		return 0;
 
 	/* The transfers past their deadline, and the receive side's quiet, on a running adapter. */
-	now = sched_ticks();
+	now = clock_ticks();
 	quiet_ticks = kern_ms_to_ticks(RTL_RX_QUIET_MS);
 	irq = spin_lock_irqsave(&adapter->lock);
 
@@ -3610,7 +3610,7 @@ rtl_completion(
 	for (index = 0; index < adapter->rx_urb_count; index++) {
 		if (urb == adapter->rx_urbs[index]) {
 			adapter->rx_done |= 1U << index;
-			adapter->rx_last = sched_ticks();
+			adapter->rx_last = clock_ticks();
 			poll = 1;
 		}
 	}
@@ -3881,7 +3881,7 @@ rtl_start(
 		irq = spin_lock_irqsave(&adapter->lock);
 
 		adapter->rx_rearm_active = 1;
-		adapter->rx_last = sched_ticks();
+		adapter->rx_last = clock_ticks();
 
 		spin_unlock_irqrestore(&adapter->lock, irq);
 
@@ -4224,7 +4224,7 @@ rtl_tx_pump(
 		/* Takes a free transfer; the watch cancels it past its deadline. */
 		index = rtl_lowest_bit(adapter->tx_free);
 		adapter->tx_free &= ~(1U << index);
-		adapter->tx_deadline[index] = sched_ticks() + kern_ms_to_ticks(RTL_TRANSFER_TIMEOUT_MS);
+		adapter->tx_deadline[index] = clock_ticks() + kern_ms_to_ticks(RTL_TRANSFER_TIMEOUT_MS);
 
 		/* Takes the waiting frames one block may carry off the queue as one list. */
 		packets = adapter->tx_queue_head;

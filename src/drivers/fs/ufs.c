@@ -25069,7 +25069,7 @@ j3_ordered_seal_prepare(
 	/* Visits every run of the closed transaction. */
 	j3 = &ms->j3;
 	error = 0;
-	start = sched_ticks();
+	start = clock_ticks();
 	mutex_lock(&j3->lock);
 	batch = j3->ordered_zero_batch;
 	if (batch != NULL) {
@@ -25164,7 +25164,7 @@ j3_ordered_seal_prepare(
 		if (error == 0)
 			error = batch->error;
 	}
-	j3->stats.seal_zero_time_total += kern_ticks_to_us(sched_ticks() - start);
+	j3->stats.seal_zero_time_total += kern_ticks_to_us(clock_ticks() - start);
 
 	/* Writes the buffer cache's dirty lines over each run. */
 	for (n = 0; n < j3->closed_ordered_count && error == 0; n++) {
@@ -25870,10 +25870,10 @@ j3_commit_seal(
 	kern_memset(j3->seal_part, 0, sizeof(j3->seal_part));
 	kern_memset(j3->seal_io_part, 0, sizeof(j3->seal_io_part));
 	kern_memset(j3->seal_flush_part, 0, sizeof(j3->seal_flush_part));
-	mark = sched_ticks();
+	mark = clock_ticks();
 	base = j3->header_sectors + (sequence & 1U) * j3->slot_sectors;
 	error = j3_io(mountp, j3, base, desc_sectors, descriptor, 1);
-	j3->seal_part[0] = sched_ticks() - mark;
+	j3->seal_part[0] = clock_ticks() - mark;
 	if (error != 0)
 		return error;
 
@@ -25889,9 +25889,9 @@ j3_commit_seal(
 	 * which an ordinary write-back leaves for the commit, so that the
 	 * record never reaches the device before what it seals (BUG-307).
 	 */
-	mark = sched_ticks();
+	mark = clock_ticks();
 	error = j3_writeback(mountp, j3, base, (uint32_t)used);
-	j3->seal_part[1] = sched_ticks() - mark;
+	j3->seal_part[1] = clock_ticks() - mark;
 	if (error != 0)
 		return error;
 
@@ -25905,15 +25905,15 @@ j3_commit_seal(
 	 * device covers every write completed before it, so the rest of the
 	 * cache is not written here: the flusher writes it.
 	 */
-	mark = sched_ticks();
+	mark = clock_ticks();
 	j3_flush_counts(mountp->m_disk, before);
 	error = bio_flush(mountp->m_disk);
 	j3_flush_counts(mountp->m_disk, after);
-	j3->seal_part[5] = sched_ticks() - mark;
+	j3->seal_part[5] = clock_ticks() - mark;
 	j3->seal_flush_part[0] = after[0] - before[0];
 	j3->seal_flush_part[1] = after[1] - before[1];
 	j3->seal_flush_part[2] = after[2] - before[2];
-	j3->seal_part[2] = sched_ticks() - mark;
+	j3->seal_part[2] = clock_ticks() - mark;
 	if (error != 0)
 		return error;
 
@@ -25934,7 +25934,7 @@ j3_commit_seal(
 	put32(commit + 32, sum);
 
 	/* Writes the record, which makes the transaction the current one. */
-	mark = sched_ticks();
+	mark = clock_ticks();
 	error = j3_io(mountp, j3, base + j3->slot_sectors - 1U, 1, commit, 1);
 	if (error != 0)
 		return error;
@@ -25949,7 +25949,7 @@ j3_commit_seal(
 	error = j3_writeback(mountp, j3, base + j3->slot_sectors - 1U, 1);
 	if (error == 0)
 		error = bio_flush(mountp->m_disk);
-	j3->seal_part[3] = sched_ticks() - mark;
+	j3->seal_part[3] = clock_ticks() - mark;
 	if (error != 0)
 		return error;
 
@@ -26213,12 +26213,12 @@ j3_finish_commit(
 	kern_memset(j3->seal_part, 0, sizeof(j3->seal_part));
 	kern_memset(j3->seal_io_part, 0, sizeof(j3->seal_io_part));
 	kern_memset(j3->seal_flush_part, 0, sizeof(j3->seal_flush_part));
-	start = sched_ticks();
+	start = clock_ticks();
 	error = j3_ordered_seal_prepare(ms, mountp);
-	prepared = sched_ticks();
+	prepared = clock_ticks();
 	if (error == 0)
 		error = j3_commit_seal(mountp, j3, j3->closed_descriptor, j3->closed_desc_sectors, j3->closed_sequence);
-	recorded = sched_ticks();
+	recorded = clock_ticks();
 
 	/*
 	 * Sends every range home now that replay would write it too, and
@@ -26281,7 +26281,7 @@ j3_finish_commit(
 	redo = 0;
 	if (error == 0 && home_error == ENOMEM)
 		redo = 1;
-	homed = sched_ticks();
+	homed = clock_ticks();
 
 	/* Ends the commit under the journal lock, counting the time of each part. */
 	mutex_lock(&j3->lock);
@@ -26356,14 +26356,14 @@ j3_finish_commit(
 		stop_writing(mountp, "a j3 home block could not be written", home_error);
 
 	/* Notes the longest finish and the time of all, in microseconds. */
-	waited = kern_ticks_to_us(sched_ticks() - start);
+	waited = kern_ticks_to_us(clock_ticks() - start);
 	if (waited > j3->stats.seal_wait_max)
 		j3->stats.seal_wait_max = waited;
 	j3->stats.seal_time_total += waited;
 
 	/* Notes when this commit ended and how long it took, for the interval's pace. */
 	j3->pace_last_us = waited;
-	j3->pace_end_ticks = sched_ticks();
+	j3->pace_end_ticks = clock_ticks();
 	j3->pace_valid = 1;
 
 	/* The commit is over, sealed or not; a close waiting for it may go on. */
@@ -26422,7 +26422,7 @@ j3_commit_failed(
 		volume = mountp->m_disk->d_name;
 
 	/* Notes when memory first ran short, once, so that the wait is bounded and the log says why commits lag. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (j3->short_since == 0) {
 		j3->short_since = now + 1U;
 		kern_logf("ufs: %s: %s for want of memory (error %d); the commit is tried again\n",
@@ -26594,7 +26594,7 @@ j3_gate_sleep(
 	uint64_t poll;
 
 	/* Wakes by the deadline, or by the poll at the latest. */
-	poll = sched_ticks() + kern_ms_to_ticks(J3_GATE_POLL_MS);
+	poll = clock_ticks() + kern_ms_to_ticks(J3_GATE_POLL_MS);
 	if (deadline == 0 || deadline > poll)
 		deadline = poll;
 
@@ -26837,7 +26837,7 @@ j3_op_begin_flags(
 	}
 
 	/* Prepares the waiter this begin may become. */
-	start = sched_ticks();
+	start = clock_ticks();
 	deadline = 0;
 	queued = 0;
 	error = 0;
@@ -26956,7 +26956,7 @@ j3_op_begin_flags(
 
 		/* A want of memory is waited out a while, or for good when asked. */
 		if (error == ENOMEM) {
-			now = sched_ticks();
+			now = clock_ticks();
 			if (deadline == 0)
 				deadline = now + kern_ms_to_ticks(J3_BEGIN_ENOMEM_MS);
 			if ((flags & J3_BEGIN_PERSIST) == 0 && now >= deadline)
@@ -26991,7 +26991,7 @@ j3_op_begin_flags(
 		j3_waiter_leave(j3, &waiter);
 
 	/* Notes the longest wait. */
-	now = kern_ticks_to_us(sched_ticks() - start);
+	now = kern_ticks_to_us(clock_ticks() - start);
 	if (now > j3->stats.begin_wait_max) {
 		j3->stats.begin_wait_max = now;
 		j3->stats.begin_wait_max_kind = kind;
@@ -27349,8 +27349,8 @@ j3_commit(
 			if (j3->closing) {
 				if (how == J3_COMMIT_INTERVAL) {
 					if (deadline == 0)
-						deadline = sched_ticks() + kern_ms_to_ticks(J3_INTERVAL_SEAL_WAIT_MS);
-					if (sched_ticks() >= deadline) {
+						deadline = clock_ticks() + kern_ms_to_ticks(J3_INTERVAL_SEAL_WAIT_MS);
+					if (clock_ticks() >= deadline) {
 						j3->stats.interval_skip_closing++;
 						mutex_unlock(&j3->lock);
 						return 0;
@@ -27383,10 +27383,10 @@ j3_commit(
 		j3->drain = 1;
 		j3->closer = curthread;
 		j3->stats.drains++;
-		start = sched_ticks();
+		start = clock_ticks();
 		while (j3->ops_active != 0 && j3_writable(ms))
 			j3_gate_sleep(j3, &j3->op_idle, 0);
-		waited = kern_ticks_to_us(sched_ticks() - start);
+		waited = kern_ticks_to_us(clock_ticks() - start);
 		if (waited > j3->stats.drain_wait_max)
 			j3->stats.drain_wait_max = waited;
 		mutex_unlock(&j3->lock);
@@ -27500,12 +27500,12 @@ j3_retry_nospace(
 	waited = 0;
 	if (j3->reclaim_count != 0 && j3->worker != NULL) {
 		target = j3->reclaim_generation + j3->reclaim_count;
-		deadline = sched_ticks() + kern_ms_to_ticks(J3_NOSPACE_WAIT_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(J3_NOSPACE_WAIT_MS);
 		while (j3->reclaim_generation < target &&
 		       j3->worker != NULL &&
 		       !j3->reclaim_stop &&
 		       j3_writable(ms) &&
-		       sched_ticks() < deadline)
+		       clock_ticks() < deadline)
 			j3_gate_sleep(j3, &j3->reclaim_idle, deadline);
 		waited = 1;
 		j3->stats.enospc_wait++;
@@ -27681,7 +27681,7 @@ j3_hook(
 	due = 1;
 	mutex_lock(&j3->lock);
 	if (j3->pace_valid)
-		due = j3_pace_due(kern_ticks_to_us(sched_ticks() - j3->pace_end_ticks), j3->pace_last_us);
+		due = j3_pace_due(kern_ticks_to_us(clock_ticks() - j3->pace_end_ticks), j3->pace_last_us);
 	if (!due)
 		j3->stats.interval_skip_pace++;
 	mutex_unlock(&j3->lock);
@@ -28905,7 +28905,7 @@ j3_make(
 	 * Gives the journal a new identity, so that records a former journal
 	 * left in the same blocks are not taken for this one's.
 	 */
-	ticks = sched_ticks();
+	ticks = clock_ticks();
 	j3->nonce = ((ticks + 1U) * UINT64_C(0x9e3779b97f4a7c15)) ^
 	    ms->super.size ^
 	    ((uint64_t)j3->header_fragment << 20) ^
@@ -29473,7 +29473,7 @@ j3_reclaim_main(
 				j3->reclaim_user++;
 			waitq_wake_all(&j3->reclaim_idle);
 			if (!j3->reclaim_stop)
-				j3_gate_sleep(j3, &j3->reclaim_wake, sched_ticks() + kern_ms_to_ticks(J3_ROOM_RETRY_MS));
+				j3_gate_sleep(j3, &j3->reclaim_wake, clock_ticks() + kern_ms_to_ticks(J3_ROOM_RETRY_MS));
 			continue;
 		}
 
@@ -29940,7 +29940,7 @@ j3_discard(
 			break;
 
 		/* Gives the lines' users a moment. */
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(J3_DISCARD_WAIT_MS));
+		sched_sleep(clock_ticks() + kern_ms_to_ticks(J3_DISCARD_WAIT_MS));
 	}
 
 	/* Lines that stayed in use keep the volume mounted, stopped. */

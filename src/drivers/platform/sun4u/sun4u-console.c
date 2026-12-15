@@ -435,7 +435,7 @@ console_input_worker(
 		}
 
 		/* Waits until the next look at the port. */
-		wake = sched_ticks() + kern_ms_to_ticks(SUN4U_CONSOLE_POLL_MS);
+		wake = clock_ticks() + kern_ms_to_ticks(SUN4U_CONSOLE_POLL_MS);
 		sched_sleep(wake);
 	}
 }

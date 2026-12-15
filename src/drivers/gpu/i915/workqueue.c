@@ -253,7 +253,7 @@ drv_i915_cancel_work_sync(
 			break;
 
 		/* XXX: the safety limit returns with the callback still running. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -306,7 +306,7 @@ drv_i915_flush_work(
 			break;
 
 		/* XXX: the safety limit returns with the work still unfinished. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -500,7 +500,7 @@ drv_i915_delayed_queue(
 	 * Converts the delay into scheduler ticks, never earlier than asked:
 	 * the current tick is partly used, hence one tick more.
 	 */
-	now = sched_ticks();
+	now = clock_ticks();
 	ticks = kern_ms_to_ticks(delay_ms) + 1U;
 	deadline = 0U;
 	error = kern_deadline_after(now, ticks, &deadline);
@@ -799,7 +799,7 @@ i915_timer_thread(
 			break;
 
 		/* Takes a due work, or learns the earliest deadline still ahead. */
-		now = sched_ticks();
+		now = clock_ticks();
 		due = i915_timer_take_due(timers, now, &earliest);
 
 		/* Sleeps until the earliest deadline, or until woken when nothing is armed. */

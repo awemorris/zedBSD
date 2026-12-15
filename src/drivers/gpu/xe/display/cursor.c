@@ -283,7 +283,7 @@ drv_xe_cursor_fini(
 
 	/* Off, then waits for the plane to leave its buffer. */
 	drv_xe_cursor_hide(cursor, 1);
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_CURSOR_ARM_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_CURSOR_ARM_MS);
 	for (;;) {
 		/* The plane reads no buffer once its live base is 0. */
 		live = drv_xe_de_read(cursor->de, XE_DE_CURSOR_LIVE + cursor->at) & XE_DE_PLANE_SURFACE_MASK;
@@ -291,7 +291,7 @@ drv_xe_cursor_fini(
 			break;
 
 		/* The time ran out: the buffers stay for good. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			kern_logf("xe: display: XXX the cursor plane still reads 0x%08x; its buffers are kept\n", (unsigned)live);
 			cursor->made = 0;
@@ -795,7 +795,7 @@ xe_cursor_wait_frames(
 
 	/* The frame counter now, and the time limit. */
 	first = drv_xe_de_read(cursor->de, XE_DE_FRAME_COUNT + cursor->at);
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_CURSOR_ARM_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_CURSOR_ARM_MS);
 
 	/* Reads the counter until it has moved far enough or the time runs out. */
 	for (;;) {
@@ -804,7 +804,7 @@ xe_cursor_wait_frames(
 			return;
 
 		/* The time ran out; the parts were armed on the frames that passed. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return;
 

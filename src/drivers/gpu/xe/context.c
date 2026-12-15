@@ -34,7 +34,6 @@
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
-#include <kern/sched.h>
 
 #include <uapi/errno.h>
 
@@ -564,7 +563,7 @@ drv_xe_context_wait(
 
 	submission = &context->engine->gt->submission;
 	written = context->image + XE_LRC_SEQNO_OFFSET / 4U;
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms);
 
 	/* Retires what finished and sleeps until the interrupt, a failure or the deadline. */
 	enabled = spin_lock_irqsave(&submission->state_lock);
@@ -592,7 +591,7 @@ drv_xe_context_wait(
 		}
 
 		/* The deadline passed. */
-		if (sched_ticks() >= deadline)
+		if (clock_ticks() >= deadline)
 			break;
 
 		/* Sleeps, looking again at least every tick of the deadline. */
@@ -631,7 +630,7 @@ drv_xe_context_drain(
 	int error;
 
 	submission = &context->engine->gt->submission;
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms);
 
 	/* Retires what finished and sleeps until the interrupt, a failure or the deadline. */
 	enabled = spin_lock_irqsave(&submission->state_lock);
@@ -658,7 +657,7 @@ drv_xe_context_drain(
 		}
 
 		/* The deadline passed. */
-		if (sched_ticks() >= deadline)
+		if (clock_ticks() >= deadline)
 			break;
 
 		/* Sleeps, looking again at least every tick of the deadline. */
@@ -951,7 +950,7 @@ drv_xe_context_stop(
 	if (context->stopping == 0U) {
 		context->stopping = 1U;
 		context->disable_wanted = 1U;
-		context->stop_deadline = sched_ticks() + kern_ms_to_ticks(XE_CONTEXT_ANSWER_MS);
+		context->stop_deadline = clock_ticks() + kern_ms_to_ticks(XE_CONTEXT_ANSWER_MS);
 	}
 
 	spin_unlock_irqrestore(&submission->state_lock, enabled);
@@ -1027,7 +1026,7 @@ drv_xe_context_stop_poll(
 	 * awaiting an answer (past the deadline it is lost), or lost (the GT
 	 * is reset, which forgets it and ends its jobs).
 	 */
-	now = sched_ticks();
+	now = clock_ticks();
 	enabled = spin_lock_irqsave(&submission->state_lock);
 
 	state = context->state;
@@ -1296,7 +1295,7 @@ xe_context_wait_state(
 	int error;
 
 	submission = &context->engine->gt->submission;
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_CONTEXT_ANSWER_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_CONTEXT_ANSWER_MS);
 
 	/* Sleeps while the context is in the passing state. */
 	enabled = spin_lock_irqsave(&submission->state_lock);
@@ -1308,7 +1307,7 @@ xe_context_wait_state(
 			break;
 
 		/* The deadline passed. */
-		if (sched_ticks() >= deadline) {
+		if (clock_ticks() >= deadline) {
 			error = ETIMEDOUT;
 			break;
 		}

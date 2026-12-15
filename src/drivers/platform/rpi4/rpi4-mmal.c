@@ -41,7 +41,6 @@
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/waitq.h>
 #include <uapi/errno.h>
 
@@ -516,7 +515,7 @@ drv_rpi4_mmal_decoder_input(
 	 * sequence is read in the same hold of the lock as the area's counts,
 	 * so a completion between the two is not missed.
 	 */
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
 	for (;;) {
 		error = pump(decoder);
 		if (error != 0)
@@ -589,7 +588,7 @@ drv_rpi4_mmal_decoder_send(
 	kern_dcache_clean_range(area->cpu, (bytes + 3U) & ~3U);
 
 	/* Sends the unit in pieces of the input buffer size; the last ends the frame. */
-	deadline = sched_ticks() + kern_ms_to_ticks(MMAL_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(MMAL_WAIT_MS) + 1U;
 	offset = 0;
 	while (offset < bytes) {
 		/* Waits for an input buffer the firmware has given back. */
@@ -668,7 +667,7 @@ drv_rpi4_mmal_decoder_end(
 		return EIO;
 
 	/* An input buffer the firmware has given back. */
-	deadline = sched_ticks() + kern_ms_to_ticks(MMAL_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(MMAL_WAIT_MS) + 1U;
 	error = free_input(decoder, deadline, &index);
 	if (error != 0)
 		return error;
@@ -748,7 +747,7 @@ drv_rpi4_mmal_decoder_receive(
 		return EIO;
 
 	/* Waits for a received frame; of several, the one that came first. */
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
 	for (;;) {
 		error = pump(decoder);
 		if (error != 0)
@@ -1339,7 +1338,7 @@ request_with_bulk(
 	}
 
 	/* Waits for the reply, taking the decoder's returned buffers in meanwhile. */
-	deadline = sched_ticks() + kern_ms_to_ticks(MMAL_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(MMAL_WAIT_MS) + 1U;
 	enabled = spin_lock_irqsave(&mmal_lock);
 
 	while (error == 0 && !mmal_reply_ready) {
@@ -2553,7 +2552,7 @@ wait_bulk(
 	int error;
 
 	/* Sleeps until the completion or the deadline. */
-	deadline = sched_ticks() + kern_ms_to_ticks(MMAL_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(MMAL_WAIT_MS) + 1U;
 	error = 0;
 	enabled = spin_lock_irqsave(&mmal_lock);
 

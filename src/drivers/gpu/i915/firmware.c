@@ -194,7 +194,7 @@ i915_firmware_root_wait(void)
 	uint64_t now;
 
 	/* Sleeps in short steps until the root is live or the bound is spent. */
-	deadline = sched_ticks() + I915_FIRMWARE_ROOT_WAIT_TICKS;
+	deadline = clock_ticks() + I915_FIRMWARE_ROOT_WAIT_TICKS;
 	for (;;) {
 		/* Stops as soon as the kernel has a live root. */
 		root = mount_root_get_ref();
@@ -202,7 +202,7 @@ i915_firmware_root_wait(void)
 			break;
 
 		/* The bound is spent without a root. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return NULL;
 

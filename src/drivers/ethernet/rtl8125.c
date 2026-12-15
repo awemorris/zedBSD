@@ -4541,7 +4541,7 @@ reset_phy(
 			return 0;
 
 		/* Sleeps a millisecond before asking again. */
-		deadline = sched_ticks() + kern_ms_to_ticks(RTL_PHY_RESET_POLL_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(RTL_PHY_RESET_POLL_MS);
 		sched_sleep(deadline);
 	}
 
@@ -4749,7 +4749,7 @@ link_worker(
 	next_link = 0U;
 	for (;;) {
 		/* Follows the link when its interval has passed. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= next_link) {
 			check_link(device);
 			next_link = now + kern_ms_to_ticks(RTL_LINK_MS);
@@ -4770,7 +4770,7 @@ link_worker(
 		profile_report(device);
 
 		/* Sleeps until the next service. */
-		deadline = sched_ticks() + kern_ms_to_ticks(RTL_POLL_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(RTL_POLL_MS);
 		sched_sleep(deadline);
 	}
 }
@@ -5032,7 +5032,7 @@ profile_report(
 		return;
 
 	/* Takes a copy of the totals when the second has passed and frames moved since the last report. */
-	now = sched_ticks();
+	now = clock_ticks();
 	report = 0U;
 	irq = spin_lock_irqsave(&device->lock);
 

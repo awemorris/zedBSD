@@ -16,7 +16,6 @@
 #include <kern/clock.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/waitq.h>
 
 #include <errno.h>
@@ -294,7 +293,7 @@ waitq_wake_all(
  * Reports the current scheduler tick.
  */
 uint64_t
-sched_ticks(void)
+clock_ticks(void)
 {
 	/* Reports the tick the last sleep left. */
 	return host_ticks;

@@ -528,7 +528,7 @@ power_step(
 			break;
 
 		/* The batteries' periodic time: each of them is marked. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= *deadline) {
 			mark_kind_pending(POWER_BATTERY);
 
@@ -590,7 +590,7 @@ power_thread(
 	(void)argument;
 
 	/* For as long as the kernel runs. */
-	deadline = sched_ticks() + kern_ms_to_ticks(BATTERY_PERIOD_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(BATTERY_PERIOD_MS);
 	for (;;)
 		power_step(&deadline);
 }
@@ -644,7 +644,7 @@ refresh(
 	if (post && changed && device->kind == POWER_AC) {
 		mark_kind_pending(POWER_BATTERY);
 		battery_recheck_stage = 1U;
-		battery_recheck_deadline = sched_ticks() + kern_ms_to_ticks(BATTERY_RECHECK_FIRST_MS);
+		battery_recheck_deadline = clock_ticks() + kern_ms_to_ticks(BATTERY_RECHECK_FIRST_MS);
 	}
 
 	spin_unlock_irqrestore(&power_lock, irq);
@@ -665,7 +665,7 @@ refresh(
 		kern_logf("acpi: lid notify: _LID %d (%s) at %llu ms\n",
 		    value,
 		    outcome,
-		    (unsigned long long)kern_ticks_to_ms(sched_ticks()));
+		    (unsigned long long)kern_ticks_to_ms(clock_ticks()));
 	}
 
 	/* Only a change is posted. */

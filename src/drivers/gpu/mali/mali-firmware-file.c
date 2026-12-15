@@ -121,7 +121,7 @@ root_when_mounted(void)
 	uint64_t now;
 
 	/* Looks, then sleeps, until the root is there or the bound is spent. */
-	deadline = sched_ticks() + kern_ms_to_ticks(ROOT_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(ROOT_WAIT_MS);
 	for (;;) {
 		/* A mounted root ends the wait. */
 		root = mount_root_get_ref();
@@ -129,7 +129,7 @@ root_when_mounted(void)
 			return root;
 
 		/* The bound is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 

@@ -1511,7 +1511,7 @@ poll_worker(
 			net_device_schedule_poll(device->net);
 
 		/* Sleeps on scheduler ticks rather than spinning a dedicated Ethernet thread. */
-		deadline = sched_ticks() + kern_ms_to_ticks(GENET_POLL_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(GENET_POLL_MS);
 		sched_sleep(deadline);
 	}
 }

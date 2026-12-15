@@ -496,18 +496,18 @@ transfer_one(
 	kern_memset(memory->command, 0, sizeof(memory->command));
 	powervr_transfer_command(&memory->regs, memory->command);
 	{
-		uint64_t deadline = sched_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
+		uint64_t deadline = clock_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
 		mutex_lock(&render->core->lock);
 		for (;;) {
 			error = powervr_session_kick_transfer(render, session, memory->command, kick->waits, kick->wait_count, &value);
 			if (error != EBUSY)
 				break;
 			mutex_unlock(&render->core->lock);
-			if (sched_ticks() >= deadline) {
+			if (clock_ticks() >= deadline) {
 				mutex_lock(&render->core->lock);
 				break;
 			}
-			sched_sleep(sched_ticks() + kern_ms_to_ticks(1U));
+			sched_sleep(clock_ticks() + kern_ms_to_ticks(1U));
 			mutex_lock(&render->core->lock);
 		}
 		mutex_unlock(&render->core->lock);

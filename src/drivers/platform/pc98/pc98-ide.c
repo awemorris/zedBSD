@@ -29,7 +29,6 @@
 #include "kern/clock.h"
 #include "kern/irq.h"
 #include "kern/lock.h"
-#include "kern/sched.h"
 #include "kern/waitq.h"
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
@@ -1053,17 +1052,17 @@ wait_interrupt(
 	allow_interrupt(1);
 
 	/* The command may take as long as a polled one. */
-	limit = sched_ticks() + kern_ms_to_ticks(IDE_IRQ_LIMIT_MS);
+	limit = clock_ticks() + kern_ms_to_ticks(IDE_IRQ_LIMIT_MS);
 	for (;;) {
 		/* Sleeps until an interrupt, or until the next look. */
-		check = sched_ticks() + kern_ms_to_ticks(IDE_IRQ_CHECK_MS);
+		check = clock_ticks() + kern_ms_to_ticks(IDE_IRQ_CHECK_MS);
 		if (check > limit)
 			check = limit;
 		arrived = take_interrupts(check);
 
 		/* Reading the status releases the drive's INTRQ. */
 		status = inb(IDE_STATUS);
-		now = sched_ticks();
+		now = clock_ticks();
 
 		/* A busy drive is not done yet, unless it is out of time. */
 		if ((status & IDE_STATUS_BSY) != 0) {
@@ -1150,7 +1149,7 @@ take_interrupts(
 	/* Sleeps while no interrupt is new and the deadline is ahead. */
 	irq = spin_lock_irqsave(&interrupt_lock);
 	while (interrupt_count == interrupt_seen && deadline != 0) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 		observed = waitq_sequence(&interrupt_wait);

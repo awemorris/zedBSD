@@ -40,7 +40,6 @@
 #include <kern/clock.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -819,7 +818,7 @@ drv_i915_wait_vblank(
 		frame0 = read_frame(frame_ctx);
 
 	/* Waits in whole ticks, one tick more than the timeout asks for. */
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
 	satisfied = 0;
 	for (;;) {
 		/* Enough new vblanks, and the frame counter moved: the wait is over. */

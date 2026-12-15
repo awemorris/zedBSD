@@ -153,7 +153,7 @@ drv_typec_os_now_ms(void)
 	uint64_t milliseconds;
 
 	/* The ticks counted so far, in milliseconds. */
-	ticks = sched_ticks();
+	ticks = clock_ticks();
 	milliseconds = kern_ticks_to_ms(ticks);
 
 	/* Succeeded: the time. */
@@ -319,7 +319,7 @@ drv_typec_os_wait(
 	int error;
 
 	/* Sleeps until the signal or the deadline. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 	irq = spin_lock_irqsave(&typec_signal_lock);
 
 	for (;;) {
@@ -328,7 +328,7 @@ drv_typec_os_wait(
 			break;
 
 		/* So does the deadline. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 

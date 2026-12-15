@@ -529,7 +529,7 @@ wait_acknowledged(
 	int acked;
 
 	/* Reads, then sleeps a tick, until the answer is there or the time is spent. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (;;) {
 		/* The firmware wrote the shared memory before it raised anything. */
 		kern_io_read_barrier();
@@ -540,7 +540,7 @@ wait_acknowledged(
 			return 0;
 
 		/* The time is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 

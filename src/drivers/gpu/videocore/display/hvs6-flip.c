@@ -41,7 +41,6 @@
 #include <kern/pmem.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
-#include <kern/sched.h>
 #include <uapi/errno.h>
 #include <uapi/gpu-display.h>
 
@@ -553,7 +552,7 @@ bcm2711_display_flip_wait(
 		return ENODEV;
 
 	/* Sleeps until the adoption, the lease's end, uncertainty or the deadline. */
-	deadline = sched_ticks() + FLIP_ADOPTION_TICKS;
+	deadline = clock_ticks() + FLIP_ADOPTION_TICKS;
 	enabled = spin_lock_irqsave(&display->flip.guard);
 
 	for (;;) {
@@ -575,7 +574,7 @@ bcm2711_display_flip_wait(
 		}
 
 		/* The deadline passed: the hardware did not take the list. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			display->flip.uncertain = true;
 			waitq_wake_all(&display->flip.adoption_waitq);
@@ -803,7 +802,7 @@ bcm2711_display_flip_wait_number(
 		return ENODEV;
 
 	/* Sleeps until the adoption, the lease's end, a signal or the deadline. */
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = now + timeout;
 	enabled = spin_lock_irqsave(&display->flip.guard);
 
@@ -824,7 +823,7 @@ bcm2711_display_flip_wait_number(
 		}
 
 		/* The deadline passed. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			error = ETIMEDOUT;
 			break;
@@ -1087,7 +1086,7 @@ bcm2711_display_flip_wait_unlisted(
 		return 0;
 
 	/* Sleeps from adoption to adoption until no list names the storage. */
-	deadline = sched_ticks() + FLIP_ADOPTION_TICKS;
+	deadline = clock_ticks() + FLIP_ADOPTION_TICKS;
 	enabled = spin_lock_irqsave(&display->flip.guard);
 
 	for (;;) {
@@ -1116,7 +1115,7 @@ bcm2711_display_flip_wait_unlisted(
 			break;
 
 		/* The hardware did not take a later list in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			error = ETIMEDOUT;
 			break;
@@ -1424,7 +1423,7 @@ bcm2711_display_flip_vblank_locked(
 			display->flip.slots[index].used = false;
 		display->flip.adopted_serial = display->flip.state_serial;
 		display->flip.list_serial = display->flip.state_serial;
-		display->flip.adopted_ticks = sched_ticks();
+		display->flip.adopted_ticks = clock_ticks();
 		display->flip.uncertain = false;
 		waitq_wake_all(&display->flip.adoption_waitq);
 		return;
@@ -1449,7 +1448,7 @@ bcm2711_display_flip_vblank_locked(
 
 	/* Settles the adopted list and every older one, and wakes the waiters. */
 	adopt_slot_locked(display, found, current);
-	display->flip.adopted_ticks = sched_ticks();
+	display->flip.adopted_ticks = clock_ticks();
 	waitq_wake_all(&display->flip.adoption_waitq);
 
 	/* Changes made while two lists were out go in a list of their own now. */
@@ -2223,7 +2222,7 @@ wait_console(
 	int error;
 
 	/* Sleeps until the IRQ sees the console adopted, or the deadline. */
-	deadline = sched_ticks() + FLIP_ADOPTION_TICKS;
+	deadline = clock_ticks() + FLIP_ADOPTION_TICKS;
 	enabled = spin_lock_irqsave(&display->flip.guard);
 
 	for (;;) {
@@ -2234,7 +2233,7 @@ wait_console(
 		}
 
 		/* The deadline passed: every image stays until a later restore succeeds. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			display->flip.uncertain = true;
 			display->flip.restoring = false;

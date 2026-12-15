@@ -1016,7 +1016,7 @@ target_now_us(
 	}
 
 	/* Succeeded: the scheduler's clock. */
-	us = kern_ticks_to_ns(sched_ticks()) / 1000U;
+	us = kern_ticks_to_ns(clock_ticks()) / 1000U;
 	return us;
 }
 
@@ -1206,7 +1206,7 @@ cleanup_object(
 
 	/* The command, and when asking again stops. */
 	powervr_cleanup_command(kind, address, command);
-	deadline = sched_ticks() + ms_ticks(CLEANUP_LIMIT_MS);
+	deadline = clock_ticks() + ms_ticks(CLEANUP_LIMIT_MS);
 
 	/* Sends it until the firmware says the object is idle. */
 	error = EBUSY;
@@ -1227,7 +1227,7 @@ cleanup_object(
 
 		/* Still busy: out of time, or a pause before asking again. */
 		error = EBUSY;
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 		sched_sleep(now + ms_ticks(CLEANUP_PAUSE_MS));

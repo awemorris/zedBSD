@@ -604,7 +604,7 @@ xe_recovery_too_often(
 	uint64_t oldest;
 	uint64_t burst;
 
-	now = sched_ticks();
+	now = clock_ticks();
 	burst = kern_ms_to_ticks(XE_RECOVERY_BURST_MS);
 	oldest = recovery->burst[recovery->burst_next];
 

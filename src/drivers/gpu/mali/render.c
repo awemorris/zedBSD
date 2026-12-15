@@ -147,7 +147,7 @@ mali_render_start(
 		error = drv_gpu_register(&render->ops, render, &render->node);
 		if (error != EBUSY)
 			break;
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(REGISTER_PAUSE_MS));
+		sched_sleep(clock_ticks() + kern_ms_to_ticks(REGISTER_PAUSE_MS));
 	}
 
 	if (error != 0) {

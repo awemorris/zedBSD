@@ -54,7 +54,6 @@
 #include <kern/lock.h>
 #include <kern/platform.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
 #include <kern/text-display.h>
 #include <kern/waitq.h>
 
@@ -334,7 +333,7 @@ waitq_init(
  * Returns the scheduler tick, advancing it by one.
  */
 uint64_t
-sched_ticks(void)
+clock_ticks(void)
 {
 	/* Every reading is one tick later than the last. */
 	i915_host_ticks++;

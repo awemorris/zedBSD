@@ -2897,7 +2897,7 @@ reset_phy(
 		}
 
 		/* Sleeps a millisecond before asking again. */
-		deadline = sched_ticks() + kern_ms_to_ticks(RTL8168_PHY_RESET_POLL_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(RTL8168_PHY_RESET_POLL_MS);
 		sched_sleep(deadline);
 	}
 
@@ -3519,7 +3519,7 @@ link_worker(
 	next_link = 0U;
 	for (;;) {
 		/* Follows the link and the transmit ring when the interval has passed. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= next_link) {
 			/* Announces a change of the link. */
 			check_link(device);
@@ -3554,7 +3554,7 @@ link_worker(
 			net_device_schedule_poll(device->net);
 
 		/* Sleeps until the next service. */
-		deadline = sched_ticks() + kern_ms_to_ticks(RTL8168_POLL_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(RTL8168_POLL_MS);
 		sched_sleep(deadline);
 	}
 }

@@ -767,14 +767,14 @@ powervr_session_wait(
 	uint32_t current;
 
 	/* Reads the timeline once a millisecond until it reaches the value or the bound is spent. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 	for (;;) {
 		current = powervr_session_timeline(session);
 		if ((int32_t)(current - value) >= 0)
 			break;
 
 		/* The bound is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -2038,7 +2038,7 @@ register_pause(
 	/* Sleeps the pause, rounded up to whole ticks. */
 	(void)context;
 	ticks = kern_ms_to_ticks(REGISTER_PAUSE_MS);
-	sched_sleep(sched_ticks() + ticks);
+	sched_sleep(clock_ticks() + ticks);
 }
 
 /*

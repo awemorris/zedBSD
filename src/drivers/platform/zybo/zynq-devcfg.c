@@ -412,14 +412,14 @@ wait_for(
 	uint32_t value;
 
 	/* Reads the register a millisecond at a time until the bits say so or time is up. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 	for (;;) {
 		value = devcfg_read(offset);
 		if ((value & mask) == expected)
 			break;
 
 		/* Gives up at the deadline, or waits a millisecond for the next read. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 		sched_sleep(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
@@ -768,7 +768,7 @@ configure_logic(
 	devcfg_write(DEVCFG_DMA_DEST_LEN, 0);
 
 	/* Waits, a bounded time, for the transfer to reach the logic or fail. */
-	deadline = sched_ticks() + kern_ms_to_ticks(DMA_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(DMA_WAIT_MS);
 	for (;;) {
 		interrupts = devcfg_read(DEVCFG_INT_STS);
 		if ((interrupts & IXR_ERROR_FLAGS) != 0)
@@ -777,7 +777,7 @@ configure_logic(
 			break;
 
 		/* Gives up at the deadline, or waits a millisecond for the next read. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 		sched_sleep(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
@@ -1089,7 +1089,7 @@ ioctl_irq_wait(
 		return EIO;
 
 	/* Waits under the interrupt's lock, one waiter at a time. */
-	deadline = sched_ticks() + kern_ms_to_ticks(request.timeout_ms);
+	deadline = clock_ticks() + kern_ms_to_ticks(request.timeout_ms);
 	error = 0;
 	irq_state = spin_lock_irqsave(&fpga.irq_lock);
 

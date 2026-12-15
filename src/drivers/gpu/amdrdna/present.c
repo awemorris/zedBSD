@@ -691,7 +691,7 @@ present_present(
 	int error;
 
 	/* The node and what the core passed in, and when the call began. */
-	times[0] = sched_ticks();
+	times[0] = clock_ticks();
 	node = private_data;
 	resource = object;
 	device = node->device;
@@ -710,7 +710,7 @@ present_present(
 
 	/* One presentation at a time; the lease cannot end while it runs. */
 	mutex_lock(&node->present_lock);
-	times[1] = sched_ticks();
+	times[1] = clock_ticks();
 
 	/*
 	 * Checks the lease, generation and device state first; a frame of another
@@ -757,7 +757,7 @@ present_present(
 		present_copy(node, resource, request);
 
 	/* Writes the flip under the display lock: the cursor's writes and the flip take turns. */
-	times[2] = sched_ticks();
+	times[2] = clock_ticks();
 	mutex_lock(&node->display_lock);
 
 	error = amdrdna_display_flip(device, address);
@@ -765,10 +765,10 @@ present_present(
 	mutex_unlock(&node->display_lock);
 
 	/* Waits for the frame's update that takes the flip, outside the display lock. */
-	times[3] = sched_ticks();
+	times[3] = clock_ticks();
 	if (error == 0)
 		error = amdrdna_display_flip_wait(device, address);
-	times[4] = sched_ticks();
+	times[4] = clock_ticks();
 	present_slow_mark(node, times);
 
 	/* Records the frame on the screen, or the broken display. */
@@ -786,7 +786,7 @@ present_present(
 		/* The frame counts: its number and the time it was shown. */
 		node->sequence++;
 		node->presents++;
-		node->shown_time_ns = kern_ticks_to_ns(sched_ticks());
+		node->shown_time_ns = kern_ticks_to_ns(clock_ticks());
 		request->sequence = node->sequence;
 
 		/* The console's surface is off the screen: its text stops drawing there. */
@@ -983,7 +983,7 @@ present_refresh(
 	timeout_ns = request->timeout_ns;
 	if (timeout_ns > PRESENT_REFRESH_MAX_NS)
 		timeout_ns = PRESENT_REFRESH_MAX_NS;
-	deadline = sched_ticks() + kern_ns_to_ticks(timeout_ns);
+	deadline = clock_ticks() + kern_ns_to_ticks(timeout_ns);
 
 	/* Whether the lease's holder powered the display off. */
 	mutex_lock(&node->display_lock);
@@ -994,10 +994,10 @@ present_refresh(
 
 	/* A display powered off makes no boundary after the cursor: the wait runs out. */
 	if (powered_off != 0 && request->cursor != 0U) {
-		now = sched_ticks();
+		now = clock_ticks();
 		while (now < deadline) {
 			sched_sleep(deadline);
-			now = sched_ticks();
+			now = clock_ticks();
 		}
 
 		/* No boundary came. */
@@ -1509,7 +1509,7 @@ present_end_lease(
 
 	/* The console stays stopped for the next lease; the rest thread lets it draw after a rest. */
 	if (node->text_held != 0)
-		node->console_due = sched_ticks() + kern_ms_to_ticks(PRESENT_CONSOLE_REST_MS);
+		node->console_due = clock_ticks() + kern_ms_to_ticks(PRESENT_CONSOLE_REST_MS);
 
 	/* The lease is free. */
 	amdrdna_mark("gpu device: display lease %llu released after %llu frames", (unsigned long long)node->lease, (unsigned long long)node->sequence);
@@ -1795,12 +1795,12 @@ present_rest_watch(
 
 	/* One look a turn. */
 	for (;;) {
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(PRESENT_REST_LOOK_MS));
+		sched_sleep(clock_ticks() + kern_ms_to_ticks(PRESENT_REST_LOOK_MS));
 
 		/* Whether the stop came, and whether the rest is over. */
 		mutex_lock(&node->display_lock);
 
-		now = sched_ticks();
+		now = clock_ticks();
 		stopped = node->stopped != 0;
 		due = node->owner == NULL && node->text_held != 0 && node->console_due != 0U && now >= node->console_due;
 
@@ -1816,7 +1816,7 @@ present_rest_watch(
 		mutex_lock(&node->present_lock);
 		mutex_lock(&node->display_lock);
 
-		now = sched_ticks();
+		now = clock_ticks();
 		if (node->stopped == 0 && node->owner == NULL && node->text_held != 0 && node->console_due != 0U &&
 		    now >= node->console_due) {
 			present_text_give_back(node);

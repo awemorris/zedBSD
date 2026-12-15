@@ -1118,7 +1118,7 @@ line_drain(
 	/* Works out how long a full FIFO takes at the speed the line has. */
 	read_line(port, &state);
 	milliseconds = drv_uart_drain_milliseconds(state.settings.baud, PL011_FIFO_DEPTH);
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = now + kern_ms_to_ticks(milliseconds);
 
 	/* Looks at the transmitter, sleeping a tick between looks, until it is empty or the time is up. */
@@ -1132,7 +1132,7 @@ line_drain(
 		}
 
 		/* Gives up when the time is up. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 

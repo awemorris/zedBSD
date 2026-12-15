@@ -2434,7 +2434,7 @@ nvme_suspend_wait_idle(
 	int error;
 
 	/* Refuses a controller another transition owns, and admits no new request. */
-	deadline = sched_ticks() + controller->command_timeout_ticks;
+	deadline = clock_ticks() + controller->command_timeout_ticks;
 	irq = spin_lock_irqsave(&controller->command_lock);
 
 	if (controller->detach_busy ||
@@ -4895,7 +4895,7 @@ nvme_io_wait_locked(
 	sched_yield();
 	*irq = spin_lock_irqsave(&controller->command_lock);
 	/* Computes the function result. */
-	function_result = sched_ticks() >= deadline ? ETIMEDOUT : 0;
+	function_result = clock_ticks() >= deadline ? ETIMEDOUT : 0;
 
 	/* Returns the computed result. */
 	return function_result;
@@ -4907,7 +4907,7 @@ nvme_io_ensure_online(
 	struct nvme_controller *controller)
 {
 	int function_result;
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq;
 	int error;
 
@@ -4971,7 +4971,7 @@ nvme_io_begin_bio(
 	enum bio_op operation,
 	int *owned)
 {
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq;
 	int error = 0;
 
@@ -5161,7 +5161,7 @@ nvme_io_slot_acquire(
 	struct nvme_io_slot *slot;
 	uint16_t command_id;
 	unsigned index;
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq;
 	int error = 0;
 
@@ -5446,7 +5446,7 @@ nvme_io_wait_completion(
 	unsigned *finish,
 	enum bio_op operation)
 {
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq;
 	int error = 0;
 	uint64_t now;
@@ -5888,7 +5888,7 @@ nvme_io_wait_dma_quiesced(
 			continue;
 		}
 
-		deadline = sched_ticks() + controller->command_timeout_ticks;
+		deadline = clock_ticks() + controller->command_timeout_ticks;
 		(void)nvme_io_wait_locked(controller,
 					  &controller->io_state_waitq,
 					  deadline, &irq);
@@ -7147,7 +7147,7 @@ nvme_io_recover(
 	int master_error;
 	int drain_error;
 	unsigned index_for;
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned irq_capability = 0;
 	uint16_t irq_control = 0;
 	unsigned long irq;

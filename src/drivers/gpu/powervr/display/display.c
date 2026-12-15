@@ -1306,7 +1306,7 @@ output_present(
 	 */
 	if (error == 0) {
 		display->sequence++;
-		display->present_tick = sched_ticks();
+		display->present_tick = clock_ticks();
 		request->sequence = display->sequence;
 		staged = commit_staged(display);
 		if (staged) {
@@ -1386,7 +1386,7 @@ output_wait(
 		timeout_ticks = kern_ns_to_ticks(timeout_ticks);
 		if (timeout_ticks == 0U)
 			timeout_ticks = 1U;
-		deadline = sched_ticks() + timeout_ticks;
+		deadline = clock_ticks() + timeout_ticks;
 	}
 
 	/* Looks again after every wakeup until the number is adopted, the lease ends or the time runs out. */
@@ -1431,7 +1431,7 @@ output_wait(
 		}
 
 		/* The time ran out. */
-		if ((int64_t)(sched_ticks() - deadline) >= 0) {
+		if ((int64_t)(clock_ticks() - deadline) >= 0) {
 			error = ETIMEDOUT;
 			break;
 		}
@@ -2438,7 +2438,7 @@ flip_report(
 	uint32_t presents;
 
 	/* Not yet time, or nothing to say. */
-	now = sched_ticks();
+	now = clock_ticks();
 	period = kern_ms_to_ticks(POWERVR_FLIP_REPORT_MS);
 	if (now - display->report_tick < period)
 		return;
@@ -3214,7 +3214,7 @@ output_commit(
 		if (applied != 0U) {
 			display->sequence++;
 			display->pending_sequence = display->sequence;
-			display->present_tick = sched_ticks();
+			display->present_tick = clock_ticks();
 		}
 		request->sequence = display->sequence;
 		request->adopted = display->adopted_sequence;

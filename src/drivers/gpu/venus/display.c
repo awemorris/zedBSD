@@ -339,7 +339,7 @@ drv_venus_display_stop(
 	spin_unlock_irqrestore(&engine->console_lock, irq);
 
 	/* Only the reap loop uses a deadline, the parked console itself has no periodic wake. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (now > UINT64_MAX - VENUS_CONSOLE_STOP_TICKS)
 		return EOVERFLOW;
 
@@ -358,7 +358,7 @@ drv_venus_display_stop(
 			return error;
 
 		/* Do not free DMA while a stalled worker can still access its controller. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -617,7 +617,7 @@ display_console_update(
 	 */
 	if (engine->holding != 0U) {
 		quiet = kern_log_quiet();
-		now = sched_ticks();
+		now = clock_ticks();
 		if (quiet != 0 && now < engine->hold_until)
 			return 0;
 
@@ -1331,7 +1331,7 @@ display_refresh_boundary(
 	(void)private_session;
 	controller = device;
 	ticks_per_kilo = (uint64_t)kern_clock_tick_rate() * 1000U;
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = now + kern_ns_to_ticks(request->timeout_ns);
 
 	/* Until a boundary after the cursor, or the deadline. */
@@ -1365,7 +1365,7 @@ display_refresh_boundary(
 			refresh = VENUS_DISPLAY_REFRESH;
 
 		/* The count of boundaries so far, and the tick of the last one. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now > UINT64_MAX / refresh)
 			return EOVERFLOW;
 		count = now * refresh / ticks_per_kilo;
@@ -1868,7 +1868,7 @@ display_hold_begin(
 	}
 
 	/* The deadline bounds how long a picture without an owner stays on the screen. */
-	now = sched_ticks();
+	now = clock_ticks();
 	engine->hold_since = now;
 	engine->hold_until = now + VENUS_DISPLAY_HOLD_TICKS;
 	engine->holding = 1U;
@@ -1899,7 +1899,7 @@ display_hold_replaced(
 	engine->holding = 0U;
 
 	/* Records how long the screen showed the ended lease's picture, for the hand-over's measurement. */
-	now = sched_ticks();
+	now = clock_ticks();
 	held = kern_ticks_to_ms(now - engine->hold_since);
 	kern_logf(
 		"venus: the next lease's first frame after holding the last picture for %llu ms\n",
@@ -2114,7 +2114,7 @@ display_frame(
 
 	/* Sequence publication occurs only after the complete virtual frame finishes. */
 	output->sequence++;
-	output->present_tick = sched_ticks();
+	output->present_tick = clock_ticks();
 	request->sequence = output->sequence;
 
 	/* Succeeded: the native display owns its private frame, not caller storage. */
@@ -2235,7 +2235,7 @@ display_blob_frame(
 
 	/* Completed presentation advances only after the host consumed the complete visible update. */
 	output->sequence++;
-	output->present_tick = sched_ticks();
+	output->present_tick = clock_ticks();
 	request->sequence = output->sequence;
 
 	/* Succeeded: scanout retains this GPU allocation until replacement or explicit release. */
@@ -2304,7 +2304,7 @@ display_next_refresh(
 		return EINVAL;
 
 	/* Nominal frame phase carries the fractional period instead of rounding every period upward. */
-	now = sched_ticks();
+	now = clock_ticks();
 	ticks = (uint64_t)kern_clock_tick_rate() * 1000U;
 	if (now > UINT64_MAX / refresh)
 		return EOVERFLOW;
@@ -2328,7 +2328,7 @@ display_next_refresh(
 	/* Tick quantization preserves average cadence without claiming physical host vblank. */
 	while (now < target) {
 		sched_sleep(target);
-		now = sched_ticks();
+		now = clock_ticks();
 	}
 
 	/* Revalidate exclusive output authority before allowing the caller to select any image. */

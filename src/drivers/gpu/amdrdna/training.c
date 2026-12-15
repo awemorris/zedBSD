@@ -31,7 +31,6 @@
 #include <kern/device-io.h>
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
-#include <kern/sched.h>
 #include <kern/text-display.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
@@ -257,7 +256,7 @@ training_run(
 		training_blank(device, true);
 
 	/* Asks the boot loader for the long training. */
-	started = sched_ticks();
+	started = clock_ticks();
 	amdrdna_block_write(device, AMDRDNA_BLOCK_PSP, AMDRDNA_PSP_WINDOW_MAILBOX, AMDRDNA_PSP_REG_BOOT_ARGUMENT, (uint32_t)(driver_copy >> AMDRDNA_PSP_ADDRESS_SHIFT));
 	amdrdna_block_write(device, AMDRDNA_BLOCK_PSP, AMDRDNA_PSP_WINDOW_MAILBOX, AMDRDNA_PSP_REG_BOOT_COMMAND, AMDRDNA_PSP_BOOT_LONG_TRAINING);
 
@@ -274,7 +273,7 @@ training_run(
 	}
 
 	/* Notes when the wait ended. */
-	ended = sched_ticks();
+	ended = clock_ticks();
 
 	/* Puts the 32 MiB back and makes them visible to the display. */
 	training_copy(device, saved, true);

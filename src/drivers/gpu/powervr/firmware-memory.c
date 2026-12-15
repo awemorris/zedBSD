@@ -20,7 +20,7 @@
 #include "drivers/gpu/powervr/mips-table.h"
 #include <kern/kcrt.h>
 #include <kern/klog.h>
-#include <kern/sched.h>
+#include <kern/clock.h>
 #include <uapi/errno.h>
 
 static int make_run(struct powervr_heap *heap, uint32_t size, struct powervr_object *object);
@@ -180,7 +180,7 @@ powervr_heap_describe(
 			continue;
 		kern_logf("powervr: heap: offset 0x%x was in a block at 0x%x of 0x%x bytes made by %p, freed %llu ticks ago\n",
 			  (unsigned)heap_offset, (unsigned)note->heap_offset, (unsigned)note->size, (void *)note->caller,
-			  (unsigned long long)(sched_ticks() - note->tick));
+			  (unsigned long long)(clock_ticks() - note->tick));
 		found = 1;
 	}
 
@@ -309,7 +309,7 @@ note_made(
 		heap->live[index].heap_offset = heap_offset;
 		heap->live[index].size = size;
 		heap->live[index].caller = caller;
-		heap->live[index].tick = sched_ticks();
+		heap->live[index].tick = clock_ticks();
 		return;
 	}
 }
@@ -327,7 +327,7 @@ note_freed(
 		if (heap->live[index].size == 0U || heap->live[index].heap_offset != heap_offset)
 			continue;
 		heap->freed[heap->freed_next] = heap->live[index];
-		heap->freed[heap->freed_next].tick = sched_ticks();
+		heap->freed[heap->freed_next].tick = clock_ticks();
 		heap->freed_next = (heap->freed_next + 1U) % POWERVR_HEAP_FREED_NOTES;
 		heap->live[index].size = 0U;
 		return;

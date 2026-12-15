@@ -2015,7 +2015,7 @@ venus_request_post(
 
 	/* Bounds queue-space admission independently from later device execution. */
 	started = clock_milliseconds(NULL);
-	deadline = sched_ticks() + kern_ms_to_ticks(VENUS_WAIT_MILLISECONDS);
+	deadline = clock_ticks() + kern_ms_to_ticks(VENUS_WAIT_MILLISECONDS);
 	irq = spin_lock_irqsave(&transport->queue_lock);
 
 	while (1) {
@@ -2167,7 +2167,7 @@ venus_request_wait(
 	int error;
 
 	/* A finite hardware deadline also bounds synchronous context/resource teardown. */
-	deadline = sched_ticks() + kern_ms_to_ticks(VENUS_WAIT_MILLISECONDS);
+	deadline = clock_ticks() + kern_ms_to_ticks(VENUS_WAIT_MILLISECONDS);
 	last = clock_milliseconds(NULL);
 	stalled = 0U;
 	error = 0;
@@ -2725,7 +2725,7 @@ venus_worker_stop(
 	}
 
 	/* The retained thread must exit before mappings and locks can be destroyed or reset. */
-	now = sched_ticks();
+	now = clock_ticks();
 	stop_wait = kern_ms_to_ticks(15000U);
 	if (now > UINT64_MAX - stop_wait) {
 		mutex_unlock(&transport->worker_lock);
@@ -2746,7 +2746,7 @@ venus_worker_stop(
 		}
 
 		/* Retains worker and mappings rather than freeing a stalled callback owner. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			mutex_unlock(&transport->worker_lock);
 			return ETIMEDOUT;
@@ -2818,7 +2818,7 @@ venus_worker(
 		/* An empty queue sleeps indefinitely until publication or teardown changes its sequence. */
 		deadline = 0U;
 		if (shortest != UINT64_MAX)
-			deadline = sched_ticks() + kern_ms_to_ticks(shortest);
+			deadline = clock_ticks() + kern_ms_to_ticks(shortest);
 
 		/* Lost-wakeup-safe waiting sends no recurring hardware or renderer traffic. */
 		observed = waitq_sequence(&transport->queue_waitq);

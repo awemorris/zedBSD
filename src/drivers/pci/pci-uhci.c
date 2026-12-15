@@ -648,7 +648,7 @@ uhci_wait_running(
 	uint16_t status;
 	uint64_t started;
 
-	started = sched_ticks();
+	started = clock_ticks();
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		status = in16(controller->io_base + UHCI_USBSTS);
@@ -668,7 +668,7 @@ uhci_wait_running(
 			return 0;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_IRQ_DRAIN_TICKS)
+		if (clock_ticks() - started >= UHCI_IRQ_DRAIN_TICKS)
 			return ETIMEDOUT;
 		sched_yield();
 	}
@@ -817,7 +817,7 @@ uhci_hardware_stop(
 	} else {
 		out16(controller->io_base + UHCI_USBCMD,
 		      (uint16_t)(command & (uint16_t)~UHCI_CMD_RUN));
-		started = sched_ticks();
+		started = clock_ticks();
 		/* Continue until the operation reaches a terminal state. */
 		for (;;) {
 			status = in16(controller->io_base + UHCI_USBSTS);
@@ -832,7 +832,7 @@ uhci_hardware_stop(
 				break;
 
 			/* Checks the sched ticks result. */
-			if (sched_ticks() - started >= UHCI_IRQ_DRAIN_TICKS) {
+			if (clock_ticks() - started >= UHCI_IRQ_DRAIN_TICKS) {
 				halt_error = ETIMEDOUT;
 				break;
 			}
@@ -911,7 +911,7 @@ uhci_irq_disestablish(
 	/* Handles the irq cookie availability. */
 	if (controller->irq_cookie == NULL)
 		return 0;
-	started = sched_ticks();
+	started = clock_ticks();
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		/* Checks the operation status. */
@@ -921,7 +921,7 @@ uhci_irq_disestablish(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_IRQ_DRAIN_TICKS) {
+		if (clock_ticks() - started >= UHCI_IRQ_DRAIN_TICKS) {
 			kern_logf("uhci: IRQ removal timed out; retaining "
 				   "controller resources\n");
 
@@ -1036,7 +1036,7 @@ static int
 uhci_wait_submissions(
 	struct uhci_controller *controller)
 {
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 	unsigned long irq;
 
 	/* Continue until the operation reaches a terminal state. */
@@ -1053,7 +1053,7 @@ uhci_wait_submissions(
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_QUIESCE_TICKS)
+		if (clock_ticks() - started >= UHCI_QUIESCE_TICKS)
 			return EBUSY;
 		sched_yield();
 	}
@@ -1147,7 +1147,7 @@ uhci_quiesce_requests(
 	struct uhci_controller *controller)
 {
 	struct uhci_request *request;
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 	unsigned long irq;
 	int failure_error = 0;
 	int inline_retirement;
@@ -1239,7 +1239,7 @@ uhci_quiesce_requests(
 			return failure_error;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_RETIRE_TICKS)
+		if (clock_ticks() - started >= UHCI_RETIRE_TICKS)
 			return failure_error != 0 ? failure_error : EBUSY;
 
 		/* Handles the inline retirement condition. */
@@ -1504,7 +1504,7 @@ uhci_wait_frame_advance(
 	uint16_t frame;
 	uint16_t status;
 	uint16_t command;
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -1536,7 +1536,7 @@ uhci_wait_frame_advance(
 			return 0;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_RETIRE_TICKS)
+		if (clock_ticks() - started >= UHCI_RETIRE_TICKS)
 			return ETIMEDOUT;
 		sched_yield();
 	}
@@ -1976,12 +1976,12 @@ uhci_root_worker_stop(
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
-	started = sched_ticks();
+	started = clock_ticks();
 	/* Continue while the operation condition remains true. */
 	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
 	       THREAD_ZOMBIE) {
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_QUIESCE_TICKS) {
+		if (clock_ticks() - started >= UHCI_QUIESCE_TICKS) {
 			/* Handles the controller condition. */
 			irq = spin_lock_irqsave(&controller->active_lock);
 			if (controller->root_worker != worker ||
@@ -2079,12 +2079,12 @@ uhci_retirement_worker_stop(
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
-	started = sched_ticks();
+	started = clock_ticks();
 	/* Continue while the operation condition remains true. */
 	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
 	       THREAD_ZOMBIE) {
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_QUIESCE_TICKS) {
+		if (clock_ticks() - started >= UHCI_QUIESCE_TICKS) {
 			/* Handles the controller condition. */
 			irq = spin_lock_irqsave(&controller->active_lock);
 			if (controller->retirement_worker != worker ||
@@ -2890,7 +2890,7 @@ uhci_request_qh_progress_locked(
 			 * before QH-element writeback race.
 			 */
 			if (frame != request->advance_frame &&
-			    sched_ticks() - request->advance_started_tick >=
+			    clock_ticks() - request->advance_started_tick >=
 				    UHCI_QH_STALL_TICKS) {
 				request->qh->element = link;
 				kern_io_write_barrier();
@@ -2901,7 +2901,7 @@ uhci_request_qh_progress_locked(
 			}
 
 			/* Checks the sched ticks result. */
-			if (sched_ticks() - request->advance_started_tick >=
+			if (clock_ticks() - request->advance_started_tick >=
 			    UHCI_RETIRE_TICKS) {
 				/* Failed. */
 				return ETIMEDOUT;
@@ -2942,7 +2942,7 @@ uhci_request_qh_progress_locked(
 	request->advance_element = element;
 	request->advance_status = status;
 	request->advance_frame = frame;
-	request->advance_started_tick = sched_ticks();
+	request->advance_started_tick = clock_ticks();
 
 	/* Succeeded. */
 	return 0;
@@ -3306,7 +3306,7 @@ uhci_retirement_worker(
 		}
 
 		sched_sleep_locked(
-			active ? sched_ticks() + UHCI_ADVANCE_POLL_TICKS : 0,
+			active ? clock_ticks() + UHCI_ADVANCE_POLL_TICKS : 0,
 			&controller->active_lock);
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 	}
@@ -4042,7 +4042,7 @@ uhci_root_worker(
 			continue;
 		}
 
-		sched_sleep_locked(sched_ticks() + UHCI_ROOT_POLL_TICKS,
+		sched_sleep_locked(clock_ticks() + UHCI_ROOT_POLL_TICKS,
 				   &controller->active_lock);
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 	}

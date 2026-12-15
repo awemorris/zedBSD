@@ -33,7 +33,7 @@
 #include <kern/irq.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
+#include <kern/clock.h>
 #include <kern/waitq.h>
 
 #include <uapi/errno.h>
@@ -473,7 +473,7 @@ drv_i915_irq_engine_wait(
 		return ENODEV;
 
 	/* The sleep ends at this tick at the latest. */
-	deadline = sched_ticks() + ticks;
+	deadline = clock_ticks() + ticks;
 
 	/* Sleeps on the queue unless an interrupt came since the observation. */
 	flags = spin_lock_irqsave(&irq->engine_lock);

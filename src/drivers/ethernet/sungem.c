@@ -2021,7 +2021,7 @@ poll_worker(
 			net_device_schedule_poll(unit->net);
 
 		/* Sleeps on scheduler ticks until the next pass. */
-		deadline = sched_ticks() + kern_ms_to_ticks(SUNGEM_POLL_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(SUNGEM_POLL_MS);
 		sched_sleep(deadline);
 	}
 }

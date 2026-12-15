@@ -1348,7 +1348,7 @@ poll_worker(
 		}
 
 		/* Waits until the next look. */
-		wake = sched_ticks() + kern_ms_to_ticks(I8042_POLL_MS);
+		wake = clock_ticks() + kern_ms_to_ticks(I8042_POLL_MS);
 		sched_sleep(wake);
 	}
 }
