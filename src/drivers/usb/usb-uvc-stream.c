@@ -672,7 +672,6 @@ uvc_stream_join(
 {
 	struct thread *worker;
 	unsigned long irq;
-	unsigned state;
 	int error;
 
 	/* No worker was started. */
@@ -688,12 +687,7 @@ uvc_stream_join(
 	spin_unlock_irqrestore(&uvc->lock, irq);
 
 	/* Waits asleep until it has ended. */
-	for (;;) {
-		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-		if (state == THREAD_ZOMBIE)
-			break;
-		uvc_stream_sleep_ms(1U);
-	}
+	kern_thread_wait_exit(worker);
 
 	/* Its end is collected. */
 	error = thread_wait(worker, NULL);
@@ -1186,7 +1180,7 @@ uvc_stream_sleep_ms(
 	now = clock_ticks();
 
 	/* Until the tick count passes the deadline. */
-	sched_sleep(now + ticks);
+	kern_thread_sleep_until(now + ticks);
 }
 
 /* Reads the monotonic clock in nanoseconds; 0 when it cannot be read. */

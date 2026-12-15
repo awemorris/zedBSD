@@ -1070,7 +1070,7 @@ frames_pass(
 			return 1;
 		if (clock_ticks() > deadline)
 			return 0;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1127,9 +1127,9 @@ wake_worker(
 
 	controller->wake_generation++;
 	if (controller->worker != NULL)
-		sched_notify_task(controller->worker->task);
+		kern_thread_wakeup(controller->worker);
 	if (controller->root_worker != NULL)
-		sched_notify_task(controller->root_worker->task);
+		kern_thread_wakeup(controller->root_worker);
 
 	spin_unlock_irqrestore(&controller->lock, irq);
 }
@@ -1201,7 +1201,7 @@ worker(
 		irq = spin_lock_irqsave(&controller->lock);
 
 		if (controller->wake_generation == generation)
-			sched_sleep_locked(clock_ticks() + kern_ms_to_ticks(OHCI_POLL_MS), &controller->lock);
+			kern_thread_sleep_until_locked(clock_ticks() + kern_ms_to_ticks(OHCI_POLL_MS), &controller->lock);
 
 		spin_unlock_irqrestore(&controller->lock, irq);
 	}
@@ -1240,7 +1240,7 @@ root_worker(
 		irq = spin_lock_irqsave(&controller->lock);
 
 		if (controller->wake_generation == generation)
-			sched_sleep_locked(clock_ticks() + kern_ms_to_ticks(OHCI_ROOT_POLL_MS), &controller->lock);
+			kern_thread_sleep_until_locked(clock_ticks() + kern_ms_to_ticks(OHCI_ROOT_POLL_MS), &controller->lock);
 
 		spin_unlock_irqrestore(&controller->lock, irq);
 	}
@@ -1344,7 +1344,7 @@ unlinking_begin(
 		/* The flag is this thread's. */
 		if (taken)
 			return;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

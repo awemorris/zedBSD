@@ -585,7 +585,7 @@ storage_control(
 			break;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -2304,7 +2304,7 @@ storage_control_worker(
 
 		/* Checks the atomic raw load acquire result. */
 		if (!atomic_raw_load_acquire(&storage->control_stopping))
-			sched_sleep(clock_ticks() +
+			kern_thread_sleep_until(clock_ticks() +
 			    kern_ms_to_ticks(STORAGE_CONTROL_POLL_MS));
 	}
 }
@@ -2347,16 +2347,11 @@ storage_control_stop(
 	atomic_raw_store_release(&storage->control_stopping, 1U);
 
 	/* Wakes the control worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 	deadline = clock_ticks() + kern_ms_to_ticks(STORAGE_CONTROL_STOP_MS);
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE) {
-		/* Checks the sched ticks result. */
-		if (clock_ticks() >= deadline)
-			return EBUSY;
-		sched_yield();
-	}
+	/* Waits until the worker has ended, or the deadline. */
+	if (kern_thread_wait_exit_until(worker, deadline) != 0)
+		return EBUSY;
 
 	/* Checks the operation status. */
 	error = thread_wait(worker, NULL);
@@ -2490,7 +2485,7 @@ storage_attach(
 	atomic_raw_store_release(&storage->control_ready, 1U);
 
 	/* Wakes the control worker now that the driver data is set. */
-	sched_notify_task(storage->control_worker->task);
+	kern_thread_wakeup(storage->control_worker);
 
 	/* Says that the reader waits for a medium in any of its LUNs. */
 	if (medium_absent && maximum_lun == 0) {

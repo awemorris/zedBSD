@@ -578,7 +578,7 @@ ehci_retirement_worker_wakeup(
 	__atomic_store_n(&controller->retirement_pending, 1U, __ATOMIC_RELEASE);
 
 	/* Wakes the retirement worker to retire the request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -608,7 +608,7 @@ ehci_root_worker_arm(
 	worker = controller->root_worker;
 
 	/* Wakes the root worker to scan the ports. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -705,7 +705,7 @@ ehci_port_finish_reset(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/*
@@ -1137,7 +1137,7 @@ ehci_wait_schedule_status(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1226,7 +1226,7 @@ ehci_start(
 					EHCI_PORT_POWER, 0, 0);
 		}
 
-		sched_sleep(clock_ticks() + EHCI_PORT_POWER_GOOD_TICKS);
+		kern_thread_sleep_until(clock_ticks() + EHCI_PORT_POWER_GOOD_TICKS);
 	}
 
 	irq = spin_lock_irqsave(&controller->active_lock);
@@ -1387,7 +1387,7 @@ ehci_hardware_stop(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() - started >= EHCI_HARDWARE_STOP_WAIT_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/*
@@ -1425,7 +1425,7 @@ ehci_hardware_stop(
 		}
 
 		spin_unlock_irqrestore(&controller->active_lock, irq);
-		sched_yield();
+		kern_thread_yield();
 	}
 
 stop_owner:
@@ -1477,7 +1477,7 @@ stop_owner:
 				break;
 			}
 
-			sched_yield();
+			kern_thread_yield();
 		}
 	}
 
@@ -1574,7 +1574,7 @@ ehci_irq_disestablish(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -2468,7 +2468,7 @@ ehci_periodic_update_acquire(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -2621,7 +2621,7 @@ ehci_publish_async_request(
 			error = EBUSY;
 		} else if (controller->iaa_owner != NULL) {
 			spin_unlock_irqrestore(&controller->active_lock, irq);
-			sched_yield();
+			kern_thread_yield();
 			continue;
 		} else {
 			ehci_active_insert_locked(controller, request);
@@ -3558,7 +3558,7 @@ ehci_retirement_progress(
 		if (error == 0 && request->state == EHCI_REQUEST_WAIT_IAA &&
 		    controller->iaa_owner == request) {
 			spin_unlock_irqrestore(&controller->active_lock, irq);
-			sched_yield();
+			kern_thread_yield();
 			continue;
 		}
 
@@ -3597,7 +3597,7 @@ ehci_retirement_progress(
 				return;
 			}
 
-			sched_yield();
+			kern_thread_yield();
 			continue;
 		}
 
@@ -3697,7 +3697,7 @@ ehci_root_worker_stop(
 	controller->root_wake_generation++;
 
 	/* Wakes the root worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	/*
 	 * Fatal shutdown runs on the retirement worker.  A root dispatch may be
@@ -3718,10 +3718,8 @@ ehci_root_worker_stop(
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE)
-		sched_yield();
+	/* Waits until the worker has ended. */
+	kern_thread_wait_exit(worker);
 	irq = spin_lock_irqsave(&controller->active_lock);
 
 	/* Handles the controller condition. */
@@ -3883,14 +3881,12 @@ ehci_retirement_worker_stop(
 			 __ATOMIC_RELEASE);
 
 	/* Wakes the retirement worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE)
-		sched_yield();
+	/* Waits until the worker has ended. */
+	kern_thread_wait_exit(worker);
 
 	/* Handles the controller condition. */
 	irq = spin_lock_irqsave(&controller->active_lock);
@@ -4029,7 +4025,7 @@ ehci_urb_dequeue(
 		if (inline_retirement)
 			ehci_retirement_progress(controller);
 		else
-			sched_yield();
+			kern_thread_yield();
 	}
 }
 
@@ -4122,7 +4118,7 @@ ehci_root_worker(
 			continue;
 		}
 
-		sched_sleep_locked(clock_ticks() + EHCI_ROOT_POLL_TICKS,
+		kern_thread_sleep_until_locked(clock_ticks() + EHCI_ROOT_POLL_TICKS,
 				   &controller->active_lock);
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 	}
@@ -4198,7 +4194,7 @@ ehci_root_worker_request_stop(
 	/* Wakes the root worker so it sees the stop request, unless a joiner is already reaping it. */
 	worker = controller->root_worker;
 	if (worker != NULL && !controller->root_joining)
-		sched_notify_task(worker->task);
+		kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -4228,7 +4224,7 @@ ehci_root_event_defer(
 	controller->root_wake_generation++;
 
 	/* Wakes the root worker to handle the deferred event. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -4332,7 +4328,7 @@ ehci_quiesce_requests(
 			ehci_retirement_progress(controller);
 		} else {
 			ehci_retirement_worker_wakeup(controller);
-			sched_yield();
+			kern_thread_yield();
 		}
 	}
 }
@@ -4458,7 +4454,7 @@ ehci_quiesce(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -4480,7 +4476,7 @@ ehci_quiesce(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	request_error = ehci_quiesce_requests(controller);

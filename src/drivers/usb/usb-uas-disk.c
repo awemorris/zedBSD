@@ -556,7 +556,7 @@ uas_control_worker(void *argument)
 			(void)uas_control_step(owner);
 		mutex_unlock(&owner->control_lock);
 		if (!atomic_raw_load_acquire(&owner->control_stopping))
-			sched_sleep(clock_ticks() +
+			kern_thread_sleep_until(clock_ticks() +
 			    kern_ms_to_ticks(UAS_CONTROL_POLL_MS));
 	}
 }
@@ -575,13 +575,10 @@ uas_control_stop(struct uas_disk *owner)
 	atomic_raw_store_release(&owner->control_stopping, 1U);
 
 	/* Wakes the control worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 	deadline = clock_ticks() + kern_ms_to_ticks(UAS_CONTROL_STOP_MS);
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) != THREAD_ZOMBIE) {
-		if (clock_ticks() >= deadline)
-			return EBUSY;
-		sched_yield();
-	}
+	if (kern_thread_wait_exit_until(worker, deadline) != 0)
+		return EBUSY;
 	error = thread_wait(worker, NULL);
 	if (error == 0)
 		owner->control_worker = NULL;
@@ -666,7 +663,7 @@ uas_attach(struct drv_usb_interface *interface, const struct drv_usb_id *id)
 
 	/* Wakes the control worker, when there is one, now that the driver data is set. */
 	if (owner->control_worker != NULL)
-		sched_notify_task(owner->control_worker->task);
+		kern_thread_wakeup(owner->control_worker);
 
 	/* Succeeded: the disk is attached. */
 	return 0;

@@ -359,7 +359,7 @@ uhci_root_worker_arm(
 	worker = controller->root_worker;
 
 	/* Wakes the root worker to scan the ports. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
@@ -670,7 +670,7 @@ uhci_wait_running(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() - started >= UHCI_IRQ_DRAIN_TICKS)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -837,7 +837,7 @@ uhci_hardware_stop(
 				break;
 			}
 
-			sched_yield();
+			kern_thread_yield();
 		}
 	}
 
@@ -929,7 +929,7 @@ uhci_irq_disestablish(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -1055,7 +1055,7 @@ uhci_wait_submissions(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() - started >= UHCI_QUIESCE_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1247,7 +1247,7 @@ uhci_quiesce_requests(
 			uhci_retirement_process(controller);
 		} else {
 			uhci_retirement_defer(controller);
-			sched_yield();
+			kern_thread_yield();
 		}
 	}
 }
@@ -1538,7 +1538,7 @@ uhci_wait_frame_advance(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() - started >= UHCI_RETIRE_TICKS)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1634,7 +1634,7 @@ uhci_root_worker_request_stop(
 	/* Wakes the root worker so it sees the stop request, unless a joiner is already reaping it. */
 	worker = controller->root_worker;
 	if (worker != NULL && !controller->root_joining)
-		sched_notify_task(worker->task);
+		kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -1927,7 +1927,7 @@ uhci_retirement_defer(
 	/* Wakes the retirement worker for the deferred request, unless a joiner is already reaping it. */
 	worker = controller->retirement_worker;
 	if (worker != NULL && !controller->retirement_joining)
-		sched_notify_task(worker->task);
+		kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -1972,34 +1972,27 @@ uhci_root_worker_stop(
 	thread_ref(worker);
 
 	/* Wakes the root worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
 	started = clock_ticks();
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE) {
-		/* Checks the sched ticks result. */
-		if (clock_ticks() - started >= UHCI_QUIESCE_TICKS) {
-			/* Handles the controller condition. */
-			irq = spin_lock_irqsave(&controller->active_lock);
-			if (controller->root_worker != worker ||
-			    !controller->root_joining) {
-				spin_unlock_irqrestore(&controller->active_lock,
-						       irq);
-				__builtin_trap();
-			}
-
-			controller->root_joining = 0;
+	/* Waits until the worker has ended, or the quiesce time is up. */
+	if (kern_thread_wait_exit_until(worker, started + UHCI_QUIESCE_TICKS) != 0) {
+		/* Handles the controller condition. */
+		irq = spin_lock_irqsave(&controller->active_lock);
+		if (controller->root_worker != worker ||
+		    !controller->root_joining) {
 			spin_unlock_irqrestore(&controller->active_lock, irq);
-			thread_release(worker);
-
-			/* Failed. */
-			return EBUSY;
+			__builtin_trap();
 		}
 
-		sched_yield();
+		controller->root_joining = 0;
+		spin_unlock_irqrestore(&controller->active_lock, irq);
+		thread_release(worker);
+
+		/* Failed. */
+		return EBUSY;
 	}
 
 	error = thread_wait(worker, NULL);
@@ -2075,34 +2068,27 @@ uhci_retirement_worker_stop(
 	controller->retirement_wake_generation++;
 
 	/* Wakes the retirement worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
 	started = clock_ticks();
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE) {
-		/* Checks the sched ticks result. */
-		if (clock_ticks() - started >= UHCI_QUIESCE_TICKS) {
-			/* Handles the controller condition. */
-			irq = spin_lock_irqsave(&controller->active_lock);
-			if (controller->retirement_worker != worker ||
-			    !controller->retirement_joining) {
-				spin_unlock_irqrestore(&controller->active_lock,
-						       irq);
-				__builtin_trap();
-			}
-
-			controller->retirement_joining = 0;
+	/* Waits until the worker has ended, or the quiesce time is up. */
+	if (kern_thread_wait_exit_until(worker, started + UHCI_QUIESCE_TICKS) != 0) {
+		/* Handles the controller condition. */
+		irq = spin_lock_irqsave(&controller->active_lock);
+		if (controller->retirement_worker != worker ||
+		    !controller->retirement_joining) {
 			spin_unlock_irqrestore(&controller->active_lock, irq);
-			thread_release(worker);
-
-			/* Failed. */
-			return EBUSY;
+			__builtin_trap();
 		}
 
-		sched_yield();
+		controller->retirement_joining = 0;
+		spin_unlock_irqrestore(&controller->active_lock, irq);
+		thread_release(worker);
+
+		/* Failed. */
+		return EBUSY;
 	}
 
 	error = thread_wait(worker, NULL);
@@ -3305,7 +3291,7 @@ uhci_retirement_worker(
 			continue;
 		}
 
-		sched_sleep_locked(
+		kern_thread_sleep_until_locked(
 			active ? clock_ticks() + UHCI_ADVANCE_POLL_TICKS : 0,
 			&controller->active_lock);
 		spin_unlock_irqrestore(&controller->active_lock, irq);
@@ -3377,7 +3363,7 @@ uhci_retirement_watchdog_arm(
 	/* Wakes the retirement worker to look at the stalled queue head, unless a joiner is already reaping it. */
 	worker = controller->retirement_worker;
 	if (worker != NULL && !controller->retirement_joining)
-		sched_notify_task(worker->task);
+		kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -3588,7 +3574,7 @@ uhci_urb_dequeue(
 		}
 
 		spin_unlock_irqrestore(&c->active_lock, irq);
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -4022,7 +4008,7 @@ uhci_root_worker(
 
 		/*
 		 * A generation change closes the check-to-sleep window.  The
-		 * locked scheduler handoff publishes THREAD_SLEEPING before a
+		 * locked scheduler handoff publishes the sleeping state before a
 		 * notifier can acquire active_lock, so arm and stop cannot be
 		 * delayed by a lost wake.
 		 */
@@ -4042,7 +4028,7 @@ uhci_root_worker(
 			continue;
 		}
 
-		sched_sleep_locked(clock_ticks() + UHCI_ROOT_POLL_TICKS,
+		kern_thread_sleep_until_locked(clock_ticks() + UHCI_ROOT_POLL_TICKS,
 				   &controller->active_lock);
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 	}

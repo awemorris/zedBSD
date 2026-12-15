@@ -190,10 +190,8 @@ usb_hub_detach(
 			return EBUSY;
 
 		/* Wakes the worker so it sees the stop request. */
-		sched_notify_task(worker->task);
-		while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-		    THREAD_ZOMBIE)
-			sched_yield();
+		kern_thread_wakeup(worker);
+		kern_thread_wait_exit(worker);
 		error = thread_wait(worker, NULL);
 		if (error != 0)
 			return error;
@@ -404,5 +402,5 @@ usb_hub_sleep_ms(
 {
 	if (hub->stopping)
 		return;
-	sched_sleep(clock_ticks() + kern_ms_to_ticks(milliseconds));
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(milliseconds));
 }

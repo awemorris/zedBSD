@@ -3063,7 +3063,7 @@ drv_usb_urb_wait(
 			/* Checks the sched ticks result. */
 			if (clock_ticks() >= cancel_deadline)
 				return ETIMEDOUT;
-			sched_yield();
+			kern_thread_yield();
 			continue;
 		}
 
@@ -3121,7 +3121,7 @@ drv_usb_urb_drain(
 		/* Checks the sched ticks result. */
 		if (deadline != 0 && clock_ticks() >= deadline)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -3170,7 +3170,7 @@ drv_usb_urb_wait_reusable(
 						  DRV_USB_URB_PENDING;
 	     attempt++) {
 		(void)urb_cancel_to(u, DRV_USB_URB_TIMEOUT);
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Handles the sync buffer availability. */
@@ -4958,7 +4958,7 @@ usb_topology_lock(
 {
 	/* Continue while the operation condition remains true. */
 	while (!atomic_try_acquire_zero(&usb_topology_gate))
-		sched_yield();
+		kern_thread_yield();
 }
 
 /* Gives that lock back. */
@@ -4982,7 +4982,7 @@ device_begin_disconnect(
 		/* Continue while the operation condition remains true. */
 		while (atomic_load_acquire(&device->disconnect_barrier) !=
 		       USB_DISCONNECT_BARRIER_DONE)
-			sched_yield();
+			kern_thread_yield();
 
 		/* Returns the computed result. */
 		return;
@@ -5000,7 +5000,7 @@ device_begin_disconnect(
 	/* Process each remaining element. */
 	while ((atomic_load_acquire(&device->binding_transactions) &
 		USB_IO_GATE_COUNT_MASK) != 0)
-		sched_yield();
+		kern_thread_yield();
 
 	/*
 	 * A selection operation which entered before the lifecycle publication
@@ -5009,12 +5009,12 @@ device_begin_disconnect(
 	 * selection from racing detach or HCD quiesce.
 	 */
 	while (!atomic_try_acquire_zero(&device->selection_gate))
-		sched_yield();
+		kern_thread_yield();
 	io_gate_close(&device->submit_gate);
 	/* Process each remaining element. */
 	while ((atomic_load_acquire(&device->submit_gate) &
 		USB_IO_GATE_COUNT_MASK) != 0)
-		sched_yield();
+		kern_thread_yield();
 	atomic_store_release(&device->disconnect_barrier,
 			     USB_DISCONNECT_BARRIER_DONE);
 }
@@ -5136,7 +5136,7 @@ interface_binding_quiesce(
 	io_gate_close(&interface->binding_submitters);
 	while ((atomic_load_acquire(&interface->binding_submitters) &
 		USB_IO_GATE_COUNT_MASK) != 0)
-		sched_yield();
+		kern_thread_yield();
 
 	/* A successful class stop must leave no transfer/callback binding pins. */
 	error = interface->driver->quiesce(interface);
@@ -5170,7 +5170,7 @@ interface_binding_detach(
 	/* Process each remaining element. */
 	while ((atomic_load_acquire(&interface->binding_submitters) &
 		USB_IO_GATE_COUNT_MASK) != 0)
-		sched_yield();
+		kern_thread_yield();
 
 	/* Handles the detach availability. */
 	if (interface->driver->detach != NULL)
@@ -5266,7 +5266,7 @@ io_gate_close_wait(
 {
 	/* Continue while the operation condition remains true. */
 	while (io_gate_close_empty(gate) != 0)
-		sched_yield();
+		kern_thread_yield();
 }
 
 /* Closes the gate of a device that has no transfer inside it. */
@@ -9313,7 +9313,7 @@ device_control_lock(
 		/* Checks the sched ticks result. */
 		if (deadline != 0 && clock_ticks() >= deadline)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

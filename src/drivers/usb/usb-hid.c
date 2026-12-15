@@ -1018,7 +1018,7 @@ usb_hid_completion(
 
 	/* Wakes the worker so it sees the completion. */
 	if (worker != NULL)
-		sched_notify_task(worker->task);
+		kern_thread_wakeup(worker);
 }
 
 /* Joins the gate that lets a transfer be submitted. */
@@ -1400,12 +1400,10 @@ usb_hid_join_worker(
 		return EBUSY;
 
 	/* Wakes the worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE)
-		sched_yield();
+	/* Waits until the worker has ended. */
+	kern_thread_wait_exit(worker);
 
 	/* Checks the operation status. */
 	error = thread_wait(worker, NULL);
@@ -1436,7 +1434,7 @@ usb_hid_close_admission(
 
 	/* Wakes the worker so it sees that admission is closed. */
 	if (hid->worker != NULL)
-		sched_notify_task(hid->worker->task);
+		kern_thread_wakeup(hid->worker);
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		irq = spin_lock_irqsave(&hid->lock);
@@ -1446,7 +1444,7 @@ usb_hid_close_admission(
 		/* Handles the active condition. */
 		if (!active)
 			return;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

@@ -14,6 +14,7 @@
 #include <drivers/usb/usb.h>
 #include <drivers/usb/usb-uas.h>
 #include <kern/sched.h>
+#include <kern/thread.h>
 #include <kern/clock.h>
 #include <uapi/errno.h>
 #include <kern/kcrt.h>
@@ -421,7 +422,7 @@ uas_super_transfer(struct drv_usb_uas_transport *transport,
 			error = ETIMEDOUT;
 			goto fail;
 		}
-		sched_yield();
+		kern_thread_yield();
 	}
 	command->transferred = transferred;
 	return 0;

@@ -632,7 +632,6 @@ usb_audio_join_worker(
 {
 	struct thread *worker;
 	unsigned long irq;
-	unsigned state;
 	int error;
 
 	worker = stream->worker;
@@ -645,12 +644,7 @@ usb_audio_join_worker(
 
 	spin_unlock_irqrestore(&stream->lock, irq);
 
-	for (;;) {
-		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-		if (state == THREAD_ZOMBIE)
-			break;
-		usb_audio_sleep_ms(1U);
-	}
+	kern_thread_wait_exit(worker);
 
 	error = thread_wait(worker, NULL);
 	if (error != 0)
@@ -1192,5 +1186,5 @@ usb_audio_sleep_ms(
 		ticks = 1U;
 
 	now = clock_ticks();
-	sched_sleep(now + ticks);
+	kern_thread_sleep_until(now + ticks);
 }

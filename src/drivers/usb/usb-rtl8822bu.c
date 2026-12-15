@@ -24,6 +24,7 @@
 #include <kern/net/packet-buf.h>
 #include <kern/net/wlan.h>
 #include <kern/sched.h>
+#include <kern/thread.h>
 #include <kern/kcrt.h>
 
 #include "../wifi/rtl8822b/rtl8822b-internal.h"
@@ -1018,7 +1019,7 @@ rtl8822bu_radio_yield(
 	void *context)
 {
 	(void)context;
-	sched_yield();
+	kern_thread_yield();
 }
 
 /* Waits the given number of microseconds. */
@@ -1069,7 +1070,7 @@ rtl8822bu_radio_delay_us(
 			/* Checks the clock ticks result. */
 			if (clock_ticks() >= deadline_ticks)
 				return ETIMEDOUT;
-			sched_yield();
+			kern_thread_yield();
 		}
 
 		/* Succeeded. */
@@ -2289,7 +2290,7 @@ rtl8822bu_wait32(
 		/* Validates the current value. */
 		if ((value & mask) == expected)
 			return 0;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Failed. */
@@ -2318,7 +2319,7 @@ rtl8822bu_wait16(
 		/* Validates the current value. */
 		if ((value & mask) == expected)
 			return 0;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Failed. */
@@ -3300,7 +3301,7 @@ rtl8822bu_wait_activity(
 		/* Checks the clock ticks result. */
 		if (clock_ticks() >= deadline)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -5325,7 +5326,7 @@ rtl8822bu_connect_start(
 			return ETIMEDOUT;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -7583,7 +7584,7 @@ rtl8822bu_station_close_wait(
 		 * already admitted channel/TX callback can therefore retire
 		 * before retry.
 		 */
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

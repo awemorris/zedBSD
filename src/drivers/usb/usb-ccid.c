@@ -301,7 +301,6 @@ usb_ccid_detach(
 {
 	struct usb_ccid *reader;
 	struct thread *worker;
-	unsigned state;
 	int error;
 
 	/* The reader the interface had. */
@@ -318,13 +317,8 @@ usb_ccid_detach(
 			return EBUSY;
 
 		/* Wakes the worker so it sees the stop request. */
-		sched_notify_task(worker->task);
-		for (;;) {
-			state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-			if (state == THREAD_ZOMBIE)
-				break;
-			sched_yield();
-		}
+		kern_thread_wakeup(worker);
+		kern_thread_wait_exit(worker);
 
 		/* Its end is collected. */
 		error = thread_wait(worker, NULL);
@@ -485,7 +479,7 @@ usb_ccid_worker(
 
 		/* The next round. */
 		if (!reader->stopping)
-			sched_sleep(clock_ticks() + kern_ms_to_ticks(USB_CCID_POLL_MS));
+			kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(USB_CCID_POLL_MS));
 	}
 }
 

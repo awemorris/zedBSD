@@ -996,7 +996,7 @@ ecm_wait_activity(
 		/* Handles the active condition. */
 		if (active == 0)
 			return;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1015,7 +1015,7 @@ ecm_stop(
 		if (!adapter->stopping)
 			break;
 		spin_unlock_irqrestore(&adapter->lock, irq);
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	adapter->stopping = 1;
@@ -1650,7 +1650,7 @@ ecm_sleep_ms(
 
 	/* Until the tick count passes the deadline. */
 	now = clock_ticks();
-	sched_sleep(now + ticks);
+	kern_thread_sleep_until(now + ticks);
 }
 
 /*
@@ -1745,7 +1745,6 @@ ecm_worker_join(
 {
 	struct thread *worker;
 	unsigned long irq;
-	unsigned state;
 	int error;
 
 	/* Asks it to end. */
@@ -1763,13 +1762,8 @@ ecm_worker_join(
 	/* Wakes it; it sees worker_stopping and leaves. */
 	kern_thread_wakeup(worker);
 
-	/* Yields until it has ended (a zombie waits for thread_wait). */
-	for (;;) {
-		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-		if (state == THREAD_ZOMBIE)
-			break;
-		sched_yield();
-	}
+	/* Waits until it has ended (a zombie waits for thread_wait). */
+	kern_thread_wait_exit(worker);
 
 	/* Its end is collected. */
 	error = thread_wait(worker, NULL);
