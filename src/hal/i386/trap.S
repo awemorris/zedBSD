@@ -15,20 +15,19 @@
  */
 general_int_handler:
 	/*
-	 * At this moment:
-	 *	-8(%esp) ... int num
-	 *	-4(%esp) ... error code	(CPU fault only)
-	 *	 0(%esp) ... eip
-	 *	 4(%esp) ... cs
-	 *	 8(%esp) ... eflags
-	 *	12(%esp) ... esp	(interrupt on usermode only)
-	 *	16(%esp) ... ss		(interrupt on usermode only)
-	 *
-	 * We have to do "subl $8, %esp" first.
+	 * At this moment (every stub has pushed the vector number, and a
+	 * dummy error code of 0 for the vectors the CPU gives none; nothing
+	 * is ever written below %esp, so a nested NMI cannot corrupt them):
+	 *	 0(%esp) ... int num
+	 *	 4(%esp) ... error code
+	 *	 8(%esp) ... eip
+	 *	12(%esp) ... cs
+	 *	16(%esp) ... eflags
+	 *	20(%esp) ... esp	(interrupt on usermode only)
+	 *	24(%esp) ... ss		(interrupt on usermode only)
 	 */
 
 	/* Save GPRs. */
-	subl	$8, %esp
 	pushl	%ds
 	pushl	%es
 	pushal
@@ -57,90 +56,96 @@ general_int_handler:
  */
 
 fault_0x00:
-	movl $0x00, -8(%esp)
+	pushl $0
+	pushl $0x00
 	jmp general_int_handler
 
 fault_0x01:
-	movl $0x01, -8(%esp)
+	pushl $0
+	pushl $0x01
 	jmp general_int_handler
 
 fault_0x02:
-	movl $0x02, -8(%esp)
+	pushl $0
+	pushl $0x02
 	jmp general_int_handler
 
 fault_0x03:
-	movl $0x03, -8(%esp)
+	pushl $0
+	pushl $0x03
 	jmp general_int_handler
 
 fault_0x04:
-	movl $0x04, -8(%esp)
+	pushl $0
+	pushl $0x04
 	jmp general_int_handler;
 
 fault_0x05:
-	movl $0x05, -8(%esp)
+	pushl $0
+	pushl $0x05
 	jmp general_int_handler
 
 fault_0x06:
-	movl $0x06, -8(%esp)
+	pushl $0
+	pushl $0x06
 	jmp general_int_handler
 
 fault_0x07:
-	movl $0x07, -8(%esp)
+	pushl $0
+	pushl $0x07
 	jmp general_int_handler
 
 fault_0x08:
-	movl $0x08, -4(%esp)
-	addl $4, %esp
+	pushl $0x08
 	jmp general_int_handler
 
 fault_0x09:
-	movl $0x09, -8(%esp)
+	pushl $0
+	pushl $0x09
 	jmp general_int_handler
 
 fault_0x0a:
-	movl $0x0a, -4(%esp)
-	addl $4, %esp
+	pushl $0x0a
 	jmp general_int_handler
 
 fault_0x0b:
-	movl $0x0b, -4(%esp)
-	addl $4, %esp
+	pushl $0x0b
 	jmp general_int_handler
 
 fault_0x0c:
-	movl $0x0c, -4(%esp)
-	addl $4, %esp
+	pushl $0x0c
 	jmp general_int_handler
 
 fault_0x0d:
-	movl $0x0d, -4(%esp)
-	addl $4, %esp
+	pushl $0x0d
 	jmp general_int_handler
 
 fault_0x0e:
-	movl $0x0e, -4(%esp)
-	addl $4, %esp
+	pushl $0x0e
 	jmp general_int_handler
 
 fault_0x0f:
-	movl $0x0f, -8(%esp)
+	pushl $0
+	pushl $0x0f
 	jmp general_int_handler
 
 fault_0x10:
-	movl $0x10, -8(%esp)
+	pushl $0
+	pushl $0x10
 	jmp general_int_handler
 
 fault_0x11:
-	movl $0x11, -4(%esp)
-	addl $4, %esp
+	pushl $0x11
 	jmp general_int_handler
 
 fault_0x12:
-	movl $0x12, -8(%esp)
+	pushl $0
+	pushl $0x12
 	jmp general_int_handler
 
 fault_0x13:
-	movl $0x13, -8(%esp)
+	pushl $0
+	pushl $0x13
 	jmp general_int_handler
 
 /*
@@ -148,80 +153,99 @@ fault_0x13:
  */
 
 irq_0:
-	movl $(INT_IRQ_BASE+0),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+0)
 	jmp general_int_handler
 
 irq_1:
-	movl $(INT_IRQ_BASE+1),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+1)
 	jmp general_int_handler
 
 irq_2:
-	movl $(INT_IRQ_BASE+2),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+2)
 	jmp general_int_handler
 
 irq_3:
-	movl $(INT_IRQ_BASE+3),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+3)
 	jmp general_int_handler
 
 irq_4:
-	movl $(INT_IRQ_BASE+4),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+4)
 	jmp general_int_handler
 
 irq_5:
-	movl $(INT_IRQ_BASE+5),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+5)
 	jmp general_int_handler
 
 irq_6:
-	movl $(INT_IRQ_BASE+6),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+6)
 	jmp general_int_handler
 
 irq_7:
-	movl $(INT_IRQ_BASE+7),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+7)
 	jmp general_int_handler
 
 irq_8:
-	movl $(INT_IRQ_BASE+8),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+8)
 	jmp general_int_handler
 
 irq_9:
-	movl $(INT_IRQ_BASE+9),  -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+9)
 	jmp general_int_handler
 
 irq_10:
-	movl $(INT_IRQ_BASE+10), -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+10)
 	jmp general_int_handler
 
 irq_11:
-	movl $(INT_IRQ_BASE+11), -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+11)
 	jmp general_int_handler
 
 irq_12:
-	movl $(INT_IRQ_BASE+12), -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+12)
 	jmp general_int_handler
 
 irq_13:
-	movl $(INT_IRQ_BASE+13), -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+13)
 	jmp general_int_handler
 
 irq_14:
-	movl $(INT_IRQ_BASE+14), -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+14)
 	jmp general_int_handler
 
 irq_15:
-	movl $(INT_IRQ_BASE+15), -8(%esp)
+	pushl $0
+	pushl $(INT_IRQ_BASE+15)
 	jmp general_int_handler
 
 .global EXT_C(_asm_cpu_notify_handler)
 EXT_C(_asm_cpu_notify_handler):
-	movl $(INT_CPU_NOTIFY), -8(%esp)
+	pushl $0
+	pushl $(INT_CPU_NOTIFY)
 	jmp general_int_handler
 .global EXT_C(_asm_cpu_panic_handler)
 EXT_C(_asm_cpu_panic_handler):
-	movl $(INT_CPU_PANIC), -8(%esp)
+	pushl $0
+	pushl $(INT_CPU_PANIC)
 	jmp general_int_handler
 .global EXT_C(_asm_cpu_tlb_handler)
 EXT_C(_asm_cpu_tlb_handler):
-	movl $(INT_CPU_TLB), -8(%esp)
+	pushl $0
+	pushl $(INT_CPU_TLB)
 	jmp general_int_handler
 
 /*
@@ -230,7 +254,8 @@ EXT_C(_asm_cpu_tlb_handler):
 
 .global EXT_C(_asm_syscall_int_handler)
 EXT_C(_asm_syscall_int_handler):
-	movl $(INT_SYSCALL), -8(%esp)
+	pushl $0
+	pushl $(INT_SYSCALL)
 	jmp general_int_handler;
 
 /*
@@ -246,7 +271,8 @@ EXT_C(_asm_vector_stubs):
 	.set	stub_vector, 0
 	.rept	256
 	.balign	VECTOR_STUB_SIZE
-	movl	$stub_vector, -8(%esp)
+	pushl	$0
+	pushl	$stub_vector
 	jmp	general_int_handler
 	.set	stub_vector, stub_vector + 1
 	.endr
