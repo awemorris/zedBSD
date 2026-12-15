@@ -59,6 +59,7 @@ static const struct option_entry option_table[] = {
 	{ "list", NULL, OPTION_BOOL, offsetof(struct ex_options, list), 0 },
 	{ "magic", NULL, OPTION_BOOL, offsetof(struct ex_options, magic), 0 },
 	{ "mesg", NULL, OPTION_BOOL, offsetof(struct ex_options, mesg), 0 },
+	{ "multiundo", "mu", OPTION_BOOL, offsetof(struct ex_options, multiundo), 0 },
 	{ "number", "nu", OPTION_BOOL, offsetof(struct ex_options, number), 0 },
 	{ "paragraphs", "para", OPTION_STRING, offsetof(struct ex_options, paragraphs), sizeof(((struct ex_options *)0)->paragraphs) },
 	{ "prompt", NULL, OPTION_BOOL, offsetof(struct ex_options, prompt), 0 },

@@ -18,9 +18,11 @@
 
 #include "userland/base/vi/vi.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static struct vi_mark *mark_named(struct vi_editor *editor, int name);
+static void line_undo_follow(struct vi_editor *editor, enum vi_change_kind kind, const struct vi_change *change);
 static void adjust_one(struct vi_mark *mark, enum vi_change_kind kind, const struct vi_change *change, unsigned long serial, size_t index);
 static void adjust_insert_lines(struct vi_mark *mark, const struct vi_change *change, unsigned long serial, size_t index);
 static void adjust_delete_lines(struct vi_mark *mark, const struct vi_change *change, unsigned long serial, size_t index);
@@ -107,6 +109,9 @@ vi_marks_clear(
 	/* No mark is set. */
 	memset(editor->marks, 0, sizeof(editor->marks));
 	memset(&editor->context, 0, sizeof(editor->context));
+
+	/* The line U would put back is gone with the lines. */
+	editor->line_undo.valid = 0;
 }
 
 /*
@@ -156,6 +161,9 @@ vi_marks_adjust(
 	/* A change inside a line leaves the places of the marks as they are. */
 	if (kind == VI_CHANGE_INSERT_TEXT || kind == VI_CHANGE_DELETE_TEXT)
 		return;
+
+	/* The line U puts back moves with the text as well. */
+	line_undo_follow(editor, kind, change);
 
 	/* Moves the named marks, then the previous context. */
 	for (number = 0; number < 26; number++) {
@@ -309,5 +317,101 @@ adjust_join_line(
 		mark->at.offset += change->offset;
 	} else if (mark->at.line > change->line + 1) {
 		mark->at.line--;
+	}
+}
+
+/*
+ * Notes the text of the cursor's line for U, unless it is the line that is
+ * already noted.
+ *
+ * Called before each command: U puts a line back as it was when the cursor
+ * came to it, so the text is taken when the line changes, and not again
+ * while the cursor stays on it.
+ */
+void
+vi_line_undo_note(
+	struct vi_editor *editor)
+{
+	const struct vi_line *line;
+	struct vi_line_undo *noted;
+	char *text;
+
+	/* The line that is noted already stays. */
+	noted = &editor->line_undo;
+	if (noted->valid && noted->line == editor->cursor.line)
+		return;
+
+	/* The text of the cursor's line is copied, with a NUL after it. */
+	line = &editor->buffer.lines[editor->cursor.line];
+	text = malloc(line->length + 1);
+	free(noted->text);
+	noted->text = text;
+	noted->valid = 0;
+	if (text == NULL)
+		return;
+
+	/* Notes the copy as the one to put back. */
+	memcpy(text, line->text, line->length);
+	text[line->length] = '\0';
+	noted->line = editor->cursor.line;
+	noted->length = line->length;
+	noted->valid = 1;
+}
+
+/* Releases the text that U keeps. */
+void
+vi_line_undo_free(
+	struct vi_editor *editor)
+{
+	free(editor->line_undo.text);
+	memset(&editor->line_undo, 0, sizeof(editor->line_undo));
+}
+
+/* Moves the noted line of U with a change of the given kind; a line that goes is forgotten. */
+static void
+line_undo_follow(
+	struct vi_editor *editor,
+	enum vi_change_kind kind,
+	const struct vi_change *change)
+{
+	struct vi_line_undo *noted;
+
+	/* Nothing noted, nothing to move. */
+	noted = &editor->line_undo;
+	if (!noted->valid)
+		return;
+
+	/* Chooses by what the change did to the lines. */
+	switch (kind) {
+	case VI_CHANGE_INSERT_LINE:
+		if (noted->line >= change->line) {
+			noted->line += change->count;
+		}
+
+		break;
+	case VI_CHANGE_DELETE_LINE:
+		if (noted->line >= change->line + change->count) {
+			noted->line -= change->count;
+		} else if (noted->line >= change->line) {
+			noted->valid = 0;
+		}
+
+		break;
+	case VI_CHANGE_SPLIT_LINE:
+		if (noted->line > change->line) {
+			noted->line++;
+		}
+
+		break;
+	case VI_CHANGE_JOIN_LINE:
+		if (noted->line == change->line + 1) {
+			noted->valid = 0;
+		} else if (noted->line > change->line + 1) {
+			noted->line--;
+		}
+
+		break;
+	default:
+		break;
 	}
 }

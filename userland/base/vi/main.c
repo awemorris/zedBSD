@@ -177,7 +177,8 @@ main(
 	vi_screen_free(editor);
 	vi_undo_free(&editor->undo);
 	vi_buffer_free(&editor->buffer);
-	free(editor->unnamed.text);
+	vi_registers_free(editor);
+	vi_line_undo_free(editor);
 	(void)ex_args_set(editor, 0, NULL);
 	free(editor->file_name);
 	ex_maps_free(editor);
@@ -196,8 +197,13 @@ run_visual(
 
 	/* Takes one command at a time. */
 	while (!editor->quit) {
+		/* A command typed, and not fed by an @ command, starts a new count of nested @ commands. */
+		if (!vi_execute_pending(editor))
+			editor->execute_depth = 0;
+
 		/* Starts recording the keys of the next command for the . command. */
 		editor->record.length = 0;
+		editor->record.count_start = 0;
 		editor->record.count_end = 0;
 		editor->record.overflow = 0;
 		editor->recording = 1;
@@ -208,6 +214,9 @@ run_visual(
 		if (key == VI_KEY_STOP)
 			break;
 		editor->message[0] = '\0';
+
+		/* U may need the line the cursor is on. */
+		vi_line_undo_note(editor);
 
 		/* Runs the command as one change for u. */
 		(void)vi_undo_begin(editor);
