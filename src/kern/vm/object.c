@@ -564,10 +564,10 @@ retry_mapping:
 
 	/*
 	 * Only a full cache stands between this clean object and that early
-	 * drop, and the pins do not end with this thread.  One entry makes
-	 * room, outside the registry lock as the eviction takes it, and the
-	 * drop is asked again; a few rounds cover a racing mapper that takes
-	 * the room first.
+	 * drop, and the operations in flight do not end with this thread.  One
+	 * entry makes room, outside the registry lock as the eviction takes
+	 * it, and the drop is asked again; a few rounds cover a racing mapper
+	 * that takes the room first.
 	 */
 	if (quiet == VM_OBJECT_QUIET_NEEDS_ROOM &&
 	    room_attempts < VM_OBJECT_PUT_ROOM_ATTEMPTS) {
@@ -582,10 +582,10 @@ retry_mapping:
 	/*
 	 * A registered file object that the cache did not take lets its last
 	 * mapping go as well, whether or not it has something to write back,
-	 * and waits for no operation: the pins are not released by this
-	 * thread's progress.  Only an anonymous object still waits.  The mark
-	 * the file object keeps makes the end of its last operation take it out
-	 * of the registry, or hand it to the reaper to be written back.
+	 * and waits for no operation: the operations in flight do not end with
+	 * this thread's progress.  Only an anonymous object still waits.  The
+	 * mark the file object keeps makes the end of its last operation take
+	 * it out of the registry, or hand it to the reaper to be written back.
 	 */
 	released = 0;
 	if (!anonymous)
@@ -1931,13 +1931,17 @@ object_release_idle_locked(
 		return VM_OBJECT_END_UNLINKED;
 	}
 
-	/* Finds out whether the object is busy and has something to write back. */
+	/*
+	 * Finds out whether the object has something to write back.  The walk
+	 * over its pages for a busy one is made only then, as it is long for a
+	 * large object and the registry lock is held.
+	 */
 	irq = spin_lock_irqsave(&object->lock);
 
-	busy = vm_object_has_busy_pages_locked(object);
 	pending = object->writeback_error != 0 ||
 	    object->write_file != NULL ||
 	    vm_object_has_dirty_pages_locked(object);
+	busy = pending && vm_object_has_busy_pages_locked(object);
 
 	spin_unlock_irqrestore(&object->lock, irq);
 

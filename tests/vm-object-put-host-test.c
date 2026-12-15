@@ -224,6 +224,9 @@ int file_access_writable(int flags) { (void)flags; return 0; }
 int file_open_resolved(const struct path *resolved, int flags,
     struct file **result)
 { (void)resolved; (void)flags; (void)result; open_calls++; return 0; }
+int file_open_resolved_class(const struct path *resolved, int flags,
+    struct file **result, int privileged)
+{ (void)privileged; return file_open_resolved(resolved, flags, result); }
 void file_ref(struct file *file) { (void)file; }
 void inode_ref(struct inode *inode) { (void)inode; }
 void inode_release(struct inode *inode) { (void)inode; }
