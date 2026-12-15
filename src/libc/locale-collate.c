@@ -196,22 +196,29 @@ __zed_collate_equiv(locale_t locale, uint32_t character, uint32_t *out,
 	uint32_t weight;
 	uint32_t index;
 	uint32_t other;
+	uint32_t other_weight;
 	size_t count;
 	int ready;
 
-	/* The character is always in its own class. */
+	/* A call with no room has nothing to store. */
 	if (capacity == 0)
 		return 0;
+
+	/* The character is always in its own class. */
 	out[0] = character;
 	count = 1;
 
-	/* Without tables, or for a character the tables do not order, it is alone. */
+	/* Without tables the character is alone. */
 	ready = view_get(locale, &view);
 	if (!ready)
 		return (int)count;
+
+	/* So is a character the tables do not order. */
 	entry = char_find(&view, character);
 	if (entry == NULL)
 		return (int)count;
+
+	/* So is one that is ignored at the first level. */
 	weight = kern_locale_get32(entry + 4U);
 	if (weight == 0)
 		return (int)count;
@@ -220,11 +227,13 @@ __zed_collate_equiv(locale_t locale, uint32_t character, uint32_t *out,
 	for (index = 0; index < view.char_count && count < capacity; index++) {
 		entry = view.chars + 4U + index * view.char_stride;
 		other = kern_locale_get32(entry);
-		if (other == character)
+		other_weight = kern_locale_get32(entry + 4U);
+		if (other == character || other_weight != weight)
 			continue;
-		if (kern_locale_get32(entry + 4U) != weight)
-			continue;
-		out[count++] = other;
+
+		/* Adds the character to the class. */
+		out[count] = other;
+		count++;
 	}
 
 	/* Succeeded: the class. */
@@ -243,36 +252,41 @@ __zed_collate_symbol(locale_t locale, const char *name, size_t length,
 		     uint32_t *seq, size_t *seq_len)
 {
 	struct collate_view view;
+	struct zed_locale_record *ctype;
 	uint32_t codes[COLLATE_ELEMENT_CHARS_MAX * 4U];
+	uint32_t first;
+	uint32_t element_start;
 	unsigned utf8;
 	size_t count;
 	size_t index;
 	size_t matched;
-	uint32_t first;
 	int ready;
 
 	/* An element is at most 32 characters of at most 4 bytes. */
 	if (length == 0 || length > sizeof(codes) / sizeof(codes[0]))
 		return -1;
 
-	/* The characters of the name, in the encoding of the locale. */
+	/* Finds how the locale encodes characters: from the tables, or from LC_CTYPE. */
 	ready = view_get(locale, &view);
 	utf8 = 1;
 	if (ready) {
 		utf8 = view.utf8;
 	} else {
-		struct zed_locale_record *ctype;
-
 		ctype = __zed_locale_ctype_record(locale);
 		if (ctype != NULL)
 			utf8 = zed_locale_record_utf8(ctype);
 	}
+
+	/* Reads the characters of the name. */
 	count = decode_bytes(utf8, name, length, codes);
 	if (count == 0 || count > COLLATE_ELEMENT_CHARS_MAX)
 		return -1;
-	for (index = 0; index < count; index++)
+
+	/* A byte that is no character is not part of a name. */
+	for (index = 0; index < count; index++) {
 		if (codes[index] > COLLATE_CODEPOINT_MAX)
 			return -1;
+	}
 
 	/* One character stands for itself. */
 	if (count == 1) {
@@ -284,14 +298,21 @@ __zed_collate_symbol(locale_t locale, const char *name, size_t length,
 	/* Several characters must be a collating element of the locale. */
 	if (!ready)
 		return -1;
+
+	/* Looks for an element that is the name. */
 	first = codes[0];
 	for (index = 0; index < view.element_count; index++) {
-		if (element_first(&view, (uint32_t)index) != first)
+		element_start = element_first(&view, (uint32_t)index);
+		if (element_start != first)
 			continue;
+
+		/* Takes an element that is just the name, not one that only begins with it. */
 		matched = element_match(&view, (uint32_t)index, codes, count,
 					0);
 		if (matched != count)
 			continue;
+
+		/* Succeeded: the characters of the element. */
 		memcpy(seq, codes, count * sizeof(codes[0]));
 		*seq_len = count;
 		return 0;

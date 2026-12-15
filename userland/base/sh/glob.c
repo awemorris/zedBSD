@@ -614,6 +614,8 @@ bracket_match(
 				elements = 1;
 		}
 	}
+
+	/* Takes the whole expression, closing bracket included. */
 	*end = close + 1;
 
 	/* The members are decided where the characters are ordered and equated. */
@@ -728,39 +730,54 @@ sh_bracket_match(
 	size_t out;
 	size_t tries;
 	size_t count;
+	int matched;
 	int result;
 
-	/* The expression as fnmatch reads it: [ ... ] with the literals escaped. */
+	/* Makes room for the expression as fnmatch reads it. */
 	expression = malloc(length * 2U + 1U);
 	if (expression == NULL)
 		return 0;
+
+	/* Copies [ ... ] with the quoted characters and a leading ^ escaped. */
 	out = 0;
 	for (index = 0; index < length; index++) {
 		if (quoted[index] || (index == 1U && pattern[index] == '^')) {
-			if (index > 0 && index + 1U < length)
-				expression[out++] = '\\';
+			if (index > 0 && index + 1U < length) {
+				expression[out] = '\\';
+				out++;
+			}
 		}
-		expression[out++] = pattern[index];
+
+		/* Copies the character. */
+		expression[out] = pattern[index];
+		out++;
 	}
+
+	/* Ends the copy. */
 	expression[out] = '\0';
 
-	/* The characters at the start of the name, as many as an element can have. */
+	/* Finds the characters at the start of the name, as many as an element can have. */
 	tries = 1;
 	if (elements)
 		tries = ZED_SH_ELEMENT_CHARS_MAX;
+
+	/* Finds where those characters end. */
 	count = name_characters(name, tries, ends);
 
-	/* The longest start of the name that the expression matches. */
+	/* Takes the longest start of the name that the expression matches. */
 	result = 0;
 	for (index = count; index > 0; index--) {
 		memcpy(prefix, name, ends[index]);
 		prefix[ends[index]] = '\0';
-		if (fnmatch(expression, prefix, 0) == 0) {
+		matched = fnmatch(expression, prefix, 0);
+		if (matched == 0) {
 			*used = ends[index];
 			result = 1;
 			break;
 		}
 	}
+
+	/* Releases the copy of the expression. */
 	free(expression);
 
 	/* Succeeded: whether the start of the name is in the set. */
@@ -783,14 +800,17 @@ name_characters(
 	size_t step;
 	size_t index;
 
-	/* A byte that is not a character is a character by itself. */
+	/* Walks the characters, a byte that is not a character being one by itself. */
 	ends[0] = 0;
 	bytes = 0;
 	for (index = 0; index < count && name[bytes] != '\0'; index++) {
 		memset(&state, 0, sizeof(state));
 		step = mbrtowc(NULL, name + bytes, MB_LEN_MAX, &state);
-		if (step == 0 || step == (size_t)-1 || step == (size_t)-2)
+		if (step == 0 || step == (size_t)-1 || step == (size_t)-2) {
 			step = 1;
+		}
+
+		/* Records where the character ends. */
 		bytes += step;
 		ends[index + 1U] = bytes;
 	}
