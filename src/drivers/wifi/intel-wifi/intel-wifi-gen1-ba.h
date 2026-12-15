@@ -30,7 +30,7 @@
 
 #include <stdint.h>
 
-#include <kern/net/wlan-link.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 /*
  * How long the driver waits for the queue to empty before a session

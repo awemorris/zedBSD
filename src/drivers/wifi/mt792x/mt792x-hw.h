@@ -37,6 +37,7 @@
 #include <stdint.h>
 
 #include "mt792x-internal.h"
+#include "drivers/kapi/net/wlan.h"
 
 /*
  * mt792x-mmio.c: register access through the remap rules.

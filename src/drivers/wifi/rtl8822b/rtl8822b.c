@@ -10,15 +10,17 @@
  */
 
 #include "rtl8822b-internal.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/firmware-file.h>
+#include <drivers/kapi/kmem.h>
 
 #include <uapi/errno.h>
 #include <limits.h>
 
 #ifndef RTL8822B_HOST_TEST
-#include "kern/firmware-file.h"
-#include "kern/kmem.h"
-#include "kern/vfs.h"
+#include "drivers/kapi/firmware-file.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/vfs.h"
 #endif
 
 #define RTL8822B_FW_SIGNATURE 0x8822U

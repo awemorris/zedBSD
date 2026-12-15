@@ -24,7 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/net/wlan-link.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 #include "intel-wifi-rate.h"
 #include "intel-wifi-ratetable.h"

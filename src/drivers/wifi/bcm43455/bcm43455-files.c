@@ -15,11 +15,11 @@
  */
 
 #include "drivers/wifi/bcm43455/bcm43455-firmware.h"
-#include <kern/firmware-file.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/vfs.h>
+#include <drivers/kapi/firmware-file.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/vfs.h>
 #include <uapi/errno.h>
 
 static int read_exact(const char *path, size_t size, uint8_t **bytes);

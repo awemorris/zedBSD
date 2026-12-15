@@ -20,8 +20,8 @@
 #include "drivers/wifi/bcm43455/bcm43455-bytes.h"
 #include "drivers/wifi/bcm43455/bcm43455-hw.h"
 #include "drivers/wifi/bcm43455/bcm43455-firmware.h"
-#include <kern/kcrt.h>
-#include <kern/klog.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
 #include <uapi/errno.h>
 
 /* How long the slow (ALP) clock may take to come, in milliseconds. */

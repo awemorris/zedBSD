@@ -22,8 +22,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/net/wlan.h>
-#include <kern/net/wlan-link.h>
+#include <drivers/kapi/net/wlan.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 #include "mt792x-cmdscan.h"
 

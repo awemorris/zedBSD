@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include <uapi/errno.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 /*
  * The largest sequence number of 802.11: sequence numbers have 12 bits.

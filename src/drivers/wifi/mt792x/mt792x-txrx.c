@@ -16,11 +16,14 @@
 
 #include <uapi/errno.h>
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/net/net-device.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/wlan-link.h>
+#include <drivers/kapi/net/wlan.h>
 
 #include "mt792x-devices.h"
 #include "mt792x-frame.h"

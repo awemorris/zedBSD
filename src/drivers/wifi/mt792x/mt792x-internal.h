@@ -29,9 +29,9 @@
 
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
-#include <kern/lock.h>
-#include <kern/net/wlan.h>
-#include <kern/net/wlan-link.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/wlan.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 #include "mt792x-caps.h"
 #include "mt792x-devices.h"

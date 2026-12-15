@@ -15,7 +15,7 @@
 
 #include "drivers/wifi/bcm43455/bcm43455-firmware.h"
 #include "drivers/wifi/bcm43455/bcm43455-bytes.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /* The text that starts the firmware's version, naming the chip and its ROM. */

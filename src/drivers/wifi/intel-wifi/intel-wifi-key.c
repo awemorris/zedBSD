@@ -11,7 +11,7 @@
  */
 
 #include "intel-wifi-key.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stdint.h>
 

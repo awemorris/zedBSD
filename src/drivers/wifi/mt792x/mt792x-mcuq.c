@@ -27,12 +27,12 @@
 
 #include <uapi/errno.h>
 
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/net/net-device.h>
-#include <kern/thread.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/thread.h>
 
 #include "mt792x-cmdfw.h"
 #include "mt792x-hw.h"

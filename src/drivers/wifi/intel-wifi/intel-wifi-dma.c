@@ -11,8 +11,8 @@
 
 #include "intel-wifi-dma.h"
 #include "intel-wifi-devices.h"
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 

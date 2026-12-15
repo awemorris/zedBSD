@@ -10,13 +10,13 @@
  */
 
 #include "intel-wifi-firmware.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 
-#include "kern/firmware-file.h"
-#include "kern/kmem.h"
-#include "kern/vfs.h"
+#include "drivers/kapi/firmware-file.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/vfs.h"
 
 /*
  * The running state of one SHA-256 computation.

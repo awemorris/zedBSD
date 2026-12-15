@@ -18,7 +18,7 @@
  */
 
 #include "intel-wifi-ratetable.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stdint.h>
 

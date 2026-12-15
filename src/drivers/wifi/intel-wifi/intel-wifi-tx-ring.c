@@ -10,7 +10,7 @@
  */
 
 #include "intel-wifi-tx-ring.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /*
  * The field values of the queue setup command and of a TFD.

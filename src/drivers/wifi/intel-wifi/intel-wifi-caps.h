@@ -20,7 +20,7 @@
 
 #include <stdint.h>
 
-#include <kern/net/wlan-link.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 #include "intel-wifi-protocol.h"
 

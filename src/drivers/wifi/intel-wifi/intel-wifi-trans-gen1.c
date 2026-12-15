@@ -20,7 +20,7 @@
  */
 
 #include "intel-wifi-trans-gen1.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stddef.h>
 #include <stdint.h>

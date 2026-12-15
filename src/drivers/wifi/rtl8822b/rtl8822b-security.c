@@ -10,7 +10,7 @@
  */
 
 #include "rtl8822b-internal.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 #include <limits.h>

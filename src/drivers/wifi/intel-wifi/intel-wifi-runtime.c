@@ -12,7 +12,7 @@
  */
 
 #include "intel-wifi-runtime.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /* The header sizes of the country answer versions 6 and 10, in bytes. */
 #define IWIFI_RUNTIME_MCC_V6_HEADER 20U

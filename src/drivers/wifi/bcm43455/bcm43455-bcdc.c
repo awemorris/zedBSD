@@ -11,7 +11,7 @@
 
 #include "drivers/wifi/bcm43455/bcm43455-bcdc.h"
 #include "drivers/wifi/bcm43455/bcm43455-bytes.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /*
