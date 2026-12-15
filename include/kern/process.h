@@ -105,11 +105,20 @@ struct process {
 	unsigned thread_count;
 
 	/*
-	 * The parent's wait while this child borrows its address space
-	 * (vfork), or NULL.  Taken under lock by whichever of exec or the
-	 * child's end comes first.
+	 * The vfork parent's wait (on the parent's kernel stack) while the
+	 * child has not yet told the parent, or NULL.  Under lock, the first
+	 * of exec, the child's end, and a dying parent leaving the wait sets
+	 * it to NULL; only that one may touch the wait.
 	 */
 	struct process_vfork_wait *vfork_wait;
+
+	/*
+	 * Nonzero while this process runs on the address space of its vfork
+	 * parent, until its exec replaces it.  Only the process's own thread
+	 * writes it (fork before the child runs, exec), so it reads it without
+	 * a lock.  The space's System V segments are not this process's.
+	 */
+	unsigned vfork_borrowing;
 
 	/*
 	 * Stop notification is committed only after all live threads

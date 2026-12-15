@@ -236,6 +236,7 @@ UNUSED_STUB(resource_limits_default);
 UNUSED_STUB(sched_sleep_locked);
 UNUSED_STUB(sched_sleep_locked_notify);
 UNUSED_STUB(sched_yield);
+UNUSED_STUB(signal_fatal_pending);
 UNUSED_STUB(signal_fork);
 UNUSED_STUB(thread_fork);
 UNUSED_STUB(thread_start);
