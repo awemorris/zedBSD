@@ -13,9 +13,8 @@
 #include <kern/kcrt.h>
 
 #include <uapi/errno.h>
-#include <uapi/fcntl.h>
 
-#include "kern/file.h"
+#include "kern/firmware-file.h"
 #include "kern/kmem.h"
 #include "kern/vfs.h"
 
@@ -1117,72 +1116,24 @@ iwifi_read_exact_file(
 	const uint8_t digest[32],
 	uint8_t **bytes)
 {
-	ssize_t count;
-	struct file_content_lease lease;
-	struct file *file = NULL;
 	uint8_t *result = NULL;
-	size_t offset = 0U;
-	int lease_active = 0;
+	void *image = NULL;
+	size_t length;
 	int error;
-	int close_error;
 
 	/* Refuses missing arguments. */
 	if (path == NULL || digest == NULL || bytes == NULL)
 		return EINVAL;
 
-	/* Opens the file and takes a lease on its content. */
-	kern_memset(&lease, 0, sizeof(lease));
-	error = file_openat(&kern_cwdinfo, path, O_RDONLY | O_NOFOLLOW, 0,
-			    &file);
-	if (error == 0) {
-		error = file_content_lease_begin(file, &lease);
-		if (error == 0)
-			lease_active = 1;
-	}
-
-	/* Refuses a file of another size. */
-	if (error == 0 &&
-	    (lease.size < 0 || (uint64_t)lease.size != (uint64_t)exact_size))
-		error = EINVAL;
-
-	/* Allocates the buffer for the whole file. */
-	if (error == 0) {
-		result = kern_malloc(exact_size);
-		if (result == NULL)
-			error = ENOMEM;
-	}
-
-	/* Reads the file until the buffer is full. */
-	while (error == 0 && offset < exact_size) {
-		count = file_content_lease_pread(&lease, result + offset,
-						 exact_size - offset,
-						 (off_t)offset);
-
-		/*
-		 * A failed read, an empty read or an overlong read ends the
-		 * loop.
-		 */
-		if (count < 0)
-			error = (int)-count;
-		else if (count == 0 || (size_t)count > exact_size - offset)
-			error = EIO;
-		else
-			offset += (size_t)count;
-	}
-
-	/* Ends the lease. */
-	if (lease_active)
-		file_content_lease_end(&lease);
-
 	/*
-	 * Closes the file; a close error counts only when nothing failed
-	 * before.
+	 * Reads the whole file without following a link, refusing a file of
+	 * another size.
 	 */
-	if (file != NULL) {
-		close_error = file_close(file);
-		if (error == 0 && close_error != 0)
-			error = close_error;
-	}
+	error = kern_firmware_file_read(path,
+					KERN_FIRMWARE_FILE_NOFOLLOW |
+					KERN_FIRMWARE_FILE_EXACT,
+					exact_size, &image, &length);
+	result = image;
 
 	/* Checks the digest of what was read. */
 	if (error == 0)

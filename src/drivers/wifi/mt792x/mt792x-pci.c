@@ -49,12 +49,12 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/mount.h>
 #include <kern/net/net-device.h>
 #include <kern/net/packet-buf.h>
 #include <kern/net/wlan.h>
 #include <kern/sched.h>
 #include <kern/thread.h>
+#include <kern/vfs.h>
 
 #include "mt792x-cmdbss.h"
 #include "mt792x-hw.h"
@@ -1472,18 +1472,10 @@ static int
 pci_publisher_root_ready(
 	void *context)
 {
-	struct mount *root;
-
 	(void)context;
 
-	/* A root that is not there yet is not an error. */
-	root = mount_root_get_ref();
-	if (root == NULL)
-		return 0;
-
-	/* Only the fact is wanted; the firmware read takes its own reference. */
-	mount_release(root);
-	return 1;
+	/* A root that is not there yet is not an error; only the fact is wanted. */
+	return kern_root_mounted() != 0 ? 1 : 0;
 }
 
 /* Sleeps about the given time; the publication thread may sleep. */

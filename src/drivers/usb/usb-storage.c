@@ -20,7 +20,7 @@
 #include <kern/disk.h>
 #include <uapi/sysctl.h>
 #include <kern/partition.h>
-#include <kern/mount.h>
+#include <kern/vfs.h>
 #include <kern/io-stats.h>
 #include <kern/lock.h>
 #include <kern/sched.h>
@@ -2100,7 +2100,6 @@ storage_refresh_partitions(
 	struct usb_storage *storage)
 {
 	enum storage_partition_step step;
-	struct mount *root;
 	int root_mounted;
 	int published;
 	int error;
@@ -2110,12 +2109,7 @@ storage_refresh_partitions(
 	 * boot scan of the disks, so until then that scan may still read this
 	 * disk and must not be raced.
 	 */
-	root = mount_root_get_ref();
-	root_mounted = 0;
-	if (root != NULL) {
-		root_mounted = 1;
-		mount_release(root);
-	}
+	root_mounted = kern_root_mounted();
 
 	/* Asks whether the boot scan already published this disk's partitions. */
 	published = storage_partitions_published(storage);
