@@ -442,7 +442,8 @@ vm_object_writeback_prepare(
 	 * The caller already owns write access; the clone never reaches
 	 * userland.
 	 */
-	error = file_open_resolved(&file->f_path, O_RDWR | O_NOFOLLOW, &writer);
+	error = file_open_resolved_class(&file->f_path, O_RDWR | O_NOFOLLOW,
+	    &writer, 0);
 	if (error == 0 && file_vm_inode(writer) != inode)
 		error = EAGAIN;
 	if (error == 0) {

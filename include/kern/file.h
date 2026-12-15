@@ -307,6 +307,19 @@ file_open_resolved(
 	struct file **result);
 
 int
+file_open_resolved_class(
+	const struct path *resolved,
+	int flags,
+	struct file **result,
+	int privileged);
+
+int
+file_open_resolved_caller(
+	const struct path *resolved,
+	int flags,
+	struct file **result);
+
+int
 file_create_pseudo(
 	const struct file_ops *ops,
 	int flags,

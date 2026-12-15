@@ -994,7 +994,8 @@ find_child_name(
 
 	/* Opens the directory, remembering its change sequence. */
 	sequence = parent->p_inode->i_dirseq;
-	error = file_open_resolved(parent, O_RDONLY | O_DIRECTORY, &directory);
+	error = file_open_resolved_caller(parent, O_RDONLY | O_DIRECTORY,
+	    &directory);
 	if (error != 0)
 		return error;
 
@@ -1249,7 +1250,8 @@ find_number_name(
 	int error;
 
 	/* Opens the directory for reading its entries. */
-	error = file_open_resolved(directory, O_RDONLY | O_DIRECTORY, &handle);
+	error = file_open_resolved_caller(directory, O_RDONLY | O_DIRECTORY,
+	    &handle);
 	if (error != 0)
 		return error;
 
@@ -1308,7 +1310,7 @@ find_number_below(
 	int error;
 
 	/* Opens the top directory for reading its entries. */
-	error = file_open_resolved(top, O_RDONLY | O_DIRECTORY, &handle);
+	error = file_open_resolved_caller(top, O_RDONLY | O_DIRECTORY, &handle);
 	if (error != 0)
 		return error;
 

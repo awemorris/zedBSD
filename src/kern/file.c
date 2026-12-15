@@ -59,8 +59,16 @@ static int file_substitute_descriptor(struct inode *inode, int flags,
 /*
  * How many descriptions at the end of the pool only the superuser and the
  * kernel itself may take: 1/32 of it, and at least 32 (but no more than a
- * quarter of a pool that small).  A full pool can then still be cleared by a
- * login of the superuser.
+ * quarter of a pool that small).
+ *
+ * Who counts as the taker is decided where a description is asked for.
+ * An open or a pipe made for a process, and the handles an overlay opens
+ * inside for it, are charged to that process's credential.  The handles the
+ * page cache keeps open of its own accord are never the reserve's: they
+ * are taken as an unprivileged taker.  The kernel's own opens (a mount,
+ * swap-on) and a call with no process may use the reserve.  A pool that
+ * users have filled to its limit less the reserve can then still be cleared
+ * by a login of the superuser.
  */
 #define FILE_POOL_RESERVE_MIN 32U
 
@@ -211,6 +219,7 @@ static int file_format_ioctl(struct file *file, uintptr_t argument);
 static struct file * file_alloc(void);
 static struct file * file_alloc_privileged(void);
 static int file_alloc_privileged_for(const struct ucred *cred);
+static struct file * file_alloc_giving_back(int privileged);
 static void file_free(struct file *file);
 static int file_io_is_positional(enum file_io_kind kind);
 static int file_io_is_write(enum file_io_kind kind);
@@ -349,9 +358,7 @@ file_openat_cred(
 	 * not leave a namespace or data side effect behind.  A full table
 	 * first gives back the page cache's idle handles.
 	 */
-	file = file_alloc_retry(file_alloc_privileged_for(cred) ?
-	    file_alloc_privileged : file_alloc, vm_object_cache_evict_one,
-	    FILE_ALLOC_EVICT_LIMIT);
+	file = file_alloc_giving_back(file_alloc_privileged_for(cred));
 	if (file == NULL)
 		return ENFILE;
 
@@ -538,13 +545,18 @@ fail_file:
 }
 
 /*
- * Opens an already resolved path without creation or truncation.
+ * Opens an already resolved path without creation or truncation, taking
+ * the description from the part of the pool the caller may use.
+ *
+ * A nonzero privileged lets it take the places kept for the superuser and
+ * the kernel; zero leaves them alone.
  */
 FILE_HIGH int
-file_open_resolved(
+file_open_resolved_class(
 	const struct path *resolved,
 	int flags,
-	struct file **result)
+	struct file **result,
+	int privileged)
 {
 	struct file *file;
 	struct file *substitute;
@@ -572,8 +584,11 @@ file_open_resolved(
 	    file_access_writable(flags))
 		return EISDIR;
 
-	/* Binds a new file to the path and runs the backend open; the kernel asks. */
-	file = file_alloc_privileged();
+	/* Binds a new file to the path and runs the backend open. */
+	if (privileged != 0)
+		file = file_alloc_privileged();
+	else
+		file = file_alloc();
 	if (file == NULL)
 		return ENFILE;
 	if (file_access_writable(flags) &&
@@ -616,6 +631,34 @@ file_open_resolved(
 
 	*result = file;
 	return 0;
+}
+
+/*
+ * Opens an already resolved path for the kernel itself: the places kept
+ * for the superuser and the kernel are open to it.
+ */
+FILE_HIGH int
+file_open_resolved(
+	const struct path *resolved,
+	int flags,
+	struct file **result)
+{
+	return file_open_resolved_class(resolved, flags, result, 1);
+}
+
+/*
+ * Opens an already resolved path on behalf of the calling thread: the
+ * places kept for the superuser are open to it only when its credential
+ * is the superuser's, or when no process is calling.
+ */
+FILE_HIGH int
+file_open_resolved_caller(
+	const struct path *resolved,
+	int flags,
+	struct file **result)
+{
+	return file_open_resolved_class(resolved, flags, result,
+	    file_alloc_privileged_for(NULL));
 }
 
 /*
@@ -858,11 +901,11 @@ file_create_pseudo(
 	if (ops == NULL || result == NULL)
 		return EINVAL;
 
-	/* Takes one file from the pool, as the calling thread may. */
-	if (file_alloc_privileged_for(NULL))
-		file = file_alloc_privileged();
-	else
-		file = file_alloc();
+	/*
+	 * Takes one file from the pool, as the calling thread may.  A full
+	 * pool first gives back the page cache's idle handles.
+	 */
+	file = file_alloc_giving_back(file_alloc_privileged_for(NULL));
 	if (file == NULL)
 		return ENFILE;
 
@@ -3497,6 +3540,18 @@ file_alloc_privileged(
 	void)
 {
 	return file_alloc_as(1);
+}
+
+/*
+ * Takes a description for a taker that is or is not privileged.  A full
+ * pool first asks the page cache to give back idle handles.
+ */
+static struct file *
+file_alloc_giving_back(
+	int privileged)
+{
+	return file_alloc_retry(privileged ? file_alloc_privileged :
+	    file_alloc, vm_object_cache_evict_one, FILE_ALLOC_EVICT_LIMIT);
 }
 
 /*
