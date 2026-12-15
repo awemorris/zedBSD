@@ -23,8 +23,13 @@ static FILE *destination(void) { return error_file ? error_file : stderr; }
 static void report(int code, int show_error, const char *format, va_list ap)
 {
 	FILE *stream = destination();
+	char text[128];
 	if (format && *format) { (void)vfprintf(stream, format, ap); if (show_error) (void)fputs(": ", stream); }
-	if (show_error) (void)fputs(strerror(code), stream);
+	if (show_error) {
+		/* The text is made in this call's own buffer, not in storage shared by threads. */
+		(void)strerror_r(code, text, sizeof(text));
+		(void)fputs(text, stream);
+	}
 	(void)fputc('\n', stream);
 }
 void vwarnc(int code,const char *format,va_list ap) { report(code,1,format,ap); }

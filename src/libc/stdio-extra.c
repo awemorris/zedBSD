@@ -11,6 +11,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -40,8 +41,31 @@ int fputs(const char *s, FILE *stream)
 { size_t n = strlen(s); return fwrite(s, 1, n, stream) == n ? 0 : EOF; }
 int getchar(void) { return fgetc(stdin); }
 int putc(int c, FILE *stream) { return fputc(c, stream); }
-void perror(const char *prefix)
-{ int saved = errno; if (prefix && *prefix) fprintf(stderr, "%s: %s\n", prefix, strerror(saved)); else fprintf(stderr, "%s\n", strerror(saved)); }
+
+/*
+ * Writes a prefix and the text of errno to the standard error.
+ *
+ * The text is made in a buffer of this call by strerror_r, so that a number
+ * that is not an error number does not write to storage that other threads
+ * share.
+ */
+void
+perror(
+	const char *prefix)
+{
+	char text[128];
+	int saved;
+
+	/* Takes the number before anything here can change it. */
+	saved = errno;
+	(void)strerror_r(saved, text, sizeof(text));
+
+	/* Writes the prefix when there is one, then the text. */
+	if (prefix != NULL && *prefix != '\0')
+		(void)fprintf(stderr, "%s: %s\n", prefix, text);
+	else
+		(void)fprintf(stderr, "%s\n", text);
+}
 int fgetpos(FILE *stream, fpos_t *position)
 { long at = ftell(stream); if (at < 0) return -1; *position = at; return 0; }
 int fsetpos(FILE *stream, const fpos_t *position) { return fseek(stream, *position, SEEK_SET); }
@@ -128,11 +152,100 @@ __attribute__((weak)) FILE *freopen(const char *path, const char *mode, FILE *st
 	(void)fclose(next);
 	return fdopen(oldfd, mode);
 }
-char *tmpnam(char *result)
-{ static char storage[L_tmpnam]; static unsigned counter; char *out = result ? result : storage;
-	(void)snprintf(out, L_tmpnam, "/tmp/z%u-%u", (unsigned)getpid(), counter++); return out; }
-FILE *tmpfile(void)
-{ char path[L_tmpnam]; FILE *stream; tmpnam(path); stream = fopen(path, "w+"); if (stream) (void)unlink(path); return stream; }
+
+/*
+ * Writes the next temporary name into a buffer of L_tmpnam bytes.
+ *
+ * The counter is shared by every thread; each call takes its own number with
+ * an atomic add, so that no two calls make the same name.
+ */
+static void
+tmpnam_next(
+	char *out)
+{
+	static unsigned counter;
+	unsigned number;
+
+	/* Takes a number that no other caller takes. */
+	number = __atomic_fetch_add(&counter, 1U, __ATOMIC_RELAXED);
+	(void)snprintf(out, L_tmpnam, "/tmp/z%u-%u", (unsigned)getpid(), number);
+}
+
+/*
+ * Makes a name for a temporary file.
+ *
+ * With a buffer of the caller, the name is written there.  With NULL the name
+ * is written to a buffer that all callers share, as ISO C says.
+ */
+char *
+tmpnam(
+	char *result)
+{
+	static char storage[L_tmpnam];
+	char *out;
+
+	/* Chooses the buffer. */
+	out = result;
+	if (out == NULL)
+		out = storage;
+
+	/* Writes the next name. */
+	tmpnam_next(out);
+
+	/* Succeeded: the buffer. */
+	return out;
+}
+
+/*
+ * Creates a temporary file that is removed when it is closed.
+ *
+ * The file is created exclusively, so that a name another thread or process
+ * has made is never opened: on EEXIST the next name is tried, up to TMP_MAX
+ * names.  The name is unlinked once the file is open.
+ */
+FILE *
+tmpfile(void)
+{
+	char path[L_tmpnam];
+	FILE *stream;
+	int descriptor;
+	int attempt;
+	int saved;
+
+	/* Tries one name after another until one is made new. */
+	descriptor = -1;
+	for (attempt = 0; attempt < TMP_MAX; attempt++) {
+		tmpnam_next(path);
+		descriptor = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+		if (descriptor >= 0)
+			break;
+
+		/* Any failure but a name already in use ends the search. */
+		if (errno != EEXIST)
+			return NULL;
+	}
+
+	/* Reports that every name was in use. */
+	if (descriptor < 0) {
+		errno = EEXIST;
+		return NULL;
+	}
+
+	/* The name is no longer needed: the file lives as long as it is open. */
+	(void)unlink(path);
+
+	/* Makes the stream over the descriptor. */
+	stream = fdopen(descriptor, "w+");
+	if (stream == NULL) {
+		saved = errno;
+		(void)close(descriptor);
+		errno = saved;
+		return NULL;
+	}
+
+	/* Succeeded: the stream. */
+	return stream;
+}
 
 __attribute__((weak)) FILE *funopen(const void *cookie, int (*readfn)(void *, char *, int),
     int (*writefn)(void *, const char *, int), fpos_t (*seekfn)(void *, fpos_t, int), int (*closefn)(void *))
