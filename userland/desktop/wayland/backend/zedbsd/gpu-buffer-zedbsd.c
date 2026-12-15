@@ -194,7 +194,7 @@ kl_backend_gpu_request(
 	}
 
 	/* The machine log counts the imports. */
-	printf("KWL IMPORT client=%llu buffer=%u width=%u height=%u bytes=%llu\n", (unsigned long long)host->client_number(factory), host->resource_id(buffer), layout.width, layout.height, (unsigned long long)layout.allocation_bytes);
+	printf("KWL IMPORT client=%llu buffer=%u width=%u height=%u bytes=%llu tiling=0x%x parameter=0x%x usage=0x%x\n", (unsigned long long)host->client_number(factory), host->resource_id(buffer), layout.width, layout.height, (unsigned long long)layout.allocation_bytes, layout.tiling, layout.parameter, (unsigned)layout.usage);
 
 	/* Succeeded: the wl_buffer owns its independently imported resource. */
 	return 0;
