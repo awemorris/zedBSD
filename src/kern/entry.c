@@ -44,7 +44,6 @@
 #include "kern/syscall.h"
 #include "kern/sysctl.h"
 #include "kern/thermal.h"
-#include "kern/thermal_private.h"
 #include "kern/thread.h"
 #include "kern/thread_private.h"
 

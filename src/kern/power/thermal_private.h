@@ -9,8 +9,8 @@
  * The thermal core's interface to the device that serves /dev/thermal:
  * the copies a reader asks for, the strategy and the boost a root sets,
  * the dispatch of the ioctl ranges, and the rings that carry the events
- * to each open file.  Only the kernel's core includes this header; the
- * drivers use <kern/thermal.h>.
+ * to each open file.  Only the files of this directory include this
+ * header; the drivers use <kern/thermal.h>.
  *
  * The structures here are the kernel's own and are not the layout a
  * process sees; the device copies them into the records of its interface.
@@ -163,14 +163,6 @@ struct kern_thermal_reader {
 	struct wait_queue queue;
 	struct kern_thermal_record ring[KERN_THERMAL_READER_RING];
 };
-
-/*
- * Publishes /dev/thermal, and /dev/thermal-inject in a kernel built for
- * tests, and takes the core's ioctl numbers.  Thread context, once, after
- * kern_thermal_init().  Returns 0 or the errno of the registration.
- */
-int
-kern_thermal_device_register(void);
 
 /* Reports the counts and the strategy in short.  Thread context. */
 void
