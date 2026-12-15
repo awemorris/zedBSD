@@ -27,11 +27,10 @@
 #include <unistd.h>
 
 /*
- * The timers the kernel keeps for the whole system, which every process
- * draws from (one pool of the same size in the kernel's timer table).  A
- * process is not promised all of them.
+ * The kernel's timer pool is shared by the whole system, so all a process is
+ * promised is the POSIX minimum, _POSIX_TIMER_MAX.
  */
-#define SYSCONF_TIMER_MAX 128L
+#define SYSCONF_TIMER_MAX ((long)_POSIX_TIMER_MAX)
 
 /*
  * The longest target of a symbolic link on a ufs volume, which keeps the
@@ -409,7 +408,7 @@ sysconf(
 		/* One more than the highest signal number. */
 		return (long)NSIG;
 	case _SC_TIMER_MAX:
-		/* The timers of the whole system; a process is not promised them all. */
+		/* The kernel's timer pool is shared, so only the POSIX minimum is promised. */
 		return SYSCONF_TIMER_MAX;
 	default:
 		break;
