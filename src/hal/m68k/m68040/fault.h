@@ -30,6 +30,13 @@
 enum hal_trap_cause m68040_fault_cause(unsigned vector);
 
 /*
+ * Tells whether the frame of the exception carries the address of the
+ * instruction that raised it (the frame's format 2 of a zero divide, CHK
+ * or TRAPcc, where the frame's program counter is the next instruction).
+ */
+bool m68040_fault_has_insn_address(unsigned vector, unsigned format);
+
+/*
  * Tells whether the exception leaves the floating-point unit with state
  * that the handler must save before any other floating-point instruction
  * (vectors 48 to 55, and an unimplemented floating-point instruction,

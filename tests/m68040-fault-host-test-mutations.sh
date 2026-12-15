@@ -66,6 +66,12 @@ mutate M9 's/\tif \(frame\[0\] == FP_FRAME_NULL\)\n\t\treturn false;\n//'
 mutate M10 's/\tif \(vector == M68040_VECTOR_LINE_F\)\n\t\treturn HAL_TRAP_CAUSE_ILLEGAL_INSN;\n//'
 # M11: E3 is not cleared.
 mutate M11 's/~\(M68040_FP_FRAME_E1 \| M68040_FP_FRAME_E3\)/~M68040_FP_FRAME_E1/'
+# M12: a zero divide frame does not carry the instruction's address.
+mutate M12 's/\tif \(vector == M68040_VECTOR_ZERO_DIVIDE\)\n\t\treturn true;\n//'
+# M13: CHK and TRAPcc frames do not either.
+mutate M13 's/\tif \(vector == M68040_VECTOR_CHK\)\n\t\treturn true;\n\tif \(vector == M68040_VECTOR_TRAPCC\)\n\t\treturn true;\n//'
+# M14: the format is not looked at.
+mutate M14 's/\tif \(format != M68040_FRAME_FORMAT_INSN\)\n\t\treturn false;\n//'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

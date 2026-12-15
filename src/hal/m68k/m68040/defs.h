@@ -138,6 +138,16 @@
 #define M68040_VECTOR_FP_LAST		55
 
 /*
+ * The frame format of the exceptions of an instruction (CHK, TRAPcc,
+ * zero divide) and of an unimplemented floating-point instruction: the
+ * processor's frame goes on with the address of the instruction.
+ */
+#define M68040_FRAME_FORMAT_INSN	2U
+
+/* Where that address lies, past the frame's format word. */
+#define M68040_FRAME2_INSN_ADDRESS	0
+
+/*
  * The floating-point unit's internal state frame, as FSAVE writes it:
  * the largest frame (the busy one), the size byte that tells the kinds
  * apart, and the byte holding the exception flags with the two that

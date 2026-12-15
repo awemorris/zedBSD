@@ -16,7 +16,7 @@
 #define FP_FRAME_NULL			0x00
 
 /* The format of the frame an unimplemented instruction leaves. */
-#define FRAME_FORMAT_FP_UNIMPLEMENTED	2U
+#define FRAME_FORMAT_FP_UNIMPLEMENTED	M68040_FRAME_FORMAT_INSN
 
 /*
  * Tells the kernel's cause for an exception vector.
@@ -61,6 +61,30 @@ m68040_fault_cause(
 
 	/* Anything else has no cause the kernel tells apart. */
 	return HAL_TRAP_CAUSE_OTHER;
+}
+
+/*
+ * Tells whether the frame carries the instruction's address.
+ */
+bool
+m68040_fault_has_insn_address(
+	unsigned vector,
+	unsigned format)
+{
+	/* Only the frame of an instruction's exception carries it. */
+	if (format != M68040_FRAME_FORMAT_INSN)
+		return false;
+
+	/* The integer zero divide, CHK and TRAPcc are the exceptions of an instruction. */
+	if (vector == M68040_VECTOR_ZERO_DIVIDE)
+		return true;
+	if (vector == M68040_VECTOR_CHK)
+		return true;
+	if (vector == M68040_VECTOR_TRAPCC)
+		return true;
+
+	/* The others report the program counter. */
+	return false;
 }
 
 /*

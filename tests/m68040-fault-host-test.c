@@ -10,7 +10,8 @@
  * (src/hal/m68k/m68040/fault.c): the kernel's cause for every vector (the
  * integer, bounds and trap-on-condition exceptions and the floating-point
  * ones are arithmetic), which exceptions leave the floating-point unit
- * with a state to save, and how a saved state frame is cleaned up (only a
+ * with a state to save, which frames carry the address of the instruction
+ * that raised them, and how a saved state frame is cleaned up (only a
  * busy frame is restored, with both pending-exception flags cleared).
  *
  * cc -m32 -std=c11 -Wall -Wextra -Werror -DHAL_ARCH_M68K -DHAL_ARCH_M68040 \
@@ -29,6 +30,7 @@ static void check(int condition, const char *what);
 static enum hal_trap_cause expected_cause(unsigned vector);
 static void check_causes(void);
 static void check_pending(void);
+static void check_insn_address(void);
 static void check_settle(void);
 static void check_unchanged(const uint8_t *frame, const uint8_t *before, const char *what);
 
@@ -42,6 +44,7 @@ main(
 	/* Every group of checks, then the verdict. */
 	check_causes();
 	check_pending();
+	check_insn_address();
 	check_settle();
 	if (failures != 0) {
 		printf("m68040 fault host test FAIL (%d)\n", failures);
@@ -144,6 +147,27 @@ check_pending(
 	check(!m68040_fault_fp_pending(47, 0), "trap #15 not pending");
 	check(!m68040_fault_fp_pending(56, 0), "vector 56 not pending");
 	check(!m68040_fault_fp_pending(4, 2), "illegal instruction not pending");
+}
+
+/* Checks which frames carry the address of the instruction. */
+static void
+check_insn_address(
+	void)
+{
+	/* The format 2 frame of a zero divide, CHK and TRAPcc does. */
+	check(m68040_fault_has_insn_address(5, 2), "zero divide frame has the instruction");
+	check(m68040_fault_has_insn_address(6, 2), "CHK frame has the instruction");
+	check(m68040_fault_has_insn_address(7, 2), "TRAPcc frame has the instruction");
+
+	/* Another format of those vectors does not. */
+	check(!m68040_fault_has_insn_address(5, 0), "zero divide with format 0 has none");
+	check(!m68040_fault_has_insn_address(7, 3), "TRAPcc with format 3 has none");
+
+	/* The other vectors do not, even with format 2. */
+	check(!m68040_fault_has_insn_address(4, 2), "illegal instruction has none");
+	check(!m68040_fault_has_insn_address(11, 2), "line F has none");
+	check(!m68040_fault_has_insn_address(48, 2), "floating-point vector has none");
+	check(!m68040_fault_has_insn_address(8, 2), "privilege violation has none");
 }
 
 /* Checks that a frame is as it was. */

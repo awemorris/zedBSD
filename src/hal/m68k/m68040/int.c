@@ -300,6 +300,7 @@ take_user_fault(
 	struct m68040_trap_frame *frame)
 {
 	struct int_fault fault;
+	uintptr_t pc;
 	int handled;
 
 	/* The floating-point unit is cleaned up before anything else uses it. */
@@ -309,9 +310,14 @@ take_user_fault(
 	/* The kernel sees the cause and the task's frame. */
 	classify(frame, &fault);
 	m68040_task_enter_user_frame(frame);
+
+	/* The place of the fault is the instruction, where the frame names it. */
+	pc = (uintptr_t)frame->pc;
+	if (m68040_fault_has_insn_address(frame_vector(frame), (unsigned)frame->format >> 12))
+		pc = (uintptr_t)frame_long(frame, M68040_FRAME2_INSN_ADDRESS);
 	handled = kernel_user_fault_handler(fault.cause,
 					    fault.mode,
-					    (uintptr_t)frame->pc,
+					    pc,
 					    fault.address,
 					    (uintptr_t)frame_vector(frame),
 					    (uintptr_t)frame->format);
