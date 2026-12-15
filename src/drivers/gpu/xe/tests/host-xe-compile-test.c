@@ -17,7 +17,8 @@
  *                                             expects the module to be refused
  *   host-xe-compile-test -divide              runs the division's steps in C over many operands
  *   host-xe-compile-test -chain OUT VS.spv GS.spv|- FS.spv [VERTICES_IN TOPOLOGY VERTEX_HWORDS CONTROL_HWORDS ENTRY_SIZE
- *                                                           INVOCATIONS VARYINGS STORES LOADED_DWORDS HANDLES]
+ *                                                           INVOCATIONS VARYINGS STORES LOADED_DWORDS HANDLES
+ *                                                           CONTROL_STORES CUT_ADDS PRIMITIVE_ID LAYER]
  *                                             compiles a pipeline's stages one against the one before, checks the
  *                                             geometry binary and its URB messages against the numbers given, writes OUT.vs.bin,
  *                                             OUT.gs.bin and OUT.fs.bin
@@ -92,7 +93,8 @@ static int test_load(const char *path, enum drv_gpu_shader_stage stage, struct d
 static int test_write(const char *path, const struct xe_shader_binary *binary);
 static int test_chain(int argc, char **argv);
 static int test_chain_refuse(int argc, char **argv);
-static int test_check_messages(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, uint32_t stores, uint32_t loaded, uint32_t handles);
+static int test_check_messages(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
+static int test_check_control(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const char *path, const uint32_t *want);
 static int test_check_geometry(const struct xe_shader_binary *gs, const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *vs, int argc, char **argv);
 static int test_divide(void);
 static uint32_t test_divide_one(uint32_t dividend, uint32_t divisor, int remainder);
@@ -431,8 +433,8 @@ test_chain(
 		return 2;
 	}
 	has_geometry = strcmp(argv[4], "-") != 0;
-	if (has_geometry && argc != 6 + 10) {
-		fprintf(stderr, "a geometry shader needs the ten numbers\n");
+	if (has_geometry && argc != 6 + 14) {
+		fprintf(stderr, "a geometry shader needs the fourteen numbers\n");
 		return 2;
 	}
 
@@ -539,12 +541,15 @@ test_check_geometry(
 	int argc,
 	char **argv)
 {
-	uint32_t want[10];
+	uint32_t want[14];
 	uint32_t index;
 
-	/* vertices_in, topology, vertex hwords, control hwords, entry size, invocations, varyings, stores, loaded dwords, handle registers. */
-	for (index = 0U; index < 10U; index++)
-		want[index] = (uint32_t)strtoul(argv[argc - 10 + (int)index], NULL, 0);
+	/*
+	 * vertices_in, topology, vertex hwords, control hwords, entry size, invocations, varyings, stores, loaded dwords,
+	 * handle registers, control stores, cut-bit sums, primitive's number (0 or 1), layer (0 or 1).
+	 */
+	for (index = 0U; index < 14U; index++)
+		want[index] = (uint32_t)strtoul(argv[argc - 14 + (int)index], NULL, 0);
 	if (gs->vertices_in != want[0] || gs->output_topology != want[1] || gs->output_vertex_hwords != want[2] ||
 	    gs->control_data_hwords != want[3] || gs->urb_entry_size != want[4] || gs->invocations != want[5] ||
 	    gs->varying_count != want[6]) {
@@ -557,14 +562,14 @@ test_check_geometry(
 
 	/* The other fields: a geometry binary has no fragment or compute data, and it is SIMD16 with push data after its handles. */
 	if (gs->stage != DRV_GPU_STAGE_GEOMETRY || gs->simd != 16U || gs->control_data_format != (gs->output_topology == 1U ? 1U : 0U) ||
-	    gs->uses_primitive_id != 0U || gs->writes_layer != 0U || gs->dispatch_grf_start != 2U + gs->vertices_in ||
+	    gs->uses_primitive_id != want[12] || gs->writes_layer != want[13] || gs->dispatch_grf_start != 2U + want[12] + gs->vertices_in ||
 	    gs->uses_kill != 0U || gs->group_threads != 0U) {
 		printf("%s: FAIL geometry binary fields\n", argv[4]);
 		return 1;
 	}
 
 	/* The URB messages: the stores the vertices and the count take, the dwords of the input VUE read, the places the stores go to. */
-	if (test_check_messages(gs, ir, argv[4], want[7], want[8], want[9]) != 0)
+	if (test_check_messages(gs, ir, argv[4], want) != 0)
 		return 1;
 
 	/* A vertex shader has none of the geometry fields. */
@@ -580,35 +585,39 @@ test_check_geometry(
 /*
  * Reads a geometry kernel's URB messages: each one's address is the sum the
  * ADD before it makes, whose immediate is the byte offset in the VUE or the
- * entry.  Checks the number of stores (every write of an emit, then the
- * thread's own store of the vertex count), the dwords of the vertex shader's
- * VUE the loads read (bit n for byte 4 n), the registers of the input vertices' handles they read, and that the stores of an emit
- * start at the slots 0 and 2 of the vertex (bytes 0 and 32).  Also that the
- * output handle is made by an AND with its low 24 bits, and that an emit
- * tests the vertex count against the shader's OutputVertices with a
- * less-than; that the first vertex goes after the vertex count (byte 32);
- * that an emit counts the vertex (an ADD of 1) and moves the next vertex's
- * place on by its size (an ADD of 32 bytes to the hword), and that every
- * store carries as many registers of data as it has elements.
- * Returns 0, or 1 after printing the difference.
+ * entry.  Checks the number of stores (every write of an emit, the cut-bit
+ * dwords, then the thread's own store of the vertex count), the dwords of the
+ * vertex shader's VUE the loads read (bit n for byte 4 n), the registers of
+ * the input vertices' handles they read (or, when the shader runs several
+ * times, the dwords of the one handle register every channel reads), and that
+ * the stores of an emit start at the slots 0 and 2 of the vertex (bytes 0 and
+ * 32).  Also that the output handle is made by an AND with its low 24 bits,
+ * and that an emit tests the vertex count against the shader's OutputVertices
+ * with a less-than; that the first vertex goes after the vertex count (byte
+ * 32) and after the control data header; that an emit counts the vertex (an
+ * ADD of 1) and moves the next vertex's place on by its size (an ADD of 32
+ * bytes to the hword), and that every store carries as many registers of
+ * data as it has elements.  The control data and the built-ins are checked
+ * by test_check_control().  Returns 0, or 1 after printing the difference.
  */
 static int
 test_check_messages(
 	const struct xe_shader_binary *gs,
 	const struct drv_gpu_shader_ir *ir,
 	const char *path,
-	uint32_t stores,
-	uint32_t loaded,
-	uint32_t handles)
+	const uint32_t *want)
 {
 	const uint32_t *inst;
 	uint64_t load_mask;
 	uint64_t store_mask;
 	uint32_t handle_mask;
+	uint32_t scalar_mask;
+	uint32_t base;
 	uint32_t count;
 	uint32_t index;
 	uint32_t back;
 	uint32_t found;
+	uint32_t control;
 	uint32_t immediate;
 	uint32_t lsc;
 	uint32_t masks;
@@ -618,6 +627,7 @@ test_check_messages(
 	uint32_t moved;
 	uint32_t elements;
 	uint32_t data;
+	uint32_t opcode;
 
 	/* The handle's mask and the guard of an emit: the immediates of the ANDs and of the less-than comparisons. */
 	masks = 0U;
@@ -629,7 +639,7 @@ test_check_messages(
 		inst = gs->code + 4U * index;
 		if ((inst[0] & 0x7fU) == TEST_OP_AND && inst[3] == TEST_HANDLE_MASK)
 			masks++;
-		if (index < 4U && (inst[0] & 0x7fU) == TEST_OP_ADD && inst[3] == TEST_VERTEX_COUNT_BYTES)
+		if (index < 4U && (inst[0] & 0x7fU) == TEST_OP_ADD && inst[3] == TEST_VERTEX_COUNT_BYTES * (1U + gs->control_data_hwords))
 			first++;
 		if ((inst[0] & 0x7fU) == TEST_OP_ADD && inst[3] == 1U)
 			counted++;
@@ -640,20 +650,32 @@ test_check_messages(
 			guards++;
 	}
 	if (masks == 0U || guards == 0U || first == 0U || counted == 0U || moved == 0U) {
-		printf("%s: FAIL the handle is not masked to 24 bits (%u), an emit is not guarded by OutputVertices (%u) or the first vertex is not after the vertex count (%u), or an emit does not count (%u) or move on (%u)\n",
+		printf("%s: FAIL the handle is not masked to 24 bits (%u), an emit is not guarded by OutputVertices (%u) or the first vertex is not after the vertex count and the control data (%u), or an emit does not count (%u) or move on (%u)\n",
 		       path, masks, guards, first, counted, moved);
 		return 1;
 	}
 
-	/* Walks every message to the URB. */
+	/* Walks every message to the URB, and every read of the handles' payload registers. */
+	base = 2U + want[12];
 	count = gs->code_bytes / 16U;
 	load_mask = 0U;
 	store_mask = 0U;
 	handle_mask = 0U;
+	scalar_mask = 0U;
 	found = 0U;
+	control = 0U;
 	for (index = 0U; index < count; index++) {
 		inst = gs->code + 4U * index;
-		if ((inst[0] & 0x7fU) != TEST_OP_SEND || ((inst[2] >> 28) & 0xfU) != TEST_SFID_URB)
+		opcode = inst[0] & 0x7fU;
+
+		/* A scalar read of a dword of the first handle register: the handle of the vertex of that dword. */
+		if ((opcode == XE_EU_OP_MOV || opcode == XE_EU_OP_SEL) && test_bit(inst, XE2_EU_SRC0_IS_IMM_BIT) == 0U &&
+		    test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO) == base &&
+		    test_field(inst, XE2_EU_SRC0_VSTRIDE_HI, XE2_EU_SRC0_VSTRIDE_LO) == XE_EU_VSTRIDE_0) {
+			elements = (test_field(inst, XE2_EU_SRC0_SUBREG_HI, XE2_EU_SRC0_SUBREG_LO) << 1) | test_bit(inst, XE2_EU_SRC0_SUBREG_LOW_BIT);
+			scalar_mask |= 1U << (elements / 4U);
+		}
+		if (opcode != TEST_OP_SEND || ((inst[2] >> 28) & 0xfU) != TEST_SFID_URB)
 			continue;
 		lsc = test_field(inst, XE2_EU_SEND_DESC_10_0_HI, XE2_EU_SEND_DESC_10_0_LO) & TEST_LSC_OP_MASK;
 
@@ -673,7 +695,6 @@ test_check_messages(
 		immediate = gs->code[4U * (back - 1U) + 3U];
 		if (lsc == TEST_LSC_OP_STORE) {
 			found++;
-			store_mask |= 1ULL << (immediate / 4U);
 
 			/* A store of V elements carries V registers of data (the extended descriptor's length of the second payload). */
 			elements = (test_field(inst, XE2_EU_SEND_DESC_19_11_HI, XE2_EU_SEND_DESC_19_11_LO) >> 1) & 7U;
@@ -683,24 +704,184 @@ test_check_messages(
 				printf("%s: FAIL a store of %u elements carries %u registers\n", path, elements, data);
 				return 1;
 			}
+
+			/* A store of one dword that does not end the thread is a dword of cut bits: it goes after the vertex count. */
+			if (elements == 1U) {
+				control++;
+
+				/* Past 32 cut bits no vertex may be a channel's, so the write is predicated; up to 32 it is for every channel. */
+				if ((test_field(inst, XE2_EU_PRED_CONTROL_HI, XE2_EU_PRED_CONTROL_LO) != 0U) != (ir->max_vertices > 32U)) {
+					printf("%s: FAIL a dword of cut bits is predicated or not against the header's size (%u vertices)\n", path, ir->max_vertices);
+					return 1;
+				}
+				if (immediate != TEST_VERTEX_COUNT_BYTES) {
+					printf("%s: FAIL a dword of cut bits goes to byte %u of the entry, not 32\n", path, immediate);
+					return 1;
+				}
+				continue;
+			}
+			store_mask |= 1ULL << (immediate / 4U);
 		} else if (lsc == 0U) {
 			load_mask |= 1ULL << (immediate / 4U);
 
 			/* A payload register of an input vertex's handle the sum reads. */
 			elements = test_field(gs->code + 4U * (back - 1U), XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO);
-			if (elements >= 2U && elements < 2U + ir->vertices_in)
+			if (elements >= base && elements < base + ir->vertices_in)
 				handle_mask |= 1U << elements;
 		}
 	}
 
-	/* A vertex's slots go out two at a time, from byte 0 and from byte 32. */
-	if (handle_mask != handles) {
-		printf("%s: FAIL the loads read the handle registers 0x%x; wanted 0x%x\n", path, handle_mask, handles);
+	/* The handles read: the registers they are in, or, for a shader that runs several times, the dwords of the one register. */
+	if (ir->invocations > 1U) {
+		if (handle_mask != 0U || scalar_mask != want[9]) {
+			printf("%s: FAIL the handle dwords read 0x%x (registers 0x%x); wanted 0x%x and no register\n", path, scalar_mask, handle_mask, want[9]);
+			return 1;
+		}
+	} else if (handle_mask != want[9]) {
+		printf("%s: FAIL the loads read the handle registers 0x%x; wanted 0x%x\n", path, handle_mask, want[9]);
 		return 1;
 	}
-	if (found != stores || load_mask != loaded || store_mask != 0x101ULL) {
-		printf("%s: FAIL URB messages: %u stores, loaded dwords 0x%llx, store offsets 0x%llx; wanted %u, 0x%x, 0x101\n", path, found,
-		       (unsigned long long)load_mask, (unsigned long long)store_mask, stores, loaded);
+
+	/* A vertex's slots go out two at a time, from byte 0 and from byte 32. */
+	if (found != want[7] || load_mask != want[8] || store_mask != 0x101ULL || control != want[10]) {
+		printf("%s: FAIL URB messages: %u stores (%u of cut bits), loaded dwords 0x%llx, store offsets 0x%llx; wanted %u (%u), 0x%x, 0x101\n",
+		       path, found, control, (unsigned long long)load_mask, (unsigned long long)store_mask, want[7], want[10], want[8]);
+		return 1;
+	}
+	return test_check_control(gs, ir, path, want);
+}
+
+/*
+ * Checks the control data and the built-ins of a geometry kernel against
+ * what the IR (not the binary) says.  An END_PRIMITIVE sets the bit of the
+ * last vertex emitted: an ADD of -1 to the vertex count, a shift of 1 by the
+ * result and an OR into the register that gathers the bits; past 32 cut
+ * bits every write of a dword adds -1 to the count as well, shifts it right
+ * by 5 (the dword) and left by 2 (its byte offset).  The invocation's number
+ * is the output handle's bits 31:27 (a right shift of r1 by 27), the
+ * primitive's number a move from r2, and the layer a move into the VUE
+ * header's second dword.  Returns 0, or 1 after printing the difference.
+ */
+static int
+test_check_control(
+	const struct xe_shader_binary *gs,
+	const struct drv_gpu_shader_ir *ir,
+	const char *path,
+	const uint32_t *want)
+{
+	const uint32_t *inst;
+	uint32_t ends;
+	uint32_t numbers;
+	uint32_t primitive_ids;
+	uint32_t layers;
+	uint32_t point_sizes;
+	uint32_t want_adds;
+	uint32_t index;
+	uint32_t adds;
+	uint32_t shifts;
+	uint32_t ors;
+	uint32_t dwords;
+	uint32_t bytes;
+	uint32_t moves;
+	uint32_t numbers_seen;
+	uint32_t ids_seen;
+	uint32_t layer_grf;
+	uint32_t opcode;
+	uint32_t long_header;
+
+	/* What the IR asks for. */
+	ends = 0U;
+	numbers = 0U;
+	primitive_ids = 0U;
+	layers = 0U;
+	point_sizes = 0U;
+	for (index = 0U; index < ir->instruction_count; index++) {
+		if (ir->instructions[index].op == DRV_GPU_IR_STORE_OUTPUT && ir->instructions[index].location == DRV_GPU_IR_LOCATION_POINT_SIZE)
+			point_sizes++;
+		if (ir->instructions[index].op == DRV_GPU_IR_END_PRIMITIVE)
+			ends++;
+		if (ir->instructions[index].op == DRV_GPU_IR_LOAD_SYSTEM && ir->instructions[index].component == DRV_GPU_IR_SYSTEM_INVOCATION_ID)
+			numbers++;
+		if (ir->instructions[index].op == DRV_GPU_IR_LOAD_SYSTEM && ir->instructions[index].component == DRV_GPU_IR_SYSTEM_PRIMITIVE_ID)
+			primitive_ids++;
+		if (ir->instructions[index].op == DRV_GPU_IR_STORE_OUTPUT && ir->instructions[index].location == DRV_GPU_IR_LOCATION_LAYER)
+			layers++;
+	}
+
+	/* The cut bits: a strip shader has them, as many as it emits at most. */
+	long_header = 0U;
+	if (ends != 0U && gs->output_topology != 1U && ir->max_vertices > 32U)
+		long_header = 1U;
+	if ((ends != 0U && gs->output_topology != 1U) != (gs->control_data_hwords != 0U)) {
+		printf("%s: FAIL the control data header is %u hwords for %u ends of a strip\n", path, gs->control_data_hwords, ends);
+		return 1;
+	}
+
+	/* An ADD of -1 to the count makes each end's bit; a long header's dword writes (one at each 32nd vertex and one at the end) make theirs. */
+	want_adds = 0U;
+	if (gs->control_data_hwords != 0U)
+		want_adds = ends + 2U * long_header;
+	adds = 0U;
+	shifts = 0U;
+	ors = 0U;
+	dwords = 0U;
+	bytes = 0U;
+	moves = 0U;
+	numbers_seen = 0U;
+	ids_seen = 0U;
+	layer_grf = COMPILE_MAX_GRF - 4U * (2U + gs->varying_count) + COMPILE_VUE_LAYER;
+	for (index = 0U; index < gs->code_bytes / 16U; index++) {
+		inst = gs->code + 4U * index;
+		opcode = inst[0] & 0x7fU;
+		if (opcode == TEST_OP_ADD && inst[3] == 0xFFFFFFFFU)
+			adds++;
+
+		/* A shift of 1 by a register: the bit of an end. */
+		if (opcode == XE_EU_OP_SHL && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) == 0U)
+			shifts++;
+		if (opcode == XE_EU_OP_OR && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) == 0U)
+			ors++;
+
+		/* The dword of a long header and its byte offset. */
+		if (opcode == XE_EU_OP_SHR && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) != 0U && inst[3] == 5U)
+			dwords++;
+		if (opcode == XE_EU_OP_SHL && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) != 0U && inst[3] == 2U)
+			bytes++;
+
+		/* The invocation's number: r1 shifted right by 27; the primitive's number: r2 moved. */
+		if (opcode == XE_EU_OP_SHR && test_bit(inst, XE2_EU_SRC1_IS_IMM_BIT) != 0U && inst[3] == 27U &&
+		    test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO) == 1U)
+			numbers_seen++;
+		if (want[12] != 0U && opcode == XE_EU_OP_MOV && test_bit(inst, XE2_EU_SRC0_IS_IMM_BIT) == 0U &&
+		    test_field(inst, XE2_EU_SRC0_REG_NR_HI, XE2_EU_SRC0_REG_NR_LO) == 2U &&
+		    test_field(inst, XE2_EU_SRC0_VSTRIDE_HI, XE2_EU_SRC0_VSTRIDE_LO) != XE_EU_VSTRIDE_0)
+			ids_seen++;
+
+		/* A move of a value into the layer's dword of the VUE header (the prologue's zero is an immediate). */
+		if (opcode == XE_EU_OP_MOV && test_bit(inst, XE2_EU_SRC0_IS_IMM_BIT) == 0U &&
+		    test_field(inst, XE2_EU_DST_REG_NR_HI, XE2_EU_DST_REG_NR_LO) == layer_grf)
+			moves++;
+	}
+	if (adds != want[11] || adds != want_adds) {
+		printf("%s: FAIL %u additions of -1 to the vertex count make the cut bits; wanted %u (%u from the ends of strips)\n",
+		       path, adds, want[11], want_adds);
+		return 1;
+	}
+	if (shifts != (gs->control_data_hwords != 0U ? ends : 0U) || ors != shifts) {
+		printf("%s: FAIL %u shifts and %u ORs set the cut bits of %u ends\n", path, shifts, ors, ends);
+		return 1;
+	}
+	if (dwords != 2U * long_header || bytes != 2U * long_header) {
+		printf("%s: FAIL a long header's dword is found by %u shifts by 5 and %u by 2; wanted %u\n", path, dwords, bytes, 2U * long_header);
+		return 1;
+	}
+	if ((point_sizes != 0U) != (gs->writes_point_size != 0U)) {
+		printf("%s: FAIL the binary says writes_point_size %u for %u stores of the point size\n", path, gs->writes_point_size, point_sizes);
+		return 1;
+	}
+	if (numbers_seen != numbers || ids_seen != primitive_ids || moves != layers) {
+		printf("%s: FAIL built-ins: invocation numbers %u of %u, primitive numbers %u of %u, layer writes %u of %u\n",
+		       path, numbers_seen, numbers, ids_seen, primitive_ids, moves, layers);
 		return 1;
 	}
 	return 0;

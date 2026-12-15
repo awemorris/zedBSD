@@ -253,12 +253,16 @@ struct xe_compile_state {
 	 * Geometry: the register of the first input vertex's handle; the
 	 * registers of the number of vertices emitted, the output handle
 	 * without the instance bits and the byte address of the next vertex;
-	 * and the layout of the output entry (see struct xe_shader_binary).
+	 * the register that gathers the cut bits and how many bits the control
+	 * data header holds (0 when the shader ends no strip); and the layout
+	 * of the output entry (see struct xe_shader_binary).
 	 */
 	uint32_t gs_handle_grf;
 	uint32_t gs_count_grf;
 	uint32_t gs_out_grf;
 	uint32_t gs_vertex_grf;
+	uint32_t gs_cut_grf;
+	uint32_t gs_control_bits;
 	uint32_t gs_vertex_hwords;
 	uint32_t gs_control_hwords;
 	uint32_t gs_urb_entry_size;
@@ -353,9 +357,14 @@ static void xe_compile_describe_graphics(const struct xe_compile_state *state, s
 static void xe_compile_geometry_interface(struct xe_compile_state *state);
 static void xe_compile_geometry_prologue(struct xe_compile_state *state);
 static uint32_t xe_compile_geometry_urb(struct xe_compile_state *state, uint32_t opcode, uint32_t vector);
+static struct xe_eu_reg xe_compile_geometry_handle(const struct xe_compile_state *state, uint32_t vertex, int instanced);
+static void xe_compile_flush_cut_bits(struct xe_compile_state *state, uint32_t live_grf);
+static void xe_compile_control_write(struct xe_compile_state *state, int predicated);
 static void xe_compile_load_vertex_input(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_geometry_store_output(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_emit_vertex(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_end_primitive(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_geometry_system(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
 static void xe_compile_terminate_geometry(struct xe_compile_state *state);
 static void xe_compile_describe_geometry(const struct xe_compile_state *state, struct xe_shader_binary *binary);
 static int xe_compile_run(const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *producer, struct xe_shader_binary **out);
@@ -1158,6 +1167,10 @@ xe_compile_instruction(
 		xe_compile_emit_vertex(state, inst);
 		break;
 
+	case DRV_GPU_IR_END_PRIMITIVE:
+		xe_compile_end_primitive(state, inst);
+		break;
+
 	case DRV_GPU_IR_KILL:
 		xe_compile_kill(state, inst);
 		break;
@@ -1190,7 +1203,11 @@ xe_compile_instruction(
 		break;
 
 	case DRV_GPU_IR_LOAD_SYSTEM:
-		xe_compile_load_system(state, inst);
+		if (state->ir->stage == DRV_GPU_STAGE_GEOMETRY) {
+			xe_compile_geometry_system(state, inst);
+		} else {
+			xe_compile_load_system(state, inst);
+		}
 		break;
 
 	case DRV_GPU_IR_ATOMIC:
