@@ -15,19 +15,19 @@ arm64_vectors:
 	.endm
 	VECTOR arm64_sync_current, 0
 	VECTOR arm64_irq_current, 1
-	VECTOR arm64_sync_current, 2
+	VECTOR arm64_fiq_current_0, 2
 	VECTOR arm64_serror_current, 3
 	VECTOR arm64_sync_current, 4
 	VECTOR arm64_irq_current, 5
-	VECTOR arm64_sync_current, 6
+	VECTOR arm64_fiq_current_x, 6
 	VECTOR arm64_serror_current, 7
 	VECTOR arm64_sync_lower, 8
 	VECTOR arm64_irq_lower, 9
-	VECTOR arm64_sync_lower, 10
+	VECTOR arm64_fiq_lower_64, 10
 	VECTOR arm64_serror_lower, 11
 	VECTOR arm64_sync_lower, 12
 	VECTOR arm64_irq_lower, 13
-	VECTOR arm64_sync_lower, 14
+	VECTOR arm64_fiq_lower_32, 14
 	VECTOR arm64_serror_lower, 15
 
 	.macro SAVE_FRAME
@@ -130,3 +130,26 @@ arm64_serror_current:
 	SERROR_ENTRY 0
 arm64_serror_lower:
 	SERROR_ENTRY 1
+
+	/*
+	 * A FIQ: zedBSD routes none (the GIC's FIQEn is 0), so one comes
+	 * only when firmware sends a secure interrupt to EL1.  A FIQ leaves
+	 * ESR_EL1 as it was, so it must not reach the synchronous handler,
+	 * which would read an earlier exception's syndrome.  The handler
+	 * reports the slot and stops.
+	 */
+	.macro FIQ_ENTRY slot
+	SAVE_FRAME
+	mov x0,sp
+	mov x1,#\slot
+	bl arm64_fiq_handler
+	b .
+	.endm
+arm64_fiq_current_0:
+	FIQ_ENTRY 2
+arm64_fiq_current_x:
+	FIQ_ENTRY 6
+arm64_fiq_lower_64:
+	FIQ_ENTRY 10
+arm64_fiq_lower_32:
+	FIQ_ENTRY 14
