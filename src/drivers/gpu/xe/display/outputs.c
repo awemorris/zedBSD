@@ -426,6 +426,21 @@ drv_xe_outputs_count(
 }
 
 /*
+ * Reports whether pipe B's first plane scans a Tile4 frame out where it
+ * lies on watermarks made for it.  Its words are still made for linear
+ * rows alone, so not yet.
+ */
+bool
+drv_xe_outputs_tile4_scanout(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX p019-5w */
+	return false;
+}
+
+/*
  * Reports the device's display event sequence; any context, no sleep.
  */
 uint64_t

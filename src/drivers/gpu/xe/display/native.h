@@ -41,6 +41,7 @@
 #ifndef DRIVERS_GPU_XE_DISPLAY_NATIVE_H
 #define DRIVERS_GPU_XE_DISPLAY_NATIVE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "../xe.h"
@@ -357,6 +358,42 @@ drv_xe_native_init(
 int
 drv_xe_native_ready(
 	const struct xe_device *device);
+
+/*
+ * Reports whether the panel's first plane scans a Tile4 frame out where it
+ * lies on watermarks made for it: true while the native display flips the
+ * presentations (drv_xe_native_ready()) and the watermark words a lease
+ * gives the first plane are those for either layout (drv_xe_planes_wm()
+ * with XE_PLANES_EITHER: field by field the larger of linear rows' and
+ * Tile4's, at the extent the lease shows frames at), and they fit the
+ * first plane's part of the display buffer as the firmware left it, less
+ * the cursor's part: level 0 is held, and the SAGV level is held while
+ * the pipe has a SAGV block time.  Otherwise false.
+ *
+ * The answer is the one the latest computation of the words made: the
+ * takeover's (drv_xe_native_init()), then each lease start's, for the
+ * panel's switch and for the firmware's source alike.  Words for either
+ * layout that do not fit leave the first plane on words for linear rows
+ * alone, log one line, and make the answer false until a computation
+ * fits.  The answer is about the words a lease gives the plane: between
+ * leases the plane shows the firmware's framebuffer on the firmware's
+ * words, and the answer still says what the next lease gives it.  The
+ * overlay's plans (overlay.h) give the desktop's plane words for either
+ * layout of their own and do not change the answer.
+ *
+ * Touches no register, takes no lock and does not sleep; any context.
+ * It is a plain read of what the takeover and the lease starts write
+ * under the display's lease mutex (as drv_xe_native_ready() reads the
+ * failure), so an answer may be one computation old.  While the device
+ * sleeps (a system sleep, the runtime sleep in D3hot, its runtime PM
+ * state SUSPENDED, or the panel's power off) the kept answer is read:
+ * nothing is woken and no runtime PM reference is taken for it.  The
+ * caller keeps the device, as for drv_xe_native_ready().  Without the
+ * native display, or after its flips failed, false.
+ */
+bool
+drv_xe_native_tile4_scanout(
+	struct xe_device *device);
 
 /*
  * Reports the display engine the native display took over (the external
