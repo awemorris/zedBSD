@@ -24,7 +24,7 @@
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/mali/mali-private.h"
@@ -520,7 +520,7 @@ wait_slot_idle(
 			break;
 
 		/* A millisecond before the next read. */
-		sched_sleep(now + kern_ms_to_ticks(MALI_MMU_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(MALI_MMU_POLL_MS));
 	}
 
 	/* Succeeded in waiting, but the slot stayed busy. */

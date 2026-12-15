@@ -23,7 +23,7 @@
 #include <kern/kmem.h>
 #include <kern/mount.h>
 #include <kern/namei.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 
@@ -134,7 +134,7 @@ root_when_mounted(void)
 			break;
 
 		/* The later stage's own thread may sleep. */
-		sched_sleep(now + kern_ms_to_ticks(ROOT_LOOK_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(ROOT_LOOK_MS));
 	}
 
 	/* No root came. */

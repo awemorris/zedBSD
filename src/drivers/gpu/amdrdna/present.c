@@ -63,7 +63,6 @@
 #include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/text-display.h>
 #include <kern/thread.h>
 #include <uapi/errno.h>
@@ -301,8 +300,7 @@ amdrdna_a8_register(
 	 */
 	error = kthread_create(present_rest_watch, node, SCHED_PRIORITY_DEFAULT, &rest);
 	if (error == 0) {
-		rest->detached = 1;
-		thread_start(rest);
+		kern_thread_start_detached(rest);
 	} else {
 		amdrdna_mark("A8: no console rest thread (%d); the console stays stopped after the first frame", error);
 	}
@@ -996,7 +994,7 @@ present_refresh(
 	if (powered_off != 0 && request->cursor != 0U) {
 		now = clock_ticks();
 		while (now < deadline) {
-			sched_sleep(deadline);
+			kern_thread_sleep_until(deadline);
 			now = clock_ticks();
 		}
 
@@ -1795,7 +1793,7 @@ present_rest_watch(
 
 	/* One look a turn. */
 	for (;;) {
-		sched_sleep(clock_ticks() + kern_ms_to_ticks(PRESENT_REST_LOOK_MS));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(PRESENT_REST_LOOK_MS));
 
 		/* Whether the stop came, and whether the rest is over. */
 		mutex_lock(&node->display_lock);

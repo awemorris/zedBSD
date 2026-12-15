@@ -44,7 +44,6 @@
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/thread.h>
 #include <kern/waitq.h>
 #include <uapi/amdrdna.h>
@@ -2323,8 +2322,7 @@ power_watch_start(
 	 * thermal block; the thread clears it last.  Nobody joins the thread.
 	 */
 	device->thermal.thread_running = true;
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the watch runs. */
 	return 0;

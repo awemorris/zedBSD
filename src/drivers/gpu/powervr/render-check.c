@@ -36,7 +36,7 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/render-private.h"
@@ -557,7 +557,7 @@ check_empty(
 
 	/* The core's geometry registers a little after the kick. */
 	if (error == 0 && POWERVR_DIAGNOSTICS && !POWERVR_RENDER_CHECK_FULL_TRACE) {
-		sched_sleep(clock_ticks() + kern_ms_to_ticks(CHECK_PROBE_MS));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(CHECK_PROBE_MS));
 		probe_geometry(check->render->core);
 	}
 

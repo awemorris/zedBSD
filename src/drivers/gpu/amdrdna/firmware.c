@@ -23,7 +23,7 @@
 #include <kern/kmem.h>
 #include <kern/mount.h>
 #include <kern/namei.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 
@@ -258,7 +258,7 @@ firmware_root_wait(void)
 			return NULL;
 
 		/* Sleeps one step; the bring-up thread may sleep. */
-		sched_sleep(now + FIRMWARE_ROOT_POLL_TICKS);
+		kern_thread_sleep_until(now + FIRMWARE_ROOT_POLL_TICKS);
 	}
 
 	/* Succeeded: the caller holds a reference to the root. */

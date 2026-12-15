@@ -35,7 +35,7 @@
 #include <kern/kmem.h>
 #include <kern/lock.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <kern/sysctl.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
@@ -779,7 +779,7 @@ powervr_session_wait(
 			return ETIMEDOUT;
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(RENDER_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(RENDER_POLL_MS));
 	}
 
 	/* Succeeded: the timeline reached the value. */
@@ -2038,7 +2038,7 @@ register_pause(
 	/* Sleeps the pause, rounded up to whole ticks. */
 	(void)context;
 	ticks = kern_ms_to_ticks(REGISTER_PAUSE_MS);
-	sched_sleep(clock_ticks() + ticks);
+	kern_thread_sleep_until(clock_ticks() + ticks);
 }
 
 /*

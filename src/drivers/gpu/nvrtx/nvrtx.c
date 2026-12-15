@@ -45,7 +45,6 @@
 #include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
-#include <kern/sched.h>
 #include <kern/sysctl.h>
 #include <kern/thread.h>
 #include <uapi/errno.h>
@@ -441,7 +440,6 @@ nvrtx_keep(
 	 * clears it last.  Nobody joins the thread; its end releases it.
 	 */
 	gpu->worker_running = 1;
-	thread->detached = 1;
 
 	/*
 	 * A boot that keeps the GPU up as a GPU device with its display (the
@@ -457,7 +455,7 @@ nvrtx_keep(
 		kern_gpu_attach_begin();
 	}
 
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the function is kept and the GSP boot runs in the background. */
 	nvrtx_stage_mark("console done; %s kept for the GSP boot", gpu->identity.chip.name);

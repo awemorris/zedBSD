@@ -46,7 +46,7 @@
 #include <kern/kmem.h>
 #include <kern/lock.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/render-private.h"
@@ -2548,7 +2548,7 @@ kick(
 
 	/* A probe kick reads the core's state a little after the kick, before any recovery. */
 	if (state->probing) {
-		sched_sleep(clock_ticks() + kern_ms_to_ticks(PROBE_STATE_MS));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(PROBE_STATE_MS));
 		probe_registers(state->render->core);
 	}
 

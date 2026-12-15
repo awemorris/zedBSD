@@ -26,7 +26,7 @@
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
 #include <kern/mount.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
 
@@ -231,7 +231,7 @@ vbios_wait_root(void)
 			return;
 
 		/* Sleeps one step; the bring-up thread may sleep. */
-		sched_sleep(now + VBIOS_ROOT_POLL_TICKS);
+		kern_thread_sleep_until(now + VBIOS_ROOT_POLL_TICKS);
 	}
 }
 

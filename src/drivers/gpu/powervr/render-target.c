@@ -40,7 +40,7 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/render-private.h"
@@ -1230,7 +1230,7 @@ cleanup_object(
 		now = clock_ticks();
 		if (now >= deadline)
 			break;
-		sched_sleep(now + ms_ticks(CLEANUP_PAUSE_MS));
+		kern_thread_sleep_until(now + ms_ticks(CLEANUP_PAUSE_MS));
 	}
 
 	/* The object stayed busy. */

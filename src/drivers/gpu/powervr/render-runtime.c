@@ -30,7 +30,7 @@
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-job.h>
@@ -556,7 +556,7 @@ refusal(
 		if (now >= deadline)
 			return EBUSY;
 
-		sched_sleep(now + kern_ms_to_ticks(1U));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(1U));
 	}
 }
 

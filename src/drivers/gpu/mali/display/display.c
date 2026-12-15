@@ -70,7 +70,7 @@
 #include <kern/lock.h>
 #include <kern/platform.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <kern/text-display.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
@@ -1423,7 +1423,7 @@ point_plane(
 	/* The new address, then a frame for the plane to take it. */
 	kern_io_write_barrier();
 	kern_mmio_write32((volatile void *)(display->vpu + MALI_OSD_ADDRESS), word);
-	sched_sleep(clock_ticks() + kern_ms_to_ticks(DISPLAY_FRAME_MS) + 1U);
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(DISPLAY_FRAME_MS) + 1U);
 	display->front = front;
 
 	/* The previous resource is free again; one its owner destroyed goes to the caller. */

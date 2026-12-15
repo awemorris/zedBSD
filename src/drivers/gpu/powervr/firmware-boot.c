@@ -31,7 +31,6 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
 #include <kern/sysctl.h>
 #include <kern/thread.h>
 #include <uapi/errno.h>
@@ -1408,7 +1407,7 @@ wait_started(
 		}
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(BOOT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(BOOT_POLL_MS));
 	}
 
 	/* What the firmware wrote at its start: the flag, its time, and the identities it filled. */
@@ -1565,7 +1564,7 @@ wait_register(
 		}
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(BOOT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(BOOT_POLL_MS));
 	}
 
 	/* Succeeded: the register reads as asked. */
@@ -1685,7 +1684,7 @@ measure_core_clock(
 	/* The timer and the scheduler's clock, a second apart. */
 	began = clock_ticks();
 	first = powervr_read64(core, CORE_TIMER_REGISTER) & CORE_TIMER_MASK;
-	sched_sleep(began + kern_ms_to_ticks(CORE_TIMER_MS));
+	kern_thread_sleep_until(began + kern_ms_to_ticks(CORE_TIMER_MS));
 	last = powervr_read64(core, CORE_TIMER_REGISTER) & CORE_TIMER_MASK;
 	ended = clock_ticks();
 
@@ -1756,7 +1755,7 @@ watch_thread(
 	reported = 0;
 	while (!__atomic_load_n(&stage_ended, __ATOMIC_ACQUIRE)) {
 		/* Sleeps a second. */
-		sched_sleep(clock_ticks() + kern_ms_to_ticks(1000U));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(1000U));
 
 		/* A step that has run past the next report time is named. */
 		name = __atomic_load_n(&step_name, __ATOMIC_ACQUIRE);
