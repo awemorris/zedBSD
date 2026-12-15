@@ -81,7 +81,7 @@
 #include <kern/lock.h>
 #include <kern/platform.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <kern/text-display.h>
 
 #include <uapi/errno.h>
@@ -1961,7 +1961,7 @@ i915_bootfb_refresh(
 		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
-		sched_sleep(now + kern_ms_to_ticks(1U));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(1U));
 	}
 }
 

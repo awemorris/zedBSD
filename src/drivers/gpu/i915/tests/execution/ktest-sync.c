@@ -1222,8 +1222,7 @@ i915_ktest_spawn_detached(
 		return error;
 
 	/* Nobody joins it, so it reclaims itself; then it starts. */
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the thread runs. */
 	return 0;

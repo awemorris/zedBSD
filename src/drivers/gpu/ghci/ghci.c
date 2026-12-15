@@ -32,7 +32,7 @@
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-allocation.h>
@@ -301,7 +301,7 @@ ghci_sleep_ms(
 
 	/* Sleeps until the tick the time ends at. */
 	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
-	sched_sleep(deadline);
+	kern_thread_sleep_until(deadline);
 }
 
 /*

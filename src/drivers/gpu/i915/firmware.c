@@ -30,7 +30,7 @@
 #include <kern/kmem.h>
 #include <kern/mount.h>
 #include <kern/namei.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 
 /* The directory every firmware name is looked up in. */
 #define I915_FIRMWARE_DIRECTORY		"/lib/firmware/"
@@ -207,7 +207,7 @@ i915_firmware_root_wait(void)
 			return NULL;
 
 		/* Sleeps one step; the request runs on a thread that may sleep. */
-		sched_sleep(now + I915_FIRMWARE_ROOT_POLL_TICKS);
+		kern_thread_sleep_until(now + I915_FIRMWARE_ROOT_POLL_TICKS);
 	}
 
 	/* Succeeded: the caller holds a reference to the root. */

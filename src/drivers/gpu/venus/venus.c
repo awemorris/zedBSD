@@ -497,8 +497,8 @@ venus_open(
 	/* Names which process the context is (the aperture's report counts by context). */
 	thread = thread_current();
 	pid = -1;
-	if (thread != NULL && thread->proc != NULL)
-		pid = (int)thread->proc->pid;
+	if (thread != NULL)
+		pid = (int)kern_thread_pid(thread);
 	kern_logf("venus: context=%u opened pid=%d\n", session->context, pid);
 
 	/* Only a successfully created renderer context is exposed to its open. */

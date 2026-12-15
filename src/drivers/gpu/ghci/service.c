@@ -37,8 +37,7 @@ ghci_service_start(
 
 	/* service_running is cleared by the thread as it leaves. */
 	device->service_running = 1;
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the thread runs. */
 	return 0;
@@ -66,8 +65,7 @@ ghci_poll_start(
 
 	/* poll_running is cleared by the thread as it leaves. */
 	device->poll_running = 1;
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the thread looks at the device every GHCI_POLL_MS. */
 	return 0;

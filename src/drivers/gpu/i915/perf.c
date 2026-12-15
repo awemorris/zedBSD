@@ -178,9 +178,6 @@ drv_i915_perf_report(
 	rate = rate / 100U;
 
 	/* Says what the window came to. */
-#if SCHED_WAKE_LATENCY
-	sched_wake_latency_report();
-#endif
 	kern_logf("i915: perf: markers %u: wait %u.%02u ms, run %u.%02u ms\n",
 	    window.count[I915_PERF_MARKER_RUN],
 	    ms[I915_PERF_MARKER_WAIT], hundredths[I915_PERF_MARKER_WAIT],

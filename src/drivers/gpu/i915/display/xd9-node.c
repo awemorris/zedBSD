@@ -61,7 +61,7 @@
 #include <kern/clock.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -1677,7 +1677,7 @@ drv_i915_xd9_node_refresh(
 		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
-		sched_sleep(now + kern_ms_to_ticks(1U));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(1U));
 	}
 }
 
