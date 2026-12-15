@@ -100,8 +100,12 @@ static volatile unsigned long active_generation = 1UL;
 static _Thread_local struct heap_cache thread_cache;
 
 static int block_in_heap(const struct heap_allocator *heap, const struct heap_block *block);
+static int block_in_brk(const struct heap_allocator *heap, const struct heap_block *block);
 static struct heap_block *pointer_block(const struct heap_allocator *heap, void *pointer);
-static int extend_heap(struct heap_allocator *heap, size_t minimum);
+static int extend_heap(struct heap_allocator *heap, size_t minimum, int allow_segment);
+static int extend_last_block(struct heap_allocator *heap, struct heap_block *block, size_t capacity);
+static struct heap_block *take_previous_free(struct heap_allocator *heap, struct heap_block *block, size_t capacity, size_t size);
+static void account_resize(struct heap_allocator *heap, size_t old_used, size_t size);
 static unsigned free_bin(size_t capacity);
 static struct heap_block *first_free(const struct heap_allocator *heap);
 static struct heap_block *next_free(const struct heap_allocator *heap, const struct heap_block *block);
@@ -382,7 +386,7 @@ split_block(struct heap_allocator *heap, struct heap_block *block, size_t capaci
 	tail->next_physical = block->next_physical;
 	if (tail->next_physical != NULL)
 		tail->next_physical->previous_physical = tail;
-	else
+	else if (block_in_brk(heap, tail))
 		heap->last = tail;
 	tail->previous_free = NULL;
 	tail->next_free = NULL;
@@ -411,9 +415,31 @@ merge_with_next(struct heap_allocator *heap, struct heap_block *block)
 	block->next_physical = next->next_physical;
 	if (block->next_physical != NULL)
 		block->next_physical->previous_physical = block;
-	else
+	else if (block_in_brk(heap, block))
 		heap->last = block;
 	next->magic = 0;
+}
+
+/*
+ * Returns whether a block lies in the memory the heap grows at its end, as
+ * opposed to a mapping of its own.
+ */
+static int
+block_in_brk(
+	const struct heap_allocator *heap,
+	const struct heap_block *block)
+{
+	const uint8_t *bytes;
+
+	/* Measures the block's address against the grown memory. */
+	bytes = (const uint8_t *)block;
+	if (bytes < heap->begin)
+		return 0;
+	if (bytes >= heap->end)
+		return 0;
+
+	/* The block is in the grown memory. */
+	return 1;
 }
 
 /*
@@ -615,17 +641,23 @@ heap_allocator_set_grow(struct heap_allocator *heap,
  * Grows the heap by at least a minimum at its end.
  *
  * The growth joins the last block when that is free, and otherwise becomes a
- * free block of its own after it.  It reports 1 when the heap grew.
+ * free block of its own after it.  It reports 1 when the heap grew.  A caller
+ * that may be given memory elsewhere than at the end says so with
+ * allow_segment.
  */
 static int
 extend_heap(
 	struct heap_allocator *heap,
-	size_t minimum)
+	size_t minimum,
+	int allow_segment)
 {
 	struct heap_block *last;
 	struct heap_block *block;
 	size_t added;
 	size_t header;
+
+	/* No other place to take memory from exists yet. */
+	(void)allow_segment;
 
 	/* Refuses to grow a heap that has no way to grow. */
 	if (heap->grow == NULL || heap->end == NULL)
@@ -704,7 +736,7 @@ heap_allocator_alloc(struct heap_allocator *heap, size_t size)
 	}
 	block = find_free(heap, capacity);
 	if (block == NULL && capacity <= SIZE_MAX - block_header_size() &&
-	    extend_heap(heap, capacity + block_header_size()))
+	    extend_heap(heap, capacity + block_header_size(), 1))
 		block = find_free(heap, capacity);
 	if (block == NULL) {
 		if (requested > heap->largest_failed_allocation)
@@ -787,7 +819,7 @@ retry:
 		    capacity + alignment > SIZE_MAX - block_header_size())
 			goto fail;
 		extension = capacity + alignment + block_header_size();
-		if (!extend_heap(heap, extension))
+		if (!extend_heap(heap, extension, 1))
 			goto fail;
 		goto retry;
 	}
@@ -815,7 +847,7 @@ retry:
 		aligned_block->next_free = NULL;
 		if (next != NULL)
 			next->previous_physical = aligned_block;
-		else
+		else if (block_in_brk(heap, aligned_block))
 			heap->last = aligned_block;
 		insert_free(heap, block);
 	}
@@ -888,7 +920,7 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 		previous->next_physical = block->next_physical;
 		if (previous->next_physical != NULL)
 			previous->next_physical->previous_physical = previous;
-		else
+		else if (block_in_brk(heap, previous))
 			heap->last = previous;
 		block->magic = 0;
 		block = previous;
@@ -896,14 +928,169 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 	insert_free(heap, block);
 }
 
+/*
+ * Counts a resized block's new bytes in use, in place of its old ones.
+ */
+static void
+account_resize(
+	struct heap_allocator *heap,
+	size_t old_used,
+	size_t size)
+{
+	/* The bytes in use change by the difference of the sizes. */
+	heap->current_bytes = heap->current_bytes - old_used + size;
+
+	/* The peak follows the bytes in use. */
+	if (heap->current_bytes > heap->peak_bytes)
+		heap->peak_bytes = heap->current_bytes;
+}
+
+/*
+ * Grows the end of the heap so that a block at the end of it can reach a
+ * capacity without moving.
+ *
+ * The block is the last one, or is followed by a free last one.  The growth
+ * becomes a free block after the last, or joins the free last block, and the
+ * block takes it.  It reports 1 when the block holds the capacity now, and 0
+ * when the heap could not grow or the block is not at the end; nothing has
+ * changed then.
+ */
+static int
+extend_last_block(
+	struct heap_allocator *heap,
+	struct heap_block *block,
+	size_t capacity)
+{
+	struct heap_block *next;
+	size_t header;
+	size_t have;
+	size_t shortfall;
+	size_t minimum;
+	int grown;
+
+	header = block_header_size();
+	next = block->next_physical;
+
+	/* Decides what the growth has to add, by where the block is. */
+	if (block == heap->last) {
+		/* The growth is a new block after this one, with a header of its own. */
+		shortfall = capacity - block->capacity;
+		if (shortfall > SIZE_MAX - header)
+			return 0;
+		minimum = shortfall + header;
+	} else if (next != NULL && next == heap->last && next->state == HEAP_FREE) {
+		/* The growth joins the free block after this one. */
+		have = block->capacity + header + next->capacity;
+		if (have >= capacity)
+			return 0;
+		minimum = capacity - have;
+	} else {
+		/* The block is not at the end. */
+		return 0;
+	}
+
+	/* Grows the heap, without taking memory from anywhere but its end. */
+	grown = extend_heap(heap, minimum, 0);
+	if (!grown)
+		return 0;
+
+	/* The block takes the free block that follows it. */
+	merge_with_next(heap, block);
+	if (block->capacity < capacity)
+		return 0;
+
+	/* The block holds the capacity. */
+	return 1;
+}
+
+/*
+ * Moves a block's contents into the free block before it and returns the
+ * joined block, or NULL when there is none that is large enough.
+ *
+ * The free block before it, the block, and the free block after it when there
+ * is one, become a single block that holds the size.  The contents move down
+ * to its start, overlapping where they were.  Nothing has changed when it
+ * returns NULL.
+ */
+static struct heap_block *
+take_previous_free(
+	struct heap_allocator *heap,
+	struct heap_block *block,
+	size_t capacity,
+	size_t size)
+{
+	struct heap_block *previous;
+	struct heap_block *next;
+	struct heap_block *after;
+	size_t header;
+	size_t have;
+	size_t old_used;
+	uint8_t *source;
+	uint8_t *destination;
+	int next_free;
+
+	/* A free block must come before this one. */
+	previous = block->previous_physical;
+	if (previous == NULL)
+		return NULL;
+	if (previous->state != HEAP_FREE)
+		return NULL;
+
+	/* Measures what the joined block would hold. */
+	header = block_header_size();
+	next = block->next_physical;
+	next_free = 0;
+	if (next != NULL && next->state == HEAP_FREE)
+		next_free = 1;
+	have = previous->capacity + header + block->capacity;
+	if (next_free)
+		have += header + next->capacity;
+	if (have < capacity)
+		return NULL;
+
+	/* Takes the free neighbours off their lists. */
+	old_used = block->used;
+	source = block_payload(block);
+	destination = block_payload(previous);
+	remove_free(heap, previous);
+	after = next;
+	if (next_free) {
+		remove_free(heap, next);
+		after = next->next_physical;
+		next->magic = 0;
+	}
+	block->magic = 0;
+
+	/* Moves the contents down to the start of the joined block. */
+	memmove(destination, source, old_used);
+
+	/* Links the joined block to what follows it. */
+	previous->state = HEAP_USED;
+	previous->capacity = have;
+	previous->used = size;
+	previous->next_physical = after;
+	if (after != NULL) {
+		after->previous_physical = previous;
+	} else if (block_in_brk(heap, previous)) {
+		heap->last = previous;
+	}
+
+	/* Gives back what the size does not need, and counts the bytes. */
+	(void)split_block(heap, previous, capacity);
+	account_resize(heap, old_used, size);
+	return previous;
+}
+
 void *
 heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 {
 	struct heap_block *block;
 	struct heap_block *tail;
+	struct heap_block *joined;
 	void *replacement;
 	size_t capacity;
 	size_t old_used;
+	int grown;
 
 	if (pointer == NULL)
 		return heap_allocator_alloc(heap, size);
@@ -940,11 +1127,24 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 		merge_with_next(heap, block);
 		(void)split_block(heap, block, capacity);
 		block->used = size;
-		heap->current_bytes = heap->current_bytes - old_used + size;
-		if (heap->current_bytes > heap->peak_bytes)
-			heap->peak_bytes = heap->current_bytes;
+		account_resize(heap, old_used, size);
 		return pointer;
 	}
+
+	/* A block at the end of the heap grows by growing the heap under it. */
+	grown = extend_last_block(heap, block, capacity);
+	if (grown) {
+		(void)split_block(heap, block, capacity);
+		block->used = size;
+		account_resize(heap, old_used, size);
+		return pointer;
+	}
+
+	/* A free block before this one is joined, and the contents move down into it. */
+	joined = take_previous_free(heap, block, capacity, size);
+	if (joined != NULL)
+		return block_payload(joined);
+
 	replacement = heap_allocator_alloc(heap, size);
 	if (replacement == NULL)
 		return NULL;
