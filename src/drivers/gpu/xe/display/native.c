@@ -582,7 +582,7 @@ drv_xe_native_init(
 		}
 	}
 	if (error != 0) {
-		drv_xe_de_dc_off_put(&native->de);
+		drv_xe_de_dc_off_put(&native->de, XE_DC_START);
 		drv_xe_object_destroy(device, &native->buffers[0]);
 		drv_xe_object_destroy(device, &native->buffers[1]);
 		kern_free(native->store.bytes);
@@ -610,7 +610,7 @@ drv_xe_native_init(
 			if (error != 0) {
 				if (native->cursor_ready)
 					drv_xe_cursor_fini(&native->cursor);
-				drv_xe_de_dc_off_put(&native->de);
+				drv_xe_de_dc_off_put(&native->de, XE_DC_START);
 				drv_xe_object_destroy(device, &native->buffers[0]);
 				drv_xe_object_destroy(device, &native->buffers[1]);
 				kern_free(native->store.bytes);
@@ -621,7 +621,7 @@ drv_xe_native_init(
 	}
 
 	/* The DC states the version allows may come in now. */
-	drv_xe_de_dc_off_put(&native->de);
+	drv_xe_de_dc_off_put(&native->de, XE_DC_START);
 
 	/* The device has the native display from here on. */
 	device->native = native;
@@ -1952,7 +1952,7 @@ drv_xe_native_fini(
 	}
 
 	/* The DC states stay off from here on. */
-	drv_xe_de_dc_off_get(&native->de);
+	drv_xe_de_dc_off_get(&native->de, XE_DC_GONE);
 
 	/* Forgets the native display. */
 	device->native = NULL;
@@ -3274,12 +3274,12 @@ xe_native_core_start(
 
 	/* The display engine, with the wake lock where the version uses it, and its DC states off. */
 	drv_xe_de_init(&native->de, &device->gts[XE_GT_PRIMARY].mmio, &device->de_power);
-	drv_xe_de_dc_off_get(&native->de);
+	drv_xe_de_dc_off_get(&native->de, XE_DC_START);
 
 	/* The wells the firmware lit become the driver's. */
 	error = drv_xe_de_wells_take(&native->de, &taken);
 	if (error != 0) {
-		drv_xe_de_dc_off_put(&native->de);
+		drv_xe_de_dc_off_put(&native->de, XE_DC_START);
 		return EIO;
 	}
 

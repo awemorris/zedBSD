@@ -74,7 +74,23 @@ struct xe_de_power {
 	 */
 	uint32_t dc_enabled;
 	uint32_t dc_allowed;
-	unsigned dc_off_users;
+
+	/*
+	 * Who holds the DC states off (one bit per enum xe_dc_holder), under
+	 * dc_lock, which also orders the enable word's writes: a get or a put
+	 * decides and writes in one hold of it, so the states are off whenever
+	 * a holder runs and a put cannot enable them over a later get.  The
+	 * calls that were wrong (a holder that held already, one that held
+	 * nothing) are counted in dc_misuse.
+	 *
+	 * The order of the locks: the lease, the outputs, the overlay, the
+	 * display gate and the backlight's mutexes, then dc_lock, then the
+	 * spinlock.  No other mutex is taken under dc_lock, and it is never
+	 * taken under the spinlock or with interrupts off.
+	 */
+	struct mutex dc_lock;
+	uint32_t dc_holders;
+	unsigned dc_misuse;
 
 	/* The power wells whose request the driver took over, one bit per well index. */
 	uint32_t wells_taken;
@@ -189,20 +205,32 @@ drv_xe_de_wells_take(
 	struct xe_de *de,
 	uint32_t *taken);
 
-/* Holds the DC states off (another holder of the "DC off" reference). */
+/*
+ * Holds the DC states off for a holder (enum xe_dc_holder; each holds it
+ * at most once).  The first holder disables every DC state before it
+ * returns; another holder waits for that.  Sleeps (the DC lock): never
+ * call it with a spinlock held or interrupts off.
+ */
 void
 drv_xe_de_dc_off_get(
-	struct xe_de *de);
+	struct xe_de *de,
+	unsigned holder);
 
-/* Lets one "DC off" holder go; the last enables the allowed states. */
+/*
+ * Lets one holder go; the last enables the allowed states before it
+ * returns.  A holder that holds nothing is counted in dc_misuse and
+ * changes nothing.  Sleeps like drv_xe_de_dc_off_get().
+ */
 void
 drv_xe_de_dc_off_put(
-	struct xe_de *de);
+	struct xe_de *de,
+	unsigned holder);
 
 /*
  * Sets the DC states enabled once nobody holds them off: the display
  * version's states once the DMC is loaded, zero without it.  Takes effect
- * at the next drv_xe_de_dc_off_put() that ends the last holder.
+ * at the next drv_xe_de_dc_off_put() that ends the last holder.  Sleeps
+ * (the DC lock).
  */
 void
 drv_xe_de_dc_allow(
