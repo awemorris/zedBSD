@@ -61,7 +61,7 @@ Many functions that are Base carry a few XSI-marked sentences. They were collect
 | `waitpid`, `wait`, `waitid`: `WCONTINUED`, `WIFCONTINUED` | supported | R | `src/kern/process.c` handles `WCONTINUED` |
 | `sigaction`: `SA_ONSTACK`, `SA_NOCLDWAIT`, `si_errno` | supported | R | `src/kern/signal.c`, `src/kern/syscall.c` |
 | `close` of the manager side of a pseudo-terminal sends `SIGHUP` to the controlling process | supported | R | `src/kern/tty.c` sends `SIGHUP` to the process group; not run |
-| `open`: `O_SYNC` on regular files even without the Synchronized I/O option | supported | R | `src/kern/file.c` |
+| `open`: `O_SYNC` on regular files even without the Synchronized I/O option | supported | R | `src/kern/vfs/file.c` |
 | `mmap`: `MAP_FIXED` | supported | R | `src/kern/syscall.c` |
 | `mq_open`, `sem_open`, `shm_open` names up to `_XOPEN_PATH_MAX` and `_XOPEN_NAME_MAX` | not examined | - | the limits are defined (1024 and 255); `shm_open` takes a slash and one part of at most `NAME_MAX` (255) bytes; `mq_open` (`ipc_logic_mq_name` in `src/kern/posix-mq-logic.c`) takes a slash and one part of 1 to 255 bytes (`ENAMETOOLONG` beyond, `EINVAL` for another shape), so both fit; the check of `sem_open` was not read |
 | `rand`, `srand`: period of at least 2^32 | supported | R | `src/libc/strto.c`: 32-bit linear congruential state |

@@ -6,7 +6,7 @@
  */
 
 /*
- * Host unit test for the blocking open of a FIFO in src/kern/pipe.c.
+ * Host unit test for the blocking open of a FIFO in src/kern/vfs/pipe.c.
  *
  * An opener that waits for the other side must return once that side has
  * joined, even when the other side already left again before the opener ran
@@ -37,7 +37,7 @@
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 
-/* Host stubs for the kernel primitives used by src/kern/pipe.c. */
+/* Host stubs for the kernel primitives used by src/kern/vfs/pipe.c. */
 #define KERN_KERN_FILE_H
 #define KERN_KERN_INODE_H
 #define KERN_KERN_KCRT_H
@@ -280,7 +280,7 @@ file_close(struct file *file)
 }
 
 #ifndef FIFO_TEST_PIPE_SOURCE
-#define FIFO_TEST_PIPE_SOURCE "../src/kern/pipe.c"
+#define FIFO_TEST_PIPE_SOURCE "../src/kern/vfs/pipe.c"
 #endif
 #include FIFO_TEST_PIPE_SOURCE
 

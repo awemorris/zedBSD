@@ -15,7 +15,7 @@
  *
  * Build and run from the top of the tree:
  *   cc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
- *      -Isrc -Iinclude src/kern/path-buffer.c \
+ *      -Isrc -Iinclude src/kern/vfs/path-buffer.c \
  *      tests/path-buffer-host-test.c -o build/tmp/path-buffer-host-test
  *   build/tmp/path-buffer-host-test
  */

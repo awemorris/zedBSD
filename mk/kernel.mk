@@ -18,14 +18,14 @@ KERN_SOURCES := \
 	src/kern/main.c \
 	src/kern/init.c \
 	src/kern/boot.c \
-	src/kern/fd-object.c \
+	src/kern/vfs/fd-object.c \
 	src/kern/sysctl.c \
 	src/kern/resource.c \
 	src/kern/panic.c \
 	src/kern/entry.c \
 	src/kern/lock.c \
 	src/kern/waitq.c \
-	src/kern/pipe.c \
+	src/kern/vfs/pipe.c \
 	src/kern/cdev.c \
 	src/kern/devfs.c \
 	src/kern/devfs-attr.c \
@@ -49,24 +49,24 @@ KERN_SOURCES := \
 	src/kern/buf.c \
 	src/kern/readahead.c \
 	src/kern/writeback.c \
-	src/kern/poll.c \
+	src/kern/vfs/poll.c \
 	src/kern/usync.c \
 	src/kern/disk.c \
 	src/kern/device-io.c \
 	src/kern/io.c \
-	src/kern/inode.c \
+	src/kern/vfs/inode.c \
 	src/kern/process.c \
 	src/kern/block-identity.c \
-	src/kern/vfs.c \
-	src/kern/file.c \
-	src/kern/namei.c \
-	src/kern/path-buffer.c \
-	src/kern/namecache.c \
-	src/kern/mount.c \
+	src/kern/vfs/vfs.c \
+	src/kern/vfs/file.c \
+	src/kern/vfs/namei.c \
+	src/kern/vfs/path-buffer.c \
+	src/kern/vfs/namecache.c \
+	src/kern/vfs/mount.c \
 	src/kern/backing-claim.c \
-	src/kern/filedesc.c \
-	src/kern/acl.c \
-	src/kern/quota.c \
+	src/kern/vfs/filedesc.c \
+	src/kern/vfs/acl.c \
+	src/kern/vfs/quota.c \
 	src/kern/tty.c \
 	src/kern/tty-csi.c \
 	src/kern/tty-input.c \
@@ -77,8 +77,8 @@ KERN_SOURCES := \
 	src/kern/klog.c \
 	src/kern/ptrace.c \
 	src/kern/freeze.c \
-	src/kern/handle.c \
-	src/kern/record-lock.c \
+	src/kern/vfs/handle.c \
+	src/kern/vfs/record-lock.c \
 	src/kern/ipc-logic.c \
 	src/kern/sysv-ipc.c \
 	src/kern/sysv-msg.c \
@@ -89,7 +89,7 @@ KERN_SOURCES := \
 	src/kern/posix-mq-logic.c \
 	src/kern/cred.c \
 	src/kern/signal.c \
-	src/kern/cwdinfo.c \
+	src/kern/vfs/cwdinfo.c \
 	src/kern/elf.c \
 	src/kern/exec.c \
 	src/kern/exec-args.c \

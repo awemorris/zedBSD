@@ -8,10 +8,10 @@
 /*
  * Checks how a full table of open file descriptions gives back the page
  * cache's idle handles before it reports that it is full
- * (src/kern/file-alloc-retry.h).
+ * (src/kern/vfs/file-alloc-retry.h).
  *
  * Build and run from the top of the tree:
- *   cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -Isrc/kern \
+ *   cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -Isrc/kern/vfs \
  *      tests/file-alloc-retry-host-test.c -o build/tmp/file-alloc-retry-host-test
  *   build/tmp/file-alloc-retry-host-test
  *

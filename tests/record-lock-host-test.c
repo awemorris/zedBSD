@@ -6,7 +6,7 @@
  */
 
 /*
- * Host unit test for the record locks in src/kern/record-lock.c.
+ * Host unit test for the record locks in src/kern/vfs/record-lock.c.
  *
  * A get command (F_GETLK, F_OFD_GETLK) only reports another owner's lock,
  * so it must succeed on a descriptor whatever its open mode is, while a set
@@ -34,7 +34,7 @@
 #include <uapi/fcntl.h>
 #include <uapi/unistd.h>
 
-/* Host stubs for the kernel primitives used by src/kern/record-lock.c. */
+/* Host stubs for the kernel primitives used by src/kern/vfs/record-lock.c. */
 #define KERN_KERN_FILE_H
 #define KERN_KERN_INODE_H
 #define KERN_KERN_KMEM_H
@@ -175,7 +175,7 @@ file_status_flags_get(struct file *file)
 	return file->flags;
 }
 
-/* The same decisions as file_access_readable() in src/kern/file.c. */
+/* The same decisions as file_access_readable() in src/kern/vfs/file.c. */
 static int
 file_access_readable(int flags)
 {
@@ -185,7 +185,7 @@ file_access_readable(int flags)
 	return mode == O_RDONLY || mode == O_RDWR;
 }
 
-/* The same decisions as file_access_writable() in src/kern/file.c. */
+/* The same decisions as file_access_writable() in src/kern/vfs/file.c. */
 static int
 file_access_writable(int flags)
 {
@@ -196,7 +196,7 @@ file_access_writable(int flags)
 }
 
 #ifndef RECORD_LOCK_TEST_SOURCE
-#define RECORD_LOCK_TEST_SOURCE "../src/kern/record-lock.c"
+#define RECORD_LOCK_TEST_SOURCE "../src/kern/vfs/record-lock.c"
 #endif
 #include RECORD_LOCK_TEST_SOURCE
 

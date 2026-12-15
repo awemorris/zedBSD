@@ -7,7 +7,7 @@
 # build/tmp each run, and its path is printed.  A WORKDIR must be one that
 # holds no result of an earlier run.
 #
-# Each mutation changes one thing in a copy of src/kern/file.c; the test must
+# Each mutation changes one thing in a copy of src/kern/vfs/file.c; the test must
 # FAIL for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and exits 1 if any
 # mutation survived, did not apply, or did not build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -29,12 +29,12 @@ mutate() {
 		survived=$((survived + 1))
 		return
 	fi
-	mkdir -p "$WORK/$id/src/kern" "$WORK/$id/tests"
-	cp "$ROOT/src/kern/file-alloc-retry.h" "$WORK/$id/src/kern/"
-	cp "$ROOT/src/kern/file.c" "$WORK/$id/src/kern/file.c"
+	mkdir -p "$WORK/$id/src/kern/vfs" "$WORK/$id/tests"
+	cp "$ROOT/src/kern/vfs/file-alloc-retry.h" "$WORK/$id/src/kern/vfs/"
+	cp "$ROOT/src/kern/vfs/file.c" "$WORK/$id/src/kern/vfs/file.c"
 	cp "$ROOT/tests/file-pool-host-test.c" "$WORK/$id/tests/"
-	perl -0pi -e "$expr" "$WORK/$id/src/kern/file.c"
-	if cmp -s "$ROOT/src/kern/file.c" "$WORK/$id/src/kern/file.c"; then
+	perl -0pi -e "$expr" "$WORK/$id/src/kern/vfs/file.c"
+	if cmp -s "$ROOT/src/kern/vfs/file.c" "$WORK/$id/src/kern/vfs/file.c"; then
 		echo "$id: NOT APPLIED"
 		survived=$((survived + 1))
 		return
