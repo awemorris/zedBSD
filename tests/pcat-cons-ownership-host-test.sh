@@ -1,0 +1,162 @@
+#!/bin/sh
+# Host test of the x86_64 early console's output ownership (BUG-887).
+#
+#   sh tests/pcat-cons-ownership-host-test.sh [WORKDIR]
+#   sh tests/pcat-cons-ownership-host-test.sh --mutations [WORKDIR]
+#   CONS_C=/path/to/cons.c sh tests/pcat-cons-ownership-host-test.sh [WORKDIR]
+#
+# Builds tests/pcat-cons-ownership-host-test.c with the real
+# src/hal/x86_64/bsp-pcat/cons.c (-DKERN_CONSOLE_OUTPUT_TEST) and runs the
+# cases T1..T5 one process each under timeout, then checks that the stopping
+# paths call pcat_cons_output_abandon() and the fatal reports call
+# pcat_cons_output_fatal() (S1).  The last line is "pcat-cons-ownership: PASS"
+# or "pcat-cons-ownership: FAIL (n)"; the exit status is 1 on any failure.
+#
+# CONS_C names another cons.c to build instead (for example the one from a
+# commit before the fix: `git show <sha>:src/hal/x86_64/bsp-pcat/cons.c`);
+# the static checks are skipped for it.  T1 and T2 must FAIL on the unfixed
+# one.
+#
+# --mutations runs the mutation check: each mutation changes one thing in a
+# copy of cons.c, and the cases must FAIL for it.  Prints "Mn: KILLED" or
+# "Mn: SURVIVED"; the last line counts them; exit status 1 if one survived or
+# did not apply or did not build.
+#
+# Nothing is deleted: every build goes to a fresh or overwritten file under
+# WORKDIR (default build/tmp/pcat-cons-ownership, or $TMPDIR when set).
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+MUT=0
+if [ "${1:-}" = "--mutations" ]; then
+	MUT=1
+	shift
+fi
+WORK=${1:-${TMPDIR:-$ROOT/build/tmp}/pcat-cons-ownership}
+CASE_TIMEOUT=${CASE_TIMEOUT:-20}
+mkdir -p "$WORK"
+CONS=${CONS_C:-$ROOT/src/hal/x86_64/bsp-pcat/cons.c}
+CASES="T1 T2 T3 T4 T5"
+
+# build_cons CONS_C OUT: compiles the test against that cons.c.
+build_cons() {
+	cc -std=gnu11 -O1 -g -Wall -Wextra -DKERN_CONSOLE_OUTPUT_TEST \
+	    -I"$ROOT/include" -I"$ROOT/src" -I"$ROOT/src/hal/x86_64" \
+	    -I"$ROOT/src/hal/x86_64/bsp-pcat" -I"$ROOT" \
+	    "$ROOT/tests/pcat-cons-ownership-host-test.c" "$1" \
+	    "$ROOT/src/hal/x86_64/bsp-pcat/early-log.c" \
+	    -lpthread -o "$2" >"$2.build.log" 2>&1
+}
+
+# run_cases BIN LOG: runs each case under timeout; prints the cases that failed.
+run_cases() {
+	bad=0
+	: >"$2"
+	for c in $CASES; do
+		if timeout "$CASE_TIMEOUT" "$1" "$c" >>"$2" 2>&1; then
+			:
+		else
+			rc=$?
+			if [ "$rc" = 124 ]; then
+				echo "FAIL $c: timeout" >>"$2"
+			else
+				echo "FAIL $c: exit $rc" >>"$2"
+			fi
+			bad=$((bad + 1))
+		fi
+	done
+	return $bad
+}
+
+# static_checks: the stopping paths abandon and the fatal reports mark (S1).
+static_checks() {
+	fails=0
+	check() {
+		# check FILE PATTERN MIN
+		got=$(grep -c "$2" "$ROOT/$1")
+		if [ "$got" -lt "$3" ]; then
+			echo "FAIL S1: $1 has $got of '$2', want at least $3"
+			fails=$((fails + 1))
+		fi
+	}
+	check src/hal/x86_64/smp.c 'pcat_cons_output_abandon()' 2
+	check src/hal/x86_64/lib.c 'pcat_cons_output_abandon()' 2
+	check src/hal/x86_64/lib.c 'pcat_cons_output_fatal()' 2
+	check src/hal/x86_64/int.c 'pcat_cons_output_fatal()' 2
+	check src/hal/x86_64/nmi.c 'pcat_cons_output_fatal()' 1
+	# hal_cpu_park abandons before it halts.
+	if ! awk '/^hal_cpu_park\(/ { on = 1 } on && /pcat_cons_output_abandon\(\)/ { ok = 1 } on && /asm_hlt\(\)/ { exit !ok }' \
+	    "$ROOT/src/hal/x86_64/smp.c"; then
+		echo "FAIL S1: hal_cpu_park does not abandon before it halts"
+		fails=$((fails + 1))
+	fi
+	return $fails
+}
+
+if [ "$MUT" = 0 ]; then
+	if ! build_cons "$CONS" "$WORK/test"; then
+		cat "$WORK/test.build.log"
+		echo "pcat-cons-ownership: FAIL (did not build)"
+		exit 1
+	fi
+	run_cases "$WORK/test" "$WORK/run.log"
+	nfail=$?
+	cat "$WORK/run.log"
+	if [ -z "${CONS_C:-}" ]; then
+		static_checks
+		nfail=$((nfail + $?))
+	fi
+	if [ "$nfail" = 0 ]; then
+		echo "pcat-cons-ownership: PASS"
+		exit 0
+	fi
+	echo "pcat-cons-ownership: FAIL ($nfail)"
+	exit 1
+fi
+
+# ---- mutations --------------------------------------------------------
+SRC=src/hal/x86_64/bsp-pcat/cons.c
+survived=0
+n=0
+
+# mutate ID PERL-EXPRESSION: applies the expression to a copy of cons.c and runs the cases.
+mutate() {
+	id=$1
+	expr=$2
+	n=$((n + 1))
+	mkdir -p "$WORK/$id"
+	cp "$ROOT/$SRC" "$WORK/$id/cons.c"
+	perl -0pi -e "$expr" "$WORK/$id/cons.c"
+	if cmp -s "$ROOT/$SRC" "$WORK/$id/cons.c"; then
+		echo "$id: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	if ! build_cons "$WORK/$id/cons.c" "$WORK/$id/test"; then
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+		return
+	fi
+	if run_cases "$WORK/$id/test" "$WORK/$id/run.log"; then
+		echo "$id: SURVIVED"
+		survived=$((survived + 1))
+	else
+		echo "$id: KILLED ($(grep -c '^FAIL' "$WORK/$id/run.log") failures: $(grep -o '^FAIL T[0-9]' "$WORK/$id/run.log" | sort -u | tr '\n' ' '))"
+	fi
+}
+
+# M1: abandon (what hal_cpu_park calls) gives up nothing.
+mutate M1 's/while \(\(uint32_t\)observed != 0 && \(uint32_t\)\(observed >> 32\) == cpu\) \{/while (0) {/'
+# M2: the lockless mark is not sticky (a later wait waits for the bound again).
+mutate M2 's/\tif \(__atomic_load_n\(&console_output_lockless, __ATOMIC_ACQUIRE\) != 0\)\n\t\treturn 1;\n//'
+# M3: the bound is never reached.
+mutate M3 's/if \(\*spins >= CONSOLE_FATAL_WAIT_SPINS\)\n\t\treturn 1;//; s/return now - \*start >= CONSOLE_FATAL_WAIT_TSC;/return 0;/'
+# M4: the wait is bounded without a fatal mark.
+mutate M4 's/__atomic_load_n\(&console_output_fatal,\n\t\t\t    __ATOMIC_ACQUIRE\) != 0 &&\n\t\t\t    //'
+# M5: an unowned token's end still releases (takes) the ownership word.
+mutate M5 's/if \(token\.unowned\) \{/if (0) {/'
+# M6: abandon clears the console whoever holds it.
+mutate M6 's/while \(\(uint32_t\)observed != 0 && \(uint32_t\)\(observed >> 32\) == cpu\) \{/while ((uint32_t)observed != 0) {/'
+
+echo "mutations: $n run, $survived survived"
+[ "$survived" = 0 ]

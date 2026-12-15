@@ -12,6 +12,7 @@
 #include <hal/hal.h>
 #include <uapi/errno.h>
 #include "int.h"
+#include "bsp.h"
 #include "int-class.h"
 #include "nmi.h"
 #include "task.h"
@@ -382,6 +383,8 @@ handle_fault(
 		if (!guard_hit && vector == INT_DOUBLE_FAULT)
 			guard_hit = amd64_stack_guard_contains((uintptr_t)frame->rsp);
 		if (guard_hit) {
+			/* Bounds the console waits of the report (BUG-887). */
+			pcat_cons_output_fatal();
 			hal_printf("amd64 kernel stack overflow v=%u rip=%08X:%08X rsp=%08X:%08X cr2=%08X:%08X\n",
 				   (uint32_t)vector,
 				   (uint32_t)(frame->rip >> 32),
@@ -408,6 +411,7 @@ handle_fault(
 		return;
 
 	/* Reports the complete unhandled fault before stopping the machine. */
+	pcat_cons_output_fatal();
 	hal_printf(
 		"amd64 fault v=%u rip=%08X:%08X err=%08X cr2=%08X:%08X\n",
 		(uint32_t)vector,

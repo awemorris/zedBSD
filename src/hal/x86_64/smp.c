@@ -13,6 +13,7 @@
 
 #include <hal/hal.h>
 #include "asm.h"
+#include "bsp.h"
 #include "descriptor.h"
 #include "int.h"
 #include "percpu.h"
@@ -413,6 +414,12 @@ void __attribute__((noreturn))
 hal_cpu_park(
 	void)
 {
+	/*
+	 * Gives up the console ownership first: this CPU never runs again, and
+	 * a CPU waiting for the console would wait for ever (BUG-887).
+	 */
+	pcat_cons_output_abandon();
+
 	/* Stops the local tick and disables local interrupts. */
 	amd64_lapic_timer_stop();
 	(void)hal_irq_disable();
@@ -436,6 +443,7 @@ hal_cpu_panic_all(
 	}
 
 	/* Early boot has no safe peer broadcast; stop the calling CPU locally. */
+	pcat_cons_output_abandon();
 	(void)hal_irq_disable();
 	for (;;)
 		asm_hlt();

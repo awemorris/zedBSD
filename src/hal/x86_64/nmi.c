@@ -91,6 +91,8 @@ amd64_nmi_handle(
 
 	/* Stops the machine for a chipset error, saying where it hit. */
 	if (action == AMD64_NMI_ACTION_FATAL) {
+		/* Bounds the console waits of the report (BUG-887). */
+		pcat_cons_output_fatal();
 		hal_printf("amd64 NMI cpu=%u reason=%02X rip=%08X:%08X cs=%04X\n",
 			   (uint32_t)cpu,
 			   (uint32_t)reason,
