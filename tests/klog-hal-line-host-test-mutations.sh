@@ -21,7 +21,6 @@ mutate() {
 	id=$1
 	expr=$2
 	n=$((n + 1))
-	rm -rf "${WORK:?}/$id"
 	mkdir -p "$WORK/$id/src/kern" "$WORK/$id/include/kern" "$WORK/$id/tests"
 	cp "$ROOT/include/kern/klog-hal-line.h" "$WORK/$id/include/kern/klog-hal-line.h"
 	cp "$ROOT/$SRC" "$WORK/$id/$SRC"
