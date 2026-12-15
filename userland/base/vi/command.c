@@ -45,6 +45,8 @@ enum char_class {
  * stops before it.  keep_column says that the movement went up or down
  * and the cursor should keep aiming at the column it had.  jump says that
  * the movement is one a later return to the place before it should undo.
+ * has_range is set when an operator acts on the range from range_start to
+ * range_end instead of the one between the cursor and the target.
  */
 struct motion {
 	struct vi_position target;
@@ -52,6 +54,9 @@ struct motion {
 	int inclusive;
 	int keep_column;
 	int jump;
+	int has_range;
+	struct vi_position range_start;
+	struct vi_position range_end;
 };
 
 static int read_count(struct vi_editor *editor, int key, unsigned long *count, int *has_count);
@@ -68,7 +73,9 @@ static void motion_buffer_end(struct vi_editor *editor, int for_operator, struct
 static int motion_word_end(struct vi_editor *editor, unsigned long count, int big, struct motion *motion);
 static int motion_word_backward(struct vi_editor *editor, unsigned long count, int big, struct motion *motion);
 static int motion_find(struct vi_editor *editor, int key, unsigned long count, int repeat, struct motion *motion);
-static int motion_search(struct vi_editor *editor, int key, unsigned long count, struct motion *motion);
+static int motion_search(struct vi_editor *editor, int key, unsigned long count, int for_operator, struct motion *motion);
+static int motion_mark(struct vi_editor *editor, int key, int for_operator, struct motion *motion);
+static int mark_range(struct vi_editor *editor, struct motion *motion);
 static int motion_vertical(struct vi_editor *editor, size_t line, struct motion *motion);
 static int motion_structure(struct vi_editor *editor, int key, unsigned long count, int for_operator, struct motion *motion);
 static void motion_bar(struct vi_editor *editor, unsigned long count, struct motion *motion);
@@ -90,7 +97,16 @@ static void command_toggle_case(struct vi_editor *editor, unsigned long count);
 static void command_ex_mode(struct vi_editor *editor);
 static void command_undo(struct vi_editor *editor, unsigned long count, int forward);
 static void command_repeat(struct vi_editor *editor, unsigned long count, int has_count);
-static void command_page(struct vi_editor *editor, int key, unsigned long count);
+static void command_page(struct vi_editor *editor, int key, unsigned long count, int has_count);
+static void command_scroll_line(struct vi_editor *editor, int key, unsigned long count);
+static void command_z(struct vi_editor *editor, unsigned long count, int has_count);
+static void command_mark(struct vi_editor *editor);
+static int scroll_screen(struct vi_editor *editor, size_t line, int has_line, int key, size_t *cursor_line);
+static void scroll_place(struct vi_editor *editor, size_t top);
+static size_t scroll_top_for_bottom(struct vi_editor *editor, size_t last);
+static void cursor_to_line(struct vi_editor *editor, size_t line);
+static void show_output(struct vi_editor *editor);
+static int wait_return(struct vi_editor *editor);
 static void command_open(struct vi_editor *editor, int above);
 static void command_line(struct vi_editor *editor);
 static void command_ex_mode(struct vi_editor *editor);
@@ -250,7 +266,17 @@ vi_command(
 	case VI_KEY_CONTROL_U:
 	case VI_KEY_PAGE_UP:
 	case VI_KEY_PAGE_DOWN:
-		command_page(editor, key, count);
+		command_page(editor, key, count, has_count);
+		break;
+	case VI_KEY_CONTROL_E:
+	case VI_KEY_CONTROL_Y:
+		command_scroll_line(editor, key, count);
+		break;
+	case 'z':
+		command_z(editor, count, has_count);
+		break;
+	case 'm':
+		command_mark(editor);
 		break;
 	case VI_KEY_CONTROL_L:
 		/* Clears the terminal and draws everything again. */
@@ -277,6 +303,14 @@ vi_command(
 			vi_bell(editor);
 			break;
 		}
+
+		/* A movement that goes far leaves the place it started from as the previous context. */
+		if (moved.jump == 1)
+			vi_context_save(editor);
+		else if (moved.jump == 2 && moved.target.line != editor->cursor.line)
+			vi_context_save(editor);
+		else if (moved.jump == 3 && (moved.target.line != editor->cursor.line || moved.target.offset != editor->cursor.offset))
+			vi_context_save(editor);
 
 		/* Moves the cursor. */
 		editor->cursor = moved.target;
@@ -1416,20 +1450,33 @@ motion_find(
 	return 0;
 }
 
-/* Moves to a match of a pattern with /, ?, n or N. */
+/*
+ * Moves to a match of a pattern with /, ?, n or N.
+ *
+ * A search typed with a closing delimiter moves by lines, from the line of
+ * the match by the offset that follows, or runs a z command on that line.
+ * n and N use the offset of the last search.
+ */
 static int
 motion_search(
 	struct vi_editor *editor,
 	int key,
 	unsigned long count,
+	int for_operator,
 	struct motion *motion)
 {
+	struct vi_search_offset offset;
 	struct vi_position position;
+	struct vi_line *line;
+	char pattern[VI_INPUT_LENGTH];
+	size_t target_line;
+	size_t cursor_line;
+	size_t amount;
 	int backward;
 	int accepted;
 	int status;
 
-	/* / and ? read a new pattern; an empty one reuses the last. */
+	/* / and ? read a new pattern and the offset after it; an empty pattern reuses the last. */
 	if (key == '/' || key == '?') {
 		backward = 0;
 		if (key == '?')
@@ -1437,10 +1484,17 @@ motion_search(
 		accepted = vi_read_line(editor, (char)key);
 		if (!accepted)
 			return -2;
-		status = vi_search_set(editor, editor->input, backward);
+		status = vi_search_parse(editor->input, key, pattern, sizeof(pattern), &offset);
+		if (status != 0) {
+			vi_message(editor, "Bad search pattern or offset");
+			return -2;
+		}
+
+		status = vi_search_set(editor, pattern, backward);
 		if (status != 0)
 			return -2;
-	} else if (!editor->search_compiled) {
+		editor->search_offset = offset;
+	} else if (editor->last_pattern == NULL) {
 		vi_message(editor, "No previous pattern");
 		return -2;
 	}
@@ -1463,10 +1517,192 @@ motion_search(
 		count--;
 	}
 
-	/* Tells where the movement ends. */
-	motion->target = position;
+	/* Without an offset the movement ends on the match, by characters. */
+	offset = editor->search_offset;
+	motion->jump = 3;
+	if (!offset.present) {
+		motion->target = position;
+		return 0;
+	}
+
+	/* A z command shows the line of the match and puts the cursor on it; an operator cannot act on that. */
+	if (offset.z) {
+		if (for_operator)
+			return -1;
+		if (offset.z_has_window && offset.z_window > 0)
+			editor->options.window = (long)offset.z_window;
+		key = VI_KEY_RETURN;
+		if (offset.z_key != 0)
+			key = offset.z_key;
+		status = scroll_screen(editor, position.line, 1, key, &cursor_line);
+		if (status != 0)
+			return -1;
+		motion->target.line = cursor_line;
+		motion->target.offset = first_nonblank(line_at(editor, cursor_line));
+		motion->linewise = 1;
+		return 0;
+	}
+
+	/* The movement ends on a line the offset away from the match, taking whole lines. */
+	if (offset.lines < 0) {
+		amount = (size_t)(-offset.lines);
+		if (amount > position.line)
+			return -1;
+		target_line = position.line - amount;
+	} else {
+		amount = (size_t)offset.lines;
+		target_line = position.line + amount;
+		if (target_line >= editor->buffer.count)
+			return -1;
+	}
+
+	line = line_at(editor, target_line);
+	motion->target.line = target_line;
+	motion->target.offset = first_nonblank(line);
+	motion->linewise = 1;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Moves to a mark with ' (the first character of its line) or ` (its
+ * place).  Returns 0 with the motion, or -1 when the mark is not set or
+ * its line is gone.
+ */
+static int
+motion_mark(
+	struct vi_editor *editor,
+	int key,
+	int for_operator,
+	struct motion *motion)
+{
+	struct vi_position at;
+	struct vi_line *line;
+	int name;
+	int status;
+
+	/* Reads the name of the mark. */
+	name = vi_editor_key(editor);
+	if (name == VI_KEY_STOP)
+		return -1;
+
+	/* Finds the place of the mark. */
+	status = vi_mark_get(editor, name, &at);
+	if (status != 0)
+		return -1;
+	if (at.line >= editor->buffer.count)
+		return -1;
+	line = line_at(editor, at.line);
+
+	/* ' goes to the first character of the line of the mark, taking whole lines. */
+	if (key == '\'') {
+		motion->target.line = at.line;
+		motion->target.offset = first_nonblank(line);
+		motion->linewise = 1;
+		motion->jump = 2;
+		return 0;
+	}
+
+	/* ` goes to the place of the mark, or to the first character when the line has no character there. */
+	motion->target = at;
+	if (at.offset >= line->length)
+		motion->target.offset = first_nonblank(line);
+	motion->jump = 3;
+
+	/* An operator takes the text between the cursor and the mark by rules that depend on where they are. */
+	if (for_operator) {
+		status = mark_range(editor, motion);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Works out the text an operator acts on when the movement is to a place
+ * of a mark: none when the cursor is on the mark, whole lines when the
+ * first place is at or before the first character of its line and the
+ * second is at the start of a line, the rest of the line when the second
+ * place is at or before the first character of its line, and otherwise
+ * the text between the places.  Returns 0 with the range in the motion,
+ * or -1 when there is none.
+ */
+static int
+mark_range(
+	struct vi_editor *editor,
+	struct motion *motion)
+{
+	struct vi_position first;
+	struct vi_position second;
+	struct vi_line *first_line;
+	struct vi_line *second_line;
+	size_t first_text;
+	size_t second_text;
+	int first_at_start;
+	int second_at_start;
+	int before;
+
+	/* The cursor on the mark has nothing between. */
+	if (editor->cursor.line == motion->target.line && editor->cursor.offset == motion->target.offset) {
+		return -1;
+	}
+
+	/* Puts the two places in order. */
+	first = editor->cursor;
+	second = motion->target;
+	before = position_before(second, first);
+	if (before) {
+		first = motion->target;
+		second = editor->cursor;
+	}
+
+	first_line = line_at(editor, first.line);
+	second_line = line_at(editor, second.line);
+
+	/* Where the text of each line starts. */
+	first_text = first_nonblank(first_line);
+	second_text = first_nonblank(second_line);
+
+	/* Whether the first place is at or before the first character of its line, or its line is empty. */
+	first_at_start = 0;
+	if (first_line->length == 0 || first.offset <= first_text)
+		first_at_start = 1;
+
+	/* Whether the second place starts its line, or its line is empty. */
+	second_at_start = 0;
+	if (second_line->length == 0 || second.offset == 0)
+		second_at_start = 1;
+
+	/* From a line start to a line start: the lines before the second place's line. */
+	motion->has_range = 1;
+	if (first_at_start && second_at_start && second.line > first.line) {
+		motion->linewise = 1;
+		motion->inclusive = 0;
+		motion->range_start.line = first.line;
+		motion->range_start.offset = 0;
+		motion->range_end.line = second.line - 1;
+		motion->range_end.offset = 0;
+		return 0;
+	}
+
+	/* A second place at the start of its text: the rest of the first place's line. */
+	if (second_line->length == 0 || second.offset <= second_text) {
+		motion->linewise = 0;
+		motion->inclusive = 1;
+		motion->range_start = first;
+		motion->range_end.line = first.line;
+		motion->range_end.offset = last_offset(first_line);
+		return 0;
+	}
+
+	/* Otherwise the text from the first place up to the second. */
+	motion->linewise = 0;
+	motion->inclusive = 0;
+	motion->range_start = first;
+	motion->range_end = second;
 	return 0;
 }
 
@@ -1773,6 +2009,7 @@ motion(
 		motion->target.line = index;
 		motion->target.offset = first_nonblank(line_at(editor, index));
 		motion->linewise = 1;
+		motion->jump = 2;
 		return 0;
 	case 'g':
 		/* gg: line count, or the first line without a count. */
@@ -1813,6 +2050,7 @@ motion(
 		motion->target.line = index;
 		motion->target.offset = first_nonblank(line_at(editor, index));
 		motion->linewise = 1;
+		motion->jump = 2;
 		return 0;
 	case 'f':
 	case 'F':
@@ -1828,7 +2066,11 @@ motion(
 	case '?':
 	case 'n':
 	case 'N':
-		status = motion_search(editor, key, count, motion);
+		status = motion_search(editor, key, count, for_operator, motion);
+		return status;
+	case '\'':
+	case '`':
+		status = motion_mark(editor, key, for_operator, motion);
 		return status;
 	default:
 		return -1;
@@ -2084,6 +2326,12 @@ operator(
 	if (reversed) {
 		start = moved.target;
 		end = editor->cursor;
+	}
+
+	/* A movement that works out its own range gives the ends itself. */
+	if (moved.has_range) {
+		start = moved.range_start;
+		end = moved.range_end;
 	}
 
 	/* An inclusive movement takes in the character at its end. */
@@ -2912,113 +3160,434 @@ command_repeat(
 	}
 }
 
-/* Scrolls by pages (CONTROL-F, CONTROL-B) or half pages (CONTROL-D, CONTROL-U). */
+/*
+ * Scrolls by pages (CONTROL-F, CONTROL-B) or by a number of lines
+ * (CONTROL-D, CONTROL-U).
+ *
+ * A page is the window option less two lines, count times.  CONTROL-D and
+ * CONTROL-U take their own count, which the next ones use again, or the
+ * scroll option.
+ */
 static void
 command_page(
 	struct vi_editor *editor,
 	int key,
-	unsigned long count)
+	unsigned long count,
+	int has_count)
 {
 	size_t last_line;
 	size_t step;
 	size_t text_rows;
+	size_t window;
+	size_t old_top;
+	size_t old_bottom;
+	size_t new_top;
+	size_t new_bottom;
+	size_t line;
+	size_t shown;
 
-	/* Finds the last line, and how many rows show text. */
+	/* Finds the last line, how many rows show text, and the size of a page. */
 	last_line = editor->buffer.count - 1;
 	text_rows = (size_t)editor->terminal.rows - 1;
+	window = 0;
+	if (editor->options.window > 0)
+		window = (size_t)editor->options.window;
+	old_top = editor->top;
+	old_bottom = vi_screen_bottom_for(editor, old_top);
 
 	/* Chooses the direction and the size of the step. */
 	switch (key) {
 	case VI_KEY_CONTROL_F:
 	case VI_KEY_PAGE_DOWN:
-		/* A page forward starts at the last line the screen showed whole. */
-		if (editor->bottom >= last_line) {
+		/* A page forward needs a last line that is not on the screen yet. */
+		if (old_bottom >= last_line) {
 			vi_bell(editor);
 			return;
 		}
 
-		/* A page is the lines the screen showed whole, at least one. */
-		step = editor->bottom - editor->top;
-		if (step == 0)
-			step = 1;
-		editor->top += step * (size_t)count;
-		if (editor->top > last_line)
-			editor->top = last_line;
-		editor->top_skip = 0;
-		editor->cursor.line = editor->top;
+		/* A small window goes to the line after the screen; otherwise count pages of window less two lines. */
+		if (window < 3)
+			new_top = old_bottom + 1;
+		else
+			new_top = old_top + (size_t)count * (window - 2);
+		if (new_top > last_line)
+			new_top = last_line;
+		scroll_place(editor, new_top);
+		new_bottom = editor->bottom;
+
+		/* The cursor goes to the top when no line of the old screen stays, otherwise down by the lines that came in. */
+		if (new_top > old_bottom) {
+			line = new_top;
+		} else {
+			shown = new_bottom - old_bottom;
+			line = editor->cursor.line + shown;
+			if (line < new_top)
+				line = new_top;
+			if (line > new_bottom)
+				line = new_bottom;
+		}
+
+		editor->cursor.line = line;
 		break;
 	case VI_KEY_CONTROL_B:
 	case VI_KEY_PAGE_UP:
-		/* A page back keeps two lines of the old screen. */
-		if (editor->top == 0) {
+		/* A page back needs lines above the screen. */
+		if (old_top == 0) {
 			vi_bell(editor);
 			return;
 		}
 
-		/* A page is the screen less two lines, at least one. */
-		step = 1;
-		if (text_rows > 2)
-			step = text_rows - 2;
-		step = step * (size_t)count;
-		if (editor->top > step)
-			editor->top -= step;
-		else
-			editor->top = 0;
-		editor->top_skip = 0;
-		editor->cursor.line = editor->top + text_rows - 2;
-		if (text_rows < 2)
-			editor->cursor.line = editor->top;
-		if (editor->cursor.line > last_line)
-			editor->cursor.line = last_line;
+		/* A small window ends the new screen on the line above the old one; otherwise count pages back. */
+		if (window < 3) {
+			new_top = scroll_top_for_bottom(editor, old_top - 1);
+		} else {
+			step = (size_t)count * (window - 2);
+			new_top = 0;
+			if (old_top > step)
+				new_top = old_top - step;
+		}
+
+		scroll_place(editor, new_top);
+		new_bottom = editor->bottom;
+
+		/* The cursor goes to the bottom when no line of the old screen stays, otherwise up by the lines that came in. */
+		if (new_bottom < old_top) {
+			line = new_bottom;
+		} else {
+			shown = old_top - new_top;
+			line = 0;
+			if (editor->cursor.line > shown)
+				line = editor->cursor.line - shown;
+			if (line < new_top)
+				line = new_top;
+			if (line > new_bottom)
+				line = new_bottom;
+		}
+
+		editor->cursor.line = line;
 		break;
 	case VI_KEY_CONTROL_D:
-		/* Half a page down, or count lines. */
+		/* The last line cannot go further down. */
 		if (editor->cursor.line >= last_line) {
 			vi_bell(editor);
 			return;
 		}
 
-		/* A half page is half the rows, or count lines. */
-		step = text_rows / 2;
-		if (count > 1)
-			step = (size_t)count;
+		/* A count is kept for the next CONTROL-D and CONTROL-U; without one the kept count, or the scroll option, is used. */
+		if (has_count)
+			editor->scroll_count = (size_t)count;
+		step = editor->scroll_count;
+		if (step == 0 && editor->options.scroll > 0)
+			step = (size_t)editor->options.scroll;
+		if (step == 0)
+			step = text_rows / 2;
 		if (step == 0)
 			step = 1;
+
+		/* The cursor and the top of the screen both move down. */
 		editor->cursor.line += step;
 		if (editor->cursor.line > last_line)
 			editor->cursor.line = last_line;
-		editor->top += step;
-		if (editor->top > editor->cursor.line)
-			editor->top = editor->cursor.line;
-		editor->top_skip = 0;
+		new_top = editor->top + step;
+		if (new_top > editor->cursor.line)
+			new_top = editor->cursor.line;
+		scroll_place(editor, new_top);
 		break;
 	default:
-		/* Half a page up, or count lines. */
+		/* The first line cannot go further up. */
 		if (editor->cursor.line == 0) {
 			vi_bell(editor);
 			return;
 		}
 
-		/* A half page is half the rows, or count lines. */
-		step = text_rows / 2;
-		if (count > 1)
-			step = (size_t)count;
+		/* The count is kept and used as for CONTROL-D. */
+		if (has_count)
+			editor->scroll_count = (size_t)count;
+		step = editor->scroll_count;
+		if (step == 0 && editor->options.scroll > 0)
+			step = (size_t)editor->options.scroll;
+		if (step == 0)
+			step = text_rows / 2;
 		if (step == 0)
 			step = 1;
+
+		/* The cursor and the top of the screen both move up. */
 		if (editor->cursor.line > step)
 			editor->cursor.line -= step;
 		else
 			editor->cursor.line = 0;
+		new_top = 0;
 		if (editor->top > step)
-			editor->top -= step;
-		else
-			editor->top = 0;
-		editor->top_skip = 0;
+			new_top = editor->top - step;
+		scroll_place(editor, new_top);
 		break;
 	}
 
 	/* The cursor goes to the first character of its new line. */
 	vi_cursor_first_nonblank(editor);
+}
+
+/* Scrolls the screen by lines with CONTROL-E (up) and CONTROL-Y (down), keeping the cursor on the screen. */
+static void
+command_scroll_line(
+	struct vi_editor *editor,
+	int key,
+	unsigned long count)
+{
+	size_t last_line;
+	size_t top;
+	size_t bottom;
+
+	last_line = editor->buffer.count - 1;
+
+	/* CONTROL-E shows later lines, which needs a last line that is not on the screen yet. */
+	if (key == VI_KEY_CONTROL_E) {
+		bottom = vi_screen_bottom_for(editor, editor->top);
+		if (bottom >= last_line) {
+			vi_bell(editor);
+			return;
+		}
+
+		/* The top moves down, not past the last line; a cursor above the new top goes to it. */
+		top = editor->top + (size_t)count;
+		if (top > last_line)
+			top = last_line;
+		scroll_place(editor, top);
+		if (editor->cursor.line < top)
+			cursor_to_line(editor, top);
+		return;
+	}
+
+	/* CONTROL-Y shows earlier lines, which needs lines above the screen. */
+	if (editor->top == 0 && editor->top_skip == 0) {
+		vi_bell(editor);
+		return;
+	}
+
+	/* The top moves up, not past the first line; a cursor below the new bottom goes to it. */
+	top = 0;
+	if (editor->top > (size_t)count)
+		top = editor->top - (size_t)count;
+	scroll_place(editor, top);
+	if (editor->cursor.line > editor->bottom)
+		cursor_to_line(editor, editor->bottom);
+}
+
+/*
+ * Runs the z command: puts a line at the top, middle or bottom of the
+ * screen, or shows the next or the previous screen, and puts the cursor
+ * on the first character of a line.
+ *
+ * A count before z names the line; a number after it is the new size of
+ * the window.
+ */
+static void
+command_z(
+	struct vi_editor *editor,
+	unsigned long count,
+	int has_count)
+{
+	size_t line;
+	size_t cursor_line;
+	unsigned long window;
+	int has_window;
+	int key;
+	int status;
+
+	/* The line is the one the count names, or the cursor's. */
+	line = editor->cursor.line;
+	if (has_count) {
+		line = (size_t)count - 1;
+		if (line > editor->buffer.count - 1)
+			line = editor->buffer.count - 1;
+	}
+
+	/* Reads the new window size, when the key is a number, then the key that says where the line goes. */
+	key = vi_editor_key(editor);
+	window = 0;
+	has_window = 0;
+	while (key >= '0' && key <= '9') {
+		window = window * 10 + (unsigned long)(key - '0');
+		if (window > VI_COUNT_LIMIT)
+			window = VI_COUNT_LIMIT;
+		has_window = 1;
+		key = vi_editor_key(editor);
+	}
+
+	if (key == VI_KEY_STOP)
+		return;
+
+	/* A window size that was typed becomes the window option. */
+	if (has_window && window > 0)
+		editor->options.window = (long)window;
+
+	/* Places the screen, or rings for a key that places nothing. */
+	status = scroll_screen(editor, line, has_count, key, &cursor_line);
+	if (status != 0) {
+		vi_bell(editor);
+		return;
+	}
+
+	/* Going to another line leaves the line the cursor was on as the previous context. */
+	if (cursor_line != editor->cursor.line)
+		vi_context_save(editor);
+	editor->cursor.line = cursor_line;
+	editor->cursor.offset = 0;
+	vi_cursor_first_nonblank(editor);
+}
+
+/*
+ * Moves the top of the screen the way a z key says, for a line.
+ *
+ * Returns 0 with the line the cursor goes to, or -1 for a key that is no
+ * z key or a screen that cannot be shown.
+ */
+static int
+scroll_screen(
+	struct vi_editor *editor,
+	size_t line,
+	int has_line,
+	int key,
+	size_t *cursor_line)
+{
+	struct vi_position saved;
+	size_t top;
+	size_t bottom;
+	size_t target;
+
+	/* The line goes to the top, the middle or the bottom of the screen, or the screens before and after are shown. */
+	target = line;
+	switch (key) {
+	case VI_KEY_RETURN:
+	case VI_KEY_NEWLINE:
+		top = line;
+		break;
+	case '.':
+		/* The middle: the same place the screen centers a far line at. */
+		saved = editor->cursor;
+		editor->cursor.line = line;
+		editor->cursor.offset = 0;
+		vi_screen_center(editor);
+		top = editor->top;
+		editor->cursor = saved;
+		break;
+	case '-':
+		top = scroll_top_for_bottom(editor, line);
+		break;
+	case '+':
+		/* With a line this is the same as a return; without one the next screen is shown. */
+		if (has_line) {
+			top = line;
+			break;
+		}
+
+		bottom = vi_screen_bottom_for(editor, editor->top);
+		if (bottom + 1 >= editor->buffer.count)
+			return -1;
+		top = bottom + 1;
+		target = top;
+		break;
+	case '^':
+		/* The screen before the one that starts at the line, or before the one shown. */
+		if (has_line) {
+			top = 0;
+			if (line > 0)
+				top = scroll_top_for_bottom(editor, line - 1);
+		} else {
+			top = 0;
+			if (editor->top > 0)
+				top = scroll_top_for_bottom(editor, editor->top - 1);
+		}
+
+		scroll_place(editor, top);
+		*cursor_line = editor->bottom;
+		return 0;
+	default:
+		return -1;
+	}
+
+	/* Shows the screen from the top that was found. */
+	scroll_place(editor, top);
+	*cursor_line = target;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Puts the top of the screen at a line, and notes the last line then shown whole. */
+static void
+scroll_place(
+	struct vi_editor *editor,
+	size_t top)
+{
+	/* The screen starts at the line itself. */
+	editor->top = top;
+	editor->top_skip = 0;
+
+	/* The last line shown whole is what H, L and the page keys need before the next draw. */
+	editor->bottom = vi_screen_bottom_for(editor, top);
+}
+
+/* Finds the top of the screen that ends with a line, or the first line when the line is near the start. */
+static size_t
+scroll_top_for_bottom(
+	struct vi_editor *editor,
+	size_t last)
+{
+	size_t top;
+	size_t bottom;
+
+	/* Moves the top up while the screen from the line above still holds the line. */
+	top = last;
+	while (top > 0) {
+		bottom = vi_screen_bottom_for(editor, top - 1);
+		if (bottom < last)
+			break;
+		top--;
+	}
+
+	/* Succeeded: the top. */
+	return top;
+}
+
+/* Puts the cursor on a line, on the column it was on. */
+static void
+cursor_to_line(
+	struct vi_editor *editor,
+	size_t line)
+{
+	struct vi_line *old_line;
+	struct vi_line *new_line;
+	size_t column;
+
+	/* Keeps the screen column of the cursor, as the movements up and down do. */
+	old_line = line_at(editor, editor->cursor.line);
+	column = vi_text_column(old_line->text, old_line->length, editor->cursor.offset);
+	new_line = line_at(editor, line);
+	editor->cursor.line = line;
+	editor->cursor.offset = vi_text_offset_at_column(new_line->text, new_line->length, column);
+}
+
+/* Names a place of the cursor's line with m: a to z, or the previous context with ` or '. */
+static void
+command_mark(
+	struct vi_editor *editor)
+{
+	int name;
+
+	/* Reads the name. */
+	name = vi_editor_key(editor);
+	if (name == VI_KEY_STOP)
+		return;
+
+	/* Only letters from a to z, and the previous context, can be named. */
+	if ((name < 'a' || name > 'z') && name != '`' && name != '\'') {
+		vi_bell(editor);
+		return;
+	}
+
+	/* The mark is the cursor's place. */
+	vi_mark_set(editor, name, editor->cursor);
 }
 
 /* Opens a new line below the cursor's (o) or above it (O) and inserts there. */
@@ -3103,8 +3672,115 @@ command_line(
 	if (!accepted)
 		return;
 
-	/* Runs the typed command. */
+	/* Runs the typed command, keeping what it writes. */
+	ex_string_free(&editor->output);
+	editor->output_count = 0;
 	vi_ex_command(editor, editor->input);
+
+	/* Output of more than a line is shown on the screen until a key is typed. */
+	show_output(editor);
+}
+
+/*
+ * Shows the lines a command wrote, when there are several, over the
+ * bottom of the screen, and waits for a key.
+ *
+ * A : typed at the prompt goes on to the next command; any other key goes
+ * back to the screen.  One line is the message, which needs no wait.
+ */
+static void
+show_output(
+	struct vi_editor *editor)
+{
+	const char *text;
+	const char *end;
+	size_t skip;
+	size_t shown;
+	size_t number;
+	size_t length;
+	size_t rows;
+	size_t row;
+	size_t columns;
+	int key;
+
+	/* A command that wrote nothing or one line leaves the screen as it is. */
+	if (editor->output_count < 2) {
+		ex_string_free(&editor->output);
+		editor->output_count = 0;
+		return;
+	}
+
+	/* Shows the last lines that fit above the prompt. */
+	rows = (size_t)editor->terminal.rows;
+	columns = (size_t)editor->terminal.columns;
+	shown = editor->output_count;
+	if (shown > rows - 1)
+		shown = rows - 1;
+	skip = editor->output_count - shown;
+
+	/* Skips the lines that do not fit. */
+	text = editor->output.data;
+	for (number = 0; number < skip; number++) {
+		end = strchr(text, '\n');
+		text = end + 1;
+	}
+
+	/* Writes each line on its row, cut to the width of the screen. */
+	row = rows - 1 - shown;
+	for (number = 0; number < shown; number++) {
+		end = strchr(text, '\n');
+		length = (size_t)(end - text);
+		length = vi_text_offset_at_column(text, length, columns - 1);
+		vi_terminal_move(&editor->terminal, (int)row, 0);
+		vi_terminal_command(&editor->terminal, editor->terminal.clear_line_string);
+		vi_terminal_put(&editor->terminal, text, length);
+		text = end + 1;
+		row++;
+	}
+
+	/* The prompt takes the last row. */
+	vi_terminal_move(&editor->terminal, (int)row, 0);
+	vi_terminal_command(&editor->terminal, editor->terminal.clear_line_string);
+	vi_terminal_put(&editor->terminal, "Press RETURN to continue", 24);
+	vi_terminal_flush(&editor->terminal);
+
+	/* Waits for the key; the lines are not needed after it. */
+	key = wait_return(editor);
+	ex_string_free(&editor->output);
+	editor->output_count = 0;
+	editor->message[0] = '\0';
+	vi_screen_invalidate(editor);
+
+	/* A colon goes on to the next command line. */
+	if (key == ':')
+		editor->pending_key = ':';
+}
+
+/* Waits for a key at the prompt that follows output, without drawing the screen over the output. */
+static int
+wait_return(
+	struct vi_editor *editor)
+{
+	int key;
+	int stop;
+
+	/* Reads from the terminal, handling the signals that arrive meanwhile. */
+	for (;;) {
+		stop = vi_signal_pending(editor);
+		if (stop)
+			return VI_KEY_STOP;
+
+		key = vi_terminal_read_key(&editor->terminal);
+		if (key == VI_KEY_STOP) {
+			editor->quit = 1;
+			editor->exit_status = 1;
+			return VI_KEY_STOP;
+		}
+
+		/* A key ends the wait; a signal only makes it look again. */
+		if (key >= 0)
+			return key;
+	}
 }
 
 /* Adds a key to the keys of the running command, for the . command. */

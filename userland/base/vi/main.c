@@ -181,8 +181,7 @@ main(
 	(void)ex_args_set(editor, 0, NULL);
 	free(editor->file_name);
 	ex_maps_free(editor);
-	if (editor->search_compiled)
-		regfree(&editor->search_regex);
+	ex_string_free(&editor->output);
 
 	/* Succeeded: 0 after a quit, 1 after a hangup, a termination or a failed script. */
 	return editor->exit_status;
@@ -575,6 +574,7 @@ start_buffer(
 		}
 
 		editor->empty = 1;
+		vi_context_save(editor);
 	}
 
 	/* ex tells what it read; a script does not. */

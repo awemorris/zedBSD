@@ -1253,7 +1253,7 @@ do_global(
 	editor->global_length = editor->buffer.count;
 	editor->global_hint = 0;
 	editor->in_global = 1;
-	editor->previous_context = ex_current_line(editor);
+	vi_context_save(editor);
 	failed = 0;
 	for (;;) {
 		status = global_next(editor, &index);

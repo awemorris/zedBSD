@@ -93,6 +93,7 @@
 #define VI_KEY_CONTROL_B 0x02
 #define VI_KEY_CONTROL_C 0x03
 #define VI_KEY_CONTROL_D 0x04
+#define VI_KEY_CONTROL_E 0x05
 #define VI_KEY_CONTROL_F 0x06
 #define VI_KEY_CONTROL_G 0x07
 #define VI_KEY_BACKSPACE 0x08
@@ -105,6 +106,7 @@
 #define VI_KEY_CONTROL_R 0x12
 #define VI_KEY_CONTROL_U 0x15
 #define VI_KEY_CONTROL_W 0x17
+#define VI_KEY_CONTROL_Y 0x19
 #define VI_KEY_CONTROL_Z 0x1a
 #define VI_KEY_ESCAPE 0x1b
 #define VI_KEY_ERASE 0x7f
@@ -167,6 +169,25 @@ struct vi_buffer {
 struct vi_position {
 	size_t line;
 	size_t offset;
+};
+
+/*
+ * A named place in the buffer, which follows the text as lines come and
+ * go.
+ *
+ * deleted is set while the line the mark was on is gone but the change
+ * that removed it can still be taken back; deleted_serial and
+ * deleted_index name that change (the group and the place in it), and
+ * deleted_relative says which of the removed lines the mark was on, so
+ * that taking the change back puts the mark on its line again.
+ */
+struct vi_mark {
+	struct vi_position at;
+	int set;
+	int deleted;
+	unsigned long deleted_serial;
+	size_t deleted_index;
+	size_t deleted_relative;
 };
 
 /*
@@ -263,6 +284,23 @@ struct vi_text_motion {
 	struct vi_position target;
 	int linewise;
 	int inclusive;
+};
+
+/*
+ * What follows the closing delimiter of a / or ? search: a number of lines
+ * from the line of the match, or a z command to run on that line.
+ *
+ * present is set when a delimiter ended the pattern, which makes the
+ * movement act on whole lines.  z_key is the character after z, or 0 when
+ * there is none.
+ */
+struct vi_search_offset {
+	int present;
+	long lines;
+	int z;
+	int z_key;
+	int z_has_window;
+	unsigned long z_window;
 };
 
 /*
@@ -452,6 +490,9 @@ struct ex_string {
 /* The most groups a match reports: the whole match and \1 to \9. */
 #define EX_GROUP_LIMIT 10U
 
+/* The most lines of output a typed : line keeps to show. */
+#define EX_OUTPUT_LINE_LIMIT 4096U
+
 /* The most addresses one ex command line keeps; earlier ones are dropped. */
 #define EX_ADDRESS_LIMIT 2
 
@@ -522,9 +563,12 @@ struct ex_command {
  *
  * The fields from ex_mode on belong to the ex commands.  ex_mode is set
  * while commands are read a line at a time with no screen; silent is the
- * -s option.  The marks hold line numbers, counted from 1, and mark_set
- * says which of them are set.  empty is set when the buffer, which always
- * holds a line, stands for a file with no line at all.  global_marks has
+ * -s option.  The marks are the named places a to z and context, the place
+ * the previous context commands return to.  scroll_count is the count the
+ * last CONTROL-D or CONTROL-U was given.  output holds the lines the ex
+ * commands of a typed : line wrote, one to a line, output_count of them.
+ * empty is set when the buffer, which always holds a line, stands for a
+ * file with no line at all.  global_marks has
  * one byte for each line of the buffer while a global command runs, 1 for
  * a line the command still has to visit.  feed points into the text of
  * the commands being run when they carry the lines that an append or an
@@ -562,9 +606,8 @@ struct vi_editor {
 	char input[VI_INPUT_LENGTH];
 	size_t input_length;
 	char input_prompt;
-	regex_t search_regex;
-	int search_compiled;
 	int search_backward;
+	struct vi_search_offset search_offset;
 	int find_key;
 	char find_text[8];
 	size_t find_length;
@@ -581,9 +624,11 @@ struct vi_editor {
 	int ex_visual;
 	int ex_failed;
 	int empty;
-	size_t marks[26];
-	unsigned char mark_set[26];
-	size_t previous_context;
+	struct vi_mark marks[26];
+	struct vi_mark context;
+	size_t scroll_count;
+	struct ex_string output;
+	size_t output_count;
 	char **args;
 	size_t arg_count;
 	size_t arg_index;
@@ -678,6 +723,7 @@ void vi_screen_invalidate(struct vi_editor *editor);
 void vi_screen_free(struct vi_editor *editor);
 void vi_screen_update(struct vi_editor *editor);
 void vi_screen_center(struct vi_editor *editor);
+size_t vi_screen_bottom_for(struct vi_editor *editor, size_t top);
 void vi_screen_configure(const struct vi_editor *editor);
 
 /* command.c */
@@ -694,6 +740,13 @@ size_t vi_indent_columns(const char *text, size_t length, long tabstop);
 size_t vi_indent_text(char *out, size_t size, size_t columns, long tabstop);
 size_t vi_indent_decrease(size_t columns, long shiftwidth);
 void vi_open_enter(struct vi_editor *editor);
+
+/* mark.c */
+void vi_mark_set(struct vi_editor *editor, int name, struct vi_position at);
+int vi_mark_get(struct vi_editor *editor, int name, struct vi_position *at);
+void vi_context_save(struct vi_editor *editor);
+void vi_marks_adjust(struct vi_editor *editor, const struct vi_change *change, int reverse, unsigned long serial, size_t index);
+void vi_marks_clear(struct vi_editor *editor);
 
 /* motion-text.c */
 int vi_motion_boundary(struct vi_editor *editor, enum vi_boundary kind, int forward, unsigned long count, int for_operator, struct vi_text_motion *result);
@@ -810,6 +863,7 @@ int ex_cmd_global(struct vi_editor *editor, struct ex_command *command);
 int ex_cmd_vglobal(struct vi_editor *editor, struct ex_command *command);
 
 /* search.c */
+int vi_search_parse(const char *input, int delimiter, char *pattern, size_t size, struct vi_search_offset *offset);
 int vi_search_set(struct vi_editor *editor, const char *pattern, int backward);
 int vi_search_find(struct vi_editor *editor, struct vi_position from, int backward, struct vi_position *found);
 

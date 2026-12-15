@@ -391,9 +391,7 @@ ex_marks_clear(
 	struct vi_editor *editor)
 {
 	/* No mark is set. */
-	memset(editor->mark_set, 0, sizeof(editor->mark_set));
-	memset(editor->marks, 0, sizeof(editor->marks));
-	editor->previous_context = 0;
+	vi_marks_clear(editor);
 }
 
 /*
@@ -479,6 +477,11 @@ ex_start_file(
 	free(editor->file_name);
 	editor->file_name = copy;
 	ex_marks_clear(editor);
+
+	/* The start of the file is the previous context. */
+	editor->cursor.line = 0;
+	editor->cursor.offset = 0;
+	vi_context_save(editor);
 
 	/* Line mode starts on the last line of the file. */
 	if (editor->ex_mode) {
@@ -771,8 +774,7 @@ ex_cmd_move(
 	size_t count;
 	size_t start;
 	size_t offset;
-	size_t saved_line[26];
-	unsigned char saved_set[26];
+	struct vi_mark saved[26];
 	int index;
 	int error;
 
@@ -809,12 +811,13 @@ ex_cmd_move(
 		return -1;
 	}
 
-	memset(saved_set, 0, sizeof(saved_set));
-	memset(saved_line, 0, sizeof(saved_line));
+	memset(saved, 0, sizeof(saved));
 	for (index = 0; index < 26; index++) {
-		if (editor->mark_set[index] && editor->marks[index] >= command->first && editor->marks[index] <= command->last) {
-			saved_set[index] = 1;
-			saved_line[index] = editor->marks[index] - command->first;
+		if (!editor->marks[index].set || editor->marks[index].deleted)
+			continue;
+		if (editor->marks[index].at.line + 1 >= command->first && editor->marks[index].at.line + 1 <= command->last) {
+			saved[index] = editor->marks[index];
+			saved[index].at.line -= command->first - 1;
 		}
 	}
 
@@ -840,10 +843,10 @@ ex_cmd_move(
 
 	/* The marks that were on the lines are on them again. */
 	for (index = 0; index < 26; index++) {
-		if (saved_set[index]) {
-			offset = saved_line[index];
-			editor->marks[index] = start + offset;
-			editor->mark_set[index] = 1;
+		if (saved[index].set) {
+			offset = saved[index].at.line;
+			editor->marks[index] = saved[index];
+			editor->marks[index].at.line = start - 1 + offset;
 		}
 	}
 
@@ -1108,6 +1111,7 @@ ex_cmd_mark(
 	struct ex_command *command)
 {
 	const char *position;
+	struct vi_position at;
 	int index;
 
 	/* The name is one lower-case letter. */
@@ -1120,10 +1124,13 @@ ex_cmd_mark(
 		return -1;
 	}
 
-	/* Records the line. */
+	/* Records the line, at its first character. */
 	index = *position - 'a';
-	editor->marks[index] = command->last;
-	editor->mark_set[index] = 1;
+	at.line = 0;
+	if (command->last > 0)
+		at.line = command->last - 1;
+	at.offset = 0;
+	vi_mark_set(editor, 'a' + index, at);
 
 	/* Succeeded. */
 	return 0;
@@ -1173,8 +1180,7 @@ ex_cmd_undo(
 	editor->undo_count = undo->count;
 	editor->undo_serial = undo->next_serial;
 
-	/* The lines may have changed under the marks. */
-	ex_marks_clear(editor);
+	/* The marks have moved with the lines. */
 	vi_cursor_clamp(editor);
 
 	/* Succeeded. */
@@ -1897,7 +1903,6 @@ ex_cmd_goto(
 	struct ex_command *command)
 {
 	size_t line;
-	size_t current;
 
 	/* An empty buffer has no line to go to. */
 	if (ex_line_count(editor) == 0) {
@@ -1910,8 +1915,7 @@ ex_cmd_goto(
 	if (line == 0) {
 		line = 1;
 	}
-	current = ex_current_line(editor);
-	editor->previous_context = current;
+	vi_context_save(editor);
 	ex_set_current(editor, line);
 
 	/* Line mode shows the line it went to. */
@@ -2380,6 +2384,9 @@ ex_cmd_recover(
 	editor->file_name = copy;
 	ex_marks_clear(editor);
 	editor->undo_forward = 0;
+	editor->cursor.line = 0;
+	editor->cursor.offset = 0;
+	vi_context_save(editor);
 	if (editor->ex_mode) {
 		ex_set_current(editor, ex_line_count(editor));
 	}
@@ -2391,7 +2398,7 @@ ex_cmd_recover(
 	return 0;
 }
 
-/* Moves the marks and the global marks after lines were put in at an index. */
+/* Moves the global marks after lines were put in at an index. */
 static int
 adjust_after_insert(
 	struct vi_editor *editor,
@@ -2399,14 +2406,6 @@ adjust_after_insert(
 	size_t count)
 {
 	unsigned char *grown;
-	size_t mark;
-
-	/* A mark below the new lines moves down. */
-	for (mark = 0; mark < 26; mark++) {
-		if (editor->mark_set[mark] && editor->marks[mark] > index) {
-			editor->marks[mark] += count;
-		}
-	}
 
 	/* The lines a global command still has to visit move too. */
 	if (editor->global_marks != NULL) {
@@ -2427,27 +2426,13 @@ adjust_after_insert(
 	return 0;
 }
 
-/* Moves the marks and the global marks after lines were taken out at an index. */
+/* Moves the global marks after lines were taken out at an index. */
 static void
 adjust_after_delete(
 	struct vi_editor *editor,
 	size_t index,
 	size_t count)
 {
-	size_t mark;
-
-	/* A mark on a removed line is gone; one below them moves up. */
-	for (mark = 0; mark < 26; mark++) {
-		if (!editor->mark_set[mark]) {
-			continue;
-		}
-		if (editor->marks[mark] > index && editor->marks[mark] <= index + count) {
-			editor->mark_set[mark] = 0;
-		} else if (editor->marks[mark] > index + count) {
-			editor->marks[mark] -= count;
-		}
-	}
-
 	/* The lines a global command still has to visit move too. */
 	if (editor->global_marks != NULL) {
 		memmove(editor->global_marks + index, editor->global_marks + index + count, editor->global_length - index - count);
