@@ -215,6 +215,14 @@ struct tcp_pending {
 	uint32_t rs_in_flight;
 	uint32_t rs_lost;
 	uint8_t rs_app_limited;
+	/*
+	 * The offset in the payload of the first byte of a tail that the
+	 * device or the pool refused on the entry's latest sending, which
+	 * went in pieces after the segment size was lowered below its length
+	 * (0: no tail is owed).  The output retry sends the bytes from there
+	 * (send_owed says some entry owes one).
+	 */
+	uint16_t owed_offset;
 };
 
 /*
@@ -620,6 +628,21 @@ struct tcp_socket {
 	 * Only the thread that set it moves the end of what was sent.
 	 */
 	unsigned send_flushing;
+	/*
+	 * Set while some sent entry may owe the tail of its latest sending
+	 * (struct tcp_pending's owed_offset): the output retry has those bytes
+	 * to send before the unsent entries.
+	 */
+	unsigned send_owed;
+	/*
+	 * The black hole fallback's count: blackhole_sequence is the oldest
+	 * unacknowledged byte the count is for, and blackhole_resends how
+	 * many times the timer resent from there and the device took the
+	 * resend.  An acknowledgement that moves SND.UNA starts the count
+	 * over.
+	 */
+	uint32_t blackhole_sequence;
+	unsigned blackhole_resends;
 	/*
 	 * Held by whichever thread builds a segment of the connection and
 	 * hands it to the device (tcp_output_segment), so that segments reach
