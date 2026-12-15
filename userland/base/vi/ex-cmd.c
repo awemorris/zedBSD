@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <signal.h>
 #include <unistd.h>
 #endif
 
@@ -1874,6 +1875,12 @@ ex_cmd_visual(
 		}
 	}
 
+	/* The visual command ends the open mode and draws the whole screen. */
+	if (editor->open_mode) {
+		editor->open_mode = 0;
+		vi_screen_invalidate(editor);
+	}
+
 	/* Line mode hands over to the screen; the screen is already there otherwise. */
 	if (editor->ex_mode) {
 		editor->ex_visual = 1;
@@ -1929,6 +1936,459 @@ ex_cmd_unsupported(
 
 	/* The command did not work. */
 	return -1;
+}
+
+/* Changes the directory the editor works in: chdir and cd. */
+int
+ex_cmd_chdir(
+	struct vi_editor *editor,
+	struct ex_command *command)
+{
+	const char *directory;
+	char *name;
+	size_t length;
+	int modified;
+	int result;
+
+	/* The directory is the argument, or the home directory. */
+	name = command->argument;
+	while (*name == ' ' || *name == '\t') {
+		name++;
+	}
+
+	length = strlen(name);
+	while (length > 0 && (name[length - 1] == ' ' || name[length - 1] == '\t')) {
+		length--;
+		name[length] = '\0';
+	}
+
+	directory = name;
+	if (length == 0) {
+		directory = getenv("HOME");
+		if (directory == NULL || directory[0] == '\0') {
+			ex_error(editor, "There is no home directory");
+			return -1;
+		}
+	}
+
+	/* Unwritten changes to a file with a relative name would be written to another place after the change. */
+	modified = is_modified(editor);
+	if (modified && !command->bang && editor->options.warn && editor->file_name != NULL && editor->file_name[0] != '/') {
+		ex_error(editor, "No write since last change (use ! to override)");
+		return -1;
+	}
+
+	/* Changes the directory. */
+#ifdef _WIN32
+	result = -1;
+#else
+	result = chdir(directory);
+#endif
+	if (result != 0) {
+		ex_error(editor, "%s: %s", directory, strerror(errno));
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Runs the shell of the shell option for the user to type commands to: shell. */
+int
+ex_cmd_shell(
+	struct vi_editor *editor,
+	struct ex_command *command)
+{
+#ifdef _WIN32
+	UNUSED_PARAMETER(command);
+
+	/* A shell is not available here. */
+	ex_error(editor, "The shell command is not available");
+	return -1;
+#else
+	struct ex_string line;
+	int status;
+	int error;
+
+	UNUSED_PARAMETER(command);
+
+	/* Builds the command line: the shell alone, with no input from a script. */
+	ex_string_init(&line);
+	error = append_quoted(&line, editor->options.shell);
+	if (error == 0 && editor->silent) {
+		error = ex_string_append(&line, " < /dev/null", 12);
+	}
+
+	if (error != 0) {
+		ex_string_free(&line);
+		ex_error(editor, "Out of memory");
+		return -1;
+	}
+
+	/* The screen goes to the shell, and comes back after it. */
+	ex_flush(editor);
+	if (!editor->ex_mode) {
+		vi_terminal_leave(&editor->terminal);
+	}
+
+	status = system(line.data);
+	ex_string_free(&line);
+	if (!editor->ex_mode) {
+		(void)vi_terminal_enter(&editor->terminal);
+		vi_terminal_measure(&editor->terminal);
+		vi_screen_invalidate(editor);
+	}
+
+	/* A shell that did not run is an error; its own status is not. */
+	if (status == -1) {
+		ex_error(editor, "The shell could not be run");
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+#endif
+}
+
+/* Stops the editor until the shell continues it: suspend and stop. */
+int
+ex_cmd_suspend(
+	struct vi_editor *editor,
+	struct ex_command *command)
+{
+#ifdef _WIN32
+	UNUSED_PARAMETER(command);
+
+	/* Not available here. */
+	ex_error(editor, "The suspend command is not available");
+	return -1;
+#else
+	int modified;
+	int result;
+
+	/* The autowrite option saves the changes first, unless the command is forced. */
+	modified = is_modified(editor);
+	if (!command->bang && editor->options.autowrite && modified && editor->file_name != NULL) {
+		result = vi_file_write(editor, NULL, 0);
+		if (result != 0) {
+			ex_error(editor, "%s", editor->message);
+			return -1;
+		}
+	}
+
+	/* The screen editor gives its terminal back and draws again when it continues. */
+	if (!editor->ex_mode) {
+		vi_suspend(editor);
+		return 0;
+	}
+
+	/* Line mode just stops with its whole process group. */
+	ex_flush(editor);
+	(void)kill(0, SIGTSTP);
+
+	/* Succeeded: the editor runs again. */
+	return 0;
+#endif
+}
+
+/* Writes the version: version. */
+int
+ex_cmd_version(
+	struct vi_editor *editor,
+	struct ex_command *command)
+{
+	UNUSED_PARAMETER(command);
+
+	/* One line of output. */
+	ex_write_line(editor, "Version zedBSD ex 1.0", 21);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Runs the text of a buffer as ex commands: @buffer and *buffer.
+ *
+ * An @ or a * as the name stands for the buffer that was run last.
+ */
+int
+ex_cmd_execute_buffer(
+	struct vi_editor *editor,
+	struct ex_command *command)
+{
+	const struct vi_register *buffer;
+	char *name;
+	char *text;
+	int letter;
+	int result;
+
+	/* The buffer is named by one letter. */
+	name = command->argument;
+	while (*name == ' ' || *name == '\t') {
+		name++;
+	}
+
+	letter = (unsigned char)name[0];
+	if (letter == '\0') {
+		ex_error(editor, "Usage: @ buffer");
+		return -1;
+	}
+
+	/* @ and * run the buffer run last. */
+	if (letter == '@' || letter == '*') {
+		letter = editor->last_buffer;
+		if (letter == 0) {
+			ex_error(editor, "No previous buffer to execute");
+			return -1;
+		}
+	}
+
+	/* Only the named buffers hold text to run. */
+	if (!((letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z'))) {
+		ex_error(editor, "The buffer name must be a letter");
+		return -1;
+	}
+
+	if (letter >= 'A' && letter <= 'Z') {
+		letter = letter - 'A' + 'a';
+	}
+
+	editor->last_buffer = letter;
+	buffer = register_find(editor, letter);
+	if (buffer->text == NULL || buffer->length == 0) {
+		ex_error(editor, "The buffer %c is empty", letter);
+		return -1;
+	}
+
+	/* Files and buffers that run each other stop at a depth. */
+	if ((size_t)editor->source_depth >= EX_SOURCE_DEPTH_LIMIT) {
+		ex_error(editor, "Buffers are nested too deeply");
+		return -1;
+	}
+
+	/* Runs a copy, as the commands may change the buffer. */
+	text = malloc(buffer->length + 1);
+	if (text == NULL) {
+		ex_error(editor, "Out of memory");
+		return -1;
+	}
+
+	memcpy(text, buffer->text, buffer->length);
+	text[buffer->length] = '\0';
+	editor->source_depth++;
+	result = ex_execute(editor, text, 1);
+	editor->source_depth--;
+	free(text);
+	if (result != 0) {
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Edits in the one line of the open mode: open.
+ *
+ * The line addressed becomes the current one, and a pattern between
+ * slashes puts the cursor at its first match in that line.
+ */
+int
+ex_cmd_open(
+	struct vi_editor *editor,
+	struct ex_command *command)
+{
+	struct ex_regex regex;
+	regmatch_t match[1];
+	struct vi_line *line;
+	const char *position;
+	char *end;
+	size_t length;
+	int result;
+	int found;
+
+	/* A buffer without a line has nothing to open. */
+	if (ex_line_count(editor) == 0) {
+		ex_error(editor, "No lines in the buffer");
+		return -1;
+	}
+
+	/* Goes to the line addressed. */
+	if (command->address_count > 0 && command->last > 0) {
+		ex_set_current(editor, command->last);
+	}
+
+	/* A pattern puts the cursor at the first match in the line. */
+	position = command->argument;
+	while (*position == ' ' || *position == '\t') {
+		position++;
+	}
+
+	if (*position == '/') {
+		position++;
+		end = strrchr(command->argument, '/');
+		length = strlen(position);
+		if (end != NULL && end >= position) {
+			length = (size_t)(end - position);
+		}
+
+		end = malloc(length + 1);
+		if (end == NULL) {
+			ex_error(editor, "Out of memory");
+			return -1;
+		}
+
+		memcpy(end, position, length);
+		end[length] = '\0';
+		result = ex_use_pattern(editor, end, &regex);
+		free(end);
+		if (result != 0) {
+			return -1;
+		}
+
+		line = &editor->buffer.lines[editor->cursor.line];
+		found = ex_re_match(&regex, line->text, line->length, 0, match, 1);
+		if (found == 0) {
+			editor->cursor.offset = (size_t)match[0].rm_so;
+			if (editor->cursor.offset > 0 && editor->cursor.offset >= line->length) {
+				editor->cursor.offset = line->length - 1;
+			}
+		} else {
+			ex_re_free(&regex);
+			ex_error(editor, "Pattern not found");
+			return -1;
+		}
+
+		ex_re_free(&regex);
+	} else if (*position != '\0') {
+		ex_error(editor, "Usage: open [/pattern/]");
+		return -1;
+	}
+
+	/* The screen takes over, as the one line of the open mode. */
+	vi_open_enter(editor);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Tags are not supported: tag. */
+int
+ex_cmd_tag(
+	struct vi_editor *editor,
+	struct ex_command *command)
+{
+	UNUSED_PARAMETER(command);
+
+	/* There is no tags file or ctags on this system yet. */
+	ex_error(editor, "Tags are not supported");
+	return -1;
+}
+
+/* Saves the buffer in a recovery file: preserve. */
+int
+ex_cmd_preserve(
+	struct vi_editor *editor,
+	struct ex_command *command)
+{
+	char path[PATH_MAX];
+	int error;
+
+	UNUSED_PARAMETER(command);
+
+	/* Writes the recovery file. */
+	error = vi_file_preserve(editor, path, sizeof(path));
+	if (error != 0) {
+		ex_error(editor, "Cannot preserve the file: %s", strerror(error));
+		return -1;
+	}
+
+	/* Says so. */
+	ex_info(editor, "File preserved.");
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Reads back the buffer of a file from its recovery file: recover. */
+int
+ex_cmd_recover(
+	struct vi_editor *editor,
+	struct ex_command *command)
+{
+	struct ex_string name;
+	char *copy;
+	char *old_name;
+	int changed;
+	int result;
+	int error;
+
+	/* Unwritten changes stop the command unless it is forced. */
+	result = prepare_to_leave(editor, command->bang);
+	if (result != 0) {
+		return -1;
+	}
+
+	/* The file is named by the argument, or is the current one. */
+	ex_string_init(&name);
+	error = expand_names(editor, command->argument, 0, &name, &changed);
+	if (error != 0) {
+		ex_string_free(&name);
+		return -1;
+	}
+
+	trim_blanks(name.data);
+	if (name.length == 0) {
+		if (editor->file_name == NULL) {
+			ex_string_free(&name);
+			ex_error(editor, "There is no file name");
+			return -1;
+		}
+
+		error = ex_string_append(&name, editor->file_name, strlen(editor->file_name));
+		if (error != 0) {
+			ex_string_free(&name);
+			ex_error(editor, "Out of memory");
+			return -1;
+		}
+	}
+
+	/* Replaces the buffer. */
+	error = vi_file_recover_named(editor, name.data);
+	if (error != 0) {
+		ex_string_free(&name);
+		ex_error(editor, "%s", editor->message);
+		return -1;
+	}
+
+	/* The buffer is now the file that was named; the old name becomes the alternate file. */
+	copy = strdup(name.data);
+	ex_string_free(&name);
+	if (copy == NULL) {
+		ex_error(editor, "Out of memory");
+		return -1;
+	}
+
+	old_name = editor->file_name;
+	if (old_name != NULL && strcmp(old_name, copy) != 0) {
+		free(editor->alternate_file);
+		editor->alternate_file = old_name;
+	} else {
+		free(old_name);
+	}
+
+	editor->file_name = copy;
+	ex_marks_clear(editor);
+	editor->undo_forward = 0;
+	if (editor->ex_mode) {
+		ex_set_current(editor, ex_line_count(editor));
+	}
+
+	/* Tells what was recovered. */
+	ex_info(editor, "%s", editor->message);
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Moves the marks and the global marks after lines were put in at an index. */
