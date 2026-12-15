@@ -15,6 +15,11 @@
  * reading and removing the file named by the caller's user ID, which it
  * hands to the caller with mode 0600.  The table to install is opened and
  * read with the caller's own rights, before root is taken back.
+ *
+ * The editor the -e option runs is started with every right of the program
+ * given up, user and group, saved IDs included, and works on a copy of the
+ * table in a file the caller owns.  Only after the editor has finished is
+ * the copy read, with the caller's rights, and installed like any other table.
  */
 
 #include "userland/base/common/allow.h"
@@ -22,10 +27,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pwd.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifndef CRON_SPOOL
@@ -38,11 +45,23 @@
 #define CRON_DENY "/etc/cron.deny"
 #endif
 
+/* The directory of the editor's file when TMPDIR is not an absolute path that fits. */
+#ifndef CRONTAB_TMP_FALLBACK
+#define CRONTAB_TMP_FALLBACK "/tmp"
+#endif
+
 /* The longest line a table may have, its end of line included. */
 #define CRONTAB_LINE_MAX 1024
 
 /* The largest table the command installs, so that one user cannot fill the spool's file system. */
 #define CRONTAB_SIZE_MAX (256 * 1024)
+
+/*
+ * The size of the buffer that holds the name of the editor's file.  The
+ * libc has no PATH_MAX, so the size is fixed here; a directory whose name
+ * does not fit is not used.
+ */
+#define CRONTAB_PATH_MAX 1024
 
 /*
  * The caller's user and group IDs, and the user ID the program runs with.
@@ -58,7 +77,9 @@ static int privilege_drop(void);
 static int privilege_raise(void);
 static int table_name(char *name, size_t size);
 static int spool_open(void);
-static int table_list(void);
+static int table_copy(int output, int missing_ok);
+static int table_edit(void);
+static void editor_run(const char *path, const struct sigaction *child_action);
 static int table_remove(void);
 static int table_read(FILE *input, char **text, size_t *size);
 static int table_install(const char *text, size_t size);
@@ -74,12 +95,17 @@ main(
 {
 	struct passwd *account;
 	const char *user;
+	const char *name;
 	FILE *input;
 	char *text;
 	size_t size;
 	int allowed;
+	int editing;
 	int listing;
 	int removing;
+	int modes;
+	int wrong;
+	int option;
 	int status;
 	int error;
 
@@ -93,9 +119,48 @@ main(
 		return 1;
 	}
 
-	/* Refuses more than one operand. */
-	if (argc > 2) {
-		fprintf(stderr, "usage: crontab [-l|-r|file]\n");
+	/* Reads which operation the options ask for: -e, -l or -r. */
+	editing = 0;
+	listing = 0;
+	removing = 0;
+	wrong = 0;
+	for (;;) {
+		option = getopt(argc, argv, "elr");
+		if (option == -1) {
+			break;
+		}
+
+		/* Takes the operation the option names, or notes an unknown option. */
+		if (option == 'e') {
+			editing = 1;
+		} else if (option == 'l') {
+			listing = 1;
+		} else if (option == 'r') {
+			removing = 1;
+		} else {
+			wrong = 1;
+		}
+	}
+
+	/* Refuses two operations at once. */
+	modes = editing + listing + removing;
+	if (modes > 1) {
+		wrong = 1;
+	}
+
+	/* Refuses an operation given together with a file. */
+	if (modes == 1 && argc - optind != 0) {
+		wrong = 1;
+	}
+
+	/* Refuses more than one file. */
+	if (argc - optind > 1) {
+		wrong = 1;
+	}
+
+	/* Refuses a command line that is none of the forms. */
+	if (wrong) {
+		fprintf(stderr, "usage: crontab [file]\n       crontab [-e|-l|-r]\n");
 		return 2;
 	}
 
@@ -124,32 +189,31 @@ main(
 		return 1;
 	}
 
-	/* Reads which operation the operand asks for: -l, -r or a file. */
-	listing = 1;
-	removing = 1;
-	if (argc == 2) {
-		listing = strcmp(argv[1], "-l");
-		removing = strcmp(argv[1], "-r");
-	}
-
 	/* Shows the caller's table, and reports whether it could. */
-	if (listing == 0) {
-		status = table_list();
+	if (listing) {
+		status = table_copy(STDOUT_FILENO, 0);
 		return status;
 	}
 
 	/* Removes the caller's table, and reports whether it could. */
-	if (removing == 0) {
+	if (removing) {
 		status = table_remove();
+		return status;
+	}
+
+	/* Lets the caller edit the table, and reports whether it was installed. */
+	if (editing) {
+		status = table_edit();
 		return status;
 	}
 
 	/* Opens the new table with the caller's rights, from the file named or the standard input. */
 	input = stdin;
-	if (argc == 2) {
-		input = fopen(argv[1], "r");
+	if (argc - optind == 1) {
+		name = argv[optind];
+		input = fopen(name, "r");
 		if (input == NULL) {
-			fprintf(stderr, "crontab: %s: %s\n", argv[1], strerror(errno));
+			fprintf(stderr, "crontab: %s: %s\n", name, strerror(errno));
 			return 1;
 		}
 	}
@@ -261,10 +325,16 @@ spool_open(
 	return descriptor;
 }
 
-/* Copies the caller's table to the standard output. */
+/*
+ * Copies the caller's table to a descriptor, with the caller's rights.
+ *
+ * A caller without a table is an error for -l.  For -e it is an empty
+ * table, and nothing is written.
+ */
 static int
-table_list(
-	void)
+table_copy(
+	int output,
+	int missing_ok)
 {
 	char name[32], buffer[4096];
 	ssize_t count;
@@ -304,6 +374,10 @@ table_list(
 	if (spool < 0)
 		return 1;
 	if (descriptor < 0) {
+		if (saved == ENOENT && missing_ok) {
+			/* A caller without a table has an empty one. */
+			return 0;
+		}
 		if (saved == ENOENT) {
 			fprintf(stderr, "crontab: no crontab for this user\n");
 		} else {
@@ -320,7 +394,7 @@ table_list(
 			break;
 
 		/* Stops at an output that cannot be written. */
-		error = write_all(STDOUT_FILENO, buffer, (size_t)count);
+		error = write_all(output, buffer, (size_t)count);
 		if (error != 0)
 			break;
 	}
@@ -330,7 +404,7 @@ table_list(
 	if (count < 0 || error != 0)
 		return 1;
 
-	/* Succeeded: the table has been shown. */
+	/* Succeeded: the table has been copied. */
 	return 0;
 }
 
@@ -384,6 +458,335 @@ table_remove(
 
 	/* Succeeded: the caller has no table any more. */
 	return 0;
+}
+
+/*
+ * Lets the caller edit the table with the editor the environment names.
+ *
+ * The table is copied to a file the caller owns, the editor works on that
+ * copy with none of the program's rights, and what it leaves is read back
+ * and installed like a table given as a file.  The old table is kept when
+ * anything goes wrong on the way, and the copy is removed on every path.
+ */
+static int
+table_edit(
+	void)
+{
+	struct sigaction ignore, child_action, interrupt_action, quit_action;
+	struct stat status;
+	char path[CRONTAB_PATH_MAX];
+	const char *directory;
+	FILE *input;
+	char *text;
+	size_t size;
+	pid_t editor;
+	pid_t waited;
+	int length;
+	int descriptor;
+	int created;
+	int interrupt_saved;
+	int quit_saved;
+	int wait_status;
+	int exited;
+	int exit_status;
+	int killed;
+	int regular;
+	int saved;
+	int result;
+	int error;
+
+	/* Starts with a failure, which only a table installed turns into success. */
+	result = 1;
+	created = 0;
+	interrupt_saved = 0;
+	quit_saved = 0;
+
+	/*
+	 * Takes the exit of a child back from a caller who ignored it, so
+	 * that the kernel does not reap the editor before it is waited for.
+	 */
+	memset(&ignore, 0, sizeof(ignore));
+	ignore.sa_handler = SIG_DFL;
+	sigemptyset(&ignore.sa_mask);
+	error = sigaction(SIGCHLD, &ignore, &child_action);
+	if (error != 0) {
+		fprintf(stderr, "crontab: cannot prepare to run the editor: %s; table not changed\n", strerror(errno));
+		return 1;
+	}
+
+	/* Chooses the directory of the copy: TMPDIR when it is an absolute path that fits, else the fallback directory. */
+	length = -1;
+	directory = getenv("TMPDIR");
+	if (directory != NULL && directory[0] == '/') {
+		length = snprintf(path, sizeof(path), "%s/crontab.XXXXXX", directory);
+	}
+
+	/* Falls back to the fallback directory when TMPDIR is not usable. */
+	if (length < 0 || (size_t)length >= sizeof(path)) {
+		snprintf(path, sizeof(path), "%s/crontab.XXXXXX", CRONTAB_TMP_FALLBACK);
+	}
+
+	/* Makes the copy with the caller's rights, private to the caller. */
+	descriptor = mkstemp(path);
+	if (descriptor < 0) {
+		fprintf(stderr, "crontab: cannot make a file for the editor: %s; table not changed\n", strerror(errno));
+		(void)sigaction(SIGCHLD, &child_action, NULL);
+		return 1;
+	}
+
+	/* Notes that the copy exists, so that every path from here removes it. */
+	created = 1;
+
+	/* Writes the table now in the spool, if any, into the copy. */
+	error = table_copy(descriptor, 1);
+	if (error != 0) {
+		(void)close(descriptor);
+		goto done;
+	}
+
+	/* Closes the copy so that the editor is the one to open it. */
+	error = close(descriptor);
+	if (error != 0) {
+		fprintf(stderr, "crontab: %s: %s; table not changed\n", path, strerror(errno));
+		goto done;
+	}
+
+	/* Starts the editor in a child, with nothing of the output buffered twice. */
+	(void)fflush(NULL);
+	editor = fork();
+	if (editor < 0) {
+		fprintf(stderr, "crontab: cannot run the editor: %s; table not changed\n", strerror(errno));
+		goto done;
+	}
+
+	/* Becomes the editor in the child, which does not come back. */
+	if (editor == 0) {
+		editor_run(path, &child_action);
+	}
+
+	/* Leaves the interrupt and quit keys to the editor while it runs. */
+	memset(&ignore, 0, sizeof(ignore));
+	ignore.sa_handler = SIG_IGN;
+	sigemptyset(&ignore.sa_mask);
+	error = sigaction(SIGINT, &ignore, &interrupt_action);
+	if (error == 0) {
+		interrupt_saved = 1;
+	}
+
+	/* Ignores the quit key in the same way. */
+	error = sigaction(SIGQUIT, &ignore, &quit_action);
+	if (error == 0) {
+		quit_saved = 1;
+	}
+
+	/* Waits for the editor to finish, whatever interrupts the wait. */
+	for (;;) {
+		waited = waitpid(editor, &wait_status, 0);
+		if (waited < 0 && errno == EINTR) {
+			continue;
+		}
+
+		/* The editor has been waited for, or the wait cannot succeed. */
+		break;
+	}
+
+	/* Keeps the reason a wait failed, which the calls below may overwrite. */
+	saved = errno;
+
+	/* Gives the interrupt key back as the caller had it. */
+	if (interrupt_saved) {
+		(void)sigaction(SIGINT, &interrupt_action, NULL);
+	}
+
+	/* Gives the quit key back as the caller had it. */
+	if (quit_saved) {
+		(void)sigaction(SIGQUIT, &quit_action, NULL);
+	}
+
+	/* Keeps the old table when the editor's end cannot be learned. */
+	if (waited < 0) {
+		fprintf(stderr, "crontab: cannot wait for the editor: %s; table not changed\n", strerror(saved));
+		goto done;
+	}
+
+	/* Keeps the old table when the editor was killed by a signal. */
+	killed = WIFSIGNALED(wait_status);
+	if (killed) {
+		fprintf(stderr, "crontab: editor killed by signal %d; table not changed\n", WTERMSIG(wait_status));
+		goto done;
+	}
+
+	/* Keeps the old table when the editor did not end of its own accord. */
+	exited = WIFEXITED(wait_status);
+	if (!exited) {
+		fprintf(stderr, "crontab: editor did not finish; table not changed\n");
+		goto done;
+	}
+
+	/* Keeps the old table when the editor reports a failure. */
+	exit_status = WEXITSTATUS(wait_status);
+	if (exit_status != 0) {
+		fprintf(stderr, "crontab: editor exited with status %d; table not changed\n", exit_status);
+		goto done;
+	}
+
+	/* Opens what the editor left, by its name because an editor may replace the file. */
+	descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+	if (descriptor < 0) {
+		fprintf(stderr, "crontab: %s: %s; table not changed\n", path, strerror(errno));
+		goto done;
+	}
+
+	/* Examines what was opened. */
+	error = fstat(descriptor, &status);
+	if (error != 0) {
+		fprintf(stderr, "crontab: %s: %s; table not changed\n", path, strerror(errno));
+		(void)close(descriptor);
+		goto done;
+	}
+
+	/* Refuses anything but a regular file that is the caller's and that nobody else may write. */
+	regular = S_ISREG(status.st_mode);
+	if (!regular ||
+	    status.st_uid != caller_uid ||
+	    (status.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+		fprintf(stderr, "crontab: %s: not a private regular file; table not changed\n", path);
+		(void)close(descriptor);
+		goto done;
+	}
+
+	/* Takes what was opened as a stream to read the table from. */
+	input = fdopen(descriptor, "r");
+	if (input == NULL) {
+		fprintf(stderr, "crontab: %s: %s; table not changed\n", path, strerror(errno));
+		(void)close(descriptor);
+		goto done;
+	}
+
+	/* Reads the whole table before the spool is touched. */
+	error = table_read(input, &text, &size);
+	(void)fclose(input);
+	if (error != 0) {
+		goto done;
+	}
+
+	/* Puts the table in the spool as the caller's. */
+	result = table_install(text, size);
+	free(text);
+
+done:
+	/* Removes the copy, whether or not the table was installed. */
+	if (created) {
+		(void)unlink(path);
+	}
+
+	/* Gives the end of a child back to the caller's own handling. */
+	(void)sigaction(SIGCHLD, &child_action, NULL);
+
+	/* Reports whether the table was installed. */
+	return result;
+}
+
+/*
+ * Runs the editor in the child that table_edit made, and never returns.
+ *
+ * The child gives up every right of the program, the saved user and group
+ * IDs included, and checks that it did before it runs anything the caller
+ * names.  Any failure ends the child with status 127.
+ */
+static void
+editor_run(
+	const char *path,
+	const struct sigaction *child_action)
+{
+	uid_t real_uid, effective_uid, saved_uid;
+	gid_t real_gid, effective_gid, saved_gid;
+	const char *editor;
+	int error;
+
+	/* Gives the child's exit back to the caller's own handling. */
+	error = sigaction(SIGCHLD, child_action, NULL);
+	if (error != 0) {
+		fprintf(stderr, "crontab: cannot run the editor: %s\n", strerror(errno));
+		_exit(127);
+	}
+
+	/* Takes root once more, only to give up the saved IDs together with the others. */
+	error = privilege_raise();
+	if (error != 0) {
+		fprintf(stderr, "crontab: cannot run the editor: %s\n", strerror(errno));
+		_exit(127);
+	}
+
+	/* Becomes the caller's group, all three IDs of it. */
+	error = setgid(caller_gid);
+	if (error != 0) {
+		fprintf(stderr, "crontab: cannot run the editor: %s\n", strerror(errno));
+		_exit(127);
+	}
+
+	/* Becomes the caller, all three IDs of it. */
+	error = setuid(caller_uid);
+	if (error != 0) {
+		fprintf(stderr, "crontab: cannot run the editor: %s\n", strerror(errno));
+		_exit(127);
+	}
+
+	/* Checks that no user ID of the program's is left. */
+	error = getresuid(&real_uid, &effective_uid, &saved_uid);
+	if (error != 0) {
+		fprintf(stderr, "crontab: cannot run the editor: %s\n", strerror(errno));
+		_exit(127);
+	}
+
+	/* Refuses to go on when any of the three differs from the caller's. */
+	if (real_uid != caller_uid || effective_uid != caller_uid || saved_uid != caller_uid) {
+		fprintf(stderr, "crontab: cannot run the editor: user ID not given up\n");
+		_exit(127);
+	}
+
+	/* Checks that no group ID of the program's is left. */
+	error = getresgid(&real_gid, &effective_gid, &saved_gid);
+	if (error != 0) {
+		fprintf(stderr, "crontab: cannot run the editor: %s\n", strerror(errno));
+		_exit(127);
+	}
+
+	/* Refuses to go on when any of the three differs from the caller's. */
+	if (real_gid != caller_gid || effective_gid != caller_gid || saved_gid != caller_gid) {
+		fprintf(stderr, "crontab: cannot run the editor: group ID not given up\n");
+		_exit(127);
+	}
+
+	/* Checks that root cannot be taken back, when the program had it. */
+	if (program_uid != caller_uid) {
+		error = privilege_raise();
+		if (error == 0) {
+			fprintf(stderr, "crontab: cannot run the editor: privileges not given up\n");
+			_exit(127);
+		}
+	}
+
+	/* Falls back to vi when the caller names no editor. */
+	editor = getenv("EDITOR");
+	if (editor == NULL || editor[0] == '\0') {
+		error = setenv("EDITOR", "vi", 1);
+		if (error != 0) {
+			fprintf(stderr, "crontab: cannot run the editor: %s\n", strerror(errno));
+			_exit(127);
+		}
+	}
+
+	/*
+	 * Runs the editor through the shell, which splits its name into the
+	 * command and its options but expands no pathname.  The name is passed
+	 * in the environment, never in the script, and the file is an argument.
+	 */
+	(void)execl("/bin/sh", "sh", "-c", "set -f; exec $EDITOR \"$1\"", "sh", path, (char *)NULL);
+
+	/* Reports that the shell could not be run, which only a failed exec reaches. */
+	fprintf(stderr, "crontab: cannot run the editor: %s\n", strerror(errno));
+	_exit(127);
 }
 
 /*
