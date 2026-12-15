@@ -46,7 +46,8 @@ enum char_class {
  * and the cursor should keep aiming at the column it had.  jump says that
  * the movement is one a later return to the place before it should undo.
  * has_range is set when an operator acts on the range from range_start to
- * range_end instead of the one between the cursor and the target.
+ * range_end instead of the one between the cursor and the target.  key is
+ * the key of the movement, as an operator read it.
  */
 struct motion {
 	struct vi_position target;
@@ -57,6 +58,7 @@ struct motion {
 	int has_range;
 	struct vi_position range_start;
 	struct vi_position range_end;
+	int key;
 };
 
 static int read_count(struct vi_editor *editor, int key, unsigned long *count, int *has_count);
@@ -81,7 +83,8 @@ static int motion_structure(struct vi_editor *editor, int key, unsigned long cou
 static void motion_bar(struct vi_editor *editor, unsigned long count, struct motion *motion);
 static int motion(struct vi_editor *editor, int key, unsigned long count, int has_count, int for_operator, struct motion *motion);
 static int text_between(struct vi_editor *editor, struct vi_position start, struct vi_position end, int linewise, struct vi_register *copy);
-static void register_replace(struct vi_editor *editor, struct vi_register *copy);
+static int operator_range(struct vi_editor *editor, int operator_key, unsigned long count, struct motion *moved, struct vi_position *start, struct vi_position *end, int *empty);
+static int store_text(struct vi_editor *editor, struct vi_register *copy, int shift);
 static int delete_lines(struct vi_editor *editor, size_t first, size_t last);
 static int delete_between(struct vi_editor *editor, struct vi_position start, struct vi_position end);
 static void operator(struct vi_editor *editor, int operator_key, unsigned long count);
@@ -96,6 +99,14 @@ static void command_join(struct vi_editor *editor, unsigned long count);
 static void command_toggle_case(struct vi_editor *editor, unsigned long count);
 static void command_ex_mode(struct vi_editor *editor);
 static void command_undo(struct vi_editor *editor, unsigned long count, int forward);
+static void command_redraw(struct vi_editor *editor);
+static void command_execute(struct vi_editor *editor, unsigned long count, int has_count);
+static void command_filter(struct vi_editor *editor, int key, unsigned long count);
+static void command_shift(struct vi_editor *editor, int key, unsigned long count);
+static void command_line_undo(struct vi_editor *editor);
+static void command_alternate(struct vi_editor *editor);
+static void command_run(struct vi_editor *editor, int key, size_t prefix);
+static int buffer_name_valid(int name);
 static void command_repeat(struct vi_editor *editor, unsigned long count, int has_count);
 static void command_page(struct vi_editor *editor, int key, unsigned long count, int has_count);
 static void command_scroll_line(struct vi_editor *editor, int key, unsigned long count);
@@ -133,12 +144,66 @@ static void wrap_line(struct vi_editor *editor);
  * Runs one command, given its first key.
  *
  * The command reads any further keys it needs.  The main loop opens the
- * undo group before and closes it after.
+ * undo group before and closes it after.  A quote and a letter or a digit
+ * before the command name the buffer the commands that use one take.
  */
 void
 vi_command(
 	struct vi_editor *editor,
 	int key)
+{
+	size_t prefix;
+	int valid;
+	int name;
+
+	/* A buffer is named by a quote and a name; no other command uses it. */
+	editor->register_name = 0;
+	prefix = 0;
+	if (key == '"') {
+		name = vi_editor_key(editor);
+		if (name == VI_KEY_STOP)
+			return;
+
+		/* Only some names are buffers. */
+		valid = buffer_name_valid(name);
+		if (!valid) {
+			vi_bell(editor);
+			return;
+		}
+
+		/* The command's own keys come next; the two keys of the name are not part of its count. */
+		editor->register_name = name;
+		prefix = 2;
+		key = vi_editor_key(editor);
+		if (key == VI_KEY_STOP) {
+			editor->register_name = 0;
+			return;
+		}
+	}
+
+	/* Runs the command, then forgets the name. */
+	command_run(editor, key, prefix);
+	editor->register_name = 0;
+}
+
+/* Tells whether a key can name a buffer: a letter, or a digit from 1 to 9. */
+static int
+buffer_name_valid(
+	int name)
+{
+	/* The letters a to z and A to Z and the digits 1 to 9 do; nothing else does. */
+	return (name >= 'a' && name <= 'z') || (name >= 'A' && name <= 'Z') || (name >= '1' && name <= '9');
+}
+
+/*
+ * Runs a command whose buffer name, if there was one, was read: prefix is
+ * the number of keys the name took.
+ */
+static void
+command_run(
+	struct vi_editor *editor,
+	int key,
+	size_t prefix)
 {
 	struct motion moved;
 	struct vi_line *line;
@@ -153,7 +218,8 @@ vi_command(
 		return;
 
 	/* Remembers which recorded keys were the count, so . can replace it. */
-	editor->record.count_end = 0;
+	editor->record.count_start = prefix;
+	editor->record.count_end = prefix;
 	if (has_count) {
 		if (editor->record.length != 0)
 			editor->record.count_end = editor->record.length - 1;
@@ -236,10 +302,44 @@ vi_command(
 		command_put(editor, 1, count);
 		break;
 	case 'u':
-		command_undo(editor, count, 0);
+		/* u takes back the last change, and takes the undo back when typed again; multiundo goes further back. */
+		if (editor->options.multiundo)
+			command_undo(editor, count, 0);
+		else
+			vi_ex_command(editor, "undo");
+
 		break;
 	case VI_KEY_CONTROL_R:
-		command_undo(editor, count, 1);
+		/* CONTROL-R draws the screen again; multiundo makes the undone change again. */
+		if (editor->options.multiundo)
+			command_undo(editor, count, 1);
+		else
+			command_redraw(editor);
+
+		break;
+	case '@':
+		command_execute(editor, count, has_count);
+		break;
+	case '&':
+		vi_ex_command(editor, "&");
+		break;
+	case '!':
+		command_filter(editor, key, count);
+		break;
+	case '<':
+	case '>':
+		command_shift(editor, key, count);
+		break;
+	case 'U':
+		command_line_undo(editor);
+		break;
+	case VI_KEY_CONTROL_CARET:
+		command_alternate(editor);
+		break;
+	case VI_KEY_CONTROL_RBRACKET:
+		/* Tags are not supported yet; the ex command says so as well. */
+		vi_message(editor, "Tags are not supported");
+		vi_bell(editor);
 		break;
 	case '.':
 		command_repeat(editor, count, has_count);
@@ -279,9 +379,7 @@ vi_command(
 		command_mark(editor);
 		break;
 	case VI_KEY_CONTROL_L:
-		/* Clears the terminal and draws everything again. */
-		vi_terminal_command(&editor->terminal, editor->terminal.clear_string);
-		vi_screen_invalidate(editor);
+		command_redraw(editor);
 		break;
 	case VI_KEY_CONTROL_G:
 		vi_ex_file_status(editor);
@@ -357,7 +455,7 @@ vi_command_finish(
 /*
  * Reads the next key for a command.
  *
- * Keys fed back by the . command come first.  Otherwise the screen is
+ * Keys fed back by the . command come first, then those an @ command left.  Otherwise the screen is
  * brought up to date, unless more keys are already waiting, and a key is
  * read from the terminal, with signals handled while waiting.  Returns
  * VI_KEY_STOP when the editor must stop.
@@ -383,6 +481,13 @@ vi_editor_key(
 	if (editor->replay.position < editor->replay.length) {
 		key = editor->replay.keys[editor->replay.position];
 		editor->replay.position++;
+		record_key(editor, key);
+		return key;
+	}
+
+	/* Keys that an @ command left come next, and are recorded like typed ones. */
+	key = vi_execute_key(editor);
+	if (key >= 0) {
 		record_key(editor, key);
 		return key;
 	}
@@ -679,6 +784,9 @@ vi_bell(
 {
 	/* The bell goes out with the next screen update. */
 	vi_terminal_command(&editor->terminal, editor->terminal.bell_string);
+
+	/* An error ends what an @ command still had to run. */
+	vi_execute_drop(editor);
 }
 
 /*
@@ -2147,15 +2255,26 @@ text_between(
 	return 0;
 }
 
-/* Makes a copy the register p and P put, dropping what it held. */
-static void
-register_replace(
+/*
+ * Gives a copy of deleted or yanked text to the buffer the command named,
+ * and to the unnamed one, and lets go of an empty copy.  The numbered
+ * buffers shift when shift is set.  Returns 0, or an error the buffer
+ * could not take the text for.
+ */
+static int
+store_text(
 	struct vi_editor *editor,
-	struct vi_register *copy)
+	struct vi_register *copy,
+	int shift)
 {
-	/* The old text goes; the register takes over the copy. */
-	free(editor->unnamed.text);
-	editor->unnamed = *copy;
+	/* Text of nothing leaves the buffers as they were. */
+	if (copy->length == 0) {
+		free(copy->text);
+		return 0;
+	}
+
+	/* The buffers take over the copy. */
+	return vi_register_store(editor, editor->register_name, copy, shift);
 }
 
 /* Deletes whole lines, keeping one empty line when all of them go. */
@@ -2240,37 +2359,39 @@ delete_between(
 }
 
 /*
- * Runs the d, c or y operator: reads the movement or the doubled key that
- * says what it acts on, copies that text to the register, and deletes it
- * for d and c, starting insert mode for c.
+ * Reads what an operator acts on: the movement, with a count of its own
+ * that multiplies the first, or the operator's own key doubled for whole
+ * lines.  Works out the text it covers, from start up to end, which is set
+ * in order and, for a line-wise movement, to the starts of the lines.
+ *
+ * Returns 0, or -1 when there is nothing to do (a bell rang, or a message
+ * says why).  empty is set when the text covers no character.
  */
-static void
-operator(
+static int
+operator_range(
 	struct vi_editor *editor,
 	int operator_key,
-	unsigned long count)
+	unsigned long count,
+	struct motion *moved,
+	struct vi_position *start,
+	struct vi_position *end,
+	int *empty)
 {
-	struct motion moved;
-	struct vi_register copy;
-	struct vi_position start;
-	struct vi_position end;
 	struct vi_line *line;
 	unsigned long inner_count;
 	int has_inner_count;
 	int at_word_end;
 	int reversed;
-	int empty;
 	int big;
 	int key;
 	int status;
-	int error;
 	int class;
 
 	/* Reads the movement, with a count of its own that multiplies the first. */
 	key = vi_editor_key(editor);
 	key = read_count(editor, key, &inner_count, &has_inner_count);
 	if (key == VI_KEY_STOP)
-		return;
+		return -1;
 	count = count * inner_count;
 	if (count > VI_COUNT_LIMIT)
 		count = VI_COUNT_LIMIT;
@@ -2280,13 +2401,13 @@ operator(
 		/* Refuses a count of more lines than the buffer has from the cursor on. */
 		if (editor->cursor.line + (size_t)(count - 1) >= editor->buffer.count) {
 			vi_bell(editor);
-			return;
+			return -1;
 		}
 
 		/* Describes the movement as the whole lines down from the cursor's. */
-		memset(&moved, 0, sizeof(moved));
-		moved.target.line = editor->cursor.line + (size_t)(count - 1);
-		moved.linewise = 1;
+		memset(moved, 0, sizeof(*moved));
+		moved->target.line = editor->cursor.line + (size_t)(count - 1);
+		moved->linewise = 1;
 	} else {
 		/* cw changes to the end of the word, unless the cursor is on a blank. */
 		at_word_end = 0;
@@ -2306,52 +2427,85 @@ operator(
 		}
 
 		/* Works out where the movement goes; a failed one changes nothing. */
-		status = motion(editor, key, count, has_inner_count, 1, &moved);
+		status = motion(editor, key, count, has_inner_count, 1, moved);
 		if (status != 0) {
 			/* A key that is no movement rings the bell; a movement that failed with a message says why itself. */
 			if (status == -1)
 				vi_bell(editor);
-			return;
+			return -1;
 		}
 
 		/* cw on the last character of a word changes that character alone. */
 		if (at_word_end && count == 1)
-			moved.target = editor->cursor;
+			moved->target = editor->cursor;
 	}
 
+	/* Remembers which movement it was. */
+	moved->key = key;
+
 	/* Puts the two ends in order. */
-	start = editor->cursor;
-	end = moved.target;
-	reversed = position_before(end, start);
+	*start = editor->cursor;
+	*end = moved->target;
+	reversed = position_before(*end, *start);
 	if (reversed) {
-		start = moved.target;
-		end = editor->cursor;
+		*start = moved->target;
+		*end = editor->cursor;
 	}
 
 	/* A movement that works out its own range gives the ends itself. */
-	if (moved.has_range) {
-		start = moved.range_start;
-		end = moved.range_end;
+	if (moved->has_range) {
+		*start = moved->range_start;
+		*end = moved->range_end;
 	}
 
 	/* An inclusive movement takes in the character at its end. */
-	if (!moved.linewise && moved.inclusive) {
-		line = line_at(editor, end.line);
-		end.offset = vi_text_next(line->text, line->length, end.offset);
+	if (!moved->linewise && moved->inclusive) {
+		line = line_at(editor, end->line);
+		end->offset = vi_text_next(line->text, line->length, end->offset);
 	}
 
 	/* Line-wise, the lines are taken from their starts. */
-	if (moved.linewise) {
-		start.offset = 0;
-		end.offset = 0;
+	if (moved->linewise) {
+		start->offset = 0;
+		end->offset = 0;
 	}
 
-	/* A character-wise movement that covers nothing does nothing, except start c's insertion. */
-	empty = 0;
-	if (!moved.linewise) {
-		if (start.line == end.line && start.offset == end.offset)
-			empty = 1;
+	/* A character-wise movement that covers nothing covers no text. */
+	*empty = 0;
+	if (!moved->linewise) {
+		if (start->line == end->line && start->offset == end->offset)
+			*empty = 1;
 	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Runs the d, c or y operator: reads the movement or the doubled key that
+ * says what it acts on, copies that text to the register, and deletes it
+ * for d and c, starting insert mode for c.
+ */
+static void
+operator(
+	struct vi_editor *editor,
+	int operator_key,
+	unsigned long count)
+{
+	struct motion moved;
+	struct vi_register copy;
+	struct vi_position start;
+	struct vi_position end;
+	int shift;
+	int far;
+	int empty;
+	int status;
+	int error;
+
+	/* Reads the movement and works out the text. */
+	status = operator_range(editor, operator_key, count, &moved, &start, &end, &empty);
+	if (status != 0)
+		return;
 
 	/* Refuses an empty text, except for c, which still starts typing. */
 	if (empty && operator_key != 'c') {
@@ -2366,8 +2520,26 @@ operator(
 		return;
 	}
 
+	/* A delete of whole lines, of several lines, or by a far movement sends the numbered buffers on. */
+	shift = 0;
+	far = 0;
+	if (moved.key > 0 && moved.key < 0x100)
+		far = strchr("%`/?(){}Nn", moved.key) != NULL;
+
+	/* A yank leaves the numbered buffers alone. */
+	if (operator_key != 'y') {
+		if (moved.linewise || start.line != end.line)
+			shift = 1;
+		else if (far)
+			shift = 1;
+	}
+
 	/* Makes the copy what p and P put. */
-	register_replace(editor, &copy);
+	error = store_text(editor, &copy, shift);
+	if (error != 0) {
+		report_error(editor, error);
+		return;
+	}
 
 	/* y only copies; the cursor goes to the start of the text, keeping its column for lines. */
 	if (operator_key == 'y') {
@@ -2675,7 +2847,7 @@ command_put(
 	int before,
 	unsigned long count)
 {
-	struct vi_register *yank;
+	const struct vi_register *yank;
 	struct vi_line *line;
 	struct vi_position at;
 	size_t index;
@@ -2687,11 +2859,19 @@ command_put(
 	int newlines;
 	int error;
 
-	/* Finds the register. */
-	yank = &editor->unnamed;
+	/* Finds the register the command named, or the unnamed one. */
+	yank = vi_register_get(editor, editor->register_name);
 
 	/* An empty register has nothing to put. */
-	if (yank->text == NULL) {
+	if (yank == NULL) {
+		if (editor->register_name == 0)
+			vi_message(editor, "Nothing in buffer");
+		else if (editor->register_name >= 'A' && editor->register_name <= 'Z')
+			(void)snprintf(editor->message, sizeof(editor->message), "Buffer %c is empty", editor->register_name - 'A' + 'a');
+		else
+			(void)snprintf(editor->message, sizeof(editor->message), "Buffer %c is empty", editor->register_name);
+
+		/* The bell ends what an @ command had left. */
 		vi_bell(editor);
 		return;
 	}
@@ -2837,7 +3017,11 @@ command_delete_characters(
 	}
 
 	/* Makes the copy what p and P put. */
-	register_replace(editor, &copy);
+	error = store_text(editor, &copy, 0);
+	if (error != 0) {
+		report_error(editor, error);
+		return;
+	}
 
 	/* Takes the characters out of the line. */
 	error = delete_between(editor, start, end);
@@ -3109,6 +3293,234 @@ command_undo(
 	vi_cursor_clamp(editor);
 }
 
+/* Clears the terminal and draws everything again. */
+static void
+command_redraw(
+	struct vi_editor *editor)
+{
+	vi_terminal_command(&editor->terminal, editor->terminal.clear_string);
+	vi_screen_invalidate(editor);
+}
+
+/*
+ * Runs the text of a buffer as commands (@): the name of the buffer follows,
+ * or @ for the buffer run last.  The text becomes the keys that come next,
+ * after the count as if it were typed before it.
+ */
+static void
+command_execute(
+	struct vi_editor *editor,
+	unsigned long count,
+	int has_count)
+{
+	int valid;
+	int name;
+	int status;
+
+	/* Reads the name of the buffer. */
+	name = vi_editor_key(editor);
+	if (name == VI_KEY_STOP)
+		return;
+
+	/* @@ is the buffer run last. */
+	if (name == '@') {
+		name = editor->execute_last;
+		if (name == 0) {
+			vi_message(editor, "No previous buffer to execute");
+			vi_bell(editor);
+			return;
+		}
+	}
+
+	/* Only the letters and the digits 1 to 9 name a buffer. */
+	valid = buffer_name_valid(name);
+	if (!valid) {
+		vi_bell(editor);
+		return;
+	}
+
+	/* Feeds the text in; a buffer with no text, or too many levels, is an error. */
+	status = vi_execute_start(editor, name, count, has_count);
+	if (status != 0)
+		vi_bell(editor);
+}
+
+/*
+ * Passes lines through a shell command (!): reads the movement that says
+ * which lines, then the command, and runs it with the ex command for a
+ * range.  In a buffer of one empty line, !! reads the output of the command
+ * in instead.
+ */
+static void
+command_filter(
+	struct vi_editor *editor,
+	int key,
+	unsigned long count)
+{
+	struct motion moved;
+	struct vi_position start;
+	struct vi_position end;
+	char command[VI_INPUT_LENGTH + 64];
+	int accepted;
+	int empty;
+	int status;
+
+	/* Reads the movement. */
+	status = operator_range(editor, key, count, &moved, &start, &end, &empty);
+	if (status != 0)
+		return;
+
+	/* The command is typed on a line of its own; ESC gives it up. */
+	accepted = vi_read_line(editor, '!');
+	if (!accepted)
+		return;
+
+	/* A buffer of one empty line has nothing to pass through the command, so its output is read in. */
+	if (moved.key == '!' && editor->buffer.count == 1 && editor->buffer.lines[0].length == 0 && end.line == start.line && count == 1) {
+		(void)snprintf(command, sizeof(command), "r !%s", editor->input);
+		vi_ex_command(editor, command);
+		return;
+	}
+
+	/* The lines the movement crossed go through the command. */
+	(void)snprintf(command, sizeof(command), "%lu,%lu!%s", (unsigned long)start.line + 1, (unsigned long)end.line + 1, editor->input);
+	vi_ex_command(editor, command);
+
+	/* The cursor is on the first of the lines, at the first character that is not a blank. */
+	editor->cursor.line = start.line;
+	vi_cursor_clamp(editor);
+	vi_cursor_first_nonblank(editor);
+}
+
+/*
+ * Moves lines by shiftwidth to the left (<) or to the right (>): reads the
+ * movement that says which lines, keeps them in the unnamed buffer as they
+ * were, and runs the ex command for a range.
+ */
+static void
+command_shift(
+	struct vi_editor *editor,
+	int key,
+	unsigned long count)
+{
+	struct motion moved;
+	struct vi_register copy;
+	struct vi_position start;
+	struct vi_position end;
+	char command[64];
+	int empty;
+	int status;
+	int error;
+
+	/* Reads the movement. */
+	status = operator_range(editor, key, count, &moved, &start, &end, &empty);
+	if (status != 0)
+		return;
+
+	/* A movement that covers nothing shifts nothing. */
+	if (empty) {
+		vi_bell(editor);
+		return;
+	}
+
+	/* The lines as they were are what p puts. */
+	error = text_between(editor, start, end, 1, &copy);
+	if (error != 0) {
+		report_error(editor, error);
+		return;
+	}
+
+	/* Keeps them in the unnamed buffer. */
+	error = vi_register_store(editor, 0, &copy, 0);
+	if (error != 0) {
+		report_error(editor, error);
+		return;
+	}
+
+	/* Shifts the lines. */
+	(void)snprintf(command, sizeof(command), "%lu,%lu%c", (unsigned long)start.line + 1, (unsigned long)end.line + 1, key);
+	vi_ex_command(editor, command);
+
+	/* The cursor is on the first of the lines, at the first character that is not a blank. */
+	editor->cursor.line = start.line;
+	vi_cursor_clamp(editor);
+	vi_cursor_first_nonblank(editor);
+}
+
+/*
+ * Puts the cursor's line back as it was when the cursor came to it (U).
+ *
+ * What the line is now is kept in its place, so that U again undoes the U.
+ */
+static void
+command_line_undo(
+	struct vi_editor *editor)
+{
+	struct vi_line_undo *noted;
+	struct vi_line *line;
+	char *current;
+	size_t current_length;
+	int error;
+
+	/* Only the line the cursor came to, and still is on, can be put back. */
+	noted = &editor->line_undo;
+	if (!noted->valid || noted->line != editor->cursor.line) {
+		vi_bell(editor);
+		return;
+	}
+
+	/* Keeps the text the line has now. */
+	line = line_at(editor, editor->cursor.line);
+	current_length = line->length;
+	current = malloc(current_length + 1);
+	if (current == NULL) {
+		report_error(editor, ENOMEM);
+		return;
+	}
+
+	/* Ends the copy with a NUL. */
+	memcpy(current, line->text, current_length);
+	current[current_length] = '\0';
+
+	/* Replaces the text of the line, as one change. */
+	error = 0;
+	if (current_length > 0)
+		error = vi_edit(editor, VI_CHANGE_DELETE_TEXT, editor->cursor.line, 0, "", current_length);
+
+	/* The text noted goes in its place. */
+	if (error == 0 && noted->length > 0)
+		error = vi_edit(editor, VI_CHANGE_INSERT_TEXT, editor->cursor.line, 0, noted->text, noted->length);
+
+	/* A failed change leaves the line as it was. */
+	if (error != 0) {
+		free(current);
+		report_error(editor, error);
+		return;
+	}
+
+	/* The text the line had is what U brings back next. */
+	free(noted->text);
+	noted->text = current;
+	noted->length = current_length;
+	editor->cursor.offset = 0;
+}
+
+/* Edits the alternate file again (CONTROL-^). */
+static void
+command_alternate(
+	struct vi_editor *editor)
+{
+	/* Without an alternate file there is nothing to go back to. */
+	if (editor->alternate_file == NULL || editor->alternate_file[0] == '\0') {
+		vi_message(editor, "No alternate file");
+		vi_bell(editor);
+		return;
+	}
+
+	/* The ex command does it, and refuses when the buffer has unwritten changes. */
+	vi_ex_command(editor, "e #");
+}
+
 /*
  * Repeats the last change (.) by feeding its keys back in, with the new
  * count in place of the old one when a count is typed.
@@ -3135,9 +3547,23 @@ command_repeat(
 		return;
 	}
 
-	/* The count: the new one when typed, or the change's own. */
+	/* A put from a numbered buffer goes on to the next one each time it is repeated, up to 9. */
+	if (repeat->length > repeat->count_end && repeat->count_start == 2 && repeat->keys[0] == '"') {
+		if (repeat->keys[1] >= '1' && repeat->keys[1] <= '8') {
+			if (repeat->keys[repeat->count_end] == 'p' || repeat->keys[repeat->count_end] == 'P')
+				repeat->keys[1]++;
+		}
+	}
+
+	/* The name of the buffer, then the count: the new one when typed, or the change's own. */
 	replay->length = 0;
 	replay->position = 0;
+	for (index = 0; index < repeat->count_start; index++) {
+		replay->keys[replay->length] = repeat->keys[index];
+		replay->length++;
+	}
+
+	/* The count typed with the dot, or the count the change had. */
 	if (has_count) {
 		length = snprintf(digits, sizeof(digits), "%lu", count);
 		for (index = 0; index < (size_t)length; index++) {
@@ -3145,7 +3571,7 @@ command_repeat(
 			replay->length++;
 		}
 	} else {
-		for (index = 0; index < repeat->count_end; index++) {
+		for (index = repeat->count_start; index < repeat->count_end; index++) {
 			replay->keys[replay->length] = repeat->keys[index];
 			replay->length++;
 		}

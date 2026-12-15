@@ -109,6 +109,8 @@
 #define VI_KEY_CONTROL_Y 0x19
 #define VI_KEY_CONTROL_Z 0x1a
 #define VI_KEY_ESCAPE 0x1b
+#define VI_KEY_CONTROL_RBRACKET 0x1d
+#define VI_KEY_CONTROL_CARET 0x1e
 #define VI_KEY_ERASE 0x7f
 
 /*
@@ -265,6 +267,18 @@ struct vi_register {
 };
 
 /*
+ * The line U puts back: its text as it was when the cursor came to the
+ * line, kept with the number of the line.  valid is cleared when the line
+ * is gone.
+ */
+struct vi_line_undo {
+	size_t line;
+	char *text;
+	size_t length;
+	int valid;
+};
+
+/*
  * The kinds of boundary that ( ) { } [[ and ]] move between: the start of
  * a sentence, of a paragraph, and of a section.
  */
@@ -372,11 +386,14 @@ struct vi_screen_row {
  * change, or the keys . feeds back into the editor.
  *
  * overflow is set when a key did not fit; such a list is never repeated.
- * count_end is the number of leading keys that were the command's count.
+ * The keys from count_start to count_end are the command's count; the keys
+ * before count_start are the name of a buffer (a quote and a letter) that
+ * was typed ahead of it.
  */
 struct vi_keys {
 	int keys[VI_RECORD_LENGTH];
 	size_t length;
+	size_t count_start;
 	size_t count_end;
 	size_t position;
 	int overflow;
@@ -388,7 +405,8 @@ struct vi_keys {
  * Every flag holds 0 or 1 and every number is the option's value; the
  * strings end in a NUL.  The defaults are the ones the standard names,
  * and the environment gives the shell, the directory, the terminal name
- * and the size of the window.
+ * and the size of the window.  multiundo is the zedBSD option that makes u take
+ * back one more change at each use, and CONTROL-R make them again.
  */
 struct ex_options {
 	int autoindent;
@@ -402,6 +420,7 @@ struct ex_options {
 	int list;
 	int magic;
 	int mesg;
+	int multiundo;
 	int number;
 	int prompt;
 	int readonly;
@@ -560,6 +579,12 @@ struct ex_command {
  *
  * changed is set by any edit of the buffer during the running command, so
  * that the main loop knows to keep the command's keys for the . command.
+ * unnamed, named and numbered are the buffers p puts back; register_name is
+ * the one a quote and a name chose for the running command, 0 for none.
+ * execute_text holds the keys an @ command still has to feed to the editor,
+ * from execute_position on, execute_last is the buffer @@ runs, and
+ * execute_depth counts the @ commands nested in the typed one.  line_undo is
+ * the line U puts back.
  *
  * The fields from ex_mode on belong to the ex commands.  ex_mode is set
  * while commands are read a line at a time with no screen; silent is the
@@ -593,6 +618,14 @@ struct vi_editor {
 	struct vi_undo undo;
 	struct vi_register unnamed;
 	struct vi_register named[26];
+	struct vi_register numbered[9];
+	int register_name;
+	char *execute_text;
+	size_t execute_length;
+	size_t execute_position;
+	int execute_last;
+	unsigned execute_depth;
+	struct vi_line_undo line_undo;
 	struct vi_terminal terminal;
 	char *file_name;
 	struct vi_position cursor;
@@ -747,6 +780,17 @@ int vi_mark_get(struct vi_editor *editor, int name, struct vi_position *at);
 void vi_context_save(struct vi_editor *editor);
 void vi_marks_adjust(struct vi_editor *editor, const struct vi_change *change, int reverse, unsigned long serial, size_t index);
 void vi_marks_clear(struct vi_editor *editor);
+void vi_line_undo_note(struct vi_editor *editor);
+void vi_line_undo_free(struct vi_editor *editor);
+
+/* register.c */
+int vi_register_store(struct vi_editor *editor, int name, struct vi_register *copy, int numbered_shift);
+const struct vi_register *vi_register_get(struct vi_editor *editor, int name);
+void vi_registers_free(struct vi_editor *editor);
+int vi_execute_start(struct vi_editor *editor, int name, unsigned long count, int has_count);
+int vi_execute_key(struct vi_editor *editor);
+void vi_execute_drop(struct vi_editor *editor);
+int vi_execute_pending(const struct vi_editor *editor);
 
 /* motion-text.c */
 int vi_motion_boundary(struct vi_editor *editor, enum vi_boundary kind, int forward, unsigned long count, int for_operator, struct vi_text_motion *result);
