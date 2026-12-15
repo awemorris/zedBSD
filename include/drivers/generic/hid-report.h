@@ -2,7 +2,7 @@
 #ifndef KERN_DRIVERS_HID_REPORT_H
 #define KERN_DRIVERS_HID_REPORT_H
 
-#include "kern/input-capability.h"
+#include "drivers/kapi/input-capability.h"
 
 #include <stddef.h>
 #include <stdint.h>

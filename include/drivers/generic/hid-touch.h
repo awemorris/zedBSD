@@ -14,7 +14,7 @@
 #define KERN_DRIVERS_HID_TOUCH_H
 
 #include <drivers/generic/hid-report.h>
-#include <kern/input-capability.h>
+#include <drivers/kapi/input-capability.h>
 
 #include <stddef.h>
 #include <stdint.h>

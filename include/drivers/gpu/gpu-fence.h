@@ -12,7 +12,7 @@
 #ifndef KERN_DRIVERS_GPU_FENCE_H
 #define KERN_DRIVERS_GPU_FENCE_H
 
-#include <kern/handle.h>
+#include <drivers/kapi/handle.h>
 #include <stdint.h>
 
 #define DRV_GPU_FENCE_PENDING	0U

@@ -27,8 +27,8 @@
 #include <drivers/usb/usb-uvc-desc.h>
 #include <drivers/usb/usb-uvc-payload.h>
 #include <drivers/usb/usb.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 struct thread;
 

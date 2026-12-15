@@ -12,7 +12,7 @@
 #ifndef KERN_DRIVERS_PCAT_IDE_H
 #define KERN_DRIVERS_PCAT_IDE_H
 
-#include "kern/disk.h"
+#include "drivers/kapi/disk.h"
 
 unsigned
 drv_pcat_ide_init(void);

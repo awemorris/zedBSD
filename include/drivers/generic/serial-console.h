@@ -16,7 +16,7 @@
 
 #include <stdint.h>
 
-#include <kern/tty.h>
+#include <drivers/kapi/tty.h>
 
 struct kern_text_ops;
 

@@ -12,7 +12,7 @@
 #ifndef DRIVERS_GPU_SHARE_H
 #define DRIVERS_GPU_SHARE_H
 
-#include <kern/handle.h>
+#include <drivers/kapi/handle.h>
 #include <stdint.h>
 #include <uapi/gpu.h>
 #include <drivers/gpu/gpu-scanout.h>
