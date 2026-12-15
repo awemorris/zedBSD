@@ -29,9 +29,15 @@
 #include <wchar.h>
 #include <wctype.h>
 
+#define LOCALE_COMPOSITE_LENGTH 768U
+
+/*
+ * The name is a locale name, or the composite of the six categories' names
+ * that newlocale makes when the categories differ.
+ */
 struct __locale {
 	struct zed_locale_record *categories[6];
-	char name[64];
+	char name[LOCALE_COMPOSITE_LENGTH];
 	unsigned allocated;
 	unsigned used;
 };
@@ -44,7 +50,6 @@ static volatile uint32_t locale_lock_word;
 static mbstate_t bootstrap_states[3];
 
 #define LOCALE_CATEGORY_COUNT 6U
-#define LOCALE_COMPOSITE_LENGTH 768U
 #define NAMED_LOCALE_COUNT 16U
 #define DOMAIN_BINDING_COUNT 16U
 #define DOMAIN_CODESET_LENGTH 64U
@@ -233,6 +238,11 @@ locale_category(struct __locale *locale, unsigned category)
 
 	if (locale == &locale_c || locale == &locale_utf8)
 		return locale;
+	/* A built-in record is not in named_locales; it names itself. */
+	if (record == locale_c.categories[category])
+		return &locale_c;
+	if (record == locale_utf8.categories[category])
+		return &locale_utf8;
 	for (index = 0; index < NAMED_LOCALE_COUNT; index++)
 		if (named_locales[index].used &&
 		    named_locales[index].categories[category] == record &&
@@ -256,16 +266,10 @@ locale_named(const char *name)
 	locale_initialize();
 	if (name == NULL)
 		return NULL;
+	/* An empty name is resolved by locale_environment, not here. */
 	if (name[0] == '\0') {
-		const char *environment = NULL;
-		if (getenv != NULL) {
-			environment = getenv("LC_ALL");
-			if (environment == NULL || environment[0] == '\0')
-				environment = getenv("LANG");
-		}
-		name = environment != NULL && environment[0] != '\0'
-			   ? environment
-			   : "C";
+		errno = ENOENT;
+		return NULL;
 	}
 	if (!strcmp(name, "C") || !strcmp(name, "POSIX"))
 		return &locale_c;
@@ -344,6 +348,68 @@ locale_composite_format(char *dest,
 	}
 	*dest = '\0';
 	return NULL;
+}
+
+/* The variable that selects each category, in the order of LC_CTYPE.. */
+static const char *const locale_variable_names[LOCALE_CATEGORY_COUNT] = {
+    "LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE", "LC_MONETARY",
+    "LC_MESSAGES"};
+
+/* Returns the value of an environment variable, or NULL when it is unset or null. */
+static const char *
+locale_environment_value(const char *variable)
+{
+	const char *value;
+
+	if (getenv == NULL)
+		return NULL;
+	value = getenv(variable);
+	return value != NULL && value[0] != '\0' ? value : NULL;
+}
+
+/*
+ * Returns the locale name that the environment selects for CATEGORY
+ * (XBD 8.2): LC_ALL, then the variable of the category, then LANG, then "C".
+ * A variable that is unset or null is skipped.  When LC_ALL is set the
+ * variable of the category is not read.
+ */
+static const char *
+locale_environment_name(unsigned category)
+{
+	const char *value;
+
+	value = locale_environment_value("LC_ALL");
+	if (value == NULL)
+		value = locale_environment_value(locale_variable_names[category]);
+	if (value == NULL)
+		value = locale_environment_value("LANG");
+	return value != NULL ? value : "C";
+}
+
+/*
+ * Resolves the categories in MASK from the environment into CATEGORIES.
+ *
+ * All of them are resolved before the caller changes anything, so one name
+ * that is not supported fails the whole request.  The entries of CATEGORIES
+ * outside MASK are not written.  Returns 0 on failure with errno set.
+ */
+static int
+locale_environment(unsigned mask,
+		   struct __locale *categories[LOCALE_CATEGORY_COUNT])
+{
+	unsigned category;
+
+	for (category = 0; category < LOCALE_CATEGORY_COUNT; category++) {
+		if ((mask & (1U << category)) == 0)
+			continue;
+		categories[category] =
+		    locale_named(locale_environment_name(category));
+		if (categories[category] == NULL) {
+			errno = ENOENT;
+			return 0;
+		}
+	}
+	return 1;
 }
 
 static char *
@@ -470,6 +536,18 @@ setlocale(int category, const char *name)
 		    __atomic_load_n(&global_category[first], __ATOMIC_ACQUIRE);
 		return (char *)locale->name;
 	}
+	if (name[0] == '\0') {
+		unsigned mask = category == LC_ALL ? LC_ALL_MASK : 1U << first;
+
+		if (!locale_environment(mask, categories))
+			return NULL;
+		locale_lock();
+		for (i = first; i < last; i++)
+			global_category[i] = categories[i];
+		locale_unlock();
+		return category == LC_ALL ? global_locale_name()
+					  : (char *)categories[first]->name;
+	}
 	if (category == LC_ALL && locale_composite_parse(name, categories)) {
 		locale_lock();
 		for (i = 0; i < LOCALE_CATEGORY_COUNT; i++)
@@ -514,7 +592,10 @@ locale_t
 newlocale(int mask, const char *name, locale_t base)
 {
 	struct __locale *created;
-	struct __locale *wanted;
+	struct __locale *sources[LOCALE_CATEGORY_COUNT];
+	struct __locale *wanted = NULL;
+	const char *names[LOCALE_CATEGORY_COUNT];
+	const char *single;
 	unsigned category;
 
 	locale_initialize();
@@ -523,27 +604,45 @@ newlocale(int mask, const char *name, locale_t base)
 		errno = EINVAL;
 		return NULL;
 	}
-	wanted = locale_named(name);
-	if (wanted == NULL) {
-		errno = ENOENT;
-		return NULL;
+	if (name[0] == '\0') {
+		/* Only the categories in MASK are read from the environment. */
+		if (!locale_environment((unsigned)mask, sources))
+			return NULL;
+	} else {
+		wanted = locale_named(name);
+		if (wanted == NULL) {
+			errno = ENOENT;
+			return NULL;
+		}
 	}
 	if (mask == 0)
 		return base != NULL ? base : &locale_c;
-	if ((unsigned)mask == LC_ALL_MASK)
-		return wanted;
+	for (category = 0; category < LOCALE_CATEGORY_COUNT; category++)
+		if (((unsigned)mask & (1U << category)) != 0) {
+			if (wanted != NULL)
+				sources[category] = wanted;
+		} else
+			sources[category] = base != NULL
+					       ? locale_category(base, category)
+					       : &locale_c;
+	for (category = 1; category < LOCALE_CATEGORY_COUNT; category++)
+		if (sources[category] != sources[0])
+			break;
+	if (category == LOCALE_CATEGORY_COUNT)
+		return sources[0];
 	created = calloc(1, sizeof(*created));
 	if (created == NULL)
 		return NULL;
 	for (category = 0; category < LOCALE_CATEGORY_COUNT; category++) {
-		struct __locale *source =
-		    ((unsigned)mask & (1U << category)) != 0 ? wanted
-		    : base != NULL ? locale_category(base, category)
-				   : &locale_c;
-
-		created->categories[category] = source->categories[category];
+		created->categories[category] =
+		    sources[category]->categories[category];
+		names[category] = sources[category]->name;
 	}
-	(void)snprintf(created->name, sizeof(created->name), "%s", name);
+	/* The categories differ, so this is always a composite. */
+	single = locale_composite_format(created->name, names);
+	if (single != NULL)
+		(void)snprintf(created->name, sizeof(created->name), "%s",
+			       single);
 	created->allocated = 1;
 	created->used = 1;
 	return created;

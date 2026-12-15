@@ -46,15 +46,46 @@ A backslash in a composite name quotes the character after it.
 .PP
 If
 .I locale
-is the empty string, the name is taken from the environment variable
-.BR LC_ALL ,
-and if that is not set from
-.BR LANG ,
-and if that is not set the locale is
+is the empty string, the name of each category that is set is taken from the
+environment (POSIX.1-2024 XBD 8.2): the variable
+.B LC_ALL
+if it is set and not null; if not, the variable of the category
+.RB ( LC_CTYPE ,
+.BR LC_NUMERIC ,
+.BR LC_TIME ,
+.BR LC_COLLATE ,
+.B LC_MONETARY
+or
+.BR LC_MESSAGES )
+if it is set and not null; if not,
+.BR LANG ;
+and if that is not set either, the locale is
 .BR C .
-The variables of the individual categories, such as
-.BR LC_CTYPE ,
-are not read.
+A variable that is set to the empty string counts as not set.
+When
+.B LC_ALL
+is set, the variables of the categories are not read.
+Setting the category
+.B LC_ALL
+reads the six categories; setting a single category reads only that one.
+A name that a variable gives is a locale name, and a composite name
+is not read from the environment.
+.PP
+For
+.B LC_ALL
+all six names are resolved before any category is changed.
+If one of them cannot be resolved, for example a bad
+.BR LC_COLLATE ,
+.B setlocale
+fails with
+.B ENOENT
+and the locale is not changed.
+A bad
+.B LC_ALL
+does not fall back to
+.BR LANG .
+For a single category only the name of that category must resolve; a bad
+variable of another category does not matter.
 .PP
 The locales that exist are the built-in ones:
 .B C
@@ -93,7 +124,10 @@ returns the name of the locale of the given category in the locale object
 .IR locale ,
 or, with
 .BR LC_ALL ,
-the name of the object as a whole.
+the name of the object as a whole: the one name when the six categories have
+the same locale, and the composite of the six names (as for
+.BR setlocale )
+when they differ.
 If
 .I locale
 is
@@ -122,7 +156,8 @@ is
 .TP
 .B ENOENT
 .B setlocale
-cannot resolve the name: it is unknown, the file is missing or malformed, the
+cannot resolve the name, or for the empty string the name that the environment
+gives for a category that it sets: it is unknown, the file is missing or malformed, the
 character set is not UTF-8 or US-ASCII, the cache is full, the file is not a
 regular file, or the program runs with the privilege of another user and the
 name has a slash.

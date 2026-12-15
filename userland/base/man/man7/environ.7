@@ -210,16 +210,40 @@ The terminal application sets it for the programs it starts when its own
 setting asks for wide ambiguous characters.
 .SS Language and time
 .TP
-.B LC_ALL, LANG
+.B LC_ALL, LC_CTYPE, LC_NUMERIC, LC_TIME, LC_COLLATE, LC_MONETARY, LC_MESSAGES, LANG
 The names of the locale.
 .BR setlocale (3)
-with an empty locale name takes the first of
-.B LC_ALL
 and
+.BR newlocale (3)
+with an empty locale name take, for each category, the first of
+.B LC_ALL
+(for all categories), the variable of the category
+.RB ( LC_CTYPE
+for character classification and the character set,
+.B LC_NUMERIC
+for the radix character,
+.B LC_TIME
+for dates and times,
+.B LC_COLLATE
+for the collating sequence,
+.B LC_MONETARY
+for currency and
+.B LC_MESSAGES
+for messages and the answer to a question), and
 .B LANG
 that is set and not empty, and the locale
 .B C
-when neither is.
+when none is.
+When
+.B LC_ALL
+is set, the variables of the categories are not read.
+A name that cannot be resolved in any of the categories makes
+.B setlocale
+with
+.B LC_ALL
+fail and leave the locale as it was; a program then runs in the
+.B C
+locale.
 The names
 .BR C ,
 .BR POSIX ,
@@ -232,13 +256,9 @@ are built in; any other name is looked up as described under
 .BR LOCPATH ,
 where a program that runs with the privilege of another user is also told what
 it does not read.
-The library reads no other
-.B LC_
-variable: the variables of single categories such as
-.B LC_CTYPE
-and
-.B LC_MESSAGES
-have no effect on it.
+A composite name such as
+.B C.UTF\-8/C/C/C/C/C
+is not read from these variables.
 .BR sh (1)
 decides whether characters are UTF-8 from the first of
 .BR LC_ALL ,
