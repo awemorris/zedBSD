@@ -16,7 +16,7 @@
 
 #include "../intel/display-regs-xd.h"
 
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 
 #include <stddef.h>
 #include <stdint.h>

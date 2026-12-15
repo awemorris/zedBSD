@@ -7,14 +7,71 @@
 
 #include <ctype.h>
 #include "include/libc/fnmatch.h"
+#include "src/libc/locale-collate.h"
+#include <limits.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
+#include <wchar.h>
+#include <wctype.h>
 
-static unsigned char
-fold(unsigned char character, int flags)
+/* Forward declarations. */
+static unsigned long fold(unsigned long character, int flags);
+static size_t read_character(const char *text, unsigned long *code);
+static int character_class(const char *name, size_t length, unsigned char character);
+static const char *collating_name(const char *pattern, uint32_t *sequence, size_t *count);
+static size_t element_length(const char *string, const uint32_t *sequence, size_t count, int flags);
+static int list_character(const char **pattern_pointer, int flags, unsigned long *code);
+static int bracket(const char **pattern_pointer, const char *string, int flags, size_t *used);
+
+/* Lower-cases a character code for FNM_CASEFOLD. */
+static unsigned long
+fold(unsigned long character, int flags)
 {
-	return flags & FNM_CASEFOLD ? (unsigned char)tolower(character)
-				    : character;
+	unsigned long lower;
+
+	/* Without FNM_CASEFOLD a character is as it is. */
+	if (!(flags & FNM_CASEFOLD))
+		return character;
+
+	/* ASCII follows the narrow tables. */
+	if (character < 0x80UL) {
+		lower = (unsigned long)tolower((int)character);
+		return lower;
+	}
+
+	/* Anything else follows the wide ones. */
+	lower = (unsigned long)towlower((wint_t)character);
+
+	/* Succeeded: the lower-case code. */
+	return lower;
+}
+
+/*
+ * Reads the character at text (not at its end) and stores its code.  Returns
+ * the bytes it takes: those of a multibyte character in the locale in use, or
+ * one byte whose value is the code when the bytes are not a character.
+ */
+static size_t
+read_character(const char *text, unsigned long *code)
+{
+	mbstate_t state;
+	wchar_t wide;
+	size_t length;
+
+	/* Decodes one character from the start of the text. */
+	memset(&state, 0, sizeof(state));
+	length = mbrtowc(&wide, text, MB_LEN_MAX, &state);
+
+	/* Takes bytes that are not a character one by one. */
+	if (length == 0 || length == (size_t)-1 || length == (size_t)-2) {
+		*code = (unsigned char)*text;
+		return 1;
+	}
+
+	/* Succeeded: the character and its length. */
+	*code = (unsigned long)wide;
+	return length;
 }
 
 static int
@@ -40,61 +97,299 @@ character_class(const char *name, size_t length, unsigned char character)
 	return 0;
 }
 
-static int
-bracket(const char **pattern_pointer, unsigned char character, int flags)
+/*
+ * Reads "[.name.]" or "[=name=]" at the opening bracket, and stores the
+ * characters it stands for: a name of one character is that character, a
+ * longer name is a collating element of the locale.  The name has at least one
+ * byte, so that a ']' can be named.  Returns the position after the closing
+ * bracket, or NULL when it does not close (the '[' is then an ordinary
+ * character).  *count is 0 when the name is no character or element.
+ */
+static const char *
+collating_name(const char *pattern, uint32_t *sequence, size_t *count)
 {
-	const char *pattern = *pattern_pointer;
-	int negate = 0;
-	int matched = 0;
-	int first = 1;
+	const char *cursor;
+	size_t length;
+	int found;
 
+	/* A name needs at least one byte after the opening. */
+	*count = 0;
+	if (pattern[2] == '\0')
+		return NULL;
+
+	/* Looks for the delimiter and ] that close the name. */
+	for (cursor = pattern + 3; *cursor != '\0'; cursor++) {
+		if (cursor[0] != pattern[1] || cursor[1] != ']')
+			continue;
+
+		/* Reads the name between the brackets. */
+		length = (size_t)(cursor - (pattern + 2));
+		found = __zed_collate_symbol(NULL, pattern + 2, length,
+					     sequence, count);
+		if (found < 0)
+			*count = 0;
+
+		/* Succeeded: the position after the closing bracket. */
+		return cursor + 2;
+	}
+
+	/* The name is not closed. */
+	return NULL;
+}
+
+/*
+ * Tells how many bytes at the start of the string are the characters of a
+ * collating element, or 0 when the string does not start with the element.
+ */
+static size_t
+element_length(const char *string, const uint32_t *sequence, size_t count,
+	       int flags)
+{
+	size_t index;
+	size_t used;
+	size_t step;
+	unsigned long code;
+	unsigned long folded;
+	unsigned long wanted;
+
+	/* Compares the characters of the element with those of the string. */
+	used = 0;
+	for (index = 0; index < count; index++) {
+		if (string[used] == '\0')
+			return 0;
+
+		/* Takes the next character of the string and the one of the element. */
+		step = read_character(string + used, &code);
+		folded = fold(code, flags);
+		wanted = fold(sequence[index], flags);
+		if (folded != wanted)
+			return 0;
+
+		/* Moves past the character. */
+		used += step;
+	}
+
+	/* Succeeded: the bytes the element takes. */
+	return used;
+}
+
+/*
+ * Reads the end of a range, or a character of the list, at the pattern: an
+ * escaped character, a character, or a collating symbol of one character.
+ * Returns 0 for a collating symbol that is no character (it matches nothing).
+ * The pattern moves past what was read.
+ */
+static int
+list_character(const char **pattern_pointer, int flags, unsigned long *code)
+{
+	const char *pattern;
+	const char *next;
+	uint32_t sequence[ZED_COLLATE_ELEMENT_CHARS_MAX];
+	size_t count;
+	size_t step;
+
+	/* A collating symbol that closes stands for what its name names. */
+	pattern = *pattern_pointer;
+	if (pattern[0] == '[' && pattern[1] == '.') {
+		next = collating_name(pattern, sequence, &count);
+		if (next != NULL) {
+			*pattern_pointer = next;
+			if (count != 1U)
+				return 0;
+
+			/* Succeeded: the one character the name stands for. */
+			*code = sequence[0];
+			return 1;
+		}
+	}
+
+	/* Else a character, which a backslash may escape. */
+	if (*pattern == '\\' && !(flags & FNM_NOESCAPE) && pattern[1] != '\0') {
+		pattern++;
+	}
+
+	/* Reads the character itself. */
+	step = read_character(pattern, code);
+	pattern += step;
+	*pattern_pointer = pattern;
+
+	/* Succeeded: the character. */
+	return 1;
+}
+
+/*
+ * Matches the character (or collating element) at the string against the
+ * bracket expression after its '['.  Returns 1 or 0 with *used the bytes of
+ * the string that matched and the pattern moved past the closing bracket, or
+ * -1 when the brackets do not close.
+ *
+ * A range is by code point.  An equivalence class [=c=] is every character
+ * with the weight of c at the first level of the locale.  A collating element
+ * of several characters is left out of a list with ! or ^, which matches one
+ * character.
+ */
+static int
+bracket(const char **pattern_pointer, const char *string, int flags,
+	size_t *used)
+{
+	const char *pattern;
+	const char *end;
+	const char *next;
+	uint32_t sequence[ZED_COLLATE_ELEMENT_CHARS_MAX];
+	uint32_t equivalent[ZED_COLLATE_EQUIV_MAX];
+	unsigned long subject;
+	unsigned long folded;
+	unsigned long other;
+	unsigned long low;
+	unsigned long high;
+	size_t subject_length;
+	size_t name_length;
+	size_t count;
+	size_t element;
+	size_t index;
+	size_t best;
+	int negate;
+	int matched;
+	int first;
+	int valid;
+	int in_class;
+
+	/* The character to match, and what a negation or ] at the start means. */
+	pattern = *pattern_pointer;
+	subject_length = read_character(string, &subject);
+	folded = fold(subject, flags);
+	best = subject_length;
+	negate = 0;
+	matched = 0;
+	first = 1;
 	if (*pattern == '!' || *pattern == '^') {
 		negate = 1;
 		pattern++;
 	}
+
+	/* A ] first in the list is a member of it. */
 	if (*pattern == ']') {
-		matched = character == ']';
+		if (subject == (unsigned long)']') {
+			matched = 1;
+		}
+
+		/* Moves past the member. */
 		pattern++;
 		first = 0;
 	}
+
+	/* Takes each member of the list up to the closing bracket. */
 	while (*pattern != '\0' && (*pattern != ']' || first)) {
-		unsigned char low;
-		unsigned char high;
-
 		first = 0;
-		if (pattern[0] == '[' && pattern[1] == ':') {
-			const char *end = strstr(pattern + 2, ":]");
 
+		/* A character class, [:name:]. */
+		if (pattern[0] == '[' && pattern[1] == ':') {
+			end = strstr(pattern + 2, ":]");
 			if (end != NULL) {
-				if (character_class(pattern + 2,
-						    (size_t)(end - pattern - 2),
-						    character))
+				name_length = (size_t)(end - pattern - 2);
+				in_class = 0;
+				if (subject_length == 1U) {
+					in_class = character_class(
+					    pattern + 2, name_length,
+					    (unsigned char)subject);
+				}
+
+				/* A character in the class is in the list. */
+				if (in_class)
 					matched = 1;
+
+				/* Moves past the :] that ends the class. */
 				pattern = end + 2;
 				continue;
 			}
 		}
-		if (*pattern == '\\' && !(flags & FNM_NOESCAPE) &&
-		    pattern[1] != '\0')
-			pattern++;
-		low = fold((unsigned char)*pattern++, flags);
-		high = low;
-		if (*pattern == '-' && pattern[1] != '\0' &&
-		    pattern[1] != ']') {
-			pattern++;
-			if (*pattern == '\\' && !(flags & FNM_NOESCAPE) &&
-			    pattern[1] != '\0')
-				pattern++;
-			high = fold((unsigned char)*pattern++, flags);
+
+		/* An equivalence class, or an element standing for itself. */
+		if (pattern[0] == '[' && pattern[1] == '=') {
+			next = collating_name(pattern, sequence, &count);
+			if (next != NULL) {
+				pattern = next;
+				if (count == 1U) {
+					count = (size_t)__zed_collate_equiv(
+					    NULL, sequence[0], equivalent,
+					    ZED_COLLATE_EQUIV_MAX);
+					for (index = 0; index < count; index++) {
+						other = fold(equivalent[index],
+							     flags);
+						if (other == folded)
+							matched = 1;
+					}
+				}
+
+				/* An element of several characters stands for itself. */
+				if (count > 1U && !negate) {
+					element = element_length(
+					    string, sequence, count, flags);
+					if (element > 0) {
+						matched = 1;
+						if (element > best)
+							best = element;
+					}
+				}
+
+				/* Goes on with the next member. */
+				continue;
+			}
 		}
-		if (fold(character, flags) >= low &&
-		    fold(character, flags) <= high)
-			matched = 1;
+
+		/* A collating element of several characters, or one that is none. */
+		if (pattern[0] == '[' && pattern[1] == '.') {
+			next = collating_name(pattern, sequence, &count);
+			if (next != NULL && count != 1U) {
+				pattern = next;
+				if (count > 1U && !negate) {
+					element = element_length(
+					    string, sequence, count, flags);
+					if (element > 0) {
+						matched = 1;
+						if (element > best)
+							best = element;
+					}
+				}
+
+				/* Goes on with the next member. */
+				continue;
+			}
+		}
+
+		/* A character or a range, whose ends may be collating symbols. */
+		valid = list_character(&pattern, flags, &low);
+		high = low;
+		if (*pattern == '-' && pattern[1] != '\0' && pattern[1] != ']') {
+			pattern++;
+			in_class = list_character(&pattern, flags, &high);
+			if (!in_class)
+				valid = 0;
+		}
+
+		/* Compares the character with the (case-folded) range. */
+		if (valid) {
+			low = fold(low, flags);
+			high = fold(high, flags);
+			if (folded >= low && folded <= high)
+				matched = 1;
+		}
 	}
+
+	/* A list that does not close is not a list. */
 	if (*pattern != ']')
 		return -1;
+
+	/* Succeeded: whether the character is in the list, and how much of the string it took. */
 	*pattern_pointer = pattern + 1;
-	return matched != negate;
+	*used = best;
+	if (negate) {
+		*used = subject_length;
+		return !matched;
+	}
+
+	/* Not negated: the character matched or it did not. */
+	return matched;
 }
 
 static int
@@ -140,6 +435,7 @@ match(const char *pattern, const char *string, int flags, int component_start)
 			} while (1);
 			return 0;
 		case '[': {
+			size_t used;
 			int result;
 
 			if (*string == '\0' ||
@@ -148,17 +444,15 @@ match(const char *pattern, const char *string, int flags, int component_start)
 			     *string == '.'))
 				return 0;
 			pattern++;
-			result =
-			    bracket(&pattern, (unsigned char)*string, flags);
+			result = bracket(&pattern, string, flags, &used);
 			if (result == 0)
 				return 0;
 			if (result < 0) {
-				pattern--;
 				expected = '[';
 				goto literal;
 			}
 			component_start = 0;
-			string++;
+			string += used;
 			break;
 		}
 		case '\\':

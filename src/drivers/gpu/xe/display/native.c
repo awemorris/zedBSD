@@ -1052,6 +1052,21 @@ drv_xe_native_ready(
 }
 
 /*
+ * Reports whether the panel's first plane scans a Tile4 frame out where it
+ * lies on watermarks made for it.  The first plane's words are still made
+ * for linear rows alone, so not yet.
+ */
+bool
+drv_xe_native_tile4_scanout(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX p019-5w */
+	return false;
+}
+
+/*
  * Reports the display engine the native display took over, which the
  * external outputs drive too (its DC states and wake lock are counted
  * for both), or NULL without the native display.
@@ -2244,7 +2259,7 @@ drv_xe_native_refresh(
 		return EIO;
 
 	/* Reads the count until it passes the cursor or the time runs out. */
-	deadline = sched_ticks() + kern_ns_to_ticks(timeout_ns);
+	deadline = clock_ticks() + kern_ns_to_ticks(timeout_ns);
 	for (;;) {
 		/* A count above the cursor (or any count for a zero cursor) is the answer; a held count is the last one and no boundary comes. */
 		count = xe_native_count(native, &held);
@@ -2259,7 +2274,7 @@ drv_xe_native_refresh(
 		}
 
 		/* The time ran out before the next boundary. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -4121,9 +4136,9 @@ xe_native_measure(
 
 	/* The counter, the time slept, the counter again. */
 	first = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
-	started = sched_ticks();
+	started = clock_ticks();
 	sched_sleep(started + kern_ms_to_ticks(XE_NATIVE_MEASURE_MS));
-	ended = sched_ticks();
+	ended = clock_ticks();
 	last = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
 
 	/* The rate of the frames counted. */
@@ -4263,7 +4278,7 @@ xe_native_wait_latch(
 	at = xe_native_plane_at(native, native->latch_plane);
 
 	/* Reads the live surface until it is the armed one or the time runs out. */
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms);
 	for (;;) {
 		/* The armed surface is scanned out. */
 		live = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + at) & XE_DE_PLANE_SURFACE_MASK;
@@ -4271,7 +4286,7 @@ xe_native_wait_latch(
 			break;
 
 		/* The time ran out. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -4281,7 +4296,7 @@ xe_native_wait_latch(
 
 	/* The flip latched now. */
 	native->armed_latched = 1U;
-	native->latched_tick = sched_ticks();
+	native->latched_tick = clock_ticks();
 
 	/* Succeeded: the armed surface is on the screen. */
 	return 0;
@@ -4638,9 +4653,9 @@ xe_native_measure_for(
 
 	/* The counter, the time slept, the counter again. */
 	first = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
-	started = sched_ticks();
+	started = clock_ticks();
 	sched_sleep(started + kern_ms_to_ticks(milliseconds));
-	ended = sched_ticks();
+	ended = clock_ticks();
 	last = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
 
 	/* Succeeded: the rate of the frames counted. */
@@ -5231,7 +5246,7 @@ xe_native_wait_frames(
 
 	/* The frame counter now, and the time limit. */
 	first = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_NATIVE_MEASURE_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_NATIVE_MEASURE_MS);
 
 	/* Reads the counter until it has moved far enough or the time runs out. */
 	for (;;) {
@@ -5240,7 +5255,7 @@ xe_native_wait_frames(
 			return;
 
 		/* The time ran out. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return;
 

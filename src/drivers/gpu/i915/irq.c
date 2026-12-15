@@ -30,11 +30,11 @@
 
 #include "intel/gt-regs.h"
 
-#include <kern/irq.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -473,7 +473,7 @@ drv_i915_irq_engine_wait(
 		return ENODEV;
 
 	/* The sleep ends at this tick at the latest. */
-	deadline = sched_ticks() + ticks;
+	deadline = clock_ticks() + ticks;
 
 	/* Sleeps on the queue unless an interrupt came since the observation. */
 	flags = spin_lock_irqsave(&irq->engine_lock);

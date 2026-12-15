@@ -25,12 +25,12 @@
 #include "xd-io.h"
 #include "xd-panel.h"
 #include "xd-platform.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 
-#include <kern/backlight.h>
-#include <kern/klog.h>
+#include <drivers/kapi/backlight.h>
+#include <drivers/kapi/klog.h>
 
 #include <uapi/backlight.h>
 #include <uapi/errno.h>

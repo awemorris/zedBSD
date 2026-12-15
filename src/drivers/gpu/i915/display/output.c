@@ -35,10 +35,10 @@
 #include "edp-device.h"
 #include "tc-port.h"
 
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
 
 #include <uapi/errno.h>
 

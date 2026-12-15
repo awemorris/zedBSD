@@ -36,7 +36,7 @@
 #ifndef DRIVERS_GPU_I915_PPGTT_H
 #define DRIVERS_GPU_I915_PPGTT_H
 
-#include <kern/pmem.h>
+#include <drivers/kapi/pmem.h>
 #include <stdint.h>
 
 struct i915_gt_mem;

@@ -21,15 +21,16 @@
 
 #include <drivers/generic/hidraw.h>
 
-#include "kern/cdev.h"
-#include "kern/file.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/poll.h"
-#include "kern/uaccess.h"
-#include "kern/waitq.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/poll.h"
+#include "drivers/kapi/uaccess.h"
+#include "drivers/kapi/waitq.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/system-event.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 #include <uapi/poll.h>
@@ -364,7 +365,7 @@ hidraw_open(
 	if (hidraw->registered) {
 		reader->next = hidraw->readers;
 		hidraw->readers = reader;
-		file->f_data = reader;
+		cdev_file_set_private(file, reader);
 		attached = 1;
 	}
 
@@ -394,7 +395,7 @@ hidraw_close(
 
 	/* The device and the open's reader. */
 	hidraw = hidraw_file_device(file);
-	reader = file->f_data;
+	reader = cdev_file_private(file);
 	if (hidraw == NULL || reader == NULL)
 		return 0;
 
@@ -413,7 +414,7 @@ hidraw_close(
 	spin_unlock_irqrestore(&hidraw->lock, irq);
 
 	/* The ring and the reader go. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 	kern_free(reader->lengths);
 	kern_free(reader->slots);
 	kern_free(reader);
@@ -440,7 +441,7 @@ hidraw_read(
 
 	/* The device and the open's reader. */
 	hidraw = hidraw_file_device(file);
-	reader = file->f_data;
+	reader = cdev_file_private(file);
 	if (hidraw == NULL || reader == NULL)
 		return -ENODEV;
 	if (size == 0U)
@@ -470,7 +471,7 @@ hidraw_read(
 		}
 
 		/* A file that does not wait. */
-		flags = file_status_flags_get(file);
+		flags = cdev_file_status_flags(file);
 		if ((flags & O_NONBLOCK) != 0) {
 			spin_unlock_irqrestore(&hidraw->lock, irq);
 			return -EAGAIN;
@@ -500,7 +501,7 @@ hidraw_write(
 
 	/* The device, and a report that fits: the ID's byte and at most the largest output report. */
 	hidraw = hidraw_file_device(file);
-	if (hidraw == NULL || file->f_data == NULL)
+	if (hidraw == NULL || cdev_file_private(file) == NULL)
 		return -ENODEV;
 	if (size < 2U || size > (size_t)hidraw->info.output_size + 1U)
 		return -EINVAL;
@@ -508,7 +509,7 @@ hidraw_write(
 	/* Another open holds the device. */
 	irq = spin_lock_irqsave(&hidraw->lock);
 
-	held = hidraw->grabber != NULL && hidraw->grabber != file->f_data;
+	held = hidraw->grabber != NULL && hidraw->grabber != cdev_file_private(file);
 
 	spin_unlock_irqrestore(&hidraw->lock, irq);
 	if (held)
@@ -585,7 +586,7 @@ hidraw_ioctl(
 		/* Takes the device for this open, or gives it back. */
 		error = copyin(argument, &grab, sizeof(grab));
 		if (error == 0)
-			error = hidraw_grab(hidraw, file->f_data, grab);
+			error = hidraw_grab(hidraw, cdev_file_private(file), grab);
 		break;
 	default:
 		/* Anything else is not a raw device's request. */
@@ -616,7 +617,7 @@ hidraw_poll(
 	if (returned == NULL)
 		return EINVAL;
 	hidraw = hidraw_file_device(file);
-	reader = file->f_data;
+	reader = cdev_file_private(file);
 	if (hidraw == NULL || reader == NULL) {
 		*returned = POLLERR | POLLHUP;
 		return 0;
@@ -645,15 +646,8 @@ static struct drv_hidraw *
 hidraw_file_device(
 	struct file *file)
 {
-	const struct cdev *node;
-
-	/* A file of a device node carries the device's generation. */
-	if (file == NULL || file->f_inode == NULL || file->f_inode->i_data == NULL)
-		return NULL;
-	node = file->f_inode->i_data;
-
-	/* The record the generation was published with. */
-	return node->data;
+	/* The record the device's generation was published with. */
+	return cdev_file_node_data(file);
 }
 
 /* Gives a device the lowest free number; returns 0 or ENOSPC. */

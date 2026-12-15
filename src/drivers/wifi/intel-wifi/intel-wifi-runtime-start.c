@@ -10,8 +10,8 @@
  */
 
 #include "intel-wifi-runtime-start.h"
-#include <kern/kcrt.h>
-#include <kern/klog.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
 
 /*
  * The largest country answer of versions 5 and 6: the 20-byte header and up

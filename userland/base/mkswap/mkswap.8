@@ -25,7 +25,7 @@ The initialization or check failed.
 Make a swap file:
 .RS
 .EX
-dd if=/dev/zero of=/swapfile bs=1M count=512
+dd if=/dev/zero of=/swapfile bs=1024k count=512
 mkswap /swapfile
 .EE
 .RE

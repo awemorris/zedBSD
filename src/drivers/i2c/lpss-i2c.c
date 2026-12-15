@@ -26,12 +26,12 @@
 #include <drivers/i2c/i2c.h>
 #include <drivers/i2c/lpss-i2c.h>
 #include <drivers/pci/pci.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>
@@ -620,7 +620,7 @@ lpss_run(
 	total = write_length + read_length;
 	queued = 0;
 	received = 0;
-	deadline = sched_ticks() + kern_ms_to_ticks(TRANSFER_TIMEOUT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(TRANSFER_TIMEOUT_MS);
 
 	/* Moves the commands and the bytes until the stop is sent, the transfer aborts, or the time is up. */
 	for (;;) {
@@ -683,7 +683,7 @@ lpss_run(
 		}
 
 		/* A transfer that has not finished in time is aborted. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			lpss_write(controller, IC_ENABLE, IC_ENABLE_ON | IC_ENABLE_ABORT);
 			kern_logf("lpss-i2c: transfer timed out, %u of %u commands, %u of %u bytes read\n",
@@ -721,7 +721,7 @@ lpss_set_enabled(
 	lpss_write(controller, IC_ENABLE, wanted);
 
 	/* Waits for the core to follow (it finishes a byte on the bus first). */
-	deadline = sched_ticks() + kern_ms_to_ticks(ENABLE_TIMEOUT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(ENABLE_TIMEOUT_MS) + 1U;
 	for (;;) {
 		/* The core is in the state asked for. */
 		status = lpss_read(controller, IC_ENABLE_STATUS) & IC_ENABLE_ON;
@@ -729,7 +729,7 @@ lpss_set_enabled(
 			break;
 
 		/* A core that does not follow in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			kern_logf("lpss-i2c: core did not turn on or off (asked %u)\n", (unsigned)wanted);
 			return ETIMEDOUT;
@@ -792,5 +792,5 @@ static void
 lpss_pause(void)
 {
 	/* A short sleep lets other threads run while the bus works. */
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(LPSS_PAUSE_MS));
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(LPSS_PAUSE_MS));
 }

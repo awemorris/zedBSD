@@ -2,22 +2,36 @@
 .SH NAME
 crontab \- maintain a crontab file
 .SH SYNOPSIS
-\fBcrontab\fR [\fB\-l\fR | \fB\-r\fR | \fIfile\fR]
+\fBcrontab\fR [\fIfile\fR]
+.br
+\fBcrontab\fR [\fB\-e\fR | \fB\-l\fR | \fB\-r\fR]
 .SH DESCRIPTION
-Install, show or remove the crontab of the calling user, which \fBcron\fR reads. With a \fIfile\fR operand, or standard input if none is given, the crontab is replaced with that text. A crontab holds one job per line: five fields of time (minute, hour, day of month, month, day of week), and the command.
+Install, edit, show or remove the crontab of the calling user, which \fBcron\fR reads. With a \fIfile\fR operand, or standard input if none is given, the crontab is replaced with that text. A crontab holds one job per line: five fields of time (minute, hour, day of month, month, day of week), and the command.
 .PP
 The crontab is kept in \fB/var/spool/cron\fR, which only root may write, so \fBcrontab\fR is set-user-ID root. It runs with the rights of the calling user, and takes root's only to read \fB/etc/cron.allow\fR and \fB/etc/cron.deny\fR and to make, show or remove the caller's own crontab, which it leaves owned by the caller with the mode 0600. The \fIfile\fR is opened with the caller's rights.
 .PP
 When \fB/etc/cron.allow\fR exists, only the users it names may use \fBcrontab\fR; otherwise, when \fB/etc/cron.deny\fR exists, everyone but the users it names may; when neither exists, only root may. Each file holds one user name a line. Root may whatever the files say. \fBcron\fR reads the same files each minute, so a user who is denied after installing a crontab stops running it.
 .PP
+With \fB\-e\fR, \fBcrontab\fR copies the crontab to a temporary file that belongs to the caller, runs the editor on it, and installs what the editor leaves, as if it had been given as a \fIfile\fR. A caller who has no crontab starts with an empty one. The editor runs with the rights of the calling user alone: \fBcrontab\fR gives up every right it had, the saved user and group IDs included, before it starts the editor. When the editor exits with a status other than 0, or is killed by a signal, the old crontab is kept. The temporary file is removed in every case.
+.PP
 A line of more than 1022 bytes, or a crontab of more than 262144 bytes, is refused, and the old crontab is kept.
 .SH OPTIONS
+.TP
+\fB\-e\fR
+Edit the crontab with the editor named by \fBEDITOR\fR.
 .TP
 \fB\-l\fR
 Write the crontab to standard output.
 .TP
 \fB\-r\fR
 Remove the crontab.
+.SH ENVIRONMENT VARIABLES
+.TP
+\fBEDITOR\fR
+The editor \fB\-e\fR runs. When it is unset or empty, \fBvi\fR is run. Its value is split into words by the shell, with the field separators of the calling user's \fBIFS\fR, so that it may carry options such as \fBvi \-n\fR; no pathname expansion is done. The editor is given the temporary file as its last argument.
+.TP
+\fBTMPDIR\fR
+The directory of the temporary file of \fB\-e\fR, when it is an absolute path. Otherwise, or when the path is too long, \fB/tmp\fR is used.
 .SH FILES
 .TP
 /var/spool/cron/
@@ -34,7 +48,7 @@ The users who may not, when \fB/etc/cron.allow\fR does not exist.
 Success.
 .TP
 1
-The user may not use \fBcrontab\fR, or the crontab could not be read, written or removed.
+The user may not use \fBcrontab\fR, the crontab could not be read, written or removed, or the editor failed or could not be run; the old crontab is kept.
 .TP
 2
 The usage was wrong.
@@ -43,6 +57,13 @@ Run a command at 03:30 every day:
 .RS
 .EX
 echo '30 3 * * * /usr/local/bin/backup' | crontab
+.EE
+.RE
+.PP
+Edit the crontab with \fBed\fR:
+.RS
+.EX
+EDITOR=ed crontab -e
 .EE
 .RE
 .SH SEE ALSO

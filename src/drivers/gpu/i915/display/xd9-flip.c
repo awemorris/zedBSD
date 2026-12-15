@@ -94,7 +94,7 @@
 #include "xd-takeover.h"
 #include "xd-vbt.h"
 #include "scanout.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../ggtt.h"
@@ -113,10 +113,9 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -2616,14 +2615,14 @@ i915_xd9_flip_latch(
 	uint32_t faults;
 
 	/* Reads the live surface until it is the one asked for, or the time is up. */
-	deadline = sched_ticks() + kern_ms_to_ticks(I915_XD9_FLIP_LATCH_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(I915_XD9_FLIP_LATCH_MS) + 1U;
 	for (;;) {
 		live = drv_i915_xd9_plane_surf_live(&flip->io, flip->readout.pipe);
 		if (live == surf)
 			break;
 
 		/* The time is up: the flip did not latch. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			flip->failure = "a flip did not latch within 100 ms";
 			return ETIMEDOUT;
@@ -2645,7 +2644,7 @@ i915_xd9_flip_latch(
 	}
 
 	/* Succeeded: the plane shows the surface from this tick on. */
-	flip->latched_tick = sched_ticks();
+	flip->latched_tick = clock_ticks();
 	return 0;
 }
 

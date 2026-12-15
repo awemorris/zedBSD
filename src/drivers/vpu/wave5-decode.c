@@ -21,12 +21,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 
 #include "drivers/vpu/wave5-private.h"

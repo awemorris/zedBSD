@@ -34,6 +34,15 @@ struct wait_queue {
  */
 #define WAITQ_CANCELABLE	0x0002U
 
+/*
+ * The sleep ends with EINTR only when the thread is going to die or be
+ * retired without returning from this wait (signal_fatal_pending() is not
+ * SIGNAL_FATAL_NONE).  Other signals, stop requests and cancellation do not
+ * end it.  It cannot be combined with WAITQ_INTERRUPTIBLE or
+ * WAITQ_CANCELABLE.  It is not used in the cleanup of an exiting process.
+ */
+#define WAITQ_KILLABLE		0x0004U
+
 void
 waitq_init(
 	struct wait_queue *queue,

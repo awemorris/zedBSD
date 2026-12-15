@@ -6,9 +6,9 @@
  */
 
 /* Native command transport owns reply backing, copied external streams and atomic decoder-completion publication. */
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/render-device.h"

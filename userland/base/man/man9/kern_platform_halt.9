@@ -1,12 +1,13 @@
 .TH KERN_PLATFORM_HALT 9
 .SH NAME
-kern_platform_halt, kern_platform_reboot, kern_platform_poweroff, kern_platform_poweroff_emergency \- stop the machine
+kern_platform_halt, kern_platform_reboot, kern_platform_panic_reset, kern_platform_poweroff, kern_platform_poweroff_emergency \- stop the machine
 .SH SYNOPSIS
 .nf
 .B #include <kern/platform.h>
 .PP
 .B void kern_platform_halt(void) __attribute__((noreturn));
 .B void kern_platform_reboot(void) __attribute__((noreturn));
+.B void kern_platform_panic_reset(void) __attribute__((weak, noreturn));
 .B int kern_platform_poweroff(void);
 .B int kern_platform_poweroff_emergency(void) __attribute__((weak));
 .fi
@@ -31,6 +32,30 @@ The virtual boards and the Raspberry Pi 4 pass the request to the HAL
 .RB ( hal_reset (9))
 and halt if it returns.
 It does not return.
+.TP
+.B kern_platform_panic_reset
+Resets the machine at once after a kernel panic; the panic path calls it, as
+described in
+.BR kern_fatal (9).
+It differs from
+.B kern_platform_reboot
+in what it may do: it is called on the panicking CPU with interrupts disabled,
+while the other CPUs are stopped or still running and any lock may be held by
+a CPU that has stopped, so it takes no lock, allocates nothing, does not sleep,
+writes no log and prints nothing.
+It tries the platform's ways to reset in turn (the PC platform tries the same
+three as
+.BR kern_platform_reboot ;
+the Raspberry Pi 5 asks the HAL
+.RB ( hal_reset (9));
+the VisionFive 2 first arms the processor's watchdog as a fallback and then
+asks the HAL) and halts the CPU with interrupts disabled if none takes effect.
+It does not return.
+It is optional: it is declared weak, and a platform that does not define it
+halts after a panic, whatever
+.B panic.action=
+says.
+Only the panic path calls it.
 .TP
 .B kern_platform_poweroff
 Turns the power of the machine off.
@@ -65,9 +90,10 @@ A driver that offers a way to shut down the machine, such as the system device
 or the thermal protection, calls these after the shutdown preparation, in
 thread context.
 .SH RETURN VALUES
-.B kern_platform_halt
-and
+.BR kern_platform_halt ,
 .B kern_platform_reboot
+and
+.B kern_platform_panic_reset
 do not return.
 .B kern_platform_poweroff
 and
@@ -85,4 +111,5 @@ PC platform: no ACPI, or no soft-off state.
 PC platform: the request had no effect.
 .SH SEE ALSO
 .BR kern_platform (9),
+.BR kern_fatal (9),
 .BR hal_halt (9)

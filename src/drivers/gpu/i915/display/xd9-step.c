@@ -11,8 +11,8 @@
 
 #include "xd9-step.h"
 
-#include <kern/atomic.h>
-#include <kern/klog.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/klog.h>
 
 #include <stddef.h>
 

@@ -21,8 +21,8 @@
 
 #include <drivers/generic/ramdisk.h>
 
-#include <kern/disk.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
 

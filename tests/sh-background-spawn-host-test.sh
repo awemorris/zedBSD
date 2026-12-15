@@ -109,6 +109,7 @@ numeric" "$out"
 # B4: redirections apply to the program, and the shell's own are not changed.
 rm -f out1 out2
 out=$(run 20 '/bin/echo one > out1 &
+wait
 /bin/echo two >> out1 2>/dev/null &
 wait
 /bin/echo three 2>&1 > out2 &

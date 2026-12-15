@@ -18,6 +18,8 @@
 #include <uapi/errno.h>
 
 #include "gpu-console.h"
+#include "drivers/kapi/platform.h"
+#include "drivers/kapi/text-display.h"
 
 /*
  * Reserves one display lease before the driver is asked to claim.

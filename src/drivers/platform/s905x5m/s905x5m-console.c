@@ -26,15 +26,15 @@
 
 #include <drivers/generic/boot-fb.h>
 #include <drivers/generic/fb-text.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/tty.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/tty.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /*
@@ -305,9 +305,9 @@ console_input_worker(
 		}
 
 		/* Waits until the next look at the port. */
-		now = sched_ticks();
+		now = clock_ticks();
 		poll_ticks = kern_ms_to_ticks(S905X5M_CONSOLE_POLL_MS);
 		wake = now + poll_ticks;
-		sched_sleep(wake);
+		kern_thread_sleep_until(wake);
 	}
 }

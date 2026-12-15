@@ -51,13 +51,13 @@
 #include <drivers/usb/usb-bt.h>
 #include <drivers/usb/usb.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /* Marks a parameter a function takes for its signature's sake. */
@@ -743,7 +743,7 @@ usb_bt_stop_transfers(
 		/* None under way: every transfer that will ever be submitted is. */
 		if (submitting == 0U)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Each pipe's transfer is cancelled while submitted, then drained. */
@@ -776,7 +776,6 @@ usb_bt_join_worker(
 	struct usb_bt *bt)
 {
 	struct thread *worker;
-	unsigned state;
 	int error;
 
 	/* No worker was started. */
@@ -791,13 +790,8 @@ usb_bt_join_worker(
 	/* Wakes it; it sees stopping and leaves. */
 	kern_thread_wakeup(worker);
 
-	/* Yields until it has ended (a zombie waits for thread_wait). */
-	for (;;) {
-		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-		if (state == THREAD_ZOMBIE)
-			break;
-		sched_yield();
-	}
+	/* Waits until it has ended (a zombie waits for thread_wait). */
+	kern_thread_wait_exit(worker);
 
 	/* Its end is collected. */
 	error = thread_wait(worker, NULL);
@@ -1494,7 +1488,7 @@ usb_bt_sleep_ms(
 		ticks = 1U;
 
 	/* Until the tick count passes the deadline. */
-	sched_sleep(sched_ticks() + ticks);
+	kern_thread_sleep_until(clock_ticks() + ticks);
 }
 
 /* Drops what a pipe holds and the packet it half gathered: its next packet starts afresh, in its mode. */
@@ -1662,7 +1656,6 @@ usb_bt_sco_stop(
 	struct drv_usb_urb *urb;
 	enum drv_usb_urb_status status;
 	unsigned long irq;
-	unsigned state;
 	unsigned index;
 	int first_error;
 	int error;
@@ -1677,12 +1670,7 @@ usb_bt_sco_stop(
 	/* The thread leaves; it is waited for asleep, never by spinning (design 2.1b B-P1). */
 	if (thread != NULL) {
 		kern_thread_wakeup(thread);
-		for (;;) {
-			state = atomic_raw_load_acquire((volatile unsigned *)&thread->state);
-			if (state == THREAD_ZOMBIE)
-				break;
-			usb_bt_sleep_ms(1U);
-		}
+		kern_thread_wait_exit(thread);
 
 		/* Its end collected. */
 		(void)thread_wait(thread, NULL);

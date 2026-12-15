@@ -38,9 +38,9 @@
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
 #include <drivers/pci/pci-ghci.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "ghci.h"

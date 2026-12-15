@@ -6,10 +6,10 @@
  */
 
 /* Explicit dependencies stay immutable through queue wait and publish layout changes only after prior native operations retire. */
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

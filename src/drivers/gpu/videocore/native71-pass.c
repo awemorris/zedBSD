@@ -26,7 +26,7 @@
  */
 #include <stdbool.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/native-pass.h"

@@ -22,7 +22,8 @@
 
 #include <limits.h>
 #include <stdint.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/platform.h>
 #include <drivers/gpu/gpu-display.h>
 
 /* The console's place (gpu_console_state.console). */

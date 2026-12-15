@@ -26,11 +26,11 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-job.h>
@@ -534,7 +534,7 @@ refusal(
 	int error;
 
 	/* Wait boundedly while the ring has less than room free, matching send_waiting. */
-	deadline = sched_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
 	for (;;) {
 		/* The flags and the ring's use, under the queue lock. */
 		enabled = spin_lock_irqsave(&render->queue_lock);
@@ -552,11 +552,11 @@ refusal(
 		if (error != EBUSY)
 			return error;
 
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return EBUSY;
 
-		sched_sleep(now + kern_ms_to_ticks(1U));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(1U));
 	}
 }
 

@@ -15,7 +15,7 @@
 
 #include "drivers/gpu/nvrtx/compiler/sm75/lower.h"
 
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include <stddef.h>

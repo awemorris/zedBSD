@@ -12,7 +12,7 @@
  */
 
 #include <drivers/ethernet/bcm54213pe.h>
-#include <kern/clock.h>
+#include <drivers/kapi/clock.h>
 #include <uapi/errno.h>
 #include <stddef.h>
 

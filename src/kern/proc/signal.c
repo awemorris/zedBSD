@@ -205,6 +205,12 @@ signal_stop_before_return(
 	pending |= (thread->signal_pending | process->signal_pending) &
 	    (SIGNAL_BIT(SIGKILL) | SIGNAL_BIT(SIGSTOP));
 
+	/* A pending kill ends the call without consuming any stop. */
+	if (signal_kill_pending_locked(thread)) {
+		spin_unlock_irqrestore(&process->lock, irq);
+		return SIGNAL_STOP_RETURN_INTERRUPT;
+	}
+
 	/*
 	 * Records an independently effective signal before consuming the
 	 * stop.  A caught signal already made the syscall return EINTR;
@@ -256,6 +262,10 @@ signal_stop_before_return(
 	/* Completes a timer notification and stops the process. */
 	signal_timer_complete_one(process, &ignored_info);
 	process_stop_current(signo);
+
+	/* A kill or a retirement that came during the stop ends the call. */
+	if (signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
+		return SIGNAL_STOP_RETURN_INTERRUPT;
 
 	/* Reports whether another signal interrupts the syscall. */
 	if (interrupt_pending)
@@ -366,6 +376,26 @@ signal_init(
 }
 
 /*
+ * Reports whether a SIGKILL is pending for the thread or its process; the
+ * caller holds the process lock.
+ */
+int
+signal_kill_pending_locked(
+	const struct thread *thread)
+{
+	const struct process *process;
+
+	/* The unmaskable kill, for the thread or for its whole process. */
+	process = thread->proc;
+	if (((thread->signal_pending | process->signal_pending) &
+	    SIGNAL_BIT(SIGKILL)) != 0)
+		return 1;
+
+	/* No kill is pending. */
+	return 0;
+}
+
+/*
  * Reports whether a SIGKILL is pending for the thread or its process.
  */
 int
@@ -374,8 +404,7 @@ signal_kill_pending(
 {
 	struct process *process;
 	unsigned long irq;
-	sigset_t pending;
-	sigset_t kill;
+	int killed;
 
 	/* No thread has no signals. */
 	if (thread == NULL)
@@ -389,17 +418,53 @@ signal_kill_pending(
 	/* Samples both pending sets under the process lock. */
 	irq = spin_lock_irqsave(&process->lock);
 
-	pending = thread->signal_pending | process->signal_pending;
+	killed = signal_kill_pending_locked(thread);
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
 	/* Reports the unmaskable kill. */
-	kill = SIGNAL_BIT(SIGKILL);
-	if ((pending & kill) != 0)
-		return 1;
+	return killed;
+}
 
-	/* Succeeded: no kill is pending. */
-	return 0;
+/*
+ * Reports whether the thread is sure to leave without returning to user mode.
+ */
+enum signal_fatal
+signal_fatal_pending(
+	const struct thread *thread)
+{
+	struct process *process;
+	unsigned long irq;
+	enum signal_fatal fatal;
+
+	/* No thread has nothing to be fatal to. */
+	if (thread == NULL)
+		return SIGNAL_FATAL_NONE;
+
+	/* A thread without a process has no signals. */
+	process = thread->proc;
+	if (process == NULL)
+		return SIGNAL_FATAL_NONE;
+
+	/* Samples the pending sets and the flags under the process lock. */
+	irq = spin_lock_irqsave(&process->lock);
+
+	/*
+	 * A kill outranks a retirement: when the process dies, the whole
+	 * process goes, and an exec in a sibling gives way.
+	 */
+	if (signal_kill_pending_locked(thread) ||
+	    process->state == PROCESS_EXITING)
+		fatal = SIGNAL_FATAL_KILL;
+	else if (thread->terminate_requested)
+		fatal = SIGNAL_FATAL_RETIRE;
+	else
+		fatal = SIGNAL_FATAL_NONE;
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Reports the decision. */
+	return fatal;
 }
 
 /*
@@ -427,10 +492,11 @@ signal_process_kill_pending_locked(
 /*
  * Makes SIGKILL pending on one thread and interrupts it.
  *
- * The kill is recorded on the thread alone, as signal_send_thread_info()
- * records it, but without taking the process lock, so that an exiting
- * process can kill every other thread in the same critical section that
- * publishes its exit.
+ * This is the kill an exiting process puts on each other thread inside the
+ * critical section that publishes its exit; it is recorded on the thread
+ * alone and without taking the process lock.  A SIGKILL a user sends to a
+ * thread is not this: signal_send_thread_info() records that for the whole
+ * process.
  */
 void
 signal_kill_thread_locked(
@@ -482,6 +548,10 @@ kernel_user_return_handler(
 	if (process_stop_requested(curthread))
 		process_stop_current(0);
 	signal_deliver_on_user_return();
+
+	/* A thread retired while it delivered exits rather than return. */
+	if (curthread != NULL && curthread->terminate_requested)
+		thread_exit(0);
 
 	/* Closes the window again. */
 	if (!hal_irq_disable())
@@ -974,6 +1044,16 @@ retry:
 	/* Gathers the unblocked pending signals, always including the unmaskable. */
 	irq = spin_lock_irqsave(&process->lock);
 
+	/*
+	 * A thread that exec retires takes no signal but a kill: the other
+	 * signals stay pending for the image that exec builds.
+	 */
+	if (thread->terminate_requested &&
+	    !signal_kill_pending_locked(thread)) {
+		spin_unlock_irqrestore(&process->lock, irq);
+		return;
+	}
+
 	pending = (thread->signal_pending |
 	    (process->signal_pending & ~signal_wait_claims_locked(process))) &
 	    ~thread->signal_mask;
@@ -1274,7 +1354,8 @@ signal_send_thread(
  * Sends a signal with its information to one thread.
  *
  * The discard and ignore rules are those of a process-directed signal;
- * the signal itself is recorded on the thread alone.
+ * the signal itself is recorded on the thread alone, except SIGKILL, which
+ * ends the whole process and is recorded for it.
  */
 int
 signal_send_thread_info(
@@ -1296,6 +1377,14 @@ signal_send_thread_info(
 	process = thread->proc;
 	if (process == NULL || !signal_valid(signo))
 		return EINVAL;
+
+	/*
+	 * SIGKILL ends the whole process whichever thread it names, so it is
+	 * recorded for the process: every thread sees it, and a target that
+	 * is already leaving cannot strand it.
+	 */
+	if (signo == SIGKILL)
+		return signal_send_process_info(process, SIGKILL, info);
 
 	/* Applies the mutual discard of SIGCONT and the stop signals. */
 	irq = spin_lock_irqsave(&process->lock);
@@ -1338,9 +1427,9 @@ signal_send_thread_info(
 
 	signal_timer_completions_run(process, completions, completion_count);
 
-	/* Continues a stopped process for SIGCONT and SIGKILL. */
-	if (signo == SIGCONT || signo == SIGKILL)
-		(void)process_continue(process, signo == SIGCONT);
+	/* Continues a stopped process for SIGCONT. */
+	if (signo == SIGCONT)
+		(void)process_continue(process, 1);
 
 	/* Reports the sent signal. */
 	return 0;

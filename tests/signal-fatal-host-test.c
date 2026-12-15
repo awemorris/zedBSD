@@ -1,0 +1,254 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Runs signal_fatal_pending() of the kernel on the host and checks which
+ * pending states make a thread sure to leave without returning to user
+ * mode: a SIGKILL for the thread or its process (whatever the signal mask
+ * says), an exiting process, and an exec's request to retire the thread.
+ * Other signals must not count.  It also checks signal_pending_unblocked(),
+ * which tty_background() asks for a signal to deliver: handlers, masks,
+ * ignored dispositions and the signals another thread's sigtimedwait()
+ * claims.
+ *
+ * The kernel source src/kern/proc/signal.c is included into this file.  The
+ * spin locks are replaced by ones that record which lock is held, and every
+ * other symbol the file names, which these paths never call, is a trap.
+ *
+ * Build and run from the top of the tree:
+ *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
+ *      -isystem $(clang -print-resource-dir)/include -DKERN_UAPI_NATIVE \
+ *      -DKERN_TEST_CHECKPOINTS -DHAL_ARCH_X86_64 -Iinclude -Iinclude/libc \
+ *      -Isrc tests/signal-fatal-host-test.c \
+ *      -o build/tmp/signal-fatal-host-test
+ *   build/tmp/signal-fatal-host-test
+ *
+ * The last line is "signal-fatal-host-test: PASS".
+ */
+
+#ifdef SIGNAL_FATAL_TEST_SOURCE
+#include SIGNAL_FATAL_TEST_SOURCE
+#else
+#include "../src/kern/proc/signal.c"
+#endif
+
+int printf(const char *, ...);
+void abort(void);
+
+#define CHECK(condition)						\
+	do {								\
+		if (!(condition)) {					\
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
+			    #condition);				\
+			fflush(NULL);					\
+			abort();					\
+		}							\
+	} while (0)
+
+/* The lock this test sees held, and how many times it was taken. */
+static struct spinlock *held_lock;
+static unsigned lock_takes;
+static unsigned lock_releases;
+
+unsigned long
+spin_lock_irqsave(struct spinlock *lock)
+{
+	CHECK(held_lock == NULL);
+	held_lock = lock;
+	lock_takes++;
+	return 0x5aUL;
+}
+
+void
+spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
+{
+	CHECK(held_lock == lock);
+	CHECK(irq == 0x5aUL);
+	held_lock = NULL;
+	lock_releases++;
+}
+
+void
+hal_fatal(const char *file, int line, const char *message)
+{
+	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
+	abort();
+}
+
+/* Symbols signal.c names that these paths never call. */
+#define UNUSED_STUB(name)						\
+	__asm__(".globl " #name "\n" #name ": ud2\n")
+UNUSED_STUB(copyin);
+UNUSED_STUB(copyout);
+UNUSED_STUB(cred_is_superuser);
+UNUSED_STUB(cred_process_ref);
+UNUSED_STUB(cred_release);
+UNUSED_STUB(exit1_signal);
+UNUSED_STUB(hal_irq_disable);
+UNUSED_STUB(hal_irq_enable);
+UNUSED_STUB(hal_task_get_user_context);
+UNUSED_STUB(hal_task_signal_discard);
+UNUSED_STUB(hal_task_signal_enter);
+UNUSED_STUB(kern_freeze_user_return);
+UNUSED_STUB(kern_logf);
+UNUSED_STUB(process0);
+UNUSED_STUB(process_continue);
+UNUSED_STUB(process_find_next_ref);
+UNUSED_STUB(process_release);
+UNUSED_STUB(process_stop_current);
+UNUSED_STUB(process_stop_requested);
+UNUSED_STUB(process_timer_notification_complete);
+UNUSED_STUB(process_trace_stop);
+UNUSED_STUB(sched_accounting_kernel_enter);
+UNUSED_STUB(sched_accounting_kernel_leave);
+UNUSED_STUB(sched_interrupt);
+UNUSED_STUB(sched_preempt_point);
+UNUSED_STUB(sched_sleep_locked);
+UNUSED_STUB(sched_ticks);
+UNUSED_STUB(thread_current);
+UNUSED_STUB(thread_exit);
+
+static struct process process;
+static struct thread thread;
+static struct thread other;
+
+/* Starts each case from a live process with nothing pending. */
+static void
+reset(void)
+{
+	memset(&process, 0, sizeof(process));
+	memset(&thread, 0, sizeof(thread));
+	memset(&other, 0, sizeof(other));
+	process.state = PROCESS_RUNNING;
+	thread.proc = &process;
+	held_lock = NULL;
+	lock_takes = 0;
+	lock_releases = 0;
+}
+
+int
+main(void)
+{
+	/* S1: nothing pending. */
+	reset();
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_NONE);
+
+	/* S2: a SIGKILL for the thread. */
+	reset();
+	thread.signal_pending = SIGNAL_BIT(SIGKILL);
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_KILL);
+
+	/* S3: a SIGKILL for the process. */
+	reset();
+	process.signal_pending = SIGNAL_BIT(SIGKILL);
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_KILL);
+
+	/* S4: the signal mask does not hide a SIGKILL. */
+	reset();
+	thread.signal_mask = SIGNAL_BIT(SIGKILL);
+	process.signal_pending = SIGNAL_BIT(SIGKILL);
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_KILL);
+
+	/* S5: a retirement request alone. */
+	reset();
+	thread.terminate_requested = 1;
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_RETIRE);
+
+	/* S6: a kill wins over a retirement. */
+	reset();
+	thread.terminate_requested = 1;
+	process.signal_pending = SIGNAL_BIT(SIGKILL);
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_KILL);
+
+	/* S7: an exiting process, with no SIGKILL pending. */
+	reset();
+	process.state = PROCESS_EXITING;
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_KILL);
+
+	/* S8: the other signals do not count. */
+	reset();
+	thread.signal_pending = SIGNAL_BIT(SIGTERM) | SIGNAL_BIT(SIGSTOP) |
+	    SIGNAL_BIT(SIGCHLD) | SIGNAL_BIT(SIGINT);
+	process.signal_pending = SIGNAL_BIT(SIGTERM) | SIGNAL_BIT(SIGINT) |
+	    SIGNAL_BIT(SIGCHLD);
+	process.signal_actions[SIGINT].handler = 0x1000U;
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_NONE);
+
+	/* S9: the process lock is taken once and is not held on return. */
+	reset();
+	process.signal_pending = SIGNAL_BIT(SIGKILL);
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_KILL);
+	CHECK(lock_takes == 1);
+	CHECK(lock_releases == 1);
+	CHECK(held_lock == NULL);
+
+	/* S10: no thread or no process. */
+	reset();
+	CHECK(signal_fatal_pending(NULL) == SIGNAL_FATAL_NONE);
+	thread.proc = NULL;
+	thread.signal_pending = SIGNAL_BIT(SIGKILL);
+	thread.terminate_requested = 1;
+	CHECK(signal_fatal_pending(&thread) == SIGNAL_FATAL_NONE);
+	CHECK(lock_takes == 0);
+
+	/* S11: a signal with a handler is deliverable until it is blocked. */
+	reset();
+	process.signal_actions[SIGINT].handler = 0x1000U;
+	process.signal_pending = SIGNAL_BIT(SIGINT);
+	CHECK(signal_pending_unblocked(&thread) == 1);
+	thread.signal_mask = SIGNAL_BIT(SIGINT);
+	CHECK(signal_pending_unblocked(&thread) == 0);
+
+	/* S12: an ignored signal and an ignored-by-default one do not count. */
+	reset();
+	process.signal_actions[SIGINT].handler = (uintptr_t)SIG_IGN;
+	process.signal_pending = SIGNAL_BIT(SIGINT) | SIGNAL_BIT(SIGCHLD);
+	CHECK(signal_pending_unblocked(&thread) == 0);
+
+	/* S13: a handler makes SIGCONT deliverable; the default does not. */
+	reset();
+	process.signal_pending = SIGNAL_BIT(SIGCONT);
+	CHECK(signal_pending_unblocked(&thread) == 0);
+	process.signal_actions[SIGCONT].handler = 0x1000U;
+	CHECK(signal_pending_unblocked(&thread) == 1);
+
+	/* S14: a default action that ends the process is deliverable. */
+	reset();
+	thread.signal_pending = SIGNAL_BIT(SIGTERM);
+	CHECK(signal_pending_unblocked(&thread) == 1);
+
+	/* S15: a process signal a sigtimedwait() of another thread claims is not. */
+	reset();
+	process.signal_actions[SIGUSR1].handler = 0x1000U;
+	process.signal_pending = SIGNAL_BIT(SIGUSR1);
+	process.threads = &other;
+	other.proc_next = &thread;
+	thread.proc_next = NULL;
+	other.proc = &process;
+	other.signal_waiting = 1;
+	other.signal_wait_set = SIGNAL_BIT(SIGUSR1);
+	CHECK(signal_pending_unblocked(&thread) == 0);
+	other.signal_waiting = 0;
+	CHECK(signal_pending_unblocked(&thread) == 1);
+
+	/* S16: the lock is taken once and released; no thread or process. */
+	reset();
+	process.signal_pending = SIGNAL_BIT(SIGKILL);
+	CHECK(signal_pending_unblocked(&thread) == 1);
+	CHECK(lock_takes == 1);
+	CHECK(lock_releases == 1);
+	CHECK(held_lock == NULL);
+	reset();
+	CHECK(signal_pending_unblocked(NULL) == 0);
+	thread.proc = NULL;
+	thread.signal_pending = SIGNAL_BIT(SIGKILL);
+	CHECK(signal_pending_unblocked(&thread) == 0);
+	CHECK(lock_takes == 0);
+
+	printf("signal-fatal-host-test: PASS\n");
+	return 0;
+}

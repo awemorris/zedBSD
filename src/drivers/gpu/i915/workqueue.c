@@ -19,12 +19,12 @@
 
 #include "workqueue.h"
 
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 
 #include <stddef.h>
 
@@ -105,8 +105,7 @@ drv_i915_workqueue_create(
 
 	/* The worker reclaims itself when it leaves. */
 	queue->worker = thread;
-	thread->detached = 1U;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the worker runs and waits for work. */
 	return 0;
@@ -253,7 +252,7 @@ drv_i915_cancel_work_sync(
 			break;
 
 		/* XXX: the safety limit returns with the callback still running. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -306,7 +305,7 @@ drv_i915_flush_work(
 			break;
 
 		/* XXX: the safety limit returns with the work still unfinished. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -396,8 +395,7 @@ drv_i915_timer_queue_create(
 
 	/* The thread reclaims itself when it leaves. */
 	timers->thread = thread;
-	thread->detached = 1U;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the timer thread runs and waits for armed works. */
 	return 0;
@@ -500,7 +498,7 @@ drv_i915_delayed_queue(
 	 * Converts the delay into scheduler ticks, never earlier than asked:
 	 * the current tick is partly used, hence one tick more.
 	 */
-	now = sched_ticks();
+	now = clock_ticks();
 	ticks = kern_ms_to_ticks(delay_ms) + 1U;
 	deadline = 0U;
 	error = kern_deadline_after(now, ticks, &deadline);
@@ -799,7 +797,7 @@ i915_timer_thread(
 			break;
 
 		/* Takes a due work, or learns the earliest deadline still ahead. */
-		now = sched_ticks();
+		now = clock_ticks();
 		due = i915_timer_take_due(timers, now, &earliest);
 
 		/* Sleeps until the earliest deadline, or until woken when nothing is armed. */

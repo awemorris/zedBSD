@@ -18,7 +18,7 @@
  * One small immediate may replace one of those read addresses, and a word
  * that reads one carries no other signal.
  */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/compiler/qpu.h"

@@ -28,14 +28,14 @@
 #include <stdint.h>
 
 #include <drivers/generic/dma.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/amdrdna/amdrdna-private.h"
@@ -1838,7 +1838,7 @@ vcn_wait(
 			break;
 
 		/* Sleeps until the engine's next interrupt, or a millisecond at the latest. */
-		wake = sched_ticks() + kern_ms_to_ticks(VCN_FENCE_POLL_MS);
+		wake = clock_ticks() + kern_ms_to_ticks(VCN_FENCE_POLL_MS);
 		(void)waitq_sleep(&vcn->fences, &vcn->lock, observed, wake, 0U);
 	}
 
@@ -2011,8 +2011,7 @@ vcn_thread_start(
 	 * engine; the thread clears it last.  Nobody joins the thread.
 	 */
 	vcn->thread_running = true;
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the thread waits for work. */
 	return 0;

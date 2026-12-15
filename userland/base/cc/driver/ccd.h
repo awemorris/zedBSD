@@ -26,7 +26,7 @@
  * Which utility the user ran: fixes the defaults and the accepted option set.
  */
 enum ccd_utility {
-	CCD_UTILITY_CC,			/* traditional cc: C89 + E1 extensions, clang-compatible extra flags */
+	CCD_UTILITY_CC,			/* cc: C17 by default (-std= selects another), clang-compatible extra flags */
 	CCD_UTILITY_C89,		/* XPG4 c89: strict C89 diagnostics */
 	CCD_UTILITY_C99,		/* POSIX Issue 7 c99 (later phase) */
 	CCD_UTILITY_C17,		/* POSIX.1-2024 c17 (later phase) */
@@ -183,7 +183,7 @@ void ccd_add_feature_macros(struct pp_options *pp_options, const struct zc_targe
 
 /*
  * Initializes options for utility with the defaults: link, dynamic, -O1,
- * C89, no sysroot given; c89 is pedantic by default.  program is the
+ * C17 for cc (C89 for c89), no sysroot given; c89 is pedantic by default.  program is the
  * basename used in messages.
  */
 void ccd_options_init(struct ccd_options *options, enum ccd_utility utility, const char *program);

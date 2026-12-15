@@ -6,13 +6,14 @@
  */
 
 /* A single worker owns MMU/cache commands; IRQs only acknowledge and latch. */
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
@@ -148,7 +149,7 @@ bcm2711_v3d_hardware_event_wait(
 	uint64_t deadline;
 
 	/* At most a millisecond (a tick at least), as the former short sleep did. */
-	deadline = sched_ticks() + kern_ms_to_ticks(ENGINE_EVENT_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(ENGINE_EVENT_WAIT_MS);
 
 	/* Sleeps on the queue unless an IRQ came since the observation. */
 	enabled = spin_lock_irqsave(&engine->hardware.guard);

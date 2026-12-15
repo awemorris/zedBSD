@@ -160,7 +160,7 @@ drv_xe_aux_power(
 
 	/* Asks for it and waits the time it takes. */
 	(void)drv_xe_de_rmw(aux->de, aux->control, XE_AUX_POWER_REQUEST, XE_AUX_POWER_REQUEST);
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(XE_AUX_POWER_MS));
+	sched_sleep(clock_ticks() + kern_ms_to_ticks(XE_AUX_POWER_MS));
 }
 
 /*
@@ -722,7 +722,7 @@ xe_aux_once_gated(
 	drv_xe_de_write(aux->de, aux->control, control);
 
 	/* Waits until the channel is no longer busy. */
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_AUX_BUSY_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_AUX_BUSY_MS);
 	for (;;) {
 		/* Done once the channel is not busy. */
 		status = drv_xe_de_read(aux->de, aux->control);
@@ -730,7 +730,7 @@ xe_aux_once_gated(
 			break;
 
 		/* The time ran out. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -767,5 +767,5 @@ static void
 xe_aux_pause(void)
 {
 	/* The scheduler's millisecond. */
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(1U));
+	sched_sleep(clock_ticks() + kern_ms_to_ticks(1U));
 }

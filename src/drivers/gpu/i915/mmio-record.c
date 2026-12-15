@@ -18,9 +18,9 @@
 #include "mmio-record.h"
 #include "mmio.h"
 
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
 
 #include <stdbool.h>
 #include <stddef.h>

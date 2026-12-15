@@ -123,7 +123,7 @@ amdrdna_dp_train(
 
 	/* Starts the result empty: nothing trained, no rounds run, no status read. */
 	result->ok = false;
-	result->cr_failed = false;
+	result->failure = AMDRDNA_DP_FAIL_NONE;
 	result->lane_set = 0U;
 	result->pattern = 0U;
 	result->cr_loops = 0U;
@@ -296,6 +296,28 @@ train_late(
 }
 
 /*
+ * Says in the result that clock recovery failed, with the kind the last
+ * status read shows; a failure before any status was read counts as lane 0.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_training.c
+ * (dp_get_cr_failure).
+ */
+static void
+train_cr_failure(
+	struct amdrdna_dp_train_result *result,
+	unsigned lanes)
+{
+	uint8_t failure;
+
+	/* The kind the lane status shows; a status that shows none (not read yet) is lane 0. */
+	failure = amdrdna_dp_cr_failure(result->status, lanes);
+	if (failure == AMDRDNA_DP_FAIL_NONE)
+		failure = AMDRDNA_DP_FAIL_CR_LANE0;
+	result->failure = failure;
+}
+
+/*
  * The clock recovery phase: after each wait the receiver's status is read;
  * the phase ends when every used lane has its clock, or fails when the
  * highest swing was already driven, the receiver keeps asking for the same
@@ -323,7 +345,7 @@ train_clock(
 		/* Time's up before the round begins: the phase fails (the rounds counted are those begun). */
 		late = train_late(ops);
 		if (late) {
-			result->cr_failed = true;
+			train_cr_failure(result, lanes);
 			return 0;
 		}
 
@@ -346,7 +368,7 @@ train_clock(
 
 		/* The highest swing was already driven and the clock is still not there. */
 		if ((result->lane_set & TRAIN_SWING_FIELD) == TRAIN_SWING_TOP) {
-			result->cr_failed = true;
+			train_cr_failure(result, lanes);
 			return 0;
 		}
 
@@ -355,7 +377,7 @@ train_clock(
 		if ((next & TRAIN_SWING_FIELD) == (result->lane_set & TRAIN_SWING_FIELD)) {
 			same_swing++;
 			if (same_swing == TRAIN_CR_SAME_SWING) {
-				result->cr_failed = true;
+				train_cr_failure(result, lanes);
 				return 0;
 			}
 		} else {
@@ -373,7 +395,7 @@ train_clock(
 	}
 
 	/* The rounds ran out. */
-	result->cr_failed = true;
+	train_cr_failure(result, lanes);
 	return 0;
 }
 
@@ -397,6 +419,9 @@ train_equalize(
 	bool late;
 	bool done;
 	int error;
+
+	/* Failed until the lanes are equalized: a time or rounds that run out are the plain kind. */
+	result->failure = AMDRDNA_DP_FAIL_EQ;
 
 	/* The pattern, on the transmitter and, with the lanes' setting, on the receiver. */
 	pattern = amdrdna_dp_eq_pattern(caps);
@@ -428,13 +453,16 @@ train_equalize(
 
 		/* A lane that lost its clock fails the phase. */
 		done = amdrdna_dp_cr_done(status, lanes);
-		if (!done)
+		if (!done) {
+			result->failure = amdrdna_dp_eq_cr_failure(status);
 			return 0;
+		}
 
 		/* Every lane equalized, symbol-locked and aligned: the link is trained. */
 		done = amdrdna_dp_eq_done(status, lanes);
 		if (done) {
 			result->ok = true;
+			result->failure = AMDRDNA_DP_FAIL_NONE;
 			return 0;
 		}
 

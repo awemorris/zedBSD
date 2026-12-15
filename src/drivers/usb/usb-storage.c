@@ -17,19 +17,20 @@
 #include <drivers/usb/usb-storage-sched.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/disk.h>
+#include <drivers/kapi/disk.h>
 #include <uapi/sysctl.h>
-#include <kern/partition.h>
-#include <kern/mount.h>
-#include <kern/io-stats.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/clock.h>
-#include <kern/waitq.h>
-#include <kern/thread.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/partition.h>
+#include <drivers/kapi/vfs.h>
+#include <drivers/kapi/io-stats.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/thread.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/sched-priority.h>
 
 #define USB_MASS_STORAGE_CLASS		0x08U
 #define USB_MASS_STORAGE_SCSI		0x06U
@@ -280,7 +281,7 @@ drv_usb_storage_report(
 	}
 
 	/* The last command, how long it has run or that it ended, and the counts. */
-	age = kern_ticks_to_ms(sched_ticks() - storage_watch.started);
+	age = kern_ticks_to_ms(clock_ticks() - storage_watch.started);
 	kern_logf("usb-storage: %s op=%02x lba=%u n=%u %s %llums; cmds=%u err=%u\n",
 		  storage_watch.name, (unsigned)storage_watch.opcode, storage_watch.lba,
 		  storage_watch.blocks, storage_watch.running ? "RUNNING for" : "ended, began",
@@ -379,7 +380,7 @@ storage_timeout(
 		return timeout;
 
 	/* Handles the now condition. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (now >= storage->command_deadline)
 		return 0;
 	remaining = kern_ticks_to_ms(storage->command_deadline - now);
@@ -562,7 +563,7 @@ storage_control(
 		*actual = 0;
 	/* Handles the timeout condition. */
 	if (timeout != 0) {
-		now = sched_ticks();
+		now = clock_ticks();
 		ticks = kern_ms_to_ticks(timeout);
 
 		deadline = UINT64_MAX - now < ticks ? UINT64_MAX : now + ticks;
@@ -580,12 +581,12 @@ storage_control(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() >= deadline) {
+		if (clock_ticks() >= deadline) {
 			error = ETIMEDOUT;
 			break;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -1105,7 +1106,7 @@ bot_command_sense_locked(
 	unsigned reset_done = 0, ua_retried = 0, mode_retried = 0;
 	uint8_t retry_cdb[16];
 	int command_failed, error;
-	uint64_t now = sched_ticks();
+	uint64_t now = clock_ticks();
 
 	/* Handles the cdb availability. */
 	if (cdb == NULL || cdb_length == 0 || cdb_length > sizeof(retry_cdb))
@@ -1133,7 +1134,7 @@ bot_command_sense_locked(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() >= storage->command_deadline)
+		if (clock_ticks() >= storage->command_deadline)
 			break;
 
 		/*
@@ -1605,7 +1606,7 @@ storage_sched_enter(
 	}
 
 	/* A write waits for the reads and for the write ahead of it. */
-	started = sched_ticks();
+	started = clock_ticks();
 	behind_write = 0;
 	drv_usb_storage_sched_write_wait(&storage->sched);
 	for (;;) {
@@ -1614,10 +1615,10 @@ storage_sched_enter(
 			behind_write = 1;
 		} else if (behind_write != 0) {
 			behind_write = 0;
-			started = sched_ticks();
+			started = clock_ticks();
 		}
 
-		waited_ms = kern_ticks_to_ms(sched_ticks() - started);
+		waited_ms = kern_ticks_to_ms(clock_ticks() - started);
 		if (drv_usb_storage_may_dispatch(0,
 				storage->sched.reads_pending,
 				storage->sched.write_admitted, waited_ms,
@@ -1773,7 +1774,7 @@ storage_submit(
 		storage_watch.opcode = opcode;
 		storage_watch.lba = (uint32_t)bio->b_mapped_block;
 		storage_watch.blocks = (uint32_t)bio->b_block_count;
-		storage_watch.started = sched_ticks();
+		storage_watch.started = clock_ticks();
 		storage_watch.commands++;
 		storage_watch.running = 1U;
 
@@ -2100,7 +2101,6 @@ storage_refresh_partitions(
 	struct usb_storage *storage)
 {
 	enum storage_partition_step step;
-	struct mount *root;
 	int root_mounted;
 	int published;
 	int error;
@@ -2110,12 +2110,7 @@ storage_refresh_partitions(
 	 * boot scan of the disks, so until then that scan may still read this
 	 * disk and must not be raced.
 	 */
-	root = mount_root_get_ref();
-	root_mounted = 0;
-	if (root != NULL) {
-		root_mounted = 1;
-		mount_release(root);
-	}
+	root_mounted = kern_root_mounted();
 
 	/* Asks whether the boot scan already published this disk's partitions. */
 	published = storage_partitions_published(storage);
@@ -2304,7 +2299,7 @@ storage_control_worker(
 
 		/* Checks the atomic raw load acquire result. */
 		if (!atomic_raw_load_acquire(&storage->control_stopping))
-			sched_sleep(sched_ticks() +
+			kern_thread_sleep_until(clock_ticks() +
 			    kern_ms_to_ticks(STORAGE_CONTROL_POLL_MS));
 	}
 }
@@ -2347,16 +2342,11 @@ storage_control_stop(
 	atomic_raw_store_release(&storage->control_stopping, 1U);
 
 	/* Wakes the control worker so it sees the stop request. */
-	sched_notify_task(worker->task);
-	deadline = sched_ticks() + kern_ms_to_ticks(STORAGE_CONTROL_STOP_MS);
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE) {
-		/* Checks the sched ticks result. */
-		if (sched_ticks() >= deadline)
-			return EBUSY;
-		sched_yield();
-	}
+	kern_thread_wakeup(worker);
+	deadline = clock_ticks() + kern_ms_to_ticks(STORAGE_CONTROL_STOP_MS);
+	/* Waits until the worker has ended, or the deadline. */
+	if (kern_thread_wait_exit_until(worker, deadline) != 0)
+		return EBUSY;
 
 	/* Checks the operation status. */
 	error = thread_wait(worker, NULL);
@@ -2490,7 +2480,7 @@ storage_attach(
 	atomic_raw_store_release(&storage->control_ready, 1U);
 
 	/* Wakes the control worker now that the driver data is set. */
-	sched_notify_task(storage->control_worker->task);
+	kern_thread_wakeup(storage->control_worker);
 
 	/* Says that the reader waits for a medium in any of its LUNs. */
 	if (medium_absent && maximum_lun == 0) {

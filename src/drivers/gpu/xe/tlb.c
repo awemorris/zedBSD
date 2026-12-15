@@ -20,7 +20,6 @@
 #include "regs.h"
 #include <kern/clock.h>
 #include <kern/klog.h>
-#include <kern/sched.h>
 
 #include <uapi/errno.h>
 
@@ -165,7 +164,7 @@ xe_tlb_send(
 		return error;
 
 	/* Waits until the answered seqno reaches this one, counting within half the seqno range. */
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_TLB_ANSWER_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_TLB_ANSWER_MS);
 	enabled = spin_lock_irqsave(&submission->state_lock);
 
 	error = ETIMEDOUT;
@@ -177,7 +176,7 @@ xe_tlb_send(
 		}
 
 		/* The deadline passed. */
-		if (sched_ticks() >= deadline)
+		if (clock_ticks() >= deadline)
 			break;
 
 		observed = waitq_sequence(&submission->state_queue);

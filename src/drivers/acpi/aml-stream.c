@@ -13,7 +13,7 @@
  * damaged table ends in an error instead of a read past the table.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "aml-internal.h"

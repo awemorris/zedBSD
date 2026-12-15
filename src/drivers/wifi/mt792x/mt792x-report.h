@@ -44,13 +44,17 @@ enum mt792x_report_kind {
 	/* wlan_station_report_scan_frame() */
 	MT792X_REPORT_SCAN_FRAME = 3,
 	/* wlan_station_report_link_loss() */
-	MT792X_REPORT_LINK_LOSS = 4
+	MT792X_REPORT_LINK_LOSS = 4,
+	/* wlan_station_report_scan_channel_complete() */
+	MT792X_REPORT_SCAN_DONE = 5
 };
 
 /*
  * One queued report: the arguments of the WLAN entry point its kind names.
  * For a frame, slot names the frame slot and length its bytes; the
- * security and signal fields are those of struct wlan_radio_rx_frame.
+ * security and signal fields are those of struct wlan_radio_rx_frame.  For a
+ * scan done, generation is the scan's and step the index of the channel that
+ * ended.
  */
 struct mt792x_report {
 	enum mt792x_report_kind kind;
@@ -60,6 +64,7 @@ struct mt792x_report {
 	uint64_t packet_number;
 	int error;
 	int32_t rssi_dbm;
+	uint32_t step;
 	uint16_t slot;
 	uint16_t length;
 	uint8_t acknowledged;
@@ -126,6 +131,15 @@ int drv_mt792x_report_frame_cancel(struct mt792x_report_queue *queue,
  */
 int drv_mt792x_report_link_loss(struct mt792x_report_queue *queue,
 	uint64_t generation, int error);
+
+/*
+ * Queues the end of one channel's scan, behind the frames queued before it:
+ * the WLAN layer hears of the channel's end only after it heard of the
+ * beacons that came in before it.  Returns 0; ENOBUFS when full; EINVAL for
+ * NULL.
+ */
+int drv_mt792x_report_scan_done(struct mt792x_report_queue *queue,
+	uint64_t generation, uint32_t step);
 
 /*
  * Takes the oldest report.  For a frame, *frame points at its slot, which

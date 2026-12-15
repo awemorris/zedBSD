@@ -6,7 +6,7 @@
  */
 
 /* Vulkan session storage remains live until every namespace, dependency and prepared native owner has retired. */
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-private.h"

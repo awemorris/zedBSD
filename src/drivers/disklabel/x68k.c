@@ -10,6 +10,8 @@
  */
 
 #include <drivers/disklabel/disklabel.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/partition.h>
 
 #define X68K_TABLE_OFFSET 2048U
 #define X68K_ENTRY_OFFSET 16U

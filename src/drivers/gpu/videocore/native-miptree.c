@@ -10,7 +10,7 @@
  * and 7.1: the texture formatting unit writes each level in its place and
  * tiling, and the texture record names level 0 and the number of levels.
  */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/native-state.h"

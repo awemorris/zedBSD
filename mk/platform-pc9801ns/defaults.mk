@@ -127,6 +127,7 @@ BASE_PROGS := \
 	userdel \
 	usermod \
 	vi \
+	ex \
 	wc \
 	which \
 	who \

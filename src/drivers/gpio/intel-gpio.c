@@ -60,13 +60,13 @@
 
 #include <drivers/acpi/acpi.h>
 #include <drivers/gpio/intel-gpio.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>

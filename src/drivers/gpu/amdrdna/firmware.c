@@ -17,15 +17,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/file.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/mount.h>
-#include <kern/namei.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/firmware-file.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/vfs.h>
 #include <uapi/errno.h>
-#include <uapi/fcntl.h>
 
 #include "drivers/gpu/amdrdna/amdrdna-private.h"
 
@@ -35,26 +32,23 @@
 /* The longest path a read builds, with its terminating zero. */
 #define FIRMWARE_PATH_BYTES		128U
 
-/* How long a read waits for the root file system (60 s), and each step of the wait (100 ms). */
+/* How long a read waits for the root file system (60 s). */
 #define FIRMWARE_ROOT_WAIT_TICKS	kern_ms_to_ticks(60000U)
-#define FIRMWARE_ROOT_POLL_TICKS	kern_ms_to_ticks(100U)
 
 /*
  * One firmware file open for reading.
  *
- * The content lease fixes the size the reads see; the file stays open until
- * the close.
+ * The kernel's handle fixes the size the reads see; the file stays open
+ * until the close.
  */
 struct firmware_file {
-	struct file *file;
-	struct file_content_lease lease;
+	struct kern_firmware_file *file;
 	size_t size;
 };
 
 static int firmware_open(const char *name, struct firmware_file *open);
 static void firmware_close(struct firmware_file *open);
 static int firmware_pread(struct firmware_file *open, uint8_t *buffer, size_t length);
-static struct mount *firmware_root_wait(void);
 
 /*
  * Reads one firmware file whole into kernel memory.
@@ -133,11 +127,9 @@ firmware_open(
 	struct firmware_file *open)
 {
 	char path[FIRMWARE_PATH_BYTES];
-	struct mount *root;
-	struct cwdinfo context;
-	struct path root_path;
 	size_t directory_length;
 	size_t name_length;
+	uint64_t size;
 	int error;
 
 	/* Joins the directory and the name, refusing a path that does not fit. */
@@ -150,55 +142,28 @@ firmware_open(
 	kern_memcpy(path, FIRMWARE_DIRECTORY, directory_length);
 	kern_memcpy(path + directory_length, name, name_length + 1U);
 
-	/* Waits for the root file system the file lives on. */
-	root = firmware_root_wait();
-	if (root == NULL)
+	/* Waits for the root file system the file lives on; none in time is an absent file. */
+	if (kern_root_wait(clock_ticks() + FIRMWARE_ROOT_WAIT_TICKS) != 0)
 		return ENOENT;
 
-	/* Roots a working directory of the driver's own at the mount. */
-	path_init(&root_path);
-	path_set(&root_path, root, root->m_root);
-	error = cwdinfo_init(&context, &root_path);
-	path_release(&root_path);
-	mount_release(root);
-	if (error != 0)
-		return error;
-
-	/* Opens the file; an absent one is ENOENT. */
+	/* Opens the file with its size fixed; an absent one is ENOENT. */
 	open->file = NULL;
-	error = file_openat(&context, path, O_RDONLY, 0, &open->file);
-	cwdinfo_destroy(&context);
+	error = kern_firmware_file_open(path, 0U, &open->file, &size);
 	if (error != 0)
 		return error;
-
-	/* Takes the lease that fixes the size the reads see. */
-	kern_memset(&open->lease, 0, sizeof(open->lease));
-	error = file_content_lease_begin(open->file, &open->lease);
-	if (error != 0) {
-		(void)file_close(open->file);
-		return error;
-	}
-
-	/* A negative size is not a file to read. */
-	if (open->lease.size < 0) {
-		file_content_lease_end(&open->lease);
-		(void)file_close(open->file);
-		return EINVAL;
-	}
 
 	/* Succeeded: the file is open with its size fixed. */
-	open->size = (size_t)open->lease.size;
+	open->size = (size_t)size;
 	return 0;
 }
 
-/* Ends the lease and closes the file. */
+/* Closes the file. */
 static void
 firmware_close(
 	struct firmware_file *open)
 {
-	/* Ends the lease, then closes the file. */
-	file_content_lease_end(&open->lease);
-	(void)file_close(open->file);
+	/* Closes the file, which ends its lease. */
+	kern_firmware_file_close(open->file);
 	open->file = NULL;
 }
 
@@ -220,7 +185,7 @@ firmware_pread(
 	done = 0U;
 	while (done < length) {
 		/* Reads the next part. */
-		count = file_content_lease_pread(&open->lease, buffer + done, length - done, (off_t)done);
+		count = kern_firmware_file_pread(open->file, buffer + done, length - done, (uint64_t)done);
 		if (count < 0)
 			return (int)-count;
 
@@ -234,33 +199,4 @@ firmware_pread(
 
 	/* Succeeded: the range is in the buffer. */
 	return 0;
-}
-
-/* Takes a reference to the live root file system, waiting up to the bound; NULL when none came. */
-static struct mount *
-firmware_root_wait(void)
-{
-	struct mount *root;
-	uint64_t deadline;
-	uint64_t now;
-
-	/* Sleeps in short steps until the root is live or the bound is spent. */
-	deadline = sched_ticks() + FIRMWARE_ROOT_WAIT_TICKS;
-	for (;;) {
-		/* Stops as soon as the kernel has a live root. */
-		root = mount_root_get_ref();
-		if (root != NULL)
-			break;
-
-		/* The bound is spent without a root. */
-		now = sched_ticks();
-		if (now >= deadline)
-			return NULL;
-
-		/* Sleeps one step; the bring-up thread may sleep. */
-		sched_sleep(now + FIRMWARE_ROOT_POLL_TICKS);
-	}
-
-	/* Succeeded: the caller holds a reference to the root. */
-	return root;
 }

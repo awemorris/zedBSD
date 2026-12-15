@@ -12,7 +12,7 @@
  */
 
 #include <drivers/usb/usb-cdc-notification.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 static uint16_t notification_le16(const uint8_t *bytes);
 static uint32_t notification_le32(const uint8_t *bytes);

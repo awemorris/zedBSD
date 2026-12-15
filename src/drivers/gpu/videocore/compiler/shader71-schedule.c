@@ -26,8 +26,8 @@
  * rules do not cover, or a schedule the check refuses, keeps the
  * source-order words.
  */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/compiler/shader-private.h"

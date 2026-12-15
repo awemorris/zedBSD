@@ -53,17 +53,17 @@
 
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/net/net-device.h>
-#include <kern/net/packet-buf.h>
-#include <kern/platform.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/net/packet-buf.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>
@@ -1255,7 +1255,7 @@ wait_register(
 	uint32_t contents;
 
 	/* Looks until the bits are there or the time is up. */
-	deadline = sched_ticks() + kern_ms_to_ticks(wait_ms) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(wait_ms) + 1U;
 	for (;;) {
 		/* The bits are there. */
 		contents = read32(device, offset);
@@ -1263,7 +1263,7 @@ wait_register(
 			return 0;
 
 		/* Gives up once the time has passed. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now > deadline)
 			return ETIMEDOUT;
 
@@ -2116,7 +2116,7 @@ mdi_access(
 	write32(device, INTEL_GBE_REG_MDI, command);
 
 	/* Waits for the controller to finish it, looking once before each pause. */
-	deadline = sched_ticks() + kern_ms_to_ticks(INTEL_GBE_MDI_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(INTEL_GBE_MDI_WAIT_MS) + 1U;
 	for (;;) {
 		/* The register says whether the access is done. */
 		answer = read32(device, INTEL_GBE_REG_MDI);
@@ -2126,7 +2126,7 @@ mdi_access(
 			break;
 
 		/* Gives up on an access that never finishes. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now > deadline)
 			return ETIMEDOUT;
 
@@ -2429,7 +2429,7 @@ pch_leave_ulp(
 	if ((state & INTEL_GBE_FIRMWARE_VALID) != 0U) {
 		clear32(device, INTEL_GBE_REG_PCH_HOST_TO_ME, INTEL_GBE_ME_ULP);
 		set32(device, INTEL_GBE_REG_PCH_HOST_TO_ME, INTEL_GBE_ME_ENFORCE);
-		slow = sched_ticks() + kern_ms_to_ticks(INTEL_GBE_ULP_SLOW_MS);
+		slow = clock_ticks() + kern_ms_to_ticks(INTEL_GBE_ULP_SLOW_MS);
 		error = wait_register(device,
 				      INTEL_GBE_REG_PCH_FIRMWARE_STATE,
 				      INTEL_GBE_FIRMWARE_ULP_BUSY,
@@ -2443,7 +2443,7 @@ pch_leave_ulp(
 		/* An ME that never finished is reported; one that was slow is noted. */
 		if (error != 0)
 			return error;
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now > slow) {
 			kern_logf("intel-gbe: %s ULP exit took over %u ms in the management engine\n",
 				  device->chip->name,
@@ -4318,7 +4318,7 @@ link_worker(
 	next_link = 0U;
 	for (;;) {
 		/* Follows the link and the transmit ring when the interval has passed. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= next_link) {
 			/* Announces a change of the link. */
 			check_link(device);
@@ -4353,8 +4353,8 @@ link_worker(
 			net_device_schedule_poll(device->net);
 
 		/* Sleeps until the next service. */
-		deadline = sched_ticks() + kern_ms_to_ticks(INTEL_GBE_POLL_MS);
-		sched_sleep(deadline);
+		deadline = clock_ticks() + kern_ms_to_ticks(INTEL_GBE_POLL_MS);
+		kern_thread_sleep_until(deadline);
 	}
 }
 

@@ -20,9 +20,9 @@
 #include "vk-gfx.h"
 #include "vk-heap.h"
 #include "vk-math.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 
 #include <uapi/errno.h>
 #include <stdint.h>

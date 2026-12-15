@@ -29,9 +29,9 @@
 
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
-#include <kern/lock.h>
-#include <kern/net/wlan.h>
-#include <kern/net/wlan-link.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/wlan.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 #include "mt792x-caps.h"
 #include "mt792x-devices.h"
@@ -76,6 +76,9 @@
 #define MT792X_MCU_EVENT_QUEUE_MAX 16U
 #define MT792X_MCU_TIMEOUT_MS 3000U
 #define MT792X_MCU_SEQ_QUIET_MS 3000U
+
+/* How many unified command numbers have their first answer logged. */
+#define MT792X_MCU_ANSWER_ID_MAX 32U
 
 /* Whom an async command's answer is for (struct mt792x_mcu_async). */
 #define MT792X_MCU_PURPOSE_IGNORE 0U
@@ -140,6 +143,14 @@ struct mt792x_mmio {
 	uint32_t refusal_count;
 	uint8_t refusal_logged;
 	uint8_t reserved_mmio[3];
+	/* How many accesses went through the L2 window (a layout that restores the remap register only). */
+	uint32_t l2_accesses;
+	/* The first restore of the remap register: what it held, the selection it took and what it held after. */
+	uint32_t restore_before;
+	uint32_t restore_selected;
+	uint32_t restore_after;
+	uint8_t restore_logged;
+	uint8_t reserved_restore[3];
 };
 
 /*
@@ -200,6 +211,10 @@ struct mt792x_txrx_counts {
 	unsigned rx_data_stops;
 	/* How many event packets' ring descriptor lengths were logged this epoch. */
 	unsigned event_lengths_logged;
+	/* How many delivered frames came from hardware band 1 (a 5 GHz result of a row with two bands). */
+	unsigned rx_band1_frames;
+	/* How many TX-free notices were logged word by word (connac3). */
+	unsigned txfree_raw_logged;
 	uint64_t refusal_log_ticks;
 	uint64_t complete_log_ticks;
 	uint8_t high_token_seen;
@@ -251,6 +266,12 @@ struct mt792x_mcuq {
 	unsigned answers_logged;
 	uint8_t coredump_logged;
 	uint8_t reserved_queue[7];
+	/* How many firmware log or debug events arrived since the controller was made. */
+	unsigned debug_events;
+	/* The unified commands whose first answer was logged (their numbers) and how many there are. */
+	uint16_t answer_ids_logged[MT792X_MCU_ANSWER_ID_MAX];
+	uint8_t answer_id_count;
+	uint8_t reserved_answers[7];
 };
 
 /* The connection copy of one WLAN generation (written by mt792x-radio). */
@@ -296,6 +317,14 @@ struct mt792x_connection {
 	uint8_t reserved_keys[7];
 	/* The sequence number each TID's transmit block-ack session starts at, noted when its preparation ends. */
 	uint16_t tx_ba_start[WLAN_TID_DATA_COUNT];
+	/* The hardware band index of the connection: the row's value for the channel's band, then (rows whose band_mode is not SINGLE) the band a channel reservation's grant names. */
+	uint8_t band_index;
+	/* The security the BSS information tells the firmware: MT792X_BSS_SECURITY_OPEN until the connection's first key, MT792X_BSS_SECURITY_CCMP from then on. */
+	uint8_t security;
+	uint8_t reserved_band[6];
+	/* How many beacon losses the firmware reported before the association, which are counted and logged only. */
+	uint32_t beacon_loss_early;
+	uint32_t reserved_loss;
 };
 
 /* One adapter. */
@@ -386,12 +415,16 @@ struct mt792x_controller {
 	uint8_t scan_mismatch_logged;
 	/* How many scan-done events were logged for their raw payload. */
 	uint8_t scan_done_logged;
+	/* How many scan-done events that end no channel (connac3: no BASIC TLV) were logged for their raw payload. */
+	uint8_t scan_partial_logged;
 	/* How many events of an unhandled identifier were logged. */
 	uint8_t event_unhandled_logged;
 	/* Scan-done events that came with no scan outstanding. */
 	unsigned scan_done_stale;
 	/* Scan-done events accepted although their number did not match. */
 	unsigned scan_done_loose;
+	/* Transmit-done events of the firmware, which are only counted. */
+	unsigned tx_done_events;
 	/* The last number given to a channel reservation. */
 	uint8_t roc_token_seq;
 	uint8_t reserved_roc[7];

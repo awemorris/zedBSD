@@ -43,7 +43,7 @@
 
 #include "drivers/gpu/compiler/spirv.h"
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <stddef.h>

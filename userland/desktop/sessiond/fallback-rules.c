@@ -26,9 +26,11 @@
 #include "fallback-rules.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 /*
  * Decides whether a greeter that ended without a login failed to start:
@@ -89,6 +91,156 @@ sessiond_console_due(
 		return 1;
 
 	/* Succeeded: another greeter is tried. */
+	return 0;
+}
+
+/* Forgets the failures in a row: nothing has failed. */
+void
+sessiond_streak_clear(
+	struct sessiond_streak *streak)
+{
+	/* No failure, no start. */
+	streak->failures = 0U;
+	streak->start_ms = 0;
+}
+
+/*
+ * Notes how the automatic login's session at boot ended: took says that
+ * some session of that login took the display (said READY), error is the
+ * last one's error.  Only a login that never took the display is the first
+ * of the failures in a row, counted from autologin_ms, its start (BUG-614:
+ * a session that took the display and then crashed too often is not one).
+ */
+void
+sessiond_streak_autologin(
+	struct sessiond_streak *streak,
+	int took,
+	int error,
+	long long autologin_ms)
+{
+	/* A session that took the display, or ended without an error, is no failure to start. */
+	if (took || error == 0)
+		return;
+
+	/* The first failure in a row, from the start of the login. */
+	streak->failures = 1U;
+	streak->start_ms = autologin_ms;
+}
+
+/*
+ * Notes a greeter that failed, started at attempt_ms and ended at now_ms
+ * (the first of the failures in a row starts the time they keep the
+ * screen), and decides whether the console's login is due.  Returns what
+ * sessiond_console_due says, and the time the failures have kept the
+ * screen in *elapsed_ms.
+ */
+int
+sessiond_streak_greeter_failed(
+	struct sessiond_streak *streak,
+	long long attempt_ms,
+	long long now_ms,
+	long long *elapsed_ms)
+{
+	/* One more failure in a row; the first of them starts the time. */
+	streak->failures++;
+	if (streak->failures == 1U)
+		streak->start_ms = attempt_ms;
+
+	/* Enough of them, by count or by time. */
+	*elapsed_ms = now_ms - streak->start_ms;
+	return sessiond_console_due(streak->failures, *elapsed_ms);
+}
+
+/*
+ * Tells whether the greeter was already started again after a GPU probe
+ * that opened, recoveries times in a row without reaching READY, as often
+ * as is allowed: the console's login takes over then, with no more probes.
+ */
+int
+sessiond_gpu_spent(
+	unsigned recoveries)
+{
+	/* As many recoveries without a READY as are allowed. */
+	return recoveries >= SESSIOND_GPU_RECOVERIES;
+}
+
+/*
+ * Decides what the console's due judgment does when the greeters failed
+ * for want of a GPU (no_gpu) and the probe of the GPU ended with
+ * probe_errno (0 when it opened): EIO is a GPU that failed while it is
+ * held, or whose reset failed (waited for); an open is a GPU to start the
+ * greeter on; anything else, and any probe once recoveries (the greeter's
+ * starts after a probe that opened, none of which reached READY) has spent
+ * what is allowed, and any other reason of failing, is the console's.
+ */
+enum sessiond_gpu_step
+sessiond_gpu_next(
+	int no_gpu,
+	int probe_errno,
+	unsigned recoveries)
+{
+	/* A failure that was not for want of a GPU, or one the GPU cannot explain. */
+	if (!no_gpu)
+		return SESSIOND_GPU_CONSOLE;
+	if (probe_errno != 0 && probe_errno != EIO)
+		return SESSIOND_GPU_CONSOLE;
+
+	/* The greeter was already started again as often as is allowed without a READY: the GPU is not waited for any longer. */
+	if (sessiond_gpu_spent(recoveries))
+		return SESSIOND_GPU_CONSOLE;
+
+	/* The GPU is held and failed: the screen has nothing to show until it is free. */
+	if (probe_errno == EIO)
+		return SESSIOND_GPU_WAIT;
+
+	/* Succeeded: it opens, so the greeter starts once more. */
+	return SESSIOND_GPU_GREETER;
+}
+
+/*
+ * Reports the wait before the probe that follows the probes-th one (0 for
+ * the first wait): doubled from SESSIOND_GPU_PROBE_FIRST_SECONDS up to
+ * SESSIOND_GPU_PROBE_LONGEST_SECONDS, in seconds.
+ */
+unsigned
+sessiond_gpu_interval(
+	unsigned probes)
+{
+	unsigned delay;
+	unsigned count;
+
+	/* Doubled for each probe, up to the longest. */
+	delay = SESSIOND_GPU_PROBE_FIRST_SECONDS;
+	for (count = 0U; count < probes && delay < SESSIOND_GPU_PROBE_LONGEST_SECONDS; count++)
+		delay *= 2U;
+	if (delay > SESSIOND_GPU_PROBE_LONGEST_SECONDS)
+		delay = SESSIOND_GPU_PROBE_LONGEST_SECONDS;
+
+	/* The wait. */
+	return delay;
+}
+
+/*
+ * The probe's work, run in the child that has become the greeter's
+ * account: opens the GPU's node with open_function, closes it, and returns
+ * 0 or the errno the open ended with.
+ */
+int
+sessiond_gpu_probe_open(
+	const char *path,
+	sessiond_open_fn open_function)
+{
+	int descriptor;
+	int error;
+
+	/* The open is the probe: a failed GPU that nothing holds is reset by it. */
+	descriptor = open_function(path, O_RDWR | O_CLOEXEC);
+	if (descriptor < 0)
+		return errno != 0 ? errno : EIO;
+
+	/* Succeeded: the node opens. */
+	error = close(descriptor);
+	(void)error;
 	return 0;
 }
 
@@ -222,6 +374,18 @@ sessiond_restart_due(
 
 	/* Succeeded: the session starts again. */
 	return 1;
+}
+
+/*
+ * Returns the seconds to wait before a crashed session starts again: none
+ * when the session had reached READY (it ran, and what it left is released
+ * by now), SESSIOND_RESTART_PAUSE when it failed before READY.
+ */
+unsigned
+sessiond_restart_pause(
+	int was_ready)
+{
+	return was_ready ? 0U : SESSIOND_RESTART_PAUSE;
 }
 
 /* Forgets the seat's crashes: a new login's session starts with none. */

@@ -217,14 +217,21 @@ kern_text_reveal_fatal(
 }
 
 /*
- * Writes one character of a panic report; no backend draws one yet.
+ * Writes one character of a panic report through the backend's own fatal
+ * form: no observer is told and nothing waits, because the other
+ * processors may be stopped holding any lock.  A backend without the form,
+ * or no backend, draws nothing.
  */
 void
 kern_text_putc_fatal(
 	int character)
 {
-	/* Nothing is written. */
-	(void)character;
+	const struct kern_text_ops *table;
+
+	/* The backend's fatal form, when it has one. */
+	table = ops();
+	if (table != NULL && table->putc_fatal != NULL)
+		table->putc_fatal(character);
 }
 
 /*

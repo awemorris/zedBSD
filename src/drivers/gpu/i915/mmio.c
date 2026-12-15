@@ -17,7 +17,7 @@
 #include "mmio.h"
 #include "trace.h"
 
-#include <kern/device-io.h>
+#include <drivers/kapi/device-io.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

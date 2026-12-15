@@ -19,6 +19,7 @@
  */
 
 #include "vk-instance.h"
+#include "drivers/gpu/compiler/ir.h"
 #include "../../i915/vk/vk-codec.h"
 #include "vk-format.h"
 #include "vk-gfx.h"
@@ -412,7 +413,8 @@ xe_instance_identity_reply(
  *
  * Multiview renders each view of a subpass into its own layer of the
  * attachments, with kernels compiled for the view (vk-command.c:
- * xe_execute_views); there is no geometry or tessellation stage.  Instances are numbered as
+ * xe_execute_views); there is no tessellation stage, and multiviewGeometryShader
+ * stays false (the geometry kernel does not read the view).  Instances are numbered as
  * without multiview, so the instance index is the hardware's.  A set holds
  * XE_GFX_MAX_SET_DESCRIPTORS descriptors; an allocation is at most one
  * session object (XE_MAX_RESOURCE_BYTES).
@@ -576,7 +578,15 @@ xe_instance_limits(
 	limits->maxVertexInputBindingStride = 2048U;
 	limits->maxVertexOutputComponents = 64U;
 
-	/* No geometry stage, so its limits stay zero. */
+	/*
+	 * The geometry stage: 32 invocations (3DSTATE_GS Instance Control), 16 vec4 in and out as the
+	 * vertex stage, 256 vertices, Vulkan's least total output.
+	 */
+	limits->maxGeometryShaderInvocations = DRV_GPU_IR_MAX_GEOMETRY_INVOCATIONS;
+	limits->maxGeometryInputComponents = 64U;
+	limits->maxGeometryOutputComponents = 64U;
+	limits->maxGeometryOutputVertices = 256U;
+	limits->maxGeometryTotalOutputComponents = 1024U;
 	limits->maxFragmentInputComponents = 64U;
 	limits->maxFragmentOutputAttachments = 4U;
 	limits->maxFragmentDualSrcAttachments = 1U;
@@ -667,7 +677,9 @@ xe_instance_limits(
  * fragmentStoresAndAtomics (a vertex or fragment shader stores to, loads
  * from and changes atomically words of storage buffers, with the same A64
  * messages as a compute shader), logicOp (the blend's logic operation),
- * shaderInt16 (16-bit integers carried in 32-bit values), largePoints
+ * shaderInt16 (16-bit integers carried in 32-bit values), geometryShader
+ * (the geometry stage) and shaderTessellationAndGeometryPointSize (its
+ * point size), largePoints
  * (points wider than one pixel, up to 255.875), independentBlend (an
  * equation for each colour attachment), dualSrcBlend (a fragment shader's
  * second colour), depthClamp and depthBiasClamp (3DSTATE_RASTER),
@@ -764,6 +776,8 @@ xe_instance_feature_record(
 	features->fragmentStoresAndAtomics = VK_TRUE;
 	features->logicOp = VK_TRUE;
 	features->shaderInt16 = VK_TRUE;
+	features->geometryShader = VK_TRUE;
+	features->shaderTessellationAndGeometryPointSize = VK_TRUE;
 	features->largePoints = VK_TRUE;
 	features->independentBlend = VK_TRUE;
 	features->dualSrcBlend = VK_TRUE;

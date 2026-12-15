@@ -20,6 +20,8 @@
 #include <kern/waitq.h>
 
 #define DISK_NAME_MAX	32U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The registry's size; kernel only. */
 /*
  * The disks the registry holds at once, partitions included.  A kernel for
  * a machine of a few MiB, with one or two disks, keeps fewer.
@@ -29,20 +31,27 @@
 #else
 #define DISK_MAX	80U
 #endif
+#endif
 #define DISK_IDENTITY_TEXT_MAX	64U
 
 #define DISK_READ_ONLY	0x00000001U
 #define DISK_REMOVABLE	0x00000002U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Set by the partition layer. */
 #define DISK_PARTITION	0x00000004U
+#endif
 /* Driver guarantees flush persistence and invalidates proofs across reset. */
 #define DISK_FLUSH_PROOF	0x00000008U
 #define DISK_FILE_BACKED	0x00000010U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Set by a file system for a write-cached mount. */
 /*
  * Writes through the buffer cache stay dirty in memory and are written by
  * the flusher, fsync, sync or eviction rather than before the write
  * returns.  A filesystem sets it for a write-cached mount.
  */
 #define DISK_WRITE_CACHED	0x00000020U
+#endif
 /*
  * The driver moves a transfer to and from a list of physical pages
  * (struct bio's b_pages) by DMA, without b_data.  Only a leaf disk's
@@ -71,7 +80,10 @@ struct thread;
 struct backing_claim;
 struct kern_block_info;
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Block information for the kernel's own use. */
 int disk_block_info(struct disk *, struct kern_block_info *);
+#endif
 
 struct disk_geometry {
 	uint32_t cylinders;
@@ -79,6 +91,8 @@ struct disk_geometry {
 	uint16_t sectors_per_track;
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Registry snapshot; kernel only. */
 /*
  * Scalar registry snapshot.  It deliberately contains no disk pointer.
  */
@@ -89,6 +103,7 @@ struct disk_info {
 	uint32_t block_size;
 	uint64_t block_count;
 };
+#endif
 
 struct disk_ops {
 	int (*open)(struct disk *disk);
@@ -255,6 +270,8 @@ struct bio {
 };
 
 void disk_set_stats_kind(struct disk *disk, uint32_t kind);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Transfers, claims and ranges; kernel only. */
 int disk_stats_copy(void *output, size_t capacity, size_t *needed);
 
 int disk_write_context(struct disk *disk, uint64_t block, uint32_t count, const void *data, const struct io_context *context);
@@ -342,9 +359,13 @@ struct disk_vector {
 int disk_transfer_vector_context(struct disk *disk, enum bio_op op, uint64_t block,
 	const struct disk_vector *vectors, unsigned count, uint32_t *completed,
 	const struct io_context *context);
+#endif
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Persistence proof; kernel only. */
 /* Retires persistence proof after reset or uncertain media/device state. */
 void disk_persistence_invalidate(struct disk *disk);
+#endif
 /* A serialized, locally initiated transport reset retires durability proof.
  * The driver must revoke the medium separately if recovery makes identity uncertain. */
 void disk_persistence_forget(struct disk *disk);
@@ -355,12 +376,18 @@ void disk_media_revoke(struct disk *disk);
  * medium and posts the REMOVE of its partitions and of itself, once.
  */
 void disk_media_gone(struct disk *disk);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Media retirement; kernel only. */
 /* Retires idle revoked physical ancestry; caller then destroys the root slot. */
 int disk_media_retire(struct disk *disk);
+#endif
 /* Caller retains the disk and its immutable physical ancestry. */
 int disk_media_status(const struct disk *disk);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Buffer pins; kernel only. */
 int disk_buffer_acquire(struct disk *disk);
 void disk_buffer_release(struct disk *disk);
+#endif
 
 struct disk *
 disk_alloc(void);
@@ -383,9 +410,12 @@ int
 disk_create(
 	struct disk *disk);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Disk removal; kernel only. */
 void
 disk_gone(
 	struct disk *disk);
+#endif
 
 int
 disk_gone_if_idle(
@@ -395,6 +425,8 @@ int
 disk_destroy(
 	struct disk *disk);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Registry and reload gates; kernel only. */
 /* Whole-disk replacement gate. Caller holds the sole whole-disk open. */
 int disk_reload_begin(struct disk *);
 int disk_reload_begin_claimed(struct disk *, const struct backing_claim *);
@@ -449,6 +481,7 @@ int
 disk_open_by_dev(
 	dev_t dev,
 	struct disk **result);
+#endif
 
 int
 disk_open(
@@ -464,10 +497,13 @@ disk_ioctl(
 	unsigned long request,
 	void *argument);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Request submission; kernel only. */
 int
 bio_submit(
 	struct disk *disk,
 	struct bio *bio);
+#endif
 
 void
 bio_complete(
@@ -475,6 +511,8 @@ bio_complete(
 	int error,
 	size_t transferred);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Cache, direct transfers and ranges; kernel only. */
 int
 bio_wait(
 	struct bio *bio);
@@ -568,6 +606,7 @@ disk_resolve_range(
 int
 disk_sync(
 	struct disk *disk);
+#endif
 
 
 int
@@ -577,6 +616,8 @@ disk_read(
 	uint32_t count,
 	void *data);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Writes and sector transfers; kernel only. */
 int
 disk_write(
 	struct disk *disk,
@@ -604,5 +645,6 @@ disk_sector_transfer(
 int
 disk_sector_supported(
 	const struct disk *disk);
+#endif
 
 #endif

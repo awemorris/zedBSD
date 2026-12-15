@@ -23,13 +23,14 @@
 #include <drivers/generic/hid-input.h>
 #include <drivers/generic/hid-report.h>
 #include <drivers/generic/hid-touch.h>
-#include <kern/input-device.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/input-device.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 
 #include <stdint.h>
 #include <uapi/errno.h>
-#include "kern/klog.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/input-capability.h"
 
 /* How many malformed or dropped reports leave a line in the kernel's log. */
 #define HID_INPUT_LOG_MARKERS		16U

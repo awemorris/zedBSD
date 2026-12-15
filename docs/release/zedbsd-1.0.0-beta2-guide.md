@@ -54,7 +54,7 @@ Find the USB drive's device (for example `/dev/sdb`) with `lsblk`, unmount
 its partitions if your desktop mounted them, then write:
 
 ```sh
-gunzip -c zedbsd-1.0.0-beta2-amd64.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+gunzip -c zedbsd-1.0.0-beta2-amd64.img.gz | sudo dd of=/dev/sdX bs=4096k conv=fsync status=progress
 ```
 
 Replace `/dev/sdX` with the USB drive's device, the whole drive and not a
@@ -66,7 +66,7 @@ Find the USB drive (for example `/dev/disk4`) with `diskutil list`, then:
 
 ```sh
 diskutil unmountDisk /dev/diskN
-gunzip -c zedbsd-1.0.0-beta2-amd64.img.gz | sudo dd of=/dev/rdiskN bs=4m
+gunzip -c zedbsd-1.0.0-beta2-amd64.img.gz | sudo dd of=/dev/rdiskN bs=4096k
 diskutil eject /dev/diskN
 ```
 

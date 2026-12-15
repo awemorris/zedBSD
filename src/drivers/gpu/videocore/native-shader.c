@@ -9,7 +9,7 @@
  * The serialization of the V3D 4.2 shader and fetch records, without MMIO
  * or allocation.
  */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/native-state.h"

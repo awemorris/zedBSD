@@ -22,11 +22,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/mount.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/vfs.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
 
@@ -37,9 +36,8 @@
 #include "drivers/gpu/amdrdna/amdrdna-private.h"
 #include "drivers/gpu/amdrdna/amdrdna-regs.h"
 
-/* How long the stage waits for the root file system, and the step of the wait. */
+/* How long the stage waits for the root file system. */
 #define VBIOS_ROOT_WAIT_TICKS		kern_ms_to_ticks(60000U)
-#define VBIOS_ROOT_POLL_TICKS		kern_ms_to_ticks(100U)
 
 /*
  * The bytes read from the flash before the image's length is known, and
@@ -211,28 +209,8 @@ amdrdna_training_allowed(
 static void
 vbios_wait_root(void)
 {
-	struct mount *root;
-	uint64_t deadline;
-	uint64_t now;
-
-	/* Sleeps in short steps until the root is live or the bound is spent. */
-	deadline = sched_ticks() + VBIOS_ROOT_WAIT_TICKS;
-	for (;;) {
-		/* Stops as soon as the kernel has a live root. */
-		root = mount_root_get_ref();
-		if (root != NULL) {
-			mount_release(root);
-			return;
-		}
-
-		/* The bound is spent without a root; the stage goes on without it. */
-		now = sched_ticks();
-		if (now >= deadline)
-			return;
-
-		/* Sleeps one step; the bring-up thread may sleep. */
-		sched_sleep(now + VBIOS_ROOT_POLL_TICKS);
-	}
+	/* The bound spent without a root is not an error; the stage goes on without it. */
+	(void)kern_root_wait(clock_ticks() + VBIOS_ROOT_WAIT_TICKS);
 }
 
 /*

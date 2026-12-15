@@ -15,8 +15,8 @@
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
 #include <uapi/gpu.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 #include <stdint.h>
 
 #define VENUS_PAGE_BYTES		4096U

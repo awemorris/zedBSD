@@ -25,16 +25,15 @@
 #include "display-power.h"
 #include "vbt-parse.h"
 #include "xd-edid.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../mmio.h"
 #include "../sync.h"
 #include "../workqueue.h"
 
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -807,7 +806,7 @@ i915_dp_kernel_sync_deadline(void)
 
 	/* Ten seconds from the current tick. */
 	deadline = 0;
-	now = sched_ticks();
+	now = clock_ticks();
 	(void)kern_deadline_after(now, kern_ms_to_ticks(10000U), &deadline);
 
 	/* Succeeded: reports the deadline. */

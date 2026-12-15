@@ -85,20 +85,20 @@
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
 #include <drivers/gpu/gpu-scanout.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/text-display.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-display.h>
@@ -1306,7 +1306,7 @@ output_present(
 	 */
 	if (error == 0) {
 		display->sequence++;
-		display->present_tick = sched_ticks();
+		display->present_tick = clock_ticks();
 		request->sequence = display->sequence;
 		staged = commit_staged(display);
 		if (staged) {
@@ -1386,7 +1386,7 @@ output_wait(
 		timeout_ticks = kern_ns_to_ticks(timeout_ticks);
 		if (timeout_ticks == 0U)
 			timeout_ticks = 1U;
-		deadline = sched_ticks() + timeout_ticks;
+		deadline = clock_ticks() + timeout_ticks;
 	}
 
 	/* Looks again after every wakeup until the number is adopted, the lease ends or the time runs out. */
@@ -1431,7 +1431,7 @@ output_wait(
 		}
 
 		/* The time ran out. */
-		if ((int64_t)(sched_ticks() - deadline) >= 0) {
+		if ((int64_t)(clock_ticks() - deadline) >= 0) {
 			error = ETIMEDOUT;
 			break;
 		}
@@ -2438,7 +2438,7 @@ flip_report(
 	uint32_t presents;
 
 	/* Not yet time, or nothing to say. */
-	now = sched_ticks();
+	now = clock_ticks();
 	period = kern_ms_to_ticks(POWERVR_FLIP_REPORT_MS);
 	if (now - display->report_tick < period)
 		return;
@@ -3214,7 +3214,7 @@ output_commit(
 		if (applied != 0U) {
 			display->sequence++;
 			display->pending_sequence = display->sequence;
-			display->present_tick = sched_ticks();
+			display->present_tick = clock_ticks();
 		}
 		request->sequence = display->sequence;
 		request->adopted = display->adopted_sequence;

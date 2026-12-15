@@ -14,17 +14,18 @@
 #include <drivers/usb/usb.h>
 #include <drivers/usb/usb-uas.h>
 #include <drivers/usb/usb-storage-scsi.h>
-#include <kern/disk.h>
+#include <drivers/kapi/disk.h>
 #include <uapi/sysctl.h>
-#include <kern/partition.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/partition.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include <kern/kcrt.h>
-#include <kern/clock.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/sched-priority.h>
 
 #define UAS_CONTROL_POLL_MS 1000U
 #define UAS_CONTROL_STOP_MS 20000U
@@ -556,7 +557,7 @@ uas_control_worker(void *argument)
 			(void)uas_control_step(owner);
 		mutex_unlock(&owner->control_lock);
 		if (!atomic_raw_load_acquire(&owner->control_stopping))
-			sched_sleep(sched_ticks() +
+			kern_thread_sleep_until(clock_ticks() +
 			    kern_ms_to_ticks(UAS_CONTROL_POLL_MS));
 	}
 }
@@ -575,13 +576,10 @@ uas_control_stop(struct uas_disk *owner)
 	atomic_raw_store_release(&owner->control_stopping, 1U);
 
 	/* Wakes the control worker so it sees the stop request. */
-	sched_notify_task(worker->task);
-	deadline = sched_ticks() + kern_ms_to_ticks(UAS_CONTROL_STOP_MS);
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) != THREAD_ZOMBIE) {
-		if (sched_ticks() >= deadline)
-			return EBUSY;
-		sched_yield();
-	}
+	kern_thread_wakeup(worker);
+	deadline = clock_ticks() + kern_ms_to_ticks(UAS_CONTROL_STOP_MS);
+	if (kern_thread_wait_exit_until(worker, deadline) != 0)
+		return EBUSY;
 	error = thread_wait(worker, NULL);
 	if (error == 0)
 		owner->control_worker = NULL;
@@ -666,7 +664,7 @@ uas_attach(struct drv_usb_interface *interface, const struct drv_usb_id *id)
 
 	/* Wakes the control worker, when there is one, now that the driver data is set. */
 	if (owner->control_worker != NULL)
-		sched_notify_task(owner->control_worker->task);
+		kern_thread_wakeup(owner->control_worker);
 
 	/* Succeeded: the disk is attached. */
 	return 0;

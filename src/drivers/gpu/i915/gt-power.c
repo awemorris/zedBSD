@@ -25,9 +25,10 @@
 #include "power.h"
 #include "device-info.h"
 
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sysctl.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
 
@@ -37,9 +38,23 @@
 #include "intel/gt-power.h"
 #include "intel/gt-regs.h"
 
-/* The busy share of an evaluation interval above which the GT goes up, and below which it goes down, in percent. */
-#define I915_RPS_UP_THRESHOLD_PERCENT		95U
-#define I915_RPS_DOWN_THRESHOLD_PERCENT		85U
+/*
+ * The busy share of an evaluation interval above which the GT goes up, and
+ * below which it goes down, in percent.  The timer evaluations and the
+ * RP_UP_THRESHOLD and RP_DOWN_THRESHOLD registers of the interrupt way use
+ * the same values.  They are lower than Linux's 95 and 85, so that a GT
+ * drawing 60 frames a second, busy for part of every frame, stays up
+ * instead of dropping in each gap between the frames.
+ */
+#define I915_RPS_UP_THRESHOLD_PERCENT		75U
+#define I915_RPS_DOWN_THRESHOLD_PERCENT		40U
+
+/*
+ * The shortest measured window, in nanoseconds, over which low load may
+ * step the timer evaluations down: a shorter window is the gap between two
+ * frames and not a sustained idle.
+ */
+#define I915_RPS_DOWN_MIN_WINDOW_NS		8000000U
 
 /*
  * The down evaluation interval of every power mode, in microseconds.
@@ -493,10 +508,8 @@ drv_i915_rps_init(
 	rps->last_adj = 0;
 
 	/*
-	 * No thresholds are written yet.
-	 *
-	 * Values referenced: Linux v6.19 drivers/gpu/drm/i915/gt/intel_rps.c
-	 * (intel_rps_init: the up and down threshold percentages).
+	 * No thresholds are written yet.  The percentages are zedBSD's own
+	 * (see the definitions), not Linux v6.19's 95 and 85.
 	 */
 	rps->power_mode = I915_RPS_POWER_NONE;
 	rps->up_threshold = I915_RPS_UP_THRESHOLD_PERCENT;
@@ -747,14 +760,14 @@ drv_i915_rps_stop(
 
 	/* The evaluations' timer goes first: it feeds the work's queue. */
 	if (rps->timers_ready != 0) {
-		(void)drv_i915_delayed_cancel_sync(&rps->timers, &rps->tick_work, sched_ticks() + kern_ms_to_ticks(I915_RPS_STOP_WAIT_MS));
+		(void)drv_i915_delayed_cancel_sync(&rps->timers, &rps->tick_work, clock_ticks() + kern_ms_to_ticks(I915_RPS_STOP_WAIT_MS));
 		drv_i915_timer_queue_destroy(&rps->timers);
 		rps->timers_ready = 0;
 	}
 
 	/* Waits for the work, then lets its queue go. */
 	if (rps->work_ready != 0) {
-		(void)drv_i915_cancel_work_sync(&rps->workqueue, &rps->work, sched_ticks() + kern_ms_to_ticks(I915_RPS_STOP_WAIT_MS));
+		(void)drv_i915_cancel_work_sync(&rps->workqueue, &rps->work, clock_ticks() + kern_ms_to_ticks(I915_RPS_STOP_WAIT_MS));
 		drv_i915_workqueue_destroy(&rps->workqueue);
 		rps->work_ready = 0;
 	}
@@ -1057,7 +1070,7 @@ drv_i915_rps_next_freq(
 		/* A jump, not a step. */
 		step = 0;
 	} else if ((pm_iir & I915_RPS_DOWN_THRESHOLD) != 0U) {
-		/* Idle: down by one, or by twice the last step when the last went down too. */
+		/* Idle: down by one, or by twice the last step when the last went down too (the timer way keeps the step through its short windows). */
 		if (step < 0) {
 			step *= 2;
 		} else {
@@ -1484,9 +1497,11 @@ i915_rps_arm_tick(
 /*
  * Evaluates the engines' busy time since the last evaluation: busier than
  * the up threshold goes up, idler than the down threshold goes down, as
- * the up and down events would.  After
- * a change the next evaluation comes in 1 ms, otherwise the interval
- * doubles up to 20 ms.  The first evaluation after an unpark starts from
+ * the up and down events would, but a down needs a measured window of at
+ * least 8 ms.  After a change the next evaluation comes in 1 ms, otherwise
+ * the interval doubles up to 20 ms.  A low load in a shorter window changes
+ * nothing and keeps a down step, so the downs that follow still double it
+ * down to the minimum; a load between the thresholds resets the step.  The first evaluation after an unpark starts from
  * the efficient frequency; an idle GT at the minimum with no waiting
  * client parks the evaluations until the engines run again.  Runs on the
  * work's queue, so it never races the work.
@@ -1507,6 +1522,7 @@ i915_rps_tick(
 	unsigned waiters;
 	int unparking;
 	int parked;
+	int gated;
 	int step;
 
 	/* The busy time and the clock now, against the last evaluation. */
@@ -1552,22 +1568,31 @@ i915_rps_tick(
 		return;
 	}
 
-	/* Busier than 75% goes up; only step down after sustained low load (< 40% once interval >= 8 ms) so 60fps inter-frame gaps stay boosted. */
+	/*
+	 * Busier than the up threshold goes up; idler than the down threshold
+	 * goes down, but only when the measured window is long enough to be a
+	 * sustained idle.  A short low-load window (the gap between two frames)
+	 * is no event, and keeps a down step so the next long window doubles it.
+	 */
 	events = 0U;
+	gated = 0;
 	if (elapsed != 0U &&
-	    100U * busy_delta > 75U * elapsed &&
+	    100U * busy_delta > (uint64_t)rps->up_threshold * elapsed &&
 	    rps->cur_freq < rps->max_softlimit) {
 		events = I915_RPS_UP_THRESHOLD;
 		rps->up_events++;
 	} else if (elapsed != 0U &&
-	    rps->interval_ms >= 8U &&
-	    100U * busy_delta < 40U * elapsed &&
+	    100U * busy_delta < (uint64_t)rps->down_threshold * elapsed &&
 	    rps->cur_freq > rps->min_softlimit) {
-		events = I915_RPS_DOWN_THRESHOLD;
-		rps->down_events++;
+		if (elapsed >= I915_RPS_DOWN_MIN_WINDOW_NS) {
+			events = I915_RPS_DOWN_THRESHOLD;
+			rps->down_events++;
+		} else {
+			gated = 1;
+		}
 	}
 
-	/* An event moves the frequency and looks again soon; none resets the step. */
+	/* An event moves the frequency and looks again soon; a middle load resets the step, and a gated low load keeps a down step. */
 	if (events != 0U) {
 		before = rps->cur_freq;
 		freq = drv_i915_rps_next_freq(rps, events, waiters != 0U, &step);
@@ -1575,7 +1600,7 @@ i915_rps_tick(
 		rps->last_adj = step;
 		rps->interval_ms = 1U;
 		i915_rps_log(rps, "busy", before, events);
-	} else {
+	} else if (gated == 0 || rps->last_adj >= 0) {
 		rps->last_adj = 0;
 	}
 

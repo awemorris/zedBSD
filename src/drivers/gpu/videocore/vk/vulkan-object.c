@@ -6,7 +6,7 @@
  */
 
 /* Typed protocol identities and native payload ownership remain separate throughout Vulkan object retirement. */
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-private.h"

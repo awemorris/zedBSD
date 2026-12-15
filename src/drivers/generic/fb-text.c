@@ -30,15 +30,16 @@
 #include <drivers/generic/fb-text.h>
 #include "drivers/platform/pcat/graphics/vgafont.h"
 
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/graphics-backend.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/sched.h>
-#include <kern/text-display.h>
-#include <kern/thread.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/graphics-backend.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/cpu.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /* The grid a serial terminal is assumed to have when there is no screen. */
@@ -73,6 +74,7 @@ static void text_update_cursor(void);
 static void text_suspend(void);
 static void text_resume(void);
 static void text_reveal_fatal(void);
+static void text_putc_fatal(int character);
 static int text_end(const struct kern_text_range *ranges, unsigned count);
 static int text_restart(const struct kern_boot_framebuffer *surface);
 
@@ -92,6 +94,7 @@ static const struct kern_text_ops fb_text_ops = {
 	.suspend = text_suspend,
 	.resume = text_resume,
 	.reveal_fatal = text_reveal_fatal,
+	.putc_fatal = text_putc_fatal,
 	.end = text_end,
 	.restart = text_restart
 };
@@ -117,6 +120,13 @@ static const struct drv_fb_text_board *text_board;
  * early console.
  */
 static int text_published;
+
+/*
+ * Whether a panic report has found text_lock held too long, so its
+ * characters are written without trying the lock again.  Written only
+ * by the stopping processor with interrupts disabled.
+ */
+static int text_fatal_lockless;
 
 /*
  * The grid as it should look: one word per cell, the attribute in the high
@@ -310,6 +320,12 @@ text_putc(
 	/* Before the console takes the kernel's characters over, the hardware layer shows them. */
 	published = __atomic_load_n(&text_published, __ATOMIC_ACQUIRE);
 	if (!published) {
+		/*
+		 * Not reached from a panic report, which calls this only after
+		 * the routine is published.  A caller that gets here goes through
+		 * the hardware layer's early console, whose lock may wait without
+		 * a limit.
+		 */
 		kern_console_early_putc(character);
 		return;
 	}
@@ -508,6 +524,54 @@ text_resume(
 }
 
 /*
+ * Takes text_lock for a fatal stop, for a bounded time only.
+ *
+ * *locked is 1 when the lock was taken (the caller gives it back) and 0
+ * when it was not: this processor already holds it (it stopped inside a
+ * console write, the characters then go without it and the lockless flag
+ * stays clear), or another processor held it for TEXT_FATAL_LOCK_SPINS
+ * tries, or that was found before.  The last case sets text_fatal_lockless,
+ * so no later call waits again.  spin_trylock() traps on recursion, so the
+ * owner is checked first, with an acquire load of owner_valid before
+ * owner_cpu as spin_trylock() does.  Interrupts are already disabled.
+ */
+static void
+fatal_lock_try(
+	int *locked)
+{
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	unsigned owner_valid;
+
+	/* A lock found stuck before is not tried again. */
+	*locked = 0;
+	if (text_fatal_lockless)
+		return;
+
+	/* Tries for a bounded time. */
+	cpu = kern_cpu_current();
+	for (spins = 0; spins < TEXT_FATAL_LOCK_SPINS; spins++) {
+		/* This processor stopped inside a console write: going without the lock is all that is left. */
+		held = atomic_load_acquire(&text_lock.held);
+		if (held != 0) {
+			owner_valid = atomic_raw_load_acquire(&text_lock.owner_valid);
+			if (owner_valid && text_lock.owner_cpu == cpu)
+				return;
+		}
+
+		/* Takes the lock when it is free. */
+		if (spin_trylock(&text_lock)) {
+			*locked = 1;
+			return;
+		}
+	}
+
+	/* Another processor keeps the lock: this and every later character goes without it. */
+	text_fatal_lockless = 1;
+}
+
+/*
  * Shows the console for a fatal stop, even over a graphics owner.
  *
  * The stop may begin while this processor holds text_lock, and
@@ -519,9 +583,6 @@ static void
 text_reveal_fatal(
 	void)
 {
-	unsigned spins;
-	unsigned cpu;
-	unsigned held;
 	int locked;
 	int ended;
 
@@ -539,23 +600,44 @@ text_reveal_fatal(
 		return;
 
 	/* Takes text_lock unless this processor holds it already or another holds it too long. */
-	cpu = kern_cpu_current();
-	locked = 0;
-	for (spins = 0; spins < TEXT_FATAL_LOCK_SPINS; spins++) {
-		/* This processor stopped inside a console write: drawing without the lock is all that is left. */
-		held = atomic_load_acquire(&text_lock.held);
-		if (held != 0 && text_lock.owner_valid && text_lock.owner_cpu == cpu)
-			break;
-
-		/* Takes the lock when it is free. */
-		locked = spin_trylock(&text_lock);
-		if (locked)
-			break;
-	}
+	fatal_lock_try(&locked);
 
 	/* Takes the screen back and draws the grid over a cleared screen. */
 	text_drawing = 1;
 	repaint_locked();
+
+	/* Gives the lock back when it was taken. */
+	if (locked)
+		spin_unlock(&text_lock);
+}
+
+/*
+ * Writes one character of a panic report to the serial line and the grid.
+ *
+ * Other processors may be stopped holding text_lock, so the lock is tried
+ * for a bounded time only, as text_reveal_fatal() does; when it cannot be
+ * taken the character is written without it, and so are all the later ones,
+ * so that no character waits again.  No observer is woken.  Interrupts are
+ * already disabled.
+ */
+static void
+text_putc_fatal(
+	int character)
+{
+	int locked;
+	int published;
+
+	/* Before the console takes the kernel's characters over, the hardware layer shows them. */
+	published = __atomic_load_n(&text_published, __ATOMIC_ACQUIRE);
+	if (!published) {
+		kern_console_early_putc(character);
+		return;
+	}
+
+	/* Takes text_lock unless this processor holds it already, another holds it too long, or that was found before. */
+	fatal_lock_try(&locked);
+
+	putc_locked(character);
 
 	/* Gives the lock back when it was taken. */
 	if (locked)
@@ -720,6 +802,8 @@ putc_locked(
 	int character)
 {
 	unsigned index;
+	unsigned row;
+	unsigned column;
 	uint8_t stored;
 	int live;
 
@@ -765,9 +849,17 @@ putc_locked(
 		stored = (uint8_t)character;
 
 	/* Stores the character in the cell's attribute and draws it. */
-	index = text_cursor_row * text_columns + text_cursor_column;
+	row = text_cursor_row;
+	column = text_cursor_column;
+
+	/* Keeps the cell inside the array: a fatal stop writes here without the lock, beside a writer that may move the cursor. */
+	if (row >= text_rows)
+		row = text_rows - 1U;
+	if (column >= text_columns)
+		column = text_columns - 1U;
+	index = row * text_columns + column;
 	text_cells[index] = (uint16_t)((text_cells[index] & 0xff00U) | stored);
-	draw_cell_locked(text_cursor_row, text_cursor_column);
+	draw_cell_locked(row, column);
 
 	/* Moves past the cell, to the next row at the end of this one. */
 	if (text_cursor_column + 1U >= text_columns) {
@@ -970,17 +1062,17 @@ text_test_owner(
 	(void)argument;
 
 	/* Works out when the wait ends. */
-	now = sched_ticks();
+	now = clock_ticks();
 	wait_ticks = kern_ms_to_ticks((uint64_t)KERN_TEST_TEXT_SUSPEND_SECONDS * 1000U);
 	deadline = now + wait_ticks;
 
 	/* Waits, whole even if the sleep comes back early. */
 	for (;;) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 
 	/* Takes the screen: the console stops drawing, then the owner's image goes on. */
@@ -1000,15 +1092,15 @@ text_test_owner(
 	}
 
 	/* Keeps the screen for the owner's time, a line going to the log meanwhile. */
-	now = sched_ticks();
+	now = clock_ticks();
 	wait_ticks = kern_ms_to_ticks((uint64_t)TEXT_TEST_OWNER_SECONDS * 1000U);
 	deadline = now + wait_ticks;
 	for (;;) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 
 	/* Tells the log the owner is done. */

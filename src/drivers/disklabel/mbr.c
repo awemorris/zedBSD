@@ -9,6 +9,8 @@
  */
 
 #include <drivers/disklabel/disklabel.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/partition.h>
 
 #define MBR_TABLE 0x1beU
 #define MBR_ENTRY_SIZE 16U

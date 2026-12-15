@@ -22,20 +22,20 @@
 
 #include <uapi/errno.h>
 
-#include "kern/clock.h"
-#include "kern/device-io.h"
-#include "kern/irq.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/platform.h"
-#include "kern/pmem.h"
-#include "kern/sched.h"
-#include "kern/sleep.h"
-#include "kern/thread.h"
-#include "kern/waitq.h"
-#include "kern/kcrt.h"
-#include "kern/system-event.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/platform.h"
+#include "drivers/kapi/pmem.h"
+#include "drivers/kapi/sleep.h"
+#include "drivers/kapi/thread.h"
+#include "drivers/kapi/waitq.h"
+#include "drivers/kapi/kcrt.h"
+#include "drivers/kapi/system-event.h"
+#include "drivers/kapi/sched-priority.h"
 
 #include "drivers/acpi/acpi.h"
 #include "drivers/acpi/wmi.h"
@@ -363,10 +363,10 @@ drv_acpi_os_sleep(
 
 	/* Finds the tick the time ends at. */
 	ticks = kern_ms_to_ticks(milliseconds);
-	deadline = sched_ticks() + ticks;
+	deadline = clock_ticks() + ticks;
 
 	/* Sleeps until that tick. */
-	sched_sleep(deadline);
+	kern_thread_sleep_until(deadline);
 }
 
 /*

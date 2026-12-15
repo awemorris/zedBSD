@@ -6,7 +6,7 @@
  */
 
 /* Single-level strict UIF textures isolate native sampling layout from caller-owned raster image backing. */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/native-state.h"

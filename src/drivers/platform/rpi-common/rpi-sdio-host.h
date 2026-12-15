@@ -22,8 +22,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 /* How many bytes of registers the controller has. */
 #define DRV_RPI_SDIO_HOST_REGISTER_SPAN	0x100U

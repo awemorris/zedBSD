@@ -351,12 +351,12 @@ test_parse_posix_options(void)
 	const struct pp_define *define;
 	int status;
 
-	/* Initialization: link, dynamic, optimized, C89, no sysroot yet; cc is not pedantic. */
+	/* Initialization: link, dynamic, optimized, C17, no sysroot yet; cc is not pedantic. */
 	session_start(&session, CCD_UTILITY_CC);
 	CHECK_I64(session.options.mode, CCD_MODE_LINK);
 	CHECK_I64(session.options.link_kind, CCD_LINK_DYNAMIC);
 	CHECK_I64(session.options.optimize, 1);
-	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.standard, PP_STD_C17);
 	CHECK(session.options.sysroot == NULL);
 	CHECK(session.options.output == NULL);
 	CHECK(session.options.target == NULL);
@@ -616,6 +616,28 @@ test_parse_traditional(void)
 	CHECK_I64(session_operand(&session, 2)->language, CCD_LANG_BY_SUFFIX);
 	CHECK_I64(session_operand(&session, 3)->language, CCD_LANG_ASM);
 	CHECK_I64(session_operand(&session, 4)->language, CCD_LANG_PREPROCESSED);
+	session_stop(&session);
+
+	/* The default of cc is C17; -std=c89 and -ansi alone, and the c89 utility, are C89. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C17);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-std=c89 a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C89);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-ansi a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C89);
+	session_stop(&session);
+	session_start(&session, CCD_UTILITY_C89);
+	status = session_parse(&session, "a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.standard, PP_STD_C89);
 	session_stop(&session);
 
 	/* The language standard: c89 and its names, and -ansi; the later ones are recorded. */
@@ -947,7 +969,7 @@ test_c89_defaults(void)
 	session_start(&session, CCD_UTILITY_CC);
 	CHECK_I64(session.options.pedantic, 0);
 	CHECK_I64(session.options.allow_bool, 1);
-	CHECK_I64(session.options.standard, PP_STD_C89);
+	CHECK_I64(session.options.standard, PP_STD_C17);
 	CHECK_I64(session.options.utility, CCD_UTILITY_CC);
 	session_stop(&session);
 
@@ -2756,21 +2778,21 @@ test_end_to_end(void)
 	status = run_command(command);
 	CHECK_I64(status, 0);
 
-	/* The warning switches: -Wall warns and compiles, -Werror turns the warning into a failure with no object, -w silences it. */
+	/* The warning switches (the file is C90, which allows an implicit declaration): -Wall warns and compiles, -Werror turns the warning into a failure with no object, -w silences it. */
 	write_file_in_run("w.c", "int w(void)\n{\n\treturn implicit_function(1);\n}\n");
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -Wall -o w-warn.o w.c");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -std=c89 -Wall -o w-warn.o w.c");
 	status = run_command(command);
 	CHECK_I64(status, 0);
 	snprintf(path, sizeof(path), "%s/err.txt", run_directory);
 	read_text(path, &messages);
 	CHECK(strstr((const char *)messages.data, "warning") != NULL);
 	zc_buf_free(&messages);
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -Wall -Werror -o w-error.o w.c");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -std=c89 -Wall -Werror -o w-error.o w.c");
 	status = run_command(command);
 	CHECK_I64(status, 1);
 	snprintf(path, sizeof(path), "%s/w-error.o", run_directory);
 	CHECK_I64(file_exists(path), 0);
-	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -Wall -w -o w-quiet.o w.c");
+	tool_command(command, run_directory, host_bin, "cc", sysroot, "-c -std=c89 -Wall -w -o w-quiet.o w.c");
 	status = run_command(command);
 	CHECK_I64(status, 0);
 	snprintf(path, sizeof(path), "%s/err.txt", run_directory);

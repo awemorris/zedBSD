@@ -17,7 +17,7 @@
 
 #include "intel-wifi-assoc.h"
 #include "intel-wifi-assoc-legacy.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /*
  * The firmware objects one association session has created, so that a

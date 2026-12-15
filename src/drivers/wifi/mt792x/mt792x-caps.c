@@ -21,7 +21,8 @@
 
 #include <uapi/errno.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 #include "mt792x-caps.h"
 

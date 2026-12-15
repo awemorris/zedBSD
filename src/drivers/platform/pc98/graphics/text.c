@@ -21,11 +21,11 @@
  * the screen and give it back without losing what was on it.
  */
 
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/lock.h>
-#include <kern/klog.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/text-display.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <uapi/errno.h>

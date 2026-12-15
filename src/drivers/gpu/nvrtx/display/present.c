@@ -47,10 +47,12 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-display.h>
@@ -485,7 +487,7 @@ nvrtx_present_refresh_sample(
 		advance = nvrtx_disp_frame_advance(node->refresh_frame, frame);
 		if (advance != 0U) {
 			node->refresh_count += advance;
-			node->refresh_time_ns = kern_ticks_to_ns(sched_ticks());
+			node->refresh_time_ns = kern_ticks_to_ns(clock_ticks());
 		}
 	}
 
@@ -1007,7 +1009,7 @@ present_refresh_wait(
 		return ESTALE;
 
 	/* The deadline in scheduler ticks, rounded up. */
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = now + kern_ns_to_ticks(request->timeout_ns);
 
 	/* Until a boundary after the cursor, or the deadline. */
@@ -1024,12 +1026,12 @@ present_refresh_wait(
 		}
 
 		/* No boundary came in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
 		/* Looks again a millisecond later. */
-		sched_sleep(now + kern_ms_to_ticks(PRESENT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(PRESENT_POLL_MS));
 	}
 
 	/* Succeeded: the boundary after the cursor. */

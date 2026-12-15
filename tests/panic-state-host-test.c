@@ -1,0 +1,835 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of the panic path's state machine in src/kern/panic.c: which
+ * CPU owns a panic, what a second entry on the owner or on another CPU
+ * does, that the stage only moves forward, how the other CPUs are asked to
+ * stop and counted, and where the reset or the halt is reached.
+ *
+ * The kernel source is included, and everything it calls outside it is a
+ * stand-in defined here: the CPU identity, the stop of a CPU (which jumps
+ * back to the test with longjmp, as the real one never returns), the
+ * platform reset, the clock counter (which advances a fixed step at each
+ * read, so a wait is a count of reads), the ring's record and the console.
+ *
+ * The expected values are worked out by hand from the rules of the panic
+ * path, not taken from what the code answers.
+ *
+ * Build and run from the top of the tree (clang the same way):
+ *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude -Isrc \
+ *     -fsanitize=address,undefined -fno-sanitize-recover=all \
+ *     tests/panic-state-host-test.c -o build/tmp/panic-state-host-test && \
+ *     build/tmp/panic-state-host-test
+ *
+ * The last line is "PASS" or "FAIL".
+ */
+
+#include "../src/kern/panic.c"
+
+#include <setjmp.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+/* How a scenario ended. */
+enum exit_kind {
+	EXIT_RETURN = 0,	/* the function returned */
+	EXIT_PARK,		/* hal_cpu_park() */
+	EXIT_PANIC_ALL,		/* hal_cpu_panic_all() */
+	EXIT_HALT,		/* hal_halt() */
+	EXIT_HAL_FATAL,		/* hal_fatal() */
+	EXIT_RESET		/* kern_platform_panic_reset() */
+};
+
+/* The counter's rate and step: 1000 counts a second, 10 counts a read. */
+#define CLOCK_FREQUENCY	1000U
+#define CLOCK_STEP	10U
+
+/* The most output and records a scenario keeps. */
+#define OUT_SIZE	4096U
+#define RECORDS_MAX	8U
+#define RECORD_SIZE	256U
+
+static int failures;
+static int checks;
+
+static jmp_buf env;
+
+/* The world the stand-ins model. */
+static unsigned cpu_total;
+static struct hal_cpu_mask cpu_ready;
+static hal_cpu_id_t cpu_now;
+static unsigned park_on_notify;		/* bit for each CPU that parks when notified */
+static unsigned notified[8];
+static unsigned park_calls;
+static unsigned reset_calls;
+static unsigned halt_calls;
+static unsigned fatal_calls;
+static unsigned reveal_calls;
+static int counter_available;
+static uint64_t clock_now;
+static unsigned clock_reads;
+static char out[OUT_SIZE];
+static size_t out_length;
+static char log_text[OUT_SIZE];
+static char records[RECORDS_MAX][RECORD_SIZE];
+static unsigned record_count;
+static unsigned last_stage;
+
+/* Hooks a scenario sets to cause a nested panic or a late park. */
+static void (*record_hook)(void);
+static void (*notify_hook)(void);
+static void (*reset_hook)(void);
+static void (*counter_hook)(void);
+static unsigned counter_hook_at;
+
+static void expect(int condition, const char *what);
+static void note_stage(const char *where);
+static int run(void (*function)(void));
+static void world_reset(void);
+static void world_cpus(unsigned total, hal_cpu_id_t current, unsigned parking);
+static void ring_reset(void);
+
+/*
+ * Stand-ins for what panic.c calls.
+ */
+
+hal_cpu_id_t
+hal_cpu_current(void)
+{
+	return cpu_now;
+}
+
+unsigned
+hal_cpu_count(void)
+{
+	return cpu_total;
+}
+
+void
+hal_cpu_ready_mask(
+	struct hal_cpu_mask *result)
+{
+	*result = cpu_ready;
+}
+
+int
+hal_cpu_notify(
+	hal_cpu_id_t cpu)
+{
+	note_stage("notify");
+	notified[cpu]++;
+
+	/* A CPU that parks when notified does so as the interrupt handler would. */
+	if ((park_on_notify & (1U << cpu)) != 0U)
+		(void)panic_bit_set(panic_parked_bits, cpu);
+
+	if (notify_hook != NULL) {
+		void (*hook)(void) = notify_hook;
+
+		notify_hook = NULL;
+		hook();
+	}
+	return 0;
+}
+
+_Noreturn void
+hal_cpu_park(void)
+{
+	note_stage("park");
+	park_calls++;
+	longjmp(env, EXIT_PARK);
+}
+
+_Noreturn void
+hal_cpu_panic_all(void)
+{
+	note_stage("panic_all");
+	longjmp(env, EXIT_PANIC_ALL);
+}
+
+void
+hal_halt(void)
+{
+	note_stage("halt");
+	halt_calls++;
+	longjmp(env, EXIT_HALT);
+}
+
+void
+hal_fatal(
+	const char *file,
+	int line,
+	const char *message)
+{
+	(void)file;
+	(void)line;
+	(void)message;
+	note_stage("hal_fatal");
+	fatal_calls++;
+	longjmp(env, EXIT_HAL_FATAL);
+}
+
+bool
+hal_irq_disable(void)
+{
+	note_stage("irq_disable");
+	return true;
+}
+
+void
+hal_putc(
+	int c)
+{
+	if (out_length + 1U < sizeof(out)) {
+		out[out_length++] = (char)c;
+		out[out_length] = '\0';
+	}
+}
+
+kern_log_console_fn
+kern_log_console_current(void)
+{
+	return NULL;
+}
+
+void
+kern_log_console_putc(
+	int character)
+{
+	note_stage("putc");
+	hal_putc(character);
+}
+
+void
+kern_text_kernel_putc(
+	int character)
+{
+	hal_putc(character);
+}
+
+void
+kern_text_putc_fatal(
+	int character)
+{
+	hal_putc(character);
+}
+
+void
+kern_text_reveal_fatal(void)
+{
+	note_stage("reveal");
+	reveal_calls++;
+}
+
+void
+kern_log_record_fatal(
+	const char *text)
+{
+	void (*hook)(void);
+
+	note_stage("record");
+	if (record_count < RECORDS_MAX) {
+		strncpy(records[record_count], text, RECORD_SIZE - 1U);
+		records[record_count][RECORD_SIZE - 1U] = '\0';
+	}
+	record_count++;
+	if (record_hook != NULL) {
+		hook = record_hook;
+		record_hook = NULL;
+		hook();
+	}
+}
+
+void
+kern_logf(
+	const char *format,
+	...)
+{
+	va_list arguments;
+	size_t used;
+
+	used = strlen(log_text);
+	va_start(arguments, format);
+	(void)vsnprintf(log_text + used, sizeof(log_text) - used, format, arguments);
+	va_end(arguments);
+}
+
+uint64_t
+kern_ms_to_ticks(
+	uint64_t milliseconds)
+{
+	(void)milliseconds;
+	return 0U;
+}
+
+uint64_t
+sched_ticks(void)
+{
+	return 1U;
+}
+
+void
+sched_sleep(
+	uint64_t timeout_tick)
+{
+	(void)timeout_tick;
+}
+
+bool
+kern_rtc_read_counter(
+	uint64_t *counter,
+	uint64_t *frequency_hz)
+{
+	void (*hook)(void);
+
+	note_stage("counter");
+	if (!counter_available)
+		return false;
+
+	/* A scenario's hook fires when the read it names comes. */
+	if (counter_hook != NULL && clock_reads == counter_hook_at) {
+		hook = counter_hook;
+		counter_hook = NULL;
+		hook();
+	}
+	*counter = clock_now;
+	*frequency_hz = CLOCK_FREQUENCY;
+	clock_now += CLOCK_STEP;
+	clock_reads++;
+	return true;
+}
+
+void
+kern_platform_panic_reset(void)
+{
+	void (*hook)(void);
+
+	note_stage("reset");
+	reset_calls++;
+	if (reset_hook != NULL) {
+		hook = reset_hook;
+		reset_hook = NULL;
+		hook();
+	}
+	longjmp(env, EXIT_RESET);
+}
+
+/*
+ * The test.
+ */
+
+static void
+expect(
+	int condition,
+	const char *what)
+{
+	checks++;
+	if (!condition) {
+		failures++;
+		printf("FAIL: %s\n", what);
+	}
+}
+
+/* Checks that the stage only moved forward since the last stand-in was called. */
+static void
+note_stage(
+	const char *where)
+{
+	checks++;
+	if (panic_stage < last_stage) {
+		failures++;
+		printf("FAIL: the stage went back from %u to %u at %s\n",
+		       last_stage, (unsigned)panic_stage, where);
+	}
+	last_stage = panic_stage;
+}
+
+/* Runs a scenario; returns how it ended. */
+static int
+run(
+	void (*function)(void))
+{
+	int how;
+
+	how = setjmp(env);
+	if (how == 0) {
+		function();
+		return EXIT_RETURN;
+	}
+	return how;
+}
+
+/* Clears the panic path's state and the stand-ins, for a new scenario. */
+static void
+world_reset(void)
+{
+	unsigned index;
+
+	panic_owner = 0U;
+	panic_stage = KERN_PANIC_STAGE_NONE;
+	panic_depth = 0U;
+	panic_quiet = 0U;
+	panic_stop_request = 0U;
+	for (index = 0U; index < PANIC_CPU_WORDS; index++) {
+		panic_parked_bits[index] = 0U;
+		panic_entered_bits[index] = 0U;
+	}
+	kern_panic_policy_default(&panic_policy);
+	panic_test_fault_address = KERN_PANIC_TEST_FAULT_ADDRESS;
+
+	memset(notified, 0, sizeof(notified));
+	park_calls = 0U;
+	reset_calls = 0U;
+	halt_calls = 0U;
+	fatal_calls = 0U;
+	reveal_calls = 0U;
+	counter_available = 1;
+	clock_now = 0U;
+	clock_reads = 0U;
+	record_hook = NULL;
+	notify_hook = NULL;
+	reset_hook = NULL;
+	counter_hook = NULL;
+	counter_hook_at = 0U;
+	last_stage = 0U;
+	ring_reset();
+	world_cpus(3U, 0U, 0x6U);
+}
+
+static void
+ring_reset(void)
+{
+	out[0] = '\0';
+	out_length = 0U;
+	log_text[0] = '\0';
+	memset(records, 0, sizeof(records));
+	record_count = 0U;
+}
+
+/* total CPUs, all up; current is this CPU; parking is the bits that park when notified. */
+static void
+world_cpus(
+	unsigned total,
+	hal_cpu_id_t current,
+	unsigned parking)
+{
+	unsigned cpu;
+
+	cpu_total = total;
+	cpu_now = current;
+	park_on_notify = parking;
+	memset(&cpu_ready, 0, sizeof(cpu_ready));
+	for (cpu = 0U; cpu < total; cpu++)
+		cpu_ready.bits[0] |= (uint64_t)1 << cpu;
+}
+
+/* Position of text in the output, or -1. */
+static long
+out_find(
+	const char *text)
+{
+	const char *at;
+
+	at = strstr(out, text);
+	return at == NULL ? -1L : (long)(at - out);
+}
+
+static void
+call_fatal(void)
+{
+	kern_fatal("file.c", 42, "boom");
+}
+
+static void
+call_fatal_nested(void)
+{
+	kern_fatal("nested.c", 7, "again");
+}
+
+static void
+call_fault(void)
+{
+	kern_panic_fault(14U, 0x1000U, 0x10U, 2U);
+}
+
+static void
+call_stop_others(void)
+{
+	panic_stop_others();
+}
+
+static void
+park_cpu_two(void)
+{
+	(void)panic_bit_set(panic_parked_bits, 2U);
+}
+
+static void
+call_check_stop(void)
+{
+	kern_panic_check_stop();
+}
+
+static void
+call_test_main(void)
+{
+	kern_panic_test_main(NULL);
+}
+
+/* The owner, the policy reboots: record, caller, stop, countdown, reset, in that order. */
+static void
+test_owner_reboot(void)
+{
+	int how;
+
+	world_reset();
+	how = run(call_fatal);
+
+	/* Three CPUs; this one is the owner, the two others park when notified. */
+	expect(how == EXIT_RESET, "reboot: ends in the platform reset");
+	expect(reset_calls == 1U, "reboot: the reset is called once");
+	expect(panic_stage == KERN_PANIC_STAGE_RESET, "reboot: the stage is RESET");
+	expect(panic_owner == 1U, "reboot: CPU 0 owns the panic");
+	expect(notified[0] == 0U && notified[1] == 1U && notified[2] == 1U,
+	       "reboot: every other CPU is notified once, this one not");
+
+	/* The ring keeps the record first and the caller after it. */
+	expect(record_count == 2U, "reboot: two records");
+	expect(strncmp(records[0], "fatal: file.c:42: boom\n", 24) == 0,
+	       "reboot: the first record names the site");
+	expect(strncmp(records[1], "fatal: caller ", 14) == 0,
+	       "reboot: the second record names the caller");
+
+	/* The screen shows them in the same order, then the stop, the countdown and the last line. */
+	expect(out_find("fatal: file.c:42: boom\n") == 0L, "reboot: the record is printed first");
+	expect(out_find("fatal: caller ") > out_find("boom"), "reboot: the caller is printed after the record");
+	expect(out_find("panic: 2 of 2 other CPUs stopped\n") > out_find("fatal: caller "),
+	       "reboot: the stop count follows the caller");
+	expect(out_find("): 10 9 8 7 6 5 4 3 2 1 \n") > out_find("2 of 2"),
+	       "reboot: the countdown follows the stop count");
+	expect(out_find("panic: rebooting now\n") > out_find("1 \n"),
+	       "reboot: the last line closes the countdown");
+	expect(reveal_calls == 2U, "reboot: the console is revealed before the report and after the stop");
+
+	/* The countdown took 10 s of the counter: 10000 counts, in 10 count steps. */
+	expect(clock_now >= 10000U, "reboot: the wait lasted 10 s of counter");
+}
+
+/* panic.wait=0 resets without a countdown. */
+static void
+test_wait_zero(void)
+{
+	world_reset();
+	panic_policy.wait_seconds = 0U;
+	expect(run(call_fatal) == EXIT_RESET, "wait=0: resets");
+	expect(out_find("rebooting in") < 0L, "wait=0: no countdown");
+	expect(out_find("panic: rebooting now\n") >= 0L, "wait=0: the last line is printed");
+	expect(clock_now < 1000U, "wait=0: no second of waiting after the stop");
+}
+
+/* panic.action=halt: the others stop, then the HAL owns the stop; no reset. */
+static void
+test_owner_halt(void)
+{
+	world_reset();
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
+	expect(run(call_fatal) == EXIT_HAL_FATAL, "halt: leaves the stop to hal_fatal");
+	expect(reset_calls == 0U, "halt: no reset");
+	expect(panic_stage == KERN_PANIC_STAGE_HALTING, "halt: the stage is HALTING");
+	expect(out_find("panic: 2 of 2 other CPUs stopped\n") >= 0L, "halt: the stop count is printed");
+	expect(out_find("fatal: caller ") >= 0L, "halt: the caller is printed");
+	expect(out_find("rebooting") < 0L, "halt: no reboot line");
+	expect(notified[1] == 1U && notified[2] == 1U, "halt: the others are notified");
+}
+
+/* No counter: a reboot policy halts, and the stop is not waited for. */
+static void
+test_no_counter(void)
+{
+	world_reset();
+	counter_available = 0;
+	expect(run(call_fatal) == EXIT_HAL_FATAL, "no counter: halts through hal_fatal");
+	expect(reset_calls == 0U, "no counter: no reset");
+	expect(out_find("panic: asked 2 other CPUs to stop\n") >= 0L, "no counter: says it asked, not how many stopped");
+	expect(out_find("of 2 other CPUs stopped") < 0L, "no counter: no count of stopped CPUs");
+}
+
+/* A panic.test=fault load that does not fault is reported as such. */
+static void
+test_fault_no_fault(void)
+{
+	static volatile uint32_t readable;
+
+	world_reset();
+	panic_policy.test_kind = KERN_PANIC_TEST_FAULT;
+	panic_test_fault_address = (uintptr_t)&readable;
+	expect(run(call_test_main) == EXIT_RESET, "fault test: a load that works still panics");
+	expect(strstr(records[0], "panic.test=fault: the load did not fault") != NULL,
+	       "fault test: the record says the load did not fault");
+
+	world_reset();
+	panic_policy.test_kind = KERN_PANIC_TEST_FATAL;
+	expect(run(call_test_main) == EXIT_RESET, "fatal test: panics");
+	expect(strstr(records[0], "test panic requested by panic.test=") != NULL,
+	       "fatal test: the record is the test's own");
+}
+
+/* The stop wait: how it counts and when it ends early. */
+static void
+test_stop_count(void)
+{
+	world_reset();
+
+	/* Both others park at once: the wait is not entered, one read of the counter. */
+	panic_stop_request = 0U;
+	(void)run(call_stop_others);
+	expect(strcmp(out, "panic: 2 of 2 other CPUs stopped\n") == 0, "stop: both stop");
+	expect(clock_reads == 1U, "stop: all stopped, so the wait ends at once");
+
+	/* Only CPU 1 parks: waits the whole second, 1 start read and 100 reads of 10 counts. */
+	world_reset();
+	world_cpus(3U, 0U, 0x2U);
+	(void)run(call_stop_others);
+	expect(strcmp(out, "panic: 1 of 2 other CPUs stopped\n") == 0, "stop: one of two stops");
+	expect(clock_reads == 101U, "stop: a CPU that does not stop costs one second");
+	expect(clock_now == 1010U, "stop: the counter is 1010 after 101 reads");
+
+	/* A CPU that is not in the mask read and parked does not count, and does not end the wait. */
+	world_reset();
+	world_cpus(3U, 0U, 0x2U);
+	cpu_ready.bits[0] = 0x3U;
+	cpu_total = 4U;
+	(void)panic_bit_set(panic_parked_bits, 3U);
+	(void)run(call_stop_others);
+	expect(strcmp(out, "panic: 1 of 1 other CPUs stopped\n") == 0, "stop: a CPU outside the mask is not counted");
+	expect(clock_reads == 1U, "stop: and the one asked stopped, so the wait ends at once");
+
+	/* The second CPU not asked: the parked bit of CPU 3 alone must not end the wait for CPU 2. */
+	world_reset();
+	world_cpus(4U, 0U, 0x2U);
+	cpu_ready.bits[0] = 0x7U;
+	(void)panic_bit_set(panic_parked_bits, 3U);
+	(void)run(call_stop_others);
+	expect(strcmp(out, "panic: 1 of 2 other CPUs stopped\n") == 0, "stop: a stray parked CPU does not stand in for a missing one");
+	expect(clock_reads == 101U, "stop: the missing CPU costs the second");
+
+	/* A CPU that parks during the wait ends it at the next check: reads 0..3, then the count is 2. */
+	world_reset();
+	world_cpus(3U, 0U, 0x2U);
+	counter_hook_at = 3U;
+	counter_hook = park_cpu_two;
+	(void)run(call_stop_others);
+	expect(strcmp(out, "panic: 2 of 2 other CPUs stopped\n") == 0, "stop: a late CPU is counted");
+	expect(clock_reads == 4U, "stop: the wait ends as soon as the last CPU parks");
+
+	/* No counter: nothing waited, so only the request is reported. */
+	world_reset();
+	counter_available = 0;
+	(void)run(call_stop_others);
+	expect(strcmp(out, "panic: asked 2 other CPUs to stop\n") == 0, "stop: without a counter only the request is reported");
+
+	/* One CPU alone: nobody to ask, nothing said. */
+	world_reset();
+	world_cpus(1U, 0U, 0U);
+	(void)run(call_stop_others);
+	expect(out[0] == '\0', "stop: a machine of one CPU says nothing");
+	expect(panic_stop_request == 1U, "stop: the request is marked");
+}
+
+/* A CPU that enters while another owns the panic keeps one line and parks, once. */
+static void
+test_non_owner(void)
+{
+	world_reset();
+	world_cpus(3U, 1U, 0U);
+	panic_owner = 1U;
+	panic_stage = KERN_PANIC_STAGE_REPORT;
+	panic_depth = 1U;
+
+	expect(run(call_fatal) == EXIT_PARK, "non-owner: parks");
+	expect(record_count == 1U, "non-owner: keeps one record");
+	expect(strncmp(records[0], "fatal: file.c:42: boom\n", 24) == 0, "non-owner: the record is its own");
+	expect(out[0] == '\0', "non-owner: prints nothing");
+	expect(reveal_calls == 0U, "non-owner: does not reveal the console");
+	expect(reset_calls == 0U, "non-owner: does not reset");
+	expect(panic_owner == 1U, "non-owner: the owner is unchanged");
+	expect(panic_stage == KERN_PANIC_STAGE_REPORT, "non-owner: the stage is unchanged");
+	expect(panic_stopped_count(&cpu_ready, 0U) == 1U, "non-owner: CPU 1 is counted as stopped");
+
+	/* The same CPU entering again records nothing and parks at once. */
+	expect(run(call_fatal_nested) == EXIT_PARK, "non-owner again: parks");
+	expect(record_count == 1U, "non-owner again: records nothing more");
+	expect(park_calls == 2U, "non-owner again: parked twice in all");
+
+	/* A fault in the record on a non-owner is that second entry. */
+	world_reset();
+	world_cpus(3U, 1U, 0U);
+	panic_owner = 1U;
+	panic_stage = KERN_PANIC_STAGE_REPORT;
+	record_hook = call_fatal_nested;
+	expect(run(call_fatal) == EXIT_PARK, "non-owner fault: parks");
+	expect(record_count == 1U, "non-owner fault: does not record again");
+	expect(park_calls == 1U, "non-owner fault: parks once");
+
+	/* A fault entry of a non-owner behaves the same. */
+	world_reset();
+	world_cpus(3U, 2U, 0U);
+	panic_owner = 1U;
+	panic_stage = KERN_PANIC_STAGE_STOP;
+	expect(run(call_fault) == EXIT_PARK, "non-owner fault entry: parks");
+	expect(strstr(records[0], "fatal: supervisor fault vector=14 pc=0x1000 address=0x10 error=0x2\n") != NULL,
+	       "non-owner fault entry: keeps the fault's line");
+}
+
+/* A second entry on the owner, by the stage it came in. */
+static void
+test_reentry(void)
+{
+	/* During the report: nothing more is printed; a reboot policy still resets. */
+	world_reset();
+	record_hook = call_fatal_nested;
+	expect(run(call_fatal) == EXIT_RESET, "report: nested entry still resets");
+	expect(panic_quiet == 1U, "report: the nested entry silences the output");
+	expect(out[0] == '\0', "report: nothing is printed");
+	expect(reveal_calls == 0U, "report: the console is not revealed again");
+	expect(reset_calls == 1U, "report: reset once");
+	expect(notified[1] == 1U && notified[2] == 1U, "report: the others are still stopped");
+
+	/* During the report, with a halt policy: stops every CPU through the HAL, silently. */
+	world_reset();
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
+	record_hook = call_fatal_nested;
+	expect(run(call_fatal) == EXIT_PANIC_ALL, "report halt: stops all CPUs through the HAL");
+	expect(out[0] == '\0', "report halt: nothing is printed");
+	expect(fatal_calls == 0U, "report halt: the HAL does not print again");
+	expect(reset_calls == 0U, "report halt: no reset");
+	expect(panic_stop_request == 1U && notified[1] == 1U, "report halt: the others were asked to stop");
+	expect(panic_stage == KERN_PANIC_STAGE_HALTING, "report halt: the stage is HALTING");
+
+	/* Without a counter a reboot policy halts, the same way. */
+	world_reset();
+	counter_available = 0;
+	record_hook = call_fatal_nested;
+	expect(run(call_fatal) == EXIT_PANIC_ALL, "report no counter: stops all CPUs through the HAL");
+	expect(out[0] == '\0', "report no counter: nothing is printed");
+
+	/* During the stop: resets at once. */
+	world_reset();
+	notify_hook = call_fatal_nested;
+	expect(run(call_fatal) == EXIT_RESET, "stop: nested entry resets at once");
+	expect(reset_calls == 1U, "stop: reset once");
+	expect(panic_stage == KERN_PANIC_STAGE_RESET, "stop: the stage is RESET");
+	expect(out_find("rebooting") < 0L, "stop: no countdown after the nested entry");
+
+	/* During the wait: resets at once, with the countdown not finished. */
+	world_reset();
+	counter_hook = call_fatal_nested;
+	counter_hook_at = 40U;
+	expect(run(call_fatal) == EXIT_RESET, "wait: nested entry resets at once");
+	expect(reset_calls == 1U, "wait: reset once");
+	expect(clock_now < 10000U, "wait: the countdown was cut short");
+	expect(out_find("rebooting now") < 0L, "wait: the last line is not reached");
+
+	/* Inside the reset: the CPU halts. */
+	world_reset();
+	reset_hook = call_fatal_nested;
+	expect(run(call_fatal) == EXIT_HALT, "reset: nested entry halts");
+	expect(reset_calls == 1U, "reset: the reset is not called again");
+
+	/* Past the depth limit: halts without anything else. */
+	world_reset();
+	panic_owner = 1U;
+	panic_stage = KERN_PANIC_STAGE_REPORT;
+	panic_depth = KERN_PANIC_REENTRY_MAX;
+	expect(run(call_fatal) == EXIT_HALT, "depth: past the limit halts");
+	expect(reset_calls == 0U && record_count == 0U, "depth: nothing else is done");
+	expect(panic_stage == KERN_PANIC_STAGE_HALTING, "depth: the stage is HALTING");
+}
+
+/* The supervisor fault entry. */
+static void
+test_fault(void)
+{
+	world_reset();
+	expect(run(call_fault) == EXIT_RESET, "fault: resets with a reboot policy");
+	expect(strncmp(records[0], "fatal: supervisor fault vector=14 pc=0x1000 address=0x10 error=0x2\n", 67) == 0,
+	       "fault: the record is the fault");
+	expect(out_find("fatal: supervisor fault") == 0L, "fault: printed first");
+	expect(out_find("panic: 2 of 2 other CPUs stopped\n") > 0L, "fault: the others stop");
+
+	/* With a halt policy it returns, having asked the others to stop, and the caller leaves the rest to the HAL. */
+	world_reset();
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
+	expect(run(call_fault) == EXIT_RETURN, "fault halt: returns to the caller");
+	expect(panic_stage == KERN_PANIC_STAGE_HALTING, "fault halt: the stage is HALTING");
+	expect(panic_stop_request == 1U, "fault halt: the others were asked to stop");
+	expect(reset_calls == 0U, "fault halt: no reset");
+}
+
+/* The check the timer and notification handlers make. */
+static void
+test_check_stop(void)
+{
+	world_reset();
+	world_cpus(3U, 1U, 0U);
+	expect(run(call_check_stop) == EXIT_RETURN, "check: no request, no stop");
+
+	panic_owner = 1U;
+	panic_stop_request = 1U;
+	expect(run(call_check_stop) == EXIT_PARK, "check: another CPU parks");
+	expect(panic_stopped_count(&cpu_ready, 0U) == 1U, "check: and is counted");
+
+	world_cpus(3U, 0U, 0U);
+	expect(run(call_check_stop) == EXIT_RETURN, "check: the owner goes on");
+}
+
+/* What the policy line in the log says about the counter. */
+static void
+test_init_message(void)
+{
+	world_reset();
+	kern_panic_init("");
+	expect(strstr(log_text, "a panic reboots the machine after 10 s (panic.action=halt") != NULL,
+	       "init: a counter, so a reboot after 10 s");
+
+	world_reset();
+	counter_available = 0;
+	kern_panic_init("");
+	expect(strstr(log_text, "after 10 s once the clock counter runs") != NULL,
+	       "init: no counter yet, so the reboot waits for it");
+	expect(strstr(log_text, "reboots the machine after 10 s (") == NULL,
+	       "init: no counter, so no plain promise of a reboot");
+
+	world_reset();
+	kern_panic_init("panic.action=halt");
+	expect(strstr(log_text, "a panic halts the machine (panic.action=halt)") != NULL,
+	       "init: panic.action=halt says so");
+}
+
+int
+main(void)
+{
+	/* Runs the scenarios. */
+	test_owner_reboot();
+	test_wait_zero();
+	test_owner_halt();
+	test_no_counter();
+	test_fault_no_fault();
+	test_stop_count();
+	test_non_owner();
+	test_reentry();
+	test_fault();
+	test_check_stop();
+	test_init_message();
+
+	/* Reports. */
+	printf("%d checks, %d failed\n", checks, failures);
+	printf("%s\n", failures == 0 ? "PASS" : "FAIL");
+	return failures == 0 ? 0 : 1;
+}

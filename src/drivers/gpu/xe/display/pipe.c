@@ -1171,7 +1171,7 @@ xe_pipe_wait_frame(
 
 	/* The counter now, and polls a millisecond apart until it moves. */
 	first = drv_xe_de_read(de, frame_register);
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_PIPE_RUN_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_PIPE_RUN_MS);
 	for (;;) {
 		/* Moved: a frame went by. */
 		count = drv_xe_de_read(de, frame_register);
@@ -1179,7 +1179,7 @@ xe_pipe_wait_frame(
 			return 0;
 
 		/* The time ran out. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 

@@ -1016,6 +1016,10 @@ root_symbol(
 
 		return expr->symbol;
 
+	case FE_E_COMPOUND_LITERAL:
+		/* A compound literal designates the unnamed object it makes, which has the storage class it was written with (6.5.3.6p7). */
+		return expr->literal_object;
+
 	case FE_E_MEMBER:
 		/* A member lies inside the structure it is selected from. */
 		symbol = root_symbol(expr->left);
@@ -1785,7 +1789,12 @@ sema_constant(
 		}
 
 		kind = int_constant_kinds[expr->int_type];
-		expr->type = ctx->basic[kind];
+		if (kind == FE_TY_BITINT)
+			expr->type = fe_type_bitint(ctx, expr->int_bit_width, 0);
+		else if (kind == FE_TY_UBITINT)
+			expr->type = fe_type_bitint(ctx, expr->int_bit_width, 1);
+		else
+			expr->type = ctx->basic[kind];
 
 		/* long long is an extension of the dialect, which -pedantic asks to be reported once. */
 		if ((expr->int_type == FE_ICT_LLONG || expr->int_type == FE_ICT_ULLONG) && ctx->options->standard == FE_STD_C89)
@@ -3594,11 +3603,24 @@ bitfield_promoted(
 	unsigned width;
 	unsigned int_width;
 	int is_signed;
+	int is_bitint;
 
 	type = expr->type;
 	width = 0;
 	if (expr->member != NULL)
 		width = expr->member->bit_width;
+
+	/*
+	 * The value from a bit-field of a bit-precise type is converted to the
+	 * bit-precise type itself, whatever the width of the field.
+	 *
+	 * Procedure referenced: [C23] 6.3.1.1p2 (the value from a bit-field of a
+	 * bit-precise integer type is converted to the corresponding bit-precise
+	 * integer type), footnote 50.
+	 */
+	is_bitint = fe_type_is_bitint(type);
+	if (is_bitint != 0)
+		return type->unqualified;
 
 	int_width = ctx->target->size[ZC_CT_INT] * 8;
 

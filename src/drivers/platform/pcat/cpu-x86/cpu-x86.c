@@ -22,14 +22,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/boot.h>
-#include <kern/cpuperf.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/platform.h>
-#include <kern/sched.h>
-#include <kern/sched-place.h>
-#include <kern/types.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/cpuperf.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/cpu.h>
+#include <drivers/kapi/types.h>
 #include <uapi/errno.h>
 
 #include "cpu-x86.h"
@@ -749,7 +748,7 @@ cpu_x86_places_publish(
 	unsigned count)
 {
 	struct cpux86_topology place;
-	struct sched_cpu_place *places;
+	struct kern_cpu_place *places;
 	const struct cpu_x86_start_reading *reading;
 	const struct cpu_x86_start_reading *other;
 	unsigned cpu;
@@ -795,14 +794,14 @@ cpu_x86_places_publish(
 			cores++;
 
 		/* An efficient core of a hybrid processor ranks below the others. */
-		places[cpu].rank = SCHED_PLACE_RANK_FASTEST;
+		places[cpu].rank = KERN_CPU_PLACE_RANK_FASTEST;
 		if (drv_cpu_x86_machine.hybrid != 0U &&
 		    reading->core_type == CPUX86_CORE_TYPE_ATOM)
-			places[cpu].rank = SCHED_PLACE_RANK_EFFICIENT;
+			places[cpu].rank = KERN_CPU_PLACE_RANK_EFFICIENT;
 	}
 
 	/* Hands the table to the scheduler, which copies it. */
-	sched_cpu_places_set(places, count);
+	kern_cpu_places_set(places, count);
 	kern_free(places);
 
 	/* Tells the log how the CPUs were grouped. */

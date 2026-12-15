@@ -23,11 +23,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/mali/cs/cs-build.h"
@@ -364,7 +364,7 @@ mali_queue_wait(
 
 	/* Reads, then sleeps a tick, until the value, a fatal error or the end of the time. */
 	kern_memset(fault, 0, sizeof(*fault));
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (;;) {
 		/* The sync object, through the uncached view. */
 		kern_io_read_barrier();
@@ -378,12 +378,12 @@ mali_queue_wait(
 			return error;
 
 		/* The time is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
 		/* A millisecond before the next read. */
-		sched_sleep(now + kern_ms_to_ticks(MALI_QUEUE_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(MALI_QUEUE_POLL_MS));
 	}
 
 	/* The value was not reached in time. */
@@ -571,7 +571,7 @@ wait_stream_started(
 	uint32_t acknowledge;
 
 	/* Reads, then sleeps a tick, until started or the time is spent. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (;;) {
 		/* The state field of the acknowledge word mirrors the request once taken. */
 		kern_io_read_barrier();
@@ -580,12 +580,12 @@ wait_stream_started(
 			return 0;
 
 		/* The time is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
 		/* A millisecond before the next read. */
-		sched_sleep(now + kern_ms_to_ticks(MALI_QUEUE_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(MALI_QUEUE_POLL_MS));
 	}
 
 	/* Succeeded in waiting, but the stream did not start. */

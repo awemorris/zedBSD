@@ -31,9 +31,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <kern/kcrt.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 #include "../sync.h"
 #include "../trace.h"

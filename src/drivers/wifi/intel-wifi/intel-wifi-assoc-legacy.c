@@ -16,7 +16,7 @@
  */
 
 #include "intel-wifi-assoc-legacy.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /*
  * The fields of the channel context command.

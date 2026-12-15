@@ -12,6 +12,7 @@
 #include "syscall.h"
 #include "account-internal.h"
 #include "environment-internal.h"
+#include "timezone-internal.h"
 #include "sysconf-internal.h"
 #include "src/libc/heap.h"
 #include "src/libc/stdio-internal.h"
@@ -160,6 +161,35 @@ static struct timezone_rule timezone_start = {TZ_RULE_MONTH, 3, 2, 0, 2 * 3600};
 static struct timezone_rule timezone_end = {TZ_RULE_MONTH, 11, 1, 0, 2 * 3600};
 
 /*
+ * The lock of the time zone state above and of the public tzname, timezone
+ * and daylight.  tzset writes them only under it, and the functions that
+ * read them take a copy under it (struct timezone_snapshot) and work on the
+ * copy.
+ */
+static volatile uint32_t timezone_lock;
+
+/*
+ * The longest TZ text whose parse is remembered, and the text the state
+ * above is the parse of.  The state starts as the parse of "UTC0".  tzset
+ * parses again only when the text of TZ is not the remembered one, so that a
+ * program whose TZ does not change never writes the state after the first
+ * call and the zone names that localtime_r hands out stay as they were.
+ */
+#define TIMEZONE_CACHE_SIZE 128
+static char timezone_cached[TIMEZONE_CACHE_SIZE] = "UTC0";
+
+/* A copy of the time zone state that a reader takes under the lock. */
+struct timezone_snapshot {
+	long east;
+	long daylight_east;
+	int has_daylight;
+	struct timezone_rule start;
+	struct timezone_rule end;
+	char standard[16];
+	char daylight[16];
+};
+
+/*
  * How the user heap sizes its mappings and what it gives back.  A
  * 32-bit process has a small address space, so its figures are smaller:
  * a block of a quarter of a mebibyte or more (an eighth on 32 bits) has
@@ -269,7 +299,13 @@ static const char *timezone_name(const char *text, char *name, size_t capacity);
 static const char *timezone_offset(const char *text, long *east);
 static const char *timezone_rule_parse(const char *text, struct timezone_rule *rule);
 static const char *timezone_number(const char *text, int *number);
-static int timezone_is_daylight(time_t value);
+static void timezone_acquire(void);
+static void timezone_release(void);
+static void timezone_parse(const char *text);
+static void timezone_update_locked(void);
+static void timezone_capture(struct timezone_snapshot *snapshot);
+static int timezone_is_daylight(const struct timezone_snapshot *snapshot, time_t value);
+static struct tm *timezone_localtime(const time_t *value, struct tm *result, const struct timezone_snapshot *snapshot);
 static int timezone_rule_yday(int year, const struct timezone_rule *rule);
 static int calendar_leap_year(int year);
 static int strftime_append(char **output, size_t *remaining, const char *text);
@@ -2880,32 +2916,78 @@ sleep(
 }
 
 /*
+ * The timer of alarm, kept in one 32-bit word so that it is published
+ * atomically and lock-free on every port: the timer id plus one, so that zero
+ * means that no timer has been made.  A process created by fork does not own
+ * its parent's timer (kernel timers are not inherited), so the child puts the
+ * word back to zero before it runs (alarm_fork_child).
+ *
+ * alarm is async-signal-safe (XSH 2.4.3), so it takes no lock: a signal
+ * handler that calls it while the interrupted code is inside alarm would wait
+ * for that code for ever.  Instead every caller that finds no timer makes one
+ * of its own and tries to publish it with a compare-exchange; the callers that
+ * lose delete their timer and use the published one.
+ */
+static volatile uint32_t alarm_slot;
+
+/*
+ * Forgets the timer of alarm in a forked child, which does not inherit it.
+ *
+ * It is a single atomic store, so the async-signal-safe _Fork may call it.
+ */
+static void
+alarm_fork_child(
+	void)
+{
+	__atomic_store_n(&alarm_slot, 0U, __ATOMIC_RELEASE);
+}
+
+/*
  * Implements the alarm operation.
  */
 unsigned
 alarm(
 	unsigned seconds)
 {
-	static timer_t alarm_timer;
-	static pid_t alarm_owner;
-	static int alarm_created;
 	struct sigevent event;
 	struct itimerspec value, old_value;
-	pid_t owner;
+	uint32_t slot, wanted;
+	timer_t made, alarm_timer;
 
-	owner = getpid();
+	/* Finds the timer of this process, or publishes one. */
+	for (;;) {
+		slot = __atomic_load_n(&alarm_slot, __ATOMIC_ACQUIRE);
 
-	/* Handles the alarm created condition. */
-	if (!alarm_created || alarm_owner != owner) {
+		/* Uses the timer that this process has published. */
+		if (slot != 0U) {
+			alarm_timer = (timer_t)(slot - 1U);
+			break;
+		}
 		memset(&event, 0, sizeof(event));
 		event.sigev_notify = SIGEV_SIGNAL;
 		event.sigev_signo = SIGALRM;
 
 		/* Handles a failed timer create operation. */
-		if (timer_create(CLOCK_MONOTONIC, &event, &alarm_timer) != 0)
+		if (timer_create(CLOCK_MONOTONIC, &event, &made) != 0)
 			return 0;
-		alarm_created = 1;
-		alarm_owner = owner;
+		wanted = (uint32_t)made + 1U;
+
+		/* Handles an id that cannot be told from no timer. */
+		if (wanted == 0U) {
+			(void)timer_delete(made);
+			return 0;
+		}
+
+		/* Publishes the new timer if no one has done it first. */
+		if (__atomic_compare_exchange_n(&alarm_slot, &slot, wanted, 0,
+						__ATOMIC_ACQ_REL,
+						__ATOMIC_ACQUIRE)) {
+			alarm_timer = made;
+			break;
+		}
+
+		/* Gives up the new timer: another caller was first. */
+		(void)timer_delete(made);
 	}
 	memset(&value, 0, sizeof(value));
 	value.it_value.tv_sec = (time_t)seconds;
@@ -3632,6 +3714,7 @@ fork(
 	/* Gives the lock words back first, before the handlers that may use them (a failed fork is the parent's). */
 	if (result == 0) {
 		__libc_atomic_fork_child();
+		alarm_fork_child();
 	} else {
 		__libc_atomic_fork_parent();
 	}
@@ -3672,6 +3755,10 @@ _Fork(
 	 */
 	/* Computes the function result. */
 	function_result = (pid_t)call(KERN_SYS_fork, 0, 0, 0, 0, 0, 0);
+
+	/* The child does not inherit the timer of alarm. */
+	if (function_result == 0)
+		alarm_fork_child();
 
 	/* Returns the computed result. */
 	return function_result;
@@ -7010,20 +7097,15 @@ gmtime(
 }
 
 /*
- * Implements the tzset operation.
+ * Parses a TZ text into the time zone state.  The caller holds the lock.
  */
-void
-tzset(
-	void)
+static void
+timezone_parse(
+	const char *text)
 {
 	const char *next;
-	const char *text, *at;
+	const char *at;
 
-	text = getenv("TZ");
-
-	/* Handles the text availability. */
-	if (text == NULL || *text == '\0')
-		text = "UTC0";
 	at = timezone_name(text, timezone_standard, sizeof(timezone_standard));
 
 	/* Handles a failed timezone offset operation. */
@@ -7089,6 +7171,91 @@ tzset(
 }
 
 /*
+ * Brings the time zone state up to date with TZ.  The caller holds the lock.
+ */
+static void
+timezone_update_locked(
+	void)
+{
+	const char *text;
+	size_t length;
+
+	text = getenv("TZ");
+
+	/* Handles the text availability. */
+	if (text == NULL || *text == '\0')
+		text = "UTC0";
+	length = strlen(text);
+
+	/* A text that is the one already parsed leaves the state alone. */
+	if (length < sizeof(timezone_cached) &&
+	    strcmp(text, timezone_cached) == 0)
+		return;
+	timezone_parse(text);
+
+	/* Remembers the text, or forgets the old one when this is too long. */
+	if (length < sizeof(timezone_cached))
+		memcpy(timezone_cached, text, length + 1U);
+	else
+		timezone_cached[0] = '\0';
+}
+
+/*
+ * Implements the tzset operation.
+ */
+void
+tzset(
+	void)
+{
+	timezone_acquire();
+	timezone_update_locked();
+	timezone_release();
+}
+
+/*
+ * Copies the time zone state under the lock, after bringing it up to date.
+ * A reader works on the copy, so that a tzset of another thread cannot
+ * change what it computes with half way.
+ */
+static void
+timezone_capture(
+	struct timezone_snapshot *snapshot)
+{
+	timezone_acquire();
+	timezone_update_locked();
+	snapshot->east = timezone_east;
+	snapshot->daylight_east = timezone_daylight_east;
+	snapshot->has_daylight = timezone_has_daylight;
+	snapshot->start = timezone_start;
+	snapshot->end = timezone_end;
+	memcpy(snapshot->standard, timezone_standard,
+	       sizeof(snapshot->standard));
+	memcpy(snapshot->daylight, timezone_daylight,
+	       sizeof(snapshot->daylight));
+	timezone_release();
+}
+
+/*
+ * Tells the zone names of the current time zone: for strptime, which cannot
+ * read tzname while another thread may be writing it.  Each buffer has the
+ * size given and receives a terminated name.
+ */
+void
+__libc_timezone_names(
+	char *standard,
+	char *daylight_name,
+	size_t size)
+{
+	struct timezone_snapshot snapshot;
+
+	timezone_capture(&snapshot);
+	strncpy(standard, snapshot.standard, size);
+	standard[size - 1U] = '\0';
+	strncpy(daylight_name, snapshot.daylight, size);
+	daylight_name[size - 1U] = '\0';
+}
+
+/*
  * Implements the localtime r operation.
  */
 struct tm *
@@ -7096,8 +7263,7 @@ localtime_r(
 	const time_t *restrict value,
 	struct tm *restrict result)
 {
-	time_t local;
-	long offset;
+	struct timezone_snapshot snapshot;
 
 	/* Handles the value availability. */
 	if (value == NULL || result == NULL) {
@@ -7106,9 +7272,29 @@ localtime_r(
 		/* Reports that no result is available. */
 		return NULL;
 	}
-	tzset();
-	offset = timezone_is_daylight(*value) ? timezone_daylight_east
-					      : timezone_east;
+
+	/* Takes the time zone under the lock, then computes outside it. */
+	timezone_capture(&snapshot);
+
+	/* Returns the computed result. */
+	return timezone_localtime(value, result, &snapshot);
+}
+
+/*
+ * Converts a time to local time by a copy of the time zone state.
+ */
+static struct tm *
+timezone_localtime(
+	const time_t *value,
+	struct tm *result,
+	const struct timezone_snapshot *snapshot)
+{
+	time_t local;
+	long offset;
+
+	offset = timezone_is_daylight(snapshot, *value)
+		     ? snapshot->daylight_east
+		     : snapshot->east;
 
 	/* Checks the current offset. */
 	if ((offset > 0 && *value > INT64_MAX - offset) ||
@@ -7124,12 +7310,13 @@ localtime_r(
 	if (gmtime_r(&local, result) == NULL)
 		return NULL;
 	result->tm_isdst =
-	    offset == timezone_daylight_east && timezone_has_daylight;
+	    offset == snapshot->daylight_east && snapshot->has_daylight;
 
 	/*
 	 * The conversion above went through the universal one, which said
 	 * no offset and named that zone; what this conversion actually
-	 * used is recorded here instead.
+	 * used is recorded here instead.  The name is the library's own
+	 * storage, which tzset rewrites only when TZ changes.
 	 */
 	result->tm_gmtoff = offset;
 	result->tm_zone = tzname[result->tm_isdst ? 1 : 0];
@@ -7165,6 +7352,7 @@ mktime(
 	int64_t year, month, days, seconds;
 	time_t result;
 	struct tm normalized;
+	struct timezone_snapshot snapshot;
 
 	/* Handles the value availability. */
 	if (value == NULL) {
@@ -7181,16 +7369,16 @@ mktime(
 	       (int64_t)value->tm_mday - 1;
 	seconds = days * 86400 + (int64_t)value->tm_hour * 3600 +
 		  (int64_t)value->tm_min * 60 + value->tm_sec;
-	tzset();
-	result = seconds -
-		 (value->tm_isdst > 0 ? timezone_daylight_east : timezone_east);
+	timezone_capture(&snapshot);
+	result = seconds - (value->tm_isdst > 0 ? snapshot.daylight_east
+						: snapshot.east);
 
 	/* Handles a failed timezone is daylight operation. */
-	if (value->tm_isdst < 0 && timezone_is_daylight(result))
-		result = seconds - timezone_daylight_east;
+	if (value->tm_isdst < 0 && timezone_is_daylight(&snapshot, result))
+		result = seconds - snapshot.daylight_east;
 
 	/* Handles a failed localtime r operation. */
-	if (localtime_r(&result, &normalized) == NULL)
+	if (timezone_localtime(&result, &normalized, &snapshot) == NULL)
 		return (time_t)-1;
 	*value = normalized;
 	/* Returns the computed result. */
@@ -7341,6 +7529,7 @@ strftime_l(
 	char *output;
 	size_t remaining;
 	char literal[2];
+	struct timezone_snapshot snapshot;
 
 	output = destination;
 	remaining = capacity;
@@ -7352,7 +7541,7 @@ strftime_l(
 
 		/* Reports successful completion. */
 		return 0;
-	tzset();
+	timezone_capture(&snapshot);
 
 	/* Continue while the operation condition remains true. */
 	while (*format != '\0') {
@@ -7548,8 +7737,8 @@ strftime_l(
 			break;
 		case 'z':
 
-		z = value->tm_isdst > 0 ? timezone_daylight_east
-					     : timezone_east;
+		z = value->tm_isdst > 0 ? snapshot.daylight_east
+					     : snapshot.east;
 		snprintf(b_local, sizeof(b_local), "%c%02ld%02ld",
 			 z < 0 ? '-' : '+', (z < 0 ? -z : z) / 3600,
 			 ((z < 0 ? -z : z) % 3600) / 60);
@@ -7561,7 +7750,9 @@ strftime_l(
 		case 'Z':
 			/* Handles a failed strftime append operation. */
 			if (strftime_append(&output, &remaining,
-					    tzname[value->tm_isdst > 0]))
+					    value->tm_isdst > 0
+						? snapshot.daylight
+						: snapshot.standard))
 
 				/* Reports successful completion. */
 				return 0;
@@ -9039,6 +9230,24 @@ stream_registry_release(
 	__atomic_store_n(&stream_registry_lock, 0U, __ATOMIC_RELEASE);
 }
 
+/* Supports the timezone acquire operation. */
+static void
+timezone_acquire(
+	void)
+{
+	/* Continue while the operation condition remains true. */
+	while (__atomic_exchange_n(&timezone_lock, 1U, __ATOMIC_ACQUIRE) != 0)
+		;
+}
+
+/* Supports the timezone release operation. */
+static void
+timezone_release(
+	void)
+{
+	__atomic_store_n(&timezone_lock, 0U, __ATOMIC_RELEASE);
+}
+
 /* Supports the stream unregister locked operation. */
 static void
 stream_unregister_locked(
@@ -9513,6 +9722,7 @@ timezone_number(
 /* Supports the timezone is daylight operation. */
 static int
 timezone_is_daylight(
+	const struct timezone_snapshot *snapshot,
 	time_t value)
 {
 	struct tm standard;
@@ -9520,22 +9730,22 @@ timezone_is_daylight(
 	int year, start_yday, end_yday;
 	int64_t year_start, start, end;
 
-	local_standard = value + timezone_east;
+	local_standard = value + snapshot->east;
 
 	/* Handles a failed gmtime r operation. */
-	if (!timezone_has_daylight ||
+	if (!snapshot->has_daylight ||
 	    gmtime_r(&local_standard, &standard) == NULL)
 
 		/* Reports successful completion. */
 		return 0;
 	year = standard.tm_year + 1900;
 	year_start = days_from_civil(year, 1, 1) * 86400;
-	start_yday = timezone_rule_yday(year, &timezone_start);
-	end_yday = timezone_rule_yday(year, &timezone_end);
+	start_yday = timezone_rule_yday(year, &snapshot->start);
+	end_yday = timezone_rule_yday(year, &snapshot->end);
 	start = year_start + (int64_t)start_yday * 86400 +
-		timezone_start.seconds - timezone_east;
-	end = year_start + (int64_t)end_yday * 86400 + timezone_end.seconds -
-	      timezone_daylight_east;
+		snapshot->start.seconds - snapshot->east;
+	end = year_start + (int64_t)end_yday * 86400 + snapshot->end.seconds -
+	      snapshot->daylight_east;
 
 	/* Returns the computed result. */
 	return start < end ? value >= start && value < end

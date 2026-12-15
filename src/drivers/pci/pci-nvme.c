@@ -13,28 +13,26 @@
 #include <drivers/pci/pci-nvme-protocol.h>
 #include <drivers/pci/pci.h>
 #include <drivers/generic/dma.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/atomic.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/disk.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/disk.h>
 #include <uapi/sysctl.h>
-#include <kern/io-pool.h>
-#include <kern/lock.h>
-#include <kern/page.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/page.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
 
 #include <limits.h>
 #include <uapi/errno.h>
 #include <stddef.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
 
 /*
  * The boot parameter that turns the controller's autonomous power state
@@ -2434,7 +2432,7 @@ nvme_suspend_wait_idle(
 	int error;
 
 	/* Refuses a controller another transition owns, and admits no new request. */
-	deadline = sched_ticks() + controller->command_timeout_ticks;
+	deadline = clock_ticks() + controller->command_timeout_ticks;
 	irq = spin_lock_irqsave(&controller->command_lock);
 
 	if (controller->detach_busy ||
@@ -3397,7 +3395,7 @@ nvme_stop_admission(
 		/* Checks the clock ticks result. */
 		if (clock_ticks() >= deadline)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -3488,7 +3486,7 @@ nvme_detach_claim(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -4439,7 +4437,7 @@ nvme_admin_execute_mode(
 		 * local APIC IRR.
 		 */
 		spin_unlock_irqrestore(&controller->command_lock, irq);
-		sched_yield();
+		kern_thread_yield();
 		irq = spin_lock_irqsave(&controller->command_lock);
 
 		/* Checks the clock ticks result. */
@@ -4867,7 +4865,6 @@ nvme_io_wait_locked(
 {
 	int function_result;
 	uint64_t sequence;
-	struct thread *thread = thread_current();
 	int error;
 
 	/*
@@ -4880,7 +4877,7 @@ nvme_io_wait_locked(
 	 * restoring interrupts on every pass.  Once regular threads exist, use
 	 * the wait queue normally.
 	 */
-	if (thread != NULL && (thread->flags & THREAD_FLAG_IDLE) == 0U) {
+	if (!kern_thread_in_idle()) {
 		sequence = waitq_sequence(waitq);
 
 		error = waitq_sleep(waitq, &controller->command_lock, sequence,
@@ -4892,10 +4889,10 @@ nvme_io_wait_locked(
 
 	spin_unlock_irqrestore(&controller->command_lock, *irq);
 
-	sched_yield();
+	kern_thread_yield();
 	*irq = spin_lock_irqsave(&controller->command_lock);
 	/* Computes the function result. */
-	function_result = sched_ticks() >= deadline ? ETIMEDOUT : 0;
+	function_result = clock_ticks() >= deadline ? ETIMEDOUT : 0;
 
 	/* Returns the computed result. */
 	return function_result;
@@ -4907,7 +4904,7 @@ nvme_io_ensure_online(
 	struct nvme_controller *controller)
 {
 	int function_result;
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq;
 	int error;
 
@@ -4971,7 +4968,7 @@ nvme_io_begin_bio(
 	enum bio_op operation,
 	int *owned)
 {
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq;
 	int error = 0;
 
@@ -5161,7 +5158,7 @@ nvme_io_slot_acquire(
 	struct nvme_io_slot *slot;
 	uint16_t command_id;
 	unsigned index;
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq;
 	int error = 0;
 
@@ -5376,15 +5373,13 @@ nvme_io_slot_wait(
 	uint64_t deadline,
 	unsigned long *irq)
 {
-	struct thread *thread;
 	unsigned long wait_irq;
 	uint64_t sequence;
 	uint8_t state;
 	int error;
 
 	/* An idle thread polls under command_lock. */
-	thread = thread_current();
-	if (thread == NULL || (thread->flags & THREAD_FLAG_IDLE) != 0U) {
+	if (kern_thread_in_idle()) {
 		error = nvme_io_wait_locked(controller, &slot->waitq, deadline, irq);
 
 		/* Reports the polling wait's own answer. */
@@ -5446,7 +5441,7 @@ nvme_io_wait_completion(
 	unsigned *finish,
 	enum bio_op operation)
 {
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq;
 	int error = 0;
 	uint64_t now;
@@ -5888,7 +5883,7 @@ nvme_io_wait_dma_quiesced(
 			continue;
 		}
 
-		deadline = sched_ticks() + controller->command_timeout_ticks;
+		deadline = clock_ticks() + controller->command_timeout_ticks;
 		(void)nvme_io_wait_locked(controller,
 					  &controller->io_state_waitq,
 					  deadline, &irq);
@@ -7147,7 +7142,7 @@ nvme_io_recover(
 	int master_error;
 	int drain_error;
 	unsigned index_for;
-	uint64_t deadline = sched_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned irq_capability = 0;
 	uint16_t irq_control = 0;
 	unsigned long irq;

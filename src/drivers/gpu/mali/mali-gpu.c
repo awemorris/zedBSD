@@ -20,11 +20,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/mali/mali-private.h"
@@ -412,7 +412,7 @@ mali_gpu_wait_raw(
 	uint32_t raw;
 
 	/* Reads, then sleeps a tick, until the bits are set or the time is spent. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (;;) {
 		/* The bits are set: the event happened. */
 		raw = mali_read32(device, block + MALI_INT_RAWSTAT);
@@ -420,12 +420,12 @@ mali_gpu_wait_raw(
 			return 0;
 
 		/* The time is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
 		/* A millisecond before the next read. */
-		sched_sleep(now + kern_ms_to_ticks(MALI_GPU_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(MALI_GPU_POLL_MS));
 	}
 
 	/* One last read, in case the event came during the last sleep. */
@@ -455,7 +455,7 @@ wait_ready(
 	uint64_t on;
 
 	/* Reads, then sleeps a tick, until the cores settle or the time is spent. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (;;) {
 		/* The cores of the mask that are changing, and those that are ready. */
 		changing = mali_read64(device, transition) & mask;
@@ -468,12 +468,12 @@ wait_ready(
 			return 0;
 
 		/* The time is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
 		/* A millisecond before the next read. */
-		sched_sleep(now + kern_ms_to_ticks(MALI_GPU_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(MALI_GPU_POLL_MS));
 	}
 
 	/* Succeeded in waiting, but the cores did not settle. */

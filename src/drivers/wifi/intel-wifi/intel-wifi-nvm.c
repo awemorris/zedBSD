@@ -11,7 +11,7 @@
  */
 
 #include "intel-wifi-nvm.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stddef.h>
 #include <stdint.h>

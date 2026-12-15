@@ -48,13 +48,13 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/clock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-job.h>
@@ -274,8 +274,7 @@ nvrtx_runtime_start(
 	/* The reaper, the completer of the parked markers, then the worker. */
 	error = kthread_create(runtime_reaper, node, SCHED_PRIORITY_DEFAULT, &reaper);
 	if (error == 0) {
-		reaper->detached = 1;
-		thread_start(reaper);
+		kern_thread_start_detached(reaper);
 
 		/* The GSP's error reports on channels reach the recovery from now on. */
 		__atomic_store_n(&node->gpu->channel_error_argument, node, __ATOMIC_RELEASE);
@@ -283,13 +282,11 @@ nvrtx_runtime_start(
 		error = kthread_create(runtime_completer, &node->main_lane, SCHED_PRIORITY_DEFAULT, &completer);
 	}
 	if (error == 0) {
-		completer->detached = 1;
-		thread_start(completer);
+		kern_thread_start_detached(completer);
 		error = kthread_create(runtime_worker, &node->main_lane, SCHED_PRIORITY_DEFAULT, &worker);
 	}
 	if (error == 0) {
-		worker->detached = 1;
-		thread_start(worker);
+		kern_thread_start_detached(worker);
 		node->main_lane.started = 1;
 		return;
 	}
@@ -1379,7 +1376,7 @@ runtime_reaper(
 		enabled = spin_lock_irqsave(&node->queue_lock);
 
 		observed = waitq_sequence(&node->reaper_wake);
-		deadline = sched_ticks() + kern_ms_to_ticks(RUNTIME_REAPER_PERIOD_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(RUNTIME_REAPER_PERIOD_MS);
 		(void)waitq_sleep(&node->reaper_wake, &node->queue_lock, observed, deadline, 0U);
 		stopping = node->reaper_stop;
 
@@ -1975,15 +1972,13 @@ runtime_lane_start(
 	error = kthread_create(runtime_completer, lane, SCHED_PRIORITY_DEFAULT, &completer);
 	if (error != 0)
 		return error;
-	completer->detached = 1;
-	thread_start(completer);
+	kern_thread_start_detached(completer);
 
 	/* The lane's worker. */
 	error = kthread_create(runtime_worker, lane, SCHED_PRIORITY_DEFAULT, &worker);
 	if (error != 0)
 		return error;
-	worker->detached = 1;
-	thread_start(worker);
+	kern_thread_start_detached(worker);
 
 	/* Succeeded: the lane takes entries. */
 	lane->started = 1;

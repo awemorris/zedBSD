@@ -20,7 +20,7 @@
 #include "../intel/xd-opregion-layout.h"
 #include "../intel/xd-vbt-layout.h"
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

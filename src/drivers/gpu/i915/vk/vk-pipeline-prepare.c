@@ -23,13 +23,13 @@
 #include "vk-heap.h"
 #include "vk-internal.h"
 #include "vk-state.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../compiler/compiler.h"
 #include "../i915.h"
 
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

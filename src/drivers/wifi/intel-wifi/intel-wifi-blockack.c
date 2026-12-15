@@ -39,7 +39,7 @@
 #include "intel-wifi-fwapi.h"
 #include "intel-wifi-rate.h"
 #include "intel-wifi-tx.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stdint.h>
 

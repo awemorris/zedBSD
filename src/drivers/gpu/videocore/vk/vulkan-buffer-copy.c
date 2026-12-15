@@ -6,17 +6,18 @@
  */
 
 /* Exact coherent CPU byte transfers are FIFO work, distinct from GPU-rendered graphics and image meta passes. */
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/clock.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-buffer-copy.h"
 #include "drivers/gpu/videocore/vk/vulkan-resource.h"
 #include "drivers/gpu/videocore/v3d-memory.h"
 #if CONFIG_DRIVER_RPI4_GPU || CONFIG_DRIVER_RPI5_GPU
-#include <kern/clock.h>
+#include <drivers/kapi/clock.h>
 #include "drivers/gpu/videocore/vk/vulkan-video.h"
 #endif
 #if CONFIG_DRIVER_RPI4_GPU

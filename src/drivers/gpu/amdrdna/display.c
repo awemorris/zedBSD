@@ -41,12 +41,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
 
@@ -233,6 +232,7 @@ static void takeover_give_back(struct amdrdna_device *device);
 static void display_interrupts(struct amdrdna_device *device, bool on);
 static void display_sample_locked(struct amdrdna_device *device);
 static void display_hotplug(struct amdrdna_device *device, unsigned line);
+static void display_hotplug_other(struct amdrdna_device *device, unsigned line, bool short_pulse);
 static uint64_t display_shown_address(struct amdrdna_device *device);
 static void display_cursor_setup(struct amdrdna_device *device);
 static void display_cursor_square(struct amdrdna_device *device, unsigned slot);
@@ -852,7 +852,7 @@ amdrdna_display_flip_wait(
 		return 0;
 
 	/* The time the flip has to begin. */
-	deadline = sched_ticks() + kern_ms_to_ticks(DISPLAY_FLIP_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(DISPLAY_FLIP_WAIT_MS);
 
 	/* Looks at the plane after every flip interrupt, and at least each millisecond. */
 	for (;;) {
@@ -864,7 +864,7 @@ amdrdna_display_flip_wait(
 			break;
 
 		/* Gives up when the flip did not begin in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -1072,7 +1072,7 @@ amdrdna_display_refresh_wait(
 			break;
 
 		/* No refresh came in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -2314,6 +2314,7 @@ display_interrupts(
 	unsigned long irq;
 	uint32_t word;
 	uint32_t status;
+	unsigned line;
 	bool level;
 
 	/*
@@ -2337,7 +2338,140 @@ display_interrupts(
 		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, word);
 	}
 
+	/* The other outputs' lines stop with the display (they are armed by the watch, never here). */
+	if (!on) {
+		for (line = 0U; line < 32U; line++) {
+			if ((display->watched & (1U << line)) == 0U)
+				continue;
+			word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, line);
+			word = amdrdna_hotplug_control_word(word, false, false, true, true);
+			word = amdrdna_hotplug_short_word(word, false);
+			display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, line, word);
+		}
+	}
+
 	spin_unlock_irqrestore(&display->lock, irq);
+}
+
+/*
+ * The hot-plug line's detection control: bit 28 enables the detection of
+ * the line (the display's start enables it for every link).
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (HPD0_DC_HPD_CONTROL__DC_HPD_EN_MASK).
+ */
+#define DISPLAY_HOTPLUG_DETECT_ENABLE	0x10000000U
+
+/*
+ * Arms the hot-plug interrupts for the output's line (with the short
+ * pulses of a DisplayPort output) and for every other display path's line
+ * (plugs and unplugs, and the short pulses of a DisplayPort path), reading
+ * their levels, and disarms a line it no longer listens to.  The line the
+ * output has now is left out of the others, and armed again after the
+ * lines that stop, so a line that changed sides is never left unarmed.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_link_encoder.c
+ * (dcn10_link_encoder_hw_init: the hot-plug detection of every link
+ * enabled).
+ */
+void
+amdrdna_display_watch(
+	struct amdrdna_device *device)
+{
+	struct amdrdna_display *display;
+	unsigned long irq;
+	uint32_t watched;
+	uint32_t shorts;
+	uint32_t enabled;
+	uint32_t before;
+	uint32_t word;
+	uint32_t status;
+	unsigned line;
+	unsigned index;
+	bool level;
+
+	/* The lines of the other paths: those with a line the output does not have, and a connector the driver drives. */
+	display = &device->display;
+	irq = spin_lock_irqsave(&display->lock);
+
+	/* Only while the interrupts are on. */
+	if (!display->interrupts_on) {
+		spin_unlock_irqrestore(&display->lock, irq);
+		return;
+	}
+
+	watched = 0U;
+	shorts = 0U;
+	for (index = 0U; index < display->path_count; index++) {
+		line = display->paths[index].hotplug;
+		if (line >= AMDRDNA_HOTPLUG_SHORT_FIRST)
+			continue;
+		if (display->has_hotplug && line == display->hotplug)
+			continue;
+		if (display->paths[index].connector.kind == AMDRDNA_CONNECTOR_OTHER)
+			continue;
+		watched |= 1U << line;
+		if (display->paths[index].connector.kind == AMDRDNA_CONNECTOR_DP)
+			shorts |= 1U << line;
+	}
+
+	/* The lines that stop (not the output's own, which is armed next). */
+	before = display->watched;
+	for (line = 0U; line < AMDRDNA_HOTPLUG_SHORT_FIRST; line++) {
+		if ((before & (1U << line)) == 0U || (watched & (1U << line)) != 0U)
+			continue;
+		if (display->has_hotplug && line == display->hotplug)
+			continue;
+		word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, line);
+		word = amdrdna_hotplug_control_word(word, false, false, true, true);
+		word = amdrdna_hotplug_short_word(word, false);
+		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, line, word);
+	}
+	display->others_connected &= watched;
+	display->watched = watched;
+
+	/* The output's own line, armed after the stops. */
+	if (display->has_hotplug) {
+		status = display_read(device, AMDRDNA_DCN_HOTPLUG_STATUS, display->hotplug);
+		level = amdrdna_hotplug_connected(status);
+		word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug);
+		word = amdrdna_hotplug_control_word(word, true, level, true, true);
+		word = amdrdna_hotplug_short_word(word, display->short_on);
+		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, display->hotplug, word);
+	}
+
+	/* The other lines: detection enabled, the level read, the interrupts armed. */
+	enabled = 0U;
+	for (line = 0U; line < AMDRDNA_HOTPLUG_SHORT_FIRST; line++) {
+		if ((watched & (1U << line)) == 0U)
+			continue;
+		word = display_read(device, AMDRDNA_DCN_HOTPLUG_LINE, line);
+		if ((word & DISPLAY_HOTPLUG_DETECT_ENABLE) == 0U) {
+			display_write(device, AMDRDNA_DCN_HOTPLUG_LINE, line, word | DISPLAY_HOTPLUG_DETECT_ENABLE);
+			enabled |= 1U << line;
+		}
+		status = display_read(device, AMDRDNA_DCN_HOTPLUG_STATUS, line);
+		level = amdrdna_hotplug_connected(status);
+		if (level) {
+			display->others_connected |= 1U << line;
+		} else {
+			display->others_connected &= ~(1U << line);
+		}
+		word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, line);
+		word = amdrdna_hotplug_control_word(word, true, level, true, true);
+		word = amdrdna_hotplug_short_word(word, (shorts & (1U << line)) != 0U);
+		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, line, word);
+	}
+
+	spin_unlock_irqrestore(&display->lock, irq);
+
+	/* Says which lines were not enabled. */
+	for (line = 0U; line < AMDRDNA_HOTPLUG_SHORT_FIRST; line++) {
+		if ((enabled & (1U << line)) != 0U)
+			amdrdna_mark("A10 note: hot-plug line %u was not enabled; enabled", line);
+	}
 }
 
 /*
@@ -2363,7 +2497,7 @@ display_sample_locked(
 		advance = amdrdna_frame_advance(display->frame_last, frame);
 		if (advance != 0U) {
 			display->refresh_count += advance;
-			display->refresh_time_ns = kern_ticks_to_ns(sched_ticks());
+			display->refresh_time_ns = kern_ticks_to_ns(clock_ticks());
 		}
 	}
 
@@ -2373,12 +2507,83 @@ display_sample_locked(
 }
 
 /*
+ * Takes a hot-plug event of one of the board's other outputs' lines, which
+ * the driver listens to (the watch armed them): a plug or an unplug is
+ * acknowledged and the line's level kept, a short pulse of a DisplayPort
+ * output's line only acknowledged.  A monitor that came, or a pulse, asks
+ * the bring-up thread to look at where the output should be (it moves
+ * only when the output's own monitor is gone).
+ */
+static void
+display_hotplug_other(
+	struct amdrdna_device *device,
+	unsigned line,
+	bool short_pulse)
+{
+	struct amdrdna_display *display;
+	unsigned long irq;
+	uint32_t word;
+	uint32_t status;
+	bool level;
+	bool was;
+	bool listened;
+
+	/* A line the watch did not arm is not the driver's. */
+	display = &device->display;
+	if (line >= 32U)
+		return;
+
+	/* Acknowledges, waits for the next change, and records the level. */
+	irq = spin_lock_irqsave(&display->lock);
+
+	listened = (display->watched & (1U << line)) != 0U;
+	was = (display->others_connected & (1U << line)) != 0U;
+	level = was;
+	if (listened) {
+		word = display_read(device, AMDRDNA_DCN_HOTPLUG_CONTROL, line);
+		if (short_pulse) {
+			word = amdrdna_hotplug_control_word(word, true, was, false, true);
+		} else {
+			status = display_read(device, AMDRDNA_DCN_HOTPLUG_STATUS, line);
+			level = amdrdna_hotplug_connected(status);
+			word = amdrdna_hotplug_control_word(word, true, level, true, false);
+			if (level) {
+				display->others_connected |= 1U << line;
+			} else {
+				display->others_connected &= ~(1U << line);
+			}
+		}
+		display_write(device, AMDRDNA_DCN_HOTPLUG_CONTROL, line, word);
+	}
+
+	spin_unlock_irqrestore(&display->lock, irq);
+
+	/* Not a line the driver listens to. */
+	if (!listened)
+		return;
+
+	/* A pulse: the thread looks at the output's monitor and, if it is gone, at the others. */
+	if (short_pulse) {
+		amdrdna_hotplug_request(device);
+		return;
+	}
+
+	/* A monitor that came asks the thread; one that went is only said. */
+	if (level && !was) {
+		amdrdna_mark("display: a monitor was connected to hot-plug line %u (another output)", line);
+		amdrdna_hotplug_request(device);
+	} else if (!level && was) {
+		amdrdna_mark("display: the monitor on hot-plug line %u was disconnected (another output)", line);
+	}
+}
+
+/*
  * Takes a hot-plug event: acknowledges it and, for the console's line,
  * reads the line's level, waits for the change away from it, and moves
  * the topology when the monitor came or went.  A short pulse is
  * acknowledged and, on a DisplayPort output, handed to the bring-up thread
  * (a pulse the driver's own training or turning off caused is only
- * acknowledged).
+ * acknowledged).  The other outputs' lines have their own handling.
  */
 static void
 display_hotplug(
@@ -2394,15 +2599,13 @@ display_hotplug(
 	bool changed;
 	bool busy;
 
-	/* Only the console's line is the driver's. */
-	display = &device->display;
-	if (!display->has_hotplug)
-		return;
-
 	/* A short pulse of the console's line is acknowledged; a DisplayPort receiver's is acted on. */
+	display = &device->display;
 	if (line >= AMDRDNA_HOTPLUG_SHORT_FIRST) {
-		if (line - AMDRDNA_HOTPLUG_SHORT_FIRST != display->hotplug)
+		if (!display->has_hotplug || line - AMDRDNA_HOTPLUG_SHORT_FIRST != display->hotplug) {
+			display_hotplug_other(device, line - AMDRDNA_HOTPLUG_SHORT_FIRST, true);
 			return;
+		}
 
 		/* Acknowledges the pulse, keeping the line's level. */
 		irq = spin_lock_irqsave(&display->lock);
@@ -2419,9 +2622,11 @@ display_hotplug(
 		return;
 	}
 
-	/* A plug or an unplug of another line is not the driver's. */
-	if (line != display->hotplug)
+	/* A plug or an unplug of another line is another output's, if the driver listens to it. */
+	if (!display->has_hotplug || line != display->hotplug) {
+		display_hotplug_other(device, line, false);
 		return;
+	}
 
 	/* Acknowledges, waits for the next change, and records the monitor. */
 	irq = spin_lock_irqsave(&display->lock);
@@ -2565,7 +2770,7 @@ display_wait_frames(
 		amdrdna_display_refresh_sample(device, &count, &time_ns);
 
 		/* The next refresh after it. */
-		deadline = sched_ticks() + kern_ms_to_ticks(250U);
+		deadline = clock_ticks() + kern_ms_to_ticks(250U);
 		error = amdrdna_display_refresh_wait(device, count, deadline, &count, &time_ns);
 		if (error != 0)
 			return error;

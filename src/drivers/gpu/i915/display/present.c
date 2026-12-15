@@ -126,7 +126,7 @@
 #include "hpd.h"
 #include "survey.h"
 #include "xd-dbuf.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../ggtt.h"
@@ -141,14 +141,13 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/text-display.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -641,7 +640,7 @@ drv_i915_present_display_present(
 		rd->active = 1;
 		rd->sequence++;
 		rd->lease_frames++;
-		rd->present_tick = sched_ticks();
+		rd->present_tick = clock_ticks();
 		request->sequence = rd->sequence;
 		i915_present_adopt_after(display, rd->sequence, latched);
 
@@ -946,7 +945,7 @@ drv_i915_present_record(
 	/* The output's count, its time, and the adoption. */
 	rd->active = 1;
 	rd->sequence++;
-	rd->present_tick = sched_ticks();
+	rd->present_tick = clock_ticks();
 	i915_present_adopt_after(display, rd->sequence, latched);
 
 	/* Succeeded: the record's number. */
@@ -1814,7 +1813,7 @@ drv_i915_present_hold_start(
 	 * lease's pictures until a frame covers them.
 	 */
 	display->window.holding = 1;
-	display->window.hold_since = sched_ticks();
+	display->window.hold_since = clock_ticks();
 	display->window.hold_until = display->window.hold_since + kern_ms_to_ticks(I915_PRESENT_HOLD_MS);
 	display->window.stale_buffers = 3U;
 
@@ -1870,7 +1869,7 @@ drv_i915_present_hold_over(
 		return I915_PRESENT_HOLD_KEEP;
 
 	/* The hold ran out, or the display core asked. */
-	now = sched_ticks();
+	now = clock_ticks();
 	ran_out = 0;
 	if (now >= display->window.hold_until)
 		ran_out = 1;
@@ -2124,7 +2123,7 @@ drv_i915_present_hold_console(
 	holding = display->window.holding;
 	if (display->window.hold_ended || display->window.hold_cut || display->window.console_shown)
 		holding = 0;
-	held = sched_ticks() - display->window.hold_since;
+	held = clock_ticks() - display->window.hold_since;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
@@ -3835,7 +3834,7 @@ i915_present_hold_end(
 	irq = spin_lock_irqsave(&device->irq_lock);
 
 	holding = display->window.holding;
-	held = sched_ticks() - display->window.hold_since;
+	held = clock_ticks() - display->window.hold_since;
 	display->window.holding = 0;
 
 	/* A plane that shows the firmware's framebuffer leaves it with this frame's flip; the next hold decides again. */
@@ -4314,7 +4313,7 @@ i915_present_head(
 	/* A completed presentation: the sequence advances; the first frame is named. */
 	if (error == 0) {
 		head->sequence++;
-		head->present_tick = sched_ticks();
+		head->present_tick = clock_ticks();
 		request->sequence = head->sequence;
 		if (head->sequence == 1U)
 			kern_logf("i915: display head: first frame %ux%u shown (connector %u)\n", request->width, request->height, head->connector);

@@ -19,12 +19,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/transfer-job.h"
@@ -496,18 +496,18 @@ transfer_one(
 	kern_memset(memory->command, 0, sizeof(memory->command));
 	powervr_transfer_command(&memory->regs, memory->command);
 	{
-		uint64_t deadline = sched_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
+		uint64_t deadline = clock_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
 		mutex_lock(&render->core->lock);
 		for (;;) {
 			error = powervr_session_kick_transfer(render, session, memory->command, kick->waits, kick->wait_count, &value);
 			if (error != EBUSY)
 				break;
 			mutex_unlock(&render->core->lock);
-			if (sched_ticks() >= deadline) {
+			if (clock_ticks() >= deadline) {
 				mutex_lock(&render->core->lock);
 				break;
 			}
-			sched_sleep(sched_ticks() + kern_ms_to_ticks(1U));
+			kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(1U));
 			mutex_lock(&render->core->lock);
 		}
 		mutex_unlock(&render->core->lock);

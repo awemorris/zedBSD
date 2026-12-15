@@ -41,7 +41,7 @@
 #include "present.h"
 #include "run-log.h"
 #include "scanout.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../ggtt.h"
@@ -58,10 +58,10 @@
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
 #include <drivers/pci/pci.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -313,7 +313,7 @@ drv_i915_xd9_node_stop(
 	/* The hotplug work cancelled and waited for, then its queues. */
 	node->stopping = 1;
 	if (node->queues) {
-		deadline = sched_ticks() + kern_ms_to_ticks((uint64_t)I915_XD9_NODE_STOP_S * 1000U);
+		deadline = clock_ticks() + kern_ms_to_ticks((uint64_t)I915_XD9_NODE_STOP_S * 1000U);
 		(void)drv_i915_delayed_cancel_sync(&node->timers, &node->poll_work, deadline);
 		drv_i915_timer_queue_destroy(&node->timers);
 		drv_i915_workqueue_destroy(&node->workqueue);
@@ -1544,12 +1544,12 @@ i915_xd9_node_latch(
 	screen = &node->screen[index];
 
 	/* The live surface until it is the armed one, or the time is up. */
-	deadline = sched_ticks() + kern_ms_to_ticks(I915_XD9_NODE_LATCH_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(I915_XD9_NODE_LATCH_MS) + 1U;
 	for (;;) {
 		live = drv_i915_xd9_outputs_live(&node->outputs, index);
 		if (live == screen->armed)
 			break;
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			kern_logf("i915: xd9-node: the flip of port %c to 0x%08x did not latch (live 0x%08x)\n", 'A' + (int)node->outputs.output[index].ddi, screen->armed, live);
 			return ETIMEDOUT;
@@ -1560,7 +1560,7 @@ i915_xd9_node_latch(
 	}
 
 	/* Succeeded: the plane shows it from this tick on. */
-	screen->latched_tick = sched_ticks();
+	screen->latched_tick = clock_ticks();
 	screen->armed = 0U;
 	return 0;
 }
@@ -1642,7 +1642,7 @@ drv_i915_xd9_node_refresh(
 	if (!i915_xd9_node_index(request->display_id, &index))
 		return ENOENT;
 
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = now + kern_ns_to_ticks(request->timeout_ns);
 
 	for (;;) {
@@ -1669,15 +1669,15 @@ drv_i915_xd9_node_refresh(
 			return ENOENT;
 		if (lit && (request->cursor == 0U || count > request->cursor)) {
 			request->sequence = count;
-			request->time_ns = kern_ticks_to_ns(sched_ticks());
+			request->time_ns = kern_ticks_to_ns(clock_ticks());
 			request->flags = 0U;
 			return 0;
 		}
 
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
-		sched_sleep(now + kern_ms_to_ticks(1U));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(1U));
 	}
 }
 

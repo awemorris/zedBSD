@@ -12,7 +12,7 @@
  */
 
 #include "intel-wifi-scan.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /*
  * The layout of the scan request (version 17), as byte offsets.

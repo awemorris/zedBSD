@@ -38,14 +38,14 @@
 #include "sync.h"
 #include "worker.h"
 #include "perf.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/cpu.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -563,7 +563,7 @@ drv_i915_worker_park(
 	waitq_wake_all(&worker->work);
 
 	/* Waits for the worker to park, in the bounded steps of its own wait queue. */
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms);
 	reached = 0;
 	while (error == 0) {
 		/* The worker sleeps parked. */
@@ -572,7 +572,7 @@ drv_i915_worker_park(
 			break;
 
 		/* Gives the park up when the time is up or the worker stopped serving. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline || !worker->serving) {
 			(void)drv_i915_park_end(&worker->park);
 			waitq_wake_all(&worker->work);
@@ -1433,7 +1433,7 @@ i915_worker_loop(
 		}
 
 		/* Sleeps in bounded steps until work arrives, a stop or a park is asked for. */
-		idle_since = sched_ticks();
+		idle_since = clock_ticks();
 		while (worker->run_head == NULL &&
 		    worker->sync_head == NULL &&
 		    worker->stop == 0 &&
@@ -1463,13 +1463,13 @@ i915_worker_loop(
 			}
 
 			/* Chooses how long to sleep: a worker that holds the GT sleeps only until its rest time ends. */
-			deadline = sched_ticks() + I915_WORKER_SLEEP_TICKS;
+			deadline = clock_ticks() + I915_WORKER_SLEEP_TICKS;
 			awake = drv_i915_device_worker_awake(device);
 			if (awake) {
 				deadline = idle_since + kern_ms_to_ticks(I915_WORKER_REST_MS);
 
 				/* After a rest time without work the worker lets the GT go, so it can drop into RC6. */
-				now = sched_ticks();
+				now = clock_ticks();
 				if (now >= deadline) {
 					spin_unlock_irqrestore(&device->irq_lock, irq);
 					drv_i915_device_worker_rest(device);
@@ -1617,7 +1617,7 @@ i915_worker_park_here(
 
 		/* Sleeps until woken, or for a second at most. */
 		observed = waitq_sequence(&worker->work);
-		(void)waitq_sleep(&worker->work, &device->irq_lock, observed, sched_ticks() + I915_WORKER_SLEEP_TICKS, 0U);
+		(void)waitq_sleep(&worker->work, &device->irq_lock, observed, clock_ticks() + I915_WORKER_SLEEP_TICKS, 0U);
 	}
 
 	/* The worker serves again. */
@@ -2024,7 +2024,7 @@ i915_worker_wait(
 		timeout_ms = I915_WORKER_VIDEO_TIMEOUT_MS;
 
 	/* Looks at the status buffer until the request ends, for at most the timeout, sleeping a millisecond at most between looks. */
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms);
 	wait_ticks = (unsigned)kern_ms_to_ticks(I915_WORKER_WAIT_MS);
 	for (;;) {
 		/* Notes the engine interrupts so far before the look, so one during the look is not missed. */
@@ -2055,7 +2055,7 @@ i915_worker_wait(
 		}
 
 		/* The timeout is over. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -2140,7 +2140,7 @@ i915_worker_queue_sync(
 
 	while (item->done == 0) {
 		observed = waitq_sequence(&worker->sync_done);
-		(void)waitq_sleep(&worker->sync_done, &device->irq_lock, observed, sched_ticks() + I915_WORKER_SLEEP_TICKS, 0U);
+		(void)waitq_sleep(&worker->sync_done, &device->irq_lock, observed, clock_ticks() + I915_WORKER_SLEEP_TICKS, 0U);
 	}
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);

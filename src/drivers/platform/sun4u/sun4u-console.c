@@ -33,16 +33,16 @@
 #include "drivers/platform/sun4u/sun4u-firmware-fb.h"
 #include "drivers/platform/pcat/graphics/vgafont.h"
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/graphics-backend.h>
-#include <kern/irq.h>
-#include <kern/platform.h>
-#include <kern/sched.h>
-#include <kern/klog.h>
-#include <kern/text-display.h>
-#include <kern/thread.h>
-#include <kern/tty.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/graphics-backend.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/tty.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /*
@@ -435,8 +435,8 @@ console_input_worker(
 		}
 
 		/* Waits until the next look at the port. */
-		wake = sched_ticks() + kern_ms_to_ticks(SUN4U_CONSOLE_POLL_MS);
-		sched_sleep(wake);
+		wake = clock_ticks() + kern_ms_to_ticks(SUN4U_CONSOLE_POLL_MS);
+		kern_thread_sleep_until(wake);
 	}
 }
 

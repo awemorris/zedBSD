@@ -36,13 +36,13 @@
 #include <drivers/generic/dma.h>
 #include <drivers/generic/fdt.h>
 #include <drivers/platform/zybo/zynq-slcr.h>
-#include <kern/boot.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /*

@@ -25,8 +25,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
 
@@ -228,18 +229,36 @@ amdrdna_a11_relight(
 		amdrdna_command_encoder(words, &encoder);
 		error = relight_routine(device, RELIGHT_ENCODER_ROUTINE, words, "encoder setup", &steps);
 		total_steps += steps;
+
+		/* The scrambling the clock needs, told to the encoder and the sink; a stream that cannot be readied is not sent. */
+		if (error == 0) {
+			error = amdrdna_hdmi_ready(device, sink, device->gop.output_front, pixel_10khz * 10U,
+			    mode == RELIGHT_MODE_HDMI);
+			if (error != 0) {
+				device->display.output_dark = true;
+				amdrdna_mark("A11 fail: the HDMI stream could not be readied (%d); the output stays dark", error);
+				amdrdna_hotplug_request(device);
+				return error;
+			}
+		}
 	}
 
 	/* The transmitter on again, whatever happened before (the output must come back). */
 	relight_transmitter(device, sink, RELIGHT_TRANSMITTER_ON, mode, pixel_10khz, words);
 	final = relight_routine(device, RELIGHT_TRANSMITTER_ROUTINE, words, "transmitter on", &steps);
 	total_steps += steps;
+
+	/* The back end's mode set again after the routine (a moved output: the routine may leave the mode a DisplayPort stream set). */
+	amdrdna_mode_back_mode(device);
+
 	dark_us = amdrdna_display_now_us() - dark_from;
 	if (error == 0)
 		error = final;
 
-	/* Two frames for the monitor to lock, then the picture shown and two more frames. */
+	/* Two frames for the monitor to lock, the sink's scrambling read back, then the picture shown and two more frames. */
 	(void)relight_frames(device, 2U);
+	if (mode == RELIGHT_MODE_HDMI)
+		amdrdna_hdmi_note(device, sink, device->gop.output_front, pixel_10khz * 10U);
 	relight_blank(device, false);
 	(void)relight_frames(device, 2U);
 

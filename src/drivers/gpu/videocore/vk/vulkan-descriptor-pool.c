@@ -6,7 +6,7 @@
  */
 
 /* Pool capacity follows retained set owners; reset and destruction withdraw identities without freeing prepared native data. */
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-descriptor.h"

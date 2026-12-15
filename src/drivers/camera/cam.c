@@ -25,21 +25,22 @@
 
 #include <drivers/camera/cam.h>
 #include <drivers/gpu/gpu-scanout.h>
-#include <kern/cdev.h>
-#include <kern/clock.h>
-#include <kern/file.h>
-#include <kern/handle.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/page.h>
-#include <kern/pmem.h>
-#include <kern/poll.h>
-#include <kern/sched.h>
-#include <kern/uaccess.h>
-#include <kern/vm-device.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/file.h>
+#include <drivers/kapi/handle.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/page.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/poll.h>
+#include <drivers/kapi/uaccess.h>
+#include <drivers/kapi/vm-device.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/system-event.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 #include <uapi/system.h>
@@ -1814,8 +1815,8 @@ cam_dequeue_buffer(
 	/* The deadline of the wait, and whether to wait at all. */
 	deadline = 0U;
 	if (buffer.timeout_ms != 0U)
-		deadline = sched_ticks() + kern_ms_to_ticks(buffer.timeout_ms);
-	status = file_status_flags_get(file);
+		deadline = clock_ticks() + kern_ms_to_ticks(buffer.timeout_ms);
+	status = cdev_file_status_flags(file);
 	nonblocking = 0;
 	if ((status & O_NONBLOCK) != 0)
 		nonblocking = 1;
@@ -2187,7 +2188,7 @@ cam_open(
 	int error;
 
 	/* Refuses a retired camera. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	error = cam_enter(device);
 	if (error != 0)
 		return error;
@@ -2216,7 +2217,7 @@ cam_close(
 	unsigned gone;
 
 	/* Counts the close as a request unless the camera is gone. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	irq = spin_lock_irqsave(&device->lock);
 
 	gone = device->gone;
@@ -2289,7 +2290,7 @@ cam_ioctl(
 	int error;
 
 	/* Refuses a retired camera. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	error = cam_enter(device);
 	if (error != 0)
 		return error;
@@ -2421,7 +2422,7 @@ cam_poll(
 
 	/* Samples the queues and the state under one lock. */
 	*revents = 0;
-	device = file->f_data;
+	device = cdev_file_private(file);
 	irq = spin_lock_irqsave(&device->lock);
 
 	if (device->gone != 0U) {
@@ -2462,7 +2463,7 @@ cam_mmap(
 	int error;
 
 	/* Refuses a retired camera. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	error = cam_enter(device);
 	if (error != 0)
 		return error;

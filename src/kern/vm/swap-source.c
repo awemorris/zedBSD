@@ -185,7 +185,7 @@ kern_swap_source_prepare_file(
 	/* FAT gives its files a backing identity of its own. */
 	fat = 0;
 	if (file->f_inode->i_mount != NULL)
-		fat = drv_fat_is_filesystem_type(file->f_inode->i_mount->m_type);
+		fat = fat_is_filesystem_type(file->f_inode->i_mount->m_type);
 
 	if (file->f_inode->i_mount == NULL ||
 	    file->f_inode->i_mount->m_disk == NULL ||

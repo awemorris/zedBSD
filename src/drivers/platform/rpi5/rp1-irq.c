@@ -18,11 +18,11 @@
 
 #include <drivers/platform/rpi5/rp1.h>
 #include <drivers/platform/rpi5/rp1-irq.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /*

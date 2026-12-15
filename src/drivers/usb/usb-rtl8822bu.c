@@ -18,18 +18,18 @@
 #include <drivers/usb/usb-rtl8822bu.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/clock.h>
-#include <kern/lock.h>
-#include <kern/net/net-device.h>
-#include <kern/net/packet-buf.h>
-#include <kern/net/wlan.h>
-#include <kern/sched.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/net/packet-buf.h>
+#include <drivers/kapi/net/wlan.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../wifi/rtl8822b/rtl8822b-internal.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/atomic.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/atomic.h"
 
 /*
  * The host fixture substitutes an immutable in-memory lease.  Production
@@ -1018,7 +1018,7 @@ rtl8822bu_radio_yield(
 	void *context)
 {
 	(void)context;
-	sched_yield();
+	kern_thread_yield();
 }
 
 /* Waits the given number of microseconds. */
@@ -1069,7 +1069,7 @@ rtl8822bu_radio_delay_us(
 			/* Checks the clock ticks result. */
 			if (clock_ticks() >= deadline_ticks)
 				return ETIMEDOUT;
-			sched_yield();
+			kern_thread_yield();
 		}
 
 		/* Succeeded. */
@@ -2289,7 +2289,7 @@ rtl8822bu_wait32(
 		/* Validates the current value. */
 		if ((value & mask) == expected)
 			return 0;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Failed. */
@@ -2318,7 +2318,7 @@ rtl8822bu_wait16(
 		/* Validates the current value. */
 		if ((value & mask) == expected)
 			return 0;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Failed. */
@@ -3300,7 +3300,7 @@ rtl8822bu_wait_activity(
 		/* Checks the clock ticks result. */
 		if (clock_ticks() >= deadline)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -5325,7 +5325,7 @@ rtl8822bu_connect_start(
 			return ETIMEDOUT;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -7583,7 +7583,7 @@ rtl8822bu_station_close_wait(
 		 * already admitted channel/TX callback can therefore retire
 		 * before retry.
 		 */
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

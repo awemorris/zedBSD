@@ -15,23 +15,23 @@
 #include <stdarg.h>
 #include <stdbool.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <drivers/typec/typec.h>
 
-#include "kern/cdev.h"
-#include "kern/clock.h"
-#include "kern/device-io.h"
-#include "kern/file.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/page.h"
-#include "kern/pmem.h"
-#include "kern/sched.h"
-#include "kern/thread.h"
-#include "kern/waitq.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/page.h"
+#include "drivers/kapi/pmem.h"
+#include "drivers/kapi/thread.h"
+#include "drivers/kapi/waitq.h"
+#include "drivers/kapi/sched-priority.h"
 
 #include "typec-os.h"
 
@@ -153,7 +153,7 @@ drv_typec_os_now_ms(void)
 	uint64_t milliseconds;
 
 	/* The ticks counted so far, in milliseconds. */
-	ticks = sched_ticks();
+	ticks = clock_ticks();
 	milliseconds = kern_ticks_to_ms(ticks);
 
 	/* Succeeded: the time. */
@@ -319,7 +319,7 @@ drv_typec_os_wait(
 	int error;
 
 	/* Sleeps until the signal or the deadline. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 	irq = spin_lock_irqsave(&typec_signal_lock);
 
 	for (;;) {
@@ -328,7 +328,7 @@ drv_typec_os_wait(
 			break;
 
 		/* So does the deadline. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -417,7 +417,7 @@ typec_open(
 	state->length = drv_typec_text(state->text, sizeof(state->text));
 
 	/* Succeeded: the file holds the state until it closes. */
-	file->f_data = state;
+	cdev_file_set_private(file, state);
 	return 0;
 }
 
@@ -427,11 +427,11 @@ typec_close(
 	struct file *file)
 {
 	/* The state, when there is one. */
-	if (file->f_data != NULL)
-		kern_free(file->f_data);
+	if (cdev_file_private(file) != NULL)
+		kern_free(cdev_file_private(file));
 
 	/* Succeeded: the file holds nothing any more. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 	return 0;
 }
 
@@ -446,7 +446,7 @@ typec_read(
 	size_t count;
 
 	/* What is left, up to the caller's buffer, and the position past it. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	count = state->length - state->position;

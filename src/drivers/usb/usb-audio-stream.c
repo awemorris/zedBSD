@@ -16,15 +16,15 @@
 #include <drivers/usb/usb-audio.h>
 #include <drivers/usb/usb.h>
 
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /* Control transfer timeout for sample-rate requests. */
@@ -632,7 +632,6 @@ usb_audio_join_worker(
 {
 	struct thread *worker;
 	unsigned long irq;
-	unsigned state;
 	int error;
 
 	worker = stream->worker;
@@ -645,12 +644,7 @@ usb_audio_join_worker(
 
 	spin_unlock_irqrestore(&stream->lock, irq);
 
-	for (;;) {
-		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-		if (state == THREAD_ZOMBIE)
-			break;
-		usb_audio_sleep_ms(1U);
-	}
+	kern_thread_wait_exit(worker);
 
 	error = thread_wait(worker, NULL);
 	if (error != 0)
@@ -746,7 +740,7 @@ usb_audio_worker(
 
 		if (stopping == 0U && ready == 0U && fb_ready == 0U) {
 			observed = waitq_sequence(&stream->waitq);
-			deadline = sched_ticks() + kern_ms_to_ticks(USB_AUDIO_WATCHDOG_MS);
+			deadline = clock_ticks() + kern_ms_to_ticks(USB_AUDIO_WATCHDOG_MS);
 			(void)waitq_sleep(&stream->waitq, &stream->lock, observed, deadline, 0U);
 			stopping = stream->stopping;
 			if ((stream->done_mask & bit) != 0U)
@@ -1191,6 +1185,6 @@ usb_audio_sleep_ms(
 	if (ticks == 0U)
 		ticks = 1U;
 
-	now = sched_ticks();
-	sched_sleep(now + ticks);
+	now = clock_ticks();
+	kern_thread_sleep_until(now + ticks);
 }

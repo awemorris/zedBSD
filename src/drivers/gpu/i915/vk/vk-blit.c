@@ -31,7 +31,7 @@
 #include "vk-internal.h"
 #include "vk-math.h"
 #include "vk-state.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../compiler/compiler.h"
 #include "../i915.h"
@@ -39,8 +39,8 @@
 #include "../session.h"
 #include "../worker.h"
 
-#include <kern/device-io.h>
-#include <kern/klog.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

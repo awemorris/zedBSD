@@ -47,10 +47,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 
 #include "ghci.h"

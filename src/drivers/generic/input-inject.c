@@ -24,7 +24,7 @@
  * removes it.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 #include <uapi/input-inject.h>
 #include <uapi/input.h>
@@ -32,13 +32,14 @@
 #include <drivers/generic/input-inject.h>
 #include <drivers/generic/hid-touch.h>
 
-#include "kern/cdev.h"
-#include "kern/clock.h"
-#include "kern/cred.h"
-#include "kern/file.h"
-#include "kern/input-device.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/cred.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/input-device.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/input-capability.h"
 
 /* The device number of /dev/input-inject. */
 #define INJECT_DEVICE_NUMBER	0x000e0000U
@@ -180,15 +181,11 @@ inject_open(
 	struct file *file)
 {
 	struct inject_open *state;
-	const struct ucred *credentials;
-	int superuser;
 	int busy;
 	int error;
 
 	/* Refuses anyone but root, whatever the node's mode says. */
-	credentials = cred_current();
-	superuser = cred_is_superuser(credentials);
-	if (!superuser)
+	if (!kern_caller_is_superuser())
 		return EPERM;
 
 	/* Admits up to INPUT_INJECT_OPENS_MAX opens, each its own device. */
@@ -219,7 +216,7 @@ inject_open(
 	}
 
 	/* Succeeded: the file holds the state until it closes. */
-	file->f_data = state;
+	cdev_file_set_private(file, state);
 	return 0;
 }
 
@@ -231,7 +228,7 @@ inject_close(
 	struct inject_open *state;
 
 	/* Removes the device; the input layer releases its held buttons. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state != NULL) {
 		if (state->device != NULL)
 			drv_input_device_unregister(state->device);
@@ -239,7 +236,7 @@ inject_close(
 	}
 
 	/* The file holds nothing any more. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 
 	/* Gives the node back. */
 	inject_release_node();
@@ -271,7 +268,7 @@ inject_write(
 	int error;
 
 	/* The writes of one open are taken one at a time. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	/* The first write declares the device; the whole record is taken or refused. */

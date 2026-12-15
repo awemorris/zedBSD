@@ -40,13 +40,13 @@
  */
 
 #include <drivers/pci/pci.h>
-#include <kern/kcrt.h>
-#include <kern/clock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
 
 #include <uapi/errno.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
 
 /*
  * The configuration space registers the save and the restore use: the
@@ -1429,7 +1429,7 @@ sleep_ms(
 	unsigned milliseconds)
 {
 	/* Sleeps until the tick the time ends at. */
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(milliseconds));
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(milliseconds));
 }
 
 /* Reports how many dwords an MSI capability with this control register has. */

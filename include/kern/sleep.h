@@ -22,12 +22,14 @@
 #define KERN_SLEEP_WAKE_NONE		0U
 #define KERN_SLEEP_WAKE_POWER_BUTTON	1U
 #define KERN_SLEEP_WAKE_LID		2U
+#define KERN_SLEEP_WAKE_AC		5U
+#ifndef KERN_HEADER_DRIVER_ONLY
 #define KERN_SLEEP_WAKE_KEYBOARD	3U
 #define KERN_SLEEP_WAKE_USB		4U
-#define KERN_SLEEP_WAKE_AC		5U
 #define KERN_SLEEP_WAKE_TIMER		6U
 #define KERN_SLEEP_WAKE_SPURIOUS	7U
 #define KERN_SLEEP_WAKE_OTHER		8U
+#endif
 
 /*
  * A note that is not a wake reason: a battery's news, which the embedded
@@ -35,6 +37,12 @@
  * the system on its own.
  */
 #define KERN_SLEEP_NOTE_BATTERY		100U
+
+void kern_sleep_note_wake(unsigned reason);
+int kern_sleep_overdue(uint64_t now);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The sleep coordinator's own calls, which only the kernel uses. */
 
 /* The longest name of a device that refused to suspend. */
 #define KERN_SLEEP_DEVICE_MAX		48U
@@ -54,7 +62,6 @@ struct kern_sleep_outcome {
 int kern_sleep_supported(void);
 void kern_sleep_s0idle(struct kern_sleep_outcome *outcome);
 void kern_sleep_idle(kern_cpu_id_t cpu);
-void kern_sleep_note_wake(unsigned reason);
-int kern_sleep_overdue(uint64_t now);
+#endif
 
 #endif

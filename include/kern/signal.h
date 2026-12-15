@@ -155,6 +155,35 @@ signal_kill_pending(
 	const struct thread *thread);
 
 /*
+ * Reports whether a SIGKILL is pending for the thread or its process; the
+ * signal mask is not consulted.  Caller holds thread->proc->lock, and the
+ * thread has a process.
+ */
+int
+signal_kill_pending_locked(
+	const struct thread *thread);
+
+/*
+ * Whether a thread is already sure to leave without returning to user mode.
+ */
+enum signal_fatal {
+	SIGNAL_FATAL_NONE = 0,	/* the thread may go on */
+	SIGNAL_FATAL_KILL,	/* the process is killed or exiting */
+	SIGNAL_FATAL_RETIRE,	/* exec retires this thread */
+};
+
+/*
+ * Reports whether the thread is decided to run nothing more in user mode:
+ * a SIGKILL is pending for it or its process (the signal mask is not
+ * consulted), the process is exiting, or an exec asked it to retire.  Other
+ * signals and stop requests do not count.  Takes process->lock, so the
+ * caller holds no lock that ranks above it.
+ */
+enum signal_fatal
+signal_fatal_pending(
+	const struct thread *thread);
+
+/*
  * Reports whether a SIGKILL is pending for the process as a whole.
  * Caller holds process->lock.
  */

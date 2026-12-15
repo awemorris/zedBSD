@@ -15,7 +15,7 @@
 #include "intel-wifi-devices.h"
 #include "intel-wifi-internal.h"
 #include "intel-wifi-trans.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stddef.h>
 #include <stdint.h>

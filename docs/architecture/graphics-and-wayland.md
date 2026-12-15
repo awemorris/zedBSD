@@ -370,7 +370,11 @@ one the desktop continues on.
   when the machine stops. With no monitor connected at boot no output is lit
   and no GPU device is made. This is the one exception to the rule that a
   driver only scans out where the firmware did; on every other GPU the
-  driver still takes over only the firmware's head.
+  driver still takes over only the firmware's head.  A driver may still move
+  that head's output to another connector when the monitor is moved there
+  (amdrdna does, when the lit output's monitor is gone and another connector
+  has one): the timing generator and the plane stay the firmware's, only the
+  encoder's back end and its PHY change.
 
 ---
 

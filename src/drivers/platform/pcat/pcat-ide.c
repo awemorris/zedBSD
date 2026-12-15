@@ -12,8 +12,9 @@
 #include "drivers/platform/pcat/pcat-ide.h"
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
-#include <kern/lock.h>
-#include "kern/klog.h"
+#include <drivers/kapi/lock.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/disk.h"
 
 #define ATA_DATA 0U
 #define ATA_ERROR 1U

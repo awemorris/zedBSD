@@ -62,6 +62,7 @@ enum fe_spec_word {
 	FE_SPEC_VOID, FE_SPEC_CHAR, FE_SPEC_SHORT, FE_SPEC_INT, FE_SPEC_LONG,
 	FE_SPEC_FLOAT, FE_SPEC_DOUBLE, FE_SPEC_SIGNED, FE_SPEC_UNSIGNED, FE_SPEC_BOOL,
 	FE_SPEC_COMPLEX,		/* C99 _Complex */
+	FE_SPEC_BITINT,			/* C23 _BitInt ( N ) */
 	FE_SPEC_COUNT
 };
 
@@ -77,9 +78,13 @@ struct fe_declspec {
 	int is_thread_local;		/* C11 _Thread_local */
 	unsigned alignas;		/* C11 _Alignas: largest requested alignment, 0 none */
 	unsigned counts[FE_SPEC_COUNT];	/* how many times each type-specifier word appeared */
+	uint64_t bitint_value;		/* the value of N of the last _BitInt ( N ) written; read when the width is known */
+	int bitint_known;		/* N was evaluated (it is not in the syntax-only mode) */
+	int bitint_bad;			/* the operand of _BitInt was refused and has been reported */
 	const struct fe_type *named;	/* struct/union/enum specifier, typedef-name, or __builtin_va_list */
 	int has_type_word;		/* any type specifier seen (decides the typedef-name rule) */
 	int has_auto;			/* C23: auto was written; it stands with another storage class, and with no type specifier it asks for the type to be inferred (C23 6.7.2p2, 6.7.10) */
+	int is_constexpr;		/* C23: constexpr was written; it stands with auto, register or static, and makes every object declared a named constant (C23 6.7.2p2, p16) */
 	struct fe_expr *typeof_expr;	/* the operand expression of a typeof specifier whose type is variably modified; evaluated before the declaration (C23 6.7.3.6p4); NULL for none */
 	struct fe_attrs attrs;
 	struct zc_loc loc;
@@ -133,22 +138,24 @@ struct fe_declarator {
  * For each word that can start a type-specifier combination, how many times
  * every word may appear with it (C90 6.5.2: the lists of permitted sets).
  *
- * The rows are the head words void, _Bool, char, short, float, double and the
- * integer words (int, long, signed, unsigned alone), in the order of
- * enum spec_head; the columns are the words of enum fe_spec_word.  signed and
- * unsigned together are refused separately.
+ * The rows are the head words void, _Bool, char, short, float, double,
+ * _BitInt and the integer words (int, long, signed, unsigned alone), in the
+ * order of enum spec_head; the columns are the words of enum fe_spec_word.
+ * signed and unsigned together are refused separately.
  *
  * Values referenced: [C90] 6.5.2 Type specifiers, the constraint list; long
- * long and _Bool are the extensions of the dialect, _Complex is C99 6.7.2.
+ * long and _Bool are the extensions of the dialect, _Complex is C99 6.7.2;
+ * [C23] 6.7.3.1p2 (_BitInt stands alone, or with signed or unsigned).
  */
-static const unsigned spec_allowed[7][FE_SPEC_COUNT] = {
-	/* void */		{ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
-	/* _Bool */		{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 },
-	/* char */		{ 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0 },
-	/* short */		{ 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0 },
-	/* float */		{ 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 },
-	/* double */		{ 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1 },
-	/* integers */		{ 0, 0, 0, 1, 2, 0, 0, 1, 1, 0, 0 }
+static const unsigned spec_allowed[8][FE_SPEC_COUNT] = {
+	/* void */		{ 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+	/* _Bool */		{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 },
+	/* char */		{ 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0 },
+	/* short */		{ 0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0 },
+	/* float */		{ 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 },
+	/* double */		{ 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0 },
+	/* _BitInt */		{ 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1 },
+	/* integers */		{ 0, 0, 0, 1, 2, 0, 0, 1, 1, 0, 0, 0 }
 };
 
 /*
@@ -157,7 +164,7 @@ static const unsigned spec_allowed[7][FE_SPEC_COUNT] = {
  */
 enum spec_head {
 	SPEC_HEAD_VOID, SPEC_HEAD_BOOL, SPEC_HEAD_CHAR, SPEC_HEAD_SHORT,
-	SPEC_HEAD_FLOAT, SPEC_HEAD_DOUBLE, SPEC_HEAD_INTEGER
+	SPEC_HEAD_FLOAT, SPEC_HEAD_DOUBLE, SPEC_HEAD_BITINT, SPEC_HEAD_INTEGER
 };
 
 /*
@@ -315,9 +322,11 @@ static const struct fe_type *typeof_unqualified(struct fe_ctx *ctx, const struct
 static int declarator_is_plain(const struct fe_declarator *declarator);
 static int type_defines_record_after(const struct fe_type *type, const struct zc_loc *loc);
 static struct fe_init *inferred_init(struct fe_ctx *ctx, const struct fe_type *type, struct fe_expr *value, int is_static, const struct zc_loc *loc);
-ZC_STUB_STATIC static int parse_bitint_specifier(struct fe_ctx *ctx, struct fe_declspec *spec);
+static int parse_bitint_specifier(struct fe_ctx *ctx, struct fe_declspec *spec);
+static const struct fe_type *bitint_type(struct fe_ctx *ctx, const struct fe_declspec *spec, int is_unsigned);
 static int parse_enum_type_specifier(struct fe_ctx *ctx, struct fe_record *record);
-ZC_STUB_STATIC static const struct fe_type *check_constexpr_object(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc);
+static const struct fe_type *check_constexpr_object(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc);
+static const char *constexpr_type_problem(const struct fe_type *type);
 static int same_tag_content(struct fe_ctx *ctx, const struct fe_record *old_record, const struct fe_record *new_record);
 
 /*
@@ -1020,6 +1029,14 @@ parse_declspec(
 			fe_advance(&ctx->lexer);
 			break;
 
+		case FE_KW_BITINT:
+			/* Reads _BitInt ( N ); declspec_type judges N with the other words. */
+			status = parse_bitint_specifier(ctx, spec);
+			if (status != 0)
+				failed = 1;
+
+			break;
+
 		case FE_KW_TYPEOF:
 		case FE_KW_TYPEOF_UNQUAL:
 			/*
@@ -1108,6 +1125,28 @@ parse_declspec(
 			fe_advance(&ctx->lexer);
 			break;
 
+		case FE_KW_CONSTEXPR:
+			/*
+			 * Procedure referenced: [C23] 6.7.2p2 (constexpr may appear with
+			 * auto, register or static, and is one storage-class specifier
+			 * that cannot be written twice).  Where a storage class is not
+			 * allowed, this one is not either.
+			 */
+			if (allow_storage == DECL_STORAGE_NONE) {
+				zc_error(ctx->diag, &loc, "a storage class is not allowed here");
+			} else if (allow_storage == DECL_STORAGE_REGISTER) {
+				zc_error(ctx->diag, &loc, "a parameter cannot be declared constexpr");
+				failed = 1;
+			} else if (spec->is_constexpr != 0) {
+				zc_error(ctx->diag, &loc, "duplicate 'constexpr' in declaration specifiers");
+				failed = 1;
+			} else {
+				spec->is_constexpr = 1;
+			}
+
+			fe_advance(&ctx->lexer);
+			break;
+
 		case FE_KW_THREAD_LOCAL:
 			/*
 			 * Procedure referenced: [C17] 6.7.1p2 (at most one
@@ -1187,6 +1226,23 @@ parse_declspec(
 			spec->storage_count = 1;
 		} else {
 			zc_error(ctx->diag, &spec->loc, "'auto' cannot be combined with another storage class when the type is not inferred");
+			failed = 1;
+		}
+	}
+
+	/*
+	 * constexpr stands only with auto, register and static.
+	 *
+	 * Procedure referenced: [C23] 6.7.2p2 (at most one storage-class
+	 * specifier, except that constexpr may appear with auto, register or
+	 * static; thread_local only with static or extern).
+	 */
+	if (spec->is_constexpr != 0) {
+		if (spec->storage == FE_SC_EXTERN || spec->storage == FE_SC_TYPEDEF) {
+			zc_error(ctx->diag, &spec->loc, "'constexpr' cannot be combined with 'extern' or 'typedef'");
+			failed = 1;
+		} else if (spec->is_thread_local != 0) {
+			zc_error(ctx->diag, &spec->loc, "'constexpr' cannot be combined with 'thread_local'");
 			failed = 1;
 		}
 	}
@@ -1290,6 +1346,8 @@ declspec_type(
 		head = SPEC_HEAD_FLOAT;
 	else if (spec->counts[FE_SPEC_DOUBLE] != 0)
 		head = SPEC_HEAD_DOUBLE;
+	else if (spec->counts[FE_SPEC_BITINT] != 0)
+		head = SPEC_HEAD_BITINT;
 
 	/* Every word must appear no more often than the set allows. */
 	for (word = 0; word < (unsigned)FE_SPEC_COUNT; word++) {
@@ -1324,6 +1382,16 @@ declspec_type(
 	is_unsigned = 0;
 	if (spec->counts[FE_SPEC_UNSIGNED] != 0)
 		is_unsigned = 1;
+
+	/* A bit-precise type has its width in the specifiers. */
+	if (head == SPEC_HEAD_BITINT) {
+		type = bitint_type(ctx, spec, is_unsigned);
+		if (spec->quals != 0)
+			type = fe_type_qualified(ctx, type, spec->quals);
+
+		/* Succeeded: the bit-precise type with its qualifiers. */
+		return type;
+	}
 
 	is_signed = 0;
 	if (spec->counts[FE_SPEC_SIGNED] != 0)
@@ -4036,6 +4104,17 @@ declare(
 	if (ctx->scope == ctx->file_scope)
 		at_file_scope = 1;
 
+	/*
+	 * An object declared constexpr at file scope has internal linkage and
+	 * static storage, as one declared static does.
+	 *
+	 * Procedure referenced: [C23] 6.2.2p3 (a file scope object with the
+	 * storage-class specifier static or constexpr has internal linkage),
+	 * 6.7.2p17 (such an object has static storage duration).
+	 */
+	if (spec->is_constexpr != 0 && at_file_scope != 0 && storage == FE_SC_NONE)
+		storage = FE_SC_STATIC;
+
 	/* What the name denotes follows from the storage class and the type. */
 	kind = FE_SYM_OBJECT;
 	is_function = 0;
@@ -4662,11 +4741,26 @@ parse_init_declarators(
 		if (type->kind == FE_TY_FUNCTION)
 			is_function = 1;
 
+		/* A constexpr object has a type that may be one, and is const. */
+		if (spec->is_constexpr != 0) {
+			type = check_constexpr_object(ctx, spec, type, &loc);
+			if (type == NULL) {
+				skip_declaration(ctx);
+				return -1;
+			}
+		}
+
 		has_initializer = token_is_punct(ctx, 0, FE_P_ASSIGN);
 
 		/* The initializer of an inferred object was consumed with its type. */
 		if (is_inferred != 0)
 			has_initializer = 1;
+
+		/* A constexpr object is a definition with an initializer (C23 6.7.2p5). */
+		if (spec->is_constexpr != 0 && has_initializer == 0) {
+			zc_error(ctx->diag, &loc, "constexpr object '%s' needs an initializer", declarator->name);
+			failed = 1;
+		}
 
 		/* Only an object can have an initializer. */
 		if (has_initializer != 0 &&
@@ -4721,8 +4815,27 @@ parse_init_declarators(
 					if (symbol->entity != NULL)
 						symbol->entity->type = init->type;
 
+					/*
+					 * The values of a constexpr object have to be constants that its type holds
+					 * exactly; then the object is a named constant, whose value is this initializer.
+					 */
+					if (spec->is_constexpr != 0) {
+						status = fe_init_check_constexpr(ctx, init, &loc);
+						if (status != 0) {
+							failed = 1;
+							init = NULL;
+						} else {
+							symbol->is_constexpr = 1;
+							symbol->constexpr_init = init;
+							if (symbol->entity != NULL) {
+								symbol->entity->is_constexpr = 1;
+								symbol->entity->constexpr_init = init;
+							}
+						}
+					}
+
 					/* An object of static storage gets its image now. */
-					if (is_static != 0 && ctx->options->no_codegen == 0) {
+					if (init != NULL && is_static != 0 && ctx->options->no_codegen == 0) {
 						entity = symbol;
 						if (symbol->entity != NULL)
 							entity = symbol->entity;
@@ -4838,6 +4951,12 @@ parse_function_definition(
 	    spec->storage != FE_SC_EXTERN &&
 	    spec->storage != FE_SC_STATIC) {
 		zc_error(ctx->diag, &loc, "invalid storage class for the definition of '%s'", declarator->name);
+		failed = 1;
+	}
+
+	/* constexpr is for objects (C23 6.7.2p5: the declaration of the object is a definition with an initializer). */
+	if (spec->is_constexpr != 0) {
+		zc_error(ctx->diag, &loc, "function '%s' cannot be declared constexpr", declarator->name);
 		failed = 1;
 	}
 
@@ -5821,7 +5940,9 @@ parse_member_declarator(
 			bad = 1;
 		} else if (type->kind != FE_TY_INT &&
 		    type->kind != FE_TY_UINT &&
-		    type->kind != FE_TY_BOOL) {
+		    type->kind != FE_TY_BOOL &&
+		    type->kind != FE_TY_BITINT &&
+		    type->kind != FE_TY_UBITINT) {
 			fe_extension(ctx, &loc, from_system, FE_EXT_BITFIELD_TYPE, "bit-fields of types other than int");
 		}
 
@@ -5829,6 +5950,11 @@ parse_member_declarator(
 		if (bad == 0) {
 			size = fe_type_size(ctx, type, &loc);
 			type_bits = size * 8;
+
+			/* A bit-precise type holds N bits, not those of its container. */
+			if (type->kind == FE_TY_BITINT || type->kind == FE_TY_UBITINT)
+				type_bits = type->bit_width;
+
 			status = evaluate_constant(ctx, width_expr, "bit-field width", &width);
 			if (status < 0) {
 				bad = 1;
@@ -6299,12 +6425,14 @@ specifier_keyword(
 	case FE_KW_VA_LIST:
 	case FE_KW_TYPEOF:
 	case FE_KW_TYPEOF_UNQUAL:
+	case FE_KW_BITINT:
 		return 1;
 
 	case FE_KW_TYPEDEF:
 	case FE_KW_EXTERN:
 	case FE_KW_STATIC:
 	case FE_KW_AUTO:
+	case FE_KW_CONSTEXPR:
 	case FE_KW_REGISTER:
 	case FE_KW_INLINE:
 	case FE_KW_NORETURN:
@@ -6357,6 +6485,7 @@ declspec_is_empty(
 	if (spec->has_type_word != 0 ||
 	    spec->storage_count != 0 ||
 	    spec->has_auto != 0 ||
+	    spec->is_constexpr != 0 ||
 	    spec->quals != 0)
 		return 0;
 
@@ -7294,35 +7423,208 @@ inferred_init(
 	return init;
 }
 
-/* Reads _BitInt ( constant-expression ) into the specifiers; 0, or -1 after a diagnostic. */
-ZC_STUB_STATIC static int
+/*
+ * Reads _BitInt ( constant-expression ) into the specifiers; 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.7.3.1p1 and p4 (the parentheses hold an
+ * integer constant expression, which is the width N).  The range of N
+ * depends on the sign, which may be written after _BitInt, so
+ * declspec_type judges it.  The current token is the word _BitInt.
+ */
+static int
 parse_bitint_specifier(
 	struct fe_ctx *ctx,
 	struct fe_declspec *spec)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
+	struct fe_expr *expr;
+	uint64_t value;
+	int status;
+	int known;
 
-	ZC_STUB();
-	return -1;
+	/* Takes the word; it is a type word whatever follows. */
+	fe_advance(&ctx->lexer);
+	spec->counts[FE_SPEC_BITINT]++;
+	spec->has_type_word = 1;
+
+	/* The width is written in parentheses. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "_BitInt");
+	if (status == 0) {
+		spec->bitint_bad = 1;
+		return -1;
+	}
+
+	/* The width is an integer constant expression. */
+	status = parse_constant_expression(ctx, "_BitInt width", &expr);
+	if (status != 0) {
+		spec->bitint_bad = 1;
+		skip_to_close_paren(ctx);
+		return -1;
+	}
+
+	known = evaluate_constant(ctx, expr, "_BitInt width", &value);
+	if (known < 0) {
+		spec->bitint_bad = 1;
+		skip_to_close_paren(ctx);
+		return -1;
+	}
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the _BitInt width");
+	if (status == 0) {
+		spec->bitint_bad = 1;
+		skip_to_close_paren(ctx);
+		return -1;
+	}
+
+	/* The width is kept for declspec_type. */
+	spec->bitint_known = known;
+	spec->bitint_value = value;
+
+	/* Succeeded: the width is read. */
+	return 0;
 }
 
+/*
+ * Returns the bit-precise type the specifiers name, or int after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.7.3.1p4 (N is greater than 1 for a signed
+ * type and greater than 0 for an unsigned one, and not above
+ * BITINT_MAXWIDTH), p2 (signed _BitInt( N) is _BitInt( N)).
+ */
+static const struct fe_type *
+bitint_type(
+	struct fe_ctx *ctx,
+	const struct fe_declspec *spec,
+	int is_unsigned)
+{
+	const struct fe_type *type;
+	uint64_t least;
 
-/* Checks the type of a constexpr object and returns it const-qualified, or NULL after a diagnostic. */
-ZC_STUB_STATIC static const struct fe_type *
+	/* An operand that was refused has been reported. */
+	if (spec->bitint_bad != 0)
+		return ctx->basic[FE_TY_INT];
+
+	/* The syntax-only mode does not know N; the widest type stands in for it. */
+	if (spec->bitint_known == 0) {
+		type = fe_type_bitint(ctx, FE_BITINT_MAXWIDTH, is_unsigned);
+		return type;
+	}
+
+	/* N has to lie between the least of its sign and the greatest the target supports. */
+	least = 2;
+	if (is_unsigned != 0)
+		least = 1;
+
+	if (spec->bitint_value < least) {
+		if (is_unsigned != 0)
+			zc_error(ctx->diag, &spec->loc, "the width of an unsigned _BitInt must be at least 1");
+		else
+			zc_error(ctx->diag, &spec->loc, "the width of a signed _BitInt must be at least 2");
+
+		return ctx->basic[FE_TY_INT];
+	}
+
+	if (spec->bitint_value > FE_BITINT_MAXWIDTH) {
+		zc_error(ctx->diag, &spec->loc, "the width of a _BitInt must not be more than %u", (unsigned)FE_BITINT_MAXWIDTH);
+		return ctx->basic[FE_TY_INT];
+	}
+
+	/* Succeeded: the shared type of that width. */
+	type = fe_type_bitint(ctx, (unsigned)spec->bitint_value, is_unsigned);
+	return type;
+}
+
+/*
+ * Tells what keeps a type from being the type of a constexpr object: a message, or NULL when nothing does.
+ *
+ * Procedure referenced: [C23] 6.7.2p5 (an object declared constexpr, or any
+ * of its members, even recursively, shall not have an atomic type, a
+ * variably modified type, or a type that is volatile or restrict qualified).
+ * The qualifiers of an array are those of its element, and a pointer's
+ * pointee is not a member, so only the arrays and the members are followed.
+ */
+static const char *
+constexpr_type_problem(
+	const struct fe_type *type)
+{
+	const struct fe_member *member;
+	const char *problem;
+	unsigned index;
+	int is_variable;
+
+	/* A variably modified type is checked as a whole, so a variable length array is found wherever it sits. */
+	is_variable = fe_type_is_variably_modified(type);
+	if (is_variable != 0)
+		return "a variably modified type";
+
+	/* The qualifiers the standard forbids are on the type itself. */
+	if ((type->quals & FE_QUAL_ATOMIC) != 0)
+		return "an atomic type";
+
+	if ((type->quals & FE_QUAL_VOLATILE) != 0)
+		return "a volatile qualified type";
+
+	if ((type->quals & FE_QUAL_RESTRICT) != 0)
+		return "a restrict qualified type";
+
+	/* The elements of an array are members of it. */
+	if (type->kind == FE_TY_ARRAY) {
+		problem = constexpr_type_problem(type->base);
+		return problem;
+	}
+
+	/* The members of a structure or union are members of it, recursively. */
+	if ((type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) && type->record->complete != 0) {
+		for (index = 0; index < type->record->member_count; index++) {
+			member = &type->record->members[index];
+			problem = constexpr_type_problem(member->type);
+			if (problem != NULL)
+				return problem;
+		}
+	}
+
+	/* Nothing forbids the type. */
+	return NULL;
+}
+
+/*
+ * Checks the type of a constexpr object and returns it const-qualified, or NULL after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.7.2p5 (the type of the object and of its
+ * members), p16 (a const qualification is added to the type of the object).
+ */
+static const struct fe_type *
 check_constexpr_object(
 	struct fe_ctx *ctx,
 	const struct fe_declspec *spec,
 	const struct fe_type *type,
 	const struct zc_loc *loc)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
-	ZC_UNUSED_PARAMETER(type);
-	ZC_UNUSED_PARAMETER(loc);
+	const struct fe_type *qualified;
+	const char *problem;
 
-	ZC_STUB();
-	return NULL;
+	/* Only an object is declared constexpr: not a function, not a typedef name. */
+	if (type->kind == FE_TY_FUNCTION) {
+		zc_error(ctx->diag, loc, "a function cannot be declared constexpr");
+		return NULL;
+	}
+
+	if (spec->storage == FE_SC_TYPEDEF) {
+		zc_error(ctx->diag, loc, "a typedef name cannot be declared constexpr");
+		return NULL;
+	}
+
+	/* The type may not be one the standard forbids for a constexpr object. */
+	problem = constexpr_type_problem(type);
+	if (problem != NULL) {
+		zc_error(ctx->diag, loc, "a constexpr object cannot have %s", problem);
+		return NULL;
+	}
+
+	/* The object is const, which the qualifier of an array puts on its elements. */
+	qualified = fe_type_qualified(ctx, type, FE_QUAL_CONST);
+
+	/* Succeeded: the type of the constexpr object. */
+	return qualified;
 }
 
 /*

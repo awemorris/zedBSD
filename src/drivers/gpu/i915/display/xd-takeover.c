@@ -24,8 +24,8 @@
 #include "../intel/display-regs-xd-south.h"
 #include "../intel/display-regs-xd9.h"
 
-#include <kern/klog.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

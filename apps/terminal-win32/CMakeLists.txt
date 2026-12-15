@@ -316,11 +316,23 @@ set(MIKUTERM_VI_SOURCES
 	${MIKUTERM_ROOT}/userland/base/vi/main.c
 	${MIKUTERM_ROOT}/userland/base/vi/command.c
 	${MIKUTERM_ROOT}/userland/base/vi/ex.c
+	${MIKUTERM_ROOT}/userland/base/vi/ex-address.c
+	${MIKUTERM_ROOT}/userland/base/vi/ex-parse.c
+	${MIKUTERM_ROOT}/userland/base/vi/ex-cmd.c
+	${MIKUTERM_ROOT}/userland/base/vi/ex-subst.c
+	${MIKUTERM_ROOT}/userland/base/vi/ex-line.c
+	${MIKUTERM_ROOT}/userland/base/vi/ex-option.c
+	${MIKUTERM_ROOT}/userland/base/vi/ex-init.c
+	${MIKUTERM_ROOT}/userland/base/vi/ex-map.c
 	${MIKUTERM_ROOT}/userland/base/vi/search.c
+	${MIKUTERM_ROOT}/userland/base/vi/motion-text.c
 	${MIKUTERM_ROOT}/userland/base/vi/screen.c
 	${MIKUTERM_ROOT}/userland/base/vi/terminal.c
 	${MIKUTERM_ROOT}/userland/base/vi/buffer.c
 	${MIKUTERM_ROOT}/userland/base/vi/undo.c
+	${MIKUTERM_ROOT}/userland/base/vi/mark.c
+	${MIKUTERM_ROOT}/userland/base/vi/register.c
+	${MIKUTERM_ROOT}/userland/base/vi/input.c
 	${MIKUTERM_ROOT}/userland/base/vi/file.c
 	${MIKUTERM_ROOT}/userland/base/common/terminfo.c
 	${MIKUTERM_ROOT}/userland/desktop/terminal/width.c

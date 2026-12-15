@@ -15,12 +15,13 @@
 #include "drivers/platform/pcat/graphics/pcat.h"
 
 #include <drivers/pci/pci.h>
-#include <kern/kcrt.h>
-#include "kern/klog.h"
-#include "kern/text-display.h"
-#include "kern/pmem.h"
+#include <drivers/kapi/kcrt.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/text-display.h"
+#include "drivers/kapi/pmem.h"
 #include <uapi/errno.h>
-#include "kern/platform.h"
+#include "drivers/kapi/platform.h"
+#include "drivers/kapi/boot.h"
 
 #define WIDTH 640U
 #define HEIGHT 480U

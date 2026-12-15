@@ -127,7 +127,7 @@ board.  Write the image to a microSD card (replace `/dev/sdX` with the card,
 not a disk you use):
 
 ```sh
-sudo dd if=build/rpi5/hdd-image.img of=/dev/sdX bs=4M conv=fsync
+sudo dd if=build/rpi5/hdd-image.img of=/dev/sdX bs=4096k conv=fsync
 ```
 
 Narrower targets:

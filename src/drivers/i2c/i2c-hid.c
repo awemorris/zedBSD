@@ -53,15 +53,15 @@
 #include <drivers/gpio/intel-gpio.h>
 #include <drivers/i2c/i2c.h>
 #include <drivers/i2c/i2c-hid.h>
-#include <kern/clock.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 #include <uapi/input.h>
 
@@ -667,12 +667,12 @@ wait_interrupt(
 	/* For as long as the interrupt comes. */
 	for (;;) {
 		/* Sleeps until the pad fires, or the time to look comes. */
-		deadline = sched_ticks() + kern_ms_to_ticks(I2C_HID_IRQ_CHECK_MS) + 1U;
+		deadline = clock_ticks() + kern_ms_to_ticks(I2C_HID_IRQ_CHECK_MS) + 1U;
 		state = spin_lock_irqsave(&device->irq_lock);
 
 		while (device->irq_fired == 0U) {
 			/* The time to look at the line came. */
-			now = sched_ticks();
+			now = clock_ticks();
 			if (now >= deadline)
 				break;
 
@@ -780,13 +780,13 @@ wait_irq(
 	empty = 0;
 	for (;;) {
 		/* Sleeps until the line fires, or the time to look comes. */
-		deadline = sched_ticks() + kern_ms_to_ticks(I2C_HID_IRQ_CHECK_MS) + 1U;
+		deadline = clock_ticks() + kern_ms_to_ticks(I2C_HID_IRQ_CHECK_MS) + 1U;
 		state = spin_lock_irqsave(&device->irq_lock);
 
 		/* Waits, with the lock, for a firing or for the deadline. */
 		while (device->irq_fired == 0U) {
 			/* Stops waiting when the time to look has come. */
-			now = sched_ticks();
+			now = clock_ticks();
 			if (now >= deadline)
 				break;
 
@@ -1392,5 +1392,5 @@ sleep_ms(
 	unsigned milliseconds)
 {
 	/* At least one tick. */
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U);
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U);
 }

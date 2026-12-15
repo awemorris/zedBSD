@@ -9,36 +9,34 @@
  * GPU registration, character-device sessions, and owned resource handles.
  */
 
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-scanout.h>
 #include <uapi/gpu-allocation.h>
 #include <uapi/gpu-fence.h>
 #include <uapi/gpu-job.h>
 #include <drivers/gpu/gpu-fence.h>
-#include <kern/cdev.h>
-#include <kern/cred.h>
-#include <kern/tty.h>
-#include <kern/text-display.h>
-#include <kern/file.h>
-#include <kern/filedesc.h>
-#include <kern/fd-object.h>
-#include <kern/handle.h>
-#include <kern/process.h>
-#include <kern/thread.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/poll.h>
-#include <kern/uaccess.h>
-#include <kern/page.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/vm-device.h>
-#include <kern/clock.h>
-#include <kern/desktop-balancer.h>
-#include <kern/sched.h>
-#include <kern/waitq.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/cred.h>
+#include <drivers/kapi/tty.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/file.h>
+#include <drivers/kapi/handle.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/poll.h>
+#include <drivers/kapi/uaccess.h>
+#include <drivers/kapi/page.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/vm-device.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/desktop-balancer.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/sched-priority.h>
 
 #include <uapi/errno.h>
 #include <limits.h>
@@ -536,7 +534,7 @@ static struct spinlock gpu_timing_lock = {
 
 /*
  * The rate limit of the log of refused imports, under gpu_import_log_lock:
- * when the current window began (sched_ticks), how many lines it has
+ * when the current window began (clock_ticks), how many lines it has
  * logged, and how many refusals since the last line were not logged (told
  * with the next line, then zero again).  A refusal is rare, but a client
  * that retries must not fill the log.
@@ -2019,22 +2017,16 @@ gpu_open(
 {
 	struct drv_gpu_device *device;
 	struct gpu_session *session;
-	struct ucred *credential;
 	unsigned flags;
 	unsigned long irq;
 	uid_t euid;
 	int root;
-	int owner;
-	int member;
 	int service;
 	int error;
 
-	/* Rejects absent credentials. */
-	device = file->f_data;
-	file->f_data = NULL;
-	credential = cred_current_ref();
-	if (credential == NULL)
-		return EACCES;
+	/* Takes the driver's device from the file the kernel prepared. */
+	device = cdev_file_private(file);
+	cdev_file_set_private(file, NULL);
 
 	/*
 	 * Admits root, the user the device node belongs to, and a member of
@@ -2043,26 +2035,16 @@ gpu_open(
 	 * (sessiond, 0600); without a login the node is root's and the video
 	 * group's (devfs, 0660), so a member of that group starts a desktop
 	 * from the text console.  Anyone else is refused whatever the mode, as
-	 * in ABI version 1.  Authority is copied rather than borrowed from the
-	 * mutable process credentials.
+	 * in ABI version 1.  An absent credential is refused too.
 	 */
-	root = cred_is_superuser(credential);
-	owner = 0;
-	if (file->f_inode != NULL && credential->euid == file->f_inode->i_uid)
-		owner = 1;
-
-	/* The group counts only while the mode gives it both read and write. */
-	member = 0;
-	if (file->f_inode != NULL && (file->f_inode->i_mode & 0060U) == 0060U)
-		member = cred_in_group(credential, file->f_inode->i_gid);
-
-	/* Refuses everyone the three rules leave out. */
-	euid = credential->euid;
-	cred_release(credential);
-	if (root == 0 && owner == 0 && member == 0) {
-		kern_logf("gpu: open refused: uid %u is neither root, the device's owner nor in its group\n", (unsigned)euid);
+	euid = (uid_t)-1;
+	error = cdev_caller_access(file, &euid);
+	if (error != 0) {
+		if (euid != (uid_t)-1)
+			kern_logf("gpu: open refused: uid %u is neither root, the device's owner nor in its group\n", (unsigned)euid);
 		return EACCES;
 	}
+	root = kern_caller_is_superuser();
 
 	/* Allocates the open description before claiming backend ownership. */
 	session = kern_calloc(1, sizeof(*session));
@@ -2076,7 +2058,7 @@ gpu_open(
 	waitq_init(&session->pin_waitq, "GPU resource pins");
 
 	/* Captures write authority from the original open mode. */
-	flags = file_status_flags_get(file);
+	flags = cdev_file_status_flags(file);
 	session->device = device;
 	if ((flags & O_ACCMODE) != O_RDONLY)
 		session->writable = 1;
@@ -2139,7 +2121,7 @@ gpu_open(
 		}
 
 		/* Succeeded: the open can ask for the reset. */
-		file->f_data = session;
+		cdev_file_set_private(file, session);
 		return 0;
 	}
 
@@ -2180,7 +2162,7 @@ gpu_open(
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
 	/* Publishes this session only after backend open has succeeded. */
-	file->f_data = session;
+	cdev_file_set_private(file, session);
 
 	/* Succeeded: the file description owns one backend session. */
 	return 0;
@@ -2200,12 +2182,12 @@ gpu_close(
 	int error;
 
 	/* An unsuccessful open leaves no session for final-close cleanup. */
-	session = file->f_data;
+	session = cdev_file_private(file);
 	if (session == NULL)
 		return 0;
 
 	/* File reference ownership excludes concurrent ioctls at final close. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 	device = session->device;
 
 	/*
@@ -2672,7 +2654,7 @@ gpu_console_put(
 	/* The count falls, and a return is planned when it reaches zero with the console off the display. */
 	mutex_lock(&gpu_console_lock);
 
-	now = sched_ticks();
+	now = clock_ticks();
 	wake = (unsigned)drv_gpu_console_give(&gpu_console, count, now);
 
 	/* A count that fell below zero is a core bug, told once. */
@@ -2781,7 +2763,7 @@ gpu_console_worker_main(
 		}
 
 		/* How long until the display has been without a lease for the delay. */
-		now = sched_ticks();
+		now = clock_ticks();
 		wait = drv_gpu_console_due(&gpu_console, now, delay);
 
 		/* The delay has passed: asks the drivers and restarts the console. */
@@ -3124,10 +3106,8 @@ gpu_timing_record(
 
 	/* The current thread. */
 	thread = curthread;
-	tid = thread->tid;
-	pid = 0;
-	if (thread->proc != NULL)
-		pid = thread->proc->pid;
+	tid = kern_thread_tid(thread);
+	pid = kern_thread_pid(thread);
 
 	irq = spin_lock_irqsave(&gpu_timing_lock);
 
@@ -3228,7 +3208,7 @@ gpu_ioctl_body(
 	int error;
 
 	/* A failed open cannot supply backend authority. */
-	session = file->f_data;
+	session = cdev_file_private(file);
 	if (session == NULL)
 		return ENODEV;
 
@@ -3573,7 +3553,7 @@ gpu_poll(
 
 	/* Samples readiness while the file retains its open description. */
 	*revents = 0;
-	session = file->f_data;
+	session = cdev_file_private(file);
 	if (session == NULL) {
 		*revents = POLLERR | POLLHUP;
 		return 0;
@@ -4377,7 +4357,7 @@ gpu_refresh_watcher_stop(
 		}
 
 		/* Failure leaves the registration and thread references available for retry. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			mutex_unlock(&device->refresh_lock);
 			return ETIMEDOUT;
@@ -4385,7 +4365,7 @@ gpu_refresh_watcher_stop(
 
 		/* Lets the woken watcher leave its wait. */
 		pause_ticks = kern_ms_to_ticks(GPU_WORKER_EXIT_POLL_MS);
-		sched_sleep(now + pause_ticks);
+		kern_thread_sleep_until(now + pause_ticks);
 	}
 
 	/* Successful reap consumes the creator's retained thread reference. */
@@ -5854,7 +5834,7 @@ gpu_mmap(
 		return EINVAL;
 
 	/* A failed or completed open cannot supply session-owned resource storage. */
-	session = file->f_data;
+	session = cdev_file_private(file);
 	if (session == NULL)
 		return ENODEV;
 
@@ -7927,6 +7907,28 @@ gpu_shared_release(
 	return;
 }
 
+/* What the export publication copies out once the descriptor number is known. */
+struct gpu_export_publication {
+	void *request;
+	size_t bytes;
+	int32_t *fd;
+	uintptr_t argument;
+};
+
+/* Writes the reserved descriptor number into the request and copies it out. */
+static int
+gpu_export_publish(
+	void *context,
+	int descriptor)
+{
+	struct gpu_export_publication *publication;
+
+	/* The number reaches the caller before the handle is installed. */
+	publication = context;
+	*publication->fd = descriptor;
+	return copyout(publication->request, publication->argument, publication->bytes);
+}
+
 /* Publishes the fd number before committing its reserved table slot. */
 static int
 gpu_export_install(
@@ -7937,52 +7939,27 @@ gpu_export_install(
 	int32_t *fd,
 	uintptr_t argument)
 {
-	struct filedesc_reservation reservation;
-	struct fd_object object;
-	struct thread *thread;
-	unsigned flags;
+	struct gpu_export_publication publication;
+	int flags;
 	int descriptor;
-	int error;
-
-	/* A syscall must have a process-owned descriptor table. */
-	thread = thread_current();
-	if (thread == NULL ||
-	    thread->proc == NULL ||
-	    thread->proc->fd == NULL)
-		return ESRCH;
 
 	/* Public export flags map explicitly to descriptor-local inheritance policy. */
-	flags = 0U;
+	flags = 0;
 	if ((policy & GPU_HANDLE_CLOEXEC) != 0U)
-		flags |= FILEDESC_CLOEXEC;
+		flags |= O_CLOEXEC;
 
 	/* Fork inheritance remains independent from close-on-exec behavior. */
 	if ((policy & GPU_HANDLE_CLOFORK) != 0U)
-		flags |= FILEDESC_CLOFORK;
+		flags |= O_CLOFORK;
 
-	/* Reservation prevents another thread from closing and reusing a failed export slot. */
-	kern_memset(&reservation, 0, sizeof(reservation));
-	error = filedesc_reserve_many(thread->proc->fd, 1U, flags, &reservation);
-	if (error != 0)
-		return error;
-
-	/* Copy failure withdraws only the reservation, never a later unrelated descriptor. */
-	*fd = reservation.slots[0];
-	error = copyout(request, argument, bytes);
-	if (error != 0) {
-		filedesc_abort_reserved(&reservation);
-		return error;
-	}
-
-	/* Successful commit consumes the caller's one owned handle reference. */
-	kern_memset(&object, 0, sizeof(object));
-	object.type = FD_OBJECT_HANDLE;
-	object.data.handle = handle;
-	error = filedesc_commit_objects(&reservation, &object, &descriptor);
-	if (error != 0) {
-		filedesc_abort_reserved(&reservation);
-		return error;
-	}
+	/* The kernel reserves the slot, publishes it, then commits; a failure withdraws only the reservation. */
+	publication.request = request;
+	publication.bytes = bytes;
+	publication.fd = fd;
+	publication.argument = argument;
+	descriptor = handle_fd_install(handle, flags, gpu_export_publish, &publication);
+	if (descriptor < 0)
+		return -descriptor;
 
 	/* Succeeded: the published fd owns the capability after a complete output copy. */
 	return 0;
@@ -8294,7 +8271,7 @@ gpu_import_refused(
 	pid_t pid;
 
 	/* The current time and the window's length, in ticks. */
-	now = sched_ticks();
+	now = clock_ticks();
 	window = kern_ms_to_ticks(GPU_IMPORT_LOG_WINDOW_MS);
 
 	/* Decides whether this refusal is logged, and takes the count of those that were not. */
@@ -8326,9 +8303,7 @@ gpu_import_refused(
 
 	/* The process that asked for the import. */
 	thread = curthread;
-	pid = 0;
-	if (thread->proc != NULL)
-		pid = thread->proc->pid;
+	pid = kern_thread_pid(thread);
 
 	/* The refusal, with the refusals left out before it. */
 	kern_logf("gpu: import refused at %s: error %d, %llu bytes, pid %d (%u not logged before)\n",
@@ -9260,7 +9235,7 @@ gpu_job_submit_finish(
 		error = 0;
 		irq = spin_lock_irqsave(&gpu_registry_lock);
 
-		if (completion->job_deadline != 0U && completion->job_deadline <= sched_ticks())
+		if (completion->job_deadline != 0U && completion->job_deadline <= clock_ticks())
 			error = ETIMEDOUT;
 
 		spin_unlock_irqrestore(&gpu_registry_lock, irq);
@@ -9644,7 +9619,7 @@ gpu_completion_deadline(
 	ticks = kern_ns_to_ticks(timeout);
 
 	/* Deadline addition must not wrap into an unrelated early tick. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (ticks > UINT64_MAX - now)
 		return EOVERFLOW;
 
@@ -10576,7 +10551,7 @@ gpu_monitor_deadline(
 	ticks = kern_ms_to_ticks(milliseconds);
 
 	/* Configuration always remains finite, including near clock exhaustion. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (now > UINT64_MAX - ticks)
 		return UINT64_MAX;
 
@@ -10667,14 +10642,14 @@ gpu_monitor_stop(
 		}
 
 		/* Failure leaves the registration and thread references available for retry. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			mutex_unlock(&device->monitor_lock);
 			return ETIMEDOUT;
 		}
 
 		/* Lets the woken worker leave its final condition check. */
-		sched_sleep(now + kern_ms_to_ticks(GPU_WORKER_EXIT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(GPU_WORKER_EXIT_POLL_MS));
 	}
 
 	/* Successful reap consumes the creator's retained thread reference. */
@@ -10763,7 +10738,7 @@ gpu_monitor_step(
 	int error;
 
 	/* No driver callback may retain an unpinned session outside this scan. */
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = 0U;
 	selected = NULL;
 	action = 0U;
@@ -10972,7 +10947,7 @@ gpu_monitor_step(
 
 		/* A completed begin can confirm an already idle context immediately. */
 		if (action == 1U && error == 0) {
-			selected->stop_poll_deadline = sched_ticks();
+			selected->stop_poll_deadline = clock_ticks();
 		} else {
 			selected->stop_poll_deadline = gpu_monitor_deadline(100U);
 		}
@@ -11267,13 +11242,13 @@ gpu_recover_unused(
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
 	/* The driver's checked reset, timed for the log. */
-	started = sched_ticks();
+	started = clock_ticks();
 	result = gpu_reset_hardware(device);
 	kern_logf("gpu: gpu%u reset after a failure (%d) as nothing used it: result %d, %u ms\n",
 		  device->number,
 		  failure,
 		  result,
-		  (unsigned)kern_ticks_to_ms(sched_ticks() - started));
+		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
 
 	/* A failed reset: the hardware's use stops and the device stays failed with the reset's error. */
 	recovery = device->ops->recovery;
@@ -11403,14 +11378,12 @@ gpu_reset_ioctl(
 {
 	struct gpu_device_reset request;
 	struct drv_gpu_device *device;
-	struct ucred *credential;
 	uint64_t deadline;
 	uint64_t epoch;
 	uint32_t milliseconds;
 	uint32_t wait_ms;
 	uint32_t lost;
 	unsigned long irq;
-	int superuser;
 	int reopened;
 	int waited;
 	int result;
@@ -11431,10 +11404,7 @@ gpu_reset_ioctl(
 		return EINVAL;
 
 	/* Root only. */
-	credential = cred_current_ref();
-	superuser = cred_is_superuser(credential);
-	cred_release(credential);
-	if (!superuser)
+	if (!kern_caller_is_superuser())
 		return EPERM;
 
 	/* A device that cannot reset refuses: the driver needs a service or a recovery reset. */
@@ -11735,9 +11705,9 @@ gpu_reset_run(
 		device->ops->close(device->private_data, backend);
 
 	/* The reset, timed. */
-	started = sched_ticks();
+	started = clock_ticks();
 	result = gpu_reset_hardware(device);
-	ticks = sched_ticks() - started;
+	ticks = clock_ticks() - started;
 	*milliseconds = (uint32_t)kern_ticks_to_ms(ticks);
 
 	/* A new backend session for the open. */
@@ -11826,11 +11796,9 @@ gpu_diagnose_ioctl(
 {
 	struct gpu_diagnose request;
 	struct drv_gpu_device *device;
-	struct ucred *credential;
 	uintptr_t pointer;
 	unsigned long irq;
 	unsigned online;
-	int superuser;
 	int error;
 
 	/* The request: this version and size, the outputs zero, a buffer the core can name. */
@@ -11854,10 +11822,7 @@ gpu_diagnose_ioctl(
 
 	/* A root-only kind refuses anyone else. */
 	if ((request.kind & GPU_DIAGNOSE_ROOT) != 0U) {
-		credential = cred_current_ref();
-		superuser = cred_is_superuser(credential);
-		cred_release(credential);
-		if (!superuser)
+		if (!kern_caller_is_superuser())
 			return EPERM;
 	}
 

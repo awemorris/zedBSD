@@ -115,6 +115,10 @@ static void process_trace_orphan_locked(struct process *process);
 static int process_reap_threads(struct process *process);
 static void process_reap_wait_other(struct process *process, struct thread *thread);
 static int fork_process(struct process *parent, struct process **result, struct process_vfork_wait *vfork_wait);
+static void vfork_wait_bind(struct process_vfork_wait *wait, struct process *child);
+static int vfork_wait_unhook(struct process_vfork_wait *wait);
+static void vfork_wait_detach(struct process_vfork_wait *wait);
+static int vfork_wait_child(struct process_vfork_wait *wait, pid_t *result);
 static int process_autoreap_claim(struct process *process);
 static int process_autoreap_commit(struct process *process);
 static void process_reaper(void *argument);
@@ -123,6 +127,7 @@ static uid_t process_real_uid(struct process *process);
 static int wait_selector_matches(const struct process *child, pid_t selector, pid_t caller_pgrp);
 static void notify_parent_job_event_tree_locked(struct process *process, int code, int status);
 static void process_stop_notify(void *argument);
+static int process_continue_locked(struct process *process, int report_continued);
 static void process_exit_cleanup(int thread_status) __attribute__((noreturn));
 static unsigned process_kill_others_locked(struct process *process);
 static void process_thread_exit_publish_locked(struct process *process, struct thread *thread);
@@ -1258,14 +1263,155 @@ process_create(
 
 /*
  * The wait of a parent whose vfork child borrows its address space.  It
- * lives on the parent's kernel stack for as long as the parent waits.
+ * lives on the parent's kernel stack for as long as the parent waits; a
+ * parent that is going to die leaves it first, after taking itself out of
+ * the child.
  */
 struct process_vfork_wait {
 	struct spinlock lock;		/* guards released */
 	struct wait_queue waitq;	/* where the parent sleeps */
 	int released;			/* the child has execed or ended */
 	pid_t child;			/* noted before the child runs, which may end it at once */
+	struct process *child_process;	/* reference taken before the child runs, dropped when the parent leaves the wait */
 };
+
+/*
+ * Ties a vfork child to its parent's wait, holding a reference to the child
+ * so that it outlives the wait even if it ends at once.
+ */
+static void
+vfork_wait_bind(
+	struct process_vfork_wait *wait,
+	struct process *child)
+{
+	/* The reference, the pid the parent reports, and the child's side. */
+	process_ref(child);
+	wait->child_process = child;
+	wait->child = child->pid;
+	child->vfork_wait = wait;
+}
+
+/*
+ * Takes the wait out of the child, if the child has not taken it yet.
+ * Reports nonzero when this call did, so that the child will never touch
+ * the wait.
+ *
+ * The child's vfork_wait is the wait or NULL.  NULL means the child took the
+ * wait in the first section of process_vfork_release() and is on its way to
+ * set released in the second; the wait is then not taken out and the caller
+ * must wait for released.  Finding NULL must not be counted as having taken
+ * the wait out: only the call that changes it from the wait to NULL did.
+ */
+static int
+vfork_wait_unhook(
+	struct process_vfork_wait *wait)
+{
+	struct process *child;
+	unsigned long irq;
+	int unhooked;
+
+	child = wait->child_process;
+	irq = spin_lock_irqsave(&child->lock);
+	if (child->vfork_wait == wait) {
+		child->vfork_wait = NULL;
+		unhooked = 1;
+	} else {
+		unhooked = 0;
+	}
+	spin_unlock_irqrestore(&child->lock, irq);
+
+	/* Reports whether the child is out of reach of the wait. */
+	return unhooked;
+}
+
+/*
+ * Makes sure the child will not touch the wait before the caller lets it go.
+ *
+ * A child that already took the wait does not sleep between its two sections,
+ * so waiting for it is short (the exec side runs them with interrupts off).
+ * The wait is not interruptible: the caller is already bound to die, so there
+ * is no reason to leave early.
+ */
+static void
+vfork_wait_detach(
+	struct process_vfork_wait *wait)
+{
+	unsigned long irq;
+	uint64_t sequence;
+
+	/* Out of reach: the child will find nothing. */
+	if (vfork_wait_unhook(wait))
+		return;
+
+	/* The child holds the wait; waits until it has let it go. */
+	irq = spin_lock_irqsave(&wait->lock);
+	while (!wait->released) {
+		sequence = waitq_sequence(&wait->waitq);
+		(void)waitq_sleep(&wait->waitq, &wait->lock, sequence, 0, 0);
+	}
+	spin_unlock_irqrestore(&wait->lock, irq);
+}
+
+/*
+ * Waits for the child to exec or end, killably.  Reports the child's pid in
+ * *result once it no longer uses the address space.
+ *
+ * A kill or exit of the process leaves the wait, leaves the child, and ends
+ * the thread.  A retirement by an exec in a sibling thread leaves the wait
+ * and reports EINTR.  Nothing else ends the wait early.
+ */
+static int
+vfork_wait_child(
+	struct process_vfork_wait *wait,
+	pid_t *result)
+{
+	enum signal_fatal fatal;
+	unsigned long irq;
+	uint64_t sequence;
+	int error;
+
+	/* Sleeps until the release; a wake without it sleeps again. */
+	irq = spin_lock_irqsave(&wait->lock);
+	for (;;) {
+		if (wait->released)
+			break;
+		sequence = waitq_sequence(&wait->waitq);
+		error = waitq_sleep(&wait->waitq, &wait->lock, sequence, 0,
+		    WAITQ_KILLABLE);
+		if (error != EINTR || wait->released)
+			continue;
+
+		/*
+		 * The fatal state may have gone by the time it is looked at
+		 * again (a sibling took a process-wide kill first), so it is
+		 * decided outside the wait's lock, and the wait goes on when
+		 * nothing is fatal.
+		 */
+		spin_unlock_irqrestore(&wait->lock, irq);
+		fatal = signal_fatal_pending(curthread);
+		if (fatal != SIGNAL_FATAL_NONE)
+			goto leave;
+		irq = spin_lock_irqsave(&wait->lock);
+	}
+	spin_unlock_irqrestore(&wait->lock, irq);
+
+	/* The child no longer uses this address space. */
+	process_release(wait->child_process);
+	*result = wait->child;
+	return 0;
+
+leave:
+	/* No lock is held, and interrupts are as the system call had them. */
+	vfork_wait_detach(wait);
+	process_release(wait->child_process);
+
+	/* A kill ends the thread here; the system call does not return. */
+	if (fatal == SIGNAL_FATAL_KILL)
+		exit1_signal(SIGKILL);
+
+	/* A retirement: the thread ends at its return to the caller. */
+	return EINTR;
+}
 
 /*
  * Forks the calling process.
@@ -1294,6 +1440,10 @@ process_fork(
  * then (vfork).  The child gets a copy of the descriptor table, as fork
  * gives it.  Reports the child's pid once it no longer uses the address
  * space; the child itself may be gone by then (autoreaped).
+ *
+ * A kill or exit of the process leaves the wait, takes the thread out of the
+ * child, and ends the thread without returning.  An exec in a sibling thread
+ * that retires the caller makes this return EINTR.  The child is not killed.
  */
 int
 process_vfork(
@@ -1302,14 +1452,13 @@ process_vfork(
 {
 	struct process_vfork_wait wait;
 	struct process *child;
-	unsigned long irq;
-	uint64_t sequence;
 	int error;
 
 	/* The wait the child ends. */
 	spin_init(&wait.lock, LOCK_RANK_PROCESS, "vfork wait");
 	waitq_init(&wait.waitq, "vfork wait");
 	wait.released = 0;
+	wait.child_process = NULL;
 
 	/* The child, sharing the address space. */
 	error = fork_process(parent, &child, &wait);
@@ -1317,29 +1466,23 @@ process_vfork(
 		return error;
 
 	/*
-	 * Waits, not interruptibly, until the child execs or ends: until
-	 * then it runs on this process's memory, and this thread's stack is
-	 * where the child's exec or end finds this wait.
+	 * Waits until the child execs or ends: until then it runs on this
+	 * process's memory, and this thread's stack is where the child's exec
+	 * or end finds this wait.
 	 */
-	irq = spin_lock_irqsave(&wait.lock);
+	error = vfork_wait_child(&wait, result);
 
-	/* Sleeps until the release; a wake without it sleeps again. */
-	while (!wait.released) {
-		sequence = waitq_sequence(&wait.waitq);
-		(void)waitq_sleep(&wait.waitq, &wait.lock, sequence, 0, 0);
-	}
-
-	/* Leaves the wait's lock; the wait is over. */
-	spin_unlock_irqrestore(&wait.lock, irq);
-
-	/* Succeeded: the child no longer uses this address space. */
-	*result = wait.child;
-	return 0;
+	/* Reports the child's pid or the interruption. */
+	return error;
 }
 
 /*
  * Ends a vfork child's borrowing of its parent's address space: the
- * child has execed, or ends.  The parent's waiting thread goes on.
+ * child has execed, or ends.  The parent's waiting thread goes on.  Does
+ * nothing when the parent has left the wait already.
+ *
+ * The two sections below must not sleep or take a lock between them: a
+ * parent that finds the wait taken waits for the second section to finish.
  */
 void
 process_vfork_release(
@@ -1362,6 +1505,8 @@ process_vfork_release(
 	if (wait == NULL)
 		return;
 
+	KERN_TEST_CHECKPOINT(KERN_TEST_VFORK_RELEASE_TAKEN, process);
+
 	/*
 	 * Releases the parent.  It may return as soon as the lock is let go,
 	 * and the wait lives on its stack, so nothing here touches the wait
@@ -1380,7 +1525,8 @@ process_vfork_release(
 /*
  * Makes the child of fork or vfork.  Without a vfork wait the child
  * gets a copy of the address space; with one it shares the parent's
- * until process_vfork_release().
+ * until process_vfork_release().  A vfork child is tied to the wait, with
+ * a reference the parent holds, just before it can run.
  */
 static int
 fork_process(
@@ -1421,14 +1567,12 @@ fork_process(
 
 	/*
 	 * A vfork child borrows the parent's address space, holding a
-	 * reference, and notes its pid in the parent's wait before it runs;
-	 * a fork child gets a copy.
+	 * reference; a fork child gets a copy.
 	 */
 	if (vfork_wait != NULL) {
 		vmspace_ref(parent->vmspace);
 		child->vmspace = parent->vmspace;
-		child->vfork_wait = vfork_wait;
-		vfork_wait->child = child->pid;
+		child->vfork_borrowing = 1;
 	} else {
 		error = vmspace_fork(parent->vmspace, &child->vmspace);
 		if (error != 0)
@@ -1439,7 +1583,7 @@ fork_process(
 	child->auxv_address = parent->auxv_address;
 	child->auxv_size = parent->auxv_size;
 
-	/* A process that changed its identity has a child that did too (ws160-p001). */
+	/* A process that changed its identity has a child that did too. */
 	child->set_id = parent->set_id;
 
 	/* The child runs the same program until it execs, so it has its name. */
@@ -1464,6 +1608,10 @@ fork_process(
 	task = NULL;
 	if (error != 0)
 		goto fail;
+
+	/* Nothing fails past here, so the tie to the wait is not undone. */
+	if (vfork_wait != NULL)
+		vfork_wait_bind(vfork_wait, child);
 
 	/*
 	 * A forked child's thread is a copy of the calling thread, and its
@@ -2007,7 +2155,9 @@ process_waitpid(
  * The first thread to arrive starts a stop generation and interrupts
  * its siblings; the thread that completes the generation publishes the
  * stopped state and notifies the parent.  Every thread sleeps until
- * process_continue().
+ * process_continue(), except one that exec retires: it leaves without
+ * ending the stop, which the thread that execs takes on its way back to user
+ * mode.
  */
 void
 process_stop_current(
@@ -2031,6 +2181,17 @@ process_stop_current(
 
 	/* The first arrival starts the generation and counts its targets. */
 	process_irq = spin_lock_irqsave(&process->lock);
+
+	/*
+	 * A thread with a kill pending neither starts nor joins a stop, and
+	 * ends any stop under way: the process is about to die, and a stop
+	 * begun after the sender's continue would never be woken.
+	 */
+	if (signal_kill_pending_locked(curthread)) {
+		(void)process_continue_locked(process, 0);
+		spin_unlock_irqrestore(&process->lock, process_irq);
+		return;
+	}
 
 	if (!process->stop_requested) {
 		if (signo == 0 || process->state != PROCESS_RUNNING) {
@@ -2067,18 +2228,36 @@ process_stop_current(
 		}
 	}
 
-	/* Acknowledges the generation once per thread. */
-	if (curthread->stop_generation != process->stop_generation) {
-		curthread->stop_generation = process->stop_generation;
-		process->stop_ack_count++;
-	}
-
 	/*
 	 * Re-evaluate after every wake.  A target may retire before reaching
 	 * its safe point; thread_sched_retired() then shrinks the generation
 	 * target and wakes an acknowledged waiter to finish the transition.
 	 */
 	while (process->stop_requested) {
+		/* A kill seen after a wake ends the stop. */
+		if (signal_kill_pending_locked(curthread)) {
+			(void)process_continue_locked(process, 0);
+			break;
+		}
+
+		/*
+		 * A thread that exec retires leaves the stop without ending
+		 * it: the stop stays for the threads that remain, and the
+		 * thread that execs takes it on its way back to user mode.
+		 */
+		if (curthread->terminate_requested)
+			break;
+
+		/*
+		 * Acknowledges the generation in force, once per thread.  A
+		 * newer generation can have begun while this thread slept in
+		 * an older one, and it counts this thread as a target.
+		 */
+		if (curthread->stop_generation != process->stop_generation) {
+			curthread->stop_generation = process->stop_generation;
+			process->stop_ack_count++;
+		}
+
 		if (process->state == PROCESS_RUNNING &&
 		    process->stop_ack_count == process->stop_target_count) {
 			process->state = PROCESS_STOPPED;
@@ -2127,30 +2306,20 @@ process_stop_requested(
 }
 
 /*
- * Resumes a stopped or stopping process.
- *
- * Reports whether the process was actually stopped; a resumed stop is
- * reported to the parent when asked.
+ * Cancels a stop and wakes the sleeping threads; the caller holds
+ * process->lock.  A caller passing a nonzero report_continued also holds
+ * the process tree lock, so that the notification is ordered after the stop.
+ * Reports whether the process had been stopped.
  */
-int
-process_continue(
+static int
+process_continue_locked(
 	struct process *process,
 	int report_continued)
 {
 	struct thread *thread;
-	unsigned long process_irq;
-	unsigned long tree_irq;
 	int continued;
 
 	continued = 0;
-
-	/* Ignores a missing process or the kernel process. */
-	if (process == NULL || process == &process0)
-		return 0;
-
-	/* Cancels the stop and wakes the sleeping threads. */
-	tree_irq = spin_lock_irqsave(&process_tree_lock);
-	process_irq = spin_lock_irqsave(&process->lock);
 
 	if (process->stop_requested || process->state == PROCESS_STOPPED) {
 		continued = process->state == PROCESS_STOPPED;
@@ -2168,6 +2337,32 @@ process_continue(
 		}
 	}
 
+	return continued;
+}
+
+/*
+ * Resumes a stopped or stopping process.
+ *
+ * Reports whether the process was actually stopped; a resumed stop is
+ * reported to the parent when asked.
+ */
+int
+process_continue(
+	struct process *process,
+	int report_continued)
+{
+	unsigned long process_irq;
+	unsigned long tree_irq;
+	int continued;
+
+	/* Ignores a missing process or the kernel process. */
+	if (process == NULL || process == &process0)
+		return 0;
+
+	/* Cancels the stop and wakes the sleeping threads. */
+	tree_irq = spin_lock_irqsave(&process_tree_lock);
+	process_irq = spin_lock_irqsave(&process->lock);
+	continued = process_continue_locked(process, report_continued);
 	spin_unlock_irqrestore(&process->lock, process_irq);
 
 	/* Notifies the parent under the tree lock, ordered after the stop. */

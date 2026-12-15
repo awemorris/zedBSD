@@ -47,7 +47,8 @@ struct kwl_rdp {
 	unsigned refine_key;
 	unsigned need_refine;
 	unsigned pending_frame;
-	uint64_t last_send_ms;
+	/* When the last frame went out, in kwl_milliseconds' clock cut to 32 bits (read with wrapping differences; a 32 bit platform has no lock-free 64 bit atomic). */
+	uint32_t last_send_ms;
 	uint64_t last_hash;
 	int closed;
 	uint8_t ctrl_buf[KWL_RDP_CTRL_HDR_SIZE];
@@ -243,7 +244,7 @@ kwl_rdp_open(
 	uint32_t queue_family,
 	uint32_t width,
 	uint32_t height,
-	void **out_image)
+	void *out_image)
 {
 	struct kwl_rdp *rdp;
 	VkCommandPoolCreateInfo pool_info;
@@ -306,7 +307,7 @@ kwl_rdp_open(
 	/* Publishes the headless state on the compositor server. */
 	server->rdp = rdp;
 	if (out_image != NULL)
-		*out_image = (void *)rdp->image;
+		*(VkImage *)out_image = rdp->image;
 	return 0;
 }
 
@@ -316,7 +317,7 @@ kwl_rdp_resize(
 	struct kwl_server *server,
 	uint32_t width,
 	uint32_t height,
-	void **out_image)
+	void *out_image)
 {
 	struct kwl_rdp *rdp;
 	int err;
@@ -336,7 +337,7 @@ kwl_rdp_resize(
 	if (err != 0)
 		return err;
 	if (out_image != NULL)
-		*out_image = (void *)rdp->image;
+		*(VkImage *)out_image = rdp->image;
 	kwl_output_size_set(server, width, height, 0U, server->scale_wanted);
 	server->dirty = 1U;
 	return 0;
@@ -476,7 +477,7 @@ write_all_fd(
 int
 kwl_rdp_encode_and_send(
 	struct kwl_rdp *rdp,
-	void *image,
+	const void *image,
 	uint32_t width,
 	uint32_t height,
 	uint64_t pts_us)
@@ -524,7 +525,7 @@ kwl_rdp_encode_and_send(
 	barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 	barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-	barrier.image = (VkImage)image;
+	barrier.image = *(const VkImage *)image;
 	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	barrier.subresourceRange.levelCount = 1U;
 	barrier.subresourceRange.layerCount = 1U;
@@ -538,7 +539,7 @@ kwl_rdp_encode_and_send(
 	region.imageExtent.width = width;
 	region.imageExtent.height = height;
 	region.imageExtent.depth = 1U;
-	vkCmdCopyImageToBuffer(rdp->cmd_buf, (VkImage)image,
+	vkCmdCopyImageToBuffer(rdp->cmd_buf, *(const VkImage *)image,
 			       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 			       rdp->staging, 1U, &region);
 
@@ -549,7 +550,7 @@ kwl_rdp_encode_and_send(
 	barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 	barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-	barrier.image = (VkImage)image;
+	barrier.image = *(const VkImage *)image;
 	barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	barrier.subresourceRange.levelCount = 1U;
 	barrier.subresourceRange.layerCount = 1U;
@@ -606,7 +607,7 @@ kwl_rdp_encode_and_send(
 		was_refine = __atomic_load_n(&rdp->need_refine, __ATOMIC_ACQUIRE);
 		if (was_refine == 0U || h != rdp->last_hash) {
 			rdp->last_hash = h;
-			__atomic_store_n(&rdp->last_send_ms, kwl_milliseconds(), __ATOMIC_RELEASE);
+			__atomic_store_n(&rdp->last_send_ms, (uint32_t)kwl_milliseconds(), __ATOMIC_RELEASE);
 			__atomic_store_n(&rdp->need_refine, 1U, __ATOMIC_RELEASE);
 			if (was_refine == 0U && rdp->wake_fd >= 0)
 				kwl_thread_wake(rdp->wake_fd);
@@ -679,11 +680,10 @@ kwl_rdp_poll(
 		}
 	}
 	if (__atomic_load_n(&rdp->need_refine, __ATOMIC_ACQUIRE) != 0U) {
-		uint64_t now_ms;
-		uint64_t last_ms;
-		now_ms = kwl_milliseconds();
-		last_ms = __atomic_load_n(&rdp->last_send_ms, __ATOMIC_ACQUIRE);
-		if (now_ms >= last_ms && (now_ms - last_ms) >= 350U) {
+		uint32_t elapsed;
+		elapsed = (uint32_t)kwl_milliseconds() - __atomic_load_n(&rdp->last_send_ms, __ATOMIC_ACQUIRE);
+		/* Past 350 ms; a difference with the top bit set is a clock not past the send. */
+		if (elapsed >= 350U && elapsed < 0x80000000U) {
 			__atomic_store_n(&rdp->need_refine, 0U, __ATOMIC_RELEASE);
 			__atomic_store_n(&rdp->refine_key, 1U, __ATOMIC_RELEASE);
 			server->dirty = 1U;
@@ -697,9 +697,7 @@ kwl_rdp_idle_timeout(
 	const struct kwl_server *server)
 {
 	const struct kwl_rdp *rdp;
-	uint64_t now_ms;
-	uint64_t last_ms;
-	uint64_t elapsed;
+	uint32_t elapsed;
 	if (server == NULL || !server->headless || server->rdp == NULL)
 		return -1;
 	rdp = server->rdp;
@@ -709,11 +707,10 @@ kwl_rdp_idle_timeout(
 		return 10;
 	if (__atomic_load_n(&rdp->need_refine, __ATOMIC_ACQUIRE) == 0U)
 		return -1;
-	now_ms = kwl_milliseconds();
-	last_ms = __atomic_load_n(&rdp->last_send_ms, __ATOMIC_ACQUIRE);
-	if (now_ms <= last_ms)
+	elapsed = (uint32_t)kwl_milliseconds() - __atomic_load_n(&rdp->last_send_ms, __ATOMIC_ACQUIRE);
+	/* Not past the send (the difference is zero or has the top bit set). */
+	if (elapsed == 0U || elapsed >= 0x80000000U)
 		return 350;
-	elapsed = now_ms - last_ms;
 	if (elapsed >= 350U)
 		return 0;
 	return (int)(350U - elapsed);

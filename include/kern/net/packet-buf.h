@@ -53,26 +53,44 @@
 #else
 #define PACKET_BUF_POOL_COUNT		16384U
 #endif
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Pool sizing; kernel only. */
 #define PACKET_BUF_JUMBO_STORAGE_SIZE	9216U
+#endif
 #define PACKET_BUF_JUMBO_COUNT		32U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Pool reserves; kernel only. */
 #define PACKET_BUF_JUMBO_RESERVE	8U
 #define PACKET_BUF_HOLD_RESERVE		256U
+#endif
 #else
 #define PACKET_BUF_POOL_COUNT		32U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Pool sizing; kernel only. */
 #define PACKET_BUF_JUMBO_STORAGE_SIZE	2048U
+#endif
 #define PACKET_BUF_JUMBO_COUNT		0U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Pool reserves; kernel only. */
 #define PACKET_BUF_JUMBO_RESERVE	0U
 #define PACKET_BUF_HOLD_RESERVE		8U
 #endif
+#endif
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Storage sizes; kernel only. */
 #define PACKET_BUF_STORAGE_SIZE	2048U
 
 /* The largest storage any packet has: what one frame and its headroom may take. */
 #define PACKET_BUF_MAX_STORAGE_SIZE	PACKET_BUF_JUMBO_STORAGE_SIZE
+#endif
 
 /* packet_buf_alloc_for: the caller is a driver's receive, which may take the reserved jumbo packets. */
 #define PACKET_BUF_ALLOC_RECEIVE	0x1U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* For senders that hold packets; kernel only. */
 /* packet_buf_alloc_for: the caller holds the packet until a peer answers, and leaves the reserved standard packets. */
 #define PACKET_BUF_ALLOC_HOLD		0x2U
+#endif
 #define PACKET_BUF_DEFAULT_HEADROOM	64U
 #define PACKET_OFFSET_NONE	UINT16_MAX
 
@@ -117,6 +135,8 @@
 #define PACKET_BUF_TX_TSO		0x00000010U
 #define PACKET_BUF_FRAGS_MAX		64U
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Retry marking; kernel only. */
 /*
  * A packet whose sender sends it again when the device refuses it (in a
  * packet's flags): the sender keeps what a refusal (ENOBUFS, EBUSY) gave
@@ -127,7 +147,10 @@
  * reply, a datagram, a neighbour's answer), which a refusal loses.
  */
 #define PACKET_BUF_TX_RETRIED		0x00000020U
+#endif
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* ECN field values; kernel only. */
 /*
  * The values of a received packet's ECN field: not ECN-capable, ECT(1),
  * ECT(0), and Congestion Experienced.
@@ -139,9 +162,12 @@
 #define PACKET_BUF_ECN_ECT0	0x2U
 #define PACKET_BUF_ECN_CE	0x3U
 #define PACKET_BUF_ECN_MASK	0x3U
+#endif
 
 struct net_device;
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Pool statistics; kernel only. */
 /*
  * The packet pool's use at one moment (packet_buf_pool_usage): for the
  * standard packets and then the jumbo ones, the class's size, the packets
@@ -160,6 +186,7 @@ struct packet_buf_pool_usage {
 	unsigned jumbo_reserve;
 	uint64_t jumbo_alloc_failures;
 };
+#endif
 
 /* One fragment of a TSO packet: the packet that lends the bytes (a reference), and where in its storage they lie. */
 struct packet_buf_frag {
@@ -260,8 +287,11 @@ struct packet_buf {
 		void *);
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Pool setup; kernel only. */
 void
 packet_buf_pool_init(void);
+#endif
 void
 packet_buf_checksum_finish(
 	struct packet_buf *packet);
@@ -318,11 +348,14 @@ packet_buf_tx_done(
 size_t
 packet_buf_total_length(
 	const struct packet_buf *packet);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Pool counters; kernel only. */
 unsigned
 packet_buf_in_use(void);
 void
 packet_buf_pool_usage(
 	struct packet_buf_pool_usage *usage);
+#endif
 /*
  * The physical address of a packet's data (0 and the address, or ENOENT
  * when it is not known), for a driver that hands the bytes to its device

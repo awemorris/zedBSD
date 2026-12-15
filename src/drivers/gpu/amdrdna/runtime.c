@@ -32,11 +32,12 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-job.h>
@@ -241,13 +242,11 @@ amdrdna_runtime_start(
 	/* The worker, then the completer of the parked markers. */
 	error = kthread_create(runtime_worker, node, SCHED_PRIORITY_DEFAULT, &worker);
 	if (error == 0) {
-		worker->detached = 1;
-		thread_start(worker);
+		kern_thread_start_detached(worker);
 		error = kthread_create(runtime_completer, node, SCHED_PRIORITY_DEFAULT, &completer);
 	}
 	if (error == 0) {
-		completer->detached = 1;
-		thread_start(completer);
+		kern_thread_start_detached(completer);
 		return;
 	}
 

@@ -32,9 +32,9 @@
 #include "../i915.h"
 #include "../worker.h"
 
-#include <kern/clock.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 
 #include <uapi/errno.h>
 
@@ -100,7 +100,7 @@ drv_i915_display_refresh_wait(
 	int lit;
 
 	/* The deadline in scheduler ticks, rounded up. */
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = now + kern_ns_to_ticks(request->timeout_ns);
 
 	/* Until a boundary after the cursor, or the deadline. */
@@ -121,12 +121,12 @@ drv_i915_display_refresh_wait(
 		}
 
 		/* No boundary came in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
 		/* Looks again a millisecond later. */
-		sched_sleep(now + kern_ms_to_ticks(I915_REFRESH_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(I915_REFRESH_POLL_MS));
 	}
 
 	/* Succeeded: the boundary after the cursor. */
@@ -250,7 +250,7 @@ i915_refresh_sample(
 		frame = drv_i915_xd_pipe_frame(&display->xd.io, (unsigned)pipe);
 		if (display->refresh.frame_valid && frame > display->refresh.frame) {
 			display->refresh.count += frame - display->refresh.frame;
-			display->refresh.time_ns = kern_ticks_to_ns(sched_ticks());
+			display->refresh.time_ns = kern_ticks_to_ns(clock_ticks());
 		}
 
 		/* The next read counts from this frame. */

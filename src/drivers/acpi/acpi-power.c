@@ -21,15 +21,15 @@
  */
 
 #include <drivers/acpi/acpi.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/sleep.h>
-#include <kern/system-event.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sleep.h>
+#include <drivers/kapi/system-event.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>
@@ -65,13 +65,6 @@
  */
 #define BATTERY_RECHECK_FIRST_MS	2000U
 #define BATTERY_RECHECK_SECOND_MS	10000U
-
-/*
- * The note of what woke the system from S0 idle (kern/power/sleep.c).
- * It is weak so that the host test, which builds this file alone, links
- * without the kernel; power_note_wake() tests it first.
- */
-extern void kern_sleep_note_wake(unsigned reason) __attribute__((weak));
 
 /* The largest GPE number ACPI has (the blocks hold at most 256 events). */
 #define GPE_NUMBER_MAX		0xffU
@@ -470,15 +463,11 @@ enable_events(
 	kern_logf("acpi: %s wakes the system through GPE 0x%x\n", device->subject, (unsigned)gpe);
 }
 
-/* Notes for a sleep under way what woke the system, when the kernel has the sleep's coordinator. */
+/* Notes for a sleep under way what woke the system. */
 static void
 power_note_wake(
 	unsigned reason)
 {
-	/* The host test has no coordinator. */
-	if (kern_sleep_note_wake == NULL)
-		return;
-
 	/* The note. */
 	kern_sleep_note_wake(reason);
 }
@@ -528,7 +517,7 @@ power_step(
 			break;
 
 		/* The batteries' periodic time: each of them is marked. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= *deadline) {
 			mark_kind_pending(POWER_BATTERY);
 
@@ -590,7 +579,7 @@ power_thread(
 	(void)argument;
 
 	/* For as long as the kernel runs. */
-	deadline = sched_ticks() + kern_ms_to_ticks(BATTERY_PERIOD_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(BATTERY_PERIOD_MS);
 	for (;;)
 		power_step(&deadline);
 }
@@ -644,7 +633,7 @@ refresh(
 	if (post && changed && device->kind == POWER_AC) {
 		mark_kind_pending(POWER_BATTERY);
 		battery_recheck_stage = 1U;
-		battery_recheck_deadline = sched_ticks() + kern_ms_to_ticks(BATTERY_RECHECK_FIRST_MS);
+		battery_recheck_deadline = clock_ticks() + kern_ms_to_ticks(BATTERY_RECHECK_FIRST_MS);
 	}
 
 	spin_unlock_irqrestore(&power_lock, irq);
@@ -665,7 +654,7 @@ refresh(
 		kern_logf("acpi: lid notify: _LID %d (%s) at %llu ms\n",
 		    value,
 		    outcome,
-		    (unsigned long long)kern_ticks_to_ms(sched_ticks()));
+		    (unsigned long long)kern_ticks_to_ms(clock_ticks()));
 	}
 
 	/* Only a change is posted. */

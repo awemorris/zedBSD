@@ -35,6 +35,7 @@
 #define KERN_KERN_KLOG_H
 #define KERN_KERN_LOCK_H
 #define KERN_KERN_SCHED_H
+#define KERN_KERN_SCHED_PRIORITY_H
 #define KERN_KERN_SLEEP_H
 #define KERN_SYSTEM_EVENT_H
 #define KERN_KERN_THREAD_H
@@ -182,7 +183,7 @@ waitq_sleep(
 }
 
 static uint64_t
-sched_ticks(
+clock_ticks(
 	void)
 {
 	return stub_ticks;
@@ -410,6 +411,14 @@ drv_acpi_object_release(
 	struct drv_acpi_object *object)
 {
 	(void)object;
+}
+
+/* The sleep coordinator's note of what woke the system; the host has none. */
+void
+kern_sleep_note_wake(
+	unsigned reason)
+{
+	(void)reason;
 }
 
 #include "../src/drivers/acpi/acpi-power.c"

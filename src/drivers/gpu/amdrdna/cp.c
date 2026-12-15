@@ -32,13 +32,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/amdrdna/amdrdna-private.h"
@@ -667,7 +666,7 @@ amdrdna_ring_wait(
 			break;
 
 		/* Sleeps until the ring's next event, or a millisecond at the latest. */
-		wake = sched_ticks() + kern_ms_to_ticks(CP_FENCE_POLL_MS);
+		wake = clock_ticks() + kern_ms_to_ticks(CP_FENCE_POLL_MS);
 		(void)waitq_sleep(&ring->fences, &ring->lock, observed, wake, 0U);
 	}
 

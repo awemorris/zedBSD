@@ -14,7 +14,7 @@
 
 #include <stdarg.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <drivers/typec/typec.h>

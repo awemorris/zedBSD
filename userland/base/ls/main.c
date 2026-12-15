@@ -324,6 +324,9 @@ main(
 	 */
 	(void)setlocale(LC_CTYPE, "C.UTF-8");
 
+	/* The names are ordered by the collating sequence of the locale. */
+	(void)setlocale(LC_COLLATE, "");
+
 	/* The options from the command line; a bad one ends the run. */
 	failed = parse_options(argc, argv, &options, &operands, &operand_count);
 	if (failed != 0)
@@ -1434,7 +1437,9 @@ compare(
 		order = -compare_times(&left_time, &right_time);
 	}
 
-	/* Then by name. */
+	/* Then by name: the collating sequence, and the bytes when it finds none. */
+	if (order == 0)
+		order = strcoll(left->name, right->name);
 	if (order == 0)
 		order = strcmp(left->name, right->name);
 

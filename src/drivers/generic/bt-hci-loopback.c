@@ -85,12 +85,12 @@
 
 #include <drivers/generic/bt-hci.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /* Marks a parameter a function takes for its signature's sake. */
@@ -674,7 +674,7 @@ loopback_worker(
 		withdraw = loopback.withdraw;
 		due = 0U;
 		if (withdraw) {
-			now = sched_ticks();
+			now = clock_ticks();
 			if (now >= loopback.withdraw_due) {
 				due = 1U;
 				loopback.withdraw = 0U;
@@ -1092,7 +1092,7 @@ loopback_answer(
 			irq = spin_lock_irqsave(&loopback.lock);
 
 			loopback.withdraw = 1U;
-			loopback.withdraw_due = sched_ticks() + kern_ms_to_ticks(delay);
+			loopback.withdraw_due = clock_ticks() + kern_ms_to_ticks(delay);
 
 			spin_unlock_irqrestore(&loopback.lock, irq);
 		}
@@ -1423,7 +1423,7 @@ loopback_sleep_ms(
 		ticks = 1U;
 
 	/* Until the tick count passes the deadline. */
-	sched_sleep(sched_ticks() + ticks);
+	kern_thread_sleep_until(clock_ticks() + ticks);
 }
 
 /* Puts the event masks and Simple Pairing's mode as at power-on (the Core's defaults, Simple Pairing off). */
@@ -2768,7 +2768,7 @@ loopback_reports_start(
 	int error;
 
 	/* The keyboard: 'a' now, let go LOOPBACK_KEY_RELEASE_MS later. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (link == &loopback.links[LOOPBACK_LINK_KEYBOARD]) {
 		link->step = LOOPBACK_STEP_RELEASE;
 		link->due = now + kern_ms_to_ticks(LOOPBACK_KEY_RELEASE_MS);
@@ -2895,7 +2895,7 @@ loopback_peers_tick(
 	/* Each connection's step, while the command path does not answer. */
 	mutex_lock(&loopback.peers);
 
-	now = sched_ticks();
+	now = clock_ticks();
 	waiting = 0;
 	for (index = 0U; index < LOOPBACK_LINKS; index++) {
 		link = &loopback.links[index];
@@ -3094,7 +3094,7 @@ loopback_hog_att(
 		handle = loopback_get16(pdu + 1);
 		if (handle == LOOPBACK_HOG_REPORT_CCC && pdu[3] == 0x01U && !loopback.hog.notifying) {
 			loopback.hog.notifying = 1U;
-			loopback.hog.due = sched_ticks() + kern_ms_to_ticks(LOOPBACK_MOUSE_MS);
+			loopback.hog.due = clock_ticks() + kern_ms_to_ticks(LOOPBACK_MOUSE_MS);
 		}
 
 		/* Write Response. */

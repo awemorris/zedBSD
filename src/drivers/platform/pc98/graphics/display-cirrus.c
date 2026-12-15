@@ -10,7 +10,7 @@
  */
 
 #include "drivers/platform/pc98/graphics/display-cirrus.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 
 #define WAB_INDEX 0x0faaU

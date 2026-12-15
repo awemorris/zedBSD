@@ -25,9 +25,12 @@
  * The sets' identities, counted from one in the upper half of the values
  * (the Vulkan Video back end counts its own contexts in the lower half),
  * so a program that sees pictures of both back ends never mistakes one
- * set for another.  Written with atomic additions.
+ * set for another.  Written with atomic additions; the counter is 32 bits
+ * wide because a 32 bit platform has no lock-free 64 bit atomic (the
+ * Vulkan Video back end's is 32 bits too), and the identity's upper bit
+ * is set when the record is made.
  */
-static uint64_t h264sw_gpu_identity;
+static uint32_t h264sw_gpu_identity;
 
 static int h264sw_gpu_set(struct h264sw_gpu *gpu, uint32_t width, uint32_t height, unsigned reorder);
 static int h264sw_gpu_free(const struct h264sw_gpu *gpu, unsigned *slot);

@@ -10,6 +10,8 @@
  */
 
 #include <drivers/disklabel/disklabel.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/partition.h>
 
 #define PC98_TABLE_LBA 1U
 #define PC98_ENTRY_SIZE 32U

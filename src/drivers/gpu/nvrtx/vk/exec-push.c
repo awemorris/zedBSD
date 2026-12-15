@@ -14,7 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <libc/vulkan/vulkan_core.h>
 
 #include "drivers/gpu/nvrtx/vk/nvrtx-exec.h"

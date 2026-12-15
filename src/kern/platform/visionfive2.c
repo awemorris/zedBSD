@@ -93,6 +93,7 @@
 #include <drivers/serial/ns16550.h>
 #include <drivers/serial/uart-line.h>
 #include <kern/boot.h>
+#include <kern/clock.h>
 #include <kern/device-io.h>
 #include <kern/disk.h>
 #include <kern/kcrt.h>
@@ -136,6 +137,9 @@
 #define VF2_WDT_RESET_ENABLE	0x2U
 #define VF2_WDT_COUNT		24000000U
 #define VF2_WDT_BLOCK_SIZE	0x1000U
+
+/* How long the panic reset waits for the console UART's FIFO to empty, in milliseconds. */
+#define VF2_PANIC_DRAIN_MS	5U
 
 /*
  * The I2C controller the PMIC is on, a Synopsys DesignWare APB I2C core:
@@ -508,6 +512,7 @@ static void describe_framebuffer(void);
 static void probe_soc(void);
 static void prepare_reset_watchdog(const struct drv_fdt *fdt);
 static void arm_reset_watchdog(void);
+static void drain_console_uart(void);
 static void prepare_pmic_bus(const struct drv_fdt *fdt);
 static int configure_pmic_bus(void);
 static int read_pmic(uint32_t pmic_register, uint32_t *value);
@@ -799,6 +804,27 @@ kern_platform_reboot(
 
 	/* Halts in case the reset request returns; the watchdog then resets the SoC. */
 	hal_reset();
+	for (;;)
+		hal_halt();
+}
+
+/*
+ * Resets the machine after a panic: arms the watchdog as the fallback,
+ * then asks the firmware.  It takes no lock and writes no log.
+ */
+void
+kern_platform_panic_reset(
+	void)
+{
+	/* Lets the UART's FIFO send the last lines of the report before the reset cuts them. */
+	drain_console_uart();
+
+	/* Arms the fallback first: the firmware's call may never return. */
+	arm_reset_watchdog();
+
+	/* Halts with interrupts disabled in case the reset request returns; the watchdog then resets the SoC. */
+	hal_reset();
+	(void)hal_irq_disable();
 	for (;;)
 		hal_halt();
 }
@@ -1852,6 +1878,38 @@ prepare_reset_watchdog(
 
 	/* Succeeded: the reboot can arm the watchdog. */
 	reset_watchdog = mapped;
+}
+
+/*
+ * Waits a few milliseconds by the clock counter, so that the console UART's
+ * FIFO sends what the panic report wrote last.  Without a counter it does
+ * not wait.
+ */
+static void
+drain_console_uart(
+	void)
+{
+	uint64_t start;
+	uint64_t now;
+	uint64_t frequency;
+	uint64_t needed;
+
+	/* Without a counter there is nothing to time the wait with. */
+	start = 0U;
+	frequency = 0U;
+	if (!kern_rtc_read_counter(&start, &frequency) || frequency == 0U)
+		return;
+
+	/* Waits for VF2_PANIC_DRAIN_MS, and gives up if the counter stops answering. */
+	needed = frequency * VF2_PANIC_DRAIN_MS / 1000U;
+	for (;;) {
+		now = 0U;
+		if (!kern_rtc_read_counter(&now, &frequency) || frequency == 0U)
+			return;
+		if (now - start >= needed)
+			return;
+		hal_compiler_barrier();
+	}
 }
 
 /*

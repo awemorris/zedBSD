@@ -41,21 +41,22 @@
 #include <drivers/usb/usb-tt.h>
 #include <uapi/errno.h>
 #include <uapi/system.h>
-#include <kern/atomic.h>
-#include <kern/io-stats.h>
-#include <kern/sched.h>
-#include <kern/clock.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
-#include "kern/irq.h"
-#include "kern/sysctl.h"
-#include <kern/kcrt.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
-#include <kern/boot.h>
-#include <kern/platform.h>
-#include <kern/thread.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/io-stats.h>
+#include <drivers/kapi/clock.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/sysctl.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/system-event.h>
 #include <drivers/usb/usb-deadline.h>
 
 #define USB_REQ_GET_DESCRIPTOR 6U
@@ -519,7 +520,7 @@ drv_usb_init(
 
 	/* Seeds the random limits of the test and says that they are on. */
 	if (usb_timeout_test != 0U) {
-		usb_timeout_test_seed = (uint32_t)sched_ticks() | 1U;
+		usb_timeout_test_seed = (uint32_t)clock_ticks() | 1U;
 		kern_logf("usb: usb.timeout-test=1: every transfer time limit is 0 to %u ms\n", USB_TIMEOUT_TEST_MS);
 	}
 
@@ -1144,7 +1145,7 @@ drv_usb_trace_now_ns(
 	have = kern_rtc_read_counter(&counter, &frequency);
 	if (!have || frequency == 0U) {
 		/* Without a counter, the scheduler's ticks in nanoseconds. */
-		ticks = sched_ticks();
+		ticks = clock_ticks();
 		nanoseconds = kern_ticks_to_ns(ticks);
 		return nanoseconds;
 	}
@@ -2955,7 +2956,7 @@ urb_sync_sleep(
 	uint64_t wake;
 
 	/* No later than the bound, nor than the transfer's deadline. */
-	wake = sched_ticks() + kern_ms_to_ticks(USB_SYNC_SLEEP_MAX_MS);
+	wake = clock_ticks() + kern_ms_to_ticks(USB_SYNC_SLEEP_MAX_MS);
 	if (deadline != 0 && deadline < wake)
 		wake = deadline;
 
@@ -3009,7 +3010,7 @@ drv_usb_urb_wait(
 		return EINVAL;
 	deadline =
 		urb->timeout_ms
-			? sched_ticks() + kern_ms_to_ticks(urb->timeout_ms)
+			? clock_ticks() + kern_ms_to_ticks(urb->timeout_ms)
 			: 0;
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -3044,7 +3045,7 @@ drv_usb_urb_wait(
 		}
 
 		/* Checks the sched ticks result. */
-		if (deadline != 0 && sched_ticks() >= deadline) {
+		if (deadline != 0 && clock_ticks() >= deadline) {
 			/* Checks the operation status. */
 			error = urb_cancel_to(urb, DRV_USB_URB_TIMEOUT);
 			if (error == 0)
@@ -3057,13 +3058,13 @@ drv_usb_urb_wait(
 
 			/* Handles the cancel deadline condition. */
 			if (cancel_deadline == 0)
-				cancel_deadline = sched_ticks() +
+				cancel_deadline = clock_ticks() +
 				    kern_ms_to_ticks(USB_CANCEL_TIMEOUT_MS);
 
 			/* Checks the sched ticks result. */
-			if (sched_ticks() >= cancel_deadline)
+			if (clock_ticks() >= cancel_deadline)
 				return ETIMEDOUT;
-			sched_yield();
+			kern_thread_yield();
 			continue;
 		}
 
@@ -3097,7 +3098,7 @@ drv_usb_urb_drain(
 
 	/* Handles the timeout ms condition. */
 	if (timeout_ms != 0) {
-		now = sched_ticks();
+		now = clock_ticks();
 		ticks = kern_ms_to_ticks(timeout_ms);
 
 		deadline = UINT64_MAX - now < ticks ? UINT64_MAX : now + ticks;
@@ -3119,9 +3120,9 @@ drv_usb_urb_drain(
 			return 0;
 
 		/* Checks the sched ticks result. */
-		if (deadline != 0 && sched_ticks() >= deadline)
+		if (deadline != 0 && clock_ticks() >= deadline)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -3170,7 +3171,7 @@ drv_usb_urb_wait_reusable(
 						  DRV_USB_URB_PENDING;
 	     attempt++) {
 		(void)urb_cancel_to(u, DRV_USB_URB_TIMEOUT);
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Handles the sync buffer availability. */
@@ -4958,7 +4959,7 @@ usb_topology_lock(
 {
 	/* Continue while the operation condition remains true. */
 	while (!atomic_try_acquire_zero(&usb_topology_gate))
-		sched_yield();
+		kern_thread_yield();
 }
 
 /* Gives that lock back. */
@@ -4982,7 +4983,7 @@ device_begin_disconnect(
 		/* Continue while the operation condition remains true. */
 		while (atomic_load_acquire(&device->disconnect_barrier) !=
 		       USB_DISCONNECT_BARRIER_DONE)
-			sched_yield();
+			kern_thread_yield();
 
 		/* Returns the computed result. */
 		return;
@@ -5000,7 +5001,7 @@ device_begin_disconnect(
 	/* Process each remaining element. */
 	while ((atomic_load_acquire(&device->binding_transactions) &
 		USB_IO_GATE_COUNT_MASK) != 0)
-		sched_yield();
+		kern_thread_yield();
 
 	/*
 	 * A selection operation which entered before the lifecycle publication
@@ -5009,12 +5010,12 @@ device_begin_disconnect(
 	 * selection from racing detach or HCD quiesce.
 	 */
 	while (!atomic_try_acquire_zero(&device->selection_gate))
-		sched_yield();
+		kern_thread_yield();
 	io_gate_close(&device->submit_gate);
 	/* Process each remaining element. */
 	while ((atomic_load_acquire(&device->submit_gate) &
 		USB_IO_GATE_COUNT_MASK) != 0)
-		sched_yield();
+		kern_thread_yield();
 	atomic_store_release(&device->disconnect_barrier,
 			     USB_DISCONNECT_BARRIER_DONE);
 }
@@ -5136,7 +5137,7 @@ interface_binding_quiesce(
 	io_gate_close(&interface->binding_submitters);
 	while ((atomic_load_acquire(&interface->binding_submitters) &
 		USB_IO_GATE_COUNT_MASK) != 0)
-		sched_yield();
+		kern_thread_yield();
 
 	/* A successful class stop must leave no transfer/callback binding pins. */
 	error = interface->driver->quiesce(interface);
@@ -5170,7 +5171,7 @@ interface_binding_detach(
 	/* Process each remaining element. */
 	while ((atomic_load_acquire(&interface->binding_submitters) &
 		USB_IO_GATE_COUNT_MASK) != 0)
-		sched_yield();
+		kern_thread_yield();
 
 	/* Handles the detach availability. */
 	if (interface->driver->detach != NULL)
@@ -5266,7 +5267,7 @@ io_gate_close_wait(
 {
 	/* Continue while the operation condition remains true. */
 	while (io_gate_close_empty(gate) != 0)
-		sched_yield();
+		kern_thread_yield();
 }
 
 /* Closes the gate of a device that has no transfer inside it. */
@@ -6376,10 +6377,10 @@ static void
 usb_delay_ms(
 	uint64_t milliseconds)
 {
-	uint64_t deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	uint64_t deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 
 	/* Continue while the operation condition remains true. */
-	while (sched_ticks() < deadline)
+	while (clock_ticks() < deadline)
 		kern_compiler_barrier();
 }
 
@@ -8987,11 +8988,11 @@ usb_timeout_arm(
 	 * transfer and its limit race all the time.
 	 */
 	if (usb_timeout_test == 0U) {
-		when = sched_ticks() + kern_ms_to_ticks(urb->timeout_ms);
+		when = clock_ticks() + kern_ms_to_ticks(urb->timeout_ms);
 	} else {
 		usb_timeout_test_seed = usb_timeout_test_seed * 1103515245U + 12345U;
 		span = kern_ms_to_ticks(USB_TIMEOUT_TEST_MS) + 1U;
-		when = sched_ticks() + (uint64_t)((usb_timeout_test_seed >> 16) % span);
+		when = clock_ticks() + (uint64_t)((usb_timeout_test_seed >> 16) % span);
 	}
 
 	/*
@@ -9085,7 +9086,7 @@ usb_timeout_worker(
 		/* Takes the earliest expired entry, or sleeps until the next expiry. */
 		irq = spin_lock_irqsave(&usb_timeout_lock);
 
-		entry = drv_usb_deadline_take_expired(&usb_timeout_head, sched_ticks());
+		entry = drv_usb_deadline_take_expired(&usb_timeout_head, clock_ticks());
 		if (entry == NULL) {
 			/* Nothing expired: sleeps until the earliest entry, or until an insert wakes it. */
 			observed = waitq_sequence(&usb_timeout_waitq);
@@ -9184,7 +9185,7 @@ usb_timeout_fire(
 	/* Puts the entry back, in the same lock section, when the cancel was too early. */
 	if (verdict == DRV_USB_DEADLINE_REARM) {
 		urb->timeout_rearms++;
-		usb_timeout_insert_locked(urb, sched_ticks() + kern_ms_to_ticks(USB_TIMEOUT_REARM_MS));
+		usb_timeout_insert_locked(urb, clock_ticks() + kern_ms_to_ticks(USB_TIMEOUT_REARM_MS));
 	}
 
 	/* Counts what happened; only this thread writes the counts. */
@@ -9287,7 +9288,7 @@ device_control_lock(
 
 	/* Handles the timeout ms condition. */
 	if (timeout_ms != 0) {
-		now = sched_ticks();
+		now = clock_ticks();
 		ticks = kern_ms_to_ticks(timeout_ms);
 
 		deadline = UINT64_MAX - now < ticks ? UINT64_MAX : now + ticks;
@@ -9311,9 +9312,9 @@ device_control_lock(
 			return EBUSY;
 
 		/* Checks the sched ticks result. */
-		if (deadline != 0 && sched_ticks() >= deadline)
+		if (deadline != 0 && clock_ticks() >= deadline)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

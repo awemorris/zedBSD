@@ -33,10 +33,10 @@
 
 #include "drivers/platform/visionfive2/vf2-crg.h"
 #include "drivers/platform/visionfive2/vf2-syscon.h"
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /*

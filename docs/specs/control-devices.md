@@ -27,7 +27,7 @@ General rules:
 ## Text console: `/dev/console`
 
 Declared in [`<uapi/console.h>`](../../include/uapi/console.h), served by
-[`console.c`](../../src/drivers/generic/console.c) and
+[`console-device.c`](../../src/kern/tty/console-device.c) and
 [`tty.c`](../../src/kern/tty/tty.c). Reading, writing, polling and termios take the
 ordinary TTY path. The text display controls use ioctl group `'c'`:
 
@@ -93,7 +93,7 @@ it gets `EBUSY` and rejects operations the capabilities do not list.
 
 Declared in [`<uapi/system.h>`](../../include/uapi/system.h) and
 [`<uapi/mountinfo.h>`](../../include/uapi/mountinfo.h); group `'s'`; served by
-[`system-device.c`](../../src/drivers/generic/system-device.c). It exposes
+[`system-device.c`](../../src/kern/dev/system-device.c). It exposes
 ioctl operations rather than text. Access to the node does not authorise a
 privileged operation; each handler checks the caller.
 

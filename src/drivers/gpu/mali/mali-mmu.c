@@ -20,11 +20,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/mali/mali-private.h"
@@ -507,7 +507,7 @@ wait_slot_idle(
 
 	/* Reads, then sleeps a tick, until idle or the time is spent. */
 	base = MALI_AS_BASE + slot * MALI_AS_STRIDE;
-	deadline = sched_ticks() + kern_ms_to_ticks(SLOT_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(SLOT_WAIT_MS) + 1U;
 	for (;;) {
 		/* An idle slot takes the next command. */
 		status = mali_read32(device, base + MALI_AS_STATUS);
@@ -515,12 +515,12 @@ wait_slot_idle(
 			return 0;
 
 		/* The time is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
 		/* A millisecond before the next read. */
-		sched_sleep(now + kern_ms_to_ticks(MALI_MMU_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(MALI_MMU_POLL_MS));
 	}
 
 	/* Succeeded in waiting, but the slot stayed busy. */

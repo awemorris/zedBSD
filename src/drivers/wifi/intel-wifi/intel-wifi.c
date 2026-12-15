@@ -15,7 +15,7 @@
  */
 
 #include "intel-wifi-internal.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /*
  * The record types of the firmware file and of the PNVM file.

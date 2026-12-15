@@ -19,5 +19,6 @@
 #define CRON_SPOOL test_cron_spool
 #define CRON_ALLOW test_cron_allow
 #define CRON_DENY test_cron_deny
+#define CRONTAB_TMP_FALLBACK test_tmp_fallback
 #define main crontab_main
 #include "../userland/base/crontab/main.c"

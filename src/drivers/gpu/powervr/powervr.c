@@ -23,11 +23,11 @@
 
 #include "drivers/gpu/powervr/powervr.h"
 #include "drivers/gpu/powervr/powervr-private.h"
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/pmem.h>
-#include <kern/sysctl.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/sysctl.h>
 #include <uapi/errno.h>
 
 /*

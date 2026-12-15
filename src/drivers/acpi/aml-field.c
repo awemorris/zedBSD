@@ -12,7 +12,7 @@
  * buffer fields.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "aml-internal.h"

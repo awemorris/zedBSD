@@ -36,13 +36,13 @@
 #include <drivers/usb/usb-ccid.h>
 #include <drivers/usb/usb.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /* The most slots of one reader published, and how often the worker asks their state. */
@@ -301,7 +301,6 @@ usb_ccid_detach(
 {
 	struct usb_ccid *reader;
 	struct thread *worker;
-	unsigned state;
 	int error;
 
 	/* The reader the interface had. */
@@ -318,13 +317,8 @@ usb_ccid_detach(
 			return EBUSY;
 
 		/* Wakes the worker so it sees the stop request. */
-		sched_notify_task(worker->task);
-		for (;;) {
-			state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-			if (state == THREAD_ZOMBIE)
-				break;
-			sched_yield();
-		}
+		kern_thread_wakeup(worker);
+		kern_thread_wait_exit(worker);
 
 		/* Its end is collected. */
 		error = thread_wait(worker, NULL);
@@ -485,7 +479,7 @@ usb_ccid_worker(
 
 		/* The next round. */
 		if (!reader->stopping)
-			sched_sleep(sched_ticks() + kern_ms_to_ticks(USB_CCID_POLL_MS));
+			kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(USB_CCID_POLL_MS));
 	}
 }
 

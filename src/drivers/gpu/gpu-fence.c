@@ -12,10 +12,11 @@
  */
 
 #include <drivers/gpu/gpu-fence.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/poll.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/poll.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/handle.h>
 #include <uapi/errno.h>
 #include <stddef.h>
 

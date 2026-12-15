@@ -10,7 +10,7 @@
  */
 
 #include "intel-wifi-protocol.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /* One row of the command version table that the driver requires. */
 struct iwifi_required_version {

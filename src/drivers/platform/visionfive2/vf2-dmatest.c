@@ -23,12 +23,12 @@
 #include <drivers/platform/visionfive2/vf2-dmac.h>
 #include <drivers/platform/visionfive2/vf2-dmatest-core.h>
 #include <drivers/platform/visionfive2/vf2-dmatest.h>
-#include <kern/cdev.h>
-#include <kern/dcache.h>
-#include <kern/file.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/file.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 /* The device's number (a major of its own) and name. */
@@ -141,17 +141,17 @@ dmatest_read(
 		return -EBUSY;
 
 	/* Refuses a negative offset, letting the next reader in. */
-	if (file->f_offset < 0) {
+	if (cdev_file_offset(file) < 0) {
 		__atomic_store_n(&dmatest_busy, 0U, __ATOMIC_RELEASE);
 		return -EINVAL;
 	}
 
 	/* A read from the start runs a new check. */
-	if (file->f_offset == 0)
+	if (cdev_file_offset(file) == 0)
 		dmatest_length = run_check();
 
 	/* The part of the answer at the offset. */
-	offset = (uint64_t)file->f_offset;
+	offset = (uint64_t)cdev_file_offset(file);
 	length = dmatest_length;
 	chunk = 0;
 	if (offset < length) {
@@ -162,7 +162,7 @@ dmatest_read(
 	}
 
 	/* Moves the file's offset past the bytes read. */
-	file->f_offset = (off_t)(offset + chunk);
+	cdev_file_set_offset(file, (off_t)(offset + chunk));
 
 	/* Lets the next reader in. */
 	__atomic_store_n(&dmatest_busy, 0U, __ATOMIC_RELEASE);

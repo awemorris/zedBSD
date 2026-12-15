@@ -19,22 +19,21 @@
 #include <drivers/pci/pci-ahci.h>
 #include <drivers/pci/pci-ahci-protocol.h>
 #include <drivers/pci/pci.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/clock.h>
-#include <kern/disk.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/sysctl.h>
 
 #include <limits.h>
 #include <stddef.h>
 #include <uapi/errno.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
 
 /* PCI configuration space: the command register and the MSI capability. */
 #define AHCI_PCI_COMMAND		0x04U
@@ -1085,14 +1084,14 @@ ahci_delay_ms(
 	uint64_t now;
 
 	/* One extra tick covers the part of the current tick already gone. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 
 	/* Yields until the deadline passes. */
 	for (;;) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1109,7 +1108,7 @@ ahci_port_wait_clear(
 	uint32_t value;
 
 	/* Polls the register, yielding between reads, until the deadline. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (;;) {
 		/* Stops as soon as the bits read as zero. */
 		value = ahci_port_read(port, offset);
@@ -1117,12 +1116,12 @@ ahci_port_wait_clear(
 			return 0;
 
 		/* Gives up once the wait has run its course. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* The bits stayed set for the whole wait. */
@@ -1577,15 +1576,15 @@ ahci_bios_handoff(
 
 	/* A firmware that says it is busy gets up to two seconds more. */
 	if ((handoff & DRV_AHCI_BOHC_BB) != 0U) {
-		deadline = sched_ticks() + kern_ms_to_ticks(AHCI_HANDOFF_BUSY_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(AHCI_HANDOFF_BUSY_MS);
 		while ((handoff & DRV_AHCI_BOHC_BOS) != 0U) {
 			/* Stops waiting at the deadline. */
-			now = sched_ticks();
+			now = clock_ticks();
 			if (now >= deadline)
 				break;
 
 			/* Gives the CPU away, then looks at the handoff register again. */
-			sched_yield();
+			kern_thread_yield();
 			handoff = ahci_read(controller, DRV_AHCI_REG_BOHC);
 		}
 	}
@@ -1657,19 +1656,19 @@ ahci_hba_reset(
 	ahci_write(controller, DRV_AHCI_REG_GHC, control);
 
 	/* Waits up to a second for the reset to finish. */
-	deadline = sched_ticks() + kern_ms_to_ticks(AHCI_HBA_RESET_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(AHCI_HBA_RESET_MS) + 1U;
 	for (;;) {
 		control = ahci_read(controller, DRV_AHCI_REG_GHC);
 		if ((control & DRV_AHCI_GHC_HR) == 0U)
 			break;
 
 		/* An HBA still resetting at the deadline is given up. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* The reset can drop AHCI mode; it is set again, interrupt off. */
@@ -1889,14 +1888,14 @@ ahci_links_wait(
 	unsigned pending;
 
 	/* Sets the two deadlines the wait is judged against. */
-	now = sched_ticks();
+	now = clock_ticks();
 	absent_after = now + kern_ms_to_ticks(AHCI_LINK_ABSENT_MS) + 1U;
 	deadline = now + kern_ms_to_ticks(AHCI_LINK_UP_MS) + 1U;
 
 	/* Looks at every pending port until none is left or time runs out. */
 	for (;;) {
 		/* Looks at each port whose link is still undecided. */
-		now = sched_ticks();
+		now = clock_ticks();
 		pending = 0;
 		for (number = 0; number < DRV_AHCI_PORT_MAX; number++) {
 			port = controller->ports[number];
@@ -1926,7 +1925,7 @@ ahci_links_wait(
 			break;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1969,10 +1968,10 @@ ahci_devices_wait(
 	}
 
 	/* Waits until no linked device is busy, or the time runs out. */
-	deadline = sched_ticks() + kern_ms_to_ticks(AHCI_DEVICE_READY_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(AHCI_DEVICE_READY_MS) + 1U;
 	for (;;) {
 		/* Notes whether the wait has run out before this look. */
-		now = sched_ticks();
+		now = clock_ticks();
 		expired = 0;
 		if (now >= deadline)
 			expired = 1;
@@ -2010,7 +2009,7 @@ ahci_devices_wait(
 			break;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -2203,7 +2202,7 @@ ahci_port_comreset(
 	ahci_port_write(port, DRV_AHCI_PX_SCTL, control);
 
 	/* Waits up to a second for the link. */
-	deadline = sched_ticks() + kern_ms_to_ticks(AHCI_LINK_UP_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(AHCI_LINK_UP_MS) + 1U;
 	for (;;) {
 		detection = ahci_port_read(port, DRV_AHCI_PX_SSTS) &
 			    DRV_AHCI_PX_SSTS_DET_MASK;
@@ -2211,12 +2210,12 @@ ahci_port_comreset(
 			break;
 
 		/* A link that does not come back ends the recovery. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ENODEV;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Clears the link errors and waits for the device to be ready. */
@@ -2546,7 +2545,6 @@ ahci_port_wait_command(
 	uint32_t slot_mask,
 	unsigned timeout_ms)
 {
-	struct thread *thread;
 	uint64_t deadline;
 	uint64_t now;
 	uint64_t wake;
@@ -2562,16 +2560,13 @@ ahci_port_wait_command(
 	int idle;
 
 	/* Fixes the moment the command is given up on. */
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
 
 	/*
 	 * Early VFS discovery runs in CPU0's idle thread, which cannot sleep on
 	 * a wait queue (see nvme_io_wait_locked).  That context yields instead.
 	 */
-	idle = 1;
-	thread = thread_current();
-	if (thread != NULL && (thread->flags & THREAD_FLAG_IDLE) == 0U)
-		idle = 0;
+	idle = kern_thread_in_idle();
 
 	/*
 	 * Looks at the port, then sleeps or yields, until the command resolves.
@@ -2598,7 +2593,7 @@ ahci_port_wait_command(
 			break;
 
 		/* Aborts the command once its time has run out. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			state = drv_ahci_command_expire(state);
 			port->command_state = state;
@@ -2608,7 +2603,7 @@ ahci_port_wait_command(
 		/* Yields in the idle thread; sleeps up to the poll interval elsewhere. */
 		if (idle) {
 			spin_unlock_irqrestore(&port->state_lock, irq);
-			sched_yield();
+			kern_thread_yield();
 			irq = spin_lock_irqsave(&port->state_lock);
 		} else {
 			wake = now + kern_ms_to_ticks(AHCI_POLL_MS) + 1U;

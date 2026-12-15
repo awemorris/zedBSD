@@ -43,17 +43,18 @@
  */
 
 #include "drivers/platform/mac99/mac99-pmu.h"
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/input-device.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/input-device.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 #include <uapi/input.h>
-#include "kern/klog.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/input-capability.h"
+#include "drivers/kapi/sched-priority.h"
 
 /*
  * The VIA's registers, 0x200 bytes apart: port B, its direction, the
@@ -358,17 +359,17 @@ worker(
 			if ((level & GPIO_LEVEL) != 0)
 				pending = false;
 		}
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= last_ask + kern_ms_to_ticks(PMU_ASK_ANYWAY_MS))
 			pending = true;
 		if (pending) {
 			take_reports();
-			last_ask = sched_ticks();
+			last_ask = clock_ticks();
 		}
 
 		/* Sleeps to the next look. */
 		irq = spin_lock_irqsave(&sleep_lock);
-		sched_sleep_locked(sched_ticks() + kern_ms_to_ticks(PMU_POLL_MS), &sleep_lock);
+		kern_thread_sleep_until_locked(clock_ticks() + kern_ms_to_ticks(PMU_POLL_MS), &sleep_lock);
 		spin_unlock_irqrestore(&sleep_lock, irq);
 	}
 }

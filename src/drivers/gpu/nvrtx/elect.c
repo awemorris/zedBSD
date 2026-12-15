@@ -26,13 +26,13 @@
 #include <stdint.h>
 
 #include <drivers/pci/pci.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/sched.h>
-#include <kern/sysctl.h>
-#include <kern/thread.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/sysctl.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-private.h"
@@ -159,7 +159,6 @@ nvrtx_elect_offer(
 			return error;
 		}
 
-		thread->detached = 1;
 		elect_state.thread_made = 1;
 	}
 
@@ -178,7 +177,7 @@ nvrtx_elect_offer(
 
 	/* Starts the thread only now that its candidate is recorded. */
 	if (thread != NULL)
-		thread_start(thread);
+		kern_thread_start_detached(thread);
 
 	mutex_unlock(&elect_state.lock);
 

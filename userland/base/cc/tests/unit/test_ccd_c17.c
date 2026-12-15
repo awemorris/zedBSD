@@ -326,7 +326,7 @@ test_c17_defaults(void)
 
 	/* The other utilities keep their own standard. */
 	ccd_options_init(&options, CCD_UTILITY_CC, "cc");
-	CHECK_I64(options.standard, PP_STD_C89);
+	CHECK_I64(options.standard, PP_STD_C17);
 	ccd_options_free(&options);
 	ccd_options_init(&options, CCD_UTILITY_C99, "c99");
 	CHECK_I64(options.standard, PP_STD_C99);
@@ -349,8 +349,9 @@ test_c17_defaults(void)
 	/* An assembler source says so, a C source does not. */
 	CHECK_I64(expands_to(host_bin, "c17", "-x assembler-with-cpp", "__ASSEMBLER__\n", "\n1\n"), 1);
 
-	/* cc without a version stays C90: neither macro is defined. */
-	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
+	/* cc with -std=c89 is C90: neither macro is defined; without it cc is C17. */
+	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
+	CHECK_I64(expands_to(host_bin, "cc", "", "__STRICT_ANSI__ __STDC_VERSION__\n", "\n1 201710L\n"), 1);
 }
 
 /* Checks c17 standard restriction: -std= names C17 only (its four names), and a usage error ends the command with status 2; -ansi is C90 and is refused likewise. */

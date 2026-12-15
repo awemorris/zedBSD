@@ -22,7 +22,7 @@
 #include "memory.h"
 #include "mmio.h"
 #include "workarounds.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

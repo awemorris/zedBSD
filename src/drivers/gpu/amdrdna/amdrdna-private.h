@@ -19,9 +19,9 @@
 
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/waitq.h>
 
 #include "drivers/gpu/amdrdna/amdrdna-hw.h"
 #include "drivers/gpu/amdrdna/amdrdna-reset.h"
@@ -643,8 +643,11 @@ struct amdrdna_hotplug_work {
  * cursor's image are VRAM of the CPU's pool, the driver's for the GPU's
  * lifetime; the cursor has two image slots, so a new image is written
  * into the slot the cursor does not read (cursor_slot is the one it
- * reads).  These fields change in one stage at a time and afterwards
- * only under the node's display lock.
+ * reads).  paths holds the display paths of the board the video BIOS
+ * names (path_count of them), which stage A10 writes once and afterwards
+ * only the bring-up thread reads (the interrupt thread never does).
+ * These fields change in one stage at a time and afterwards only under the
+ * node's display lock.
  *
  * lock (an IRQ-safe spinlock, never held across a wait) guards what the
  * interrupt thread changes: the event counts, the refresh count built
@@ -674,6 +677,11 @@ struct amdrdna_display {
 	struct amdrdna_timing firmware_mode;
 	bool mode_known;
 	bool output_dark;
+	bool moved;		/* the output is no longer the firmware's (a monitor moved to another connector) */
+	uint32_t watched;		/* the hot-plug lines of the board's other outputs the driver listens to (bit n for line n) */
+	uint32_t others_connected;	/* the watched lines' levels, as their last interrupt left them */
+	struct amdrdna_output_path paths[AMDRDNA_VBIOS_CONNECTORS];
+	unsigned path_count;
 	struct mutex mode_lock;
 	struct mutex aux_lock;
 	struct amdrdna_dp_link link;
@@ -846,6 +854,7 @@ struct amdrdna_spaces {
 /*
  * What stage A10 read of the firmware's output's sink: whether it did,
  * the video BIOS's path of the output and the I2C line (1 to 6), the
+ * signal it is driven with and its hot-plug line, the
  * EDID's bytes and decode, how the video BIOS's own I2C read compared
  * (0 the same) and its instructions, a DisplayPort receiver's first
  * capability bytes and whether they were read, what they decode to (dp),
@@ -864,6 +873,8 @@ struct amdrdna_sink {
 	bool ready;
 	struct amdrdna_vbios_connector connector;
 	unsigned ddc_line;
+	unsigned kind;		/* the signal the sink is driven with (AMDRDNA_OUTPUT_*) */
+	unsigned hotplug;	/* the hot-plug line of its output */
 	uint8_t edid_bytes[AMDRDNA_EDID_BLOCKS * AMDRDNA_EDID_BLOCK_BYTES];
 	size_t edid_length;
 	struct amdrdna_edid edid;
@@ -880,6 +891,19 @@ struct amdrdna_sink {
 	bool carried[AMDRDNA_EDID_MODES];
 	unsigned usable_modes;
 	uint32_t pad_word;
+};
+
+/*
+ * Where an output is: its transmitter (the encoder back end and its PHY,
+ * 0 for A), its signal (AMDRDNA_OUTPUT_*) and its hot-plug line.  With
+ * tmds_by_edid an HDMI connector's sink whose EDID has no HDMI vendor
+ * block is driven as DVI.
+ */
+struct amdrdna_output_place {
+	unsigned transmitter;
+	unsigned kind;
+	unsigned hotplug;
+	bool tmds_by_edid;
 };
 
 /*
@@ -1744,6 +1768,39 @@ void
 amdrdna_mode_clock_levels(
 	struct amdrdna_device *device);
 
+/* Writes the back end's mode again after a transmitter routine when the output is a moved one (nothing for the firmware's). */
+void
+amdrdna_mode_back_mode(
+	struct amdrdna_device *device);
+
+/*
+ * Moves the stream's encoder front end from one back end to another: the
+ * front end's bit taken off old_back's sources (when old_back differs) and
+ * set on new_back's, and new_back's mode set for kind (DisplayPort SST,
+ * DVI or HDMI).  The caller holds the display's mode lock and has turned
+ * the old output off.
+ */
+void
+amdrdna_mode_move_encoder(
+	struct amdrdna_device *device,
+	unsigned front,
+	unsigned old_back,
+	unsigned new_back,
+	unsigned kind);
+
+/*
+ * Initialises a transmitter (its PHY) by the video BIOS's routine, as a
+ * driver does for every output at start: the connector object, the
+ * hot-plug line (0 for the first) and four lanes.  Returns 0 or the
+ * routine's error.
+ */
+int
+amdrdna_mode_transmitter_init(
+	struct amdrdna_device *device,
+	unsigned transmitter,
+	uint32_t connector_object,
+	unsigned hotplug);
+
 int
 amdrdna_mode_plan_lifted(
 	struct amdrdna_device *device,
@@ -1829,6 +1886,33 @@ int
 amdrdna_a10_sink(
 	struct amdrdna_device *device);
 
+/*
+ * Readies a TMDS stream at pixel_khz after the encoder's routine and
+ * before the transmitter comes on: the front end's HDMI_CONTROL scramble
+ * bits (both cleared for DVI, hdmi false), then for HDMI the sink's SCDC
+ * (when the sink has one; a failed write is tried once more).  Returns 0,
+ * EINVAL when the sink cannot take the clock, or the I2C error of an SCDC
+ * write a clock over 340 MHz needs.
+ */
+int
+amdrdna_hdmi_ready(
+	struct amdrdna_device *device,
+	const struct amdrdna_sink *sink,
+	unsigned front,
+	uint32_t pixel_khz,
+	bool hdmi);
+
+/*
+ * After the transmitter came on: reads the sink's SCDC back and marks a
+ * line with the front end's HDMI_CONTROL (only when the sink has SCDC).
+ */
+void
+amdrdna_hdmi_note(
+	struct amdrdna_device *device,
+	const struct amdrdna_sink *sink,
+	unsigned front,
+	uint32_t pixel_khz);
+
 const struct amdrdna_sink *
 amdrdna_sink_ready(
 	const struct amdrdna_device *device);
@@ -1860,6 +1944,17 @@ amdrdna_sink_check(
 int
 amdrdna_sink_read(
 	struct amdrdna_device *device,
+	struct amdrdna_sink *sink);
+
+/*
+ * Reads the sink of an output into a record, which is not published, as
+ * amdrdna_sink_read() does for the firmware's output.  The bring-up thread
+ * calls it.  Returns 0, or the error of the step that failed.
+ */
+int
+amdrdna_sink_read_at(
+	struct amdrdna_device *device,
+	const struct amdrdna_output_place *place,
 	struct amdrdna_sink *sink);
 
 int
@@ -2064,6 +2159,17 @@ amdrdna_display_topology_move(
 
 bool
 amdrdna_display_sense(
+	struct amdrdna_device *device);
+
+/*
+ * Arms the hot-plug interrupts for the output's line (with the short pulses
+ * of a DisplayPort output) and for every other display path's line (plugs
+ * and unplugs only), reading their levels, and disarms a line it no longer
+ * listens to.  The bring-up thread calls it after stage A10, after a reset
+ * and after the output moved.
+ */
+void
+amdrdna_display_watch(
 	struct amdrdna_device *device);
 
 bool

@@ -82,7 +82,7 @@ static void journal_file(struct image *im, uint32_t ino, uint32_t blocks);
 
 /*
  * The batched journal the kernel keeps in the root directory's
- * `.ufs-journal` (src/drivers/fs/ufs.c): the name, the magic numbers of
+ * `.ufs-journal` (src/kern/fs/ufs.c): the name, the magic numbers of
  * its header and of the superblock's locator, their version, where the
  * locator lives, the header's fixed bytes and extent entries, and the
  * fewest blocks a journal is made with.

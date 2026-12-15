@@ -24,7 +24,7 @@
 
 #include "drivers/platform/rpi-common/rpi-sdio.h"
 #include "drivers/platform/rpi4/rpi4-board.h"
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 #include <uapi/errno.h>
 
 /* The commands of an I/O card. */

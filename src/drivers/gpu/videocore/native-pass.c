@@ -8,7 +8,7 @@
 /* Independent 4.2 pass serialization uses fixed packet fields and native workarounds; allocation, cache management and launch belong to the job owner. */
 #include <stdbool.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/native-pass.h"

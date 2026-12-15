@@ -12,14 +12,14 @@
 #include <drivers/generic/dma.h>
 #include <drivers/generic/dma-range.h>
 #include <uapi/errno.h>
-#include <kern/io-stats.h>
-#include <kern/cache-memory.h>
-#include <kern/lock.h>
+#include <drivers/kapi/io-stats.h>
+#include <drivers/kapi/cache-memory.h>
+#include <drivers/kapi/lock.h>
 #include <limits.h>
-#include <kern/pmem.h>
-#include "kern/kmem.h"
-#include "kern/panic.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/pmem.h>
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/panic.h"
+#include <drivers/kapi/kcrt.h>
 
 /*
  * One coherent allocation of a DMA device.
@@ -61,15 +61,6 @@ struct drv_dma_vector {
 	unsigned count;
 	struct drv_dma_segment segments[DRV_DMA_VECTOR_MAX_SEGMENTS];
 };
-
-/*
- * Weak
- */
-extern int cache_memory_reserve(enum cache_memory_kind, size_t, int) __attribute__((weak));
-extern void cache_memory_commit(enum cache_memory_kind, size_t) __attribute__((weak));
-extern void cache_memory_cancel(enum cache_memory_kind, size_t) __attribute__((weak));
-extern void cache_memory_release(enum cache_memory_kind, size_t) __attribute__((weak));
-extern size_t cache_memory_reclaim(size_t) __attribute__((weak));
 
 /*
  * Uncached views for devices that do not snoop the CPU caches.
@@ -501,20 +492,17 @@ drv_dma_alloc_coherent(
 	}
 
 	/* Accounts mandatory backing before publishing device ownership. */
-	if (cache_memory_reserve != NULL) {
-		/* Checks the cache memory reserve result. */
-		if (cache_memory_reserve(CACHE_MEMORY_DMA,
-					 allocation->memory.size, 0) != 0) {
-			/* Gives the unaccounted memory back; failing to is fatal. */
-			error = allocation_release(device, allocation);
-			if (error != 0)
-				__builtin_trap();
-			kern_free(allocation);
-			device_operation_end(device);
+	/* Checks the cache memory reserve result. */
+	if (cache_memory_reserve(CACHE_MEMORY_DMA, allocation->memory.size, 0) != 0) {
+		/* Gives the unaccounted memory back; failing to is fatal. */
+		error = allocation_release(device, allocation);
+		if (error != 0)
+			__builtin_trap();
+		kern_free(allocation);
+		device_operation_end(device);
 
-			/* Failed. */
-			return ENOMEM;
-		}
+		/* Failed. */
+		return ENOMEM;
 	}
 
 	/* Handles the device condition. */
@@ -527,9 +515,8 @@ drv_dma_alloc_coherent(
 		if (error != 0)
 			__builtin_trap();
 
-		/* Handles the cache memory cancel availability. */
-		if (cache_memory_cancel != NULL)
-			cache_memory_cancel(CACHE_MEMORY_DMA, allocation_bytes);
+		/* Gives the accounted memory back. */
+		cache_memory_cancel(CACHE_MEMORY_DMA, allocation_bytes);
 		kern_free(allocation);
 		device_operation_end(device);
 
@@ -549,9 +536,8 @@ drv_dma_alloc_coherent(
 	buffer->private_data[0] = (uintptr_t)allocation;
 	buffer->private_data[1] = 0;
 
-	/* Handles the cache memory commit availability. */
-	if (cache_memory_commit != NULL)
-		cache_memory_commit(CACHE_MEMORY_DMA, allocation->memory.size);
+	/* Commits the accounted memory. */
+	cache_memory_commit(CACHE_MEMORY_DMA, allocation->memory.size);
 	io_stats_record(IO_DMA_ALLOC, allocation->memory.size);
 	device_operation_end(device);
 
@@ -603,11 +589,8 @@ drv_dma_free_coherent(
 		/* Removes the view and returns the memory. */
 		release_error = allocation_release(device, allocation);
 		if (release_error == 0) {
-			/* Handles the cache memory release availability. */
-			if (cache_memory_release != NULL) {
-				cache_memory_release(CACHE_MEMORY_DMA,
-						     released_size);
-			}
+			/* Releases the accounted memory. */
+			cache_memory_release(CACHE_MEMORY_DMA, released_size);
 
 			io_stats_record(IO_DMA_FREE, released_size);
 		} else {
@@ -901,23 +884,18 @@ drv_dma_vector_create(
 	if (error != 0)
 		goto fail;
 
-	/* Handles the cache memory reserve availability. */
-	if (cache_memory_reserve != NULL) {
-		/* Checks the operation status. */
-		error = cache_memory_reserve(CACHE_MEMORY_DMA, vector->charged,
-					     0);
-		if (error != 0)
-			goto fail;
-	}
+	/* Accounts the backing. */
+	error = cache_memory_reserve(CACHE_MEMORY_DMA, vector->charged, 0);
+	if (error != 0)
+		goto fail;
 
 	/* Handles the device condition. */
 	irq = spin_lock_irqsave(&device->lock);
 	if (device->destroying || device->vector_count == UINT_MAX) {
 		spin_unlock_irqrestore(&device->lock, irq);
 
-		/* Handles the cache memory cancel availability. */
-		if (cache_memory_cancel != NULL)
-			cache_memory_cancel(CACHE_MEMORY_DMA, vector->charged);
+		/* Gives the accounted memory back. */
+		cache_memory_cancel(CACHE_MEMORY_DMA, vector->charged);
 		error = EBUSY;
 		goto fail;
 	}
@@ -926,9 +904,8 @@ drv_dma_vector_create(
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
-	/* Handles the cache memory commit availability. */
-	if (cache_memory_commit != NULL)
-		cache_memory_commit(CACHE_MEMORY_DMA, vector->charged);
+	/* Commits the accounted memory. */
+	cache_memory_commit(CACHE_MEMORY_DMA, vector->charged);
 	io_stats_record(IO_DMA_ALLOC, vector->charged);
 	*result = vector;
 	device_operation_end(device);
@@ -982,9 +959,8 @@ drv_dma_vector_free(
 		return error;
 	}
 
-	/* Handles the cache memory release availability. */
-	if (cache_memory_release != NULL)
-		cache_memory_release(CACHE_MEMORY_DMA, vector->charged);
+	/* Releases the accounted memory. */
+	cache_memory_release(CACHE_MEMORY_DMA, vector->charged);
 	io_stats_record(IO_DMA_FREE, vector->charged);
 	irq = spin_lock_irqsave(&device->lock);
 

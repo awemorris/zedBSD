@@ -21,7 +21,7 @@
 #include "vk-heap.h"
 #include "vk-internal.h"
 #include "vk-state.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../memory.h"
@@ -29,10 +29,10 @@
 #include "../session.h"
 #include "../worker.h"
 
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

@@ -35,7 +35,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `command` | Base | builtin | supported | H | shell built-in; shell case(s) b31 as expected |
 | `compress` | XSI | dir | partial | O | userland/base/compress/main.c: the option string is `b:cfv`; `-d`, `-g` and `-m algo` of the Issue 8 synopsis are missing (`uncompress` and `zcat` exist as the same program under other names) |
 | `cp` | Base | dir | supported | P | installed |
-| `crontab` | UP | dir | partial | R | userland/base/crontab/main.c accepts a file operand, `-l` and `-r`; `-e` (edit) is not provided |
+| `crontab` | UP | dir | supported | R | userland/base/crontab/main.c accepts a file operand, `-e`, `-l` and `-r`; `-e` runs the editor named by `EDITOR` (`vi` when unset) |
 | `csplit` | Base | dir | supported | P | installed |
 | `ctags` | Base | none | missing | P | no program or built-in of this name |
 | `cut` | Base | dir | supported | P | installed |
@@ -50,7 +50,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `echo` | Base | dir+builtin | supported | H | installed; shell case(s) b49 as expected |
 | `ed` | Base | dir | supported | P | installed |
 | `env` | Base | dir | supported | P | installed |
-| `ex` | UP | none | partial | P | `ex.c` is the line-mode part of `vi` (userland/base/vi); the package defines only `vi`, no `ex` command; required by the UP option (`_POSIX2_UPE` is -1) |
+| `ex` | UP | dir | partial | P | the package `userland/base/ex` builds `ex` from the sources of `userland/base/vi`; the edit options, `EXINIT`, `.exrc`, `map`, `abbreviate`, `preserve` and `recover` are implemented, but `tag` and `-t` are not (they need `ctags`, which is missing) |
 | `expand` | Base | dir | supported | P | installed |
 | `expr` | Base | dir | supported | P | installed |
 | `false` | Base | dir+builtin | supported | H | installed; shell case(s) b47 as expected |
@@ -167,7 +167,17 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `yacc` | CD | none | n/a | P | no program or built-in of this name; the option is reported unsupported (`_POSIX2_C_DEV` is -1) |
 | `zcat` | XSI | dir | supported | O | userland/base/compress/main.c: no options, as in the synopsis |
 
-Summary of the 155 utilities: 1 missing, 9 n/a, 9 partial, 136 supported.
+Summary of the 155 utilities: 1 missing, 9 n/a, 8 partial, 137 supported.
+
+### Collating sequence
+
+The utilities that order or compare text by the collating sequence of `LC_COLLATE` call `setlocale(LC_ALL, "")` at start and compare with `strcoll`, so that the order follows the locale named by `LANG` or `LC_*` (in the `C` locale it is the byte order). Read in the source:
+
+- `sort` (the text keys, after `-d`, `-f` and `-i` have dropped or folded characters; the numeric, month and version keys and the final whole-line tie-break are unchanged), `join` (the keys), `comm`, `expr` (`<`, `>` and the other string comparisons) and `awk` (`<`, `<=`, `>`, `>=`, `==` and `!=` of two strings; a comparison of two numbers or numeric strings is numeric).
+- `ls` orders names with `strcoll` and, where that finds them equal, by byte. It sets `LC_CTYPE` to `C.UTF-8` and `LC_COLLATE` from the environment, because `strcoll` decodes UTF-8 only when `LC_CTYPE` says so.
+- `test` and `[` (the shell's built-in and `/bin/test` share one source): `<` and `>` use `strcoll`; `=` and `!=` compare bytes.
+
+Not changed, so still in byte order: `diff -r` (the order of the names in a directory), `asort` and `asorti` of `awk` (gawk extensions), and `make`'s `$(sort)`. `uniq` was not read against its reference page and is not changed. The shell reads `LANG` and `LC_*` once at start (see [shell.md](shell.md#pattern-matching-and-collation)).
 
 Programs of `userland/base` that the standard does not list (`ifconfig`, `mount`, `top`, ...) are zedBSD's own and are not part of this comparison.
 

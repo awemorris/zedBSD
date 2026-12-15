@@ -1333,7 +1333,7 @@ waitq_wake_all(
 
 /* The scheduler's clock. */
 uint64_t
-sched_ticks(
+clock_ticks(
 	void)
 {
 	/* The simulated ticks. */

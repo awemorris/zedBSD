@@ -396,7 +396,7 @@ i915_ktest_waitq_deadline(
 	/* Sleeps on a queue nobody wakes, until the deadline 200 ms away. */
 	spin_init(&lock, LOCK_RANK_DEVICE, "ktest-k0");
 	waitq_init(&queue, "ktest-k0");
-	start_tick = sched_ticks();
+	start_tick = clock_ticks();
 	deadline = drv_i915_ktest_deadline_ms(200U);
 	enabled = spin_lock_irqsave(&lock);
 
@@ -406,7 +406,7 @@ i915_ktest_waitq_deadline(
 	spin_unlock_irqrestore(&lock, enabled);
 
 	/* Logs when the sleep ended against its deadline. */
-	end_tick = sched_ticks();
+	end_tick = clock_ticks();
 	kern_logf("i915: ktest K0 native-waitq start=%llu deadline=%llu end=%llu rc=%d\n",
 		  (unsigned long long)start_tick,
 		  (unsigned long long)deadline,
@@ -959,11 +959,11 @@ i915_ktest_usleep_range(
 	frequency = 0U;
 	frequency_after = 0U;
 	corun_before = i915_ktest_corun_counter;
-	tick_before = sched_ticks();
+	tick_before = clock_ticks();
 	(void)kern_rtc_read_counter(&counter_before, &frequency);
 	kern_usleep_range(20000U, 25000U);
 	(void)kern_rtc_read_counter(&counter_after, &frequency_after);
-	tick_after = sched_ticks();
+	tick_after = clock_ticks();
 	corun_after = i915_ktest_corun_counter;
 	i915_ktest_corun_stop = 1;
 
@@ -1222,8 +1222,7 @@ i915_ktest_spawn_detached(
 		return error;
 
 	/* Nobody joins it, so it reclaims itself; then it starts. */
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the thread runs. */
 	return 0;

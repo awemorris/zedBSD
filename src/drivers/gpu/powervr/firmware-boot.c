@@ -23,17 +23,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/sysctl.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/sysctl.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/powervr-private.h"
@@ -1401,14 +1401,14 @@ wait_started(
 			break;
 
 		/* The bound is spent without the flag. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			kern_logf("powervr: firmware: boot timed out waiting for the started flag (0x%x)\n", (unsigned)started);
 			return ETIMEDOUT;
 		}
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(BOOT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(BOOT_POLL_MS));
 	}
 
 	/* What the firmware wrote at its start: the flag, its time, and the identities it filled. */
@@ -1557,7 +1557,7 @@ wait_register(
 			break;
 
 		/* The bound is spent without the bits. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			kern_logf("powervr: firmware: stop timed out waiting for register 0x%x (0x%llx, mask 0x%llx)\n",
 				  (unsigned)offset, (unsigned long long)current, (unsigned long long)mask);
@@ -1565,7 +1565,7 @@ wait_register(
 		}
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(BOOT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(BOOT_POLL_MS));
 	}
 
 	/* Succeeded: the register reads as asked. */
@@ -1656,7 +1656,7 @@ ms_deadline(
 		ticks = 1;
 
 	/* Succeeded: the deadline. */
-	return sched_ticks() + ticks;
+	return clock_ticks() + ticks;
 }
 
 /*
@@ -1683,11 +1683,11 @@ measure_core_clock(
 	uint64_t rate;
 
 	/* The timer and the scheduler's clock, a second apart. */
-	began = sched_ticks();
+	began = clock_ticks();
 	first = powervr_read64(core, CORE_TIMER_REGISTER) & CORE_TIMER_MASK;
-	sched_sleep(began + kern_ms_to_ticks(CORE_TIMER_MS));
+	kern_thread_sleep_until(began + kern_ms_to_ticks(CORE_TIMER_MS));
 	last = powervr_read64(core, CORE_TIMER_REGISTER) & CORE_TIMER_MASK;
-	ended = sched_ticks();
+	ended = clock_ticks();
 
 	/* The core clocks over the time that passed. */
 	ticks = ended - began;
@@ -1706,7 +1706,7 @@ step_start(
 	const char *name)
 {
 	/* The tick first, so the thread that reports never sees a name with an old tick. */
-	__atomic_store_n(&step_began, sched_ticks(), __ATOMIC_RELEASE);
+	__atomic_store_n(&step_began, clock_ticks(), __ATOMIC_RELEASE);
 	__atomic_store_n(&step_name, name, __ATOMIC_RELEASE);
 	if (POWERVR_DEBUG)
 		kern_logf("powervr: firmware: %s start\n", name);
@@ -1722,7 +1722,7 @@ step_done(
 	unsigned milliseconds;
 
 	/* The time the step took. */
-	ticks = sched_ticks() - __atomic_load_n(&step_began, __ATOMIC_ACQUIRE);
+	ticks = clock_ticks() - __atomic_load_n(&step_began, __ATOMIC_ACQUIRE);
 	milliseconds = (unsigned)kern_ticks_to_ms(ticks);
 	__atomic_store_n(&step_name, (const char *)NULL, __ATOMIC_RELEASE);
 
@@ -1756,12 +1756,12 @@ watch_thread(
 	reported = 0;
 	while (!__atomic_load_n(&stage_ended, __ATOMIC_ACQUIRE)) {
 		/* Sleeps a second. */
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(1000U));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(1000U));
 
 		/* A step that has run past the next report time is named. */
 		name = __atomic_load_n(&step_name, __ATOMIC_ACQUIRE);
 		began = __atomic_load_n(&step_began, __ATOMIC_ACQUIRE);
-		now = sched_ticks();
+		now = clock_ticks();
 		if (name == NULL || now - began < interval) {
 			reported = 0;
 			continue;

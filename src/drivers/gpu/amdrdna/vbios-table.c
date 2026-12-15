@@ -191,9 +191,18 @@ static const uint16_t command_entries[AMDRDNA_VBIOS_COMMAND_COUNT] = {
  * displayobjectinfo; struct display_object_info_table_v1_4,
  * struct atom_display_object_path_v2, struct atom_common_record_header,
  * enum atom_object_record_type_id: ATOM_I2C_RECORD_TYPE 1,
- * ATOM_HPD_INT_RECORD_TYPE 2, ATOM_RECORD_END_TYPE 0xFF;
- * struct atom_i2c_record, struct atom_hpd_int_record,
- * struct atom_gpio_pin_assignment, struct atom_gpio_pin_lut_v2_1).
+ * ATOM_HPD_INT_RECORD_TYPE 2, ATOM_ENCODER_CAP_RECORD_TYPE 20,
+ * ATOM_RECORD_END_TYPE 0xFF; struct atom_i2c_record,
+ * struct atom_hpd_int_record, struct atom_encoder_caps_record
+ * (ATOM_ENCODER_CAP_RECORD_HDMI6Gbps_EN 0x04),
+ * struct atom_gpio_pin_assignment: data_a_reg_index, gpio_bitshift;
+ * struct atom_gpio_pin_lut_v2_1).
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/bios/bios_parser2.c
+ * (bios_parser_get_encoder_cap_info, get_encoder_cap_record: the
+ * encoder's records are read for a path table of content revision 4
+ * only, and a path without a capability record keeps the permission).
  */
 #define DATA_PINS			12U
 #define DATA_PATHS			22U
@@ -203,14 +212,21 @@ static const uint16_t command_entries[AMDRDNA_VBIOS_COMMAND_COUNT] = {
 #define PATH_CONNECTOR_AT		0U
 #define PATH_RECORDS_AT			2U
 #define PATH_ENCODER_AT			4U
+#define PATH_ENCODER_RECORDS_AT		8U
+#define PATHS_CONTENT_CAPS		4U
 #define RECORD_TYPE_AT			0U
 #define RECORD_SIZE_AT			1U
 #define RECORD_VALUE_AT			2U
 #define RECORD_I2C			1U
 #define RECORD_HOTPLUG			2U
+#define RECORD_CAPS			20U
+#define RECORD_CAPS_AT			2U
+#define RECORD_CAPS_BYTES		6U
+#define CAPS_HDMI_6G			0x00000004U
 #define RECORD_END			0xffU
 #define PIN_BYTES			8U
 #define PIN_REGISTER_AT			0U
+#define PIN_SHIFT_AT			4U
 #define PIN_IDENTIFIER_AT		6U
 
 /*
@@ -251,7 +267,10 @@ static int find_table(const uint8_t *image, size_t length, uint16_t list, unsign
 static unsigned encoder_transmitter(uint16_t object);
 static enum amdrdna_connector_kind connector_kind(uint16_t object);
 static void read_path_records(const uint8_t *image, size_t length, size_t first, size_t end, struct amdrdna_vbios_connector *connector);
-static uint32_t pin_register(const uint8_t *image, size_t length, uint16_t pins, uint8_t identifier);
+static void pin_entry(const uint8_t *image, size_t length, uint16_t pins, uint8_t identifier, uint32_t *pad_register, uint8_t *shift);
+static void read_encoder_records(const uint8_t *image, size_t length, size_t first, size_t end, struct amdrdna_vbios_connector *connector);
+static int find_paths(const uint8_t *image, size_t length, const struct amdrdna_vbios_info *info, uint16_t *paths, uint8_t *content, unsigned *count, uint16_t *pins);
+static void read_path(const uint8_t *image, size_t length, uint16_t paths, uint16_t pins, uint8_t content, size_t path, struct amdrdna_vbios_connector *connector);
 static void read_firmware(const uint8_t *image, struct amdrdna_vbios_info *info);
 static void read_reserve(const uint8_t *image, struct amdrdna_vbios_info *info);
 static void read_power(const uint8_t *image, struct amdrdna_vbios_info *info);
@@ -545,35 +564,20 @@ amdrdna_vbios_connector(
 {
 	uint16_t paths;
 	uint16_t pins;
-	uint16_t table_length;
-	uint8_t format;
 	uint8_t content;
 	unsigned count;
 	unsigned index;
 	unsigned found;
 	size_t path;
-	size_t records;
 	int error;
 
 	/* Nothing found yet. */
-	connector->connector_object = 0U;
-	connector->kind = AMDRDNA_CONNECTOR_OTHER;
-	connector->encoder_object = 0U;
-	connector->transmitter = AMDRDNA_TRANSMITTER_NONE;
-	connector->ddc_identifier = 0U;
-	connector->ddc_pad_register = 0U;
-	connector->hotplug_pin = 0U;
+	read_path(image, length, 0U, 0U, 0U, 0U, connector);
 
 	/* The path table, and its paths inside it. */
-	error = find_table(image, length, info->data_list, DATA_PATHS, &paths, &format, &content);
+	error = find_paths(image, length, info, &paths, &content, &count, &pins);
 	if (error != 0)
-		return ENOENT;
-	table_length = amdrdna_le16(image, paths + COMMON_LENGTH_AT);
-	if ((size_t)paths + PATHS_FIRST_AT > length || table_length < PATHS_FIRST_AT)
-		return EINVAL;
-	count = image[paths + PATHS_COUNT_AT];
-	if ((size_t)PATHS_FIRST_AT + (size_t)count * PATH_BYTES > table_length)
-		return EINVAL;
+		return error;
 
 	/* The path of the transmitter. */
 	path = 0U;
@@ -586,24 +590,166 @@ amdrdna_vbios_connector(
 	if (index >= count)
 		return ENOENT;
 
+	/* Its connector, encoder and records. */
+	read_path(image, length, paths, pins, content, path, connector);
+
+	/* Succeeded: the path is described. */
+	return 0;
+}
+
+/*
+ * Lists the display paths whose encoder is a transmitter, in the path
+ * table's order (the board's order), each as amdrdna_vbios_connector()
+ * describes one, with its hot-plug pin's register and bit and its HDMI
+ * 6 Gbps permission.  At most max paths are listed.
+ *
+ * Returns 0 with *count set (0 when the image has no path of a
+ * transmitter), ENOENT when the image has no path table, or EINVAL for a
+ * path table that runs past the image.
+ *
+ * Values referenced and Procedure referenced: as the display paths above.
+ */
+int
+amdrdna_vbios_connectors(
+	const uint8_t *image,
+	size_t length,
+	const struct amdrdna_vbios_info *info,
+	struct amdrdna_vbios_connector *list,
+	unsigned max,
+	unsigned *count)
+{
+	uint16_t paths;
+	uint16_t pins;
+	uint8_t content;
+	unsigned total;
+	unsigned index;
+	unsigned listed;
+	size_t path;
+	int error;
+
+	/* Nothing listed yet. */
+	*count = 0U;
+
+	/* The path table, and its paths inside it. */
+	error = find_paths(image, length, info, &paths, &content, &total, &pins);
+	if (error != 0)
+		return error;
+
+	/* Each path of a transmitter, up to the room there is. */
+	listed = 0U;
+	for (index = 0U; index < total && listed < max; index++) {
+		path = (size_t)paths + PATHS_FIRST_AT + (size_t)index * PATH_BYTES;
+		if (encoder_transmitter(amdrdna_le16(image, path + PATH_ENCODER_AT)) == AMDRDNA_TRANSMITTER_NONE)
+			continue;
+		read_path(image, length, paths, pins, content, path, &list[listed]);
+		listed++;
+	}
+
+	/* Succeeded: the paths are listed. */
+	*count = listed;
+	return 0;
+}
+
+/*
+ * Finds the path table and checks its paths lie inside it: where it is,
+ * its content revision, how many paths it holds and the pin table (0 when
+ * the image has none).
+ *
+ * Returns 0, ENOENT when the image has no path table (or one that runs
+ * past the image) or EINVAL for a table whose paths run past its length.
+ */
+static int
+find_paths(
+	const uint8_t *image,
+	size_t length,
+	const struct amdrdna_vbios_info *info,
+	uint16_t *paths,
+	uint8_t *content,
+	unsigned *count,
+	uint16_t *pins)
+{
+	uint16_t table_length;
+	uint8_t format;
+	uint8_t pin_format;
+	uint8_t pin_content;
+	int error;
+
+	/* The path table, and its paths inside it. */
+	error = find_table(image, length, info->data_list, DATA_PATHS, paths, &format, content);
+	if (error != 0)
+		return ENOENT;
+	table_length = amdrdna_le16(image, *paths + COMMON_LENGTH_AT);
+	if ((size_t)*paths + PATHS_FIRST_AT > length || table_length < PATHS_FIRST_AT)
+		return EINVAL;
+	*count = image[*paths + PATHS_COUNT_AT];
+	if ((size_t)PATHS_FIRST_AT + (size_t)*count * PATH_BYTES > table_length)
+		return EINVAL;
+
+	/* The pin table, when the image has one. */
+	error = find_table(image, length, info->data_list, DATA_PINS, pins, &pin_format, &pin_content);
+	if (error != 0)
+		*pins = 0U;
+
+	/* Succeeded: the table is located. */
+	return 0;
+}
+
+/*
+ * Reads one path of the path table at path into connector: its connector
+ * and encoder, its records, the pin table's pad of its I2C line and of its
+ * hot-plug pin, and its encoder's capability record.  With no table
+ * (paths 0) it leaves connector as an empty path.
+ */
+static void
+read_path(
+	const uint8_t *image,
+	size_t length,
+	uint16_t paths,
+	uint16_t pins,
+	uint8_t content,
+	size_t path,
+	struct amdrdna_vbios_connector *connector)
+{
+	size_t records;
+	size_t table_end;
+	uint8_t unused;
+
+	/* Nothing found yet; HDMI 6 Gbps is allowed until a record says otherwise. */
+	connector->connector_object = 0U;
+	connector->kind = AMDRDNA_CONNECTOR_OTHER;
+	connector->encoder_object = 0U;
+	connector->transmitter = AMDRDNA_TRANSMITTER_NONE;
+	connector->ddc_identifier = 0U;
+	connector->ddc_pad_register = 0U;
+	connector->hotplug_pin = 0U;
+	connector->hotplug_pad_register = 0U;
+	connector->hotplug_shift = 0U;
+	connector->hdmi_6g = true;
+	if (paths == 0U)
+		return;
+
 	/* Its connector and encoder. */
+	table_end = (size_t)paths + amdrdna_le16(image, paths + COMMON_LENGTH_AT);
 	connector->connector_object = amdrdna_le16(image, path + PATH_CONNECTOR_AT);
 	connector->kind = connector_kind(connector->connector_object);
 	connector->encoder_object = amdrdna_le16(image, path + PATH_ENCODER_AT);
-	connector->transmitter = transmitter;
+	connector->transmitter = encoder_transmitter(connector->encoder_object);
 
 	/* The connector's records (relative to the table), inside the table. */
 	records = (size_t)amdrdna_le16(image, path + PATH_RECORDS_AT);
 	if (records != 0U)
-		read_path_records(image, length, (size_t)paths + records, (size_t)paths + table_length, connector);
+		read_path_records(image, length, (size_t)paths + records, table_end, connector);
 
-	/* The I2C line's pad from the pin table. */
-	error = find_table(image, length, info->data_list, DATA_PINS, &pins, &format, &content);
-	if (error == 0 && connector->ddc_identifier != 0U)
-		connector->ddc_pad_register = pin_register(image, length, pins, connector->ddc_identifier);
+	/* The I2C line's and the hot-plug pin's pads from the pin table. */
+	if (pins != 0U && connector->ddc_identifier != 0U)
+		pin_entry(image, length, pins, connector->ddc_identifier, &connector->ddc_pad_register, &unused);
+	if (pins != 0U && connector->hotplug_pin != 0U)
+		pin_entry(image, length, pins, connector->hotplug_pin, &connector->hotplug_pad_register, &connector->hotplug_shift);
 
-	/* Succeeded: the path is described. */
-	return 0;
+	/* The encoder's records are read for the one content revision that has them. */
+	records = (size_t)amdrdna_le16(image, path + PATH_ENCODER_RECORDS_AT);
+	if (content == PATHS_CONTENT_CAPS && records != 0U)
+		read_encoder_records(image, length, (size_t)paths + records, table_end, connector);
 }
 
 /* Reports the transmitter an encoder object is (0 for A), or AMDRDNA_TRANSMITTER_NONE. */
@@ -698,18 +844,23 @@ read_path_records(
 	}
 }
 
-/* Reports the pad register of a pin identifier in the pin table, or 0. */
-static uint32_t
-pin_register(
+/* Gives the pad register and bit of a pin identifier in the pin table (both 0 when the table lacks it). */
+static void
+pin_entry(
 	const uint8_t *image,
 	size_t length,
 	uint16_t pins,
-	uint8_t identifier)
+	uint8_t identifier,
+	uint32_t *pad_register,
+	uint8_t *shift)
 {
 	uint16_t table_length;
-	uint32_t pad;
 	size_t entry;
 	size_t end;
+
+	/* Not found yet. */
+	*pad_register = 0U;
+	*shift = 0U;
 
 	/* The entries after the header, inside the table and the image. */
 	table_length = amdrdna_le16(image, pins + COMMON_LENGTH_AT);
@@ -721,12 +872,40 @@ pin_register(
 	for (entry = (size_t)pins + COMMON_BYTES; entry + PIN_BYTES <= end; entry += PIN_BYTES) {
 		if (image[entry + PIN_IDENTIFIER_AT] != identifier)
 			continue;
-		pad = amdrdna_le32(image, entry + PIN_REGISTER_AT);
-		return pad;
+		*pad_register = amdrdna_le32(image, entry + PIN_REGISTER_AT);
+		*shift = image[entry + PIN_SHIFT_AT];
+		return;
 	}
+}
 
-	/* Succeeded: the table lacks it. */
-	return 0U;
+/* Reads a path's encoder records, from first to the end record or end, for the capability record (the HDMI 6 Gbps permission). */
+static void
+read_encoder_records(
+	const uint8_t *image,
+	size_t length,
+	size_t first,
+	size_t end,
+	struct amdrdna_vbios_connector *connector)
+{
+	size_t record;
+	uint8_t type;
+	uint8_t size;
+
+	/* Each record until the end record, a record of no size, or the table's end. */
+	record = first;
+	while (record + RECORD_VALUE_AT + 1U <= end && record + RECORD_VALUE_AT + 1U <= length) {
+		type = image[record + RECORD_TYPE_AT];
+		size = image[record + RECORD_SIZE_AT];
+		if (type == RECORD_END || size == 0U)
+			return;
+
+		/* The capability record: its word, when the record holds one inside the table. */
+		if (type == RECORD_CAPS && size >= RECORD_CAPS_BYTES && record + RECORD_CAPS_BYTES <= end && record + RECORD_CAPS_BYTES <= length) {
+			connector->hdmi_6g = (amdrdna_le32(image, record + RECORD_CAPS_AT) & CAPS_HDMI_6G) != 0U;
+			return;
+		}
+		record += size;
+	}
 }
 
 /*

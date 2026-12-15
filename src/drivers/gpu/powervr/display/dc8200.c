@@ -37,17 +37,17 @@
 #include "drivers/gpu/powervr/display/dc8200-hdmi.h"
 #include "drivers/gpu/powervr/display/dc8200-mode.h"
 #include "drivers/gpu/powervr/powervr.h"
-#include <kern/atomic.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/cpu.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 /*
@@ -1222,7 +1222,7 @@ drv_powervr_dc_wait(
 	 * is away.
 	 */
 	error = 0;
-	start = sched_ticks();
+	start = clock_ticks();
 	enabled = spin_lock_irqsave(&blanks->lock);
 
 	for (;;) {
@@ -1236,7 +1236,7 @@ drv_powervr_dc_wait(
 		if (since < start)
 			since = start;
 		deadline = since + DC_STALL_TICKS;
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			error = ETIMEDOUT;
 			break;
@@ -1839,7 +1839,7 @@ blank_interrupt(
 
 	if ((pending & (1U << DC_HDMI_PANEL)) != 0) {
 		atomic_u64_store_release(&blanks->sequence, blanks->sequence + 1U);
-		blanks->last_tick = sched_ticks();
+		blanks->last_tick = clock_ticks();
 		counting = kern_rtc_read_counter(&counter, &frequency);
 		blanks->period_counts = 0;
 		if (counting && blanks->last_counter != 0U && counter > blanks->last_counter)

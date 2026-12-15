@@ -17,13 +17,13 @@
  * reference.
  */
 
-#include "kern/backlight.h"
-#include "kern/cdev.h"
-#include "kern/file.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/uaccess.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/backlight.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/uaccess.h"
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/backlight.h>
 #include <uapi/errno.h>
@@ -196,7 +196,7 @@ backlight_ioctl(
 	int error;
 
 	/* The provider the device was opened on. */
-	backlight = file->f_data;
+	backlight = cdev_file_private(file);
 
 	/* Does what the request asks. */
 	switch (request) {
@@ -276,7 +276,7 @@ backlight_update_status(
 	int error;
 
 	/* Only a writer changes the light. */
-	mode = file_status_flags_get(file) & O_ACCMODE;
+	mode = cdev_file_status_flags(file) & O_ACCMODE;
 	if (mode == O_RDONLY)
 		return EBADF;
 

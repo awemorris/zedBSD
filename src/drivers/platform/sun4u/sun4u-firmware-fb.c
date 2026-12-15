@@ -33,13 +33,13 @@
 #include <uapi/errno.h>
 #include <uapi/graphics.h>
 
-#include <kern/boot.h>
-#include <kern/graphics-backend.h>
-#include <kern/kcrt.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/graphics-backend.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/text-display.h>
 
 /* The glyphs /dev/graphics hands out: the 8x16 font's ASCII half. */
 #define SUN4U_FB_GLYPHS		128U

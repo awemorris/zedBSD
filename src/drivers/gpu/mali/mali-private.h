@@ -20,8 +20,8 @@
 #include <stdint.h>
 
 #include <drivers/generic/fdt.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 
 #include "drivers/gpu/mali/mali-firmware-image.h"
 #include "drivers/gpu/mali/mali-interface.h"

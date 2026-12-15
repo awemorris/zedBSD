@@ -47,14 +47,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/file.h>
 #include <uapi/errno.h>
 #if WAVE5_VIDEO_TEST
-#include <kern/cdev.h>
-#include <kern/file.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/file.h>
 #endif
 
 #include "drivers/gpu/powervr/powervr.h"
@@ -990,7 +992,7 @@ test_read(
 
 	/* The text once, from the start. */
 	engine = video_engine;
-	if (engine == NULL || file->f_offset != 0)
+	if (engine == NULL || cdev_file_offset(file) != 0)
 		return 0;
 
 	/* The counts under the engine's lock, the health under the core's. */
@@ -1023,7 +1025,7 @@ test_read(
 	if (length > size)
 		length = size;
 	kern_memcpy(buffer, text, length);
-	file->f_offset = (off_t)length;
+	cdev_file_set_offset(file, (off_t)length);
 
 	/* Succeeded: the line. */
 	return (ssize_t)length;

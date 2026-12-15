@@ -134,9 +134,9 @@ KERN_SOURCES := \
 	src/kern/vm/reclaim.c \
 	src/kern/vm/pageout.c \
 	src/kern/platform/driver-startup.c \
-	src/drivers/generic/console.c \
-	src/drivers/generic/memory-device.c \
-	src/drivers/generic/system-device.c \
+	src/kern/tty/console-device.c \
+	src/kern/dev/memory-device.c \
+	src/kern/dev/system-device.c \
 	src/drivers/generic/dma.c
 
 KERN_MANPAGES := null zero full random console tty pty system fd disk devfs tmpfs
@@ -183,7 +183,7 @@ endif
 ifneq ($(filter y,$(CONFIG_DRIVER_LOOP)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_LOOP=1
 KERN_SOURCES += \
-	src/drivers/generic/loop.c
+	src/kern/block/loop.c
 KERN_MANPAGES += loop
 endif
 
@@ -199,7 +199,7 @@ endif
 ifneq ($(filter y,$(CONFIG_DRIVER_FS_UFS)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_FS_UFS=1
 KERN_SOURCES += \
-	src/drivers/fs/ufs.c
+	src/kern/fs/ufs.c
 KERN_MANPAGES += ufs
 endif
 
@@ -207,7 +207,7 @@ endif
 ifneq ($(filter y,$(CONFIG_DRIVER_FS_FAT)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_FS_FAT=1
 KERN_SOURCES += \
-	src/drivers/fs/fat.c
+	src/kern/fs/fat.c
 KERN_MANPAGES += fat
 endif
 
@@ -215,7 +215,7 @@ endif
 ifneq ($(filter y,$(CONFIG_DRIVER_FS_OVERLAYFS)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_FS_OVERLAYFS=1
 KERN_SOURCES += \
-	src/drivers/fs/overlayfs.c
+	src/kern/fs/overlayfs.c
 KERN_MANPAGES += overlayfs
 endif
 

@@ -10,11 +10,13 @@
  */
 
 #include "internal.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <drivers/gpu/gpu-share.h>
-#include <kern/kmem.h>
-#include <kern/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <limits.h>

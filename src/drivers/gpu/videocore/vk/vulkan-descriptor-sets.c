@@ -6,8 +6,8 @@
  */
 
 /* Complete set batches acquire independent pool/layout/device ownership before any public allocation succeeds. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-descriptor.h"

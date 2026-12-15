@@ -81,6 +81,7 @@ vi_undo_begin(
 	/* Opens an empty group that remembers where the command started. */
 	memset(&undo->open, 0, sizeof(undo->open));
 	undo->open.cursor = editor->cursor;
+	undo->open.empty_before = editor->empty;
 	undo->open_active = 1;
 
 	/* Succeeded. */
@@ -116,6 +117,9 @@ vi_undo_end(
 		group_free(&undo->open);
 		return;
 	}
+
+	/* Remembers whether ex saw the buffer as empty once the command ended. */
+	undo->open.empty_after = editor->empty;
 
 	/* The new state gets a name no other state ever had. */
 	undo->open.serial = undo->next_serial;
@@ -231,11 +235,15 @@ vi_undo_back(
 		error = vi_buffer_apply(&editor->buffer, &group->changes[index - 1], 1);
 		if (error != 0)
 			return error;
+
+		/* The marks move as the change is taken back. */
+		vi_marks_adjust(editor, &group->changes[index - 1], 1, group->serial, index - 1);
 	}
 
 	/* Moves to the older state and the place the command started. */
 	undo->current--;
 	editor->cursor = group->cursor;
+	editor->empty = group->empty_before;
 
 	/* Succeeded: the buffer is as it was before the change. */
 	return 0;
@@ -269,11 +277,15 @@ vi_undo_forward(
 		error = vi_buffer_apply(&editor->buffer, &group->changes[index], 0);
 		if (error != 0)
 			return error;
+
+		/* The marks move as the change is made again. */
+		vi_marks_adjust(editor, &group->changes[index], 0, group->serial, index);
 	}
 
 	/* Moves to the newer state and the place the command started. */
 	undo->current++;
 	editor->cursor = group->cursor;
+	editor->empty = group->empty_after;
 
 	/* Succeeded: the buffer shows the change again. */
 	return 0;
@@ -366,6 +378,9 @@ vi_edit(
 		return error;
 	}
 
+	/* The marks move with the change; the group will be named by the next serial. */
+	vi_marks_adjust(editor, &change, 0, editor->undo.next_serial, group->count);
+
 	/* Records the change for u. */
 	if (merged) {
 		memcpy(last->text + last->length, text, length);
@@ -378,6 +393,9 @@ vi_edit(
 
 	/* Tells the main loop that the command changed the buffer, for the . command. */
 	editor->changed = 1;
+
+	/* A buffer that was changed holds text now, so ex no longer sees it as empty. */
+	editor->empty = 0;
 
 	/* Succeeded. */
 	return 0;

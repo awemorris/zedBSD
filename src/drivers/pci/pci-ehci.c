@@ -13,15 +13,15 @@
 #include <drivers/pci/pci.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/clock.h>
-#include <kern/thread.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
 #include <limits.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/sched-priority.h>
 
 #define EHCI_USBCMD 0x00U
 #define EHCI_USBSTS 0x04U
@@ -578,7 +578,7 @@ ehci_retirement_worker_wakeup(
 	__atomic_store_n(&controller->retirement_pending, 1U, __ATOMIC_RELEASE);
 
 	/* Wakes the retirement worker to retire the request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -608,7 +608,7 @@ ehci_root_worker_arm(
 	worker = controller->root_worker;
 
 	/* Wakes the root worker to scan the ports. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -689,7 +689,7 @@ ehci_port_finish_reset(
 	uint32_t snapshot)
 {
 	int error;
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 	uint32_t status;
 
 	ehci_port_write(controller, port, snapshot, 0, EHCI_PORT_RESET, 0);
@@ -703,9 +703,9 @@ ehci_port_finish_reset(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= EHCI_QUIESCE_TICKS)
+		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/*
@@ -1118,7 +1118,7 @@ ehci_wait_schedule_status(
 	uint32_t clear)
 {
 	uint32_t status;
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -1135,9 +1135,9 @@ ehci_wait_schedule_status(
 			return 0;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= EHCI_QUIESCE_TICKS)
+		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1226,7 +1226,7 @@ ehci_start(
 					EHCI_PORT_POWER, 0, 0);
 		}
 
-		sched_sleep(sched_ticks() + EHCI_PORT_POWER_GOOD_TICKS);
+		kern_thread_sleep_until(clock_ticks() + EHCI_PORT_POWER_GOOD_TICKS);
 	}
 
 	irq = spin_lock_irqsave(&controller->active_lock);
@@ -1324,7 +1324,7 @@ ehci_hardware_stop(
 	struct ehci_controller *controller,
 	const char *owner)
 {
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 	uint64_t generation = 0;
 	uint32_t command;
 	uint32_t status;
@@ -1385,9 +1385,9 @@ ehci_hardware_stop(
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= EHCI_HARDWARE_STOP_WAIT_TICKS)
+		if (clock_ticks() - started >= EHCI_HARDWARE_STOP_WAIT_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/*
@@ -1413,7 +1413,7 @@ ehci_hardware_stop(
 		}
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= EHCI_HARDWARE_STOP_WAIT_TICKS) {
+		if (clock_ticks() - started >= EHCI_HARDWARE_STOP_WAIT_TICKS) {
 			/* Handles the controller condition. */
 			if (controller->hardware_stop_waiters == 0)
 				__builtin_trap();
@@ -1425,7 +1425,7 @@ ehci_hardware_stop(
 		}
 
 		spin_unlock_irqrestore(&controller->active_lock, irq);
-		sched_yield();
+		kern_thread_yield();
 	}
 
 stop_owner:
@@ -1457,7 +1457,7 @@ stop_owner:
 
 	/* Handles the mmio invalid condition. */
 	if (!mmio_invalid) {
-		started = sched_ticks();
+		started = clock_ticks();
 		/* Continue until the operation reaches a terminal state. */
 		for (;;) {
 			status = rd32(controller->operational, EHCI_USBSTS);
@@ -1472,12 +1472,12 @@ stop_owner:
 				break;
 
 			/* Checks the sched ticks result. */
-			if (sched_ticks() - started >= EHCI_QUIESCE_TICKS) {
+			if (clock_ticks() - started >= EHCI_QUIESCE_TICKS) {
 				halt_error = ETIMEDOUT;
 				break;
 			}
 
-			sched_yield();
+			kern_thread_yield();
 		}
 	}
 
@@ -1556,7 +1556,7 @@ ehci_irq_disestablish(
 	/* Handles the irq cookie availability. */
 	if (controller->irq_cookie == NULL)
 		return 0;
-	started = sched_ticks();
+	started = clock_ticks();
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		/* Checks the operation status. */
@@ -1566,7 +1566,7 @@ ehci_irq_disestablish(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= EHCI_QUIESCE_TICKS) {
+		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS) {
 			kern_logf("ehci: IRQ removal timed out; retaining "
 				   "controller ownership\n");
 
@@ -1574,7 +1574,7 @@ ehci_irq_disestablish(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -2433,7 +2433,7 @@ ehci_periodic_update_acquire(
 	int retirement)
 {
 	unsigned long irq;
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -2466,9 +2466,9 @@ ehci_periodic_update_acquire(
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= EHCI_QUIESCE_TICKS)
+		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -2621,7 +2621,7 @@ ehci_publish_async_request(
 			error = EBUSY;
 		} else if (controller->iaa_owner != NULL) {
 			spin_unlock_irqrestore(&controller->active_lock, irq);
-			sched_yield();
+			kern_thread_yield();
 			continue;
 		} else {
 			ehci_active_insert_locked(controller, request);
@@ -3229,7 +3229,7 @@ ehci_retirement_begin_iaa_locked(
 	request->state = EHCI_REQUEST_WAIT_IAA;
 	request->iaa_observed = 0;
 	controller->iaa_owner = request;
-	request->retirement_started = sched_ticks();
+	request->retirement_started = clock_ticks();
 	wr32(controller->operational, EHCI_USBCMD, command | EHCI_CMD_IAAD);
 
 	/* Succeeded. */
@@ -3410,7 +3410,7 @@ ehci_retire_periodic_request(
 	 * barrier.  Time queued behind earlier requests is deliberately
 	 * excluded.
 	 */
-	request->retirement_started = sched_ticks();
+	request->retirement_started = clock_ticks();
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
@@ -3544,7 +3544,7 @@ ehci_retirement_progress(
 			 * this for the fresh generation.
 			 */
 			if (request->retirement_started == 0)
-				request->retirement_started = sched_ticks();
+				request->retirement_started = clock_ticks();
 			error = ehci_retirement_begin_iaa_locked(controller,
 								 request);
 		} else if (request->state == EHCI_REQUEST_WAIT_IAA) {
@@ -3558,7 +3558,7 @@ ehci_retirement_progress(
 		if (error == 0 && request->state == EHCI_REQUEST_WAIT_IAA &&
 		    controller->iaa_owner == request) {
 			spin_unlock_irqrestore(&controller->active_lock, irq);
-			sched_yield();
+			kern_thread_yield();
 			continue;
 		}
 
@@ -3567,7 +3567,7 @@ ehci_retirement_progress(
 			ehci_retirement_finish_locked(controller, request);
 			complete = request->state == EHCI_REQUEST_COMPLETING;
 		} else if (error != EAGAIN ||
-			   sched_ticks() - request->retirement_started >=
+			   clock_ticks() - request->retirement_started >=
 				   EHCI_RETIRE_TICKS) {
 			ehci_controller_fail_locked(
 				controller, error == EAGAIN ? ETIMEDOUT : error,
@@ -3589,7 +3589,7 @@ ehci_retirement_progress(
 		/* Checks the operation status. */
 		if (error == EAGAIN) {
 			/* Checks the sched ticks result. */
-			if (sched_ticks() - request->retirement_started >=
+			if (clock_ticks() - request->retirement_started >=
 			    EHCI_RETIRE_TICKS) {
 				ehci_retirement_report(controller);
 
@@ -3597,7 +3597,7 @@ ehci_retirement_progress(
 				return;
 			}
 
-			sched_yield();
+			kern_thread_yield();
 			continue;
 		}
 
@@ -3697,7 +3697,7 @@ ehci_root_worker_stop(
 	controller->root_wake_generation++;
 
 	/* Wakes the root worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	/*
 	 * Fatal shutdown runs on the retirement worker.  A root dispatch may be
@@ -3718,10 +3718,8 @@ ehci_root_worker_stop(
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE)
-		sched_yield();
+	/* Waits until the worker has ended. */
+	kern_thread_wait_exit(worker);
 	irq = spin_lock_irqsave(&controller->active_lock);
 
 	/* Handles the controller condition. */
@@ -3883,14 +3881,12 @@ ehci_retirement_worker_stop(
 			 __ATOMIC_RELEASE);
 
 	/* Wakes the retirement worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE)
-		sched_yield();
+	/* Waits until the worker has ended. */
+	kern_thread_wait_exit(worker);
 
 	/* Handles the controller condition. */
 	irq = spin_lock_irqsave(&controller->active_lock);
@@ -4029,7 +4025,7 @@ ehci_urb_dequeue(
 		if (inline_retirement)
 			ehci_retirement_progress(controller);
 		else
-			sched_yield();
+			kern_thread_yield();
 	}
 }
 
@@ -4122,7 +4118,7 @@ ehci_root_worker(
 			continue;
 		}
 
-		sched_sleep_locked(sched_ticks() + EHCI_ROOT_POLL_TICKS,
+		kern_thread_sleep_until_locked(clock_ticks() + EHCI_ROOT_POLL_TICKS,
 				   &controller->active_lock);
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 	}
@@ -4198,7 +4194,7 @@ ehci_root_worker_request_stop(
 	/* Wakes the root worker so it sees the stop request, unless a joiner is already reaping it. */
 	worker = controller->root_worker;
 	if (worker != NULL && !controller->root_joining)
-		sched_notify_task(worker->task);
+		kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -4228,7 +4224,7 @@ ehci_root_event_defer(
 	controller->root_wake_generation++;
 
 	/* Wakes the root worker to handle the deferred event. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -4241,7 +4237,7 @@ ehci_quiesce_requests(
 	int failed;
 	int failure_error;
 	struct ehci_request *request;
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 	unsigned long irq;
 	int inline_retirement;
 	int wake = 0;
@@ -4324,7 +4320,7 @@ ehci_quiesce_requests(
 		}
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= EHCI_QUIESCE_TICKS)
+		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return EBUSY;
 
 		/* Handles the inline retirement condition. */
@@ -4332,7 +4328,7 @@ ehci_quiesce_requests(
 			ehci_retirement_progress(controller);
 		} else {
 			ehci_retirement_worker_wakeup(controller);
-			sched_yield();
+			kern_thread_yield();
 		}
 	}
 }
@@ -4439,7 +4435,7 @@ ehci_quiesce(
 	 * retirement worker.  The USB core's lock-free quiesce phase waits for
 	 * that single checked hardware-stop owner instead of racing it.
 	 */
-	started = sched_ticks();
+	started = clock_ticks();
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		fatal_pending = __atomic_load_n(&controller->fatal_pending,
@@ -4456,16 +4452,16 @@ ehci_quiesce(
 			ehci_retirement_worker_wakeup(controller);
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= EHCI_QUIESCE_TICKS)
+		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
 	root_error = ehci_root_worker_stop(controller, 1);
 	if (root_error != 0)
 		return root_error;
-	started = sched_ticks();
+	started = clock_ticks();
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		/* Handles the controller condition. */
@@ -4478,9 +4474,9 @@ ehci_quiesce(
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= EHCI_QUIESCE_TICKS)
+		if (clock_ticks() - started >= EHCI_QUIESCE_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	request_error = ehci_quiesce_requests(controller);

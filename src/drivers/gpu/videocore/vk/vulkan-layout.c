@@ -6,8 +6,8 @@
  */
 
 /* Native layouts copy exact client wire semantics and retain immutable dependencies through every later pipeline/set owner. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-layout.h"

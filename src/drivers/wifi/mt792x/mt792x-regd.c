@@ -22,7 +22,9 @@
 
 #include <uapi/errno.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/net/wlan-link.h>
+#include <drivers/kapi/net/wlan.h>
 
 #include "mt792x-regd.h"
 

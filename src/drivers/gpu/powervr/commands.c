@@ -20,10 +20,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/powervr-private.h"
@@ -156,12 +156,12 @@ powervr_command_wait(
 			continue;
 
 		/* The bound is spent without an answer. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(COMMAND_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(COMMAND_POLL_MS));
 	}
 
 	/* Clears the slot for its next command, now that its answer is read. */
@@ -204,12 +204,12 @@ powervr_command_wait_executed(
 		}
 
 		/* The bound is spent without the count. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(COMMAND_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(COMMAND_POLL_MS));
 	}
 }
 
@@ -246,12 +246,12 @@ powervr_command_run(
 			break;
 
 		/* The bound is spent with the buffer still full. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(COMMAND_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(COMMAND_POLL_MS));
 	}
 
 	/* The firmware's buffer refused it for another reason. */
@@ -389,5 +389,5 @@ ms_deadline(
 		ticks = 1;
 
 	/* Succeeded: the deadline. */
-	return sched_ticks() + ticks;
+	return clock_ticks() + ticks;
 }

@@ -22,7 +22,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include <kern/tty.h>
+#include <drivers/kapi/tty.h>
 
 struct drv_fdt;
 

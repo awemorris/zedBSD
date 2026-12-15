@@ -54,6 +54,7 @@ The file has three parts:
 header (28 bytes)
 entry table (16 bytes for each entry)
 strings
+binary tables (version 2)
 .EE
 .RE
 .PP
@@ -64,7 +65,8 @@ The header is:
 .BR ZLOCALE1 .
 .TP
 .B 8
-The version, 1.
+The version, 1 or 2.
+A version 1 file holds strings only; a version 2 file may also hold binary tables.
 .TP
 .B 12
 The size of the header, 28.
@@ -94,8 +96,10 @@ strings.
 .TP
 .B 12
 The length of the value in bytes.
-The value is followed by a NUL byte, which is not counted, and has no NUL in
-it.
+The value of a string key is followed by a NUL byte, which is not counted, and
+has no NUL in it.
+The value of a binary table (key 256 or more) is a run of 32 bit numbers, its
+length a multiple of 4, with no NUL after it.
 .PP
 The value of a key that has no entry takes the value it has in the
 .B C
@@ -106,6 +110,69 @@ A file does not need to hold every key.
 .BR localedef (1)
 writes an entry for every key, in order, with the values one after the other in
 the strings.
+.SS Binary tables
+The keys 256 to 262 name the binary tables of a version 2 file, in this order:
+the names of the character classes, the classes of the characters, the
+upper case and the lower case mappings (all LC_CTYPE), and the header, the
+characters and the collating elements of the collation (all LC_COLLATE).
+Their entries follow those of the string keys, and the keys stay in ascending
+order; a table with another category, a key above 262, a length that is not a
+multiple of 4, or a table in a version 1 file makes the file invalid.
+The shape of the tables is read by the library when a locale is used; a table
+that is not well formed is taken as absent.
+.PP
+The four LC_CTYPE tables are runs of 32 bit numbers.
+The table of names (key 256) is a count of 11 to 32, then that many names, each
+ended by a NUL byte, the whole padded with NUL bytes to a multiple of 4; the
+first eleven are
+.BR upper ,
+.BR lower ,
+.BR alpha ,
+.BR digit ,
+.BR space ,
+.BR cntrl ,
+.BR punct ,
+.BR graph ,
+.BR print ,
+.B xdigit
+and
+.BR blank ,
+and the name at position i is the class of bit i.
+The table of classes (key 257) is a count, then that many ranges of
+.IR first ,
+.IR last
+and
+.IR mask ,
+in ascending order and not overlapping, where the mask has the bits of the
+classes of every character of the range.
+The tables of the mappings (keys 258 and 259) are a count, then that many pairs
+of a character and its upper or lower case partner, in ascending order of the
+character.
+A locale whose tables are present answers the class tests and the case
+mappings of the C library from them, and not from the rules of the C locale.
+.PP
+The three LC_COLLATE tables are runs of 32 bit numbers.
+The header (key 260) is the number of levels (1 or 2), a directive for each
+level (bit 0 is backward, bit 1 is position) and the weight that UNDEFINED has
+at each level (0 when the source has no UNDEFINED, which the library takes as
+one above the largest weight).
+The table of characters (key 261) is a count, then that many entries of a
+character and its weight at each level, in ascending order of the character; a
+weight of 0 is IGNORE.
+The table of collating elements (key 262) is a count, then that many entries of
+the byte offset (from the start of the table) of the element's characters, their
+length in bytes, and the weight at each level, in ascending order of the
+characters; the characters, as UTF-8 and at least two of them, follow the entries.
+A character that the table of characters does not have has the weight of
+UNDEFINED.
+Weights are at most 15728640.
+A locale whose tables are present orders strings by them in
+.BR strcoll ,
+.BR strxfrm ,
+.B wcscoll
+and
+.BR wcsxfrm ,
+and not by code point.
 .SS Keys
 A key is numbered from 1, in the order of this list.
 The category is the value of the macro, in the parentheses: LC_CTYPE (0),

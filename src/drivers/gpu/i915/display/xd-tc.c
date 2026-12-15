@@ -19,7 +19,7 @@
 #include "../intel/display-regs-xd.h"
 #include "../intel/display-regs-xd-south.h"
 
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

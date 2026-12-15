@@ -9,28 +9,30 @@
  * /dev/input/eventN evdev
  */
 
-#include "kern/input-capability.h"
-#include "kern/input-device.h"
-#include "kern/cdev.h"
-#include "kern/clock.h"
-#include <kern/desktop-balancer.h>
-#include "kern/file.h"
-#include "kern/input-capability.h"
-#include "kern/input-keymap.h"
-#include "kern/input-queue.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/poll.h"
-#include "kern/uaccess.h"
-#include "kern/waitq.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/input-capability.h"
+#include "drivers/kapi/input-device.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/clock.h"
+#include <drivers/kapi/desktop-balancer.h>
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/input-capability.h"
+#include "drivers/kapi/input-keymap.h"
+#include "drivers/kapi/input-queue.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/poll.h"
+#include "drivers/kapi/uaccess.h"
+#include "drivers/kapi/waitq.h"
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/input.h>
 
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 #include <uapi/system.h>
-#include "kern/klog.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/atomic.h"
+#include "drivers/kapi/system-event.h"
 
 /*
  * The system's events (ws132-p002), which hear input devices come and go.
@@ -1788,10 +1790,7 @@ file_device(
 	struct file *file)
 {
 	/* Returns the computed result. */
-	return file != NULL && file->f_inode != NULL &&
-			       file->f_inode->i_data != NULL
-		       ? ((const struct cdev *)file->f_inode->i_data)->data
-		       : NULL;
+	return cdev_file_node_data(file);
 }
 
 /* Reports the reader state behind an open input file. */
@@ -1800,7 +1799,7 @@ file_reader(
 	struct file *file)
 {
 	/* Returns the computed result. */
-	return file != NULL ? file->f_data : NULL;
+	return cdev_file_private(file);
 }
 
 /* Joins the gate that keeps a producer out of a teardown. */
@@ -1856,7 +1855,7 @@ input_open(
 		return ENODEV;
 
 	/* Checks the file status flags get result. */
-	if ((file_status_flags_get(file) & O_ACCMODE) == O_WRONLY)
+	if ((cdev_file_status_flags(file) & O_ACCMODE) == O_WRONLY)
 		return EACCES;
 
 	/* Handles the reader availability. */
@@ -1894,7 +1893,7 @@ input_open(
 		reader->producer_opened = device->close != NULL;
 		reader->next = device->readers;
 		device->readers = reader;
-		file->f_data = reader;
+		cdev_file_set_private(file, reader);
 		attached = 1;
 	}
 
@@ -1952,7 +1951,7 @@ input_close(
 		close_producer = 1;
 	}
 
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
@@ -2024,7 +2023,7 @@ input_read(
 		}
 
 		/* Checks the file status flags get result. */
-		if ((file_status_flags_get(file) & O_NONBLOCK) != 0) {
+		if ((cdev_file_status_flags(file) & O_NONBLOCK) != 0) {
 			spin_unlock_irqrestore(&device->lock, irq);
 
 			/* Failed. */

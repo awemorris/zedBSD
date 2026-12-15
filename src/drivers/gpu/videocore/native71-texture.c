@@ -17,7 +17,7 @@
  * Values referenced: Mesa 25.3.6 src/broadcom/cle/v3d_packet.xml (the
  * Texture Shader State with min_ver 71, for 7.1.5 and later).
  */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/native-state.h"

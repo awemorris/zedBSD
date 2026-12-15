@@ -38,6 +38,19 @@ UEFI loader reads the kernel from such a partition when `kernel=` starts with
 `rootpart:` ([boot parameters, section 9](kernel-boot-parameters.md#9-loader-configuration-and-handoff)).
 Formatting makes an empty file system; it installs no files.
 
+**Relation to the UFS of other BSD systems.** zedBSD's UFS is its own file
+system of the 4BSD family. It keeps the 4BSD structure (cylinder groups,
+inodes, blocks and fragments), and its 64-bit layout follows UFS2: the
+superblock place and magic number above, and 256-byte inodes. On that base it
+adds zedBSD's own parts: the redo journals (the tail journal after the end of
+the file system and the batched journal file `.ufs-journal`, see
+[ufs(4)](../../userland/base/man/man4/ufs.4)), the snapshot, and its own rules
+for details such as where a symbolic link is kept. It is not compatible with
+the UFS or FFS of FreeBSD, NetBSD or OpenBSD, and compatibility with them is
+not a goal: although the magic number is the same, nothing here says that
+those systems can mount or check a zedBSD volume, or that zedBSD can use one
+of theirs. `fsck` and `mkfs` are specified only for zedBSD's own volumes.
+
 **Swap partition.** A partition initialised by `mkswap`. The first 4096-byte
 page is the header, which begins with the eight bytes `ZEDSWAP2`; the page
 slots start at the second page. The kernel also recognises the older

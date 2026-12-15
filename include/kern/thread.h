@@ -12,20 +12,29 @@
 #ifndef KERN_KERN_THREAD_H
 #define KERN_KERN_THREAD_H
 
-#include <kern/sched.h>
-#include <kern/desktop-balancer-policy.h>
+#include <kern/atomic.h>
+#include <kern/sched-priority.h>
 #include <kern/types.h>
 #include <kern/waitq.h>
-#include <kern/wait-summary.h>
-#include <kern/atomic.h>
-#include <kern/signal.h>
 #include <uapi/signal.h>
 #include <uapi/types.h>
 #include <stdint.h>
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+#include <kern/sched.h>
+#include <kern/desktop-balancer-policy.h>
+#include <kern/wait-summary.h>
+#include <kern/signal.h>
+#endif
+
 struct poll_waiter;
 struct process;
+struct spinlock;
 struct ucred;
+struct thread;
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The thread object, which only the kernel reads; drivers hold a pointer. */
 
 #define THREAD_FLAG_IDLE	0x00000001U
 /* How deep signal handlers nest on one thread. */
@@ -238,18 +247,12 @@ struct thread {
 };
 
 extern struct thread thread0;
+#endif
 
 struct thread *
 thread_current(void);
 
 #define curthread	(thread_current())
-
-int
-thread_create(
-	struct process *process,
-	uintptr_t entry,
-	uintptr_t user_sp,
-	struct thread **result);
 
 int
 thread_abort_new(
@@ -262,21 +265,6 @@ kthread_create(
 	int priority,
 	struct thread **result);
 
-int
-thread_prepare_secondaries(
-	unsigned cpu_count);
-
-void
-thread_attach_secondaries(void);
-
-/*
- * Makes the current machine-layer task of a secondary CPU its idle thread.
- * Called once on that CPU as it comes up.
- */
-void
-thread_init_secondary(
-	kern_cpu_id_t cpu);
-
 void
 thread_start(
 	struct thread *thread);
@@ -288,14 +276,6 @@ thread_ref(
 void
 thread_release(
 	struct thread *thread);
-
-void
-thread_sched_retired(
-	struct thread *thread);
-
-void
-thread_exit(
-	int status) __attribute__((noreturn));
 
 int
 thread_wait(
@@ -317,6 +297,228 @@ void kern_thread_block(void);
  * Safe from interrupt context; it never sleeps.
  */
 void kern_thread_wakeup(struct thread *thread);
+
+/*
+ * Gives up the CPU to another thread of the same priority.
+ *
+ * The caller stays runnable and does not wait for anything: it is queued
+ * behind the others and runs again in its turn.  Used between polls of a
+ * condition that has no wait queue of its own.
+ *
+ * Input: none.
+ * Output: none.
+ * Precondition: thread context, not in an interrupt handler.
+ * Errors: none.
+ * Untrusted input: none.
+ */
+void
+kern_thread_yield(void);
+
+/*
+ * Sleeps the current thread until a deadline or until it is woken.
+ *
+ * The sleep ends when the tick count reaches deadline, or earlier when
+ * kern_thread_wakeup() wakes the thread; a wakeup ends it before the
+ * deadline and the call does not sleep again.  A wakeup that arrived before
+ * the call and was kept for kern_thread_block() is not seen and not used
+ * up.  A deadline that has passed, zero included, ends the sleep at the
+ * next tick.  The caller re-checks its own condition and the time after the
+ * call returns.
+ *
+ * Input: deadline, a tick count on the scale of clock_ticks() (an absolute
+ * time, not a duration); zero is a deadline that has passed, never "no
+ * deadline".
+ * Output: none.
+ * Precondition: thread context of a thread that is not an idle thread (an
+ * idle thread has nothing to switch to, and the kernel stops on the call);
+ * no spinlock is held.
+ * Errors: none are reported.
+ * Untrusted input: any deadline is valid; the sleep always ends.
+ */
+void
+kern_thread_sleep_until(
+	uint64_t deadline);
+
+/*
+ * Sleeps like kern_thread_sleep_until() while letting a condition lock go.
+ *
+ * The caller holds lock, the spinlock that guards the condition it waits
+ * for, taken with spin_lock_irqsave().  The thread is made ready to be
+ * woken before lock is released, so a wakeup that comes the moment the lock
+ * is free is not lost.  lock is held again when the call returns.  The
+ * caller's interrupt state is the caller's own: the context switch keeps the
+ * processor's flags, so the call restores the interrupt state the thread
+ * had before it disabled interrupts to sleep.
+ *
+ * Input: deadline as for kern_thread_sleep_until(); lock, a spinlock the
+ * caller holds, not NULL.
+ * Output: none.  lock is held on return.
+ * Precondition: as for kern_thread_sleep_until(), and lock is the only
+ * spinlock held.
+ * Errors: none are reported.
+ * Untrusted input: a NULL lock stops the kernel.
+ */
+void
+kern_thread_sleep_until_locked(
+	uint64_t deadline,
+	struct spinlock *lock);
+
+/*
+ * Waits until a thread has ended.
+ *
+ * A thread has ended when it has become a zombie or later; the call does not
+ * reap it, so the caller goes on to thread_wait() to collect it.  The call
+ * waits without a deadline.  In an idle thread, which cannot sleep, it gives
+ * up the CPU in a loop until the thread has ended.
+ *
+ * Input: thread, a thread the caller made or holds a reference to
+ * (thread_ref()), so it cannot be freed during the wait; NULL and the
+ * calling thread return at once.
+ * Output: none.
+ * Precondition: thread context with a current thread (do not call it while
+ * curthread is NULL); no spinlock held.
+ * Errors: none are reported.
+ * Untrusted input: none; a thread that never ends is waited for forever.
+ */
+void
+kern_thread_wait_exit(
+	struct thread *thread);
+
+/*
+ * Waits until a thread has ended or a deadline passes.
+ *
+ * As kern_thread_wait_exit(), with a deadline.  A thread that has ended is
+ * reported even when the deadline has passed.  The thread is not touched
+ * when the call times out, so the caller decides what to do with it.
+ *
+ * Input: thread as for kern_thread_wait_exit(); deadline, a tick count on
+ * the scale of clock_ticks() (an absolute time).  Zero is a deadline that
+ * has passed: the thread is looked at once.
+ * Output: none.
+ * Precondition: as for kern_thread_wait_exit().
+ * Errors: ETIMEDOUT when the thread has not ended by the deadline.
+ * Untrusted input: any deadline is valid; the wait always ends by then.
+ *
+ * Returns 0 when the thread has ended (or is NULL or the caller itself).
+ */
+int
+kern_thread_wait_exit_until(
+	struct thread *thread,
+	uint64_t deadline);
+
+/*
+ * Starts a thread that nobody waits for.
+ *
+ * The thread frees itself when it ends: nobody calls thread_wait() for it.
+ *
+ * Input: thread, a thread made by kthread_create() that has not been
+ * started; NULL and a thread that already ran do nothing.
+ * Output: none.  The thread is runnable.  It is freed by itself once it
+ * ends, so the caller must not use the thread after the call.
+ * Precondition: thread context.
+ * Errors: none are reported.
+ * Untrusted input: none.
+ */
+void
+kern_thread_start_detached(
+	struct thread *thread);
+
+/*
+ * Tells whether the caller runs as an idle thread.
+ *
+ * An idle thread, and the code that runs before there are threads at all,
+ * must not sleep.  The call decides only that; whether the caller may sleep
+ * for other reasons (a held spinlock, an interrupt handler) is the caller's
+ * own matter.
+ *
+ * Input: none.
+ * Output: 1 when the caller is an idle thread or no thread exists yet, 0
+ * otherwise.
+ * Precondition: any context.
+ * Errors: none.
+ * Untrusted input: none.
+ */
+int
+kern_thread_in_idle(void);
+
+/*
+ * Reports a thread's identifier.
+ *
+ * Input: thread, not NULL.
+ * Output: the thread's id.
+ * Precondition: the caller holds a reference to thread or made it.
+ * Errors: none.
+ * Untrusted input: none; thread must not be NULL.
+ */
+tid_t
+kern_thread_tid(
+	const struct thread *thread);
+
+/*
+ * Reports the identifier of the process a thread belongs to.
+ *
+ * Input: thread, not NULL.
+ * Output: the process id, or 0 for a thread without a process.
+ * Precondition: the caller holds a reference to thread or made it.
+ * Errors: none.
+ * Untrusted input: none; thread must not be NULL.
+ */
+pid_t
+kern_thread_pid(
+	const struct thread *thread);
+
+/*
+ * Moves a thread that is not running to a CPU and keeps it there.
+ *
+ * The thread runs only on that CPU from now on, for work that has to happen
+ * on one CPU.
+ *
+ * Input: thread, a thread that is not running; cpu, a CPU number from 0 to
+ * kern_cpu_count() - 1.
+ * Output: 0 on success.  On failure the thread's CPU and its binding are as
+ * they were.
+ * Precondition: thread context; the thread is not the caller.
+ * Errors: EINVAL for a running, ended or offline target; EBUSY while the
+ * thread is moving; EIO when the move failed.
+ * Untrusted input: an out-of-range CPU is refused with EINVAL.
+ */
+int
+kern_thread_bind_cpu(
+	struct thread *thread,
+	kern_cpu_id_t cpu);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The thread core's own calls, which only the kernel uses. */
+
+int
+thread_create(
+	struct process *process,
+	uintptr_t entry,
+	uintptr_t user_sp,
+	struct thread **result);
+
+int
+thread_prepare_secondaries(
+	unsigned cpu_count);
+
+void
+thread_attach_secondaries(void);
+
+/*
+ * Makes the current machine-layer task of a secondary CPU its idle thread.
+ * Called once on that CPU as it comes up.
+ */
+void
+thread_init_secondary(
+	kern_cpu_id_t cpu);
+
+void
+thread_sched_retired(
+	struct thread *thread);
+
+void
+thread_exit(
+	int status) __attribute__((noreturn));
 
 /*
  * Records where the current thread is about to sleep.
@@ -356,5 +558,6 @@ thread_wait_end(
 	if (recorded != 0)
 		thread->wait_pc = 0U;
 }
+#endif
 
 #endif

@@ -123,6 +123,7 @@ vsyslog(int priority, const char *format, va_list arguments)
 {
 	char body[768], message[1024], timestamp[32];
 	char expanded_buffer[256];
+	char error_text[128];
 	char *expanded;
 	struct tm broken;
 	time_t now;
@@ -135,9 +136,14 @@ vsyslog(int priority, const char *format, va_list arguments)
 	if (!(priority & ~LOG_PRIMASK))
 		priority |= facility;
 
-	/* Puts the error text of the errno at entry in place of each %m. */
-	expanded = syslog_expand_errno(format, strerror(saved_errno),
-				       expanded_buffer, sizeof(expanded_buffer));
+	/*
+	 * Makes the error text of the errno at entry in a buffer of this
+	 * call, so that no storage shared with other threads is written, and
+	 * puts it in place of each %m.
+	 */
+	(void)strerror_r(saved_errno, error_text, sizeof(error_text));
+	expanded = syslog_expand_errno(format, error_text, expanded_buffer,
+				       sizeof(expanded_buffer));
 
 	/* Formats the body from the expanded format, or the caller's own. */
 	if (expanded != NULL)

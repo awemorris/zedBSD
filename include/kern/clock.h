@@ -78,9 +78,6 @@ struct kern_timespec {
 	int32_t tv_nsec;
 };
 
-void
-kern_clock_init(void);
-
 uint64_t
 clock_ticks(void);
 
@@ -147,6 +144,27 @@ kern_clock_getres(
 	clockid_t clock,
 	struct timespec *result);
 
+/*
+ * Read the monotonic counter and its frequency.
+ *
+ * The epoch is unspecified; only differences between samples are
+ * meaningful. Reports false when no counter is available.
+ */
+bool kern_rtc_read_counter(uint64_t *counter, uint64_t *frequency_hz);
+
+/*
+ * Sleeps for at least `min_us` microseconds off the monotonic counter,
+ * yielding the CPU.  The wake comes at tick granularity, so `max_us` is
+ * advisory and the sleep may last longer.
+ */
+void kern_usleep_range(unsigned min_us, unsigned max_us);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The clock's own calls, which only the kernel uses. */
+
+void
+kern_clock_init(void);
+
 int
 kern_clock_settime(
 	clockid_t clock,
@@ -189,20 +207,6 @@ kern_clock_timer_due(
 void
 kern_clock_timer_armed(
 	uint64_t deadline);
-
-/*
- * Read the monotonic counter and its frequency.
- *
- * The epoch is unspecified; only differences between samples are
- * meaningful. Reports false when no counter is available.
- */
-bool kern_rtc_read_counter(uint64_t *counter, uint64_t *frequency_hz);
-
-/*
- * Sleeps for at least `min_us` microseconds off the monotonic counter,
- * yielding the CPU.  The wake comes at tick granularity, so `max_us` is
- * advisory and the sleep may last longer.
- */
-void kern_usleep_range(unsigned min_us, unsigned max_us);
+#endif
 
 #endif

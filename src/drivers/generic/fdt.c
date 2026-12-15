@@ -16,7 +16,7 @@
  */
 
 #include <drivers/generic/fdt.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /* The magic number every device tree blob starts with. */

@@ -23,20 +23,20 @@
 #include <drivers/generic/input-bridge.h>
 #include <drivers/generic/hid-input.h>
 #include <drivers/generic/hidraw.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 #include <uapi/input-bridge.h>
 #include <uapi/input.h>
 #include <uapi/poll.h>
 
-#include "kern/cdev.h"
-#include "kern/clock.h"
-#include "kern/cred.h"
-#include "kern/file.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/uaccess.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/cred.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/uaccess.h"
 
 /* The device number of /dev/input/bridge (the next free one after bt-hci's 0x00120000). */
 #define INPUT_BRIDGE_DEVICE_NUMBER	0x00130000U
@@ -118,15 +118,11 @@ input_bridge_open(
 	struct file *file)
 {
 	struct input_bridge_open *state;
-	const struct ucred *credentials;
-	int superuser;
 	int busy;
 	int error;
 
 	/* Refuses anyone but root, whatever the node's mode says. */
-	credentials = cred_current();
-	superuser = cred_is_superuser(credentials);
-	if (!superuser)
+	if (!kern_caller_is_superuser())
 		return EPERM;
 
 	/* Admits up to INPUT_BRIDGE_OPENS_MAX opens, each its own device. */
@@ -161,7 +157,7 @@ input_bridge_open(
 	}
 
 	/* Succeeded: the file holds the state until it closes. */
-	file->f_data = state;
+	cdev_file_set_private(file, state);
 	return 0;
 }
 
@@ -173,7 +169,7 @@ input_bridge_close(
 	struct input_bridge_open *state;
 
 	/* The devices go; the input layer releases what they held. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state != NULL) {
 		if (state->input != NULL) {
 			drv_hid_input_unpublish(state->input);
@@ -185,7 +181,7 @@ input_bridge_close(
 	}
 
 	/* The file holds nothing any more. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 
 	/* The open's place. */
 	input_bridge_release_node();
@@ -220,7 +216,7 @@ input_bridge_write(
 	int error;
 
 	/* The writes of one open are taken one at a time. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	/* The first write declares the device; every later one is a report. */
@@ -261,7 +257,7 @@ input_bridge_ioctl(
 		return ENOTTY;
 
 	/* The open's devices, under its lock: none before the setup. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	kern_memset(&device, 0, sizeof(device));
 	device.event = -1;
 	device.touch_event = -1;

@@ -10,12 +10,11 @@
  */
 
 #include "perf.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -178,9 +177,6 @@ drv_i915_perf_report(
 	rate = rate / 100U;
 
 	/* Says what the window came to. */
-#if SCHED_WAKE_LATENCY
-	sched_wake_latency_report();
-#endif
 	kern_logf("i915: perf: markers %u: wait %u.%02u ms, run %u.%02u ms\n",
 	    window.count[I915_PERF_MARKER_RUN],
 	    ms[I915_PERF_MARKER_WAIT], hundredths[I915_PERF_MARKER_WAIT],

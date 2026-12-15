@@ -15,9 +15,9 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 | System interfaces: kernel | [syscalls.md](syscalls.md) | 192 functions: 4 n/a, 0 partial, 188 supported |
 | System interfaces: C library | [libc.md](libc.md) | 866 functions: 0 missing, 54 partial, 812 supported |
 | Threads and realtime | [threads-realtime.md](threads-realtime.md) | 185 functions: 27 n/a, 8 partial, 150 supported |
-| Utilities | [utilities.md](utilities.md) | 155 utilities: 1 missing, 9 n/a, 9 partial, 136 supported |
+| Utilities | [utilities.md](utilities.md) | 155 utilities: 1 missing, 9 n/a, 8 partial, 137 supported |
 | XSI and option groups | [xsi.md](xsi.md), [options.md](options.md) | 123 XSI functions: 123 supported, 0 partial; 36 XSI utilities: 32 supported, 4 partial |
-| Shell | [shell.md](shell.md) | 211 cases: 193 match the expected output, 6 fail, 12 have no expected output (checked) |
+| Shell | [shell.md](shell.md) | 211 cases: 199 match the expected output, none fail, 12 have no expected output (checked) |
 | Environment | [environment.md](environment.md) | 80 variables: 27 missing, 9 n/a, 44 supported; other sections are listed by row |
 
 ## Gaps by area
@@ -26,11 +26,7 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 
 | Class | Gap | Impact | Effort | What is missing | Where |
 | --- | --- | --- | --- | --- | --- |
-| Base | Pathname expansion returns paths that do not exist | H | S | a pattern such as `*/f` expands to `a1/f` even when `a1/f` does not exist, because the last literal component is not checked; scripts that test for a glob match are misled | [shell](shell.md) m8; userland/base/sh/glob.c `match_end` |
-| Base | `trap` output inside a command substitution | M | S | `save=$(trap)` and `trap | cat` print nothing; the standard requires the parent's traps to be reported | [shell](shell.md) b27 |
-| Base | `;&` in `case` | M | S | the fallthrough terminator is a syntax error (new in Issue 8) | [shell](shell.md) c12; userland/base/sh/parser.c |
-| Base | Collating symbols and equivalence classes in patterns | L | M | `[[.a.]]` and `[[=a=]]` in shell patterns | [shell](shell.md) m9, m10 |
-| Base | `trap -p` with conditions | L | S | `trap -p INT` fails with `Illegal option -p` (Issue 8) | [shell](shell.md) b28 |
+| Base | Pattern matching of multibyte characters | L | M | `?` and an ordinary character of `fnmatch` and of the shell's patterns take one byte, so `?` does not match a multibyte character as a whole in a UTF-8 locale; `[:alpha:]` and the other classes of a bracket expression test one byte (not made through `wctype`); in the shell a collating element of several characters is taken as the longest one that matches, and a shorter one is not tried when the rest of the pattern fails; the shell reads `LANG` and `LC_*` only at start. A range in a bracket expression is by code point in `regcomp`, `fnmatch` and the shell, not by the collating sequence | [shell](shell.md#pattern-matching-and-collation); [environment](environment.md) Regular expressions; `src/libc/fnmatch.c`, `userland/base/sh/glob.c` |
 
 ### Headers and C library
 
@@ -62,7 +58,7 @@ Impact and effort are the scales of the overview: impact `H` widely used, `M` us
 | CD, SD, FR, UU | `lex`, `yacc`, `strip`, `xgettext`, `asa`, `uucp`, `uustat`, `uux` | L | L | no program of these names in the base system | [utilities](utilities.md) |
 | XSI | Message catalogs in utilities | L | L | only `gettext` uses `NLSPATH`; the other utilities print English text, which is what the POSIX locale requires. Translated catalogs for the utilities are not planned | [xsi](xsi.md) |
 | Base | `ctags` | L | M | no program | [utilities](utilities.md) |
-| UP | `crontab -e`, `ex` | L | M | `crontab` has no edit mode; `ex` is not installed as a command | [utilities](utilities.md) |
+| UP | `ex` | L | M | `ex` is not installed as a command | [utilities](utilities.md) |
 | XSI | `make` and `patch` with SCCS | L | M | no `s.makefile` default makefile, no SCCS suffix rules, no `get` for missing files | [xsi](xsi.md) |
 | XSI | `nm`, `ps` options | L | S | `nm -e -f -x`; `ps -t -w` | [utilities](utilities.md) |
 | XSI | `compress -d -g -m`, `ar -C -T` | L | S | the options new in Issue 8 are not parsed (`uncompress` exists) | [utilities](utilities.md) |
@@ -90,7 +86,7 @@ These are not gaps against POSIX conformance (the options are optional and the m
 | Prioritized I/O | PIO | priorities for asynchronous I/O requests | L | L |
 | Typed memory | TYM | three functions and a kernel memory-pool model | L | XL |
 | Sporadic servers | SS, TSP | a scheduler policy | L | XL |
-| User portability utilities | UP | `ex` as a command, `crontab -e`; the rest is present; required by XSI | M | M |
+| User portability utilities | UP | `ex` as a command; the rest is present; required by XSI | M | M |
 | C-language development utilities | CD | `c17` (required by XSI), `lex`, `yacc`, `xgettext` | M | L |
 | Software development utilities | SD | `strip` | L | M |
 | FORTRAN runtime and UUCP utilities | FR, UU | `asa`; `uucp`, `uustat`, `uux` | L | XL |

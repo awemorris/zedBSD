@@ -30,17 +30,16 @@
 #include "hpd.h"
 #include "display-power.h"
 #include "present.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../irq.h"
 #include "../mmio.h"
 #include "../sync.h"
 
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -819,7 +818,7 @@ drv_i915_wait_vblank(
 		frame0 = read_frame(frame_ctx);
 
 	/* Waits in whole ticks, one tick more than the timeout asks for. */
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms) + 1U;
 	satisfied = 0;
 	for (;;) {
 		/* Enough new vblanks, and the frame counter moved: the wait is over. */

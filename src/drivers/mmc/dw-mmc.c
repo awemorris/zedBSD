@@ -30,13 +30,13 @@
 
 #include <drivers/mmc/dw-mmc.h>
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/disk.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/disk.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/cpu.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
 
@@ -560,7 +560,7 @@ drv_dw_mmc_attach(
 	unit->last_status = 0;
 	unit->command_classes = 0;
 	unit->bus_step = DW_MMC_BUS_AS_SET;
-	memset(&unit->card, 0, sizeof(unit->card));
+	kern_memset(&unit->card, 0, sizeof(unit->card));
 
 	/* Resets the controller and powers the card with its clock at 400 kHz. */
 	error = setup_controller(unit, config);

@@ -23,11 +23,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "kern/device-io.h"
-#include "kern/input-device.h"
-#include "kern/input-keymap.h"
-#include "kern/irq.h"
-#include "kern/lock.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/input-device.h"
+#include "drivers/kapi/input-keymap.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/input-capability.h"
 #include "pc98-keyboard.h"
 
 /* The 8251 data and status ports, and the receiver-ready status bit. */

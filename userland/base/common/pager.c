@@ -34,9 +34,6 @@
 #define PAGER_KEY_SCREEN_FORWARD 0x06
 #define PAGER_KEY_SCREEN_BACK 0x02
 
-/* The attributes a line's overstrike marks a character with. */
-#define PAGER_ATTRIBUTE_BOLD 0x1U
-#define PAGER_ATTRIBUTE_UNDERLINE 0x2U
 struct document {
 	int fd, owned, seekable;
 	off_t size;
@@ -65,10 +62,6 @@ static int interactive(struct document *d, struct terminal *t, enum pager_style 
 static int render(const struct document *d, size_t top, unsigned horizontal, const struct terminal *t, int numbers, const char *prompt);
 static int put_line(const struct document *d, size_t line, unsigned cols, unsigned horizontal, int numbers);
 static ssize_t line_bytes(const struct document *d, size_t line, unsigned char *b, size_t cap);
-static void measure_character(const unsigned char *bytes, size_t length, size_t at, size_t *used, unsigned *width);
-static unsigned fold_overstrike(const unsigned char *bytes, size_t length, size_t *at, size_t *used, unsigned *width);
-static int set_attributes(unsigned *drawn, unsigned wanted);
-static size_t strip_overstrike(unsigned char *bytes, size_t length);
 static int key_read(int fd);
 static int search_prompt(struct terminal *t, const struct document *d, size_t top, size_t *found);
 static int find_forward(const struct document *d, size_t start, const char *pattern, size_t *found);
@@ -756,8 +749,8 @@ put_line(
 	/* Draws one character at a time until the line or the terminal ends. */
 	while (at < (size_t)got && shown < cols) {
 		/* Measures the character, then folds the ones struck over it. */
-		measure_character(bytes, (size_t)got, at, &used, &width);
-		attributes = fold_overstrike(bytes, (size_t)got, &at, &used, &width);
+		pager_measure_character(bytes, (size_t)got, at, &used, &width);
+		attributes = pager_fold_overstrike(bytes, (size_t)got, &at, &used, &width);
 		c = bytes[at];
 
 		/* A tab moves to the next stop of eight columns. */
@@ -766,7 +759,7 @@ put_line(
 
 			/* The part of the tab right of the scrolled edge is drawn as spaces. */
 			if (column + width > horizontal && column >= horizontal) {
-				failed = set_attributes(&drawn_attributes, 0);
+				failed = pager_set_attributes(&drawn_attributes, 0);
 				if (failed)
 					return -1;
 
@@ -800,7 +793,7 @@ put_line(
 				break;
 
 			/* Writes the mark. */
-			failed = set_attributes(&drawn_attributes, 0);
+			failed = pager_set_attributes(&drawn_attributes, 0);
 			if (failed)
 				return -1;
 			written = out(mark, 2);
@@ -813,7 +806,7 @@ put_line(
 				break;
 
 			/* Writes the character in its attributes. */
-			failed = set_attributes(&drawn_attributes, attributes);
+			failed = pager_set_attributes(&drawn_attributes, attributes);
 			if (failed)
 				return -1;
 			written = out(bytes + at, used);
@@ -826,7 +819,7 @@ put_line(
 	}
 
 	/* Ends the attributes, then clears the rest of the row. */
-	failed = set_attributes(&drawn_attributes, 0);
+	failed = pager_set_attributes(&drawn_attributes, 0);
 	if (failed)
 		return -1;
 	written = out("\033[K\n", 4);
@@ -842,8 +835,8 @@ put_line(
  * many columns it is drawn in.  A byte that does not start a valid UTF-8
  * character is one byte of one column.
  */
-static void
-measure_character(
+void
+pager_measure_character(
 	const unsigned char *bytes,
 	size_t length,
 	size_t at,
@@ -882,8 +875,8 @@ measure_character(
  * when a character is struck over itself, underline when it is struck
  * over an underscore.
  */
-static unsigned
-fold_overstrike(
+unsigned
+pager_fold_overstrike(
 	const unsigned char *bytes,
 	size_t length,
 	size_t *at,
@@ -906,7 +899,7 @@ fold_overstrike(
 			break;
 
 		/* The character struck over the current one. */
-		measure_character(bytes, length, next + 1U, &next_used, &next_width);
+		pager_measure_character(bytes, length, next + 1U, &next_used, &next_width);
 
 		/* A character struck over an underscore is underlined. */
 		if (*used == 1U && bytes[*at] == '_' && bytes[next + 1U] != '_') {
@@ -932,8 +925,8 @@ fold_overstrike(
  * Changes the terminal's attributes when they differ from those drawn.
  * Returns 0, or -1 when the terminal could not be written.
  */
-static int
-set_attributes(
+int
+pager_set_attributes(
 	unsigned *drawn,
 	unsigned wanted)
 {
@@ -972,8 +965,8 @@ set_attributes(
  * struck last, so that a search finds the words of a marked page.
  * Returns the new length.
  */
-static size_t
-strip_overstrike(
+size_t
+pager_strip_overstrike(
 	unsigned char *bytes,
 	size_t length)
 {
@@ -1197,7 +1190,7 @@ find_forward(
 			return -1;
 
 		/* The search reads the text without its overstrike marks. */
-		n = (ssize_t)strip_overstrike(bytes, (size_t)n);
+		n = (ssize_t)pager_strip_overstrike(bytes, (size_t)n);
 		bytes[n] = 0;
 
 		/* Handles the strstr condition. */

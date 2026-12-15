@@ -16,17 +16,37 @@
 #ifndef KERN_BOOT_H
 #define KERN_BOOT_H
 
+#define KERN_BOOT_PARAMETERS_TEXT_MAX			3071
+#define KERN_BOOT_PARAMETERS_STORAGE_SIZE		(KERN_BOOT_PARAMETERS_TEXT_MAX + 1)
+#define KERN_BOOT_PARAMETERS_UNKNOWN_NAME_MAX		31U
+
+/*
+ * Pixel formats a platform's boot framebuffer format value may name.  Each
+ * name lists the bytes of one pixel in increasing address order.  The
+ * first three use four bytes per pixel, one byte unused: red, green, blue,
+ * unused; blue, green, red, unused; or unused, red, green, blue.  The last
+ * is the reverse of the DRM format of the same name, which BGRX8888 here
+ * matches.  RGB332 uses one byte per pixel, an index into a palette the
+ * loader set before it left the firmware: red in bits 7-5, green in bits
+ * 4-2 and blue in bits 1-0, index i showing red ((i >> 5) & 7) * 255 / 7,
+ * green ((i >> 2) & 7) * 255 / 7 and blue (i & 3) * 255 / 3, rounded down.
+ */
+#define KERN_BOOT_FRAMEBUFFER_RGBX8888			1U
+#define KERN_BOOT_FRAMEBUFFER_BGRX8888			2U
+#define KERN_BOOT_FRAMEBUFFER_XRGB8888			3U
+#define KERN_BOOT_FRAMEBUFFER_RGB332			4U
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The boot interface's own numbers, which only the kernel and the boot loader use. */
+
 #define KERN_HANDOFF_MAGIC				0x48323842U
 #define KERN_HANDOFF_VERSION_MULTIBOOT			3U
 #define KERN_HANDOFF_VERSION_X68K			5U
 
 #define KERN_BOOT_SOURCE_SLOT_COUNT			4U
 
-#define KERN_BOOT_PARAMETERS_TEXT_MAX			3071
-#define KERN_BOOT_PARAMETERS_STORAGE_SIZE		(KERN_BOOT_PARAMETERS_TEXT_MAX + 1)
 #define KERN_BOOT_PARAMETERS_DEFAULT_TEXT		KERN_IMAGE_BOOT_PARAMETERS_TEXT
 #define KERN_BOOT_PARAMETERS_INIT_PATH_MAX		255U
-#define KERN_BOOT_PARAMETERS_UNKNOWN_NAME_MAX		31U
 
 #define KERN_BOOT_PARAMETER_OFFSET_ABSENT		UINT16_MAX
 #define KERN_BOOT_PARAMETER_RECORD_MAGIC		0x31525042
@@ -55,28 +75,13 @@
 
 #define KERN_IMAGE_BOOT_PARAMETERS_TEXT 		"overlay-root=boot0:rootfs.img overlay-data=boot0:data.img swap0=boot0:swapfile"
 
-/*
- * Pixel formats a platform's boot framebuffer format value may name.  Each
- * name lists the bytes of one pixel in increasing address order.  The
- * first three use four bytes per pixel, one byte unused: red, green, blue,
- * unused; blue, green, red, unused; or unused, red, green, blue.  The last
- * is the reverse of the DRM format of the same name, which BGRX8888 here
- * matches.  RGB332 uses one byte per pixel, an index into a palette the
- * loader set before it left the firmware: red in bits 7-5, green in bits
- * 4-2 and blue in bits 1-0, index i showing red ((i >> 5) & 7) * 255 / 7,
- * green ((i >> 2) & 7) * 255 / 7 and blue (i & 3) * 255 / 3, rounded down.
- */
-#define KERN_BOOT_FRAMEBUFFER_RGBX8888			1U
-#define KERN_BOOT_FRAMEBUFFER_BGRX8888			2U
-#define KERN_BOOT_FRAMEBUFFER_XRGB8888			3U
-#define KERN_BOOT_FRAMEBUFFER_RGB332			4U
-
 #define KERN_MEMORY_AVAILABLE				1U
 #define KERN_MEMORY_RESERVED				2U
 
 #define KERN_BOOT_PROVENANCE_VERSION			1U
 #define KERN_BOOT_PROVENANCE_SIZE			88U
 #define KERN_BOOT_SOURCE_SELECTOR_SIZE			46U
+#endif
 
 #ifndef __ASSEMBLER__
 
@@ -85,26 +90,6 @@
 
 /* Declared by the name lookup; only pointers are used. */
 struct path;
-
-/*
- * The FAT variants a boot source may be.
- *
- * This lives here, rather than with the file system in <kern/fat.h>, because
- * the boot-source declarations below name it and the boot loader reads this
- * header: an enumeration cannot be declared without its members, and the file
- * system header carries the whole VFS with it.
- */
-enum bootfat_type {
-	KERN_FAT12 = 12,
-	KERN_FAT16 = 16,
-	KERN_FAT32 = 32,
-};
-
-enum kern_boot_root_mode {
-	KERN_BOOT_ROOT_INVALID = 0,
-	KERN_BOOT_ROOT_NATIVE,
-	KERN_BOOT_ROOT_OVERLAY,
-};
 
 enum kern_boot_parameter_key {
 	KERN_BOOT_PARAMETER_BOOT0,
@@ -134,6 +119,9 @@ enum kern_boot_parameter_key {
 	KERN_BOOT_PARAMETER_CPUPERF_HWP,
 	KERN_BOOT_PARAMETER_WATCHDOG,
 	KERN_BOOT_PARAMETER_WATCHDOG_STOP,
+	KERN_BOOT_PARAMETER_PANIC_ACTION,
+	KERN_BOOT_PARAMETER_PANIC_WAIT,
+	KERN_BOOT_PARAMETER_PANIC_TEST,
 	KERN_BOOT_PARAMETER_FILE_LIMIT,
 	KERN_BOOT_PARAMETER_LOGO,
 	KERN_BOOT_PARAMETER_UEFI_RUNTIME,
@@ -141,16 +129,6 @@ enum kern_boot_parameter_key {
 	KERN_BOOT_PARAMETER_DESKTOP_BALANCER,
 #endif
 	KERN_BOOT_PARAMETER_COUNT
-};
-
-enum kern_boot_source_failure_stage {
-	KERN_BOOT_SOURCE_FAILURE_NONE = 0,
-	KERN_BOOT_SOURCE_FAILURE_SELECTOR,
-	KERN_BOOT_SOURCE_FAILURE_RESOLVE,
-	KERN_BOOT_SOURCE_FAILURE_PARTITION,
-	KERN_BOOT_SOURCE_FAILURE_DUPLICATE,
-	KERN_BOOT_SOURCE_FAILURE_FILESYSTEM,
-	KERN_BOOT_SOURCE_FAILURE_MOUNT,
 };
 
 enum kern_boot_device_class {
@@ -166,19 +144,6 @@ enum kern_boot_device_flags {
 	KERN_DEV_BOOT_ORIGIN = 1U << 2,
 };
 
-struct kern_boot_handoff {
-	uint32_t magic;
-	uint16_t version;
-	uint16_t size;
-	uint8_t device_count;
-	uint8_t boot_bios_id;
-	uint8_t boot_partition_scheme;
-	uint8_t boot_partition_index;
-	uint32_t device_table;
-	uint32_t bios_gateway;
-	uint32_t boot_partition_lba;
-} __attribute__((packed));
-
 /*
  * Values are offsets into storage so the structure remains
  * self-contained when a host fixture or a future handoff path copies
@@ -192,16 +157,6 @@ struct kern_boot_parameters {
 	char unknown_name[KERN_BOOT_PARAMETERS_UNKNOWN_NAME_MAX + 1U];
 };
 
-struct kern_boot_parameter_record {
-	uint32_t magic;
-	uint16_t version;
-	uint16_t size;
-	uint16_t flags;
-	uint16_t length;
-	uint32_t reserved;
-	char text[KERN_BOOT_PARAMETERS_STORAGE_SIZE];
-} __attribute__((packed));
-
 /* Firmware-discovered boot device descriptor shared with the kernel. */
 struct kern_boot_device {
 	uint8_t device_class;
@@ -214,6 +169,110 @@ struct kern_boot_device {
 	uint8_t sectors;
 	uint8_t controller_location;
 	uint8_t reserved[5];
+} __attribute__((packed));
+
+/*
+ * Parse at most input_capacity readable bytes, including the terminating NUL.
+ * A NULL input with zero capacity denotes an empty parameter set.  On error,
+ * parameters is reset to an empty, safely inspectable result.
+ *
+ * EINVAL       invalid arguments, syntax, control data, or relative init path
+ * EILSEQ       a non-ASCII byte before the terminating NUL
+ * E2BIG        text exceeds 3071 bytes or lacks NUL at that maximum boundary
+ * EEXIST       a known name occurs more than once
+ * ENAMETOOLONG init path is 256 bytes or longer
+ */
+int
+kern_boot_parameters_parse(
+	struct kern_boot_parameters *parameters,
+	const char *input,
+	size_t input_capacity);
+
+const char *
+kern_boot_parameters_value(
+	const struct kern_boot_parameters *parameters,
+	enum kern_boot_parameter_key key);
+
+/*
+ * Reports whether a whole token (for example kmsg=quiet) is in a boot
+ * parameter string, before the string is parsed.
+ */
+int
+kern_boot_parameters_token_present(
+	const char *text,
+	const char *token);
+
+/*
+ * Reads a display mode written WxH or WxH@R (the display.mode= boot
+ * parameter): 0 with the width and height in pixels and the
+ * refresh rate in hertz (0 when the text names none), or EINVAL.
+ */
+int
+kern_boot_display_mode_parse(
+	const char *text,
+	size_t length,
+	uint32_t *width,
+	uint32_t *height,
+	uint32_t *refresh_hz);
+
+const struct kern_boot_parameters *
+kern_boot_parameters_current(
+	void);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The boot interface's own types and calls, which only the kernel and the boot loader use. */
+
+/*
+ * The FAT variants a boot source may be.
+ *
+ * This lives here, rather than with the file system in <kern/fat.h>, because
+ * the boot-source declarations below name it and the boot loader reads this
+ * header: an enumeration cannot be declared without its members, and the file
+ * system header carries the whole VFS with it.
+ */
+enum bootfat_type {
+	KERN_FAT12 = 12,
+	KERN_FAT16 = 16,
+	KERN_FAT32 = 32,
+};
+
+enum kern_boot_root_mode {
+	KERN_BOOT_ROOT_INVALID = 0,
+	KERN_BOOT_ROOT_NATIVE,
+	KERN_BOOT_ROOT_OVERLAY,
+};
+
+enum kern_boot_source_failure_stage {
+	KERN_BOOT_SOURCE_FAILURE_NONE = 0,
+	KERN_BOOT_SOURCE_FAILURE_SELECTOR,
+	KERN_BOOT_SOURCE_FAILURE_RESOLVE,
+	KERN_BOOT_SOURCE_FAILURE_PARTITION,
+	KERN_BOOT_SOURCE_FAILURE_DUPLICATE,
+	KERN_BOOT_SOURCE_FAILURE_FILESYSTEM,
+	KERN_BOOT_SOURCE_FAILURE_MOUNT,
+};
+
+struct kern_boot_handoff {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t size;
+	uint8_t device_count;
+	uint8_t boot_bios_id;
+	uint8_t boot_partition_scheme;
+	uint8_t boot_partition_index;
+	uint32_t device_table;
+	uint32_t bios_gateway;
+	uint32_t boot_partition_lba;
+} __attribute__((packed));
+
+struct kern_boot_parameter_record {
+	uint32_t magic;
+	uint16_t version;
+	uint16_t size;
+	uint16_t flags;
+	uint16_t length;
+	uint32_t reserved;
+	char text[KERN_BOOT_PARAMETERS_STORAGE_SIZE];
 } __attribute__((packed));
 
 struct kern_boot_source_reference {
@@ -265,28 +324,6 @@ struct kern_boot_provenance {
 	struct kern_boot_partition_identity configuration;
 };
 
-/*
- * Parse at most input_capacity readable bytes, including the terminating NUL.
- * A NULL input with zero capacity denotes an empty parameter set.  On error,
- * parameters is reset to an empty, safely inspectable result.
- *
- * EINVAL       invalid arguments, syntax, control data, or relative init path
- * EILSEQ       a non-ASCII byte before the terminating NUL
- * E2BIG        text exceeds 3071 bytes or lacks NUL at that maximum boundary
- * EEXIST       a known name occurs more than once
- * ENAMETOOLONG init path is 256 bytes or longer
- */
-int
-kern_boot_parameters_parse(
-	struct kern_boot_parameters *parameters,
-	const char *input,
-	size_t input_capacity);
-
-const char *
-kern_boot_parameters_value(
-	const struct kern_boot_parameters *parameters,
-	enum kern_boot_parameter_key key);
-
 const char *
 kern_boot_parameters_boot(
 	const struct kern_boot_parameters *parameters,
@@ -322,37 +359,11 @@ kern_boot_parameters_unknown_name(
 	const struct kern_boot_parameters *parameters,
 	int *truncated);
 
-/*
- * Reports whether a whole token (for example kmsg=quiet) is in a boot
- * parameter string, before the string is parsed.
- */
-int
-kern_boot_parameters_token_present(
-	const char *text,
-	const char *token);
-
-/*
- * Reads a display mode written WxH or WxH@R (the display.mode= boot
- * parameter): 0 with the width and height in pixels and the
- * refresh rate in hertz (0 when the text names none), or EINVAL.
- */
-int
-kern_boot_display_mode_parse(
-	const char *text,
-	size_t length,
-	uint32_t *width,
-	uint32_t *height,
-	uint32_t *refresh_hz);
-
 /* Kernel-global parse-once instance consumed by init and later VFS phases. */
 int
 kern_boot_parameters_initialize(
 	const char *input,
 	size_t input_capacity);
-
-const struct kern_boot_parameters *
-kern_boot_parameters_current(
-	void);
 
 /*
  * True only when the valid kernel-global instance was initialized from an
@@ -461,6 +472,7 @@ kern_boot_source_release_unused(
 int
 kern_boot_source_context_destroy(
 	struct kern_boot_source_context *context);
+#endif
 
 #endif /* __ASSEMBLER__ */
 

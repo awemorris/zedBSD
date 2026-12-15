@@ -6,8 +6,8 @@
  */
 
 /* Native allocation declarations precede physical placement; independent views keep BLOB and GPU owners alive. */
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

@@ -18,14 +18,14 @@
  */
 
 #include <drivers/acpi/acpi.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thermal.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thermal.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>
@@ -266,13 +266,13 @@ thermal_thread(
 	/* For as long as the kernel runs. */
 	for (;;) {
 		/* Sleeps for the period (nothing wakes the queue). */
-		deadline = sched_ticks() + kern_ms_to_ticks(THERMAL_PERIOD_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(THERMAL_PERIOD_MS);
 		irq = spin_lock_irqsave(&thermal_lock);
 
 		/* Sleeps until the deadline, however often the sleep is cut short. */
 		for (;;) {
 			/* Ends the sleep once the period is over. */
-			now = sched_ticks();
+			now = clock_ticks();
 			if (now >= deadline)
 				break;
 

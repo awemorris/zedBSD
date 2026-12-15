@@ -42,15 +42,15 @@
 #include <drivers/usb/usb-uvc.h>
 #include <drivers/usb/usb.h>
 
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 #include <uapi/time.h>
 
@@ -672,7 +672,6 @@ uvc_stream_join(
 {
 	struct thread *worker;
 	unsigned long irq;
-	unsigned state;
 	int error;
 
 	/* No worker was started. */
@@ -688,12 +687,7 @@ uvc_stream_join(
 	spin_unlock_irqrestore(&uvc->lock, irq);
 
 	/* Waits asleep until it has ended. */
-	for (;;) {
-		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-		if (state == THREAD_ZOMBIE)
-			break;
-		uvc_stream_sleep_ms(1U);
-	}
+	kern_thread_wait_exit(worker);
 
 	/* Its end is collected. */
 	error = thread_wait(worker, NULL);
@@ -773,7 +767,7 @@ uvc_stream_worker(
 			ready = 1U;
 		if (stopping == 0U && ready == 0U) {
 			observed = waitq_sequence(&uvc->waitq);
-			deadline = sched_ticks() + kern_ms_to_ticks(UVC_WATCHDOG_STEP_MS);
+			deadline = clock_ticks() + kern_ms_to_ticks(UVC_WATCHDOG_STEP_MS);
 			(void)waitq_sleep(&uvc->waitq, &uvc->lock, observed, deadline, 0U);
 			stopping = uvc->stopping;
 			if ((uvc->done_mask & bit) != 0U)
@@ -1183,10 +1177,10 @@ uvc_stream_sleep_ms(
 		ticks = 1U;
 
 	/* The tick count the sleep starts from. */
-	now = sched_ticks();
+	now = clock_ticks();
 
 	/* Until the tick count passes the deadline. */
-	sched_sleep(now + ticks);
+	kern_thread_sleep_until(now + ticks);
 }
 
 /* Reads the monotonic clock in nanoseconds; 0 when it cannot be read. */

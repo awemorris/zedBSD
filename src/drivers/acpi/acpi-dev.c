@@ -15,15 +15,15 @@
  * namespace read in a guest compares with the host's line for line.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <drivers/acpi/acpi.h>
 
-#include "kern/cdev.h"
-#include "kern/file.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
 
 #include "acpi-text.h"
 #include "aml-internal.h"
@@ -109,7 +109,7 @@ acpi_open(
 	drv_acpi_text_init(&state->text);
 
 	/* Succeeded: the file holds the state until it closes. */
-	file->f_data = state;
+	cdev_file_set_private(file, state);
 	return 0;
 }
 
@@ -121,14 +121,14 @@ acpi_close(
 	struct acpi_open *state;
 
 	/* Frees the text and the state. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state != NULL) {
 		drv_acpi_text_release(&state->text);
 		kern_free(state);
 	}
 
 	/* Succeeded: the file holds nothing any more. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 	return 0;
 }
 
@@ -144,7 +144,7 @@ acpi_read(
 	int error;
 
 	/* Makes the namespace's text on the first read, and copies what is left of the text. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	if (!state->made) {
@@ -212,7 +212,7 @@ acpi_write(
 	 * that the text is there, and they start at its start.  A failed
 	 * evaluation is itself the text the reads give.
 	 */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	drv_acpi_text_release(&state->text);

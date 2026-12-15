@@ -12,7 +12,7 @@
  * supplies, so the same code runs over a memory image in the host tests.
  */
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <drivers/acpi/acpi.h>

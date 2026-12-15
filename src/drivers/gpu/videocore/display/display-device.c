@@ -10,14 +10,15 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/sched.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
 #include <uapi/errno.h>
 #include <uapi/gpu-allocation.h>
 
@@ -779,7 +780,7 @@ output_release(
 		return EINVAL;
 
 	/* Keeps a failed release retryable while both native targets remain device-owned. */
-	started = sched_ticks();
+	started = clock_ticks();
 	mutex_lock(&controller->mutex);
 
 	if (controller->owner != session || request->lease != session->lease) {
@@ -803,13 +804,13 @@ output_release(
 	bcm2711_display_flip_disown(controller->native);
 
 	/* Repaints retained text only after actual console scanout is confirmed. */
-	restored = sched_ticks();
+	restored = clock_ticks();
 	kern_text_resume();
 
 	mutex_unlock(&controller->mutex);
 
 	/* The lease's end, with how long the console's return and its text took (see output_claim). */
-	finished = sched_ticks();
+	finished = clock_ticks();
 	kern_logf("bcm2711: display lease %llu released restore_ms=%llu text_ms=%llu\n",
 		  (unsigned long long)request->lease,
 		  (unsigned long long)kern_ticks_to_ms(restored - started),

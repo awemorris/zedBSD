@@ -14,13 +14,12 @@
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
 #include <drivers/pci/pci-hda.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 
 /* Controller registers. */
@@ -1212,9 +1211,9 @@ hda_delay_ms(
 	unsigned reads;
 
 	/* Reads a harmless register until either measure says the time is up. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (reads = 0; reads < milliseconds * HDA_READS_PER_MS; reads++) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -1237,13 +1236,13 @@ hda_wait32(
 	uint32_t current;
 
 	/* Polls until the value appears or either measure of the deadline passes. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (reads = 0; reads < milliseconds * HDA_READS_PER_MS; reads++) {
 		current = hda_read32(controller, offset);
 		if ((current & mask) == value)
 			return 0;
 
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 	}
@@ -1267,13 +1266,13 @@ hda_wait8(
 	uint8_t current;
 
 	/* Polls until the value appears or either measure of the deadline passes. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (reads = 0; reads < milliseconds * HDA_READS_PER_MS; reads++) {
 		current = hda_read8(controller, offset);
 		if ((current & mask) == value)
 			return 0;
 
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 	}
@@ -1297,13 +1296,13 @@ hda_wait16(
 	uint16_t current;
 
 	/* Polls until the value appears or either measure of the deadline passes. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (reads = 0; reads < milliseconds * HDA_READS_PER_MS; reads++) {
 		current = hda_read16(controller, offset);
 		if ((current & mask) == value)
 			return 0;
 
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 	}
@@ -1555,7 +1554,7 @@ hda_command(
 
 	/* Waits for a solicited response in the RIRB, bounded as hda_wait32 is. */
 	error = ETIMEDOUT;
-	deadline = sched_ticks() + kern_ms_to_ticks(HDA_COMMAND_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(HDA_COMMAND_MS) + 1U;
 	for (reads = 0; reads < HDA_COMMAND_MS * HDA_READS_PER_MS; reads++) {
 		hardware = hda_read16(controller, HDA_RIRBWP) & 0xffU;
 		kern_io_read_barrier();
@@ -1573,7 +1572,7 @@ hda_command(
 		if (error == 0)
 			break;
 
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 	}

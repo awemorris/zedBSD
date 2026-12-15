@@ -26,7 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/thermal.h>
+#include <drivers/kapi/thermal.h>
 
 /*
  * The BIOS thermal modes, numbered as the firmware's ACPI variable that

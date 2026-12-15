@@ -12,7 +12,8 @@
  * sleeper passes the sequence it observed under the caller's condition lock,
  * so a wakeup that races the decision to sleep is never lost.  Interruptible
  * sleepers re-check signals, stop, cancellation, and termination requests on
- * both sides of the scheduler handoff.
+ * both sides of the scheduler handoff.  Killable sleepers end their sleep only
+ * for a fatal request, like a task that may only be woken by a kill.
  */
 
 #include <kern/waitq.h>
@@ -65,7 +66,8 @@ waitq_sequence(
  * The caller holds condition_lock and passes the sequence it observed; the
  * sleep is refused with EAGAIN when a wakeup already advanced it.  With
  * WAITQ_INTERRUPTIBLE a pending signal, stop, cancellation, or termination
- * request ends the sleep with EINTR.  A zero deadline waits indefinitely.
+ * request ends the sleep with EINTR.  With WAITQ_KILLABLE only a kill or a
+ * retirement of the thread does.  A zero deadline waits indefinitely.
  *
  * The caller takes condition_lock with interrupts disabled
  * (spin_lock_irqsave()).  A spinlock does not hold off preemption, so a
@@ -85,6 +87,8 @@ waitq_sleep(
 	uint64_t interrupt_generation;
 	int pending;
 	int recorded;
+	int killable;
+	enum signal_fatal fatal;
 
 	thread = thread_current();
 	interrupt_generation = 0;
@@ -93,10 +97,14 @@ waitq_sleep(
 	if (queue == NULL ||
 	    condition_lock == NULL ||
 	    thread == NULL ||
-	    (flags & ~(WAITQ_INTERRUPTIBLE | WAITQ_CANCELABLE)) != 0 ||
+	    (flags & ~(WAITQ_INTERRUPTIBLE | WAITQ_CANCELABLE |
+	    WAITQ_KILLABLE)) != 0 ||
 	    ((flags & WAITQ_CANCELABLE) != 0 &&
-	     (flags & WAITQ_INTERRUPTIBLE) == 0))
+	     (flags & WAITQ_INTERRUPTIBLE) == 0) ||
+	    ((flags & WAITQ_KILLABLE) != 0 &&
+	     (flags & (WAITQ_INTERRUPTIBLE | WAITQ_CANCELABLE)) != 0))
 		return EINVAL;
+	killable = (flags & WAITQ_KILLABLE) != 0;
 
 	/* Refuses to sleep past a wakeup that already happened. */
 	if (waitq_sequence(queue) != observed)
@@ -140,6 +148,25 @@ waitq_sleep(
 			return EAGAIN;
 	}
 
+	/* Surfaces a kill or a retirement that is already pending. */
+	if (killable) {
+		/* Snapshots the generation before the check, as above. */
+		interrupt_generation = atomic_u64_load_acquire(
+			&thread->interrupt_generation);
+
+		/* The inspection takes process->lock, so it runs unlocked. */
+		spin_unlock(condition_lock);
+		fatal = signal_fatal_pending(thread);
+		spin_lock(condition_lock);
+
+		if (fatal != SIGNAL_FATAL_NONE)
+			return EINTR;
+
+		/* Refuses to sleep past a wakeup delivered while unlocked. */
+		if (waitq_sequence(queue) != observed)
+			return EAGAIN;
+	}
+
 	KERN_TEST_CHECKPOINT(KERN_TEST_WAIT_BEFORE_REGISTER, queue);
 
 	/* Rejects a thread that is already registered on a queue. */
@@ -169,7 +196,7 @@ waitq_sleep(
 		(uintptr_t)__builtin_return_address(0),
 		queue->name,
 		(flags & WAITQ_INTERRUPTIBLE) != 0 ? 1U : 0U);
-	if ((flags & WAITQ_INTERRUPTIBLE) != 0)
+	if ((flags & (WAITQ_INTERRUPTIBLE | WAITQ_KILLABLE)) != 0)
 		(void)sched_sleep_locked_interruptible(
 			deadline,
 			condition_lock,
@@ -204,6 +231,20 @@ waitq_sleep(
 	/* Reports a wakeup that advanced the sequence. */
 	if (waitq_sequence(queue) != observed)
 		return 0;
+
+	/* Surfaces a kill or a retirement that arrived during the sleep. */
+	if (killable) {
+		/* The inspection takes process->lock, so it runs unlocked. */
+		spin_unlock(condition_lock);
+		fatal = signal_fatal_pending(thread);
+		spin_lock(condition_lock);
+		if (fatal != SIGNAL_FATAL_NONE)
+			return EINTR;
+
+		/* Reports a wakeup delivered while unlocked. */
+		if (waitq_sequence(queue) != observed)
+			return 0;
+	}
 
 	/* Surfaces a signal that arrived during the sleep. */
 	if ((flags & WAITQ_INTERRUPTIBLE) != 0) {

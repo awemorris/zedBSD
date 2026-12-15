@@ -21,7 +21,8 @@
  * A shader whose values do not fit the registers at once is refused
  * (ENOTSUP); nothing is moved to scratch memory.  The compute stage
  * (compile-compute.inc), the vertex and the fragment stage
- * (compile-graphics.inc) are lowered; the geometry stage is refused.
+ * (compile-graphics.inc) and the geometry stage (compile-geometry.inc) are
+ * lowered.
  *
  * Memory is reached through the load/store cache (LSC): a storage buffer or
  * a pulled uniform block by a flat 64-bit address per channel, shared memory
@@ -67,6 +68,7 @@
  *                one register of data or reply.
  * Compute:       compile-compute.inc.
  * Vertex, fragment: compile-graphics.inc.
+ * Geometry:      compile-geometry.inc.
  */
 
 /* The bytes of one general register. */
@@ -134,6 +136,9 @@ struct xe_compile_loop {
 struct xe_compile_state {
 	const struct drv_gpu_shader_ir *ir;
 	struct xe_eu_buf code;
+
+	/* Geometry: the binary of the vertex shader whose VUE the inputs are read from; NULL for none. */
+	const struct xe_shader_binary *producer;
 
 	/* The register a value lives in; COMPILE_NO_GRF before its definition. */
 	uint32_t *value_grf;
@@ -243,6 +248,24 @@ struct xe_compile_state {
 	uint32_t fs_depth_grf;
 	uint32_t fs_w_grf;
 	uint32_t fs_coverage_grf;
+
+	/*
+	 * Geometry: the register of the first input vertex's handle; the
+	 * registers of the number of vertices emitted, the output handle
+	 * without the instance bits and the byte address of the next vertex;
+	 * the register that gathers the cut bits and how many bits the control
+	 * data header holds (0 when the shader ends no strip); and the layout
+	 * of the output entry (see struct xe_shader_binary).
+	 */
+	uint32_t gs_handle_grf;
+	uint32_t gs_count_grf;
+	uint32_t gs_out_grf;
+	uint32_t gs_vertex_grf;
+	uint32_t gs_cut_grf;
+	uint32_t gs_control_bits;
+	uint32_t gs_vertex_hwords;
+	uint32_t gs_control_hwords;
+	uint32_t gs_urb_entry_size;
 };
 
 static int xe_compile_attempt(struct xe_compile_state *state);
@@ -331,6 +354,20 @@ static void xe_compile_direct_vue_prologue(struct xe_compile_state *state);
 static void xe_compile_terminate_fragment(struct xe_compile_state *state);
 static void xe_compile_rt_write(struct xe_compile_state *state, uint32_t location, uint32_t payload, uint32_t second, uint32_t length, uint32_t extended, int last);
 static void xe_compile_describe_graphics(const struct xe_compile_state *state, struct xe_shader_binary *binary);
+static void xe_compile_geometry_interface(struct xe_compile_state *state);
+static void xe_compile_geometry_prologue(struct xe_compile_state *state);
+static uint32_t xe_compile_geometry_urb(struct xe_compile_state *state, uint32_t opcode, uint32_t vector);
+static struct xe_eu_reg xe_compile_geometry_handle(const struct xe_compile_state *state, uint32_t vertex, int instanced);
+static void xe_compile_flush_cut_bits(struct xe_compile_state *state, uint32_t live_grf);
+static void xe_compile_control_write(struct xe_compile_state *state, int predicated);
+static void xe_compile_load_vertex_input(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_geometry_store_output(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_emit_vertex(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_end_primitive(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_geometry_system(struct xe_compile_state *state, const struct drv_gpu_shader_ir_inst *inst);
+static void xe_compile_terminate_geometry(struct xe_compile_state *state);
+static void xe_compile_describe_geometry(const struct xe_compile_state *state, struct xe_shader_binary *binary);
+static int xe_compile_run(const struct drv_gpu_shader_ir *ir, const struct xe_shader_binary *producer, struct xe_shader_binary **out);
 
 /*
  * Compiles one shader IR into an Xe2 EU binary.
@@ -344,6 +381,21 @@ static void xe_compile_describe_graphics(const struct xe_compile_state *state, s
 int
 drv_xe_shader_compile(
 	const struct drv_gpu_shader_ir *ir,
+	struct xe_shader_binary **out)
+{
+	/* Compiles the stage on its own. */
+	return xe_compile_run(ir, NULL, out);
+}
+
+/*
+ * Compiles one shader IR into an Xe2 EU binary; `producer` is the binary of
+ * the stage before a geometry shader, or NULL.  The results are those of
+ * drv_xe_shader_compile().
+ */
+static int
+xe_compile_run(
+	const struct drv_gpu_shader_ir *ir,
+	const struct xe_shader_binary *producer,
 	struct xe_shader_binary **out)
 {
 	struct xe_compile_state state;
@@ -371,6 +423,7 @@ drv_xe_shader_compile(
 	/* Prepares the state: the IR and an empty encoder buffer. */
 	kern_memset(&state, 0, sizeof(state));
 	state.ir = ir;
+	state.producer = producer;
 	drv_xe_eu_init(&state.code);
 
 	/* The register, last-use and definition maps share one allocation, which starts every value without a register. */
@@ -448,6 +501,11 @@ drv_xe_shader_compile(
 
 /*
  * Compiles one shader IR of a graphics pipeline against the stage before it.
+ *
+ * A geometry shader reads its per-vertex inputs from the VUE of the vertex
+ * shader `producer`; a fragment shader's inputs are placed by the draw's
+ * setup, so its kernel does not depend on `producer`, whose stage is only
+ * checked.
  */
 int
 drv_xe_shader_compile_stage(
@@ -455,12 +513,30 @@ drv_xe_shader_compile_stage(
 	const struct xe_shader_binary *producer,
 	struct xe_shader_binary **out)
 {
-	(void)ir;
-	(void)producer;
-
-	/* XXX unimplemented: no stage is compiled against its producer yet. */
+	/* The caller receives nothing unless the whole shader lowers. */
 	*out = NULL;
-	return ENOTSUP;
+
+	/* A stage past the known ones is inconsistent IR. */
+	if (ir->stage >= DRV_GPU_STAGE_COUNT)
+		return EINVAL;
+
+	/* Only a geometry shader or a fragment shader has a stage before it, and a producer's own VUE must be one a binary describes. */
+	if (producer != NULL) {
+		if (ir->stage == DRV_GPU_STAGE_GEOMETRY) {
+			if (producer->stage != DRV_GPU_STAGE_VERTEX)
+				return EINVAL;
+		} else if (ir->stage == DRV_GPU_STAGE_FRAGMENT) {
+			if (producer->stage != DRV_GPU_STAGE_VERTEX && producer->stage != DRV_GPU_STAGE_GEOMETRY)
+				return EINVAL;
+		} else {
+			return EINVAL;
+		}
+		if (producer->varying_count > XE_SHADER_MAX_INPUTS)
+			return EINVAL;
+	}
+
+	/* Compiles it against the producer. */
+	return xe_compile_run(ir, producer, out);
 }
 
 /*
@@ -510,7 +586,7 @@ xe_compile_attempt(
 
 	/* What the shader reads and writes fixes its payload. */
 	xe_compile_interface(state);
-	if (state->unsupported != 0 || state->out_of_registers != 0)
+	if (state->unsupported != 0 || state->out_of_registers != 0 || state->error != 0)
 		return 0;
 	xe_compile_prologue(state);
 
@@ -637,6 +713,17 @@ xe_compile_operands(
 	case DRV_GPU_IR_STORE_SHARED:
 		/* The offset and the word, and the predicate of a predicated store. */
 		return 2U + inst->component;
+
+	case DRV_GPU_IR_EMIT_VERTEX:
+	case DRV_GPU_IR_END_PRIMITIVE:
+		/* The predicate of the block the emit or the end is in. */
+		return inst->component;
+
+	case DRV_GPU_IR_LOAD_VERTEX_INPUT:
+		/* The number of the vertex, when it is chosen at run time. */
+		if (inst->immediate == DRV_GPU_IR_VERTEX_DYNAMIC)
+			return 1U;
+		return 0U;
 
 	default:
 		break;
@@ -1065,7 +1152,23 @@ xe_compile_instruction(
 		break;
 
 	case DRV_GPU_IR_STORE_OUTPUT:
-		xe_compile_store_output(state, inst);
+		if (state->ir->stage == DRV_GPU_STAGE_GEOMETRY) {
+			xe_compile_geometry_store_output(state, inst);
+		} else {
+			xe_compile_store_output(state, inst);
+		}
+		break;
+
+	case DRV_GPU_IR_LOAD_VERTEX_INPUT:
+		xe_compile_load_vertex_input(state, inst);
+		break;
+
+	case DRV_GPU_IR_EMIT_VERTEX:
+		xe_compile_emit_vertex(state, inst);
+		break;
+
+	case DRV_GPU_IR_END_PRIMITIVE:
+		xe_compile_end_primitive(state, inst);
 		break;
 
 	case DRV_GPU_IR_KILL:
@@ -1100,7 +1203,11 @@ xe_compile_instruction(
 		break;
 
 	case DRV_GPU_IR_LOAD_SYSTEM:
-		xe_compile_load_system(state, inst);
+		if (state->ir->stage == DRV_GPU_STAGE_GEOMETRY) {
+			xe_compile_geometry_system(state, inst);
+		} else {
+			xe_compile_load_system(state, inst);
+		}
 		break;
 
 	case DRV_GPU_IR_ATOMIC:
@@ -2473,9 +2580,11 @@ xe_compile_interface(
 	if (state->unsupported != 0)
 		return;
 
-	/* The stage's payload; a geometry shader is not lowered. */
+	/* The stage's payload. */
 	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE) {
 		xe_compile_compute_interface(state);
+	} else if (state->ir->stage == DRV_GPU_STAGE_GEOMETRY) {
+		xe_compile_geometry_interface(state);
 	} else if (state->ir->stage == DRV_GPU_STAGE_VERTEX || state->ir->stage == DRV_GPU_STAGE_FRAGMENT) {
 		xe_compile_graphics_interface(state);
 	} else {
@@ -2617,6 +2726,8 @@ xe_compile_prologue(
 	/* A compute thread reads its push data and its own data; a vertex or fragment thread readies its outputs. */
 	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE) {
 		xe_compile_compute_prologue(state);
+	} else if (state->ir->stage == DRV_GPU_STAGE_GEOMETRY) {
+		xe_compile_geometry_prologue(state);
 	} else {
 		xe_compile_graphics_prologue(state);
 	}
@@ -2632,6 +2743,8 @@ xe_compile_terminate(
 		xe_compile_terminate_compute(state);
 	} else if (state->ir->stage == DRV_GPU_STAGE_VERTEX) {
 		xe_compile_terminate_vertex(state);
+	} else if (state->ir->stage == DRV_GPU_STAGE_GEOMETRY) {
+		xe_compile_terminate_geometry(state);
 	} else {
 		xe_compile_terminate_fragment(state);
 	}
@@ -2668,6 +2781,8 @@ xe_compile_describe(
 	/* A compute shader has a workgroup; a vertex or fragment shader its interface. */
 	if (state->ir->stage == DRV_GPU_STAGE_COMPUTE) {
 		xe_compile_describe_compute(state, binary);
+	} else if (state->ir->stage == DRV_GPU_STAGE_GEOMETRY) {
+		xe_compile_describe_geometry(state, binary);
 	} else {
 		xe_compile_describe_graphics(state, binary);
 	}
@@ -2678,3 +2793,6 @@ xe_compile_describe(
 
 /* The vertex and fragment part of the code generator. */
 #include "compile-graphics.inc"
+
+/* The geometry part of the code generator. */
+#include "compile-geometry.inc"

@@ -27,16 +27,17 @@
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-scanout.h>
 #include <drivers/gpu/gpu-share.h>
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/sysctl.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sysctl.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-allocation.h>
@@ -767,19 +768,19 @@ powervr_session_wait(
 	uint32_t current;
 
 	/* Reads the timeline once a millisecond until it reaches the value or the bound is spent. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 	for (;;) {
 		current = powervr_session_timeline(session);
 		if ((int32_t)(current - value) >= 0)
 			break;
 
 		/* The bound is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(RENDER_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(RENDER_POLL_MS));
 	}
 
 	/* Succeeded: the timeline reached the value. */
@@ -2038,7 +2039,7 @@ register_pause(
 	/* Sleeps the pause, rounded up to whole ticks. */
 	(void)context;
 	ticks = kern_ms_to_ticks(REGISTER_PAUSE_MS);
-	sched_sleep(sched_ticks() + ticks);
+	kern_thread_sleep_until(clock_ticks() + ticks);
 }
 
 /*

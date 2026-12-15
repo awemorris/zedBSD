@@ -45,7 +45,7 @@
 #include "dp-ext-kern.h"
 #include "bootfb.h"
 #include "vbt-parse.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #ifdef I915_TEST_CAPTURE
 #include "capture.h"
@@ -66,12 +66,11 @@
 #include <drivers/gpu/display/modes.h>
 #include <drivers/gpu/gpu-scanout.h>
 #include <drivers/pci/pci.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -840,7 +839,7 @@ drv_i915_display_stop(
 
 	/* The DMC and its workqueue. */
 	if (display->dmc_inited) {
-		drv_i915_dmc_fini(dmc, sched_ticks() + I915_DISPLAY_DMC_FINI_TICKS);
+		drv_i915_dmc_fini(dmc, clock_ticks() + I915_DISPLAY_DMC_FINI_TICKS);
 		kern_logf("i915: dmc: stop (worker synced; load_seq_completed=%d, payload_writes=%u, dmc_ref_held=%d)\n",
 		    dmc->load_seq_completed_flag,
 		    dmc->dmc.payload_writes,

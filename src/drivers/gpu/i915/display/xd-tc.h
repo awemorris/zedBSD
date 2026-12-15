@@ -45,7 +45,7 @@
 
 #include <stdint.h>
 
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 
 #include "xd-io.h"
 #include "xd-platform.h"

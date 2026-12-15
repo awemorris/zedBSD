@@ -84,7 +84,7 @@
 #include "hpd.h"
 #include "present.h"
 #include "scanout.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../memory.h"
@@ -94,12 +94,11 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -881,7 +880,7 @@ i915_capture_present(
 	/* A completed presentation: the display shows this lease's frames, and the sequence advances. */
 	rd->active = 1;
 	rd->sequence++;
-	rd->present_tick = sched_ticks();
+	rd->present_tick = clock_ticks();
 	request->sequence = rd->sequence;
 
 	/* The capture's number, counted over every lease. */

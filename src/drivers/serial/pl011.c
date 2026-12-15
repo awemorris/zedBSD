@@ -49,11 +49,12 @@
 
 #include <drivers/generic/fdt.h>
 #include <drivers/serial/uart-line.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/tty.h>
 #include <uapi/errno.h>
 
 /* The registers the driver uses, by their offsets. */
@@ -1118,7 +1119,7 @@ line_drain(
 	/* Works out how long a full FIFO takes at the speed the line has. */
 	read_line(port, &state);
 	milliseconds = drv_uart_drain_milliseconds(state.settings.baud, PL011_FIFO_DEPTH);
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = now + kern_ms_to_ticks(milliseconds);
 
 	/* Looks at the transmitter, sleeping a tick between looks, until it is empty or the time is up. */
@@ -1132,12 +1133,12 @@ line_drain(
 		}
 
 		/* Gives up when the time is up. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
 		/* Lets other work run until the next look. */
-		sched_sleep(now + PL011_DRAIN_SLEEP_TICKS);
+		kern_thread_sleep_until(now + PL011_DRAIN_SLEEP_TICKS);
 	}
 
 	/* Reports a transmitter that did not empty. */

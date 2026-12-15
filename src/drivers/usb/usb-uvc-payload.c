@@ -35,7 +35,7 @@
 #include <drivers/camera/cam.h>
 #include <drivers/usb/usb-uvc-payload.h>
 
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /* The shortest payload header: its length and bmHeaderInfo. */

@@ -30,7 +30,7 @@
 
 #include <stdint.h>
 
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 
 #include "xd-power.h"
 

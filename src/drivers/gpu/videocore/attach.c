@@ -20,8 +20,8 @@
 #include <stdint.h>
 
 #include <drivers/generic/fdt.h>
-#include <kern/klog.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-gpu.h"

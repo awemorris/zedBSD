@@ -1494,15 +1494,15 @@ i915_ktest_gt_rps(
 
 	/*
 	 * RP_IDLE_HYSTERSIS is programmed, then RPNSWREQ asks for the minimum
-	 * (rps_reset(); the interrupts raise it from the node's start), with the LOW_POWER thresholds: 16 ms up at 95 %, 32 ms down
-	 * at 85 %, in units of 16 clocks.
+	 * (rps_reset(); the interrupts raise it from the node's start), with the LOW_POWER thresholds: 16 ms up at 75 %, 32 ms down
+	 * at 40 %, in units of 16 clocks.
 	 */
 	hysteresis = i915_fake_wt_find(&t->fake, 0xa070U, 0xaU, 0xffffffffU);
 	request = i915_fake_wt_find(&t->fake, 0xa008U, 6U << 23, 0xffffffffU);
 	up_ei = i915_fake_wt_find(&t->fake, 0xa068U, 19200U, 0xffffffffU);
-	up_threshold = i915_fake_wt_find(&t->fake, 0xa02cU, 18240U, 0xffffffffU);
+	up_threshold = i915_fake_wt_find(&t->fake, 0xa02cU, 14400U, 0xffffffffU);
 	down_ei = i915_fake_wt_find(&t->fake, 0xa06cU, 38400U, 0xffffffffU);
-	down_threshold = i915_fake_wt_find(&t->fake, 0xa030U, 32640U, 0xffffffffU);
+	down_threshold = i915_fake_wt_find(&t->fake, 0xa030U, 15360U, 0xffffffffU);
 	control = i915_fake_wt_find(&t->fake, 0xa024U, 0x592U, 0xffffffffU);
 	drv_i915_ktest_check(
 		ktest,

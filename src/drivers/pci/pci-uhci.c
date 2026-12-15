@@ -13,14 +13,14 @@
 #include <drivers/pci/pci.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/clock.h>
-#include <kern/thread.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/sched-priority.h>
 
 #define UHCI_USBCMD 0x00U
 #define UHCI_USBSTS 0x02U
@@ -359,7 +359,7 @@ uhci_root_worker_arm(
 	worker = controller->root_worker;
 
 	/* Wakes the root worker to scan the ports. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
@@ -648,7 +648,7 @@ uhci_wait_running(
 	uint16_t status;
 	uint64_t started;
 
-	started = sched_ticks();
+	started = clock_ticks();
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		status = in16(controller->io_base + UHCI_USBSTS);
@@ -668,9 +668,9 @@ uhci_wait_running(
 			return 0;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_IRQ_DRAIN_TICKS)
+		if (clock_ticks() - started >= UHCI_IRQ_DRAIN_TICKS)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -817,7 +817,7 @@ uhci_hardware_stop(
 	} else {
 		out16(controller->io_base + UHCI_USBCMD,
 		      (uint16_t)(command & (uint16_t)~UHCI_CMD_RUN));
-		started = sched_ticks();
+		started = clock_ticks();
 		/* Continue until the operation reaches a terminal state. */
 		for (;;) {
 			status = in16(controller->io_base + UHCI_USBSTS);
@@ -832,12 +832,12 @@ uhci_hardware_stop(
 				break;
 
 			/* Checks the sched ticks result. */
-			if (sched_ticks() - started >= UHCI_IRQ_DRAIN_TICKS) {
+			if (clock_ticks() - started >= UHCI_IRQ_DRAIN_TICKS) {
 				halt_error = ETIMEDOUT;
 				break;
 			}
 
-			sched_yield();
+			kern_thread_yield();
 		}
 	}
 
@@ -911,7 +911,7 @@ uhci_irq_disestablish(
 	/* Handles the irq cookie availability. */
 	if (controller->irq_cookie == NULL)
 		return 0;
-	started = sched_ticks();
+	started = clock_ticks();
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		/* Checks the operation status. */
@@ -921,7 +921,7 @@ uhci_irq_disestablish(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_IRQ_DRAIN_TICKS) {
+		if (clock_ticks() - started >= UHCI_IRQ_DRAIN_TICKS) {
 			kern_logf("uhci: IRQ removal timed out; retaining "
 				   "controller resources\n");
 
@@ -929,7 +929,7 @@ uhci_irq_disestablish(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -1036,7 +1036,7 @@ static int
 uhci_wait_submissions(
 	struct uhci_controller *controller)
 {
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 	unsigned long irq;
 
 	/* Continue until the operation reaches a terminal state. */
@@ -1053,9 +1053,9 @@ uhci_wait_submissions(
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_QUIESCE_TICKS)
+		if (clock_ticks() - started >= UHCI_QUIESCE_TICKS)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1147,7 +1147,7 @@ uhci_quiesce_requests(
 	struct uhci_controller *controller)
 {
 	struct uhci_request *request;
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 	unsigned long irq;
 	int failure_error = 0;
 	int inline_retirement;
@@ -1239,7 +1239,7 @@ uhci_quiesce_requests(
 			return failure_error;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_RETIRE_TICKS)
+		if (clock_ticks() - started >= UHCI_RETIRE_TICKS)
 			return failure_error != 0 ? failure_error : EBUSY;
 
 		/* Handles the inline retirement condition. */
@@ -1247,7 +1247,7 @@ uhci_quiesce_requests(
 			uhci_retirement_process(controller);
 		} else {
 			uhci_retirement_defer(controller);
-			sched_yield();
+			kern_thread_yield();
 		}
 	}
 }
@@ -1504,7 +1504,7 @@ uhci_wait_frame_advance(
 	uint16_t frame;
 	uint16_t status;
 	uint16_t command;
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -1536,9 +1536,9 @@ uhci_wait_frame_advance(
 			return 0;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_RETIRE_TICKS)
+		if (clock_ticks() - started >= UHCI_RETIRE_TICKS)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1634,7 +1634,7 @@ uhci_root_worker_request_stop(
 	/* Wakes the root worker so it sees the stop request, unless a joiner is already reaping it. */
 	worker = controller->root_worker;
 	if (worker != NULL && !controller->root_joining)
-		sched_notify_task(worker->task);
+		kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -1927,7 +1927,7 @@ uhci_retirement_defer(
 	/* Wakes the retirement worker for the deferred request, unless a joiner is already reaping it. */
 	worker = controller->retirement_worker;
 	if (worker != NULL && !controller->retirement_joining)
-		sched_notify_task(worker->task);
+		kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -1972,34 +1972,27 @@ uhci_root_worker_stop(
 	thread_ref(worker);
 
 	/* Wakes the root worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
-	started = sched_ticks();
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE) {
-		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_QUIESCE_TICKS) {
-			/* Handles the controller condition. */
-			irq = spin_lock_irqsave(&controller->active_lock);
-			if (controller->root_worker != worker ||
-			    !controller->root_joining) {
-				spin_unlock_irqrestore(&controller->active_lock,
-						       irq);
-				__builtin_trap();
-			}
-
-			controller->root_joining = 0;
+	started = clock_ticks();
+	/* Waits until the worker has ended, or the quiesce time is up. */
+	if (kern_thread_wait_exit_until(worker, started + UHCI_QUIESCE_TICKS) != 0) {
+		/* Handles the controller condition. */
+		irq = spin_lock_irqsave(&controller->active_lock);
+		if (controller->root_worker != worker ||
+		    !controller->root_joining) {
 			spin_unlock_irqrestore(&controller->active_lock, irq);
-			thread_release(worker);
-
-			/* Failed. */
-			return EBUSY;
+			__builtin_trap();
 		}
 
-		sched_yield();
+		controller->root_joining = 0;
+		spin_unlock_irqrestore(&controller->active_lock, irq);
+		thread_release(worker);
+
+		/* Failed. */
+		return EBUSY;
 	}
 
 	error = thread_wait(worker, NULL);
@@ -2075,34 +2068,27 @@ uhci_retirement_worker_stop(
 	controller->retirement_wake_generation++;
 
 	/* Wakes the retirement worker so it sees the stop request. */
-	sched_notify_task(worker->task);
+	kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 
-	started = sched_ticks();
-	/* Continue while the operation condition remains true. */
-	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
-	       THREAD_ZOMBIE) {
-		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >= UHCI_QUIESCE_TICKS) {
-			/* Handles the controller condition. */
-			irq = spin_lock_irqsave(&controller->active_lock);
-			if (controller->retirement_worker != worker ||
-			    !controller->retirement_joining) {
-				spin_unlock_irqrestore(&controller->active_lock,
-						       irq);
-				__builtin_trap();
-			}
-
-			controller->retirement_joining = 0;
+	started = clock_ticks();
+	/* Waits until the worker has ended, or the quiesce time is up. */
+	if (kern_thread_wait_exit_until(worker, started + UHCI_QUIESCE_TICKS) != 0) {
+		/* Handles the controller condition. */
+		irq = spin_lock_irqsave(&controller->active_lock);
+		if (controller->retirement_worker != worker ||
+		    !controller->retirement_joining) {
 			spin_unlock_irqrestore(&controller->active_lock, irq);
-			thread_release(worker);
-
-			/* Failed. */
-			return EBUSY;
+			__builtin_trap();
 		}
 
-		sched_yield();
+		controller->retirement_joining = 0;
+		spin_unlock_irqrestore(&controller->active_lock, irq);
+		thread_release(worker);
+
+		/* Failed. */
+		return EBUSY;
 	}
 
 	error = thread_wait(worker, NULL);
@@ -2890,7 +2876,7 @@ uhci_request_qh_progress_locked(
 			 * before QH-element writeback race.
 			 */
 			if (frame != request->advance_frame &&
-			    sched_ticks() - request->advance_started_tick >=
+			    clock_ticks() - request->advance_started_tick >=
 				    UHCI_QH_STALL_TICKS) {
 				request->qh->element = link;
 				kern_io_write_barrier();
@@ -2901,7 +2887,7 @@ uhci_request_qh_progress_locked(
 			}
 
 			/* Checks the sched ticks result. */
-			if (sched_ticks() - request->advance_started_tick >=
+			if (clock_ticks() - request->advance_started_tick >=
 			    UHCI_RETIRE_TICKS) {
 				/* Failed. */
 				return ETIMEDOUT;
@@ -2942,7 +2928,7 @@ uhci_request_qh_progress_locked(
 	request->advance_element = element;
 	request->advance_status = status;
 	request->advance_frame = frame;
-	request->advance_started_tick = sched_ticks();
+	request->advance_started_tick = clock_ticks();
 
 	/* Succeeded. */
 	return 0;
@@ -3305,8 +3291,8 @@ uhci_retirement_worker(
 			continue;
 		}
 
-		sched_sleep_locked(
-			active ? sched_ticks() + UHCI_ADVANCE_POLL_TICKS : 0,
+		kern_thread_sleep_until_locked(
+			active ? clock_ticks() + UHCI_ADVANCE_POLL_TICKS : 0,
 			&controller->active_lock);
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 	}
@@ -3377,7 +3363,7 @@ uhci_retirement_watchdog_arm(
 	/* Wakes the retirement worker to look at the stalled queue head, unless a joiner is already reaping it. */
 	worker = controller->retirement_worker;
 	if (worker != NULL && !controller->retirement_joining)
-		sched_notify_task(worker->task);
+		kern_thread_wakeup(worker);
 
 	spin_unlock_irqrestore(&controller->active_lock, irq);
 }
@@ -3588,7 +3574,7 @@ uhci_urb_dequeue(
 		}
 
 		spin_unlock_irqrestore(&c->active_lock, irq);
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -4022,7 +4008,7 @@ uhci_root_worker(
 
 		/*
 		 * A generation change closes the check-to-sleep window.  The
-		 * locked scheduler handoff publishes THREAD_SLEEPING before a
+		 * locked scheduler handoff publishes the sleeping state before a
 		 * notifier can acquire active_lock, so arm and stop cannot be
 		 * delayed by a lost wake.
 		 */
@@ -4042,7 +4028,7 @@ uhci_root_worker(
 			continue;
 		}
 
-		sched_sleep_locked(sched_ticks() + UHCI_ROOT_POLL_TICKS,
+		kern_thread_sleep_until_locked(clock_ticks() + UHCI_ROOT_POLL_TICKS,
 				   &controller->active_lock);
 		spin_unlock_irqrestore(&controller->active_lock, irq);
 	}

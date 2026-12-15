@@ -30,12 +30,11 @@
 
 #include "../workqueue.h"
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -1346,7 +1345,7 @@ i915_hpd_now_ms(void)
 	uint64_t now_ms;
 
 	/* The scheduler's ticks, in milliseconds. */
-	ticks = sched_ticks();
+	ticks = clock_ticks();
 	now_ms = kern_ticks_to_ms(ticks);
 
 	/* Succeeded: the time now. */
@@ -1362,7 +1361,7 @@ i915_hpd_deadline(void)
 
 	/* Five seconds of scheduler ticks from now. */
 	deadline = 0U;
-	now = sched_ticks();
+	now = clock_ticks();
 	(void)kern_deadline_after(now, kern_ms_to_ticks((uint64_t)I915_HPD_SYNC_SECONDS * 1000U), &deadline);
 
 	/* Succeeded: the deadline. */

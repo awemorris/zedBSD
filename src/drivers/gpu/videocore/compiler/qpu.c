@@ -8,7 +8,7 @@
 /*
  * The encoding of V3D 4.2 QPU instructions.
  */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/compiler/qpu.h"

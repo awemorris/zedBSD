@@ -6,7 +6,7 @@
  */
 
 /* Native stage epilogues explicitly own VPM layouts, tile scoreboard acquisition and program termination. */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/compiler/shader-private.h"

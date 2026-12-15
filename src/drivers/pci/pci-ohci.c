@@ -63,14 +63,14 @@
 #include <drivers/pci/pci.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/clock.h>
-#include <kern/thread.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/sched-priority.h>
 
 /* The operational registers. */
 #define OHCI_CONTROL			0x04U
@@ -680,7 +680,7 @@ ohci_urb_enqueue(
 	/* Puts the endpoint descriptor at the end of its list. */
 	irq = spin_lock_irqsave(&controller->lock);
 
-	request->submitted = sched_ticks();
+	request->submitted = clock_ticks();
 	request->next = controller->requests;
 	controller->requests = request;
 	list_link(controller, request);
@@ -1063,14 +1063,14 @@ frames_pass(
 
 	/* Counts frames from the one the bus is in. */
 	first = read_register(controller, OHCI_FM_NUMBER) & 0xffffU;
-	deadline = sched_ticks() + kern_ms_to_ticks(OHCI_FRAME_WAIT_MS * frames);
+	deadline = clock_ticks() + kern_ms_to_ticks(OHCI_FRAME_WAIT_MS * frames);
 	for (;;) {
 		now = read_register(controller, OHCI_FM_NUMBER) & 0xffffU;
 		if (((now - first) & 0xffffU) >= frames)
 			return 1;
-		if (sched_ticks() > deadline)
+		if (clock_ticks() > deadline)
 			return 0;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1127,9 +1127,9 @@ wake_worker(
 
 	controller->wake_generation++;
 	if (controller->worker != NULL)
-		sched_notify_task(controller->worker->task);
+		kern_thread_wakeup(controller->worker);
 	if (controller->root_worker != NULL)
-		sched_notify_task(controller->root_worker->task);
+		kern_thread_wakeup(controller->root_worker);
 
 	spin_unlock_irqrestore(&controller->lock, irq);
 }
@@ -1201,7 +1201,7 @@ worker(
 		irq = spin_lock_irqsave(&controller->lock);
 
 		if (controller->wake_generation == generation)
-			sched_sleep_locked(sched_ticks() + kern_ms_to_ticks(OHCI_POLL_MS), &controller->lock);
+			kern_thread_sleep_until_locked(clock_ticks() + kern_ms_to_ticks(OHCI_POLL_MS), &controller->lock);
 
 		spin_unlock_irqrestore(&controller->lock, irq);
 	}
@@ -1240,7 +1240,7 @@ root_worker(
 		irq = spin_lock_irqsave(&controller->lock);
 
 		if (controller->wake_generation == generation)
-			sched_sleep_locked(sched_ticks() + kern_ms_to_ticks(OHCI_ROOT_POLL_MS), &controller->lock);
+			kern_thread_sleep_until_locked(clock_ticks() + kern_ms_to_ticks(OHCI_ROOT_POLL_MS), &controller->lock);
 
 		spin_unlock_irqrestore(&controller->lock, irq);
 	}
@@ -1344,7 +1344,7 @@ unlinking_begin(
 		/* The flag is this thread's. */
 		if (taken)
 			return;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1935,7 +1935,7 @@ report_controller(
 	unsigned port;
 
 	/* The transfers on the bus and the oldest of them, with its descriptor's words. */
-	now = sched_ticks();
+	now = clock_ticks();
 	requests = 0;
 	oldest = NULL;
 	list = OHCI_LIST_COUNT;

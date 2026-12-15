@@ -174,8 +174,8 @@ drv_xe_gfx_submit_end(
 }
 
 /*
- * Finds the instruction window of a vertex and a pixel kernel, or of a
- * compute kernel alone (NULL for a kernel the window does not hold),
+ * Finds the instruction window of a vertex, a pixel and a geometry kernel,
+ * or of a compute kernel alone (NULL for a kernel the window does not hold),
  * placing them in a new window when they are not in one of the current
  * generation.
  *
@@ -196,6 +196,8 @@ drv_xe_gfx_window(
 	uint32_t vs_bytes,
 	const uint32_t *ps_code,
 	uint32_t ps_bytes,
+	const uint32_t *gs_code,
+	uint32_t gs_bytes,
 	struct xe_gfx_op_space *space)
 {
 	struct xe_gfx_kernel_layout layout;
@@ -208,7 +210,7 @@ drv_xe_gfx_window(
 	 * Lays the kernels out by their sizes; the same sizes give the same
 	 * offsets, so kernels placed earlier are found where this puts them.
 	 */
-	fits = xe_gfx_kernel_layout(vs_bytes, ps_bytes, &layout);
+	fits = xe_gfx_kernel_layout(vs_bytes, ps_bytes, gs_bytes, &layout);
 	if (!fits)
 		return E2BIG;
 
@@ -241,6 +243,8 @@ drv_xe_gfx_window(
 			kern_memcpy(address + layout.vs_offset, vs_code, vs_bytes);
 		if (ps_code != NULL)
 			kern_memcpy(address + layout.ps_offset, ps_code, ps_bytes);
+		if (gs_code != NULL)
+			kern_memcpy(address + layout.gs_offset, gs_code, gs_bytes);
 
 		/* Remembers where the kernels are, for every later operation that runs them. */
 		*window = work->window_next;

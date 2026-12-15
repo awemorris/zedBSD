@@ -42,17 +42,17 @@
 #include <drivers/ethernet/mii-phy.h>
 #include <drivers/ethernet/yt8531.h>
 #include <drivers/generic/dma.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/net/net-device.h>
-#include <kern/net/packet-buf.h>
-#include <kern/random.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/net/packet-buf.h>
+#include <drivers/kapi/random.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>
@@ -2063,7 +2063,7 @@ service_worker(
 	next_link = 0;
 	for (;;) {
 		/* Follows the link when its interval has passed. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= next_link) {
 			check_link(device);
 			next_link = now + kern_ms_to_ticks(EQOS_LINK_MS);
@@ -2081,7 +2081,7 @@ service_worker(
 			net_device_schedule_poll(device->net);
 
 		/* Sleeps until the next service. */
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(EQOS_POLL_MS));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(EQOS_POLL_MS));
 	}
 }
 

@@ -6,8 +6,8 @@
  */
 
 /* Primary command-buffer allocation is atomic across the complete client-reserved output vector. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-command.h"

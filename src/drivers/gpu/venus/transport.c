@@ -10,16 +10,19 @@
  */
 
 #include "internal.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/poll.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/poll.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 #include <limits.h>
@@ -2015,7 +2018,7 @@ venus_request_post(
 
 	/* Bounds queue-space admission independently from later device execution. */
 	started = clock_milliseconds(NULL);
-	deadline = sched_ticks() + kern_ms_to_ticks(VENUS_WAIT_MILLISECONDS);
+	deadline = clock_ticks() + kern_ms_to_ticks(VENUS_WAIT_MILLISECONDS);
 	irq = spin_lock_irqsave(&transport->queue_lock);
 
 	while (1) {
@@ -2167,7 +2170,7 @@ venus_request_wait(
 	int error;
 
 	/* A finite hardware deadline also bounds synchronous context/resource teardown. */
-	deadline = sched_ticks() + kern_ms_to_ticks(VENUS_WAIT_MILLISECONDS);
+	deadline = clock_ticks() + kern_ms_to_ticks(VENUS_WAIT_MILLISECONDS);
 	last = clock_milliseconds(NULL);
 	stalled = 0U;
 	error = 0;
@@ -2223,14 +2226,12 @@ venus_queue_wait_locked(
 	unsigned flags,
 	unsigned long *irq)
 {
-	struct thread *thread;
 	uint64_t observed;
 	unsigned collected;
 	int error;
 
 	/* Ordinary threads register their sleep atomically with the completion condition. */
-	thread = thread_current();
-	if (thread != NULL && (thread->flags & THREAD_FLAG_IDLE) == 0U) {
+	if (!kern_thread_in_idle()) {
 		observed = waitq_sequence(&transport->queue_waitq);
 		transport->sleep_total++;
 		error = waitq_sleep(&transport->queue_waitq, &transport->queue_lock, observed, deadline, flags);
@@ -2725,7 +2726,7 @@ venus_worker_stop(
 	}
 
 	/* The retained thread must exit before mappings and locks can be destroyed or reset. */
-	now = sched_ticks();
+	now = clock_ticks();
 	stop_wait = kern_ms_to_ticks(15000U);
 	if (now > UINT64_MAX - stop_wait) {
 		mutex_unlock(&transport->worker_lock);
@@ -2746,14 +2747,14 @@ venus_worker_stop(
 		}
 
 		/* Retains worker and mappings rather than freeing a stalled callback owner. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			mutex_unlock(&transport->worker_lock);
 			return ETIMEDOUT;
 		}
 
 		/* Lets the woken worker finish its final condition check and exit. */
-		sched_sleep(now + kern_ms_to_ticks(VENUS_WORKER_EXIT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(VENUS_WORKER_EXIT_POLL_MS));
 	}
 
 	/* Null now proves the thread no longer retains transport storage. */
@@ -2818,7 +2819,7 @@ venus_worker(
 		/* An empty queue sleeps indefinitely until publication or teardown changes its sequence. */
 		deadline = 0U;
 		if (shortest != UINT64_MAX)
-			deadline = sched_ticks() + kern_ms_to_ticks(shortest);
+			deadline = clock_ticks() + kern_ms_to_ticks(shortest);
 
 		/* Lost-wakeup-safe waiting sends no recurring hardware or renderer traffic. */
 		observed = waitq_sequence(&transport->queue_waitq);

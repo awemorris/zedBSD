@@ -30,8 +30,8 @@
 #include "xd-hpd.h"
 #include "xd-pipe.h"
 #include "xd-power.h"
-#include <kern/kcrt.h>
-#include <kern/klog.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
 
 #include "../intel/display-dpcd-xd.h"
 #include "../intel/display-regs-xd.h"

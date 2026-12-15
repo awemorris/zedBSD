@@ -10,14 +10,14 @@
  */
 
 #include "intel-wifi-pci-mmio.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
-#include <kern/sched.h>
+#include <drivers/kapi/thread.h>
 #include <limits.h>
-#include "kern/device-io.h"
-#include "kern/atomic.h"
-#include "kern/clock.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/atomic.h"
+#include "drivers/kapi/clock.h"
 
 /*
  * The smallest BAR0 mapping of any supported adapter (the first generation's
@@ -729,7 +729,7 @@ iwifi_backend_delay_us(
 		 * short.
 		 */
 		if (deadline - now >= yield_threshold_ticks)
-			sched_yield();
+			kern_thread_yield();
 		else
 			iwifi_backend_relax();
 	}

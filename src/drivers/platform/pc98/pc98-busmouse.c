@@ -10,22 +10,24 @@
  */
 
 #include "drivers/platform/pc98/pc98-busmouse.h"
-#include "kern/input-device.h"
-#include "kern/lock.h"
+#include "drivers/kapi/input-device.h"
+#include "drivers/kapi/lock.h"
 #ifdef WS018_INPUT_HID_HOST_TEST
 struct thread;
 int kthread_create(void (*)(void *), void *, int, struct thread **);
 void thread_start(struct thread *);
 #define SCHED_PRIOR_LOW 15
 #else
-#include "kern/sched.h"
-#include "kern/thread.h"
+#include "drivers/kapi/thread.h"
 #endif
 
 #include <uapi/errno.h>
 #include <limits.h>
 #include <stdint.h>
-#include "kern/irq.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/input-capability.h"
+#include "drivers/kapi/sched-priority.h"
+#include "drivers/kapi/thread.h"
 
 #define MOUSE_PORT_A 0x7fd9U
 #define MOUSE_PORT_C 0x7fddU

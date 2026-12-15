@@ -16,7 +16,7 @@ An implementation that sets `_XOPEN_UNIX` to a value other than `-1` claims the 
 | `_POSIX_FSYNC` | supported | P | `202405L`; `fsync` is a kernel call; `aio_fsync` completes inside the call, which the standard allows ([threads and realtime](threads-realtime.md)) |
 | `_POSIX_THREAD_ATTR_STACKADDR`, `_POSIX_THREAD_ATTR_STACKSIZE` | supported | P | `202405L` and `200809L`; the functions are present (the value `200809L` is not one the standard allows, see [options](options.md)) |
 | `_POSIX_THREAD_PROCESS_SHARED` | supported | R | the four `pthread_*attr_setpshared` functions and the four `pthread_*attr_getpshared` functions exist and the synchronization objects honor the flag (the value `200809L` is not one the standard allows, see [options](options.md)) |
-| User Portability Utilities option | missing | R | `_POSIX2_UPE` is `-1`; of the 11 UP utilities `ex` has no command (it is the line mode of `vi`) and `crontab` lacks `-e` ([utilities](utilities.md)) |
+| User Portability Utilities option | missing | R | `_POSIX2_UPE` is `-1`; of the 11 UP utilities `ex` has no command (it is the line mode of `vi`) ([utilities](utilities.md)) |
 | Terminal Characteristics option | supported | P | `_POSIX2_CHAR_TERM` is `1`; `stty`, `tabs`, `tput` are installed |
 | Creation of locales | supported | P | `localedef` is installed |
 | C-language development utility `c17` | missing | P | no program of that name; the CD option is reported unsupported (`_POSIX2_C_DEV` is `-1`) |

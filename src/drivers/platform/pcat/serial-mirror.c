@@ -11,8 +11,8 @@
 
 #include "serial-mirror.h"
 
-#include "kern/irq.h"
-#include "kern/tty.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/tty.h"
 
 /*
  * The console on the PC/AT first serial port.

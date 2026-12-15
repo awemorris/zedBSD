@@ -18,7 +18,7 @@
 
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 #include <stdint.h>
 
 #include "defaults.h"

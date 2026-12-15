@@ -34,6 +34,13 @@
 #include <time.h>
 
 #include "strptime-internal.h"
+#include "timezone-internal.h"
+
+/*
+ * The library's copy of the zone names is weak here, so that a build of this
+ * file alone (the host test of strptime) falls back to tzset and tzname.
+ */
+#pragma weak __libc_timezone_names
 
 /* The width a conversion without a limit may read. */
 #define NO_LIMIT INT_MAX
@@ -803,14 +810,26 @@ parse_zone_name(
 {
 	const char *standard;
 	const char *daylight;
+	char standard_copy[16];
+	char daylight_copy[16];
 	int limit;
 	int length;
 	int different;
 
-	/* Reads the zone names of the current time zone. */
-	tzset();
-	standard = tzname[0];
-	daylight = tzname[1];
+	/*
+	 * Reads the zone names of the current time zone, as a copy made under
+	 * the lock of tzset when the library provides it.
+	 */
+	if (__libc_timezone_names != NULL) {
+		__libc_timezone_names(standard_copy, daylight_copy,
+				      sizeof(standard_copy));
+		standard = standard_copy;
+		daylight = daylight_copy;
+	} else {
+		tzset();
+		standard = tzname[0];
+		daylight = tzname[1];
+	}
 	limit = NO_LIMIT;
 	if (width > 0)
 		limit = width;

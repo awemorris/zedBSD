@@ -43,21 +43,24 @@
 #include <uapi/errno.h>
 #include <uapi/graphics.h>
 
-#include <kern/boot.h>
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/graphics-backend.h>
-#include <kern/kcrt.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/graphics-backend.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/thread.h>
 
 #ifdef KERN_TEST_TEXT_END_SECONDS
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
 #endif
 
 /* The bytes of one pixel of a direct colour, and of one of a colour table's index. */
@@ -684,17 +687,17 @@ fb_end_test(
 	(void)argument;
 
 	/* Works out when the wait ends. */
-	now = sched_ticks();
+	now = clock_ticks();
 	wait_ticks = kern_ms_to_ticks((uint64_t)KERN_TEST_TEXT_END_SECONDS * 1000U);
 	deadline = now + wait_ticks;
 
 	/* Waits, whole even if the sleep comes back early. */
 	for (;;) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 
 	/* Ends over the screen's range. */

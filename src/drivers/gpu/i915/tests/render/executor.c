@@ -401,8 +401,7 @@ drv_i915_test_render_executor(
 	}
 
 	/* The thread reclaims itself when the steps are done. */
-	thread->detached = 1U;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 	kern_logf("i915: vkx: the steps run once the node is published\n");
 }
 
@@ -484,7 +483,7 @@ i915_vkx_wait_node(
 		if (device->gpu != NULL && device->vk != NULL)
 			return 0;
 
-		(void)drv_i915_wait_for_completion(&nap, sched_ticks() + kern_ms_to_ticks(50U));
+		(void)drv_i915_wait_for_completion(&nap, clock_ticks() + kern_ms_to_ticks(50U));
 	}
 
 	/* The node never came. */

@@ -430,6 +430,21 @@ drv_xe_outputs_count(
 }
 
 /*
+ * Reports whether pipe B's first plane scans a Tile4 frame out where it
+ * lies on watermarks made for it.  Its words are still made for linear
+ * rows alone, so not yet.
+ */
+bool
+drv_xe_outputs_tile4_scanout(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX p019-5w */
+	return false;
+}
+
+/*
  * Reports the device's display event sequence; any context, no sleep.
  */
 uint64_t
@@ -1088,7 +1103,7 @@ drv_xe_outputs_present(
 
 	/* The frame is armed: the sequence advances. */
 	output->sequence++;
-	output->present_tick = sched_ticks();
+	output->present_tick = clock_ticks();
 	request->sequence = output->sequence;
 
 	mutex_unlock(&outputs->lock);
@@ -1249,7 +1264,7 @@ drv_xe_outputs_refresh(
 	timeout_ns = request->timeout_ns;
 	if (timeout_ns > XE_OUTPUTS_WAIT_MAX_NS)
 		timeout_ns = XE_OUTPUTS_WAIT_MAX_NS;
-	deadline = sched_ticks() + kern_ns_to_ticks(timeout_ns);
+	deadline = clock_ticks() + kern_ns_to_ticks(timeout_ns);
 	for (;;) {
 		/* The count now: the lit output's counter read, a dark one's kept. */
 		mutex_lock(&outputs->lock);
@@ -1273,7 +1288,7 @@ drv_xe_outputs_refresh(
 		/* A count above the cursor (any count for a zero cursor) is the answer. */
 		if (request->cursor == 0U || (lit && count > request->cursor)) {
 			request->sequence = count;
-			request->time_ns = kern_ticks_to_ns(sched_ticks());
+			request->time_ns = kern_ticks_to_ns(clock_ticks());
 			request->flags = 0U;
 			return 0;
 		}
@@ -1283,7 +1298,7 @@ drv_xe_outputs_refresh(
 			return ETIMEDOUT;
 
 		/* The time ran out before the next boundary. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -1545,9 +1560,9 @@ xe_outputs_thread(
 		/* Sleeps until the next poll is due, unless asked to stop or to park. */
 		irq = spin_lock_irqsave(&outputs->thread_lock);
 
-		deadline = sched_ticks() + kern_ms_to_ticks(XE_OUTPUTS_POLL_MS);
+		deadline = clock_ticks() + kern_ms_to_ticks(XE_OUTPUTS_POLL_MS);
 		while (outputs->stop == 0U && outputs->park == 0U) {
-			now = sched_ticks();
+			now = clock_ticks();
 			if (now >= deadline)
 				break;
 			observed = waitq_sequence(&outputs->thread_queue);
@@ -2537,18 +2552,18 @@ xe_outputs_wait_latch(
 		return 0;
 
 	/* Reads the live surface until it is the armed one or the time runs out. */
-	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
+	deadline = clock_ticks() + kern_ms_to_ticks(timeout_ms);
 	for (;;) {
 		/* The armed surface live is the latch. */
 		live = drv_xe_pipe_live(outputs->de);
 		if (live == outputs->armed_surface) {
 			outputs->armed_latched = 1U;
-			output->present_tick = sched_ticks();
+			output->present_tick = clock_ticks();
 			return 0;
 		}
 
 		/* The time ran out. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -2794,7 +2809,7 @@ xe_outputs_delay(
 	ticks = kern_ms_to_ticks((microseconds + XE_OUTPUTS_US_MS - 1U) / XE_OUTPUTS_US_MS);
 	if (ticks == 0U)
 		ticks = 1U;
-	sched_sleep(sched_ticks() + ticks);
+	sched_sleep(clock_ticks() + ticks);
 }
 
 /* Reads an EDID block over the output's AUX channel. */

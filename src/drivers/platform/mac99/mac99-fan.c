@@ -30,16 +30,17 @@
 #include "drivers/platform/mac99/mac99-adt746x.h"
 #include "drivers/platform/mac99/mac99-i2c.h"
 #include <drivers/i2c/i2c.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/thermal.h>
 #include <uapi/errno.h>
 
 #if CONFIG_KERN_THERMAL
-#include <kern/thermal.h>
+#include <drivers/kapi/thermal.h>
 #endif
 
 #include <stddef.h>
@@ -713,7 +714,7 @@ worker(
 
 		/* Sleeps to the next read. */
 		irq = spin_lock_irqsave(&sleep_lock);
-		sched_sleep_locked(sched_ticks() + kern_ms_to_ticks(FAN_READ_PERIOD_MS), &sleep_lock);
+		kern_thread_sleep_until_locked(clock_ticks() + kern_ms_to_ticks(FAN_READ_PERIOD_MS), &sleep_lock);
 		spin_unlock_irqrestore(&sleep_lock, irq);
 	}
 }

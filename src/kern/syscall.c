@@ -11105,6 +11105,12 @@ kernel_syscall_handler(
 			thread->stop_interrupted = 0;
 			if (process_stop_requested(thread))
 				process_stop_current(0);
+
+			/* A kill or a retirement during the stop ends the call, not a redo. */
+			if (result == -EINTR &&
+			    signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
+				break;
+
 			if (result == -EINTR) {
 				syscall_restart_prepare_stop(thread);
 				process_cred_sync(thread);

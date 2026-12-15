@@ -21,8 +21,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/lock.h>
-#include <kern/net/wlan.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/wlan.h>
 
 #include "drivers/wifi/bcm43455/bcm43455.h"
 #include "drivers/wifi/bcm43455/bcm43455-bus.h"

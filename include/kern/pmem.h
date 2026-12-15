@@ -39,7 +39,10 @@ struct kern_pmem {
  * These name what a mapping permits, and match the values the
  * address-space layer records in a region.
  */
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 #define KERN_PROT_NONE		0U
+#endif
 #define KERN_PROT_READ		1U
 #define KERN_PROT_WRITE		2U
 #define KERN_PROT_EXEC		4U
@@ -128,6 +131,8 @@ int kern_pmem_unmap_uncached(void *mapped, size_t size);
 /* Report the page size of one translation level; 1 is the smallest. */
 size_t kern_page_size(int level);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /*
  * Report physical memory accounting.
  *
@@ -152,5 +157,6 @@ struct kern_memstat {
 };
 
 void kern_memstat(struct kern_memstat *statistics);
+#endif
 
 #endif

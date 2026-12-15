@@ -59,13 +59,14 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/sched.h>
-#include <kern/text-display.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-node.h"
@@ -262,8 +263,7 @@ nvrtx_display_service_start(
 	}
 
 	__atomic_store_n(&display->service_running, 1, __ATOMIC_RELEASE);
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the display follows its monitor. */
 	nvrtx_stage_mark("gpu-device display service: output %x, console copy %u", (unsigned)display->out_display_id, (unsigned)display->mirror_ready);
@@ -360,9 +360,9 @@ hotplug_thread(
 		deadline = 0U;
 		if (wake_us != 0U) {
 			now_us = nvrtx_now_us();
-			deadline = sched_ticks() + 1U;
+			deadline = clock_ticks() + 1U;
 			if (wake_us > now_us)
-				deadline = sched_ticks() + kern_ns_to_ticks((wake_us - now_us) * 1000U) + 1U;
+				deadline = clock_ticks() + kern_ns_to_ticks((wake_us - now_us) * 1000U) + 1U;
 		}
 
 		/* Sleeps unless the stop came meanwhile. */

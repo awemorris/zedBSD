@@ -24,17 +24,17 @@
 #include <drivers/usb/usb-cdc-notification.h>
 #include <drivers/usb/usb.h>
 #include <uapi/errno.h>
-#include <kern/atomic.h>
-#include <kern/clock.h>
-#include <kern/lock.h>
-#include <kern/net/net-device.h>
-#include <kern/net/packet-buf.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/net/packet-buf.h>
+#include <drivers/kapi/thread.h>
 #include <limits.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/sched-priority.h>
 
 #define NCM_COMMUNICATION_CLASS		0x02U
 #define NCM_COMMUNICATION_SUBCLASS	0x0dU
@@ -1256,7 +1256,7 @@ ncm_wait_activity(
 		/* Handles the active condition. */
 		if (active == 0)
 			return;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1305,7 +1305,7 @@ ncm_stop(
 		if (!adapter->stopping)
 			break;
 		spin_unlock_irqrestore(&adapter->lock, irq);
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	adapter->stopping = 1;
@@ -2169,8 +2169,8 @@ ncm_sleep_ms(
 		ticks = 1U;
 
 	/* Until the tick count passes the deadline. */
-	now = sched_ticks();
-	sched_sleep(now + ticks);
+	now = clock_ticks();
+	kern_thread_sleep_until(now + ticks);
 }
 
 /*
@@ -2265,7 +2265,6 @@ ncm_worker_join(
 {
 	struct thread *worker;
 	unsigned long irq;
-	unsigned state;
 	int error;
 
 	/* Asks it to end. */
@@ -2283,13 +2282,8 @@ ncm_worker_join(
 	/* Wakes it; it sees worker_stopping and leaves. */
 	kern_thread_wakeup(worker);
 
-	/* Yields until it has ended (a zombie waits for thread_wait). */
-	for (;;) {
-		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-		if (state == THREAD_ZOMBIE)
-			break;
-		sched_yield();
-	}
+	/* Waits until it has ended (a zombie waits for thread_wait). */
+	kern_thread_wait_exit(worker);
 
 	/* Its end is collected. */
 	error = thread_wait(worker, NULL);

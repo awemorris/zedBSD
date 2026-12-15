@@ -6,8 +6,8 @@
  */
 
 /* Buffer and raster colour-image requirements remain immutable through memory, resource and prepared-job retirement. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/vk/vulkan-memory.h"

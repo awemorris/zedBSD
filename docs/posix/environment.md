@@ -35,7 +35,7 @@ A variable is `supported` when its name appears as a string in `src/libc`, the s
 | `HOME` | supported | P | referenced in api, bluetoothd, common, newgrp, nohup, openbsd-glob.c |
 | `IFS` | supported | P | referenced in sh |
 | `LANG` | supported | P | referenced in catalog.c, i18n, locale, locale.c, sh, ssh |
-| `LANGUAGE` | missing | P | no reference in the tree |
+| `LANGUAGE` | supported | P | read by the gettext family, not used when the locale of the category is C or POSIX (`src/libc/locale.c`) |
 | `LC_ALL` | supported | P | referenced in i18n, locale, locale.c, sh |
 | `LC_COLLATE` | supported | P | referenced in locale, localedef |
 | `LC_CTYPE` | supported | P | referenced in locale, localedef, sh |
@@ -100,9 +100,9 @@ Summary of the 80 variables: 27 missing, 9 n/a, 44 supported. The variables with
 
 | Item | Code | Status | Depth | Evidence |
 | --- | --- | --- | --- | --- |
-| `/dev/null` | Base | supported | R | src/drivers/generic/memory-device.c registers `null` |
-| `/dev/tty` | Base | supported | R | src/drivers/generic/console.c registers `tty` (the controlling terminal) |
-| `/dev/console` | Base | supported | R | src/drivers/generic/console.c registers `console` |
+| `/dev/null` | Base | supported | R | src/kern/dev/memory-device.c registers `null` |
+| `/dev/tty` | Base | supported | R | src/kern/tty/console-device.c registers `tty` (the controlling terminal) |
+| `/dev/console` | Base | supported | R | src/kern/tty/console-device.c registers `console` |
 | `/tmp` as a directory the system provides | Base | supported | R | mk/rootfs.mk creates `tmp` in the root file system; its sticky bit and permissions were not checked |
 | `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/ptmx`, `/dev/pts` | Base | supported | R | extensions the standard does not list; present in memory-device.c, tty.c and devfs.c |
 
@@ -120,9 +120,9 @@ Summary of the 80 variables: 27 missing, 9 n/a, 44 supported. The variables with
 
 | Item | Code | Status | Depth | Evidence |
 | --- | --- | --- | --- | --- |
-| Basic and extended regular expressions (`regcomp`, `regexec`) | Base | supported | R | src/libc/regex is derived from the TRE engine; both syntaxes, bracket expressions with classes, collating symbols and equivalence classes (`[.` and `[=` in regcomp.c), `REG_ICASE`, `REG_NEWLINE`, `REG_NOSUB` |
+| Basic and extended regular expressions (`regcomp`, `regexec`) | Base | supported | R | src/libc/regex is derived from the TRE engine; both syntaxes, bracket expressions with classes, `REG_ICASE`, `REG_NEWLINE`, `REG_NOSUB`. Collating symbols and equivalence classes follow the locale in use (`parse_bracket_terms` in regcomp.c, with `__zed_collate_symbol` and `__zed_collate_equiv` of src/libc/locale-collate.c): `[.x.]` of one character is that character and may end a range; `[.ch.]` of several characters is a collating element of the locale, matched as that sequence and left out of a negated list (`[^[.ch.]]` matches `c`); `[=a=]` is every character that has the weight of `a` at the first level of the locale; a name that is no character or element of the locale is `REG_ECOLLATE`. A range is by code point, not by the collating sequence. In the `C` locale, or a locale with no collation table, `[=a=]` is `a` alone. Checked in a host test with a locale built by `localedef`; not run on a target |
 | Back-references in BRE and ERE | Base | supported | R | tag handling in regexec.c; not run |
-| The shell's pattern bracket expressions (`[[.a.]]`, `[[=a=]]`) | Base | missing | R | the shell does not use `regcomp` for patterns and does not support them (see [the shell survey](shell.md)) |
+| The shell's pattern bracket expressions (`[[.a.]]`, `[[=a=]]`) | Base | supported | R | the shell does not use `regcomp` for patterns; userland/base/sh/glob.c finds where a bracket expression ends and passes it to `fnmatch` (src/libc/fnmatch.c), which reads `[.x.]`, `[.ch.]`, `[=a=]` and ranges as `regcomp` does (see [the shell survey](shell.md) m9, m10). Not done: `?` and an ordinary character of `fnmatch` take one byte, so they do not match a multibyte character; `[:alpha:]` and the other classes test a single byte (a character of a UTF-8 locale beyond ASCII is in none of them); a range is by code point |
 
 ## General terminal interface (XBD chapter 11)
 

@@ -22,6 +22,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <uapi/amdrdna.h>
+
 #include "drivers/gpu/amdrdna/amdrdna-hw.h"
 
 /*
@@ -493,6 +495,42 @@ amdrdna_hotplug_control_word(
 	return word;
 }
 
+/*
+ * Reports the hot-plug line (0 for the first) a pin of the video BIOS's
+ * pin table names: its register must be the hot-plug pad's data register
+ * (hotplug_a) and its bit one of the six lines'; AMDRDNA_HOTPLUG_NONE
+ * otherwise.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (DC_GPIO_HPD_A__DC_GPIO_HPD1_A_MASK to DC_GPIO_HPD6_A_MASK: bits 0, 8,
+ * 16, 24, 26 and 28).  Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/gpio/dcn20/hw_translate_dcn20.c
+ * (offset_to_id: the HPD branch).
+ */
+unsigned
+amdrdna_hotplug_line_of_pin(
+	uint32_t pad_register,
+	uint8_t shift,
+	uint32_t hotplug_a)
+{
+	static const uint8_t lines[6] = { 0U, 8U, 16U, 24U, 26U, 28U };
+	unsigned line;
+
+	/* Only the hot-plug pad's register names a line. */
+	if (hotplug_a == 0U || pad_register != hotplug_a)
+		return AMDRDNA_HOTPLUG_NONE;
+
+	/* The line whose bit it is. */
+	for (line = 0U; line < 6U; line++) {
+		if (lines[line] == shift)
+			return line;
+	}
+
+	/* Succeeded: no line. */
+	return AMDRDNA_HOTPLUG_NONE;
+}
+
 /* Reports whether a hot-plug line's status says a monitor is connected (its debounced level). */
 bool
 amdrdna_hotplug_connected(
@@ -530,4 +568,282 @@ amdrdna_flip_pending(
 
 	/* No flip waits. */
 	return false;
+}
+
+/*
+ * Says which signal a connector's sink is driven with.
+ *
+ * An HDMI connector whose sink's EDID has no HDMI vendor block holds a DVI
+ * sink behind an adapter, which is driven as DVI.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/link_detection.c
+ * (detect_link_and_local_sink: an HDMI signal whose EDID has no HDMI
+ * mark is a DVI signal).
+ */
+unsigned
+amdrdna_output_kind_of(
+	enum amdrdna_connector_kind connector,
+	bool hdmi_block)
+{
+	/* A signal for each kind of connector. */
+	switch (connector) {
+	case AMDRDNA_CONNECTOR_DP:
+		return AMDRDNA_OUTPUT_DP;
+	case AMDRDNA_CONNECTOR_DVI:
+		return AMDRDNA_OUTPUT_DVI;
+	case AMDRDNA_CONNECTOR_HDMI:
+		if (hdmi_block)
+			return AMDRDNA_OUTPUT_HDMI;
+		return AMDRDNA_OUTPUT_DVI;
+	default:
+		break;
+	}
+
+	/* A connector the driver does not drive. */
+	return AMDRDNA_OUTPUT_NONE;
+}
+
+/*
+ * Picks the display path the output moves to.
+ *
+ * The output stays while its own monitor is there.  Without it, the first
+ * path of the board, in the board's order, whose hot-plug line says a
+ * monitor is connected, that has a connector the driver drives, that is
+ * not the output's own and that was not tried yet is the one.
+ */
+unsigned
+amdrdna_output_move_target(
+	const struct amdrdna_output_path *paths,
+	unsigned count,
+	unsigned transmitter,
+	bool present,
+	uint32_t connected,
+	uint32_t tried)
+{
+	unsigned index;
+
+	/* The output's own monitor is there: the output stays. */
+	if (present)
+		return AMDRDNA_OUTPUT_STAY;
+
+	/* The first path with a monitor, in the board's order. */
+	for (index = 0U; index < count; index++) {
+		/* The output's own transmitter is not a place to move to. */
+		if (paths[index].connector.transmitter == transmitter)
+			continue;
+
+		/* A connector the driver does not drive. */
+		if (paths[index].connector.kind == AMDRDNA_CONNECTOR_OTHER)
+			continue;
+
+		/* A path already tried this time. */
+		if (index < 32U && (tried & (1U << index)) != 0U)
+			continue;
+
+		/* A path without a line, or whose line says no monitor is there. */
+		if (paths[index].hotplug >= 32U)
+			continue;
+		if ((connected & (1U << paths[index].hotplug)) == 0U)
+			continue;
+
+		/* Succeeded: the path. */
+		return index;
+	}
+
+	/* No path with a monitor: stay. */
+	return AMDRDNA_OUTPUT_STAY;
+}
+
+/*
+ * The encoder back end's control: bits 14:8 choose the front end the back
+ * end takes its stream from (one bit each), and bits 18:16 are the mode
+ * (0 for DisplayPort SST, 2 for DVI, 3 for HDMI).
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (DIG0_DIG_BE_CNTL__DIG_FE_SOURCE_SELECT, DIG0_DIG_BE_CNTL__DIG_MODE).
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_link_encoder.c
+ * (dcn10_link_encoder_connect_dig_be_to_fe: the front end's bit added when
+ * the stream is enabled and taken off when it is not).
+ */
+#define FORMAT_BACK_FRONT_SHIFT		8U
+#define FORMAT_BACK_FRONTS		7U
+#define FORMAT_BACK_MODE_SHIFT		16U
+#define FORMAT_BACK_MODE_FIELD		0x00070000U
+#define FORMAT_BACK_MODE_DP		0U
+#define FORMAT_BACK_MODE_DVI		2U
+#define FORMAT_BACK_MODE_HDMI		3U
+
+/*
+ * Gives the back end's control word with the front end joined or left,
+ * and, when joined, the mode of the signal.
+ */
+uint32_t
+amdrdna_dig_back_word(
+	uint32_t word,
+	unsigned front,
+	bool join,
+	unsigned kind)
+{
+	uint32_t mode;
+	bool known;
+
+	/* The front end's bit. */
+	if (front < FORMAT_BACK_FRONTS) {
+		if (join)
+			word |= (uint32_t)1U << (FORMAT_BACK_FRONT_SHIFT + front);
+		else
+			word &= ~((uint32_t)1U << (FORMAT_BACK_FRONT_SHIFT + front));
+	}
+
+	/* A front end that leaves keeps the mode. */
+	if (!join)
+		return word;
+
+	/* The mode of the signal; another signal leaves the field as it was. */
+	known = true;
+	mode = 0U;
+	switch (kind) {
+	case AMDRDNA_OUTPUT_DP:
+		mode = FORMAT_BACK_MODE_DP;
+		break;
+	case AMDRDNA_OUTPUT_DVI:
+		mode = FORMAT_BACK_MODE_DVI;
+		break;
+	case AMDRDNA_OUTPUT_HDMI:
+		mode = FORMAT_BACK_MODE_HDMI;
+		break;
+	default:
+		known = false;
+		break;
+	}
+	if (known)
+		word = (word & ~FORMAT_BACK_MODE_FIELD) | (mode << FORMAT_BACK_MODE_SHIFT);
+
+	/* Succeeded: the word to write. */
+	return word;
+}
+
+/*
+ * The PHY PLL pixel rate control: bits 2:0 are the PHY PLL the timing
+ * generator's pixel clock comes from and bit 4 says the pixel clock is the
+ * PLL's own source (a stream on a PHY PLL is written with the PLL's number
+ * and that bit 0).
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (OTG0_PHYPLL_PIXEL_RATE_CNTL__OTG0_PHYPLL_PIXEL_RATE_SOURCE_MASK,
+ * OTG0_PHYPLL_PIXEL_RATE_CNTL__OTG0_PIXEL_RATE_PLL_SOURCE_MASK).
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/hwss/dce/dce_hwseq.c
+ * (dce_crtc_switch_to_clk_src).
+ */
+#define FORMAT_PHY_PLL_FIELD		0x00000007U
+#define FORMAT_PHY_PLL_SOURCE		0x00000010U
+
+/* Gives the word with the PHY PLL number set to the transmitter's and the PLL source bit cleared. */
+uint32_t
+amdrdna_phy_pixel_source_word(
+	uint32_t word,
+	unsigned transmitter)
+{
+	/* The number, and the bit. */
+	word &= ~(FORMAT_PHY_PLL_FIELD | FORMAT_PHY_PLL_SOURCE);
+	word |= (uint32_t)transmitter & FORMAT_PHY_PLL_FIELD;
+
+	/* Succeeded: the word to write. */
+	return word;
+}
+
+/*
+ * HDMI 2.0: a TMDS character rate over 340 MHz is sent with the data
+ * scrambled and the clock line at a quarter of the character rate, and
+ * the sink is told so by its SCDC's TMDS_Config (bit 0 scrambling on,
+ * bit 1 clock ratio 1/40); the encoder's HDMI_CONTROL has the matching
+ * two bits (bit 1 data scramble, bit 2 clock channel rate).
+ *
+ * Values referenced: Linux v7.2 include/drm/display/drm_scdc.h
+ * (SCDC_SCRAMBLING_ENABLE, SCDC_TMDS_BIT_CLOCK_RATIO_BY_40),
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (DIG0_HDMI_CONTROL__HDMI_DATA_SCRAMBLE_EN_MASK,
+ * DIG0_HDMI_CONTROL__HDMI_CLOCK_CHANNEL_RATE_MASK) and
+ * drivers/gpu/drm/amd/display/dc/resource/dcn20/dcn20_resource.c
+ * (max_hdmi_pixel_clock 600000).
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/protocols/link_ddc.c
+ * (write_scdc_data) and
+ * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_stream_encoder.c
+ * (enc1_stream_encoder_hdmi_set_stream_attribute).
+ *
+ * The limit of 340 MHz is where a clock needs scrambling: the register and
+ * the SCDC are both judged by "over 340 MHz" (the reference splits them
+ * at "340 MHz or more" and "over 340 MHz").
+ */
+#define FORMAT_HDMI_SCRAMBLE_OVER_KHZ	340000U
+#define FORMAT_HDMI_6G_KHZ		600000U
+#define FORMAT_HDMI_CONTROL_SCRAMBLE	0x00000002U
+#define FORMAT_HDMI_CONTROL_CLOCK_RATE	0x00000004U
+#define FORMAT_SCDC_SCRAMBLE_CONFIG	0x03U
+
+/* Works out what an HDMI stream at pixel_khz needs; false when it needs scrambling and the sink has no SCDC. */
+bool
+amdrdna_hdmi_plan(
+	uint32_t pixel_khz,
+	bool scdc,
+	struct amdrdna_hdmi_plan *plan)
+{
+	/* A clock over 340 MHz is scrambled; the SCDC is written whenever the sink has one. */
+	plan->scramble = pixel_khz > FORMAT_HDMI_SCRAMBLE_OVER_KHZ;
+	plan->write_scdc = scdc;
+	plan->tmds_config = plan->scramble ? FORMAT_SCDC_SCRAMBLE_CONFIG : 0U;
+
+	/* Scrambling needs the sink's SCDC to turn it on. */
+	if (plan->scramble && !scdc) {
+		plan->scramble = false;
+		plan->write_scdc = false;
+		plan->tmds_config = 0U;
+		return false;
+	}
+
+	/* Succeeded: the plan. */
+	return true;
+}
+
+/* Gives the HDMI_CONTROL word with the scramble and clock-rate bits both set or both cleared. */
+uint32_t
+amdrdna_hdmi_control_word(
+	uint32_t word,
+	bool scramble)
+{
+	/* Both bits cleared, then both set when scrambling. */
+	word &= ~(FORMAT_HDMI_CONTROL_SCRAMBLE | FORMAT_HDMI_CONTROL_CLOCK_RATE);
+	if (scramble)
+		word |= FORMAT_HDMI_CONTROL_SCRAMBLE | FORMAT_HDMI_CONTROL_CLOCK_RATE;
+
+	/* Succeeded: the word to write. */
+	return word;
+}
+
+/* Gives the highest TMDS clock an HDMI output carries for the board's encoder and the sink's EDID. */
+uint32_t
+amdrdna_hdmi_limit_khz(
+	bool board_6g,
+	bool scdc,
+	uint32_t max_tmds_khz)
+{
+	uint32_t limit;
+
+	/* 600 MHz needs the board's encoder, the sink's SCDC and a sink that says it takes more than 340 MHz. */
+	limit = FORMAT_HDMI_SCRAMBLE_OVER_KHZ;
+	if (board_6g && scdc && max_tmds_khz > FORMAT_HDMI_SCRAMBLE_OVER_KHZ)
+		limit = FORMAT_HDMI_6G_KHZ;
+
+	/* The sink's own highest clock bounds it. */
+	if (max_tmds_khz != 0U && max_tmds_khz < limit)
+		limit = max_tmds_khz;
+
+	/* Succeeded: the limit. */
+	return limit;
 }

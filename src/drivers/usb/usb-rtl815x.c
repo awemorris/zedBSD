@@ -18,18 +18,18 @@
 
 #include <drivers/usb/usb-rtl815x.h>
 #include <drivers/usb/usb.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/net/net-device.h>
-#include <kern/net/packet-buf.h>
-#include <kern/platform.h>
-#include <kern/random.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/net/packet-buf.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/random.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /* Marks a parameter a function takes for its signature's sake. */
@@ -1004,8 +1004,8 @@ rtl_sleep_ms(
 		ticks = 1U;
 
 	/* Until the tick count passes the deadline. */
-	now = sched_ticks();
-	sched_sleep(now + ticks);
+	now = clock_ticks();
+	kern_thread_sleep_until(now + ticks);
 }
 
 /*
@@ -3187,7 +3187,7 @@ rtl_watch(
 		return 0;
 
 	/* The transfers past their deadline, and the receive side's quiet, on a running adapter. */
-	now = sched_ticks();
+	now = clock_ticks();
 	quiet_ticks = kern_ms_to_ticks(RTL_RX_QUIET_MS);
 	irq = spin_lock_irqsave(&adapter->lock);
 
@@ -3534,7 +3534,6 @@ rtl_worker_join(
 {
 	struct thread *worker;
 	unsigned long irq;
-	unsigned state;
 	int error;
 
 	/* Asks it to end. */
@@ -3556,13 +3555,8 @@ rtl_worker_join(
 	/* Wakes it; it sees worker_stopping and leaves. */
 	kern_thread_wakeup(worker);
 
-	/* Yields until it has ended (a zombie waits for thread_wait). */
-	for (;;) {
-		state = atomic_raw_load_acquire((volatile unsigned *)&worker->state);
-		if (state == THREAD_ZOMBIE)
-			break;
-		sched_yield();
-	}
+	/* Waits until it has ended (a zombie waits for thread_wait). */
+	kern_thread_wait_exit(worker);
 
 	/* Its end is collected. */
 	error = thread_wait(worker, NULL);
@@ -3610,7 +3604,7 @@ rtl_completion(
 	for (index = 0; index < adapter->rx_urb_count; index++) {
 		if (urb == adapter->rx_urbs[index]) {
 			adapter->rx_done |= 1U << index;
-			adapter->rx_last = sched_ticks();
+			adapter->rx_last = clock_ticks();
 			poll = 1;
 		}
 	}
@@ -3733,7 +3727,7 @@ rtl_wait_activity(
 		/* Waits until no start or poll is running any more. */
 		if (active == 0)
 			return;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -3757,7 +3751,7 @@ rtl_stop(
 		if (!adapter->stopping)
 			break;
 		spin_unlock_irqrestore(&adapter->lock, irq);
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Marks the adapter as stopping and closing. */
@@ -3881,7 +3875,7 @@ rtl_start(
 		irq = spin_lock_irqsave(&adapter->lock);
 
 		adapter->rx_rearm_active = 1;
-		adapter->rx_last = sched_ticks();
+		adapter->rx_last = clock_ticks();
 
 		spin_unlock_irqrestore(&adapter->lock, irq);
 
@@ -4224,7 +4218,7 @@ rtl_tx_pump(
 		/* Takes a free transfer; the watch cancels it past its deadline. */
 		index = rtl_lowest_bit(adapter->tx_free);
 		adapter->tx_free &= ~(1U << index);
-		adapter->tx_deadline[index] = sched_ticks() + kern_ms_to_ticks(RTL_TRANSFER_TIMEOUT_MS);
+		adapter->tx_deadline[index] = clock_ticks() + kern_ms_to_ticks(RTL_TRANSFER_TIMEOUT_MS);
 
 		/* Takes the waiting frames one block may carry off the queue as one list. */
 		packets = adapter->tx_queue_head;

@@ -18,7 +18,7 @@
 #include <drivers/generic/fdt.h>
 #include <drivers/platform/visionfive2/vf2-crg.h>
 #include <drivers/platform/visionfive2/vf2-dmac.h>
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 #include <uapi/errno.h>
 
 /* How many reset lines the controller's node lists. */

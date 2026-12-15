@@ -25,14 +25,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/atomic.h>
-#include <kern/cpuperf.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/pmem.h>
-#include <kern/thermal.h>
-#include <kern/types.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/cpuperf.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thermal.h>
+#include <drivers/kapi/types.h>
 #include <uapi/errno.h>
 
 #include "cpu-x86-insn.h"

@@ -28,11 +28,13 @@
 #include "drivers/wifi/bcm43455/bcm43455-device.h"
 #include "drivers/wifi/bcm43455/bcm43455-bytes.h"
 #include "drivers/wifi/bcm43455/bcm43455-hw.h"
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/net/net-device.h>
-#include <kern/net/packet-buf.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/net/net-device.h>
+#include <drivers/kapi/net/packet-buf.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/net/wlan.h>
 #include <uapi/errno.h>
 
 /*

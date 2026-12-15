@@ -3173,6 +3173,14 @@ tty_background(
 			return decision;
 		}
 
+		/* A thread that is to die or retire neither stops nor signals its group. */
+		if (signal_fatal_pending(thread_current()) != SIGNAL_FATAL_NONE)
+			return EINTR;
+
+		/* A signal already deliverable is taken before the group is stopped. */
+		if (signal_pending_unblocked(thread_current()))
+			return EINTR;
+
 		/*
 		 * The default action consumes the signal by stopping this
 		 * process.  Other members of the group receive an ordinary
@@ -3182,6 +3190,21 @@ tty_background(
 		(void)process_signal_pgrp_except(process->session, process->pgrp,
 		    signo, process);
 		process_stop_current(signo);
+
+		/*
+		 * The kill or the retirement that ended the stop wins over an
+		 * access the terminal may now permit.
+		 */
+		if (signal_fatal_pending(thread_current()) != SIGNAL_FATAL_NONE)
+			return EINTR;
+
+		/*
+		 * A signal that came during the stop reaches user mode before the
+		 * terminal is tried again; the call restarts after an SA_RESTART
+		 * handler and stops anew if the group is still in the background.
+		 */
+		if (signal_pending_unblocked(thread_current()))
+			return EINTR;
 
 		/* SIGCONT does not necessarily foreground the group. */
 	}

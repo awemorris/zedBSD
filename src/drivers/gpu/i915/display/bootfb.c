@@ -64,7 +64,7 @@
 #include "xd-vbt.h"
 #include "present.h"
 #include "scanout.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../memory.h"
@@ -76,13 +76,14 @@
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
 #include <drivers/pci/pci.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/boot.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -1101,7 +1102,7 @@ i915_bootfb_present(
 	/* A shown or armed presentation: the display shows this lease's frames, and the sequence advances. */
 	rd->active = 1;
 	rd->sequence++;
-	rd->present_tick = sched_ticks();
+	rd->present_tick = clock_ticks();
 	request->sequence = rd->sequence;
 	bootfb->frames++;
 
@@ -1233,7 +1234,7 @@ i915_bootfb_wait(
 		error = drv_i915_xd9_flip_wait(&latched_tick);
 		if (error != 0) {
 			i915_bootfb_flip_failed(owner_device);
-			latched_tick = sched_ticks();
+			latched_tick = clock_ticks();
 		}
 	}
 
@@ -1924,7 +1925,7 @@ i915_bootfb_refresh(
 	rd = &owner_device->display->rd;
 	drv_i915_present_lease_init(owner_device->display);
 
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = now + kern_ns_to_ticks(request->timeout_ns);
 
 	for (;;) {
@@ -1938,7 +1939,7 @@ i915_bootfb_refresh(
 			bootfb->refresh_frame_valid = 1;
 			count = bootfb->refresh_count;
 		} else {
-			uint64_t ns = kern_ticks_to_ns(sched_ticks());
+			uint64_t ns = kern_ticks_to_ns(clock_ticks());
 			uint64_t mhz = (bootfb->refresh_millihz != 0U) ? bootfb->refresh_millihz : I915_BOOTFB_REFRESH_MILLIHZ;
 			uint64_t vcount = (ns * mhz) / 1000000000000ULL;
 
@@ -1953,15 +1954,15 @@ i915_bootfb_refresh(
 
 		if (request->cursor == 0U || count > request->cursor) {
 			request->sequence = count;
-			request->time_ns = kern_ticks_to_ns(sched_ticks());
+			request->time_ns = kern_ticks_to_ns(clock_ticks());
 			request->flags = use_flip ? 0U : GPU_DISPLAY_VIRTUAL_CLOCK;
 			return 0;
 		}
 
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
-		sched_sleep(now + kern_ms_to_ticks(1U));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(1U));
 	}
 }
 

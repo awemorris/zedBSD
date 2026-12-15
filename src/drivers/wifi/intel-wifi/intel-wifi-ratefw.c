@@ -29,7 +29,8 @@
  */
 
 #include "intel-wifi-ratefw.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/net/wlan-link.h>
 
 #include <stdint.h>
 

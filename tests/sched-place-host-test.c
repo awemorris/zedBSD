@@ -43,12 +43,12 @@ static unsigned checks;
 static void idle_all(uint64_t *idle, unsigned count);
 static void idle_clear(uint64_t *idle, unsigned cpu);
 static void idle_set(uint64_t *idle, unsigned cpu);
-static void check_fill(const char *name, const struct sched_cpu_place *places, unsigned count, const unsigned *expected, unsigned threads);
+static void check_fill(const char *name, const struct kern_cpu_place *places, unsigned count, const unsigned *expected, unsigned threads);
 static void check_value(const char *name, unsigned got, unsigned expected);
-static void model_hybrid(struct sched_cpu_place *places);
-static void model_smt_adjacent(struct sched_cpu_place *places);
-static void model_smt_halves(struct sched_cpu_place *places);
-static void model_single(struct sched_cpu_place *places, unsigned count);
+static void model_hybrid(struct kern_cpu_place *places);
+static void model_smt_adjacent(struct kern_cpu_place *places);
+static void model_smt_halves(struct kern_cpu_place *places);
+static void model_single(struct kern_cpu_place *places, unsigned count);
 static void test_fill(void);
 static void test_except(void);
 static void test_better_idle(void);
@@ -138,7 +138,7 @@ idle_set(
 static void
 check_fill(
 	const char *name,
-	const struct sched_cpu_place *places,
+	const struct kern_cpu_place *places,
 	unsigned count,
 	const unsigned *expected,
 	unsigned threads)
@@ -192,7 +192,7 @@ check_value(
  */
 static void
 model_hybrid(
-	struct sched_cpu_place *places)
+	struct kern_cpu_place *places)
 {
 	unsigned cpu;
 
@@ -214,7 +214,7 @@ model_hybrid(
 /* Four SMT cores whose two threads have adjacent numbers (0 and 1, ...). */
 static void
 model_smt_adjacent(
-	struct sched_cpu_place *places)
+	struct kern_cpu_place *places)
 {
 	unsigned cpu;
 
@@ -228,7 +228,7 @@ model_smt_adjacent(
 /* Four SMT cores whose two threads are numbered four apart (0 and 4, ...). */
 static void
 model_smt_halves(
-	struct sched_cpu_place *places)
+	struct kern_cpu_place *places)
 {
 	unsigned cpu;
 
@@ -242,7 +242,7 @@ model_smt_halves(
 /* A machine of single-thread cores of one speed, as a Pi 5 or a VisionFive 2. */
 static void
 model_single(
-	struct sched_cpu_place *places,
+	struct kern_cpu_place *places,
 	unsigned count)
 {
 	unsigned cpu;
@@ -265,7 +265,7 @@ test_fill(void)
 	static const unsigned adjacent[8] = { 0, 2, 4, 6, 1, 3, 5, 7 };
 	static const unsigned halves[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
 	static const unsigned single[4] = { 0, 1, 2, 3 };
-	struct sched_cpu_place places[MODEL_CPU_MAX];
+	struct kern_cpu_place places[MODEL_CPU_MAX];
 
 	/* The hybrid machine, by 1, 2, 4, 8 and all 12 threads. */
 	model_hybrid(places);
@@ -300,7 +300,7 @@ test_fill(void)
 static void
 test_except(void)
 {
-	struct sched_cpu_place places[MODEL_CPU_MAX];
+	struct kern_cpu_place places[MODEL_CPU_MAX];
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	kern_cpu_id_t cpu;
 
@@ -336,7 +336,7 @@ test_except(void)
 static void
 test_better_idle(void)
 {
-	struct sched_cpu_place places[MODEL_CPU_MAX];
+	struct kern_cpu_place places[MODEL_CPU_MAX];
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	int better;
 	unsigned cpu;
@@ -400,7 +400,7 @@ test_better_idle(void)
 static void
 test_quiet_steal(void)
 {
-	struct sched_cpu_place places[MODEL_CPU_MAX];
+	struct kern_cpu_place places[MODEL_CPU_MAX];
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	uint64_t quiet[KERN_CPU_MASK_WORDS];
 	kern_cpu_id_t cpu;
@@ -451,7 +451,7 @@ test_quiet_steal(void)
 static void
 test_wake(void)
 {
-	struct sched_cpu_place places[MODEL_CPU_MAX];
+	struct kern_cpu_place places[MODEL_CPU_MAX];
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	uint64_t quiet[KERN_CPU_MASK_WORDS];
 	kern_cpu_id_t cpu;
@@ -561,7 +561,7 @@ static void
 test_wake_settles(void)
 {
 	static const unsigned start[4] = { 0U, 1U, 2U, 3U };
-	struct sched_cpu_place places[MODEL_CPU_MAX];
+	struct kern_cpu_place places[MODEL_CPU_MAX];
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	uint64_t quiet[KERN_CPU_MASK_WORDS];
 	unsigned home[4];
@@ -634,7 +634,7 @@ test_wake_settles(void)
 static void
 test_broken_ring(void)
 {
-	struct sched_cpu_place places[MODEL_CPU_MAX];
+	struct kern_cpu_place places[MODEL_CPU_MAX];
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	int whole;
 
@@ -657,7 +657,7 @@ test_broken_ring(void)
 static void
 test_stray_bits(void)
 {
-	struct sched_cpu_place places[MODEL_CPU_MAX];
+	struct kern_cpu_place places[MODEL_CPU_MAX];
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	kern_cpu_id_t cpu;
 	int better;

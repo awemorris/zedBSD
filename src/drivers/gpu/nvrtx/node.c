@@ -30,14 +30,15 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/vm-device.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/vm-device.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-allocation.h>
@@ -239,8 +240,7 @@ nvrtx_node_start(
 	error = kthread_create(node_drain, node, SCHED_PRIORITY_DEFAULT, &drain);
 	if (error == 0) {
 		node->drain_running = 1;
-		drain->detached = 1;
-		thread_start(drain);
+		kern_thread_start_detached(drain);
 	} else {
 		nvrtx_stage_mark("gpu-device: no message drain (%d)", error);
 	}

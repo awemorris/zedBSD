@@ -12,22 +12,28 @@
 #ifndef KERN_KERN_FILE_H
 #define KERN_KERN_FILE_H
 
+#ifndef KERN_HEADER_DRIVER_ONLY
 #include <kern/file-io-policy.h>
 #include <kern/readahead.h>
 #include "kern/inode.h"
 #include "kern/mount.h"
+#endif
 #include "kern/backing-claim.h"
 #include "kern/atomic.h"
 #include "kern/io-context.h"
 #include "kern/lock.h"
+#ifndef KERN_HEADER_DRIVER_ONLY
 #include "kern/vm-object.h"
 #include "kern/writeback.h"
+#endif
 #include <uapi/fcntl.h>
 #include <limits.h>
 #include <uapi/limits.h>
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /*
  * The fewest open file descriptions the whole system may hold.  The pool
  * of them grows with the machine's memory (file_pool_init() sizes it): it
@@ -62,6 +68,7 @@
 #define SEEK_HOLE	4
 #endif
 
+#endif
 
 struct cwdinfo;
 struct ucred;
@@ -70,6 +77,8 @@ struct file;
 struct vm_device_mapping;
 struct uaccess_pin;
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 enum file_io_kind {
 	FILE_IO_READ,
 	FILE_IO_WRITE,
@@ -299,6 +308,12 @@ file_openat_cred(
 	const char *path,
 	int flags,
 	mode_t mode,
+	struct file **result);
+
+int
+file_open_exec_image(
+	struct cwdinfo *context,
+	const char *path,
 	struct file **result);
 
 int
@@ -545,5 +560,6 @@ file_pool_reset(void);
 
 unsigned
 file_count(void);
+#endif
 
 #endif

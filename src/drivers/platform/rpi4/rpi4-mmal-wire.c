@@ -10,7 +10,7 @@
  */
 
 #include "drivers/platform/rpi4/rpi4-mmal-wire.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 /*
  * Stores a little-endian 32-bit word at a byte offset.

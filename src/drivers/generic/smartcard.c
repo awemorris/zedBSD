@@ -23,16 +23,17 @@
 
 #include <drivers/generic/smartcard.h>
 
-#include "kern/cdev.h"
-#include "kern/clock.h"
-#include "kern/file.h"
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/lock.h"
-#include "kern/poll.h"
-#include "kern/uaccess.h"
-#include "kern/waitq.h"
-#include <kern/kcrt.h>
+#include "drivers/kapi/cdev.h"
+#include "drivers/kapi/clock.h"
+#include "drivers/kapi/file.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/lock.h"
+#include "drivers/kapi/poll.h"
+#include "drivers/kapi/uaccess.h"
+#include "drivers/kapi/waitq.h"
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/system-event.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 #include <uapi/poll.h>
@@ -333,7 +334,7 @@ smartcard_open(
 	if (smartcard->registered) {
 		reader->next = smartcard->readers;
 		smartcard->readers = reader;
-		file->f_data = reader;
+		cdev_file_set_private(file, reader);
 		attached = 1;
 	}
 
@@ -361,7 +362,7 @@ smartcard_close(
 
 	/* The slot and the open's reader. */
 	smartcard = smartcard_file_device(file);
-	reader = file->f_data;
+	reader = cdev_file_private(file);
 	if (smartcard == NULL || reader == NULL)
 		return 0;
 
@@ -381,7 +382,7 @@ smartcard_close(
 	spin_unlock_irqrestore(&smartcard->lock, irq);
 
 	/* The reader goes. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 	kern_free(reader);
 
 	/* Succeeded: the open is closed. */
@@ -407,7 +408,7 @@ smartcard_read(
 
 	/* The slot, the open's reader, and room for one record at least. */
 	smartcard = smartcard_file_device(file);
-	reader = file->f_data;
+	reader = cdev_file_private(file);
 	if (smartcard == NULL || reader == NULL)
 		return -ENODEV;
 	if (size < sizeof(struct ccid_event))
@@ -441,7 +442,7 @@ smartcard_read(
 		}
 
 		/* A file that does not wait. */
-		flags = file_status_flags_get(file);
+		flags = cdev_file_status_flags(file);
 		if ((flags & O_NONBLOCK) != 0) {
 			spin_unlock_irqrestore(&smartcard->lock, irq);
 			return -EAGAIN;
@@ -469,7 +470,7 @@ smartcard_ioctl(
 
 	/* The slot the node was opened on. */
 	smartcard = smartcard_file_device(file);
-	if (smartcard == NULL || file->f_data == NULL)
+	if (smartcard == NULL || cdev_file_private(file) == NULL)
 		return ENODEV;
 
 	/* Each request. */
@@ -518,7 +519,7 @@ smartcard_poll(
 	if (returned == NULL)
 		return EINVAL;
 	smartcard = smartcard_file_device(file);
-	reader = file->f_data;
+	reader = cdev_file_private(file);
 	if (smartcard == NULL || reader == NULL) {
 		*returned = POLLERR | POLLHUP;
 		return 0;
@@ -930,15 +931,8 @@ static struct drv_smartcard *
 smartcard_file_device(
 	struct file *file)
 {
-	const struct cdev *node;
-
-	/* A file of a device node carries the device's generation. */
-	if (file == NULL || file->f_inode == NULL || file->f_inode->i_data == NULL)
-		return NULL;
-	node = file->f_inode->i_data;
-
-	/* The record the generation was published with. */
-	return node->data;
+	/* The record the device's generation was published with. */
+	return cdev_file_node_data(file);
 }
 
 /* Gives a slot the lowest free number; returns 0 or ENOSPC. */

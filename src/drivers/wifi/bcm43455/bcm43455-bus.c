@@ -23,11 +23,13 @@
 #include "drivers/wifi/bcm43455/bcm43455-bus.h"
 #include "drivers/wifi/bcm43455/bcm43455-bytes.h"
 #include "drivers/wifi/bcm43455/bcm43455-hw.h"
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 /* How much of a frame is read before its length is known: its SDPCM header. */
@@ -346,8 +348,7 @@ bcm43455_bus_thread_start(
 	 * Starts it; nobody joins it, bcm43455_bus_thread_stop() waits for its
 	 * flag instead.
 	 */
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	mutex_unlock(&bus->control_lock);
 
@@ -1552,7 +1553,7 @@ slot_control(
 
 	while (bus->slot.state != BCM43455_SLOT_ANSWERED) {
 		/* Gives up at the deadline. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -1650,7 +1651,7 @@ direct_wait(
 	}
 
 	/* Gives up at the deadline. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (now >= deadline) {
 		*outcome = ETIMEDOUT;
 		return 0;
@@ -1696,7 +1697,7 @@ deadline_after(
 	uint64_t ticks;
 
 	/* Adds the milliseconds in ticks to the scheduler's clock. */
-	now = sched_ticks();
+	now = clock_ticks();
 	ticks = kern_ms_to_ticks(milliseconds);
 
 	/* Reports the tick of the deadline. */

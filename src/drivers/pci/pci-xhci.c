@@ -19,23 +19,23 @@
 #include <drivers/pci/pci-xhci-queue.h>
 #include <drivers/pci/pci-xhci-retry.h>
 #include <drivers/usb/usb.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/atomic.h>
-#include <kern/io-stats.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/clock.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/io-stats.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 #include <limits.h>
-#include "kern/klog.h"
-#include "kern/kmem.h"
-#include "kern/device-io.h"
-#include "kern/irq.h"
-#include "kern/panic.h"
+#include "drivers/kapi/klog.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/device-io.h"
+#include "drivers/kapi/irq.h"
+#include "drivers/kapi/panic.h"
+#include "drivers/kapi/sched-priority.h"
 
 #define XHCI_USBCMD 0x00U
 
@@ -1551,7 +1551,7 @@ command_ex(
 		/* Restores the caller's permitted interrupt delivery. */
 		if (enabled)
 			kern_irq_enable();
-		sched_yield();
+		kern_thread_yield();
 		enabled = kern_irq_disable();
 	}
 
@@ -1602,7 +1602,7 @@ command_ex(
 		have_counter = false;
 
 	/* Captures the fallback deadline even if the counter is unavailable. */
-	tick_start = sched_ticks();
+	tick_start = clock_ticks();
 	tick_limit = kern_ms_to_ticks(XHCI_COMMAND_WAIT_SECONDS * 1000U);
 
 	/* Allows the IRQ consumer to hand back completions while this owner waits. */
@@ -1638,14 +1638,14 @@ command_ex(
 			}
 		} else {
 			/* Uses scheduler time where a hardware counter is unavailable. */
-			tick_now = sched_ticks();
+			tick_now = clock_ticks();
 			if (tick_now - tick_start >= tick_limit)
 				expired = 1;
 		}
 
 		/* Lets init and networking run between short event-ring critical sections. */
 		if (enabled) {
-			sched_yield();
+			kern_thread_yield();
 			(void)kern_irq_disable();
 		}
 
@@ -2587,7 +2587,7 @@ xhci_set_address(
 		/* Checks the atomic raw load acquire result. */
 		if (atomic_raw_load_acquire(&c->completion_busy) == 0)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Handles the attempt condition. */
@@ -3976,7 +3976,7 @@ xhci_port_worker(
 		/* Work no event will announce gets a deadline; otherwise there is none. */
 		deadline = 0;
 		if (retained || left)
-			deadline = sched_ticks() +
+			deadline = clock_ticks() +
 				   kern_ms_to_ticks(XHCI_ROOT_RETRY_MS);
 
 		/* Sleeps until the next change, the stop or the deadline. */
@@ -4121,9 +4121,8 @@ xhci_worker_stop(
 	/* Wakes the worker so it sees the stop request. */
 	xhci_port_wake(c, 1);
 
-	/* Continue while the operation condition remains true. */
-	while (worker->state != THREAD_ZOMBIE)
-		sched_yield();
+	/* Waits until the worker has ended. */
+	kern_thread_wait_exit(worker);
 	(void)thread_wait(worker, NULL);
 }
 
@@ -4266,7 +4265,7 @@ xhci_endpoint_restart_empty(
 	 * ownership is released.
 	 */
 	xhci_ring_doorbell(c, d->slot, dci | (stream << 16));
-	deadline = sched_ticks() + kern_ms_to_ticks(XHCI_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XHCI_WAIT_MS);
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		/* Handles the state condition. */
@@ -4285,9 +4284,9 @@ xhci_endpoint_restart_empty(
 			return ENODEV;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() >= deadline)
+		if (clock_ticks() >= deadline)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -4415,7 +4414,7 @@ xhci_endpoint_reset(
 			return EBUSY;
 		return 0;
 	}
-	wait_started = sched_ticks();
+	wait_started = clock_ticks();
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		irq = spin_lock_irqsave(&c->active_lock);
@@ -4461,10 +4460,10 @@ xhci_endpoint_reset(
 		 * publication owner. Join only that bounded handoff; every
 		 * other recovery remains EBUSY.
 		 */
-		if (sched_ticks() - wait_started >=
+		if (clock_ticks() - wait_started >=
 		    kern_ms_to_ticks(XHCI_WAIT_MS))
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	error = xhci_endpoint_recover(c, d, endpoint, dci);
@@ -5783,7 +5782,7 @@ xhci_device_quiesce(
 	 * entered first either publishes a complete TD or leaves its endpoint's
 	 * recovery barrier before this loop proceeds.
 	 */
-	wait_started = sched_ticks();
+	wait_started = clock_ticks();
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -5804,7 +5803,7 @@ xhci_device_quiesce(
 		spin_unlock_irqrestore(&c->active_lock, irq);
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - wait_started >=
+		if (clock_ticks() - wait_started >=
 		    kern_ms_to_ticks(XHCI_WAIT_MS)) {
 			kern_logf("xhci: slot %u teardown completion barrier "
 				   "timed out; ownership retained\n",
@@ -5814,7 +5813,7 @@ xhci_device_quiesce(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Every isochronous endpoint's URBs end DISCONNECTED; a retained one keeps the device. */
@@ -5834,7 +5833,7 @@ xhci_device_quiesce(
 	 * published and therefore quarantined, but cannot prevent a different
 	 * endpoint from reaching its own checked cancellation boundary.
 	 */
-	wait_started = sched_ticks();
+	wait_started = clock_ticks();
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -5891,7 +5890,7 @@ xhci_device_quiesce(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - wait_started >=
+		if (clock_ticks() - wait_started >=
 		    kern_ms_to_ticks(XHCI_WAIT_MS)) {
 			/* Checks the operation status. */
 			if (first_error == 0)
@@ -5899,7 +5898,7 @@ xhci_device_quiesce(
 			break;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -5911,7 +5910,7 @@ xhci_device_quiesce(
 	 * terminal publication.  Do not Disable Slot inside that publication
 	 * window.
 	 */
-	wait_started = sched_ticks();
+	wait_started = clock_ticks();
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -5927,7 +5926,7 @@ xhci_device_quiesce(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - wait_started >=
+		if (clock_ticks() - wait_started >=
 		    kern_ms_to_ticks(XHCI_WAIT_MS)) {
 			kern_logf("xhci: slot %u teardown timed out (URBs=%u "
 				   "completion=%u endpoint=%u); ownership "
@@ -5938,7 +5937,7 @@ xhci_device_quiesce(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Process each element required by the operation. */
@@ -6239,7 +6238,7 @@ xhci_root_port_reset(
 		return ENODEV;
 	wr32(c->operational, XHCI_PORTSC(index),
 	     (portsc & XHCI_PORT_PP) | XHCI_PORT_PP | XHCI_PORT_PR);
-	deadline = sched_ticks() + kern_ms_to_ticks(XHCI_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XHCI_WAIT_MS);
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
 		portsc = rd32(c->operational, XHCI_PORTSC(index));
@@ -6269,12 +6268,12 @@ xhci_root_port_reset(
 			 * least one full recovery interval even when reset
 			 * completes on a tick boundary.
 			 */
-			recovery = sched_ticks() +
+			recovery = clock_ticks() +
 				   kern_ms_to_ticks(XHCI_PORT_RECOVERY_MS) + 1U;
 
 			/* Continue while the operation condition remains true. */
-			while (sched_ticks() < recovery)
-				sched_yield();
+			while (clock_ticks() < recovery)
+				kern_thread_yield();
 
 			/*
 			 * The mandatory recovery delay is part of reset.
@@ -6309,9 +6308,9 @@ xhci_root_port_reset(
 			return EIO;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() >= deadline)
+		if (clock_ticks() >= deadline)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	kern_logf("xhci: port %u reset timed out portsc=%08x\n", port, portsc);
@@ -6485,7 +6484,7 @@ static int
 xhci_submission_quiesce(
 	struct xhci_controller *c)
 {
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 	unsigned active, completion, command, operations, recovery;
 	unsigned submissions;
 	unsigned long irq;
@@ -6515,7 +6514,7 @@ xhci_submission_quiesce(
 		}
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >=
+		if (clock_ticks() - started >=
 		    kern_ms_to_ticks(XHCI_WAIT_MS)) {
 			kern_logf("xhci: controller operation barrier timed "
 				   "out (operations=%u submit=%u recovery=%u "
@@ -6528,7 +6527,7 @@ xhci_submission_quiesce(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -6537,12 +6536,12 @@ static int
 xhci_irq_quiesce(
 	struct xhci_controller *c)
 {
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 
 	/* Continue while the operation condition remains true. */
 	while (atomic_raw_load_acquire(&c->irq_busy) != 0) {
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >=
+		if (clock_ticks() - started >=
 		    kern_ms_to_ticks(XHCI_WAIT_MS)) {
 			kern_logf("xhci: IRQ completion barrier timed out; "
 				   "retaining all DMA\n");
@@ -6551,7 +6550,7 @@ xhci_irq_quiesce(
 			return EIO;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Succeeded. */
@@ -6564,7 +6563,7 @@ xhci_irq_disestablish(
 	struct xhci_controller *c)
 {
 	int function_result;
-	uint64_t started = sched_ticks();
+	uint64_t started = clock_ticks();
 	int error;
 
 	/* Handles the irq cookie availability. */
@@ -6590,7 +6589,7 @@ xhci_irq_disestablish(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() - started >=
+		if (clock_ticks() - started >=
 		    kern_ms_to_ticks(XHCI_WAIT_MS)) {
 			kern_logf("xhci: IRQ removal barrier timed out; "
 				   "retaining all DMA\n");
@@ -6599,7 +6598,7 @@ xhci_irq_disestablish(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -8092,7 +8091,7 @@ xhci_reinit_forget_devices(
 	spin_unlock_irqrestore(&c->active_lock, irq);
 
 	/* Waits for submissions and endpoint recoveries under way, which the drain must not cross. */
-	started = sched_ticks();
+	started = clock_ticks();
 	bound = kern_ms_to_ticks(XHCI_WAIT_MS);
 	for (;;) {
 		/* Reads the counts. */
@@ -8103,14 +8102,14 @@ xhci_reinit_forget_devices(
 			break;
 
 		/* Gives up after the bound: the drain must not cross a submission. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now - started >= bound) {
 			kern_logf("xhci: submissions did not leave before the reset (%u)\n", busy);
 			return EBUSY;
 		}
 
 		/* Lets them run. */
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Ends every transfer. */
@@ -8317,7 +8316,7 @@ xhci_suspend_wait_idle(
 	bool busy;
 
 	/* Looks again and again until nothing runs or the time is up. */
-	deadline = sched_ticks() + kern_ms_to_ticks(XHCI_SUSPEND_IDLE_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XHCI_SUSPEND_IDLE_MS);
 	for (;;) {
 		/*
 		 * Looks at the counts and the active transfers.  The retries of
@@ -8343,7 +8342,7 @@ xhci_suspend_wait_idle(
 			busy = true;
 
 		/* Closes the retries when this wait ends, in the hold that decided it. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (!busy || now >= deadline)
 			c->suspend_retry_open = 0U;
 
@@ -8803,7 +8802,7 @@ xhci_port_link_wait(
 	uint32_t status;
 
 	/* Looks at the link until it is there or the time is up. */
-	deadline = sched_ticks() + kern_ms_to_ticks(XHCI_LINK_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XHCI_LINK_WAIT_MS);
 	for (;;) {
 		/* The link is there. */
 		status = rd32(c->operational, XHCI_PORTSC(port));
@@ -8811,12 +8810,12 @@ xhci_port_link_wait(
 			return 0;
 
 		/* Gives up when the time is up. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
 		/* Lets other threads run meanwhile. */
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -8826,7 +8825,7 @@ xhci_sleep_ms(
 	unsigned milliseconds)
 {
 	/* Sleeps until the tick the time ends at. */
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(milliseconds));
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(milliseconds));
 }
 
 /* The same immutable plan drives publication and short-event accounting. */
@@ -9213,7 +9212,7 @@ xhci_isoch_event_locked(
 	/* The worker's work: the skip wait's end, or the halt (woken after event_lock). */
 	if ((flags & DRV_XHCI_ISOCH_WAKE) != 0U) {
 		if (ep->isoch->state == DRV_XHCI_ISOCH_SKIP_WAIT)
-			ep->isoch_deadline = sched_ticks() + kern_ms_to_ticks(XHCI_ISOCH_SKIP_MS);
+			ep->isoch_deadline = clock_ticks() + kern_ms_to_ticks(XHCI_ISOCH_SKIP_MS);
 		__atomic_store_n(&c->isoch_pending, 1U, __ATOMIC_RELEASE);
 	}
 
@@ -9757,7 +9756,7 @@ xhci_isoch_cancel(
 	int error;
 
 	/* Owns the endpoint, waiting while the worker holds it. */
-	started = sched_ticks();
+	started = clock_ticks();
 	absent = 0;
 	for (;;) {
 		irq = spin_lock_irqsave(&c->active_lock);
@@ -9791,7 +9790,7 @@ xhci_isoch_cancel(
 			return error;
 
 		/* The worker's command: sleep a tick, never spin. */
-		waited = sched_ticks() - started;
+		waited = clock_ticks() - started;
 		bound = kern_ms_to_ticks(XHCI_WAIT_MS * 6U);
 		if (waited >= bound)
 			return EBUSY;
@@ -9886,7 +9885,7 @@ xhci_isoch_work(
 		}
 
 		/* Each device that is not going away, each of its isochronous endpoints. */
-		now = sched_ticks();
+		now = clock_ticks();
 		for (d = c->devices; d != NULL && !found; d = d->next) {
 			if (d->quiescing || d->slot_disabled)
 				continue;
@@ -10030,7 +10029,7 @@ xhci_retry_work(
 		head = NULL;
 		dci = 0U;
 		irq = spin_lock_irqsave(&c->active_lock);
-		now = sched_ticks();
+		now = clock_ticks();
 		gated = c->suspend_state == XHCI_SUSPEND_GATED ? 1U : 0U;
 		halted = c->suspend_state == XHCI_SUSPEND_HALTED ? 1U : 0U;
 		may_run = (unsigned)drv_xhci_retry_may_run(gated, halted,
@@ -10254,8 +10253,7 @@ xhci_isoch_worker_stop(
 	/* Told, woken, and waited for. */
 	c->isoch_worker = NULL;
 	xhci_isoch_wake(c, 1);
-	while (worker->state != THREAD_ZOMBIE)
-		xhci_sleep_ms(1U);
+	kern_thread_wait_exit(worker);
 	(void)thread_wait(worker, NULL);
 
 	/* A later isochronous endpoint starts another. */

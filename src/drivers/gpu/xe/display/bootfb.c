@@ -1342,7 +1342,7 @@ xe_bootfb_present(
 	}
 
 	/* The plane is flipped to the frame when the display is native; else, or when the flips failed, the CPU copies the rows on to the framebuffer. */
-	started = sched_ticks();
+	started = clock_ticks();
 	error = EIO;
 	native = drv_xe_native_ready(device);
 	if (native)
@@ -1354,7 +1354,7 @@ xe_bootfb_present(
 		else
 			xe_bootfb_copy(bootfb, frame, &layout, copy_width, copy_height);
 	}
-	shown = sched_ticks();
+	shown = clock_ticks();
 
 	/*
 	 * The frame is on the screen: the lease shows its frames, the sequence
@@ -1455,7 +1455,7 @@ xe_bootfb_commit(
 	if (recorded) {
 		bootfb->sequence++;
 		bootfb->active = 1;
-		bootfb->present_tick = sched_ticks();
+		bootfb->present_tick = clock_ticks();
 	}
 
 	/* The number the commit got (the last one when nothing was recorded), and what is adopted of the display's numbers now. */
@@ -1726,14 +1726,14 @@ xe_bootfb_refresh(
 			mutex_unlock(&bootfb->lock);
 
 			request->sequence = count;
-			request->time_ns = kern_ticks_to_ns(sched_ticks());
+			request->time_ns = kern_ticks_to_ns(clock_ticks());
 			request->flags = 0U;
 			return 0;
 		}
 	}
 
 	/* Looks at the virtual clock until it passes the cursor or the time runs out. */
-	deadline = sched_ticks() + kern_ns_to_ticks(request->timeout_ns);
+	deadline = clock_ticks() + kern_ns_to_ticks(request->timeout_ns);
 	for (;;) {
 		/* The clock's count now. */
 		mutex_lock(&bootfb->lock);
@@ -1745,13 +1745,13 @@ xe_bootfb_refresh(
 		/* A count above the cursor (or any count for a zero cursor) is the answer. */
 		if (request->cursor == 0U || count > request->cursor) {
 			request->sequence = count;
-			request->time_ns = kern_ticks_to_ns(sched_ticks());
+			request->time_ns = kern_ticks_to_ns(clock_ticks());
 			request->flags = GPU_DISPLAY_VIRTUAL_CLOCK;
 			return 0;
 		}
 
 		/* The time ran out before the next boundary. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -2505,7 +2505,7 @@ xe_bootfb_clock_locked(
 	uint64_t count;
 
 	/* The boundaries the refresh made since the clock started. */
-	ns = kern_ticks_to_ns(sched_ticks());
+	ns = kern_ticks_to_ns(clock_ticks());
 	count = ns / XE_BOOTFB_NS_MILLIHZ * bootfb->refresh_millihz + ns % XE_BOOTFB_NS_MILLIHZ * bootfb->refresh_millihz / XE_BOOTFB_NS_MILLIHZ;
 
 	/* The count never goes back. */

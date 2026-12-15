@@ -46,9 +46,6 @@ struct kern_tryboot_ops {
 };
 
 void
-sysctl_init(void);
-
-void
 kern_tryboot_ops_set(
 	const struct kern_tryboot_ops *ops);
 
@@ -103,9 +100,6 @@ kern_gpu_telemetry_register(
 	kern_gpu_telemetry_read_t read,
 	void *context);
 
-/* The most bytes of hw.gpu.powervr.stages, its NUL included. */
-#define KERN_GPU_STAGES_MAX	256U
-
 /*
  * Writes the text of hw.gpu.powervr.stages into text (capacity bytes) and
  * returns its length without a NUL.
@@ -120,6 +114,15 @@ void
 kern_gpu_stages_set(
 	kern_gpu_stages_read_t read);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The sysctl tree's own calls and limit, which only the kernel uses. */
+
+void
+sysctl_init(void);
+
+/* The most bytes of hw.gpu.powervr.stages, its NUL included. */
+#define KERN_GPU_STAGES_MAX	256U
+
 int
 kern_sysctl(
 	const int *name,
@@ -129,5 +132,6 @@ kern_sysctl(
 	const void *newp,
 	size_t newlen,
 	int superuser);
+#endif
 
 #endif

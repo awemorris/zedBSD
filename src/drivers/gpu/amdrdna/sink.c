@@ -31,10 +31,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
 
@@ -215,6 +215,28 @@
 #define EDID_ADDRESS			0x50U
 
 /*
+ * The sink's status and control data channel (SCDC): I2C address 0x54 and
+ * its registers: Sink_Version (0x01), Source_Version (0x02), TMDS_Config
+ * (0x20; bit 0 scrambling on, bit 1 clock ratio 1/40) and Scrambler_Status
+ * (0x21; bit 0 scrambling seen).
+ *
+ * Values referenced: Linux v7.2 include/drm/display/drm_scdc.h
+ * (SCDC_SINK_VERSION, SCDC_SOURCE_VERSION, SCDC_TMDS_CONFIG,
+ * SCDC_SCRAMBLER_STATUS) and
+ * drivers/gpu/drm/display/drm_scdc_helper.c (address 0x54).
+ */
+#define SCDC_ADDRESS			0x54U
+#define SCDC_SINK_VERSION		0x01U
+#define SCDC_SOURCE_VERSION		0x02U
+#define SCDC_TMDS_CONFIG		0x20U
+#define SCDC_SCRAMBLER_STATUS		0x21U
+#define SCDC_VERSION_2			0x01U
+#define SCDC_UNREAD			0xffU
+
+/* How long a failed SCDC write waits before it is tried once more (in microseconds). */
+#define SCDC_RETRY_US			100000U
+
+/*
  * The video BIOS's I2C routine (54 in the command list) and its eight
  * parameter bytes: the speed in kHz (0), the register index, which comes
  * back as the status (1; 1 for success), the data to write (2, 3), the
@@ -241,15 +263,14 @@
 #define BIOS_SCRATCH_BYTES		(20U * 1024U)
 
 /*
- * The pixel clock each signal carries at most here: a single-link DVI
- * link 165 MHz, an HDMI link without scrambling 340 MHz; a DisplayPort
- * link's limit comes from its receiver (amdrdna_dp_limit_khz()).
+ * The pixel clock a single-link DVI link carries at most here; an HDMI
+ * link's limit comes from the board's encoder and the sink's EDID
+ * (amdrdna_hdmi_limit_khz()) and a DisplayPort link's from its receiver
+ * (amdrdna_dp_limit_khz()).
  *
- * Values referenced: DVI 1.0 section 2.2.4 (165 MHz single link) and HDMI
- * 1.4b section 6.1 (340 MHz TMDS character rate).
+ * Value referenced: DVI 1.0 section 2.2.4 (165 MHz single link).
  */
 #define LIMIT_DVI_KHZ			165000U
-#define LIMIT_HDMI_KHZ			340000U
 
 /* How near two refreshes are to be the same mode (half a hertz). */
 #define SINK_SAME_REFRESH_MILLIHZ	500U
@@ -273,7 +294,9 @@ struct sink_bios {
 	struct amdrdna_device *device;
 };
 
-static int sink_path(struct amdrdna_device *device, struct amdrdna_sink *sink);
+static int sink_path(struct amdrdna_device *device, const struct amdrdna_output_place *place, struct amdrdna_sink *sink);
+static unsigned sink_ddc_line(struct amdrdna_device *device, uint32_t pad_register);
+static void sink_paths(struct amdrdna_device *device);
 static const char *sink_connector_name(enum amdrdna_connector_kind kind);
 static int sink_edid_engine(struct amdrdna_device *device, struct amdrdna_sink *sink);
 static int sink_edid_bios(struct amdrdna_device *device, struct amdrdna_sink *sink);
@@ -288,6 +311,10 @@ static void sink_carried(struct amdrdna_device *device, struct amdrdna_sink *sin
 static bool sink_same_refresh(uint32_t listed, uint32_t asked);
 static unsigned sink_find(const struct amdrdna_sink *sink, uint32_t width, uint32_t height, uint32_t refresh_millihz);
 static int i2c_read(struct amdrdna_device *device, unsigned line, uint8_t offset, uint8_t *bytes, unsigned count);
+static int i2c_transfer(struct amdrdna_device *device, unsigned line, unsigned address, uint8_t offset, uint8_t *bytes,
+    unsigned count, bool write);
+static int scdc_read(struct amdrdna_device *device, unsigned line, uint8_t offset, uint8_t *value);
+static int scdc_write(struct amdrdna_device *device, unsigned line, uint8_t offset, uint8_t value);
 static int i2c_take(struct amdrdna_device *device, unsigned line);
 static void i2c_give_back(struct amdrdna_device *device, unsigned line);
 static int i2c_wait(struct amdrdna_device *device);
@@ -332,7 +359,7 @@ amdrdna_a10_sink(
 	__atomic_store_n(&sink->ready, true, __ATOMIC_RELEASE);
 
 	/* Says what was read, with the preferred mode when the EDID names one. */
-	is_dp = device->gop.output_kind == AMDRDNA_OUTPUT_DP;
+	is_dp = sink->kind == AMDRDNA_OUTPUT_DP;
 	atom_word = "same";
 	dpcd_word = "none";
 	if (sink->dpcd_read)
@@ -348,7 +375,7 @@ amdrdna_a10_sink(
 		/* A branch device with no display behind it: nothing to list. */
 		amdrdna_mark("A10 ok conn=%s signal=%u ddc=%u edid=none sink_count=%u limit=%ukHz atom=%s(%d, %u steps) dpcd=%s",
 		    sink_connector_name(sink->connector.kind),
-		    device->gop.output_kind,
+		    sink->kind,
 		    sink->ddc_line,
 		    (unsigned)sink->dp.sink_count,
 		    (unsigned)sink->limit_khz,
@@ -359,7 +386,7 @@ amdrdna_a10_sink(
 	} else {
 		amdrdna_mark("A10 ok conn=%s signal=%u ddc=%u edid=%s %04x \"%s\" %ux%u@%u.%03u blocks=%u modes=%u/%u limit=%ukHz atom=%s(%d, %u steps) dpcd=%s",
 		    sink_connector_name(sink->connector.kind),
-		    device->gop.output_kind,
+		    sink->kind,
 		    sink->ddc_line,
 		    sink->edid.vendor,
 		    (unsigned)sink->edid.product,
@@ -376,6 +403,13 @@ amdrdna_a10_sink(
 		    sink->bios_error,
 		    (unsigned)sink->bios_steps,
 		    dpcd_word);
+
+		/* What the EDID says of an HDMI sink (also behind a converter), against what the board's encoder carries. */
+		amdrdna_mark("A10 hdmi block=%u max_tmds=%ukHz scdc=%u board6g=%u",
+		    (unsigned)sink->edid.hdmi,
+		    (unsigned)sink->edid.max_tmds_khz,
+		    (unsigned)sink->edid.scdc,
+		    (unsigned)sink->connector.hdmi_6g);
 	}
 
 	/* Says the receiver's capabilities when its DPCD was read. */
@@ -401,6 +435,12 @@ amdrdna_a10_sink(
 		mutex_unlock(&device->display.mode_lock);
 	}
 
+	/* The board's other paths, for the output's move. */
+	sink_paths(device);
+
+	/* The hot-plug lines of the board's other outputs are listened to from here on. */
+	amdrdna_display_watch(device);
+
 	/* Succeeded: the sink is read. */
 	return 0;
 }
@@ -420,26 +460,60 @@ amdrdna_sink_read(
 	struct amdrdna_device *device,
 	struct amdrdna_sink *sink)
 {
+	struct amdrdna_output_place place;
+
+	/* An output the firmware lit. */
+	if (!device->gop.has_output) {
+		*sink = (struct amdrdna_sink){ 0 };
+		amdrdna_mark("A10 fail: the firmware lit no output");
+		return ENODEV;
+	}
+
+	/* Where it is. */
+	place.transmitter = device->gop.output;
+	place.kind = device->gop.output_kind;
+	place.hotplug = device->gop.output_hotplug;
+	place.tmds_by_edid = false;
+
+	/* Succeeded: its sink, read. */
+	return amdrdna_sink_read_at(device, &place, sink);
+}
+
+/*
+ * Reads the sink of an output into a record, which is not published, as
+ * amdrdna_sink_read() does for the firmware's output.  The bring-up thread
+ * calls it.
+ *
+ * Returns 0, or the error of the step that failed.
+ */
+int
+amdrdna_sink_read_at(
+	struct amdrdna_device *device,
+	const struct amdrdna_output_place *place,
+	struct amdrdna_sink *sink)
+{
 	unsigned usable;
 	unsigned index;
 	int error;
 
 	/* Starts over. */
 	*sink = (struct amdrdna_sink){ 0 };
+	sink->kind = place->kind;
+	sink->hotplug = place->hotplug;
 
 	/* The output's path. */
-	error = sink_path(device, sink);
+	error = sink_path(device, place, sink);
 	if (error != 0)
 		return error;
 
 	/* A receiver the driver cannot drive (several displays on one link) is refused. */
-	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP_MST) {
+	if (place->kind == AMDRDNA_OUTPUT_DP_MST) {
 		amdrdna_mark("A10 fail: DisplayPort MST is not driven");
 		return ENOTSUP;
 	}
 
 	/* A DisplayPort receiver: its capabilities and the link the firmware left, then its EDID over the AUX channel. */
-	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP) {
+	if (place->kind == AMDRDNA_OUTPUT_DP) {
 		error = sink_dp_read(device, sink);
 		if (error != 0) {
 			sink->dpcd_error = error;
@@ -465,6 +539,15 @@ amdrdna_sink_read(
 
 		/* The same block by the video BIOS's routine (the runner on the board); a difference is noted, not fatal. */
 		sink->bios_error = sink_edid_bios(device, sink);
+
+		/* An HDMI connector whose sink does not say it takes HDMI is driven as DVI. */
+		if (place->tmds_by_edid) {
+			sink->kind = amdrdna_output_kind_of(sink->connector.kind, sink->edid.hdmi);
+			if (sink->kind == AMDRDNA_OUTPUT_NONE) {
+				amdrdna_mark("A10 fail: connector kind %u carries no signal", (unsigned)sink->connector.kind);
+				return ENOTSUP;
+			}
+		}
 	}
 
 	/* What the signal carries, and the modes the output shows. */
@@ -850,6 +933,87 @@ amdrdna_bios_run(
 }
 
 /*
+ * Reports the I2C line (1 to 6) whose pad's output word is pad_register
+ * (the word after the line's mask word), or 0 for none.
+ */
+static unsigned
+sink_ddc_line(
+	struct amdrdna_device *device,
+	uint32_t pad_register)
+{
+	uint32_t pad;
+	unsigned line;
+
+	/* The line whose pad's output word the pin table names. */
+	for (line = 0U; line < AMDRDNA_DISPLAY_PIPES; line++) {
+		pad = amdrdna_dcn_index(&device->blocks.blocks[AMDRDNA_BLOCK_DCN], AMDRDNA_DCN_DDC_PAD_MASK, line);
+		if (pad != 0U && pad + PAD_OUTPUT_AFTER_MASK == pad_register)
+			return line + 1U;
+	}
+
+	/* Succeeded: no line. */
+	return 0U;
+}
+
+/*
+ * Reads every display path of the board from the video BIOS into the
+ * display's list, each with its I2C line and hot-plug line, and says them.
+ * A video BIOS that has none leaves the list empty; that is noted, not
+ * failed.
+ */
+static void
+sink_paths(
+	struct amdrdna_device *device)
+{
+	struct amdrdna_vbios_connector list[AMDRDNA_VBIOS_CONNECTORS];
+	struct amdrdna_display *display;
+	struct amdrdna_output_path *path;
+	uint32_t hotplug_a;
+	unsigned count;
+	unsigned index;
+	bool lit;
+	int error;
+
+	/* The paths of the image. */
+	display = &device->display;
+	display->path_count = 0U;
+	count = 0U;
+	if (device->vbios == NULL)
+		return;
+	error = amdrdna_vbios_connectors(device->vbios, device->vbios_bytes, &device->vbios_info, list, AMDRDNA_VBIOS_CONNECTORS, &count);
+	if (error != 0) {
+		amdrdna_mark("A10 note: no display paths (%d)", error);
+		return;
+	}
+
+	/* Each path's lines. */
+	hotplug_a = amdrdna_dcn_index(&device->blocks.blocks[AMDRDNA_BLOCK_DCN], AMDRDNA_DCN_HOTPLUG_PAD, 0U);
+	for (index = 0U; index < count; index++) {
+		path = &display->paths[index];
+		path->connector = list[index];
+		path->ddc_line = sink_ddc_line(device, list[index].ddc_pad_register);
+		path->hotplug = amdrdna_hotplug_line_of_pin(list[index].hotplug_pad_register, list[index].hotplug_shift, hotplug_a);
+		lit = device->gop.has_output && list[index].transmitter == device->gop.output;
+		amdrdna_mark("A10 path %u: transmitter=%c connector=%s(0x%04x) line=%u hotplug=%u hdmi6g=%u%s",
+		    index,
+		    transmitter_letters[list[index].transmitter < AMDRDNA_TRANSMITTERS ? list[index].transmitter : AMDRDNA_TRANSMITTERS],
+		    sink_connector_name(list[index].kind),
+		    (unsigned)list[index].connector_object,
+		    path->ddc_line,
+		    path->hotplug,
+		    list[index].hdmi_6g ? 1U : 0U,
+		    lit ? " lit" : "");
+
+		/* The firmware's own output's line is what the board names for it, or the board's list is wrong. */
+		if (lit && path->hotplug != device->gop.output_hotplug) {
+			amdrdna_mark("A10 note: the firmware's output uses hot-plug line %u, the video BIOS names %u",
+			    device->gop.output_hotplug, path->hotplug);
+		}
+	}
+	display->path_count = count;
+}
+
+/*
  * Finds the path of the firmware's output: its transmitter (the encoder
  * back end's number), the video BIOS's path of it, and the I2C line whose
  * pad the path's I2C identifier names.
@@ -857,40 +1021,28 @@ amdrdna_bios_run(
 static int
 sink_path(
 	struct amdrdna_device *device,
+	const struct amdrdna_output_place *place,
 	struct amdrdna_sink *sink)
 {
-	uint32_t pad;
-	unsigned line;
 	int error;
 
-	/* An output the firmware lit, and the image to read its path from. */
-	if (!device->gop.has_output) {
-		amdrdna_mark("A10 fail: the firmware lit no output");
-		return ENODEV;
-	}
+	/* The image to read the path from. */
 	if (device->vbios == NULL) {
 		amdrdna_mark("A10 fail: no video BIOS image");
 		return ENOENT;
 	}
 
 	/* The path of the transmitter. */
-	error = amdrdna_vbios_connector(device->vbios, device->vbios_bytes, &device->vbios_info, device->gop.output, &sink->connector);
+	error = amdrdna_vbios_connector(device->vbios, device->vbios_bytes, &device->vbios_info, place->transmitter, &sink->connector);
 	if (error != 0) {
-		amdrdna_mark("A10 fail: no path for transmitter %u (%d)", device->gop.output, error);
+		amdrdna_mark("A10 fail: no path for transmitter %u (%d)", place->transmitter, error);
 		return error;
 	}
 
-	/* The line whose pad's output word the pin table names (the word after the line's mask word). */
-	sink->ddc_line = 0U;
-	for (line = 0U; line < AMDRDNA_DISPLAY_PIPES; line++) {
-		pad = amdrdna_dcn_index(&device->blocks.blocks[AMDRDNA_BLOCK_DCN], AMDRDNA_DCN_DDC_PAD_MASK, line);
-		if (pad != 0U && pad + PAD_OUTPUT_AFTER_MASK == sink->connector.ddc_pad_register) {
-			sink->ddc_line = line + 1U;
-			break;
-		}
-	}
+	/* The line whose pad's output word the pin table names. */
+	sink->ddc_line = sink_ddc_line(device, sink->connector.ddc_pad_register);
 	amdrdna_mark("A10 path transmitter=%c connector=0x%04x encoder=0x%04x i2c=0x%02x pad=0x%x line=%u hotplug=%u",
-	    transmitter_letters[device->gop.output < AMDRDNA_TRANSMITTERS ? device->gop.output : AMDRDNA_TRANSMITTERS],
+	    transmitter_letters[place->transmitter < AMDRDNA_TRANSMITTERS ? place->transmitter : AMDRDNA_TRANSMITTERS],
 	    (unsigned)sink->connector.connector_object,
 	    (unsigned)sink->connector.encoder_object,
 	    (unsigned)sink->connector.ddc_identifier,
@@ -1058,7 +1210,7 @@ sink_aux_port(
 	port->wait = sink_aux_wait;
 	port->channel = sink->ddc_line - 1U;
 	port->pad_line = sink->ddc_line - 1U;
-	port->hotplug = device->gop.output_hotplug;
+	port->hotplug = sink->hotplug;
 }
 
 /* Adds what one transfer met to the sum of what the sink's transfers met. */
@@ -1290,9 +1442,10 @@ sink_edid_aux(
 /*
  * Works out the highest pixel clock the output's signal carries: the
  * signal's limit (a DisplayPort link's from its receiver's rate and
- * lanes; the boot display clock for a signal of no known limit) and the
- * sink's range limit.  The display clock the board runs now is the
- * plan's to judge (sink_carried()).
+ * lanes and a converter's HDMI sink's highest TMDS clock; the boot
+ * display clock for a signal of no known limit) and, but for a
+ * DisplayPort output, the sink's range limit.  The display clock the
+ * board runs now is the plan's to judge (sink_carried()).
  */
 static void
 sink_limit(
@@ -1307,14 +1460,13 @@ sink_limit(
 	limit = SINK_NO_LIMIT_KHZ;
 
 	/* The signal's limit. */
-	switch (device->gop.output_kind) {
+	switch (sink->kind) {
 	case AMDRDNA_OUTPUT_DVI:
 		if (LIMIT_DVI_KHZ < limit)
 			limit = LIMIT_DVI_KHZ;
 		break;
 	case AMDRDNA_OUTPUT_HDMI:
-		if (LIMIT_HDMI_KHZ < limit)
-			limit = LIMIT_HDMI_KHZ;
+		limit = amdrdna_hdmi_limit_khz(sink->connector.hdmi_6g, sink->edid.scdc, sink->edid.max_tmds_khz);
 		break;
 	case AMDRDNA_OUTPUT_DP:
 	case AMDRDNA_OUTPUT_DP_MST:
@@ -1322,6 +1474,12 @@ sink_limit(
 		dp_limit = amdrdna_dp_limit_khz(&sink->dp);
 		if (sink->dpcd_read && dp_limit < limit)
 			limit = dp_limit;
+
+		/* A converter's HDMI sink says its own highest TMDS clock (DisplayPort has no range limit of its own). */
+		if (sink->dp.branch && sink->edid.max_tmds_khz != 0U && sink->edid.max_tmds_khz < limit) {
+			limit = sink->edid.max_tmds_khz;
+			amdrdna_mark("A10 note: the HDMI sink behind the converter says max TMDS %ukHz", limit);
+		}
 		break;
 	default:
 		limit = device->vbios_info.boot_display_clock_10khz * 10U;
@@ -1335,8 +1493,8 @@ sink_limit(
 			limit = verified_khz;
 	}
 
-	/* The firmware already lit its mode on this link; do not underestimate below it. */
-	if (device->gop.h_total != 0U && device->gop.v_total != 0U && device->display.refresh_millihz != 0U) {
+	/* The firmware already lit its mode on this link; do not underestimate below it (a monitor moved to another connector is not held to it). */
+	if (!device->display.moved && device->gop.h_total != 0U && device->gop.v_total != 0U && device->display.refresh_millihz != 0U) {
 		uint64_t fw_khz = ((uint64_t)device->gop.h_total * device->gop.v_total *
 		    device->display.refresh_millihz + 500000ULL) / 1000000ULL;
 		if (fw_khz > limit)
@@ -1344,12 +1502,14 @@ sink_limit(
 	}
 
 	/* The mode the firmware lit is carried whatever the signal's limit says. */
-	if (device->display.mode_known && device->display.firmware_mode.pixel_khz > limit)
+	if (!device->display.moved && device->display.mode_known && device->display.firmware_mode.pixel_khz > limit)
 		limit = device->display.firmware_mode.pixel_khz;
 
-	/* The sink's own range limit. */
-	if (sink->edid.max_pixel_khz != 0U && sink->edid.max_pixel_khz < limit)
-		limit = sink->edid.max_pixel_khz;
+	/* The sink's own range limit; a DisplayPort output is not held to it (the link and the converter's clock decide). */
+	if (sink->kind != AMDRDNA_OUTPUT_DP && sink->kind != AMDRDNA_OUTPUT_DP_MST) {
+		if (sink->edid.max_pixel_khz != 0U && sink->edid.max_pixel_khz < limit)
+			limit = sink->edid.max_pixel_khz;
+	}
 	sink->limit_khz = limit;
 }
 
@@ -1483,9 +1643,162 @@ sink_same_refresh(
 }
 
 /*
+ * Readies a TMDS stream at pixel_khz after the encoder's routine and
+ * before the transmitter comes on.  The front end's HDMI_CONTROL gets its
+ * scramble bits both cleared for a DVI stream and for a clock of 340 MHz
+ * or less, both set over 340 MHz; for HDMI the sink's SCDC is told the
+ * same (Source_Version when the sink is version 1, then TMDS_Config, a
+ * failed write tried once more).  A clock over 340 MHz the SCDC cannot be
+ * told is not sent.
+ *
+ * Returns 0; EINVAL when the sink cannot take the clock; or the I2C error
+ * of the SCDC write a clock over 340 MHz needs.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/link_dpms.c (enable_link_hdmi:
+ * write_scdc_data, setup_stream_encoder, enable_tmds_link_output,
+ * read_scdc_data) and display/dc/link/protocols/link_ddc.c
+ * (write_scdc_data).
+ */
+int
+amdrdna_hdmi_ready(
+	struct amdrdna_device *device,
+	const struct amdrdna_sink *sink,
+	unsigned front,
+	uint32_t pixel_khz,
+	bool hdmi)
+{
+	struct amdrdna_hdmi_plan plan;
+	uint32_t word;
+	uint8_t version;
+	int error;
+
+	/* A DVI stream is never scrambled; the bits an earlier HDMI stream left on this front end go. */
+	if (!hdmi) {
+		word = sink_read(device, AMDRDNA_DCN_HDMI_CONTROL, front);
+		sink_write(device, AMDRDNA_DCN_HDMI_CONTROL, front, amdrdna_hdmi_control_word(word, false));
+		return 0;
+	}
+
+	/* A clock that needs scrambling needs a sink with the SCDC to turn it on. */
+	if (!amdrdna_hdmi_plan(pixel_khz, sink->edid.scdc, &plan)) {
+		amdrdna_mark("hdmi fail: %ukHz needs scrambling and the sink has no SCDC", (unsigned)pixel_khz);
+		return EINVAL;
+	}
+
+	/* The front end's bits are written whatever they were. */
+	word = sink_read(device, AMDRDNA_DCN_HDMI_CONTROL, front);
+	sink_write(device, AMDRDNA_DCN_HDMI_CONTROL, front, amdrdna_hdmi_control_word(word, plan.scramble));
+	if (!plan.write_scdc)
+		return 0;
+
+	/* A version 1 sink is told the source's version too (a failure here does not matter). */
+	version = 0U;
+	if (scdc_read(device, sink->ddc_line, SCDC_SINK_VERSION, &version) == 0 && version == SCDC_VERSION_2)
+		(void)scdc_write(device, sink->ddc_line, SCDC_SOURCE_VERSION, SCDC_VERSION_2);
+
+	/* The scrambling setting, written again after a wait when it fails. */
+	error = scdc_write(device, sink->ddc_line, SCDC_TMDS_CONFIG, plan.tmds_config);
+	if (error != 0) {
+		kern_usleep_range(SCDC_RETRY_US, SCDC_RETRY_US + SCDC_RETRY_US / 8U);
+		error = scdc_write(device, sink->ddc_line, SCDC_TMDS_CONFIG, plan.tmds_config);
+	}
+	if (error != 0) {
+		/* A scrambled clock the sink was not told of is not sent; a plain one goes on as for a sink without an SCDC. */
+		if (plan.scramble) {
+			amdrdna_mark("hdmi fail: SCDC write (%d)", error);
+			return error;
+		}
+		amdrdna_mark("hdmi note: SCDC write failed (%d); going on", error);
+	}
+
+	/* Succeeded: the stream is readied. */
+	return 0;
+}
+
+/*
+ * After the transmitter came on: reads the sink's TMDS_Config and
+ * Scrambler_Status back, and marks them with the front end's HDMI_CONTROL
+ * (only when the sink has an SCDC).  Nothing is changed here.
+ */
+void
+amdrdna_hdmi_note(
+	struct amdrdna_device *device,
+	const struct amdrdna_sink *sink,
+	unsigned front,
+	uint32_t pixel_khz)
+{
+	uint8_t config;
+	uint8_t status;
+	int error;
+	int status_error;
+
+	/* A sink without an SCDC has nothing to read. */
+	if (!sink->edid.scdc)
+		return;
+
+	/* The two bytes; a byte not read says 0xff. */
+	config = SCDC_UNREAD;
+	status = SCDC_UNREAD;
+	error = scdc_read(device, sink->ddc_line, SCDC_TMDS_CONFIG, &config);
+	status_error = scdc_read(device, sink->ddc_line, SCDC_SCRAMBLER_STATUS, &status);
+	if (error == 0)
+		error = status_error;
+
+	/* Says what the sink has and what the encoder was told. */
+	amdrdna_mark("hdmi scdc tmds_config=0x%02x status=0x%02x control=0x%08x pclk=%ukHz (%d)",
+	    (unsigned)config,
+	    (unsigned)status,
+	    (unsigned)sink_read(device, AMDRDNA_DCN_HDMI_CONTROL, front),
+	    (unsigned)pixel_khz,
+	    error);
+}
+
+/*
  * Reads count bytes from offset of the EDID's address on a line (1 to 6)
- * by the I2C engine: the offset written, then the bytes read in one go
- * with a repeated start.
+ * by the I2C engine.
+ */
+static int
+i2c_read(
+	struct amdrdna_device *device,
+	unsigned line,
+	uint8_t offset,
+	uint8_t *bytes,
+	unsigned count)
+{
+	/* The EDID's address, read. */
+	return i2c_transfer(device, line, EDID_ADDRESS, offset, bytes, count, false);
+}
+
+/* Reads one byte of the sink's SCDC at offset. */
+static int
+scdc_read(
+	struct amdrdna_device *device,
+	unsigned line,
+	uint8_t offset,
+	uint8_t *value)
+{
+	/* The SCDC's address, one byte. */
+	return i2c_transfer(device, line, SCDC_ADDRESS, offset, value, 1U, false);
+}
+
+/* Writes one byte of the sink's SCDC at offset. */
+static int
+scdc_write(
+	struct amdrdna_device *device,
+	unsigned line,
+	uint8_t offset,
+	uint8_t value)
+{
+	/* The SCDC's address, one byte. */
+	return i2c_transfer(device, line, SCDC_ADDRESS, offset, &value, 1U, true);
+}
+
+/*
+ * Moves count bytes at offset of a device's address (7 bits) on a line (1
+ * to 6) by the I2C engine.  A read writes the offset, then reads the bytes
+ * in one go with a repeated start; a write is one transaction of the
+ * offset and the bytes.
  *
  * Returns 0; EBUSY when another owner has the engine; ENXIO when the sink
  * does not answer; ETIMEDOUT or EIO when the transfer timed out or was
@@ -1497,18 +1810,20 @@ sink_same_refresh(
  * process_channel_reply, get_channel_status).
  */
 static int
-i2c_read(
+i2c_transfer(
 	struct amdrdna_device *device,
 	unsigned line,
+	unsigned address,
 	uint8_t offset,
 	uint8_t *bytes,
-	unsigned count)
+	unsigned count,
+	bool write)
 {
 	uint32_t word;
 	unsigned index;
 	int error;
 
-	/* A read the buffer holds (the two addresses and the offset besides). */
+	/* A transfer the buffer holds (the two addresses and the offset besides). */
 	if (line == 0U ||
 	    line > AMDRDNA_DISPLAY_PIPES ||
 	    count == 0U ||
@@ -1525,30 +1840,41 @@ i2c_read(
 		return error;
 	}
 
-	/* The first transaction writes the offset and keeps the bus (no stop). */
-	sink_write(device, AMDRDNA_DCN_I2C_TRANSACTION, 0U, I2C_STOP_ON_NACK | I2C_START | (1U << I2C_BYTES_SHIFT));
-	sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, ((uint32_t)(EDID_ADDRESS << 1) << I2C_DATA_SHIFT) | I2C_INDEX_WRITE);
-	sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, (uint32_t)offset << I2C_DATA_SHIFT);
+	if (write) {
+		/* One transaction writes the offset and the bytes and stops (the count leaves the address out). */
+		sink_write(device, AMDRDNA_DCN_I2C_TRANSACTION, 0U,
+		    I2C_STOP_ON_NACK | I2C_START | I2C_STOP | ((1U + count) << I2C_BYTES_SHIFT));
+		sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, ((uint32_t)(address << 1) << I2C_DATA_SHIFT) | I2C_INDEX_WRITE);
+		sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, (uint32_t)offset << I2C_DATA_SHIFT);
+		for (index = 0U; index < count; index++)
+			sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, (uint32_t)bytes[index] << I2C_DATA_SHIFT);
+	} else {
+		/* The first transaction writes the offset and keeps the bus (no stop). */
+		sink_write(device, AMDRDNA_DCN_I2C_TRANSACTION, 0U, I2C_STOP_ON_NACK | I2C_START | (1U << I2C_BYTES_SHIFT));
+		sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, ((uint32_t)(address << 1) << I2C_DATA_SHIFT) | I2C_INDEX_WRITE);
+		sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, (uint32_t)offset << I2C_DATA_SHIFT);
 
-	/* The second reads the bytes and stops. */
-	sink_write(device, AMDRDNA_DCN_I2C_TRANSACTION, 1U,
-	    I2C_READ | I2C_STOP_ON_NACK | I2C_START | I2C_STOP | ((uint32_t)count << I2C_BYTES_SHIFT));
-	sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, (uint32_t)((EDID_ADDRESS << 1) | 1U) << I2C_DATA_SHIFT);
+		/* The second reads the bytes and stops. */
+		sink_write(device, AMDRDNA_DCN_I2C_TRANSACTION, 1U,
+		    I2C_READ | I2C_STOP_ON_NACK | I2C_START | I2C_STOP | ((uint32_t)count << I2C_BYTES_SHIFT));
+		sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, (uint32_t)((address << 1) | 1U) << I2C_DATA_SHIFT);
+	}
 
-	/* The status reset, the drives off, two transactions, then go. */
+	/* The status reset, the drives off, the transactions (one or two), then go. */
 	word = sink_read(device, AMDRDNA_DCN_I2C_CONTROL, 0U);
 	sink_write(device, AMDRDNA_DCN_I2C_CONTROL, 0U, word | I2C_STATUS_RESET);
 	word = sink_read(device, AMDRDNA_DCN_I2C_LINE_SETUP, line - 1U);
 	sink_write(device, AMDRDNA_DCN_I2C_LINE_SETUP, line - 1U, word & ~I2C_DRIVES);
 	word = sink_read(device, AMDRDNA_DCN_I2C_CONTROL, 0U);
 	word &= ~(I2C_SOFT_RESET | I2C_STATUS_RESET | I2C_SEND_RESET | I2C_GO | I2C_COUNT_FIELD);
-	word |= (1U << I2C_COUNT_SHIFT);
+	if (!write)
+		word |= (1U << I2C_COUNT_SHIFT);
 	sink_write(device, AMDRDNA_DCN_I2C_CONTROL, 0U, word);
 	sink_write(device, AMDRDNA_DCN_I2C_CONTROL, 0U, word | I2C_GO);
 
-	/* The transfer, then the bytes from after the three written ones. */
+	/* The transfer, then (a read) the bytes from after the three written ones. */
 	error = i2c_wait(device);
-	if (error == 0) {
+	if (error == 0 && !write) {
 		sink_write(device, AMDRDNA_DCN_I2C_DATA, 0U, I2C_DATA_READ | (3U << I2C_INDEX_SHIFT) | I2C_INDEX_WRITE);
 		for (index = 0U; index < count; index++) {
 			word = sink_read(device, AMDRDNA_DCN_I2C_DATA, 0U);
@@ -1562,7 +1888,7 @@ i2c_read(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the bytes are read. */
+	/* Succeeded: the bytes are moved. */
 	return 0;
 }
 

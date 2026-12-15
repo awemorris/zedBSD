@@ -60,18 +60,18 @@
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
 #include <drivers/gpu/gpu-scanout.h>
-#include <kern/boot.h>
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/text-display.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-display.h>
@@ -888,7 +888,7 @@ output_present(
 
 	/* Counts the frame shown. */
 	display->sequence++;
-	display->present_tick = sched_ticks();
+	display->present_tick = clock_ticks();
 	request->sequence = display->sequence;
 
 	mutex_unlock(&display->mutex);
@@ -1423,7 +1423,7 @@ point_plane(
 	/* The new address, then a frame for the plane to take it. */
 	kern_io_write_barrier();
 	kern_mmio_write32((volatile void *)(display->vpu + MALI_OSD_ADDRESS), word);
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(DISPLAY_FRAME_MS) + 1U);
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(DISPLAY_FRAME_MS) + 1U);
 	display->front = front;
 
 	/* The previous resource is free again; one its owner destroyed goes to the caller. */

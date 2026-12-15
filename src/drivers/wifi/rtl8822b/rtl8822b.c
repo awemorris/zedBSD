@@ -10,16 +10,17 @@
  */
 
 #include "rtl8822b-internal.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/firmware-file.h>
+#include <drivers/kapi/kmem.h>
 
 #include <uapi/errno.h>
 #include <limits.h>
 
 #ifndef RTL8822B_HOST_TEST
-#include "kern/file.h"
-#include "kern/kmem.h"
-#include "kern/vfs.h"
-#include <uapi/fcntl.h>
+#include "drivers/kapi/firmware-file.h"
+#include "drivers/kapi/kmem.h"
+#include "drivers/kapi/vfs.h"
 #endif
 
 #define RTL8822B_FW_SIGNATURE 0x8822U
@@ -700,81 +701,35 @@ int
 drv_rtl8822b_firmware_load(
 	struct rtl8822b_firmware_blob *firmware)
 {
-	struct file_content_lease lease;
 	struct rtl8822b_firmware_blob result;
-	struct file *file = NULL;
-	ssize_t count;
-	size_t offset = 0;
+	void *image = NULL;
+	size_t length = 0;
 	int replace_owned;
-	int close_error;
 	int error;
 
 	/* Checks the operation status. */
 	error = firmware_blob_state(firmware, &replace_owned);
 	if (error != 0)
 		return error;
-	kern_memset(&lease, 0, sizeof(lease));
 	kern_memset(&result, 0, sizeof(result));
 
-	/* Checks the operation status. */
-	error = file_openat(&kern_cwdinfo, RTL8822B_FIRMWARE_PATH,
-			    O_RDONLY | O_NOFOLLOW, 0, &file);
+	/*
+	 * Reads the whole file without following a link, refusing a file of
+	 * another size.
+	 */
+	error = kern_firmware_file_read(RTL8822B_FIRMWARE_PATH,
+					KERN_FIRMWARE_FILE_NOFOLLOW |
+					KERN_FIRMWARE_FILE_EXACT,
+					RTL8822B_FIRMWARE_SIZE, &image,
+					&length);
 	if (error != 0)
 		return error;
+	result.bytes = image;
+	result.size = length;
 
-	/* Checks the operation status. */
-	error = file_content_lease_begin(file, &lease);
-	if (error != 0)
-		goto close_file;
-
-	/* Handles the lease condition. */
-	if (lease.size < 0 || (uint64_t)lease.size != RTL8822B_FIRMWARE_SIZE) {
-		error = EINVAL;
-		goto end_lease;
-	}
-
-	result.bytes = kern_malloc(RTL8822B_FIRMWARE_SIZE);
-
-	/* Handles the bytes availability. */
-	if (result.bytes == NULL) {
-		error = ENOMEM;
-		goto end_lease;
-	}
-
-	result.size = RTL8822B_FIRMWARE_SIZE;
-	/* Process each remaining element. */
-	while (offset < result.size) {
-		/* Checks the remaining item count. */
-		count = file_content_lease_pread(&lease, result.bytes + offset,
-						 result.size - offset,
-						 (off_t)offset);
-		if (count < 0) {
-			error = (int)-count;
-			goto end_lease;
-		}
-
-		/* Checks the remaining item count. */
-		if (count == 0 || (size_t)count > result.size - offset) {
-			error = EIO;
-			goto end_lease;
-		}
-
-		offset += (size_t)count;
-	}
-
-end_lease:
-	file_content_lease_end(&lease);
-close_file:
-	close_error = file_close(file);
-	file = NULL;
-
-	/* Checks the operation status. */
-	if (error == 0 && close_error != 0)
-		error = close_error;
-	if (error == 0) {
-		error = drv_rtl8822b_firmware_validate(
-			result.bytes, result.size, &result.view);
-	}
+	/* Checks the firmware against its digest. */
+	error = drv_rtl8822b_firmware_validate(
+		result.bytes, result.size, &result.view);
 
 	/* Checks the operation status. */
 	if (error != 0) {

@@ -38,6 +38,9 @@
 
 struct desktop_balancer_info;
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The balancer's per-process record, which only the kernel reads. */
+
 /*
  * When a process last used the GPU, in scheduler ticks (zero: never), and
  * where the balancer goes on in a process with more threads than one look
@@ -56,6 +59,7 @@ struct desktop_balancer_activity {
 	int32_t thread_cursor;
 	uint32_t reserved;
 };
+#endif
 
 #if CONFIG_KERN_DESKTOP_BALANCER
 
@@ -79,6 +83,9 @@ kern_desktop_balancer_note_input(void);
 void
 kern_desktop_balancer_note_gpu(
 	uint32_t what);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The balancer's own calls, which only the kernel uses. */
 
 /*
  * Reports when a person last used an input device, in scheduler ticks
@@ -105,6 +112,7 @@ kern_desktop_balancer_init(void);
 void
 kern_desktop_balancer_info(
 	struct desktop_balancer_info *info);
+#endif
 
 #else
 

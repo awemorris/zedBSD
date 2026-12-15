@@ -18,8 +18,8 @@
 #include <stdint.h>
 
 #include <drivers/generic/dma.h>
-#include <kern/device-io.h>
-#include <kern/kcrt.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-gpu.h"

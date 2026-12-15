@@ -25,17 +25,17 @@
 #include "drivers/platform/rpi4/rpi4-firmware.h"
 #include <drivers/generic/dma.h>
 #include <drivers/generic/fdt.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 
 /* How much of memory at the device tree's address may be read. */
@@ -503,7 +503,7 @@ drv_rpi4_vchiq_send_bulk(
 	 * without it); then, under the send lock (which keeps the message and
 	 * the bulk together), enters the bulk if the queue still has room.
 	 */
-	deadline = sched_ticks() + kern_ms_to_ticks(VCHIQ_SLOT_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(VCHIQ_SLOT_WAIT_MS) + 1U;
 	queue = &service->transmit;
 	if (direction == DRV_RPI4_VCHIQ_BULK_RECEIVE)
 		queue = &service->receive;
@@ -975,7 +975,7 @@ receive_main(
 
 		observed = waitq_sequence(&vchiq->receive_wake);
 		if (local->trigger.fired == 0 && local->recycle.fired == 0) {
-			deadline = sched_ticks() + kern_ms_to_ticks(VCHIQ_POLL_MS) + 1U;
+			deadline = clock_ticks() + kern_ms_to_ticks(VCHIQ_POLL_MS) + 1U;
 			(void)waitq_sleep(&vchiq->receive_wake, &vchiq->lock, observed, deadline, 0);
 		}
 
@@ -1437,7 +1437,7 @@ reserve_wait(
 	int error;
 
 	/* Gives up after the slot wait limit. */
-	deadline = sched_ticks() + kern_ms_to_ticks(VCHIQ_SLOT_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(VCHIQ_SLOT_WAIT_MS) + 1U;
 	for (;;) {
 		/* A link with a broken stream sends nothing more. */
 		if (vchiq->broken)
@@ -1453,7 +1453,7 @@ reserve_wait(
 			return error;
 
 		/* Reports a VPU that kept every slot for too long. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			kern_logf("rpi4-vchiq: no free slot in %u ms\n", VCHIQ_SLOT_WAIT_MS);
 			return EIO;
@@ -1465,7 +1465,7 @@ reserve_wait(
 		enabled = spin_lock_irqsave(&vchiq->lock);
 
 		observed = waitq_sequence(&vchiq->slot_wake);
-		wake = sched_ticks() + kern_ms_to_ticks(VCHIQ_RECYCLE_WAIT_MS);
+		wake = clock_ticks() + kern_ms_to_ticks(VCHIQ_RECYCLE_WAIT_MS);
 		(void)waitq_sleep(&vchiq->slot_wake, &vchiq->lock, observed, wake, 0);
 
 		spin_unlock_irqrestore(&vchiq->lock, enabled);
@@ -1502,7 +1502,7 @@ wait_state(
 	int error;
 
 	/* Sleeps on state changes until the service moves or the deadline passes. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	error = 0;
 	enabled = spin_lock_irqsave(&vchiq->lock);
 
@@ -1535,7 +1535,7 @@ wait_connected(
 	int error;
 
 	/* Sleeps on state changes until the connection or the deadline. */
-	deadline = sched_ticks() + kern_ms_to_ticks(VCHIQ_CONNECT_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(VCHIQ_CONNECT_WAIT_MS) + 1U;
 	error = 0;
 	enabled = spin_lock_irqsave(&vchiq->lock);
 

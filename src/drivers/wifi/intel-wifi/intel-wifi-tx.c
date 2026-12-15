@@ -16,7 +16,7 @@
 
 #include "intel-wifi-tx.h"
 #include "intel-wifi-rate.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <stddef.h>
 #include <stdint.h>

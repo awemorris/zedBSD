@@ -15,7 +15,7 @@
 #include "vk-internal.h"
 #include "vk-object.h"
 
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
 
 #include <libc/vulkan/vulkan_core.h>
 

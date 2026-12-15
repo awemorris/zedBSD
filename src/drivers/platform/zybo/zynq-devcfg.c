@@ -49,23 +49,23 @@
 #include <drivers/generic/dma.h>
 #include <drivers/platform/zybo/zynq-devcfg.h>
 #include <drivers/platform/zybo/zynq-slcr.h>
-#include <kern/boot.h>
-#include <kern/cdev.h>
-#include <kern/clock.h>
-#include <kern/cred.h>
-#include <kern/device-io.h>
-#include <kern/file.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/panic.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sched.h>
-#include <kern/uaccess.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/cdev.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/cred.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/file.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/panic.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/uaccess.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 #include <uapi/fpga.h>
 
@@ -412,17 +412,17 @@ wait_for(
 	uint32_t value;
 
 	/* Reads the register a millisecond at a time until the bits say so or time is up. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 	for (;;) {
 		value = devcfg_read(offset);
 		if ((value & mask) == expected)
 			break;
 
 		/* Gives up at the deadline, or waits a millisecond for the next read. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
-		sched_sleep(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
 	}
 
 	/* Succeeded: the bits read as expected. */
@@ -435,14 +435,10 @@ fpga_open(
 	struct file *file)
 {
 	struct fpga_open *state;
-	const struct ucred *credentials;
-	int superuser;
 	int error;
 
 	/* Refuses anyone but root, whatever the node's mode says. */
-	credentials = cred_current();
-	superuser = cred_is_superuser(credentials);
-	if (!superuser)
+	if (!kern_caller_is_superuser())
 		return EPERM;
 
 	/* The open's state. */
@@ -457,7 +453,7 @@ fpga_open(
 	}
 
 	/* Succeeded: the open holds no bitstream yet. */
-	file->f_data = state;
+	cdev_file_set_private(file, state);
 	return 0;
 }
 
@@ -469,7 +465,7 @@ fpga_close(
 	struct fpga_open *state;
 
 	/* An open that never took its state has nothing to free. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state == NULL)
 		return 0;
 
@@ -477,7 +473,7 @@ fpga_close(
 	if (state->allocated)
 		drv_dma_free_coherent(fpga.dma, &state->buffer);
 	kern_free(state);
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 
 	/* Succeeded: nothing of the open is left. */
 	return 0;
@@ -499,7 +495,7 @@ fpga_write(
 	int error;
 
 	/* Finds the open's bitstream. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state == NULL)
 		return -EBADF;
 
@@ -590,7 +586,7 @@ ioctl_program(
 	int error;
 
 	/* Finds the open's bitstream. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state == NULL)
 		return EBADF;
 
@@ -768,7 +764,7 @@ configure_logic(
 	devcfg_write(DEVCFG_DMA_DEST_LEN, 0);
 
 	/* Waits, a bounded time, for the transfer to reach the logic or fail. */
-	deadline = sched_ticks() + kern_ms_to_ticks(DMA_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(DMA_WAIT_MS);
 	for (;;) {
 		interrupts = devcfg_read(DEVCFG_INT_STS);
 		if ((interrupts & IXR_ERROR_FLAGS) != 0)
@@ -777,10 +773,10 @@ configure_logic(
 			break;
 
 		/* Gives up at the deadline, or waits a millisecond for the next read. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
-		sched_sleep(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(DEVCFG_POLL_MS));
 	}
 
 	/* Clears what the transfer raised, but not PCFG_DONE, which is the logic's answer. */
@@ -1089,7 +1085,7 @@ ioctl_irq_wait(
 		return EIO;
 
 	/* Waits under the interrupt's lock, one waiter at a time. */
-	deadline = sched_ticks() + kern_ms_to_ticks(request.timeout_ms);
+	deadline = clock_ticks() + kern_ms_to_ticks(request.timeout_ms);
 	error = 0;
 	irq_state = spin_lock_irqsave(&fpga.irq_lock);
 

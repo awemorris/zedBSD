@@ -23,7 +23,7 @@
 #include "worker.h"
 
 #include <drivers/gpu/gpu.h>
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

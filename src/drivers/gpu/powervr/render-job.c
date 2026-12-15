@@ -18,12 +18,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/render-job.h"
@@ -792,7 +792,7 @@ powervr_render_job_run(
 		}
 	}
 	{
-		uint64_t deadline = sched_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
+		uint64_t deadline = clock_ticks() + kern_ms_to_ticks(POWERVR_DEADLINE_MS);
 		for (;;) {
 			error = powervr_session_kick_render(render, session, target, half, memory->geometry, memory->partial, memory->fragment, previous, wait_count,
 							    &transfer_wait, fragment_wait_count, &memory->marks);
@@ -800,11 +800,11 @@ powervr_render_job_run(
 				break;
 			mutex_unlock(&render->core->lock);
 			powervr_render_jobs_reap(render, session, 0);
-			if (sched_ticks() >= deadline) {
+			if (clock_ticks() >= deadline) {
 				mutex_lock(&render->core->lock);
 				break;
 			}
-			sched_sleep(sched_ticks() + kern_ms_to_ticks(1U));
+			kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(1U));
 			mutex_lock(&render->core->lock);
 		}
 	}

@@ -545,6 +545,8 @@ enum amdrdna_dcn_register {
 	AMDRDNA_DCN_DP_MSA_3,
 	AMDRDNA_DCN_DP_MSA_4,
 	AMDRDNA_DCN_HOTPLUG_LINE,
+	AMDRDNA_DCN_HOTPLUG_PAD,
+	AMDRDNA_DCN_HDMI_CONTROL,
 	AMDRDNA_DCN_REGISTER_COUNT
 };
 
@@ -720,7 +722,10 @@ enum amdrdna_connector_kind {
  * connector's object word and kind, the encoder's object word and the
  * transmitter it is, the I2C line's identifier (0 for none) and the
  * register index of its pad's output word (from the pin table, 0 when the
- * table lacks it), and the hot-plug pin (0 for none).
+ * table lacks it), the hot-plug pin (0 for none) with the pin table's
+ * register and bit for it (0 when it lacks the pin), and whether the
+ * board carries HDMI above 340 MHz on the encoder (true when the encoder
+ * has no capability record).
  */
 struct amdrdna_vbios_connector {
 	uint16_t connector_object;
@@ -730,6 +735,26 @@ struct amdrdna_vbios_connector {
 	uint8_t ddc_identifier;
 	uint32_t ddc_pad_register;
 	uint8_t hotplug_pin;
+	uint32_t hotplug_pad_register;	/* the pin table's register of the hot-plug pin; 0 when none */
+	uint8_t hotplug_shift;		/* the pin's bit in that register */
+	bool hdmi_6g;			/* the board carries TMDS over 340 MHz on this encoder (true without a caps record) */
+};
+
+/* The most display paths the driver keeps. */
+#define AMDRDNA_VBIOS_CONNECTORS	8U
+
+/* No hot-plug line. */
+#define AMDRDNA_HOTPLUG_NONE		255U
+
+/*
+ * A display path of the board as the driver uses it: the video BIOS's
+ * path, its I2C line (1 to 6; its AUX channel is one less) and its
+ * hot-plug line.
+ */
+struct amdrdna_output_path {
+	struct amdrdna_vbios_connector connector;
+	unsigned ddc_line;	/* 0 when the pin table names no line */
+	unsigned hotplug;	/* AMDRDNA_HOTPLUG_NONE when the board names none */
 };
 
 /* The words the largest display routine's parameters take (the transmitter's 16 bytes and 16 reserved). */
@@ -1824,6 +1849,67 @@ amdrdna_vbios_connector(
 	struct amdrdna_vbios_connector *connector);
 
 int
+amdrdna_vbios_connectors(
+	const uint8_t *image,
+	size_t length,
+	const struct amdrdna_vbios_info *info,
+	struct amdrdna_vbios_connector *list,
+	unsigned max,
+	unsigned *count);
+
+unsigned
+amdrdna_hotplug_line_of_pin(
+	uint32_t pad_register,
+	uint8_t shift,
+	uint32_t hotplug_a);
+
+/*
+ * The signal a connector's sink is driven with: DisplayPort for a
+ * DisplayPort connector, DVI for a DVI one, HDMI for an HDMI one whose
+ * EDID carries the HDMI vendor block (hdmi_block) and DVI for one whose
+ * EDID does not; AMDRDNA_OUTPUT_NONE for another connector.
+ */
+unsigned
+amdrdna_output_kind_of(
+	enum amdrdna_connector_kind connector,
+	bool hdmi_block);
+
+/* No display path to move the output to. */
+#define AMDRDNA_OUTPUT_STAY		255U
+
+/*
+ * Picks the display path a monitor moved to: AMDRDNA_OUTPUT_STAY while the
+ * output's own monitor is there (present); else the first path, in the
+ * board's order, that is not the output's (transmitter), is not among tried
+ * (bit n for path n: the paths already tried), has a hot-plug
+ * line whose bit is set in connected (bit n for line n), and a connector
+ * the driver drives (DisplayPort, HDMI or DVI); AMDRDNA_OUTPUT_STAY when
+ * none.
+ */
+unsigned
+amdrdna_output_move_target(
+	const struct amdrdna_output_path *paths,
+	unsigned count,
+	unsigned transmitter,
+	bool present,
+	uint32_t connected,
+	uint32_t tried);
+
+/* The back end control word with front's bit added (or, when join is false, taken off) and, when join, the mode for kind (AMDRDNA_OUTPUT_*). */
+uint32_t
+amdrdna_dig_back_word(
+	uint32_t word,
+	unsigned front,
+	bool join,
+	unsigned kind);
+
+/* The PHY PLL pixel rate control word with the PHY PLL set to the transmitter's and the PLL source bit cleared. */
+uint32_t
+amdrdna_phy_pixel_source_word(
+	uint32_t word,
+	unsigned transmitter);
+
+int
 amdrdna_picture_check(
 	const struct amdrdna_picture_input *input,
 	struct amdrdna_picture *picture);
@@ -2837,15 +2923,24 @@ struct amdrdna_dp_train_ops {
 	uint64_t deadline_us;
 };
 
+/* Why a link training failed (the kinds a fallback tells apart). */
+#define AMDRDNA_DP_FAIL_NONE		0U	/* trained, or not a training failure */
+#define AMDRDNA_DP_FAIL_CR_LANE0	1U	/* clock recovery: lane 0 had no clock */
+#define AMDRDNA_DP_FAIL_CR_LANE1	2U	/* clock recovery: lane 0 had it, lane 1 not */
+#define AMDRDNA_DP_FAIL_CR_LANE23	3U	/* clock recovery: lanes 0 and 1 had it, lane 2 or 3 not */
+#define AMDRDNA_DP_FAIL_EQ		4U	/* equalization never finished */
+#define AMDRDNA_DP_FAIL_EQ_CR_PARTIAL	5U	/* equalization: a lane other than 0 lost its clock */
+#define AMDRDNA_DP_FAIL_EQ_CR_LOST	6U	/* equalization: lane 0 lost its clock */
+
 /*
- * How one training ended: whether the link is trained, which of the two
- * phases failed when it is not (clock recovery or equalization), the lane
- * setting the lanes were left with, the equalization pattern used, how many
- * rounds each phase ran, and the six status bytes read last.
+ * How one training ended: whether the link is trained, why it is not (the
+ * kind of failure), the lane setting the lanes were left with, the
+ * equalization pattern used, how many rounds each phase ran, and the six
+ * status bytes read last.
  */
 struct amdrdna_dp_train_result {
 	bool ok;
-	bool cr_failed;
+	uint8_t failure;	/* AMDRDNA_DP_FAIL_*; NONE when ok */
 	uint8_t lane_set;
 	uint8_t pattern;
 	uint16_t cr_loops;
@@ -2907,6 +3002,31 @@ amdrdna_dp_lanes_good(
 	unsigned lanes,
 	bool need_eq);
 
+/* What a DisplayPort receiver's short pulse asks the driver to do (bits; GONE stands alone). */
+#define AMDRDNA_DP_IRQ_KEEP	0U	/* nothing */
+#define AMDRDNA_DP_IRQ_GONE	1U	/* the display behind the branch device went away: output off */
+#define AMDRDNA_DP_IRQ_READ	2U	/* read the display again and light it as a plug does */
+#define AMDRDNA_DP_IRQ_RETRAIN	4U	/* the lit link lost its lock or alignment: train it again */
+
+/*
+ * Decides a short pulse.  branch: the receiver is a branch device.  was and
+ * now: the sink counts before and in this pulse.  align: DPCD 0x204.
+ * lanes_good: every used lane locked and aligned (amdrdna_dp_lanes_good).
+ * dark: the output is dark.  Rules:
+ *   branch and now == 0                         -> GONE (alone)
+ *   otherwise READ  when branch and (now != was or align bit 6 set),
+ *   and RETRAIN     when not dark and not lanes_good (both may be set)
+ *   nothing set                                 -> KEEP
+ */
+uint8_t
+amdrdna_dp_irq_action(
+	bool branch,
+	uint8_t was,
+	uint8_t now,
+	uint8_t align,
+	bool lanes_good,
+	bool dark);
+
 uint64_t
 amdrdna_dp_link_kbps(
 	uint8_t rate,
@@ -2931,11 +3051,54 @@ amdrdna_dp_link_choose(
 	uint32_t pixel_khz,
 	struct amdrdna_dp_link_config *config);
 
+/* The clock recovery failure the lane status (DPCD 0x202, 0x203) shows over lanes; NONE when every used lane has its clock. */
+uint8_t
+amdrdna_dp_cr_failure(
+	const uint8_t status[2],
+	unsigned lanes);
+
+/*
+ * The kind of a lost clock during equalization: EQ_CR_PARTIAL when lane 0
+ * still has its clock, else EQ_CR_LOST.  Called only when
+ * amdrdna_dp_cr_done() said the used lanes lost their clock: it does not
+ * look at the lane count, so a status where every lane has its clock also
+ * gives EQ_CR_PARTIAL.
+ */
+uint8_t
+amdrdna_dp_eq_cr_failure(
+	const uint8_t status[2]);
+
+/* A short English name of a failure kind for the log ("clock recovery, lane 0" ...); "none" for NONE and unknown values. */
+const char *
+amdrdna_dp_failure_name(
+	uint8_t failure);
+
+/*
+ * Steps a link setting down after a training failed with failure.
+ * max_rate is in and out: the equalization kinds lower it to the new rate.
+ * Returns true with config changed, or false (config unchanged) when there
+ * is nothing lower to try.
+ */
 bool
 amdrdna_dp_link_fallback(
-	bool cr_failed,
-	uint8_t max_rate,
+	uint8_t failure,
+	uint8_t *max_rate,
 	uint8_t max_lanes,
+	struct amdrdna_dp_link_config *config);
+
+/*
+ * The next setting to train after a failure: amdrdna_dp_link_fallback()
+ * repeated with the same failure until a setting carries pixel_khz at 24
+ * bits a pixel.  Returns true with config (and max_rate) changed, or false
+ * when no lower setting carries it (config and max_rate are then those of
+ * the last step tried; the caller does not use them).
+ */
+bool
+amdrdna_dp_link_next(
+	uint8_t failure,
+	uint8_t *max_rate,
+	uint8_t max_lanes,
+	uint32_t pixel_khz,
 	struct amdrdna_dp_link_config *config);
 
 int
@@ -3008,5 +3171,42 @@ amdrdna_aux_reply_kind(
 unsigned
 amdrdna_dig_mode_kind(
 	uint32_t mode_word);
+
+/* What an HDMI stream needs at a pixel clock (in kHz). */
+struct amdrdna_hdmi_plan {
+	bool scramble;		/* the data scrambled and the clock line at a quarter (over 340 MHz) */
+	bool write_scdc;	/* the sink's SCDC is written */
+	uint8_t tmds_config;	/* the value written to the SCDC's TMDS_Config */
+};
+
+/*
+ * Works out what an HDMI stream at pixel_khz needs, for a sink with or
+ * without SCDC.  Returns false when the clock needs scrambling and the
+ * sink has no SCDC (the stream cannot be sent).
+ */
+bool
+amdrdna_hdmi_plan(
+	uint32_t pixel_khz,
+	bool scdc,
+	struct amdrdna_hdmi_plan *plan);
+
+/*
+ * The HDMI_CONTROL word with the scramble and clock-rate bits both set
+ * (scramble) or both cleared; the other bits kept.
+ */
+uint32_t
+amdrdna_hdmi_control_word(
+	uint32_t word,
+	bool scramble);
+
+/*
+ * The highest TMDS clock (in kHz) an HDMI output carries for the board's
+ * encoder and the sink's EDID.
+ */
+uint32_t
+amdrdna_hdmi_limit_khz(
+	bool board_6g,
+	bool scdc,
+	uint32_t max_tmds_khz);
 
 #endif
