@@ -51,6 +51,10 @@
 /* The bytes of one Tile64 tile, and the alignment of a Tile64 surface's address. */
 #define XE_SURFACE_TILE64_BYTES		65536U
 
+/* A Tile4 tile: 128 bytes across by 32 rows. */
+#define XE_SURFACE_TILE4_ROW_BYTES	128U
+#define XE_SURFACE_TILE4_ROWS		32U
+
 /* The fields' widths: the depth and the array elements (11 bits), and a level (4 bits). */
 #define XE_SURFACE_DEPTH_MASK		0x7ffU
 #define XE_SURFACE_LOD_MASK		0xfU
@@ -214,6 +218,209 @@ drv_xe_gfx_tile64_layout(
 }
 
 /*
+ * Lays out a 2D colour image of one sample in Tile4: the pitch, the QPitch,
+ * where each level starts, the bytes, and the alignment the surface state
+ * names.
+ *
+ * A level starts on the alignment (`halign` bytes across, `valign` rows
+ * down): the levels lie in the hardware's 2D mip layout, level 0 on top,
+ * level 1 below it at the left edge, level 2 to the right of level 1 and
+ * every further level below the one before.  An image of one level is its
+ * extent as it is, with no padding to the alignment.  The rows of a layer
+ * are the layout's height rounded up to the vertical alignment (the
+ * QPitch, which need not be a whole number of tile rows), the pitch is the
+ * layout's width in bytes rounded up to whole 128-byte tiles, and the
+ * bytes are the layout's rows, every layer's, rounded up to whole 32-row
+ * tiles.  A surface that is never compressed has the alignment of an
+ * uncompressed surface: 32 bytes across for a texel of up to four bytes,
+ * 64 for a larger one, and 4 rows down.
+ *
+ * Returns EINVAL for a texel size that is not 1, 2, 4, 8 or 16 bytes, an
+ * empty extent or one larger than a 2D surface state names, no level or
+ * more levels than halve the extent down to one texel, and no layer or
+ * more layers than the surface state names.
+ *
+ * Procedure referenced: Mesa 25.0.7 src/intel/isl/isl.c (isl_surf_init_s:
+ * isl_calc_phys_slice0_extent_sa_gfx4_2d,
+ * isl_calc_array_pitch_el_rows_gfx4_2d, isl_calc_phys_total_extent_el_gfx4_2d,
+ * isl_calc_tiled_min_row_pitch, isl_calc_size and
+ * get_image_offset_sa_gfx4_2d, the tiling without a mip tail) and
+ * isl_gfx20.c (isl_gfx20_choose_image_alignment_el).
+ */
+int
+drv_xe_gfx_tile4_colour_layout(
+	uint32_t texel_bytes,
+	uint32_t width,
+	uint32_t height,
+	uint32_t levels,
+	uint32_t layers,
+	struct xe_tile4_layout *layout)
+{
+	uint32_t halign_texels;
+	uint32_t largest;
+	uint32_t level_count;
+	uint32_t level;
+	uint32_t level_width;
+	uint32_t level_height;
+	uint32_t top_width;
+	uint32_t bottom_width;
+	uint32_t left_height;
+	uint32_t right_height;
+	uint32_t slice_width;
+	uint32_t slice_height;
+	uint64_t total_rows;
+
+	/* Refuses a texel size no Tile4 colour surface has, and an empty or too large extent. */
+	if (texel_bytes != 1U && texel_bytes != 2U && texel_bytes != 4U && texel_bytes != 8U && texel_bytes != 16U)
+		return EINVAL;
+	if (width == 0U || height == 0U)
+		return EINVAL;
+	if (width > XE_SURFACE_MAX_EXTENT || height > XE_SURFACE_MAX_EXTENT)
+		return EINVAL;
+
+	/* Refuses no level, and more levels than halve the larger side down to one texel. */
+	largest = width;
+	if (height > largest)
+		largest = height;
+	level_count = 1U;
+	while (largest > 1U) {
+		largest >>= 1;
+		level_count++;
+	}
+	if (levels == 0U || levels > level_count)
+		return EINVAL;
+
+	/* Refuses no layer, and more layers than the surface state's depth field names. */
+	if (layers == 0U || layers > XE_SURFACE_DEPTH_MASK + 1U)
+		return EINVAL;
+
+	/* The alignment of an uncompressed Tile4 surface. */
+	layout->halign = 32U;
+	if (texel_bytes > 4U)
+		layout->halign = 64U;
+	layout->valign = 4U;
+	halign_texels = layout->halign / texel_bytes;
+
+	/* Every level starts at the image's first texel until the levels below place it. */
+	for (level = 0U; level < XE_TILE4_COLOUR_MAX_LEVELS; level++) {
+		layout->level_x[level] = 0U;
+		layout->level_y[level] = 0U;
+	}
+
+	/* An image of one level is its extent, not padded to the alignment. */
+	slice_width = width;
+	slice_height = height;
+
+	/*
+	 * Places each level of several: level 0 spans the top, level 1 heads
+	 * the left column below it, level 2 heads the right column beside
+	 * level 1, and every further level goes below the one before in the
+	 * right column.  Each level is its extent rounded up to the alignment.
+	 */
+	if (levels > 1U) {
+		top_width = 0U;
+		bottom_width = 0U;
+		left_height = 0U;
+		right_height = 0U;
+		for (level = 0U; level < levels; level++) {
+			level_width = width >> level;
+			if (level_width == 0U)
+				level_width = 1U;
+			level_height = height >> level;
+			if (level_height == 0U)
+				level_height = 1U;
+			level_width = (level_width + halign_texels - 1U) / halign_texels * halign_texels;
+			level_height = (level_height + layout->valign - 1U) / layout->valign * layout->valign;
+
+			if (level == 0U) {
+				/* Level 0 is above both columns. */
+				top_width = level_width;
+				left_height = level_height;
+				right_height = level_height;
+			} else if (level == 1U) {
+				/* Level 1 heads the left column. */
+				layout->level_x[level] = 0U;
+				layout->level_y[level] = left_height;
+				bottom_width = level_width;
+				left_height += level_height;
+			} else if (level == 2U) {
+				/* Level 2 heads the right column, beside level 1. */
+				layout->level_x[level] = bottom_width;
+				layout->level_y[level] = right_height;
+				bottom_width += level_width;
+				right_height += level_height;
+			} else {
+				/* Every further level goes below the one before, in the right column. */
+				layout->level_x[level] = layout->level_x[2];
+				layout->level_y[level] = right_height;
+				right_height += level_height;
+			}
+		}
+
+		/* The layout is as wide as its wider part and as tall as its taller column. */
+		slice_width = top_width;
+		if (bottom_width > slice_width)
+			slice_width = bottom_width;
+		slice_height = left_height;
+		if (right_height > slice_height)
+			slice_height = right_height;
+	}
+
+	/* The pitch holds the layout's width in whole tiles, and a layer's rows are the height to the vertical alignment. */
+	layout->pitch = (uint32_t)(((uint64_t)slice_width * texel_bytes + XE_SURFACE_TILE4_ROW_BYTES - 1U) / XE_SURFACE_TILE4_ROW_BYTES * XE_SURFACE_TILE4_ROW_BYTES);
+	layout->qpitch = (slice_height + layout->valign - 1U) / layout->valign * layout->valign;
+
+	/* The bytes are the rows of every layer in whole tile rows. */
+	total_rows = (uint64_t)layout->qpitch * (layers - 1U) + slice_height;
+	total_rows = (total_rows + XE_SURFACE_TILE4_ROWS - 1U) / XE_SURFACE_TILE4_ROWS * XE_SURFACE_TILE4_ROWS;
+	layout->bytes = total_rows * layout->pitch;
+
+	/* Succeeded: the image is whole tiles. */
+	return 0;
+}
+
+/*
+ * Tells whether an image is a colour image the executor lays out in Tile4.
+ *
+ * An optimal 2D colour image of one sample, one level and one layer whose
+ * texels are 1, 2, 4, 8 or 16 bytes and that no shader stores to: a level
+ * or a layer past the first would have to start inside a tile, which a
+ * rectangle's surface cannot, and a storage image is read as rows of
+ * words.  Every other colour image is linear rows.
+ */
+int
+drv_xe_gfx_image_tile4_colour(
+	const struct xe_gfx_image *image)
+{
+	struct xe_surface_plane plane;
+	uint32_t texel_bytes;
+
+	/* An image of the video decoder, a linear one and a multisampled one have their own layouts. */
+	if (image->planar != 0U || image->linear != 0U || image->samples > 1U)
+		return 0;
+
+	/* Only a 2D image of one level and one layer (an unset layer count reads as one). */
+	if (image->type != VK_IMAGE_TYPE_2D || image->levels != 1U || image->layers > 1U)
+		return 0;
+
+	/* A depth or stencil image is laid out in Tile4 on its own. */
+	if (xe_surface_depth_plane(image->format, 0, &plane) == 0)
+		return 0;
+
+	/* A storage image is read as rows of words. */
+	if ((image->usage & VK_IMAGE_USAGE_STORAGE_BIT) != 0U)
+		return 0;
+
+	/* Only a texel Tile4 holds whole. */
+	texel_bytes = drv_xe_gfx_format_bytes(image->format);
+	if (texel_bytes != 1U && texel_bytes != 2U && texel_bytes != 4U && texel_bytes != 8U && texel_bytes != 16U)
+		return 0;
+
+	/* Succeeded: the image is in Tile4. */
+	return 1;
+}
+
+/*
  * Lays out a multisampled image (2D, one level, one layer) in Tile64:
  * a colour image is one plane whose tiles hold every sample of their
  * texels; a depth image is one plane of its samples interleaved, and a
@@ -366,18 +573,18 @@ drv_xe_gfx_surface_write(
 			state.mip_tail_start = XE_SURFACE_NO_MIP_TAIL;
 
 			/*
-			 * The one-byte and two-byte colours (an NV12 plane, in the
-			 * format a copy moves it in too) take the alignment of an
-			 * uncompressed Tile4 surface: 32 bytes across.
+			 * A Tile4 colour surface is never compressed: 32 bytes across for
+			 * a texel of up to four bytes (an NV12 plane, in the format a copy
+			 * moves it in too, is one), 64 for a larger one, and 4 rows down.
 			 *
 			 * Values referenced: Mesa 25.0.7 src/intel/isl/isl_gfx20.c
-			 * (isl_gfx20_choose_image_alignment_el: the 8 and 16 bits a texel,
-			 * not lossless-compressed, tiled).
+			 * (isl_gfx20_choose_image_alignment_el: a power of two bits a
+			 * texel, not lossless-compressed, tiled).
 			 */
-			if (texel_bytes <= 2U) {
-				state.halign = XE2_HALIGN_32;
-				state.valign = XE2_VALIGN_4;
-			}
+			state.halign = XE2_HALIGN_32;
+			if (texel_bytes > 4U)
+				state.halign = XE2_HALIGN_64;
+			state.valign = XE2_VALIGN_4;
 		}
 	}
 
@@ -433,7 +640,7 @@ drv_xe_gfx_surface_write(
  * Surface Array), 3D, or a cube for a cube view (all six faces enabled,
  * Depth the cubes less one); a render target is 2D, or 3D for a 3D image,
  * and writes level MIP Count at Minimum Array Element.  A colour image is
- * linear; a depth image is sampled as the R32_FLOAT or R16_UNORM it holds
+ * linear, or in Tile4 for an image of one level and one layer; a depth image is sampled as the R32_FLOAT or R16_UNORM it holds
  * and the stencil plane as R8_UINT, in Tile4.  A multisampled image is in
  * Tile64: a colour one with its samples stored apart (sampled or a render
  * target), a depth or stencil plane with them interleaved (sampled); its
@@ -446,6 +653,10 @@ drv_xe_gfx_surface_write(
  * levels or layers the image does not have, a multisampled depth or
  * stencil plane as a render target, or a plane view that is a render
  * target, names no plane or is of a format of another texel size.
+ *
+ * A colour image of one level and one layer that is not stored to is in
+ * Tile4 (drv_xe_gfx_image_tile4_colour()): the surface takes the layout's
+ * alignments and QPitch and keeps every level out of a mip tail.
  */
 int
 drv_xe_gfx_image_surface_write(
@@ -457,6 +668,7 @@ drv_xe_gfx_image_surface_write(
 {
 	struct xe2_surface_state state;
 	struct xe_surface_plane plane;
+	struct xe_tile4_layout tile4;
 	uint32_t channel_format;
 	uint32_t slices;
 	uint32_t rows;
@@ -564,6 +776,20 @@ drv_xe_gfx_image_surface_write(
 		state.channels = xe_surface_present_channels(state.channels, VK_FORMAT_S8_UINT);
 		xe2_pack_surface_state(rss, &state);
 		return 0;
+	}
+
+	/* A colour image of one level and one layer in Tile4: its alignment and its QPitch are the layout's. */
+	if (drv_xe_gfx_image_tile4_colour(image) != 0) {
+		error = drv_xe_gfx_tile4_colour_layout(drv_xe_gfx_format_bytes(image->format), image->width, image->height, 1U, 1U, &tile4);
+		if (error != 0)
+			return EINVAL;
+		state.tile = XE2_TILE_TILE4;
+		state.halign = XE2_HALIGN_32;
+		if (tile4.halign == 64U)
+			state.halign = XE2_HALIGN_64;
+		state.valign = XE2_VALIGN_4;
+		state.mip_tail_start = XE_SURFACE_NO_MIP_TAIL;
+		rows = tile4.qpitch;
 	}
 
 	/* A depth image is the colour it holds, in Tile4; a colour one its view's format or its own. */
