@@ -13,12 +13,18 @@
  * Usage: ccrun [-O0|-O1] [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc]
  *              [-I DIR]... [-isystem DIR]... [-D NAME[=VALUE]]... [-U NAME]...
  *              [--target x86_64|arm64|riscv64] [--emit-ir] [--lower] [-fsyntax-only]
- *              FILE.c [ARG...]
+ *              [-fopenmp] [--omp-team=N] FILE.c [ARG...]
  *
  * -std= takes the names the driver takes: c89, c90 and iso9899:1990 (the
  * default), c99 and iso9899:1999, c17, c18 and iso9899:2017.  C99 and C17
  * define __STRICT_ANSI__ as the driver does, so the C library's headers show
  * the same names as under cc.
+ *
+ * -fopenmp reads the OpenMP directives and moves every parallel region into
+ * a function of its own before the program runs.  --omp-team=N (0 to 1024)
+ * sets the size of the team a __zomp_fork runs as one thread after another
+ * in the interpreter; 0 and 1 mean a team of 1.  It is accepted without
+ * -fopenmp, so a program that calls __zomp_fork itself can be run.
  *
  * --lower rewrites the operations the target cannot do in instructions into
  * calls of runtime functions (after -O1) before the module is printed or
@@ -44,6 +50,10 @@
 #include "cpp/pp.h"
 #include "ir/ir.h"
 #include "fe/fe.h"
+#include "omp/om.h"
+
+/* The largest team --omp-team accepts: the runtime's default thread limit. */
+#define OMP_TEAM_MAX 1024UL
 
 /*
  * What the command line asked for.
@@ -56,6 +66,8 @@ struct command_line {
 	int emit_ir;			/* --emit-ir */
 	int lower;			/* --lower */
 	int syntax_only;		/* -fsyntax-only */
+	int openmp;			/* -fopenmp */
+	unsigned omp_team;		/* --omp-team=N */
 	int pedantic;
 	int pedantic_errors;
 	int no_standard_includes;
@@ -72,7 +84,9 @@ static int find_standard(const char *name, enum pp_standard *standard);
 static int read_word_argument(int argc, char **argv, int *index, size_t prefix_length, const char **argument);
 static void apply_command_line(const struct command_line *command, struct pp_options *options);
 static const char *message_text(const char *message);
-static int run_program(struct ir_module *module, int argc, char **argv, int first);
+static int run_program(struct ir_module *module, int argc, char **argv, int first, unsigned omp_team);
+static int module_needs_outlining(const struct ir_module *module);
+static int read_team(const char *text, unsigned *team);
 
 /*
  * Translates and runs one C file in the interpreter.
@@ -121,6 +135,7 @@ main(
 		fe_options.standard = FE_STD_C23;
 	if (command.syntax_only != 0)
 		fe_options.no_codegen = 1;
+	fe_options.openmp = command.openmp;
 
 	/* Opens the file; a file that cannot be read was reported. */
 	pp = pp_open(&options, argv[command.file_index], &diag);
@@ -135,6 +150,7 @@ main(
 
 	/* Translates the file into a module. */
 	ir_module_init(&module, command.target, &diag);
+	module.openmp = command.openmp;
 	status = fe_translate(&fe_options, pp, &module, &diag);
 	errors = diag.error_count;
 
@@ -147,6 +163,17 @@ main(
 		printf("ccrun: syntax ok\n");
 		exit_status = 0;
 	} else {
+		/* Moves the parallel regions into functions of their own, and checks the module again. */
+		if (module.openmp != 0 && module_needs_outlining(&module)) {
+			status = om_outline_run(&module, NULL);
+			if (status != 0)
+				zc_internal_error(__FILE__, __LINE__, "the outlining failed");
+
+			status = ir_verify(&module, &diag);
+			if (status != 0)
+				zc_internal_error(__FILE__, __LINE__, "the outlining made IR that does not verify");
+		}
+
 		/* Optimizes when asked, and checks the module again. */
 		if (command.optimize != 0) {
 			ir_opt_run(&module, 1);
@@ -175,7 +202,7 @@ main(
 			exit_status = 0;
 		} else {
 			/* Runs main with the file name and the arguments as its argv. */
-			exit_status = run_program(&module, argc, argv, command.file_index);
+			exit_status = run_program(&module, argc, argv, command.file_index, command.omp_team);
 		}
 	}
 
@@ -197,7 +224,8 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: ccrun [-O0|-O1] [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc] [-I DIR]... [-isystem DIR]...\n");
-	fprintf(stderr, "             [-D NAME[=VALUE]]... [-U NAME]... [--target x86_64|arm64|riscv64] [--emit-ir] [-fsyntax-only] FILE.c [ARG...]\n");
+	fprintf(stderr, "             [-D NAME[=VALUE]]... [-U NAME]... [--target x86_64|arm64|riscv64] [--emit-ir] [-fsyntax-only]\n");
+	fprintf(stderr, "             [-fopenmp] [--omp-team=N] FILE.c [ARG...]\n");
 }
 
 /*
@@ -268,6 +296,23 @@ parse_arguments(
 		same = strcmp(word, "-fsyntax-only");
 		if (same == 0) {
 			command->syntax_only = 1;
+			continue;
+		}
+
+		same = strcmp(word, "-fopenmp");
+		if (same == 0) {
+			command->openmp = 1;
+			continue;
+		}
+
+		same = strncmp(word, "--omp-team=", 11);
+		if (same == 0) {
+			status = read_team(word + 11, &command->omp_team);
+			if (status != 0) {
+				fprintf(stderr, "ccrun: bad team size %s\n", word + 11);
+				return -1;
+			}
+
 			continue;
 		}
 
@@ -411,6 +456,66 @@ read_word_argument(
 }
 
 /*
+ * Reads the N of --omp-team=N: decimal digits only, 0 to OMP_TEAM_MAX.
+ *
+ * Returns 0 and sets *team, or -1 for an empty text, a text that is not a number and a number out of range.
+ */
+static int
+read_team(
+	const char *text,
+	unsigned *team)
+{
+	unsigned long value;
+	size_t index;
+
+	/* An empty text is no number. */
+	if (text[0] == '\0')
+		return -1;
+
+	/* Reads the digits, stopping as soon as the value is past the largest team. */
+	value = 0;
+	for (index = 0;
+	     text[index] != '\0';
+	     index++) {
+		if (text[index] < '0' || text[index] > '9')
+			return -1;
+
+		value = value * 10 + (unsigned long)(text[index] - '0');
+		if (value > OMP_TEAM_MAX)
+			return -1;
+	}
+
+	/* Succeeded: a team size in range. */
+	*team = (unsigned)value;
+	return 0;
+}
+
+/*
+ * Tells whether the module has a function with an OpenMP region, or a call of the OpenMP runtime: 1 or 0.
+ */
+static int
+module_needs_outlining(
+	const struct ir_module *module)
+{
+	const struct ir_symbol *symbol;
+	uint32_t count;
+	uint32_t index;
+
+	/* A function with a region needs the outlining pass. */
+	count = ir_symbol_count(module);
+	for (index = 0;
+	     index < count;
+	     index++) {
+		symbol = ir_symbol_at(module, index);
+		if (symbol->func != NULL && symbol->func->omp_regions.count != 0)
+			return 1;
+	}
+
+	/* Without a region, a call of the runtime still needs the pass. */
+	return module->omp_runtime_used;
+}
+
+/*
  * Finds the standard named by -std=NAME.
  *
  * Returns 0 and sets *standard for a known name, -1 for any other.
@@ -470,6 +575,7 @@ apply_command_line(
 	/* Starts the options for the target, which also fills in the target's predefined macros. */
 	pp_options_init(options, command->target);
 	options->standard = command->standard;
+	options->openmp = command->openmp;
 
 	/* C99 and C17 are the strict modes, as under the driver. */
 	if (command->standard != PP_STD_C89) {
@@ -534,7 +640,8 @@ run_program(
 	struct ir_module *module,
 	int argc,
 	char **argv,
-	int first)
+	int first,
+	unsigned omp_team)
 {
 	struct ir_interp_options options;
 	struct ir_interp_result result;
@@ -543,6 +650,7 @@ run_program(
 
 	/* Runs the program. */
 	ir_interp_options_init(&options);
+	options.omp_team = omp_team;
 	options.argc = argc - first;
 	options.argv = (const char *const *)&argv[first];
 	ran = ir_interp_run(module, &options, &result);
