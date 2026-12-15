@@ -6,11 +6,13 @@
  */
 
 /*
- * Pure PCM rate generation, feedback decoding, and zero-copy ring packet
- * planning helpers for the USB Audio Class driver.
+ * Pure PCM rate generation, feedback decoding, and ring copy and packet
+ * layout helpers for the USB Audio Class driver.
  */
 
 #include <drivers/usb/usb-audio-pcm.h>
+
+#include <kern/kcrt.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -131,84 +133,128 @@ usb_audio_feedback_next(
 }
 
 /*
- * Plans zero-copy isochronous packet offsets and lengths directly on a DMA
- * ring buffer, splitting at ring_bytes wraparound without copying.
+ * Copies n bytes out of the ring, starting at byte offset pos and continuing
+ * at offset 0 when the end of the ring is reached, into dst.
+ *
+ * ring and dst must not be NULL and ring_bytes must not be 0.  A pos at or
+ * beyond ring_bytes is taken modulo ring_bytes.  n may be 0 and may exceed
+ * ring_bytes (the ring is then read around more than once).  dst must hold n
+ * bytes and must not overlap the ring.
+ *
+ * Returns the ring offset of the byte after the last one copied.  With an
+ * argument that is not allowed, nothing is copied and pos is returned.
  */
-void
-usb_audio_plan_iso_urb(
-	uint32_t ring_pos,
+uint32_t
+usb_audio_ring_read(
+	const uint8_t *ring,
 	uint32_t ring_bytes,
-	uint32_t frame_bytes,
-	unsigned packet_count,
+	uint32_t pos,
+	uint8_t *dst,
+	uint32_t n)
+{
+	uint32_t room;
+	uint32_t take;
+
+	if (ring == NULL || dst == NULL || ring_bytes == 0U)
+		return pos;
+
+	pos = pos % ring_bytes;
+	while (n > 0U) {
+		/* The bytes between pos and the end of the ring. */
+		room = ring_bytes - pos;
+		take = n;
+		if (take > room)
+			take = room;
+
+		kern_memcpy(dst, ring + pos, take);
+		dst += take;
+		n -= take;
+
+		/* Continues at the start of the ring after its last byte. */
+		pos += take;
+		if (pos == ring_bytes)
+			pos = 0U;
+	}
+
+	/* Succeeded: the ring offset where the next read starts. */
+	return pos;
+}
+
+/*
+ * Copies n bytes from src into the ring, starting at byte offset pos and
+ * continuing at offset 0 when the end of the ring is reached.
+ *
+ * The same rules as usb_audio_ring_read(), in the other direction.
+ *
+ * Returns the ring offset of the byte after the last one written.  With an
+ * argument that is not allowed, nothing is copied and pos is returned.
+ */
+uint32_t
+usb_audio_ring_write(
+	uint8_t *ring,
+	uint32_t ring_bytes,
+	uint32_t pos,
+	const uint8_t *src,
+	uint32_t n)
+{
+	uint32_t room;
+	uint32_t take;
+
+	if (ring == NULL || src == NULL || ring_bytes == 0U)
+		return pos;
+
+	pos = pos % ring_bytes;
+	while (n > 0U) {
+		/* The bytes between pos and the end of the ring. */
+		room = ring_bytes - pos;
+		take = n;
+		if (take > room)
+			take = room;
+
+		kern_memcpy(ring + pos, src, take);
+		src += take;
+		n -= take;
+
+		/* Continues at the start of the ring after its last byte. */
+		pos += take;
+		if (pos == ring_bytes)
+			pos = 0U;
+	}
+
+	/* Succeeded: the ring offset where the next write starts. */
+	return pos;
+}
+
+/*
+ * Lays count packets of pkt_bytes[i] bytes one after another in a transfer
+ * buffer: offsets[i] is the sum of the lengths before packet i and
+ * lengths[i] is pkt_bytes[i].
+ *
+ * pkt_bytes, offsets and lengths must hold count entries.  Returns the sum of
+ * all lengths, which is the number of bytes of the transfer buffer in use, or
+ * 0 for an argument that is not allowed (the outputs are then not written).
+ */
+uint32_t
+usb_audio_plan_packets(
 	const uint32_t *pkt_bytes,
-	uint32_t *buf_offset,
-	uint32_t *buf_length,
-	uint32_t *iso_offsets,
-	uint32_t *iso_lengths,
-	uint32_t *total_ring_bytes,
-	uint32_t *next_pos)
+	unsigned count,
+	uint32_t *offsets,
+	uint32_t *lengths)
 {
 	unsigned i;
 	uint32_t total;
-	uint32_t pos;
-	uint32_t rem;
-	uint32_t take;
 
-	if (ring_bytes == 0U || frame_bytes == 0U || packet_count == 0U ||
-	    pkt_bytes == NULL || buf_offset == NULL || buf_length == NULL ||
-	    iso_offsets == NULL || iso_lengths == NULL ||
-	    total_ring_bytes == NULL || next_pos == NULL)
-		return;
+	if (pkt_bytes == NULL || offsets == NULL || lengths == NULL || count == 0U)
+		return 0U;
 
 	total = 0U;
-	for (i = 0U; i < packet_count; i++)
+	for (i = 0U; i < count; i++) {
+		/* Each packet starts where the previous one ended. */
+		offsets[i] = total;
+		lengths[i] = pkt_bytes[i];
 		total += pkt_bytes[i];
-
-	/* Fast path: entire URB fits contiguously without crossing ring_bytes. */
-	if (ring_pos + total <= ring_bytes) {
-		*buf_offset = ring_pos;
-		*buf_length = total;
-		pos = 0U;
-		for (i = 0U; i < packet_count; i++) {
-			iso_offsets[i] = pos;
-			iso_lengths[i] = pkt_bytes[i];
-			pos += pkt_bytes[i];
-		}
-		*total_ring_bytes = total;
-		*next_pos = (ring_pos + total) % ring_bytes;
-		return;
 	}
 
-	/* Wraparound path: point URB at full ring and wrap packet offsets at 0. */
-	*buf_offset = 0U;
-	*buf_length = ring_bytes;
-	pos = ring_pos;
-	total = 0U;
-	for (i = 0U; i < packet_count; i++) {
-		rem = ring_bytes - pos;
-		if (pkt_bytes[i] <= rem) {
-			iso_offsets[i] = pos;
-			iso_lengths[i] = pkt_bytes[i];
-			pos += pkt_bytes[i];
-			if (pos == ring_bytes)
-				pos = 0U;
-			total += pkt_bytes[i];
-		} else if (rem >= frame_bytes) {
-			take = (rem / frame_bytes) * frame_bytes;
-			iso_offsets[i] = pos;
-			iso_lengths[i] = take;
-			total += rem;
-			pos = 0U;
-		} else {
-			total += rem;
-			pos = 0U;
-			iso_offsets[i] = 0U;
-			iso_lengths[i] = pkt_bytes[i];
-			pos = pkt_bytes[i];
-			total += pkt_bytes[i];
-		}
-	}
-
-	*total_ring_bytes = total;
-	*next_pos = pos;
+	/* Succeeded: bytes used in the transfer buffer. */
+	return total;
 }
