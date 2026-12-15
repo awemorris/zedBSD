@@ -89,7 +89,7 @@ static const struct cdev_ops full_ops = {
  * Publishes the memory pseudo-devices during common VFS initialization.
  */
 int
-drv_memory_device_register(
+memory_device_register(
 	void)
 {
 	struct cdev *null_device;

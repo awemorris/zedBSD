@@ -412,7 +412,7 @@ static const struct filesystem_type overlay_filesystem_type = {
 
 /* Returns the immutable lower-root relationship of a referenced overlay. */
 OVERLAY_HIGH int
-drv_overlay_lower_root_ref(struct mount *mountp, struct path *result)
+overlay_lower_root_ref(struct mount *mountp, struct path *result)
 {
 	struct overlay_mount_state *state;
 
@@ -435,7 +435,7 @@ drv_overlay_lower_root_ref(struct mount *mountp, struct path *result)
  * Registers the overlay filesystem type.
  */
 OVERLAY_HIGH int
-drv_overlayfs_init(
+overlayfs_init(
 	void)
 {
 	int error;
@@ -489,7 +489,7 @@ overlay_inodes_prepare(
  * Mounts an overlay on a top-level directory of a namespace root.
  */
 OVERLAY_HIGH int
-drv_overlay_mount_at(
+overlay_mount_at(
 	struct mount *namespace_root,
 	const char *target,
 	const struct overlay_mount_args *args,

@@ -4416,7 +4416,7 @@ file_format_reserve_locked(
 	mountp = inode->i_mount;
 	fat = 0;
 	if (mountp != NULL)
-		fat = drv_fat_is_filesystem_type(mountp->m_type);
+		fat = fat_is_filesystem_type(mountp->m_type);
 	if (mountp == NULL || mountp->m_type == NULL ||
 	    mountp->m_type->file_extents == NULL ||
 	    (mountp->m_type->file_backing_identity == NULL && !fat) ||

@@ -891,9 +891,9 @@ static const struct file_ops fat_directory_ops = {
 	.close = fat_close_file,
 };
 
-const struct filesystem_type drv_fat_filesystem_type = {
-	.file_backing_identity = drv_fat_file_backing_identity,
-	.file_extents = drv_fat_file_extents,
+const struct filesystem_type fat_filesystem_type = {
+	.file_backing_identity = fat_file_backing_identity,
+	.file_extents = fat_file_extents,
 	.writeback_range = fat_writeback_range,
 	.fs_name = "fat",
 	.probe = fat_probe,
@@ -909,10 +909,10 @@ const struct filesystem_type drv_fat_filesystem_type = {
 };
 
 /*
- * Implements the drv fat probe type operation.
+ * Implements the fat probe type operation.
  */
 int
-drv_fat_probe_type(
+fat_probe_type(
 	struct disk *disk,
 	enum bootfat_type *type)
 {
@@ -936,10 +936,10 @@ drv_fat_probe_type(
 }
 
 /*
- * Implements the drv fat file set loop map operation.
+ * Implements the fat file set loop map operation.
  */
 int
-drv_fat_file_set_loop_map(
+fat_file_set_loop_map(
 	struct file *file,
 	const struct fat_loop_extent *map,
 	unsigned count)
@@ -956,7 +956,7 @@ drv_fat_file_set_loop_map(
 		return EINVAL;	/* Failed. */
 
 	/* Nor is a file of another file system one this driver maps. */
-	if (file->f_inode->i_mount->m_type != &drv_fat_filesystem_type)
+	if (file->f_inode->i_mount->m_type != &fat_filesystem_type)
 		return EINVAL;	/* Failed. */
 
 	/* A map and a count are given together, or neither of them is. */
@@ -1047,10 +1047,10 @@ out:
 }
 
 /*
- * Implements the drv fat file backing identity operation.
+ * Implements the fat file backing identity operation.
  */
 int
-drv_fat_file_backing_identity(
+fat_file_backing_identity(
 	struct inode *inode,
 	struct disk **disk,
 	uint64_t *object)
@@ -1064,7 +1064,7 @@ drv_fat_file_backing_identity(
 
 	/* Only a regular file of a FAT volume has a chain to loop over. */
 	if (inode->i_type != INODE_REG || inode->i_mount == NULL ||
-	    inode->i_mount->m_type != &drv_fat_filesystem_type ||
+	    inode->i_mount->m_type != &fat_filesystem_type ||
 	    inode->i_mount->m_disk == NULL) {
 		/* Failed. */
 		return EOPNOTSUPP;
@@ -1105,7 +1105,7 @@ drv_fat_file_backing_identity(
  * the layout stable long enough to be worth reporting.
  */
 int
-drv_fat_file_extents(
+fat_file_extents(
 	struct file *file,
 	fat_extent_cb callback,
 	void *context)
@@ -1124,7 +1124,7 @@ drv_fat_file_extents(
 
 	/* And it has to be a file of a FAT volume. */
 	if (file->f_inode->i_mount == NULL ||
-	    file->f_inode->i_mount->m_type != &drv_fat_filesystem_type)
+	    file->f_inode->i_mount->m_type != &fat_filesystem_type)
 		return EINVAL;	/* Failed. */
 
 	/* A mount this driver did not make has no state of its own. */
@@ -12039,7 +12039,7 @@ fat_probe(
 	enum bootfat_type type;
 
 	/* Asks the shared probe which width this disk carries. */
-	error = drv_fat_probe_type(disk, &type);
+	error = fat_probe_type(disk, &type);
 
 	/* Reports what the probe found. */
 	return error;

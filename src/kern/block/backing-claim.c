@@ -97,7 +97,7 @@ static struct spinlock claim_lock = {
  */
 struct thread;
 extern struct thread *thread_current(void) __attribute__((weak));
-extern int drv_fat_file_backing_identity(struct inode *, struct disk **, uint64_t *) __attribute__((weak));
+extern int fat_file_backing_identity(struct inode *, struct disk **, uint64_t *) __attribute__((weak));
 
 /*
  * Before the scheduler publishes a current thread, the kernel
@@ -1167,13 +1167,13 @@ inode_key(
 		return EOPNOTSUPP;
 
 	/* Production filesystems provide their own stable object identity. */
-	fat = drv_fat_is_filesystem_type(inode->i_mount->m_type);
+	fat = fat_is_filesystem_type(inode->i_mount->m_type);
 	if (inode->i_mount->m_type->file_backing_identity != NULL) {
 		error = inode->i_mount->m_type->file_backing_identity(inode, &disk, &object);
 	} else if (!fat) {
 		return EOPNOTSUPP;
-	} else if (drv_fat_file_backing_identity != NULL) {
-		error = drv_fat_file_backing_identity(inode, &disk, &object);
+	} else if (fat_file_backing_identity != NULL) {
+		error = fat_file_backing_identity(inode, &disk, &object);
 	} else {
 		/*
 		 * Compatibility for focused host fixtures that predate the FAT

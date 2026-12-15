@@ -106,7 +106,7 @@ static void budget_current_limits(struct writeback_budget_stats *stats);
 static int budget_room_locked(struct writeback_budget *budget, const struct writeback_budget_stats *limits, uint64_t bytes);
 static int ticket_open(struct writeback_budget *budget, struct writeback_ticket *ticket, int empty_on_refusal);
 static struct writeback_worker *budget_worker_locked(struct writeback_budget *budget);
-extern int drv_loop_backing_disk_ref(struct disk *disk, struct disk **backing) __attribute__((weak));
+extern int loop_backing_disk_ref(struct disk *disk, struct disk **backing) __attribute__((weak));
 static int policy_initialize(void);
 static struct writeback_mount_policy *policy_find(struct mount *mount);
 static int worker_prepare(struct writeback_worker *worker);
@@ -695,8 +695,8 @@ writeback_domain_acquire(
 		count++;
 		layer = disk_cache_leaf(token);
 		backing = NULL;
-		if (drv_loop_backing_disk_ref != NULL)
-			error = drv_loop_backing_disk_ref(layer, &backing);
+		if (loop_backing_disk_ref != NULL)
+			error = loop_backing_disk_ref(layer, &backing);
 		else
 			error = EOPNOTSUPP;
 

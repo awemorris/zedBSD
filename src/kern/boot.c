@@ -1464,7 +1464,7 @@ kern_boot_source_context_mount(
 		}
 
 		/* The partition must carry a supported FAT variant. */
-		error = drv_fat_probe_type(disk, &fat_type);
+		error = fat_probe_type(disk, &fat_type);
 		if (error == 0 && !kern_boot_source_fat_type_supported(fat_type))
 			error = EOPNOTSUPP;
 		if (error != 0) {

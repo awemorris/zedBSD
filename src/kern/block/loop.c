@@ -81,10 +81,10 @@ static const struct disk_ops loop_disk_ops = {
 };
 
 /*
- * Implements the drv loop init operation.
+ * Implements the loop init operation.
  */
 int
-drv_loop_init(
+loop_init(
 	void)
 {
 	unsigned i;
@@ -101,7 +101,7 @@ drv_loop_init(
 
 /* Pins the backing file while the attachment cannot be withdrawn. */
 int
-drv_loop_backing_file_ref(struct disk *disk, struct file **result, unsigned *flags)
+loop_backing_file_ref(struct disk *disk, struct file **result, unsigned *flags)
 {
 	struct loop_device *loop;
 	unsigned long irq;
@@ -138,7 +138,7 @@ drv_loop_backing_file_ref(struct disk *disk, struct file **result, unsigned *fla
  * Pins an attached loop's backing disk without changing block-address ancestry.
  */
 int
-drv_loop_backing_disk_ref(
+loop_backing_disk_ref(
 	struct disk *disk,
 	struct disk **result)
 {
@@ -195,10 +195,10 @@ drv_loop_backing_disk_ref(
 }
 
 /*
- * Implements the drv loop get index operation.
+ * Implements the loop get index operation.
  */
 int
-drv_loop_get_index(
+loop_get_index(
 	const struct disk *disk,
 	unsigned *index_out)
 {
@@ -229,10 +229,10 @@ drv_loop_get_index(
 }
 
 /*
- * Implements the drv loop attach file operation.
+ * Implements the loop attach file operation.
  */
 int
-drv_loop_attach_file(
+loop_attach_file(
 	struct file *backing,
 	unsigned flags,
 	struct disk **disk_out)
@@ -360,7 +360,7 @@ drv_loop_attach_file(
 	loop->claim = claim;
 	backing->f_backing_claim = claim;
 	/* The FAT map is an optional cache optimization, not the retained claim. */
-	if (map != NULL && backing_inode->i_mount->m_type != &drv_fat_filesystem_type) {
+	if (map != NULL && backing_inode->i_mount->m_type != &fat_filesystem_type) {
 		kern_free(map);
 		map = NULL;
 		map_count = 0;
@@ -370,7 +370,7 @@ drv_loop_attach_file(
 	/* Handles the map availability. */
 	if (map != NULL) {
 		/* Checks the operation status. */
-		error = drv_fat_file_set_loop_map(backing, map, map_count);
+		error = fat_file_set_loop_map(backing, map, map_count);
 		if (error != 0) {
 			(void)disk_destroy(disk);
 			goto fail_refs;
@@ -408,7 +408,7 @@ fail_refs:
 
 	/* Handles the map availability. */
 	if (map != NULL && backing->f_backing_claim != NULL)
-		(void)drv_fat_file_set_loop_map(backing, NULL, 0);
+		(void)fat_file_set_loop_map(backing, NULL, 0);
 	kern_free(map);
 	irq = spin_lock_irqsave(&loop_lock);
 
@@ -436,10 +436,10 @@ fail_refs:
 }
 
 /*
- * Implements the drv loop attach path operation.
+ * Implements the loop attach path operation.
  */
 int
-drv_loop_attach_path(
+loop_attach_path(
 	const struct path *root,
 	const char *path,
 	unsigned flags,
@@ -463,7 +463,7 @@ drv_loop_attach_path(
 	error = file_openat(&context, path, open_flags, 0, &file);
 	if (error == 0) {
 		/* Checks the operation status. */
-		error = drv_loop_attach_file(file, flags, disk_out);
+		error = loop_attach_file(file, flags, disk_out);
 		if (error != 0) {
 			kern_logf("loop: attach %s mode=%s file-flags=%x "
 				   "size=%u failed (%d)\n",
@@ -492,10 +492,10 @@ drv_loop_attach_path(
 }
 
 /*
- * Implements the drv loop detach operation.
+ * Implements the loop detach operation.
  */
 int
-drv_loop_detach(
+loop_detach(
 	struct disk *disk)
 {
 	struct loop_device *loop;
@@ -503,8 +503,8 @@ drv_loop_detach(
 	unsigned long irq;
 	unsigned index;
 
-	/* Checks the drv loop get index result. */
-	if (drv_loop_get_index(disk, &index) != 0)
+	/* Checks the loop get index result. */
+	if (loop_get_index(disk, &index) != 0)
 		return ENODEV;
 	loop = &loops[index];
 
@@ -550,7 +550,7 @@ drv_loop_detach(
 
 	/* Handles the map availability. */
 	if (loop->map != NULL)
-		(void)drv_fat_file_set_loop_map(loop->backing, NULL, 0);
+		(void)fat_file_set_loop_map(loop->backing, NULL, 0);
 	kern_free(loop->map);
 	loop->backing->f_backing_claim = NULL;
 	backing_claim_release(loop->claim);
@@ -631,9 +631,9 @@ loop_backing_valid(
 		return ELOOP;
 	}
 
-	/* Checks the drv loop get index result. */
+	/* Checks the loop get index result. */
 	if (inode->i_mount != NULL && inode->i_mount->m_disk != NULL &&
-	    drv_loop_get_index(inode->i_mount->m_disk, &loop_index) == 0) {
+	    loop_get_index(inode->i_mount->m_disk, &loop_index) == 0) {
 		/* Failed. */
 		return ELOOP;
 	}

@@ -252,7 +252,7 @@ kern_vfs_root_image_info(struct root_image_info *result)
 	return 0;
 #else
 	/* Retain the lower path before inspecting its loop attachment. */
-	error = drv_overlay_lower_root_ref(root, &lower);
+	error = overlay_lower_root_ref(root, &lower);
 	if (error == EOPNOTSUPP) {
 		mount_release(root);
 		return 0;
@@ -269,7 +269,7 @@ kern_vfs_root_image_info(struct root_image_info *result)
 		error = EOPNOTSUPP;
 	else {
 		result->loop_device = lower.p_mount->m_disk->d_dev;
-		error = drv_loop_backing_file_ref(lower.p_mount->m_disk, &backing, &flags);
+		error = loop_backing_file_ref(lower.p_mount->m_disk, &backing, &flags);
 	}
 
 	/* File identity is retained under its inode lock, never reconstructed by name. */
@@ -411,19 +411,19 @@ kern_vfs_init(
 	/* Initializes mounts while preserving devices published during discovery. */
 	mount_reset();
 #if CONFIG_DRIVER_LOOP
-	(void)drv_loop_init();
+	(void)loop_init();
 #endif
 	kern_boot_source_context_init(&boot_sources);
 	partition_reset();
 #if CONFIG_DRIVER_FS_FAT
-	error = filesystem_register(&drv_fat_filesystem_type);
+	error = filesystem_register(&fat_filesystem_type);
 	if (error != 0) {
 		error = vfs_fail("register FAT", error);
 		return error;
 	}
 #endif
 
-	error = filesystem_register(&drv_ufs_filesystem_type);
+	error = filesystem_register(&ufs_filesystem_type);
 	if (error != 0) {
 		error = vfs_fail("register UFS", error);
 		return error;
@@ -442,7 +442,7 @@ kern_vfs_init(
 	}
 
 #if CONFIG_DRIVER_FS_OVERLAYFS
-	error = drv_overlayfs_init();
+	error = overlayfs_init();
 	if (error != 0) {
 		error = vfs_fail("register overlayfs", error);
 		return error;
@@ -495,7 +495,7 @@ kern_vfs_init(
 #endif
 
 	/* Publishes the console after the device subsystems are ready. */
-	error = drv_console_device_register();
+	error = console_device_register();
 	if (error != 0) {
 		error = vfs_fail("register console", error);
 		return error;
@@ -515,13 +515,13 @@ kern_vfs_init(
 	}
 
 #endif
-	error = drv_memory_device_register();
+	error = memory_device_register();
 	if (error != 0) {
 		error = vfs_fail("register memory devices", error);
 		return error;
 	}
 
-	error = drv_system_device_register();
+	error = system_device_register();
 	if (error != 0) {
 		error = vfs_fail("register system", error);
 		return error;
@@ -1308,7 +1308,7 @@ vfs_publish_efi_system_partition(
 
 	/* Mounts the ESP privately when no slot holds it. */
 	if (mountp == NULL) {
-		error = drv_fat_probe_type(disk, &fat_type);
+		error = fat_probe_type(disk, &fat_type);
 		if (error == 0) {
 			supported = kern_boot_source_fat_type_supported(fat_type);
 			if (!supported)
@@ -1745,7 +1745,7 @@ vfs_legacy_overlay_setup_cleanup(
 	}
 
 	if (setup->upper_loop != NULL) {
-		error = drv_loop_detach(setup->upper_loop);
+		error = loop_detach(setup->upper_loop);
 		if (first_error == 0 && error != 0)
 			first_error = error;
 		if (error == 0)
@@ -1753,7 +1753,7 @@ vfs_legacy_overlay_setup_cleanup(
 	}
 
 	if (setup->lower_loop != NULL) {
-		error = drv_loop_detach(setup->lower_loop);
+		error = loop_detach(setup->lower_loop);
 		if (first_error == 0 && error != 0)
 			first_error = error;
 		if (error == 0)
@@ -1797,10 +1797,10 @@ vfs_mount_legacy_arm_overlay(
 
 	/* Attaches the root image under either of its names; none means no overlay. */
 	stage = "attach legacy rootfs image";
-	error = drv_loop_attach_path(&boot_root, LEGACY_ROOTFS_IMAGE_PRIMARY,
+	error = loop_attach_path(&boot_root, LEGACY_ROOTFS_IMAGE_PRIMARY,
 	    LOOP_READ_ONLY, &setup.lower_loop);
 	if (error == ENOENT)
-		error = drv_loop_attach_path(&boot_root, LEGACY_ROOTFS_IMAGE_UNIFIED,
+		error = loop_attach_path(&boot_root, LEGACY_ROOTFS_IMAGE_UNIFIED,
 		    LOOP_READ_ONLY, &setup.lower_loop);
 	if (error == ENOENT && setup.lower_loop == NULL) {
 		path_release(&boot_root);
@@ -1818,7 +1818,7 @@ vfs_mount_legacy_arm_overlay(
 
 	/* Attaches the data image read-write. */
 	stage = "attach legacy data image";
-	error = drv_loop_attach_path(&boot_root, LEGACY_DATA_IMAGE, LOOP_READ_WRITE,
+	error = loop_attach_path(&boot_root, LEGACY_DATA_IMAGE, LOOP_READ_WRITE,
 	    &setup.upper_loop);
 	path_release(&boot_root);
 	if (error != 0)
@@ -2019,7 +2019,7 @@ vfs_overlay_setup_cleanup(
 	}
 
 	if (setup->upper_loop != NULL) {
-		error = drv_loop_detach(setup->upper_loop);
+		error = loop_detach(setup->upper_loop);
 		if (first_error == 0 && error != 0)
 			first_error = error;
 		if (error == 0)
@@ -2027,7 +2027,7 @@ vfs_overlay_setup_cleanup(
 	}
 
 	if (setup->lower_loop != NULL) {
-		error = drv_loop_detach(setup->lower_loop);
+		error = loop_detach(setup->lower_loop);
 		if (first_error == 0 && error != 0)
 			first_error = error;
 		if (error == 0)
@@ -2148,12 +2148,12 @@ vfs_mount_overlay_root(
 	if (error != 0)
 		goto fail;
 	stage = "attach overlay-root loop";
-	error = drv_loop_attach_file(setup.lower_file, LOOP_READ_ONLY,
+	error = loop_attach_file(setup.lower_file, LOOP_READ_ONLY,
 	    &setup.lower_loop);
 	if (error != 0)
 		goto fail;
 	stage = "attach overlay-data loop";
-	error = drv_loop_attach_file(setup.upper_file, LOOP_READ_WRITE,
+	error = loop_attach_file(setup.upper_file, LOOP_READ_WRITE,
 	    &setup.upper_loop);
 	if (error != 0)
 		goto fail;
