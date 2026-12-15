@@ -168,6 +168,12 @@ Whether the x86 processor performance driver is used (on, the default).
 Whether that driver may turn hardware P-state control on (on, the
 default).
 .TP
+.BI file.limit= N
+The most open files the kernel's table holds, of one to nine decimal digits.
+The table follows the machine's memory; this number sets it lower, but not
+below its least size (2048 files on most machines, 256 in a build for a small
+memory).
+.TP
 .BR watchdog ", " watchdog.stop
 A number of seconds of one to six digits;
 .B watchdog

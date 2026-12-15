@@ -444,9 +444,11 @@ scheduler or a panic lets the counter expire and resets the machine.
 `off` for `watchdog=`); the driver checks the range.
 
 **`file.limit=N`.** The most open files the kernel's table holds. The table
-grows with the machine's memory, one file for every 64 KiB of it (from 2048
-files to 1048576), and this number sets it lower: below 2048 it is 2048, and
-above what the memory gives it is what the memory gives. It is for trying the
+grows with the machine's memory, one file for every 64 KiB of it (from
+`KERN_FILE_MAX`, which is 2048 on most machines and 256 in a build for a small
+memory, to 1048576 files), and this number sets it lower: below `KERN_FILE_MAX`
+it is `KERN_FILE_MAX`, and above what the memory gives it is what the memory
+gives. It is for trying the
 full table, and the places kept in it for the superuser, on a machine with few
 files open. The value is one to nine decimal digits; anything else is a parse
 error. The kernel log line `kern: file table holds up to N open files` ends
