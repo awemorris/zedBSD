@@ -38,7 +38,8 @@
  * the pipe's lines and the memory latencies in microseconds.  The cursor's
  * part of the display buffer is fixed by cursor.c and is outside every
  * range the plan splits.  The CD clock is checked only as far as one plane's
- * pixel rate goes; the memory bandwidth (the QGV points) is not checked.
+ * pixel rate goes (the overlay's commit gives the clock running at the
+ * commit); the memory bandwidth (the QGV points) is not checked.
  *
  * Conventions of every function here: a pointer argument is never NULL
  * (a NULL is the caller's bug, not an error); EINVAL is a request outside
@@ -181,7 +182,7 @@
  * the blocks [ddb_start, ddb_end) the universal planes share, the pipe's
  * share of the display buffer less the cursor's fixed part; scalers_free:
  * bit i set when scaler i is off and the plan may take it; cdclk_khz: the
- * running CD clock (0: not checked); ipc: nonzero when isochronous priority
+ * CD clock running at the commit (0: not checked); ipc: nonzero when isochronous priority
  * control is on, so the transition watermarks are computed (zero leaves
  * them off).
  *

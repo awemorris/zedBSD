@@ -42,6 +42,7 @@
 #include <kern/lock.h>
 #include <kern/pmem.h>
 
+#include <uapi/gpu-allocation.h>
 #include <uapi/gpu-job.h>
 
 #include <stddef.h>
@@ -94,8 +95,8 @@
 
 /*
  * The node's capabilities: storage, CPU copies, streams with completions,
- * jobs, the capset, blobs, their mappings, and sharing blobs between the
- * node's opens.
+ * jobs, the capset, blobs, their mappings, and sharing blobs and
+ * allocations (an export without an image) between the node's opens.
  */
 #define XE_CAPABILITIES		(GPU_CAP_RESOURCE | \
 				 GPU_CAP_TRANSFER | \
@@ -106,7 +107,8 @@
 				 GPU_CAP_CAPSET | \
 				 GPU_CAP_BLOB | \
 				 GPU_CAP_MAPPING | \
-				 GPU_CAP_SHARE)
+				 GPU_CAP_SHARE | \
+				 GPU_CAP_ALLOCATION_SHARE)
 
 struct gpu_display_present;
 struct xe_session;

@@ -273,8 +273,10 @@ nonzero, finds `/dev/gpu0`.
     next to it is not allowed, so a commit that shows a picture is refused
     while it runs (a commit that hides one is not; the start logs once
     whether it ran, and a refusal logs once). Not checked: the memory's
-    bandwidth (the QGV points), and the CD clock (the driver does not know
-    it). The Lunar Lake laptop this was run on left the compressor off.
+    bandwidth (the QGV points). The CD clock is read at every commit: a
+    plane whose pixel rate is beyond twice it is refused, so a picture
+    shrunk by much more than the clock's headroom is composed by the
+    program. The Lunar Lake laptop this was run on left the compressor off.
   - **An external output.** Lighting an external output (section 3.2) splits
     the display buffer and keeps pipe A's first plane alone in its half, so
     the planes the picture reads must be off first: the lighting marks the
@@ -589,7 +591,10 @@ lease holder's first frame.
   attribute the blob was made with. The pages go back when the blob, its
   exports and its imports have all gone, and are kept for good if any of
   them could not have its translations dropped. Nothing is shared with
-  another device. The first export with an image's description records it
+  another device. The node offers `GPU_CAP_ALLOCATION_SHARE` too: an export
+  that names no image (libvulkan's `OPAQUE_FD` export, as of the video
+  decoder's pictures) holds the pages as they are and records nothing, and
+  its import is the same alias. The first export with an image's description records it
   with the pages; a later export with another description is refused, and
   a display presenting the blob lays it out as recorded. On a node with
   the display a scanout import is an ordinary import, since the display
