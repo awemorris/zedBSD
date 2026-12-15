@@ -1995,7 +1995,7 @@ classify_pragma(
 	const char *second;
 
 	/* An empty line is another line. */
-	if (count == 0 || tokens[0].kind != PP_TOKEN_IDENTIFIER)
+	if (count == 0)
 		return PRAGMA_OTHER;
 	first = tokens[0].spelling;
 
@@ -2061,10 +2061,9 @@ push_pragma_tokens(
 		line[0].flags |= PP_TOKEN_SYSTEM_HEADER;
 	line[0].depth = depth;
 
-	/* The tokens are the line's own; they never start a line. */
+	/* The tokens are the line's own. */
 	for (index = 0; index < count; index++) {
 		line[index + 1] = tokens[index];
-		line[index + 1].flags &= ~PP_TOKEN_LINE_START;
 		if (no_expand != 0)
 			line[index + 1].flags |= PP_TOKEN_NO_EXPAND;
 		if (relocate != 0) {
@@ -2681,26 +2680,23 @@ apply_pragma_operator(
 /*
  * Reads one token of a _Pragma operator with pp_next; 1, or 0 for the end or for a pragma line's edge.
  *
- * A PRAGMA_BEGIN or PRAGMA_END is not part of the operator: it is put back
- * and in_pragma_line is as before, so that the edge is not lost.
+ * A PRAGMA_BEGIN or PRAGMA_END is not part of the operator: it is put back,
+ * so that the edge is not lost.
  */
 static int
 read_operand(
 	struct pp_state *pp,
 	struct pp_token *token)
 {
-	int saved;
 	int status;
 
 	/* Reads the token. */
-	saved = pp->in_pragma_line;
 	status = pp_next(pp, token);
 	if (status <= 0)
 		return status;
 
 	/* Gives a pragma line's edge back to the reader. */
 	if (token->kind == PP_TOKEN_PRAGMA_BEGIN || token->kind == PP_TOKEN_PRAGMA_END) {
-		pp->in_pragma_line = saved;
 		pp_unread(pp, token, 1);
 		return 0;
 	}

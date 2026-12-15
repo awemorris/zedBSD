@@ -499,6 +499,7 @@ tree_write(
  *   user/user.h   an unknown pragma, then a token
  *   user/omp.h    an OpenMP directive, then a token
  *   sys/sys.h     an unknown pragma, then a token (found through the system directories)
+ *   sys/sysp.h    a macro that expands to a _Pragma, then an OpenMP directive
  */
 static void
 tree_setup(void)
@@ -531,6 +532,7 @@ tree_setup(void)
 	tree_write(tree_user, "user.h", "#pragma foo\nUSERTOK\n");
 	tree_write(tree_user, "omp.h", "#pragma omp barrier\nHDR\n");
 	tree_write(tree_system, "sys.h", "#pragma foo\nSYSTOK\n");
+	tree_write(tree_system, "sysp.h", "#define SYSP _Pragma(\"foo\")\n#pragma omp barrier\n");
 }
 
 /*
@@ -920,6 +922,26 @@ main(void)
 	expect_text(&result, "USERTOK", 0, 1);
 
 	/*
+	 * 17b. The system header mark follows a pragma into the tokens.
+	 * Expected from the same rule: a _Pragma made by a macro of a system header is
+	 * silent in the user's text; an omp directive of a system header begins with a
+	 * BEGIN marked as of a system header, and one in the user's text is not marked.
+	 */
+	config_init(&config, "#include <sysp.h>\nSYSP x;\n_Pragma(\"bar\")\n");
+	config.openmp = 1;
+	config.warn_unknown_pragmas = 1;
+	config.system_dirs = system_dirs;
+	config.system_count = 1;
+	run_tokens(&config, &result);
+	expect_text(&result, "<omp barrier > x ;", 0, 1);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, PP_TOKEN_SYSTEM_HEADER);
+	config_init(&config, "#pragma omp barrier\n");
+	config.openmp = 1;
+	run_tokens(&config, &result);
+	expect_text(&result, "<omp barrier >", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_SYSTEM_HEADER, 0);
+
+	/*
 	 * 18. A group that is skipped is not read.
 	 * Expected from C17 6.10.1 paragraph 6 (directives in a skipped group are
 	 * processed only to find the end of the group): one BEGIN.
@@ -1052,12 +1074,36 @@ main(void)
 	 * Expected from the table: loop pragmas pass unexpanded, an unknown one warns once
 	 * (not in a system header) and is dropped.
 	 */
-	config_init(&config, "#define N 4\n_Pragma(\"GCC unroll N\") _Pragma(\"foo\") x;\n");
+	config_init(&config, "#define N 4\n_Pragma(\"GCC unroll N\") _Pragma(\"foo\") _Pragma(\"once\") x;\n");
 	config.loop_pragmas = 1;
 	config.warn_unknown_pragmas = 1;
 	run_tokens(&config, &result);
 	expect_text(&result, "<GCC unroll N > x ;", 0, 1);
 	CHECK_U64(result.tokens[2].flags & PP_TOKEN_NO_EXPAND, PP_TOKEN_NO_EXPAND);
+
+	/*
+	 * 31. A reader that keeps pragma lines gets a loop pragma as one token of its own.
+	 * Expected from the rule that -E output is as before: the line "#pragma ivdep" is
+	 * one token with the pragma flag, and an omp line is still BEGIN and END.
+	 */
+	config_init(&config, "#pragma ivdep\n#pragma omp barrier\n_Pragma(\"GCC unroll 4\")\n");
+	config.openmp = 1;
+	config.loop_pragmas = 1;
+	config.keep_pragmas = 1;
+	run_tokens(&config, &result);
+	expect_text(&result, "#pragma ivdep <omp barrier > #pragma GCC unroll 4", 0, 0);
+	CHECK_U64(result.tokens[0].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
+	CHECK_U64(result.tokens[4].flags & PP_TOKEN_PRAGMA, PP_TOKEN_PRAGMA);
+
+	/*
+	 * 32. -E: a directive's first token is separated from its name; a continued line stays one line.
+	 * Expected by hand from the rules of the written line: "#pragma omp" then a space
+	 * before a first token that had none; the backslash line gives one output line.
+	 */
+	config_init(&config, "#pragma omp(1)\n#pragma omp parallel \\\nnum_threads(2)\n");
+	config.openmp = 1;
+	run_write(&config, &result);
+	expect_text(&result, "#pragma omp (1)\n#pragma omp parallel num_threads(2)\n", 0, 0);
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_pp_omp");
