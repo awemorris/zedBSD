@@ -74,6 +74,7 @@
 #include "mt792x-cmdbss.h"
 #include "mt792x-cmdfw.h"
 #include "mt792x-cmdscan.h"
+#include "mt792x-devices.h"
 #include "mt792x-hw.h"
 #include "mt792x-regd.h"
 #include "mt792x-report.h"
@@ -191,6 +192,7 @@ static int radio_command_send(struct mt792x_controller *controller, const struct
 static const char *radio_interface(const struct mt792x_controller *controller);
 static void radio_scan_done(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
 static void radio_beacon_lost(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
+static void radio_scan_partial(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
 static void radio_event_unknown(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
 static int radio_command_wait(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const uint8_t *payload, size_t length, uint64_t deadline_ticks);
 static int radio_bss_send(struct mt792x_controller *controller, const struct mt792x_bss_info *info, uint64_t deadline_ticks);
@@ -216,6 +218,8 @@ static void radio_key_forget(struct mt792x_connection *connection, enum wlan_rad
 static int radio_key_activate(struct mt792x_controller *controller, enum wlan_radio_key_kind kind, uint64_t deadline_ticks);
 static const char *radio_key_name(enum wlan_radio_key_kind kind);
 static void radio_roc_granted(struct mt792x_controller *controller, const struct mt792x_mcu_event *event);
+static void radio_roc_band_note(struct mt792x_controller *controller, const uint8_t *payload, size_t length);
+static int radio_security_set(struct mt792x_controller *controller, uint64_t deadline_ticks);
 static int radio_link_capabilities_set(void *context, uint64_t generation, const struct wlan_link_capabilities *link, uint64_t deadline_ticks);
 static int radio_rx_ba_start(void *context, uint64_t generation, uint8_t tid, uint16_t start_sequence, uint16_t window, uint64_t deadline_ticks);
 static int radio_rx_ba_stop(void *context, uint64_t generation, uint8_t tid);
@@ -278,24 +282,25 @@ drv_mt792x_radio_event(
 	if (controller == NULL || event == NULL)
 		return;
 
-	/* The events of the scan and of the beacons are the legacy ones. */
-	if (event->kind == MT792X_MCU_EVENT_LEGACY_UNSOLICITED) {
-		if (event->eid == MT792X_EVENT_SCAN_FINISHED) {
-			radio_scan_done(controller, event);
-			return;
-		}
-
-		if (event->eid == MT792X_EVENT_BEACON_LOST) {
-			radio_beacon_lost(controller, event);
-			return;
-		}
-	}
-
-	/* The channel reservation's grant is a unified event. */
-	if (event->kind == MT792X_MCU_EVENT_UNI_UNSOLICITED &&
-	    event->eid == MT792X_EVENT_ROC_GRANTED) {
+	/* The generation's own numbers say what the event is. */
+	switch (drv_mt792x_mcu_event_identify(controller->row->gen, event)) {
+	case MT792X_MCU_EVENT_ID_SCAN_DONE:
+		radio_scan_done(controller, event);
+		return;
+	case MT792X_MCU_EVENT_ID_BEACON_LOSS:
+		radio_beacon_lost(controller, event);
+		return;
+	case MT792X_MCU_EVENT_ID_ROC_GRANT:
 		radio_roc_granted(controller, event);
 		return;
+	case MT792X_MCU_EVENT_ID_DEBUG:
+		/* The firmware's log messages were counted by the queue and are dropped. */
+		return;
+	case MT792X_MCU_EVENT_ID_TX_DONE:
+		controller->tx_done_events++;
+		return;
+	default:
+		break;
 	}
 
 	/* Anything else is not this module's. */
@@ -457,6 +462,10 @@ drv_mt792x_radio_forget(
 	kern_memset(&controller->connection, 0, sizeof(controller->connection));
 	controller->connection.generation = generation;
 
+	/* The band index and the security go back to what a new connection starts with. */
+	controller->connection.band_index = drv_mt792x_devices_band_index(controller->row, WLAN_BAND_2GHZ);
+	controller->connection.security = MT792X_BSS_SECURITY_OPEN;
+
 	/* A scan that was running is over with the epoch. */
 	controller->scan_active = 0U;
 	controller->scan_outstanding = 0U;
@@ -523,6 +532,7 @@ radio_scan_channel_start(
 	request.band = band;
 	request.channel = (uint8_t)channel;
 	request.active = active;
+	request.band_index = drv_mt792x_devices_band_index(controller->row, band);
 
 	payload = controller->radio_payload;
 	error = drv_mt792x_cmd_scan_build(controller->row->gen, &request, payload,
@@ -1784,11 +1794,19 @@ radio_key_send(
 	size_t length;
 	int error;
 
-	/* Describes the key. */
+	/* The connection's first key is preceded by the BSS information that says the connection is encrypted. */
+	if (key != NULL && controller->connection.security != MT792X_BSS_SECURITY_CCMP) {
+		error = radio_security_set(controller, deadline_ticks);
+		if (error != 0)
+			return error;
+	}
+
+	/* Describes the key; the peer is the access point, for both kinds of key (the group key's is the BSSID). */
 	kern_memset(&info, 0, sizeof(info));
 	info.bss_index = MT792X_RADIO_SCAN_BSS;
 	info.wcid = wcid;
 	info.key_index = key_index;
+	kern_memcpy(info.peer_address, controller->connection.bssid, sizeof(info.peer_address));
 	if (key != NULL) {
 		info.add = 1U;
 		kern_memcpy(info.key, key, sizeof(info.key));
@@ -2258,6 +2276,10 @@ radio_scan_done(
 	/* Reads the scan number. */
 	error = drv_mt792x_cmd_scan_done_parse(controller->row->gen, event->payload,
 					       event->payload_length, &number);
+	if (error == ENOENT) {
+		radio_scan_partial(controller, event);
+		return;
+	}
 	if (error != 0) {
 		kern_logf("mt792x: %s scan done event too short bytes=%u\n",
 			  radio_interface(controller), (unsigned)event->payload_length);
@@ -2267,13 +2289,14 @@ radio_scan_done(
 	/* Logs the first events, so the numbering can be read off the log. */
 	if (controller->scan_done_logged < MT792X_RADIO_SCAN_DONE_LOG_MAX) {
 		controller->scan_done_logged++;
-		kern_logf("mt792x: %s scan done %u raw 0x%02x number %u expected %u outstanding %u payload bytes %u late %u unmatched %u\n",
+		kern_logf("mt792x: %s scan done %u raw 0x%02x number %u expected %u outstanding %u payload bytes %u late %u unmatched %u band1_frames %u\n",
 			  radio_interface(controller), (unsigned)controller->scan_done_logged,
 			  (unsigned)event->payload[0], (unsigned)number,
 			  (unsigned)controller->scan_hw_seq,
 			  (unsigned)controller->scan_outstanding,
 			  (unsigned)event->payload_length,
-			  controller->scan_done_stale, controller->scan_done_loose);
+			  controller->scan_done_stale, controller->scan_done_loose,
+			  controller->txrx_counts.rx_band1_frames);
 	}
 
 	/* A late event of a cancelled scan completes nothing. */
@@ -2307,6 +2330,40 @@ radio_scan_done(
 	if (error != 0 && error != ESTALE)
 		kern_logf("mt792x: %s scan complete report refused error=%d\n",
 			  radio_interface(controller), error);
+}
+
+/*
+ * Logs the first scan-done events that end no channel (connac3 sends
+ * the channel information alone as well), with their first bytes, so the
+ * TLVs the firmware sends can be read off the log.
+ */
+static void
+radio_scan_partial(
+	struct mt792x_controller *controller,
+	const struct mt792x_mcu_event *event)
+{
+	uint8_t bytes[16];
+	size_t count;
+	size_t index;
+
+	/* Only the first few are logged. */
+	if (controller->scan_partial_logged >= MT792X_RADIO_SCAN_DONE_LOG_MAX)
+		return;
+	controller->scan_partial_logged++;
+
+	count = event->payload_length;
+	if (count > sizeof(bytes))
+		count = sizeof(bytes);
+	kern_memset(bytes, 0, sizeof(bytes));
+	for (index = 0U; index < count; index++)
+		bytes[index] = event->payload[index];
+
+	kern_logf("mt792x: %s scan done event without a basic tlv, payload bytes %u first %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
+		  radio_interface(controller), (unsigned)event->payload_length,
+		  (unsigned)bytes[0], (unsigned)bytes[1], (unsigned)bytes[2], (unsigned)bytes[3],
+		  (unsigned)bytes[4], (unsigned)bytes[5], (unsigned)bytes[6], (unsigned)bytes[7],
+		  (unsigned)bytes[8], (unsigned)bytes[9], (unsigned)bytes[10], (unsigned)bytes[11],
+		  (unsigned)bytes[12], (unsigned)bytes[13], (unsigned)bytes[14], (unsigned)bytes[15]);
 }
 
 /*
@@ -2496,6 +2553,12 @@ radio_bss_base(
 	/* The radio's own HE maps are not described until HE is. */
 	info->he_tx_mcs_80 = 0xffffU;
 	info->he_tx_mcs_160 = 0xffffU;
+
+	/* The hardware band, the station's own address and the security the connection has reached. */
+	info->band_index = connection->band_index;
+	info->security = connection->security;
+	if (controller->net_device != NULL)
+		kern_memcpy(info->own_address, controller->net_device->hwaddr, sizeof(info->own_address));
 }
 
 /* Starts the connection's copy: the access point's identity and the table index it gets. */
@@ -2516,6 +2579,8 @@ radio_connection_begin(
 	connection->generation = generation;
 	connection->active = 1U;
 	connection->band = band;
+	connection->band_index = drv_mt792x_devices_band_index(controller->row, band);
+	connection->security = MT792X_BSS_SECURITY_OPEN;
 	connection->channel = bss->channel;
 	connection->ap_wcid = MT792X_WCID_AP_FIRST;
 	kern_memcpy(connection->bssid, bss->bssid, 6U);
@@ -2538,6 +2603,8 @@ radio_connection_reset(
 	generation = controller->connection.generation;
 	kern_memset(&controller->connection, 0, sizeof(controller->connection));
 	controller->connection.generation = generation;
+	controller->connection.band_index = drv_mt792x_devices_band_index(controller->row, WLAN_BAND_2GHZ);
+	controller->connection.security = MT792X_BSS_SECURITY_OPEN;
 }
 
 /*
@@ -2552,6 +2619,7 @@ radio_connection_join(
 	struct mt792x_connection *connection;
 	struct mt792x_bss_info bss_info;
 	struct mt792x_sta_info station;
+	uint16_t legacy;
 	int error;
 
 	connection = &controller->connection;
@@ -2569,6 +2637,15 @@ radio_connection_join(
 	station.enable = 1U;
 	station.state = MT792X_STA_STATE_NONE;
 	kern_memcpy(station.address, connection->bssid, 6U);
+
+	/* The record carries the band's legacy description even before the association (connac3 sends it). */
+	legacy = MT792X_RADIO_RATES_2GHZ;
+	if (connection->band == WLAN_BAND_5GHZ)
+		legacy = MT792X_RADIO_RATES_5GHZ;
+	error = drv_mt792x_caps_sta_legacy(connection->band, legacy, &station.caps);
+	if (error != 0)
+		return error;
+
 	connection->ap_record = 1U;
 	error = radio_station_send(controller, &station, deadline_ticks);
 	if (error != 0)
@@ -2671,8 +2748,9 @@ radio_roc_acquire(
 			break;
 	}
 
-	/* Notes the grant. */
+	/* Notes the grant and the hardware band it names. */
 	connection->roc_granted = 1U;
+	radio_roc_band_note(controller, payload, length);
 	kern_logf("mt792x: %s channel granted token %u duration %u ms after %u ms\n",
 		  radio_interface(controller), (unsigned)token, (unsigned)duration,
 		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
@@ -3211,6 +3289,10 @@ radio_connection_leave(
 		bss_info.active = 1U;
 		bss_info.band = WLAN_BAND_2GHZ;
 		bss_info.group_wcid = MT792X_WCID_GROUP;
+		bss_info.band_index = drv_mt792x_devices_band_index(controller->row, WLAN_BAND_2GHZ);
+		if (controller->net_device != NULL)
+			kern_memcpy(bss_info.own_address, controller->net_device->hwaddr,
+				    sizeof(bss_info.own_address));
 		error = radio_bss_send(controller, &bss_info, deadline_ticks);
 		verdict = radio_leave_check(controller, error);
 		if (verdict > 0) {
@@ -3412,9 +3494,85 @@ radio_roc_granted(
 	if (error == 0 && connection->active != 0U && connection->roc_held != 0U &&
 	    connection->roc_token == token) {
 		connection->roc_granted = 1U;
+		radio_roc_band_note(controller, event->payload, event->payload_length);
 		return;
 	}
 
 	/* Any other grant is late. */
 	radio_event_unknown(controller, event);
+}
+
+/*
+ * Takes the hardware band a channel reservation's grant names as the
+ * connection's band index.
+ *
+ * Only rows whose band_mode is not SINGLE use it (the firmware of a
+ * connac2 row has one band); a grant that does not carry one leaves the
+ * connection's band index as it was.  The first grant's band is logged.
+ */
+static void
+radio_roc_band_note(
+	struct mt792x_controller *controller,
+	const uint8_t *payload,
+	size_t length)
+{
+	struct mt792x_connection *connection;
+	uint8_t band_index;
+
+	/* A row with one hardware band has nothing to take. */
+	if (controller->row->band_mode == MT792X_BAND_SINGLE)
+		return;
+
+	/* A grant without a band byte changes nothing. */
+	if (drv_mt792x_cmd_roc_grant_band_parse(controller->row->gen, payload, length,
+						&band_index) != 0)
+		return;
+
+	connection = &controller->connection;
+	connection->band_index = band_index;
+	kern_logf("mt792x: %s channel grant names hardware band %u\n",
+		  radio_interface(controller), (unsigned)band_index);
+}
+
+/*
+ * Tells the firmware that the connection is encrypted: the connected BSS
+ * information again, with the CCMP security.
+ *
+ * The firmware wants the security before the connection's first key.  The
+ * description is the association's, built from the connection's copy; the
+ * connection's security becomes CCMP only when the firmware took it, so a
+ * failed command is sent again with the next key.  The lifecycle lock is
+ * held.
+ */
+static int
+radio_security_set(
+	struct mt792x_controller *controller,
+	uint64_t deadline_ticks)
+{
+	struct mt792x_connection *connection;
+	struct mt792x_bss_info bss_info;
+	struct mt792x_sta_caps caps;
+	uint16_t basic_rates;
+	int error;
+
+	connection = &controller->connection;
+
+	/* Describes the BSS as it was associated. */
+	error = radio_association_values(controller, &bss_info, &caps, &basic_rates);
+	if (error != 0)
+		return error;
+
+	/* Sends it with the security, and waits for the answer. */
+	bss_info.security = MT792X_BSS_SECURITY_CCMP;
+	error = radio_bss_send(controller, &bss_info, deadline_ticks);
+	if (error != 0)
+		return error;
+
+	/* From now on every BSS information of the connection says CCMP. */
+	connection->security = MT792X_BSS_SECURITY_CCMP;
+	kern_logf("mt792x: %s bss security ccmp sent before the first key\n",
+		  radio_interface(controller));
+
+	/* Succeeded: the firmware knows the connection is encrypted. */
+	return 0;
 }

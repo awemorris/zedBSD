@@ -211,6 +211,10 @@ struct mt792x_txrx_counts {
 	unsigned rx_data_stops;
 	/* How many event packets' ring descriptor lengths were logged this epoch. */
 	unsigned event_lengths_logged;
+	/* How many delivered frames came from hardware band 1 (a 5 GHz result of a row with two bands). */
+	unsigned rx_band1_frames;
+	/* How many TX-free notices were logged word by word (connac3). */
+	unsigned txfree_raw_logged;
 	uint64_t refusal_log_ticks;
 	uint64_t complete_log_ticks;
 	uint8_t high_token_seen;
@@ -313,6 +317,11 @@ struct mt792x_connection {
 	uint8_t reserved_keys[7];
 	/* The sequence number each TID's transmit block-ack session starts at, noted when its preparation ends. */
 	uint16_t tx_ba_start[WLAN_TID_DATA_COUNT];
+	/* The hardware band index of the connection: the row's value for the channel's band, then (rows whose band_mode is not SINGLE) the band a channel reservation's grant names. */
+	uint8_t band_index;
+	/* The security the BSS information tells the firmware: MT792X_BSS_SECURITY_OPEN until the connection's first key, MT792X_BSS_SECURITY_CCMP from then on. */
+	uint8_t security;
+	uint8_t reserved_band[6];
 };
 
 /* One adapter. */
@@ -403,12 +412,16 @@ struct mt792x_controller {
 	uint8_t scan_mismatch_logged;
 	/* How many scan-done events were logged for their raw payload. */
 	uint8_t scan_done_logged;
+	/* How many scan-done events that end no channel (connac3: no BASIC TLV) were logged for their raw payload. */
+	uint8_t scan_partial_logged;
 	/* How many events of an unhandled identifier were logged. */
 	uint8_t event_unhandled_logged;
 	/* Scan-done events that came with no scan outstanding. */
 	unsigned scan_done_stale;
 	/* Scan-done events accepted although their number did not match. */
 	unsigned scan_done_loose;
+	/* Transmit-done events of the firmware, which are only counted. */
+	unsigned tx_done_events;
 	/* The last number given to a channel reservation. */
 	uint8_t roc_token_seq;
 	uint8_t reserved_roc[7];
