@@ -46,8 +46,10 @@ when it starts, asking for exposed modifier keys, and again right after it
 parses the configuration: each time it drains the key queue and takes the
 modifier keys held at that moment from the key state the input reports with
 an empty queue.  It never waits for a key.  Ctrl held removes every
-`kmsg=` and `logo=` token from the record and appends `kmsg=console`, and the
-loader wishes for a 640x480 GOP mode when `video=` names none, so the early
+`kmsg=` and `logo=` token from the record and appends `panic.action=halt`
+(unless the record has a `panic.action=`, which is kept, so that a panic leaves
+its report on the screen instead of resetting the machine) and `kmsg=console`,
+and the loader wishes for a 640x480 GOP mode when `video=` names none, so the early
 console's 80 columns fill the screen.  Shift held removes every `login=` token
 and appends `login=console`.  Tokens are matched by whole name, removed before
 appending (the kernel refuses a repeated known name), and an appended token
