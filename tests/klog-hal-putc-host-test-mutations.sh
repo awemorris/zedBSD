@@ -75,6 +75,12 @@ mutate M13 's/&klog_hal_open\[cpu\]\[depth\]/&klog_hal_open[0][depth]/'
 mutate M14 's/\tif \(draw == NULL\)\n\t\treturn;\n\n\t\/\* The routine is visible/\t\/* The routine is visible/'
 # M15: a record that must not wait leaves the waiting lines behind it.
 mutate M15 's/(\/\* Appends the record to the ring, after the HAL.s lines that came before it\. \*\/\n)\tdrain_locked\(\);\n/$1/'
+# M16: a fatal stop's text does not bring the waiting lines in first.
+mutate M16 's/\t\/\* Brings the HAL.s waiting lines in first, when the lock is held for the ring\. \*\/\n\tif \(locked\)\n\t\tdrain_locked\(\);\n\n//'
+# M17: a fatal stop's text goes before the waiting lines.
+mutate M17 's/(\t\/\* Brings the HAL.s waiting lines in first[^\n]*\n\tif \(locked\)\n)\t\tdrain_locked\(\);\n\n(\t\/\* Appends the text to the ring\. \*\/\n\tappend_locked\(text, length\);\n)/$2\n$1\t\tdrain_locked();\n/'
+# M18: the waiting lines are brought in without the lock (a holder on this CPU, or another CPU's hold).
+mutate M18 's/(\t\/\* Brings the HAL.s waiting lines in first[^\n]*\n)\tif \(locked\)\n\t\tdrain_locked\(\);/$1\tdrain_locked();/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

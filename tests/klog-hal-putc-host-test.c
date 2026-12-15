@@ -27,6 +27,8 @@
  *   - a character printed from the routine itself is recorded in a line of
  *     its own, and a third level is dropped and counted;
  *   - a record that must not wait brings the waiting lines in first;
+ *   - a fatal stop's text goes after the HAL's waiting lines when the ring's
+ *     lock is taken, and alone when it is not;
  *   - the routine that only draws never records.
  *
  * The kernel's string and print functions are the host's (the kcrt host
@@ -488,6 +490,94 @@ test_unblocked_record(void)
 	CHECK(irq_enabled == 1);
 }
 
+/* Counts the slots of the pool that hold a complete line. */
+static unsigned
+ready_slots(void)
+{
+	unsigned i;
+	unsigned count;
+
+	count = 0;
+	for (i = 0; i < KLOG_HAL_SLOTS; i++) {
+		if (klog_hal_pool.slots[i].state == KLOG_HAL_SLOT_READY)
+			count++;
+	}
+	return count;
+}
+
+/* Leaves a complete line of the HAL in the pool: another CPU holds the ring while it is printed. */
+static void
+leave_waiting_line(const char *line)
+{
+	test_cpu = 1;
+	take(&klog_lock);
+	test_cpu = 0;
+	hal_print(line);
+	test_cpu = 1;
+	release(&klog_lock);
+	test_cpu = 0;
+}
+
+/* T11: a fatal stop's text with the lock free goes after the HAL's waiting lines. */
+static void
+test_fatal_record_drains(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+
+	kern_logf("a\n");
+	CHECK(ring_is("a\n"));
+	leave_waiting_line("hal\n");
+	CHECK(ring_is("a\n"));
+	CHECK(ready_slots() == 1);
+
+	kern_log_record_fatal("k\n");
+	CHECK(ring_is("a\nhal\nk\n"));
+	CHECK(ready_slots() == 0);
+	CHECK(klog_lock.held.value == 0);
+}
+
+/* T12: a CPU that holds the ring's lock writes the text alone, and the lines wait. */
+static void
+test_fatal_record_holder(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+
+	/* Another CPU holds the lock while the line is printed; then this CPU takes it. */
+	leave_waiting_line("hal\n");
+	CHECK(ready_slots() == 1);
+	take(&klog_lock);
+
+	kern_log_record_fatal("k\n");
+	CHECK(ring_is("k\n"));
+	CHECK(ready_slots() == 1);
+	CHECK(klog_lock.held.value != 0);
+	release(&klog_lock);
+}
+
+/* T13: a lock that another CPU keeps is given up after the bound, and the lines wait. */
+static void
+test_fatal_record_busy(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+
+	leave_waiting_line("hal\n");
+	CHECK(ready_slots() == 1);
+	test_cpu = 1;
+	take(&klog_lock);
+	test_cpu = 0;
+
+	kern_log_record_fatal("k\n");
+	CHECK(ring_is("k\n"));
+	CHECK(ready_slots() == 1);
+	CHECK(klog_lock.held.value != 0);
+	test_cpu = 1;
+	release(&klog_lock);
+	test_cpu = 0;
+}
+
 int
 main(void)
 {
@@ -501,6 +591,9 @@ main(void)
 	test_reentry();
 	test_interrupts();
 	test_unblocked_record();
+	test_fatal_record_drains();
+	test_fatal_record_holder();
+	test_fatal_record_busy();
 	printf("klog-hal-putc-host-test: PASS\n");
 	return 0;
 }

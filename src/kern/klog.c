@@ -344,6 +344,8 @@ kern_log_capacity(
  * (a fault inside a log record), and spin_trylock() traps on that recursion,
  * so the owner is checked first and the text is then written without the
  * lock: the machine is stopping and nothing else on this CPU runs again.
+ * With the lock, the HAL's complete lines that wait for the ring go first,
+ * so that the ring keeps the order they were printed in.
  */
 void
 kern_log_record_fatal(
@@ -387,6 +389,10 @@ kern_log_record_fatal(
 		/* Lets the holder's release be seen on the next try. */
 		hal_compiler_barrier();
 	}
+
+	/* Brings the HAL's waiting lines in first, when the lock is held for the ring. */
+	if (locked)
+		drain_locked();
 
 	/* Appends the text to the ring. */
 	append_locked(text, length);
