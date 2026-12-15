@@ -1259,13 +1259,40 @@ xe_guc_masked_write(
  * ==== The sleep ====
  */
 
-/* Makes a GT's GuC drop what it keeps of the driver before a sleep. */
+/*
+ * Makes a GT's GuC drop what it keeps of the driver before a sleep.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc.c
+ * (xe_guc_suspend(), xe_guc_sanitize()).
+ */
 int
 drv_xe_guc_park_for_sleep(
 	struct xe_gt *gt)
 {
-	UNUSED_PARAMETER(gt);
+	uint32_t request[1];
+	uint32_t data;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* A GuC that is not loaded keeps nothing of the driver. */
+	if (gt->guc.loaded == 0U)
+		return 0;
+
+	/* Asks the GuC to drop the driver's state, through the message registers, as the transport may be about to stop. */
+	request[0] = (XE_HXG_TYPE_REQUEST << XE_HXG_TYPE_SHIFT) | XE_H2G_DROP_CLIENT_STATE;
+	data = 0U;
+	error = drv_xe_guc_message(gt, request, 1U, &data);
+	if (error != 0) {
+		kern_logf("xe: %s GT: the GuC did not drop its state for the sleep: %d\n", gt->name, error);
+		return error;
+	}
+
+	/* The GuC is let go as a halt does: the transport and the submission off, the GuC reset and not loaded. */
+	drv_xe_guc_halt(gt);
+	if (gt->guc.loaded != 0U) {
+		kern_logf("xe: %s GT: the GuC did not stop for the sleep\n", gt->name);
+		return EIO;
+	}
+
+	/* Succeeded: the GuC holds nothing of the driver. */
+	return 0;
 }
