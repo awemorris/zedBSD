@@ -555,6 +555,13 @@ output_listed(
 			output_recover_listed(server, listed);
 			return;
 		}
+
+		/*
+		 * The output stays: a display event may follow a sleep that
+		 * left the display dark until a frame comes, so what is shown
+		 * is drawn once whole (its present lights the display).
+		 */
+		server->dirty = 1;
 	}
 
 	/*
