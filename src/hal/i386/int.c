@@ -371,7 +371,10 @@ handle_fault(
 			fp->error_code);
 	}
 
-	/* Halts permanently after an unrecoverable processor fault. */
+	/* Stops through the HAL's fatal path after an unrecoverable processor fault. */
+	HAL_FATAL("unhandled i386 fault");
+
+	/* Halts permanently should the fatal path return. */
 	for (;;)
 		asm_hlt();
 }

@@ -16,6 +16,7 @@
 #include "clock.h"
 #include "i386.h"
 #include "irq.h"
+#include "smp.h"
 #include "space.h"
 
 /* The version, from VERSION: the Makefile defines it on the command line. */
@@ -63,5 +64,6 @@ cmain(
 
 	/* Converts the board handoff and transfers control to the kernel. */
 	handoff = bsp_kernel_handoff(raw_boot_info);
+	i386_fatal_kernel_entered();
 	kernel_entry(handoff);
 }

@@ -15,8 +15,11 @@
 
 #include <hal/hal.h>
 
+#include "../fatal-guard.h"
 #include "asm.h"
+#include "smp.h"
 
+static struct hal_fatal_guard fatal_guard;
 static void *(*allocator_alloc)(size_t size);
 static void (*allocator_free)(void *p);
 
@@ -397,7 +400,101 @@ hal_printf(
 }
 
 /*
- * Reports an assertion failure and halts permanently.
+ * Marks that kernel_entry() is about to be called.
+ */
+void
+i386_fatal_kernel_entered(
+	void)
+{
+	/* Lets a stop from now on be handed to the kernel. */
+	hal_fatal_guard_kernel_entered(&fatal_guard);
+}
+
+/*
+ * Halts the current CPU permanently without printing.
+ */
+static _Noreturn void
+fatal_halt(
+	void)
+{
+	/* Disables interrupts before entering the permanent halt loop. */
+	asm_cli();
+
+	/* Halts permanently. */
+	for (;;)
+		asm_hlt();
+}
+
+/*
+ * Takes a fatal stop of the HAL: prints it when this CPU owns it for the
+ * first time, asks the other CPUs to stop and hands it to the kernel.
+ */
+static _Noreturn void
+fatal_stop(
+	const char *kind,
+	const char *file,
+	int line,
+	const char *message)
+{
+	enum hal_fatal_entry entry;
+	unsigned cpu;
+	int hands_over;
+
+	/* Disables interrupts first, so that the CPU's value stays its own. */
+	(void)hal_irq_disable();
+
+	/* Reads once whether the kernel takes a stop, and names this CPU. */
+	hands_over = hal_fatal_guard_hands_over(&fatal_guard);
+	cpu = 0;
+	if (hands_over)
+		cpu = i386_smp_fatal_cpu_value();
+
+	/* Takes the guard. */
+	entry = hal_fatal_guard_enter(&fatal_guard, cpu);
+
+	/* Halts without printing when another CPU owns the stop or this one came back too often. */
+	if (entry == HAL_FATAL_ENTRY_OTHER || entry == HAL_FATAL_ENTRY_HALT)
+		fatal_halt();
+
+	/* Asks the others to stop again and hands the stop over again. */
+	if (entry == HAL_FATAL_ENTRY_AGAIN) {
+		/* Halts as it did when the kernel has not taken a stop yet. */
+		if (!hands_over)
+			fatal_halt();
+
+		i386_smp_stop_others();
+		kernel_fatal_handler(
+			file != NULL ? file : "?",
+			line,
+			message != NULL ? message : "unknown");
+	}
+
+	/* Reports the fatal source location. */
+	if (entry == HAL_FATAL_ENTRY_FIRST) {
+		hal_printf("\n%s: %s:%d: %s\n", kind, file, line, message);
+
+		/* Halts as it did when the kernel has not taken a stop yet. */
+		if (!hands_over)
+			fatal_halt();
+
+		i386_smp_stop_others();
+
+		/* Halts a CPU that cannot be named, which the kernel could not name either. */
+		if (cpu == HAL_FATAL_GUARD_CPU_UNKNOWN)
+			fatal_halt();
+
+		kernel_fatal_handler(
+			file != NULL ? file : "?",
+			line,
+			message != NULL ? message : "unknown");
+	}
+
+	/* Halts when the kernel handler returned. */
+	fatal_halt();
+}
+
+/*
+ * Reports an assertion failure and stops permanently.
  */
 void
 hal_assert(
@@ -405,17 +502,12 @@ hal_assert(
 	int line,
 	const char *exp)
 {
-	/* Reports the failed source expression before disabling interrupts. */
-	hal_printf("\nassert: %s:%d: %s\n", file, line, exp);
-	asm_cli();
-
-	/* Halts permanently after the assertion failure. */
-	for (;;)
-		asm_hlt();
+	/* Stops with the failed source expression as the message. */
+	fatal_stop("assert", file, line, exp);
 }
 
 /*
- * Reports a fatal HAL error and halts permanently.
+ * Reports a fatal HAL error and stops permanently.
  */
 void
 hal_fatal(
@@ -423,13 +515,8 @@ hal_fatal(
 	int line,
 	const char *s)
 {
-	/* Reports the fatal source location before disabling interrupts. */
-	hal_printf("\nfatal: %s:%d: %s\n", file, line, s);
-	asm_cli();
-
-	/* Halts permanently after the fatal error. */
-	for (;;)
-		asm_hlt();
+	/* Stops with the fatal message. */
+	fatal_stop("fatal", file, line, s);
 }
 
 /*
