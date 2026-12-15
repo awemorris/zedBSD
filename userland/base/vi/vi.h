@@ -15,6 +15,7 @@
 #define USERLAND_BASE_VI_VI_H
 
 #include <regex.h>
+#include <stdarg.h>
 #ifndef _WIN32
 #include <signal.h>
 #include <termios.h>
@@ -188,7 +189,9 @@ struct vi_change {
  *
  * The cursor is where the command started, which is where u puts it.
  * serial names the state of the buffer after the group; no two groups
- * ever share one.
+ * ever share one.  empty_before and empty_after say whether ex saw the
+ * buffer as holding no line before and after the group, so that u and
+ * CONTROL-R restore that too.
  */
 struct vi_undo_group {
 	struct vi_change *changes;
@@ -196,6 +199,8 @@ struct vi_undo_group {
 	size_t capacity;
 	struct vi_position cursor;
 	unsigned long serial;
+	int empty_before;
+	int empty_after;
 };
 
 /*
@@ -316,15 +321,140 @@ struct vi_keys {
 };
 
 /*
+ * The edit options of ex that p046 gives a meaning to.
+ *
+ * Every flag holds 0 or 1 and every number is the option's value.  The
+ * defaults are the ones the standard names.
+ */
+struct ex_options {
+	int autoprint;
+	int autowrite;
+	int edcompatible;
+	int ignorecase;
+	int list;
+	int magic;
+	int number;
+	int prompt;
+	int readonly;
+	int terse;
+	int warn;
+	int wrapscan;
+	int writeany;
+	long report;
+	long scroll;
+	long shiftwidth;
+	long tabstop;
+	long window;
+	char shell[256];
+};
+
+/*
+ * A regular expression of ex, compiled from the text typed.
+ *
+ * leading_word is set when the expression starts with a word-boundary
+ * assertion, which a match found in the middle of a line must be checked
+ * against the real previous character.
+ */
+struct ex_regex {
+	regex_t compiled;
+	int leading_word;
+};
+
+/*
+ * A string that grows as text is appended to it, always ended by a NUL.
+ */
+struct ex_string {
+	char *data;
+	size_t length;
+	size_t capacity;
+};
+
+/* The most groups a match reports: the whole match and \1 to \9. */
+#define EX_GROUP_LIMIT 10U
+
+/* The most addresses one ex command line keeps; earlier ones are dropped. */
+#define EX_ADDRESS_LIMIT 2
+
+/* What a table entry of ex commands allows. */
+#define EX_FLAG_ADDRESS_ZERO 0x0001U
+#define EX_FLAG_DEFAULT_ALL 0x0002U
+#define EX_FLAG_DEFAULT_LAST 0x0004U
+#define EX_FLAG_NO_ADDRESS 0x0008U
+#define EX_FLAG_ONE_ADDRESS 0x0010U
+#define EX_FLAG_BANG 0x0020U
+#define EX_FLAG_BUFFER 0x0040U
+#define EX_FLAG_COUNT 0x0080U
+#define EX_FLAG_PRINT 0x0100U
+#define EX_FLAG_WHOLE_LINE 0x0200U
+#define EX_FLAG_SPECIAL 0x0400U
+#define EX_FLAG_MODIFY 0x0800U
+#define EX_FLAG_REPEAT 0x1000U
+
+/* The bits of the print flags that follow an ex command. */
+#define EX_PRINT_NUMBER 0x1
+#define EX_PRINT_LIST 0x2
+#define EX_PRINT_PLAIN 0x4
+
+struct vi_editor;
+struct ex_command;
+
+/*
+ * One entry of the table of ex commands: the full name, the shortest
+ * abbreviation, what the command accepts and the function that runs it.
+ */
+struct ex_definition {
+	const char *name;
+	size_t shortest;
+	unsigned int flags;
+	int (*handler)(struct vi_editor *editor, struct ex_command *command);
+};
+
+/*
+ * One ex command after parsing: where it applies and what was typed
+ * after its name.
+ *
+ * first and last are line numbers, counted from 1; 0 is the place before
+ * the first line.  argument is a copy the command owns until the next
+ * command is parsed.  rest points after what the command used, for the
+ * commands that read their own argument.
+ */
+struct ex_command {
+	const struct ex_definition *definition;
+	size_t first;
+	size_t last;
+	int address_count;
+	int bang;
+	int buffer;
+	int has_count;
+	unsigned long count;
+	int print_flags;
+	int print_offset;
+	int repeat;
+	char *argument;
+	const char *rest;
+};
+
+/*
  * The whole state of one editing session.
  *
  * changed is set by any edit of the buffer during the running command, so
  * that the main loop knows to keep the command's keys for the . command.
+ *
+ * The fields from ex_mode on belong to the ex commands.  ex_mode is set
+ * while commands are read a line at a time with no screen; silent is the
+ * -s option.  The marks hold line numbers, counted from 1, and mark_set
+ * says which of them are set.  empty is set when the buffer, which always
+ * holds a line, stands for a file with no line at all.  global_marks has
+ * one byte for each line of the buffer while a global command runs, 1 for
+ * a line the command still has to visit.  feed points into the text of
+ * the commands being run when they carry the lines that an append or an
+ * insert takes, and is NULL when those lines come from the standard input.
  */
 struct vi_editor {
 	struct vi_buffer buffer;
 	struct vi_undo undo;
-	struct vi_register yank;
+	struct vi_register unnamed;
+	struct vi_register named[26];
 	struct vi_terminal terminal;
 	char *file_name;
 	struct vi_position cursor;
@@ -352,6 +482,34 @@ struct vi_editor {
 	int changed;
 	int quit;
 	int exit_status;
+	int ex_mode;
+	int silent;
+	int ex_visual;
+	int ex_failed;
+	int empty;
+	size_t marks[26];
+	unsigned char mark_set[26];
+	size_t previous_context;
+	char **args;
+	size_t arg_count;
+	size_t arg_index;
+	char *alternate_file;
+	char *last_pattern;
+	char *last_subst_pattern;
+	char *last_replacement;
+	int last_subst_global;
+	int last_subst_confirm;
+	char *last_bang;
+	struct ex_options options;
+	unsigned char *global_marks;
+	size_t global_length;
+	size_t global_hint;
+	int in_global;
+	const char **feed;
+	int undo_forward;
+	size_t undo_current;
+	size_t undo_count;
+	unsigned long undo_serial;
 	struct vi_screen_row *screen;
 	int screen_rows;
 #ifdef _WIN32
@@ -417,6 +575,84 @@ int vi_read_line(struct vi_editor *editor, char prompt);
 /* ex.c */
 void vi_ex_command(struct vi_editor *editor, const char *line);
 void vi_ex_file_status(struct vi_editor *editor);
+void ex_options_init(struct vi_editor *editor);
+
+/* ex-line.c */
+int ex_run(struct vi_editor *editor);
+int ex_input_text(struct vi_editor *editor, size_t after_line, int count_indent);
+void ex_error(struct vi_editor *editor, const char *format, ...);
+void ex_info(struct vi_editor *editor, const char *format, ...);
+void ex_write_line(struct vi_editor *editor, const char *text, size_t length);
+void ex_flush(struct vi_editor *editor);
+int ex_interrupted(void);
+int ex_read_line(struct vi_editor *editor, struct ex_string *line);
+int ex_continue_line(struct vi_editor *editor, struct ex_string *line);
+void ex_string_init(struct ex_string *string);
+void ex_string_free(struct ex_string *string);
+int ex_string_append(struct ex_string *string, const char *text, size_t length);
+
+/* ex-address.c */
+int ex_parse_addresses(struct vi_editor *editor, const char **text, struct ex_command *command);
+int ex_parse_destination(struct vi_editor *editor, const char **text, size_t *line);
+int ex_re_compile(struct vi_editor *editor, const char *pattern, struct ex_regex *regex);
+void ex_re_free(struct ex_regex *regex);
+int ex_re_match(struct ex_regex *regex, const char *text, size_t length, size_t start, regmatch_t *match, size_t group_count);
+int ex_use_pattern(struct vi_editor *editor, const char *pattern, struct ex_regex *regex);
+
+/* ex-parse.c */
+int ex_execute(struct vi_editor *editor, const char *line, int depth);
+const struct ex_definition *ex_find_definition(const char *name, size_t length);
+
+/* ex-cmd.c */
+size_t ex_line_count(const struct vi_editor *editor);
+size_t ex_current_line(const struct vi_editor *editor);
+void ex_set_current(struct vi_editor *editor, size_t line);
+int ex_lines_insert(struct vi_editor *editor, size_t after, const char *text, size_t length);
+int ex_lines_delete(struct vi_editor *editor, size_t first, size_t last);
+int ex_line_replace(struct vi_editor *editor, size_t line, const char *text, size_t length);
+void ex_print_lines(struct vi_editor *editor, size_t first, size_t last, int flags);
+void ex_marks_clear(struct vi_editor *editor);
+int ex_cmd_append(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_insert(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_change(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_delete(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_yank(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_put(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_copy(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_move(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_join(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_print(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_list(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_number(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_z(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_equals(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_mark(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_undo(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_write(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_wq(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_xit(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_quit(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_edit(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_file(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_read(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_next(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_args(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_rewind(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_shift(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_bang(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_scroll(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_visual(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_goto(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_unsupported(struct vi_editor *editor, struct ex_command *command);
+int ex_args_set(struct vi_editor *editor, size_t count, char **names);
+int ex_start_file(struct vi_editor *editor, const char *name);
+
+/* ex-subst.c */
+int ex_cmd_substitute(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_ampersand(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_tilde(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_global(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_vglobal(struct vi_editor *editor, struct ex_command *command);
 
 /* search.c */
 int vi_search_set(struct vi_editor *editor, const char *pattern, int backward);

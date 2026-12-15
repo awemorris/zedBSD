@@ -80,11 +80,13 @@ static void command_delete_characters(struct vi_editor *editor, unsigned long co
 static void command_replace(struct vi_editor *editor, unsigned long count);
 static void command_join(struct vi_editor *editor, unsigned long count);
 static void command_toggle_case(struct vi_editor *editor, unsigned long count);
+static void command_ex_mode(struct vi_editor *editor);
 static void command_undo(struct vi_editor *editor, unsigned long count, int forward);
 static void command_repeat(struct vi_editor *editor, unsigned long count, int has_count);
 static void command_page(struct vi_editor *editor, int key, unsigned long count);
 static void command_open(struct vi_editor *editor, int above);
 static void command_line(struct vi_editor *editor);
+static void command_ex_mode(struct vi_editor *editor);
 static void record_key(struct vi_editor *editor, int key);
 static int key_is_text(int key);
 static void report_error(struct vi_editor *editor, int error);
@@ -204,6 +206,9 @@ vi_command(
 		break;
 	case ':':
 		command_line(editor);
+		break;
+	case 'Q':
+		command_ex_mode(editor);
 		break;
 	case 'Z':
 		/* ZZ writes and quits; ZQ quits without writing. */
@@ -1540,8 +1545,8 @@ register_replace(
 	struct vi_register *copy)
 {
 	/* The old text goes; the register takes over the copy. */
-	free(editor->yank.text);
-	editor->yank = *copy;
+	free(editor->unnamed.text);
+	editor->unnamed = *copy;
 }
 
 /* Deletes whole lines, keeping one empty line when all of them go. */
@@ -2041,7 +2046,7 @@ command_put(
 	int error;
 
 	/* Finds the register. */
-	yank = &editor->yank;
+	yank = &editor->unnamed;
 
 	/* An empty register has nothing to put. */
 	if (yank->text == NULL) {
@@ -2645,6 +2650,38 @@ command_open(
 	editor->cursor.line = index;
 	editor->cursor.offset = 0;
 	insert_mode(editor, 1);
+}
+
+/*
+ * Leaves the screen for the line mode of ex (Q) and comes back when a
+ * command asks for the screen again.
+ */
+static void
+command_ex_mode(
+	struct vi_editor *editor)
+{
+	int error;
+
+	/* The terminal goes back to the shell's modes while commands are typed a line at a time. */
+	vi_terminal_leave(&editor->terminal);
+	editor->ex_mode = 1;
+	(void)ex_run(editor);
+	editor->ex_mode = 0;
+
+	/* A quit ends the session; the main loop sees it. */
+	if (editor->quit)
+		return;
+
+	/* Takes the terminal back and draws everything again. */
+	error = vi_terminal_enter(&editor->terminal);
+	if (error != 0) {
+		editor->quit = 1;
+		editor->exit_status = 1;
+		return;
+	}
+
+	vi_terminal_measure(&editor->terminal);
+	vi_screen_invalidate(editor);
 }
 
 /* Reads a : command line and runs it. */

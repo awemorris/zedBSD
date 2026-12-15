@@ -160,6 +160,11 @@ vi_file_load(
 	vi_buffer_free(&editor->buffer);
 	editor->buffer = buffer;
 	vi_undo_free(&editor->undo);
+
+	/* A file of no bytes is seen by ex as having no line, though the buffer keeps one empty line. */
+	editor->empty = 0;
+	if (length == 0)
+		editor->empty = 1;
 	editor->cursor.line = 0;
 	editor->cursor.offset = 0;
 	editor->want_column = 0;

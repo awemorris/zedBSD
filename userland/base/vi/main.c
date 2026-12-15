@@ -18,9 +18,9 @@
 
 #include <errno.h>
 #include <locale.h>
+#include <unistd.h>
 #ifndef _WIN32
 #include <signal.h>
-#include <unistd.h>
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,16 +39,48 @@ static volatile sig_atomic_t vi_suspend_requested;
 static volatile sig_atomic_t vi_stop_requested;
 #endif
 
+/* The most commands -c and the + form may give on one command line. */
+#define VI_START_COMMAND_LIMIT 32U
+
 /*
  * The editing session, which is large and lives for the whole run.  The
  * exit handler reaches the terminal through it to give the terminal back.
  */
 static struct vi_editor vi_session;
 
-static int parse_arguments(int argc, char **argv, const char **path, const char **start, int *mikuterm_mode);
-static void usage(void);
-static int start_editor(struct vi_editor *editor, const char *path, const char *start, int mikuterm_mode);
-static void place_start(struct vi_editor *editor, const char *start);
+/*
+ * What the command line asked for.
+ *
+ * ex_program is set when the program was started as ex, which reads
+ * commands a line at a time; visual says ex was asked to show the screen
+ * editor (-v).  commands holds the -c commands, and the + commands of the
+ * old form, in the order given.  operands are the file names that follow
+ * the options.
+ */
+struct start_options {
+	int ex_program;
+	int silent;
+	int visual;
+	int readonly;
+	int recover;
+	int mikuterm;
+	long window;
+	int window_set;
+	const char *tag;
+	const char *commands[VI_START_COMMAND_LIMIT];
+	size_t command_count;
+	char **words;
+	char **operands;
+	int operand_count;
+};
+
+static int parse_arguments(int argc, char **argv, struct start_options *options);
+static int add_command(struct start_options *options, const char *command);
+static void usage(const struct start_options *options);
+static int start_buffer(struct vi_editor *editor, const struct start_options *options);
+static int start_terminal(struct vi_editor *editor, const struct start_options *options);
+static int run_commands(struct vi_editor *editor, const struct start_options *options);
+static void run_visual(struct vi_editor *editor);
 #ifndef _WIN32
 static void install_handlers(struct vi_terminal *terminal);
 static void install_handler(int number, void (*handler)(int));
@@ -60,20 +92,18 @@ static void stop_handler(int number);
 static void restore_at_exit(void);
 
 /*
- * Edits the file named on the command line.
+ * Edits the files named on the command line, as the screen editor vi or
+ * as the line editor ex, by the name the program was started with.
  */
 int
 main(
 	int argc,
 	char **argv)
 {
+	struct start_options options;
 	struct vi_editor *editor;
-	const char *path;
-	const char *start;
-	int mikuterm_mode;
 	int modified;
 	int status;
-	int key;
 
 	/* Uses the one session this program has. */
 	editor = &vi_session;
@@ -85,17 +115,76 @@ main(
 	(void)setlocale(LC_CTYPE, "C.UTF-8");
 #endif
 
-	/* Reads the options and the file name. */
-	status = parse_arguments(argc, argv, &path, &start, &mikuterm_mode);
+	/* Reads the options and the file names. */
+	status = parse_arguments(argc, argv, &options);
 	if (status != 0)
 		return status;
 
-	/* Reads the file and readies the terminal. */
-	status = start_editor(editor, path, start, mikuterm_mode);
+	/* Reads the first file. */
+	status = start_buffer(editor, &options);
+	free(options.words);
+	options.words = NULL;
 	if (status != 0)
 		return status;
 
-	/* Runs one command at a time until a command or a signal ends the session. */
+	/* Line mode runs commands from the input until they ask for the screen. */
+	if (editor->ex_mode) {
+		status = run_commands(editor, &options);
+		if (status == 0 && !editor->quit)
+			(void)ex_run(editor);
+
+		/* The screen editor takes over when ex was asked to show it. */
+		if (editor->ex_visual && !editor->quit) {
+			editor->ex_mode = 0;
+			status = start_terminal(editor, &options);
+			if (status != 0)
+				return status;
+			run_visual(editor);
+			vi_terminal_leave(&editor->terminal);
+		}
+	} else {
+		/* The screen editor puts the terminal into the editing mode, then runs its commands. */
+		status = start_terminal(editor, &options);
+		if (status != 0)
+			return status;
+		status = run_commands(editor, &options);
+		if (status == 0)
+			run_visual(editor);
+
+		/* Gives the terminal back. */
+		vi_terminal_leave(&editor->terminal);
+	}
+
+	/* A session cut short by a hangup or a termination keeps unwritten changes in a recovery file. */
+	if (editor->exit_status != 0 && !editor->silent) {
+		modified = vi_undo_modified(editor);
+		if (modified)
+			vi_file_recover(editor);
+	}
+
+	/* Releases the session. */
+	(void)fflush(stdout);
+	vi_screen_free(editor);
+	vi_undo_free(&editor->undo);
+	vi_buffer_free(&editor->buffer);
+	free(editor->unnamed.text);
+	(void)ex_args_set(editor, 0, NULL);
+	free(editor->file_name);
+	if (editor->search_compiled)
+		regfree(&editor->search_regex);
+
+	/* Succeeded: 0 after a quit, 1 after a hangup, a termination or a failed script. */
+	return editor->exit_status;
+}
+
+/* Runs the screen editor's commands one at a time until a command or a signal ends the session. */
+static void
+run_visual(
+	struct vi_editor *editor)
+{
+	int key;
+
+	/* Takes one command at a time. */
 	while (!editor->quit) {
 		/* Starts recording the keys of the next command for the . command. */
 		editor->record.length = 0;
@@ -116,28 +205,6 @@ main(
 		vi_undo_end(editor);
 		vi_command_finish(editor);
 	}
-
-	/* Gives the terminal back. */
-	vi_terminal_leave(&editor->terminal);
-
-	/* A session cut short by a hangup or a termination keeps unwritten changes in a recovery file. */
-	if (editor->exit_status != 0) {
-		modified = vi_undo_modified(editor);
-		if (modified)
-			vi_file_recover(editor);
-	}
-
-	/* Releases the session. */
-	vi_screen_free(editor);
-	vi_undo_free(&editor->undo);
-	vi_buffer_free(&editor->buffer);
-	free(editor->yank.text);
-	free(editor->file_name);
-	if (editor->search_compiled)
-		regfree(&editor->search_regex);
-
-	/* Succeeded: 0 after a quit, 1 after a hangup or a termination. */
-	return editor->exit_status;
 }
 
 /*
@@ -255,65 +322,165 @@ vi_suspend(
 #endif
 }
 
-/* Reads the command line: [+number | +] [--] [file]. */
+/*
+ * Reads the command line:
+ *   vi [-rR] [-c command] [-t tag] [-w size] [+command] [file ...]
+ *   ex [-rRsv] [-c command] [-t tag] [-w size] [+command] [file ...]
+ *
+ * A + command of the old form is the same as -c.  Returns 0, or the
+ * exit status when the line is wrong.
+ */
 static int
 parse_arguments(
 	int argc,
 	char **argv,
-	const char **path,
-	const char **start,
-	int *mikuterm_mode)
+	struct start_options *options)
 {
+	char **words;
+	const char *name;
+	const char *slash;
+	char *end;
+	long size;
+	int count;
 	int index;
-	int options_done;
+	int option;
 	int compare;
+	int status;
 
-	/* Starts with no file, no start place, and options still allowed. */
-	*path = NULL;
-	*start = NULL;
-	*mikuterm_mode = 0;
-	options_done = 0;
+	/* Starts with nothing asked for. */
+	memset(options, 0, sizeof(*options));
 
-	/* Reads each argument in turn. */
+	/* The name the program was started with says whether it is ex or vi. */
+	name = argv[0];
+	slash = strrchr(name, '/');
+	if (slash != NULL)
+		name = slash + 1;
+	compare = strcmp(name, "ex");
+	if (compare == 0)
+		options->ex_program = 1;
+	compare = strcmp(name, "view");
+	if (compare == 0)
+		options->readonly = 1;
+
+	/* Takes the commands of the old + form out of the arguments, and --mikuterm. */
+	words = malloc(((size_t)argc + 1) * sizeof(*words));
+	if (words == NULL) {
+		(void)fprintf(stderr, "%s: %s\n", name, strerror(ENOMEM));
+		return 1;
+	}
+
+	count = 0;
+	words[count] = argv[0];
+	count++;
 	for (index = 1; index < argc; index++) {
-		/* +N and + say where to start; -- ends the options; any other option is unknown. */
-		if (!options_done) {
-			if (argv[index][0] == '+') {
-				*start = argv[index] + 1;
-				continue;
+		/* Everything after -- is a file. */
+		compare = strcmp(argv[index], "--");
+		if (compare == 0) {
+			while (index < argc) {
+				words[count] = argv[index];
+				count++;
+				index++;
 			}
+
+			break;
+		}
 
 #ifdef _WIN32
-			compare = strcmp(argv[index], "--mikuterm");
-			if (compare == 0) {
-				*mikuterm_mode = 1;
-				continue;
-			}
+		compare = strcmp(argv[index], "--mikuterm");
+		if (compare == 0) {
+			options->mikuterm = 1;
+			continue;
+		}
 #endif
 
-			/* The two hyphens end the options, so a file name may begin with a hyphen. */
-			compare = strcmp(argv[index], "--");
-			if (compare == 0) {
-				options_done = 1;
-				continue;
+		/* A + before the files is a command; + alone is the last line. */
+		if (argv[index][0] == '+' && argv[index][1] == '\0') {
+			status = add_command(options, "$");
+			if (status != 0) {
+				free(words);
+				return status;
 			}
 
-			/* Refuses an option vi does not have. */
-			if (argv[index][0] == '-' && argv[index][1] != '\0') {
-				usage();
+			continue;
+		}
+
+		if (argv[index][0] == '+') {
+			status = add_command(options, argv[index] + 1);
+			if (status != 0) {
+				free(words);
+				return status;
+			}
+
+			continue;
+		}
+
+		words[count] = argv[index];
+		count++;
+	}
+
+	words[count] = NULL;
+
+	/* Reads the options. */
+	opterr = 1;
+	optind = 1;
+	while ((option = getopt(count, words, "rRsvc:t:w:")) != -1) {
+		if (option == 'r') {
+			options->recover = 1;
+		} else if (option == 'R') {
+			options->readonly = 1;
+		} else if (option == 's' && options->ex_program) {
+			options->silent = 1;
+		} else if (option == 'v' && options->ex_program) {
+			options->visual = 1;
+		} else if (option == 'c') {
+			status = add_command(options, optarg);
+			if (status != 0) {
+				free(words);
+				return status;
+			}
+		} else if (option == 't') {
+			options->tag = optarg;
+		} else if (option == 'w') {
+			size = strtol(optarg, &end, 10);
+			if (*end != '\0' || size < 1) {
+				(void)fprintf(stderr, "%s: the window size must be a positive number\n", name);
+				free(words);
 				return 2;
 			}
-		}
 
-		/* Only one file can be edited at a time. */
-		if (*path != NULL) {
-			(void)fprintf(stderr, "vi: only one file can be edited at a time\n");
+			options->window = size;
+			options->window_set = 1;
+		} else {
+			usage(options);
+			free(words);
 			return 2;
 		}
-
-		/* Takes the argument as the file to edit. */
-		*path = argv[index];
 	}
+
+	/* The rest are the files; the first of them is edited first. */
+	options->words = words;
+	options->operands = words + optind;
+	options->operand_count = count - optind;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Adds a command to run after the first file is read. */
+static int
+add_command(
+	struct start_options *options,
+	const char *command)
+{
+	/* Only so many commands fit. */
+	if (options->command_count >= VI_START_COMMAND_LIMIT) {
+		(void)fprintf(stderr, "vi: too many commands\n");
+		return 2;
+	}
+
+	/* Keeps it. */
+	options->commands[options->command_count] = command;
+	options->command_count++;
 
 	/* Succeeded. */
 	return 0;
@@ -322,32 +489,108 @@ parse_arguments(
 /* Writes the usage line. */
 static void
 usage(
-	void)
+	const struct start_options *options)
 {
-	/* The one form vi accepts. */
-	(void)fprintf(stderr, "usage: vi [+line | +] [file]\n");
+	/* The forms the two programs accept. */
+	if (options->ex_program)
+		(void)fprintf(stderr, "usage: ex [-rRsv] [-c command] [-t tag] [-w size] [+command] [file ...]\n");
+	else
+		(void)fprintf(stderr, "usage: vi [-rR] [-c command] [-t tag] [-w size] [+command] [file ...]\n");
 }
 
-/* Reads the file, readies the terminal and sets the signals.  Returns the exit status on failure. */
+/*
+ * Sets up the session, the options and the argument list, and reads the
+ * first file (or starts with one empty line).
+ *
+ * Returns the exit status on failure and 0 otherwise.
+ */
 static int
-start_editor(
+start_buffer(
 	struct vi_editor *editor,
-	const char *path,
-	const char *start,
-	int mikuterm_mode)
+	const struct start_options *options)
 {
 	int error;
 
 	/* An empty session in command mode. */
 	memset(editor, 0, sizeof(*editor));
-#ifdef _WIN32
-	editor->terminal.mikuterm_mode = mikuterm_mode;
-#else
-	UNUSED_PARAMETER(mikuterm_mode);
-#endif
 	(void)vi_buffer_init(&editor->buffer);
 	vi_undo_init(&editor->undo);
 	editor->mode = VI_MODE_COMMAND;
+	ex_options_init(editor);
+
+	/* ex reads commands a line at a time; a script (or a pipe) is silent. */
+	editor->ex_mode = options->ex_program;
+	if (options->visual)
+		editor->ex_mode = 0;
+	editor->silent = options->silent;
+#ifndef _WIN32
+	if (options->ex_program && !isatty(STDIN_FILENO))
+		editor->silent = 1;
+#endif
+
+	/* The options that came with the command line. */
+	if (options->readonly)
+		editor->options.readonly = 1;
+	if (options->window_set) {
+		editor->options.window = options->window;
+		editor->options.scroll = options->window / 2;
+	}
+
+	/* A tag needs a tags file and ctags, which this system does not have. */
+	if (options->tag != NULL) {
+		(void)fprintf(stderr, "%s: tags are not supported\n", options->ex_program ? "ex" : "vi");
+		return 1;
+	}
+
+	/* The files named are the list the next command walks through. */
+	error = ex_args_set(editor, (size_t)options->operand_count, options->operands);
+	if (error != 0) {
+		(void)fprintf(stderr, "vi: %s\n", strerror(error));
+		return 1;
+	}
+
+	/* Reads the first file, or starts with one empty line. */
+	if (options->operand_count > 0) {
+		error = ex_start_file(editor, options->operands[0]);
+		if (error != 0) {
+			(void)fprintf(stderr, "vi: %s\n", editor->message);
+			return 1;
+		}
+	} else {
+		error = vi_buffer_append_line(&editor->buffer, "", 0);
+		if (error != 0) {
+			(void)fprintf(stderr, "vi: %s\n", strerror(error));
+			return 1;
+		}
+
+		editor->empty = 1;
+	}
+
+	/* ex tells what it read; a script does not. */
+	if (editor->ex_mode && !editor->silent && editor->message[0] != '\0')
+		(void)fprintf(stdout, "%s\n", editor->message);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Readies the terminal and sets the signals for the screen editor.
+ *
+ * Returns the exit status on failure and 0 otherwise.
+ */
+static int
+start_terminal(
+	struct vi_editor *editor,
+	const struct start_options *options)
+{
+	int error;
+
+#ifdef _WIN32
+	editor->terminal.mikuterm_mode = options->mikuterm;
+#else
+	UNUSED_PARAMETER(options);
+#endif
 
 	/* The terminal must be one vi can draw on. */
 	error = vi_terminal_open(&editor->terminal);
@@ -368,31 +611,6 @@ start_editor(
 		return 1;
 	}
 
-	/* Reads the file, or starts with one empty line. */
-	if (path != NULL) {
-		editor->file_name = strdup(path);
-		if (editor->file_name == NULL) {
-			(void)fprintf(stderr, "vi: %s\n", strerror(ENOMEM));
-			return 1;
-		}
-
-		/* Reads the file into the buffer; the message says what went wrong. */
-		error = vi_file_load(editor, path);
-		if (error != 0) {
-			(void)fprintf(stderr, "vi: %s\n", editor->message);
-			return 1;
-		}
-	} else {
-		error = vi_buffer_append_line(&editor->buffer, "", 0);
-		if (error != 0) {
-			(void)fprintf(stderr, "vi: %s\n", strerror(error));
-			return 1;
-		}
-	}
-
-	/* Puts the cursor where +line asked. */
-	place_start(editor, start);
-
 	/* Gives the terminal back however vi ends, and takes the signals vi handles. */
 	(void)atexit(restore_at_exit);
 #ifndef _WIN32
@@ -411,30 +629,38 @@ start_editor(
 	return 0;
 }
 
-/* Moves the cursor to the line +N names, or to the last line for a bare +. */
-static void
-place_start(
+/*
+ * Runs the commands the command line gave, now that the first file is
+ * read.  Returns 0, or 1 when a command of a script failed.
+ */
+static int
+run_commands(
 	struct vi_editor *editor,
-	const char *start)
+	const struct start_options *options)
 {
-	unsigned long number;
+	size_t index;
+	int error;
 
-	/* Without + the session starts on the first line. */
-	if (start == NULL)
-		return;
+	/* Each command is one change for u. */
+	for (index = 0; index < options->command_count; index++) {
+		(void)vi_undo_begin(editor);
+		error = ex_execute(editor, options->commands[index], 0);
+		vi_undo_end(editor);
+		(void)fflush(stdout);
 
-	/* A bare + starts on the last line; +N on line N, held to the buffer. */
-	number = (unsigned long)editor->buffer.count;
-	if (start[0] != '\0')
-		number = strtoul(start, NULL, 10);
-	if (number == 0)
-		number = 1;
-	if (number > (unsigned long)editor->buffer.count)
-		number = (unsigned long)editor->buffer.count;
+		/* A script stops at the first command that failed. */
+		if (error != 0 && editor->silent) {
+			editor->exit_status = 1;
+			editor->quit = 1;
+			return 1;
+		}
 
-	/* Puts the cursor on that line, at its first non-blank character. */
-	editor->cursor.line = (size_t)number - 1;
-	vi_cursor_first_nonblank(editor);
+		if (editor->quit)
+			break;
+	}
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Gives the terminal back when the program exits by any path. */

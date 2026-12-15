@@ -81,6 +81,7 @@ vi_undo_begin(
 	/* Opens an empty group that remembers where the command started. */
 	memset(&undo->open, 0, sizeof(undo->open));
 	undo->open.cursor = editor->cursor;
+	undo->open.empty_before = editor->empty;
 	undo->open_active = 1;
 
 	/* Succeeded. */
@@ -116,6 +117,9 @@ vi_undo_end(
 		group_free(&undo->open);
 		return;
 	}
+
+	/* Remembers whether ex saw the buffer as empty once the command ended. */
+	undo->open.empty_after = editor->empty;
 
 	/* The new state gets a name no other state ever had. */
 	undo->open.serial = undo->next_serial;
@@ -236,6 +240,7 @@ vi_undo_back(
 	/* Moves to the older state and the place the command started. */
 	undo->current--;
 	editor->cursor = group->cursor;
+	editor->empty = group->empty_before;
 
 	/* Succeeded: the buffer is as it was before the change. */
 	return 0;
@@ -274,6 +279,7 @@ vi_undo_forward(
 	/* Moves to the newer state and the place the command started. */
 	undo->current++;
 	editor->cursor = group->cursor;
+	editor->empty = group->empty_after;
 
 	/* Succeeded: the buffer shows the change again. */
 	return 0;
@@ -378,6 +384,9 @@ vi_edit(
 
 	/* Tells the main loop that the command changed the buffer, for the . command. */
 	editor->changed = 1;
+
+	/* A buffer that was changed holds text now, so ex no longer sees it as empty. */
+	editor->empty = 0;
 
 	/* Succeeded. */
 	return 0;
