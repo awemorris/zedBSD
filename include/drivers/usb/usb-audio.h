@@ -73,7 +73,12 @@ struct usb_audio_stream {
 	uint32_t hw_pos;
 	uint32_t frag_accum;
 
-	/* Isochronous data URBs (zero-copy directly on DMA ring). */
+	/*
+	 * Isochronous data URBs.  Each URB transfers in its own buffer, and the
+	 * worker copies between that buffer and the ring: playback reads the
+	 * ring into the buffer before a submit, capture writes the buffer into
+	 * the ring after a completion.
+	 */
 	struct drv_usb_endpoint *data_ep;
 	unsigned packet_count;
 	size_t urb_bytes;
@@ -82,10 +87,24 @@ struct usb_audio_stream {
 	uint32_t submit_pos;
 	unsigned retained;
 
+	/*
+	 * The transfer buffer of each data URB: the URB's reserved staging, or
+	 * a kern_malloc block (urb_buf_owned set) when the controller cannot
+	 * reserve one.  Only an owned buffer is freed by the stream.
+	 */
+	uint8_t *urb_bufs[USB_AUDIO_URBS];
+	unsigned urb_buf_owned[USB_AUDIO_URBS];
+
+	/* Submit failures since start, to limit how often they are logged. */
+	unsigned submit_errors;
+
 	/* Feedback IN endpoint for asynchronous OUT streams. */
 	struct drv_usb_endpoint *fb_ep;
 	struct drv_usb_urb *fb_urb;
 	uint8_t fb_buf[8];
+
+	/* Where the feedback URB transfers: its reserved staging, or fb_buf. */
+	uint8_t *fb_data;
 	unsigned fb_done;
 	unsigned fb_submitted;
 	uint32_t fb_nominal_q16;

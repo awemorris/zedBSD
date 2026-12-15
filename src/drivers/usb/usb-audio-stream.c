@@ -6,9 +6,10 @@
  */
 
 /*
- * USB Audio Class streaming engine: zero-copy multi-URB xHCI Isochronous
- * pipeline directly on the audio DMA ring, worker threads, feedback
- * endpoint handling, and Bresenham rate generation.
+ * USB Audio Class streaming engine: a multi-URB Isochronous pipeline in which
+ * each URB transfers in a buffer of its own and the worker thread copies
+ * between that buffer and the audio ring, feedback endpoint handling, and
+ * Bresenham rate generation.
  */
 
 #include <drivers/audio/audio.h>
@@ -42,6 +43,12 @@
 /* Worker scheduling priority. */
 #define USB_AUDIO_WORKER_PRIORITY	SCHED_PRIORITY_DEFAULT
 
+/* The bytes a feedback transfer carries at most (10.14 in 3 bytes, 16.16 in 4). */
+#define USB_AUDIO_FB_BYTES		4U
+
+/* Wait before a failed submit is tried again. */
+#define USB_AUDIO_RETRY_MS		1U
+
 static const struct uac_as_alt *usb_audio_pick_alt(const struct usb_audio_stream *stream, const struct audio_format *format);
 static int usb_audio_select_alt(struct usb_audio_stream *stream, unsigned setting);
 static int usb_audio_set_sample_rate(struct usb_audio *audio, const struct uac_as_alt *alt, uint32_t rate);
@@ -54,8 +61,10 @@ static void usb_audio_fb_cb(struct drv_usb_urb *urb, void *argument);
 static void usb_audio_worker(void *argument);
 static void usb_audio_process_urb(struct usb_audio_stream *stream, unsigned index);
 static void usb_audio_process_fb(struct usb_audio_stream *stream);
-static void usb_audio_submit_urb(struct usb_audio_stream *stream, unsigned index);
-static void usb_audio_submit_fb(struct usb_audio_stream *stream);
+static int usb_audio_submit_urb(struct usb_audio_stream *stream, unsigned index);
+static int usb_audio_submit_fb(struct usb_audio_stream *stream);
+static uint8_t *usb_audio_reserve_staging(struct drv_usb_urb *urb, size_t bytes, int *error);
+static void usb_audio_note_submit_error(struct usb_audio_stream *stream, const char *what, unsigned index, int error);
 static void usb_audio_advance_hw(struct usb_audio_stream *stream, uint32_t ring_bytes);
 static int usb_audio_retire_urb(struct drv_usb_urb *urb);
 static void usb_audio_sleep_ms(unsigned milliseconds);
@@ -78,7 +87,7 @@ usb_audio_stream_init(
 
 /*
  * Selects the exact matching native alternate setting, configures sample
- * rate, and binds the DMA ring buffer for zero-copy streaming.
+ * rate, and binds the audio ring the worker copies to and from.
  */
 int
 usb_audio_stream_prepare(
@@ -209,6 +218,7 @@ usb_audio_stream_start(
 	stream->frag_accum = 0U;
 	stream->fb_done = (stream->fb_urb != NULL) ? 1U : 0U;
 	stream->fb_submitted = 0U;
+	stream->submit_errors = 0U;
 
 	spin_unlock_irqrestore(&stream->lock, irq);
 
@@ -227,7 +237,7 @@ usb_audio_stream_start(
 	    alt->ep_max_packet, alt->ep_interval, alt->sync_ep_address,
 	    stream->format.rate, stream->packets_per_sec);
 
-	/* Succeeded: worker thread and zero-copy URB pipeline active. */
+	/* Succeeded: worker thread and URB pipeline active. */
 	return 0;
 }
 
@@ -497,29 +507,99 @@ usb_audio_find_ep(
 	return NULL;
 }
 
-/* Allocates data URBs and optional feedback URB without intermediate buffers. */
+/*
+ * Gives an URB the staging it transfers in, reserved with the host controller
+ * so a submit needs no allocation.  Returns the staging, or NULL.  With NULL,
+ * *error is 0 when the controller cannot reserve that much (the caller
+ * supplies a buffer of its own) and an error value when the reservation failed.
+ */
+static uint8_t *
+usb_audio_reserve_staging(
+	struct drv_usb_urb *urb,
+	size_t bytes,
+	int *error)
+{
+	void *staging;
+	size_t capacity;
+	int result;
+
+	*error = 0;
+
+	result = drv_usb_urb_reserve_transfer(urb, bytes);
+	if (result == EOPNOTSUPP || result == EMSGSIZE) {
+		/* The controller has no reservation of this size. */
+		return NULL;
+	}
+	if (result != 0) {
+		*error = result;
+		return NULL;
+	}
+
+	capacity = 0U;
+	staging = drv_usb_urb_reserved_buffer(urb, &capacity);
+	if (staging == NULL) {
+		/* A reservation without staging puts no limit on the buffer. */
+		return NULL;
+	}
+	if (capacity < bytes) {
+		*error = EIO;
+		return NULL;
+	}
+
+	/* Succeeded: the URB's own staging. */
+	return (uint8_t *)staging;
+}
+
+/* Allocates the data URBs and the optional feedback URB with their transfer buffers. */
 static int
 usb_audio_alloc_urbs(
 	struct usb_audio_stream *stream)
 {
+	uint8_t *buffer;
 	unsigned index;
+	int error;
 
 	for (index = 0U; index < USB_AUDIO_URBS; index++) {
 		stream->urbs[index] = drv_usb_urb_alloc(stream->audio->device, stream->data_ep, stream->packet_count);
 		if (stream->urbs[index] == NULL)
 			return ENOMEM;
+
+		/* The URB's reserved staging, or a block of ours when it has none. */
+		buffer = usb_audio_reserve_staging(stream->urbs[index], stream->urb_bytes, &error);
+		if (error != 0)
+			return error;
+
+		if (buffer != NULL) {
+			stream->urb_bufs[index] = buffer;
+			stream->urb_buf_owned[index] = 0U;
+		} else {
+			buffer = (uint8_t *)kern_malloc(stream->urb_bytes);
+			if (buffer == NULL)
+				return ENOMEM;
+			stream->urb_bufs[index] = buffer;
+			stream->urb_buf_owned[index] = 1U;
+		}
 	}
 
 	if (stream->fb_ep != NULL) {
 		stream->fb_urb = drv_usb_urb_alloc(stream->audio->device, stream->fb_ep, 1U);
 		if (stream->fb_urb == NULL)
 			return ENOMEM;
+
+		/* The feedback value is small enough for the stream's own bytes. */
+		buffer = usb_audio_reserve_staging(stream->fb_urb, USB_AUDIO_FB_BYTES, &error);
+		if (error != 0)
+			return error;
+
+		if (buffer == NULL)
+			buffer = stream->fb_buf;
+		stream->fb_data = buffer;
 	}
 
 	return 0;
 }
 
-/* Frees all URBs owned by a stream. */
+/* Frees all URBs owned by a stream, and the transfer buffers it allocated for them. */
 static void
 usb_audio_free_urbs(
 	struct usb_audio_stream *stream)
@@ -530,12 +610,19 @@ usb_audio_free_urbs(
 		if (stream->urbs[index] != NULL)
 			drv_usb_urb_free(stream->urbs[index]);
 		stream->urbs[index] = NULL;
+
+		/* A reserved staging went with its URB; only a block of ours is freed. */
+		if (stream->urb_buf_owned[index] != 0U)
+			kern_free(stream->urb_bufs[index]);
+		stream->urb_bufs[index] = NULL;
+		stream->urb_buf_owned[index] = 0U;
 	}
 
 	if (stream->fb_urb != NULL) {
 		drv_usb_urb_free(stream->fb_urb);
 		stream->fb_urb = NULL;
 	}
+	stream->fb_data = NULL;
 }
 
 /* Joins the worker thread once stopping is set. */
@@ -641,6 +728,7 @@ usb_audio_worker(
 	unsigned ready;
 	unsigned fb_ready;
 	unsigned bit;
+	int error;
 
 	stream = (struct usb_audio_stream *)argument;
 	for (;;) {
@@ -679,18 +767,40 @@ usb_audio_worker(
 
 		if (fb_ready != 0U) {
 			usb_audio_process_fb(stream);
-			usb_audio_submit_fb(stream);
+			error = usb_audio_submit_fb(stream);
+			if (error != 0) {
+				/* Marks the feedback URB done again so the next turn submits it again. */
+				irq = spin_lock_irqsave(&stream->lock);
+
+				stream->fb_done = 1U;
+
+				spin_unlock_irqrestore(&stream->lock, irq);
+				usb_audio_sleep_ms(USB_AUDIO_RETRY_MS);
+			}
 		}
 
 		if (ready != 0U) {
 			usb_audio_process_urb(stream, stream->next);
-			usb_audio_submit_urb(stream, stream->next);
+			error = usb_audio_submit_urb(stream, stream->next);
+			if (error != 0) {
+				/*
+				 * Marks the URB done again so that its turn in the ring
+				 * order comes back and submits it again, rather than
+				 * waiting for a completion that will never come.
+				 */
+				irq = spin_lock_irqsave(&stream->lock);
+
+				stream->done_mask |= bit;
+
+				spin_unlock_irqrestore(&stream->lock, irq);
+				usb_audio_sleep_ms(USB_AUDIO_RETRY_MS);
+			}
 			stream->next = (stream->next + 1U) % USB_AUDIO_URBS;
 		}
 	}
 }
 
-/* Retires a completed data URB and advances ring position for capture IN. */
+/* Retires a completed data URB and, for capture, copies its packets into the ring. */
 static void
 usb_audio_process_urb(
 	struct usb_audio_stream *stream,
@@ -701,7 +811,10 @@ usb_audio_process_urb(
 	unsigned submitted;
 	enum drv_usb_urb_status status;
 	enum drv_usb_iso_status pkt_status;
+	const uint8_t *buffer;
 	size_t actual;
+	size_t offset;
+	uint32_t pos;
 	uint32_t total_actual;
 	unsigned packet;
 	int error;
@@ -731,13 +844,34 @@ usb_audio_process_urb(
 	}
 
 	if (stream->capture != 0U) {
+		/*
+		 * The packets sit in the buffer at the spacing they were laid out
+		 * with, each as long as the device actually sent.  They go into the
+		 * ring one after another from the hardware position, so the ring
+		 * holds the stream without the gaps between the packets.
+		 */
+		irq = spin_lock_irqsave(&stream->lock);
+
+		pos = stream->hw_pos;
+
+		spin_unlock_irqrestore(&stream->lock, irq);
+
+		buffer = stream->urb_bufs[index];
 		total_actual = 0U;
 		for (packet = 0U; packet < stream->packet_count; packet++) {
 			error = drv_usb_urb_iso_result(urb, packet, &actual, &pkt_status);
 			if (error != 0 || actual == 0U)
 				continue;
-			if (pkt_status == DRV_USB_ISO_OK || pkt_status == DRV_USB_ISO_SHORT)
-				total_actual += (uint32_t)actual;
+			if (pkt_status != DRV_USB_ISO_OK && pkt_status != DRV_USB_ISO_SHORT)
+				continue;
+
+			offset = stream->packets[index][packet].offset;
+			if (actual > stream->packets[index][packet].length)
+				actual = stream->packets[index][packet].length;
+
+			pos = usb_audio_ring_write(stream->ring, stream->ring_bytes, pos,
+			    buffer + offset, (uint32_t)actual);
+			total_actual += (uint32_t)actual;
 		}
 		if (total_actual > 0U)
 			usb_audio_advance_hw(stream, total_actual);
@@ -778,14 +912,20 @@ usb_audio_process_fb(
 		return;
 
 	actual = drv_usb_urb_actual_length(stream->fb_urb);
-	if (usb_audio_decode_feedback(stream->fb_buf, actual, stream->fb_nominal_q16, &q16) == 0)
+	if (usb_audio_decode_feedback(stream->fb_data, actual, stream->fb_nominal_q16, &q16) == 0)
 		stream->fb_rate_q16 = q16;
 	else
 		stream->fb_rate_q16 = stream->fb_nominal_q16;
 }
 
-/* Submits one zero-copy data URB pointing directly at the DMA ring. */
-static void
+/*
+ * Submits one data URB.  For playback, the next bytes of the ring are copied
+ * into the URB's buffer first; the ring position and the rate state move on
+ * only when the submit succeeded, so a failed one is tried again with the
+ * same data.  Returns 0 when it was submitted (or the stream is stopping),
+ * else the error.
+ */
+static int
 usb_audio_submit_urb(
 	struct usb_audio_stream *stream,
 	unsigned index)
@@ -793,15 +933,17 @@ usb_audio_submit_urb(
 	uint32_t pkt_bytes[USB_AUDIO_PACKETS_MAX];
 	uint32_t iso_offsets[USB_AUDIO_PACKETS_MAX];
 	uint32_t iso_lengths[USB_AUDIO_PACKETS_MAX];
+	struct uac_bresenham saved_bresenham;
+	uint32_t saved_accum;
 	uint32_t frame_bytes;
 	uint32_t frames;
-	uint32_t buf_offset;
-	uint32_t buf_length;
-	uint32_t total_ring_bytes;
+	uint32_t total;
 	uint32_t next_pos;
+	uint8_t *buffer;
 	unsigned long irq;
 	unsigned admitted;
 	unsigned packet;
+	const char *step;
 	int error;
 
 	admitted = 0U;
@@ -815,7 +957,11 @@ usb_audio_submit_urb(
 	spin_unlock_irqrestore(&stream->lock, irq);
 
 	if (admitted == 0U)
-		return;
+		return 0;
+
+	/* The rate state as it was, to take back if this submit does not happen. */
+	saved_bresenham = stream->bresenham;
+	saved_accum = stream->fb_accum_q16;
 
 	frame_bytes = (uint32_t)stream->active_alt->channels * stream->active_alt->subslot_size;
 	for (packet = 0U; packet < stream->packet_count; packet++) {
@@ -837,52 +983,48 @@ usb_audio_submit_urb(
 			pkt_bytes[packet] = frame_bytes;
 	}
 
-	buf_offset = 0U;
-	buf_length = 0U;
-	total_ring_bytes = 0U;
+	/* The packets one after another in the buffer; capture packets are one maximum apart. */
+	total = usb_audio_plan_packets(pkt_bytes, stream->packet_count, iso_offsets, iso_lengths);
+	buffer = stream->urb_bufs[index];
 	next_pos = stream->submit_pos;
-	usb_audio_plan_iso_urb(
-		stream->submit_pos,
-		stream->ring_bytes,
-		frame_bytes,
-		stream->packet_count,
-		pkt_bytes,
-		&buf_offset,
-		&buf_length,
-		iso_offsets,
-		iso_lengths,
-		&total_ring_bytes,
-		&next_pos);
 
-	kern_memset(stream->packets[index], 0, sizeof(stream->packets[index]));
-	for (packet = 0U; packet < stream->packet_count; packet++) {
-		stream->packets[index][packet].offset = iso_offsets[packet];
-		stream->packets[index][packet].length = iso_lengths[packet];
+	step = "plan";
+	error = EINVAL;
+	if (total != 0U && total <= stream->urb_bytes && buffer != NULL)
+		error = 0;
+
+	/* Playback: the next bytes of the ring, wherever the ring wraps, go into the buffer. */
+	if (error == 0 && stream->capture == 0U) {
+		next_pos = usb_audio_ring_read(stream->ring, stream->ring_bytes,
+		    stream->submit_pos, buffer, total);
 	}
 
-	error = drv_usb_urb_setup(
-		stream->urbs[index],
-		stream->ring + buf_offset,
-		buf_length,
-		0U,
-		0U,
-		usb_audio_urb_cb,
-		stream);
-	if (error != 0) {
-		kern_logf("usb-audio: %s: setup urb %u err=%d off=%u len=%u\n",
-		    stream->audio->tag, index, error, buf_offset, buf_length);
-	} else {
-		error = drv_usb_urb_setup_isochronous(stream->urbs[index], stream->packets[index], stream->packet_count);
-		if (error != 0) {
-			kern_logf("usb-audio: %s: iso urb %u err=%d pkts=%u len0=%u\n",
-			    stream->audio->tag, index, error, stream->packet_count, iso_lengths[0]);
-		} else {
-			error = drv_usb_urb_submit(stream->urbs[index]);
-			if (error != 0) {
-				kern_logf("usb-audio: %s: submit urb %u failed err=%d len=%u\n",
-				    stream->audio->tag, index, error, buf_length);
-			}
+	if (error == 0) {
+		kern_memset(stream->packets[index], 0, sizeof(stream->packets[index]));
+		for (packet = 0U; packet < stream->packet_count; packet++) {
+			stream->packets[index][packet].offset = iso_offsets[packet];
+			stream->packets[index][packet].length = iso_lengths[packet];
 		}
+
+		step = "setup";
+		error = drv_usb_urb_setup(
+			stream->urbs[index],
+			buffer,
+			total,
+			0U,
+			0U,
+			usb_audio_urb_cb,
+			stream);
+	}
+
+	if (error == 0) {
+		step = "iso setup";
+		error = drv_usb_urb_setup_isochronous(stream->urbs[index], stream->packets[index], stream->packet_count);
+	}
+
+	if (error == 0) {
+		step = "submit";
+		error = drv_usb_urb_submit(stream->urbs[index]);
 	}
 
 	irq = spin_lock_irqsave(&stream->lock);
@@ -890,17 +1032,33 @@ usb_audio_submit_urb(
 	if (error == 0) {
 		stream->submitted_mask |= (1U << index);
 		stream->submit_pos = next_pos;
+	} else {
+		/* The packets of this URB were not sent, so their frames are not spent. */
+		stream->bresenham = saved_bresenham;
+		stream->fb_accum_q16 = saved_accum;
 	}
 	stream->submitting--;
 
 	spin_unlock_irqrestore(&stream->lock, irq);
 
-	if (error == 0 && stream->capture == 0U && total_ring_bytes > 0U)
-		usb_audio_advance_hw(stream, total_ring_bytes);
+	if (error != 0) {
+		usb_audio_note_submit_error(stream, step, index, error);
+		return error;
+	}
+
+	if (stream->capture == 0U && total > 0U)
+		usb_audio_advance_hw(stream, total);
+
+	/* Succeeded: the URB is in flight. */
+	return 0;
 }
 
-/* Submits the feedback IN URB for an asynchronous OUT stream. */
-static void
+/*
+ * Submits the feedback IN URB for an asynchronous OUT stream.  Returns 0 when
+ * it was submitted (or there is nothing to submit, or the stream is
+ * stopping), else the error.
+ */
+static int
 usb_audio_submit_fb(
 	struct usb_audio_stream *stream)
 {
@@ -910,7 +1068,7 @@ usb_audio_submit_fb(
 	int error;
 
 	if (stream->fb_urb == NULL)
-		return;
+		return 0;
 
 	admitted = 0U;
 	irq = spin_lock_irqsave(&stream->lock);
@@ -923,7 +1081,7 @@ usb_audio_submit_fb(
 	spin_unlock_irqrestore(&stream->lock, irq);
 
 	if (admitted == 0U)
-		return;
+		return 0;
 
 	fb_len = (stream->audio->speed == DRV_USB_SPEED_FULL) ? 3U : 4U;
 	if (fb_len > stream->active_alt->sync_ep_max_packet && stream->active_alt->sync_ep_max_packet > 0U)
@@ -932,7 +1090,7 @@ usb_audio_submit_fb(
 	stream->packets[0][0].offset = 0U;
 	stream->packets[0][0].length = fb_len;
 
-	error = drv_usb_urb_setup(stream->fb_urb, stream->fb_buf, fb_len, DRV_USB_URB_SHORT_OK, 0U, usb_audio_fb_cb, stream);
+	error = drv_usb_urb_setup(stream->fb_urb, stream->fb_data, fb_len, DRV_USB_URB_SHORT_OK, 0U, usb_audio_fb_cb, stream);
 	if (error == 0)
 		error = drv_usb_urb_setup_isochronous(stream->fb_urb, &stream->packets[0][0], 1U);
 	if (error == 0)
@@ -945,6 +1103,33 @@ usb_audio_submit_fb(
 	stream->submitting--;
 
 	spin_unlock_irqrestore(&stream->lock, irq);
+
+	if (error != 0)
+		usb_audio_note_submit_error(stream, "feedback submit", 0U, error);
+
+	return error;
+}
+
+/*
+ * Counts a failed submit and logs it the first time and each time the count
+ * doubles, so a submit that keeps failing does not flood the log.
+ */
+static void
+usb_audio_note_submit_error(
+	struct usb_audio_stream *stream,
+	const char *what,
+	unsigned index,
+	int error)
+{
+	unsigned count;
+
+	stream->submit_errors++;
+	count = stream->submit_errors;
+	if ((count & (count - 1U)) != 0U)
+		return;
+
+	kern_logf("usb-audio: %s: %s of urb %u failed err=%d (failure %u)\n",
+	    stream->audio->tag, what, index, error, count);
 }
 
 /* Advances hw_pos and notifies the audio framework whenever a fragment completes. */
