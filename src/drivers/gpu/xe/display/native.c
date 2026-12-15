@@ -90,6 +90,7 @@
 #include "cx0.h"
 #include "de-regs.h"
 #include "dmc.h"
+#include "dp.h"
 #include "overlay.h"
 #include "pipe.h"
 #include "ports.h"
@@ -341,6 +342,25 @@
 #define XE_NATIVE_DPCD_RATE_COUNT	8U
 #define XE_NATIVE_DPCD_RATE_KHZ		20U
 
+/*
+ * The panel's cold light, second half: the lanes' count in the sink's lane
+ * setting, the bit of the transcoder A's ALPM control that enables it,
+ * the blocks of half the display buffer (the pipe's half of a split
+ * memory bus: two slices), the wait for the transcoder to run and a
+ * millisecond in microseconds.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/i915/display/
+ * intel_psr_regs.h (ALPM_CTL_ALPM_ENABLE), drm_dp_helper.h
+ * (DP_LANE_COUNT_MASK, DP_ENHANCED_FRAME_CAP), skl_watermark.c (the slices' 1024 blocks each) and
+ * intel_display.c (intel_enable_transcoder()).
+ */
+#define XE_NATIVE_DPCD_LANE_MASK	0x1fU
+#define XE_NATIVE_DPCD_ENHANCED		0x80U
+#define XE_NATIVE_ALPM_ENABLE		0x80000000U
+#define XE_NATIVE_HALF_BLOCKS		2048U
+#define XE_NATIVE_TRANS_START_US	100000U
+#define XE_NATIVE_US_PER_MS		1000U
+
 /* The bit of an AUX channel's control that asks for its power, and the DPCD the panel's sink is read at. */
 #define XE_NATIVE_AUX_POWER_REQUEST	0x00080000U
 #define XE_NATIVE_DPCD_CAPS		0x000U
@@ -580,6 +600,21 @@ static const uint32_t xe_native_fpq_head[] = {
 	0x5f180U
 };
 
+/*
+ * The source's side of the panel's link, for one cold light.
+ *
+ * It lives on the stack of the light's caller for as long as the light
+ * lasts: the PHY and the PLL the light made (the training's swing is set
+ * through them) and the native display the sink's DPCD is reached by.
+ * The training's operations get it as their context.
+ */
+struct xe_native_link {
+	struct xe_native *native;
+	struct xe_cx0 phy;
+	struct xe_cx0_pll pll;
+	unsigned enhanced;
+};
+
 static void xe_native_read(struct xe_de *de, unsigned pipe, struct xe_native_firmware *firmware);
 static void xe_native_read_more(struct xe_native *native);
 static void xe_native_read_rest(struct xe_native *native);
@@ -658,8 +693,24 @@ static unsigned xe_native_pps_cycle_ms(uint32_t control);
 static uint32_t xe_native_pps_units(uint32_t units, unsigned fallback_ms);
 static int xe_native_on_pps(struct xe_native *native);
 static uint32_t xe_native_sink_clock(const struct xe_native *native);
-static int xe_native_on_pll(struct xe_native *native);
+static int xe_native_on_pll(struct xe_native *native, struct xe_native_link *link);
 static void xe_native_on_undo(struct xe_native *native, int pll_tried);
+static void xe_native_on_sink(struct xe_native *native, struct xe_native_link *link);
+static int xe_native_on_link(struct xe_native *native, struct xe_native_link *link);
+static void xe_native_on_timing(struct xe_native *native);
+static void xe_native_on_scalers(struct xe_native *native);
+static void xe_native_on_color(struct xe_native *native);
+static void xe_native_on_buffers(struct xe_native *native);
+static void xe_native_on_vrr(struct xe_native *native);
+static int xe_native_on_transcoder(struct xe_native *native);
+static void xe_native_on_plane(struct xe_native *native);
+static void xe_native_on_state(struct xe_native *native);
+static void xe_native_on_undo_link(struct xe_native *native, unsigned running);
+static void xe_native_refresh_firmware(struct xe_native *native);
+static int xe_native_link_dpcd(void *context, int write, uint32_t address, uint8_t *data, unsigned count);
+static int xe_native_link_pattern(void *context, unsigned pattern);
+static int xe_native_link_levels(void *context, const uint8_t *lane_set, unsigned lanes);
+static void xe_native_link_delay(void *context, unsigned microseconds);
 static uint64_t xe_native_usec_lines(const struct xe_wm_pipe *pipe, uint64_t microseconds);
 static int xe_native_timing_matches(const struct gpu_display_timing *timing, uint64_t h_active, uint64_t h_sync_start, uint64_t h_sync_end, uint64_t h_total, uint64_t v_active, uint64_t v_sync_start, uint64_t v_sync_end, uint64_t v_total);
 static uint64_t xe_native_vertical_total(const struct gpu_display_timing *timing);
@@ -667,6 +718,19 @@ static uint32_t xe_native_blank_lines(uint64_t v_total, uint64_t v_active, uint3
 static int xe_native_refresh_in_range(const struct gpu_edid *edid, uint32_t refresh_millihz);
 static int xe_native_refresh_window(const struct xe_native_firmware *firmware, uint32_t vertical, uint32_t pixel_khz, struct xe_native_evade *evade);
 static int xe_native_same_timing(const struct gpu_display_timing *first, const struct gpu_display_timing *second);
+
+/*
+ * The source's side of the panel's link, for the sink's OUI, its power and
+ * the training: the DPCD over the panel's AUX channel, the patterns of
+ * transcoder A, the swing of port A's PHY, and sleeps.  The context is a
+ * struct xe_native_link.  The table never changes.
+ */
+static const struct xe_dp_train_ops xe_native_link_ops = {
+	xe_native_link_dpcd,
+	xe_native_link_pattern,
+	xe_native_link_levels,
+	xe_native_link_delay
+};
 
 /*
  * Takes the firmware's display over when the display version is driven
@@ -4192,8 +4256,27 @@ xe_native_timing_restore(
 	xe_native_wait_frames(native, 2U);
 
 	/* The firmware's refresh is the panel's. */
+	xe_native_refresh_firmware(native);
+}
+
+/*
+ * Makes the firmware's refresh the panel's: the refresh the transcoder
+ * runs and its rate, and the vertical total the two switch windows are
+ * planned for.  The registers are not written.
+ */
+static void
+xe_native_refresh_firmware(
+	struct xe_native *native)
+{
+	const struct xe_native_refresh *entry;
+
+	entry = &native->refreshes.modes[native->refreshes.firmware];
+
+	/* The refresh the transcoder runs. */
 	native->refresh_index = native->refreshes.firmware;
 	native->refresh_now = entry->refresh_millihz;
+
+	/* The windows follow the frame's length (a window that was not planned stays so). */
 	if (native->evade.vtotal != 0U)
 		native->evade.vtotal = (entry->vertical >> 16) + 1U;
 	if (native->planes_evade.vtotal != 0U)
@@ -5736,16 +5819,22 @@ drv_xe_native_light_off_cold(
 /*
  * Turns the panel on from cold.
  *
- * The first half: the pipe A well and the AUX channel, the display buffer's
- * box, the pipe's DMC, the panel's power, the PHY's PLL, the transcoder's
- * clock and its DDI function.  A step that fails takes the power it has
- * made back, and the first error is returned.  The caller holds the
- * lease mutex and the outputs' mutex.
+ * The pipe A well and the AUX channel, the display buffer's box, the
+ * pipe's DMC, the panel's power, the PHY's PLL, the transcoder's clock and
+ * its DDI function; the sink's OUI and power and the link's training; the
+ * transcoder's words, the scalers, the colors, the display buffer and
+ * the watermarks; the variable refresh timing generator's timing (stopped:
+ * the legacy timing generator makes the frames); the transcoder; the
+ * first plane on the firmware's framebuffer; and the native display's
+ * state as the firmware's.  A step that fails takes the power it has made
+ * back, and the first error is returned.  The light is the caller's.  The
+ * caller holds the lease mutex and the outputs' mutex.
  */
 int
 drv_xe_native_light_cold(
 	struct xe_device *device)
 {
+	struct xe_native_link link;
 	struct xe_native *native;
 	int error;
 
@@ -5757,6 +5846,10 @@ drv_xe_native_light_cold(
 	/* A lit panel is on already. */
 	if (native->lit != 0U)
 		return 0;
+
+	/* The link's PHY and PLL are made as the light goes on. */
+	kern_memset(&link, 0, sizeof(link));
+	link.native = native;
 
 	/* The sink's OUI the last power on wrote, and when, belong to that power on and not to this one. */
 	native->oui_written = 0U;
@@ -5794,7 +5887,7 @@ drv_xe_native_light_cold(
 	}
 
 	/* The PHY's PLL, with the settings the firmware ran or the table's. */
-	error = xe_native_on_pll(native);
+	error = xe_native_on_pll(native, &link);
 	if (error != 0) {
 		xe_native_on_undo(native, 1);
 		drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
@@ -5808,9 +5901,43 @@ drv_xe_native_light_cold(
 	drv_xe_de_write(&native->de, XE_NATIVE_DDI_FUNCTION2, native->firmware.ddi2);
 	drv_xe_pipe_transcoder_ddi_select(&native->de, 0U, native->firmware.ddi);
 
-	/* XXX p018-2d2 */
+	/* The sink's OUI, its power state and its ALPM setting; the wait after the OUI is the light's. */
+	xe_native_on_sink(native, &link);
+
+	/* The link: the port's transport, the buffer and the training. */
+	error = xe_native_on_link(native, &link);
+	if (error != 0) {
+		xe_native_on_undo_link(native, 0U);
+		drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
+		return error;
+	}
+
+	/* The transcoder's words as the firmware had them, the pipe's source, the scalers, the colors, the display buffer and the watermarks. */
+	xe_native_on_timing(native);
+	xe_native_on_scalers(native);
+	xe_native_on_color(native);
+	xe_native_on_buffers(native);
+
+	/* The DDI function with its enable, then the variable refresh timing generator's timing (its enable stays off). */
+	drv_xe_pipe_transcoder_ddi_enable(&native->de, 0U, native->firmware.ddi);
+	xe_native_on_vrr(native);
+
+	/* The transcoder runs. */
+	error = xe_native_on_transcoder(native);
+	if (error != 0) {
+		xe_native_on_undo_link(native, 1U);
+		drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
+		return error;
+	}
+
+	/* The first plane shows the firmware's framebuffer, and the display's state is the firmware's. */
+	xe_native_on_plane(native);
+	xe_native_on_state(native);
+
+	/* Succeeded: the panel is lit (its light is the caller's). */
+	kern_logf("xe: display: the panel lit from cold\n");
 	drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
-	return ENOSYS;
+	return 0;
 }
 
 /*
@@ -6666,10 +6793,9 @@ xe_native_sink_clock(
  */
 static int
 xe_native_on_pll(
-	struct xe_native *native)
+	struct xe_native *native,
+	struct xe_native_link *link)
 {
-	struct xe_cx0 phy;
-	struct xe_cx0_pll pll;
 	uint32_t clock_khz;
 	unsigned reversal;
 	int error;
@@ -6678,7 +6804,7 @@ xe_native_on_pll(
 	reversal = 0U;
 	if ((native->firmware.port_buf[0] & XE_NATIVE_PORT_REVERSAL) != 0U)
 		reversal = 1U;
-	error = drv_xe_cx0_init(&phy, &native->de, XE_PORT_A, XE_CX0_BOTH_LANES, reversal);
+	error = drv_xe_cx0_init(&link->phy, &native->de, XE_PORT_A, XE_CX0_BOTH_LANES, reversal);
 	if (error != 0) {
 		kern_logf("xe: display: the PHY is not available for the power on (%d)\n", error);
 		return error;
@@ -6687,27 +6813,27 @@ xe_native_on_pll(
 	/* The PLL's settings: the firmware's when they were read and the rate they run at is known. */
 	clock_khz = xe_native_sink_clock(native);
 	if (native->firmware.c10_read != 0U && clock_khz != 0U) {
-		kern_memset(&pll, 0, sizeof(pll));
-		pll.c10 = 1U;
-		pll.signal = XE_CX0_DP;
-		pll.clock_khz = clock_khz;
-		pll.c10_pll = native->firmware.c10;
-		pll.c10_pll.clock_khz = clock_khz;
+		kern_memset(&link->pll, 0, sizeof(link->pll));
+		link->pll.c10 = 1U;
+		link->pll.signal = XE_CX0_DP;
+		link->pll.clock_khz = clock_khz;
+		link->pll.c10_pll = native->firmware.c10;
+		link->pll.c10_pll.clock_khz = clock_khz;
 		if ((native->firmware.port_clock & XE_NATIVE_PORT_SSC_PLLB) != 0U)
-			pll.ssc = 1U;
+			link->pll.ssc = 1U;
 	} else {
 		kern_logf("xe: display: the firmware's PLL is not used (read %u, rate %u kHz): the table's for %u kHz without spread spectrum\n",
 		    native->firmware.c10_read,
 		    (unsigned)clock_khz,
 		    (unsigned)XE_NATIVE_FALLBACK_CLOCK_KHZ);
-		error = drv_xe_cx0_pll_find(1U, XE_CX0_DP, XE_NATIVE_FALLBACK_CLOCK_KHZ, &pll);
+		error = drv_xe_cx0_pll_find(1U, XE_CX0_DP, XE_NATIVE_FALLBACK_CLOCK_KHZ, &link->pll);
 		if (error != 0)
 			return error;
-		pll.ssc = 0U;
+		link->pll.ssc = 0U;
 	}
 
 	/* The PLL on, on the four lanes of the panel's link. */
-	error = drv_xe_cx0_enable(&phy, &pll, XE_NATIVE_LINK_LANES);
+	error = drv_xe_cx0_enable(&link->phy, &link->pll, XE_NATIVE_LINK_LANES);
 	if (error != 0)
 		return error;
 
@@ -6734,4 +6860,517 @@ xe_native_on_undo(
 
 	/* The pipe's own power. */
 	xe_native_off_well(native);
+}
+
+/*
+ * ==== The panel's cold light, second half (static steps) ====
+ */
+
+/* Reads or writes the sink's DPCD over the panel's AUX channel (the link's dpcd). */
+static int
+xe_native_link_dpcd(
+	void *context,
+	int write,
+	uint32_t address,
+	uint8_t *data,
+	unsigned count)
+{
+	struct xe_native_link *link;
+
+	link = context;
+
+	/* Succeeded or not, the transfer's answer. */
+	return drv_xe_aux_dpcd(&link->native->aux, write, address, data, count);
+}
+
+/* Sets the pattern transcoder A sends (the link's pattern). */
+static int
+xe_native_link_pattern(
+	void *context,
+	unsigned pattern)
+{
+	struct xe_native_link *link;
+
+	link = context;
+
+	/* The pattern, with the sink's framing. */
+	drv_xe_pipe_transcoder_dp_pattern(&link->native->de, 0U, pattern, link->enhanced);
+
+	/* Succeeded: the port sends it. */
+	return 0;
+}
+
+/* Sets each lane's swing and pre-emphasis on port A's PHY (the link's levels). */
+static int
+xe_native_link_levels(
+	void *context,
+	const uint8_t *lane_set,
+	unsigned lanes)
+{
+	struct xe_native_link *link;
+
+	link = context;
+
+	/* Succeeded or not, the PHY's answer. */
+	return drv_xe_cx0_levels(&link->phy, &link->pll, lane_set, lanes);
+}
+
+/* Waits at least a number of microseconds, in whole scheduler ticks (the link's delay_us). */
+static void
+xe_native_link_delay(
+	void *context,
+	unsigned microseconds)
+{
+	uint64_t ticks;
+
+	UNUSED_PARAMETER(context);
+
+	/* At least one tick. */
+	ticks = kern_ms_to_ticks((microseconds + XE_NATIVE_US_PER_MS - 1U) / XE_NATIVE_US_PER_MS);
+	if (ticks == 0U)
+		ticks = 1U;
+	sched_sleep(sched_ticks() + ticks);
+}
+
+/*
+ * Wakes the sink and tells it what the firmware had told it: the source's
+ * OUI first (the time it was written at is kept for the wait before the
+ * light, which is not made here), then its power state D0, then its ALPM
+ * setting.  A transfer that fails is logged and the light goes on: the
+ * training finds a sink that does not answer.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_dp_set_power(): the
+ * source OUI before the sink's D0, intel_dp_init_source_oui()).
+ */
+static void
+xe_native_on_sink(
+	struct xe_native *native,
+	struct xe_native_link *link)
+{
+	uint8_t alpm;
+	unsigned written;
+	int error;
+
+	/* The OUI, written unless the sink holds it; the time of a write starts the wait before the light. */
+	written = 0U;
+	error = drv_xe_dp_source_oui(&xe_native_link_ops, link, &written);
+	if (written != 0U) {
+		native->oui_written = 1U;
+		native->oui_tick = sched_ticks();
+	}
+	if (error != 0)
+		kern_logf("xe: display: the sink's source OUI could not be written (%d)\n", error);
+
+	/* The sink's power state D0, tried three times. */
+	error = drv_xe_dp_sink_power(&xe_native_link_ops, link, 1);
+	if (error != 0)
+		kern_logf("xe: display: the sink did not take D0 (%d)\n", error);
+
+	/* A sink the takeover did not read has no setting to give back. */
+	if (native->firmware.dpcd_read == 0U)
+		return;
+
+	/* The ALPM setting the sink had. */
+	alpm = native->firmware.dpcd_alpm;
+	error = xe_native_link_dpcd(link, 1, XE_NATIVE_DPCD_ALPM, &alpm, 1U);
+	if (error != 0)
+		kern_logf("xe: display: the sink's ALPM setting could not be written (%d)\n", error);
+
+	/* The transcoder's own ALPM control, only when the firmware had it enabled. */
+	if ((native->firmware.alpm & XE_NATIVE_ALPM_ENABLE) != 0U)
+		drv_xe_de_write(&native->de, XE_NATIVE_ALPM, native->firmware.alpm);
+}
+
+/*
+ * Trains the panel's link at the rate and lanes the firmware used: the
+ * transport on pattern 1, the lowest swing, the DDI buffer, then the
+ * sink's link set (the rate by its table index, as the sink's own table
+ * says), clock recovery and channel equalization, and the sink's training
+ * ended.  Returns 0, EIO when the sink's DPCD was not read, names no such
+ * rate or the training failed, or the error of a step.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp_link_training.c
+ * (intel_dp_start_link_train(), intel_dp_link_training_set_bw(): the
+ * lanes, then the rate select of an eDP sink) and intel_ddi.c
+ * (mtl_ddi_prepare_link_retrain(), intel_ddi_buf_enable()).
+ */
+static int
+xe_native_on_link(
+	struct xe_native *native,
+	struct xe_native_link *link)
+{
+	struct xe_dp_sink sink;
+	struct xe_dp_link plan;
+	uint8_t lane_set[XE_DP_LANES_MAX];
+	uint32_t clock_khz;
+	unsigned index;
+	int error;
+
+	/* Without the sink's DPCD no rate or lane is known. */
+	if (native->firmware.dpcd_read == 0U) {
+		kern_logf("xe: display: the sink's DPCD was not read at the start; the link cannot be trained\n");
+		return EIO;
+	}
+
+	/* The sink as the takeover read it. */
+	error = drv_xe_dp_sink_parse_edp(native->firmware.dpcd_caps, native->firmware.dpcd_rates, &sink);
+	if (error != 0) {
+		kern_logf("xe: display: the sink's capabilities do not make sense (%d)\n", error);
+		return error;
+	}
+
+	/* The framing the firmware set, which the training writes again. */
+	sink.enhanced_framing = 0U;
+	if ((native->firmware.dpcd_lanes & XE_NATIVE_DPCD_ENHANCED) != 0U)
+		sink.enhanced_framing = 1U;
+	link->enhanced = sink.enhanced_framing;
+
+	/* The rate: the table's entry the firmware's rate select names, the one the PLL runs at. */
+	index = native->firmware.dpcd_rate_select;
+	clock_khz = xe_native_sink_clock(native);
+	if (index >= sink.edp_rate_count || clock_khz == 0U || sink.edp_rates_khz[index] != clock_khz) {
+		kern_logf("xe: display: the rate select %u names no rate the sink's table gives (%u entries)\n", index, sink.edp_rate_count);
+		return EIO;
+	}
+
+	/* The link: the firmware's lanes, the rate by its index in the table plus one. */
+	kern_memset(&plan, 0, sizeof(plan));
+	plan.rate_khz = clock_khz;
+	plan.lanes = native->firmware.dpcd_lanes & XE_NATIVE_DPCD_LANE_MASK;
+	plan.rate_select = index + 1U;
+	if (plan.lanes == 0U || plan.lanes > XE_DP_LANES_MAX) {
+		kern_logf("xe: display: the sink's lane setting 0x%02x names no lanes\n", (unsigned)native->firmware.dpcd_lanes);
+		return EIO;
+	}
+
+	/* The transport on pattern 1 and the lowest swing, then the DDI buffer as the firmware had it. */
+	drv_xe_pipe_transcoder_dp_pattern(&native->de, 0U, XE_DP_PATTERN_1, link->enhanced);
+	kern_memset(lane_set, 0, sizeof(lane_set));
+	error = drv_xe_cx0_levels(&link->phy, &link->pll, lane_set, plan.lanes);
+	if (error != 0)
+		return error;
+	error = drv_xe_pipe_ddi_buffer_on(&native->de, XE_PORT_A, native->firmware.port_buf[0], native->firmware.ddi_buf);
+	if (error != 0)
+		return error;
+
+	/* The training. */
+	error = drv_xe_dp_train(&xe_native_link_ops, link, &sink, &plan, lane_set);
+	if (error != 0) {
+		kern_logf("xe: display: the link did not train (%d)\n", error);
+		return error;
+	}
+
+	/* The stream's pixels in place of the pattern, and the sink's training ended. */
+	error = drv_xe_dp_train_end(&xe_native_link_ops, link);
+	if (error != 0)
+		kern_logf("xe: display: the sink's training could not be ended (%d)\n", error);
+
+	/* Succeeded: the link carries the stream. */
+	return 0;
+}
+
+/*
+ * Writes the words of the transcoder the firmware had that its power off
+ * lost: the stream's MSA, the pipe's source and misc words, the data and
+ * link M/N, the timing, and the transcoder's configuration without its
+ * enable.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display.c (hsw_crtc_enable(),
+ * intel_set_transcoder_timings(), hsw_set_transconf(), intel_cpu_transcoder_set_m1_n1()).
+ */
+static void
+xe_native_on_timing(
+	struct xe_native *native)
+{
+	/* The stream's MSA. */
+	drv_xe_de_write(&native->de, XE_NATIVE_MSA, native->firmware.msa);
+
+	/* The pipe's source and its misc words. */
+	drv_xe_de_write(&native->de, XE_DE_PIPE_SOURCE, native->firmware.source);
+	drv_xe_de_write(&native->de, XE_NATIVE_PIPE_MISC, native->firmware.pipe_misc);
+	drv_xe_de_write(&native->de, XE_NATIVE_PIPE_MISC2, native->firmware.pipe_misc2);
+
+	/* The data M/N, then the link M/N (the transcoder has no second pair). */
+	drv_xe_de_write(&native->de, XE_NATIVE_DATA_M, native->firmware.m_n[0]);
+	drv_xe_de_write(&native->de, XE_NATIVE_DATA_N, native->firmware.m_n[1]);
+	drv_xe_de_write(&native->de, XE_NATIVE_LINK_M, native->firmware.m_n[2]);
+	drv_xe_de_write(&native->de, XE_NATIVE_LINK_N, native->firmware.m_n[3]);
+
+	/* The horizontal timing, then the vertical. */
+	drv_xe_de_write(&native->de, XE_DE_HORIZONTAL_TOTAL, native->firmware.horizontal);
+	drv_xe_de_write(&native->de, XE_NATIVE_HBLANK, native->firmware.hblank);
+	drv_xe_de_write(&native->de, XE_DE_HORIZONTAL_SYNC, native->firmware.hsync);
+	drv_xe_de_write(&native->de, XE_DE_VERTICAL_TOTAL, native->firmware.vertical);
+	drv_xe_de_write(&native->de, XE_DE_VERTICAL_BLANK, native->firmware.vblank);
+	drv_xe_de_write(&native->de, XE_DE_VERTICAL_SYNC, native->firmware.vsync);
+
+	/* The context latency, the multiplier and the transcoder's chicken bits. */
+	drv_xe_de_write(&native->de, XE_DE_CONTEXT_LATENCY, native->firmware.context_latency);
+	drv_xe_de_write(&native->de, XE_NATIVE_MULT, native->firmware.mult);
+	drv_xe_de_write(&native->de, XE_NATIVE_CHICKEN_TRANS, native->firmware.chicken_trans);
+
+	/* The transcoder's configuration without its enable and its state. */
+	drv_xe_de_write(&native->de, XE_DE_TRANSCODER_CONFIG, native->firmware.transconf & ~(XE_DE_TRANSCODER_ENABLE | XE_NATIVE_TRANS_RUNNING));
+}
+
+/*
+ * Writes the scalers the firmware had on: the phases, the position and
+ * the control, then the size, which arms them.  A scaler that was off is
+ * left as the power loss left it.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_scaler.c (skl_program_scaler()).
+ */
+static void
+xe_native_on_scalers(
+	struct xe_native *native)
+{
+	unsigned index;
+
+	/* Each scaler the firmware had on. */
+	for (index = 0U; index < XE_NATIVE_SCALERS; index++) {
+		if ((native->firmware.scaler_control[index] & XE_DE_SCALER_ENABLE) == 0U)
+			continue;
+		drv_xe_de_write(&native->de, XE_DE_SCALER_VPHASE + xe_native_scaler_at(native, index), native->firmware.scaler_vphase[index]);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_HPHASE + xe_native_scaler_at(native, index), native->firmware.scaler_hphase[index]);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_POSITION + xe_native_scaler_at(native, index), native->firmware.scaler_position[index]);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_CONTROL + xe_native_scaler_at(native, index), native->firmware.scaler_control[index]);
+		drv_xe_de_write(&native->de, XE_DE_SCALER_SIZE + xe_native_scaler_at(native, index), native->firmware.scaler_size[index]);
+	}
+}
+
+/*
+ * Writes the pipe's color words as the firmware had them: the gamma and
+ * the CSC modes and the bottom color.  The look-up table's entries and the
+ * CSC's coefficients are not kept; a firmware that ran either on would
+ * need them.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_color.c (intel_color_modeset()).
+ */
+static void
+xe_native_on_color(
+	struct xe_native *native)
+{
+	/* The gamma mode, the CSC mode and the bottom color. */
+	drv_xe_de_write(&native->de, XE_NATIVE_GAMMA_MODE, native->firmware.gamma_mode);
+	drv_xe_de_write(&native->de, XE_NATIVE_CSC_MODE, native->firmware.csc_mode);
+	drv_xe_de_write(&native->de, XE_NATIVE_BOTTOM_COLOR, native->firmware.bottom);
+}
+
+/*
+ * Writes the line time, the pipe's chicken bits, the first plane's and
+ * the cursor's part of the display buffer, and their watermarks, as the
+ * start left them: the buffer ranges first, then the first plane's nine
+ * watermark words, then the cursor's.  A joined memory bus takes the
+ * words as they are.  A split bus (read now: the bus stays split after a
+ * second pipe's light) takes the ranges the split plans in the pipe's
+ * half, and the first plane's words turned off where its smaller part
+ * cannot hold them.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (skl_write_plane_wm()) and skl_watermark.c (skl_crtc_allocate_ddb()).
+ */
+static void
+xe_native_on_buffers(
+	struct xe_native *native)
+{
+	struct xe_dbuf_split split;
+	uint32_t plane_buffer;
+	uint32_t cursor_buffer;
+	uint32_t blocks;
+	unsigned index;
+	int fit;
+	int error;
+
+	/* The line time and the pipe's chicken bits. */
+	drv_xe_de_write(&native->de, XE_NATIVE_LINETIME, native->firmware.linetime);
+	drv_xe_de_write(&native->de, XE_NATIVE_PIPE_CHICKEN, native->firmware.pipe_chicken);
+
+	/* A joined bus keeps the start's ranges and words. */
+	plane_buffer = native->rest.plane_buf;
+	cursor_buffer = native->rest.cursor_buf;
+	blocks = 0U;
+	fit = 0;
+
+	/* A split bus gives the pipe half: the ranges the split plans, and the first plane's words fitted to its part. */
+	if ((drv_xe_de_read(&native->de, XE_NATIVE_MBUS_CONTROL) & XE_NATIVE_MBUS_JOIN) == 0U) {
+		kern_memset(&split, 0, sizeof(split));
+		split.plane_before = native->rest.plane_buf;
+		split.cursor_before = native->rest.cursor_buf;
+		error = drv_xe_pipe_split_plan(&split, XE_NATIVE_HALF_BLOCKS);
+		if (error == 0) {
+			plane_buffer = split.plane_after;
+			cursor_buffer = split.cursor_after;
+			blocks = ((plane_buffer & XE_DE_BUFFER_END_MASK) >> XE_DE_BUFFER_END_SHIFT) + 1U - (plane_buffer & XE_DE_BUFFER_START_MASK);
+			fit = 1;
+		} else {
+			kern_logf("xe: display: the planes do not fit half the display buffer (plane 0x%08x, cursor 0x%08x); the joined bus's ranges are written\n",
+			    (unsigned)native->rest.plane_buf,
+			    (unsigned)native->rest.cursor_buf);
+		}
+	}
+
+	/* The ranges first: a watermark is meaningful for its range. */
+	drv_xe_de_write(&native->de, XE_DE_PLANE_BUFFER + native->plane_offset, plane_buffer);
+	drv_xe_de_write(&native->de, XE_DE_CURSOR_BUFFER + native->plane_offset, cursor_buffer);
+
+	/* The first plane's watermark words, each turned off when a split's smaller part cannot hold it. */
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++) {
+		if (fit != 0)
+			drv_xe_de_write(&native->de, xe_native_wm_register(index) + native->plane_offset, drv_xe_wm_fit_word(native->rest.plane_wm[index], blocks));
+		else
+			drv_xe_de_write(&native->de, xe_native_wm_register(index) + native->plane_offset, native->rest.plane_wm[index]);
+	}
+
+	/* The cursor's watermark words. */
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++)
+		drv_xe_de_write(&native->de, xe_native_cursor_wm_register(index) + native->plane_offset, native->rest.cursor_wm[index]);
+}
+
+/*
+ * Writes the variable refresh timing generator's timing: the minimum,
+ * the maximum and the flip line as the firmware had them, the control
+ * with the flip line and the guardband (the enable, which Linux's
+ * generator of a display after 13 does not keep in its control word's
+ * other bits, stays off: the legacy timing generator makes the frames),
+ * the vertical sync and the EMP's transmission line.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_vrr.c
+ * (intel_vrr_set_transcoder_timings(), trans_vrr_ctl()).
+ */
+static void
+xe_native_on_vrr(
+	struct xe_native *native)
+{
+	/* The minimum, the maximum and the flip line. */
+	drv_xe_de_write(&native->de, XE_DE_VRR_VMIN, native->firmware.vrr_vmin);
+	drv_xe_de_write(&native->de, XE_DE_VRR_VMAX, native->firmware.vrr_vmax);
+	drv_xe_de_write(&native->de, XE_DE_VRR_FLIPLINE, native->firmware.vrr_flipline);
+
+	/* The control: the flip line and the guardband, no enable and no other bit of the firmware's word. */
+	drv_xe_de_write(&native->de, XE_DE_VRR_CONTROL, XE_DE_VRR_FLIP_LINE_ENABLE | (native->firmware.vrr_control & XE_NATIVE_VRR_GUARDBAND_MASK));
+
+	/* The vertical sync and the EMP's transmission line. */
+	drv_xe_de_write(&native->de, XE_NATIVE_VRR_VSYNC, native->firmware.vrr_vsync);
+	drv_xe_de_write(&native->de, XE_NATIVE_EMP_SDP, native->firmware.emp_sdp);
+}
+
+/*
+ * Turns the transcoder on: its configuration as the firmware had it with
+ * its enable, and the wait for its state to say it runs.  Returns 0, or
+ * ETIMEDOUT.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display.c (intel_enable_transcoder()).
+ */
+static int
+xe_native_on_transcoder(
+	struct xe_native *native)
+{
+	uint32_t last;
+	int error;
+
+	/* The configuration with its enable. */
+	drv_xe_de_write(&native->de, XE_DE_TRANSCODER_CONFIG, (native->firmware.transconf & ~XE_NATIVE_TRANS_RUNNING) | XE_DE_TRANSCODER_ENABLE);
+
+	/* The transcoder runs when its state is set. */
+	last = 0U;
+	error = drv_xe_de_wait(&native->de, XE_DE_TRANSCODER_CONFIG, XE_NATIVE_TRANS_RUNNING, XE_NATIVE_TRANS_RUNNING, XE_NATIVE_TRANS_START_US, &last);
+	if (error != 0) {
+		kern_logf("xe: display: the transcoder did not run (0x%08x)\n", (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: the transcoder runs. */
+	return 0;
+}
+
+/*
+ * Turns the first plane on over the firmware's framebuffer: its position,
+ * size, offset and color control, then the layout and the surface that
+ * the end of a lease writes, and a wait for the surface to be scanned
+ * out.  A surface that does not latch is logged: the pipe runs and the
+ * next frame shows it.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_universal_plane.c
+ * (icl_plane_update_noarm(), icl_plane_update_arm()).
+ */
+static void
+xe_native_on_plane(
+	struct xe_native *native)
+{
+	int error;
+
+	/* The plane's place, size, offset and color control. */
+	drv_xe_de_write(&native->de, XE_DE_PLANE_POSITION + native->plane_offset, native->firmware.position);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_SIZE + native->plane_offset, native->firmware.size);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_OFFSET + native->plane_offset, native->firmware.offset);
+	drv_xe_de_write(&native->de, XE_DE_PLANE_COLOR + native->plane_offset, native->firmware.plane_color);
+
+	/* The firmware's layout and surface, the surface last. */
+	xe_native_restore_plane(native);
+
+	/* The surface is scanned out at the next frame. */
+	error = xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
+	if (error != 0)
+		kern_logf("xe: display: the first plane's surface did not latch (%d)\n", error);
+}
+
+/*
+ * Makes the native display's state the firmware's, as after the firmware's
+ * timing was put back: its refresh, the pipe unswitched, no underrun watch
+ * pending, the generator off when the firmware ran it at one fixed refresh
+ * (the legacy timing generator makes the frames), and the panel lit.
+ */
+static void
+xe_native_on_state(
+	struct xe_native *native)
+{
+	/* The firmware's refresh and the windows' vertical total, when the panel has a list of refreshes (without one nothing could have changed them). */
+	if (native->refreshes.count != 0U)
+		xe_native_refresh_firmware(native);
+
+	/* The pipe shows the firmware's source. */
+	native->panel_mode = 0U;
+
+	/* The generator stays off only when the firmware ran it at one fixed refresh: the end of the lease starts it again. */
+	native->vrr_off = 0U;
+	if (native->vrr_fixed != 0)
+		native->vrr_off = 1U;
+
+	/* No watch for an underrun is pending: it begins with the next operation. */
+	native->underrun_pending = 0U;
+
+	/* The pipe, the port and the panel's power are on. */
+	native->lit = 1U;
+}
+
+/*
+ * Takes back what a failed power on made after the link's buffer: the
+ * transcoder when it was enabled, the DDI function, the buffer and the
+ * transport, the clock select, and then what the first half made.
+ */
+static void
+xe_native_on_undo_link(
+	struct xe_native *native,
+	unsigned running)
+{
+	/* The transcoder first, when its enable was written. */
+	if (running != 0U)
+		(void)xe_native_off_transcoder(native);
+
+	/* The DDI function, then the buffer and the transport and the clock select, as in the power off. */
+	xe_native_off_ddi_function(native);
+	drv_xe_pipe_transcoder_buffer_off(&native->de, 0U, XE_PORT_A);
+	drv_xe_pipe_transcoder_clock(&native->de, 0U, XE_PORT_A, 0);
+
+	/* The panel's power, the PLL, the pipe's DMC, the channel and the well. */
+	xe_native_on_undo(native, 1);
 }
