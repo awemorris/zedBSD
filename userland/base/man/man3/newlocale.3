@@ -53,10 +53,44 @@ of 0, the result is
 locale);
 with
 .BR LC_ALL_MASK ,
-it is the locale found for
-.I name
-itself, a static object that need not be freed.
+or when the six categories come out as the same locale, it is the locale found
+for that name, a static object that need not be freed.
 In the other cases a new object is allocated.
+Its name, which
+.BR getlocalename_l (3)
+returns for
+.BR LC_ALL ,
+is the composite of the six names of its categories, as for
+.BR setlocale (3).
+.PP
+If
+.I name
+is the empty string, the locale of each category in
+.I mask
+is taken from the environment as for
+.BR setlocale (3)
+with the empty string:
+.BR LC_ALL ,
+the variable of the category
+.RB ( LC_CTYPE ,
+.BR LC_NUMERIC ,
+.BR LC_TIME ,
+.BR LC_COLLATE ,
+.B LC_MONETARY
+or
+.BR LC_MESSAGES ),
+.BR LANG ,
+then
+.BR C .
+Only the variables of the categories in
+.I mask
+are read, so with a
+.I mask
+of 0 nothing is read.
+All of them are resolved before the object is made; if one cannot be resolved,
+.B newlocale
+fails with
+.BR ENOENT .
 .I base
 is neither freed nor changed; the caller frees it separately.
 .PP
@@ -135,6 +169,8 @@ is
 .B newlocale
 cannot resolve
 .IR name ,
+or, for the empty string, the name that the environment gives for a category in
+.IR mask ,
 or the program runs with the privilege of another user (see
 .BR issetugid (2))
 and

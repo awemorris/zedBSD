@@ -36,13 +36,13 @@ A variable is `supported` when its name appears as a string in `src/libc`, the s
 | `IFS` | supported | P | referenced in sh |
 | `LANG` | supported | P | referenced in catalog.c, i18n, locale, locale.c, sh, ssh |
 | `LANGUAGE` | supported | P | read by the gettext family, not used when the locale of the category is C or POSIX (`src/libc/locale.c`) |
-| `LC_ALL` | supported | P | referenced in i18n, locale, locale.c, sh |
-| `LC_COLLATE` | supported | P | referenced in locale, localedef |
-| `LC_CTYPE` | supported | P | referenced in locale, localedef, sh |
-| `LC_MESSAGES` | supported | P | referenced in i18n, locale, localedef |
-| `LC_MONETARY` | supported | P | referenced in locale, localedef |
-| `LC_NUMERIC` | supported | P | referenced in locale, localedef |
-| `LC_TIME` | supported | P | referenced in locale, localedef |
+| `LC_ALL` | supported | P | referenced in i18n, locale, locale.c, sh; read first by `setlocale` and `newlocale` for the empty name |
+| `LC_COLLATE` | supported | P | referenced in locale, localedef; read by `setlocale` and `newlocale` for the empty name after `LC_ALL` and before `LANG` (`src/libc/locale.c`, BUG-882) |
+| `LC_CTYPE` | supported | P | referenced in locale, localedef, sh; read by `setlocale` and `newlocale` for the empty name after `LC_ALL` and before `LANG` (`src/libc/locale.c`, BUG-882) |
+| `LC_MESSAGES` | supported | P | referenced in i18n, locale, localedef; read by `setlocale` and `newlocale` for the empty name after `LC_ALL` and before `LANG` (`src/libc/locale.c`, BUG-882) |
+| `LC_MONETARY` | supported | P | referenced in locale, localedef; read by `setlocale` and `newlocale` for the empty name after `LC_ALL` and before `LANG` (`src/libc/locale.c`, BUG-882) |
+| `LC_NUMERIC` | supported | P | referenced in locale, localedef; read by `setlocale` and `newlocale` for the empty name after `LC_ALL` and before `LANG` (`src/libc/locale.c`, BUG-882) |
+| `LC_TIME` | supported | P | referenced in locale, localedef; read by `setlocale` and `newlocale` for the empty name after `LC_ALL` and before `LANG` (`src/libc/locale.c`, BUG-882) |
 | `LDFLAGS` | missing | P | no reference in the tree |
 | `LEX` | n/a | P | used by lex, which is not a utility of this system |
 | `LFLAGS` | n/a | P | used by lex, which is not a utility of this system |
