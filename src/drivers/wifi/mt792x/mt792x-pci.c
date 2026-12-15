@@ -340,6 +340,7 @@ drv_pci_mt792x_devices_ready(void)
 	}
 
 	thread->detached = 1;
+	thread_start(thread);
 }
 
 /*
