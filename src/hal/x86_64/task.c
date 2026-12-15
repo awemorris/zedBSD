@@ -2036,6 +2036,15 @@ debug_point_field(
 	}
 
 	/*
+	 * A point stays in the low canonical half.  The debug registers
+	 * match at any privilege level, and a non-canonical address is
+	 * not loadable, so an address above that half would trap the
+	 * kernel itself.
+	 */
+	if (!amd64_user_address_valid(point->address))
+		return -1;
+
+	/*
 	 * An instruction point covers the one instruction at the address.
 	 * A data point covers one, two, four or eight bytes, and the
 	 * address is a multiple of that length.
