@@ -77,8 +77,10 @@ kwl_import_adopt(
 		return status;
 	}
 
-	/* Succeeded: the buffer can be drawn in window mode. */
+	/* Succeeded: the buffer can be drawn in window mode, and keeps its size without the image. */
 	buffer->import = import;
+	buffer->gpu_width = width;
+	buffer->gpu_height = height;
 	return VK_SUCCESS;
 }
 
@@ -142,6 +144,8 @@ kwl_import_destroy_with(
 	/* The Vulkan objects let go, then the record. */
 	if (compose != NULL)
 		import_let_go(compose, buffer->import);
+
+	/* The buffer's size (gpu_width, gpu_height) stays: it is still a buffer of that size. */
 
 	/* Retires the buffer-owned record after its Vulkan objects are released. */
 	free(buffer->import);

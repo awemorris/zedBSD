@@ -588,6 +588,13 @@ struct kwl_object {
 	uint64_t commit_order;
 	/* A buffer's Vulkan image for window mode. */
 	struct kwl_import *import;
+	/*
+	 * A GPU buffer's size, kept when its image is let go (a GPU loss,
+	 * gpu-lost.c) so that a window showing it keeps its size.  It is 0
+	 * for a buffer that was never imported.
+	 */
+	uint32_t gpu_width;
+	uint32_t gpu_height;
 	/* Scanout-capable GPU buffer metadata and duplicated fd for hardware overlay import. */
 	int scanout_fd;
 	unsigned has_scanout_desc;

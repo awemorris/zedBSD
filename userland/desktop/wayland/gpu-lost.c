@@ -184,7 +184,8 @@ kwl_gpu_lost_check(
  * LOST_PENDING.  The frame in flight finishes first (its fence reports the
  * loss at once), then each client's images go, then the compositor's own
  * state with its Vulkan instance.  The clients' buffers stay as buffers
- * without an image; a wl_shm surface is copied again when the GPU is back.
+ * without an image, keeping their size (kwl_buffer_size); a wl_shm
+ * surface is copied again when the GPU is back.
  * The state is RELEASED when it returns, and every window is configured
  * again so that its client draws and finds its own GPU lost.
  */
