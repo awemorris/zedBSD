@@ -53,7 +53,7 @@ Many functions that are Base carry a few XSI-marked sentences. They were collect
 | `SIGXFSZ` when a write, `truncate`, `ftruncate`, `posix_fallocate` exceeds `RLIMIT_FSIZE`; `SIGXCPU` when `RLIMIT_CPU` is exceeded | supported | R | `src/kern/syscall.c` raises `SIGXFSZ`; `src/kern/proc/resource.c` raises `SIGXCPU` once per second |
 | `NLSPATH` in `catopen` and the `gettext` family | supported | R | `src/libc/catalog.c` reads `NLSPATH` |
 | `NLSPATH` for the messages of every utility | partial | R | only the `gettext` command uses message catalogs; the other utilities print English messages. Translated catalogs for the utilities are not planned (`catopen`, `catgets` and `gencat` are present) |
-| `exec`: alternate stack cleared, `ST_NOSUID` filesystems give no set-id privilege, mapped shared memory not inherited | supported | R | `src/kern/proc/signal.c` clears the alternate stack; `src/kern/exec.c` honors `MNT_NOSUID` |
+| `exec`: alternate stack cleared, `ST_NOSUID` filesystems give no set-id privilege, mapped shared memory not inherited | supported | R | `src/kern/proc/signal.c` clears the alternate stack; `src/kern/exec/exec.c` honors `MNT_NOSUID` |
 | `exec`: the nice value is kept | supported | P | the process record keeps `nice_value`; not run |
 | `fork` and `_Exit`: `semadj` values cleared and applied | supported | R | `src/kern/ipc/sysv-ipc.c`: the undo records belong to the process that made them, so a forked child starts with none, and a process's records are applied when it ends (kept across `exec`) |
 | `fork`: interval timers reset in the child | not examined | - | not read in this survey |

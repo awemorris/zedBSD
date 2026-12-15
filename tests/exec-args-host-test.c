@@ -23,7 +23,7 @@
  * Build and run from the top of the tree (LP64 user, and ILP32 user with -m32
  * or by leaving KERN_USER_ABI_LP64 undefined):
  *   cc -std=c99 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
- *      -DKERN_USER_ABI_LP64 -Iinclude src/kern/exec-args.c \
+ *      -DKERN_USER_ABI_LP64 -Iinclude src/kern/exec/exec-args.c \
  *      tests/exec-args-host-test.c -o build/tmp/exec-args-host-test
  *   build/tmp/exec-args-host-test
  */

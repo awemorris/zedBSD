@@ -90,10 +90,10 @@ KERN_SOURCES := \
 	src/kern/proc/cred.c \
 	src/kern/proc/signal.c \
 	src/kern/vfs/cwdinfo.c \
-	src/kern/elf.c \
-	src/kern/exec.c \
-	src/kern/exec-args.c \
-	src/kern/exec-stack.c \
+	src/kern/exec/elf.c \
+	src/kern/exec/exec.c \
+	src/kern/exec/exec-args.c \
+	src/kern/exec/exec-stack.c \
 	src/kern/proc/sandbox.c \
 	src/kern/fault.c \
 	src/kern/user-probe.c \
