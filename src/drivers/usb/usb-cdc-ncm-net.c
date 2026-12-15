@@ -1148,6 +1148,15 @@ ncm_completion(
 			continue;
 		adapter->tx_done |= 1U << index;
 		tx_error = ncm_tx_status_is_error(status);
+
+		/*
+		 * The USB core ends a transmit transfer at its time limit by
+		 * cancelling the endpoint, which ends the other transmit
+		 * transfer queued there as well: that block is lost too.  The
+		 * driver cancels its own transfers only while stopping.
+		 */
+		if (status == DRV_USB_URB_CANCELLED && !adapter->stopping)
+			tx_error = 1;
 	}
 
 	spin_unlock_irqrestore(&adapter->lock, irq);

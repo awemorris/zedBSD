@@ -124,9 +124,10 @@
 
 /*
  * The watch of an open interface, which the worker runs each second.  The
- * USB core ends an asynchronous transfer only when it completes or is
- * cancelled, not at the timeout given to its setup, so the watch ends a
- * transmit transfer the device has not taken in RTL_TRANSFER_TIMEOUT_MS:
+ * driver gives its transmit transfers no time limit of their own (0 to the
+ * setup), so the USB core never ends one by time and the watch is their only
+ * limit: it ends a transmit transfer the device has not taken in
+ * RTL_TRANSFER_TIMEOUT_MS:
  * it cancels it, and when the transfers sent after that time out as well,
  * it starts the device again.  It also tells a receive side that has been
  * quiet for RTL_RX_QUIET_MS with the link up, and when it hears again.
@@ -4415,7 +4416,7 @@ rtl_tx_submit(
 	if (error == 0) {
 		error = drv_usb_urb_setup(adapter->tx_urbs[index], adapter->tx_buffers[index],
 					  block_length, DRV_USB_URB_ZERO_PACKET,
-					  RTL_TRANSFER_TIMEOUT_MS, rtl_completion, adapter);
+					  0U, rtl_completion, adapter);
 	}
 
 	/* Submits the transmit block. */

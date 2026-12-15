@@ -58,10 +58,20 @@ does `logo=`.
 
 A driver, or the network stack when it starts, may also read further tokens
 from the loader's raw line (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`,
-`xe.safe=`, `amd64.nmi-test=SECONDS,ROUNDS` of a kernel built with the NMI test option,
+`usb.timeout-test=`, `xe.safe=`, `amd64.nmi-test=SECONDS,ROUNDS` of a kernel built with the NMI test option,
 and the tokens of [section 12](#12-network-and-tcp)); the parser
 does not know them, does not check them, and counts them as unknown. The old
 names `boot=`, `root=` and a singular `swap=` do not exist.
+
+`usb.timeout-test=1` is for testing the USB core. It replaces the time limit
+of every USB transfer that has a completion callback and a limit with a
+random time from 0 to 2 ms, so that the core thread which ends such
+transfers runs against their submissions and completions all the time. The
+kernel logs `usb: usb.timeout-test=1: every transfer time limit is 0 to 2 ms`
+at start and
+`usb: timeout: fired N rearmed N gone N failed N refused N` as the counts
+grow. Network adapters that use such limits (USB CDC ECM and NCM) lose
+frames under it. Any other value is ignored.
 
 `amd64.nmi-test=SECONDS,ROUNDS` is read only by an amd64 kernel built with
 `CONFIG_AMD64_NMI_TEST=y`; any other kernel passes it over. SECONDS (0 to 86400) is
