@@ -28,6 +28,7 @@
 #include "userland/base/common/command.h"
 
 #include <errno.h>
+#include <locale.h>
 #include <stdlib.h>
 #include <string.h>
 #include "include/kern/os-name.h"
@@ -129,6 +130,9 @@ main(
 	int more;
 	int first;
 	int code;
+
+	/* The locale, whose collating sequence orders the strings that are compared. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The variables awk gives a meaning to, and whether POSIX is asked. */
 	set_specials();

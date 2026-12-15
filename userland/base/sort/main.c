@@ -14,8 +14,9 @@
  *	sort -c|-C [-bdfinru] [-t char] [-k keydef] [file]
  *
  * Lines are compared by their keys in order; lines whose keys are all equal
- * are compared as whole lines (bytes, C locale), unless -u, which keeps only
+ * are compared as whole lines (bytes), unless -u, which keeps only
  * the first of lines with equal keys.  With no -k the key is the whole line.
+ * Text keys are ordered by the collating sequence of the locale (LC_COLLATE).
  *
  * A keydef is field_start[type][,field_end[type]], each field.char counted
  * from 1; an end char of 0 (or none) is the end of the field.  Without -t a
@@ -38,6 +39,7 @@
 #include "userland/base/common/command.h"
 
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,6 +142,10 @@ struct span {
 
 static struct sort *sorting;
 
+/* The characters of the two spans a comparison of text uses. */
+static char *text_buffer[2];
+static size_t text_capacity[2];
+
 static int read_options(int argc, char **argv, struct sort *sort);
 static void apply_option(struct sort *sort, int code, const char *value);
 static void apply_separator(struct sort *sort, const char *value);
@@ -159,6 +165,8 @@ static size_t field_end(const struct sort *sort, const struct line *line, size_t
 static size_t skip_blanks(const struct line *line, size_t position, size_t end);
 static int compare_spans(struct span left, struct span right, int flags);
 static int compare_text(struct span left, struct span right, int flags);
+static size_t counted_text(struct span span, int flags, int which);
+static int collate_bytes(const char *left, size_t left_length, const char *right, size_t right_length);
 static int compare_version(struct span left, struct span right);
 static int version_dots(struct span span);
 static size_t version_prefix(struct span span);
@@ -199,6 +207,9 @@ main(
 	int index;
 	int compare;
 	int status;
+
+	/* The locale, whose collating sequence orders the text. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The options; the comparison reads them through sorting. */
 	memset(&sort, 0, sizeof(sort));
@@ -893,56 +904,110 @@ compare_spans(
 	return result;
 }
 
-/* Compares text, skipping what d and i ignore and folding with f. */
+/*
+ * Compares text, skipping what d and i ignore and folding with f; the
+ * characters that count are ordered by the collating sequence of the locale.
+ */
 static int
 compare_text(
 	struct span left,
 	struct span right,
 	int flags)
 {
+	size_t length[2];
+	int result;
+
+	/* What counts of each, folded, ending with a NUL. */
+	length[0] = counted_text(left, flags, 0);
+	length[1] = counted_text(right, flags, 1);
+
+	/* Succeeded: the collating sequence. */
+	result = collate_bytes(text_buffer[0], length[0], text_buffer[1],
+			       length[1]);
+	return result;
+}
+
+/*
+ * Copies the characters of a span that count into a buffer (0 or 1) that
+ * ends with a NUL; returns how many.
+ */
+static size_t
+counted_text(
+	struct span span,
+	int flags,
+	int which)
+{
+	size_t index;
+	size_t count;
+	int skip;
+
+	/* Room for every character and the NUL. */
+	if (text_capacity[which] < span.length + 1U) {
+		text_capacity[which] = span.length + 1U;
+		text_buffer[which] = allocate(text_buffer[which],
+					      text_capacity[which]);
+	}
+
+	/* The characters that count. */
+	count = 0;
+	for (index = 0; index < span.length; index++) {
+		skip = ignored((unsigned char)span.text[index], flags);
+		if (skip)
+			continue;
+		text_buffer[which][count] = (char)fold(
+		    (unsigned char)span.text[index], flags);
+		count++;
+	}
+
+	/* The end of the string. */
+	text_buffer[which][count] = '\0';
+
+	/* Succeeded. */
+	return count;
+}
+
+/*
+ * Orders two strings that each end with a NUL after their length by the
+ * collating sequence of the locale; a NUL inside a string ends one piece
+ * that is ordered, and the pieces after it are ordered the same way.
+ */
+static int
+collate_bytes(
+	const char *left,
+	size_t left_length,
+	const char *right,
+	size_t right_length)
+{
 	size_t a;
 	size_t b;
-	int skip;
-	int x;
-	int y;
+	size_t a_piece;
+	size_t b_piece;
+	int result;
 
-	/* From the start of both. */
+	/* Piece by piece. */
 	a = 0;
 	b = 0;
 	for (;;) {
-		/* The characters that count. */
-		while (a < left.length) {
-			skip = ignored((unsigned char)left.text[a], flags);
-			if (!skip)
-				break;
-			a++;
-		}
-		while (b < right.length) {
-			skip = ignored((unsigned char)right.text[b], flags);
-			if (!skip)
-				break;
-			b++;
-		}
+		result = strcoll(left + a, right + b);
+		if (result != 0)
+			return result;
+		a_piece = strlen(left + a);
+		b_piece = strlen(right + b);
+		a += a_piece;
+		b += b_piece;
 
-		/* The end of either. */
-		if (a >= left.length || b >= right.length)
-			break;
+		/* The end of either: the shorter first. */
+		if (a >= left_length && b >= right_length)
+			return 0;
+		if (a >= left_length)
+			return -1;
+		if (b >= right_length)
+			return 1;
 
-		/* The next pair. */
-		x = fold((unsigned char)left.text[a], flags);
-		y = fold((unsigned char)right.text[b], flags);
-		if (x != y)
-			return x - y;
+		/* Past the NUL of both. */
 		a++;
 		b++;
 	}
-
-	/* Succeeded: the shorter first. */
-	if (a < left.length)
-		return 1;
-	if (b < right.length)
-		return -1;
-	return 0;
 }
 
 /*

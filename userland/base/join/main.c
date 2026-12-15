@@ -13,7 +13,8 @@
  *	join [-a file_number|-v file_number] [-e string] [-o list] [-t char]
  *	     [-1 field] [-2 field] file1 file2
  *
- * Both files are sorted on their join field (field 1 by default).  Each
+ * Both files are sorted on their join field (field 1 by default) in the
+ * collating sequence of the locale, by which the fields are compared.  Each
  * pair of lines with equal join fields gives one output line: the join
  * field, the other fields of the line of file1, then those of file2.  Every
  * line of a group of equal keys in one file pairs with every line of the
@@ -28,6 +29,7 @@
  */
 
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -84,6 +86,7 @@ static int read_record(struct group *group, struct record *record);
 static void split_fields(struct record *record);
 static void read_group(struct group *group);
 static int compare_keys(const struct group *left, const struct group *right);
+static int collate_keys(const char *left, size_t left_length, const char *right, size_t right_length);
 static void key_of(const struct group *group, const struct record *record, const char **text, size_t *length);
 static void write_pair(const struct record *left, const struct record *right);
 static void write_unpaired(int file, const struct record *record);
@@ -108,6 +111,9 @@ main(
 	size_t b;
 	int first;
 	int result;
+
+	/* The locale, whose collating sequence orders the keys. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The options and the two files. */
 	options.separator = -1;
@@ -486,9 +492,8 @@ read_group(
 		if (group->count > 0) {
 			key_of(group, &group->records[0], &key, &key_length);
 			key_of(group, &group->next, &other, &other_length);
-			if (key_length != other_length)
-				break;
-			compare = memcmp(key, other, key_length);
+			compare = collate_keys(key, key_length, other,
+					       other_length);
 			if (compare != 0)
 				break;
 		}
@@ -510,7 +515,7 @@ read_group(
 	}
 }
 
-/* Compares the keys of two groups. */
+/* Compares the keys of two groups by the collating sequence of the locale. */
 static int
 compare_keys(
 	const struct group *left,
@@ -520,23 +525,78 @@ compare_keys(
 	const char *b;
 	size_t a_length;
 	size_t b_length;
-	size_t length;
 	int result;
 
-	/* The common part, then the shorter first. */
+	/* The two keys. */
 	key_of(left, &left->records[0], &a, &a_length);
 	key_of(right, &right->records[0], &b, &b_length);
-	length = a_length;
-	if (b_length < length)
-		length = b_length;
-	result = memcmp(a, b, length);
-	if (result != 0)
-		return result;
-	if (a_length < b_length)
-		return -1;
-	if (a_length > b_length)
-		return 1;
-	return 0;
+
+	/* Succeeded. */
+	result = collate_keys(a, a_length, b, b_length);
+	return result;
+}
+
+/*
+ * Orders two keys, which do not end with a NUL, by the collating sequence
+ * of the locale.  They are copied to buffers that do; a NUL inside a key
+ * ends one piece that is ordered, and the pieces after it are ordered the
+ * same way.
+ */
+static int
+collate_keys(
+	const char *left,
+	size_t left_length,
+	const char *right,
+	size_t right_length)
+{
+	static char *buffer[2];
+	static size_t capacity[2];
+	size_t a;
+	size_t b;
+	int result;
+
+	/* Room for the key and the NUL. */
+	if (capacity[0] < left_length + 1U) {
+		capacity[0] = left_length + 1U;
+		buffer[0] = allocate(buffer[0], capacity[0]);
+	}
+
+	/* The right one too. */
+	if (capacity[1] < right_length + 1U) {
+		capacity[1] = right_length + 1U;
+		buffer[1] = allocate(buffer[1], capacity[1]);
+	}
+
+	/* The keys, each ending with a NUL. */
+	if (left_length > 0)
+		memcpy(buffer[0], left, left_length);
+	buffer[0][left_length] = '\0';
+	if (right_length > 0)
+		memcpy(buffer[1], right, right_length);
+	buffer[1][right_length] = '\0';
+
+	/* Piece by piece. */
+	a = 0;
+	b = 0;
+	for (;;) {
+		result = strcoll(buffer[0] + a, buffer[1] + b);
+		if (result != 0)
+			return result;
+		a += strlen(buffer[0] + a);
+		b += strlen(buffer[1] + b);
+
+		/* The end of either: the shorter first. */
+		if (a >= left_length && b >= right_length)
+			return 0;
+		if (a >= left_length)
+			return -1;
+		if (b >= right_length)
+			return 1;
+
+		/* Past the NUL of both. */
+		a++;
+		b++;
+	}
 }
 
 /* Returns the join field of a line (empty when it has too few fields). */

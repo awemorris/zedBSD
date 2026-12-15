@@ -874,10 +874,12 @@ compare_variables(
 	const struct variable *const *b;
 	int order;
 
-	/* Compares the names bytewise. */
+	/* Compares the names by the collating sequence, then bytewise. */
 	a = left;
 	b = right;
-	order = strcmp((*a)->name, (*b)->name);
+	order = strcoll((*a)->name, (*b)->name);
+	if (order == 0)
+		order = strcmp((*a)->name, (*b)->name);
 
 	/* Succeeded: their order. */
 	return order;

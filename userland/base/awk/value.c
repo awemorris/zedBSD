@@ -35,6 +35,7 @@ static struct variable *variable_buckets[VARIABLE_BUCKETS];
 
 static unsigned long hash_text(const char *text, size_t length);
 static int is_blank(char character);
+static int text_collate(const char *left, size_t left_length, const char *right, size_t right_length);
 static void array_grow(struct array *array);
 static void element_free(struct element *element);
 
@@ -375,7 +376,7 @@ value_is_numeric(
 
 /*
  * Compares two values: as numbers when both are numeric, and otherwise as
- * strings, byte by byte.  Returns less than, equal to or more than 0.
+ * strings, by the collating sequence of the locale.  Returns less than, equal to or more than 0.
  */
 int
 value_compare(
@@ -386,7 +387,6 @@ value_compare(
 	struct value right_string;
 	double left_number;
 	double right_number;
-	size_t shorter;
 	int left_numeric;
 	int right_numeric;
 	int order;
@@ -404,26 +404,59 @@ value_compare(
 		return 0;
 	}
 
-	/* Two strings, the common part first, then the lengths. */
+	/* Two strings, by the collating sequence of the locale. */
 	memset(&left_string, 0, sizeof(left_string));
 	memset(&right_string, 0, sizeof(right_string));
 	value_string(left, 0, &left_string);
 	value_string(right, 0, &right_string);
-	shorter = left_string.length;
-	if (right_string.length < shorter)
-		shorter = right_string.length;
-	order = 0;
-	if (shorter > 0)
-		order = memcmp(left_string.text, right_string.text, shorter);
-	if (order == 0 && left_string.length < right_string.length)
-		order = -1;
-	if (order == 0 && left_string.length > right_string.length)
-		order = 1;
+	order = text_collate(left_string.text, left_string.length,
+			     right_string.text, right_string.length);
 	value_free(&left_string);
 	value_free(&right_string);
 
 	/* Succeeded: the order of the strings. */
 	return order;
+}
+
+/*
+ * Orders two strings that end with a NUL after their lengths by the
+ * collating sequence of the locale (LC_COLLATE).  A NUL inside a string ends
+ * one piece that is ordered, and the pieces after it are ordered the same
+ * way.  Returns less than, equal to or more than 0.
+ */
+static int
+text_collate(
+	const char *left,
+	size_t left_length,
+	const char *right,
+	size_t right_length)
+{
+	size_t a;
+	size_t b;
+	int order;
+
+	/* Piece by piece. */
+	a = 0;
+	b = 0;
+	for (;;) {
+		order = strcoll(left + a, right + b);
+		if (order != 0)
+			return order;
+		a += strlen(left + a);
+		b += strlen(right + b);
+
+		/* The end of either: the shorter first. */
+		if (a >= left_length && b >= right_length)
+			return 0;
+		if (a >= left_length)
+			return -1;
+		if (b >= right_length)
+			return 1;
+
+		/* Past the NUL of both. */
+		a++;
+		b++;
+	}
 }
 
 /*
