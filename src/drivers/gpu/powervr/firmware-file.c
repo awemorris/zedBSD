@@ -18,37 +18,31 @@
 #include <stdint.h>
 
 #include <kern/clock.h>
-#include <kern/file.h>
+#include <kern/firmware-file.h>
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
-#include <kern/mount.h>
-#include <kern/namei.h>
-#include <kern/thread.h>
+#include <kern/vfs.h>
 #include <uapi/errno.h>
-#include <uapi/fcntl.h>
 
 #include "drivers/gpu/powervr/firmware-file.h"
 
-/* How long the read waits for the root file system (60 s), and each step of the wait (100 ms). */
+/* How long the read waits for the root file system (60 s). */
 #define ROOT_WAIT_TICKS		kern_ms_to_ticks(60000U)
-#define ROOT_POLL_TICKS		kern_ms_to_ticks(100U)
 
 /*
  * The file being read.
  *
- * The content lease fixes the size the reads see; the file stays open
+ * The kernel's handle fixes the size the reads see; the file stays open
  * until the close.
  */
 struct open_firmware {
-	struct file *file;
-	struct file_content_lease lease;
+	struct kern_firmware_file *file;
 	size_t size;
 };
 
 static int open_file(const char *path, struct open_firmware *open);
 static void close_file(struct open_firmware *open);
 static int read_whole(struct open_firmware *open, uint8_t *buffer, size_t length);
-static struct mount *wait_root(void);
 
 /*
  * Reads a firmware file whole into kernel memory.
@@ -110,60 +104,32 @@ open_file(
 	const char *path,
 	struct open_firmware *open)
 {
-	struct mount *root;
-	struct cwdinfo context;
-	struct path root_path;
+	uint64_t size;
 	int error;
 
 	/* Waits for the root file system the file lives on. */
-	root = wait_root();
-	if (root == NULL)
+	error = kern_root_wait(clock_ticks() + ROOT_WAIT_TICKS);
+	if (error != 0)
 		return ETIMEDOUT;
 
-	/* Roots a working directory of the driver's own at the mount. */
-	path_init(&root_path);
-	path_set(&root_path, root, root->m_root);
-	error = cwdinfo_init(&context, &root_path);
-	path_release(&root_path);
-	mount_release(root);
-	if (error != 0)
-		return error;
-
-	/* Opens the file; an absent one is ENOENT. */
+	/* Opens the file with its size fixed; an absent one is ENOENT. */
 	open->file = NULL;
-	error = file_openat(&context, path, O_RDONLY, 0, &open->file);
-	cwdinfo_destroy(&context);
+	error = kern_firmware_file_open(path, 0U, &open->file, &size);
 	if (error != 0)
 		return error;
-
-	/* Takes the lease that fixes the size the reads see. */
-	kern_memset(&open->lease, 0, sizeof(open->lease));
-	error = file_content_lease_begin(open->file, &open->lease);
-	if (error != 0) {
-		(void)file_close(open->file);
-		return error;
-	}
-
-	/* A negative size is not a file to read. */
-	if (open->lease.size < 0) {
-		file_content_lease_end(&open->lease);
-		(void)file_close(open->file);
-		return EINVAL;
-	}
 
 	/* Succeeded: the file is open with its size fixed. */
-	open->size = (size_t)open->lease.size;
+	open->size = (size_t)size;
 	return 0;
 }
 
-/* Ends the lease and closes the file. */
+/* Closes the file. */
 static void
 close_file(
 	struct open_firmware *open)
 {
-	/* Ends the lease, then closes the file. */
-	file_content_lease_end(&open->lease);
-	(void)file_close(open->file);
+	/* Closes the file, which ends its lease. */
+	kern_firmware_file_close(open->file);
 	open->file = NULL;
 }
 
@@ -181,7 +147,7 @@ read_whole(
 	done = 0;
 	while (done < length) {
 		/* Reads the next part. */
-		count = file_content_lease_pread(&open->lease, buffer + done, length - done, (off_t)done);
+		count = kern_firmware_file_pread(open->file, buffer + done, length - done, (uint64_t)done);
 		if (count < 0)
 			return (int)-count;
 
@@ -195,33 +161,4 @@ read_whole(
 
 	/* Succeeded: the range is in the buffer. */
 	return 0;
-}
-
-/* Takes a reference to the live root file system, waiting up to the bound; NULL when none came. */
-static struct mount *
-wait_root(void)
-{
-	struct mount *root;
-	uint64_t deadline;
-	uint64_t now;
-
-	/* Sleeps in short steps until the root is live or the bound is spent. */
-	deadline = clock_ticks() + ROOT_WAIT_TICKS;
-	for (;;) {
-		/* Stops as soon as the kernel has a live root. */
-		root = mount_root_get_ref();
-		if (root != NULL)
-			break;
-
-		/* The bound is spent without a root. */
-		now = clock_ticks();
-		if (now >= deadline)
-			return NULL;
-
-		/* Sleeps one step; the later stage's thread may sleep. */
-		kern_thread_sleep_until(now + ROOT_POLL_TICKS);
-	}
-
-	/* Succeeded: the caller holds a reference to the root. */
-	return root;
 }
