@@ -322,6 +322,9 @@ struct mt792x_connection {
 	/* The security the BSS information tells the firmware: MT792X_BSS_SECURITY_OPEN until the connection's first key, MT792X_BSS_SECURITY_CCMP from then on. */
 	uint8_t security;
 	uint8_t reserved_band[6];
+	/* How many beacon losses the firmware reported before the association, which are counted and logged only. */
+	uint32_t beacon_loss_early;
+	uint32_t reserved_loss;
 };
 
 /* One adapter. */

@@ -65,6 +65,18 @@
 #define WLAN_PROBE_REQUEST_MAX_SIZE (24U + 2U + WLAN_SSID_MAX + 2U + 8U)
 
 /*
+ * The Deauthentication frame a station sends as it leaves its access point
+ * (reason 3, the station is leaving), so the access point drops its record of
+ * the association at once: the frame is 24 header bytes and the 2-byte reason.
+ * The radio gets a short time to queue it and the core waits a little for the
+ * air before the association is torn down.
+ */
+#define WLAN_DEAUTH_FRAME_SIZE 26U
+#define WLAN_DEAUTH_REASON_LEAVING 3U
+#define WLAN_DEAUTH_TRANSMIT_TICKS kern_ms_to_ticks(100U)
+#define WLAN_DEAUTH_WAIT_US 20000U
+
+/*
  * The bit that marks a data cookie.
  *
  * The WPA2 engine numbers the cookies of its own frames from 1 upwards and
@@ -455,6 +467,7 @@ static int station_wpa_radio_start(void *context, uint64_t generation, const uin
 static int station_wpa_transmit(void *context, uint64_t generation, uint64_t cookie, enum wlan_wpa2_tx_kind kind, const uint8_t destination[6], const uint8_t *frame, size_t length, uint64_t deadline);
 static int station_wpa_association_set(void *context, uint64_t generation, const uint8_t bssid[6], uint16_t aid, const uint8_t *response, size_t response_length);
 static int station_wpa_association_clear(void *context, uint64_t generation);
+static void station_deauth_send(struct wlan_station *station, uint64_t generation);
 static int station_wpa_key_install(void *context, uint64_t generation, enum wlan_wpa2_key_kind kind, uint8_t key_index, const uint8_t key[16], uint64_t key_generation, uint64_t receive_packet_number);
 static int station_wpa_keys_activate(void *context, uint64_t generation, uint64_t pairwise_key_generation, uint64_t group_key_generation);
 static int station_wpa_key_receive_pn_advance(void *context, uint64_t generation, enum wlan_wpa2_key_kind kind, uint8_t key_index, uint64_t key_generation, uint64_t receive_packet_number);
@@ -882,6 +895,33 @@ wlan_station_report_scan_bss(
 	return 0;
 }
 
+/* Tests whether the scan has reached the channel: it is one of the steps that ended or the one now dwelling. */
+static int
+scan_channel_reached_locked(
+	const struct wlan_station *station,
+	uint8_t channel)
+{
+	uint32_t index;
+	uint32_t limit;
+
+	/*
+	 * The steps that ended, and the current one once the radio accepted
+	 * its channel; all of them once the last one ended.
+	 */
+	limit = station->scan_step_index;
+	if (limit >= station->scan_profile.channel_count)
+		limit = station->scan_profile.channel_count;
+	else if (station->scan_step_state == WLAN_SCAN_STEP_DWELL ||
+	    (station->scan_step_state == WLAN_SCAN_STEP_TUNING &&
+	    station->scan_ready_pending))
+		limit++;
+	for (index = 0U; index < limit; index++) {
+		if (station->scan_profile.channels[index].channel == channel)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Records a BSS of the current scan step with the high-throughput elements
  * its frame carried (WLAN_BSS_ELEMENT_*).
@@ -898,6 +938,7 @@ station_report_scan_record(
 	uint64_t now;
 	char name[NET_DEVICE_NAME_MAX];
 	int scan_channel_accepting;
+	int reached;
 	int wake_worker;
 	int drop_first;
 	int error;
@@ -956,46 +997,56 @@ station_report_scan_record(
 		hook(hook_context);
 #endif
 
-	/* Accepts the record only for the channel being scanned right now. */
+	/*
+	 * Accepts the record of a channel the scan has reached.  The channel
+	 * is the frame's own, not the step's moment: a radio reports a beacon
+	 * a little after it was heard, so one of the dwell that just ended may
+	 * come after the worker moved on to the next channel, and the radio
+	 * (like any stack that takes a scan's frames by the channel they came
+	 * in on) still means it for that channel.
+	 */
 	enabled = spin_lock_irqsave(&station->lock);
 
-	/* Ignores a report that does not belong to the channel being scanned. */
 	now = station_now_locked(station);
 	scan_channel_accepting =
 	    station->scan_step_state == WLAN_SCAN_STEP_DWELL ||
 	    (station->scan_step_state == WLAN_SCAN_STEP_TUNING &&
 	    station->scan_ready_pending);
-	if (station->scan_state != WLAN_SCAN_RUNNING ||
-	    station->scan_generation != generation ||
-	    !scan_channel_accepting ||
-	    station->scan_step_index >= station->scan_profile.channel_count ||
-	    station->scan_profile.channels[station->scan_step_index].channel !=
-	    normalized.channel) {
-		/* Counts a frame of another channel apart from one out of time, and names its BSSID. */
+	reached = station->scan_state == WLAN_SCAN_RUNNING &&
+	    station->scan_generation == generation &&
+	    scan_channel_reached_locked(station, normalized.channel);
+	if (!reached) {
+		/* Counts a frame of another channel apart from one after the scan's last step, and names its BSSID. */
 		if (station->scan_state == WLAN_SCAN_RUNNING &&
-		    station->scan_generation == generation &&
-		    station->scan_step_index <
-		    station->scan_profile.channel_count) {
-			step_channel = station->scan_profile.channels[
-			    station->scan_step_index].channel;
-			if (step_channel != normalized.channel)
+		    station->scan_generation == generation) {
+			if (station->scan_step_index <
+			    station->scan_profile.channel_count) {
+				step_channel = station->scan_profile.channels[
+				    station->scan_step_index].channel;
 				station->scan_diag.other_channel++;
-			else
+			} else {
 				station->scan_diag.outside_dwell++;
+			}
 			drop_first = scan_diag_drop_first_locked(station,
 			    normalized.bssid);
 		}
 		error = ESTALE;
 	} else if (deadline_expired(now, station->scan_deadline) ||
-	    deadline_expired(now, station->scan_step_deadline)) {
+	    (scan_channel_accepting &&
+	    station->scan_step_index < station->scan_profile.channel_count &&
+	    station->scan_profile.channels[station->scan_step_index].channel ==
+	    normalized.channel &&
+	    deadline_expired(now, station->scan_step_deadline))) {
 		/*
 		 * Report paths may be IRQ/USB completion context.  They
 		 * never call back into a driver or join their own producer.
 		 * The network worker owns terminal timeout and synchronous
 		 * stop.  The late record is counted and its BSSID named.
 		 */
-		step_channel = station->scan_profile.channels[
-		    station->scan_step_index].channel;
+		if (station->scan_step_index <
+		    station->scan_profile.channel_count)
+			step_channel = station->scan_profile.channels[
+			    station->scan_step_index].channel;
 		station->scan_diag.late++;
 		drop_first = scan_diag_drop_first_locked(station,
 		    normalized.bssid);
@@ -1444,6 +1495,15 @@ wlan_station_report_frame(
 			handshake = wlan_wpa2_engine_state(&station->wpa2);
 
 			spin_unlock_irqrestore(&station->lock, enabled);
+
+			/* Logs what the access point said and in which state. */
+			kern_logf("wlan: %s: access point sent %s, reason %u, state %u\n",
+			    station->device->name,
+			    (frame_control & 0x00fcU) == 0x00c0U ?
+			    "deauthentication" : "disassociation",
+			    (unsigned)((uint16_t)report->frame[24U] |
+			    ((uint16_t)report->frame[25U] << 8)),
+			    (unsigned)handshake);
 
 			/* A refused key, or any other end of the association. */
 			loss = ECONNRESET;
@@ -4801,6 +4861,50 @@ station_wpa_association_set(
 	return 0;
 }
 
+/*
+ * Sends a Deauthentication (reason 3) to the selected access point and waits
+ * a little for it to leave the radio.
+ *
+ * The WPA2 engine clears an association it holds, and a radio that does not
+ * hear the access point say goodbye leaves the access point with a stale
+ * association that answers the next join with a deauthentication.  The frame
+ * is unprotected, as the profile has no protected management frames.  A radio
+ * with no management transmit method (a FullMAC radio) or one that refuses the
+ * frame is skipped: the teardown goes on either way.
+ */
+static void
+station_deauth_send(
+	struct wlan_station *station,
+	uint64_t generation)
+{
+	uint8_t frame[WLAN_DEAUTH_FRAME_SIZE];
+	unsigned long enabled;
+	uint64_t deadline;
+	int error;
+
+	/* Only a radio that sends management frames of the connection can. */
+	if (station->ops->management_transmit == NULL)
+		return;
+
+	/* Builds the frame: the access point is both receiver and BSSID. */
+	kern_memset(frame, 0, sizeof(frame));
+	frame[0] = 0xc0U;
+	enabled = spin_lock_irqsave(&station->lock);
+	kern_memcpy(frame + 4U, station->selected.bssid, 6U);
+	kern_memcpy(frame + 16U, station->selected.bssid, 6U);
+	deadline = deadline_after(station_now_locked(station),
+	    WLAN_DEAUTH_TRANSMIT_TICKS);
+	spin_unlock_irqrestore(&station->lock, enabled);
+	kern_memcpy(frame + 10U, station->device->hwaddr, 6U);
+	frame[24] = (uint8_t)WLAN_DEAUTH_REASON_LEAVING;
+
+	/* Queues the frame and gives the radio a moment to send it. */
+	error = station->ops->management_transmit(station->radio_context,
+	    generation, frame, sizeof(frame), deadline);
+	if (error == 0)
+		kern_usleep_range(WLAN_DEAUTH_WAIT_US, WLAN_DEAUTH_WAIT_US * 2U);
+}
+
 /* Clears the association in the radio for the WPA2 engine. */
 static int
 station_wpa_association_clear(
@@ -4814,6 +4918,9 @@ station_wpa_association_clear(
 	station = context;
 	if (station == NULL || station->ops->association_clear == NULL)
 		return EOPNOTSUPP;
+
+	/* Tells the access point the station is leaving, while the radio still holds the association. */
+	station_deauth_send(station, generation);
 
 	/* Asks the radio to drop the association. */
 
