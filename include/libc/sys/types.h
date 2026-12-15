@@ -37,7 +37,10 @@ typedef char *caddr_t;
 /*
  * The split of a device number into a major and a minor number: the class of
  * the device in the upper 16 bits and its unit in the lower 16 (cdev(9)).  The
- * reserved names are always here so that <sys/sysmacros.h> can name them.
+ * reserved names are always here so that <sys/sysmacros.h> can name them.  The
+ * short names major(), minor() and makedev() are not defined here: as in glibc
+ * only <sys/sysmacros.h> shows them, because portable code uses them as
+ * identifiers.
  */
 #define __LIBC_DEV_MAJOR(d)	((unsigned int)(((dev_t)(d) >> 16) & 0xffffU))
 #define __LIBC_DEV_MINOR(d)	((unsigned int)((dev_t)(d) & 0xffffU))
@@ -60,10 +63,6 @@ typedef uint32_t u_int32_t;
 typedef uint64_t u_int64_t;
 typedef int64_t quad_t;
 typedef uint64_t u_quad_t;
-
-#define major(d)	__LIBC_DEV_MAJOR(d)
-#define minor(d)	__LIBC_DEV_MINOR(d)
-#define makedev(M, m)	__LIBC_DEV_MAKE(M, m)
 #endif
 
 /*

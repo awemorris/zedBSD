@@ -69,7 +69,7 @@
 
 /*
  * Whether the names that BSD and the other UNIX systems have always had beside
- * the standard ones (u_int, major() and the like) are shown.  A program that
+ * the standard ones (u_int and the like) are shown.  A program that
  * asks for a POSIX or X/Open namespace sees only the standard names; one that
  * asks for nothing, or that also asks for _BSD_SOURCE, _DEFAULT_SOURCE or
  * _GNU_SOURCE, sees these too.  Only defined() is tested, so a feature-test
