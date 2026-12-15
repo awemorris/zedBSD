@@ -87,9 +87,10 @@ and
 other changes, and a change to a block device or a directory, fail with
 .BR EOPNOTSUPP .
 The change of a character device is kept by device number and applies to
-every later lookup of it until the system restarts; at most 32 devices can have
-a change recorded at once, and a further one fails with
-.BR ENOSPC .
+every later lookup of it until the system restarts; the number of devices that
+can have a change recorded is limited only by memory, and a change that needs
+memory the kernel cannot get fails with
+.BR ENOMEM .
 .SS Modes of device nodes
 The mode and group of a character device are chosen by its name.
 A name that begins with one of the words below is taken to be of that kind.

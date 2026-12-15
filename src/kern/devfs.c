@@ -20,6 +20,7 @@
  */
 
 #include "kern/devfs.h"
+#include "kern/devfs-attr.h"
 #include "kern/backing-claim.h"
 #include "kern/block-identity.h"
 #include "kern/buf.h"
@@ -66,8 +67,6 @@
 #define DEVFS_FD_INO_BASE 0x400000000ULL
 /* The three standard descriptors, named in the root. */
 #define DEVFS_STD_INO_BASE 0x500000000ULL
-/* The number of character devices whose ownership or mode can be changed. */
-#define DEVFS_CDEV_ATTRIBUTES_MAX 32U
 /*
  * The most bytes of whole sectors one raw block transfer hands the disk at
  * once (BUG-304).  It keeps the sector count within 32 bits and bounds how
@@ -109,36 +108,6 @@ struct devfs_block_io_range {
 	uint64_t device_bytes;
 	uint64_t position;
 	size_t length;
-};
-
-/*
- * The ownership and mode that chown or chmod gave one character device.
- *
- * A character device node is made afresh by every lookup, so a change is
- * kept here, keyed by the device number, and every later node of that
- * device starts from it.  An entry is never removed: a device registered
- * again under the same number keeps what was set until the system restarts.
- */
-struct devfs_cdev_attributes {
-	dev_t rdev;
-	uid_t uid;
-	gid_t gid;
-	mode_t mode;
-	int used;
-};
-
-/*
- * The changed attributes of character devices, one slot per device.
- *
- * devfs_attributes_lock protects every slot; a slot whose used is 0 is free
- * and its other fields mean nothing.  Slots are filled by chown and chmod
- * and live for the kernel's lifetime.
- */
-static struct devfs_cdev_attributes devfs_attributes[DEVFS_CDEV_ATTRIBUTES_MAX];
-
-/* Serializes the changes and reads of devfs_attributes. */
-static struct spinlock devfs_attributes_lock = {
-	{ 0 }, LOCK_RANK_DEVICE, "devfs attributes", 0, 0
 };
 
 static DEVFS_HIGH int component_equal(const struct componentname *component, const char *text);
@@ -199,7 +168,7 @@ static const struct file_ops devfs_block_ops = {
  * These are the metadata changes devfs accepts: handing a terminal to
  * whoever has just logged in is what a login server does, and turning off
  * a terminal's group write bit is what mesg does.  A pseudo terminal keeps
- * them in the terminal table, a character device in devfs_attributes.
+ * them in the terminal table, a character device in the records of devfs-attr.c.
  * Block devices and the directories are what the kernel says they are.
  */
 static DEVFS_HIGH int
@@ -724,32 +693,21 @@ static DEVFS_HIGH void
 devfs_cdev_attributes_apply(
 	struct inode *inode)
 {
-	struct devfs_cdev_attributes *record;
-	unsigned long irq;
-	unsigned index;
+	struct devfs_attr attr;
+	int found;
 
-	/* Copies the device's record, if it has one, into the node. */
-	irq = spin_lock_irqsave(&devfs_attributes_lock);
+	/* Looks up what chown and chmod set for the device, if anything. */
+	found = devfs_attr_lookup(inode->i_rdev, &attr);
+	if (!found)
+		return;
 
-	/* Looks through the slots for the device's number. */
-	for (index = 0; index < DEVFS_CDEV_ATTRIBUTES_MAX; index++) {
-		record = &devfs_attributes[index];
+	/* The node takes what chown and chmod set. */
+	inode->i_uid = attr.uid;
+	inode->i_gid = attr.gid;
+	inode->i_mode = S_IFCHR | attr.mode;
 
-		/* Skips a free slot and the slot of another device. */
-		if (!record->used)
-			continue;
-		if (record->rdev != inode->i_rdev)
-			continue;
-
-		/* Found: the node takes what chown and chmod set. */
-		inode->i_uid = record->uid;
-		inode->i_gid = record->gid;
-		inode->i_mode = S_IFCHR | record->mode;
-		break;
-	}
-
-	/* Lets chown and chmod change the records again. */
-	spin_unlock_irqrestore(&devfs_attributes_lock, irq);
+	/* Succeeded: the node carries the recorded ownership and mode. */
+	return;
 }
 
 /*
@@ -766,66 +724,53 @@ devfs_cdev_setattr(
 	const struct stat *attributes,
 	unsigned mask)
 {
-	struct devfs_cdev_attributes *record;
-	struct devfs_cdev_attributes *free_slot;
-	unsigned long irq;
-	unsigned index;
+	struct devfs_attr initial;
+	struct devfs_attr result;
+	uid_t new_uid;
+	gid_t new_gid;
+	mode_t new_mode;
+	const uid_t *uid;
+	const gid_t *gid;
+	const mode_t *mode;
+	int error;
 
 	/* Refuses a change to anything but the ownership and the mode. */
 	if ((mask & ~(unsigned)(INODE_ATTR_MODE | INODE_ATTR_UID |
 	    INODE_ATTR_GID)) != 0)
 		return EOPNOTSUPP;
 
-	/* Finds the device's record, or a free slot for a new one. */
-	record = NULL;
-	free_slot = NULL;
-	irq = spin_lock_irqsave(&devfs_attributes_lock);
-
-	/* Looks through the slots for the device's number. */
-	for (index = 0; index < DEVFS_CDEV_ATTRIBUTES_MAX; index++) {
-		/* Remembers the first free slot in case the device has none. */
-		if (!devfs_attributes[index].used) {
-			if (free_slot == NULL)
-				free_slot = &devfs_attributes[index];
-			continue;
-		}
-
-		/* Stops at the device's own record. */
-		if (devfs_attributes[index].rdev == inode->i_rdev) {
-			record = &devfs_attributes[index];
-			break;
-		}
+	/* Names the fields the caller asked to change. */
+	uid = NULL;
+	gid = NULL;
+	mode = NULL;
+	if ((mask & INODE_ATTR_UID) != 0) {
+		new_uid = (uid_t)attributes->st_uid;
+		uid = &new_uid;
+	}
+	if ((mask & INODE_ATTR_GID) != 0) {
+		new_gid = (gid_t)attributes->st_gid;
+		gid = &new_gid;
+	}
+	if ((mask & INODE_ATTR_MODE) != 0) {
+		new_mode = (mode_t)attributes->st_mode;
+		mode = &new_mode;
 	}
 
-	/* Starts a new record from what the node shows now. */
-	if (record == NULL && free_slot != NULL) {
-		record = free_slot;
-		record->rdev = inode->i_rdev;
-		record->uid = inode->i_uid;
-		record->gid = inode->i_gid;
-		record->mode = inode->i_mode & 07777U;
-		record->used = 1;
-	}
+	/* A device with no record starts from what the node shows now. */
+	initial.uid = inode->i_uid;
+	initial.gid = inode->i_gid;
+	initial.mode = inode->i_mode;
 
-	/* Refuses the change when every slot belongs to another device. */
-	if (record == NULL) {
-		spin_unlock_irqrestore(&devfs_attributes_lock, irq);
-		return ENOSPC;
-	}
+	/* Records the requested fields for every later node of the device. */
+	error = devfs_attr_update(inode->i_rdev, &initial, uid, gid, mode,
+	    &result);
+	if (error != 0)
+		return error;
 
-	/* Records the requested fields and shows them on this node. */
-	if ((mask & INODE_ATTR_UID) != 0)
-		record->uid = (uid_t)attributes->st_uid;
-	if ((mask & INODE_ATTR_GID) != 0)
-		record->gid = (gid_t)attributes->st_gid;
-	if ((mask & INODE_ATTR_MODE) != 0)
-		record->mode = (mode_t)attributes->st_mode & 07777U;
-	inode->i_uid = record->uid;
-	inode->i_gid = record->gid;
-	inode->i_mode = S_IFCHR | record->mode;
-
-	/* Lets other changes and lookups read the records again. */
-	spin_unlock_irqrestore(&devfs_attributes_lock, irq);
+	/* Shows the recorded fields on this node. */
+	inode->i_uid = result.uid;
+	inode->i_gid = result.gid;
+	inode->i_mode = S_IFCHR | result.mode;
 
 	/* Succeeded: the device carries the new ownership and mode. */
 	return 0;

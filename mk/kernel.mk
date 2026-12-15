@@ -28,6 +28,7 @@ KERN_SOURCES := \
 	src/kern/pipe.c \
 	src/kern/cdev.c \
 	src/kern/devfs.c \
+	src/kern/devfs-attr.c \
 	src/kern/kcrt.c \
 	src/kern/heap.c \
 	src/kern/random.c \
