@@ -196,7 +196,7 @@ backlight_ioctl(
 	int error;
 
 	/* The provider the device was opened on. */
-	backlight = file->f_data;
+	backlight = cdev_file_private(file);
 
 	/* Does what the request asks. */
 	switch (request) {
@@ -276,7 +276,7 @@ backlight_update_status(
 	int error;
 
 	/* Only a writer changes the light. */
-	mode = file_status_flags_get(file) & O_ACCMODE;
+	mode = cdev_file_status_flags(file) & O_ACCMODE;
 	if (mode == O_RDONLY)
 		return EBADF;
 

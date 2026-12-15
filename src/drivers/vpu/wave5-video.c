@@ -990,7 +990,7 @@ test_read(
 
 	/* The text once, from the start. */
 	engine = video_engine;
-	if (engine == NULL || file->f_offset != 0)
+	if (engine == NULL || cdev_file_offset(file) != 0)
 		return 0;
 
 	/* The counts under the engine's lock, the health under the core's. */
@@ -1023,7 +1023,7 @@ test_read(
 	if (length > size)
 		length = size;
 	kern_memcpy(buffer, text, length);
-	file->f_offset = (off_t)length;
+	cdev_file_set_offset(file, (off_t)length);
 
 	/* Succeeded: the line. */
 	return (ssize_t)length;

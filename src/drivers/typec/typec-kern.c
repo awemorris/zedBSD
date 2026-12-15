@@ -417,7 +417,7 @@ typec_open(
 	state->length = drv_typec_text(state->text, sizeof(state->text));
 
 	/* Succeeded: the file holds the state until it closes. */
-	file->f_data = state;
+	cdev_file_set_private(file, state);
 	return 0;
 }
 
@@ -427,11 +427,11 @@ typec_close(
 	struct file *file)
 {
 	/* The state, when there is one. */
-	if (file->f_data != NULL)
-		kern_free(file->f_data);
+	if (cdev_file_private(file) != NULL)
+		kern_free(cdev_file_private(file));
 
 	/* Succeeded: the file holds nothing any more. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 	return 0;
 }
 
@@ -446,7 +446,7 @@ typec_read(
 	size_t count;
 
 	/* What is left, up to the caller's buffer, and the position past it. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	count = state->length - state->position;

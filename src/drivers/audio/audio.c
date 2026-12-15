@@ -1792,8 +1792,8 @@ audio_dsp_open(
 	int error;
 
 	/* Reads the directions from the access mode. */
-	device = file->f_data;
-	mode = file_status_flags_get(file) & O_ACCMODE;
+	device = cdev_file_private(file);
+	mode = cdev_file_status_flags(file) & O_ACCMODE;
 	playback = 0U;
 	capture = 0U;
 	if (mode == O_WRONLY) {
@@ -1864,7 +1864,7 @@ audio_dsp_close(
 	unsigned long irq;
 
 	/* Plays out, stops and frees playback. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	if (device->playback_open != 0U) {
 		stream = &device->streams[AUDIO_PLAYBACK];
 		mutex_lock(&stream->lock);
@@ -1912,7 +1912,7 @@ audio_dsp_read(
 	int error;
 
 	/* Refuses a read on an open without capture. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	if (device->capture_open == 0U)
 		return -EBADF;
 
@@ -1922,7 +1922,7 @@ audio_dsp_read(
 
 	/* Reads the blocking mode once for the whole request. */
 	nonblocking = 0;
-	if ((file_status_flags_get(file) & O_NONBLOCK) != 0)
+	if ((cdev_file_status_flags(file) & O_NONBLOCK) != 0)
 		nonblocking = 1;
 
 	/* Reads with the capture direction held against other readers. */
@@ -1956,7 +1956,7 @@ audio_dsp_write(
 	int error;
 
 	/* Refuses a write on an open without playback. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	if (device->playback_open == 0U)
 		return -EBADF;
 
@@ -1966,7 +1966,7 @@ audio_dsp_write(
 
 	/* Reads the blocking mode once for the whole request. */
 	nonblocking = 0;
-	if ((file_status_flags_get(file) & O_NONBLOCK) != 0)
+	if ((cdev_file_status_flags(file) & O_NONBLOCK) != 0)
 		nonblocking = 1;
 
 	/* Writes with the playback direction held against other writers. */
@@ -2002,7 +2002,7 @@ audio_dsp_ioctl(
 	int error;
 
 	/* Hardware that went away answers nothing. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	if (audio_gone(device))
 		return ENODEV;
 
@@ -2157,7 +2157,7 @@ audio_dsp_poll(
 
 	/* Samples both directions under one lock; the device's changes wake the poll. */
 	*revents = 0;
-	device = file->f_data;
+	device = cdev_file_private(file);
 	poll_wait_object(device);
 	irq = spin_lock_irqsave(&device->lock);
 
@@ -2232,7 +2232,7 @@ audio_dsp_mmap(
 	int error;
 
 	/* Hardware that went away has no ring to map. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	if (audio_gone(device))
 		return ENODEV;
 
@@ -2523,7 +2523,7 @@ audio_mixer_open(
 	unsigned online;
 
 	/* Samples whether the backend is still registered. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	irq = spin_lock_irqsave(&device->lock);
 
 	online = device->online;
@@ -2565,7 +2565,7 @@ audio_mixer_ioctl(
 	int error;
 
 	/* Dispatches on the request. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	switch (command) {
 	case KERN_AUDIO_GET_VOLUME:
 		error = audio_mixer_enter(device);
@@ -2588,7 +2588,7 @@ audio_mixer_ioctl(
 		break;
 
 	case KERN_AUDIO_SET_VOLUME:
-		mode = file_status_flags_get(file) & O_ACCMODE;
+		mode = cdev_file_status_flags(file) & O_ACCMODE;
 		if (mode == O_RDONLY) {
 			error = EBADF;
 			break;
