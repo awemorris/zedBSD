@@ -20,10 +20,11 @@ private header never lives in `include/kern/`.
 | Directory | What it holds |
 | --- | --- |
 | `vfs/` | The name space and the open files: mount table, path lookup, name cache, inodes, open files and their transactions, descriptor tables, typed descriptor objects, pipes and FIFOs, poll, POSIX ACLs, disk quotas, record locks |
-| `block/` | The disk layer below the VFS: the disk registry and block I/O submission, partitions, filesystem and partition identity, backing-store claims, the buffer cache, readahead, writeback, the page cache budget, and the shared I/O support used by the storage drivers |
+| `block/` | The disk layer below the VFS: the disk registry and block I/O submission, partitions, filesystem and partition identity, backing-store claims, the buffer cache, readahead, writeback, the page cache budget, the loop device, and the shared I/O support used by the storage drivers |
+| `fs/` | The disk file systems that sit on the VFS: UFS (with its journal), FAT and overlayfs |
 | `tmpfs/` | The memory file system and its directory index, page index and slab |
-| `dev/` | Character devices and `/dev` (registry, devfs, attributes), the surface the kernel offers to drivers (interrupts, physical memory, device I/O, data cache, uncached views), and system events |
-| `tty/` | Terminals: line discipline, VT escape sequences, input and output processing, serial line settings, and the text display surface the consoles draw on |
+| `dev/` | Character devices and `/dev` (registry, devfs, attributes), the surface the kernel offers to drivers (interrupts, physical memory, device I/O, data cache, uncached views), the `/dev/null`, `/dev/zero`, `/dev/random` and `/dev/system` devices, and system events |
+| `tty/` | Terminals: line discipline, VT escape sequences, input and output processing, serial line settings, the text display surface the consoles draw on, and the `/dev/console` and controlling-terminal device |
 | `ipc/` | System V IPC (messages, semaphores, shared memory) and POSIX message queues, with the pure decisions they share |
 | `proc/` | Processes and threads: the process tree, signals, ptrace, credentials, resource limits, POSIX timers, robust mutexes, user-space synchronization, and the sandbox call set |
 | `exec/` | `exec`, `spawn` and the ELF loader |

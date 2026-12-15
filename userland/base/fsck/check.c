@@ -12,7 +12,7 @@
  *
  * 1. Inodes: every inode the groups mark allocated must have a file type
  *    the kernel knows, fields the kernel accepts when it loads the inode
- *    (decode_inode_raw in src/drivers/fs/ufs.c), and blocks that lie in a
+ *    (decode_inode_raw in src/kern/fs/ufs.c), and blocks that lie in a
  *    group's data area and belong to no other inode.  An inode with a
  *    block outside the data area, or one an earlier inode owns, is
  *    cleared (the earlier owner keeps the block).  Fields that can be
