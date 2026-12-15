@@ -24,7 +24,7 @@
  * directories it names.  A component with no pattern character is taken as
  * it is; a leading period is matched only by a period written in the
  * pattern.  A field that matches nothing is left as it was, and the matches
- * of a field are sorted.
+ * of a field are sorted in the collating sequence of the locale.
  */
 
 #include "userland/base/sh/glob.h"
@@ -922,8 +922,8 @@ compare_paths(
 	const char *const *left_path;
 	const char *const *right_path;
 
-	/* Byte order, as dash sorts. */
+	/* The collating sequence of the locale (XCU 2.14.3); the C locale is the byte order. */
 	left_path = left;
 	right_path = right;
-	return strcmp(*left_path, *right_path);
+	return strcoll(*left_path, *right_path);
 }
