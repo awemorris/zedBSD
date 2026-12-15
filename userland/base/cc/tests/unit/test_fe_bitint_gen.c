@@ -55,7 +55,7 @@ struct host_program {
 };
 
 static void use_c23(struct fe_test_unit *unit);
-static int run_program(const char *target, const char *source, int *exit_status);
+static int run_program(const char *target, const char *source, int optimize, int *exit_status);
 static void check_run(const char *source, int expected);
 static void check_runs(const char *const *sources, const int *expected, unsigned count);
 static int host_load(struct host_program *program, const char *source, const struct x64run_import *imports, size_t import_count);
@@ -93,12 +93,16 @@ use_c23(
 }
 
 /*
- * Compiles source as C23 for target and runs main in the interpreter: 0, or -1 when the program does not translate or does not exit.
+ * Compiles source as C23 for target, optimizes it when optimize is nonzero, and runs main in the interpreter: 0, or -1 when the program does not translate or does not exit.
+ *
+ * The optimized run keeps values in registers that the plain one keeps in memory, so a value that was not brought to its canonical form
+ * before it was kept shows there.
  */
 static int
 run_program(
 	const char *target,
 	const char *source,
+	int optimize,
 	int *exit_status)
 {
 	struct fe_test_unit unit;
@@ -121,6 +125,10 @@ run_program(
 		fe_test_close(&unit);
 		return -1;
 	}
+
+	/* The optimizer works on the module the front end made. */
+	if (optimize != 0)
+		ir_opt_run(&unit.module, 1);
 
 	/* Runs main; only a normal exit counts. */
 	ir_interp_options_init(&options);
@@ -146,7 +154,7 @@ run_program(
 }
 
 /*
- * Checks that the program source exits with expected (modulo 256) on every target.
+ * Checks that the program source exits with expected (modulo 256) on every target, as translated and as optimized.
  */
 static void
 check_run(
@@ -154,22 +162,27 @@ check_run(
 	int expected)
 {
 	unsigned target;
+	int optimize;
 	int exit_status;
 	int status;
 
-	/* Each target runs the program in the interpreter. */
-	for (target = 0;
-	     target < TARGET_COUNT;
-	     target++) {
-		status = run_program(target_names[target], source, &exit_status);
-		CHECK_I64(status, 0);
-		if (status != 0)
-			continue;
+	/* Each target runs the program in the interpreter, without and with the optimizer. */
+	for (optimize = 0;
+	     optimize < 2;
+	     optimize++) {
+		for (target = 0;
+		     target < TARGET_COUNT;
+		     target++) {
+			status = run_program(target_names[target], source, optimize, &exit_status);
+			CHECK_I64(status, 0);
+			if (status != 0)
+				continue;
 
-		if (exit_status != (expected & 255))
-			printf("  on %s: %s", target_names[target], source);
+			if (exit_status != (expected & 255))
+				printf("  on %s, optimize %d: %s", target_names[target], optimize, source);
 
-		CHECK_I64(exit_status, expected & 255);
+			CHECK_I64(exit_status, expected & 255);
+		}
 	}
 }
 
@@ -333,11 +346,23 @@ test_bitint_wrap_unsigned(void)
 		/* a 32-bit and a 40-bit type, whose containers are 4 and 8 bytes */
 		"int main(void) { unsigned _BitInt(31) a = 0x7fffffff; a++; return a == 0; }\n",
 		"int main(void) { unsigned _BitInt(40) a = 0xffffffffff; a++; return a == 0; }\n",
-		"int main(void) { unsigned _BitInt(1) a = 1; a++; return a; }\n"
+		"int main(void) { unsigned _BitInt(1) a = 1; a++; return a; }\n",
+		/* values that stay in registers: the result of a difference, of a step, of a conversion from an int */
+		"int main(void) { unsigned _BitInt(3) a = 0, b = 1; return a - b; }\n",
+		"int main(void) { unsigned _BitInt(5) x = 0; return --x; }\n",
+		"int main(void) { unsigned _BitInt(5) x = 31; return ++x; }\n",
+		"int main(void) { unsigned _BitInt(5) x = 31; return x++; }\n",
+		"int main(void) { unsigned _BitInt(5) x = 31; x++; return x; }\n",
+		"int main(void) { int n = 9; return (unsigned _BitInt(3))n; }\n",
+		"int main(void) { int n = 9; unsigned _BitInt(3) a = n; return a; }\n",
+		"int main(void) { unsigned _BitInt(3) a = 9; return a; }\n",
+		"int main(void) { unsigned _BitInt(3) a = 5, b = 6; return a * b; }\n",
+		"int main(void) { unsigned _BitInt(3) a = 5, b = 6; return (unsigned _BitInt(3))(a + b); }\n"
 	};
-	static const int expected[] = {0, 0, 31, 0, 1, 31, 19, 7, 7, 7, 18, 2, 2, 2, 1, 1, 0};
+	/* 0 - 1 = 7; 0 - 1 = 31; 31 + 1 = 0; the value of x++ is the old 31; 9 mod 8 = 1; 5 * 6 = 30 mod 8 = 6; 11 mod 8 = 3 */
+	static const int expected[] = {0, 0, 31, 0, 1, 31, 19, 7, 7, 7, 18, 2, 2, 2, 1, 1, 0, 7, 31, 0, 31, 0, 1, 1, 1, 6, 3};
 
-	check_runs(sources, expected, 17);
+	check_runs(sources, expected, 27);
 }
 
 /*
@@ -360,12 +385,20 @@ test_bitint_signed_values(void)
 		"int main(void) { _BitInt(4) a = 5; a += 4; return a; }\n",
 		"int main(void) { _BitInt(4) a = 5; a *= 3; return a; }\n",
 		"int main(void) { _BitInt(33) a = -1; return a == -1; }\n",
-		"int main(void) { _BitInt(33) a = 0x7fffffff; a = a + a + 1; return a == 0xffffffffLL; }\n"
+		"int main(void) { _BitInt(33) a = 0x7fffffff; a = a + a + 1; return a == 0xffffffffLL; }\n",
+		"int main(void) { int n = 9; return (_BitInt(4))n; }\n",
+		"int main(void) { int n = 100; return (_BitInt(7))n; }\n",
+		"int main(void) { int n = 5000; return (_BitInt(12))n == 904; }\n",
+		"int main(void) { int n = 2048; return (_BitInt(12))n == -2048; }\n",
+		"int main(void) { _BitInt(4) a = 7; return -a; }\n",
+		"int main(void) { _BitInt(4) a = -7; return -a; }\n",
+		"int main(void) { _BitInt(4) a = 5; return ~a; }\n"
 	};
 	/* 5 + 4 = 9 converts to -7 in 4 bits, 5 * 3 = 15 to -1; 0x7fffffff * 2 + 1 = 2^32 - 1 is the largest 33-bit value */
-	static const int expected[] = {-8, -7, -1, -1, -2, -1, -1, 255, -7, -1, 1, 1};
+	/* 9 in 4 bits is -7; 100 in 7 bits is -28; 5000 = 4096 + 904; 2048 in 12 bits is -2048; -7 is -7 and 7 is 7; ~5 = -6 (the negation of -8 overflows and is not tried) */
+	static const int expected[] = {-8, -7, -1, -1, -2, -1, -1, 255, -7, -1, 1, 1, -7, -28, 1, 1, -7, 7, -6};
 
-	check_runs(sources, expected, 12);
+	check_runs(sources, expected, 19);
 }
 
 /*
@@ -411,13 +444,29 @@ test_bitint_same_ir_conversion(void)
 		"int main(void) { _BitInt(7) a = -3; unsigned _BitInt(12) c = a; return c == 4093; }\n",
 		"int main(void) { unsigned _BitInt(12) c = 4093; _BitInt(7) a = c; return a; }\n",
 		"int main(void) { signed char c = -1; unsigned _BitInt(8) u = c; return u; }\n",
-		"int main(void) { long long v = -1; unsigned _BitInt(40) u = v; return u == 0xffffffffff; }\n"
+		"int main(void) { long long v = -1; unsigned _BitInt(40) u = v; return u == 0xffffffffff; }\n",
+		/* values that stay in registers */
+		"int main(void) { _BitInt(7) a = -3; return (unsigned _BitInt(12))a == 4093; }\n",
+		"int main(void) { unsigned _BitInt(12) c = 4093; return (_BitInt(7))c; }\n",
+		"int main(void) { long long v = -1; return (unsigned _BitInt(40))v == 0xffffffffff; }\n",
+		"int main(void) { long long v = 0x10000000001; return (_BitInt(40))v == 1; }\n",
+		"int main(void) { _BitInt(7) a = -1; return (unsigned _BitInt(7))a == 127; }\n",
+		"int main(void) { unsigned _BitInt(7) a = 127; return (_BitInt(7))a == -1; }\n",
+		/* a narrower type of the same signedness */
+		"int main(void) { unsigned _BitInt(7) a = 100; return (unsigned _BitInt(5))a; }\n",
+		"int main(void) { _BitInt(7) a = 40; return (_BitInt(5))a; }\n",
+		"int main(void) { unsigned _BitInt(12) a = 100; return (unsigned _BitInt(5))a; }\n",
+		"int main(void) { _BitInt(12) a = -100; return (_BitInt(5))a; }\n",
+		"int main(void) { unsigned _BitInt(40) a = 0x20000000fULL; return (unsigned _BitInt(33))a == 0xf; }\n",
+		"int main(void) { _BitInt(40) a = 0x180000000LL; return (_BitInt(33))a == -0x80000000LL; }\n"
 	};
 	/* 127; 127; 1; 1; 0x80000001 mod 2^31 = 1; 0xc0000000 mod 2^31 = 0x40000000 = -2^30 in 31 bits;
-	 * 100 as 7 bits is 1100100, sign bit set: -28; 3; 4093 = 0xffd; 4093 = 0b111111111101, low 7 bits 1111101 = -3; 255 */
-	static const int expected[] = {127, 127, 1, 1, 1, 1, -28, 1, 1, -3, 255, 1};
+	 * 100 as 7 bits is 1100100, sign bit set: -28; 3; 4093 = 0xffd; 4093 = 0b111111111101, low 7 bits 1111101 = -3; 255;
+	 * the registers-only forms give the same; 100 = 1100100 keeps 00100 = 4 in 5 bits, 40 = 101000 keeps 01000 = 8, -100 = ...10011100 keeps 11100 = -4;
+	 * 2^33 + 15 keeps 15 in 33 bits, 0x180000000 has bit 32 set, which is the sign bit of 33 bits: 0x180000000 - 2^33 = -2^31 */
+	static const int expected[] = {127, 127, 1, 1, 1, 1, -28, 1, 1, -3, 255, 1, 1, -3, 1, 1, 1, 1, 4, 8, 4, -4, 1, 1};
 
-	check_runs(sources, expected, 12);
+	check_runs(sources, expected, 24);
 }
 
 /*
@@ -558,22 +607,28 @@ test_bitint_varargs(void)
 		"long long f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); unsigned _BitInt(12) v = __builtin_va_arg(ap, unsigned _BitInt(12)); __builtin_va_end(ap); return v; }\n"
 		"int main(void) { return (int)f(1, (unsigned _BitInt(12))200); }\n",
 		"long long f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); unsigned _BitInt(3) v = __builtin_va_arg(ap, unsigned _BitInt(3)); __builtin_va_end(ap); return v; }\n"
-		"int main(void) { return (int)f(1, (unsigned _BitInt(3))5); }\n"
+		"int main(void) { return (int)f(1, (unsigned _BitInt(3))5); }\n",
+		/* the value of the argument used without a store: widened from the bits the argument has */
+		"long long f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); long long r = __builtin_va_arg(ap, _BitInt(12)); __builtin_va_end(ap); return r; }\n"
+		"int main(void) { return (int)f(1, (_BitInt(12))-100); }\n",
+		"int f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); int r = __builtin_va_arg(ap, unsigned _BitInt(12)) + 0; __builtin_va_end(ap); return r; }\n"
+		"int main(void) { return f(1, (unsigned _BitInt(12))200); }\n"
 	};
-	static const int expected[] = {-100, 200, 5};
+	static const int expected[] = {-100, 200, 5, -100, 200};
 	struct host_program program;
 	int64_t (*get)(int, int64_t);
 	int64_t junk;
 	void *address;
 	int status;
 
-	check_runs(sources, expected, 3);
+	check_runs(sources, expected, 5);
 
 	junk = ((int64_t)0x12345678 << 32) + 0x90007abcUL;
 
 	/* The caller fills the whole eightbyte with other bits: only the low 12 are the value, 0xabc, which is -1348 as 12 signed bits. */
 	status = host_load(&program, "long long f(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); _BitInt(12) v = __builtin_va_arg(ap, _BitInt(12)); __builtin_va_end(ap); return v; }\n"
-	    "long long g(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); unsigned _BitInt(12) v = __builtin_va_arg(ap, unsigned _BitInt(12)); __builtin_va_end(ap); return v; }\n", NULL, 0);
+	    "long long g(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); unsigned _BitInt(12) v = __builtin_va_arg(ap, unsigned _BitInt(12)); __builtin_va_end(ap); return v; }\n"
+	    "long long h(int n, ...) { __builtin_va_list ap; __builtin_va_start(ap, n); long long r = __builtin_va_arg(ap, _BitInt(12)); __builtin_va_end(ap); return r; }\n", NULL, 0);
 	if (status == 0) {
 		address = host_symbol(&program, "f");
 		if (address != NULL) {
@@ -586,6 +641,12 @@ test_bitint_varargs(void)
 		if (address != NULL) {
 			memcpy(&get, &address, sizeof(address));
 			CHECK_I64(get(1, junk), 0xabc);
+		}
+
+		address = host_symbol(&program, "h");
+		if (address != NULL) {
+			memcpy(&get, &address, sizeof(address));
+			CHECK_I64(get(1, junk), -1348);
 		}
 
 		host_unload(&program);
