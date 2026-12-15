@@ -59,6 +59,12 @@
 #define USB_HID_TEXT_MAX		64U
 #define USB_HID_ERROR_MARKERS		16U
 #define USB_HID_WORK_ARM		(1U << 0)
+
+/*
+ * How many transfers in a row may end in a bus error before the interface
+ * gives up.  A transfer that completes counts the series again from 0.
+ */
+#define USB_HID_ERROR_STREAK_MAX	8U
 #define USB_HID_WORK_COMPLETE		(1U << 1)
 
 /*
@@ -1236,8 +1242,12 @@ usb_hid_worker(
 	struct usb_hid_taken taken;
 	enum drv_usb_urb_status status;
 	unsigned work;
+	unsigned error_streak;
 	int error, stopping;
 	struct usb_hid *hid = argument;
+
+	/* No bus error has been seen yet. */
+	error_streak = 0;
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -1268,6 +1278,9 @@ usb_hid_worker(
 			/* Checks the operation status. */
 			status = drv_usb_urb_status(hid->urb);
 			if (status == DRV_USB_URB_COMPLETE) {
+				/* A transfer that completed ends a series of bus errors. */
+				error_streak = 0;
+
 				/*
 				 * The report is taken out of the transfer and
 				 * the transfer goes back on the endpoint before
@@ -1285,8 +1298,29 @@ usb_hid_worker(
 					return;
 				}
 				continue;
-			} else if (status == DRV_USB_URB_STALL) {
-				/* Checks the operation status. */
+			} else if (status == DRV_USB_URB_STALL ||
+				   status == DRV_USB_URB_IO_ERROR) {
+				/*
+				 * A bus error the host controller stopped the
+				 * endpoint on is cleared like a STALL.  Clearing
+				 * does nothing for an error that left the
+				 * endpoint running, and the transfer then goes
+				 * back on it; a device that keeps failing is
+				 * given up after a few in a row.
+				 */
+				if (status == DRV_USB_URB_IO_ERROR) {
+					if (error_streak >= USB_HID_ERROR_STREAK_MAX) {
+						usb_hid_runtime_stop(hid,
+								     "terminal transfer",
+								     (int)status, 1);
+
+						/* Gives up after too many bus errors in a row. */
+						return;
+					}
+					error_streak++;
+				}
+
+				/* Clears the halt on the device and the host controller. */
 				error = drv_usb_endpoint_clear_halt(
 					hid->endpoint);
 				if (error == 0) {

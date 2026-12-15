@@ -1,6 +1,6 @@
 .TH DRV_USB_HCD_REGISTER 9
 .SH NAME
-drv_usb_hcd_register, drv_usb_hcd_unregister, drv_usb_hcd_root_hub_changed, drv_usb_hcd_complete \- host controller drivers
+drv_usb_hcd_register, drv_usb_hcd_unregister, drv_usb_hcd_root_hub_changed, drv_usb_hcd_complete, drv_usb_hcd_complete_halted \- host controller drivers
 .SH SYNOPSIS
 .nf
 .B #include <drivers/usb/usb.h>
@@ -10,6 +10,9 @@ drv_usb_hcd_register, drv_usb_hcd_unregister, drv_usb_hcd_root_hub_changed, drv_
 .BI "int drv_usb_hcd_unregister(struct drv_usb_hcd *" hcd ");"
 .BI "int drv_usb_hcd_root_hub_changed(struct drv_usb_hcd *" hcd ");"
 .BI "void drv_usb_hcd_complete(struct drv_usb_hcd *" hcd ,
+.BI "    struct drv_usb_urb *" urb ", enum drv_usb_urb_status " status ,
+.BI "    size_t " actual ");"
+.BI "void drv_usb_hcd_complete_halted(struct drv_usb_hcd *" hcd ,
 .BI "    struct drv_usb_urb *" urb ", enum drv_usb_urb_status " status ,
 .BI "    size_t " actual ");"
 .fi
@@ -353,6 +356,21 @@ If the URB has already ended (a cancel got there first), only the HCD's hold is 
 also marks a bulk or interrupt endpoint as halted until
 .BR drv_usb_endpoint_clear_halt (9)
 succeeds.
+.PP
+.B drv_usb_hcd_complete_halted
+ends a URB in the same way and has the same rules, for a transfer whose error
+stopped the endpoint in the controller (the endpoint takes no transfer until
+it is reset).
+The core marks a bulk or interrupt endpoint as halted before it publishes the
+end, whatever
+.I status
+is, so the class driver's next submit is refused with
+.B EPIPE
+as after a stall and its
+.BR drv_usb_endpoint_clear_halt (9)
+resets the device and the controller together.
+A controller driver keeps its own submit barrier closed until the call
+returns.
 .SS Unregistering
 .B drv_usb_hcd_unregister
 removes the bus of

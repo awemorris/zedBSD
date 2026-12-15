@@ -249,6 +249,14 @@ usb_hub_worker(
 		if (hub->stopping)
 			break;
 
+		/*
+		 * A halted status change endpoint (a STALL, or a transfer error the
+		 * host controller stopped it on) refuses the next poll with EPIPE
+		 * until it is cleared.  No other transfer runs on this interface.
+		 */
+		if (error == EPIPE)
+			(void)drv_usb_endpoint_clear_halt(hub->endpoint);
+
 		/* A timeout is the quiet case; a periodic rescan covers a lost report. */
 		if (error != 0 || actual == 0) {
 			if (error != 0 && error != ETIMEDOUT)

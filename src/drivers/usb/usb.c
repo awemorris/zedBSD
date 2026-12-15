@@ -336,7 +336,7 @@ static int io_gate_enter(atomic_uint_t *gate);
 static void io_gate_exit(atomic_uint_t *gate);
 static void device_binding_exit(struct drv_usb_device *device);
 static void interface_report_probe(struct drv_usb_interface *interface, int error, struct drv_usb_driver *matched_driver);
-static int urb_publish_terminal(struct drv_usb_urb *urb, enum drv_usb_urb_status status, size_t actual);
+static int urb_publish_terminal(struct drv_usb_urb *urb, enum drv_usb_urb_status status, size_t actual, unsigned halted);
 static void submit_commit_finish(struct drv_usb_urb *urb, struct usb_submit_commit *commit);
 static void binding_submitter_put(struct drv_usb_interface *owner);
 static void endpoint_publish_halted(struct drv_usb_device *device, struct drv_usb_endpoint *endpoint, unsigned halted);
@@ -950,7 +950,34 @@ drv_usb_hcd_complete(
 	/* A traced transfer notes when its end was published. */
 	if (urb->trace.submitted_ns != 0U)
 		urb->trace.completed_ns = drv_usb_trace_now_ns();
-	(void)urb_publish_terminal(urb, status, actual);
+	(void)urb_publish_terminal(urb, status, actual, 0U);
+	urb_hcd_put(urb);
+}
+
+/*
+ * Completes one transfer whose error stopped its endpoint in the host
+ * controller.
+ *
+ * The endpoint takes no transfer until drv_usb_endpoint_clear_halt resets
+ * it, so the core latches a bulk or interrupt endpoint as halted before it
+ * publishes the end: the class driver's next submit is refused with EPIPE,
+ * exactly as after a STALL, and its recovery clears the device and the host
+ * controller together.  The controller keeps its own submit barrier until
+ * this function returns.
+ */
+void
+drv_usb_hcd_complete_halted(
+	struct drv_usb_hcd *hcd,
+	struct drv_usb_urb *urb,
+	enum drv_usb_urb_status status,
+	size_t actual)
+{
+	(void)hcd;
+
+	/* A traced transfer notes when its end was published. */
+	if (urb->trace.submitted_ns != 0U)
+		urb->trace.completed_ns = drv_usb_trace_now_ns();
+	(void)urb_publish_terminal(urb, status, actual, 1U);
 	urb_hcd_put(urb);
 }
 
@@ -4451,7 +4478,9 @@ drv_usb_endpoint_clear_halt(
 	 * for a halted endpoint, and the transfers after it would fail.  With
 	 * the transfers drained, neither side is reset, and they stay in step;
 	 * an endpoint the device halted is latched by the next transfer's
-	 * STALL and cleared then.
+	 * STALL and cleared then.  An endpoint the host controller stopped on a
+	 * transfer error is latched by the controller's report of it
+	 * (drv_usb_hcd_complete_halted) and cleared in the same way.
 	 */
 	if (!endpoint_is_halted(device, endpoint)) {
 		error = 0;
@@ -7541,7 +7570,8 @@ static int
 urb_publish_terminal(
 	struct drv_usb_urb *urb,
 	enum drv_usb_urb_status status,
-	size_t actual)
+	size_t actual,
+	unsigned halted)
 {
 	struct usb_submit_commit *commit;
 	unsigned expected = 0;
@@ -7595,10 +7625,11 @@ urb_publish_terminal(
 	/*
 	 * Publish the protocol halt before the terminal status and callback.
 	 * HCDs keep their endpoint publication barrier until this function
-	 * returns, so a rearm cannot cross the hardware-STALL/core-latch
-	 * handoff.
+	 * returns, so a rearm cannot cross the hardware-halt/core-latch
+	 * handoff.  A STALL always halts; any other status halts only when
+	 * the controller said its endpoint stopped.
 	 */
-	if (status == DRV_USB_URB_STALL)
+	if (status == DRV_USB_URB_STALL || halted != 0U)
 		endpoint_publish_halted(urb->device, urb->endpoint, 1U);
 	urb->actual_length = actual > urb->length ? urb->length : actual;
 
@@ -8613,7 +8644,7 @@ urb_cancel_to(
 	e = u->device->bus->hcd->ops->urb_dequeue(u->device->bus->hcd, u);
 	if (e)
 		return e;
-	published = urb_publish_terminal(u, terminal, 0);
+	published = urb_publish_terminal(u, terminal, 0, 0U);
 	urb_hcd_put(u);
 
 	/* Returns the computed result. */
