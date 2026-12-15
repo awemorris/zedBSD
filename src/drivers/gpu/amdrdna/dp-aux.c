@@ -153,22 +153,21 @@
 
 /*
  * How many times a request is repeated before the transfer gives up: a
- * receiver that defers is asked 7 times (after 400 us, or for an I2C
- * request after 50 us), a reply that never comes 3 times, and a garbled
- * one 2 times.
+ * receiver that defers is asked 32 times (after 500 us, native or I2C), a
+ * reply that never comes 3 times (more after a defer, see the transfer),
+ * an engine that does not finish 3 times, and a garbled reply 2 times.
  *
- * Values referenced: Linux v7.2
- * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c (AUX_MAX_RETRIES,
- * AUX_MAX_DEFER_RETRIES, AUX_MAX_I2C_DEFER_RETRIES,
- * AUX_MAX_INVALID_REPLY_RETRIES, AUX_MAX_TIMEOUT_RETRIES and the 400 us of
- * a native defer).
+ * Values referenced: Linux v7.2 drivers/gpu/drm/display/drm_dp_helper.c
+ * (AUX_RETRY_INTERVAL and the 32 tries of a native request) and
+ * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c (AUX_MAX_TIMEOUT_RETRIES,
+ * AUX_MAX_INVALID_REPLY_RETRIES).
  */
-#define AUX_DEFER_TRIES			7U
-#define AUX_I2C_DEFER_TRIES		7U
+#define AUX_DEFER_TRIES			32U
+#define AUX_I2C_DEFER_TRIES		32U
 #define AUX_TIMEOUT_TRIES		3U
 #define AUX_INVALID_TRIES		2U
-#define AUX_DEFER_WAIT_US		400U
-#define AUX_I2C_DEFER_WAIT_US		50U
+#define AUX_DEFER_WAIT_US		500U
+#define AUX_I2C_DEFER_WAIT_US		500U
 
 /*
  * How many short replies one read or EDID block puts up with: a receiver
@@ -214,12 +213,17 @@ struct aux_reply {
 	unsigned count;
 };
 
-/* How a single request ended, before the retries judge it. */
+/*
+ * How a single request ended, before the retries judge it.  TIMEOUT is a
+ * receiver that did not answer (the engine finished); STALLED is an engine
+ * that never finished.
+ */
 enum aux_outcome {
 	AUX_OUTCOME_DONE,
 	AUX_OUTCOME_BUSY,
 	AUX_OUTCOME_DISCONNECTED,
 	AUX_OUTCOME_TIMEOUT,
+	AUX_OUTCOME_STALLED,
 	AUX_OUTCOME_INVALID
 };
 
@@ -687,7 +691,9 @@ aux_transaction(
 	reply_bytes = (status >> AUX_STATUS_REPLY_SHIFT) & AUX_STATUS_REPLY_FIELD;
 	if ((status & AUX_STATUS_DISCONNECTED) != 0U) {
 		outcome = AUX_OUTCOME_DISCONNECTED;
-	} else if ((status & AUX_STATUS_DONE) == 0U || (status & AUX_STATUS_TIMEOUT) != 0U) {
+	} else if ((status & AUX_STATUS_DONE) == 0U) {
+		outcome = AUX_OUTCOME_STALLED;
+	} else if ((status & AUX_STATUS_TIMEOUT) != 0U) {
 		outcome = AUX_OUTCOME_TIMEOUT;
 	} else if ((status & AUX_STATUS_BAD_REPLY) != 0U) {
 		outcome = AUX_OUTCOME_INVALID;
@@ -722,14 +728,19 @@ aux_transaction(
  * Sends one request, repeating it as the standard asks, and gives the
  * reply of the one that was answered.
  *
- * A receiver that defers is asked again after a wait (native: 400 us, I2C:
- * 50 us) up to 7 times; a request with no reply is repeated up to 3 times
- * and a garbled reply up to 2; a refusal and an unplugged display end it
- * at once.  Gives 0 when the reply acknowledges; ENXIO when the display is
- * unplugged or the receiver refuses (disconnected, when not NULL, says
- * which); EBUSY when the channel is not the driver's; ETIMEDOUT when the
- * receiver kept deferring or kept not answering; EIO when the replies were
- * garbled.
+ * A receiver that defers is asked again after a wait (500 us, native or
+ * I2C) up to 32 times; a request the receiver does not answer is repeated
+ * up to 3 times, or, once the receiver has deferred, counted as one more
+ * defer of the last kind; an engine that does not finish is repeated up
+ * to 3 times; a garbled reply up to 2; a refusal and an unplugged display
+ * end it at once.  Gives 0 when the reply acknowledges; ENXIO when the
+ * display is unplugged or the receiver refuses (disconnected, when not
+ * NULL, says which); EBUSY when the channel is not the driver's; ETIMEDOUT
+ * when the receiver kept deferring or kept not answering; EIO when the
+ * replies were garbled.
+ *
+ * At most about 32 defers of 2 to 4 ms each, or 3 stalls of about 0.3 s,
+ * pass with the channel's lock held; the caller may sleep.
  *
  * Values referenced: Linux v7.2
  * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c
@@ -750,12 +761,14 @@ aux_transfer(
 	unsigned i2c_defers;
 	unsigned timeouts;
 	unsigned invalid;
+	unsigned last_defer;
 
 	/* Repeats the request until it has an answer or a repeat count runs out. */
 	defers = 0U;
 	i2c_defers = 0U;
 	timeouts = 0U;
 	invalid = 0U;
+	last_defer = 0U;
 	while (true) {
 		outcome = aux_transaction(port, request, reply);
 
@@ -770,13 +783,48 @@ aux_transfer(
 			return ENXIO;
 		}
 
-		/* No reply: repeats the request up to the limit. */
-		if (outcome == AUX_OUTCOME_TIMEOUT) {
+		/* An engine that did not finish: repeats the request up to the limit. */
+		if (outcome == AUX_OUTCOME_STALLED) {
 			timeouts++;
 			if (counts != NULL)
 				counts->timeouts++;
 			if (timeouts >= AUX_TIMEOUT_TRIES)
 				return ETIMEDOUT;
+			continue;
+		}
+
+		/*
+		 * No answer from the receiver.  Before any defer the request is
+		 * repeated up to the limit.
+		 *
+		 * Procedure referenced: Linux v7.2
+		 * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c
+		 * (dce_aux_transfer_with_retries: a timeout after a native or an
+		 * I2C-over-AUX defer counts as a defer).  The driver also counts a
+		 * timeout after an I2C defer that way, bounds every defer by the 32
+		 * tries of drm_dp_helper.c, and never counts an engine that did not
+		 * finish (no done bit) as a defer.
+		 */
+		if (outcome == AUX_OUTCOME_TIMEOUT) {
+			if (counts != NULL)
+				counts->timeouts++;
+			if (last_defer == 0U) {
+				timeouts++;
+				if (timeouts >= AUX_TIMEOUT_TRIES)
+					return ETIMEDOUT;
+				continue;
+			}
+			if (last_defer == 1U) {
+				defers++;
+				if (defers >= AUX_DEFER_TRIES)
+					return ETIMEDOUT;
+				port->wait(port->owner, AUX_DEFER_WAIT_US);
+			} else {
+				i2c_defers++;
+				if (i2c_defers >= AUX_I2C_DEFER_TRIES)
+					return ETIMEDOUT;
+				port->wait(port->owner, AUX_I2C_DEFER_WAIT_US);
+			}
 			continue;
 		}
 
@@ -800,15 +848,17 @@ aux_transfer(
 			defers++;
 			if (counts != NULL)
 				counts->defers++;
+			last_defer = 1U;
 			if (defers >= AUX_DEFER_TRIES)
 				return ETIMEDOUT;
 			port->wait(port->owner, AUX_DEFER_WAIT_US);
 			continue;
 		}
 
-		/* An I2C bridge that defers is asked again after a shorter wait, up to its limit. */
+		/* An I2C bridge that defers is asked again after a wait, up to its limit. */
 		if (kind == AMDRDNA_AUX_REPLY_I2C_DEFER) {
 			i2c_defers++;
+			last_defer = 2U;
 			if (counts != NULL)
 				counts->i2c_defers++;
 			if (i2c_defers >= AUX_I2C_DEFER_TRIES)
