@@ -60,8 +60,15 @@
  *
  * The values this driver sends: a wildcard SSID, "specified channels" with
  * one channel, the split-scan function bit, layout version 1, dwell and
- * timeout 0 (the firmware's own), 2 probes per SSID for an active scan and
- * the broadcast BSSID.  The scan sequence field holds the 7-bit scan number;
+ * timeout 0 (the firmware's own) for an active scan, 2 probes per SSID for an
+ * active scan and the broadcast BSSID.  A passive scan (a channel that may
+ * not be probed) names its dwell: the channel dwell, the minimum dwell and
+ * the timeout are MT792X_SCAN_PASSIVE_DWELL_MS each, which is more than one
+ * beacon interval (102.4 ms) so a beacon is heard once in a dwell; 0 leaves
+ * them to the firmware.  The reference sends 0 for this generation and twice
+ * the 60 ms channel time (MT76_CONNAC_SCAN_CHANNEL_TIME) for the next one, so
+ * whether this generation's firmware takes the value is read off the
+ * hardware.  The scan sequence field holds the 7-bit scan number;
  * its top bit would carry the band index, which is 0 here.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
@@ -77,6 +84,9 @@
 #define SCAN_OFFSET_PROBES 5U
 #define SCAN_OFFSET_FUNCTION 6U
 #define SCAN_OFFSET_VERSION 7U
+#define SCAN_OFFSET_DWELL 154U
+#define SCAN_OFFSET_TIMEOUT 156U
+#define SCAN_OFFSET_MIN_DWELL 828U
 #define SCAN_OFFSET_CHANNEL_TYPE 158U
 #define SCAN_OFFSET_CHANNEL_COUNT 159U
 #define SCAN_OFFSET_CHANNELS 160U
@@ -89,6 +99,14 @@
 #define SCAN_LAYOUT_VERSION 1U
 #define SCAN_CHANNEL_TYPE_SPECIFIED 4U
 #define SCAN_SEQUENCE_MAX 0x7fU
+
+/*
+ * The dwell of a passive channel scan in milliseconds (0: the firmware's own).
+ * Twice the 60 ms channel time, as the reference doubles it for a passive scan.
+ */
+#ifndef MT792X_SCAN_PASSIVE_DWELL_MS
+#define MT792X_SCAN_PASSIVE_DWELL_MS 120U
+#endif
 
 /*
  * The scan cancellation: the scan sequence, a flag for the extended channel
@@ -459,10 +477,14 @@ drv_mt792x_cmd_scan_build(
 	out[SCAN_OFFSET_FUNCTION] = SCAN_FUNCTION_SPLIT;
 	out[SCAN_OFFSET_VERSION] = SCAN_LAYOUT_VERSION;
 
-	/* An active scan sends probe requests; a passive one does not. */
+	/* An active scan sends probe requests; a passive one does not and names its dwell. */
 	if (request->active != 0) {
 		out[SCAN_OFFSET_TYPE] = SCAN_TYPE_ACTIVE;
 		out[SCAN_OFFSET_PROBES] = SCAN_PROBES_ACTIVE;
+	} else if (MT792X_SCAN_PASSIVE_DWELL_MS != 0U) {
+		mt792x_le16_store(out + SCAN_OFFSET_DWELL, MT792X_SCAN_PASSIVE_DWELL_MS);
+		mt792x_le16_store(out + SCAN_OFFSET_TIMEOUT, MT792X_SCAN_PASSIVE_DWELL_MS);
+		mt792x_le16_store(out + SCAN_OFFSET_MIN_DWELL, MT792X_SCAN_PASSIVE_DWELL_MS);
 	}
 
 	/* Names the one channel to scan. */

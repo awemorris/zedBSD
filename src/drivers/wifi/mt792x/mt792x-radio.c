@@ -2258,7 +2258,7 @@ radio_build_failed(
 /*
  * Handles the end of a channel scan.
  *
- * The event carries the scan's number in its low 7 bits.  A number that is
+ * The end is queued as a report, behind the frames already queued.  The event carries the scan's number in its low 7 bits.  A number that is
  * the outstanding scan's completes the channel.  A number that is not is
  * still taken for the outstanding scan's, because only one scan is ever
  * outstanding and a firmware that does not echo the number must not stall
@@ -2326,9 +2326,20 @@ radio_scan_done(
 	if (controller->station_attached == 0U)
 		return;
 
-	error = wlan_station_report_scan_channel_complete(controller->station,
-							  controller->scan_generation,
-							  controller->scan_step);
+	/*
+	 * The end is queued behind the frames the poll queued before it (the
+	 * data rings are read ahead of this event), so the WLAN layer has the
+	 * channel's beacons before it moves on to the next channel.
+	 */
+	if (controller->reports == NULL) {
+		error = wlan_station_report_scan_channel_complete(controller->station,
+								  controller->scan_generation,
+								  controller->scan_step);
+	} else {
+		error = drv_mt792x_report_scan_done(controller->reports,
+						    controller->scan_generation,
+						    controller->scan_step);
+	}
 	if (error != 0 && error != ESTALE)
 		kern_logf("mt792x: %s scan complete report refused error=%d\n",
 			  radio_interface(controller), error);
@@ -2373,6 +2384,12 @@ radio_scan_partial(
  *
  * It is queued as a link loss of the connection's generation; the poll
  * delivers it after the events.  A beacon loss with no connection is ignored.
+ * One that comes before the association (while the station authenticates) is
+ * only counted and logged: the authentication's own timeout ends a
+ * connection that does not proceed, as the reference stack ignores a loss of
+ * the connection before it is associated (Linux 7.2 net/mac80211/mlme.c,
+ * __ieee80211_disconnect).  The firmware's reason byte (connac2 payload byte 1;
+ * connac3 has padding there) is logged with the payload's first four bytes.
  */
 static void
 radio_beacon_lost(
@@ -2390,6 +2407,17 @@ radio_beacon_lost(
 	if (controller->connection.active == 0U)
 		return;
 
+	/* Before the association the loss is counted and logged, not a link loss. */
+	if (controller->connection.associated == 0U) {
+		controller->connection.beacon_loss_early++;
+		kern_logf("mt792x: %s beacon loss before the association ignored, count %u, payload %02x %02x %02x %02x\n",
+			  radio_interface(controller),
+			  (unsigned)controller->connection.beacon_loss_early,
+			  (unsigned)event->payload[0], (unsigned)event->payload[1],
+			  (unsigned)event->payload[2], (unsigned)event->payload[3]);
+		return;
+	}
+
 	/* Queues the link loss. */
 	error = drv_mt792x_report_link_loss(controller->reports,
 					    controller->connection.generation, ENOLINK);
@@ -2399,7 +2427,9 @@ radio_beacon_lost(
 		return;
 	}
 
-	kern_logf("mt792x: %s beacon loss, link loss queued\n", radio_interface(controller));
+	kern_logf("mt792x: %s beacon loss, link loss queued, payload %02x %02x %02x %02x\n",
+		  radio_interface(controller), (unsigned)event->payload[0], (unsigned)event->payload[1],
+		  (unsigned)event->payload[2], (unsigned)event->payload[3]);
 }
 
 /* Logs the first events nobody handles, so a new kind of event shows up. */

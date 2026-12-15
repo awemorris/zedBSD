@@ -271,6 +271,36 @@ drv_mt792x_report_link_loss(
 }
 
 /*
+ * Queues the end of one channel's scan.
+ *
+ * The scan-done event reaches the driver ahead of the frames of the same
+ * poll, which are queued as they are read; queuing the end here puts it in
+ * the report order, behind them, so the WLAN layer sees every beacon of the
+ * dwell before the channel is over.
+ */
+int
+drv_mt792x_report_scan_done(
+	struct mt792x_report_queue *queue,
+	uint64_t generation,
+	uint32_t step)
+{
+	struct mt792x_report report;
+
+	/* Refuses a missing queue. */
+	if (queue == NULL)
+		return EINVAL;
+
+	/* Builds the report from the arguments of the WLAN entry point. */
+	kern_memset(&report, 0, sizeof(report));
+	report.kind = MT792X_REPORT_SCAN_DONE;
+	report.generation = generation;
+	report.step = step;
+
+	/* Adds the report at the tail. */
+	return report_push(queue, &report);
+}
+
+/*
  * Takes the oldest report.
  *
  * A frame's slot stays queued, so its bytes stay valid, until the report is

@@ -374,6 +374,7 @@ txrx_report_deliver(
 	const uint8_t *frame)
 {
 	struct wlan_radio_rx_frame received;
+	int error;
 
 	/* A report with nowhere to go is dropped. */
 	if (station == NULL)
@@ -405,6 +406,15 @@ txrx_report_deliver(
 						      report->cookie,
 						      report->acknowledged,
 						      report->error);
+		break;
+	case MT792X_REPORT_SCAN_DONE:
+		/* A report the layer no longer wants is stale; any other refusal is logged. */
+		error = wlan_station_report_scan_channel_complete(station,
+								  report->generation,
+								  report->step);
+		if (error != 0 && error != ESTALE && net_device != NULL)
+			kern_logf("mt792x: %s scan complete report refused error=%d\n",
+				  net_device->name, error);
 		break;
 	case MT792X_REPORT_LINK_LOSS:
 		/* The carrier goes down before the WLAN layer hears of it. */
