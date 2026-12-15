@@ -53,6 +53,7 @@ static void (*serial_output)(int character);
 
 static void console_get_size(unsigned *columns, unsigned *rows);
 static void console_putc(int character);
+static void console_putc_fatal(int character);
 static void console_write(unsigned row, unsigned column, uint8_t attribute, const char *utf8);
 static void console_clear(void);
 static int console_set_cursor(unsigned row, unsigned column);
@@ -75,7 +76,8 @@ static const struct kern_text_ops serial_console_ops = {
 	.show_cursor = console_show_cursor,
 	.update_cursor = console_nothing,
 	.suspend = console_nothing,
-	.resume = console_nothing
+	.resume = console_nothing,
+	.putc_fatal = console_putc_fatal
 };
 
 /*
@@ -187,6 +189,24 @@ console_putc(
 
 	/* Writes the character through the hardware layer's console. */
 	kern_console_early_putc(character);
+}
+
+/*
+ * Sends one character of a panic report to the board's UART driver, or to
+ * the hardware layer's console before it has one.
+ *
+ * The board's send function is the UART driver's polled one: it holds the
+ * line's lock for a bounded time only, writes without it when it cannot
+ * take it, and waits a bounded time for the transmitter, so it can run with
+ * interrupts disabled while another processor is stopped holding the lock.
+ * No other lock is taken here, and nothing sleeps or is allocated.
+ */
+static void
+console_putc_fatal(
+	int character)
+{
+	/* The same polled path as every other character. */
+	console_putc(character);
 }
 
 /* Drops a positioned write, which a teletype cannot place. */

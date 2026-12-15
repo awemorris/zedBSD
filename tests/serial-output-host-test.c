@@ -84,6 +84,8 @@ static unsigned test_after_set(void);
 static unsigned test_published_before(void);
 static unsigned test_second_set(void);
 static unsigned test_missing_function(void);
+static unsigned test_fatal_before_set(void);
+static unsigned test_fatal_after_set(void);
 static int test_run_case(unsigned (*body)(void), const char *name);
 
 /*
@@ -178,7 +180,9 @@ main(
 	passed += test_run_case(test_published_before, "another console published first");
 	passed += test_run_case(test_second_set, "a second function");
 	passed += test_run_case(test_missing_function, "a missing function");
-	cases = 5;
+	passed += test_run_case(test_fatal_before_set, "a panic character before a board gives its function");
+	passed += test_run_case(test_fatal_after_set, "a panic character after a board gives its function");
+	cases = 7;
 
 	/* Reports a failed case. */
 	if (passed != cases) {
@@ -352,6 +356,50 @@ test_missing_function(
 	/* The hardware layer's console still has it and nothing is published. */
 	test_expect(early_count == 1U && early_last == 'e', "the hardware layer's console got the character");
 	test_expect(kernel_putc == NULL, "nothing was published");
+
+	/* Reports how many checks failed. */
+	return test_failures;
+}
+
+/* Checks that a panic report's character reaches the hardware layer's console before a board gives a function. */
+static unsigned
+test_fatal_before_set(
+	void)
+{
+	/* The console has the fatal operation panic_puts() writes through. */
+	test_prepare();
+	test_expect(registered_ops != NULL && registered_ops->putc_fatal != NULL,
+		    "the console has a putc_fatal operation");
+	if (registered_ops == NULL || registered_ops->putc_fatal == NULL)
+		return test_failures;
+
+	/* Writes one character of a report. */
+	registered_ops->putc_fatal('f');
+	test_expect(early_count == 1U && early_last == 'f', "the hardware layer's console got the character");
+	test_expect(first_count == 0U, "no board function was called");
+
+	/* Reports how many checks failed. */
+	return test_failures;
+}
+
+/* Checks that a panic report's character reaches the board's function and nothing else. */
+static unsigned
+test_fatal_after_set(
+	void)
+{
+	/* Gives the board's function; the kernel's path is the text layer's, as panic_puts() tests. */
+	test_prepare();
+	drv_serial_console_set_output(first_output);
+	test_expect(kern_log_console_current() == kern_text_kernel_putc, "panic_puts() takes the putc_fatal path");
+	test_expect(registered_ops != NULL && registered_ops->putc_fatal != NULL,
+		    "the console has a putc_fatal operation");
+	if (registered_ops == NULL || registered_ops->putc_fatal == NULL)
+		return test_failures;
+
+	/* Writes one character of a report. */
+	registered_ops->putc_fatal('g');
+	test_expect(first_count == 1U && first_last == 'g', "the board's function got the character");
+	test_expect(early_count == 0U, "the hardware layer's console was not called");
 
 	/* Reports how many checks failed. */
 	return test_failures;
