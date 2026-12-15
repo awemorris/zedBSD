@@ -51,6 +51,31 @@ an isochronous stream refuses the suspend with
 On resume the driver restores the saved state, and if the controller did not keep
 it, resets the controller and enumerates its devices again.
 .PP
+A bulk or interrupt transfer that ends in a USB Transaction Error halts its
+endpoint in the controller.
+The driver first tries the same transfer again, without the class driver
+noticing: it resets the endpoint with the Transfer State Preserve bit set and
+rings it, so the data toggle or sequence number is kept and stays equal to the
+device's.
+It does so up to three times in a row for an endpoint; a transfer that
+completes starts the count again.
+It does not try again for a Babble, Split Transaction or Stall error, for an
+endpoint with streams, for a device below a transaction translator, for the
+controllers
+1b6f:7023, 1b6f:7052, 1022:43b9 and 1022:43bb, when the link of the port is not
+up, or while the device or the controller is being stopped.
+The tries run on the thread that serves isochronous endpoints, and a
+transfer that waits for a try across a suspend runs after the resume.
+When the tries are used up or not allowed, the endpoint stays halted and the
+transfer ends with
+.B DRV_USB_URB_IO_ERROR
+through
+.BR drv_usb_hcd_complete_halted (9);
+the next transfer for the endpoint is refused with
+.BR EPIPE ,
+and the class driver recovers with
+.BR drv_usb_endpoint_clear_halt (9).
+.PP
 A controller that cannot be released after a failure during attach is
 quarantined: it is kept but not used.
 .SH DIAGNOSTICS
@@ -74,6 +99,20 @@ A port did not finish its reset.
 .BI "xhci: timeout USBSTS=" xxxxxxxx " CRCR=" xxxxxxxx : xxxxxxxx " ..."
 A command or transfer did not complete in time; the line shows the state of the
 controller.
+.TP
+.BI "xhci: slot " s " endpoint " e " transaction error; retried (" n " in a row)"
+A transfer ended in a USB Transaction Error and the driver ran it again.
+Only the first sixteen of a controller are logged.
+.TP
+.BI "xhci: slot " s " endpoint " e " halted (completion " c ", " n " retries); the driver clears it"
+An error stopped the endpoint and it was handed to the class driver after
+.I n
+tries.
+A reason in parentheses says why the driver did not try again.
+.TP
+.BI "xhci: slot " s " endpoint " e " not retried: " reason
+The port no longer had the device, so the transfer is left for the core to cancel
+when it takes the device away.
 .TP
 .B "xhci: suspended, xhci: resumed"
 The controller went through a suspend and resume.

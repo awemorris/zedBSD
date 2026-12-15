@@ -16,7 +16,15 @@ drv_usb_endpoint_clear_halt, drv_usb_endpoint_configure_streams, drv_usb_endpoin
 .SS Halts
 When a transfer on a bulk or interrupt endpoint ends with a stall
 .RB ( DRV_USB_URB_STALL ),
+or with a transfer error that stopped the endpoint in the host controller
+(status
+.BR DRV_USB_URB_IO_ERROR ,
+reported by the controller driver through
+.BR drv_usb_hcd_complete_halted (9)),
 the core marks the endpoint as halted.
+A transfer error that left the endpoint running does not halt it.
+A controller may first try some errors again by itself, so the class driver
+sees such an error only when the controller could not recover.
 While it is halted,
 .BR drv_usb_urb_submit (9)
 and the synchronous calls refuse transfers for it with
@@ -47,6 +55,11 @@ It fails with the error of the request: a stall of the device
 is returned and leaves the device usable, any other failure quarantines the
 device.
 A failure of the controller's endpoint reset also quarantines it.
+.PP
+An endpoint that the core has not marked as halted is left as it is: the call
+sends nothing and returns 0.
+Clearing it would set the data toggle or sequence number of the device back
+while the controller keeps its own, and the transfers after it would fail.
 .SS Streams
 A SuperSpeed bulk endpoint that announces streams can carry several
 independent transfers distinguished by a stream identifier.
