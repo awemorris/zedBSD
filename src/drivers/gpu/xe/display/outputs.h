@@ -32,6 +32,7 @@
 #ifndef DRIVERS_GPU_XE_DISPLAY_OUTPUTS_H
 #define DRIVERS_GPU_XE_DISPLAY_OUTPUTS_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -216,6 +217,15 @@ struct xe_outputs {
 	struct xe_dbuf_split split;
 
 	/*
+	 * Nonzero while the lit output's first plane has watermarks for linear
+	 * rows alone: those for either layout (XE_PLANES_EITHER) did not fit
+	 * its part of the display buffer at its lighting or its latest mode
+	 * change.  0 while all are dark.  Written under the mutex;
+	 * drv_xe_outputs_tile4_scanout() reads it without a lock.
+	 */
+	unsigned linear_only;
+
+	/*
 	 * The two buffers the plane flips between, their stride, the one it
 	 * does not show, the byte order of the frame last copied (R in the
 	 * low byte when nonzero), the surface last armed and whether its
@@ -265,6 +275,37 @@ drv_xe_outputs_publish(
 unsigned
 drv_xe_outputs_count(
 	const struct xe_device *device);
+
+/*
+ * Reports whether pipe B's first plane scans a Tile4 frame out where it
+ * lies on watermarks made for it.  Every lighting of an external output
+ * and every mode change computes the first plane's words for either
+ * layout first (drv_xe_planes_wm() with XE_PLANES_EITHER: field by field
+ * the larger of linear rows' and Tile4's, for the mode's active width and
+ * pixel rate); words that do not fit the plane's part of the display
+ * buffer (slices 2 and 3: level 0 not held, or the SAGV level not held
+ * while the pipe has a SAGV block time) leave the plane on words for
+ * linear rows alone, log one line and set linear_only.  So the answer is
+ * false while the lit output's plane has words for linear rows alone, and
+ * true otherwise: while an output is lit on words for either layout, and
+ * while all are dark (it then says what the next lighting tries; a mode
+ * whose words do not fit makes it false from that lighting until the
+ * output goes dark or changes to a mode whose words fit).  Without
+ * outputs (no native display, or no port the VBT names) true: no external
+ * plane limits the layouts, and drv_xe_native_tile4_scanout() answers for
+ * the panel.
+ *
+ * Touches no register, takes no lock and does not sleep; any context.
+ * It is a plain read of linear_only, written under the outputs' mutex, so
+ * an answer may be one lighting old.  While the device sleeps (a system
+ * sleep turns the lit output dark; the runtime sleep, in D3hot with its
+ * runtime PM state SUSPENDED, has every output dark) the kept word is
+ * read: nothing is woken and no runtime PM reference is taken for it.  The
+ * caller keeps the device, as for drv_xe_outputs_count().
+ */
+bool
+drv_xe_outputs_tile4_scanout(
+	struct xe_device *device);
 
 /* Reports the device's display event sequence (1 without outputs); any context. */
 uint64_t

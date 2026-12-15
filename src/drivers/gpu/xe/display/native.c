@@ -660,6 +660,21 @@ drv_xe_native_ready(
 }
 
 /*
+ * Reports whether the panel's first plane scans a Tile4 frame out where it
+ * lies on watermarks made for it.  The first plane's words are still made
+ * for linear rows alone, so not yet.
+ */
+bool
+drv_xe_native_tile4_scanout(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX p019-5w */
+	return false;
+}
+
+/*
  * Reports the display engine the native display took over, which the
  * external outputs drive too (its DC states and wake lock are counted
  * for both), or NULL without the native display.
