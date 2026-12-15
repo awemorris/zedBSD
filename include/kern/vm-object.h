@@ -70,8 +70,7 @@ struct writeback_ticket;
  * in flight.  The object stays registered for those operations; when the last
  * one ends and the object is clean, it leaves the registry, and if it has
  * something to write back the reaper writes it back.  An object the cache
- * keeps carries the mark only while it has something to write back or a
- * page is busy.
+ * keeps carries the mark only while it has something to write back.
  */
 #define VM_OBJECT_RELEASE_ON_IDLE	0x00000080U
 
