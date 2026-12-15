@@ -430,6 +430,7 @@ world_reset(void)
 	counter_hook = NULL;
 	counter_hook_at = 0U;
 	reveal_hook = NULL;
+	panic_takeover_cpu = 0U;
 	last_stage = 0U;
 	console_published = 0;
 	log_quiet = 0;
@@ -501,6 +502,12 @@ static void
 call_handler_null(void)
 {
 	kernel_fatal_handler(NULL, 7, NULL);
+}
+
+static void
+call_set_no_counter(void)
+{
+	counter_available = 0;
 }
 
 static void
@@ -966,11 +973,12 @@ test_handler(void)
 	expect(reveal_calls == 1U, "handler no counter: one showing");
 }
 
-/* K9: a CPU that enters while another owns the panic keeps its line and parks, once. */
+/* K9: a CPU that enters while another owns the panic keeps its line and parks, once (the policy halts). */
 static void
 test_handler_non_owner(void)
 {
 	world_reset();
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
 	world_cpus(3U, 1U, 0U);
 	panic_owner = 3U;
 	panic_stage = KERN_PANIC_STAGE_REPORT;
@@ -1037,6 +1045,127 @@ test_handler_nested(void)
 	expect(out_find("rebooting now") < 0L, "handler in its wait: the last line is not reached");
 }
 
+#define TAKEOVER_LINE "panic: the CPU that owned the panic stopped; resetting in 2 s\n"
+
+/* Sets the world for a CPU 1 that enters while CPU 2 owns the panic, the policy resets. */
+static void
+takeover_world(void)
+{
+	world_reset();
+	world_cpus(3U, 1U, 0U);
+	panic_owner = 3U;
+	panic_stage = KERN_PANIC_STAGE_REPORT;
+	panic_depth = 1U;
+}
+
+/* A HAL stop while this CPU draws in the owner's place: the HAL's callback is called again. */
+static void
+call_handler_again(void)
+{
+	kernel_fatal_handler("g.c", 2, "n");
+}
+
+/* T1-T11: a CPU that the HAL stops while another CPU owns the panic. */
+static void
+test_takeover(void)
+{
+	/* T1: the owner is another CPU, reboot, wait 10: waits 15 s, draws two lines, waits 2 s, resets. */
+	takeover_world();
+	expect(run(call_handler) == EXIT_RESET, "takeover: resets");
+	expect(reset_calls == 1U, "takeover: reset once");
+	expect(clock_now >= 17000U && clock_now < 17040U, "takeover: reset 17 s after the first reading");
+	expect(strcmp(out, "fatal: f.c:1: m\n" TAKEOVER_LINE) == 0, "takeover: its line, then the takeover line");
+	expect(reveal_calls == 1U && reveal_out_length[0] == 0U, "takeover: one showing, before any output");
+	expect(record_count == 1U && strcmp(records[0], "fatal: f.c:1: m\n") == 0, "takeover: keeps its line in the ring");
+	expect(panic_owner == 3U && panic_stage == KERN_PANIC_STAGE_REPORT, "takeover: the owner's state is unchanged");
+	expect(panic_takeover_cpu == 2U, "takeover: the mark is this CPU plus 1");
+	expect(notified[0] == 0U && notified[2] == 0U, "takeover: nobody is notified");
+	expect(panic_stop_request == 0U, "takeover: does not mark the stop request");
+
+	/* T2: wait 0: 5 s of slack, then 2 s. */
+	takeover_world();
+	panic_policy.wait_seconds = 0U;
+	expect(run(call_handler) == EXIT_RESET, "takeover wait 0: resets");
+	expect(clock_now >= 7000U && clock_now < 7040U, "takeover wait 0: reset 7 s after the first reading");
+
+	/* T3: a halt policy parks, reads no counter, draws nothing. */
+	takeover_world();
+	panic_policy.action = KERN_PANIC_ACTION_HALT;
+	expect(run(call_handler) == EXIT_PARK, "takeover halt: parks");
+	expect(clock_reads == 0U, "takeover halt: reads no counter");
+	expect(out[0] == '\0' && reveal_calls == 0U, "takeover halt: draws nothing");
+	expect(panic_takeover_cpu == 0U, "takeover halt: no mark");
+
+	/* T4: no counter: parks. */
+	takeover_world();
+	counter_available = 0;
+	expect(run(call_handler) == EXIT_PARK, "takeover no counter: parks");
+	expect(reset_calls == 0U, "takeover no counter: no reset");
+
+	/* T4b: the counter stops answering during the wait: parks. */
+	takeover_world();
+	counter_hook = call_set_no_counter;
+	counter_hook_at = 100U;
+	expect(run(call_handler) == EXIT_PARK, "takeover counter lost: parks");
+	expect(reset_calls == 0U && out[0] == '\0', "takeover counter lost: no reset, nothing drawn");
+
+	/* T5: the longest wait does not overflow the seconds. */
+	takeover_world();
+	panic_policy.wait_seconds = KERN_PANIC_WAIT_MAX_SECONDS;
+	expect(run(call_handler) == EXIT_RESET, "takeover wait max: resets");
+	expect(clock_now >= 3607000U && clock_now < 3607040U, "takeover wait max: reset 3607 s after the first reading");
+
+	/* T6: the owner's report had gone wrong: nothing is drawn, and no 2 s. */
+	takeover_world();
+	panic_quiet = 1U;
+	expect(run(call_handler) == EXIT_RESET, "takeover broken report: resets");
+	expect(out[0] == '\0' && reveal_calls == 0U, "takeover broken report: draws nothing");
+expect(clock_now >= 15000U && clock_now < 15040U, "takeover broken report: reset right after the wait");
+	/* T11: the mark is set on this branch too. */
+	expect(panic_takeover_cpu == 2U, "takeover broken report: the mark is set");
+
+	/* T7: the counter fails during the 2 s: resets at once, the lines are drawn. */
+	takeover_world();
+	counter_hook = call_set_no_counter;
+	counter_hook_at = 1600U;
+	expect(run(call_handler) == EXIT_RESET, "takeover display counter fails: resets");
+	expect(strcmp(out, "fatal: f.c:1: m\n" TAKEOVER_LINE) == 0, "takeover display counter fails: both lines drawn");
+	expect(clock_now < 16700U, "takeover display counter fails: reset before the 2 s");
+
+	/* T8: a quiet boot with a published console is drawn the same, and the boot is no longer quiet. */
+	takeover_world();
+	console_published = 1;
+	log_quiet = 1;
+	expect(run(call_handler) == EXIT_RESET, "takeover quiet: resets");
+	expect(strcmp(out, "fatal: f.c:1: m\n" TAKEOVER_LINE) == 0, "takeover quiet: drawn as when loud");
+	expect(log_quiet == 0, "takeover quiet: the boot is no longer quiet");
+	expect(record_count == 0U, "takeover quiet: the ring has the HAL's text already");
+
+	/* T9: the HAL stops this CPU again while it draws: the callback resets at once. */
+	takeover_world();
+	reveal_hook = call_handler_again;
+	expect(run(call_handler) == EXIT_RESET, "takeover nested: resets");
+	expect(reset_calls == 1U, "takeover nested: reset once");
+	expect(clock_now >= 15000U && clock_now < 15040U, "takeover nested: reset before the 2 s");
+	expect(out[0] == '\0', "takeover nested: nothing is drawn");
+	expect(record_count == 1U, "takeover nested: the inner stop records nothing");
+	expect(panic_owner == 3U && panic_stage == KERN_PANIC_STAGE_REPORT, "takeover nested: the owner's state is unchanged");
+	expect(park_calls == 0U, "takeover nested: does not park");
+
+	/* T10: the mark of another CPU is not this CPU's. */
+	takeover_world();
+	panic_takeover_cpu = 4U;
+	expect(run(call_handler) == EXIT_RESET, "takeover other mark: resets");
+	expect(clock_now >= 17000U && clock_now < 17040U, "takeover other mark: the same 17 s");
+	expect(strcmp(out, "fatal: f.c:1: m\n" TAKEOVER_LINE) == 0, "takeover other mark: the same output");
+
+	/* A second entry of the same CPU without a mark parks (the entered bit). */
+	takeover_world();
+	panic_bit_set(panic_entered_bits, 1U);
+	expect(run(call_handler) == EXIT_PARK, "takeover second entry: parks");
+	expect(clock_reads == 0U, "takeover second entry: does not wait");
+}
+
 int
 main(void)
 {
@@ -1055,6 +1184,7 @@ main(void)
 	test_handler();
 	test_handler_non_owner();
 	test_handler_nested();
+	test_takeover();
 
 	/* Reports. */
 	printf("%d checks, %d failed\n", checks, failures);
