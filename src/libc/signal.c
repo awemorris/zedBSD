@@ -90,6 +90,10 @@ static const struct signal_name signal_names[] = {
  */
 sigset_t __libc_caught_signals;
 
+/* A 32 bit word of the caught set, which is read as a sigset_t elsewhere. */
+typedef uint32_t __attribute__((may_alias)) caught_word_t;
+
+static void caught_signal_note(int signo, int caught);
 static int public_signal_valid(int signo);
 static intptr_t call(uint32_t n, uintptr_t a, uintptr_t b, uintptr_t c);
 static int sigset_signo(int signo);
@@ -153,6 +157,39 @@ __libc_sigaction_nocatch(
 }
 
 /*
+ * Notes a signal in __libc_caught_signals, or takes it out.  The update
+ * is atomic on the 32 bit word that holds the signal's bit: a 32 bit
+ * platform has no lock-free 64 bit atomic.  The word is found from the
+ * signal's bit and the byte order, so that a reader of the whole
+ * sigset_t sees it.
+ */
+static void
+caught_signal_note(
+	int signo,
+	int caught)
+{
+	caught_word_t *words;
+	unsigned bit;
+	unsigned word;
+	uint32_t mask;
+
+	/* The word of the bit, and where the byte order puts it. */
+	bit = (unsigned)signo - 1U;
+	word = bit / 32U;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	word = (unsigned)(sizeof(sigset_t) / sizeof(uint32_t)) - 1U - word;
+#endif
+	words = (caught_word_t *)(void *)&__libc_caught_signals;
+	mask = (uint32_t)1U << (bit % 32U);
+
+	/* Notes the signal, or takes it out. */
+	if (caught)
+		(void)__atomic_fetch_or(&words[word], mask, __ATOMIC_SEQ_CST);
+	else
+		(void)__atomic_fetch_and(&words[word], ~mask, __ATOMIC_SEQ_CST);
+}
+
+/*
  * Implements the sigaction operation.
  */
 int
@@ -162,7 +199,6 @@ sigaction(
 	struct sigaction *old_action)
 {
 	void (*handler)(int);
-	sigset_t bit;
 	int status;
 
 	/* The new handler, read before the old action is written over it. */
@@ -181,20 +217,15 @@ sigaction(
 	 * default and ignoring are not handlers of the process: a signal
 	 * given back to either leaves the set, so that the child does not
 	 * undo what the program has set for it (an ignored signal stays so).
-	 * The set is changed atomically: threads, and handlers that run
-	 * sigaction, change it at the same time.  The kernel's action and
+	 * The set is changed atomically, a 32 bit word at a time (a 32 bit
+	 * platform has no lock-free 64 bit update): threads, and handlers that
+	 * run sigaction, change it at the same time.  The kernel's action and
 	 * the set are not changed together, so threads that set one signal
 	 * at once can leave them differing; that is the program's race.
 	 */
-	if (action != NULL) {
-		bit = (sigset_t)1ULL << ((unsigned)signo - 1U);
-		if (handler != SIG_DFL && handler != SIG_IGN)
-			(void)__atomic_fetch_or(&__libc_caught_signals, bit,
-						__ATOMIC_SEQ_CST);
-		else
-			(void)__atomic_fetch_and(&__libc_caught_signals, ~bit,
-						 __ATOMIC_SEQ_CST);
-	}
+	if (action != NULL)
+		caught_signal_note(signo,
+				   handler != SIG_DFL && handler != SIG_IGN);
 
 	/* Succeeded: the action is set. */
 	return 0;
