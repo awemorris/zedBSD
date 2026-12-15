@@ -31,6 +31,7 @@
 #include "kern/mount.h"
 #include "kern/namecache.h"
 #include "kern/namei.h"
+#include "kern/path-buffer.h"
 #include "kern/pipe.h"
 #include "kern/quota.h"
 #include "kern/test-fault.h"
@@ -1125,7 +1126,11 @@ struct ufs_bmap_memo {
 	uint8_t sector[UFS_BMAP_MEMO_LEVELS][UFS_SECTOR_SIZE];
 };
 
-enum ufs_initial_block_kind { UFS_INITIAL_XATTR, UFS_INITIAL_DIRECTORY };
+enum ufs_initial_block_kind {
+	UFS_INITIAL_XATTR,
+	UFS_INITIAL_DIRECTORY,
+	UFS_INITIAL_SYMLINK
+};
 
 /*
  * One step of a truncate (truncate_step): the file, its operation, the
@@ -3438,6 +3443,14 @@ drv_ufs_super_decode(
 
 	/* This driver reads blocks of at most 64 KiB. */
 	if (super->bsize > 65536U)
+		return EINVAL;	/* Failed. */
+
+	/*
+	 * A block of less than 4096 bytes cannot hold the longest symbolic
+	 * link target the system promises (SYMLINK_MAX), and FreeBSD does not
+	 * make such a volume either (MINBSIZE).
+	 */
+	if (super->bsize < 4096U)
 		return EINVAL;	/* Failed. */
 
 	/* A shift of 32 or more would be undefined on a 32-bit value. */
@@ -10233,6 +10246,13 @@ initial_block_locked(
 			/* Failed. */
 			return EIO;
 		}
+	} else if (kind == UFS_INITIAL_SYMLINK) {
+		/*
+		 * A new link names no block yet and has no size: its target
+		 * goes into the first slot.
+		 */
+		if (ui->direct[0] != 0 || inode->i_size != 0)
+			return EIO;
 	} else {
 		/* A directory block is the one after the blocks its size covers. */
 		error = directory_next_block(inode, &slot);
@@ -10264,6 +10284,15 @@ initial_block_locked(
 	} else {
 		images->image.direct[slot] = group->fragment;
 	}
+
+	/*
+	 * A link's size goes into the image before it is encoded: the encoder
+	 * decides from the size whether the inode holds the target itself or
+	 * names a block, and without it the block pointer would not reach the
+	 * disk.
+	 */
+	if (kind == UFS_INITIAL_SYMLINK)
+		images->image.inode.i_size = (off_t)length;
 
 	images->image.blocks += ms->super.bsize / UFS_SECTOR_SIZE;
 
@@ -10321,6 +10350,10 @@ initial_block_locked(
 			ui->extattr_size = (uint32_t)length;
 		} else {
 			ui->direct[slot] = group->fragment;
+
+			/* Publishes the size the group committed with the block. */
+			if (kind == UFS_INITIAL_SYMLINK)
+				inode->i_size = (off_t)length;
 		}
 
 		ui->blocks = images->image.blocks;
@@ -10373,6 +10406,10 @@ initial_block_group(
 	if (kind == UFS_INITIAL_XATTR) {
 		/* Rejects a value no attribute block could hold. */
 		if (area == NULL || length == 0 || length > ms->super.bsize)
+			return EINVAL;
+	} else if (kind == UFS_INITIAL_SYMLINK) {
+		/* Rejects a target that is empty or does not fit one block. */
+		if (area == NULL || length == 0 || length >= ms->super.bsize)
 			return EINVAL;
 	} else if (kind != UFS_INITIAL_DIRECTORY || area != NULL ||
 		   length != 0) {
@@ -17230,6 +17267,57 @@ out:
 	return 0;
 }
 
+/*
+ * Writes a link's target into a block of its own without the group commit:
+ * for a volume without a journal, or one whose journal cannot hold the group.
+ */
+static int
+symlink_block_ungrouped(
+	struct inode *directory,
+	struct inode *inode,
+	const char *target,
+	size_t length)
+{
+	struct ufs_mount_state *ms;
+	uint8_t *ufs_block;
+	int error;
+
+	ms = state(directory->i_mount);
+
+	/* Takes the block the target is written to, zero filled. */
+	ufs_block = scratch_alloc(ms, ms->super.bsize, 1);
+	if (ufs_block == NULL)
+		return ENOMEM;
+
+	/* Allocates the block, charged to the owner of the link. */
+	error = allocate_block(directory->i_mount, inode->i_uid,
+			       inode->i_gid, &info(inode)->direct[0]);
+	if (error != 0) {
+		scratch_free(ms, ufs_block);
+		return error;
+	}
+
+	/*
+	 * Counts the block and the size before anything can fail: the encoder
+	 * decides from the size whether the inode holds the target or names a
+	 * block, and a discard writes the inode as it is in memory, so
+	 * without them the block pointer would not reach the disk and a crash
+	 * would leak the block.
+	 */
+	info(inode)->blocks += ms->super.bsize / UFS_SECTOR_SIZE;
+	inode->i_size = (off_t)length;
+
+	/*
+	 * Writes the target; on the disk the inode names the block only
+	 * afterwards (in memory it holds the pointer from the allocation on).
+	 */
+	kern_memcpy(ufs_block, target, length);
+	error = write_block(directory->i_mount, info(inode)->direct[0],
+			    ufs_block);
+	scratch_free(ms, ufs_block);
+	return error;
+}
+
 /* Creates a symbolic link. */
 static int
 ufs_symlink(
@@ -17244,16 +17332,21 @@ ufs_symlink(
 	struct inode *existing;
 	struct inode *inode;
 	size_t length;
+	int long_target;
+	int handled;
 	int error;
 
 	ms = state(directory->i_mount);
 	length = kern_strlen(target);
 
-	/* Refuses a target longer than this volume can store in an inode. */
-	if (length > ms->super.maxsymlinklen || length > 120U) {
+	/* Refuses a target that no single block of this volume could hold. */
+	if (length >= ms->super.bsize || length > KERN_PATH_BUFFER_BYTES - 1U) {
 		/* Failed. */
 		return ENAMETOOLONG;
 	}
+
+	/* A target the inode cannot hold is written to a block of its own. */
+	long_target = length > ms->super.maxsymlinklen || length > 120U;
 
 	*result = NULL;
 
@@ -17285,8 +17378,37 @@ ufs_symlink(
 	if (error)
 		goto out;
 
-	inode->i_size = (off_t)length;
-	kern_memcpy(info(inode)->shortlink, target, length);
+	/* A short target is kept in the inode itself. */
+	if (!long_target) {
+		inode->i_size = (off_t)length;
+		kern_memcpy(info(inode)->shortlink, target, length);
+	} else {
+		/*
+		 * A journalled volume takes the block, the target and the
+		 * inode that names them in one commit, as a directory's first
+		 * block is: separate commits could leave the block allocated
+		 * with no inode naming it after a crash.
+		 */
+		handled = 0;
+		error = initial_block_group(inode, UFS_INITIAL_SYMLINK,
+					    (const uint8_t *)target, length,
+					    &handled);
+		if (handled) {
+			if (error != 0) {
+				error = discard_new_inode_after_error(inode, 0,
+								      error);
+				goto out;
+			}
+		} else {
+			error = symlink_block_ungrouped(directory, inode,
+							target, length);
+			if (error != 0) {
+				error = discard_new_inode_after_error(inode, 0,
+								      error);
+				goto out;
+			}
+		}
+	}
 
 	/* Publishes the inode with the target written into it. */
 	error = persist_inode(inode);
