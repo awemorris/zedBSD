@@ -423,6 +423,7 @@ hotplug_there(
 	struct amdrdna_timing now;
 	struct amdrdna_timing preferred;
 	bool same_mode;
+	bool edid_changed;
 	bool found;
 	int compared;
 	int read;
@@ -445,12 +446,15 @@ hotplug_there(
 
 	/* Keeps the mode shown for the same monitor, one that shows it, or one that did not answer. */
 	same_mode = true;
+	edid_changed = false;
 	if (read == 0) {
 		compared = -1;
 		if (next->edid_length == device->sink.edid_length)
 			compared = kern_memcmp(next->edid_bytes, device->sink.edid_bytes, next->edid_length);
-		if (compared != 0)
+		if (compared != 0) {
+			edid_changed = true;
 			same_mode = amdrdna_sink_carries(next, &now);
+		}
 
 		/* The new record replaces the published one (the readers hold the node's display lock). */
 		next->ready = true;
@@ -471,10 +475,17 @@ hotplug_there(
 	/* The same mode: nothing to do on an output that is lit, else the stream and the transmitter on. */
 	if (same_mode) {
 		if (!device->display.output_dark) {
+			/* Another monitor that shows the mode: the compositor reads its mode list again. */
+			if (edid_changed)
+				amdrdna_display_topology_move(device);
 			amdrdna_mark("A13 plug: the output is lit in %ux%u (edid=%d)", now.width, now.height, read);
 			return 0;
 		}
 		error = amdrdna_mode_output(device, true);
+
+		/* The compositor learns of the new monitor's modes, whatever the output did. */
+		if (edid_changed)
+			amdrdna_display_topology_move(device);
 		if (error != 0) {
 			amdrdna_mark("A13 plug: the output did not come on (%d)", error);
 			return error;
@@ -548,7 +559,10 @@ hotplug_short(
 	bool branch;
 	bool level;
 	bool lanes_good;
+	uint8_t action;
 	uint8_t was;
+	int check_error;
+	int retrain_error;
 	int error;
 
 	/* Only a DisplayPort output that is lit or waits to be. */
@@ -575,25 +589,43 @@ hotplug_short(
 	/* The display behind a branch device is counted by the receiver, apart from the line. */
 	branch = device->sink.dp.branch;
 	was = device->sink.dp.sink_count;
-	verdict = "keep";
-	if (branch && irq.sink_count == 0U) {
-		/* The display went away: the output off, the monitor not there. */
+	lanes_good = amdrdna_dp_lanes_good(irq.status, link->lanes, true);
+	action = amdrdna_dp_irq_action(branch, was, irq.sink_count, irq.status[2], lanes_good, display->output_dark);
+	error = 0;
+
+	/* The display went away: the output off, the monitor not there. */
+	if ((action & AMDRDNA_DP_IRQ_GONE) != 0U) {
 		verdict = "gone";
 		device->sink.dp.sink_count = 0U;
 		if (!display->output_dark)
 			error = amdrdna_mode_output(device, false);
 		(void)amdrdna_display_connected_set(device, false);
-	} else if (branch && was == 0U) {
-		/* A display came back: read and lit as a plug is. */
-		verdict = "there";
-		error = hotplug_there(device);
-		(void)amdrdna_display_connected_set(device, true);
-	} else if (!display->output_dark) {
-		/* The link kept as it is while the receiver sees it locked and aligned. */
-		lanes_good = amdrdna_dp_lanes_good(irq.status, link->lanes, true);
-		if (!lanes_good) {
-			verdict = "retrain";
-			error = hotplug_retrain(device);
+	} else if (action == AMDRDNA_DP_IRQ_KEEP) {
+		verdict = "keep";
+	} else {
+		/* A display came or changed: read and lit as a plug is. */
+		verdict = "retrain";
+		if ((action & AMDRDNA_DP_IRQ_READ) != 0U) {
+			verdict = "there";
+			error = hotplug_there(device);
+			(void)amdrdna_display_connected_set(device, true);
+
+			/* The read may have lit the output, which trained the link: asks the receiver again. */
+			if ((action & AMDRDNA_DP_IRQ_RETRAIN) != 0U) {
+				verdict = "there+retrain";
+				check_error = amdrdna_dp_link_check(device, &port, link);
+				if (error == 0)
+					error = check_error;
+				if (link->good)
+					action &= ~AMDRDNA_DP_IRQ_RETRAIN;
+			}
+		}
+
+		/* The lit link lost its lock: trained again, whatever the read did. */
+		if ((action & AMDRDNA_DP_IRQ_RETRAIN) != 0U && !display->output_dark) {
+			retrain_error = hotplug_retrain(device);
+			if (error == 0)
+				error = retrain_error;
 		}
 	}
 

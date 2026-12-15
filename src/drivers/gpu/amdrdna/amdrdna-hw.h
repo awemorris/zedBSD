@@ -2916,6 +2916,31 @@ amdrdna_dp_lanes_good(
 	unsigned lanes,
 	bool need_eq);
 
+/* What a DisplayPort receiver's short pulse asks the driver to do (bits; GONE stands alone). */
+#define AMDRDNA_DP_IRQ_KEEP	0U	/* nothing */
+#define AMDRDNA_DP_IRQ_GONE	1U	/* the display behind the branch device went away: output off */
+#define AMDRDNA_DP_IRQ_READ	2U	/* read the display again and light it as a plug does */
+#define AMDRDNA_DP_IRQ_RETRAIN	4U	/* the lit link lost its lock or alignment: train it again */
+
+/*
+ * Decides a short pulse.  branch: the receiver is a branch device.  was and
+ * now: the sink counts before and in this pulse.  align: DPCD 0x204.
+ * lanes_good: every used lane locked and aligned (amdrdna_dp_lanes_good).
+ * dark: the output is dark.  Rules:
+ *   branch and now == 0                         -> GONE (alone)
+ *   otherwise READ  when branch and (now != was or align bit 6 set),
+ *   and RETRAIN     when not dark and not lanes_good (both may be set)
+ *   nothing set                                 -> KEEP
+ */
+uint8_t
+amdrdna_dp_irq_action(
+	bool branch,
+	uint8_t was,
+	uint8_t now,
+	uint8_t align,
+	bool lanes_good,
+	bool dark);
+
 uint64_t
 amdrdna_dp_link_kbps(
 	uint8_t rate,

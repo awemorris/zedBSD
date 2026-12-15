@@ -113,6 +113,15 @@
 #define FORMAT_SINK_COUNT_HIGH_SHIFT	1U
 
 /*
+ * The lane align status (DPCD 0x204): bit 6 says that a downstream port of
+ * a branch device changed its status.
+ *
+ * Value referenced: Linux v7.2 include/drm/display/drm_dp.h
+ * (DP_DOWNSTREAM_PORT_STATUS_CHANGED).
+ */
+#define FORMAT_IRQ_PORT_CHANGED		0x40U
+
+/*
  * The identity of a branch device (DPCD 0x500 to 0x50b): the OUI in the
  * first three bytes and the device's name in the next six.
  *
@@ -558,6 +567,49 @@ amdrdna_dp_lanes_good(
 
 	/* Whether the lanes are as locked as asked. */
 	return good;
+}
+
+/*
+ * Decides what a receiver's short pulse asks for.
+ *
+ * A display going away from a branch device wins over everything.  Else a
+ * branch device whose sink count changed, or whose downstream port status
+ * changed, is read again; and a lit link that lost its lock is trained
+ * again, after the read when both are asked.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_irq_handler.c
+ * (dc_link_handle_hpd_rx_irq: the link's loss first, then the sink count
+ * against its previous value).  DC does not detect again on the port
+ * status bit; here the display is read again, which does nothing when its
+ * EDID is the same.
+ */
+uint8_t
+amdrdna_dp_irq_action(
+	bool branch,
+	uint8_t was,
+	uint8_t now,
+	uint8_t align,
+	bool lanes_good,
+	bool dark)
+{
+	uint8_t action;
+
+	/* The display behind a branch device went away: nothing else matters. */
+	if (branch && now == 0U)
+		return AMDRDNA_DP_IRQ_GONE;
+
+	/* A branch device whose count or ports changed: the display is read again. */
+	action = AMDRDNA_DP_IRQ_KEEP;
+	if (branch && (now != was || (align & FORMAT_IRQ_PORT_CHANGED) != 0U))
+		action |= AMDRDNA_DP_IRQ_READ;
+
+	/* A lit link that lost its lock or alignment: trained again. */
+	if (!dark && !lanes_good)
+		action |= AMDRDNA_DP_IRQ_RETRAIN;
+
+	/* What is asked. */
+	return action;
 }
 
 /*
