@@ -7,13 +7,14 @@
 #
 # Builds and runs the host tests of the OpenMP runtime libzomp.
 #
-# usage: sh userland/base/zomp/tests/run-host.sh [-c CC] [-o OUTDIR] [-t] [-j] NAME... | all
+# usage: sh userland/base/zomp/tests/run-host.sh [-c CC] [-o OUTDIR] [-t] [-j] [-n] NAME... | all
 #
 # The runtime's sources and the test hooks (zomp_test.c) are compiled with
 # the host compiler (default cc) as C11 with ZOMP_TEST defined, under
 # AddressSanitizer and UndefinedBehaviorSanitizer, or under
 # ThreadSanitizer with -t.  -j also defines ZOMP_TEST_JITTER (random
-# yields between the runtime's steps).  Each NAME (with or without the
+# yields between the runtime's steps).  -n defines ZOMP_TEST_WS_NARROW (the
+# counters of worksharing 32 bits wide, as on a 32-bit target).  Each NAME (with or without the
 # "test_zomp_" prefix) is tests/test_zomp_NAME.c, linked with those
 # objects and run under timeout; it is judged by the last line of its
 # output ("test_zomp_NAME: PASS n", "... TODO t" or "... FAIL f of n").
@@ -35,20 +36,22 @@ compiler=${HOSTCC:-cc}
 outdir=
 sanitizer=address,undefined
 jitter=0
+narrow=0
 timeout_seconds=600
 
-while getopts c:o:tj option; do
+while getopts c:o:tjn option; do
 	case $option in
 	c) compiler=$OPTARG ;;
 	o) outdir=$OPTARG ;;
 	t) sanitizer=thread; timeout_seconds=1200 ;;
 	j) jitter=1 ;;
-	*) echo "usage: run-host.sh [-c CC] [-o OUTDIR] [-t] [-j] NAME... | all" >&2; exit 2 ;;
+	n) narrow=1 ;;
+	*) echo "usage: run-host.sh [-c CC] [-o OUTDIR] [-t] [-j] [-n] NAME... | all" >&2; exit 2 ;;
 	esac
 done
 shift $((OPTIND - 1))
 if [ $# -eq 0 ]; then
-	echo "usage: run-host.sh [-c CC] [-o OUTDIR] [-t] [-j] NAME... | all" >&2
+	echo "usage: run-host.sh [-c CC] [-o OUTDIR] [-t] [-j] [-n] NAME... | all" >&2
 	exit 2
 fi
 
@@ -61,6 +64,9 @@ if [ -z "$outdir" ]; then
 	if [ $jitter -eq 1 ]; then
 		outdir=$outdir-jitter
 	fi
+	if [ $narrow -eq 1 ]; then
+		outdir=$outdir-narrow
+	fi
 fi
 case $outdir in
 /*) ;;
@@ -70,6 +76,9 @@ esac
 flags="-std=c11 -pedantic -D_POSIX_C_SOURCE=200809L -DZOMP_TEST -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer -pthread -fsanitize=$sanitizer -fno-sanitize-recover=all -I $zomp_dir"
 if [ $jitter -eq 1 ]; then
 	flags="$flags -DZOMP_TEST_JITTER"
+fi
+if [ $narrow -eq 1 ]; then
+	flags="$flags -DZOMP_TEST_WS_NARROW"
 fi
 
 # The runtime's sources, in the order of the package's Makefile, and the test hooks.

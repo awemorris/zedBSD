@@ -36,11 +36,18 @@
  *    a static loop makes no descriptor.
  *  9. Worksharing inside a nested serialized region, and the outer
  *    constructs after it.
+ * 10. The width of the descriptor's counters (32 bits on a 32-bit target,
+ *    or with ZOMP_TEST_WS_NARROW): the field's size; dynamic and guided
+ *    loops at the edge of 2^32 - 1 iterations with hand-computed chunk
+ *    counts and first chunks; descriptors reused by consecutive loops (their
+ *    fields poisoned in between); a static schedule with ordered on a count
+ *    that needs the wide counters; many threads taking chunks at once.
  */
 
 #define CHECK_IMPLEMENTATION
 #include "check.h"
 
+#include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
 
@@ -928,6 +935,41 @@ test_attach_one(void)
 }
 
 /*
+ * Gathers the intervals the calling thread is handed from the loop it has
+ * started, checking that its chunks go up and stay below count.  A fault
+ * or a full list ends the gathering at once, so that a counter that wraps
+ * cannot hand out chunks until the watchdog fires.
+ */
+static void
+gather_chunks(
+	struct gather *mine,
+	uint64_t count)
+{
+	uint64_t begin;
+	uint64_t end;
+	uint64_t previous_end;
+
+	/* Gathers every interval, checking the thread's chunks go up. */
+	mine->used = 0;
+	mine->overflow = 0;
+	previous_end = 0;
+	while (__zomp_ws_next(&begin, &end) != 0) {
+		if (begin >= end || end > count || begin < previous_end) {
+			body_fault();
+			break;
+		}
+		previous_end = end;
+		if (mine->used >= GATHER_MAX) {
+			mine->overflow = 1;
+			break;
+		}
+		mine->list[mine->used].begin = begin;
+		mine->list[mine->used].end = end;
+		mine->used++;
+	}
+}
+
+/*
  * The body of the huge-count cases: runs the loop and gathers the
  * intervals the thread was handed.
  */
@@ -936,35 +978,11 @@ body_gather(
 	void *ctx,
 	int32_t thread_num)
 {
-	struct gather *mine;
-	uint64_t begin;
-	uint64_t end;
-	uint64_t previous_end;
-
 	UNUSED_PARAMETER(ctx);
 
-	/* Starts the loop. */
-	mine = &gathers[thread_num];
-	mine->used = 0;
-	mine->overflow = 0;
-	previous_end = 0;
+	/* Starts the loop, gathers its chunks and ends it with its barrier. */
 	__zomp_ws_loop(cfg_count, cfg_schedule, cfg_chunk);
-
-	/* Gathers every interval, checking the thread's chunks go up. */
-	while (__zomp_ws_next(&begin, &end) != 0) {
-		if (begin >= end || end > cfg_count || begin < previous_end)
-			body_fault();
-		previous_end = end;
-		if (mine->used < GATHER_MAX) {
-			mine->list[mine->used].begin = begin;
-			mine->list[mine->used].end = end;
-			mine->used++;
-		} else {
-			mine->overflow = 1;
-		}
-	}
-
-	/* Ends the loop with its barrier. */
+	gather_chunks(&gathers[thread_num], cfg_count);
 	__zomp_ws_end(0);
 }
 
@@ -1652,6 +1670,541 @@ test_nested(void)
 }
 
 /*
+ * Case 10: the width of the descriptor's counters.
+ */
+
+/*
+ * Whether the counters are expected to be 32 bits wide, decided here and not
+ * from the header's macro, so that a header that ignores
+ * ZOMP_TEST_WS_NARROW is caught.
+ */
+#if defined(ZOMP_TEST_WS_NARROW) || UINTPTR_MAX <= 0xffffffffu
+#define EXPECT_NARROW 1
+#else
+#define EXPECT_NARROW 0
+#endif
+
+/*
+ * The largest count a 32-bit counter holds.
+ */
+#define NARROW_MAX 0xffffffffu
+
+/*
+ * The loops of one fork of the reuse chain, and what they gathered, by
+ * thread number.
+ */
+#define C10_LOOPS 4
+static struct gather c10_gathers[TEAMS][C10_LOOPS];
+
+/*
+ * The threads that have started the loop of the contention case.
+ */
+static _Atomic uint32_t c10_arrived;
+
+/*
+ * Whether the loop of c10_body waits for the whole team before it takes its
+ * first chunk.
+ */
+static int c10_wait;
+
+/*
+ * One row of the dynamic table: a count and a chunk, the number of chunks
+ * and the size of the last one (n = ceil(count / chunk), last = count -
+ * (n - 1) * chunk, computed by hand).  A chunk of 0 is 1.
+ */
+struct dynamic_row {
+	uint64_t count;
+	uint64_t chunk;
+	uint64_t chunks;
+	uint64_t last;
+};
+
+/*
+ * One row of the guided table: a count and the size of the first chunk for
+ * 1 to 4 threads, ceil(count / p) by hand.
+ */
+struct guided_row {
+	uint64_t count;
+	uint64_t first[4];
+};
+
+/*
+ * Reports whether the descriptor of a loop of count iterations is expected
+ * to count in the wide fields.
+ */
+static int
+expect_wide(
+	uint64_t count)
+{
+	/* Only 32-bit counters have a count that does not fit. */
+	if (EXPECT_NARROW != 0 && count > NARROW_MAX)
+		return 1;
+	return 0;
+}
+
+/*
+ * Checks, from a thread of the team just after it attached, that the
+ * descriptor is in the state a reused one must be in.  Another thread may
+ * already have moved the counter in use, to at most count; the fields
+ * nobody moves are exactly 0.  The wide fields are read under the team's
+ * lock, which is how they are written.
+ */
+static void
+check_fresh(
+	uint64_t count)
+{
+	struct zomp_thread *self;
+	struct zomp_team *team;
+	struct zomp_ws *ws;
+	uint64_t next_wide;
+	uint64_t ordered_wide;
+	uint64_t next;
+
+	/* Finds the descriptor of the loop just started. */
+	self = zomp_self_get();
+	team = self->cur.team;
+	ws = self->cur.ws_cur;
+	if (ws == NULL) {
+		body_fault();
+		return;
+	}
+
+	/* Reads the plain fields under the lock the maker and the counting thread use. */
+	if (team->size > 1)
+		pthread_mutex_lock(&team->ws_mutex);
+	next_wide = ws->next_wide;
+	ordered_wide = ws->ordered_wide;
+	if (team->size > 1)
+		pthread_mutex_unlock(&team->ws_mutex);
+	next = atomic_load_explicit(&ws->next, memory_order_relaxed);
+
+	/* The ordered counters are never moved before the ordered constructs run. */
+	if (ordered_wide != 0 || atomic_load_explicit(&ws->ordered_next, memory_order_relaxed) != 0)
+		body_fault();
+
+	/* The wide descriptor counts in next_wide and leaves next alone, the other the reverse. */
+	if (ws->wide != 0) {
+		if (next != 0 || next_wide > count)
+			body_fault();
+	} else {
+		if (next_wide != 0 || next > count)
+			body_fault();
+	}
+}
+
+/*
+ * Runs one loop on the calling thread of a team, with the checks of case
+ * 10: the descriptor's wide flag, its fresh state, and then the gathering
+ * of the thread's chunks.  The loop ends with flags.
+ */
+static void
+c10_loop(
+	struct gather *mine,
+	uint64_t count,
+	uint32_t schedule,
+	uint64_t chunk,
+	uint32_t flags,
+	int wait_all)
+{
+	struct zomp_ws *ws;
+
+	/* Starts the loop. */
+	__zomp_ws_loop(count, schedule, chunk);
+	ws = zomp_self_get()->cur.ws_cur;
+
+	/* The wide flag follows the count, and a reused descriptor is in its initial state. */
+	if (ws != NULL && (ws->wide != 0) != expect_wide(count))
+		body_fault();
+	check_fresh(count);
+
+	/* Lets the whole team start before any chunk is taken, so that the counter is contended. */
+	if (wait_all != 0) {
+		atomic_fetch_add_explicit(&c10_arrived, 1, memory_order_relaxed);
+		while (atomic_load_explicit(&c10_arrived, memory_order_relaxed) < cfg_teams)
+			sched_yield();
+	}
+
+	/* Gathers the chunks and ends the loop. */
+	gather_chunks(mine, count);
+	__zomp_ws_end(flags);
+}
+
+/*
+ * The body of the loops of the dynamic and guided tables, the contention
+ * case and the static case.
+ */
+static void
+c10_body(
+	void *ctx,
+	int32_t thread_num)
+{
+	UNUSED_PARAMETER(ctx);
+
+	/* Runs the configured loop. */
+	c10_loop(&gathers[thread_num], cfg_count, cfg_schedule, cfg_chunk, 0, c10_wait);
+}
+
+/*
+ * Runs the configured loop on a team and puts the intervals of all threads
+ * in one sorted list that must cover [0, count).  Reports the number of
+ * intervals, or 0xffffffff when the cover or a body's own check failed.
+ */
+static uint32_t
+c10_run(
+	uint32_t schedule,
+	uint64_t count,
+	uint64_t chunk,
+	int teams,
+	int wait_all,
+	struct interval *all)
+{
+	uint32_t used;
+	uint32_t slot;
+	uint32_t index;
+	int ok;
+
+	/* Runs the loop. */
+	atomic_store_explicit(&body_bad, 0, memory_order_relaxed);
+	atomic_store_explicit(&c10_arrived, 0, memory_order_relaxed);
+	cfg_count = count;
+	cfg_schedule = schedule;
+	cfg_chunk = chunk;
+	cfg_teams = (uint32_t)teams;
+	c10_wait = wait_all;
+	__zomp_fork(c10_body, NULL, teams, 0);
+
+	/* Puts every thread's intervals together. */
+	used = 0;
+	ok = 1;
+	for (slot = 0; slot < (uint32_t)teams; slot++) {
+		if (gathers[slot].overflow != 0)
+			ok = 0;
+		for (index = 0; index < gathers[slot].used; index++) {
+			all[used] = gathers[slot].list[index];
+			used++;
+		}
+	}
+
+	/* Checks the cover and the bodies' own checks. */
+	if (ok != 0 && intervals_cover(all, used, count) == 0)
+		ok = 0;
+	if (ok == 0 || atomic_load_explicit(&body_bad, memory_order_relaxed) != 0) {
+		show_case("c10", schedule, count, chunk, teams);
+		CHECK(0);
+		return 0xffffffffu;
+	}
+	return used;
+}
+
+/*
+ * Case 10.1: the size of the counters.
+ */
+static void
+test_width_field(void)
+{
+	/* Records the width the run is using. */
+	if (EXPECT_NARROW != 0)
+		printf("ws: counters 32 bits\n");
+	else
+		printf("ws: counters 64 bits\n");
+
+	/* The header's choice matches the one made here, and so do the fields. */
+	CHECK_U64(ZOMP_WS_NARROW, EXPECT_NARROW);
+	if (EXPECT_NARROW != 0) {
+		CHECK_U64(sizeof(((struct zomp_ws *)0)->next), 4);
+		CHECK_U64(sizeof(((struct zomp_ws *)0)->ordered_next), 4);
+		CHECK_U64(ZOMP_WS_WORD_MAX, 0xffffffffu);
+	} else {
+		CHECK_U64(sizeof(((struct zomp_ws *)0)->next), 8);
+		CHECK_U64(sizeof(((struct zomp_ws *)0)->ordered_next), 8);
+		CHECK_U64(ZOMP_WS_WORD_MAX, 0xffffffffffffffffu);
+	}
+}
+
+/*
+ * Case 10.2: dynamic loops at the edge of 2^32 - 1 iterations.
+ */
+static void
+test_width_dynamic(void)
+{
+	static const struct dynamic_row rows[] = {
+		{ 0, 0, 0, 0 },
+		{ 1, 0, 1, 1 },
+		{ 4294967295u, 268435456u, 16, 268435455u },
+		{ 4294967296u, 268435456u, 16, 268435456u },
+		{ 4294967299u, 268435456u, 17, 3 },
+		{ 18446744073709551615u, 1152921504606846976u, 16, 1152921504606846975u }
+	};
+	static struct interval all[SLOTS * GATHER_MAX];
+	unsigned int row;
+	int teams;
+	uint32_t used;
+	uint32_t index;
+	uint64_t chunk;
+	uint64_t size;
+	int ok;
+
+	/* Runs each row with 1 to 4 threads. */
+	for (row = 0; row < sizeof(rows) / sizeof(rows[0]); row++) {
+		for (teams = 1; teams <= TEAMS; teams++) {
+			used = c10_run(ZOMP_SCHED_DYNAMIC, rows[row].count, rows[row].chunk, teams, 0, all);
+			if (used == 0xffffffffu)
+				continue;
+
+			/* The number of chunks is the hand-computed one. */
+			CHECK_U64(used, rows[row].chunks);
+
+			/* Every chunk but the one that ends at count has the chunk's size; that one has the hand-computed size. */
+			chunk = rows[row].chunk;
+			if (chunk == 0)
+				chunk = 1;
+			ok = 1;
+			for (index = 0; index < used; index++) {
+				size = all[index].end - all[index].begin;
+				if (all[index].end == rows[row].count) {
+					if (size != rows[row].last)
+						ok = 0;
+				} else if (size != chunk) {
+					ok = 0;
+				}
+			}
+			if (ok == 0)
+				show_case("c10 dynamic shape", ZOMP_SCHED_DYNAMIC, rows[row].count, rows[row].chunk, teams);
+			CHECK(ok != 0);
+		}
+	}
+}
+
+/*
+ * Case 10.3: guided loops at the edge of 2^32 - 1 iterations; the first
+ * chunk is ceil(count / p) (the first claim sees all of count left).
+ */
+static void
+test_width_guided(void)
+{
+	static const struct guided_row rows[] = {
+		{ 4294967295u, { 4294967295u, 2147483648u, 1431655765u, 1073741824u } },
+		{ 4294967296u, { 4294967296u, 2147483648u, 1431655766u, 1073741824u } },
+		{ 4294967299u, { 4294967299u, 2147483650u, 1431655767u, 1073741825u } },
+		{ 18446744073709551615u, { 18446744073709551615u, 9223372036854775808u, 6148914691236517205u, 4611686018427387904u } }
+	};
+	static struct interval all[SLOTS * GATHER_MAX];
+	unsigned int row;
+	int teams;
+	uint32_t used;
+	uint32_t index;
+	int found;
+
+	/* Runs each row with 1 to 4 threads. */
+	for (row = 0; row < sizeof(rows) / sizeof(rows[0]); row++) {
+		for (teams = 1; teams <= TEAMS; teams++) {
+			used = c10_run(ZOMP_SCHED_GUIDED, rows[row].count, 0, teams, 0, all);
+			if (used == 0xffffffffu)
+				continue;
+
+			/* The chunk that begins at 0 has the hand-computed size. */
+			found = 0;
+			for (index = 0; index < used; index++) {
+				if (all[index].begin == 0) {
+					found = 1;
+					CHECK_U64(all[index].end, rows[row].first[teams - 1]);
+				}
+			}
+			CHECK(found != 0);
+		}
+	}
+}
+
+/*
+ * Sets the fields of every descriptor on the top team's free list to values
+ * a new loop must not keep.
+ */
+static void
+poison_free_list(void)
+{
+	struct zomp_team *team;
+	struct zomp_ws *ws;
+
+	/* Does nothing before the first region. */
+	team = top_team();
+	if (team == NULL)
+		return;
+
+	/* Writes into each free descriptor values that are above every count of the case. */
+	for (ws = team->ws_free; ws != NULL; ws = ws->link) {
+		atomic_store_explicit(&ws->next, ZOMP_WS_WORD_MAX, memory_order_relaxed);
+		atomic_store_explicit(&ws->ordered_next, 7, memory_order_relaxed);
+		ws->next_wide = 0xffffffffffffffffu;
+		ws->ordered_wide = 7;
+	}
+}
+
+/*
+ * The body of Case 10.4: four loops in a row, three of them nowait.
+ */
+static void
+c10_chain_body(
+	void *ctx,
+	int32_t thread_num)
+{
+	UNUSED_PARAMETER(ctx);
+
+	/* Runs two loops of 2^32 + 3 iterations in chunks of 2^30, one of 1000 in chunks of 3, and a guided one of 2^32 with a barrier. */
+	c10_loop(&c10_gathers[thread_num][0], 4294967299u, ZOMP_SCHED_DYNAMIC, 1073741824u, ZOMP_WS_NOWAIT, 0);
+	c10_loop(&c10_gathers[thread_num][1], 4294967299u, ZOMP_SCHED_DYNAMIC, 1073741824u, ZOMP_WS_NOWAIT, 0);
+	c10_loop(&c10_gathers[thread_num][2], 1000, ZOMP_SCHED_DYNAMIC, 3, ZOMP_WS_NOWAIT, 0);
+	c10_loop(&c10_gathers[thread_num][3], 4294967296u, ZOMP_SCHED_GUIDED, 1073741824u, 0, 0);
+}
+
+/*
+ * Case 10.4 and 10.7: consecutive loops reuse descriptors; each must count
+ * from 0 again whatever the reused descriptor held.
+ */
+static void
+test_width_reuse(void)
+{
+	static const uint64_t counts[C10_LOOPS] = { 4294967299u, 4294967299u, 1000, 4294967296u };
+	static const uint64_t chunks[C10_LOOPS] = { 1073741824u, 1073741824u, 3, 1073741824u };
+	static const uint64_t numbers[C10_LOOPS] = { 5, 5, 334, 0 };
+	static const uint64_t lasts[C10_LOOPS] = { 3, 3, 1, 0 };
+	static struct interval all[TEAMS * GATHER_MAX];
+	int teams;
+	unsigned int repeat;
+	unsigned int loop;
+	uint32_t slot;
+	uint32_t used;
+	uint32_t index;
+	uint64_t size;
+	int ok;
+
+	/* Runs the chain three times on each team, with the free descriptors poisoned before each. */
+	for (teams = 2; teams <= TEAMS; teams++) {
+		for (repeat = 0; repeat < 3; repeat++) {
+			poison_free_list();
+			atomic_store_explicit(&body_bad, 0, memory_order_relaxed);
+			cfg_teams = (uint32_t)teams;
+			__zomp_fork(c10_chain_body, NULL, teams, 0);
+			CHECK_U64(atomic_load_explicit(&body_bad, memory_order_relaxed), 0);
+
+			/* Each loop's chunks, put together, cover its count. */
+			for (loop = 0; loop < C10_LOOPS; loop++) {
+				used = 0;
+				ok = 1;
+				for (slot = 0; slot < (uint32_t)teams; slot++) {
+					if (c10_gathers[slot][loop].overflow != 0)
+						ok = 0;
+					for (index = 0; index < c10_gathers[slot][loop].used; index++) {
+						all[used] = c10_gathers[slot][loop].list[index];
+						used++;
+					}
+				}
+				if (ok != 0 && intervals_cover(all, used, counts[loop]) == 0)
+					ok = 0;
+				if (ok == 0)
+					show_case("c10 reuse", ZOMP_SCHED_DYNAMIC, counts[loop], chunks[loop], teams);
+				CHECK(ok != 0);
+
+				/* The dynamic loops have the hand-computed number of chunks and a short last one. */
+				if (ok != 0 && numbers[loop] != 0) {
+					CHECK_U64(used, numbers[loop]);
+					for (index = 0; index < used; index++) {
+						size = all[index].end - all[index].begin;
+						if (all[index].end == counts[loop])
+							CHECK_U64(size, lasts[loop]);
+						else
+							CHECK_U64(size, chunks[loop]);
+					}
+				}
+			}
+		}
+	}
+}
+
+/*
+ * Case 10.5: a static schedule that makes a descriptor (ordered) keeps its
+ * blocks, even when the descriptor counts in the wide fields.
+ */
+static void
+test_width_static(void)
+{
+	static const uint64_t begins[3][4] = {
+		{ 0, 2147483650u, 0, 0 },
+		{ 0, 1431655767u, 2863311533u, 0 },
+		{ 0, 1073741825u, 2147483650u, 3221225475u }
+	};
+	static const uint64_t ends[3][4] = {
+		{ 2147483650u, 4294967299u, 0, 0 },
+		{ 1431655767u, 2863311533u, 4294967299u, 0 },
+		{ 1073741825u, 2147483650u, 3221225475u, 4294967299u }
+	};
+	static struct interval all[SLOTS * GATHER_MAX];
+	int teams;
+	int thread;
+	uint32_t used;
+
+	/* Runs the loop with 2 to 4 threads. */
+	for (teams = 2; teams <= TEAMS; teams++) {
+		used = c10_run(ZOMP_SCHED_STATIC | ZOMP_SCHED_ORDERED, 4294967299u, 0, teams, 0, all);
+		if (used == 0xffffffffu)
+			continue;
+
+		/* Each thread has the one block of the hand-computed split. */
+		CHECK_U64(used, (uint64_t)teams);
+		for (thread = 0; thread < teams; thread++) {
+			CHECK_U64(gathers[thread].used, 1);
+			CHECK_U64(gathers[thread].list[0].begin, begins[teams - 2][thread]);
+			CHECK_U64(gathers[thread].list[0].end, ends[teams - 2][thread]);
+		}
+	}
+}
+
+/*
+ * Case 10.6: all the threads take chunks of one wide descriptor at the same
+ * time (2^32 iterations in 1024 chunks of 2^22); under ThreadSanitizer a
+ * counter moved without the lock is reported.
+ */
+static void
+test_width_contention(void)
+{
+	static struct interval all[SLOTS * GATHER_MAX];
+	int teams;
+	uint32_t used;
+	uint32_t index;
+	int ok;
+
+	/* Runs the loop with 2 to 4 threads, each waiting for the others before its first chunk. */
+	for (teams = 2; teams <= TEAMS; teams++) {
+		used = c10_run(ZOMP_SCHED_DYNAMIC, 4294967296u, 4194304u, teams, 1, all);
+		if (used == 0xffffffffu)
+			continue;
+
+		/* There are 1024 chunks of 2^22. */
+		CHECK_U64(used, 1024);
+		ok = 1;
+		for (index = 0; index < used; index++) {
+			if (all[index].end - all[index].begin != 4194304u)
+				ok = 0;
+		}
+		CHECK(ok != 0);
+	}
+}
+
+/*
+ * Case 10.
+ */
+static void
+test_width(void)
+{
+	/* Runs the sub-cases. */
+	test_width_field();
+	test_width_dynamic();
+	test_width_guided();
+	test_width_reuse();
+	test_width_static();
+	test_width_contention();
+}
+
+/*
  * Runs the cases and reports the result.
  */
 int
@@ -1676,6 +2229,7 @@ main(void)
 	test_singles();
 	test_mixed();
 	test_nested();
+	test_width();
 
 	/* Reports the summary line the runner reads. */
 	status = check_report("test_zomp_ws");

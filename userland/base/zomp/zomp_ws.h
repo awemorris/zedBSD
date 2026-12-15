@@ -34,12 +34,57 @@
 struct zomp_thread;
 
 /*
+ * The width of a descriptor's shared counters (next, ordered_next): the
+ * width of a pointer.
+ *
+ * A target whose pointers are 64 bits wide does 64-bit atomic operations
+ * with its own instructions.  A 32-bit target does not: there a 64-bit
+ * atomic operation becomes a call into the C library, on some targets a
+ * system call under one lock of the whole system.  So on a 32-bit target
+ * the counters are 32 bits wide, and a loop whose count does not fit (more
+ * than 2^32 - 1 iterations, which a loop over a long long can have) counts
+ * in the plain 64-bit fields next_wide and ordered_wide under the team's
+ * ws_mutex instead.
+ *
+ * ZOMP_WS_NARROW is 1 for 32-bit counters.  A test build (ZOMP_TEST) that
+ * also defines ZOMP_TEST_WS_NARROW gets the 32-bit counters on a 64-bit
+ * host, to try that way; a release build never reads ZOMP_TEST_WS_NARROW.
+ * Every object of one build must see the same value (the layout of struct
+ * zomp_ws depends on it).  The pointer width decides, not
+ * ATOMIC_LLONG_LOCK_FREE, which a compiler may report as 2 for 8 bytes on
+ * a 32-bit target although it calls the C library for them.
+ *
+ * ZOMP_WS_WORD_MAX is the largest value of one counter.
+ *
+ * Values referenced: [OMP52] 4.4.2 (the iteration count is computed in the
+ * type of the loop's variable; the collapsed count in a type at least as
+ * wide).
+ */
+#if UINTPTR_MAX > 0xffffffffu && !(defined(ZOMP_TEST) && defined(ZOMP_TEST_WS_NARROW))
+#define ZOMP_WS_NARROW 0
+#define ZOMP_WS_WORD_MAX UINT64_MAX
+#else
+#define ZOMP_WS_NARROW 1
+#define ZOMP_WS_WORD_MAX UINT32_MAX
+#endif
+
+/*
  * The kinds of worksharing region that make a descriptor.
  */
 enum zomp_ws_kind {
 	ZOMP_WSK_LOOP = 1,
 	ZOMP_WSK_SINGLE = 2
 };
+
+/*
+ * One shared counter of a descriptor: an iteration number of the width the
+ * target's atomic operations take (ZOMP_WS_NARROW).
+ */
+#if ZOMP_WS_NARROW
+typedef uint32_t zomp_ws_word;
+#else
+typedef uint64_t zomp_ws_word;
+#endif
 
 /*
  * The shared state of one worksharing region of a team.
@@ -57,11 +102,16 @@ enum zomp_ws_kind {
  *     with ZOMP_SCHED_ORDERED kept when given.
  *   count: the loop's iteration count.
  *   chunk: the chunk, 1 or more and at most count (when count > 0).
- *   next: dynamic and guided: the first iteration not handed out yet,
- *     0 .. count; moved only by compare-and-swap (relaxed: only the
- *     atomicity of the exchange matters).
- *   ordered_next: the iteration whose ordered region may run next
- *     (release by the one leaving, acquire by the one entering).
+ *   next: dynamic and guided, when wide is 0: the first iteration not
+ *     handed out yet, 0 .. count; moved only by compare-and-swap (relaxed:
+ *     only the atomicity of the exchange matters).
+ *   ordered_next: when wide is 0, the iteration whose ordered region may run
+ *     next (release by the one leaving, acquire by the one entering).
+ *   wide: 1 when count exceeds ZOMP_WS_WORD_MAX (which only a 32-bit counter
+ *     allows), 0 otherwise; written by the maker with the other fields.
+ *   next_wide, ordered_wide: next and ordered_next of a wide descriptor,
+ *     read and written only under the team's ws_mutex; in a team of one
+ *     (whose ws_mutex is not initialized) by its one thread without a lock.
  *   link: the next descriptor on the team's live or free list.
  *
  * Procedure referenced: self-scheduling, where each thread takes its next
@@ -75,8 +125,11 @@ struct zomp_ws {
 	uint32_t schedule;
 	uint64_t count;
 	uint64_t chunk;
-	_Atomic uint64_t next;
-	_Atomic uint64_t ordered_next;
+	_Atomic zomp_ws_word next;
+	_Atomic zomp_ws_word ordered_next;
+	uint32_t wide;
+	uint64_t next_wide;
+	uint64_t ordered_wide;
 	struct zomp_ws *link;
 };
 
@@ -140,10 +193,11 @@ uint64_t zomp_ws_guided_take(uint64_t remaining, uint32_t threads, uint64_t chun
  * values; chunk 0 becomes 1, a chunk above count becomes count when count
  * is not 0); ignored when the descriptor exists.  Increments
  * thr->cur.ws_seq to k; in a team of one initializes the team's ws_one for
- * k and reports 1; otherwise, under the team's ws_mutex, finds the live
+ * k in the same way and reports 1; otherwise, under the team's ws_mutex, finds the live
  * descriptor of k or takes one from the free list (malloc when empty,
- * zomp_fatal when that fails), initializes it (refs = team size, next and
- * ordered_next 0) and puts it on the live list.  Sets
+ * zomp_fatal when that fails), initializes it (refs = team size, wide from count,
+ * next, ordered_next, next_wide and ordered_wide 0) and puts it on the live
+ * list.  Sets
  * thr->cur.ws_cur.  The mutex makes the maker's writes visible to every
  * thread that finds the descriptor.
  */
