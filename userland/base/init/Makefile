@@ -20,6 +20,7 @@ INIT_DATA := /etc/rc.conf=userland/base/etc/rc.conf \
 
 INIT_SOURCES := \
 	userland/base/init/main.c \
+	userland/base/init/child-wake.c \
 	userland/base/init/root-check.c \
 	userland/base/service/service-config.c \
 	userland/base/service/rcconf.c \

@@ -403,6 +403,7 @@ sessiond_session_run(
 	sessiond_log("SESSIOND SESSION end user=%s pid=%ld status=%d crashed=%d locked=%d at_ms=%lld", account->passwd.pw_name, (long)child, status,
 	    daemon->session_crashed, daemon->session_locked, sessiond_milliseconds());
 	session_sweep(account, child);
+	sessiond_log("SESSIOND SESSION swept at_ms=%lld", sessiond_milliseconds());
 	session_record(DEAD_PROCESS, child, "");
 	session_runtime_clean(directory);
 
