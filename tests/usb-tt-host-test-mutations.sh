@@ -16,16 +16,18 @@ mkdir -p "$WORK"
 survived=0
 n=0
 
-# mutate ID PERL-EXPRESSION: applies the expression to a copy of the header and runs the test.
+# mutate ID PERL-EXPRESSION [HEADER]: applies the expression to a copy of a
+# header (usb-tt.h unless HEADER is given) and runs the test.
 mutate() {
 	id=$1
 	expr=$2
+	header=${3:-$HEADER}
 	n=$((n + 1))
-	mkdir -p "$WORK/$id/drivers/usb"
-	target="$WORK/$id/drivers/usb/usb-tt.h"
-	cp "$ROOT/$HEADER" "$target"
+	mkdir -p "$WORK/$id/$(dirname -- "${header#include/}")"
+	target="$WORK/$id/${header#include/}"
+	cp "$ROOT/$header" "$target"
 	perl -0pi -e "$expr" "$target"
-	if cmp -s "$ROOT/$HEADER" "$target"; then
+	if cmp -s "$ROOT/$header" "$target"; then
 		echo "$id: NOT APPLIED"
 		survived=$((survived + 1))
 		return
@@ -73,6 +75,12 @@ mutate M12 's/\tif \(stall != 0\)\n\t\treturn DRV_USB_HALT_STALL;\n//'
 mutate M13 's/DRV_USB_HUB_REQUEST_TYPE_PORT 0x23U/DRV_USB_HUB_REQUEST_TYPE_PORT 0xa3U/'
 # M14: the request number is wrong.
 mutate M14 's/DRV_USB_HUB_CLEAR_TT_BUFFER 8U/DRV_USB_HUB_CLEAR_TT_BUFFER 9U/'
+# M15: the address is read from the wrong byte.
+mutate M15 's/\*address = \(unsigned\)\(word3 & 0xffU\);/*address = (unsigned)((word3 >> 8) & 0xffU);/' include/drivers/pci/pci-xhci-control.h
+# M16: a disabled slot has an address.
+mutate M16 's/\tif \(state < 1U \|\| state > 3U\)\n\t\treturn 0;\n//' include/drivers/pci/pci-xhci-control.h
+# M17: a reserved slot state has an address.
+mutate M17 's/state > 3U/state > 4U/' include/drivers/pci/pci-xhci-control.h
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

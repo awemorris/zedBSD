@@ -22,6 +22,7 @@
  * The last line is "usb-tt-host-test: PASS".
  */
 
+#include <drivers/pci/pci-xhci-control.h>
 #include <drivers/usb/usb-tt.h>
 
 #include <stdio.h>
@@ -160,6 +161,49 @@ test_constants(void)
 	check("request", DRV_USB_HUB_CLEAR_TT_BUFFER, 8);
 }
 
+/*
+ * T7: the address in a slot context's last word.
+ *
+ * The slot state is bits 31..27 (xHCI 1.2 Table 6-8: 0 disabled or enabled,
+ * 1 default, 2 addressed, 3 configured, 4 and up reserved) and the address is
+ * the low byte.  Word 3 of a configured slot at address 0x2a is
+ * 3 << 27 | 0x2a = 0x1800002a.
+ */
+static void
+test_slot_address(void)
+{
+	unsigned address;
+
+	address = 0;
+	check("slot configured", (unsigned long)drv_xhci_slot_usb_address(
+	      0x1800002aU, &address), 1);
+	check("slot configured address", address, 0x2a);
+
+	address = 0;
+	check("slot default", (unsigned long)drv_xhci_slot_usb_address(
+	      0x0800007fU, &address), 1);
+	check("slot default address", address, 0x7f);
+
+	address = 0;
+	check("slot addressed", (unsigned long)drv_xhci_slot_usb_address(
+	      0x10000005U, &address), 1);
+	check("slot addressed address", address, 5);
+
+	/* Only the low byte is the address; the upper bits are the state. */
+	address = 0;
+	check("slot ignores middle bits", (unsigned long)
+	      drv_xhci_slot_usb_address(0x1aa5a52aU, &address), 1);
+	check("slot ignores middle bits address", address, 0x2a);
+
+	address = 99;
+	check("slot disabled", (unsigned long)drv_xhci_slot_usb_address(
+	      0x0000002aU, &address), 0);
+	check("slot disabled keeps address", address, 99);
+	check("slot reserved state", (unsigned long)drv_xhci_slot_usb_address(
+	      0x2000002aU, &address), 0);
+	check("slot reserved state keeps address", address, 99);
+}
+
 int
 main(void)
 {
@@ -169,6 +213,7 @@ main(void)
 	test_locate();
 	test_latch_for();
 	test_constants();
+	test_slot_address();
 
 	printf("usb-tt-host-test: %u checks, %u failed\n", checks, failures);
 	if (failures != 0) {

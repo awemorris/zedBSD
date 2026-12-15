@@ -436,4 +436,27 @@ drv_xhci_port_reset_status(uint32_t portsc)
 	return DRV_XHCI_PORT_RESET_SUCCESS;
 }
 
+/*
+ * Reads the USB device address out of word 3 of a slot context.
+ *
+ * The controller picks the address a device answers to when it runs the
+ * Address Device command, and stores it in the low byte of the output slot
+ * context's last word (xHCI 1.2 section 6.2.2.4).  Bits 31..27 are the slot
+ * state; the address is meaningful in the Default, Addressed and Configured
+ * states only (xHCI 1.2 Table 6-8).  Returns 1 and stores the address when it
+ * is, and 0 when the slot holds no address yet or any more.
+ */
+static inline int
+drv_xhci_slot_usb_address(uint32_t word3, unsigned *address)
+{
+	unsigned state = (unsigned)(word3 >> 27);
+
+	/* Only these slot states have an address on the bus. */
+	if (state < 1U || state > 3U)
+		return 0;
+
+	*address = (unsigned)(word3 & 0xffU);
+	return 1;
+}
+
 #endif

@@ -624,6 +624,7 @@ static int xhci_guarded_endpoint_enable(struct drv_usb_hcd *h, struct drv_usb_en
 static int xhci_guarded_endpoint_reset(struct drv_usb_hcd *h, struct drv_usb_endpoint *endpoint);
 static int xhci_guarded_endpoint_disable(struct drv_usb_hcd *h, struct drv_usb_endpoint *endpoint);
 static uint32_t xhci_guarded_frame(struct drv_usb_hcd *h);
+static int xhci_device_bus_address(struct drv_usb_hcd *h, struct drv_usb_device *u, unsigned *address);
 static int xhci_guarded_root_status(struct drv_usb_hcd *h, void *buffer, size_t length, size_t *actual);
 static int xhci_guarded_root_control(struct drv_usb_hcd *h, const struct drv_usb_control_request *request, void *buffer, size_t length, size_t *actual);
 static int xhci_guarded_root_port_reset(struct drv_usb_hcd *h, unsigned port);
@@ -654,7 +655,8 @@ static const struct drv_usb_hcd_ops xhci_ops = {
 	.root_hub_status = xhci_guarded_root_status,
 	.root_hub_control = xhci_guarded_root_control,
 	.root_port_reset = xhci_guarded_root_port_reset,
-	.hub_configure = xhci_hub_configure};
+	.hub_configure = xhci_hub_configure,
+	.device_bus_address = xhci_device_bus_address};
 
 #define PCI_VENDOR_INTEL 0x8086U
 #define PCI_DEVICE_INTEL_MRFLD_USB  0x119eU
@@ -7214,6 +7216,45 @@ xhci_guarded_frame(
 
 	/* Returns the computed result. */
 	return frame;
+}
+
+/*
+ * Reports the address a device answers to on the bus.  The controller chose
+ * it when it ran Address Device, so it is read from the slot context the
+ * controller owns, not taken from the number the USB core gave the device.
+ */
+static int
+xhci_device_bus_address(
+	struct drv_usb_hcd *h,
+	struct drv_usb_device *u,
+	unsigned *address)
+{
+	struct xhci_controller *c = hcd_controller(h);
+	struct xhci_device *d = xhci_usb_device(u);
+	volatile uint32_t *slot_context;
+	uint32_t word3;
+	int error;
+
+	/* A device without a live slot has no address to report. */
+	if (d == NULL || d->slot == 0 || d->quiescing ||
+	    d->output_context.address == NULL)
+		return ENODEV;
+	error = xhci_operation_enter(c);
+	if (error != 0)
+		return error;
+
+	/* The slot context is the first context of the output device context. */
+	slot_context = (volatile uint32_t *)d->output_context.address;
+	kern_io_read_barrier();
+	word3 = slot_context[3];
+	xhci_operation_leave(c);
+
+	/* A slot that holds no address yet cannot be named to a hub. */
+	if (!drv_xhci_slot_usb_address(word3, address))
+		return ENODEV;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Reports root port changes, refusing once quarantined. */
