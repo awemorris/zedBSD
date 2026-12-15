@@ -15125,18 +15125,15 @@ link_group_locked(
 				      group->images.count, NULL,
 				      &group->outcome);
 
-	/* Publishes the target inode as the group committed it. */
+	/*
+	 * Publishes the target inode as the group committed it.  The count
+	 * in memory follows what reached the disk, whether the group
+	 * reported success or not, so that no reader of the inode sees a
+	 * count the disk does not hold.
+	 */
 	if (group->outcome.committed) {
 		directory->i_size = group->directory_image.inode.i_size;
-
-		/*
-		 * The generic inode_link wrapper increments live nlink only on
-		 * success.
-		 */
-		if (error != 0) {
-			target->i_linkcount =
-				group->target_image.inode.i_linkcount;
-		}
+		target->i_linkcount = group->target_image.inode.i_linkcount;
 	}
 
 	/* Reports the failure. */
@@ -17196,13 +17193,16 @@ ufs_link(
 			dir_type(target->i_type));
 	if (error == 0) {
 		/*
-		 * inode_link() applies the in-memory increment after this
-		 * callback.
+		 * The count is raised and written under the inode's lock, so
+		 * that no write of the inode in between can put the old count
+		 * back on disk.  It stays raised when the write succeeds and
+		 * is taken back, with the name, when it fails.
 		 */
 		mutex_lock(&target->i_lock);
 		target->i_linkcount++;
 		error = persist_inode(target);
-		target->i_linkcount--;
+		if (error != 0)
+			target->i_linkcount--;
 		mutex_unlock(&target->i_lock);
 		if (error != 0) {
 			mutex_lock(&target->i_lock);

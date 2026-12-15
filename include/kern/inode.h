@@ -196,6 +196,13 @@ struct inode_ops {
 	int (*unlink)(struct inode *, const struct componentname *);
 	int (*rmdir)(struct inode *, const struct componentname *);
 	int (*rename)(struct inode *, const struct componentname *, struct inode *, const struct componentname *, unsigned);
+	/*
+	 * Adds a name for a non-directory of the same mount.  On success the
+	 * filesystem has raised the target's i_linkcount by one, under its own
+	 * lock and together with the change that makes the name durable; on
+	 * failure it has left the count as it was.  The caller does not change
+	 * it.
+	 */
 	int (*link)(struct inode *, const struct componentname *, struct inode *);
 	int (*symlink)(struct inode *, const struct componentname *, const char *,
 	    const struct inode_creation_request *, struct inode **);

@@ -1356,7 +1356,8 @@ tmpfs_link(
 	tmpfs_dir_append(&parent->dir, entry);
 	tmpfs_node(target)->names++;
 
-	/* inode_link() publishes the successful link-count increment. */
+	/* The new name is counted with the others, under the lock that removals take. */
+	target->i_linkcount++;
 
 	/* Puts the table in place when the directory still wants it. */
 	if (buckets != 0)

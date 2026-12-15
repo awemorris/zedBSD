@@ -2653,10 +2653,9 @@ inode_link_locked(
 		error = EOPNOTSUPP;
 	backing_mutation_end(&guard);
 
-	/* A successful link updates the directory and the target. */
+	/* A successful link updates the directory and the target; the filesystem has counted the new name. */
 	if (error == 0) {
 		inode_dir_changed(directory);
-		target->i_linkcount++;
 		inode_touch(target, INODE_ATTR_CTIME);
 		inode_touch(directory, INODE_ATTR_MTIME | INODE_ATTR_CTIME);
 	}
