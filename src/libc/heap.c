@@ -67,6 +67,29 @@ struct heap_block {
 	struct heap_block *next_free;
 };
 
+/* The two uses of a mapping the heap took for itself. */
+enum heap_segment_kind {
+	/* Holds many blocks, small ones, that are joined and split like the grown memory's. */
+	HEAP_SEGMENT_SHARED = 1,
+	/* Holds one block, taken for one large request, and goes back whole. */
+	HEAP_SEGMENT_DEDICATED = 2
+};
+
+/*
+ * One mapping the heap took for itself.
+ *
+ * The heap keeps these in a table ordered by address, so that a pointer is
+ * judged without reading the memory it points to: only a pointer inside a
+ * mapping of the table, or inside the grown memory, may have a header.  The
+ * blocks of a mapping lie from its first block to its end.
+ */
+struct heap_segment {
+	uint8_t *map_begin;
+	uint8_t *map_end;
+	struct heap_block *first;
+	unsigned kind;
+};
+
 /* One thread's cache of small blocks of the active heap. */
 struct heap_cache {
 	/* The heap generation the blocks belong to; 0 before the first use. */
@@ -99,13 +122,25 @@ static volatile unsigned long active_generation = 1UL;
 /* The calling thread's cache. */
 static _Thread_local struct heap_cache thread_cache;
 
-static int block_in_heap(const struct heap_allocator *heap, const struct heap_block *block);
+static int block_in_range(const uint8_t *low, const uint8_t *high, const struct heap_block *block);
 static int block_in_brk(const struct heap_allocator *heap, const struct heap_block *block);
 static struct heap_block *pointer_block(const struct heap_allocator *heap, void *pointer);
 static int extend_heap(struct heap_allocator *heap, size_t minimum, int allow_segment);
 static int extend_last_block(struct heap_allocator *heap, struct heap_block *block, size_t capacity);
 static struct heap_block *take_previous_free(struct heap_allocator *heap, struct heap_block *block, size_t capacity, size_t size);
 static void account_resize(struct heap_allocator *heap, size_t old_used, size_t size);
+static size_t segment_find(const struct heap_allocator *heap, const uint8_t *address);
+static size_t segment_insert_position(const struct heap_allocator *heap, const uint8_t *begin);
+static void segment_insert(struct heap_allocator *heap, uint8_t *begin, uint8_t *end, struct heap_block *first, unsigned kind);
+static void segment_remove(struct heap_allocator *heap, size_t index);
+static int segment_reserve(struct heap_allocator *heap);
+static void segment_release_all(struct heap_allocator *heap);
+static void *block_publish(struct heap_allocator *heap, struct heap_block *block, size_t requested);
+static void *dedicated_alloc(struct heap_allocator *heap, size_t capacity, size_t alignment, size_t requested);
+static void dedicated_free(struct heap_allocator *heap, size_t index, struct heap_block *block);
+static int dedicated_resize(struct heap_allocator *heap, size_t index, struct heap_block *block, size_t size, size_t capacity);
+static int validate_chain(const struct heap_allocator *heap, struct heap_block *first, const uint8_t *low, const uint8_t *high, size_t *used, size_t *cached, size_t *free_count, struct heap_block **last);
+static int chain_contains(struct heap_block *first, const struct heap_block *wanted);
 static unsigned free_bin(size_t capacity);
 static struct heap_block *first_free(const struct heap_allocator *heap);
 static struct heap_block *next_free(const struct heap_allocator *heap, const struct heap_block *block);
@@ -216,7 +251,9 @@ aligned_size(size_t size)
 {
 	if (size > SIZE_MAX - (HEAP_ALIGNMENT - 1U))
 		return 0;
-	return (size + HEAP_ALIGNMENT - 1U) & ~(HEAP_ALIGNMENT - 1U);
+
+	/* The mask is as wide as the size: an unsigned int mask would cut a size of 4 GiB or more. */
+	return (size + HEAP_ALIGNMENT - 1U) & ~(size_t)(HEAP_ALIGNMENT - 1U);
 }
 
 static size_t
@@ -443,12 +480,13 @@ block_in_brk(
 }
 
 /*
- * Returns whether a block header lies wholly inside the heap at an aligned
+ * Returns whether a block header lies wholly inside a range at an aligned
  * address, so that its fields may be read.
  */
 static int
-block_in_heap(
-	const struct heap_allocator *heap,
+block_in_range(
+	const uint8_t *low,
+	const uint8_t *high,
 	const struct heap_block *block)
 {
 	const uint8_t *bytes;
@@ -458,10 +496,12 @@ block_in_heap(
 	bytes = (const uint8_t *)block;
 	header = block_header_size();
 
-	/* Refuses an address before the heap or too near its end for a header. */
-	if (bytes < heap->begin)
+	/* Refuses an address before the range or too near its end for a header. */
+	if (bytes < low)
 		return 0;
-	if ((size_t)(heap->end - bytes) < header)
+	if (bytes >= high)
+		return 0;
+	if ((size_t)(high - bytes) < header)
 		return 0;
 
 	/* Refuses an address no block could start at. */
@@ -492,23 +532,48 @@ pointer_block(
 	struct heap_block *block;
 	struct heap_block *previous;
 	struct heap_block *next;
+	struct heap_block *first;
+	const struct heap_segment *segment;
+	const uint8_t *low;
+	const uint8_t *high;
 	uint8_t *bytes;
 	size_t header;
+	size_t index;
+	size_t room;
 	int inside;
+	int in_brk;
 
 	/* Refuses a pointer when there is no heap to hold it. */
 	if (heap == NULL || pointer == NULL || heap->begin == NULL)
 		return NULL;
 
-	/* Refuses a pointer that cannot follow a header inside the heap. */
+	/* Finds what holds the pointer: the grown memory, or a mapping of the table. */
 	bytes = pointer;
 	header = block_header_size();
-	if (bytes < heap->begin + header || bytes >= heap->end)
+	segment = NULL;
+	in_brk = 0;
+	if (bytes >= heap->begin && bytes < heap->end) {
+		in_brk = 1;
+		low = heap->begin;
+		high = heap->end;
+		first = heap->first;
+	} else {
+		index = segment_find(heap, bytes);
+		if (index == heap->segment_count)
+			return NULL;
+		segment = &heap->segments[index];
+		low = (const uint8_t *)segment->first;
+		high = segment->map_end;
+		first = segment->first;
+	}
+
+	/* Refuses a pointer that cannot follow a header inside what holds it. */
+	if (bytes < low + header)
 		return NULL;
 
 	/* Refuses a pointer whose header is not a block's. */
 	block = (struct heap_block *)(bytes - header);
-	inside = block_in_heap(heap, block);
+	inside = block_in_range(low, high, block);
 	if (!inside)
 		return NULL;
 	if (block->magic != HEAP_MAGIC)
@@ -517,10 +582,10 @@ pointer_block(
 	/* Refuses a block the previous one does not lead to. */
 	previous = block->previous_physical;
 	if (previous == NULL) {
-		if (block != heap->first)
+		if (block != first)
 			return NULL;
 	} else {
-		inside = block_in_heap(heap, previous);
+		inside = block_in_range(low, high, previous);
 		if (!inside)
 			return NULL;
 		if (previous->next_physical != block)
@@ -530,10 +595,17 @@ pointer_block(
 	/* Refuses a block the next one does not lead back from. */
 	next = block->next_physical;
 	if (next == NULL) {
-		if (block != heap->last)
-			return NULL;
+		if (in_brk) {
+			if (block != heap->last)
+				return NULL;
+		} else {
+			/* The last block of a mapping reaches the mapping's end. */
+			room = (size_t)(high - (const uint8_t *)block);
+			if (block->capacity != room - header)
+				return NULL;
+		}
 	} else {
-		inside = block_in_heap(heap, next);
+		inside = block_in_range(low, high, next);
 		if (!inside)
 			return NULL;
 		if (next->previous_physical != block)
@@ -542,6 +614,205 @@ pointer_block(
 
 	/* The block is in the chain. */
 	return block;
+}
+
+/*
+ * Returns the index of the mapping that holds an address, or the count of
+ * mappings when none does.
+ */
+static size_t
+segment_find(
+	const struct heap_allocator *heap,
+	const uint8_t *address)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+	size_t index;
+
+	/* Finds the first mapping that starts after the address. */
+	low = 0;
+	high = heap->segment_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (heap->segments[middle].map_begin <= address)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* No mapping starts at or before the address. */
+	if (low == 0)
+		return heap->segment_count;
+
+	/* The mapping before it holds the address when it reaches it. */
+	index = low - 1U;
+	if (address < heap->segments[index].map_end)
+		return index;
+	return heap->segment_count;
+}
+
+/* Returns the index a mapping that starts at an address takes in the table. */
+static size_t
+segment_insert_position(
+	const struct heap_allocator *heap,
+	const uint8_t *begin)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Finds the first mapping that starts after the address. */
+	low = 0;
+	high = heap->segment_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (heap->segments[middle].map_begin <= begin)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+	return low;
+}
+
+/*
+ * Adds a mapping to the table.  The table has room: segment_reserve() made
+ * it before the mapping was taken, so that taking one never fails here.
+ */
+static void
+segment_insert(
+	struct heap_allocator *heap,
+	uint8_t *begin,
+	uint8_t *end,
+	struct heap_block *first,
+	unsigned kind)
+{
+	size_t position;
+	size_t after;
+
+	/* Opens a place for the entry, after the mappings that start before it. */
+	position = segment_insert_position(heap, begin);
+	after = heap->segment_count - position;
+	memmove(&heap->segments[position + 1U], &heap->segments[position],
+		after * sizeof(heap->segments[0]));
+
+	/* Writes the entry. */
+	heap->segments[position].map_begin = begin;
+	heap->segments[position].map_end = end;
+	heap->segments[position].first = first;
+	heap->segments[position].kind = kind;
+	heap->segment_count++;
+}
+
+/* Takes the entry at an index out of the table. */
+static void
+segment_remove(
+	struct heap_allocator *heap,
+	size_t index)
+{
+	size_t after;
+
+	/* Closes the gap the entry leaves. */
+	after = heap->segment_count - index - 1U;
+	memmove(&heap->segments[index], &heap->segments[index + 1U],
+		after * sizeof(heap->segments[0]));
+	heap->segment_count--;
+}
+
+/*
+ * Makes room for one more entry in the table, growing it into memory of its
+ * own when it is full.  It reports 1 when there is room.
+ *
+ * It is called before a mapping is taken, so that a mapping that was taken
+ * always finds its place in the table and no failure has to undo it.  An old
+ * table that cannot be given back is simply left behind.
+ */
+static int
+segment_reserve(
+	struct heap_allocator *heap)
+{
+	const struct heap_memory_ops *ops;
+	struct heap_segment *table;
+	void *start;
+	size_t wanted;
+	size_t mapped;
+	size_t entries;
+	int error;
+
+	/* A table with a free entry needs nothing. */
+	if (heap->segment_count < heap->segment_capacity)
+		return 1;
+
+	/* Refuses when the heap has no memory of its own to take. */
+	ops = heap->ops;
+	if (ops == NULL)
+		return 0;
+
+	/* The first table is a page, and each later one is twice the one before. */
+	wanted = ops->page_size;
+	if (heap->segment_table_bytes != 0) {
+		if (heap->segment_table_bytes > SIZE_MAX / 2U)
+			return 0;
+		wanted = heap->segment_table_bytes * 2U;
+	}
+
+	/* Takes the memory of the new table. */
+	start = NULL;
+	mapped = ops->map(ops->context, wanted, &start);
+	if (mapped == 0 || start == NULL)
+		return 0;
+	if (mapped < wanted) {
+		(void)ops->unmap(ops->context, start, mapped);
+		return 0;
+	}
+
+	/* Moves the entries over and gives the old table back. */
+	table = start;
+	entries = mapped / sizeof(struct heap_segment);
+	if (heap->segment_count != 0)
+		memcpy(table, heap->segments, heap->segment_count * sizeof(table[0]));
+	if (heap->segments != NULL) {
+		error = ops->unmap(ops->context, heap->segments, heap->segment_table_bytes);
+		(void)error;
+	}
+	heap->segments = table;
+	heap->segment_capacity = entries;
+	heap->segment_table_bytes = mapped;
+	return 1;
+}
+
+/*
+ * Gives back every mapping of the heap, and its table, as far as the system
+ * takes them.  The heap forgets them either way.
+ */
+static void
+segment_release_all(
+	struct heap_allocator *heap)
+{
+	const struct heap_memory_ops *ops;
+	size_t index;
+	int error;
+
+	/* A heap with no memory of its own holds no mappings. */
+	ops = heap->ops;
+	if (ops == NULL)
+		return;
+
+	/* Gives back each mapping, then the table. */
+	for (index = 0; index < heap->segment_count; index++) {
+		error = ops->unmap(ops->context, heap->segments[index].map_begin,
+				   (size_t)(heap->segments[index].map_end - heap->segments[index].map_begin));
+		(void)error;
+	}
+	if (heap->segments != NULL) {
+		error = ops->unmap(ops->context, heap->segments, heap->segment_table_bytes);
+		(void)error;
+	}
+	heap->segments = NULL;
+	heap->segment_count = 0;
+	heap->segment_capacity = 0;
+	heap->segment_table_bytes = 0;
+	heap->spare = NULL;
 }
 
 void
@@ -565,7 +836,7 @@ heap_allocator_init(struct heap_allocator *heap, void *base, size_t size)
 	skipped = (size_t)(aligned - raw);
 	if (skipped > size)
 		return;
-	usable = (size - skipped) & ~(HEAP_ALIGNMENT - 1U);
+	usable = (size - skipped) & ~(size_t)(HEAP_ALIGNMENT - 1U);
 	if (usable < block_header_size() + HEAP_ALIGNMENT ||
 	    usable > UINTPTR_MAX - aligned)
 		return;
@@ -581,6 +852,7 @@ heap_allocator_init(struct heap_allocator *heap, void *base, size_t size)
 	heap->first->previous_free = NULL;
 	heap->first->next_free = NULL;
 	heap->last = heap->first;
+	heap->brk_floor = heap->begin + usable;
 	insert_free(heap, heap->first);
 }
 
@@ -592,9 +864,14 @@ heap_allocator_reset(struct heap_allocator *heap)
 	size_t failure;
 	heap_grow_fn grow;
 	void *grow_context;
+	const struct heap_memory_ops *ops;
 
 	if (heap == NULL)
 		return;
+
+	/* Gives back the mappings first: the heap forgets them. */
+	segment_release_all(heap);
+	ops = heap->ops;
 	base = heap->original_base;
 	size = heap->original_size;
 	failure = heap->fail_after;
@@ -604,6 +881,7 @@ heap_allocator_reset(struct heap_allocator *heap)
 	heap->fail_after = failure;
 	heap->grow = grow;
 	heap->grow_context = grow_context;
+	heap->ops = ops;
 }
 
 void
@@ -635,6 +913,23 @@ heap_allocator_set_grow(struct heap_allocator *heap,
 		return;
 	heap->grow = grow;
 	heap->grow_context = context;
+}
+
+/*
+ * Gives the heap the memory it may take beyond its end.
+ *
+ * It is set before the heap is used.  A heap without it grows at its end and
+ * nowhere else.
+ */
+void
+heap_allocator_set_memory_ops(
+	struct heap_allocator *heap,
+	const struct heap_memory_ops *ops)
+{
+	/* Remembers the operations. */
+	if (heap == NULL)
+		return;
+	heap->ops = ops;
 }
 
 /*
@@ -720,8 +1015,10 @@ void *
 heap_allocator_alloc(struct heap_allocator *heap, size_t size)
 {
 	struct heap_block *block;
+	void *payload;
 	size_t requested = size;
 	size_t capacity;
+	int allow_segment;
 
 	if (heap == NULL)
 		return NULL;
@@ -734,9 +1031,25 @@ heap_allocator_alloc(struct heap_allocator *heap, size_t size)
 			heap->largest_failed_allocation = requested;
 		return NULL;
 	}
+
+	/*
+	 * A large block has a mapping of its own.  When the system refuses one,
+	 * the free blocks and the end of the grown memory are still tried: the
+	 * address space may be too scattered for a large mapping while the grown
+	 * memory has room.
+	 */
+	allow_segment = 1;
+	if (heap->ops != NULL && capacity >= heap->ops->map_threshold) {
+		payload = dedicated_alloc(heap, capacity, HEAP_ALIGNMENT, requested);
+		if (payload != NULL)
+			return payload;
+		allow_segment = 0;
+	}
+
+	/* A free block, or one the heap grows for the request. */
 	block = find_free(heap, capacity);
 	if (block == NULL && capacity <= SIZE_MAX - block_header_size() &&
-	    extend_heap(heap, capacity + block_header_size(), 1))
+	    extend_heap(heap, capacity + block_header_size(), allow_segment))
 		block = find_free(heap, capacity);
 	if (block == NULL) {
 		if (requested > heap->largest_failed_allocation)
@@ -745,12 +1058,30 @@ heap_allocator_alloc(struct heap_allocator *heap, size_t size)
 	}
 	remove_free(heap, block);
 	(void)split_block(heap, block, capacity);
+	return block_publish(heap, block, requested);
+}
+
+/*
+ * Makes a block the heap took from its free lists a block in use, counts it,
+ * and returns its payload.
+ */
+static void *
+block_publish(
+	struct heap_allocator *heap,
+	struct heap_block *block,
+	size_t requested)
+{
+	/* The block is in use for the bytes asked for. */
 	block->state = HEAP_USED;
 	block->used = requested;
+
+	/* Counts the bytes in use and the peak. */
 	heap->current_bytes += requested;
 	if (heap->current_bytes > heap->peak_bytes)
 		heap->peak_bytes = heap->current_bytes;
 	heap->successful_allocations++;
+
+	/* Tells the observer. */
 	if (heap->observer != NULL)
 		heap->observer(heap->observer_context, block_payload(block),
 			       requested, KERN_HEAP_ALLOCATED);
@@ -765,9 +1096,11 @@ heap_allocator_aligned_alloc(struct heap_allocator *heap, size_t alignment,
 	struct heap_block *aligned_block;
 	uint8_t *payload;
 	uintptr_t aligned_payload;
+	void *dedicated;
 	size_t requested = size;
 	size_t capacity;
 	size_t extension;
+	int allow_segment;
 
 	if (heap == NULL || alignment == 0 ||
 	    (alignment & (alignment - 1U)) != 0)
@@ -780,6 +1113,15 @@ heap_allocator_aligned_alloc(struct heap_allocator *heap, size_t alignment,
 	if (capacity == 0 ||
 	    heap->successful_allocations >= heap->fail_after)
 		goto fail;
+
+	/* A large block has a mapping of its own, aligned inside it. */
+	allow_segment = 1;
+	if (heap->ops != NULL && capacity >= heap->ops->map_threshold) {
+		dedicated = dedicated_alloc(heap, capacity, alignment, requested);
+		if (dedicated != NULL)
+			return dedicated;
+		allow_segment = 0;
+	}
 
 retry:
 	for (block = first_free(heap); block != NULL; block = next_free(heap, block)) {
@@ -819,7 +1161,7 @@ retry:
 		    capacity + alignment > SIZE_MAX - block_header_size())
 			goto fail;
 		extension = capacity + alignment + block_header_size();
-		if (!extend_heap(heap, extension, 1))
+		if (!extend_heap(heap, extension, allow_segment))
 			goto fail;
 		goto retry;
 	}
@@ -852,16 +1194,7 @@ retry:
 		insert_free(heap, block);
 	}
 	(void)split_block(heap, aligned_block, capacity);
-	aligned_block->state = HEAP_USED;
-	aligned_block->used = requested;
-	heap->current_bytes += requested;
-	if (heap->current_bytes > heap->peak_bytes)
-		heap->peak_bytes = heap->current_bytes;
-	heap->successful_allocations++;
-	if (heap->observer != NULL)
-		heap->observer(heap->observer_context, block_payload(aligned_block),
-		    requested, KERN_HEAP_ALLOCATED);
-	return block_payload(aligned_block);
+	return block_publish(heap, aligned_block, requested);
 
 fail:
 	if (requested > heap->largest_failed_allocation)
@@ -892,6 +1225,8 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 {
 	struct heap_block *block;
 	struct heap_block *previous;
+	size_t index;
+	int in_brk;
 
 	if (pointer == NULL)
 		return;
@@ -911,6 +1246,16 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 			       KERN_HEAP_FREED);
 	heap->current_bytes -= block->used;
 	block->used = 0;
+
+	/* A block with a mapping of its own goes back with the mapping. */
+	in_brk = block_in_brk(heap, block);
+	if (!in_brk) {
+		index = segment_find(heap, (const uint8_t *)block);
+		if (heap->segments[index].kind == HEAP_SEGMENT_DEDICATED) {
+			dedicated_free(heap, index, block);
+			return;
+		}
+	}
 	merge_with_next(heap, block);
 	block->state = HEAP_FREE;
 	previous = block->previous_physical;
@@ -926,6 +1271,190 @@ heap_allocator_free(struct heap_allocator *heap, void *pointer)
 		block = previous;
 	}
 	insert_free(heap, block);
+}
+
+/*
+ * Takes a mapping of its own for one large block and returns its payload, or
+ * NULL when the request cannot be met.
+ *
+ * The block takes all of the mapping from its payload to the end of it, so
+ * that nothing of the mapping is left over.  When an alignment is asked for,
+ * the payload is placed at the first aligned address that leaves room for the
+ * header.
+ */
+static void *
+dedicated_alloc(
+	struct heap_allocator *heap,
+	size_t capacity,
+	size_t alignment,
+	size_t requested)
+{
+	const struct heap_memory_ops *ops;
+	struct heap_block *block;
+	uint8_t *start;
+	uint8_t *end;
+	uint8_t *payload;
+	void *mapped_start;
+	size_t header;
+	size_t need;
+	size_t mapped;
+	uintptr_t aligned;
+	int reserved;
+
+	/* Measures the mapping, refusing a request whose size cannot be written down. */
+	ops = heap->ops;
+	header = block_header_size();
+	if (capacity > SIZE_MAX - header)
+		return NULL;
+	need = header + capacity;
+	if (alignment > HEAP_ALIGNMENT) {
+		if (alignment > SIZE_MAX - need)
+			return NULL;
+		need += alignment;
+	}
+
+	/* Makes room in the table first, so that a mapping taken always has its place. */
+	reserved = segment_reserve(heap);
+	if (!reserved)
+		return NULL;
+
+	/* Takes the mapping. */
+	mapped_start = NULL;
+	mapped = ops->map(ops->context, need, &mapped_start);
+	if (mapped == 0 || mapped_start == NULL)
+		return NULL;
+	if (mapped < need) {
+		(void)ops->unmap(ops->context, mapped_start, mapped);
+		return NULL;
+	}
+
+	/* Places the payload at its alignment, and the block before it. */
+	start = mapped_start;
+	end = start + mapped;
+	aligned = (uintptr_t)(start + header);
+	aligned = (aligned + alignment - 1U) & ~(uintptr_t)(alignment - 1U);
+	payload = (uint8_t *)aligned;
+	block = (struct heap_block *)(payload - header);
+
+	/* The block is the only one of the mapping and takes it to its end. */
+	block->magic = HEAP_MAGIC;
+	block->state = HEAP_FREE;
+	block->capacity = (size_t)(end - payload);
+	block->used = 0;
+	block->previous_physical = NULL;
+	block->next_physical = NULL;
+	block->previous_free = NULL;
+	block->next_free = NULL;
+
+	/* Enters the mapping in the table and hands the block out. */
+	segment_insert(heap, start, end, block, HEAP_SEGMENT_DEDICATED);
+	return block_publish(heap, block, requested);
+}
+
+/*
+ * Gives back the mapping of a freed block of its own.
+ *
+ * When the system does not take it back (a locked page, for one), the block
+ * stays as free memory of a mapping shared with whatever is allocated next,
+ * so nothing is lost and the memory is used again.
+ */
+static void
+dedicated_free(
+	struct heap_allocator *heap,
+	size_t index,
+	struct heap_block *block)
+{
+	const struct heap_memory_ops *ops;
+	struct heap_segment *segment;
+	size_t size;
+	int error;
+
+	/* Gives the whole mapping back. */
+	ops = heap->ops;
+	segment = &heap->segments[index];
+	size = (size_t)(segment->map_end - segment->map_begin);
+	error = ops->unmap(ops->context, segment->map_begin, size);
+	if (error != 0) {
+		/* The mapping stays: its block is free memory of a shared mapping. */
+		segment->kind = HEAP_SEGMENT_SHARED;
+		block->state = HEAP_FREE;
+		insert_free(heap, block);
+		return;
+	}
+
+	/* The mapping is gone from the table, and every pointer into it is refused from now on. */
+	segment_remove(heap, index);
+}
+
+/*
+ * Resizes the block of a mapping of its own where it is.  It reports 1 when
+ * the block now holds the size, and 0 when it has to move.
+ *
+ * A smaller block gives back the pages after it; when the system will not,
+ * the block keeps what it has, which is still enough.  A larger one asks for
+ * the pages that follow it, which only an empty place is given.
+ */
+static int
+dedicated_resize(
+	struct heap_allocator *heap,
+	size_t index,
+	struct heap_block *block,
+	size_t size,
+	size_t capacity)
+{
+	const struct heap_memory_ops *ops;
+	struct heap_segment *segment;
+	uint8_t *payload;
+	uint8_t *cut;
+	size_t page;
+	size_t extra;
+	size_t mapped;
+	size_t old_used;
+	uintptr_t wanted;
+	int error;
+
+	/* Measures the block against the pages of its mapping. */
+	ops = heap->ops;
+	segment = &heap->segments[index];
+	payload = block_payload(block);
+	page = ops->page_size;
+	old_used = block->used;
+
+	/* A block that gets smaller gives back the pages it no longer needs. */
+	if (capacity <= block->capacity) {
+		wanted = (uintptr_t)(payload + capacity);
+		wanted = (wanted + page - 1U) & ~(uintptr_t)(page - 1U);
+		cut = (uint8_t *)wanted;
+		if (cut < segment->map_end) {
+			error = ops->unmap(ops->context, cut, (size_t)(segment->map_end - cut));
+			if (error == 0) {
+				segment->map_end = cut;
+				block->capacity = (size_t)(cut - payload);
+			}
+		}
+		block->used = size;
+		account_resize(heap, old_used, size);
+		return 1;
+	}
+
+	/* A block that gets larger asks for the pages after its mapping. */
+	if (capacity > (size_t)(UINTPTR_MAX - (uintptr_t)payload))
+		return 0;
+	wanted = (uintptr_t)payload + capacity;
+	if (wanted > UINTPTR_MAX - (page - 1U))
+		return 0;
+	wanted = (wanted + page - 1U) & ~(uintptr_t)(page - 1U);
+	extra = (size_t)(wanted - (uintptr_t)segment->map_end);
+	mapped = ops->map_at(ops->context, segment->map_end, extra);
+	if (mapped < extra)
+		return 0;
+
+	/* The mapping and its block reach the new end. */
+	segment->map_end += mapped;
+	block->capacity = (size_t)(segment->map_end - payload);
+	block->used = size;
+	account_resize(heap, old_used, size);
+	return 1;
 }
 
 /*
@@ -1090,7 +1619,10 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 	void *replacement;
 	size_t capacity;
 	size_t old_used;
+	size_t index;
 	int grown;
+	int resized;
+	int dedicated;
 
 	if (pointer == NULL)
 		return heap_allocator_alloc(heap, size);
@@ -1110,14 +1642,28 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 	if (capacity == 0)
 		return NULL;
 	old_used = block->used;
+
+	/* A block with a mapping of its own is resized as a mapping. */
+	dedicated = 0;
+	index = heap->segment_count;
+	if (!block_in_brk(heap, block)) {
+		index = segment_find(heap, (const uint8_t *)block);
+		if (heap->segments[index].kind == HEAP_SEGMENT_DEDICATED)
+			dedicated = 1;
+	}
+	if (dedicated) {
+		resized = dedicated_resize(heap, index, block, size, capacity);
+		if (resized)
+			return pointer;
+		goto move;
+	}
+
 	if (capacity <= block->capacity) {
 		tail = split_block(heap, block, capacity);
 		if (tail != NULL)
 			merge_with_next(heap, tail);
 		block->used = size;
-		heap->current_bytes = heap->current_bytes - old_used + size;
-		if (heap->current_bytes > heap->peak_bytes)
-			heap->peak_bytes = heap->current_bytes;
+		account_resize(heap, old_used, size);
 		return pointer;
 	}
 	if (block->next_physical != NULL &&
@@ -1129,6 +1675,17 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 		block->used = size;
 		account_resize(heap, old_used, size);
 		return pointer;
+	}
+
+	/* A block that has grown large moves into a mapping of its own. */
+	if (heap->ops != NULL && capacity >= heap->ops->map_threshold &&
+	    heap->successful_allocations < heap->fail_after) {
+		replacement = dedicated_alloc(heap, capacity, HEAP_ALIGNMENT, size);
+		if (replacement != NULL) {
+			memcpy(replacement, pointer, old_used);
+			heap_allocator_free(heap, pointer);
+			return replacement;
+		}
 	}
 
 	/* A block at the end of the heap grows by growing the heap under it. */
@@ -1145,6 +1702,7 @@ heap_allocator_realloc(struct heap_allocator *heap, void *pointer, size_t size)
 	if (joined != NULL)
 		return block_payload(joined);
 
+move:
 	replacement = heap_allocator_alloc(heap, size);
 	if (replacement == NULL)
 		return NULL;
@@ -1216,45 +1774,59 @@ heap_allocator_largest_free(const struct heap_allocator *heap)
 	return largest;
 }
 
-int
-heap_allocator_validate(const struct heap_allocator *heap)
+/*
+ * Walks one chain of blocks, from its first block to the end of the memory it
+ * lies in, and totals what it finds.  It reports 1 when the chain is sound:
+ * every block has its magic, links back to the one before, lies where the
+ * sizes before it say, and has a state; no two free blocks are neighbours; and
+ * the last block ends exactly at the end.
+ */
+static int
+validate_chain(
+	const struct heap_allocator *heap,
+	struct heap_block *first,
+	const uint8_t *low,
+	const uint8_t *high,
+	size_t *used,
+	size_t *cached,
+	size_t *free_count,
+	struct heap_block **last)
 {
 	struct heap_block *block;
-	struct heap_block *previous = NULL;
-	struct heap_block *free_block;
-	struct heap_block *previous_free = NULL;
-	struct heap_block *slow;
-	struct heap_block *fast;
-	size_t used = 0;
-	size_t span = 0;
-	size_t physical_free_count = 0;
-	size_t list_free_count = 0;
-	size_t cached = 0;
+	struct heap_block *previous;
+	size_t span;
+	size_t header;
 
-	if (heap == NULL)
-		return 0;
-	if (heap->first == NULL)
-		return heap->begin == NULL && first_free(heap) == NULL;
-	for (block = heap->first; block != NULL; block = block->next_physical) {
-		if (block->magic != HEAP_MAGIC ||
-		    block->previous_physical != previous ||
-		    (uint8_t *)block != heap->begin + span ||
-		    (block->state != HEAP_FREE && block->state != HEAP_USED))
+	(void)heap;
+
+	/* Follows the links from the first block. */
+	header = block_header_size();
+	previous = NULL;
+	span = 0;
+	for (block = first; block != NULL; block = block->next_physical) {
+		if (block->magic != HEAP_MAGIC)
 			return 0;
-		if (block_header_size() >
-		    (size_t)(heap->end - (uint8_t *)block) ||
-		    block->capacity >
-		    (size_t)(heap->end - (uint8_t *)block) - block_header_size())
+		if (block->previous_physical != previous)
 			return 0;
-		span += block_header_size() + block->capacity;
+		if ((uint8_t *)block != low + span)
+			return 0;
+		if (block->state != HEAP_FREE && block->state != HEAP_USED)
+			return 0;
+		if (header > (size_t)(high - (uint8_t *)block))
+			return 0;
+		if (block->capacity > (size_t)(high - (uint8_t *)block) - header)
+			return 0;
+		span += header + block->capacity;
+
+		/* Totals the block by its state. */
 		if (block->state == HEAP_USED && block->used == HEAP_CACHED_USED) {
-			cached++;
+			(*cached)++;
 		} else if (block->state == HEAP_USED) {
 			if (block->used > block->capacity)
 				return 0;
-			used += block->used;
+			*used += block->used;
 		} else {
-			physical_free_count++;
+			(*free_count)++;
 			if (block->next_physical != NULL &&
 			    block->next_physical->state == HEAP_FREE)
 				return 0;
@@ -1262,9 +1834,106 @@ heap_allocator_validate(const struct heap_allocator *heap)
 		previous = block;
 	}
 
-	/* The block the chain ends at is the one growth follows. */
-	if (previous != heap->last)
+	/* The chain covers its memory exactly. */
+	if (low + span != high)
 		return 0;
+	*last = previous;
+	return 1;
+}
+
+/* Returns whether a block is in the chain that starts at the first. */
+static int
+chain_contains(
+	struct heap_block *first,
+	const struct heap_block *wanted)
+{
+	struct heap_block *block;
+
+	/* Looks for the block along the chain. */
+	for (block = first; block != NULL; block = block->next_physical) {
+		if (block == wanted)
+			return 1;
+	}
+	return 0;
+}
+
+int
+heap_allocator_validate(const struct heap_allocator *heap)
+{
+	struct heap_block *free_block;
+	struct heap_block *previous_free = NULL;
+	struct heap_block *slow;
+	struct heap_block *fast;
+	struct heap_block *last;
+	const struct heap_segment *segment;
+	size_t used = 0;
+	size_t physical_free_count = 0;
+	size_t list_free_count = 0;
+	size_t cached = 0;
+	size_t found;
+	size_t index;
+	int sound;
+
+	if (heap == NULL)
+		return 0;
+	if (heap->first == NULL)
+		return heap->begin == NULL && first_free(heap) == NULL;
+
+	/* The grown memory is one sound chain that ends at the heap's last block. */
+	last = NULL;
+	sound = validate_chain(heap, heap->first, heap->begin, heap->end,
+			       &used, &cached, &physical_free_count, &last);
+	if (!sound)
+		return 0;
+	if (last != heap->last)
+		return 0;
+
+	/* The table is ordered, its mappings are apart from each other and from the grown memory. */
+	if (heap->segment_count > heap->segment_capacity)
+		return 0;
+	for (index = 0; index < heap->segment_count; index++) {
+		segment = &heap->segments[index];
+		if (segment->map_begin >= segment->map_end)
+			return 0;
+		if (index != 0 && heap->segments[index - 1U].map_end > segment->map_begin)
+			return 0;
+		if (segment->map_begin < heap->end && segment->map_end > heap->begin)
+			return 0;
+		if ((uint8_t *)segment->first < segment->map_begin)
+			return 0;
+		if ((uint8_t *)segment->first >= segment->map_end)
+			return 0;
+		if (segment->kind != HEAP_SEGMENT_SHARED &&
+		    segment->kind != HEAP_SEGMENT_DEDICATED)
+			return 0;
+
+		/* Each mapping is a sound chain to its end. */
+		last = NULL;
+		sound = validate_chain(heap, segment->first, (const uint8_t *)segment->first,
+				       segment->map_end, &used, &cached,
+				       &physical_free_count, &last);
+		if (!sound)
+			return 0;
+
+		/* A mapping of its own holds one block in use. */
+		if (segment->kind == HEAP_SEGMENT_DEDICATED) {
+			if (segment->first->next_physical != NULL)
+				return 0;
+			if (segment->first->state != HEAP_USED)
+				return 0;
+		}
+	}
+
+	/* The spare is a mapping of the table. */
+	if (heap->spare != NULL) {
+		index = segment_find(heap, heap->spare);
+		if (index == heap->segment_count)
+			return 0;
+		if (heap->segments[index].map_begin != heap->spare)
+			return 0;
+		if (heap->segments[index].kind != HEAP_SEGMENT_SHARED)
+			return 0;
+	}
 
 	slow = first_free(heap);
 	fast = slow;
@@ -1276,7 +1945,6 @@ heap_allocator_validate(const struct heap_allocator *heap)
 	}
 	for (free_block = first_free(heap); free_block != NULL;
 	     free_block = next_free(heap, free_block)) {
-		int found = 0;
 		/* A list's first block is the list's head; each other block follows the one before it. */
 		if (free_block->previous_free == NULL) {
 			if (heap->free_bins[free_bin(free_block->capacity)] != free_block)
@@ -1289,10 +1957,15 @@ heap_allocator_validate(const struct heap_allocator *heap)
 		    free_bin(free_block->capacity) != free_bin(previous_free != NULL ?
 		    previous_free->capacity : free_block->capacity))
 			return 0;
-		for (block = heap->first; block != NULL;
-		     block = block->next_physical)
-			if (block == free_block)
+
+		/* Every free block is in exactly one chain, once. */
+		found = 0;
+		if (chain_contains(heap->first, free_block))
+			found++;
+		for (index = 0; index < heap->segment_count; index++) {
+			if (chain_contains(heap->segments[index].first, free_block))
 				found++;
+		}
 		if (found != 1)
 			return 0;
 		previous_free = free_block;
@@ -1304,8 +1977,7 @@ heap_allocator_validate(const struct heap_allocator *heap)
 	 * The count of bytes in use is exact once every thread gave its change
 	 * to the heap; a thread with cached blocks may not have yet.
 	 */
-	return heap->begin + span == heap->end &&
-		(cached != 0 || used == heap->current_bytes) &&
+	return (cached != 0 || used == heap->current_bytes) &&
 		list_free_count == physical_free_count;
 }
 

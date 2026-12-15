@@ -21,6 +21,7 @@ typedef void (*heap_observer_fn)(void *context, void *pointer,
 					enum heap_event event);
 
 struct heap_block;
+struct heap_segment;
 
 /* The lists of free blocks by size (struct heap_allocator). */
 #define HEAP_SMALL_BIN_LARGEST 1024U
@@ -28,6 +29,36 @@ struct heap_block;
 #define HEAP_FREE_BINS (HEAP_SMALL_BINS + 54U)
 typedef size_t (*heap_grow_fn)(void *context, void *end,
 				      size_t minimum_size);
+
+/*
+ * What the C library gives a heap beyond the memory it grows at its end.
+ *
+ * With these the heap takes memory of its own from the system: a mapping for
+ * each large block, and a mapping for small blocks when the end cannot grow.
+ * Every byte it takes is committed when it is taken, so a request the system
+ * cannot back fails there (the hook reports 0) and the allocation returns NULL.
+ */
+struct heap_memory_ops {
+	/* Takes new committed read-write memory anywhere: stores its start and returns its size (a page multiple), or 0. */
+	size_t (*map)(void *context, size_t minimum, void **start);
+	/* Takes the same exactly at an address when nothing is mapped there: its size, or 0. */
+	size_t (*map_at)(void *context, void *address, size_t minimum);
+	/* Gives back a range the heap took: 0, or nonzero when it stays mapped. */
+	int (*unmap)(void *context, void *address, size_t size);
+	/* Gives back amount bytes at the end of the memory grown at its end: amount, or 0 when nothing was given back. */
+	size_t (*shrink)(void *context, void *end, size_t amount);
+	void *context;
+	/* The size of a page, a power of two. */
+	size_t page_size;
+	/* The capacity at or above which a block has a mapping of its own. */
+	size_t map_threshold;
+	/* The size of a mapping that holds small blocks when the end cannot grow. */
+	size_t segment_size;
+	/* A free end of the grown memory at least this large is given back. */
+	size_t trim_threshold;
+	/* What a giving back leaves of that free end. */
+	size_t trim_keep;
+};
 
 /*
  * Allocator state is explicit.  Long-lived kernel users must use an explicit
@@ -58,6 +89,17 @@ struct heap_allocator {
 	void *observer_context;
 	heap_grow_fn grow;
 	void *grow_context;
+	/* The memory the heap may take beyond its end, or NULL when it has none. */
+	const struct heap_memory_ops *ops;
+	/* The mappings of the heap, by address (src/libc/heap.c). */
+	struct heap_segment *segments;
+	size_t segment_count;
+	size_t segment_capacity;
+	size_t segment_table_bytes;
+	/* The start of the one small-block mapping kept while it is free, or NULL. */
+	uint8_t *spare;
+	/* The end of the memory the heap was given at the start: giving back never goes below it. */
+	uint8_t *brk_floor;
 };
 
 void heap_allocator_init(struct heap_allocator *heap, void *base, size_t size);
@@ -69,6 +111,8 @@ void heap_allocator_set_observer(struct heap_allocator *heap,
 				       void *context);
 void heap_allocator_set_grow(struct heap_allocator *heap,
 				   heap_grow_fn grow, void *context);
+void heap_allocator_set_memory_ops(struct heap_allocator *heap,
+				   const struct heap_memory_ops *ops);
 void *heap_allocator_alloc(struct heap_allocator *heap, size_t size);
 void *heap_allocator_aligned_alloc(struct heap_allocator *heap,
     size_t alignment, size_t size);
