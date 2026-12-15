@@ -8,6 +8,8 @@ cron \- the daemon that runs scheduled commands
 .PP
 A crontab or a job is read only when it is a regular file with no other name, owned by the user its name gives, that its group and others cannot write. Any other entry is not run; it is logged with \fBsyslog\fR (facility \fBcron\fR), a crontab once until it changes, and a refused job is removed.
 .PP
+Each minute \fBcron\fR also reads \fB/etc/cron.allow\fR and \fB/etc/cron.deny\fR, as \fBcrontab\fR does, and runs a crontab only while they let its user use cron (a user without an account does not); a crontab of a user the lists refuse is logged once and left in place. Jobs submitted with \fBat\fR are not checked against \fBat.allow\fR and \fBat.deny\fR again when they run.
+.PP
 A line of a crontab has five time fields (minute, hour, day of month, month, day of week) followed by a command; blank lines and lines starting with \fB#\fR are ignored.
 .PP
 \fBSIGTERM\fR and \fBSIGINT\fR stop the daemon.
@@ -15,6 +17,9 @@ A line of a crontab has five time fields (minute, hour, day of month, month, day
 .TP
 /var/spool/cron/
 The crontab files, named by user ID.
+.TP
+/etc/cron.allow, /etc/cron.deny
+The users who may use cron; see \fBcrontab\fR(5).
 .TP
 /var/spool/at/
 Jobs submitted with \fBat\fR and \fBbatch\fR.
