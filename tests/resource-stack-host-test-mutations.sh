@@ -61,9 +61,13 @@ mutate M2 c 's/(case RLIMIT_STACK:\n\t\tcap = )RLIM_INFINITY;/${1}1048576U;/'
 # M3: the default hard limit goes back to 1 MiB.
 mutate M3 c 's/(RLIMIT_STACK\]\.maximum = )RLIM_INFINITY;/${1}1048576U;/'
 # M4: a new address space is not given the soft limit.
-mutate M4 c 's/\t\tvmspace_set_stack_limit\(vm, stack\.current\);\n//'
+mutate M4 c 's/\t\terror = vmspace_set_stack_limit\(vm, stack\.current\);\n//'
 # M5: a changed soft limit is not pushed to the address space.
-mutate M5 c 's/\t\tvmspace_set_stack_limit\(process->vmspace, requested->current\);\n//'
+mutate M5 c 's/\t\terror = vmspace_set_stack_limit\(process->vmspace, requested->current\);\n//'
+# M6: the error of the stack charge is dropped (setrlimit reports success).
+mutate M6 c 's/error = vmspace_set_stack_limit\(process->vmspace, requested->current\);/(void)vmspace_set_stack_limit(process->vmspace, requested->current);/'
+# M7: a new address space ignores a failed stack charge.
+mutate M7 c 's/error = vmspace_set_stack_limit\(vm, stack\.current\);/(void)vmspace_set_stack_limit(vm, stack.current);/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

@@ -218,7 +218,7 @@ resource_limit_set(
 	if (error == 0 && resource == RLIMIT_AS && process->vmspace != NULL)
 		error = vmspace_set_address_limit(process->vmspace, requested->current);
 	if (error == 0 && resource == RLIMIT_STACK && process->vmspace != NULL)
-		vmspace_set_stack_limit(process->vmspace, requested->current);
+		error = vmspace_set_stack_limit(process->vmspace, requested->current);
 	if (error == 0 && resource == RLIMIT_DATA && process->vmspace != NULL)
 		error = vmspace_set_data_limit(process->vmspace, requested->current);
 
@@ -293,7 +293,7 @@ resource_limit_apply_vm(
 	/* Applies them in order, stopping at the first failure. */
 	error = vmspace_set_address_limit(vm, address.current);
 	if (error == 0)
-		vmspace_set_stack_limit(vm, stack.current);
+		error = vmspace_set_stack_limit(vm, stack.current);
 	if (error == 0)
 		error = vmspace_set_data_limit(vm, data.current);
 

@@ -15,6 +15,7 @@
 
 #include <kern/exec-stack.h>
 
+#include <kern/vm-commit.h>
 #include <uapi/errno.h>
 
 /* Returns the depth the soft RLIMIT_STACK allows, in whole pages. */
@@ -71,6 +72,67 @@ exec_stack_reserve_size(
 
 	/* Reports the size. */
 	*size_out = (size_t)size;
+
+	return 0;
+}
+
+/* Returns the commit to charge for a soft limit, within the mapping. */
+uint64_t
+exec_stack_commit_size(
+	uint64_t soft,
+	uint64_t mapping_size)
+{
+	uint64_t size;
+
+	/* Charges the depth the soft limit allows, never past the mapping. */
+	size = exec_stack_soft_size(soft);
+	if (size > mapping_size)
+		size = mapping_size;
+
+	return size;
+}
+
+/* Returns the commit a soft limit needs beyond what is charged already. */
+uint64_t
+exec_stack_commit_extra(
+	uint64_t soft,
+	uint64_t mapping_size,
+	uint64_t committed)
+{
+	uint64_t wanted;
+
+	/* Needs nothing when the charge covers the depth already. */
+	wanted = exec_stack_commit_size(soft, mapping_size);
+	if (wanted <= committed)
+		return 0;
+
+	return wanted - committed;
+}
+
+/* Charges the commit a soft limit needs beyond what the stack has charged. */
+int
+exec_stack_commit_raise(
+	uint64_t soft,
+	uint64_t mapping_size,
+	size_t *committed)
+{
+	uint64_t extra;
+	int error;
+
+	/* Rejects a missing charge. */
+	if (committed == NULL)
+		return EINVAL;
+
+	/* Needs nothing when the charge covers the depth already. */
+	extra = exec_stack_commit_extra(soft, mapping_size, *committed);
+	if (extra == 0)
+		return 0;
+
+	/* Charges the commit limit first, so a failure changes nothing. */
+	error = vm_commit_reserve((size_t)extra);
+	if (error != 0)
+		return error;
+	*committed += (size_t)extra;
 
 	return 0;
 }

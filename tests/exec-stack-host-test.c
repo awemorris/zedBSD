@@ -17,6 +17,12 @@
  * written from those rules and from the numbers in the bug (8 MiB default and
  * least mapping, 64 MiB most), not taken from the output of the functions.
  *
+ * BUG-849: the commit charged for the mapping is the depth the soft limit
+ * allows, not the whole mapping.  setrlimit charges the difference when it
+ * raises the soft limit and fails with ENOMEM when the commit limit has no
+ * room; lowering the soft limit returns nothing.  The test replaces
+ * vm_commit_reserve() with a pool of a size it sets.
+ *
  * Build and run from the top of the tree (LP64 user):
  *   cc -std=c99 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
  *      -DKERN_USER_ABI_LP64 -Iinclude src/kern/exec/exec-stack.c \
@@ -48,6 +54,30 @@
 /* The checks run and failed. */
 static unsigned checks;
 static unsigned failures;
+
+/* The commit pool the test stands in for the kernel's: bytes free to charge. */
+static uint64_t pool_free;
+static uint64_t pool_charged;
+
+int
+vm_commit_reserve(size_t bytes)
+{
+	if (bytes == 0 || (bytes & (PAGE - 1U)) != 0)
+		return EINVAL;
+	if (bytes > pool_free)
+		return ENOMEM;
+	pool_free -= bytes;
+	pool_charged += bytes;
+
+	return 0;
+}
+
+void
+vm_commit_release(size_t bytes)
+{
+	pool_free += bytes;
+	pool_charged -= bytes;
+}
 
 /* One table row: the inputs and the size or error expected. */
 struct row {
@@ -271,6 +301,120 @@ run_report_cases(void)
 	check(exec_stack_report_bottom(0, 1 * MIB, 1 * MIB, 8 * MIB) == 0, "small top", "bottom is the mapping start");
 }
 
+/* Runs the commit rows: the charge follows the soft limit, within the mapping. */
+static void
+run_commit_cases(void)
+{
+	/* The charge is the soft depth, not the 8 MiB mapping. */
+	check(exec_stack_commit_size(8 * MIB, 8 * MIB) == 8 * MIB, "commit", "default soft charges 8 MiB");
+	check(exec_stack_commit_size(1 * MIB, 8 * MIB) == 1 * MIB, "commit", "1 MiB soft charges 1 MiB");
+	check(exec_stack_commit_size(0, 8 * MIB) == 128 * KIB, "commit", "zero soft charges the least");
+	check(exec_stack_commit_size(1 * MIB + 1, 8 * MIB) == 1 * MIB + PAGE, "commit", "rounds up to a page");
+
+	/* The charge never passes the mapping. */
+	check(exec_stack_commit_size(32 * MIB, 8 * MIB) == 8 * MIB, "commit", "soft over the mapping is cut");
+	check(exec_stack_commit_size(INFINITE, 64 * MIB) == 64 * MIB, "commit", "infinite soft charges the most");
+	check(exec_stack_commit_size(INFINITE, 8 * MIB) == 8 * MIB, "commit", "infinite soft in 8 MiB charges 8 MiB");
+	check(exec_stack_commit_size(8 * MIB, 4 * MIB - PAGE) == 4 * MIB - PAGE, "commit", "a cut mapping charges the cut");
+
+	/* The extra is what the soft limit needs beyond the charge. */
+	check(exec_stack_commit_extra(8 * MIB, 8 * MIB, 1 * MIB) == 7 * MIB, "extra", "1 MiB to 8 MiB needs 7 MiB");
+	check(exec_stack_commit_extra(8 * MIB, 8 * MIB, 8 * MIB) == 0, "extra", "already covered needs nothing");
+	check(exec_stack_commit_extra(1 * MIB, 8 * MIB, 8 * MIB) == 0, "extra", "a lowered limit needs nothing");
+	check(exec_stack_commit_extra(1 * MIB, 8 * MIB, 1 * MIB) == 0, "extra", "equal needs nothing");
+	check(exec_stack_commit_extra(1 * MIB + PAGE, 8 * MIB, 1 * MIB) == PAGE, "extra", "one page more needs a page");
+	check(exec_stack_commit_extra(32 * MIB, 8 * MIB, 8 * MIB) == 0, "extra", "past the mapping needs nothing");
+	check(exec_stack_commit_extra(INFINITE, 64 * MIB, 8 * MIB) == 56 * MIB, "extra", "infinite in 64 MiB needs the rest");
+}
+
+/* Runs setrlimit's charge against a pool: a raise is charged, a lower is not. */
+static void
+run_commit_raise_cases(void)
+{
+	size_t committed;
+	uint64_t used;
+
+	/* A new image with a 1 MiB soft limit holds 1 MiB of its 8 MiB. */
+	pool_free = 16 * MIB;
+	pool_charged = 0;
+	committed = (size_t)exec_stack_commit_size(1 * MIB, 8 * MIB);
+	check(vm_commit_reserve(committed) == 0, "raise", "the exec charge fits");
+	check(pool_charged == 1 * MIB, "raise", "exec charged 1 MiB");
+
+	/* Raising to 4 MiB charges 3 MiB more. */
+	check(exec_stack_commit_raise(4 * MIB, 8 * MIB, &committed) == 0, "raise", "raise to 4 MiB");
+	check(committed == 4 * MIB && pool_charged == 4 * MIB, "raise", "3 MiB more charged");
+
+	/* Lowering to 2 MiB returns nothing, and neither does the charge go up. */
+	check(exec_stack_commit_raise(2 * MIB, 8 * MIB, &committed) == 0, "raise", "lower to 2 MiB");
+	check(committed == 4 * MIB && pool_charged == 4 * MIB, "raise", "lowering returns nothing");
+
+	/* Raising back to the old depth charges nothing again. */
+	used = pool_charged;
+	check(exec_stack_commit_raise(4 * MIB, 8 * MIB, &committed) == 0, "raise", "raise back to 4 MiB");
+	check(committed == 4 * MIB && pool_charged == used, "raise", "raising back charges nothing");
+
+	/* A raise the pool cannot hold is ENOMEM and changes nothing. */
+	pool_free = 2 * MIB;
+	used = pool_charged;
+	check(exec_stack_commit_raise(8 * MIB, 8 * MIB, &committed) == ENOMEM, "raise", "raise past the pool is ENOMEM");
+	check(committed == 4 * MIB && pool_charged == used && pool_free == 2 * MIB, "raise", "a failed raise changes nothing");
+
+	/* A raise that exactly fits succeeds. */
+	check(exec_stack_commit_raise(6 * MIB, 8 * MIB, &committed) == 0, "raise", "raise that exactly fits");
+	check(committed == 6 * MIB && pool_free == 0, "raise", "the pool is used up");
+
+	/* A raise past the mapping charges nothing beyond the mapping. */
+	pool_free = 64 * MIB;
+	committed = 8 * MIB;
+	check(exec_stack_commit_raise(INFINITE, 8 * MIB, &committed) == 0, "raise", "infinite in an 8 MiB mapping");
+	check(committed == 8 * MIB && pool_free == 64 * MIB, "raise", "nothing beyond the mapping");
+
+	/* A missing charge is refused. */
+	check(exec_stack_commit_raise(8 * MIB, 8 * MIB, NULL) == EINVAL, "raise", "NULL is EINVAL");
+}
+
+/*
+ * The invariant that keeps a fault from failing for lack of commit: whatever
+ * the soft limit does, no page a fault allows is deeper than the commit.
+ */
+static void
+run_commit_invariant(void)
+{
+	static const uint64_t softs[] = {
+		0, 64 * KIB, 1 * MIB, 3 * MIB + 1, 8 * MIB, 20 * MIB, INFINITE,
+		2 * MIB, 128 * KIB, 8 * MIB, 1 * MIB, INFINITE, 4 * MIB
+	};
+	static const uint64_t mappings[] = { 8 * MIB, 8 * MIB + PAGE, 64 * MIB, 5 * MIB };
+	size_t mi;
+	size_t si;
+	size_t committed;
+	uintptr_t reach;
+	uint64_t depth;
+	int bad;
+
+	bad = 0;
+	for (mi = 0; mi < sizeof(mappings) / sizeof(mappings[0]); mi++) {
+		/* Starts with the first soft limit, as exec does. */
+		pool_free = 1ULL << 40;
+		committed = (size_t)exec_stack_commit_size(softs[0], mappings[mi]);
+		reach = TOP;
+		for (si = 0; si < sizeof(softs) / sizeof(softs[0]); si++) {
+			if (exec_stack_commit_raise(softs[si], mappings[mi], &committed) != 0)
+				bad = 1;
+
+			/* Touches every depth the limit allows, within the mapping. */
+			for (depth = PAGE; depth <= mappings[mi]; depth += PAGE) {
+				if (!exec_stack_fault_allowed(TOP, &reach, softs[si], (uintptr_t)(TOP - depth)))
+					continue;
+				if (depth > committed)
+					bad = 1;
+			}
+		}
+	}
+	check(!bad, "invariant", "no allowed page is deeper than the commit");
+}
+
 int
 main(void)
 {
@@ -286,6 +430,9 @@ main(void)
 	run_fault_cases();
 	run_fault_sequence();
 	run_report_cases();
+	run_commit_cases();
+	run_commit_raise_cases();
+	run_commit_invariant();
 
 	/* The constants are the numbers of the design. */
 	check(EXEC_STACK_RESERVE_MIN == 8 * MIB, "constants", "least mapping is 8 MiB");

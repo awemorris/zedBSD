@@ -2024,6 +2024,8 @@ monitor_start_child(
 	/* Starts the child. */
 	forked = fork();
 	if (forked < 0) {
+		/* The connection is closed; the log says why (the commit limit, for one). */
+		syslog(LOG_AUTH | LOG_ERR, "monitor: cannot start a child: fork failed: %s", strerror(errno));
 		(void)close(pair[0]);
 		(void)close(pair[1]);
 		return EIO;

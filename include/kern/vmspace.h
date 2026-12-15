@@ -466,7 +466,8 @@ vmspace_map_stack(
 	struct vmspace *vm,
 	uintptr_t top,
 	size_t size,
-	size_t guard_size);
+	size_t guard_size,
+	size_t commit_size);
 
 int
 vmspace_set_brk_start(
@@ -751,7 +752,13 @@ vm_data_limit_allows(
 	uint64_t add,
 	uint64_t limit);
 
-void
+/*
+ * Sets the soft limit on the main stack's depth.  A higher limit charges the
+ * extra commit it needs (the stack mapping is charged only to the soft limit)
+ * and fails with ENOMEM, leaving the limit as it was, when the commit limit has
+ * no room.  A lower limit gives nothing back.
+ */
+int
 vmspace_set_stack_limit(
 	struct vmspace *vm,
 	uint64_t limit);

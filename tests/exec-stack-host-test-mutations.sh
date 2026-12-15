@@ -88,6 +88,22 @@ mutate M16 c 's/\tif \(bottom < stack_bottom\)\n\t\tbottom = stack_bottom;\n//'
 mutate M17 c 's/\tif \(depth >= \(uint64_t\)top\)\n\t\treturn stack_bottom;\n//'
 # M18: the fault check ignores the soft limit when the reach is the top.
 mutate M18 c 's/if \(page_address >= \*reach\)/if (page_address >= *reach || *reach == top)/'
+# M19: the commit is the whole mapping again (the bug of BUG-849).
+mutate M19 c 's/(exec_stack_commit_size\(\n\tuint64_t soft,\n\tuint64_t mapping_size\)\n\{\n\tuint64_t size;\n\n\t\/\*[^\n]*\*\/\n)\tsize = exec_stack_soft_size\(soft\);\n\tif \(size > mapping_size\)\n\t\tsize = mapping_size;/$1\tsize = mapping_size;/'
+# M20: the commit may pass the mapping.
+mutate M20 c 's/\tif \(size > mapping_size\)\n\t\tsize = mapping_size;\n//'
+# M21: the extra is the whole wanted depth, not the difference.
+mutate M21 c 's/return wanted - committed;/return wanted;/'
+# M22: a covered depth is not detected (the difference wraps).
+mutate M22 c 's/\tif \(wanted <= committed\)\n\t\treturn 0;\n//'
+# M23: a raise does not add to the commit it keeps.
+mutate M23 c 's/\t\*committed \+= \(size_t\)extra;\n//'
+# M24: a raise adds before the charge is known, so a failure changes it.
+mutate M24 c 's/\terror = vm_commit_reserve\(\(size_t\)extra\);\n\tif \(error != 0\)\n\t\treturn error;\n\t\*committed \+= \(size_t\)extra;/\t*committed += (size_t)extra;\n\terror = vm_commit_reserve((size_t)extra);\n\tif (error != 0)\n\t\treturn error;/'
+# M25: a failed charge is reported as success.
+mutate M25 c 's/\tif \(error != 0\)\n\t\treturn error;\n\t\*committed/\t(void)error;\n\t*committed/'
+# M26: a raise that needs nothing still charges a page.
+mutate M26 c 's/\tif \(extra == 0\)\n\t\treturn 0;/\tif (extra == 0)\n\t\textra = KERN_PAGE_SIZE;/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0
