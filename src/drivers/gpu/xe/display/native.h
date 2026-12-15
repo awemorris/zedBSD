@@ -452,16 +452,25 @@ drv_xe_native_ready(
  * the cursor's part: level 0 is held, and the SAGV level is held while
  * the pipe has a SAGV block time.  Otherwise false.
  *
- * The answer is the one the latest computation of the words made: the
- * takeover's (drv_xe_native_init()), then each lease start's, for the
- * panel's switch and for the firmware's source alike.  Words for either
- * layout that do not fit leave the first plane on words for linear rows
- * alone, log one line, and make the answer false until a computation
- * fits.  The answer is about the words a lease gives the plane: between
- * leases the plane shows the firmware's framebuffer on the firmware's
- * words, and the answer still says what the next lease gives it.  The
- * overlay's plans (overlay.h) give the desktop's plane words for either
- * layout of their own and do not change the answer.
+ * The answer is the one the latest computation of the words made, of three
+ * kinds: the takeover's (drv_xe_native_init()), each lease start's, and the
+ * replay of a lease after a power off (the panel's switch again, or the
+ * firmware's own source's words written again), which counts the plane's
+ * part as it is then.  A lease gets the words only on the panel's switch
+ * (the pipe's source and the plane's size are the panel's) or on the
+ * firmware's own source (the same extent as the panel's, no scaler); the
+ * firmware's source under a pipe scaler or a plane scaler keeps the
+ * firmware's words, and the answer is false.  Words for either layout that
+ * do not fit leave the first plane on words for linear rows alone (the
+ * switch's own, or the firmware's), log one line, and make the answer
+ * false until a computation fits.  While it is false a Tile4 frame is
+ * copied by the CPU instead of scanned out where it lies.  The answer is
+ * about the words a lease gives the plane: between leases the plane shows
+ * the firmware's framebuffer on the words the last lease gave it (the
+ * firmware's own before the first), which suit linear rows too, and the
+ * answer still says what the next lease gives it.  The overlay's plans (overlay.h) give
+ * the desktop's plane words for either layout of their own and do not
+ * change the answer.
  *
  * Touches no register, takes no lock and does not sleep; any context.
  * It is a plain read of what the takeover and the lease starts write
