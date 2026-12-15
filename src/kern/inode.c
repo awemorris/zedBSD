@@ -134,7 +134,7 @@ static int inode_rename_locked(struct inode *od, const struct componentname *on,
 static int inode_link_locked(struct inode *directory, const struct componentname *name, struct inode *target);
 static int inode_symlink_locked(struct inode *directory, const struct componentname *name, const char *target, const struct inode_creation_request *request, struct inode **result);
 static int common_index(const struct inode *inode);
-static struct inode *inode_storage_take(struct mount *mountp);
+static int inode_storage_take(struct mount *mountp, struct inode **result);
 static int evict_filesystem_inode(const struct filesystem_type *type);
 static void inode_cache_clear_slot(unsigned slot);
 static unsigned inode_hash_bucket(const struct mount *mountp, ino_t ino);
@@ -193,17 +193,22 @@ inode_type_mode(
  *
  * The inode enters the inode cache, or, when the mount's filesystem is
  * FILESYSTEM_RESIDENT, the mount's list of resident inodes, which takes no
- * cache slot.  Only memory can make a resident inode fail.
+ * cache slot.  Reports 0 and stores the inode in result.  A failure is
+ * ENFILE when the table of inodes in memory is full (every cache slot is in
+ * use, or the filesystem's own fixed table is), and ENOMEM when memory for
+ * the inode is lacking.  Only memory can make a resident inode fail.
  */
-struct inode *
+int
 inode_alloc(
-	struct mount *mountp)
+	struct mount *mountp,
+	struct inode **result)
 {
 	struct inode *inode;
 	struct inode *victim;
 	unsigned long irq;
 	int slot;
 	int resident;
+	int error;
 
 	inode = NULL;
 
@@ -211,9 +216,9 @@ inode_alloc(
 	resident = inode_mount_resident(mountp);
 	if (resident) {
 		/* Takes storage from the filesystem, the pool, or the heap. */
-		inode = inode_storage_take(mountp);
-		if (inode == NULL)
-			return NULL;
+		error = inode_storage_take(mountp, &inode);
+		if (error != 0)
+			return error;
 
 		/* Starts the inode with the list's reference and the caller's. */
 		inode_initialize(inode, mountp);
@@ -226,23 +231,24 @@ inode_alloc(
 		spin_unlock_irqrestore(&inode_cache_lock, irq);
 
 		/* Succeeded: the resident inode, which no slot holds. */
-		return inode;
+		*result = inode;
+		return 0;
 	}
 
-	/* Reserves a cache slot, evicting a clean inode when needed. */
+	/* Reserves a cache slot, evicting a clean inode when needed; a table with no slot to give is full. */
 	slot = reserve_cache_slot(&victim);
 	if (slot < 0)
-		return NULL;
+		return ENFILE;
 	if (victim != NULL)
 		destroy_inode(victim);
 
 	/* Takes storage from the filesystem, the pool, or the heap. */
-	inode = inode_storage_take(mountp);
-	if (inode == NULL) {
+	error = inode_storage_take(mountp, &inode);
+	if (error != 0) {
 		irq = spin_lock_irqsave(&inode_cache_lock);
 		inode_cache_clear_slot((unsigned)slot);
 		spin_unlock_irqrestore(&inode_cache_lock, irq);
-		return NULL;
+		return error;
 	}
 
 	/* One cache reference and one reference returned to the caller. */
@@ -258,7 +264,8 @@ inode_alloc(
 	spin_unlock_irqrestore(&inode_cache_lock, irq);
 
 	/* Succeeded: the cached inode. */
-	return inode;
+	*result = inode;
+	return 0;
 }
 
 /*
@@ -2735,15 +2742,21 @@ common_index(
  * used up, so that many tmpfs files or open pipes do not leave the rest of
  * the system without inodes (BUG-029).  The storage's origin is recorded
  * in i_storage for destroy_inode.
+ *
+ * Reports 0 and stores the inode in result, or why none could be had: the
+ * error of the filesystem that was asked (ENFILE for a full fixed table,
+ * ENOMEM for lack of memory), or ENOMEM when the heap has none.
  */
-static struct inode *
+static int
 inode_storage_take(
-	struct mount *mountp)
+	struct mount *mountp,
+	struct inode **result)
 {
 	struct inode *inode;
 	unsigned long irq;
 	unsigned i;
 	int evicted;
+	int error;
 
 	/*
 	 * A filesystem with its own inodes provides the storage.  Its pool
@@ -2753,11 +2766,14 @@ inode_storage_take(
 	 */
 	if (mountp != NULL && mountp->m_type != NULL &&
 	    mountp->m_type->alloc_inode != NULL) {
+		error = ENOMEM;
 		for (i = 0; i <= INODE_STORAGE_EVICT_MAX; i++) {
-			inode = mountp->m_type->alloc_inode(mountp);
-			if (inode != NULL) {
+			inode = NULL;
+			error = mountp->m_type->alloc_inode(mountp, &inode);
+			if (error == 0) {
 				inode->i_storage = INODE_STORAGE_FILESYSTEM;
-				return inode;
+				*result = inode;
+				return 0;
 			}
 
 			/* A resident filesystem's inodes are not in the cache, so none can be given back. */
@@ -2772,8 +2788,8 @@ inode_storage_take(
 				break;
 		}
 
-		/* Reports that the filesystem has no inode to give. */
-		return NULL;
+		/* Reports why the filesystem has no inode to give. */
+		return error;
 	}
 
 	/* Takes a free slot of the pool. */
@@ -2795,17 +2811,19 @@ inode_storage_take(
 	/* Records a pool slot as such. */
 	if (inode != NULL) {
 		inode->i_storage = INODE_STORAGE_POOL;
-		return inode;
+		*result = inode;
+		return 0;
 	}
 
 	/* A full pool falls back to the heap. */
 	inode = kern_calloc(1, sizeof(*inode));
 	if (inode == NULL)
-		return NULL;
+		return ENOMEM;
 
 	/* Succeeded: the heap inode is freed to the heap again. */
 	inode->i_storage = INODE_STORAGE_HEAP;
-	return inode;
+	*result = inode;
+	return 0;
 }
 
 /*

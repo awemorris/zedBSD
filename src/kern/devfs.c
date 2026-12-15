@@ -600,6 +600,7 @@ devfs_cdev_inode(
 {
 	struct inode *inode;
 	uint64_t number;
+	int error;
 	mode_t mode;
 	gid_t group;
 	int backlight;
@@ -617,9 +618,9 @@ devfs_cdev_inode(
 	number = cdev_generation(device);
 	if (number > UINT64_MAX - DEVFS_CHAR_INO_BASE)
 		return EOVERFLOW;
-	inode = inode_alloc(directory->i_mount);
-	if (inode == NULL)
-		return ENOSPC;
+	error = inode_alloc(directory->i_mount, &inode);
+	if (error != 0)
+		return error;
 
 	/*
 	 * Input event nodes are group-readable only; a backlight is read by
@@ -857,10 +858,10 @@ devfs_fixed_inode(
 	error = inode_get(directory->i_mount, number, &inode);
 	if (error != 0) {
 		/* Recreates an evicted directory with the root's operations. */
-		inode = inode_alloc(directory->i_mount);
-		if (inode == NULL) {
+		error = inode_alloc(directory->i_mount, &inode);
+		if (error != 0) {
 			mutex_unlock(&directory->i_mount->m_lock);
-			return ENOSPC;
+			return error;
 		}
 
 		inode->i_type = INODE_DIR;
@@ -1002,6 +1003,7 @@ devfs_descriptor_inode(
 	enum inode_type type;
 	struct inode *inode;
 	int held;
+	int error;
 
 	/* Only a descriptor the caller holds has a name. */
 	held = devfs_descriptor_held(descriptor, &type);
@@ -1010,9 +1012,9 @@ devfs_descriptor_inode(
 
 	/* Creates the node unless it is already cached. */
 	if (inode_get(directory->i_mount, number, &inode) != 0) {
-		inode = inode_alloc(directory->i_mount);
-		if (inode == NULL)
-			return ENOSPC;
+		error = inode_alloc(directory->i_mount, &inode);
+		if (error != 0)
+			return error;
 		inode->i_type = INODE_CHAR;
 		inode_set_number(inode, number);
 		inode->i_op = directory->i_op;
@@ -1084,9 +1086,9 @@ devfs_lookup(
 		/* Creates the slave inode unless it is cached. */
 		if (inode_get(directory->i_mount,
 		    (ino_t)(DEVFS_PTS_INO_BASE + number), &inode) != 0) {
-			inode = inode_alloc(directory->i_mount);
-			if (inode == NULL)
-				return ENOSPC;
+			error = inode_alloc(directory->i_mount, &inode);
+			if (error != 0)
+				return error;
 			inode->i_type = INODE_CHAR;
 			inode_set_number(inode, (ino_t)(DEVFS_PTS_INO_BASE + number));
 			inode->i_op = directory->i_op;
@@ -1226,9 +1228,9 @@ devfs_lookup(
 	/* Creates the block inode unless it is cached. */
 	if (inode_get(directory->i_mount,
 	    (ino_t)(DEVFS_BLOCK_INO_BASE + (uint64_t)info.dev), &inode) != 0) {
-		inode = inode_alloc(directory->i_mount);
-		if (inode == NULL)
-			return ENOSPC;
+		error = inode_alloc(directory->i_mount, &inode);
+		if (error != 0)
+			return error;
 		inode->i_type = INODE_BLOCK;
 		inode_set_number(inode, (ino_t)(DEVFS_BLOCK_INO_BASE + (uint64_t)info.dev));
 		inode->i_op = directory->i_op;
@@ -2501,6 +2503,7 @@ devfs_mount_impl(
 	struct inode *pts;
 	struct inode *root;
 	struct inode *shm;
+	int error;
 
 	root = NULL;
 	shm = NULL;
@@ -2508,8 +2511,8 @@ devfs_mount_impl(
 	input = NULL;
 
 	/* Constructs every fixed directory before publishing the mount root. */
-	root = inode_alloc(mountp);
-	if (root == NULL)
+	error = inode_alloc(mountp, &root);
+	if (error != 0)
 		goto no_space;
 
 	root->i_type = INODE_DIR;
@@ -2520,13 +2523,16 @@ devfs_mount_impl(
 	root->i_mode = S_IFDIR | 0555U;
 	root->i_flags = INODE_NOCACHE_CHILDREN;
 
-	if (devfs_fixed_inode(root, DEVFS_SHM_INO, &shm) != 0)
+	error = devfs_fixed_inode(root, DEVFS_SHM_INO, &shm);
+	if (error != 0)
 		goto no_space;
 
-	if (devfs_fixed_inode(root, DEVFS_PTS_INO, &pts) != 0)
+	error = devfs_fixed_inode(root, DEVFS_PTS_INO, &pts);
+	if (error != 0)
 		goto no_space;
 
-	if (devfs_fixed_inode(root, DEVFS_INPUT_INO, &input) != 0)
+	error = devfs_fixed_inode(root, DEVFS_INPUT_INO, &input);
+	if (error != 0)
 		goto no_space;
 
 	/* Transfers root ownership and leaves fixed subdirs safely evictable. */
@@ -2545,8 +2551,8 @@ no_space:
 	devfs_release_inode(shm);
 	devfs_release_inode(root);
 
-	/* Reports the exhausted inode space. */
-	return ENOSPC;
+	/* Reports why an inode could not be had. */
+	return error;
 }
 
 /* Describes the current synthesized namespace without a fixed inode quota. */

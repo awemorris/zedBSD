@@ -181,7 +181,7 @@ static struct tmpfs_dirent * find_entry(struct tmpfs_node *directory, const stru
 static size_t prepare_table(struct tmpfs_node *directory, struct kern_pmem *run);
 static int tmpfs_slabs_ensure(void);
 static size_t tmpfs_node_bytes(void);
-static struct inode * tmpfs_alloc_inode(struct mount *mountp);
+static int tmpfs_alloc_inode(struct mount *mountp, struct inode **result);
 static void tmpfs_free_inode(struct inode *inode);
 static void free_entry(struct tmpfs_dirent *entry);
 static size_t tmpfs_nodes_limit(void);
@@ -378,7 +378,7 @@ tmpfs_setxattr(
 	/* Builds the replacement attribute before taking the lock. */
 	replacement = kern_calloc(1, sizeof(*replacement));
 	if (replacement == NULL)
-		return ENOMEM;
+		return ENOSPC;
 	replacement->name = kern_malloc(name_length + 1U);
 	if (size != 0)
 		replacement->value = kern_malloc(size);
@@ -386,7 +386,7 @@ tmpfs_setxattr(
 		replacement->value = NULL;
 	if (replacement->name == NULL || (size != 0 && replacement->value == NULL)) {
 		tmpfs_free_xattr(replacement);
-		return ENOMEM;
+		return ENOSPC;
 	}
 
 	kern_memcpy(replacement->name, name, name_length + 1U);
@@ -673,11 +673,12 @@ tmpfs_node_bytes(
  * Takes the storage of a new tmpfs inode: one zeroed object that holds the
  * inode and its node.
  *
- * Reports the inode, or NULL when no page can be had for the slab.
+ * Reports 0 and the inode, or ENOMEM when no page can be had for the slab.
  */
-static struct inode *
+static int
 tmpfs_alloc_inode(
-	struct mount *mountp)
+	struct mount *mountp,
+	struct inode **result)
 {
 	struct tmpfs_inode *object;
 
@@ -686,10 +687,11 @@ tmpfs_alloc_inode(
 	/* Takes an object from the slab; it comes zeroed, node included. */
 	object = tmpfs_slab_alloc(&tmpfs_inode_cache);
 	if (object == NULL)
-		return NULL;
+		return ENOMEM;
 
 	/* Succeeded: the inode is the object's first member. */
-	return &object->inode;
+	*result = &object->inode;
+	return 0;
 }
 
 /* Gives the storage of a reclaimed tmpfs inode back to its slab. */
@@ -860,6 +862,9 @@ charge_page(
 			mutex_lock(&state->quota_lock);
 			state->used_bytes -= KERN_PAGE_SIZE;
 			mutex_unlock(&state->quota_lock);
+
+			/* A write that finds no committable memory reports a lack of space. */
+			error = ENOSPC;
 		}
 	}
 
@@ -946,11 +951,11 @@ allocate_node(
 	if (error != 0)
 		return error;
 
-	/* A resident inode fails only for want of memory. */
-	inode = inode_alloc(directory->i_mount);
-	if (inode == NULL) {
+	/* A resident inode fails only for want of memory, which tmpfs reports as a lack of space. */
+	error = inode_alloc(directory->i_mount, &inode);
+	if (error != 0) {
 		uncharge_node(state);
-		return ENOMEM;
+		return ENOSPC;
 	}
 
 	/* The node is the zeroed second half of the inode's own object. */
@@ -1020,7 +1025,7 @@ publish_new(
 	/* Rejects a failed entry allocation. */
 	entry = allocate_entry(component, inode);
 	if (entry == NULL)
-		return ENOMEM;
+		return ENOSPC;
 
 	/* Takes the hash table the directory is about to need, outside the lock. */
 	buckets = prepare_table(parent, &run);
@@ -1100,7 +1105,7 @@ tmpfs_make(
 		node->symlink = kern_malloc(node->symlink_length + 1U);
 		if (node->symlink == NULL) {
 			discard_unpublished(inode);
-			return ENOMEM;
+			return ENOSPC;
 		}
 
 		kern_memcpy(node->symlink, target, node->symlink_length + 1U);
@@ -1330,7 +1335,7 @@ tmpfs_link(
 	entry = allocate_entry(component, target);
 	if (entry == NULL) {
 		uncharge_node(parent->state);
-		return ENOMEM;
+		return ENOSPC;
 	}
 
 	/* Takes the hash table the directory is about to need, outside the lock. */
@@ -2134,11 +2139,11 @@ tmpfs_mount_impl(
 	}
 
 	state->used_nodes = 1;
-	root = inode_alloc(mountp);
-	if (root == NULL) {
+	error = inode_alloc(mountp, &root);
+	if (error != 0) {
 		uncharge_shared_node();
 		kern_free(state);
-		return ENOMEM;
+		return error;
 	}
 
 	/* The root's node is the zeroed second half of its inode's object; the root is its own parent and is world-writable with the sticky bit. */

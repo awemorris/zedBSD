@@ -1587,7 +1587,7 @@ static int file_writeback_locked(struct inode *inode);
 static int sync_tree(struct ufs_sync_run *run, uint64_t fragment, unsigned depth, uint64_t blocks, uint8_t *sectors);
 static int sync_run_add(struct ufs_sync_run *run, uint64_t fragment);
 static int sync_run_write(struct ufs_sync_run *run);
-static struct inode *ufs_alloc_inode(struct mount *mountp);
+static int ufs_alloc_inode(struct mount *mountp, struct inode **result);
 static void ufs_free_inode(struct inode *inode);
 static int ufs_read_super(struct disk *disk, struct ufs_super *super);
 static char ufs_identity_hex(unsigned value);
@@ -12460,12 +12460,12 @@ load_inode_locked(
 	}
 
 	/* Takes the in-core inode the file will be described by. */
-	inode = inode_alloc(mountp);
-	if (inode == NULL) {
+	error = inode_alloc(mountp, &inode);
+	if (error != 0) {
 		kern_free(block);
 
 		/* Failed. */
-		return ENOSPC;
+		return error;
 	}
 
 	/* Fills it from the raw inode just read. */
@@ -14053,6 +14053,7 @@ new_inode(
 	struct inode *inode;
 	uint32_t number = 0;
 	int error;
+	int alloc_error;
 	int grouped = 0;
 	int directory_counted = 0;
 	size_t reservation_bytes;
@@ -14079,9 +14080,9 @@ new_inode(
 		ms->journal.sector_count - 2U;
 	if (grouped) {
 		/* Takes the in-core inode the new file will be described by. */
-		inode = inode_alloc(mountp);
-		if (inode == NULL)
-			return ENOSPC;
+		error = inode_alloc(mountp, &inode);
+		if (error != 0)
+			return error;
 		inode->i_op = &ufs_inode_ops;
 
 		/* Reserves the inode number and its blocks as one group. */
@@ -14104,8 +14105,8 @@ new_inode(
 			return error;
 
 		/* Takes the in-core inode the new file will be described by. */
-		inode = inode_alloc(mountp);
-		if (inode == NULL) {
+		alloc_error = inode_alloc(mountp, &inode);
+		if (alloc_error != 0) {
 			/*
 			 * Gives the number back when no inode could be taken.
 			 */
@@ -14119,7 +14120,7 @@ new_inode(
 			}
 
 			/* Failed. */
-			return ENOSPC;
+			return alloc_error;
 		}
 	}
 
@@ -19648,21 +19649,25 @@ sync_run_write(
 	return 0;
 }
 
-/* Takes one of the driver's fixed inode slots. */
-static struct inode *
+/* Takes the storage of a new inode, which comes from the kernel heap. */
+static int
 ufs_alloc_inode(
-	struct mount *mountp)
+	struct mount *mountp,
+	struct inode **result)
 {
 	struct inode *allocated;
 
 	(void)mountp;
 
-	/* Takes an inode out of the shared pool. */
+	/* Takes the inode's storage from the heap. */
 	allocated =
 		(struct inode *)kern_calloc(1, sizeof(struct ufs_inode_info));
+	if (allocated == NULL)
+		return ENOMEM;
 
-	/* Reports the inode, or that the pool is full. */
-	return allocated;
+	/* Succeeded: the new inode. */
+	*result = allocated;
+	return 0;
 }
 
 /* Gives an inode slot back. */

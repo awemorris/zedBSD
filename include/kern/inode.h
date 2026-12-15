@@ -397,9 +397,15 @@ struct inode {
 	unsigned i_resident;
 };
 
-struct inode *
+/*
+ * Allocates an inode for a mount.  Reports 0 and stores the inode in
+ * result; ENFILE when the table of inodes in memory is full, ENOMEM when
+ * memory for the inode is lacking.
+ */
+int
 inode_alloc(
-	struct mount *mount);
+	struct mount *mount,
+	struct inode **result);
 
 void
 inode_free(

@@ -610,7 +610,7 @@ static int fat_engine_stat_location_casefold(struct fat_mount_state *filesystem,
 	const char *path, struct fat_dir_entry *entry, uint32_t *lba,
 	uint16_t *offset, uint32_t *first_cluster, uint8_t *attributes);
 static const char *fat_path(struct inode *inode);
-static struct inode *fat_alloc_inode(struct mount *mountp);
+static int fat_alloc_inode(struct mount *mountp, struct inode **result);
 static int join_path(const char *parent, const struct componentname *name,
 	char output[FAT_PATH_MAX]);
 static int fat_creation_collision(struct fat_mount_state *state,
@@ -8901,9 +8901,10 @@ fat_path(
 }
 
 /* Takes one of the driver's fixed inode slots. */
-static struct inode *
+static int
 fat_alloc_inode(
-	struct mount *mountp)
+	struct mount *mountp,
+	struct inode **result)
 {
 	unsigned i;
 	unsigned long irq;
@@ -8924,14 +8925,15 @@ fat_alloc_inode(
 			spin_unlock_irqrestore(&fat_pool_lock, irq);
 
 			/* The kernel inode inside the slot. */
-			return &fat_inodes[i].info.fi_inode;
+			*result = &fat_inodes[i].info.fi_inode;
+			return 0;
 		}
 	}
 
 	spin_unlock_irqrestore(&fat_pool_lock, irq);
 
-	/* Reports that no result is available. */
-	return NULL;
+	/* Reports that the table of inodes is full. */
+	return ENFILE;
 }
 
 /* Gives an inode slot back, closing whatever it still held open. */
@@ -9407,9 +9409,9 @@ fat_make_inode(
 		return 0;
 
 	/* Takes one of the driver's fixed inode slots. */
-	inode = inode_alloc(mountp);
-	if (inode == NULL)
-		return ENOSPC;
+	error = inode_alloc(mountp, &inode);
+	if (error != 0)
+		return error;
 
 	info = fat_inode(inode);
 
@@ -12132,8 +12134,8 @@ fat_mount_impl(
 	mountp->m_data = state;
 
 	/* Takes the inode the root of the volume is presented as. */
-	root = inode_alloc(mountp);
-	if (root == NULL) {
+	result = inode_alloc(mountp, &root);
+	if (result != 0) {
 		irq = spin_lock_irqsave(&fat_pool_lock);
 
 		kern_memset(&fat_metadata_tables[i], 0,
@@ -12145,7 +12147,7 @@ fat_mount_impl(
 		mountp->m_data = NULL;
 
 		/* Failed. */
-		return ENOSPC;
+		return result;
 	}
 
 	/* Publishes the root directory of the new mount. */

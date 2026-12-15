@@ -218,7 +218,7 @@ static OVERLAY_HIGH int overlay_journal_append(struct overlay_mount_state *state
 static OVERLAY_HIGH int overlay_journal_append_impl(struct overlay_mount_state *state, unsigned opcode, const char *path);
 static OVERLAY_HIGH struct overlay_inode_info * overlay_info(const struct inode *inode);
 static OVERLAY_HIGH int overlay_slot_index(const struct inode *inode);
-static OVERLAY_HIGH struct inode * overlay_alloc_inode(struct mount *mountp);
+static OVERLAY_HIGH int overlay_alloc_inode(struct mount *mountp, struct inode **result);
 static OVERLAY_HIGH void overlay_free_inode(struct inode *inode);
 static OVERLAY_HIGH int overlay_identity_in_use(
 	const struct overlay_mount_state *state, unsigned index,
@@ -1924,9 +1924,10 @@ overlay_slot_index(
 }
 
 /* Takes a free inode slot. */
-static OVERLAY_HIGH struct inode *
+static OVERLAY_HIGH int
 overlay_alloc_inode(
-	struct mount *mountp)
+	struct mount *mountp,
+	struct inode **result)
 {
 	unsigned i;
 
@@ -1937,12 +1938,13 @@ overlay_alloc_inode(
 			overlay_inodes[i].used = 1;
 			kern_memset(&overlay_inodes[i].info, 0,
 			       sizeof(overlay_inodes[i].info));
-			return &overlay_inodes[i].inode;
+			*result = &overlay_inodes[i].inode;
+			return 0;
 		}
 	}
 
 	/* Reports that the table is full. */
-	return NULL;
+	return ENFILE;
 }
 
 /* Returns an inode slot. */
@@ -2360,12 +2362,12 @@ overlay_make_inode(
 	}
 
 	/* Allocates a new inode, releasing a fresh identity on failure. */
-	inode = inode_alloc(mountp);
-	if (inode == NULL) {
+	error = inode_alloc(mountp, &inode);
+	if (error != 0) {
 		if (identity_created)
 			kern_memset(&state->identities[identity], 0,
 			    sizeof(state->identities[identity]));
-		return ENOSPC;
+		return error;
 	}
 
 	/* Which of the driver's fixed inode slots this one occupies. */

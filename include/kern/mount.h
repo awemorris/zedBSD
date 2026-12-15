@@ -132,7 +132,13 @@ struct filesystem_type {
 	/* No-fail/no-I/O commit after all owners pass preflight, before file close. */
 	void (*commit_unmount_revoked)(struct mount *);
 	void (*unmount)(struct mount *);
-	struct inode *(*alloc_inode)(struct mount *);
+	/*
+	 * Optional: takes the storage of a new inode of the mount.  Reports 0
+	 * and stores the inode in the second argument; ENFILE when the
+	 * filesystem's fixed table of inodes is full, ENOMEM when memory is
+	 * lacking.
+	 */
+	int (*alloc_inode)(struct mount *, struct inode **);
 	void (*free_inode)(struct inode *);
 	/* Caller holds the inode I/O lease. 1: allocated existing data,
 	 * 0: through required, negative errno: validation failure. */
