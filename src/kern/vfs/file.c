@@ -18,6 +18,8 @@
 
 #include "kern/file.h"
 #include "kern/file-backing.h"
+#include "kern/firmware-file.h"
+#include "kern/mount.h"
 #include "kern/io-stats.h"
 #include "kern/klog.h"
 #include "kern/io-pool.h"
@@ -40,6 +42,7 @@
 
 static int file_substitute_descriptor(struct inode *inode, int flags,
     struct file **result);
+static int firmware_file_finish(struct kern_firmware_file *file);
 #include "kern/kmem.h"
 #include "kern/uaccess.h"
 #include <uapi/errno.h>
@@ -4696,4 +4699,300 @@ file_readahead_completed(
 	/* Queue refusal never changes the already completed demand result. */
 	if (error == 0 && request.length != 0)
 		(void)readahead_submit(file, inode, &request);
+}
+
+/*
+ * One firmware file open for reading.
+ *
+ * The open description and the content lease are held together, so the
+ * size fixed at the open and the bytes read afterwards belong to one file.
+ * The lease is begun in place inside this structure and never moved.
+ */
+struct kern_firmware_file {
+	struct file *file;
+	struct file_content_lease lease;
+	uint64_t size;
+};
+
+/*
+ * Opens a file of the root file system for reading and fixes its size.
+ *
+ * The open is made through a working directory of its own, rooted at the
+ * mounted root: the kernel's own working directory is bound to the root
+ * only late in the boot, and a driver may ask as soon as the root is
+ * mounted.  A root that is not mounted yet is ENOENT, as a missing file is.
+ */
+int
+kern_firmware_file_open(
+	const char *path,
+	unsigned flags,
+	struct kern_firmware_file **result,
+	uint64_t *size)
+{
+	struct kern_firmware_file *handle;
+	struct cwdinfo context;
+	struct path root_path;
+	struct mount *root;
+	int open_flags;
+	int close_error;
+	int error;
+
+	/* Refuses missing arguments, and leaves the outputs empty from here on. */
+	if (path == NULL || result == NULL || size == NULL)
+		return EINVAL;
+	*result = NULL;
+	*size = 0U;
+
+	/* Accepts only the one option this open knows. */
+	if ((flags & ~KERN_FIRMWARE_FILE_NOFOLLOW) != 0U)
+		return EINVAL;
+
+	/* Accepts only an absolute path, which names a file of the root. */
+	if (path[0] != '/')
+		return EINVAL;
+
+	/* Translates the option into the flags of an ordinary open. */
+	open_flags = O_RDONLY;
+	if ((flags & KERN_FIRMWARE_FILE_NOFOLLOW) != 0U)
+		open_flags |= O_NOFOLLOW;
+
+	/* Takes a reference to the live root, which may not be mounted yet. */
+	root = mount_root_get_ref();
+	if (root == NULL)
+		return ENOENT;
+
+	/* Roots a working directory of the open's own at the mounted root. */
+	path_init(&root_path);
+	path_set(&root_path, root, root->m_root);
+	error = cwdinfo_init(&context, &root_path);
+	path_release(&root_path);
+	mount_release(root);
+	if (error != 0)
+		return error;
+
+	/* Allocates the handle before the file is opened, so a failure has nothing to undo. */
+	handle = kern_malloc(sizeof(*handle));
+	if (handle == NULL) {
+		cwdinfo_destroy(&context);
+		return ENOMEM;
+	}
+	kern_memset(handle, 0, sizeof(*handle));
+
+	/* Opens the file with the credential of the calling thread. */
+	error = file_openat(&context, path, open_flags, 0, &handle->file);
+	cwdinfo_destroy(&context);
+	if (error != 0) {
+		kern_free(handle);
+		return error;
+	}
+
+	/* Takes the content lease that fixes the size every read sees. */
+	error = file_content_lease_begin(handle->file, &handle->lease);
+	if (error != 0) {
+		close_error = file_close(handle->file);
+		(void)close_error;
+		kern_free(handle);
+		return error;
+	}
+
+	/* A lease never reports a negative size; refuses one that does. */
+	if (handle->lease.size < 0) {
+		file_content_lease_end(&handle->lease);
+		close_error = file_close(handle->file);
+		(void)close_error;
+		kern_free(handle);
+		return EIO;
+	}
+
+	/* Hands the open handle and the fixed size to the caller. */
+	handle->size = (uint64_t)handle->lease.size;
+	*result = handle;
+	*size = handle->size;
+
+	/* Succeeded: the caller owns the handle until it closes it. */
+	return 0;
+}
+
+/*
+ * Reads part of an open firmware file, never beyond the size fixed at the open.
+ */
+ssize_t
+kern_firmware_file_pread(
+	struct kern_firmware_file *file,
+	void *buffer,
+	size_t length,
+	uint64_t offset)
+{
+	uint64_t remaining;
+	ssize_t count;
+
+	/* Refuses a missing handle or buffer. */
+	if (file == NULL || buffer == NULL)
+		return -EINVAL;
+
+	/* A position at or after the end of the file has nothing to read. */
+	if (offset >= file->size)
+		return 0;
+
+	/* Clamps the read to the bytes the lease fixed. */
+	remaining = file->size - offset;
+	if ((uint64_t)length > remaining)
+		length = (size_t)remaining;
+	if (length == 0U)
+		return 0;
+
+	/* Reads through the lease. */
+	count = file_content_lease_pread(&file->lease, buffer, length, (off_t)offset);
+	if (count < 0)
+		return count;
+
+	/* A read longer than the request is not a read of this file. */
+	if ((size_t)count > length)
+		return -EIO;
+
+	/* Succeeded: count bytes are in the buffer. */
+	return count;
+}
+
+/*
+ * Ends the lease, closes the file and frees the handle.
+ *
+ * A failure to close is not reported.
+ */
+void
+kern_firmware_file_close(
+	struct kern_firmware_file *file)
+{
+	int close_error;
+
+	/* Closes the handle and drops what the close reports. */
+	close_error = firmware_file_finish(file);
+	(void)close_error;
+}
+
+/*
+ * Reads a whole firmware file into a new buffer.
+ */
+int
+kern_firmware_file_read(
+	const char *path,
+	unsigned flags,
+	size_t max_size,
+	void **image,
+	size_t *size)
+{
+	struct kern_firmware_file *file;
+	uint64_t file_size;
+	uint8_t *buffer;
+	size_t length;
+	size_t offset;
+	ssize_t count;
+	int close_error;
+	int error;
+
+	/* Refuses missing arguments, and leaves the outputs empty from here on. */
+	if (path == NULL || image == NULL || size == NULL)
+		return EINVAL;
+	*image = NULL;
+	*size = 0U;
+
+	/* Accepts only the two options this read knows, and a nonzero limit. */
+	if ((flags & ~(KERN_FIRMWARE_FILE_NOFOLLOW | KERN_FIRMWARE_FILE_EXACT)) != 0U)
+		return EINVAL;
+	if (max_size == 0U)
+		return EINVAL;
+
+	/* Opens the file; the exact option is the reader's, not the open's. */
+	file = NULL;
+	error = kern_firmware_file_open(path, flags & KERN_FIRMWARE_FILE_NOFOLLOW, &file, &file_size);
+	if (error != 0)
+		return error;
+
+	/* Judges the size: exactly max_size, or nonempty and no larger than it. */
+	buffer = NULL;
+	length = 0U;
+	if ((flags & KERN_FIRMWARE_FILE_EXACT) != 0U) {
+		if (file_size != (uint64_t)max_size) {
+			error = EINVAL;
+			goto out;
+		}
+	} else {
+		if (file_size == 0U) {
+			error = EINVAL;
+			goto out;
+		}
+		if (file_size > (uint64_t)max_size) {
+			error = EFBIG;
+			goto out;
+		}
+	}
+
+	/* Allocates the buffer the image is handed back in. */
+	length = (size_t)file_size;
+	buffer = kern_malloc(length);
+	if (buffer == NULL) {
+		error = ENOMEM;
+		goto out;
+	}
+
+	/* Reads until the whole file is in the buffer; an empty read means the file ended early. */
+	offset = 0U;
+	while (offset < length) {
+		count = kern_firmware_file_pread(file, buffer + offset, length - offset, (uint64_t)offset);
+		if (count < 0) {
+			error = (int)-count;
+			goto out;
+		}
+		if (count == 0) {
+			error = EIO;
+			goto out;
+		}
+
+		/* Moves past what was read. */
+		offset += (size_t)count;
+	}
+
+out:
+	/* Closes the file whatever the read reported; a failed close refuses the image. */
+	close_error = firmware_file_finish(file);
+	if (error == 0)
+		error = close_error;
+
+	/* A refused read gives its buffer back, as it is, to the allocator. */
+	if (error != 0) {
+		if (buffer != NULL)
+			kern_free(buffer);
+
+		return error;
+	}
+
+	/* Succeeded: the buffer holds the whole file. */
+	*image = buffer;
+	*size = length;
+
+	return 0;
+}
+
+/*
+ * Ends the lease, closes the file, frees the handle, and reports the close.
+ */
+static int
+firmware_file_finish(
+	struct kern_firmware_file *file)
+{
+	int close_error;
+
+	/* A missing handle has nothing to close. */
+	if (file == NULL)
+		return 0;
+
+	/* Ends the lease before the file it belongs to is closed. */
+	file_content_lease_end(&file->lease);
+	close_error = file_close(file->file);
+
+	/* Frees the handle itself. */
+	kern_free(file);
+
+	/* Reports what the close said. */
+	return close_error;
 }

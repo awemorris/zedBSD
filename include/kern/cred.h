@@ -75,6 +75,20 @@ cred_may_trace(
 	const struct ucred *target,
 	unsigned target_set_id);
 
+/*
+ * Tells whether the calling process runs with superuser privilege.
+ *
+ * Output: 1 when the effective user of the calling thread's credential is
+ * root, 0 when it is not, and 0 when the calling thread has no credential.
+ *
+ * Precondition: any context that has a current thread; no lock is taken.  No
+ * reference is kept, so the answer is for this moment only.
+ *
+ * Errors: none.
+ */
+int
+kern_caller_is_superuser(void);
+
 const struct ucred *
 cred_current(void);
 

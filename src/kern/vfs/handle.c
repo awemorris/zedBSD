@@ -12,6 +12,7 @@
 #include <kern/handle.h>
 #include <kern/fd-object.h>
 #include <kern/filedesc.h>
+#include <kern/kcrt.h>
 #include <kern/kmem.h>
 #include <kern/process.h>
 #include <kern/thread.h>
@@ -147,6 +148,74 @@ handle_fd_create(
 	}
 
 	/* Succeeded: the descriptor carries the newly retained reference. */
+	return descriptor;
+}
+
+/*
+ * Reserves a descriptor, publishes its number, and installs a handle in it.
+ *
+ * The caller's reference moves to the descriptor on success and stays with
+ * the caller on failure.
+ */
+int
+handle_fd_install(
+	struct kernel_handle *handle,
+	int flags,
+	int (*publish)(void *context, int descriptor),
+	void *context)
+{
+	struct filedesc_reservation reservation;
+	struct fd_object object;
+	struct thread *thread;
+	unsigned descriptor_flags;
+	int descriptor;
+	int error;
+
+	/* Only lifetime flags apply to this non-I/O descriptor. */
+	if (handle == NULL || publish == NULL || (flags & ~(O_CLOEXEC | O_CLOFORK)) != 0)
+		return -EINVAL;
+
+	/* A system call needs a process of its own with a descriptor table; kernel threads of process0 have none to give. */
+	thread = thread_current();
+	if (thread == NULL ||
+	    thread->proc == NULL ||
+	    thread->proc == &process0 ||
+	    thread->proc->fd == NULL)
+		return -ESRCH;
+
+	/* Translates public close flags into the descriptor table's representation. */
+	descriptor_flags = 0;
+	if ((flags & O_CLOEXEC) != 0)
+		descriptor_flags |= FILEDESC_CLOEXEC;
+
+	/* Close-on-fork is independent from close-on-exec. */
+	if ((flags & O_CLOFORK) != 0)
+		descriptor_flags |= FILEDESC_CLOFORK;
+
+	/* Reserves the number so that another thread cannot close and reuse it before it is published. */
+	kern_memset(&reservation, 0, sizeof(reservation));
+	error = filedesc_reserve_many(thread->proc->fd, 1U, descriptor_flags, &reservation);
+	if (error != 0)
+		return -error;
+
+	/* Publishes the number; a failed publication withdraws only this reservation. */
+	error = publish(context, reservation.slots[0]);
+	if (error != 0) {
+		filedesc_abort_reserved(&reservation);
+		return -error;
+	}
+
+	/* Commits the handle; the table takes over the caller's reference. */
+	kern_memset(&object, 0, sizeof(object));
+	object.type = FD_OBJECT_HANDLE;
+	object.data.handle = handle;
+	error = filedesc_commit_objects(&reservation, &object, &descriptor);
+	if (error != 0) {
+		filedesc_abort_reserved(&reservation);
+		return -error;
+	}
+
+	/* Succeeded: the descriptor owns the caller's reference. */
 	return descriptor;
 }
 

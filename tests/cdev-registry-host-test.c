@@ -39,6 +39,8 @@
 /* Host stubs for the kernel headers used by src/kern/dev/cdev.c. */
 #define KERN_KERN_ATOMIC_H
 #define KERN_KERN_FILE_H
+#define KERN_KERN_INODE_H
+#define KERN_KERN_CRED_H
 #define KERN_KERN_KCRT_H
 #define KERN_KERN_KLOG_H
 #define KERN_KERN_KMEM_H
@@ -67,6 +69,17 @@ struct spinlock {
 
 struct inode {
 	void *i_data;
+	mode_t i_mode;
+	uid_t i_uid;
+	gid_t i_gid;
+};
+
+/* The part of a credential the access judgment reads. */
+struct ucred {
+	uid_t euid;
+	gid_t egid;
+	unsigned ngroups;
+	gid_t groups[4];
 };
 
 struct vm_device_mapping;
@@ -88,7 +101,54 @@ struct file {
 	struct inode *f_inode;
 	const struct file_ops *f_ops;
 	void *f_data;
+	off_t f_offset;
+	int f_status;
 };
+
+/* The credential the stubbed calling thread has, or none; the references it holds. */
+static struct ucred *current_credential;
+static int credential_references;
+
+static struct ucred *
+cred_current_ref(void)
+{
+	if (current_credential != NULL)
+		credential_references++;
+	return current_credential;
+}
+
+static void
+cred_release(struct ucred *cred)
+{
+	(void)cred;
+	credential_references--;
+}
+
+static int
+cred_is_superuser(const struct ucred *cred)
+{
+	return cred != NULL && cred->euid == 0;
+}
+
+static int
+cred_in_group(const struct ucred *cred, gid_t group)
+{
+	unsigned i;
+
+	if (cred->egid == group)
+		return 1;
+	for (i = 0; i < cred->ngroups; i++) {
+		if (cred->groups[i] == group)
+			return 1;
+	}
+	return 0;
+}
+
+static int
+file_status_flags_get(const struct file *file)
+{
+	return file != NULL ? file->f_status : 0;
+}
 
 /* The registry takes its lock in one thread, so it only has to be balanced. */
 static int lock_depth;
@@ -325,6 +385,146 @@ test_ioctl_missing(void)
 	cdev_release(device);
 }
 
+/* The accessors read and write what the open keeps for the driver. */
+static void
+test_file_accessors(void)
+{
+	struct cdev *device;
+	struct inode inode;
+	struct file file;
+	int marker;
+	int node_marker;
+	int error;
+
+	/* A missing file reads as empty and ignores a write. */
+	check(cdev_file_private(NULL) == NULL, "private of no file is NULL");
+	check(cdev_file_offset(NULL) == 0, "offset of no file is 0");
+	check(cdev_file_node_data(NULL) == NULL, "node data of no file is NULL");
+	check(cdev_file_status_flags(NULL) == 0, "flags of no file are 0");
+	cdev_file_set_private(NULL, &marker);
+	cdev_file_set_offset(NULL, 5);
+
+	/* The private data and the position are stored per file. */
+	memset(&inode, 0, sizeof(inode));
+	memset(&file, 0, sizeof(file));
+	file.f_inode = &inode;
+	cdev_file_set_private(&file, &marker);
+	check(cdev_file_private(&file) == &marker, "private data is returned");
+	check(file.f_data == &marker, "private data is the file's f_data");
+	cdev_file_set_private(&file, NULL);
+	check(cdev_file_private(&file) == NULL, "private data can be cleared");
+	cdev_file_set_offset(&file, 4096);
+	check(cdev_file_offset(&file) == 4096, "offset is returned");
+	cdev_file_set_offset(&file, -1);
+	check(cdev_file_offset(&file) == -1, "offset is stored as given");
+
+	/* The node data is the data of the device the inode carries. */
+	check(cdev_file_node_data(&file) == NULL, "inode without a device has no node data");
+	cdev_reset();
+	error = cdev_register_managed("eta", 0x00050000U, &plain_ops, &node_marker, NULL, &device);
+	check(error == 0, "node data device registers");
+	inode.i_data = device;
+	check(cdev_file_node_data(&file) == &node_marker, "node data is the device's data");
+	file.f_inode = NULL;
+	check(cdev_file_node_data(&file) == NULL, "file without an inode has no node data");
+	cdev_unregister(device);
+	cdev_release(device);
+
+	/* The status flags are the file's, as stored. */
+	file.f_status = 0x0802;
+	check(cdev_file_status_flags(&file) == 0x0802, "flags are returned");
+}
+
+/* One row of the access judgment: who calls, whose node, which mode. */
+struct access_case {
+	const char *what;
+	uid_t euid;
+	gid_t egid;
+	unsigned ngroups;
+	gid_t group0;
+	uid_t node_uid;
+	gid_t node_gid;
+	mode_t node_mode;
+	int expected;
+};
+
+/* The superuser, the owner and a group with read and write are admitted; others are not. */
+static void
+test_caller_access(void)
+{
+	static const struct access_case cases[] = {
+		{ "superuser, node of another", 0, 0, 0, 0, 1000, 50, 0600, 0 },
+		{ "superuser, mode 0", 0, 0, 0, 0, 1000, 50, 0, 0 },
+		{ "owner, mode 0600", 1000, 1000, 0, 0, 1000, 50, 0600, 0 },
+		{ "stranger, mode 0666", 2000, 2000, 0, 0, 1000, 50, 0666, EACCES },
+		{ "group by egid, mode 0660", 2000, 50, 0, 0, 1000, 50, 0660, 0 },
+		{ "group by a supplementary group, mode 0660", 2000, 2000, 1, 50, 1000, 50, 0660, 0 },
+		{ "group, read only, mode 0640", 2000, 50, 0, 0, 1000, 50, 0640, EACCES },
+		{ "group, write only, mode 0620", 2000, 50, 0, 0, 1000, 50, 0620, EACCES },
+		{ "other group, mode 0660", 2000, 51, 1, 52, 1000, 50, 0660, EACCES },
+		{ "owner, mode 0", 1000, 1000, 0, 0, 1000, 50, 0, 0 },
+	};
+	struct ucred credential;
+	struct inode inode;
+	struct file file;
+	uid_t reported;
+	unsigned i;
+	int error;
+
+	/* A missing file is refused before any credential is looked at. */
+	current_credential = NULL;
+	error = cdev_caller_access(NULL, &reported);
+	check(error == EINVAL, "no file is EINVAL");
+
+	/* A caller without a credential is refused and reports nothing. */
+	memset(&inode, 0, sizeof(inode));
+	memset(&file, 0, sizeof(file));
+	file.f_inode = &inode;
+	reported = 77;
+	error = cdev_caller_access(&file, &reported);
+	check(error == EACCES, "no credential is EACCES");
+	check(reported == 77, "no credential leaves the user unwritten");
+	check(credential_references == 0, "no credential holds no reference");
+
+	/* Each row is judged, reports the caller's user, and gives its reference back. */
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		memset(&credential, 0, sizeof(credential));
+		credential.euid = cases[i].euid;
+		credential.egid = cases[i].egid;
+		credential.ngroups = cases[i].ngroups;
+		credential.groups[0] = cases[i].group0;
+		current_credential = &credential;
+		inode.i_uid = cases[i].node_uid;
+		inode.i_gid = cases[i].node_gid;
+		inode.i_mode = cases[i].node_mode;
+
+		reported = 77;
+		error = cdev_caller_access(&file, &reported);
+		check(error == cases[i].expected, cases[i].what);
+		check(reported == cases[i].euid, "the caller's user is reported");
+		check(credential_references == 0, "the credential reference is given back");
+	}
+
+	/* The user to report is optional. */
+	credential.euid = 1000;
+	credential.egid = 1000;
+	credential.ngroups = 0;
+	inode.i_uid = 1000;
+	inode.i_mode = 0600;
+	error = cdev_caller_access(&file, NULL);
+	check(error == 0, "owner is admitted without a place to report to");
+	check(credential_references == 0, "the reference is given back without a report");
+
+	/* A file without an inode admits only the superuser. */
+	file.f_inode = NULL;
+	error = cdev_caller_access(&file, &reported);
+	check(error == EACCES, "no inode refuses a user");
+	credential.euid = 0;
+	error = cdev_caller_access(&file, &reported);
+	check(error == 0, "no inode admits the superuser");
+	current_credential = NULL;
+}
+
 int
 main(void)
 {
@@ -332,6 +532,8 @@ main(void)
 	test_number_reusable_after_unregister();
 	test_ioctl_forwarded();
 	test_ioctl_missing();
+	test_file_accessors();
+	test_caller_access();
 
 	if (failures != 0) {
 		fprintf(stderr, "%d failure(s)\n", failures);
