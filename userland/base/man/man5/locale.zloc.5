@@ -25,7 +25,10 @@ from a locale source, and is not meant to be written by hand.
 .SS Where the file is
 When the name given to
 .BR setlocale (3)
-holds a slash, it is the path of the file.
+holds a slash, it is the path of the file, except in a program that runs with
+the privilege of another user (a setuid or setgid program; see
+.BR issetugid (2)):
+there the call fails and no file is read.
 Otherwise each directory of the colon separated list in the environment
 variable
 .B LOCPATH
@@ -36,6 +39,8 @@ If none can be, the file is
 .IB /usr/share/locale/ name /locale.zloc\fR.
 The name of a locale is at most 63 bytes.
 The file is opened without following a symbolic link at its end.
+The file must be a regular file; it is opened so that a FIFO or a terminal
+does not make the call wait, and any other kind of file makes the call fail.
 A file that cannot be opened makes the call fail with the error of the open.
 A file that does not follow the format below makes it fail with
 .BR EINVAL .
@@ -286,6 +291,7 @@ The data of the locale
 .B LOCPATH
 A colon separated list of directories in which a locale is looked for by name,
 before the standard place.
+A program that runs with the privilege of another user does not read it.
 .SH SEE ALSO
 .BR localedef (1),
 .BR setlocale (3),

@@ -134,7 +134,13 @@ is
 .B ENOENT
 .B newlocale
 cannot resolve
-.IR name .
+.IR name ,
+or the program runs with the privilege of another user (see
+.BR issetugid (2))
+and
+.I name
+has a slash (see
+.BR setlocale (3)).
 .TP
 .B ENOMEM
 Memory allocation failed.

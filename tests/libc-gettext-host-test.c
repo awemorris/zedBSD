@@ -115,6 +115,18 @@ secure_getenv(const char *name)
 	return getenv(name);
 }
 
+/*
+ * The library asks issetugid before it reads a locale record by a path
+ * (locale-db.c); the host's C library has none.  This program is not secure.
+ */
+int issetugid(void);
+
+int
+issetugid(void)
+{
+	return 0;
+}
+
 static unsigned test_total;
 static unsigned test_failures;
 static const char *root;

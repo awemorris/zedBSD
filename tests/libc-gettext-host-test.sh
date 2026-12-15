@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds src/libc/locale.c, src/libc/locale-db.c and src/libc/catalog.c for the
-# host and runs tests/libc-gettext-host-test.c against them.
+# host and runs tests/libc-gettext-host-test.c (and the fstat of tests/libc-gettext-host-stub.c) against them.
 #
 #   sh tests/libc-gettext-host-test.sh [LOCALE_C [WORKDIR [CATALOG_C]]]
 #
@@ -32,12 +32,14 @@ for name in $(nm --defined-only -g "$WORK/locale-plain.o" "$WORK/locale-db-plain
 	defs="$defs -D$name=zed_$name"
 done
 cc $CFLAGS $defs -c "$LOCALE_C" -o "$WORK/locale.o" || exit 2
-cc $CFLAGS $defs -c "$LOCALE_DB_C" -o "$WORK/locale-db.o" || exit 2
+# locale-db.c asks fstat whether a record is a regular file; the host's struct stat is not the library's.
+cc $CFLAGS $defs -Dfstat=zed_test_fstat -c "$LOCALE_DB_C" -o "$WORK/locale-db.o" || exit 2
+cc $CFLAGS -c "$ROOT/tests/libc-gettext-host-stub.c" -o "$WORK/stub.o" || exit 2
 # catopen opens with the library's flag values, which the test translates for the host.
 cc $CFLAGS $defs -Dopen=zed_test_open "-DCATALOG_DEFAULT_PATH=\"$DEFAULT_PATH\"" -c "$CATALOG_C" -o "$WORK/catalog.o" || exit 2
 # The test itself uses the host's headers.
 cc -std=gnu11 -O1 -g -Wall -Wextra -I"$ROOT" -c "$ROOT/tests/libc-gettext-host-test.c" -o "$WORK/test.o" || exit 2
-cc -no-pie "$WORK/test.o" "$WORK/locale.o" "$WORK/locale-db.o" "$WORK/catalog.o" -Wl,--unresolved-symbols=ignore-all -o "$WORK/test" || exit 2
+cc -no-pie "$WORK/test.o" "$WORK/stub.o" "$WORK/locale.o" "$WORK/locale-db.o" "$WORK/catalog.o" -Wl,--unresolved-symbols=ignore-all -o "$WORK/test" || exit 2
 
 status=0
 checks=0
