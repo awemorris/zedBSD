@@ -391,8 +391,12 @@ drv_xe_cdclk_plan(
 {
 	const struct xe_cdclk_row *from;
 	const struct xe_cdclk_row *to;
+	const struct xe_cdclk_row *mid;
 	unsigned mid_ratio;
 	unsigned mid_waveform;
+	unsigned from_cycles;
+	unsigned to_cycles;
+	uint32_t low_khz;
 	unsigned one_step;
 
 	/* Both ends are rows. */
@@ -424,11 +428,13 @@ drv_xe_cdclk_plan(
 	}
 
 	/*
-	 * Both differ.  A rise squashes first, at the old PLL, to the new
-	 * waveform; a fall crawls first, to the new PLL, with the old waveform
-	 * (Linux's middle point goes by the direction of the clock).
+	 * Both differ.  Linux's middle point: a new waveform that lets more
+	 * cycles through squashes first, at the old PLL; otherwise the PLL
+	 * crawls first and the waveform stays the old one.
 	 */
-	if (to->khz > from->khz) {
+	from_cycles = xe_cdclk_popcount(from->waveform);
+	to_cycles = xe_cdclk_popcount(to->waveform);
+	if (to_cycles > from_cycles) {
 		mid_ratio = from->ratio;
 		mid_waveform = to->waveform;
 	} else {
@@ -436,11 +442,25 @@ drv_xe_cdclk_plan(
 		mid_waveform = from->waveform;
 	}
 
-	/* The middle point (the clock the two make). */
-	stages[0].khz = (mid_ratio * XE_CD_REFERENCE_KHZ * xe_cdclk_popcount(mid_waveform) + 16U) / 32U;
-	stages[0].vco_khz = mid_ratio * XE_CD_REFERENCE_KHZ;
-	stages[0].ratio = mid_ratio;
-	stages[0].waveform = mid_waveform;
+	/* The middle point must be a row of the table, or the change is refused. */
+	mid = xe_cdclk_find_wave(mid_ratio, mid_waveform);
+	if (mid == NULL)
+		return EINVAL;
+
+	/* It must not be lower than the lower end, nor above the highest clock. */
+	low_khz = from->khz;
+	if (to->khz < low_khz)
+		low_khz = to->khz;
+	if (mid->khz < low_khz)
+		return EINVAL;
+	if (mid->khz > XE_CDCLK_MAX_KHZ)
+		return EINVAL;
+
+	/* The middle point (a row of the table). */
+	stages[0].khz = mid->khz;
+	stages[0].vco_khz = mid->ratio * XE_CD_REFERENCE_KHZ;
+	stages[0].ratio = mid->ratio;
+	stages[0].waveform = mid->waveform;
 
 	/* The target. */
 	stages[1].khz = to->khz;

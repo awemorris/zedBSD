@@ -23,10 +23,12 @@
  *   crawl   the PLL's ratio changes in place while the pipes run (the PLL
  *           is never switched off, the divider of the CD2X clock never
  *           changes);
- *   both    a change of both goes through a middle point, so that no
- *           moment has the new PLL with a waveform that is too fast for it:
- *           up, squash at the old PLL first; down, crawl to the new PLL
- *           first.
+ *   both    a change of both goes through a middle point (Linux's rule:
+ *           when the new waveform lets more cycles through, squash at the
+ *           old PLL first, otherwise crawl to the new PLL first with the
+ *           old waveform).  A middle point that is not a row of the table,
+ *           is below both ends or is above the highest clock refuses the
+ *           change.
  *
  * The PCODE mailbox is not used (display 14 and later tell the PUnit
  * through the power demand's words instead); the display buffer's memory
@@ -164,7 +166,8 @@ drv_xe_cdclk_demand_mhz(
  * Works out the steps from one row to another.  Stores each step in order
  * and how many (none when the rows are the same, one for a squash or a
  * crawl alone, two through a middle point).  Returns 0, or EINVAL when a
- * clock is not a row.
+ * clock is not a row or the middle point is not a row of the table, is
+ * lower than the lower end or is above the highest clock.
  */
 int
 drv_xe_cdclk_plan(
