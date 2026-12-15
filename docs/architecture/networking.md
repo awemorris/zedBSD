@@ -493,6 +493,15 @@ as their bring-up is not finished.
   generation Intel scheduler): it overwrites that TID's sequence numbers.
   `intel-wifi` registers capabilities on the AX211 (above); the other
   drivers register none.
+- **Beacon watch.**  A SoftMAC station ends the connection (`ETIMEDOUT`,
+  and the log line `no beacon of the access point for N ms; leaving`) when
+  no beacon of the joined BSS arrived for twenty beacon intervals (at least
+  two seconds).  A radio whose firmware watches the beacons itself and
+  reports their loss as a link loss registers `WLAN_RADIO_CAP_BEACON_FILTER`
+  (`mt792x` on connac2, after it sent the BSS information's beacon-filter
+  tag at the association): the common layer then never ends a connection on
+  silence, but a beacon that does arrive still moves the deadline that the
+  channel-switch and operation checks use.
 - **Channel switches.**  The WLAN layer does not follow an access point to
   another channel or width.  When a beacon of the joined BSS, or a channel
   switch action frame from it, announces a switch to another channel (the

@@ -325,6 +325,9 @@ struct mt792x_connection {
 	/* How many beacon losses the firmware reported before the association, which are counted and logged only. */
 	uint32_t beacon_loss_early;
 	uint32_t reserved_loss;
+	/* The firmware watches the access point's beacons: the beacon filter was sent and not yet aborted. */
+	uint8_t beacon_filter;
+	uint8_t reserved_filter[7];
 };
 
 /* One adapter. */

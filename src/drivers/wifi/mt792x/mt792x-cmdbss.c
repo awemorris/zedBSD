@@ -42,6 +42,7 @@
 #define COMMAND_UNI_BSS_INFO 0x02U
 #define COMMAND_UNI_STATION_RECORD 0x03U
 #define COMMAND_CE_EDCA 0x1dU
+#define COMMAND_CE_BSS_ABORT 0x17U
 
 /*
  * The size of the scratch buffer.
@@ -103,17 +104,29 @@
 
 /*
  * The BSS update tags: BASIC 0, RLM (channel and width) 2, BSS_COLOR 4,
- * HE_BASIC 5, QBSS (QoS) 15.
+ * HE_BASIC 5, QBSS (QoS) 15, BCNFT (beacon filter) 22.
  *
  * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
  * mt76_connac_mcu.h (UNI_BSS_INFO_BASIC, UNI_BSS_INFO_RLM,
- * UNI_BSS_INFO_BSS_COLOR, UNI_BSS_INFO_HE_BASIC, UNI_BSS_INFO_QBSS).
+ * UNI_BSS_INFO_BSS_COLOR, UNI_BSS_INFO_HE_BASIC, UNI_BSS_INFO_QBSS,
+ * UNI_BSS_INFO_BCNFT).
  */
 #define BSS_TAG_BASIC 0U
 #define BSS_TAG_RLM 2U
 #define BSS_TAG_BSS_COLOR 4U
 #define BSS_TAG_HE_BASIC 5U
 #define BSS_TAG_QBSS 15U
+#define BSS_TAG_BCNFT 22U
+
+/*
+ * The BCNFT tag-length-value (8 bytes): beacon interval (le16), DTIM period.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/mt7921/
+ * mcu.c (struct bcnft_tlv).
+ */
+#define BSS_BCNFT_BYTES 8U
+#define BSS_BCNFT_INTERVAL 4U
+#define BSS_BCNFT_DTIM 6U
 
 /*
  * The BSS BASIC tag-length-value (32 bytes): the field offsets.
@@ -1452,6 +1465,103 @@ drv_mt792x_cmd_edca_build(
 	describe(command, MT792X_MCU_CE, COMMAND_CE_EDCA, MT792X_MCU_ANSWER_NONE);
 
 	/* Succeeded: the EDCA command is built. */
+	return 0;
+}
+
+/*
+ * Builds the beacon-filter command (BSS information, BCNFT tag), connac2
+ * only.
+ */
+int
+drv_mt792x_cmd_bss_bcnft_build(
+	enum mt792x_gen gen,
+	const struct mt792x_bcnft_info *info,
+	uint8_t *out,
+	size_t capacity,
+	size_t *length,
+	struct mt792x_mcu_command *command)
+{
+	struct payload payload;
+	uint8_t *tlv;
+	int error;
+
+	/* Refuses a missing pointer or an unknown generation. */
+	error = check_arguments(gen, out, length, command);
+	if (error != 0)
+		return error;
+
+	/* Refuses a missing description. */
+	if (info == NULL)
+		return EINVAL;
+
+	/* Connac3 has no such command here. */
+	if (gen == MT792X_GEN_CONNAC3)
+		return ENOTSUP;
+
+	/* Writes the request header: the BSS index and 3 pad bytes. */
+	kern_memset(&payload, 0, sizeof(payload));
+	reserve(&payload, BSS_REQUEST_BYTES);
+	payload.bytes[0] = info->bss_index;
+
+	/* Writes the BCNFT tag-length-value. */
+	tlv = tlv_add(&payload, BSS_TAG_BCNFT, BSS_BCNFT_BYTES);
+	if (tlv == NULL)
+		return EINVAL;
+
+	mt792x_le16_store(tlv + BSS_BCNFT_INTERVAL, info->beacon_interval);
+	tlv[BSS_BCNFT_DTIM] = info->dtim_period;
+
+	/* Copies the payload out if it fits. */
+	error = finish(&payload, out, capacity, length);
+	if (error != 0)
+		return error;
+
+	/* Names the command: unified, answered with the unified result. */
+	describe(command, MT792X_MCU_UNI, COMMAND_UNI_BSS_INFO, MT792X_MCU_ANSWER_UNI_STATUS);
+
+	/* Succeeded: the beacon-filter command is built. */
+	return 0;
+}
+
+/*
+ * Builds the BSS abort command (a "CE" command, connac2 only), which ends
+ * the firmware's beacon watch.
+ */
+int
+drv_mt792x_cmd_bss_abort_build(
+	enum mt792x_gen gen,
+	uint8_t bss_index,
+	uint8_t *out,
+	size_t capacity,
+	size_t *length,
+	struct mt792x_mcu_command *command)
+{
+	struct payload payload;
+	int error;
+
+	/* Refuses a missing pointer or an unknown generation. */
+	error = check_arguments(gen, out, length, command);
+	if (error != 0)
+		return error;
+
+	/* Connac3 has no such command here. */
+	if (gen == MT792X_GEN_CONNAC3)
+		return ENOTSUP;
+
+	/* Writes the request header: the BSS index and 3 pad bytes. */
+	kern_memset(&payload, 0, sizeof(payload));
+	reserve(&payload, BSS_REQUEST_BYTES);
+	payload.bytes[0] = bss_index;
+
+	/* Copies the payload out if it fits. */
+	error = finish(&payload, out, capacity, length);
+	if (error != 0)
+		return error;
+
+	/* Names the command: a "CE" set command whose answer is not waited for. */
+	describe(command, MT792X_MCU_CE, COMMAND_CE_BSS_ABORT, MT792X_MCU_ANSWER_NONE);
+
+	/* Succeeded: the abort command is built. */
 	return 0;
 }
 

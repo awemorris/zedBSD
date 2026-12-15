@@ -438,6 +438,7 @@ static uint64_t deadline_local(uint64_t now, uint64_t delta, uint64_t total_dead
 static uint64_t station_beacon_watch_ticks(uint16_t beacon_interval_tu);
 static void station_beacon_watch_refresh_locked(struct wlan_station *station, uint64_t now);
 static int station_beacon_watch_active_locked(const struct wlan_station *station);
+static int station_beacon_watch_enforced_locked(const struct wlan_station *station);
 static void station_beacon_channel_read(const uint8_t *frame, size_t length, struct wlan_channel_switch *announced, int *announcement_found, struct wlan_ap_operation *operation);
 static int station_channel_switch_latch_locked(struct wlan_station *station, uint64_t generation, const struct wlan_channel_switch *announced, int from_beacon);
 static int station_operation_latch_locked(struct wlan_station *station, uint64_t generation, const struct wlan_ap_operation *operation);
@@ -2921,6 +2922,7 @@ wlan_timer_next_deadline(
 		    station->connect_retry_deadline < candidate))
 			candidate = station->connect_retry_deadline;
 		if (station->beacon_watch_deadline != 0U &&
+		    station_beacon_watch_enforced_locked(station) &&
 		    (candidate == 0U ||
 		    station->beacon_watch_deadline < candidate))
 			candidate = station->beacon_watch_deadline;
@@ -2982,7 +2984,8 @@ wlan_work_pending(
 		    (station->connect_stop_pending &&
 		    (station->connect_retry_deadline == 0U ||
 		    deadline_expired(now, station->connect_retry_deadline))) ||
-		    deadline_expired(now, station->beacon_watch_deadline) ||
+		    (station_beacon_watch_enforced_locked(station) &&
+		    deadline_expired(now, station->beacon_watch_deadline)) ||
 		    ((station->state == WLAN_STATE_AUTHENTICATING ||
 		    station->state == WLAN_STATE_ASSOCIATING ||
 		    station->state == WLAN_STATE_FOUR_WAY) &&
@@ -3749,6 +3752,19 @@ station_beacon_watch_refresh_locked(
 {
 	station->beacon_watch_deadline = deadline_after(now,
 	    station_beacon_watch_ticks(station->selected.beacon_interval_tu));
+}
+
+/*
+ * Tests whether the common layer ends the connection when the beacons stop;
+ * the caller holds the station lock.  A radio whose firmware watches the
+ * beacons reports the loss itself, so the deadline only latches, it never
+ * ends the connection.
+ */
+static int
+station_beacon_watch_enforced_locked(
+	const struct wlan_station *station)
+{
+	return (station->ht.radio.flags & WLAN_RADIO_CAP_BEACON_FILTER) == 0U;
 }
 
 /* Tests whether the beacon watch applies; the caller holds the station lock. */
@@ -7190,6 +7206,7 @@ station_connection_timer(
 	char name[NET_DEVICE_NAME_MAX];
 	unsigned long enabled;
 	uint64_t generation;
+	uint64_t silence_ms;
 	int engine_idle;
 	int engine_failed;
 	int engine_error;
@@ -7198,6 +7215,7 @@ station_connection_timer(
 	int error;
 
 	generation = 0U;
+	silence_ms = 0U;
 	cleanup_due = 0;
 	engine_error = 0;
 	stop = 0;
@@ -7216,12 +7234,22 @@ station_connection_timer(
 	/* An expired beacon watch is a link loss. */
 	engine_idle = station_engine_idle(station);
 	engine_failed = station_engine_failed(station);
-	if (deadline_expired(station_now_locked(station),
+	if (station_beacon_watch_enforced_locked(station) &&
+	    deadline_expired(station_now_locked(station),
 	    station->beacon_watch_deadline) &&
 	    station->wpa2.connected_lifetime) {
 		generation = station->connection_generation;
 		station->beacon_watch_deadline = 0U;
+		silence_ms = kern_ticks_to_ms(station_beacon_watch_ticks(
+		    station->selected.beacon_interval_tu));
+		if (station->device != NULL)
+			kern_memcpy(name, station->device->name,
+			    sizeof(name) - 1U);
 		spin_unlock_irqrestore(&station->lock, enabled);
+
+		/* Says why the connection ends: nothing else here says it. */
+		kern_logf("wlan: %s: no beacon of the access point for %u ms; leaving\n",
+		    name, (unsigned)silence_ms);
 		error = station_link_lost_controlled(station, generation,
 		    ETIMEDOUT);
 		wlan_worker_wakeup();
@@ -8127,7 +8155,8 @@ radio_capabilities_valid(
 	const struct wlan_radio_band_capabilities *band;
 	const uint32_t known_flags = WLAN_RADIO_CAP_WMM |
 	    WLAN_RADIO_CAP_TX_BA_HOST | WLAN_RADIO_CAP_RX_BA |
-	    WLAN_RADIO_CAP_REORDER_FIRMWARE | WLAN_RADIO_CAP_TX_DONE;
+	    WLAN_RADIO_CAP_REORDER_FIRMWARE | WLAN_RADIO_CAP_TX_DONE |
+	    WLAN_RADIO_CAP_BEACON_FILTER;
 	const uint32_t known_band_flags = WLAN_BAND_CAP_HT |
 	    WLAN_BAND_CAP_VHT | WLAN_BAND_CAP_HE;
 	unsigned index;
