@@ -1,0 +1,248 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Runs signal_stop_before_return() of the kernel on the host and checks
+ * how a pending SIGKILL, or a kill that arrives while the process is
+ * stopped, interacts with a pending stop signal: a kill ends the call
+ * without taking the stop, and one that comes during the stop turns the
+ * result into an interrupt.  The ordinary stop cases are checked too.
+ *
+ * The kernel source src/kern/proc/signal.c is included into this file.  The
+ * spin locks are replaced by ones that record which lock is held,
+ * process_stop_current() is replaced by a recorder that runs a hook of the
+ * test, and every other symbol the file names, which these paths never
+ * call, is a trap.
+ *
+ * Build and run from the top of the tree:
+ *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
+ *      -isystem $(clang -print-resource-dir)/include -DKERN_UAPI_NATIVE \
+ *      -DKERN_TEST_CHECKPOINTS -DHAL_ARCH_X86_64 -Iinclude -Iinclude/libc \
+ *      -Isrc tests/signal-stop-kill-host-test.c \
+ *      -o build/tmp/signal-stop-kill-host-test
+ *   build/tmp/signal-stop-kill-host-test
+ *
+ * The last line is "signal-stop-kill-host-test: PASS".
+ */
+
+#ifdef SIGNAL_STOP_KILL_TEST_SOURCE
+#include SIGNAL_STOP_KILL_TEST_SOURCE
+#else
+#include "../src/kern/proc/signal.c"
+#endif
+
+int printf(const char *, ...);
+void abort(void);
+
+#define CHECK(condition)						\
+	do {								\
+		if (!(condition)) {					\
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
+			    #condition);				\
+			fflush(NULL);					\
+			abort();					\
+		}							\
+	} while (0)
+
+/* The lock this test sees held, and how many times it was taken. */
+static struct spinlock *held_lock;
+static unsigned lock_takes;
+static unsigned lock_releases;
+
+unsigned long
+spin_lock_irqsave(struct spinlock *lock)
+{
+	CHECK(held_lock == NULL);
+	held_lock = lock;
+	lock_takes++;
+	return 0x5aUL;
+}
+
+void
+spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
+{
+	CHECK(held_lock == lock);
+	CHECK(irq == 0x5aUL);
+	held_lock = NULL;
+	lock_releases++;
+}
+
+void
+hal_fatal(const char *file, int line, const char *message)
+{
+	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
+	abort();
+}
+
+/* Symbols signal.c names that these paths never call. */
+#define UNUSED_STUB(name)						\
+	__asm__(".globl " #name "\n" #name ": ud2\n")
+UNUSED_STUB(copyin);
+UNUSED_STUB(copyout);
+UNUSED_STUB(cred_is_superuser);
+UNUSED_STUB(cred_process_ref);
+UNUSED_STUB(cred_release);
+UNUSED_STUB(exit1_signal);
+UNUSED_STUB(hal_irq_disable);
+UNUSED_STUB(hal_irq_enable);
+UNUSED_STUB(hal_task_get_user_context);
+UNUSED_STUB(hal_task_signal_discard);
+UNUSED_STUB(hal_task_signal_enter);
+UNUSED_STUB(kern_freeze_user_return);
+UNUSED_STUB(kern_logf);
+UNUSED_STUB(process0);
+UNUSED_STUB(process_continue);
+UNUSED_STUB(process_find_next_ref);
+UNUSED_STUB(process_release);
+UNUSED_STUB(process_stop_requested);
+UNUSED_STUB(process_timer_notification_complete);
+UNUSED_STUB(process_trace_stop);
+UNUSED_STUB(sched_accounting_kernel_enter);
+UNUSED_STUB(sched_accounting_kernel_leave);
+UNUSED_STUB(sched_interrupt);
+UNUSED_STUB(sched_preempt_point);
+UNUSED_STUB(sched_sleep_locked);
+UNUSED_STUB(sched_ticks);
+UNUSED_STUB(thread_current);
+UNUSED_STUB(thread_exit);
+
+static struct process process;
+static struct thread thread;
+
+/* What the stop stub saw, and what the test makes happen during the stop. */
+static unsigned stop_calls;
+static int stop_signo;
+static void (*stop_hook)(void);
+
+void
+process_stop_current(int signo)
+{
+	CHECK(held_lock == NULL);
+	stop_calls++;
+	stop_signo = signo;
+	if (stop_hook != NULL)
+		stop_hook();
+}
+
+/* A kill sent to the process while it is stopped. */
+static void
+hook_process_kill(void)
+{
+	process.signal_pending |= SIGNAL_BIT(SIGKILL);
+}
+
+/* An exec asks the thread to retire while the process is stopped. */
+static void
+hook_retire(void)
+{
+	thread.terminate_requested = 1;
+}
+
+/* Starts each case from a live process with nothing pending. */
+static void
+reset(void)
+{
+	memset(&process, 0, sizeof(process));
+	memset(&thread, 0, sizeof(thread));
+	process.state = PROCESS_RUNNING;
+	process.threads = &thread;
+	thread.proc = &process;
+	held_lock = NULL;
+	lock_takes = 0;
+	lock_releases = 0;
+	stop_calls = 0;
+	stop_signo = 0;
+	stop_hook = NULL;
+}
+
+/* Marks a signal pending for the process, as the sender does. */
+static void
+send_process(int signo)
+{
+	process.signal_pending |= SIGNAL_BIT(signo);
+	process.signal_unqueued_pending |= SIGNAL_BIT(signo);
+}
+
+int
+main(void)
+{
+	/* S-a: a kill for the process wins over a stop; no stop is taken. */
+	reset();
+	send_process(SIGKILL);
+	send_process(SIGSTOP);
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(stop_calls == 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(SIGSTOP)) != 0);
+	CHECK(held_lock == NULL);
+
+	/* S-a2: the same for a kill and a stop sent to the thread. */
+	reset();
+	thread.signal_pending = SIGNAL_BIT(SIGKILL) | SIGNAL_BIT(SIGSTOP);
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(stop_calls == 0);
+	CHECK((thread.signal_pending & SIGNAL_BIT(SIGSTOP)) != 0);
+	CHECK(held_lock == NULL);
+
+	/* S-b: a kill that comes during the stop ends the call. */
+	reset();
+	send_process(SIGSTOP);
+	stop_hook = hook_process_kill;
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == SIGSTOP);
+	CHECK((process.signal_pending & SIGNAL_BIT(SIGSTOP)) == 0);
+	CHECK(held_lock == NULL);
+
+	/* S-b2: a retirement that comes during the stop ends the call. */
+	reset();
+	send_process(SIGSTOP);
+	stop_hook = hook_retire;
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(stop_calls == 1);
+	CHECK(held_lock == NULL);
+
+	/* S-c: a plain stop lets the syscall be redispatched. */
+	reset();
+	send_process(SIGSTOP);
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == SIGSTOP);
+	CHECK(held_lock == NULL);
+
+	/* S-d: a caught signal beside the stop interrupts the call. */
+	reset();
+	send_process(SIGSTOP);
+	send_process(SIGINT);
+	process.signal_actions[SIGINT].handler = 0x1000U;
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(stop_calls == 1);
+	CHECK(held_lock == NULL);
+
+	/* S-e: nothing pending returns without stopping. */
+	reset();
+	CHECK(signal_stop_before_return(&thread) == SIGNAL_STOP_RETURN_NONE);
+	CHECK(stop_calls == 0);
+	CHECK(held_lock == NULL);
+
+	/* S-f: a default stop signal other than SIGSTOP stops too. */
+	reset();
+	send_process(SIGTSTP);
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == SIGTSTP);
+	CHECK(held_lock == NULL);
+
+	printf("signal-stop-kill-host-test: PASS\n");
+	return 0;
+}
