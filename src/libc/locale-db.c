@@ -29,7 +29,16 @@ struct zed_locale_record {
 	uint32_t blob_sizes[KERN_LOCALE_BLOB_LIMIT - KERN_LOCALE_BLOB_FIRST];
 	unsigned utf8;
 	unsigned used;
+	unsigned ctype_state;
 };
+
+/*
+ * Set when a loaded record carries character class tables and never cleared.
+ *
+ * The ctype functions read it to know that a locale may have tables at all;
+ * until then they answer from their fixed rules at no cost.
+ */
+unsigned zed_locale_ctype_tables;
 
 static struct zed_locale_record locale_cache[LOCALE_CACHE_COUNT];
 static volatile uint32_t locale_cache_lock;
@@ -109,6 +118,21 @@ unsigned
 zed_locale_record_utf8(const struct zed_locale_record *record)
 {
 	return record->utf8;
+}
+
+/* Returns what the reader of the class tables found out about a record. */
+unsigned
+zed_locale_record_ctype_state(const struct zed_locale_record *record)
+{
+	return __atomic_load_n(&record->ctype_state, __ATOMIC_ACQUIRE);
+}
+
+/* Keeps what the reader of the class tables found out about a record. */
+void
+zed_locale_record_set_ctype_state(struct zed_locale_record *record,
+				  unsigned state)
+{
+	__atomic_store_n(&record->ctype_state, state, __ATOMIC_RELEASE);
 }
 
 /*
@@ -347,6 +371,10 @@ zed_locale_record_load(const char *name)
 	descriptor = -1;
 	if (!record_validate(&loaded))
 		goto invalid;
+	if (loaded.blobs[KERN_LOCALE_BLOB_CTYPE_CLASSES -
+			 KERN_LOCALE_BLOB_FIRST] != NULL)
+		__atomic_store_n(&zed_locale_ctype_tables, 1U,
+				 __ATOMIC_RELEASE);
 	cache_lock();
 	record = record_find_locked(name);
 	if (record == NULL)

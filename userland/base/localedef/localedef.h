@@ -99,4 +99,27 @@ enum charmap_status charmap_load(struct charmap *map, const char *path);
 int charmap_lookup(const struct charmap *map, const char *name, size_t length, uint32_t *codepoint);
 int charmap_encode(enum charmap_codeset codeset, uint32_t codepoint, char *output);
 
+/*
+ * What the reader of the LC_CTYPE keywords reports about one keyword.
+ *
+ * NOT_CTYPE means the keyword is none of its own, so the caller tries the
+ * other keywords.  LIMIT is an implementation limit passed (exit status 2).
+ */
+enum ctype_status {
+	CTYPE_OK,
+	CTYPE_NOT_CTYPE,
+	CTYPE_ERROR,
+	CTYPE_LIMIT
+};
+
+/* The binary tables of LC_CTYPE, in the order of the keys of the record. */
+#define CTYPE_TABLE_COUNT	4U
+
+struct ctype_source;
+
+struct ctype_source *ctype_source_new(void);
+void ctype_source_free(struct ctype_source *ctype);
+enum ctype_status ctype_keyword(struct ctype_source *ctype, const struct charmap *map, int escape, const char *keyword, const char *value);
+enum ctype_status ctype_finish(struct ctype_source *ctype, unsigned char *tables[CTYPE_TABLE_COUNT], size_t sizes[CTYPE_TABLE_COUNT]);
+
 #endif

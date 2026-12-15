@@ -10,6 +10,7 @@
  */
 
 #include "src/libc/stdio-internal.h"
+#include "src/libc/locale-ctype.h"
 #include "src/libc/locale-db.h"
 #include <ctype.h>
 #include <errno.h>
@@ -969,6 +970,32 @@ ngettext_l(const char *msgid1, const char *msgid2, unsigned long int n,
 	return dngettext_l(NULL, msgid1, msgid2, n, locale);
 }
 
+/*
+ * Finds the LC_CTYPE record of a locale.
+ *
+ * NULL stands for the locale the calling thread uses, and LC_GLOBAL_LOCALE
+ * for the global locale.  Returns NULL when the locale has no such record.
+ */
+struct zed_locale_record *
+__zed_locale_ctype_record(locale_t locale)
+{
+	struct __locale *selected;
+
+	/* Picks the locale whose record is wanted. */
+	if (locale == NULL) {
+		selected = effective_locale();
+	} else if (locale == LC_GLOBAL_LOCALE) {
+		locale_initialize();
+		selected = __atomic_load_n(&global_category[LC_CTYPE],
+					   __ATOMIC_ACQUIRE);
+	} else {
+		selected = locale;
+	}
+
+	/* Succeeded: the character class record of the locale. */
+	return selected->categories[LC_CTYPE];
+}
+
 size_t
 __libc_mb_cur_max(void)
 {
@@ -1441,154 +1468,120 @@ wcsxfrm_l(wchar_t *destination, const wchar_t *source, size_t count,
 int
 toupper_l(int character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return toupper(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_byte_map(locale, character, 1);
 }
 
 int
 tolower_l(int character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return tolower(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_byte_map(locale, character, 0);
 }
 
 int
 iswalpha_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswalpha(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_ALPHA);
 }
 
 int
 iswblank_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswblank(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_BLANK);
 }
 
 int
 iswcntrl_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswcntrl(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_CNTRL);
 }
 
 int
 iswdigit_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswdigit(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_DIGIT);
 }
 
 int
 iswgraph_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswgraph(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_GRAPH);
 }
 
 int
 iswlower_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswlower(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_LOWER);
 }
 
 int
 iswprint_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswprint(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_PRINT);
 }
 
 int
 iswpunct_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswpunct(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_PUNCT);
 }
 
 int
 iswspace_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswspace(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_SPACE);
 }
 
 int
 iswupper_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswupper(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_UPPER);
 }
 
 int
 iswxdigit_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswxdigit(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_class(locale, character, ZED_CTYPE_XDIGIT);
 }
 
 int
 iswctype_l(wint_t character, wctype_t type, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return iswctype(character, type);
+	/* Answers from the class of the locale the value names. */
+	return __zed_wide_iswctype(locale, character, type);
 }
 
 wint_t
 towupper_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return towupper(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_map(locale, character, 1);
 }
 
 wint_t
 towlower_l(wint_t character, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return towlower(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	return __zed_wide_map(locale, character, 0);
 }
 
 wctype_t
 wctype_l(const char *name, locale_t locale)
 {
-	(void)locale;
-
-	/* Returns the computed result. */
-	return wctype(name);
+	/* Finds the class in the locale, which may define classes of its own. */
+	return __zed_wide_wctype(locale, name);
 }
 
 /*
@@ -1931,11 +1924,8 @@ isalnum_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = isalnum(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_ALPHA | ZED_CTYPE_DIGIT);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -1949,11 +1939,8 @@ isalpha_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = isalpha(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_ALPHA);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -1967,11 +1954,8 @@ isblank_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = isblank(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_BLANK);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -1985,11 +1969,8 @@ iscntrl_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = iscntrl(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_CNTRL);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -2003,11 +1984,8 @@ isdigit_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = isdigit(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_DIGIT);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -2021,11 +1999,8 @@ isgraph_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = isgraph(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_GRAPH);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -2039,11 +2014,8 @@ islower_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = islower(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_LOWER);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -2057,11 +2029,8 @@ isprint_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = isprint(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_PRINT);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -2075,11 +2044,8 @@ ispunct_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = ispunct(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_PUNCT);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -2093,11 +2059,8 @@ isspace_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = isspace(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_SPACE);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -2111,11 +2074,8 @@ isupper_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = isupper(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_UPPER);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -2129,11 +2089,8 @@ isxdigit_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = isxdigit(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_byte_class(locale, character, ZED_CTYPE_XDIGIT);
 
 	/* Succeeded: whether the byte is of the class. */
 	return answer;
@@ -2147,11 +2104,9 @@ iswalnum_l(
 {
 	int answer;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The classification is the same in every locale. */
-	answer = iswalnum(character);
+	/* Answers from the tables of the locale, or from the fixed rules. */
+	answer = __zed_wide_class(locale, character,
+				  ZED_CTYPE_ALPHA | ZED_CTYPE_DIGIT);
 
 	/* Succeeded: whether the character is a letter or a digit. */
 	return answer;
@@ -2184,11 +2139,12 @@ towctrans_l(
 {
 	wint_t mapped;
 
-	/* The locale changes nothing here. */
-	(void)locale;
-
-	/* The mappings are the same in every locale. */
-	mapped = towctrans(character, mapping);
+	/* Maps with the tables of the locale, or by the fixed rules. */
+	mapped = character;
+	if (mapping == 1)
+		mapped = __zed_wide_map(locale, character, 0);
+	else if (mapping == 2)
+		mapped = __zed_wide_map(locale, character, 1);
 
 	/* Succeeded: the mapped character. */
 	return mapped;

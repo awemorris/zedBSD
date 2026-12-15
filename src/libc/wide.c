@@ -12,6 +12,7 @@
 #include "src/libc/stdio-internal.h"
 #include "userland/desktop/terminal/width.h"
 #include "userland/desktop/terminal/ambiguous.h"
+#include "src/libc/locale-ctype.h"
 #include <errno.h>
 #include <locale.h>
 #include <stdio.h>
@@ -252,17 +253,12 @@ wcswidth(const wchar_t *string, size_t count)
 	return total;
 }
 
-enum {
-	WC_ALPHA = 1, WC_DIGIT, WC_SPACE, WC_UPPER, WC_LOWER, WC_XDIGIT,
-	WC_ALNUM, WC_BLANK, WC_CNTRL, WC_GRAPH, WC_PRINT, WC_PUNCT
-};
-
 /*
  * The class tests below answer 0 for the high single bytes of the POSIX
  * locale (see posix_high_byte); otherwise the answer is the Unicode one.
  */
-int
-iswcntrl(wint_t c)
+static int
+fixed_iswcntrl(wint_t c)
 {
 	int high_byte;
 
@@ -275,8 +271,8 @@ iswcntrl(wint_t c)
 	return c < 0x20U || (c >= 0x7fU && c < 0xa0U);
 }
 
-int
-iswspace(wint_t c)
+static int
+fixed_iswspace(wint_t c)
 {
 	int high_byte;
 
@@ -292,8 +288,8 @@ iswspace(wint_t c)
 	    c == 0x202fU || c == 0x205fU || c == 0x3000U));
 }
 
-int
-iswdigit(wint_t c)
+static int
+fixed_iswdigit(wint_t c)
 {
 	int high_byte;
 
@@ -306,8 +302,8 @@ iswdigit(wint_t c)
 	return c >= '0' && c <= '9';
 }
 
-int
-iswupper(wint_t c)
+static int
+fixed_iswupper(wint_t c)
 {
 	int high_byte;
 
@@ -321,8 +317,8 @@ iswupper(wint_t c)
 	    (MB_CUR_MAX > 1 && c >= 0xc0U && c <= 0xdeU && c != 0xd7U);
 }
 
-int
-iswlower(wint_t c)
+static int
+fixed_iswlower(wint_t c)
 {
 	int high_byte;
 
@@ -336,8 +332,8 @@ iswlower(wint_t c)
 	    (MB_CUR_MAX > 1 && c >= 0xdfU && c <= 0xffU && c != 0xf7U);
 }
 
-int
-iswalpha(wint_t c)
+static int
+fixed_iswalpha(wint_t c)
 {
 	int high_byte;
 
@@ -347,13 +343,13 @@ iswalpha(wint_t c)
 		return 0;
 
 	/* A letter is a cased letter, or another letter in a UTF-8 locale. */
-	return iswupper(c) || iswlower(c) || (MB_CUR_MAX > 1 &&
-	    unicode_scalar(c) && c >= 0x100U && !iswspace(c) && !iswcntrl(c) &&
+	return fixed_iswupper(c) || fixed_iswlower(c) || (MB_CUR_MAX > 1 &&
+	    unicode_scalar(c) && c >= 0x100U && !fixed_iswspace(c) && !fixed_iswcntrl(c) &&
 	    !combining(c));
 }
 
-int
-iswalnum(wint_t c)
+static int
+fixed_iswalnum(wint_t c)
 {
 	int high_byte;
 
@@ -363,11 +359,11 @@ iswalnum(wint_t c)
 		return 0;
 
 	/* An alphanumeric is a letter or a digit. */
-	return iswalpha(c) || iswdigit(c);
+	return fixed_iswalpha(c) || fixed_iswdigit(c);
 }
 
-int
-iswblank(wint_t c)
+static int
+fixed_iswblank(wint_t c)
 {
 	int high_byte;
 
@@ -381,8 +377,8 @@ iswblank(wint_t c)
 	    (MB_CUR_MAX > 1 && (c == 0xa0U || c == 0x3000U));
 }
 
-int
-iswprint(wint_t c)
+static int
+fixed_iswprint(wint_t c)
 {
 	int high_byte;
 
@@ -392,11 +388,11 @@ iswprint(wint_t c)
 		return 0;
 
 	/* A printing character is a scalar value that is not a control. */
-	return unicode_scalar(c) && !iswcntrl(c);
+	return unicode_scalar(c) && !fixed_iswcntrl(c);
 }
 
-int
-iswgraph(wint_t c)
+static int
+fixed_iswgraph(wint_t c)
 {
 	int high_byte;
 
@@ -406,11 +402,11 @@ iswgraph(wint_t c)
 		return 0;
 
 	/* A graphic character prints and is not white space. */
-	return iswprint(c) && !iswspace(c);
+	return fixed_iswprint(c) && !fixed_iswspace(c);
 }
 
-int
-iswxdigit(wint_t c)
+static int
+fixed_iswxdigit(wint_t c)
 {
 	int high_byte;
 
@@ -420,12 +416,12 @@ iswxdigit(wint_t c)
 		return 0;
 
 	/* A hexadecimal digit is a digit or a letter from a to f. */
-	return iswdigit(c) || (c >= 'a' && c <= 'f') ||
+	return fixed_iswdigit(c) || (c >= 'a' && c <= 'f') ||
 	    (c >= 'A' && c <= 'F');
 }
 
-int
-iswpunct(wint_t c)
+static int
+fixed_iswpunct(wint_t c)
 {
 	int high_byte;
 
@@ -435,11 +431,11 @@ iswpunct(wint_t c)
 		return 0;
 
 	/* Punctuation is a graphic character that is not alphanumeric. */
-	return iswgraph(c) && !iswalnum(c);
+	return fixed_iswgraph(c) && !fixed_iswalnum(c);
 }
 
-wint_t
-towlower(wint_t c)
+static wint_t
+fixed_towlower(wint_t c)
 {
 	int high_byte;
 
@@ -460,8 +456,8 @@ towlower(wint_t c)
 	return c;
 }
 
-wint_t
-towupper(wint_t c)
+static wint_t
+fixed_towupper(wint_t c)
 {
 	int high_byte;
 
@@ -482,40 +478,269 @@ towupper(wint_t c)
 	return c;
 }
 
+
+/*
+ * The values wctype returns for the fixed class names.  Each is the number of
+ * the class (the bit of ZED_CTYPE_*) plus one, so 0 stays the invalid value; a
+ * class a locale defines takes the value after the last fixed one.  alnum is
+ * the union of alpha and digit, not a class of a locale, so it lies above the
+ * values a locale can use.
+ */
+enum {
+	WC_UPPER = 1, WC_LOWER, WC_ALPHA, WC_DIGIT, WC_SPACE, WC_CNTRL,
+	WC_PUNCT, WC_GRAPH, WC_PRINT, WC_XDIGIT, WC_BLANK,
+	WC_FIRST_LOCALE = 12, WC_LAST_LOCALE = 32, WC_ALNUM = 33
+};
+
+/*
+ * Tells whether a wide character is in a set of classes of a locale.
+ *
+ * A locale with tables decides alone.  Any other locale answers from the fixed
+ * rules above, which follow the locale in use.
+ */
+int
+__zed_wide_class(locale_t locale, wint_t c, unsigned classes)
+{
+	unsigned mask;
+	int has_tables;
+
+	/* Asks the tables of the locale, if it has any. */
+	has_tables = 0;
+	if (__zed_ctype_tables_loaded())
+		has_tables = __zed_ctype_mask(locale, c, &mask);
+	if (has_tables) {
+		if ((mask & classes) != 0)
+			return 1;
+		return 0;
+	}
+
+	/* Answers from the fixed rules, for each class that was asked for. */
+	if ((classes & ZED_CTYPE_UPPER) != 0 && fixed_iswupper(c))
+		return 1;
+	if ((classes & ZED_CTYPE_LOWER) != 0 && fixed_iswlower(c))
+		return 1;
+	if ((classes & ZED_CTYPE_ALPHA) != 0 && fixed_iswalpha(c))
+		return 1;
+	if ((classes & ZED_CTYPE_DIGIT) != 0 && fixed_iswdigit(c))
+		return 1;
+	if ((classes & ZED_CTYPE_SPACE) != 0 && fixed_iswspace(c))
+		return 1;
+	if ((classes & ZED_CTYPE_CNTRL) != 0 && fixed_iswcntrl(c))
+		return 1;
+	if ((classes & ZED_CTYPE_PUNCT) != 0 && fixed_iswpunct(c))
+		return 1;
+	if ((classes & ZED_CTYPE_GRAPH) != 0 && fixed_iswgraph(c))
+		return 1;
+	if ((classes & ZED_CTYPE_PRINT) != 0 && fixed_iswprint(c))
+		return 1;
+	if ((classes & ZED_CTYPE_XDIGIT) != 0 && fixed_iswxdigit(c))
+		return 1;
+	if ((classes & ZED_CTYPE_BLANK) != 0 && fixed_iswblank(c))
+		return 1;
+
+	/* The character is in none of the classes. */
+	return 0;
+}
+
+/*
+ * Maps a wide character to its upper or lower case partner in a locale.
+ *
+ * A locale with tables maps by its tables alone, leaving a character that is
+ * not in them as it is.  Any other locale maps by the fixed rules above.
+ */
+wint_t
+__zed_wide_map(locale_t locale, wint_t c, int upper)
+{
+	uint32_t mapped;
+	int has_tables;
+
+	/* Asks the tables of the locale, if it has any. */
+	has_tables = 0;
+	if (__zed_ctype_tables_loaded())
+		has_tables = __zed_ctype_map(locale, upper, c, &mapped);
+	if (has_tables)
+		return (wint_t)mapped;
+
+	/* Answers from the fixed rules. */
+	if (upper)
+		return fixed_towupper(c);
+
+	/* Succeeded: the lower case partner by the fixed rules. */
+	return fixed_towlower(c);
+}
+
+/*
+ * Finds the value of a class name in a locale.
+ *
+ * The fixed names have the same value in every locale; a name that a locale
+ * defines with charclass has the value after the fixed ones.  Returns 0 for a
+ * name that is not a class.
+ */
+wctype_t
+__zed_wide_wctype(locale_t locale, const char *name)
+{
+	static const struct {
+		const char *name;
+		wctype_t value;
+	} fixed[] = {
+		{"upper", WC_UPPER}, {"lower", WC_LOWER},
+		{"alpha", WC_ALPHA}, {"digit", WC_DIGIT},
+		{"space", WC_SPACE}, {"cntrl", WC_CNTRL},
+		{"punct", WC_PUNCT}, {"graph", WC_GRAPH},
+		{"print", WC_PRINT}, {"xdigit", WC_XDIGIT},
+		{"blank", WC_BLANK}, {"alnum", WC_ALNUM}
+	};
+	unsigned i;
+	int bit;
+
+	/* A null name is no class. */
+	if (name == NULL)
+		return 0;
+
+	/* Looks for a fixed name. */
+	for (i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++) {
+		if (strcmp(name, fixed[i].name) == 0)
+			return fixed[i].value;
+	}
+
+	/* Looks for a class the locale defines. */
+	bit = -1;
+	if (__zed_ctype_tables_loaded())
+		bit = __zed_ctype_class(locale, name);
+	if (bit >= (int)ZED_CTYPE_FIXED_COUNT)
+		return (wctype_t)(bit + 1);
+
+	/* The locale has no class of that name. */
+	return 0;
+}
+
+/*
+ * Tells whether a wide character is in the class a value of wctype names.
+ *
+ * Returns 0 for a value that no class has.
+ */
+int
+__zed_wide_iswctype(locale_t locale, wint_t c, wctype_t type)
+{
+	unsigned mask;
+	int has_tables;
+
+	/* A fixed class is answered like its own test. */
+	if (type >= WC_UPPER && type <= WC_BLANK)
+		return __zed_wide_class(locale, c, 1U << (type - 1U));
+	if (type == WC_ALNUM)
+		return __zed_wide_class(locale, c,
+					ZED_CTYPE_ALPHA | ZED_CTYPE_DIGIT);
+
+	/* Any other value must be a class the locale defines. */
+	if (type < WC_FIRST_LOCALE || type > WC_LAST_LOCALE)
+		return 0;
+	has_tables = 0;
+	if (__zed_ctype_tables_loaded())
+		has_tables = __zed_ctype_mask(locale, c, &mask);
+	if (!has_tables)
+		return 0;
+	if ((mask & (1U << (type - 1U))) != 0)
+		return 1;
+
+	/* The character is not in the class. */
+	return 0;
+}
+
+int
+iswcntrl(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_CNTRL);
+}
+
+int
+iswspace(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_SPACE);
+}
+
+int
+iswdigit(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_DIGIT);
+}
+
+int
+iswupper(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_UPPER);
+}
+
+int
+iswlower(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_LOWER);
+}
+
+int
+iswalpha(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_ALPHA);
+}
+
+int
+iswalnum(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_ALPHA | ZED_CTYPE_DIGIT);
+}
+
+int
+iswblank(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_BLANK);
+}
+
+int
+iswprint(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_PRINT);
+}
+
+int
+iswgraph(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_GRAPH);
+}
+
+int
+iswxdigit(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_XDIGIT);
+}
+
+int
+iswpunct(wint_t c)
+{
+	return __zed_wide_class(NULL, c, ZED_CTYPE_PUNCT);
+}
+
+wint_t
+towlower(wint_t c)
+{
+	return __zed_wide_map(NULL, c, 0);
+}
+
+wint_t
+towupper(wint_t c)
+{
+	return __zed_wide_map(NULL, c, 1);
+}
+
 wctype_t
 wctype(const char *name)
 {
-	static const char *names[] = {
-		"", "alpha", "digit", "space", "upper", "lower", "xdigit",
-		"alnum", "blank", "cntrl", "graph", "print", "punct"
-	};
-	unsigned i;
-	if (name == NULL)
-		return 0;
-	for (i = 1; i < sizeof(names) / sizeof(names[0]); i++)
-		if (!strcmp(name, names[i]))
-			return i;
-	return 0;
+	return __zed_wide_wctype(NULL, name);
 }
 
 int
 iswctype(wint_t c, wctype_t type)
 {
-	switch (type) {
-	case WC_ALPHA: return iswalpha(c);
-	case WC_DIGIT: return iswdigit(c);
-	case WC_SPACE: return iswspace(c);
-	case WC_UPPER: return iswupper(c);
-	case WC_LOWER: return iswlower(c);
-	case WC_XDIGIT: return iswxdigit(c);
-	case WC_ALNUM: return iswalnum(c);
-	case WC_BLANK: return iswblank(c);
-	case WC_CNTRL: return iswcntrl(c);
-	case WC_GRAPH: return iswgraph(c);
-	case WC_PRINT: return iswprint(c);
-	case WC_PUNCT: return iswpunct(c);
-	default: return 0;
-	}
+	return __zed_wide_iswctype(NULL, c, type);
 }
 
 wctrans_t
