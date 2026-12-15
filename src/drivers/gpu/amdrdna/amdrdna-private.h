@@ -677,6 +677,7 @@ struct amdrdna_display {
 	struct amdrdna_timing firmware_mode;
 	bool mode_known;
 	bool output_dark;
+	bool moved;		/* the output is no longer the firmware's (a monitor moved to another connector) */
 	struct amdrdna_output_path paths[AMDRDNA_VBIOS_CONNECTORS];
 	unsigned path_count;
 	struct mutex mode_lock;
@@ -851,6 +852,7 @@ struct amdrdna_spaces {
 /*
  * What stage A10 read of the firmware's output's sink: whether it did,
  * the video BIOS's path of the output and the I2C line (1 to 6), the
+ * signal it is driven with and its hot-plug line, the
  * EDID's bytes and decode, how the video BIOS's own I2C read compared
  * (0 the same) and its instructions, a DisplayPort receiver's first
  * capability bytes and whether they were read, what they decode to (dp),
@@ -869,6 +871,8 @@ struct amdrdna_sink {
 	bool ready;
 	struct amdrdna_vbios_connector connector;
 	unsigned ddc_line;
+	unsigned kind;		/* the signal the sink is driven with (AMDRDNA_OUTPUT_*) */
+	unsigned hotplug;	/* the hot-plug line of its output */
 	uint8_t edid_bytes[AMDRDNA_EDID_BLOCKS * AMDRDNA_EDID_BLOCK_BYTES];
 	size_t edid_length;
 	struct amdrdna_edid edid;
@@ -885,6 +889,19 @@ struct amdrdna_sink {
 	bool carried[AMDRDNA_EDID_MODES];
 	unsigned usable_modes;
 	uint32_t pad_word;
+};
+
+/*
+ * Where an output is: its transmitter (the encoder back end and its PHY,
+ * 0 for A), its signal (AMDRDNA_OUTPUT_*) and its hot-plug line.  With
+ * tmds_by_edid an HDMI connector's sink whose EDID has no HDMI vendor
+ * block is driven as DVI.
+ */
+struct amdrdna_output_place {
+	unsigned transmitter;
+	unsigned kind;
+	unsigned hotplug;
+	bool tmds_by_edid;
 };
 
 /*
@@ -1749,6 +1766,39 @@ void
 amdrdna_mode_clock_levels(
 	struct amdrdna_device *device);
 
+/* Writes the back end's mode again after a transmitter routine when the output is a moved one (nothing for the firmware's). */
+void
+amdrdna_mode_back_mode(
+	struct amdrdna_device *device);
+
+/*
+ * Moves the stream's encoder front end from one back end to another: the
+ * front end's bit taken off old_back's sources (when old_back differs) and
+ * set on new_back's, and new_back's mode set for kind (DisplayPort SST,
+ * DVI or HDMI).  The caller holds the display's mode lock and has turned
+ * the old output off.
+ */
+void
+amdrdna_mode_move_encoder(
+	struct amdrdna_device *device,
+	unsigned front,
+	unsigned old_back,
+	unsigned new_back,
+	unsigned kind);
+
+/*
+ * Initialises a transmitter (its PHY) by the video BIOS's routine, as a
+ * driver does for every output at start: the connector object, the
+ * hot-plug line (0 for the first) and four lanes.  Returns 0 or the
+ * routine's error.
+ */
+int
+amdrdna_mode_transmitter_init(
+	struct amdrdna_device *device,
+	unsigned transmitter,
+	uint32_t connector_object,
+	unsigned hotplug);
+
 int
 amdrdna_mode_plan_lifted(
 	struct amdrdna_device *device,
@@ -1865,6 +1915,17 @@ amdrdna_sink_check(
 int
 amdrdna_sink_read(
 	struct amdrdna_device *device,
+	struct amdrdna_sink *sink);
+
+/*
+ * Reads the sink of an output into a record, which is not published, as
+ * amdrdna_sink_read() does for the firmware's output.  The bring-up thread
+ * calls it.  Returns 0, or the error of the step that failed.
+ */
+int
+amdrdna_sink_read_at(
+	struct amdrdna_device *device,
+	const struct amdrdna_output_place *place,
 	struct amdrdna_sink *sink);
 
 int
