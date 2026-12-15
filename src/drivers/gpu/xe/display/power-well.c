@@ -437,6 +437,48 @@ drv_xe_de_dc_allow(
 }
 
 /*
+ * Decides what a get or a put by one holder of the "DC off" reference
+ * does.  The first holder writes the states off; the last, when a state
+ * is allowed, writes the allowed states; any other call writes nothing.
+ * A get by a holder that holds, a put by one that does not and a holder
+ * outside the list are misuse, which leaves the set as it was.
+ */
+int
+drv_xe_de_dc_decide(
+	uint32_t holders,
+	unsigned holder,
+	int get,
+	uint32_t allowed,
+	uint32_t *next)
+{
+	uint32_t bit;
+
+	/* A holder outside the list is misuse. */
+	*next = holders;
+	if (holder >= XE_DC_HOLDERS)
+		return XE_DC_MISUSE;
+	bit = 1U << holder;
+
+	/* A get: the holder holds nothing yet; the first of all switches the states off. */
+	if (get) {
+		if ((holders & bit) != 0U)
+			return XE_DC_MISUSE;
+		*next = holders | bit;
+		if (holders == 0U)
+			return XE_DC_WRITE_OFF;
+		return XE_DC_NOTHING;
+	}
+
+	/* A put: the holder holds; the last lets the allowed states in. */
+	if ((holders & bit) == 0U)
+		return XE_DC_MISUSE;
+	*next = holders & ~bit;
+	if (*next == 0U && allowed != 0U)
+		return XE_DC_WRITE_ALLOWED;
+	return XE_DC_NOTHING;
+}
+
+/*
  * Reports nonzero when the wake lock covers a register while the given
  * DC states are enabled: the registers a DC state powers down always, and
  * those the DMC touches while DC5 or DC6 is enabled.

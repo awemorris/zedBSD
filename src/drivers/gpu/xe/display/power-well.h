@@ -178,6 +178,63 @@ drv_xe_de_dc_allow(
 	uint32_t allowed);
 
 /*
+ * The holders of the "DC off" reference.  Each holds it at most once at a
+ * time: a second get by the same holder, a put by one that holds nothing
+ * and a holder outside this list are misuse, which changes nothing.
+ */
+enum xe_dc_holder {
+	/* The native display's start, until the DMC is loaded and the display ready. */
+	XE_DC_START,
+
+	/* The external outputs' start. */
+	XE_DC_OUTPUTS_START,
+
+	/* A probe of the external ports. */
+	XE_DC_PROBE,
+
+	/* An external output lit by a presentation. */
+	XE_DC_LIT,
+
+	/* A change of the CD clock. */
+	XE_DC_CDCLK,
+
+	/* The native display is gone: the DC states stay off from then on. */
+	XE_DC_GONE,
+
+	/* The number of holders. */
+	XE_DC_HOLDERS
+};
+
+/* What a get or a put of the "DC off" reference does to the enable word. */
+enum xe_dc_action {
+	/* Nothing is written. */
+	XE_DC_NOTHING,
+
+	/* The first holder: every DC state is disabled. */
+	XE_DC_WRITE_OFF,
+
+	/* The last holder went and a state is allowed: the allowed states are enabled. */
+	XE_DC_WRITE_ALLOWED,
+
+	/* The call is wrong; no state changed. */
+	XE_DC_MISUSE
+};
+
+/*
+ * Decides what a get (nonzero get) or a put by one holder does, given the
+ * set of holders (one bit each) and the states allowed once nobody holds
+ * them off.  Stores the set after the call in *next (unchanged for
+ * XE_DC_MISUSE) and returns the action.  Pure (host-tested).
+ */
+int
+drv_xe_de_dc_decide(
+	uint32_t holders,
+	unsigned holder,
+	int get,
+	uint32_t allowed,
+	uint32_t *next);
+
+/*
  * Reports nonzero when the wake lock covers a register while the given
  * DC states are enabled (host-tested).
  */
