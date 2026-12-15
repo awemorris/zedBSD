@@ -173,6 +173,14 @@ struct drv_usb_endpoint *fake_bulk_in(void);
 struct drv_usb_endpoint *fake_bulk_out(void);
 struct drv_usb_endpoint *fake_interrupt_in(void);
 
+/*
+ * Moves an endpoint of the adapter to interface 0 or 1, as a device whose
+ * descriptors put the endpoints on other interfaces than the default.  The
+ * endpoint leaves the interface it was on, and the interfaces'
+ * endpoint counts follow.
+ */
+void fake_endpoint_move(struct drv_usb_endpoint *endpoint, unsigned number);
+
 /* The device descriptor the driver reads, for the test to fill in. */
 struct drv_usb_device_descriptor *fake_device_descriptor(void);
 

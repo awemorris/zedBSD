@@ -489,6 +489,42 @@ fake_interrupt_in(void)
 	return &fake.device.endpoint[2];
 }
 
+/* Moves an endpoint to another interface of the adapter. */
+void
+fake_endpoint_move(
+	struct drv_usb_endpoint *endpoint,
+	unsigned number)
+{
+	struct drv_usb_interface *old;
+	struct drv_usb_interface *target;
+	unsigned index;
+	unsigned found;
+
+	if (number >= FAKE_INTERFACES)
+		fake_fatal("interface out of the fake's range", "fake_endpoint_move");
+
+	/* Takes the endpoint out of the interface it is on. */
+	old = endpoint->interface;
+	found = old->endpoint_count;
+	for (index = 0U; index < old->endpoint_count; index++) {
+		if (old->endpoint[index] == endpoint)
+			found = index;
+	}
+	if (found == old->endpoint_count)
+		fake_fatal("the endpoint is not on its interface", "fake_endpoint_move");
+	for (index = found; index + 1U < old->endpoint_count; index++)
+		old->endpoint[index] = old->endpoint[index + 1U];
+	old->endpoint_count--;
+	old->descriptor.endpoint_count = (uint8_t)old->endpoint_count;
+
+	/* Puts it on the other. */
+	target = &fake.device.interface[number];
+	endpoint->interface = target;
+	target->endpoint[target->endpoint_count] = endpoint;
+	target->endpoint_count++;
+	target->descriptor.endpoint_count = (uint8_t)target->endpoint_count;
+}
+
 /* The device descriptor, for the test to fill in. */
 struct drv_usb_device_descriptor *
 fake_device_descriptor(void)
