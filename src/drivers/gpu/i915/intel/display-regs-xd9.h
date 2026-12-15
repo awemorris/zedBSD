@@ -407,4 +407,19 @@
 #define I915_XD9_DISP_ARB_CTL2			0x45004U
 #define I915_XD9_IPC_ENABLE			(1U << 3)
 
+/*
+ * The PCODE mailbox's SAGV control (the system agent's voltage and clock
+ * changes, which block the display's memory reads while they happen): the
+ * mailbox, the request that stops it with the reply bit that says it is
+ * stopped, and the request that lets it run.
+ *
+ * Values referenced: Linux v6.8.12 drivers/gpu/drm/i915/i915_reg.h
+ * (GEN9_PCODE_SAGV_CONTROL, GEN9_SAGV_DISABLE, GEN9_SAGV_IS_DISABLED,
+ * GEN9_SAGV_ENABLE).
+ */
+#define I915_XD9_PCODE_SAGV_CONTROL		0x21U
+#define I915_XD9_SAGV_DISABLE			0x0U
+#define I915_XD9_SAGV_IS_DISABLED		0x1U
+#define I915_XD9_SAGV_ENABLE			0x3U
+
 #endif /* DRIVERS_GPU_I915_INTEL_DISPLAY_REGS_XD9_H */

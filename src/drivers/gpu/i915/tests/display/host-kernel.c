@@ -1358,8 +1358,10 @@ drv_i915_rpm_usage(
 
 /*
  * Stands in for drv_i915_pcode_request(): the PCODE mailbox is not modelled on the host.
+ *
+ * Weak, so a test of the SAGV control (host-gen9-sagv-test.c) links with its own record.
  */
-int
+__attribute__((weak)) int
 drv_i915_pcode_request(
 	struct mutex *sb_lock,
 	struct i915_mmio *mmio,
@@ -1386,8 +1388,10 @@ drv_i915_pcode_request(
 
 /*
  * Stands in for drv_i915_pcode_write(): the PCODE mailbox is not modelled on the host.
+ *
+ * Weak, so a test of the SAGV control (host-gen9-sagv-test.c) links with its own record.
  */
-int
+__attribute__((weak)) int
 drv_i915_pcode_write(
 	struct mutex *sb_lock,
 	struct i915_mmio *mmio,
