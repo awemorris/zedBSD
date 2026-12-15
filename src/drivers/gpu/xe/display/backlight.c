@@ -1539,3 +1539,58 @@ xe_le16(
 	/* Succeeded: the value. */
 	return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8);
 }
+
+/*
+ * ==== The sleep and the panel's power (backlight.h) ====
+ */
+
+/* Holds the light for a system sleep. */
+void
+drv_xe_backlight_sleep(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Ends the light's hold after a system sleep. */
+void
+drv_xe_backlight_wake(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Turns the light off for the panel's cold power off. */
+void
+drv_xe_backlight_dark(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Turns the light on after the panel's cold power on. */
+void
+drv_xe_backlight_light(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Reports the panel power sequencer the VBT names for the light. */
+int
+drv_xe_backlight_controller(
+	const struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return -1;
+}

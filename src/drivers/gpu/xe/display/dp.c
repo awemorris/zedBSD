@@ -29,6 +29,11 @@
 
 #include <uapi/errno.h>
 
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
+
 /*
  * The DPCD registers link training and the capabilities use: the
  * revision, the highest link rate, the lane count (TPS3 in bit 6,
@@ -335,6 +340,7 @@ drv_xe_dp_link_choose(
 			continue;
 		link->rate_khz = xe_dp_rates[index];
 		link->lanes = lanes;
+		link->rate_select = 0U;
 		return 0;
 	}
 
@@ -897,4 +903,34 @@ xe_dp_rate_of_code(
 
 	/* No rate. */
 	return 0U;
+}
+
+/* Decodes an eDP sink's capabilities with its rate table. */
+int
+drv_xe_dp_sink_parse_edp(
+	const uint8_t *caps,
+	const uint8_t *rates,
+	struct xe_dp_sink *sink)
+{
+	UNUSED_PARAMETER(caps);
+	UNUSED_PARAMETER(rates);
+	UNUSED_PARAMETER(sink);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Writes the source's OUI to an eDP sink unless it holds it. */
+int
+drv_xe_dp_source_oui(
+	const struct xe_dp_train_ops *ops,
+	void *context,
+	unsigned *written)
+{
+	UNUSED_PARAMETER(ops);
+	UNUSED_PARAMETER(context);
+	UNUSED_PARAMETER(written);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
 }

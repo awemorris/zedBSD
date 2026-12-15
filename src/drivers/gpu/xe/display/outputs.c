@@ -1724,7 +1724,7 @@ xe_outputs_light(
 
 	/* The display buffer split for two pipes, pipe A's planes kept in their half; the panel's switch does not write the first plane meanwhile. */
 	drv_xe_native_plane_hold(outputs->device);
-	error = drv_xe_pipe_dbuf_begin(outputs->de, &outputs->split);
+	error = drv_xe_pipe_dbuf_begin(outputs->de, &outputs->split, 1);
 	drv_xe_native_plane_release(outputs->device);
 	if (error != 0)
 		goto fail;
@@ -2672,4 +2672,93 @@ xe_outputs_ddc_edid(
 
 	/* Succeeded or not, the transfer's answer. */
 	return drv_xe_gmbus_edid_block(output->outputs->de, output->port->ddc_pin, block, bytes);
+}
+
+/*
+ * ==== The sleep and the runtime sleep (outputs.h) ====
+ */
+
+/* Holds the outputs' mutex for the native display. */
+void
+drv_xe_outputs_lock(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Lets the outputs' mutex go. */
+void
+drv_xe_outputs_unlock(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Rests the external outputs for a system sleep. */
+void
+drv_xe_outputs_sleep(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Wakes the external outputs after a system sleep. */
+int
+drv_xe_outputs_wake(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Turns every lit external output off. */
+int
+drv_xe_outputs_dark_all(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Polls every port twice in one call. */
+int
+drv_xe_outputs_poll_once(
+	struct xe_outputs *outputs,
+	int *changed)
+{
+	UNUSED_PARAMETER(outputs);
+	UNUSED_PARAMETER(changed);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Parks the display for the runtime sleep. */
+void
+drv_xe_display_runtime_park(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Unparks the display after the runtime sleep. */
+void
+drv_xe_display_runtime_unpark(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
 }

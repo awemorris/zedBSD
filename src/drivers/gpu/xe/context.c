@@ -1795,3 +1795,40 @@ xe_context_unlink_locked(
 		}
 	}
 }
+
+/*
+ * ==== The sleep ====
+ */
+
+/* Stops a GT's submission for a sleep and waits for its work to end. */
+int
+drv_xe_submission_quiesce(
+	struct xe_gt *gt,
+	uint32_t timeout_ms)
+{
+	UNUSED_PARAMETER(gt);
+	UNUSED_PARAMETER(timeout_ms);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Makes a quiesced GT's contexts forgotten by the GuC. */
+void
+drv_xe_submission_forget(
+	struct xe_gt *gt)
+{
+	UNUSED_PARAMETER(gt);
+
+	/* XXX unimplemented. */
+}
+
+/* Ends a GT's sleep. */
+void
+drv_xe_submission_wake(
+	struct xe_gt *gt)
+{
+	UNUSED_PARAMETER(gt);
+
+	/* XXX unimplemented. */
+}

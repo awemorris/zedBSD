@@ -49,6 +49,11 @@
 
 #include <uapi/errno.h>
 
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
+
 /*
  * The registers: the control (bits 25 the memory bus clock from the PLL,
  * 21:19 the pipe the CD2X clock follows, 23:22 the divider), the squash
@@ -1112,4 +1117,57 @@ xe_cdclk_stage_valid(
 	if (stage->vco_khz != row->ratio * XE_CD_REFERENCE_KHZ)
 		return 0;
 	return 1;
+}
+
+/*
+ * ==== The display core's sleep (cdclk.h) ====
+ */
+
+/* Stops the CD clock for the display core's power down. */
+int
+drv_xe_cdclk_off(
+	struct xe_de *de,
+	struct xe_cdclk *cdclk)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(cdclk);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Starts the CD clock at the table's lowest row for the display core's power up. */
+int
+drv_xe_cdclk_on(
+	struct xe_de *de,
+	struct xe_cdclk *cdclk)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(cdclk);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Writes the memory bus clock ratio again for the present clock. */
+void
+drv_xe_cdclk_ratio_update(
+	struct xe_de *de,
+	const struct xe_cdclk *cdclk)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(cdclk);
+
+	/* XXX unimplemented. */
+}
+
+/* Reports the index of a clock's row in the table. */
+unsigned
+drv_xe_cdclk_row_of(
+	uint32_t khz)
+{
+	UNUSED_PARAMETER(khz);
+
+	/* XXX unimplemented. */
+	return 0U;
 }

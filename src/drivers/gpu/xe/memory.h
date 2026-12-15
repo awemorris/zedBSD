@@ -102,6 +102,28 @@ struct xe_range {
 };
 
 /*
+ * What one used run of the GGTT maps, kept for drv_xe_ggtt_restore() to
+ * write the run's entries back after the table was lost (a sleep).
+ *
+ * The run starts at ggtt_address and is bytes long (whole pages); its
+ * pages map address onward, page after page: a bus address of system
+ * memory, or with device_memory an offset from the stolen base (a
+ * firmware plane's run of stolen pages), each with pat_index.  A GGTT
+ * range may hold several records (a firmware plane's range is kept as
+ * the runs its entries name).  The records hang from the device's memory
+ * in a list (next), allocated by the bind and freed by the unbind, under
+ * the GGTT lock.
+ */
+struct xe_ggtt_binding {
+	struct xe_ggtt_binding *next;
+	uint64_t ggtt_address;
+	uint64_t address;
+	uint64_t bytes;
+	unsigned pat_index;
+	unsigned device_memory;
+};
+
+/*
  * The used ranges of one address space (the GGTT, or the stolen memory),
  * kept sorted and apart.
  *

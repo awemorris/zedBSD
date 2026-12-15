@@ -579,3 +579,18 @@ xe_irq_block_reset(
 	drv_xe_mmio_write32(mmio, block + XE_BLOCK_IDENTITY, 0xffffffffU);
 	(void)drv_xe_mmio_read32(mmio, block + XE_BLOCK_IDENTITY);
 }
+
+/*
+ * ==== The sleep ====
+ */
+
+/* Turns the interrupt masks and enables back on after a sleep. */
+int
+drv_xe_irq_rearm(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}

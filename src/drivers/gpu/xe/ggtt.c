@@ -558,3 +558,29 @@ xe_ggtt_scratch_range(
 	for (address = first; address < end; address += XE_PAGE_BYTES)
 		xe_ggtt_write_entry(device, address, device->memory.scratch_entry);
 }
+
+/*
+ * ==== The sleep ====
+ */
+
+/* Stops the GGTT's table from being written before a sleep. */
+int
+drv_xe_ggtt_park(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Writes the whole GGTT table back from the records. */
+int
+drv_xe_ggtt_restore(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}

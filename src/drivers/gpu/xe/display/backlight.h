@@ -85,6 +85,73 @@ drv_xe_backlight_power(
 	int on);
 
 /*
+ * ==== The sleep and the panel's power (the native display calls these) ====
+ */
+
+/*
+ * Holds the light for a system sleep: under the backlight's mutex the
+ * light's hold (XE_HOLD_LIGHT) is set, so a request of the sysctl or of
+ * drv_xe_backlight_power() is recorded only.  The light is already off
+ * (the panel's cold power off turned it off).  Without the light nothing
+ * is done.  May sleep.
+ */
+void
+drv_xe_backlight_sleep(
+	struct xe_device *device);
+
+/*
+ * Ends the light's hold after a system sleep, under the backlight's mutex.
+ * When the panel is lit (drv_xe_native_lit() 1) the light comes on as
+ * drv_xe_backlight_light() lights it, at the recorded brightness, and the
+ * power off hold of the light is cleared; when it is not (whatever the
+ * panel's wanted power), the light stays off and the power off hold of
+ * the light is set.  Then the sleep's hold is cleared.  Without the light
+ * nothing is done.  May sleep.
+ */
+void
+drv_xe_backlight_wake(
+	struct xe_device *device);
+
+/*
+ * Turns the light off for the panel's cold power off, under the
+ * backlight's mutex: the power off hold of the light set, the panel's
+ * BLC enable cleared and T9 waited for (drv_xe_native_pps_light(device,
+ * 0)), then the brightness 0 and the TCON control over AUX.  It writes the
+ * hardware even while the sleep's hold is set.  The brightness asked is
+ * kept.  Without the light nothing is done.  May sleep.
+ */
+void
+drv_xe_backlight_dark(
+	struct xe_device *device);
+
+/*
+ * Turns the light on after the panel's cold power on, under the
+ * backlight's mutex: nothing when the panel is not lit
+ * (drv_xe_native_lit() 0); else the source OUI's 30 ms waited for
+ * (drv_xe_native_oui_wait()), the TCON control and the brightness over
+ * AUX (the OUI is not checked again), the panel's BLC enable after T8
+ * (drv_xe_native_pps_light(device, 1)), and the power off hold of the
+ * light cleared.  The panel's power control is never written here.
+ * Without the light nothing is done.  May sleep.
+ *
+ * Value referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp_aux_backlight.c (the source OUI's
+ * wait before the Intel HDR TCON is written, 30 ms by default).
+ */
+void
+drv_xe_backlight_light(
+	struct xe_device *device);
+
+/*
+ * Reports the panel power sequencer the VBT names for the light's
+ * controller (0 or 1), or -1 when the VBT names none or the light is not
+ * offered.  Takes no lock (a value set at the start).
+ */
+int
+drv_xe_backlight_controller(
+	const struct xe_device *device);
+
+/*
  * Reads the physical size of the panel the firmware's pipe shows from its
  * EDID over the eDP AUX channel of the port that pipe's transcoder drives.
  * Returns 0 with the size in millimetres, or the reason it is not known

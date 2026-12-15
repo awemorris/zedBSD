@@ -29,6 +29,11 @@
 #include <uapi/errno.h>
 #include <stddef.h>
 
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
+
 /* An inclusive range of display registers the wake lock covers. */
 struct xe_de_range {
 	uint32_t first;
@@ -863,4 +868,110 @@ xe_de_dc_write(
 	power->dc_enabled = value & XE_DE_DC_MASK;
 
 	spin_unlock_irqrestore(&power->lock, enabled);
+}
+
+/*
+ * ==== The display core's sleep (power-well.h) ====
+ */
+
+/* Turns one power well on through the driver's request. */
+int
+drv_xe_de_well_on(
+	struct xe_de *de,
+	unsigned well)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(well);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Turns one power well off through the driver's request. */
+int
+drv_xe_de_well_off(
+	struct xe_de *de,
+	unsigned well)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(well);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Moves the wells the BIOS requests to the driver's request. */
+void
+drv_xe_de_wells_sync(
+	struct xe_de *de)
+{
+	UNUSED_PARAMETER(de);
+
+	/* XXX unimplemented. */
+}
+
+/* Enters DC9. */
+int
+drv_xe_de_enter_dc9(
+	struct xe_de *de)
+{
+	UNUSED_PARAMETER(de);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Leaves DC9. */
+int
+drv_xe_de_leave_dc9(
+	struct xe_de *de)
+{
+	UNUSED_PARAMETER(de);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* The display core's power down before the CD clock stops. */
+int
+drv_xe_de_core_down_a(
+	struct xe_de *de)
+{
+	UNUSED_PARAMETER(de);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* The display core's power down after the CD clock stopped. */
+int
+drv_xe_de_core_down_b(
+	struct xe_de *de)
+{
+	UNUSED_PARAMETER(de);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* The display core's power up before the CD clock starts. */
+int
+drv_xe_de_core_up_a(
+	struct xe_de *de)
+{
+	UNUSED_PARAMETER(de);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* The display core's power up after the CD clock started. */
+int
+drv_xe_de_core_up_b(
+	struct xe_de *de)
+{
+	UNUSED_PARAMETER(de);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
 }

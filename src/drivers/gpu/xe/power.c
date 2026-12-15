@@ -523,3 +523,17 @@ xe_telemetry_read(
 	/* Succeeded: the entry is filled. */
 	return 0;
 }
+
+/*
+ * ==== The sleep ====
+ */
+
+/* Forgets the raw sleep count the residency was last read from. */
+void
+drv_xe_power_forget_residency(
+	struct xe_gt *gt)
+{
+	UNUSED_PARAMETER(gt);
+
+	/* XXX unimplemented. */
+}

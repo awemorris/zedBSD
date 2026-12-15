@@ -883,3 +883,13 @@ xe_cursor_buffer_word(
 	/* Succeeded: the first and the last block. */
 	return (start & XE_DE_BUFFER_START_MASK) | (((end - 1U) << XE_DE_BUFFER_END_SHIFT) & XE_DE_BUFFER_END_MASK);
 }
+
+/* Writes the cursor plane again after the panel's power came back. */
+void
+drv_xe_cursor_restore(
+	struct xe_cursor *cursor)
+{
+	UNUSED_PARAMETER(cursor);
+
+	/* XXX unimplemented. */
+}

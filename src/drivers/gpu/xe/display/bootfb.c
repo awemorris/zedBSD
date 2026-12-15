@@ -2349,3 +2349,28 @@ xe_bootfb_clock_locked(
 	/* Succeeded: the count is current. */
 	return count;
 }
+
+/*
+ * ==== The sleep (bootfb.h) ====
+ */
+
+/* Rests the panel's display for a system sleep. */
+void
+drv_xe_bootfb_sleep(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Wakes the panel's display after a system sleep. */
+int
+drv_xe_bootfb_wake(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}

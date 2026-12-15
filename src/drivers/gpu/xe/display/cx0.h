@@ -67,11 +67,17 @@ struct xe_c20_pll {
 	uint16_t mpll[11];
 };
 
-/* A PHY's PLL settings for one link: C10 or C20. */
+/*
+ * A PHY's PLL settings for one link: C10 or C20, and whether the port's
+ * clock is spread (ssc nonzero: the enable sets the port clock control's
+ * spread spectrum bit of the PLL the link uses; drv_xe_cx0_pll_find()
+ * leaves it 0, the panel's cold light sets what the takeover read).
+ */
 struct xe_cx0_pll {
 	unsigned c10;
 	unsigned signal;
 	uint32_t clock_khz;
+	unsigned ssc;
 	struct xe_c10_pll c10_pll;
 	struct xe_c20_pll c20_pll;
 };
@@ -176,6 +182,27 @@ drv_xe_cx0_levels(
 	const struct xe_cx0_pll *pll,
 	const uint8_t *lane_set,
 	unsigned lanes);
+
+/*
+ * Reads a C10 PHY's PLL as it runs (the takeover keeps it for the panel's
+ * cold light): the message bus access of lane 0 asked for in its
+ * VDR_CONTROL (a read-modify-write), then the twenty PLL bytes, the
+ * transmitter and the common byte read from lane 0 whatever the lane
+ * reversal.  Writes nothing else.  pll->clock_khz is left 0.
+ *
+ * Input: phy made by drv_xe_cx0_init() for a C10 port; pll not NULL.
+ *
+ * Returns 0, or the message bus's error (pll is then partly written and
+ * must not be used).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cx0_phy.c
+ * (intel_c10pll_readout_hw_state()).
+ */
+int
+drv_xe_cx0_c10_readout(
+	struct xe_cx0 *phy,
+	struct xe_c10_pll *pll);
 
 /*
  * ==== The arithmetic (host-tested) ====
