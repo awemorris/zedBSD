@@ -71,6 +71,10 @@ enum zbl_uefi_kern_config_result {
  * selected_uuid is a bounded, NUL-terminated canonical FAT volume serial in
  * XXXX-XXXX form.  kernel_path has no leading slash on successful return.
  * The result object is cleared on every failure when it is non-NULL.
+ *
+ * error_line may be NULL.  Otherwise it receives the 1-based number of the
+ * line that failed, or 0 on success and for a failure that belongs to no
+ * line (a missing kernel= line, a bad argument, a file too long).
  */
 enum zbl_uefi_kern_config_result
 zbl_uefi_kern_config_parse(
@@ -78,7 +82,8 @@ zbl_uefi_kern_config_parse(
 	const void *source,
 	size_t source_size,
 	const char *selected_uuid,
-	size_t selected_uuid_capacity);
+	size_t selected_uuid_capacity,
+	unsigned *error_line);
 
 const char *
 zbl_uefi_kern_config_result_name(

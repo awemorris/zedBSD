@@ -39,6 +39,7 @@ struct parameter_builder {
 };
 
 static void configuration_zero(struct zbl_uefi_kern_config *configuration);
+static void error_line_set(unsigned *error_line, unsigned line);
 static int text_matches(const unsigned char *text, size_t length, const char *candidate);
 static int text_starts_with(const unsigned char *text, size_t length, const char *prefix);
 static int unsupported_syntax(unsigned char byte);
@@ -66,6 +67,9 @@ static void record_finish(struct kern_boot_parameter_record *record, size_t leng
  * The first pass validates every line and takes the one kernel= line; the
  * second assembles the other lines into the parameter text, supplying boot0=
  * from the selected volume when the file names none.
+ *
+ * error_line, when not NULL, receives the file's line that failed (1 is the
+ * first line) or 0 when the failure belongs to no line.
  */
 enum zbl_uefi_kern_config_result
 zbl_uefi_kern_config_parse(
@@ -73,7 +77,8 @@ zbl_uefi_kern_config_parse(
 	const void *source,
 	size_t source_size,
 	const char *selected_uuid,
-	size_t selected_uuid_capacity)
+	size_t selected_uuid_capacity,
+	unsigned *error_line)
 {
 	const unsigned char *bytes;
 	struct line_iterator iterator;
@@ -90,6 +95,9 @@ zbl_uefi_kern_config_parse(
 	bytes = (const unsigned char *)source;
 	have_kernel = 0;
 	have_boot0 = 0;
+
+	/* No failing line is known until a line fails. */
+	error_line_set(error_line, 0U);
 
 	/* Refuses a call with no result object. */
 	if (configuration == NULL)
@@ -120,6 +128,7 @@ zbl_uefi_kern_config_parse(
 		/* Reads the next line; a bad line fails the whole file. */
 		result = next_line(&iterator, &line);
 		if (result != ZBL_UEFI_KERN_CONFIG_OK) {
+			error_line_set(error_line, iterator.count);
 			configuration_zero(configuration);
 			return result;
 		}
@@ -137,6 +146,7 @@ zbl_uefi_kern_config_parse(
 		if (is_kernel) {
 			/* Refuses a second kernel= line. */
 			if (have_kernel) {
+				error_line_set(error_line, iterator.count);
 				configuration_zero(configuration);
 				return ZBL_UEFI_KERN_CONFIG_DUPLICATE_KERNEL;
 			}
@@ -146,6 +156,7 @@ zbl_uefi_kern_config_parse(
 						  line.text + line.equal + 1U,
 						  line.length - line.equal - 1U);
 			if (result != ZBL_UEFI_KERN_CONFIG_OK) {
+				error_line_set(error_line, iterator.count);
 				configuration_zero(configuration);
 				return result;
 			}
@@ -184,6 +195,7 @@ zbl_uefi_kern_config_parse(
 		/* Reads the next line again. */
 		result = next_line(&iterator, &line);
 		if (result != ZBL_UEFI_KERN_CONFIG_OK) {
+			error_line_set(error_line, iterator.count);
 			configuration_zero(configuration);
 			return result;
 		}
@@ -204,6 +216,7 @@ zbl_uefi_kern_config_parse(
 		/* Appends the line as a parameter. */
 		result = builder_line(&builder, &line);
 		if (result != ZBL_UEFI_KERN_CONFIG_OK) {
+			error_line_set(error_line, iterator.count);
 			configuration_zero(configuration);
 			return result;
 		}
@@ -274,6 +287,20 @@ configuration_zero(
 	bytes = (unsigned char *)configuration;
 	for (index = 0U; index < sizeof(*configuration); index++)
 		bytes[index] = 0U;
+}
+
+/* Reports the failing line to a caller that asked for it. */
+static void
+error_line_set(
+	unsigned *error_line,
+	unsigned line)
+{
+	/* A caller that does not want the line gives none. */
+	if (error_line == NULL)
+		return;
+
+	/* Hands the line over: 1 is the file's first line, 0 means no line. */
+	*error_line = line;
 }
 
 /* Reports whether a text is exactly the given string. */

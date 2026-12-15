@@ -962,6 +962,9 @@ load_kern_configuration:
 3:
 	.code16gcc
 	/* LLVM IAS does not apply .code16gcc to immediate pushes. */
+	/* The failing-line pointer is NULL: the BIOS loader has no use for the line. */
+	.byte 0x66, 0x68
+	.long 0
 	.byte 0x66, 0x68
 	.long 10
 	mov eax, offset boot_uuid_text
@@ -972,7 +975,7 @@ load_kern_configuration:
 	mov eax, offset bios_configuration
 	push eax
 	call zbl_uefi_kern_config_parse
-	add esp, 20
+	add esp, 24
 	.code16
 	test eax, eax
 	jnz fatal_config

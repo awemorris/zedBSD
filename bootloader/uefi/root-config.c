@@ -11,6 +11,9 @@
  * Only the UEFI loader reads a root partition; the BIOS loaders and the
  * shared parser go on refusing a path with a colon, so a rootpart: line
  * stops them as any other invalid path does.
+ *
+ * It also words the report of a rejected configuration file, which the
+ * loader shows before it goes on to zedbsd.cfg or stops.
  */
 
 #include "root-config.h"
@@ -33,6 +36,8 @@
 static int starts_with(const uint8_t *text, size_t length, const char *prefix, size_t prefix_length);
 static int hex_value(uint8_t character);
 static int guid_parse(const uint8_t *text, size_t length, uint8_t guid[16]);
+static void rejection_append(char *text, size_t capacity, size_t *used, const char *string);
+static void rejection_append_number(char *text, size_t capacity, size_t *used, unsigned number);
 
 /*
  * Copies zedbsd.cfg without the rootpart: prefixes and reports the root.
@@ -196,6 +201,105 @@ zbl_uefi_root_config_result_name(
 		return "bad rootpart PARTUUID";
 	default:
 		return "unknown";
+	}
+}
+
+/* Describes a rejected configuration file for the console and the wait after it. */
+void
+zbl_uefi_config_rejection_describe(
+	struct zbl_uefi_config_rejection *rejection,
+	enum zbl_uefi_config_file file,
+	const char *reason,
+	unsigned line)
+{
+	size_t used;
+	int once;
+
+	/* Starts with an empty text and no wait. */
+	if (rejection == 0)
+		return;
+	used = 0U;
+	rejection->text[0] = '\0';
+	rejection->hold_seconds = 0U;
+
+	/* Names the file, the reason and, when a line is to blame, the line. */
+	once = (file == ZBL_UEFI_CONFIG_FILE_ZEDONCE);
+	if (once)
+		rejection_append(rejection->text, sizeof(rejection->text), &used, "zedonce.cfg rejected: ");
+	else
+		rejection_append(rejection->text, sizeof(rejection->text), &used, "zedbsd.cfg rejected: ");
+	if (reason == 0)
+		reason = "unknown";
+	rejection_append(rejection->text, sizeof(rejection->text), &used, reason);
+	if (line != 0U) {
+		rejection_append(rejection->text, sizeof(rejection->text), &used, " (line ");
+		rejection_append_number(rejection->text, sizeof(rejection->text), &used, line);
+		rejection_append(rejection->text, sizeof(rejection->text), &used, ")");
+	}
+	rejection_append(rejection->text, sizeof(rejection->text), &used, "\n");
+
+	/* zedbsd.cfg's rejection stops the boot, so nothing is held. */
+	if (!once)
+		return;
+
+	/* Tells what the one-time file accepts, since the usual mistake is a blank in a line. */
+	rejection_append(rejection->text,
+			 sizeof(rejection->text),
+			 &used,
+			 "zedonce.cfg: one parameter per line; no blank, tab, # ; quote or backslash\n");
+
+	/* The loader goes on to zedbsd.cfg, so the screen is held for the reader. */
+	rejection->hold_seconds = ZBL_UEFI_CONFIG_ONCE_HOLD_SECONDS;
+}
+
+/* Appends a string to the rejection's text, cutting what does not fit. */
+static void
+rejection_append(
+	char *text,
+	size_t capacity,
+	size_t *used,
+	const char *string)
+{
+	size_t index;
+
+	/* Copies each byte while a byte and the terminating NUL still fit. */
+	for (index = 0U; string[index] != '\0'; index++) {
+		if (*used + 1U >= capacity)
+			break;
+		text[*used] = string[index];
+		(*used)++;
+	}
+
+	/* Keeps the text terminated. */
+	text[*used] = '\0';
+}
+
+/* Appends an unsigned number in decimal to the rejection's text. */
+static void
+rejection_append_number(
+	char *text,
+	size_t capacity,
+	size_t *used,
+	unsigned number)
+{
+	char digits[12];
+	unsigned count;
+	char one[2];
+
+	/* Takes the digits from the lowest, so they come out reversed. */
+	count = 0U;
+	do {
+		digits[count] = (char)('0' + (number % 10U));
+		count++;
+		number /= 10U;
+	} while (number != 0U);
+
+	/* Appends them from the highest. */
+	one[1] = '\0';
+	while (count != 0U) {
+		count--;
+		one[0] = digits[count];
+		rejection_append(text, capacity, used, one);
 	}
 }
 

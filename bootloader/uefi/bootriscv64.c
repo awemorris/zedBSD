@@ -758,7 +758,8 @@ load_configuration(
 					    config_buffer,
 					    (size_t)size,
 					    context->volume_uuid,
-					    sizeof(context->volume_uuid));
+					    sizeof(context->volume_uuid),
+					    0);
 	if (result != ZBL_UEFI_KERN_CONFIG_OK) {
 		console_ascii(context, "zedbsd.cfg rejected: ");
 		console_ascii(context, zbl_uefi_kern_config_result_name(result));
