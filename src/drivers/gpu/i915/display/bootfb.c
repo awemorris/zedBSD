@@ -1019,8 +1019,6 @@ i915_bootfb_present(
 	int flipped;
 	int flip_failed;
 	int external;
-	int mode_changed;
-	uint32_t new_w;
 	int error;
 
 	owner_device = device;
@@ -1054,8 +1052,6 @@ i915_bootfb_present(
 
 	/* Flips the frame onto the firmware's plane (switching scaler mode if requested). */
 	flipped = 0;
-	mode_changed = 0;
-	new_w = 0U;
 	error = 0;
 	if (bootfb->flip) {
 		uint32_t active_w;
@@ -1067,10 +1063,7 @@ i915_bootfb_present(
 		    request->width > 0U && request->height > 0U &&
 		    request->width <= bootfb->width && request->height <= bootfb->height &&
 		    (request->width * 4U) % 64U == 0U) {
-			if (drv_i915_xd9_panel_set_mode(owner_device, request->width, request->height) == 0) {
-				mode_changed = 1;
-				new_w = request->width;
-			}
+			(void)drv_i915_xd9_panel_set_mode(owner_device, request->width, request->height);
 		}
 		error = drv_i915_xd9_flip_present(owner_device, session, object, request);
 		if (error == 0)
@@ -1117,9 +1110,6 @@ i915_bootfb_present(
 		i915_bootfb_time(gpu_ns, cpu_ns, copy_width, copy_height);
 
 	mutex_unlock(&rd->mutex);
-
-	if (mode_changed)
-		(void)drv_i915_xd9_node_panel_replan(new_w);
 
 	/* Succeeded: the frame is on the screen, or its flip is armed. */
 	return 0;

@@ -209,4 +209,7 @@ i915_host_outputs(void)
 	i915_host_check(error == ENOSPC && !outputs.output[1].lit, "light C: no pipe left");
 	error = drv_i915_xd9_outputs_light(&outputs, 0U, 0x01000000U, 120U, 0);
 	i915_host_check(error == EBUSY, "light B twice: busy");
+
+	/* The panel's plan keeps the native width through every light and darken: nothing re-plans it for a mode. */
+	i915_host_check(outputs.panel.hdisplay == 1920U, "panel's plan width stays native");
 }

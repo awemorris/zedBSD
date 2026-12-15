@@ -859,9 +859,15 @@ drv_i915_xd9_flip_frame_count(
 
 /*
  * Describes the flipped panel for the external outputs (xd9-outputs.c):
- * its pipe, DDI and DPLL, its plane's width, and its line total and
+ * its pipe, DDI and DPLL, its pipe's width, and its line total and
  * pixel clock, which its watermarks are computed from.  Returns 0, or
  * ENOENT when the flips are not used or the pixel clock was not measured.
+ *
+ * The width is the native one whatever the active mode: the eDP
+ * transcoder keeps the native timing and the pipe scaler's enlargement
+ * adds no pixel rate, so the display buffer and the watermarks computed
+ * for the native width also suffice for a smaller plane, and a change of
+ * mode needs no new plan.
  */
 int
 drv_i915_xd9_flip_panel(
@@ -881,7 +887,7 @@ drv_i915_xd9_flip_panel(
 	panel->pipe = flip->readout.pipe;
 	panel->ddi = flip->readout.port;
 	panel->dpll = flip->readout.dpll;
-	panel->hdisplay = flip->active_width;
+	panel->hdisplay = flip->native_width;
 	panel->htotal = flip->readout.htotal;
 	panel->pixel_khz = flip->readout.pixel_khz;
 	return 0;
