@@ -66,3 +66,13 @@ CONFIG_MT792X_TEST_FATAL ?= n
 ifneq ($(filter y,$(CONFIG_MT792X_TEST_FATAL)),)
 KERN_CPPFLAGS += -DCONFIG_MT792X_TEST_FATAL=1
 endif
+
+# [Kernel Test] thermal injection (/dev/thermal-inject)
+ifneq ($(filter y,$(CONFIG_THERMAL_TEST_INJECT)),)
+KERN_CPPFLAGS += -DCONFIG_THERMAL_TEST_INJECT=1
+endif
+
+# [Kernel Test] x86_64 local APIC in x2APIC mode
+ifneq ($(filter y,$(CONFIG_X86_64_LAPIC_FORCE_X2APIC)),)
+KERN_CPPFLAGS += -DCONFIG_X86_64_LAPIC_FORCE_X2APIC=1
+endif
