@@ -45,7 +45,6 @@
 #include "kern/sysctl.h"
 #include "kern/thermal.h"
 #include "kern/thread.h"
-#include "kern/thread_private.h"
 
 /*
  * The fixed kernel heap.  A small allocation that does not fit falls back

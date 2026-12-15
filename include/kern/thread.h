@@ -269,6 +269,14 @@ thread_prepare_secondaries(
 void
 thread_attach_secondaries(void);
 
+/*
+ * Makes the current machine-layer task of a secondary CPU its idle thread.
+ * Called once on that CPU as it comes up.
+ */
+void
+thread_init_secondary(
+	kern_cpu_id_t cpu);
+
 void
 thread_start(
 	struct thread *thread);

@@ -30,7 +30,7 @@
 void process_timer_cleanup(struct process *);
 #endif
 #include "kern/thread.h"
-#include "kern/thread_private.h"
+#include "thread_private.h"
 #include "kern/tty.h"
 #include "kern/vmspace.h"
 #include "kern/filedesc.h"
