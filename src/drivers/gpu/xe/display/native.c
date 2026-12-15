@@ -262,10 +262,10 @@
 #define XE_NATIVE_PPS_COUNT		2U
 #define XE_NATIVE_PPS_POWER_ON		0x00000001U
 #define XE_NATIVE_PPS_FORCE_VDD		0x00000008U
-#define XE_NATIVE_PORT_CLOCK		0x640e0U
-#define XE_NATIVE_PORT_BUF		0x64004U
 #define XE_NATIVE_PORT_BUFS		3U
 #define XE_NATIVE_PORT_REVERSAL		0x00010000U
+#define XE_NATIVE_PORT_WIDTH_SHIFT	1U
+#define XE_NATIVE_PORT_WIDTH_FOUR	3U
 #define XE_NATIVE_PORT_SSC_PLLB		0x00000001U
 #define XE_NATIVE_DDI_BUF		0x64000U
 #define XE_NATIVE_DDI_VALFREQ		0x64030U
@@ -378,6 +378,7 @@
 #define XE_NATIVE_HALF_BLOCKS		2048U
 #define XE_NATIVE_TRANS_START_US	100000U
 #define XE_NATIVE_US_PER_MS		1000U
+#define XE_NATIVE_SINK_WAKE_MS		300U
 
 /* The bit of an AUX channel's control that asks for its power, and the DPCD the panel's sink is read at. */
 #define XE_NATIVE_AUX_POWER_REQUEST	0x00080000U
@@ -770,6 +771,8 @@ static uint32_t xe_native_sink_clock(const struct xe_native *native);
 static int xe_native_on_pll(struct xe_native *native, struct xe_native_link *link);
 static void xe_native_on_undo(struct xe_native *native, int pll_tried);
 static void xe_native_on_sink(struct xe_native *native, struct xe_native_link *link);
+static uint32_t xe_native_port_buffer(const struct xe_native *native, unsigned lanes);
+static void xe_native_sink_wake(struct xe_native_link *link);
 static int xe_native_on_link(struct xe_native *native, struct xe_native_link *link);
 static void xe_native_on_timing(struct xe_native *native);
 static void xe_native_on_scalers(struct xe_native *native);
@@ -3876,9 +3879,9 @@ xe_native_read_more(
 
 	/* The pipe DMC's control, the port's clock, the PHY's buffer controls (the lane reversal and the width in the first), the DDI's buffer and clock valid frequency, and the transcoder's ALPM control. */
 	firmware->pipedmc = drv_xe_de_read(de, XE_NATIVE_PIPEDMC_CONTROL + firmware->pipe * XE_NATIVE_PIPEDMC_STRIDE);
-	firmware->port_clock = drv_xe_de_read(de, XE_NATIVE_PORT_CLOCK);
+	firmware->port_clock = drv_xe_de_read(de, drv_xe_cx0_register(XE_PORT_A, XE_CX0_REGISTER_CLOCK));
 	for (index = 0U; index < XE_NATIVE_PORT_BUFS; index++)
-		firmware->port_buf[index] = drv_xe_de_read(de, XE_NATIVE_PORT_BUF + index * 4U);
+		firmware->port_buf[index] = drv_xe_de_read(de, drv_xe_cx0_register(XE_PORT_A, XE_CX0_REGISTER_BUF_CTL1 + index));
 	firmware->ddi_buf = drv_xe_de_read(de, XE_NATIVE_DDI_BUF);
 	firmware->ddi_valfreq = drv_xe_de_read(de, XE_NATIVE_DDI_VALFREQ);
 	firmware->alpm = drv_xe_de_read(de, XE_NATIVE_ALPM + firmware->pipe * XE_DE_PLANE_PIPE_STRIDE);
@@ -7668,6 +7671,47 @@ xe_native_link_delay(
 }
 
 /*
+ * Waits for the sink to answer the AUX channel: reads its first DPCD byte
+ * every millisecond for as long as the channel times out, up to
+ * XE_NATIVE_SINK_WAKE_MS (the panel's power on delay, T3 of eDP, is at
+ * most 200 ms; the controller answers the AUX only after it).  Any other
+ * answer, the sink's own or a failure that is not a time out, ends the
+ * wait: the transfers after it report what they find.  A sink that stays
+ * silent is logged and the light goes on.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/display/drm_dp_helper.c (drm_dp_dpcd_access(): the
+ * transfer tried again for as long as the sink times out).
+ */
+static void
+xe_native_sink_wake(
+	struct xe_native_link *link)
+{
+	uint64_t deadline;
+	uint64_t now;
+	uint8_t byte;
+	int error;
+
+	deadline = sched_ticks() + kern_ms_to_ticks(XE_NATIVE_SINK_WAKE_MS);
+	for (;;) {
+		/* Any answer but a time out ends the wait. */
+		error = xe_native_link_dpcd(link, 0, XE_NATIVE_DPCD_CAPS, &byte, 1U);
+		if (error != ETIMEDOUT)
+			return;
+
+		/* The time ran out. */
+		now = sched_ticks();
+		if (now >= deadline) {
+			kern_logf("xe: display: the sink did not answer the AUX channel in %u ms\n", XE_NATIVE_SINK_WAKE_MS);
+			return;
+		}
+
+		/* Sleeps a millisecond before reading again. */
+		sched_sleep(now + kern_ms_to_ticks(XE_NATIVE_POLL_MS));
+	}
+}
+
+/*
  * Wakes the sink and tells it what the firmware had told it: the source's
  * OUI first (the time it was written at is kept for the wait before the
  * light, which is not made here), then its power state D0, then its ALPM
@@ -7686,6 +7730,9 @@ xe_native_on_sink(
 	uint8_t alpm;
 	unsigned written;
 	int error;
+
+	/* The panel's controller answers the AUX channel some time after its power came on. */
+	xe_native_sink_wake(link);
 
 	/* The OUI, written unless the sink holds it; the time of a write starts the wait before the light. */
 	written = 0U;
@@ -7715,6 +7762,39 @@ xe_native_on_sink(
 	/* The transcoder's own ALPM control, only when the firmware had it enabled. */
 	if ((native->firmware.alpm & XE_NATIVE_ALPM_ENABLE) != 0U)
 		drv_xe_de_write(&native->de, XE_NATIVE_ALPM, native->firmware.alpm);
+}
+
+/*
+ * Reports the word of port A's PHY buffer control for a link of a number
+ * of lanes: the width field of the lanes (one 0, two 1, four 3) and the
+ * lane reversal the firmware had.  The data width is the field's 0, 10
+ * bits.  The word is made as drv_xe_pipe_buffer_on() makes it, not copied
+ * from the firmware's, whose width the firmware may have set for another
+ * lane count.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_ddi.c (mtl_port_buf_ctl_program()).
+ */
+static uint32_t
+xe_native_port_buffer(
+	const struct xe_native *native,
+	unsigned lanes)
+{
+	uint32_t width;
+	uint32_t word;
+
+	/* The lanes: one 0, two 1, four 3. */
+	width = lanes - 1U;
+	if (lanes >= 3U)
+		width = XE_NATIVE_PORT_WIDTH_FOUR;
+	word = width << XE_NATIVE_PORT_WIDTH_SHIFT;
+
+	/* The reversal as the takeover read it from the buffer control. */
+	if ((native->firmware.port_buf[0] & XE_NATIVE_PORT_REVERSAL) != 0U)
+		word |= XE_NATIVE_PORT_REVERSAL;
+
+	/* Succeeded: the word. */
+	return word;
 }
 
 /*
@@ -7786,7 +7866,7 @@ xe_native_on_link(
 	error = drv_xe_cx0_levels(&link->phy, &link->pll, lane_set, plan.lanes);
 	if (error != 0)
 		return error;
-	error = drv_xe_pipe_ddi_buffer_on(&native->de, XE_PORT_A, native->firmware.port_buf[0], native->firmware.ddi_buf);
+	error = drv_xe_pipe_ddi_buffer_on(&native->de, XE_PORT_A, xe_native_port_buffer(native, plan.lanes), native->firmware.ddi_buf);
 	if (error != 0)
 		return error;
 

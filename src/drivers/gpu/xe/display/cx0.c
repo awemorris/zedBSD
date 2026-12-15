@@ -938,6 +938,34 @@ drv_xe_cx0_base(
 	return XE_CX0_BLOCK_TC1 + (index - XE_PORT_TC1) * XE_CX0_BLOCK_STRIDE;
 }
 
+/* Reports the offset of one of a port's registers in the PICA. */
+uint32_t
+drv_xe_cx0_register(
+	unsigned ddi,
+	unsigned which)
+{
+	uint32_t base;
+
+	/* A DDI without a block has no registers. */
+	base = drv_xe_cx0_base(ddi);
+	if (base == 0U)
+		return 0U;
+
+	/* Succeeded or not: the register's place in the block. */
+	switch (which) {
+	case XE_CX0_REGISTER_BUF_CTL1:
+		return base + XE_CX0_BUF_CTL1;
+	case XE_CX0_REGISTER_BUF_CTL2:
+		return base + XE_CX0_BUF_CTL2;
+	case XE_CX0_REGISTER_BUF_CTL3:
+		return base + XE_CX0_BUF_CTL3;
+	case XE_CX0_REGISTER_CLOCK:
+		return base + XE_CX0_CLOCK;
+	default:
+		return 0U;
+	}
+}
+
 /*
  * Reports the table entry of a training setting: swing 0 takes entries 0
  * to 3 by pre-emphasis, swing 1 entries 4 to 6, swing 2 entries 7 and 8,

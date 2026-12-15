@@ -232,6 +232,23 @@ uint32_t
 drv_xe_cx0_base(
 	unsigned ddi);
 
+/* The registers of a port's block drv_xe_cx0_register() reports: the three buffer controls and the clock control. */
+#define XE_CX0_REGISTER_BUF_CTL1	0U
+#define XE_CX0_REGISTER_BUF_CTL2	1U
+#define XE_CX0_REGISTER_BUF_CTL3	2U
+#define XE_CX0_REGISTER_CLOCK		3U
+
+/*
+ * Reports the offset of one of a port's registers in the PICA on display 20
+ * (XE_CX0_REGISTER_*; 0 for a DDI the display lacks or a register it has
+ * not).  The takeover reads the firmware's words from these, not from the
+ * addresses of display 14, which display 20 does not use.
+ */
+uint32_t
+drv_xe_cx0_register(
+	unsigned ddi,
+	unsigned which);
+
 /*
  * Reports the entry of a swing and emphasis table for a DisplayPort
  * training setting (swing and pre-emphasis levels), as the ten-entry
