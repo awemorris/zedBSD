@@ -283,7 +283,7 @@ main(
 				syslog(LOG_ERR, "the greeter failed %u times; the console login takes over", failures);
 				sessiond_seat_restore();
 				if (sessiond_reason_no_gpu(sessiond_greeter_last_reason()))
-					main_console_back("the graphical login failed to start: the GPU could not be opened (it failed and is in use, or its reset failed)");
+					main_console_back("the graphical login failed to start: no GPU could be opened");
 				else
 					main_console_back("the graphical login failed to start");
 				return 0;

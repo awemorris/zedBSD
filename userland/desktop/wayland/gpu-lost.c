@@ -48,13 +48,20 @@
  * How long a compositor that sessiond started waits at its start for a GPU
  * to be openable, in milliseconds.  A GPU that failed and is still held
  * open by a process that has not gone yet is reset by the first open after
- * the last holder left, so the start asks again until then.  The wait is
- * short enough that the last open, which may itself run the recovery reset
- * (about 7 s on a Radeon), ends well before sessiond's 30 s wait for a
- * greeter after a Log Out (GREETER_READY_MS), and far inside the 60 s that
- * it waits for the greeter's and a session's READY.
+ * the last holder left, so the start asks again until then.  The time runs
+ * from the wait's beginning, after the start's first open, and the last
+ * open, which may itself run the recovery reset (about 7 s on a Radeon),
+ * begins before the limit and ends after it.  The longest start is
+ * therefore the first open, plus this limit, plus the last open (about 29 s
+ * on such a hardware, with the startup before it): it ends inside the 60 s
+ * that sessiond waits for the greeter's and a session's READY, and may pass
+ * the 30 s wait for a greeter after a Log Out (GREETER_READY_MS) only when
+ * the GPU failed and nobody holds it.
  */
 #define GPU_START_LIMIT_MS	15000U
+
+/* The most questions the start asks, so that a clock that fails (all looks equal) cannot make the wait endless. */
+#define GPU_START_TRIES_MAX	32U
 
 /* The wait before the second question, and the longest wait between questions (milliseconds); the wait doubles from the first to the longest. */
 #define GPU_PROBE_FIRST_MS	250U
@@ -596,7 +603,7 @@ kwl_gpu_start_wait(
 	for (;;) {
 		/* The limit. */
 		waited = kwl_milliseconds() - started;
-		if (waited >= GPU_START_LIMIT_MS)
+		if (waited >= GPU_START_LIMIT_MS || tries >= GPU_START_TRIES_MAX)
 			break;
 
 		/* The wait before the next question, not past the limit. */
@@ -631,10 +638,16 @@ kwl_gpu_start_wait(
 			kwl_compose_close(server);
 	}
 
+	/* A request to end that came during the last open is the end's, not a lack of a GPU. */
+	if (stopped() != 0) {
+		printf("KWL GPU start-wait stopped tries=%u\n", tries);
+		return EINTR;
+	}
+
 	/* The limit came: the start fails, with the reason in the log and on the terminal. */
 	printf("KWL GPU start-gave-up tries=%u waited_ms=%llu\n", tries, (unsigned long long)waited);
-	printf("KWL COMPOSE reason=\"no GPU could be opened for %u s: it failed and is still in use, or its reset failed\"\n", GPU_START_LIMIT_MS / 1000U);
-	fprintf(stderr, "wayland: the desktop cannot start: no GPU could be opened for %u s: it failed and is still in use, or its reset failed\n", GPU_START_LIMIT_MS / 1000U);
+	printf("KWL COMPOSE reason=\"no GPU could be opened for %u s (a GPU that failed and is still in use, or whose reset failed, is one possible cause)\"\n", GPU_START_LIMIT_MS / 1000U);
+	fprintf(stderr, "wayland: the desktop cannot start: no GPU could be opened for %u s (a GPU that failed and is still in use, or whose reset failed, is one possible cause)\n", GPU_START_LIMIT_MS / 1000U);
 	return ENODEV;
 }
 

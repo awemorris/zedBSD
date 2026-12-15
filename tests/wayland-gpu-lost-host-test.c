@@ -70,6 +70,9 @@ static int stub_open_answers[16];
 static unsigned stub_open_answer_count;
 static int stub_open_leaves;
 static unsigned stub_stop_at;
+static unsigned stub_stop_after_opens;
+static unsigned stub_opens;
+static int stub_clock_fails;
 static unsigned stub_stopped_calls;
 static unsigned stub_closes;
 
@@ -104,6 +107,8 @@ static void case_start_not_waited(void);
 static void case_start_other_error(void);
 static void case_start_stopped(void);
 static void case_start_leftover(void);
+static void case_start_stop_at_limit(void);
+static void case_start_clock_fails(void);
 static void start_reset(void);
 static void released(uint64_t at);
 static void step(char letter);
@@ -143,6 +148,10 @@ uint64_t
 kwl_milliseconds(
 	void)
 {
+	/* A clock that fails, as the real one does when clock_gettime fails. */
+	if (stub_clock_fails != 0)
+		return UINT64_MAX;
+
 	/* A clock that moves, so that the loss's time is not zero. */
 	stub_clock_now += stub_clock_step;
 	return stub_clock_now;
@@ -189,6 +198,8 @@ stub_stopped(
 	void)
 {
 	stub_stopped_calls++;
+	if (stub_stop_after_opens != 0U && stub_opens >= stub_stop_after_opens)
+		return 1;
 	return stub_stop_at != 0U && stub_stopped_calls >= stub_stop_at;
 }
 
@@ -322,7 +333,6 @@ static unsigned stub_instances_made;
 static unsigned stub_instances_destroyed;
 static int stub_thread_run;
 static int stub_open_error;
-static unsigned stub_opens;
 static unsigned stub_shots_opened;
 static unsigned stub_netdisps_started;
 static unsigned stub_fatals;
@@ -490,6 +500,8 @@ main(
 	case_start_other_error();
 	case_start_stopped();
 	case_start_leftover();
+	case_start_stop_at_limit();
+	case_start_clock_fails();
 
 	/* The result. */
 	printf("wayland-gpu-lost-host-test: %u checks, %u failures\n", checks, failures);
@@ -1066,6 +1078,8 @@ start_reset(void)
 	stub_open_leaves = 0;
 	stub_stop_at = 0U;
 	stub_stopped_calls = 0U;
+	stub_stop_after_opens = 0U;
+	stub_clock_fails = 0;
 	stub_closes = 0U;
 	stub_opens = 0U;
 	server->compose = NULL;
@@ -1222,5 +1236,50 @@ case_start_leftover(void)
 	stub_open_answer_count = 2U;
 	(void)kwl_gpu_start_wait(server, stub_stopped);
 	check(stub_closes == 0U, "leftover: nothing to close in the ordinary run");
+	start_reset();
+}
+
+/*
+ * A request to end that comes during the last open ends the start with
+ * EINTR, not with the lack of a device: the limit is reached at the top of
+ * the loop, and the request is looked at again there.
+ */
+static void
+case_start_stop_at_limit(void)
+{
+	int error;
+
+	start_reset();
+	stub_open_answers[0] = ENODEV;
+	stub_open_answer_count = 1U;
+	stub_stop_after_opens = 10U;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == EINTR, "stop at the limit: EINTR, not ENODEV");
+	check(stub_opens == 10U, "stop at the limit: the ten opens were made");
+
+	/* Without the request the same run gives up. */
+	start_reset();
+	stub_open_answers[0] = ENODEV;
+	stub_open_answer_count = 1U;
+	check(kwl_gpu_start_wait(server, stub_stopped) == ENODEV, "stop at the limit: no request gives ENODEV");
+	start_reset();
+}
+
+/*
+ * A clock that fails (all looks give the same value) does not make the wait
+ * endless: the number of questions has its own limit (32).
+ */
+static void
+case_start_clock_fails(void)
+{
+	int error;
+
+	start_reset();
+	stub_clock_fails = 1;
+	stub_open_answers[0] = ENODEV;
+	stub_open_answer_count = 1U;
+	error = kwl_gpu_start_wait(server, stub_stopped);
+	check(error == ENODEV, "clock fails: ENODEV");
+	check(stub_opens == 32U, "clock fails: 32 opens, then the wait ends");
 	start_reset();
 }
