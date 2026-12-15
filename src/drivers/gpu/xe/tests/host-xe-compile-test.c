@@ -16,11 +16,19 @@
  *   host-xe-compile-test -refuse [-vertex|-fragment] FILE.spv
  *                                             expects the module to be refused
  *   host-xe-compile-test -divide              runs the division's steps in C over many operands
+ *   host-xe-compile-test -chain OUT VS.spv GS.spv|- FS.spv [VERTICES_IN TOPOLOGY VERTEX_HWORDS CONTROL_HWORDS ENTRY_SIZE
+ *                                                           INVOCATIONS VARYINGS]
+ *                                             compiles a pipeline's stages one against the one before, checks the
+ *                                             geometry binary against the numbers given, writes OUT.vs.bin,
+ *                                             OUT.gs.bin and OUT.fs.bin
+ *   host-xe-compile-test -chain-refuse VS.spv GS.spv
+ *                                             expects the geometry shader to be refused (ENOTSUP) against the vertex shader
  *
  * The checks of a kernel, each printed as a line the script reads:
  *   - every instruction is whole (sixteen bytes) and the last one is the
  *     end of the thread: a compute thread's sent to the message gateway
- *     outside the mask, a vertex thread's to the URB, a fragment thread's
+ *     outside the mask, a vertex thread's to the URB, a geometry thread's
+ *     store of the vertex count to the URB, a fragment thread's
  *     render-target write to the render cache;
  *   - no SEND but the last ends the thread;
  *   - a compute binary describes the workgroup: sixteen channels to a
@@ -67,9 +75,19 @@ kern_free(
 #define TEST_SFID_RENDER_CACHE	5U
 #define TEST_SFID_URB		6U
 
+/* The LSC operation of a store, in the descriptor's low six bits, and where those bits are in a SEND. */
+#define TEST_LSC_OP_STORE	4U
+#define TEST_LSC_OP_MASK	0x3FU
+
 static uint32_t *test_read(const char *path, size_t *words);
 static uint32_t test_bit(const uint32_t *inst, unsigned bit);
 static int test_check_kernel(const char *path, const struct xe_shader_binary *binary);
+static uint32_t test_field(const uint32_t *inst, unsigned high, unsigned low);
+static int test_load(const char *path, enum drv_gpu_shader_stage stage, struct drv_gpu_shader_ir **ir, uint32_t **code);
+static int test_write(const char *path, const struct xe_shader_binary *binary);
+static int test_chain(int argc, char **argv);
+static int test_chain_refuse(int argc, char **argv);
+static int test_check_geometry(const struct xe_shader_binary *gs, const struct xe_shader_binary *vs, int argc, char **argv);
 static int test_divide(void);
 static uint32_t test_divide_one(uint32_t dividend, uint32_t divisor, int remainder);
 static uint32_t test_multiply_high(uint32_t left, uint32_t right);
@@ -95,6 +113,12 @@ main(
 	/* The division's arithmetic needs no module. */
 	if (argc == 2 && strcmp(argv[1], "-divide") == 0)
 		return test_divide();
+
+	/* A pipeline's stages compiled one against the one before. */
+	if (argc >= 2 && strcmp(argv[1], "-chain") == 0)
+		return test_chain(argc, argv);
+	if (argc >= 2 && strcmp(argv[1], "-chain-refuse") == 0)
+		return test_chain_refuse(argc, argv);
 
 	/* The mode, the stage, the module and the output. */
 	refuse = 0;
@@ -264,13 +288,21 @@ test_check_kernel(
 		}
 	}
 
-	/* A vertex thread ends with a URB write, a fragment thread with a render-target write. */
+	/* A vertex or geometry thread ends with a URB write, a fragment thread with a render-target write. */
 	inst = binary->code + 4U * (count - 1U);
 	if (binary->stage != DRV_GPU_STAGE_COMPUTE) {
 		if (((inst[0] & 0x7fU) != TEST_OP_SEND && (inst[0] & 0x7fU) != TEST_OP_SENDC) || test_bit(inst, TEST_EOT_BIT) == 0U ||
-		    ((inst[2] >> 28) & 0xfU) != (binary->stage == DRV_GPU_STAGE_VERTEX ? TEST_SFID_URB : TEST_SFID_RENDER_CACHE) ||
+		    ((inst[2] >> 28) & 0xfU) != ((binary->stage == DRV_GPU_STAGE_VERTEX || binary->stage == DRV_GPU_STAGE_GEOMETRY) ?
+						  TEST_SFID_URB : TEST_SFID_RENDER_CACHE) ||
 		    binary->simd != 16U || binary->dispatch_grf_start == 0U) {
 			printf("%s: FAIL the kernel does not end with its output message\n", path);
+			return 1;
+		}
+
+		/* A geometry thread's last message is the store of its vertex count. */
+		if (binary->stage == DRV_GPU_STAGE_GEOMETRY &&
+		    (test_field(inst, XE2_EU_SEND_DESC_10_0_HI, XE2_EU_SEND_DESC_10_0_LO) & TEST_LSC_OP_MASK) != TEST_LSC_OP_STORE) {
+			printf("%s: FAIL the last message of the geometry kernel is not a URB store\n", path);
 			return 1;
 		}
 		printf("%s: ends with its output message\n", path);
@@ -299,6 +331,259 @@ test_check_kernel(
 	/* Succeeded. */
 	printf("%s: ends at the gateway; workgroup %ux%ux%u described\n", path,
 	       binary->local_size[0], binary->local_size[1], binary->local_size[2]);
+	return 0;
+}
+
+/* Returns the bits [high:low] of a 128-bit instruction (at most 32). */
+static uint32_t
+test_field(
+	const uint32_t *inst,
+	unsigned high,
+	unsigned low)
+{
+	uint32_t value;
+	unsigned position;
+
+	/* Each bit comes from its place in the four words. */
+	value = 0U;
+	for (position = low; position <= high; position++)
+		value |= ((inst[position / 32U] >> (position % 32U)) & 1U) << (position - low);
+	return value;
+}
+
+/* Reads and parses a module of a stage with the backend's features; returns 0, or 1 after printing why not. */
+static int
+test_load(
+	const char *path,
+	enum drv_gpu_shader_stage stage,
+	struct drv_gpu_shader_ir **ir,
+	uint32_t **code)
+{
+	struct drv_gpu_compile_diagnostic diagnostic;
+	size_t words;
+	int error;
+
+	/* Reads the module. */
+	*code = test_read(path, &words);
+	if (*code == NULL) {
+		fprintf(stderr, "%s: cannot be read\n", path);
+		return 1;
+	}
+
+	/* Parses it. */
+	memset(&diagnostic, 0, sizeof(diagnostic));
+	error = drv_gpu_shader_parse_features(*code, words, stage, XE_SHADER_SPIRV_FEATURES, ir, &diagnostic);
+	if (error != 0) {
+		printf("%s: FAIL refused by the parser: %d (%s, opcode %u)\n", path, error,
+		       diagnostic.reason != NULL ? diagnostic.reason : "?", diagnostic.opcode);
+		return 1;
+	}
+	return 0;
+}
+
+/* Writes a kernel's words for the disassembler; returns 0, or 1. */
+static int
+test_write(
+	const char *path,
+	const struct xe_shader_binary *binary)
+{
+	FILE *file;
+
+	file = fopen(path, "wb");
+	if (file == NULL)
+		return 1;
+	fwrite(binary->code, 1U, binary->code_bytes, file);
+	fclose(file);
+	return 0;
+}
+
+/*
+ * Compiles a pipeline's stages one against the one before: the vertex
+ * shader, the geometry shader (when the argument is not "-") against it,
+ * the fragment shader against the last of them.  The fragment kernel must be
+ * the one a compile without a producer makes.  Returns 0, or 1 after
+ * printing the failure.
+ */
+static int
+test_chain(
+	int argc,
+	char **argv)
+{
+	struct drv_gpu_shader_ir *ir[3];
+	struct xe_shader_binary *binary[3];
+	struct xe_shader_binary *alone;
+	const struct xe_shader_binary *producer;
+	uint32_t *code[3];
+	char path[512];
+	int has_geometry;
+	int error;
+
+	/* OUT VS GS FS, and the geometry numbers when there is a geometry shader. */
+	if (argc < 6) {
+		fprintf(stderr, "usage: host-xe-compile-test -chain OUT VS.spv GS.spv|- FS.spv [numbers]\n");
+		return 2;
+	}
+	has_geometry = strcmp(argv[4], "-") != 0;
+	if (has_geometry && argc != 6 + 7) {
+		fprintf(stderr, "a geometry shader needs the seven numbers\n");
+		return 2;
+	}
+
+	/* The vertex shader. */
+	if (test_load(argv[3], DRV_GPU_STAGE_VERTEX, &ir[0], &code[0]) != 0)
+		return 1;
+	error = drv_xe_shader_compile_stage(ir[0], NULL, &binary[0]);
+	if (error != 0) {
+		printf("%s: FAIL the vertex shader is refused: %d\n", argv[3], error);
+		return 1;
+	}
+	if (test_check_kernel(argv[3], binary[0]) != 0)
+		return 1;
+	snprintf(path, sizeof(path), "%s.vs.bin", argv[2]);
+	if (test_write(path, binary[0]) != 0)
+		return 1;
+	producer = binary[0];
+
+	/* The geometry shader against it. */
+	if (has_geometry) {
+		if (test_load(argv[4], DRV_GPU_STAGE_GEOMETRY, &ir[1], &code[1]) != 0)
+			return 1;
+		error = drv_xe_shader_compile_stage(ir[1], binary[0], &binary[1]);
+		if (error != 0) {
+			printf("%s: FAIL the geometry shader is refused: %d\n", argv[4], error);
+			return 1;
+		}
+		if (test_check_kernel(argv[4], binary[1]) != 0 || test_check_geometry(binary[1], binary[0], argc, argv) != 0)
+			return 1;
+
+		/* With no producer the shader still compiles: what it reads of the vertex shader's varyings reads 0. */
+		error = drv_xe_shader_compile_stage(ir[1], NULL, &alone);
+		if (error != 0) {
+			printf("%s: FAIL the geometry shader is refused without a producer: %d\n", argv[4], error);
+			return 1;
+		}
+		drv_xe_shader_binary_free(alone);
+		snprintf(path, sizeof(path), "%s.gs.bin", argv[2]);
+		if (test_write(path, binary[1]) != 0)
+			return 1;
+		producer = binary[1];
+	}
+
+	/* The fragment shader against the last of them; the same kernel as one compiled alone. */
+	if (test_load(argv[5], DRV_GPU_STAGE_FRAGMENT, &ir[2], &code[2]) != 0)
+		return 1;
+	error = drv_xe_shader_compile_stage(ir[2], producer, &binary[2]);
+	if (error != 0) {
+		printf("%s: FAIL the fragment shader is refused: %d\n", argv[5], error);
+		return 1;
+	}
+	error = drv_xe_shader_compile(ir[2], &alone);
+	if (error != 0 || alone->code_bytes != binary[2]->code_bytes || memcmp(alone->code, binary[2]->code, alone->code_bytes) != 0) {
+		printf("%s: FAIL the fragment kernel depends on its producer\n", argv[5]);
+		return 1;
+	}
+	if (test_check_kernel(argv[5], binary[2]) != 0)
+		return 1;
+	snprintf(path, sizeof(path), "%s.fs.bin", argv[2]);
+	if (test_write(path, binary[2]) != 0)
+		return 1;
+	if (has_geometry) {
+		printf("%s: chain of three stages: vs %u, gs %u, fs %u instructions\n", argv[5], binary[0]->code_bytes / 16U,
+		       binary[1]->code_bytes / 16U, binary[2]->code_bytes / 16U);
+	} else {
+		printf("%s: chain of two stages: vs %u, fs %u instructions\n", argv[5], binary[0]->code_bytes / 16U,
+		       binary[2]->code_bytes / 16U);
+	}
+	return 0;
+}
+
+/*
+ * Checks a geometry binary's description against the numbers the script
+ * worked out by hand.  Returns 0, or 1 after printing the first difference.
+ */
+static int
+test_check_geometry(
+	const struct xe_shader_binary *gs,
+	const struct xe_shader_binary *vs,
+	int argc,
+	char **argv)
+{
+	uint32_t want[7];
+	uint32_t index;
+
+	/* vertices_in, topology, vertex hwords, control hwords, entry size, invocations, varyings. */
+	for (index = 0U; index < 7U; index++)
+		want[index] = (uint32_t)strtoul(argv[argc - 7 + (int)index], NULL, 0);
+	if (gs->vertices_in != want[0] || gs->output_topology != want[1] || gs->output_vertex_hwords != want[2] ||
+	    gs->control_data_hwords != want[3] || gs->urb_entry_size != want[4] || gs->invocations != want[5] ||
+	    gs->varying_count != want[6]) {
+		printf("%s: FAIL geometry description: vertices_in %u topology %u vertex hwords %u control hwords %u entry %u invocations %u varyings %u; wanted %u %u %u %u %u %u %u\n",
+		       argv[4], gs->vertices_in, gs->output_topology, gs->output_vertex_hwords, gs->control_data_hwords,
+		       gs->urb_entry_size, gs->invocations, gs->varying_count, want[0], want[1], want[2], want[3], want[4],
+		       want[5], want[6]);
+		return 1;
+	}
+
+	/* The other fields: a geometry binary has no fragment or compute data, and it is SIMD16 with push data after its handles. */
+	if (gs->stage != DRV_GPU_STAGE_GEOMETRY || gs->simd != 16U || gs->control_data_format != (gs->output_topology == 1U ? 1U : 0U) ||
+	    gs->uses_primitive_id != 0U || gs->writes_layer != 0U || gs->dispatch_grf_start != 2U + gs->vertices_in ||
+	    gs->uses_kill != 0U || gs->group_threads != 0U) {
+		printf("%s: FAIL geometry binary fields\n", argv[4]);
+		return 1;
+	}
+
+	/* A vertex shader has none of the geometry fields. */
+	if (vs->vertices_in != 0U || vs->urb_entry_size != 0U || vs->output_vertex_hwords != 0U || vs->invocations != 0U) {
+		printf("%s: FAIL the vertex binary has geometry fields\n", argv[3]);
+		return 1;
+	}
+	printf("%s: geometry description as worked out: %u in, topology %u, vertex %u hwords, entry %u, %u varyings\n",
+	       argv[4], gs->vertices_in, gs->output_topology, gs->output_vertex_hwords, gs->urb_entry_size, gs->varying_count);
+	return 0;
+}
+
+/* Expects a geometry shader to be refused against the vertex shader (ENOTSUP). */
+static int
+test_chain_refuse(
+	int argc,
+	char **argv)
+{
+	struct drv_gpu_compile_diagnostic diagnostic;
+	struct drv_gpu_shader_ir *ir[2];
+	struct xe_shader_binary *vs;
+	struct xe_shader_binary *gs;
+	uint32_t *code[2];
+	size_t words;
+	int error;
+
+	if (argc != 4) {
+		fprintf(stderr, "usage: host-xe-compile-test -chain-refuse VS.spv GS.spv\n");
+		return 2;
+	}
+	if (test_load(argv[2], DRV_GPU_STAGE_VERTEX, &ir[0], &code[0]) != 0)
+		return 1;
+	error = drv_xe_shader_compile_stage(ir[0], NULL, &vs);
+	if (error != 0) {
+		printf("%s: FAIL the vertex shader is refused: %d\n", argv[2], error);
+		return 1;
+	}
+
+	/* A geometry shader the parser refuses is as good as one the compiler does. */
+	code[1] = test_read(argv[3], &words);
+	if (code[1] == NULL)
+		return 1;
+	memset(&diagnostic, 0, sizeof(diagnostic));
+	error = drv_gpu_shader_parse_features(code[1], words, DRV_GPU_STAGE_GEOMETRY, XE_SHADER_SPIRV_FEATURES, &ir[1], &diagnostic);
+	if (error != 0) {
+		printf("%s: refused as expected by the parser: %d (%s)\n", argv[3], error, diagnostic.reason != NULL ? diagnostic.reason : "?");
+		return 0;
+	}
+	error = drv_xe_shader_compile_stage(ir[1], vs, &gs);
+	if (error != ENOTSUP) {
+		printf("%s: FAIL accepted or refused with %d, but must be refused with ENOTSUP\n", argv[3], error);
+		return 1;
+	}
+	printf("%s: refused as expected by the compiler: %d\n", argv[3], error);
 	return 0;
 }
 
