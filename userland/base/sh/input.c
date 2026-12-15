@@ -794,6 +794,10 @@ fill_terminal(
 	int filled;
 	int terminal;
 
+	/* New mail is noticed before the primary prompt. */
+	if (input_prompt == 1 && sh_input_interactive())
+		sh_mail_check();
+
 	/* Shows the prompt that fits where the parser is. */
 	fflush(stdout);
 	prompt = sh_prompt_text(input_prompt);

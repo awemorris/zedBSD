@@ -232,6 +232,35 @@ an empty value keeps no file.
 .B HISTSIZE
 The number of history lines kept (128 by default).
 .TP
+.B MAIL
+The mail file an interactive shell watches.
+Before a primary prompt, if the file is not empty and has been modified since
+the shell last looked, the shell writes
+.B you have mail
+to standard error.
+It is not used when
+.B MAILPATH
+is set and not empty.
+.TP
+.B MAILCHECK
+The number of seconds between two looks at the mail files.
+The default is 600, and it is also used when the value is not a number.
+A value of 0 makes the shell look before every primary prompt.
+.TP
+.B MAILPATH
+A list of mail files, separated by colons, used in place of
+.BR MAIL .
+A file name may be followed by
+.B %
+and the notice to write for that file, in place of
+.BR "you have mail" ;
+the notice is expanded as a word in double quotes.
+A
+.B %
+written as
+.B \\%
+is part of the text and not the end of the file name.
+.TP
 .B HOME, PATH, PS1, PS2, PS4, IFS, OPTIND, PPID, TERM
 As described above and in the POSIX shell language.
 .SH FILES

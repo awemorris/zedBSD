@@ -11,7 +11,8 @@ ZEDBSD_SH_SOURCES := userland/base/sh/main.c \
 	userland/base/sh/command.c userland/base/sh/cond.c userland/base/sh/exec.c \
 	userland/base/sh/expand.c userland/base/sh/glob.c userland/base/sh/history.c \
 	userland/base/sh/input.c userland/base/sh/jobs.c \
-	userland/base/sh/limits.c userland/base/sh/options.c \
+	userland/base/sh/limits.c userland/base/sh/mail.c \
+	userland/base/sh/options.c \
 	userland/base/sh/parser.c userland/base/sh/printf.c \
 	userland/base/sh/read.c userland/base/sh/redir.c \
 	userland/base/sh/show.c userland/base/sh/test.c \
