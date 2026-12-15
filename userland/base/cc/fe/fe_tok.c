@@ -220,6 +220,7 @@ static const struct punct_entry punct_table[] = {
 
 static int lexer_read_pp(struct fe_lexer *lexer, struct pp_token *token);
 static int lexer_produce(struct fe_lexer *lexer, struct fe_token *token);
+static struct fe_pragma *collect_pragma(struct fe_lexer *lexer, const struct pp_token *begin);
 static void keyword_add(struct fe_lexer *lexer, const char *text, enum fe_keyword keyword);
 static enum fe_keyword keyword_lookup(const struct fe_lexer *lexer, const char *spelling, int from_system_header);
 static enum fe_punct punct_lookup(const char *spelling, size_t length);
@@ -339,10 +340,22 @@ fe_advance(
 	struct fe_lexer *lexer)
 {
 	const struct fe_token *token;
+	struct fe_pragma *pragma;
 
 	/* Makes sure there is a current token to drop. */
 	token = fe_peek(lexer, 0);
-	ZC_UNUSED_PARAMETER(token);
+
+	/* A pragma no entry processed has no place here: says so once and marks it as handled. */
+	for (pragma = token->pragmas; pragma != NULL; pragma = pragma->next) {
+		if (pragma->claimed != 0)
+			continue;
+
+		fe_pragma_claim(lexer, pragma);
+		if (pragma->kind == FE_PRAGMA_OMP)
+			zc_error(lexer->diag, &pragma->loc, "OpenMP directive cannot appear here");
+		else
+			zc_warning(lexer->diag, &pragma->loc, "pragma ignored here");
+	}
 
 	/* Moves the ring past it. */
 	lexer->ahead_start = (lexer->ahead_start + 1) % 4;
@@ -808,6 +821,22 @@ lexer_read_pp(
 		return 1;
 	}
 
+	/* Reads from the token array of a pragma line while one is pushed. */
+	if (lexer->array_active != 0) {
+		if (lexer->array_next < lexer->array_count) {
+			*token = lexer->array[lexer->array_next];
+			lexer->array_next++;
+			return 1;
+		}
+
+		/* The array is used up: every later read is its end, which is not remembered. */
+		memset(token, 0, sizeof(*token));
+		token->kind = PP_TOKEN_END;
+		token->spelling = "";
+		token->loc = lexer->array_end_loc;
+		return 0;
+	}
+
 	/* Reads from the preprocessor. */
 	status = pp_next(lexer->pp, token);
 	if (status > 0)
@@ -849,8 +878,14 @@ lexer_produce(
 	size_t spelling_length;
 	enum fe_punct punct;
 	enum fe_keyword keyword;
+	struct fe_pragma *pragmas;
+	struct fe_pragma **tail;
 	int from_system_header;
 	int status;
+
+	/* The pragma lines met so far go to the token returned next, in source order. */
+	pragmas = NULL;
+	tail = &pragmas;
 
 	/* Reads preprocessing tokens until one makes a parser token. */
 	for (;;) {
@@ -858,10 +893,21 @@ lexer_produce(
 		if (status == 0) {
 			/* The end of the input. */
 			token_begin(token, &pp_token, FE_T_EOF);
+			token->pragmas = pragmas;
 			return 1;
 		}
 
 		switch (pp_token.kind) {
+		case PP_TOKEN_PRAGMA_BEGIN:
+			/* A pragma line is not a token: it waits for the next one. */
+			*tail = collect_pragma(lexer, &pp_token);
+			tail = &(*tail)->next;
+			break;
+
+		case PP_TOKEN_PRAGMA_END:
+			zc_internal_error(__FILE__, __LINE__, "a pragma line end without its start");
+			break;
+
 		case PP_TOKEN_IDENTIFIER:
 			/* A name is a keyword when its spelling is in the keyword table. */
 			from_system_header = 0;
@@ -880,18 +926,21 @@ lexer_produce(
 			/* A name written with universal character names is known by its UTF-8 spelling. */
 			token->spelling = spelling;
 			token->length = spelling_length;
+			token->pragmas = pragmas;
 			return 1;
 
 		case PP_TOKEN_PP_NUMBER:
 			/* A diagnosed number is an int constant of value 0, which the parser takes as it is. */
 			status = fe_convert_pp_number(lexer, &pp_token, token);
 			ZC_UNUSED_PARAMETER(status);
+			token->pragmas = pragmas;
 			return 1;
 
 		case PP_TOKEN_CHAR_CONSTANT:
 			/* A diagnosed constant has the value 0, which the parser takes as it is. */
 			status = fe_convert_char_constant(lexer, &pp_token, token);
 			ZC_UNUSED_PARAMETER(status);
+			token->pragmas = pragmas;
 			return 1;
 
 		case PP_TOKEN_STRING_LITERAL:
@@ -902,6 +951,13 @@ lexer_produce(
 				status = lexer_read_pp(lexer, &next);
 				if (status == 0)
 					break;
+
+				/* A pragma line between two literals does not end the run (the literals are still one string). */
+				if (next.kind == PP_TOKEN_PRAGMA_BEGIN) {
+					*tail = collect_pragma(lexer, &next);
+					tail = &(*tail)->next;
+					continue;
+				}
 
 				if (next.kind != PP_TOKEN_STRING_LITERAL) {
 					/* This token starts the next parser token: holds it back. */
@@ -918,6 +974,7 @@ lexer_produce(
 			status = fe_convert_string(lexer, literal_array, (unsigned)literals.count, token);
 			ZC_UNUSED_PARAMETER(status);
 			zc_vec_free(&literals);
+			token->pragmas = pragmas;
 			return 1;
 
 		case PP_TOKEN_PUNCTUATOR:
@@ -930,6 +987,7 @@ lexer_produce(
 
 			token_begin(token, &pp_token, FE_T_PUNCT);
 			token->punct = punct;
+			token->pragmas = pragmas;
 			return 1;
 
 		default:
@@ -938,6 +996,70 @@ lexer_produce(
 			break;
 		}
 	}
+}
+
+/*
+ * Reads the rest of a pragma line after its start token and returns it as a pragma (in the arena).
+ *
+ * The tokens between the start and the end are copied; the pragma is not
+ * claimed.  A start inside a pragma line, a start while a token array is
+ * read, or an input that ends inside the line is an internal error: the
+ * preprocessor pairs every start with its end.
+ *
+ * Procedure referenced: [OMP52] 3.1 (a directive is "#pragma omp" and the
+ * rest of the line, as a sequence of preprocessing tokens).
+ */
+static struct fe_pragma *
+collect_pragma(
+	struct fe_lexer *lexer,
+	const struct pp_token *begin)
+{
+	struct fe_pragma *pragma;
+	struct pp_token inner;
+	struct pp_token *copy;
+	struct zc_vec inside;
+	int status;
+
+	/* A token array is the inside of a pragma line, which has no start of its own. */
+	if (lexer->array_active != 0)
+		zc_internal_error(__FILE__, __LINE__, "a pragma line start in a token array");
+
+	/* Names the line after its start. */
+	pragma = zc_arena_alloc(lexer->arena, sizeof(*pragma), 8);
+	if (strcmp(begin->spelling, "omp") == 0)
+		pragma->kind = FE_PRAGMA_OMP;
+	else
+		pragma->kind = FE_PRAGMA_LOOP;
+
+	pragma->name = begin->spelling;
+	pragma->loc = begin->loc;
+
+	/* Collects the tokens up to the end. */
+	zc_vec_init(&inside, sizeof(struct pp_token));
+	for (;;) {
+		status = lexer_read_pp(lexer, &inner);
+		if (status == 0)
+			zc_internal_error(__FILE__, __LINE__, "a pragma line without its end");
+
+		if (inner.kind == PP_TOKEN_PRAGMA_END)
+			break;
+		if (inner.kind == PP_TOKEN_PRAGMA_BEGIN)
+			zc_internal_error(__FILE__, __LINE__, "a pragma line inside a pragma line");
+
+		*(struct pp_token *)zc_vec_push(&inside) = inner;
+	}
+
+	/* Records the end and copies the tokens into the arena. */
+	pragma->end_loc = inner.loc;
+	if (inside.count != 0) {
+		copy = zc_arena_alloc(lexer->arena, inside.count * sizeof(struct pp_token), 8);
+		memcpy(copy, inside.items, inside.count * sizeof(struct pp_token));
+		pragma->tokens = copy;
+		pragma->token_count = (unsigned)inside.count;
+	}
+
+	zc_vec_free(&inside);
+	return pragma;
 }
 
 /*
@@ -2853,6 +2975,9 @@ encode_utf16(
 /*
  * Makes the token source read a pragma's pp tokens in place of the
  * preprocessor until fe_lexer_pop, after saving its state into *saved.
+ *
+ * Procedure referenced: [OMP52] 3.1 (the directive-specification is a
+ * sequence of preprocessing tokens; clause arguments are C expressions).
  */
 void
 fe_lexer_push_array(
@@ -2862,13 +2987,30 @@ fe_lexer_push_array(
 	const struct zc_loc *end_loc,
 	struct fe_lexer_saved *saved)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(tokens);
-	ZC_UNUSED_PARAMETER(count);
-	ZC_UNUSED_PARAMETER(end_loc);
-	ZC_UNUSED_PARAMETER(saved);
+	/* Directives do not nest. */
+	if (lexer->array_active != 0)
+		zc_internal_error(__FILE__, __LINE__, "the token array is already pushed");
 
-	ZC_STUB();
+	/* Saves the state the array's reads would disturb. */
+	memcpy(saved->ahead, lexer->ahead, sizeof(saved->ahead));
+	saved->ahead_start = lexer->ahead_start;
+	saved->ahead_count = lexer->ahead_count;
+	saved->pending = lexer->pending;
+	saved->has_pending = lexer->has_pending;
+	saved->at_end = lexer->at_end;
+
+	/* Starts the array from an empty ring; an END held back at the end of the input is not the array's. */
+	lexer->ahead_start = 0;
+	lexer->ahead_count = 0;
+	lexer->has_pending = 0;
+	lexer->at_end = 0;
+
+	/* Reads the array from its first token. */
+	lexer->array = tokens;
+	lexer->array_count = count;
+	lexer->array_next = 0;
+	lexer->array_end_loc = *end_loc;
+	lexer->array_active = 1;
 }
 
 /*
@@ -2879,10 +3021,23 @@ fe_lexer_pop(
 	struct fe_lexer *lexer,
 	const struct fe_lexer_saved *saved)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(saved);
+	/* There must be an array to end. */
+	if (lexer->array_active == 0)
+		zc_internal_error(__FILE__, __LINE__, "no token array is pushed");
 
-	ZC_STUB();
+	/* Puts back what the push saved; what the array's reads left is dropped. */
+	memcpy(lexer->ahead, saved->ahead, sizeof(lexer->ahead));
+	lexer->ahead_start = saved->ahead_start;
+	lexer->ahead_count = saved->ahead_count;
+	lexer->pending = saved->pending;
+	lexer->has_pending = saved->has_pending;
+	lexer->at_end = saved->at_end;
+
+	/* The preprocessor is the source again. */
+	lexer->array = NULL;
+	lexer->array_count = 0;
+	lexer->array_next = 0;
+	lexer->array_active = 0;
 }
 
 /*
@@ -2892,9 +3047,17 @@ void
 fe_skip_token(
 	struct fe_lexer *lexer)
 {
-	ZC_UNUSED_PARAMETER(lexer);
+	const struct fe_token *token;
+	struct fe_pragma *pragma;
 
-	ZC_STUB();
+	/* Claims what no entry processed, so fe_advance has nothing to diagnose. */
+	token = fe_peek(lexer, 0);
+	for (pragma = token->pragmas; pragma != NULL; pragma = pragma->next) {
+		if (pragma->claimed == 0)
+			fe_pragma_claim(lexer, pragma);
+	}
+
+	fe_advance(lexer);
 }
 
 /*
@@ -2905,8 +3068,10 @@ fe_pragma_claim(
 	struct fe_lexer *lexer,
 	struct fe_pragma *pragma)
 {
-	ZC_UNUSED_PARAMETER(lexer);
-	ZC_UNUSED_PARAMETER(pragma);
+	/* A pragma is processed once. */
+	if (pragma->claimed != 0)
+		zc_internal_error(__FILE__, __LINE__, "a pragma is claimed twice");
 
-	ZC_STUB();
+	pragma->claimed = 1;
+	lexer->pragmas_claimed++;
 }
