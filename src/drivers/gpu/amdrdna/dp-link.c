@@ -601,9 +601,9 @@ amdrdna_dp_link_on(
 	struct amdrdna_dp_train_result result;
 	uint64_t deadline_us;
 	uint64_t now_us;
-	uint64_t carried_kbps;
 	uint8_t max_rate;
 	uint8_t max_lanes;
+	uint8_t limit_rate;
 	unsigned tries;
 	unsigned settings;
 	bool chosen;
@@ -620,6 +620,9 @@ amdrdna_dp_link_on(
 	max_lanes = sink->dp.max_lanes;
 	if (max_lanes > AMDRDNA_DP_SOURCE_LANES)
 		max_lanes = AMDRDNA_DP_SOURCE_LANES;
+
+	/* The rate the fallback returns to: the receiver's and the source's, which the equalization failures lower. */
+	limit_rate = max_rate;
 
 	/* The first setting: the slowest that carries the clock, or the boot line's. */
 	chosen = amdrdna_dp_link_choose(max_rate, max_lanes, pixel_khz, &config);
@@ -695,11 +698,8 @@ amdrdna_dp_link_on(
 		now_us = amdrdna_display_now_us();
 		if (now_us > deadline_us)
 			break;
-		lower = amdrdna_dp_link_fallback(result.cr_failed, max_rate, max_lanes, &config);
+		lower = amdrdna_dp_link_next(result.failure, &limit_rate, max_lanes, pixel_khz, &config);
 		if (!lower)
-			break;
-		carried_kbps = amdrdna_dp_link_kbps(config.rate, config.lanes);
-		if (carried_kbps < (uint64_t)pixel_khz * 24U)
 			break;
 	}
 
@@ -894,7 +894,7 @@ link_said(
 	amdrdna_mark("dp link note: rate=0x%02x lanes=%u %s failed cr=%u eq=%u set=0x%02x status=%02x %02x %02x %02x %02x %02x",
 	    (unsigned)config->rate,
 	    (unsigned)config->lanes,
-	    result->cr_failed ? "clock recovery" : "equalization",
+	    amdrdna_dp_failure_name(result->failure),
 	    (unsigned)result->cr_loops,
 	    (unsigned)result->eq_loops,
 	    (unsigned)result->lane_set,

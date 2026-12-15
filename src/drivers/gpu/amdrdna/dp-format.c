@@ -276,7 +276,7 @@ static uint8_t format_rate_floor(uint8_t rate);
 static uint8_t format_lanes_floor(uint8_t lanes);
 static uint8_t format_rate_lower(uint8_t rate);
 static uint8_t format_wait_units(uint8_t interval);
-static uint8_t format_lane_status(const uint8_t status[3], unsigned lane);
+static uint8_t format_lane_status(const uint8_t status[2], unsigned lane);
 static bool format_lane_levels(const uint8_t adjust[2], unsigned lane, uint8_t *swing, uint8_t *emphasis);
 
 /*
@@ -708,25 +708,132 @@ amdrdna_dp_link_choose(
 }
 
 /*
- * Steps a link setting down after a training failed.
+ * Gives the clock recovery failure the lane status shows.
  *
- * A failed clock recovery lowers the rate, and when the rate is already
- * the lowest returns to the limit's rate with half the lanes; a failed
- * equalization halves the lanes, and when only one lane is left lowers the
- * rate and returns to the limit's lanes.  Reports false when there is
- * nothing lower to try.
+ * The kind is that of the first used lane without its clock: lane 0, lane
+ * 1, or lane 2 or 3.  Reports NONE when every used lane has its clock.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_training.c
+ * (dp_get_cr_failure).
+ */
+uint8_t
+amdrdna_dp_cr_failure(
+	const uint8_t status[2],
+	unsigned lanes)
+{
+	unsigned lane;
+	uint8_t nibble;
+
+	/* The first used lane without its clock names the kind. */
+	for (lane = 0U;
+	     lane < lanes && lane < 4U;
+	     lane++) {
+		nibble = format_lane_status(status, lane);
+		if ((nibble & FORMAT_LANE_CR_DONE) != 0U)
+			continue;
+		if (lane == 0U)
+			return AMDRDNA_DP_FAIL_CR_LANE0;
+		if (lane == 1U)
+			return AMDRDNA_DP_FAIL_CR_LANE1;
+		return AMDRDNA_DP_FAIL_CR_LANE23;
+	}
+
+	/* Every used lane has its clock. */
+	return AMDRDNA_DP_FAIL_NONE;
+}
+
+/*
+ * Gives the kind of a clock lost during equalization.
+ *
+ * Lane 0 still having its clock is a partial loss, and the fallback is
+ * that of an equalization failure; lane 0 lost as well is a total loss.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_training_8b_10b.c
+ * (the clock recovery check in the equalization loop).
+ */
+uint8_t
+amdrdna_dp_eq_cr_failure(
+	const uint8_t status[2])
+{
+	uint8_t nibble;
+
+	/* Lane 0 with its clock: only the other lanes were lost. */
+	nibble = format_lane_status(status, 0U);
+	if ((nibble & FORMAT_LANE_CR_DONE) != 0U)
+		return AMDRDNA_DP_FAIL_EQ_CR_PARTIAL;
+
+	/* Lane 0 lost its clock too. */
+	return AMDRDNA_DP_FAIL_EQ_CR_LOST;
+}
+
+/*
+ * Gives a short English name of a failure kind for the log.
+ */
+const char *
+amdrdna_dp_failure_name(
+	uint8_t failure)
+{
+	/* Names the kind; an unknown value reads as none. */
+	switch (failure) {
+	case AMDRDNA_DP_FAIL_CR_LANE0:
+		return "clock recovery, lane 0";
+	case AMDRDNA_DP_FAIL_CR_LANE1:
+		return "clock recovery, lane 1";
+	case AMDRDNA_DP_FAIL_CR_LANE23:
+		return "clock recovery, lane 2 or 3";
+	case AMDRDNA_DP_FAIL_EQ:
+		return "equalization";
+	case AMDRDNA_DP_FAIL_EQ_CR_PARTIAL:
+		return "equalization, clock lost on a lane";
+	case AMDRDNA_DP_FAIL_EQ_CR_LOST:
+		return "equalization, clock lost on lane 0";
+	default:
+		break;
+	}
+
+	/* No failure, or a value that is not a kind. */
+	return "none";
+}
+
+/*
+ * Steps a link setting down after a training failed with a kind of
+ * failure.
+ *
+ * A failed clock recovery lowers the rate; when the rate is already the
+ * lowest it returns to the limit's rate with fewer lanes (none for lane 0,
+ * one for lane 1, two for lane 2 or 3), and gives up when that is not
+ * fewer than now.  A failed equalization halves the lanes; when one lane
+ * is left it lowers the rate, lowers the limit's rate to it and returns to
+ * the limit's lanes.  A lost clock lowers the rate in the same way at any
+ * lane count.  Reports false, with config unchanged, when there is nothing
+ * lower to try.
+ *
+ * The limit the fallback returns to is the receiver's and the source's
+ * (not the first setting tried, as the reference driver's mode set has
+ * it): the first setting is the slowest that carries the mode, so a
+ * faster one must stay reachable.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/protocols/link_dp_capability.c
+ * (decide_fallback_link_setting, the 8b/10b branches).
  */
 bool
 amdrdna_dp_link_fallback(
-	bool cr_failed,
-	uint8_t max_rate,
+	uint8_t failure,
+	uint8_t *max_rate,
 	uint8_t max_lanes,
 	struct amdrdna_dp_link_config *config)
 {
 	uint8_t lower;
+	uint8_t lanes;
 
-	/* Clock recovery failed: a slower rate is easier to lock. */
-	if (cr_failed) {
+	switch (failure) {
+	case AMDRDNA_DP_FAIL_CR_LANE0:
+	case AMDRDNA_DP_FAIL_CR_LANE1:
+	case AMDRDNA_DP_FAIL_CR_LANE23:
+		/* Clock recovery failed: a slower rate is easier to lock. */
 		lower = format_rate_lower(config->rate);
 		if (lower != 0U) {
 			config->rate = lower;
@@ -735,33 +842,85 @@ amdrdna_dp_link_fallback(
 			return true;
 		}
 
-		/* The lowest rate failed as well: fewer lanes, from the fastest rate again. */
-		if (config->lanes <= 1U)
+		/* The lowest rate failed as well: with one lane there is nothing lower, and lane 0 failing says the link is dead. */
+		if (config->lanes <= 1U || failure == AMDRDNA_DP_FAIL_CR_LANE0)
 			return false;
-		config->rate = format_rate_floor(max_rate);
-		config->lanes = (uint8_t)(config->lanes / 2U);
 
-		/* Succeeded: half the lanes to try. */
+		/* Lane 1 failing leaves one lane, lane 2 or 3 two; never as many as now. */
+		lanes = 2U;
+		if (failure == AMDRDNA_DP_FAIL_CR_LANE1)
+			lanes = 1U;
+		if (lanes >= config->lanes)
+			return false;
+
+		/* The fastest rate again with those lanes. */
+		config->rate = format_rate_floor(*max_rate);
+		config->lanes = lanes;
+
+		/* Succeeded: fewer lanes to try. */
 		return true;
+	case AMDRDNA_DP_FAIL_EQ:
+	case AMDRDNA_DP_FAIL_EQ_CR_PARTIAL:
+		/* Equalization failed: fewer lanes cross-talk less. */
+		if (config->lanes > 1U) {
+			config->lanes = (uint8_t)(config->lanes / 2U);
+
+			/* Succeeded: half the lanes to try. */
+			return true;
+		}
+		break;
+	case AMDRDNA_DP_FAIL_EQ_CR_LOST:
+		/* The clock was lost on lane 0: the rate is too fast, whatever the lanes. */
+		break;
+	default:
+		/* Not a training failure: nothing to step down for. */
+		return false;
 	}
 
-	/* Equalization failed: fewer lanes cross-talk less. */
-	if (config->lanes > 1U) {
-		config->lanes = (uint8_t)(config->lanes / 2U);
-
-		/* Succeeded: half the lanes to try. */
-		return true;
-	}
-
-	/* One lane is left: a slower rate, with the most lanes again. */
+	/* A slower rate, which is also the new limit, with the most lanes again. */
 	lower = format_rate_lower(config->rate);
 	if (lower == 0U)
 		return false;
 	config->rate = lower;
+	*max_rate = lower;
 	config->lanes = format_lanes_floor(max_lanes);
 
 	/* Succeeded: a slower rate to try. */
 	return true;
+}
+
+/*
+ * Gives the next link setting to train after a failure.
+ *
+ * Steps down as the failure says, again and again, until a setting carries
+ * the pixel clock; a setting that cannot carry it is not trained, because
+ * the steps do not go down in bandwidth one by one and a later setting
+ * may.  Reports false when no lower setting carries it.
+ */
+bool
+amdrdna_dp_link_next(
+	uint8_t failure,
+	uint8_t *max_rate,
+	uint8_t max_lanes,
+	uint32_t pixel_khz,
+	struct amdrdna_dp_link_config *config)
+{
+	uint64_t needed;
+	uint64_t carried;
+	bool lower;
+
+	/* The data rate the mode needs. */
+	needed = (uint64_t)pixel_khz * FORMAT_BITS_PER_PIXEL;
+
+	/* Steps down until a setting carries the mode or there is nothing lower. */
+	for (;;) {
+		lower = amdrdna_dp_link_fallback(failure, max_rate, max_lanes, config);
+		if (!lower)
+			return false;
+		carried = amdrdna_dp_link_kbps(config->rate, config->lanes);
+		if (carried >= needed)
+			return true;
+	}
 }
 
 /*
@@ -1229,7 +1388,7 @@ format_wait_units(
  */
 static uint8_t
 format_lane_status(
-	const uint8_t status[3],
+	const uint8_t status[2],
 	unsigned lane)
 {
 	uint8_t byte;
