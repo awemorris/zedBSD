@@ -1577,6 +1577,7 @@ vmspace_map_stack_locked(
 	vm->stack_guard_bottom = guard_bottom;
 	vm->stack_bottom = bottom;
 	vm->stack_top = top;
+	vm->stack_reach = top;
 
 	return 0;
 }

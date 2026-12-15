@@ -395,6 +395,7 @@ exec_build_initial_stack(
 	size_t table_size;
 	size_t length;
 	size_t stack_size;
+	uint64_t args_limit;
 	uint64_t mapped_bytes;
 	uint64_t stack_budget;
 	unsigned argc;
@@ -488,9 +489,14 @@ exec_build_initial_stack(
 
 	/*
 	 * Rejects strings and tables that do not fit in the stack, which is the
-	 * soft stack limit (held within the least and the most) or less.
+	 * soft stack limit (held within the least and the most) or the mapping
+	 * if that is smaller.  The mapping can be larger than the soft limit,
+	 * but a page deeper than the limit is refused when it is first used.
 	 */
-	if (total + table_size > stack_size) {
+	args_limit = exec_stack_soft_size(vm->stack_limit);
+	if (args_limit > stack_size)
+		args_limit = stack_size;
+	if (total + table_size > args_limit) {
 		error = E2BIG;
 		goto out;
 	}

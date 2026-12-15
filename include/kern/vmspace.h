@@ -287,6 +287,14 @@ struct vmspace {
 	uintptr_t stack_guard_bottom;
 	uintptr_t stack_bottom;
 	uintptr_t stack_top;
+
+	/*
+	 * The lowest stack page address allowed so far (the top before any
+	 * page below it is used).  The soft RLIMIT_STACK is enforced against
+	 * it when a stack page is first reached; changed only with the lock
+	 * held for writing.
+	 */
+	uintptr_t stack_reach;
 	uint64_t address_limit;
 	uint64_t data_limit;
 	uint64_t mapped_virtual_bytes;
