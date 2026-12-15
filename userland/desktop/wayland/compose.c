@@ -455,7 +455,7 @@ kwl_compose_output_prepare(
 		if (kwl_rdp_open(server, compose->device, compose->physical,
 				 compose->queue, compose->family,
 				 compose->mode_width, compose->mode_height,
-				 (void **)&compose->output.images[0]) != 0)
+				 &compose->output.images[0]) != 0)
 			return EIO;
 		compose->rdp = server->rdp;
 		compose->output_prepared = 1;
@@ -682,7 +682,7 @@ kwl_compose_headless_resize(
 	kwl_compose_park(server);
 	kwl_rdp_clamp_size(&width, &height);
 	new_img = VK_NULL_HANDLE;
-	if (kwl_rdp_resize(server, width, height, (void **)&new_img) != 0 ||
+	if (kwl_rdp_resize(server, width, height, &new_img) != 0 ||
 	    new_img == VK_NULL_HANDLE) {
 		kwl_compose_unpark(server);
 		return;
@@ -6274,7 +6274,7 @@ compose_op_run(
 		if (vkWaitForFences(compose->device, 1U, &slot->fence, VK_TRUE,
 				    UINT64_MAX) == VK_SUCCESS) {
 			(void)kwl_rdp_encode_and_send(compose->rdp,
-						      compose->output.images[0],
+						      &compose->output.images[0],
 						      compose->output.width,
 						      compose->output.height,
 						      kwl_log_us());

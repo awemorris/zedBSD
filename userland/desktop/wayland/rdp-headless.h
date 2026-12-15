@@ -57,17 +57,20 @@ void kwl_rdp_unpack_frame_hdr(const uint8_t in[KWL_RDP_FRAME_HDR_SIZE], uint32_t
 /* Clamps and even-aligns headless dimensions into [320..3840] x [240..2160]. */
 void kwl_rdp_clamp_size(uint32_t *width, uint32_t *height);
 
-/* Initializes headless Vulkan offscreen image, staging buffer, and H.264 encoder. */
-int kwl_rdp_open(struct kwl_server *server, void *device, void *physical, void *queue, uint32_t queue_family, uint32_t width, uint32_t height, void **out_image);
+/*
+ * Initializes headless Vulkan offscreen image, staging buffer, and H.264 encoder.
+ * out_image points to a VkImage (a 64 bit handle on a 32 bit platform, so not a void *).
+ */
+int kwl_rdp_open(struct kwl_server *server, void *device, void *physical, void *queue, uint32_t queue_family, uint32_t width, uint32_t height, void *out_image);
 
-/* Recreates offscreen image and encoder for a dynamic resize. */
-int kwl_rdp_resize(struct kwl_server *server, uint32_t width, uint32_t height, void **out_image);
+/* Recreates offscreen image and encoder for a dynamic resize (out_image points to a VkImage). */
+int kwl_rdp_resize(struct kwl_server *server, uint32_t width, uint32_t height, void *out_image);
 
 /* Recreates compositor targets and offscreen image for a dynamic resize. */
 void kwl_compose_headless_resize(struct kwl_server *server, uint32_t width, uint32_t height);
 
-/* Reads back the rendered offscreen image, encodes H.264 Annex-B AU, and sends it on rdp_fd. */
-int kwl_rdp_encode_and_send(struct kwl_rdp *rdp, void *image, uint32_t width, uint32_t height, uint64_t pts_us);
+/* Reads back the rendered offscreen image (image points to its VkImage), encodes H.264 Annex-B AU, and sends it on rdp_fd. */
+int kwl_rdp_encode_and_send(struct kwl_rdp *rdp, const void *image, uint32_t width, uint32_t height, uint64_t pts_us);
 
 /* Polls rdp_fd for RESIZE / FORCE_KEY control messages from rdpd. */
 void kwl_rdp_poll(struct kwl_server *server);
