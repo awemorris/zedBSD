@@ -160,12 +160,14 @@ record_lock_apply(
 		lock_owner = (void *)owner;
 
 	/*
-	 * The lock type must agree with the open mode.  A whole-file lock is
+	 * A set command needs the lock type to agree with the open mode.  A get
+	 * command only reports another owner's lock, so it accepts any mode
+	 * (POSIX limits EBADF to the set commands).  A whole-file lock is
 	 * exempt: it guards an agreement between programs rather than the
 	 * bytes, so a descriptor opened for reading may still hold it
 	 * exclusively.
 	 */
-	if (!whole_file) {
+	if (!whole_file && !get_command) {
 		if (request->type == F_RDLCK &&
 		    !file_access_readable(file_status_flags_get(file)))
 			return EBADF;
