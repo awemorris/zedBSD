@@ -179,6 +179,7 @@ main(
 	vi_buffer_free(&editor->buffer);
 	vi_registers_free(editor);
 	vi_line_undo_free(editor);
+	vi_input_free(editor);
 	(void)ex_args_set(editor, 0, NULL);
 	free(editor->file_name);
 	ex_maps_free(editor);
