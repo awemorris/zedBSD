@@ -1053,6 +1053,7 @@ collect_arguments(
 	int failed;
 	int splits;
 	int status;
+	int inside;
 
 	/* Reads the token after the name, setting #pragma lines aside, since they are not part of the invocation. */
 	zc_vec_init(&pragmas, sizeof(struct pp_token));
@@ -1060,11 +1061,24 @@ collect_arguments(
 		found = pp_read_raw(pp, &token);
 		if (found == 0)
 			break;
-		if ((token.flags & PP_TOKEN_PRAGMA) == 0)
+		if ((token.flags & PP_TOKEN_PRAGMA) == 0 && token.kind != PP_TOKEN_PRAGMA_BEGIN)
 			break;
 
 		slot = zc_vec_push(&pragmas);
 		*slot = token;
+
+		/* A line passed to the front end is set aside whole, from its BEGIN to its END. */
+		inside = token.kind == PP_TOKEN_PRAGMA_BEGIN;
+		while (inside != 0) {
+			found = pp_read_raw(pp, &token);
+			if (found == 0 || token.kind == PP_TOKEN_END)
+				zc_internal_error(__FILE__, __LINE__, "a pragma line without its end");
+
+			slot = zc_vec_push(&pragmas);
+			*slot = token;
+			if (token.kind == PP_TOKEN_PRAGMA_END)
+				inside = 0;
+		}
 	}
 
 	/* Anything but an open parenthesis means the name is not an invocation. */
@@ -1093,8 +1107,8 @@ collect_arguments(
 	failed = 0;
 	while (finished == 0 && failed == 0) {
 		found = pp_read_raw(pp, &token);
-		if (found == 0 || token.kind == PP_TOKEN_END) {
-			/* The text ended inside the argument list; the marker is put back for the reader. */
+		if (found == 0 || token.kind == PP_TOKEN_END || token.kind == PP_TOKEN_PRAGMA_END) {
+			/* The text, or the pragma line holding the invocation, ended inside the argument list; the marker is put back for the reader. */
 			zc_error(pp->diag, &name->loc, "unterminated argument list invoking the macro \"%s\"", macro->name);
 			if (found != 0)
 				pp_unread(pp, &token, 1);
@@ -1104,6 +1118,8 @@ collect_arguments(
 
 		if ((token.flags & PP_TOKEN_PRAGMA) != 0)
 			continue;
+		if (token.kind == PP_TOKEN_PRAGMA_BEGIN)
+			zc_internal_error(__FILE__, __LINE__, "a pragma line inside macro arguments");
 
 		/* A new-line inside the list is white space. */
 		if ((token.flags & PP_TOKEN_LINE_START) != 0) {

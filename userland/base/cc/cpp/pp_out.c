@@ -56,7 +56,9 @@ static int needs_separator(struct pp_state *pp, const struct pp_token *previous,
  * Each source line starts a line of the output.  The line numbers of the
  * source are kept by blank lines for a short gap and by a line marker for
  * a long one, a change of file or a return from a header; line_markers 0
- * leaves the markers out.  A #pragma line is copied as it stands.
+ * leaves the markers out.  A #pragma line is copied as it stands; an
+ * OpenMP directive (PRAGMA_BEGIN, its tokens and PRAGMA_END) is written as a
+ * "#pragma omp" line of the tokens it holds.
  */
 int
 pp_write_text(
@@ -71,6 +73,7 @@ pp_write_text(
 	unsigned depth;
 	int at_line_start;
 	int after_pragma;
+	int in_pragma;
 	int saved_keep_pragmas;
 	int new_line;
 	int separate;
@@ -87,6 +90,7 @@ pp_write_text(
 	depth = 0;
 	at_line_start = 1;
 	after_pragma = 0;
+	in_pragma = 0;
 	result = 0;
 	memset(&previous, 0, sizeof(previous));
 
@@ -110,8 +114,17 @@ pp_write_text(
 
 		drain_changes(pp, out, &file, &line, &depth, &at_line_start, &written);
 
-		/* Decides whether the token starts an output line of its own. */
-		new_line = begins_line(pp, &token, file, line, depth, at_line_start, after_pragma);
+		/* The end of an OpenMP directive writes nothing; the next token starts a line. */
+		if (token.kind == PP_TOKEN_PRAGMA_END) {
+			in_pragma = 0;
+			after_pragma = 1;
+			continue;
+		}
+
+		/* Decides whether the token starts an output line of its own; the tokens of a directive stay on its line. */
+		new_line = 0;
+		if (in_pragma == 0)
+			new_line = begins_line(pp, &token, file, line, depth, at_line_start, after_pragma);
 
 		/* Starts a line, or separates the token from the one before it. */
 		if (new_line != 0) {
@@ -121,12 +134,20 @@ pp_write_text(
 			separate = 0;
 			if ((token.flags & PP_TOKEN_LEADING_SPACE) != 0)
 				separate = 1;
+			else if (previous.kind == PP_TOKEN_PRAGMA_BEGIN)
+				separate = 1;
 			else
 				separate = needs_separator(pp, &previous, &token);
 
 			/* Writes the separating space, when there is one. */
 			if (separate != 0)
 				zc_buf_putc(out, ' ');
+		}
+
+		/* An OpenMP directive starts with its name space after "#pragma". */
+		if (token.kind == PP_TOKEN_PRAGMA_BEGIN) {
+			zc_buf_puts(out, "#pragma ");
+			in_pragma = 1;
 		}
 
 		/* Writes the token's text as it was spelled. */

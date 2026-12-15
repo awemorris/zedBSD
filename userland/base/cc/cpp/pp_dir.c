@@ -52,6 +52,18 @@
 #define GUARD_NONE	3
 
 /*
+ * What a #pragma line (or the text of a _Pragma operator) is to the
+ * preprocessor: #pragma once, an OpenMP directive or a loop pragma that goes
+ * to the front end, or any other line.
+ */
+enum pragma_class {
+	PRAGMA_ONCE,
+	PRAGMA_OMP,
+	PRAGMA_LOOP,
+	PRAGMA_OTHER
+};
+
+/*
  * The directives this preprocessor knows by name.
  */
 enum directive_kind {
@@ -542,6 +554,10 @@ static void pop_source(struct pp_state *pp);
 static void install_standard_predefines(struct pp_state *pp);
 static void install_c99_predefines(struct pp_state *pp);
 static int apply_pragma_operator(struct pp_state *pp, const struct pp_token *name);
+static enum pragma_class classify_pragma(const struct pp_state *pp, const struct pp_token *tokens, size_t count);
+static void push_pragma_tokens(struct pp_state *pp, const struct pp_token *name, const struct zc_loc *loc, unsigned depth, int system, const struct pp_token *tokens, size_t count, int no_expand, int relocate);
+static void warn_unknown_pragma(struct pp_state *pp, const struct zc_loc *loc, int system);
+static int read_operand(struct pp_state *pp, struct pp_token *token);
 static void install_predefines(struct pp_state *pp);
 static void install_builtins(struct pp_state *pp);
 static int is_hash(const struct pp_token *token);
@@ -752,6 +768,13 @@ pp_open_memory(
 	pp->name_has_include = pp_intern(pp, "__has_include", 13);
 	pp->name_has_embed = pp_intern(pp, "__has_embed", 11);
 	pp->name_has_c_attribute = pp_intern(pp, "__has_c_attribute", 17);
+	pp->name_omp = pp_intern(pp, "omp", 3);
+	pp->name_gcc = pp_intern(pp, "GCC", 3);
+	pp->name_ivdep = pp_intern(pp, "ivdep", 5);
+	pp->name_vector = pp_intern(pp, "vector", 6);
+	pp->name_novector = pp_intern(pp, "novector", 8);
+	pp->name_simd = pp_intern(pp, "simd", 4);
+	pp->name_unroll = pp_intern(pp, "unroll", 6);
 
 	/* Runs phases 1 and 2 over the text as the main file. */
 	loaded = pp_source_load(pp, name, text, length, 0, &pp->source);
@@ -802,6 +825,12 @@ pp_next(
 		/* Reports an error that stopped the run while the token was read. */
 		if (pp->stopped)
 			return -1;
+
+		/* Follows the lines handed to the front end: a _Pragma operator met between a PRAGMA_BEGIN and its PRAGMA_END is an error. */
+		if (found != 0 && token->kind == PP_TOKEN_PRAGMA_BEGIN)
+			pp->in_pragma_line = 1;
+		if (found != 0 && token->kind == PP_TOKEN_PRAGMA_END)
+			pp->in_pragma_line = 0;
 
 		if (found == 0)
 			break;
@@ -1881,10 +1910,14 @@ directive_error(
 }
 
 /*
- * Carries out #pragma: once is understood, others are dropped or kept for -E.
+ * Carries out #pragma: once is understood, an OpenMP directive or a loop pragma is passed on, others are dropped or kept for -E.
  *
- * When the run keeps pragma lines (-E output) the whole line is pushed as one
- * token of its own, which pp_next returns only to a reader that asked for them.
+ * With openmp a "#pragma omp" line, and with loop_pragmas a line of a loop
+ * pragma, becomes PRAGMA_BEGIN, the line's tokens and PRAGMA_END, which
+ * pp_next returns.  When the run keeps pragma lines (-E output) every line
+ * but an omp one is pushed as one token of its own, which pp_next returns
+ * only to a reader that asked for them.  A line that is neither passed on
+ * nor kept is dropped, with a warning when asked for.
  */
 static void
 directive_pragma(
@@ -1896,7 +1929,7 @@ directive_pragma(
 	struct zc_vec line;
 	struct zc_buf text;
 	const struct pp_token *tokens;
-	int is_once;
+	enum pragma_class class;
 
 	source = pp->source;
 
@@ -1905,15 +1938,21 @@ directive_pragma(
 	collect_line(pp, &line);
 	tokens = line.items;
 
+	/* Tells what the line is. */
+	class = classify_pragma(pp, tokens, line.count);
+
 	/* #pragma once: this file is not read again (and is remembered by the name it was opened under). */
-	is_once = 0;
-	if (line.count > 0 && tokens[0].kind == PP_TOKEN_IDENTIFIER && tokens[0].spelling == pp->name_pragma_once)
-		is_once = 1;
-	if (is_once != 0 && source->path != NULL)
+	if (class == PRAGMA_ONCE && source->path != NULL)
 		zc_hash_put(&pp->once_paths, source->path, strlen(source->path), &pp_present_marker);
 
-	/* Keeps the line, as text, for the reader that writes the preprocessed output. */
-	if (pp->keep_pragmas != 0) {
+	if (class == PRAGMA_OMP) {
+		/* An OpenMP directive goes to the front end with its macros expanded, whether or not -E writes the line. */
+		push_pragma_tokens(pp, &tokens[0], loc, source->depth, source->system, tokens + 1, line.count - 1, 0, 0);
+	} else if (class == PRAGMA_LOOP && pp->keep_pragmas == 0) {
+		/* A loop pragma goes to the front end as written. */
+		push_pragma_tokens(pp, &tokens[0], loc, source->depth, source->system, tokens + 1, line.count - 1, 1, 0);
+	} else if (pp->keep_pragmas != 0) {
+		/* Keeps the line, as text, for the reader that writes the preprocessed output. */
 		zc_buf_init(&text);
 		zc_buf_puts(&text, "#pragma");
 		append_tokens(&text, line.items, line.count);
@@ -1927,9 +1966,139 @@ directive_pragma(
 		pragma.depth = source->depth;
 		pp_unread(pp, &pragma, 1);
 		zc_buf_free(&text);
+	} else if (class == PRAGMA_OTHER) {
+		/* Drops the line, saying so when asked to. */
+		warn_unknown_pragma(pp, loc, source->system);
 	}
 
 	zc_vec_free(&line);
+}
+
+/*
+ * Tells which kind of pragma a line of tokens (after "#pragma", unexpanded) is.
+ *
+ * A first token "once" is #pragma once.  With openmp, "omp" makes an OpenMP
+ * directive.  With loop_pragmas, ivdep, vector, novector and simd, and GCC
+ * followed by ivdep, unroll or novector, make a loop pragma.  Everything
+ * else, including omp without openmp and a loop pragma without
+ * loop_pragmas, is another line.
+ *
+ * Procedure referenced: [OMP52] 3.1 (the pragma name omp starts a directive).
+ */
+static enum pragma_class
+classify_pragma(
+	const struct pp_state *pp,
+	const struct pp_token *tokens,
+	size_t count)
+{
+	const char *first;
+	const char *second;
+
+	/* An empty line is another line. */
+	if (count == 0)
+		return PRAGMA_OTHER;
+	first = tokens[0].spelling;
+
+	/* once is understood by the preprocessor itself. */
+	if (first == pp->name_pragma_once)
+		return PRAGMA_ONCE;
+
+	/* An OpenMP directive. */
+	if (pp->options->openmp != 0 && first == pp->name_omp)
+		return PRAGMA_OMP;
+
+	/* A loop pragma. */
+	if (pp->options->loop_pragmas != 0) {
+		if (first == pp->name_ivdep || first == pp->name_vector || first == pp->name_novector || first == pp->name_simd)
+			return PRAGMA_LOOP;
+
+		/* The GCC name space has three loop pragmas. */
+		if (first == pp->name_gcc && count >= 2 && tokens[1].kind == PP_TOKEN_IDENTIFIER) {
+			second = tokens[1].spelling;
+			if (second == pp->name_ivdep || second == pp->name_unroll || second == pp->name_novector)
+				return PRAGMA_LOOP;
+		}
+	}
+
+	/* Succeeded: nothing the preprocessor knows. */
+	return PRAGMA_OTHER;
+}
+
+/*
+ * Pushes PRAGMA_BEGIN, count tokens and PRAGMA_END to be read before anything else.
+ *
+ * name is the token that names the name space (omp, ivdep, GCC, ...): its
+ * spelling is BEGIN's.  BEGIN starts a line at loc; END is placed at the
+ * last token (at BEGIN when there is none).  With no_expand each token
+ * is marked so that no macro replaces it; with relocate each token is
+ * placed at loc and depth, as the tokens of a _Pragma string have no
+ * place of their own.
+ */
+static void
+push_pragma_tokens(
+	struct pp_state *pp,
+	const struct pp_token *name,
+	const struct zc_loc *loc,
+	unsigned depth,
+	int system,
+	const struct pp_token *tokens,
+	size_t count,
+	int no_expand,
+	int relocate)
+{
+	struct pp_token *line;
+	size_t index;
+
+	/* Builds BEGIN, the tokens and END in one array. */
+	line = zc_xmalloc((count + 2) * sizeof(*line));
+	memset(&line[0], 0, sizeof(line[0]));
+	line[0].kind = PP_TOKEN_PRAGMA_BEGIN;
+	line[0].spelling = name->spelling;
+	line[0].length = name->length;
+	line[0].loc = *loc;
+	line[0].flags = PP_TOKEN_LINE_START;
+	if (system != 0)
+		line[0].flags |= PP_TOKEN_SYSTEM_HEADER;
+	line[0].depth = depth;
+
+	/* The tokens are the line's own. */
+	for (index = 0; index < count; index++) {
+		line[index + 1] = tokens[index];
+		if (no_expand != 0)
+			line[index + 1].flags |= PP_TOKEN_NO_EXPAND;
+		if (relocate != 0) {
+			line[index + 1].loc = *loc;
+			line[index + 1].depth = depth;
+		}
+	}
+
+	/* END closes the line where the last token is. */
+	memset(&line[count + 1], 0, sizeof(line[count + 1]));
+	line[count + 1].kind = PP_TOKEN_PRAGMA_END;
+	line[count + 1].spelling = pp_intern(pp, "", 0);
+	line[count + 1].length = 0;
+	line[count + 1].loc = line[count].loc;
+	line[count + 1].depth = depth;
+
+	pp_unread(pp, line, count + 2);
+	free(line);
+}
+
+/*
+ * Warns that a #pragma line is dropped, when -Wunknown-pragmas asked for it and the line is not in a system header.
+ */
+static void
+warn_unknown_pragma(
+	struct pp_state *pp,
+	const struct zc_loc *loc,
+	int system)
+{
+	/* A system header's pragmas are the system's own business. */
+	if (system != 0)
+		return;
+
+	if (pp->options->warn_unknown_pragmas != 0)
+		zc_warning(pp->diag, loc, "unknown pragma ignored");
 }
 
 /*
@@ -2285,13 +2454,27 @@ pop_source(
 	}
 }
 
-/* Installs the macros that depend on the standard: __ZEDBSD_CC__ for all, install_c99_predefines for the later ones. */
+/*
+ * Installs the macros that depend on the standard: __ZEDBSD_CC__ for all, install_c99_predefines for the later ones.
+ *
+ * With openmp the OpenMP macro _OPENMP is defined in every standard; it is
+ * installed before the -D and -U options, so that -U_OPENMP removes it.
+ *
+ * Values referenced: [OMP52] 3.2 (the _OPENMP macro stands for the version
+ * of the OpenMP API the compiler supports); the value 200505 is that of
+ * [OMP25] 2.2 (conditional compilation), the version whose features are
+ * supported.
+ */
 static void
 install_standard_predefines(
 	struct pp_state *pp)
 {
 	/* Every standard tells the headers that this compiler reads them. */
 	pp_define_option(pp, "__ZEDBSD_CC__", 0);
+
+	/* With -fopenmp the program can test for OpenMP support. */
+	if (pp->options->openmp != 0)
+		pp_define_option(pp, "_OPENMP=200505", 0);
 
 	/* C90 has no macro of its own beyond that and the target's. */
 	if (pp->options->standard == PP_STD_C89)
@@ -2360,9 +2543,11 @@ install_c99_predefines(
  * that is not ( string-literal ) is an error; the tokens read are dropped.
  * The string loses its encoding prefix (only L in C99, any in C17) and its
  * quotes, \" becomes " and \\ becomes \, and the rest is lexed and handled as
- * the line of a #pragma: once takes effect, and when the run keeps pragma
- * lines the pragma is pushed back as one token.  Returns 0, or -1 after a
- * diagnostic.
+ * the line of a #pragma: once takes effect, an OpenMP directive or a loop
+ * pragma is pushed for the front end as PRAGMA_BEGIN, tokens and PRAGMA_END,
+ * and when the run keeps pragma lines any other pragma is pushed back as one
+ * token.  The operator inside a pragma line being passed on is an error.
+ * Returns 0, or -1 after a diagnostic.
  *
  * Procedure referenced: C99 6.10.9 paragraph 1; C17 6.10.9 paragraph 1.
  */
@@ -2383,12 +2568,13 @@ apply_pragma_operator(
 	size_t index;
 	unsigned count;
 	int status;
+	enum pragma_class class;
 	int is_open;
 	int is_close;
-	int is_once;
+	int system;
 
 	/* Reads the opening parenthesis. */
-	status = pp_next(pp, &open_paren);
+	status = read_operand(pp, &open_paren);
 	is_open = 0;
 	if (status > 0)
 		is_open = is_single_punctuator(&open_paren, '(');
@@ -2398,19 +2584,25 @@ apply_pragma_operator(
 	}
 
 	/* Reads the string literal. */
-	status = pp_next(pp, &literal);
+	status = read_operand(pp, &literal);
 	if (status <= 0 || literal.kind != PP_TOKEN_STRING_LITERAL) {
 		zc_error(pp->diag, &name->loc, "_Pragma takes a parenthesized string literal");
 		return -1;
 	}
 
 	/* Reads the closing parenthesis. */
-	status = pp_next(pp, &close_paren);
+	status = read_operand(pp, &close_paren);
 	is_close = 0;
 	if (status > 0)
 		is_close = is_single_punctuator(&close_paren, ')');
 	if (is_close == 0) {
 		zc_error(pp->diag, &name->loc, "_Pragma takes a parenthesized string literal");
+		return -1;
+	}
+
+	/* A pragma line being passed on cannot hold another: its end would cut the outer line short. */
+	if (pp->in_pragma_line != 0) {
+		zc_error(pp->diag, &name->loc, "'_Pragma' cannot appear in a pragma directive");
 		return -1;
 	}
 
@@ -2440,19 +2632,22 @@ apply_pragma_operator(
 	count = 0;
 	pp_lex_spelling(pp, (const char *)destringized.data, destringized.length, 1, tokens, (unsigned)(destringized.length + 1), &count);
 
-	/* #pragma once: the file this token was read from is not read again. */
-	is_once = 0;
-	if (count > 0 &&
-	    tokens[0].kind == PP_TOKEN_IDENTIFIER &&
-	    tokens[0].spelling == pp->name_pragma_once)
-		is_once = 1;
-	if (is_once != 0 && pp->source != NULL) {
-		if (pp->source->path != NULL)
-			zc_hash_put(&pp->once_paths, pp->source->path, strlen(pp->source->path), &pp_present_marker);
-	}
+	/* Tells what the text is. */
+	class = classify_pragma(pp, tokens, count);
 
-	/* Keeps the pragma, as a line of text, for the reader that writes the preprocessed output. */
-	if (pp->keep_pragmas != 0) {
+	/* #pragma once: the file this token was read from is not read again. */
+	if (class == PRAGMA_ONCE && pp->source != NULL && pp->source->path != NULL)
+		zc_hash_put(&pp->once_paths, pp->source->path, strlen(pp->source->path), &pp_present_marker);
+
+	system = (name->flags & PP_TOKEN_SYSTEM_HEADER) != 0;
+	if (class == PRAGMA_OMP) {
+		/* An OpenMP directive goes to the front end with its macros expanded, whether or not -E writes the line. */
+		push_pragma_tokens(pp, &tokens[0], &name->loc, name->depth, system, tokens + 1, count - 1, 0, 1);
+	} else if (class == PRAGMA_LOOP && pp->keep_pragmas == 0) {
+		/* A loop pragma goes to the front end as written. */
+		push_pragma_tokens(pp, &tokens[0], &name->loc, name->depth, system, tokens + 1, count - 1, 1, 1);
+	} else if (pp->keep_pragmas != 0) {
+		/* Keeps the pragma, as a line of text, for the reader that writes the preprocessed output. */
 		zc_buf_init(&text);
 		zc_buf_puts(&text, "#pragma");
 		for (index = 0; index < count; index++) {
@@ -2469,6 +2664,9 @@ apply_pragma_operator(
 		pragma.depth = name->depth;
 		pp_unread(pp, &pragma, 1);
 		zc_buf_free(&text);
+	} else if (class == PRAGMA_OTHER) {
+		/* Drops the pragma, saying so when asked to. */
+		warn_unknown_pragma(pp, &name->loc, system);
 	}
 
 	/* Releases the scratch text and tokens. */
@@ -2477,6 +2675,34 @@ apply_pragma_operator(
 
 	/* Succeeded: the operator is carried out. */
 	return 0;
+}
+
+/*
+ * Reads one token of a _Pragma operator with pp_next; 1, or 0 for the end or for a pragma line's edge.
+ *
+ * A PRAGMA_BEGIN or PRAGMA_END is not part of the operator: it is put back,
+ * so that the edge is not lost.
+ */
+static int
+read_operand(
+	struct pp_state *pp,
+	struct pp_token *token)
+{
+	int status;
+
+	/* Reads the token. */
+	status = pp_next(pp, token);
+	if (status <= 0)
+		return status;
+
+	/* Gives a pragma line's edge back to the reader. */
+	if (token->kind == PP_TOKEN_PRAGMA_BEGIN || token->kind == PP_TOKEN_PRAGMA_END) {
+		pp_unread(pp, token, 1);
+		return 0;
+	}
+
+	/* Succeeded: an ordinary token. */
+	return 1;
 }
 
 /*
