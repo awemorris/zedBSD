@@ -32,7 +32,8 @@
  *     it left a sleep (H9), arrived before the stop or while it was under
  *     way (H10, H10b), or has a kill pending as well (H11); the stop stays
  *     for the threads that remain and completes without the retired one
- *     (H12);
+ *     (H12), also when two threads leave one after the other and the
+ *     third completes it (H13);
  *   - no lock is held when a call returns, and the kill is read under the
  *     process lock (H8, checked in every case).
  *
@@ -358,6 +359,7 @@ static struct process parent;
 static struct process proc;
 static struct thread thread_a;
 static struct thread thread_b;
+static struct thread thread_c;
 
 /* Starts a case; the process has one thread, or two when asked. */
 static void
@@ -373,6 +375,7 @@ world_init(
 	kern_memset(&proc, 0, sizeof(proc));
 	kern_memset(&thread_a, 0, sizeof(thread_a));
 	kern_memset(&thread_b, 0, sizeof(thread_b));
+	kern_memset(&thread_c, 0, sizeof(thread_c));
 
 	parent.pid = 1;
 	parent.state = PROCESS_RUNNING;
@@ -390,6 +393,10 @@ world_init(
 	thread_b.tid = 301;
 	thread_b.task = &thread_b;
 	thread_b.state = THREAD_RUNNING;
+	thread_c.proc = &proc;
+	thread_c.tid = 302;
+	thread_c.task = &thread_c;
+	thread_c.state = THREAD_RUNNING;
 	if (two_threads) {
 		thread_a.proc_next = &thread_b;
 		proc.thread_count = 2;
@@ -831,6 +838,95 @@ test_retire_then_exec_stops(void)
 	CHECK(notify_sleeps == 1);
 }
 
+/*
+ * H13: three threads.  A and B have acknowledged and sleep; X, the thread
+ * that execs, has not.  A is retired and leaves: its exit wakes B, which
+ * sleeps again because the stop is not complete.  B is retired in its turn
+ * and leaves.  The acknowledgement of X then completes the stop, which is
+ * reported once.
+ */
+static void
+hook_retire_current(
+	unsigned sleeps)
+{
+	CHECK(sleeps == 1);
+	CHECK(!locks_held());
+	current_thread->terminate_requested = 1;
+}
+
+static void
+test_retire_three_threads(void)
+{
+	unsigned long irq;
+
+	world_init(1);
+	thread_b.proc_next = &thread_c;
+	proc.thread_count = 3;
+	proc.stop_requested = 1;
+	proc.stop_generation = 5;
+	proc.stop_signo = SIGSTOP;
+	proc.stop_target_count = 3;
+	proc.stop_ack_count = 2;
+	thread_a.stop_generation = 5;
+	thread_b.stop_generation = 5;
+	thread_b.state = THREAD_SLEEPING;
+	thread_c.stop_generation = 4;
+
+	/* A is retired while it sleeps in the stop, and leaves. */
+	sleep_hook = hook_retire_current;
+	process_stop_current(0);
+	CHECK(!locks_held());
+	CHECK(plain_sleeps == 1);
+	CHECK(proc.stop_requested == 1);
+	CHECK(proc.stop_ack_count == 2);
+	CHECK(woken_count == 0);
+
+	/* A's exit takes it out of the generation and wakes B, not X. */
+	irq = spin_lock_irqsave(&proc.lock);
+	process_thread_exit_publish_locked(&proc, &thread_a);
+	spin_unlock_irqrestore(&proc.lock, irq);
+	CHECK(proc.stop_target_count == 2);
+	CHECK(proc.stop_ack_count == 1);
+	CHECK(listed(woken, woken_count, &thread_b));
+	CHECK(!listed(woken, woken_count, &thread_c));
+
+	/* B wakes, finds the stop incomplete, and sleeps again. */
+	thread_b.state = THREAD_RUNNING;
+	current_thread = &thread_b;
+	plain_sleeps = 0;
+	process_stop_current(0);
+	CHECK(!locks_held());
+	CHECK(plain_sleeps == 1);
+	CHECK(proc.state == PROCESS_RUNNING);
+	CHECK(proc.stop_requested == 1);
+	CHECK(proc.stop_ack_count == 1);
+	CHECK(stopped_reports == 0);
+
+	/* B is retired in its turn and leaves; the stop is still not done. */
+	CHECK(thread_b.terminate_requested == 1);
+	irq = spin_lock_irqsave(&proc.lock);
+	process_thread_exit_publish_locked(&proc, &thread_b);
+	spin_unlock_irqrestore(&proc.lock, irq);
+	CHECK(proc.stop_target_count == 1);
+	CHECK(proc.stop_ack_count == 0);
+	CHECK(proc.state == PROCESS_RUNNING);
+	CHECK(stopped_reports == 0);
+
+	/* X takes the stop on its way back and completes it, once. */
+	plain_sleeps = 0;
+	sleep_hook = hook_complete_stop;
+	current_thread = &thread_c;
+	process_stop_current(0);
+
+	CHECK(!locks_held());
+	CHECK(proc.stop_requested == 0);
+	CHECK(proc.state == PROCESS_RUNNING);
+	CHECK(stopped_reports == 1);
+	CHECK(stopped_generation == 5);
+	CHECK(continued_reports == 1);
+	CHECK(notify_sleeps == 1);
+}
+
 int
 main(void)
 {
@@ -848,6 +944,7 @@ main(void)
 	test_retire_joins_stop();
 	test_retire_and_kill();
 	test_retire_then_exec_stops();
+	test_retire_three_threads();
 	printf("process-stop-kill-host-test: PASS\n");
 	return 0;
 }

@@ -90,6 +90,9 @@ mutate sm3 '	if (signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
 # dm1: a thread that exec retires takes any signal, not only a kill.
 mutate dm1 '	if (thread->terminate_requested &&
 	    !signal_kill_pending_locked(thread)) {' '	if (0) {'
+# dm2: a thread that exec retires does not let a kill through.
+mutate dm2 '	if (thread->terminate_requested &&
+	    !signal_kill_pending_locked(thread)) {' '	if (thread->terminate_requested) {'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]
