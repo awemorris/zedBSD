@@ -31,6 +31,15 @@
 #define EDIT_OPERATIONS			9U
 
 /*
+ * How many words the operations have in all: the nine above, then the
+ * system time zone, which only root asks for and which takes no keys.
+ */
+#define EDIT_WORDS			10U
+
+/* The longest time zone name taken, without its end. */
+#define EDIT_ZONE_MAX			64U
+
+/*
  * The keys of root's form, each a bit in the set of keys an operation
  * takes and in the set a request has given.
  */
@@ -58,8 +67,8 @@ struct edit_line {
 	size_t next;
 };
 
-/* The words of the operations, in their order: Settings' six, then root's three. */
-static const char *const edit_operations[EDIT_OPERATIONS] = {
+/* The words of the operations, in their order: Settings' six, root's three, then the system time zone. */
+static const char *const edit_operations[EDIT_WORDS] = {
 	"add",
 	"remove",
 	"reset-password",
@@ -68,7 +77,8 @@ static const char *const edit_operations[EDIT_OPERATIONS] = {
 	"system-language",
 	"user-add",
 	"user-modify",
-	"user-remove"
+	"user-remove",
+	"system-timezone"
 };
 
 /* The words of root's keys, in the order of enum edit_key. */
@@ -258,6 +268,59 @@ admin_language_valid(
 
 	/* Reports a language the login screen does not have. */
 	return 0;
+}
+
+/*
+ * Reports whether a time zone name is one /etc/timezone may hold: 1 when
+ * it is, 0 otherwise.  The name is an Olson identifier such as
+ * "Asia/Tokyo": 1 to 64 bytes of letters, digits, '/', '_', '+' and '-',
+ * not starting with '/' or '-', and with no ".." and no "//" in it, so
+ * that what is written is never a path out of the zone database and is
+ * always a name the programs that read the file accept.
+ */
+int
+admin_timezone_valid(
+	const char *zone)
+{
+	size_t length;
+	size_t i;
+	char c;
+
+	/* One byte at least, and no more than the file takes. */
+	length = strlen(zone);
+	if (length == 0U || length > EDIT_ZONE_MAX)
+		return 0;
+
+	/* Not an absolute path, and not an option. */
+	if (zone[0] == '/' || zone[0] == '-')
+		return 0;
+
+	/* Each byte, a letter, a digit, or one of the four marks. */
+	for (i = 0; i < length; i++) {
+		c = zone[i];
+		if (c >= 'a' && c <= 'z')
+			continue;
+		if (c >= 'A' && c <= 'Z')
+			continue;
+		if (c >= '0' && c <= '9')
+			continue;
+		if (c == '/' || c == '_' || c == '+' || c == '-')
+			continue;
+
+		/* A byte the name may not hold. */
+		return 0;
+	}
+
+	/* No parent directory step. */
+	if (strstr(zone, "..") != NULL)
+		return 0;
+
+	/* No empty component. */
+	if (strstr(zone, "//") != NULL)
+		return 0;
+
+	/* Reports a name that is safe to write. */
+	return 1;
 }
 
 /*
@@ -1265,6 +1328,15 @@ edit_parse_root(
 		if (!admin_language_valid(lines[1]))
 			return ADMIN_BAD_REQUEST;
 		request->operation = ADMIN_SYSTEM_LANGUAGE;
+		request->name = lines[1];
+		return ADMIN_OK;
+	}
+
+	/* Root (e.g. sessiond admin action) may also set the system time zone without a password. */
+	if (count == 2U && strcmp(lines[0], "system-timezone") == 0) {
+		if (!admin_timezone_valid(lines[1]))
+			return ADMIN_BAD_REQUEST;
+		request->operation = ADMIN_SYSTEM_TIMEZONE;
 		request->name = lines[1];
 		return ADMIN_OK;
 	}

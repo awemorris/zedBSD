@@ -1,0 +1,9 @@
+program /usr/libexec/account-admin
+argv
+title Change time zone
+title.ja 時間帯を変更
+message Change the time zone of this computer.
+message.ja このコンピュータの時間帯を変更します。
+wheel consent
+others refuse
+streams input output error
