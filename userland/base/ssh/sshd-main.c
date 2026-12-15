@@ -641,6 +641,8 @@ main_accept(
 	/* Starts the monitor. */
 	child = fork();
 	if (child < 0) {
+		/* The connection is dropped; the log says why (the commit limit, for one). */
+		syslog(LOG_NOTICE, "cannot start a monitor for %.63s: fork failed: %s", peer, strerror(errno));
 		(void)close(started[0]);
 		(void)close(started[1]);
 		(void)close(client);
