@@ -219,6 +219,18 @@ pcat_cons_output_abandon(
 }
 
 /*
+ * Reports this CPU's APIC identity from CPUID, without per-CPU state; safe
+ * in an NMI and on a fatal stop.
+ */
+uint32_t
+pcat_cpu_identity(
+	void)
+{
+	/* Reports the identity the console names its owner by. */
+	return console_cpu_identity();
+}
+
+/*
  * Tells the console that a fatal report is starting, so that its waits for
  * another CPU's ownership are bounded from now on.
  */

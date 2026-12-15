@@ -17,6 +17,7 @@
 #include "asm.h"
 #include "bsp.h"
 #include "smp.h"
+#include "../fatal-guard.h"
 
 /* The most return addresses a fatal's line names (BUG-202). */
 #define FATAL_TRACE_MAX		12U
@@ -25,10 +26,19 @@
 extern char __kernel_text_virt_start[];
 extern char __kernel_text_virt_end[];
 
-static volatile unsigned panic_in_progress;
+/*
+ * The guard of the fatal stop: the first CPU to stop owns it.
+ *
+ * It lives as long as the kernel; zero is an untaken guard before
+ * kernel_entry().  amd64_fatal_kernel_entered() marks the point from which
+ * a stop is handed to the kernel.
+ */
+static struct hal_fatal_guard fatal_guard;
 
 static void put_unsigned(uint64_t value, unsigned base, int upper, int width, int zero);
 static void fatal_trace(uintptr_t caller) __attribute__((noinline));
+static void fatal_halt_abandoned(void) __attribute__((noreturn));
+static void fatal_hand_over(const char *file, int line, const char *message) __attribute__((noreturn));
 
 /*
  * Measures a terminated byte string.
@@ -336,19 +346,34 @@ hal_assert(
 	int line,
 	const char *expression)
 {
-	/* Parks immediately when another CPU already owns panic output. */
-	if (__atomic_exchange_n(
-	    &panic_in_progress,
-	    1U,
-	    __ATOMIC_ACQ_REL) != 0) {
-		asm_cli();
+	enum hal_fatal_entry entry;
+	uint32_t cpu;
+	int hands_over;
 
-		/* Gives up the console ownership it may hold (BUG-887). */
-		pcat_cons_output_abandon();
+	/* Keeps the CPU value this stop names from changing under it. */
+	asm_cli();
 
-		/* Halts this CPU permanently. */
-		for (;;)
-			asm_hlt();
+	/* Reads once whether the kernel takes the stop, and names this CPU. */
+	hands_over = hal_fatal_guard_hands_over(&fatal_guard);
+	cpu = 0;
+	if (hands_over)
+		cpu = amd64_fatal_cpu_value();
+
+	/* Takes the guard. */
+	entry = hal_fatal_guard_enter(&fatal_guard, cpu);
+
+	/* Another CPU owns the stop, or this one came back too often: halts silently. */
+	if (entry == HAL_FATAL_ENTRY_OTHER || entry == HAL_FATAL_ENTRY_HALT)
+		fatal_halt_abandoned();
+
+	/* The owner stops again: nothing more is printed. */
+	if (entry == HAL_FATAL_ENTRY_AGAIN) {
+		/* Hands the stop over again once the kernel has taken the first. */
+		if (hands_over)
+			fatal_hand_over(file, line, expression);
+
+		/* Before the kernel's entry the stop halts as it did. */
+		fatal_halt_abandoned();
 	}
 
 	/* Bounds the console waits of the report that follows (BUG-887). */
@@ -356,6 +381,16 @@ hal_assert(
 
 	/* Reports the assertion through the serialized console path. */
 	hal_printf("\nassert: %s:%d: %s\n", file, line, expression);
+
+	/* Hands the stop to the kernel when this CPU can be named. */
+	if (hands_over && cpu != HAL_FATAL_GUARD_CPU_UNKNOWN)
+		fatal_hand_over(file, line, expression);
+
+	/* A CPU that cannot be named asks the others to stop and halts. */
+	if (hands_over) {
+		amd64_smp_stop_others();
+		fatal_halt_abandoned();
+	}
 
 	/* Stops other CPUs only after SMP panic broadcast becomes safe. */
 	if (amd64_smp_panic_available())
@@ -376,21 +411,35 @@ hal_fatal(
 	int line,
 	const char *message)
 {
+	enum hal_fatal_entry entry;
 	uint64_t output_token;
+	uint32_t cpu;
+	int hands_over;
 
-	/* Parks immediately when another CPU already owns panic output. */
-	if (__atomic_exchange_n(
-	    &panic_in_progress,
-	    1U,
-	    __ATOMIC_ACQ_REL) != 0) {
-		asm_cli();
+	/* Keeps the CPU value this stop names from changing under it. */
+	asm_cli();
 
-		/* Gives up the console ownership it may hold (BUG-887). */
-		pcat_cons_output_abandon();
+	/* Reads once whether the kernel takes the stop, and names this CPU. */
+	hands_over = hal_fatal_guard_hands_over(&fatal_guard);
+	cpu = 0;
+	if (hands_over)
+		cpu = amd64_fatal_cpu_value();
 
-		/* Halts this CPU permanently. */
-		for (;;)
-			asm_hlt();
+	/* Takes the guard. */
+	entry = hal_fatal_guard_enter(&fatal_guard, cpu);
+
+	/* Another CPU owns the stop, or this one came back too often: halts silently. */
+	if (entry == HAL_FATAL_ENTRY_OTHER || entry == HAL_FATAL_ENTRY_HALT)
+		fatal_halt_abandoned();
+
+	/* The owner stops again: nothing more is printed. */
+	if (entry == HAL_FATAL_ENTRY_AGAIN) {
+		/* Hands the stop over again once the kernel has taken the first. */
+		if (hands_over)
+			fatal_hand_over(file, line, message);
+
+		/* Before the kernel's entry the stop halts as it did. */
+		fatal_halt_abandoned();
 	}
 
 	/* Bounds the console waits of the report that follows (BUG-887). */
@@ -407,6 +456,16 @@ hal_fatal(
 	fatal_trace((uintptr_t)__builtin_return_address(0));
 	pcat_cons_output_end(output_token);
 
+	/* Hands the stop to the kernel when this CPU can be named. */
+	if (hands_over && cpu != HAL_FATAL_GUARD_CPU_UNKNOWN)
+		fatal_hand_over(file, line, message);
+
+	/* A CPU that cannot be named asks the others to stop and halts. */
+	if (hands_over) {
+		amd64_smp_stop_others();
+		fatal_halt_abandoned();
+	}
+
 	/* Stops other CPUs only after SMP panic broadcast becomes safe. */
 	if (amd64_smp_panic_available())
 		hal_cpu_panic_all();
@@ -415,6 +474,18 @@ hal_fatal(
 	asm_cli();
 	for (;;)
 		asm_hlt();
+}
+
+/*
+ * Marks that kernel_entry() is about to be called, so that a stop from now
+ * on is handed to the kernel.
+ */
+void
+amd64_fatal_kernel_entered(
+	void)
+{
+	/* Publishes the mark. */
+	hal_fatal_guard_kernel_entered(&fatal_guard);
 }
 
 /*
@@ -521,6 +592,55 @@ fatal_trace(
 
 	/* The line's end. */
 	hal_printf("\n");
+}
+
+/*
+ * Halts this CPU for good without a report, as a CPU that lost the stop
+ * does.
+ */
+static void
+fatal_halt_abandoned(
+	void)
+{
+	/* Disables interrupts so that nothing runs on this CPU again. */
+	asm_cli();
+
+	/* Gives up the console ownership it may hold (BUG-887). */
+	pcat_cons_output_abandon();
+
+	/* Halts this CPU permanently. */
+	for (;;)
+		asm_hlt();
+}
+
+/*
+ * Asks every other CPU to stop and hands the stop to the kernel.
+ *
+ * The kernel does not return; the halt after the call is the guard against
+ * a handler that does.
+ */
+static void
+fatal_hand_over(
+	const char *file,
+	int line,
+	const char *message)
+{
+	/* Asks every other CPU that is up to stop. */
+	amd64_smp_stop_others();
+
+	/* Names a missing file or message with the words the kernel uses. */
+	if (file == NULL)
+		file = "?";
+	if (message == NULL)
+		message = "unknown";
+
+	/* Hands the stop to the kernel. */
+	kernel_fatal_handler(file, line, message);
+
+	/* Halts if the kernel's handler returned. */
+	asm_cli();
+	for (;;)
+		asm_hlt();
 }
 
 /* Emits an unsigned value with the requested base and padding. */

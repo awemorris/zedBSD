@@ -18,6 +18,7 @@
  *
  * A stop request wins over every other source, because a panicking CPU's
  * broadcast must halt this CPU even when a chipset latch happens to be set.
+ * stop_requested is nonzero only on a CPU the request asks to stop.
  */
 enum amd64_nmi_action
 amd64_nmi_action(
@@ -38,6 +39,30 @@ amd64_nmi_action(
 
 	/* No known source: the NMI is noted and the interrupted code resumes. */
 	return AMD64_NMI_ACTION_RECORD;
+}
+
+/*
+ * Decides whether a stop request asks the CPU that took the NMI to stop.
+ */
+int
+amd64_nmi_stop_applies(
+	uint32_t requested,
+	uint32_t self)
+{
+	/* Nobody asked. */
+	if (requested == 0U)
+		return 0;
+
+	/* A CPU that cannot be named cannot be told from the one that asked. */
+	if (self >= AMD64_NMI_CPU_UNKNOWN)
+		return 1;
+
+	/* The CPU that asked is running the stop; it is not asked to park. */
+	if (requested == self + 1U)
+		return 0;
+
+	/* Every other CPU is asked to stop. */
+	return 1;
 }
 
 /*

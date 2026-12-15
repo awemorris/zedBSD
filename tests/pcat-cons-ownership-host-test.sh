@@ -80,7 +80,9 @@ static_checks() {
 		fi
 	}
 	check src/hal/x86_64/smp.c 'pcat_cons_output_abandon()' 2
-	check src/hal/x86_64/lib.c 'pcat_cons_output_abandon()' 2
+	# The stops that lose the guard halt through one helper that abandons.
+	check src/hal/x86_64/lib.c 'pcat_cons_output_abandon()' 1
+	check src/hal/x86_64/lib.c 'fatal_halt_abandoned()' 4
 	check src/hal/x86_64/lib.c 'pcat_cons_output_fatal()' 2
 	check src/hal/x86_64/int.c 'pcat_cons_output_fatal()' 2
 	check src/hal/x86_64/nmi.c 'pcat_cons_output_fatal()' 1

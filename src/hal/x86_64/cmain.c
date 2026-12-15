@@ -120,6 +120,7 @@ prekern_amd64_cmain(
 	/*
 	 * Call the kernel entry point.
 	 */
+	amd64_fatal_kernel_entered();
 	kernel_entry(handoff);
 
 	/* Treats an unexpected return from the kernel as fatal. */

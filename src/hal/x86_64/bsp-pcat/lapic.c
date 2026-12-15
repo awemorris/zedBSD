@@ -687,10 +687,10 @@ amd64_lapic_send_vector(
 }
 
 /*
- * Broadcasts a panic NMI and halts the current CPU.
+ * Broadcasts the panic NMI to every other CPU and returns.
  */
-void __attribute__((noreturn))
-amd64_lapic_panic_all(
+void
+amd64_lapic_stop_others(
 	void)
 {
 	/* Waits best-effort for an earlier ICR before broadcasting the NMI. */
@@ -706,6 +706,17 @@ amd64_lapic_panic_all(
 		write_reg(LAPIC_ICR_HIGH, 0);
 		write_reg(LAPIC_ICR_LOW, ICR_PANIC_NMI_ALL_OTHERS);
 	}
+}
+
+/*
+ * Broadcasts a panic NMI and halts the current CPU.
+ */
+void __attribute__((noreturn))
+amd64_lapic_panic_all(
+	void)
+{
+	/* Asks every other CPU to stop. */
+	amd64_lapic_stop_others();
 	(void)hal_irq_disable();
 
 	/* Halts the panic-broadcasting CPU permanently. */

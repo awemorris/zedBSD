@@ -50,6 +50,7 @@ int amd64_lapic_send_init(uint32_t apic_id);
 int amd64_lapic_send_startup(uint32_t apic_id, uint8_t vector);
 int amd64_lapic_notify(uint32_t apic_id);
 int amd64_lapic_send_vector(uint32_t apic_id, uint8_t vector);
+void amd64_lapic_stop_others(void);
 void amd64_lapic_panic_all(void) __attribute__((noreturn));
 
 #ifdef AMD64_NMI_TEST
