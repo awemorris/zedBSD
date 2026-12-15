@@ -274,6 +274,8 @@ struct sink_bios {
 };
 
 static int sink_path(struct amdrdna_device *device, struct amdrdna_sink *sink);
+static unsigned sink_ddc_line(struct amdrdna_device *device, uint32_t pad_register);
+static void sink_paths(struct amdrdna_device *device);
 static const char *sink_connector_name(enum amdrdna_connector_kind kind);
 static int sink_edid_engine(struct amdrdna_device *device, struct amdrdna_sink *sink);
 static int sink_edid_bios(struct amdrdna_device *device, struct amdrdna_sink *sink);
@@ -400,6 +402,9 @@ amdrdna_a10_sink(
 		device->display.link = link;
 		mutex_unlock(&device->display.mode_lock);
 	}
+
+	/* The board's other paths, for the output's move. */
+	sink_paths(device);
 
 	/* Succeeded: the sink is read. */
 	return 0;
@@ -850,6 +855,87 @@ amdrdna_bios_run(
 }
 
 /*
+ * Reports the I2C line (1 to 6) whose pad's output word is pad_register
+ * (the word after the line's mask word), or 0 for none.
+ */
+static unsigned
+sink_ddc_line(
+	struct amdrdna_device *device,
+	uint32_t pad_register)
+{
+	uint32_t pad;
+	unsigned line;
+
+	/* The line whose pad's output word the pin table names. */
+	for (line = 0U; line < AMDRDNA_DISPLAY_PIPES; line++) {
+		pad = amdrdna_dcn_index(&device->blocks.blocks[AMDRDNA_BLOCK_DCN], AMDRDNA_DCN_DDC_PAD_MASK, line);
+		if (pad != 0U && pad + PAD_OUTPUT_AFTER_MASK == pad_register)
+			return line + 1U;
+	}
+
+	/* Succeeded: no line. */
+	return 0U;
+}
+
+/*
+ * Reads every display path of the board from the video BIOS into the
+ * display's list, each with its I2C line and hot-plug line, and says them.
+ * A video BIOS that has none leaves the list empty; that is noted, not
+ * failed.
+ */
+static void
+sink_paths(
+	struct amdrdna_device *device)
+{
+	struct amdrdna_vbios_connector list[AMDRDNA_VBIOS_CONNECTORS];
+	struct amdrdna_display *display;
+	struct amdrdna_output_path *path;
+	uint32_t hotplug_a;
+	unsigned count;
+	unsigned index;
+	bool lit;
+	int error;
+
+	/* The paths of the image. */
+	display = &device->display;
+	display->path_count = 0U;
+	count = 0U;
+	if (device->vbios == NULL)
+		return;
+	error = amdrdna_vbios_connectors(device->vbios, device->vbios_bytes, &device->vbios_info, list, AMDRDNA_VBIOS_CONNECTORS, &count);
+	if (error != 0) {
+		amdrdna_mark("A10 note: no display paths (%d)", error);
+		return;
+	}
+
+	/* Each path's lines. */
+	hotplug_a = amdrdna_dcn_index(&device->blocks.blocks[AMDRDNA_BLOCK_DCN], AMDRDNA_DCN_HOTPLUG_PAD, 0U);
+	for (index = 0U; index < count; index++) {
+		path = &display->paths[index];
+		path->connector = list[index];
+		path->ddc_line = sink_ddc_line(device, list[index].ddc_pad_register);
+		path->hotplug = amdrdna_hotplug_line_of_pin(list[index].hotplug_pad_register, list[index].hotplug_shift, hotplug_a);
+		lit = device->gop.has_output && list[index].transmitter == device->gop.output;
+		amdrdna_mark("A10 path %u: transmitter=%c connector=%s(0x%04x) line=%u hotplug=%u hdmi6g=%u%s",
+		    index,
+		    transmitter_letters[list[index].transmitter < AMDRDNA_TRANSMITTERS ? list[index].transmitter : AMDRDNA_TRANSMITTERS],
+		    sink_connector_name(list[index].kind),
+		    (unsigned)list[index].connector_object,
+		    path->ddc_line,
+		    path->hotplug,
+		    list[index].hdmi_6g ? 1U : 0U,
+		    lit ? " lit" : "");
+
+		/* The firmware's own output's line is what the board names for it, or the board's list is wrong. */
+		if (lit && path->hotplug != device->gop.output_hotplug) {
+			amdrdna_mark("A10 note: the firmware's output uses hot-plug line %u, the video BIOS names %u",
+			    device->gop.output_hotplug, path->hotplug);
+		}
+	}
+	display->path_count = count;
+}
+
+/*
  * Finds the path of the firmware's output: its transmitter (the encoder
  * back end's number), the video BIOS's path of it, and the I2C line whose
  * pad the path's I2C identifier names.
@@ -859,8 +945,6 @@ sink_path(
 	struct amdrdna_device *device,
 	struct amdrdna_sink *sink)
 {
-	uint32_t pad;
-	unsigned line;
 	int error;
 
 	/* An output the firmware lit, and the image to read its path from. */
@@ -880,15 +964,8 @@ sink_path(
 		return error;
 	}
 
-	/* The line whose pad's output word the pin table names (the word after the line's mask word). */
-	sink->ddc_line = 0U;
-	for (line = 0U; line < AMDRDNA_DISPLAY_PIPES; line++) {
-		pad = amdrdna_dcn_index(&device->blocks.blocks[AMDRDNA_BLOCK_DCN], AMDRDNA_DCN_DDC_PAD_MASK, line);
-		if (pad != 0U && pad + PAD_OUTPUT_AFTER_MASK == sink->connector.ddc_pad_register) {
-			sink->ddc_line = line + 1U;
-			break;
-		}
-	}
+	/* The line whose pad's output word the pin table names. */
+	sink->ddc_line = sink_ddc_line(device, sink->connector.ddc_pad_register);
 	amdrdna_mark("A10 path transmitter=%c connector=0x%04x encoder=0x%04x i2c=0x%02x pad=0x%x line=%u hotplug=%u",
 	    transmitter_letters[device->gop.output < AMDRDNA_TRANSMITTERS ? device->gop.output : AMDRDNA_TRANSMITTERS],
 	    (unsigned)sink->connector.connector_object,

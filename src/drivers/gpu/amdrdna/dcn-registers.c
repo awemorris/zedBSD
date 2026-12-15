@@ -215,6 +215,8 @@ static const uint16_t mark_set_offsets[AMDRDNA_DISPLAY_PIPES] = {
  * mmDP0_DP_DPHY_SCRAM_CNTL), the four MSA timing parameter words
  * (mmDP0_DP_MSA_TIMING_PARAM1 to mmDP0_DP_MSA_TIMING_PARAM4) and the
  * hot-plug line's detection control (mmHPD0_DC_HPD_CONTROL).
+ * The hot-plug pad's data register, whose bits the video BIOS's pin table
+ * names the six hot-plug lines by (mmDC_GPIO_HPD_A).
  * derived: the distances are the differences between the offsets of
  * instance 1 and instance 0 in the same header; a scaler register's
  * distance from its pixel processor's control word is the same in all six
@@ -395,7 +397,8 @@ static const struct dcn_place dcn_places[AMDRDNA_DCN_REGISTER_COUNT] = {
 	{ 2U, 0x214dU, 0x0100U, NULL },
 	{ 2U, 0x214eU, 0x0100U, NULL },
 	{ 2U, 0x214fU, 0x0100U, NULL },
-	{ 2U, 0x1f16U, 0x0008U, NULL }
+	{ 2U, 0x1f16U, 0x0008U, NULL },
+	{ 2U, 0x28f5U, 0x0000U, NULL }
 };
 
 /*

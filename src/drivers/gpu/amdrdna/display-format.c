@@ -493,6 +493,42 @@ amdrdna_hotplug_control_word(
 	return word;
 }
 
+/*
+ * Reports the hot-plug line (0 for the first) a pin of the video BIOS's
+ * pin table names: its register must be the hot-plug pad's data register
+ * (hotplug_a) and its bit one of the six lines'; AMDRDNA_HOTPLUG_NONE
+ * otherwise.
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (DC_GPIO_HPD_A__DC_GPIO_HPD1_A_MASK to DC_GPIO_HPD6_A_MASK: bits 0, 8,
+ * 16, 24, 26 and 28).  Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/gpio/dcn20/hw_translate_dcn20.c
+ * (offset_to_id: the HPD branch).
+ */
+unsigned
+amdrdna_hotplug_line_of_pin(
+	uint32_t pad_register,
+	uint8_t shift,
+	uint32_t hotplug_a)
+{
+	static const uint8_t lines[6] = { 0U, 8U, 16U, 24U, 26U, 28U };
+	unsigned line;
+
+	/* Only the hot-plug pad's register names a line. */
+	if (hotplug_a == 0U || pad_register != hotplug_a)
+		return AMDRDNA_HOTPLUG_NONE;
+
+	/* The line whose bit it is. */
+	for (line = 0U; line < 6U; line++) {
+		if (lines[line] == shift)
+			return line;
+	}
+
+	/* Succeeded: no line. */
+	return AMDRDNA_HOTPLUG_NONE;
+}
+
 /* Reports whether a hot-plug line's status says a monitor is connected (its debounced level). */
 bool
 amdrdna_hotplug_connected(

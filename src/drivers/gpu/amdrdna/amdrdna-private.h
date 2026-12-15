@@ -643,8 +643,11 @@ struct amdrdna_hotplug_work {
  * cursor's image are VRAM of the CPU's pool, the driver's for the GPU's
  * lifetime; the cursor has two image slots, so a new image is written
  * into the slot the cursor does not read (cursor_slot is the one it
- * reads).  These fields change in one stage at a time and afterwards
- * only under the node's display lock.
+ * reads).  paths holds the display paths of the board the video BIOS
+ * names (path_count of them), which stage A10 writes once and afterwards
+ * only the bring-up thread reads (the interrupt thread never does).
+ * These fields change in one stage at a time and afterwards only under the
+ * node's display lock.
  *
  * lock (an IRQ-safe spinlock, never held across a wait) guards what the
  * interrupt thread changes: the event counts, the refresh count built
@@ -674,6 +677,8 @@ struct amdrdna_display {
 	struct amdrdna_timing firmware_mode;
 	bool mode_known;
 	bool output_dark;
+	struct amdrdna_output_path paths[AMDRDNA_VBIOS_CONNECTORS];
+	unsigned path_count;
 	struct mutex mode_lock;
 	struct mutex aux_lock;
 	struct amdrdna_dp_link link;
