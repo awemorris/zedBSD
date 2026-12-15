@@ -60,6 +60,7 @@ static void xe_context_reset(struct xe_gt *gt, const uint32_t *payload, unsigned
 static void xe_context_memory_error(struct xe_gt *gt, const uint32_t *payload, unsigned words);
 static void xe_context_report_fault(struct xe_gt *gt, struct xe_engine *engine, uint32_t id, uint32_t type);
 static void xe_context_unlink_locked(struct xe_context *context);
+static void xe_context_wait_awake_locked(struct xe_context *context);
 
 /*
  * Prepares a GT's submission state.
@@ -344,8 +345,10 @@ drv_xe_context_reserve(
 
 	submission = &context->engine->gt->submission;
 
-	/* Takes the first free slot of a context that has not failed. */
+	/* Takes the first free slot of a context that has not failed, once the GT is not asleep. */
 	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	xe_context_wait_awake_locked(context);
 
 	error = context->error;
 	if (error == 0) {
@@ -453,25 +456,49 @@ drv_xe_context_submit(
 	if (slot >= XE_CONTEXT_JOBS || inline_count > XE_SUBMIT_WORDS_MAX)
 		return EINVAL;
 
-	mutex_lock(&submission->lock);
+	for (;;) {
+		/*
+		 * Waits out a sleep without the submission lock, which the sleep's
+		 * own steps may need while it lasts.
+		 */
+		enabled = spin_lock_irqsave(&submission->state_lock);
 
-	/* Builds the job's commands: the work, then the seqno into the status page. */
-	kern_memset(&job, 0, sizeof(job));
-	job.hw_class = context->engine->info->hw_class;
-	job.inline_words = inline_words;
-	job.inline_count = inline_count;
-	job.batch_address = batch_address;
-	job.batch_in_page_tables = context->page_tables;
-	job.seqno_address = (uint32_t)context->object.ggtt_address + XE_LRC_SEQNO_OFFSET;
-	job.seqno = context->next_seqno;
-	if (gt->device->gts[XE_GT_PRIMARY].version.version_x100 >= 2000U)
-		job.untyped_flush = 1U;
+		xe_context_wait_awake_locked(context);
 
-	count = drv_xe_ring_job(&job, submission->words, XE_SUBMIT_WORDS_MAX + XE_RING_JOB_WORDS_MAX);
+		spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+		mutex_lock(&submission->lock);
+
+		/* Builds the job's commands: the work, then the seqno into the status page. */
+		kern_memset(&job, 0, sizeof(job));
+		job.hw_class = context->engine->info->hw_class;
+		job.inline_words = inline_words;
+		job.inline_count = inline_count;
+		job.batch_address = batch_address;
+		job.batch_in_page_tables = context->page_tables;
+		job.seqno_address = (uint32_t)context->object.ggtt_address + XE_LRC_SEQNO_OFFSET;
+		job.seqno = context->next_seqno;
+		if (gt->device->gts[XE_GT_PRIMARY].version.version_x100 >= 2000U)
+			job.untyped_flush = 1U;
+
+		count = drv_xe_ring_job(&job, submission->words, XE_SUBMIT_WORDS_MAX + XE_RING_JOB_WORDS_MAX);
+
+		/*
+		 * The slot is marked running in the same hold of the state lock that
+		 * looks at the sleep: a sleep that began while the job was built
+		 * either finds the job running and waits for it, or sends the
+		 * submit back to wait.
+		 */
+		enabled = spin_lock_irqsave(&submission->state_lock);
+
+		if (submission->asleep == 0U || context->error != 0)
+			break;
+
+		spin_unlock_irqrestore(&submission->state_lock, enabled);
+		mutex_unlock(&submission->lock);
+	}
 
 	/* The ring must hold the job ahead of the oldest unfinished one, keeping a word pair free. */
-	enabled = spin_lock_irqsave(&submission->state_lock);
-
 	error = context->error;
 	if (error == 0 && context->slots[slot].state != XE_JOB_RESERVED)
 		error = EINVAL;
@@ -1797,38 +1824,198 @@ xe_context_unlink_locked(
 }
 
 /*
+ * Waits, with the state lock held, until a context's GT is not asleep.  A
+ * context that failed does not wait: its caller reports the failure.  The
+ * wait has no deadline: the GT wakes, or the context fails.
+ */
+static void
+xe_context_wait_awake_locked(
+	struct xe_context *context)
+{
+	struct xe_submission *submission;
+	uint64_t observed;
+
+	submission = &context->engine->gt->submission;
+
+	/* Sleeps on the state queue, which the wake and a failure both wake. */
+	while (submission->asleep != 0U && context->error == 0) {
+		observed = waitq_sequence(&submission->state_queue);
+		(void)waitq_sleep(&submission->state_queue, &submission->state_lock, observed, 0U, 0U);
+	}
+}
+
+/*
  * ==== The sleep ====
  */
 
-/* Stops a GT's submission for a sleep and waits for its work to end. */
+/*
+ * Stops a GT's submission for a sleep and waits for its work to end.
+ */
 int
 drv_xe_submission_quiesce(
 	struct xe_gt *gt,
 	uint32_t timeout_ms)
 {
-	UNUSED_PARAMETER(gt);
-	UNUSED_PARAMETER(timeout_ms);
+	struct drv_gpu_completion *finished[XE_CONTEXT_JOBS];
+	int errors[XE_CONTEXT_JOBS];
+	struct xe_submission *submission;
+	struct xe_context *context;
+	uint64_t observed;
+	uint64_t deadline;
+	unsigned running;
+	unsigned count;
+	unsigned index;
+	unsigned id;
+	unsigned long enabled;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	submission = &gt->submission;
+
+	/* A GT whose submission was never prepared has no work. */
+	if (submission->initialized == 0U)
+		return 0;
+
+	deadline = sched_ticks() + kern_ms_to_ticks(timeout_ms);
+
+	/* From here on a reserve or a submit waits; the jobs running now are the last ones. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	submission->asleep = 1U;
+
+	error = EBUSY;
+	for (;;) {
+		/* Read before the pass, so a retire during it is not slept through. */
+		observed = waitq_sequence(&submission->state_queue);
+
+		/* Retires every job whose seqno was written, and counts the ones still running. */
+		running = 0U;
+		for (id = 0U; id < XE_CONTEXT_IDS; id++) {
+			context = submission->contexts[id];
+			if (context == NULL)
+				continue;
+
+			count = xe_context_retire_locked(context, finished, errors, XE_CONTEXT_JOBS, 0);
+
+			for (index = 0U; index < XE_CONTEXT_JOBS; index++) {
+				if (context->slots[index].state == XE_JOB_RUNNING)
+					running++;
+			}
+
+			/* The completions finish with the lock dropped; the context is not used after. */
+			if (count != 0U) {
+				spin_unlock_irqrestore(&submission->state_lock, enabled);
+				xe_context_finish(finished, errors, count);
+				enabled = spin_lock_irqsave(&submission->state_lock);
+			}
+		}
+
+		/* No job runs any more. */
+		if (running == 0U) {
+			error = 0;
+			break;
+		}
+
+		/* The deadline passed. */
+		if (sched_ticks() >= deadline)
+			break;
+
+		/* Sleeps until a retire, a failure or the deadline. */
+		(void)waitq_sleep(&submission->state_queue, &submission->state_lock, observed, deadline, 0U);
+	}
+
+	/* The work did not end in time: the GT takes work again, and what waited goes on. */
+	if (error != 0) {
+		submission->asleep = 0U;
+		waitq_wake_all(&submission->state_queue);
+	}
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+	/* The jobs still running. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: no job runs, and a new one waits for the wake. */
+	return 0;
 }
 
-/* Makes a quiesced GT's contexts forgotten by the GuC. */
+/*
+ * Makes a quiesced GT's contexts forgotten by the GuC.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc_submit.c
+ * (xe_guc_submit_stop(): every queue's state reset once the GuC is gone, and
+ * the queues that were being destroyed released).
+ */
 void
 drv_xe_submission_forget(
 	struct xe_gt *gt)
 {
-	UNUSED_PARAMETER(gt);
+	struct xe_submission *submission;
+	struct xe_context *context;
+	struct xe_context *gone;
+	enum xe_context_state next;
+	unsigned id;
+	unsigned long enabled;
 
-	/* XXX unimplemented. */
+	submission = &gt->submission;
+
+	/* A GT whose submission was never prepared has no context. */
+	if (submission->initialized == 0U)
+		return;
+
+	/*
+	 * Every context becomes unregistered, keeping its ID, its ring and its
+	 * image; one the owner abandoned goes, as nothing reaches it any more.
+	 */
+	for (id = 0U; id < XE_CONTEXT_IDS; id++) {
+		gone = NULL;
+
+		enabled = spin_lock_irqsave(&submission->state_lock);
+
+		context = submission->contexts[id];
+		if (context != NULL) {
+			(void)drv_xe_context_transition(context->state, XE_CONTEXT_FORGOTTEN, &next);
+			context->state = next;
+
+			if (context->abandoned != 0U) {
+				xe_context_unlink_locked(context);
+				(void)drv_xe_context_id_give(submission->id_bitmap, XE_CONTEXT_IDS, id);
+				submission->contexts[id] = NULL;
+				gone = context;
+			}
+		}
+
+		spin_unlock_irqrestore(&submission->state_lock, enabled);
+
+		/* The abandoned context's memory. */
+		if (gone != NULL) {
+			drv_xe_object_destroy(gt->device, &gone->object);
+			kern_free(gone);
+		}
+	}
 }
 
-/* Ends a GT's sleep. */
+/*
+ * Ends a GT's sleep.
+ */
 void
 drv_xe_submission_wake(
 	struct xe_gt *gt)
 {
-	UNUSED_PARAMETER(gt);
+	struct xe_submission *submission;
+	unsigned long enabled;
 
-	/* XXX unimplemented. */
+	submission = &gt->submission;
+
+	/* A GT whose submission was never prepared never slept. */
+	if (submission->initialized == 0U)
+		return;
+
+	/* Work waits no more; every reserve and submit that waited looks again. */
+	enabled = spin_lock_irqsave(&submission->state_lock);
+
+	submission->asleep = 0U;
+	waitq_wake_all(&submission->state_queue);
+
+	spin_unlock_irqrestore(&submission->state_lock, enabled);
 }
