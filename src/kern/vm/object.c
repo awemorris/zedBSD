@@ -326,7 +326,7 @@ vm_object_put_release_quiet_locked(
 	/* Without a cache hold nothing would ever retire the object. */
 	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) == 0 &&
 	    (cache_objects >= VM_OBJECT_CACHE_OBJECTS ||
-	    vm_object_inode_unnamed(object->inode)))
+	    !vm_object_inode_cacheable(object->inode)))
 		return 0;
 
 	/* Anything to write back is the final teardown's work. */
@@ -482,6 +482,7 @@ retry_mapping:
 	if (!anonymous && error == 0 &&
 	    (object->flags & VM_OBJECT_CACHE_REFERENCE) == 0 &&
 	    object->file != NULL &&
+	    vm_object_inode_cacheable(object->inode) &&
 	    cache_objects >= VM_OBJECT_CACHE_OBJECTS)
 		(void)vm_object_cache_evict_one(NULL);
 
@@ -497,7 +498,7 @@ retry_mapping:
 	    (object->flags & VM_OBJECT_CACHE_REFERENCE) == 0 &&
 	    object->file != NULL &&
 	    cache_objects < VM_OBJECT_CACHE_OBJECTS &&
-	    destroyable && !vm_object_inode_unnamed(object->inode)) {
+	    destroyable && vm_object_inode_cacheable(object->inode)) {
 		object->flags |= VM_OBJECT_CACHE_REFERENCE;
 		cache_objects++;
 		vm_object_cache_mark_used_locked(object);
@@ -567,6 +568,10 @@ vm_object_get_shared_internal(
 	inode = file_vm_inode(file);
 	if (inode == NULL)
 		return EINVAL;
+
+	/* An optional cache of data the filesystem keeps in memory would only hold a second copy. */
+	if (cache_only && !vm_object_inode_cacheable(inode))
+		return EOPNOTSUPP;
 
 	/* Notes whether this handle could serve as the object's writer. */
 	writable = 0;
@@ -1159,6 +1164,41 @@ vm_object_inode_unnamed(
 	 * removal DEAD; the link count is not kept by all of them (FAT).
 	 */
 	return (inode->i_flags & INODE_DEAD) != 0;
+}
+
+/*
+ * Tests whether a file's pages may be kept as an optional cache object.
+ *
+ * A file that has lost its last name is not kept, and neither is one whose
+ * filesystem holds the data in memory itself: its page cache copy would only
+ * take the memory a second time.  Stacked files report the inode that holds
+ * the data, so a file over such a filesystem is excluded as well.
+ */
+int
+vm_object_inode_cacheable(
+	const struct inode *inode)
+{
+	const struct filesystem_type *type;
+
+	/* An object without an inode names nothing that could be lost. */
+	if (inode == NULL)
+		return 1;
+
+	/* A file without a name is not cached. */
+	if ((inode->i_flags & INODE_DEAD) != 0)
+		return 0;
+
+	/* A file that belongs to no mount has no filesystem to judge by. */
+	if (inode->i_mount == NULL || inode->i_mount->m_type == NULL)
+		return 1;
+
+	/* A filesystem that keeps the data in memory gains nothing from a cache copy. */
+	type = inode->i_mount->m_type;
+	if ((type->fs_flags & FILESYSTEM_MEMORY_DATA) != 0)
+		return 0;
+
+	/* Any other file may be cached. */
+	return 1;
 }
 
 /* Sleeps on an object's registry queue for the sequence observed. */

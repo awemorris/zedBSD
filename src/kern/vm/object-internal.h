@@ -27,6 +27,7 @@
 #define KERN_VM_OBJECT_INTERNAL_H
 
 #include "kern/vm-object.h"
+#include "kern/file.h"
 #include "kern/cache-memory.h"
 #include "kern/lock.h"
 #include "kern/disk.h"
@@ -43,7 +44,19 @@ struct mount;
 #define VM_OBJECT_DATA			__attribute__((section(".vfs_bss")))
 #define VM_OBJECT_FAULT_RECLAIM_RETRIES	4U
 #define VM_OBJECT_BACKING_SNAPSHOT_MAX	1024U
-#define VM_OBJECT_CACHE_OBJECTS		256U
+/*
+ * How many file objects the page cache keeps for files nobody maps.
+ *
+ * Each cache object holds a read handle and may hold a writer handle, two
+ * slots of the table of open file descriptions, and the cache must leave
+ * the table to the processes: it takes at most a quarter of it, which an
+ * eighth of the table's size gives.  A machine with a small table gets a
+ * small cache.
+ */
+#define VM_OBJECT_CACHE_OBJECTS		(KERN_FILE_MAX / 8U)
+_Static_assert(VM_OBJECT_CACHE_OBJECTS >= 16U &&
+	       VM_OBJECT_CACHE_OBJECTS <= KERN_FILE_MAX / 8U,
+	       "the page cache's file objects must fit in a quarter of the file table");
 /* How many cheapest objects one eviction tries when a page walk finds them busy. */
 #define VM_OBJECT_EVICT_ATTEMPTS	8U
 #define VM_OBJECT_CACHE_PAGES		16U /* Bounded transfer vector, not retention. */
@@ -140,6 +153,7 @@ void vm_object_destroy(struct vm_object *object);
 void vm_object_retain(struct vm_object *object, int error);
 int vm_object_cache_retainable(struct vm_object *object);
 int vm_object_inode_unnamed(const struct inode *inode);
+int vm_object_inode_cacheable(const struct inode *inode);
 
 /*
  * Defined in object-page.c, part of where object pages live: the
