@@ -58,9 +58,57 @@ does `logo=`.
 
 A driver, or the network stack when it starts, may also read further tokens
 from the loader's raw line (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`,
-`xe.safe=`, and the tokens of [section 12](#12-network-and-tcp)); the parser
+`xe.safe=`, `amd64.nmi-test=SECONDS,ROUNDS` of a kernel built with the NMI test option,
+and the tokens of [section 12](#12-network-and-tcp)); the parser
 does not know them, does not check them, and counts them as unknown. The old
 names `boot=`, `root=` and a singular `swap=` do not exist.
+
+`amd64.nmi-test=SECONDS,ROUNDS` is read only by an amd64 kernel built with
+`CONFIG_AMD64_NMI_TEST=y`; any other kernel passes it over. SECONDS (0 to 86400) is
+the delay of the first round after the hook is armed and ROUNDS (1 to 1000) is
+the number of rounds, one a second; a round is one NMI broadcast to every other CPU
+(to itself on a machine with one CPU). The sender takes the round in its scheduler
+tick and then waits in the tick, with interrupts off, for 150 to 749 microseconds
+before it sends, a different wait for each round (150 plus 211 times the round
+number, modulo 600). The ticks of all CPUs are timed from the same counter at the same
+period, so an NMI sent at the start of a tick would find every receiver in its own
+tick, in ring 0; the wait moves it out of that window so that user mode is hit too. The hook counts the NMIs each CPU receives, by
+the ring they hit, and writes its lines to the kernel log (`dmesg`) from the
+scheduler tick, never from the NMI. Without the parameter it writes nothing. The
+lines are:
+
+```text
+amd64 nmi-test: armed, first round after 60 s, 20 rounds, tick tsc-deadline 1
+amd64 nmi-test: round 1 of 20 sent from cpu 0 to 15 cpus at +150 us (error 0)
+amd64 nmi-test: cpu 0 received 150 expected 150 ring0 120 ring3 30
+amd64 nmi-test: done rounds 20 sent 20 errors 0 cpus 16 received 300 expected 300 ring0 250 ring3 50 result PASS
+amd64 nmi-test: console kernel_putc 0xffffffff80123456 quiet 1
+amd64 nmi-test: hal_printf probe
+```
+
+The hook arms at the first scheduler tick at which the timecounter can be read (the
+timecounter is chosen some time after the first ticks), so the `armed` line appears a
+little after the kernel's start. `not armed, the timecounter is unavailable` replaces
+it when the parameter is valid but the counter stays unreadable for 30 seconds of
+CPU 0's ticks. `tick tsc-deadline` is 1 when the arming CPU's tick is timed by the TSC-deadline mode.
+A round line is written for each round sent; `+N us` is how long the sender waited
+before it sent, and `error` is the code of the send, 0 when it went out. Two
+seconds after the last round, one `cpu` line for each CPU shows the NMIs it received
+against the NMIs it should have (every round sent by another CPU), and the `done`
+line gives the totals and the result:
+
+| Result | Meaning |
+|---|---|
+| `PASS` | Every CPU received what it should have, and some NMI hit ring 3. |
+| `SEND-ERROR` | A send failed, or the CPUs' sent counts do not add up to ROUNDS. |
+| `LOST` | Some CPU received fewer NMIs than expected. It wins over `EXTRA`. |
+| `EXTRA` | Some CPU received more NMIs than expected, as when a platform NMI mixes in. |
+| `NO-RING3` | The counts are right but no NMI hit ring 3, so the load was too light. |
+
+The last two lines tell how the HAL's own output reaches the log on this boot: the
+`console` line names the `kernel_putc` the kernel published and whether the log is
+quiet, and the `hal_printf probe` line is written with `hal_printf()`, so it is in
+`dmesg` only when that output is recorded there.
 
 ## 2. Block-device selectors
 

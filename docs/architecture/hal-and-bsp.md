@@ -119,6 +119,24 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
 - **System Traps**: Hardware exceptions (page faults, division by zero, invalid
   opcodes) and system calls enter through assembly entrypoints (`trap.S`) and
   dispatch to `kernel_syscall()`, `kernel_user_fault()`, or `kernel_system_fault()`.
+- **Non-maskable interrupts (x86_64)**: An NMI is a report about the machine, not
+  an exception of the code it interrupted, so it never reaches the kernel's fault
+  callbacks and a process never receives a signal for it, whether it interrupted
+  ring 3 or ring 0. It has its own path (`nmi.c`, with the decisions in
+  `nmi-policy.c`) on a per-CPU stack, with further NMIs blocked until it returns by
+  `iretq`, and that path does not enable interrupts, take a lock, sleep or switch
+  threads. A stop request from a panicking CPU parks the CPU. A system-error or
+  I/O-channel-check latch in system control port B is fatal, because memory or a bus
+  may already hold bad data. Any other NMI (a hypervisor or management controller
+  request, a firmware-routed source) is only counted and noted in a per-CPU slot and
+  the interrupted code resumes; the next ordinary interrupt on that CPU prints the
+  note as `amd64: NMI cpu=... count=...`, the first 16 times and then once in 256.
+  A kernel built with the test option `CONFIG_AMD64_NMI_TEST=y` and booted with
+  `amd64.nmi-test=SECONDS,ROUNDS` sends such NMIs to itself on a schedule, to check
+  this path on real hardware. The NMI path only counts the NMIs it receives, with
+  atomic additions; the test hook writes its lines to the kernel log directly from the
+  scheduler tick (an exception to the layering, present in test builds only). The other architectures have no NMI that the kernel
+  uses.
 
 ### 2.4 Virtual Memory and Address Spaces (`hal_space_*`)
 

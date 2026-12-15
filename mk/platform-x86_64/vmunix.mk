@@ -63,8 +63,11 @@ KERN_SOURCES += \
 	src/hal/x86_64/acpi-window.c \
 	src/hal/x86_64/cmain.c \
 	src/hal/x86_64/descriptor.c \
+	src/hal/x86_64/int-class.c \
 	src/hal/x86_64/int.c \
 	src/hal/x86_64/irq.c \
+	src/hal/x86_64/nmi-policy.c \
+	src/hal/x86_64/nmi.c \
 	src/hal/x86_64/msi-source.c \
 	src/hal/x86_64/task.c \
 	src/hal/x86_64/percpu.c \
@@ -77,6 +80,7 @@ KERN_SOURCES += \
 	src/hal/x86_64/bsp-pcat/acpi.c \
 	src/hal/x86_64/bsp-pcat/lapic.c \
 	src/hal/x86_64/bsp-pcat/idle-suspend.c \
+	src/hal/x86_64/bsp-pcat/nmi-reason.c \
 	src/hal/x86_64/bsp-pcat/early-init-policy.c \
 	src/hal/x86_64/bsp-pcat/timecounter-policy.c \
 	src/hal/x86_64/bsp-pcat/timecounter.c \
