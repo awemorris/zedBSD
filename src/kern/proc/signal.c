@@ -403,6 +403,48 @@ signal_kill_pending(
 }
 
 /*
+ * Reports whether the thread is sure to leave without returning to user mode.
+ */
+enum signal_fatal
+signal_fatal_pending(
+	const struct thread *thread)
+{
+	struct process *process;
+	unsigned long irq;
+	enum signal_fatal fatal;
+
+	/* No thread has nothing to be fatal to. */
+	if (thread == NULL)
+		return SIGNAL_FATAL_NONE;
+
+	/* A thread without a process has no signals. */
+	process = thread->proc;
+	if (process == NULL)
+		return SIGNAL_FATAL_NONE;
+
+	/* Samples the pending sets and the flags under the process lock. */
+	irq = spin_lock_irqsave(&process->lock);
+
+	/*
+	 * A kill outranks a retirement: when the process dies, the whole
+	 * process goes, and an exec in a sibling gives way.
+	 */
+	if (((thread->signal_pending | process->signal_pending) &
+	    SIGNAL_BIT(SIGKILL)) != 0 ||
+	    process->state == PROCESS_EXITING)
+		fatal = SIGNAL_FATAL_KILL;
+	else if (thread->terminate_requested)
+		fatal = SIGNAL_FATAL_RETIRE;
+	else
+		fatal = SIGNAL_FATAL_NONE;
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Reports the decision. */
+	return fatal;
+}
+
+/*
  * Reports whether a SIGKILL is pending for the process as a whole.
  */
 int
