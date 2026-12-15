@@ -206,7 +206,7 @@ wait_root(void)
 	uint64_t now;
 
 	/* Sleeps in short steps until the root is live or the bound is spent. */
-	deadline = sched_ticks() + ROOT_WAIT_TICKS;
+	deadline = clock_ticks() + ROOT_WAIT_TICKS;
 	for (;;) {
 		/* Stops as soon as the kernel has a live root. */
 		root = mount_root_get_ref();
@@ -214,7 +214,7 @@ wait_root(void)
 			break;
 
 		/* The bound is spent without a root. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return NULL;
 

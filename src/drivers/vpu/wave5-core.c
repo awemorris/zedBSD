@@ -29,7 +29,6 @@
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
-#include <kern/sched.h>
 #include <uapi/errno.h>
 
 #include "drivers/vpu/wave5-private.h"
@@ -746,7 +745,7 @@ drv_wave5_core_wait(
 
 	/* Sleeps until the instance's bit shows, polling the core each millisecond. */
 	bit = 1U << stream->id;
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 	for (;;) {
 		/* Takes the bit when the completion has come. */
 		irq = spin_lock_irqsave(&core->irq_lock);
@@ -762,7 +761,7 @@ drv_wave5_core_wait(
 		}
 
 		/* Sleeps one step unless it came or the bound is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (!done && now < deadline) {
 			step = now + kern_ms_to_ticks(1);
 			if (step > deadline)
@@ -777,7 +776,7 @@ drv_wave5_core_wait(
 			return 0;
 
 		/* Gives up once the bound is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -1201,7 +1200,7 @@ wait_register(
 	uint32_t contents;
 
 	/* Reads the register until it shows the value, resting a little between reads. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 	for (;;) {
 		/* Stops once the bits show the value. */
 		contents = drv_wave5_core_read(core, offset);
@@ -1209,7 +1208,7 @@ wait_register(
 			return 0;
 
 		/* Gives up once the bound is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 

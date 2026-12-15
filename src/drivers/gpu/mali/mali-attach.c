@@ -557,7 +557,7 @@ watch(
 	unanswered = 0U;
 	jobs_seen = 0;
 	for (;;) {
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(REPORT_MS));
+		sched_sleep(clock_ticks() + kern_ms_to_ticks(REPORT_MS));
 
 		/* Faults, and the microcontroller's status, while no submission uses the firmware. */
 		mutex_lock(&device->lock);

@@ -485,7 +485,7 @@ nvrtx_present_refresh_sample(
 		advance = nvrtx_disp_frame_advance(node->refresh_frame, frame);
 		if (advance != 0U) {
 			node->refresh_count += advance;
-			node->refresh_time_ns = kern_ticks_to_ns(sched_ticks());
+			node->refresh_time_ns = kern_ticks_to_ns(clock_ticks());
 		}
 	}
 
@@ -1007,7 +1007,7 @@ present_refresh_wait(
 		return ESTALE;
 
 	/* The deadline in scheduler ticks, rounded up. */
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = now + kern_ns_to_ticks(request->timeout_ns);
 
 	/* Until a boundary after the cursor, or the deadline. */
@@ -1024,7 +1024,7 @@ present_refresh_wait(
 		}
 
 		/* No boundary came in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 

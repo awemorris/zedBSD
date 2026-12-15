@@ -280,7 +280,7 @@ drv_usb_storage_report(
 	}
 
 	/* The last command, how long it has run or that it ended, and the counts. */
-	age = kern_ticks_to_ms(sched_ticks() - storage_watch.started);
+	age = kern_ticks_to_ms(clock_ticks() - storage_watch.started);
 	kern_logf("usb-storage: %s op=%02x lba=%u n=%u %s %llums; cmds=%u err=%u\n",
 		  storage_watch.name, (unsigned)storage_watch.opcode, storage_watch.lba,
 		  storage_watch.blocks, storage_watch.running ? "RUNNING for" : "ended, began",
@@ -379,7 +379,7 @@ storage_timeout(
 		return timeout;
 
 	/* Handles the now condition. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (now >= storage->command_deadline)
 		return 0;
 	remaining = kern_ticks_to_ms(storage->command_deadline - now);
@@ -562,7 +562,7 @@ storage_control(
 		*actual = 0;
 	/* Handles the timeout condition. */
 	if (timeout != 0) {
-		now = sched_ticks();
+		now = clock_ticks();
 		ticks = kern_ms_to_ticks(timeout);
 
 		deadline = UINT64_MAX - now < ticks ? UINT64_MAX : now + ticks;
@@ -580,7 +580,7 @@ storage_control(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() >= deadline) {
+		if (clock_ticks() >= deadline) {
 			error = ETIMEDOUT;
 			break;
 		}
@@ -1105,7 +1105,7 @@ bot_command_sense_locked(
 	unsigned reset_done = 0, ua_retried = 0, mode_retried = 0;
 	uint8_t retry_cdb[16];
 	int command_failed, error;
-	uint64_t now = sched_ticks();
+	uint64_t now = clock_ticks();
 
 	/* Handles the cdb availability. */
 	if (cdb == NULL || cdb_length == 0 || cdb_length > sizeof(retry_cdb))
@@ -1133,7 +1133,7 @@ bot_command_sense_locked(
 			break;
 
 		/* Checks the sched ticks result. */
-		if (sched_ticks() >= storage->command_deadline)
+		if (clock_ticks() >= storage->command_deadline)
 			break;
 
 		/*
@@ -1605,7 +1605,7 @@ storage_sched_enter(
 	}
 
 	/* A write waits for the reads and for the write ahead of it. */
-	started = sched_ticks();
+	started = clock_ticks();
 	behind_write = 0;
 	drv_usb_storage_sched_write_wait(&storage->sched);
 	for (;;) {
@@ -1614,10 +1614,10 @@ storage_sched_enter(
 			behind_write = 1;
 		} else if (behind_write != 0) {
 			behind_write = 0;
-			started = sched_ticks();
+			started = clock_ticks();
 		}
 
-		waited_ms = kern_ticks_to_ms(sched_ticks() - started);
+		waited_ms = kern_ticks_to_ms(clock_ticks() - started);
 		if (drv_usb_storage_may_dispatch(0,
 				storage->sched.reads_pending,
 				storage->sched.write_admitted, waited_ms,
@@ -1773,7 +1773,7 @@ storage_submit(
 		storage_watch.opcode = opcode;
 		storage_watch.lba = (uint32_t)bio->b_mapped_block;
 		storage_watch.blocks = (uint32_t)bio->b_block_count;
-		storage_watch.started = sched_ticks();
+		storage_watch.started = clock_ticks();
 		storage_watch.commands++;
 		storage_watch.running = 1U;
 
@@ -2304,7 +2304,7 @@ storage_control_worker(
 
 		/* Checks the atomic raw load acquire result. */
 		if (!atomic_raw_load_acquire(&storage->control_stopping))
-			sched_sleep(sched_ticks() +
+			sched_sleep(clock_ticks() +
 			    kern_ms_to_ticks(STORAGE_CONTROL_POLL_MS));
 	}
 }
@@ -2348,12 +2348,12 @@ storage_control_stop(
 
 	/* Wakes the control worker so it sees the stop request. */
 	sched_notify_task(worker->task);
-	deadline = sched_ticks() + kern_ms_to_ticks(STORAGE_CONTROL_STOP_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(STORAGE_CONTROL_STOP_MS);
 	/* Continue while the operation condition remains true. */
 	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) !=
 	       THREAD_ZOMBIE) {
 		/* Checks the sched ticks result. */
-		if (sched_ticks() >= deadline)
+		if (clock_ticks() >= deadline)
 			return EBUSY;
 		sched_yield();
 	}

@@ -536,7 +536,7 @@ static struct spinlock gpu_timing_lock = {
 
 /*
  * The rate limit of the log of refused imports, under gpu_import_log_lock:
- * when the current window began (sched_ticks), how many lines it has
+ * when the current window began (clock_ticks), how many lines it has
  * logged, and how many refusals since the last line were not logged (told
  * with the next line, then zero again).  A refusal is rare, but a client
  * that retries must not fill the log.
@@ -2672,7 +2672,7 @@ gpu_console_put(
 	/* The count falls, and a return is planned when it reaches zero with the console off the display. */
 	mutex_lock(&gpu_console_lock);
 
-	now = sched_ticks();
+	now = clock_ticks();
 	wake = (unsigned)drv_gpu_console_give(&gpu_console, count, now);
 
 	/* A count that fell below zero is a core bug, told once. */
@@ -2781,7 +2781,7 @@ gpu_console_worker_main(
 		}
 
 		/* How long until the display has been without a lease for the delay. */
-		now = sched_ticks();
+		now = clock_ticks();
 		wait = drv_gpu_console_due(&gpu_console, now, delay);
 
 		/* The delay has passed: asks the drivers and restarts the console. */
@@ -4377,7 +4377,7 @@ gpu_refresh_watcher_stop(
 		}
 
 		/* Failure leaves the registration and thread references available for retry. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			mutex_unlock(&device->refresh_lock);
 			return ETIMEDOUT;
@@ -8294,7 +8294,7 @@ gpu_import_refused(
 	pid_t pid;
 
 	/* The current time and the window's length, in ticks. */
-	now = sched_ticks();
+	now = clock_ticks();
 	window = kern_ms_to_ticks(GPU_IMPORT_LOG_WINDOW_MS);
 
 	/* Decides whether this refusal is logged, and takes the count of those that were not. */
@@ -9260,7 +9260,7 @@ gpu_job_submit_finish(
 		error = 0;
 		irq = spin_lock_irqsave(&gpu_registry_lock);
 
-		if (completion->job_deadline != 0U && completion->job_deadline <= sched_ticks())
+		if (completion->job_deadline != 0U && completion->job_deadline <= clock_ticks())
 			error = ETIMEDOUT;
 
 		spin_unlock_irqrestore(&gpu_registry_lock, irq);
@@ -9644,7 +9644,7 @@ gpu_completion_deadline(
 	ticks = kern_ns_to_ticks(timeout);
 
 	/* Deadline addition must not wrap into an unrelated early tick. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (ticks > UINT64_MAX - now)
 		return EOVERFLOW;
 
@@ -10576,7 +10576,7 @@ gpu_monitor_deadline(
 	ticks = kern_ms_to_ticks(milliseconds);
 
 	/* Configuration always remains finite, including near clock exhaustion. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (now > UINT64_MAX - ticks)
 		return UINT64_MAX;
 
@@ -10667,7 +10667,7 @@ gpu_monitor_stop(
 		}
 
 		/* Failure leaves the registration and thread references available for retry. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			mutex_unlock(&device->monitor_lock);
 			return ETIMEDOUT;
@@ -10763,7 +10763,7 @@ gpu_monitor_step(
 	int error;
 
 	/* No driver callback may retain an unpinned session outside this scan. */
-	now = sched_ticks();
+	now = clock_ticks();
 	deadline = 0U;
 	selected = NULL;
 	action = 0U;
@@ -10972,7 +10972,7 @@ gpu_monitor_step(
 
 		/* A completed begin can confirm an already idle context immediately. */
 		if (action == 1U && error == 0) {
-			selected->stop_poll_deadline = sched_ticks();
+			selected->stop_poll_deadline = clock_ticks();
 		} else {
 			selected->stop_poll_deadline = gpu_monitor_deadline(100U);
 		}
@@ -11267,13 +11267,13 @@ gpu_recover_unused(
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
 	/* The driver's checked reset, timed for the log. */
-	started = sched_ticks();
+	started = clock_ticks();
 	result = gpu_reset_hardware(device);
 	kern_logf("gpu: gpu%u reset after a failure (%d) as nothing used it: result %d, %u ms\n",
 		  device->number,
 		  failure,
 		  result,
-		  (unsigned)kern_ticks_to_ms(sched_ticks() - started));
+		  (unsigned)kern_ticks_to_ms(clock_ticks() - started));
 
 	/* A failed reset: the hardware's use stops and the device stays failed with the reset's error. */
 	recovery = device->ops->recovery;
@@ -11735,9 +11735,9 @@ gpu_reset_run(
 		device->ops->close(device->private_data, backend);
 
 	/* The reset, timed. */
-	started = sched_ticks();
+	started = clock_ticks();
 	result = gpu_reset_hardware(device);
-	ticks = sched_ticks() - started;
+	ticks = clock_ticks() - started;
 	*milliseconds = (uint32_t)kern_ticks_to_ms(ticks);
 
 	/* A new backend session for the open. */

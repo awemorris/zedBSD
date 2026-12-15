@@ -1457,7 +1457,7 @@ xe_c20_program(
 			if (error != 0)
 				return error;
 		}
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(4U));
+		sched_sleep(clock_ticks() + kern_ms_to_ticks(4U));
 	}
 
 	/* 3. The other context's words: A when B runs, B when A runs. */

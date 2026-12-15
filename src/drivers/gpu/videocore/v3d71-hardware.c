@@ -28,7 +28,6 @@
 #include <kern/irq.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
-#include <kern/sched.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/buffer.h"
@@ -204,7 +203,7 @@ bcm2711_v3d_hardware_event_wait(
 	uint64_t deadline;
 
 	/* At most a millisecond (a tick at least). */
-	deadline = sched_ticks() + kern_ms_to_ticks(ENGINE_EVENT_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(ENGINE_EVENT_WAIT_MS);
 
 	/* Sleeps on the queue unless an IRQ came since the observation. */
 	enabled = spin_lock_irqsave(&engine->hardware.guard);

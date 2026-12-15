@@ -1838,7 +1838,7 @@ vcn_wait(
 			break;
 
 		/* Sleeps until the engine's next interrupt, or a millisecond at the latest. */
-		wake = sched_ticks() + kern_ms_to_ticks(VCN_FENCE_POLL_MS);
+		wake = clock_ticks() + kern_ms_to_ticks(VCN_FENCE_POLL_MS);
 		(void)waitq_sleep(&vcn->fences, &vcn->lock, observed, wake, 0U);
 	}
 

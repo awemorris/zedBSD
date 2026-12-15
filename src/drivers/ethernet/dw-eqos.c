@@ -2063,7 +2063,7 @@ service_worker(
 	next_link = 0;
 	for (;;) {
 		/* Follows the link when its interval has passed. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= next_link) {
 			check_link(device);
 			next_link = now + kern_ms_to_ticks(EQOS_LINK_MS);
@@ -2081,7 +2081,7 @@ service_worker(
 			net_device_schedule_poll(device->net);
 
 		/* Sleeps until the next service. */
-		sched_sleep(sched_ticks() + kern_ms_to_ticks(EQOS_POLL_MS));
+		sched_sleep(clock_ticks() + kern_ms_to_ticks(EQOS_POLL_MS));
 	}
 }
 

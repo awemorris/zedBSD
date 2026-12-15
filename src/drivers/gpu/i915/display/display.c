@@ -70,7 +70,6 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/waitq.h>
 
 #include <uapi/errno.h>
@@ -840,7 +839,7 @@ drv_i915_display_stop(
 
 	/* The DMC and its workqueue. */
 	if (display->dmc_inited) {
-		drv_i915_dmc_fini(dmc, sched_ticks() + I915_DISPLAY_DMC_FINI_TICKS);
+		drv_i915_dmc_fini(dmc, clock_ticks() + I915_DISPLAY_DMC_FINI_TICKS);
 		kern_logf("i915: dmc: stop (worker synced; load_seq_completed=%d, payload_writes=%u, dmc_ref_held=%d)\n",
 		    dmc->load_seq_completed_flag,
 		    dmc->dmc.payload_writes,

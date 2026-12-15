@@ -404,5 +404,5 @@ usb_hub_sleep_ms(
 {
 	if (hub->stopping)
 		return;
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(milliseconds));
+	sched_sleep(clock_ticks() + kern_ms_to_ticks(milliseconds));
 }

@@ -507,7 +507,7 @@ wait_slot_idle(
 
 	/* Reads, then sleeps a tick, until idle or the time is spent. */
 	base = MALI_AS_BASE + slot * MALI_AS_STRIDE;
-	deadline = sched_ticks() + kern_ms_to_ticks(SLOT_WAIT_MS) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(SLOT_WAIT_MS) + 1U;
 	for (;;) {
 		/* An idle slot takes the next command. */
 		status = mali_read32(device, base + MALI_AS_STATUS);
@@ -515,7 +515,7 @@ wait_slot_idle(
 			return 0;
 
 		/* The time is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 

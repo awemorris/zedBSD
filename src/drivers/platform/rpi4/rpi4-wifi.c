@@ -857,7 +857,7 @@ wifi_sleep(
 	wifi = context;
 
 	/* The scheduler tick at which the sleep ends. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 
 	/* Sleeps until the deadline, or until drv_rpi4_wifi_stop() sets stopping. */
 	error = 0;

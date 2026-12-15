@@ -45,7 +45,6 @@
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/waitq.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
@@ -852,7 +851,7 @@ amdrdna_display_flip_wait(
 		return 0;
 
 	/* The time the flip has to begin. */
-	deadline = sched_ticks() + kern_ms_to_ticks(DISPLAY_FLIP_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(DISPLAY_FLIP_WAIT_MS);
 
 	/* Looks at the plane after every flip interrupt, and at least each millisecond. */
 	for (;;) {
@@ -864,7 +863,7 @@ amdrdna_display_flip_wait(
 			break;
 
 		/* Gives up when the flip did not begin in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -1072,7 +1071,7 @@ amdrdna_display_refresh_wait(
 			break;
 
 		/* No refresh came in time. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -2363,7 +2362,7 @@ display_sample_locked(
 		advance = amdrdna_frame_advance(display->frame_last, frame);
 		if (advance != 0U) {
 			display->refresh_count += advance;
-			display->refresh_time_ns = kern_ticks_to_ns(sched_ticks());
+			display->refresh_time_ns = kern_ticks_to_ns(clock_ticks());
 		}
 	}
 
@@ -2565,7 +2564,7 @@ display_wait_frames(
 		amdrdna_display_refresh_sample(device, &count, &time_ns);
 
 		/* The next refresh after it. */
-		deadline = sched_ticks() + kern_ms_to_ticks(250U);
+		deadline = clock_ticks() + kern_ms_to_ticks(250U);
 		error = amdrdna_display_refresh_wait(device, count, deadline, &count, &time_ns);
 		if (error != 0)
 			return error;

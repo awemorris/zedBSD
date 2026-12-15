@@ -26,7 +26,6 @@
 #include <kern/device-io.h>
 #include <kern/klog.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/waitq.h>
 
 #include <uapi/errno.h>
@@ -320,7 +319,7 @@ drv_i915_wait_for_completion(
 		}
 
 		/* Gives up once the deadline has passed. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -531,7 +530,7 @@ i915_wait_reg_slow(
 		 * granularity is one scheduler tick; a finer sleep range would
 		 * need a finer kernel timer.
 		 */
-		ticks = sched_ticks();
+		ticks = clock_ticks();
 		sleep_deadline = 0U;
 		error = kern_deadline_after(ticks, 1U, &sleep_deadline);
 		if (error != 0) {

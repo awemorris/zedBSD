@@ -412,7 +412,7 @@ mali_gpu_wait_raw(
 	uint32_t raw;
 
 	/* Reads, then sleeps a tick, until the bits are set or the time is spent. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (;;) {
 		/* The bits are set: the event happened. */
 		raw = mali_read32(device, block + MALI_INT_RAWSTAT);
@@ -420,7 +420,7 @@ mali_gpu_wait_raw(
 			return 0;
 
 		/* The time is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -455,7 +455,7 @@ wait_ready(
 	uint64_t on;
 
 	/* Reads, then sleeps a tick, until the cores settle or the time is spent. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U;
 	for (;;) {
 		/* The cores of the mask that are changing, and those that are ready. */
 		changing = mali_read64(device, transition) & mask;
@@ -468,7 +468,7 @@ wait_ready(
 			return 0;
 
 		/* The time is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 

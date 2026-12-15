@@ -760,7 +760,7 @@ amdrdna_power_busy(
 	/* Notes the time, and asks the watch for the boost once when the clock is not raised. */
 	irq = spin_lock_irqsave(&thermal->lock);
 
-	thermal->busy_ticks = sched_ticks();
+	thermal->busy_ticks = clock_ticks();
 	if (thermal->boost_mode != THERMAL_BOOST_NONE &&
 	    !thermal->boosted &&
 	    !thermal->boost_wanted) {
@@ -2352,7 +2352,7 @@ power_watch(
 	/* The GPU the thread watches, first read a period from now. */
 	device = argument;
 	thermal = &device->thermal;
-	next_read = sched_ticks() + THERMAL_WATCH_TICKS;
+	next_read = clock_ticks() + THERMAL_WATCH_TICKS;
 
 	/* One reading or one change of the boost per turn of the loop. */
 	for (;;) {
@@ -2366,7 +2366,7 @@ power_watch(
 
 		/* Notes whether the stop came. */
 		stopping = thermal->stopping;
-		now = sched_ticks();
+		now = clock_ticks();
 
 		/*
 		 * Decides the boost: raised when work asked for it, lowered a

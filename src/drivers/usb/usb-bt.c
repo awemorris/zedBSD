@@ -1494,7 +1494,7 @@ usb_bt_sleep_ms(
 		ticks = 1U;
 
 	/* Until the tick count passes the deadline. */
-	sched_sleep(sched_ticks() + ticks);
+	sched_sleep(clock_ticks() + ticks);
 }
 
 /* Drops what a pipe holds and the packet it half gathered: its next packet starts afresh, in its mode. */

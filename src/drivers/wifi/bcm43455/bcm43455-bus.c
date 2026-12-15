@@ -1552,7 +1552,7 @@ slot_control(
 
 	while (bus->slot.state != BCM43455_SLOT_ANSWERED) {
 		/* Gives up at the deadline. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -1650,7 +1650,7 @@ direct_wait(
 	}
 
 	/* Gives up at the deadline. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (now >= deadline) {
 		*outcome = ETIMEDOUT;
 		return 0;
@@ -1696,7 +1696,7 @@ deadline_after(
 	uint64_t ticks;
 
 	/* Adds the milliseconds in ticks to the scheduler's clock. */
-	now = sched_ticks();
+	now = clock_ticks();
 	ticks = kern_ms_to_ticks(milliseconds);
 
 	/* Reports the tick of the deadline. */

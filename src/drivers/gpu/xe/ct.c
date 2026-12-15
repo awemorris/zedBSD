@@ -451,7 +451,7 @@ xe_ct_receiver(
 		if (ct->receive_pending == 0U) {
 			deadline = 0U;
 			if (ct->waiters != NULL)
-				deadline = sched_ticks() + kern_ms_to_ticks(XE_CT_RECEIVE_POLL_MS);
+				deadline = clock_ticks() + kern_ms_to_ticks(XE_CT_RECEIVE_POLL_MS);
 
 			observed = waitq_sequence(&ct->receive_queue);
 			(void)waitq_sleep(&ct->receive_queue, &ct->lock, observed, deadline, 0U);
@@ -984,7 +984,7 @@ xe_ct_wait(
 
 	/* Sleeps until the reply, a halt, or the deadline. */
 	busy_waits = 0U;
-	deadline = sched_ticks() + kern_ms_to_ticks(XE_CT_REPLY_TIMEOUT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(XE_CT_REPLY_TIMEOUT_MS);
 	error = ETIMEDOUT;
 	for (;;) {
 		/* A final reply ends the wait. */
@@ -1006,11 +1006,11 @@ xe_ct_wait(
 			if (busy_waits > XE_CT_BUSY_LIMIT)
 				break;
 
-			deadline = sched_ticks() + kern_ms_to_ticks(XE_CT_REPLY_TIMEOUT_MS);
+			deadline = clock_ticks() + kern_ms_to_ticks(XE_CT_REPLY_TIMEOUT_MS);
 		}
 
 		/* The deadline passed without a reply. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 

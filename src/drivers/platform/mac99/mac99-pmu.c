@@ -358,17 +358,17 @@ worker(
 			if ((level & GPIO_LEVEL) != 0)
 				pending = false;
 		}
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= last_ask + kern_ms_to_ticks(PMU_ASK_ANYWAY_MS))
 			pending = true;
 		if (pending) {
 			take_reports();
-			last_ask = sched_ticks();
+			last_ask = clock_ticks();
 		}
 
 		/* Sleeps to the next look. */
 		irq = spin_lock_irqsave(&sleep_lock);
-		sched_sleep_locked(sched_ticks() + kern_ms_to_ticks(PMU_POLL_MS), &sleep_lock);
+		sched_sleep_locked(clock_ticks() + kern_ms_to_ticks(PMU_POLL_MS), &sleep_lock);
 		spin_unlock_irqrestore(&sleep_lock, irq);
 	}
 }

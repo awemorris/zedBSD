@@ -970,13 +970,13 @@ text_test_owner(
 	(void)argument;
 
 	/* Works out when the wait ends. */
-	now = sched_ticks();
+	now = clock_ticks();
 	wait_ticks = kern_ms_to_ticks((uint64_t)KERN_TEST_TEXT_SUSPEND_SECONDS * 1000U);
 	deadline = now + wait_ticks;
 
 	/* Waits, whole even if the sleep comes back early. */
 	for (;;) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 
@@ -1000,11 +1000,11 @@ text_test_owner(
 	}
 
 	/* Keeps the screen for the owner's time, a line going to the log meanwhile. */
-	now = sched_ticks();
+	now = clock_ticks();
 	wait_ticks = kern_ms_to_ticks((uint64_t)TEXT_TEST_OWNER_SECONDS * 1000U);
 	deadline = now + wait_ticks;
 	for (;;) {
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			break;
 

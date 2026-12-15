@@ -746,7 +746,7 @@ usb_audio_worker(
 
 		if (stopping == 0U && ready == 0U && fb_ready == 0U) {
 			observed = waitq_sequence(&stream->waitq);
-			deadline = sched_ticks() + kern_ms_to_ticks(USB_AUDIO_WATCHDOG_MS);
+			deadline = clock_ticks() + kern_ms_to_ticks(USB_AUDIO_WATCHDOG_MS);
 			(void)waitq_sleep(&stream->waitq, &stream->lock, observed, deadline, 0U);
 			stopping = stream->stopping;
 			if ((stream->done_mask & bit) != 0U)
@@ -1191,6 +1191,6 @@ usb_audio_sleep_ms(
 	if (ticks == 0U)
 		ticks = 1U;
 
-	now = sched_ticks();
+	now = clock_ticks();
 	sched_sleep(now + ticks);
 }

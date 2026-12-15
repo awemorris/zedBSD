@@ -305,7 +305,7 @@ console_input_worker(
 		}
 
 		/* Waits until the next look at the port. */
-		now = sched_ticks();
+		now = clock_ticks();
 		poll_ticks = kern_ms_to_ticks(S905X5M_CONSOLE_POLL_MS);
 		wake = now + poll_ticks;
 		sched_sleep(wake);

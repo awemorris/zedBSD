@@ -439,7 +439,7 @@ drv_intel_tco_start(void)
 	/* The stop on purpose is counted from now. */
 	tco.stop_tick = 0U;
 	if (stop_seconds != 0U)
-		tco.stop_tick = sched_ticks() + kern_ms_to_ticks((uint64_t)stop_seconds * 1000U);
+		tco.stop_tick = clock_ticks() + kern_ms_to_ticks((uint64_t)stop_seconds * 1000U);
 
 	/* Starts one reloading thread on each CPU. */
 	error = tco_threads_start();
@@ -1113,7 +1113,7 @@ tco_counting(void)
 
 	/* Reads the count, waits for more than two counts, and reads it again. */
 	before = (uint16_t)(tco_read16(TCO_RELOAD) & TCO_COUNT_MASK);
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(TCO_COUNT_CHECK_MS));
+	sched_sleep(clock_ticks() + kern_ms_to_ticks(TCO_COUNT_CHECK_MS));
 	after = (uint16_t)(tco_read16(TCO_RELOAD) & TCO_COUNT_MASK);
 
 	/* A count that stood still has no clock. */
@@ -1196,7 +1196,7 @@ tco_thread_main(
 	/* Stamps and sleeps for the kernel's life. */
 	for (;;) {
 		/* Stops the machine on purpose once watchdog.stop='s time has come. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (tco.stop_tick != 0U && now >= tco.stop_tick)
 			tco_stop_machine();
 
@@ -1238,7 +1238,7 @@ tco_stamp(
 	/* A sleep whose way in or out is overdue gets no more reloads: the counter runs out. */
 	overdue = 0;
 	if (kern_sleep_overdue != NULL)
-		overdue = kern_sleep_overdue(sched_ticks());
+		overdue = kern_sleep_overdue(clock_ticks());
 	if (overdue) {
 		expected = 0U;
 		said = __atomic_compare_exchange_n(&tco_overdue_said, &expected, 1U, false,

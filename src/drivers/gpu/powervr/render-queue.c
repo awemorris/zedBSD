@@ -485,7 +485,7 @@ powervr_session_cleanup(
 
 			/* Still busy: waits a little before asking again. */
 			error = EBUSY;
-			sched_sleep(sched_ticks() + ms_ticks(CLEANUP_PAUSE_MS));
+			sched_sleep(clock_ticks() + ms_ticks(CLEANUP_PAUSE_MS));
 		}
 
 		/* The context stayed busy. */
@@ -892,7 +892,7 @@ powervr_transfer_finish(
 	render = session->render;
 	slept = 0;
 	late = 0;
-	deadline = sched_ticks() + ms_ticks(milliseconds);
+	deadline = clock_ticks() + ms_ticks(milliseconds);
 	for (;;) {
 		/* The wakeups' sequence before the read, so a wakeup after the read is not slept past. */
 		observed = waitq_sequence(&render->reached);
@@ -901,7 +901,7 @@ powervr_transfer_finish(
 			break;
 
 		/* Out of time: the transfer stage fails with a timeout. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			powervr_stage_fail(POWERVR_STAGE_TRANSFER, POWERVR_REASON_TIMEOUT);
 			return ETIMEDOUT;
@@ -958,7 +958,7 @@ powervr_render_finish(
 	geometry_done = 0;
 	slept = 0;
 	late = 0;
-	deadline = sched_ticks() + ms_ticks(milliseconds);
+	deadline = clock_ticks() + ms_ticks(milliseconds);
 	for (;;) {
 		/* The wakeups' sequence before the reads, so a wakeup after them is not slept past. */
 		observed = waitq_sequence(&render->reached);
@@ -979,7 +979,7 @@ powervr_render_finish(
 		}
 
 		/* Out of time: the stage it stopped in fails with a timeout. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			powervr_stage_fail(stage, POWERVR_REASON_TIMEOUT);
 			return ETIMEDOUT;
@@ -1449,7 +1449,7 @@ powervr_session_point_wait(
 	render = session->render;
 	slept = 0;
 	late = 0;
-	deadline = sched_ticks() + ms_ticks(milliseconds);
+	deadline = clock_ticks() + ms_ticks(milliseconds);
 	for (;;) {
 		/* The wakeups' sequence before the read, so a wakeup after the read is not slept past. */
 		observed = waitq_sequence(&render->reached);
@@ -1462,7 +1462,7 @@ powervr_session_point_wait(
 			return EIO;
 
 		/* The bound is spent. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -1523,7 +1523,7 @@ powervr_session_pend(
 	slot = (session->pending_head + session->pending_count) % POWERVR_RENDER_PENDING;
 	session->pending[slot].kind = kind;
 	session->pending[slot].value = value;
-	session->pending[slot].submitted = sched_ticks();
+	session->pending[slot].submitted = clock_ticks();
 	session->pending[slot].completion = completion;
 	session->pending[slot].error = error;
 	session->pending[slot].marker = marker;
@@ -1624,7 +1624,7 @@ powervr_timing_now(
 
 	/* Succeeded: the scheduler's clock, at its own rate. */
 	timing_rate = kern_clock_tick_rate();
-	now = sched_ticks();
+	now = clock_ticks();
 	return now;
 }
 
@@ -1699,7 +1699,7 @@ timing_report(
 	unsigned part;
 
 	/* Not yet time. */
-	now = sched_ticks();
+	now = clock_ticks();
 	period = kern_ms_to_ticks(TIMING_REPORT_MS);
 	if (now - timing_reported < period)
 		return;
@@ -1787,7 +1787,7 @@ powervr_render_stop_begin(
 
 	mutex_unlock(&render->core->lock);
 	session->stop_context = which;
-	session->stop_since = sched_ticks();
+	session->stop_since = clock_ticks();
 	session->stop_tries = 1;
 	session->stop_sent = 0;
 	if (sent == 0)
@@ -1869,7 +1869,7 @@ powervr_render_stop_poll(
 		if ((answer & POWERVR_RETURN_EXECUTED) == 0U) {
 			if (session->stop_tries > CLEANUP_TRIES)
 				return EBUSY;
-			waited = sched_ticks() - session->stop_since;
+			waited = clock_ticks() - session->stop_since;
 			if (waited > ms_ticks(POWERVR_DEADLINE_MS))
 				return ETIMEDOUT;
 			return EAGAIN;
@@ -2487,14 +2487,14 @@ send_waiting(
 	int error;
 
 	/* Tries until the buffer takes it or the bound is spent. */
-	deadline = sched_ticks() + ms_ticks(KICK_WAIT_MS);
+	deadline = clock_ticks() + ms_ticks(KICK_WAIT_MS);
 	for (;;) {
 		error = powervr_command_send(core, command, slot);
 		if (error != EBUSY)
 			break;
 
 		/* The bound is spent with the buffer still full. */
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
 
@@ -2555,7 +2555,7 @@ timing_thread(
 
 		spin_unlock_irqrestore(&render->queue_lock, enabled);
 
-		sched_sleep(sched_ticks() + ms_ticks(TIMING_LOOK_MS));
+		sched_sleep(clock_ticks() + ms_ticks(TIMING_LOOK_MS));
 		timing_report();
 	}
 }
@@ -2644,7 +2644,7 @@ spare_thread(
 		/* A new spare, zeroed and written back; after a failure the thread tries again later. */
 		error = powervr_buffer_create(render, POWERVR_SPARE_BYTES, &buffer);
 		if (error != 0) {
-			sched_sleep(sched_ticks() + ms_ticks(SPARE_RETRY_MS));
+			sched_sleep(clock_ticks() + ms_ticks(SPARE_RETRY_MS));
 			continue;
 		}
 
@@ -2704,9 +2704,9 @@ service_thread(
 		 */
 		waitq_wake_all(&render->reached);
 		observed = waitq_sequence(&render->service);
-		deadline = sched_ticks() + ms_ticks(POWERVR_WAIT_GUARD_MS);
+		deadline = clock_ticks() + ms_ticks(POWERVR_WAIT_GUARD_MS);
 		if (!busy)
-			deadline = sched_ticks() + ms_ticks(SERVICE_IDLE_MS);
+			deadline = clock_ticks() + ms_ticks(SERVICE_IDLE_MS);
 		error = waitq_sleep(&render->service, &render->queue_lock, observed, deadline, 0);
 
 		spin_unlock_irqrestore(&render->queue_lock, enabled);
@@ -2715,7 +2715,7 @@ service_thread(
 		unwoken = 0;
 		if (error == ETIMEDOUT)
 			unwoken = 1;
-		busy = service_pass(render, sched_ticks(), unwoken);
+		busy = service_pass(render, clock_ticks(), unwoken);
 	}
 }
 
@@ -3332,7 +3332,7 @@ timeline_sleep(
 	int error;
 
 	/* The guard's end, never past the caller's deadline. */
-	until = sched_ticks() + ms_ticks(POWERVR_WAIT_GUARD_MS);
+	until = clock_ticks() + ms_ticks(POWERVR_WAIT_GUARD_MS);
 	if (until > deadline)
 		until = deadline;
 

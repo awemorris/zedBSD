@@ -556,7 +556,7 @@ uas_control_worker(void *argument)
 			(void)uas_control_step(owner);
 		mutex_unlock(&owner->control_lock);
 		if (!atomic_raw_load_acquire(&owner->control_stopping))
-			sched_sleep(sched_ticks() +
+			sched_sleep(clock_ticks() +
 			    kern_ms_to_ticks(UAS_CONTROL_POLL_MS));
 	}
 }
@@ -576,9 +576,9 @@ uas_control_stop(struct uas_disk *owner)
 
 	/* Wakes the control worker so it sees the stop request. */
 	sched_notify_task(worker->task);
-	deadline = sched_ticks() + kern_ms_to_ticks(UAS_CONTROL_STOP_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(UAS_CONTROL_STOP_MS);
 	while (atomic_raw_load_acquire((volatile unsigned *)&worker->state) != THREAD_ZOMBIE) {
-		if (sched_ticks() >= deadline)
+		if (clock_ticks() >= deadline)
 			return EBUSY;
 		sched_yield();
 	}

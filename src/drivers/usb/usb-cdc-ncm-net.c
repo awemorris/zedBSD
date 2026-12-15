@@ -2169,7 +2169,7 @@ ncm_sleep_ms(
 		ticks = 1U;
 
 	/* Until the tick count passes the deadline. */
-	now = sched_ticks();
+	now = clock_ticks();
 	sched_sleep(now + ticks);
 }
 

@@ -1234,7 +1234,7 @@ park_worker(
 	int error;
 
 	/* The worker sees stop_request at the top of its loop and parks. */
-	deadline = sched_ticks() + kern_ms_to_ticks(PARK_WAIT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(PARK_WAIT_MS);
 	error = 0;
 	enabled = spin_lock_irqsave(&bt->lock);
 
@@ -1445,7 +1445,7 @@ bt_send(
 	fill_fifo_locked(bt);
 
 	/* Waits for the last byte, or for a reset of the line, at most SEND_DRAIN_MS. */
-	deadline = sched_ticks() + kern_ms_to_ticks(SEND_DRAIN_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(SEND_DRAIN_MS);
 	while (bt->tx_written < end && bt->link.generation == observed) {
 		observed_sequence = waitq_sequence(&bt->sender_wake);
 		error = waitq_sleep(&bt->sender_wake, &bt->lock, observed_sequence, deadline, 0);
@@ -1697,7 +1697,7 @@ worker_loop(
 	int work;
 
 	/* The first counts are logged ten minutes from now. */
-	bt->next_counts_tick = sched_ticks() + kern_ms_to_ticks(COUNTS_PERIOD_MS);
+	bt->next_counts_tick = clock_ticks() + kern_ms_to_ticks(COUNTS_PERIOD_MS);
 	bt->worker_generation = 0U;
 	bt->worker_mode = DRV_RPI4_BT_MODE_OFF;
 	bt_hci_assembler_init(
@@ -1778,7 +1778,7 @@ worker_take(
 		bt->rx_used -= count;
 		bt->batch_have = count;
 		bt->batch_next = 0U;
-		bt->last_byte_tick = sched_ticks();
+		bt->last_byte_tick = clock_ticks();
 		work = 1;
 
 		/* The ring has room again: a masked receiver is let in. */
@@ -2106,7 +2106,7 @@ worker_wait(
 		return;
 
 	/* The gap within a packet ended. */
-	now = sched_ticks();
+	now = clock_ticks();
 	if (gathering && now >= gap_deadline)
 		worker_gap(bt);
 
@@ -2133,7 +2133,7 @@ worker_gap(
 		found = drv_rpi4_bt_hunt_give_up(&bt->hunt, &length);
 		if (found == DRV_RPI4_BT_HUNT_FOUND)
 			(void)worker_anchor(bt, length);
-		bt->last_byte_tick = sched_ticks();
+		bt->last_byte_tick = clock_ticks();
 		return;
 	}
 
@@ -2348,7 +2348,7 @@ pause_ms(
 	int error;
 
 	/* The scheduler tick at which the sleep ends. */
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 
 	/* Sleeps on a queue nobody wakes until the deadline. */
 	enabled = spin_lock_irqsave(&bt->lock);
@@ -2371,7 +2371,7 @@ now_ms(void)
 	uint64_t milliseconds;
 
 	/* The ticks since boot. */
-	ticks = sched_ticks();
+	ticks = clock_ticks();
 
 	/* Succeeded: the same time in milliseconds. */
 	milliseconds = kern_ticks_to_ms(ticks);

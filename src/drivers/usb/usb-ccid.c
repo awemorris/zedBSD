@@ -485,7 +485,7 @@ usb_ccid_worker(
 
 		/* The next round. */
 		if (!reader->stopping)
-			sched_sleep(sched_ticks() + kern_ms_to_ticks(USB_CCID_POLL_MS));
+			sched_sleep(clock_ticks() + kern_ms_to_ticks(USB_CCID_POLL_MS));
 	}
 }
 

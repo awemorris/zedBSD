@@ -360,9 +360,9 @@ hotplug_thread(
 		deadline = 0U;
 		if (wake_us != 0U) {
 			now_us = nvrtx_now_us();
-			deadline = sched_ticks() + 1U;
+			deadline = clock_ticks() + 1U;
 			if (wake_us > now_us)
-				deadline = sched_ticks() + kern_ns_to_ticks((wake_us - now_us) * 1000U) + 1U;
+				deadline = clock_ticks() + kern_ns_to_ticks((wake_us - now_us) * 1000U) + 1U;
 		}
 
 		/* Sleeps unless the stop came meanwhile. */

@@ -667,12 +667,12 @@ wait_interrupt(
 	/* For as long as the interrupt comes. */
 	for (;;) {
 		/* Sleeps until the pad fires, or the time to look comes. */
-		deadline = sched_ticks() + kern_ms_to_ticks(I2C_HID_IRQ_CHECK_MS) + 1U;
+		deadline = clock_ticks() + kern_ms_to_ticks(I2C_HID_IRQ_CHECK_MS) + 1U;
 		state = spin_lock_irqsave(&device->irq_lock);
 
 		while (device->irq_fired == 0U) {
 			/* The time to look at the line came. */
-			now = sched_ticks();
+			now = clock_ticks();
 			if (now >= deadline)
 				break;
 
@@ -780,13 +780,13 @@ wait_irq(
 	empty = 0;
 	for (;;) {
 		/* Sleeps until the line fires, or the time to look comes. */
-		deadline = sched_ticks() + kern_ms_to_ticks(I2C_HID_IRQ_CHECK_MS) + 1U;
+		deadline = clock_ticks() + kern_ms_to_ticks(I2C_HID_IRQ_CHECK_MS) + 1U;
 		state = spin_lock_irqsave(&device->irq_lock);
 
 		/* Waits, with the lock, for a firing or for the deadline. */
 		while (device->irq_fired == 0U) {
 			/* Stops waiting when the time to look has come. */
-			now = sched_ticks();
+			now = clock_ticks();
 			if (now >= deadline)
 				break;
 
@@ -1392,5 +1392,5 @@ sleep_ms(
 	unsigned milliseconds)
 {
 	/* At least one tick. */
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(milliseconds) + 1U);
+	sched_sleep(clock_ticks() + kern_ms_to_ticks(milliseconds) + 1U);
 }

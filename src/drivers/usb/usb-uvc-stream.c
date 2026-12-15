@@ -773,7 +773,7 @@ uvc_stream_worker(
 			ready = 1U;
 		if (stopping == 0U && ready == 0U) {
 			observed = waitq_sequence(&uvc->waitq);
-			deadline = sched_ticks() + kern_ms_to_ticks(UVC_WATCHDOG_STEP_MS);
+			deadline = clock_ticks() + kern_ms_to_ticks(UVC_WATCHDOG_STEP_MS);
 			(void)waitq_sleep(&uvc->waitq, &uvc->lock, observed, deadline, 0U);
 			stopping = uvc->stopping;
 			if ((uvc->done_mask & bit) != 0U)
@@ -1183,7 +1183,7 @@ uvc_stream_sleep_ms(
 		ticks = 1U;
 
 	/* The tick count the sleep starts from. */
-	now = sched_ticks();
+	now = clock_ticks();
 
 	/* Until the tick count passes the deadline. */
 	sched_sleep(now + ticks);

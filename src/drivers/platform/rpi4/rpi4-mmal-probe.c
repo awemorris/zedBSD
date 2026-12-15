@@ -241,13 +241,13 @@ probe_main(
 	/* Says that it runs, then waits for the firmware's connection. */
 	(void)argument;
 	kern_logf("rpi4-mmal-probe: started; waiting up to %u ms for VCHIQ\n", PROBE_CONNECT_MS);
-	deadline = sched_ticks() + kern_ms_to_ticks(PROBE_CONNECT_MS);
+	deadline = clock_ticks() + kern_ms_to_ticks(PROBE_CONNECT_MS);
 	connected = drv_rpi4_vchiq_connected();
-	now = sched_ticks();
+	now = clock_ticks();
 	while (!connected && now < deadline) {
 		kern_usleep_range(100000U, 110000U);
 		connected = drv_rpi4_vchiq_connected();
-		now = sched_ticks();
+		now = clock_ticks();
 	}
 
 	/* Gives up on a firmware that never connected. */

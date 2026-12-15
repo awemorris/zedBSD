@@ -680,7 +680,7 @@ ohci_urb_enqueue(
 	/* Puts the endpoint descriptor at the end of its list. */
 	irq = spin_lock_irqsave(&controller->lock);
 
-	request->submitted = sched_ticks();
+	request->submitted = clock_ticks();
 	request->next = controller->requests;
 	controller->requests = request;
 	list_link(controller, request);
@@ -1063,12 +1063,12 @@ frames_pass(
 
 	/* Counts frames from the one the bus is in. */
 	first = read_register(controller, OHCI_FM_NUMBER) & 0xffffU;
-	deadline = sched_ticks() + kern_ms_to_ticks(OHCI_FRAME_WAIT_MS * frames);
+	deadline = clock_ticks() + kern_ms_to_ticks(OHCI_FRAME_WAIT_MS * frames);
 	for (;;) {
 		now = read_register(controller, OHCI_FM_NUMBER) & 0xffffU;
 		if (((now - first) & 0xffffU) >= frames)
 			return 1;
-		if (sched_ticks() > deadline)
+		if (clock_ticks() > deadline)
 			return 0;
 		sched_yield();
 	}
@@ -1201,7 +1201,7 @@ worker(
 		irq = spin_lock_irqsave(&controller->lock);
 
 		if (controller->wake_generation == generation)
-			sched_sleep_locked(sched_ticks() + kern_ms_to_ticks(OHCI_POLL_MS), &controller->lock);
+			sched_sleep_locked(clock_ticks() + kern_ms_to_ticks(OHCI_POLL_MS), &controller->lock);
 
 		spin_unlock_irqrestore(&controller->lock, irq);
 	}
@@ -1240,7 +1240,7 @@ root_worker(
 		irq = spin_lock_irqsave(&controller->lock);
 
 		if (controller->wake_generation == generation)
-			sched_sleep_locked(sched_ticks() + kern_ms_to_ticks(OHCI_ROOT_POLL_MS), &controller->lock);
+			sched_sleep_locked(clock_ticks() + kern_ms_to_ticks(OHCI_ROOT_POLL_MS), &controller->lock);
 
 		spin_unlock_irqrestore(&controller->lock, irq);
 	}
@@ -1935,7 +1935,7 @@ report_controller(
 	unsigned port;
 
 	/* The transfers on the bus and the oldest of them, with its descriptor's words. */
-	now = sched_ticks();
+	now = clock_ticks();
 	requests = 0;
 	oldest = NULL;
 	list = OHCI_LIST_COUNT;

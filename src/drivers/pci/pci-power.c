@@ -1429,7 +1429,7 @@ sleep_ms(
 	unsigned milliseconds)
 {
 	/* Sleeps until the tick the time ends at. */
-	sched_sleep(sched_ticks() + kern_ms_to_ticks(milliseconds));
+	sched_sleep(clock_ticks() + kern_ms_to_ticks(milliseconds));
 }
 
 /* Reports how many dwords an MSI capability with this control register has. */

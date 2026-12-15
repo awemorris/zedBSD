@@ -147,7 +147,7 @@ drv_usb_uas_transport_execute(
 	if (error != 0)
 		return error;
 	/* Only a validated terminal status permits wrap/reuse of a depth-one tag. */
-	now = sched_ticks();
+	now = clock_ticks();
 	ticks = kern_ms_to_ticks(timeout_ms);
 	transport->deadline = UINT64_MAX - now < ticks ? UINT64_MAX : now + ticks;
 	error = uas_transfer(transport, 0, wire, sizeof(wire), &actual);
@@ -248,7 +248,7 @@ drv_usb_uas_transport_recover(struct drv_usb_uas_transport *transport,
 	command[6] = (uint8_t)(transport->failed_tag >> 8);
 	command[7] = (uint8_t)transport->failed_tag;
 	command[9] = transport->failed_lun;
-	now = sched_ticks();
+	now = clock_ticks();
 	ticks = kern_ms_to_ticks(timeout_ms);
 	transport->deadline = UINT64_MAX - now < ticks ? UINT64_MAX : now + ticks;
 	error = uas_transfer(transport, 0, command, sizeof(command), &actual);
@@ -330,7 +330,7 @@ uas_stream_submit(struct drv_usb_uas_transport *transport, unsigned pipe,
 	unsigned flags;
 	int error;
 
-	now = sched_ticks();
+	now = clock_ticks();
 	if (now >= transport->deadline)
 		return ETIMEDOUT;
 	remaining = kern_ticks_to_ms(transport->deadline - now);
@@ -417,7 +417,7 @@ uas_super_transfer(struct drv_usb_uas_transport *transport,
 		}
 		if (status_done && data_done)
 			break;
-		if (sched_ticks() >= transport->deadline) {
+		if (clock_ticks() >= transport->deadline) {
 			error = ETIMEDOUT;
 			goto fail;
 		}
@@ -450,7 +450,7 @@ uas_transfer(struct drv_usb_uas_transport *transport, unsigned pipe,
 	int error;
 
 	*actual = 0;
-	now = sched_ticks();
+	now = clock_ticks();
 	if (now >= transport->deadline)
 		return ETIMEDOUT;
 	remaining = kern_ticks_to_ms(transport->deadline - now);

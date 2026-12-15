@@ -1222,7 +1222,7 @@ drv_powervr_dc_wait(
 	 * is away.
 	 */
 	error = 0;
-	start = sched_ticks();
+	start = clock_ticks();
 	enabled = spin_lock_irqsave(&blanks->lock);
 
 	for (;;) {
@@ -1236,7 +1236,7 @@ drv_powervr_dc_wait(
 		if (since < start)
 			since = start;
 		deadline = since + DC_STALL_TICKS;
-		now = sched_ticks();
+		now = clock_ticks();
 		if (now >= deadline) {
 			error = ETIMEDOUT;
 			break;
@@ -1839,7 +1839,7 @@ blank_interrupt(
 
 	if ((pending & (1U << DC_HDMI_PANEL)) != 0) {
 		atomic_u64_store_release(&blanks->sequence, blanks->sequence + 1U);
-		blanks->last_tick = sched_ticks();
+		blanks->last_tick = clock_ticks();
 		counting = kern_rtc_read_counter(&counter, &frequency);
 		blanks->period_counts = 0;
 		if (counting && blanks->last_counter != 0U && counter > blanks->last_counter)

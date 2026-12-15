@@ -43,7 +43,6 @@
 #include <kern/page.h>
 #include <kern/pmem.h>
 #include <kern/poll.h>
-#include <kern/sched.h>
 #include <kern/uaccess.h>
 #include <kern/vm-device.h>
 #include <kern/waitq.h>
@@ -1243,7 +1242,7 @@ audio_playback_drain(
 		flags = WAITQ_INTERRUPTIBLE;
 	}
 
-	deadline = sched_ticks() + kern_ms_to_ticks(milliseconds);
+	deadline = clock_ticks() + kern_ms_to_ticks(milliseconds);
 
 	/* Waits for the hardware to pass the last written byte and the silent tail. */
 	error = 0;

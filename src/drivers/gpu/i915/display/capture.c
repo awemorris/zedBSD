@@ -99,7 +99,6 @@
 #include <kern/lock.h>
 #include <kern/platform.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
@@ -881,7 +880,7 @@ i915_capture_present(
 	/* A completed presentation: the display shows this lease's frames, and the sequence advances. */
 	rd->active = 1;
 	rd->sequence++;
-	rd->present_tick = sched_ticks();
+	rd->present_tick = clock_ticks();
 	request->sequence = rd->sequence;
 
 	/* The capture's number, counted over every lease. */
