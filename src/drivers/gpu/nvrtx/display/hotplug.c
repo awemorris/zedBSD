@@ -62,7 +62,6 @@
 #include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
-#include <kern/sched.h>
 #include <kern/text-display.h>
 #include <kern/thread.h>
 #include <kern/waitq.h>
@@ -262,8 +261,7 @@ nvrtx_display_service_start(
 	}
 
 	__atomic_store_n(&display->service_running, 1, __ATOMIC_RELEASE);
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the display follows its monitor. */
 	nvrtx_stage_mark("gpu-device display service: output %x, console copy %u", (unsigned)display->out_display_id, (unsigned)display->mirror_ready);

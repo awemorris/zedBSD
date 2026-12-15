@@ -33,7 +33,6 @@
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/thread.h>
 #include <kern/waitq.h>
 #include <uapi/errno.h>
@@ -2011,8 +2010,7 @@ vcn_thread_start(
 	 * engine; the thread clears it last.  Nobody joins the thread.
 	 */
 	vcn->thread_running = true;
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Succeeded: the thread waits for work. */
 	return 0;

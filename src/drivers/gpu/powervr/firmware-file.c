@@ -23,7 +23,7 @@
 #include <kern/kmem.h>
 #include <kern/mount.h>
 #include <kern/namei.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 
@@ -219,7 +219,7 @@ wait_root(void)
 			return NULL;
 
 		/* Sleeps one step; the later stage's thread may sleep. */
-		sched_sleep(now + ROOT_POLL_TICKS);
+		kern_thread_sleep_until(now + ROOT_POLL_TICKS);
 	}
 
 	/* Succeeded: the caller holds a reference to the root. */

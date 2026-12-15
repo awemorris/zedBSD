@@ -46,7 +46,7 @@
 #include <kern/lock.h>
 #include <kern/platform.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
+#include <kern/cpu.h>
 #include <kern/waitq.h>
 #include <uapi/errno.h>
 

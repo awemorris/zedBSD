@@ -28,7 +28,6 @@
 #include <kern/device-io.h>
 #include <kern/kcrt.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/thread.h>
 #include <kern/waitq.h>
 #include <uapi/errno.h>
@@ -130,8 +129,7 @@ amdrdna_ih_prepare(
 	 * ring; the thread clears it last.  Nobody joins the thread.
 	 */
 	interrupts->thread_running = true;
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 	interrupts->prepared = true;
 
 	/* Names the kind of message interrupt for the mark. */

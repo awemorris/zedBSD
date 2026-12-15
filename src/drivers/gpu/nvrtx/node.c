@@ -35,7 +35,6 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
 #include <kern/thread.h>
 #include <kern/vm-device.h>
 #include <uapi/errno.h>
@@ -239,8 +238,7 @@ nvrtx_node_start(
 	error = kthread_create(node_drain, node, SCHED_PRIORITY_DEFAULT, &drain);
 	if (error == 0) {
 		node->drain_running = 1;
-		drain->detached = 1;
-		thread_start(drain);
+		kern_thread_start_detached(drain);
 	} else {
 		nvrtx_stage_mark("gpu-device: no message drain (%d)", error);
 	}

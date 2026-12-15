@@ -30,7 +30,6 @@
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
 #include <kern/sysctl.h>
 #include <kern/thread.h>
 #include <kern/waitq.h>
@@ -395,8 +394,7 @@ amdrdna_keep(
 	 * end releases it.
 	 */
 	device->thread_running = true;
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	/* Says how far the kept function goes: no further after a failed stage. */
 	if (device->failed_stage != AMDRDNA_STAGE_NONE) {

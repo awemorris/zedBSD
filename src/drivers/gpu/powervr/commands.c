@@ -23,7 +23,7 @@
 #include <kern/clock.h>
 #include <kern/device-io.h>
 #include <kern/klog.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/powervr-private.h"
@@ -161,7 +161,7 @@ powervr_command_wait(
 			return ETIMEDOUT;
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(COMMAND_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(COMMAND_POLL_MS));
 	}
 
 	/* Clears the slot for its next command, now that its answer is read. */
@@ -209,7 +209,7 @@ powervr_command_wait_executed(
 			return ETIMEDOUT;
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(COMMAND_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(COMMAND_POLL_MS));
 	}
 }
 
@@ -251,7 +251,7 @@ powervr_command_run(
 			return ETIMEDOUT;
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(COMMAND_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(COMMAND_POLL_MS));
 	}
 
 	/* The firmware's buffer refused it for another reason. */

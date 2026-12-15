@@ -30,7 +30,6 @@
 #include <kern/kmem.h>
 #include <kern/lock.h>
 #include <kern/platform.h>
-#include <kern/sched.h>
 #include <kern/sysctl.h>
 #include <kern/thread.h>
 #include <uapi/errno.h>
@@ -159,7 +158,6 @@ nvrtx_elect_offer(
 			return error;
 		}
 
-		thread->detached = 1;
 		elect_state.thread_made = 1;
 	}
 
@@ -178,7 +176,7 @@ nvrtx_elect_offer(
 
 	/* Starts the thread only now that its candidate is recorded. */
 	if (thread != NULL)
-		thread_start(thread);
+		kern_thread_start_detached(thread);
 
 	mutex_unlock(&elect_state.lock);
 

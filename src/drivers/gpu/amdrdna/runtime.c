@@ -34,7 +34,6 @@
 #include <drivers/gpu/gpu.h>
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
-#include <kern/sched.h>
 #include <kern/thread.h>
 #include <kern/waitq.h>
 #include <uapi/errno.h>
@@ -241,13 +240,11 @@ amdrdna_runtime_start(
 	/* The worker, then the completer of the parked markers. */
 	error = kthread_create(runtime_worker, node, SCHED_PRIORITY_DEFAULT, &worker);
 	if (error == 0) {
-		worker->detached = 1;
-		thread_start(worker);
+		kern_thread_start_detached(worker);
 		error = kthread_create(runtime_completer, node, SCHED_PRIORITY_DEFAULT, &completer);
 	}
 	if (error == 0) {
-		completer->detached = 1;
-		thread_start(completer);
+		kern_thread_start_detached(completer);
 		return;
 	}
 

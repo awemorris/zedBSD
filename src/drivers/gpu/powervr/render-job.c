@@ -23,7 +23,7 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/powervr/render-job.h"
@@ -804,7 +804,7 @@ powervr_render_job_run(
 				mutex_lock(&render->core->lock);
 				break;
 			}
-			sched_sleep(clock_ticks() + kern_ms_to_ticks(1U));
+			kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(1U));
 			mutex_lock(&render->core->lock);
 		}
 	}

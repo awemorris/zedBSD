@@ -32,7 +32,7 @@
 #include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/kmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-gpu.h"
@@ -803,7 +803,7 @@ channel_fill_aside(
 		now = nvrtx_now_us();
 		if (now - start >= CHANNEL_FILL_ASIDE_US)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

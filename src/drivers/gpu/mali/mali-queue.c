@@ -27,7 +27,7 @@
 #include <kern/device-io.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/mali/cs/cs-build.h"
@@ -383,7 +383,7 @@ mali_queue_wait(
 			break;
 
 		/* A millisecond before the next read. */
-		sched_sleep(now + kern_ms_to_ticks(MALI_QUEUE_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(MALI_QUEUE_POLL_MS));
 	}
 
 	/* The value was not reached in time. */
@@ -585,7 +585,7 @@ wait_stream_started(
 			break;
 
 		/* A millisecond before the next read. */
-		sched_sleep(now + kern_ms_to_ticks(MALI_QUEUE_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(MALI_QUEUE_POLL_MS));
 	}
 
 	/* Succeeded in waiting, but the stream did not start. */

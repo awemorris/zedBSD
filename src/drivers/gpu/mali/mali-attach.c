@@ -31,7 +31,6 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
 #include <kern/sysctl.h>
 #include <kern/thread.h>
 #include <uapi/errno.h>
@@ -557,7 +556,7 @@ watch(
 	unanswered = 0U;
 	jobs_seen = 0;
 	for (;;) {
-		sched_sleep(clock_ticks() + kern_ms_to_ticks(REPORT_MS));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(REPORT_MS));
 
 		/* Faults, and the microcontroller's status, while no submission uses the firmware. */
 		mutex_lock(&device->lock);

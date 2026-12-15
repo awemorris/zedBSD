@@ -26,7 +26,7 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/lock.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-scanout.h>
@@ -147,7 +147,7 @@ mali_render_start(
 		error = drv_gpu_register(&render->ops, render, &render->node);
 		if (error != EBUSY)
 			break;
-		sched_sleep(clock_ticks() + kern_ms_to_ticks(REGISTER_PAUSE_MS));
+		kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(REGISTER_PAUSE_MS));
 	}
 
 	if (error != 0) {

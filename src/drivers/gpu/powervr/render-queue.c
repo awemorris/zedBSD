@@ -39,7 +39,6 @@
 #include <kern/kmem.h>
 #include <kern/lock.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
 #include <kern/thread.h>
 #include <kern/waitq.h>
 #include <uapi/errno.h>
@@ -485,7 +484,7 @@ powervr_session_cleanup(
 
 			/* Still busy: waits a little before asking again. */
 			error = EBUSY;
-			sched_sleep(clock_ticks() + ms_ticks(CLEANUP_PAUSE_MS));
+			kern_thread_sleep_until(clock_ticks() + ms_ticks(CLEANUP_PAUSE_MS));
 		}
 
 		/* The context stayed busy. */
@@ -1724,11 +1723,6 @@ timing_report(
 	/* The GPU ioctls' sums, of a build that times them. */
 	drv_gpu_ioctl_timing_report();
 
-#if SCHED_WAKE_LATENCY
-	/* The scheduler's wake-to-run histogram, of a build that keeps it. */
-	sched_wake_latency_report();
-#endif
-
 	/* No interrupt came and no wait slept: nothing to say of the wakeups. */
 	if (wake_interrupts == 0U && wake_waits == 0U)
 		return;
@@ -2499,7 +2493,7 @@ send_waiting(
 			return ETIMEDOUT;
 
 		/* Sleeps a millisecond (a tick at least). */
-		sched_sleep(now + kern_ms_to_ticks(QUEUE_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(QUEUE_POLL_MS));
 	}
 
 	/* The firmware's buffer refused it for another reason. */
@@ -2555,7 +2549,7 @@ timing_thread(
 
 		spin_unlock_irqrestore(&render->queue_lock, enabled);
 
-		sched_sleep(clock_ticks() + ms_ticks(TIMING_LOOK_MS));
+		kern_thread_sleep_until(clock_ticks() + ms_ticks(TIMING_LOOK_MS));
 		timing_report();
 	}
 }
@@ -2644,7 +2638,7 @@ spare_thread(
 		/* A new spare, zeroed and written back; after a failure the thread tries again later. */
 		error = powervr_buffer_create(render, POWERVR_SPARE_BYTES, &buffer);
 		if (error != 0) {
-			sched_sleep(clock_ticks() + ms_ticks(SPARE_RETRY_MS));
+			kern_thread_sleep_until(clock_ticks() + ms_ticks(SPARE_RETRY_MS));
 			continue;
 		}
 

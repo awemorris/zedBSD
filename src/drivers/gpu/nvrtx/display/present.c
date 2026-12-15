@@ -50,7 +50,7 @@
 #include <kern/clock.h>
 #include <kern/kcrt.h>
 #include <kern/klog.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-display.h>
@@ -1029,7 +1029,7 @@ present_refresh_wait(
 			return ETIMEDOUT;
 
 		/* Looks again a millisecond later. */
-		sched_sleep(now + kern_ms_to_ticks(PRESENT_POLL_MS));
+		kern_thread_sleep_until(now + kern_ms_to_ticks(PRESENT_POLL_MS));
 	}
 
 	/* Succeeded: the boundary after the cursor. */
