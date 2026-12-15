@@ -58,7 +58,8 @@ does `logo=`.
 
 A driver, or the network stack when it starts, may also read further tokens
 from the loader's raw line (`fpga.no-pl-wait=`, `pci.vmd=`, `usbhid.dump=`,
-`xe.safe=`, and the tokens of [section 12](#12-network-and-tcp)); the parser
+`xe.safe=`, `amd64.nmi-test=SECONDS,ROUNDS` of a kernel built with the NMI test option,
+and the tokens of [section 12](#12-network-and-tcp)); the parser
 does not know them, does not check them, and counts them as unknown. The old
 names `boot=`, `root=` and a singular `swap=` do not exist.
 
