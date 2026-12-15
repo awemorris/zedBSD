@@ -37,7 +37,8 @@
  * The longest target of a symbolic link: the system call takes the target in
  * a buffer of PATH_MAX bytes, terminator included, so PATH_MAX - 1.  ufs
  * keeps a target longer than its inode holds in one block of the volume
- * (4096 bytes or more), tmpfs stores the target as it is, and an overlay
+ * (it refuses to mount a volume whose block is smaller than 4096 bytes),
+ * tmpfs stores the target as it is, and an overlay
  * writes to its upper file system.
  */
 #define SYSCONF_SYMLINK_MAX ((long)PATH_MAX - 1L)
