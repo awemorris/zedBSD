@@ -1735,9 +1735,10 @@ atomic_order_arguments(
 /*
  * Types __zcc_atomic_is_lock_free(size) and folds it to an int constant: 1 when an object of that many bytes is accessed by one instruction.
  *
- * Values referenced: [C17] 7.17.5.2 (atomic_is_lock_free); the sizes of the
- * integers of the three targets, 1, 2, 4 and 8 bytes, are accessed by one
- * instruction and every other size goes through the library.
+ * Values referenced: [C17] 7.17.5.2 (atomic_is_lock_free); an object of 1, 2,
+ * 4 or 8 bytes is accessed by one instruction when it is no wider than
+ * zc_target_atomic_inline_max gives for the target and its CPU features, and
+ * every other size goes through the library.
  */
 static struct fe_expr *
 builtin_atomic_fold_lock_free(
@@ -1746,6 +1747,7 @@ builtin_atomic_fold_lock_free(
 {
 	struct fe_expr *node;
 	struct fe_const constant;
+	unsigned inline_max;
 	int is_integer;
 	int status;
 
@@ -1775,8 +1777,11 @@ builtin_atomic_fold_lock_free(
 	call->type = ctx->basic[FE_TY_INT];
 	call->int_type = FE_ICT_INT;
 	call->int_value = 0;
-	if (constant.bits == 1 || constant.bits == 2 || constant.bits == 4 || constant.bits == 8)
-		call->int_value = 1;
+	if (constant.bits == 1 || constant.bits == 2 || constant.bits == 4 || constant.bits == 8) {
+		inline_max = zc_target_atomic_inline_max(ctx->target, ctx->module->features);
+		if (constant.bits <= inline_max)
+			call->int_value = 1;
+	}
 
 	call->is_lvalue = 0;
 

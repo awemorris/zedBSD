@@ -41,6 +41,7 @@ static int open_c17(struct fe_test_unit *unit, const char *target, const char *s
 static unsigned long count_c17_errors(const char *source);
 static unsigned long count_c17_errors_on(const char *target, const char *source);
 static unsigned long count_c99_errors(const char *source);
+static unsigned long count_errors_with_features(const char *target, unsigned features, const char *source);
 static int compile_function(struct ir_text *result, const char *source, const char *name);
 static void close_function(struct ir_text *result);
 static unsigned long count_substring(const char *text, const char *needle);
@@ -1386,6 +1387,104 @@ test_atomic_run(void)
 }
 
 /*
+ * Parses source as C17 for a target with the CPU features of a module and counts the errors it reports.
+ */
+static unsigned long
+count_errors_with_features(
+	const char *target,
+	unsigned features,
+	const char *source)
+{
+	struct fe_test_unit unit;
+	unsigned long errors;
+	int status;
+
+	/* Opens the unit and gives its module the features the options would. */
+	status = open_c17(&unit, target, source, FE_TEST_NO_CODEGEN);
+	if (status != 0)
+		return 999;
+
+	unit.module.features = features;
+
+	/* Parses and types the whole unit. */
+	fe_test_parse(&unit);
+	errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
+
+	/* Succeeded: the number of errors. */
+	return errors;
+}
+
+/*
+ * Checks the lock-free query on one target with one set of CPU features.
+ *
+ * sizes are the arguments 1, 2, 4, 8, 3 and 16, expected their answers.
+ */
+static void
+expect_lock_free_sizes(
+	const char *target,
+	unsigned features,
+	const int *expected)
+{
+	static const int sizes[6] = { 1, 2, 4, 8, 3, 16 };
+	char source[128];
+	unsigned long found;
+	size_t index;
+
+	/* One assertion per size: the answer is a constant that 7.17.5.2 makes 1 for lock-free and 0 otherwise. */
+	for (index = 0; index < 6; index++) {
+		sprintf(source, "_Static_assert(__zcc_atomic_is_lock_free(%d) == %d, \"size\");", sizes[index], expected[index]);
+		found = count_errors_with_features(target, features, source);
+		CHECK_U64(found, 0);
+		if (found != 0)
+			printf("%s features %u: size %d is not %d\n", target, features, sizes[index], expected[index]);
+	}
+}
+
+/*
+ * Checks the lock-free query of every target and CPU level.
+ *
+ * Expected values: an object of 1, 2, 4 or 8 bytes is lock-free when it is
+ * no wider than the CPU's own atomic instructions reach, and the other
+ * sizes never are.  The widths: x86_64, arm64, riscv64 and ppc64 8 bytes
+ * ([ELFV2] ldarx and stdcx.: [PEM64] 8); an i386 386 none (CMPXCHG and XADD
+ * are from the 486), a 486 4 bytes (CMPXCHG8B is from the 586), a 586 8
+ * bytes ([SDM2]); ppc32 4 bytes (lwarx and stwcx.: [PEM32] 8); m68k 4 bytes
+ * ([M68KPRM] CAS).
+ */
+static void
+test_atomic_lock_free_targets(void)
+{
+	static const int wide[6] = { 1, 1, 1, 1, 0, 0 };
+	static const int none[6] = { 0, 0, 0, 0, 0, 0 };
+	static const int word[6] = { 1, 1, 1, 0, 0, 0 };
+
+	/* The 8-byte targets answer as before. */
+	expect_lock_free_sizes("x86_64", 0, wide);
+	expect_lock_free_sizes("arm64", 0, wide);
+	expect_lock_free_sizes("riscv64", 0, wide);
+	expect_lock_free_sizes("ppc64", ZC_FEAT_PPC_FSQRT, wide);
+
+	/* The i386 levels. */
+	expect_lock_free_sizes("i386", 0, none);
+	expect_lock_free_sizes("i386", ZC_FEAT_SOFT_FLOAT, none);
+	expect_lock_free_sizes("i386", ZC_FEAT_X86_486, word);
+	expect_lock_free_sizes("i386", ZC_FEAT_X86_486 | ZC_FEAT_X86_586, wide);
+	expect_lock_free_sizes("i386", ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686, wide);
+
+	/* The 4-byte targets. */
+	expect_lock_free_sizes("ppc32", 0, word);
+	expect_lock_free_sizes("m68k", ZC_FEAT_M68K_881, word);
+	expect_lock_free_sizes("m68k", ZC_FEAT_M68K_040, word);
+
+	/* The answer is a constant of the module's features: a size computed from sizeof follows the same rule. */
+	CHECK_U64(count_errors_with_features("i386", 0, "_Static_assert(__zcc_atomic_is_lock_free(sizeof(int)) == 0, \"int\");"), 0);
+	CHECK_U64(count_errors_with_features("i386", ZC_FEAT_X86_486, "_Static_assert(__zcc_atomic_is_lock_free(sizeof(int)) == 1, \"int\");"), 0);
+	CHECK_U64(count_errors_with_features("ppc32", 0, "_Static_assert(__zcc_atomic_is_lock_free(sizeof(long long)) == 0, \"ll\");"), 0);
+	CHECK_U64(count_errors_with_features("ppc64", 0, "_Static_assert(__zcc_atomic_is_lock_free(sizeof(long long)) == 1, \"ll\");"), 0);
+}
+
+/*
  * Checks the typing of the builtins.
  *
  * Expected values: [C17] 7.17.7 gives the types: a load, an exchange and a
@@ -1767,6 +1866,7 @@ main(void)
 	test_atomic_lvalue_ir();
 	test_atomic_compound_ir();
 	test_atomic_float_compound_ir();
+	test_atomic_lock_free_targets();
 	test_atomic_builtins_sema();
 	test_atomic_builtins_ir();
 	test_atomic_large_calls();
