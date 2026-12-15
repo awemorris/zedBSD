@@ -229,6 +229,21 @@ cred_current(
 }
 
 /*
+ * Tells whether the calling process runs with superuser privilege.
+ */
+int
+kern_caller_is_superuser(void)
+{
+	const struct ucred *cred;
+
+	/* Reads the credential the calling thread's system call uses. */
+	cred = cred_current();
+
+	/* A missing credential has no privilege, and cred_is_superuser says so. */
+	return cred_is_superuser(cred);
+}
+
+/*
  * Takes a reference on the credential the current thread's system call
  * uses.
  */

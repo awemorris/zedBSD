@@ -16,6 +16,10 @@
  */
 
 #include "kern/mount.h"
+#include "kern/vfs.h"
+#include "kern/clock.h"
+#include "kern/sched.h"
+#include "kern/thread.h"
 #include "kern/writeback.h"
 #include "kern/readahead.h"
 #include "kern/backing-claim.h"
@@ -39,6 +43,10 @@
 /* The high bit marks a device number the kernel made up for a mount without a disk. */
 #define MOUNT_DEVICE_SYNTHETIC 0x80000000U
 #define FILESYSTEM_MAX 8U
+
+/* How often kern_root_wait() looks at the root while it waits, in milliseconds. */
+#define ROOT_WAIT_POLL_MS 10U
+
 #define MOUNT_BIND_INTERNAL 0x00000001U
 /*
  * A private mount that a mount of its own disk may show instead of
@@ -544,6 +552,63 @@ mount_root_get_ref(
 
 	/* Reports the referenced root, or NULL. */
 	return mountp;
+}
+
+/*
+ * Reports whether the root file system is mounted and live.
+ */
+int
+kern_root_mounted(void)
+{
+	struct mount *root;
+
+	/* Takes a reference to the live root, if there is one. */
+	root = mount_root_get_ref();
+	if (root == NULL)
+		return 0;
+
+	/* Gives the reference back at once; only the fact is wanted. */
+	mount_release(root);
+
+	/* Succeeded: the root is mounted. */
+	return 1;
+}
+
+/*
+ * Waits until the root file system is mounted, or the deadline passes.
+ *
+ * The root is looked at once, then every ROOT_WAIT_POLL_MS until it is
+ * live or the deadline is reached, never sleeping past the deadline.
+ */
+int
+kern_root_wait(
+	uint64_t deadline)
+{
+	struct thread *thread;
+	uint64_t now;
+	uint64_t wake;
+
+	for (;;) {
+		/* Stops as soon as the kernel has a live root. */
+		if (kern_root_mounted())
+			return 0;
+
+		/* A deadline that has come, or is zero, ends the wait after this one look. */
+		now = clock_ticks();
+		if ((int64_t)(now - deadline) >= 0)
+			return ETIMEDOUT;
+
+		/* The idle thread, or a boot with no thread, must not sleep, so it looks once. */
+		thread = thread_current();
+		if (thread == NULL || (thread->flags & THREAD_FLAG_IDLE) != 0U)
+			return ETIMEDOUT;
+
+		/* Sleeps one step, or less when the deadline comes first. */
+		wake = now + kern_ms_to_ticks(ROOT_WAIT_POLL_MS);
+		if ((int64_t)(wake - deadline) > 0)
+			wake = deadline;
+		sched_sleep(wake);
+	}
 }
 
 /*

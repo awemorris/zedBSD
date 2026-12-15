@@ -149,6 +149,142 @@ int
 cdev_file_read_never_waits(
 	struct file *file);
 
+/*
+ * Reads the driver data of one open of a device.
+ *
+ * Input: file is the open file the driver is serving, or NULL.
+ *
+ * Output: returns the pointer last stored with cdev_file_set_private() for
+ * this open; at the start of an open it is the data the device was
+ * registered with.  NULL when file is NULL.
+ *
+ * Precondition: the call is made from the device's own operations while the
+ * file is open, so the file cannot go away.  The data is the driver's: the
+ * kernel does not look at it, order it, or free it.
+ *
+ * Errors: none.
+ */
+void *
+cdev_file_private(
+	const struct file *file);
+
+/*
+ * Stores the driver data of one open of a device.
+ *
+ * Input: file is the open file the driver is serving, or NULL, which does
+ * nothing.  data is any pointer, including NULL.
+ *
+ * Output: later cdev_file_private() calls on the same file return data.
+ *
+ * Precondition: as for cdev_file_private().  The driver frees what data
+ * points to, in its close operation.
+ *
+ * Errors: none.
+ */
+void
+cdev_file_set_private(
+	struct file *file,
+	void *data);
+
+/*
+ * Reads the position of an open of a device.
+ *
+ * Input: file is the open file the driver is serving, or NULL.
+ *
+ * Output: the byte position the next read or write starts at, as the kernel
+ * keeps it for this open.  0 when file is NULL.
+ *
+ * Precondition: as for cdev_file_private().
+ *
+ * Errors: none.
+ */
+off_t
+cdev_file_offset(
+	const struct file *file);
+
+/*
+ * Stores the position of an open of a device.
+ *
+ * Input: file is the open file the driver is serving, or NULL, which does
+ * nothing.  offset is the new byte position.
+ *
+ * Output: later cdev_file_offset() calls on the same file return offset.
+ *
+ * Precondition: as for cdev_file_private().  The kernel does not range-check
+ * the value; the driver decides what a position means for its device.
+ *
+ * Errors: none.
+ */
+void
+cdev_file_set_offset(
+	struct file *file,
+	off_t offset);
+
+/*
+ * Reads the data of the device node an open file was made on.
+ *
+ * Input: file is the open file the driver is serving, or NULL.
+ *
+ * Output: the data pointer of the device (the one given to cdev_register()
+ * or cdev_register_managed()) that the file's device node stands for.  NULL
+ * when file is NULL, the file has no device node, or the node has no
+ * device.
+ *
+ * Precondition: as for cdev_file_private().  The device stays alive while
+ * the file is open.
+ *
+ * Errors: none.
+ */
+void *
+cdev_file_node_data(
+	const struct file *file);
+
+/*
+ * Reads the status flags of an open file.
+ *
+ * Input: file is the open file the driver is serving, or NULL.
+ *
+ * Output: the flags of the open: the access mode (mask O_ACCMODE) and the
+ * status flags that can change after the open, such as O_NONBLOCK and
+ * O_APPEND, with the values of <uapi/fcntl.h>.  0 when file is NULL.
+ *
+ * Precondition: as for cdev_file_private().  The value is read once, with
+ * acquire ordering, and another thread may change it afterwards.
+ *
+ * Errors: none.
+ */
+int
+cdev_file_status_flags(
+	const struct file *file);
+
+/*
+ * Judges whether the calling process may use the device an open file is on.
+ *
+ * It allows the superuser, the user the device node belongs to, and a member
+ * of the node's group when the node's mode gives its group both read and
+ * write (0060).  Anyone else is refused whatever the other mode bits say.
+ * One referenced credential is used for the whole judgment, so a concurrent
+ * change to the process's credentials does not change the answer halfway.
+ *
+ * Input: file is the open file the driver is serving, not NULL.  caller_euid
+ * is where to store the caller's effective user id, or NULL.
+ *
+ * Output: 0 when the caller is allowed.  EACCES when it is refused, or when
+ * the calling thread has no credential.  EINVAL when file is NULL.
+ * *caller_euid is written whenever the caller has a credential, allowed or
+ * refused, so the driver can name the user in its log; it is not written
+ * for EINVAL or for a missing credential.
+ *
+ * Precondition: the call is made from the device's open operation, in the
+ * context of the process that opens the node.
+ *
+ * Errors: EACCES, EINVAL.
+ */
+int
+cdev_caller_access(
+	const struct file *file,
+	uid_t *caller_euid);
+
 extern const struct file_ops cdev_file_ops;
 
 #endif

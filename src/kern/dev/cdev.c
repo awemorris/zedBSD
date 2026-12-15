@@ -17,7 +17,9 @@
  */
 
 #include "kern/cdev.h"
+#include "kern/cred.h"
 #include "kern/file.h"
+#include "kern/inode.h"
 #include "kern/klog.h"
 #include "kern/kmem.h"
 #include "kern/lock.h"
@@ -618,6 +620,156 @@ cdev_file_read_never_waits(
 	/* Reports the device's declaration. */
 	return device != NULL &&
 	    (device->ops->flags & CDEV_READ_NEVER_WAITS) != 0;
+}
+
+/*
+ * Reads the driver data of one open of a device.
+ */
+void *
+cdev_file_private(
+	const struct file *file)
+{
+	/* A missing file has no driver data. */
+	if (file == NULL)
+		return NULL;
+
+	/* Reports what the driver stored for this open. */
+	return file->f_data;
+}
+
+/*
+ * Stores the driver data of one open of a device.
+ */
+void
+cdev_file_set_private(
+	struct file *file,
+	void *data)
+{
+	/* A missing file keeps nothing. */
+	if (file == NULL)
+		return;
+
+	/* Keeps the driver's data for this open. */
+	file->f_data = data;
+}
+
+/*
+ * Reads the position of an open of a device.
+ */
+off_t
+cdev_file_offset(
+	const struct file *file)
+{
+	/* A missing file has no position. */
+	if (file == NULL)
+		return 0;
+
+	/* Reports the position the next transfer starts at. */
+	return file->f_offset;
+}
+
+/*
+ * Stores the position of an open of a device.
+ */
+void
+cdev_file_set_offset(
+	struct file *file,
+	off_t offset)
+{
+	/* A missing file keeps no position. */
+	if (file == NULL)
+		return;
+
+	/* Moves the position the next transfer starts at. */
+	file->f_offset = offset;
+}
+
+/*
+ * Reads the data of the device node an open file was made on.
+ */
+void *
+cdev_file_node_data(
+	const struct file *file)
+{
+	const struct cdev *device;
+
+	/* A file without an inode, or an inode without a device, has no node data. */
+	if (file == NULL)
+		return NULL;
+	if (file->f_inode == NULL)
+		return NULL;
+	if (file->f_inode->i_data == NULL)
+		return NULL;
+
+	/* Reports the data the device was registered with. */
+	device = file->f_inode->i_data;
+
+	return device->data;
+}
+
+/*
+ * Reads the status flags of an open file.
+ */
+int
+cdev_file_status_flags(
+	const struct file *file)
+{
+	/* Reports the flags with the acquire read the kernel itself uses. */
+	return file_status_flags_get(file);
+}
+
+/*
+ * Judges whether the calling process may use the device an open file is on.
+ */
+int
+cdev_caller_access(
+	const struct file *file,
+	uid_t *caller_euid)
+{
+	struct ucred *credential;
+	uid_t euid;
+	int root;
+	int owner;
+	int member;
+
+	/* Refuses a missing file. */
+	if (file == NULL)
+		return EINVAL;
+
+	/* Refuses a caller that has no credential. */
+	credential = cred_current_ref();
+	if (credential == NULL)
+		return EACCES;
+
+	/*
+	 * Judges on one referenced credential, so that the answer does not
+	 * change halfway if the process's credentials change meanwhile.  The
+	 * superuser is always admitted.
+	 */
+	root = cred_is_superuser(credential);
+
+	/* The user the device node belongs to is admitted. */
+	owner = 0;
+	if (file->f_inode != NULL && credential->euid == file->f_inode->i_uid)
+		owner = 1;
+
+	/* A member of the node's group is admitted only while the mode gives the group both read and write. */
+	member = 0;
+	if (file->f_inode != NULL && (file->f_inode->i_mode & 0060U) == 0060U)
+		member = cred_in_group(credential, file->f_inode->i_gid);
+
+	/* Reports the caller's user to the driver, then lets go of the credential. */
+	euid = credential->euid;
+	cred_release(credential);
+	if (caller_euid != NULL)
+		*caller_euid = euid;
+
+	/* Refuses everyone the three rules leave out. */
+	if (root == 0 && owner == 0 && member == 0)
+		return EACCES;
+
+	/* Succeeded: the caller may use the device. */
+	return 0;
 }
 
 /* Finds the device generation behind a file's inode, or none. */
