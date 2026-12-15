@@ -100,6 +100,41 @@
 #endif
 
 /*
+ * The widths of the integer types in bits (ISO C23 5.2.5.3.2): char is 8
+ * bits, short 16, int 32 and long long 64 on every target, and long is as
+ * wide as its size says.  bool holds 1 bit of value, so BOOL_MAX is 1.
+ * BITINT_MAXWIDTH is the compiler's: this compiler gives 64 in C23, and
+ * clang a larger value.
+ */
+#if __LIBC_C23_VISIBLE
+#define BOOL_WIDTH 1
+#define BOOL_MAX 1
+#define CHAR_WIDTH 8
+#define SCHAR_WIDTH 8
+#define UCHAR_WIDTH 8
+#define USHRT_WIDTH 16
+#define SHRT_WIDTH 16
+#define UINT_WIDTH 32
+#define INT_WIDTH 32
+#if __SIZEOF_LONG__ == 8
+#define ULONG_WIDTH 64
+#define LONG_WIDTH 64
+#else
+#define ULONG_WIDTH 32
+#define LONG_WIDTH 32
+#endif
+#define ULLONG_WIDTH 64
+#define LLONG_WIDTH 64
+#ifdef __BITINT_MAXWIDTH__
+#define BITINT_MAXWIDTH __BITINT_MAXWIDTH__
+#endif
+#endif
+
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define __STDC_VERSION_LIMITS_H__ 202311L
+#endif
+
+/*
  * The widths of long and int in bits (XSI): long is as wide as a
  * pointer on the LP64 targets and 32 bits on i386.
  */

@@ -36,9 +36,32 @@ void __libc_assert_fail(const char *expression, const char *file, int line);
  */
 #undef assert
 
+/*
+ * C23 makes assert a macro with an ellipsis, so that a comma inside the
+ * braces of a compound literal does not split the expression (ISO C23
+ * 7.2.1).  The macro still acts as a function of one scalar parameter
+ * (7.2.1p3, 7.2.2.1): the unevaluated compound literal of one bool member
+ * makes assert(1, 1) an initializer with an excess element and a
+ * structure argument an incompatible initializer, both diagnosed, and the
+ * expression itself is evaluated once.  The earlier revisions and C++ take
+ * one parameter.
+ */
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#ifndef __STDC_VERSION_ASSERT_H__
+#define __STDC_VERSION_ASSERT_H__ 202311L
+#endif
+#ifdef NDEBUG
+#define assert(...) ((void)0)
+#else
+#define assert(...) \
+	((void)sizeof((struct { bool __libc_assert_scalar; }){ __VA_ARGS__ }), \
+	 (__VA_ARGS__) ? (void)0 : __libc_assert_fail(#__VA_ARGS__, __FILE__, __LINE__))
+#endif
+#else
 #ifdef NDEBUG
 #define assert(expression) ((void)0)
 #else
 #define assert(expression) \
 	((expression) ? (void)0 : __libc_assert_fail(#expression, __FILE__, __LINE__))
+#endif
 #endif

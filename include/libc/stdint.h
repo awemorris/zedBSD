@@ -8,6 +8,8 @@
 #ifndef LIBC_STDINT_H
 #define LIBC_STDINT_H
 
+#include <features.h>
+
 typedef __INT8_TYPE__ int8_t;
 typedef __UINT8_TYPE__ uint8_t;
 typedef __INT16_TYPE__ int16_t;
@@ -92,6 +94,106 @@ typedef __UINT_FAST64_TYPE__ uint_fast64_t;
 /* The limits of wint_t as <wchar.h> defines it: an unsigned 32-bit integer. */
 #define WINT_MIN 0U
 #define WINT_MAX UINT32_MAX
+
+/*
+ * The widths of the integer types of this header (ISO C23 7.22.2,
+ * 7.22.3).  The exact-width and minimum-width types are as wide as their
+ * names say; the fastest types, sig_atomic_t and wchar_t are told by the
+ * limits the compiler gives them, and the pointer-sized ones by their
+ * size.  wint_t is the unsigned 32-bit integer of <wchar.h>.
+ */
+#if __LIBC_C23_VISIBLE
+#define INT8_WIDTH 8
+#define UINT8_WIDTH 8
+#define INT16_WIDTH 16
+#define UINT16_WIDTH 16
+#define INT32_WIDTH 32
+#define UINT32_WIDTH 32
+#define INT64_WIDTH 64
+#define UINT64_WIDTH 64
+
+#define INT_LEAST8_WIDTH 8
+#define UINT_LEAST8_WIDTH 8
+#define INT_LEAST16_WIDTH 16
+#define UINT_LEAST16_WIDTH 16
+#define INT_LEAST32_WIDTH 32
+#define UINT_LEAST32_WIDTH 32
+#define INT_LEAST64_WIDTH 64
+#define UINT_LEAST64_WIDTH 64
+
+#if __UINT_FAST8_MAX__ == 255
+#define INT_FAST8_WIDTH 8
+#define UINT_FAST8_WIDTH 8
+#elif __UINT_FAST8_MAX__ == 65535
+#define INT_FAST8_WIDTH 16
+#define UINT_FAST8_WIDTH 16
+#elif __UINT_FAST8_MAX__ == 4294967295U
+#define INT_FAST8_WIDTH 32
+#define UINT_FAST8_WIDTH 32
+#else
+#define INT_FAST8_WIDTH 64
+#define UINT_FAST8_WIDTH 64
+#endif
+#if __UINT_FAST16_MAX__ == 65535
+#define INT_FAST16_WIDTH 16
+#define UINT_FAST16_WIDTH 16
+#elif __UINT_FAST16_MAX__ == 4294967295U
+#define INT_FAST16_WIDTH 32
+#define UINT_FAST16_WIDTH 32
+#else
+#define INT_FAST16_WIDTH 64
+#define UINT_FAST16_WIDTH 64
+#endif
+#if __UINT_FAST32_MAX__ == 4294967295U
+#define INT_FAST32_WIDTH 32
+#define UINT_FAST32_WIDTH 32
+#else
+#define INT_FAST32_WIDTH 64
+#define UINT_FAST32_WIDTH 64
+#endif
+#define INT_FAST64_WIDTH 64
+#define UINT_FAST64_WIDTH 64
+
+#if __SIZEOF_POINTER__ == 8
+#define INTPTR_WIDTH 64
+#define UINTPTR_WIDTH 64
+#else
+#define INTPTR_WIDTH 32
+#define UINTPTR_WIDTH 32
+#endif
+#define INTMAX_WIDTH 64
+#define UINTMAX_WIDTH 64
+
+#if __SIZEOF_PTRDIFF_T__ == 8
+#define PTRDIFF_WIDTH 64
+#else
+#define PTRDIFF_WIDTH 32
+#endif
+#if __SIZEOF_SIZE_T__ == 8
+#define SIZE_WIDTH 64
+#else
+#define SIZE_WIDTH 32
+#endif
+#if __SIG_ATOMIC_MAX__ == 127
+#define SIG_ATOMIC_WIDTH 8
+#elif __SIG_ATOMIC_MAX__ == 32767
+#define SIG_ATOMIC_WIDTH 16
+#elif __SIG_ATOMIC_MAX__ == 2147483647
+#define SIG_ATOMIC_WIDTH 32
+#else
+#define SIG_ATOMIC_WIDTH 64
+#endif
+#if __WCHAR_MAX__ == 65535 || __WCHAR_MAX__ == 32767
+#define WCHAR_WIDTH 16
+#else
+#define WCHAR_WIDTH 32
+#endif
+#define WINT_WIDTH 32
+#endif
+
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define __STDC_VERSION_STDINT_H__ 202311L
+#endif
 
 /*
  * Integer constant macros.
