@@ -59,6 +59,7 @@ MAC68K_LIBGCC := $(GCC_INSTALL)/lib/gcc/$(GCC_TARGET)/$(ZEDBSD_GCC_VERSION)/m680
 KERN_SOURCES += \
 	src/hal/m68k/m68040/cpu.c \
 	src/hal/m68k/m68040/int.c \
+	src/hal/m68k/m68040/fault.c \
 	src/hal/m68k/m68040/space.c \
 	src/hal/m68k/m68040/task.c \
 	src/hal/m68k/m68040/page.c \

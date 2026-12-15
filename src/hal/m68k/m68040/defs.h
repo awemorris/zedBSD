@@ -123,6 +123,8 @@
 #define M68040_VECTOR_ADDRESS		3
 #define M68040_VECTOR_ILLEGAL		4
 #define M68040_VECTOR_ZERO_DIVIDE	5
+#define M68040_VECTOR_CHK		6
+#define M68040_VECTOR_TRAPCC		7
 #define M68040_VECTOR_PRIVILEGE		8
 #define M68040_VECTOR_TRACE		9
 #define M68040_VECTOR_LINE_A		10
@@ -132,6 +134,30 @@
 #define M68040_VECTOR_AUTOVECTOR_7	31
 #define M68040_VECTOR_TRAP_0		32
 #define M68040_VECTOR_TRAP_15		47
+#define M68040_VECTOR_FP_FIRST		48
+#define M68040_VECTOR_FP_LAST		55
+
+/*
+ * The frame format of the exceptions of an instruction (CHK, TRAPcc,
+ * zero divide) and of an unimplemented floating-point instruction: the
+ * processor's frame goes on with the address of the instruction.
+ */
+#define M68040_FRAME_FORMAT_INSN	2U
+
+/* Where that address lies, past the frame's format word. */
+#define M68040_FRAME2_INSN_ADDRESS	0
+
+/*
+ * The floating-point unit's internal state frame, as FSAVE writes it:
+ * the largest frame (the busy one), the size byte that tells the kinds
+ * apart, and the byte holding the exception flags with the two that
+ * report a pending exception (E1 and E3).
+ */
+#define M68040_FP_FRAME_MAX		100
+#define M68040_FP_FRAME_BUSY		0x60
+#define M68040_FP_FRAME_E_OFFSET	0x48
+#define M68040_FP_FRAME_E1		0x04
+#define M68040_FP_FRAME_E3		0x02
 
 /*
  * The trap frame the entry builds below the processor's frame: the user

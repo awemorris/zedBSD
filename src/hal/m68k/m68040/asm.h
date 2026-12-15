@@ -87,8 +87,11 @@ void m68040_cache_push_line(const void *address);
 void m68040_cache_push_page(const void *address);
 void m68040_write_as(uint32_t address, uint32_t value, uint32_t size, uint32_t function_code);
 void m68040_cache_enable(void);
-void m68040_fp_save(struct hal_fpregs *state);
-void m68040_fp_restore(const struct hal_fpregs *state);
+void m68040_fp_save(struct hal_fpregs *state, void *frame);
+void m68040_fp_restore(const struct hal_fpregs *state, const void *frame);
+void m68040_fp_make_idle_frame(void *frame);
+void m68040_fp_state_save(void *frame);
+void m68040_fp_state_restore(const void *frame);
 
 extern const uint32_t m68040_vector_table[256];
 
