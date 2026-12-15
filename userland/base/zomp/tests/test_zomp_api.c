@@ -259,6 +259,7 @@ static void check_nested_levels(void);
 static void check_team(void);
 static void check_display_affinity(void);
 static void check_abort_fallback(void);
+static void check_exhaustion(void);
 static void case_defaults(void);
 static void case_team(void);
 static void case_devices(void);
@@ -268,6 +269,7 @@ static void case_allocators(void);
 static void case_allocator_traits(void);
 static void case_allocator_fallbacks(void);
 static void case_allocator_abort(void);
+static void case_allocator_exhaustion(void);
 static void case_allocator_race(void);
 static void case_icv_race(void);
 static void case_misc(void);
@@ -333,6 +335,7 @@ main(
 	case_allocator_traits();
 	case_allocator_fallbacks();
 	case_allocator_abort();
+	case_allocator_exhaustion();
 	case_allocator_race();
 	case_icv_race();
 	case_misc();
@@ -437,6 +440,8 @@ child_mode(
 		omp_display_env(1);
 	} else if (strcmp(mode, "abort") == 0) {
 		check_abort_fallback();
+	} else if (strcmp(mode, "exhaust") == 0) {
+		check_exhaustion();
 	} else {
 		CHECK(0);
 	}
@@ -769,16 +774,44 @@ check_affinity_format(void)
 	length = omp_capture_affinity(buffer, sizeof(buffer), "[%.4A][%4A][%A]");
 	CHECK_STR(buffer, "[    ][    ][]");
 
+	/* Widths of more than one digit, with the digits 0 and 9, are read in full. */
+	length = omp_capture_affinity(NULL, 0, "%.9L");
+	CHECK_U64(length, 9);
+	length = omp_capture_affinity(NULL, 0, "%.10L");
+	CHECK_U64(length, 10);
+	length = omp_capture_affinity(NULL, 0, "%.12L");
+	CHECK_U64(length, 12);
+	length = omp_capture_affinity(NULL, 0, "%.90L");
+	CHECK_U64(length, 90);
+	length = omp_capture_affinity(NULL, 0, "%.65535L");
+	CHECK_U64(length, 65535);
+	length = omp_capture_affinity(NULL, 0, "%.65536L");
+	CHECK_U64(length, 65535);
+	length = omp_capture_affinity(NULL, 0, "%.99999999999999999999L");
+	CHECK_U64(length, 65535);
+
+	/* Leading zeros apply to numbers only: text is padded with spaces. */
+	length = omp_capture_affinity(buffer, sizeof(buffer), "%0.12z");
+	CHECK_U64(length, 12);
+	CHECK_STR(buffer, "   undefined");
+	length = omp_capture_affinity(buffer, sizeof(buffer), "%{}|");
+	CHECK_U64(length, 10);
+	CHECK_STR(buffer, "undefined|");
+
 	/* A literal percent, an unknown field and unknown long name, and specifiers that end too early. */
 	length = omp_capture_affinity(buffer, sizeof(buffer), "100%%");
+	CHECK_U64(length, 4);
 	CHECK_STR(buffer, "100%");
 	length = omp_capture_affinity(buffer, sizeof(buffer), "%z|%{bogus}|%.6z");
 	CHECK_STR(buffer, "undefined|undefined|undefined");
 	length = omp_capture_affinity(buffer, sizeof(buffer), "abc%");
+	CHECK_U64(length, 4);
 	CHECK_STR(buffer, "abc%");
 	length = omp_capture_affinity(buffer, sizeof(buffer), "abc%.5");
+	CHECK_U64(length, 6);
 	CHECK_STR(buffer, "abc%.5");
 	length = omp_capture_affinity(buffer, sizeof(buffer), "abc%{thread_num");
+	CHECK_U64(length, 15);
 	CHECK_STR(buffer, "abc%{thread_num");
 
 	/* The host's name, the process number and the thread number. */
@@ -1137,6 +1170,48 @@ check_display_affinity(void)
 	omp_display_affinity("%L-%N");
 	omp_display_affinity("");
 	fflush(stdout);
+}
+
+/*
+ * The body of the child that makes allocators until none is left.
+ */
+static void
+check_exhaustion(void)
+{
+	omp_allocator_handle_t handle;
+	omp_allocator_handle_t last;
+	void *memory;
+	size_t count;
+	int more;
+
+	/* Makes allocators until one fails: the table holds 65536 of them, never reused. */
+	count = 0;
+	last = omp_null_allocator;
+	for (more = 1;
+	     more != 0 && count < (size_t)ZOMP_ALLOCATORS_MAX + 10;
+	     ) {
+		handle = omp_init_allocator(omp_default_mem_space, 0, NULL);
+		if (handle == omp_null_allocator) {
+			more = 0;
+		} else {
+			last = handle;
+			count++;
+		}
+	}
+	CHECK_U64(count, 65536);
+
+	/* The handles are numbered from 256, so the last one is 256 + 65535 and it works. */
+	CHECK_I64(last, 256 + 65535);
+	memory = omp_alloc(32, last);
+	CHECK(memory != NULL);
+	omp_free(memory, last);
+
+	/* The handle after the last one was never made, and is not an allocator. */
+	CHECK(omp_alloc(8, (omp_allocator_handle_t)(256 + 65536)) == NULL);
+
+	/* Destroying an allocator does not make room, and another request fails still. */
+	omp_destroy_allocator(last);
+	CHECK(omp_init_allocator(omp_default_mem_space, 0, NULL) == omp_null_allocator);
 }
 
 /*
@@ -1841,6 +1916,14 @@ case_allocator_traits(void)
 	handle = omp_init_allocator(omp_default_mem_space, 2, traits);
 	CHECK(handle >= 256);
 
+	/* A handle that does not fit in an int is refused as fb_data; the largest one that fits is kept. */
+	traits[0] = trait(omp_atk_fallback, omp_atv_null_fb);
+	traits[1] = trait(omp_atk_fb_data, (omp_uintptr_t)INT_MAX);
+	CHECK(omp_init_allocator(omp_default_mem_space, 2, traits) >= 256);
+	traits[1] = trait(omp_atk_fb_data, (omp_uintptr_t)INT_MAX + 1);
+	CHECK(omp_init_allocator(omp_default_mem_space, 2, traits) == omp_null_allocator);
+	traits[0] = trait(omp_atk_fallback, omp_atv_allocator_fb);
+
 	/* An allocator that falls back to a destroyed allocator is refused at its making. */
 	traits[1] = trait(omp_atk_fb_data, first);
 	CHECK(omp_init_allocator(omp_default_mem_space, 2, traits) == omp_null_allocator);
@@ -1975,6 +2058,18 @@ case_allocator_abort(void)
 		CHECK(strchr(line, '\n') == strrchr(line, '\n'));
 		CHECK(strstr(line + 1, "libzomp: ") == NULL);
 	}
+}
+
+/*
+ * Case 3b: the table of allocators fills up in a child process.
+ */
+static void
+case_allocator_exhaustion(void)
+{
+	char *const environment[] = { NULL };
+
+	/* Runs the child that makes every allocator the table holds. */
+	expect_child_ok("exhaust", "exhaust", environment);
 }
 
 /*
