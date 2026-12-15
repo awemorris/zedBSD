@@ -98,5 +98,26 @@ mutate M17 's/\t\tif \(after->when > when\)\n\t\t\tbreak;\n//'
 # M18: take_expired takes an entry that is still in the future.
 mutate M18 's/\tif \(entry->when > now\)\n\t\treturn NULL;\n//'
 
+# M19: the check that the deadline was already taken off is missing.
+mutate M19 's/\tif \(armed == 0\)\n\t\treturn DRV_USB_DEADLINE_DROP;\n//'
+# M20: the check that another path claimed the end is missing.
+mutate M20 's/\tif \(terminal_claimed != 0\)\n\t\treturn DRV_USB_DEADLINE_DROP;\n//'
+# M21: a cancel that is already under way is put back.
+mutate M21 's/if \(cancel_error == EALREADY\)\n\t\treturn DRV_USB_DEADLINE_DROP;/if (cancel_error == EALREADY)\n\t\treturn DRV_USB_DEADLINE_REARM;/'
+# M22: a cancel that races with completion is reported, not put back.
+mutate M22 's/cancel_error == EAGAIN \|\| cancel_error == EBUSY/cancel_error == EAGAIN/'
+# M23: a transfer that is not yet pending is reported, not put back.
+mutate M23 's/cancel_error == EAGAIN \|\| cancel_error == EBUSY/cancel_error == EBUSY/'
+# M24: one put-back more than the limit is allowed.
+mutate M24 's/rearms < DRV_USB_DEADLINE_REARM_MAX/rearms <= DRV_USB_DEADLINE_REARM_MAX/'
+# M25: EINVAL is dropped whether or not the transfer is pending.
+mutate M25 's/cancel_error == EINVAL && pending == 0/cancel_error == EINVAL/'
+# M26: EINVAL on a transfer that is not pending is reported.
+mutate M26 's/\tif \(cancel_error == EINVAL && pending == 0\)\n\t\treturn DRV_USB_DEADLINE_DROP;\n//'
+# M27: a failed cancel is dropped, not reported.
+mutate M27 's/return DRV_USB_DEADLINE_REPORT;\n\}\n\n#endif/return DRV_USB_DEADLINE_DROP;\n}\n\n#endif/'
+# M28: a stopped bus is reported, not dropped.
+mutate M28 's/\tif \(cancel_error == ENODEV\)\n\t\treturn DRV_USB_DEADLINE_DROP;\n//'
+
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

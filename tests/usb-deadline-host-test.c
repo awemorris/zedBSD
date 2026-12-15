@@ -25,6 +25,7 @@
 
 #include <drivers/usb/usb-deadline.h>
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -433,6 +434,115 @@ test_random(void)
 	check("random empty", head == NULL, 1);
 }
 
+/* One row of the verdict table. */
+struct verdict_row {
+	const char *name;
+	int error;
+	unsigned armed;
+	unsigned terminal;
+	unsigned pending;
+	unsigned rearms;
+	enum drv_usb_deadline_verdict want;
+};
+
+/* The rows, worked out by hand from the rules R1 to R8 in the design. */
+static const struct verdict_row verdict_rows[] = {
+	{ "R1 armed 0", EBUSY, 0, 0, 1, 0, DRV_USB_DEADLINE_DROP },
+	{ "R2 terminal claimed", EBUSY, 1, 1, 1, 0, DRV_USB_DEADLINE_DROP },
+	{ "R3 cancelled", 0, 1, 0, 1, 0, DRV_USB_DEADLINE_DROP },
+	{ "R4 already", EALREADY, 1, 0, 1, 0, DRV_USB_DEADLINE_DROP },
+	{ "R5 nodev", ENODEV, 1, 0, 1, 0, DRV_USB_DEADLINE_DROP },
+	{ "R6 again", EAGAIN, 1, 0, 0, 0, DRV_USB_DEADLINE_REARM },
+	{ "R6 again last", EAGAIN, 1, 0, 1, 49, DRV_USB_DEADLINE_REARM },
+	{ "R6 again limit", EAGAIN, 1, 0, 1, 50, DRV_USB_DEADLINE_REPORT },
+	{ "R6 busy", EBUSY, 1, 0, 1, 0, DRV_USB_DEADLINE_REARM },
+	{ "R6 busy limit", EBUSY, 1, 0, 1, 50, DRV_USB_DEADLINE_REPORT },
+	{ "R7 inval not pending", EINVAL, 1, 0, 0, 0, DRV_USB_DEADLINE_DROP },
+	{ "R8 inval pending", EINVAL, 1, 0, 1, 0, DRV_USB_DEADLINE_REPORT },
+	{ "R8 io", EIO, 1, 0, 1, 0, DRV_USB_DEADLINE_REPORT },
+	{ "R8 timedout", ETIMEDOUT, 1, 0, 1, 0, DRV_USB_DEADLINE_REPORT },
+	{ "R8 nomem", ENOMEM, 1, 0, 1, 0, DRV_USB_DEADLINE_REPORT },
+	{ "R1 before R8", EIO, 0, 0, 1, 0, DRV_USB_DEADLINE_DROP },
+	{ "R2 before R8", EIO, 1, 1, 1, 0, DRV_USB_DEADLINE_DROP }
+};
+
+/* Runs the hand-written rows. */
+static void
+test_verdict_rows(void)
+{
+	unsigned i;
+
+	for (i = 0; i < sizeof(verdict_rows) / sizeof(verdict_rows[0]); i++) {
+		const struct verdict_row *r;
+
+		r = &verdict_rows[i];
+		check(r->name, drv_usb_deadline_judge(r->error, r->armed,
+		    r->terminal, r->pending, r->rearms), r->want);
+	}
+}
+
+/*
+ * The expected verdict, worked out another way than the header does it:
+ * first by the kind of error, then by the flags.
+ */
+static enum drv_usb_deadline_verdict
+verdict_reference(
+	int error,
+	unsigned armed,
+	unsigned terminal,
+	unsigned pending,
+	unsigned rearms)
+{
+	/* A transfer that already lost its deadline or its end needs nothing. */
+	if (armed == 0 || terminal != 0)
+		return DRV_USB_DEADLINE_DROP;
+
+	switch (error) {
+	case 0:
+	case EALREADY:
+	case ENODEV:
+		return DRV_USB_DEADLINE_DROP;
+	case EAGAIN:
+	case EBUSY:
+		return rearms < 50 ? DRV_USB_DEADLINE_REARM :
+		    DRV_USB_DEADLINE_REPORT;
+	case EINVAL:
+		return pending == 0 ? DRV_USB_DEADLINE_DROP :
+		    DRV_USB_DEADLINE_REPORT;
+	default:
+		return DRV_USB_DEADLINE_REPORT;
+	}
+}
+
+/* Runs every combination of the inputs against the reference. */
+static void
+test_verdict_all(void)
+{
+	static const int errors[] = {
+		0, EALREADY, ENODEV, EAGAIN, EBUSY, EINVAL, EIO, ETIMEDOUT,
+		ENOMEM, EPIPE
+	};
+	static const unsigned rearm_counts[] = { 0, 1, 49, 50, 51, UINT_MAX };
+	unsigned e, a, t, p, r;
+	unsigned seen;
+
+	seen = 0;
+	for (e = 0; e < sizeof(errors) / sizeof(errors[0]); e++)
+		for (a = 0; a < 2; a++)
+			for (t = 0; t < 2; t++)
+				for (p = 0; p < 2; p++)
+					for (r = 0; r < sizeof(rearm_counts) /
+					    sizeof(rearm_counts[0]); r++) {
+						check("verdict all",
+						    drv_usb_deadline_judge(errors[e], a, t, p,
+						    rearm_counts[r]),
+						    verdict_reference(errors[e], a, t, p,
+						    rearm_counts[r]));
+						seen++;
+					}
+	check("verdict all count", seen, 480);
+}
+
 int
 main(void)
 {
@@ -443,6 +553,8 @@ main(void)
 	test_equal();
 	test_next();
 	test_random();
+	test_verdict_rows();
+	test_verdict_all();
 
 	printf("usb-deadline-host-test: %u checks, %u failures\n", checks, failures);
 	if (failures != 0) {

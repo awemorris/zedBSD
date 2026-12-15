@@ -11,7 +11,9 @@
  * The USB core ends an asynchronous transfer that has a time limit by
  * cancelling it when the limit passes.  It needs to know which transfer
  * expires first, to sleep until then, and to take the transfers whose limit
- * has passed.  This file keeps that order and nothing else.  It holds no
+ * has passed, and then what to do with one whose transfer could not be
+ * cancelled.  This file keeps that order and makes that decision, and nothing
+ * else.  It holds no
  * lock, allocates nothing and touches no hardware; the caller owns the
  * entries and holds its own lock around every call.
  *
@@ -27,6 +29,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include <uapi/errno.h>
 
 /*
  * One transfer's place in the deadline list.
@@ -183,6 +187,76 @@ drv_usb_deadline_next(
 	/* The head is the earliest. */
 	*when = (*head)->when;
 	return 1;
+}
+
+/* How many times the core puts back an entry whose transfer could not yet be cancelled. */
+#define DRV_USB_DEADLINE_REARM_MAX	50U
+
+/* What the core does with an expired entry after it tried to cancel the transfer. */
+enum drv_usb_deadline_verdict {
+	/* The transfer ended, or will end, another way. */
+	DRV_USB_DEADLINE_DROP = 0,
+
+	/* Look again a little later. */
+	DRV_USB_DEADLINE_REARM = 1,
+
+	/* The cancel failed: log it and forget the entry. */
+	DRV_USB_DEADLINE_REPORT = 2
+};
+
+/*
+ * Decides what to do with an entry that has expired.
+ *
+ * cancel_error is the result of the attempt to cancel: 0 or an errno value
+ * as the cancel returned it, or ENODEV or EAGAIN when no cancel was made
+ * because the bus is stopped or the transfer is not yet pending.  armed,
+ * terminal_claimed and pending say whether the transfer still has a
+ * deadline, whether some path has already claimed its end, and whether it
+ * is in the pending state; rearms is how many times it was put back for this
+ * submission.  The first rule that applies decides.  Pure: it reads nothing
+ * but its arguments.
+ */
+static inline enum drv_usb_deadline_verdict
+drv_usb_deadline_judge(
+	int cancel_error,
+	unsigned armed,
+	unsigned terminal_claimed,
+	unsigned pending,
+	unsigned rearms)
+{
+	/* The deadline was already taken off by the path that ended the transfer. */
+	if (armed == 0)
+		return DRV_USB_DEADLINE_DROP;
+
+	/* Another path won the end of the transfer. */
+	if (terminal_claimed != 0)
+		return DRV_USB_DEADLINE_DROP;
+
+	/* The cancel itself ended the transfer. */
+	if (cancel_error == 0)
+		return DRV_USB_DEADLINE_DROP;
+
+	/* Another cancel is already ending it. */
+	if (cancel_error == EALREADY)
+		return DRV_USB_DEADLINE_DROP;
+
+	/* The bus or the device is gone; stopping ends every transfer. */
+	if (cancel_error == ENODEV)
+		return DRV_USB_DEADLINE_DROP;
+
+	/* Not pending yet, or racing with completion: try again, a few times. */
+	if (cancel_error == EAGAIN || cancel_error == EBUSY) {
+		if (rearms < DRV_USB_DEADLINE_REARM_MAX)
+			return DRV_USB_DEADLINE_REARM;
+		return DRV_USB_DEADLINE_REPORT;
+	}
+
+	/* The cancel saw a transfer that was not pending: it ended another way. */
+	if (cancel_error == EINVAL && pending == 0)
+		return DRV_USB_DEADLINE_DROP;
+
+	/* The controller refused or failed the cancel; trying again will not help. */
+	return DRV_USB_DEADLINE_REPORT;
 }
 
 #endif
