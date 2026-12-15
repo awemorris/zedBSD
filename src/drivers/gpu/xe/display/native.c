@@ -91,6 +91,7 @@
 #include "de-regs.h"
 #include "dmc.h"
 #include "dp.h"
+#include "outputs.h"
 #include "overlay.h"
 #include "pipe.h"
 #include "ports.h"
@@ -161,6 +162,23 @@
  * It is a development switch, temporary: it goes without notice.
  */
 #define XE_NATIVE_SAFE_TOKEN		"xe.safe=1"
+
+/*
+ * The families of the display's entries a hold names (native.h), and what
+ * the wake puts back of the display core's state: the power demand's two
+ * words and the request bit with its time (microseconds), and the memory
+ * bus control's join, hash and pipe select.
+ *
+ * Values referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_display_regs.h (XELPDP_PMDEMAND_*,
+ * MBUS_CTL, MBUS_JOIN, MBUS_HASHING_MODE_1x4, MBUS_JOIN_PIPE_SELECT_MASK).
+ */
+#define XE_HOLD_ALL			(XE_HOLD_PANEL | XE_HOLD_CURSOR | XE_HOLD_COUNT | XE_HOLD_LIGHT | XE_HOLD_OUTPUTS)
+#define XE_NATIVE_PMDEMAND0		0x45230U
+#define XE_NATIVE_PMDEMAND1		0x45234U
+#define XE_NATIVE_PMDEMAND_ENABLE	0x80000000U
+#define XE_NATIVE_PMDEMAND_US		10000U
+#define XE_NATIVE_MBUS_RESTORED		0xdc000000U
 
 /* The bit of the sink's DPCD byte 0x007 that says it can ignore the stream's timing parameters. */
 #define XE_NATIVE_MSA_IGNORED		0x40U
@@ -558,9 +576,54 @@ struct xe_native {
 	unsigned oui_written;
 	uint64_t oui_tick;
 
-	/* The frame count extended to 64 bits, under its lock. */
+	/*
+	 * The panel's power off and sleep.  dark is the set of families
+	 * (XE_HOLD_*) a power off or a failed cold light holds, read and
+	 * written atomically, each bit written only under its family's lock.
+	 * power_on is the power the display power request wants (1 at the
+	 * start).  core_cold is set when the display core came up and its
+	 * state is to be put back by the wake; core_failed after the core
+	 * could not come up (both are the core's wrap's, p018-2g, and are
+	 * written under the lease mutex).
+	 */
+	unsigned dark;
+	unsigned power_on;
+	unsigned core_cold;
+	unsigned core_failed;
+
+	/*
+	 * Whether a lease is on (the lease mutex's holder writes it), and the
+	 * record a sleep or a power off keeps of the lease while the panel is
+	 * held: whether there is a lease, whether the pipe is at the panel's
+	 * extent, the refresh, and the frame the plane shows (the surface,
+	 * its stride in bytes and format, whether it is Tile4, and which of
+	 * the two buffers it is, 2 for none), and the tick the last frame
+	 * recorded while held was shown at.
+	 */
+	unsigned lease;
+	unsigned held_lease;
+	unsigned held_panel_mode;
+	uint32_t held_refresh_millihz;
+	unsigned held_frame_valid;
+	uint32_t held_surface;
+	uint32_t held_stride;
+	uint32_t held_format;
+	unsigned held_tile4;
+	unsigned held_buffer;
+	unsigned held_tick_valid;
+	uint64_t held_tick;
+
+	/* What the last flip armed on the desktop's plane (arm), for the record. */
+	unsigned armed_valid;
+	uint32_t armed_stride;
+	uint32_t armed_format;
+	unsigned armed_tile4;
+	unsigned armed_buffer;
+
+	/* The frame count extended to 64 bits, under its lock, and the counter as it was last read. */
 	struct spinlock count_lock;
 	uint64_t frame_count;
+	uint32_t counter_last;
 
 	/* Frames shown each way, and whether the log said which way the last went (1 direct, 2 copied). */
 	uint64_t direct_frames;
@@ -643,6 +706,8 @@ static void xe_native_timing_restore(struct xe_native *native, const struct xe_n
 static int xe_native_vrr_stop(struct xe_native *native);
 static void xe_native_vrr_start(struct xe_native *native);
 static void xe_native_restore_refresh(struct xe_native *native);
+static int xe_native_refresh_find(struct xe_native *native, uint32_t refresh_millihz, unsigned *found);
+static int xe_native_refresh_to(struct xe_native *native, unsigned found);
 static void xe_native_refresh_fail(struct xe_native *native, const struct xe_native_refresh *target, const struct xe_native_refresh *running, int written, const char *why, uint32_t measured);
 static void xe_native_underrun_begin(struct xe_native *native);
 static void xe_native_underrun_check(struct xe_native *native, int force);
@@ -669,7 +734,14 @@ static void xe_native_log_panel(const struct xe_native *native);
 static const char *xe_native_panel_reason(int decision);
 static void xe_native_fail(struct xe_native *native, const char *why);
 static void xe_native_way(struct xe_native *native, unsigned way, const char *why);
-static uint64_t xe_native_count(struct xe_native *native);
+static uint64_t xe_native_count(struct xe_native *native, int *held);
+static uint32_t xe_native_refresh_firmware_millihz(const struct xe_native *native);
+static void xe_native_record(struct xe_native *native);
+static int xe_native_present_held(struct xe_native *native, struct xe_user_object *frame, const struct xe_frame_layout *layout);
+static void xe_native_dark_enter(struct xe_native *native);
+static void xe_native_replay(struct xe_native *native);
+static int xe_native_demand_restore_locked(struct xe_native *native);
+static int xe_native_core_restore(struct xe_native *native);
 static const char *xe_native_reason(int reason);
 static void xe_native_wait_since(uint64_t since, unsigned milliseconds);
 static unsigned xe_native_pps_delay_ms(uint32_t word, unsigned fallback_ms);
@@ -815,6 +887,7 @@ drv_xe_native_init(
 	native->shown_surface = firmware.surface & XE_DE_PLANE_SURFACE_MASK;
 	native->planes_on = 1U << 1;
 	native->lit = 1U;
+	native->power_on = 1U;
 	native->pps_on_tick = sched_ticks();
 	spin_init(&native->count_lock, LOCK_RANK_DEVICE, "xe native frame count");
 	(void)mutex_init(&native->plane_lock, LOCK_RANK_DEVICE, "xe native plane");
@@ -1217,26 +1290,54 @@ drv_xe_native_refresh_set(
 	struct xe_device *device,
 	uint32_t refresh_millihz)
 {
-	const struct xe_native_refresh *target;
-	const struct xe_native_refresh *running;
 	struct xe_native *native;
-	char what[48];
-	uint32_t measured;
-	uint32_t difference;
-	unsigned count;
-	unsigned index;
 	unsigned found;
-	int crossed;
+	int held;
 	int error;
 
 	native = device->native;
+
+	/* After the display core failed nothing can be written. */
+	if (native != NULL && native->core_failed != 0U)
+		return EIO;
 
 	/* Without the native display, or after its flips failed, there is nothing to change. */
 	if (native == NULL || native->failed != 0U)
 		return ENODEV;
 
-	/* A watch after a plane update ends before this change's watch begins. */
-	xe_native_underrun_check(native, 1);
+	/* A watch after a plane update ends before this change's watch begins; a held panel has none to end. */
+	held = drv_xe_display_held(device, XE_HOLD_PANEL);
+	if (!held)
+		xe_native_underrun_check(native, 1);
+
+	/* Fewer than two refreshes listed, or a change that failed earlier, or no such refresh, leave nothing to change to. */
+	error = xe_native_refresh_find(native, refresh_millihz, &found);
+	if (error != 0)
+		return error;
+
+	/* A held panel keeps the refresh to be put back and writes nothing. */
+	if (held) {
+		native->held_refresh_millihz = native->refreshes.modes[found].refresh_millihz;
+		return 0;
+	}
+
+	/* Succeeded or not, the change is made. */
+	return xe_native_refresh_to(native, found);
+}
+
+/*
+ * Finds the listed refresh that is the rate asked for.  Returns 0 with its
+ * index, or EINVAL when fewer than two are listed, a change failed
+ * earlier, or none is that rate.
+ */
+static int
+xe_native_refresh_find(
+	struct xe_native *native,
+	uint32_t refresh_millihz,
+	unsigned *found)
+{
+	unsigned count;
+	unsigned index;
 
 	/* Fewer than two refreshes listed, or a change that failed earlier, leave nothing to change to. */
 	count = native->refreshes.count;
@@ -1244,15 +1345,35 @@ drv_xe_native_refresh_set(
 		return EINVAL;
 
 	/* The listed refresh that is the rate asked for. */
-	found = count;
 	for (index = 0U; index < count; index++) {
 		if (gpu_display_timing_same_rate(native->refreshes.modes[index].refresh_millihz, refresh_millihz)) {
-			found = index;
-			break;
+			*found = index;
+			return 0;
 		}
 	}
-	if (found == count)
-		return EINVAL;
+
+	/* None is. */
+	return EINVAL;
+}
+
+/*
+ * Changes the panel to a listed refresh (the index of the list), with the
+ * panel's registers written.  Returns 0, or ESTALE for a change that did
+ * not take (the firmware's timing is back and its refresh the only one
+ * listed).
+ */
+static int
+xe_native_refresh_to(
+	struct xe_native *native,
+	unsigned found)
+{
+	const struct xe_native_refresh *target;
+	const struct xe_native_refresh *running;
+	char what[48];
+	uint32_t measured;
+	uint32_t difference;
+	int crossed;
+	int error;
 
 	/* The refresh the panel runs already needs nothing written. */
 	if (found == native->refresh_index)
@@ -1327,16 +1448,40 @@ drv_xe_native_lease_start(
 {
 	struct xe_native *native;
 	unsigned index;
+	int held;
 
 	native = device->native;
 
-	/* A watch after a plane update ends before the switch's watch begins. */
-	xe_native_underrun_check(native, 1);
+	/* After the display core failed nothing is written; the lease is the bootfb display's. */
+	if (native->core_failed != 0U)
+		return;
+
+	/* A held panel only keeps what the lease needs when it is lit again, and clears the memory of its buffers. */
+	held = drv_xe_display_held(device, XE_HOLD_PANEL);
+	if (!held) {
+		/* A watch after a plane update ends before the switch's watch begins. */
+		xe_native_underrun_check(native, 1);
+	}
 
 	/* Clears each buffer and writes its lines back. */
 	for (index = 0U; index < 2U; index++) {
 		kern_memset(native->buffers[index].buffer.address, 0, (size_t)native->buffers[index].bytes);
 		drv_xe_cpu_flush(native->buffers[index].buffer.address, (size_t)native->buffers[index].bytes);
+	}
+
+	/* The lease is on from here. */
+	native->lease = 1U;
+
+	/* A held panel keeps the lease as the pipe it starts from: the panel's extent when that is planned, the firmware's refresh and no frame. */
+	if (held) {
+		native->held_lease = 1U;
+		native->held_panel_mode = 0U;
+		if (native->panel.decision == XE_PANEL_SWITCH)
+			native->held_panel_mode = 1U;
+		native->held_refresh_millihz = xe_native_refresh_firmware_millihz(native);
+		native->held_frame_valid = 0U;
+		native->held_tick_valid = 0U;
+		return;
 	}
 
 	/* The pipe goes to the panel's extent when that is planned and not done. */
@@ -1360,9 +1505,13 @@ drv_xe_native_present(
 
 	native = device->native;
 
-	/* After a failure the caller copies. */
-	if (native->failed != 0U)
+	/* After the display core or the flips failed the caller copies. */
+	if (native->core_failed != 0U || native->failed != 0U)
 		return EIO;
+
+	/* A held panel shows nothing: the frame is copied into the buffer the plane does not show, to be shown when the panel is lit again. */
+	if (drv_xe_display_held(device, XE_HOLD_PANEL))
+		return xe_native_present_held(native, frame, layout);
 
 	/* A plane update's watch ends once two frames have passed. */
 	xe_native_underrun_check(native, 0);
@@ -1418,9 +1567,17 @@ drv_xe_native_wait(
 
 	native = device->native;
 
-	/* After a failure the caller answers by itself. */
-	if (native->failed != 0U)
+	/* After the display core or the flips failed the caller answers by itself. */
+	if (native->core_failed != 0U || native->failed != 0U)
 		return EIO;
+
+	/* A held panel has nothing to wait for: the last frame recorded while it was held, or the last flip, is the answer. */
+	if (drv_xe_display_held(device, XE_HOLD_PANEL)) {
+		*latched_tick = native->latched_tick;
+		if (native->held_tick_valid != 0U)
+			*latched_tick = native->held_tick;
+		return 0;
+	}
 
 	/* A plane update's watch ends once two frames have passed. */
 	xe_native_underrun_check(native, 0);
@@ -1884,9 +2041,29 @@ drv_xe_native_lease_end(
 	int error;
 
 	native = device->native;
+	if (native == NULL)
+		return;
+
+	/* The lease is over. */
+	native->lease = 0U;
+
+	/* A held panel, or one whose core failed, writes nothing: the memory is given back now and the record is the firmware's. */
+	if (native->core_failed != 0U || drv_xe_display_held(device, XE_HOLD_PANEL)) {
+		native->held_lease = 0U;
+		native->held_panel_mode = 0U;
+		native->held_refresh_millihz = xe_native_refresh_firmware_millihz(native);
+		native->held_frame_valid = 0U;
+		native->held_tick_valid = 0U;
+		drv_xe_direct_free(&native->direct);
+		mutex_lock(&native->cursor_lock);
+		if (native->cursor_ready && drv_xe_display_held(device, XE_HOLD_CURSOR))
+			drv_xe_cursor_hide(&native->cursor, 1);
+		mutex_unlock(&native->cursor_lock);
+		return;
+	}
 
 	/* After a failure the plane is the firmware's already. */
-	if (native == NULL || native->failed != 0U)
+	if (native->failed != 0U)
 		return;
 
 	/*
@@ -1952,6 +2129,10 @@ drv_xe_native_shows_firmware(
 	/* A plane the driver never moved is the firmware's. */
 	if (native == NULL)
 		return 1;
+
+	/* A held panel, or one whose core failed, shows nothing to read. */
+	if (native->core_failed != 0U || drv_xe_display_held(device, XE_HOLD_PANEL))
+		return 0;
 
 	/* The registers as they are now, not as the driver last armed them. */
 	surface = drv_xe_de_read(&native->de, XE_DE_PLANE_LIVE + native->plane_offset);
@@ -2043,19 +2224,25 @@ drv_xe_native_refresh(
 	uint64_t deadline;
 	uint64_t now;
 	uint64_t count;
+	int held;
 
 	native = device->native;
 
-	/* After a failure the caller counts by itself. */
-	if (native->failed != 0U)
+	/* After the flips failed the caller counts by itself; a core that failed has no boundaries, as a held panel has none. */
+	if (native->failed != 0U && native->core_failed == 0U)
 		return EIO;
 
 	/* Reads the count until it passes the cursor or the time runs out. */
 	deadline = sched_ticks() + kern_ns_to_ticks(timeout_ns);
 	for (;;) {
-		/* A count above the cursor (or any count for a zero cursor) is the answer. */
-		count = xe_native_count(native);
-		if (cursor == 0U || count > cursor) {
+		/* A count above the cursor (or any count for a zero cursor) is the answer; a held count is the last one and no boundary comes. */
+		count = xe_native_count(native, &held);
+		if (held) {
+			if (cursor == 0U) {
+				*sequence = count;
+				return 0;
+			}
+		} else if (cursor == 0U || count > cursor) {
 			*sequence = count;
 			return 0;
 		}
@@ -2138,6 +2325,10 @@ drv_xe_native_cursor_set(
 	int ready;
 	int error;
 
+	/* After the display core failed nothing is written. */
+	if (device->native != NULL && device->native->core_failed != 0U)
+		return EIO;
+
 	/* Without the cursor plane the caller draws the cursor itself. */
 	ready = drv_xe_native_cursor_ready(device);
 	if (!ready)
@@ -2169,6 +2360,10 @@ drv_xe_native_cursor_move(
 	int ready;
 	int error;
 
+	/* After the display core failed nothing is written. */
+	if (device->native != NULL && device->native->core_failed != 0U)
+		return EIO;
+
 	/* Without the cursor plane there is nothing to move. */
 	ready = drv_xe_native_cursor_ready(device);
 	if (!ready)
@@ -2192,6 +2387,10 @@ drv_xe_native_cursor_hide(
 {
 	int ready;
 
+	/* After the display core failed nothing is written. */
+	if (device->native != NULL && device->native->core_failed != 0U)
+		return EIO;
+
 	/* Without the cursor plane there is nothing to hide. */
 	ready = drv_xe_native_cursor_ready(device);
 	if (!ready)
@@ -2214,6 +2413,7 @@ drv_xe_native_fini(
 {
 	struct xe_native *native;
 	int error;
+	int held;
 	unsigned index;
 
 	/* A device without the native display has nothing to give back. */
@@ -2221,18 +2421,28 @@ drv_xe_native_fini(
 	if (native == NULL)
 		return;
 
-	/* A watch after a plane update ends before the mask goes back to the firmware's for good. */
-	xe_native_underrun_check(native, 1);
+	/* A held panel, or one whose core failed, is not written: its planes are off or its power is gone. */
+	held = native->core_failed != 0U || drv_xe_display_held(device, XE_HOLD_PANEL);
 
-	/* The cursor off, its buffers given back once the plane leaves them. */
+	/* A watch after a plane update ends before the mask goes back to the firmware's for good. */
+	if (!held)
+		xe_native_underrun_check(native, 1);
+
+	/* The cursor off, its buffers given back once the plane leaves them (a held one has no plane to leave them: the buffers go at once). */
 	if (native->cursor_ready) {
-		drv_xe_cursor_fini(&native->cursor);
+		if (held) {
+			drv_xe_object_destroy(device, &native->cursor.buffers[0]);
+			drv_xe_object_destroy(device, &native->cursor.buffers[1]);
+			native->cursor.made = 0;
+		} else {
+			drv_xe_cursor_fini(&native->cursor);
+		}
 		native->cursor_ready = 0;
 	}
 
 	/* The plane back on the firmware's framebuffer, unless a failure put it there already. */
 	error = 0;
-	if (native->failed == 0U) {
+	if (native->failed == 0U && !held) {
 		(void)xe_native_wait_latch(native, XE_NATIVE_LATCH_MS);
 
 		/* A lease that is still on has its overlay's planes turned off and the first plane's words put back first. */
@@ -2262,8 +2472,9 @@ drv_xe_native_fini(
 		kern_logf("xe: display: XXX the plane did not go back to the firmware's framebuffer; its buffers are kept\n");
 	}
 
-	/* The DC states stay off from here on. */
-	drv_xe_de_dc_off_get(&native->de, XE_DC_GONE);
+	/* The DC states stay off from here on (a held panel's are not the driver's to write). */
+	if (!held)
+		drv_xe_de_dc_off_get(&native->de, XE_DC_GONE);
 
 	/* Forgets the native display. */
 	device->native = NULL;
@@ -3913,6 +4124,7 @@ xe_native_measure(
 
 	/* The count starts from the counter. */
 	native->frame_count = last;
+	native->counter_last = last;
 
 	/* Succeeded: the refresh is known. */
 	return 0;
@@ -4004,6 +4216,17 @@ xe_native_arm(
 	native->armed_latched = 0U;
 	native->latch_plane = native->desktop_plane;
 	native->shown_surface = native->armed_surface;
+
+	/* What was armed, for the record a sleep or a power off keeps of the frame shown. */
+	native->armed_valid = 1U;
+	native->armed_stride = stride_bytes;
+	native->armed_format = format;
+	native->armed_tile4 = tile4 != 0 ? 1U : 0U;
+	native->armed_buffer = 2U;
+	if (surface == (uint32_t)native->buffers[0].ggtt_address)
+		native->armed_buffer = 0U;
+	else if (surface == (uint32_t)native->buffers[1].ggtt_address)
+		native->armed_buffer = 1U;
 }
 
 /*
@@ -4429,6 +4652,7 @@ xe_native_restore_plane(
 	native->desktop_plane = 1U;
 	native->latch_plane = 1U;
 	native->shown_surface = native->armed_surface;
+	native->armed_valid = 0U;
 }
 
 /*
@@ -5535,29 +5759,51 @@ xe_native_way(
 	}
 }
 
-/* Reads the frame counter and extends it past the last count, which never goes back. */
+/*
+ * Reads the frame counter and moves the count on by what it moved since it
+ * was last read, which never goes back.  A count held (its family's hold
+ * set, or the display core failed) is not read: *held is nonzero and the
+ * last count is the answer.
+ *
+ * The counter is read outside the count lock, so two readers may take the
+ * lock in the other order; the difference is looked at as a signed number
+ * under the lock, and one that is not positive changes nothing.
+ */
 static uint64_t
 xe_native_count(
-	struct xe_native *native)
+	struct xe_native *native,
+	int *held)
 {
 	unsigned long enabled;
 	uint32_t counter;
+	int32_t difference;
 	uint64_t count;
+	int stopped;
 
-	/* The counter now. */
-	counter = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+	/* A held count is not read. */
+	stopped = native->core_failed != 0U || drv_xe_display_held(native->device, XE_HOLD_COUNT);
+	counter = 0U;
+	if (!stopped)
+		counter = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
 
-	/* Moves the count on under its lock. */
+	/* Moves the count on under its lock; a hold that came while the counter was read throws the reading away. */
 	enabled = spin_lock_irqsave(&native->count_lock);
 
-	count = drv_xe_native_count_extend(native->frame_count, counter);
-	if (count > native->frame_count)
-		native->frame_count = count;
+	if (!stopped && drv_xe_display_held(native->device, XE_HOLD_COUNT))
+		stopped = 1;
+	if (!stopped) {
+		difference = (int32_t)(counter - native->counter_last);
+		if (difference > 0) {
+			native->frame_count += (uint64_t)(uint32_t)difference;
+			native->counter_last = counter;
+		}
+	}
 	count = native->frame_count;
 
 	spin_unlock_irqrestore(&native->count_lock, enabled);
 
-	/* Succeeded: the count. */
+	/* Succeeded: the count, and whether it is the last one. */
+	*held = stopped;
 	return count;
 }
 
@@ -5701,10 +5947,20 @@ drv_xe_display_held(
 	const struct xe_device *device,
 	unsigned bit)
 {
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(bit);
+	unsigned held;
 
-	/* XXX unimplemented. */
+	/* Only one family's bit is asked about. */
+	if (bit == 0U || (bit & (bit - 1U)) != 0U || (bit & XE_HOLD_ALL) != bit)
+		return 0;
+
+	/* A sleep's hold, and the panel's power off's when the native display has one. */
+	held = __atomic_load_n(&device->display_quiesced, __ATOMIC_SEQ_CST);
+	if (device->native != NULL)
+		held |= __atomic_load_n(&device->native->dark, __ATOMIC_SEQ_CST);
+
+	/* Succeeded: whether the bit is in either. */
+	if ((held & bit) != 0U)
+		return 1;
 	return 0;
 }
 
@@ -6016,10 +6272,18 @@ drv_xe_native_dark_light(
 	struct xe_device *device,
 	int on)
 {
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(on);
+	struct xe_native *native;
 
-	/* XXX unimplemented. */
+	/* Without the native display there is no power off to hold the light for. */
+	native = device->native;
+	if (native == NULL)
+		return;
+
+	/* The light's bit of the dark set, the other bits untouched. */
+	if (on != 0)
+		(void)__atomic_fetch_or(&native->dark, XE_HOLD_LIGHT, __ATOMIC_SEQ_CST);
+	else
+		(void)__atomic_fetch_and(&native->dark, ~(unsigned)XE_HOLD_LIGHT, __ATOMIC_SEQ_CST);
 }
 
 /* Rests the panel for a system sleep. */
@@ -6027,9 +6291,38 @@ void
 drv_xe_native_sleep(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+	unsigned long enabled;
 
-	/* XXX unimplemented. */
+	/* Without the native display, or after its core failed, there is nothing on to rest. */
+	native = device->native;
+	if (native == NULL || native->core_failed != 0U)
+		return;
+
+	/* The overlay's picture comes off before the cursor and the count are held (a failed native display shows copies). */
+	if (native->failed == 0U)
+		drv_xe_overlay_yield(device);
+
+	/* The cursor's hold: taken under its lock, so a cursor operation that was under way has finished. */
+	mutex_lock(&native->cursor_lock);
+	(void)__atomic_fetch_or(&device->display_quiesced, XE_HOLD_CURSOR, __ATOMIC_SEQ_CST);
+	mutex_unlock(&native->cursor_lock);
+
+	/* The count's hold, under its lock. */
+	enabled = spin_lock_irqsave(&native->count_lock);
+	(void)__atomic_fetch_or(&device->display_quiesced, XE_HOLD_COUNT, __ATOMIC_SEQ_CST);
+	spin_unlock_irqrestore(&native->count_lock, enabled);
+
+	/* A dark panel keeps the record its power off began; a lit one's record starts from what it is now. */
+	if (native->lit != 0U)
+		xe_native_record(native);
+
+	/* A lit panel whose power is wanted on is turned off, with the outputs held. */
+	if (native->lit != 0U && native->power_on != 0U) {
+		drv_xe_outputs_lock(device);
+		(void)drv_xe_native_light_off_cold(device);
+		drv_xe_outputs_unlock(device);
+	}
 }
 
 /* Wakes the panel after a system sleep. */
@@ -6037,10 +6330,59 @@ int
 drv_xe_native_wake(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+	int first_error;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* Without the native display there is nothing to wake. */
+	native = device->native;
+	if (native == NULL)
+		return 0;
+	first_error = 0;
+
+	/* The core's state goes back first, whatever the panel's power is wanted: the external outputs are not lit yet. */
+	if (native->core_cold != 0U) {
+		if (native->core_failed == 0U)
+			first_error = xe_native_core_restore(native);
+		native->core_cold = 0U;
+	}
+
+	/* A core that failed has no panel to light; its holds move to the dark set, as a power off's do. */
+	if (native->core_failed != 0U) {
+		xe_native_dark_enter(native);
+		drv_xe_overlay_wake(device);
+		return first_error;
+	}
+
+	/* A panel whose power is wanted off stays dark. */
+	if (native->power_on == 0U) {
+		xe_native_dark_enter(native);
+		drv_xe_overlay_wake(device);
+		return first_error;
+	}
+
+	/* A dark panel is lit from cold, with the outputs held. */
+	if (native->lit == 0U) {
+		drv_xe_outputs_lock(device);
+		error = drv_xe_native_light_cold(device);
+		drv_xe_outputs_unlock(device);
+
+		/* A light that failed leaves the panel dark as a power off does, its power still wanted: the first error is the answer. */
+		if (error != 0) {
+			if (first_error == 0)
+				first_error = error;
+			xe_native_dark_enter(native);
+			drv_xe_overlay_wake(device);
+			return first_error;
+		}
+	}
+
+	/* The panel is lit: what the sleep recorded is played back, each family's hold cleared after its record, and the overlay is told. */
+	xe_native_replay(native);
+	drv_xe_overlay_wake(device);
+
+	/* Succeeded: the first error, if the power demand's answer was one. */
+	return first_error;
 }
 
 /* Changes the panel's power for the display power request. */
@@ -6061,10 +6403,29 @@ int
 drv_xe_native_sleep_allowed(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* Without the native display the firmware's pipe cannot be put back. */
+	native = device->native;
+	if (native == NULL) {
+		kern_logf("xe: display: the native display is not driven; the sleep is refused\n");
+		return EBUSY;
+	}
+
+	/* After the display core failed there is no display to put back. */
+	if (native->core_failed != 0U) {
+		kern_logf("xe: display: the display core failed; the sleep is refused\n");
+		return EBUSY;
+	}
+
+	/* A CD clock that cannot be raised again would leave the panel's mode without the clock it needs. */
+	if (native->cdclk.rise_off != 0U) {
+		kern_logf("xe: display: the CD clock cannot be raised again; the sleep is refused\n");
+		return EBUSY;
+	}
+
+	/* Succeeded: the sleep may go on. */
+	return 0;
 }
 
 /* Powers the display core down for a system sleep. */
@@ -6108,6 +6469,260 @@ drv_xe_native_demand_restore(
 
 	/* XXX unimplemented. */
 	return ENOSYS;
+}
+
+/*
+ * ==== The sleep and the power off (static steps) ====
+ */
+
+/* Reports the refresh the firmware runs the panel at: the list's first entry's, else the measured one. */
+static uint32_t
+xe_native_refresh_firmware_millihz(
+	const struct xe_native *native)
+{
+	/* With a list, the firmware's entry. */
+	if (native->refreshes.count >= 1U)
+		return native->refreshes.modes[native->refreshes.firmware].refresh_millihz;
+
+	/* Succeeded: the measured refresh. */
+	return native->refresh_millihz;
+}
+
+/* Starts the record a sleep or a power off keeps from what the lit panel is now. */
+static void
+xe_native_record(
+	struct xe_native *native)
+{
+	/* The lease, the pipe's extent and the refresh. */
+	native->held_lease = native->lease;
+	native->held_panel_mode = native->panel_mode;
+	native->held_refresh_millihz = native->refresh_millihz;
+	if (native->refreshes.count >= 1U)
+		native->held_refresh_millihz = native->refresh_now;
+
+	/* The frame the plane shows, when a lease flipped it. */
+	native->held_frame_valid = 0U;
+	if (native->lease != 0U && native->armed_valid != 0U) {
+		native->held_frame_valid = 1U;
+		native->held_surface = native->armed_surface;
+		native->held_stride = native->armed_stride;
+		native->held_format = native->armed_format;
+		native->held_tile4 = native->armed_tile4;
+		native->held_buffer = native->armed_buffer;
+	}
+	native->held_tick_valid = 0U;
+}
+
+/*
+ * Records a frame presented while the panel is held: it is copied into the
+ * buffer the plane does not show, which is shown when the panel is lit
+ * again, and no register is written.
+ */
+static int
+xe_native_present_held(
+	struct xe_native *native,
+	struct xe_user_object *frame,
+	const struct xe_frame_layout *layout)
+{
+	unsigned index;
+
+	/* Into the buffer the plane does not show. */
+	index = native->back;
+	xe_native_copy(native, frame, layout);
+
+	/* The frame to show when lit, and the buffers' turn. */
+	native->held_frame_valid = 1U;
+	native->held_surface = (uint32_t)native->buffers[index].ggtt_address & XE_DE_PLANE_SURFACE_MASK;
+	native->held_stride = native->buffer_stride;
+	native->held_format = layout->format;
+	native->held_tile4 = 0U;
+	native->held_buffer = index;
+	native->back ^= 1U;
+	native->copied_frames++;
+
+	/* The wait answers with the time of this frame. */
+	native->held_tick = sched_ticks();
+	native->held_tick_valid = 1U;
+
+	/* Succeeded: the frame is recorded. */
+	return 0;
+}
+
+/*
+ * Moves the panel's holds from the sleep to the dark set: the cursor's and
+ * the count's, each under its lock (the dark bit before the sleep's is
+ * cleared, so the family is never unheld), and the panel's, which the
+ * caller, holding the lease mutex, sets.  The light's is the backlight's.
+ */
+static void
+xe_native_dark_enter(
+	struct xe_native *native)
+{
+	struct xe_device *device;
+	unsigned long enabled;
+
+	device = native->device;
+
+	/* The cursor's. */
+	mutex_lock(&native->cursor_lock);
+	(void)__atomic_fetch_or(&native->dark, XE_HOLD_CURSOR, __ATOMIC_SEQ_CST);
+	(void)__atomic_fetch_and(&device->display_quiesced, ~(unsigned)XE_HOLD_CURSOR, __ATOMIC_SEQ_CST);
+	mutex_unlock(&native->cursor_lock);
+
+	/* The count's. */
+	enabled = spin_lock_irqsave(&native->count_lock);
+	(void)__atomic_fetch_or(&native->dark, XE_HOLD_COUNT, __ATOMIC_SEQ_CST);
+	(void)__atomic_fetch_and(&device->display_quiesced, ~(unsigned)XE_HOLD_COUNT, __ATOMIC_SEQ_CST);
+	spin_unlock_irqrestore(&native->count_lock, enabled);
+
+	/* The panel's, under the lease mutex. */
+	(void)__atomic_fetch_or(&native->dark, XE_HOLD_PANEL, __ATOMIC_SEQ_CST);
+}
+
+/*
+ * Plays back what the sleep or the power off recorded, the panel lit, and
+ * clears each family's holds after its record is played back, under its
+ * lock: the cursor's, the count's, and the panel's dark bit (the sleep's
+ * panel bit is the caller's, once the whole is back).  The caller holds
+ * the lease mutex.
+ */
+static void
+xe_native_replay(
+	struct xe_native *native)
+{
+	struct xe_device *device;
+	unsigned long enabled;
+	unsigned buffer;
+	unsigned found;
+
+	device = native->device;
+
+	/* The cursor: the plane written again for the recorded image and place, then the holds cleared. */
+	mutex_lock(&native->cursor_lock);
+	if (native->cursor_ready != 0U && native->failed == 0U)
+		drv_xe_cursor_restore(&native->cursor);
+	(void)__atomic_fetch_and(&device->display_quiesced, ~(unsigned)XE_HOLD_CURSOR, __ATOMIC_SEQ_CST);
+	(void)__atomic_fetch_and(&native->dark, ~(unsigned)XE_HOLD_CURSOR, __ATOMIC_SEQ_CST);
+	mutex_unlock(&native->cursor_lock);
+
+	/* The count goes on from the counter as it is now (the power's loss started it again from 0), then the holds are cleared. */
+	enabled = spin_lock_irqsave(&native->count_lock);
+	native->counter_last = drv_xe_de_read(&native->de, XE_DE_FRAME_COUNT + native->plane_offset);
+	(void)__atomic_fetch_and(&device->display_quiesced, ~(unsigned)XE_HOLD_COUNT, __ATOMIC_SEQ_CST);
+	(void)__atomic_fetch_and(&native->dark, ~(unsigned)XE_HOLD_COUNT, __ATOMIC_SEQ_CST);
+	spin_unlock_irqrestore(&native->count_lock, enabled);
+
+	/* A failed native display shows the firmware's framebuffer by copies, which the bootfb display makes: nothing of the lease is played back. */
+	if (native->failed != 0U) {
+		(void)__atomic_fetch_and(&native->dark, ~(unsigned)XE_HOLD_PANEL, __ATOMIC_SEQ_CST);
+		return;
+	}
+
+	/* No lease: the firmware's plane, and the generator a change stopped started again. */
+	if (native->held_lease == 0U) {
+		xe_native_restore(native);
+		(void)__atomic_fetch_and(&native->dark, ~(unsigned)XE_HOLD_PANEL, __ATOMIC_SEQ_CST);
+		return;
+	}
+
+	/* The pipe at the panel's extent, then the refresh, then the frame. */
+	if (native->held_panel_mode != 0U && native->panel_mode == 0U)
+		xe_native_enter_panel(native);
+	if (native->failed == 0U && native->refreshes.count >= 2U && native->held_refresh_millihz != 0U) {
+		if (xe_native_refresh_find(native, native->held_refresh_millihz, &found) == 0 && found != native->refresh_index)
+			(void)xe_native_refresh_to(native, found);
+	}
+	if (native->failed == 0U && native->held_frame_valid != 0U) {
+		xe_native_arm(native, native->held_surface, native->held_stride, native->held_format, (int)native->held_tile4);
+
+		/* The buffer the plane does not show is the other one. */
+		buffer = native->held_buffer;
+		if (buffer < 2U)
+			native->back = buffer ^ 1U;
+	}
+
+	/* The panel's dark bit goes once the whole is back. */
+	(void)__atomic_fetch_and(&native->dark, ~(unsigned)XE_HOLD_PANEL, __ATOMIC_SEQ_CST);
+}
+
+/*
+ * Puts the power demand's pipe and the other fields of the display the
+ * takeover read back, after the core's power up.  The caller holds the
+ * display gate; the XE_DC_PANEL holder is taken by the caller.  Returns 0,
+ * or ETIMEDOUT (a line) when the previous request is not answered or this
+ * one is not.
+ */
+static int
+xe_native_demand_restore_locked(
+	struct xe_native *native)
+{
+	uint32_t word0;
+	uint32_t word1;
+	uint32_t last;
+	int error;
+
+	/* The previous request's answer first. */
+	error = drv_xe_cdclk_demand_idle(&native->de);
+	if (error != 0) {
+		kern_logf("xe: display: a power demand is still in flight; the power demand is not restored\n");
+		return ETIMEDOUT;
+	}
+
+	/* The takeover's fields but the voltage, the CD clock's MHz and the display buffer slices, which the core's power up wrote. */
+	word0 = drv_xe_de_read(&native->de, XE_NATIVE_PMDEMAND0);
+	word1 = drv_xe_de_read(&native->de, XE_NATIVE_PMDEMAND1) & ~XE_NATIVE_PMDEMAND_ENABLE;
+	drv_xe_pipe_pmdemand_display_words(native->cdclk.demand, &word0, &word1);
+
+	/* The request, and the PUnit's answer. */
+	drv_xe_de_write(&native->de, XE_NATIVE_PMDEMAND0, word0);
+	drv_xe_de_write(&native->de, XE_NATIVE_PMDEMAND1, word1 | XE_NATIVE_PMDEMAND_ENABLE);
+	error = drv_xe_de_wait(&native->de, XE_NATIVE_PMDEMAND1, XE_NATIVE_PMDEMAND_ENABLE, 0U, XE_NATIVE_PMDEMAND_US, &last);
+	if (error != 0) {
+		kern_logf("xe: display: the PUnit did not answer the power demand (0x%08x 0x%08x)\n", (unsigned)word0, (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* Succeeded: the demand is the takeover's again. */
+	kern_logf("xe: display: power demand restored (0x%08x 0x%08x)\n", (unsigned)word0, (unsigned)word1);
+	return 0;
+}
+
+/*
+ * Puts the display core's state back after its power up, with the
+ * outputs held and the display gate taken: the power demand's fields, then
+ * the memory bus's join, hash and pipe select as the takeover read them
+ * (the throttle kept) and the trackers written again for the join.
+ * Returns the power demand's error (the memory bus is written all the same).
+ */
+static int
+xe_native_core_restore(
+	struct xe_native *native)
+{
+	struct xe_device *device;
+	struct mutex *gate;
+	int error;
+
+	device = native->device;
+
+	/* The outputs first (the lease mutex is held), then the gate, under the panel's holder. */
+	drv_xe_outputs_lock(device);
+	drv_xe_de_dc_off_get(&native->de, XE_DC_PANEL);
+	gate = drv_xe_de_gate(&native->de);
+	if (gate != NULL)
+		mutex_lock(gate);
+
+	/* The power demand's fields, then the memory bus and the trackers. */
+	error = xe_native_demand_restore_locked(native);
+	(void)drv_xe_de_rmw(&native->de, XE_NATIVE_MBUS_CONTROL, XE_NATIVE_MBUS_RESTORED, native->cdclk.mbus & XE_NATIVE_MBUS_RESTORED);
+	drv_xe_cdclk_ratio_update(&native->de, &native->cdclk);
+
+	if (gate != NULL)
+		mutex_unlock(gate);
+	drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
+	drv_xe_outputs_unlock(device);
+
+	/* Succeeded or not, the core is back. */
+	return error;
 }
 
 /*

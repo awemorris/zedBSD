@@ -242,6 +242,7 @@ static int xe_overlay_write(struct xe_overlay *overlay, const struct xe_native_p
 static int xe_overlay_change_two(struct xe_overlay *overlay, const struct xe_overlay_change *change);
 static int xe_overlay_change_write(struct xe_overlay *overlay, const struct xe_overlay_change *change);
 static int xe_overlay_commit_locked(struct xe_overlay *overlay, void *const *objects, const struct gpu_image_descriptor *const *images, struct gpu_display_commit *request, int *recorded);
+static int xe_overlay_commit_held(struct xe_overlay *overlay, void *const *objects, const struct gpu_image_descriptor *const *images, struct gpu_display_commit *request, int *recorded);
 static void xe_overlay_slot_free(struct xe_overlay *overlay, struct xe_overlay_slot *slot);
 static void xe_overlay_slots_free(struct xe_overlay *overlay);
 static unsigned xe_overlay_role(const struct xe_plane_arrangement *plan, unsigned plane);
@@ -499,7 +500,11 @@ drv_xe_overlay_display_commit(
 	offered = xe_overlay_offered(overlay);
 	error = EOPNOTSUPP;
 	if (offered) {
-		error = xe_overlay_commit_locked(overlay, objects, images, request, recorded);
+		/* While the panel is held for a sleep or a power off the states are checked and recorded as applied, and nothing is written. */
+		if (drv_xe_display_held(device, XE_HOLD_PANEL))
+			error = xe_overlay_commit_held(overlay, objects, images, request, recorded);
+		else
+			error = xe_overlay_commit_locked(overlay, objects, images, request, recorded);
 
 		/* A commit that was refused counts as one. */
 		if (error == EINVAL || error == ENOSPC)
@@ -555,6 +560,16 @@ drv_xe_overlay_lease_end(
 
 	/* Takes the picture off the planes. */
 	mutex_lock(&overlay->lock);
+
+	/* A held panel shows no picture and has no plane to write: the slots go back and nothing else is written. */
+	if (drv_xe_display_held(device, XE_HOLD_PANEL)) {
+		xe_overlay_slots_free(overlay);
+		kern_memset(&overlay->record, 0, sizeof(overlay->record));
+		kern_memset(&overlay->arrangement, 0, sizeof(overlay->arrangement));
+		overlay->commit_held = 0U;
+		mutex_unlock(&overlay->lock);
+		return;
+	}
 
 	(void)xe_overlay_take_off(overlay, 0, settle);
 
@@ -3586,12 +3601,83 @@ xe_overlay_commit_locked(
 	return 0;
 }
 
+/*
+ * Records a commit made while the panel is held for a sleep or a power
+ * off: the named states are checked as a commit's are, the ones whose
+ * serial is above the plane's last are recorded as applied, and no picture
+ * is bound, no plane written and no clock raised.  The picture and the
+ * arrangement the last update left stay what they are (the sleep's yield
+ * took the picture off), and commit_held is set for the wake to tell the
+ * sessions the picture is lost.  The caller holds the overlay's lock.
+ *
+ * Returns 0, or what the check of a state refuses.
+ */
+static int
+xe_overlay_commit_held(
+	struct xe_overlay *overlay,
+	void *const *objects,
+	const struct gpu_image_descriptor *const *images,
+	struct gpu_display_commit *request,
+	int *recorded)
+{
+	struct xe_overlay_named named;
+	uint32_t width;
+	uint32_t height;
+	unsigned applied;
+	int error;
+
+	/* The extent the panel shows frames at. */
+	drv_xe_native_extent(overlay->device, &width, &height);
+
+	/* Checks every named state; a refusal changes nothing. */
+	error = xe_overlay_named_read(overlay, objects, images, request, width, height, &named);
+	if (error != 0)
+		return error;
+
+	/* Drops the states whose serial is old. */
+	xe_overlay_serials(overlay, &named, &applied);
+	xe_overlay_results(&named);
+	if (applied == 0U)
+		return 0;
+
+	/* The applied states' serials are recorded, so an older state is dropped later; nothing else is. */
+	if (named.primary_applied)
+		overlay->serial[GPU_DISPLAY_PLANE_PRIMARY] = named.primary->serial;
+	if (named.picture_applied)
+		overlay->serial[XE_OVERLAY_PLANE] = named.picture_state->serial;
+	overlay->commit_held = 1U;
+	overlay->commits++;
+	*recorded = 1;
+
+	/* Succeeded: the commit is recorded and the wake tells the sessions. */
+	return 0;
+}
+
 /* Tells the sessions the overlay picture recorded while the panel was held is lost. */
 void
 drv_xe_overlay_wake(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_overlay *overlay;
+	int lost;
 
-	/* XXX unimplemented. */
+	/* Without the overlay there is nothing recorded. */
+	overlay = device->overlay;
+	if (overlay == NULL)
+		return;
+
+	/* A commit recorded while the panel was held is forgotten, and the sessions are told. */
+	mutex_lock(&overlay->lock);
+
+	lost = 0;
+	if (overlay->commit_held != 0U) {
+		overlay->commit_held = 0U;
+		lost = 1;
+	}
+
+	mutex_unlock(&overlay->lock);
+
+	/* Tells the sessions the picture they committed is not shown; they commit it again. */
+	if (lost)
+		drv_gpu_display_overlay_lost(overlay->gpu);
 }
