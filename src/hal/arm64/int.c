@@ -304,6 +304,21 @@ arm64_serror_handler(
 	__atomic_store_n(&serror_record.state, SERROR_RECORD_FULL, __ATOMIC_RELEASE);
 }
 
+/*
+ * Takes a FIQ.  zedBSD routes none, so it is unexpected, and ESR_EL1 is
+ * not set by it: the frame's syndrome belongs to an earlier exception
+ * and is not read.  Reports the vector slot, the return address and the
+ * saved state, then stops.
+ */
+void
+arm64_fiq_handler(
+	struct arm64_exception_frame *f,
+	uint64_t slot)
+{
+	hal_printf("ARM64 FIQ slot %llu elr=%llx spsr=%llx\n", slot, f->elr, f->spsr);
+	HAL_FATAL("unexpected AArch64 FIQ");
+}
+
 /* Reports whether the SError of a number is printed: the first ones, then one in a stretch. */
 static int
 serror_reported(
