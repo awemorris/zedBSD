@@ -185,6 +185,26 @@ struct xe_bootfb {
 
 	/* The virtual clock's count of refresh boundaries, which never goes back. */
 	uint64_t refresh_count;
+
+	/*
+	 * What a system sleep records of the writes to the framebuffer, which
+	 * are lost while the device is in D3hot (changed under the lease
+	 * mutex, and only while the panel sleeps): a claim's clear of the
+	 * framebuffer, and the last frame a failed native display copies
+	 * (copy_frame is a copy of the frame's record, copy_owner a holder of
+	 * its pages, and copy_layout and the extent say how it is read).  The
+	 * wake makes them, once each.  text_owed is nonzero when a lease ended
+	 * while the panel slept and no claim has come since: the text console
+	 * draws again after the wake.
+	 */
+	int clear_owed;
+	int copy_owed;
+	struct xe_user_object copy_frame;
+	struct xe_user_object *copy_owner;
+	struct xe_frame_layout copy_layout;
+	uint32_t copy_width;
+	uint32_t copy_height;
+	int text_owed;
 };
 
 static int xe_bootfb_query(void *opaque, void *private_session, struct gpu_display_info *request);
@@ -258,6 +278,9 @@ static const struct drv_gpu_scanout_ops xe_bootfb_scanout_ops = {
 static int xe_bootfb_view(struct xe_bootfb *bootfb);
 static void xe_bootfb_copy(struct xe_bootfb *bootfb, const struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t copy_width, uint32_t copy_height);
 static void xe_bootfb_clear(struct xe_bootfb *bootfb);
+static int xe_bootfb_sleeping(const struct xe_device *device);
+static void xe_bootfb_copy_owe(struct xe_bootfb *bootfb, struct xe_user_object *frame, const struct xe_frame_layout *layout, uint32_t copy_width, uint32_t copy_height);
+static void xe_bootfb_copy_forget(struct xe_bootfb *bootfb);
 static void xe_bootfb_time(struct xe_bootfb *bootfb, uint64_t ticks, uint32_t width, uint32_t height);
 static void xe_bootfb_extent(const struct xe_device *device, const struct xe_bootfb *bootfb, uint32_t *width, uint32_t *height);
 static void xe_bootfb_sync(struct xe_device *device, struct xe_bootfb *bootfb);
@@ -587,6 +610,9 @@ drv_xe_bootfb_fini(
 	drv_xe_backlight_fini(device);
 	drv_xe_overlay_fini(device);
 	drv_xe_native_fini(device);
+
+	/* A frame the sleep recorded to copy is let go. */
+	xe_bootfb_copy_forget(bootfb);
 
 	/* Removes the view. */
 	if (bootfb->fb_view != NULL) {
@@ -1063,9 +1089,21 @@ xe_bootfb_claim(
 	/* The cursor operations see the new lease from here. */
 	xe_bootfb_cursor_copy(bootfb);
 
-	/* The text console stops drawing over the frames, which start on a cleared framebuffer (and cleared buffers when flipped). */
+	/*
+	 * The text console stops drawing over the frames, which start on a
+	 * cleared framebuffer (and cleared buffers when flipped).  A sleeping
+	 * panel's clear is made at the wake: the framebuffer is not written
+	 * while the device is in D3hot, and a frame recorded before is not the
+	 * lease's.
+	 */
 	kern_text_suspend();
-	xe_bootfb_clear(bootfb);
+	xe_bootfb_copy_forget(bootfb);
+	bootfb->text_owed = 0;
+	bootfb->clear_owed = 0;
+	if (xe_bootfb_sleeping(device))
+		bootfb->clear_owed = 1;
+	else
+		xe_bootfb_clear(bootfb);
 	native = drv_xe_native_ready(device);
 	if (native)
 		drv_xe_native_lease_start(device);
@@ -1242,8 +1280,13 @@ xe_bootfb_present(
 	native = drv_xe_native_ready(device);
 	if (native)
 		error = drv_xe_native_present(device, frame, request, &layout);
-	if (error != 0)
-		xe_bootfb_copy(bootfb, frame, &layout, copy_width, copy_height);
+	if (error != 0) {
+		/* A sleeping panel's copy is made at the wake, from the last frame. */
+		if (xe_bootfb_sleeping(device))
+			xe_bootfb_copy_owe(bootfb, frame, &layout, copy_width, copy_height);
+		else
+			xe_bootfb_copy(bootfb, frame, &layout, copy_width, copy_height);
+	}
 	shown = sched_ticks();
 
 	/*
@@ -1492,11 +1535,13 @@ xe_bootfb_events(
 }
 
 /*
- * Turns the panel's light off or on for the lease holder (the display
- * power operation): off and suspend leave the pipe scanning out with the
- * light off (GPU_DISPLAY_POWERED_OFF); the end of the lease turns it on.
- * Returns 0, ENOENT or ESTALE for another display, EBUSY for a session
- * without the lease, EOPNOTSUPP without the light, or EIO.
+ * Turns the panel off or on for the lease holder (the display power
+ * operation): off and suspend turn the panel off from cold
+ * (GPU_DISPLAY_POWERED_OFF), keeping what it showed; on lights it again;
+ * the end of the lease turns it on.  Where the display is not driven
+ * natively only the light is turned.  Returns 0, ENOENT or ESTALE for
+ * another display, EBUSY for a session without the lease, EOPNOTSUPP
+ * without the light, or EIO.
  */
 static int
 xe_bootfb_power(
@@ -1525,8 +1570,13 @@ xe_bootfb_power(
 	error = 0;
 	if (bootfb->owner == NULL || bootfb->owner != private_session)
 		error = EBUSY;
-	if (error == 0)
-		error = drv_xe_backlight_power(device, request->state == GPU_DISPLAY_POWER_ON);
+
+	/* The panel's own power; the light alone where the display is not driven natively. */
+	if (error == 0) {
+		error = drv_xe_native_power(device, request->state);
+		if (error == ENODEV)
+			error = drv_xe_backlight_power(device, request->state == GPU_DISPLAY_POWER_ON);
+	}
 
 	mutex_unlock(&bootfb->lock);
 
@@ -2244,7 +2294,12 @@ xe_bootfb_end_lease(
 	/* The display shows no frame of a lease any more; a flipped plane goes back to the framebuffer, the light comes on. */
 	bootfb->active = 0;
 	drv_xe_native_lease_end(bootfb->device);
-	(void)drv_xe_backlight_power(bootfb->device, 1);
+
+	/* A panel the lease turned off is turned on as a power on does; one that is lit has its light turned on. */
+	if (drv_xe_native_lit(bootfb->device))
+		(void)drv_xe_backlight_power(bootfb->device, 1);
+	else
+		(void)drv_xe_native_power(bootfb->device, GPU_DISPLAY_POWER_ON);
 
 	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer\n",
 	    (unsigned long long)bootfb->lease,
@@ -2254,6 +2309,10 @@ xe_bootfb_end_lease(
 	/* The display is free. */
 	bootfb->owner = NULL;
 	bootfb->lease = 0U;
+
+	/* What the console draws while the panel sleeps is lost with D3hot: it draws again after the wake, unless a lease comes first. */
+	if (xe_bootfb_sleeping(bootfb->device))
+		bootfb->text_owed = 1;
 
 	/* The console draws its retained screen again, when a lease that showed no frame stopped it. */
 	kern_text_resume();
@@ -2289,7 +2348,7 @@ xe_bootfb_console_surface(
 	mutex_lock(&bootfb->lock);
 
 	shows = 0;
-	if (bootfb->owner == NULL)
+	if (bootfb->owner == NULL && !drv_xe_display_held(device, XE_HOLD_PANEL))
 		shows = drv_xe_native_shows_firmware(device);
 	if (shows != 0)
 		*surface = bootfb->boot;
@@ -2354,14 +2413,80 @@ xe_bootfb_clock_locked(
  * ==== The sleep (bootfb.h) ====
  */
 
+/* Reports nonzero while the panel sleeps: the sleep's own hold, not a power off's. */
+static int
+xe_bootfb_sleeping(
+	const struct xe_device *device)
+{
+	unsigned held;
+
+	/* The bit is set and cleared under the lease mutex, and read atomically. */
+	held = __atomic_load_n(&device->display_quiesced, __ATOMIC_SEQ_CST);
+
+	/* Succeeded: whether the panel's bit is set. */
+	if ((held & XE_HOLD_PANEL) != 0U)
+		return 1;
+	return 0;
+}
+
+/*
+ * Records a frame the CPU would copy to the framebuffer, to be copied at
+ * the wake.  The frame's pages are held until then; an earlier record is
+ * let go.  The caller holds the lease mutex.
+ */
+static void
+xe_bootfb_copy_owe(
+	struct xe_bootfb *bootfb,
+	struct xe_user_object *frame,
+	const struct xe_frame_layout *layout,
+	uint32_t copy_width,
+	uint32_t copy_height)
+{
+	/* The frame before is not shown any more. */
+	xe_bootfb_copy_forget(bootfb);
+
+	/* The frame's record (its object may go) and its pages. */
+	bootfb->copy_frame = *frame;
+	bootfb->copy_owner = drv_xe_user_object_hold(frame);
+	bootfb->copy_layout = *layout;
+	bootfb->copy_width = copy_width;
+	bootfb->copy_height = copy_height;
+	bootfb->copy_owed = 1;
+}
+
+/* Forgets the recorded frame and lets its pages go. */
+static void
+xe_bootfb_copy_forget(
+	struct xe_bootfb *bootfb)
+{
+	/* Nothing recorded, nothing held. */
+	if (bootfb->copy_owed == 0)
+		return;
+
+	bootfb->copy_owed = 0;
+	drv_xe_user_object_let_go(bootfb->copy_owner);
+	bootfb->copy_owner = NULL;
+}
+
 /* Rests the panel's display for a system sleep. */
 void
 drv_xe_bootfb_sleep(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_bootfb *bootfb;
 
-	/* XXX unimplemented. */
+	/* Without the display there is nothing to rest. */
+	bootfb = device->bootfb;
+	if (bootfb == NULL)
+		return;
+
+	/* The panel's hold is set under the lease mutex, then the native display rests. */
+	mutex_lock(&bootfb->lock);
+
+	(void)__atomic_fetch_or(&device->display_quiesced, XE_HOLD_PANEL, __ATOMIC_SEQ_CST);
+	drv_xe_native_sleep(device);
+
+	mutex_unlock(&bootfb->lock);
 }
 
 /* Wakes the panel's display after a system sleep. */
@@ -2369,8 +2494,41 @@ int
 drv_xe_bootfb_wake(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_bootfb *bootfb;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* Without the display there is nothing to wake. */
+	bootfb = device->bootfb;
+	if (bootfb == NULL)
+		return 0;
+
+	mutex_lock(&bootfb->lock);
+
+	/* The native display first: the panel is lit again before the framebuffer is written. */
+	error = drv_xe_native_wake(device);
+
+	/* The clear a claim owed, and the last frame a failed native display copies, once each. */
+	if (bootfb->clear_owed != 0) {
+		bootfb->clear_owed = 0;
+		xe_bootfb_clear(bootfb);
+	}
+	if (bootfb->copy_owed != 0) {
+		xe_bootfb_copy(bootfb, &bootfb->copy_frame, &bootfb->copy_layout, bootfb->copy_width, bootfb->copy_height);
+		xe_bootfb_copy_forget(bootfb);
+	}
+
+	/* The hold goes after what was recorded is written. */
+	(void)__atomic_fetch_and(&device->display_quiesced, ~(unsigned)XE_HOLD_PANEL, __ATOMIC_SEQ_CST);
+
+	/* A lease that ended while the panel slept left the console's drawing to be done again, unless a lease holds the display now. */
+	if (bootfb->text_owed != 0) {
+		bootfb->text_owed = 0;
+		if (bootfb->owner == NULL)
+			kern_text_resume();
+	}
+
+	mutex_unlock(&bootfb->lock);
+
+	/* Succeeded: the native display's answer. */
+	return error;
 }

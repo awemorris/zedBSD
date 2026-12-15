@@ -31,6 +31,7 @@
 
 #include "cursor.h"
 #include "de-regs.h"
+#include "native.h"
 #include "power-well.h"
 #include "../session.h"
 #include <kern/kcrt.h>
@@ -187,16 +188,24 @@ drv_xe_cursor_set(
 	uint32_t live;
 	uint32_t *back;
 	unsigned spare;
+	int held;
 	int same;
 
+	/* A held cursor is not read: its plane is off or its power is gone. */
+	held = drv_xe_display_held(cursor->device, XE_HOLD_CURSOR);
+
 	/* The base armed last must have latched, so the other buffer is no longer read. */
-	live = drv_xe_de_read(cursor->de, XE_DE_CURSOR_LIVE + cursor->at) & XE_DE_PLANE_SURFACE_MASK;
-	if (cursor->armed_base != 0U && live != cursor->armed_base)
-		return EBUSY;
+	if (!held) {
+		live = drv_xe_de_read(cursor->de, XE_DE_CURSOR_LIVE + cursor->at) & XE_DE_PLANE_SURFACE_MASK;
+		if (cursor->armed_base != 0U && live != cursor->armed_base)
+			return EBUSY;
+	}
 
 	/* The image in the plane's order. */
 	drv_xe_cursor_compose(cursor->image, rows, width, height, stride, rgba);
 	cursor->has_image = 1;
+	if (held)
+		cursor->held_changed = 1U;
 
 	/* The image shown already needs no copy. */
 	same = kern_memcmp(cursor->buffers[cursor->front].buffer.address, cursor->image, XE_CURSOR_BYTES);
@@ -210,8 +219,8 @@ drv_xe_cursor_set(
 	drv_xe_cpu_flush(back, XE_CURSOR_BYTES);
 	cursor->front = spare;
 
-	/* A shown cursor shows the new image from the next vertical blank. */
-	if (cursor->shown)
+	/* A shown cursor shows the new image from the next vertical blank; a held one is written when it is restored. */
+	if (cursor->shown && !held)
 		xe_cursor_program(cursor, 1);
 
 	/* Succeeded: the image is the cursor's. */
@@ -237,6 +246,12 @@ drv_xe_cursor_move(
 	cursor->x = x;
 	cursor->y = y;
 	cursor->shown = 1;
+
+	/* A held cursor only records the place; it is written when the cursor is restored. */
+	if (drv_xe_display_held(cursor->device, XE_HOLD_CURSOR)) {
+		cursor->held_changed = 1U;
+		return 0;
+	}
 	visible = drv_xe_cursor_visible(x, y, cursor->pipe_width, cursor->pipe_height);
 	xe_cursor_program(cursor, visible);
 
@@ -256,9 +271,12 @@ drv_xe_cursor_hide(
 	if (!cursor->made)
 		return;
 
-	/* Off from the next vertical blank. */
+	/* Off from the next vertical blank; a held cursor only records that, and is written when it is restored. */
 	cursor->shown = 0;
-	xe_cursor_program(cursor, 0);
+	if (drv_xe_display_held(cursor->device, XE_HOLD_CURSOR))
+		cursor->held_changed = 1U;
+	else
+		xe_cursor_program(cursor, 0);
 
 	/* A lease's end forgets the image too. */
 	if (forget)
@@ -884,12 +902,28 @@ xe_cursor_buffer_word(
 	return (start & XE_DE_BUFFER_START_MASK) | (((end - 1U) << XE_DE_BUFFER_END_SHIFT) & XE_DE_BUFFER_END_MASK);
 }
 
-/* Writes the cursor plane again after the panel's power came back. */
+/*
+ * Writes the cursor plane again after the panel's power came back: the
+ * control and the position for the recorded image, place and visibility,
+ * then the base, whose write arms them; the base armed is the one written,
+ * so the next set waits for it to latch.
+ */
 void
 drv_xe_cursor_restore(
 	struct xe_cursor *cursor)
 {
-	UNUSED_PARAMETER(cursor);
+	int show;
 
-	/* XXX unimplemented. */
+	/* A cursor that was not made has no plane to write. */
+	if (!cursor->made)
+		return;
+
+	/* Shown when the lease has an image, asked it shown and a part of it is on the pipe. */
+	show = 0;
+	if (cursor->shown && cursor->has_image)
+		show = drv_xe_cursor_visible(cursor->x, cursor->y, cursor->pipe_width, cursor->pipe_height);
+
+	/* The base last; the image's buffer is the one the base names. */
+	xe_cursor_program(cursor, show);
+	cursor->held_changed = 0U;
 }

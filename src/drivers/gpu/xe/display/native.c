@@ -740,6 +740,8 @@ static void xe_native_record(struct xe_native *native);
 static int xe_native_present_held(struct xe_native *native, struct xe_user_object *frame, const struct xe_frame_layout *layout);
 static void xe_native_dark_enter(struct xe_native *native);
 static void xe_native_replay(struct xe_native *native);
+static void xe_native_power_off(struct xe_native *native);
+static int xe_native_power_on(struct xe_native *native);
 static int xe_native_demand_restore_locked(struct xe_native *native);
 static int xe_native_core_restore(struct xe_native *native);
 static const char *xe_native_reason(int reason);
@@ -6385,17 +6387,58 @@ drv_xe_native_wake(
 	return first_error;
 }
 
-/* Changes the panel's power for the display power request. */
+/*
+ * Changes the panel's power for the display power request.
+ *
+ * Only a sleep's hold on the panel (the bit in the device's set, not the
+ * power off's own in the dark set) makes the request a record: a power on
+ * has to light a panel a power off made dark.
+ */
 int
 drv_xe_native_power(
 	struct xe_device *device,
 	unsigned state)
 {
-	UNUSED_PARAMETER(device);
-	UNUSED_PARAMETER(state);
+	struct xe_native *native;
+	unsigned held;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* Without the native display there is no panel of ours; the caller turns the light. */
+	native = device->native;
+	if (native == NULL)
+		return ENODEV;
+
+	/* The states there are. */
+	if (state != GPU_DISPLAY_POWER_ON && state != GPU_DISPLAY_POWER_OFF && state != GPU_DISPLAY_POWER_SUSPEND)
+		return EINVAL;
+
+	/* After the display core failed there is no panel to light, and one already dark stays so. */
+	if (native->core_failed != 0U) {
+		if (state == GPU_DISPLAY_POWER_ON)
+			return EIO;
+		return 0;
+	}
+
+	/* A sleeping panel only has the wanted power recorded; the wake follows it. */
+	held = __atomic_load_n(&device->display_quiesced, __ATOMIC_SEQ_CST);
+	if ((held & XE_HOLD_PANEL) != 0U) {
+		native->power_on = 0U;
+		if (state == GPU_DISPLAY_POWER_ON)
+			native->power_on = 1U;
+		return 0;
+	}
+
+	/* Off and suspend turn the panel off from cold. */
+	if (state != GPU_DISPLAY_POWER_ON) {
+		xe_native_power_off(native);
+		return 0;
+	}
+
+	/* On lights it again. */
+	error = xe_native_power_on(native);
+
+	/* Reports a cold light that failed (the panel is dark and the next request tries again). */
+	return error;
 }
 
 /* Reports whether the device may enter a system sleep for its display. */
@@ -6511,6 +6554,83 @@ xe_native_record(
 		native->held_buffer = native->armed_buffer;
 	}
 	native->held_tick_valid = 0U;
+}
+
+/*
+ * Turns the panel off from cold for a power off.  A lit panel's state is
+ * recorded, its families held dark and the overlay's picture taken off,
+ * and the panel goes off with the outputs' mutex held; a dark one (a
+ * light that failed, or a second power off) keeps the record and the holds
+ * it has.  The wanted power becomes off.  The caller holds the lease mutex.
+ */
+static void
+xe_native_power_off(
+	struct xe_native *native)
+{
+	struct xe_device *device;
+
+	device = native->device;
+
+	/* Only a lit panel has a state to record and a power to take. */
+	if (native->lit != 0U) {
+		/* The record starts from what the panel is now, and the families are held dark. */
+		xe_native_record(native);
+		xe_native_dark_enter(native);
+
+		/* The overlay's picture comes off before the planes go (a failed native display shows copies). */
+		if (native->failed == 0U)
+			drv_xe_overlay_yield(device);
+
+		/* The cold off, with the outputs held: it writes what the external outputs share. */
+		drv_xe_outputs_lock(device);
+		(void)drv_xe_native_light_off_cold(device);
+		drv_xe_outputs_unlock(device);
+	}
+
+	/* The panel is wanted off whatever the cold off did. */
+	native->power_on = 0U;
+}
+
+/*
+ * Turns the panel on for a power on: a dark panel is lit from cold, with
+ * the outputs held; then what the power off recorded is played back, the
+ * light is turned on and the overlay is told.  A lit panel with nothing
+ * held is left alone.  Returns 0, or the cold light's error (the panel
+ * stays dark with its holds, and the next power on tries again).  The
+ * caller holds the lease mutex.
+ */
+static int
+xe_native_power_on(
+	struct xe_native *native)
+{
+	struct xe_device *device;
+	unsigned dark;
+	int error;
+
+	device = native->device;
+	native->power_on = 1U;
+
+	/* A lit panel with no hold left has nothing to turn on. */
+	dark = __atomic_load_n(&native->dark, __ATOMIC_SEQ_CST);
+	if (native->lit != 0U && dark == 0U)
+		return 0;
+
+	/* A dark panel is lit from cold. */
+	if (native->lit == 0U) {
+		drv_xe_outputs_lock(device);
+		error = drv_xe_native_light_cold(device);
+		drv_xe_outputs_unlock(device);
+		if (error != 0)
+			return error;
+	}
+
+	/* The record is played back (a lit panel's holds that were left go with it), then the light, then the overlay. */
+	xe_native_replay(native);
+	drv_xe_backlight_light(device);
+	drv_xe_overlay_wake(device);
+
+	/* Succeeded: the panel is lit and shows what it showed. */
+	return 0;
 }
 
 /*
