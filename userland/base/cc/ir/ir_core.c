@@ -1924,10 +1924,16 @@ unsigned
 ir_inst_operand_count(
 	const struct ir_inst *inst)
 {
-	ZC_UNUSED_PARAMETER(inst);
+	unsigned count;
 
-	ZC_STUB();
-	return 0;
+	count = (unsigned)ZC_COUNTOF(inst->a);
+
+	/* A call keeps its callee, arguments and result address in its description. */
+	if (inst->op == IR_CALL && inst->call != NULL)
+		count += inst->call->arg_count + 2;
+
+	/* The number of operand positions. */
+	return count;
 }
 
 /*
@@ -1938,11 +1944,30 @@ ir_inst_operand_at(
 	struct ir_inst *inst,
 	unsigned index)
 {
-	ZC_UNUSED_PARAMETER(inst);
-	ZC_UNUSED_PARAMETER(index);
+	unsigned inline_count;
 
-	ZC_STUB();
-	return NULL;
+	inline_count = (unsigned)ZC_COUNTOF(inst->a);
+
+	/* A position past the last one is a mistake of the caller. */
+	if (index >= ir_inst_operand_count(inst))
+		zc_internal_error(__FILE__, __LINE__, "operand index out of range");
+
+	/* The inline operands come first. */
+	if (index < inline_count)
+		return &inst->a[index];
+
+	/* The callee is the first of the call's operands. */
+	index -= inline_count;
+	if (index == 0)
+		return &inst->call->callee;
+
+	/* Then the arguments in order. */
+	index--;
+	if (index < inst->call->arg_count)
+		return &inst->call->args[index].value;
+
+	/* The result address of an aggregate return is the last. */
+	return &inst->call->ret_address;
 }
 
 /*
@@ -1954,9 +1979,37 @@ ir_inst_copy(
 	struct ir_inst *dst,
 	const struct ir_inst *src)
 {
-	ZC_UNUSED_PARAMETER(module);
-	ZC_UNUSED_PARAMETER(dst);
-	ZC_UNUSED_PARAMETER(src);
+	struct ir_call *call;
+	struct ir_switch *table;
+	struct ir_call_arg *args;
+	struct ir_case *cases;
 
-	ZC_STUB();
+	/* Copying an instruction onto itself would share nothing and lose the original. */
+	if (dst == src)
+		zc_internal_error(__FILE__, __LINE__, "instruction copied onto itself");
+
+	/* Every field is copied as it is; the descriptions are replaced below. */
+	*dst = *src;
+
+	/* A call has its own description and argument array. */
+	if (src->call != NULL) {
+		call = ir_call_new(module, src->call->arg_count);
+		args = call->args;
+		*call = *src->call;
+		call->args = args;
+		if (call->arg_count > 0)
+			memcpy(call->args, src->call->args, (size_t)call->arg_count * sizeof(*call->args));
+		dst->call = call;
+	}
+
+	/* A switch has its own case table. */
+	if (src->switch_table != NULL) {
+		table = ir_switch_new(module, src->switch_table->case_count);
+		cases = table->cases;
+		*table = *src->switch_table;
+		table->cases = cases;
+		if (table->case_count > 0)
+			memcpy(table->cases, src->switch_table->cases, (size_t)table->case_count * sizeof(*table->cases));
+		dst->switch_table = table;
+	}
 }
