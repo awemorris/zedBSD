@@ -24,32 +24,32 @@ enum loop_flags {
 };
 
 /* Returns a referenced backing disk; EOPNOTSUPP identifies a non-loop disk. */
-int drv_loop_backing_disk_ref(struct disk *disk, struct disk **result);
+int loop_backing_disk_ref(struct disk *disk, struct disk **result);
 /* Returns an attached loop's referenced backing file and attachment flags. */
-int drv_loop_backing_file_ref(struct disk *disk, struct file **result, unsigned *flags);
+int loop_backing_file_ref(struct disk *disk, struct file **result, unsigned *flags);
 
 int
-drv_loop_init(void);
+loop_init(void);
 
 int
-drv_loop_attach_file(
+loop_attach_file(
 	struct file *backing,
 	unsigned flags,
 	struct disk **disk_out);
 
 int
-drv_loop_attach_path(
+loop_attach_path(
 	const struct path *root,
 	const char *path,
 	unsigned flags,
 	struct disk **disk_out);
 
 int
-drv_loop_detach(
+loop_detach(
 	struct disk *disk);
 
 int
-drv_loop_get_index(
+loop_get_index(
 	const struct disk *disk,
 	unsigned *index_out);
 

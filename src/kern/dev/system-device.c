@@ -169,7 +169,7 @@ _Static_assert(sizeof(((struct kern_swap_control_source_info *)0)->source) == KE
  * Registers the system control device.
  */
 int
-drv_system_device_register(
+system_device_register(
 	void)
 {
 	int error;
@@ -692,7 +692,7 @@ sleep_devices(
  * Dispatches one swap ioctl of the system device.
  */
 int
-drv_system_swap_device_ioctl(
+system_swap_device_ioctl(
 	unsigned long request,
 	uintptr_t argument,
 	int superuser)
@@ -1516,7 +1516,7 @@ system_swap_ioctl(
 	cred_release(credential);
 
 	/* Forwards the request to the swap device. */
-	error = drv_system_swap_device_ioctl(request, argument, superuser);
+	error = system_swap_device_ioctl(request, argument, superuser);
 	if (error != 0)
 		return error;
 

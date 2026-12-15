@@ -1318,34 +1318,34 @@ extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 /*
  * XXX: The following should be privatized. Dependent tests should be removed.
  */
-uint16_t drv_ufs_get16(const void *buffer, size_t offset, int swapped);
-uint32_t drv_ufs_get32(const void *buffer, size_t offset, int swapped);
-uint64_t drv_ufs_get64(const void *buffer, size_t offset, int swapped);
-void drv_ufs_put16(void *buffer, size_t offset, uint16_t value, int swapped);
-void drv_ufs_put32(void *buffer, size_t offset, uint32_t value, int swapped);
-void drv_ufs_put64(void *buffer, size_t offset, uint64_t value, int swapped);
-int drv_ufs_journal_init(struct ufs_journal *journal, const struct ufs_journal_io *io, uint64_t first, uint32_t count, uint64_t home_sectors);
-int drv_ufs_journal_bind_image(struct ufs_journal *journal, void *image, size_t bytes);
-int drv_ufs_journal_publishv(struct ufs_journal *journal, const struct ufs_journal_extent *extents, unsigned count);
-int drv_ufs_journal_commitv(struct ufs_journal *journal, const struct ufs_journal_extent *extents, unsigned count);
-int drv_ufs_journal_checkpoint(struct ufs_journal *journal);
-int drv_ufs_journal_drain(struct ufs_journal *journal);
-int drv_ufs_journal_commit(struct ufs_journal *journal, uint64_t target, const void *payload, uint32_t sectors);
-int drv_ufs_journal_replay(struct ufs_journal *journal);
-int drv_ufs_journal_read(struct ufs_journal *journal, uint64_t first, uint32_t count, void *buffer);
-int drv_ufs_journal_committed(const struct ufs_journal *journal, uint64_t sequence, uint32_t digest);
-void drv_ufs_journal_views_close(struct ufs_journal *journal);
-int drv_ufs_journal_views_busy(const struct ufs_journal *journal);
-int drv_ufs_journal_view_acquire(struct ufs_journal *journal, struct ufs_journal_view *view);
-int drv_ufs_journal_view_copy(const struct ufs_journal_view *view, uint64_t first, uint32_t count, void *buffer);
-void drv_ufs_journal_view_release(struct ufs_journal_view *view);
-int drv_ufs_snapshot_init(struct ufs_snapshot *snapshot, const struct ufs_journal_io *io, uint64_t volume, uint64_t first, uint32_t sectors, struct ufs_snapshot_entry *map, size_t map_count);
-int drv_ufs_snapshot_open(struct ufs_snapshot *snapshot);
-int drv_ufs_snapshot_create(struct ufs_snapshot *snapshot);
-int drv_ufs_snapshot_preserve(struct ufs_snapshot *snapshot, uint64_t first, uint32_t count);
-int drv_ufs_snapshot_read(struct ufs_snapshot *snapshot, uint64_t first, uint32_t count, void *buffer);
-int drv_ufs_snapshot_delete(struct ufs_snapshot *snapshot);
-int drv_ufs_super_decode(const void *buffer, size_t length, uint64_t sectors, struct ufs_super *super);
+uint16_t ufs_get16(const void *buffer, size_t offset, int swapped);
+uint32_t ufs_get32(const void *buffer, size_t offset, int swapped);
+uint64_t ufs_get64(const void *buffer, size_t offset, int swapped);
+void ufs_put16(void *buffer, size_t offset, uint16_t value, int swapped);
+void ufs_put32(void *buffer, size_t offset, uint32_t value, int swapped);
+void ufs_put64(void *buffer, size_t offset, uint64_t value, int swapped);
+int ufs_journal_init(struct ufs_journal *journal, const struct ufs_journal_io *io, uint64_t first, uint32_t count, uint64_t home_sectors);
+int ufs_journal_bind_image(struct ufs_journal *journal, void *image, size_t bytes);
+int ufs_journal_publishv(struct ufs_journal *journal, const struct ufs_journal_extent *extents, unsigned count);
+int ufs_journal_commitv(struct ufs_journal *journal, const struct ufs_journal_extent *extents, unsigned count);
+int ufs_journal_checkpoint(struct ufs_journal *journal);
+int ufs_journal_drain(struct ufs_journal *journal);
+int ufs_journal_commit(struct ufs_journal *journal, uint64_t target, const void *payload, uint32_t sectors);
+int ufs_journal_replay(struct ufs_journal *journal);
+int ufs_journal_read(struct ufs_journal *journal, uint64_t first, uint32_t count, void *buffer);
+int ufs_journal_committed(const struct ufs_journal *journal, uint64_t sequence, uint32_t digest);
+void ufs_journal_views_close(struct ufs_journal *journal);
+int ufs_journal_views_busy(const struct ufs_journal *journal);
+int ufs_journal_view_acquire(struct ufs_journal *journal, struct ufs_journal_view *view);
+int ufs_journal_view_copy(const struct ufs_journal_view *view, uint64_t first, uint32_t count, void *buffer);
+void ufs_journal_view_release(struct ufs_journal_view *view);
+int ufs_snapshot_init(struct ufs_snapshot *snapshot, const struct ufs_journal_io *io, uint64_t volume, uint64_t first, uint32_t sectors, struct ufs_snapshot_entry *map, size_t map_count);
+int ufs_snapshot_open(struct ufs_snapshot *snapshot);
+int ufs_snapshot_create(struct ufs_snapshot *snapshot);
+int ufs_snapshot_preserve(struct ufs_snapshot *snapshot, uint64_t first, uint32_t count);
+int ufs_snapshot_read(struct ufs_snapshot *snapshot, uint64_t first, uint32_t count, void *buffer);
+int ufs_snapshot_delete(struct ufs_snapshot *snapshot);
+int ufs_super_decode(const void *buffer, size_t length, uint64_t sectors, struct ufs_super *super);
 
 static int ufs_identify(struct disk *disk, struct block_identity *identity);
 static int ufs_writeback_range(struct file *file, off_t offset, size_t length);
@@ -1821,7 +1821,7 @@ static const struct disk_ops snapshot_disk_ops = {
 	.submit = snapshot_disk_submit
 };
 
-const struct filesystem_type drv_ufs_filesystem_type = {
+const struct filesystem_type ufs_filesystem_type = {
 	.file_backing_identity = ufs_backing_identity,
 	.file_extents = ufs_file_extents,
 	.file_metadata_extents = ufs_file_metadata_extents,
@@ -1847,7 +1847,7 @@ const struct filesystem_type drv_ufs_filesystem_type = {
  * Initializes the bounded multi-target journal using checked volume geometry.
  */
 int
-drv_ufs_journal_init(
+ufs_journal_init(
 	struct ufs_journal *journal,
 	const struct ufs_journal_io *io,
 	uint64_t first,
@@ -1896,7 +1896,7 @@ drv_ufs_journal_init(
  * Binds owner-accounted redo storage before any transaction is admitted.
  */
 int
-drv_ufs_journal_bind_image(
+ufs_journal_bind_image(
 	struct ufs_journal *journal,
 	void *image,
 	size_t bytes)
@@ -1925,7 +1925,7 @@ drv_ufs_journal_bind_image(
 	journal_close_views(journal);
 
 	/* Asks whether any reader still holds a view of the old image. */
-	busy = drv_ufs_journal_views_busy(journal);
+	busy = ufs_journal_views_busy(journal);
 
 	/* A reader still holding a view would see the image change. */
 	if (busy)
@@ -1945,7 +1945,7 @@ drv_ufs_journal_bind_image(
  * Publishes durable redo without installing any home extent.
  */
 int
-drv_ufs_journal_publishv(
+ufs_journal_publishv(
 	struct ufs_journal *journal,
 	const struct ufs_journal_extent *extents,
 	unsigned count)
@@ -1981,7 +1981,7 @@ drv_ufs_journal_publishv(
 		return EBUSY;
 
 	/* Asks whether any reader still holds a view of the slot. */
-	busy = drv_ufs_journal_views_busy(journal);
+	busy = ufs_journal_views_busy(journal);
 
 	/* A reader still holding a view would see the slot change. */
 	if (busy)
@@ -2144,7 +2144,7 @@ drv_ufs_journal_publishv(
  * Publishes and checkpoints one group for synchronous callers.
  */
 int
-drv_ufs_journal_commitv(
+ufs_journal_commitv(
 	struct ufs_journal *journal,
 	const struct ufs_journal_extent *extents,
 	unsigned count)
@@ -2169,12 +2169,12 @@ drv_ufs_journal_commitv(
 	 * Preserves the operation error even when recovery establishes a safe
 	 * slot.
 	 */
-	error = drv_ufs_journal_publishv(journal, extents, count);
+	error = ufs_journal_publishv(journal, extents, count);
 	if (error == 0)
-		error = drv_ufs_journal_checkpoint(journal);
+		error = ufs_journal_checkpoint(journal);
 	if (error != 0 && journal != NULL && journal->pending_sequence != 0) {
 		/* Tries to write out the group the slot still holds. */
-		replayed = drv_ufs_journal_replay(journal);
+		replayed = ufs_journal_replay(journal);
 
 		/* A slot that cannot be recovered may never be reused. */
 		if (replayed != 0) {
@@ -2195,7 +2195,7 @@ drv_ufs_journal_commitv(
  * Installs a verified pending group while retaining its witness on failure.
  */
 int
-drv_ufs_journal_checkpoint(
+ufs_journal_checkpoint(
 	struct ufs_journal *journal)
 {
 	int error;
@@ -2236,7 +2236,7 @@ drv_ufs_journal_checkpoint(
  * Resolves retained checkpoint work without hiding an initial device failure.
  */
 int
-drv_ufs_journal_drain(
+ufs_journal_drain(
 	struct ufs_journal *journal)
 {
 	int replayed;
@@ -2254,10 +2254,10 @@ drv_ufs_journal_drain(
 		return EIO;
 
 	/* Writes out whatever the slot still holds. */
-	error = drv_ufs_journal_checkpoint(journal);
+	error = ufs_journal_checkpoint(journal);
 	if (error != 0 && journal->pending_sequence != 0) {
 		/* Tries to write out the group the slot still holds. */
-		replayed = drv_ufs_journal_replay(journal);
+		replayed = ufs_journal_replay(journal);
 
 		/* A slot that cannot be recovered may never be reused. */
 		if (replayed != 0) {
@@ -2278,7 +2278,7 @@ drv_ufs_journal_drain(
  * Uses the grouped durability protocol for a single extent.
  */
 int
-drv_ufs_journal_commit(
+ufs_journal_commit(
 	struct ufs_journal *journal,
 	uint64_t target,
 	const void *payload,
@@ -2295,7 +2295,7 @@ drv_ufs_journal_commit(
 	extent.payload = payload;
 
 	/* One target is committed as a group of one. */
-	error = drv_ufs_journal_commitv(journal, &extent, 1);
+	error = ufs_journal_commitv(journal, &extent, 1);
 
 	/* Reports how the commit went. */
 	return error;
@@ -2305,7 +2305,7 @@ drv_ufs_journal_commit(
  * Replays a committed group, validating every byte before touching homes.
  */
 int
-drv_ufs_journal_replay(
+ufs_journal_replay(
 	struct ufs_journal *journal)
 {
 	uint64_t sequence;
@@ -2347,7 +2347,7 @@ drv_ufs_journal_replay(
  * Reads coherent home sectors through a verified pending redo group.
  */
 int
-drv_ufs_journal_read(
+ufs_journal_read(
 	struct ufs_journal *journal,
 	uint64_t first,
 	uint32_t count,
@@ -2479,7 +2479,7 @@ drv_ufs_journal_read(
  * Reads a 16-bit field out of a raw on-disk structure.
  */
 uint16_t
-drv_ufs_get16(
+ufs_get16(
 	const void *buffer,
 	size_t offset,
 	int swapped)
@@ -2504,7 +2504,7 @@ drv_ufs_get16(
  * Reads a 32-bit field out of a raw on-disk structure.
  */
 uint32_t
-drv_ufs_get32(
+ufs_get32(
 	const void *buffer,
 	size_t offset,
 	int swapped)
@@ -2533,7 +2533,7 @@ drv_ufs_get32(
  * Reads a 64-bit field out of a raw on-disk structure.
  */
 uint64_t
-drv_ufs_get64(
+ufs_get64(
 	const void *buffer,
 	size_t offset,
 	int swapped)
@@ -2543,11 +2543,11 @@ drv_ufs_get64(
 
 	/* A swapped volume stores both halves the other way round. */
 	if (swapped) {
-		high = drv_ufs_get32(buffer, offset, 1);
-		low = drv_ufs_get32(buffer, offset + 4U, 1);
+		high = ufs_get32(buffer, offset, 1);
+		low = ufs_get32(buffer, offset + 4U, 1);
 	} else {
-		low = drv_ufs_get32(buffer, offset, 0);
-		high = drv_ufs_get32(buffer, offset + 4U, 0);
+		low = ufs_get32(buffer, offset, 0);
+		high = ufs_get32(buffer, offset + 4U, 0);
 	}
 
 	/* The two halves assembled into one value. */
@@ -2558,7 +2558,7 @@ drv_ufs_get64(
  * Writes a 16-bit field into a raw on-disk structure.
  */
 void
-drv_ufs_put16(
+ufs_put16(
 	void *buffer,
 	size_t offset,
 	uint16_t value,
@@ -2580,7 +2580,7 @@ drv_ufs_put16(
  * Writes a 32-bit field into a raw on-disk structure.
  */
 void
-drv_ufs_put32(
+ufs_put32(
 	void *buffer,
 	size_t offset,
 	uint32_t value,
@@ -2606,7 +2606,7 @@ drv_ufs_put32(
  * Writes a 64-bit field into a raw on-disk structure.
  */
 void
-drv_ufs_put64(
+ufs_put64(
 	void *buffer,
 	size_t offset,
 	uint64_t value,
@@ -2614,11 +2614,11 @@ drv_ufs_put64(
 {
 	/* A swapped volume stores both halves the other way round. */
 	if (swapped) {
-		drv_ufs_put32(buffer, offset, (uint32_t)(value >> 32), 1);
-		drv_ufs_put32(buffer, offset + 4U, (uint32_t)value, 1);
+		ufs_put32(buffer, offset, (uint32_t)(value >> 32), 1);
+		ufs_put32(buffer, offset + 4U, (uint32_t)value, 1);
 	} else {
-		drv_ufs_put32(buffer, offset, (uint32_t)value, 0);
-		drv_ufs_put32(buffer, offset + 4U, (uint32_t)(value >> 32), 0);
+		ufs_put32(buffer, offset, (uint32_t)value, 0);
+		ufs_put32(buffer, offset + 4U, (uint32_t)(value >> 32), 0);
 	}
 }
 
@@ -2626,7 +2626,7 @@ drv_ufs_put64(
  * Reports positive commit proof independently of the current pending slot.
  */
 int
-drv_ufs_journal_committed(
+ufs_journal_committed(
 	const struct ufs_journal *journal,
 	uint64_t sequence,
 	uint32_t digest)
@@ -2655,7 +2655,7 @@ drv_ufs_journal_committed(
  * destroying backing.
  */
 void
-drv_ufs_journal_views_close(
+ufs_journal_views_close(
 	struct ufs_journal *journal)
 {
 	/* Closing a journal that is not there does nothing. */
@@ -2667,7 +2667,7 @@ drv_ufs_journal_views_close(
  * Reports backing ownership independently of whether the durable slot is empty.
  */
 int
-drv_ufs_journal_views_busy(
+ufs_journal_views_busy(
 	const struct ufs_journal *journal)
 {
 	uint32_t readers;
@@ -2686,7 +2686,7 @@ drv_ufs_journal_views_busy(
  * Pins one validated generation without waiting for checkpoint device I/O.
  */
 int
-drv_ufs_journal_view_acquire(
+ufs_journal_view_acquire(
 	struct ufs_journal *journal,
 	struct ufs_journal_view *view)
 {
@@ -2740,7 +2740,7 @@ drv_ufs_journal_view_acquire(
  * Copies a fully covered range, leaving the destination intact on refusal.
  */
 int
-drv_ufs_journal_view_copy(
+ufs_journal_view_copy(
 	const struct ufs_journal_view *view,
 	uint64_t first,
 	uint32_t count,
@@ -2782,7 +2782,7 @@ drv_ufs_journal_view_copy(
  * Releases backing only after the caller's last immutable copy has completed.
  */
 void
-drv_ufs_journal_view_release(
+ufs_journal_view_release(
 	struct ufs_journal_view *view)
 {
 	struct ufs_journal *journal;
@@ -2799,7 +2799,7 @@ drv_ufs_journal_view_release(
  * Binds a snapshot to the area of the volume it lives in.
  */
 int
-drv_ufs_snapshot_init(
+ufs_snapshot_init(
 	struct ufs_snapshot *snapshot,
 	const struct ufs_journal_io *io,
 	uint64_t volume,
@@ -2853,7 +2853,7 @@ drv_ufs_snapshot_init(
  * Rebuilds a snapshot's map from what its area holds.
  */
 int
-drv_ufs_snapshot_open(
+ufs_snapshot_open(
 	struct ufs_snapshot *snapshot)
 {
 	struct ufs_snapshot_entry *entry;
@@ -3018,7 +3018,7 @@ drv_ufs_snapshot_open(
  * Starts a snapshot, from which nothing is preserved yet.
  */
 int
-drv_ufs_snapshot_create(
+ufs_snapshot_create(
 	struct ufs_snapshot *snapshot)
 {
 	int error;
@@ -3051,7 +3051,7 @@ drv_ufs_snapshot_create(
  * Copies sectors aside before a write overwrites them.
  */
 int
-drv_ufs_snapshot_preserve(
+ufs_snapshot_preserve(
 	struct ufs_snapshot *snapshot,
 	uint64_t first,
 	uint32_t count)
@@ -3156,7 +3156,7 @@ drv_ufs_snapshot_preserve(
  * Reads sectors as they stood when the snapshot was taken.
  */
 int
-drv_ufs_snapshot_read(
+ufs_snapshot_read(
 	struct ufs_snapshot *snapshot,
 	uint64_t first,
 	uint32_t count,
@@ -3215,7 +3215,7 @@ drv_ufs_snapshot_read(
  * Ends a snapshot and lets its area be reused.
  */
 int
-drv_ufs_snapshot_delete(
+ufs_snapshot_delete(
 	struct ufs_snapshot *snapshot)
 {
 	int error;
@@ -3255,7 +3255,7 @@ drv_ufs_snapshot_delete(
  * rather than being mounted and trusted later.
  */
 int
-drv_ufs_super_decode(
+ufs_super_decode(
 	const void *buffer,
 	size_t length,
 	uint64_t sectors,
@@ -3279,8 +3279,8 @@ drv_ufs_super_decode(
 	 * reads correctly one way round on a native volume and the other way
 	 * round on one written by a machine of the opposite endianness.
 	 */
-	magic = drv_ufs_get32(buffer, UFS_FS_MAGIC, 0);
-	swapped_magic = drv_ufs_get32(buffer, UFS_FS_MAGIC, 1);
+	magic = ufs_get32(buffer, UFS_FS_MAGIC, 0);
+	swapped_magic = ufs_get32(buffer, UFS_FS_MAGIC, 1);
 	if (magic == UFS_MAGIC) {
 		swapped = 0;
 	} else if (swapped_magic == UFS_MAGIC) {
@@ -3293,99 +3293,99 @@ drv_ufs_super_decode(
 	kern_memset(super, 0, sizeof(*super));
 
 	/* Where the superblock itself sits inside a cylinder group. */
-	super->sblkno = drv_ufs_get32(buffer, UFS_FS_SBLKNO, swapped);
+	super->sblkno = ufs_get32(buffer, UFS_FS_SBLKNO, swapped);
 
 	/* Where that group's own bookkeeping block sits. */
-	super->cblkno = drv_ufs_get32(buffer, UFS_FS_CBLKNO, swapped);
+	super->cblkno = ufs_get32(buffer, UFS_FS_CBLKNO, swapped);
 
 	/* Where that group's inode table starts. */
-	super->iblkno = drv_ufs_get32(buffer, UFS_FS_IBLKNO, swapped);
+	super->iblkno = ufs_get32(buffer, UFS_FS_IBLKNO, swapped);
 
 	/* Where that group's data blocks start. */
-	super->dblkno = drv_ufs_get32(buffer, UFS_FS_DBLKNO, swapped);
+	super->dblkno = ufs_get32(buffer, UFS_FS_DBLKNO, swapped);
 
 	/* How many cylinder groups the volume is divided into. */
-	super->ncg = drv_ufs_get32(buffer, UFS_FS_NCG, swapped);
+	super->ncg = ufs_get32(buffer, UFS_FS_NCG, swapped);
 
 	/* The block size, which is the unit a whole file is written in. */
-	super->bsize = drv_ufs_get32(buffer, UFS_FS_BSIZE, swapped);
+	super->bsize = ufs_get32(buffer, UFS_FS_BSIZE, swapped);
 
 	/* The fragment size, which is the unit a file's tail is written in. */
-	super->fsize = drv_ufs_get32(buffer, UFS_FS_FSIZE, swapped);
+	super->fsize = ufs_get32(buffer, UFS_FS_FSIZE, swapped);
 
 	/* How many fragments make up one block. */
-	super->frag = drv_ufs_get32(buffer, UFS_FS_FRAG, swapped);
+	super->frag = ufs_get32(buffer, UFS_FS_FRAG, swapped);
 
 	/* The base-two logarithm of the block size. */
-	super->bshift = drv_ufs_get32(buffer, UFS_FS_BSHIFT, swapped);
+	super->bshift = ufs_get32(buffer, UFS_FS_BSHIFT, swapped);
 
 	/* The base-two logarithm of the fragment size. */
-	super->fshift = drv_ufs_get32(buffer, UFS_FS_FSHIFT, swapped);
+	super->fshift = ufs_get32(buffer, UFS_FS_FSHIFT, swapped);
 
 	/* The base-two logarithm of the fragments-per-block count. */
-	super->fragshift = drv_ufs_get32(buffer, UFS_FS_FRAGSHIFT, swapped);
+	super->fragshift = ufs_get32(buffer, UFS_FS_FRAGSHIFT, swapped);
 
 	/* The shift that turns a fragment number into a 512-byte sector. */
-	super->fsbtodb = drv_ufs_get32(buffer, UFS_FS_FSBTODB, swapped);
+	super->fsbtodb = ufs_get32(buffer, UFS_FS_FSBTODB, swapped);
 
 	/* How many bytes of the volume the superblock occupies. */
-	super->sbsize = drv_ufs_get32(buffer, UFS_FS_SBSIZE, swapped);
+	super->sbsize = ufs_get32(buffer, UFS_FS_SBSIZE, swapped);
 
 	/* How many block pointers one indirect block holds. */
-	super->nindir = drv_ufs_get32(buffer, UFS_FS_NINDIR, swapped);
+	super->nindir = ufs_get32(buffer, UFS_FS_NINDIR, swapped);
 
 	/* How many inodes one block holds. */
-	super->inopb = drv_ufs_get32(buffer, UFS_FS_INOPB, swapped);
+	super->inopb = ufs_get32(buffer, UFS_FS_INOPB, swapped);
 
 	/* How many bytes the summary area occupies. */
-	super->cssize = drv_ufs_get32(buffer, UFS_FS_CSSIZE, swapped);
+	super->cssize = ufs_get32(buffer, UFS_FS_CSSIZE, swapped);
 
 	/* How many bytes one cylinder group's bookkeeping occupies. */
-	super->cgsize = drv_ufs_get32(buffer, UFS_FS_CGSIZE, swapped);
+	super->cgsize = ufs_get32(buffer, UFS_FS_CGSIZE, swapped);
 
 	/* How many inodes one cylinder group holds. */
-	super->ipg = drv_ufs_get32(buffer, UFS_FS_IPG, swapped);
+	super->ipg = ufs_get32(buffer, UFS_FS_IPG, swapped);
 
 	/* How many fragments one cylinder group holds. */
-	super->fpg = drv_ufs_get32(buffer, UFS_FS_FPG, swapped);
+	super->fpg = ufs_get32(buffer, UFS_FS_FPG, swapped);
 
 	/* The byte offset the superblock was written at. */
-	super->sblockloc = drv_ufs_get64(buffer, UFS_FS_SBLOCKLOC, swapped);
+	super->sblockloc = ufs_get64(buffer, UFS_FS_SBLOCKLOC, swapped);
 
 	/* How many directories the volume holds, by its own count. */
-	super->cstotal_ndir = drv_ufs_get64(buffer, UFS_FS_CSTOTAL_NDIR,
-					    swapped);
+	super->cstotal_ndir = ufs_get64(buffer, UFS_FS_CSTOTAL_NDIR,
+					swapped);
 
 	/* How many whole blocks are free, by its own count. */
-	super->cstotal_nbfree = drv_ufs_get64(buffer, UFS_FS_CSTOTAL_NBFREE,
-					      swapped);
+	super->cstotal_nbfree = ufs_get64(buffer, UFS_FS_CSTOTAL_NBFREE,
+					  swapped);
 
 	/* How many inodes are free, by its own count. */
-	super->cstotal_nifree = drv_ufs_get64(buffer, UFS_FS_CSTOTAL_NIFREE,
-					      swapped);
+	super->cstotal_nifree = ufs_get64(buffer, UFS_FS_CSTOTAL_NIFREE,
+					  swapped);
 
 	/* How many fragments are free, by its own count. */
-	super->cstotal_nffree = drv_ufs_get64(buffer, UFS_FS_CSTOTAL_NFFREE,
-					      swapped);
+	super->cstotal_nffree = ufs_get64(buffer, UFS_FS_CSTOTAL_NFFREE,
+					  swapped);
 
 	/* How many fragments the whole volume spans. */
-	super->size = drv_ufs_get64(buffer, UFS_FS_SIZE, swapped);
+	super->size = ufs_get64(buffer, UFS_FS_SIZE, swapped);
 
 	/* How many of those fragments hold file data. */
-	super->dsize = drv_ufs_get64(buffer, UFS_FS_DSIZE, swapped);
+	super->dsize = ufs_get64(buffer, UFS_FS_DSIZE, swapped);
 
 	/* Where the summary area starts, as a fragment number. */
-	super->csaddr = drv_ufs_get64(buffer, UFS_FS_CSADDR, swapped);
+	super->csaddr = ufs_get64(buffer, UFS_FS_CSADDR, swapped);
 
 	/* The feature flags the volume was written with. */
-	super->flags = drv_ufs_get32(buffer, UFS_FS_FLAGS, swapped);
+	super->flags = ufs_get32(buffer, UFS_FS_FLAGS, swapped);
 
 	/* The longest symbolic link this volume stores inside an inode. */
-	super->maxsymlinklen = drv_ufs_get32(buffer, UFS_FS_MAXSYMLINKLEN,
-					     swapped);
+	super->maxsymlinklen = ufs_get32(buffer, UFS_FS_MAXSYMLINKLEN,
+					 swapped);
 
 	/* The largest file this volume can address. */
-	super->maxfilesize = drv_ufs_get64(buffer, UFS_FS_MAXFILESIZE, swapped);
+	super->maxfilesize = ufs_get64(buffer, UFS_FS_MAXFILESIZE, swapped);
 
 	/* The clean flag is one byte and needs no byte order. */
 	super->clean = *((const uint8_t *)buffer + UFS_FS_CLEAN);
@@ -3638,8 +3638,8 @@ ufs_identify(
 	error = disk_sector_transfer(disk, first_block, (uint32_t)block_count,
 				     buffer, 0, 1, NULL);
 	if (error == 0) {
-		error = drv_ufs_super_decode(buffer, UFS_SBLOCK_SIZE,
-					     disk_sectors, &super);
+		error = ufs_super_decode(buffer, UFS_SBLOCK_SIZE,
+					 disk_sectors, &super);
 	}
 
 	/* A fragment smaller than the disk's block was not written on it. */
@@ -3656,10 +3656,10 @@ ufs_identify(
 
 	kern_strcpy(identity->type, "ufs");
 	identity->flags |= KERN_BLKID_TYPE;
-	first = drv_ufs_get32(buffer, UFS_FS_ID, super.swapped);
+	first = ufs_get32(buffer, UFS_FS_ID, super.swapped);
 
 	/* The two halves of the volume identifier. */
-	second = drv_ufs_get32(buffer, UFS_FS_ID + 4U, super.swapped);
+	second = ufs_get32(buffer, UFS_FS_ID + 4U, super.swapped);
 	if (first != 0U || second != 0U) {
 		ufs_identity_hex32(identity->uuid, first);
 		ufs_identity_hex32(identity->uuid + 8U, second);
@@ -3699,7 +3699,7 @@ journal_checkpoint_locked(
 	if (error != 0)
 		return error;
 	ms->journal_io.context = &child;
-	error = drv_ufs_journal_drain(&ms->journal);
+	error = ufs_journal_drain(&ms->journal);
 	ms->journal_io.context = NULL;
 	if (error != 0 && io_error_record != NULL) {
 		io_error_record(&mountp->m_metadata_error, error);
@@ -4101,7 +4101,7 @@ journal_wait_readers(
 	 */
 	for (;;) {
 		/* Asks whether any reader still holds a view. */
-		busy = drv_ufs_journal_views_busy(&ms->journal);
+		busy = ufs_journal_views_busy(&ms->journal);
 		if (!busy)
 			break;
 
@@ -4165,8 +4165,8 @@ journal_image_alloc(
 	ms->journal_memory = memory;
 
 	/* Publishes the image to the journal. */
-	error = drv_ufs_journal_bind_image(&ms->journal, kern_pmem_to_kernel(memory.paddr),
-					   memory.size);
+	error = ufs_journal_bind_image(&ms->journal, kern_pmem_to_kernel(memory.paddr),
+				       memory.size);
 	if (error != 0)
 		journal_image_free(ms);
 
@@ -4202,7 +4202,7 @@ journal_image_free(
 	bytes = ms->journal_memory.size;
 	if (bytes == 0)
 		return;
-	drv_ufs_journal_views_close(&ms->journal);
+	ufs_journal_views_close(&ms->journal);
 	journal_wait_readers(ms);
 
 	/* A memory release that fails leaves the budget charged. */
@@ -4299,12 +4299,12 @@ journal_discover(
 	io.flush = journal_flush;
 
 	/* Publishes the journal the locator described. */
-	error = drv_ufs_journal_init(&ms->journal, &io, end + 1U, sectors, end);
+	error = ufs_journal_init(&ms->journal, &io, end + 1U, sectors, end);
 	if (error == 0)
 		error = journal_image_alloc(ms);
 	if (error == 0) {
 		ms->journal_enabled = 1;
-		error = drv_ufs_journal_replay(&ms->journal);
+		error = ufs_journal_replay(&ms->journal);
 	}
 
 	/* Reports the failure. */
@@ -4457,10 +4457,10 @@ snapshot_discover(
 	io.flush = journal_flush;
 
 	/* Publishes the snapshot the locator described. */
-	error = drv_ufs_snapshot_init(&ms->snapshot, &io, end, cursor + 1U,
-				      sectors, ms->snapshot_map, map_count);
+	error = ufs_snapshot_init(&ms->snapshot, &io, end, cursor + 1U,
+				  sectors, ms->snapshot_map, map_count);
 	if (error == 0)
-		error = drv_ufs_snapshot_open(&ms->snapshot);
+		error = ufs_snapshot_open(&ms->snapshot);
 	if (error != 0) {
 		kern_free(ms->snapshot_map);
 		ms->snapshot_map = NULL;
@@ -4499,7 +4499,7 @@ write_sectors_impl(
 		mutex_lock(&ms->snapshot_lock);
 		snapshot_locked = 1;
 		ms->snapshot_io.context = context;
-		error = drv_ufs_snapshot_preserve(&ms->snapshot, lba, count);
+		error = ufs_snapshot_preserve(&ms->snapshot, lba, count);
 		ms->snapshot_io.context = NULL;
 
 		/* Reports why the old contents could not be preserved. */
@@ -4538,8 +4538,8 @@ write_sectors_impl(
 		if (error == 0) {
 			journal_wait_readers(ms);
 			ms->journal_io.context = context;
-			error = drv_ufs_journal_commit(&ms->journal, lba,
-						       buffer, count);
+			error = ufs_journal_commit(&ms->journal, lba,
+						   buffer, count);
 			ms->journal_io.context = NULL;
 		}
 		if (error != 0 && ms->journal.poisoned)
@@ -4741,11 +4741,11 @@ journal_read_image(
 		return ENOENT;
 
 	/* Takes a view of the pending group, if there is one. */
-	error = drv_ufs_journal_view_acquire(&ms->journal, &view);
+	error = ufs_journal_view_acquire(&ms->journal, &view);
 	if (error != 0)
 		return error;
-	error = drv_ufs_journal_view_copy(&view, first, count, buffer);
-	drv_ufs_journal_view_release(&view);
+	error = ufs_journal_view_copy(&view, first, count, buffer);
+	ufs_journal_view_release(&view);
 
 	/*
 	 * Releases before any caller falls back to the serialized home-read
@@ -4792,8 +4792,8 @@ read_metadata_sectors(
 	 */
 	if (ms->journal_enabled &&
 	    (ms->journal.pending_sequence != 0 || ms->journal.poisoned)) {
-		error = drv_ufs_journal_read(&ms->journal, first, count,
-					     buffer);
+		error = ufs_journal_read(&ms->journal, first, count,
+					 buffer);
 	} else {
 		error = observed_disk_read(mountp->m_disk, first, count,
 					   buffer);
@@ -5223,7 +5223,7 @@ load_cg_image(
 	if (ms->journal_enabled &&
 	    (ms->journal.pending_sequence != 0 || ms->journal.poisoned)) {
 		buf_view_release(&ms->cg_view);
-		error = drv_ufs_journal_read(
+		error = ufs_journal_read(
 			&ms->journal, fragment << ms->super.fsbtodb,
 			ms->super.bsize / UFS_SECTOR_SIZE, ms->cg);
 	} else {
@@ -5291,22 +5291,22 @@ cg_header_check(
 	uint32_t nffree;
 
 	/* The magic number that marks the start of a cylinder group. */
-	magic = drv_ufs_get32(ms->cg, UFS_CG_MAGIC, ms->super.swapped);
+	magic = ufs_get32(ms->cg, UFS_CG_MAGIC, ms->super.swapped);
 
 	/* A group without its magic number means the volume is corrupt. */
 	if (magic != UFS_CG_MAGIC_VALUE)
 		return EINVAL;	/* Failed. */
 
 	/* Which of the volume's groups the header says this one is. */
-	recorded_cg = drv_ufs_get32(ms->cg, UFS_CG_CGX, ms->super.swapped);
+	recorded_cg = ufs_get32(ms->cg, UFS_CG_CGX, ms->super.swapped);
 
 	/* A header naming another group is not the one that was read. */
 	if (recorded_cg != cg)
 		return EINVAL;	/* Failed. */
 
 	/* How many data fragments the header says the group holds. */
-	recorded_ndblk = drv_ufs_get32(ms->cg, UFS_CG_NDBLK,
-				       ms->super.swapped);
+	recorded_ndblk = ufs_get32(ms->cg, UFS_CG_NDBLK,
+				   ms->super.swapped);
 
 	/* That has to agree with what the volume geometry gives. */
 	if (recorded_ndblk != ndblk)
@@ -5347,28 +5347,28 @@ cg_header_check(
 		return EINVAL;	/* Failed. */
 
 	/* How many of the group's inodes name directories. */
-	ndir = drv_ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
+	ndir = ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
 
 	/* A group cannot hold more directories than it holds inodes. */
 	if (ndir > ms->super.ipg)
 		return EINVAL;	/* Failed. */
 
 	/* How many of the group's inode numbers are still free. */
-	nifree = drv_ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
+	nifree = ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
 
 	/* Nor can more of its inodes be free than it has. */
 	if (nifree > ms->super.ipg)
 		return EINVAL;	/* Failed. */
 
 	/* How many whole blocks of the group are still free. */
-	nbfree = drv_ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
+	nbfree = ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
 
 	/* Nor more whole blocks than the data area is divided into. */
 	if (nbfree > ndblk / ms->super.frag)
 		return EINVAL;	/* Failed. */
 
 	/* How many loose fragments outside those blocks are free. */
-	nffree = drv_ufs_get32(ms->cg, UFS_CG_NFFREE, ms->super.swapped);
+	nffree = ufs_get32(ms->cg, UFS_CG_NFFREE, ms->super.swapped);
 
 	/* Nor more loose fragments than the data area holds at all. */
 	if (nffree > ndblk)
@@ -5431,16 +5431,16 @@ load_cg_locked(
 	ndblk = cg_ndblk(&ms->super, cg);
 
 	/* Where the used-inode map starts inside the group block. */
-	ms->cg_iusedoff = drv_ufs_get32(ms->cg, UFS_CG_IUSEDOFF,
-					ms->super.swapped);
+	ms->cg_iusedoff = ufs_get32(ms->cg, UFS_CG_IUSEDOFF,
+				    ms->super.swapped);
 
 	/* Where the free-fragment map starts, just past that map. */
-	ms->cg_freeoff = drv_ufs_get32(ms->cg, UFS_CG_FREEOFF,
-				       ms->super.swapped);
+	ms->cg_freeoff = ufs_get32(ms->cg, UFS_CG_FREEOFF,
+				   ms->super.swapped);
 
 	/* And where everything the group header describes ends. */
-	ms->cg_nextfreeoff = drv_ufs_get32(ms->cg, UFS_CG_NEXTFREEOFF,
-					   ms->super.swapped);
+	ms->cg_nextfreeoff = ufs_get32(ms->cg, UFS_CG_NEXTFREEOFF,
+				       ms->super.swapped);
 
 	/* Refuses a header whose own fields do not hold together. */
 	error = cg_header_check(ms, cg, ndblk);
@@ -5515,20 +5515,20 @@ prepare_super_summaries(
 				      buffer);
 	if (error == 0) {
 		/* How many directories the whole volume holds. */
-		drv_ufs_put64(buffer, UFS_FS_CSTOTAL_NDIR,
-			      ms->super.cstotal_ndir, ms->super.swapped);
+		ufs_put64(buffer, UFS_FS_CSTOTAL_NDIR,
+			  ms->super.cstotal_ndir, ms->super.swapped);
 
 		/* How many whole blocks of it are still free. */
-		drv_ufs_put64(buffer, UFS_FS_CSTOTAL_NBFREE,
-			      ms->super.cstotal_nbfree, ms->super.swapped);
+		ufs_put64(buffer, UFS_FS_CSTOTAL_NBFREE,
+			  ms->super.cstotal_nbfree, ms->super.swapped);
 
 		/* How many inode numbers are still free. */
-		drv_ufs_put64(buffer, UFS_FS_CSTOTAL_NIFREE,
-			      ms->super.cstotal_nifree, ms->super.swapped);
+		ufs_put64(buffer, UFS_FS_CSTOTAL_NIFREE,
+			  ms->super.cstotal_nifree, ms->super.swapped);
 
 		/* And how many loose fragments outside whole blocks. */
-		drv_ufs_put64(buffer, UFS_FS_CSTOTAL_NFFREE,
-			      ms->super.cstotal_nffree, ms->super.swapped);
+		ufs_put64(buffer, UFS_FS_CSTOTAL_NFFREE,
+			  ms->super.cstotal_nffree, ms->super.swapped);
 	}
 
 	/* Reports the failure. */
@@ -5680,7 +5680,7 @@ adjust_directory_count(
 		return error;
 	}
 
-	count = drv_ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
+	count = ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
 	old_total = ms->super.cstotal_ndir;
 
 	/* Refuses a change the count could not hold. */
@@ -5697,15 +5697,15 @@ adjust_directory_count(
 			new_total = old_total + 1U;
 		}
 
-		drv_ufs_put32(ms->cg, UFS_CG_NDIR, new_count, ms->super.swapped);
+		ufs_put32(ms->cg, UFS_CG_NDIR, new_count, ms->super.swapped);
 
 		ms->super.cstotal_ndir = new_total;
 
 		/* Writes the cylinder group back with its new count. */
 		error = write_cg(mountp);
 		if (error != 0) {
-			drv_ufs_put32(ms->cg, UFS_CG_NDIR, count,
-				      ms->super.swapped);
+			ufs_put32(ms->cg, UFS_CG_NDIR, count,
+				  ms->super.swapped);
 			ms->super.cstotal_ndir = old_total;
 			error = write_cg_rollback(mountp, error);
 		}
@@ -5874,7 +5874,7 @@ allocate_block_compat(
 			old_total = ms->super.cstotal_nbfree;
 
 			/* The group has no free blocks left to count down. */
-			free = drv_ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
+			free = ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
 			if (free == 0) {
 				/*
 				 * Puts the run back when the counts could not
@@ -5885,9 +5885,9 @@ allocate_block_compat(
 				break;
 			}
 
-			drv_ufs_put32(ms->cg,
-				      UFS_CG_NBFREE, free - 1U,
-				      ms->super.swapped);
+			ufs_put32(ms->cg,
+				  UFS_CG_NBFREE, free - 1U,
+				  ms->super.swapped);
 
 			ms->super.cstotal_nbfree = old_total - 1U;
 
@@ -5908,12 +5908,12 @@ allocate_block_compat(
 			if (error != 0) {
 				for (n = 0; n < ms->super.frag; n++)
 					bit_set(map, fragment + n);
-				drv_ufs_put32(ms->cg, UFS_CG_NBFREE,
-					      drv_ufs_get32(ms->cg,
-							    UFS_CG_NBFREE,
-							    ms->super.swapped) +
-					      1U,
-					      ms->super.swapped);
+				ufs_put32(ms->cg, UFS_CG_NBFREE,
+					  ufs_get32(ms->cg,
+						    UFS_CG_NBFREE,
+						    ms->super.swapped) +
+					  1U,
+					  ms->super.swapped);
 				ms->super.cstotal_nbfree = old_total;
 				error = write_cg_rollback(mountp, error);
 			} else {
@@ -6192,7 +6192,7 @@ free_block(
 	}
 
 	/* Reads the free-block count this release raises. */
-	free = drv_ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
+	free = ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
 	if (free == UINT32_MAX) {
 		mutex_unlock(&ms->lock);
 
@@ -6206,7 +6206,7 @@ free_block(
 	for (n = 0; n < ms->super.frag; n++)
 		bit_set(map, local + n);
 
-	drv_ufs_put32(ms->cg, UFS_CG_NBFREE, free + 1U, ms->super.swapped);
+	ufs_put32(ms->cg, UFS_CG_NBFREE, free + 1U, ms->super.swapped);
 
 	ms->super.cstotal_nbfree = old_total + 1U;
 
@@ -6219,7 +6219,7 @@ free_block(
 		 */
 		for (n = 0; n < ms->super.frag; n++)
 			bit_clear(map, local + n);
-		drv_ufs_put32(ms->cg, UFS_CG_NBFREE, free, ms->super.swapped);
+		ufs_put32(ms->cg, UFS_CG_NBFREE, free, ms->super.swapped);
 		ms->super.cstotal_nbfree = old_total;
 		error = write_cg_rollback(mountp, error);
 	}
@@ -6309,19 +6309,19 @@ allocate_inode_number(
 				 * Reads the free-inode count this allocation
 				 * lowers.
 				 */
-				free = drv_ufs_get32(ms->cg,
-						     UFS_CG_NIFREE,
-						     ms->super.swapped);
+				free = ufs_get32(ms->cg,
+						 UFS_CG_NIFREE,
+						 ms->super.swapped);
 				if (free == 0)
 					break;
 
 				old_total = ms->super.cstotal_nifree;
 				bit_set(map, ino);
 
-				drv_ufs_put32(ms->cg,
-					      UFS_CG_NIFREE,
-					      free - 1U,
-					      ms->super.swapped);
+				ufs_put32(ms->cg,
+					  UFS_CG_NIFREE,
+					  free - 1U,
+					  ms->super.swapped);
 
 				ms->super.cstotal_nifree = old_total - 1U;
 
@@ -6332,8 +6332,8 @@ allocate_inode_number(
 				error = write_cg(mountp);
 				if (error != 0) {
 					bit_clear(map, ino);
-					drv_ufs_put32(ms->cg, UFS_CG_NIFREE,
-						      free, ms->super.swapped);
+					ufs_put32(ms->cg, UFS_CG_NIFREE,
+						  free, ms->super.swapped);
 					ms->super.cstotal_nifree = old_total;
 					error = write_cg_rollback(mountp,
 								  error);
@@ -6446,7 +6446,7 @@ release_inode_number(
 	}
 
 	/* Reads the free-inode count this release raises. */
-	free = drv_ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
+	free = ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
 	if (free == UINT32_MAX) {
 		mutex_unlock(&ms->lock);
 
@@ -6456,14 +6456,14 @@ release_inode_number(
 
 	old_total = ms->super.cstotal_nifree;
 	bit_clear(map, local);
-	drv_ufs_put32(ms->cg, UFS_CG_NIFREE, free + 1U, ms->super.swapped);
+	ufs_put32(ms->cg, UFS_CG_NIFREE, free + 1U, ms->super.swapped);
 	ms->super.cstotal_nifree = old_total + 1U;
 
 	/* Writes the cylinder group back with its new used map. */
 	error = write_cg(mountp);
 	if (error != 0) {
 		bit_set(map, local);
-		drv_ufs_put32(ms->cg, UFS_CG_NIFREE, free, ms->super.swapped);
+		ufs_put32(ms->cg, UFS_CG_NIFREE, free, ms->super.swapped);
 		ms->super.cstotal_nifree = old_total;
 		error = write_cg_rollback(mountp, error);
 	}
@@ -6555,7 +6555,7 @@ indirect_entry_memo(
 	/* A sector the memo holds needs no read. */
 	if (memo != NULL && level < UFS_BMAP_MEMO_LEVELS &&
 	    memo->valid[level] && memo->lba[level] == lba) {
-		*result = drv_ufs_get64(memo->sector[level],
+		*result = ufs_get64(memo->sector[level],
 					(size_t)(byte_offset % UFS_SECTOR_SIZE),
 					super->swapped);
 		return 0;
@@ -6565,7 +6565,7 @@ indirect_entry_memo(
 	/* Reads the sector the entry lives in. */
 	error = read_metadata_sectors(mountp, lba, 1, sector);
 	if (error == 0) {
-		*result = drv_ufs_get64(sector,
+		*result = ufs_get64(sector,
 					(size_t)(byte_offset % UFS_SECTOR_SIZE),
 					super->swapped);
 		if (memo != NULL && level < UFS_BMAP_MEMO_LEVELS) {
@@ -7215,7 +7215,7 @@ bmap_ensure(
 		}
 
 		/* An empty entry is a hole this pass has to fill. */
-		next = drv_ufs_get64(block, (size_t)index * 8U, s->swapped);
+		next = ufs_get64(block, (size_t)index * 8U, s->swapped);
 		if (next == 0) {
 			allocated_value = 0;
 
@@ -7234,10 +7234,10 @@ bmap_ensure(
 			if (error == 0) {
 				allocated_value = next;
 
-				drv_ufs_put64(block,
-					      (size_t)index * 8U,
-					      next,
-					      s->swapped);
+				ufs_put64(block,
+					  (size_t)index * 8U,
+					  next,
+					  s->swapped);
 
 				error = write_block(inode->i_mount,
 						    fragment,
@@ -7252,7 +7252,7 @@ bmap_ensure(
 					 * reported EIO.  Make it unreachable
 					 * before returning its block.
 					 */
-					drv_ufs_put64(block, (size_t)index * 8U, 0, s->swapped);
+					ufs_put64(block, (size_t)index * 8U, 0, s->swapped);
 					rollback_error = write_block(inode->i_mount, fragment, block);
 					if (rollback_error == 0) {
 						rollback_error = order_barrier(inode->i_mount);
@@ -8056,61 +8056,61 @@ encode_inode_locked(
 	raw = block + (index % ms->super.inopb) * UFS_DINODE_SIZE;
 
 	/* The file type and the permission bits, as one stored mode word. */
-	drv_ufs_put16(raw, UFS_DI_MODE, (uint16_t)inode->i_mode,
-		      ms->super.swapped);
+	ufs_put16(raw, UFS_DI_MODE, (uint16_t)inode->i_mode,
+		  ms->super.swapped);
 
 	/* How many names in the file system point at this inode. */
-	drv_ufs_put16(raw, UFS_DI_NLINK, (uint16_t)inode->i_linkcount,
-		      ms->super.swapped);
+	ufs_put16(raw, UFS_DI_NLINK, (uint16_t)inode->i_linkcount,
+		  ms->super.swapped);
 
 	/* The length of the file, in bytes. */
-	drv_ufs_put64(raw, UFS_DI_SIZE, (uint64_t)inode->i_size,
-		      ms->super.swapped);
+	ufs_put64(raw, UFS_DI_SIZE, (uint64_t)inode->i_size,
+		  ms->super.swapped);
 
 	/* When the contents were last read, in seconds and nanoseconds. */
-	drv_ufs_put64(raw, UFS_DI_ATIME, (uint64_t)inode->i_atime.tv_sec,
-		      ms->super.swapped);
-	drv_ufs_put32(raw, UFS_DI_ATIMENSEC, (uint32_t)inode->i_atime.tv_nsec,
-		      ms->super.swapped);
+	ufs_put64(raw, UFS_DI_ATIME, (uint64_t)inode->i_atime.tv_sec,
+		  ms->super.swapped);
+	ufs_put32(raw, UFS_DI_ATIMENSEC, (uint32_t)inode->i_atime.tv_nsec,
+		  ms->super.swapped);
 
 	/* When they were last written. */
-	drv_ufs_put64(raw, UFS_DI_MTIME, (uint64_t)inode->i_mtime.tv_sec,
-		      ms->super.swapped);
-	drv_ufs_put32(raw, UFS_DI_MTIMENSEC, (uint32_t)inode->i_mtime.tv_nsec,
-		      ms->super.swapped);
+	ufs_put64(raw, UFS_DI_MTIME, (uint64_t)inode->i_mtime.tv_sec,
+		  ms->super.swapped);
+	ufs_put32(raw, UFS_DI_MTIMENSEC, (uint32_t)inode->i_mtime.tv_nsec,
+		  ms->super.swapped);
 
 	/* And when the inode itself last changed. */
-	drv_ufs_put64(raw, UFS_DI_CTIME, (uint64_t)inode->i_ctime.tv_sec,
-		      ms->super.swapped);
-	drv_ufs_put32(raw, UFS_DI_CTIMENSEC, (uint32_t)inode->i_ctime.tv_nsec,
-		      ms->super.swapped);
+	ufs_put64(raw, UFS_DI_CTIME, (uint64_t)inode->i_ctime.tv_sec,
+		  ms->super.swapped);
+	ufs_put32(raw, UFS_DI_CTIMENSEC, (uint32_t)inode->i_ctime.tv_nsec,
+		  ms->super.swapped);
 
 	/* How many bytes of extended attributes the inode carries. */
-	drv_ufs_put32(raw, UFS_DI_EXTSIZE, ui->extattr_size, ms->super.swapped);
+	ufs_put32(raw, UFS_DI_EXTSIZE, ui->extattr_size, ms->super.swapped);
 
 	/* And the blocks those attributes live in. */
 	for (n = 0; n < UFS_NXADDR; n++) {
-		drv_ufs_put64(raw,
-			      UFS_DI_EXTB + n * 8U,
-			      ui->extattr[n],
-			      ms->super.swapped);
+		ufs_put64(raw,
+			  UFS_DI_EXTB + n * 8U,
+			  ui->extattr[n],
+			  ms->super.swapped);
 	}
 
 	/* A device inode keeps its number where the first block would be. */
 	if (inode->i_type == INODE_CHAR || inode->i_type == INODE_BLOCK) {
 		kern_memset(raw + UFS_DI_DB, 0, 120U);
 
-		drv_ufs_put64(raw,
-			      UFS_DI_DB,
-			      (uint64_t)inode->i_rdev,
-			      ms->super.swapped);
+		ufs_put64(raw,
+			  UFS_DI_DB,
+			  (uint64_t)inode->i_rdev,
+			  ms->super.swapped);
 
 		/* A device inode has no indirect blocks to write. */
 		for (n = 0; n < UFS_NIADDR; n++) {
-			drv_ufs_put64(raw,
-				      UFS_DI_IB + n * 8U,
-				      0,
-				      ms->super.swapped);
+			ufs_put64(raw,
+				  UFS_DI_IB + n * 8U,
+				  0,
+				  ms->super.swapped);
 		}
 	} else if (inode->i_type == INODE_SYMLINK &&
 		   (uint64_t)inode->i_size <= ms->super.maxsymlinklen &&
@@ -8120,27 +8120,27 @@ encode_inode_locked(
 	} else {
 		/* Writes the direct block pointers. */
 		for (n = 0; n < UFS_NDADDR; n++) {
-			drv_ufs_put64(raw,
-				      UFS_DI_DB + n * 8U,
-				      ui->direct[n],
-				      ms->super.swapped);
+			ufs_put64(raw,
+				  UFS_DI_DB + n * 8U,
+				  ui->direct[n],
+				  ms->super.swapped);
 		}
 
 		/* Writes the indirect block pointers. */
 		for (n = 0; n < UFS_NIADDR; n++) {
-			drv_ufs_put64(raw,
-				      UFS_DI_IB + n * 8U,
-				      ui->indirect[n],
-				      ms->super.swapped);
+			ufs_put64(raw,
+				  UFS_DI_IB + n * 8U,
+				  ui->indirect[n],
+				  ms->super.swapped);
 		}
 	}
 
 	/* How many 512-byte sectors the file and its attributes occupy. */
-	drv_ufs_put64(raw, UFS_DI_BLOCKS, ui->blocks, ms->super.swapped);
+	ufs_put64(raw, UFS_DI_BLOCKS, ui->blocks, ms->super.swapped);
 
 	/* And the two identities the file is accounted against. */
-	drv_ufs_put32(raw, UFS_DI_UID, inode->i_uid, ms->super.swapped);
-	drv_ufs_put32(raw, UFS_DI_GID, inode->i_gid, ms->super.swapped);
+	ufs_put32(raw, UFS_DI_UID, inode->i_uid, ms->super.swapped);
+	ufs_put32(raw, UFS_DI_GID, inode->i_gid, ms->super.swapped);
 }
 
 /* Loads shared bytes once before encoding a private or public inode image. */
@@ -8415,9 +8415,9 @@ metadata_group_commit(
 			 * Preserves the sectors the group is about to
 			 * overwrite.
 			 */
-			error = drv_ufs_snapshot_preserve(&ms->snapshot,
-							  extents[n].target,
-							  extents[n].sectors);
+			error = ufs_snapshot_preserve(&ms->snapshot,
+						      extents[n].target,
+						      extents[n].sectors);
 			if (error != 0)
 				break;
 		}
@@ -8447,12 +8447,12 @@ metadata_group_commit(
 				/*
 				 * Publishes the whole group into the journal.
 				 */
-				error = drv_ufs_journal_publishv(&ms->journal, extents, count);
+				error = ufs_journal_publishv(&ms->journal, extents, count);
 				if (error != 0 && ms->journal.pending_sequence != 0) {
-					(void)drv_ufs_journal_drain(&ms->journal);
+					(void)ufs_journal_drain(&ms->journal);
 				}
 			} else {
-				error = drv_ufs_journal_commitv(&ms->journal, extents, count);
+				error = ufs_journal_commitv(&ms->journal, extents, count);
 			}
 		}
 
@@ -8939,7 +8939,7 @@ allocation_run_leaf(
 
 		parent = fragment;
 		parent_index = index;
-		fragment = drv_ufs_get64(run->old_leaf, index * 8U, super->swapped);
+		fragment = ufs_get64(run->old_leaf, index * 8U, super->swapped);
 	}
 
 	/* Stop at an occupied pointer or the end of this leaf. */
@@ -8949,9 +8949,9 @@ allocation_run_leaf(
 			break;
 
 		/* Reads the entry the run would have to extend over. */
-		entry = drv_ufs_get64(run->old_leaf,
-				      (run->index + n) * 8U,
-				      super->swapped);
+		entry = ufs_get64(run->old_leaf,
+				  (run->index + n) * 8U,
+				  super->swapped);
 
 		/* A filled entry ends the run, because it is not a hole. */
 		if (entry != 0)
@@ -9070,8 +9070,8 @@ allocation_run_reserve(
 			/*
 			 * Reads the free-block count this reservation lowers.
 			 */
-			free_blocks = drv_ufs_get32(ms->cg, UFS_CG_NBFREE,
-						    ms->super.swapped);
+			free_blocks = ufs_get32(ms->cg, UFS_CG_NBFREE,
+						ms->super.swapped);
 			if (free_blocks < count ||
 			    ms->super.cstotal_nbfree < count) {
 				/* Failed. */
@@ -9090,8 +9090,8 @@ allocation_run_reserve(
 			for (n = 0; n < count * ms->super.frag; n++)
 				bit_clear(map, fragment + n);
 
-			drv_ufs_put32(ms->cg, UFS_CG_NBFREE,
-				      free_blocks - count, ms->super.swapped);
+			ufs_put32(ms->cg, UFS_CG_NBFREE,
+				  free_blocks - count, ms->super.swapped);
 
 			ms->super.cstotal_nbfree -= count;
 
@@ -9492,7 +9492,7 @@ allocation_write_run(
 
 		/* Links each node to the one below it. */
 		for (n = 0; n + 1U < run->tree_count; n++) {
-			drv_ufs_put64(
+			ufs_put64(
 				run->tree_images[n], run->tree_indices[n] * 8U,
 				run->tree_targets[n + 1U], ms->super.swapped);
 		}
@@ -9512,9 +9512,9 @@ allocation_write_run(
 		 * A run that reached an existing leaf writes into it directly.
 		 */
 		if (run->leaf != 0) {
-			drv_ufs_put64(run->new_leaf, (run->index + n) * 8U,
-				      run->first + n * ms->super.frag,
-				      ms->super.swapped);
+			ufs_put64(run->new_leaf, (run->index + n) * 8U,
+				  run->first + n * ms->super.frag,
+				  ms->super.swapped);
 		} else {
 			run->image.direct[run->index + n] =
 				run->first + n * ms->super.frag;
@@ -9778,8 +9778,8 @@ xattr_existing_locked(
 		 * Reads offsets from this CG image because different CG layouts
 		 * may differ.
 		 */
-		n = drv_ufs_get32(group->cg[slot], UFS_CG_FREEOFF,
-				  ms->super.swapped);
+		n = ufs_get32(group->cg[slot], UFS_CG_FREEOFF,
+			      ms->super.swapped);
 
 		/* Refuses a block the free map already calls free. */
 		for (cg = 0; cg < ms->super.frag; cg++) {
@@ -9794,14 +9794,14 @@ xattr_existing_locked(
 		}
 
 		/* Reads the free-block count this release will adjust. */
-		free_blocks = drv_ufs_get32(group->cg[slot], UFS_CG_NBFREE, ms->super.swapped);
+		free_blocks = ufs_get32(group->cg[slot], UFS_CG_NBFREE, ms->super.swapped);
 		if (free_blocks == UINT32_MAX)
 			return EIO;
 
-		drv_ufs_put32(group->cg[slot],
-			      UFS_CG_NBFREE,
-			      free_blocks + 1U,
-			      ms->super.swapped);
+		ufs_put32(group->cg[slot],
+			  UFS_CG_NBFREE,
+			  free_blocks + 1U,
+			  ms->super.swapped);
 	}
 
 	/*
@@ -9832,10 +9832,10 @@ xattr_existing_locked(
 		if (error != 0)
 			return error;
 
-		drv_ufs_put64(group->summaries,
-			      UFS_FS_CSTOTAL_NBFREE,
-			      ms->super.cstotal_nbfree + released,
-			      ms->super.swapped);
+		ufs_put64(group->summaries,
+			  UFS_FS_CSTOTAL_NBFREE,
+			  ms->super.cstotal_nbfree + released,
+			  ms->super.swapped);
 	}
 
 	/*
@@ -10151,7 +10151,7 @@ initial_block_candidate(
 
 			/* The whole block is free, so this is the candidate. */
 			if (n == ms->super.frag) {
-				free_blocks = drv_ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
+				free_blocks = ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
 
 				/*
 				 * A group with no free blocks left cannot give
@@ -10177,9 +10177,9 @@ initial_block_candidate(
 				}
 
 				/* Takes the block out of the private counts. */
-				drv_ufs_put32(group->images.cg[0],
-					      UFS_CG_NBFREE, free_blocks - 1U,
-					      ms->super.swapped);
+				ufs_put32(group->images.cg[0],
+					  UFS_CG_NBFREE, free_blocks - 1U,
+					  ms->super.swapped);
 
 				group->fragment = cgstart(&ms->super, cg) + local;
 				group->cg = cg;
@@ -10308,10 +10308,10 @@ initial_block_locked(
 	if (error != 0)
 		return error;
 
-	drv_ufs_put64(images->summaries,
-		      UFS_FS_CSTOTAL_NBFREE,
-		      ms->super.cstotal_nbfree - 1U,
-		      ms->super.swapped);
+	ufs_put64(images->summaries,
+		  UFS_FS_CSTOTAL_NBFREE,
+		  ms->super.cstotal_nbfree - 1U,
+		  ms->super.swapped);
 
 	/* Orders every home mutation behind one validated commit record. */
 	extents[0].target = (cgstart(&ms->super, group->cg) + ms->super.cblkno) << ms->super.fsbtodb;
@@ -11072,7 +11072,7 @@ release_group_locked(
 	}
 
 	/* Refuses a count the summaries could not hold once raised. */
-	free_blocks = drv_ufs_get32(group->cg, UFS_CG_NBFREE, ms->super.swapped);
+	free_blocks = ufs_get32(group->cg, UFS_CG_NBFREE, ms->super.swapped);
 	if (free_blocks == UINT32_MAX || ms->super.cstotal_nbfree == UINT64_MAX)
 		return EIO;
 
@@ -11092,9 +11092,9 @@ release_group_locked(
 		error = read_block(inode->i_mount, parent, group->parent);
 		if (error != 0)
 			return error;
-		current = drv_ufs_get64(group->parent, index * 8U,
-					ms->super.swapped);
-		drv_ufs_put64(group->parent, index * 8U, 0, ms->super.swapped);
+		current = ufs_get64(group->parent, index * 8U,
+				    ms->super.swapped);
+		ufs_put64(group->parent, index * 8U, 0, ms->super.swapped);
 	} else if (index < UFS_NDADDR) {
 		current = group->image.direct[index];
 		group->image.direct[index] = 0;
@@ -11127,8 +11127,8 @@ release_group_locked(
 		bit_set(group->cg + ms->cg_freeoff, local + n);
 
 	/* Gives the block back to the counts the group and volume keep. */
-	drv_ufs_put32(group->cg, UFS_CG_NBFREE, free_blocks + 1U, ms->super.swapped);
-	drv_ufs_put64(group->summaries, UFS_FS_CSTOTAL_NBFREE, ms->super.cstotal_nbfree + 1U, ms->super.swapped);
+	ufs_put32(group->cg, UFS_CG_NBFREE, free_blocks + 1U, ms->super.swapped);
+	ufs_put64(group->summaries, UFS_FS_CSTOTAL_NBFREE, ms->super.cstotal_nbfree + 1U, ms->super.swapped);
 	extents[0].target = (cgstart(&ms->super, cg) + ms->super.cblkno) << ms->super.fsbtodb;
 	extents[0].sectors = ms->super.bsize / UFS_SECTOR_SIZE;
 	extents[0].payload = group->cg;
@@ -11496,7 +11496,7 @@ truncate_walk_take(
 	} else {
 		holder = walk->holder[0];
 		image = walk->staging;
-		child = drv_ufs_get64(image, (size_t)walk->index[0] * 8U, ms->super.swapped);
+		child = ufs_get64(image, (size_t)walk->index[0] * 8U, ms->super.swapped);
 	}
 	blocks = (uint32_t)truncate_new_block(ms, holder) + (uint32_t)truncate_new_group(ms, child);
 	freed = 1U;
@@ -11507,7 +11507,7 @@ truncate_walk_take(
 		/* A level with an entry before the one under way keeps a block. */
 		image = walk->staging + (size_t)(level - 1U) * ms->super.bsize;
 		for (entry = 0; entry < walk->index[level - 1U]; entry++) {
-			if (drv_ufs_get64(image, (size_t)entry * 8U, ms->super.swapped) != 0) {
+			if (ufs_get64(image, (size_t)entry * 8U, ms->super.swapped) != 0) {
 				emptied = 0;
 				break;
 			}
@@ -11568,7 +11568,7 @@ truncate_release_entry(
 		/* Reports why the block could not be released. */
 		if (error != 0)
 			return error;
-		drv_ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
+		ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
 
 		/* Succeeded. */
 		return 0;
@@ -11585,12 +11585,12 @@ truncate_release_entry(
 		if (error == 0)
 			error = order_barrier(inode->i_mount);
 		if (error == 0) {
-			drv_ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
+			ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
 			ui->blocks -= sectors;
 			error = write_block(inode->i_mount, root, block);
 		}
 	} else {
-		drv_ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
+		ufs_put64(block, (size_t)index * 8U, 0, ms->super.swapped);
 
 		/* Writes the indirect block back with the entry cleared. */
 		error = write_block(inode->i_mount, root, block);
@@ -11660,7 +11660,7 @@ truncate_walk(
 
 	/* Walks the entries from the last, the file's end first. */
 	for (index = ms->super.nindir; index-- > 0;) {
-		child = drv_ufs_get64(block, (size_t)index * 8U, ms->super.swapped);
+		child = ufs_get64(block, (size_t)index * 8U, ms->super.swapped);
 		child_base = base + (uint64_t)index * child_span;
 
 		/* An empty entry names nothing to free. */
@@ -12163,8 +12163,8 @@ inode_size_values(
 	uint64_t disk_size;
 	uint64_t disk_blocks;
 
-	disk_size = drv_ufs_get64(raw, UFS_DI_SIZE, super->swapped);
-	disk_blocks = drv_ufs_get64(raw, UFS_DI_BLOCKS, super->swapped);
+	disk_size = ufs_get64(raw, UFS_DI_SIZE, super->swapped);
+	disk_blocks = ufs_get64(raw, UFS_DI_BLOCKS, super->swapped);
 
 	/* Refuses a size no file on this volume could have. */
 	if (disk_size >
@@ -12214,7 +12214,7 @@ decode_inode_raw(
 	 */
 
 	/* Renders the stored mode as the type and permissions of the inode. */
-	mode = drv_ufs_get16(raw, UFS_DI_MODE, s->swapped);
+	mode = ufs_get16(raw, UFS_DI_MODE, s->swapped);
 	type = mode_type(mode);
 
 	/* A mode this driver has no file kind for cannot be represented. */
@@ -12233,40 +12233,40 @@ decode_inode_raw(
 	inode->i_mode = mode;
 
 	/* How many names in the file system point at this inode. */
-	inode->i_linkcount = drv_ufs_get16(raw, UFS_DI_NLINK, s->swapped);
+	inode->i_linkcount = ufs_get16(raw, UFS_DI_NLINK, s->swapped);
 
 	/* The length of the file, already checked against the block count. */
 	inode->i_size = (off_t)disk_size;
 
 	/* The two identities the file is accounted against. */
-	inode->i_uid = drv_ufs_get32(raw, UFS_DI_UID, s->swapped);
-	inode->i_gid = drv_ufs_get32(raw, UFS_DI_GID, s->swapped);
+	inode->i_uid = ufs_get32(raw, UFS_DI_UID, s->swapped);
+	inode->i_gid = ufs_get32(raw, UFS_DI_GID, s->swapped);
 
 	/* When the contents were last read, in seconds and nanoseconds. */
-	inode->i_atime.tv_sec = (time_t)drv_ufs_get64(raw, UFS_DI_ATIME, s->swapped);
-	inode->i_atime.tv_nsec = drv_ufs_get32(raw, UFS_DI_ATIMENSEC, s->swapped);
+	inode->i_atime.tv_sec = (time_t)ufs_get64(raw, UFS_DI_ATIME, s->swapped);
+	inode->i_atime.tv_nsec = ufs_get32(raw, UFS_DI_ATIMENSEC, s->swapped);
 
 	/* When they were last written. */
-	inode->i_mtime.tv_sec = (time_t)drv_ufs_get64(raw, UFS_DI_MTIME, s->swapped);
-	inode->i_mtime.tv_nsec = drv_ufs_get32(raw, UFS_DI_MTIMENSEC, s->swapped);
+	inode->i_mtime.tv_sec = (time_t)ufs_get64(raw, UFS_DI_MTIME, s->swapped);
+	inode->i_mtime.tv_nsec = ufs_get32(raw, UFS_DI_MTIMENSEC, s->swapped);
 
 	/* And when the inode itself last changed. */
-	inode->i_ctime.tv_sec = (time_t)drv_ufs_get64(raw, UFS_DI_CTIME, s->swapped);
-	inode->i_ctime.tv_nsec = drv_ufs_get32(raw, UFS_DI_CTIMENSEC, s->swapped);
+	inode->i_ctime.tv_sec = (time_t)ufs_get64(raw, UFS_DI_CTIME, s->swapped);
+	inode->i_ctime.tv_nsec = ufs_get32(raw, UFS_DI_CTIMENSEC, s->swapped);
 
 	/* How many bytes of extended attributes the inode carries. */
-	ui->extattr_size = drv_ufs_get32(raw, UFS_DI_EXTSIZE, s->swapped);
+	ui->extattr_size = ufs_get32(raw, UFS_DI_EXTSIZE, s->swapped);
 
 	/* And the blocks those attributes live in. */
 	for (n = 0; n < UFS_NXADDR; n++) {
 		ui->extattr[n] =
-			drv_ufs_get64(raw, UFS_DI_EXTB + n * 8U, s->swapped);
+			ufs_get64(raw, UFS_DI_EXTB + n * 8U, s->swapped);
 	}
 
 	/* A device inode keeps its number where the first block would be. */
 	if (inode->i_type == INODE_CHAR || inode->i_type == INODE_BLOCK) {
 		inode->i_rdev =
-			(dev_t)drv_ufs_get64(raw, UFS_DI_DB, s->swapped);
+			(dev_t)ufs_get64(raw, UFS_DI_DB, s->swapped);
 	} else if (inode->i_type == INODE_SYMLINK &&
 		   (uint64_t)inode->i_size <= s->maxsymlinklen &&
 		   inode->i_size <= 120) {
@@ -12274,20 +12274,20 @@ decode_inode_raw(
 	} else {
 		/* Reads the direct block pointers. */
 		for (n = 0; n < UFS_NDADDR; n++) {
-			ui->direct[n] = drv_ufs_get64(raw, UFS_DI_DB + n * 8U,
-						      s->swapped);
+			ui->direct[n] = ufs_get64(raw, UFS_DI_DB + n * 8U,
+						  s->swapped);
 		}
 
 		/* Reads the indirect block pointers. */
 		for (n = 0; n < UFS_NIADDR; n++) {
-			ui->indirect[n] = drv_ufs_get64(raw, UFS_DI_IB + n * 8U,
-							s->swapped);
+			ui->indirect[n] = ufs_get64(raw, UFS_DI_IB + n * 8U,
+						    s->swapped);
 		}
 	}
 
-	ui->disk_flags = drv_ufs_get32(raw, UFS_DI_FLAGS, s->swapped);
+	ui->disk_flags = ufs_get32(raw, UFS_DI_FLAGS, s->swapped);
 	ui->blocks = disk_blocks;
-	ui->generation = drv_ufs_get32(raw, UFS_DI_GEN, s->swapped);
+	ui->generation = ufs_get32(raw, UFS_DI_GEN, s->swapped);
 
 	/* An orphan is on the list precisely because nothing links to it. */
 	if (orphan && inode->i_linkcount != 0) {
@@ -12478,7 +12478,7 @@ load_inode_locked(
 	raw = block + (index % s->inopb) * UFS_DINODE_SIZE;
 
 	/* Refuses an inode whose type field this kernel does not define. */
-	mode = drv_ufs_get16(raw, UFS_DI_MODE, s->swapped);
+	mode = ufs_get16(raw, UFS_DI_MODE, s->swapped);
 	type = mode_type(mode);
 	if (type == INODE_NONE) {
 		kern_free(block);
@@ -12613,8 +12613,8 @@ next_dirent(
 		count = pread_inode(directory, record, wanted, *cursor);
 		if (count < 8)
 			return EIO;
-		*number = drv_ufs_get32(record, 0, ms->super.swapped);
-		reclen = drv_ufs_get16(record, 4, ms->super.swapped);
+		*number = ufs_get32(record, 0, ms->super.swapped);
+		reclen = ufs_get16(record, 4, ms->super.swapped);
 		*type = record[6];
 
 		/* The name length the header declares. */
@@ -12905,7 +12905,7 @@ dir_check_record(
 		return EIO;
 
 	/* The record length and the name length the header declares. */
-	reclen = drv_ufs_get16(block, pos + 4U, ms->super.swapped);
+	reclen = ufs_get16(block, pos + 4U, ms->super.swapped);
 	nlen = block[pos + 7U];
 
 	/* A record shorter than its own header cannot be one. */
@@ -12963,8 +12963,8 @@ dir_find_in_block(
 			return error;
 
 		/* The inode number, the record length and the name length. */
-		ino = drv_ufs_get32(block, pos, ms->super.swapped);
-		reclen = drv_ufs_get16(block, pos + 4U, ms->super.swapped);
+		ino = ufs_get32(block, pos, ms->super.swapped);
+		reclen = ufs_get16(block, pos + 4U, ms->super.swapped);
 		nlen = block[pos + 7U];
 
 		/* Compares the record name only when it could possibly match. */
@@ -13088,7 +13088,7 @@ dir_find_slack(
 			return error;
 
 		/* Measures what the record needs and what it has. */
-		reclen = drv_ufs_get16(block, pos + 4U, ms->super.swapped);
+		reclen = ufs_get16(block, pos + 4U, ms->super.swapped);
 		nlen = block[pos + 7U];
 		minimum = dir_minimum(nlen);
 
@@ -13120,8 +13120,8 @@ dir_put_record(
 	const struct componentname *name)
 {
 	/* The header, then the name. */
-	drv_ufs_put32(block, at, number, ms->super.swapped);
-	drv_ufs_put16(block, at + 4U, reclen, ms->super.swapped);
+	ufs_put32(block, at, number, ms->super.swapped);
+	ufs_put16(block, at + 4U, reclen, ms->super.swapped);
 	block[at + 6U] = type;
 	block[at + 7U] = (uint8_t)name->cn_namelen;
 	kern_memcpy(block + at + 8U, name->cn_nameptr, name->cn_namelen);
@@ -13271,10 +13271,10 @@ dir_add_place(
 		kern_memcpy(original, block, ms->super.bsize);
 		if (change->edited < UFS_NDADDR)
 			change->old_direct = ui->direct[change->edited];
-		reclen = drv_ufs_get16(block, pos + 4U, ms->super.swapped);
+		reclen = ufs_get16(block, pos + 4U, ms->super.swapped);
 		minimum = dir_minimum(block[pos + 7U]);
 		at = pos + minimum;
-		drv_ufs_put16(block, pos + 4U, minimum, ms->super.swapped);
+		ufs_put16(block, pos + 4U, minimum, ms->super.swapped);
 		dir_put_record(ms, block, at, number, reclen - minimum, type, name);
 		change->written = 1;
 
@@ -13476,14 +13476,14 @@ dir_remove(
 		error = dir_block_fragment(directory, index, &fragment);
 	if (error == 0) {
 		kern_memcpy(original, block, ms->super.bsize);
-		reclen = drv_ufs_get16(block, offset + 4U, ms->super.swapped);
+		reclen = ufs_get16(block, offset + 4U, ms->super.swapped);
 
 		/* The preceding record in the same chunk absorbs the one removed. */
 		if (previous != UINT32_MAX && previous / UFS_DIRBLKSIZ == offset / UFS_DIRBLKSIZ) {
-			prior = drv_ufs_get16(block, previous + 4U, ms->super.swapped);
-			drv_ufs_put16(block, previous + 4U, prior + reclen, ms->super.swapped);
+			prior = ufs_get16(block, previous + 4U, ms->super.swapped);
+			ufs_put16(block, previous + 4U, prior + reclen, ms->super.swapped);
 		} else {
-			drv_ufs_put32(block, offset, 0, ms->super.swapped);
+			ufs_put32(block, offset, 0, ms->super.swapped);
 		}
 
 		/* Writes the block back with the record gone. */
@@ -13552,7 +13552,7 @@ dir_replace(
 		*old_type = block[offset + 6U];
 
 		/* Points the record at the new inode. */
-		drv_ufs_put32(block, offset, number, ms->super.swapped);
+		ufs_put32(block, offset, number, ms->super.swapped);
 		block[offset + 6U] = type;
 
 		/* Writes the block back with the record pointing elsewhere. */
@@ -13877,10 +13877,10 @@ reserve_inode_locked(
 	/* No group holds a free inode number. */
 	if (!found)
 		return ENOSPC;
-	free_inodes = drv_ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
+	free_inodes = ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
 
 	/* Reads the counts this reservation will adjust. */
-	directories = drv_ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
+	directories = ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
 
 	/* A group that calls no inode free has none to hand out. */
 	if (free_inodes == 0 || ms->super.cstotal_nifree == 0)
@@ -13921,13 +13921,13 @@ reserve_inode_locked(
 		(local % ms->super.inopb) * UFS_DINODE_SIZE;
 
 	/* A reused inode number gets a new generation, so old handles fail. */
-	generation = drv_ufs_get32(raw, UFS_DI_GEN, ms->super.swapped) + 1U;
+	generation = ufs_get32(raw, UFS_DI_GEN, ms->super.swapped) + 1U;
 	if (generation == 0)
 		generation = 1;
 	kern_memset(raw, 0, UFS_DINODE_SIZE);
 	image->generation = generation;
 	encode_inode_locked(&image->inode, group->images.dinode);
-	drv_ufs_put32(raw, UFS_DI_GEN, generation, ms->super.swapped);
+	ufs_put32(raw, UFS_DI_GEN, generation, ms->super.swapped);
 
 	/* Stages the superblock summaries the reservation changes. */
 	error = prepare_super_summaries(inode->i_mount,
@@ -13940,17 +13940,17 @@ reserve_inode_locked(
 	 */
 	kern_memcpy(group->images.cg, ms->cg, ms->super.bsize);
 	bit_set(group->images.cg + ms->cg_iusedoff, local);
-	drv_ufs_put32(group->images.cg, UFS_CG_NIFREE, free_inodes - 1U,
-		      ms->super.swapped);
-	drv_ufs_put64(group->images.summaries, UFS_FS_CSTOTAL_NIFREE,
-		      ms->super.cstotal_nifree - 1U, ms->super.swapped);
+	ufs_put32(group->images.cg, UFS_CG_NIFREE, free_inodes - 1U,
+		  ms->super.swapped);
+	ufs_put64(group->images.summaries, UFS_FS_CSTOTAL_NIFREE,
+		  ms->super.cstotal_nifree - 1U, ms->super.swapped);
 
 	/* A directory also raises the count its group keeps. */
 	if (is_directory) {
-		drv_ufs_put32(group->images.cg, UFS_CG_NDIR, directories + 1U,
-			      ms->super.swapped);
-		drv_ufs_put64(group->images.summaries, UFS_FS_CSTOTAL_NDIR,
-			      ms->super.cstotal_ndir + 1U, ms->super.swapped);
+		ufs_put32(group->images.cg, UFS_CG_NDIR, directories + 1U,
+			  ms->super.swapped);
+		ufs_put64(group->images.summaries, UFS_FS_CSTOTAL_NDIR,
+			  ms->super.cstotal_ndir + 1U, ms->super.swapped);
 	}
 
 	/* Names the group counts, the summaries and the inode block. */
@@ -14589,17 +14589,17 @@ remove_group_locked(
 	if (directory_fragment == 0)
 		return EIO;
 	length =
-		drv_ufs_get16(group->directory, offset + 4U, ms->super.swapped);
+		ufs_get16(group->directory, offset + 4U, ms->super.swapped);
 
 	/* The preceding record absorbs the one being removed. */
 	if (previous != UINT32_MAX &&
 	    previous / UFS_DIRBLKSIZ == offset / UFS_DIRBLKSIZ) {
-		prior = drv_ufs_get16(group->directory, previous + 4U,
-				      ms->super.swapped);
-		drv_ufs_put16(group->directory, previous + 4U, prior + length,
-			      ms->super.swapped);
+		prior = ufs_get16(group->directory, previous + 4U,
+				  ms->super.swapped);
+		ufs_put16(group->directory, previous + 4U, prior + length,
+			  ms->super.swapped);
 	} else {
-		drv_ufs_put32(group->directory, offset, 0, ms->super.swapped);
+		ufs_put32(group->directory, offset, 0, ms->super.swapped);
 	}
 
 	kern_memcpy(&group->image, info(target), sizeof(group->image));
@@ -14866,8 +14866,8 @@ directory_image_insert(
 			return error;
 
 		/* The inode number, the record length and the name length. */
-		number = drv_ufs_get32(block, pos, ms->super.swapped);
-		reclen = drv_ufs_get16(block, pos + 4U, ms->super.swapped);
+		number = ufs_get32(block, pos, ms->super.swapped);
+		reclen = ufs_get16(block, pos + 4U, ms->super.swapped);
 		namesize = block[pos + 7U];
 		minimum = dir_minimum(namesize);
 
@@ -14913,9 +14913,9 @@ directory_image_insert(
 		pos = 0;
 		while (pos < at) {
 			/* Steps over one record, cutting the one the name splits. */
-			reclen = drv_ufs_get16(block, pos + 4U, ms->super.swapped);
+			reclen = ufs_get16(block, pos + 4U, ms->super.swapped);
 			if (pos + reclen > at) {
-				drv_ufs_put16(block, pos + 4U, (uint16_t)(at - pos), ms->super.swapped);
+				ufs_put16(block, pos + 4U, (uint16_t)(at - pos), ms->super.swapped);
 				break;
 			}
 
@@ -14925,8 +14925,8 @@ directory_image_insert(
 	}
 
 	/* Writes the new record. */
-	drv_ufs_put32(block, at, (uint32_t)target->i_ino, ms->super.swapped);
-	drv_ufs_put16(block, at + 4U, available, ms->super.swapped);
+	ufs_put32(block, at, (uint32_t)target->i_ino, ms->super.swapped);
+	ufs_put16(block, at + 4U, available, ms->super.swapped);
 	block[at + 6U] = dir_type(target->i_type);
 	block[at + 7U] = (uint8_t)name->cn_namelen;
 	kern_memcpy(block + at + 8U, name->cn_nameptr, name->cn_namelen);
@@ -15330,8 +15330,8 @@ directory_image_change(
 			return error;
 
 		/* The inode number, the record length and the name length. */
-		number = drv_ufs_get32(block, pos, ms->super.swapped);
-		reclen = drv_ufs_get16(block, pos + 4U, ms->super.swapped);
+		number = ufs_get32(block, pos, ms->super.swapped);
+		reclen = ufs_get16(block, pos + 4U, ms->super.swapped);
 		namesize = block[pos + 7U];
 
 		/* Compares the record name only when it could possibly match. */
@@ -15360,14 +15360,14 @@ directory_image_change(
 
 	/* Replaces the reference, or joins the removed record to its predecessor. */
 	if (replacement != 0) {
-		drv_ufs_put32(block, found, replacement, ms->super.swapped);
+		ufs_put32(block, found, replacement, ms->super.swapped);
 		block[found + 6U] = type;
 	} else if (prior != UINT32_MAX && prior / UFS_DIRBLKSIZ == found / UFS_DIRBLKSIZ) {
-		reclen = drv_ufs_get16(block, found + 4U, ms->super.swapped);
-		reclen += drv_ufs_get16(block, prior + 4U, ms->super.swapped);
-		drv_ufs_put16(block, prior + 4U, reclen, ms->super.swapped);
+		reclen = ufs_get16(block, found + 4U, ms->super.swapped);
+		reclen += ufs_get16(block, prior + 4U, ms->super.swapped);
+		ufs_put16(block, prior + 4U, reclen, ms->super.swapped);
 	} else {
-		drv_ufs_put32(block, found, 0, ms->super.swapped);
+		ufs_put32(block, found, 0, ms->super.swapped);
 	}
 
 	/* Every changed byte stays private until the group commits. */
@@ -17806,7 +17806,7 @@ extattr_load(
 		if (ui->extattr_size - offset < UFS_EXTATTR_HEADER_SIZE)
 			goto invalid;
 
-		record = drv_ufs_get32(area, offset, ms->super.swapped);
+		record = ufs_get32(area, offset, ms->super.swapped);
 		padding = area[offset + 5U];
 		name_length = area[offset + 6U];
 
@@ -17875,7 +17875,7 @@ extattr_find(
 
 	/* Walks the records of the area looking for the name. */
 	while (offset < area_length) {
-		record = drv_ufs_get32(area, offset, ms->super.swapped);
+		record = ufs_get32(area, offset, ms->super.swapped);
 		disk_name_length = area[offset + 6U];
 		base = extattr_align(UFS_EXTATTR_HEADER_SIZE + disk_name_length);
 
@@ -18333,7 +18333,7 @@ ufs_setxattr(
 	if (at != 0)
 		kern_memcpy(updated, area, at);
 
-	drv_ufs_put32(updated, at, (uint32_t)new_record, ms->super.swapped);
+	ufs_put32(updated, at, (uint32_t)new_record, ms->super.swapped);
 	updated[at + 4U] = name_space;
 	updated[at + 5U] = (uint8_t)padding;
 	updated[at + 6U] = (uint8_t)stored_length;
@@ -18401,7 +18401,7 @@ ufs_listxattr(
 
 	/* Walks the records of the area. */
 	while (offset < area_length) {
-		record = drv_ufs_get32(area, offset, ms->super.swapped);
+		record = ufs_get32(area, offset, ms->super.swapped);
 		ns = area[offset + 4U];
 		nlen = area[offset + 6U];
 
@@ -18943,8 +18943,8 @@ retire_inode_locked(
 	if (!used)
 		return EIO;
 
-	free_inodes = drv_ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
-	directories = drv_ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
+	free_inodes = ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
+	directories = ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
 
 	/* A directory also comes off the count its group keeps. */
 	is_directory = inode->i_type == INODE_DIR;
@@ -18982,17 +18982,17 @@ retire_inode_locked(
 	 * kind.
 	 */
 	bit_clear(group->cg + ms->cg_iusedoff, local);
-	drv_ufs_put32(group->cg, UFS_CG_NIFREE, free_inodes + 1U,
-		      ms->super.swapped);
-	drv_ufs_put64(group->summaries, UFS_FS_CSTOTAL_NIFREE,
-		      ms->super.cstotal_nifree + 1U, ms->super.swapped);
+	ufs_put32(group->cg, UFS_CG_NIFREE, free_inodes + 1U,
+		  ms->super.swapped);
+	ufs_put64(group->summaries, UFS_FS_CSTOTAL_NIFREE,
+		  ms->super.cstotal_nifree + 1U, ms->super.swapped);
 
 	/* Stages the directory count the group keeps. */
 	if (is_directory) {
-		drv_ufs_put32(group->cg, UFS_CG_NDIR, directories - 1U,
-			      ms->super.swapped);
-		drv_ufs_put64(group->summaries, UFS_FS_CSTOTAL_NDIR,
-			      ms->super.cstotal_ndir - 1U, ms->super.swapped);
+		ufs_put32(group->cg, UFS_CG_NDIR, directories - 1U,
+			  ms->super.swapped);
+		ufs_put64(group->summaries, UFS_FS_CSTOTAL_NDIR,
+			  ms->super.cstotal_ndir - 1U, ms->super.swapped);
 	}
 
 	/* Names the group counts, the summaries and the inode block. */
@@ -19667,7 +19667,7 @@ sync_tree(
 		}
 
 		/* Takes the entry and the blocks it reaches. */
-		child = drv_ufs_get64(sector, (size_t)(index % per_sector) * 8U, super->swapped);
+		child = ufs_get64(sector, (size_t)(index % per_sector) * 8U, super->swapped);
 		used = blocks;
 		if (used > span)
 			used = span;
@@ -19830,8 +19830,8 @@ ufs_read_super(
 				   UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
 	if (error == 0) {
 		disk_sectors = ufs_disk_sectors(disk);
-		error = drv_ufs_super_decode(buffer, UFS_SBLOCK_SIZE,
-					     disk_sectors, super);
+		error = ufs_super_decode(buffer, UFS_SBLOCK_SIZE,
+					 disk_sectors, super);
 	}
 
 	/* A fragment smaller than the disk's block was not written on it. */
@@ -20040,14 +20040,14 @@ ufs_quota_rebuild(
 				(index % ms->super.inopb) * UFS_DINODE_SIZE;
 
 			/* Validates the selected mode. */
-			mode = drv_ufs_get16(raw, UFS_DI_MODE,
-					     ms->super.swapped);
+			mode = ufs_get16(raw, UFS_DI_MODE,
+					 ms->super.swapped);
 			if (mode == 0)
 				continue;
 
 			/* Reads the block count this inode is charged for. */
-			blocks = drv_ufs_get64(raw, UFS_DI_BLOCKS,
-					       ms->super.swapped);
+			blocks = ufs_get64(raw, UFS_DI_BLOCKS,
+					   ms->super.swapped);
 			if (blocks % (ms->super.bsize / UFS_SECTOR_SIZE) != 0) {
 				error = EIO;
 				break;
@@ -20056,10 +20056,10 @@ ufs_quota_rebuild(
 			/* Charges the inode and its blocks to its owner. */
 			error = quota_rebuild_add(
 				&ms->quota,
-				drv_ufs_get32(raw, UFS_DI_UID,
-					      ms->super.swapped),
-				drv_ufs_get32(raw, UFS_DI_GID,
-					      ms->super.swapped),
+				ufs_get32(raw, UFS_DI_UID,
+					  ms->super.swapped),
+				ufs_get32(raw, UFS_DI_GID,
+					  ms->super.swapped),
 				blocks / (ms->super.bsize / UFS_SECTOR_SIZE),
 				1);
 			if (error != 0)
@@ -20164,9 +20164,9 @@ snapshot_disk_submit(
 		error = EROFS;
 	} else {
 		mutex_lock(&ms->snapshot_lock);
-		error = drv_ufs_snapshot_read(&ms->snapshot,
-					      bio->b_mapped_block,
-					      bio->b_block_count, bio->b_data);
+		error = ufs_snapshot_read(&ms->snapshot,
+					  bio->b_mapped_block,
+					  bio->b_block_count, bio->b_data);
 		mutex_unlock(&ms->snapshot_lock);
 	}
 
@@ -20400,9 +20400,9 @@ ufs_write_check_needed(
 	error = observed_disk_read(mountp->m_disk, UFS_SBLOCK_OFFSET / UFS_SECTOR_SIZE,
 				   UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
 	if (error == 0) {
-		flags = drv_ufs_get32(buffer, UFS_FS_FLAGS, ms->super.swapped);
+		flags = ufs_get32(buffer, UFS_FS_FLAGS, ms->super.swapped);
 		flags |= UFS_FS_FLAG_CHECK_NEEDED;
-		drv_ufs_put32(buffer, UFS_FS_FLAGS, flags, ms->super.swapped);
+		ufs_put32(buffer, UFS_FS_FLAGS, flags, ms->super.swapped);
 		error = write_sectors(mountp, UFS_SBLOCK_OFFSET / UFS_SECTOR_SIZE,
 				      UFS_SBLOCK_SIZE / UFS_SECTOR_SIZE, buffer);
 	}
@@ -20475,7 +20475,7 @@ orphan_recover_one(
 	 * the batched journal it is refused below like any inode without a
 	 * type, and so left for fsck (orphan_keep).
 	 */
-	mode = drv_ufs_get16(raw, UFS_DI_MODE, ms->super.swapped);
+	mode = ufs_get16(raw, UFS_DI_MODE, ms->super.swapped);
 	if (mode == 0 && ms->orphan.lenient) {
 		error = orphan_release_untyped(mountp, number, raw);
 
@@ -20662,7 +20662,7 @@ orphan_check_tree(
 
 	/* Checks every block it names, one level down. */
 	for (index = 0; error == 0 && index < ms->super.nindir; index++) {
-		child = drv_ufs_get64(block, (size_t)index * 8U, ms->super.swapped);
+		child = ufs_get64(block, (size_t)index * 8U, ms->super.swapped);
 		error = orphan_check_tree(mountp, number, child, depth - 1U);
 	}
 
@@ -20743,21 +20743,21 @@ orphan_release_untyped(
 
 	/* Asks whether any direct pointer is still set. */
 	for (n = 0; n < UFS_NDADDR; n++) {
-		pointer = drv_ufs_get64(raw, UFS_DI_DB + n * 8U, ms->super.swapped);
+		pointer = ufs_get64(raw, UFS_DI_DB + n * 8U, ms->super.swapped);
 		if (pointer != 0)
 			names_blocks = 1;
 	}
 
 	/* Or any indirect one. */
 	for (n = 0; n < UFS_NIADDR; n++) {
-		pointer = drv_ufs_get64(raw, UFS_DI_IB + n * 8U, ms->super.swapped);
+		pointer = ufs_get64(raw, UFS_DI_IB + n * 8U, ms->super.swapped);
 		if (pointer != 0)
 			names_blocks = 1;
 	}
 
 	/* Or any pointer to an attribute block. */
 	for (n = 0; n < UFS_NXADDR; n++) {
-		pointer = drv_ufs_get64(raw, UFS_DI_EXTB + n * 8U, ms->super.swapped);
+		pointer = ufs_get64(raw, UFS_DI_EXTB + n * 8U, ms->super.swapped);
 		if (pointer != 0)
 			names_blocks = 1;
 	}
@@ -20774,8 +20774,8 @@ orphan_release_untyped(
 	}
 
 	/* Gives the number back without a quota credit. */
-	uid = drv_ufs_get32(raw, UFS_DI_UID, ms->super.swapped);
-	gid = drv_ufs_get32(raw, UFS_DI_GID, ms->super.swapped);
+	uid = ufs_get32(raw, UFS_DI_UID, ms->super.swapped);
+	gid = ufs_get32(raw, UFS_DI_GID, ms->super.swapped);
 	error = release_inode_number(mountp, number, uid, gid, 0);
 
 	/* Reports how the release went. */
@@ -20947,7 +20947,7 @@ orphan_claim_tree(
 	/* Reads the indirect block, and walks every block it names, one level down. */
 	error = read_block(mountp, fragment, block);
 	for (index = 0; error == 0 && index < ms->super.nindir; index++) {
-		child = drv_ufs_get64(block, (size_t)index * 8U, ms->super.swapped);
+		child = ufs_get64(block, (size_t)index * 8U, ms->super.swapped);
 		error = orphan_claim_tree(mountp, child, depth - 1U, claim, names_free, overlaps);
 	}
 
@@ -21390,7 +21390,7 @@ orphan_recount_directories(
 	}
 
 	/* A count that agrees needs nothing written. */
-	recorded = drv_ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
+	recorded = ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
 	if (recorded == counted) {
 		mutex_unlock(&ms->lock);
 
@@ -21414,11 +21414,11 @@ orphan_recount_directories(
 		  counted);
 
 	/* Writes the counted number to the group and the difference to the total. */
-	drv_ufs_put32(ms->cg, UFS_CG_NDIR, counted, ms->super.swapped);
+	ufs_put32(ms->cg, UFS_CG_NDIR, counted, ms->super.swapped);
 	ms->super.cstotal_ndir = old_total - recorded + counted;
 	error = write_cg(mountp);
 	if (error != 0) {
-		drv_ufs_put32(ms->cg, UFS_CG_NDIR, recorded, ms->super.swapped);
+		ufs_put32(ms->cg, UFS_CG_NDIR, recorded, ms->super.swapped);
 		ms->super.cstotal_ndir = old_total;
 		error = write_cg_rollback(mountp, error);
 	}
@@ -21520,8 +21520,8 @@ orphan_scan_locked(
 			raw = scan->block + (index % ms->super.inopb) * UFS_DINODE_SIZE;
 
 			/* The type and link count the stored inode still carries. */
-			mode = drv_ufs_get16(raw, UFS_DI_MODE, ms->super.swapped);
-			links = drv_ufs_get16(raw, UFS_DI_NLINK, ms->super.swapped);
+			mode = ufs_get16(raw, UFS_DI_MODE, ms->super.swapped);
+			links = ufs_get16(raw, UFS_DI_NLINK, ms->super.swapped);
 			is_directory = 0;
 			if (mode_type(mode) == INODE_DIR)
 				is_directory = 1;
@@ -21921,10 +21921,10 @@ ufs_mount_steps(
 		}
 
 		/* Adds this group's counts to the totals being checked. */
-		total_ndir += drv_ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
-		total_nbfree += drv_ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
-		total_nifree += drv_ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
-		total_nffree += drv_ufs_get32(ms->cg, UFS_CG_NFFREE, ms->super.swapped);
+		total_ndir += ufs_get32(ms->cg, UFS_CG_NDIR, ms->super.swapped);
+		total_nbfree += ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
+		total_nifree += ufs_get32(ms->cg, UFS_CG_NIFREE, ms->super.swapped);
+		total_nffree += ufs_get32(ms->cg, UFS_CG_NFFREE, ms->super.swapped);
 	}
 
 	/* Rebuilds the summaries when what was counted disagrees with them. */
@@ -22580,7 +22580,7 @@ ufs_snapshotctl(
 		if (error == 0)
 			error = disk_sync(mountp->m_disk);
 		if (error == 0)
-			error = drv_ufs_snapshot_create(&ms->snapshot);
+			error = ufs_snapshot_create(&ms->snapshot);
 		mutex_unlock(&ms->snapshot_lock);
 		mutex_unlock(&ms->lock);
 		if (error != 0)
@@ -22589,7 +22589,7 @@ ufs_snapshotctl(
 			error = snapshot_disk_publish(ms);
 		if (error != 0 && ms->snapshot.active) {
 			mutex_lock(&ms->snapshot_lock);
-			(void)drv_ufs_snapshot_delete(&ms->snapshot);
+			(void)ufs_snapshot_delete(&ms->snapshot);
 			mutex_unlock(&ms->snapshot_lock);
 		}
 create_finished:
@@ -22611,7 +22611,7 @@ create_finished:
 		if (error != 0)
 			return error;
 		mutex_lock(&ms->snapshot_lock);
-		error = drv_ufs_snapshot_delete(&ms->snapshot);
+		error = ufs_snapshot_delete(&ms->snapshot);
 		mutex_unlock(&ms->snapshot_lock);
 		if (error != 0)
 			(void)snapshot_disk_publish(ms);
@@ -22735,7 +22735,7 @@ ufs_prepare_unmount_revoked(
 	/* A published snapshot retains independent ownership of this volume. */
 	if (ms->snapshot_disk != NULL)
 		return EBUSY;
-	if (drv_ufs_journal_views_busy(&ms->journal))
+	if (ufs_journal_views_busy(&ms->journal))
 		return EBUSY;
 
 	/* The caller still owns all namespace, inode and cache preparation. */
@@ -22756,7 +22756,7 @@ ufs_commit_unmount_revoked(
 
 	/* This is local disposal, not an on-disk read-only or clean transition. */
 	ms = state(mountp);
-	drv_ufs_journal_views_close(&ms->journal);
+	ufs_journal_views_close(&ms->journal);
 	__atomic_store_n(&ms->writable, 0, __ATOMIC_RELEASE);
 }
 
@@ -23416,7 +23416,7 @@ journal_replay(
 		 * Retired readers still own the old bytes even after its slot
 		 * was cleared.
 		 */
-		busy = drv_ufs_journal_views_busy(journal);
+		busy = ufs_journal_views_busy(journal);
 		if (busy)
 			return EBUSY;
 
@@ -24640,7 +24640,7 @@ j3_group_held_back(
 		return 0;
 
 	/* Every free block held back: the group is passed over. */
-	free_blocks = drv_ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
+	free_blocks = ufs_get32(ms->cg, UFS_CG_NBFREE, ms->super.swapped);
 	if (free_blocks > pending)
 		return 0;
 	mutex_lock(&ms->j3.lock);

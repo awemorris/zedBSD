@@ -519,7 +519,7 @@ console_input_subscriber(
  * Clears the ownership record the host tests inspect.
  */
 void
-drv_console_input_ownership_test_reset(
+console_input_ownership_test_reset(
 	void)
 {
 	spin_init(&input_lock, LOCK_RANK_DEVICE, "console input test");
@@ -532,7 +532,7 @@ drv_console_input_ownership_test_reset(
  * Publishes one ownership change for those tests.
  */
 void
-drv_console_input_ownership_test_publish(
+console_input_ownership_test_publish(
 	const struct input_report *report)
 {
 	console_input_subscriber(NULL, report);
@@ -542,7 +542,7 @@ drv_console_input_ownership_test_publish(
  * Takes one recorded change back off for those tests.
  */
 int
-drv_console_input_ownership_test_pop(
+console_input_ownership_test_pop(
 	uint32_t *translated,
 	unsigned *device_id,
 	unsigned *repeat)
@@ -581,7 +581,7 @@ drv_console_input_ownership_test_pop(
  * Reports the recorded state to those tests.
  */
 int
-drv_console_input_ownership_test_state(
+console_input_ownership_test_state(
 	struct input_device *device,
 	unsigned code,
 	unsigned *caps,
@@ -1042,7 +1042,7 @@ static const struct cdev_ops console_ops = {
  * Publishes the console and its terminals as devices.
  */
 int
-drv_console_device_register(
+console_device_register(
 	void)
 {
 	unsigned i_index_for;

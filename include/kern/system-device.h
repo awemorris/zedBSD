@@ -13,7 +13,7 @@
 #define KERN_KERN_SYSTEM_DEVICE_H
 
 int
-drv_system_device_register(void);
+system_device_register(void);
 
 /* Common thread-context boundary for every orderly halt or reboot path. */
 int
