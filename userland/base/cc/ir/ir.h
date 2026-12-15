@@ -361,9 +361,11 @@ struct ir_omp_copy {
  *     IR_NONE.  om_region_begin stores IR_NONE in them as the mark of an
  *     open region and om_region_end fills them; om_region_begin finds the
  *     parent as the innermost region still open.
- *  11. The ranges are sound: block_begin < block_end <= the block count,
- *     slot_begin <= slot_end <= the slot count, vreg_begin <= vreg_end <=
- *     the register count.
+ *  11. The ranges are sound: block_begin < block_end < the block count
+ *     (block_end is the exit block, so it exists), slot_begin <= slot_end
+ *     <= the slot count, 1 <= vreg_begin <= vreg_end <= vreg_count + 1
+ *     (registers are 1 .. vreg_count; the begin and the end are each the
+ *     number the next register gets, vreg_count + 1 when it is recorded).
  *
  * When outlining moves a region's description into the child function,
  * the copies vector moves with it: the child's description owns it, and

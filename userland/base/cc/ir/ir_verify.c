@@ -13,6 +13,13 @@
  * there is no location, and checking goes on so that one run lists every
  * problem.
  *
+ * The OpenMP regions a function holds before outlining have their own
+ * rules, named O1 to O11 after the numbered rules in ir.h (O8 is checked by
+ * the optimizer, the lowering, the back ends and the interpreter at their
+ * entry, not here).  A region whose ranges are not sound (O10, O11) is
+ * reported and left out of every other region check, so that no check
+ * indexes a table by a number that may be outside it.
+ *
  * The checks are written against the operation table of the IR: which
  * operands an operation reads, which type each must have, and which type
  * the result register must have.  A checking function returns how many
@@ -55,6 +62,17 @@ static int verify_params(const struct ir_func *func, struct zc_diag *diag);
 static enum ir_type vreg_type_of(const struct ir_func *func, ir_vreg vreg);
 static unsigned order_rank(enum ir_memory_order order);
 static const char *func_name(const struct ir_module *module, const struct ir_func *func);
+static int verify_regions(const struct ir_func *func, struct zc_diag *diag);
+static int verify_region_sound(const struct ir_func *func, const struct ir_omp_region *region, uint32_t number, struct zc_diag *diag, unsigned char *sound);
+static int verify_region_flow(const struct ir_func *func, const struct ir_omp_region *region, uint32_t number, struct zc_diag *diag);
+static int verify_region_uses(const struct ir_func *func, const struct ir_omp_region *region, uint32_t number, struct zc_diag *diag);
+static int verify_region_values(const struct ir_func *func, const struct ir_omp_region *region, uint32_t number, struct zc_diag *diag);
+static int verify_region_value(const struct ir_func *func, const struct ir_omp_region *region, uint32_t number, const char *name, const struct ir_operand *operand, int is_condition, struct zc_diag *diag);
+static int verify_region_nesting(const struct ir_func *func, const unsigned char *sound, uint32_t number, struct zc_diag *diag);
+static int regions_fit(const struct ir_omp_region *first, const struct ir_omp_region *second);
+static int ranges_meet(uint32_t first_begin, uint32_t first_end, uint32_t second_begin, uint32_t second_end);
+static int terminator_target(const struct ir_inst *inst, unsigned index, uint32_t *target);
+static int in_range(uint32_t value, uint32_t begin, uint32_t end);
 
 /*
  * Checks every function and object of the module against the IR rules.
@@ -1239,6 +1257,10 @@ verify_func_body(
 	problems += verify_defined_somewhere(func, diag);
 	problems += verify_slot_uses(func, diag);
 
+	/* O1 to O11: the OpenMP regions the function holds, if any. */
+	if (func->omp_regions.count > 0)
+		problems += verify_regions(func, diag);
+
 	/* Reports how many rules the function breaks. */
 	return problems;
 }
@@ -1812,4 +1834,579 @@ func_name(
 
 	/* Succeeded: the symbol's name. */
 	return ir_symbol_at(module, func->symbol)->name;
+}
+
+/* Checks the OpenMP regions of a function (O1 to O7 and O9 to O11), in the order they were made. */
+static int
+verify_regions(
+	const struct ir_func *func,
+	struct zc_diag *diag)
+{
+	const struct ir_omp_region *region;
+	unsigned char *sound;
+	size_t count;
+	size_t index;
+	int problems;
+
+	problems = 0;
+	count = func->omp_regions.count;
+	sound = zc_xcalloc(count, 1);
+
+	/* O10 and O11 first: a region that is not closed or not sound is left out of every other check. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		region = zc_vec_at(&func->omp_regions, index);
+		problems += verify_region_sound(func, region, (uint32_t)index, diag, &sound[index]);
+	}
+
+	/* The other rules, of each region that is sound. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		if (!sound[index])
+			continue;
+
+		region = zc_vec_at(&func->omp_regions, index);
+		problems += verify_region_flow(func, region, (uint32_t)index, diag);
+		problems += verify_region_uses(func, region, (uint32_t)index, diag);
+		problems += verify_region_values(func, region, (uint32_t)index, diag);
+		problems += verify_region_nesting(func, sound, (uint32_t)index, diag);
+	}
+
+	free(sound);
+
+	/* Reports how many rules the regions break. */
+	return problems;
+}
+
+/* O10 and O11: the region is closed and its kind, flags and ranges are sound; sets *sound to 1 when nothing is wrong. */
+static int
+verify_region_sound(
+	const struct ir_func *func,
+	const struct ir_omp_region *region,
+	uint32_t number,
+	struct zc_diag *diag,
+	unsigned char *sound)
+{
+	int problems;
+
+	problems = 0;
+
+	/* O10: a region that om_region_end did not reach still has IR_NONE in an end. */
+	if (region->block_end == IR_NONE || region->slot_end == IR_NONE || region->vreg_end == IR_NONE) {
+		report_format(diag, NULL, "O10", "region r%lu is not closed", (unsigned long)number);
+		problems++;
+	}
+
+	/* O11: the block range, with the exit block (block_end) existing. */
+	if (region->block_end != IR_NONE && !(region->block_begin < region->block_end && (size_t)region->block_end < func->blocks.count)) {
+		report_format(diag, NULL, "O11", "region r%lu: the block range is not sound", (unsigned long)number);
+		problems++;
+	}
+
+	/* O11: the slot range. */
+	if (region->slot_end != IR_NONE && !(region->slot_begin <= region->slot_end && (size_t)region->slot_end <= func->slots.count)) {
+		report_format(diag, NULL, "O11", "region r%lu: the slot range is not sound", (unsigned long)number);
+		problems++;
+	}
+
+	/* O11: the register range; registers are 1 to vreg_count and the end is the number the next register gets. */
+	if (region->vreg_end != IR_NONE && !(region->vreg_begin >= 1 && region->vreg_begin <= region->vreg_end && (uint64_t)region->vreg_end <= (uint64_t)func->vreg_count + 1)) {
+		report_format(diag, NULL, "O11", "region r%lu: the register range is not sound", (unsigned long)number);
+		problems++;
+	}
+
+	/* O11: a kind the IR knows. */
+	if (region->kind != IR_OMP_PARALLEL && region->kind != IR_OMP_TASK) {
+		report_format(diag, NULL, "O11", "region r%lu: unknown kind %lu", (unsigned long)number, (unsigned long)region->kind);
+		problems++;
+	}
+
+	/* O11: the low byte of the flags belongs to the runtime's fork flags. */
+	if ((region->flags & 0xffU) != 0) {
+		report_format(diag, NULL, "O11", "region r%lu: flags 0x%lx use the low byte", (unsigned long)number, (unsigned long)region->flags);
+		problems++;
+	}
+
+	/* O11: only a task copies values into a context. */
+	if (region->kind == IR_OMP_PARALLEL && region->copies.count != 0) {
+		report_format(diag, NULL, "O11", "region r%lu: a parallel region has copies", (unsigned long)number);
+		problems++;
+	}
+
+	/* A region with any problem here is left out of the other checks. */
+	*sound = (unsigned char)(problems == 0);
+
+	/* Reports how many rules the region breaks. */
+	return problems;
+}
+
+/* O1 and O2: where the terminators of the blocks inside and outside the range jump. */
+static int
+verify_region_flow(
+	const struct ir_func *func,
+	const struct ir_omp_region *region,
+	uint32_t number,
+	struct zc_diag *diag)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t target;
+	unsigned index;
+	size_t block_number;
+	uint32_t count;
+	int inside;
+	int out_reported;
+	int in_reported;
+	int problems;
+
+	problems = 0;
+	out_reported = 0;
+	in_reported = 0;
+
+	/* Looks at the terminator of every block of the function. */
+	for (block_number = 0;
+	     block_number < func->blocks.count;
+	     block_number++) {
+		block = ir_block_at(func, (uint32_t)block_number);
+		count = ir_inst_count(block);
+		if (count == 0)
+			continue;
+
+		inst = ir_inst_at(block, count - 1);
+		if (!ir_op_is_terminator(inst->op))
+			continue;
+
+		inside = in_range((uint32_t)block_number, region->block_begin, region->block_end);
+		for (index = 0;
+		     terminator_target(inst, index, &target);
+		     index++) {
+			/* O1: a jump from inside goes inside or to the exit block, only compared by number. */
+			if (inside && !out_reported && !in_range(target, region->block_begin, region->block_end) && target != region->block_end) {
+				report_format(diag, &inst->loc, "O1", "region r%lu: block b%lu jumps out of the region to b%lu", (unsigned long)number, (unsigned long)block_number, (unsigned long)target);
+				out_reported = 1;
+				problems++;
+			}
+
+			/* O2: a jump from outside enters only at the first block. */
+			if (!inside && !in_reported && in_range(target, region->block_begin, region->block_end) && target != region->block_begin) {
+				report_format(diag, &inst->loc, "O2", "region r%lu: block b%lu jumps into the middle of the region at b%lu", (unsigned long)number, (unsigned long)block_number, (unsigned long)target);
+				in_reported = 1;
+				problems++;
+			}
+		}
+	}
+
+	/* Reports how many rules the jumps break. */
+	return problems;
+}
+
+/* O3, O4, O5 and O9: the slots, registers and instructions of the blocks inside and outside the range. */
+static int
+verify_region_uses(
+	const struct ir_func *func,
+	const struct ir_omp_region *region,
+	uint32_t number,
+	struct zc_diag *diag)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	const struct ir_operand *operand;
+	const struct ir_param *param;
+	size_t block_number;
+	size_t param_number;
+	uint32_t inst_number;
+	unsigned operand_count;
+	unsigned operand_number;
+	ir_vreg found;
+	int inside;
+	int slot_reported;
+	int vreg_reported;
+	int assigned_reported;
+	int vastart_reported;
+	int return_reported;
+	int problems;
+
+	problems = 0;
+	slot_reported = 0;
+	vreg_reported = 0;
+	assigned_reported = 0;
+	vastart_reported = 0;
+	return_reported = 0;
+
+	/* Looks at every instruction of every block. */
+	for (block_number = 0;
+	     block_number < func->blocks.count;
+	     block_number++) {
+		block = ir_block_at(func, (uint32_t)block_number);
+		inside = in_range((uint32_t)block_number, region->block_begin, region->block_end);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+
+			/* Inside: the registers made there, no va_start, no return. */
+			if (inside) {
+				if (inst->result != 0 && !in_range(inst->result, region->vreg_begin, region->vreg_end) && !assigned_reported) {
+					report_format(diag, &inst->loc, "O4", "region r%lu: register v%lu made outside the region is assigned inside it", (unsigned long)number, (unsigned long)inst->result);
+					assigned_reported = 1;
+					problems++;
+				}
+
+				if (inst->op == IR_VASTART && !vastart_reported) {
+					report_format(diag, &inst->loc, "O5", "region r%lu: va_start inside the region", (unsigned long)number);
+					vastart_reported = 1;
+					problems++;
+				}
+
+				if (inst->op == IR_RET && !return_reported) {
+					report_format(diag, &inst->loc, "O9", "region r%lu: return inside the region", (unsigned long)number);
+					return_reported = 1;
+					problems++;
+				}
+
+				continue;
+			}
+
+			/* Outside (the exit block included): neither the region's slots nor its registers. */
+			if (inst->op == IR_SLOTADDR && in_range(inst->slot, region->slot_begin, region->slot_end) && !slot_reported) {
+				report_format(diag, &inst->loc, "O3", "region r%lu: slot s%lu is used outside the region", (unsigned long)number, (unsigned long)inst->slot);
+				slot_reported = 1;
+				problems++;
+			}
+
+			/* The result and every operand position that holds a register. */
+			found = 0;
+			if (in_range(inst->result, region->vreg_begin, region->vreg_end))
+				found = inst->result;
+
+			operand_count = ir_inst_operand_count(inst);
+			for (operand_number = 0;
+			     operand_number < operand_count && found == 0;
+			     operand_number++) {
+				/* Reads the operand only; it is not changed. */
+				operand = ir_inst_operand_at((struct ir_inst *)inst, operand_number);
+				if (operand->kind == IR_OPD_VREG && in_range(operand->u.vreg, region->vreg_begin, region->vreg_end))
+					found = operand->u.vreg;
+			}
+
+			if (found != 0 && !vreg_reported) {
+				report_format(diag, &inst->loc, "O3", "region r%lu: register v%lu is used outside the region", (unsigned long)number, (unsigned long)found);
+				vreg_reported = 1;
+				problems++;
+			}
+		}
+	}
+
+	/* The parameters are made at the function's entry, so one inside the range is always wrong. */
+	for (param_number = 0;
+	     param_number < func->params.count;
+	     param_number++) {
+		param = zc_vec_at(&func->params, param_number);
+		if (param->type == IR_BLK) {
+			if (in_range(param->slot, region->slot_begin, region->slot_end) && !slot_reported) {
+				report_format(diag, NULL, "O3", "region r%lu: slot s%lu is used outside the region", (unsigned long)number, (unsigned long)param->slot);
+				slot_reported = 1;
+				problems++;
+			}
+		} else if (in_range(param->vreg, region->vreg_begin, region->vreg_end) && !vreg_reported) {
+			report_format(diag, NULL, "O3", "region r%lu: register v%lu is used outside the region", (unsigned long)number, (unsigned long)param->vreg);
+			vreg_reported = 1;
+			problems++;
+		}
+	}
+
+	/* Reports how many rules the uses break. */
+	return problems;
+}
+
+/* O7: the clause operands of the region are values made outside it. */
+static int
+verify_region_values(
+	const struct ir_func *func,
+	const struct ir_omp_region *region,
+	uint32_t number,
+	struct zc_diag *diag)
+{
+	int problems;
+
+	/* The thread count and the condition of every region. */
+	problems = 0;
+	problems += verify_region_value(func, region, number, "num_threads", &region->num_threads, 0, diag);
+	problems += verify_region_value(func, region, number, "if_value", &region->if_value, 1, diag);
+
+	/* A task also has a priority and a final condition. */
+	if (region->kind == IR_OMP_TASK) {
+		problems += verify_region_value(func, region, number, "priority", &region->priority, 0, diag);
+		problems += verify_region_value(func, region, number, "final_value", &region->final_value, 0, diag);
+	}
+
+	/* Reports how many operands are wrong. */
+	return problems;
+}
+
+/* O7 for one operand: none, an immediate (0 or 1 for a condition) or an i32 register made outside; reports at most one problem. */
+static int
+verify_region_value(
+	const struct ir_func *func,
+	const struct ir_omp_region *region,
+	uint32_t number,
+	const char *name,
+	const struct ir_operand *operand,
+	int is_condition,
+	struct zc_diag *diag)
+{
+	/* No clause is fine. */
+	if (operand->kind == IR_OPD_NONE)
+		return 0;
+
+	/* An immediate; a condition is 0 or 1. */
+	if (operand->kind == IR_OPD_IMM) {
+		if (is_condition && operand->u.imm > 1) {
+			report_format(diag, NULL, "O7", "region r%lu: %s is not 0 or 1", (unsigned long)number, name);
+			return 1;
+		}
+
+		return 0;
+	}
+
+	/* A register: i32, and made outside the range. */
+	if (operand->kind == IR_OPD_VREG) {
+		if (vreg_type_of(func, operand->u.vreg) != IR_I32) {
+			report_format(diag, NULL, "O7", "region r%lu: %s is not an i32 register", (unsigned long)number, name);
+			return 1;
+		}
+
+		if (in_range(operand->u.vreg, region->vreg_begin, region->vreg_end)) {
+			report_format(diag, NULL, "O7", "region r%lu: %s is made inside the region", (unsigned long)number, name);
+			return 1;
+		}
+
+		return 0;
+	}
+
+	/* Any other kind of operand has no meaning here. */
+	report_format(diag, NULL, "O7", "region r%lu: %s is not a register, an immediate or none", (unsigned long)number, name);
+	return 1;
+}
+
+/* O6: the region against the sound regions made before it, and its parent against the nesting. */
+static int
+verify_region_nesting(
+	const struct ir_func *func,
+	const unsigned char *sound,
+	uint32_t number,
+	struct zc_diag *diag)
+{
+	const struct ir_omp_region *region;
+	const struct ir_omp_region *other;
+	size_t count;
+	size_t index;
+	uint32_t best;
+	uint32_t best_width;
+	uint32_t width;
+	char parent_name[16];
+	char best_name[16];
+	int problems;
+
+	problems = 0;
+	count = func->omp_regions.count;
+	region = zc_vec_at(&func->omp_regions, number);
+
+	/* Siblings do not overlap and nested regions lie inside their parent: each pair once, at the later region. */
+	for (index = 0;
+	     index < number;
+	     index++) {
+		if (!sound[index])
+			continue;
+
+		other = zc_vec_at(&func->omp_regions, index);
+		if (!regions_fit(other, region)) {
+			report_format(diag, NULL, "O6", "region r%lu overlaps region r%lu", (unsigned long)number, (unsigned long)index);
+			problems++;
+		}
+	}
+
+	/* A parent that is no region of the function is reported and not compared. */
+	if (region->parent != IR_NONE && (region->parent >= count || region->parent == number)) {
+		report_format(diag, NULL, "O6", "region r%lu: parent r%lu is not a region of the function", (unsigned long)number, (unsigned long)region->parent);
+		return problems + 1;
+	}
+
+	/* A parent that is not sound was reported on its own. */
+	if (region->parent != IR_NONE && !sound[region->parent])
+		return problems;
+
+	/* The innermost sound region whose extent (exit block included) holds this one's. */
+	best = IR_NONE;
+	best_width = 0;
+	for (index = 0;
+	     index < count;
+	     index++) {
+		if (index == number || !sound[index])
+			continue;
+
+		other = zc_vec_at(&func->omp_regions, index);
+		if (!(other->block_begin < region->block_begin && region->block_end < other->block_end))
+			continue;
+
+		width = other->block_end - other->block_begin;
+		if (best == IR_NONE || width < best_width) {
+			best = (uint32_t)index;
+			best_width = width;
+		}
+	}
+
+	/* The recorded parent must be that region, or none when there is none. */
+	if (region->parent != best) {
+		if (region->parent == IR_NONE)
+			snprintf(parent_name, sizeof(parent_name), "none");
+		else
+			snprintf(parent_name, sizeof(parent_name), "r%lu", (unsigned long)region->parent);
+
+		if (best == IR_NONE)
+			snprintf(best_name, sizeof(best_name), "none");
+		else
+			snprintf(best_name, sizeof(best_name), "r%lu", (unsigned long)best);
+
+		report_format(diag, NULL, "O6", "region r%lu: parent is %s but the innermost enclosing region is %s", (unsigned long)number, parent_name, best_name);
+		problems++;
+	}
+
+	/* Reports how many rules the nesting breaks. */
+	return problems;
+}
+
+/* Tells whether two regions are apart or nested: extents with the exit block, and the slots and registers follow the same shape. */
+static int
+regions_fit(
+	const struct ir_omp_region *first,
+	const struct ir_omp_region *second)
+{
+	/* Apart: no block in common, so no slot or register in common either. */
+	if (first->block_end < second->block_begin || second->block_end < first->block_begin) {
+		if (ranges_meet(first->slot_begin, first->slot_end, second->slot_begin, second->slot_end))
+			return 0;
+
+		if (ranges_meet(first->vreg_begin, first->vreg_end, second->vreg_begin, second->vreg_end))
+			return 0;
+
+		return 1;
+	}
+
+	/* The second inside the first: its slots and registers are the first's too. */
+	if (first->block_begin < second->block_begin && second->block_end < first->block_end) {
+		if (first->slot_begin <= second->slot_begin && second->slot_end <= first->slot_end && first->vreg_begin <= second->vreg_begin && second->vreg_end <= first->vreg_end)
+			return 1;
+
+		return 0;
+	}
+
+	/* The first inside the second. */
+	if (second->block_begin < first->block_begin && first->block_end < second->block_end) {
+		if (second->slot_begin <= first->slot_begin && first->slot_end <= second->slot_end && second->vreg_begin <= first->vreg_begin && first->vreg_end <= second->vreg_end)
+			return 1;
+
+		return 0;
+	}
+
+	/* Anything else overlaps. */
+	return 0;
+}
+
+/* Tells whether two half-open ranges have a number in common. */
+static int
+ranges_meet(
+	uint32_t first_begin,
+	uint32_t first_end,
+	uint32_t second_begin,
+	uint32_t second_end)
+{
+	/* An empty range holds nothing. */
+	if (first_begin >= first_end || second_begin >= second_end)
+		return 0;
+
+	/* Each begins before the other ends. */
+	if (first_begin < second_end && second_begin < first_end)
+		return 1;
+
+	return 0;
+}
+
+/*
+ * Finds the index'th block a terminator jumps to: the block operands in
+ * order, or for a switch the cases and then the default.  Returns 0 when
+ * there is none.
+ *
+ * A switch without a table (reported by V14) jumps nowhere here; the numbers
+ * are not checked against the function's blocks.
+ */
+static int
+terminator_target(
+	const struct ir_inst *inst,
+	unsigned index,
+	uint32_t *target)
+{
+	const struct ir_operand *operand;
+	unsigned operand_count;
+	unsigned operand_number;
+	unsigned seen;
+
+	/* An instruction that is not a terminator jumps nowhere. */
+	if (!ir_op_is_terminator(inst->op))
+		return 0;
+
+	/* A switch: the table's cases in order, then the default. */
+	if (inst->op == IR_SWITCH) {
+		if (inst->switch_table == NULL)
+			return 0;
+
+		if (index < inst->switch_table->case_count) {
+			*target = inst->switch_table->cases[index].block;
+			return 1;
+		}
+
+		if (index == inst->switch_table->case_count) {
+			*target = inst->switch_table->default_block;
+			return 1;
+		}
+
+		return 0;
+	}
+
+	/* Any other terminator: the operands that name a block. */
+	seen = 0;
+	operand_count = ir_inst_operand_count(inst);
+	for (operand_number = 0;
+	     operand_number < operand_count;
+	     operand_number++) {
+		/* Reads the operand only; it is not changed. */
+		operand = ir_inst_operand_at((struct ir_inst *)inst, operand_number);
+		if (operand->kind != IR_OPD_BLOCK)
+			continue;
+
+		if (seen == index) {
+			*target = operand->u.block;
+			return 1;
+		}
+
+		seen++;
+	}
+
+	return 0;
+}
+
+/* Tells whether value is in [begin, end). */
+static int
+in_range(
+	uint32_t value,
+	uint32_t begin,
+	uint32_t end)
+{
+	/* A half-open range. */
+	if (value >= begin && value < end)
+		return 1;
+
+	return 0;
 }
