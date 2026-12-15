@@ -17,7 +17,7 @@
  * states are enabled, the wake lock is on and nobody holds anything.
  *
  * Build and run from the top of the tree (plan/ws295/tests/
- * run-xe-power-test.sh also builds it with the address, undefined and
+ * run-xe-dc-off-test.sh also builds it with the address, undefined and
  * thread sanitizers and runs the mutations):
  *
  *   cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -DHAL_ARCH_AMD64 \
