@@ -28,6 +28,7 @@
 #include <stdint.h>
 
 struct xe_de;
+struct xe_device;
 struct xe_port;
 
 /* What drives a Type-C port. */
@@ -107,6 +108,29 @@ drv_xe_tc_disconnect(
 unsigned
 drv_xe_tc_owned_lanes(
 	const struct xe_tc *tc);
+
+/*
+ * ==== The sleep (the external outputs are dark) ====
+ */
+
+/*
+ * Lets every external Type-C port go for a sleep: a port still connected
+ * is disconnected (drv_xe_tc_disconnect(): the ownership given back, the
+ * TCSS power and the PICA's well let go).  Precondition: no external
+ * output is lit.  Without outputs nothing is done.  May sleep.
+ */
+void
+drv_xe_tc_sleep(
+	struct xe_device *device);
+
+/*
+ * Reads every external Type-C port's mode again after a sleep from its
+ * live status (ports.h), without connecting it: a port is connected when
+ * an output on it is lit.  Without outputs nothing is done.  May sleep.
+ */
+void
+drv_xe_tc_wake(
+	struct xe_device *device);
 
 /*
  * ==== The arithmetic (host-tested) ====

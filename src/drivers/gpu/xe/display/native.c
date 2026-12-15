@@ -5118,3 +5118,163 @@ xe_direct_slot_free(
 	slot->tile4 = 0;
 	kern_memset(&slot->dpt, 0, sizeof(slot->dpt));
 }
+
+/*
+ * ==== The sleep and the panel's power (native.h) ====
+ */
+
+/* Reports whether a family of the display's entries is held. */
+int
+drv_xe_display_held(
+	const struct xe_device *device,
+	unsigned bit)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(bit);
+
+	/* XXX unimplemented. */
+	return 0;
+}
+
+/* Reports whether the panel is lit. */
+int
+drv_xe_native_lit(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return 1;
+}
+
+/* Turns the panel off as a cold power off. */
+int
+drv_xe_native_light_off_cold(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Turns the panel on from cold. */
+int
+drv_xe_native_light_cold(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Sets or clears the panel's BLC enable. */
+void
+drv_xe_native_pps_light(
+	struct xe_device *device,
+	int on)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(on);
+
+	/* XXX unimplemented. */
+}
+
+/* Waits for the source OUI's 30 ms. */
+void
+drv_xe_native_oui_wait(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Rests the panel for a system sleep. */
+void
+drv_xe_native_sleep(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Wakes the panel after a system sleep. */
+int
+drv_xe_native_wake(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Changes the panel's power for the display power request. */
+int
+drv_xe_native_power(
+	struct xe_device *device,
+	unsigned state)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(state);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Reports whether the device may enter a system sleep for its display. */
+int
+drv_xe_native_sleep_allowed(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Powers the display core down for a system sleep. */
+int
+drv_xe_native_core_down(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Powers the display core up. */
+int
+drv_xe_native_core_up(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Lowers the power demand for the runtime sleep. */
+void
+drv_xe_native_demand_lower(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Puts the power demand back after the runtime sleep. */
+int
+drv_xe_native_demand_restore(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}

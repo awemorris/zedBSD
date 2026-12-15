@@ -771,3 +771,27 @@ xe_recovery_copy(
 	/* Succeeded: the piece is copied. */
 	return 0;
 }
+
+/*
+ * ==== The sleep ====
+ */
+
+/* Keeps the recovery thread from starting a GT reset. */
+void
+drv_xe_recovery_hold(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Ends the hold of the recovery. */
+void
+drv_xe_recovery_release(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}

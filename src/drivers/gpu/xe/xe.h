@@ -30,6 +30,7 @@
 #include "memory.h"
 #include "mmio.h"
 #include "platform.h"
+#include "rpm.h"
 #include <drivers/generic/dma.h>
 #include <drivers/pci/pci.h>
 #include <kern/lock.h>
@@ -177,6 +178,27 @@ struct xe_memory {
 	unsigned ggtt_mapped;
 	struct mutex ggtt_lock;
 	struct xe_range_set ggtt;
+
+	/*
+	 * What every used range of the GGTT maps (memory.h's binding
+	 * records), which drv_xe_ggtt_restore() writes back after the table
+	 * was lost.  Under the GGTT lock.
+	 */
+	struct xe_ggtt_binding *ggtt_bindings;
+
+	/*
+	 * Nonzero from drv_xe_ggtt_park() to drv_xe_ggtt_restore(): a bind
+	 * or an unbind changes the ranges and the records only, and writes
+	 * no entry and makes no invalidation.  Under the GGTT lock.
+	 */
+	unsigned ggtt_shadow;
+
+	/*
+	 * The binds and unbinds that wrote entries and are making the GTs
+	 * drop their translations with the GGTT lock let go; a park waits for
+	 * 0.  Under the GGTT lock.
+	 */
+	unsigned ggtt_invalidating;
 
 	/* Entry writes since the media GT last saw a register write, when it must. */
 	unsigned ggtt_writes;
@@ -503,6 +525,14 @@ struct xe_submission {
 	 * Under the state lock.
 	 */
 	int blocked;
+
+	/*
+	 * Nonzero from drv_xe_submission_quiesce() to
+	 * drv_xe_submission_wake(): a context's reserve and submit wait on
+	 * the state queue (they do not fail), apart from blocked.  Under the
+	 * state lock.
+	 */
+	unsigned asleep;
 };
 
 /*
@@ -674,8 +704,14 @@ struct xe_device {
 	/*
 	 * The display gate: one AUX message, one GMBUS transfer or one CD
 	 * clock change at a time, whichever view of the display engine runs it
-	 * (power-well.h's gate).  No other mutex is taken under it; a display
-	 * engine's spinlock, the log and sleeps of the transfer's waits are.
+	 * (power-well.h's gate), and the display core's power down and up.
+	 * Its edges (a mutex on the left may be held while the one on the
+	 * right is taken, never the other way): the display outputs, the
+	 * backlight and the overlay before the gate; the gate before the
+	 * display power's dc_lock (power-well.h), the only mutex taken under
+	 * it.  The native display's cursor lock is never taken under it.  A
+	 * display engine's spinlock, the log and sleeps of the transfer's
+	 * waits are.
 	 */
 	struct mutex display_gate;
 
@@ -736,6 +772,34 @@ struct xe_device {
 
 	/* The panel's overlay plane (display/overlay.h), NULL without the native display or before it is made. */
 	struct xe_overlay *overlay;
+
+	/*
+	 * The system sleep (pm.c): nonzero from a suspend that returned 0 to
+	 * the end of the resume.  Written by the suspend and the resume only,
+	 * which the PCI core never runs at once.
+	 */
+	unsigned suspended;
+
+	/*
+	 * The display's entry families held for the system sleep (the
+	 * XE_HOLD_* bits of display/native.h): each bit is set and cleared
+	 * under its family's lock (PANEL the lease, CURSOR the cursor's lock,
+	 * COUNT the native display's count lock, LIGHT the backlight's
+	 * mutex, OUTPUTS the outputs' mutex) and read under the same lock.
+	 */
+	unsigned display_quiesced;
+
+	/*
+	 * The runtime sleep (pm.c): nonzero from a runtime suspend that
+	 * returned 0 to the end of the runtime resume, and the PCI state the
+	 * runtime suspend saved for the resume to write back.  Written by the
+	 * runtime power management's operations only.
+	 */
+	unsigned runtime_suspended;
+	struct drv_pci_saved_state pci_saved;
+
+	/* The runtime power management (rpm.h), made at the attach. */
+	struct xe_rpm rpm;
 };
 
 /*
@@ -930,6 +994,40 @@ drv_xe_ggtt_invalidate(
 	struct xe_device *device);
 
 /*
+ * Stops the GGTT's table from being written before a sleep (ggtt.c).
+ *
+ * Output: ggtt_shadow set, under the GGTT lock, then the GGTT lock let go
+ * and taken again every 1 ms until ggtt_invalidating is 0 (up to 2000
+ * ms).  From then on a bind or an unbind changes the ranges and the
+ * records only.  On EBUSY ggtt_shadow stays set: the caller's undo runs
+ * drv_xe_ggtt_restore(), which clears it.
+ *
+ * Returns 0, or EBUSY (logged) when an invalidation did not end in time.
+ * Precondition: the GGTT lock not held; may sleep.
+ */
+int
+drv_xe_ggtt_park(
+	struct xe_device *device);
+
+/*
+ * Writes the whole GGTT table back from the records after it was lost
+ * (ggtt.c).
+ *
+ * Output: under the GGTT lock, every entry of a recorded run written from
+ * its record (memory.h's struct xe_ggtt_binding), every other entry the
+ * driver manages the scratch page's, and ggtt_shadow cleared;
+ * ggtt_invalidating raised, the GGTT lock let go, both GTs' translations
+ * dropped (drv_xe_ggtt_invalidate(), never under the GGTT lock), the lock
+ * taken again and ggtt_invalidating lowered.
+ *
+ * Returns 0 (an int so the sleep's steps are called alike).
+ * Precondition: the GGTT lock not held; may sleep.
+ */
+int
+drv_xe_ggtt_restore(
+	struct xe_device *device);
+
+/*
  * Allocates a zeroed kernel object of at least the given size (object.c).
  */
 int
@@ -1107,6 +1205,28 @@ drv_xe_guc_halt(
 	struct xe_gt *gt);
 
 /*
+ * Makes a GT's GuC drop what it keeps of the driver before a sleep
+ * (guc.c).
+ *
+ * Input: a GT whose contexts are quiesced (drv_xe_submission_quiesce()
+ * returned 0) and whose GT domain the caller holds awake.
+ *
+ * Output: guc-abi.h's XE_H2G_DROP_CLIENT_STATE sent over the register
+ * path; on success the GuC is let go as drv_xe_guc_halt() does (the
+ * transport stopped, submission.enabled 0, loaded 0).  On failure nothing
+ * changes.
+ *
+ * Returns 0 (also when the GuC is not loaded), or the register path's
+ * errno.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_guc.c
+ * (xe_guc_suspend()).
+ */
+int
+drv_xe_guc_park_for_sleep(
+	struct xe_gt *gt);
+
+/*
  * Stops a GT's GuC and gives its objects back (guc.c).
  */
 void
@@ -1167,6 +1287,19 @@ drv_xe_irq_uninstall(
 void
 drv_xe_irq_guc_enable(
 	struct xe_gt *gt);
+
+/*
+ * Turns the device's interrupt masks and enables back on after a sleep, as
+ * drv_xe_irq_install() does once the handler is attached (irq.c): the
+ * tile master and the display's sources the install turns on.  The GuC's
+ * and the engines' interrupts are the GuC start's.  The handler stays
+ * attached across the sleep.
+ *
+ * Returns 0, or the errno of a step that failed.
+ */
+int
+drv_xe_irq_rearm(
+	struct xe_device *device);
 
 /*
  * Makes a GT's command transport: its object and its receiver thread
@@ -1469,6 +1602,24 @@ drv_xe_recovery_fini(
 	struct xe_device *device);
 
 /*
+ * Keeps the recovery thread from starting a GT reset from a suspend to
+ * the end of the resume (recovery.c).  Waits for a reset that runs; a
+ * reset asked for meanwhile is kept and runs after
+ * drv_xe_recovery_release().  May sleep; errors: none.
+ */
+void
+drv_xe_recovery_hold(
+	struct xe_device *device);
+
+/*
+ * Ends drv_xe_recovery_hold(): a reset asked for meanwhile runs now
+ * (recovery.c).  Errors: none.
+ */
+void
+drv_xe_recovery_release(
+	struct xe_device *device);
+
+/*
  * Asks the recovery thread to reset a GT, naming why (recovery.c).  Any
  * thread may ask, the receiver too; a failed device ignores the ask.
  */
@@ -1575,6 +1726,48 @@ drv_xe_submission_contexts(
 	unsigned capacity);
 
 /*
+ * Stops a GT's submission for a sleep and waits for its work to end
+ * (context.c).
+ *
+ * Output: submission.asleep set under the state lock (a context's
+ * reserve and submit wait for the wake from then on), then a wait until
+ * every context's jobs retired, up to timeout_ms.  On EBUSY asleep is
+ * cleared and the waiters woken.  blocked (the recovery's refusal) is
+ * never touched.
+ *
+ * Returns 0 (asleep stays set), or EBUSY when the work did not end in
+ * time.  May sleep.
+ */
+int
+drv_xe_submission_quiesce(
+	struct xe_gt *gt,
+	uint32_t timeout_ms);
+
+/*
+ * Makes a quiesced GT's contexts forgotten by the GuC, as its GuC is let
+ * go for the sleep (context.c).
+ *
+ * Output: every context takes the event XE_CONTEXT_FORGOTTEN (each moves
+ * to unregistered; its error stays 0, its GuC ID, ring and LRC are kept),
+ * and an abandoned one gives its ID and memory back as
+ * drv_xe_submission_fail() with forget does.  Precondition:
+ * drv_xe_submission_quiesce() returned 0.  Errors: none.
+ */
+void
+drv_xe_submission_forget(
+	struct xe_gt *gt);
+
+/*
+ * Ends a GT's sleep (context.c): submission.asleep cleared and the
+ * waiting reserves and submits woken; the next submit of a forgotten
+ * context registers it again.  Also safe on a GT that was not quiesced.
+ * Errors: none.
+ */
+void
+drv_xe_submission_wake(
+	struct xe_gt *gt);
+
+/*
  * Starts a GT's frequency and sleep management through its GuC once its
  * submission is on (power.c): the power gating, the GuC's power
  * management with its range checked against the fused frequencies, and
@@ -1602,6 +1795,16 @@ drv_xe_power_fini(
 	struct xe_gt *gt);
 
 /*
+ * Forgets the raw sleep count the residency was last read from, as the
+ * count starts again after a sleep (power.c).  The nanoseconds counted so
+ * far are kept, so hw.gputelemetry's sleep_ns never goes back.  Takes the
+ * sleep lock; errors: none.
+ */
+void
+drv_xe_power_forget_residency(
+	struct xe_gt *gt);
+
+/*
  * Lists a started device in hw.gputelemetry, once (power.c).
  */
 void
@@ -1613,6 +1816,81 @@ drv_xe_telemetry_register(
  */
 void
 drv_xe_telemetry_unregister(
+	struct xe_device *device);
+
+/*
+ * Puts a device to sleep for a system suspend (S0ix) (pm.c).
+ *
+ * Input: the device the PCI core suspends.  A device that is pending,
+ * held before the start or stopped is left as it is (0); one that is
+ * starting is refused (EBUSY); one held after the start has its GTs put
+ * to sleep only; a published one goes through every step (the display's
+ * too).
+ *
+ * Output: on 0, suspended set and the hardware ready to lose its power.
+ * On failure every step done (the failed one included) is undone in the
+ * resume's order and suspended stays 0.
+ *
+ * Returns 0, EBUSY (starting, work that did not end, a display that
+ * cannot sleep), or the first errno of a failed step.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pm.c
+ * (xe_pm_suspend()).
+ */
+int
+drv_xe_device_suspend(
+	struct xe_device *device);
+
+/*
+ * Wakes a device after a system suspend (pm.c).
+ *
+ * Output: with suspended 0 nothing is done; otherwise every step is tried
+ * whatever failed before it, and suspended is cleared.  A GT whose GuC
+ * does not start is handed to the recovery's GT reset; a display core that
+ * does not come up leaves the display failed (display/native.h).
+ *
+ * Returns 0 or the first errno of a failed step.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pm.c
+ * (xe_pm_resume()).
+ */
+int
+drv_xe_device_resume(
+	struct xe_device *device);
+
+/*
+ * Puts an unused device to sleep (D3hot): the runtime power management's
+ * suspend operation (pm.c).
+ *
+ * Input: a device with no user: no work, and every output dark.
+ *
+ * Output: on 0 runtime_suspended set, the PCI state saved in pci_saved
+ * and the function in D3hot; the recovery stays held until the runtime
+ * resume.  On failure the steps done are undone in reverse and the saved
+ * PCI state is discarded.
+ *
+ * Returns 0, EBUSY (work that did not end in 100 ms), or the errno of the
+ * failed step.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pm.c
+ * (xe_pm_runtime_suspend(), the D3hot path).
+ */
+int
+drv_xe_device_runtime_suspend(
+	struct xe_device *device);
+
+/*
+ * Wakes a device from D3hot: the runtime power management's resume
+ * operation (pm.c).  Every step is tried; runtime_suspended is cleared.
+ *
+ * Returns 0 or the first errno of a failed step (the runtime power
+ * management then takes the device as failed).
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pm.c
+ * (xe_pm_runtime_resume(), the D3hot path).
+ */
+int
+drv_xe_device_runtime_resume(
 	struct xe_device *device);
 
 #endif

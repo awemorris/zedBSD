@@ -32,6 +32,9 @@
 /* The bytes of the sink's receiver capabilities the driver reads. */
 #define XE_DP_CAPS_BYTES		16U
 
+/* The most link rates an eDP sink lists in its DPCD's rate table (0x010 to 0x01F). */
+#define XE_DP_EDP_RATES			8U
+
 /* The bits per pixel of the links the driver sets up (8 bits a colour, RGB). */
 #define XE_DP_BPP			24U
 
@@ -82,12 +85,26 @@ struct xe_dp_sink {
 
 	/* The training read interval code (0: the default waits). */
 	unsigned read_interval;
+
+	/*
+	 * An eDP sink's rate table (drv_xe_dp_sink_parse_edp()): its rates in
+	 * kHz in the DPCD's order, and how many (0 without a table).
+	 */
+	uint32_t edp_rates_khz[XE_DP_EDP_RATES];
+	unsigned edp_rate_count;
 };
 
-/* A link: its rate in kHz (the per-lane symbol rate times ten) and its lanes. */
+/*
+ * A link: its rate in kHz (the per-lane symbol rate times ten), its
+ * lanes, and the eDP rate select: 0 when the rate is set by its code
+ * (DPCD 0x100), else the index in the sink's rate table plus one (1 to
+ * 8), which the training writes to DPCD 0x115 instead.
+ * drv_xe_dp_link_choose() sets it 0.
+ */
 struct xe_dp_link {
 	uint32_t rate_khz;
 	unsigned lanes;
+	unsigned rate_select;
 };
 
 /*
@@ -147,6 +164,49 @@ drv_xe_dp_sink_parse(
 	const uint8_t *caps,
 	struct xe_dp_sink *sink);
 
+/*
+ * Decodes an eDP sink's receiver capabilities with its rate table: as
+ * drv_xe_dp_sink_parse(), and rates (the DPCD's 0x010 to 0x01F: eight
+ * little-endian 16-bit rates in units of 200 kHz, the first 0 ending the
+ * table) into edp_rates_khz and edp_rate_count.  When the link rate code
+ * (0x001) is 0 the table's highest rate is max_rate_khz (not EIO).  rates
+ * NULL is drv_xe_dp_sink_parse().  Any byte values are taken; the table
+ * never reads past its 16 bytes.
+ *
+ * Returns 0, or EIO for a revision of 0, no lane, or neither a rate code
+ * nor a rate in the table.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_edp_set_sink_rates()).
+ */
+int
+drv_xe_dp_sink_parse_edp(
+	const uint8_t *caps,
+	const uint8_t *rates,
+	struct xe_dp_sink *sink);
+
+/*
+ * Writes the source's OUI to an eDP sink (DPCD 0x300, three bytes,
+ * 00-AA-01) unless it holds it already: the three bytes are read, and
+ * written when they differ.  Does not wait: the sink needs 30 ms after
+ * the write before the source's own DPCD registers are used, which the
+ * caller waits for.
+ *
+ * Output: *written 1 when the bytes were written, else 0.
+ *
+ * Returns 0, or the transfer's error (*written then tells whether the
+ * write was reached).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_dp_init_source_oui(),
+ * intel_dp_set_power(): the OUI before the sink's D0).
+ */
+int
+drv_xe_dp_source_oui(
+	const struct xe_dp_train_ops *ops,
+	void *context,
+	unsigned *written);
+
 /* Reports a stream's data rate in kB/s: the pixel clock in kHz times bpp over 8, rounded up. */
 uint32_t
 drv_xe_dp_stream_rate(
@@ -201,7 +261,9 @@ drv_xe_dp_rate_code(
 	uint32_t rate_khz);
 
 /*
- * Trains a link: the link set in the sink, clock recovery on pattern 1,
+ * Trains a link: the link set in the sink (DPCD 0x100 and 0x101; with a
+ * rate select, 0x101 and then 0x115 one byte each and 0x100 not written;
+ * 0x107 and 0x108 after), clock recovery on pattern 1,
  * channel equalization on pattern 2, 3 or 4, the sink's training ended.
  * The source is left sending the pattern of equalization: the caller
  * starts the stream (XE_DP_PATTERN_NORMAL) once the transcoder runs.

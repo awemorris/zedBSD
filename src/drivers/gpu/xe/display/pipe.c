@@ -364,7 +364,8 @@ drv_xe_pipe_power(
 int
 drv_xe_pipe_dbuf_begin(
 	struct xe_de *de,
-	struct xe_dbuf_split *split)
+	struct xe_dbuf_split *split,
+	int pipe_a_lit)
 {
 	uint32_t mbus;
 	uint32_t tracker;
@@ -374,6 +375,9 @@ drv_xe_pipe_dbuf_begin(
 	uint32_t blocks;
 	unsigned level;
 	int error;
+
+	/* XXX unimplemented: pipe A is taken as lit (pipe_a_lit 0 is not acted on yet). */
+	UNUSED_PARAMETER(pipe_a_lit);
 
 	/* Slices 2 and 3 for pipe B. */
 	kern_memset(split, 0, sizeof(*split));
@@ -1280,4 +1284,165 @@ xe_pipe_wait_frame(
 		/* Sleeps a millisecond before looking again. */
 		sched_sleep(now + kern_ms_to_ticks(1U));
 	}
+}
+
+/*
+ * ==== The pieces for a named transcoder and the power demand's words (pipe.h) ====
+ */
+
+/* Selects the port's clock for a transcoder. */
+void
+drv_xe_pipe_transcoder_clock(
+	struct xe_de *de,
+	unsigned transcoder,
+	unsigned ddi,
+	int on)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(transcoder);
+	UNUSED_PARAMETER(ddi);
+	UNUSED_PARAMETER(on);
+
+	/* XXX unimplemented. */
+}
+
+/* Sets the DisplayPort pattern a transcoder sends. */
+void
+drv_xe_pipe_transcoder_dp_pattern(
+	struct xe_de *de,
+	unsigned transcoder,
+	unsigned pattern,
+	unsigned enhanced_framing)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(transcoder);
+	UNUSED_PARAMETER(pattern);
+	UNUSED_PARAMETER(enhanced_framing);
+
+	/* XXX unimplemented. */
+}
+
+/* Writes a transcoder's DDI function without its enable. */
+void
+drv_xe_pipe_transcoder_ddi_select(
+	struct xe_de *de,
+	unsigned transcoder,
+	uint32_t ddi_function)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(transcoder);
+	UNUSED_PARAMETER(ddi_function);
+
+	/* XXX unimplemented. */
+}
+
+/* Writes a transcoder's DDI function with its enable. */
+void
+drv_xe_pipe_transcoder_ddi_enable(
+	struct xe_de *de,
+	unsigned transcoder,
+	uint32_t ddi_function)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(transcoder);
+	UNUSED_PARAMETER(ddi_function);
+
+	/* XXX unimplemented. */
+}
+
+/* Enables a transcoder and waits for it to run. */
+int
+drv_xe_pipe_transcoder_enable(
+	struct xe_de *de,
+	unsigned transcoder,
+	uint32_t configuration)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(transcoder);
+	UNUSED_PARAMETER(configuration);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Disables a transcoder and its DDI function. */
+void
+drv_xe_pipe_transcoder_disable(
+	struct xe_de *de,
+	unsigned transcoder)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(transcoder);
+
+	/* XXX unimplemented. */
+}
+
+/* Enables a port's DDI buffer from the caller's words. */
+int
+drv_xe_pipe_ddi_buffer_on(
+	struct xe_de *de,
+	unsigned ddi,
+	uint32_t port_buffer,
+	uint32_t ddi_buffer)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(ddi);
+	UNUSED_PARAMETER(port_buffer);
+	UNUSED_PARAMETER(ddi_buffer);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}
+
+/* Disables a port's DDI buffer and a transcoder's DP transport. */
+void
+drv_xe_pipe_transcoder_buffer_off(
+	struct xe_de *de,
+	unsigned transcoder,
+	unsigned ddi)
+{
+	UNUSED_PARAMETER(de);
+	UNUSED_PARAMETER(transcoder);
+	UNUSED_PARAMETER(ddi);
+
+	/* XXX unimplemented. */
+}
+
+/* Reports pipe A's memory bus box control word. */
+uint32_t
+drv_xe_pipe_dbox_word(
+	unsigned joined,
+	uint32_t firmware)
+{
+	UNUSED_PARAMETER(joined);
+	UNUSED_PARAMETER(firmware);
+
+	/* XXX unimplemented. */
+	return 0U;
+}
+
+/* Copies the power demand's display fields. */
+void
+drv_xe_pipe_pmdemand_display_words(
+	const uint32_t *from,
+	uint32_t *word0,
+	uint32_t *word1)
+{
+	UNUSED_PARAMETER(from);
+	UNUSED_PARAMETER(word0);
+	UNUSED_PARAMETER(word1);
+
+	/* XXX unimplemented. */
+}
+
+/* Sets the power demand's fields of a display with no pipe lit. */
+void
+drv_xe_pipe_pmdemand_idle_words(
+	uint32_t *word0,
+	uint32_t *word1)
+{
+	UNUSED_PARAMETER(word0);
+	UNUSED_PARAMETER(word1);
+
+	/* XXX unimplemented. */
 }

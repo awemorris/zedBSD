@@ -38,6 +38,11 @@
 
 #include <uapi/errno.h>
 
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
+
 /*
  * A port's register block in the PICA on display 20: the Type-C ports
  * keep their DDI index, A and B come after TC4, and the blocks are 0x200
@@ -1615,4 +1620,17 @@ xe_cx0_log2(
 
 	/* Succeeded: the logarithm. */
 	return bits;
+}
+
+/* Reads a C10 PHY's PLL as it runs. */
+int
+drv_xe_cx0_c10_readout(
+	struct xe_cx0 *phy,
+	struct xe_c10_pll *pll)
+{
+	UNUSED_PARAMETER(phy);
+	UNUSED_PARAMETER(pll);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
 }

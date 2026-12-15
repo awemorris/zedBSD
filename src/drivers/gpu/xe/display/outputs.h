@@ -192,6 +192,17 @@ struct xe_outputs {
 	unsigned running;
 
 	/*
+	 * The hotplug thread's park (under the thread lock): park asks it to
+	 * stop at the head of its loop, before it polls; parked is nonzero
+	 * while it sleeps there, until park is 0 or stop.
+	 */
+	unsigned park;
+	unsigned parked;
+
+	/* Nonzero when the sleep turned a lit output off (under the mutex); the wake moves the sequence on for it. */
+	unsigned sleep_lit;
+
+	/*
 	 * The CD clock (kHz) the modes are limited by, twice it the highest
 	 * pixel clock: drv_xe_native_cdclk_floor(), read once at the start.
 	 * The clock may run above it while the overlay needs it, never below.
@@ -389,6 +400,97 @@ int
 drv_xe_outputs_constraints(
 	struct xe_device *device,
 	struct gpu_scanout_constraints *request);
+
+/*
+ * ==== The sleep and the runtime sleep ====
+ */
+
+/*
+ * Holds and lets go the outputs' mutex for the native display (its cold
+ * power off and on, and its wake's core state written back), which takes
+ * it under the lease mutex.  Without outputs both do nothing.  May sleep.
+ */
+void
+drv_xe_outputs_lock(
+	struct xe_device *device);
+void
+drv_xe_outputs_unlock(
+	struct xe_device *device);
+
+/*
+ * Rests the external outputs for a system sleep: under the mutex the
+ * outputs are marked held (XE_HOLD_OUTPUTS) and the mutex let go; the
+ * hotplug thread is parked (park set, the thread woken, parked waited for
+ * without the mutex); then under the mutex the lit output is turned off
+ * as a release turns it off (its direct frames and copies given back, the
+ * XE_DC_LIT holder put) and sleep_lit set when one was.  Leases and their
+ * buffers stay; no surface is kept.  While held, a presentation lights
+ * nothing and succeeds (the sequence moves), a wait succeeds, a refresh
+ * has no boundary and a poll does nothing.  Without outputs nothing is
+ * done.  May sleep.
+ */
+void
+drv_xe_outputs_sleep(
+	struct xe_device *device);
+
+/*
+ * Wakes the external outputs after a system sleep (after the native
+ * display's wake): under the mutex the ports' hotplug detection is
+ * enabled, the hold is cleared and, when sleep_lit was set, it is cleared
+ * and the sequence moved on; the mutex is let go, the GPU framework told
+ * when the sequence moved, and the hotplug thread unparked (it polls at
+ * the head of its loop at once).  Nothing is lit (the next presentation
+ * lights).  drv_xe_outputs_poll() is not called.  Returns 0 (an int so
+ * the resume's calls have one form); without outputs 0.  May sleep.
+ */
+int
+drv_xe_outputs_wake(
+	struct xe_device *device);
+
+/*
+ * Turns every lit external output off as a release does (the leases and
+ * their buffers kept).  Returns 0, or the first error of a step (the rest
+ * still done).  Without outputs 0.  May sleep.
+ */
+int
+drv_xe_outputs_dark_all(
+	struct xe_device *device);
+
+/*
+ * Looks at every port's live status twice, XE_OUTPUTS_POLL_MS apart, and
+ * takes a change in as drv_xe_outputs_poll() does, in one call (the
+ * runtime sleep's poll).  *changed is 1 when an output came or went, else
+ * 0.  Returns 0, or EBUSY while the outputs are held for a system sleep.
+ * May sleep.
+ */
+int
+drv_xe_outputs_poll_once(
+	struct xe_outputs *outputs,
+	int *changed);
+
+/*
+ * Parks the display for the runtime sleep: precondition, the panel is off
+ * (its power off) and every external output is dark.  The hotplug thread
+ * is parked (no hold is set: a presentation to an external output wakes
+ * the device first), the Type-C ports are let go (drv_xe_tc_sleep()), and
+ * under the outputs' mutex the power demand is lowered
+ * (drv_xe_native_demand_lower()).  Without outputs only the power demand
+ * is lowered.  May sleep.
+ */
+void
+drv_xe_display_runtime_park(
+	struct xe_device *device);
+
+/*
+ * Unparks the display after the runtime sleep: under the outputs' mutex
+ * the power demand is raised back (drv_xe_native_demand_restore(); its
+ * timeout is a line), the Type-C ports are read again (drv_xe_tc_wake()),
+ * the hotplug detection enabled, and the hotplug thread unparked.  Nothing
+ * is lit.  May sleep.
+ */
+void
+drv_xe_display_runtime_unpark(
+	struct xe_device *device);
 
 /*
  * ==== The arithmetic (host-tested) ====

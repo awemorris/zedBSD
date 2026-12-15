@@ -28,6 +28,11 @@
 
 #include <uapi/errno.h>
 
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
+
 /*
  * The PICA's power well: its control, with the request and the status.
  *
@@ -439,4 +444,28 @@ xe_tc_mode_name(
 
 	/* None. */
 	return "nothing";
+}
+
+/*
+ * ==== The sleep (tc.h) ====
+ */
+
+/* Lets every external Type-C port go for a sleep. */
+void
+drv_xe_tc_sleep(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
+
+/* Reads every external Type-C port's mode again after a sleep. */
+void
+drv_xe_tc_wake(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
 }

@@ -1254,3 +1254,18 @@ xe_guc_masked_write(
 
 	drv_xe_mmio_write32(mmio, offset, value);
 }
+
+/*
+ * ==== The sleep ====
+ */
+
+/* Makes a GT's GuC drop what it keeps of the driver before a sleep. */
+int
+drv_xe_guc_park_for_sleep(
+	struct xe_gt *gt)
+{
+	UNUSED_PARAMETER(gt);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
+}

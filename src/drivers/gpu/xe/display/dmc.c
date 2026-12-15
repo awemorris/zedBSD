@@ -22,6 +22,11 @@
 
 #include <uapi/errno.h>
 
+/* Marks a parameter the function receives but does not need. */
+#ifndef UNUSED_PARAMETER
+#define UNUSED_PARAMETER(parameter) ((void)(parameter))
+#endif
+
 /*
  * Where the fields of a firmware file are, in bytes: the signature
  * header (its length in dwords, the firmware version, its own size), the
@@ -825,4 +830,17 @@ xe_dmc_register_value(
 
 	/* Succeeded: the pipe DMC's handler stays off. */
 	return drv_xe_dmc_handler_off();
+}
+
+/* Loads the programs into the DMCs again for the display core's power up. */
+int
+drv_xe_dmc_reload(
+	struct xe_dmc *dmc,
+	struct xe_de *de)
+{
+	UNUSED_PARAMETER(dmc);
+	UNUSED_PARAMETER(de);
+
+	/* XXX unimplemented. */
+	return ENOSYS;
 }

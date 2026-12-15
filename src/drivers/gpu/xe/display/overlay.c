@@ -3585,3 +3585,13 @@ xe_overlay_commit_locked(
 	/* Succeeded: the commit is recorded and armed. */
 	return 0;
 }
+
+/* Tells the sessions the overlay picture recorded while the panel was held is lost. */
+void
+drv_xe_overlay_wake(
+	struct xe_device *device)
+{
+	UNUSED_PARAMETER(device);
+
+	/* XXX unimplemented. */
+}
