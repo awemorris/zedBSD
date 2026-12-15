@@ -1073,6 +1073,13 @@ the reach of the path.  Each step builds and is checked on its own.
   marked by RACK rather than waiting for three duplicates.  Probe timeout:
   2 x SRTT, plus the delayed acknowledgement allowance for a single segment,
   at least 2 ms.
+  A probe the device or the pool refuses (a full queue, an empty pool) is
+  tried again soon, as a refused resend of the timeout is: after
+  `TCP_OUTPUT_RETRY_DEVICE_MS` (`TCP_SEND_RETRY_MS` for the pool, and for a
+  second refusal), in `loss_deadline`, unless the timeout comes first.
+  Without it the tail it was to find waits for the timeout.  A neighbour
+  still being resolved or a hard error does not retry; the probe is lost as
+  on the wire.
 
 #### 1.3.5 Recovery and undo
 

@@ -19,7 +19,10 @@
  * behind it follow once it is taken.  Before that timeout, a flight whose
  * last segments may be lost is probed (RFC 8985's tail loss probe): two
  * round trips after the last send, the last segment goes again, so that
- * its acknowledgement shows a lost tail without waiting for the timeout.
+ * its acknowledgement shows a lost tail without waiting for the timeout;
+ * a probe the device or the pool refuses is tried again soon, as a refused
+ * resend of the timeout is, so that the tail does not wait for the timeout
+ * either.
  *
  * A segment the device or the packet pool refuses stays in the ring unsent,
  * with every segment queued after it, and the writer goes on: the network
@@ -1408,6 +1411,7 @@ static uint32_t tcp_rack_reo_wnd_locked(const struct tcp_endpoint *endpoint);
 static int tcp_rack_timer_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static int tcp_recovery_oldest_due_locked(struct tcp_endpoint *endpoint, uint64_t now);
 static void tcp_tlp_arm_locked(struct tcp_endpoint *endpoint, uint64_t now);
+static void tcp_tlp_retry_locked(struct tcp_endpoint *endpoint, enum tcp_refusal refusal, uint64_t now);
 static int tcp_tlp_take_locked(struct tcp_endpoint *endpoint, uint64_t now, uint8_t *payload, uint32_t *sequence, uint8_t *flags, size_t *length);
 static void tcp_tlp_ack_locked(struct tcp_endpoint *endpoint, uint32_t acknowledgement, uint32_t previous_unacknowledged, int sack_new, int dsack);
 static void tcp_tlp_reduce_locked(struct tcp_endpoint *endpoint);
@@ -2230,11 +2234,6 @@ tcp_timer_run(
 		reset_peer = tcp_maxunack_expired_locked(endpoint, now);
 
 		/*
-		 * A tail loss probe that is due goes before the timeout (RFC 8985
-		 * section 7.3): the last segment sent goes again.  One the device
-		 * or the pool refused did not go, and leaves the timeout to come.
-		 */
-		/*
 		 * RACK's reordering timer that is due finds the segments now
 		 * lost (RFC 8985 section 6.3), and a recovery resends them.
 		 */
@@ -2250,6 +2249,13 @@ tcp_timer_run(
 			irq = spin_lock_irqsave(&socket->lock);
 		}
 
+		/*
+		 * A tail loss probe that is due goes before the timeout (RFC 8985
+		 * section 7.3): the last segment sent goes again.  One the device
+		 * or the pool refused did not go: it is tried again soon, as a
+		 * refused resend of the timeout is, so that the loss it was to
+		 * find does not wait for the timeout.
+		 */
 		probe = 0;
 		if (!reset_peer)
 			probe = tcp_tlp_take_locked(endpoint, now, payload, &sequence, &flags, &length);
@@ -2258,6 +2264,7 @@ tcp_timer_run(
 
 			/* Sends the probe with the socket lock released. */
 			error = tcp_send_segment_cut(endpoint, sequence, flags, payload, length, 0);
+			refusal = tcp_refusal_of(error);
 
 			irq = spin_lock_irqsave(&socket->lock);
 			if (error == 0) {
@@ -2265,8 +2272,13 @@ tcp_timer_run(
 				endpoint->tcp.counters.retransmit_bytes += length;
 				endpoint->tcp.counters.tlp_probes++;
 				endpoint->tcp.counters.tlp_bytes += length;
+				endpoint->tcp.tlp_refused = 0;
 			} else {
 				endpoint->tcp.tlp_out = 0;
+
+				/* A refusal that passes by waiting leaves the probe to be sent again. */
+				if (tcp_refusal_retries(refusal))
+					tcp_tlp_retry_locked(endpoint, refusal, now);
 			}
 
 			spin_unlock_irqrestore(&socket->lock, irq);
@@ -5836,6 +5848,7 @@ tcp_retransmit_reset(
 	endpoint->tcp.loss_deadline = 0;
 	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
 	endpoint->tcp.tlp_out = 0;
+	endpoint->tcp.tlp_refused = 0;
 	endpoint->tcp.limited_transmit = 0;
 	endpoint->tcp.sacked_bytes = 0;
 	endpoint->tcp.prr_on = 0;
@@ -17752,9 +17765,10 @@ tcp_tlp_arm_locked(
 	if (endpoint->tcp.loss_timer == TCP_LOSS_TIMER_RACK)
 		return;
 
-	/* No probe unless it may go. */
+	/* No probe unless it may go; a probe timed afresh has not been refused. */
 	endpoint->tcp.loss_deadline = 0;
 	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_NONE;
+	endpoint->tcp.tlp_refused = 0;
 	eligible = tcp_tlp_eligible_locked(endpoint);
 	if (!eligible)
 		return;
@@ -17775,6 +17789,49 @@ tcp_tlp_arm_locked(
 	/* The probe's deadline. */
 	endpoint->tcp.loss_deadline = now + timeout;
 	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_TLP;
+}
+
+/*
+ * Times a tail loss probe the device or the pool refused to be sent
+ * again soon, as the timeout's refused resend is: after the refusal's own
+ * delay, and after the longer one when the probe before it was refused
+ * too.  Nothing is armed when another timer already is, when the probe
+ * may no longer go, or when the timeout comes first.  The probe's
+ * sending marks stay as the first take made them: what it costs is one
+ * round-trip sample.  The caller holds the socket lock and has put
+ * tlp_out back to 0.
+ */
+static void
+tcp_tlp_retry_locked(
+	struct tcp_endpoint *endpoint,
+	enum tcp_refusal refusal,
+	uint64_t now)
+{
+	uint64_t delay;
+	int eligible;
+
+	/* A timer set while the lock was released (RACK's, or a probe timed afresh) is the one to wait for. */
+	if (endpoint->tcp.loss_timer != TCP_LOSS_TIMER_NONE)
+		return;
+
+	/* The probe may no longer go. */
+	eligible = tcp_tlp_eligible_locked(endpoint);
+	if (!eligible)
+		return;
+
+	/* Soon, and not as often once the probe before it was refused as well. */
+	delay = tcp_refusal_delay(refusal);
+	if (endpoint->tcp.tlp_refused != 0)
+		delay = tcp_refusal_delay(TCP_REFUSAL_WAIT);
+
+	/* A timeout that comes first makes the probe needless. */
+	if (now + delay >= endpoint->tcp.retransmit_deadline)
+		return;
+
+	/* The probe's deadline. */
+	endpoint->tcp.loss_deadline = now + delay;
+	endpoint->tcp.loss_timer = TCP_LOSS_TIMER_TLP;
+	endpoint->tcp.tlp_refused = 1;
 }
 
 /*

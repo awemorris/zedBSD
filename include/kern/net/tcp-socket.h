@@ -722,7 +722,9 @@ struct tcp_socket {
 	 * time, apart from the retransmission timeout).  tlp_out says a probe
 	 * went and its outcome is not known yet: tlp_high is the end of what
 	 * was sent when it went, and tlp_start and tlp_end the data it sent
-	 * again.
+	 * again.  tlp_refused says the last probe the device or the pool refused
+	 * is being tried again (its retry is timed in loss_deadline), so that a
+	 * second refusal waits longer; a probe timed afresh clears it.
 	 */
 	uint64_t loss_deadline;
 	unsigned loss_timer;
@@ -730,6 +732,7 @@ struct tcp_socket {
 	uint32_t tlp_start;
 	uint32_t tlp_end;
 	unsigned tlp_out;
+	unsigned tlp_refused;
 	/*
 	 * RACK (RFC 8985 section 6), with SACK.  rack_xmit_us and rack_end are
 	 * the send time and end of the most recently sent segment the peer has
