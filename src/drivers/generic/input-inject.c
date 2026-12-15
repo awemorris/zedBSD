@@ -180,15 +180,11 @@ inject_open(
 	struct file *file)
 {
 	struct inject_open *state;
-	const struct ucred *credentials;
-	int superuser;
 	int busy;
 	int error;
 
 	/* Refuses anyone but root, whatever the node's mode says. */
-	credentials = cred_current();
-	superuser = cred_is_superuser(credentials);
-	if (!superuser)
+	if (!kern_caller_is_superuser())
 		return EPERM;
 
 	/* Admits up to INPUT_INJECT_OPENS_MAX opens, each its own device. */
@@ -219,7 +215,7 @@ inject_open(
 	}
 
 	/* Succeeded: the file holds the state until it closes. */
-	file->f_data = state;
+	cdev_file_set_private(file, state);
 	return 0;
 }
 
@@ -231,7 +227,7 @@ inject_close(
 	struct inject_open *state;
 
 	/* Removes the device; the input layer releases its held buttons. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state != NULL) {
 		if (state->device != NULL)
 			drv_input_device_unregister(state->device);
@@ -239,7 +235,7 @@ inject_close(
 	}
 
 	/* The file holds nothing any more. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 
 	/* Gives the node back. */
 	inject_release_node();
@@ -271,7 +267,7 @@ inject_write(
 	int error;
 
 	/* The writes of one open are taken one at a time. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	/* The first write declares the device; the whole record is taken or refused. */

@@ -505,7 +505,7 @@ bt_hci_open(
 		bt_hci_ring_clear(&hci->events);
 		bt_hci_ring_clear(&hci->acl);
 		bt_hci_ring_clear(&hci->sco);
-		file->f_data = hci;
+		cdev_file_set_private(file, hci);
 	}
 
 	spin_unlock_irqrestore(&hci->lock, irq);
@@ -531,7 +531,7 @@ bt_hci_close(
 
 	/* The controller, when this file is its open. */
 	hci = bt_hci_file_device(file);
-	if (hci == NULL || file->f_data == NULL)
+	if (hci == NULL || cdev_file_private(file) == NULL)
 		return 0;
 
 	/* Gives the node back and drops what was not read. */
@@ -548,7 +548,7 @@ bt_hci_close(
 	bt_hci_stop_sco(hci);
 
 	/* The transport may take packets again (they are dropped until the next open). */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 	bt_hci_room_call(hci);
 
 	/* Succeeded: the open is closed. */
@@ -577,7 +577,7 @@ bt_hci_read(
 
 	/* The controller of this open. */
 	hci = bt_hci_file_device(file);
-	if (hci == NULL || file->f_data == NULL)
+	if (hci == NULL || cdev_file_private(file) == NULL)
 		return -ENODEV;
 
 	/* A read of nothing reads nothing (no packet is taken). */
@@ -610,7 +610,7 @@ bt_hci_read(
 		}
 
 		/* A file that does not wait. */
-		flags = file_status_flags_get(file);
+		flags = cdev_file_status_flags(file);
 		if ((flags & O_NONBLOCK) != 0) {
 			spin_unlock_irqrestore(&hci->lock, irq);
 			return -EAGAIN;
@@ -648,7 +648,7 @@ bt_hci_write(
 
 	/* The controller of this open, and a packet no longer than the longest. */
 	hci = bt_hci_file_device(file);
-	if (hci == NULL || file->f_data == NULL)
+	if (hci == NULL || cdev_file_private(file) == NULL)
 		return -ENODEV;
 	if (size > BT_ACL_PACKET_MAX)
 		return -EINVAL;
@@ -721,7 +721,7 @@ bt_hci_ioctl(
 
 	/* The controller of this open. */
 	hci = bt_hci_file_device(file);
-	if (hci == NULL || file->f_data == NULL)
+	if (hci == NULL || cdev_file_private(file) == NULL)
 		return ENODEV;
 
 	/* Each request. */
@@ -801,7 +801,7 @@ bt_hci_poll(
 	if (returned == NULL)
 		return EINVAL;
 	hci = bt_hci_file_device(file);
-	if (hci == NULL || file->f_data == NULL) {
+	if (hci == NULL || cdev_file_private(file) == NULL) {
 		*returned = POLLERR | POLLHUP;
 		return 0;
 	}
@@ -833,19 +833,8 @@ static struct drv_bt_hci *
 bt_hci_file_device(
 	struct file *file)
 {
-	const struct cdev *node;
-
-	/* A file of a device node carries the device's generation. */
-	if (file == NULL)
-		return NULL;
-	if (file->f_inode == NULL)
-		return NULL;
-	if (file->f_inode->i_data == NULL)
-		return NULL;
-	node = file->f_inode->i_data;
-
-	/* The record the generation was published with. */
-	return node->data;
+	/* The record the device's generation was published with. */
+	return cdev_file_node_data(file);
 }
 
 /*

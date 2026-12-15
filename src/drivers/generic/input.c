@@ -1788,10 +1788,7 @@ file_device(
 	struct file *file)
 {
 	/* Returns the computed result. */
-	return file != NULL && file->f_inode != NULL &&
-			       file->f_inode->i_data != NULL
-		       ? ((const struct cdev *)file->f_inode->i_data)->data
-		       : NULL;
+	return cdev_file_node_data(file);
 }
 
 /* Reports the reader state behind an open input file. */
@@ -1800,7 +1797,7 @@ file_reader(
 	struct file *file)
 {
 	/* Returns the computed result. */
-	return file != NULL ? file->f_data : NULL;
+	return cdev_file_private(file);
 }
 
 /* Joins the gate that keeps a producer out of a teardown. */
@@ -1856,7 +1853,7 @@ input_open(
 		return ENODEV;
 
 	/* Checks the file status flags get result. */
-	if ((file_status_flags_get(file) & O_ACCMODE) == O_WRONLY)
+	if ((cdev_file_status_flags(file) & O_ACCMODE) == O_WRONLY)
 		return EACCES;
 
 	/* Handles the reader availability. */
@@ -1894,7 +1891,7 @@ input_open(
 		reader->producer_opened = device->close != NULL;
 		reader->next = device->readers;
 		device->readers = reader;
-		file->f_data = reader;
+		cdev_file_set_private(file, reader);
 		attached = 1;
 	}
 
@@ -1952,7 +1949,7 @@ input_close(
 		close_producer = 1;
 	}
 
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 
 	spin_unlock_irqrestore(&device->lock, irq);
 
@@ -2024,7 +2021,7 @@ input_read(
 		}
 
 		/* Checks the file status flags get result. */
-		if ((file_status_flags_get(file) & O_NONBLOCK) != 0) {
+		if ((cdev_file_status_flags(file) & O_NONBLOCK) != 0) {
 			spin_unlock_irqrestore(&device->lock, irq);
 
 			/* Failed. */

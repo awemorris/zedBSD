@@ -1814,7 +1814,7 @@ cam_dequeue_buffer(
 	deadline = 0U;
 	if (buffer.timeout_ms != 0U)
 		deadline = clock_ticks() + kern_ms_to_ticks(buffer.timeout_ms);
-	status = file_status_flags_get(file);
+	status = cdev_file_status_flags(file);
 	nonblocking = 0;
 	if ((status & O_NONBLOCK) != 0)
 		nonblocking = 1;
@@ -2186,7 +2186,7 @@ cam_open(
 	int error;
 
 	/* Refuses a retired camera. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	error = cam_enter(device);
 	if (error != 0)
 		return error;
@@ -2215,7 +2215,7 @@ cam_close(
 	unsigned gone;
 
 	/* Counts the close as a request unless the camera is gone. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	irq = spin_lock_irqsave(&device->lock);
 
 	gone = device->gone;
@@ -2288,7 +2288,7 @@ cam_ioctl(
 	int error;
 
 	/* Refuses a retired camera. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	error = cam_enter(device);
 	if (error != 0)
 		return error;
@@ -2420,7 +2420,7 @@ cam_poll(
 
 	/* Samples the queues and the state under one lock. */
 	*revents = 0;
-	device = file->f_data;
+	device = cdev_file_private(file);
 	irq = spin_lock_irqsave(&device->lock);
 
 	if (device->gone != 0U) {
@@ -2461,7 +2461,7 @@ cam_mmap(
 	int error;
 
 	/* Refuses a retired camera. */
-	device = file->f_data;
+	device = cdev_file_private(file);
 	error = cam_enter(device);
 	if (error != 0)
 		return error;

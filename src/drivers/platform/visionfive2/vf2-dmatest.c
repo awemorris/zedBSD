@@ -141,17 +141,17 @@ dmatest_read(
 		return -EBUSY;
 
 	/* Refuses a negative offset, letting the next reader in. */
-	if (file->f_offset < 0) {
+	if (cdev_file_offset(file) < 0) {
 		__atomic_store_n(&dmatest_busy, 0U, __ATOMIC_RELEASE);
 		return -EINVAL;
 	}
 
 	/* A read from the start runs a new check. */
-	if (file->f_offset == 0)
+	if (cdev_file_offset(file) == 0)
 		dmatest_length = run_check();
 
 	/* The part of the answer at the offset. */
-	offset = (uint64_t)file->f_offset;
+	offset = (uint64_t)cdev_file_offset(file);
 	length = dmatest_length;
 	chunk = 0;
 	if (offset < length) {
@@ -162,7 +162,7 @@ dmatest_read(
 	}
 
 	/* Moves the file's offset past the bytes read. */
-	file->f_offset = (off_t)(offset + chunk);
+	cdev_file_set_offset(file, (off_t)(offset + chunk));
 
 	/* Lets the next reader in. */
 	__atomic_store_n(&dmatest_busy, 0U, __ATOMIC_RELEASE);

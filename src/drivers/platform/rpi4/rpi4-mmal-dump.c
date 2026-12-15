@@ -173,10 +173,10 @@ dump_read(
 	unsigned index;
 
 	/* Finds the record and the place in it the offset names. */
-	if (file->f_offset < 0)
+	if (cdev_file_offset(file) < 0)
 		return -EINVAL;
 	count = __atomic_load_n(&dump_count, __ATOMIC_ACQUIRE);
-	offset = (uint64_t)file->f_offset;
+	offset = (uint64_t)cdev_file_offset(file);
 	out = buffer;
 	done = 0;
 	start = 0;
@@ -213,6 +213,6 @@ dump_read(
 	}
 
 	/* Succeeded: the bytes read; the offset moves past them. */
-	file->f_offset = (off_t)offset;
+	cdev_file_set_offset(file, (off_t)offset);
 	return (ssize_t)done;
 }

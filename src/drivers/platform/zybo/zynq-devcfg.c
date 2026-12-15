@@ -435,14 +435,10 @@ fpga_open(
 	struct file *file)
 {
 	struct fpga_open *state;
-	const struct ucred *credentials;
-	int superuser;
 	int error;
 
 	/* Refuses anyone but root, whatever the node's mode says. */
-	credentials = cred_current();
-	superuser = cred_is_superuser(credentials);
-	if (!superuser)
+	if (!kern_caller_is_superuser())
 		return EPERM;
 
 	/* The open's state. */
@@ -457,7 +453,7 @@ fpga_open(
 	}
 
 	/* Succeeded: the open holds no bitstream yet. */
-	file->f_data = state;
+	cdev_file_set_private(file, state);
 	return 0;
 }
 
@@ -469,7 +465,7 @@ fpga_close(
 	struct fpga_open *state;
 
 	/* An open that never took its state has nothing to free. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state == NULL)
 		return 0;
 
@@ -477,7 +473,7 @@ fpga_close(
 	if (state->allocated)
 		drv_dma_free_coherent(fpga.dma, &state->buffer);
 	kern_free(state);
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 
 	/* Succeeded: nothing of the open is left. */
 	return 0;
@@ -499,7 +495,7 @@ fpga_write(
 	int error;
 
 	/* Finds the open's bitstream. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state == NULL)
 		return -EBADF;
 
@@ -590,7 +586,7 @@ ioctl_program(
 	int error;
 
 	/* Finds the open's bitstream. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state == NULL)
 		return EBADF;
 

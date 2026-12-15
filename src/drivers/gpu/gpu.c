@@ -21,8 +21,6 @@
 #include <kern/tty.h>
 #include <kern/text-display.h>
 #include <kern/file.h>
-#include <kern/filedesc.h>
-#include <kern/fd-object.h>
 #include <kern/handle.h>
 #include <kern/process.h>
 #include <kern/thread.h>
@@ -2019,22 +2017,16 @@ gpu_open(
 {
 	struct drv_gpu_device *device;
 	struct gpu_session *session;
-	struct ucred *credential;
 	unsigned flags;
 	unsigned long irq;
 	uid_t euid;
 	int root;
-	int owner;
-	int member;
 	int service;
 	int error;
 
-	/* Rejects absent credentials. */
-	device = file->f_data;
-	file->f_data = NULL;
-	credential = cred_current_ref();
-	if (credential == NULL)
-		return EACCES;
+	/* Takes the driver's device from the file the kernel prepared. */
+	device = cdev_file_private(file);
+	cdev_file_set_private(file, NULL);
 
 	/*
 	 * Admits root, the user the device node belongs to, and a member of
@@ -2043,26 +2035,16 @@ gpu_open(
 	 * (sessiond, 0600); without a login the node is root's and the video
 	 * group's (devfs, 0660), so a member of that group starts a desktop
 	 * from the text console.  Anyone else is refused whatever the mode, as
-	 * in ABI version 1.  Authority is copied rather than borrowed from the
-	 * mutable process credentials.
+	 * in ABI version 1.  An absent credential is refused too.
 	 */
-	root = cred_is_superuser(credential);
-	owner = 0;
-	if (file->f_inode != NULL && credential->euid == file->f_inode->i_uid)
-		owner = 1;
-
-	/* The group counts only while the mode gives it both read and write. */
-	member = 0;
-	if (file->f_inode != NULL && (file->f_inode->i_mode & 0060U) == 0060U)
-		member = cred_in_group(credential, file->f_inode->i_gid);
-
-	/* Refuses everyone the three rules leave out. */
-	euid = credential->euid;
-	cred_release(credential);
-	if (root == 0 && owner == 0 && member == 0) {
-		kern_logf("gpu: open refused: uid %u is neither root, the device's owner nor in its group\n", (unsigned)euid);
+	euid = (uid_t)-1;
+	error = cdev_caller_access(file, &euid);
+	if (error != 0) {
+		if (euid != (uid_t)-1)
+			kern_logf("gpu: open refused: uid %u is neither root, the device's owner nor in its group\n", (unsigned)euid);
 		return EACCES;
 	}
+	root = kern_caller_is_superuser();
 
 	/* Allocates the open description before claiming backend ownership. */
 	session = kern_calloc(1, sizeof(*session));
@@ -2076,7 +2058,7 @@ gpu_open(
 	waitq_init(&session->pin_waitq, "GPU resource pins");
 
 	/* Captures write authority from the original open mode. */
-	flags = file_status_flags_get(file);
+	flags = cdev_file_status_flags(file);
 	session->device = device;
 	if ((flags & O_ACCMODE) != O_RDONLY)
 		session->writable = 1;
@@ -2139,7 +2121,7 @@ gpu_open(
 		}
 
 		/* Succeeded: the open can ask for the reset. */
-		file->f_data = session;
+		cdev_file_set_private(file, session);
 		return 0;
 	}
 
@@ -2180,7 +2162,7 @@ gpu_open(
 	spin_unlock_irqrestore(&gpu_registry_lock, irq);
 
 	/* Publishes this session only after backend open has succeeded. */
-	file->f_data = session;
+	cdev_file_set_private(file, session);
 
 	/* Succeeded: the file description owns one backend session. */
 	return 0;
@@ -2200,12 +2182,12 @@ gpu_close(
 	int error;
 
 	/* An unsuccessful open leaves no session for final-close cleanup. */
-	session = file->f_data;
+	session = cdev_file_private(file);
 	if (session == NULL)
 		return 0;
 
 	/* File reference ownership excludes concurrent ioctls at final close. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 	device = session->device;
 
 	/*
@@ -3226,7 +3208,7 @@ gpu_ioctl_body(
 	int error;
 
 	/* A failed open cannot supply backend authority. */
-	session = file->f_data;
+	session = cdev_file_private(file);
 	if (session == NULL)
 		return ENODEV;
 
@@ -3571,7 +3553,7 @@ gpu_poll(
 
 	/* Samples readiness while the file retains its open description. */
 	*revents = 0;
-	session = file->f_data;
+	session = cdev_file_private(file);
 	if (session == NULL) {
 		*revents = POLLERR | POLLHUP;
 		return 0;
@@ -5852,7 +5834,7 @@ gpu_mmap(
 		return EINVAL;
 
 	/* A failed or completed open cannot supply session-owned resource storage. */
-	session = file->f_data;
+	session = cdev_file_private(file);
 	if (session == NULL)
 		return ENODEV;
 
@@ -7925,6 +7907,28 @@ gpu_shared_release(
 	return;
 }
 
+/* What the export publication copies out once the descriptor number is known. */
+struct gpu_export_publication {
+	void *request;
+	size_t bytes;
+	int32_t *fd;
+	uintptr_t argument;
+};
+
+/* Writes the reserved descriptor number into the request and copies it out. */
+static int
+gpu_export_publish(
+	void *context,
+	int descriptor)
+{
+	struct gpu_export_publication *publication;
+
+	/* The number reaches the caller before the handle is installed. */
+	publication = context;
+	*publication->fd = descriptor;
+	return copyout(publication->request, publication->argument, publication->bytes);
+}
+
 /* Publishes the fd number before committing its reserved table slot. */
 static int
 gpu_export_install(
@@ -7935,52 +7939,27 @@ gpu_export_install(
 	int32_t *fd,
 	uintptr_t argument)
 {
-	struct filedesc_reservation reservation;
-	struct fd_object object;
-	struct thread *thread;
-	unsigned flags;
+	struct gpu_export_publication publication;
+	int flags;
 	int descriptor;
-	int error;
-
-	/* A syscall must have a process-owned descriptor table. */
-	thread = thread_current();
-	if (thread == NULL ||
-	    thread->proc == NULL ||
-	    thread->proc->fd == NULL)
-		return ESRCH;
 
 	/* Public export flags map explicitly to descriptor-local inheritance policy. */
-	flags = 0U;
+	flags = 0;
 	if ((policy & GPU_HANDLE_CLOEXEC) != 0U)
-		flags |= FILEDESC_CLOEXEC;
+		flags |= O_CLOEXEC;
 
 	/* Fork inheritance remains independent from close-on-exec behavior. */
 	if ((policy & GPU_HANDLE_CLOFORK) != 0U)
-		flags |= FILEDESC_CLOFORK;
+		flags |= O_CLOFORK;
 
-	/* Reservation prevents another thread from closing and reusing a failed export slot. */
-	kern_memset(&reservation, 0, sizeof(reservation));
-	error = filedesc_reserve_many(thread->proc->fd, 1U, flags, &reservation);
-	if (error != 0)
-		return error;
-
-	/* Copy failure withdraws only the reservation, never a later unrelated descriptor. */
-	*fd = reservation.slots[0];
-	error = copyout(request, argument, bytes);
-	if (error != 0) {
-		filedesc_abort_reserved(&reservation);
-		return error;
-	}
-
-	/* Successful commit consumes the caller's one owned handle reference. */
-	kern_memset(&object, 0, sizeof(object));
-	object.type = FD_OBJECT_HANDLE;
-	object.data.handle = handle;
-	error = filedesc_commit_objects(&reservation, &object, &descriptor);
-	if (error != 0) {
-		filedesc_abort_reserved(&reservation);
-		return error;
-	}
+	/* The kernel reserves the slot, publishes it, then commits; a failure withdraws only the reservation. */
+	publication.request = request;
+	publication.bytes = bytes;
+	publication.fd = fd;
+	publication.argument = argument;
+	descriptor = handle_fd_install(handle, flags, gpu_export_publish, &publication);
+	if (descriptor < 0)
+		return -descriptor;
 
 	/* Succeeded: the published fd owns the capability after a complete output copy. */
 	return 0;
@@ -11399,14 +11378,12 @@ gpu_reset_ioctl(
 {
 	struct gpu_device_reset request;
 	struct drv_gpu_device *device;
-	struct ucred *credential;
 	uint64_t deadline;
 	uint64_t epoch;
 	uint32_t milliseconds;
 	uint32_t wait_ms;
 	uint32_t lost;
 	unsigned long irq;
-	int superuser;
 	int reopened;
 	int waited;
 	int result;
@@ -11427,10 +11404,7 @@ gpu_reset_ioctl(
 		return EINVAL;
 
 	/* Root only. */
-	credential = cred_current_ref();
-	superuser = cred_is_superuser(credential);
-	cred_release(credential);
-	if (!superuser)
+	if (!kern_caller_is_superuser())
 		return EPERM;
 
 	/* A device that cannot reset refuses: the driver needs a service or a recovery reset. */
@@ -11822,11 +11796,9 @@ gpu_diagnose_ioctl(
 {
 	struct gpu_diagnose request;
 	struct drv_gpu_device *device;
-	struct ucred *credential;
 	uintptr_t pointer;
 	unsigned long irq;
 	unsigned online;
-	int superuser;
 	int error;
 
 	/* The request: this version and size, the outputs zero, a buffer the core can name. */
@@ -11850,10 +11822,7 @@ gpu_diagnose_ioctl(
 
 	/* A root-only kind refuses anyone else. */
 	if ((request.kind & GPU_DIAGNOSE_ROOT) != 0U) {
-		credential = cred_current_ref();
-		superuser = cred_is_superuser(credential);
-		cred_release(credential);
-		if (!superuser)
+		if (!kern_caller_is_superuser())
 			return EPERM;
 	}
 

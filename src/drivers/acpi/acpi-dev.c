@@ -109,7 +109,7 @@ acpi_open(
 	drv_acpi_text_init(&state->text);
 
 	/* Succeeded: the file holds the state until it closes. */
-	file->f_data = state;
+	cdev_file_set_private(file, state);
 	return 0;
 }
 
@@ -121,14 +121,14 @@ acpi_close(
 	struct acpi_open *state;
 
 	/* Frees the text and the state. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	if (state != NULL) {
 		drv_acpi_text_release(&state->text);
 		kern_free(state);
 	}
 
 	/* Succeeded: the file holds nothing any more. */
-	file->f_data = NULL;
+	cdev_file_set_private(file, NULL);
 	return 0;
 }
 
@@ -144,7 +144,7 @@ acpi_read(
 	int error;
 
 	/* Makes the namespace's text on the first read, and copies what is left of the text. */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	if (!state->made) {
@@ -212,7 +212,7 @@ acpi_write(
 	 * that the text is there, and they start at its start.  A failed
 	 * evaluation is itself the text the reads give.
 	 */
-	state = file->f_data;
+	state = cdev_file_private(file);
 	mutex_lock(&state->lock);
 
 	drv_acpi_text_release(&state->text);

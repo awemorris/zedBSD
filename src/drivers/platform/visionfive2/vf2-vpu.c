@@ -667,7 +667,7 @@ probe_read(
 	int brought;
 
 	/* Refuses a negative offset. */
-	if (file->f_offset < 0)
+	if (cdev_file_offset(file) < 0)
 		return -EINVAL;
 
 	/* One reader at a time: the text is the glue's. */
@@ -679,7 +679,7 @@ probe_read(
 	mutex_unlock(&board_vpu.lock);
 
 	/* A read from the start brings the decoder up, probes it and brings it down. */
-	if (file->f_offset == 0 && probe_text != NULL) {
+	if (cdev_file_offset(file) == 0 && probe_text != NULL) {
 		probe_length = 0;
 		probe_text[0] = '\0';
 		brought = board_vpu.core == NULL;
@@ -692,7 +692,7 @@ probe_read(
 	}
 
 	/* The part of the text at the offset. */
-	offset = (uint64_t)file->f_offset;
+	offset = (uint64_t)cdev_file_offset(file);
 	chunk = 0;
 	if (probe_text != NULL && offset < probe_length) {
 		chunk = probe_length - (size_t)offset;
@@ -702,7 +702,7 @@ probe_read(
 	}
 
 	/* Moves the file's offset past the bytes read. */
-	file->f_offset = (off_t)(offset + chunk);
+	cdev_file_set_offset(file, (off_t)(offset + chunk));
 
 	/* Succeeded: the bytes read. */
 	return (ssize_t)chunk;
