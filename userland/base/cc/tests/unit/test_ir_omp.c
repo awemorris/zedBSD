@@ -282,6 +282,16 @@ test_operand_positions(void)
 	CHECK_U64(ir_inst_operand_count(&inst), 3);
 
 	/*
+	 * Expected from the comment of ir_inst_operand_count (ir/ir.h): only an
+	 * IR_CALL has the extra positions, so another operation has 3 even when
+	 * a call description is set.
+	 */
+	memset(&inst, 0, sizeof(inst));
+	inst.op = IR_ADD;
+	inst.call = ir_call_new(&module, 2);
+	CHECK_U64(ir_inst_operand_count(&inst), 3);
+
+	/*
 	 * Expected from the comment of ir_inst_operand_count (ir/ir.h): a call
 	 * with k arguments has 3 + 1 + k + 1 positions, in the order a[0] to
 	 * a[2], callee, arguments 0 to k-1, result address.
@@ -332,6 +342,7 @@ test_inst_copy(void)
 	struct ir_inst src;
 	struct ir_inst dst;
 	struct ir_call *call;
+	struct ir_call *other;
 	struct ir_switch *table;
 	struct ir_agg agg_a;
 	struct ir_agg agg_b;
@@ -382,6 +393,11 @@ test_inst_copy(void)
 	CHECK(call_equal(dst.call, src.call));
 	CHECK(inst_equal(&dst, &src));
 	CHECK(dst.switch_table == NULL);
+
+	/* The copy's argument array has room for every argument: a later allocation of the module does not disturb it. */
+	other = ir_call_new(&module, MAX_ARGS);
+	memset(other->args, 0xAA, MAX_ARGS * sizeof(*other->args));
+	CHECK(call_equal(dst.call, src.call));
 
 	/*
 	 * Expected from the comment of ir_inst_operand_at (ir/ir.h): the
