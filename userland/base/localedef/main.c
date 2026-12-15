@@ -67,6 +67,8 @@ struct locale_source {
 	const struct charmap *charmap;
 	int order[6];
 	int order_count;
+	int escape_char;
+	int comment_char;
 	int utf8;
 	int force;
 	int warnings;
@@ -76,13 +78,14 @@ struct locale_source {
 static char *trim(char *text);
 static int source_defaults(struct locale_source *source, int utf8);
 static int parse_source(struct locale_source *source, FILE *stream, const char *path);
-static void strip_comment(char *line, int comment);
+static void strip_comment(char *line, int comment, int escape);
 static int category_index(const char *name);
 static char *decode_string(struct locale_source *source, const char *input, int utf8);
 static int blob_category(unsigned key);
 static int source_set_blob(struct locale_source *source, unsigned key, const unsigned char *data, size_t size);
 static void source_clear_blobs(struct locale_source *source, int category);
-static char *copy_name(const char *value);
+static char *copy_name(const char *value, int escape);
+static int continue_line(char *line, size_t size, int escape, FILE *stream, unsigned long *line_number);
 static int copy_locale(struct locale_source *source, int category, const char *name);
 static int copy_builtin(struct locale_source *source, int category, const char *name);
 static int copy_record(struct locale_source *source, int category, const char *name);
@@ -90,7 +93,7 @@ static int locale_path(char path[PATH_MAX + 1U], const char *name);
 static int read_file(const char *path, unsigned char **data, size_t *size);
 static int source_set(struct locale_source *source, enum kern_locale_key key, const char *value, int duplicate_error);
 static int parse_group(struct locale_source *source, enum kern_locale_key first, size_t expected, char *text);
-static int split_values(char *text, char **values, size_t maximum);
+static int split_values(char *text, char **values, size_t maximum, int escape);
 static int parse_grouping(struct locale_source *source, enum kern_locale_key key, char *text);
 static enum kern_locale_key key_find(const char *keyword, int category);
 static int encode_source(struct locale_source *source, unsigned char **result, size_t *result_size);
@@ -133,6 +136,8 @@ main(
 	index = 1;
 	result = LOCALEDEF_EXIT_ERROR;
 	charmap_init(&map);
+	source.escape_char = '\\';
+	source.comment_char = '#';
 
 	/* Process each remaining command-line operand. */
 	while (index < argc && argv[index][0] == '-' &&
@@ -318,27 +323,26 @@ parse_source(
 	char line[8192];
 	unsigned long line_number;
 	int current;
-	int comment;
 	int failed;
 
 	line_number = 0;
 	current = -1;
-	comment = '#';
 	failed = 0;
 
 	/* Process input until it is exhausted. */
 	while (fgets(line, sizeof(line), stream) != NULL) {
 		line_number++;
 
-		/* Handles a failed strchr operation. */
-		if (strchr(line, '\n') == NULL && !feof(stream)) {
+		/* Refuses a line that does not fit, and joins the lines that the escape character continues. */
+		if (continue_line(line, sizeof(line), source->escape_char,
+				  stream, &line_number) != 0) {
 			fprintf(stderr, "localedef: %s:%lu: line is too long\n",
 				path, line_number);
 
 			/* Reports operation failure. */
 			return -1;
 		}
-		strip_comment(line, comment);
+		strip_comment(line, source->comment_char, source->escape_char);
 		keyword = trim(line);
 
 		/* Handles the keyword condition. */
@@ -360,7 +364,15 @@ parse_source(
 			/* Validates the current value. */
 			if (value[0] == '\0' || value[1] != '\0')
 				goto invalid;
-			comment = (unsigned char)value[0];
+			source->comment_char = (unsigned char)value[0];
+			continue;
+		}
+
+		/* Changes the escape character, which is declared before the first category. */
+		if (current < 0 && strcmp(keyword, "escape_char") == 0) {
+			if (value[0] == '\0' || value[1] != '\0')
+				goto invalid;
+			source->escape_char = (unsigned char)value[0];
 			continue;
 		}
 
@@ -392,7 +404,7 @@ parse_source(
 
 		/* Selects the matching value. */
 		if (strcmp(keyword, "copy") == 0) {
-			decoded_local = copy_name(value);
+			decoded_local = copy_name(value, source->escape_char);
 
 			/* Handles a failed copy operation. */
 			if (decoded_local == NULL ||
@@ -507,11 +519,64 @@ parse_source(
 	return failed ? -1 : 0;
 }
 
+/*
+ * Finishes reading one line of the source.
+ *
+ * The line has been read into the buffer.  A line without its newline that
+ * is not the last of the file did not fit, which is an error.  A line that
+ * ends in the escape character (an odd number of them, so that a doubled one
+ * quotes itself) goes on in the next line: the escape character is dropped
+ * and the next line is appended, the newline between them gone.  Returns 0,
+ * or -1 when a line does not fit.
+ */
+static int
+continue_line(
+	char *line,
+	size_t size,
+	int escape,
+	FILE *stream,
+	unsigned long *line_number)
+{
+	size_t length;
+	size_t escapes;
+
+	/* Loops while the line ends in an escape character. */
+	for (;;) {
+		length = strlen(line);
+
+		/* Refuses a line that filled the buffer without reaching its end. */
+		if (length > 0 && line[length - 1U] != '\n' && !feof(stream))
+			return -1;
+
+		/* Takes the newline off. */
+		if (length > 0 && line[length - 1U] == '\n')
+			length--;
+		line[length] = '\0';
+
+		/* Counts the escape characters at the end of the line. */
+		escapes = 0;
+		while (escapes < length &&
+		       (unsigned char)line[length - 1U - escapes] ==
+			   (unsigned char)escape)
+			escapes++;
+		if (escapes % 2U == 0)
+			return 0;
+
+		/* Drops the escape character and appends the next line. */
+		length--;
+		line[length] = '\0';
+		if (fgets(line + length, (int)(size - length), stream) == NULL)
+			return 0;
+		(*line_number)++;
+	}
+}
+
 /* Supports the strip comment operation. */
 static void
 strip_comment(
 	char *line,
-	int comment)
+	int comment,
+	int escape)
 {
 	int quoted;
 	int escaped;
@@ -529,7 +594,7 @@ strip_comment(
 		}
 
 		/* Checks the current cursor position. */
-		if (*cursor == '\\' || *cursor == '/') {
+		if ((unsigned char)*cursor == (unsigned char)escape) {
 			escaped = 1;
 			continue;
 		}
@@ -620,7 +685,8 @@ decode_string(
 
 			/* Collects the name up to the closing bracket. */
 			while (cursor < end && *cursor != '>') {
-				if ((*cursor == '\\' || *cursor == '/') &&
+				if ((unsigned char)*cursor ==
+					(unsigned char)source->escape_char &&
 				    cursor + 1 < end)
 					cursor++;
 				if (name_length == sizeof(name) - 1U)
@@ -646,7 +712,8 @@ decode_string(
 		}
 
 		/* Validates the current input. */
-		if ((*input == '\\' || *input == '/') && input + 1 < end) {
+		if ((unsigned char)*input == (unsigned char)source->escape_char &&
+		    input + 1 < end) {
 			input++;
 			escape = (unsigned char)*input++;
 
@@ -739,12 +806,13 @@ copy_builtin(
 /*
  * Returns the name that a copy statement asks for, without its quotes.
  *
- * Only the backslash quotes a character here, so that a name that is a path
- * (./name) is kept as it is written.  Returns the name in new memory, or NULL.
+ * The escape character quotes the next one, so a name that is a path (./name)
+ * is kept as it is written when the escape character is not the slash.  Returns the name in new memory, or NULL.
  */
 static char *
 copy_name(
-	const char *value)
+	const char *value,
+	int escape)
 {
 	const char *end;
 	char *result;
@@ -765,7 +833,8 @@ copy_name(
 
 	/* Copies the characters, a backslash quoting the next one. */
 	while (value < end) {
-		if (*value == '\\' && value + 1 < end)
+		if ((unsigned char)*value == (unsigned char)escape &&
+		    value + 1 < end)
 			value++;
 		*output++ = *value++;
 	}
@@ -1130,7 +1199,8 @@ parse_group(
 	int count;
 	int index;
 
-	count = split_values(text, parts, sizeof(parts) / sizeof(parts[0]));
+	count = split_values(text, parts, sizeof(parts) / sizeof(parts[0]),
+			     source->escape_char);
 
 	/* Checks the remaining item count. */
 	if (count != (int)expected)
@@ -1160,7 +1230,8 @@ static int
 split_values(
 	char *text,
 	char **values,
-	size_t maximum)
+	size_t maximum,
+	int escape)
 {
 	int terminator;
 	size_t count;
@@ -1179,7 +1250,7 @@ split_values(
 		/* Handles the escaped condition. */
 		if (escaped)
 			escaped = 0;
-		else if (*cursor == '\\' || *cursor == '/')
+		else if ((unsigned char)*cursor == (unsigned char)escape)
 			escaped = 1;
 		else if (*cursor == '"')
 			quoted = !quoted;
@@ -1221,7 +1292,7 @@ parse_grouping(
 	int count;
 	int index;
 
-	count = split_values(text, parts, 32U);
+	count = split_values(text, parts, 32U, source->escape_char);
 
 	/* Checks the remaining item count. */
 	if (count <= 0)
