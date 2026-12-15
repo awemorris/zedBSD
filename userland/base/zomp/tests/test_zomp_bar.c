@@ -25,6 +25,9 @@
  *  4. Reset for another size after a run (4, then 2, then 3), then run
  *    again, 10^3 rounds each; reset keeps the sense.
  *  4b. The state after init, after reset, and after an odd number of waits.
+ *  4c. zomp_spin_hint returns for every iteration, the multiples of the
+ *    yield interval and the largest value included (it has no visible
+ *    effect to check beyond that).
  *  5. The watchdog catches a lost wake-up (a hang ends the program by
  *    SIGALRM, which the runner reports as a failure); the jitter build
  *    reruns all of it.
@@ -115,6 +118,7 @@ static void case_late(void);
 static void case_size_one(void);
 static void case_reset(void);
 static void case_state(void);
+static void case_spin_hint(void);
 
 /*
  * Runs the cases and reports the result.
@@ -141,6 +145,9 @@ main(void)
 
 	/* Looks at the barrier's words after init, reset and an odd number of waits. */
 	case_state();
+
+	/* Calls the spin hint over a range of iteration numbers. */
+	case_spin_hint();
 
 	/* Reports the summary line the runner reads. */
 	status = check_report("test_zomp_bar");
@@ -499,4 +506,30 @@ case_state(void)
 	CHECK_U64(team.bar.size, 2);
 	CHECK_U64(atomic_load(&team.bar.remaining), 2);
 	CHECK_U64(atomic_load(&team.bar.sense), 1);
+}
+
+/*
+ * Case 4c: the spin hint returns for any iteration number.
+ */
+static void
+case_spin_hint(void)
+{
+	uint32_t iteration;
+	uint32_t calls;
+
+	/* Calls it for the first 1000 iterations, which cover a few yield intervals. */
+	calls = 0;
+	for (iteration = 0;
+	     iteration < 1000;
+	     iteration++) {
+		zomp_spin_hint(iteration);
+		calls++;
+	}
+
+	/* Calls it at the largest iteration number, where iteration + 1 wraps to 0. */
+	zomp_spin_hint(UINT32_MAX);
+	calls++;
+
+	/* Every call returned: the count is the number of calls made. */
+	CHECK_U64(calls, 1001);
 }
