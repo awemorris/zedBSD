@@ -233,8 +233,9 @@ struct xe_direct {
  * (the first plane's colour control).  Read once the display engine's
  * start holds the DC states off: pps (the two panel power sequencers'
  * status, control, on delays and off delays) and pps_index (the one
- * whose status says the panel is on, else the VBT's backlight
- * controller's, else 0), pipedmc (the pipe DMC control's pipe A bits),
+ * whose control has the panel's power on, else the one whose control
+ * forces the VDD, else 0; the cold power off and light replace it with
+ * the backlight's controller when that names another), pipedmc (the pipe DMC control's pipe A bits),
  * c10 and c10_read (the C10 PHY's PLL of port A, and nonzero when it
  * could be read), port_clock (port A's clock control, its spread
  * spectrum bit included), port_buf (port A's three PHY buffer controls,
