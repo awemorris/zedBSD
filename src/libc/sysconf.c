@@ -34,11 +34,18 @@
 #define SYSCONF_TIMER_MAX 128L
 
 /*
- * The longest target of a symbolic link every file system takes: a ufs
- * volume keeps the target inside the inode, which holds 120 bytes (tmpfs
- * takes up to the system call's limit of PATH_MAX - 1).
+ * The longest target of a symbolic link on a ufs volume, which keeps the
+ * target inside the inode: 120 bytes.  An overlay (its upper layer is a ufs
+ * volume) and a file whose file system is unknown use it too.
  */
-#define SYSCONF_SYMLINK_MAX 120L
+#define SYSCONF_UFS_SYMLINK_MAX 120L
+
+/*
+ * The longest target of a symbolic link on tmpfs, which stores the target as
+ * it is: the system call takes the target in a buffer of PATH_MAX bytes,
+ * terminator included, so PATH_MAX - 1.
+ */
+#define SYSCONF_TMPFS_SYMLINK_MAX ((long)PATH_MAX - 1L)
 
 /*
  * The finest the timestamps of a FAT volume are: its access time is a date,
@@ -66,6 +73,7 @@ _Static_assert(ARG_MAX == KERN_ARG_MAX, "ARG_MAX of <limits.h> is KERN_ARG_MAX")
 static long path_limit(int name, const struct stat *status, const struct statvfs *file_system, int have_file_system);
 static int path_on_fat(const struct statvfs *file_system, int have_file_system);
 static int path_on_overlay(const struct statvfs *file_system, int have_file_system);
+static int path_on_tmpfs(const struct statvfs *file_system, int have_file_system);
 static const char *confstr_value(int name);
 
 /*
@@ -579,6 +587,27 @@ path_on_overlay(
 	return 1;
 }
 
+/* Tells whether the file system is tmpfs, whose symbolic links take a long target. */
+static int
+path_on_tmpfs(
+	const struct statvfs *file_system,
+	int have_file_system)
+{
+	int different;
+
+	/* Cannot tell without the file system. */
+	if (!have_file_system)
+		return 0;
+
+	/* Compares the file system's name with the one the tmpfs driver registers. */
+	different = strcmp(file_system->f_basetype, "tmpfs");
+	if (different != 0)
+		return 0;
+
+	/* Succeeded: the file is on tmpfs. */
+	return 1;
+}
+
 /*
  * Gives the limit or option of a pathconf() name for one file.
  *
@@ -599,12 +628,16 @@ path_limit(
 	int regular;
 	int fat;
 	int overlay;
+	int tmpfs;
 
 	/* Decides whether the file is on a FAT volume, which changes several answers. */
 	fat = path_on_fat(file_system, have_file_system);
 
 	/* Decides whether it is on an overlay, whose paths are short too. */
 	overlay = path_on_overlay(file_system, have_file_system);
+
+	/* Decides whether it is on tmpfs, whose symbolic link targets are long. */
+	tmpfs = path_on_tmpfs(file_system, have_file_system);
 
 	/* Gives the answer of the name asked. */
 	switch (name) {
@@ -714,8 +747,12 @@ path_limit(
 		/* The bits of the largest size the file can have. */
 		return bits;
 	case _PC_SYMLINK_MAX:
-		/* The longest target every file system stores in a symbolic link. */
-		return SYSCONF_SYMLINK_MAX;
+		/* tmpfs stores a target of up to PATH_MAX - 1 bytes. */
+		if (tmpfs)
+			return SYSCONF_TMPFS_SYMLINK_MAX;
+
+		/* The longest target the other file systems (ufs, overlay, unknown) store. */
+		return SYSCONF_UFS_SYMLINK_MAX;
 	case _PC_TIMESTAMP_RESOLUTION:
 		/*
 		 * The coarsest of the file's timestamps, in nanoseconds; a
