@@ -6,7 +6,7 @@
  */
 
 /*
- * Host unit test for the block device identity in src/kern/block-identity.c:
+ * Host unit test for the block device identity in src/kern/block/block-identity.c:
  * the partition table's fields survive contents that cannot be identified,
  * and the cached identity follows the physical device's write frontier.
  *
@@ -243,7 +243,7 @@ disk_find(
 	return NULL;
 }
 
-#include "../src/kern/block-identity.c"
+#include "../src/kern/block/block-identity.c"
 
 static int failures;
 

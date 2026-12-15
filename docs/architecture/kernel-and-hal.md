@@ -147,13 +147,13 @@ Applications / Daemons (Tier 1 & Tier 2)
        v
 Virtual File System (VFS) [src/kern/vfs/file.c]
        |
-       +---> Cache & Buffer Subsystem [src/kern/cache.c, src/kern/buf.c]
+       +---> Cache & Buffer Subsystem [src/kern/block/cache.c, src/kern/block/buf.c]
        |        | (Writeback & Backing Claims)
        |        v
        +---> Filesystem Drivers (UFS [src/drivers/fs/ufs.c], FAT [src/drivers/fs/fat.c])
                 | (Block I/O / BIO Requests)
                 v
-       Disk I/O Subsystem [src/kern/disk.c]
+       Disk I/O Subsystem [src/kern/block/disk.c]
                 |
                 v
        Device Drivers (NVMe, AHCI, SDHCI, USB Storage)

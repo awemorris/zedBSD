@@ -35,7 +35,7 @@ KERN_SOURCES := \
 	src/kern/system-event.c \
 	src/kern/shutdown.c \
 	src/kern/pmem.c \
-	src/kern/cache.c \
+	src/kern/block/cache.c \
 	src/kern/dcache.c \
 	src/kern/uncached.c \
 	src/kern/irq.c \
@@ -46,24 +46,24 @@ KERN_SOURCES := \
 	src/kern/robust.c \
 	src/kern/robust-logic.c \
 	src/kern/sleep.c \
-	src/kern/buf.c \
-	src/kern/readahead.c \
-	src/kern/writeback.c \
+	src/kern/block/buf.c \
+	src/kern/block/readahead.c \
+	src/kern/block/writeback.c \
 	src/kern/vfs/poll.c \
 	src/kern/usync.c \
-	src/kern/disk.c \
+	src/kern/block/disk.c \
 	src/kern/device-io.c \
-	src/kern/io.c \
+	src/kern/block/io.c \
 	src/kern/vfs/inode.c \
 	src/kern/process.c \
-	src/kern/block-identity.c \
+	src/kern/block/block-identity.c \
 	src/kern/vfs/vfs.c \
 	src/kern/vfs/file.c \
 	src/kern/vfs/namei.c \
 	src/kern/vfs/path-buffer.c \
 	src/kern/vfs/namecache.c \
 	src/kern/vfs/mount.c \
-	src/kern/backing-claim.c \
+	src/kern/block/backing-claim.c \
 	src/kern/vfs/filedesc.c \
 	src/kern/vfs/acl.c \
 	src/kern/vfs/quota.c \
@@ -73,7 +73,7 @@ KERN_SOURCES := \
 	src/kern/tty-output.c \
 	src/kern/tty-line.c \
 	src/kern/text-display.c \
-	src/kern/partition.c \
+	src/kern/block/partition.c \
 	src/kern/klog.c \
 	src/kern/ptrace.c \
 	src/kern/freeze.c \
