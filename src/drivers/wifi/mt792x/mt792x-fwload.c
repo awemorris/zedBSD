@@ -13,11 +13,12 @@
  * One start (a firmware epoch) resets the chip, brings the rings and the
  * WFDMA up, downloads the patch and the RAM image, waits for the firmware,
  * asks it what the radio can do, sends the regulatory data, sets the MAC up
- * and enables it.  The stages are logged one line each.  A start that fails
- * is repeated once, after resetting the chip again.  The files are read
- * before the lifecycle lock is taken, because reading sleeps on the file
- * system; every later step runs under the lock, which is held while the
- * firmware's answers are waited for.
+ * and enables it.  A connac3 chip sets the MAC up before it sends the
+ * regulatory data and has no MAC enable.  The stages are logged one line
+ * each.  A start that fails is repeated once, after resetting the chip
+ * again.  The files are read before the lifecycle lock is taken, because
+ * reading sleeps on the file system; every later step runs under the lock,
+ * which is held while the firmware's answers are waited for.
  */
 
 #include <stddef.h>
@@ -37,6 +38,7 @@
 #include "mt792x-hw.h"
 #include "mt792x-regd.h"
 #include "mt792x-regs.h"
+#include "mt792x-txd.h"
 
 /* How many times the whole start is tried: the first try and one more. */
 #define FWLOAD_ATTEMPTS 2U
@@ -61,8 +63,33 @@
 /* The longest interface name or PCI address, with its end. */
 #define FWLOAD_NAME_MAX 32U
 
-/* How many transmit power channels one command carries. */
+/* How many transmit power channels one command carries, by generation. */
 #define FWLOAD_POWER_CHUNK 8U
+#define FWLOAD_POWER_CHUNK_CONNAC3 3U
+
+/*
+ * How many entries of the fixed-rate table the connac3 MAC set-up fills (the
+ * 12 legacy rates); each entry's number and rate word come from
+ * drv_mt792x_txd_legacy_rate_code().
+ */
+#define FWLOAD_FIXED_RATE_COUNT 12U
+
+/*
+ * The chip configuration texts of a connac3 start: the firmware's deep
+ * sleep off and the two thermal protection settings.
+ *
+ * Values referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/mt7925/
+ * mcu.c (mt7925_mcu_set_deep_sleep, mt7925_mcu_set_thermal_protect).
+ */
+#define FWLOAD_CHIP_CONFIG_COUNT 3U
+static const char *const fwload_chip_config_text[FWLOAD_CHIP_CONFIG_COUNT] = {
+	"KeepFullPwr 1",
+	"ThermalProtGband 0 100 90 80 30 1 1 115 105 5",
+	"ThermalProtAband 1 100 90 80 30 1 1 115 105 5"
+};
+
+/* The CLC tables of a connac3 firmware that carry power rules (index 0 and 1). */
+#define FWLOAD_CLC3_INDEX_COUNT 2U
 
 /*
  * The options of the regulatory tables: the scan profile lists the channels
@@ -111,6 +138,9 @@
 #define FWLOAD_NIC_ELEMENT_PHY 0x08U
 #define FWLOAD_NIC_PHY_MAX_BANDWIDTH 3U
 
+/* A connac3 element is a 16-bit tag and a 16-bit length that counts the 4 bytes of the two. */
+#define FWLOAD_NIC3_ELEMENT_HEADER_BYTES 4U
+
 /*
  * The country of the regulatory data the start sends: the world rules.
  *
@@ -141,6 +171,8 @@ struct fwload_work {
 	uint64_t stage_start;
 	unsigned answers_logged;
 	unsigned clc_rules;
+	unsigned clc_skipped;
+	unsigned clc_max_segment;
 	uint8_t hw_type;
 	uint8_t power_seen;
 	uint8_t reserved[6];
@@ -159,17 +191,23 @@ static int fwload_stage_ready(struct mt792x_controller *controller);
 static int fwload_stage_caps(struct mt792x_controller *controller, struct fwload_work *work);
 static int fwload_stage_clc(struct mt792x_controller *controller, struct fwload_work *work);
 static int fwload_clc_table(struct mt792x_controller *controller, struct fwload_work *work, const struct mt792x_clc_table *table);
+static int fwload_stage_clc3(struct mt792x_controller *controller, struct fwload_work *work);
+static int fwload_clc3_table(struct mt792x_controller *controller, struct fwload_work *work, const struct mt792x_clc_table *table);
 static int fwload_stage_mac(struct mt792x_controller *controller, struct fwload_work *work);
 static int fwload_mac_init(struct mt792x_controller *controller);
+static int fwload_mac_init3(struct mt792x_controller *controller);
+static void fwload_fixed_rate_write(struct mt792x_controller *controller, unsigned index, uint16_t rate);
+static int fwload_chip_config(struct mt792x_controller *controller, struct fwload_work *work);
 static void fwload_band_init(struct mt792x_controller *controller, uint8_t band);
 static int fwload_stage_radio(struct mt792x_controller *controller, struct fwload_work *work);
-static int fwload_send_power(struct mt792x_controller *controller, struct fwload_work *work, uint8_t band);
+static int fwload_send_power(struct mt792x_controller *controller, struct fwload_work *work, uint8_t band, unsigned chunk_max);
 static int fwload_download(struct mt792x_controller *controller, struct fwload_work *work, uint32_t address, uint32_t length, uint32_t mode, const uint8_t *bytes);
 static int fwload_wait(struct mt792x_controller *controller, struct fwload_work *work, const struct mt792x_mcu_command *command, size_t length, size_t *answer_length, int32_t *status);
 static int fwload_async(struct mt792x_controller *controller, struct fwload_work *work, const struct mt792x_mcu_command *command, size_t length);
 static int fwload_wait_for_number(struct mt792x_controller *controller, struct fwload_work *work);
 static void fwload_log_nic(struct fwload_work *work);
 static void fwload_log_phy(struct fwload_work *work, size_t length);
+static void fwload_log_phy3(struct fwload_work *work, size_t length);
 static void fwload_append(char *buffer, size_t capacity, size_t *position, const char *text);
 static void fwload_cleanup(struct mt792x_controller *controller);
 
@@ -199,7 +237,8 @@ drv_mt792x_fwload_run(
 		return EINVAL;
 	if (controller->row == NULL)
 		return EINVAL;
-	if (controller->row->gen != MT792X_GEN_CONNAC2)
+	if (controller->row->gen != MT792X_GEN_CONNAC2 &&
+	    controller->row->gen != MT792X_GEN_CONNAC3)
 		return ENOTSUP;
 
 	/* Allocates the scratch space of the start. */
@@ -253,6 +292,9 @@ drv_mt792x_fwload_run(
 	     attempt++) {
 		controller->fwload_attempts = (uint8_t)(attempt + 1U);
 		work->answers_logged = 0U;
+		work->clc_rules = 0U;
+		work->clc_skipped = 0U;
+		work->clc_max_segment = 0U;
 
 		error = fwload_epoch(controller, work, (int)attempt);
 		if (error == 0)
@@ -458,11 +500,13 @@ fwload_epoch(
 	if (error != 0)
 		return error;
 
-	/* Sends the regulatory power rules. */
-	error = fwload_stage_clc(controller, work);
-	fwload_stage_done(work, "clc", error);
-	if (error != 0)
-		return error;
+	/* Connac2 sends the regulatory power rules before the MAC is set up. */
+	if (controller->row->gen != MT792X_GEN_CONNAC3) {
+		error = fwload_stage_clc(controller, work);
+		fwload_stage_done(work, "clc", error);
+		if (error != 0)
+			return error;
+	}
 
 	/* Sets the MAC up. */
 	error = fwload_stage_mac(controller, work);
@@ -470,7 +514,15 @@ fwload_epoch(
 	if (error != 0)
 		return error;
 
-	/* Enables the MAC and sends the channel domain, powers, receive path and LED. */
+	/* Connac3 sends them after it, just before the channel domain. */
+	if (controller->row->gen == MT792X_GEN_CONNAC3) {
+		error = fwload_stage_clc(controller, work);
+		fwload_stage_done(work, "clc", error);
+		if (error != 0)
+			return error;
+	}
+
+	/* Enables the MAC (connac2) and sends the channel domain, powers, receive path and LED. */
 	error = fwload_stage_radio(controller, work);
 	fwload_stage_done(work, "radio", error);
 	if (error != 0)
@@ -546,8 +598,9 @@ fwload_stage_power(
 	if (error != 0)
 		return error;
 
-	/* Asks for the normal operating mode of the firmware, before it is downloaded. */
-	drv_mt792x_mmio_write32(&controller->mmio, MT792X_REG_SW_MODE, MT792X_SW_MODE_NORMAL);
+	/* Asks for the normal operating mode of the firmware, before it is downloaded (connac3 has no such word). */
+	if (controller->row->gen == MT792X_GEN_CONNAC2)
+		drv_mt792x_mmio_write32(&controller->mmio, MT792X_REG_SW_MODE, MT792X_SW_MODE_NORMAL);
 
 	/* Builds the command that powers the firmware's processor on. */
 	error = drv_mt792x_cmd_power_on_build(controller->row->gen, work->command, sizeof(work->command), &length, &command);
@@ -754,7 +807,9 @@ fwload_stage_ready(
  * Reads the radio's capabilities and the module's hardware type.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt7921/mcu.c (mt7921_mcu_get_nic_capability, mt7921_load_clc).
+ * mt7921/mcu.c (mt7921_mcu_get_nic_capability, mt7921_load_clc) and
+ * mt7925/mcu.c (mt7925_mcu_get_nic_capability, mt7925_mcu_read_eeprom,
+ * mt7925_mcu_fw_log_2_host).
  */
 static int
 fwload_stage_caps(
@@ -764,6 +819,7 @@ fwload_stage_caps(
 	struct mt792x_mcu_command command;
 	size_t length;
 	size_t answer_length;
+	uint32_t efuse_offset;
 	int32_t status;
 	int error;
 
@@ -784,10 +840,17 @@ fwload_stage_caps(
 
 	/* Logs the radio and the PHY's raw maximum bandwidth. */
 	fwload_log_nic(work);
-	fwload_log_phy(work, answer_length);
+	if (controller->row->gen == MT792X_GEN_CONNAC3)
+		fwload_log_phy3(work, answer_length);
+	else
+		fwload_log_phy(work, answer_length);
 
-	/* Builds the query of the module's hardware type. */
-	error = drv_mt792x_cmd_efuse_read_build(controller->row->gen, MT792X_EFUSE_HW_TYPE, work->command, sizeof(work->command), &length, &command);
+	/* Builds the query of the module's hardware type, which sits at another efuse offset on connac3. */
+	efuse_offset = MT792X_EFUSE_HW_TYPE;
+	if (controller->row->gen == MT792X_GEN_CONNAC3)
+		efuse_offset = MT792X_EFUSE_HW_TYPE_CONNAC3;
+
+	error = drv_mt792x_cmd_efuse_read_build(controller->row->gen, efuse_offset, work->command, sizeof(work->command), &length, &command);
 	if (error != 0)
 		return error;
 
@@ -797,11 +860,25 @@ fwload_stage_caps(
 		return error;
 
 	/* Picks the hardware type byte out of the answer. */
-	error = drv_mt792x_cmd_efuse_read_parse(controller->row->gen, MT792X_EFUSE_HW_TYPE, work->answer, answer_length, &work->hw_type);
+	error = drv_mt792x_cmd_efuse_read_parse(controller->row->gen, efuse_offset, work->answer, answer_length, &work->hw_type);
 	if (error != 0)
 		return EIO;
 
 	kern_logf("mt792x: %s efuse hardware type 0x%02x\n", work->name, (unsigned)work->hw_type);
+
+	/*
+	 * A connac3 firmware is told not to send its log to the host, so that
+	 * the log does not fill the event ring; its answer is not waited for.
+	 */
+	if (controller->row->gen == MT792X_GEN_CONNAC3) {
+		error = drv_mt792x_cmd_fw_log_build(controller->row->gen, 0, work->command, sizeof(work->command), &length, &command);
+		if (error != 0)
+			return error;
+
+		error = fwload_async(controller, work, &command, length);
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the radio and the hardware type are known. */
 	return 0;
@@ -825,6 +902,10 @@ fwload_stage_clc(
 	size_t cursor;
 	int applies;
 	int error;
+
+	/* A connac3 firmware has another table form. */
+	if (controller->row->gen == MT792X_GEN_CONNAC3)
+		return fwload_stage_clc3(controller, work);
 
 	/* A firmware without CLC tables has nothing to send. */
 	if (work->ram_info.has_clc == 0U)
@@ -888,6 +969,125 @@ fwload_clc_table(
 			return error;
 
 		work->clc_rules++;
+	}
+
+	/* Succeeded: the table's world rules are sent. */
+	return 0;
+}
+
+/*
+ * Sends the world rules of the connac3 power tables that fit this module.
+ *
+ * The tables with index 0 and 1 whose type matches the module's hardware
+ * type are sent, the first of each index only.  A firmware without a CLC
+ * region, a matching table or a world rule sends nothing and the start goes
+ * on; so does a table the walk cannot read (it is logged).
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/mcu.c (mt7925_load_clc, mt7925_mcu_set_clc, __mt7925_mcu_set_clc).
+ */
+static int
+fwload_stage_clc3(
+	struct mt792x_controller *controller,
+	struct fwload_work *work)
+{
+	struct mt792x_clc_table table;
+	size_t cursor;
+	unsigned sent;
+	int applies;
+	int error;
+
+	/* A firmware without a CLC region has nothing to send. */
+	if (work->ram_info.has_clc == 0U) {
+		kern_logf("mt792x: %s clc rules sent 0 (no clc region)\n", work->name);
+		return 0;
+	}
+
+	/* Visits each table of the CLC region. */
+	cursor = 0U;
+	sent = 0U;
+	for (;;) {
+		error = drv_mt792x_fwfile_clc_next(work->ram.bytes, work->ram.size, &work->ram_info, &cursor, &table);
+		if (error == ENOENT)
+			break;
+		if (error != 0) {
+			kern_logf("mt792x: %s clc table walk stopped error=%d\n", work->name, error);
+			break;
+		}
+
+		/* Skips a table that is not a power table of this module. */
+		applies = drv_mt792x_fwfile_clc3_table_applies(&table, work->hw_type);
+		if (applies == 0)
+			continue;
+
+		/* Only the first table of each index is sent. */
+		if (table.index >= FWLOAD_CLC3_INDEX_COUNT)
+			continue;
+		if ((sent & (1U << table.index)) != 0U)
+			continue;
+		sent |= 1U << table.index;
+
+		error = fwload_clc3_table(controller, work, &table);
+		if (error != 0)
+			return error;
+	}
+
+	kern_logf("mt792x: %s clc rules sent %u max segment %u skipped %u\n", work->name,
+		  work->clc_rules, work->clc_max_segment, work->clc_skipped);
+
+	/* Succeeded: every world rule of the first matching tables is sent. */
+	return 0;
+}
+
+/*
+ * Sends every world rule of one connac3 CLC table.
+ *
+ * A rule whose segment does not fit a command is logged with the segment's
+ * length and skipped.
+ */
+static int
+fwload_clc3_table(
+	struct mt792x_controller *controller,
+	struct fwload_work *work,
+	const struct mt792x_clc_table *table)
+{
+	struct mt792x_clc_rule rule;
+	struct mt792x_mcu_command command;
+	size_t cursor;
+	size_t length;
+	int error;
+
+	/* Visits each rule of the world country. */
+	cursor = 0U;
+	for (;;) {
+		error = drv_mt792x_fwfile_clc3_rule_next(work->ram.bytes, work->ram.size, table, fwload_world_alpha2, &cursor, &rule);
+		if (error == ENOENT)
+			break;
+		if (error != 0) {
+			kern_logf("mt792x: %s clc table %u rules stopped error=%d\n", work->name, (unsigned)table->index, error);
+			break;
+		}
+
+		/* Builds the command that carries the rule's segment. */
+		error = drv_mt792x_cmd_clc3_build(controller->row->gen, table->index, table->version, rule.alpha2, rule.type, work->ram.bytes + rule.data_offset, rule.data_length, work->command, sizeof(work->command), &length, &command);
+
+		/* A segment that does not fit is skipped and told. */
+		if (error == EINVAL) {
+			work->clc_skipped++;
+			kern_logf("mt792x: %s clc table %u rule skipped, segment %u bytes\n", work->name, (unsigned)table->index, (unsigned)rule.data_length);
+			continue;
+		}
+		if (error != 0)
+			return error;
+
+		/* Sends it; the answer is not waited for. */
+		error = fwload_async(controller, work, &command, length);
+		if (error != 0)
+			return error;
+
+		work->clc_rules++;
+		if (rule.data_length > work->clc_max_segment)
+			work->clc_max_segment = (unsigned)rule.data_length;
 	}
 
 	/* Succeeded: the table's world rules are sent. */
@@ -961,6 +1161,10 @@ fwload_mac_init(
 
 	mmio = &controller->mmio;
 
+	/* Connac3 has other registers. */
+	if (controller->row->gen == MT792X_GEN_CONNAC3)
+		return fwload_mac_init3(controller);
+
 	/* Refuses a generation whose registers are not these. */
 	if (controller->row->gen != MT792X_GEN_CONNAC2)
 		return ENOTSUP;
@@ -988,6 +1192,86 @@ fwload_mac_init(
 
 	/* Succeeded: the MAC's registers are written. */
 	return 0;
+}
+
+/*
+ * Writes the MAC's registers of a connac3 chip.
+ *
+ * As on connac2 the host receives frames without de-aggregation and header
+ * translation, so those two are switched off (the reference driver switches
+ * the de-aggregation on).  The wireless table's administration counters are
+ * cleared through the connac3 update register, both bands are set up as on
+ * connac2, and the fixed-rate table is filled with the 12 legacy rates.  The
+ * completion of a fixed-rate write is not waited for, as in the reference
+ * driver.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt7925/init.c (mt7925_mac_init, mt7925_mac_init_basic_rates) and
+ * mt7925/mac.c (mt7925_mac_wtbl_update, mt7925_mac_set_fixed_rate_table).
+ */
+static int
+fwload_mac_init3(
+	struct mt792x_controller *controller)
+{
+	struct mt792x_mmio *mmio;
+	uint16_t entry_number;
+	uint16_t rate;
+	unsigned entry;
+	int error;
+
+	mmio = &controller->mmio;
+
+	/* Sets the longest frame the receive path accepts. */
+	drv_mt792x_mmio_rmw32(mmio, MT792X_REG_RX_MAX_LEN_CONNAC3, MT792X_RX_MAX_LEN_MASK, FWLOAD_RX_MAX_LENGTH << MT792X_RX_MAX_LEN_SHIFT);
+
+	/* Switches off the hardware A-MSDU split and the header translation. */
+	drv_mt792x_mmio_rmw32(mmio, MT792X_REG_RX_DEAGG_CTRL_CONNAC3, MT792X_RX_DEAGG_ENABLE | MT792X_RX_HDR_TRANS_ENABLE, 0U);
+
+	/* Clears the administration counters of every wireless table entry. */
+	for (entry = 0U;
+	     entry < MT792X_WTBL_ENTRY_COUNT;
+	     entry++) {
+		drv_mt792x_mmio_rmw32(mmio, MT792X_REG_WTBL_UPDATE_CONNAC3, MT792X_WTBL_UPDATE_INDEX_MASK_CONNAC3, entry | MT792X_WTBL_UPDATE_CLEAR_COUNTERS_CONNAC3);
+
+		error = drv_mt792x_mmio_poll(mmio, MT792X_REG_WTBL_UPDATE_CONNAC3, MT792X_WTBL_UPDATE_BUSY, 0U, FWLOAD_WTBL_UPDATE_TIMEOUT_US);
+		if (error != 0)
+			kern_logf("mt792x: wireless table entry %u update did not finish\n", entry);
+	}
+
+	/* Sets both bands up. */
+	fwload_band_init(controller, 0U);
+	fwload_band_init(controller, 1U);
+
+	/* Fills the fixed-rate table with the legacy rates, in the rate order of the link. */
+	for (entry = 0U;
+	     entry < FWLOAD_FIXED_RATE_COUNT;
+	     entry++) {
+		entry_number = drv_mt792x_txd_legacy_rate_code(MT792X_GEN_CONNAC3, entry);
+		rate = drv_mt792x_txd_legacy_rate_code(MT792X_GEN_CONNAC2, entry);
+		if (entry_number == 0xffffU || rate == 0xffffU)
+			return EINVAL;
+
+		fwload_fixed_rate_write(controller, entry_number, rate);
+	}
+
+	/* Succeeded: the MAC's registers are written. */
+	return 0;
+}
+
+/* Writes one entry of the fixed-rate table: the rate word, the speed-estimate select, then the control word. */
+static void
+fwload_fixed_rate_write(
+	struct mt792x_controller *controller,
+	unsigned index,
+	uint16_t rate)
+{
+	struct mt792x_mmio *mmio;
+
+	mmio = &controller->mmio;
+
+	drv_mt792x_mmio_write32(mmio, MT792X_REG_WTBL_ITDR0, rate);
+	drv_mt792x_mmio_write32(mmio, MT792X_REG_WTBL_ITDR1, MT792X_WTBL_SPE_IDX_SEL);
+	drv_mt792x_mmio_write32(mmio, MT792X_REG_WTBL_ITCR, MT792X_WTBL_ITCR_WRITE | MT792X_WTBL_ITCR_EXECUTE | (uint32_t)index);
 }
 
 /*
@@ -1039,8 +1323,13 @@ fwload_band_init(
  * Enables the MAC and sends the channel domain, the transmit powers, the
  * receive path and the radio LED.
  *
+ * A connac3 firmware has no MAC enable, receive path or LED command (their
+ * builders say so with ENOTSUP and the step is skipped), takes its transmit
+ * powers three channels at a time and is then given its chip configuration
+ * texts.
+ *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt7921/main.c (__mt7921_start).
+ * mt7921/main.c (__mt7921_start) and mt7925/main.c (mt7925_start).
  */
 static int
 fwload_stage_radio(
@@ -1051,18 +1340,21 @@ fwload_stage_radio(
 	struct mt792x_channel_info channel;
 	size_t length;
 	size_t answer_length;
+	unsigned chunk_max;
 	int32_t status;
 	int error;
 
-	/* Builds the command that enables the MAC. */
+	/* Builds the command that enables the MAC; connac3 has none. */
 	error = drv_mt792x_cmd_mac_enable_build(controller->row->gen, 1, work->command, sizeof(work->command), &length, &command);
-	if (error != 0)
+	if (error != 0 && error != ENOTSUP)
 		return error;
 
 	/* Enables the MAC. */
-	error = fwload_wait(controller, work, &command, length, &answer_length, &status);
-	if (error != 0)
-		return error;
+	if (error == 0) {
+		error = fwload_wait(controller, work, &command, length, &answer_length, &status);
+		if (error != 0)
+			return error;
+	}
 
 	/* Builds the channel domain from the world table. */
 	error = drv_mt792x_regd_domain(FWLOAD_REGD_OPTIONS, &work->domain);
@@ -1073,20 +1365,24 @@ fwload_stage_radio(
 	if (error != 0)
 		return error;
 
-	/* Sends the channel domain; the firmware does not answer. */
+	/* Sends the channel domain; its answer, if any, is not waited for. */
 	error = fwload_async(controller, work, &command, length);
 	if (error != 0)
 		return error;
 
 	/* Sends the transmit power limits of each band the radio has. */
+	chunk_max = FWLOAD_POWER_CHUNK;
+	if (controller->row->gen == MT792X_GEN_CONNAC3)
+		chunk_max = FWLOAD_POWER_CHUNK_CONNAC3;
+
 	if (work->nic.has_2ghz != 0U) {
-		error = fwload_send_power(controller, work, WLAN_BAND_2GHZ);
+		error = fwload_send_power(controller, work, WLAN_BAND_2GHZ, chunk_max);
 		if (error != 0)
 			return error;
 	}
 
 	if (work->nic.has_5ghz != 0U) {
-		error = fwload_send_power(controller, work, WLAN_BAND_5GHZ);
+		error = fwload_send_power(controller, work, WLAN_BAND_5GHZ, chunk_max);
 		if (error != 0)
 			return error;
 	}
@@ -1104,50 +1400,99 @@ fwload_stage_radio(
 	channel.rx_stream_mask = (uint8_t)((1U << work->nic.rx_streams) - 1U);
 
 	error = drv_mt792x_cmd_channel_build(controller->row->gen, &channel, 1, work->command, sizeof(work->command), &length, &command);
-	if (error != 0)
+	if (error != 0 && error != ENOTSUP)
 		return error;
 
-	/* Sets the receive path. */
-	error = fwload_wait(controller, work, &command, length, &answer_length, &status);
-	if (error != 0)
-		return error;
+	/* Sets the receive path; connac3 has no such command. */
+	if (error == 0) {
+		error = fwload_wait(controller, work, &command, length, &answer_length, &status);
+		if (error != 0)
+			return error;
+	}
 
-	/* Builds the command that enables the radio LED. */
+	/* Builds the command that enables the radio LED; connac3 has none. */
 	error = drv_mt792x_cmd_led_build(controller->row->gen, MT792X_LED_CONTROL_ENABLE, work->command, sizeof(work->command), &length, &command);
-	if (error != 0)
+	if (error != 0 && error != ENOTSUP)
 		return error;
 
 	/* Enables the LED control; the answer is not waited for. */
-	error = fwload_async(controller, work, &command, length);
-	if (error != 0)
-		return error;
+	if (error == 0) {
+		error = fwload_async(controller, work, &command, length);
+		if (error != 0)
+			return error;
 
-	/* Builds the command that lights the LED. */
-	error = drv_mt792x_cmd_led_build(controller->row->gen, MT792X_LED_ON, work->command, sizeof(work->command), &length, &command);
-	if (error != 0)
-		return error;
+		/* Builds the command that lights the LED. */
+		error = drv_mt792x_cmd_led_build(controller->row->gen, MT792X_LED_ON, work->command, sizeof(work->command), &length, &command);
+		if (error != 0)
+			return error;
 
-	/* Lights the LED; the answer is not waited for. */
-	error = fwload_async(controller, work, &command, length);
-	if (error != 0)
-		return error;
+		/* Lights the LED; the answer is not waited for. */
+		error = fwload_async(controller, work, &command, length);
+		if (error != 0)
+			return error;
+	}
 
-	/* Succeeded: the MAC is enabled and the radio is set up. */
+	/* Gives a connac3 firmware its chip configuration. */
+	if (controller->row->gen == MT792X_GEN_CONNAC3) {
+		error = fwload_chip_config(controller, work);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the radio is set up. */
 	return 0;
 }
 
 /*
- * Sends the transmit power limits of one band in commands of at most eight
- * channels, the last of the band marked as the last.
+ * Sends the chip configuration texts of a connac3 firmware: the deep sleep
+ * off and the two thermal protection settings.  The firmware is not
+ * expected to answer.
  *
  * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
- * mt76_connac_mcu.c (mt76_connac_mcu_rate_txpower_band).
+ * mt7925/mcu.c (mt7925_mcu_chip_config).
+ */
+static int
+fwload_chip_config(
+	struct mt792x_controller *controller,
+	struct fwload_work *work)
+{
+	struct mt792x_mcu_command command;
+	size_t length;
+	unsigned index;
+	int error;
+
+	/* Sends each text. */
+	for (index = 0U;
+	     index < FWLOAD_CHIP_CONFIG_COUNT;
+	     index++) {
+		error = drv_mt792x_cmd_chip_config_build(controller->row->gen, fwload_chip_config_text[index], work->command, sizeof(work->command), &length, &command);
+		if (error != 0)
+			return error;
+
+		error = fwload_async(controller, work, &command, length);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the chip is configured. */
+	return 0;
+}
+
+/*
+ * Sends the transmit power limits of one band in commands of at most
+ * chunk_max channels (eight on connac2, three on connac3), the last of the
+ * band marked as the last.
+ *
+ * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+ * mt76_connac_mcu.c (mt76_connac_mcu_rate_txpower_band) and mt7925/mcu.c
+ * (mt7925_mcu_rate_txpower_band).
  */
 static int
 fwload_send_power(
 	struct mt792x_controller *controller,
 	struct fwload_work *work,
-	uint8_t band)
+	uint8_t band,
+	unsigned chunk_max)
 {
 	struct mt792x_mcu_command command;
 	size_t length;
@@ -1166,8 +1511,8 @@ fwload_send_power(
 	while (offset < work->limits.count) {
 		/* Takes the next chunk of channels. */
 		count = work->limits.count - offset;
-		if (count > FWLOAD_POWER_CHUNK)
-			count = FWLOAD_POWER_CHUNK;
+		if (count > chunk_max)
+			count = chunk_max;
 
 		kern_memset(&work->chunk, 0, sizeof(work->chunk));
 		work->chunk.band = work->limits.band;
@@ -1186,7 +1531,7 @@ fwload_send_power(
 		if (error != 0)
 			return error;
 
-		/* Sends it; the firmware does not answer. */
+		/* Sends it; its answer, if any, is not waited for. */
 		error = fwload_async(controller, work, &command, length);
 		if (error != 0)
 			return error;
@@ -1425,6 +1770,58 @@ fwload_log_phy(
 		if (type == FWLOAD_NIC_ELEMENT_PHY && element_length > FWLOAD_NIC_PHY_MAX_BANDWIDTH) {
 			kern_logf("mt792x: %s radio phy max_bw raw %u\n", work->name,
 				  (unsigned)work->answer[position + FWLOAD_NIC_PHY_MAX_BANDWIDTH]);
+			return;
+		}
+
+		position += element_length;
+	}
+}
+
+/*
+ * Logs the raw maximum bandwidth byte of the PHY element of a connac3
+ * capability answer.
+ *
+ * The elements are a 16-bit tag, a 16-bit length that counts those 4 bytes,
+ * and the data; the PHY element's data holds the bandwidth byte at offset 3.
+ */
+static void
+fwload_log_phy3(
+	struct fwload_work *work,
+	size_t length)
+{
+	unsigned element_length;
+	unsigned type;
+	size_t position;
+	unsigned count;
+	unsigned index;
+
+	/* Refuses an answer shorter than its header. */
+	if (length < FWLOAD_NIC_HEADER_BYTES)
+		return;
+
+	count = (unsigned)work->answer[0] | ((unsigned)work->answer[1] << 8);
+	position = FWLOAD_NIC_HEADER_BYTES;
+
+	/* Walks the elements for the PHY one. */
+	for (index = 0U;
+	     index < count;
+	     index++) {
+		if (length - position < FWLOAD_NIC3_ELEMENT_HEADER_BYTES)
+			return;
+
+		type = (unsigned)work->answer[position] | ((unsigned)work->answer[position + 1U] << 8);
+		element_length = (unsigned)work->answer[position + 2U] | ((unsigned)work->answer[position + 3U] << 8);
+
+		/* An element shorter than its header or past the answer ends the walk. */
+		if (element_length < FWLOAD_NIC3_ELEMENT_HEADER_BYTES)
+			return;
+		if (element_length > length - position)
+			return;
+
+		/* Logs the byte that says how wide a channel the radio takes. */
+		if (type == FWLOAD_NIC_ELEMENT_PHY && element_length > FWLOAD_NIC3_ELEMENT_HEADER_BYTES + FWLOAD_NIC_PHY_MAX_BANDWIDTH) {
+			kern_logf("mt792x: %s radio phy max_bw raw %u\n", work->name,
+				  (unsigned)work->answer[position + FWLOAD_NIC3_ELEMENT_HEADER_BYTES + FWLOAD_NIC_PHY_MAX_BANDWIDTH]);
 			return;
 		}
 

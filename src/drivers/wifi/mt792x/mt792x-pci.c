@@ -225,7 +225,7 @@ static int pci_net_transmit(struct net_device *device, struct packet_buf *packet
 static unsigned pci_net_poll(struct net_device *device, unsigned budget);
 static int pci_net_ioctl(struct net_device *device, unsigned long request, void *argument);
 static int pci_open_interface(struct mt792x_controller *controller, uint64_t deadline);
-static int pci_command_wait(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const uint8_t *payload, size_t length, uint64_t deadline);
+static int pci_command_wait(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const uint8_t *payload, size_t length, uint64_t deadline, int32_t *status_out);
 static void pci_acknowledge(struct mt792x_controller *controller);
 static void pci_interrupt_open(struct mt792x_controller *controller);
 static int pci_restart(void *context);
@@ -549,6 +549,18 @@ pci_attach(
 	if (error == 0) {
 		stage = "chip";
 		error = pci_chip_identify(controller);
+	}
+
+	/*
+	 * Keeps the external memory interface of a connac3 chip from sleeping
+	 * under the host, before the subsystem is reset.
+	 *
+	 * Procedure referenced: Linux 7.2 drivers/net/wireless/mediatek/mt76/
+	 * mt7925/pci.c (mt7925_pci_probe: the EMI sleep protection).
+	 */
+	if (error == 0 && controller->row->gen == MT792X_GEN_CONNAC3) {
+		drv_mt792x_mmio_rmw32(&controller->mmio, MT792X_REG_EMI_CTRL,
+				      0U, MT792X_EMI_SLEEP_PROTECT);
 	}
 
 	/* Puts the chip in a known state. */
@@ -2372,12 +2384,19 @@ pci_open_interface(
 	struct mt792x_dev_info device_info;
 	struct mt792x_bss_info bss_info;
 	uint8_t payload[MT792X_PCI_COMMAND_MAX];
+	char name[MT792X_PCI_NAME_MAX];
+	int32_t status;
 	size_t length;
+	uint8_t band_index;
 	int error;
+
+	/* The hardware band the interface starts on (the firmware chooses on an automatic one). */
+	band_index = drv_mt792x_devices_band_index(controller->row, WLAN_BAND_2GHZ);
 
 	/* Describes the interface to the firmware. */
 	kern_memset(&device_info, 0, sizeof(device_info));
 	device_info.active = 1U;
+	device_info.band_index = band_index;
 	kern_memcpy(device_info.address, controller->net_device->hwaddr, 6U);
 
 	error = drv_mt792x_cmd_dev_info_build(controller->row->gen, &device_info,
@@ -2386,7 +2405,7 @@ pci_open_interface(
 	if (error != 0)
 		return error;
 
-	error = pci_command_wait(controller, &command, payload, length, deadline);
+	error = pci_command_wait(controller, &command, payload, length, deadline, NULL);
 	if (error != 0)
 		return error;
 
@@ -2394,7 +2413,9 @@ pci_open_interface(
 	kern_memset(&bss_info, 0, sizeof(bss_info));
 	bss_info.active = 1U;
 	bss_info.band = WLAN_BAND_2GHZ;
+	bss_info.band_index = band_index;
 	bss_info.group_wcid = MT792X_WCID_GROUP;
+	kern_memcpy(bss_info.own_address, controller->net_device->hwaddr, 6U);
 
 	error = drv_mt792x_cmd_bss_info_build(controller->row->gen, &bss_info,
 					      payload, sizeof(payload), &length,
@@ -2402,9 +2423,24 @@ pci_open_interface(
 	if (error != 0)
 		return error;
 
-	error = pci_command_wait(controller, &command, payload, length, deadline);
+	status = 0;
+	error = pci_command_wait(controller, &command, payload, length, deadline, &status);
 	if (error != 0)
 		return error;
+
+	/* Logs what a connac3 firmware answered to this command and what the transport counted so far. */
+	if (controller->row->gen == MT792X_GEN_CONNAC3) {
+		pci_interface_name(controller, name, sizeof(name));
+		kern_logf("mt792x: %s open bss info answered status %d\n", name, (int)status);
+		kern_logf("mt792x: %s connac3 start l2_accesses=%u firmware_log_events=%u seq_exhausted=%u ignore_expired=%u quiet_answers=%u unmatched_answers=%u rx_errors=%u index_refusals=%u/%u/%u\n",
+			  name, (unsigned)controller->mmio.l2_accesses,
+			  controller->mcuq.debug_events, controller->mcuq.seq_exhausted,
+			  controller->mcuq.ignore_expired, controller->mcuq.quiet_answers,
+			  controller->mcuq.unmatched_answers, controller->txrx_counts.rx_errors,
+			  (unsigned)controller->tx[MT792X_RING_TX_DATA].index_refusals,
+			  (unsigned)controller->tx[MT792X_RING_TX_MCU].index_refusals,
+			  (unsigned)controller->tx[MT792X_RING_TX_FWDL].index_refusals);
+	}
 
 	/* Succeeded: the firmware knows the interface. */
 	return 0;
@@ -2421,7 +2457,8 @@ pci_command_wait(
 	const struct mt792x_mcu_command *command,
 	const uint8_t *payload,
 	size_t length,
-	uint64_t deadline)
+	uint64_t deadline,
+	int32_t *status_out)
 {
 	char name[MT792X_PCI_NAME_MAX];
 	int32_t status;
@@ -2446,6 +2483,10 @@ pci_command_wait(
 		return ETIMEDOUT;
 	if (error != 0)
 		return error;
+
+	/* Gives the caller the answer's status. */
+	if (status_out != NULL)
+		*status_out = status;
 
 	/* The firmware refused the command. */
 	if (status != 0) {
