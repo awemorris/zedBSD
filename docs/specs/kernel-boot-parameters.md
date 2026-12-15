@@ -559,11 +559,17 @@ interface, and logs `intel-gbe: em0 TCP segmentation offload on`.
 
 What the kernel does after it stops itself on a fatal condition is set by three
 parameters. A stop is a call of `KERN_FATAL()` (a driver or the kernel finding a
-state it cannot continue from) or a fault of the kernel's own code that nothing
-resolves (a read through a null pointer, a trap instruction). The default is
+state it cannot continue from), a fault of the kernel's own code that nothing
+resolves (a read through a null pointer, a trap instruction), or a stop that the
+HAL reports itself (`HAL_FATAL()` and `HAL_ASSERT()`, a kernel stack that has run
+into its guard page, a double fault, an NMI that reports a hardware error): the
+HAL prints its report, stops the other CPUs and hands the stop to the kernel,
+which applies the same policy (section 13.2). The default is
 to report, wait a few seconds with the report on the screen, and reset the
 machine, so that an unattended machine comes back by itself. The old behaviour,
-a report and then a machine that stays stopped, is one parameter away.
+a report and then a machine that stays stopped, is one parameter away. While the
+console is not quiet, a stop of the HAL carries one limit on the reset (section
+13.2).
 
 **`panic.action=reboot|halt`.** `reboot` (the default when absent) reports,
 waits and resets. `halt` reports and leaves the machine stopped, as an older
@@ -595,7 +601,8 @@ the panic code checks them, and a number out of range does not stop the boot.
 `panic.wait=` above 3600 is lowered to 3600, and `panic.test=` of 0 or above
 86400 is ignored, each with a line in the kernel log. The panic code reads the
 three parameters from the loader's line by itself, early in the start, so that
-a panic soon after the start follows them too; a stop before that point halts.
+a panic soon after the start follows them too; a stop before that point halts,
+and so does a stop of the HAL before the kernel has been entered.
 
 ### 13.1 What the screen and the serial line show
 
@@ -627,6 +634,58 @@ back to the text console first, so the report is on the screen. With
 `panic.action=halt` the same `fatal:` lines appear, the architecture's
 register dump follows for a fault, and the machine stops.
 
+A stop that the HAL reports itself prints the HAL's own lines first, and then
+the countdown. On an x86_64 machine with the defaults the screen shows:
+
+```text
+fatal: src/kern/vfs/inode.c:1488: inode write access underflow
+fatal: caller ffffffff80123456 stack ffffffff80123456 ffffffff80124567
+panic: rebooting in 10 s (boot parameter panic.action=halt keeps the machine stopped): 10 9 8 7 6 5 4 3 2 1
+panic: rebooting now
+```
+
+The first line is the HAL's (`assert: FILE:LINE: EXPRESSION` for a failed
+`HAL_ASSERT()`). On x86_64 the second line gives the address that the call came
+from and the words on the stack that point into the kernel's text; they name
+functions with `addr2line -f -e vmunix` on the unstripped kernel. The other
+architectures print the first line only, and arm64 also draws it directly on the
+screen. A stop of the HAL has no `panic: N of M other CPUs stopped` line: the HAL
+stopped the other CPUs before the kernel was told, and the kernel has no count of
+them to print. With `panic.action=halt` the lines are the HAL's and the machine
+stops after them.
+
+When the console is quiet (`kmsg=quiet`) or shows the graphical login, the HAL's
+lines go to the kernel log's ring and to the debug port (the serial line, where
+there is one), and not to the screen. The kernel turns the text console back on
+and draws one line in their place, `fatal: FILE:LINE: MESSAGE`, before the
+countdown. The caller and stack words, the reason of an NMI and the other lines of
+the HAL's report are then in the ring and on the serial line only.
+
+On arm64 the HAL draws its report straight onto the screen before the kernel gets
+the stop. The kernel's showing of the text console redraws the screen and replaces
+that drawing with the text console's own. Since the countdown of a stop of the HAL
+runs with interrupts off, the stall watch can report a CPU that "spins with
+interrupts off" over the countdown, once a second at most; the report only draws
+and does not stop the reset.
+
+With `panic.action=halt`, a `KERN_FATAL()` leaves its `fatal: FILE:LINE: MESSAGE`
+line to the HAL, which prints it as it stops the CPU. If another CPU's stop of the
+HAL has taken the HAL's report first, that line is not printed: the screen has
+the other CPU's report and the `fatal: caller` line of the `KERN_FATAL()`, and
+the line of the `KERN_FATAL()` is in the kernel log's ring (`dmesg`) only.
+
+When one CPU owns the panic and another CPU stops through the HAL, the second
+cannot print the first's report. On x86_64 the HAL's NMI stops the owner, which
+then never resets; so the second CPU waits `panic.wait=` plus five
+seconds, and if the machine is still running it shows the console, draws its own
+`fatal:` line and `panic: the CPU that owned the panic stopped; resetting in 2 s`,
+waits two seconds and resets. When the owner's report had gone wrong, it resets
+without drawing anything. On arm64 and riscv64 the owner is not stopped by the HAL
+and resets within its own wait, before the second CPU's wait ends; the waiting CPU
+is not counted as stopped, so that owner's `panic: N of M other CPUs stopped` line
+names one fewer CPU than stopped. A second CPU waits and takes over only when the
+policy resets; with `panic.action=halt` it stops.
+
 The kernel log also gets one line at the start that says what a panic will do:
 `panic: a panic reboots the machine after 10 s (panic.action=halt keeps it
 stopped)`, `panic: a panic halts the machine (panic.action=halt)` or `panic: a
@@ -640,22 +699,57 @@ only record of the stop unless the machine has a serial line to log.
 ### 13.2 What a stop is, and what is not one
 
 The policy covers the stops that the kernel's own code reaches through
-`KERN_FATAL()` and the unresolved faults of its own code. The stops that the
-HAL reports itself (`HAL_FATAL()` and `HAL_ASSERT()` in the HAL and in the
-earliest part of the kernel, a kernel stack that has run into its guard page,
-a double fault, an NMI that reports a hardware error), the places where the
-kernel's own code calls `HAL_FATAL()` directly instead of `KERN_FATAL()`, and a
-fault in a user program do not take this path. The first three stop the machine
-as before,
-with the report of the HAL, whatever `panic.action=` says; a watchdog, where
-one is armed (`watchdog=`), still resets it. A fault in a user program ends
-that program with a signal and is not a panic.
+`KERN_FATAL()`, the unresolved faults of its own code, and the stops that the HAL
+reports itself: `HAL_FATAL()` and `HAL_ASSERT()` in the HAL and in the earliest
+part of the kernel, a kernel stack that has run into its guard page, a double
+fault, an NMI that reports a hardware error, and the places where the kernel's own
+code calls `HAL_FATAL()` directly instead of `KERN_FATAL()`. For a stop of the HAL, the HAL prints its report, asks
+the other CPUs to stop and, as its last step, calls the kernel, which then waits
+and resets or stays stopped as `panic.action=` says
+([hal-and-bsp](../architecture/hal-and-bsp.md#28-fatal-stops-and-kernel_fatal_handler)).
+A fault in a user program ends that program with a signal and is not a panic.
+
+Some stops still halt the machine as before, whatever `panic.action=` says, with
+the report of the HAL when it can print one; a watchdog, where one is armed
+(`watchdog=`), still resets the machine:
+
+- a stop before the kernel is entered, or before the kernel has read these
+  parameters;
+- a stop on a CPU that the HAL cannot name, which is a broken start: an arm64 or
+  riscv64 CPU that has not set up its per-CPU record yet, or an i386 CPU whose
+  APIC ID is not in the table. The HAL prints, asks the other CPUs to stop and
+  halts the CPU without calling the kernel;
+- a stop on an x86_64 CPU whose per-CPU state is damaged: once the console is
+  published the report itself stops again, and the CPU halts with no report;
+- a page fault in the kernel's own code while a CPU draws the report of a stop
+  in the place of the CPU that owned it (section 13.1; x86_64, rare);
+- a stop on a port that does not hand stops to the kernel yet (the PowerPC and
+  68k Macintosh ports).
+
+A stop in a secondary x86_64 CPU that is still starting, before its per-CPU state
+is selected, can end in a processor reset (a triple fault) whatever the policy
+says.
+
+**Limit while the console is loud.** A HAL stop on a console that is not quiet
+(`kmsg=quiet` is absent) draws its report through the text console, and waits
+for the console's locks without a bound while it does. If the CPU that holds one
+of them is stuck too, the report does not finish, and neither the countdown nor
+the reset comes, even with `panic.action=reboot`; i386, arm64 and riscv64 also
+have the case in which the CPU that holds the console's lock stops on its own
+while another CPU reports. With a quiet console the report does not go through
+the text console, and the limit does not apply. A `KERN_FATAL()` and a fault of the
+kernel's code that reset by themselves (the default policy) are not affected,
+since they print through a path that gives up the lock after a bounded time.
+This limit stands until the HAL's report is drawn without waiting.
 
 If a second panic happens while the first is being reported, the kernel does
 not loop: it prints nothing more, stops the other CPUs, waits and resets. A
 panic during the wait or the stop resets at once, and one during the reset
-halts. A second CPU that panics while one is already reporting records its own
-line in the kernel log and stops without printing.
+halts. A stop of the HAL on the CPU that owns the panic is such a second panic
+(an NMI that reports a chipset error during the countdown, for example, resets
+at once). A second CPU that panics while one is already reporting records its own
+line in the kernel log and stops without printing, unless it is the CPU that
+takes over (section 13.1).
 
 ### 13.3 Where the machine can reset
 

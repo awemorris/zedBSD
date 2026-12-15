@@ -94,8 +94,10 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   no screen) draw through the same routine without being recorded again.
   On the PC/AT, what the early console printed before the handover is kept in a
   copy that the kernel adds to the log once (`hal_get_arch_handoff("pcat.console-log")`).
-- **Diagnostics**: `HAL_ASSERT(expr)` and `HAL_FATAL(msg)` halt the CPU with file
-  and line diagnostics.
+- **Diagnostics**: `HAL_ASSERT(expr)` and `HAL_FATAL(msg)` stop the machine with
+  file and line diagnostics: the HAL prints its report, stops the other CPUs and,
+  once the kernel is entered, hands the stop to the kernel
+  ([Fatal stops](#28-fatal-stops-and-kernel_fatal_handler)).
 
 ### 2.2 CPU and SMP Management
 
@@ -133,7 +135,9 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   ring 3 or ring 0. It has its own path (`nmi.c`, with the decisions in
   `nmi-policy.c`) on a per-CPU stack, with further NMIs blocked until it returns by
   `iretq`, and that path does not enable interrupts, take a lock, sleep or switch
-  threads. A stop request from a panicking CPU parks the CPU. A system-error or
+  threads. A stop request from a panicking CPU parks the CPU that takes it, unless
+  that CPU is the one that sent it (see
+  [Fatal stops](#28-fatal-stops-and-kernel_fatal_handler)). A system-error or
   I/O-channel-check latch in system control port B is fatal, because memory or a bus
   may already hold bad data. Any other NMI (a hypervisor or management controller
   request, a firmware-routed source) is only counted and noted in a per-CPU slot and
@@ -260,6 +264,192 @@ The HAL manages page tables and hardware address translations:
 - **Monotonic Timecounter**: `hal_timecounter_read()` returns a continuous,
   high-resolution tick count for the kernel scheduler and high-precision timers.
 
+### 2.8 Fatal stops and `kernel_fatal_handler()`
+
+A fatal stop is the HAL finding a condition it cannot continue from:
+`hal_fatal()` and `hal_assert()` (the macros `HAL_FATAL()` and `HAL_ASSERT()`),
+and every stop of the HAL that ends in them (a kernel stack that ran into its
+guard, a double fault, an NMI that reports a chipset error, a kernel fault that
+nothing resolved, a broken invariant). The kernel's own code calls `HAL_FATAL()`
+in a few places as well; it is the same stop. What the machine does afterwards
+(wait and reset, or stay stopped) is the kernel's panic policy
+([boot parameters](../specs/kernel-boot-parameters.md#13-panic)), so the HAL
+hands the stop to the kernel through one function that the kernel defines,
+`kernel_fatal_handler(file, line, message)`
+([`include/hal/hal.h`](../../include/hal/hal.h)).
+
+#### The order of a stop
+
+On the CPU that stops:
+
+1. It disables interrupts, so that the value that names the CPU stays its own.
+2. It takes the HAL's guard (below). Only the first CPU to stop goes on to 3 and
+   4.
+3. It prints its report with `hal_putc()` (`fatal: FILE:LINE: MESSAGE`, or
+   `assert:` for `hal_assert()`; the x86_64 HAL adds the address it was called
+   from and the words on the stack that point into the kernel text; the arm64 HAL
+   draws the text on the screen as well).
+4. It asks every other CPU that is up to stop, and then calls
+   `kernel_fatal_handler()`, which does not return.
+
+The request to stop the others is the one `hal_cpu_panic_all()` sends:
+
+| Port | How the others are stopped | Reaches a CPU with interrupts disabled |
+| --- | --- | --- |
+| x86_64 (PC) | an NMI to every other CPU, sent once every secondary CPU is up | yes |
+| i386 (PC, PC-98) | a fixed vector through the local APIC to every CPU that is ready; nothing on a machine that does not use the APIC or has one CPU (`HAL_CPU_UP`) | no |
+| arm64 | a software-generated interrupt (`ARM64_SGI_STOP`) | no |
+| riscv64 | an interprocessor interrupt through SBI (`RISCV64_IPI_STOP`) | no |
+
+On the ports whose request is an ordinary interrupt, a CPU that runs with
+interrupts disabled goes on running until it enables them. The kernel does not
+rely on the others having stopped: it marks the stop so that a CPU that starts
+or opens its interrupts later parks, and the reset does not need the others
+stopped. On x86_64 a secondary CPU that failed to start leaves the broadcast
+unavailable (the NMI is not sent) and the started CPUs run on until the reset.
+
+The stop NMI of x86_64 names the CPU that sent it, and that CPU does not take a
+later NMI for a stop: the CPU that runs `kernel_fatal_handler()` must still be
+able to read the reason of a chipset-error NMI and to stop through the same
+path. The stop of `hal_cpu_panic_all()`, which halts the machine instead of
+handing a stop over, names no CPU, so every CPU including the caller takes a
+later NMI as a stop and halts.
+
+#### The guard
+
+Each HAL keeps one guard (`struct hal_fatal_guard` in `src/hal/fatal-guard.h`, a
+header of inline functions that a host test builds) that decides what a CPU that
+stops does. A CPU is named by a value that is unique to it and that is read with
+no check that can itself stop; the port says which value:
+
+| Port | The CPU's value |
+| --- | --- |
+| x86_64 | the APIC ID from CPUID (it needs no per-CPU state) |
+| i386 | the index of the local APIC ID in the CPU table (0 before the other CPUs start) |
+| arm64, riscv64 | the logical CPU ID in the per-CPU record that `TPIDR_EL1` or `tp` points at, after the address is checked to be a record of the table and the record to point at itself |
+
+The guard answers one of four things:
+
+- **First**: no CPU has stopped yet, and this one now owns the stop. It prints,
+  stops the others and calls the kernel.
+- **Again**: this CPU owns the stop and stops once more while the kernel works on
+  it (a fault or an assertion inside the handler). It prints nothing, asks the
+  others to stop once more and calls the kernel again. The kernel bounds how
+  deep this goes with its own stages; the guard also bounds it, since the
+  kernel cannot count a stop that comes before it has taken the panic. The first
+  four returns are handed over; the next one halts the CPU without printing and
+  without calling the kernel.
+- **Other**: another CPU owns the stop. This CPU halts without printing and
+  without calling the kernel (on arm64 and riscv64 it parks with `hal_cpu_park()`
+  when its value is known, so that the stall watch is told the silence is meant).
+- **Unknown CPU**: a CPU whose value cannot be read (an arm64 or riscv64 CPU that
+  has not set up its per-CPU record yet, an i386 CPU with an APIC ID that is not
+  in the table) can own the stop. It prints and asks the others to stop, and then
+  halts instead of calling the kernel, because the kernel cannot name it and
+  the kernel's panic path reads the CPU's number first. Such a stop is a broken
+  start, and it does not reach the policy: the machine does not reset by itself.
+  Two unknown CPUs cannot be told apart, so one is never taken for the owner
+  again.
+
+Before `kernel_entry()` is called (the guard is marked just before) the kernel
+does not exist, and a stop prints and halts as it always did. The same holds when
+the kernel has not yet read the panic policy: the handler parks at once
+and touches nothing.
+
+#### What the callback may rely on
+
+`kernel_fatal_handler()` is entered on the CPU that owns the stop, with
+interrupts disabled, after the report is printed and the other CPUs are asked to
+stop. It can run on the stack of the stop: on x86_64 a double fault is taken on
+IST1 and an NMI on IST2, two stacks of 16384 bytes per CPU kept in a static
+array of per-CPU state, with no guard page, so an overflow overwrites the CPU's
+TSS and GDT without a fault. The kernel therefore does as little as it can there:
+it prints, keeps the stop in the log ring, counts down on the counter and resets;
+it allocates nothing, takes no lock that it waits for without a bound and does
+not sleep.
+
+How deep the callback goes on x86_64 was measured on the build with the
+compiler's per-function stack usage, adding the frames of the deepest path that
+passes through no function twice: the entry frame of the trap (184 bytes), plus
+the larger of two chains. One is the deepest of the HAL's print path, in the
+middle of which a page fault starts the kernel's panic path, and a stop nested in
+that. The other is the HAL's frame of the stop, the request to stop the others,
+the kernel's handler and a stop nested in it. Counted with every diagnostic
+branch of the print path taken (a lock timeout report, a damaged queue report),
+the total is 10944 bytes, which leaves 5440 of 16384; left out, the total is 5136
+and the margin 11248. The design keeps at least 4096 bytes spare. A change that
+makes the print path or the panic path deeper is measured again with the same
+steps, and if the margin falls below 4096 bytes the two stacks are enlarged to
+32 KiB (`src/hal/x86_64/descriptor.c`, two constants) before the change goes in.
+The depth on the other ports has not been measured.
+
+#### Printing
+
+The HAL prints with `hal_putc()`. Before the kernel publishes its console
+(`kern_log_console_publish()`) that is the early console only. After it, each
+character goes into a line of its CPU in the log (`kernel_putc` is
+`kern_log_hal_putc`), a complete line is moved to the ring when the ring's lock is
+free, and the screen draws it unless the log is quiet (`kmsg=quiet`), in which
+case it goes to the ring and the debug port only. The kernel prints with
+`kern_text_putc_fatal()`, which tries the console's lock for a bounded time and
+draws without it when it cannot have it.
+
+**Limit while the console is loud.** The HAL's print on a console that is not
+quiet draws through the text console, whose locks it waits for without a bound,
+and it does so before it asks the other CPUs to stop. If a CPU that holds one of
+those locks is itself stuck (for example on a run queue lock that a stopped CPU
+holds), the report does not finish and neither the countdown nor the reset is
+reached, whatever the policy. On i386, arm64 and riscv64 a CPU that holds the
+console's lock and stops on its own while another CPU owns the stop halts with
+the lock held, with the same result. A quiet console is not affected, because the
+HAL's report then reaches only the ring and the debug port. An armed watchdog
+still resets the machine.
+
+The kernel keeps a stop in the ring once, so that a debugger or `dmesg` shows it
+once:
+
+- When no console was published, the HAL's text reached only the early console,
+  so the kernel records `fatal: FILE:LINE: MESSAGE` in the ring.
+- When one was, the HAL's characters have already gone through the log, and the
+  kernel does not record the line again.
+- If the ring's lock was not free when the HAL's line was complete (the CPU that
+  held it was stopped), the line waits in the fixed pool of HAL lines
+  (`klog_hal_pool`, in `src/kern/klog.c`) and is in no ring. The screen has the
+  kernel's own line of the stop. A debugger that reads the machine after it
+  halted finds the pool's line there. `kern_log_record_fatal()`, when it can take
+  the ring's lock, first moves the lines that wait in the pool, so that the ring
+  keeps the order they were printed in.
+
+#### Stops that do not end as the policy says
+
+- A CPU whose per-CPU state is damaged (x86_64): the HAL's print through the log
+  reads the CPU's number through that state, so once the console is published the
+  first character of the report stops again, and so does the kernel's panic path
+  when it reads the CPU's number. The guard sees the same CPU come back, and
+  after the fourth return it halts without printing and without calling the
+  kernel. The machine halts with no report.
+- A stop in a secondary CPU that is starting, before its per-CPU state is selected
+  (x86_64): the print path reads that state as well, with a GS base of 0 and no
+  IDT loaded, and the CPU can triple-fault. The processor then resets the
+  machine, whatever the policy says.
+- A page fault in the kernel's own code while a CPU that took over for a stopped
+  owner draws its report (x86_64, [the panic reset](#the-panic-reset)): the kernel's
+  panic path sees a second CPU entry and parks the CPU, so under the reboot policy
+  the machine halts there. The window is small. A stop of the HAL in the same
+  window resets.
+
+#### Ports
+
+x86_64 (the PC platforms), i386 (PC, PC-98), arm64 (Raspberry Pi 4 and 5) and
+riscv64 (VisionFive 2) hand the stop over as above. The ports
+that have not been given the contract (PowerPC and 68k Macintosh; armv7, MIPS,
+riscv32 and SPARC V9, which have no build) stop as before: the HAL prints and
+halts the CPU, whatever the policy says.
+
+A new port follows the same shape in its `lib.c`: one guard, marked with
+`hal_fatal_guard_kernel_entered()` just before `kernel_entry()`, a CPU value
+read without a check that can stop, and the four answers above.
+
 ---
 
 ## 3. BSP Architecture and the Kernel Contract
@@ -342,17 +532,22 @@ last step, the hook `kern_platform_panic_reset()`.
 
 How the generic kernel gets there:
 
-1. The first CPU into the panic path (through `kern_fatal()`, or through the
-   kernel's fault handler for an unresolved supervisor fault) owns the panic.
+1. The first CPU into the panic path (through `kern_fatal()`, through the
+   kernel's fault handler for an unresolved supervisor fault, or through
+   `kernel_fatal_handler()` for a stop that the HAL reports) owns the panic.
    It records the stop in the log ring and prints the report on the console. A
-   CPU that panics while another owns the panic records one line and parks.
+   CPU that panics while another owns the panic records one line and parks, or
+   takes over (below).
 2. The owner asks every other CPU that is up to stop, with `hal_cpu_notify()`
    one CPU at a time. The kernel's timer and notification interrupt handlers
    check for the request right after their end-of-interrupt and call
    `hal_cpu_park()`. The owner waits up to a second, by the monotonic counter
    (`hal_rtc_read_counter()`), and prints how many stopped. This is done
    also when the machine will only halt, so that a damaged kernel stops
-   writing to its disks on every architecture.
+   writing to its disks on every architecture. A stop that the HAL reports
+   skips this step: the HAL has asked the others already, and since it does
+   not mark them in the kernel's count, the line `panic: N of M other CPUs
+   stopped` is not printed for it.
 3. The owner waits the number of seconds the policy gives, with interrupts
    off, printing a countdown. It counts the counter and uses no timer, sleep or
    lock.
@@ -386,12 +581,39 @@ locks. An armed Intel TCO watchdog (`watchdog=`) is a second way to reset on a
 PC, and it also resets a machine that halts after a panic; a panic wait longer
 than its timeout therefore ends in the watchdog's reset, which does no harm.
 
-The panic path is entered only from kernel code that calls `KERN_FATAL()` and
-from the kernel's fault handler. Stops that the HAL reports itself (`HAL_FATAL()`
-and `HAL_ASSERT()`, a stack that ran into its guard, a double fault, the NMI
-that reports a chipset error) stop the machine as before, because the HAL
-prints its own report and halts without calling back into the kernel. The same
-is true of the kernel code that still calls `HAL_FATAL()` directly.
+A stop that the HAL reports itself (`HAL_FATAL()` and `HAL_ASSERT()`, a stack that
+ran into its guard, a double fault, the NMI that reports a chipset error) enters
+the same path, as the last thing the HAL does ([Fatal
+stops](#28-fatal-stops-and-kernel_fatal_handler)). The HAL has printed its own
+report and stopped the other CPUs, so `kernel_fatal_handler()` skips the stop
+step: it takes the panic's entry, keeps the stop in the ring when the HAL's
+text did not reach it, shows the console again (and, when the boot was quiet,
+draws the stop's `fatal:` line, which the quiet console did not show), marks the
+stop request so that a CPU that starts or opens its interrupts later parks, and
+then counts down and resets, or parks when the policy or the platform halts. A
+stop that happens before `kernel_entry()` or before the kernel has read the
+policy halts as it always did. The kernel code that calls `HAL_FATAL()`
+directly takes this path too.
+
+When `kern_fatal()` or the fault handler leaves the stop to the HAL (the halt
+policy), the HAL's report is printed and the stop reaches `kernel_fatal_handler()`
+as a second entry of the CPU that owns the panic; the stage says that the
+machine is halting, so the handler halts the CPU and records nothing more.
+
+A CPU that the HAL stops while another CPU owns the panic is not the owner and
+cannot print the owner's report. On x86_64 the HAL's NMI stops the owner, which
+then never resets. When the policy resets, the new CPU therefore waits the
+policy's wait and five seconds more by the counter, and if the machine is still
+up, takes the stop over: it shows the console, draws its own `fatal:` line and a
+line that it is taking over, waits two seconds and calls
+`kern_platform_panic_reset()`. If the owner's report had gone wrong (the owner
+printed nothing more after a nested panic) it draws nothing and resets after the
+wait, and a stop of the HAL on that CPU while it draws resets at once. On arm64
+and riscv64 the owner is not stopped by the request, finishes its own wait and
+resets first. A CPU that waits in this way is not counted among the stopped CPUs,
+so the owner's `N of M other CPUs stopped` line shows one fewer on those ports.
+With the halt policy, with a platform that has no reset, or with no counter, the
+CPU just parks.
 
 ---
 
@@ -424,6 +646,7 @@ Create the directory `src/hal/<newarch>/` and implement the core HAL modules:
 | `task.c` & `dispatch.S` | Implements `hal_task_*`: task context structures, `hal_task_switch()` assembly context switch, kernel/user stack pointers, and TLS registers. |
 | `trap.S` & `int.c` | Low-level exception vector table. Saves scratch registers onto the trap frame, calls `kernel_syscall()`, `kernel_user_fault()`, or interrupt handlers, and restores registers on return. |
 | `smp.c` & `percpu.c` | Secondary core trampoline (`ap-trampoline.S`), IPI send/receive handling, and per-CPU state structures. |
+| `lib.c` | `hal_fatal()` and `hal_assert()`: the HAL's own stop. Keeps one fatal guard and follows [Fatal stops](#28-fatal-stops-and-kernel_fatal_handler): print, stop the others, hand the stop to `kernel_fatal_handler()`. |
 | `asm.c` & `asm.h` | Low-level inline assembly helpers: memory barriers (`hal_mb`), cache invalidation (`hal_cache_flush`), and CPU control register access. |
 
 ### Step 3: Implement Early Platform Support

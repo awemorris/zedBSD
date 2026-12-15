@@ -1,0 +1,183 @@
+.TH KERNEL_FATAL_HANDLER 9
+.SH NAME
+kernel_fatal_handler \- finish a fatal stop that the HAL reported
+.SH SYNOPSIS
+.nf
+.B #include <hal/hal.h>
+.PP
+.BI "_Noreturn void kernel_fatal_handler(const char *" file ", int " line ,
+.BI "    const char *" message ");"
+.fi
+.SH DESCRIPTION
+The kernel defines this function, and the HAL calls it as the last step of a
+fatal stop: a call of
+.BR hal_fatal (9)
+or
+.BR hal_assert (9)
+(so
+.B HAL_FATAL
+or
+.BR HAL_ASSERT ),
+or one of the stops of the HAL that end in them, such as a kernel stack that ran
+into its guard, a double fault, an NMI that reports a hardware error or a fault
+of the kernel that nothing resolved.
+It is the way a stop of the HAL reaches the kernel's panic policy
+.RB ( kern_fatal (9)).
+.PP
+The HAL calls it only once
+.BR kernel_entry (9)
+has been called.
+Before that there is no kernel to call, and the HAL prints its report and halts
+as it always did.
+By the time it is called the HAL has printed its report, has disabled interrupts
+on the calling CPU, and has asked every other CPU that is up to stop, as
+.BR hal_cpu_panic_all (9)
+asks (by a non-maskable interrupt on x86_64).
+Only the first CPU to stop calls it: a CPU that stops while another is stopping
+parks without printing and without calling.
+A CPU that the HAL cannot name (its own number cannot be read yet) also does not
+call it; the HAL stops it after the report.
+.PP
+When the CPU that owns the stop stops again while the kernel works on the stop
+(a fault or an assertion inside this function or in what it calls), the HAL
+prints nothing more, asks the other CPUs to stop once more and calls the
+function again on the same CPU.
+The HAL gives up after four such calls and halts the CPU without calling.
+.TP
+.I file, line
+The place of the stop, as the HAL reports it.
+.I file
+is the string
+.B ?
+when the HAL had none.
+.TP
+.I message
+What the HAL reported: the text of the
+.B HAL_FATAL
+or the expression of the failed
+.BR HAL_ASSERT .
+It is never null;
+.B unknown
+stands for a missing text.
+.PP
+The function never returns.
+What it does depends on the panic policy that
+.BR kern_panic_init (9)
+read from the boot parameters
+.BR panic.action= ,
+.B panic.wait=
+and
+.BR panic.test= :
+.IP \(bu 3
+Before the policy is read it parks the CPU (see
+.BR hal_cpu_park (9))
+at once and touches nothing else.
+.IP \(bu 3
+It takes the panic path's entry as
+.BR kern_fatal (9)
+does.
+When this CPU owns the panic already, the entry goes on as the stage of the
+panic says: a stop that
+.B kern_fatal
+or
+.B kern_panic_fault
+left to the HAL, under
+.BR panic.action=halt ,
+comes back here as such a second entry and halts the CPU without recording
+anything more; a stop of the HAL during the report is a second panic that prints
+nothing more and goes on to reset after the wait, and one during the stop or the
+wait resets at once.
+.IP \(bu 3
+The first entry keeps the line
+.RI \(lq "fatal: " file : line ": " message \(rq
+in the kernel log's ring when no console had been published (the HAL's text then
+reached only its early console), and not otherwise, since the text has gone
+through the log.
+It turns the text console on, and, when the console was quiet
+.RB ( kmsg=quiet )
+or showed the graphical login, draws that line on it, because the HAL's own text
+did not.
+It marks the stop request so that a CPU that is still to start, or that opens its
+interrupts later, parks.
+.IP \(bu 3
+When the policy resets and the platform has
+.BR kern_platform_panic_reset (9)
+and a counter that can time the wait, it shows the console once more, prints
+.B panic: rebooting in N s (...)
+with one number each second, prints
+.BR "panic: rebooting now" ,
+and resets the machine.
+It does not ask the other CPUs to stop and it does not print how many stopped,
+since the HAL has done the asking and the kernel has nothing to count.
+.IP \(bu 3
+Otherwise, with
+.BR panic.action=halt ,
+with a platform that has no panic reset, or with no readable counter, it parks
+the CPU.
+.PP
+A CPU that the HAL stops while another CPU owns the panic keeps the same line in
+the ring and parks.
+When the policy resets, it first waits by the counter for
+.B panic.wait=
+seconds and five more.
+If the machine is still running by then, the owner has been stopped (on x86_64
+the HAL's NMI stops it) and will never reset, so this CPU resets in its place:
+it shows the console, draws its own
+.B fatal:
+line and the line
+.BR "panic: the CPU that owned the panic stopped; resetting in 2 s" ,
+waits two seconds and resets.
+It resets without drawing when the owner's report had gone wrong, and at once when
+the HAL stops this CPU again while it draws.
+.SS Stack and context
+The HAL calls it on the stack of the stop, with interrupts disabled.
+On x86_64 that can be one of the two stacks of 16384 bytes per CPU that a double
+fault and a non-maskable interrupt use, which have no guard page and are not
+large.
+The function therefore only prints (through the print path of the panic, which
+tries the console's lock for a bounded time), keeps a line in the ring, counts
+down on the monotonic counter and resets.
+It allocates nothing, waits without a bound for no lock of its own, and does not
+sleep.
+.SH RETURN VALUES
+Does not return.
+.SH SEE ALSO
+.BR hal (9),
+.BR hal_fatal (9),
+.BR hal_assert (9),
+.BR hal_cpu_park (9),
+.BR kern_fatal (9),
+.BR kern_platform_halt (9),
+.BR kernel_sys_fault_handler (9),
+.BR zedbsd.cfg (5)
+.SH BUGS
+While the console is not quiet, the HAL draws its report through the text
+console before it asks the other CPUs to stop, and waits for the console's locks
+without a bound.
+When the CPU that holds one of them is itself stuck, the report does not
+finish and this function is not reached, so the machine does not reset, whatever
+the policy.
+On i386, arm64 and riscv64 the same happens when the CPU that holds the console's
+lock stops on its own while another CPU reports.
+A quiet console is not affected.
+.PP
+Under
+.BR panic.action=halt ,
+a
+.B kern_fatal
+that finds the HAL's report already taken by another CPU's stop prints no
+.B fatal:
+line for its own site; the line is in the ring only.
+.PP
+A page fault of the kernel's own code while a CPU draws the report in the place of
+a stopped owner (see above) is a second entry of a CPU that does not own the panic:
+it parks, and the machine stays stopped even though the policy resets.
+.PP
+A stop on a CPU whose per-CPU state is damaged (x86_64) halts that CPU with no
+report, because the HAL's print and this function's first step both read the CPU's
+number through that state.
+A stop in an x86_64 secondary CPU before its per-CPU state is selected can end in
+a processor reset (a triple fault).
+.PP
+The ports of the PowerPC and 68k Macintosh do not call this function; their stops
+halt as before.

@@ -46,10 +46,18 @@ On a HAL for a machine with one processor
 .B hal_cpu_panic_all
 is
 .BR hal_cpu_park .
+.IP
+A fatal stop of the HAL
+.RB ( hal_fatal (9))
+asks the other processors to stop in the same way, but the processor that
+reports it then goes on to
+.BR kernel_fatal_handler (9)
+instead of halting.
 .PP
 Neither function returns.
 .SH SEE ALSO
 .BR hal_cpu (9),
 .BR hal_cpu_idle (9),
 .BR hal_reset (9),
-.BR hal_assert (9)
+.BR hal_assert (9),
+.BR kernel_fatal_handler (9)
