@@ -54,6 +54,7 @@ struct terminal {
 static volatile int stopped;
 
 static int terminal_open(struct terminal *t, int data_is_stdin);
+static int terminal_env_size(const char *name, unsigned *value);
 static int out(const void *b, size_t n);
 static int copy_fd(int fd);
 static int load_document(struct document *d, const char *name);
@@ -245,6 +246,13 @@ terminal_open(
 			t->cols = ws.ws_col;
 	}
 
+	/*
+	 * LINES and COLUMNS take precedence over the size the terminal
+	 * reports, and they are used when the terminal reports none.
+	 */
+	terminal_env_size("LINES", &t->rows);
+	terminal_env_size("COLUMNS", &t->cols);
+
 	/* Handles the t condition. */
 	if (t->rows < 3)
 		t->rows = 3;
@@ -256,6 +264,42 @@ terminal_open(
 	out("\033[?25l", 6);
 
 	/* Reports operation failure. */
+	return 1;
+}
+
+/*
+ * Reads a screen size from an environment variable.
+ *
+ * The variable counts only when it holds a positive decimal number and
+ * nothing else; any other value leaves the size as it was.  Gives 1 when the
+ * size was replaced.
+ */
+static int
+terminal_env_size(
+	const char *name,
+	unsigned *value)
+{
+	const char *text;
+	char *end;
+	long number;
+
+	/* An unset variable leaves the size alone. */
+	text = getenv(name);
+	if (text == NULL)
+		return 0;
+
+	/* Only plain decimal digits are accepted: no sign, space or suffix. */
+	if (text[0] < '0' || text[0] > '9')
+		return 0;
+	errno = 0;
+	number = strtol(text, &end, 10);
+	if (errno != 0 || *end != '\0')
+		return 0;
+
+	/* A zero or an absurdly large size is no size. */
+	if (number <= 0 || number > 65535)
+		return 0;
+	*value = (unsigned)number;
 	return 1;
 }
 
