@@ -11,6 +11,7 @@
 
 #include <hal/hal.h>
 
+#include "../fatal-guard.h"
 #include "apic-topology.h"
 #include "asm.h"
 #include "int.h"
@@ -369,30 +370,75 @@ hal_cpu_park(
 }
 
 /*
+ * Reports the calling CPU's value for a fatal stop.
+ *
+ * The value is the logical index of the CPU whose APIC ID the local APIC
+ * reports; it is read without any check that can itself stop, so a CPU
+ * absent from the inventory is named HAL_FATAL_GUARD_CPU_UNKNOWN.
+ */
+unsigned
+i386_smp_fatal_cpu_value(
+	void)
+{
+	uint8_t apic_id;
+	unsigned i;
+
+	/* Only the boot CPU runs until another one starts. */
+	if (!i386_smp_started)
+		return 0;
+
+	/* Matches the current hardware APIC ID against the logical inventory. */
+	apic_id = i386_lapic_id();
+	for (i = 0; i < cpu_count; i++) {
+		/* Returns the logical index of the matching hardware APIC. */
+		if (cpus[i].apic_id == apic_id)
+			return i;
+	}
+
+	/* Reports a hardware CPU absent from the configured inventory. */
+	return HAL_FATAL_GUARD_CPU_UNKNOWN;
+}
+
+/*
+ * Asks every other bootstrap or ready i386 CPU to stop, and returns.
+ *
+ * Interrupts are disabled on the calling CPU.  A CPU whose value is not
+ * known is not told from the others, so every CPU is asked.
+ */
+void
+i386_smp_stop_others(
+	void)
+{
+	unsigned self;
+	unsigned cpu;
+
+	/* Names the calling CPU without a check that can stop. */
+	self = i386_smp_fatal_cpu_value();
+
+	/* Selects APIC delivery only when the interrupt topology supports it. */
+	if (!i386_interrupt_uses_apic())
+		return;
+
+	/* Notifies every other bootstrap or ready CPU. */
+	for (cpu = 0; cpu < cpu_count; cpu++) {
+		/* Skips the sender and secondaries which are not ready. */
+		if (cpu != self && (cpu == 0 || cpus[cpu].ready)) {
+			(void)i386_lapic_send_fixed(
+				cpus[cpu].apic_id,
+				VECTOR_PANIC);
+		}
+	}
+}
+
+/*
  * Sends a panic request and stops the current i386 CPU permanently.
  */
 void __attribute__((noreturn))
 hal_cpu_panic_all(
 	void)
 {
-	hal_cpu_id_t self;
-	hal_cpu_id_t cpu;
-
-	/* Captures the initiating CPU before selecting the delivery path. */
-	self = hal_cpu_current();
-
-	/* Selects APIC delivery only when the interrupt topology supports it. */
-	if (i386_interrupt_uses_apic()) {
-		/* Notifies every other bootstrap or ready CPU. */
-		for (cpu = 0; cpu < cpu_count; cpu++) {
-			/* Skips the sender and secondaries which are not ready. */
-			if (cpu != self && (cpu == 0 || cpus[cpu].ready)) {
-				(void)i386_lapic_send_fixed(
-					cpus[cpu].apic_id,
-					VECTOR_PANIC);
-			}
-		}
-	}
+	/* Captures the initiating CPU and asks the others to stop. */
+	i386_smp_stop_others();
 
 	/* Disables interrupts before entering the permanent halt loop. */
 	(void)hal_irq_disable();

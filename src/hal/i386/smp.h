@@ -41,6 +41,42 @@ i386_cpu_index(
 	return hal_cpu_current();
 }
 
+/*
+ * Reports the calling CPU's value for a fatal stop: its logical index (0
+ * until another CPU starts), or HAL_FATAL_GUARD_CPU_UNKNOWN for a CPU whose
+ * APIC ID is not in the inventory.  Reads no more than the local APIC ID
+ * and never stops, unlike i386_cpu_index().
+ *
+ * i386_smp_stop_others() asks every other CPU that is up to stop, and
+ * returns; interrupts must be disabled.  A uniprocessor build has no other
+ * CPU, so it does nothing.
+ */
+#if defined(HAL_CPU_UP)
+static inline unsigned
+i386_smp_fatal_cpu_value(
+	void)
+{
+	/* Only one CPU exists. */
+	return 0;
+}
+
+static inline void
+i386_smp_stop_others(
+	void)
+{
+	/* Only one CPU exists, so there is no other to stop. */
+}
+#else
+unsigned i386_smp_fatal_cpu_value(void);
+void i386_smp_stop_others(void);
+#endif
+
+/*
+ * Marks that kernel_entry() is about to be called: a stop from then on is
+ * handed to the kernel.  Called once, just before that call.
+ */
+void i386_fatal_kernel_entered(void);
+
 void i386_smp_configure(const struct i386_apic_topology *);
 void i386_smp_ap_entry(uint32_t);
 void *i386_smp_bootstrap_stack(hal_cpu_id_t);

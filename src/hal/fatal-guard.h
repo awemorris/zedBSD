@@ -24,7 +24,8 @@
  * any check that can itself stop (the architecture says which value).  A
  * CPU whose value cannot be read is named HAL_FATAL_GUARD_CPU_UNKNOWN; such
  * a CPU can own the stop but is never taken for its owner again, since two
- * of them could not be told apart.
+ * of them could not be told apart, and its stop is not handed to the
+ * kernel, which could not name the CPU either.
  *
  * Everything here is inline and touches only the guard it is given, so a
  * host test can include this file.  It takes no lock and never waits.
