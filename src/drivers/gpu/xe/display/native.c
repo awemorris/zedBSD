@@ -82,13 +82,16 @@
  */
 
 #include "native.h"
+#include "aux.h"
 #include "backlight.h"
 #include "bootfb.h"
 #include "cdclk.h"
 #include "cursor.h"
+#include "cx0.h"
 #include "de-regs.h"
 #include "dmc.h"
 #include "overlay.h"
+#include "ports.h"
 #include "power-well.h"
 #include "../image-layout.h"
 #include "../session.h"
@@ -183,6 +186,88 @@
 #define XE_NATIVE_UNIVERSAL_PLANES	5U
 
 /*
+ * The registers a cold light writes back, read at the start (the first
+ * group: the pipe's and transcoder's own, 0x1000 apart per pipe except
+ * where said; the second: the panel's power sequencers, the PHY, the DDI
+ * and the sink).  Transcoder A's and pipe A's offsets; the strides are
+ * those of the first four pipes.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/i915/display/
+ * intel_display_regs.h (_PIPE_MISC_A, _PIPE_MISC2_A, _PIPEA_CHICKEN,
+ * _TRANS_HBLANK_A, _TRANS_MULT_A, _CHICKEN_TRANS_A, _TRANS_DDI_FUNC_CTL2_A,
+ * DDI_BUF_CTL, DISP_ARB_CTL2, BW_BUDDY_CTL, BW_BUDDY_PAGE_MASK),
+ * intel_color_regs.h (_GAMMA_MODE_A, _CSC_MODE_A), intel_cx0_phy_regs.h
+ * (XELPDP_PORT_BUF_CTL1, XELPDP_PORT_CLOCK_CTL, XELPDP_PORT_REVERSAL,
+ * XELPDP_SSC_ENABLE_PLLB, DDI_CLK_VALFREQ), intel_dmc_regs.h
+ * (_PIPEDMC_CONTROL_A), intel_pps_regs.h (PCH_PPS_BASE, PP_STATUS,
+ * PP_CONTROL, PP_ON_DELAYS, PP_OFF_DELAYS, PANEL_POWER_ON, the force VDD
+ * bit), intel_psr_regs.h (_ALPM_CTL_A), skl_watermark_regs.h (_DBUF_CTL_S0
+ * to _DBUF_CTL_S3, DBUF_POWER_STATE) and intel_display_regs.h
+ * (HSW_PWR_WELL_CTL3 and CTL4: the KVMR's and the debug requests).
+ */
+#define XE_NATIVE_DBOX			0x7003cU
+#define XE_NATIVE_CLOCK_SELECT		0x46140U
+#define XE_NATIVE_CLOCK_SELECT_STRIDE	4U
+#define XE_NATIVE_DP_TP			0x60540U
+#define XE_NATIVE_DDI_FUNCTION2		0x60404U
+#define XE_NATIVE_MSA			0x60410U
+#define XE_NATIVE_DATA_M		0x60030U
+#define XE_NATIVE_DATA_N		0x60034U
+#define XE_NATIVE_LINK_M		0x60040U
+#define XE_NATIVE_LINK_N		0x60044U
+#define XE_NATIVE_HBLANK		0x60004U
+#define XE_NATIVE_MULT			0x6002cU
+#define XE_NATIVE_CHICKEN_TRANS		0x420c0U
+#define XE_NATIVE_CHICKEN_TRANS_STRIDE	4U
+#define XE_NATIVE_PIPE_MISC		0x70030U
+#define XE_NATIVE_PIPE_MISC2		0x7002cU
+#define XE_NATIVE_PIPE_CHICKEN		0x70038U
+#define XE_NATIVE_BOTTOM_COLOR		0x70034U
+#define XE_NATIVE_GAMMA_MODE		0x4a480U
+#define XE_NATIVE_GAMMA_MODE_STRIDE	0x800U
+#define XE_NATIVE_CSC_MODE		0x49028U
+#define XE_NATIVE_CSC_MODE_STRIDE	0x100U
+#define XE_NATIVE_LINETIME		0x45270U
+#define XE_NATIVE_LINETIME_STRIDE	4U
+#define XE_NATIVE_VRR_VSYNC		0x60078U
+#define XE_NATIVE_EMP_SDP		0x60204U
+#define XE_NATIVE_PIPEDMC_CONTROL	0x45250U
+#define XE_NATIVE_PIPEDMC_STRIDE	4U
+#define XE_NATIVE_ALPM			0x60950U
+#define XE_NATIVE_PPS_BASE		0xc7200U
+#define XE_NATIVE_PPS_STRIDE		0x100U
+#define XE_NATIVE_PPS_CONTROL		0x4U
+#define XE_NATIVE_PPS_ON_DELAYS		0x8U
+#define XE_NATIVE_PPS_OFF_DELAYS	0xcU
+#define XE_NATIVE_PPS_COUNT		2U
+#define XE_NATIVE_PPS_POWER_ON		0x00000001U
+#define XE_NATIVE_PPS_FORCE_VDD		0x00000008U
+#define XE_NATIVE_PORT_CLOCK		0x640e0U
+#define XE_NATIVE_PORT_BUF		0x64004U
+#define XE_NATIVE_PORT_BUFS		3U
+#define XE_NATIVE_PORT_REVERSAL		0x00010000U
+#define XE_NATIVE_PORT_SSC_PLLB		0x00000001U
+#define XE_NATIVE_DDI_BUF		0x64000U
+#define XE_NATIVE_DDI_VALFREQ		0x64030U
+#define XE_NATIVE_WELL_KVMR		0x45408U
+#define XE_NATIVE_WELL_DEBUG		0x4540cU
+#define XE_NATIVE_DBUF_SLICES		4U
+#define XE_NATIVE_DBUF_POWER_STATE	0x40000000U
+#define XE_NATIVE_BUDDY			0x45130U
+#define XE_NATIVE_BUDDY_MASK		0x45134U
+#define XE_NATIVE_BUDDY_STRIDE		0x10U
+
+/* The bit of an AUX channel's control that asks for its power, and the DPCD the panel's sink is read at. */
+#define XE_NATIVE_AUX_POWER_REQUEST	0x00080000U
+#define XE_NATIVE_DPCD_CAPS		0x000U
+#define XE_NATIVE_DPCD_RATES		0x010U
+#define XE_NATIVE_DPCD_LANES		0x101U
+#define XE_NATIVE_DPCD_SPREAD		0x107U
+#define XE_NATIVE_DPCD_CODING		0x108U
+#define XE_NATIVE_DPCD_RATE_SELECT	0x115U
+#define XE_NATIVE_DPCD_ALPM		0x116U
+
+/*
  * The native display of one device.
  *
  * Made by drv_xe_native_init() and kept until the device stops.  The
@@ -201,6 +286,10 @@ struct xe_native {
 	/* The firmware's pipe and plane as read, which the end of a lease restores, and the plane's register offset. */
 	struct xe_native_firmware firmware;
 	uint32_t plane_offset;
+
+	/* The panel's AUX channel, made at the start for the sink's DPCD, and the display buffer and watermarks the start left (read at its end). */
+	struct xe_aux aux;
+	struct xe_native_rest rest;
 
 	/* The plane's extent (the panel's when the switch is planned) and the measured refresh. */
 	uint32_t width;
@@ -374,6 +463,11 @@ static const uint32_t xe_native_alone_registers[XE_NATIVE_ALONE_WM_FIRST] = {
 };
 
 static void xe_native_read(struct xe_de *de, unsigned pipe, struct xe_native_firmware *firmware);
+static void xe_native_read_more(struct xe_native *native);
+static void xe_native_read_rest(struct xe_native *native);
+static int xe_native_read_dpcd(struct xe_native *native);
+static uint32_t xe_native_dbuf_slice_register(unsigned slice);
+static uint32_t xe_native_cursor_wm_register(unsigned word);
 static int xe_native_core_start(struct xe_native *native);
 static int xe_native_measure(struct xe_native *native);
 static int xe_native_buffers(struct xe_native *native);
@@ -544,6 +638,9 @@ drv_xe_native_init(
 	if (native->cdclk.legal != 0U)
 		native->cdclk_floor_khz = native->cdclk.base_khz;
 
+	/* What a cold light writes back, read while the DC states are held off: the wells' and the PHY's, the panel's power sequencers' and the sink's. */
+	xe_native_read_more(native);
+
 	/* The refresh from the pipe's frame counter. */
 	error = xe_native_measure(native);
 
@@ -622,6 +719,9 @@ drv_xe_native_init(
 			}
 		}
 	}
+
+	/* The display buffer and the watermarks as the start leaves them, after the cursor's part was planned: what the cold light writes back. */
+	xe_native_read_rest(native);
 
 	/* The DC states the version allows may come in now. */
 	drv_xe_de_dc_off_put(&native->de, XE_DC_START);
@@ -3209,6 +3309,9 @@ xe_native_read(
 	uint32_t scaler;
 	unsigned index;
 
+	/* The fields the start reads later are 0 until it does. */
+	kern_memset(firmware, 0, sizeof(*firmware));
+
 	/* The pipe's and its transcoder's registers sit at the same distance from pipe A's. */
 	at = pipe * XE_DE_PLANE_PIPE_STRIDE;
 	firmware->pipe = pipe;
@@ -3254,6 +3357,248 @@ xe_native_read(
 		firmware->scaler_vphase[index] = drv_xe_de_read(de, XE_DE_SCALER_VPHASE + scaler);
 		firmware->scaler_hphase[index] = drv_xe_de_read(de, XE_DE_SCALER_HPHASE + scaler);
 	}
+
+	/* What the pipe's and the transcoder's power loses, which a cold light writes back. */
+	firmware->dbox = drv_xe_de_read(de, XE_NATIVE_DBOX + at);
+	firmware->clock_select = drv_xe_de_read(de, XE_NATIVE_CLOCK_SELECT + pipe * XE_NATIVE_CLOCK_SELECT_STRIDE);
+	firmware->dp_tp = drv_xe_de_read(de, XE_NATIVE_DP_TP + at);
+	firmware->ddi2 = drv_xe_de_read(de, XE_NATIVE_DDI_FUNCTION2 + at);
+	firmware->msa = drv_xe_de_read(de, XE_NATIVE_MSA + at);
+	firmware->m_n[0] = drv_xe_de_read(de, XE_NATIVE_DATA_M + at);
+	firmware->m_n[1] = drv_xe_de_read(de, XE_NATIVE_DATA_N + at);
+	firmware->m_n[2] = drv_xe_de_read(de, XE_NATIVE_LINK_M + at);
+	firmware->m_n[3] = drv_xe_de_read(de, XE_NATIVE_LINK_N + at);
+	firmware->hblank = drv_xe_de_read(de, XE_NATIVE_HBLANK + at);
+	firmware->mult = drv_xe_de_read(de, XE_NATIVE_MULT + at);
+	firmware->chicken_trans = drv_xe_de_read(de, XE_NATIVE_CHICKEN_TRANS + pipe * XE_NATIVE_CHICKEN_TRANS_STRIDE);
+	firmware->transconf = drv_xe_de_read(de, XE_DE_TRANSCODER_CONFIG + at);
+	firmware->pipe_misc = drv_xe_de_read(de, XE_NATIVE_PIPE_MISC + at);
+	firmware->pipe_misc2 = drv_xe_de_read(de, XE_NATIVE_PIPE_MISC2 + at);
+	firmware->pipe_chicken = drv_xe_de_read(de, XE_NATIVE_PIPE_CHICKEN + at);
+	firmware->bottom = drv_xe_de_read(de, XE_NATIVE_BOTTOM_COLOR + at);
+	firmware->gamma_mode = drv_xe_de_read(de, XE_NATIVE_GAMMA_MODE + pipe * XE_NATIVE_GAMMA_MODE_STRIDE);
+	firmware->csc_mode = drv_xe_de_read(de, XE_NATIVE_CSC_MODE + pipe * XE_NATIVE_CSC_MODE_STRIDE);
+	firmware->linetime = drv_xe_de_read(de, XE_NATIVE_LINETIME + pipe * XE_NATIVE_LINETIME_STRIDE);
+	firmware->vrr_vsync = drv_xe_de_read(de, XE_NATIVE_VRR_VSYNC + at);
+	firmware->emp_sdp = drv_xe_de_read(de, XE_NATIVE_EMP_SDP + at);
+	firmware->plane_color = drv_xe_de_read(de, XE_DE_PLANE_COLOR + at);
+}
+
+/*
+ * Reads what the panel's power loses that only the DC states held off
+ * allow reading (the display engine's start holds them): what the wells
+ * the driver took over left (the display buffer slices, the bandwidth
+ * buddy, the arbiter's control), the two panel power sequencers and which
+ * one runs the panel, the requesters of the power wells (the log), the
+ * pipe DMC's control, the port's PHY buffers and clock, the C10 PHY's PLL
+ * and the sink's DPCD.  A part that cannot be read is 0 with its mark
+ * (c10_read, dpcd_read) 0, which the cold light replaces with the
+ * standard's defaults; the start goes on.
+ */
+static void
+xe_native_read_more(
+	struct xe_native *native)
+{
+	struct xe_native_firmware *firmware;
+	struct xe_cx0 phy;
+	struct xe_de *de;
+	uint32_t base;
+	uint32_t word;
+	unsigned index;
+	int error;
+
+	firmware = &native->firmware;
+	de = &native->de;
+
+	/* The display buffer slices that run (slice 0 always), the bandwidth buddy's four words and the arbiter's control, which the display core's power up puts back. */
+	de->power->dbuf_slices = 1U;
+	for (index = 0U; index < XE_NATIVE_DBUF_SLICES; index++) {
+		if ((drv_xe_de_read(de, xe_native_dbuf_slice_register(index)) & XE_NATIVE_DBUF_POWER_STATE) != 0U)
+			de->power->dbuf_slices |= 1U << index;
+	}
+	for (index = 0U; index < 2U; index++) {
+		de->power->buddy[index * 2U] = drv_xe_de_read(de, XE_NATIVE_BUDDY + index * XE_NATIVE_BUDDY_STRIDE);
+		de->power->buddy[index * 2U + 1U] = drv_xe_de_read(de, XE_NATIVE_BUDDY_MASK + index * XE_NATIVE_BUDDY_STRIDE);
+	}
+	de->power->arb2 = drv_xe_de_read(de, XE_DE_ARB_CONTROL2);
+
+	/* The two panel power sequencers: status, control, on delays and off delays of each. */
+	for (index = 0U; index < XE_NATIVE_PPS_COUNT; index++) {
+		base = XE_NATIVE_PPS_BASE + index * XE_NATIVE_PPS_STRIDE;
+		firmware->pps[index][0] = drv_xe_de_read(de, base);
+		firmware->pps[index][1] = drv_xe_de_read(de, base + XE_NATIVE_PPS_CONTROL);
+		firmware->pps[index][2] = drv_xe_de_read(de, base + XE_NATIVE_PPS_ON_DELAYS);
+		firmware->pps[index][3] = drv_xe_de_read(de, base + XE_NATIVE_PPS_OFF_DELAYS);
+	}
+
+	/* The one whose power is on runs the panel, else the one with the VDD forced, else the first. */
+	firmware->pps_index = XE_NATIVE_PPS_COUNT;
+	for (index = 0U; index < XE_NATIVE_PPS_COUNT && firmware->pps_index == XE_NATIVE_PPS_COUNT; index++) {
+		if ((firmware->pps[index][1] & XE_NATIVE_PPS_POWER_ON) != 0U)
+			firmware->pps_index = index;
+	}
+	for (index = 0U; index < XE_NATIVE_PPS_COUNT && firmware->pps_index == XE_NATIVE_PPS_COUNT; index++) {
+		if ((firmware->pps[index][1] & XE_NATIVE_PPS_FORCE_VDD) != 0U)
+			firmware->pps_index = index;
+	}
+	if (firmware->pps_index == XE_NATIVE_PPS_COUNT) {
+		firmware->pps_index = 0U;
+		kern_logf("xe: display: neither panel power sequencer has the panel's power on; the first is used\n");
+	}
+
+	/* Who asks for the power wells, for the log only: the firmware, the driver, the KVMR and the debug requests. */
+	kern_logf("xe: display: power well requests: firmware 0x%08x, driver 0x%08x, KVMR 0x%08x, debug 0x%08x\n",
+	    (unsigned)drv_xe_de_read(de, XE_DE_WELL_FIRMWARE),
+	    (unsigned)drv_xe_de_read(de, XE_DE_WELL_DRIVER),
+	    (unsigned)drv_xe_de_read(de, XE_NATIVE_WELL_KVMR),
+	    (unsigned)drv_xe_de_read(de, XE_NATIVE_WELL_DEBUG));
+
+	/* The pipe DMC's control, the port's clock, the PHY's buffer controls (the lane reversal and the width in the first), the DDI's buffer and clock valid frequency, and the transcoder's ALPM control. */
+	firmware->pipedmc = drv_xe_de_read(de, XE_NATIVE_PIPEDMC_CONTROL + firmware->pipe * XE_NATIVE_PIPEDMC_STRIDE);
+	firmware->port_clock = drv_xe_de_read(de, XE_NATIVE_PORT_CLOCK);
+	for (index = 0U; index < XE_NATIVE_PORT_BUFS; index++)
+		firmware->port_buf[index] = drv_xe_de_read(de, XE_NATIVE_PORT_BUF + index * 4U);
+	firmware->ddi_buf = drv_xe_de_read(de, XE_NATIVE_DDI_BUF);
+	firmware->ddi_valfreq = drv_xe_de_read(de, XE_NATIVE_DDI_VALFREQ);
+	firmware->alpm = drv_xe_de_read(de, XE_NATIVE_ALPM + firmware->pipe * XE_DE_PLANE_PIPE_STRIDE);
+
+	/* The C10 PHY's PLL, read from lane 0; a bus that does not answer leaves it unread. */
+	word = (firmware->port_buf[0] & XE_NATIVE_PORT_REVERSAL) != 0U ? 1U : 0U;
+	error = drv_xe_cx0_init(&phy, de, XE_PORT_A, XE_CX0_BOTH_LANES, word);
+	if (error == 0)
+		error = drv_xe_cx0_c10_readout(&phy, &firmware->c10);
+	firmware->c10_read = (error == 0) ? 1U : 0U;
+	if (error != 0) {
+		kern_memset(&firmware->c10, 0, sizeof(firmware->c10));
+		kern_logf("xe: display: the C10 PHY's PLL could not be read (%d)\n", error);
+	}
+
+	/* The sink's DPCD over the panel's AUX channel. */
+	firmware->dpcd_read = (xe_native_read_dpcd(native) == 0) ? 1U : 0U;
+	if (firmware->dpcd_read == 0U) {
+		kern_memset(firmware->dpcd_caps, 0, sizeof(firmware->dpcd_caps));
+		kern_memset(firmware->dpcd_rates, 0, sizeof(firmware->dpcd_rates));
+		firmware->dpcd_lanes = 0U;
+		firmware->dpcd_spread = 0U;
+		firmware->dpcd_coding = 0U;
+		firmware->dpcd_rate_select = 0U;
+		firmware->dpcd_alpm = 0U;
+		kern_logf("xe: display: the sink's DPCD could not be read\n");
+	}
+
+	kern_logf("xe: display: kept for a cold light: PPS %u (0x%08x), C10 %s, SSC %u, reversal %u, rate select %u, DBUF 0x%x\n",
+	    firmware->pps_index,
+	    (unsigned)firmware->pps[firmware->pps_index][1],
+	    (firmware->c10_read != 0U) ? "read" : "not read",
+	    (unsigned)(firmware->port_clock & XE_NATIVE_PORT_SSC_PLLB),
+	    (unsigned)word,
+	    (unsigned)firmware->dpcd_rate_select,
+	    (unsigned)de->power->dbuf_slices);
+}
+
+/*
+ * Reads the sink's DPCD over the panel's AUX channel A: the receiver
+ * capabilities and the rates the link may use, the lane count and
+ * enhanced framing, the spread, the coding, the rate select and the ALPM
+ * word.  The channel's power is asked for when it was not, and let go
+ * again after.  Returns 0, or the channel's error with the fields as far
+ * as they were read.
+ */
+static int
+xe_native_read_dpcd(
+	struct xe_native *native)
+{
+	struct xe_native_firmware *firmware;
+	uint8_t byte;
+	int was_on;
+	int error;
+
+	firmware = &native->firmware;
+
+	/* The channel. */
+	error = drv_xe_aux_init(&native->aux, &native->de, XE_AUX_A);
+	if (error != 0)
+		return error;
+
+	/* Its power is asked for if nobody has. */
+	was_on = (drv_xe_de_read(&native->de, native->aux.control) & XE_NATIVE_AUX_POWER_REQUEST) != 0U;
+	if (!was_on)
+		drv_xe_aux_power(&native->aux, 1);
+
+	/* The capabilities, the rates, then the link's bytes; the first that fails ends the reads. */
+	error = drv_xe_aux_dpcd(&native->aux, 0, XE_NATIVE_DPCD_CAPS, firmware->dpcd_caps, sizeof(firmware->dpcd_caps));
+	if (error == 0)
+		error = drv_xe_aux_dpcd(&native->aux, 0, XE_NATIVE_DPCD_RATES, firmware->dpcd_rates, sizeof(firmware->dpcd_rates));
+	if (error == 0) {
+		error = drv_xe_aux_dpcd(&native->aux, 0, XE_NATIVE_DPCD_LANES, &byte, 1U);
+		firmware->dpcd_lanes = byte;
+	}
+	if (error == 0) {
+		error = drv_xe_aux_dpcd(&native->aux, 0, XE_NATIVE_DPCD_SPREAD, &byte, 1U);
+		firmware->dpcd_spread = byte;
+	}
+	if (error == 0) {
+		error = drv_xe_aux_dpcd(&native->aux, 0, XE_NATIVE_DPCD_CODING, &byte, 1U);
+		firmware->dpcd_coding = byte;
+	}
+	if (error == 0) {
+		error = drv_xe_aux_dpcd(&native->aux, 0, XE_NATIVE_DPCD_RATE_SELECT, &byte, 1U);
+		firmware->dpcd_rate_select = byte;
+	}
+	if (error == 0) {
+		error = drv_xe_aux_dpcd(&native->aux, 0, XE_NATIVE_DPCD_ALPM, &byte, 1U);
+		firmware->dpcd_alpm = byte;
+	}
+
+	/* The power is as it was. */
+	if (!was_on)
+		drv_xe_aux_power(&native->aux, 0);
+	return error;
+}
+
+/*
+ * Reads the first plane's and the cursor's watermark words and buffer
+ * ranges as they are now: the end of the start, after the cursor's part
+ * was planned and the plane's buffer made smaller to hold it.  The cold
+ * light writes these back (not the firmware's, which would overlap the
+ * cursor's part).  The words are in the order of XE_NATIVE_WM_*.
+ */
+static void
+xe_native_read_rest(
+	struct xe_native *native)
+{
+	unsigned index;
+
+	for (index = 0U; index < XE_NATIVE_WM_WORDS; index++) {
+		native->rest.plane_wm[index] = drv_xe_de_read(&native->de, xe_native_wm_register(index) + native->plane_offset);
+		native->rest.cursor_wm[index] = drv_xe_de_read(&native->de, xe_native_cursor_wm_register(index) + native->plane_offset);
+	}
+	native->rest.plane_buf = drv_xe_de_read(&native->de, XE_DE_PLANE_BUFFER + native->plane_offset);
+	native->rest.cursor_buf = drv_xe_de_read(&native->de, XE_DE_CURSOR_BUFFER + native->plane_offset);
+}
+
+/* Reports the register of a display buffer slice's control. */
+static uint32_t
+xe_native_dbuf_slice_register(
+	unsigned slice)
+{
+	static const uint32_t registers[XE_NATIVE_DBUF_SLICES] = { 0x45008U, 0x44fe8U, 0x44300U, 0x44304U };
+
+	return registers[slice % XE_NATIVE_DBUF_SLICES];
+}
+
+/* Reports the register of a cursor watermark word (from pipe A's) in the order of XE_NATIVE_WM_*. */
+static uint32_t
+xe_native_cursor_wm_register(
+	unsigned word)
+{
+	if (word == XE_NATIVE_WM_TRANS)
+		return XE_DE_CURSOR_WM_TRANS;
+	if (word == XE_NATIVE_WM_SAGV)
+		return XE_DE_CURSOR_WM_SAGV;
+	if (word == XE_NATIVE_WM_SAGV_TRANS)
+		return XE_DE_CURSOR_WM_SAGV_TRANS;
+	return XE_DE_CURSOR_WM + word * 4U;
 }
 
 /*
