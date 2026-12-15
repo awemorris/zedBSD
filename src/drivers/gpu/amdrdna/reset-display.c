@@ -772,6 +772,9 @@ display_interrupts_again(
 	}
 
 	spin_unlock_irqrestore(&display->lock, irq);
+
+	/* The other outputs' lines again. */
+	amdrdna_display_watch(device);
 }
 
 /* Clears the plane's and the timing generator's underflow bits. */

@@ -65,6 +65,14 @@ the display sink: the monitor's EDID, and on a DisplayPort output the
 receiver's capabilities, which give the modes the display offers; the last
 stage that the boot runs by default.
 .PP
+The driver shows one output: the one the firmware lit.
+When its monitor goes away and a monitor is connected to another connector
+of the card, the output moves there (the first such connector in the
+board's order) and shows that monitor's preferred mode; it stays there while
+that monitor is connected.
+A passive DisplayPort to HDMI adapter (DP++) is not driven, and a second
+monitor is not shown while the first is connected.
+.PP
 The stages A11 to A13 (re-lighting the firmware's HDMI, DVI or DisplayPort
 output, a test mode set on it, and a test of a monitor going away and
 coming back) run only when

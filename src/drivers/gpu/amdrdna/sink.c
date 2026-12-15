@@ -406,6 +406,9 @@ amdrdna_a10_sink(
 	/* The board's other paths, for the output's move. */
 	sink_paths(device);
 
+	/* The hot-plug lines of the board's other outputs are listened to from here on. */
+	amdrdna_display_watch(device);
+
 	/* Succeeded: the sink is read. */
 	return 0;
 }

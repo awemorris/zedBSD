@@ -1873,6 +1873,27 @@ amdrdna_output_kind_of(
 	enum amdrdna_connector_kind connector,
 	bool hdmi_block);
 
+/* No display path to move the output to. */
+#define AMDRDNA_OUTPUT_STAY		255U
+
+/*
+ * Picks the display path a monitor moved to: AMDRDNA_OUTPUT_STAY while the
+ * output's own monitor is there (present); else the first path, in the
+ * board's order, that is not the output's (transmitter), is not among tried
+ * (bit n for path n: the paths already tried), has a hot-plug
+ * line whose bit is set in connected (bit n for line n), and a connector
+ * the driver drives (DisplayPort, HDMI or DVI); AMDRDNA_OUTPUT_STAY when
+ * none.
+ */
+unsigned
+amdrdna_output_move_target(
+	const struct amdrdna_output_path *paths,
+	unsigned count,
+	unsigned transmitter,
+	bool present,
+	uint32_t connected,
+	uint32_t tried);
+
 /* The back end control word with front's bit added (or, when join is false, taken off) and, when join, the mode for kind (AMDRDNA_OUTPUT_*). */
 uint32_t
 amdrdna_dig_back_word(

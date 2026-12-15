@@ -678,6 +678,8 @@ struct amdrdna_display {
 	bool mode_known;
 	bool output_dark;
 	bool moved;		/* the output is no longer the firmware's (a monitor moved to another connector) */
+	uint32_t watched;		/* the hot-plug lines of the board's other outputs the driver listens to (bit n for line n) */
+	uint32_t others_connected;	/* the watched lines' levels, as their last interrupt left them */
 	struct amdrdna_output_path paths[AMDRDNA_VBIOS_CONNECTORS];
 	unsigned path_count;
 	struct mutex mode_lock;
@@ -2130,6 +2132,17 @@ amdrdna_display_topology_move(
 
 bool
 amdrdna_display_sense(
+	struct amdrdna_device *device);
+
+/*
+ * Arms the hot-plug interrupts for the output's line (with the short pulses
+ * of a DisplayPort output) and for every other display path's line (plugs
+ * and unplugs only), reading their levels, and disarms a line it no longer
+ * listens to.  The bring-up thread calls it after stage A10, after a reset
+ * and after the output moved.
+ */
+void
+amdrdna_display_watch(
 	struct amdrdna_device *device);
 
 bool
