@@ -320,6 +320,22 @@ FAT. A `video=WIDTHxHEIGHT` line reaches the kernel unchanged and is logged as
 an unknown parameter; the amd64 UEFI loader reads it to pick the screen mode
 (the BIOS loaders do not).
 
+**What a line may hold.** A line is one parameter and nothing else. It may not
+contain a space or a TAB, `#`, `;`, a quote (`"` or `'`), a backslash, a
+carriage return other than the one before the line feed, or a byte outside
+printable ASCII, and it needs a name, an `=` and a value. The loader rejects the
+whole file for one such line rather than guess what was meant: a line such as
+`panic.wait=3 panic.test=20` (two parameters, the form of a command line) or
+`panic.test=60  # note` is rejected, and nothing the file says takes effect,
+the `kernel=` line included. A rejected `zedbsd.cfg` stops the boot and the
+loader shows `zedbsd.cfg rejected: REASON (line N)`, N being the file's first
+line as 1. On the UEFI loader a rejected `zedonce.cfg` shows `zedonce.cfg
+rejected: REASON (line N)` and holds the screen for 10 s; the file is already
+deleted, and the boot then goes on with `zedbsd.cfg`, so a one-time file that
+is written wrongly boots the usual kernel. The one-line form with blanks between
+parameters belongs to `cmdline.txt` and to the kernel's own parameter string,
+not to these files.
+
 **Kernel on the root partition (amd64 UEFI).** `kernel=` and `logo=` may start
 with `rootpart:`, naming an absolute path in the UFS filesystem of the
 partition `rootpart=` selects:
@@ -660,14 +676,35 @@ or ` panic.action=halt` to the line in `cmdline.txt` on a Raspberry Pi 5. On a
 PC with the UEFI loader, a one-time `zedonce.cfg` carrying that line holds one
 boot only, and holding Ctrl while the loader starts (section 8) adds it for
 that one boot when the configuration has no `panic.action=` of its own. A
-panic test is started the same way:
+panic test is started the same way.
+
+In a file (`zedbsd.cfg`, `zedonce.cfg`) every parameter is a line of its own,
+with no blank and no comment (section 9). This `zedonce.cfg` runs a fault test
+that leaves the machine stopped; the first line is the kernel, which a file
+must always name:
 
 ```text
-panic.test=60            # fatal after 60 s, then the wait and the reset
-panic.test=30,fault      # a fault of the kernel's own code after 30 s
-panic.wait=3 panic.test=20
-panic.action=halt panic.test=20,fault   # the register dump, and the machine stays stopped
+kernel=boot/vmunix
+panic.action=halt
+panic.test=20,fault
 ```
+
+In `cmdline.txt` the parameters are one line, separated by a blank. The lines
+below are alternatives, not one file; they are what a command line carries, and
+a file would reject every one of them that holds a blank:
+
+```text
+panic.test=60
+panic.test=30,fault
+panic.wait=3 panic.test=20
+panic.action=halt panic.test=20,fault
+```
+
+`panic.test=60` starts a fatal fault after 60 s, then the wait and the reset;
+`panic.test=30,fault` a fault of the kernel's own code after 30 s;
+`panic.wait=3 panic.test=20` a shorter wait; the last line adds the register
+dump with the machine left stopped. In a file each of these parameters is its
+own line.
 
 ## 14. Examples
 

@@ -258,6 +258,7 @@ typedef EFI_STATUS(EFIAPI *EFI_FREE_POOL)(void *);
 typedef EFI_STATUS(EFIAPI *EFI_HANDLE_PROTOCOL)(EFI_HANDLE, const EFI_GUID *,
 						void **);
 typedef EFI_STATUS(EFIAPI *EFI_EXIT_BOOT_SERVICES)(EFI_HANDLE, UINTN);
+typedef EFI_STATUS(EFIAPI *EFI_STALL)(UINTN);
 typedef EFI_STATUS(EFIAPI *EFI_LOCATE_PROTOCOL)(const EFI_GUID *, void *,
 						void **);
 typedef EFI_STATUS(EFIAPI *EFI_LOCATE_HANDLE_BUFFER)(
@@ -332,7 +333,7 @@ typedef struct efi_boot_services {
 	void *UnloadImage;
 	EFI_EXIT_BOOT_SERVICES ExitBootServices;
 	void *GetNextMonotonicCount;
-	void *Stall;
+	EFI_STALL Stall;
 	void *SetWatchdogTimer;
 	EFI_CONNECT_CONTROLLER ConnectController;
 	void *DisconnectController;

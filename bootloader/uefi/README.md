@@ -33,8 +33,22 @@ could not delete (including the delete-failure warning) is ignored and
 `zedbsd.cfg` is booted, so a one-time file is never booted twice.  A one-time
 file that could not be read or that the parser rejects is deleted too, and
 `zedbsd.cfg` is booted.  The file uses the same grammar as `zedbsd.cfg`
-(`kernel=rootpart:...` included).  The next start, whether a reboot or a
-power cycle, reads `zedbsd.cfg` again, so a kernel tried this way that stops
+(`kernel=rootpart:...` included): one parameter on each line, no blank, TAB,
+`#`, `;`, quote or backslash.  A line such as `panic.test=90 panic.wait=0`
+(two parameters on one line, the form of `cmdline.txt`) is rejected, and the
+whole file with it, the `kernel=` line included:
+
+```text
+kernel=rootpart:/boot/vmunix-pnc
+panic.test=90
+panic.wait=0
+```
+
+A rejected file shows `zedonce.cfg rejected: invalid-character (line N)` on
+the console and the screen is held for 10 s (`BootServices->Stall`) before
+`zedbsd.cfg` is booted, so the reason can be read.  A rejected `zedbsd.cfg`
+stops the boot, as before, and shows `zedbsd.cfg rejected: REASON (line N)`.
+The next start, whether a reboot or a power cycle, reads `zedbsd.cfg` again, so a kernel tried this way that stops
 the machine is left by switching it off and on.  The loader prints
 `A64 CFG ONCE zedonce.cfg is booted this time`, or the reason it was not used,
 on its console.  From zedBSD, the volume with `zedbsd.cfg` is mounted at

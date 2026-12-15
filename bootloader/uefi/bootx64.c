@@ -275,7 +275,8 @@ static EFI_STATUS discover_config_volume(struct loader_context *context, const E
 static EFI_STATUS close_discovered_volume(struct discovered_volume *discovered);
 static void __attribute__((noreturn)) fail_discovered(struct loader_context *context, struct discovered_volume *discovered, const char *operation, EFI_STATUS status);
 static int take_once_configuration(struct loader_context *context, struct discovered_volume *discovered, UINTN *size);
-static EFI_STATUS parse_configuration(struct loader_context *context, struct discovered_volume *discovered, const uint8_t *bytes, UINTN size, struct zbl_uefi_kern_config *configuration);
+static EFI_STATUS parse_configuration(struct loader_context *context, struct discovered_volume *discovered, enum zbl_uefi_config_file file, const uint8_t *bytes, UINTN size, struct zbl_uefi_kern_config *configuration, unsigned *hold_seconds);
+static void hold_screen(struct loader_context *context, unsigned seconds);
 static EFI_STATUS load_selected_configuration(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration);
 static EFI_STATUS free_pages(EFI_BOOT_SERVICES *boot, EFI_PHYSICAL_ADDRESS address, UINTN pages);
 static EFI_STATUS free_pool(EFI_BOOT_SERVICES *boot, void *pool);
@@ -2304,19 +2305,32 @@ take_once_configuration(
 	return 1;
 }
 
-/* Parses one configuration file's bytes against the selected volume. */
+/*
+ * Parses one configuration file's bytes against the selected volume.
+ *
+ * A rejection is shown on the console with the file's name and the failing
+ * line, and the seconds the screen should be held for are put in
+ * hold_seconds (0 when none).
+ */
 static EFI_STATUS
 parse_configuration(
 	struct loader_context *context,
 	struct discovered_volume *discovered,
+	enum zbl_uefi_config_file file,
 	const uint8_t *bytes,
 	UINTN size,
-	struct zbl_uefi_kern_config *configuration)
+	struct zbl_uefi_kern_config *configuration,
+	unsigned *hold_seconds)
 {
 	size_t split_size;
 	enum zbl_uefi_kern_config_result config_result;
 	enum zbl_uefi_root_config_result root_result;
+	struct zbl_uefi_config_rejection rejection;
 	const char *root_reason;
+	unsigned error_line;
+
+	/* Starts with nothing to hold the screen for. */
+	*hold_seconds = 0U;
 
 	/* Takes the rootpart: prefixes off, noting which files are on the root partition. */
 	root_result = zbl_uefi_root_config_split(bytes,
@@ -2327,27 +2341,49 @@ parse_configuration(
 						 &discovered->root_files);
 	if (root_result != ZBL_UEFI_ROOT_CONFIG_OK) {
 		root_reason = zbl_uefi_root_config_result_name(root_result);
-		console_ascii(context, "zedbsd.cfg rejected: ");
-		console_ascii(context, root_reason);
-		console_ascii(context, "\n");
+		zbl_uefi_config_rejection_describe(&rejection, file, root_reason, 0U);
+		console_ascii(context, rejection.text);
+		*hold_seconds = rejection.hold_seconds;
 		return EFI_LOAD_ERROR;
 	}
 
 	/* Parses the file against the selected volume's UUID. */
+	error_line = 0U;
 	config_result = zbl_uefi_kern_config_parse(configuration,
 						   config_split_buffer,
 						   split_size,
 						   discovered->uuid,
-						   sizeof(discovered->uuid));
+						   sizeof(discovered->uuid),
+						   &error_line);
 	if (config_result != ZBL_UEFI_KERN_CONFIG_OK) {
-		console_ascii(context, "zedbsd.cfg rejected: ");
-		console_ascii(context, zbl_uefi_kern_config_result_name(config_result));
-		console_ascii(context, "\n");
+		zbl_uefi_config_rejection_describe(&rejection,
+						   file,
+						   zbl_uefi_kern_config_result_name(config_result),
+						   error_line);
+		console_ascii(context, rejection.text);
+		*hold_seconds = rejection.hold_seconds;
 		return EFI_LOAD_ERROR;
 	}
 
 	/* Succeeded: the configuration is parsed. */
 	return EFI_SUCCESS;
+}
+
+/* Holds the screen for a number of seconds, so a message on it can be read. */
+static void
+hold_screen(
+	struct loader_context *context,
+	unsigned seconds)
+{
+	unsigned second;
+
+	/* Firmware without Stall cannot hold the screen. */
+	if (context->boot->Stall == 0)
+		return;
+
+	/* Waits one second at a time, as firmware may bound one wait. */
+	for (second = 0U; second < seconds; second++)
+		(void)context->boot->Stall(1000000U);
 }
 
 /*
@@ -2368,6 +2404,7 @@ load_selected_configuration(
 	EFI_STATUS status;
 	UINTN config_size;
 	UINTN once_size;
+	unsigned hold_seconds;
 	int once;
 
 	/* Refuses a volume without an open configuration file. */
@@ -2394,16 +2431,31 @@ load_selected_configuration(
 	status = EFI_LOAD_ERROR;
 	once = take_once_configuration(context, discovered, &once_size);
 	if (once) {
-		status = parse_configuration(context, discovered, once_buffer, once_size, configuration);
-		if (EFI_ERROR(status))
+		status = parse_configuration(context,
+					     discovered,
+					     ZBL_UEFI_CONFIG_FILE_ZEDONCE,
+					     once_buffer,
+					     once_size,
+					     configuration,
+					     &hold_seconds);
+		if (EFI_ERROR(status)) {
+			/* Holds the reason on the screen before the next screen replaces it. */
 			console_ascii(context, "A64 CFG ONCE rejected; zedbsd.cfg is booted\n");
-		else
+			hold_screen(context, hold_seconds);
+		} else {
 			console_ascii(context, "A64 CFG ONCE zedonce.cfg is booted this time\n");
+		}
 	}
 
 	/* Without a usable one-time configuration, zedbsd.cfg is booted. */
 	if (EFI_ERROR(status)) {
-		status = parse_configuration(context, discovered, config_buffer, config_size, configuration);
+		status = parse_configuration(context,
+					     discovered,
+					     ZBL_UEFI_CONFIG_FILE_ZEDBSD,
+					     config_buffer,
+					     config_size,
+					     configuration,
+					     &hold_seconds);
 		if (EFI_ERROR(status))
 			return status;
 	}

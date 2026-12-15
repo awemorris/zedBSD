@@ -1321,6 +1321,9 @@ fat_path_not_found:
 parse_bootzbsd_config:
 	movzx esp, sp
 	.code16gcc
+	/* The failing-line pointer is NULL: the BIOS loader has no use for the line. */
+	xor eax, eax
+	push eax
 	mov eax, 10
 	push eax
 	mov eax, offset selected_uuid
@@ -1331,7 +1334,7 @@ parse_bootzbsd_config:
 	mov eax, offset parsed_configuration
 	push eax
 	call zbl_uefi_kern_config_parse
-	add esp, 20
+	add esp, 24
 	.code16
 	test eax, eax
 	jnz fatal_config_invalid
