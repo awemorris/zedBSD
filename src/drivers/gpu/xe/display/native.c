@@ -294,6 +294,53 @@
 #define XE_NATIVE_PIPEDMC_ENABLE	0x00000001U
 #define XE_NATIVE_OUI_WAIT_MS		30U
 
+/*
+ * The panel's cold light, first half: the memory bus control the
+ * display buffer's join is read from, the pipe DMC's registers of pipe A
+ * that are put back to their reset words before it is enabled, the
+ * power sequencer's status bits and fields the panel's power is brought
+ * up with, the standard's defaults for a delay that is 0 (in 100
+ * microsecond units) and the link's width.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/i915/display/
+ * intel_dmc_regs.h (_PIPEDMC_FQ_CTRL_A, _PIPEDMC_SCANLINECMPLOWER_A,
+ * _PIPEDMC_SCANLINECMPUPPER_A, _PIPEDMC_FPQ1_HP_A to _PIPEDMC_FPQ5_HP_A,
+ * the clock head pointers 8 above, _PIPEDMC_FPQ_ATOMIC_TP_A,
+ * _PIPEDMC_INTERRUPT_A, _PIPEDMC_INTERRUPT_MASK_A, PIPEDMC_FLIPQ_PROG_DONE,
+ * PIPEDMC_GTT_FAULT, PIPEDMC_ATS_FAULT), intel_flipq.c
+ * (intel_flipq_reset()), intel_pps_regs.h (PP_CYCLE_DELAY_ACTIVE,
+ * PP_SEQUENCE_STATE_MASK, PP_SEQUENCE_STATE_ON_IDLE,
+ * PANEL_POWER_UP_DELAY_MASK, BXT_POWER_CYCLE_DELAY_MASK),
+ * intel_pps.c (pps_init_delays_spec(), pps_init_registers(),
+ * IDLE_ON_MASK, IDLE_CYCLE_MASK) and intel_display_regs.h (MBUS_CTL,
+ * MBUS_JOIN).
+ */
+#define XE_NATIVE_MBUS_CONTROL		0x4438cU
+#define XE_NATIVE_MBUS_JOIN		0x80000000U
+#define XE_NATIVE_PIPEDMC_FQ_CONTROL	0x5f078U
+#define XE_NATIVE_PIPEDMC_SCAN_LOWER	0x5f120U
+#define XE_NATIVE_PIPEDMC_SCAN_UPPER	0x5f124U
+#define XE_NATIVE_PIPEDMC_FPQ_CHP	8U
+#define XE_NATIVE_PIPEDMC_FPQ_ATOMIC	0x5f0a0U
+#define XE_NATIVE_PIPEDMC_INTERRUPT	0x5f190U
+#define XE_NATIVE_PIPEDMC_INT_MASK	0x5f194U
+#define XE_NATIVE_PIPEDMC_INT_BITS	0x0000000bU
+#define XE_NATIVE_PPS_CYCLE_MASK	0x000001f0U
+#define XE_NATIVE_PPS_CYCLE_SHIFT	4U
+#define XE_NATIVE_PPS_UP_MASK		0x1fff0000U
+#define XE_NATIVE_PPS_UP_SHIFT		16U
+#define XE_NATIVE_PPS_STATUS_CYCLE	0x08000000U
+#define XE_NATIVE_PPS_STATUS_STATE	0x0000000fU
+#define XE_NATIVE_PPS_STATE_ON_IDLE	0x00000008U
+#define XE_NATIVE_PPS_UNITS_CYCLE	1000U
+#define XE_NATIVE_PPS_CYCLE_STEP_MS	100U
+#define XE_NATIVE_PPS_T1_T3_MS		210U
+#define XE_NATIVE_PPS_T10_MS		500U
+#define XE_NATIVE_LINK_LANES		4U
+#define XE_NATIVE_FALLBACK_CLOCK_KHZ	540000U
+#define XE_NATIVE_DPCD_RATE_COUNT	8U
+#define XE_NATIVE_DPCD_RATE_KHZ		20U
+
 /* The bit of an AUX channel's control that asks for its power, and the DPCD the panel's sink is read at. */
 #define XE_NATIVE_AUX_POWER_REQUEST	0x00080000U
 #define XE_NATIVE_DPCD_CAPS		0x000U
@@ -519,6 +566,20 @@ static const uint32_t xe_native_alone_registers[XE_NATIVE_ALONE_WM_FIRST] = {
 	XE_DE_PLANE_COLOR
 };
 
+/*
+ * The head pointer registers of pipe A's five flip queues in the pipe DMC (the three plane queues, the general queue
+ * and the fast queue), whose clock head pointers lie XE_NATIVE_PIPEDMC_FPQ_CHP above each.
+ *
+ * It is constant data of the hardware, used by the cold light only.
+ */
+static const uint32_t xe_native_fpq_head[] = {
+	0x5f128U,
+	0x5f138U,
+	0x5f168U,
+	0x5f174U,
+	0x5f180U
+};
+
 static void xe_native_read(struct xe_de *de, unsigned pipe, struct xe_native_firmware *firmware);
 static void xe_native_read_more(struct xe_native *native);
 static void xe_native_read_rest(struct xe_native *native);
@@ -588,7 +649,17 @@ static void xe_native_off_ddi_function(struct xe_native *native);
 static void xe_native_off_scalers(struct xe_native *native);
 static int xe_native_off_sink(struct xe_native *native);
 static int xe_native_off_pps(struct xe_native *native);
+static void xe_native_off_pll(struct xe_native *native);
+static void xe_native_off_well(struct xe_native *native);
 static void xe_native_off_phy(struct xe_native *native);
+static void xe_native_on_dbox(struct xe_native *native);
+static void xe_native_on_pipe_dmc(struct xe_native *native);
+static unsigned xe_native_pps_cycle_ms(uint32_t control);
+static uint32_t xe_native_pps_units(uint32_t units, unsigned fallback_ms);
+static int xe_native_on_pps(struct xe_native *native);
+static uint32_t xe_native_sink_clock(const struct xe_native *native);
+static int xe_native_on_pll(struct xe_native *native);
+static void xe_native_on_undo(struct xe_native *native, int pll_tried);
 static uint64_t xe_native_usec_lines(const struct xe_wm_pipe *pipe, uint64_t microseconds);
 static int xe_native_timing_matches(const struct gpu_display_timing *timing, uint64_t h_active, uint64_t h_sync_start, uint64_t h_sync_end, uint64_t h_total, uint64_t v_active, uint64_t v_sync_start, uint64_t v_sync_end, uint64_t v_total);
 static uint64_t xe_native_vertical_total(const struct gpu_display_timing *timing);
@@ -5662,14 +5733,83 @@ drv_xe_native_light_off_cold(
 	return 0;
 }
 
-/* Turns the panel on from cold. */
+/*
+ * Turns the panel on from cold.
+ *
+ * The first half: the pipe A well and the AUX channel, the display buffer's
+ * box, the pipe's DMC, the panel's power, the PHY's PLL, the transcoder's
+ * clock and its DDI function.  A step that fails takes the power it has
+ * made back, and the first error is returned.  The caller holds the
+ * lease mutex and the outputs' mutex.
+ */
 int
 drv_xe_native_light_cold(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+	int error;
 
-	/* XXX unimplemented. */
+	/* Without the native display the firmware's panel is lit and there is nothing to turn on. */
+	native = device->native;
+	if (native == NULL)
+		return 0;
+
+	/* A lit panel is on already. */
+	if (native->lit != 0U)
+		return 0;
+
+	/* The sink's OUI the last power on wrote, and when, belong to that power on and not to this one. */
+	native->oui_written = 0U;
+	native->oui_tick = 0U;
+
+	/* The DC states stay off for the whole of the power on: the DMC must not touch the registers that are written. */
+	drv_xe_de_dc_off_get(&native->de, XE_DC_PANEL);
+
+	/* The sequencer the backlight's own controller names is the one that runs the panel. */
+	xe_native_pps_choose(native);
+
+	/* The pipe A well and the AUX channel come first: every register below is in the well. */
+	error = drv_xe_de_well_on(&native->de, XE_DE_WELL_PIPE_A);
+	if (error != 0) {
+		kern_logf("xe: display: the pipe A well did not come on for the panel (%d)\n", error);
+		drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
+		return error;
+	}
+	error = drv_xe_aux_init(&native->aux, &native->de, XE_AUX_A);
+	if (error == 0)
+		drv_xe_aux_power(&native->aux, 1);
+	else
+		kern_logf("xe: display: the panel's AUX channel is not available for the power on (%d)\n", error);
+
+	/* The memory bus box, and the pipe's DMC with its flip queues in their reset state. */
+	xe_native_on_dbox(native);
+	xe_native_on_pipe_dmc(native);
+
+	/* The panel's power, the delays first and the wait for the last power off. */
+	error = xe_native_on_pps(native);
+	if (error != 0) {
+		xe_native_on_undo(native, 0);
+		drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
+		return error;
+	}
+
+	/* The PHY's PLL, with the settings the firmware ran or the table's. */
+	error = xe_native_on_pll(native);
+	if (error != 0) {
+		xe_native_on_undo(native, 1);
+		drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
+		return error;
+	}
+
+	/* The transcoder's clock is the port's, as the firmware had it. */
+	drv_xe_de_write(&native->de, XE_NATIVE_CLOCK_SELECT, native->firmware.clock_select);
+
+	/* The DDI function without its enable: the second word first, then the first as the firmware had it. */
+	drv_xe_de_write(&native->de, XE_NATIVE_DDI_FUNCTION2, native->firmware.ddi2);
+	drv_xe_pipe_transcoder_ddi_select(&native->de, 0U, native->firmware.ddi);
+
+	/* XXX p018-2d2 */
+	drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
 	return ENOSYS;
 }
 
@@ -6235,16 +6375,13 @@ xe_native_off_pps(
 }
 
 /*
- * Takes the PHY and the pipe's power away: the PLL, the pipe's DMC when
- * the takeover found it enabled, the AUX channel's power and the pipe A
- * well.  The second power well stays, the display core's.
+ * Takes the PHY's PLL down: port A's PLL and the port clock's gate.
  *
  * Procedure referenced: Linux 6.18.67
- * drivers/gpu/drm/i915/display/intel_cx0_phy.c (intel_cx0pll_disable()),
- * intel_dmc.c (intel_dmc_disable_pipe()).
+ * drivers/gpu/drm/i915/display/intel_cx0_phy.c (intel_cx0pll_disable()).
  */
 static void
-xe_native_off_phy(
+xe_native_off_pll(
 	struct xe_native *native)
 {
 	struct xe_cx0 phy;
@@ -6260,7 +6397,20 @@ xe_native_off_phy(
 		drv_xe_cx0_disable(&phy);
 	else
 		kern_logf("xe: display: the PHY is not available for the power off (%d)\n", error);
+}
 
+/*
+ * Takes the pipe's power away: the pipe's DMC when the takeover found it
+ * enabled, the AUX channel's power and the pipe A well.  The second power
+ * well stays, the display core's.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dmc.c (intel_dmc_disable_pipe()).
+ */
+static void
+xe_native_off_well(
+	struct xe_native *native)
+{
 	/* The pipe's DMC, when the firmware had it enabled. */
 	if ((native->firmware.pipedmc & XE_NATIVE_PIPEDMC_ENABLE) != 0U)
 		(void)drv_xe_de_rmw(&native->de, XE_NATIVE_PIPEDMC_CONTROL, XE_NATIVE_PIPEDMC_ENABLE, 0U);
@@ -6268,4 +6418,320 @@ xe_native_off_phy(
 	/* The AUX channel's power, then the pipe's well. */
 	drv_xe_aux_power(&native->aux, 0);
 	(void)drv_xe_de_well_off(&native->de, XE_DE_WELL_PIPE_A);
+}
+
+/*
+ * Takes the PHY and the pipe's power away: the PLL, then the pipe's DMC,
+ * the AUX channel and the pipe A well.
+ */
+static void
+xe_native_off_phy(
+	struct xe_native *native)
+{
+	/* The PLL first. */
+	xe_native_off_pll(native);
+
+	/* Then the pipe's own power. */
+	xe_native_off_well(native);
+}
+
+/*
+ * ==== The panel's cold power on (static steps) ====
+ */
+
+/*
+ * Writes the display buffer's memory bus box control for pipe A: the
+ * firmware's word while the bus is joined, else the word a split bus
+ * gives pipe A.  Whether the bus is joined is read now (the join stays
+ * in the display core's power gate whatever the panel's power did).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/skl_watermark.c
+ * (intel_dbuf_mbus_pre_ddb_update(), pipe_mbus_dbox_ctl()).
+ */
+static void
+xe_native_on_dbox(
+	struct xe_native *native)
+{
+	uint32_t bus;
+	unsigned joined;
+
+	/* Whether the memory bus is joined. */
+	bus = drv_xe_de_read(&native->de, XE_NATIVE_MBUS_CONTROL);
+	joined = 0U;
+	if ((bus & XE_NATIVE_MBUS_JOIN) != 0U)
+		joined = 1U;
+
+	/* The pipe's box control for that bus. */
+	drv_xe_de_write(&native->de, XE_NATIVE_DBOX, drv_xe_pipe_dbox_word(joined, native->firmware.dbox));
+}
+
+/*
+ * Enables pipe A's DMC when the takeover found it enabled: its flip queues
+ * and scanline compares in their reset state, its interrupts, then its
+ * enable bit.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dmc.c (intel_dmc_enable_pipe(),
+ * pipedmc_interrupt_mask()), intel_flipq.c (intel_flipq_reset()).
+ */
+static void
+xe_native_on_pipe_dmc(
+	struct xe_native *native)
+{
+	unsigned queue;
+
+	/* A pipe DMC the firmware did not run is not run. */
+	if ((native->firmware.pipedmc & XE_NATIVE_PIPEDMC_ENABLE) == 0U)
+		return;
+
+	/* The flip queue's control and the scanline compares. */
+	drv_xe_de_write(&native->de, XE_NATIVE_PIPEDMC_FQ_CONTROL, 0U);
+	drv_xe_de_write(&native->de, XE_NATIVE_PIPEDMC_SCAN_LOWER, 0U);
+	drv_xe_de_write(&native->de, XE_NATIVE_PIPEDMC_SCAN_UPPER, 0U);
+
+	/* Each queue's head pointer and its clock head pointer. */
+	for (queue = 0U;
+	     queue < sizeof(xe_native_fpq_head) / sizeof(xe_native_fpq_head[0]);
+	     queue++) {
+		drv_xe_de_write(&native->de, xe_native_fpq_head[queue], 0U);
+		drv_xe_de_write(&native->de, xe_native_fpq_head[queue] + XE_NATIVE_PIPEDMC_FPQ_CHP, 0U);
+	}
+
+	/* The atomic tail pointers. */
+	drv_xe_de_write(&native->de, XE_NATIVE_PIPEDMC_FPQ_ATOMIC, 0U);
+
+	/* The interrupts the driver takes, the rest masked. */
+	drv_xe_de_write(&native->de, XE_NATIVE_PIPEDMC_INTERRUPT, XE_NATIVE_PIPEDMC_INT_BITS);
+	drv_xe_de_write(&native->de, XE_NATIVE_PIPEDMC_INT_MASK, ~XE_NATIVE_PIPEDMC_INT_BITS);
+
+	/* The DMC itself. */
+	(void)drv_xe_de_rmw(&native->de, XE_NATIVE_PIPEDMC_CONTROL, 0U, XE_NATIVE_PIPEDMC_ENABLE);
+}
+
+/*
+ * Reports the panel power cycle delay (T11 plus T12) in milliseconds from a
+ * sequencer's control word: the field holds the delay plus one in 100
+ * millisecond steps (0 means none), and no delay is the standard's limit.
+ *
+ * Values referenced: Linux 6.18.67 drivers/gpu/drm/i915/display/
+ * intel_pps.c (intel_pps_readout_hw_state(), pps_init_delays()).
+ */
+static unsigned
+xe_native_pps_cycle_ms(
+	uint32_t control)
+{
+	unsigned field;
+	unsigned milliseconds;
+
+	/* The field's value; 0 is no delay and 1 is a delay of nothing. */
+	field = (control & XE_NATIVE_PPS_CYCLE_MASK) >> XE_NATIVE_PPS_CYCLE_SHIFT;
+	milliseconds = 0U;
+	if (field != 0U)
+		milliseconds = (field - 1U) * XE_NATIVE_PPS_CYCLE_STEP_MS;
+
+	/* An unset delay is the standard's limit. */
+	if (milliseconds == 0U)
+		return XE_NATIVE_PPS_T12_MS;
+
+	/* Succeeded: the delay. */
+	return milliseconds;
+}
+
+/* Reports a delay field in 100 microsecond units, or the standard's limit in milliseconds as units when the field is 0. */
+static uint32_t
+xe_native_pps_units(
+	uint32_t units,
+	unsigned fallback_ms)
+{
+	/* A set delay is kept. */
+	if (units != 0U)
+		return units;
+
+	/* An unset delay is the standard's limit. */
+	return fallback_ms * XE_NATIVE_PPS_UNITS_PER_MS;
+}
+
+/*
+ * Brings the panel's power up: the sequencer's delays and power cycle
+ * delay as the takeover had them (the standard's limit for one that is
+ * 0), the wait for the last power off's cycle, the power and the reset
+ * set and the wait for the sequencer to say on.  The time the power came
+ * on is kept for the wait before the light.  Returns 0, or ETIMEDOUT.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_pps.c (pps_init_registers(),
+ * wait_panel_power_cycle(), intel_pps_on_unlocked(), wait_panel_on()).
+ */
+static int
+xe_native_on_pps(
+	struct xe_native *native)
+{
+	uint32_t base;
+	uint32_t last;
+	uint32_t on_delays;
+	uint32_t off_delays;
+	uint32_t units;
+	unsigned index;
+	unsigned cycle_ms;
+	int error;
+
+	/* The sequencer that runs the panel and the words the takeover read of it. */
+	index = native->firmware.pps_index;
+	base = xe_native_pps_at(native);
+	cycle_ms = xe_native_pps_cycle_ms(native->firmware.pps[index][1]);
+
+	/* The power up and light on delays. */
+	on_delays = xe_native_pps_units((native->firmware.pps[index][2] & XE_NATIVE_PPS_UP_MASK) >> XE_NATIVE_PPS_UP_SHIFT, XE_NATIVE_PPS_T1_T3_MS) << XE_NATIVE_PPS_UP_SHIFT;
+	on_delays |= xe_native_pps_units(native->firmware.pps[index][2] & XE_NATIVE_PPS_DELAY_MASK, XE_NATIVE_PPS_T8_MS);
+	drv_xe_de_write(&native->de, base + XE_NATIVE_PPS_ON_DELAYS, on_delays);
+
+	/* The power down and light off delays. */
+	off_delays = xe_native_pps_units((native->firmware.pps[index][3] & XE_NATIVE_PPS_UP_MASK) >> XE_NATIVE_PPS_UP_SHIFT, XE_NATIVE_PPS_T10_MS) << XE_NATIVE_PPS_UP_SHIFT;
+	off_delays |= xe_native_pps_units(native->firmware.pps[index][3] & XE_NATIVE_PPS_DELAY_MASK, XE_NATIVE_PPS_T9_MS);
+	drv_xe_de_write(&native->de, base + XE_NATIVE_PPS_OFF_DELAYS, off_delays);
+
+	/* The power cycle delay, the delay plus one in 100 millisecond steps. */
+	units = (cycle_ms * XE_NATIVE_PPS_UNITS_PER_MS + XE_NATIVE_PPS_UNITS_CYCLE - 1U) / XE_NATIVE_PPS_UNITS_CYCLE + 1U;
+	(void)drv_xe_de_rmw(&native->de, base + XE_NATIVE_PPS_CONTROL, XE_NATIVE_PPS_CYCLE_MASK, units << XE_NATIVE_PPS_CYCLE_SHIFT);
+
+	/* The power may come on only a power cycle after it went off. */
+	xe_native_wait_since(native->pps_off_tick, cycle_ms);
+
+	/* The sequencer's cycle delay is over when it reports no power, no sequence and the off state. */
+	last = 0U;
+	error = drv_xe_de_wait(&native->de, base, XE_NATIVE_PPS_STATUS_ON | XE_NATIVE_PPS_STATUS_SEQUENCE | XE_NATIVE_PPS_STATUS_CYCLE | XE_NATIVE_PPS_STATUS_STATE, 0U, XE_NATIVE_PPS_STATUS_WAIT_US, &last);
+	if (error != 0) {
+		kern_logf("xe: display: the panel's power cycle did not end (status 0x%08x)\n", (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* The power and the reset. */
+	(void)drv_xe_de_rmw(&native->de, base + XE_NATIVE_PPS_CONTROL, 0U, XE_NATIVE_PPS_POWER_ON | XE_NATIVE_PPS_RESET);
+
+	/* The panel's power is on when the sequencer reports power, no sequence and the on state. */
+	last = 0U;
+	error = drv_xe_de_wait(&native->de, base, XE_NATIVE_PPS_STATUS_ON | XE_NATIVE_PPS_STATUS_SEQUENCE | XE_NATIVE_PPS_STATUS_STATE, XE_NATIVE_PPS_STATUS_ON | XE_NATIVE_PPS_STATE_ON_IDLE, XE_NATIVE_PPS_STATUS_WAIT_US, &last);
+	if (error != 0) {
+		kern_logf("xe: display: the panel's power did not come on (status 0x%08x)\n", (unsigned)last);
+		return ETIMEDOUT;
+	}
+
+	/* The wait before the light counts from now. */
+	native->pps_on_tick = sched_ticks();
+
+	/* Succeeded: the panel's power is on. */
+	return 0;
+}
+
+/*
+ * Reports the link's port clock in kHz that the sink's rate select
+ * (the takeover's DPCD 0x115) names in its rate table (0x010 to 0x01F,
+ * little-endian words in units of 200 kHz of the link rate, the clock a
+ * tenth of it), or 0 when the DPCD was not read or names no rate.
+ */
+static uint32_t
+xe_native_sink_clock(
+	const struct xe_native *native)
+{
+	uint32_t rate;
+	unsigned index;
+
+	/* Without the sink's DPCD no rate is known. */
+	if (native->firmware.dpcd_read == 0U)
+		return 0U;
+
+	/* A select the table does not have names no rate. */
+	index = native->firmware.dpcd_rate_select;
+	if (index >= XE_NATIVE_DPCD_RATE_COUNT)
+		return 0U;
+
+	/* The table's word. */
+	rate = (uint32_t)native->firmware.dpcd_rates[2U * index];
+	rate |= (uint32_t)native->firmware.dpcd_rates[2U * index + 1U] << 8;
+
+	/* Succeeded: the port clock (0 for an empty entry). */
+	return rate * XE_NATIVE_DPCD_RATE_KHZ;
+}
+
+/*
+ * Turns port A's C10 PLL on: the registers the takeover read (with the
+ * spread spectrum the port clock control had) at the rate the sink's rate
+ * select names, or the table's PLL for the highest rate without spread
+ * spectrum when they could not be read.  Returns 0, or the PLL's error.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_cx0_phy.c (intel_cx0pll_enable(),
+ * intel_program_port_clock_ctl(), intel_c10pll_update_pll()).
+ */
+static int
+xe_native_on_pll(
+	struct xe_native *native)
+{
+	struct xe_cx0 phy;
+	struct xe_cx0_pll pll;
+	uint32_t clock_khz;
+	unsigned reversal;
+	int error;
+
+	/* The PHY, with the lanes the takeover found. */
+	reversal = 0U;
+	if ((native->firmware.port_buf[0] & XE_NATIVE_PORT_REVERSAL) != 0U)
+		reversal = 1U;
+	error = drv_xe_cx0_init(&phy, &native->de, XE_PORT_A, XE_CX0_BOTH_LANES, reversal);
+	if (error != 0) {
+		kern_logf("xe: display: the PHY is not available for the power on (%d)\n", error);
+		return error;
+	}
+
+	/* The PLL's settings: the firmware's when they were read and the rate they run at is known. */
+	clock_khz = xe_native_sink_clock(native);
+	if (native->firmware.c10_read != 0U && clock_khz != 0U) {
+		kern_memset(&pll, 0, sizeof(pll));
+		pll.c10 = 1U;
+		pll.signal = XE_CX0_DP;
+		pll.clock_khz = clock_khz;
+		pll.c10_pll = native->firmware.c10;
+		pll.c10_pll.clock_khz = clock_khz;
+		if ((native->firmware.port_clock & XE_NATIVE_PORT_SSC_PLLB) != 0U)
+			pll.ssc = 1U;
+	} else {
+		kern_logf("xe: display: the firmware's PLL is not used (read %u, rate %u kHz): the table's for %u kHz without spread spectrum\n",
+		    native->firmware.c10_read,
+		    (unsigned)clock_khz,
+		    (unsigned)XE_NATIVE_FALLBACK_CLOCK_KHZ);
+		error = drv_xe_cx0_pll_find(1U, XE_CX0_DP, XE_NATIVE_FALLBACK_CLOCK_KHZ, &pll);
+		if (error != 0)
+			return error;
+		pll.ssc = 0U;
+	}
+
+	/* The PLL on, on the four lanes of the panel's link. */
+	error = drv_xe_cx0_enable(&phy, &pll, XE_NATIVE_LINK_LANES);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the port clock runs. */
+	return 0;
+}
+
+/*
+ * Takes back what a failed power on made: the panel's power, the PLL when
+ * its enable was tried, the pipe's DMC, the AUX channel and the pipe A
+ * well.
+ */
+static void
+xe_native_on_undo(
+	struct xe_native *native,
+	int pll_tried)
+{
+	/* The panel's power first, as in the power off. */
+	(void)xe_native_off_pps(native);
+
+	/* The PLL, when the enable was tried. */
+	if (pll_tried != 0)
+		xe_native_off_pll(native);
+
+	/* The pipe's own power. */
+	xe_native_off_well(native);
 }
