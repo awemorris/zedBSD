@@ -1,0 +1,398 @@
+.TH KERN_FATAL 9
+.SH NAME
+kern_fatal, KERN_FATAL, kern_panic_init, kern_panic_fault, kern_panic_check_stop, kern_panic_test_start, kern_panic_test_pending, kern_panic_test_main, kern_panic_policy_default, kern_panic_policy_read, kern_panic_value_check, kern_panic_wait_over, kern_panic_seconds_left, kern_panic_reentry_step \- stop the kernel on a fatal condition and apply the panic policy
+.SH SYNOPSIS
+.nf
+.B #include <kern/panic.h>
+.PP
+.BI "KERN_FATAL(" message ");"
+.PP
+.BI "void kern_fatal(const char *" file ", int " line ", const char *" message ");"
+.BI "void kern_panic_init(const char *" line ");"
+.BI "void kern_panic_fault(uintptr_t " vector ", uintptr_t " pc ,
+.BI "    uintptr_t " address ", uintptr_t " error_code ");"
+.B void kern_panic_check_stop(void);
+.B int kern_panic_test_start(void);
+.B int kern_panic_test_pending(void);
+.BI "void kern_panic_test_main(void *" argument ");"
+.PP
+.BI "void kern_panic_policy_default(struct kern_panic_policy *" policy ");"
+.BI "unsigned kern_panic_policy_read(const char *" line ", size_t " capacity ,
+.BI "    struct kern_panic_policy *" policy ");"
+.BI "int kern_panic_value_check(enum kern_panic_parameter " parameter ,
+.BI "    const char *" value ", size_t " length ");"
+.BI "int kern_panic_wait_over(uint64_t " start ", uint64_t " now ,
+.BI "    uint64_t " frequency_hz ", uint32_t " seconds ");"
+.BI "uint32_t kern_panic_seconds_left(uint64_t " start ", uint64_t " now ,
+.BI "    uint64_t " frequency_hz ", uint32_t " seconds ");"
+.BI "enum kern_panic_reentry kern_panic_reentry_step("
+.BI "    enum kern_panic_stage " stage ", unsigned " depth ");"
+.fi
+.SH DESCRIPTION
+A panic is the kernel stopping itself because it has found a condition it
+cannot continue from.
+Code in the kernel and in drivers states such a condition with
+.BR KERN_FATAL ;
+the kernel's fault handler reports a fault of the kernel's own code that
+nothing can resolve.
+Neither returns.
+What the machine does afterwards is the
+.I panic policy:
+by default the kernel reports the stop on the console, waits a few seconds
+with the report on the screen, and resets the machine, so that a machine
+that nobody watches comes back by itself.
+The boot parameters
+.BR panic.action= ,
+.B panic.wait=
+and
+.B panic.test=
+(see
+.BR zedbsd.cfg (5))
+select another behaviour.
+.PP
+.B KERN_FATAL
+is a macro that calls
+.B kern_fatal
+with the file name and line of the place that wrote it.
+It is meant for conditions that cannot happen unless the kernel or a driver
+is wrong or the hardware has failed: a table that must not be empty, a
+registry reference that must exist.
+It is not for a failure that the caller can report to a user, such as an
+exhausted resource or a bad request; those return an error number.
+.PP
+The first CPU to reach the panic path owns the panic.
+The path is entered with interrupts disabled on that CPU, and they stay
+disabled.
+It then takes these steps, each a stage that the owner records and never goes
+back from:
+.IP 1. 4
+It writes the line
+.RI \(lq "fatal: " file : line ": " message \(rq
+into the kernel log's ring with
+.BR kern_log_record_fatal (9)
+(and, for a fault, the line
+.B \(lqfatal: supervisor fault vector=... pc=... address=... error=...\(rq),
+and turns the text console back on if it was quiet or showing a graphical
+login
+.RB ( kmsg=quiet ).
+.IP 2. 4
+When the machine will reset, it prints the report: a line
+.B fatal: caller
+and the address that
+.B kern_fatal
+was called from (a fault has no such line), then the line recorded in step 1.
+.IP 3. 4
+It asks every other CPU that is up to stop, by a notification
+.RB ( hal_cpu_notify (9))
+sent to each one separately, and waits up to one second, counting the
+monotonic counter, for them.
+A CPU that receives the request in its timer or notification interrupt, or
+when it starts, parks itself
+.RB ( hal_cpu_park (9)).
+The owner prints
+.B \(lqpanic: N of M other CPUs stopped\(rq
+(not on a machine with one CPU).
+A CPU that does not take interrupts does not stop and shows up as a
+smaller N; the reset does not need it to.
+.IP 4. 4
+It waits
+.B panic.wait=
+seconds (10 by default) with the report on the screen, printing
+.B \(lqpanic: rebooting in N s (...): N N-1 ... 1\(rq
+with one number each second, and then
+.BR "\(lqpanic: rebooting now\(rq" .
+The wait is a loop on the counter, with no sleep, timer or lock.
+.IP 5. 4
+It calls
+.BR kern_platform_panic_reset (9),
+which resets the machine.
+.PP
+The machine halts instead of resetting, after step 1, the caller line of step 2
+and step 3, when
+.B panic.action=halt
+is given, when the platform has no
+.BR kern_platform_panic_reset ,
+when the machine has no readable counter to keep the wait (a very early
+panic), or when the panic comes before
+.B kern_panic_init
+has read the policy.
+For
+.B kern_fatal
+the stop is then left to
+.BR hal_fatal (9),
+which prints
+.RI \(lq "fatal: " file : line ": " message \(rq
+and the registers where the architecture has them and stops this CPU.
+For a fault,
+.B kern_panic_fault
+returns and the caller returns
+.B HAL_TRAP_RET_FAILED
+to the HAL, which prints the registers and stops.
+The other CPUs are stopped in either case, on every architecture, so that a
+damaged kernel does not go on writing.
+.SS Nested panics
+A panic that happens while the panic path is reporting (a console that
+faults while it draws, for example) takes the path again on the same CPU.
+The path then goes forward and never prints more than it must:
+.IP \(bu 3
+a second entry during the report prints nothing more; the owner stops the
+other CPUs, waits and resets (or halts, when the policy halts);
+.IP \(bu 3
+a second entry during the stop or the wait resets at once;
+.IP \(bu 3
+a second entry during the reset, or after a halt, halts this CPU for good;
+.IP \(bu 3
+more than four entries on one CPU halt it.
+.PP
+A CPU that panics while another CPU owns the panic keeps its own line in the
+log's ring and parks without printing.
+.SS Where it may be called
+.B KERN_FATAL
+and
+.B kern_fatal
+may be called from any context, with any lock held: they wait without a bound
+for no lock, so a lock held by a stopped CPU cannot stop them, allocate nothing
+and do not sleep.
+The report goes through a print path that tries the console's lock for a
+bounded time and writes without it when it cannot have it, and that never
+wakes a reader.
+.SS The functions
+.TP
+.B kern_fatal
+Applies the panic policy as described above.
+.I file
+and
+.I message
+may be null; the report then says
+.B ?
+and
+.BR unknown .
+Does not return.
+.TP
+.B kern_panic_init
+Reads the policy from the loader's line, which is
+.IR line
+(a null pointer gives the defaults) and of which at most
+.B KERN_BOOT_PARAMETERS_STORAGE_SIZE
+bytes are read, and keeps it for the life of the kernel.
+Called once by the kernel's entry on the boot CPU, after the log has started
+and the
+.B kmsg=quiet
+check, and before any other CPU runs; a driver does not call it.
+It writes one line to the kernel log that says what a panic will do
+.RB ( "panic: a panic reboots the machine after 10 s" ,
+.B "panic: a panic halts the machine (panic.action=halt)"
+or
+.BR "panic: a panic halts the machine: this platform has no reset for it" ),
+one line for each parameter that was not used as written, and one for a test
+panic.
+Before this call a panic halts.
+.TP
+.B kern_panic_fault
+Called first thing by the kernel's handler of an unresolved supervisor fault,
+with interrupts disabled, with the vector, the program counter, the faulting
+address and the error word that the handler received.
+It takes the panic path's entry before it composes or records anything, so
+that a fault in that work is a nested panic.
+When the policy resets, it does not return.
+When the machine will halt, it stops the other CPUs and returns, and the
+caller tells the HAL to print the registers and stop.
+A fault in a user program never reaches it.
+.TP
+.B kern_panic_check_stop
+Called from the kernel's timer and notification interrupt handlers, after
+their end-of-interrupt, and at the start of
+.B kernel_secondary_entry
+(a CPU that starts while a panic is stopping the others).
+It parks the calling CPU when the owner of a panic has asked the others to
+stop, and returns at once otherwise; the cost when nothing is wrong is one
+atomic load.
+The owner itself returns.
+A driver does not call it.
+.TP
+.B kern_panic_test_start
+Called once by the kernel's entry on the boot thread, when kernel threads can
+run.
+It starts the thread that panics on purpose when
+.B panic.test=
+asked for one, and does nothing, returning 0, when it did not.
+The thread sleeps for
+.B panic.test=
+seconds, then calls
+.B KERN_FATAL
+or, for the
+.B fault
+kind, reads an address that no memory is mapped at, which is a supervisor
+fault.
+It returns the error number of the thread's creation when that fails, and the
+kernel goes on booting.
+.TP
+.B kern_panic_test_pending
+Returns 1 when a valid
+.B panic.test=
+was given, 0 otherwise.
+.TP
+.B kern_panic_test_main
+The body of the test thread.
+It does not return.
+.SS The policy functions
+These read only their arguments and write only their results.
+They take no lock and allocate nothing, so the panic path calls them with
+interrupts disabled and a host test can build them.
+.TP
+.B kern_panic_policy_default
+Fills a
+.B struct kern_panic_policy
+with the defaults: action
+.BR KERN_PANIC_ACTION_REBOOT ,
+a wait of
+.B KERN_PANIC_WAIT_DEFAULT_SECONDS
+(10) and no test.
+.TP
+.B kern_panic_policy_read
+Reads the three parameters from a loader's line of at most
+.I capacity
+bytes (a null
+.I line
+gives the defaults); a token is read only when it begins with the name and an
+equals sign, so
+.B rootpart=PARTLABEL=panic.action=halt
+is not
+.BR panic.action .
+It writes the whole policy and returns 0 when every parameter given was used as
+written, and otherwise the OR of
+.B KERN_PANIC_POLICY_BAD_ACTION
+(a value that is not
+.B reboot
+or
+.BR halt ,
+or a repeated name),
+.B KERN_PANIC_POLICY_BAD_WAIT
+(not one to six digits, or repeated),
+.B KERN_PANIC_POLICY_CLAMPED_WAIT
+(above 3600: 3600 is used) and
+.B KERN_PANIC_POLICY_BAD_TEST
+(malformed, 0, above 86400 or repeated).
+A parameter that is refused keeps its default.
+.TP
+.B kern_panic_value_check
+Returns 1 when
+.I value
+(of
+.I length
+bytes, not necessarily terminated) has the form that
+.I parameter
+takes, and 0 when it does not; the boot parameter parser calls it.
+The ranges are not checked.
+.TP
+.B kern_panic_wait_over
+Returns 1 when
+.I now
+\-
+.I start
+counts of a counter of
+.I frequency_hz
+are at least
+.I seconds
+seconds.
+The subtraction is unsigned, so a counter that wrapped once is still right, and
+the product saturates instead of overflowing.
+A frequency of 0 returns 1: without a counter the caller cannot wait.
+.TP
+.B kern_panic_seconds_left
+Returns the whole seconds left of a wait, rounded up: the whole of
+.I seconds
+when no time has passed and 0 once
+.B kern_panic_wait_over
+is 1.
+It is the number the countdown prints.
+.TP
+.B kern_panic_reentry_step
+Decides what an entry into the panic path does when its own CPU is already
+panicking, from the
+.I stage
+the CPU had reached and the
+.I depth
+(the number of entries on this CPU, this one included).
+It returns
+.B KERN_PANIC_REENTRY_CONTINUE_QUIET
+in the report stage,
+.B KERN_PANIC_REENTRY_RESET
+in the stop and wait stages and
+.B KERN_PANIC_REENTRY_HALT
+otherwise and when
+.I depth
+is above
+.BR KERN_PANIC_REENTRY_MAX
+(4).
+.SH RETURN VALUES
+.B KERN_FATAL
+and
+.B kern_fatal
+do not return, and
+.B kern_panic_fault
+returns only when the machine will halt, so that the HAL can print the
+registers.
+.B kern_panic_check_stop
+returns on every CPU that is not parked.
+.B kern_panic_test_start
+returns 0, or the error number of the thread's creation.
+.SH FILES
+.TP
+.I src/kern/panic.c
+The panic path and the policy functions.
+.SH EXAMPLES
+A driver that finds its ring in a state it cannot be in:
+.PP
+.RS
+.EX
+if (ring->head == NULL)
+        KERN_FATAL("ring has no head");
+.EE
+.RE
+.PP
+The report of that stop on a machine with the defaults:
+.PP
+.RS
+.EX
+fatal: caller ffffffff80123456
+fatal: src/drivers/example.c:88: ring has no head
+panic: 3 of 3 other CPUs stopped
+panic: rebooting in 10 s (boot parameter panic.action=halt keeps the machine stopped): 10 9 8 7 6 5 4 3 2 1
+panic: rebooting now
+.EE
+.RE
+.PP
+A test of the policy on a machine, with the loader's line
+.B \(lqpanic.wait=3 panic.test=20,fault\(rq
+(a fault of the kernel's code twenty seconds after the start, three seconds on
+the screen, then the reset):
+.PP
+.RS
+.EX
+panic: a panic reboots the machine after 3 s (panic.action=halt keeps it stopped)
+panic: a test panic (fault) comes in 20 s, as panic.test= asks
+.EE
+.RE
+.SH SEE ALSO
+.BR zedbsd.cfg (5),
+.BR kern_boot_parameters (9),
+.BR kern_logf (9),
+.BR kern_platform_halt (9),
+.BR hal_fatal (9),
+.BR hal_cpu_park (9)
+.SH BUGS
+Only the stops that pass through
+.B kern_fatal
+and
+.B kern_panic_fault
+apply the policy.
+A stop that the HAL reports itself
+.RB ( HAL_FATAL ,
+.BR HAL_ASSERT ,
+a kernel stack that ran into its guard page, a double fault, an NMI that
+reports a hardware error) and the places where the kernel calls
+.B HAL_FATAL
+directly halt the machine as before, whatever
+.B panic.action=
+says; an armed watchdog still resets it.

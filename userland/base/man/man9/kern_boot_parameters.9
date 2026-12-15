@@ -19,6 +19,8 @@ kern_boot_parameters, kern_boot_parameters_parse, kern_boot_parameters_value, ke
 .B "    KERN_BOOT_PARAMETER_DC8200_ZEROCOPY, KERN_BOOT_PARAMETER_MAC0,"
 .B "    KERN_BOOT_PARAMETER_CPUPERF, KERN_BOOT_PARAMETER_CPUPERF_HWP,"
 .B "    KERN_BOOT_PARAMETER_WATCHDOG, KERN_BOOT_PARAMETER_WATCHDOG_STOP,"
+.B "    KERN_BOOT_PARAMETER_PANIC_ACTION, KERN_BOOT_PARAMETER_PANIC_WAIT,"
+.B "    KERN_BOOT_PARAMETER_PANIC_TEST,"
 .B "    KERN_BOOT_PARAMETER_DESKTOP_BALANCER,"
 .B "    KERN_BOOT_PARAMETER_COUNT"
 .B };
@@ -154,6 +156,31 @@ or one to six decimal digits.
 .TP
 .B watchdog.stop
 One to six decimal digits.
+.TP
+.B panic.action
+.BR reboot " or " halt .
+.TP
+.B panic.wait
+One to six decimal digits.
+Whether the number is in range (0 to 3600) is checked by the panic code,
+which lowers a larger number to 3600; the parser does not refuse it.
+.TP
+.B panic.test
+One to six decimal digits, and then optionally
+.B ,fatal
+or
+.BR ,fault .
+A delay of 0, or above 86400, is accepted here and ignored by the panic code.
+.PP
+The checks of the three
+.B panic
+names are made by
+.BR kern_panic_value_check ,
+described in
+.BR kern_fatal (9).
+The panic code reads these names from the loader's line itself, early in the
+start-up, and not from the record, so that a panic soon after the start
+follows them too.
 .PP
 The meaning of every name is given in
 .BR zedbsd.cfg (5).
@@ -231,6 +258,9 @@ correspond one to one to the names
 .BR cpuperf.hwp ,
 .BR watchdog ,
 .BR watchdog.stop ,
+.BR panic.action ,
+.BR panic.wait ,
+.BR panic.test ,
 .B logo
 and, in a kernel with the desktop thread balancer,
 .BR desktop_balancer .
@@ -366,4 +396,5 @@ if (kern_boot_parameters_token_present(line, "mydriver=off"))
 .BR kern_boot_handoff (9),
 .BR kern_boot_parameters_current (9),
 .BR kern_boot_source_context_init (9),
+.BR kern_fatal (9),
 .BR kcrt (9)
