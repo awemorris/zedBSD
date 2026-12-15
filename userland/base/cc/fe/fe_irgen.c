@@ -159,7 +159,9 @@ static struct ir_operand complex_truth(struct fe_irgen *gen, const struct fe_typ
 static struct ir_operand complex_to_scalar(struct fe_irgen *gen, const struct fe_type *part, struct ir_operand real, struct ir_operand imag, const struct fe_type *target);
 static int gen_func_name(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_for_decl(struct fe_irgen *gen, const struct fe_stmt *stmt);
-ZC_STUB_STATIC static ir_vreg bitint_normalize(struct fe_irgen *gen, ir_vreg value, const struct fe_type *type);
+static ir_vreg bitint_normalize(struct fe_irgen *gen, ir_vreg value, const struct fe_type *type);
+static struct ir_operand bitint_normalize_operand(struct fe_irgen *gen, struct ir_operand operand, const struct fe_type *type);
+static struct ir_operand read_object(struct fe_irgen *gen, const struct fe_value *lvalue, const struct fe_type *type);
 
 /*
  * Returns the module symbol of an object or function, creating it on first use.
@@ -661,7 +663,7 @@ fe_irgen_rvalue(
 	/* A scalar object is read from its address. */
 	if (value->kind == FE_VALUE_ADDRESS && value->type != IR_BLK) {
 		type = value->type;
-		loaded = read_lvalue(gen, value);
+		loaded = read_object(gen, value, expr->type);
 		set_scalar(value, type, loaded);
 	} else if (value->kind == FE_VALUE_BITFIELD) {
 		/* A bit-field is cut out of its unit. */
@@ -1573,6 +1575,8 @@ convert_operand(
 	int to_signed;
 	int from_float;
 	int to_float;
+	int to_bitint;
+	int from_bitint;
 
 	/* Converting to void discards the value. */
 	if (to->kind == FE_TY_VOID)
@@ -1587,6 +1591,12 @@ convert_operand(
 	from_float = is_float_type(from);
 	to_float = is_float_type(to);
 	from_signed = fe_type_is_signed(gen->ctx, from);
+
+	/* The result of a conversion to a bit-precise type is brought to its canonical form, unless the operand is already of that very type. */
+	to_bitint = fe_type_is_bitint(to);
+	from_bitint = fe_type_is_bitint(from);
+	if (to_bitint != 0 && from_bitint != 0 && from->kind == to->kind && from->bit_width == to->bit_width)
+		to_bitint = 0;
 
 	/* A conversion to _Bool is a test for zero (C90 has no _Bool; the extension converts as C99 does). */
 	if (to->kind == FE_TY_BOOL) {
@@ -1605,8 +1615,14 @@ convert_operand(
 	if (from_float == 0 && to_float == 0) {
 		from_width = ir_type_size(from_ir) * 8;
 		to_width = ir_type_size(to_ir) * 8;
-		if (from_width == to_width)
+
+		/* Two types of one container differ in the value only when the target is bit-precise. */
+		if (from_width == to_width) {
+			if (to_bitint != 0)
+				operand = bitint_normalize_operand(gen, operand, to);
+
 			return operand;
+		}
 
 		/* A constant is converted while the code is generated. */
 		if (operand.kind == IR_OPD_IMM) {
@@ -1614,7 +1630,11 @@ convert_operand(
 			if (to_width < 64)
 				bits = zc_int_wrap(bits, to_width, 0);
 
-			return ir_opd_imm(bits);
+			operand = ir_opd_imm(bits);
+			if (to_bitint != 0)
+				operand = bitint_normalize_operand(gen, operand, to);
+
+			return operand;
 		}
 
 		/* Narrowing drops bits; widening extends by the sign of the source. */
@@ -1626,6 +1646,9 @@ convert_operand(
 		}
 
 		middle = emit_convert(gen, op, to_ir, from_ir, operand);
+		if (to_bitint != 0)
+			middle = bitint_normalize_operand(gen, middle, to);
+
 		return middle;
 	}
 
@@ -1658,10 +1681,16 @@ convert_operand(
 		if (to_ir == IR_I8 || to_ir == IR_I16) {
 			middle = emit_convert(gen, op, IR_I32, from_ir, operand);
 			middle = emit_convert(gen, IR_TRUNC, to_ir, IR_I32, middle);
+			if (to_bitint != 0)
+				middle = bitint_normalize_operand(gen, middle, to);
+
 			return middle;
 		}
 
 		middle = emit_convert(gen, op, to_ir, from_ir, operand);
+		if (to_bitint != 0)
+			middle = bitint_normalize_operand(gen, middle, to);
+
 		return middle;
 	}
 
@@ -1892,6 +1921,10 @@ arithmetic_operation(
 	}
 
 	result = emit_binary(gen, ir_op, ir_type, left, right);
+
+	/* A sum, difference, product or left shift of bit-precise values may carry into the bits outside the N; the other operators keep a canonical form. */
+	if (op == FE_P_PLUS || op == FE_P_MINUS || op == FE_P_STAR || op == FE_P_SHL)
+		result = bitint_normalize_operand(gen, result, type);
 
 	/* Succeeded: the register that holds the result. */
 	return result;
@@ -2396,6 +2429,10 @@ gen_unary(
 	} else if (expr->kind == FE_E_BITNOT) {
 		result = emit_unary_op(gen, IR_NOT, ir_type, operand.operand);
 	}
+
+	/* The negation and the complement of a bit-precise value set bits outside the N. */
+	if (expr->kind == FE_E_NEG || expr->kind == FE_E_BITNOT)
+		result = bitint_normalize_operand(gen, result, expr->type);
 
 	set_scalar(value, ir_type, result);
 
@@ -2910,7 +2947,7 @@ gen_compound_assign(
 	if (status != 0)
 		return -1;
 
-	old = read_lvalue(gen, &left);
+	old = read_object(gen, &left, expr->left->type);
 	status = fe_irgen_rvalue(gen, expr->right, &right);
 	if (status != 0)
 		return -1;
@@ -2985,7 +3022,7 @@ gen_incdec(
 	type = expr->left->type;
 	ir_type = fe_type_ir(gen->ctx, type);
 	is_float = is_float_type(type);
-	old = read_lvalue(gen, &left);
+	old = read_object(gen, &left, type);
 	is_increment = 0;
 	if (expr->kind == FE_E_POST_INC || expr->kind == FE_E_PRE_INC)
 		is_increment = 1;
@@ -3029,6 +3066,7 @@ gen_incdec(
 			op = IR_ADD;
 
 		updated = emit_binary(gen, op, ir_type, old, immediate(ir_type, 1));
+		updated = bitint_normalize_operand(gen, updated, type);
 	}
 
 	stored = write_lvalue(gen, &left, updated);
@@ -3118,6 +3156,7 @@ gen_call(
 	struct ir_operand callee;
 	struct ir_operand copy;
 	struct ir_operand source;
+	struct ir_operand returned;
 	const struct fe_func_info *info;
 	const struct fe_type *function_type;
 	const struct fe_type *return_type;
@@ -3209,8 +3248,10 @@ gen_call(
 		set_none(value);
 	else if (return_ir == IR_BLK)
 		set_address(value, call->ret_address, IR_BLK, 0, align, 0);
-	else
-		set_scalar(value, return_ir, ir_opd_vreg(result));
+	else {
+		returned = bitint_normalize_operand(gen, ir_opd_vreg(result), return_type);
+		set_scalar(value, return_ir, returned);
+	}
 
 	/* Succeeded: the value of the call. */
 	return 0;
@@ -3257,6 +3298,7 @@ gen_va(
 	struct ir_operand list;
 	struct ir_operand other;
 	struct ir_operand destination;
+	struct ir_operand argument;
 	ir_vreg result;
 	enum ir_type ir_type;
 	uint64_t size;
@@ -3307,7 +3349,8 @@ gen_va(
 	}
 
 	result = ir_emit_vaarg(&gen->builder, ir_type, list, ir_opd_none(), NULL);
-	set_scalar(value, ir_type, ir_opd_vreg(result));
+	argument = bitint_normalize_operand(gen, ir_opd_vreg(result), expr->type);
+	set_scalar(value, ir_type, argument);
 
 	/* Succeeded: the argument. */
 	return 0;
@@ -3557,6 +3600,7 @@ gen_function_entry(
 		/* A parameter of an old-style definition arrives promoted and is made the declared type. */
 		object_type = object->type;
 		incoming = ir_opd_vreg(param->vreg);
+		incoming = bitint_normalize_operand(gen, incoming, parameter_type);
 		parameter_vreg = convert_scalar(gen, incoming, parameter_type, object_type);
 		converted = ir_opd_vreg(parameter_vreg);
 		slot = local_slot(gen, object);
@@ -6468,17 +6512,112 @@ image_is_zero(
 	return 1;
 }
 
-/* Brings a bit-precise value to its canonical form in its container and returns the register that holds it. */
-ZC_STUB_STATIC static ir_vreg
+/*
+ * Brings a bit-precise value to its canonical form in its container and returns the register that holds it.
+ *
+ * The container is the smallest integer type that holds the N bits.  A signed value is the N bits extended by their sign, an
+ * unsigned one the N bits extended by zeros.  A value that fills its container is already canonical and is returned as it is.
+ *
+ * Values referenced: [C23] 6.2.5p5 (a bit-precise type has exactly N bits), 6.2.6.2 (the sign and value bits of an integer type).
+ */
+static ir_vreg
 bitint_normalize(
 	struct fe_irgen *gen,
 	ir_vreg value,
 	const struct fe_type *type)
 {
-	ZC_UNUSED_PARAMETER(gen);
-	ZC_UNUSED_PARAMETER(value);
-	ZC_UNUSED_PARAMETER(type);
+	struct ir_operand moved;
+	struct ir_operand result;
+	enum ir_type ir_type;
+	unsigned container_bits;
+	unsigned width;
+	int is_signed;
 
-	ZC_STUB();
-	return 0;
+	/* The container's width and the type's width decide whether any bit lies outside the value. */
+	ir_type = fe_type_ir(gen->ctx, type);
+	container_bits = ir_type_size(ir_type) * 8;
+	width = type->bit_width;
+	if (width >= container_bits)
+		return value;
+
+	/* A signed value is moved to the top of the container and back with the sign copied down. */
+	is_signed = fe_type_is_signed(gen->ctx, type);
+	if (is_signed != 0) {
+		moved = emit_binary(gen, IR_SHL, ir_type, ir_opd_vreg(value), immediate(ir_type, container_bits - width));
+		result = emit_binary(gen, IR_ASHR, ir_type, moved, immediate(ir_type, container_bits - width));
+		return result.u.vreg;
+	}
+
+	/* An unsigned value keeps its low bits. */
+	result = emit_binary(gen, IR_AND, ir_type, ir_opd_vreg(value), immediate(ir_type, ((uint64_t)1 << width) - 1));
+
+	/* Succeeded: the register that holds the canonical value. */
+	return result.u.vreg;
+}
+
+/*
+ * Brings an operand of a type to the canonical form when the type is bit-precise, and returns it.
+ *
+ * A constant is wrapped while the code is generated; any other type, and any operand that is not a number, stays as it is.
+ */
+static struct ir_operand
+bitint_normalize_operand(
+	struct fe_irgen *gen,
+	struct ir_operand operand,
+	const struct fe_type *type)
+{
+	enum ir_type ir_type;
+	uint64_t bits;
+	ir_vreg vreg;
+	int is_bitint;
+	int is_signed;
+
+	/* Only a bit-precise type has a form of its own. */
+	is_bitint = fe_type_is_bitint(type);
+	if (is_bitint == 0)
+		return operand;
+
+	/* A constant is wrapped to the N bits and held at the width of the container. */
+	if (operand.kind == IR_OPD_IMM) {
+		ir_type = fe_type_ir(gen->ctx, type);
+		is_signed = fe_type_is_signed(gen->ctx, type);
+		bits = zc_int_wrap(operand.u.imm, type->bit_width, is_signed);
+		return immediate(ir_type, bits);
+	}
+
+	/* A register gets the instructions that make the form. */
+	if (operand.kind != IR_OPD_VREG)
+		return operand;
+
+	vreg = bitint_normalize(gen, operand.u.vreg, type);
+
+	/* Succeeded: the operand in canonical form. */
+	return ir_opd_vreg(vreg);
+}
+
+/*
+ * Reads the scalar an object or bit-field of the type holds.
+ *
+ * What the memory of a bit-precise object holds outside its N bits is unspecified, so the value is brought to the canonical form
+ * as it is read; a bit-field is cut out of its unit with the sign or zeros of its type already.
+ *
+ * Values referenced: [X64] (the bits of _BitInt(N) outside N are unspecified), [AAPCS64] (non-significant bits within the Machine Type are unspecified).
+ */
+static struct ir_operand
+read_object(
+	struct fe_irgen *gen,
+	const struct fe_value *lvalue,
+	const struct fe_type *type)
+{
+	struct ir_operand loaded;
+
+	/* The value is read from the address or cut out of its unit. */
+	loaded = read_lvalue(gen, lvalue);
+	if (lvalue->kind == FE_VALUE_BITFIELD)
+		return loaded;
+
+	loaded = bitint_normalize_operand(gen, loaded, type);
+
+	/* Succeeded: the value, in canonical form when its type is bit-precise. */
+	return loaded;
 }
