@@ -547,6 +547,10 @@ test_constexpr_struct_member(void)
 	check_type("constexpr struct { unsigned a : 3; unsigned b : 5; } B = {5, 17};\nint arr[B.a];\n", "arr", "array[5] of int");
 	check_type("constexpr struct { int a : 3; } N = {-2};\nint arr[N.a + 4];\n", "arr", "array[2] of int");
 
+	/* Two bit-fields of one width are told apart by their positions: 1 and 2. */
+	check_type("constexpr struct { unsigned a : 3; unsigned b : 3; } D = {1, 2};\nint arr[D.b];\n", "arr", "array[2] of int");
+	check_type("constexpr struct { unsigned a : 3; unsigned b : 3; } D = {1, 2};\nint arr[D.a];\n", "arr", "array[1] of int");
+
 	/* A copy of a part of a constant: a nested structure, a structure with bit-fields, and a structure with a string. */
 	check_type("constexpr struct o { int x; struct i { int y; } in; } O = {1, {7}};\nconstexpr struct i I2 = O.in;\nint arr[I2.y];\n", "arr", "array[7] of int");
 	check_type("constexpr struct bf { unsigned a : 3; unsigned b : 5; } B1 = {5, 17};\nconstexpr struct bf B2 = B1;\nint arr[B2.b];\n", "arr", "array[17] of int");
@@ -665,6 +669,11 @@ test_constexpr_exactness(void)
 	check_errors("constexpr unsigned char s[2][3] = {\"ab\", \"\\xff\"};\n", FE_STD_C23, 1);
 	check_errors("constexpr struct { char a[2]; unsigned char b[2]; } s = {\"x\", \"\\xff\"};\n", FE_STD_C23, 1);
 	check_errors("constexpr struct { unsigned char a[2]; char b[2]; } s = {\"x\", \"\\xff\"};\n", FE_STD_C23, 0);
+	check_errors("constexpr char s[2][3] = {\"ab\", \"\\xff\"};\n", FE_STD_C23, 0);
+
+	/* A UTF-8 string has unsigned characters in C23: they fit an unsigned char and not a signed one. */
+	check_errors("constexpr unsigned char s[] = u8\"\\xff\";\n", FE_STD_C23, 0);
+	check_errors("constexpr signed char s[] = u8\"\\xff\";\n", FE_STD_C23, 1);
 
 	/* A pointer takes null only: 1 is no null pointer. */
 	check_errors("constexpr int *p = 1;\n", FE_STD_C23, 1);
@@ -705,6 +714,7 @@ test_constexpr_type_errors(void)
 	check_message("typedef constexpr int T;\n", FE_STD_C23, 0, 1, "typedef");
 	check_message("constexpr volatile int v = 0;\n", FE_STD_C23, 0, 1, "volatile");
 	check_message("struct s { constexpr int x; };\n", FE_STD_C23, 0, 1, "storage class");
+	check_message("constexpr constexpr int x = 1;\n", FE_STD_C23, 0, 1, "duplicate");
 	check_errors("constexpr volatile int v = 0, w = 1;\n", FE_STD_C23, 1);
 
 	/* The refused storage classes and entities. */
@@ -823,6 +833,8 @@ test_constexpr_union_member(void)
 
 	/* With an empty initializer the first member is zero and the other is not set: 0 + 1 elements, and an error for the other. */
 	check_type("constexpr union { int i; float f; } E = {};\nint e[E.i + 1];\n", "e", "array[1] of int");
+	check_type("constexpr struct { int p; union { int i; float f; } u; } E2 = {1};\nint e2[E2.u.i + 1];\n", "e2", "array[1] of int");
+	check_type("constexpr struct { int p; union { int i; float f; } u; } E3 = {1, { .f = 2.0f }};\nint e3[(int)E3.u.f];\n", "e3", "array[2] of int");
 	check_message("constexpr union { int i; float f; } E = {};\nint f[(int)E.f + 1];\n", FE_STD_C23, 0, 1, "not the one its initializer sets");
 
 	/* An aggregate member is the one set when it holds every store: s.b is 2. */
@@ -932,6 +944,13 @@ test_compound_literal_storage(void)
 
 	/* A named floating literal constant under a cast: (int)2.5 is 2. */
 	check_type("int a[(int)(constexpr double){2.5}];\n", "a", "array[2] of int");
+
+	/* The values of a constexpr literal have to be exact in its type, as for an object. */
+	check_errors("void f(void)\n{\n\t(void)(constexpr unsigned char){256};\n}\n", FE_STD_C23, 1);
+	check_errors("void f(void)\n{\n\t(void)(constexpr unsigned char){255};\n}\n", FE_STD_C23, 0);
+
+	/* A literal that begins with a storage class still needs its braces. */
+	check_message("void f(void)\n{\n\t(void)(static int)3;\n}\n", FE_STD_C23, 0, 1, "needs a list in braces");
 
 	/* The type of a constexpr literal is judged like the type of a constexpr object, in its first member too. */
 	check_message("void f(void)\n{\n\t(void)(constexpr volatile int){1};\n}\n", FE_STD_C23, 0, 1, "volatile");
