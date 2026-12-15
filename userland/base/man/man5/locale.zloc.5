@@ -120,6 +120,36 @@ order; a table with another category, a key above 262, a length that is not a
 multiple of 4, or a table in a version 1 file makes the file invalid.
 The shape of the tables is read by the library when a locale is used; a table
 that is not well formed is taken as absent.
+.PP
+The four LC_CTYPE tables are runs of 32 bit numbers.
+The table of names (key 256) is a count of 11 to 32, then that many names, each
+ended by a NUL byte, the whole padded with NUL bytes to a multiple of 4; the
+first eleven are
+.BR upper ,
+.BR lower ,
+.BR alpha ,
+.BR digit ,
+.BR space ,
+.BR cntrl ,
+.BR punct ,
+.BR graph ,
+.BR print ,
+.B xdigit
+and
+.BR blank ,
+and the name at position i is the class of bit i.
+The table of classes (key 257) is a count, then that many ranges of
+.IR first ,
+.IR last
+and
+.IR mask ,
+in ascending order and not overlapping, where the mask has the bits of the
+classes of every character of the range.
+The tables of the mappings (keys 258 and 259) are a count, then that many pairs
+of a character and its upper or lower case partner, in ascending order of the
+character.
+A locale whose tables are present answers the class tests and the case
+mappings of the C library from them, and not from the rules of the C locale.
 .SS Keys
 A key is numbered from 1, in the order of this list.
 The category is the value of the macro, in the parentheses: LC_CTYPE (0),
