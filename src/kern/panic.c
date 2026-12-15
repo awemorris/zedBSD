@@ -11,6 +11,7 @@
 
 #include "hal/hal.h"
 #include "kern/klog.h"
+#include "kern/panic.h"
 #include "kern/text-display.h"
 #include <stddef.h>
 #include <kern/kcrt.h>
@@ -115,4 +116,154 @@ kern_fatal(
 
 	/* The HAL owns the stop; it records the site and never returns. */
 	hal_fatal(file, line, message);
+
+	/* The HAL does not return; this keeps the stop in place if it ever did. */
+	(void)hal_irq_disable();
+	for (;;)
+		hal_halt();
+}
+
+/*
+ * Fills a policy with the defaults.
+ */
+void
+kern_panic_policy_default(
+	struct kern_panic_policy *policy)
+{
+	/* Nothing is written. */
+	(void)policy;
+}
+
+/*
+ * Reads the panic parameters from a boot parameter line.
+ */
+unsigned
+kern_panic_policy_read(
+	const char *line,
+	size_t capacity,
+	struct kern_panic_policy *policy)
+{
+	/* Nothing is read. */
+	(void)line;
+	(void)capacity;
+	(void)policy;
+
+	return 0;
+}
+
+/*
+ * Reports whether a value has the form its parameter takes.
+ */
+int
+kern_panic_value_check(
+	enum kern_panic_parameter parameter,
+	const char *value,
+	size_t length)
+{
+	/* Nothing is checked. */
+	(void)parameter;
+	(void)value;
+	(void)length;
+
+	return 0;
+}
+
+/*
+ * Reports whether a wait has passed between two counter samples.
+ */
+int
+kern_panic_wait_over(
+	uint64_t start,
+	uint64_t now,
+	uint64_t frequency_hz,
+	uint32_t seconds)
+{
+	/* Nothing is measured. */
+	(void)start;
+	(void)now;
+	(void)frequency_hz;
+	(void)seconds;
+
+	return 0;
+}
+
+/*
+ * Counts the whole seconds left of a wait, rounded up.
+ */
+uint32_t
+kern_panic_seconds_left(
+	uint64_t start,
+	uint64_t now,
+	uint64_t frequency_hz,
+	uint32_t seconds)
+{
+	/* Nothing is measured. */
+	(void)start;
+	(void)now;
+	(void)frequency_hz;
+	(void)seconds;
+
+	return 0;
+}
+
+/*
+ * Decides what a second entry into the panic path does on its own CPU.
+ */
+enum kern_panic_reentry
+kern_panic_reentry_step(
+	enum kern_panic_stage stage,
+	unsigned depth)
+{
+	/* Nothing is decided. */
+	(void)stage;
+	(void)depth;
+
+	return KERN_PANIC_REENTRY_HALT;
+}
+
+/*
+ * Reads the panic policy from the loader's line.
+ */
+void
+kern_panic_init(
+	const char *line)
+{
+	/* Nothing is read. */
+	(void)line;
+}
+
+/*
+ * Starts the thread that panics on purpose when panic.test= asks for one.
+ */
+int
+kern_panic_test_start(void)
+{
+	/* No test is started. */
+	return 0;
+}
+
+/*
+ * Stops the machine for an unresolved supervisor fault.
+ */
+void
+kern_panic_fault(
+	uintptr_t vector,
+	uintptr_t pc,
+	uintptr_t address,
+	uintptr_t error_code)
+{
+	/* The stop is left to the HAL. */
+	(void)vector;
+	(void)pc;
+	(void)address;
+	(void)error_code;
+}
+
+/*
+ * Parks this CPU when a panic on another CPU asked every other CPU to stop.
+ */
+void
+kern_panic_check_stop(void)
+{
+	/* No panic stops the others. */
 }

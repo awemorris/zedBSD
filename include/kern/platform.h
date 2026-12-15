@@ -50,6 +50,20 @@ void
 kern_platform_reboot(void) __attribute__((noreturn));
 
 /*
+ * Reset the machine at once after a panic.
+ *
+ * Called only by the panic path, on the panicking CPU, with interrupts
+ * disabled, while the other CPUs may be stopped or still running and any
+ * lock may be held by any CPU: it takes no lock, allocates nothing, does
+ * not sleep, writes no log and prints nothing.  It tries the platform's
+ * ways to reset in turn and halts the CPU when none takes effect; it never
+ * returns.  Optional: it is weak, and on a platform that does not define
+ * it a panic halts the machine whatever panic.action= says.
+ */
+void
+kern_platform_panic_reset(void) __attribute__((weak, noreturn));
+
+/*
  * Turn the machine's power off.
  *
  * It returns only when the platform could not: EOPNOTSUPP when it has no

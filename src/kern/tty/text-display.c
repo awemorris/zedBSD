@@ -217,6 +217,17 @@ kern_text_reveal_fatal(
 }
 
 /*
+ * Writes one character of a panic report; no backend draws one yet.
+ */
+void
+kern_text_putc_fatal(
+	int character)
+{
+	/* Nothing is written. */
+	(void)character;
+}
+
+/*
  * Shows that a quiet boot goes on: the log took a record nobody sees.
  * A display without the operation shows nothing.
  */
