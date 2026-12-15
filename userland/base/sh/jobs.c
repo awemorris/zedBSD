@@ -97,6 +97,7 @@ static int job_wait(struct job *job, int interruptible, int *signalled);
 static void job_continue(struct job *job);
 static void job_print(struct job *job, int long_form, int groups_only);
 static void job_state_text(const struct job *job, char *text, size_t size);
+static pid_t spawn_process(const char *path, char **argv, void *memory, const posix_spawn_file_actions_t *actions, int background);
 static char job_mark(const struct job *job);
 static void set_terminal_group(pid_t group);
 static void report_signal(int status);
@@ -258,29 +259,82 @@ sh_spawn(
 	void *memory,
 	const posix_spawn_file_actions_t *actions)
 {
+	pid_t child;
+
+	child = spawn_process(path, argv, memory, actions, 0);
+
+	/* Succeeded, or -1 for the caller to fork. */
+	return child;
+}
+
+/*
+ * Starts a program in the background with posix_spawn, as sh_fork with
+ * SH_FORK_BACKGROUND and an exec would: it does not take the terminal, with
+ * job control it joins the job's process group, and without job control it
+ * ignores the interrupt and quit signals of the terminal.  actions (or NULL)
+ * gives it its descriptors.  Returns the child's pid, or -1 when the
+ * program could not be started this way (the caller forks instead), with
+ * errno saying why (ENOMEM and E2BIG are not cured by forking).
+ */
+pid_t
+sh_spawn_background(
+	const char *path,
+	char **argv,
+	void *memory,
+	const posix_spawn_file_actions_t *actions)
+{
+	pid_t child;
+
+	errno = 0;
+	child = spawn_process(path, argv, memory, actions, 1);
+
+	/* Succeeded, or -1 for the caller to fork. */
+	return child;
+}
+
+/* Starts a program for a job, in the foreground or in the background. */
+static pid_t
+spawn_process(
+	const char *path,
+	char **argv,
+	void *memory,
+	const posix_spawn_file_actions_t *actions,
+	int background)
+{
 	posix_spawnattr_t attributes;
 	posix_spawn_file_actions_t own_actions;
+	struct sigaction ignore;
+	struct sigaction old_interrupt;
+	struct sigaction old_quit;
 	struct job *job;
 	struct process *process;
 	sigset_t defaults;
+	sigset_t blocked;
+	sigset_t old_mask;
 	char **environment;
 	size_t size;
 	pid_t child;
 	short flags;
 	int own;
+	int quiet;
+	int armed;
 	int error;
 
 	/* Only a job's process starts this way. */
 	job = memory;
-	if (job == NULL)
+	if (job == NULL) {
+		errno = EINVAL;
 		return -1;
+	}
 
-	/* With job control, a command of no actions still takes the terminal. */
+	/* With job control, a foreground command of no actions takes the terminal. */
 	own = 0;
-	if (job_control && actions == NULL) {
+	if (!background && job_control && actions == NULL) {
 		error = sh_spawn_actions_init(&own_actions);
-		if (error != 0)
+		if (error != 0) {
+			errno = error;
 			return -1;
+		}
 		own = 1;
 		actions = &own_actions;
 	}
@@ -293,11 +347,30 @@ sh_spawn(
 	if (error != 0) {
 		if (own)
 			(void)posix_spawn_file_actions_destroy(&own_actions);
+		errno = error;
 		return -1;
 	}
 
 	/* The signals the shell handles for itself go back to their default. */
 	sh_signals_shell_set(&defaults);
+
+	/*
+	 * A background command without job control is not interrupted from the
+	 * terminal.  The shell ignores the two signals for the length of the
+	 * spawn, which the program inherits across exec; the signals are
+	 * blocked meanwhile and the program gets the shell's own mask.  One
+	 * that arrives before the block is the shell's; one that arrives
+	 * while it is blocked waits and is dropped when the shell ignores it
+	 * (the ignore discards a pending signal, as POSIX says), and one that
+	 * arrives while it is ignored is dropped too.  The shell can lose an
+	 * interrupt from the terminal in that short time, and no more.
+	 */
+	quiet = background && !job_control;
+	armed = 0;
+	if (quiet) {
+		(void)sigdelset(&defaults, SIGINT);
+		(void)sigdelset(&defaults, SIGQUIT);
+	}
 	error = posix_spawnattr_setsigdefault(&attributes, &defaults);
 	flags = POSIX_SPAWN_SETSIGDEF;
 
@@ -305,6 +378,23 @@ sh_spawn(
 	if (error == 0 && job_control) {
 		error = posix_spawnattr_setpgroup(&attributes, job->group);
 		flags |= POSIX_SPAWN_SETPGROUP;
+	}
+
+	/* Gives the program the shell's signal mask, not the one blocking the two. */
+	sigemptyset(&blocked);
+	sigemptyset(&old_mask);
+	if (error == 0 && quiet) {
+		(void)sigaddset(&blocked, SIGINT);
+		(void)sigaddset(&blocked, SIGQUIT);
+		(void)sigprocmask(SIG_BLOCK, &blocked, &old_mask);
+		error = posix_spawnattr_setsigmask(&attributes, &old_mask);
+		flags |= POSIX_SPAWN_SETSIGMASK;
+		memset(&ignore, 0, sizeof(ignore));
+		ignore.sa_handler = SIG_IGN;
+		sigemptyset(&ignore.sa_mask);
+		(void)sigaction(SIGINT, &ignore, &old_interrupt);
+		(void)sigaction(SIGQUIT, &ignore, &old_quit);
+		armed = 1;
 	}
 
 	/* The attributes the spawn carries out. */
@@ -316,11 +406,20 @@ sh_spawn(
 	if (error == 0)
 		error = posix_spawn(&child, path, actions, &attributes, argv, environment);
 	sh_var_environment_free(environment);
+
+	/* The shell's own handling of the two signals comes back. */
+	if (armed) {
+		(void)sigaction(SIGINT, &old_interrupt, NULL);
+		(void)sigaction(SIGQUIT, &old_quit, NULL);
+		(void)sigprocmask(SIG_SETMASK, &old_mask, NULL);
+	}
 	(void)posix_spawnattr_destroy(&attributes);
 	if (own)
 		(void)posix_spawn_file_actions_destroy(&own_actions);
-	if (error != 0)
+	if (error != 0) {
+		errno = error;
 		return -1;
+	}
 
 	/* The job's first process leads its group, as with fork. */
 	if (job_control && job->group == 0)

@@ -98,16 +98,18 @@ static int realtime_offset(const char *name, const char *prefix, int *offset);
 static const char *signal_description(int number);
 
 /*
- * Implements the sigaction operation.
+ * Sets the action of a signal without noting it in __libc_caught_signals.
+ * A posix_spawn child, which runs in its parent's memory, puts the
+ * parent's handlers back to their default with this, and must not change
+ * what the parent has noted.  Returns 0, or -1 with errno.
  */
 int
-sigaction(
+__libc_sigaction_nocatch(
 	int signo,
 	const struct sigaction *action,
 	struct sigaction *old_action)
 {
 	struct sigaction copy;
-	void (*handler)(int);
 	int valid;
 	int status;
 
@@ -125,11 +127,9 @@ sigaction(
 	 * word (the upper one on a big-endian processor), so the word is set
 	 * from the pointer.
 	 */
-	handler = SIG_DFL;
 	if (action != NULL) {
 		copy = *action;
-		handler = copy.sa_handler;
-		copy.__sa_handler_value = (uint64_t)(uintptr_t)handler;
+		copy.__sa_handler_value = (uint64_t)(uintptr_t)copy.sa_handler;
 		copy.sa_mask &= PUBLIC_SIGNAL_MASK;
 		copy.__sa_reserved = 0;
 		copy.sa_restorer = (uint64_t)(uintptr_t)__signal_restorer;
@@ -148,14 +148,53 @@ sigaction(
 	if (old_action != NULL)
 		old_action->sa_handler = (void (*)(int))(uintptr_t)old_action->__sa_handler_value;
 
+	/* Succeeded: the action is set. */
+	return 0;
+}
+
+/*
+ * Implements the sigaction operation.
+ */
+int
+sigaction(
+	int signo,
+	const struct sigaction *action,
+	struct sigaction *old_action)
+{
+	void (*handler)(int);
+	sigset_t bit;
+	int status;
+
+	/* The new handler, read before the old action is written over it. */
+	handler = SIG_DFL;
+	if (action != NULL)
+		handler = action->sa_handler;
+
+	/* Sets the action. */
+	status = __libc_sigaction_nocatch(signo, action, old_action);
+	if (status != 0)
+		return status;
+
 	/*
 	 * __libc_caught_signals notes a handler of the process's own, which
-	 * a posix_spawn child puts back to its default before it execs.
+	 * a posix_spawn child puts back to its default before it execs.  The
+	 * default and ignoring are not handlers of the process: a signal
+	 * given back to either leaves the set, so that the child does not
+	 * undo what the program has set for it (an ignored signal stays so).
+	 * The set is changed atomically: threads, and handlers that run
+	 * sigaction, change it at the same time.  The kernel's action and
+	 * the set are not changed together, so threads that set one signal
+	 * at once can leave them differing; that is the program's race.
 	 */
-	if (action != NULL &&
-	    handler != SIG_DFL &&
-	    handler != SIG_IGN)
-		(void)sigaddset(&__libc_caught_signals, signo);
+	if (action != NULL) {
+		bit = (sigset_t)1ULL << ((unsigned)signo - 1U);
+		if (handler != SIG_DFL && handler != SIG_IGN)
+			(void)__atomic_fetch_or(&__libc_caught_signals, bit,
+						__ATOMIC_SEQ_CST);
+		else
+			(void)__atomic_fetch_and(&__libc_caught_signals, ~bit,
+						 __ATOMIC_SEQ_CST);
+	}
 
 	/* Succeeded: the action is set. */
 	return 0;
