@@ -1741,6 +1741,7 @@ process_exec_file(
 
 	old_vm = process->vmspace;
 	process->vmspace = new_vm;
+	process->vfork_borrowing = 0;
 	process->auxv_address = auxv_address;
 	process->auxv_size = auxv_size;
 

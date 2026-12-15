@@ -434,7 +434,7 @@ sysv_ipc_process_exit(
 	sem_undo_free(mine);
 
 	/* A process on a borrowed address space owns no segments. */
-	if (process->vfork_wait == NULL)
+	if (!process->vfork_borrowing)
 		sysv_shm_process_detach(process);
 
 	/* Removes the process's message-queue notifications as well. */
@@ -451,7 +451,7 @@ sysv_ipc_exec(
 	struct process *process)
 {
 	/* A process on a borrowed address space owns no segments. */
-	if (process->vfork_wait == NULL)
+	if (!process->vfork_borrowing)
 		sysv_shm_process_detach(process);
 }
 
