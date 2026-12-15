@@ -585,6 +585,10 @@ sccs_aux_name(
 
 /*
  * Implements the sccs gfile name operation.
+ *
+ * The g-file is made in the current directory, whatever directory the
+ * s-file is in, so only the s-file's last component, without its "s."
+ * prefix, names it.
  */
 char *
 sccs_gfile_name(
@@ -592,19 +596,16 @@ sccs_gfile_name(
 {
 	const char *slash;
 	const char *base;
-	size_t directory;
 	char *result;
 
+	/* The last component of the s-file's name. */
 	slash = strrchr(sfile, '/');
 	base = slash ? slash + 1 : sfile;
-	directory = slash ? (size_t)(slash - sfile + 1) : 0;
-	result = malloc(strlen(sfile) + 1);
 
-	/* Checks the operation result. */
-	if (!result)
-		return NULL;
-	memcpy(result, sfile, directory);
-	strcpy(result + directory, !strncmp(base, "s.", 2) ? base + 2 : base);
+	/* Without the "s." prefix. */
+	if (!strncmp(base, "s.", 2))
+		base += 2;
+	result = strdup(base);
 
 	/* Returns the computed result. */
 	return result;
