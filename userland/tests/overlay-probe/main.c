@@ -18,7 +18,8 @@
  *       decoded pictures through kl_gpu_buffer_v1 (client.c)
  *
  * Each check is a line "OVERLAY ok|NG <what> (<values>)"; the last line is
- * "OVERLAY PASS" or "OVERLAY FAIL".
+ * "OVERLAY PASS" or "OVERLAY FAIL".  libmedia's own log lines go to stderr
+ * as "overlay-probe: media: <line>".
  */
 
 #include "probe.h"
@@ -28,6 +29,7 @@
 #include <string.h>
 
 static int main_number(const char *text, unsigned *number);
+static void main_log(void *context, const char *line);
 
 /*
  * Parses the run and its options, and runs it.
@@ -45,6 +47,9 @@ main(
 	int match;
 	int error;
 	int failed;
+
+	/* libmedia's diagnostics (why a decoder fell back to reading pictures back) go to stderr. */
+	media_set_log(main_log, NULL);
 
 	/* The run. */
 	if (argc < 2) {
@@ -120,4 +125,15 @@ main_number(
 	/* Succeeded: the number. */
 	*number = (unsigned)value;
 	return 0;
+}
+
+/* Writes one libmedia diagnostic line to stderr. */
+static void
+main_log(
+	void *context,
+	const char *line)
+{
+	/* The line, marked as the library's. */
+	(void)context;
+	fprintf(stderr, "overlay-probe: media: %s\n", line);
 }

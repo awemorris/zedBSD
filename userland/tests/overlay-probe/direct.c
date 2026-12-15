@@ -10,9 +10,11 @@
  * VK_KHR_display (no compositor) and drives libvulkan's overlay paths with
  * real presents.
  *
- * The desktop is a slate frame with a transparent 1280x720 hole at
- * (320,180), a white 4-pixel frame around it and a 50% white band in its
- * lower part (premultiplied BGRA), copied into each swapchain image.  The
+ * The desktop is a slate frame of the panel's own size (the first display's
+ * physical resolution: the primary must cover the whole output, so no size
+ * is assumed) with a transparent 1280x720 hole at its center, a white
+ * 4-pixel frame around it and a 50% white band in its lower part
+ * (premultiplied BGRA), copied into each swapchain image.  The
  * cases: overlay states scheduled with a present (a commit naming the new
  * primary image), presents of the desktop alone that keep the overlay,
  * commits of the overlay alone, below and over the desktop, a picture
@@ -71,6 +73,8 @@ struct direct_state {
 
 static VkResult direct_open(struct direct_state *state);
 static VkResult direct_desktop(struct direct_state *state);
+static void direct_accepted(struct direct_state *state, const VkOverlayPresentZEDBSD *overlay, const char *what);
+static VkResult direct_panel(struct direct_state *state, VkDisplayKHR *target, uint32_t *width, uint32_t *height);
 static void direct_close(struct direct_state *state);
 static VkResult direct_present(struct direct_state *state, const VkOverlayPresentZEDBSD *overlay, VkResult *scheduled);
 static void direct_state_of(struct direct_state *state, VkOverlayPresentZEDBSD *overlay, uint64_t handle, const struct gpu_image_descriptor *image, uint32_t src_w, uint32_t src_h, uint32_t dst_w, uint32_t dst_h, int below);
@@ -191,6 +195,7 @@ direct_cases(
 	direct_state_of(state, &overlay, linear, NULL, DIRECT_HOLE_W, DIRECT_HOLE_H, DIRECT_HOLE_W, DIRECT_HOLE_H, 1);
 	status = direct_present(state, &overlay, &scheduled);
 	probe_check(status == VK_SUCCESS && scheduled == VK_SUCCESS, "schedule: linear below, with the primary", (long long)status, (long long)scheduled);
+	direct_accepted(state, &overlay, "schedule: linear below, accepted by the present");
 	probe_sleep_ms(hold_ms);
 
 	/* Sixty presents of the desktop alone keep it. */
@@ -220,6 +225,7 @@ direct_cases(
 		direct_state_of(state, &overlay, decoded[0], &video->pictures[0].image, 0U, 0U, DIRECT_HOLE_W, DIRECT_HOLE_H, 1);
 		status = direct_present(state, &overlay, &scheduled);
 		probe_check(status == VK_SUCCESS && scheduled == VK_SUCCESS, "schedule: decoded below, with the primary", (long long)status, (long long)scheduled);
+		direct_accepted(state, &overlay, "schedule: decoded below, accepted by the present");
 		probe_sleep_ms(hold_ms);
 		direct_state_of(state, &overlay, decoded[1], &video->pictures[1].image, 0U, 0U, DIRECT_HOLE_W, DIRECT_HOLE_H, 0);
 		status = vkCommitOverlayZEDBSD(state->display.swapchain, &overlay);
@@ -490,7 +496,7 @@ direct_present(
 
 /*
  * Opens the instance, the first physical device's graphics queue, the
- * first display at 1920x1080 and its swapchain (copied into, presented),
+ * first display at its physical resolution and its swapchain (copied into, presented),
  * the command buffer, its fence and semaphores, and the desktop frame.
  */
 static VkResult
@@ -517,7 +523,10 @@ direct_open(
 	VkSemaphoreCreateInfo semaphore;
 	VkQueueFamilyProperties families[8];
 	PFN_vkVoidFunction address;
+	VkDisplayKHR target;
 	float priority;
+	uint32_t panel_width;
+	uint32_t panel_height;
 	uint32_t count;
 	uint32_t index;
 	uint32_t instance_count;
@@ -605,7 +614,10 @@ direct_open(
 	memcpy(&state->register_event, &address, sizeof(address));
 
 	/* The display and its swapchain, copied into. */
-	status = vkdemo_display_open(state->instance, state->physical, 1920U, 1080U, &state->display);
+	status = direct_panel(state, &target, &panel_width, &panel_height);
+	if (status != VK_SUCCESS)
+		return status;
+	status = vkdemo_display_open_on(state->instance, state->physical, target, panel_width, panel_height, &state->display);
 	if (status != VK_SUCCESS)
 		return status;
 	status = vkdemo_display_create_swapchain_usage(state->physical, state->device, state->family, &state->display, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
@@ -651,6 +663,70 @@ direct_open(
 
 	/* Succeeded: everything a present needs. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Finds the display the run owns and the size the output shows: the first
+ * display that takes an unrotated plane, at its physical resolution (the
+ * panel's own size).  The primary must cover the whole output, so the
+ * swapchain's size is the panel's and never an assumed one.  Fails when
+ * the panel cannot hold the video's hole.
+ */
+static VkResult
+direct_panel(
+	struct direct_state *state,
+	VkDisplayKHR *target,
+	uint32_t *width,
+	uint32_t *height)
+{
+	VkDisplayPropertiesKHR properties[8];
+	uint32_t count;
+	uint32_t index;
+	VkResult status;
+
+	/* The advertised displays (a longer list than the array is not an error). */
+	count = sizeof(properties) / sizeof(properties[0]);
+	status = vkGetPhysicalDeviceDisplayPropertiesKHR(state->physical, &count, properties);
+	if (status != VK_SUCCESS && status != VK_INCOMPLETE)
+		return status;
+
+	/* The first display that shows an unrotated image. */
+	for (index = 0U; index < count; index++) {
+		if ((properties[index].supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0U)
+			break;
+	}
+	if (index == count)
+		return VK_ERROR_INITIALIZATION_FAILED;
+
+	/* Its size, which must hold the hole. */
+	*target = properties[index].display;
+	*width = properties[index].physicalResolution.width;
+	*height = properties[index].physicalResolution.height;
+	printf("OVERLAY panel %ux%u\n", *width, *height);
+	if (*width < DIRECT_HOLE_W || *height < DIRECT_HOLE_H)
+		return VK_ERROR_INITIALIZATION_FAILED;
+
+	/* Succeeded: the display and its size. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Schedules the state again right after the present that took it: a
+ * present the output refused leaves its refusal to be reported to the next
+ * schedule, which would otherwise show up as the next case's failure.
+ * Expects VK_SUCCESS, so that a refusal is an NG of this case.
+ */
+static void
+direct_accepted(
+	struct direct_state *state,
+	const VkOverlayPresentZEDBSD *overlay,
+	const char *what)
+{
+	VkResult status;
+
+	/* The same state, scheduled with no present. */
+	status = vkScheduleOverlayZEDBSD(state->display.swapchain, overlay);
+	probe_check(status == VK_SUCCESS, what, (long long)status, 0);
 }
 
 /*
