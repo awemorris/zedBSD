@@ -11,6 +11,8 @@ the file's name without .png.  The pictures are not kept in git: the image build
 Only the Python standard library is used.  A picture is drawn at a quarter of its size, where the shapes are
 smooth anyway, then enlarged bilinearly, with a faint fixed dither against banding, so the same command always
 writes the same bytes.  --preview also writes a PNG sheet of all the pictures side by side (for looking at them).
+A picture may also have line drawing over its sky (Tokyo's skyline): an 8-bit grey PNG in this directory whose
+values are how much of the line colour covers each pixel, scaled to the picture's width and set on its bottom edge.
 Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 """
 import concurrent.futures
@@ -67,6 +69,19 @@ PICTURES = [
             (0xa9b8f5, 0.88, 0.22, 0.28, 0.40, 1.2),
             (0xfff5e6, 0.45, 0.85, 0.35, 0.40, 2.4),
         ],
+    },
+    {
+        # Dawn's sky with the skyline of Tokyo (its tower) drawn in brown lines along the bottom.
+        'name': 'Tokyo',
+        'sky': (0xf7d9c4, 0xf3c6cf, 0xc9c4ec),
+        'glow': (0.30, 0.62, 0.45, 0xfff1d6, 0.75),
+        'shapes': [
+            (0xffb48a, 0.22, 0.66, 0.26, 0.45, 1.6),
+            (0xf49ac1, 0.62, 0.40, 0.30, 0.35, 1.4),
+            (0xa9b8f5, 0.88, 0.22, 0.28, 0.40, 1.2),
+            (0xfff5e6, 0.45, 0.85, 0.35, 0.40, 2.4),
+        ],
+        'lines': ('Tokyo-skyline.png', 0x382010),
     },
     {
         'name': 'Lagoon',
@@ -174,6 +189,87 @@ def enlarge(rows, width, height):
     return bytes(out)
 
 
+def read_grey_png(path):
+    """Reads an 8-bit grey PNG without interlace; returns (width, height, rows of bytes)."""
+    with open(path, 'rb') as file:
+        data = file.read()
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise ValueError('%s: not a PNG' % path)
+    at = 8
+    header = None
+    packed = b''
+    while at < len(data):
+        length, kind = struct.unpack('>I4s', data[at:at + 8])
+        body = data[at + 8:at + 8 + length]
+        at += 12 + length
+        if kind == b'IHDR':
+            header = struct.unpack('>IIBBBBB', body)
+        elif kind == b'IDAT':
+            packed += body
+        elif kind == b'IEND':
+            break
+    if header is None or header[2:] != (8, 0, 0, 0, 0):
+        raise ValueError('%s: not an 8-bit grey PNG without interlace' % path)
+    width, height = header[0], header[1]
+    raw = zlib.decompress(packed)
+    rows = []
+    previous = bytearray(width)
+    for y in range(height):
+        start = y * (width + 1)
+        kind = raw[start]
+        row = bytearray(raw[start + 1:start + 1 + width])
+        for x in range(width):
+            left = row[x - 1] if x else 0
+            up = previous[x]
+            corner = previous[x - 1] if x else 0
+            if kind == 1:
+                row[x] = (row[x] + left) & 255
+            elif kind == 2:
+                row[x] = (row[x] + up) & 255
+            elif kind == 3:
+                row[x] = (row[x] + ((left + up) >> 1)) & 255
+            elif kind == 4:
+                guess = left + up - corner
+                pa, pb, pc = abs(guess - left), abs(guess - up), abs(guess - corner)
+                near = left if pa <= pb and pa <= pc else (up if pb <= pc else corner)
+                row[x] = (row[x] + near) & 255
+            elif kind != 0:
+                raise ValueError('%s: unknown filter %d' % (path, kind))
+        rows.append(row)
+        previous = row
+    return width, height, rows
+
+
+def draw_lines(pixels, width, height, lines):
+    """Draws a picture's line drawing (file, colour) over its pixels: scaled to the width, on the bottom edge."""
+    name, colour = lines
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+    mask_width, mask_height, mask = read_grey_png(path)
+    red, green, blue = colour >> 16 & 255, colour >> 8 & 255, colour & 255
+    scale = mask_width / float(width)
+    drawn_height = min(height, int(mask_height / scale + 0.5))
+    for y in range(height - drawn_height, height):
+        fy = (y - (height - drawn_height) + 0.5) * scale - 0.5
+        y0 = min(max(int(math.floor(fy)), 0), mask_height - 1)
+        y1 = min(y0 + 1, mask_height - 1)
+        ty = min(max(fy - y0, 0.0), 1.0)
+        upper = mask[y0]
+        lower = mask[y1]
+        at = y * width * 3
+        for x in range(width):
+            fx = (x + 0.5) * scale - 0.5
+            x0 = min(max(int(math.floor(fx)), 0), mask_width - 1)
+            x1 = min(x0 + 1, mask_width - 1)
+            tx = min(max(fx - x0, 0.0), 1.0)
+            top = upper[x0] + (upper[x1] - upper[x0]) * tx
+            bottom = lower[x0] + (lower[x1] - lower[x0]) * tx
+            cover = (top + (bottom - top) * ty) / 255.0
+            if cover > 0.0:
+                pixel = at + x * 3
+                for channel, value in ((0, red), (1, green), (2, blue)):
+                    pixels[pixel + channel] = int(pixels[pixel + channel] + (value - pixels[pixel + channel]) * cover + 0.5)
+
+
 def load_converter():
     """Loads ppm-to-png.py (its name has dashes, so it is loaded by path), which writes the PNG."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ppm-to-png.py')
@@ -193,10 +289,13 @@ def write_picture(converter, path, width, height, pixels):
 
 
 def make_picture(job):
-    """Draws one picture and writes its PNG (a job of its own, so the five run in parallel); returns its pixels."""
+    """Draws one picture and writes its PNG (a job of its own, so the pictures run in parallel); returns its pixels."""
     picture, out, width, height = job
     rows = draw_small(picture, width // SCALE, height // SCALE)
     pixels = enlarge(rows, width, height)
+    if 'lines' in picture:
+        pixels = bytearray(pixels)
+        draw_lines(pixels, width, height, picture['lines'])
     write_picture(load_converter(), os.path.join(out, picture['name'] + '.png'), width, height, pixels)
     return pixels
 

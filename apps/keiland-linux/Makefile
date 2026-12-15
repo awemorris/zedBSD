@@ -183,9 +183,9 @@ KEILAND_LINUX_ALL += $(KEILAND_LINUX_BUILD)/bin/keiland-desktop
 KEILAND_LINUX_INSTALL += bin/keiland-desktop
 
 # Bundled gradients are generated outside git (PNG); the default picture is the generated Dawn; the tree's Birch-Lake.png is in the catalogue.
-KEILAND_LINUX_WALLPAPER_NAMES := Aurora Dawn Lagoon Meadow Twilight
+KEILAND_LINUX_WALLPAPER_NAMES := Aurora Dawn Lagoon Meadow Tokyo Twilight
 KEILAND_LINUX_WALLPAPERS := $(addprefix $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers/,$(addsuffix .png,$(KEILAND_LINUX_WALLPAPER_NAMES)))
-$(KEILAND_LINUX_WALLPAPERS) &: userland/desktop/wallpapers/generate.py
+$(KEILAND_LINUX_WALLPAPERS) &: userland/desktop/wallpapers/generate.py userland/desktop/wallpapers/Tokyo-skyline.png
 	python3 $< $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers
 KEILAND_LINUX_WALLPAPER ?= $(KEILAND_LINUX_BUILD)/share/keiland/wallpapers/Dawn.png
 $(eval $(call KEILAND_LINUX_DATA,share/keiland/wallpaper.png,$(KEILAND_LINUX_WALLPAPER)))
