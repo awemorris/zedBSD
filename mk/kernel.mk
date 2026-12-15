@@ -41,7 +41,7 @@ KERN_SOURCES := \
 	src/kern/dev/irq.c \
 	src/kern/clock.c \
 	src/kern/proc/timer.c \
-	src/kern/sched.c \
+	src/kern/sched/sched.c \
 	src/kern/proc/thread.c \
 	src/kern/proc/robust.c \
 	src/kern/proc/robust-logic.c \
@@ -1564,9 +1564,9 @@ endif
 ifneq ($(filter y,$(CONFIG_KERN_DESKTOP_BALANCER)),)
 KERN_CPPFLAGS += -DCONFIG_KERN_DESKTOP_BALANCER=1
 KERN_SOURCES += \
-	src/kern/desktop-balancer.c \
-	src/kern/desktop-balancer-policy.c \
-	src/kern/sched-hint.c
+	src/kern/sched/desktop-balancer.c \
+	src/kern/sched/desktop-balancer-policy.c \
+	src/kern/sched/sched-hint.c
 KERN_MANPAGES += desktop-balancer
 endif
 
