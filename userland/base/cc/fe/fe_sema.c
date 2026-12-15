@@ -708,16 +708,78 @@ fe_sema_error(
 /*
  * Warns when an expression statement discards the result of a nodiscard
  * call.
+ *
+ * Procedure referenced: [C23] 6.7.13.3p4 (a call of a function declared
+ * nodiscard, or of a function whose type is a structure, union or
+ * enumeration declared nodiscard, evaluated as a void expression, is
+ * reported unless the cast is to void), 6.5.18 (the left operand of the
+ * comma operator is a void expression).
  */
 void
 fe_sema_check_discard(
 	struct fe_ctx *ctx,
 	const struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	const struct fe_expr *callee;
+	const struct fe_symbol *symbol;
+	const struct fe_record *record;
+	const char *name;
+	const char *message;
+	int is_marked;
 
-	ZC_STUB();
+	/* An expression that reported a mistake has nothing to check. */
+	if (expr == NULL)
+		return;
+
+	/* Both operands of a comma operator are discarded: the left as a void expression, the right as the value of the statement. */
+	if (expr->kind == FE_E_COMMA) {
+		fe_sema_check_discard(ctx, expr->left);
+		fe_sema_check_discard(ctx, expr->right);
+		return;
+	}
+
+	/* Only a call returns a value that can be marked. */
+	if (expr->kind != FE_E_CALL)
+		return;
+
+	/* Finds the function the call names, through the conversions of the callee. */
+	callee = expr->left;
+	while (callee != NULL &&
+	       (callee->kind == FE_E_CONVERT || callee->kind == FE_E_ADDR || callee->kind == FE_E_DEREF))
+		callee = callee->left;
+
+	name = NULL;
+	message = NULL;
+	is_marked = 0;
+	if (callee != NULL && callee->kind == FE_E_IDENT && callee->symbol != NULL) {
+		symbol = callee->symbol;
+		if (symbol->kind == FE_SYM_FUNCTION && symbol->attrs.nodiscard != 0) {
+			is_marked = 1;
+			name = symbol->name;
+			message = symbol->attrs.nodiscard_message;
+		}
+	}
+
+	/* A returned structure, union or enumeration may be marked by its tag instead. */
+	if (is_marked == 0 && expr->type != NULL &&
+	    (expr->type->kind == FE_TY_STRUCT || expr->type->kind == FE_TY_UNION || expr->type->kind == FE_TY_ENUM)) {
+		record = expr->type->record;
+		if (record != NULL && record->attrs != NULL && record->attrs->nodiscard != 0) {
+			is_marked = 1;
+			name = "call";
+			message = record->attrs->nodiscard_message;
+			if (callee != NULL && callee->kind == FE_E_IDENT && callee->name != NULL)
+				name = callee->name;
+		}
+	}
+
+	if (is_marked == 0)
+		return;
+
+	if (message != NULL)
+		zc_warning(ctx->diag, &expr->loc, "ignoring return value of '%s' declared with attribute nodiscard: %s", name, message);
+	else
+		zc_warning(ctx->diag, &expr->loc, "ignoring return value of '%s' declared with attribute nodiscard", name);
 }
 
 /* Tells whether expr is the stand-in node a reported mistake leaves behind. */
@@ -1562,6 +1624,9 @@ sema_ident(
 		symbol = declare_implicit(ctx, expr);
 	}
 
+	/* A use of a name marked deprecated warns. */
+	fe_attr_note_use(ctx, &symbol->attrs, expr->name, &expr->loc);
+
 	/* What the name denotes decides what the node becomes. */
 	switch (symbol->kind) {
 	case FE_SYM_OBJECT:
@@ -1900,6 +1965,9 @@ sema_member(
 		node = fe_sema_error(ctx, &expr->loc);
 		return node;
 	}
+
+	/* A use of a member marked deprecated warns. */
+	fe_attr_note_use(ctx, member->attrs, expr->member_name, &expr->loc);
 
 	/* The member has its own type, with the qualifiers of the object it is a part of. */
 	type = member->type;

@@ -265,6 +265,14 @@ static int in_system_header(struct fe_ctx *ctx);
 static int attrs_present(const struct fe_attrs *attrs);
 static void merge_attrs(struct fe_attrs *into, const struct fe_attrs *from);
 static int parse_attributes_if_present(struct fe_ctx *ctx, struct fe_attrs *attrs);
+static void merge_marks(struct fe_attrs *into, const struct fe_attrs *from);
+static int has_marks(const struct fe_attrs *attrs);
+static int attr_seq_present(const struct fe_attr_seq *seq);
+static int parse_attribute_declaration(struct fe_ctx *ctx, const struct fe_attr_seq *seq);
+static int parse_tag_attribute_sequence(struct fe_ctx *ctx, struct fe_attrs *tag_attrs, int *present);
+static void apply_tag_attrs(struct fe_ctx *ctx, struct fe_record *record, const struct fe_attrs *tag_attrs, int is_definition, const struct zc_loc *loc);
+static void reject_function_attrs(struct fe_ctx *ctx, const struct fe_attrs *attrs, const struct zc_loc *loc);
+static void clear_function_attrs(struct fe_attrs *attrs);
 static int skip_operand(struct fe_ctx *ctx);
 static int parse_constant_expression(struct fe_ctx *ctx, const char *what, struct fe_expr **expr);
 static int evaluate_constant(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
@@ -277,9 +285,9 @@ static int declarator_is_flexible(const struct fe_declarator *declarator);
 static int record_names_collide(const struct fe_member *members, unsigned count, const char *name);
 static int anonymous_names_collide(struct fe_ctx *ctx, const struct fe_member *members, unsigned count, const struct fe_record *inner);
 static void apply_member_alignment(struct fe_ctx *ctx, struct fe_member *entry, const struct fe_type *type, unsigned requested_align, const struct zc_loc *loc);
-static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base, unsigned requested_align);
+static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base, unsigned requested_align, const struct fe_attrs *member_attrs);
 static struct fe_record *tag_record(struct fe_ctx *ctx, const char *tag, enum fe_type_kind kind, const struct zc_loc *loc, int declare_here);
-static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, const struct fe_type *type);
+static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, const struct fe_type *type, const struct fe_attrs *attrs);
 static struct fe_record *new_tag_record(struct fe_ctx *ctx, enum fe_type_kind kind, const char *tag, const struct zc_loc *loc);
 static const struct fe_type *parse_enum_definition(struct fe_ctx *ctx, const char *tag, const struct zc_loc *tag_loc, const struct zc_loc *loc, int has_spec);
 static int enum_type_specifier_follows(struct fe_ctx *ctx);
@@ -427,23 +435,79 @@ fe_is_type_name_start(
  *
  * Returns 0, or -1 after a diagnostic.  The locals are struct fe_local_decl
  * entries for the objects with automatic storage; a function definition is
- * not allowed here.
+ * not allowed here.  An attribute specifier sequence at the start is read
+ * here.
  */
 int
 fe_parse_block_declaration(
 	struct fe_ctx *ctx,
 	struct zc_vec *locals)
 {
+	int status;
+
+	/* The sequence at the start, if there is one, is read by the function that takes it as given. */
+	status = fe_parse_block_declaration_after_attrs(ctx, locals, NULL);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the declaration is read. */
+	return 0;
+}
+
+/*
+ * Parses one block-scope declaration that follows an attribute specifier
+ * sequence the caller has read already.
+ *
+ * leading is the sequence at the start of the declaration, or NULL, and then
+ * it is read here.  A sequence followed by a semicolon is an attribute
+ * declaration; otherwise the attributes appertain to each entity declared.
+ *
+ * Procedure referenced: [C23] 6.7p1 (attribute-declaration, and a
+ * declaration that starts with an attribute specifier sequence has a
+ * declarator list), 6.7.1p7 (the sequence appertains to each entity
+ * declared).
+ */
+int
+fe_parse_block_declaration_after_attrs(
+	struct fe_ctx *ctx,
+	struct zc_vec *locals,
+	const struct fe_attr_seq *leading)
+{
 	struct fe_declspec spec;
 	struct fe_declarator *declarator;
 	struct fe_derive *function;
+	struct fe_attr_seq own;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	int is_assert;
 	int has_semicolon;
 	int is_brace;
+	int has_leading;
 	int status;
 	int nothing;
+
+	/* A sequence the caller has not read is read here. */
+	if (leading == NULL) {
+		status = fe_attr_parse_sequence(ctx, &own);
+		if (status != 0) {
+			skip_declaration(ctx);
+			return -1;
+		}
+
+		leading = &own;
+	}
+
+	has_leading = attr_seq_present(leading);
+
+	/* A sequence and a semicolon make an attribute declaration. */
+	has_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (has_leading != 0 && has_semicolon != 0) {
+		status = parse_attribute_declaration(ctx, leading);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
 
 	/* A static assertion has no specifiers. */
 	is_assert = token_is_keyword(ctx, 0, FE_KW_STATIC_ASSERT);
@@ -462,6 +526,12 @@ fe_parse_block_declaration(
 		return -1;
 	}
 
+	/* The sequence at the start appertains to each entity the declaration declares. */
+	if (has_leading != 0) {
+		/* A misplaced attribute is reported, and the declaration is still read so the names it declares are known. */
+		fe_attr_apply(ctx, leading, FE_AP_DECLARATION, &spec.attrs);
+	}
+
 	/* A declaration with no declarator declares a tag or an enumeration, or nothing. */
 	has_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
 	if (has_semicolon != 0) {
@@ -470,6 +540,12 @@ fe_parse_block_declaration(
 		loc = token->loc;
 		declspec_type(ctx, &spec);
 		fe_advance(&ctx->lexer);
+
+		/* Attributes at the start belong to declarators, which this declaration lacks. */
+		if (has_leading != 0) {
+			zc_error(ctx->diag, &leading->loc, "attributes at the start of a declaration need a declarator");
+			return -1;
+		}
 
 		nothing = declares_nothing(&spec);
 		if (nothing != 0) {
@@ -559,6 +635,7 @@ parse_external_declaration(
 	struct fe_declspec spec;
 	struct fe_declarator *declarator;
 	struct fe_derive *function;
+	struct fe_attr_seq leading;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	enum fe_punct punct;
@@ -569,6 +646,7 @@ parse_external_declaration(
 	int is_star;
 	int is_identifier;
 	int has_identifier_list;
+	int has_leading;
 	int status;
 	int nothing;
 
@@ -603,11 +681,36 @@ parse_external_declaration(
 		return 0;
 	}
 
+	/* An attribute specifier sequence at the start appertains to what the declaration declares. */
+	status = fe_attr_parse_sequence(ctx, &leading);
+	if (status != 0) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	has_leading = attr_seq_present(&leading);
+
+	/* A sequence and a semicolon make an attribute declaration. */
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (has_leading != 0 && is_semicolon != 0) {
+		status = parse_attribute_declaration(ctx, &leading);
+		if (status != 0)
+			return -1;
+
+		return 0;
+	}
+
 	/* Reads the specifiers, which may be missing when a function has an implicit int result. */
 	status = parse_declspec(ctx, &spec, DECL_STORAGE_ANY, 1);
 	if (status != 0) {
 		skip_declaration(ctx);
 		return -1;
+	}
+
+	/* The sequence at the start is recorded for each declarator. */
+	if (has_leading != 0) {
+		/* A misplaced attribute is reported, and the declaration is still read so the names it declares are known. */
+		fe_attr_apply(ctx, &leading, FE_AP_DECLARATION, &spec.attrs);
 	}
 
 	/* With no specifier at all a declarator has to follow, so the declaration is a function with an int result. */
@@ -634,6 +737,12 @@ parse_external_declaration(
 	if (is_semicolon != 0) {
 		declspec_type(ctx, &spec);
 		fe_advance(&ctx->lexer);
+
+		/* Attributes at the start belong to declarators, which this declaration lacks. */
+		if (has_leading != 0) {
+			zc_error(ctx->diag, &leading.loc, "attributes at the start of a declaration need a declarator");
+			return -1;
+		}
 
 		nothing = declares_nothing(&spec);
 		if (nothing != 0) {
@@ -705,12 +814,14 @@ parse_declspec(
 	const struct fe_type *type;
 	struct zc_loc loc;
 	const char *spelling;
+	struct fe_attr_seq sequence;
 	enum fe_keyword keyword;
 	enum fe_spec_word word;
 	unsigned qualifier;
 	int from_system;
 	int is_typedef_name;
 	int is_paren;
+	int at_attr;
 	int failed;
 	int finished;
 	int status;
@@ -727,6 +838,22 @@ parse_declspec(
 		from_system = token->from_system_header;
 		spelling = token->spelling;
 
+		/* An attribute specifier sequence after a specifier appertains to the type; it is checked and has no effect on the declaration. */
+		at_attr = fe_attr_at_start(ctx);
+		if (at_attr != 0) {
+			status = fe_attr_parse_sequence(ctx, &sequence);
+			if (status != 0) {
+				failed = 1;
+				break;
+			}
+
+			status = fe_attr_apply(ctx, &sequence, FE_AP_DECLSPEC, NULL);
+			if (status != 0)
+				failed = 1;
+
+			continue;
+		}
+
 		/* An identifier is a typedef name only while no type word has been seen. */
 		if (token->kind == FE_T_IDENT) {
 			if (spec->has_type_word != 0)
@@ -739,6 +866,9 @@ parse_declspec(
 			symbol = fe_scope_lookup(ctx, spelling);
 			spec->named = symbol->type;
 			spec->has_type_word = 1;
+
+			/* Naming a deprecated typedef is a use of it. */
+			fe_attr_note_use(ctx, &symbol->attrs, spelling, &loc);
 			fe_advance(&ctx->lexer);
 			continue;
 		}
@@ -1213,6 +1343,7 @@ parse_struct_or_union(
 	const struct fe_token *token;
 	struct fe_record *record;
 	struct fe_attrs attrs;
+	struct fe_attrs tag_attrs;
 	struct fe_record *old_record;
 	const char *tag;
 	struct zc_loc loc;
@@ -1221,6 +1352,7 @@ parse_struct_or_union(
 	int has_brace;
 	int has_semicolon;
 	int has_attrs;
+	int has_tag_seq;
 	int declare_here;
 	int is_redefinition;
 	int same;
@@ -1238,6 +1370,11 @@ parse_struct_or_union(
 	/* Reads attributes written before the tag. */
 	memset(&attrs, 0, sizeof(attrs));
 	status = parse_attributes_if_present(ctx, &attrs);
+	if (status != 0)
+		return ctx->basic[FE_TY_INT];
+
+	memset(&tag_attrs, 0, sizeof(tag_attrs));
+	status = parse_tag_attribute_sequence(ctx, &tag_attrs, &has_tag_seq);
 	if (status != 0)
 		return ctx->basic[FE_TY_INT];
 
@@ -1294,11 +1431,16 @@ parse_struct_or_union(
 		/* A second definition that agrees with the first declares the first type; one that does not is a redefinition. */
 		if (is_redefinition != 0 && status == 0) {
 			same = same_tag_content(ctx, old_record, record);
-			if (same != 0)
+			if (same != 0) {
+				apply_tag_attrs(ctx, old_record, &tag_attrs, 1, &tag_loc);
 				return old_record->type;
+			}
 
 			zc_error(ctx->diag, &tag_loc, "redefinition of '%s %s'", kind_name, tag);
 		}
+
+		/* The attributes after the keyword mark the type from its definition on. */
+		apply_tag_attrs(ctx, record, &tag_attrs, 1, &tag_loc);
 
 		/* Succeeded: the completed type. */
 		return record->type;
@@ -1320,6 +1462,23 @@ parse_struct_or_union(
 	if (record == NULL)
 		return ctx->basic[FE_TY_INT];
 
+	/*
+	 * Attributes mark the tag in a declaration of the form struct [[...]] S ; and in
+	 * a definition, and cannot be written in a mere reference to it.
+	 *
+	 * Procedure referenced: [C23] 6.7.3.4p11 (the attribute specifier sequence
+	 * of struct-or-union attribute-specifier-sequence identifier ; appertains to the
+	 * type), 6.7.3.4 EXAMPLE 1 (void g(struct [[deprecated]] S s) is invalid).
+	 */
+	if (has_semicolon != 0) {
+		apply_tag_attrs(ctx, record, &tag_attrs, 0, &tag_loc);
+	} else if (has_tag_seq != 0) {
+		zc_error(ctx->diag, &tag_loc, "attributes cannot be written in a reference to '%s %s'", kind_name, tag);
+	} else {
+		/* Naming a deprecated type is a use of it. */
+		fe_attr_note_use(ctx, record->attrs, tag, &tag_loc);
+	}
+
 	/* Succeeded: the type the tag names, possibly still incomplete. */
 	return record->type;
 }
@@ -1335,6 +1494,8 @@ parse_member_declarations(
 	struct fe_member entry;
 	struct fe_member *slot;
 	struct fe_attrs trailing;
+	struct fe_attrs member_attrs;
+	struct fe_attr_seq leading;
 	const struct fe_type *base;
 	const struct fe_token *token;
 	struct zc_loc loc;
@@ -1349,6 +1510,7 @@ parse_member_declarations(
 	int at_end;
 	int from_system;
 	int has_attrs;
+	int has_leading;
 	int status;
 	int failed;
 
@@ -1392,6 +1554,19 @@ parse_member_declarations(
 			continue;
 		}
 
+		/* An attribute specifier sequence at the start appertains to each member the declaration declares. */
+		status = fe_attr_parse_sequence(ctx, &leading);
+		if (status != 0) {
+			failed = 1;
+			skip_declaration(ctx);
+			continue;
+		}
+
+		memset(&member_attrs, 0, sizeof(member_attrs));
+		status = fe_attr_apply(ctx, &leading, FE_AP_MEMBER, &member_attrs);
+		if (status != 0)
+			failed = 1;
+
 		/* Reads the specifier-qualifier list; a bad one is skipped to its semicolon. */
 		status = parse_declspec(ctx, &spec, DECL_STORAGE_NONE, 0);
 		if (status != 0) {
@@ -1409,6 +1584,14 @@ parse_member_declarations(
 			loc = token->loc;
 			from_system = token->from_system_header;
 			fe_advance(&ctx->lexer);
+
+			/* The attributes of a member declaration belong to its declarators, which this one lacks (C23 6.7.3.2p9). */
+			has_leading = attr_seq_present(&leading);
+			if (has_leading != 0) {
+				zc_error(ctx->diag, &leading.loc, "attributes at the start of a member declaration need a declarator");
+				failed = 1;
+				continue;
+			}
 
 			/* The struct or union is written right here with no tag, so its members become members of this one. */
 			is_anonymous = 0;
@@ -1452,7 +1635,7 @@ parse_member_declarations(
 
 		/* Reads the declarators of this declaration. */
 		for (;;) {
-			status = parse_member_declarator(ctx, &members, base, spec.alignas);
+			status = parse_member_declarator(ctx, &members, base, spec.alignas, &member_attrs);
 			if (status != 0) {
 				failed = 1;
 				skip_declaration(ctx);
@@ -1523,13 +1706,18 @@ parse_enum(
 {
 	const struct fe_token *token;
 	struct fe_symbol *symbol;
+	struct fe_symbol *constant;
 	struct fe_attrs attrs;
+	struct fe_attrs tag_attrs;
+	struct fe_record *record;
 	struct zc_loc loc;
 	struct zc_loc tag_loc;
 	const struct fe_type *type;
 	const char *tag;
+	unsigned index;
 	int has_brace;
 	int has_spec;
+	int has_tag_seq;
 	int status;
 
 	/* Takes the keyword. */
@@ -1539,6 +1727,11 @@ parse_enum(
 
 	memset(&attrs, 0, sizeof(attrs));
 	status = parse_attributes_if_present(ctx, &attrs);
+	if (status != 0)
+		return ctx->basic[FE_TY_INT];
+
+	memset(&tag_attrs, 0, sizeof(tag_attrs));
+	status = parse_tag_attribute_sequence(ctx, &tag_attrs, &has_tag_seq);
 	if (status != 0)
 		return ctx->basic[FE_TY_INT];
 
@@ -1575,12 +1768,46 @@ parse_enum(
 			return ctx->basic[FE_TY_INT];
 		}
 
+		/* Attributes cannot be written in a mere reference to the tag. */
+		if (has_tag_seq != 0) {
+			zc_error(ctx->diag, &tag_loc, "attributes cannot be written in a reference to 'enum %s'", tag);
+			return symbol->record->type;
+		}
+
+		/* Naming a deprecated enumeration is a use of it. */
+		fe_attr_note_use(ctx, symbol->record->attrs, tag, &tag_loc);
+
 		/* Succeeded: the enumeration type. */
 		return symbol->record->type;
 	}
 
 	/* An enumerator list or an enum type specifier defines or declares the type. */
 	type = parse_enum_definition(ctx, tag, &tag_loc, &loc, has_spec);
+
+	/*
+	 * The attributes after the keyword mark the enumeration, and so the
+	 * constants it declares (C23 6.7.13.5 EXAMPLE: the use of an enumerator
+	 * of a deprecated enumeration is diagnosed).
+	 */
+	if (type->kind == FE_TY_ENUM) {
+		record = type->record;
+		apply_tag_attrs(ctx, record, &tag_attrs, has_brace, &tag_loc);
+
+		if (tag_attrs.deprecated != 0 && has_brace != 0) {
+			/* Each constant the enumeration declared is deprecated as well, with the same message unless it has its own. */
+			for (index = 0;
+			     index < record->member_count;
+			     index++) {
+				constant = fe_scope_lookup_current(ctx, record->members[index].name);
+				if (constant == NULL || constant->kind != FE_SYM_ENUM_CONST)
+					continue;
+
+				constant->attrs.deprecated = 1;
+				if (constant->attrs.deprecated_message == NULL)
+					constant->attrs.deprecated_message = tag_attrs.deprecated_message;
+			}
+		}
+	}
 
 	/* Succeeded: the enumeration type. */
 	return type;
@@ -1892,6 +2119,8 @@ parse_enumerators(
 	struct enum_entry *slot;
 	struct enum_value value;
 	struct enum_value previous;
+	struct fe_attrs enumerator_attrs;
+	struct fe_attr_seq sequence;
 	struct zc_vec entries;
 	struct zc_loc name_loc;
 	struct zc_loc comma_loc;
@@ -1945,6 +2174,22 @@ parse_enumerators(
 		name_loc = token->loc;
 		from_system = token->from_system_header;
 		fe_advance(&ctx->lexer);
+
+		/* An attribute specifier sequence after the constant appertains to it. */
+		memset(&enumerator_attrs, 0, sizeof(enumerator_attrs));
+		status = fe_attr_parse_sequence(ctx, &sequence);
+		if (status != 0) {
+			skip_declaration(ctx);
+			zc_vec_free(&entries);
+			return -1;
+		}
+
+		status = fe_attr_apply(ctx, &sequence, FE_AP_ENUMERATOR, &enumerator_attrs);
+		if (status != 0) {
+			skip_declaration(ctx);
+			zc_vec_free(&entries);
+			return -1;
+		}
 
 		/* An explicit value is a constant expression; one that cannot be evaluated leaves the implicit value. */
 		has_value = 0;
@@ -2044,7 +2289,7 @@ parse_enumerators(
 		bits = enum_value_bits(&value);
 		symbol = NULL;
 		if (old_record == NULL)
-			symbol = declare_enumerator(ctx, name, &name_loc, bits, value.type);
+			symbol = declare_enumerator(ctx, name, &name_loc, bits, value.type, &enumerator_attrs);
 
 		/* Keeps the enumerator until the enumeration is complete. */
 		entry.name = name;
@@ -2539,12 +2784,14 @@ parse_pointers(
 	struct zc_vec derives;
 	struct fe_derive entry;
 	struct fe_derive *slot;
+	struct fe_attr_seq sequence;
 	const struct fe_token *token;
 	enum fe_keyword keyword;
 	unsigned qualifier;
 	unsigned count;
 	int is_star;
 	int is_paren;
+	int at_attr;
 	int status;
 	int failed;
 	int from_system;
@@ -2566,6 +2813,20 @@ parse_pointers(
 
 		/* The qualifiers after a star qualify the pointer itself. */
 		for (;;) {
+			/* An attribute specifier sequence after the star appertains to the pointer type. */
+			at_attr = fe_attr_at_start(ctx);
+			if (at_attr != 0) {
+				status = fe_attr_parse_sequence(ctx, &sequence);
+				if (status != 0) {
+					failed = 1;
+					break;
+				}
+
+				/* A misplaced attribute is reported, and the declarator is still read. */
+				fe_attr_apply(ctx, &sequence, FE_AP_POINTER, NULL);
+				continue;
+			}
+
 			token = fe_peek(&ctx->lexer, 0);
 			if (token->kind != FE_T_KEYWORD)
 				break;
@@ -2637,9 +2898,13 @@ parse_suffixes(
 	struct zc_vec derives;
 	struct fe_derive entry;
 	struct fe_derive *slot;
+	const struct fe_derive *last;
+	struct fe_attr_seq sequence;
 	const struct fe_token *token;
+	enum fe_attr_place place;
 	unsigned count;
 	int is_close;
+	int at_attr;
 	int status;
 	int failed;
 
@@ -2648,6 +2913,41 @@ parse_suffixes(
 
 	/* Reads suffixes left to right until a token that is not one. */
 	for (;;) {
+		/*
+		 * An attribute specifier sequence after the identifier appertains to the
+		 * entity, after an array declarator to the array type, and after a
+		 * function declarator to the function type.
+		 *
+		 * Procedure referenced: [C23] 6.7.7.1 (attributes after the
+		 * identifier), 6.7.7.3p3 (after an array declarator), 6.7.7.4p3
+		 * (after a function declarator).
+		 */
+		at_attr = fe_attr_at_start(ctx);
+		if (at_attr != 0) {
+			status = fe_attr_parse_sequence(ctx, &sequence);
+			if (status != 0) {
+				failed = 1;
+				break;
+			}
+
+			place = FE_AP_DECLARATOR;
+			if (derives.count != 0) {
+				last = zc_vec_at(&derives, derives.count - 1);
+				if (last->kind == FE_DERIVE_ARRAY)
+					place = FE_AP_ARRAY;
+				else
+					place = FE_AP_FUNCTION_TYPE;
+			}
+
+			/* A misplaced attribute is reported, and the declarator is still read. */
+			if (place == FE_AP_DECLARATOR)
+				fe_attr_apply(ctx, &sequence, place, &declarator->attrs);
+			else
+				fe_attr_apply(ctx, &sequence, place, NULL);
+
+			continue;
+		}
+
 		token = fe_peek(&ctx->lexer, 0);
 		if (token->kind != FE_T_PUNCT)
 			break;
@@ -2756,6 +3056,8 @@ parse_parameter_list(
 	struct fe_param *param_slot;
 	struct fe_symbol **symbol_slot;
 	struct fe_symbol *symbol;
+	struct fe_attrs param_attrs;
+	struct fe_attr_seq leading;
 	const struct fe_type *base;
 	const struct fe_type *type;
 	const struct fe_token *token;
@@ -2843,6 +3145,19 @@ parse_parameter_list(
 			break;
 		}
 
+		/* An attribute specifier sequence at the start appertains to the parameter. */
+		status = fe_attr_parse_sequence(ctx, &leading);
+		if (status != 0) {
+			failed = 1;
+			skip_to_close_paren(ctx);
+			break;
+		}
+
+		memset(&param_attrs, 0, sizeof(param_attrs));
+		status = fe_attr_apply(ctx, &leading, FE_AP_PARAMETER, &param_attrs);
+		if (status != 0)
+			failed = 1;
+
 		/* Reads the specifiers and the declarator of one parameter. */
 		status = parse_declspec(ctx, &spec, DECL_STORAGE_REGISTER, 1);
 		if (status != 0) {
@@ -2875,6 +3190,11 @@ parse_parameter_list(
 		type = apply_parameter_forms(ctx, declarator, type);
 		loc = declarator->loc;
 
+		/* The attributes after the parameter's name are those of the parameter; nodiscard and noreturn are for functions only. */
+		reject_function_attrs(ctx, &declarator->attrs, &loc);
+		clear_function_attrs(&declarator->attrs);
+		merge_attrs(&param_attrs, &declarator->attrs);
+
 		/* A [*] in a parameter is remembered, since a definition cannot have one. */
 		if (derive->has_star_parameter == 0) {
 			has_star = declarator_find_star(declarator, &star_loc);
@@ -2905,6 +3225,7 @@ parse_parameter_list(
 				symbol->storage = spec.storage;
 				symbol->is_param = 1;
 				symbol->defined = 1;
+				symbol->attrs = param_attrs;
 			}
 		}
 
@@ -3650,6 +3971,12 @@ declare(
 		is_function = 1;
 	}
 
+	/* nodiscard and noreturn apply to a function and to nothing else (C23 6.7.13.3p1, 6.7.13.7p2). */
+	if (kind != FE_SYM_FUNCTION) {
+		reject_function_attrs(ctx, &spec->attrs, &loc);
+		reject_function_attrs(ctx, &declarator->attrs, &loc);
+	}
+
 	/* Storage classes that mean nothing for the kind of declaration are refused. */
 	if (at_file_scope != 0 &&
 	    (storage == FE_SC_AUTO ||
@@ -3744,6 +4071,7 @@ declare(
 		symbol->storage = FE_SC_TYPEDEF;
 		symbol->attrs = spec->attrs;
 		merge_attrs(&symbol->attrs, &declarator->attrs);
+		clear_function_attrs(&symbol->attrs);
 
 		/* The sizes of a variably modified typedef are those of this declaration, and its scope begins here. */
 		if (is_vm != 0) {
@@ -3793,6 +4121,9 @@ declare(
 	symbol->alignas = spec->alignas;
 	symbol->attrs = spec->attrs;
 	merge_attrs(&symbol->attrs, &declarator->attrs);
+	if (kind != FE_SYM_FUNCTION)
+		clear_function_attrs(&symbol->attrs);
+
 	if (symbol->attrs.noreturn != 0)
 		symbol->is_noreturn = 1;
 
@@ -3825,6 +4156,21 @@ declare(
 				zc_error(ctx->diag, &loc, "'%s' is declared both with and without '_Thread_local'", name);
 				zc_note(ctx->diag, &entity->loc, "previous declaration of '%s' was here", name);
 			}
+
+			/*
+			 * The first declaration of a function has to say noreturn when any later one does.
+			 *
+			 * Procedure referenced: [C23] 6.7.13.7p3 (the first declaration of a
+			 * function shall specify the noreturn attribute if any declaration does);
+			 * only the standard attribute counts, so a GNU attribute or the
+			 * _Noreturn specifier in the first declaration does not satisfy it.
+			 */
+			if (symbol->attrs.std_noreturn != 0 && entity->attrs.std_noreturn == 0 && is_function != 0)
+				zc_warning(ctx->diag, &loc, "the first declaration of '%s' does not have the 'noreturn' attribute", name);
+
+			/* The marks of the standard attributes add up over the declarations: an entity is marked after the first declaration that marks it. */
+			merge_marks(&entity->attrs, &symbol->attrs);
+			merge_marks(&symbol->attrs, &entity->attrs);
 
 			/* The attributes of this declaration belong to the entity the whole unit shares, which is what the module's symbol is made from. */
 			fe_builtin_apply_symbol_attrs(ctx, entity, &symbol->attrs);
@@ -5187,11 +5533,14 @@ parse_member_declarator(
 	struct fe_ctx *ctx,
 	struct zc_vec *members,
 	const struct fe_type *base,
-	unsigned requested_align)
+	unsigned requested_align,
+	const struct fe_attrs *member_attrs)
 {
 	struct fe_declarator *declarator;
 	struct fe_member entry;
 	struct fe_member *slot;
+	struct fe_attrs combined;
+	struct fe_attrs *kept;
 	struct fe_expr *width_expr;
 	const struct fe_type *type;
 	const struct fe_token *token;
@@ -5225,6 +5574,19 @@ parse_member_declarator(
 		entry.name = declarator->name;
 		entry.forced_align = declarator->attrs.aligned;
 		loc = declarator->loc;
+
+		/* The attributes written after the member's name are kept with those of its declaration; nodiscard and noreturn are for functions only. */
+		reject_function_attrs(ctx, &declarator->attrs, &loc);
+		clear_function_attrs(&declarator->attrs);
+
+		combined = *member_attrs;
+		merge_marks(&combined, &declarator->attrs);
+		if (combined.maybe_unused != 0 || combined.deprecated != 0) {
+			kept = zc_arena_alloc(&ctx->arena, sizeof(*kept), 8);
+			memset(kept, 0, sizeof(*kept));
+			merge_marks(kept, &combined);
+			entry.attrs = kept;
+		}
 
 		/* A member is not an ordinary identifier, so it cannot have a variably modified type (C99 6.7.5.2p2). */
 		is_vm = fe_type_is_variably_modified(type);
@@ -5511,7 +5873,8 @@ declare_enumerator(
 	const char *name,
 	const struct zc_loc *loc,
 	uint64_t value,
-	const struct fe_type *type)
+	const struct fe_type *type,
+	const struct fe_attrs *attrs)
 {
 	struct fe_symbol *existing;
 	struct fe_symbol *symbol;
@@ -5528,6 +5891,7 @@ declare_enumerator(
 	symbol->type = type;
 	symbol->enum_value = value;
 	symbol->defined = 1;
+	symbol->attrs = *attrs;
 
 	/* Succeeded: the constant is declared. */
 	return symbol;
@@ -5900,6 +6264,229 @@ merge_attrs(
 	/* A noreturn function stays noreturn. */
 	if (from->noreturn != 0)
 		into->noreturn = 1;
+
+	/* The standard noreturn attribute is told apart for the rule of the first declaration. */
+	if (from->std_noreturn != 0)
+		into->std_noreturn = 1;
+
+	/* The marks of the standard attributes add up. */
+	merge_marks(into, from);
+}
+
+/*
+ * Adds the marks of the standard attributes deprecated, maybe_unused and
+ * nodiscard of from to into, keeping a message that is there already.
+ */
+static void
+merge_marks(
+	struct fe_attrs *into,
+	const struct fe_attrs *from)
+{
+	/* A name deprecated by any declaration is deprecated, with the first message given. */
+	if (from->deprecated != 0) {
+		into->deprecated = 1;
+		if (into->deprecated_message == NULL)
+			into->deprecated_message = from->deprecated_message;
+	}
+
+	/* A name marked possibly unused by any declaration is. */
+	if (from->maybe_unused != 0)
+		into->maybe_unused = 1;
+
+	/* A function marked nodiscard by any declaration is. */
+	if (from->nodiscard != 0) {
+		into->nodiscard = 1;
+		if (into->nodiscard_message == NULL)
+			into->nodiscard_message = from->nodiscard_message;
+	}
+}
+
+/* Tells whether an attribute specifier sequence was read: a sequence of [[]] has no attribute and is present. */
+static int
+attr_seq_present(
+	const struct fe_attr_seq *seq)
+{
+	/* The position of the first [[ is set only for a sequence that was read. */
+	if (seq->loc.line == 0)
+		return 0;
+
+	/* Succeeded: a sequence was read. */
+	return 1;
+}
+
+/*
+ * Reports nodiscard and the standard noreturn on something that is not a
+ * function.
+ *
+ * Procedure referenced: [C23] 6.7.13.3p1 (nodiscard applies to a function or
+ * the definition of a tag), 6.7.13.7p2 (noreturn applies to a function).
+ */
+static void
+reject_function_attrs(
+	struct fe_ctx *ctx,
+	const struct fe_attrs *attrs,
+	const struct zc_loc *loc)
+{
+	/* nodiscard is for functions and tag definitions. */
+	if (attrs->nodiscard != 0)
+		zc_error(ctx->diag, loc, "'nodiscard' attribute cannot be applied here: it is for functions and the definitions of tags");
+
+	/* The standard noreturn is for functions. */
+	if (attrs->std_noreturn != 0)
+		zc_error(ctx->diag, loc, "'noreturn' attribute cannot be applied here: it is for functions");
+}
+
+/*
+ * Takes out the attributes that only a function can have, after they were
+ * reported on something that is not one, so the entity is still declared.
+ */
+static void
+clear_function_attrs(
+	struct fe_attrs *attrs)
+{
+	/* The marks that are for functions only. */
+	attrs->nodiscard = 0;
+	attrs->nodiscard_message = NULL;
+	attrs->std_noreturn = 0;
+	attrs->noreturn = 0;
+}
+
+/*
+ * Reads the attribute declaration that follows its sequence: the semicolon.
+ *
+ * A fallthrough declaration is noted for the check of the block item that
+ * follows it; it has to be inside a switch.
+ *
+ * Procedure referenced: [C23] 6.7p1 (attribute-declaration), 6.7.13.6p1 (a
+ * fallthrough declaration may only appear within an enclosing switch
+ * statement).
+ */
+static int
+parse_attribute_declaration(
+	struct fe_ctx *ctx,
+	const struct fe_attr_seq *seq)
+{
+	const struct fe_attr *attr;
+	unsigned index;
+	int failed;
+	int status;
+
+	failed = 0;
+
+	/* Checks that each attribute may stand in an attribute declaration. */
+	status = fe_attr_apply(ctx, seq, FE_AP_ATTRIBUTE_DECLARATION, NULL);
+	if (status != 0)
+		failed = 1;
+
+	/* Notes each fallthrough declaration, which the next block item has to answer. */
+	for (index = 0;
+	     index < seq->count;
+	     index++) {
+		attr = &seq->attrs[index];
+		if (attr->kind != FE_ATTR_FALLTHROUGH)
+			continue;
+
+		if (ctx->function == NULL || ctx->function->switch_stack.count == 0) {
+			zc_error(ctx->diag, &attr->loc, "fallthrough declaration outside a switch");
+			failed = 1;
+			continue;
+		}
+
+		ctx->function->fallthrough_pending = 1;
+		ctx->function->fallthrough_loc = attr->loc;
+	}
+
+	/* Takes the semicolon that ends the declaration. */
+	fe_advance(&ctx->lexer);
+
+	/* Reports whether an attribute was misplaced. */
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the attribute declaration is read. */
+	return 0;
+}
+
+/*
+ * Reads the attribute specifier sequence after struct, union or enum into tag_attrs: 0, or -1.
+ *
+ * *present says whether a sequence was written, even an empty one.
+ */
+static int
+parse_tag_attribute_sequence(
+	struct fe_ctx *ctx,
+	struct fe_attrs *tag_attrs,
+	int *present)
+{
+	struct fe_attr_seq sequence;
+	int status;
+
+	/* Reads the sequence, if there is one. */
+	status = fe_attr_parse_sequence(ctx, &sequence);
+	if (status != 0)
+		return -1;
+
+	*present = attr_seq_present(&sequence);
+
+	/* The attributes appertain to the tag; a misplaced one is reported and the tag is still read. */
+	fe_attr_apply(ctx, &sequence, FE_AP_TAG, tag_attrs);
+
+	/* Succeeded: the sequence is read and recorded. */
+	return 0;
+}
+
+/*
+ * Records the standard attributes of a tag in its record.
+ *
+ * nodiscard stands only on the definition of a tag (C23 6.7.13.3p1); the
+ * other marks may also be written on a declaration with no list, and a later
+ * declaration adds to the earlier ones.
+ */
+static void
+apply_tag_attrs(
+	struct fe_ctx *ctx,
+	struct fe_record *record,
+	const struct fe_attrs *tag_attrs,
+	int is_definition,
+	const struct zc_loc *loc)
+{
+	int marked;
+
+	/* A tag without attributes has nothing to record. */
+	marked = has_marks(tag_attrs);
+	if (marked == 0)
+		return;
+
+	/* nodiscard needs the definition of the type. */
+	if (tag_attrs->nodiscard != 0 && is_definition == 0)
+		zc_error(ctx->diag, loc, "'nodiscard' attribute cannot be applied here: it is for the definition of a tag");
+
+	/* The record keeps the marks for every later mention of the tag. */
+	if (record->attrs == NULL) {
+		record->attrs = zc_arena_alloc(&ctx->arena, sizeof(*record->attrs), 8);
+		memset(record->attrs, 0, sizeof(*record->attrs));
+	}
+
+	merge_marks(record->attrs, tag_attrs);
+}
+
+/* Tells whether any standard attribute mark is set: 1 or 0. */
+static int
+has_marks(
+	const struct fe_attrs *attrs)
+{
+	/* Any of the three marks counts. */
+	if (attrs->deprecated != 0)
+		return 1;
+
+	if (attrs->nodiscard != 0)
+		return 1;
+
+	if (attrs->maybe_unused != 0)
+		return 1;
+
+	/* No mark. */
+	return 0;
 }
 
 /* Reads attribute lists into attrs when the current token starts one: 0, or -1. */

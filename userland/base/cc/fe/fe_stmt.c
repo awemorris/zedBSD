@@ -63,7 +63,7 @@ static struct fe_stmt *parse_while(struct fe_ctx *ctx);
 static struct fe_stmt *parse_do(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for(struct fe_ctx *ctx);
 static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
-static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int is_block_item);
+static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int is_block_item, const struct fe_attr_seq *label_attrs);
 static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int is_block_item);
 static int label_follows(struct fe_ctx *ctx);
 static int for_symbol_is_allowed(const struct fe_symbol *symbol);
@@ -74,7 +74,9 @@ static int check_case_duplicates(struct fe_ctx *ctx, struct fe_switch_info *info
 static void skip_statement(struct fe_ctx *ctx);
 static void dump_stmt(const struct fe_stmt *stmt, unsigned depth, struct zc_buf *out);
 static int parse_block_item_c99(struct fe_ctx *ctx, struct zc_vec *items, struct zc_vec *locals);
-static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt);
+static struct fe_stmt *parse_for_declaration(struct fe_ctx *ctx, struct fe_stmt *stmt, const struct fe_attr_seq *leading);
+static void resolve_fallthrough(struct fe_ctx *ctx);
+static void end_fallthrough_scope(struct fe_ctx *ctx);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
 static struct fe_stmt *null_statement(struct fe_ctx *ctx, const struct zc_loc *loc);
@@ -105,10 +107,14 @@ fe_parse_statement(
 	struct fe_ctx *ctx)
 {
 	struct fe_stmt *stmt;
+	struct fe_attr_seq leading;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	enum fe_keyword keyword;
 	int is_colon;
+	int is_label;
+	int at_attr;
+	int status;
 
 	/* A statement is only read inside the body of a function. */
 	if (ctx->function == NULL)
@@ -124,6 +130,39 @@ fe_parse_statement(
 		stmt = null_statement(ctx, &loc);
 		return stmt;
 	}
+
+	/* An attribute specifier sequence at the start appertains to the statement, or to the label that starts it. */
+	at_attr = fe_attr_at_start(ctx);
+	if (at_attr != 0) {
+		status = fe_attr_parse_sequence(ctx, &leading);
+		if (status != 0) {
+			skip_statement(ctx);
+			stmt = null_statement(ctx, &loc);
+			return stmt;
+		}
+
+		/* A fallthrough declaration needs a case or default label next. */
+		resolve_fallthrough(ctx);
+
+		is_label = label_follows(ctx);
+		if (is_label != 0) {
+			stmt = parse_labeled(ctx, 0, &leading);
+			return stmt;
+		}
+
+		status = fe_attr_apply(ctx, &leading, FE_AP_STATEMENT, NULL);
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		if (status != 0) {
+			skip_statement(ctx);
+			stmt = null_statement(ctx, &loc);
+			return stmt;
+		}
+	} else {
+		resolve_fallthrough(ctx);
+	}
+
+	token = fe_peek(&ctx->lexer, 0);
 
 	/* A brace opens a compound statement, a semicolon alone is the null statement. */
 	if (token->kind == FE_T_PUNCT) {
@@ -167,7 +206,7 @@ fe_parse_statement(
 			return stmt;
 		case FE_KW_CASE:
 		case FE_KW_DEFAULT:
-			stmt = parse_labeled(ctx, 0);
+			stmt = parse_labeled(ctx, 0, NULL);
 			return stmt;
 		default:
 			break;
@@ -178,7 +217,7 @@ fe_parse_statement(
 	if (token->kind == FE_T_IDENT) {
 		is_colon = token_is_punct(ctx, 1, FE_P_COLON);
 		if (is_colon != 0) {
-			stmt = parse_labeled(ctx, 0);
+			stmt = parse_labeled(ctx, 0, NULL);
 			return stmt;
 		}
 	}
@@ -460,6 +499,8 @@ parse_if(
 	struct fe_expr *condition;
 	const struct fe_token *token;
 	struct zc_loc loc;
+	struct zc_loc saved_loc;
+	int saved_pending;
 	int has_else;
 
 	token = fe_peek(&ctx->lexer, 0);
@@ -476,8 +517,23 @@ parse_if(
 
 	/* An else attaches to this if. */
 	has_else = fe_accept_keyword(&ctx->lexer, FE_KW_ELSE);
-	if (has_else != 0)
+	if (has_else != 0) {
+		/*
+		 * A fallthrough declaration that ends the guarded statement is followed in
+		 * execution by what follows the whole if statement, not by the else part, so
+		 * the else part is read without it and it is put back after.
+		 */
+		saved_pending = ctx->function->fallthrough_pending;
+		saved_loc = ctx->function->fallthrough_loc;
+		ctx->function->fallthrough_pending = 0;
+
 		stmt->else_body = fe_parse_statement(ctx);
+
+		if (saved_pending != 0 && ctx->function->fallthrough_pending == 0) {
+			ctx->function->fallthrough_pending = 1;
+			ctx->function->fallthrough_loc = saved_loc;
+		}
+	}
 
 	/* Succeeded: the if statement. */
 	return stmt;
@@ -539,6 +595,9 @@ parse_switch(
 	stmt->body = fe_parse_statement(ctx);
 	function->breakable_depth--;
 	zc_vec_truncate(&function->switch_stack, function->switch_stack.count - 1);
+
+	/* A fallthrough declaration cannot reach out of the body of its switch. */
+	end_fallthrough_scope(ctx);
 
 	/* No value may be used by two cases. */
 	check_case_duplicates(ctx, info);
@@ -635,6 +694,7 @@ parse_for(
 {
 	struct fe_stmt *stmt;
 	struct fe_expr *expr;
+	struct fe_attr_seq leading;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned long errors_before;
@@ -642,6 +702,7 @@ parse_for(
 	int is_semicolon;
 	int is_close;
 	int is_declaration;
+	int at_attr;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -657,12 +718,26 @@ parse_for(
 		return stmt;
 	}
 
+	/* A declaration in the first part may start with an attribute specifier sequence. */
+	at_attr = fe_attr_at_start(ctx);
+	if (at_attr != 0) {
+		status = fe_attr_parse_sequence(ctx, &leading);
+		if (status != 0) {
+			skip_for_header(ctx);
+			stmt->body = parse_loop_body(ctx);
+			return stmt;
+		}
+
+		stmt = parse_for_declaration(ctx, stmt, &leading);
+		return stmt;
+	}
+
 	/* A declaration in the first part belongs to the later standards. */
 	is_declaration = fe_is_declaration_start(ctx);
 	if (is_declaration != 0) {
 		if (ctx->options->standard != FE_STD_C89) {
 			/* The later standards read the whole statement, the body included, inside the scope of the declaration. */
-			stmt = parse_for_declaration(ctx, stmt);
+			stmt = parse_for_declaration(ctx, stmt, NULL);
 			return stmt;
 		}
 
@@ -786,7 +861,8 @@ parse_jump(
 static struct fe_stmt *
 parse_labeled(
 	struct fe_ctx *ctx,
-	int is_block_item)
+	int is_block_item,
+	const struct fe_attr_seq *label_attrs)
 {
 	struct fe_stmt *stmt;
 	struct fe_expr *expr;
@@ -815,6 +891,9 @@ parse_labeled(
 		fe_advance(&ctx->lexer);
 
 		label = fe_label_lookup(ctx, name, &loc);
+		if (label_attrs != NULL)
+			fe_attr_apply(ctx, label_attrs, FE_AP_LABEL, &label->attrs);
+
 		if (label->label_defined != 0)
 			zc_error(ctx->diag, &loc, "label '%s' is defined twice", name);
 
@@ -825,6 +904,10 @@ parse_labeled(
 		stmt->body = parse_label_body(ctx, is_block_item);
 		return stmt;
 	}
+
+	/* Attributes of a case or default label have no entity to keep their effect. */
+	if (label_attrs != NULL)
+		fe_attr_apply(ctx, label_attrs, FE_AP_LABEL, NULL);
 
 	/* A case or default names a value of the innermost switch. */
 	is_default = 0;
@@ -936,16 +1019,18 @@ parse_label_body(
 	int starts_declaration;
 	int is_close;
 	int is_label;
+	int is_attribute;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 
-	/* In a C23 block the label labels a null statement when a declaration, a label or the end of the block follows. */
+	/* In a C23 block the label labels a null statement when a declaration, an attribute specifier sequence, a label or the end of the block follows. */
 	if (is_block_item != 0 && ctx->options->standard >= FE_STD_C23) {
 		is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
 		is_label = label_follows(ctx);
 		starts_declaration = fe_is_declaration_start(ctx);
-		if (is_close != 0 || is_label != 0 || starts_declaration != 0) {
+		is_attribute = fe_attr_at_start(ctx);
+		if (is_close != 0 || is_label != 0 || starts_declaration != 0 || is_attribute != 0) {
 			body = null_statement(ctx, &loc);
 			return body;
 		}
@@ -1006,6 +1091,10 @@ parse_expression_statement(
 	/* The statement ends with a semicolon, and its expression is a full expression. */
 	fe_expect_punct(&ctx->lexer, FE_P_SEMICOLON, "the expression");
 	stmt->expr = full_expression(ctx, expr);
+
+	/* The value of the expression is discarded. */
+	if (ctx->options->syntax_only == 0 && ctx->diag->error_count == errors_before)
+		fe_sema_check_discard(ctx, stmt->expr);
 
 	/* Succeeded: the expression statement. */
 	return stmt;
@@ -1312,6 +1401,8 @@ parse_block_item_c99(
 	struct fe_stmt *item;
 	struct fe_stmt *decl_stmt;
 	struct fe_local_decl *local;
+	struct fe_attr_seq leading;
+	const struct fe_attr_seq *leading_ptr;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned long errors_before;
@@ -1320,10 +1411,33 @@ parse_block_item_c99(
 	unsigned index;
 	int starts_declaration;
 	int is_label;
+	int is_semicolon;
+	int at_attr;
+	int status;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
 	errors_before = ctx->diag->error_count;
+
+	/*
+	 * A block item may start with an attribute specifier sequence, which belongs to
+	 * a label, a declaration, an attribute declaration (when only a semicolon
+	 * follows) or the statement that comes next; what follows tells which.
+	 */
+	leading_ptr = NULL;
+	at_attr = fe_attr_at_start(ctx);
+	if (at_attr != 0) {
+		status = fe_attr_parse_sequence(ctx, &leading);
+		if (status != 0) {
+			skip_statement(ctx);
+			return -1;
+		}
+
+		leading_ptr = &leading;
+	}
+
+	/* A fallthrough declaration needs a case or default label next. */
+	resolve_fallthrough(ctx);
 
 	/* A C23 label is a block item of its own, so it is read here and leaves what follows to the next item. */
 	is_label = 0;
@@ -1331,7 +1445,7 @@ parse_block_item_c99(
 		is_label = label_follows(ctx);
 
 	if (is_label != 0) {
-		item = parse_labeled(ctx, 1);
+		item = parse_labeled(ctx, 1, leading_ptr);
 		*(struct fe_stmt **)zc_vec_push(items) = item;
 		if (ctx->diag->error_count != errors_before)
 			return -1;
@@ -1341,9 +1455,13 @@ parse_block_item_c99(
 
 	/* A declaration is read by the declaration parser; a statement by the statement parser. */
 	starts_declaration = fe_is_declaration_start(ctx);
-	if (starts_declaration != 0) {
+	is_semicolon = 0;
+	if (leading_ptr != NULL)
+		is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+
+	if (starts_declaration != 0 || is_semicolon != 0) {
 		before = (unsigned)locals->count;
-		fe_parse_block_declaration(ctx, locals);
+		fe_parse_block_declaration_after_attrs(ctx, locals, leading_ptr);
 		added = (unsigned)locals->count - before;
 
 		/* The objects the declaration made become one declaration item. */
@@ -1359,6 +1477,15 @@ parse_block_item_c99(
 			*(struct fe_stmt **)zc_vec_push(items) = decl_stmt;
 		}
 	} else {
+		/* The attributes of a statement are checked before it is read. */
+		if (leading_ptr != NULL) {
+			status = fe_attr_apply(ctx, leading_ptr, FE_AP_STATEMENT, NULL);
+			if (status != 0) {
+				skip_statement(ctx);
+				return -1;
+			}
+		}
+
 		item = fe_parse_statement(ctx);
 		*(struct fe_stmt **)zc_vec_push(items) = item;
 	}
@@ -1452,7 +1579,8 @@ check_for_declaration(
 static struct fe_stmt *
 parse_for_declaration(
 	struct fe_ctx *ctx,
-	struct fe_stmt *stmt)
+	struct fe_stmt *stmt,
+	const struct fe_attr_seq *leading)
 {
 	struct fe_stmt *decl_stmt;
 	struct fe_expr *expr;
@@ -1479,7 +1607,7 @@ parse_for_declaration(
 	zc_vec_init(&locals, sizeof(struct fe_local_decl));
 
 	/* The declaration takes its own semicolon. */
-	fe_parse_block_declaration(ctx, &locals);
+	fe_parse_block_declaration_after_attrs(ctx, &locals, leading);
 	count = (unsigned)locals.count;
 
 	/* A mistake the declaration already reported is not reported again. */
@@ -1667,8 +1795,57 @@ parse_loop_body(
 	ctx->function->breakable_depth--;
 	ctx->function->loop_depth--;
 
+	/* A fallthrough declaration at the end of the body has no label after it in the same execution of the body. */
+	end_fallthrough_scope(ctx);
+
 	/* Succeeded: the body. */
 	return body;
+}
+
+/*
+ * Checks that a pending fallthrough declaration is followed by a case or
+ * default label, and ends the pending state.
+ *
+ * Procedure referenced: [C23] 6.7.13.6p1 (the next block item in the
+ * execution order shall be, or shall be followed by, a case or default
+ * label of the innermost switch).
+ */
+static void
+resolve_fallthrough(
+	struct fe_ctx *ctx)
+{
+	const struct fe_token *token;
+	int is_label;
+
+	/* Nothing is pending. */
+	if (ctx->function->fallthrough_pending == 0)
+		return;
+
+	/* A case or default label is what the declaration is for. */
+	token = fe_peek(&ctx->lexer, 0);
+	is_label = 0;
+	if (token->kind == FE_T_KEYWORD && (token->keyword == FE_KW_CASE || token->keyword == FE_KW_DEFAULT))
+		is_label = 1;
+
+	if (is_label == 0)
+		zc_error(ctx->diag, &ctx->function->fallthrough_loc, "a fallthrough declaration has to be followed by a case or default label");
+
+	ctx->function->fallthrough_pending = 0;
+}
+
+/*
+ * Ends the pending state at the end of a switch body or a loop body, where a
+ * fallthrough declaration has no label after it.
+ */
+static void
+end_fallthrough_scope(
+	struct fe_ctx *ctx)
+{
+	/* A declaration still pending is not followed by a label. */
+	if (ctx->function->fallthrough_pending != 0) {
+		zc_error(ctx->diag, &ctx->function->fallthrough_loc, "a fallthrough declaration has to be followed by a case or default label");
+		ctx->function->fallthrough_pending = 0;
+	}
 }
 
 /*
