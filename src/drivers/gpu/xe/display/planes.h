@@ -182,9 +182,10 @@
  * the blocks [ddb_start, ddb_end) the universal planes share, the pipe's
  * share of the display buffer less the cursor's fixed part; scalers_free:
  * bit i set when scaler i is off and the plan may take it; cdclk_khz: the
- * CD clock running at the commit (0: not checked); ipc: nonzero when isochronous priority
- * control is on, so the transition watermarks are computed (zero leaves
- * them off).
+ * highest CD clock the plan may count on (drv_xe_native_cdclk_ceiling(): the
+ * table's highest while the clock can be raised, else the one running; 0: not
+ * checked); ipc: nonzero when isochronous priority control is on, so the
+ * transition watermarks are computed (zero leaves them off).
  *
  * Owned by the caller, read only.
  */
@@ -274,8 +275,11 @@ struct xe_planes_video {
  * the surfaces used, in the order of their plane numbers; for each, the
  * surface, its watermarks (levels the part cannot hold turned off), its
  * relative data rate and its part [ddb_start, ddb_end) of the display
- * buffer; level: the highest watermark level every plane's part holds.
- * Entries from count on are zero.
+ * buffer; level: the highest watermark level every plane's part holds;
+ * min_cdclk_khz: the lowest CD clock the surfaces need at two pixels a clock,
+ * the largest half pixel rate (drv_xe_planes_pixel_rate() halved, rounded up)
+ * of them (the desktop's included), filled whether or not the pipe gives a
+ * clock.  Entries from count on are zero.
  *
  * Owned by the caller; a value.
  */
@@ -292,6 +296,7 @@ struct xe_plane_arrangement {
 	uint32_t ddb_start[XE_PLANES_MAX];
 	uint32_t ddb_end[XE_PLANES_MAX];
 	unsigned level;
+	uint32_t min_cdclk_khz;
 };
 
 /*
@@ -314,9 +319,10 @@ struct xe_plane_arrangement {
  *     1, the desktop on 2, the Y half on XE_PLANES_Y_FIRST; OVER the desktop
  *     on 1, the CbCr half on 2, the Y half on XE_PLANES_Y_FIRST.
  *  3. The scaler: drv_xe_planes_scaler_pick() for the picture.
- *  4. The CD clock: when pipe->cdclk_khz is not 0, each surface's
- *     drv_xe_planes_pixel_rate() must be at most twice it (two pixels a
- *     clock).
+ *  4. The CD clock: min_cdclk_khz is the largest of the surfaces'
+ *     drv_xe_planes_pixel_rate() halved and rounded up; when
+ *     pipe->cdclk_khz is not 0, each surface's drv_xe_planes_pixel_rate()
+ *     must be at most twice it (two pixels a clock).
  *  5. The watermarks: drv_xe_planes_wm() of each surface.
  *  6. The display buffer: drv_xe_planes_ddb() over the surfaces in the
  *     order of their plane numbers.

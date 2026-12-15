@@ -670,6 +670,14 @@ struct xe_device {
 	struct spinlock interrupt_lock;
 	unsigned interrupts_on;
 
+	/*
+	 * The display gate: one AUX message, one GMBUS transfer or one CD
+	 * clock change at a time, whichever view of the display engine runs it
+	 * (power-well.h's gate).  No other mutex is taken under it; a display
+	 * engine's spinlock, the log and sleeps of the transfer's waits are.
+	 */
+	struct mutex display_gate;
+
 	/* The device's one message interrupt, the handler's cookie, and what is held of them. */
 	struct drv_pci_irq irq;
 	unsigned irq_count;

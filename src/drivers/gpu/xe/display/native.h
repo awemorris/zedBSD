@@ -680,6 +680,76 @@ drv_xe_native_planes_pipe(
 	struct xe_planes_pipe *pipe);
 
 /*
+ * ==== The CD clock (overlay.c and outputs.c call these) ====
+ *
+ * The native display keeps the CD clock's state (cdclk.h) from its start:
+ * the clock the firmware left (the base, below which no change goes) and
+ * whether changes are allowed.  The overlay raises the clock before it
+ * writes planes that need more, and lets it settle back to the base once
+ * no plane reads a shrunk picture; nothing else changes it.  A change is
+ * made under the device's display gate (xe.h), so no AUX or GMBUS transfer
+ * runs while the clock moves, and the pipe is watched for an underrun
+ * after it.  The caller of the ceiling, the raise, the raised test and
+ * the settle holds the display's lease mutex and the overlay's lock (the
+ * stop calls them itself); the floor needs no lock.
+ */
+
+/*
+ * Reports the highest CD clock (kHz) a plan may count on: the table's
+ * highest while changes are allowed and no rise failed, else the clock
+ * running now; 0 without the native display or when the clock could not
+ * be read (the plan then checks nothing).
+ */
+uint32_t
+drv_xe_native_cdclk_ceiling(
+	struct xe_device *device);
+
+/*
+ * Raises the CD clock to the lowest clock of the table that is at least
+ * both the base and need_khz (the planes' need at two pixels a clock).
+ * Writes nothing and returns 0 when the clock could not be read (the
+ * ceiling is 0: nothing is checked) or already runs at need_khz or above.
+ * Returns 0; ENOSPC when the native display failed, no clock of the table
+ * is that high, or changes are not allowed or rises were stopped; or the
+ * change's error (cdclk.h: EINVAL, ETIMEDOUT), after which the clock is
+ * what the registers say and is not raised again this boot.  Logs a change
+ * and a failure.
+ */
+int
+drv_xe_native_cdclk_raise(
+	struct xe_device *device,
+	uint32_t need_khz);
+
+/*
+ * Reports nonzero while the CD clock runs above the base and can be
+ * lowered to it (changes allowed, the native display not failed).
+ */
+int
+drv_xe_native_cdclk_raised(
+	const struct xe_device *device);
+
+/*
+ * Lowers the CD clock to the base.  Call only when no plane reads a
+ * picture that needs more (the overlay's planes are off, or hidden and
+ * latched).  Does nothing when the clock is not raised, changes are not
+ * allowed or the native display failed.  A failure is logged and leaves
+ * the clock where the registers say (the cost is power only).
+ */
+void
+drv_xe_native_cdclk_settle(
+	struct xe_device *device);
+
+/*
+ * Reports the CD clock (kHz) the external outputs' modes are limited by,
+ * decided once at the start: the base when changes are allowed (the clock
+ * never runs below it), else the clock read then; 0 without the native
+ * display.  Needs no lock.
+ */
+uint32_t
+drv_xe_native_cdclk_floor(
+	struct xe_device *device);
+
+/*
  * The desktop's frame of a commit, made ready for the desktop's plane
  * without arming it: the surface's GGTT address, the stride in bytes, the
  * pixel format (GPU_PIXEL_BGRA8888 or _RGBA8888) and whether it is Tile4.
