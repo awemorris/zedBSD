@@ -740,6 +740,7 @@ VkResult keiui_present_open(struct keiui_present *present, struct kl_window *win
 VkResult keiui_present_resize(struct keiui_present *present, uint32_t width, uint32_t height);
 VkResult keiui_present_frame(struct keiui_present *present, const uint32_t *pixels, size_t stride, const struct kl_rect *parts, unsigned count);
 void keiui_present_close(struct keiui_present *present);
+int keiui_present_lost(struct keiui_present *present);
 
 /* The shared-memory presenter (present-shm.c). */
 int keiui_shm_present(struct kl_window *window, const uint32_t *pixels, size_t stride);
