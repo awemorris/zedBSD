@@ -205,6 +205,12 @@ signal_stop_before_return(
 	pending |= (thread->signal_pending | process->signal_pending) &
 	    (SIGNAL_BIT(SIGKILL) | SIGNAL_BIT(SIGSTOP));
 
+	/* A pending kill ends the call without consuming any stop. */
+	if (signal_kill_pending_locked(thread)) {
+		spin_unlock_irqrestore(&process->lock, irq);
+		return SIGNAL_STOP_RETURN_INTERRUPT;
+	}
+
 	/*
 	 * Records an independently effective signal before consuming the
 	 * stop.  A caught signal already made the syscall return EINTR;
@@ -256,6 +262,10 @@ signal_stop_before_return(
 	/* Completes a timer notification and stops the process. */
 	signal_timer_complete_one(process, &ignored_info);
 	process_stop_current(signo);
+
+	/* A kill or a retirement that came during the stop ends the call. */
+	if (signal_fatal_pending(thread) != SIGNAL_FATAL_NONE)
+		return SIGNAL_STOP_RETURN_INTERRUPT;
 
 	/* Reports whether another signal interrupts the syscall. */
 	if (interrupt_pending)
@@ -366,6 +376,26 @@ signal_init(
 }
 
 /*
+ * Reports whether a SIGKILL is pending for the thread or its process; the
+ * caller holds the process lock.
+ */
+int
+signal_kill_pending_locked(
+	const struct thread *thread)
+{
+	const struct process *process;
+
+	/* The unmaskable kill, for the thread or for its whole process. */
+	process = thread->proc;
+	if (((thread->signal_pending | process->signal_pending) &
+	    SIGNAL_BIT(SIGKILL)) != 0)
+		return 1;
+
+	/* No kill is pending. */
+	return 0;
+}
+
+/*
  * Reports whether a SIGKILL is pending for the thread or its process.
  */
 int
@@ -374,8 +404,7 @@ signal_kill_pending(
 {
 	struct process *process;
 	unsigned long irq;
-	sigset_t pending;
-	sigset_t kill;
+	int killed;
 
 	/* No thread has no signals. */
 	if (thread == NULL)
@@ -389,17 +418,12 @@ signal_kill_pending(
 	/* Samples both pending sets under the process lock. */
 	irq = spin_lock_irqsave(&process->lock);
 
-	pending = thread->signal_pending | process->signal_pending;
+	killed = signal_kill_pending_locked(thread);
 
 	spin_unlock_irqrestore(&process->lock, irq);
 
 	/* Reports the unmaskable kill. */
-	kill = SIGNAL_BIT(SIGKILL);
-	if ((pending & kill) != 0)
-		return 1;
-
-	/* Succeeded: no kill is pending. */
-	return 0;
+	return killed;
 }
 
 /*
@@ -429,8 +453,7 @@ signal_fatal_pending(
 	 * A kill outranks a retirement: when the process dies, the whole
 	 * process goes, and an exec in a sibling gives way.
 	 */
-	if (((thread->signal_pending | process->signal_pending) &
-	    SIGNAL_BIT(SIGKILL)) != 0 ||
+	if (signal_kill_pending_locked(thread) ||
 	    process->state == PROCESS_EXITING)
 		fatal = SIGNAL_FATAL_KILL;
 	else if (thread->terminate_requested)

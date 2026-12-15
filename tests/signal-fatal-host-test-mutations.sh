@@ -59,12 +59,12 @@ build_run base "$SRC" || { echo "unmutated source fails"; cat "$WORK/base.log"; 
 
 # m1: the process's pending set is not looked at.
 mutate m1 '	if (((thread->signal_pending | process->signal_pending) &' \
-	'	if (((thread->signal_pending) &'
+	'	if (((thread->signal_pending | (process->signal_pending & 0)) &'
 # m2: a retirement is looked at before a kill.
-mutate m2 '	if (((thread->signal_pending | process->signal_pending) &' \
+mutate m2 '	if (signal_kill_pending_locked(thread) ||' \
 	'	if (thread->terminate_requested)
 		fatal = SIGNAL_FATAL_RETIRE;
-	else if (((thread->signal_pending | process->signal_pending) &'
+	else if (signal_kill_pending_locked(thread) ||'
 # m3: an exiting process is not looked at.
 mutate m3 'process->state == PROCESS_EXITING)
 		fatal = SIGNAL_FATAL_KILL;' '0)
