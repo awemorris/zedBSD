@@ -1131,6 +1131,26 @@ kern_ptrace(
 				break;
 			}
 
+			/*
+			 * A point is placed only inside the process's own
+			 * address range.  A processor may match an address
+			 * whatever privilege level reaches it, so a point in
+			 * the kernel's range would stop the kernel itself.
+			 * The whole set is refused when any one point lies
+			 * outside, and the processor is left as it was.
+			 */
+			for (index = 0; index < points.pdps_count; index++) {
+				/* Handles a point outside the user range. */
+				if (!vmspace_user_range_valid(
+				    points.pdps_point[index].pdp_address,
+				    points.pdps_point[index].pdp_length))
+					break;
+			}
+			if (index < points.pdps_count) {
+				error = EINVAL;
+				break;
+			}
+
 			/* Process each element required by the operation. */
 			for (index = 0; index < points.pdps_count; index++) {
 				hardware[index].address =
