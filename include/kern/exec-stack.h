@@ -8,16 +8,24 @@
 /*
  * The size of the main thread's stack of a new image.
  *
- * The stack is one fixed mapping made at exec, committed in full, so its size
- * is decided once from the soft RLIMIT_STACK of the process and from how much
- * of the address space limit is left.  The program's own PT_GNU_STACK size is
- * not an input.
+ * The stack is one fixed mapping made at exec, so its size is decided once
+ * from the soft RLIMIT_STACK of the process and from how much of the address
+ * space limit is left.  The program's own PT_GNU_STACK size is not an input.
  *
  * The mapping (the reserve) is never smaller than EXEC_STACK_RESERVE_MIN, so
- * a program that raises its soft limit after exec still has room.  The soft
- * limit itself is enforced when a page is first touched: a page deeper than
- * the soft limit allows is refused, and the pages between that depth and the
- * end of the mapping are never used.
+ * a program that raises its soft limit after exec still has room.  That
+ * minimum is address space only: what is charged to the commit limit is the
+ * depth the soft limit allows (exec_stack_commit_size), so a small process
+ * with a small soft limit costs little.  When setrlimit raises the soft limit
+ * later, the difference is charged then (exec_stack_commit_extra) and the call
+ * fails with ENOMEM if the commit limit has no room; lowering the soft limit
+ * gives nothing back, because pages may already be used.
+ *
+ * The soft limit itself is enforced when a page is first touched: a page
+ * deeper than the soft limit allows is refused, and the pages between that
+ * depth and the end of the mapping are never used.  So a page that can be
+ * touched is never deeper than the commit charged (the highest soft limit set,
+ * held within the mapping), and a fault never fails for lack of commit.
  */
 
 #ifndef KERN_KERN_EXEC_STACK_H
@@ -35,14 +43,15 @@
 
 /*
  * The least a new image's stack mapping is, even when the soft limit is lower
- * (a program may raise its soft limit later, up to the hard limit).
+ * (a program may raise its soft limit later, up to the hard limit).  Only the
+ * address space is reserved to this size; the commit follows the soft limit.
  */
 #define EXEC_STACK_RESERVE_MIN		(8U * 1024U * 1024U)
 
 /*
  * The most stack a new image gets, even when the soft limit is higher or
- * infinite.  The whole size is committed at exec, so this bounds what one
- * process takes from the commit pool.
+ * infinite.  The depth the soft limit allows is committed, so this bounds
+ * what one process takes from the commit pool.
  */
 #define EXEC_STACK_RESERVE_MAX		(64U * 1024U * 1024U)
 
@@ -75,6 +84,40 @@ exec_stack_reserve_size(
 	uint64_t soft,
 	uint64_t address_budget,
 	size_t *size_out);
+
+/*
+ * Returns the bytes of the stack mapping to charge to the commit limit for a
+ * soft limit: the depth the soft limit allows (exec_stack_soft_size), at most
+ * the whole mapping.  mapping_size is the size of the stack mapping.
+ */
+uint64_t
+exec_stack_commit_size(
+	uint64_t soft,
+	uint64_t mapping_size);
+
+/*
+ * Returns how many more bytes of commit a soft limit needs than the stack has
+ * charged already: zero when committed already covers
+ * exec_stack_commit_size(soft, mapping_size), so a lowered soft limit returns
+ * nothing and a raised one back to a depth once reached charges nothing.
+ */
+uint64_t
+exec_stack_commit_extra(
+	uint64_t soft,
+	uint64_t mapping_size,
+	uint64_t committed);
+
+/*
+ * Charges to the commit limit what a soft limit needs beyond *committed, and
+ * adds it to *committed.  Charges nothing when *committed covers it already
+ * (a lowered soft limit gives nothing back).  Fails with ENOMEM, leaving
+ * *committed as it was, when the commit limit has no room.
+ */
+int
+exec_stack_commit_raise(
+	uint64_t soft,
+	uint64_t mapping_size,
+	size_t *committed);
 
 /*
  * Decides whether the page at page_address of the main stack may be used.

@@ -11,6 +11,7 @@
  */
 
 #include "kern/vmspace.h"
+#include "kern/exec-stack.h"
 #include "kern/vm-device.h"
 #include "kern/file.h"
 #include "kern/kmem.h"
@@ -48,7 +49,7 @@ static void vmspace_coalesce_around_locked(struct vmspace *vm, uintptr_t start, 
 static struct vm_region *merge_regions(struct vmspace *vm, struct vm_region **link, struct vm_region *first, struct vm_region *second);
 static int vmspace_protect_locked(struct vmspace *vm, uintptr_t start, size_t size, uint32_t prot);
 static int vmspace_set_address_limit_locked(struct vmspace *vm, uint64_t limit);
-static void vmspace_set_stack_limit_locked(struct vmspace *vm, uint64_t limit);
+static int vmspace_set_stack_limit_locked(struct vmspace *vm, uint64_t limit);
 static int vmspace_set_data_limit_locked(struct vmspace *vm, uint64_t limit);
 static void vmspace_data_uncount(struct vmspace *vm, const struct vm_region *region);
 
@@ -650,24 +651,35 @@ vmspace_set_data_limit(
 }
 
 /*
- * Sets the limit on stack size.
+ * Sets the limit on stack size.  A higher limit charges the commit it needs
+ * and fails with ENOMEM, with nothing changed, when there is no room.
  */
-void
+int
 vmspace_set_stack_limit(
 	struct vmspace *vm,
 	uint64_t limit)
 {
+	int error;
+
 	if (vm == NULL || vm == &kernel_vmspace)
-		return;
+		return 0;
 
 	vm_metadata_enter();
 	rwlock_wlock(&vm->lock);
 
-	vmspace_set_stack_limit_locked(vm, limit);
-	vmspace_generation_advance_locked(vm);
+	error = vmspace_set_stack_limit_locked(vm, limit);
+	if (error == 0)
+		vmspace_generation_advance_locked(vm);
 
 	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
+
+	/* Reports why the commit could not be charged. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*
@@ -2070,14 +2082,44 @@ vmspace_set_address_limit_locked(
 	return 0;
 }
 
-/* Sets the stack size limit; the caller holds the VM locks. */
-static void
+/*
+ * Sets the stack size limit; the caller holds the VM locks.
+ *
+ * The stack mapping is charged to the commit limit only down to the depth the
+ * soft limit allows.  Raising the limit charges the difference first, so a
+ * failure leaves the limit as it was.  Lowering it returns nothing: pages
+ * below the new depth may be in use, and the commit charged never falls below
+ * the deepest page a fault may reach (a fault deeper than the limit is
+ * refused by exec_stack_fault_allowed, and one already reached is below the
+ * charge).  The commit of a fork's child is copied with the region, so it
+ * matches its copy of the limit and the reach.
+ */
+static int
 vmspace_set_stack_limit_locked(
 	struct vmspace *vm,
 	uint64_t limit)
 {
-	if (vm != NULL && vm != &kernel_vmspace)
-		vm->stack_limit = limit;
+	struct vm_region *stack;
+	int error;
+
+	if (vm == NULL || vm == &kernel_vmspace)
+		return 0;
+
+	/* Charges the extra depth when a stack is mapped already. */
+	stack = NULL;
+	if (vm->stack_top != 0)
+		stack = vmspace_find_region_locked(vm, vm->stack_bottom, 1);
+	if (stack != NULL && (stack->flags & VM_REGION_STACK) != 0) {
+		error = exec_stack_commit_raise(limit, stack->size,
+						&stack->commit_size);
+		if (error != 0)
+			return error;
+	}
+
+	vm->stack_limit = limit;
+
+	/* Succeeded. */
+	return 0;
 }
 
 /*

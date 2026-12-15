@@ -32,7 +32,7 @@
 static int prepare_region(uintptr_t start, size_t size, uint32_t prot, enum vm_region_backing backing, struct file *file, off_t file_offset, uintptr_t data_start, size_t data_size, unsigned flags, size_t commit_size, struct vm_region **result);
 static void discard_prepared_region(struct vm_region *region);
 static int vmspace_map_anon_fixed_noreplace_locked(struct vmspace *vm, uintptr_t start, size_t size, uint32_t prot, struct vm_region **result);
-static int vmspace_map_stack_locked(struct vmspace *vm, uintptr_t top, size_t size, size_t guard_size);
+static int vmspace_map_stack_locked(struct vmspace *vm, uintptr_t top, size_t size, size_t guard_size, size_t commit_size);
 static struct vm_object *private_file_object(struct file *file);
 static int map_file_shared_flags_locked(struct vmspace *vm, uintptr_t start, size_t size, uint32_t prot, struct file *file, off_t file_offset, size_t data_size, struct vm_object *object, unsigned flags, struct vm_region **result);
 
@@ -492,14 +492,16 @@ vmspace_map_file_fixed(
 }
 
 /*
- * Maps the initial stack and its guard region below a top address.
+ * Maps the initial stack and its guard region below a top address.  size is
+ * the whole mapping and commit_size the part of it charged to the commit limit.
  */
 int
 vmspace_map_stack(
 	struct vmspace *vm,
 	uintptr_t top,
 	size_t size,
-	size_t guard_size)
+	size_t guard_size,
+	size_t commit_size)
 {
 	int error;
 
@@ -509,7 +511,7 @@ vmspace_map_stack(
 	vm_metadata_enter();
 	rwlock_wlock(&vm->lock);
 
-	error = vmspace_map_stack_locked(vm, top, size, guard_size);
+	error = vmspace_map_stack_locked(vm, top, size, guard_size, commit_size);
 	if (error == 0)
 		vmspace_generation_advance_locked(vm);
 
@@ -1523,7 +1525,8 @@ vmspace_map_stack_locked(
 	struct vmspace *vm,
 	uintptr_t top,
 	size_t size,
-	size_t guard_size)
+	size_t guard_size,
+	size_t commit_size)
 {
 	struct vm_region *guard;
 	struct vm_region *stack;
@@ -1537,6 +1540,9 @@ vmspace_map_stack_locked(
 	    vm == &kernel_vmspace ||
 	    size == 0 ||
 	    guard_size == 0 ||
+	    commit_size == 0 ||
+	    commit_size > size ||
+	    (commit_size & (PAGE_SIZE - 1U)) != 0 ||
 	    (top & (PAGE_SIZE - 1U)) != 0 ||
 	    (size & (PAGE_SIZE - 1U)) != 0 ||
 	    (guard_size & (PAGE_SIZE - 1U)) != 0 ||
@@ -1569,8 +1575,8 @@ vmspace_map_stack_locked(
 		return ENOMEM;
 	}
 
-	/* Reserves the commitment the stack will use. */
-	error = vm_commit_reserve(size);
+	/* Reserves the commitment of the depth the soft limit allows. */
+	error = vm_commit_reserve(commit_size);
 	if (error != 0) {
 		kern_free(stack);
 		kern_free(guard);
@@ -1589,7 +1595,7 @@ vmspace_map_stack_locked(
 	stack->prot = HAL_SPACE_READ | HAL_SPACE_WRITE;
 	stack->max_prot = stack->prot;
 	stack->flags = VM_REGION_STACK | VM_REGION_IMMUTABLE;
-	stack->commit_size = size;
+	stack->commit_size = commit_size;
 	stack->backing = VM_BACKING_ANON;
 	stack->data_start = bottom;
 

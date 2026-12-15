@@ -482,7 +482,9 @@ exec_build_initial_stack(
 
 	vmspace_layout_init();
 	error = vmspace_map_stack(vm, vm_layout.stack_top, stack_size,
-				  EXEC_STACK_GUARD_SIZE);
+				  EXEC_STACK_GUARD_SIZE,
+				  (size_t)exec_stack_commit_size(vm->stack_limit,
+								 stack_size));
 	if (error != 0)
 		goto out;
 	sp = vm->stack_top;

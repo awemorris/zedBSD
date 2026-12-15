@@ -55,6 +55,9 @@ static int caller_is_superuser;
 static uint64_t pushed_stack_limit;
 static unsigned pushed_stack_count;
 
+/* What the address space answers to a stack limit (ENOMEM: no commit room). */
+static int stack_limit_error;
+
 /* The process under test, its credential and its address space. */
 static struct process subject;
 static struct ucred subject_cred;
@@ -105,12 +108,16 @@ mutex_unlock(struct mutex *mutex)
 	(void)mutex;
 }
 
-void
+int
 vmspace_set_stack_limit(struct vmspace *vm, uint64_t limit)
 {
 	(void)vm;
+	if (stack_limit_error != 0)
+		return stack_limit_error;
 	pushed_stack_limit = limit;
 	pushed_stack_count++;
+
+	return 0;
 }
 
 int
@@ -220,6 +227,7 @@ reset_subject(int superuser)
 	caller_is_superuser = superuser;
 	pushed_stack_limit = 0;
 	pushed_stack_count = 0;
+	stack_limit_error = 0;
 }
 
 int
@@ -273,6 +281,28 @@ main(void)
 	pushed_stack_count = 0;
 	check(resource_limit_apply_vm(&subject, &subject_vm) == 0, "apply to a new vm");
 	check(pushed_stack_count == 1 && pushed_stack_limit == 8 * MIB, "the new vm gets 8 MiB");
+
+	/*
+	 * BUG-849: a soft limit the commit limit cannot hold is refused with
+	 * ENOMEM (the address space charges the difference), and the record, the
+	 * hard limit and what was pushed stay as they were.
+	 */
+	reset_subject(0);
+	check(set_stack(1 * MIB, RLIM_INFINITY) == 0, "user lowers soft to 1 MiB first");
+	stack_limit_error = ENOMEM;
+	check(set_stack(64 * MIB, RLIM_INFINITY) == ENOMEM, "a raise with no commit room is ENOMEM");
+	record = get_stack();
+	check(record.current == 1 * MIB && record.maximum == RLIM_INFINITY, "a refused raise leaves the record");
+	check(pushed_stack_limit == 1 * MIB && pushed_stack_count == 1, "a refused raise pushes nothing");
+	stack_limit_error = 0;
+	check(set_stack(64 * MIB, RLIM_INFINITY) == 0, "the same raise works once there is room");
+	record = get_stack();
+	check(record.current == 64 * MIB, "the raise is recorded");
+
+	/* Applying the limits to a new address space reports a charge that fails. */
+	stack_limit_error = ENOMEM;
+	check(resource_limit_apply_vm(&subject, &subject_vm) == ENOMEM, "apply reports ENOMEM");
+	stack_limit_error = 0;
 
 	printf("%u checks, %u failed\n", checks, failures);
 	if (failures != 0) {
