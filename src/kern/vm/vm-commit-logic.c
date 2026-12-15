@@ -922,7 +922,9 @@ vm_io_arena_pages(
  *
  * Every token but the journal's one is counted by its kind: all the F
  * tokens, the W tokens other than the journal's, the journal's own and the
- * WF tokens.  Rline is the budgets of all the tokens added; the kernel floor Lk is Rline and what the HAL may
+ * WF tokens.  A build with one W token (the smallest one) has the journal and
+ * the writes share it, counted once with the larger arena and the larger
+ * budget of the two.  Rline is the budgets of all the tokens added; the kernel floor Lk is Rline and what the HAL may
  * hold, the gap above it is half of Lk or 1 MiB, and the frame floor is the
  * larger of the old free_min and Lk and the gap.  The reserve Rres is that
  * floor, what the HAL may hold and one page.
@@ -949,6 +951,12 @@ vm_commit_limits_compute(
 	arena_f = vm_logic_mul(input->token_f, vm_io_arena_pages(&input->shape_f, input->smax_pages));
 	arena_w = vm_logic_mul(other_w, vm_io_arena_pages(&input->shape_w, input->smax_pages));
 	arena_wj = vm_io_arena_pages(&input->shape_wj, input->smax_pages);
+
+	/* With one W token only, the journal and the writes share it: it has the larger arena of the two shapes and no token of the journal's own. */
+	if (input->token_w == 1U) {
+		arena_w = vm_logic_max(vm_io_arena_pages(&input->shape_w, input->smax_pages), arena_wj);
+		arena_wj = 0;
+	}
 	arena_wf = vm_logic_mul(input->token_wf, vm_io_arena_pages(&input->shape_wf, input->smax_pages));
 	floors.arena_pages = vm_logic_add(vm_logic_add(arena_f, arena_w), vm_logic_add(arena_wj, arena_wf));
 
@@ -957,6 +965,12 @@ vm_commit_limits_compute(
 	line_w = vm_logic_mul(other_w, input->shape_w.budget);
 	line_wj = input->shape_wj.budget;
 	line_wf = vm_logic_mul(input->token_wf, input->shape_wf.budget);
+
+	/* The shared token has the larger budget of the two shapes. */
+	if (input->token_w == 1U) {
+		line_w = vm_logic_max(input->shape_w.budget, input->shape_wj.budget);
+		line_wj = 0;
+	}
 	floors.rline = vm_logic_add(vm_logic_add(line_f, line_w), vm_logic_add(line_wj, line_wf));
 
 	/* The HAL may hold a few pages for each CPU outside the kernel's calls. */
@@ -1519,6 +1533,37 @@ vm_line_below_allowed(
 }
 
 /*
+ * Tells whether a frame of tmpfs may be taken below the floor.
+ *
+ * The frame is one more page below the floor, so the bound of the lines
+ * holds for it.  A second bound keeps the budget of one token free: the
+ * frames owed and this one, and the most a token holds, stay within Rline,
+ * so a token can always take its lines.
+ */
+unsigned
+vm_tmpfs_below_allowed(
+	uint64_t lines_below,
+	uint64_t floor_debt,
+	uint64_t rline)
+{
+	uint64_t need;
+
+	/* The frame is a page below the floor like a line. */
+	if (vm_line_below_allowed(lines_below, floor_debt, 1U, rline) == 0)
+		return 0;
+
+	/* The frames owed and this one must leave the budget of a token in Rline; an Rline too small for a token leaves no room. */
+	if (rline < VM_IO_BUDGET_MAX_PAGES + 1U)
+		return 0;
+	need = vm_logic_add(floor_debt, 1U);
+	if (need > rline - VM_IO_BUDGET_MAX_PAGES)
+		return 0;
+
+	/* Succeeded: allowed. */
+	return 1;
+}
+
+/*
  * Tells whether the lines below the floor are past half of what is allowed.
  */
 unsigned
@@ -1730,7 +1775,8 @@ vm_phys_book_read_valid(
  * that needs contiguous pages needs that many pages to have been freed.  A
  * request that the books refused waits for the books to release something.
  * A write that found no memory and no WF token waits for the WF token to be
- * returned; a review by the clock needs only that the token is free now.
+ * returned; a review by the clock needs only that the token is free now.  A
+ * wait without a cause ends at a review by the clock only.
  */
 unsigned
 vm_shortage_ready(
@@ -1749,6 +1795,13 @@ vm_shortage_ready(
 
 	/* The pages freed since the refusal. */
 	progress = vm_logic_sub(freed_now, why->freed_mark);
+
+	/* A wait that has no cause to name is over at a review by the clock and at no other time. */
+	if (why->cause == VM_SHORTAGE_TIMED) {
+		if (timed_review != 0)
+			return 1;
+		return 0;
+	}
 
 	/* A request the books refused waits for a release of the books. */
 	if (why->cause == VM_SHORTAGE_LEDGER) {

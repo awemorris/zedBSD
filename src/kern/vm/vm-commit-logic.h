@@ -278,6 +278,9 @@ enum vm_io_token_kind {
 #define VM_IO_BUDGET_LINES_PAGES	51U
 #define VM_IO_BUDGET_TMPFS_PAGES	1U
 
+/* The most a token may hold below the floor: the largest of the budgets, that of a write. */
+#define VM_IO_BUDGET_MAX_PAGES	(VM_IO_BUDGET_LINES_PAGES + VM_IO_BUDGET_TMPFS_PAGES)
+
 /* The pages of the HAL's own allocations that a CPU may have outstanding. */
 #define VM_FLOOR_HAL_PAGES_PER_CPU	8U
 
@@ -430,7 +433,8 @@ enum vm_shortage_cause {
 	VM_SHORTAGE_FLOOR_KERNEL,
 	VM_SHORTAGE_LINE_CONTIG,
 	VM_SHORTAGE_LEDGER,
-	VM_SHORTAGE_IO_FALLBACK
+	VM_SHORTAGE_IO_FALLBACK,
+	VM_SHORTAGE_TIMED
 };
 
 /* A refused request's cause and size, and the counters at the moment it was refused: the pages freed, the releases of the books and the returns of the WF token. */
@@ -526,6 +530,9 @@ int vm_io_token_uncharge(struct vm_io_token_state *token, uint64_t pages);
 
 /* Tells whether pages may be taken below the floor on top of the lines already there and the frames of tmpfs owed (floor_debt). */
 unsigned vm_line_below_allowed(uint64_t lines_below, uint64_t floor_debt, uint64_t pages, uint64_t rline);
+
+/* Tells whether a frame of tmpfs may be taken below the floor: the same bound as for a page of the cache, and the frames owed must also leave the budget of one token (VM_IO_BUDGET_MAX_PAGES) of Rline free. */
+unsigned vm_tmpfs_below_allowed(uint64_t lines_below, uint64_t floor_debt, uint64_t rline);
 
 /* Tells whether the lines below the floor are past half of what is allowed, so the page-out should be woken. */
 unsigned vm_line_below_pressure(uint64_t lines_below, uint64_t rline);
