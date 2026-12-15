@@ -69,6 +69,15 @@ void pcat_cons_framebuffer_release(void);
 void
 prekern_pcat_cons_irq_init(void);
 
+/*
+ * Reports the copy of what the early console printed, as text ending in a
+ * NUL, and (when asked) the number of characters that did not fit.  The copy
+ * stops growing when the kernel publishes its console.
+ */
+const char *
+pcat_cons_early_log(
+	const uint32_t **lost);
+
 uint64_t
 pcat_cons_output_begin(void);
 
