@@ -387,4 +387,45 @@ sched_lockup_spinning(
 void
 sched_lockup_spun(void);
 
+/*
+ * The calls the boot, the timer, the trap entry and exit, the process
+ * exit and the other CPUs make.
+ */
+void
+sched_wait_task(void);
+
+void
+sched_exit_current(void)
+__attribute__((noreturn));
+
+void
+sched_clock_cpu(
+	kern_cpu_id_t cpu,
+	uint64_t now);
+
+/*
+ * Mark kernel execution entered from, and returning to, user mode.  These
+ * calls classify scheduler ticks without exposing architecture context
+ * details through the HAL task interface.
+ */
+void
+sched_accounting_kernel_enter(void);
+
+void
+sched_accounting_kernel_leave(void);
+
+void
+sched_idle(void) __attribute__((noreturn));
+
+void
+sched_secondary_init(
+	kern_cpu_id_t cpu) __attribute__((noreturn));
+
+int
+sched_wait_others_online(void);
+
+void
+sched_cpu_notify(
+	kern_cpu_id_t cpu);
+
 #endif

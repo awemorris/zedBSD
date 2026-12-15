@@ -39,7 +39,6 @@
 #include "kern/random.h"
 #include "kern/sched.h"
 #include "kern/desktop-balancer.h"
-#include "kern/sched_private.h"
 #include "kern/user-probe.h"
 #include "kern/syscall.h"
 #include "kern/sysctl.h"

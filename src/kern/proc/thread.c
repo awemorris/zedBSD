@@ -17,7 +17,6 @@
 
 #include "kern/thread.h"
 #include "thread_private.h"
-#include "kern/sched_private.h"
 #include "kern/cred.h"
 #include "kern/process.h"
 #include "kern/robust.h"
