@@ -64,24 +64,54 @@ static int control_revalidate_identity(const struct kern_swap_control_registrati
 static int control_cancelled(void *argument);
 
 /*
+ * Tells why a boot swap source was refused, in words for the boot log.
+ */
+static const char *
+boot_skip_reason(
+	int error,
+	enum kern_swap_raw_reject reject)
+{
+	/* Names the reason the preparation reported. */
+	if (error == ENOENT)
+		return "not found";
+	if (error == EEXIST)
+		return "named twice";
+	if (error == EBUSY)
+		return "mounted writable";
+	if (error == EINVAL && reject == KERN_SWAP_RAW_NO_HEADER)
+		return "no zedBSD swap header";
+	if (error == EINVAL && reject == KERN_SWAP_RAW_BAD_HEADER)
+		return "malformed swap header";
+	if (error == EINVAL)
+		return "not a writable partition or a valid selector";
+
+	/* Any other error has no wording of its own. */
+	return "cannot be prepared";
+}
+
+/*
  * Prepares the swap source set from the boot parameters.
  *
- * On failure the set is aborted and failed_parameter names the parameter
- * that could not be prepared.
+ * A source that cannot be used is left out with one log line and the boot
+ * goes on; skipped_mask gets one bit for each parameter left out.  A raw
+ * source that overlaps the native root partition is left out too.
  */
 int
 kern_swap_boot_prepare(
 	const struct kern_boot_parameters *parameters,
 	struct kern_boot_source_context *boot_sources,
 	struct kern_swap_source_set *swap_sources,
-	unsigned *failed_parameter)
+	struct disk *root_partition,
+	unsigned *skipped_mask)
 {
 	struct kern_swap_source source;
+	enum kern_swap_raw_reject reject;
 	struct path path;
 	struct disk *disk;
 	const char *value;
 	unsigned parameter;
 	unsigned boot_slot;
+	int overlap;
 	int error;
 
 	error = 0;
@@ -90,10 +120,10 @@ kern_swap_boot_prepare(
 	if (parameters == NULL || boot_sources == NULL || swap_sources == NULL)
 		return EINVAL;
 
-	/* Starts with an empty set and no failed parameter. */
+	/* Starts with an empty set and no skipped parameter. */
 	kern_swap_source_set_init(swap_sources);
-	if (failed_parameter != NULL)
-		*failed_parameter = KERN_SWAP_SOURCE_COUNT;
+	if (skipped_mask != NULL)
+		*skipped_mask = 0;
 
 	/* Prepares each named source in parameter order. */
 	for (parameter = 0; parameter < KERN_SWAP_SOURCE_COUNT; parameter++) {
@@ -101,6 +131,8 @@ kern_swap_boot_prepare(
 		if (value == NULL)
 			continue;
 		kern_swap_source_init(&source);
+		reject = KERN_SWAP_RAW_OTHER;
+		overlap = 0;
 
 		/* A boot reference is a swap file on a boot source. */
 		if (is_boot_reference(value)) {
@@ -114,11 +146,11 @@ kern_swap_boot_prepare(
 			if (error == 0)
 				error = kern_swap_source_set_diagnostic(&source, value);
 			if (error == 0)
-				error = kern_swap_source_set_add(swap_sources,
-				    &source);
-			if (error == 0)
 				error = kern_boot_source_retain_slot(boot_sources,
 				    boot_slot);
+			if (error == 0)
+				error = kern_swap_source_set_add(swap_sources,
+				    &source);
 		} else {
 			/* Anything else selects a disk used as raw swap. */
 			disk = NULL;
@@ -127,9 +159,14 @@ kern_swap_boot_prepare(
 				error = block_identity_resolve(value, &disk);
 			if (error == 0)
 				error = kern_swap_source_prepare_raw(disk, parameter,
-				    &source);
+				    &source, &reject);
 			if (disk != NULL)
 				disk_release(disk);
+			if (error == 0 && root_partition != NULL) {
+				error = kern_swap_source_validate_native_root(
+				    &source, root_partition);
+				overlap = error == EEXIST;
+			}
 			if (error == 0)
 				error = kern_swap_source_set_diagnostic(&source, value);
 			if (error == 0)
@@ -137,13 +174,15 @@ kern_swap_boot_prepare(
 				    &source);
 		}
 
-		/* The first failure abandons the whole set. */
+		/* A failed source is left out and the others still count. */
 		if (error != 0) {
 			kern_swap_source_destroy(&source);
-			if (failed_parameter != NULL)
-				*failed_parameter = parameter;
-			(void)kern_swap_source_set_abort(swap_sources);
-			return error;
+			if (skipped_mask != NULL)
+				*skipped_mask |= 1U << parameter;
+			kern_logf("swap: swap%u=%s not used: %s (error %d); the boot continues without it\n",
+			    parameter, value,
+			    overlap ? "overlaps the root partition" :
+			    boot_skip_reason(error, reject), error);
 		}
 	}
 
@@ -251,7 +290,8 @@ kern_swap_control_add(
 		error = control.resolver->validate_raw(control.resolver_context,
 		    disk);
 		if (error == 0)
-			error = kern_swap_source_prepare_raw(disk, 0, &source);
+			error = kern_swap_source_prepare_raw(disk, 0, &source,
+			    NULL);
 	}
 
 	if (error != 0)

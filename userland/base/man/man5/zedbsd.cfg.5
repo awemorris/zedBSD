@@ -109,6 +109,8 @@ A path of a file, in the form described above.
 .TP
 .BR swap0 ", " swap1 ", " swap2 ", " swap3
 Swap areas.
+A swap area that cannot be used, such as a partition without a swap header,
+is left out with one line in the kernel log and the boot continues.
 .TP
 .B init
 The first program the kernel runs.

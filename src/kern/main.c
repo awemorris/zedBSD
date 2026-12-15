@@ -23,6 +23,7 @@
 #include "kern/boot.h"
 #include "kern/platform.h"
 #include "kern/klog.h"
+#include "kern/text-display.h"
 #include "kern/sched.h"
 #include "kern/thread.h"
 #include "kern/vm-commit.h"
@@ -117,8 +118,7 @@ kernel_main(
 	    SCHED_PRIORITY_DEFAULT,
 	    &worker);
 	if (error != 0) {
-		kern_logf("boot: initialization thread failed (%d); entering idle.\n",
-			  error);
+		kern_text_reveal_fatal();
 		kern_logf("boot: initialization thread failed (%d); entering idle.\n",
 			  error);
 	} else {
@@ -188,8 +188,7 @@ boot_start(
 	error = kern_boot_parameters_initialize(boot_parameter_line,
 	    boot_parameter_line != NULL ? KERN_BOOT_PARAMETERS_STORAGE_SIZE : 0U);
 	if (error != 0) {
-		kern_logf("boot: parameter parsing failed (%d); entering idle.\n",
-		    error);
+		kern_text_reveal_fatal();
 		kern_logf("boot: parameter parsing failed (%d); entering idle.\n",
 		    error);
 		return;
@@ -223,6 +222,7 @@ boot_start(
 	kern_logf("boot: VFS initialization\n");
 	error = kern_vfs_init(h, platform_devices, platform_device_count);
 	if (error != 0) {
+		kern_text_reveal_fatal();
 		kern_logf("VFS initialization failed (%d); entering idle.\n",
 		    error);
 		return;
@@ -234,8 +234,7 @@ boot_start(
 	/* Starts commit accounting now that swap can be known. */
 	error = vm_commit_init();
 	if (error != 0) {
-		kern_logf("VM commit initialization failed (%d); entering idle.\n",
-		    error);
+		kern_text_reveal_fatal();
 		kern_logf("VM commit initialization failed (%d); entering idle.\n",
 		    error);
 		return;
@@ -261,8 +260,7 @@ boot_start(
 	kern_logf("boot: starting init %s\n\n", init_path);
 	init_error = kern_init_start(init_path);
 	if (init_error != 0) {
-		kern_logf("init %s not started (%d); entering idle.\n",
-		    init_path, init_error);
+		kern_text_reveal_fatal();
 		kern_logf("init %s not started (%d); entering idle.\n",
 		    init_path, init_error);
 	}
