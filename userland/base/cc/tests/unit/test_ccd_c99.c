@@ -223,13 +223,13 @@ test_c99_defaults(void)
 	CHECK_I64(options.link_kind, CCD_LINK_DYNAMIC);
 	ccd_options_free(&options);
 
-	/* c89 and cc keep their own defaults (the pedantic one is c89's alone). */
+	/* c89 keeps C89 and cc is in C17 (the pedantic one is c89's alone). */
 	ccd_options_init(&options, CCD_UTILITY_C89, "c89");
 	CHECK_I64(options.standard, PP_STD_C89);
 	CHECK_I64(options.pedantic, 1);
 	ccd_options_free(&options);
 	ccd_options_init(&options, CCD_UTILITY_CC, "cc");
-	CHECK_I64(options.standard, PP_STD_C89);
+	CHECK_I64(options.standard, PP_STD_C17);
 	CHECK_I64(options.pedantic, 0);
 	ccd_options_free(&options);
 }
@@ -398,8 +398,8 @@ test_c99_strict_ansi(void)
 	CHECK_I64(expands_to(host_bin, "cc", "-std=c99", "\n1 199901L\n"), 1);
 	CHECK_I64(expands_to(host_bin, "cc", "-std=iso9899:1999", "\n1 199901L\n"), 1);
 
-	/* C89 is left as it is: __STRICT_ANSI__ stays a plain name, and __STDC_VERSION__ is not defined by C90 (the 199409L of Amendment 1 is not claimed). */
-	CHECK_I64(expands_to(host_bin, "cc", "", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
+	/* C89 is left as it is: __STRICT_ANSI__ stays a plain name, and __STDC_VERSION__ is not defined by C90 (the 199409L of Amendment 1 is not claimed); cc alone is C17. */
+	CHECK_I64(expands_to(host_bin, "cc", "", "\n1 201710L\n"), 1);
 	CHECK_I64(expands_to(host_bin, "cc", "-std=c89", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
 	CHECK_I64(expands_to(host_bin, "c89", "", "\n__STRICT_ANSI__ __STDC_VERSION__\n"), 1);
 

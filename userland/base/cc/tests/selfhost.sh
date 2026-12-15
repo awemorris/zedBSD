@@ -222,9 +222,9 @@ for name in s0h s1 s2 s3 s1z send diff; do
 	fi
 done
 
-flags=
+flags=-std=c89
 if [ "$mode" = static ]; then
-	flags=-static
+	flags="$flags -static"
 fi
 
 # Runs the guest's command and returns its status.

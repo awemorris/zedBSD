@@ -8,6 +8,13 @@
 #ifndef KERN_THREADS_H
 #define KERN_THREADS_H
 
+/*
+ * The zedBSD C compiler takes _Thread_local and _Noreturn from C11 on; a C90 or C99 translation unit (-std=c89, -std=c99) cannot read this header.
+ */
+#if defined(__ZEDBSD_CC__) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 201112L)
+#error "<threads.h> needs C11 or later (the default of cc, -std=c11, or the c11 and c17 utilities)"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
