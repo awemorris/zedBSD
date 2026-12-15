@@ -37,6 +37,13 @@
 #define AMD64_NMI_PORT_SERR_CLEAR   0x04U
 #define AMD64_NMI_PORT_IOCHK_CLEAR  0x08U
 
+/*
+ * The value of a CPU whose own value cannot be read (the same as the fatal
+ * guard's).  The stop request names the CPU that asked as its value plus
+ * one, so a request of AMD64_NMI_CPU_UNKNOWN + 1 is one no CPU can claim.
+ */
+#define AMD64_NMI_CPU_UNKNOWN       0xfffffffeU
+
 /* How many reports are printed at the start, and then how often one is. */
 #define AMD64_NMI_REPORT_FIRST      16U
 #define AMD64_NMI_REPORT_EVERY      256U
@@ -94,13 +101,28 @@ struct amd64_nmi_slot {
 /*
  * Decides what one NMI means.
  *
- * stop_requested is nonzero when a panicking CPU has asked every other CPU
- * to stop; reason is port B as read.  A stop request always parks, whatever
- * reason says.  Otherwise an SERR or IOCHK latch is fatal and anything else
+ * stop_requested is nonzero when this CPU is asked to stop, that is when a
+ * panicking CPU has asked every other CPU to stop and this CPU is not the
+ * one that asked (amd64_nmi_stop_applies() answers that); reason is port B
+ * as read.  A stop request always parks, whatever reason says.  Otherwise an SERR or IOCHK latch is fatal and anything else
  * is recorded.  The place the NMI interrupted (ring 3 or ring 0) is not an
  * input on purpose: it never changes the decision.
  */
 enum amd64_nmi_action amd64_nmi_action(int stop_requested, uint8_t reason);
+
+/*
+ * Decides whether a stop request asks the CPU that took the NMI to stop.
+ *
+ * requested is the value the request holds: 0 when nobody asked, else the
+ * value of the CPU that asked plus one.  self is the value of the CPU that
+ * took the NMI, in the same space as the asking CPU's value.  Returns 0 when
+ * nobody asked, and 0 when this CPU is the one that asked (it is running the
+ * stop, and a later NMI on it is not a request to park).  Returns 1 for
+ * every other CPU, and for a CPU whose value is AMD64_NMI_CPU_UNKNOWN or
+ * above, which cannot be told from the one that asked and so stops as every
+ * request stopped it before.
+ */
+int amd64_nmi_stop_applies(uint32_t requested, uint32_t self);
 
 /*
  * Lists the values to write to port B to acknowledge the latches set in reason.

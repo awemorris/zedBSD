@@ -78,5 +78,18 @@ mutate M14 's/\*record = slot->record;\n//'
 # M15: a latch with other bits set records instead of stopping (exact compare).
 mutate M15 's/\(reason & AMD64_NMI_REASON_SERR\) != 0U/reason == AMD64_NMI_REASON_SERR/'
 
+# M16: the request of nobody is not short-circuited.
+mutate M16 's/if \(requested == 0U\)\n\t\treturn 0;\n\n//'
+# M17: the +1 is dropped from the asker's comparison.
+mutate M17 's/requested == self \+ 1U/requested == self/'
+# M18: the +1 becomes -1.
+mutate M18 's/requested == self \+ 1U/requested == self - 1U/'
+# M19: a CPU that cannot be named is not special.
+mutate M19 's/if \(self >= AMD64_NMI_CPU_UNKNOWN\)\n\t\treturn 1;\n\n//'
+# M20: a CPU that cannot be named is never asked to stop.
+mutate M20 's/if \(self >= AMD64_NMI_CPU_UNKNOWN\)\n\t\treturn 1;/if (self >= AMD64_NMI_CPU_UNKNOWN)\n\t\treturn 0;/'
+# M21: the asker comparison is inverted.
+mutate M21 's/requested == self \+ 1U/requested != self + 1U/'
+
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

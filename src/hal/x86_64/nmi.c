@@ -20,7 +20,7 @@
  *   - It never gives the interrupted process a signal, never registers a
  *     user frame, never runs the kernel's fault or user-return callbacks,
  *     and never enables interrupts, takes a lock, sleeps or switches.
- *   - A stop request parks the CPU.
+ *   - A stop request parks every CPU but the one that asked for it.
  *   - A chipset system-error or I/O-channel-check latch is fatal: memory or
  *     a bus may already hold bad data.
  *   - Any other NMI is only noted in a per-CPU slot (a count, and where it

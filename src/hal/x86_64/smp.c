@@ -17,12 +17,18 @@
 #include "descriptor.h"
 #include "int.h"
 #include "percpu.h"
+#include "nmi-policy.h"
 #include "smp.h"
 #include "space.h"
 #include "task.h"
 #include "bsp-pcat/early-init-policy.h"
 #include "bsp-pcat/lapic.h"
 #include "bsp-pcat/timecounter.h"
+#include "../fatal-guard.h"
+
+/* The two names of "a CPU that cannot be named" must agree. */
+_Static_assert(AMD64_NMI_CPU_UNKNOWN == HAL_FATAL_GUARD_CPU_UNKNOWN,
+    "the NMI policy and the fatal guard name an unknown CPU alike");
 
 extern uint8_t amd64_ap_trampoline_start[];
 extern uint8_t amd64_ap_trampoline_end[];
@@ -34,9 +40,16 @@ extern uint8_t amd64_ap_trampoline_entry[];
 static unsigned present_count = 1;
 static struct hal_cpu_mask ready_mask;
 static volatile unsigned panic_available;
+
+/*
+ * The stop request of a fatal stop: 0 while none is asked, else the value of
+ * the CPU that asked plus one.  Written by the CPU that asks, read by the
+ * NMI path of every CPU; never cleared.
+ */
 static volatile unsigned stop_requested;
 
 static void short_delay(void);
+static void request_stop(uint32_t requester);
 static int start_one(struct amd64_percpu *cpu, int *timecounter_valid);
 
 /*
@@ -430,31 +443,93 @@ hal_cpu_park(
 }
 
 /*
- * Broadcasts the panic NMI to every other CPU.
+ * Stops every other CPU and then this one.
+ *
+ * The request names no CPU, so this CPU takes the stop NMI that follows
+ * for a request to stop as well.
  */
 void __attribute__((noreturn))
 hal_cpu_panic_all(
 	void)
 {
 	/* Only broadcast once every secondary can receive the terminal NMI. */
-	if (amd64_smp_panic_available()) {
-		__atomic_store_n(&stop_requested, 1U, __ATOMIC_RELEASE);
-		amd64_lapic_panic_all();
-	}
+	if (amd64_smp_panic_available())
+		request_stop(AMD64_NMI_CPU_UNKNOWN);
 
-	/* Early boot has no safe peer broadcast; stop the calling CPU locally. */
+	/* Gives up the console ownership, which this CPU will never release. */
 	pcat_cons_output_abandon();
+
+	/* Stops the calling CPU, which early boot has no safe peer broadcast to stop either. */
 	(void)hal_irq_disable();
 	for (;;)
 		asm_hlt();
 }
 
-/* Distinguishes the terminal stop NMI from an unrelated hardware fault. */
+/*
+ * Names the calling CPU for the fatal stop.
+ */
+uint32_t
+amd64_fatal_cpu_value(
+	void)
+{
+	uint32_t identity;
+
+	/* Reads the APIC identity, which needs no per-CPU state. */
+	identity = pcat_cpu_identity();
+
+	/* Folds a value the guard cannot take into the unknown one. */
+	if (identity >= HAL_FATAL_GUARD_CPU_UNKNOWN)
+		return HAL_FATAL_GUARD_CPU_UNKNOWN;
+
+	/* Reports the identity. */
+	return identity;
+}
+
+/*
+ * Asks every other CPU that is up to stop, and returns.
+ */
+void
+amd64_smp_stop_others(
+	void)
+{
+	/* Only broadcast once every secondary can receive the terminal NMI. */
+	if (!amd64_smp_panic_available())
+		return;
+
+	/* Names the calling CPU, which does not stop for it. */
+	request_stop(amd64_fatal_cpu_value());
+}
+
+/*
+ * Distinguishes the terminal stop NMI from an unrelated hardware fault.
+ */
 int
 amd64_smp_stop_requested(
 	void)
 {
-	return __atomic_load_n(&stop_requested, __ATOMIC_ACQUIRE) != 0;
+	uint32_t requested;
+
+	/* Reads the request; no request means no CPU value is read. */
+	requested = __atomic_load_n(&stop_requested, __ATOMIC_ACQUIRE);
+	if (requested == 0U)
+		return 0;
+
+	/* Stops every CPU but the one that asked. */
+	return amd64_nmi_stop_applies(requested, amd64_fatal_cpu_value());
+}
+
+/*
+ * Publishes a stop request that names requester and broadcasts it.
+ */
+static void
+request_stop(
+	uint32_t requester)
+{
+	/* Stores the requester plus one, so that no requester is taken for none. */
+	__atomic_store_n(&stop_requested, requester + 1U, __ATOMIC_RELEASE);
+
+	/* Broadcasts the stop NMI to every other CPU. */
+	amd64_lapic_stop_others();
 }
 
 /* Delays between architectural AP startup messages. */

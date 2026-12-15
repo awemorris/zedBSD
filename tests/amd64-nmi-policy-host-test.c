@@ -33,6 +33,13 @@
 
 static void expect(int condition, const char *what);
 static void test_stop_parks(void);
+static void test_stop_none_asked(void);
+static void test_stop_asker_is_exempt(void);
+static void test_stop_other_cpus(void);
+static void test_stop_unknown_asker(void);
+static void test_stop_unknown_self(void);
+static void test_stop_unknown_next_to_self(void);
+static void test_stop_plus_one_direction(void);
 static void test_latches_are_fatal(void);
 static void test_other_reasons_record(void);
 static void test_clear_none(void);
@@ -59,6 +66,13 @@ main(
 {
 	/* Runs the checks. */
 	test_stop_parks();
+	test_stop_none_asked();
+	test_stop_asker_is_exempt();
+	test_stop_other_cpus();
+	test_stop_unknown_asker();
+	test_stop_unknown_self();
+	test_stop_unknown_next_to_self();
+	test_stop_plus_one_direction();
 	test_latches_are_fatal();
 	test_other_reasons_record();
 	test_clear_none();
@@ -118,6 +132,91 @@ test_stop_parks(void)
 
 	/* Any nonzero stop value counts as a request. */
 	expect(amd64_nmi_action(7, 0) == AMD64_NMI_ACTION_PARK, "nonzero stop parks");
+}
+
+/*
+ * The value of a CPU that cannot be named, 0xfffffffe, written out by hand
+ * rather than taken from the header.
+ */
+#define UNKNOWN_CPU 0xfffffffeU
+
+/*
+ * No request means no CPU is asked to stop, whoever it is.
+ */
+static void
+test_stop_none_asked(void)
+{
+	/* Checks CPU 0, an ordinary CPU and a CPU that cannot be named. */
+	expect(amd64_nmi_stop_applies(0, 0) == 0, "no request, CPU 0");
+	expect(amd64_nmi_stop_applies(0, 5) == 0, "no request, CPU 5");
+	expect(amd64_nmi_stop_applies(0, UNKNOWN_CPU) == 0, "no request, unknown CPU");
+}
+
+/*
+ * The request holds the asker's value plus one: CPU 0 asked as 1, so CPU 0
+ * is exempt and CPU 1 is not.
+ */
+static void
+test_stop_asker_is_exempt(void)
+{
+	/* CPU 0 asked. */
+	expect(amd64_nmi_stop_applies(1, 0) == 0, "CPU 0 asked, CPU 0 is exempt");
+	expect(amd64_nmi_stop_applies(1, 1) == 1, "CPU 0 asked, CPU 1 stops");
+}
+
+/*
+ * CPU 5 asked, as 6: CPU 5 is exempt, the others stop.
+ */
+static void
+test_stop_other_cpus(void)
+{
+	/* CPU 5 asked. */
+	expect(amd64_nmi_stop_applies(6, 5) == 0, "CPU 5 asked, CPU 5 is exempt");
+	expect(amd64_nmi_stop_applies(6, 0) == 1, "CPU 5 asked, CPU 0 stops");
+	expect(amd64_nmi_stop_applies(6, 6) == 1, "CPU 5 asked, CPU 6 stops");
+}
+
+/*
+ * A request of unknown + 1 (0xffffffff) is nobody's: every CPU stops.
+ */
+static void
+test_stop_unknown_asker(void)
+{
+	/* Unknown asker, known and unknown receivers. */
+	expect(amd64_nmi_stop_applies(UNKNOWN_CPU + 1U, UNKNOWN_CPU) == 1, "unknown asker, unknown CPU stops");
+	expect(amd64_nmi_stop_applies(UNKNOWN_CPU + 1U, 3) == 1, "unknown asker, CPU 3 stops");
+}
+
+/*
+ * A CPU that cannot be named stops for any request.
+ */
+static void
+test_stop_unknown_self(void)
+{
+	/* Request names CPU 4 (as 5); this CPU cannot be told from it. */
+	expect(amd64_nmi_stop_applies(5, UNKNOWN_CPU) == 1, "unknown CPU stops for any request");
+}
+
+/*
+ * The CPU just below the unknown value is an ordinary CPU: a request of
+ * unknown + 1 does not exempt it.
+ */
+static void
+test_stop_unknown_next_to_self(void)
+{
+	/* 0xfffffffd + 1 is 0xfffffffe, which is not the request 0xffffffff. */
+	expect(amd64_nmi_stop_applies(0xffffffffU, 0xfffffffdU) == 1, "CPU below unknown stops for unknown + 1");
+}
+
+/*
+ * The request is the asker's value plus one, not minus one.
+ */
+static void
+test_stop_plus_one_direction(void)
+{
+	/* CPU 1 asked as 2: CPU 1 exempt, CPU 2 stops. */
+	expect(amd64_nmi_stop_applies(2, 1) == 0, "request 2 exempts CPU 1");
+	expect(amd64_nmi_stop_applies(1, 2) == 1, "request 1 does not exempt CPU 2");
 }
 
 /*
