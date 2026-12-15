@@ -294,7 +294,7 @@ static int accepted_and_ignored(const char *word);
 static void add_operand(struct ccd_options *options, enum ccd_operand_kind kind, const char *text, enum ccd_language language);
 
 /*
- * Initializes options for utility with the defaults: link, dynamic, -O1, C89, no sysroot given; c89 is pedantic by default.
+ * Initializes options for utility with the defaults: link, dynamic, -O1, C17 for cc (C89 for c89), no sysroot given; c89 is pedantic by default.
  */
 void
 ccd_options_init(
@@ -305,7 +305,7 @@ ccd_options_init(
 	/* Starts with every switch off and every string absent. */
 	memset(options, 0, sizeof(*options));
 
-	/* The defaults every utility shares: link a dynamic program, optimized, in C89. */
+	/* The defaults every utility shares: link a dynamic program, optimized, in C89 (cc and the later utilities change it below). */
 	options->utility = utility;
 	options->program = program;
 	options->mode = CCD_MODE_LINK;
@@ -314,6 +314,10 @@ ccd_options_init(
 	options->optimize = 1;
 	options->allow_bool = 1;
 	options->default_flags = ccd_default_machine_flags();
+
+	/* cc takes the place clang had, whose default is C17; c89 stays in C89. */
+	if (utility == CCD_UTILITY_CC)
+		options->standard = PP_STD_C17;
 
 	/* The utilities of the later standards start in their own language. */
 	if (utility == CCD_UTILITY_C99)
