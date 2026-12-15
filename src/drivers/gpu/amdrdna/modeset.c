@@ -45,7 +45,7 @@
  * encoder 4, the pixel clock 12, the transmitter 76), the encoder's stream
  * setup (15), the transmitter's off (0) and on (1), the modes DisplayPort
  * (0), DVI (2) and HDMI (3), 8 bits a colour (2), four lanes, the first PHY PLL's number
- * (20), and the pixel clock routine's flags
+ * (20), the transmitter's initialisation (7), and the pixel clock routine's flags
  * (the crystal as the PLL's reference: 0).
  *
  * Values referenced: Linux v6.19
@@ -53,7 +53,7 @@
  * (struct atom_master_list_of_command_functions_v2_1: digxencodercontrol,
  * setpixelclock, dig1transmittercontrol; ATOM_ENCODER_CMD_STREAM_SETUP
  * 0x0F, ATOM_TRANSMITTER_ACTION_DISABLE 0, ATOM_TRANSMITTER_ACTION_ENABLE
- * 1, ATOM_ENCODER_MODE_DP 0, ATOM_ENCODER_MODE_DVI 2, ATOM_ENCODER_MODE_HDMI 3,
+ * 1, ATOM_TRANSMITTER_ACTION_INIT 7, ATOM_ENCODER_MODE_DP 0, ATOM_ENCODER_MODE_DVI 2, ATOM_ENCODER_MODE_HDMI 3,
  * PANEL_8BIT_PER_COLOR 2, ATOM_COMBOPHY_PLL0 20,
  * PIXEL_CLOCK_V7_MISC_REF_DIV_SRC_XTALIN 0x00).
  */
@@ -63,6 +63,7 @@
 #define MODESET_STREAM_SETUP		0x0fU
 #define MODESET_TRANSMITTER_OFF		0U
 #define MODESET_TRANSMITTER_ON		1U
+#define MODESET_TRANSMITTER_INIT	7U
 #define MODESET_MODE_DP			0U
 #define MODESET_MODE_DVI		2U
 #define MODESET_MODE_HDMI		3U
@@ -336,6 +337,21 @@
 /* The pitch of a frame wider than the firmware's surface: a whole 64 pixels (256 bytes, the stride the present takes). */
 #define MODESET_PITCH_PIXELS		64U
 
+/*
+ * The timing generator's pixel clock sources: the pixel rate control's
+ * DisplayPort DTO enable (bit 4), and the PHY PLL pixel rate control's PHY
+ * PLL number (bits 2:0) and PLL source (bit 4).
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (OTG0_PIXEL_RATE_CNTL__DP_DTO0_ENABLE_MASK,
+ * OTG0_PHYPLL_PIXEL_RATE_CNTL__OTG0_PHYPLL_PIXEL_RATE_SOURCE_MASK,
+ * OTG0_PHYPLL_PIXEL_RATE_CNTL__OTG0_PIXEL_RATE_PLL_SOURCE_MASK).
+ */
+#define MODESET_DTO_ENABLE		0x00000010U
+#define MODESET_PHY_PLL_FIELD		0x00000007U
+#define MODESET_PHY_PLL_SOURCE		0x00000010U
+
 /* What a mode set works with: the output's mode word and the timing generator, plane and pixel processor. */
 struct modeset_pipe {
 	uint32_t mode;
@@ -412,6 +428,7 @@ static void modeset_blank(struct amdrdna_device *device, const struct modeset_pi
 static bool modeset_frames(struct amdrdna_device *device, const struct modeset_pipe *pipe, unsigned frames);
 static void modeset_look(struct amdrdna_device *device, const struct modeset_pipe *pipe, const struct amdrdna_timing *timing, unsigned frames, struct modeset_check *check);
 static void modeset_note(struct amdrdna_device *device, const struct modeset_pipe *pipe, const char *step);
+static void modeset_clock_source(struct amdrdna_device *device, const struct modeset_pipe *pipe);
 static void modeset_dump(struct amdrdna_device *device, const char *step);
 static uint32_t modeset_read(struct amdrdna_device *device, enum amdrdna_dcn_register which, unsigned instance);
 static void modeset_write(struct amdrdna_device *device, enum amdrdna_dcn_register which, unsigned instance, uint32_t value);
@@ -1704,6 +1721,7 @@ modeset_switch(
 	step = modeset_routine(device, MODESET_CLOCK_ROUTINE, words, "pixel clock");
 	if (error == 0)
 		error = step;
+	modeset_clock_source(device, pipe);
 	modeset_note(device, pipe, "clock");
 
 	/* The timing, the sizes, the plane, the watermarks and the global sync; then the timing generator started. */
@@ -2374,11 +2392,163 @@ modeset_output(
 	}
 	amdrdna_command_transmitter(words, &transmitter);
 	error = modeset_routine(device, MODESET_TRANSMITTER_ROUTINE, words, "transmitter");
+
+	/* The routine may leave the back end's mode wrong; a monitor moved to another connector has it set again. */
+	if (action == MODESET_TRANSMITTER_ON)
+		amdrdna_mode_back_mode(device);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the output is off or on. */
 	return 0;
+}
+
+/*
+ * Writes the back end's mode again when the output is a moved one (a
+ * monitor on a connector other than the firmware's): the transmitter's
+ * routine may leave a wrong value there, so the driver sets it a second
+ * time after the routine, as the reference driver does.  The firmware's
+ * output is left as the routine made it.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/link_dpms.c (link_set_dpms_on: the
+ * link encoder's setup twice) and
+ * display/dc/dio/dcn10/dcn10_link_encoder.c (dcn10_link_encoder_setup).
+ */
+void
+amdrdna_mode_back_mode(
+	struct amdrdna_device *device)
+{
+	uint32_t word;
+
+	/* Only a moved output. */
+	if (!device->display.moved)
+		return;
+
+	/* The front end's bit and the signal's mode of the back end. */
+	word = modeset_read(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, device->gop.output);
+	word = amdrdna_dig_back_word(word, device->gop.output_front, true, device->gop.output_kind);
+	modeset_write(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, device->gop.output, word);
+}
+
+/*
+ * Moves the stream's encoder front end from one back end to another: the
+ * front end's bit taken off the old back end's sources (when it differs)
+ * and set on the new one's, and the new back end's mode set for the signal.
+ * The caller holds the display's mode lock and has turned the old output
+ * off.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_link_encoder.c
+ * (dcn10_link_encoder_connect_dig_be_to_fe) and
+ * display/dc/link/hwss/link_hwss_dio.c (setup_dio_stream_encoder).
+ */
+void
+amdrdna_mode_move_encoder(
+	struct amdrdna_device *device,
+	unsigned front,
+	unsigned old_back,
+	unsigned new_back,
+	unsigned kind)
+{
+	struct modeset_pipe pipe;
+	uint32_t word;
+
+	/* The old back end lets the front end go. */
+	if (old_back != new_back) {
+		word = modeset_read(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, old_back);
+		word = amdrdna_dig_back_word(word, front, false, kind);
+		modeset_write(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, old_back, word);
+	}
+
+	/* The new back end takes it, in the signal's mode. */
+	word = modeset_read(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, new_back);
+	word = amdrdna_dig_back_word(word, front, true, kind);
+	modeset_write(device, AMDRDNA_DCN_ENCODER_BACK_CONTROL, new_back, word);
+
+	/* Says where the timing generator stands. */
+	pipe = (struct modeset_pipe){ 0 };
+	pipe.timing = device->gop.timing;
+	modeset_note(device, &pipe, "move_encoder");
+}
+
+/*
+ * Initialises a transmitter (its PHY) by the video BIOS's routine, as a
+ * driver does for every output at start: the connector object, the
+ * hot-plug line (0 for the first) and four lanes.  Returns 0 or the
+ * routine's error.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_link_encoder.c
+ * (dcn10_link_encoder_hw_init) and drivers/gpu/drm/amd/display/dc/bios/command_table2.c
+ * (transmitter_control_v1_6).
+ */
+int
+amdrdna_mode_transmitter_init(
+	struct amdrdna_device *device,
+	unsigned transmitter,
+	uint32_t connector_object,
+	unsigned hotplug)
+{
+	struct amdrdna_transmitter_command command;
+	uint32_t words[AMDRDNA_COMMAND_WORDS];
+	int error;
+
+	/* The routine's command: which PHY, the connector, the hot-plug line, four lanes. */
+	command = (struct amdrdna_transmitter_command){ 0 };
+	command.phy = (uint8_t)transmitter;
+	command.action = MODESET_TRANSMITTER_INIT;
+	command.lanes = MODESET_LANES;
+	command.hotplug = (uint8_t)(hotplug + 1U);
+	command.connector_id = (uint8_t)(connector_object & 255U);
+	amdrdna_command_transmitter(words, &command);
+	error = modeset_routine(device, MODESET_TRANSMITTER_ROUTINE, words, "transmitter init");
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the transmitter is initialised. */
+	return 0;
+}
+
+/*
+ * Puts the timing generator's pixel clock on the PHY PLL of the output's
+ * transmitter when the pixel clock routine left it elsewhere: the PHY PLL
+ * word gets the PLL's number and the PLL source bit 0, then the DisplayPort
+ * DTO's enable is dropped (the reference driver's order).  What the routine
+ * made is read first; a value already right is not written.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/hwss/dce/dce_hwseq.c
+ * (dce_crtc_switch_to_clk_src).
+ */
+static void
+modeset_clock_source(
+	struct amdrdna_device *device,
+	const struct modeset_pipe *pipe)
+{
+	uint32_t phy_word;
+	uint32_t dto_word;
+	unsigned transmitter;
+	bool wrote;
+
+	/* The PHY PLL's word: the transmitter's PLL and the source bit 0. */
+	transmitter = pipe->sink->connector.transmitter;
+	phy_word = modeset_read(device, AMDRDNA_DCN_PIXEL_RATE_SOURCE, pipe->timing);
+	dto_word = modeset_read(device, AMDRDNA_DCN_PIXEL_RATE_CONTROL, pipe->timing);
+	wrote = false;
+	if ((phy_word & MODESET_PHY_PLL_FIELD) != (transmitter & MODESET_PHY_PLL_FIELD) || (phy_word & MODESET_PHY_PLL_SOURCE) != 0U) {
+		modeset_write(device, AMDRDNA_DCN_PIXEL_RATE_SOURCE, pipe->timing, amdrdna_phy_pixel_source_word(phy_word, transmitter));
+		wrote = true;
+	}
+
+	/* The DisplayPort DTO's enable dropped. */
+	if ((dto_word & MODESET_DTO_ENABLE) != 0U) {
+		modeset_write(device, AMDRDNA_DCN_PIXEL_RATE_CONTROL, pipe->timing, dto_word & ~MODESET_DTO_ENABLE);
+		wrote = true;
+	}
+	if (wrote)
+		amdrdna_mark("mode set note: the pixel clock source was 0x%08x/0x%08x; set to PHY PLL %u", (unsigned)phy_word, (unsigned)dto_word,
+		    transmitter);
 }
 
 /* Takes or lets go of the timing generator's update lock (the double-buffered words apply at once on the release). */

@@ -22,6 +22,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <uapi/amdrdna.h>
+
 #include "drivers/gpu/amdrdna/amdrdna-hw.h"
 
 /*
@@ -566,4 +568,140 @@ amdrdna_flip_pending(
 
 	/* No flip waits. */
 	return false;
+}
+
+/*
+ * Says which signal a connector's sink is driven with.
+ *
+ * An HDMI connector whose sink's EDID has no HDMI vendor block holds a DVI
+ * sink behind an adapter, which is driven as DVI.
+ *
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/link_detection.c
+ * (detect_link_and_local_sink: an HDMI signal whose EDID has no HDMI
+ * mark is a DVI signal).
+ */
+unsigned
+amdrdna_output_kind_of(
+	enum amdrdna_connector_kind connector,
+	bool hdmi_block)
+{
+	/* A signal for each kind of connector. */
+	switch (connector) {
+	case AMDRDNA_CONNECTOR_DP:
+		return AMDRDNA_OUTPUT_DP;
+	case AMDRDNA_CONNECTOR_DVI:
+		return AMDRDNA_OUTPUT_DVI;
+	case AMDRDNA_CONNECTOR_HDMI:
+		if (hdmi_block)
+			return AMDRDNA_OUTPUT_HDMI;
+		return AMDRDNA_OUTPUT_DVI;
+	default:
+		break;
+	}
+
+	/* A connector the driver does not drive. */
+	return AMDRDNA_OUTPUT_NONE;
+}
+
+/*
+ * The encoder back end's control: bits 14:8 choose the front end the back
+ * end takes its stream from (one bit each), and bits 18:16 are the mode
+ * (0 for DisplayPort SST, 2 for DVI, 3 for HDMI).
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (DIG0_DIG_BE_CNTL__DIG_FE_SOURCE_SELECT, DIG0_DIG_BE_CNTL__DIG_MODE).
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_link_encoder.c
+ * (dcn10_link_encoder_connect_dig_be_to_fe: the front end's bit added when
+ * the stream is enabled and taken off when it is not).
+ */
+#define FORMAT_BACK_FRONT_SHIFT		8U
+#define FORMAT_BACK_FRONTS		7U
+#define FORMAT_BACK_MODE_SHIFT		16U
+#define FORMAT_BACK_MODE_FIELD		0x00070000U
+#define FORMAT_BACK_MODE_DP		0U
+#define FORMAT_BACK_MODE_DVI		2U
+#define FORMAT_BACK_MODE_HDMI		3U
+
+/*
+ * Gives the back end's control word with the front end joined or left,
+ * and, when joined, the mode of the signal.
+ */
+uint32_t
+amdrdna_dig_back_word(
+	uint32_t word,
+	unsigned front,
+	bool join,
+	unsigned kind)
+{
+	uint32_t mode;
+	bool known;
+
+	/* The front end's bit. */
+	if (front < FORMAT_BACK_FRONTS) {
+		if (join)
+			word |= (uint32_t)1U << (FORMAT_BACK_FRONT_SHIFT + front);
+		else
+			word &= ~((uint32_t)1U << (FORMAT_BACK_FRONT_SHIFT + front));
+	}
+
+	/* A front end that leaves keeps the mode. */
+	if (!join)
+		return word;
+
+	/* The mode of the signal; another signal leaves the field as it was. */
+	known = true;
+	mode = 0U;
+	switch (kind) {
+	case AMDRDNA_OUTPUT_DP:
+		mode = FORMAT_BACK_MODE_DP;
+		break;
+	case AMDRDNA_OUTPUT_DVI:
+		mode = FORMAT_BACK_MODE_DVI;
+		break;
+	case AMDRDNA_OUTPUT_HDMI:
+		mode = FORMAT_BACK_MODE_HDMI;
+		break;
+	default:
+		known = false;
+		break;
+	}
+	if (known)
+		word = (word & ~FORMAT_BACK_MODE_FIELD) | (mode << FORMAT_BACK_MODE_SHIFT);
+
+	/* Succeeded: the word to write. */
+	return word;
+}
+
+/*
+ * The PHY PLL pixel rate control: bits 2:0 are the PHY PLL the timing
+ * generator's pixel clock comes from and bit 4 says the pixel clock is the
+ * PLL's own source (a stream on a PHY PLL is written with the PLL's number
+ * and that bit 0).
+ *
+ * Values referenced: Linux v7.2
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (OTG0_PHYPLL_PIXEL_RATE_CNTL__OTG0_PHYPLL_PIXEL_RATE_SOURCE_MASK,
+ * OTG0_PHYPLL_PIXEL_RATE_CNTL__OTG0_PIXEL_RATE_PLL_SOURCE_MASK).
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/hwss/dce/dce_hwseq.c
+ * (dce_crtc_switch_to_clk_src).
+ */
+#define FORMAT_PHY_PLL_FIELD		0x00000007U
+#define FORMAT_PHY_PLL_SOURCE		0x00000010U
+
+/* Gives the word with the PHY PLL number set to the transmitter's and the PLL source bit cleared. */
+uint32_t
+amdrdna_phy_pixel_source_word(
+	uint32_t word,
+	unsigned transmitter)
+{
+	/* The number, and the bit. */
+	word &= ~(FORMAT_PHY_PLL_FIELD | FORMAT_PHY_PLL_SOURCE);
+	word |= (uint32_t)transmitter & FORMAT_PHY_PLL_FIELD;
+
+	/* Succeeded: the word to write. */
+	return word;
 }

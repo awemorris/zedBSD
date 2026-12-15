@@ -1862,6 +1862,31 @@ amdrdna_hotplug_line_of_pin(
 	uint8_t shift,
 	uint32_t hotplug_a);
 
+/*
+ * The signal a connector's sink is driven with: DisplayPort for a
+ * DisplayPort connector, DVI for a DVI one, HDMI for an HDMI one whose
+ * EDID carries the HDMI vendor block (hdmi_block) and DVI for one whose
+ * EDID does not; AMDRDNA_OUTPUT_NONE for another connector.
+ */
+unsigned
+amdrdna_output_kind_of(
+	enum amdrdna_connector_kind connector,
+	bool hdmi_block);
+
+/* The back end control word with front's bit added (or, when join is false, taken off) and, when join, the mode for kind (AMDRDNA_OUTPUT_*). */
+uint32_t
+amdrdna_dig_back_word(
+	uint32_t word,
+	unsigned front,
+	bool join,
+	unsigned kind);
+
+/* The PHY PLL pixel rate control word with the PHY PLL set to the transmitter's and the PLL source bit cleared. */
+uint32_t
+amdrdna_phy_pixel_source_word(
+	uint32_t word,
+	unsigned transmitter);
+
 int
 amdrdna_picture_check(
 	const struct amdrdna_picture_input *input,

@@ -235,6 +235,10 @@ amdrdna_a11_relight(
 	relight_transmitter(device, sink, RELIGHT_TRANSMITTER_ON, mode, pixel_10khz, words);
 	final = relight_routine(device, RELIGHT_TRANSMITTER_ROUTINE, words, "transmitter on", &steps);
 	total_steps += steps;
+
+	/* The back end's mode set again after the routine (a moved output: the routine may leave the mode a DisplayPort stream set). */
+	amdrdna_mode_back_mode(device);
+
 	dark_us = amdrdna_display_now_us() - dark_from;
 	if (error == 0)
 		error = final;

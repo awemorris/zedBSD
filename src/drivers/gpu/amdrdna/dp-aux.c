@@ -489,14 +489,16 @@ amdrdna_aux_edid_read(
 /*
  * Takes the channel for one request: the micro-controller must not have
  * it; the channel is enabled (and reset, when it was off) and set to watch
- * the output's hot-plug line; the pad is put in AUX mode (its word kept);
+ * the output's hot-plug line (a channel already on is only pointed at it); the pad is put in AUX mode (its word kept);
  * and software's use of the registers is requested and must be granted.
  *
  * Gives 0, or EBUSY when the channel is not the driver's to use (the pad is
  * given back then).
  *
  * Procedure referenced: Linux v7.2
- * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c (acquire_engine) and
+ * drivers/gpu/drm/amd/display/dc/dce/dce_aux.c (acquire_engine),
+ * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_link_encoder.c
+ * (dcn10_aux_initialize: the hot-plug line the channel watches) and
  * drivers/gpu/drm/amd/display/dc/gpio/hw_ddc.c (set_config: the AUX pad
  * mode).
  */
@@ -545,6 +547,11 @@ aux_take(
 				break;
 			port->wait(port->owner, AUX_RESET_STEP_US);
 		}
+	} else if (((control & AUX_CONTROL_HOTPLUG_FIELD) >> AUX_CONTROL_HOTPLUG_SHIFT) != port->hotplug) {
+		/* A channel that is on but watches another output's hot-plug line is pointed at this one's (no reset). */
+		control &= ~AUX_CONTROL_HOTPLUG_FIELD;
+		control |= (port->hotplug << AUX_CONTROL_HOTPLUG_SHIFT) & AUX_CONTROL_HOTPLUG_FIELD;
+		aux_write(port, AMDRDNA_DCN_AUX_CONTROL, port->channel, control);
 	}
 
 	/* Puts the pad in AUX mode, keeping its word to put back. */

@@ -273,7 +273,7 @@ struct sink_bios {
 	struct amdrdna_device *device;
 };
 
-static int sink_path(struct amdrdna_device *device, struct amdrdna_sink *sink);
+static int sink_path(struct amdrdna_device *device, const struct amdrdna_output_place *place, struct amdrdna_sink *sink);
 static unsigned sink_ddc_line(struct amdrdna_device *device, uint32_t pad_register);
 static void sink_paths(struct amdrdna_device *device);
 static const char *sink_connector_name(enum amdrdna_connector_kind kind);
@@ -334,7 +334,7 @@ amdrdna_a10_sink(
 	__atomic_store_n(&sink->ready, true, __ATOMIC_RELEASE);
 
 	/* Says what was read, with the preferred mode when the EDID names one. */
-	is_dp = device->gop.output_kind == AMDRDNA_OUTPUT_DP;
+	is_dp = sink->kind == AMDRDNA_OUTPUT_DP;
 	atom_word = "same";
 	dpcd_word = "none";
 	if (sink->dpcd_read)
@@ -350,7 +350,7 @@ amdrdna_a10_sink(
 		/* A branch device with no display behind it: nothing to list. */
 		amdrdna_mark("A10 ok conn=%s signal=%u ddc=%u edid=none sink_count=%u limit=%ukHz atom=%s(%d, %u steps) dpcd=%s",
 		    sink_connector_name(sink->connector.kind),
-		    device->gop.output_kind,
+		    sink->kind,
 		    sink->ddc_line,
 		    (unsigned)sink->dp.sink_count,
 		    (unsigned)sink->limit_khz,
@@ -361,7 +361,7 @@ amdrdna_a10_sink(
 	} else {
 		amdrdna_mark("A10 ok conn=%s signal=%u ddc=%u edid=%s %04x \"%s\" %ux%u@%u.%03u blocks=%u modes=%u/%u limit=%ukHz atom=%s(%d, %u steps) dpcd=%s",
 		    sink_connector_name(sink->connector.kind),
-		    device->gop.output_kind,
+		    sink->kind,
 		    sink->ddc_line,
 		    sink->edid.vendor,
 		    (unsigned)sink->edid.product,
@@ -425,26 +425,60 @@ amdrdna_sink_read(
 	struct amdrdna_device *device,
 	struct amdrdna_sink *sink)
 {
+	struct amdrdna_output_place place;
+
+	/* An output the firmware lit. */
+	if (!device->gop.has_output) {
+		*sink = (struct amdrdna_sink){ 0 };
+		amdrdna_mark("A10 fail: the firmware lit no output");
+		return ENODEV;
+	}
+
+	/* Where it is. */
+	place.transmitter = device->gop.output;
+	place.kind = device->gop.output_kind;
+	place.hotplug = device->gop.output_hotplug;
+	place.tmds_by_edid = false;
+
+	/* Succeeded: its sink, read. */
+	return amdrdna_sink_read_at(device, &place, sink);
+}
+
+/*
+ * Reads the sink of an output into a record, which is not published, as
+ * amdrdna_sink_read() does for the firmware's output.  The bring-up thread
+ * calls it.
+ *
+ * Returns 0, or the error of the step that failed.
+ */
+int
+amdrdna_sink_read_at(
+	struct amdrdna_device *device,
+	const struct amdrdna_output_place *place,
+	struct amdrdna_sink *sink)
+{
 	unsigned usable;
 	unsigned index;
 	int error;
 
 	/* Starts over. */
 	*sink = (struct amdrdna_sink){ 0 };
+	sink->kind = place->kind;
+	sink->hotplug = place->hotplug;
 
 	/* The output's path. */
-	error = sink_path(device, sink);
+	error = sink_path(device, place, sink);
 	if (error != 0)
 		return error;
 
 	/* A receiver the driver cannot drive (several displays on one link) is refused. */
-	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP_MST) {
+	if (place->kind == AMDRDNA_OUTPUT_DP_MST) {
 		amdrdna_mark("A10 fail: DisplayPort MST is not driven");
 		return ENOTSUP;
 	}
 
 	/* A DisplayPort receiver: its capabilities and the link the firmware left, then its EDID over the AUX channel. */
-	if (device->gop.output_kind == AMDRDNA_OUTPUT_DP) {
+	if (place->kind == AMDRDNA_OUTPUT_DP) {
 		error = sink_dp_read(device, sink);
 		if (error != 0) {
 			sink->dpcd_error = error;
@@ -470,6 +504,15 @@ amdrdna_sink_read(
 
 		/* The same block by the video BIOS's routine (the runner on the board); a difference is noted, not fatal. */
 		sink->bios_error = sink_edid_bios(device, sink);
+
+		/* An HDMI connector whose sink does not say it takes HDMI is driven as DVI. */
+		if (place->tmds_by_edid) {
+			sink->kind = amdrdna_output_kind_of(sink->connector.kind, sink->edid.hdmi);
+			if (sink->kind == AMDRDNA_OUTPUT_NONE) {
+				amdrdna_mark("A10 fail: connector kind %u carries no signal", (unsigned)sink->connector.kind);
+				return ENOTSUP;
+			}
+		}
 	}
 
 	/* What the signal carries, and the modes the output shows. */
@@ -943,31 +986,28 @@ sink_paths(
 static int
 sink_path(
 	struct amdrdna_device *device,
+	const struct amdrdna_output_place *place,
 	struct amdrdna_sink *sink)
 {
 	int error;
 
-	/* An output the firmware lit, and the image to read its path from. */
-	if (!device->gop.has_output) {
-		amdrdna_mark("A10 fail: the firmware lit no output");
-		return ENODEV;
-	}
+	/* The image to read the path from. */
 	if (device->vbios == NULL) {
 		amdrdna_mark("A10 fail: no video BIOS image");
 		return ENOENT;
 	}
 
 	/* The path of the transmitter. */
-	error = amdrdna_vbios_connector(device->vbios, device->vbios_bytes, &device->vbios_info, device->gop.output, &sink->connector);
+	error = amdrdna_vbios_connector(device->vbios, device->vbios_bytes, &device->vbios_info, place->transmitter, &sink->connector);
 	if (error != 0) {
-		amdrdna_mark("A10 fail: no path for transmitter %u (%d)", device->gop.output, error);
+		amdrdna_mark("A10 fail: no path for transmitter %u (%d)", place->transmitter, error);
 		return error;
 	}
 
 	/* The line whose pad's output word the pin table names. */
 	sink->ddc_line = sink_ddc_line(device, sink->connector.ddc_pad_register);
 	amdrdna_mark("A10 path transmitter=%c connector=0x%04x encoder=0x%04x i2c=0x%02x pad=0x%x line=%u hotplug=%u",
-	    transmitter_letters[device->gop.output < AMDRDNA_TRANSMITTERS ? device->gop.output : AMDRDNA_TRANSMITTERS],
+	    transmitter_letters[place->transmitter < AMDRDNA_TRANSMITTERS ? place->transmitter : AMDRDNA_TRANSMITTERS],
 	    (unsigned)sink->connector.connector_object,
 	    (unsigned)sink->connector.encoder_object,
 	    (unsigned)sink->connector.ddc_identifier,
@@ -1135,7 +1175,7 @@ sink_aux_port(
 	port->wait = sink_aux_wait;
 	port->channel = sink->ddc_line - 1U;
 	port->pad_line = sink->ddc_line - 1U;
-	port->hotplug = device->gop.output_hotplug;
+	port->hotplug = sink->hotplug;
 }
 
 /* Adds what one transfer met to the sum of what the sink's transfers met. */
@@ -1385,7 +1425,7 @@ sink_limit(
 	limit = SINK_NO_LIMIT_KHZ;
 
 	/* The signal's limit. */
-	switch (device->gop.output_kind) {
+	switch (sink->kind) {
 	case AMDRDNA_OUTPUT_DVI:
 		if (LIMIT_DVI_KHZ < limit)
 			limit = LIMIT_DVI_KHZ;
@@ -1419,8 +1459,8 @@ sink_limit(
 			limit = verified_khz;
 	}
 
-	/* The firmware already lit its mode on this link; do not underestimate below it. */
-	if (device->gop.h_total != 0U && device->gop.v_total != 0U && device->display.refresh_millihz != 0U) {
+	/* The firmware already lit its mode on this link; do not underestimate below it (a monitor moved to another connector is not held to it). */
+	if (!device->display.moved && device->gop.h_total != 0U && device->gop.v_total != 0U && device->display.refresh_millihz != 0U) {
 		uint64_t fw_khz = ((uint64_t)device->gop.h_total * device->gop.v_total *
 		    device->display.refresh_millihz + 500000ULL) / 1000000ULL;
 		if (fw_khz > limit)
@@ -1428,11 +1468,11 @@ sink_limit(
 	}
 
 	/* The mode the firmware lit is carried whatever the signal's limit says. */
-	if (device->display.mode_known && device->display.firmware_mode.pixel_khz > limit)
+	if (!device->display.moved && device->display.mode_known && device->display.firmware_mode.pixel_khz > limit)
 		limit = device->display.firmware_mode.pixel_khz;
 
 	/* The sink's own range limit; a DisplayPort output is not held to it (the link and the converter's clock decide). */
-	if (device->gop.output_kind != AMDRDNA_OUTPUT_DP && device->gop.output_kind != AMDRDNA_OUTPUT_DP_MST) {
+	if (sink->kind != AMDRDNA_OUTPUT_DP && sink->kind != AMDRDNA_OUTPUT_DP_MST) {
 		if (sink->edid.max_pixel_khz != 0U && sink->edid.max_pixel_khz < limit)
 			limit = sink->edid.max_pixel_khz;
 	}
