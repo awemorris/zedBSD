@@ -168,6 +168,14 @@ unsigned vm_object_hash_index(const struct inode *inode);
 void vm_object_destroy(struct vm_object *object);
 void vm_object_retain(struct vm_object *object, int error);
 int vm_object_cache_retainable(struct vm_object *object);
+
+/*
+ * Ends a whole-object sync of an unmapped object: settles it (keeps it in the
+ * cache, takes it out of the registry, or retains it), then ends the sync's
+ * operation and drops its reference.  The caller holds no lock, and has
+ * counted one operation and taken one reference, which this call uses up.
+ */
+void vm_object_sync_inode_end(struct vm_object *object, int error);
 int vm_object_inode_unnamed(const struct inode *inode);
 int vm_object_inode_cacheable(const struct inode *inode);
 

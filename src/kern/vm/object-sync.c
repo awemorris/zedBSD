@@ -246,15 +246,9 @@ sync_inode_flags(
 	int flags)
 {
 	struct vm_object *object;
-	struct file *write_file;
-	unsigned long irq;
 	bool enabled;
 	int error;
-	int removed;
 	uint64_t sequence;
-
-	removed = 0;
-	write_file = NULL;
 
 retry_lookup:
 	/* Holds the object as an operation, waiting out teardown and resize. */
@@ -323,42 +317,8 @@ retry_lookup:
 		return EBUSY;
 	}
 
-	/* Retires a resolved failure independently of optional clean retention. */
-	enabled = vm_object_registry_lock();
-	if (error == 0) {
-		irq = spin_lock_irqsave(&object->lock);
-		if (object->writeback_error == 0 &&
-		    !vm_object_has_dirty_pages_locked(object))
-			object->flags &= ~VM_OBJECT_RETAINED_WRITEBACK;
-		spin_unlock_irqrestore(&object->lock, irq);
-	}
-
-	/* Keeps clean cache ownership, or retires the old registry-only object. */
-	if (object->mapping_count == 0 &&
-	    object->active_operations == 1 &&
-	    (object->flags & VM_OBJECT_DETACHING) == 0) {
-		if (error == 0 && vm_object_cache_retainable(object)) {
-			write_file = object->write_file;
-			object->write_file = NULL;
-		} else if (error == 0 && vm_object_can_destroy(object)) {
-			removed = vm_object_unlink_locked(object);
-		} else {
-			vm_object_retain(object, error);
-		}
-	}
-
-	vm_object_registry_unlock(enabled);
-
-	/* Ends the operation and drops the reference this sync took. */
-	if (removed && refcount_put(&object->refs))
-		HAL_FATAL("VM object registry reference was last unexpectedly");
-	vm_object_operation_end(object);
-	if (refcount_put(&object->refs))
-		vm_object_destroy(object);
-
-	/* Releases the recovered writer without delaying the caller's last close. */
-	if (write_file != NULL)
-		(void)file_close(write_file);
+	/* Settles the idle object, then ends this sync's operation and reference. */
+	vm_object_sync_inode_end(object, error);
 
 	/* Reports why the writeback failed. */
 	if (error != 0)
