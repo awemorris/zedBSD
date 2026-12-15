@@ -43,6 +43,8 @@ static int reserve_tid(struct thread *thread);
 static void release_tid(struct thread *thread);
 static int prepare_created_thread(struct thread *thread);
 static void kernel_thread_trampoline(void *argument);
+static int thread_has_ended(const struct thread *thread);
+static int thread_join_wait(struct thread *thread, uint64_t deadline, int bounded);
 
 /*
  * Finds the thread running on the current CPU, or none before threads exist.
@@ -872,4 +874,281 @@ kern_thread_wakeup(
 	if (thread == NULL || thread->task == NULL)
 		return;
 	sched_notify_task(thread->task);
+}
+
+/*
+ * Gives up the CPU to another thread of the same priority.
+ */
+void
+kern_thread_yield(
+	void)
+{
+	/* The scheduler requeues the caller behind the others. */
+	sched_yield();
+}
+
+/*
+ * Sleeps the current thread until a deadline or until it is woken.
+ *
+ * A wakeup ends the sleep early and the sleep does not resume.
+ */
+void
+kern_thread_sleep_until(
+	uint64_t deadline)
+{
+	struct thread *thread;
+	int recorded;
+
+	thread = curthread;
+	recorded = 0;
+
+	/*
+	 * Records the caller's address as the place of the sleep, so that a
+	 * diagnostic names the code that slept and not this function.  The
+	 * scheduler keeps this record when it finds one.
+	 */
+	if (thread != NULL)
+		recorded = thread_wait_begin(
+			thread,
+			(uintptr_t)__builtin_return_address(0),
+			NULL,
+			0U);
+
+	/* A deadline of zero would mean "until woken" to the scheduler; one has always passed. */
+	if (deadline == 0U)
+		deadline = 1U;
+
+	/* Sleeps until the deadline or a wakeup. */
+	sched_sleep(deadline);
+
+	/* Forgets the record this call made. */
+	if (thread != NULL)
+		thread_wait_end(thread, recorded);
+}
+
+/*
+ * Sleeps like kern_thread_sleep_until() while a condition lock is let go.
+ */
+void
+kern_thread_sleep_until_locked(
+	uint64_t deadline,
+	struct spinlock *lock)
+{
+	struct thread *thread;
+	int recorded;
+
+	thread = curthread;
+	recorded = 0;
+
+	/* Records the caller's address as the place of the sleep, as above. */
+	if (thread != NULL)
+		recorded = thread_wait_begin(
+			thread,
+			(uintptr_t)__builtin_return_address(0),
+			NULL,
+			0U);
+
+	/* A deadline of zero would mean "until woken" to the scheduler; one has always passed. */
+	if (deadline == 0U)
+		deadline = 1U;
+
+	/*
+	 * Sleeps with the lock let go; the scheduler restores the caller's
+	 * interrupt state, as the context switch keeps the processor's flags.
+	 */
+	sched_sleep_locked(deadline, lock);
+
+	/* Forgets the record this call made. */
+	if (thread != NULL)
+		thread_wait_end(thread, recorded);
+}
+
+/*
+ * Waits until a thread has ended, without a deadline.
+ */
+void
+kern_thread_wait_exit(
+	struct thread *thread)
+{
+	/* Waits for the thread to become a zombie or later. */
+	(void)thread_join_wait(thread, 0U, 0);
+}
+
+/*
+ * Waits until a thread has ended or a deadline passes.
+ */
+int
+kern_thread_wait_exit_until(
+	struct thread *thread,
+	uint64_t deadline)
+{
+	/* Waits for the thread to become a zombie or later, up to the deadline. */
+	return thread_join_wait(thread, deadline, 1);
+}
+
+/*
+ * Starts a thread that nobody waits for.
+ */
+void
+kern_thread_start_detached(
+	struct thread *thread)
+{
+	/* Only a thread that never ran can be started. */
+	if (thread == NULL || thread->state != THREAD_NEW)
+		return;
+
+	/* Marks the thread as one whose retirement reaps it, then starts it. */
+	thread->detached = 1;
+	thread_start(thread);
+}
+
+/*
+ * Tells whether the caller runs as an idle thread, or before any thread.
+ */
+int
+kern_thread_in_idle(
+	void)
+{
+	struct thread *thread;
+
+	/* Before the first thread, nothing can sleep. */
+	thread = curthread;
+	if (thread == NULL)
+		return 1;
+
+	/* An idle thread is marked when it is made. */
+	if ((thread->flags & THREAD_FLAG_IDLE) != 0U)
+		return 1;
+
+	/* Any other thread may sleep as far as this call can tell. */
+	return 0;
+}
+
+/*
+ * Reports a thread's identifier.
+ */
+tid_t
+kern_thread_tid(
+	const struct thread *thread)
+{
+	/* The identifier the thread got when it was made. */
+	return thread->tid;
+}
+
+/*
+ * Reports the identifier of the process a thread belongs to.
+ */
+pid_t
+kern_thread_pid(
+	const struct thread *thread)
+{
+	/* A thread without a process has no identifier to report. */
+	if (thread->proc == NULL)
+		return 0;
+
+	/* The process's identifier. */
+	return thread->proc->pid;
+}
+
+/*
+ * Moves a thread that is not running to a CPU and keeps it there.
+ */
+int
+kern_thread_bind_cpu(
+	struct thread *thread,
+	kern_cpu_id_t cpu)
+{
+	/* The scheduler checks the thread and the CPU and does the move. */
+	return sched_set_cpu(thread, cpu, SCHED_CPU_BOUND);
+}
+
+/* Tells whether a thread has become a zombie or later. */
+static int
+thread_has_ended(
+	const struct thread *thread)
+{
+	unsigned state;
+
+	/* Reads the state the retirement published. */
+	state = atomic_raw_load_acquire((volatile unsigned *)&thread->state);
+
+	/* The states from zombie on are the ones after the thread ran. */
+	if (state >= THREAD_ZOMBIE)
+		return 1;
+
+	/* The thread has not ended. */
+	return 0;
+}
+
+/*
+ * Waits until a thread has ended, with a deadline when bounded is nonzero.
+ *
+ * Reports 0 when the thread has ended, or ETIMEDOUT when the deadline came
+ * first.  A caller that cannot sleep gives up the CPU in a loop instead.
+ */
+static int
+thread_join_wait(
+	struct thread *thread,
+	uint64_t deadline,
+	int bounded)
+{
+	unsigned long irq;
+	uint64_t sequence;
+	int result;
+
+	/* Nothing to wait for. */
+	if (thread == NULL || thread == curthread)
+		return 0;
+
+	/* An idle thread, or a thread without a process, cannot sleep on the process's lock: it gives way and looks again. */
+	if (kern_thread_in_idle() || thread->proc == NULL) {
+		for (;;) {
+			/* The thread has ended. */
+			if (thread_has_ended(thread))
+				return 0;
+
+			/* The deadline has passed. */
+			if (bounded && (int64_t)(clock_ticks() - deadline) >= 0)
+				return ETIMEDOUT;
+
+			/* Lets the others run. */
+			sched_yield();
+		}
+	}
+
+	/*
+	 * The retirement publishes the zombie state under the process's lock
+	 * and wakes the joiners' queue, so the condition is read under that
+	 * lock and a wakeup is not missed.  A deadline of zero would mean "no
+	 * deadline" to the queue, so a passed deadline is looked at here and
+	 * the queue is given only a deadline that has not passed.
+	 */
+	irq = spin_lock_irqsave(&thread->proc->lock);
+
+	result = 0;
+	for (;;) {
+		/* The thread has ended. */
+		if (thread_has_ended(thread))
+			break;
+
+		/* The deadline has passed. */
+		if (bounded && (int64_t)(clock_ticks() - deadline) >= 0) {
+			result = ETIMEDOUT;
+			break;
+		}
+
+		/* Sleeps until a wakeup or the deadline, then looks again. */
+		sequence = waitq_sequence(&thread->join_waitq);
+		(void)waitq_sleep(
+			&thread->join_waitq,
+			&thread->proc->lock,
+			sequence,
+			bounded ? deadline : 0U,
+			0U);
+	}
+
+	spin_unlock_irqrestore(&thread->proc->lock, irq);
+
+	/* Reports whether the thread ended in time. */
+	return result;
 }

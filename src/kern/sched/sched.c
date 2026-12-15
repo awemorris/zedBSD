@@ -377,7 +377,7 @@ static struct hal_cpu_mask scheduler_idle_mask;
  * costs one less good place and nothing else: every entry of either table
  * is valid on its own and a walk of the siblings is bounded.
  */
-static struct sched_cpu_place *place_tables[2];
+static struct kern_cpu_place *place_tables[2];
 
 /*
  * Which table of places is published: 0 while none is, so that every CPU
@@ -496,7 +496,7 @@ static int best_priority_locked(struct sched_cpu *cpu);
 static void sched_preempt(void);
 static int cpu_has_backlog(const struct sched_cpu *cpu);
 static hal_cpu_id_t choose_idle_cpu(hal_cpu_id_t except);
-static const struct sched_cpu_place *place_table(void);
+static const struct kern_cpu_place *place_table(void);
 static void place_idle_snapshot(uint64_t *idle);
 static void place_quiet_snapshot(uint64_t *quiet);
 static void place_note_current_locked(struct sched_cpu *cpu, struct thread *next);
@@ -508,7 +508,7 @@ static void complete_handoff(struct sched_cpu *cpu);
 static void complete_sleep_switch(struct sched_cpu *cpu);
 static void sleep_arm_locked(struct sched_cpu *cpu, struct thread *thread, uint64_t timeout_tick);
 static void handoff_back_locked(struct sched_cpu *cpu, struct thread *thread);
-static int place_table_valid(const struct sched_cpu_place *places, unsigned count);
+static int place_table_valid(const struct kern_cpu_place *places, unsigned count);
 static int steal_deferred(hal_cpu_id_t self);
 static void idle_mask_set(hal_cpu_id_t cpu);
 static void idle_mask_clear(hal_cpu_id_t cpu);
@@ -2126,10 +2126,10 @@ sched_wait_others_online(
  */
 void
 sched_cpu_places_set(
-	const struct sched_cpu_place *places,
+	const struct kern_cpu_place *places,
 	unsigned count)
 {
-	struct sched_cpu_place *tables;
+	struct kern_cpu_place *tables;
 	unsigned published;
 	unsigned slot;
 	int valid;
@@ -2168,6 +2168,21 @@ sched_cpu_places_set(
 		slot = 1U;
 	kern_memcpy(place_tables[slot], places, count * sizeof(*places));
 	atomic_raw_store_release(&place_table_published, slot + 1U);
+}
+
+/*
+ * Publishes the description of every CPU for placing threads, for a driver.
+ *
+ * It is the scheduler's own sched_cpu_places_set(): the table is copied and
+ * an unusable one withdraws the published description.
+ */
+void
+kern_cpu_places_set(
+	const struct kern_cpu_place *places,
+	unsigned count)
+{
+	/* Hands the table to the scheduler, which owns the rules. */
+	sched_cpu_places_set(places, count);
 }
 
 /*
@@ -3583,7 +3598,7 @@ static hal_cpu_id_t
 choose_idle_cpu(
 	hal_cpu_id_t except)
 {
-	const struct sched_cpu_place *places;
+	const struct kern_cpu_place *places;
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	uint64_t quiet[KERN_CPU_MASK_WORDS];
 	kern_cpu_id_t cpu;
@@ -3603,7 +3618,7 @@ choose_idle_cpu(
 }
 
 /* Reports the published table of the CPUs' places, or NULL while none is. */
-static const struct sched_cpu_place *
+static const struct kern_cpu_place *
 place_table(
 	void)
 {
@@ -3645,7 +3660,7 @@ static void
 place_quiet_snapshot(
 	uint64_t *quiet)
 {
-	const struct sched_cpu_place *places;
+	const struct kern_cpu_place *places;
 	uint64_t until;
 	uint64_t now;
 	unsigned index;
@@ -3684,7 +3699,7 @@ place_note_current_locked(
 	struct sched_cpu *cpu,
 	struct thread *next)
 {
-	const struct sched_cpu_place *places;
+	const struct kern_cpu_place *places;
 	uint64_t until;
 	uint64_t now;
 
@@ -3730,7 +3745,7 @@ wake_target_locked(
 	const struct thread *thread,
 	hal_cpu_id_t id)
 {
-	const struct sched_cpu_place *places;
+	const struct kern_cpu_place *places;
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	uint64_t quiet[KERN_CPU_MASK_WORDS];
 	kern_cpu_id_t target;
@@ -3848,7 +3863,7 @@ place_spill_target_locked(
 	struct sched_cpu *cpu,
 	const struct thread *thread)
 {
-	const struct sched_cpu_place *places;
+	const struct kern_cpu_place *places;
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	uint64_t quiet[KERN_CPU_MASK_WORDS];
 	kern_cpu_id_t target;
@@ -4169,7 +4184,7 @@ handoff_back_locked(
  */
 static int
 place_table_valid(
-	const struct sched_cpu_place *places,
+	const struct kern_cpu_place *places,
 	unsigned count)
 {
 	unsigned cpu;
@@ -4218,7 +4233,7 @@ static int
 steal_deferred(
 	hal_cpu_id_t self)
 {
-	const struct sched_cpu_place *places;
+	const struct kern_cpu_place *places;
 	uint64_t idle[KERN_CPU_MASK_WORDS];
 	uint64_t quiet[KERN_CPU_MASK_WORDS];
 	int better;
