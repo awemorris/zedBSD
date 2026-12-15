@@ -62,6 +62,7 @@ struct mt792x_rxd_info {
 	uint8_t non_ampdu;
 	uint8_t has_packet_number;
 	uint8_t reserved;
+	uint8_t plain_mismatch;
 	int32_t rssi_dbm;
 	uint64_t packet_number;
 	size_t frame_offset;
@@ -94,7 +95,14 @@ struct mt792x_rxd_info {
  * the header offset field adds 2 bytes per unit.  Decrypted: the security
  * mode is nonzero and neither cipher-mismatch bit is set.  The packet number
  * comes from group 1 bytes 0..5 (byte 0 the least significant) when the
- * frame is decrypted CCMP.  Returns 0 with *info written (kind always set);
+ * frame is decrypted CCMP.  A frame flagged as a cipher mismatch (not a
+ * cipher length mismatch) that is not header-translated, has at least two
+ * bytes and has its Protected bit (byte 1 of the frame, 0x40) clear is a
+ * plain frame from a station that has a key: it is reported as cipher 0,
+ * key index 0, not decrypted, without a packet number, and plain_mismatch
+ * is set to 1 (Linux 7.2 mt7921/mac.c, mt7921_mac_fill_rx, takes such a
+ * frame as undecrypted).  A cipher mismatch with the Protected bit set is
+ * left as an encrypted frame that was not decrypted.  Returns 0 with *info written (kind always set);
  * EINVAL for NULL or a packet shorter than the base descriptor or than the
  * groups it announces (kind and the fields read so far are written).
  *
@@ -120,7 +128,9 @@ int drv_mt792x_rxd_parse(enum mt792x_gen gen, const uint8_t *packet,
  * Tests whether a parsed frame may go to the WLAN layer: a frame kind,
  * no FCS or length error, band index 0, not header-translated, not an
  * A-MSDU part, not a fragment, and for an encrypted frame CCMP, decrypted
- * and with a packet number.  Returns 1 or 0 (0 for NULL).  The same as
+ * and with a packet number.  A plain frame reported through plain_mismatch
+ * has cipher 0 and is deliverable; a cipher-mismatch frame with the
+ * Protected bit set is not.  Returns 1 or 0 (0 for NULL).  The same as
  * drv_mt792x_rxd_deliverable_bands(info, 0x1).
  */
 int drv_mt792x_rxd_deliverable(const struct mt792x_rxd_info *info);

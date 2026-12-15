@@ -836,9 +836,14 @@ txrx_txfree_entry(
 			  txrx_interface(controller), (unsigned)entry->token);
 	}
 
-	/* Reports the completion of a frame the WLAN layer waits for; management frames carry no cookie. */
+	/*
+	 * Reports the completion of a frame the WLAN layer waits for.  A management
+	 * frame carries a cookie only when it is a Block Ack action frame the WLAN
+	 * layer holds a slot for; the others (the WPA2 engine's) carry cookie 0.
+	 */
 	if (owner.frame_class == MT792X_TOKEN_EAPOL ||
-	    owner.frame_class == MT792X_TOKEN_DATA) {
+	    owner.frame_class == MT792X_TOKEN_DATA ||
+	    (owner.frame_class == MT792X_TOKEN_MANAGEMENT && owner.cookie != 0U)) {
 		acknowledged = 0;
 		if (entry->status == 0U)
 			acknowledged = 1;
@@ -898,6 +903,10 @@ txrx_frame(
 		counts->rx_undeliverable++;
 		return 0;
 	}
+
+	/* Counts the plain frames the chip flagged as a cipher mismatch, to see that the rule is met. */
+	if (info->plain_mismatch != 0U)
+		counts->rx_plain_mismatch++;
 
 	/* Counts the frames of the second hardware band, to see that a row with two bands receives them. */
 	if (info->band_index == 1U)
