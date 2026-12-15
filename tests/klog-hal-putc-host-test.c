@@ -42,7 +42,6 @@
  * The last line is "klog-hal-putc-host-test: PASS".
  */
 
-#include "../src/kern/klog-hal-line.c"
 #include "../src/kern/klog.c"
 
 #define CHECK(condition)						\

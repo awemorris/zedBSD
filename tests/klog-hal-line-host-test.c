@@ -6,21 +6,23 @@
  */
 
 /*
- * Host tests for src/kern/klog-hal-line.c: the lines the HAL prints a
+ * Host tests for the line pool of src/kern/klog.c: the lines the HAL prints a
  * character at a time are put together in a pool of slots without a lock and
  * handed to the ring, oldest first, by whoever holds the ring's lock.
  *
  * Build and run:
- *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -Iinclude \
+ *   cc -std=gnu11 -O1 -Wall -Wextra -Werror \
+ *     -Iinclude -Isrc -ffunction-sections -Wl,--gc-sections \
  *     -fsanitize=address,undefined -fno-sanitize-recover=all \
  *     tests/klog-hal-line-host-test.c -o build/klog-hal-line-host-test && \
  *     ./build/klog-hal-line-host-test
  *
  * The last line is "PASS" or "FAIL".  The expected texts are written out by
- * hand from the order the characters are put in.
+ * hand from the order the characters are put in.  The rest of the log is
+ * not run: the link drops the functions that nothing here calls.
  */
 
-#include "../src/kern/klog-hal-line.c"
+#include "../src/kern/klog.c"
 
 #include <stdio.h>
 #include <stdlib.h>
