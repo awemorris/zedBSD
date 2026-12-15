@@ -238,6 +238,7 @@ struct spawn_request {
 long __vfork_spawn(void (*entry)(void *), void *argument, void *stack_top);
 long __vfork_error(long raw);
 extern sigset_t __libc_caught_signals;
+extern int __libc_sigaction_nocatch(int, const struct sigaction *, struct sigaction *);
 static void spawn_child(void *argument);
 #endif
 static int spawn_child_setup(const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr);
@@ -8346,7 +8347,7 @@ spawn_child(
 	for (signo = 1; signo <= SIGRTMAX; signo++) {
 		caught = sigismember(&__libc_caught_signals, signo);
 		if (caught == 1)
-			(void)sigaction(signo, &action, NULL);
+			(void)__libc_sigaction_nocatch(signo, &action, NULL);
 	}
 
 	/* The new program gets the caller's mask, unless the attributes set one. */
