@@ -170,6 +170,7 @@ static unsigned object_release_idle_locked(struct vm_object *object);
 static int object_sync_settle_locked(struct vm_object *object, int error, struct file **writer);
 static void object_destroy_now(struct vm_object *object);
 static void object_retire_wake(void);
+static void object_check_idle_locked(const struct vm_object *object);
 
 /*
  * Admits shared mappings before a competing backing claim can be published.
@@ -566,7 +567,6 @@ vm_object_put(
 	unsigned long irq;
 	int clean;
 	int dirty;
-	int busy;
 	int destroyable;
 	int last;
 	int quiet;
@@ -712,16 +712,22 @@ retry_mapping:
 	/*
 	 * DETACHING excludes new mappings, so final writeback does not need
 	 * the cross-vm metadata lock which a waiting mapper may already hold.
-	 * An object with nothing dirty and nothing in flight has nothing to
-	 * write back, and the walk over its pages is skipped: a short process
-	 * that only read a large library would otherwise pay for every page.
+	 * An object with nothing dirty has nothing to write back, and the walk
+	 * over its pages is skipped: a short process that only read a large
+	 * library would otherwise pay for every page.  No page is busy either:
+	 * the wait above left the object without an operation in flight, and
+	 * DETACHING, set under the registry lock in the same step, keeps a new
+	 * operation from starting.  A page is busy, written back or held only
+	 * inside an operation, or inside a fault of a mapping, which a region
+	 * keeps held; this object has neither, so the walk for one is made by a
+	 * test kernel only, and object_destroy_now() stops on one in any kernel.
 	 */
 	irq = spin_lock_irqsave(&object->lock);
 	dirty = vm_object_has_dirty_pages_locked(object);
-	busy = vm_object_has_busy_pages_locked(object);
+	object_check_idle_locked(object);
 	spin_unlock_irqrestore(&object->lock, irq);
 	clean = 1;
-	if (dirty || busy)
+	if (dirty)
 		clean = 0;
 	error = 0;
 	if (!clean)
@@ -1273,7 +1279,41 @@ vm_object_next_inode_content_generation_locked(
 }
 
 /*
+ * Checks that an unmapped object with no operation in flight has no busy page.
+ *
+ * A page is busy, under write-back or held only inside an operation (the
+ * operation sets the state and clears it before it ends, and a pin counts as
+ * one), or inside a fault of a mapping (the fault holds the page while the
+ * region it runs in is held, and the region keeps the mapping).  An object
+ * that is unmapped and has no operation has therefore nothing busy, and the
+ * callers do not walk its pages to find out, which for a large object holds
+ * the interrupts off for a long time.  A test kernel makes the walk and stops
+ * on a page that breaks the rule, as a page freed with the object while it is
+ * busy would be used afterwards; object_destroy_now() stops on it in any
+ * kernel.  The caller holds the object lock.
+ */
+static void
+object_check_idle_locked(
+	const struct vm_object *object)
+{
+#ifdef KERN_TEST_CHECKPOINTS
+	/* The rule rests on the mapping count, so a mapped object is no caller. */
+	if (object->mapping_count != 0)
+		HAL_FATAL("busy check of a mapped VM object");
+	if (vm_object_has_busy_pages_locked(object))
+		HAL_FATAL("idle VM object has a busy page");
+#else
+	(void)object;
+#endif
+}
+
+/*
  * Tests whether an unmapped object is clean and idle enough to destroy.
+ *
+ * The caller holds the registry lock, which guards the count of operations.
+ * An unmapped object without an operation in flight has no busy page (see
+ * object_check_idle_locked); it is unmapped here, so only an object with an
+ * operation has its pages walked.
  */
 int
 vm_object_can_destroy(
@@ -1289,7 +1329,13 @@ vm_object_can_destroy(
 	/* Requires every page to be clean and idle. */
 	irq = spin_lock_irqsave(&object->lock);
 
-	result = !vm_object_has_dirty_pages_locked(object) && !vm_object_has_busy_pages_locked(object);
+	result = !vm_object_has_dirty_pages_locked(object);
+	if (result) {
+		if (object->active_operations == 0)
+			object_check_idle_locked(object);
+		else
+			result = !vm_object_has_busy_pages_locked(object);
+	}
 
 	spin_unlock_irqrestore(&object->lock, irq);
 
@@ -1576,6 +1622,15 @@ object_destroy_now(
 	 */
 	page = object->page_index;
 	while (page != NULL) {
+		/*
+		 * A page under I/O or held would be used by its owner after the
+		 * free: a read's DMA writes into the frame, a reader copies out
+		 * of it.  Nothing busy outlives the object's last operation and
+		 * mapping, so stop here instead of corrupting memory.
+		 */
+		if ((page->flags & (VM_OBJECT_PAGE_BUSY |
+		    VM_OBJECT_PAGE_WRITEBACK)) != 0 || page->hold_count != 0)
+			HAL_FATAL("VM object freed with a busy page");
 		vm_object_page_index_remove(object, page);
 		vm_object_page_dirty_unlink(page);
 		vm_object_free_page(page);
@@ -1585,6 +1640,9 @@ object_destroy_now(
 	/* Frees the pages a resize orphaned. */
 	page = object->orphan_pages;
 	while (page != NULL) {
+		if ((page->flags & (VM_OBJECT_PAGE_BUSY |
+		    VM_OBJECT_PAGE_WRITEBACK)) != 0 || page->hold_count != 0)
+			HAL_FATAL("VM object freed with a busy orphan page");
 		object->orphan_pages = page->next;
 		vm_object_free_page(page);
 		page = object->orphan_pages;
@@ -1918,10 +1976,8 @@ object_reference_locked(
  * mark is dropped, but one that still has a writer handle is queued like an
  * object with dirty pages, so that the write-back closes the handle.  An
  * object with something to write back is queued for the reaper.
- * An object with a busy page is not queued even when it has something to
- * write back; the next operation's end looks at it again.  The write-back
- * would wait for the busy page or record EBUSY as a failure that nothing
- * could clear, and the reaper would keep turning it.  Returns
+ * No page of an object without an operation in flight is busy, so none of
+ * these decisions looks for one.  Returns
  * VM_OBJECT_END_UNLINKED when the object left the registry,
  * VM_OBJECT_END_QUEUED when it joined the reaper's queue, and 0 otherwise.
  */
@@ -1932,7 +1988,6 @@ object_release_idle_locked(
 	unsigned long irq;
 	unsigned flags;
 	int pending;
-	int busy;
 	int destroyable;
 	int removed;
 	int writer;
@@ -1996,21 +2051,22 @@ object_release_idle_locked(
 	}
 
 	/*
-	 * Finds out whether the object has something to write back.  The walk
-	 * over its pages for a busy one is made only then, as it is long for a
-	 * large object and the registry lock is held.
+	 * Finds out whether the object has something to write back.  No page
+	 * of it is busy, as it is unmapped and no operation is in flight, and
+	 * no walk over its pages is made for one: it is long for a large
+	 * object and the registry lock is held.
 	 */
 	irq = spin_lock_irqsave(&object->lock);
 
 	pending = object->writeback_error != 0 ||
 	    object->write_file != NULL ||
 	    vm_object_has_dirty_pages_locked(object);
-	busy = pending && vm_object_has_busy_pages_locked(object);
+	object_check_idle_locked(object);
 
 	spin_unlock_irqrestore(&object->lock, irq);
 
-	/* A busy object is left for the next operation's end, and a clean one needs nothing. */
-	if (busy || !pending)
+	/* A clean object needs nothing. */
+	if (!pending)
 		return 0;
 
 	/* Queues the object for the reaper, which holds a reference of its own. */

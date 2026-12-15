@@ -33,7 +33,18 @@
  * vm_object_sync_inode_end().  It records no failure on a marked object that
  * still has something to write back; the end of that sync's operation queues
  * the object for the reaper instead.  A failure that did happen, a busy
- * object and an object without the mark are retained as before.
+ * page seen while the sync's operation is still counted, and an object
+ * without the mark are retained as before.
+ *
+ * It counts the walks over an object's pages for a busy one.  An unmapped
+ * object with no operation in flight is not walked, and a test kernel, built
+ * with KERN_TEST_CHECKPOINTS, walks it to check that nothing is busy and
+ * stops when something is.  Build and run it with and without that macro.
+ *
+ * Whatever the build, freeing an object whose page is busy, under write-back
+ * or held stops with hal_fatal; a child process takes that stop.  The child
+ * leaves with status 42 only when the message is the one the step expects,
+ * so a stop for another reason does not pass for it.
  *
  * Build and run from the top of the tree:
  *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
@@ -49,6 +60,9 @@
 
 int printf(const char *, ...);
 void abort(void);
+int fork(void);
+int waitpid(int, int *, int);
+void _exit(int);
 void *calloc(unsigned long, unsigned long);
 void free(void *);
 
@@ -70,9 +84,19 @@ static unsigned evict_calls;
 static int stub_evict_result;
 static int stub_evict_frees_room;
 static unsigned freed_objects;
+static unsigned freed_pages;
 static size_t commit_released;
 static unsigned closed_files;
 static int stub_dirty;
+static unsigned busy_walks;
+
+/*
+ * Set in a child process that is meant to stop in hal_fatal: the message it
+ * must stop with.  A child that stops with it leaves with FATAL_MATCHED.
+ */
+static int fatal_expected;
+static const char *fatal_message;
+#define FATAL_MATCHED	42
 
 /* Whether the pages the stubs report are busy, and what the wait stub does. */
 static int stub_busy;
@@ -121,7 +145,21 @@ hal_irq_enable(void)
 void
 hal_fatal(const char *file, int line, const char *message)
 {
-	printf("FAIL hal_fatal %s:%d: %s\n", file, line, message);
+	const char *left;
+	const char *right;
+
+	if (!fatal_expected)
+		printf("FAIL hal_fatal %s:%d: %s\n", file, line, message);
+	else if (fatal_message != NULL) {
+		left = message;
+		right = fatal_message;
+		while (*left != '\0' && *left == *right) {
+			left++;
+			right++;
+		}
+		if (*left == *right)
+			_exit(FATAL_MATCHED);
+	}
 	fflush(NULL);
 	abort();
 }
@@ -167,9 +205,9 @@ void vm_commit_release(size_t size) { commit_released += size; }
 int vm_object_has_dirty_pages_locked(struct vm_object *object)
 { (void)object; return stub_dirty; }
 int vm_object_has_busy_pages_locked(const struct vm_object *object)
-{ (void)object; return stub_busy; }
+{ (void)object; busy_walks++; return stub_busy; }
 int vm_object_has_busy_pages(struct vm_object *object)
-{ (void)object; return stub_busy; }
+{ (void)object; busy_walks++; return stub_busy; }
 void vm_object_cache_mark_used_locked(struct vm_object *object)
 { (void)object; }
 int vm_object_cache_evict_one(struct mount *mount)
@@ -233,9 +271,15 @@ vm_object_sync_inode(struct inode *inode)
 }
 int vm_object_cache_discard_inode(struct inode *inode)
 { (void)inode; discard_inode_calls++; return 0; }
-void vm_object_free_page(struct vm_object_page *page) { (void)page; }
+void vm_object_free_page(struct vm_object_page *page)
+{ (void)page; freed_pages++; }
 void vm_object_page_index_remove(struct vm_object *object,
-    struct vm_object_page *page) { (void)object; (void)page; }
+    struct vm_object_page *page)
+{
+	/* The pages a test lays out form a list of one, so the root is the page. */
+	if (object->page_index == page)
+		object->page_index = NULL;
+}
 void vm_object_page_dirty_unlink(struct vm_object_page *page) { (void)page; }
 
 /* The calls only the lookup and creation paths make. */
@@ -350,10 +394,12 @@ reset(void)
 	stub_evict_result = 0;
 	stub_evict_frees_room = 0;
 	freed_objects = 0;
+	freed_pages = 0;
 	commit_released = 0;
 	closed_files = 0;
 	stub_dirty = 0;
 	stub_busy = 0;
+	busy_walks = 0;
 	wait_ends_operation = 1;
 	store_mapped_at_wait = -1;
 	mark_at_wait = -1;
@@ -1238,9 +1284,12 @@ test_idle_dirty_queued(void)
 	CHECK(vm_object_retire_pending() == 0);
 }
 
-/* R5b: a marked object that is only busy is neither retired nor queued. */
+/*
+ * R5b: the end of the last operation of a marked object does not look for a
+ * busy page, as an object with no operation has none, and retires it.
+ */
 static void
-test_idle_busy_only(void)
+test_idle_end_clean_retired(void)
 {
 	struct vm_object *object;
 
@@ -1249,23 +1298,13 @@ test_idle_busy_only(void)
 	make_unnamed(object);
 	vm_object_put(object);
 
-	stub_busy = 1;
 	end_pin(object);
-	CHECK(freed_objects == 0);
-	CHECK(retire_notify_calls == 0);
-	CHECK(object_count == 1);
-	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
-	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
-	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
-	CHECK(refcount_load(&object->refs) == 1);
-
-	/* Once the page is idle, the next operation's end retires it. */
-	stub_busy = 0;
-	CHECK(vm_object_operation_begin(object) == 0);
-	vm_object_operation_end(object);
 	CHECK(freed_objects == 0);
 	CHECK(retire_notify_calls == 1);
 	CHECK(object_count == 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+
 	CHECK(vm_object_retire_pending() == 1);
 	CHECK(freed_objects == 1);
 	CHECK(closed_files == 1);
@@ -1818,56 +1857,41 @@ test_sync_overlap_busy(void)
 	CHECK(refcount_load(&object->refs) == 1);
 }
 
-/* R20: the end of the last operation does not queue an object that is busy. */
+/*
+ * R20: the end of the last operation of an object with something to write
+ * back does not look for a busy page: a writer handle alone retires it, and
+ * a dirty page queues it for the reaper.
+ */
 static void
-test_idle_busy_with_work_not_queued(void)
+test_idle_end_with_work(void)
 {
 	struct vm_object *object;
 
-	/* (a) A writer handle and a busy page. */
+	/* (a) A writer handle and clean pages: retired, and the retire closes the handle. */
 	reset();
 	object = make_object(0, 1);
 	make_unnamed(object);
 	object->write_file = WRITE_TAG;
 	vm_object_put(object);
-	stub_busy = 1;
 	end_pin(object);
-	CHECK(retire_notify_calls == 0);
+	CHECK(retire_notify_calls == 1);
 	CHECK(closed_files == 0);
 	CHECK(freed_objects == 0);
-	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
-	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
-	CHECK(refcount_load(&object->refs) == 1);
-
-	/* Once the page is idle the next operation's end retires the clean object. */
-	stub_busy = 0;
-	CHECK(vm_object_operation_begin(object) == 0);
-	vm_object_operation_end(object);
-	CHECK(retire_notify_calls == 1);
 	CHECK(object_count == 0);
 	CHECK(vm_object_retire_pending() == 1);
 	CHECK(freed_objects == 1);
 	CHECK(closed_files == 2);
 
-	/* (b) A dirty page and a busy page. */
+	/* (b) A dirty page: queued as well. */
 	reset();
 	object = make_object(0, 1);
 	make_unnamed(object);
 	stub_dirty = 1;
 	vm_object_put(object);
-	stub_busy = 1;
 	end_pin(object);
-	CHECK(retire_notify_calls == 0);
-	CHECK(freed_objects == 0);
-	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
-	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
-	CHECK(refcount_load(&object->refs) == 1);
-
-	stub_busy = 0;
-	CHECK(vm_object_operation_begin(object) == 0);
-	vm_object_operation_end(object);
 	CHECK(retire_notify_calls == 1);
 	CHECK(freed_objects == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
 	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
 	CHECK(refcount_load(&object->refs) == 2);
 }
@@ -1989,6 +2013,302 @@ test_sync_end_branches(void)
 	CHECK(freed_objects == 1);
 }
 
+/*
+ * The walks for a busy page: an object with no operation in flight is not
+ * walked, except by a test kernel, which walks it to check the rule.
+ */
+#ifdef KERN_TEST_CHECKPOINTS
+#define CHECK_IDLE_WALKS()	CHECK(busy_walks > 0)
+#else
+#define CHECK_IDLE_WALKS()	CHECK(busy_walks == 0)
+#endif
+
+/* B1: the last put of a clean file object that the cache keeps walks no page. */
+static void
+test_idle_put_cached_no_walk(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 0);
+	object->inode->i_mount = &disk_mount;
+	vm_object_put(object);
+	CHECK(object->mapping_count == 0);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0);
+	CHECK((object->flags & VM_OBJECT_DETACHING) == 0);
+	CHECK(freed_objects == 0 && sync_calls == 0);
+	CHECK_IDLE_WALKS();
+
+	/* The object that already holds the cache hold. */
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 0);
+	vm_object_put(object);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0);
+	CHECK_IDLE_WALKS();
+}
+
+/* B2: the last put of a clean file object that the cache refuses walks no page. */
+static void
+test_idle_put_unlinked_no_walk(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 0);
+	make_unnamed(object);
+	vm_object_put(object);
+	CHECK(freed_objects == 1);
+	CHECK(object_count == 0);
+	CHECK(sync_calls == 0);
+	CHECK_IDLE_WALKS();
+}
+
+/* B3: the last put of an anonymous object walks no page. */
+static void
+test_idle_put_anonymous_no_walk(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_anonymous(0);
+	vm_object_put(object);
+	CHECK(freed_objects == 1);
+	CHECK(commit_released == 4 * PAGE_SIZE);
+	CHECK(sync_calls == 0);
+	CHECK_IDLE_WALKS();
+}
+
+/* B4: the end of the last operation of a marked object walks no page. */
+static void
+test_idle_end_no_walk(void)
+{
+	struct vm_object *object;
+
+	/* A clean one is retired. */
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+	CHECK(busy_walks == 0);
+	end_pin(object);
+	CHECK(retire_notify_calls == 1);
+	CHECK_IDLE_WALKS();
+
+	/* One with a dirty page is queued. */
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	stub_dirty = 1;
+	vm_object_put(object);
+	end_pin(object);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+	CHECK_IDLE_WALKS();
+}
+
+/* B5: an object with an operation in flight is still walked for a busy page. */
+static void
+test_operation_walked(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	object->mapping_count = 0;
+	CHECK(vm_object_can_destroy(object) == 1);
+	CHECK(busy_walks == 1);
+	stub_busy = 1;
+	CHECK(vm_object_can_destroy(object) == 0);
+	CHECK(busy_walks == 2);
+	CHECK(vm_object_cache_retainable(object) == 0);
+	CHECK(busy_walks == 2);
+	object->flags |= VM_OBJECT_CACHE_REFERENCE;
+	CHECK(vm_object_cache_retainable(object) == 0);
+	CHECK(busy_walks == 3);
+}
+
+/*
+ * Runs a step in a child process; true when the child stopped in hal_fatal
+ * with the message the step expects, and so left with FATAL_MATCHED.
+ */
+static int
+step_stops(void (*step)(void), const char *message)
+{
+	int status;
+	int child;
+
+	fflush(NULL);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		fatal_expected = 1;
+		fatal_message = message;
+		reset();
+		step();
+		_exit(0);
+	}
+	CHECK(waitpid(child, &status, 0) == child);
+	return (status & 0x7f) == 0 && ((status >> 8) & 0xff) == FATAL_MATCHED;
+}
+
+#ifdef KERN_TEST_CHECKPOINTS
+#define IDLE_BUSY_MESSAGE	"idle VM object has a busy page"
+
+static void
+step_can_destroy(void)
+{
+	struct vm_object *object;
+
+	object = make_object(0, 0);
+	object->mapping_count = 0;
+	stub_busy = 1;
+	(void)vm_object_can_destroy(object);
+}
+
+static void
+step_put_cached(void)
+{
+	struct vm_object *object;
+
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 0);
+	stub_busy = 1;
+	vm_object_put(object);
+}
+
+static void
+step_end_pin(void)
+{
+	struct vm_object *object;
+
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+	stub_busy = 1;
+	end_pin(object);
+}
+
+static void
+step_put_anonymous(void)
+{
+	struct vm_object *object;
+
+	object = make_anonymous(0);
+	stub_busy = 1;
+	vm_object_put(object);
+}
+
+static void
+step_mapped(void)
+{
+	struct vm_object *object;
+
+	/* The rule rests on the mapping count; a mapped caller is a bug. */
+	object = make_object(0, 0);
+	object_check_idle_locked(object);
+}
+
+/* B6: a busy page in an object with no operation stops a test kernel. */
+static void
+test_idle_busy_is_fatal(void)
+{
+	CHECK(step_stops(step_can_destroy, IDLE_BUSY_MESSAGE));
+	CHECK(step_stops(step_put_cached, IDLE_BUSY_MESSAGE));
+	CHECK(step_stops(step_end_pin, IDLE_BUSY_MESSAGE));
+	CHECK(step_stops(step_put_anonymous, IDLE_BUSY_MESSAGE));
+	CHECK(step_stops(step_mapped, "busy check of a mapped VM object"));
+}
+#endif
+
+#define DESTROY_MESSAGE		"VM object freed with a busy page"
+#define DESTROY_ORPHAN_MESSAGE	"VM object freed with a busy orphan page"
+
+/* A page laid out by hand; the stubs report nothing about it. */
+static struct vm_object_page *
+make_page(void)
+{
+	struct vm_object_page *page;
+
+	page = calloc(1, sizeof(*page));
+	CHECK(page != NULL);
+	return page;
+}
+
+/* Destroys an anonymous object whose only page has the given state. */
+static void
+destroy_with_page(unsigned flags, unsigned hold, int orphan)
+{
+	struct vm_object *object;
+	struct vm_object_page *page;
+
+	object = make_anonymous(0);
+	page = make_page();
+	page->flags = flags;
+	page->hold_count = hold;
+	page->owner = object;
+	if (orphan)
+		object->orphan_pages = page;
+	else
+		object->page_index = page;
+	vm_object_put(object);
+}
+
+static void step_destroy_busy(void)
+{ destroy_with_page(VM_OBJECT_PAGE_BUSY, 0, 0); }
+static void step_destroy_writeback(void)
+{ destroy_with_page(VM_OBJECT_PAGE_WRITEBACK, 0, 0); }
+static void step_destroy_held(void)
+{ destroy_with_page(0, 1, 0); }
+static void step_destroy_orphan_busy(void)
+{ destroy_with_page(VM_OBJECT_PAGE_BUSY, 0, 1); }
+static void step_destroy_orphan_held(void)
+{ destroy_with_page(0, 1, 1); }
+
+static void
+step_destroy_file_busy(void)
+{
+	struct vm_object *object;
+	struct vm_object_page *page;
+
+	/* A file object the cache refuses is destroyed by the reaper's retire. */
+	object = make_object(0, 0);
+	make_unnamed(object);
+	page = make_page();
+	page->flags = VM_OBJECT_PAGE_BUSY;
+	object->page_index = page;
+	vm_object_put(object);
+}
+
+/*
+ * B7: freeing an object with a busy, written-back or held page stops in any
+ * build, and an idle page is freed as before.
+ */
+static void
+test_destroy_busy_is_fatal(void)
+{
+	struct vm_object_page *page;
+	struct vm_object_page *orphan;
+	struct vm_object *object;
+
+	CHECK(step_stops(step_destroy_busy, DESTROY_MESSAGE));
+	CHECK(step_stops(step_destroy_writeback, DESTROY_MESSAGE));
+	CHECK(step_stops(step_destroy_held, DESTROY_MESSAGE));
+	CHECK(step_stops(step_destroy_file_busy, DESTROY_MESSAGE));
+	CHECK(step_stops(step_destroy_orphan_busy, DESTROY_ORPHAN_MESSAGE));
+	CHECK(step_stops(step_destroy_orphan_held, DESTROY_ORPHAN_MESSAGE));
+
+	/* An idle page, live and orphaned, is freed without a stop. */
+	reset();
+	object = make_anonymous(0);
+	page = make_page();
+	object->page_index = page;
+	orphan = make_page();
+	object->orphan_pages = orphan;
+	vm_object_put(object);
+	CHECK(freed_objects == 1);
+	CHECK(freed_pages == 2);
+	free(page);
+	free(orphan);
+}
+
 int
 main(void)
 {
@@ -2016,7 +2336,7 @@ main(void)
 	test_early_release_join();
 	test_writeback_released_marked();
 	test_idle_dirty_queued();
-	test_idle_busy_only();
+	test_idle_end_clean_retired();
 	test_unmarked_stays();
 	test_unlink_clears_mark();
 	test_waiter_does_not_hold();
@@ -2033,10 +2353,19 @@ main(void)
 	test_sync_overlap_queues_cached_writer();
 	test_reaper_sync_still_dirty();
 	test_sync_overlap_busy();
-	test_idle_busy_with_work_not_queued();
+	test_idle_end_with_work();
 	test_sync_overlap_real_failure();
 	test_sync_unmarked_retained();
 	test_sync_end_branches();
+	test_idle_put_cached_no_walk();
+	test_idle_put_unlinked_no_walk();
+	test_idle_put_anonymous_no_walk();
+	test_idle_end_no_walk();
+	test_operation_walked();
+#ifdef KERN_TEST_CHECKPOINTS
+	test_idle_busy_is_fatal();
+#endif
+	test_destroy_busy_is_fatal();
 	printf("vm-object-put-host-test: PASS\n");
 	return 0;
 }

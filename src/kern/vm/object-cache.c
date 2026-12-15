@@ -773,11 +773,14 @@ vm_object_cache_mark_used_locked(
  * and an object the reclaim passes emptied costs only its reopening.
  *
  * Each pick looks at every object only through the constant-time idle test,
- * so a large cached file costs nothing until it is the cheapest.  Only the
- * pick is then asked whether any of its pages is busy, which walks them all.
- * An object that fails that walk is set aside for this call and the next
- * cheapest is picked, at most VM_OBJECT_EVICT_ATTEMPTS times; the floor
- * rises only to the rank of an object actually taken.
+ * so a large cached file costs nothing until it is the cheapest.  The pick
+ * is then asked whether it may be destroyed.  That test passed the object
+ * without a walk over its pages, as the idle test left it unmapped, with no
+ * operation and nothing dirty, and so with no busy page (a test kernel
+ * walks them, to check).  Only a test kernel can therefore find the pick
+ * busy: it sets the object aside for this call and picks the next cheapest,
+ * at most VM_OBJECT_EVICT_ATTEMPTS times.  Other kernels never take that
+ * branch.  The floor rises only to the rank of an object actually taken.
  */
 int
 vm_object_cache_evict_one(
@@ -850,7 +853,7 @@ vm_object_cache_evict_one(
 		if (cheapest == NULL)
 			break;
 
-		/* Walks the pages of the pick alone; a clean idle object is taken. */
+		/* Takes a clean idle pick; only a test kernel can find it busy here. */
 		destroyable = vm_object_can_destroy(cheapest);
 		if (destroyable)
 			break;
@@ -1543,8 +1546,8 @@ object_cache_idle_cheap_locked(
  * Tests, under the registry lock, whether a cache-only object is idle: only
  * the registry holds it, and it has no mapping, operation, waiter, dirty or
  * busy page, failure or transition, on a mount that is not being removed.
- * Walks every page of the object, so it is for one named object, not for a
- * scan of the registry.
+ * It has no busy page as it has no mapping and no operation; only a test
+ * kernel walks the pages to check that.
  */
 static int
 object_cache_idle_locked(
