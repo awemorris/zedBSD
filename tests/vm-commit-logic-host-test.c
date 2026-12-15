@@ -2526,6 +2526,194 @@ test_io_fallback_wait(void)
 	check_true("ledger ignores WF", vm_shortage_ready(&why, 100, 7, 99, 9999, 1000, 2000, 1, 1) == 0);
 }
 
+/* Checks the bound of a frame of tmpfs below the floor: Rline 1176 here, so the debt may be 1176 - 53 = 1123 at most. */
+static void
+test_tmpfs_below(void)
+{
+	/* The debt and this frame and a token's 52 pages fit in Rline: the edge is at rline - 53. */
+	check_true("tmpfs debt at the edge", vm_tmpfs_below_allowed(0, 1123, 1176) == 1);
+	check_true("tmpfs debt one over", vm_tmpfs_below_allowed(0, 1124, 1176) == 0);
+	check_true("tmpfs no debt", vm_tmpfs_below_allowed(0, 0, 1176) == 1);
+	check_true("tmpfs debt one under", vm_tmpfs_below_allowed(0, 1122, 1176) == 1);
+
+	/* The lines come under the first bound: the sum with the frame stays in Rline. */
+	check_true("tmpfs lines at the edge", vm_tmpfs_below_allowed(1175, 0, 1176) == 1);
+	check_true("tmpfs lines one over", vm_tmpfs_below_allowed(1176, 0, 1176) == 0);
+	check_true("tmpfs lines and debt at the edge", vm_tmpfs_below_allowed(53, 1122, 1176) == 1);
+	check_true("tmpfs lines and debt one over", vm_tmpfs_below_allowed(54, 1122, 1176) == 0);
+	check_true("tmpfs lines and debt one over (debt)", vm_tmpfs_below_allowed(53, 1123, 1176) == 0);
+	check_true("tmpfs lines do not count in the second bound", vm_tmpfs_below_allowed(1000, 100, 1176) == 1);
+
+	/* A bound that fails alone is enough to refuse: the first with a small debt, the second with no lines. */
+	check_true("tmpfs first bound alone", vm_tmpfs_below_allowed(1176, 0, 1176) == 0);
+	check_true("tmpfs second bound alone", vm_tmpfs_below_allowed(0, 1124, 1176) == 0);
+
+	/* An Rline of 52 or less leaves no room for the frame; 53 allows the first frame only. */
+	check_true("tmpfs rline 52", vm_tmpfs_below_allowed(0, 0, 52) == 0);
+	check_true("tmpfs rline 51", vm_tmpfs_below_allowed(0, 0, 51) == 0);
+	check_true("tmpfs rline 1", vm_tmpfs_below_allowed(0, 0, 1) == 0);
+	check_true("tmpfs rline 0", vm_tmpfs_below_allowed(0, 0, 0) == 0);
+	check_true("tmpfs rline 53", vm_tmpfs_below_allowed(0, 0, 53) == 1);
+	check_true("tmpfs rline 53 one debt", vm_tmpfs_below_allowed(0, 1, 53) == 0);
+	check_true("tmpfs rline 53 one line", vm_tmpfs_below_allowed(1, 0, 53) == 1);
+	check_true("tmpfs rline 54 one debt", vm_tmpfs_below_allowed(0, 1, 54) == 1);
+	check_true("tmpfs rline 54 two debt", vm_tmpfs_below_allowed(0, 2, 54) == 0);
+
+	/* The smallest build (Rline 154): the debt may be 101. */
+	check_true("tmpfs min edge", vm_tmpfs_below_allowed(0, 101, 154) == 1);
+	check_true("tmpfs min over", vm_tmpfs_below_allowed(0, 102, 154) == 0);
+
+	/* A frame of tmpfs has the same bound for lines as one page of the cache, but not the same as the page itself. */
+	check_true("tmpfs is stricter than a line", vm_line_below_allowed(0, 1124, 1, 1176) == 1);
+	check_true("tmpfs is stricter than a line (frame)", vm_tmpfs_below_allowed(0, 1124, 1176) == 0);
+	check_true("a line is not changed", vm_line_below_allowed(0, 1175, 1, 1176) == 1);
+	check_true("a line is not changed (over)", vm_line_below_allowed(0, 1176, 1, 1176) == 0);
+
+	/* Counts that do not fit stop at the maximum and are refused, even where Rline is the maximum. */
+	check_true("tmpfs saturated debt", vm_tmpfs_below_allowed(0, UINT64_MAX, 1176) == 0);
+	check_true("tmpfs saturated lines", vm_tmpfs_below_allowed(UINT64_MAX, 0, 1176) == 0);
+	check_true("tmpfs saturated both", vm_tmpfs_below_allowed(UINT64_MAX, UINT64_MAX, 1176) == 0);
+	check_true("tmpfs saturated debt, rline max", vm_tmpfs_below_allowed(0, UINT64_MAX, UINT64_MAX) == 0);
+	check_true("tmpfs debt just under max, rline max", vm_tmpfs_below_allowed(0, UINT64_MAX - 1, UINT64_MAX) == 0);
+	check_true("tmpfs debt at the edge, rline max", vm_tmpfs_below_allowed(0, UINT64_MAX - 53, UINT64_MAX) == 1);
+	check_true("tmpfs debt one over, rline max", vm_tmpfs_below_allowed(0, UINT64_MAX - 52, UINT64_MAX) == 0);
+
+	/* The budget of one token is the 52 of a write: 51 lines and a frame of tmpfs. */
+	check_u64("budget max", VM_IO_BUDGET_MAX_PAGES, 52);
+	check_u64("budget max is the write's", VM_IO_BUDGET_MAX_PAGES, vm_io_token_shape_for(VM_IO_TOKEN_W).budget);
+}
+
+/* Checks the cause that has no condition but the clock. */
+static void
+test_timed_cause(void)
+{
+	struct vm_shortage why;
+
+	/* A request with no cause to name is ready at a review by the clock and at no other time. */
+	why.cause = VM_SHORTAGE_TIMED;
+	why.pages = 1;
+	why.freed_mark = 100;
+	why.ledger_mark = 7;
+	why.wf_mark = 5;
+	check_true("timed, not a review", vm_shortage_ready(&why, 100, 7, 5, 0, 1000, 2000, 0, 0) == 0);
+	check_true("timed, a review", vm_shortage_ready(&why, 100, 7, 5, 0, 1000, 2000, 0, 1) == 1);
+
+	/* Nothing else is looked at: not the freed pages, the books, the returns of WF, the free pages or WF itself. */
+	check_true("timed ignores freed pages", vm_shortage_ready(&why, 9999, 7, 5, 9999, 1000, 2000, 1, 0) == 0);
+	check_true("timed ignores the books", vm_shortage_ready(&why, 100, 9999, 5, 9999, 1000, 2000, 1, 0) == 0);
+	check_true("timed ignores returns of WF", vm_shortage_ready(&why, 100, 7, 9999, 9999, 1000, 2000, 1, 0) == 0);
+	check_true("timed ignores a free WF", vm_shortage_ready(&why, 100, 7, 5, 9999, 1000, 2000, 1, 0) == 0);
+	check_true("timed ignores exact free", vm_shortage_ready(&why, 999, 8, 6, UINT64_MAX, 0, 0, 1, 0) == 0);
+	check_true("review ignores no free pages", vm_shortage_ready(&why, 100, 7, 5, 0, 1000, 2000, 0, 1) == 1);
+	check_true("review ignores freed going back", vm_shortage_ready(&why, 0, 0, 0, 0, UINT64_MAX, UINT64_MAX, 0, 1) == 1);
+	check_true("review ignores a huge request", vm_shortage_ready(&why, 100, 7, 5, 0, 1000, 2000, 0, 7) == 1);
+	why.pages = UINT64_MAX;
+	check_true("review ignores a request that wraps", vm_shortage_ready(&why, 100, 7, 5, 0, 1000, 2000, 0, 1) == 1);
+	check_true("not a review, a request that wraps", vm_shortage_ready(&why, 100, 7, 5, UINT64_MAX, 0, 0, 1, 0) == 0);
+
+	/* The other causes do not take this branch: at a review with nothing in their own condition they stay waiting. */
+	why.pages = 4;
+	why.cause = VM_SHORTAGE_FLOOR_FRAME;
+	check_true("frame at a review, no memory", vm_shortage_ready(&why, 100, 7, 5, 0, 1000, 2000, 1, 1) == 0);
+	why.cause = VM_SHORTAGE_FLOOR_KERNEL;
+	check_true("kernel at a review, no memory", vm_shortage_ready(&why, 100, 7, 5, 0, 1000, 2000, 1, 1) == 0);
+	why.cause = VM_SHORTAGE_LINE_CONTIG;
+	check_true("line at a review, no memory", vm_shortage_ready(&why, 100, 7, 5, 0, 1000, 2000, 1, 1) == 0);
+	why.cause = VM_SHORTAGE_LEDGER;
+	check_true("ledger at a review, no release", vm_shortage_ready(&why, 999, 7, 99, 9999, 1000, 2000, 1, 1) == 0);
+	why.cause = VM_SHORTAGE_IO_FALLBACK;
+	check_true("fallback at a review, WF busy", vm_shortage_ready(&why, 999, 8, 5, 9999, 1000, 2000, 0, 1) == 0);
+
+	/* The causes are told apart: TIMED is a cause of its own. */
+	check_true("timed is its own cause", VM_SHORTAGE_TIMED != VM_SHORTAGE_IO_FALLBACK);
+	check_true("timed is the last cause", VM_SHORTAGE_TIMED > VM_SHORTAGE_IO_FALLBACK);
+}
+
+/* Checks the floors of the smallest build (one W token, shared by the writes and the journal). */
+static void
+test_floors_min(void)
+{
+	struct vm_floor_input input;
+	struct vm_floors floors;
+
+	/* One F token and one W token: the shared token counts the larger arena (the journal's 66) and the larger budget (the write's 52), once; Rline 51 + 52 + 51 = 154, arena 16 + 66 + 50 = 132. */
+	input = floor_input_by_hand(1, 1, 4, 256);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("min rline", floors.rline, 154);
+	check_u64("min arena", floors.arena_pages, 132);
+	check_u64("min lk", floors.lk, 154 + 32);
+	check_u64("min rres", floors.rres, floors.lf + 32 + 1);
+
+	/* Each F token adds 51 and 16, and nothing else moves. */
+	input = floor_input_by_hand(2, 1, 4, 256);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("min two f rline", floors.rline, 154 + 51);
+	check_u64("min two f arena", floors.arena_pages, 132 + 16);
+
+	/* The WF token adds 51 and 50. */
+	input = floor_input_by_hand(1, 1, 4, 256);
+	input.token_wf = 0;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("min no wf rline", floors.rline, 154 - 51);
+	check_u64("min no wf arena", floors.arena_pages, 132 - 50);
+
+	/* The larger of the two is taken for each: the budget of the journal if it is larger, the arena of the write if it is larger. */
+	input = floor_input_by_hand(1, 1, 4, 256);
+	input.shape_wj.budget = 60;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("min journal budget larger", floors.rline, 51 + 60 + 51);
+	check_u64("min journal budget larger, arena", floors.arena_pages, 132);
+	input = floor_input_by_hand(1, 1, 4, 256);
+	input.shape_wj.large_slots = 0;
+	input.shape_wj.small_pages = 0;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("min write arena larger", floors.arena_pages, 16 + 33 + 50);
+	check_u64("min write arena larger, rline", floors.rline, 154);
+	input = floor_input_by_hand(1, 1, 4, 256);
+	input.shape_w.small_pages = 100;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("min write arena much larger", floors.arena_pages, 16 + 117 + 50);
+
+	/* The shared token is not counted as a write and a journal: a second W token or none is counted the usual way. */
+	input = floor_input_by_hand(1, 2, 4, 256);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("two w rline", floors.rline, 51 + 52 + 51 + 51);
+	check_u64("two w arena", floors.arena_pages, 16 + 33 + 66 + 50);
+	input = floor_input_by_hand(1, 0, 4, 256);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("no w rline, one f", floors.rline, 51 + 51 + 51);
+	check_u64("no w arena, one f", floors.arena_pages, 16 + 66 + 50);
+	input.shape_wj.large_slots = 0;
+	input.shape_wj.small_pages = 0;
+	input.shape_wj.budget = 0;
+	floors = vm_commit_limits_compute(&input);
+	check_u64("no w arena, a journal of no arena", floors.arena_pages, 16 + 0 + 50);
+	check_u64("no w rline, a journal of no budget", floors.rline, 51 + 0 + 51);
+
+	/* The usual machines are not changed by the rule of the smallest build. */
+	input = floor_input_by_hand(18, 4, 8, 4096);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("8G (min rule)", &floors, 1176, 64, 1240, 620, 4096, 4161, 503);
+	input = floor_input_by_hand(34, 4, 16, 1024);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("2G (min rule)", &floors, 1992, 128, 2120, 1060, 3180, 3309, 759);
+	input = floor_input_by_hand(2, 3, 4, 256);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("512M (min rule)", &floors, 308, 32, 340, 256, 596, 629, 214);
+	input = vm_floor_input_for(16, 524288, 0);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("2G helper (min rule)", &floors, 1992, 128, 2120, 1060, 3180, 3309, 759);
+	input = vm_floor_input_for(4, 131072, 1);
+	floors = vm_commit_limits_compute(&input);
+	check_machine("512M helper (min rule)", &floors, 308, 32, 340, 256, 596, 629, 214);
+
+	/* The smallest build saturates like the others. */
+	input = floor_input_by_hand(UINT64_MAX, 1, UINT64_MAX, UINT64_MAX);
+	floors = vm_commit_limits_compute(&input);
+	check_u64("min max rline", floors.rline, UINT64_MAX);
+	check_u64("min max arena", floors.arena_pages, UINT64_MAX);
+}
+
 /* Checks which errors of a write may pass. */
 static void
 test_transient(void)
@@ -2784,6 +2972,9 @@ main(
 	test_arena_fallback();
 	test_floor_debt();
 	test_io_fallback_wait();
+	test_tmpfs_below();
+	test_timed_cause();
+	test_floors_min();
 	test_fork_prealloc();
 	test_pinned();
 
