@@ -155,8 +155,19 @@ A non-waiting lock command found a conflicting lock.
 .B EBADF
 .I fd
 is not open; or a lock was requested on something that is not a regular
-file, or a read lock on a descriptor not open for reading, or a write lock on
-one not open for writing.
+file; or, for
+.BR F_SETLK ,
+.BR F_SETLKW ,
+.B F_OFD_SETLK
+or
+.BR F_OFD_SETLKW ,
+a read lock on a descriptor not open for reading, or a write lock on one not
+open for writing.
+The get commands
+.B F_GETLK
+and
+.B F_OFD_GETLK
+do not check the open mode.
 .TP
 .B EFAULT
 A structure argument is NULL or cannot be accessed.
