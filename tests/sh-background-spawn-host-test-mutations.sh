@@ -44,20 +44,37 @@ mutate M3 exec.c 's/if \(!flags && !stdin_given\) \{/if (!flags) {/'
 mutate M4 jobs.c 's/\t\(void\)sigaction\(SIGINT, &old_interrupt, NULL\);\n\t\t\(void\)sigaction\(SIGQUIT, &old_quit, NULL\);\n//'
 # M5: the program does not ignore the two signals.
 mutate M5 jobs.c 's/quiet = background && !job_control;/quiet = 0;/'
-# M6: a here-document is spawned.
-mutate M6 exec.c 's/\t\tif \(redirection->op == SH_REDIR_HEREDOC \|\|\n\t\t    redirection->op == SH_REDIR_HERESTRING\)\n\t\t\treturn -1;\n//'
+# M6: a redirection that opens a file or a here-document is spawned.
+mutate M6 exec.c 's/\tif \(redirection->op != SH_REDIR_DUP_INPUT &&\n\t    redirection->op != SH_REDIR_DUP_OUTPUT\)\n\t\treturn 0;\n//'
 # M7: a failed redirection ends the stand-in job with success.
 mutate M7 exec.c 's/sh_exit\(status\);\n\t\treturn child;/sh_exit(0);\n\t\treturn child;/'
 # M8: the assignments stay in the shell.
-mutate M8 exec.c 's/\tchild = sh_spawn_background\(entry\.path, arguments\.words, job, given\);\n\tsh_var_local_unwind\(saved\);/\tchild = sh_spawn_background(entry.path, arguments.words, job, given);/'
+mutate M8 exec.c 's/(\tchild = sh_spawn_background\(entry\.path, arguments\.words, job, given\);\n\terror = errno;\n)\tsh_var_local_unwind\(saved\);/$1/'
 # M9: the redirections stay in the shell.
 mutate M9 exec.c 's/(sh_var_local_unwind\(saved\);\n)\tsh_redirect_pop\(\);\n(\tif \(given)/$1$2/'
 # M10: a read-only assignment is not left to the subshell.
-mutate M10 exec.c 's/\t\tif \(assignment_is_readonly\(assignments\[index\]\)\) \{\n\t\t\tsh_temp_release\(mark\);\n\t\t\treturn -1;\n\t\t\}\n//'
+mutate M10 exec.c 's/assignment_is_readonly\(assignments\[index\]\) \|\|\n\t\t    //'
 # M11: the program gets the shell's mask with the two signals blocked.
 mutate M11 jobs.c 's/\t\tflags \|= POSIX_SPAWN_SETSIGMASK;\n//'
 # M12: a word with a substitution is spawned.
 mutate M12 exec.c 's/(\tfor \(index = 0; index < node->u\.simple\.word_count; index\+\+\) \{\n)\t\tpure = word_is_pure\(node->u\.simple\.words\[index\]\);\n\t\tif \(!pure\)\n\t\t\treturn -1;\n(\t\}\n\tfor \(index = 0; index < assignment_count)/$1$2/'
+
+# M13: the standard input is spawned as a source of a copy.
+mutate M13 exec.c 's/return source != 0;/return 1;/'
+# M14: a variable the shell watches is assigned for the spawn.
+mutate M14 exec.c 's/ \|\|\n\t\t    assignment_is_hooked\(assignments\[index\]\)//'
+# M15: a file the system will not run is spawned.
+mutate M15 exec.c 's/pure = file_is_program\(entry\.path\);/pure = 1;/'
+# M16: the file is opened where it may wait, and may take a terminal.
+mutate M16 exec.c 's/ \| O_NONBLOCK \| O_NOCTTY//'
+# M17: a file that is not a regular one is read.
+mutate M17 exec.c 's/ \|\| !S_ISREG\(status\.st_mode\)//'
+# M18: a file that cannot be read is not spawned.
+mutate M18 exec.c 's/return errno == EACCES;/return 0;/'
+# M19: a spawn without memory is not reported with a job that ends with 126.
+mutate M19 exec.c 's/\(error == ENOMEM \|\| error == E2BIG\)/(error == E2BIG)/'
+# M20: that job ends with success.
+mutate M20 exec.c 's/sh_exit\(126\);/sh_exit(0);/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"

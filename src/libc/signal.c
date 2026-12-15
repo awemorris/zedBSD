@@ -162,6 +162,7 @@ sigaction(
 	struct sigaction *old_action)
 {
 	void (*handler)(int);
+	sigset_t bit;
 	int status;
 
 	/* The new handler, read before the old action is written over it. */
@@ -180,12 +181,19 @@ sigaction(
 	 * default and ignoring are not handlers of the process: a signal
 	 * given back to either leaves the set, so that the child does not
 	 * undo what the program has set for it (an ignored signal stays so).
+	 * The set is changed atomically: threads, and handlers that run
+	 * sigaction, change it at the same time.  The kernel's action and
+	 * the set are not changed together, so threads that set one signal
+	 * at once can leave them differing; that is the program's race.
 	 */
 	if (action != NULL) {
+		bit = (sigset_t)1ULL << ((unsigned)signo - 1U);
 		if (handler != SIG_DFL && handler != SIG_IGN)
-			(void)sigaddset(&__libc_caught_signals, signo);
+			(void)__atomic_fetch_or(&__libc_caught_signals, bit,
+						__ATOMIC_SEQ_CST);
 		else
-			(void)sigdelset(&__libc_caught_signals, signo);
+			(void)__atomic_fetch_and(&__libc_caught_signals, ~bit,
+						 __ATOMIC_SEQ_CST);
 	}
 
 	/* Succeeded: the action is set. */

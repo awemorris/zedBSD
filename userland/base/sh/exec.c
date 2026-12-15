@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -2337,11 +2338,11 @@ background_spawn(
 	/*
 	 * A program the system has no memory for, or no room in its arguments
 	 * and environment for, is not started any better in a copy of the
-	 * shell, which needs more memory than the spawn: it is reported as it is.
+	 * shell: it is reported, and the job ends with 126 as one whose exec
+	 * failed in a forked copy does.  (A fork that fails for lack of memory
+	 * is the shell's own error, as it always was.)
 	 */
-	if (child < 0 && error == ENOMEM)
-		sh_error("%s: %s", arguments.words[0], strerror(error));
-	if (child < 0 && error == E2BIG) {
+	if (child < 0 && (error == ENOMEM || error == E2BIG)) {
 		sh_warn("%s: %s", arguments.words[0], strerror(error));
 		sh_temp_release(mark);
 		child = sh_fork(SH_FORK_BACKGROUND, job);
@@ -2403,20 +2404,34 @@ spawn_takes_redirection(
  * Reports whether a file is a program the system runs itself: an ELF
  * file, or a script that names its interpreter.  Anything else is read as
  * a script by the shell, which a spawn that failed and was retried in a
- * subshell would open its redirections for a second time.
+ * subshell would open its redirections for a second time.  A file that
+ * is not a regular one, or cannot be read, is not looked into (opening a
+ * FIFO or a terminal may wait): the spawn is left to try it, and a
+ * failure goes to the subshell as before.
  */
 static int
 file_is_program(
 	const char *path)
 {
 	unsigned char head[4];
+	struct stat status;
 	ssize_t count;
 	int descriptor;
 
+	/* The file is opened without waiting and without taking a terminal. */
+	descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+	if (descriptor < 0) {
+		/* Not readable but perhaps runnable (mode 0711): the spawn decides. */
+		return errno == EACCES;
+	}
+
+	/* Only a regular file is read. */
+	if (fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode)) {
+		(void)close(descriptor);
+		return 1;
+	}
+
 	/* The first bytes. */
-	descriptor = open(path, O_RDONLY | O_CLOEXEC);
-	if (descriptor < 0)
-		return 0;
 	count = read(descriptor, head, sizeof(head));
 	(void)close(descriptor);
 	if (count < 2)

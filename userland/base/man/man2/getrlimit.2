@@ -30,8 +30,10 @@ The number of open file descriptors.
 .B RLIMIT_STACK
 The size of the stack of the initial thread.
 The kernel maps the stack when a program is started, at least 8 MiB and at
-most 64 MiB, and charges to the system's commit limit only the depth the soft limit allows, in the same range.
-A fault deeper than the soft limit is refused with
+most 64 MiB, and charges to the system's commit limit only the depth the soft
+limit allows: the soft limit, but at least 128 KiB and at most 64 MiB
+(a soft limit of 1 MiB charges about 1 MiB, one of 64 KiB charges 128 KiB).
+A fault deeper than that depth is refused with
 .BR SIGSEGV .
 Raising the soft limit charges the extra depth at once, and fails with
 .B ENOMEM

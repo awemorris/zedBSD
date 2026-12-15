@@ -238,9 +238,9 @@ struct spawn_request {
 long __vfork_spawn(void (*entry)(void *), void *argument, void *stack_top);
 long __vfork_error(long raw);
 extern sigset_t __libc_caught_signals;
-extern int __libc_sigaction_nocatch(int, const struct sigaction *, struct sigaction *);
 static void spawn_child(void *argument);
 #endif
+extern int __libc_sigaction_nocatch(int, const struct sigaction *, struct sigaction *);
 static int spawn_child_setup(const posix_spawn_file_actions_t *actions, const posix_spawnattr_t *attr);
 static void spawn_close_from(int first);
 static int spawn_terminal_group(int descriptor);
@@ -8465,9 +8465,15 @@ spawn_child_setup(
 					memset(&action, 0, sizeof(action));
 					action.sa_handler = SIG_DFL;
 
-					/* Handles a failed sigaction operation. */
-					if (sigaction((int)index, &action,
-						      NULL) != 0)
+					/*
+					 * Not through sigaction: a vfork
+					 * child runs in the parent's memory,
+					 * and the parent's handler is still
+					 * noted there.
+					 */
+					if (__libc_sigaction_nocatch((int)index,
+								     &action,
+								     NULL) != 0)
 
 						/* Returns the computed result. */
 						return errno;

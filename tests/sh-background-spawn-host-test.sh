@@ -200,6 +200,69 @@ wait
 cat out')
 check "B11d FIFO redirection does not stop the shell" "hi" "$out"
 
+# B11e: a FIFO (or any file that is not a program) named as the command does
+# not stop the shell: the system refuses to run it, as it always did.
+rm -f fifoexec
+mkfifo fifoexec
+chmod 755 fifoexec
+out=$(run 10 './fifoexec & p=$!; echo after; wait $p; echo st=$?')
+check "B11e FIFO as the command does not stop the shell" "after
+st=126" "$(printf '%s\n' "$out" | grep -v 'Permission denied' | sort)"
+check "B11e FIFO as the command is left to the spawn first" "1 1" "$(forks './fifoexec & wait')"
+check "B11e FIFO as the command: one message" "1" "$(printf '%s\n' "$out" | grep -c 'Permission denied')"
+
+# B11f: a program that can be run but not read (mode 0111) is spawned.
+rm -f xonly
+cp /bin/echo xonly
+chmod 0111 xonly
+if [ -r xonly ]; then
+	echo "NOTE B11f: this user reads a mode 0111 file; skipped"
+else
+	check "B11f execute-only program is spawned" "0 1" "$(forks './xonly hi & wait')"
+	check "B11f execute-only program runs" "hi" "$(run 10 './xonly hi & wait')"
+fi
+
+# B13: a program whose arguments do not fit (E2BIG) is reported, its job ends
+# with 126, and the shell goes on.
+out=$(run 20 'x=$(head -c 200000 /dev/zero | tr "\0" a); /bin/true "$x" & p=$!; wait $p; echo rc=$?; echo after')
+check "B13 too long arguments: message" "1" "$(printf '%s\n' "$out" | grep -c 'Argument list too long')"
+check "B13b too long arguments: status and shell go on" "rc=126
+after" "$(printf '%s\n' "$out" | grep -v 'Argument list too long')"
+
+# B14: a spawn that fails for lack of memory (ENOMEM, made by a preloaded
+# stand-in for posix_spawn) is the same: reported, 126, and the shell goes on.
+cat > enomem.c <<'EOT'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <spawn.h>
+#include <string.h>
+
+int
+posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *actions,
+	    const posix_spawnattr_t *attr, char *const argv[], char *const envp[])
+{
+	int (*real)(pid_t *, const char *, const posix_spawn_file_actions_t *,
+		    const posix_spawnattr_t *, char *const[], char *const[]);
+	size_t length = strlen(path);
+
+	if (length >= 6 && strcmp(path + length - 6, "enomem") == 0)
+		return ENOMEM;
+	real = (int (*)(pid_t *, const char *, const posix_spawn_file_actions_t *,
+			const posix_spawnattr_t *, char *const[], char *const[]))
+	    dlsym(RTLD_NEXT, "posix_spawn");
+	return real(pid, path, actions, attr, argv, envp);
+}
+EOT
+cc -shared -fPIC -o enomem.so enomem.c -ldl || { echo "build failed: enomem.so"; exit 2; }
+cp /bin/true enomem
+out=$(LD_PRELOAD="$PWD/enomem.so" timeout 20 "$SH" -c './enomem & p=$!; wait $p; echo rc=$?; echo after' 2>&1)
+check "B14 no memory to spawn: message" "1" "$(printf '%s\n' "$out" | grep -c 'Cannot allocate memory')"
+check "B14b no memory to spawn: status and shell go on" "rc=126
+after" "$(printf '%s\n' "$out" | grep -v 'Cannot allocate memory')"
+out=$(LD_PRELOAD="$PWD/enomem.so" timeout 20 "$SH" -c '/bin/true & wait; ./enomem & wait; echo second' 2>&1 | grep -v 'Cannot allocate')
+check "B14c a script goes on past it" "second" "$out"
+
 # B12: job control on a terminal (a pseudo terminal).
 out=$(timeout 60 "${PYTHON:-/usr/bin/python3}" -I "$ROOT/tests/sh-background-spawn-host-test.py" "$SH" 2>&1)
 check "B12 job control on a terminal" "spawned-leads-group
