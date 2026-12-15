@@ -8,7 +8,7 @@
 /*
  * The serialization of the V3D 4.2 binning state, without MMIO.
  */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/native-bin.h"

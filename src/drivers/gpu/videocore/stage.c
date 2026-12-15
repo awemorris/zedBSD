@@ -25,8 +25,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include <kern/boot.h>
-#include <kern/platform.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/platform.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"
 

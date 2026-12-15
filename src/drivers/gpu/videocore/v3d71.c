@@ -28,9 +28,9 @@
 #include <stdint.h>
 
 #include <drivers/generic/fdt.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/v3d71-private.h"

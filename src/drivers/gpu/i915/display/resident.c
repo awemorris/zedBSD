@@ -35,7 +35,7 @@
 #include "interrupts.h"
 #include "vbt-parse.h"
 #include "clock.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../intel/display-regs-xd.h"
 #include "../i915.h"
@@ -44,10 +44,10 @@
 #include "../mmio.h"
 #include "../sync.h"
 
-#include <kern/irq.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

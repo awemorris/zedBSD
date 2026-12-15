@@ -21,10 +21,10 @@
 #include "vk-math.h"
 #include "vk-object.h"
 #include "vk-reply.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 
 #include <libc/vulkan/vulkan_core.h>
 #include <libc/vulkan/vulkan_video.h>

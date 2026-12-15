@@ -32,7 +32,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 
 #include "drivers/gpu/powervr/interface.h"
 #include "drivers/gpu/powervr/render-private.h"

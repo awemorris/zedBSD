@@ -27,7 +27,8 @@
 #include "mmio.h"
 #include "device-info.h"
 
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
 
 #include <stddef.h>
 #include <stdint.h>

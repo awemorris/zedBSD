@@ -18,9 +18,10 @@
 
 #include "drivers/gpu/powervr/powervr-private.h"
 #include "drivers/gpu/powervr/mips-table.h"
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 static int make_run(struct powervr_heap *heap, uint32_t size, struct powervr_object *object);

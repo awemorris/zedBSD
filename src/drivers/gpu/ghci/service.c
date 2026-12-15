@@ -15,8 +15,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/sched-priority.h>
 
 #include "ghci.h"
 

@@ -6,9 +6,9 @@
  */
 
 /* Native upload owners separate logical callback completion, DMA retirement and final translation flush. */
-#include <kern/dcache.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

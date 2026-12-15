@@ -12,7 +12,7 @@
  * Vulkan defines it; the clipper's XY scale comes in 1/64 pixel from the
  * 7.1 viewport preparation.
  */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/native-bin.h"

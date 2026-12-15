@@ -25,7 +25,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/platform.h>
+#include <drivers/kapi/platform.h>
 #include <uapi/amdrdna.h>
 #include <uapi/errno.h>
 

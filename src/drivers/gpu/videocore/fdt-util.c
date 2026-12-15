@@ -18,9 +18,9 @@
 #include <stdint.h>
 
 #include <drivers/generic/fdt.h>
-#include <kern/irq.h>
-#include <kern/kcrt.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

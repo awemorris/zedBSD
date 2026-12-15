@@ -22,7 +22,7 @@
 #include "vk-codec.h"
 #include "vk-object.h"
 #include "vk-state.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../memory.h"

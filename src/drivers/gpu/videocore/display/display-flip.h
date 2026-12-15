@@ -11,8 +11,8 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 #include "drivers/gpu/videocore/bcm2711-gpu.h"
 

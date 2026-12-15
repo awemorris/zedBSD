@@ -25,8 +25,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/boot.h>
-#include <kern/platform.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/platform.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/nvrtx/nvrtx-compute.h"

@@ -94,7 +94,7 @@
 #include "xd-takeover.h"
 #include "xd-vbt.h"
 #include "scanout.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../ggtt.h"
@@ -113,9 +113,9 @@
 
 #include <drivers/gpu/gpu.h>
 #include <drivers/gpu/gpu-display.h>
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/lock.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

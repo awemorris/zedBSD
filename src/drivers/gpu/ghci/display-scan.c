@@ -69,10 +69,13 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/text-display.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 #include "display-scan.h"

@@ -26,12 +26,12 @@
 #include <stdint.h>
 
 #include <drivers/generic/fdt.h>
-#include <kern/atomic.h>
-#include <kern/boot.h>
-#include <kern/klog.h>
-#include <kern/platform.h>
-#include <kern/pmem.h>
-#include <kern/sysctl.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/boot.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/pmem.h>
+#include <drivers/kapi/sysctl.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2712-gpu.h"

@@ -6,7 +6,7 @@
  */
 
 /* Scalar lowering schedules one operation at a time and never imports an external compiler implementation. */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/compiler/shader-private.h"

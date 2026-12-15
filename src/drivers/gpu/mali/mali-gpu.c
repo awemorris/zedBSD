@@ -20,11 +20,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/irq.h>
-#include <kern/klog.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/irq.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/mali/mali-private.h"

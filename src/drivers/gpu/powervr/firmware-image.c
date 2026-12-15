@@ -17,7 +17,7 @@
  */
 
 #include "drivers/gpu/powervr/firmware-image.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 /*

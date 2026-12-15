@@ -6,7 +6,8 @@
  */
 
 /* Fence observations use native retirement state; decoder progress never signals a fence or binary semaphore. */
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

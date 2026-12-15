@@ -6,11 +6,13 @@
  */
 
 /* Bounded trusted jobs share one worker; callback retirement never substitutes for DMA stop. */
-#include <kern/clock.h>
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/waitq.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

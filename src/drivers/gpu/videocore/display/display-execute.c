@@ -9,10 +9,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include <kern/clock.h>
-#include <kern/dcache.h>
-#include <kern/device-io.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/dcache.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

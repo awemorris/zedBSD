@@ -14,7 +14,7 @@
 #include "device-info.h"
 #include "engine.h"
 #include "memory.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

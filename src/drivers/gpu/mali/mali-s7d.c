@@ -24,10 +24,10 @@
 #include <stdint.h>
 
 #include <drivers/generic/fdt.h>
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/mali/mali-private.h"

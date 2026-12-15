@@ -6,9 +6,11 @@
  */
 
 /* Every allocation has one contiguous run, a stable CPU view and checked owners. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/klog.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/buffer.h"

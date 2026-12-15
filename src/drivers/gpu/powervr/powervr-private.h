@@ -17,8 +17,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 
 #include "drivers/gpu/powervr/powervr.h"
 #include "drivers/gpu/powervr/firmware-image.h"

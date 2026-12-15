@@ -30,7 +30,7 @@
 #define DRIVERS_GPU_I915_MEMORY_H
 
 #include <drivers/generic/dma.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/pmem.h>
 #include <stddef.h>
 #include <stdint.h>
 

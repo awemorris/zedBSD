@@ -6,8 +6,9 @@
  */
 
 /* Exports retain native RAM independently of sessions, mappings and scanout. */
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/share.h"

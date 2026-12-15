@@ -18,7 +18,7 @@
 #ifndef DRIVERS_GPU_I915_PERF_H
 #define DRIVERS_GPU_I915_PERF_H
 
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 
 #include <stdint.h>
 

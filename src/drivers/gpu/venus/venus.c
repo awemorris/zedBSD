@@ -10,18 +10,19 @@
  */
 
 #include "internal.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <drivers/gpu/gpu.h>
 #include <uapi/gpu-allocation.h>
 #include <uapi/gpu-fence.h>
 #include <uapi/gpu-job.h>
 #include <drivers/pci/pci-venus.h>
-#include <kern/device-io.h>
-#include <kern/kmem.h>
-#include <kern/klog.h>
-#include <kern/process.h>
-#include <kern/thread.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/lock.h>
 
 #include <uapi/errno.h>
 #include <limits.h>

@@ -21,15 +21,15 @@
 #include "xd-platform.h"
 #include "xd-takeover.h"
 #include "xd-vbt.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../mmio.h"
 #include "../pci.h"
 #include "../intel/display-regs-xd-south.h"
 
-#include <kern/klog.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/pmem.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

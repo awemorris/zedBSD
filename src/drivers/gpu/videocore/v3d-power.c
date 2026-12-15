@@ -6,8 +6,8 @@
  */
 
 /* Native V3D power gates are validated before the engine's first register read. */
-#include <kern/clock.h>
-#include <kern/device-io.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/bcm2711-private.h"

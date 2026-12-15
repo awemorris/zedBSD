@@ -26,7 +26,7 @@
 #ifndef DRIVERS_GPU_I915_GT_POWER_H
 #define DRIVERS_GPU_I915_GT_POWER_H
 
-#include <kern/lock.h>
+#include <drivers/kapi/lock.h>
 #include <stdint.h>
 
 #include "workqueue.h"

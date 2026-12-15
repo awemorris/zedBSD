@@ -20,14 +20,15 @@
 #include "vk-gfx.h"
 #include "vk-object.h"
 #include "vk-transport.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include "../i915.h"
 #include "../worker.h"
 
-#include <kern/device-io.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/gpu.h>
 
 #include <uapi/errno.h>

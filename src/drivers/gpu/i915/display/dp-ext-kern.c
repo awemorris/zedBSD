@@ -32,10 +32,10 @@
 #include "xd-aux.h"
 #include "xd-edid.h"
 
-#include <kern/kcrt.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 
 #include <stdarg.h>
 

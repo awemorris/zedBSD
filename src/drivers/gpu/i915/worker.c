@@ -38,14 +38,14 @@
 #include "sync.h"
 #include "worker.h"
 #include "perf.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/clock.h>
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/sched.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/cpu.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

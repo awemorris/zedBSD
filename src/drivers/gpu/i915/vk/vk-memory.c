@@ -24,12 +24,12 @@
 #include "../i915.h"
 #include "../memory.h"
 #include "../session.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
-#include <kern/klog.h>
-#include <kern/kmem.h>
-#include <kern/lock.h>
-#include <kern/pmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/pmem.h>
 
 #include <libc/vulkan/vulkan_core.h>
 

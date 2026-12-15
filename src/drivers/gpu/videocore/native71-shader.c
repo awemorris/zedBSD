@@ -15,7 +15,7 @@
  * the draw index and base vertex reads, which the record keeps off.  The
  * attribute record is the same.
  */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include "drivers/gpu/videocore/native-state.h"

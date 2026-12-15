@@ -15,7 +15,7 @@
  * one small immediate, even when both inputs of an operation are the same
  * constant.
  */
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>

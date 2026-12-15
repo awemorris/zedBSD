@@ -32,10 +32,12 @@
 #include <stdint.h>
 
 #include <drivers/gpu/gpu.h>
-#include <kern/kcrt.h>
-#include <kern/kmem.h>
-#include <kern/thread.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sched-priority.h>
 #include <uapi/errno.h>
 #include <uapi/gpu.h>
 #include <uapi/gpu-job.h>

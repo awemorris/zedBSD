@@ -23,7 +23,7 @@
 #include "device-info.h"
 #include "mmio.h"
 
-#include <kern/klog.h>
+#include <drivers/kapi/klog.h>
 
 #include <stdbool.h>
 #include <stddef.h>

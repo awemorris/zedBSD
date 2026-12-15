@@ -18,7 +18,7 @@
 #include "vk-object.h"
 #include "vk-reply.h"
 
-#include <kern/kmem.h>
+#include <drivers/kapi/kmem.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>

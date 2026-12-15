@@ -15,11 +15,11 @@
 
 #include "../intel/display-regs-xd.h"
 
-#include <kern/sched.h>
 
 #include <uapi/errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <drivers/kapi/cpu.h>
 
 /*
  * Where the fields of a firmware file are, in bytes: the signature

@@ -15,9 +15,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kern/klog.h>
-#include <kern/lock.h>
-#include <kern/sysctl.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/sysctl.h>
 
 #include "drivers/gpu/powervr/powervr-private.h"
 #include "drivers/gpu/powervr/stage.h"

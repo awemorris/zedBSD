@@ -11,18 +11,22 @@
  */
 
 #include "internal.h"
-#include <kern/kcrt.h>
+#include <drivers/kapi/kcrt.h>
 
 #include <drivers/gpu/gpu.h>
 #include "drivers/gpu/display/edid.h"
 #include "drivers/gpu/display/modes.h"
-#include <kern/clock.h>
-#include <kern/device-io.h>
-#include <kern/kmem.h>
-#include <kern/klog.h>
-#include <kern/sched.h>
-#include <kern/text-display.h>
-#include <kern/thread.h>
+#include <drivers/kapi/clock.h>
+#include <drivers/kapi/device-io.h>
+#include <drivers/kapi/kmem.h>
+#include <drivers/kapi/klog.h>
+#include <drivers/kapi/text-display.h>
+#include <drivers/kapi/thread.h>
+#include <drivers/kapi/atomic.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/platform.h>
+#include <drivers/kapi/sched-priority.h>
+#include <drivers/kapi/waitq.h>
 
 #include <uapi/errno.h>
 

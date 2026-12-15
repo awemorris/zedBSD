@@ -31,8 +31,8 @@
 #ifndef DRIVERS_GPU_I915_IRQ_H
 #define DRIVERS_GPU_I915_IRQ_H
 
-#include <kern/lock.h>
-#include <kern/waitq.h>
+#include <drivers/kapi/lock.h>
+#include <drivers/kapi/waitq.h>
 
 #include <stdint.h>
 
