@@ -300,7 +300,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `fmodf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:182`) |
 | `fmodl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:502`) |
 | `fmtmsg` | fmtmsg.h | XSI | supported | H | `src/libc/fmtmsg.c:84`: returns `MM_OK`, `MM_NOMSG` (only standard error failed), `MM_NOCON` (only the console failed) or `MM_NOTOK` (every requested output failed); `MSGVERB` is read as a colon-separated list of the keywords `label`, `severity`, `text`, `action` and `tag` (an unset, empty or malformed value selects every component); the severities are the four standard names (`MM_NOSEV` and other values have none); the console is `/dev/console`. Checked in a host test with a fake console |
-| `fnmatch` | fnmatch.h | Base | supported | P | declared, defined in libc (`src/libc/fnmatch.c:184`) |
+| `fnmatch` | fnmatch.h | Base | supported | R | declared, defined in libc (`src/libc/fnmatch.c:478`). A bracket expression reads its subject as a multibyte character and handles `[.x.]`, `[.ch.]` (a collating element of the locale, the longest that matches), `[=a=]` (every character with the weight of `a` at the first level of the locale) and ranges by code point; a name that is no character or element matches nothing. `?` and an ordinary character compare one byte, and the classes of `[:alpha:]` and the others test one byte (not through `wctype`). Checked in a host test; not run on a target |
 | `fopen` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:5576`) |
 | `fpathconf` | unistd.h | Base | supported | H | `src/libc/sysconf.c:469`: the same table as `pathconf()` |
 | `fpclassify` | math.h | Base | supported | P | defined as a macro in the header |
@@ -624,10 +624,10 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `realloc` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/heap.c:1282`) |
 | `reallocarray` | stdlib.h | Base | supported | P | declared, defined in libc |
 | `realpath` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/realpath.c:20`) |
-| `regcomp` | regex.h | Base | supported | P | declared, defined in libc (`src/libc/regex/regcomp.c:2731`) |
+| `regcomp` | regex.h | Base | supported | R | declared, defined in libc (`src/libc/regex/regcomp.c:2919`); the bracket expression follows the locale: `[.x.]`, `[.ch.]` (a collating element), `[=a=]` (an equivalence class) and `REG_ECOLLATE` for a name that is none, as described in [environment](environment.md) Regular expressions; a range is by code point |
 | `regerror` | regex.h | Base | supported | P | declared, defined in libc (`src/libc/regex/regerror.c:27`) |
 | `regexec` | regex.h | Base | supported | P | declared, defined in libc (`src/libc/regex/regexec.c:979`) |
-| `regfree` | regex.h | Base | supported | P | declared, defined in libc (`src/libc/regex/regcomp.c:2938`) |
+| `regfree` | regex.h | Base | supported | P | declared, defined in libc (`src/libc/regex/regcomp.c:3126`) |
 | `remainder` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/remainder.c:99`) |
 | `remainderf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/float.c:199`) |
 | `remainderl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:519`) |
@@ -710,7 +710,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `strcat` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:506`) |
 | `strchr` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:523`) |
 | `strcmp` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:461`) |
-| `strcoll` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1063`) |
+| `strcoll` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1170`) |
 | `strcoll_l` | string.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1404`) |
 | `strcpy` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string.c:484`) |
 | `strcspn` | string.h | Base | supported | P | declared, defined in libc (`src/libc/string-extra.c:43`) |
