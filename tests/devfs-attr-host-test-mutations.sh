@@ -3,14 +3,14 @@
 #
 #   sh tests/devfs-attr-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of src/kern/devfs-attr.c; the test,
+# Each mutation changes one thing in a copy of src/kern/dev/devfs-attr.c; the test,
 # built against the copy, must FAIL.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a
 # last line with the count; exits 1 if any mutation survived or did not apply.
 # The unmutated source must PASS first.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
-SRC=$ROOT/src/kern/devfs-attr.c
+SRC=$ROOT/src/kern/dev/devfs-attr.c
 WORK=${1:-${TMPDIR:-/tmp}/devfs-attr-mut}
 mkdir -p "$WORK"
 survived=0

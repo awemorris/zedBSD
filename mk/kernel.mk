@@ -26,19 +26,19 @@ KERN_SOURCES := \
 	src/kern/lock.c \
 	src/kern/waitq.c \
 	src/kern/vfs/pipe.c \
-	src/kern/cdev.c \
-	src/kern/devfs.c \
-	src/kern/devfs-attr.c \
+	src/kern/dev/cdev.c \
+	src/kern/dev/devfs.c \
+	src/kern/dev/devfs-attr.c \
 	src/kern/kcrt.c \
 	src/kern/heap.c \
 	src/kern/random.c \
-	src/kern/system-event.c \
+	src/kern/dev/system-event.c \
 	src/kern/shutdown.c \
-	src/kern/pmem.c \
+	src/kern/dev/pmem.c \
 	src/kern/block/cache.c \
-	src/kern/dcache.c \
-	src/kern/uncached.c \
-	src/kern/irq.c \
+	src/kern/dev/dcache.c \
+	src/kern/dev/uncached.c \
+	src/kern/dev/irq.c \
 	src/kern/clock.c \
 	src/kern/timer.c \
 	src/kern/sched.c \
@@ -52,7 +52,7 @@ KERN_SOURCES := \
 	src/kern/vfs/poll.c \
 	src/kern/usync.c \
 	src/kern/block/disk.c \
-	src/kern/device-io.c \
+	src/kern/dev/device-io.c \
 	src/kern/block/io.c \
 	src/kern/vfs/inode.c \
 	src/kern/process.c \

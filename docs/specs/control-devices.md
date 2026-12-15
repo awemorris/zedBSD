@@ -22,7 +22,7 @@ General rules:
   fields.
 - Node mode is 0666 by default; this does not override the handlers' own
   privilege checks or the graphics ownership rule. Node policy is in
-  [`devfs.c`](../../src/kern/devfs.c).
+  [`devfs.c`](../../src/kern/dev/devfs.c).
 
 ## Text console: `/dev/console`
 

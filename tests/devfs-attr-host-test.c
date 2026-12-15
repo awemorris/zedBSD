@@ -6,7 +6,7 @@
  */
 
 /*
- * Host unit test for the device attribute records in src/kern/devfs-attr.c.
+ * Host unit test for the device attribute records in src/kern/dev/devfs-attr.c.
  *
  * Every device that chown or chmod changed has its own record, however many
  * there are, and the allocator failing leaves no record behind.  The kernel
@@ -32,7 +32,7 @@
 #include <uapi/errno.h>
 #include <uapi/types.h>
 
-/* Host stubs for the kernel headers used by src/kern/devfs-attr.c. */
+/* Host stubs for the kernel headers used by src/kern/dev/devfs-attr.c. */
 #define KERN_KERN_KMEM_H
 #define KERN_KERN_LOCK_H
 
@@ -106,7 +106,7 @@ kern_free(void *pointer)
 }
 
 #ifndef DEVFS_ATTR_TEST_SOURCE
-#define DEVFS_ATTR_TEST_SOURCE "../src/kern/devfs-attr.c"
+#define DEVFS_ATTR_TEST_SOURCE "../src/kern/dev/devfs-attr.c"
 #endif
 #include DEVFS_ATTR_TEST_SOURCE
 
