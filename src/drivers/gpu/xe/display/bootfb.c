@@ -205,6 +205,14 @@ struct xe_bootfb {
 	uint32_t copy_width;
 	uint32_t copy_height;
 	int text_owed;
+
+	/*
+	 * Nonzero while the panel holds a user of the device's runtime power
+	 * management: from the display's start until its power is wanted off,
+	 * and again from the power on.  A device with a display user never
+	 * sleeps in D3hot.  Changed under the lease mutex.
+	 */
+	int panel_user;
 };
 
 static int xe_bootfb_query(void *opaque, void *private_session, struct gpu_display_info *request);
@@ -288,6 +296,9 @@ static unsigned xe_bootfb_refreshes(struct xe_device *device, uint32_t *refreshe
 static void xe_bootfb_read_size(struct xe_device *device, struct xe_bootfb *bootfb, unsigned pipe);
 static uint64_t xe_bootfb_generation(struct xe_bootfb *bootfb);
 static void xe_bootfb_end_lease(struct xe_bootfb *bootfb);
+static int xe_bootfb_enter(struct xe_device *device, int needed, int *taken);
+static void xe_bootfb_leave(struct xe_device *device, int taken);
+static void xe_bootfb_user_follow(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_lease_value(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_clock_locked(struct xe_bootfb *bootfb);
 static uint64_t xe_bootfb_adopted_locked(struct xe_device *device, struct xe_bootfb *bootfb);
@@ -390,8 +401,15 @@ drv_xe_bootfb_init(
 		return error;
 	}
 
-	/* The device has the display from here on. */
+	/*
+	 * The device has the display from here on, and the firmware's panel is
+	 * lit: the display holds a user of the runtime power management from
+	 * now, before the manager is enabled (the get only raises the count).
+	 */
 	device->bootfb = bootfb;
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error == 0)
+		bootfb->panel_user = 1;
 
 	/* The display power state every view of the display engine shares, made before any of them is. */
 	if (device->display != NULL)
@@ -610,6 +628,12 @@ drv_xe_bootfb_fini(
 	drv_xe_backlight_fini(device);
 	drv_xe_overlay_fini(device);
 	drv_xe_native_fini(device);
+
+	/* The panel's user of the device is given back with the display. */
+	if (bootfb->panel_user != 0) {
+		bootfb->panel_user = 0;
+		drv_xe_rpm_put(&device->rpm);
+	}
 
 	/* A frame the sleep recorded to copy is let go. */
 	xe_bootfb_copy_forget(bootfb);
@@ -1048,7 +1072,9 @@ xe_bootfb_claim(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	uint32_t external_ids;
+	int taken;
 	int native;
+	int error;
 
 	device = opaque;
 	bootfb = device->bootfb;
@@ -1069,11 +1095,17 @@ xe_bootfb_claim(
 	if (request->plane_index != 0U)
 		return EINVAL;
 
+	/* The clear of the framebuffer writes BAR 2, which a device in D3hot does not take: the device is awake first. */
+	error = xe_bootfb_enter(device, 1, &taken);
+	if (error != 0)
+		return error;
+
 	/* Takes the lease under its mutex, unless a session holds it. */
 	mutex_lock(&bootfb->lock);
 
 	if (bootfb->owner != NULL) {
 		mutex_unlock(&bootfb->lock);
+		xe_bootfb_leave(device, taken);
 		return EBUSY;
 	}
 
@@ -1117,6 +1149,8 @@ xe_bootfb_claim(
 
 	mutex_unlock(&bootfb->lock);
 
+	xe_bootfb_leave(device, taken);
+
 	kern_logf("xe: bootfb: lease %llu claimed; the text console is suspended\n", (unsigned long long)request->lease);
 
 	/* Succeeded: the session holds the display. */
@@ -1137,6 +1171,8 @@ xe_bootfb_release(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	int external;
+	int taken;
+	int error;
 
 	device = opaque;
 	bootfb = device->bootfb;
@@ -1146,17 +1182,25 @@ xe_bootfb_release(
 	if (external)
 		return drv_xe_outputs_release(device, private_session, request);
 
+	/* The end of the lease turns a dark panel on, which a device in D3hot cannot do: the device is awake first. */
+	error = xe_bootfb_enter(device, 1, &taken);
+	if (error != 0)
+		return error;
+
 	/* Ends the lease under its mutex, only for its holder. */
 	mutex_lock(&bootfb->lock);
 
 	if (bootfb->owner != private_session || bootfb->lease != request->lease) {
 		mutex_unlock(&bootfb->lock);
+		xe_bootfb_leave(device, taken);
 		return EINVAL;
 	}
 
 	xe_bootfb_end_lease(bootfb);
 
 	mutex_unlock(&bootfb->lock);
+
+	xe_bootfb_leave(device, taken);
 
 	/* Succeeded: the lease is free. */
 	return 0;
@@ -1187,6 +1231,7 @@ xe_bootfb_present(
 	uint64_t started;
 	uint64_t shown;
 	int external;
+	int taken;
 	int native;
 	int error;
 
@@ -1197,6 +1242,11 @@ xe_bootfb_present(
 	/* An external output's lease is the outputs'. */
 	external = drv_xe_outputs_holds(device, private_session, request->lease);
 	if (external) {
+		/* Lighting the output needs the device awake (the output keeps it awake while it is lit). */
+		error = xe_bootfb_enter(device, 1, &taken);
+		if (error != 0)
+			return error;
+
 		/*
 		 * Lighting an external output takes the overlay's picture off the
 		 * panel's planes, which writes and waits on the native display and
@@ -1209,6 +1259,7 @@ xe_bootfb_present(
 			error = drv_xe_outputs_present(device, private_session, frame, request);
 
 			/* Reports the outputs' answer. */
+			xe_bootfb_leave(device, taken);
 			return error;
 		}
 
@@ -1220,6 +1271,7 @@ xe_bootfb_present(
 		mutex_unlock(&bootfb->lock);
 
 		/* Reports the outputs' answer. */
+		xe_bootfb_leave(device, taken);
 		return error;
 	}
 
@@ -1231,18 +1283,31 @@ xe_bootfb_present(
 	if (error != 0)
 		return error;
 
+	/*
+	 * A frame presented while the panel is held is only recorded, in
+	 * memory, so it wakes nothing; a panel that is lit has its user, and
+	 * the copy onto the framebuffer of a failed native display writes
+	 * BAR 2, so it needs the device awake.
+	 */
+	native = drv_xe_native_ready(device);
+	error = xe_bootfb_enter(device, !(native && drv_xe_display_held(device, XE_HOLD_PANEL)), &taken);
+	if (error != 0)
+		return error;
+
 	/* Checks the lease and the frame, and shows it, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
 
 	/* Only the lease holder presents. */
 	if (bootfb->owner != private_session || bootfb->lease != request->lease) {
 		mutex_unlock(&bootfb->lock);
+		xe_bootfb_leave(device, taken);
 		return EINVAL;
 	}
 
 	/* Only the current generation of the display is served. */
 	if (request->generation != bootfb->generation) {
 		mutex_unlock(&bootfb->lock);
+		xe_bootfb_leave(device, taken);
 		return ESTALE;
 	}
 
@@ -1250,6 +1315,7 @@ xe_bootfb_present(
 	error = drv_xe_bootfb_clip(&bootfb->layout, request->width, request->height, &copy_width, &copy_height);
 	if (error != 0) {
 		mutex_unlock(&bootfb->lock);
+		xe_bootfb_leave(device, taken);
 		return error;
 	}
 
@@ -1269,6 +1335,7 @@ xe_bootfb_present(
 		} else if (error != 0) {
 			/* A change that did not take, or a native display that failed: the modes changed, and the session queries again. */
 			mutex_unlock(&bootfb->lock);
+			xe_bootfb_leave(device, taken);
 			xe_bootfb_sync(device, bootfb);
 			return ESTALE;
 		}
@@ -1304,6 +1371,8 @@ xe_bootfb_present(
 
 	mutex_unlock(&bootfb->lock);
 
+	xe_bootfb_leave(device, taken);
+
 	/* Succeeded: the frame is on the screen. */
 	return 0;
 }
@@ -1333,6 +1402,7 @@ xe_bootfb_commit(
 	struct xe_bootfb *bootfb;
 	int recorded;
 	int external;
+	int taken;
 	int error;
 
 	device = opaque;
@@ -1346,18 +1416,25 @@ xe_bootfb_commit(
 	/* A change of the extent frames are shown at is told first. */
 	xe_bootfb_sync(device, bootfb);
 
+	/* A held panel only records the state, which wakes nothing; a lit one writes its planes and has its user. */
+	error = xe_bootfb_enter(device, !drv_xe_display_held(device, XE_HOLD_PANEL), &taken);
+	if (error != 0)
+		return error;
+
 	/* Checks the lease and the generation under the lease mutex, and records the change. */
 	mutex_lock(&bootfb->lock);
 
 	/* Only the lease holder commits; the uapi answers EBUSY for a lease that is not this open's, where a present answers EINVAL. */
 	if (bootfb->owner != private_session || bootfb->lease != request->lease) {
 		mutex_unlock(&bootfb->lock);
+		xe_bootfb_leave(device, taken);
 		return EBUSY;
 	}
 
 	/* Only the current generation of the display is served. */
 	if (request->generation != bootfb->generation) {
 		mutex_unlock(&bootfb->lock);
+		xe_bootfb_leave(device, taken);
 		return ESTALE;
 	}
 
@@ -1366,6 +1443,7 @@ xe_bootfb_commit(
 	error = drv_xe_overlay_display_commit(device, objects, images, request, &recorded);
 	if (error != 0) {
 		mutex_unlock(&bootfb->lock);
+		xe_bootfb_leave(device, taken);
 		return error;
 	}
 
@@ -1385,6 +1463,8 @@ xe_bootfb_commit(
 	request->adopted = xe_bootfb_adopted_locked(device, bootfb);
 
 	mutex_unlock(&bootfb->lock);
+
+	xe_bootfb_leave(device, taken);
 
 	/* Succeeded: the change is recorded. */
 	return 0;
@@ -1551,6 +1631,7 @@ xe_bootfb_power(
 {
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
+	int taken;
 	int error;
 
 	device = opaque;
@@ -1564,6 +1645,11 @@ xe_bootfb_power(
 	if (request->generation != xe_bootfb_generation(bootfb))
 		return ESTALE;
 
+	/* A power on lights a dark panel, which a device in D3hot cannot do: the device is awake first.  A power off touches nothing of a dark panel. */
+	error = xe_bootfb_enter(device, request->state == GPU_DISPLAY_POWER_ON, &taken);
+	if (error != 0)
+		return error;
+
 	/* The lease, then the light, under the lease mutex. */
 	mutex_lock(&bootfb->lock);
 
@@ -1576,9 +1662,14 @@ xe_bootfb_power(
 		error = drv_xe_native_power(device, request->state);
 		if (error == ENODEV)
 			error = drv_xe_backlight_power(device, request->state == GPU_DISPLAY_POWER_ON);
+
+		/* The panel's user follows the power that is wanted now. */
+		xe_bootfb_user_follow(bootfb);
 	}
 
 	mutex_unlock(&bootfb->lock);
+
+	xe_bootfb_leave(device, taken);
 
 	/* Reports a refusal. */
 	if (error != 0)
@@ -1766,6 +1857,7 @@ xe_bootfb_cursor_set(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	int external;
+	int taken;
 	int error;
 
 	device = opaque;
@@ -1776,6 +1868,11 @@ xe_bootfb_cursor_set(
 	if (external)
 		return EOPNOTSUPP;
 
+	/* A held cursor only records the image, which wakes nothing; a shown one writes its plane and has the panel's user. */
+	error = xe_bootfb_enter(device, !drv_xe_display_held(device, XE_HOLD_CURSOR), &taken);
+	if (error != 0)
+		return error;
+
 	/* The lease, then the image, under the cursor lock; the lease mutex is not taken, so a flip in progress is not waited for. */
 	drv_xe_native_cursor_lock(device);
 
@@ -1784,6 +1881,8 @@ xe_bootfb_cursor_set(
 		error = drv_xe_native_cursor_set(device, private_object, request);
 
 	drv_xe_native_cursor_unlock(device);
+
+	xe_bootfb_leave(device, taken);
 
 	/* Reports a refusal. */
 	if (error != 0)
@@ -1807,6 +1906,7 @@ xe_bootfb_cursor_move(
 	struct xe_device *device;
 	struct xe_bootfb *bootfb;
 	int external;
+	int taken;
 	int error;
 
 	device = opaque;
@@ -1817,6 +1917,11 @@ xe_bootfb_cursor_move(
 	if (external)
 		return EOPNOTSUPP;
 
+	/* A held cursor only records the place, which wakes nothing; a shown one writes its plane and has the panel's user. */
+	error = xe_bootfb_enter(device, !drv_xe_display_held(device, XE_HOLD_CURSOR), &taken);
+	if (error != 0)
+		return error;
+
 	/* The lease, then the place, under the cursor lock; the lease mutex is not taken, so a flip in progress is not waited for. */
 	drv_xe_native_cursor_lock(device);
 
@@ -1825,6 +1930,8 @@ xe_bootfb_cursor_move(
 		error = drv_xe_native_cursor_move(device, request->x, request->y);
 
 	drv_xe_native_cursor_unlock(device);
+
+	xe_bootfb_leave(device, taken);
 
 	/* Reports a refusal. */
 	if (error != 0)
@@ -2300,6 +2407,7 @@ xe_bootfb_end_lease(
 		(void)drv_xe_backlight_power(bootfb->device, 1);
 	else
 		(void)drv_xe_native_power(bootfb->device, GPU_DISPLAY_POWER_ON);
+	xe_bootfb_user_follow(bootfb);
 
 	kern_logf("xe: bootfb: lease %llu released after %llu frame(s) (%llu shown in all); the plane shows the firmware's framebuffer\n",
 	    (unsigned long long)bootfb->lease,
@@ -2407,6 +2515,81 @@ xe_bootfb_clock_locked(
 
 	/* Succeeded: the count is current. */
 	return count;
+}
+
+/*
+ * ==== The device's users (rpm.h) ====
+ */
+
+/*
+ * Takes the user an entry needs before it touches what a device in D3hot
+ * does not answer, outside every lock.  needed is zero for an entry that
+ * only records (a held display) or that finds the panel lit (a lit panel
+ * has its user); *taken says whether a user was taken, for
+ * xe_bootfb_leave().  Returns 0, or EIO when the device cannot wake.
+ */
+static int
+xe_bootfb_enter(
+	struct xe_device *device,
+	int needed,
+	int *taken)
+{
+	int error;
+
+	*taken = 0;
+	if (!needed)
+		return 0;
+
+	/* Wakes the device, if it sleeps. */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0)
+		return EIO;
+
+	/* Succeeded: the device stays awake until the leave. */
+	*taken = 1;
+	return 0;
+}
+
+/* Gives back the user an entry took. */
+static void
+xe_bootfb_leave(
+	struct xe_device *device,
+	int taken)
+{
+	if (taken)
+		drv_xe_rpm_put(&device->rpm);
+}
+
+/*
+ * Makes the panel's user follow the power that is wanted: a power wanted
+ * on has one (taken here, under the user of the entry that called, so it
+ * does not wait), a power wanted off gives it back, which lets an idle
+ * device sleep.  The caller holds the lease mutex and an entry's user.
+ */
+static void
+xe_bootfb_user_follow(
+	struct xe_bootfb *bootfb)
+{
+	struct xe_device *device;
+	int wanted;
+
+	device = bootfb->device;
+	wanted = drv_xe_native_power_wanted(device);
+
+	/* Gives the user back when the power is wanted off. */
+	if (!wanted && bootfb->panel_user != 0) {
+		bootfb->panel_user = 0;
+		drv_xe_rpm_put(&device->rpm);
+		return;
+	}
+
+	/* Takes the user when the power is wanted on. */
+	if (wanted && bootfb->panel_user == 0) {
+		if (drv_xe_rpm_get(&device->rpm) == 0)
+			bootfb->panel_user = 1;
+		else
+			kern_logf("xe: bootfb: the panel's user of the device could not be taken\n");
+	}
 }
 
 /*
