@@ -37,6 +37,7 @@
 #include <ctype.h>
 
 #include "tre.h"
+#include "src/libc/locale-collate.h"
 
 #include <assert.h>
 
@@ -499,6 +500,97 @@ struct neg {
 	tre_ctype_t a[MAX_NEG_CLASSES];
 };
 
+/* Maximum number of collating elements of several characters in a bracket expression. */
+#define MAX_ELEMENTS 64
+
+/*
+ * The collating elements of several characters in a bracket expression.  Each
+ * is a sequence of code points, taken from the memory of the parse.
+ */
+struct elements {
+	int len;
+	int count[MAX_ELEMENTS];
+	uint32_t *chars[MAX_ELEMENTS];
+};
+
+/*
+ * Reads "[.name.]" or "[=name=]" at s (which points at the opening bracket).
+ * The name has at least one byte, so a ']' or the delimiter itself can be
+ * named.  Returns the position after the closing bracket, or 0 if it does
+ * not close.
+ */
+static const char *
+parse_coll_name(const char *s, const char **name, size_t *len)
+{
+	const char *p;
+
+	if (!s[2])
+		return 0;
+	for (p = s + 3; *p; p++) {
+		if (p[0] == s[1] && p[1] == ']') {
+			*name = s + 2;
+			*len = p - (s + 2);
+			return p + 2;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Reads the characters a "[.name.]" or "[=name=]" stands for.  A name of one
+ * character is that character; a longer name is a collating element of the
+ * locale in use.  Returns REG_ECOLLATE if the locale has no such element.
+ */
+static reg_errcode_t
+parse_coll_symbol(const char *s, const char **next, uint32_t *seq, size_t *n)
+{
+	const char *name;
+	size_t len;
+
+	*next = parse_coll_name(s, &name, &len);
+	if (!*next)
+		return REG_EBRACK;
+	if (__zed_collate_symbol(0, name, len, seq, n) < 0)
+		return REG_ECOLLATE;
+	return REG_OK;
+}
+
+/* Adds the code points of a collating element of several characters. */
+static reg_errcode_t
+add_element(tre_parse_ctx_t *ctx, struct elements *els, const uint32_t *seq,
+	    size_t n)
+{
+	uint32_t *copy;
+
+	if (els->len >= MAX_ELEMENTS)
+		return REG_ESPACE;
+	copy = tre_mem_alloc(ctx->mem, n * sizeof *copy);
+	if (!copy)
+		return REG_ESPACE;
+	memcpy(copy, seq, n * sizeof *copy);
+	els->count[els->len] = (int)n;
+	els->chars[els->len++] = copy;
+	return REG_OK;
+}
+
+/* Adds a single code point to a bracket expression. */
+static reg_errcode_t
+add_code(tre_parse_ctx_t *ctx, struct literals *ls, int min, int max)
+{
+	tre_literal_t *lit = tre_new_lit(ls);
+
+	if (!lit)
+		return REG_ESPACE;
+	lit->code_min = min;
+	lit->code_max = max;
+	lit->class = 0;
+	lit->position = -1;
+	if (ctx->cflags & REG_ICASE)
+		if (add_icase_literals(ls, min, max))
+			return REG_ESPACE;
+	return REG_OK;
+}
+
 // TODO: parse bracket into a set of non-overlapping [lo,hi] ranges
 
 /*
@@ -521,13 +613,18 @@ coll_single is a single char collating element but it can be
 
 static reg_errcode_t
 parse_bracket_terms(tre_parse_ctx_t *ctx, const char *s, struct literals *ls,
-		    struct neg *neg)
+		    struct neg *neg, struct elements *els)
 {
 	const char *start = s;
 	tre_ctype_t class;
 	int min, max;
 	wchar_t wc;
 	int len;
+	reg_errcode_t err;
+	uint32_t seq[ZED_COLLATE_ELEMENT_CHARS_MAX];
+	uint32_t equiv[ZED_COLLATE_EQUIV_MAX];
+	size_t n;
+	int i;
 
 	for (;;) {
 		class = 0;
@@ -542,10 +639,35 @@ parse_bracket_terms(tre_parse_ctx_t *ctx, const char *s, struct literals *ls,
 		    /* extension: [a-z--@] is accepted as [a-z]|[--@] */
 		    (s[1] != '-' || s[2] == ']'))
 			return REG_ERANGE;
-		if (*s == '[' && (s[1] == '.' || s[1] == '='))
-			/* collating symbols and equivalence classes are not
-			 * supported */
-			return REG_ECOLLATE;
+		if (*s == '[' && s[1] == '=') {
+			/*
+			 * An equivalence class: every character with the weight
+			 * of the named one at the first level of the locale.  An
+			 * element of several characters stands for itself; in a
+			 * negated list it is left out, because the list matches
+			 * one character (XBD 9.3.5 leaves open whether a
+			 * negated list matches a multi-character element).
+			 */
+			err = parse_coll_symbol(s, &s, seq, &n);
+			if (err != REG_OK)
+				return err;
+			if (n > 1) {
+				if (!neg->negate) {
+					err = add_element(ctx, els, seq, n);
+					if (err != REG_OK)
+						return err;
+				}
+				continue;
+			}
+			n = __zed_collate_equiv(0, seq[0], equiv,
+						ZED_COLLATE_EQUIV_MAX);
+			for (i = 0; i < (int)n; i++) {
+				err = add_code(ctx, ls, equiv[i], equiv[i]);
+				if (err != REG_OK)
+					return err;
+			}
+			continue;
+		}
 		if (*s == '[' && s[1] == ':') {
 			char tmp[CHARCLASS_NAME_MAX + 1];
 			s += 2;
@@ -564,17 +686,51 @@ parse_bracket_terms(tre_parse_ctx_t *ctx, const char *s, struct literals *ls,
 			max = TRE_CHAR_MAX;
 			s += len + 2;
 		} else {
-			min = max = wc;
-			s += len;
+			if (*s == '[' && s[1] == '.') {
+				/*
+				 * A collating symbol.  One character may start
+				 * a range.  An element of several characters
+				 * stands for itself (and is left out of a
+				 * negated list, as above).
+				 */
+				err = parse_coll_symbol(s, &s, seq, &n);
+				if (err != REG_OK)
+					return err;
+				if (n > 1) {
+					if (!neg->negate) {
+						err = add_element(ctx, els, seq,
+								  n);
+						if (err != REG_OK)
+							return err;
+					}
+					continue;
+				}
+				min = max = seq[0];
+			} else {
+				min = max = wc;
+				s += len;
+			}
 			if (*s == '-' && s[1] != ']') {
 				s++;
-				len = mbtowc(&wc, s, -1);
-				max = wc;
-				/* XXX - Should use collation order instead of
-				   encoding values in character ranges. */
-				if (len <= 0 || min > max)
+				if (*s == '[' && s[1] == '.') {
+					err = parse_coll_symbol(s, &s, seq, &n);
+					if (err != REG_OK)
+						return err;
+					if (n > 1)
+						return REG_ERANGE;
+					max = seq[0];
+				} else {
+					len = mbtowc(&wc, s, -1);
+					max = wc;
+					if (len <= 0)
+						return REG_ERANGE;
+					s += len;
+				}
+				/* The range is by code point: XBD 9.3.5 leaves
+				   the order of a range outside the POSIX
+				   locale unspecified. */
+				if (min > max)
 					return REG_ERANGE;
-				s += len;
 			}
 		}
 
@@ -614,8 +770,11 @@ parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 	tre_literal_t *lit;
 	struct literals ls;
 	struct neg neg;
+	struct elements els;
 	reg_errcode_t err;
+	int j;
 
+	els.len = 0;
 	ls.mem = ctx->mem;
 	ls.len = 0;
 	ls.cap = 32;
@@ -627,7 +786,7 @@ parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 	if (neg.negate)
 		s++;
 
-	err = parse_bracket_terms(ctx, s, &ls, &neg);
+	err = parse_bracket_terms(ctx, s, &ls, &neg, &els);
 	if (err != REG_OK)
 		goto parse_bracket_done;
 
@@ -697,9 +856,38 @@ parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 		}
 	}
 
+	/*
+	 * A bracket that has single characters takes one position for all of
+	 * them.  Each collating element of several characters is a
+	 * catenation of literals, a position for each, in a union with the
+	 * rest.  The bracket's own position is taken before them.
+	 */
+	if (err == REG_OK && node)
+		ctx->position++;
+	for (i = 0; err == REG_OK && i < els.len; i++) {
+		tre_ast_node_t *seq = 0;
+
+		for (j = 0; j < els.count[i]; j++) {
+			n = tre_ast_new_literal(ctx->mem, els.chars[i][j],
+						els.chars[i][j],
+						ctx->position++);
+			seq = tre_ast_new_catenation(ctx->mem, seq, n);
+			if (!n || !seq) {
+				err = REG_ESPACE;
+				break;
+			}
+		}
+		if (err == REG_OK) {
+			node = tre_ast_new_union(ctx->mem, node, seq);
+			if (!node)
+				err = REG_ESPACE;
+		}
+	}
+
 parse_bracket_done:
 	xfree(ls.a);
-	ctx->position++;
+	if (err != REG_OK)
+		ctx->position++;
 	ctx->n = node;
 	return err;
 }
