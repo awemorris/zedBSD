@@ -50,6 +50,7 @@
 #include "backlight.h"
 #include "aux.h"
 #include "de-regs.h"
+#include "native.h"
 #include "ports.h"
 #include "power-well.h"
 #include "vbt.h"
@@ -264,7 +265,8 @@ struct xe_dpcd_probe {
  * The panel's light of one device: how it is driven, the PWM's controller
  * offset, period and least duty, or the AUX channel's control and the
  * panel's brightness range; the brightness asked for, whether the display
- * turned the light off, and the published device.
+ * turned the light off, the panel power sequencer the VBT names, and the
+ * published device.
  */
 struct xe_backlight {
 	struct xe_device *device;
@@ -283,6 +285,7 @@ struct xe_backlight {
 	uint32_t nits_max;
 	uint32_t percent;
 	int off;
+	int controller;
 	struct kern_backlight *published;
 };
 
@@ -302,6 +305,10 @@ static int xe_backlight_channel(unsigned port, unsigned *channel);
 static void xe_backlight_report_dpcd(struct xe_device *device, unsigned pipe, struct xe_dpcd_probe *probe);
 static int xe_backlight_level(struct xe_backlight *backlight, uint32_t percent);
 static int xe_backlight_read_level(struct xe_backlight *backlight, uint32_t *percent);
+static void xe_backlight_dark_locked(struct xe_backlight *backlight);
+static int xe_backlight_light_locked(struct xe_backlight *backlight);
+static int xe_backlight_hardware_off(struct xe_backlight *backlight);
+static int xe_backlight_hardware_on(struct xe_backlight *backlight, int cold);
 static uint32_t xe_le16(const uint8_t *bytes);
 
 /* The provider's operations. */
@@ -351,6 +358,7 @@ drv_xe_backlight_init(
 	drv_xe_de_gate_set(&backlight->de, &device->display_gate);
 	(void)mutex_init(&backlight->lock, LOCK_RANK_DEVICE, "xe backlight");
 	backlight->percent = XE_LIGHT_PERCENT_MAX;
+	backlight->controller = (int)(light.controller & 1U);
 
 	/* The port the pipe's transcoder drives (bits 30:27 hold the port plus one). */
 	ddi = drv_xe_de_read(&backlight->de, XE_DE_DDI_FUNCTION + pipe * XE_DE_PLANE_PIPE_STRIDE);
@@ -455,8 +463,6 @@ drv_xe_backlight_power(
 	int on)
 {
 	struct xe_backlight *backlight;
-	uint8_t control;
-	uint8_t zero[2];
 	int error;
 
 	backlight = device->backlight;
@@ -468,32 +474,21 @@ drv_xe_backlight_power(
 	/* The change under the light's mutex. */
 	mutex_lock(&backlight->lock);
 
+	/* A sleep or a power off holds the light: the request is the panel's power's to follow, and nothing is written. */
+	if (drv_xe_display_held(device, XE_HOLD_LIGHT)) {
+		mutex_unlock(&backlight->lock);
+		return 0;
+	}
+
 	error = 0;
 	if (!on && !backlight->off) {
 		/* Off: no duty, or the panel's light disabled. */
-		if (backlight->kind == XE_LIGHT_PWM) {
-			drv_xe_de_write(&backlight->de, XE_PWM_DUTY + backlight->pwm_at, 0U);
-		} else if (backlight->kind == XE_LIGHT_INTEL) {
-			/* Intel's interface has no way to switch the light: the least nits is as dark as it goes. */
-			error = xe_backlight_level(backlight, 0U);
-		} else {
-			control = 0U;
-			if (backlight->aux_enable)
-				error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_CONTROL, &control, 1U);
-			zero[0] = 0U;
-			zero[1] = 0U;
-			if (error == 0)
-				error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_BRIGHTNESS, zero, backlight->two_bytes ? 2U : 1U);
-		}
+		error = xe_backlight_hardware_off(backlight);
 		if (error == 0)
 			backlight->off = 1;
 	} else if (on && backlight->off) {
 		/* On: the panel's light enabled again, then the brightness asked for. */
-		control = XE_DPCD_CONTROL_LIGHT;
-		if (backlight->kind == XE_LIGHT_AUX && backlight->aux_enable)
-			error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_CONTROL, &control, 1U);
-		if (error == 0)
-			error = xe_backlight_level(backlight, backlight->percent);
+		error = xe_backlight_hardware_on(backlight, 0);
 		if (error == 0)
 			backlight->off = 0;
 	}
@@ -938,7 +933,7 @@ xe_backlight_set(
 
 	backlight->percent = percent;
 	error = 0;
-	if (!backlight->off)
+	if (!backlight->off && !drv_xe_display_held(backlight->device, XE_HOLD_LIGHT))
 		error = xe_backlight_level(backlight, percent);
 
 	mutex_unlock(&backlight->lock);
@@ -1544,14 +1539,183 @@ xe_le16(
  * ==== The sleep and the panel's power (backlight.h) ====
  */
 
+/*
+ * Turns the light off in the hardware: no duty, or the panel's light
+ * disabled and its brightness 0.  Returns 0, or the AUX error.
+ */
+static int
+xe_backlight_hardware_off(
+	struct xe_backlight *backlight)
+{
+	uint8_t control;
+	uint8_t zero[2];
+	int error;
+
+	error = 0;
+	if (backlight->kind == XE_LIGHT_PWM) {
+		drv_xe_de_write(&backlight->de, XE_PWM_DUTY + backlight->pwm_at, 0U);
+	} else if (backlight->kind == XE_LIGHT_INTEL) {
+		/* Intel's interface has no way to switch the light: the least nits is as dark as it goes. */
+		error = xe_backlight_level(backlight, 0U);
+	} else {
+		control = 0U;
+		if (backlight->aux_enable)
+			error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_CONTROL, &control, 1U);
+		zero[0] = 0U;
+		zero[1] = 0U;
+		if (error == 0)
+			error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_BRIGHTNESS, zero, backlight->two_bytes ? 2U : 1U);
+	}
+
+	/* Succeeded or the AUX error. */
+	return error;
+}
+
+/*
+ * Turns the light on in the hardware at the brightness asked for.  After
+ * the panel's power was cycled (cold) the panel's brightness mode is set
+ * again first: Intel's TCON control takes the brightness over AUX, the
+ * VESA interface its mode register.  Returns 0, or the AUX error.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp_aux_backlight.c
+ * (intel_dp_aux_hdr_enable_backlight(), intel_dp_aux_vesa_enable_backlight()).
+ */
+static int
+xe_backlight_hardware_on(
+	struct xe_backlight *backlight,
+	int cold)
+{
+	uint8_t control;
+	uint8_t wanted;
+	uint8_t mode;
+	int error;
+
+	error = 0;
+
+	/* Intel's interface: the control read, the brightness in nits, then the control with the AUX bit and without the SDP bit. */
+	if (backlight->kind == XE_LIGHT_INTEL && cold) {
+		error = drv_xe_aux_dpcd(&backlight->aux, 0, XE_DPCD_TCON_CONTROL, &control, 1U);
+		if (error != 0)
+			return error;
+		wanted = (uint8_t)((control | XE_DPCD_TCON_CONTROL_AUX) & ~XE_DPCD_TCON_CONTROL_SDP);
+		error = xe_backlight_level(backlight, backlight->percent);
+		if (error == 0 && wanted != control)
+			error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_TCON_CONTROL, &wanted, 1U);
+		return error;
+	}
+
+	/* The VESA interface: its mode register, then the light enabled, then the brightness. */
+	if (backlight->kind == XE_LIGHT_AUX) {
+		if (cold) {
+			error = drv_xe_aux_dpcd(&backlight->aux, 0, XE_DPCD_MODE, &mode, 1U);
+			if (error == 0 && (mode & XE_DPCD_MODE_MASK) != XE_DPCD_MODE_AUX) {
+				mode = (uint8_t)((mode & ~XE_DPCD_MODE_MASK) | XE_DPCD_MODE_AUX);
+				error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_MODE, &mode, 1U);
+			}
+			if (error != 0)
+				return error;
+		}
+		control = XE_DPCD_CONTROL_LIGHT;
+		if (backlight->aux_enable)
+			error = drv_xe_aux_dpcd(&backlight->aux, 1, XE_DPCD_CONTROL, &control, 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* The brightness asked for last. */
+	return xe_backlight_level(backlight, backlight->percent);
+}
+
+/*
+ * Turns the light off for the panel's cold power off.  The caller holds
+ * the backlight's mutex.  The power off hold is set first so no request
+ * of the light is written after this; the BLC enable is cleared and T9
+ * waited for before the brightness goes, as Linux orders the light.
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_edp_backlight_off():
+ * intel_pps_backlight_off(), then intel_backlight_disable()).
+ */
+static void
+xe_backlight_dark_locked(
+	struct xe_backlight *backlight)
+{
+	struct xe_device *device;
+	int error;
+
+	device = backlight->device;
+
+	/* The light is held dark from here on, then the BLC enable and T9. */
+	drv_xe_native_dark_light(device, 1);
+	drv_xe_native_pps_light(device, 0);
+
+	/* The brightness 0, and the panel's control. */
+	error = xe_backlight_hardware_off(backlight);
+	if (error != 0)
+		kern_logf("xe: backlight: the light did not turn off over AUX: %d\n", error);
+	backlight->off = 1;
+}
+
+/*
+ * Turns the light on after the panel's cold power on.  The caller holds
+ * the backlight's mutex.  Returns 0, or the AUX error of the light's
+ * writes (the hold ends either way: the panel is lit).
+ *
+ * Procedure referenced: Linux 6.18.67
+ * drivers/gpu/drm/i915/display/intel_dp.c (intel_edp_backlight_on():
+ * intel_backlight_enable(), then intel_pps_backlight_on()) and
+ * intel_dp_aux_backlight.c (intel_dp_aux_hdr_enable_backlight():
+ * intel_dp_wait_source_oui() first).
+ */
+static int
+xe_backlight_light_locked(
+	struct xe_backlight *backlight)
+{
+	struct xe_device *device;
+	int error;
+
+	device = backlight->device;
+
+	/* A panel without power has nothing to light, and stays held dark. */
+	if (!drv_xe_native_lit(device))
+		return 0;
+
+	/* Intel's brightness interface waits for the panel to take the source OUI before its control is written. */
+	if (backlight->kind == XE_LIGHT_INTEL)
+		drv_xe_native_oui_wait(device);
+
+	/* The control and the brightness, then the BLC enable after T8. */
+	error = xe_backlight_hardware_on(backlight, 1);
+	if (error != 0)
+		kern_logf("xe: backlight: the light did not turn on over AUX: %d\n", error);
+	drv_xe_native_pps_light(device, 1);
+
+	/* The light is no longer held dark. */
+	backlight->off = 0;
+	drv_xe_native_dark_light(device, 0);
+
+	return error;
+}
+
 /* Holds the light for a system sleep. */
 void
 drv_xe_backlight_sleep(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_backlight *backlight;
 
-	/* XXX unimplemented. */
+	/* Without the light nothing is held. */
+	backlight = device->backlight;
+	if (backlight == NULL)
+		return;
+
+	/* The hold, set under the mutex: a request that began before it has finished. */
+	mutex_lock(&backlight->lock);
+
+	(void)__atomic_fetch_or(&device->display_quiesced, XE_HOLD_LIGHT, __ATOMIC_SEQ_CST);
+
+	mutex_unlock(&backlight->lock);
 }
 
 /* Ends the light's hold after a system sleep. */
@@ -1559,9 +1723,27 @@ void
 drv_xe_backlight_wake(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_backlight *backlight;
 
-	/* XXX unimplemented. */
+	/* Without the light nothing is held. */
+	backlight = device->backlight;
+	if (backlight == NULL)
+		return;
+
+	mutex_lock(&backlight->lock);
+
+	/* A lit panel gets its light back; one that is not stays dark with the power off hold set, whatever the wanted power. */
+	if (drv_xe_native_lit(device)) {
+		(void)xe_backlight_light_locked(backlight);
+	} else {
+		drv_xe_native_dark_light(device, 1);
+		backlight->off = 1;
+	}
+
+	/* The sleep's hold ends after what was recorded is written. */
+	(void)__atomic_fetch_and(&device->display_quiesced, ~(unsigned)XE_HOLD_LIGHT, __ATOMIC_SEQ_CST);
+
+	mutex_unlock(&backlight->lock);
 }
 
 /* Turns the light off for the panel's cold power off. */
@@ -1569,9 +1751,18 @@ void
 drv_xe_backlight_dark(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_backlight *backlight;
 
-	/* XXX unimplemented. */
+	/* Without the light nothing is turned off. */
+	backlight = device->backlight;
+	if (backlight == NULL)
+		return;
+
+	mutex_lock(&backlight->lock);
+
+	xe_backlight_dark_locked(backlight);
+
+	mutex_unlock(&backlight->lock);
 }
 
 /* Turns the light on after the panel's cold power on. */
@@ -1579,9 +1770,18 @@ void
 drv_xe_backlight_light(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_backlight *backlight;
 
-	/* XXX unimplemented. */
+	/* Without the light nothing is turned on. */
+	backlight = device->backlight;
+	if (backlight == NULL)
+		return;
+
+	mutex_lock(&backlight->lock);
+
+	(void)xe_backlight_light_locked(backlight);
+
+	mutex_unlock(&backlight->lock);
 }
 
 /* Reports the panel power sequencer the VBT names for the light. */
@@ -1589,8 +1789,10 @@ int
 drv_xe_backlight_controller(
 	const struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	/* Without the light the VBT names none. */
+	if (device->backlight == NULL)
+		return -1;
 
-	/* XXX unimplemented. */
-	return -1;
+	/* Succeeded: a value set at the start. */
+	return device->backlight->controller;
 }

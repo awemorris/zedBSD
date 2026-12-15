@@ -5536,6 +5536,18 @@ drv_xe_native_oui_wait(
 	/* XXX unimplemented. */
 }
 
+/* Sets or clears the light's bit of the dark set. */
+void
+drv_xe_native_dark_light(
+	struct xe_device *device,
+	int on)
+{
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(on);
+
+	/* XXX unimplemented. */
+}
+
 /* Rests the panel for a system sleep. */
 void
 drv_xe_native_sleep(
