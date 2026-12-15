@@ -34,6 +34,24 @@ recovers: it sends the standard CLEAR_FEATURE(ENDPOINT_HALT) request to the
 device, resets the host side of the endpoint (its ring and data toggle) in the
 controller, and then marks the endpoint as no longer halted.
 .PP
+A bulk endpoint of a full or low speed device that sits below a high speed hub
+is carried by one of the hub's transaction translators, which keeps a buffer for
+the transfer.
+When the endpoint halted on a transfer error that the controller reported (not
+on a stall), that buffer may have been left busy.
+Before the call resets the device and the controller, it sends the nearest high
+speed hub above the device a Clear_TT_Buffer request that names the device by
+the address it answers to on the bus (see
+.I device_bus_address
+in
+.BR drv_usb_hcd_register (9)),
+the endpoint and its direction, and the translator of the port the path enters
+the hub by.
+A stall does not leave the buffer busy and is not cleared this way.
+A failure of that request is logged and does not change the result of the call.
+A control transfer that ends with a transfer error on such a device makes the
+same request for endpoint 0, in both directions, before the transfer returns.
+.PP
 It must be called by the class driver that is bound to the interface of the
 endpoint, from a thread that may wait.
 The endpoint must be a bulk or interrupt endpoint and not endpoint number 0,
