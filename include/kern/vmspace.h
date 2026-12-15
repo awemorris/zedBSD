@@ -298,6 +298,15 @@ struct vmspace {
 	 */
 	uint64_t static_data_bytes;
 
+	/*
+	 * The bytes of private memory the process has committed, which
+	 * RLIMIT_DATA bounds: every region with a commit charge except the main
+	 * stack and the shared ones (vm_region_data_charge).  It moves with the
+	 * charge of each region that comes or goes, so it always equals the sum
+	 * over the regions on the list; the VM write lock guards it.
+	 */
+	uint64_t data_bytes;
+
 	uintptr_t stack_guard_bottom;
 	uintptr_t stack_bottom;
 	uintptr_t stack_top;
@@ -701,6 +710,26 @@ vmspace_mincore_chunk(
 int
 vmspace_set_data_limit(
 	struct vmspace *vm,
+	uint64_t limit);
+
+/*
+ * Returns the bytes a region counts against RLIMIT_DATA: its commit charge
+ * when it is private memory that is not the main stack, else 0.
+ */
+uint64_t
+vm_region_data_charge(
+	unsigned flags,
+	size_t commit_size);
+
+/*
+ * Returns nonzero when adding bytes to the bytes already counted stays within
+ * a limit.  Adding nothing is always allowed, so that a limit set below what
+ * is counted refuses growth and nothing else.
+ */
+int
+vm_data_limit_allows(
+	uint64_t used,
+	uint64_t add,
 	uint64_t limit);
 
 void

@@ -24,11 +24,22 @@ break.
 .PP
 When the area shrinks, the pages are released and their memory commitment
 is returned.
-The total size of the data segment, including the statically allocated
-data, is limited by
+The private memory of the process, which includes the break, the statically
+allocated data and the private mappings made with
+.BR mmap (2),
+is limited by
 .BR RLIMIT_DATA ,
 and the address space by
 .BR RLIMIT_AS .
+.PP
+The C library's
+.BR malloc (3)
+also takes memory that is not at the break (large blocks, and small ones
+when the break cannot grow), so a program that uses
+.B sbrk
+to see how much memory
+.BR malloc (3)
+holds sees only part of it.
 .PP
 The library keeps its own record of the current break in a static
 variable.
@@ -64,7 +75,7 @@ area is not known.
 .TP
 .B ENOMEM
 The new break is below the start of the area or at or above the upper
-limit of the area; or the data size would exceed
+limit of the area; or the private memory would exceed
 .BR RLIMIT_DATA ;
 or the address space would exceed
 .BR RLIMIT_AS ;

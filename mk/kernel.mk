@@ -116,6 +116,7 @@ KERN_SOURCES := \
 	src/kern/vm/vmspace-fork.c \
 	src/kern/vm/vmspace-map.c \
 	src/kern/vm/vmspace-region.c \
+	src/kern/vm/vm-data-limit.c \
 	src/kern/vm/vmspace-unmap.c \
 	src/kern/vm/device.c \
 	src/kern/vm/object.c \

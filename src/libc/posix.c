@@ -159,7 +159,35 @@ struct timezone_rule {
 static struct timezone_rule timezone_start = {TZ_RULE_MONTH, 3, 2, 0, 2 * 3600};
 static struct timezone_rule timezone_end = {TZ_RULE_MONTH, 11, 1, 0, 2 * 3600};
 
+/*
+ * How the user heap sizes its mappings and what it gives back.  A
+ * 32-bit process has a small address space, so its figures are smaller:
+ * a block of a quarter of a mebibyte or more (an eighth on 32 bits) has
+ * a mapping of its own, small blocks past the break come from mappings
+ * of 32 MiB (4 MiB), and a free end of the break of 1 MiB (256 KiB) or
+ * more is given back down to 128 KiB (64 KiB).
+ */
+#if UINTPTR_MAX > 0xffffffffU
+#define USER_HEAP_MAP_THRESHOLD ((size_t)256U * 1024U)
+#define USER_HEAP_SEGMENT_SIZE ((size_t)32U * 1024U * 1024U)
+#define USER_HEAP_TRIM_THRESHOLD ((size_t)1024U * 1024U)
+#define USER_HEAP_TRIM_KEEP ((size_t)128U * 1024U)
+#else
+#define USER_HEAP_MAP_THRESHOLD ((size_t)128U * 1024U)
+#define USER_HEAP_SEGMENT_SIZE ((size_t)4U * 1024U * 1024U)
+#define USER_HEAP_TRIM_THRESHOLD ((size_t)256U * 1024U)
+#define USER_HEAP_TRIM_KEEP ((size_t)64U * 1024U)
+#endif
+
 static struct heap_allocator user_heap;
+
+/*
+ * What the user heap may take beyond the end of the break.
+ *
+ * It is filled when the heap is set up, because the page size comes from the
+ * system, and it lives as long as the process: the heap keeps a pointer to it.
+ */
+static struct heap_memory_ops user_heap_ops;
 
 static intptr_t call(uint32_t number, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5);
 static void cancel_point(void);
@@ -248,6 +276,10 @@ static int strftime_number(char **output, size_t *remaining, int value, int widt
 static void iso_week(const struct tm *value, int *year, int *week);
 static int iso_weeks_in_year(int year);
 static size_t user_heap_grow(void *context, void *end, size_t minimum);
+static size_t user_heap_map(void *context, size_t minimum, void **start);
+static size_t user_heap_map_at(void *context, void *address, size_t minimum);
+static int user_heap_unmap(void *context, void *address, size_t size);
+static size_t user_heap_shrink(void *context, void *end, size_t amount);
 static int mount_table_write(int *result);
 static size_t mount_table_line(const struct kern_mount_info *entry, char *line, size_t size);
 static size_t mount_table_append(char *line, size_t size, size_t length, const char *word, int escape);
@@ -7950,6 +7982,19 @@ __libc_init(
 		__libc_panic("unable to initialize user heap");
 	heap_allocator_init(&user_heap, arena, USER_HEAP_INITIAL);
 	heap_allocator_set_grow(&user_heap, user_heap_grow, NULL);
+
+	/* Gives the heap the mappings it takes when the break cannot serve. */
+	user_heap_ops.map = user_heap_map;
+	user_heap_ops.map_at = user_heap_map_at;
+	user_heap_ops.unmap = user_heap_unmap;
+	user_heap_ops.shrink = user_heap_shrink;
+	user_heap_ops.context = NULL;
+	user_heap_ops.page_size = (size_t)getpagesize();
+	user_heap_ops.map_threshold = USER_HEAP_MAP_THRESHOLD;
+	user_heap_ops.segment_size = USER_HEAP_SEGMENT_SIZE;
+	user_heap_ops.trim_threshold = USER_HEAP_TRIM_THRESHOLD;
+	user_heap_ops.trim_keep = USER_HEAP_TRIM_KEEP;
+	heap_allocator_set_memory_ops(&user_heap, &user_heap_ops);
 	heap_active_set(&user_heap);
 
 	/*
@@ -9645,7 +9690,13 @@ iso_weeks_in_year(
 	return function_result;
 }
 
-/* Supports the user heap grow operation. */
+/*
+ * Grows the user heap at the end of the break.
+ *
+ * The break may have been moved by someone else, and then the memory taken is
+ * not at the heap's end: it goes back, so that nothing is left committed that
+ * the heap does not use.
+ */
 static size_t
 user_heap_grow(
 	void *context,
@@ -9654,20 +9705,184 @@ user_heap_grow(
 {
 	size_t amount;
 	void *old;
+	int saved_errno;
 
 	(void)context;
+	saved_errno = errno;
 
-	/* Handles the minimum condition. */
+	/* Refuses a request whose rounding would overflow. */
 	if (minimum > SIZE_MAX - 65535U)
 		return 0;
 	amount = (minimum + 65535U) & ~(size_t)65535U;
-	old = sbrk((intptr_t)amount);
 
-	/* Handles the old condition. */
-	if (old == (void *)-1 || old != end)
+	/* Refuses an amount a break cannot move by. */
+	if (amount > (size_t)INTPTR_MAX)
 		return 0;
 
-	/* Returns the computed result. */
+	/* Moves the break up. */
+	old = sbrk((intptr_t)amount);
+	if (old == (void *)-1) {
+		errno = saved_errno;
+		return 0;
+	}
+
+	/* Gives back what was taken when it is not where the heap's end is. */
+	if (old != end) {
+		(void)sbrk(-(intptr_t)amount);
+		errno = saved_errno;
+		return 0;
+	}
+
+	/* The heap grew by the amount. */
+	errno = saved_errno;
+	return amount;
+}
+
+/*
+ * Takes new read-write memory of a size for the user heap, anywhere.
+ *
+ * The system commits all of it now, so a size the system cannot back fails
+ * here.  errno is left as it was found, because the heap may go on to succeed.
+ */
+static size_t
+user_heap_map(
+	void *context,
+	size_t minimum,
+	void **start)
+{
+	size_t page;
+	size_t length;
+	void *address;
+	int saved_errno;
+
+	(void)context;
+	saved_errno = errno;
+
+	/* Rounds the size up to whole pages, refusing a size that overflows. */
+	page = (size_t)getpagesize();
+	if (minimum > SIZE_MAX - (page - 1U))
+		return 0;
+	length = (minimum + page - 1U) & ~(page - 1U);
+
+	/* Takes the memory. */
+	address = mmap(NULL, length, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (address == MAP_FAILED) {
+		errno = saved_errno;
+		return 0;
+	}
+
+	/* The memory is the heap's. */
+	*start = address;
+	errno = saved_errno;
+	return length;
+}
+
+/*
+ * Takes new read-write memory exactly at an address for the user heap, when
+ * nothing is mapped there.
+ *
+ * A system that does not know the no-replace flag may take the address as a
+ * hint and give other memory; that is given back and refused.
+ */
+static size_t
+user_heap_map_at(
+	void *context,
+	void *address,
+	size_t minimum)
+{
+	size_t page;
+	size_t length;
+	void *result;
+	int saved_errno;
+
+	(void)context;
+	saved_errno = errno;
+
+	/* Rounds the size up to whole pages, refusing a size that overflows. */
+	page = (size_t)getpagesize();
+	if (minimum > SIZE_MAX - (page - 1U))
+		return 0;
+	length = (minimum + page - 1U) & ~(page - 1U);
+
+	/* Takes the memory at the address only. */
+	result = mmap(address, length, PROT_READ | PROT_WRITE,
+		      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+	if (result == MAP_FAILED) {
+		errno = saved_errno;
+		return 0;
+	}
+
+	/* Refuses memory that is somewhere else. */
+	if (result != address) {
+		(void)munmap(result, length);
+		errno = saved_errno;
+		return 0;
+	}
+
+	/* The memory is the heap's. */
+	errno = saved_errno;
+	return length;
+}
+
+/* Gives memory the user heap took back to the system.  It reports 0 when it is gone. */
+static int
+user_heap_unmap(
+	void *context,
+	void *address,
+	size_t size)
+{
+	int error;
+	int saved_errno;
+
+	(void)context;
+	saved_errno = errno;
+
+	/* Unmaps the range. */
+	error = munmap(address, size);
+	errno = saved_errno;
+	if (error != 0)
+		return 1;
+	return 0;
+}
+
+/*
+ * Gives the end of the break back to the system.  It reports the amount, or 0
+ * when the break did not move.
+ */
+static size_t
+user_heap_shrink(
+	void *context,
+	void *end,
+	size_t amount)
+{
+	void *current;
+	void *old;
+	int saved_errno;
+
+	(void)context;
+	saved_errno = errno;
+
+	/* Refuses when the break is not at the heap's end, or the amount is not one it can move by. */
+	current = sbrk(0);
+	if (current != end) {
+		errno = saved_errno;
+		return 0;
+	}
+	if (amount > (size_t)INTPTR_MAX) {
+		errno = saved_errno;
+		return 0;
+	}
+
+	/* Moves the break down. */
+	old = sbrk(-(intptr_t)amount);
+	if (old == (void *)-1) {
+		errno = saved_errno;
+		return 0;
+	}
+
+	/* The end of the break is lower by the amount. */
+	errno = saved_errno;
 	return amount;
 }
 

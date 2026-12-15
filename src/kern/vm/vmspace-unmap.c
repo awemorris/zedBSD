@@ -50,6 +50,7 @@ static int vmspace_protect_locked(struct vmspace *vm, uintptr_t start, size_t si
 static int vmspace_set_address_limit_locked(struct vmspace *vm, uint64_t limit);
 static void vmspace_set_stack_limit_locked(struct vmspace *vm, uint64_t limit);
 static int vmspace_set_data_limit_locked(struct vmspace *vm, uint64_t limit);
+static void vmspace_data_uncount(struct vmspace *vm, const struct vm_region *region);
 
 /*
  * Revokes every process mapping of a BUSY shared object page and reports
@@ -757,9 +758,12 @@ vmspace_replace_prepared(
 	struct vm_region *spares[2];
 	unsigned splits;
 	uint64_t mapped_bytes;
+	uint64_t removed_data;
+	int allowed;
 
 	retired = NULL;
 	removed = 0;
+	removed_data = 0;
 	error = 0;
 
 	/*
@@ -819,6 +823,10 @@ vmspace_replace_prepared(
 		else
 			overlap_end = end;
 		removed += overlap_end - overlap_start;
+
+		/* Counts the private memory the replacement frees, which a region commits whole. */
+		if (vm_region_data_charge(region->flags, region->commit_size) != 0)
+			removed_data += overlap_end - overlap_start;
 	}
 
 	if (removed > vm->mapped_virtual_bytes) {
@@ -831,6 +839,18 @@ vmspace_replace_prepared(
 	if (mapped_bytes > vm->address_limit)
 		mapped_bytes = vm->address_limit;
 	if ((uint64_t)prepared->size > vm->address_limit - mapped_bytes) {
+		error = ENOMEM;
+		goto out_locked;
+	}
+
+	/* Refuses a replacement that would take the process past RLIMIT_DATA. */
+	if (removed_data > vm->data_bytes)
+		removed_data = vm->data_bytes;
+	allowed = vm_data_limit_allows(vm->data_bytes - removed_data,
+				       vm_region_data_charge(prepared->flags,
+							     prepared->commit_size),
+				       vm->data_limit);
+	if (!allowed) {
 		error = ENOMEM;
 		goto out_locked;
 	}
@@ -864,6 +884,7 @@ vmspace_replace_prepared(
 		vmspace_region_index_remove(vm, region);
 		*link = region->next;
 		vm->mapped_virtual_bytes -= region->size;
+		vmspace_data_uncount(vm, region);
 		region->next = retired;
 		retired = region;
 		region = *link;
@@ -871,6 +892,7 @@ vmspace_replace_prepared(
 
 	vmspace_insert_region(vm, prepared);
 	vm->mapped_virtual_bytes += prepared->size;
+	vm->data_bytes += vm_region_data_charge(prepared->flags, prepared->commit_size);
 	vmspace_generation_advance_locked(vm);
 	if (result != NULL)
 		*result = prepared;
@@ -1378,6 +1400,7 @@ vmspace_brk_locked(
 	uint64_t mapped_bytes;
 	size_t difference;
 	int error;
+	int allowed;
 	struct vm_page *next_page;
 	struct vm_page *page;
 
@@ -1401,13 +1424,21 @@ vmspace_brk_locked(
 	if (requested < vm->brk_start || requested >= vm_layout.brk_limit)
 		return ENOMEM;
 
-	if (vm->static_data_bytes > vm->data_limit ||
-	    (uint64_t)(requested - vm->brk_start) >
-	    vm->data_limit - vm->static_data_bytes)
-		return ENOMEM;
-
 	old_end = (vm->brk_current + PAGE_SIZE - 1U) & ~(uintptr_t)(PAGE_SIZE - 1U);
 	new_end = (requested + PAGE_SIZE - 1U) & ~(uintptr_t)(PAGE_SIZE - 1U);
+
+	/*
+	 * Growth is private memory the process commits, bounded with the rest
+	 * of it by RLIMIT_DATA; a break that does not move past its page, or
+	 * that shrinks, takes none.
+	 */
+	if (new_end > old_end) {
+		allowed = vm_data_limit_allows(vm->data_bytes,
+					       (uint64_t)(new_end - old_end),
+					       vm->data_limit);
+		if (!allowed)
+			return ENOMEM;
+	}
 
 	/* Finds the break region, if one has been created: it starts at the break's start. */
 	link = vmspace_region_link(vm, vm->brk_start);
@@ -1443,6 +1474,7 @@ vmspace_brk_locked(
 			region->size += difference;
 			region->commit_size += difference;
 			vm->mapped_virtual_bytes += difference;
+			vm->data_bytes += difference;
 		}
 	} else if (new_end < old_end) {
 		if (region == NULL || region->start + region->size != old_end)
@@ -1464,6 +1496,10 @@ vmspace_brk_locked(
 		region->size -= difference;
 		region->commit_size -= difference;
 		vm->mapped_virtual_bytes -= difference;
+		if (difference > vm->data_bytes)
+			vm->data_bytes = 0;
+		else
+			vm->data_bytes -= difference;
 		if (region->size == 0) {
 			vmspace_region_index_remove(vm, region);
 			*link = region->next;
@@ -1543,6 +1579,7 @@ vmspace_unmap_locked(
 		vmspace_region_index_remove(vm, region);
 		*link = region->next;
 		vm->mapped_virtual_bytes -= region->size;
+		vmspace_data_uncount(vm, region);
 		region->next = *retired;
 		*retired = region;
 		region = *link;
@@ -1727,6 +1764,8 @@ vmspace_protect_locked(
 	uintptr_t end;
 	uintptr_t covered;
 	size_t new_commit;
+	uint64_t new_data;
+	int allowed;
 	int error;
 	uint32_t page_prot;
 	int hal_error;
@@ -1737,6 +1776,7 @@ vmspace_protect_locked(
 	failed_page = NULL;
 	failed_region = NULL;
 	new_commit = 0;
+	new_data = 0;
 
 	/* Rejects a malformed range or a protection the hardware has no bit for. */
 	if (vm == NULL ||
@@ -1814,8 +1854,14 @@ vmspace_protect_locked(
 			if (new_commit > SIZE_MAX - region->size)
 				return EOVERFLOW;
 			new_commit += region->size;
+			new_data += vm_region_data_charge(region->flags, region->size);
 		}
 	}
+
+	/* Refuses to make private memory accessible past RLIMIT_DATA. */
+	allowed = vm_data_limit_allows(vm->data_bytes, new_data, vm->data_limit);
+	if (!allowed)
+		return ENOMEM;
 
 	if (new_commit != 0) {
 		error = vm_commit_reserve(new_commit);
@@ -1954,8 +2000,10 @@ vmspace_protect_locked(
 		    (region->flags & VM_REGION_PRIVATE_OBJECT) != 0) &&
 		    ((region->backing == VM_BACKING_ANON && prot != 0) ||
 		     (region->backing == VM_BACKING_FILE &&
-		      (prot & HAL_SPACE_WRITE) != 0)))
+		      (prot & HAL_SPACE_WRITE) != 0))) {
 			region->commit_size = region->size;
+			vm->data_bytes += vm_region_data_charge(region->flags, region->commit_size);
+		}
 	}
 
 	vmspace_coalesce_around_locked(vm, start, end);
@@ -2030,6 +2078,26 @@ vmspace_set_stack_limit_locked(
 {
 	if (vm != NULL && vm != &kernel_vmspace)
 		vm->stack_limit = limit;
+}
+
+/*
+ * Takes a region's private commit off the bytes counted against RLIMIT_DATA,
+ * as the region leaves the list.  The count cannot go below zero.
+ */
+static void
+vmspace_data_uncount(
+	struct vmspace *vm,
+	const struct vm_region *region)
+{
+	uint64_t charge;
+
+	/* Measures what the region counted. */
+	charge = vm_region_data_charge(region->flags, region->commit_size);
+	if (charge > vm->data_bytes)
+		charge = vm->data_bytes;
+
+	/* Takes it off. */
+	vm->data_bytes -= charge;
 }
 
 /* Sets the data size limit; the caller holds the VM locks. */
