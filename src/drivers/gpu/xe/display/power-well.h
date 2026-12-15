@@ -80,6 +80,15 @@ struct xe_de {
 
 	/* Wake lock requests that were not acknowledged in time, for the log. */
 	unsigned wake_timeouts;
+
+	/*
+	 * The device's display gate (xe.h), or NULL: an AUX message, a GMBUS
+	 * transfer and a CD clock change each hold it, so none runs while the
+	 * clock moves.  drv_xe_de_init() leaves it NULL; the engine's owner
+	 * names it once with drv_xe_de_gate_set().  Never taken under the
+	 * spinlock.
+	 */
+	struct mutex *gate;
 };
 
 /*
@@ -92,6 +101,16 @@ drv_xe_de_init(
 	struct xe_de *de,
 	const struct xe_mmio *mmio,
 	unsigned wake_supported);
+
+/*
+ * Names the device's display gate that the engine's AUX messages, GMBUS
+ * transfers and CD clock changes hold (NULL: none is held).  Call after
+ * drv_xe_de_init(), before the engine is used by another thread.
+ */
+void
+drv_xe_de_gate_set(
+	struct xe_de *de,
+	struct mutex *gate);
 
 /* Reads a display register, holding the wake lock around it when the register needs it. */
 uint32_t

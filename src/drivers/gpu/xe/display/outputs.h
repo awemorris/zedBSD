@@ -192,6 +192,13 @@ struct xe_outputs {
 	unsigned running;
 
 	/*
+	 * The CD clock (kHz) the modes are limited by, twice it the highest
+	 * pixel clock: drv_xe_native_cdclk_floor(), read once at the start.
+	 * The clock may run above it while the overlay needs it, never below.
+	 */
+	uint32_t cdclk_floor_khz;
+
+	/*
 	 * The lit output (NULL while all are dark), the steps done
 	 * (XE_LIT_*), its mode (the connector's index and timing), the
 	 * DisplayPort link, the PHY's PLL and the lanes' training settings.

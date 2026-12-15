@@ -147,6 +147,22 @@ drv_xe_de_init(
 
 	/* No well taken over yet. */
 	de->wells_taken = 0U;
+
+	/* No display gate until the engine's owner names one. */
+	de->gate = NULL;
+}
+
+/*
+ * Names the device's display gate that the engine's AUX messages, GMBUS
+ * transfers and CD clock changes hold.
+ */
+void
+drv_xe_de_gate_set(
+	struct xe_de *de,
+	struct mutex *gate)
+{
+	/* Records the gate; NULL means none is held. */
+	de->gate = gate;
 }
 
 /*

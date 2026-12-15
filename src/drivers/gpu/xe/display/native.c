@@ -1175,6 +1175,75 @@ drv_xe_native_planes_pipe(
 }
 
 /*
+ * Reports the highest CD clock a plan may count on (native.h).
+ */
+uint32_t
+drv_xe_native_cdclk_ceiling(
+	struct xe_device *device)
+{
+	/* XXX p026-3 */
+	UNUSED_PARAMETER(device);
+
+	/* The clock is not known yet: nothing is checked. */
+	return 0U;
+}
+
+/*
+ * Raises the CD clock for a plan's need (native.h).
+ */
+int
+drv_xe_native_cdclk_raise(
+	struct xe_device *device,
+	uint32_t need_khz)
+{
+	/* XXX p026-3 */
+	UNUSED_PARAMETER(device);
+	UNUSED_PARAMETER(need_khz);
+
+	/* Nothing is changed yet. */
+	return 0;
+}
+
+/*
+ * Reports whether the CD clock runs above the base and can be lowered (native.h).
+ */
+int
+drv_xe_native_cdclk_raised(
+	const struct xe_device *device)
+{
+	/* XXX p026-3 */
+	UNUSED_PARAMETER(device);
+
+	/* The clock is never raised yet. */
+	return 0;
+}
+
+/*
+ * Lowers the CD clock to the base (native.h).
+ */
+void
+drv_xe_native_cdclk_settle(
+	struct xe_device *device)
+{
+	/* XXX p026-3 */
+	UNUSED_PARAMETER(device);
+}
+
+/*
+ * Reports the CD clock the external outputs' modes are limited by (native.h).
+ */
+uint32_t
+drv_xe_native_cdclk_floor(
+	struct xe_device *device)
+{
+	/* XXX p026-3 */
+	UNUSED_PARAMETER(device);
+
+	/* No floor is decided yet. */
+	return 0U;
+}
+
+/*
  * Makes a commit's primary frame ready as a presentation would show it,
  * without arming the plane (native.h says what is returned).  The caller
  * holds the lease mutex and the overlay's lock.

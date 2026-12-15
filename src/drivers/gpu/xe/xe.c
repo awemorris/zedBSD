@@ -130,6 +130,7 @@ xe_attach(
 	device->family_info = drv_xe_platform_family_info(family);
 	device->stage = "attach";
 	spin_init(&device->interrupt_lock, LOCK_RANK_DEVICE, "xe interrupts");
+	(void)mutex_init(&device->display_gate, LOCK_RANK_DEVICE, "xe display gate");
 
 	/* Makes the device state PCI's to hand back at detach. */
 	error = drv_pci_device_set_driver_data(pci, device);
