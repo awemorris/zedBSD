@@ -142,6 +142,163 @@ amd64_nmi_test_sender_ok(
 	return cpu != 0U;
 }
 
+/*
+ * Reports whether the summary of the hook's rounds is due.
+ */
+int
+amd64_nmi_test_summary_due(
+	uint32_t seconds,
+	uint32_t rounds,
+	uint32_t fired,
+	uint64_t elapsed,
+	uint64_t frequency)
+{
+	uint64_t target;
+
+	/* A hook that sends no round has nothing to sum up. */
+	if (rounds == 0U)
+		return 0;
+
+	/* A round is still to be sent. */
+	if (fired < rounds)
+		return 0;
+
+	/* A counter without a rate cannot time the wait. */
+	if (frequency == 0U)
+		return 0;
+
+	/* The last round is sent rounds - 1 seconds after the first; the NMIs it sent need the settle time to be counted. */
+	target = ((uint64_t)seconds + (uint64_t)rounds - 1U + AMD64_NMI_TEST_SETTLE_SECONDS) * frequency;
+	if (elapsed < target)
+		return 0;
+
+	/* Succeeded: the summary is due. */
+	return 1;
+}
+
+/*
+ * Tells which ring an NMI hit from the code segment selector it saved.
+ */
+uint32_t
+amd64_nmi_test_ring(
+	uint64_t cs)
+{
+	/* The low two bits of the selector are the privilege level of the interrupted code. */
+	if ((cs & 3U) == 3U)
+		return 3U;
+
+	/* Anything else ran in the kernel. */
+	return 0U;
+}
+
+/*
+ * Tells how many NMIs a CPU should have received.
+ */
+uint32_t
+amd64_nmi_test_expected(
+	uint32_t sent_total,
+	uint32_t sent_by_cpu,
+	uint32_t cpu_count)
+{
+	/* A single CPU sends each round to itself, so it receives every one. */
+	if (cpu_count <= 1U)
+		return sent_total;
+
+	/* A count that cannot be right leaves nothing to expect. */
+	if (sent_by_cpu > sent_total)
+		return 0U;
+
+	/* A broadcast skips its sender, so the CPU receives the rounds the others sent. */
+	return sent_total - sent_by_cpu;
+}
+
+/*
+ * Judges the hook's counts, tally holding cpu_count entries.
+ */
+enum amd64_nmi_test_result
+amd64_nmi_test_judge(
+	uint32_t rounds,
+	uint32_t errors,
+	const struct amd64_nmi_test_tally *tally,
+	uint32_t cpu_count)
+{
+	uint64_t sent_total;
+	uint64_t ring3_total;
+	uint64_t received;
+	uint32_t expected;
+	uint32_t index;
+	int lost;
+	int extra;
+
+	/* Adds up what the CPUs sent and what hit ring 3. */
+	sent_total = 0;
+	ring3_total = 0;
+	for (index = 0; index < cpu_count; index++) {
+		sent_total += tally[index].sent;
+		ring3_total += tally[index].ring3;
+	}
+
+	/* A send that failed leaves the counts without a meaning. */
+	if (errors != 0U)
+		return AMD64_NMI_TEST_SEND_ERROR;
+
+	/* The CPUs must have sent exactly the rounds that were asked for. */
+	if (sent_total != (uint64_t)rounds)
+		return AMD64_NMI_TEST_SEND_ERROR;
+
+	/* Compares what each CPU received with what it should have; the whole set is read before any verdict. */
+	lost = 0;
+	extra = 0;
+	for (index = 0; index < cpu_count; index++) {
+		expected = amd64_nmi_test_expected((uint32_t)sent_total, tally[index].sent, cpu_count);
+		received = (uint64_t)tally[index].ring0 + (uint64_t)tally[index].ring3;
+		if (received < (uint64_t)expected)
+			lost = 1;
+		else if (received > (uint64_t)expected)
+			extra = 1;
+	}
+
+	/* A missing NMI is the worst finding, even when another CPU received too many. */
+	if (lost)
+		return AMD64_NMI_TEST_LOST;
+
+	/* More NMIs than were sent mean something else raised one. */
+	if (extra)
+		return AMD64_NMI_TEST_EXTRA;
+
+	/* A run that never interrupted user mode did not test the ring-3 path. */
+	if (ring3_total == 0U)
+		return AMD64_NMI_TEST_NO_RING3;
+
+	/* Succeeded: every CPU received what was sent, and ring 3 was hit. */
+	return AMD64_NMI_TEST_PASS;
+}
+
+/*
+ * Gives the name a result is printed with.
+ */
+const char *
+amd64_nmi_test_result_name(
+	enum amd64_nmi_test_result result)
+{
+	/* Names each result by the word the summary line shows. */
+	switch (result) {
+	case AMD64_NMI_TEST_PASS:
+		return "PASS";
+	case AMD64_NMI_TEST_SEND_ERROR:
+		return "SEND-ERROR";
+	case AMD64_NMI_TEST_LOST:
+		return "LOST";
+	case AMD64_NMI_TEST_EXTRA:
+		return "EXTRA";
+	case AMD64_NMI_TEST_NO_RING3:
+		return "NO-RING3";
+	}
+
+	/* A value outside the enumeration has no name. */
+	return "UNKNOWN";
+}
+
 /* Reports whether c separates tokens in the boot command line. */
 static int
 is_separator(

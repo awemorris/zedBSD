@@ -78,5 +78,32 @@ mutate M14 's/position \+ index >= capacity \|\| //'
 # M15: a number needs no digit.
 mutate M15 's/if \(digits == 0\)\n\t\treturn 0;//'
 
+# M16: the summary does not wait for the settle time.
+mutate M16 's/ - 1U \+ AMD64_NMI_TEST_SETTLE_SECONDS\)/ - 1U)/'
+# M17: the summary is due before every round was sent.
+mutate M17 's/if \(fired < rounds\)\n\t\treturn 0;//'
+# M18: a zero frequency is not refused by the summary.
+mutate M18 's/\/\* A counter without a rate cannot time the wait\. \*\/\n\tif \(frequency == 0U\)\n\t\treturn 0;//'
+# M19: a CPU is expected to receive the rounds it sent itself.
+mutate M19 's/return sent_total - sent_by_cpu;/return sent_total;/'
+# M20: a single CPU expects nothing.
+mutate M20 's/if \(cpu_count <= 1U\)\n\t\treturn sent_total;/if (cpu_count <= 1U)\n\t\treturn 0U;/'
+# M21: the ring is read from the wrong bits.
+mutate M21 's/\(cs & 3U\) == 3U/(cs \& 1U) == 1U/'
+# M22: a failed send is ignored.
+mutate M22 's/if \(errors != 0U\)/if (errors == 0xffffffffU)/'
+# M23: sent counts that do not add up to the rounds are ignored.
+mutate M23 's/if \(sent_total != \(uint64_t\)rounds\)/if (0)/'
+# M24: more NMIs than were sent pass.
+mutate M24 's/if \(extra\)\n\t\treturn AMD64_NMI_TEST_EXTRA;//'
+# M25: a missing NMI passes.
+mutate M25 's/if \(lost\)\n\t\treturn AMD64_NMI_TEST_LOST;//'
+# M26: a run that never hit ring 3 passes.
+mutate M26 's/if \(ring3_total == 0U\)\n\t\treturn AMD64_NMI_TEST_NO_RING3;//'
+# M27: extra is decided before lost.
+mutate M27 's/(\t\/\* A missing NMI is the worst[^\n]*\n\tif \(lost\)\n\t\treturn AMD64_NMI_TEST_LOST;\n)\n(\t\/\* More NMIs than were sent[^\n]*\n\tif \(extra\)\n\t\treturn AMD64_NMI_TEST_EXTRA;\n)/$2\n$1/'
+# M28: two result names are swapped.
+mutate M28 's/return "LOST";/return "EXTRA";/; s/return "EXTRA";\n\tcase AMD64_NMI_TEST_NO_RING3/return "LOST";\n\tcase AMD64_NMI_TEST_NO_RING3/'
+
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

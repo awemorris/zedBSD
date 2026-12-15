@@ -26,6 +26,28 @@
 #define AMD64_NMI_TEST_SECONDS_MAX  86400U
 #define AMD64_NMI_TEST_ROUNDS_MAX   1000U
 
+/* How many seconds after the last round the summary waits for the last NMIs to be counted. */
+#define AMD64_NMI_TEST_SETTLE_SECONDS 2U
+
+/*
+ * What one CPU counted: the NMIs it received in ring 0 and in ring 3, and
+ * the rounds it sent.
+ */
+struct amd64_nmi_test_tally {
+	uint32_t ring0;
+	uint32_t ring3;
+	uint32_t sent;
+};
+
+/* What the summary concludes; PASS is the only good outcome. */
+enum amd64_nmi_test_result {
+	AMD64_NMI_TEST_PASS = 0,
+	AMD64_NMI_TEST_SEND_ERROR,
+	AMD64_NMI_TEST_LOST,
+	AMD64_NMI_TEST_EXTRA,
+	AMD64_NMI_TEST_NO_RING3
+};
+
 /*
  * Finds the token amd64.nmi-test=SECONDS,ROUNDS in the boot command line.
  *
@@ -55,5 +77,48 @@ int amd64_nmi_test_due(uint32_t seconds, uint32_t rounds, uint32_t fired, uint64
  * every round from CPU 0 to itself.
  */
 int amd64_nmi_test_sender_ok(uint32_t fired, uint32_t cpu, uint32_t cpu_count);
+
+/*
+ * Reports whether the summary of the hook's rounds is due.
+ *
+ * It is due once every round was sent (fired is the number of rounds sent so
+ * far), the counter shows that the last round's time plus
+ * AMD64_NMI_TEST_SETTLE_SECONDS has passed, and rounds is at least 1.
+ * elapsed is the counter time since the hook started and frequency its rate in
+ * hertz; a frequency of 0 is never due.
+ */
+int amd64_nmi_test_summary_due(uint32_t seconds, uint32_t rounds, uint32_t fired, uint64_t elapsed, uint64_t frequency);
+
+/*
+ * Tells which ring an NMI hit from the code segment selector it saved.
+ *
+ * Returns 3 when the requested privilege level of cs is 3, and 0 otherwise.
+ */
+uint32_t amd64_nmi_test_ring(uint64_t cs);
+
+/*
+ * Tells how many NMIs a CPU should have received once sent_total rounds were
+ * sent in all and the CPU itself sent sent_by_cpu of them.
+ *
+ * A broadcast goes to every other CPU, so a CPU does not receive the rounds it
+ * sent itself.  A machine with one CPU sends each round to itself, so every
+ * round is received.
+ */
+uint32_t amd64_nmi_test_expected(uint32_t sent_total, uint32_t sent_by_cpu, uint32_t cpu_count);
+
+/*
+ * Judges the hook's counts, tally holding cpu_count entries.
+ *
+ * errors is how many rounds the sender reported as failed.  In priority
+ * order the result is SEND_ERROR (a failed send, or the CPUs' sent counts do
+ * not add up to rounds), LOST (some CPU received fewer than expected, even
+ * when another received more), EXTRA (some CPU received more than expected,
+ * which a platform NMI can cause), NO_RING3 (no NMI hit ring 3, so the run did
+ * not cover it) and PASS.
+ */
+enum amd64_nmi_test_result amd64_nmi_test_judge(uint32_t rounds, uint32_t errors, const struct amd64_nmi_test_tally *tally, uint32_t cpu_count);
+
+/* Gives the name a result is printed with. */
+const char *amd64_nmi_test_result_name(enum amd64_nmi_test_result result);
 
 #endif

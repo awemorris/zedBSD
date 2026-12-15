@@ -8,7 +8,8 @@
 /*
  * Host tests for src/hal/x86_64/bsp-pcat/nmi-test-policy.c: how the NMI test
  * hook reads its boot parameter amd64.nmi-test=SECONDS,ROUNDS, when each round
- * is due, and which CPU sends it.
+ * is due, which CPU sends it, when the summary is due, and how the counts the
+ * CPUs kept are judged.
  *
  * Build and run:
  *   cc -std=gnu11 -O1 -Wall -Wextra -Werror -I. -Iinclude \
@@ -18,7 +19,8 @@
  *
  * The expected values are worked out by hand from the parameter's
  * definition: round r is due SECONDS + r seconds after the start, so with a
- * counter of 1000 Hz, 60,5 gives due times of 60000, 61000, ... 64000.
+ * counter of 1000 Hz, 60,5 gives due times of 60000, 61000, ... 64000, and the
+ * summary two seconds after the last of them, at 66000.
  */
 
 #include <stdint.h>
@@ -36,6 +38,12 @@ static void test_parse_limits(void);
 static void test_parse_capacity(void);
 static void test_due(void);
 static void test_sender(void);
+static void test_summary_due(void);
+static void test_ring(void);
+static void test_expected(void);
+static void test_judge(void);
+static void test_result_name(void);
+static void make_tally(struct amd64_nmi_test_tally *tally, uint32_t index, uint32_t ring0, uint32_t ring3, uint32_t sent);
 
 /* How many checks failed. */
 static int failures;
@@ -54,6 +62,11 @@ main(
 	test_parse_capacity();
 	test_due();
 	test_sender();
+	test_summary_due();
+	test_ring();
+	test_expected();
+	test_judge();
+	test_result_name();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -282,4 +295,171 @@ test_sender(void)
 	expect(amd64_nmi_test_sender_ok(0U, 0U, 1U) == 1, "single CPU even round");
 	expect(amd64_nmi_test_sender_ok(1U, 0U, 1U) == 1, "single CPU odd round");
 	expect(amd64_nmi_test_sender_ok(1U, 1U, 1U) == 0, "single CPU other CPU number");
+}
+
+/*
+ * The summary is due two seconds after the last round's time, and never before every round was sent.
+ */
+static void
+test_summary_due(void)
+{
+	/* A 1000 Hz counter, 60 seconds, 5 rounds: the last round is at 64000, the summary at 66000. */
+	expect(amd64_nmi_test_summary_due(60U, 5U, 5U, 65999U, 1000U) == 0, "summary not yet");
+	expect(amd64_nmi_test_summary_due(60U, 5U, 5U, 66000U, 1000U) == 1, "summary due");
+	expect(amd64_nmi_test_summary_due(60U, 5U, 5U, 999999U, 1000U) == 1, "summary still due later");
+
+	/* A round still to send holds the summary back, however late it is. */
+	expect(amd64_nmi_test_summary_due(60U, 5U, 4U, 999999U, 1000U) == 0, "summary waits for the last round");
+	expect(amd64_nmi_test_summary_due(60U, 5U, 0U, 999999U, 1000U) == 0, "summary waits for the first round");
+
+	/* A counter without a rate, and a hook without rounds, never summarize. */
+	expect(amd64_nmi_test_summary_due(60U, 5U, 5U, 999999U, 0U) == 0, "summary needs a counter rate");
+	expect(amd64_nmi_test_summary_due(60U, 0U, 0U, 999999U, 1000U) == 0, "summary needs a round");
+
+	/* One round at once: the settle time alone. */
+	expect(amd64_nmi_test_summary_due(0U, 1U, 1U, 1999U, 1000U) == 0, "one round not yet");
+	expect(amd64_nmi_test_summary_due(0U, 1U, 1U, 2000U, 1000U) == 1, "one round due");
+
+	/* The largest input does not overflow: 86400 + 999 + 2 seconds at 10 GHz. */
+	expect(amd64_nmi_test_summary_due(86400U, 1000U, 1000U, 87401ULL * 10000000000ULL - 1U, 10000000000ULL) == 0, "largest summary not yet");
+	expect(amd64_nmi_test_summary_due(86400U, 1000U, 1000U, 87401ULL * 10000000000ULL, 10000000000ULL) == 1, "largest summary due");
+}
+
+/*
+ * Only a privilege level of 3 in the selector is ring 3.
+ */
+static void
+test_ring(void)
+{
+	/* The kernel selectors, and the odd one with bit 0 set. */
+	expect(amd64_nmi_test_ring(0x08U) == 0U, "kernel code selector");
+	expect(amd64_nmi_test_ring(0x10U) == 0U, "kernel data selector");
+	expect(amd64_nmi_test_ring(0x09U) == 0U, "selector with only bit 0 set");
+	expect(amd64_nmi_test_ring(0x0aU) == 0U, "selector with only bit 1 set");
+
+	/* The user selectors. */
+	expect(amd64_nmi_test_ring(0x1bU) == 3U, "user code selector 0x1b");
+	expect(amd64_nmi_test_ring(0x23U) == 3U, "user selector 0x23");
+	expect(amd64_nmi_test_ring(0x2bU) == 3U, "user selector 0x2b");
+	expect(amd64_nmi_test_ring(0x33U) == 3U, "user selector 0x33");
+
+	/* Bits above the selector do not matter. */
+	expect(amd64_nmi_test_ring(0xffffffffffff0008ULL) == 0U, "upper bits with ring 0");
+	expect(amd64_nmi_test_ring(0xffffffffffff001bULL) == 3U, "upper bits with ring 3");
+}
+
+/*
+ * A broadcast skips its sender.
+ */
+static void
+test_expected(void)
+{
+	static const uint32_t sent_by_cpu[4] = { 3U, 1U, 1U, 0U };
+	uint32_t total;
+	uint32_t cpu;
+
+	/* Four CPUs, five rounds, CPU 0 sent 3 and CPUs 1 and 2 sent 1 each. */
+	expect(amd64_nmi_test_expected(5U, 3U, 4U) == 2U, "expected on the CPU that sent most");
+	expect(amd64_nmi_test_expected(5U, 1U, 4U) == 4U, "expected on a CPU that sent one");
+	expect(amd64_nmi_test_expected(5U, 0U, 4U) == 5U, "expected on a CPU that sent none");
+
+	/* Over all CPUs it adds up to rounds times the other CPUs. */
+	total = 0;
+	for (cpu = 0; cpu < 4U; cpu++)
+		total += amd64_nmi_test_expected(5U, sent_by_cpu[cpu], 4U);
+	expect(total == 15U, "expected over all CPUs is rounds times others");
+
+	/* One CPU receives each round it sent itself. */
+	expect(amd64_nmi_test_expected(5U, 5U, 1U) == 5U, "expected on a single CPU");
+
+	/* A sent count above the total leaves nothing to expect. */
+	expect(amd64_nmi_test_expected(5U, 6U, 4U) == 0U, "expected with an impossible sent count");
+}
+
+/*
+ * Fills one entry of a tally.
+ */
+static void
+make_tally(
+	struct amd64_nmi_test_tally *tally,
+	uint32_t index,
+	uint32_t ring0,
+	uint32_t ring3,
+	uint32_t sent)
+{
+	/* Writes the three counts of the CPU. */
+	tally[index].ring0 = ring0;
+	tally[index].ring3 = ring3;
+	tally[index].sent = sent;
+}
+
+/*
+ * The result follows the fixed priority: send errors, lost, extra, no ring 3, pass.
+ */
+static void
+test_judge(void)
+{
+	struct amd64_nmi_test_tally tally[4];
+
+	/* Four CPUs, five rounds: CPU 0 sent 3, CPUs 1 and 2 one each; the receipts are 2, 4, 4 and 5. */
+	memset(tally, 0, sizeof(tally));
+	make_tally(tally, 0, 1U, 1U, 3U);
+	make_tally(tally, 1, 3U, 1U, 1U);
+	make_tally(tally, 2, 4U, 0U, 1U);
+	make_tally(tally, 3, 4U, 1U, 0U);
+	expect(amd64_nmi_test_judge(5U, 0U, tally, 4U) == AMD64_NMI_TEST_PASS, "judge pass");
+
+	/* A failed send is reported first, even with every count right. */
+	expect(amd64_nmi_test_judge(5U, 1U, tally, 4U) == AMD64_NMI_TEST_SEND_ERROR, "judge send error");
+
+	/* Sent counts that do not add up to the rounds, short and long. */
+	expect(amd64_nmi_test_judge(6U, 0U, tally, 4U) == AMD64_NMI_TEST_SEND_ERROR, "judge too few sent");
+	expect(amd64_nmi_test_judge(4U, 0U, tally, 4U) == AMD64_NMI_TEST_SEND_ERROR, "judge too many sent");
+
+	/* A CPU that received one NMI too few. */
+	make_tally(tally, 2, 3U, 0U, 1U);
+	expect(amd64_nmi_test_judge(5U, 0U, tally, 4U) == AMD64_NMI_TEST_LOST, "judge lost");
+
+	/* A CPU that received one NMI too many. */
+	make_tally(tally, 2, 5U, 0U, 1U);
+	expect(amd64_nmi_test_judge(5U, 0U, tally, 4U) == AMD64_NMI_TEST_EXTRA, "judge extra");
+
+	/* Both at once: the lost one decides, whichever CPU comes first. */
+	make_tally(tally, 1, 3U, 0U, 1U);
+	expect(amd64_nmi_test_judge(5U, 0U, tally, 4U) == AMD64_NMI_TEST_LOST, "judge lost wins over extra");
+	make_tally(tally, 1, 3U, 2U, 1U);
+	make_tally(tally, 2, 3U, 0U, 1U);
+	make_tally(tally, 3, 4U, 1U, 0U);
+	expect(amd64_nmi_test_judge(5U, 0U, tally, 4U) == AMD64_NMI_TEST_LOST, "judge lost wins over earlier extra");
+
+	/* Every receipt right but none in ring 3. */
+	make_tally(tally, 0, 2U, 0U, 3U);
+	make_tally(tally, 1, 4U, 0U, 1U);
+	make_tally(tally, 2, 4U, 0U, 1U);
+	make_tally(tally, 3, 5U, 0U, 0U);
+	expect(amd64_nmi_test_judge(5U, 0U, tally, 4U) == AMD64_NMI_TEST_NO_RING3, "judge no ring 3");
+
+	/* One CPU receiving its own five rounds, in ring 3. */
+	memset(tally, 0, sizeof(tally));
+	make_tally(tally, 0, 2U, 3U, 5U);
+	expect(amd64_nmi_test_judge(5U, 0U, tally, 1U) == AMD64_NMI_TEST_PASS, "judge single CPU pass");
+	make_tally(tally, 0, 2U, 2U, 5U);
+	expect(amd64_nmi_test_judge(5U, 0U, tally, 1U) == AMD64_NMI_TEST_LOST, "judge single CPU lost");
+}
+
+/*
+ * Each result has the name the summary line shows.
+ */
+static void
+test_result_name(void)
+{
+	/* The five results. */
+	expect(strcmp(amd64_nmi_test_result_name(AMD64_NMI_TEST_PASS), "PASS") == 0, "name PASS");
+	expect(strcmp(amd64_nmi_test_result_name(AMD64_NMI_TEST_SEND_ERROR), "SEND-ERROR") == 0, "name SEND-ERROR");
+	expect(strcmp(amd64_nmi_test_result_name(AMD64_NMI_TEST_LOST), "LOST") == 0, "name LOST");
+	expect(strcmp(amd64_nmi_test_result_name(AMD64_NMI_TEST_EXTRA), "EXTRA") == 0, "name EXTRA");
+	expect(strcmp(amd64_nmi_test_result_name(AMD64_NMI_TEST_NO_RING3), "NO-RING3") == 0, "name NO-RING3");
+
+	/* A value outside the enumeration. */
+	expect(strcmp(amd64_nmi_test_result_name((enum amd64_nmi_test_result)99), "UNKNOWN") == 0, "name of an unknown result");
 }

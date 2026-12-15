@@ -90,6 +90,16 @@ uint8_t amd64_bsp_nmi_reason(void);
  */
 void amd64_bsp_nmi_reason_clear(uint8_t reason);
 
+#ifdef AMD64_NMI_TEST
+/*
+ * Counts one NMI the current CPU took, by the ring it hit (cs is the code
+ * segment the NMI saved).  Called from the NMI path: it only adds to atomic
+ * counts and takes no lock, logs nothing and prints nothing.  Built only into
+ * a kernel configured with AMD64_NMI_TEST.
+ */
+void amd64_nmi_test_received(uint32_t cpu, uint64_t cs);
+#endif
+
 /* Waits for one interrupt on the current CPU (interrupts masked on entry and return), as hal_cpu_idle(). */
 void bsp_cpu_idle(void);
 

@@ -133,7 +133,9 @@ primitive mechanisms to the generic kernel without imposing kernel policy.
   note as `amd64: NMI cpu=... count=...`, the first 16 times and then once in 256.
   A kernel built with the test option `CONFIG_AMD64_NMI_TEST=y` and booted with
   `amd64.nmi-test=SECONDS,ROUNDS` sends such NMIs to itself on a schedule, to check
-  this path on real hardware. The other architectures have no NMI that the kernel
+  this path on real hardware. The NMI path only counts the NMIs it receives, with
+  atomic additions; the test hook writes its lines to the kernel log directly from the
+  scheduler tick (an exception to the layering, present in test builds only). The other architectures have no NMI that the kernel
   uses.
 
 ### 2.4 Virtual Memory and Address Spaces (`hal_space_*`)

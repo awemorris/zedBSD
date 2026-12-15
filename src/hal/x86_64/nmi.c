@@ -103,6 +103,12 @@ amd64_nmi_handle(
 	/* Leaves the note for the reporting path; a CPU number out of range is not noted. */
 	if (cpu >= AMD64_SMP_MAX_CPUS)
 		return;
+
+#ifdef AMD64_NMI_TEST
+	/* Test builds only: lets the NMI test hook count this NMI; it does nothing but an atomic addition. */
+	amd64_nmi_test_received((uint32_t)cpu, frame->cs);
+#endif
+
 	record.cpu = (uint32_t)cpu;
 	record.reason = (uint32_t)reason;
 	record.rip = frame->rip;
