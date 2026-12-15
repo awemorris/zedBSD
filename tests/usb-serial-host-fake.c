@@ -210,6 +210,8 @@ struct fake_world {
 
 	/* Strings. */
 	struct fake_string string[FAKE_STRING_MAX];
+	unsigned string_reads;
+	unsigned string_language;
 
 	/* Claims and the registered driver. */
 	unsigned claims;
@@ -247,6 +249,8 @@ struct fake_world {
 	const struct tty_port_ops *tty_ops;
 	void *tty_port_pointer;
 	struct tty_port_description description;
+	char description_driver[32];
+	char description_detail[64];
 	unsigned registers;
 	int register_error;
 	unsigned withdraws;
@@ -502,6 +506,32 @@ fake_string_set(
 		fake_fatal("string index out of the fake's range", "fake_string_set");
 	snprintf(fake.string[index].text, sizeof(fake.string[index].text), "%s", text);
 	fake.string[index].set = 1;
+}
+
+/* How often a string was read, and the language of the last read. */
+unsigned
+fake_string_reads(void)
+{
+	return fake.string_reads;
+}
+
+unsigned
+fake_string_last_language(void)
+{
+	return fake.string_language;
+}
+
+/* Changes an endpoint's address, attributes and packet size, so a test can make an interface that lacks an endpoint. */
+void
+fake_endpoint_describe(
+	struct drv_usb_endpoint *endpoint,
+	uint8_t address,
+	uint8_t attributes,
+	unsigned packet)
+{
+	endpoint->descriptor.address = address;
+	endpoint->descriptor.attributes = attributes;
+	endpoint->descriptor.maximum_packet_size = (uint16_t)packet;
 }
 
 /* Memory. */
@@ -863,8 +893,9 @@ drv_usb_device_get_string(
 	size_t capacity)
 {
 	(void)device;
-	(void)language_id;
 	fake_check_unlocked("drv_usb_device_get_string");
+	fake.string_reads++;
+	fake.string_language = language_id;
 	if (string_index >= FAKE_STRING_MAX || !fake.string[string_index].set)
 		return EINVAL;
 	snprintf(buffer, capacity, "%s", fake.string[string_index].text);
@@ -1623,6 +1654,16 @@ tty_port_register(
 	fake.tty_ops = ops;
 	fake.tty_port_pointer = port;
 	fake.description = *description;
+
+	/* The strings are copied too, as the terminal's contract says: the driver may build them on its stack. */
+	if (description->driver != NULL) {
+		snprintf(fake.description_driver, sizeof(fake.description_driver), "%s", description->driver);
+		fake.description.driver = fake.description_driver;
+	}
+	if (description->detail != NULL) {
+		snprintf(fake.description_detail, sizeof(fake.description_detail), "%s", description->detail);
+		fake.description.detail = fake.description_detail;
+	}
 	*result = tp;
 	return 0;
 }

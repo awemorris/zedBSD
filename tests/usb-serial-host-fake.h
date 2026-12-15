@@ -179,6 +179,13 @@ struct drv_usb_device_descriptor *fake_device_descriptor(void);
 /* Sets the string a descriptor index gives; an index never set fails drv_usb_device_get_string() with EINVAL. */
 void fake_string_set(unsigned index, const char *text);
 
+/* How often drv_usb_device_get_string() was called since the reset, and the language_id of the last call. */
+unsigned fake_string_reads(void);
+unsigned fake_string_last_language(void);
+
+/* Changes the address (bit 7 is the direction), the attributes (bits 0 and 1 are the type: 2 bulk, 3 interrupt) and the wMaxPacketSize of an endpoint of the adapter. */
+void fake_endpoint_describe(struct drv_usb_endpoint *endpoint, uint8_t address, uint8_t attributes, unsigned packet);
+
 /* Memory, transfers, threads. */
 
 /* The blocks of kern_malloc() not yet freed. */

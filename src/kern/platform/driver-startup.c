@@ -115,6 +115,10 @@
 #include <drivers/usb/usb-audio.h>
 #endif
 
+#if CONFIG_DRIVER_USB_FTDI
+#include <drivers/usb/usb-ftdi.h>
+#endif
+
 #if CONFIG_DRIVER_PCI_INTEL_WIFI
 #include <drivers/wifi/intel-wifi/pci-intel-wifi.h>
 #endif
@@ -339,6 +343,11 @@ kern_driver_startup_usb_devices(
 #if CONFIG_DRIVER_USB_AUDIO
 	if (drv_usb_audio_driver_register() != 0)
 		kern_logf("usb: audio class driver registration failed\n");
+#endif
+
+#if CONFIG_DRIVER_USB_FTDI
+	if (drv_usb_ftdi_driver_register() != 0)
+		kern_logf("usb: FTDI serial adapter driver registration failed\n");
 #endif
 
 	return 0;
