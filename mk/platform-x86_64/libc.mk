@@ -73,7 +73,12 @@ LLVM_BUILTIN_NAMES := \
 	popcountdi2.c popcountsi2.c popcountti2.c \
 	subvdi3.c subvsi3.c subvti3.c ucmpdi2.c ucmpti2.c \
 	udivdi3.c udivmoddi4.c udivmodsi4.c udivmodti4.c \
-	udivsi3.c udivti3.c umoddi3.c umodsi3.c umodti3.c
+	udivsi3.c udivti3.c umoddi3.c umodsi3.c umodti3.c \
+	floattixf.c floatuntixf.c fixxfti.c fixunsxfti.c \
+	floattidf.c floattisf.c floatuntidf.c floatuntisf.c \
+	fixdfti.c fixsfti.c fixunsdfti.c fixunssfti.c \
+	floatdixf.c floatundixf.c fixxfdi.c fixunsxfdi.c fixunsxfsi.c \
+	mulxc3.c divxc3.c powixf2.c
 
 LLVM_BUILTIN_DIR := $(REPO_ROOT)/build/llvm-source/compiler-rt/lib/builtins
 

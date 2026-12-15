@@ -99,6 +99,9 @@ LLVM_BUILTIN_NAMES := \
 	subvdi3.c subvsi3.c subvti3.c ucmpdi2.c ucmpti2.c \
 	udivdi3.c udivmoddi4.c udivmodsi4.c udivmodti4.c \
 	udivsi3.c udivti3.c umoddi3.c umodsi3.c umodti3.c \
+	floattitf.c floatuntitf.c fixtfti.c fixunstfti.c \
+	floattidf.c floattisf.c floatuntidf.c floatuntisf.c \
+	fixdfti.c fixsfti.c fixunsdfti.c fixunssfti.c \
 	clear_cache.c
 
 LLVM_BUILTIN_DIR := $(REPO_ROOT)/build/llvm-source/compiler-rt/lib/builtins
