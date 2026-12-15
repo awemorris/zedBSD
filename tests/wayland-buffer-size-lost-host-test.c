@@ -24,6 +24,10 @@
  *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
  *    tests/wayland-buffer-size-lost-host-test.c userland/desktop/wayland/objects.c \
  *    userland/desktop/wayland/viewport.c -o <out> -pthread -lm && <out>
+ *
+ * viewport.c calls floor and ceil.  --unresolved-symbols=ignore-all lets the
+ * stubbed symbols go unresolved, so without -lm those calls would jump to
+ * address 0; main() checks for that and stops with a message.
  */
 
 #include "userland/desktop/wayland/damage.c"
@@ -32,6 +36,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The libm functions viewport.c needs; weak so that an unlinked one reads as NULL. */
+extern double floor(double) __attribute__((weak));
+extern double ceil(double) __attribute__((weak));
+extern float floorf(float) __attribute__((weak));
+extern float ceilf(float) __attribute__((weak));
 
 /* The checks that failed, and the checks made. */
 static unsigned failures;
@@ -118,6 +128,13 @@ int
 main(
 	void)
 {
+	/* The build must have linked libm (see the top of this file). */
+	void *volatile math[4] = { (void *)floor, (void *)ceil, (void *)floorf, (void *)ceilf };
+	if (!math[0] || !math[1] || !math[2] || !math[3]) {
+		fprintf(stderr, "wayland-buffer-size-lost-host-test: libm is not linked; build with -lm\n");
+		return 2;
+	}
+
 	/* The buffer's size in each of its states. */
 	case_imported_then_let_go();
 	case_never_imported();
