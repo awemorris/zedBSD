@@ -343,10 +343,16 @@ hal_assert(
 	    __ATOMIC_ACQ_REL) != 0) {
 		asm_cli();
 
+		/* Gives up the console ownership it may hold (BUG-887). */
+		pcat_cons_output_abandon();
+
 		/* Halts this CPU permanently. */
 		for (;;)
 			asm_hlt();
 	}
+
+	/* Bounds the console waits of the report that follows (BUG-887). */
+	pcat_cons_output_fatal();
 
 	/* Reports the assertion through the serialized console path. */
 	hal_printf("\nassert: %s:%d: %s\n", file, line, expression);
@@ -379,10 +385,16 @@ hal_fatal(
 	    __ATOMIC_ACQ_REL) != 0) {
 		asm_cli();
 
+		/* Gives up the console ownership it may hold (BUG-887). */
+		pcat_cons_output_abandon();
+
 		/* Halts this CPU permanently. */
 		for (;;)
 			asm_hlt();
 	}
+
+	/* Bounds the console waits of the report that follows (BUG-887). */
+	pcat_cons_output_fatal();
 
 	/*
 	 * Reports the fatal condition and, on one line, the caller and the

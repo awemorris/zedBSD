@@ -37,7 +37,20 @@
 struct console_output_token {
 	uint32_t cpu;
 	int interrupts_enabled;
+	int unowned;
 };
+
+/* Bits of the token pcat_cons_output_begin() reports. */
+#define CONSOLE_TOKEN_INTERRUPTS	1U
+#define CONSOLE_TOKEN_UNOWNED		2U
+
+/*
+ * How long a fatal report waits for another CPU's output ownership, in TSC
+ * ticks (about one to four seconds at 1 to 4 GHz), and the number of
+ * spins that bounds it where the TSC does not advance.
+ */
+#define CONSOLE_FATAL_WAIT_TSC		(1ULL << 32)
+#define CONSOLE_FATAL_WAIT_SPINS	(1U << 28)
 
 static volatile uint16_t *vga_memory = (volatile uint16_t *)((uintptr_t)AMD64_IMAGE_BASE + 0xb8000U);
 static unsigned cursor_row;
@@ -85,9 +98,24 @@ static struct pcat_early_log early_log;
  */
 static uint64_t console_output_state;
 
+/*
+ * A stopped or stopping CPU can never release the ownership it holds, and a
+ * CPU that still runs may never release it either (BUG-887).  Two sticky
+ * marks let a fatal report go on regardless.  console_output_fatal is set
+ * when a fatal report starts (pcat_cons_output_fatal); from then on a wait
+ * for another CPU's ownership is bounded.  console_output_lockless is set
+ * when that bound ran out once: later outputs of this stop no longer wait
+ * and write without the ownership.  Neither mark is ever cleared.
+ */
+static uint32_t console_output_fatal;
+static uint32_t console_output_lockless;
+
 #ifdef KERN_CONSOLE_OUTPUT_TEST
 static __thread uint32_t console_test_cpu;
 static __thread int console_test_interrupts_enabled = 1;
+static uint64_t console_test_clock_now;
+static uint64_t console_test_clock_step;
+static uint32_t console_test_clock_reads;
 #endif
 
 static const uint32_t vga_palette[16] = {
@@ -107,6 +135,7 @@ static void console_interrupt_enable(void);
 static void console_cpuid(uint32_t leaf, uint32_t subleaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx, uint32_t *edx);
 #endif
 static uint32_t console_cpu_identity(void);
+static uint64_t console_fatal_clock(void);
 static struct console_output_token console_output_lock(void);
 static void console_output_unlock(struct console_output_token token);
 static uint32_t framebuffer_color_locked(unsigned color);
@@ -137,7 +166,8 @@ pcat_cons_output_begin(
 	/* Acquires output ownership and preserves the caller's interrupt state. */
 	token = console_output_lock();
 	encoded = ((uint64_t)token.cpu << 32) |
-	    (token.interrupts_enabled != 0 ? 1U : 0U);
+	    (token.interrupts_enabled != 0 ? CONSOLE_TOKEN_INTERRUPTS : 0U) |
+	    (token.unowned != 0 ? CONSOLE_TOKEN_UNOWNED : 0U);
 
 	/* Reports the token required to release this ownership level. */
 	return encoded;
@@ -154,8 +184,50 @@ pcat_cons_output_end(
 
 	/* Reconstructs and releases the saved ownership token. */
 	token.cpu = (uint32_t)(encoded >> 32);
-	token.interrupts_enabled = (encoded & 1U) != 0;
+	token.interrupts_enabled = (encoded & CONSOLE_TOKEN_INTERRUPTS) != 0;
+	token.unowned = (encoded & CONSOLE_TOKEN_UNOWNED) != 0;
 	console_output_unlock(token);
+}
+
+/*
+ * Gives up the output ownership the calling CPU holds, at any depth, before
+ * the CPU stops for good; does nothing when another CPU, or nobody, holds
+ * it.  Only a CPU's own identity is read, so it is safe in an NMI.
+ */
+void
+pcat_cons_output_abandon(
+	void)
+{
+	uint64_t observed;
+	uint32_t cpu;
+
+	/* Identifies the caller and reads the ownership. */
+	cpu = console_cpu_identity();
+	observed = __atomic_load_n(&console_output_state, __ATOMIC_ACQUIRE);
+
+	/* Clears the ownership only while the caller still holds it. */
+	while ((uint32_t)observed != 0 && (uint32_t)(observed >> 32) == cpu) {
+		if (__atomic_compare_exchange_n(
+		    &console_output_state,
+		    &observed,
+		    0,
+		    0,
+		    __ATOMIC_RELEASE,
+		    __ATOMIC_ACQUIRE))
+			break;
+	}
+}
+
+/*
+ * Tells the console that a fatal report is starting, so that its waits for
+ * another CPU's ownership are bounded from now on.
+ */
+void
+pcat_cons_output_fatal(
+	void)
+{
+	/* Publishes the sticky mark. */
+	__atomic_store_n(&console_output_fatal, 1U, __ATOMIC_RELEASE);
 }
 
 /*
@@ -254,6 +326,50 @@ pcat_console_output_test_set_cpu(
 }
 
 /*
+ * Sets the simulated TSC the fatal wait reads: it starts at start and
+ * advances by step on every read.  Resets the read count.
+ */
+void
+pcat_console_output_test_clock(
+	uint64_t start,
+	uint64_t step)
+{
+	/* Publishes the simulated clock and clears the read count. */
+	__atomic_store_n(&console_test_clock_step, step, __ATOMIC_RELAXED);
+	__atomic_store_n(&console_test_clock_now, start, __ATOMIC_RELAXED);
+	__atomic_store_n(&console_test_clock_reads, 0, __ATOMIC_RELAXED);
+}
+
+/*
+ * Reports how many times the fatal wait read the simulated clock.
+ */
+uint32_t
+pcat_console_output_test_clock_reads(
+	void)
+{
+	/* Reports the count. */
+	return __atomic_load_n(&console_test_clock_reads, __ATOMIC_RELAXED);
+}
+
+/*
+ * Reports the raw ownership state and the two sticky marks.
+ */
+uint64_t
+pcat_console_output_test_raw_state(
+	uint32_t *fatal,
+	uint32_t *lockless)
+{
+	/* Publishes the marks when requested. */
+	if (fatal != NULL)
+		*fatal = __atomic_load_n(&console_output_fatal, __ATOMIC_ACQUIRE);
+	if (lockless != NULL)
+		*lockless = __atomic_load_n(&console_output_lockless, __ATOMIC_ACQUIRE);
+
+	/* Reports the ownership word. */
+	return __atomic_load_n(&console_output_state, __ATOMIC_ACQUIRE);
+}
+
+/*
  * Resets the framebuffer console output fixture.
  */
 void
@@ -265,6 +381,8 @@ pcat_console_output_test_reset(
 
 	/* Resets the simulated ownership and interrupt state. */
 	__atomic_store_n(&console_output_state, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&console_output_fatal, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&console_output_lockless, 0, __ATOMIC_RELAXED);
 	console_test_interrupts_enabled = 1;
 
 	/* Installs and initializes the simulated framebuffer. */
@@ -549,6 +667,19 @@ console_cpu_identity(
 	/* Reports the current simulated CPU identity. */
 	return console_test_cpu;
 }
+
+/* Reads the simulated clock, which advances by its step on every read. */
+static uint64_t
+console_fatal_clock(
+	void)
+{
+	uint64_t step;
+
+	/* Counts the read and advances the clock. */
+	step = __atomic_load_n(&console_test_clock_step, __ATOMIC_RELAXED);
+	(void)__atomic_add_fetch(&console_test_clock_reads, 1U, __ATOMIC_RELAXED);
+	return __atomic_add_fetch(&console_test_clock_now, step, __ATOMIC_RELAXED);
+}
 #else
 /* Disables local interrupts for console output serialization. */
 static int
@@ -601,6 +732,21 @@ console_cpuid(
 	*edx = d;
 }
 
+/* Reads the time stamp counter for the bounded fatal wait. */
+static uint64_t
+console_fatal_clock(
+	void)
+{
+	uint32_t low;
+	uint32_t high;
+
+	/* Reads the counter; a wait compares only differences on one CPU. */
+	__asm__ volatile("rdtsc" : "=a"(low), "=d"(high));
+
+	/* Reports the 64-bit counter. */
+	return ((uint64_t)high << 32) | low;
+}
+
 /* Reports a physical CPU identity before per-CPU state exists. */
 static uint32_t
 console_cpu_identity(
@@ -641,6 +787,36 @@ console_cpu_identity(
 }
 #endif
 
+/*
+ * Reports whether a fatal report may now go on without the ownership
+ * another CPU holds.  Called in the wait loop; start and spins belong to the
+ * caller.
+ */
+static int
+console_fatal_wait_expired(
+	uint64_t *start,
+	uint32_t *spins)
+{
+	uint64_t now;
+
+	/* Goes on at once when an earlier wait already ran out. */
+	if (__atomic_load_n(&console_output_lockless, __ATOMIC_ACQUIRE) != 0)
+		return 1;
+
+	/* Takes the starting time on the first wait of this call. */
+	if (*spins == 0)
+		*start = console_fatal_clock();
+	(*spins)++;
+
+	/* Gives up after the spin count, in case the clock does not advance. */
+	if (*spins >= CONSOLE_FATAL_WAIT_SPINS)
+		return 1;
+
+	/* Gives up after the time bound. */
+	now = console_fatal_clock();
+	return now - *start >= CONSOLE_FATAL_WAIT_TSC;
+}
+
 /* Acquires recursive console-output ownership. */
 static struct console_output_token
 console_output_lock(
@@ -649,14 +825,19 @@ console_output_lock(
 	struct console_output_token token;
 	uint64_t observed;
 	uint64_t desired;
+	uint64_t start;
 	uint32_t depth;
 	uint32_t owner;
+	uint32_t spins;
 	int acquired;
 
 	/* Disables interrupts and identifies the non-migrating caller. */
 	token.interrupts_enabled = console_interrupt_disable();
+	token.unowned = 0;
 	token.cpu = console_cpu_identity();
 	observed = __atomic_load_n(&console_output_state, __ATOMIC_ACQUIRE);
+	start = 0;
+	spins = 0;
 
 	/* Waits until the caller can acquire or recursively enter ownership. */
 	for (;;) {
@@ -674,6 +855,23 @@ console_output_lock(
 			/* Extends recursive ownership by one level. */
 			desired = observed + 1U;
 		} else {
+			/*
+			 * A fatal report does not wait for ever for an owner
+			 * that may have stopped; it goes on without the
+			 * ownership and says so in the token (BUG-887).
+			 */
+			if (__atomic_load_n(&console_output_fatal,
+			    __ATOMIC_ACQUIRE) != 0 &&
+			    console_fatal_wait_expired(&start, &spins)) {
+				__atomic_store_n(
+					&console_output_lockless,
+					1U,
+					__ATOMIC_RELEASE);
+				token.unowned = 1;
+				return token;
+			}
+
+			/* Waits for the owner to release. */
 			hal_atomic_relax();
 			observed = __atomic_load_n(
 				&console_output_state,
@@ -704,6 +902,13 @@ console_output_unlock(
 	uint32_t depth;
 	uint32_t owner;
 	int released;
+
+	/* Leaves the ownership alone when the output went without it. */
+	if (token.unowned) {
+		if (token.interrupts_enabled)
+			console_interrupt_enable();
+		return;
+	}
 
 	/* Reads the ownership state held by this CPU. */
 	observed = __atomic_load_n(&console_output_state, __ATOMIC_RELAXED);

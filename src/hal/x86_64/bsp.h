@@ -85,6 +85,23 @@ void
 pcat_cons_output_end(
 	uint64_t token);
 
+/*
+ * Gives up the output ownership the calling CPU holds, at any depth, because
+ * the CPU is about to stop for good and will never release it.  Does nothing
+ * when the CPU holds none.  Safe in an NMI and with interrupts disabled.
+ */
+void
+pcat_cons_output_abandon(void);
+
+/*
+ * Marks that a fatal report is starting: from now on a wait for another
+ * CPU's output ownership is bounded, and once the bound runs out the output
+ * goes on without the ownership.  Never undone.  Called before the report is
+ * printed (BUG-887); the x86_64 machine-check path may call it too.
+ */
+void
+pcat_cons_output_fatal(void);
+
 int bsp_boot_allocation_lifetime(uint32_t index, uint32_t *lifetime);
 
 /*
