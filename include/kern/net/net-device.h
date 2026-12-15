@@ -21,11 +21,17 @@
 #define NET_DEVICE_HWADDR_MAX 8U
 #define NET_DEVICE_MAX 8U
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Interface state flags; kernel only. */
 #define NET_DEVICE_UP 0x00000001U
 #define NET_DEVICE_RUNNING 0x00000002U
+#endif
 #define NET_DEVICE_BROADCAST 0x00000004U
 #define NET_DEVICE_MULTICAST 0x00000008U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Loopback flag; kernel only. */
 #define NET_DEVICE_LOOPBACK 0x00000010U
+#endif
 
 #define NET_DEVICE_CAP_WLAN 0x00000001U
 /*
@@ -34,12 +40,15 @@
  * its MTU.
  */
 #define NET_DEVICE_CAP_TX_CSUM_IPV4_TCP 0x00000002U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* IPv6 checksum capability; kernel only. */
 /*
  * The device computes the TCP checksum of an IPv6 frame it sends
  * (PACKET_BUF_TX_CSUM_TCP without PACKET_BUF_TX_CSUM_IPV4), for frames up
  * to its MTU.
  */
 #define NET_DEVICE_CAP_TX_CSUM_IPV6_TCP 0x00000004U
+#endif
 /*
  * The device sends a frame made of several pieces of memory: a TSO
  * packet's headers and the fragments it lends (packet-buf.h), as one
@@ -57,13 +66,19 @@
  * tso_max_segments bound what it is given.
  */
 #define NET_DEVICE_CAP_TSO4 0x00000010U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* IPv6 TSO capability; kernel only. */
 #define NET_DEVICE_CAP_TSO6 0x00000020U
+#endif
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* TSO ECN capability; kernel only. */
 /*
  * The device keeps a TSO packet's CWR on its first segment only (RFC 3168
  * section 6.1.2 asks for CWR on one segment); without it, TCP sends CWR in
  * a segment of its own size.
  */
 #define NET_DEVICE_CAP_TSO_ECN 0x00000040U
+#endif
 /*
  * The driver gives back every packet its transmit accepted through
  * net_device_tx_done, as soon as the device no longer reads it: from its
@@ -172,7 +187,10 @@ struct net_device {
 	struct net_device *next;
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Registry setup; kernel only. */
 void net_device_registry_init(void);
+#endif
 struct net_device *net_device_alloc(void);
 int net_device_create(struct net_device *device);
 /* Thread-context teardown barrier.  The device becomes unobservable before
@@ -180,31 +198,48 @@ int net_device_create(struct net_device *device);
  * already disabled, EWOULDBLOCK is returned without changing registry or
  * lifecycle state. */
 int net_device_gone(struct net_device *device);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Terminal shutdown; kernel only. */
 /* Thread-context terminal shutdown removes every live device and synchronously
  * retires all of its open references before returning.  If IRQs were already
  * disabled, EWOULDBLOCK is returned without stopping or changing the
  * registry. */
 int net_device_shutdown_all(void);
+#endif
 void net_device_destroy(struct net_device *device);
 /*
  * Lookup functions return an owned reference.
  */
 struct net_device *net_device_find_ref(const char *name);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Lookups by index and count; kernel only. */
 struct net_device *net_device_find_by_index_ref(unsigned ifindex);
 struct net_device *net_device_at_ref(unsigned index);
 unsigned net_device_count(void);
+#endif
 void net_device_ref(struct net_device *device);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Live reference; kernel only. */
 int net_device_ref_live(struct net_device *device);
+#endif
 void net_device_release(struct net_device *device);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Liveness and flags; kernel only. */
 int net_device_is_live(const struct net_device *device);
 unsigned net_device_flags_get(const struct net_device *device);
+#endif
 int net_device_set_carrier(struct net_device *device, int carrier);
 int net_device_carrier(const struct net_device *device);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Running test; kernel only. */
 int net_device_running(const struct net_device *device);
+#endif
 int net_device_open(struct net_device *device);
 /* The final close may yield while an in-flight poll callback retires.  A final
  * close requested with IRQs already disabled is conservatively deferred. */
 void net_device_close(struct net_device *device);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Transmit, ioctl, MTU and polling calls; kernel only. */
 int net_device_transmit(struct net_device *device, struct packet_buf *packet);
 /* Run one thread-context driver ioctl against a kernel-owned request buffer.
  * This is the only supported driver-ioctl entry point: it admits the callback
@@ -234,6 +269,7 @@ int net_device_poll_wanted(void);
  * headroom.  The loopback device's packets stay standard ones.
  */
 size_t net_device_frame_max(const struct net_device *device);
+#endif
 /* Record one genuine terminal failure reported after transmit accepted a
  * packet. Accepted packet/byte counters remain unchanged and this does not
  * classify the packet as dropped. The driver owns exactly-once publication. */
@@ -249,7 +285,10 @@ void net_device_tx_error(struct net_device *device);
 void net_device_tx_done(struct net_device *device, struct packet_buf *packet);
 void net_device_receive(struct net_device *device, struct packet_buf *packet);
 void net_device_schedule_poll(struct net_device *device);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Polling; kernel only. */
 unsigned net_device_poll(struct net_device *device, unsigned budget);
 int net_device_poll_pending(struct net_device *device);
+#endif
 
 #endif

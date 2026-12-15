@@ -39,6 +39,8 @@ struct io_context {
 	unsigned depth;
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Validation and child contexts; kernel only. */
 /* Validates supported semantics; zero is the legacy synchronous through mode. */
 static __inline int
 io_context_validate(
@@ -85,5 +87,6 @@ io_context_child(
 	*child = next;
 	return 0;
 }
+#endif
 
 #endif

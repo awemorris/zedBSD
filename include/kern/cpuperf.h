@@ -31,8 +31,11 @@
 /* The value of a field nobody knows, where a field says so. */
 #define KERN_CPUPERF_UNKNOWN		0xffffffffU
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The all-domains argument; kernel only. */
 /* The domain argument that stands for every domain. */
 #define KERN_CPUPERF_ALL		0xffffffffU
+#endif
 
 /* The most steps a STEPS CPU offers; a provider with more thins them, keeping both ends. */
 #define KERN_CPUPERF_STEP_MAX		16U
@@ -56,10 +59,16 @@
  * PACKAGE, the safe side.  CPUs that report different sharing are never
  * in one domain.
  */
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Sharing level; kernel only. */
 #define KERN_CPUPERF_SHARE_THREAD	1U
+#endif
 #define KERN_CPUPERF_SHARE_CORE		2U
 #define KERN_CPUPERF_SHARE_MODULE	3U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Sharing level; kernel only. */
 #define KERN_CPUPERF_SHARE_PACKAGE	4U
+#endif
 
 /*
  * The shape of a CPU's performance levels.  RANGE: every whole unit from
@@ -69,41 +78,65 @@
  * step values and every bound the framework writes is a step value.
  */
 #define KERN_CPUPERF_LEVELS_RANGE	1U
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Stepped levels; kernel only. */
 #define KERN_CPUPERF_LEVELS_STEPS	2U
+#endif
 
 /* The ways of measuring relative performance, as bits. */
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Relative performance source; kernel only. */
 #define KERN_CPUPERF_RELATIVE_FREQUENCY	0x1U	/* the highest rate the framework measured */
+#endif
 #define KERN_CPUPERF_RELATIVE_FEEDBACK	0x2U	/* the hardware feedback's performance */
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Relative performance source; kernel only. */
 #define KERN_CPUPERF_RELATIVE_PROVIDER	0x4U	/* the provider's own table */
+#endif
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Direct setting fields; kernel only. */
 /* Which fields of a direct setting are to change, as bits. */
 #define KERN_CPUPERF_SET_MINIMUM	0x1U
 #define KERN_CPUPERF_SET_MAXIMUM	0x2U
 #define KERN_CPUPERF_SET_DESIRED	0x4U
 #define KERN_CPUPERF_SET_PREFERENCE	0x8U
+#endif
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* CPU report flags; kernel only. */
 /* What a CPU's report says beyond its numbers, as bits. */
 #define KERN_CPUPERF_CPU_HAS_CONTROL	0x1U	/* a request can be written */
 #define KERN_CPUPERF_CPU_ESTIMATED_MHZ	0x2U	/* the MHz fields are estimates */
 #define KERN_CPUPERF_CPU_LIMITED	0x4U	/* the thermal ceiling cuts the maximum */
 #define KERN_CPUPERF_CPU_PLATFORM_LIMIT	0x8U	/* the platform holds the CPU below the request */
 #define KERN_CPUPERF_CPU_CUSTOM		0x10U	/* a root's direct setting is in force */
+#endif
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Domain report flags; kernel only. */
 /* What a domain's report says beyond its numbers, as bits. */
 #define KERN_CPUPERF_DOMAIN_CUSTOM	0x1U
 #define KERN_CPUPERF_DOMAIN_LIMITED	0x2U
 #define KERN_CPUPERF_DOMAIN_PENDING	0x4U	/* a member has not confirmed the request */
+#endif
 
 /* What a sample says beyond its numbers, as bits. */
 #define KERN_CPUPERF_SAMPLE_PLATFORM_LIMIT	0x1U
 #define KERN_CPUPERF_SAMPLE_CAPABILITIES	0x2U	/* the four anchors are fresh */
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Read flags; kernel only. */
 /* What a reader of a CPU asks for, as bits. */
 #define KERN_CPUPERF_READ_FRESH		0x1U	/* a delivered rate at most about a second old */
+#endif
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Provider change flags; kernel only. */
 /* What changed, as a provider reports it. */
 #define KERN_CPUPERF_CHANGED_CAPABILITIES	0x1U
 #define KERN_CPUPERF_CHANGED_RELATIVE		0x2U
+#endif
 
 /*
  * Where one CPU sits in the machine.
@@ -214,6 +247,8 @@ struct kern_cpuperf_cpu {
 	uint32_t flags;			/* KERN_CPUPERF_CPU_* */
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Domain reports and direct settings; kernel only. */
 /*
  * What the framework reports of one domain: its members, its levels, the
  * request its intent asks for before the thermal ceiling, and the ceiling.
@@ -241,6 +276,7 @@ struct kern_cpuperf_setting {
 	uint32_t desired;		/* 0 hands the choice back to the processor */
 	uint32_t preference;
 };
+#endif
 
 /*
  * The hardware's part, which one processor driver registers.
@@ -302,6 +338,8 @@ struct kern_cpuperf_provider_ops {
 	int (*idle_core)(kern_cpu_id_t cpu, struct kern_cpuperf_idle *idle);
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Framework setup; kernel only. */
 /*
  * Brings the framework up once every CPU takes notifications.
  *
@@ -309,6 +347,7 @@ struct kern_cpuperf_provider_ops {
  */
 void
 kern_cpuperf_init(void);
+#endif
 
 /*
  * Registers the one provider.
@@ -330,6 +369,8 @@ void
 kern_cpuperf_provider_changed(
 	uint32_t what);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Notification entry; kernel only. */
 /*
  * Runs the framework's part of a cross-CPU notification on this CPU.
  *
@@ -339,6 +380,7 @@ kern_cpuperf_provider_changed(
 void
 kern_cpuperf_notify(
 	kern_cpu_id_t cpu);
+#endif
 
 /*
  * Reports one CPU.
@@ -360,6 +402,8 @@ kern_cpuperf_cpu(
 	uint32_t flags,
 	struct kern_cpuperf_cpu *info);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Domain, generation, setting and idle calls; kernel only. */
 /*
  * Reports one domain.
  *
@@ -449,5 +493,6 @@ int
 kern_cpuperf_idle_package(
 	uint32_t package,
 	struct kern_cpuperf_idle *idle);
+#endif
 
 #endif

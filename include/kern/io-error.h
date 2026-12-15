@@ -24,8 +24,11 @@ struct io_error_snapshot {
 	int error;
 };
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Recording and observing failures; kernel only. */
 void io_error_record(struct io_error_state *state, int error);
 void io_error_snapshot(struct io_error_state *state, struct io_error_snapshot *snapshot);
 int io_error_observe(const struct io_error_snapshot *snapshot, volatile uint64_t *cursor);
+#endif
 
 #endif
