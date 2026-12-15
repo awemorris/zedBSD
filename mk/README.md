@@ -406,6 +406,8 @@ parentheses.
 | `check-arm64-vmunix.py` | Checks the arm64 kernel ELF and image (rpi4, rpi5) |
 | `check-dynamic-elf.py` | Rejects dynamic ELF features that `ld.so` cannot handle (used by external packages) |
 
+A rule that links or builds an output and then runs a check on it writes to `$@.tmp`, runs the checks on `$@.tmp`, and only then runs `mv -f $@.tmp $@`. A failed check therefore leaves no `$@` that the next make would take as up to date.
+
 **Cross environment and package helpers**
 
 | Tool | Contents |

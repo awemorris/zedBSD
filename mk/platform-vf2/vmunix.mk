@@ -115,11 +115,14 @@ VMUNIX_OBJS := \
 .PHONY: vmunix-platform
 vmunix-platform: $(BUILD)/vmunix
 
+# Written to $@.tmp and moved after the checks, so a failed check leaves
+# no $@ that the next make would take as up to date.
 $(BUILD)/vmunix: $(VMUNIX_OBJS) mk/platform-vf2/vmunix.ld
 	@echo "  LD      vmunix"
 	@mkdir -p $(dir $@)
-	@$(LD) -m elf64lriscv --gc-sections --no-relax -z max-page-size=4096 -T mk/platform-vf2/vmunix.ld -nostdlib $(VMUNIX_OBJS) -o $@
-	@test -z "$$($(NM) -u $@ | awk '$$1 == "U"')" || { $(NM) -u $@; exit 1; }
+	@$(LD) -m elf64lriscv --gc-sections --no-relax -z max-page-size=4096 -T mk/platform-vf2/vmunix.ld -nostdlib $(VMUNIX_OBJS) -o $@.tmp
+	@test -z "$$($(NM) -u $@.tmp | awk '$$1 == "U"')" || { $(NM) -u $@.tmp; exit 1; }
+	@mv -f $@.tmp $@
 
 # Build rule for C sources
 $(BUILD)/%.o: %.c

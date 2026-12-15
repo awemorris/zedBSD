@@ -115,10 +115,13 @@ $(VMUNIX_OBJS): | $(HEADERS_INSTALLED_STAMP)
 .PHONY: vmunix-platform
 vmunix-platform: $(BUILD)/vmunix $(BUILD)/vmunix.elf32
 
+# Written to $@.tmp and moved after the checks, so a failed check leaves
+# no $@ that the next make would take as up to date.
 $(BUILD)/vmunix: $(VMUNIX_OBJS) $(BUILD)/libc/libclang_rt.builtins.a mk/platform-macppc64/vmunix.ld
 	@echo "  LD      vmunix"
-	@$(LD) -m elf64ppc --gc-sections -z max-page-size=4096 -T mk/platform-$(PLATFORM)/vmunix.ld -nostdlib -Map $@.map $(VMUNIX_OBJS) $(BUILD)/libc/libclang_rt.builtins.a -o $@
-	@test -z "$$($(NM) -u $@ | awk '$$1 == "U"')" || { $(NM) -u $@; exit 1; }
+	@$(LD) -m elf64ppc --gc-sections -z max-page-size=4096 -T mk/platform-$(PLATFORM)/vmunix.ld -nostdlib -Map $@.map $(VMUNIX_OBJS) $(BUILD)/libc/libclang_rt.builtins.a -o $@.tmp
+	@test -z "$$($(NM) -u $@.tmp | awk '$$1 == "U"')" || { $(NM) -u $@.tmp; exit 1; }
+	@mv -f $@.tmp $@
 
 # Open Firmware is handed a 32-bit ELF container of the same image: the
 # segments and the entry are the kernel's, which starts in 32-bit mode.

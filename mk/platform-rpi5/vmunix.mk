@@ -134,18 +134,22 @@ VMUNIX_OBJS := \
 .PHONY: vmunix-platform
 vmunix-platform: $(BUILD)/vmunix
 
+# Written to $@.tmp and moved after the checks, so a failed check leaves
+# no $@ that the next make would take as up to date.
 $(BUILD)/kernel.elf: $(VMUNIX_OBJS) mk/platform-rpi5/vmunix.ld mk/tools/check-arm64-vmunix.py
 	@echo "  LD      kernel.elf"
 	@mkdir -p $(dir $@)
-	@$(LD) -m aarch64elf --gc-sections -z max-page-size=4096 -T mk/platform-rpi5/vmunix.ld -nostdlib -Map $@.map $(VMUNIX_OBJS) -o $@
-	@test -z "$$($(NM) -u $@ | awk '$$1 == "U"')" || { $(NM) -u $@; exit 1; }
-	@$(PYTHON) mk/tools/check-arm64-vmunix.py --elf $@
+	@$(LD) -m aarch64elf --gc-sections -z max-page-size=4096 -T mk/platform-rpi5/vmunix.ld -nostdlib -Map $@.map $(VMUNIX_OBJS) -o $@.tmp
+	@test -z "$$($(NM) -u $@.tmp | awk '$$1 == "U"')" || { $(NM) -u $@.tmp; exit 1; }
+	@$(PYTHON) mk/tools/check-arm64-vmunix.py --elf $@.tmp
+	@mv -f $@.tmp $@
 
 $(BUILD)/vmunix: $(BUILD)/kernel.elf mk/tools/check-arm64-vmunix.py
 	@echo "  OBJCOPY kernel.elf vmunix"
 	@mkdir -p $(dir $@)
-	@$(OBJCOPY) -O binary $< $@
-	@$(PYTHON) mk/tools/check-arm64-vmunix.py --elf $< --image $@
+	@$(OBJCOPY) -O binary $< $@.tmp
+	@$(PYTHON) mk/tools/check-arm64-vmunix.py --elf $< --image $@.tmp
+	@mv -f $@.tmp $@
 
 $(BUILD)/%.o: %.c
 	@echo "  CC      $<"

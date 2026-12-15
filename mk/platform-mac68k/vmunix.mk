@@ -89,10 +89,13 @@ VMUNIX_OBJS := \
 vmunix-platform: $(BUILD)/vmunix
 
 # The kernel is an ELF the loader places at its physical addresses.
+# Written to $@.tmp and moved after the checks, so a failed check leaves
+# no $@ that the next make would take as up to date.
 $(BUILD)/vmunix: $(VMUNIX_OBJS) mk/platform-$(PLATFORM)/vmunix.ld
 	@echo "  LD      vmunix"
-	@$(LD) --gc-sections -z max-page-size=4096 -z noexecstack -T mk/platform-$(PLATFORM)/vmunix.ld -nostdlib -Map $@.map $(VMUNIX_OBJS) $(MAC68K_LIBGCC) -o $@
-	@test -z "$$($(NM) -u $@ | awk '$$1 == "U"')" || { $(NM) -u $@; exit 1; }
+	@$(LD) --gc-sections -z max-page-size=4096 -z noexecstack -T mk/platform-$(PLATFORM)/vmunix.ld -nostdlib -Map $@.map $(VMUNIX_OBJS) $(MAC68K_LIBGCC) -o $@.tmp
+	@test -z "$$($(NM) -u $@.tmp | awk '$$1 == "U"')" || { $(NM) -u $@.tmp; exit 1; }
+	@mv -f $@.tmp $@
 
 $(BUILD)/%.o: %.c
 	@echo "  CC      $<"
