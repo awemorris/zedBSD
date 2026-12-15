@@ -88,6 +88,16 @@ struct tmpfs_node {
 	size_t symlink_length;
 
 	/*
+	 * How many directory entries name this node, hard links included.
+	 *
+	 * The first name is paid for by the node's own quota charge; each
+	 * further name is charged on its own.  The mount's namespace_lock
+	 * protects it.  Unlike i_linkcount, which the generic layer also
+	 * changes, it is changed only here, together with the entry list.
+	 */
+	size_t names;
+
+	/*
 	 * A regular file's data pages, under inode->i_lock.  The zeroed node of
 	 * tmpfs_slab_alloc() is an empty index; pages.count is what stat reports.
 	 */
@@ -1030,6 +1040,7 @@ publish_new(
 	/* The namespace holds its own reference to the inode. */
 	inode_namespace_ref(inode);
 	tmpfs_dir_append(&parent->dir, entry);
+	tmpfs_node(inode)->names = 1;
 	if (inode->i_type == INODE_DIR)
 		directory->i_linkcount++;
 
@@ -1296,6 +1307,7 @@ tmpfs_link(
 	struct kern_pmem run;
 	struct kern_pmem old;
 	size_t buckets;
+	int error;
 
 	/* Rejects a directory target with EPERM and anything else unusable with EINVAL. */
 	parent = tmpfs_node(directory);
@@ -1309,10 +1321,17 @@ tmpfs_link(
 		return EINVAL;
 	}
 
+	/* Pays for the additional name before anything is allocated for it. */
+	error = charge_node(parent->state);
+	if (error != 0)
+		return error;
+
 	/* Links the entry unless the name is taken. */
 	entry = allocate_entry(component, target);
-	if (entry == NULL)
+	if (entry == NULL) {
+		uncharge_node(parent->state);
 		return ENOMEM;
+	}
 
 	/* Takes the hash table the directory is about to need, outside the lock. */
 	buckets = prepare_table(parent, &run);
@@ -1323,12 +1342,14 @@ tmpfs_link(
 		mutex_unlock(&parent->state->namespace_lock);
 		free_entry(entry);
 		tmpfs_dir_table_release(&run);
+		uncharge_node(parent->state);
 		return EEXIST;
 	}
 
 	entry->cookie = parent->state->next_cookie++;
 	inode_namespace_ref(target);
 	tmpfs_dir_append(&parent->dir, entry);
+	tmpfs_node(target)->names++;
 
 	/* inode_link() publishes the successful link-count increment. */
 
@@ -1358,6 +1379,7 @@ detach_entry(
 	struct tmpfs_dirent *entry;
 	struct tmpfs_node *child;
 	struct kern_pmem old;
+	int release_unit;
 
 	/* Rejects a directory outside tmpfs. */
 	parent = tmpfs_node(directory);
@@ -1391,6 +1413,13 @@ detach_entry(
 
 	/* Unlinks the entry and drops the link counts it held. */
 	tmpfs_dir_remove(&parent->dir, entry);
+
+	/* A name that was not the last one gives back what it was charged. */
+	release_unit = 0;
+	child->names--;
+	if (child->names != 0)
+		release_unit = 1;
+
 	if (entry->inode->i_linkcount != 0)
 		entry->inode->i_linkcount--;
 	if (directory_only) {
@@ -1411,8 +1440,10 @@ detach_entry(
 
 	mutex_unlock(&parent->state->namespace_lock);
 
-	/* Gives back the table, drops the namespace reference and frees the entry. */
+	/* Gives back the table, the name's charge, the namespace reference and the entry. */
 	tmpfs_dir_table_release(&old);
+	if (release_unit)
+		uncharge_node(parent->state);
 	inode_namespace_release(entry->inode);
 	free_entry(entry);
 
@@ -1473,8 +1504,10 @@ tmpfs_rename(
 	struct kern_pmem old;
 	struct kern_pmem emptied;
 	size_t buckets;
+	int release_unit;
 	int error;
 
+	release_unit = 0;
 	old_parent = tmpfs_node(old_directory);
 	new_parent = tmpfs_node(new_directory);
 	replaced = NULL;
@@ -1539,6 +1572,12 @@ tmpfs_rename(
 		}
 
 		tmpfs_dir_remove(&new_parent->dir, replaced);
+
+		/* A replaced name that was not the last one gives back what it was charged. */
+		target->names--;
+		if (target->names != 0)
+			release_unit = 1;
+
 		if (replaced->inode->i_linkcount != 0)
 			replaced->inode->i_linkcount--;
 		if (replaced->inode->i_type == INODE_DIR &&
@@ -1586,6 +1625,8 @@ tmpfs_rename(
 	/* Gives back the tables that were not used, and drops the replaced target, outside the lock. */
 	tmpfs_dir_table_release(&old);
 	tmpfs_dir_table_release(&emptied);
+	if (release_unit)
+		uncharge_node(old_parent->state);
 	if (replaced != NULL) {
 		inode_namespace_release(replaced->inode);
 		free_entry(replaced);
@@ -1988,6 +2029,7 @@ tmpfs_retire_namespace(
 	struct tmpfs_node *node;
 	struct tmpfs_dirent *entry;
 	struct tmpfs_dirent *next;
+	struct tmpfs_node *child;
 	struct kern_pmem table;
 
 	/* The admitted DYING mount has no external users or namespace mutations. */
@@ -2001,6 +2043,13 @@ tmpfs_retire_namespace(
 	/* Cache owners keep linked nodes alive until the subsequent inode purge. */
 	while (entry != NULL) {
 		next = entry->next;
+
+		/* A name that is not the node's last gives back what it was charged, before the release can free the node. */
+		child = tmpfs_node(entry->inode);
+		child->names--;
+		if (child->names != 0)
+			uncharge_node(node->state);
+
 		inode_namespace_release(entry->inode);
 		free_entry(entry);
 		entry = next;

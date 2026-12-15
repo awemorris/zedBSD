@@ -34,8 +34,11 @@ A new mount of the same type may be made anywhere.
 Each mount has two limits.
 One is the number of bytes of file data: half of the physical memory of the
 machine, but at least 32 MiB.
-The other is the number of nodes (files, directories and links), which all
-tmpfs mounts share: the kernel memory that one node costs is counted against an
+The other is the number of nodes, which all
+tmpfs mounts share.
+A file or a directory is one node, and every name of a file after its first,
+that is every additional hard link, is one more.
+The kernel memory that one node costs is counted against an
 eighth of the physical memory of the machine, and the limit is never below 1024.
 A kernel for a 32-bit machine allows at most 16384.
 Once either limit is reached, creating a file or writing past the limit fails with
