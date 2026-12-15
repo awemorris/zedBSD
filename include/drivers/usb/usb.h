@@ -480,6 +480,20 @@ drv_usb_hcd_complete(
 	size_t actual);
 
 /*
+ * Completes a transfer whose error stopped its endpoint in the host
+ * controller.  The endpoint takes no transfer until
+ * drv_usb_endpoint_clear_halt resets it, so the core latches a bulk or
+ * interrupt endpoint as halted before it publishes the end, and the next
+ * submit is refused with EPIPE as after a STALL.
+ */
+void
+drv_usb_hcd_complete_halted(
+	struct drv_usb_hcd *hcd,
+	struct drv_usb_urb *urb,
+	enum drv_usb_urb_status status,
+	size_t actual);
+
+/*
  * Hubs below the root.
  *
  * A hub class driver reads its hub's ports through these operations, in
@@ -917,9 +931,10 @@ drv_usb_endpoint_queue_depth(
 /*
  * Clears a bulk or interrupt endpoint's halt on the device and the host
  * controller, with its transfers drained.  An endpoint the core has not
- * latched halted (no STALL seen) is left as it is and 0 is reported, so
- * that the device's data toggle or sequence number and the controller's
- * stay in step.
+ * latched halted (neither a STALL nor a transfer error the host controller
+ * stopped the endpoint on, reported by drv_usb_hcd_complete_halted, was
+ * seen) is left as it is and 0 is reported, so that the device's data
+ * toggle or sequence number and the controller's stay in step.
  */
 int
 drv_usb_endpoint_clear_halt(
