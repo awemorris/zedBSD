@@ -1,0 +1,89 @@
+.TH EX 1
+.SH NAME
+ex \- line\-oriented text editor
+.SH SYNOPSIS
+\fBex\fR [\fB\-rRsv\fR] [\fB\-c\fR \fIcommand\fR] [\fB\-w\fR \fIsize\fR] [\fB+\fR\fIcommand\fR | \fB+\fR] [\fIfile\fR ...]
+.SH DESCRIPTION
+Edit text a line at a time. Commands are read from the standard input, one per line, and the lines of the text are shown on the standard output. The first \fIfile\fR is read into the buffer; the others are reached by \fBnext\fR. When no file is given, or the file does not exist, the buffer is empty. After a file is read, the current line is its last line. The \fBvi\fR program runs the same code; \fBQ\fR in \fBvi\fR enters this mode, and \fBvisual\fR returns.
+.PP
+Without \fB\-s\fR a prompt, a colon, is written when the input is a terminal. Anything but an empty line is a command; an empty line shows the next line.
+.SH OPTIONS
+.TP
+\fB\-c\fR \fIcommand\fR
+Run \fIcommand\fR after the first file is read. A word \fB+\fR\fIcommand\fR before the files does the same, and a lone \fB+\fR goes to the last line.
+.TP
+\fB\-r\fR
+Accepted for compatibility with \fBvi\fR.
+.TP
+\fB\-R\fR
+Read only: \fBwrite\fR refuses unless it has a \fB!\fR.
+.TP
+\fB\-s\fR
+Silent: no prompt, no informational messages and no automatic printing, for use in scripts. The first command that fails ends the session with status 1, and the end of the input with unwritten changes leaves a recovery file, \fI.vi\-recover.NAME.PID\fR, in the home directory and also fails.
+.TP
+\fB\-v\fR
+Start in the visual mode, as \fBvi\fR does.
+.TP
+\fB\-w\fR \fIsize\fR
+Set the \fBwindow\fR option, the number of lines \fBz\fR shows.
+.PP
+When standard input is not a terminal the session is silent.
+.SH ADDRESSES
+A line is named by a number, \fB.\fR (the current line), \fB$\fR (the last line), \fB\(aq\fR\fIx\fR (a line marked by \fBmark\fR or \fBk\fR), \fB\(aq\(aq\fR (the line before the last jump), \fB/\fR\fIre\fR\fB/\fR or \fB?\fR\fIre\fR\fB?\fR (the next or previous line that matches, wrapping when the \fBwrapscan\fR option is set), and a sum or difference with \fB+\fR, \fB\-\fR or \fB^\fR. \fB%\fR is \fB1,$\fR. A comma separates two addresses; with a semicolon the first becomes the current line before the second is read. Address 0 is allowed where a command says so, as \fB0r\fR.
+.SH COMMANDS
+Each command may be shortened to the first letter or letters shown here.
+.TP
+\fBappend\fR, \fBinsert\fR, \fBchange\fR
+Add lines typed after the command, up to a line that holds only a dot.
+.TP
+\fBdelete\fR, \fByank\fR, \fBput\fR
+With a named buffer, \fBd a\fR, a lowercase letter replaces the buffer and an uppercase letter appends to it. \fBput!\fR puts before the line.
+.TP
+\fBcopy\fR (\fBt\fR), \fBmove\fR, \fBjoin\fR
+\fBjoin\fR puts one space between lines, none after a space or before a \fB)\fR, and \fBj!\fR puts none.
+.TP
+\fBprint\fR, \fBlist\fR, \fBnumber\fR (\fB#\fR), \fBz\fR, \fB=\fR
+Show lines. \fBlist\fR shows the end of each line as \fB$\fR and tabs as \fB^I\fR.
+.TP
+\fBsubstitute\fR (\fBs\fR), \fB&\fR, \fB~\fR
+Replace text. The flags are \fBg\fR, \fBc\fR (ask for each), \fBp\fR, \fBl\fR, \fB#\fR and \fBr\fR. In the replacement \fB&\fR is the match, \fB~\fR the last replacement, \fB\\1\fR to \fB\\9\fR the groups, and \fB\\u\fR, \fB\\l\fR, \fB\\U\fR, \fB\\L\fR and \fB\\E\fR change case.
+.TP
+\fBglobal\fR (\fBg\fR), \fBv\fR
+Run commands on the lines that do (or, for \fBg!\fR and \fBv\fR, do not) match. All changes of one \fBg\fR form one change for \fBundo\fR.
+.TP
+\fBundo\fR
+Take back the last change; another \fBundo\fR makes it again.
+.TP
+\fBwrite\fR, \fBwq\fR, \fBxit\fR, \fBquit\fR
+\fBw >>\fR appends; \fBw !\fR\fIcommand\fR feeds the lines to a command. \fBq\fR refuses when changes are unwritten or more files are waiting; \fB!\fR forces.
+.TP
+\fBedit\fR, \fBread\fR, \fBfile\fR, \fBnext\fR, \fBargs\fR, \fBrewind\fR, \fBvisual\fR
+Handle files. \fB%\fR is the current file name and \fB#\fR the alternate file name in a file name or a shell command. \fBr !\fR\fIcommand\fR reads the output of a command.
+.TP
+\fB!\fR, \fB<\fR, \fB>\fR
+Run a shell command (\fB!!\fR repeats the last one); with an address it filters the lines through the command. \fB<\fR and \fB>\fR shift lines by the \fBshiftwidth\fR option; more than one of them shifts more.
+.PP
+The commands \fBabbreviate\fR, \fBcd\fR, \fBmap\fR, \fBopen\fR, \fBpreserve\fR, \fBrecover\fR, \fBset\fR, \fBshell\fR, \fBsource\fR, \fBstop\fR, \fBsuspend\fR, \fBtag\fR, \fBunabbreviate\fR, \fBunmap\fR, \fBversion\fR, \fB*\fR and \fB@\fR are known but not carried out yet; they report that the command is not implemented. The options \fBautoindent\fR, \fBautowrite\fR, \fBedcompatible\fR, \fBerrorbells\fR and \fBnumber\fR are kept as values only; no command reads them yet, and no command sets any option yet.
+.SH ENVIRONMENT
+.TP
+SHELL
+The shell that runs \fB!\fR commands; \fI/bin/sh\fR when unset.
+.TP
+HOME
+Where a recovery file goes.
+.TP
+TMPDIR
+Where the temporary files of a filter go.
+.SH EXIT STATUS
+0 after a quit, 1 when the session was cut short or a command failed in a silent session, 2 for a bad option.
+.SH EXAMPLES
+Replace text in a file from a script:
+.RS
+.EX
+printf '%s\\n' '%s/old/new/g' wq | ex \-s file
+.EE
+.RE
+.SH SEE ALSO
+.BR vi (1),
+.BR ed (1),
+.BR sed (1)
