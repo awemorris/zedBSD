@@ -29,18 +29,28 @@
 #include "regs.h"
 #include <kern/device-io.h>
 #include <kern/kcrt.h>
+#include <kern/clock.h>
 #include <kern/klog.h>
+#include <kern/kmem.h>
+#include <kern/sched.h>
 
 #include <uapi/errno.h>
 
 /* The alignment of every range the driver binds. */
 #define XE_GGTT_ALIGNMENT		((uint64_t)XE_PAGE_BYTES)
 
+/* How long a park waits for the invalidations that began before it, and how long it naps between looks. */
+#define XE_GGTT_PARK_WAIT_MS		2000U
+#define XE_GGTT_PARK_NAP_US		1000U
+
 static void xe_ggtt_find_planes(struct xe_device *device);
 static int xe_ggtt_keep_plane(struct xe_device *device, const struct xe_firmware_plane *plane);
 static uint64_t xe_ggtt_read_entry(const struct xe_memory *memory, uint64_t ggtt_address);
 static void xe_ggtt_write_entry(struct xe_device *device, uint64_t ggtt_address, uint64_t entry);
 static void xe_ggtt_scratch_range(struct xe_device *device, uint64_t first, uint64_t end);
+static void xe_ggtt_scratch_holes(struct xe_device *device);
+static int xe_ggtt_keep_run(struct xe_device *device, uint64_t ggtt_address, uint64_t address, uint64_t bytes, unsigned pat_index);
+static void xe_ggtt_finish_invalidate(struct xe_device *device);
 
 /*
  * Maps the GGTT, keeps what the firmware's planes read, and points every
@@ -57,8 +67,6 @@ drv_xe_ggtt_init(
 {
 	struct xe_memory *memory;
 	uint64_t managed_first;
-	uint64_t hole_first;
-	uint64_t hole_end;
 	unsigned index;
 	int error;
 
@@ -105,17 +113,7 @@ drv_xe_ggtt_init(
 	/* Points every hole of the managed part at the scratch page, around what the firmware keeps. */
 	mutex_lock(&memory->ggtt_lock);
 
-	hole_first = managed_first;
-	for (;;) {
-		/* The walk ends when no hole is left above the last one. */
-		error = drv_xe_range_next_hole(&memory->ggtt, hole_first, &hole_first, &hole_end);
-		if (error != 0)
-			break;
-
-		/* Scratches the hole and goes on above it. */
-		xe_ggtt_scratch_range(device, hole_first, hole_end);
-		hole_first = hole_end;
-	}
+	xe_ggtt_scratch_holes(device);
 
 	memory->ready = 1U;
 
@@ -137,13 +135,14 @@ drv_xe_ggtt_init(
  * Unmaps the GGTT table.
  *
  * The entries keep what they hold; the scratch page they name is kept as
- * well (memory.h).
+ * well (memory.h).  The records of what they map are given back.
  */
 void
 drv_xe_ggtt_fini(
 	struct xe_device *device)
 {
 	struct xe_memory *memory;
+	struct xe_ggtt_binding *binding;
 
 	memory = &device->memory;
 
@@ -153,6 +152,13 @@ drv_xe_ggtt_fini(
 
 	/* No later bind may use the table. */
 	memory->ready = 0U;
+
+	/* Gives the records back; nothing binds any more. */
+	while (memory->ggtt_bindings != NULL) {
+		binding = memory->ggtt_bindings;
+		memory->ggtt_bindings = binding->next;
+		kern_free(binding);
+	}
 
 	/* Gives the mapping back. */
 	drv_pci_device_unmap_bar(device->pci, &memory->ggtt_table);
@@ -196,9 +202,11 @@ drv_xe_ggtt_bind_aligned(
 	uint64_t *ggtt_address)
 {
 	struct xe_memory *memory;
+	struct xe_ggtt_binding *record;
 	uint64_t first;
 	uint64_t offset;
 	uint64_t entry;
+	unsigned wrote;
 	int error;
 
 	memory = &device->memory;
@@ -219,12 +227,18 @@ drv_xe_ggtt_bind_aligned(
 	if (error != 0)
 		return error;
 
+	/* The record of what the run maps, made before the lock is taken so that a failure binds nothing. */
+	record = kern_calloc(1U, sizeof(*record));
+	if (record == NULL)
+		return ENOMEM;
+
 	/* Finds a range and writes the run's entries into it. */
 	mutex_lock(&memory->ggtt_lock);
 
 	/* Nothing is bound before the start has cleared the GGTT. */
 	if (memory->ready == 0U) {
 		mutex_unlock(&memory->ggtt_lock);
+		kern_free(record);
 		return ENODEV;
 	}
 
@@ -232,21 +246,39 @@ drv_xe_ggtt_bind_aligned(
 	error = drv_xe_range_allocate(&memory->ggtt, bytes, alignment, XE_RANGE_OBJECT, &first);
 	if (error != 0) {
 		mutex_unlock(&memory->ggtt_lock);
+		kern_free(record);
 
 		kern_logf("xe: GGTT: no room for %llu bytes: %d\n", (unsigned long long)bytes, error);
 		return error;
 	}
 
-	/* Writes each page's entry; the checks above make every encoding succeed. */
-	for (offset = 0U; offset < bytes; offset += XE_PAGE_BYTES) {
-		(void)drv_xe_ggtt_entry(bus_address + offset, pat_index, 0U, &entry);
-		xe_ggtt_write_entry(device, first + offset, entry);
+	/* Keeps what the run maps, for the entries to be written again after a sleep. */
+	record->ggtt_address = first;
+	record->address = bus_address;
+	record->bytes = bytes;
+	record->pat_index = pat_index;
+	record->device_memory = 0U;
+	record->next = memory->ggtt_bindings;
+	memory->ggtt_bindings = record;
+
+	/* Writes each page's entry; the checks above make every encoding succeed.  A parked table is written by the restore instead. */
+	wrote = 0U;
+	if (memory->ggtt_shadow == 0U) {
+		for (offset = 0U; offset < bytes; offset += XE_PAGE_BYTES) {
+			(void)drv_xe_ggtt_entry(bus_address + offset, pat_index, 0U, &entry);
+			xe_ggtt_write_entry(device, first + offset, entry);
+		}
+
+		/* A park waits for the invalidation this bind is about to make. */
+		memory->ggtt_invalidating++;
+		wrote = 1U;
 	}
 
 	mutex_unlock(&memory->ggtt_lock);
 
 	/* Makes both GTs see the new entries rather than the scratch page's. */
-	drv_xe_ggtt_invalidate(device);
+	if (wrote != 0U)
+		xe_ggtt_finish_invalidate(device);
 
 	/* Succeeded: the run is reachable at its GGTT address. */
 	*ggtt_address = first;
@@ -263,11 +295,18 @@ drv_xe_ggtt_unbind(
 	uint64_t ggtt_address)
 {
 	struct xe_memory *memory;
+	struct xe_ggtt_binding *record;
+	struct xe_ggtt_binding *previous;
+	struct xe_ggtt_binding *next;
+	struct xe_ggtt_binding *removed;
 	uint64_t end;
+	unsigned wrote;
 	unsigned index;
 	int error;
 
 	memory = &device->memory;
+	removed = NULL;
+	wrote = 0U;
 
 	/* Finds the run's range, scratches its entries and forgets it. */
 	mutex_lock(&memory->ggtt_lock);
@@ -284,21 +323,60 @@ drv_xe_ggtt_unbind(
 			break;
 		}
 
-		/* Points the range back at the scratch page, then frees it. */
+		/* Points the range back at the scratch page, then frees it; a parked table is written by the restore. */
 		end = memory->ggtt.ranges[index].end;
-		xe_ggtt_scratch_range(device, ggtt_address, end);
+		if (memory->ggtt_shadow == 0U)
+			xe_ggtt_scratch_range(device, ggtt_address, end);
+
 		error = drv_xe_range_release(&memory->ggtt, ggtt_address);
+		if (error != 0)
+			break;
+
+		/* Takes the records of the range's runs out of the list; they are given back once the lock is let go. */
+		previous = NULL;
+		record = memory->ggtt_bindings;
+		while (record != NULL) {
+			next = record->next;
+			if (record->ggtt_address >= ggtt_address && record->ggtt_address < end) {
+				if (previous == NULL)
+					memory->ggtt_bindings = next;
+				else
+					previous->next = next;
+
+				record->next = removed;
+				removed = record;
+			} else {
+				previous = record;
+			}
+
+			record = next;
+		}
+
+		/* A park waits for the invalidation of the entries just written. */
+		if (memory->ggtt_shadow == 0U) {
+			memory->ggtt_invalidating++;
+			wrote = 1U;
+		}
+
 		break;
 	}
 
 	mutex_unlock(&memory->ggtt_lock);
+
+	/* Gives the records back. */
+	while (removed != NULL) {
+		record = removed;
+		removed = record->next;
+		kern_free(record);
+	}
 
 	/* An address that is not a bound object's changes nothing. */
 	if (error != 0)
 		return error;
 
 	/* Makes both GTs drop the old translations. */
-	drv_xe_ggtt_invalidate(device);
+	if (wrote != 0U)
+		xe_ggtt_finish_invalidate(device);
 
 	/* Succeeded: the range is free again. */
 	return 0;
@@ -421,6 +499,11 @@ xe_ggtt_keep_plane(
 	uint64_t page;
 	uint64_t run_first;
 	uint64_t run_bytes;
+	uint64_t record_first;
+	uint64_t record_address;
+	uint64_t record_bytes;
+	unsigned record_pat;
+	unsigned pat_index;
 	int error;
 
 	memory = &device->memory;
@@ -448,6 +531,10 @@ xe_ggtt_keep_plane(
 	/* Keeps each run of stolen pages the plane's entries name, as one range per run. */
 	run_first = 0U;
 	run_bytes = 0U;
+	record_first = 0U;
+	record_address = 0U;
+	record_bytes = 0U;
+	record_pat = 0U;
 	for (address = plane->ggtt_address;
 	     address < plane->ggtt_address + plane->bytes;
 	     address += XE_PAGE_BYTES) {
@@ -460,6 +547,34 @@ xe_ggtt_keep_plane(
 		page = entry & XE_GGTT_ADDRESS_MASK;
 		if (page < XE_STOLEN_DATA_OFFSET)
 			continue;
+
+		/* Keeps the entry as the firmware wrote it (the address it names and its attribute index), in runs of one kind. */
+		pat_index = 0U;
+		if ((entry & XE_GGTT_PAT_BIT0) != 0U)
+			pat_index |= 1U;
+		if ((entry & XE_GGTT_PAT_BIT1) != 0U)
+			pat_index |= 2U;
+
+		if (record_bytes != 0U &&
+		    address == record_first + record_bytes &&
+		    page == record_address + record_bytes &&
+		    pat_index == record_pat) {
+			/* A page that continues the record's run grows it. */
+			record_bytes += XE_PAGE_BYTES;
+		} else {
+			/* Any other page ends the record before it and starts a new one. */
+			if (record_bytes != 0U) {
+				error = xe_ggtt_keep_run(device, record_first, record_address, record_bytes, record_pat);
+				if (error != 0)
+					return error;
+			}
+
+			record_first = address;
+			record_address = page;
+			record_bytes = XE_PAGE_BYTES;
+			record_pat = pat_index;
+		}
+
 		page -= XE_STOLEN_DATA_OFFSET;
 
 		/* A page that continues the run grows it. */
@@ -482,6 +597,13 @@ xe_ggtt_keep_plane(
 	/* Keeps the last run. */
 	if (run_bytes != 0U) {
 		error = drv_xe_stolen_reserve(device, run_first, run_bytes);
+		if (error != 0)
+			return error;
+	}
+
+	/* Keeps the last record. */
+	if (record_bytes != 0U) {
+		error = xe_ggtt_keep_run(device, record_first, record_address, record_bytes, record_pat);
 		if (error != 0)
 			return error;
 	}
@@ -560,27 +682,204 @@ xe_ggtt_scratch_range(
 }
 
 /*
+ * Points every hole of the managed part at the scratch page; the caller
+ * holds the GGTT lock.
+ */
+static void
+xe_ggtt_scratch_holes(
+	struct xe_device *device)
+{
+	struct xe_memory *memory;
+	uint64_t hole_first;
+	uint64_t hole_end;
+	int error;
+
+	memory = &device->memory;
+
+	hole_first = memory->ggtt.first;
+	for (;;) {
+		/* The walk ends when no hole is left above the last one. */
+		error = drv_xe_range_next_hole(&memory->ggtt, hole_first, &hole_first, &hole_end);
+		if (error != 0)
+			break;
+
+		/* Scratches the hole and goes on above it. */
+		xe_ggtt_scratch_range(device, hole_first, hole_end);
+		hole_first = hole_end;
+	}
+}
+
+/*
+ * Keeps one run of the entries the firmware wrote: what the restore writes
+ * back for them.  Only the start calls it, before anything else binds, so
+ * the GGTT lock is not taken.
+ */
+static int
+xe_ggtt_keep_run(
+	struct xe_device *device,
+	uint64_t ggtt_address,
+	uint64_t address,
+	uint64_t bytes,
+	unsigned pat_index)
+{
+	struct xe_memory *memory;
+	struct xe_ggtt_binding *record;
+
+	memory = &device->memory;
+
+	/* The record of a run of stolen pages, named as the entries name them. */
+	record = kern_calloc(1U, sizeof(*record));
+	if (record == NULL)
+		return ENOMEM;
+
+	record->ggtt_address = ggtt_address;
+	record->address = address;
+	record->bytes = bytes;
+	record->pat_index = pat_index;
+	record->device_memory = 1U;
+	record->next = memory->ggtt_bindings;
+	memory->ggtt_bindings = record;
+
+	/* Succeeded: the run is kept. */
+	return 0;
+}
+
+/*
+ * Makes both GTs drop their translations of the entries a bind or an
+ * unbind wrote, with the GGTT lock let go (the invalidation takes the GuC's
+ * submission lock), then lets a park know that this one is over.  The
+ * caller raised ggtt_invalidating under the lock.
+ */
+static void
+xe_ggtt_finish_invalidate(
+	struct xe_device *device)
+{
+	struct xe_memory *memory;
+
+	memory = &device->memory;
+
+	drv_xe_ggtt_invalidate(device);
+
+	mutex_lock(&memory->ggtt_lock);
+
+	memory->ggtt_invalidating--;
+
+	mutex_unlock(&memory->ggtt_lock);
+}
+
+/*
  * ==== The sleep ====
  */
 
-/* Stops the GGTT's table from being written before a sleep. */
+/*
+ * Stops the GGTT's table from being written before a sleep: from here on a
+ * bind or an unbind changes the ranges and the records only.  Waits, with
+ * the lock let go, for the invalidations that began before; they are
+ * outside the lock, so a sleep started now would find a table half written.
+ */
 int
 drv_xe_ggtt_park(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_memory *memory;
+	uint64_t deadline;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	memory = &device->memory;
+
+	/* A table that was never mapped has nothing to stop. */
+	if (memory->ggtt_mapped == 0U)
+		return 0;
+
+	deadline = sched_ticks() + kern_ms_to_ticks(XE_GGTT_PARK_WAIT_MS);
+
+	/* From here on no entry is written. */
+	mutex_lock(&memory->ggtt_lock);
+
+	memory->ggtt_shadow = 1U;
+
+	/* Waits for the invalidations that are already making their GTs drop translations. */
+	error = 0;
+	while (memory->ggtt_invalidating != 0U) {
+		if (sched_ticks() >= deadline) {
+			error = EBUSY;
+			break;
+		}
+
+		mutex_unlock(&memory->ggtt_lock);
+		kern_usleep_range(XE_GGTT_PARK_NAP_US, XE_GGTT_PARK_NAP_US * 2U);
+		mutex_lock(&memory->ggtt_lock);
+	}
+
+	mutex_unlock(&memory->ggtt_lock);
+
+	/* The shadow stays on: the caller's undo writes the table back and clears it. */
+	if (error != 0) {
+		kern_logf("xe: GGTT: an invalidation did not end within %u ms\n", XE_GGTT_PARK_WAIT_MS);
+		return error;
+	}
+
+	/* Succeeded: the table is not written until the restore. */
+	return 0;
 }
 
-/* Writes the whole GGTT table back from the records. */
+/*
+ * Writes the whole GGTT table back from the records: every entry the
+ * driver manages that no record names points at the scratch page, every
+ * recorded run is written as it was bound.  The shadow is cleared in the
+ * same hold of the lock as the writes, so a bind after it writes its own
+ * entries.
+ */
 int
 drv_xe_ggtt_restore(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_memory *memory;
+	const struct xe_ggtt_binding *record;
+	uint64_t offset;
+	uint64_t entry;
+	unsigned index;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	memory = &device->memory;
+
+	/* A table that was never mapped has nothing to write. */
+	if (memory->ggtt_mapped == 0U)
+		return 0;
+
+	mutex_lock(&memory->ggtt_lock);
+
+	if (memory->ready != 0U) {
+		/* Points the holes, and the firmware's ranges (the records write over their runs), at the scratch page. */
+		xe_ggtt_scratch_holes(device);
+		for (index = 0U; index < memory->ggtt.count; index++) {
+			if (memory->ggtt.ranges[index].kind != XE_RANGE_FIRMWARE)
+				continue;
+
+			xe_ggtt_scratch_range(device, memory->ggtt.ranges[index].first, memory->ggtt.ranges[index].end);
+		}
+
+		/* Writes every recorded run, page after page. */
+		for (record = memory->ggtt_bindings; record != NULL; record = record->next) {
+			for (offset = 0U; offset < record->bytes; offset += XE_PAGE_BYTES) {
+				error = drv_xe_ggtt_entry(record->address + offset, record->pat_index, record->device_memory, &entry);
+				if (error != 0)
+					entry = memory->scratch_entry;
+
+				xe_ggtt_write_entry(device, record->ggtt_address + offset, entry);
+			}
+		}
+	}
+
+	/* From here on a bind writes its own entries; the invalidation below is one a park waits for. */
+	memory->ggtt_shadow = 0U;
+	memory->ggtt_invalidating++;
+
+	mutex_unlock(&memory->ggtt_lock);
+
+	/* Makes both GTs drop what they cached of the table before the sleep. */
+	xe_ggtt_finish_invalidate(device);
+
+	/* Succeeded: the table is as it was bound. */
+	return 0;
 }

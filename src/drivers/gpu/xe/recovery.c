@@ -458,8 +458,8 @@ xe_recovery_thread(
 	for (;;) {
 		enabled = spin_lock_irqsave(&recovery->request_lock);
 
-		/* Sleeps until a reset is asked for or the recovery stops. */
-		while (recovery->requested == 0U && recovery->stop == 0U) {
+		/* Sleeps until a reset is asked for and none is held back, or the recovery stops. */
+		while ((recovery->requested == 0U || recovery->holds != 0U) && recovery->stop == 0U) {
 			observed = waitq_sequence(&recovery->queue);
 			(void)waitq_sleep(&recovery->queue, &recovery->request_lock, observed, 0U, 0U);
 		}
@@ -478,6 +478,9 @@ xe_recovery_thread(
 		recovery->requested &= ~(1U << index);
 		reason = recovery->reason[index];
 
+		/* A hold waits for this reset from here on, though it has not taken the lock yet. */
+		recovery->busy = 1U;
+
 		spin_unlock_irqrestore(&recovery->request_lock, enabled);
 
 		/* Resets the GT, one reset of the device at a time. */
@@ -486,6 +489,14 @@ xe_recovery_thread(
 		(void)xe_recovery_reset_gt(&device->gts[index], reason, 1U);
 
 		mutex_unlock(&recovery->lock);
+
+		/* Tells a hold that waits that the reset is through. */
+		enabled = spin_lock_irqsave(&recovery->request_lock);
+
+		recovery->busy = 0U;
+		waitq_wake_all(&recovery->queue);
+
+		spin_unlock_irqrestore(&recovery->request_lock, enabled);
 	}
 
 	/* Reports that the thread has left, so the teardown goes on. */
@@ -776,22 +787,57 @@ xe_recovery_copy(
  * ==== The sleep ====
  */
 
-/* Keeps the recovery thread from starting a GT reset. */
+/*
+ * Keeps the recovery thread from starting a GT reset: waits for the one it
+ * runs, and keeps the asks made meanwhile until the release.
+ */
 void
 drv_xe_recovery_hold(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_recovery *recovery;
+	uint64_t observed;
+	unsigned long enabled;
 
-	/* XXX unimplemented. */
+	recovery = &device->recovery;
+
+	/* A recovery that was never prepared has no thread to hold. */
+	if (recovery->initialized == 0U)
+		return;
+
+	/* The thread takes no ask from now on, and the one it has taken ends. */
+	enabled = spin_lock_irqsave(&recovery->request_lock);
+
+	recovery->holds++;
+	while (recovery->busy != 0U) {
+		observed = waitq_sequence(&recovery->queue);
+		(void)waitq_sleep(&recovery->queue, &recovery->request_lock, observed, 0U, 0U);
+	}
+
+	spin_unlock_irqrestore(&recovery->request_lock, enabled);
 }
 
-/* Ends the hold of the recovery. */
+/* Ends the hold of the recovery: an ask kept meanwhile runs now. */
 void
 drv_xe_recovery_release(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_recovery *recovery;
+	unsigned long enabled;
 
-	/* XXX unimplemented. */
+	recovery = &device->recovery;
+
+	/* A recovery that was never prepared was never held. */
+	if (recovery->initialized == 0U)
+		return;
+
+	/* Lets the thread take the ask it kept. */
+	enabled = spin_lock_irqsave(&recovery->request_lock);
+
+	if (recovery->holds != 0U)
+		recovery->holds--;
+
+	waitq_wake_all(&recovery->queue);
+
+	spin_unlock_irqrestore(&recovery->request_lock, enabled);
 }

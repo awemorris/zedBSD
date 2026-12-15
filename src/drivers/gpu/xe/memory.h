@@ -107,8 +107,9 @@ struct xe_range {
  *
  * The run starts at ggtt_address and is bytes long (whole pages); its
  * pages map address onward, page after page: a bus address of system
- * memory, or with device_memory an offset from the stolen base (a
- * firmware plane's run of stolen pages), each with pat_index.  A GGTT
+ * memory, or with device_memory the address a stolen page's entry names
+ * (counted from the start of BAR 2; a firmware plane's run of stolen
+ * pages), each with pat_index.  A GGTT
  * range may hold several records (a firmware plane's range is kept as
  * the runs its entries name).  The records hang from the device's memory
  * in a list (next), allocated by the bind and freed by the unbind, under

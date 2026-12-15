@@ -649,6 +649,10 @@ struct xe_recovery {
 	/* Nonzero once the device's start brought its GuCs up: only then is a reset asked for run. */
 	unsigned armed;
 
+	/* How many holds keep the thread from starting a reset, and whether it has taken an ask and not yet finished it. */
+	unsigned holds;
+	unsigned busy;
+
 	/* Nonzero once the device failed, and the error it failed with. */
 	unsigned failed;
 	int failure;
