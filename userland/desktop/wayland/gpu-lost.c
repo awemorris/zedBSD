@@ -253,6 +253,10 @@ gpu_drop_client(
 			kwl_import_destroy(object);
 		}
 
+		/* The count of drawings that read a buffer was of the compositor that is gone; the next one counts from zero again. */
+		if (object->kind == KWL_BUFFER)
+			object->read_drawing = 0U;
+
 		/* A surface's copy of its wl_shm image goes. */
 		if (object->kind == KWL_SURFACE)
 			gpu_drop_surface(server, object);
