@@ -62,6 +62,7 @@ static int eval_float_conditional(struct fe_ctx *ctx, const struct fe_expr *expr
 static int eval_lvalue(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
 static int eval_pointee(struct fe_ctx *ctx, const struct fe_expr *pointer, struct fe_const *value);
 static int eval_pointer_conversion(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
+static int eval_nullptr(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
 static int eval_pointer_arithmetic(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
 static int eval_pointer_conditional(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
 static int eval_address_cast(struct fe_ctx *ctx, const struct fe_expr *expr, struct fe_const *value);
@@ -239,6 +240,20 @@ eval(
 			return 0;
 
 		status = eval_float(ctx, expr, context, value);
+		return status;
+	}
+
+	/*
+	 * The null pointer of type nullptr_t is a constant of an initializer.
+	 *
+	 * Values referenced: [C23] 6.6p11 (an address constant is a null
+	 * pointer, and nullptr is one), 6.4.4.6p4.
+	 */
+	if (type->kind == FE_TY_NULLPTR) {
+		if (context != FE_CONST_INITIALIZER)
+			return 0;
+
+		status = eval_nullptr(ctx, expr, value);
 		return status;
 	}
 
@@ -1534,6 +1549,8 @@ eval_pointer_conversion(
 		status = eval_lvalue(ctx, operand, value);
 	} else if (source->kind == FE_TY_POINTER) {
 		status = eval_address(ctx, operand, value);
+	} else if (source->kind == FE_TY_NULLPTR) {
+		status = eval_nullptr(ctx, operand, value);
 	} else if (is_integer != 0) {
 		status = eval(ctx, operand, FE_CONST_INITIALIZER, &inner);
 		if (status == 1 && inner.kind != FE_CONST_INT && inner.kind != FE_CONST_ADDRESS)
@@ -1548,6 +1565,46 @@ eval_pointer_conversion(
 		value->type = expr->type;
 
 	/* Reports what the conversion folded to. */
+	return status;
+}
+
+/*
+ * Evaluates an expression of type nullptr_t that is constant: the null
+ * pointer, an integer constant of value 0 (or a null pointer) converted to
+ * nullptr_t, or nullptr itself.
+ *
+ * Values referenced: [C23] 6.6p11 (a null pointer value is an address
+ * constant), 6.3.2.4p2 (a null pointer constant converts to nullptr_t).
+ */
+static int
+eval_nullptr(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr,
+	struct fe_const *value)
+{
+	struct fe_const inner;
+	int status;
+
+	/* The keyword is the null pointer. */
+	if (expr->kind == FE_E_NULLPTR) {
+		status = set_int(value, expr->type, 0);
+		return status;
+	}
+
+	/* A conversion or a cast to nullptr_t takes a null pointer constant, or a value that has the type. */
+	if (expr->kind != FE_E_CAST && expr->kind != FE_E_CONVERT)
+		return 0;
+
+	status = eval(ctx, expr->left, FE_CONST_INITIALIZER, &inner);
+	if (status != 1)
+		return status;
+
+	/* Only a null value is a null pointer constant. */
+	if (inner.kind != FE_CONST_INT || inner.bits != 0)
+		return 0;
+
+	/* Succeeded: the null pointer. */
+	status = set_int(value, expr->type, 0);
 	return status;
 }
 

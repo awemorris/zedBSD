@@ -1361,8 +1361,10 @@ constant_fits(
 	/* Folds by what the constant is. */
 	switch (constant->kind) {
 	case FE_CONST_INT:
-		/* An integer, or a fixed address in a pointer. */
-		if (is_integer != 0 || type->kind == FE_TY_POINTER)
+		/* An integer, or a fixed address in a pointer; nullptr_t takes the null pointer. */
+		if (is_integer != 0 ||
+		    type->kind == FE_TY_POINTER ||
+		    type->kind == FE_TY_NULLPTR)
 			return 1;
 
 		return 0;

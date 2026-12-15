@@ -79,6 +79,8 @@ struct fe_declspec {
 	unsigned counts[FE_SPEC_COUNT];	/* how many times each type-specifier word appeared */
 	const struct fe_type *named;	/* struct/union/enum specifier, typedef-name, or __builtin_va_list */
 	int has_type_word;		/* any type specifier seen (decides the typedef-name rule) */
+	int has_auto;			/* C23: auto was written; it stands with another storage class, and with no type specifier it asks for the type to be inferred (C23 6.7.2p2, 6.7.10) */
+	struct fe_expr *typeof_expr;	/* the operand expression of a typeof specifier whose type is variably modified; evaluated before the declaration (C23 6.7.3.6p4); NULL for none */
 	struct fe_attrs attrs;
 	struct zc_loc loc;
 };
@@ -307,8 +309,12 @@ static int types_identical(const struct fe_type *left, const struct fe_type *rig
 static struct fe_function *function_new(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_type *type, struct fe_derive *derive);
 static int enter_parameters(struct fe_ctx *ctx, const struct fe_derive *derive);
 static int check_object_type(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int has_initializer);
-ZC_STUB_STATIC static int parse_typeof(struct fe_ctx *ctx, struct fe_declspec *spec, int unqual);
-ZC_STUB_STATIC static const struct fe_type *infer_auto_type(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, struct fe_expr *init_expr);
+static int parse_typeof(struct fe_ctx *ctx, struct fe_declspec *spec, int unqual);
+static const struct fe_type *infer_auto_type(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, struct fe_expr *init_expr);
+static const struct fe_type *typeof_unqualified(struct fe_ctx *ctx, const struct fe_type *type);
+static int declarator_is_plain(const struct fe_declarator *declarator);
+static int type_defines_record_after(const struct fe_type *type, const struct zc_loc *loc);
+static struct fe_init *inferred_init(struct fe_ctx *ctx, const struct fe_type *type, struct fe_expr *value, int is_static, const struct zc_loc *loc);
 ZC_STUB_STATIC static int parse_bitint_specifier(struct fe_ctx *ctx, struct fe_declspec *spec);
 static int parse_enum_type_specifier(struct fe_ctx *ctx, struct fe_record *record);
 ZC_STUB_STATIC static const struct fe_type *check_constexpr_object(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, const struct zc_loc *loc);
@@ -887,6 +893,42 @@ parse_declspec(
 		case FE_KW_STATIC:
 		case FE_KW_AUTO:
 		case FE_KW_REGISTER:
+			/*
+			 * From C23 auto stands with every other storage class but
+			 * typedef, so it is kept apart from the one the declaration
+			 * has; with no type specifier it asks for the type to be
+			 * inferred.
+			 *
+			 * Procedure referenced: [C23] 6.7.2p2 (auto may appear with all
+			 * the other storage-class specifiers except typedef), 6.7.10p1.
+			 */
+			if (keyword == FE_KW_AUTO &&
+			    ctx->options->standard >= FE_STD_C23 &&
+			    allow_storage == DECL_STORAGE_ANY) {
+				if (spec->has_auto != 0) {
+					zc_error(ctx->diag, &loc, "duplicate 'auto' in declaration specifiers");
+					failed = 1;
+				} else if (spec->storage == FE_SC_TYPEDEF) {
+					zc_error(ctx->diag, &loc, "multiple storage classes in declaration specifiers");
+					failed = 1;
+				} else {
+					spec->has_auto = 1;
+				}
+
+				fe_advance(&ctx->lexer);
+				break;
+			}
+
+			/* A typedef cannot stand with auto. */
+			if (keyword == FE_KW_TYPEDEF &&
+			    spec->has_auto != 0 &&
+			    allow_storage == DECL_STORAGE_ANY) {
+				zc_error(ctx->diag, &loc, "multiple storage classes in declaration specifiers");
+				failed = 1;
+				fe_advance(&ctx->lexer);
+				break;
+			}
+
 			/* A storage class that is refused is diagnosed and otherwise ignored, so the declaration is still read. */
 			if (allow_storage == DECL_STORAGE_NONE) {
 				zc_error(ctx->diag, &loc, "a storage class is not allowed here");
@@ -976,6 +1018,22 @@ parse_declspec(
 			spec->counts[FE_SPEC_DOUBLE]++;
 			spec->has_type_word = 1;
 			fe_advance(&ctx->lexer);
+			break;
+
+		case FE_KW_TYPEOF:
+		case FE_KW_TYPEOF_UNQUAL:
+			/*
+			 * A typeof specifier names a type, which cannot be combined with
+			 * another type specifier: a second named type is refused here and
+			 * a type word is refused with the whole combination.
+			 */
+			if (spec->named != NULL)
+				zc_error(ctx->diag, &loc, "two or more data types in declaration specifiers");
+
+			status = parse_typeof(ctx, spec, keyword == FE_KW_TYPEOF_UNQUAL);
+			if (status != 0)
+				failed = 1;
+
 			break;
 
 		case FE_KW_STRUCT:
@@ -1114,6 +1172,23 @@ parse_declspec(
 		/* A token that is not a specifier word ends the sequence. */
 		if (finished != 0)
 			break;
+	}
+
+	/*
+	 * An auto with a type specifier is the storage class of old, and it
+	 * cannot stand with another storage class then.
+	 *
+	 * Procedure referenced: [C23] 6.7.2p4 (auto appears along with other
+	 * storage-class specifiers only when the type is inferred).
+	 */
+	if (spec->has_auto != 0 && spec->has_type_word != 0) {
+		if (spec->storage_count == 0) {
+			spec->storage = FE_SC_AUTO;
+			spec->storage_count = 1;
+		} else {
+			zc_error(ctx->diag, &spec->loc, "'auto' cannot be combined with another storage class when the type is not inferred");
+			failed = 1;
+		}
 	}
 
 	/* A type specifier that is required has to be there. */
@@ -4033,6 +4108,10 @@ declare(
 	/* The same scope may not declare a name twice, except for names with linkage. */
 	existing = fe_scope_lookup_current(ctx, name);
 
+	/* The stand-in that held the name while an inferred initializer was read is not a declaration. */
+	if (existing != NULL && existing->in_own_initializer != 0)
+		existing = NULL;
+
 	/* A typedef may be repeated only by a system header, which the later standards allow. */
 	if (kind == FE_SYM_TYPEDEF) {
 		/* A typedef name of a variably modified type is an ordinary identifier with no linkage (C99 6.7.5.2p2). */
@@ -4433,12 +4512,22 @@ parse_init_declarators(
 	struct fe_declarator *declarator;
 	struct fe_symbol *symbol;
 	struct fe_symbol *entity;
+	struct fe_symbol *marker;
+	struct fe_symbol *existing;
 	struct fe_init *init;
 	struct fe_local_decl *local;
+	struct fe_expr *value;
 	const struct fe_type *base;
 	const struct fe_type *type;
+	const struct fe_type *inferred;
 	struct zc_loc loc;
+	unsigned declarator_count;
+	unsigned long initializer_errors;
 	int has_initializer;
+	int is_inferred;
+	int defines_record;
+	int is_plain;
+	int is_brace;
 	int is_typedef;
 	int is_function;
 	int is_static;
@@ -4450,10 +4539,27 @@ parse_init_declarators(
 	int failed;
 	unsigned long errors_before;
 
-	/* Works out the type the specifiers name, once for all the declarators. */
+	/*
+	 * Works out the type the specifiers name, once for all the declarators.
+	 *
+	 * Procedure referenced: [C23] 6.7.2p2 (a declaration with auto and no
+	 * type specifier has its type inferred from the initializer, so the
+	 * specifiers name no type).
+	 */
 	errors_before = ctx->diag->error_count;
-	base = declspec_type(ctx, spec);
+	is_inferred = 0;
+	if (ctx->options->standard >= FE_STD_C23 &&
+	    spec->has_auto != 0 &&
+	    spec->has_type_word == 0)
+		is_inferred = 1;
+
+	if (is_inferred != 0)
+		base = ctx->basic[FE_TY_INT];
+	else
+		base = declspec_type(ctx, spec);
+
 	declarator = first;
+	declarator_count = 0;
 	failed = 0;
 	at_file_scope = 0;
 	if (ctx->scope == ctx->file_scope)
@@ -4470,6 +4576,83 @@ parse_init_declarators(
 		}
 
 		loc = declarator->loc;
+
+		/* An object whose type is inferred has the one declarator, and the initializer decides its type. */
+		marker = NULL;
+		value = NULL;
+		if (is_inferred != 0) {
+			if (declarator_count != 0) {
+				zc_error(ctx->diag, &loc, "type inference requires a single declarator");
+				skip_declaration(ctx);
+				return -1;
+			}
+
+			/* The declarator is a name alone, with an initializer that is an expression. */
+			is_plain = declarator_is_plain(declarator);
+			is_brace = token_is_punct(ctx, 1, FE_P_LBRACE);
+			has_initializer = token_is_punct(ctx, 0, FE_P_ASSIGN);
+			if (is_plain == 0 ||
+			    has_initializer == 0 ||
+			    is_brace != 0) {
+				zc_error(ctx->diag, &loc, "type inference requires a plain identifier with an initializer");
+				skip_declaration(ctx);
+				return -1;
+			}
+
+			/*
+			 * The name hides the outer one while its initializer is read, and
+			 * a use of it there is an error.
+			 *
+			 * Procedure referenced: [C23] 6.2.1p7 (the scope of an
+			 * identifier whose type is inferred begins after the
+			 * initializer).
+			 */
+			if (ctx->options->syntax_only != 0) {
+				inferred = ctx->basic[FE_TY_INT];
+				fe_advance(&ctx->lexer);
+				skip_initializer(ctx);
+			} else {
+				existing = fe_scope_lookup_current(ctx, declarator->name);
+				if (existing == NULL) {
+					marker = fe_scope_declare(ctx, declarator->name, FE_SYM_OBJECT, &loc);
+					marker->type = ctx->basic[FE_TY_INT];
+					marker->in_own_initializer = 1;
+				}
+
+				/* The initializer is read before the type is known, and typed as it is read. */
+				fe_advance(&ctx->lexer);
+				initializer_errors = ctx->diag->error_count;
+				value = fe_parse_assignment(ctx);
+				value = fe_sema_full_expr(ctx, value);
+				inferred = NULL;
+				if (ctx->diag->error_count == initializer_errors)
+					inferred = infer_auto_type(ctx, spec, declarator, value);
+
+				/* An initializer that failed leaves nothing to declare; the stand-in stays as a plain name so that no more is reported. */
+				if (inferred == NULL) {
+					if (marker != NULL)
+						marker->in_own_initializer = 0;
+
+					skip_declaration(ctx);
+					return -1;
+				}
+
+				/* A structure or union that the initializer defines would have a scope that is only the initializer. */
+				defines_record = type_defines_record_after(inferred, &loc);
+				if (defines_record != 0) {
+					if (marker != NULL)
+						marker->in_own_initializer = 0;
+
+					zc_error(ctx->diag, &loc, "a type defined in the initializer cannot be the inferred type of '%s'", declarator->name);
+					skip_declaration(ctx);
+					return -1;
+				}
+			}
+
+			base = inferred;
+		}
+
+		declarator_count++;
 		type = declarator_type(ctx, declarator, base);
 		is_typedef = 0;
 		if (spec->storage == FE_SC_TYPEDEF)
@@ -4480,6 +4663,10 @@ parse_init_declarators(
 			is_function = 1;
 
 		has_initializer = token_is_punct(ctx, 0, FE_P_ASSIGN);
+
+		/* The initializer of an inferred object was consumed with its type. */
+		if (is_inferred != 0)
+			has_initializer = 1;
 
 		/* Only an object can have an initializer. */
 		if (has_initializer != 0 &&
@@ -4509,15 +4696,23 @@ parse_init_declarators(
 
 		init = NULL;
 		if (has_initializer != 0) {
-			fe_advance(&ctx->lexer);
+			/* The initializer of an inferred object was read already, as an expression. */
+			if (is_inferred == 0)
+				fe_advance(&ctx->lexer);
 
 			/* A typedef or a function cannot have an initializer, so the tokens are only skipped. */
-			if (is_typedef != 0 || is_function != 0) {
+			if (is_inferred != 0 && ctx->options->syntax_only != 0) {
+				/* The tokens were skipped with the type, and there is nothing to keep. */
+			} else if (is_typedef != 0 || is_function != 0) {
 				skip_initializer(ctx);
 			} else if (ctx->options->syntax_only != 0) {
 				skip_initializer(ctx);
 			} else {
-				init = fe_init_parse(ctx, symbol->type, is_static, &loc);
+				if (is_inferred != 0)
+					init = inferred_init(ctx, symbol->type, value, is_static, &loc);
+				else
+					init = fe_init_parse(ctx, symbol->type, is_static, &loc);
+
 				if (init == NULL) {
 					failed = 1;
 				} else {
@@ -4578,6 +4773,12 @@ parse_init_declarators(
 			local = zc_vec_push(locals);
 			local->symbol = symbol;
 			local->init = init;
+
+			/* The operand of a typeof of a variably modified type is evaluated by the first object of the declaration. */
+			if (spec->typeof_expr != NULL) {
+				local->typeof_expr = spec->typeof_expr;
+				spec->typeof_expr = NULL;
+			}
 		}
 
 		/* A comma goes on to the next declarator; anything but a semicolon is an error. */
@@ -6096,6 +6297,8 @@ specifier_keyword(
 	case FE_KW_RESTRICT:
 	case FE_KW_ATOMIC:
 	case FE_KW_VA_LIST:
+	case FE_KW_TYPEOF:
+	case FE_KW_TYPEOF_UNQUAL:
 		return 1;
 
 	case FE_KW_TYPEDEF:
@@ -6153,6 +6356,7 @@ declspec_is_empty(
 	/* Every kind of specifier counts. */
 	if (spec->has_type_word != 0 ||
 	    spec->storage_count != 0 ||
+	    spec->has_auto != 0 ||
 	    spec->quals != 0)
 		return 0;
 
@@ -6752,36 +6956,342 @@ expect_semicolon(
 	return 0;
 }
 
-/* Reads typeof ( ... ) or typeof_unqual ( ... ) into the specifiers; 0, or -1 after a diagnostic. */
-ZC_STUB_STATIC static int
+/*
+ * Reads typeof ( ... ) or typeof_unqual ( ... ) into the specifiers; 0, or -1 after a diagnostic.
+ *
+ * Procedure referenced: [C23] 6.7.3.6p3 (the operand is not an expression
+ * that designates a bit-field member), p4 (the type of an operand that is an
+ * expression is its own type, with no lvalue, array or function conversion;
+ * a type name stands for its own type; the operand is evaluated only when its
+ * type is variably modified), p5 (typeof_unqual gives the non-atomic
+ * unqualified version of the type, and typeof keeps every qualifier).
+ *
+ * The current token is the typeof word.  A variably modified operand
+ * expression is kept in the specifiers, for the declaration to evaluate.
+ */
+static int
 parse_typeof(
 	struct fe_ctx *ctx,
 	struct fe_declspec *spec,
 	int unqual)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
-	ZC_UNUSED_PARAMETER(unqual);
+	const struct fe_token *token;
+	struct fe_expr *expr;
+	const struct fe_type *type;
+	struct zc_loc loc;
+	const char *spelling;
+	unsigned long errors_before;
+	int from_system;
+	int is_type;
+	int is_expression;
+	int is_variable;
+	int status;
 
-	ZC_STUB();
-	return -1;
+	/* Takes the word, which every standard reads in its reserved spellings. */
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	spelling = token->spelling;
+	from_system = token->from_system_header;
+	fe_advance(&ctx->lexer);
+	fe_extension(ctx, &loc, from_system, FE_EXT_TYPEOF, spelling);
+
+	/* The operand is in parentheses. */
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "typeof");
+	if (status == 0)
+		return -1;
+
+	/* The syntax-only mode has no types to take, so the operand is passed over. */
+	if (ctx->options->syntax_only != 0) {
+		skip_to_close_paren(ctx);
+		spec->named = ctx->basic[FE_TY_INT];
+		spec->has_type_word = 1;
+		return 0;
+	}
+
+	/* The operand is a type name when one starts here, and an expression otherwise. */
+	expr = NULL;
+	is_expression = 0;
+	is_type = fe_is_type_name_start(ctx, 0);
+	if (is_type != 0) {
+		type = fe_parse_type_name(ctx);
+	} else {
+		is_expression = 1;
+		errors_before = ctx->diag->error_count;
+		expr = fe_parse_expression(ctx);
+		type = ctx->basic[FE_TY_INT];
+		if (expr != NULL) {
+			/* The expression is typed, not converted to a value: an array stays an array and a function a function. */
+			expr = fe_sema_expr(ctx, expr);
+			if (ctx->diag->error_count == errors_before)
+				type = expr->type;
+		}
+
+		/* A bit-field has no type of its own that a declaration could take. */
+		if (expr != NULL &&
+		    ctx->diag->error_count == errors_before &&
+		    expr->is_bitfield != 0) {
+			zc_error(ctx->diag, &expr->loc, "typeof is applied to a bit-field");
+			type = ctx->basic[FE_TY_INT];
+		}
+	}
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_RPAREN, "the typeof specifier");
+	if (status == 0) {
+		skip_to_close_paren(ctx);
+		return -1;
+	}
+
+	/* An operand of a variably modified type is evaluated, before the declaration that uses the type. */
+	if (is_expression != 0 && expr != NULL) {
+		is_variable = fe_type_is_variably_modified(type);
+		if (is_variable != 0)
+			spec->typeof_expr = expr;
+	}
+
+	/* typeof_unqual takes away the qualifiers, and _Atomic. */
+	if (unqual != 0)
+		type = typeof_unqualified(ctx, type);
+
+	/* Succeeded: the specifier stands for the type. */
+	spec->named = type;
+	spec->has_type_word = 1;
+	return 0;
 }
 
-/* Infers the type of an auto declaration from its initializer, or NULL after a diagnostic. */
-ZC_STUB_STATIC static const struct fe_type *
+/*
+ * Returns the non-atomic unqualified version of type, which for an array is
+ * the array of the unqualified version of its element.
+ *
+ * Procedure referenced: [C23] 6.7.3.6p5 (the result of typeof_unqual is the
+ * non-atomic unqualified version of the type), 6.7.4.1 (the qualifiers of
+ * an array type are those of its element type, so the element is stripped
+ * too), 6.7.3.6 EXAMPLE 2 (animals2_array).
+ */
+static const struct fe_type *
+typeof_unqualified(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	const struct fe_type *plain;
+	const struct fe_type *element;
+	const struct fe_type *rebuilt;
+
+	/* The plain node has no qualifier and is not atomic. */
+	plain = type->unqualified;
+	if (plain->kind != FE_TY_ARRAY)
+		return plain;
+
+	/* An array takes the qualifiers of its element, so the element is made plain. */
+	element = typeof_unqualified(ctx, plain->base);
+	if (element == plain->base)
+		return plain;
+
+	/* An array of another element is a new array type, of the same length. */
+	if (plain->is_vla != 0)
+		rebuilt = fe_type_vla(ctx, element, plain->vla_length);
+	else
+		rebuilt = fe_type_array(ctx, element, plain->array_length, plain->array_complete);
+
+	/* Succeeded: the array of the plain element. */
+	return rebuilt;
+}
+
+/*
+ * Tells whether a declarator is a name alone, with no pointer, array or function part, in any number of parentheses: 1 or 0.
+ *
+ * Procedure referenced: [C23] 6.7.10p2 (a direct declarator of the form
+ * identifier attribute-specifier-sequence, optionally enclosed in balanced
+ * pairs of parentheses).
+ */
+static int
+declarator_is_plain(
+	const struct fe_declarator *declarator)
+{
+	const struct fe_declarator *current;
+
+	/* Every declarator inside the parentheses has no derivation of its own. */
+	for (current = declarator;
+	     current != NULL;
+	     current = current->inner) {
+		if (current->pointer_count != 0)
+			return 0;
+
+		if (current->suffix_count != 0)
+			return 0;
+	}
+
+	/* Succeeded: a name alone. */
+	return 1;
+}
+
+/*
+ * Tells whether a complete structure or union that the type is made of was
+ * defined after loc: 1 or 0.
+ *
+ * The record of a definition that is written in an initializer has the place
+ * of its keyword, which is after the declarator; a record that was declared
+ * earlier keeps its earlier place.
+ */
+static int
+type_defines_record_after(
+	const struct fe_type *type,
+	const struct zc_loc *loc)
+{
+	const struct fe_type *current;
+	const struct zc_loc *place;
+	unsigned index;
+	int found;
+
+	current = type;
+
+	/* Follows the pointers, arrays and function results down to the type that is named. */
+	while (current->kind == FE_TY_POINTER ||
+	       current->kind == FE_TY_ARRAY ||
+	       current->kind == FE_TY_FUNCTION) {
+		/* The parameters of a function type are part of it. */
+		if (current->kind == FE_TY_FUNCTION && current->func != NULL) {
+			for (index = 0;
+			     index < current->func->param_count;
+			     index++) {
+				found = type_defines_record_after(current->func->params[index].type, loc);
+				if (found != 0)
+					return 1;
+			}
+		}
+
+		current = current->base;
+	}
+
+	/* Only a structure or union that is complete and placed after the declarator was defined by the initializer. */
+	if (current->kind != FE_TY_STRUCT && current->kind != FE_TY_UNION)
+		return 0;
+
+	if (current->record->complete == 0)
+		return 0;
+
+	place = &current->record->loc;
+	if (place->file != loc->file)
+		return 0;
+
+	if (place->line > loc->line)
+		return 1;
+
+	if (place->line == loc->line && place->column > loc->column)
+		return 1;
+
+	/* Declared before the declarator: the initializer only names it. */
+	return 0;
+}
+
+/*
+ * Infers the type of an auto declaration from its initializer, or NULL after a diagnostic.
+ *
+ * init_expr is the initializer, already typed.  The type is that of the
+ * expression after the lvalue conversion (the qualifiers and _Atomic of an
+ * object are dropped) and the array-to-pointer or function-to-pointer
+ * conversion, qualified by the qualifiers written in the specifiers.
+ *
+ * Procedure referenced: [C23] 6.7.10p2 (the inferred type of the declared
+ * object is the type of the assignment expression after lvalue, array to
+ * pointer or function to pointer conversion, additionally qualified by the
+ * qualifiers in the declaration specifiers; the declarator is a name alone).
+ */
+static const struct fe_type *
 infer_auto_type(
 	struct fe_ctx *ctx,
 	const struct fe_declspec *spec,
 	const struct fe_declarator *declarator,
 	struct fe_expr *init_expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(spec);
-	ZC_UNUSED_PARAMETER(declarator);
-	ZC_UNUSED_PARAMETER(init_expr);
+	const struct fe_type *type;
+	int is_plain;
 
-	ZC_STUB();
-	return NULL;
+	/* The declarator is a name alone. */
+	is_plain = declarator_is_plain(declarator);
+	if (is_plain == 0) {
+		zc_error(ctx->diag, &declarator->loc, "type inference requires a plain identifier with an initializer");
+		return NULL;
+	}
+
+	/* An initializer that failed to type has nothing to infer from. */
+	if (init_expr == NULL || init_expr->type == NULL)
+		return NULL;
+
+	/* The conversions of a value: an array and a function become pointers, and the plain node has no qualifier. */
+	type = fe_type_decay(ctx, init_expr->type);
+	type = type->unqualified;
+
+	/* A void expression has no value to infer a type for an object from. */
+	if (type->kind == FE_TY_VOID) {
+		zc_error(ctx->diag, &init_expr->loc, "type inference cannot take the type of a void expression");
+		return NULL;
+	}
+
+	/* The qualifiers of the specifiers are added. */
+	if (spec->quals != 0)
+		type = fe_type_qualified(ctx, type, spec->quals);
+
+	/* Succeeded: the type of the declared object. */
+	return type;
+}
+
+/*
+ * Makes the initializer of an object whose type was inferred: the one store of value converted to type.
+ *
+ * The initializer expression is read already, so it cannot go through
+ * fe_init_parse, which reads the tokens.  An object of static storage needs a
+ * constant.  Returns the initializer, or NULL after a diagnostic.
+ */
+static struct fe_init *
+inferred_init(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	struct fe_expr *value,
+	int is_static,
+	const struct zc_loc *loc)
+{
+	struct fe_init *init;
+	struct fe_init_item *item;
+	struct fe_expr *converted;
+	struct fe_const constant;
+	unsigned long errors_before;
+	int status;
+
+	/* The value is converted as an initialization converts it; it has the type already, apart from the qualifiers. */
+	errors_before = ctx->diag->error_count;
+	converted = fe_sema_assign_convert(ctx, value, type->unqualified, "initialization");
+	if (ctx->diag->error_count != errors_before)
+		return NULL;
+
+	/* An object of static storage is initialized by a constant. */
+	if (is_static != 0) {
+		status = fe_const_eval(ctx, converted, FE_CONST_INITIALIZER, &constant);
+		if (status < 0)
+			return NULL;
+
+		if (status == 0) {
+			zc_error(ctx->diag, loc, "initializer element is not constant");
+			return NULL;
+		}
+	}
+
+	/* The initializer is one store at the start of the object; the arena hands out zeroed bytes, so the offset is 0 already. */
+	init = zc_arena_alloc(&ctx->arena, sizeof(*init), 8);
+	init->type = type;
+	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION)
+		init->is_aggregate = 1;
+
+	zc_vec_init(&init->strings, sizeof(struct fe_init_string));
+	zc_vec_free(&init->strings);
+
+	item = zc_arena_alloc(&ctx->arena, sizeof(*item), 8);
+	item->type = type;
+	item->value = converted;
+	init->items = item;
+	init->item_count = 1;
+
+	/* Succeeded: the initializer. */
+	return init;
 }
 
 /* Reads _BitInt ( constant-expression ) into the specifiers; 0, or -1 after a diagnostic. */

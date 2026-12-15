@@ -134,7 +134,8 @@ struct builtin_entry {
  *
  * A name is looked up only when it begins with __builtin_ or __zcc_atomic_,
  * or is __zcc_complex, the builtin that builds a complex value from its two
- * parts.  The __zcc_atomic_ names are the operations of <stdatomic.h>.  The
+ * parts, or is __zcc_unreachable, the builtin the unreachable macro of
+ * <stddef.h> expands to.  The __zcc_atomic_ names are the operations of <stdatomic.h>.  The
  * table is read-only and lives for the whole run.
  */
 static const struct builtin_entry builtin_table[] = {
@@ -153,6 +154,7 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_alloca", FE_BUILTIN_ALLOCA, 1 },
 	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
 	{ "__zcc_complex", FE_BUILTIN_COMPLEX, 2 },
+	{ "__zcc_unreachable", FE_BUILTIN_UNREACHABLE, 0 },
 	{ "__zcc_atomic_load", FE_BUILTIN_ATOMIC_LOAD, 2 },
 	{ "__zcc_atomic_store", FE_BUILTIN_ATOMIC_STORE, 3 },
 	{ "__zcc_atomic_exchange", FE_BUILTIN_ATOMIC_EXCHANGE, 3 },
@@ -224,6 +226,7 @@ static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, e
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_complex(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_unreachable(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_complex(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_bswap(struct fe_irgen *gen, const struct fe_expr *call, unsigned bytes, struct fe_value *value);
 static int irgen_atomic(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
@@ -497,6 +500,10 @@ fe_builtin_sema(
 		node = builtin_complex(ctx, call);
 		break;
 
+	case FE_BUILTIN_UNREACHABLE:
+		node = builtin_unreachable(ctx, call);
+		break;
+
 	case FE_BUILTIN_ATOMIC_LOAD:
 	case FE_BUILTIN_ATOMIC_STORE:
 	case FE_BUILTIN_ATOMIC_EXCHANGE:
@@ -585,6 +592,17 @@ fe_builtin_irgen(
 	case FE_BUILTIN_COMPLEX:
 		/* The two parts are stored into a temporary that holds the complex value. */
 		status = irgen_complex(gen, call, value);
+		break;
+
+	case FE_BUILTIN_UNREACHABLE:
+		/* The point is marked as one that control never reaches, which closes the block. */
+		if (gen->builder.block == NULL) {
+			block = ir_block_new(gen->func);
+			ir_builder_set_block(&gen->builder, block);
+		}
+
+		ir_emit_unreachable(&gen->builder);
+		status = 0;
 		break;
 
 	case FE_BUILTIN_ATOMIC_LOAD:
@@ -1338,6 +1356,28 @@ builtin_expect(
 	call->args[0] = value;
 	call->args[1] = expected;
 	call->type = type;
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types __zcc_unreachable(): a call that has no value and is never reached.
+ *
+ * The call takes no argument, which the table has checked, and has type
+ * void; the code generator ends its block with the unreachable mark.
+ *
+ * Values referenced: [C23] 7.21.1 (the unreachable macro expands to a void
+ * expression; if it is reached the behavior is undefined).
+ */
+static struct fe_expr *
+builtin_unreachable(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	/* The call is a void expression and not an lvalue. */
+	call->type = ctx->basic[FE_TY_VOID];
 	call->is_lvalue = 0;
 
 	/* Succeeded: the typed call. */

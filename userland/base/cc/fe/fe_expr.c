@@ -856,6 +856,19 @@ parse_primary(
 			return expr;
 		}
 
+		/*
+		 * The predefined constant nullptr has type nullptr_t.
+		 *
+		 * Values referenced: [C23] 6.4.4.6 paragraph 4 (the keyword nullptr
+		 * is a predefined constant that has type nullptr_t and the value of
+		 * a null pointer).
+		 */
+		if (keyword == FE_KW_NULLPTR) {
+			expr = fe_expr_new(ctx, FE_E_NULLPTR, &loc);
+			fe_advance(&ctx->lexer);
+			return expr;
+		}
+
 		/* The member offset builtin names a type and a member designator. */
 		if (keyword == FE_KW_OFFSETOF) {
 			expr = parse_offsetof(ctx);
@@ -1427,6 +1440,9 @@ dump_expr(
 		break;
 	case FE_E_SIZEOF_VLA:
 		dump_operator("sizeof-vla", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_NULLPTR:
+		zc_buf_puts(out, "nullptr");
 		break;
 	default:
 		zc_buf_puts(out, "(unknown)");

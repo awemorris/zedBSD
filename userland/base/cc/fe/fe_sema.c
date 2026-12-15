@@ -147,7 +147,8 @@ static const struct fe_type *complex_type_of(struct fe_ctx *ctx, const struct fe
 static const struct fe_type *real_type_of(struct fe_ctx *ctx, const struct fe_type *type);
 static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct fe_expr *expr);
-ZC_STUB_STATIC static struct fe_expr *sema_nullptr(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_nullptr(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_nullptr_equality(struct fe_ctx *ctx, struct fe_expr *expr, struct fe_expr *left, struct fe_expr *right);
 
 /*
  * Types a whole expression tree and calls the test hook with its root.
@@ -332,6 +333,10 @@ fe_sema_expr(
 		typed = sema_sizeof_vla(ctx, expr);
 		break;
 
+	case FE_E_NULLPTR:
+		typed = sema_nullptr(ctx, expr);
+		break;
+
 	default:
 		/* A conversion node always has its type, so no other kind can reach here untyped. */
 		zc_internal_error(__FILE__, __LINE__, "an expression node of an unknown kind");
@@ -471,6 +476,7 @@ fe_sema_assign_convert(
 	int target_arithmetic;
 	int source_arithmetic;
 	int target_integer;
+	int is_null;
 	int same;
 
 	/* The value is what is assigned, so an lvalue, an array or a function is converted first. */
@@ -495,6 +501,40 @@ fe_sema_assign_convert(
 	/* A pointer may be stored in a _Bool: the result tells whether it is null. */
 	if (target->kind == FE_TY_BOOL && source->kind == FE_TY_POINTER) {
 		converted = fe_sema_convert(ctx, converted, target);
+		return converted;
+	}
+
+	/*
+	 * A nullptr_t value may be stored in a bool, where it is false.
+	 *
+	 * Procedure referenced: [C23] 6.5.17.2p1 (the left operand has type bool
+	 * and the right operand is a pointer or has type nullptr_t).
+	 */
+	if (target->kind == FE_TY_BOOL && source->kind == FE_TY_NULLPTR) {
+		converted = fe_sema_convert(ctx, converted, target);
+		return converted;
+	}
+
+	/*
+	 * An object of type nullptr_t takes a nullptr_t value or a null pointer
+	 * constant.
+	 *
+	 * Procedure referenced: [C23] 6.5.17.2p1 (the left operand has type
+	 * nullptr_t and the right operand has type nullptr_t or is a null pointer
+	 * constant), 6.3.2.4 (a null pointer constant converts to nullptr_t).
+	 */
+	if (target->kind == FE_TY_NULLPTR) {
+		if (source->kind == FE_TY_NULLPTR)
+			return converted;
+
+		is_null = fe_is_null_pointer_constant(ctx, converted);
+		if (is_null != 0) {
+			converted = fe_sema_convert(ctx, converted, target);
+			return converted;
+		}
+
+		report_conversion(ctx, &converted->loc, 1, "incompatible types", context, source, target);
+		converted = fe_sema_error(ctx, &converted->loc);
 		return converted;
 	}
 
@@ -589,6 +629,16 @@ fe_is_null_pointer_constant(
 		return 0;
 
 	type = expr->type;
+
+	/*
+	 * The predefined constant nullptr is a null pointer constant.
+	 *
+	 * Values referenced: [C23] 6.3.2.3p3 (a null pointer constant is an
+	 * integer constant expression with the value 0, such an expression cast
+	 * to void *, or the predefined constant nullptr), 6.4.4.6p4.
+	 */
+	if (expr->kind == FE_E_NULLPTR)
+		return 1;
 
 	/* An integral constant expression of the value 0. */
 	is_integer = fe_type_is_integer(type);
@@ -1454,6 +1504,18 @@ assign_to_pointer(
 		return converted;
 	}
 
+	/*
+	 * A value of type nullptr_t is a null pointer of any pointer type.
+	 *
+	 * Procedure referenced: [C23] 6.3.2.4p1 (any value of type nullptr_t
+	 * may be converted to any pointer type), 6.5.17.2p1 (the right operand
+	 * has type nullptr_t).
+	 */
+	if (source->kind == FE_TY_NULLPTR) {
+		converted = fe_sema_convert(ctx, expr, target);
+		return converted;
+	}
+
 	/* An integer that is not a null pointer constant makes a pointer by its bits, with a warning. */
 	is_integer = fe_type_is_integer(source);
 	if (is_integer != 0) {
@@ -1624,6 +1686,26 @@ sema_ident(
 		symbol = declare_implicit(ctx, expr);
 	}
 
+	/*
+	 * The name an underspecified declaration declares is not in scope in its
+	 * own initializer, and the outer name it hides is not visible there
+	 * either, so any use is an error; the first use reports it, and the
+	 * others of the same initializer are left to that report.
+	 *
+	 * Procedure referenced: [C23] 6.2.1p7 (the scope of an identifier
+	 * declared with an inferred type starts when the declaration is
+	 * complete), 6.7.10p2 footnote 163 and EXAMPLE 2.
+	 */
+	if (symbol->in_own_initializer != 0) {
+		if (symbol->in_own_initializer == 1) {
+			zc_error(ctx->diag, &expr->loc, "'%s' is used in its own type-inferred initializer", expr->name);
+			symbol->in_own_initializer = 2;
+		}
+
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
 	/* A use of a name marked deprecated warns. */
 	fe_attr_note_use(ctx, &symbol->attrs, expr->name, &expr->loc);
 
@@ -1758,6 +1840,7 @@ sema_call(
 	int is_builtin_name;
 	int is_complex_name;
 	int is_atomic_name;
+	int is_unreachable_name;
 	int is_twice;
 	int status;
 
@@ -1769,7 +1852,8 @@ sema_call(
 		is_builtin_name = strncmp(callee->name, "__builtin_", 10);
 		is_complex_name = strcmp(callee->name, "__zcc_complex");
 		is_atomic_name = strncmp(callee->name, "__zcc_atomic_", 13);
-		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0 || is_atomic_name == 0)) {
+		is_unreachable_name = strcmp(callee->name, "__zcc_unreachable");
+		if (symbol == NULL && (is_builtin_name == 0 || is_complex_name == 0 || is_atomic_name == 0 || is_unreachable_name == 0)) {
 			builtin = fe_builtin_lookup(ctx, callee->name);
 			if (builtin == FE_BUILTIN_NONE) {
 				zc_error(ctx->diag, &callee->loc, "unsupported builtin '%s'", callee->name);
@@ -2345,6 +2429,7 @@ sema_cast(
 	int source_float;
 	int target_complex;
 	int source_complex;
+	int is_null;
 
 	/* The operand is used as a value. */
 	operand = typed_value(ctx, expr->left);
@@ -2360,6 +2445,48 @@ sema_cast(
 
 	/* Any value may be cast to void, which discards it. */
 	if (target->kind == FE_TY_VOID) {
+		expr->type = target->unqualified;
+		expr->is_lvalue = 0;
+		return expr;
+	}
+
+	/*
+	 * A nullptr_t value is cast to a pointer type, to bool and to nullptr_t,
+	 * and to nothing else.
+	 *
+	 * Procedure referenced: [C23] 6.5.5 (the constraint on a cast of a
+	 * nullptr_t operand: only to void, bool, a pointer type or nullptr_t),
+	 * 6.3.2.4p1.
+	 */
+	if (source->kind == FE_TY_NULLPTR) {
+		if (target->kind != FE_TY_POINTER &&
+		    target->kind != FE_TY_BOOL &&
+		    target->kind != FE_TY_NULLPTR) {
+			report_operands(ctx, &expr->loc, "a nullptr_t value is cast only to void, bool, a pointer type or nullptr_t", target, source);
+			node = fe_sema_error(ctx, &expr->loc);
+			return node;
+		}
+
+		expr->type = target->unqualified;
+		expr->is_lvalue = 0;
+		return expr;
+	}
+
+	/*
+	 * A cast to nullptr_t takes a null pointer constant, and a value that
+	 * has the type already.
+	 *
+	 * Procedure referenced: [C23] 6.5.5 (a cast to nullptr_t has an operand
+	 * that is a null pointer constant or has type nullptr_t), 6.3.2.4p2.
+	 */
+	if (target->kind == FE_TY_NULLPTR) {
+		is_null = fe_is_null_pointer_constant(ctx, operand);
+		if (is_null == 0) {
+			report_operands(ctx, &expr->loc, "a cast to nullptr_t needs a null pointer constant", target, source);
+			node = fe_sema_error(ctx, &expr->loc);
+			return node;
+		}
+
 		expr->type = target->unqualified;
 		expr->is_lvalue = 0;
 		return expr;
@@ -2756,6 +2883,12 @@ sema_equality(
 		return expr;
 	}
 
+	/* An operand of type nullptr_t is compared as a pointer. */
+	if (left->type->kind == FE_TY_NULLPTR || right->type->kind == FE_TY_NULLPTR) {
+		node = sema_nullptr_equality(ctx, expr, left, right);
+		return node;
+	}
+
 	/*
 	 * A pointer against a null pointer constant: the constant becomes a null
 	 * pointer of that type.  This comes before two pointers, because
@@ -2932,7 +3065,7 @@ sema_conditional(
 
 	/* Two structures or unions of the same type, or two voids, keep their type. */
 	same = fe_type_compatible_unqualified(first->type, second->type);
-	if (same != 0 && (first->type->kind == FE_TY_STRUCT || first->type->kind == FE_TY_UNION || first->type->kind == FE_TY_VOID)) {
+	if (same != 0 && (first->type->kind == FE_TY_STRUCT || first->type->kind == FE_TY_UNION || first->type->kind == FE_TY_VOID || first->type->kind == FE_TY_NULLPTR)) {
 		expr->type = first->type->unqualified;
 		return expr;
 	}
@@ -2944,6 +3077,10 @@ sema_conditional(
 	if (first->type->kind == FE_TY_POINTER && second_null != 0)
 		type = first->type;
 	else if (second->type->kind == FE_TY_POINTER && first_null != 0)
+		type = second->type;
+	else if (first->type->kind == FE_TY_POINTER && second->type->kind == FE_TY_NULLPTR)
+		type = first->type;
+	else if (second->type->kind == FE_TY_POINTER && first->type->kind == FE_TY_NULLPTR)
 		type = second->type;
 	else if (first->type->kind == FE_TY_POINTER && second->type->kind == FE_TY_POINTER)
 		type = merged_pointer(ctx, first->type, second->type);
@@ -4231,15 +4368,92 @@ sema_sizeof_vla(
 	return expr;
 }
 
-/* Types nullptr and checks a conversion of a nullptr_t operand. */
-ZC_STUB_STATIC static struct fe_expr *
+/*
+ * Types the predefined constant nullptr: its type is nullptr_t and it is a
+ * value, not an lvalue.
+ *
+ * Values referenced: [C23] 6.4.4.6p4 (the keyword nullptr is a predefined
+ * constant of type nullptr_t), 6.2.5p26 (nullptr_t is a scalar type), 7.21.2p3
+ * (its size and alignment are those of a pointer to a character type).  The
+ * conversions of a nullptr_t value are checked where they are made: a cast
+ * by sema_cast, an assignment by fe_sema_assign_convert, a comparison by
+ * sema_nullptr_equality and a conditional expression by sema_conditional.
+ */
+static struct fe_expr *
 sema_nullptr(
 	struct fe_ctx *ctx,
 	struct fe_expr *expr)
 {
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(expr);
+	/* The constant has the shared nullptr_t type and no object behind it. */
+	expr->type = ctx->basic[FE_TY_NULLPTR];
+	expr->is_lvalue = 0;
 
-	ZC_STUB();
-	return NULL;
+	/* Succeeded: the typed constant. */
+	return expr;
+}
+
+/*
+ * Types an equality comparison one of whose operands has type nullptr_t.
+ *
+ * The other operand has to be a pointer, a null pointer constant or a
+ * nullptr_t value; both operands are compared as null pointers of one
+ * pointer type, the other operand's pointer type or a pointer to void.
+ *
+ * Procedure referenced: [C23] 6.5.10p2 (one operand is a pointer and the
+ * other is a null pointer constant or has type nullptr_t; both operands have
+ * type nullptr_t; one has type nullptr_t and the other is a null pointer
+ * constant).
+ */
+static struct fe_expr *
+sema_nullptr_equality(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	struct fe_expr *left,
+	struct fe_expr *right)
+{
+	struct fe_expr *node;
+	const struct fe_type *type;
+	int left_valid;
+	int right_valid;
+	int is_null;
+
+	/* The operand that is not nullptr_t has to be a pointer or a null pointer constant. */
+	left_valid = 0;
+	if (left->type->kind == FE_TY_NULLPTR || left->type->kind == FE_TY_POINTER) {
+		left_valid = 1;
+	} else {
+		is_null = fe_is_null_pointer_constant(ctx, left);
+		if (is_null != 0)
+			left_valid = 1;
+	}
+
+	right_valid = 0;
+	if (right->type->kind == FE_TY_NULLPTR || right->type->kind == FE_TY_POINTER) {
+		right_valid = 1;
+	} else {
+		is_null = fe_is_null_pointer_constant(ctx, right);
+		if (is_null != 0)
+			right_valid = 1;
+	}
+
+	if (left_valid == 0 || right_valid == 0) {
+		report_operands(ctx, &expr->loc, "the operands of a comparison with nullptr_t have the wrong types", left->type, right->type);
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	/* The pointer operand, if there is one, gives the type the comparison is made in. */
+	if (left->type->kind == FE_TY_POINTER)
+		type = left->type;
+	else if (right->type->kind == FE_TY_POINTER)
+		type = right->type;
+	else
+		type = fe_type_pointer(ctx, ctx->basic[FE_TY_VOID]);
+
+	/* Both operands become null pointers or pointers of that type. */
+	expr->left = pointer_operand(ctx, left, type);
+	expr->right = pointer_operand(ctx, right, type);
+
+	/* Succeeded: the typed comparison. */
+	return expr;
 }
