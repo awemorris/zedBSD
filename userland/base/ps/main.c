@@ -37,10 +37,8 @@
 #include <uapi/process.h>
 #include <uapi/system.h>
 
+#include "snapshot.h"
 #include "state.h"
-
-/* The most processes a snapshot holds. */
-#define PS_MAX_PROCESSES	256
 
 /* The most columns of a format, and the most values of one selection list. */
 #define PS_MAX_COLUMNS		32
@@ -112,15 +110,6 @@ struct ps_column {
 	char header[PS_HEADER_MAX];
 	int numeric;
 	size_t width;
-};
-
-/*
- * One process of the snapshot: what the kernel gives, and its command line
- * (empty when the kernel gives none; the command stands for it then).
- */
-struct ps_process {
-	struct process_info info;
-	char arguments[KERN_SYSTEM_PROCESS_ARGUMENTS_MAX];
 };
 
 /*
@@ -208,21 +197,14 @@ static const struct ps_default_column ps_format_long_full[] = {
 	{ "vsz", "SZ" }, { "tty", "TTY" }, { "time", "TIME" }, { "args", "CMD" }, { NULL, NULL }
 };
 
-/*
- * The snapshot of the processes, filled once by ps_snapshot().
- *
- * It is file-scope because it is large (each process carries its command
- * line); main() fills and reads it, nothing else does.
- */
-static struct ps_process ps_processes[PS_MAX_PROCESSES];
-
 static int ps_parse_options(int argc, char **argv, struct ps_request *request);
 static int ps_parse_format(const char *argument, struct ps_request *request);
 static int ps_add_column(struct ps_request *request, const char *name, size_t name_length, const char *header);
 static int ps_parse_list(const char *argument, struct ps_list *list, int names);
 static int ps_list_value(const char *item, int names, long *value);
 static int ps_list_has(const struct ps_list *list, long value);
-static int ps_snapshot(size_t *count);
+static int ps_snapshot(struct ps_snapshot *snapshot);
+static int ps_snapshot_next(void *context, int32_t after, struct ps_process *out);
 static void ps_snapshot_arguments(int descriptor, struct ps_process *process);
 static int ps_selected(const struct ps_request *request, const struct ps_process *process, long caller_session);
 static void ps_value(const struct ps_column *column, const struct ps_process *process, char *buffer, size_t size);
@@ -240,8 +222,8 @@ main(
 {
 	static struct ps_request request;
 	struct ps_process *process;
+	struct ps_snapshot snapshot;
 	char buffer[KERN_SYSTEM_PROCESS_ARGUMENTS_MAX];
-	size_t count;
 	size_t index;
 	size_t column;
 	size_t length;
@@ -259,7 +241,7 @@ main(
 	}
 
 	/* Takes the snapshot of the processes. */
-	error = ps_snapshot(&count);
+	error = ps_snapshot(&snapshot);
 	if (error != 0) {
 		fprintf(stderr, "ps: process snapshot: %s\n", strerror(error));
 		return 1;
@@ -277,8 +259,8 @@ main(
 	}
 
 	/* Widens each column to the widest value of the selected processes. */
-	for (index = 0; index < count; index++) {
-		process = &ps_processes[index];
+	for (index = 0; index < snapshot.count; index++) {
+		process = &snapshot.items[index];
 		selected = ps_selected(&request, process, caller_session);
 		if (!selected)
 			continue;
@@ -304,8 +286,8 @@ main(
 	}
 
 	/* Writes one line for each selected process. */
-	for (index = 0; index < count; index++) {
-		process = &ps_processes[index];
+	for (index = 0; index < snapshot.count; index++) {
+		process = &snapshot.items[index];
 		selected = ps_selected(&request, process, caller_session);
 		if (!selected)
 			continue;
@@ -320,6 +302,9 @@ main(
 		/* Ends the process's line. */
 		putchar('\n');
 	}
+
+	/* Gives back the snapshot. */
+	ps_snapshot_free(&snapshot);
 
 	/* Reports a failed write of the output. */
 	error = ferror(stdout);
@@ -682,64 +667,65 @@ ps_list_has(
 }
 
 /*
- * Takes the snapshot of the processes into ps_processes: each process in
- * the order of its ID, with its command line.  Returns 0 with the count, or
- * the error that kept the snapshot from being taken.
+ * Takes the snapshot of the processes: each process in the order of its
+ * ID, with its command line, however many there are.  Returns 0, or the
+ * error that kept the snapshot from being taken.
  */
 static int
 ps_snapshot(
-	size_t *count)
+	struct ps_snapshot *snapshot)
 {
-	struct ps_process *process;
-	int32_t cursor;
 	int descriptor;
-	int status;
 	int error;
-
-	/* Starts with no process, so the count is set on every return. */
-	*count = 0;
 
 	/* Opens the system's device. */
 	descriptor = open("/dev/system", O_RDONLY);
-	if (descriptor < 0)
-		return errno;
-
-	/* Asks for each process after the one before, until there is none. */
-	error = 0;
-	cursor = -1;
-	while (*count < PS_MAX_PROCESSES) {
-		process = &ps_processes[*count];
-		memset(process, 0, sizeof(*process));
-		process->info.pid = cursor;
-		status = ioctl(descriptor, KERN_SYSTEM_GET_PROCESS, &process->info);
-		if (status != 0) {
-			if (errno != ENOENT)
-				error = errno;
-			break;
-		}
-
-		/* Refuses an answer of another version or size. */
-		if (process->info.version != KERN_SYSTEM_PROCESS_INFO_VERSION ||
-		    process->info.struct_size != sizeof(process->info)) {
-			error = EINVAL;
-			break;
-		}
-
-		/* Keeps the process with its command line. */
-		process->info.command[sizeof(process->info.command) - 1] = '\0';
-		ps_snapshot_arguments(descriptor, process);
-		cursor = process->info.pid;
-		(*count)++;
+	if (descriptor < 0) {
+		error = errno;
+		memset(snapshot, 0, sizeof(*snapshot));
+		return error;
 	}
+
+	/* Takes each process. */
+	error = ps_snapshot_take(snapshot, ps_snapshot_next, &descriptor);
 
 	/* Closes the device. */
 	(void)close(descriptor);
 
-	/* Reports why the snapshot could not be taken. */
-	if (error != 0)
-		return error;
+	/* Reports whether the snapshot was taken. */
+	return error;
+}
 
-	/* Succeeded: the snapshot holds every process (up to the most it holds). */
+/*
+ * Gives the process after a process ID: what the kernel says of it and its
+ * command line.  Returns 0, ENOENT at the end, or the error of the kernel.
+ */
+static int
+ps_snapshot_next(
+	void *context,
+	int32_t after,
+	struct ps_process *out)
+{
+	int descriptor;
+	int status;
+
+	/* Asks the kernel for the process after the one given. */
+	descriptor = *(int *)context;
+	out->info.pid = after;
+	status = ioctl(descriptor, KERN_SYSTEM_GET_PROCESS, &out->info);
+	if (status != 0)
+		return errno;
+
+	/* Refuses an answer of another version or size. */
+	if (out->info.version != KERN_SYSTEM_PROCESS_INFO_VERSION ||
+	    out->info.struct_size != sizeof(out->info))
+		return EINVAL;
+
+	/* Keeps the process with its command line. */
+	out->info.command[sizeof(out->info.command) - 1] = '\0';
+	ps_snapshot_arguments(descriptor, out);
+
+	/* Succeeded. */
 	return 0;
 }
 
