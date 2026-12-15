@@ -869,6 +869,28 @@ expect_rule(
 	show_log(name, &result, before);
 }
 
+/* Checks that a text reads and that the log holds the given number of lines of one rule and the given number of errors in all. */
+static void
+expect_count(
+	const char *name,
+	const char *text,
+	const char *rule,
+	unsigned count,
+	unsigned long errors)
+{
+	struct run result;
+	char marker[32];
+	unsigned long before;
+
+	before = check_failures;
+	run_text(text, &result);
+	sprintf(marker, "IR verify %s:", rule);
+	CHECK_I64(result.parse_status, 0);
+	CHECK_U64(count_text(result.log, marker), count);
+	CHECK_U64(result.errors, errors);
+	show_log(name, &result, before);
+}
+
 /* Checks that a text is printed back as it is after it is read (and that it passes every rule). */
 static void
 expect_roundtrip(
@@ -887,6 +909,35 @@ expect_roundtrip(
 	open_module(&module, &diag, &buffer, &size, &stream);
 	CHECK_I64(ir_parse(text, strlen(text), "omp.ir", &module), 0);
 	CHECK_I64(ir_verify(&module, &diag), 0);
+	zc_buf_init(&printed);
+	ir_print(&module, &printed);
+	zc_buf_putc(&printed, 0);
+	CHECK_STR((const char *)printed.data, text);
+	zc_buf_free(&printed);
+	fflush(stream);
+	if (check_failures != before)
+		printf("case %s\n%s", name, buffer);
+
+	close_module(&module, &buffer, stream);
+}
+
+/* Checks that a text is printed back as it is after it is read, without the rules being checked (a region that is open or has a flag the rules refuse still has a text form). */
+static void
+expect_print_same(
+	const char *name,
+	const char *text)
+{
+	struct ir_module module;
+	struct zc_diag diag;
+	struct zc_buf printed;
+	char *buffer;
+	size_t size;
+	FILE *stream;
+	unsigned long before;
+
+	before = check_failures;
+	open_module(&module, &diag, &buffer, &size, &stream);
+	CHECK_I64(ir_parse(text, strlen(text), "omp.ir", &module), 0);
 	zc_buf_init(&printed);
 	ir_print(&module, &printed);
 	zc_buf_putc(&printed, 0);
@@ -1031,8 +1082,11 @@ entry_aborts(
 		case 2:
 			ir_lower_run(module);
 			break;
-		default:
+		case 3:
 			cg_compile(module, 0, &out, &diag);
+			break;
+		default:
+			ir_print(module, &out);
 			break;
 		}
 
@@ -1135,6 +1189,24 @@ test_text_errors(void)
 	/* The flags are an unsigned int. */
 	edit_text(text, base, "flags 0", "flags 4294967296");
 	expect_parse_error("5e flags", text, "flags out of range");
+
+	/* A second region line with the number 0 is out of order too (the next number is 1). */
+	edit_text(text, base, "  omp parallel r0 parent - blocks [b1,b3) slots [s1,s2) vregs [v2,v4) nthreads v1 if - flags 0\n", "  omp parallel r0 parent - blocks [b1,b3) slots [s1,s2) vregs [v2,v4) nthreads v1 if - flags 0\n  omp parallel r0 parent - blocks [b1,b3) slots [s1,s2) vregs [v2,v4) nthreads v1 if - flags 0\n");
+	expect_parse_error("5e twice", text, "region number out of order");
+
+	/* The largest flags value reads and prints back; a region that is open has a text form too; an immediate may be negative. */
+	edit_text(text, base, "flags 0", "flags 4294967295");
+	expect_print_same("5f flags", text);
+	edit_text(text, base, "blocks [b1,b3)", "blocks [b1,-)");
+	expect_print_same("5f open", text);
+	edit_text(text, base, "nthreads v1 if -", "nthreads -1 if -");
+	expect_print_same("5f negative", text);
+
+	/* The reader makes the registers between the last one named and the end of the range, up to a gap of 4096 and not more. */
+	edit_text(text, base, "vregs [v2,v4)", "vregs [v2,v4100)");
+	expect_clean("6n gap", text);
+	edit_text(text, base, "vregs [v2,v4)", "vregs [v2,v4101)");
+	expect_parse_error("6n too far", text, "register number is too large");
 }
 
 /* Breaks each rule of one region once, by changing one place of the base form. */
@@ -1215,6 +1287,91 @@ test_region_rules(void)
 	edit_text(text, base, "vregs [v2,v4)", "vregs [v2,v5)");
 	expect_clean("6n", text);
 	expect_roundtrip("6n round trip", text);
+
+	/* Rule 11 and 10: an empty block range, and each end that is not set. */
+	edit_text(text, base, "blocks [b1,b3)", "blocks [b1,b1)");
+	expect_rule("6m empty", text, "O11", "the block range is not sound");
+	edit_text(text, base, "slots [s1,s2)", "slots [s1,-)");
+	expect_rule("6l slot", text, "O10", "region r0 is not closed");
+	edit_text(text, base, "vregs [v2,v4)", "vregs [v2,-)");
+	expect_rule("6l vreg", text, "O10", "region r0 is not closed");
+
+	/* A jump from outside to the exit block is not a jump into the range; neither is an immediate if value of 0 or 1. */
+	edit_text(text, base, "  v1 = const.i32 4\n  br b1\n", "  v1 = const.i32 4\n  br b3\n");
+	expect_clean("7d", text);
+	edit_text(text, base, "if - flags", "if 1 flags");
+	expect_clean("7e", text);
+	edit_text(text, base, "if - flags", "if 0 flags");
+	expect_clean("7f", text);
+
+	/* Rule 1 through a conditional branch, either way round, and through a switch (cases, then the default). */
+	edit_text(text, base, "  v2 = slotaddr s1\n  br b2\n", "  v2 = slotaddr s1\n  cbr v1, b2, b0\n");
+	expect_rule("6a cbr false", text, "O1", "block b1 jumps out of the region to b0");
+	edit_text(text, base, "  v2 = slotaddr s1\n  br b2\n", "  v2 = slotaddr s1\n  cbr v1, b0, b2\n");
+	expect_rule("6a cbr true", text, "O1", "block b1 jumps out of the region to b0");
+	edit_text(text, base, "  v3 = const.i32 1\n  br b3\n", "  v3 = const.i32 1\n  switch.i32 v1 [1: b0] default b3\n");
+	expect_rule("6a switch case", text, "O1", "block b2 jumps out of the region to b0");
+	edit_text(text, base, "  v3 = const.i32 1\n  br b3\n", "  v3 = const.i32 1\n  switch.i32 v1 [1: b3] default b0\n");
+	expect_rule("6a switch default", text, "O1", "block b2 jumps out of the region to b0");
+	edit_text(text, base, "  v3 = const.i32 1\n  br b3\n", "  v3 = const.i32 1\n  switch.i32 v1 [1: b3, 2: b0] default b3\n");
+	expect_rule("6a switch second case", text, "O1", "block b2 jumps out of the region to b0");
+	edit_text(text, base, "  v3 = const.i32 1\n  br b3\n", "  v3 = const.i32 1\n  switch.i32 v1 [1: b3, 2: b2] default b3\n");
+	expect_clean("7g", text);
+
+	/* Rule 2 through a conditional branch and a switch from outside; the exit block is outside the range too. */
+	edit_text(text, base, "  v1 = const.i32 4\n  br b1\n", "  v1 = const.i32 4\n  cbr v1, b1, b2\n");
+	expect_rule("6b cbr", text, "O2", "block b0 jumps into the middle of the region at b2");
+	edit_text(text, base, "  v1 = const.i32 4\n  br b1\n", "  v1 = const.i32 4\n  switch.i32 v1 [1: b1] default b2\n");
+	expect_rule("6b switch default", text, "O2", "block b0 jumps into the middle of the region at b2");
+	edit_text(text, base, "  v1 = const.i32 4\n  br b1\n", "  v1 = const.i32 4\n  switch.i32 v1 [1: b2] default b1\n");
+	expect_rule("6b switch case", text, "O2", "block b0 jumps into the middle of the region at b2");
+	edit_text(text, base, "b3:\n  ret 0\n", "b3:\n  br b2\n");
+	expect_rule("6b exit", text, "O2", "block b3 jumps into the middle of the region at b2");
+
+	/* Rule 3: the block before the range uses the slot; a call outside takes a register of the range as an argument. */
+	edit_text(text, base, "  v1 = const.i32 4\n  br b1\n", "  v1 = const.i32 4\n  v4 = slotaddr s1\n  br b1\n");
+	expect_rule("6c before", text, "O3", "slot s1 is used outside the region");
+	edit_text(text, base, "  v1 = const.i32 4\n  br b1\n", "  v1 = const.i32 4\n  v4 = add.i32 v3, 1\n  br b1\n");
+	expect_rule("6d before", text, "O3", "register v3 is used outside the region");
+	edit_text(text, base, "  br b3\nb3:\n  ret 0\n", "  br b3\nb3:\n  v3 = const.i32 2\n  ret 0\n");
+	expect_rule("6d result", text, "O3", "register v3 is used outside the region");
+	edit_text(more, base, "func $main", "declare func $g\nfunc $main");
+	edit_text(text, more, "  br b3\nb3:\n  ret 0\n", "  br b3\nb3:\n  call.void $g(i32 v3)\n  ret 0\n");
+	expect_rule("6d call argument", text, "O3", "register v3 is used outside the region");
+	edit_text(text, more, "  br b3\nb3:\n  ret 0\n", "  br b3\nb3:\n  call.void $g(i32 v1)\n  ret 0\n");
+	expect_clean("7h", text);
+
+
+	/* A jump from inside back to the first block is inside the range. */
+	edit_text(text, base, "  v3 = const.i32 1\n  br b3\n", "  v3 = const.i32 1\n  cbr v1, b1, b3\n");
+	expect_clean("7i", text);
+
+	/* The register that comes after the range (the next one made) is outside it. */
+	edit_text(more, base, "b3:\n  ret 0\n", "b3:\n  v4 = const.i32 1\n  ret 0\n");
+	edit_text(text, more, "nthreads v1 if", "nthreads v4 if");
+	expect_clean("7j", text);
+
+	/* Each rule's sentence is said once for a region, however many instructions break it: slot and register are two sentences. */
+	edit_text(text, base, "  br b3\nb3:\n  ret 0\n", "  br b3\nb3:\n  v4 = slotaddr s1\n  v5 = slotaddr s1\n  v6 = add.i32 v3, 1\n  v7 = add.i32 v3, v3\n  ret 0\n");
+	expect_count("dup O3", text, "O3", 2, 2);
+	edit_text(text, base, "  v3 = const.i32 1\n  br b3\n", "  v3 = const.i32 1\n  v1 = const.i32 2\n  v1 = const.i32 3\n  br b3\n");
+	expect_count("dup O4", text, "O4", 1, 1);
+	edit_text(text, base, "  v2 = slotaddr s1\n  br b2\n", "  v2 = slotaddr s1\n  ret 0\n");
+	edit_text(more, text, "  v3 = const.i32 1\n  br b3\n", "  v3 = const.i32 1\n  ret 0\n");
+	expect_count("dup O9", more, "O9", 1, 1);
+	edit_text(text, base, "  v2 = slotaddr s1\n  br b2\n", "  v2 = slotaddr s1\n  cbr v1, b0, b0\n");
+	edit_text(more, text, "  v3 = const.i32 1\n  br b3\n", "  v3 = const.i32 1\n  br b0\n");
+	expect_count("dup O1", more, "O1", 1, 1);
+	edit_text(text, base, "  v1 = const.i32 4\n  br b1\n", "  v1 = const.i32 4\n  cbr v1, b2, b2\n");
+	expect_count("dup O2", text, "O2", 1, 1);
+	edit_text(text, base, "nthreads v1 if - flags", "nthreads v3 if 2 flags");
+	expect_count("two O7", text, "O7", 2, 2);
+
+	/* A function with va_start twice inside has one sentence. */
+	edit_text(text, base, "func $main global () -> i32 {", "func $main global (...) -> i32 {");
+	edit_text(more, text, "slot s1 size 4 align 4 local", "slot s1 size 4 align 4 taken");
+	edit_text(text, more, "  v3 = const.i32 1\n  br b3\n", "  vastart [v2]\n  vastart [v2]\n  v3 = const.i32 1\n  br b3\n");
+	expect_count("dup O5", text, "O5", 1, 1);
 }
 
 /* Parameters inside the range, nesting and siblings. */
@@ -1266,6 +1423,40 @@ test_region_nesting(void)
 
 	/* A well-formed nest passes. */
 	expect_clean("7 nest", nest);
+
+	/* Rule 6: a nested region whose slots are not among its parent's. */
+	edit_text(text, nest, "slots [s1,s3)", "slots [s1,s2)");
+	expect_rule("6r slots", text, "O6", "region r1 overlaps region r0");
+
+	/* Rule 6: apart regions that share a slot, and ones that share a register (r1 then uses it outside its own range too). */
+	join_lines(sibling, sibling_lines, sizeof(sibling_lines) / sizeof(sibling_lines[0]));
+	edit_text(more, sibling, "func $main global () -> i32 {", "func $main global () -> i32 {\n  slot s0 size 4 align 4 local");
+	edit_text(text, more, "blocks [b1,b3) slots [s0,s0)", "blocks [b1,b3) slots [s0,s1)");
+	edit_text(more, text, "blocks [b4,b6) slots [s0,s0)", "blocks [b4,b6) slots [s0,s1)");
+	expect_rule("6g slots", more, "O6", "region r1 overlaps region r0");
+	edit_text(text, sibling, "  br b1\nb1:\n  br b2\n", "  br b1\nb1:\n  v1 = const.i32 1\n  br b2\n");
+	edit_text(more, text, "blocks [b1,b3) slots [s0,s0) vregs [v1,v1)", "blocks [b1,b3) slots [s0,s0) vregs [v1,v2)");
+	edit_text(text, more, "blocks [b4,b6) slots [s0,s0) vregs [v1,v1)", "blocks [b4,b6) slots [s0,s0) vregs [v1,v2)");
+	expect_count("6g vregs", text, "O6", 1, 2);
+
+
+	/* Rule 6: an empty slot range of one region inside the slot range of another, when the blocks are apart, shares nothing. */
+	edit_text(more, sibling, "func $main global () -> i32 {", "func $main global () -> i32 {\n  slot s0 size 4 align 4 local\n  slot s1 size 4 align 4 local");
+	edit_text(text, more, "blocks [b1,b3) slots [s0,s0)", "blocks [b1,b3) slots [s0,s2)");
+	edit_text(more, text, "blocks [b4,b6) slots [s0,s0)", "blocks [b4,b6) slots [s1,s1)");
+	expect_clean("7k", more);
+
+	/* Rule 6: a region that begins at the same block as the one around it is not inside it; its parent then has no region around it. */
+	edit_text(text, deep, "r1 parent r0 blocks [b2,b5)", "r1 parent r0 blocks [b1,b5)");
+	expect_count("6v", text, "O6", 2, 2);
+
+	/* Rule 6: a region that is not sound does not make a sibling overlap, and a parent that is not sound is not compared. */
+	join_lines(text, overlap_lines, sizeof(overlap_lines) / sizeof(overlap_lines[0]));
+	edit_text(more, text, "blocks [b1,b3) slots [s0,s0)", "blocks [b1,b3) slots [s0,s5)");
+	expect_rule("6s overlap", more, "O11", "the slot range is not sound");
+	edit_text(text, sibling, "blocks [b1,b3)", "blocks [b1,b9)");
+	edit_text(more, text, "r1 parent - blocks [b4,b6)", "r1 parent r0 blocks [b4,b6)");
+	expect_rule("6s parent", more, "O11", "the block range is not sound");
 }
 
 /* Regions made with the API that the text form cannot write. */
@@ -1318,6 +1509,133 @@ test_region_api(void)
 	close_module(&module, &buffer, stream);
 }
 
+
+/* What a test changes in the region of the base function made with the API. */
+enum tweak {
+	TWEAK_TASK_PRIORITY_INSIDE,
+	TWEAK_TASK_FINAL_INSIDE,
+	TWEAK_TASK_CLEAN,
+	TWEAK_PARALLEL_COPIES,
+	TWEAK_UNKNOWN_KIND,
+	TWEAK_PARENT_PAST_END,
+	TWEAK_PARENT_SELF,
+	TWEAK_BLOCK_OPERAND,
+	TWEAK_REGISTER_OUT_OF_TABLE,
+	TWEAK_GLOBAL_OPERAND
+};
+
+/* Changes the region of a fresh API function as the tweak says, verifies, and checks the rule, the words and the error count. */
+static void
+check_tweak(
+	const char *name,
+	enum tweak which,
+	const char *rule,
+	const char *words)
+{
+	struct ir_module module;
+	struct zc_diag diag;
+	char *buffer;
+	size_t size;
+	FILE *stream;
+	struct ir_func *func;
+	struct ir_omp_region *region;
+	struct ir_omp_copy *copy;
+	char marker[32];
+	unsigned long before;
+
+	open_module(&module, &diag, &buffer, &size, &stream);
+	func = build_api_function(&module, 0);
+	region = zc_vec_at(&func->omp_regions, 0);
+	switch (which) {
+	case TWEAK_TASK_PRIORITY_INSIDE:
+		region->kind = IR_OMP_TASK;
+		region->priority = ir_opd_vreg(3);
+		break;
+	case TWEAK_TASK_FINAL_INSIDE:
+		region->kind = IR_OMP_TASK;
+		region->final_value = ir_opd_vreg(3);
+		break;
+	case TWEAK_TASK_CLEAN:
+		region->kind = IR_OMP_TASK;
+		region->priority = ir_opd_imm(5);
+		region->final_value = ir_opd_vreg(1);
+		copy = zc_vec_push(&region->copies);
+		memset(copy, 0, sizeof(*copy));
+		copy->private_slot = 1;
+		copy->size = 4;
+		copy->align = 4;
+		copy->copy_func = IR_NONE;
+		break;
+	case TWEAK_PARALLEL_COPIES:
+		copy = zc_vec_push(&region->copies);
+		memset(copy, 0, sizeof(*copy));
+		copy->size = 4;
+		break;
+	case TWEAK_UNKNOWN_KIND:
+		region->kind = (enum ir_omp_kind)7;
+		break;
+	case TWEAK_PARENT_PAST_END:
+		region->parent = 1;
+		break;
+	case TWEAK_PARENT_SELF:
+		region->parent = 0;
+		break;
+	case TWEAK_BLOCK_OPERAND:
+		region->num_threads = ir_opd_block(0);
+		break;
+	case TWEAK_REGISTER_OUT_OF_TABLE:
+		region->if_value = ir_opd_vreg(99);
+		break;
+	case TWEAK_GLOBAL_OPERAND:
+		region->num_threads = ir_opd_global(func->symbol, 0);
+		break;
+	}
+
+	before = check_failures;
+	if (rule == NULL) {
+		CHECK_I64(ir_verify(&module, &diag), 0);
+		CHECK_U64(diag.error_count, 0);
+	} else {
+		CHECK_I64(ir_verify(&module, &diag), -1);
+		fflush(stream);
+		sprintf(marker, "IR verify %s:", rule);
+		CHECK_U64(diag.error_count, 1);
+		CHECK_U64(count_text(buffer, marker), 1);
+		CHECK(strstr(buffer, words) != NULL);
+	}
+
+	fflush(stream);
+	if (check_failures != before)
+		printf("case %s\n%s", name, buffer);
+
+	close_module(&module, &buffer, stream);
+}
+
+/* Regions the text form cannot write: tasks, an unknown kind, a parent that is no region, operands of the wrong kind. */
+static void
+test_region_tweaks(void)
+{
+	/* Rule 7: a task's priority and final value are made outside, like the thread count. */
+	check_tweak("task priority", TWEAK_TASK_PRIORITY_INSIDE, "O7", "priority is made inside the region");
+	check_tweak("task final", TWEAK_TASK_FINAL_INSIDE, "O7", "final_value is made inside the region");
+
+	/* A task with an immediate priority, an outside register and a copy passes (the copies of a task are not checked here). */
+	check_tweak("task clean", TWEAK_TASK_CLEAN, NULL, NULL);
+
+	/* Rule 11: a parallel region has no copies, and the kind is one of the two. */
+	check_tweak("parallel copies", TWEAK_PARALLEL_COPIES, "O11", "a parallel region has copies");
+	check_tweak("unknown kind", TWEAK_UNKNOWN_KIND, "O11", "unknown kind 7");
+
+	/* Rule 6: the parent is a region of the function other than the region itself. */
+	check_tweak("parent past the end", TWEAK_PARENT_PAST_END, "O6", "parent r1 is not a region of the function");
+	check_tweak("parent self", TWEAK_PARENT_SELF, "O6", "parent r0 is not a region of the function");
+
+	/* Rule 7: a clause operand is none, an immediate or a register. */
+	check_tweak("block operand", TWEAK_BLOCK_OPERAND, "O7", "num_threads is not a register, an immediate or none");
+	check_tweak("global operand", TWEAK_GLOBAL_OPERAND, "O7", "num_threads is not a register, an immediate or none");
+	check_tweak("register out of the table", TWEAK_REGISTER_OUT_OF_TABLE, "O7", "if_value is not an i32 register");
+}
+
 /* A module that still has a region stops the later passes at their entry. */
 static void
 test_entry_rule(void)
@@ -1327,6 +1645,7 @@ test_entry_rule(void)
 	char *buffer;
 	size_t size;
 	FILE *stream;
+	struct ir_func *func;
 	char text[TEXT_MAX];
 
 	/*
@@ -1341,6 +1660,13 @@ test_entry_rule(void)
 	CHECK(entry_aborts(&module, 1));
 	CHECK(entry_aborts(&module, 2));
 	CHECK(entry_aborts(&module, 3));
+	close_module(&module, &buffer, stream);
+
+	/* A task region has no text form yet: printing one is an internal error. */
+	open_module(&module, &diag, &buffer, &size, &stream);
+	func = build_api_function(&module, 0);
+	((struct ir_omp_region *)zc_vec_at(&func->omp_regions, 0))->kind = IR_OMP_TASK;
+	CHECK(entry_aborts(&module, 4));
 	close_module(&module, &buffer, stream);
 }
 
@@ -1360,6 +1686,7 @@ main(void)
 	test_region_rules();
 	test_region_nesting();
 	test_region_api();
+	test_region_tweaks();
 	test_entry_rule();
 
 	/* Prints the summary line the test runner reads. */
