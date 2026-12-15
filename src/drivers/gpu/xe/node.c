@@ -33,6 +33,7 @@
 
 static int xe_stop_begin(void *opaque, void *private_session, int error);
 static int xe_stop_poll(void *opaque, void *private_session);
+static int xe_stop_poll_contexts(struct xe_session *session);
 static void xe_fault(void *opaque, int error);
 static int xe_reset(void *opaque);
 static int xe_diagnose(void *opaque, struct drv_gpu_report *report);
@@ -217,12 +218,21 @@ xe_stop_begin(
 	void *private_session,
 	int error)
 {
+	struct xe_device *device;
 	struct xe_session *session;
 	unsigned index;
+	int wake_error;
 
-	UNUSED_PARAMETER(opaque);
-
+	device = opaque;
 	session = private_session;
+
+	/*
+	 * The stop turns each context's scheduling off through the GuC, so
+	 * the device is awake until the stop is asked for.  A device that
+	 * cannot wake has no GuC to ask: the session still stops, and the
+	 * polls report what the contexts did.
+	 */
+	wake_error = drv_xe_rpm_get(&device->rpm);
 
 	/* The session takes no more work. */
 	mutex_lock(&session->lock);
@@ -243,6 +253,10 @@ xe_stop_begin(
 			drv_xe_context_stop(session->contexts[index], session->stop_error);
 	}
 
+	/* A user taken is given back. */
+	if (wake_error == 0)
+		drv_xe_rpm_put(&device->rpm);
+
 	/* Succeeded: the stops are asked for. */
 	return 0;
 }
@@ -253,14 +267,35 @@ xe_stop_poll(
 	void *opaque,
 	void *private_session)
 {
+	struct xe_device *device;
 	struct xe_session *session;
+	int error;
+
+	device = opaque;
+	session = private_session;
+
+	/* A poll may turn a context's scheduling off through the GuC, so the device is awake until it is through. */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0)
+		return error;
+
+	error = xe_stop_poll_contexts(session);
+
+	drv_xe_rpm_put(&device->rpm);
+
+	/* Whether the session has stopped. */
+	return error;
+}
+
+/* Polls each context of a stopping session; EAGAIN while any is still stopping. */
+static int
+xe_stop_poll_contexts(
+	struct xe_session *session)
+{
 	unsigned index;
 	unsigned pending;
 	int error;
 
-	UNUSED_PARAMETER(opaque);
-
-	session = private_session;
 	pending = 0U;
 
 	for (index = 0U; index < XE_SESSION_ENGINES; index++) {
@@ -305,10 +340,21 @@ xe_reset(
 	void *opaque)
 {
 	struct xe_device *device;
+	int error;
 
 	device = opaque;
 
-	return drv_xe_device_reset(device);
+	/* The reset runs the GTs' registers and the GuCs' loads, so the device is awake until it is through. */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0)
+		return error;
+
+	error = drv_xe_device_reset(device);
+
+	drv_xe_rpm_put(&device->rpm);
+
+	/* The reset's result. */
+	return error;
 }
 
 /* Fills one piece of one of the driver's reports. */
@@ -318,8 +364,23 @@ xe_diagnose(
 	struct drv_gpu_report *report)
 {
 	struct xe_device *device;
+	int error;
 
 	device = opaque;
 
-	return drv_xe_device_diagnose(device, report);
+	/* The GuC's log and the contexts are read from memory; only the status reads the GuCs' registers. */
+	if (report->kind != XE_DIAGNOSE_STATUS)
+		return drv_xe_device_diagnose(device, report);
+
+	/* The status reads registers, so the device is awake until it is read. */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0)
+		return error;
+
+	error = drv_xe_device_diagnose(device, report);
+
+	drv_xe_rpm_put(&device->rpm);
+
+	/* The report's result. */
+	return error;
 }

@@ -450,6 +450,8 @@ xe_recovery_thread(
 	uint64_t observed;
 	unsigned long enabled;
 	unsigned index;
+	unsigned ready;
+	int wake_error;
 
 	device = argument;
 	recovery = &device->recovery;
@@ -470,25 +472,63 @@ xe_recovery_thread(
 			break;
 		}
 
-		/* The lowest GT asked for; its ask is taken, so an ask during the reset asks again. */
+		spin_unlock_irqrestore(&recovery->request_lock, enabled);
+
+		/*
+		 * The reset reaches the GT's registers and the GuC's load, so the
+		 * device is awake until it is through.  The thread is not yet
+		 * busy: a runtime suspend that holds the recovery meanwhile does
+		 * not wait for a thread that waits for it.
+		 */
+		wake_error = drv_xe_rpm_get(&device->rpm);
+
+		/* Takes the ask unless a hold, a stop or another taker came while the device woke. */
+		enabled = spin_lock_irqsave(&recovery->request_lock);
+
+		/* The ask is taken only when no stop, hold or other taker stands in its way. */
+		ready = 0U;
+		if (recovery->stop == 0U && recovery->holds == 0U && recovery->requested != 0U)
+			ready = 1U;
+
 		index = 0U;
-		if ((recovery->requested & 1U) == 0U)
-			index = 1U;
+		reason = NULL;
+		if (ready != 0U) {
+			/* The lowest GT asked for; its ask is taken, so an ask during the reset asks again. */
+			if ((recovery->requested & 1U) == 0U)
+				index = 1U;
 
-		recovery->requested &= ~(1U << index);
-		reason = recovery->reason[index];
+			recovery->requested &= ~(1U << index);
+			reason = recovery->reason[index];
 
-		/* A hold waits for this reset from here on, though it has not taken the lock yet. */
-		recovery->busy = 1U;
+			/* A hold waits for this reset from here on, though it has not taken the lock yet. */
+			recovery->busy = 1U;
+		}
 
 		spin_unlock_irqrestore(&recovery->request_lock, enabled);
 
-		/* Resets the GT, one reset of the device at a time. */
-		mutex_lock(&recovery->lock);
+		/* An ask that cannot be taken now is looked at again from the top. */
+		if (ready == 0U) {
+			if (wake_error == 0)
+				drv_xe_rpm_put(&device->rpm);
 
-		(void)xe_recovery_reset_gt(&device->gts[index], reason, 1U);
+			continue;
+		}
 
-		mutex_unlock(&recovery->lock);
+		/* A device that cannot wake has no GT to reset. */
+		if (wake_error != 0) {
+			kern_logf("xe: %s GT: the reset asked for is not run: the device could not be woken: %d\n",
+			    device->gts[index].name,
+			    wake_error);
+		} else {
+			/* Resets the GT, one reset of the device at a time. */
+			mutex_lock(&recovery->lock);
+
+			(void)xe_recovery_reset_gt(&device->gts[index], reason, 1U);
+
+			mutex_unlock(&recovery->lock);
+
+			drv_xe_rpm_put(&device->rpm);
+		}
 
 		/* Tells a hold that waits that the reset is through. */
 		enabled = spin_lock_irqsave(&recovery->request_lock);

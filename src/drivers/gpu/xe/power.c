@@ -484,6 +484,7 @@ xe_telemetry_read(
 	uint32_t now;
 	uint32_t request;
 	unsigned long enabled;
+	int awake;
 	int error;
 
 	telemetry = context;
@@ -503,8 +504,20 @@ xe_telemetry_read(
 
 	gt = &device->gts[XE_GT_PRIMARY];
 
-	/* A device in a system sleep has no registers to read: the last answer stands. */
-	if (device->suspended != 0U) {
+	/*
+	 * A read does not wake a sleeping device: it takes a user only when
+	 * the device is awake and managed, and otherwise the last answer
+	 * stands.  That covers the runtime sleep, a system sleep, and the
+	 * time before the start enables the runtime power management.
+	 */
+	awake = drv_xe_rpm_get_if_active(&device->rpm);
+
+	/* A device with no registers to read: the last answer stands. */
+	if (awake == 0 || device->suspended != 0U) {
+		/* The user taken is given back before the record is left, which lets the device go. */
+		if (awake != 0)
+			drv_xe_rpm_put(&device->rpm);
+
 		enabled = spin_lock_irqsave(&telemetry->lock);
 
 		if (telemetry->have_last != 0U) {
@@ -543,6 +556,9 @@ xe_telemetry_read(
 			entry->valid |= GPU_TELEMETRY_REQ_MHZ;
 		}
 	}
+
+	/* The registers are not read again; the user taken is given back before the record is left, which lets the device go. */
+	drv_xe_rpm_put(&device->rpm);
 
 	/* Keeps the answer for a read during a sleep, and leaves the record, waking a device that waits to go. */
 	enabled = spin_lock_irqsave(&telemetry->lock);
