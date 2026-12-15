@@ -1,0 +1,81 @@
+#!/bin/sh
+# Mutation check of tests/klog-hal-putc-host-test.c.
+#
+#   sh tests/klog-hal-putc-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of src/kern/klog.c; the test must
+# FAIL (or abort) for it.  Prints `Mn: KILLED` or `Mn: SURVIVED` and a last
+# line with the count; exits 1 if any mutation survived, did not apply or did
+# not build.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/klog-hal-putc-mut}
+survived=0
+n=0
+
+# mutate ID PERL-EXPRESSION: applies the expression to a copy of klog.c and runs the test.
+mutate() {
+	id=$1
+	expr=$2
+	n=$((n + 1))
+	mkdir -p "$WORK/$id/src/kern" "$WORK/$id/tests"
+	cp "$ROOT/src/kern/klog.c" "$WORK/$id/src/kern/klog.c"
+	cp "$ROOT/src/kern/klog-hal-line.c" "$WORK/$id/src/kern/klog-hal-line.c"
+	cp "$ROOT/tests/klog-hal-putc-host-test.c" "$WORK/$id/tests/klog-hal-putc-host-test.c"
+	perl -0pi -e "$expr" "$WORK/$id/src/kern/klog.c"
+	if cmp -s "$ROOT/src/kern/klog.c" "$WORK/$id/src/kern/klog.c"; then
+		echo "$id: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	if ! cc -std=gnu11 -O1 -g -Wall -Wextra -DKERN_UAPI_NATIVE \
+	    -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -I"$ROOT/include" -I"$WORK/$id/src" -I"$ROOT/src" \
+	    "$WORK/$id/tests/klog-hal-putc-host-test.c" -o "$WORK/$id/test" \
+	    >"$WORK/$id/build.log" 2>&1; then
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+		return
+	fi
+	if timeout 60 "$WORK/$id/test" >"$WORK/$id/run.log" 2>&1; then
+		echo "$id: SURVIVED"
+		survived=$((survived + 1))
+	else
+		echo "$id: KILLED"
+	fi
+}
+
+# M1: the log's own records are mirrored through kernel_putc (they are recorded twice).
+mutate M1 's/console_output = kern_log_console_current\(\);/console_output = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);/'
+# M2: the HAL's characters are recorded only while the log is quiet.
+mutate M2 's/complete = klog_hal_line_putc\(&klog_hal_pool, &klog_hal_open\[cpu\]\[depth\], character\);/complete = 0;\n\tif (__atomic_load_n(&klog_quiet, __ATOMIC_ACQUIRE))\n\t\tcomplete = klog_hal_line_putc(&klog_hal_pool, &klog_hal_open[cpu][depth], character);/'
+# M3: a quiet log draws the character on the console.
+mutate M3 's/\tif \(quiet\) \{\n\t\ttext\[0\]/\tif (0) {\n\t\ttext[0]/'
+# M4: a record does not bring the waiting lines in first.
+mutate M4 's/(kern_log_write\(.*?)\tdrain_locked\(\);\n/$1/s'
+# M5: a read of the log does not bring the waiting lines in.
+mutate M5 's/(kern_log_snapshot\(.*?)\tdrain_locked\(\);\n/$1/s'
+# M6: the lock is taken again by the CPU that holds it.
+mutate M6 's/\t\tif \(held != 0 && owner_valid && klog_lock\.owner_cpu == cpu\)\n\t\t\tbreak;\n\n\t\t\/\* Takes the lock when it is free\. \*\/\n\t\tlocked = spin_trylock\(&klog_lock\);\n\t\tif \(locked\)\n\t\t\tbreak;\n\n\t\t\/\* Lets the holder.s release be seen on the next try\. \*\/\n\t\thal_atomic_relax/\t\tlocked = spin_trylock(&klog_lock);\n\t\tif (locked)\n\t\t\tbreak;\n\t\thal_atomic_relax/'
+# M7: the depth is not limited.
+mutate M7 's/if \(depth >= 2U\)/if (depth >= 200U)/'
+# M8: the console routine that only draws goes through the HAL, which records.
+mutate M8 's/\tif \(draw != NULL\) \{\n\t\tdraw\(character\);\n\t\treturn;/\tif (0) {\n\t\tdraw(character);\n\t\treturn;/'
+# M9: a quiet log does not write the character to the debug console.
+mutate M9 's/\t\tkern_platform_debug_write\(text\);\n//'
+# M10: the characters that found no line are not counted as dropped.
+mutate M10 's/\tif \(lost != 0U\) \{/\tif (0) {/'
+# M11: the level is not given back.
+mutate M11 's/__atomic_store_n\(&klog_hal_depth\[cpu\], \(uint8_t\)depth, __ATOMIC_RELAXED\);\n//'
+# M12: the interrupts are not given back.
+mutate M12 's/(\(uint8_t\)depth, __ATOMIC_RELAXED\);\n)\tif \(enabled\)\n\t\thal_irq_enable\(\);/$1/'
+# M13: every CPU puts its characters into the same line.
+mutate M13 's/&klog_hal_open\[cpu\]\[depth\]/&klog_hal_open[0][depth]/'
+# M14: a missing routine is published.
+mutate M14 's/\tif \(draw == NULL\)\n\t\treturn;\n\n\t\/\* The routine is visible/\t\/* The routine is visible/'
+# M15: a record that must not wait leaves the waiting lines behind it.
+mutate M15 's/(\/\* Appends the record to the ring, after the HAL.s lines that came before it\. \*\/\n)\tdrain_locked\(\);\n/$1/'
+
+echo "mutations: $n, not killed: $survived"
+test "$survived" -eq 0

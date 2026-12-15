@@ -30,6 +30,7 @@
 #include <drivers/generic/serial-console.h>
 
 #include <kern/platform.h>
+#include <kern/klog.h>
 #include <kern/text-display.h>
 #include <kern/tty.h>
 
@@ -116,9 +117,9 @@ drv_serial_console_set_output(
 	 * another console has them: they reach the same send function through
 	 * the console's text operations.
 	 */
-	published = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	published = kern_log_console_current();
 	if (published == NULL)
-		__atomic_store_n(&kernel_putc, kern_text_kernel_putc, __ATOMIC_RELEASE);
+		kern_log_console_publish(kern_text_kernel_putc);
 }
 
 /*

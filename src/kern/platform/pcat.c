@@ -129,6 +129,7 @@ static void keyboard_reset(void);
 static uint8_t port_read(uint16_t port);
 static void port_write(uint16_t port, uint8_t value);
 static void probe_fixed_disks(void);
+static void log_early_console(void);
 static int boot_fat_uuid(char *uuid, size_t size);
 static void wait_for_boot_disk(const char *uuid);
 static int boot_disk_present(const char *uuid);
@@ -389,6 +390,9 @@ kern_platform_init(
 	if (!drv_pcat_graphics_prepare())
 		kern_logf("graphics: PC/AT driver unavailable\n");
 #endif
+
+	/* Keeps what the hardware layer printed before the kernel's console in the log. */
+	log_early_console();
 
 	/* Reports the number of boot devices. */
 	return count;
@@ -745,6 +749,47 @@ port_write(
 {
 	/* The byte goes to the port. */
 	__asm__ volatile("outb %0,%1" : : "a"(value), "Nd"(port));
+}
+
+/*
+ * Puts the lines the hardware layer's early console printed in the kernel's
+ * log, once the kernel's console has taken the screen over.
+ *
+ * The log has the kernel's own lines already, and the screen has these
+ * lines, so they go to the ring only, between two lines that say what they
+ * are.  Nothing is done while the early console still has the screen: its
+ * copy keeps growing then, and is read when the console is published.
+ */
+static void
+log_early_console(void)
+{
+	const uint32_t *lost;
+	const char *text;
+	size_t length;
+	int error;
+
+	/* The copy is complete only after the kernel's console is published. */
+	if (kern_log_console_current() == NULL)
+		return;
+
+	/* A machine whose hardware layer keeps no copy, or a copy with nothing in it, has nothing to add. */
+	text = hal_get_arch_handoff("pcat.console-log");
+	if (text == NULL || text[0] == '\0')
+		return;
+	lost = hal_get_arch_handoff("pcat.console-log-lost");
+	length = kern_strlen(text);
+
+	/* The lines, between two lines that name them. */
+	kern_logf("hal: the early console's lines follow (%u bytes, %u not kept)\n",
+	    (unsigned)length, lost != NULL ? (unsigned)*lost : 0U);
+	error = kern_log_write_unblocked(text, length);
+	if (error != 0)
+		kern_logf("hal: the early console's lines were not logged (%d)\n", error);
+
+	/* The closing line starts on a line of its own. */
+	if (error == 0 && text[length - 1U] != '\n')
+		(void)kern_log_write_unblocked("\n", 1U);
+	kern_logf("hal: end of the early console's lines\n");
 }
 
 /* Probes the NVMe namespaces and the SATA disks behind AHCI. */

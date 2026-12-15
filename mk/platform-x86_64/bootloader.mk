@@ -1,3 +1,8 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
 ZEDBSD_CONFIG        := mk/platform-x86_64/zedbsd.cfg
 NATIVE_ZEDBSD_CONFIG := mk/platform-x86_64/zedbsd-native.cfg
 IMAGE_CONTRACT_STAMP := $(BUILD)/.disk-image-contract

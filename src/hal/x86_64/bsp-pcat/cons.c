@@ -28,6 +28,7 @@
 #include "bootloader/include/amd64-handoff.h"
 #include "drivers/platform/pcat/graphics/vgafont.h"
 #include "drivers/platform/pcat/graphics/splash.h"
+#include "early-log.h"
 
 #define VGA_MEMORY vga_memory
 #define VGA_INDEX	0x3d4U
@@ -61,6 +62,13 @@ static unsigned framebuffer_y;
 static unsigned drawn_cursor_row;
 static unsigned drawn_cursor_column;
 static int framebuffer_cursor_drawn;
+
+/*
+ * What the early console printed, kept for the kernel's log.  It is written
+ * under the console's output ownership, and only while the kernel has not
+ * published its console; the kernel reads it after that.
+ */
+static struct pcat_early_log early_log;
 
 /*
  * Console output is a leaf HAL service: it is used before the scheduler and
@@ -170,8 +178,25 @@ hal_putc(
 
 	/* Serializes character rendering with all console output. */
 	token = console_output_lock();
+	pcat_early_log_put(&early_log, character);
 	putc_locked(character);
 	console_output_unlock(token);
+}
+
+/*
+ * Reports the copy of what the early console printed: the text, ending in
+ * a NUL, and the number of characters that did not fit.
+ */
+const char *
+pcat_cons_early_log(
+	const uint32_t **lost)
+{
+	/* Names the count of the characters that did not fit. */
+	if (lost != NULL)
+		*lost = &early_log.lost;
+
+	/* The text kept so far. */
+	return early_log.text;
 }
 
 /*

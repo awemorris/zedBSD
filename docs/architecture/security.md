@@ -13,10 +13,14 @@ of the graphical login. Later sections will cover the other privileged paths.
 - **A privileged program is small and has one job.** It reads a fixed request
   format, checks the caller and the request, does the work and exits. There
   is no general command channel and no shell.
-- **The administrator proves presence.** An administrative change needs the
+- **The administrator proves presence.** A change to the accounts needs the
   administrator's own password at the time of the change, the same as `sudo`.
-  A logged-in session alone is not enough, because an unlocked, unattended
-  session must not be able to create accounts.
+  A change to a system setting that touches no account (the login screen's
+  language, the time zone) needs the administrator's allowance in the
+  compositor's own dialog: an admin action with `wheel consent`, which
+  starts `account-admin` as root only after a member of `wheel` pressed
+  Allow. A logged-in session alone is not enough, because an unlocked,
+  unattended session must not be able to create accounts.
 - **Administrators are the wheel group.** A user is an administrator when
   `wheel` is the user's primary group or names the user. root is not managed
   from the desktop.
@@ -128,6 +132,22 @@ the end of the line (it may be empty). A key may appear once.
   cannot be given together, because a running program could keep writing in
   the home while it is removed.
 - root cannot use Settings' operations, and other callers cannot use root's.
+
+root also takes two system settings as a request of two lines, the operation
+and its one value. They are what the admin actions `system-language` and
+`system-timezone` (`/etc/keiland/admin.d/`, `wheel consent`, `others refuse`)
+run, after the person at the screen allowed them in the compositor's dialog.
+Neither touches an account file, so neither takes the lock of the account
+files.
+
+| Operation | Value | File written (mode 0644, replaced atomically) |
+| --- | --- | --- |
+| `system-language` | `en`, `ja`, `fr`, `es`, `de` or `zh` | `/etc/keiland/language` |
+| `system-timezone` | an Olson name such as `Asia/Tokyo`: 1 to 64 bytes of letters, digits, `/`, `_`, `+` and `-`; not starting with `/` or `-`; no `..` and no `//` | `/etc/timezone` |
+
+The time zone's name is checked for its form only, so that what is written
+can never leave the zone database and is a name the programs that read the
+file accept. Settings checks the name against its own list before it asks.
 
 Nothing comes from the command line. The tool ignores `argv` beyond its
 name and clears its environment before it starts. The one exception is

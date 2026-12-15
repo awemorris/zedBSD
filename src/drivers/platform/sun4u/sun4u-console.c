@@ -39,6 +39,7 @@
 #include <kern/irq.h>
 #include <kern/platform.h>
 #include <kern/sched.h>
+#include <kern/klog.h>
 #include <kern/text-display.h>
 #include <kern/thread.h>
 #include <kern/tty.h>
@@ -243,7 +244,7 @@ drv_sun4u_console_init(
 	screen_on = 1;
 
 	/* Takes the kernel's output over from the HAL. */
-	__atomic_store_n(&kernel_putc, console_kernel_putc, __ATOMIC_RELEASE);
+	kern_log_console_publish(console_kernel_putc);
 }
 
 /*
@@ -556,9 +557,9 @@ console_end(
 
 	/* The kernel's characters come here, not to the hardware layer's early console, from now on. */
 	foreign = 0;
-	published = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	published = kern_log_console_current();
 	if (published == NULL) {
-		__atomic_store_n(&kernel_putc, console_kernel_putc, __ATOMIC_RELEASE);
+		kern_log_console_publish(console_kernel_putc);
 	} else if (published != console_kernel_putc) {
 		foreign = 1;
 	}

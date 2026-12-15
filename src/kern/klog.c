@@ -14,9 +14,18 @@
  * quiet (the boot parameter kmsg=quiet: the records are kept for dmesg only,
  * until the console is revealed).  kern_logf() renders a record with the
  * kcrt printf subset (kern_vsnprintf()) without a heap or floating point.
+ *
+ * The HAL prints its own text a character at a time through kernel_putc,
+ * which this file publishes together with the routine that draws the
+ * console (kern_log_console_publish()).  Those characters are put into the
+ * line of their CPU without a lock and reach the ring when the line is
+ * complete, so the ring holds what the HAL printed whether the log is quiet
+ * or not.  The console is drawn directly by the log's own records, so a
+ * character is recorded once.
  */
 
 #include "kern/klog.h"
+#include "kern/klog-hal-line.h"
 #include "kern/atomic.h"
 #include "kern/lock.h"
 #include "kern/platform.h"
@@ -83,7 +92,26 @@ static volatile unsigned klog_mirror_owner;
  */
 static volatile int klog_quiet;
 
+/*
+ * The routine that draws one character of the kernel's console, or NULL
+ * until a console publishes it.  Read without the lock.
+ */
+static kern_log_console_fn klog_console_draw;
+
+/*
+ * The lines the HAL printed that wait for the ring, the line each CPU is
+ * putting together (one for its own text, one for a fault or an interrupt
+ * that comes in the middle of it), and how deep each CPU is in this.
+ */
+static struct klog_hal_pool klog_hal_pool;
+static uint8_t klog_hal_open[KERN_CPU_MAX][2];
+static uint8_t klog_hal_depth[KERN_CPU_MAX];
+
 static void append_locked(const char *bytes, size_t length);
+static void append_line(void *context, const char *bytes, size_t length);
+static void drain_locked(void);
+static int take_bounded(void);
+static void try_drain(void);
 static int mirror_enter(void);
 static void mirror_leave(int owned);
 
@@ -111,7 +139,7 @@ kern_log_write(
 {
 	char chunk[257];
 	unsigned long irq;
-	void (*console_output)(int c);
+	kern_log_console_fn console_output;
 	size_t at;
 	size_t n;
 	int owned;
@@ -124,6 +152,8 @@ kern_log_write(
 	/* Appends the record to the ring buffer. */
 	irq = spin_lock_irqsave(&klog_lock);
 
+	/* The HAL's lines that came before this record go first. */
+	drain_locked();
 	append_locked(bytes, length);
 
 	spin_unlock_irqrestore(&klog_lock, irq);
@@ -134,8 +164,9 @@ kern_log_write(
 	/*
 	 * Mirrors the record to the console the kernel has published, so a
 	 * driver diagnostic is visible on screen and not only in the ring.
+	 * The routine draws only: kernel_putc would record the text again.
 	 */
-	console_output = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	console_output = kern_log_console_current();
 	quiet = __atomic_load_n(&klog_quiet, __ATOMIC_ACQUIRE);
 	if (console_output != NULL && !quiet) {
 		for (at = 0; at < length; at++)
@@ -264,6 +295,9 @@ kern_log_snapshot(
 
 	irq = spin_lock_irqsave(&klog_lock);
 
+	/* The HAL's lines that wait for the ring are part of the log. */
+	drain_locked();
+
 	/* Reports the retained length and the dropped byte count. */
 	needed = klog_used;
 	if (dropped)
@@ -380,10 +414,6 @@ kern_log_write_unblocked(
 	size_t length)
 {
 	unsigned long irq;
-	unsigned spins;
-	unsigned cpu;
-	unsigned held;
-	unsigned owner_valid;
 	bool enabled;
 	int locked;
 
@@ -396,6 +426,154 @@ kern_log_write_unblocked(
 	irq = 0UL;
 	if (enabled)
 		irq = 1UL;
+	locked = take_bounded();
+
+	/* Drops the record when the ring could not be taken. */
+	if (!locked) {
+		if (irq != 0UL)
+			hal_irq_enable();
+		return EBUSY;
+	}
+
+	/* Appends the record to the ring, after the HAL's lines that came before it. */
+	drain_locked();
+	append_locked(bytes, length);
+
+	spin_unlock_irqrestore(&klog_lock, irq);
+
+	/* Succeeded: the record is in the ring. */
+	return 0;
+}
+
+/*
+ * Publishes the routine that draws the kernel's console, and makes the HAL
+ * print through the log from now on.
+ */
+void
+kern_log_console_publish(
+	kern_log_console_fn draw)
+{
+	/* Ignores a missing routine. */
+	if (draw == NULL)
+		return;
+
+	/* The routine is visible before the HAL starts to call into the log. */
+	__atomic_store_n(&klog_console_draw, draw, __ATOMIC_RELEASE);
+	__atomic_store_n(&kernel_putc, kern_log_hal_putc, __ATOMIC_RELEASE);
+}
+
+/*
+ * Reports the published routine, or NULL while the HAL's early console is
+ * the only console.
+ */
+kern_log_console_fn
+kern_log_console_current(
+	void)
+{
+	kern_log_console_fn draw;
+
+	/* The routine a console published, if any. */
+	draw = __atomic_load_n(&klog_console_draw, __ATOMIC_ACQUIRE);
+	return draw;
+}
+
+/*
+ * Draws one character on the kernel's console without recording it.
+ */
+void
+kern_log_console_putc(
+	int character)
+{
+	kern_log_console_fn draw;
+
+	/* The published routine draws; before one exists the HAL's early console does. */
+	draw = kern_log_console_current();
+	if (draw != NULL) {
+		draw(character);
+		return;
+	}
+	hal_putc(character);
+}
+
+/*
+ * Takes one character that the HAL prints.
+ *
+ * The line of this CPU takes the character; a complete line is moved to the
+ * ring when its lock is free.  Nothing here waits for another CPU, and a
+ * fault or an interrupt that comes in while this runs puts its characters
+ * into a line of its own.
+ */
+void
+kern_log_hal_putc(
+	int character)
+{
+	kern_log_console_fn draw;
+	char text[2];
+	unsigned cpu;
+	unsigned depth;
+	bool enabled;
+	int complete;
+	int quiet;
+
+	/* Nothing on this CPU interleaves while the character is put into its line. */
+	enabled = hal_irq_disable();
+	cpu = (unsigned)hal_cpu_current();
+	if (cpu >= KERN_CPU_MAX)
+		cpu = 0;
+
+	/* A third level means the drawing printed again and again: the character is lost. */
+	depth = __atomic_load_n(&klog_hal_depth[cpu], __ATOMIC_RELAXED);
+	if (depth >= 2U) {
+		(void)__atomic_fetch_add(&klog_hal_pool.lost, 1U, __ATOMIC_RELAXED);
+		if (enabled)
+			hal_irq_enable();
+		return;
+	}
+	__atomic_store_n(&klog_hal_depth[cpu], (uint8_t)(depth + 1U), __ATOMIC_RELAXED);
+
+	/* Puts the character into the line of this CPU, and moves the line on when it is complete. */
+	complete = klog_hal_line_putc(&klog_hal_pool, &klog_hal_open[cpu][depth], character);
+	if (complete)
+		try_drain();
+
+	/* A quiet console keeps the character off the screen, on the debug console only. */
+	quiet = __atomic_load_n(&klog_quiet, __ATOMIC_ACQUIRE);
+	if (quiet) {
+		text[0] = (char)character;
+		text[1] = '\0';
+		kern_platform_debug_write(text);
+	} else {
+		draw = kern_log_console_current();
+		if (draw != NULL)
+			draw(character);
+	}
+
+	/* Leaves this level and lets interrupts in again. */
+	__atomic_store_n(&klog_hal_depth[cpu], (uint8_t)depth, __ATOMIC_RELAXED);
+	if (enabled)
+		hal_irq_enable();
+
+	/* Succeeded: the character is in a line, or was lost and counted. */
+	return;
+}
+
+/*
+ * Takes the ring's lock within a bound, for a caller that has interrupts off.
+ *
+ * Reports 1 with the lock held, or 0 when this CPU holds it already (taking
+ * it again would trap) or another CPU keeps it for too long.
+ */
+static int
+take_bounded(
+	void)
+{
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	unsigned owner_valid;
+	int locked;
+
+	/* Tries the lock for a bounded time. */
 	cpu = (unsigned)hal_cpu_current();
 	locked = 0;
 	for (spins = 0; spins < KLOG_UNBLOCKED_SPIN_MAX; spins++) {
@@ -414,20 +592,66 @@ kern_log_write_unblocked(
 		hal_atomic_relax();
 	}
 
-	/* Drops the record when the ring could not be taken. */
-	if (!locked) {
-		if (irq != 0UL)
-			hal_irq_enable();
-		return EBUSY;
+	/* Reports whether the lock is held. */
+	return locked;
+}
+
+/*
+ * Moves the lines of the HAL that wait to the ring, when its lock is free.
+ *
+ * A line that finds the lock taken stays where it is for the next record
+ * or reader of the log.  The caller has interrupts off.
+ */
+static void
+try_drain(
+	void)
+{
+	int locked;
+
+	/* Leaves the lines for later when the ring cannot be taken. */
+	locked = take_bounded();
+	if (!locked)
+		return;
+
+	/* Moves the lines, and gives the lock back with interrupts as they are. */
+	drain_locked();
+	spin_unlock(&klog_lock);
+}
+
+/*
+ * Moves the complete lines of the HAL to the ring.  The ring's lock is held.
+ */
+static void
+drain_locked(
+	void)
+{
+	uint32_t lost;
+
+	/* Appends the lines oldest first. */
+	lost = 0;
+	(void)klog_hal_line_drain(&klog_hal_pool, append_line, NULL, &lost);
+
+	/* The characters that found no line count as dropped. */
+	if (lost != 0U) {
+		if (UINT64_MAX - klog_dropped < (uint64_t)lost)
+			klog_dropped = UINT64_MAX;
+		else
+			klog_dropped += (uint64_t)lost;
 	}
+}
 
-	/* Appends the record to the ring. */
+/* Appends one line of the HAL to the ring; the line drain's callback. */
+static void
+append_line(
+	void *context,
+	const char *bytes,
+	size_t length)
+{
+	/* The context is not used. */
+	(void)context;
+
+	/* The ring's lock is held by the drain's caller. */
 	append_locked(bytes, length);
-
-	spin_unlock_irqrestore(&klog_lock, irq);
-
-	/* Succeeded: the record is in the ring. */
-	return 0;
 }
 
 /* Appends bytes to the ring, dropping the oldest bytes when it is full. */

@@ -165,7 +165,7 @@ zero-copy:
 | Driver | Direction | Formats it lists | Hardware volume | Ring and DMA |
 | --- | --- | --- | --- | --- |
 | HDA (`pci-hda.c`) | playback, capture when the codec has an input | each converter's own list: S16, and S32 when the converter has 32-bit samples, at every rate from 8 to 192 kHz it reports; stereo for the DAC, stereo or mono as the ADC is | amplifier gain and mute, when the codec's amplifier has steps | The controller's DMA reads the framework ring. |
-| USB audio (`usb-audio*.c`) | playback and capture the device offers | each direction's own list: every encoding, channel count (up to 32) and rate its alternate settings (and a few common rates for continuous ranges) provide; a 24-bit sample in four bytes is S32_LE, as it is left-justified | Feature Unit volume and mute, when the unit of the device's volume has a writable level | Isochronous packets are planned over the framework ring. |
+| USB audio (`usb-audio*.c`) | playback and capture the device offers | each direction's own list: every encoding, channel count (up to 32) and rate its alternate settings (and a few common rates for continuous ranges) provide; a 24-bit sample in four bytes is S32_LE, as it is left-justified | Feature Unit volume and mute, when the unit of the device's volume has a writable level | Each isochronous transfer has a buffer of its own (the URB's reserved staging, when the controller reserves one). The driver copies between that buffer and the framework ring: playback reads the next bytes of the ring into the buffer before a submit, and capture writes the packets of a finished transfer into the ring, one after another by the length each carried. |
 | Raspberry Pi 4 jack (`rpi4-audio.c`) | playback | S16 stereo 48 kHz and 44.1 kHz | none | The PWM needs duty words, so the driver converts each fragment of the ring into a second buffer at its interrupt; the DMA reads that buffer. |
 | Raspberry Pi 5 HDMI (`rpi5-hdmi-audio.c`) | playback | S16 stereo 48 kHz | none | The HDMI FIFO needs IEC 60958 subframes, so the driver converts as the Pi 4 driver does. |
 | VisionFive 2 jack (`vf2-pwmdac.c`) | playback | S16 stereo (one rate) | none | The DMA feeds the ring to the PWM-DAC as it is. |
@@ -174,6 +174,12 @@ On the Pi 4 and Pi 5 the conversion is the hardware's own wire encoding of
 the single format the device lists, not a format offered to programs. It does
 mean the mapped ring is not what the hardware reads there, so those two
 drivers are not zero-copy end to end.
+
+The USB audio driver is not zero-copy either. The ring is a fixed size that
+a packet size does not divide, so a packet that reaches the end of the ring
+would have to be shortened or split; the driver copies each packet through
+the transfer's buffer instead, which lets every packet keep its length and
+the stream keep its exact rate.
 
 The Pi 5 driver reuses the HDMI port the firmware set up and never changes
 the mode. It offers the first port that is out of reset, has clocks running,

@@ -604,6 +604,7 @@ uvc_stream_prepare(
 	struct usb_uvc *uvc)
 {
 	unsigned index;
+	size_t capacity;
 	int error;
 
 	/* One transfer and one buffer a ring entry. */
@@ -612,19 +613,30 @@ uvc_stream_prepare(
 		if (uvc->urbs[index] == NULL)
 			return ENOMEM;
 
-		/* The buffer the transfer fills. */
-		uvc->buffers[index] = kern_malloc(uvc->urb_bytes);
-		if (uvc->buffers[index] == NULL)
-			return ENOMEM;
-
-		/* The reservation; a host controller without reservations allocates at each submission instead. */
+		/* The reservation; a host controller without one allocates at each submission instead. */
+		uvc->buffer_reserved[index] = 0U;
 		error = drv_usb_urb_reserve_transfer(uvc->urbs[index], uvc->urb_bytes);
-		if (error != 0 &&
-		    error != ENOTSUP &&
-		    error != EOPNOTSUPP) {
+		if (error == 0) {
+			/* A transfer with a callback runs in the reserved staging itself. */
+			uvc->buffers[index] = drv_usb_urb_reserved_buffer(uvc->urbs[index], &capacity);
+			if (uvc->buffers[index] == NULL || capacity < uvc->urb_bytes) {
+				uvc->buffers[index] = NULL;
+				return EIO;
+			}
+			uvc->buffer_reserved[index] = 1U;
+			continue;
+		}
+		if (error != ENOTSUP &&
+		    error != EOPNOTSUPP &&
+		    error != EMSGSIZE) {
 			kern_logf("usb-uvc: %s: transfer reservation of %u bytes failed (%d)\n", uvc->tag, (unsigned)uvc->urb_bytes, error);
 			return error;
 		}
+
+		/* Without a reservation the transfer fills a buffer of its own. */
+		uvc->buffers[index] = kern_malloc(uvc->urb_bytes);
+		if (uvc->buffers[index] == NULL)
+			return ENOMEM;
 	}
 
 	/* Succeeded: the ring is ready. */
@@ -642,10 +654,11 @@ uvc_stream_free(
 	for (index = 0U; index < UVC_URBS_MAX; index++) {
 		if (uvc->urbs[index] != NULL)
 			drv_usb_urb_free(uvc->urbs[index]);
-		if (uvc->buffers[index] != NULL)
+		if (uvc->buffers[index] != NULL && uvc->buffer_reserved[index] == 0U)
 			kern_free(uvc->buffers[index]);
 		uvc->urbs[index] = NULL;
 		uvc->buffers[index] = NULL;
+		uvc->buffer_reserved[index] = 0U;
 	}
 
 	/* No transfer is left. */

@@ -1019,8 +1019,6 @@ i915_bootfb_present(
 	int flipped;
 	int flip_failed;
 	int external;
-	int mode_changed;
-	uint32_t new_w;
 	int error;
 
 	owner_device = device;
@@ -1054,8 +1052,6 @@ i915_bootfb_present(
 
 	/* Flips the frame onto the firmware's plane (switching scaler mode if requested). */
 	flipped = 0;
-	mode_changed = 0;
-	new_w = 0U;
 	error = 0;
 	if (bootfb->flip) {
 		uint32_t active_w;
@@ -1067,10 +1063,7 @@ i915_bootfb_present(
 		    request->width > 0U && request->height > 0U &&
 		    request->width <= bootfb->width && request->height <= bootfb->height &&
 		    (request->width * 4U) % 64U == 0U) {
-			if (drv_i915_xd9_panel_set_mode(owner_device, request->width, request->height) == 0) {
-				mode_changed = 1;
-				new_w = request->width;
-			}
+			(void)drv_i915_xd9_panel_set_mode(owner_device, request->width, request->height);
 		}
 		error = drv_i915_xd9_flip_present(owner_device, session, object, request);
 		if (error == 0)
@@ -1117,9 +1110,6 @@ i915_bootfb_present(
 		i915_bootfb_time(gpu_ns, cpu_ns, copy_width, copy_height);
 
 	mutex_unlock(&rd->mutex);
-
-	if (mode_changed)
-		(void)drv_i915_xd9_node_panel_replan(new_w);
 
 	/* Succeeded: the frame is on the screen, or its flip is armed. */
 	return 0;
@@ -1871,37 +1861,40 @@ i915_bootfb_flip_failed(
 	i915_bootfb_clear();
 }
 
+/*
+ * Answers a power change of the panel or of an external display: neither
+ * has the power control (the query does not offer GPU_DISPLAY_POWER_CONTROL),
+ * so a known output answers EOPNOTSUPP, an old generation ESTALE and an
+ * unknown output ENOENT.  Nothing is written to the display.  The panel is
+ * darkened and lit again only by the sleep and the lease's end.  The display
+ * specification (docs/specs/gpu-display.md, refresh boundaries and power)
+ * lets an output without GPU_DISPLAY_POWER_CONTROL answer EOPNOTSUPP.
+ */
 static int
 i915_bootfb_power(
 	void *device,
 	void *session,
 	const struct gpu_display_power *request)
 {
-	struct i915_device *owner_device;
-	struct i915_resident_display *rd;
-	int error;
-
+	UNUSED_PARAMETER(device);
 	UNUSED_PARAMETER(session);
 
-	owner_device = device;
-	if (request == NULL || request->display_id != I915_BOOTFB_DISPLAY_ID)
+	/* An unknown output. */
+	if (request == NULL)
+		return ENOENT;
+
+	/* An external display has no power control. */
+	if (drv_i915_xd9_node_owns_display(request->display_id))
+		return EOPNOTSUPP;
+
+	/* Neither the panel; an unknown output is not found. */
+	if (request->display_id != I915_BOOTFB_DISPLAY_ID)
 		return ENOENT;
 	if (request->generation != I915_BOOTFB_GENERATION)
 		return ESTALE;
-	if (!i915_bootfb_display.flip)
-		return EOPNOTSUPP;
 
-	rd = &owner_device->display->rd;
-	drv_i915_present_lease_init(owner_device->display);
-	mutex_lock(&rd->mutex);
-	if (request->state == GPU_DISPLAY_POWER_ON)
-		error = drv_i915_xd9_panel_on(owner_device);
-	else if (request->state == GPU_DISPLAY_POWER_OFF || request->state == GPU_DISPLAY_POWER_SUSPEND)
-		error = drv_i915_xd9_panel_off(owner_device);
-	else
-		error = EINVAL;
-	mutex_unlock(&rd->mutex);
-	return error;
+	/* Succeeded in refusing: the panel has no power control. */
+	return EOPNOTSUPP;
 }
 
 static int

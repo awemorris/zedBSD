@@ -76,6 +76,7 @@ KERN_SOURCES := \
 	src/kern/text-display.c \
 	src/kern/partition.c \
 	src/kern/klog.c \
+	src/kern/klog-hal-line.c \
 	src/kern/ptrace.c \
 	src/kern/freeze.c \
 	src/kern/handle.c \
@@ -597,6 +598,7 @@ KERN_SOURCES += \
 	src/drivers/gpu/i915/display/xd9-flip.c \
 	src/drivers/gpu/i915/display/xd9-node.c \
 	src/drivers/gpu/i915/display/xd9-outputs.c \
+	src/drivers/gpu/i915/display/xd9-sagv.c \
 	src/drivers/gpu/i915/display/xd9-step.c \
 	src/drivers/gpu/i915/display/hpd.c \
 	src/drivers/gpu/i915/display/interrupts.c \

@@ -27,6 +27,7 @@
 #include "rotate.h"
 #include "resolution.h"
 #include "updates-check.h"
+#include "timezone.h"
 
 #include <keiland/keiland.h>
 
@@ -259,6 +260,7 @@ enum se_page_id {
 	SE_PAGE_PRINTERS,
 	SE_PAGE_SHARING,
 	SE_PAGE_REMOTE_DESKTOP,
+	SE_PAGE_DATE_TIME,
 	SE_PAGE_USERS,
 	SE_PAGE_SECURITY_KEYS,
 	SE_PAGE_UPDATES,
@@ -756,6 +758,26 @@ struct se_languages {
 	 */
 	uint32_t reload_request;
 	uint32_t reload_for;
+	char message[SE_MESSAGE];
+	int message_bad;
+};
+
+/*
+ * The Time zone card's state (page-date-time.c), shared by the Date & Time
+ * page and the Welcome's step: whether /etc/timezone was read (it is read
+ * again after a change), the name it held ("" when none), the region whose
+ * zones are listed, the zone an administrator chose (its index in
+ * se_timezone_zones, -1 for none), the admin action's process while a
+ * change is under way with the answer line it wrote, and the last message
+ * (red for a failure).
+ */
+struct se_timezone {
+	int loaded;
+	char now[SE_TIMEZONE_NAME_MAX + 1];
+	int region;
+	int chosen;
+	struct kl_process *proc;
+	char answer[128];
 	char message[SE_MESSAGE];
 	int message_bad;
 };
@@ -1518,6 +1540,9 @@ struct se_app {
 	/* The Languages page's system language (ws158-p004). */
 	struct se_languages languages;
 
+	/* The Time zone card (page-date-time.c). */
+	struct se_timezone zone;
+
 	/* The desktop's application and window (for starting admin processes). */
 	struct kl_app *kl_app;
 	struct kl_window *kl_window;
@@ -1637,6 +1662,12 @@ void se_languages_press(struct se_app *app, int index);
 int se_languages_result(struct se_app *app, uint32_t request, int error);
 void se_languages_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
 void se_languages_close(struct se_app *app);
+int se_date_time_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_date_time_press(struct se_app *app, int index);
+int se_timezone_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_timezone_press(struct se_app *app, int index);
+void se_timezone_process_event(struct se_app *app, struct kl_process *process, unsigned ready);
+void se_timezone_close(struct se_app *app);
 void se_sharing_poll(struct se_app *app);
 int se_sharing_result(struct se_app *app, uint32_t request, int error);
 int se_remote_desktop_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);

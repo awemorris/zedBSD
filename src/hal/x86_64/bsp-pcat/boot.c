@@ -454,6 +454,7 @@ hal_get_arch_handoff(
 	const char *name)
 {
 	uint64_t *rsdp;
+	const uint32_t *early_lost;
 	unsigned index;
 	int match;
 
@@ -501,6 +502,16 @@ hal_get_arch_handoff(
 			if (match)
 				return &uefi_runtime_values[index];
 		}
+	}
+
+	/* Exposes what the early console printed, as text, and how much of it did not fit. */
+	match = handoff_name_is(name, "pcat.console-log");
+	if (match)
+		return (void *)(uintptr_t)pcat_cons_early_log(NULL);
+	match = handoff_name_is(name, "pcat.console-log-lost");
+	if (match) {
+		(void)pcat_cons_early_log(&early_lost);
+		return (void *)(uintptr_t)early_lost;
 	}
 
 	/* Exposes the RSDP address that ACPI discovery accepted. */

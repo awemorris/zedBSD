@@ -132,6 +132,7 @@ struct usb_bt_pipe {
 	struct drv_usb_endpoint *endpoint;
 	struct drv_usb_urb *urb;
 	uint8_t *buffer;
+	unsigned buffer_reserved;
 	size_t buffer_size;
 	uint8_t *assembly;
 	struct bt_hci_assembler assembler;
@@ -201,6 +202,8 @@ struct usb_bt {
 	struct drv_usb_urb *sco_out_urbs[USB_BT_SCO_OUT_URBS];
 	uint8_t *sco_in_buffers[USB_BT_SCO_IN_URBS];
 	uint8_t *sco_out_buffers[USB_BT_SCO_OUT_URBS];
+	unsigned sco_in_reserved;
+	unsigned sco_out_reserved;
 	struct bt_hci_sco_assembler sco_assembler;
 	struct bt_hci_fifo sco_queue;
 	size_t sco_queue_limit;
@@ -212,6 +215,7 @@ static int usb_bt_match(struct drv_usb_interface *interface, const struct drv_us
 static int usb_bt_attach(struct drv_usb_interface *interface, const struct drv_usb_id *id);
 static void usb_bt_log_sco(const struct usb_bt *bt, struct drv_usb_interface *interface);
 static int usb_bt_detach(struct drv_usb_interface *interface, unsigned flags);
+static int usb_bt_buffer_prepare(struct drv_usb_urb *urb, size_t size, uint8_t **buffer, unsigned *reserved);
 static int usb_bt_pipe_prepare(struct usb_bt *bt, struct usb_bt_pipe *pipe, struct drv_usb_endpoint *endpoint, size_t buffer_size, unsigned mode);
 static void usb_bt_pipe_free(struct usb_bt_pipe *pipe);
 static void usb_bt_free(struct usb_bt *bt);
@@ -569,6 +573,40 @@ usb_bt_detach(
 }
 
 /*
+ * Gives a transfer the buffer it runs in: the staging reserved with it when
+ * the controller offers one, else a buffer of the driver's.
+ */
+static int
+usb_bt_buffer_prepare(
+	struct drv_usb_urb *urb,
+	size_t size,
+	uint8_t **buffer,
+	unsigned *reserved)
+{
+	size_t capacity;
+
+	/* No transfer to reserve for. */
+	if (urb == NULL)
+		return ENOMEM;
+
+	/* The staging of the transfer itself, when the reservation gives enough. */
+	if (drv_usb_urb_reserve_transfer(urb, size) == 0) {
+		*buffer = drv_usb_urb_reserved_buffer(urb, &capacity);
+		if (*buffer != NULL && capacity >= size) {
+			*reserved = 1U;
+			return 0;
+		}
+	}
+
+	/* Not reserved (whatever the reason): the driver's own buffer. */
+	*buffer = kern_malloc(size);
+	if (*buffer == NULL)
+		return ENOMEM;
+	*reserved = 0U;
+	return 0;
+}
+
+/*
  * Prepares an IN pipe: its transfer, the buffer the transfer fills, and
  * the assembler with its buffer for the longest packet of the mode.
  */
@@ -581,6 +619,7 @@ usb_bt_pipe_prepare(
 	unsigned mode)
 {
 	size_t capacity;
+	int error;
 
 	/* The endpoint and its transfer. */
 	pipe->endpoint = endpoint;
@@ -589,9 +628,9 @@ usb_bt_pipe_prepare(
 		return ENOMEM;
 
 	/* The buffer the transfer fills. */
-	pipe->buffer = kern_malloc(buffer_size);
-	if (pipe->buffer == NULL)
-		return ENOMEM;
+	error = usb_bt_buffer_prepare(pipe->urb, buffer_size, &pipe->buffer, &pipe->buffer_reserved);
+	if (error != 0)
+		return error;
 	pipe->buffer_size = buffer_size;
 
 	/* The assembler's buffer holds the longest packet either mode reads (the bulk pipe changes mode). */
@@ -616,8 +655,9 @@ usb_bt_pipe_free(
 	pipe->urb = NULL;
 
 	/* The buffers. */
-	if (pipe->buffer != NULL)
+	if (pipe->buffer != NULL && !pipe->buffer_reserved)
 		kern_free(pipe->buffer);
+	pipe->buffer_reserved = 0U;
 	if (pipe->assembly != NULL)
 		kern_free(pipe->assembly);
 	pipe->buffer = NULL;
@@ -1741,6 +1781,7 @@ usb_bt_sco_start(
 	size_t in_size;
 	size_t out_size;
 	unsigned index;
+	unsigned reserved;
 	int error;
 
 	/* The alternate's endpoints. */
@@ -1759,8 +1800,11 @@ usb_bt_sco_start(
 	/* The transfers and their buffers. */
 	for (index = 0U; index < USB_BT_SCO_IN_URBS; index++) {
 		bt->sco_in_urbs[index] = drv_usb_urb_alloc(bt->device, bt->sco_in, USB_BT_SCO_IN_PACKETS);
-		bt->sco_in_buffers[index] = kern_malloc(USB_BT_SCO_IN_PACKETS * in_size);
-		if (bt->sco_in_urbs[index] == NULL || bt->sco_in_buffers[index] == NULL) {
+		reserved = 0U;
+		error = usb_bt_buffer_prepare(bt->sco_in_urbs[index], USB_BT_SCO_IN_PACKETS * in_size, &bt->sco_in_buffers[index], &reserved);
+		if (reserved != 0U)
+			bt->sco_in_reserved |= 1U << index;
+		if (error != 0) {
 			usb_bt_sco_free(bt);
 			return ENOMEM;
 		}
@@ -1769,8 +1813,11 @@ usb_bt_sco_start(
 	/* The OUT ones. */
 	for (index = 0U; index < USB_BT_SCO_OUT_URBS; index++) {
 		bt->sco_out_urbs[index] = drv_usb_urb_alloc(bt->device, bt->sco_out, USB_BT_SCO_OUT_PACKETS);
-		bt->sco_out_buffers[index] = kern_malloc(USB_BT_SCO_OUT_PACKETS * out_size);
-		if (bt->sco_out_urbs[index] == NULL || bt->sco_out_buffers[index] == NULL) {
+		reserved = 0U;
+		error = usb_bt_buffer_prepare(bt->sco_out_urbs[index], USB_BT_SCO_OUT_PACKETS * out_size, &bt->sco_out_buffers[index], &reserved);
+		if (reserved != 0U)
+			bt->sco_out_reserved |= 1U << index;
+		if (error != 0) {
 			usb_bt_sco_free(bt);
 			return ENOMEM;
 		}
@@ -1813,7 +1860,8 @@ usb_bt_sco_free(
 	for (index = 0U; index < USB_BT_SCO_IN_URBS; index++) {
 		if (bt->sco_in_urbs[index] != NULL)
 			drv_usb_urb_free(bt->sco_in_urbs[index]);
-		kern_free(bt->sco_in_buffers[index]);
+		if ((bt->sco_in_reserved & (1U << index)) == 0U)
+			kern_free(bt->sco_in_buffers[index]);
 		bt->sco_in_urbs[index] = NULL;
 		bt->sco_in_buffers[index] = NULL;
 	}
@@ -1822,10 +1870,13 @@ usb_bt_sco_free(
 	for (index = 0U; index < USB_BT_SCO_OUT_URBS; index++) {
 		if (bt->sco_out_urbs[index] != NULL)
 			drv_usb_urb_free(bt->sco_out_urbs[index]);
-		kern_free(bt->sco_out_buffers[index]);
+		if ((bt->sco_out_reserved & (1U << index)) == 0U)
+			kern_free(bt->sco_out_buffers[index]);
 		bt->sco_out_urbs[index] = NULL;
 		bt->sco_out_buffers[index] = NULL;
 	}
+	bt->sco_in_reserved = 0U;
+	bt->sco_out_reserved = 0U;
 }
 
 /* Takes one finished SCO transfer: its bit for the thread, which it wakes (any context; the isochronous contract). */

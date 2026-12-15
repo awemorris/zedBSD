@@ -17,6 +17,7 @@
 
 #include <hal/hal.h>
 #include <kern/boot.h>
+#include <kern/klog.h>
 #include <kern/platform.h>
 
 /* Marks a parameter that the kernel's platform interface passes but this machine does not need. */
@@ -88,9 +89,9 @@ kern_platform_debug_write(
 	if (text == NULL)
 		return;
 
-	/* Emits every byte through the HAL. */
+	/* Emits every byte through the console, without recording it again. */
 	while (*text != '\0') {
-		hal_putc((unsigned char)*text);
+		kern_log_console_putc((unsigned char)*text);
 		text++;
 	}
 }

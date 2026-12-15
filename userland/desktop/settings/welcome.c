@@ -8,12 +8,15 @@
 /*
  * The Welcome of Settings (ws164-p002, plan/ws164/phase001/phase.md
  * section 3): the steps a person takes at the first login of an account --
- * Welcome, Display, Network, Look, Languages, Keys, Done -- in Settings'
- * window without its list of pages.  The Display, Network, Look and
- * Languages steps are Settings' own pages' cards (the Display page's Scale
- * card, applied at once; Wi-Fi when the machine has the radio, else
- * Ethernet; Wallpaper and Appearance; Languages), whose controls work as
- * they do there; Welcome, Keys and Done are drawn here.  The Display step
+ * Welcome, Languages, Time zone, Display, Network, Look, Keys, Done -- in
+ * Settings' window without its list of pages.  The Display, Network, Look,
+ * Languages and Time zone steps are Settings' own pages' cards (the Display
+ * page's Scale card, applied at once; Wi-Fi when the machine has the radio,
+ * else Ethernet; Wallpaper and Appearance; Languages; the Date & Time page's
+ * Time zone card), whose controls work as they do there; Welcome, Keys and
+ * Done are drawn here.  The Time zone step is shown to an administrator
+ * only, who alone can change the system's zone, and writes it when Apply is
+ * pressed, not when the step is left.  The Display step
  * stands right after Welcome (the rest is then read at the size chosen) and
  * is left out when the desktop has no displays to tell or none offers a
  * choice of scale.  The Welcome step offers "Install to this PC" when the
@@ -60,7 +63,8 @@
 #define WELCOME_STEP_KEYS	4
 #define WELCOME_STEP_DONE	5
 #define WELCOME_STEP_DISPLAY	6
-#define WELCOME_STEPS		7
+#define WELCOME_STEP_TIMEZONE	7
+#define WELCOME_STEPS		8
 
 /* The bar at the foot of the pane: its height, the dots' size and gap, the buttons' inset from its edges. */
 #define WELCOME_BAR		64
@@ -93,11 +97,11 @@
 #define WELCOME_LANG_COUNT	6
 
 /* The steps' words for the log and the tests, by step number. */
-static const char *const welcome_words[WELCOME_STEPS] = { "welcome", "network", "look", "languages", "keys", "done", "display" };
+static const char *const welcome_words[WELCOME_STEPS] = { "welcome", "network", "look", "languages", "keys", "done", "display", "timezone" };
 
-/* The order the steps are shown in (Language on first page, then Languages/Input, Display, Network, Look, Keys, Done). */
+/* The order the steps are shown in (Language on first page, then Languages/Input and the Time zone, Display, Network, Look, Keys, Done). */
 static const int welcome_order[WELCOME_STEPS] = {
-	WELCOME_STEP_WELCOME, WELCOME_STEP_LANGUAGES, WELCOME_STEP_DISPLAY, WELCOME_STEP_NETWORK, WELCOME_STEP_LOOK, WELCOME_STEP_KEYS, WELCOME_STEP_DONE
+	WELCOME_STEP_WELCOME, WELCOME_STEP_LANGUAGES, WELCOME_STEP_TIMEZONE, WELCOME_STEP_DISPLAY, WELCOME_STEP_NETWORK, WELCOME_STEP_LOOK, WELCOME_STEP_KEYS, WELCOME_STEP_DONE
 };
 
 /* The Keys step: the desktop's main keys and what they do. */
@@ -111,8 +115,8 @@ static const char *const welcome_keys[][2] = {
 };
 
 static int welcome_page(const struct se_app *app, int step);
-static int welcome_applies(const struct se_app *app, int step);
-static int welcome_neighbour(const struct se_app *app, int step, int direction);
+static int welcome_applies(struct se_app *app, int step);
+static int welcome_neighbour(struct se_app *app, int step, int direction);
 static void welcome_go(struct se_app *app, int step);
 static int welcome_display(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int skip_width);
 static int welcome_install(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
@@ -197,6 +201,10 @@ se_welcome_draw(
 		y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Languages and input", "How you type, and the language of the desktop's words.");
 		y = se_languages_draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
 		return se_keyboard_layout_draw(app, canvas, x, y + WELCOME_CARD_GAP, width, WELCOME_LAYOUT_FIRST);
+	case WELCOME_STEP_TIMEZONE:
+		/* The Date & Time page's Time zone card, for an administrator. */
+		y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Your time zone", "The time for everyone on this computer.");
+		return se_timezone_draw(app, canvas, x, y + WELCOME_CARD_GAP, width);
 	case WELCOME_STEP_KEYS:
 		y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Keys to know", "{1} is quick to use from the keyboard.");
 		return welcome_keys_card(app, canvas, x, y + WELCOME_CARD_GAP, width);
@@ -442,15 +450,28 @@ se_welcome_install_failed(
 	app->dirty = 1;
 }
 
-/* Tells whether a step is shown now: all of them but Display, which needs a display whose scale can be chosen. */
+/*
+ * Tells whether a step is shown now: all of them but Display, which needs a
+ * display whose scale can be chosen, and Time zone, which only an
+ * administrator of a desktop that administers the accounts can change.
+ */
 static int
 welcome_applies(
-	const struct se_app *app,
+	struct se_app *app,
 	int step)
 {
+	int administer;
+
 	/* Display: only with a choice of scale. */
 	if (step == WELCOME_STEP_DISPLAY)
 		return se_display_scale_choosable(app);
+
+	/* Time zone: only for an administrator (the users asked of the desktop, as the Languages card asks them). */
+	if (step == WELCOME_STEP_TIMEZONE) {
+		se_users_load(app);
+		administer = se_users_admin_available(app);
+		return administer;
+	}
 
 	/* The others always. */
 	return 1;
@@ -463,7 +484,7 @@ welcome_applies(
  */
 static int
 welcome_neighbour(
-	const struct se_app *app,
+	struct se_app *app,
 	int step,
 	int direction)
 {
@@ -512,7 +533,7 @@ welcome_go(
 	se_log("WELCOME step=%d name=%s", step, welcome_words[step]);
 }
 
-/* Gives the page whose controls a step's are: Display, Wi-Fi or Ethernet, Appearance (with Wallpaper), Languages, else Home (none). */
+/* Gives the page whose controls a step's are: Display, Wi-Fi or Ethernet, Appearance (with Wallpaper), Languages, Date & Time, else Home (none). */
 static int
 welcome_page(
 	const struct se_app *app,
@@ -536,6 +557,10 @@ welcome_page(
 	/* Languages: the Languages page's controls. */
 	if (step == WELCOME_STEP_LANGUAGES)
 		return SE_PAGE_LANGUAGES;
+
+	/* The time zone: the Date & Time page's controls (its Time zone card). */
+	if (step == WELCOME_STEP_TIMEZONE)
+		return SE_PAGE_DATE_TIME;
 
 	/* No page's controls. */
 	return SE_PAGE_HOME;

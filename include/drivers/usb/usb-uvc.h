@@ -109,6 +109,7 @@ struct usb_uvc {
 	struct drv_usb_endpoint *endpoint;
 	struct drv_usb_urb *urbs[UVC_URBS_MAX];
 	uint8_t *buffers[UVC_URBS_MAX];
+	uint8_t buffer_reserved[UVC_URBS_MAX];
 	struct drv_usb_iso_packet packets[UVC_URBS_MAX][UVC_ISOCH_PACKETS];
 	unsigned retained;
 	unsigned next;

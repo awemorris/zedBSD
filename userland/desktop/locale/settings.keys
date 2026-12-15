@@ -37,6 +37,8 @@ msg	Printers
 msg	Add and manage printers.
 msg	Sharing
 msg	Remote Login and, later, cloud storage.
+msg	Date & Time
+msg	The time zone of this computer.
 msg	Users
 msg	Accounts on this computer.
 msg	Updates
@@ -63,6 +65,8 @@ msg	Choose your look
 msg	A picture for the desktop, and how clear the windows are.
 msg	Languages and input
 msg	How you type, and the language of the desktop's words.
+msg	Your time zone
+msg	The time for everyone on this computer.
 msg	Keys to know
 msg	{1} is quick to use from the keyboard.
 msg	You are all set
@@ -140,3 +144,34 @@ msg	DNS server 1
 msg	DNS server 2
 msg	Optional
 msg	From DHCP when empty
+# The cities of the Time zone card (timezone.c se_timezone_zones), drawn with kl_tr(zone->city).
+msg	Tokyo
+msg	Seoul
+msg	Shanghai
+msg	Taipei
+msg	Hong Kong
+msg	Singapore
+msg	Bangkok
+msg	Kolkata
+msg	Dubai
+msg	London
+msg	Paris
+msg	Berlin
+msg	Madrid
+msg	Rome
+msg	Moscow
+msg	New York
+msg	Chicago
+msg	Denver
+msg	Los Angeles
+msg	Anchorage
+msg	Honolulu
+msg	Toronto
+msg	Mexico City
+msg	Sao Paulo
+msg	Sydney
+msg	Perth
+msg	Auckland
+msg	Cairo
+msg	Johannesburg
+msg	UTC

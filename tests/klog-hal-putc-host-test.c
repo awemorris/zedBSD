@@ -1,0 +1,507 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Runs the kernel log's path for the HAL's characters on the host.
+ *
+ * The kernel source src/kern/klog.c and the line pool it uses are included
+ * into this file, so the log runs as it is built.  Everything the log calls
+ * outside the file is replaced here: the interrupt state and the CPU
+ * number can be set by a case, the spin lock refuses a second take by the
+ * CPU that holds it (the real one traps), the console's routine and the
+ * debug console record what they are given, and the HAL's early console
+ * records the characters that reach it.
+ *
+ * What the cases check:
+ *   - a character the HAL prints reaches the ring once, and the console's
+ *     routine once, when the log is loud; the ring and the debug console,
+ *     and not the routine, when it is quiet;
+ *   - a record of the kernel reaches the ring once and the routine once;
+ *   - a CPU that holds the ring's lock can print without a trap or a wait:
+ *     the line reaches the ring with the next record or the next read;
+ *   - the line of one CPU is whole when two CPUs print together;
+ *   - a character printed from the routine itself is recorded in a line of
+ *     its own, and a third level is dropped and counted;
+ *   - a record that must not wait brings the waiting lines in first;
+ *   - the routine that only draws never records.
+ *
+ * The kernel's string and print functions are the host's (the kcrt host
+ * face), so the file is built with the host C library.
+ *
+ * Build and run from the top of the tree:
+ *   cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -DKERN_UAPI_NATIVE \
+ *      -fsanitize=address,undefined -fno-sanitize-recover=all \
+ *      -Iinclude -Isrc tests/klog-hal-putc-host-test.c \
+ *      -o build/tmp/klog-hal-putc-host-test
+ *   build/tmp/klog-hal-putc-host-test
+ *
+ * The last line is "klog-hal-putc-host-test: PASS".
+ */
+
+#include "../src/kern/klog-hal-line.c"
+#include "../src/kern/klog.c"
+
+#define CHECK(condition)						\
+	do {								\
+		if (!(condition)) {					\
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
+			    #condition);				\
+			fflush(NULL);						\
+			__builtin_abort();					\
+		}							\
+	} while (0)
+
+/* The CPU the next call is made on, and the interrupt state of it. */
+static unsigned test_cpu;
+static int irq_enabled = 1;
+static unsigned irq_disables;
+
+/* What the stubs saw. */
+static char drawn[4096];
+static size_t drawn_length;
+static char debug[4096];
+static size_t debug_length;
+static char early[4096];
+static size_t early_length;
+static unsigned progress_calls;
+
+/* The routine of a case that prints from inside the drawing. */
+static int reenter;
+
+bool
+hal_irq_disable(void)
+{
+	bool was;
+
+	was = irq_enabled != 0;
+	irq_enabled = 0;
+	irq_disables++;
+	return was;
+}
+
+void
+hal_irq_enable(void)
+{
+	irq_enabled = 1;
+}
+
+unsigned
+hal_cpu_current(void)
+{
+	return test_cpu;
+}
+
+void
+spin_init(struct spinlock *lock, enum lock_rank rank, const char *name)
+{
+	memset(lock, 0, sizeof(*lock));
+	lock->rank = rank;
+	lock->name = name;
+}
+
+/* The lock a CPU holds: a second take by the same CPU is the trap of the real lock. */
+static void
+take(struct spinlock *lock)
+{
+	CHECK(!(lock->held.value != 0 && lock->owner_valid && lock->owner_cpu == test_cpu));
+	CHECK(lock->held.value == 0);
+	lock->held.value = 1;
+	lock->owner_cpu = test_cpu;
+	lock->owner_valid = 1;
+}
+
+static void
+release(struct spinlock *lock)
+{
+	CHECK(lock->held.value != 0);
+	lock->held.value = 0;
+	lock->owner_valid = 0;
+}
+
+unsigned long
+spin_lock_irqsave(struct spinlock *lock)
+{
+	unsigned long irq;
+
+	irq = (unsigned long)hal_irq_disable();
+	take(lock);
+	return irq;
+}
+
+void
+spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
+{
+	release(lock);
+	if (irq != 0UL)
+		hal_irq_enable();
+}
+
+int
+spin_trylock(struct spinlock *lock)
+{
+	if (lock->held.value != 0) {
+		CHECK(!(lock->owner_valid && lock->owner_cpu == test_cpu));
+		return 0;
+	}
+	take(lock);
+	return 1;
+}
+
+void
+spin_unlock(struct spinlock *lock)
+{
+	release(lock);
+}
+
+void
+kern_text_progress(void)
+{
+	progress_calls++;
+}
+
+void
+kern_platform_debug_write(const char *text)
+{
+	size_t length;
+
+	length = strlen(text);
+	CHECK(debug_length + length < sizeof(debug));
+	memcpy(debug + debug_length, text, length);
+	debug_length += length;
+}
+
+/* The HAL's own path: the early console, or the kernel's once it is published. */
+void (*kernel_putc)(int c);
+
+void
+hal_putc(int character)
+{
+	void (*published)(int);
+
+	published = kernel_putc;
+	if (published != NULL) {
+		published(character);
+		return;
+	}
+	CHECK(early_length < sizeof(early));
+	early[early_length++] = (char)character;
+}
+
+uint64_t
+clock_ticks(void)
+{
+	return 0;
+}
+
+uint64_t
+kern_ticks_to_ms(uint64_t ticks)
+{
+	return ticks;
+}
+
+/* The routine that draws: records the character, and prints again when a case asks. */
+static void
+draw_record(int character)
+{
+	CHECK(drawn_length < sizeof(drawn));
+	drawn[drawn_length++] = (char)character;
+}
+
+static void
+draw_reenter(int character)
+{
+	draw_record(character);
+
+	/* A character 'a' prints "N\n", and the 'N' prints once more: the third level. */
+	if (reenter && character == 'a') {
+		kernel_putc('N');
+		kernel_putc('\n');
+	} else if (reenter && character == 'N') {
+		kernel_putc('Q');
+	}
+}
+
+/* Starts a case: an empty log, loud, with nothing published. */
+static void
+reset(void)
+{
+	memset(&klog_hal_pool, 0, sizeof(klog_hal_pool));
+	memset(klog_hal_open, 0, sizeof(klog_hal_open));
+	memset(klog_hal_depth, 0, sizeof(klog_hal_depth));
+	kern_log_init();
+	klog_quiet = 0;
+	klog_console_draw = NULL;
+	kernel_putc = NULL;
+	test_cpu = 0;
+	irq_enabled = 1;
+	irq_disables = 0;
+	drawn_length = 0;
+	debug_length = 0;
+	early_length = 0;
+	progress_calls = 0;
+	reenter = 0;
+}
+
+/* Prints a string the way the HAL does, a character at a time. */
+static void
+hal_print(const char *text)
+{
+	while (*text != '\0')
+		kernel_putc((unsigned char)*text++);
+}
+
+/* Compares what a destination holds with the text. */
+static int
+same(const char *got, size_t length, const char *want)
+{
+	return length == strlen(want) && memcmp(got, want, length) == 0;
+}
+
+/* The ring as dmesg reads it. */
+static char ring_text[2048];
+static size_t ring_length;
+
+static void
+read_ring(void)
+{
+	uint64_t dropped;
+
+	ring_length = kern_log_snapshot(ring_text, sizeof(ring_text), &dropped);
+	CHECK(ring_length < sizeof(ring_text));
+	ring_text[ring_length] = '\0';
+}
+
+/* The ring without a read of the log: what the lock's holders have appended. */
+static int
+ring_is(const char *want)
+{
+	size_t length;
+
+	length = strlen(want);
+	return klog_used == length && memcmp(klog_buffer + klog_oldest, want, length) == 0;
+}
+
+/* T1: the HAL's line, with the log loud. */
+static void
+test_hal_line_loud(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+	CHECK(kernel_putc == kern_log_hal_putc);
+
+	hal_print("X\n");
+	read_ring();
+	CHECK(same(ring_text, ring_length, "X\n"));
+	CHECK(same(drawn, drawn_length, "X\n"));
+	CHECK(debug_length == 0);
+	CHECK(early_length == 0);
+	CHECK(irq_enabled == 1);
+}
+
+/* T2: a record of the kernel, with the log loud. */
+static void
+test_kernel_record_loud(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+
+	kern_logf("K\n");
+	read_ring();
+	CHECK(same(ring_text, ring_length, "K\n"));
+	CHECK(same(drawn, drawn_length, "K\n"));
+	CHECK(same(debug, debug_length, "K\n"));
+	CHECK(progress_calls == 0);
+}
+
+/* T3: the HAL's line, with the log quiet. */
+static void
+test_hal_line_quiet(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+	kern_log_set_quiet(1);
+
+	hal_print("Q\n");
+	read_ring();
+	CHECK(same(ring_text, ring_length, "Q\n"));
+	CHECK(same(debug, debug_length, "Q\n"));
+	CHECK(drawn_length == 0);
+}
+
+/* T4: a CPU that holds the ring's lock prints without a trap or a wait. */
+static void
+test_holder_prints(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+
+	/* This CPU is inside a record: it holds the lock. */
+	take(&klog_lock);
+	hal_print("N\n");
+	CHECK(ring_is(""));
+	CHECK(same(drawn, drawn_length, "N\n"));
+	release(&klog_lock);
+
+	/* The next record brings the line in first. */
+	kern_logf("after\n");
+	CHECK(ring_is("N\nafter\n"));
+}
+
+/* T5: a line that waits is read by a reader of the log. */
+static void
+test_reader_sees_waiting_line(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+
+	/* Another CPU holds the lock for as long as the line is tried. */
+	test_cpu = 1;
+	take(&klog_lock);
+	test_cpu = 0;
+	hal_print("M\n");
+	CHECK(ring_is(""));
+	test_cpu = 1;
+	release(&klog_lock);
+	test_cpu = 0;
+
+	read_ring();
+	CHECK(same(ring_text, ring_length, "M\n"));
+}
+
+/* T6: the routine that only draws never records. */
+static void
+test_console_putc(void)
+{
+	reset();
+
+	/* Before a routine is published the HAL's early console draws. */
+	CHECK(kern_log_console_current() == NULL);
+	kern_log_console_putc('e');
+	CHECK(same(early, early_length, "e"));
+	CHECK(ring_is(""));
+
+	/* Afterwards the routine draws, and neither the ring nor the HAL's console sees it. */
+	kern_log_console_publish(draw_record);
+	CHECK(kern_log_console_current() == draw_record);
+	kern_log_console_putc('d');
+	kern_log_console_putc('\n');
+	read_ring();
+	CHECK(same(drawn, drawn_length, "d\n"));
+	CHECK(ring_length == 0);
+	CHECK(same(early, early_length, "e"));
+
+	/* A missing routine is refused and changes nothing. */
+	kern_log_console_publish(NULL);
+	CHECK(kern_log_console_current() == draw_record);
+}
+
+/* T7: two CPUs print together and each line stays whole. */
+static void
+test_two_cpus(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+
+	test_cpu = 0;
+	kernel_putc('a');
+	kernel_putc('b');
+	test_cpu = 1;
+	kernel_putc('x');
+	kernel_putc('y');
+	test_cpu = 0;
+	kernel_putc('c');
+	kernel_putc('\n');
+	test_cpu = 1;
+	kernel_putc('z');
+	kernel_putc('\n');
+
+	read_ring();
+	CHECK(same(ring_text, ring_length, "abc\nxyz\n"));
+}
+
+/* T8: a print from inside the drawing has a line of its own, and a third level is lost. */
+static void
+test_reentry(void)
+{
+	reset();
+	kern_log_console_publish(draw_reenter);
+	reenter = 1;
+
+	hal_print("a\n");
+
+	/* The inner line completes first, then the outer one. */
+	CHECK(klog_hal_depth[0] == 0);
+	{
+		uint64_t dropped;
+		char text[64];
+		size_t length;
+
+		length = kern_log_snapshot(text, sizeof(text), &dropped);
+		CHECK(length == 4);
+		CHECK(memcmp(text, "N\na\n", 4) == 0);
+		CHECK(dropped == 1);
+	}
+}
+
+/* T9: the interrupt state is the same after a character as before it. */
+static void
+test_interrupts(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+
+	irq_enabled = 0;
+	kernel_putc('i');
+	CHECK(irq_enabled == 0);
+	irq_enabled = 1;
+	kernel_putc('\n');
+	CHECK(irq_enabled == 1);
+	read_ring();
+	CHECK(same(ring_text, ring_length, "i\n"));
+}
+
+/* T10: a record that must not wait brings the waiting lines in first, and is dropped while the ring is kept. */
+static void
+test_unblocked_record(void)
+{
+	reset();
+	kern_log_console_publish(draw_record);
+
+	/* Another CPU keeps the ring while the line and the record are tried. */
+	test_cpu = 1;
+	take(&klog_lock);
+	test_cpu = 0;
+	hal_print("W\n");
+	CHECK(kern_log_write_unblocked("lost\n", 5) == EBUSY);
+	CHECK(irq_enabled == 1);
+	test_cpu = 1;
+	release(&klog_lock);
+	test_cpu = 0;
+	CHECK(ring_is(""));
+
+	/* With the ring free the waiting line comes first. */
+	CHECK(kern_log_write_unblocked("u\n", 2) == 0);
+	CHECK(ring_is("W\nu\n"));
+	CHECK(irq_enabled == 1);
+}
+
+int
+main(void)
+{
+	test_hal_line_loud();
+	test_kernel_record_loud();
+	test_hal_line_quiet();
+	test_holder_prints();
+	test_reader_sees_waiting_line();
+	test_console_putc();
+	test_two_cpus();
+	test_reentry();
+	test_interrupts();
+	test_unblocked_record();
+	printf("klog-hal-putc-host-test: PASS\n");
+	return 0;
+}

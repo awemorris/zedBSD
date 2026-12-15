@@ -19,6 +19,7 @@ ACCOUNT_ADMIN_SOURCES := \
 	userland/base/passkey/record.c
 
 ACCOUNT_ADMIN_DATA := \
-	/etc/keiland/admin.d/system-language=userland/base/account-admin/system-language.action
+	/etc/keiland/admin.d/system-language=userland/base/account-admin/system-language.action \
+	/etc/keiland/admin.d/system-timezone=userland/base/account-admin/system-timezone.action
 
 $(eval $(call USERLAND_PACKAGE,account-admin,account-admin,*,y,basic,$(ACCOUNT_ADMIN_SOURCES),y,base,,,4555,program,$(ACCOUNT_ADMIN_DATA),,usr/libexec))

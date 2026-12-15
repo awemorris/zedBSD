@@ -388,8 +388,7 @@ text_console_start(
 
 	/* Publishes the handover only once the layer can actually draw. */
 	if (drv_pc98_text_ready()) {
-		__atomic_store_n(&kernel_putc, drv_pc98_text_putc,
-				 __ATOMIC_RELEASE);
+		kern_log_console_publish(drv_pc98_text_putc);
 	}
 }
 

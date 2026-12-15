@@ -25,6 +25,7 @@
 #include "drivers/platform/x68k/x68k-console.h"
 
 #include <kern/platform.h>
+#include <kern/klog.h>
 #include <kern/text-display.h>
 #include <uapi/errno.h>
 
@@ -192,9 +193,9 @@ console_end(
 
 	/* The hardware layer hands every later character to the dropping path. */
 	foreign = 0;
-	published = __atomic_load_n(&kernel_putc, __ATOMIC_ACQUIRE);
+	published = kern_log_console_current();
 	if (published == NULL) {
-		__atomic_store_n(&kernel_putc, console_discard, __ATOMIC_RELEASE);
+		kern_log_console_publish(console_discard);
 	} else if (published != console_discard) {
 		foreign = 1;
 	}

@@ -6,8 +6,8 @@
  */
 
 /*
- * Pure PCM rate generation, feedback decoding, and zero-copy ring packet
- * planning helpers for the USB Audio Class driver.
+ * Pure PCM rate generation, feedback decoding, and ring copy and packet
+ * layout helpers for the USB Audio Class driver.
  */
 
 #ifndef KERN_DRIVERS_USB_AUDIO_PCM_H
@@ -61,21 +61,55 @@ usb_audio_feedback_next(
 	uint32_t *accum_q16);
 
 /*
- * Plans zero-copy isochronous packet offsets and lengths directly on a DMA
- * ring buffer, splitting at ring_bytes wraparound without copying.
+ * Copies n bytes out of the ring, starting at byte offset pos and continuing
+ * at offset 0 when the end of the ring is reached, into dst.
+ *
+ * ring and dst must not be NULL and ring_bytes must not be 0.  A pos at or
+ * beyond ring_bytes is taken modulo ring_bytes.  n may be 0 and may exceed
+ * ring_bytes.  dst must hold n bytes and must not overlap the ring.
+ *
+ * Returns the ring offset of the byte after the last one copied.  With an
+ * argument that is not allowed, nothing is copied and pos is returned.
  */
-void
-usb_audio_plan_iso_urb(
-	uint32_t ring_pos,
+uint32_t
+usb_audio_ring_read(
+	const uint8_t *ring,
 	uint32_t ring_bytes,
-	uint32_t frame_bytes,
-	unsigned packet_count,
+	uint32_t pos,
+	uint8_t *dst,
+	uint32_t n);
+
+/*
+ * Copies n bytes from src into the ring, starting at byte offset pos and
+ * continuing at offset 0 when the end of the ring is reached.
+ *
+ * The same rules as usb_audio_ring_read(), in the other direction.
+ *
+ * Returns the ring offset of the byte after the last one written.  With an
+ * argument that is not allowed, nothing is copied and pos is returned.
+ */
+uint32_t
+usb_audio_ring_write(
+	uint8_t *ring,
+	uint32_t ring_bytes,
+	uint32_t pos,
+	const uint8_t *src,
+	uint32_t n);
+
+/*
+ * Lays count packets of pkt_bytes[i] bytes one after another in a transfer
+ * buffer: offsets[i] is the sum of the lengths before packet i and
+ * lengths[i] is pkt_bytes[i].
+ *
+ * pkt_bytes, offsets and lengths must hold count entries.  Returns the sum of
+ * all lengths, which is the number of bytes of the transfer buffer in use, or
+ * 0 for an argument that is not allowed (the outputs are then not written).
+ */
+uint32_t
+usb_audio_plan_packets(
 	const uint32_t *pkt_bytes,
-	uint32_t *buf_offset,
-	uint32_t *buf_length,
-	uint32_t *iso_offsets,
-	uint32_t *iso_lengths,
-	uint32_t *total_ring_bytes,
-	uint32_t *next_pos);
+	unsigned count,
+	uint32_t *offsets,
+	uint32_t *lengths);
 
 #endif

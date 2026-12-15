@@ -33,6 +33,7 @@
 #include "xd9-flip.h"
 #include "xd9-node.h"
 #include "xd9-outputs.h"
+#include "xd9-sagv.h"
 #include "xd-clock.h"
 #include "xd-hpd.h"
 #include "xd-io.h"
@@ -133,6 +134,9 @@ struct i915_xd9_node {
 	struct i915_xd9_screen screen[I915_XD9_OUTPUTS];
 	uint64_t next_lease;
 
+	/* Whether the SAGV was stopped for the pipes lit (xd9-sagv.c). */
+	struct i915_xd9_sagv sagv;
+
 	/* The hotplug work, armed every second on its own queue, and whether a stop was asked. */
 	struct i915_workqueue workqueue;
 	struct i915_timer_queue timers;
@@ -170,6 +174,7 @@ static int i915_xd9_node_make_buffers(struct i915_xd9_node *node, struct i915_xd
 static void i915_xd9_node_free_buffers(struct i915_xd9_node *node, struct i915_xd9_screen *screen);
 static int i915_xd9_node_light(struct i915_xd9_node *node, unsigned index, uint32_t surf);
 static void i915_xd9_node_darken(struct i915_xd9_node *node, unsigned index);
+static unsigned i915_xd9_node_lit(const struct i915_xd9_node *node);
 static void i915_xd9_node_end(struct i915_xd9_node *node, unsigned index);
 static int i915_xd9_node_map(struct i915_xd9_node *node, struct i915_xd9_screen *screen, struct i915_ppgtt *vm);
 static void i915_xd9_node_unmap(struct i915_xd9_node *node, struct i915_xd9_screen *screen);
@@ -389,27 +394,6 @@ drv_i915_xd9_node_panel_cursor(
 
 	/* Succeeded: the cursor plane can be shown. */
 	return 0;
-}
-
-/*
- * Re-plans the panel pipe's DDB/watermarks after a panel resolution change.
- * Must be called without rd->mutex held (acquires node->mutex).
- */
-int
-drv_i915_xd9_node_panel_replan(
-	uint32_t width)
-{
-	struct i915_xd9_node *node;
-	int error;
-
-	node = &i915_xd9_node_state;
-	if (!node->started)
-		return 0;
-
-	mutex_lock(&node->mutex);
-	error = drv_i915_xd9_outputs_panel_replan(&node->outputs, width);
-	mutex_unlock(&node->mutex);
-	return error;
 }
 
 /* Reports how many external displays have a sink now. */
@@ -1347,12 +1331,17 @@ i915_xd9_node_light(
 {
 	struct i915_resident_display *rd;
 	struct i915_scanout *first;
+	unsigned lit;
 	int error;
 
 	/* The buffers' stride, and the panel's lease, whose mutex holds its flips off. */
 	first = &node->screen[index].buffer[0];
 	rd = &node->device->display->rd;
 	drv_i915_present_lease_init(node->device->display);
+
+	/* The SAGV stopped before another pipe is lit: the panel's and the lit outputs', and this one. */
+	lit = i915_xd9_node_lit(node);
+	drv_i915_xd9_sagv_pipes(&node->sagv, node->device, 1U + lit + 1U);
 
 	/* The output lit, the panel's flips held off meanwhile. */
 	mutex_lock(&rd->mutex);
@@ -1361,9 +1350,11 @@ i915_xd9_node_light(
 
 	mutex_unlock(&rd->mutex);
 
-	/* Reports an output that could not be lit. */
-	if (error != 0)
+	/* An output that could not be lit leaves the pipes it found; the SAGV runs again when that is one. */
+	if (error != 0) {
+		drv_i915_xd9_sagv_pipes(&node->sagv, node->device, 1U + i915_xd9_node_lit(node));
 		return error;
+	}
 
 	/* Succeeded: the output shows black. */
 	return 0;
@@ -1415,6 +1406,28 @@ i915_xd9_node_darken(
 	drv_i915_xd9_outputs_darken(&node->outputs, index);
 
 	mutex_unlock(&rd->mutex);
+
+	/* The SAGV runs again when the panel's pipe is the only one lit. */
+	drv_i915_xd9_sagv_pipes(&node->sagv, node->device, 1U + i915_xd9_node_lit(node));
+}
+
+/* Counts the external outputs lit now. */
+static unsigned
+i915_xd9_node_lit(
+	const struct i915_xd9_node *node)
+{
+	unsigned count;
+	unsigned index;
+
+	/* Each output the outputs record as lit. */
+	count = 0U;
+	for (index = 0U; index < I915_XD9_OUTPUTS; index++) {
+		if (node->outputs.output[index].lit)
+			count++;
+	}
+
+	/* Succeeded: the count. */
+	return count;
 }
 
 /*
