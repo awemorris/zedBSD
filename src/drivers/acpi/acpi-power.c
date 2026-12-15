@@ -67,7 +67,7 @@
 #define BATTERY_RECHECK_SECOND_MS	10000U
 
 /*
- * The note of what woke the system from S0 idle (kern/sleep.c).
+ * The note of what woke the system from S0 idle (kern/power/sleep.c).
  * It is weak so that the host test, which builds this file alone, links
  * without the kernel; power_note_wake() tests it first.
  */

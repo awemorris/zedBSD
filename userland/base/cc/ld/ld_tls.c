@@ -217,7 +217,7 @@ tls_gap(
  *
  * Their thread pointer is 0x7000 bytes past the start of the static block, which follows the
  * control block's reserve (include/uapi/tls.h; the thread pointer is set in src/hal/ppc32/task.c and
- * src/hal/ppc64/task.c, and __m68k_read_tp in src/libc/m68k-read-tp.c; src/kern/elf.c places the block).
+ * src/hal/ppc64/task.c, and __m68k_read_tp in src/libc/m68k-read-tp.c; src/kern/exec/elf.c places the block).
  * The block has no gap there and its address keeps its alignment (the loader refuses a segment that does not).
  */
 static uint64_t

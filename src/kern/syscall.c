@@ -10046,7 +10046,7 @@ sys_ptrace_call(
 
 	/*
 	 * The registers a debugger reads are described in <uapi/reg.h> for
-	 * amd64 and aarch64 only, so src/kern/ptrace.c is not part of the
+	 * amd64 and aarch64 only, so src/kern/proc/ptrace.c is not part of the
 	 * other kernels yet.  Those report the request as one this system
 	 * does not have.
 	 */
