@@ -144,6 +144,8 @@ static void window_search(void *data, struct wl_registry *registry, uint32_t nam
 static void window_woken(void *data, struct wl_callback *callback, uint32_t time);
 static void window_inset(void *data, int32_t right, int32_t bottom, uint32_t reason);
 static void window_present_tell(struct kl_window *window, const char *call, VkResult result, int error);
+static int window_shm_fall_back(struct kl_window *window, const char *call);
+static int window_lost_check(struct kl_window *window);
 static int window_pace_ask(struct kl_window *window);
 static void window_pace_shown(struct kl_window *window, int asked, int error);
 static void window_pace_forget(struct kl_window *window);
@@ -874,6 +876,8 @@ kl_window_present_resize(
 	uint32_t *height)
 {
 	VkResult result;
+	int shown;
+	int lost;
 	int error;
 
 	/* The surface's logical size, shown by the frame of the new size (a window that follows the scale). */
@@ -884,6 +888,18 @@ kl_window_present_resize(
 		result = keiui_present_resize(&window->vulkan, window->pixel_width, window->pixel_height);
 		error = errno;
 		if (result != VK_SUCCESS) {
+			/* A lost GPU is not the window's end: the frames go through shared memory instead. */
+			lost = (result == VK_ERROR_DEVICE_LOST);
+			if (!lost)
+				lost = keiui_present_lost(&window->vulkan);
+			if (lost) {
+				shown = window_shm_fall_back(window, "kl_window_present_resize");
+				if (shown) {
+					*width = window->pixel_width;
+					*height = window->pixel_height;
+					return 0;
+				}
+			}
 			window_present_tell(window, "kl_window_present_resize", result, error);
 			return EIO;
 		}
@@ -1164,6 +1180,7 @@ kl_window_present_parts(
 	struct keiui_trace_frame *traced;
 	VkResult result;
 	int asked;
+	int lost;
 	int error;
 
 	/* The application draws its own frames. */
@@ -1176,6 +1193,9 @@ kl_window_present_parts(
 
 	/* Shared memory. */
 	if (window->present == KL_PRESENT_SHM) {
+		/* The desktop's surface tells which parts of it the frame draws anything in, with the frame (a window that fell back from Vulkan). */
+		if (window->desktop != NULL)
+			keiui_desktop_frame(window->desktop, pixels, stride, window->shm_width, window->shm_height, parts, count);
 		error = keiui_shm_present(window, pixels, stride);
 		window_pace_shown(window, asked, error);
 		window_trace_end(window, traced, parts, count, error);
@@ -1197,6 +1217,17 @@ kl_window_present_parts(
 		return EAGAIN;
 	}
 	if (result != VK_SUCCESS) {
+		/* A lost GPU: Vulkan is closed, shared memory takes over, and the application draws this frame again (as for a swapchain out of date). */
+		lost = (result == VK_ERROR_DEVICE_LOST);
+		if (!lost)
+			lost = keiui_present_lost(&window->vulkan);
+		if (lost && window->shm != NULL) {
+			/* The frame and its trace end while the Vulkan window's times are still there to read. */
+			window_pace_shown(window, asked, EAGAIN);
+			window_trace_end(window, traced, parts, count, EAGAIN);
+			(void)window_shm_fall_back(window, "kl_window_present");
+			return EAGAIN;
+		}
 		window_pace_shown(window, asked, EIO);
 		window_trace_end(window, traced, parts, count, EIO);
 		window_present_tell(window, "kl_window_present", result, error);
@@ -1879,6 +1910,7 @@ window_setup(
 	const struct kl_window_options *options)
 {
 	VkResult result;
+	int shown;
 	int status;
 
 	/* The size the window asks for until the compositor gives one, and the key repeat's defaults. */
@@ -1946,8 +1978,12 @@ window_setup(
 	/* The Vulkan presenter over the surface. */
 	if (window->present == KL_PRESENT_VULKAN) {
 		result = keiui_present_open(&window->vulkan, window);
-		if (result != VK_SUCCESS)
-			return EIO;
+		if (result != VK_SUCCESS) {
+			/* A GPU that cannot be used now (lost, or being reset) leaves the window with shared memory. */
+			shown = window_shm_fall_back(window, "kl_window_open");
+			if (!shown)
+				return EIO;
+		}
 	}
 
 	/* Succeeded: the window is configured. */
@@ -2131,6 +2167,7 @@ window_setup_app(
 	const char *application;
 	unsigned index;
 	VkResult result;
+	int shown;
 	int status;
 
 	/* The size the window asks for until the compositor gives one, and the key repeat's defaults. */
@@ -2188,8 +2225,12 @@ window_setup_app(
 	/* The Vulkan presenter over the surface. */
 	if (window->present == KL_PRESENT_VULKAN) {
 		result = keiui_present_open(&window->vulkan, window);
-		if (result != VK_SUCCESS)
-			return EIO;
+		if (result != VK_SUCCESS) {
+			/* A GPU that cannot be used now (lost, or being reset) leaves the window with shared memory. */
+			shown = window_shm_fall_back(window, "kl_window_open");
+			if (!shown)
+				return EIO;
+		}
 	}
 
 	/* Succeeded: the window is configured. */
@@ -2639,6 +2680,10 @@ window_configure(
 		xdg_surface_ack_configure(surface, serial);
 		window_viewport_send(window);
 	}
+
+	/* A configure that changed nothing may be the compositor's call to draw again after the GPU was reset: a window that lost it draws (and lets go of it). */
+	if (!resized && window->configured != 0)
+		(void)window_lost_check(window);
 
 	/* The window is configured, and its owner woken. */
 	window->configured = 1;
@@ -3676,10 +3721,77 @@ window_desktop_configure(
 	/* The size in pixels follows. */
 	(void)window_scale_resize(window);
 
-	/* The application hears of a new size. */
+	/* The application hears of a new size; a configure that changed nothing may be the call to draw again after the GPU was reset. */
 	if (resized)
 		(void)window_push(window, KL_WINDOW_RESIZE);
+	else
+		(void)window_lost_check(window);
 	keiui_window_wake(window);
+}
+
+/*
+ * Moves a window whose GPU was lost (or cannot be used) from Vulkan to shared memory: the
+ * Vulkan objects (and so the window's open of the GPU) are destroyed, and
+ * the frames go through wl_shm from the next one.  The canvas is in host
+ * memory, so nothing drawn is lost.  Returns 1 when the window now shows
+ * through shared memory, 0 when it cannot (no wl_shm was offered), in
+ * which case nothing changes.  call names the caller for the line it
+ * writes.
+ */
+static int
+window_shm_fall_back(
+	struct kl_window *window,
+	const char *call)
+{
+	/* A window without wl_shm has nowhere to go. */
+	if (window->shm == NULL)
+		return 0;
+
+	/* Told once, with the Vulkan call that found it. */
+	(void)fprintf(stderr, "KEILAND PRESENT_FALLBACK call=%s operation=%s\n", call, window->vulkan.operation != NULL ? window->vulkan.operation : "none");
+
+	/* The device, the swapchain and the instance go, and with them the open of the GPU. */
+	keiui_present_close(&window->vulkan);
+	window->present = KL_PRESENT_SHM;
+
+	/* Frames are drawn at the window's size in pixels from the resize after this (the one that follows the EAGAIN). */
+	window->shm_width = window->pixel_width;
+	window->shm_height = window->pixel_height;
+
+	/* Succeeded: shared memory shows the frames. */
+	return 1;
+}
+
+/*
+ * Looks at a Vulkan window whose configure changed nothing and tells the
+ * application to draw again when its GPU was lost: a window that is not
+ * drawing would otherwise hold the lost device open, and the kernel can
+ * reset the GPU only once every open is closed.  Returns 1 when the window
+ * was told to draw.
+ */
+static int
+window_lost_check(
+	struct kl_window *window)
+{
+	struct kl_window_event *event;
+	int lost;
+
+	/* Only a window shown through Vulkan holds the GPU. */
+	if (window->present != KL_PRESENT_VULKAN)
+		return 0;
+
+	/* The device's own answer. */
+	lost = keiui_present_lost(&window->vulkan);
+	if (!lost)
+		return 0;
+
+	/* The application draws again, which closes Vulkan and shows the frame through shared memory. */
+	event = window_push(window, KL_WINDOW_RESIZE);
+	if (event == NULL)
+		return 0;
+
+	/* Succeeded: the application will draw. */
+	return 1;
 }
 
 /*

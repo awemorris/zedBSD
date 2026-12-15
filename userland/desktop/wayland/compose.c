@@ -793,6 +793,7 @@ kwl_compose_draw(
 	int heads_showing;
 	unsigned cursor_id;
 	VkResult result;
+	int lost;
 
 	/* Only with an output not being changed, and while another frame may be drawn now (compose_may_draw). */
 	compose = server->compose;
@@ -909,6 +910,11 @@ kwl_compose_draw(
 		compose->scene.valid = 0U;
 		printf("KWL VULKAN_ERROR operation=record result=%d\n", (int)result);
 		kwl_heads_frame_skipped(server);
+
+		/* The GPU lost is answered by letting go of it (gpu-lost.c), not by ending the compositor. */
+		lost = kwl_gpu_lost_check(server, "record", result);
+		if (lost)
+			return 0;
 		return EIO;
 	}
 
@@ -1066,17 +1072,25 @@ kwl_compose_poll(
 	struct kwl_compose *compose;
 	unsigned destroyed;
 	unsigned parked;
+	int lost;
 
 	/* Nothing runs without the thread. */
 	compose = server->compose;
 	if (compose == NULL || !compose->render_started)
 		return;
 
-	/* A task that could not be given ends the compositor (the images it moves cannot be drawn). */
+	/*
+	 * A task that could not be given because the GPU was lost is the loss's
+	 * to answer; any other ends the compositor (the images it moves cannot be
+	 * drawn).
+	 */
 	if (compose->task_error != VK_SUCCESS && !server->failed) {
-		printf("KWL VULKAN_ERROR operation=task result=%d\n", (int)compose->task_error);
-		kwl_fatal("KWL FAILED site=compose_task errno=%d operation=give result=%d", EIO, (int)compose->task_error);
-		server->failed = 1;
+		lost = kwl_gpu_lost_check(server, "task-give", compose->task_error);
+		if (!lost) {
+			printf("KWL VULKAN_ERROR operation=task result=%d\n", (int)compose->task_error);
+			kwl_fatal("KWL FAILED site=compose_task errno=%d operation=give result=%d", EIO, (int)compose->task_error);
+			server->failed = 1;
+		}
 	}
 
 	/* Each message, freed once applied; a park asked without waiting is told after the completions before it. */
@@ -1511,6 +1525,7 @@ kwl_compose_forget(
 	VkSemaphoreCreateInfo semaphore;
 	unsigned held_output;
 	VkResult result;
+	int lost;
 
 	/* Only with the thread parked. */
 	compose = server->compose;
@@ -1542,6 +1557,10 @@ kwl_compose_forget(
 	semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
 	result = vkCreateSemaphore(compose->device, &semaphore, NULL, &compose->acquired);
 	if (result != VK_SUCCESS) {
+		/* The GPU lost is answered by letting go of it (gpu-lost.c). */
+		lost = kwl_gpu_lost_check(server, "acquire-semaphore", result);
+		if (lost)
+			return;
 		printf("KWL VULKAN_ERROR operation=acquire-semaphore result=%d\n", (int)result);
 		kwl_fatal("KWL FAILED site=acquire-semaphore errno=%d result=%d", EIO, (int)result);
 		server->failed = 1;
@@ -5402,6 +5421,7 @@ compose_message(
 {
 	struct kwl_compose *compose;
 	VkResult result;
+	int lost;
 
 	/* By what it says. */
 	compose = server->compose;
@@ -5440,6 +5460,11 @@ compose_message(
 			/* No failure. */
 			break;
 		}
+
+		/* The GPU lost is answered by letting go of it (gpu-lost.c). */
+		lost = kwl_gpu_lost_check(server, "acquire", result);
+		if (lost)
+			break;
 
 		/* Any other failure ends the compositor. */
 		printf("KWL VULKAN_ERROR operation=acquire result=%d\n", (int)result);
@@ -5509,6 +5534,7 @@ compose_task_done(
 	const struct kwl_render_message *message)
 {
 	struct kwl_compose *compose;
+	int lost;
 
 	/* The main thread's objects of the task. */
 	compose = server->compose;
@@ -5523,8 +5549,11 @@ compose_task_done(
 	if (server->log_frames)
 		printf("KWL TASK done number=%llu result=%d\n", (unsigned long long)message->number, (int)message->result);
 
-	/* A failure is the compositor's. */
+	/* The GPU lost is answered by letting go of it (gpu-lost.c); any other failure is the compositor's. */
 	if (message->result != VK_SUCCESS) {
+		lost = kwl_gpu_lost_check(server, "task", message->result);
+		if (lost)
+			return;
 		printf("KWL VULKAN_ERROR operation=task result=%d\n", (int)message->result);
 		kwl_fatal("KWL FAILED site=compose_task errno=%d operation=submit result=%d", EIO, (int)message->result);
 		server->failed = 1;
@@ -5551,6 +5580,7 @@ compose_completed(
 	struct kwl_frame_slot *slot;
 	uint64_t elapsed;
 	unsigned quiet;
+	int lost;
 
 	/* The walk and the replay of the drawing (KWL PERF walk); its slot; one more drawing is done with what it used. */
 	compose = server->compose;
@@ -5574,6 +5604,11 @@ compose_completed(
 			compose->in_flight--;
 		slot->bake = 0U;
 		kwl_heads_frame_skipped(server);
+
+		/* The GPU lost is answered by letting go of it (gpu-lost.c). */
+		lost = kwl_gpu_lost_check(server, "submit", outcome->result);
+		if (lost)
+			return;
 		printf("KWL VULKAN_ERROR operation=submit result=%d\n", (int)outcome->result);
 		kwl_fatal("KWL FAILED site=compose_draw errno=%d operation=submit result=%d", EIO, (int)outcome->result);
 		server->failed = 1;
@@ -5945,6 +5980,7 @@ compose_frame_presented(
 {
 	struct kwl_compose *compose;
 	VkResult result;
+	int lost;
 
 	/* The render thread's times of the frame (KWL LAT). */
 	compose = server->compose;
@@ -6010,8 +6046,11 @@ compose_frame_presented(
 	/* The heads' presents. */
 	kwl_heads_presented(server, outcome);
 
-	/* Any other failure of the present is the compositor's. */
+	/* The GPU lost is answered by letting go of it (gpu-lost.c); any other failure of the present is the compositor's. */
 	if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+		lost = kwl_gpu_lost_check(server, "present", result);
+		if (lost)
+			return;
 		printf("KWL VULKAN_ERROR operation=present result=%d\n", (int)result);
 		kwl_fatal("KWL FAILED site=compose_draw errno=%d operation=present result=%d", EIO, (int)result);
 		server->failed = 1;

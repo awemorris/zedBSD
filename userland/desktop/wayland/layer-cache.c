@@ -202,6 +202,7 @@ kwl_layers_tick(
 	int home_due;
 	int maps_due;
 	int busy;
+	int lost;
 	uint64_t quiet;
 
 	/* Only with the pictures, the output, no frame in flight, in the glass look, with nothing else on the screen. */
@@ -285,6 +286,11 @@ kwl_layers_tick(
 	result = kwl_compose_submit_quiet(server);
 	if (result != VK_SUCCESS) {
 		printf("KWL VULKAN_ERROR operation=layer result=%d\n", (int)result);
+
+		/* The GPU lost is answered by letting go of it (gpu-lost.c). */
+		lost = kwl_gpu_lost_check(server, "layer", result);
+		if (lost)
+			return 0;
 		return -EIO;
 	}
 

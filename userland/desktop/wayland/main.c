@@ -1142,12 +1142,19 @@ event_loop(
 
 	/* Each pass rebuilds the descriptor generation snapshot after prior cleanup. */
 	while (!stop_requested && !server->failed) {
+		/* A lost GPU is let go of before anything else uses it, so that the kernel can reset it (gpu-lost.c). */
+		if (server->gpu_state == KWL_GPU_LOST_PENDING)
+			kwl_gpu_release(server);
+
 		/* Clock failure must not turn the configured service deadline into an endless run. */
 		now = kwl_milliseconds();
 		if (now == UINT64_MAX) {
 			kwl_fatal("KWL FAILED site=clock errno=%d", EIO);
 			return EIO;
 		}
+
+		/* A GPU let go of is asked about, and built again when it is back (gpu-lost.c). */
+		kwl_gpu_tick(server, now);
 
 		/* The run's bound has come (its timer), or the optional frame bound, which counts only completed hardware selections. */
 		if (server->time_up ||

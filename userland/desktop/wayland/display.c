@@ -33,6 +33,8 @@
 #include <string.h>
 
 static void adopt_commit(struct kwl_server *server, struct kwl_object *surface);
+static void schedule_lost(struct kwl_server *server);
+static void lost_release_shm(struct kwl_object *surface);
 static void place_window(struct kwl_server *server, struct kwl_object *surface);
 static int enter_window_mode(struct kwl_server *server);
 static void window_mode_opened(struct kwl_server *server, int error, void *context);
@@ -124,6 +126,12 @@ kwl_schedule(
 	/* An OS-paused display cannot compose or present until authority returns. */
 	if (server->os_paused != 0)
 		return;
+
+	/* A lost GPU draws nothing: the commits are taken and answered, and the pass after its return draws again (gpu-lost.c). */
+	if (server->gpu_state != KWL_GPU_RUNNING) {
+		schedule_lost(server);
+		return;
+	}
 
 	/* The scheduler's parts are timed (KWL PERF main), its ticks first; whether a frame was asked for before them. */
 	part = kwl_cycles();
@@ -297,7 +305,7 @@ kwl_schedule(
 	if (!server->dirty && !server->damaged) {
 		part = kwl_cycles();
 		error = kwl_layers_tick(server);
-		if (error < 0) {
+		if (error < 0 && server->gpu_state == KWL_GPU_RUNNING) {
 			kwl_fatal("KWL FAILED site=layers_tick errno=%d", -error);
 			server->failed = 1;
 		}
@@ -311,7 +319,7 @@ kwl_schedule(
 	if (server->dirty || server->damaged) {
 		part = kwl_cycles();
 		error = kwl_compose_draw(server);
-		if (error != 0) {
+		if (error != 0 && server->gpu_state == KWL_GPU_RUNNING) {
 			kwl_fatal("KWL FAILED site=compose_draw errno=%d", error);
 			server->failed = 1;
 		}
@@ -319,6 +327,113 @@ kwl_schedule(
 		/* The frame's time, a failed one too. */
 		server->perf.draw_cycles += kwl_cycles() - part;
 	}
+}
+
+/*
+ * Applies the commits of a pass while the GPU is lost: nothing is drawn.
+ *
+ * Each committed image becomes the surface's current one, a wl_shm buffer
+ * is given back at once (its copy waits for the GPU's return) and the
+ * frame callbacks are answered no faster than a frame at 60 Hz, so that a
+ * client that draws on each callback goes on at a steady rate and
+ * its buffers come back.  The frame owed is dropped: the whole output is
+ * drawn when the GPU returns.
+ */
+static void
+schedule_lost(
+	struct kwl_server *server)
+{
+	struct kwl_client *client;
+	struct kwl_object *surface;
+	uint64_t now;
+	int ready;
+	int answer;
+	int waiting;
+
+	/* The desktop's program goes on (it answers its callbacks while no output is open). */
+	kwl_desktop_tick(server);
+
+	/* Each committed surface whose image is ready takes it. */
+	for (client = server->clients; client != NULL; client = client->next) {
+		/* A failed client is retired by the loop. */
+		if (client->fatal)
+			continue;
+
+		/* Each of its live surfaces with a commit. */
+		for (surface = client->objects; surface != NULL; surface = surface->next) {
+			if (surface->kind != KWL_SURFACE || !surface->ready || surface->dead)
+				continue;
+
+			/* A commit whose image is still being drawn waits for a later pass. */
+			ready = kwl_fence_ready(server, surface);
+			if (ready)
+				adopt_commit(server, surface);
+		}
+	}
+
+	/* The callbacks are answered once in 16 ms, whatever the number of commits. */
+	now = kwl_milliseconds();
+	answer = 0;
+	if (now - server->gpu_pace_ms >= 16U) {
+		answer = 1;
+		server->gpu_pace_ms = now;
+	}
+
+	/* Each surface's buffer is given back, and its callbacks answered when it is time. */
+	waiting = 0;
+	for (client = server->clients; client != NULL; client = client->next) {
+		/* A failed client is retired by the loop. */
+		if (client->fatal)
+			continue;
+
+		/* Each of its live surfaces. */
+		for (surface = client->objects; surface != NULL; surface = surface->next) {
+			if (surface->kind != KWL_SURFACE || surface->dead)
+				continue;
+
+			/* The wl_shm buffer taken is given back without its copy. */
+			lost_release_shm(surface);
+
+			/* The frame callbacks, when it is time; otherwise a timer brings the pass that answers them. */
+			if (surface->committed_callbacks == NULL)
+				continue;
+			if (answer)
+				kwl_callbacks_done(&surface->committed_callbacks);
+			else
+				waiting = 1;
+		}
+	}
+	if (waiting)
+		kwl_timer_wake_at(server, &server->gpu_pace_timer, "gpu-lost-pace", server->gpu_pace_ms + 16U);
+
+	/* No frame is owed: a pass that finds the flags set would wake itself again at once. */
+	server->dirty = 0;
+	server->damaged = 0;
+}
+
+/*
+ * Gives back a surface's committed wl_shm buffer without copying it, while
+ * the GPU is lost; the surface keeps its copy owed (shm_upload).
+ */
+static void
+lost_release_shm(
+	struct kwl_object *surface)
+{
+	struct kwl_object *buffer;
+	int error;
+
+	/* Only a wl_shm buffer the client has not been given back. */
+	buffer = surface->current;
+	if (buffer == NULL || buffer->shm == NULL || !buffer->busy)
+		return;
+
+	/* The client may use it again now. */
+	buffer->busy = 0;
+	if (buffer->dead || buffer->client->fatal)
+		return;
+	error = kwl_emit(buffer->client, buffer->id, 0, NULL, 0);
+	if (error != 0)
+		kwl_client_fail(buffer->client);
 }
 
 /*

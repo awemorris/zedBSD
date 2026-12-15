@@ -3236,10 +3236,12 @@ glass_text_width(
 	uint32_t codepoint;
 	int32_t width;
 
-	/* Nothing without glyphs. */
-	glass = server->compose->glass;
+	/* Nothing without the device (the GPU lost) or without glyphs. */
 	width = 0;
-	if (!glass->text)
+	if (server->compose == NULL)
+		return 0;
+	glass = server->compose->glass;
+	if (glass == NULL || !glass->text)
 		return 0;
 
 	/* The sum of the advances (logical units, the atlas at 100 %) of the characters there are glyphs for. */
@@ -3514,9 +3516,11 @@ glass_glyph_advance(
 {
 	struct kwl_glass *glass;
 
-	/* Nothing without glyphs. */
+	/* Nothing without the device (the GPU lost) or without glyphs. */
+	if (server->compose == NULL)
+		return 0;
 	glass = server->compose->glass;
-	if (!glass->text)
+	if (glass == NULL || !glass->text)
 		return 0;
 
 	/* Succeeded. */
@@ -3641,9 +3645,11 @@ glass_large_text_width(
 	struct kwl_glass *glass;
 	int32_t width;
 
-	/* Nothing while the digits are not made. */
-	glass = server->compose->glass;
+	/* Nothing without the device (the GPU lost) or while the digits are not made. */
 	width = 0;
+	if (server->compose == NULL)
+		return 0;
+	glass = server->compose->glass;
 	if (glass == NULL || glass->large_pixels == 0U)
 		return 0;
 
@@ -4103,8 +4109,8 @@ const struct kwl_import *
 glass_blurred(
 	struct kwl_server *server)
 {
-	/* No glass look yet. */
-	if (server->compose->glass == NULL)
+	/* No glass look yet, or no device (the GPU lost). */
+	if (server->compose == NULL || server->compose->glass == NULL)
 		return NULL;
 
 	/* The quarter-size image. */

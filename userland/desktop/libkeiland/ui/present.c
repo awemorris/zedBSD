@@ -427,6 +427,34 @@ keiui_present_frame(
 }
 
 /*
+ * Tells whether the device was lost (the GPU was reset or went away).
+ *
+ * A fence's status alone does not tell it: a frame long finished is
+ * reported done without the kernel being asked.  An empty submission and
+ * the wait for it do ask, and fail with VK_ERROR_DEVICE_LOST once the
+ * device is lost.  Returns 1 when it is lost, 0 when it is not (or when
+ * there is no device to ask).
+ */
+int
+keiui_present_lost(
+	struct keiui_present *present)
+{
+	VkResult result;
+
+	/* Without a device nothing can be lost. */
+	if (present->device == VK_NULL_HANDLE || present->queue == VK_NULL_HANDLE)
+		return 0;
+
+	/* The queue's marker goes to the kernel and back. */
+	result = vkQueueWaitIdle(present->queue);
+	if (result == VK_ERROR_DEVICE_LOST)
+		return 1;
+
+	/* Succeeded: the device answered. */
+	return 0;
+}
+
+/*
  * Releases every Vulkan object, children before their parents.
  */
 void
