@@ -38,9 +38,14 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <spawn.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+/* The environment get is run in; some libraries declare it only under extensions. */
+extern char **environ;
 
 /* The status when some hunks were not applied. */
 #define PATCH_STATUS_REJECTS 1
@@ -69,6 +74,8 @@ struct patch_run {
 static int read_options(int argc, char **argv, struct patch_options *options);
 static int patch_one(struct patch_run *run, const struct patch_file *file);
 static char *choose_target(const struct patch_options *options, const struct patch_file *file);
+static char *sccs_checkout(const struct patch_options *options, const struct patch_file *file);
+static char *ask_target(void);
 static char *strip_name(const char *name, long strip);
 static int is_creation(const struct patch_file *file);
 static int write_result(struct patch_run *run, const char *target, const struct patch_lines *original, const struct patch_lines *result, int existed);
@@ -376,8 +383,9 @@ patch_one(
 /*
  * Chooses the file a set of differences applies to: the operand, or the
  * first that exists of the header names and the Index: name after -p,
- * or for a patch that makes a file the new name.  Returns NULL when none
- * is found.
+ * or one that get -e can check out of the SCCS directory, or for a patch
+ * that makes a file the new name, or the name the user types at the
+ * terminal.  Returns NULL when none is found.
  */
 static char *
 choose_target(
@@ -412,10 +420,15 @@ choose_target(
 		free(stripped);
 	}
 
+	/* A name whose SCCS file can be checked out for editing. */
+	stripped = sccs_checkout(options, file);
+	if (stripped != NULL)
+		return stripped;
+
 	/* A patch that makes a file from nothing names the new file. */
 	creation = is_creation(file);
 	if (!creation)
-		return NULL;
+		return ask_target();
 	for (index = 1; index >= 0; index--) {
 		if (names[index] == NULL)
 			continue;
@@ -427,8 +440,248 @@ choose_target(
 			return stripped;
 	}
 
-	/* No file. */
-	return NULL;
+	/* No file: the user is asked. */
+	return ask_target();
+}
+
+/*
+ * Checks a file out of the SCCS directory for editing.  For each name
+ * the patch gives, in the order choose_target tries them, when the
+ * directory SCCS holds the file's s-file, runs "get -e" on it and returns
+ * the name if get made the file.  A name with a slash is not tried: the
+ * SCCS directory is the one in the current directory, which holds the
+ * s-files of files in that directory only.  Returns NULL when no file
+ * could be checked out.
+ */
+static char *
+sccs_checkout(
+	const struct patch_options *options,
+	const struct patch_file *file)
+{
+	const char *names[3];
+	char *tried[3];
+	struct stat status_of_name;
+	posix_spawn_file_actions_t actions;
+	char *arguments[4];
+	char *stripped;
+	char *found;
+	char sfile[PATH_MAX];
+	const char *slash;
+	pid_t child;
+	pid_t waited;
+	int index;
+	int earlier;
+	int status;
+	int length;
+	int wait_status;
+	int compare;
+	int repeated;
+	int is_directory;
+	int is_regular;
+	int exited;
+	int exit_status;
+
+	/* Only a directory SCCS holds s-files. */
+	status = stat("SCCS", &status_of_name);
+	if (status != 0)
+		return NULL;
+
+	/* A file called SCCS holds nothing. */
+	is_directory = S_ISDIR(status_of_name.st_mode);
+	if (!is_directory)
+		return NULL;
+
+	/* The same names, in the same order, as choose_target. */
+	names[0] = file->old_name;
+	names[1] = file->new_name;
+	names[2] = file->index_name;
+	tried[0] = NULL;
+	tried[1] = NULL;
+	tried[2] = NULL;
+	found = NULL;
+	for (index = 0; index < 3 && found == NULL; index++) {
+		if (names[index] == NULL)
+			continue;
+
+		/* No file has that name; it stands for none. */
+		compare = strcmp(names[index], "/dev/null");
+		if (compare == 0)
+			continue;
+
+		/* The name as patch would use it. */
+		stripped = strip_name(names[index], options->strip);
+		if (stripped == NULL)
+			continue;
+
+		/* A name in another directory has its s-file elsewhere. */
+		slash = strchr(stripped, '/');
+		if (slash != NULL) {
+			free(stripped);
+			continue;
+		}
+
+		/* A name already tried gives the same answer. */
+		repeated = 0;
+		for (earlier = 0; earlier < index; earlier++) {
+			if (tried[earlier] == NULL)
+				continue;
+
+			/* The same name as an earlier one. */
+			compare = strcmp(tried[earlier], stripped);
+			if (compare == 0)
+				repeated = 1;
+		}
+
+
+		/* A repeated name is skipped. */
+		if (repeated) {
+			free(stripped);
+			continue;
+		}
+
+		/* Remembers the name for the later ones. */
+		tried[index] = stripped;
+
+		/* The s-file's name. */
+		length = snprintf(sfile, sizeof(sfile), "SCCS/s.%s", stripped);
+		if (length < 0 || (size_t)length >= sizeof(sfile))
+			continue;
+
+		/* It must be there, and an ordinary file. */
+		status = stat(sfile, &status_of_name);
+		if (status != 0)
+			continue;
+
+
+		/* An s-file that is not an ordinary file is not used. */
+		is_regular = S_ISREG(status_of_name.st_mode);
+		if (!is_regular)
+			continue;
+
+		/* Runs get -e, its standard output on the error output. */
+		arguments[0] = "get";
+		arguments[1] = "-e";
+		arguments[2] = sfile;
+		arguments[3] = NULL;
+		status = posix_spawn_file_actions_init(&actions);
+		if (status == 0)
+			status = posix_spawn_file_actions_adddup2(&actions, 2, 1);
+
+		/* Starts get, found on the PATH. */
+		if (status == 0)
+			status = posix_spawnp(&child, "get", &actions, NULL, arguments, environ);
+
+		/* The actions are done with; get may not have started. */
+		(void)posix_spawn_file_actions_destroy(&actions);
+
+		/* get could not be run. */
+		if (status != 0) {
+			fprintf(stderr, "patch: get: %s\n", strerror(status));
+			continue;
+		}
+
+		/* Waits for get. */
+		do {
+			waited = waitpid(child, &wait_status, 0);
+		} while (waited < 0 && errno == EINTR);
+
+		/* How it ended: only exit 0 is success. */
+		exited = 0;
+		exit_status = -1;
+		if (waited >= 0)
+			exited = WIFEXITED(wait_status);
+
+
+		/* The status, when it did exit. */
+		if (exited)
+			exit_status = WEXITSTATUS(wait_status);
+
+		/* A failure leaves the next name to try. */
+		if (exit_status != 0) {
+			fprintf(stderr, "patch: get -e %s failed\n", sfile);
+			continue;
+		}
+
+		/* The file is the one get made. */
+		status = stat(stripped, &status_of_name);
+		if (status == 0) {
+			found = stripped;
+			tried[index] = NULL;
+		}
+	}
+
+	/* The names tried are no longer needed. */
+	for (index = 0; index < 3; index++)
+		free(tried[index]);
+
+	/* The file get made, or none. */
+	return found;
+}
+
+/*
+ * Asks the user, at the controlling terminal, for the name of the file
+ * to patch.  The prompt goes to standard output.  Returns NULL when there
+ * is no terminal, no answer or an empty one, and the name typed otherwise.
+ */
+static char *
+ask_target(void)
+{
+	char line[PATH_MAX + 1];
+	char *name;
+	ssize_t count;
+	size_t length;
+	int terminal;
+	int overflow;
+	char byte;
+
+	/* Without a controlling terminal nobody can be asked. */
+	terminal = open("/dev/tty", O_RDWR | O_CLOEXEC);
+	if (terminal < 0)
+		return NULL;
+
+	/* The prompt. */
+	fputs("File to patch: ", stdout);
+	fflush(stdout);
+
+	/* One line, without its newline; what does not fit is dropped. */
+	length = 0;
+	overflow = 0;
+	for (;;) {
+		count = read(terminal, &byte, 1);
+		if (count < 0 && errno == EINTR)
+			continue;
+
+		/* End of file or trouble ends the line. */
+		if (count <= 0)
+			break;
+
+		/* So does the newline. */
+		if (byte == '\n')
+			break;
+
+		/* A name too long for a path is no name. */
+		if (length >= PATH_MAX) {
+			overflow = 1;
+			continue;
+		}
+
+		/* A character of the name. */
+		line[length] = byte;
+		length++;
+	}
+
+
+	/* The terminal is no longer needed. */
+	close(terminal);
+
+	/* An empty answer, or end of file, skips this patch. */
+	if (overflow || length == 0)
+		return NULL;
+
+	/* The name typed. */
+	line[length] = '\0';
+	name = strdup(line);
+	return name;
 }
 
 /*
