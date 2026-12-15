@@ -835,6 +835,7 @@ parse_primary(
 		expr = fe_expr_new(ctx, FE_E_INT, &loc);
 		expr->int_value = token->int_value;
 		expr->int_type = token->int_type;
+		expr->int_bit_width = token->bit_width;
 		fe_advance(&ctx->lexer);
 		return expr;
 

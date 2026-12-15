@@ -223,7 +223,8 @@ static int lexer_produce(struct fe_lexer *lexer, struct fe_token *token);
 static void keyword_add(struct fe_lexer *lexer, const char *text, enum fe_keyword keyword);
 static enum fe_keyword keyword_lookup(const struct fe_lexer *lexer, const char *spelling, int from_system_header);
 static enum fe_punct punct_lookup(const char *spelling, size_t length);
-static int integer_suffix(const char *text, size_t length, int *is_unsigned, unsigned *long_count);
+static int integer_suffix(const char *text, size_t length, int allow_bitint, int *is_unsigned, unsigned *long_count, int *is_bitint);
+static unsigned bit_length(uint64_t value);
 static enum fe_int_const_type integer_type(const struct zc_target *target, enum fe_standard standard, uint64_t value, int is_decimal, int is_unsigned, unsigned long_count, int *fits);
 static int float_syntax(const char *text, size_t length, size_t *mantissa_length, enum fe_float_const_type *type);
 static int decode_escape(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t limit, uint64_t *value, const struct zc_loc *loc);
@@ -1043,14 +1044,19 @@ punct_lookup(
  *
  * Procedure referenced: [C90] 6.1.3.2 (integer constants: u, l, ul, lu),
  * with the long long extension (ll, ull, llu).  The two l of ll have the
- * same case and are adjacent.
+ * same case and are adjacent.  [C23] 6.4.4.2 (the suffix of a bit-precise
+ * constant is wb or WB, alone or with one u or U before or after it; w and
+ * b have the same case, and it does not stand with l or ll) when
+ * allow_bitint is set.
  */
 static int
 integer_suffix(
 	const char *text,
 	size_t length,
+	int allow_bitint,
 	int *is_unsigned,
-	unsigned *long_count)
+	unsigned *long_count,
+	int *is_bitint)
 {
 	size_t index;
 	int character;
@@ -1058,6 +1064,7 @@ integer_suffix(
 
 	*is_unsigned = 0;
 	*long_count = 0;
+	*is_bitint = 0;
 	previous = 0;
 
 	/* Reads each letter of the suffix. */
@@ -1070,6 +1077,10 @@ integer_suffix(
 
 			*is_unsigned = 1;
 		} else if (character == 'l' || character == 'L') {
+			/* l does not stand with wb. */
+			if (*is_bitint != 0)
+				return 0;
+
 			if (*long_count == 0) {
 				*long_count = 1;
 			} else if (*long_count == 1 && previous == character) {
@@ -1078,6 +1089,23 @@ integer_suffix(
 			} else {
 				return 0;
 			}
+		} else if (allow_bitint != 0 && (character == 'w' || character == 'W')) {
+			/* wb or WB, once, with no l before it. */
+			if (*is_bitint != 0 || *long_count != 0)
+				return 0;
+
+			if (index + 1 >= length)
+				return 0;
+
+			if (character == 'w' && text[index + 1] != 'b')
+				return 0;
+
+			if (character == 'W' && text[index + 1] != 'B')
+				return 0;
+
+			*is_bitint = 1;
+			index++;
+			character = (unsigned char)text[index];
 		} else {
 			return 0;
 		}
@@ -1087,6 +1115,24 @@ integer_suffix(
 
 	/* Succeeded: the suffix is one of the allowed forms. */
 	return 1;
+}
+
+/* Returns the number of bits in value without leading zeros: 0 for 0. */
+static unsigned
+bit_length(
+	uint64_t value)
+{
+	unsigned count;
+
+	/* Shifts the value away one bit at a time. */
+	count = 0;
+	while (value != 0) {
+		count++;
+		value >>= 1;
+	}
+
+	/* Succeeded: the length. */
+	return count;
 }
 
 /*
@@ -1878,7 +1924,9 @@ convert_integer(
 	unsigned base;
 	unsigned long_count;
 	uint64_t value;
+	unsigned width;
 	int is_unsigned;
+	int is_bitint;
 	int is_decimal;
 	int digit;
 	int status;
@@ -1939,7 +1987,7 @@ convert_integer(
 	}
 
 	/* What follows the digits must be a valid suffix. */
-	status = integer_suffix(text + end, length - end, &is_unsigned, &long_count);
+	status = integer_suffix(text + end, length - end, lexer->options->standard >= FE_STD_C23, &is_unsigned, &long_count, &is_bitint);
 	if (status == 0) {
 		zc_error(lexer->diag, &pp_token->loc, "invalid suffix \"%s\" on integer constant", text + end);
 		token_set_zero_int(token);
@@ -1956,6 +2004,42 @@ convert_integer(
 		zc_error(lexer->diag, &pp_token->loc, "integer constant \"%s\" is too large", text);
 		token_set_zero_int(token);
 		return 0;
+	}
+
+	/*
+	 * A bit-precise constant has the smallest width that holds its value and
+	 * its sign bit, at least 2; an unsigned one the smallest that holds the
+	 * value, at least 1.  A width above the largest is a constant with no type.
+	 *
+	 * Procedure referenced: [C23] 6.4.4.2p6 (the types of wb and uwb
+	 * constants), 6.4.4.1p2 (a constant has a type that can represent it).
+	 */
+	if (is_bitint != 0) {
+		width = bit_length(value);
+		if (is_unsigned == 0)
+			width = width + 1;
+
+		if (is_unsigned == 0 && width < 2)
+			width = 2;
+
+		if (is_unsigned != 0 && width < 1)
+			width = 1;
+
+		if (width > FE_BITINT_MAXWIDTH) {
+			zc_error(lexer->diag, &pp_token->loc, "integer constant \"%s\" is too large for _BitInt(%u)", text, (unsigned)FE_BITINT_MAXWIDTH);
+			token_set_zero_int(token);
+			return 0;
+		}
+
+		token->int_value = value;
+		token->int_type = FE_ICT_BITINT;
+		if (is_unsigned != 0)
+			token->int_type = FE_ICT_UBITINT;
+
+		token->bit_width = width;
+
+		/* Succeeded: the bit-precise constant has its value and type. */
+		return 1;
 	}
 
 	/* Gives the constant the first type of the standard's list that holds it. */
