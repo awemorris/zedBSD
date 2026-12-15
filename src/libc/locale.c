@@ -43,7 +43,7 @@ static volatile uint32_t locale_lock_word;
 static mbstate_t bootstrap_states[3];
 
 #define LOCALE_CATEGORY_COUNT 6U
-#define LOCALE_COMPOSITE_LENGTH 384U
+#define LOCALE_COMPOSITE_LENGTH 768U
 #define NAMED_LOCALE_COUNT 16U
 #define DOMAIN_BINDING_COUNT 16U
 #define DOMAIN_CODESET_LENGTH 64U
@@ -266,31 +266,62 @@ locale_named(const char *name)
 	return result;
 }
 
+/*
+ * Writes the name that stands for the six categories NAMES, and returns the
+ * name of the first when a single name stands for all of them.
+ *
+ * The name of a category can be a path, so the slash that separates the six
+ * names, and the backslash that quotes, are quoted by a backslash inside a
+ * name.  A longest composite is six names of 63 bytes that are all quoted,
+ * five slashes and a terminator, 762 bytes.
+ *
+ * The same name for all of the categories is returned as it is when it has no
+ * slash or it is an absolute path.  A name that begins with a slash is not
+ * read as a composite, as the first of the six names would be empty.  A
+ * relative path with a slash would be read as a composite of the same name,
+ * so it is written as a composite.
+ */
+static const char *
+locale_composite_format(char *dest,
+			const char *const names[LOCALE_CATEGORY_COUNT])
+{
+	const char *source;
+	unsigned index;
+
+	for (index = 1; index < LOCALE_CATEGORY_COUNT; index++)
+		if (strcmp(names[index], names[0]) != 0)
+			break;
+	if (index == LOCALE_CATEGORY_COUNT &&
+	    (strchr(names[0], '/') == NULL || names[0][0] == '/'))
+		return names[0];
+	for (index = 0; index < LOCALE_CATEGORY_COUNT; index++) {
+		for (source = names[index]; *source != '\0'; source++) {
+			if (*source == '/' || *source == '\\')
+				*dest++ = '\\';
+			*dest++ = *source;
+		}
+		if (index + 1U != LOCALE_CATEGORY_COUNT)
+			*dest++ = '/';
+	}
+	*dest = '\0';
+	return NULL;
+}
+
 static char *
 global_locale_name(void)
 {
-	char *destination = global_locale_composite;
+	const char *names[LOCALE_CATEGORY_COUNT];
+	const char *single;
 	unsigned index;
 
 	locale_initialize();
 	locale_lock();
-	for (index = 1; index < LOCALE_CATEGORY_COUNT; index++)
-		if (global_category[index] != global_category[0])
-			break;
-	if (index == LOCALE_CATEGORY_COUNT) {
-		locale_unlock();
-		return global_category[0]->name;
-	}
-	for (index = 0; index < LOCALE_CATEGORY_COUNT; index++) {
-		size_t length = strlen(global_category[index]->name);
-
-		memcpy(destination, global_category[index]->name, length);
-		destination += length;
-		if (index + 1U != LOCALE_CATEGORY_COUNT)
-			*destination++ = '/';
-	}
-	*destination = '\0';
+	for (index = 0; index < LOCALE_CATEGORY_COUNT; index++)
+		names[index] = global_category[index]->name;
+	single = locale_composite_format(global_locale_composite, names);
 	locale_unlock();
+	if (single != NULL)
+		return global_category[0]->name;
 	return global_locale_composite;
 }
 
@@ -298,20 +329,22 @@ static int
 locale_composite_parse(const char *name,
 		       struct __locale *categories[LOCALE_CATEGORY_COUNT])
 {
-	const char *begin = name;
-	const char *end;
+	const char *end = name;
 	unsigned i;
 
 	for (i = 0; i < LOCALE_CATEGORY_COUNT; i++) {
-		end = begin;
-		while (*end != '\0' && *end != '/')
-			end++;
 		char component[64];
-		size_t length = (size_t)(end - begin);
+		size_t length = 0;
 
-		if (length == 0 || length >= sizeof(component))
+		while (*end != '\0' && *end != '/') {
+			if (*end == '\\' && *++end == '\0')
+				return 0;
+			if (length + 1U >= sizeof(component))
+				return 0;
+			component[length++] = *end++;
+		}
+		if (length == 0)
 			return 0;
-		memcpy(component, begin, length);
 		component[length] = '\0';
 		categories[i] = locale_named(component);
 		if (categories[i] == NULL)
@@ -320,7 +353,7 @@ locale_composite_parse(const char *name,
 			return *end == '\0';
 		if (*end != '/')
 			return 0;
-		begin = end + 1;
+		end++;
 	}
 	return 0;
 }

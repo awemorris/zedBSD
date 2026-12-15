@@ -33,10 +33,16 @@ For
 .BR LC_ALL ,
 if the six categories have the same locale, that name is returned; if not,
 the name is the six names of the categories separated by slashes.
+A slash or a backslash inside one of the names, such as the name of a locale
+given as a path, is written with a backslash before it.
+If the six names are the same, and the name has a slash but does not begin
+with one, the name is also returned as the composite of six names.
 Such a composite name is accepted by
 .B setlocale
 for
-.BR LC_ALL .
+.BR LC_ALL ,
+and gives back the same locale.
+A backslash in a composite name quotes the character after it.
 .PP
 If
 .I locale
