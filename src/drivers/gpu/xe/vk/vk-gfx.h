@@ -586,8 +586,9 @@ struct xe_gfx_pipeline {
 	/* The bind point the pipeline is bound at: VK_PIPELINE_BIND_POINT_GRAPHICS (zero) or _COMPUTE. */
 	uint32_t bind_point;
 
-	/* The vertex and fragment shader modules; NULL when a stage is absent. */
+	/* The vertex, geometry and fragment shader modules; NULL when a stage is absent (a pipeline need not have a geometry stage). */
 	struct xe_gfx_shader *vertex;
+	struct xe_gfx_shader *geometry;
 	struct xe_gfx_shader *fragment;
 
 	/* The vertex buffer bindings: the binding number, the stride and the VkVertexInputRate. */
@@ -766,6 +767,7 @@ struct xe_gfx_pipeline {
 
 	/* The kernels the executor's compiler made; NULL until the pipeline is prepared. */
 	struct xe_shader_binary *vs_binary;
+	struct xe_shader_binary *gs_binary;
 	struct xe_shader_binary *fs_binary;
 
 	/*

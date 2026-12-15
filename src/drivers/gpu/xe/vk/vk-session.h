@@ -132,7 +132,7 @@ struct xe_gfx_session *drv_xe_gfx_session_get(struct xe_vk_session *session);
 void drv_xe_gfx_session_close(struct xe_vk_session *session);
 int drv_xe_gfx_submit_begin(struct xe_vk_session *session);
 int drv_xe_gfx_submit_end(struct xe_vk_session *session);
-int drv_xe_gfx_window(struct xe_vk_session *session, struct xe_gfx_session *work, const void **owner, uint32_t *window, uint32_t *generation, const uint32_t *vs_code, uint32_t vs_bytes, const uint32_t *ps_code, uint32_t ps_bytes, struct xe_gfx_op_space *space);
+int drv_xe_gfx_window(struct xe_vk_session *session, struct xe_gfx_session *work, const void **owner, uint32_t *window, uint32_t *generation, const uint32_t *vs_code, uint32_t vs_bytes, const uint32_t *ps_code, uint32_t ps_bytes, const uint32_t *gs_code, uint32_t gs_bytes, struct xe_gfx_op_space *space);
 int drv_xe_gfx_op_begin(struct xe_vk_session *session, struct xe_gfx_session *work, struct xe_gfx_op_space *space);
 int drv_xe_gfx_op_end(struct xe_vk_session *session, struct xe_gfx_session *work, int error);
 int drv_xe_gfx_flush(struct xe_vk_session *session, struct xe_gfx_session *work);
