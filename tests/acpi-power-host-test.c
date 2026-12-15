@@ -182,7 +182,7 @@ waitq_sleep(
 }
 
 static uint64_t
-sched_ticks(
+clock_ticks(
 	void)
 {
 	return stub_ticks;
