@@ -76,15 +76,21 @@ struct xe_cdclk_stage {
 };
 
 /*
- * What the driver knows of the CD clock: whether a change is allowed at
- * all, what the firmware left (the lowest the clock may go to) and what
- * the registers hold now.  The raw registers of the start are kept for the
+ * What the driver knows of the CD clock: whether the state is one the
+ * table describes (legal: the clock may fall back to the firmware's), whether
+ * rises are stopped (rise_off, after the PUnit or the PLL failed to answer),
+ * what the firmware left (the lowest the clock may go to, and the power
+ * demand's voltage and MHz the driver never lowers under) and what the
+ * registers hold now.  The raw registers of the start are kept for the
  * log.  One instance lives in the display engine's state; only the caller
  * that serializes changes writes it.
  */
 struct xe_cdclk {
 	unsigned legal;
+	unsigned rise_off;
 	uint32_t base_khz;
+	unsigned base_voltage;
+	uint32_t base_mhz;
 	uint32_t cdclk_khz;
 	uint32_t vco_khz;
 	unsigned ratio;
@@ -101,14 +107,26 @@ struct xe_cdclk {
 
 /*
  * Reads the CD clock's registers, decides whether a change is allowed (the
- * state is one the table describes) and logs the four raw values.  Writes
- * nothing.  Returns 0 when changes are allowed, or EINVAL (changes off;
- * the present clock is still reported).
+ * display is version 20 and the state is one the table describes: no change
+ * of the PLL pending, the memory bus clock ratio the one the clock calls
+ * for, no power demand in flight), keeps the power demand the firmware
+ * left, and logs the raw values.  Writes nothing.  Returns 0 when changes
+ * are allowed, or EINVAL (changes off; the present clock is still
+ * reported).
  */
 int
 drv_xe_cdclk_init(
 	struct xe_de *de,
+	unsigned version_x100,
 	struct xe_cdclk *cdclk);
+
+/*
+ * Waits until the PUnit has answered the last power demand and none is in
+ * flight (each up to 10 ms).  Returns 0, or ETIMEDOUT.
+ */
+int
+drv_xe_cdclk_demand_idle(
+	struct xe_de *de);
 
 /*
  * Sets the CD clock to a row of the table: holds the DC states off, tells
@@ -116,9 +134,12 @@ drv_xe_cdclk_init(
  * a fall), changes the clock by squash, crawl or both, and moves the
  * memory bus clock ratio (after a rise, before a fall).  Nothing is
  * written when the target is the present clock.  Returns 0, EINVAL (the
- * state is not usable or the target is not a row), or ETIMEDOUT (the PUnit
- * or the PLL did not answer; the state is read again, and the PUnit's
- * silence turns changes off for good).
+ * state is not usable, the target is not a row, or a rise after rises were
+ * stopped), or ETIMEDOUT (the PUnit or the PLL did not answer: no rise
+ * again this boot; after a PLL failure the state is read again and the ratio
+ * and audio stamp are written for the clock the registers hold).  The audio
+ * clock's time stamp is turned off while the clock moves and written for
+ * the new one.
  */
 int
 drv_xe_cdclk_set(
@@ -191,22 +212,37 @@ uint32_t
 drv_xe_cdclk_control_word(void);
 
 /*
- * Decides from the four registers whether changes are allowed: the
- * reference 38.4 MHz, the PLL on and locked at a ratio of the table, the
- * control only the memory bus clock source and no pipe, the squash on in a
- * window of 16 with the waveform the table gives that clock.  Stores the
+ * Decides from the display version and the four registers whether changes
+ * are allowed: version 20, the reference 38.4 MHz, the PLL on and locked at a
+ * ratio of the table with no request or acknowledge of a change, the control
+ * only the memory bus clock source and no pipe, the squash on in a window of
+ * 16 with the waveform the table gives that clock (or off: every cycle,
+ * the waveform 0xffff).  Stores the
  * values and the clock (read from the registers also when not allowed) and
  * sets legal.  base_khz is set only when allowed.  Returns 0, or EINVAL.
  */
 int
 drv_xe_cdclk_check(
+	unsigned version_x100,
 	uint32_t straps,
 	uint32_t pll,
 	uint32_t control,
 	uint32_t squash,
 	struct xe_cdclk *cdclk);
 
-/* Reports the highest clock a plan may count on: the table's highest when changes are allowed, else the present clock. */
+/*
+ * Decides whether the memory bus clock ratio in the registers (the bus
+ * control and the four display buffer slices' controls) is the one the
+ * clock calls for.  Returns 0, or EINVAL.
+ */
+int
+drv_xe_cdclk_check_ratio(
+	uint32_t mbus,
+	const uint32_t *dbuf,
+	uint32_t vco_khz,
+	uint32_t cdclk_khz);
+
+/* Reports the highest clock a plan may count on: the table's highest when rises are allowed, else the present clock. */
 uint32_t
 drv_xe_cdclk_ceiling(
 	const struct xe_cdclk *cdclk);
