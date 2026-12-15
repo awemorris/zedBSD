@@ -2916,11 +2916,11 @@ sleep(
 }
 
 /*
- * The timer of alarm, kept in one word so that it is published atomically:
- * the process id of its owner in the upper 32 bits and the timer in the lower
- * 32 bits.  Zero means that no timer has been made.  A process created by
- * fork does not own its parent's timer, so a word with another process id
- * counts as no timer.
+ * The timer of alarm, kept in one 32-bit word so that it is published
+ * atomically and lock-free on every port: the timer id plus one, so that zero
+ * means that no timer has been made.  A process created by fork does not own
+ * its parent's timer (kernel timers are not inherited), so the child puts the
+ * word back to zero before it runs (alarm_fork_child).
  *
  * alarm is async-signal-safe (XSH 2.4.3), so it takes no lock: a signal
  * handler that calls it while the interrupted code is inside alarm would wait
@@ -2928,7 +2928,19 @@ sleep(
  * of its own and tries to publish it with a compare-exchange; the callers that
  * lose delete their timer and use the published one.
  */
-static volatile uint64_t alarm_slot;
+static volatile uint32_t alarm_slot;
+
+/*
+ * Forgets the timer of alarm in a forked child, which does not inherit it.
+ *
+ * It is a single atomic store, so the async-signal-safe _Fork may call it.
+ */
+static void
+alarm_fork_child(
+	void)
+{
+	__atomic_store_n(&alarm_slot, 0U, __ATOMIC_RELEASE);
+}
 
 /*
  * Implements the alarm operation.
@@ -2939,19 +2951,16 @@ alarm(
 {
 	struct sigevent event;
 	struct itimerspec value, old_value;
-	uint64_t slot, wanted;
+	uint32_t slot, wanted;
 	timer_t made, alarm_timer;
-	pid_t owner;
-
-	owner = getpid();
 
 	/* Finds the timer of this process, or publishes one. */
 	for (;;) {
 		slot = __atomic_load_n(&alarm_slot, __ATOMIC_ACQUIRE);
 
 		/* Uses the timer that this process has published. */
-		if (slot != 0U && (pid_t)(uint32_t)(slot >> 32) == owner) {
-			alarm_timer = (timer_t)(uint32_t)slot;
+		if (slot != 0U) {
+			alarm_timer = (timer_t)(slot - 1U);
 			break;
 		}
 		memset(&event, 0, sizeof(event));
@@ -2961,7 +2970,13 @@ alarm(
 		/* Handles a failed timer create operation. */
 		if (timer_create(CLOCK_MONOTONIC, &event, &made) != 0)
 			return 0;
-		wanted = ((uint64_t)(uint32_t)owner << 32) | (uint32_t)made;
+		wanted = (uint32_t)made + 1U;
+
+		/* Handles an id that cannot be told from no timer. */
+		if (wanted == 0U) {
+			(void)timer_delete(made);
+			return 0;
+		}
 
 		/* Publishes the new timer if no one has done it first. */
 		if (__atomic_compare_exchange_n(&alarm_slot, &slot, wanted, 0,
@@ -3699,6 +3714,7 @@ fork(
 	/* Gives the lock words back first, before the handlers that may use them (a failed fork is the parent's). */
 	if (result == 0) {
 		__libc_atomic_fork_child();
+		alarm_fork_child();
 	} else {
 		__libc_atomic_fork_parent();
 	}
@@ -3739,6 +3755,10 @@ _Fork(
 	 */
 	/* Computes the function result. */
 	function_result = (pid_t)call(KERN_SYS_fork, 0, 0, 0, 0, 0, 0);
+
+	/* The child does not inherit the timer of alarm. */
+	if (function_result == 0)
+		alarm_fork_child();
 
 	/* Returns the computed result. */
 	return function_result;
