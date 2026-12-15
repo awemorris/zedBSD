@@ -53,7 +53,11 @@ enum flag_action {
 	FLAG_DEPENDENCIES_ALL,
 	FLAG_DEPENDENCIES_USER,
 	FLAG_DEPENDENCIES_PHONY,
-	FLAG_EXPORT_DYNAMIC
+	FLAG_EXPORT_DYNAMIC,
+	FLAG_OPENMP,
+	FLAG_NO_OPENMP,
+	FLAG_WARN_UNKNOWN_PRAGMAS,
+	FLAG_NO_WARN_UNKNOWN_PRAGMAS
 };
 
 /*
@@ -224,7 +228,11 @@ static const struct flag_entry flag_table[] = {
 	{ "-MD", FLAG_DEPENDENCIES_ALL },
 	{ "-MMD", FLAG_DEPENDENCIES_USER },
 	{ "-MP", FLAG_DEPENDENCIES_PHONY },
-	{ "-rdynamic", FLAG_EXPORT_DYNAMIC }
+	{ "-rdynamic", FLAG_EXPORT_DYNAMIC },
+	{ "-fopenmp", FLAG_OPENMP },
+	{ "-fno-openmp", FLAG_NO_OPENMP },
+	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
+	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS }
 };
 
 /*
@@ -313,6 +321,7 @@ ccd_options_init(
 	options->standard = PP_STD_C89;
 	options->optimize = 1;
 	options->allow_bool = 1;
+	options->warn_unknown_pragmas = -1;
 	options->default_flags = ccd_default_machine_flags();
 
 	/* cc takes the place clang had, whose default is C17; c89 stays in C89. */
@@ -996,6 +1005,18 @@ apply_flag(
 		break;
 	case FLAG_EXPORT_DYNAMIC:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, "--export-dynamic", CCD_LANG_BY_SUFFIX);
+		break;
+	case FLAG_OPENMP:
+		options->openmp = 1;
+		break;
+	case FLAG_NO_OPENMP:
+		options->openmp = 0;
+		break;
+	case FLAG_WARN_UNKNOWN_PRAGMAS:
+		options->warn_unknown_pragmas = 1;
+		break;
+	case FLAG_NO_WARN_UNKNOWN_PRAGMAS:
+		options->warn_unknown_pragmas = 0;
 		break;
 	}
 

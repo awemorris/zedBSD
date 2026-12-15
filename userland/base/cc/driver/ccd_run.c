@@ -30,6 +30,17 @@
 #include "cg/cg.h"
 #include "as/as.h"
 #include "ld/ld.h"
+#include "omp/om.h"
+
+/*
+ * Whether -fopenmp reaches the preprocessor, the front end, the module and
+ * the link.  0 until the code generation of every construct is written:
+ * -fopenmp is then accepted and the program is compiled as sequential code,
+ * as before.  A test that includes this file may define it as 1 first.
+ */
+#ifndef CCD_OPENMP_ENABLED
+#define CCD_OPENMP_ENABLED 0
+#endif
 
 /*
  * One object compiled or assembled for the link, kept in memory; the name is
@@ -50,6 +61,9 @@ static int process_operand(const struct ccd_options *options, const struct ccd_t
 static struct pp_state *open_preprocessor(const struct ccd_options *options, const struct ccd_target_paths *paths, const char *path, enum ccd_language language, struct pp_options *pp_options, struct zc_diag *diag);
 static int compile_to_assembly(const struct ccd_options *options, struct pp_state *pp, const char *path, struct zc_buf *assembly, struct zc_diag *diag);
 static void set_module_options(const struct ccd_options *options, struct ir_module *module);
+static int openmp_in_effect(const struct ccd_options *options);
+static int module_has_omp(const struct ir_module *module);
+static int add_openmp_library(const struct ccd_options *options, struct zc_vec *inputs, struct zc_vec *owned_paths, struct zc_diag *diag);
 static int assemble_text(const struct ccd_options *options, const char *name, const struct zc_buf *assembly, struct zc_obj *obj, struct zc_diag *diag);
 static int write_object(const struct zc_obj *obj, const char *path, struct zc_diag *diag);
 static int write_dependencies(const struct ccd_options *options, struct pp_state *pp, const char *source, const char *object_path, struct zc_diag *diag);
@@ -282,6 +296,10 @@ open_preprocessor(
 	ccd_add_feature_macros(pp_options, options->target, options->features);
 	pp_options->standard = options->standard;
 
+	/* -fopenmp (when the driver passes it on) turns the OpenMP pragmas on; only -Wunknown-pragmas asks for the warning, and -Wall does not. */
+	pp_options->openmp = openmp_in_effect(options);
+	pp_options->warn_unknown_pragmas = (options->warn_unknown_pragmas == 1);
+
 	/* C99, C11, C17 and C23 are the strict modes: the C library shows only the names of the revision asked for.  A -U of the command line still cancels it. */
 	if (options->standard != PP_STD_C89) {
 		define = zc_vec_push(&pp_options->predefines);
@@ -338,11 +356,46 @@ set_module_options(
 	/* The features start as the target's defaults; the options' are those with the -m words applied. */
 	module->features = options->features;
 	module->pic = options->pic;
+	module->openmp = openmp_in_effect(options);
 
 	/* Code for a shared object (asked for by an option or by the kind of link) cannot assume it is in the executable. */
 	module->may_be_shared = options->shared_code;
 	if (options->link_kind == CCD_LINK_SHARED)
 		module->may_be_shared = 1;
+}
+
+/* Tells whether -fopenmp is passed on: 1 when the driver's OpenMP switch is on and the option was given, 0 otherwise. */
+static int
+openmp_in_effect(
+	const struct ccd_options *options)
+{
+	/* The switch is off until every construct can be translated. */
+	if (CCD_OPENMP_ENABLED == 0)
+		return 0;
+
+	/* The last of -fopenmp and -fno-openmp decided the option. */
+	return options->openmp != 0;
+}
+
+/* Tells whether module has an OpenMP region left to outline or a reference to the OpenMP runtime: 1 or 0. */
+static int
+module_has_omp(
+	const struct ir_module *module)
+{
+	const struct ir_symbol *symbol;
+	uint32_t index;
+	uint32_t count;
+
+	/* A function with a region needs the outlining pass. */
+	count = ir_symbol_count(module);
+	for (index = 0; index < count; index++) {
+		symbol = ir_symbol_at(module, index);
+		if (symbol->func != NULL && symbol->func->omp_regions.count != 0)
+			return 1;
+	}
+
+	/* Without a region, a call of the runtime still needs the pass (it keeps a reference to the runtime's version mark). */
+	return module->omp_runtime_used;
 }
 
 /* Fe + opt + lower + cg. */
@@ -376,6 +429,7 @@ compile_to_assembly(
 	fe.pedantic_errors = options->pedantic_errors;
 	fe.allow_bool = options->allow_bool;
 	fe.warn_all = options->warn_all;
+	fe.openmp = openmp_in_effect(options);
 
 	/* Translates the source into IR; the unit stops here when it had an error. */
 	ir_module_init(&module, options->target, diag);
@@ -384,6 +438,18 @@ compile_to_assembly(
 	if (status != 0 || diag->error_count != errors_before) {
 		ir_module_free(&module);
 		return -1;
+	}
+
+	/* Moves every parallel region into a function of its own, when the unit has a region or a call of the OpenMP runtime, and checks the module again. */
+	if (module.openmp != 0 && module_has_omp(&module) != 0) {
+		status = om_outline_run(&module, NULL);
+		if (status != 0) {
+			ir_module_free(&module);
+			return -1;
+		}
+		status = ir_verify(&module, diag);
+		if (status != 0)
+			zc_internal_error(__FILE__, __LINE__, "the OpenMP outlining made IR that does not verify");
 	}
 
 	/* Optimizes at the level asked for. */
@@ -557,6 +623,41 @@ output_name(
 	return name;
 }
 
+/* Adds the OpenMP runtime library to the link: 0, or -1 after diagnosing that it cannot be found. */
+static int
+add_openmp_library(
+	const struct ccd_options *options,
+	struct zc_vec *inputs,
+	struct zc_vec *owned_paths,
+	struct zc_diag *diag)
+{
+	char **slot;
+	char *found;
+	int allow_shared;
+	int status;
+
+	/* -nodefaultlibs and -nostdlib leave the runtime to the command line. */
+	if (options->no_default_libraries != 0)
+		return 0;
+
+	/* A static link takes libzomp.a; the others prefer libzomp.so, which the program then needs at run time. */
+	allow_shared = 1;
+	if (options->link_kind == CCD_LINK_STATIC)
+		allow_shared = 0;
+	found = NULL;
+	status = ccd_find_library(options, "zomp", allow_shared, &found);
+	if (status != 0 || found == NULL) {
+		zc_error(diag, NULL, "cannot find -lzomp");
+		return -1;
+	}
+
+	/* Keeps the path until the link is over and puts it on the line. */
+	slot = zc_vec_push(owned_paths);
+	*slot = found;
+	add_path_input(inputs, found);
+	return 0;
+}
+
 /* Links the objects and operands with the target's start files and libraries. */
 static int
 link_all(
@@ -590,6 +691,13 @@ link_all(
 	status = add_link_operands(options, &link_options, link_objects, &inputs, &owned_paths, diag);
 	if (status != 0)
 		result = -1;
+
+	/* The OpenMP runtime comes after the operands, before the C library that it refers to. */
+	if (openmp_in_effect(options) != 0) {
+		status = add_openmp_library(options, &inputs, &owned_paths, diag);
+		if (status != 0)
+			result = -1;
+	}
 
 	/* The default libraries come last: the static archives as one group, or the shared C library. */
 	if (options->no_default_libraries == 0) {
