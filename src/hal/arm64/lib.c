@@ -9,6 +9,7 @@
 #include "asm.h"
 #include "bsp.h"
 #include "defs.h"
+#include "percpu.h"
 #include "watch.h"
 
 /*
@@ -250,10 +251,113 @@ int hal_printf(const char *fmt, ...)
 }
 
 /*
- * Stops the calling CPU on a failed assertion.
+ * The guard that makes the first CPU to stop the owner of the stop.
+ */
+static struct hal_fatal_guard fatal_guard;
+
+/*
+ * Tells the fatal stop that kernel_entry() is about to be called, so that
+ * a stop from now on is handed to the kernel.
+ */
+void
+arm64_fatal_kernel_entered(
+	void)
+{
+	/* Publishes the mark; the boot CPU calls this once. */
+	hal_fatal_guard_kernel_entered(&fatal_guard);
+}
+
+/*
+ * Halts the calling CPU with interrupts off for good.
+ */
+static _Noreturn void
+fatal_halt(
+	void)
+{
+	/* Nothing wakes the CPU into the kernel again. */
+	arm64_irq_mask();
+	for (;;)
+		arm64_wfe();
+}
+
+/*
+ * Stops the calling CPU on a failed assertion or a fatal error.
  *
- * The console may have nowhere to print on a board whose screen a display
- * driver owns, so the stall watch draws the stop on the screen as well.
+ * The first CPU to stop prints the stop, draws it where a photograph of
+ * the screen reads it (the console may have nowhere to print on a board
+ * whose screen a display driver owns), asks every other CPU to stop and,
+ * once the kernel is entered, hands the stop to kernel_fatal_handler().
+ * A CPU that stops while another owns the stop halts without printing.
+ */
+static _Noreturn void
+fatal_stop(
+	int assertion,
+	const char *file,
+	int line,
+	const char *message)
+{
+	enum hal_fatal_entry entry;
+	unsigned cpu;
+	int handed;
+
+	/* Pins the caller to its CPU, so that the value read below stays its own. */
+	arm64_irq_mask();
+
+	/* Reads whether the kernel is entered once, and names this CPU without a check that can stop. */
+	handed = hal_fatal_guard_hands_over(&fatal_guard);
+	cpu = 0U;
+	if (handed)
+		cpu = arm64_percpu_fatal_cpu_value();
+
+	/* Learns whether this CPU owns the stop. */
+	entry = hal_fatal_guard_enter(&fatal_guard, cpu);
+	switch (entry) {
+	case HAL_FATAL_ENTRY_OTHER:
+		/* Another CPU reports; a CPU that is named parks so that the stall watch knows its silence is meant. */
+		if (handed && cpu != HAL_FATAL_GUARD_CPU_UNKNOWN)
+			hal_cpu_park();
+		fatal_halt();
+
+	case HAL_FATAL_ENTRY_HALT:
+		/* The owner came back too often for the kernel to be handed the stop again. */
+		fatal_halt();
+
+	case HAL_FATAL_ENTRY_AGAIN:
+		/* The owner stops again inside the kernel's handling: prints nothing, hands over once more. */
+		if (!handed)
+			fatal_halt();
+		arm64_smp_stop_others();
+		kernel_fatal_handler(file != NULL ? file : "?", line, message != NULL ? message : "unknown");
+		fatal_halt();
+
+	case HAL_FATAL_ENTRY_FIRST:
+		break;
+	}
+
+	/* Prints the site and the message where the console can. */
+	hal_printf("%s: %s:%u: %s\n", assertion ? "assert" : "fatal", file, (uint32_t)line, message);
+
+	/* Draws them where a photograph of the screen reads them. */
+	arm64_watch_fatal(file, line, message);
+
+	/* Before the kernel is entered the CPU only halts. */
+	if (!handed)
+		fatal_halt();
+
+	/* Asks every other CPU that is up to stop. */
+	arm64_smp_stop_others();
+
+	/* A CPU that cannot be named cannot be handed to the kernel either. */
+	if (cpu == HAL_FATAL_GUARD_CPU_UNKNOWN)
+		fatal_halt();
+
+	/* Hands the stop to the kernel, which does not return. */
+	kernel_fatal_handler(file != NULL ? file : "?", line, message != NULL ? message : "unknown");
+	fatal_halt();
+}
+
+/*
+ * Stops the calling CPU on a failed assertion.
  */
 void
 hal_assert(
@@ -261,22 +365,12 @@ hal_assert(
 	int l,
 	const char *e)
 {
-	/* Prints the failed assertion where the console can. */
-	hal_printf("assert: %s:%u: %s\n", f, (uint32_t)l, e);
-
-	/* Draws it where a photograph of the screen reads it. */
-	arm64_watch_fatal(f, l, e);
-
-	/* Halts with interrupts off for good. */
-	arm64_irq_mask();
-	for (;;)
-		arm64_wfe();
+	/* Stops with the expression as the message. */
+	fatal_stop(1, f, l, e);
 }
 
 /*
  * Stops the calling CPU on a fatal error.
- *
- * As for hal_assert(), the stall watch draws the stop on the screen.
  */
 void
 hal_fatal(
@@ -284,16 +378,8 @@ hal_fatal(
 	int l,
 	const char *s)
 {
-	/* Prints the site and the message where the console can. */
-	hal_printf("fatal: %s:%u: %s\n", f, (uint32_t)l, s);
-
-	/* Draws them where a photograph of the screen reads them. */
-	arm64_watch_fatal(f, l, s);
-
-	/* Halts with interrupts off for good. */
-	arm64_irq_mask();
-	for (;;)
-		arm64_wfe();
+	/* Stops with the message. */
+	fatal_stop(0, f, l, s);
 }
 
 /*

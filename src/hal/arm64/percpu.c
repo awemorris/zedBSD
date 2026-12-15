@@ -89,6 +89,39 @@ arm64_percpu_current(
 }
 
 /*
+ * Reports the calling CPU's number for a fatal stop.
+ *
+ * It reads TPIDR_EL1 and believes it only when it is the start of one of
+ * the records and that record names itself: before the CPU's bootstrap the
+ * register holds whatever the firmware left.  It never calls
+ * hal_cpu_current(), which would fault or count on such a CPU.
+ */
+unsigned
+arm64_percpu_fatal_cpu_value(
+	void)
+{
+	struct arm64_percpu *record;
+	unsigned index;
+
+	/* Finds which record, if any, the register starts. */
+	index = hal_percpu_index_of(
+	    (uintptr_t)percpu_records,
+	    ARM64_CPU_MAX,
+	    sizeof(percpu_records[0]),
+	    (uintptr_t)arm64_percpu_current());
+	if (index == HAL_FATAL_GUARD_CPU_UNKNOWN)
+		return HAL_FATAL_GUARD_CPU_UNKNOWN;
+
+	/* A record that does not name itself is not a bootstrapped CPU's. */
+	record = &percpu_records[index];
+	if (record->self != record)
+		return HAL_FATAL_GUARD_CPU_UNKNOWN;
+
+	/* Succeeded: the CPU's number. */
+	return record->logical_id;
+}
+
+/*
  * Reports the record of a CPU by its number, or NULL past the table.
  */
 struct arm64_percpu *

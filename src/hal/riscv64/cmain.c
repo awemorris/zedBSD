@@ -147,7 +147,8 @@ riscv64_cmain(
 	riscv64_int_init();
 	hal_irq_enable();
 
-	/* Enters the kernel, which never returns. */
+	/* Enters the kernel, which never returns; a stop from here on is handed to it. */
+	riscv64_fatal_kernel_entered();
 	kernel_entry(riscv64_kernel_handoff());
 	HAL_FATAL("kernel_entry returned");
 }
