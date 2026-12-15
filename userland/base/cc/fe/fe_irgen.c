@@ -491,6 +491,7 @@ fe_irgen_expr(
 	switch (expr->kind) {
 	case FE_E_INT:
 	case FE_E_FLOAT:
+	case FE_E_NULLPTR:
 		status = gen_constant(gen, expr, value);
 		break;
 
@@ -2140,7 +2141,7 @@ gen_ident(
 	return 0;
 }
 
-/* Generates an integer or floating constant. */
+/* Generates an integer or floating constant, or nullptr, which is the null pointer: the immediate 0 of the width of a pointer. */
 static int
 gen_constant(
 	struct fe_irgen *gen,
@@ -3681,12 +3682,27 @@ gen_local_declaration(
 	const struct fe_local_decl *decl)
 {
 	struct fe_symbol *symbol;
+	struct fe_value discarded;
 	int is_variable_array;
 	int is_variable;
 	int is_zeroed;
 	int status;
 
 	symbol = decl->symbol;
+
+	/*
+	 * The operand of a typeof specifier whose type is variably modified is
+	 * evaluated before the declaration it belongs to, and its value is not
+	 * used.
+	 *
+	 * Procedure referenced: [C23] 6.7.3.6p4 (if the type of the operand is a
+	 * variably modified type, the operand is evaluated).
+	 */
+	if (decl->typeof_expr != NULL) {
+		status = fe_irgen_expr(gen, decl->typeof_expr, &discarded);
+		if (status != 0)
+			return -1;
+	}
 
 	/* A typedef name of a variably modified type is the one declaration of a typedef that has code: its sizes are taken here. */
 	if (symbol->kind == FE_SYM_TYPEDEF) {

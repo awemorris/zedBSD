@@ -424,7 +424,7 @@ fe_type_is_arithmetic(
 }
 
 /*
- * Tells whether type is arithmetic or a pointer: 1 or 0.
+ * Tells whether type is arithmetic, a pointer or nullptr_t: 1 or 0.
  */
 int
 fe_type_is_scalar(
@@ -434,6 +434,15 @@ fe_type_is_scalar(
 
 	/* A pointer is a scalar. */
 	if (type->kind == FE_TY_POINTER)
+		return 1;
+
+	/*
+	 * So is nullptr_t.
+	 *
+	 * Values referenced: [C23] 6.2.5p26 (arithmetic types, pointer types and
+	 * the nullptr_t type are collectively called scalar types).
+	 */
+	if (type->kind == FE_TY_NULLPTR)
 		return 1;
 
 	/* So is an arithmetic type. */
@@ -2400,6 +2409,17 @@ basic_ctype(
 	case FE_TY_POINTER:
 		return ZC_CT_POINTER;
 
+	case FE_TY_NULLPTR:
+		/*
+		 * nullptr_t has the size and alignment of a pointer to a character
+		 * type.
+		 *
+		 * Values referenced: [C23] 7.21.2p3 (nullptr_t has the same
+		 * representation and alignment requirements as a pointer to
+		 * character type).
+		 */
+		return ZC_CT_POINTER;
+
 	default:
 		break;
 	}
@@ -3152,6 +3172,9 @@ basic_name(
 
 	case FE_TY_COMPLEX_LDOUBLE:
 		return "long double _Complex";
+
+	case FE_TY_NULLPTR:
+		return "nullptr_t";
 
 	case FE_TY_ENUM:
 		return "enum";
