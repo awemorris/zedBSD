@@ -15,7 +15,7 @@
  * by hand from the interface rules.
  *
  * Build and run from the top of the tree:
- *   cc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude src/kern/sysv-shm-logic.c \
+ *   cc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude src/kern/ipc/sysv-shm-logic.c \
  *      tests/sysv-shm-logic-host-test.c -o build/tmp/sysv-shm-logic-host-test
  *   build/tmp/sysv-shm-logic-host-test
  */

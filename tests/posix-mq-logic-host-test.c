@@ -14,7 +14,7 @@
  * Every expected value is derived by hand from the interface rules.
  *
  * Build and run from the top of the tree:
- *   cc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude src/kern/posix-mq-logic.c \
+ *   cc -std=c99 -O2 -Wall -Wextra -Werror -Iinclude src/kern/ipc/posix-mq-logic.c \
  *      tests/posix-mq-logic-host-test.c -o build/tmp/posix-mq-logic-host-test
  *   build/tmp/posix-mq-logic-host-test
  */
