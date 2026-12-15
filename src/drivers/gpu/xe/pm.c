@@ -38,6 +38,13 @@
 #define XE_PM_QUIESCE_MS		2000U
 
 /*
+ * How long a GT's work may take to end before a runtime suspend gives up
+ * (EBUSY), in milliseconds.  The suspend runs with no user, so the work
+ * that is left is the tail of a job that ended a moment ago.
+ */
+#define XE_PM_RUNTIME_QUIESCE_MS	100U
+
+/*
  * How far a suspend took one GT, for the undo.
  *
  * NONE: nothing was done to the GT (its wake failed or it was not reached).
@@ -82,6 +89,31 @@ struct xe_pm_done {
 	unsigned core_down;
 };
 
+/*
+ * What one runtime suspend did, so that a failure undoes exactly that, the
+ * failed step included.  It lives on the stack of the suspend; a step is
+ * marked before it runs.
+ */
+struct xe_pm_runtime_done {
+	/* The recovery's hold was taken. */
+	unsigned recovery_held;
+
+	/* Bit n: GT n's contexts were asked to quiesce (a failed quiesce included). */
+	unsigned quiesced_gts;
+
+	/* The display's park was tried. */
+	unsigned display_parked;
+
+	/* How far each GT's step went. */
+	enum xe_pm_depth depth[XE_GT_COUNT];
+
+	/* The interrupts were turned off. */
+	unsigned irq_off;
+
+	/* The PCI state was saved and the function was asked to go to D3hot; an undo discards the state. */
+	unsigned pci_saved;
+};
+
 /* Forward declarations of the static functions. */
 static void xe_pm_note(int *first, int error);
 static void xe_pm_log_failure(const char *step, int error);
@@ -91,6 +123,9 @@ static int xe_pm_gt_down(struct xe_gt *gt, enum xe_pm_depth *depth);
 static int xe_pm_gt_up(struct xe_gt *gt, enum xe_pm_depth depth);
 static int xe_pm_display_after(struct xe_device *device);
 static int xe_pm_wake_steps(struct xe_device *device, const struct xe_pm_done *done, unsigned c6_off);
+static void xe_pm_irq_off(struct xe_device *device);
+static void xe_pm_rpm_enable(struct xe_device *device);
+static int xe_pm_runtime_wake_steps(struct xe_device *device, const struct xe_pm_runtime_done *done);
 
 /*
  * Puts a device to sleep for a system suspend.
@@ -107,7 +142,6 @@ drv_xe_device_suspend(
 	struct xe_pm_done done;
 	struct xe_de *de;
 	struct xe_gt *gt;
-	unsigned long enabled;
 	unsigned display;
 	unsigned index;
 	int first;
@@ -125,14 +159,28 @@ drv_xe_device_suspend(
 		return EBUSY;
 	}
 
+	/*
+	 * Wakes a device the runtime power management put to sleep, and keeps
+	 * it from sleeping again until the system resumes.  One that cannot
+	 * be woken has no hardware to put to sleep.
+	 */
+	error = drv_xe_rpm_disable(&device->rpm);
+	if (error != 0) {
+		xe_pm_log_failure("runtime wake", error);
+		return EIO;
+	}
+
 	/* A device held after the start has no display; only a published one has. */
 	display = xe_pm_has_display(device);
 
 	/* Refuses a sleep the display cannot make: no native display, a failed core or a stopped CD clock. */
 	if (display != 0U) {
 		error = drv_xe_native_sleep_allowed(device);
-		if (error != 0)
+		if (error != 0) {
+			/* The device stays as it was: the runtime power management goes on. */
+			xe_pm_rpm_enable(device);
 			return error;
+		}
 	}
 
 	kern_memset(&done, 0, sizeof(done));
@@ -206,13 +254,7 @@ drv_xe_device_suspend(
 	 * on, then turns every interrupt source off.
 	 */
 	done.irq_off = 1U;
-	enabled = spin_lock_irqsave(&device->interrupt_lock);
-
-	device->interrupts_on = 0U;
-
-	spin_unlock_irqrestore(&device->interrupt_lock, enabled);
-
-	drv_xe_irq_reset(device);
+	xe_pm_irq_off(device);
 
 	/* Powers the display core down, as far as DC9. */
 	if (display != 0U) {
@@ -247,6 +289,9 @@ undo:
 	/* Undoes what was done, the failed step included, in the resume's order. */
 	(void)xe_pm_wake_steps(device, &done, 0U);
 	kern_logf("xe: pm: the suspend failed: %d\n", first);
+
+	/* The device stays as it was: the runtime power management goes on. */
+	xe_pm_rpm_enable(device);
 
 	/* Reports the first failure. */
 	return first;
@@ -305,30 +350,167 @@ drv_xe_device_resume(
 	device->suspended = 0U;
 	kern_logf("xe: pm: resumed\n");
 
+	/* Lets the device sleep when unused again. */
+	xe_pm_rpm_enable(device);
+
 	/* Reports the first failure, or 0. */
 	return first;
 }
 
-/* Puts an unused device to sleep (D3hot). */
+/*
+ * Puts an unused device to sleep (D3hot): the runtime power management's
+ * suspend operation.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pm.c
+ * (xe_pm_runtime_suspend(), the D3hot path): the GT's work ends, the
+ * display parks, the GuC lets the driver's state go, the interrupts are
+ * reset, and the function's configuration is saved before it goes to
+ * D3hot.  The display core stays up and the GGTT's table stays written: a
+ * function in D3hot keeps its memory (Linux powers them down only for
+ * D3cold).
+ */
 int
 drv_xe_device_runtime_suspend(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_pm_runtime_done done;
+	struct xe_gt *gt;
+	unsigned index;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	kern_memset(&done, 0, sizeof(done));
+
+	/* Keeps the recovery from starting a GT reset until the runtime resume ends. */
+	done.recovery_held = 1U;
+	drv_xe_recovery_hold(device);
+
+	/* Waits until every GT's work ended and makes later work wait for the wake. */
+	for (index = 0U;
+	     index < XE_GT_COUNT;
+	     index++) {
+		gt = &device->gts[index];
+		if (gt->present == 0U)
+			continue;
+
+		done.quiesced_gts |= 1U << index;
+		error = drv_xe_submission_quiesce(gt, XE_PM_RUNTIME_QUIESCE_MS);
+		if (error != 0) {
+			xe_pm_log_failure("runtime quiesce", error);
+			goto undo;
+		}
+	}
+
+	/* Stops the hotplug thread and lowers the display's power demand; nothing is lit. */
+	done.display_parked = 1U;
+	drv_xe_display_runtime_park(device);
+
+	/* Takes each GT's power management and GuC out of the driver's state. */
+	for (index = 0U;
+	     index < XE_GT_COUNT;
+	     index++) {
+		gt = &device->gts[index];
+		if (gt->present == 0U)
+			continue;
+
+		error = xe_pm_gt_down(gt, &done.depth[index]);
+		if (error != 0) {
+			xe_pm_log_failure("runtime GuC park", error);
+			goto undo;
+		}
+	}
+
+	/* Turns every interrupt source off. */
+	done.irq_off = 1U;
+	xe_pm_irq_off(device);
+
+	/* Keeps the function's configuration for the wake, which a function that loses it in D3hot needs. */
+	error = drv_pci_device_save_state(device->pci, &device->pci_saved);
+	if (error != 0) {
+		xe_pm_log_failure("PCI save", error);
+		goto undo;
+	}
+
+	/* Puts the function to sleep. */
+	done.pci_saved = 1U;
+	error = drv_pci_device_set_power_state(device->pci, DRV_PCI_D3_HOT);
+	if (error != 0) {
+		xe_pm_log_failure("D3hot", error);
+		goto undo;
+	}
+
+	/* Marks the device asleep for the runtime resume. */
+	device->runtime_suspended = 1U;
+
+	/* Succeeded: the function is in D3hot and the recovery stays held. */
+	return 0;
+
+undo:
+	/* Undoes what was done, the failed step included, in the runtime resume's order. */
+	(void)xe_pm_runtime_wake_steps(device, &done);
+
+	/* Reports the failure. */
+	return error;
 }
 
-/* Wakes a device from D3hot. */
+/*
+ * Wakes a device from D3hot: the runtime power management's resume
+ * operation.  Every step is tried and the first failure is reported.
+ *
+ * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/xe/xe_pm.c
+ * (xe_pm_runtime_resume(), the D3hot path).
+ */
 int
 drv_xe_device_runtime_resume(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_pm_runtime_done done;
+	unsigned index;
+	int first;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* Leaves a device that did not sleep as it is. */
+	if (device->runtime_suspended == 0U)
+		return 0;
+
+	first = 0;
+
+	/* Every step of the runtime suspend was done, the PCI state's save included. */
+	kern_memset(&done, 0, sizeof(done));
+	done.recovery_held = 1U;
+	done.display_parked = 1U;
+	done.irq_off = 1U;
+	for (index = 0U;
+	     index < XE_GT_COUNT;
+	     index++) {
+		if (device->gts[index].present == 0U)
+			continue;
+
+		done.quiesced_gts |= 1U << index;
+		done.depth[index] = XE_PM_DEPTH_PARKED;
+	}
+
+	/* Brings the function back to D0 and writes its configuration back. */
+	error = drv_pci_device_set_power_state(device->pci, DRV_PCI_D0);
+	if (error != 0) {
+		xe_pm_log_failure("D0", error);
+		xe_pm_note(&first, error);
+	}
+
+	error = drv_pci_device_restore_state(device->pci, &device->pci_saved);
+	if (error != 0) {
+		xe_pm_log_failure("PCI restore", error);
+		xe_pm_note(&first, error);
+	}
+
+	/* Runs the rest in the order a failed suspend's undo does. */
+	error = xe_pm_runtime_wake_steps(device, &done);
+	xe_pm_note(&first, error);
+
+	/* Ends the sleep. */
+	device->runtime_suspended = 0U;
+
+	/* Reports the first failure, or 0. */
+	return first;
 }
 
 /* Records the first failure of a run of steps. */
@@ -619,6 +801,111 @@ xe_pm_wake_steps(
 		error = xe_pm_display_after(device);
 		xe_pm_note(&first, error);
 	}
+
+	/* Lets the recovery reset a GT again. */
+	if (done->recovery_held != 0U)
+		drv_xe_recovery_release(device);
+
+	/* Reports the first failure, or 0. */
+	return first;
+}
+
+/*
+ * Turns the interrupts off: a handler that still runs is kept from turning
+ * the tile master back on, then every interrupt source is turned off.
+ */
+static void
+xe_pm_irq_off(
+	struct xe_device *device)
+{
+	unsigned long enabled;
+
+	enabled = spin_lock_irqsave(&device->interrupt_lock);
+
+	device->interrupts_on = 0U;
+
+	spin_unlock_irqrestore(&device->interrupt_lock, enabled);
+
+	drv_xe_irq_reset(device);
+}
+
+/*
+ * Lets the runtime power management put the device to sleep when it is
+ * unused again.  The device works without it, so a failure is only logged.
+ */
+static void
+xe_pm_rpm_enable(
+	struct xe_device *device)
+{
+	int error;
+
+	error = drv_xe_rpm_enable(&device->rpm);
+	if (error != 0)
+		xe_pm_log_failure("runtime enable", error);
+}
+
+/*
+ * Runs the runtime resume's steps after the PCI function is back, for what
+ * a runtime suspend did, in the resume's order, every one whatever failed
+ * before it, and reports the first failure.  The resume runs it with
+ * everything done; a runtime suspend that failed runs it with what it did,
+ * the failed step included, and discards the PCI state it kept, as the
+ * function never left D0.
+ */
+static int
+xe_pm_runtime_wake_steps(
+	struct xe_device *device,
+	const struct xe_pm_runtime_done *done)
+{
+	struct xe_gt *gt;
+	unsigned index;
+	int first;
+	int error;
+
+	first = 0;
+
+	/* A state kept for a wake that did not come is let go. */
+	if (done->pci_saved != 0U)
+		drv_pci_device_discard_state(&device->pci_saved);
+
+	/* Turns the interrupt master back on. */
+	if (done->irq_off != 0U) {
+		error = drv_xe_irq_rearm(device);
+		if (error != 0) {
+			xe_pm_log_failure("interrupt rearm", error);
+			xe_pm_note(&first, error);
+		}
+	}
+
+	/* Starts each taken-down GT's GuC again. */
+	for (index = 0U;
+	     index < XE_GT_COUNT;
+	     index++) {
+		gt = &device->gts[index];
+		if (gt->present == 0U)
+			continue;
+
+		if (done->depth[index] == XE_PM_DEPTH_NONE)
+			continue;
+
+		error = xe_pm_gt_up(gt, done->depth[index]);
+		xe_pm_note(&first, error);
+	}
+
+	/* Lets the contexts that waited for the sleep go on. */
+	for (index = 0U;
+	     index < XE_GT_COUNT;
+	     index++) {
+		gt = &device->gts[index];
+		if ((done->quiesced_gts & (1U << index)) == 0U)
+			continue;
+
+		drv_xe_submission_wake(gt);
+	}
+
+	/* Raises the display's power demand back and lets the hotplug thread go. */
+	if (done->display_parked != 0U)
+		drv_xe_display_runtime_unpark(device);
 
 	/* Lets the recovery reset a GT again. */
 	if (done->recovery_held != 0U)
