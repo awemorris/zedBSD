@@ -78,6 +78,7 @@ struct compat_pair {
 static struct fe_type *type_new(struct fe_ctx *ctx, enum fe_type_kind kind);
 static uint64_t round_up(uint64_t value, uint64_t align);
 static unsigned basic_size(struct fe_ctx *ctx, enum fe_type_kind kind);
+static enum fe_type_kind unsigned_kind_of(enum fe_type_kind kind);
 static unsigned basic_align(struct fe_ctx *ctx, enum fe_type_kind kind);
 static int func_compatible(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
 static int params_survive_promotion(const struct fe_func_info *info);
@@ -949,9 +950,10 @@ fe_type_default_arg(
  * Returns the common type of the operands of an arithmetic operator (C90 6.2.1.5).
  *
  * The floating types first, then the integral promotions and the rank rules
- * with long long (an extension) between long and unsigned long long.  Every
- * target is LP64, so long holds every value of unsigned int and long long
- * does not hold every value of unsigned long.
+ * with long long (an extension) between long and unsigned long long.  Whether
+ * a signed type holds every value of an unsigned type of lower rank is read
+ * from the sizes of the target (long is 32 bits on an ILP32 target and 64 on
+ * an LP64 one), so the same rules serve every target.
  */
 const struct fe_type *
 fe_type_usual_arith(
@@ -964,9 +966,13 @@ fe_type_usual_arith(
 	const struct fe_type *result;
 	enum fe_type_kind left_kind;
 	enum fe_type_kind right_kind;
+	const struct fe_type *signed_type;
+	const struct fe_type *unsigned_type;
 	enum fe_type_kind kind;
 	int left_integer;
 	int right_integer;
+	int left_signed;
+	int right_signed;
 
 	/* If either operand is a floating type, the widest floating type wins. */
 	if (left->kind == FE_TY_LDOUBLE || right->kind == FE_TY_LDOUBLE) {
@@ -999,23 +1005,34 @@ fe_type_usual_arith(
 	if (left_kind == right_kind)
 		return left_type;
 
-	/* Chooses by the highest rank present; unsigned long long first. */
-	if (left_kind == FE_TY_ULLONG || right_kind == FE_TY_ULLONG) {
-		kind = FE_TY_ULLONG;
-	} else if (left_kind == FE_TY_LLONG || right_kind == FE_TY_LLONG) {
-		/* long long cannot hold every unsigned long, so that pair goes to unsigned long long. */
-		kind = FE_TY_LLONG;
-		if (left_kind == FE_TY_ULONG || right_kind == FE_TY_ULONG)
-			kind = FE_TY_ULLONG;
-	} else if (left_kind == FE_TY_ULONG || right_kind == FE_TY_ULONG) {
-		kind = FE_TY_ULONG;
-	} else if (left_kind == FE_TY_LONG || right_kind == FE_TY_LONG) {
-		/* long holds every value of unsigned int on these targets. */
-		kind = FE_TY_LONG;
-	} else if (left_kind == FE_TY_UINT || right_kind == FE_TY_UINT) {
-		kind = FE_TY_UINT;
+	/* Two types of the same signedness: the one of the higher rank. */
+	left_signed = fe_type_is_signed(ctx, left_type);
+	right_signed = fe_type_is_signed(ctx, right_type);
+	if (left_signed == right_signed) {
+		if (fe_type_rank(left_type) > fe_type_rank(right_type))
+			kind = left_kind;
+		else
+			kind = right_kind;
 	} else {
-		kind = FE_TY_INT;
+		/* Splits the pair into its signed type and its unsigned type. */
+		if (left_signed != 0) {
+			signed_type = left_type;
+			unsigned_type = right_type;
+		} else {
+			signed_type = right_type;
+			unsigned_type = left_type;
+		}
+
+		if (fe_type_rank(unsigned_type) >= fe_type_rank(signed_type)) {
+			/* The unsigned type has at least the rank of the signed one: it wins. */
+			kind = unsigned_type->kind;
+		} else if (basic_size(ctx, signed_type->kind) > basic_size(ctx, unsigned_type->kind)) {
+			/* The signed type holds every value of the unsigned one on this target: it wins. */
+			kind = signed_type->kind;
+		} else {
+			/* Otherwise the unsigned type that corresponds to the signed one. */
+			kind = unsigned_kind_of(signed_type->kind);
+		}
 	}
 
 	/* Succeeded: the shared type of that kind. */
@@ -1506,6 +1523,27 @@ basic_size(
 
 	/* Succeeded: the size in bytes. */
 	return size;
+}
+
+/* Returns the unsigned integer kind that corresponds to a signed kind of int, long or long long. */
+static enum fe_type_kind
+unsigned_kind_of(
+	enum fe_type_kind kind)
+{
+	/* The unsigned kind of each signed kind that can lose the contest. */
+	switch (kind) {
+	case FE_TY_LONG:
+		return FE_TY_ULONG;
+
+	case FE_TY_LLONG:
+		return FE_TY_ULLONG;
+
+	default:
+		break;
+	}
+
+	/* Succeeded: int, the only other signed kind left after the promotions. */
+	return FE_TY_UINT;
 }
 
 /* Returns the alignment of a basic type from the target. */

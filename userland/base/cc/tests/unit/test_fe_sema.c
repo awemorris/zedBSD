@@ -64,6 +64,7 @@ static void type_it(const char *target, const char *declarations, const char *ex
 static void check_typings(const char *target, const char *declarations, const struct typing_case *cases, size_t count);
 static const struct fe_expr *open_expression(struct fe_test_unit *unit, const char *target, const char *declarations, const char *expression, unsigned flags);
 static int open_source(struct fe_test_unit *unit, const char *target, const char *source, unsigned flags);
+static unsigned long count_errors_of(const char *target, const char *source);
 static const struct fe_symbol *declared_symbol(const struct fe_stmt *body, unsigned item);
 static const char *type_text(const struct fe_type *type);
 static void count_hook(void *argument, const struct fe_expr *expr);
@@ -151,6 +152,56 @@ static const struct typing_case arith_cases[] = {
 	{ "1.5 & 1", NULL, 1, 0 },
 	{ "(void)0 + 1", NULL, 1, 0 }
 };
+
+/*
+ * The types of the mixed-sign integer pairs on an ILP32 target (long is as wide
+ * as int), with the declarations "struct B { unsigned u32:32; long long w:40; }
+ * b; unsigned long ul; long long ll;"; the values are those of clang's _Generic.
+ */
+static const struct typing_case arith_ilp32_cases[] = {
+	{ "1U + 1L", "unsigned long", 0, 0 },
+	{ "1L + 1U", "unsigned long", 0, 0 },
+	{ "1UL + 1LL", "long long", 0, 0 },
+	{ "1LL + 1UL", "long long", 0, 0 },
+	{ "1UL + 1L", "unsigned long", 0, 0 },
+	{ "1ULL + 1L", "unsigned long long", 0, 0 },
+	{ "1U + 1LL", "long long", 0, 0 },
+	{ "sizeof(int) + 0L", "unsigned long", 0, 0 },
+	{ "b.u32 + 0L", "unsigned long", 0, 0 },
+	{ "b.w + 0UL", "long long", 0, 0 },
+	{ "1 ? 1U : 1L", "unsigned long", 0, 0 },
+	{ "1 ? 1UL : 1LL", "long long", 0, 0 },
+	{ "ul * ll", "long long", 0, 0 },
+	{ "ll - ul", "long long", 0, 0 },
+	{ "1L < 1U", "int", 0, 0 }
+};
+
+/*
+ * The same expressions on an LP64 target (long is wider than int), where the
+ * pairs of unsigned int with long and unsigned long with long long go the
+ * other way.
+ */
+static const struct typing_case arith_lp64_cases[] = {
+	{ "1U + 1L", "long", 0, 0 },
+	{ "1L + 1U", "long", 0, 0 },
+	{ "1UL + 1LL", "unsigned long long", 0, 0 },
+	{ "1LL + 1UL", "unsigned long long", 0, 0 },
+	{ "1UL + 1L", "unsigned long", 0, 0 },
+	{ "1ULL + 1L", "unsigned long long", 0, 0 },
+	{ "1U + 1LL", "long long", 0, 0 },
+	{ "sizeof(int) + 0L", "unsigned long", 0, 0 },
+	{ "b.u32 + 0L", "long", 0, 0 },
+	{ "b.w + 0UL", "unsigned long long", 0, 0 },
+	{ "1 ? 1U : 1L", "long", 0, 0 },
+	{ "1 ? 1UL : 1LL", "unsigned long long", 0, 0 },
+	{ "ul * ll", "unsigned long long", 0, 0 },
+	{ "ll - ul", "unsigned long long", 0, 0 },
+	{ "1L < 1U", "int", 0, 0 }
+};
+
+/* The ILP32 and LP64 targets the cases above are read on. */
+static const char *const arith_ilp32_targets[] = { "i386", "ppc32", "m68k" };
+static const char *const arith_lp64_targets[] = { "x86_64", "arm64", "riscv64", "ppc64" };
 
 /*
  * The types of bit-fields of types wider than int after the promotions, with
@@ -535,6 +586,28 @@ open_source(
 	return 0;
 }
 
+/* Reads source for target without code generation and returns how many errors it reports (999 when it did not open). */
+static unsigned long
+count_errors_of(
+	const char *target,
+	const char *source)
+{
+	struct fe_test_unit unit;
+	unsigned long errors;
+	int status;
+
+	/* Reads the whole unit with the checks on and counts what they reported. */
+	status = open_source(&unit, target, source, FE_TEST_NO_CODEGEN);
+	if (status != 0)
+		return 999;
+
+	errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
+
+	/* Succeeded: the number of errors. */
+	return errors;
+}
+
 /* Opens declarations and one expression statement, reads them and returns the typed root of the expression, or NULL. */
 static const struct fe_expr *
 open_expression(
@@ -736,6 +809,7 @@ test_sema_arith_types(void)
 {
 	struct fe_test_unit unit;
 	const struct fe_expr *root;
+	size_t index;
 
 	/* The usual arithmetic conversions and the promotions give the type of every operation. */
 	check_typings("x86_64", "", arith_cases, ZC_COUNTOF(arith_cases));
@@ -808,6 +882,61 @@ test_sema_arith_types(void)
 	/* The same on the other targets. */
 	check_typings("arm64", "", arith_cases, ZC_COUNTOF(arith_cases));
 	check_typings("riscv64", "", arith_cases, ZC_COUNTOF(arith_cases));
+
+	/* The common type of a mixed-sign pair of long and int, or of long and long long, depends on how wide long is. */
+	for (index = 0; index < ZC_COUNTOF(arith_ilp32_targets); index++)
+		check_typings(arith_ilp32_targets[index], "struct B { unsigned u32:32; long long w:40; } b; unsigned long ul; long long ll;", arith_ilp32_cases, ZC_COUNTOF(arith_ilp32_cases));
+
+	for (index = 0; index < ZC_COUNTOF(arith_lp64_targets); index++)
+		check_typings(arith_lp64_targets[index], "struct B { unsigned u32:32; long long w:40; } b; unsigned long ul; long long ll;", arith_lp64_cases, ZC_COUNTOF(arith_lp64_cases));
+
+	/* A compound assignment computes in the common type of its two operands, which is not the type of its value. */
+	for (index = 0; index < ZC_COUNTOF(arith_ilp32_targets); index++) {
+		root = open_expression(&unit, arith_ilp32_targets[index], "unsigned long ul; long long ll; unsigned u; long l;", "ul /= ll", FE_TEST_NO_CODEGEN);
+		CHECK(root != NULL);
+		if (root != NULL) {
+			CHECK_STR(type_text(root->type_operand), "long long");
+			CHECK_STR(type_text(root->type), "unsigned long");
+		}
+
+		fe_test_close(&unit);
+
+		root = open_expression(&unit, arith_ilp32_targets[index], "unsigned long ul; long long ll; unsigned u; long l;", "u += l", FE_TEST_NO_CODEGEN);
+		CHECK(root != NULL);
+		if (root != NULL)
+			CHECK_STR(type_text(root->type_operand), "unsigned long");
+
+		fe_test_close(&unit);
+	}
+
+	for (index = 0; index < ZC_COUNTOF(arith_lp64_targets); index++) {
+		root = open_expression(&unit, arith_lp64_targets[index], "unsigned long ul; long long ll; unsigned u; long l;", "ul /= ll", FE_TEST_NO_CODEGEN);
+		CHECK(root != NULL);
+		if (root != NULL)
+			CHECK_STR(type_text(root->type_operand), "unsigned long long");
+
+		fe_test_close(&unit);
+
+		root = open_expression(&unit, arith_lp64_targets[index], "unsigned long ul; long long ll; unsigned u; long l;", "u += l", FE_TEST_NO_CODEGEN);
+		CHECK(root != NULL);
+		if (root != NULL)
+			CHECK_STR(type_text(root->type_operand), "long");
+
+		fe_test_close(&unit);
+	}
+
+	/* A constant folds in the common type too: -1 as an unsigned long is above zero only where long is as wide as int (a negative array size is the error). */
+	for (index = 0; index < ZC_COUNTOF(arith_ilp32_targets); index++) {
+		CHECK_U64(count_errors_of(arith_ilp32_targets[index], "char k[((0U - 1L) > 0) ? 1 : -1];"), 0);
+		CHECK_U64(count_errors_of(arith_ilp32_targets[index], "char k[((0U - 1L) > 0) == (sizeof(long) == sizeof(int)) ? 1 : -1];"), 0);
+		CHECK_U64(count_errors_of(arith_ilp32_targets[index], "char k[((0UL - 1LL) > 0) ? 1 : -1];"), 1);
+	}
+
+	for (index = 0; index < ZC_COUNTOF(arith_lp64_targets); index++) {
+		CHECK_U64(count_errors_of(arith_lp64_targets[index], "char k[((0U - 1L) > 0) ? 1 : -1];"), 1);
+		CHECK_U64(count_errors_of(arith_lp64_targets[index], "char k[((0U - 1L) > 0) == (sizeof(long) == sizeof(int)) ? 1 : -1];"), 0);
+		CHECK_U64(count_errors_of(arith_lp64_targets[index], "char k[((0UL - 1LL) > 0) ? 1 : -1];"), 0);
+	}
 }
 
 /* Checks pointer arithmetic, comparisons, subscripts and the objects whose address is taken. */
