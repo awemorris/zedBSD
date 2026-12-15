@@ -69,6 +69,25 @@ and
 or US-ASCII.
 At most 16 named locales, and 16 cached locale records, can be in use.
 .PP
+A name that has a slash is the path of a locale file.
+A program that runs with the privilege of another user (see
+.BR issetugid (2),
+as a setuid or setgid program does) does not read a locale file by a path:
+there such a name, whether it is given to
+.BR setlocale ,
+comes from
+.B LC_ALL
+or
+.B LANG
+for an empty
+.IR locale ,
+or is one of the names in a composite name, makes the call fail, and the locale
+stays as it was.
+Such a program also does not read
+.BR LOCPATH :
+it finds a locale only as
+.IR /usr/share/locale/ name /locale.zloc .
+.PP
 .B getlocalename_l
 returns the name of the locale of the given category in the locale object
 .IR locale ,
@@ -104,7 +123,9 @@ is
 .B ENOENT
 .B setlocale
 cannot resolve the name: it is unknown, the file is missing or malformed, the
-character set is not UTF-8 or US-ASCII, or the cache is full.
+character set is not UTF-8 or US-ASCII, the cache is full, the file is not a
+regular file, or the program runs with the privilege of another user and the
+name has a slash.
 .SH STANDARDS
 .B setlocale
 conforms to C89 and POSIX.1-2008.

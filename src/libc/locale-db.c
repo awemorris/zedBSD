@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define LOCALE_CACHE_COUNT 16U
@@ -294,7 +295,7 @@ locale_path(char path[PATH_MAX + 1U], const char *name)
 		(void)strcpy(path, name);
 		return 1;
 	}
-	locations = getenv("LOCPATH");
+	locations = secure_getenv("LOCPATH");
 	if (locations != NULL) {
 		begin = locations;
 		for (;;) {
@@ -345,6 +346,7 @@ zed_locale_record_load(const char *name)
 {
 	struct zed_locale_record loaded;
 	struct zed_locale_record *record;
+	struct stat status;
 	char path[PATH_MAX + 1U];
 	off_t end;
 	size_t done = 0;
@@ -358,6 +360,18 @@ zed_locale_record_load(const char *name)
 	if (strcmp(name, "C.UTF-8") == 0 || strcmp(name, "C.utf8") == 0 ||
 	    strcmp(name, "UTF-8") == 0)
 		return &locale_utf8;
+	/*
+	 * A program that runs with the privilege of another user (AT_SECURE)
+	 * does not read a record from a path its caller or its environment
+	 * names: the name is a path when it holds a '/', and LOCPATH is not read
+	 * (locale_path).  This is the one place all of setlocale, newlocale and
+	 * the names of the environment come to, and it is before the cache so
+	 * that a record the program loaded earlier by a path is not given out.
+	 */
+	if (strchr(name, '/') != NULL && issetugid() != 0) {
+		errno = ENOENT;
+		return NULL;
+	}
 	if (strlen(name) >= sizeof(loaded.name) || !locale_path(path, name)) {
 		errno = ENAMETOOLONG;
 		return NULL;
@@ -367,10 +381,14 @@ zed_locale_record_load(const char *name)
 	cache_unlock();
 	if (record != NULL)
 		return record;
-	descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	/* O_NONBLOCK and O_NOCTTY so that opening a FIFO or a terminal does not wait. */
+	descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK |
+				    O_NOCTTY);
 	if (descriptor < 0)
 		return NULL;
 	memset(&loaded, 0, sizeof(loaded));
+	if (fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode))
+		goto invalid;
 	(void)strcpy(loaded.name, name);
 	end = lseek(descriptor, 0, SEEK_END);
 	if (end < 0 || (uint64_t)end > UINT32_MAX ||

@@ -229,7 +229,9 @@ The names
 and
 .B UTF\-8
 are built in; any other name is looked up as described under
-.BR LOCPATH .
+.BR LOCPATH ,
+where a program that runs with the privilege of another user is also told what
+it does not read.
 The library reads no other
 .B LC_
 variable: the variables of single categories such as
@@ -267,6 +269,17 @@ the library takes the first file
 that can be read, and else
 .IR /usr/share/locale/ name /locale.zloc .
 A name that contains a slash is taken as the path of the file.
+A program that runs with the privilege of another user (a setuid or setgid
+program; see
+.BR issetugid (2))
+does not read
+.BR LOCPATH ,
+and does not read a locale file by a path: a name with a slash, from
+.BR LC_ALL ,
+.BR LANG ,
+or the call itself, makes
+.BR setlocale (3)
+fail.
 .BR locale (1)
 with the option
 .B \-a
