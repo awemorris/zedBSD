@@ -304,8 +304,9 @@ extern struct zomp_device_icv zomp_device;
  * blanks are allowed.
  * max_active_levels is decided in this order, the first that applies:
  * a well-formed OMP_MAX_ACTIVE_LEVELS; a well-formed OMP_NESTED (true
- * levels_supported, false 1); OMP_NUM_THREADS of two or more elements
- * (levels_supported, [OMP52] 21.1.2); the default 1.  So OMP_NESTED=false
+ * levels_supported, false 1); OMP_NUM_THREADS or OMP_PROC_BIND as a list
+ * of two or more elements (levels_supported, [OMP52] 21.1.2 and 21.1.7:
+ * either list is enough); the default 1.  So OMP_NESTED=false
  * with OMP_MAX_ACTIVE_LEVELS above 1 (implementation-defined in [OMP52]
  * 21.1.5) takes OMP_MAX_ACTIVE_LEVELS, and OMP_NESTED=false with a list
  * gives 1.  A malformed variable counts as unset here.

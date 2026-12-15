@@ -771,20 +771,45 @@ omp_get_mapped_ptr(
 
 /*
  * Reports the elapsed wall clock time in seconds.
+ *
+ * Procedure referenced: [OMP52] 18.10.1 (seconds from an arbitrary
+ * origin in the past that stays the same for the thread and, here, the
+ * process; CLOCK_MONOTONIC does not go back).
  */
 double
 omp_get_wtime(void)
 {
-	ZOMP_STUB();
+	struct timespec now;
+	int error;
+
+	/* Reads the monotonic clock. */
+	error = clock_gettime(CLOCK_MONOTONIC, &now);
+	if (error != 0)
+		zomp_fatal("cannot read the monotonic clock");
+
+	/* Reports the time in seconds. */
+	return (double)now.tv_sec + (double)now.tv_nsec * 1e-9;
 }
 
 /*
  * Reports the resolution of omp_get_wtime in seconds.
+ *
+ * Procedure referenced: [OMP52] 18.10.2 (the number of seconds between
+ * two successive clock ticks).
  */
 double
 omp_get_wtick(void)
 {
-	ZOMP_STUB();
+	struct timespec resolution;
+	int error;
+
+	/* Reads the resolution of the monotonic clock. */
+	error = clock_getres(CLOCK_MONOTONIC, &resolution);
+	if (error != 0)
+		zomp_fatal("cannot read the resolution of the monotonic clock");
+
+	/* Reports the resolution in seconds. */
+	return (double)resolution.tv_sec + (double)resolution.tv_nsec * 1e-9;
 }
 
 /*
