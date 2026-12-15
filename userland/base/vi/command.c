@@ -43,13 +43,15 @@ enum char_class {
  * A line-wise movement makes an operator act on whole lines.  An
  * inclusive one takes in the character at the end; an exclusive one
  * stops before it.  keep_column says that the movement went up or down
- * and the cursor should keep aiming at the column it had.
+ * and the cursor should keep aiming at the column it had.  jump says that
+ * the movement is one a later return to the place before it should undo.
  */
 struct motion {
 	struct vi_position target;
 	int linewise;
 	int inclusive;
 	int keep_column;
+	int jump;
 };
 
 static int read_count(struct vi_editor *editor, int key, unsigned long *count, int *has_count);
@@ -68,6 +70,8 @@ static int motion_word_backward(struct vi_editor *editor, unsigned long count, i
 static int motion_find(struct vi_editor *editor, int key, unsigned long count, int repeat, struct motion *motion);
 static int motion_search(struct vi_editor *editor, int key, unsigned long count, struct motion *motion);
 static int motion_vertical(struct vi_editor *editor, size_t line, struct motion *motion);
+static int motion_structure(struct vi_editor *editor, int key, unsigned long count, int for_operator, struct motion *motion);
+static void motion_bar(struct vi_editor *editor, unsigned long count, struct motion *motion);
 static int motion(struct vi_editor *editor, int key, unsigned long count, int has_count, int for_operator, struct motion *motion);
 static int text_between(struct vi_editor *editor, struct vi_position start, struct vi_position end, int linewise, struct vi_register *copy);
 static void register_replace(struct vi_editor *editor, struct vi_register *copy);
@@ -1492,6 +1496,85 @@ motion_vertical(
 	return 0;
 }
 
+/* Moves to a column of the line, counted from 1 on the screen. */
+static void
+motion_bar(
+	struct vi_editor *editor,
+	unsigned long count,
+	struct motion *motion)
+{
+	struct vi_line *line;
+	size_t offset;
+	size_t last;
+
+	/* Finds the character under the column, or the last one when the line is shorter. */
+	line = line_at(editor, editor->cursor.line);
+	offset = vi_text_offset_at_column(line->text, line->length, (size_t)(count - 1));
+	last = last_offset(line);
+	if (offset > last)
+		offset = last;
+
+	/* Tells where the movement ends; the character at the column is not taken in. */
+	motion->target.offset = offset;
+}
+
+/*
+ * Moves by the structure of the text: to the matching bracket with %, or
+ * to a sentence, paragraph or section boundary with ( ) { } [[ and ]].
+ * Returns 0 with the motion, or -1 when there is nowhere to go.
+ */
+static int
+motion_structure(
+	struct vi_editor *editor,
+	int key,
+	unsigned long count,
+	int for_operator,
+	struct motion *motion)
+{
+	struct vi_text_motion found;
+	enum vi_boundary kind;
+	int forward;
+	int next;
+	int status;
+
+	/* % finds the bracket that pairs with the one under or after the cursor. */
+	if (key == '%') {
+		status = vi_motion_match(editor, for_operator, &found);
+		if (status != 0)
+			return -1;
+	} else {
+		/* The other keys name a boundary and a direction; [[ and ]] take a second key. */
+		kind = VI_BOUNDARY_SENTENCE;
+		forward = 1;
+		if (key == '(')
+			forward = 0;
+		if (key == '{' || key == '}')
+			kind = VI_BOUNDARY_PARAGRAPH;
+		if (key == '{')
+			forward = 0;
+		if (key == '[' || key == ']') {
+			next = vi_editor_key(editor);
+			if (next != key)
+				return -1;
+			kind = VI_BOUNDARY_SECTION;
+			if (key == '[')
+				forward = 0;
+		}
+		status = vi_motion_boundary(editor, kind, forward, count, for_operator, &found);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Tells where the movement ends, and that a later return should come back to the place before it. */
+	motion->target = found.target;
+	motion->linewise = found.linewise;
+	motion->inclusive = found.inclusive;
+	motion->jump = 1;
+
+	/* Succeeded. */
+	return 0;
+}
+
 /*
  * Works out where a movement key goes.  Returns 0 with the motion, -1 for
  * a key that is no movement or cannot move, or -2 when a message already
@@ -1580,10 +1663,39 @@ motion(
 		motion->target.line = index;
 		motion->target.offset = last_offset(line_at(editor, index));
 		motion->inclusive = 1;
+
+		/* An operator from before the text of the line takes whole lines when it spans several. */
+		offset = first_nonblank(line);
+		if (for_operator && count > 1 && editor->cursor.offset <= offset) {
+			motion->linewise = 1;
+			motion->inclusive = 0;
+		}
 		return 0;
+	case '_':
+		/* The first character of the line count-1 lines down, taking whole lines. */
+		index = editor->cursor.line + (size_t)(count - 1);
+		if (index > last_line)
+			return -1;
+		motion->target.line = index;
+		motion->target.offset = first_nonblank(line_at(editor, index));
+		motion->linewise = 1;
+		return 0;
+	case '|':
+		motion_bar(editor, count, motion);
+		return 0;
+	case '%':
+	case '(':
+	case ')':
+	case '{':
+	case '}':
+	case '[':
+	case ']':
+		status = motion_structure(editor, key, count, for_operator, motion);
+		return status;
 	case 'j':
 	case VI_KEY_DOWN:
 	case VI_KEY_NEWLINE:
+	case VI_KEY_CONTROL_N:
 		/* The last line has no line below to move to. */
 		if (editor->cursor.line == last_line)
 			return -1;
@@ -1594,6 +1706,7 @@ motion(
 		return status;
 	case 'k':
 	case VI_KEY_UP:
+	case VI_KEY_CONTROL_P:
 		/* The first line has no line above to move to. */
 		if (editor->cursor.line == 0)
 			return -1;

@@ -10,7 +10,7 @@ ZEDBSD_VI_SOURCES := userland/base/vi/main.c userland/base/vi/command.c \
 	userland/base/vi/ex-parse.c userland/base/vi/ex-cmd.c \
 	userland/base/vi/ex-subst.c userland/base/vi/ex-line.c \
 	userland/base/vi/ex-option.c userland/base/vi/ex-init.c userland/base/vi/ex-map.c \
-	userland/base/vi/search.c \
+	userland/base/vi/search.c userland/base/vi/motion-text.c \
 	userland/base/vi/screen.c userland/base/vi/terminal.c \
 	userland/base/vi/buffer.c userland/base/vi/undo.c \
 	userland/base/vi/file.c userland/base/common/terminfo.c
