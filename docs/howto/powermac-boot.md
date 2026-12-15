@@ -50,9 +50,9 @@ Write it to the whole stick. This erases the stick; check the device name
 first (`lsblk`), because writing to the wrong disk destroys its data:
 
 ```sh
-gunzip -c zedbsd-macppc32.img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+gunzip -c zedbsd-macppc32.img.gz | sudo dd of=/dev/sdX bs=4096k conv=fsync status=progress
 # or, for a local build:
-sudo dd if=build/macppc32/hdd-image.img of=/dev/sdX bs=4M conv=fsync status=progress
+sudo dd if=build/macppc32/hdd-image.img of=/dev/sdX bs=4096k conv=fsync status=progress
 ```
 
 The image uses the Apple Partition Map. Partition 2 is a small HFS volume
