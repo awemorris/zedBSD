@@ -30,6 +30,8 @@ static int xe_detach(struct drv_pci_device *pci, unsigned flags);
 static void xe_shutdown(struct drv_pci_device *pci);
 static int xe_suspend(struct drv_pci_device *pci);
 static int xe_resume(struct drv_pci_device *pci);
+static int xe_rpm_suspend(void *context);
+static int xe_rpm_resume(void *context);
 
 /*
  * The attach table, filled from the platform's product list when the
@@ -52,6 +54,15 @@ static struct drv_pci_driver xe_driver = {
 	xe_suspend,
 	xe_resume,
 	{ 0U, 0U, 0U, 0U }
+};
+
+/*
+ * What the runtime power management runs to put a device to sleep and to
+ * wake it (pm.c's runtime steps).  The table never changes.
+ */
+static const struct xe_rpm_ops xe_rpm_ops = {
+	xe_rpm_suspend,
+	xe_rpm_resume
 };
 
 /*
@@ -132,6 +143,9 @@ xe_attach(
 	spin_init(&device->interrupt_lock, LOCK_RANK_DEVICE, "xe interrupts");
 	(void)mutex_init(&device->display_gate, LOCK_RANK_DEVICE, "xe display gate");
 
+	/* Prepares the runtime power management before anything may take or drop a user of the device. */
+	drv_xe_rpm_init(&device->rpm, &xe_rpm_ops, device, XE_RPM_DELAY_MS);
+
 	/* Makes the device state PCI's to hand back at detach. */
 	error = drv_pci_device_set_driver_data(pci, device);
 	if (error != 0) {
@@ -200,11 +214,17 @@ xe_shutdown(
 {
 	struct xe_device *device;
 	unsigned index;
+	int error;
 
 	/* A function the driver holds no state for has nothing running. */
 	device = drv_pci_device_driver_data(pci);
 	if (device == NULL)
 		return;
+
+	/* A device in its runtime sleep is woken and stays awake: the steps below reach its registers. */
+	error = drv_xe_rpm_disable(&device->rpm);
+	if (error != 0)
+		kern_logf("xe: device 8086:%04x could not be woken for the shutdown: %d\n", (unsigned)device->product, error);
 
 	/* No reset runs while the device goes down. */
 	drv_xe_recovery_fini(device);
@@ -267,4 +287,28 @@ xe_resume(
 
 	/* Succeeded: the device works again. */
 	return 0;
+}
+
+/* Puts the device to sleep for the runtime power management: pm.c's runtime suspend. */
+static int
+xe_rpm_suspend(
+	void *context)
+{
+	struct xe_device *device;
+
+	device = context;
+
+	return drv_xe_device_runtime_suspend(device);
+}
+
+/* Wakes the device for the runtime power management: pm.c's runtime resume. */
+static int
+xe_rpm_resume(
+	void *context)
+{
+	struct xe_device *device;
+
+	device = context;
+
+	return drv_xe_device_runtime_resume(device);
 }

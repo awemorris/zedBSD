@@ -456,6 +456,16 @@ drv_xe_context_submit(
 	if (slot >= XE_CONTEXT_JOBS || inline_count > XE_SUBMIT_WORDS_MAX)
 		return EINVAL;
 
+	/*
+	 * The job keeps the device awake until it is retired (the put in the
+	 * retirement) or refused (the puts below).  The caller's own entry
+	 * into the driver holds the device awake already, so this takes no
+	 * lock of the driver and does not sleep.
+	 */
+	error = drv_xe_rpm_get(&gt->device->rpm);
+	if (error != 0)
+		return error;
+
 	for (;;) {
 		/*
 		 * Waits out a sleep without the submission lock, which the sleep's
@@ -521,6 +531,7 @@ drv_xe_context_submit(
 
 	if (error != 0) {
 		mutex_unlock(&submission->lock);
+		drv_xe_rpm_put(&gt->device->rpm);
 		return error;
 	}
 
@@ -548,8 +559,13 @@ drv_xe_context_submit(
 
 		if (context->error == 0)
 			context->error = EIO;
-		context->slots[slot].state = XE_JOB_FREE;
-		context->slots[slot].completion = NULL;
+
+		/* The slot is still the job's unless a retirement took it and gave the user back. */
+		if (context->slots[slot].state == XE_JOB_RUNNING) {
+			context->slots[slot].state = XE_JOB_FREE;
+			context->slots[slot].completion = NULL;
+			drv_xe_rpm_put(&gt->device->rpm);
+		}
 
 		spin_unlock_irqrestore(&submission->state_lock, enabled);
 	}
@@ -1426,6 +1442,9 @@ xe_context_retire_locked(
 
 		job->state = XE_JOB_FREE;
 		job->completion = NULL;
+
+		/* The one place a running job gives its user of the device back: done, canceled, failed or forgotten. */
+		drv_xe_rpm_put(&context->engine->gt->device->rpm);
 	}
 
 	/* The ring's room grows up to the newest job done. */

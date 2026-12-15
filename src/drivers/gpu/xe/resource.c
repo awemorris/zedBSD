@@ -341,17 +341,31 @@ xe_resource_destroy(
 	void *private_session,
 	void *private_object)
 {
+	struct xe_device *device;
 	struct xe_session *session;
 	struct xe_user_object *object;
+	int error;
 
-	UNUSED_PARAMETER(opaque);
-
+	device = opaque;
 	session = private_session;
 	object = private_object;
 
 	/* The framework destroys only what it created. */
 	if (object == NULL)
 		return;
+
+	/*
+	 * The GPU's translations of the object are dropped through the GuC,
+	 * so the device is awake until the destroy is through.  A device that
+	 * cannot wake gives the memory back all the same (the pages stay with
+	 * the translations that were not proven gone).
+	 */
+	error = drv_xe_rpm_get(&device->rpm);
+	if (error != 0) {
+		kern_logf("xe: session %u: a resource is destroyed on a device that could not be woken: %d\n",
+		    session->identifier,
+		    error);
+	}
 
 	/* An allocation whose storage the blob was has none from here on. */
 	if (session->device->node->vk != NULL)
@@ -360,6 +374,10 @@ xe_resource_destroy(
 	mutex_lock(&session->lock);
 	drv_xe_user_object_destroy(object);
 	mutex_unlock(&session->lock);
+
+	/* A user taken is given back. */
+	if (error == 0)
+		drv_xe_rpm_put(&device->rpm);
 }
 
 /* Copies bytes out of an object. */

@@ -312,6 +312,15 @@ drv_xe_device_stop(
 
 	spin_unlock_irqrestore(&xe_start_registry.lock, enabled);
 
+	/*
+	 * The runtime power management stops managing the device: a sleeping
+	 * device is woken and stays awake, since the steps below reach its
+	 * registers.  A device that cannot be woken is torn down as it is.
+	 */
+	error = drv_xe_rpm_disable(&device->rpm);
+	if (error != 0)
+		kern_logf("xe: device 8086:%04x could not be woken for the stop: %d\n", (unsigned)device->product, error);
+
 	/* Without a node nothing shows on the display any more: its view goes; the firmware's picture stays. */
 	drv_xe_bootfb_fini(device);
 
@@ -365,6 +374,9 @@ drv_xe_device_stop(
 		(void)drv_pci_device_restore_enable_state(device->pci, &device->enable_state);
 		device->enabled = 0U;
 	}
+
+	/* Stops the runtime power management's thread; nothing takes or drops a user of the device any more. */
+	drv_xe_rpm_fini(&device->rpm);
 
 	/* Succeeded: the device holds nothing. */
 	return 0;
@@ -782,6 +794,15 @@ xe_device_start(
 	 */
 	device->stage = "display";
 	(void)drv_xe_bootfb_init(device);
+
+	/*
+	 * Lets the device sleep once nothing uses it.  A device that cannot
+	 * have the thread stays awake, which only costs power.
+	 */
+	device->stage = "runtime_pm";
+	error = drv_xe_rpm_enable(&device->rpm);
+	if (error != 0)
+		kern_logf("xe: device 8086:%04x: the runtime power management is not enabled: %d\n", (unsigned)device->product, error);
 
 	/* Succeeded: the device is up as far as the driver goes. */
 	device->stage = "up";
