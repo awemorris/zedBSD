@@ -48,30 +48,65 @@ pack(unsigned short state[3], uint64_t value)
 	state[2] = (unsigned short)(value >> 32);
 }
 
+/*
+ * Advances a state by one step of the congruential generator with the
+ * multiplier and addend the caller gives.  Touches no shared variable.
+ */
 static uint64_t
-step(unsigned short state[3])
+step(
+	unsigned short state[3],
+	uint64_t factor,
+	unsigned short increment)
 {
-	uint64_t value = (unpack(state) * multiplier + addend) & MASK48;
+	uint64_t value = (unpack(state) * factor + increment) & MASK48;
 	pack(state, value);
 	return value;
+}
+
+/*
+ * Copies the multiplier and the addend of the generator under the lock, so
+ * that a step on the caller's own state is not torn by a concurrent
+ * srand48, seed48 or lcong48.
+ */
+static void
+parameters_copy(
+	uint64_t *factor,
+	unsigned short *increment)
+{
+	lock_state();
+	*factor = multiplier;
+	*increment = addend;
+	unlock_state();
 }
 
 double
 erand48(unsigned short state[3])
 {
-	return (double)step(state) / 281474976710656.0;
+	uint64_t factor;
+	unsigned short increment;
+
+	parameters_copy(&factor, &increment);
+	return (double)step(state, factor, increment) / 281474976710656.0;
 }
 
 long
 nrand48(unsigned short state[3])
 {
-	return (long)(step(state) >> 17);
+	uint64_t factor;
+	unsigned short increment;
+
+	parameters_copy(&factor, &increment);
+	return (long)(step(state, factor, increment) >> 17);
 }
 
 long
 jrand48(unsigned short state[3])
 {
-	return (long)(int32_t)(step(state) >> 16);
+	uint64_t factor;
+	unsigned short increment;
+
+	parameters_copy(&factor, &increment);
+	return (long)(int32_t)(step(state, factor, increment) >> 16);
 }
 
 double
@@ -79,7 +114,8 @@ drand48(void)
 {
 	double result;
 	lock_state();
-	result = erand48(global_state);
+	result = (double)step(global_state, multiplier, addend) /
+	    281474976710656.0;
 	unlock_state();
 	return result;
 }
@@ -89,7 +125,7 @@ lrand48(void)
 {
 	long result;
 	lock_state();
-	result = nrand48(global_state);
+	result = (long)(step(global_state, multiplier, addend) >> 17);
 	unlock_state();
 	return result;
 }
@@ -99,7 +135,7 @@ mrand48(void)
 {
 	long result;
 	lock_state();
-	result = jrand48(global_state);
+	result = (long)(int32_t)(step(global_state, multiplier, addend) >> 16);
 	unlock_state();
 	return result;
 }
