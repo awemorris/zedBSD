@@ -32,7 +32,6 @@ KERN_SOURCES := \
 	src/kern/kcrt.c \
 	src/kern/heap.c \
 	src/kern/random.c \
-	src/kern/random-crypto.c \
 	src/kern/system-event.c \
 	src/kern/shutdown.c \
 	src/kern/pmem.c \
