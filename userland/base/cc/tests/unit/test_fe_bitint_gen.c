@@ -8,7 +8,7 @@
 /*
  * Unit tests of the code for bit-precise integer types: the canonical
  * form of values in their containers, run through the IR interpreter on
- * the three targets ([C23] 6.2.5, 6.2.6.2, [X64], [AAPCS64]).
+ * the three targets, and the code the x86_64 tools make for them run on the host ([C23] 6.2.5, 6.2.6.2, [X64], [AAPCS64]).
  *
  * Every expectation is worked out by hand from the text of the standard
  * (the numbering of N3220), not from another compiler.
@@ -315,7 +315,7 @@ host_leaf(void)
 /*
  * Checks the wrap of unsigned bit-precise arithmetic.
  *
- * Values referenced: [C23] 6.2.5p9 (an unsigned operation wraps modulo 2^N), 6.3.1.8 (no promotion of a bit-precise operand: a
+ * Values referenced: [C23] 6.2.5 (an unsigned operation wraps modulo 2^N), 6.3.1.8 (no promotion of a bit-precise operand: a
  * product of two unsigned _BitInt(4) is unsigned _BitInt(4), a product with an int is int).
  */
 static void
@@ -368,7 +368,7 @@ test_bitint_wrap_unsigned(void)
 /*
  * Checks signed bit-precise values.
  *
- * Values referenced: [C23] 6.2.6.2 (the sign bit and the value bits), 6.5.8p5 (the right shift of a negative value is implementation-defined; the sign is shifted in).
+ * Values referenced: [C23] 6.2.6.2 (the sign bit and the value bits), 6.5.8 (the right shift of a negative value is implementation-defined; ours shifts the sign in).
  */
 static void
 test_bitint_signed_values(void)
@@ -656,7 +656,7 @@ test_bitint_varargs(void)
 /*
  * Checks bit-precise bit-field access.
  *
- * Values referenced: [C23] 6.7.3.2 (a bit-field of bit-precise type), 6.3.1.1 footnote (a bit-field of _BitInt type has that type).
+ * Values referenced: [C23] 6.7.3.2 (a bit-field of bit-precise type), 6.3.1.1 (a bit-field of _BitInt type has that type).
  */
 static void
 test_bitint_bitfield_access(void)
@@ -701,7 +701,7 @@ test_bitint_conversion_from_float(void)
 /*
  * Checks comparisons and switch on bit-precise values.
  *
- * Values referenced: [C23] 6.5.9 (the equality operators), 6.8.5.3 (the controlling expression of a switch).
+ * Values referenced: [C23] 6.5.9 and 6.5.10 (the relational and equality operators), 6.8.5 (the controlling expression of a switch).
  */
 static void
 test_bitint_compare_switch(void)
@@ -729,7 +729,7 @@ test_bitint_compare_switch(void)
  * The operators & | ^ >> / % get no instructions of their own to bring the result back to the canonical form, so a value at each end
  * of the range shows that none is needed.
  *
- * Values referenced: [C23] 6.2.6.2 (the sign bit and the value bits), 6.5.6 and 6.5.8 (the operators).
+ * Values referenced: [C23] 6.2.6.2 (the sign bit and the value bits), 6.5.6 to 6.5.8 (the operators).
  */
 static void
 test_bitint_boundary_values(void)
