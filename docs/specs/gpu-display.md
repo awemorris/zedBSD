@@ -521,8 +521,9 @@ while the overlay is not offered (`EOPNOTSUPP`; the info request too).
   memory's slow points (SAGV) would not be kept; the frame buffer compressor is
   running (it compresses the primary's frames and an NV12 plane next to it is
   not allowed; a commit that hides the picture is never refused for this); no
-  scaler is free for the scale; a plane's pixel rate is beyond the CD clock
-  (not checked yet: the driver does not know the CD clock); or the driver has
+  scaler is free for the scale; a plane's pixel rate is beyond twice the CD
+  clock the display runs at the commit (two pixels a clock; a clock the
+  driver cannot read is not checked); or the driver has
   no binding left for a new picture (it keeps up to 24 pictures bound and
   frees the one least recently used that no plane reads). The memory
   bandwidth is not checked.

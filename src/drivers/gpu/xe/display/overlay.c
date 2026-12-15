@@ -20,6 +20,7 @@
 #include "de-regs.h"
 #include "native.h"
 #include "outputs.h"
+#include "pipe.h"
 #include "power-well.h"
 #include "../image-layout.h"
 #include "../session.h"
@@ -3469,6 +3470,9 @@ xe_overlay_commit_locked(
 	error = drv_xe_native_planes_pipe(device, &change.pipe);
 	if (error != 0)
 		return EIO;
+
+	/* The CD clock now running: the plan refuses a plane whose pixel rate is beyond twice it. */
+	change.pipe.cdclk_khz = drv_xe_pipe_cdclk_khz(drv_xe_native_de(device));
 
 	/* Binds the picture and plans the planes. */
 	error = xe_overlay_commit_plan(overlay, &named, &change);
