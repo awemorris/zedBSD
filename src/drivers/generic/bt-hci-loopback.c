@@ -1423,7 +1423,7 @@ loopback_sleep_ms(
 		ticks = 1U;
 
 	/* Until the tick count passes the deadline. */
-	sched_sleep(clock_ticks() + ticks);
+	kern_thread_sleep_until(clock_ticks() + ticks);
 }
 
 /* Puts the event masks and Simple Pairing's mode as at power-on (the Core's defaults, Simple Pairing off). */

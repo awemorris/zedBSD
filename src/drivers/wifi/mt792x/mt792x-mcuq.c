@@ -32,7 +32,7 @@
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/net/net-device.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 
 #include "mt792x-cmdfw.h"
 #include "mt792x-hw.h"
@@ -857,7 +857,7 @@ mcuq_pause(
 	/* A loop that has waited a while gives the processor away. */
 	waited = kern_ticks_to_us(clock_ticks() - start_ticks);
 	if (waited >= MT792X_MCUQ_YIELD_AFTER_US) {
-		sched_yield();
+		kern_thread_yield();
 		return;
 	}
 

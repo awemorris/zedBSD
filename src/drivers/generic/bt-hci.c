@@ -33,7 +33,7 @@
 #include "kern/kmem.h"
 #include "kern/lock.h"
 #include "kern/poll.h"
-#include "kern/sched.h"
+#include "kern/thread.h"
 #include "kern/uaccess.h"
 #include "kern/waitq.h"
 #include <kern/kcrt.h>
@@ -448,7 +448,7 @@ drv_bt_hci_withdraw(
 		/* None left: the transport is no longer called. */
 		if (calls == 0U)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

@@ -4542,7 +4542,7 @@ reset_phy(
 
 		/* Sleeps a millisecond before asking again. */
 		deadline = clock_ticks() + kern_ms_to_ticks(RTL_PHY_RESET_POLL_MS);
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 
 	/* A PHY that stays in reset is reported. */
@@ -4771,7 +4771,7 @@ link_worker(
 
 		/* Sleeps until the next service. */
 		deadline = clock_ticks() + kern_ms_to_ticks(RTL_POLL_MS);
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 }
 

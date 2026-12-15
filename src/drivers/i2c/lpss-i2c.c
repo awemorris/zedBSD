@@ -31,7 +31,7 @@
 #include <kern/kcrt.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 #include <stdbool.h>
@@ -792,5 +792,5 @@ static void
 lpss_pause(void)
 {
 	/* A short sleep lets other threads run while the bus works. */
-	sched_sleep(clock_ticks() + kern_ms_to_ticks(LPSS_PAUSE_MS));
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(LPSS_PAUSE_MS));
 }

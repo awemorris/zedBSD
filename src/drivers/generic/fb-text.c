@@ -1071,7 +1071,7 @@ text_test_owner(
 		if (now >= deadline)
 			break;
 
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 
 	/* Takes the screen: the console stops drawing, then the owner's image goes on. */
@@ -1099,7 +1099,7 @@ text_test_owner(
 		if (now >= deadline)
 			break;
 
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 
 	/* Tells the log the owner is done. */

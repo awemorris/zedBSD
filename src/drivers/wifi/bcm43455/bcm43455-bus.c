@@ -346,8 +346,7 @@ bcm43455_bus_thread_start(
 	 * Starts it; nobody joins it, bcm43455_bus_thread_stop() waits for its
 	 * flag instead.
 	 */
-	thread->detached = 1;
-	thread_start(thread);
+	kern_thread_start_detached(thread);
 
 	mutex_unlock(&bus->control_lock);
 

@@ -13,7 +13,7 @@
 #include <kern/kcrt.h>
 
 #include <uapi/errno.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <limits.h>
 #include "kern/device-io.h"
 #include "kern/atomic.h"
@@ -729,7 +729,7 @@ iwifi_backend_delay_us(
 		 * short.
 		 */
 		if (deadline - now >= yield_threshold_ticks)
-			sched_yield();
+			kern_thread_yield();
 		else
 			iwifi_backend_relax();
 	}

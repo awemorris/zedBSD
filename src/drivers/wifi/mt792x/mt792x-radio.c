@@ -68,7 +68,7 @@
 #include <kern/klog.h>
 #include <kern/lock.h>
 #include <kern/net/net-device.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 
 #include "mt792x-caps.h"
 #include "mt792x-cmdbss.h"
@@ -1969,7 +1969,7 @@ radio_station_close(
 		if (clock_ticks() >= deadline)
 			return ETIMEDOUT;
 
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

@@ -27,8 +27,7 @@
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/platform.h>
-#include <kern/sched.h>
-#include <kern/sched-place.h>
+#include <kern/cpu.h>
 #include <kern/types.h>
 #include <uapi/errno.h>
 
@@ -795,14 +794,14 @@ cpu_x86_places_publish(
 			cores++;
 
 		/* An efficient core of a hybrid processor ranks below the others. */
-		places[cpu].rank = SCHED_PLACE_RANK_FASTEST;
+		places[cpu].rank = KERN_CPU_PLACE_RANK_FASTEST;
 		if (drv_cpu_x86_machine.hybrid != 0U &&
 		    reading->core_type == CPUX86_CORE_TYPE_ATOM)
-			places[cpu].rank = SCHED_PLACE_RANK_EFFICIENT;
+			places[cpu].rank = KERN_CPU_PLACE_RANK_EFFICIENT;
 	}
 
 	/* Hands the table to the scheduler, which copies it. */
-	sched_cpu_places_set(places, count);
+	kern_cpu_places_set(places, count);
 	kern_free(places);
 
 	/* Tells the log how the CPUs were grouped. */

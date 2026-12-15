@@ -2605,7 +2605,7 @@ watch_thread(
 
 		/* Waits for the period. */
 		deadline = clock_ticks() + kern_ms_to_ticks(WATCH_PERIOD_MS);
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 
 		/* Looks at the stream, in turn with prepare, start and stop. */
 		mutex_lock(&audio->control);

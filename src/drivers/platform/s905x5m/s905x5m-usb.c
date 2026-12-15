@@ -1538,7 +1538,7 @@ poll_worker(
 
 		/* Sleeps on scheduler ticks until the next round. */
 		deadline = clock_ticks() + kern_ms_to_ticks(s905x5m_usb.poll_ms);
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 }
 

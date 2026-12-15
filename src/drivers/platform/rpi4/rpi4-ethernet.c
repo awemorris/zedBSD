@@ -1512,7 +1512,7 @@ poll_worker(
 
 		/* Sleeps on scheduler ticks rather than spinning a dedicated Ethernet thread. */
 		deadline = clock_ticks() + kern_ms_to_ticks(GENET_POLL_MS);
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 	}
 }
 

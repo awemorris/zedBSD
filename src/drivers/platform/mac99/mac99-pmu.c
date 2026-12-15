@@ -368,7 +368,7 @@ worker(
 
 		/* Sleeps to the next look. */
 		irq = spin_lock_irqsave(&sleep_lock);
-		sched_sleep_locked(clock_ticks() + kern_ms_to_ticks(PMU_POLL_MS), &sleep_lock);
+		kern_thread_sleep_until_locked(clock_ticks() + kern_ms_to_ticks(PMU_POLL_MS), &sleep_lock);
 		spin_unlock_irqrestore(&sleep_lock, irq);
 	}
 }

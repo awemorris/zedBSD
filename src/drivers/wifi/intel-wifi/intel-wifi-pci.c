@@ -51,7 +51,7 @@
 #include <kern/net/net-device.h>
 #include <kern/net/packet-buf.h>
 #include <kern/net/wlan.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <kern/klog.h>
 #include <kern/kmem.h>
 #include <kern/device-io.h>
@@ -2675,7 +2675,7 @@ iwifi_pci_operations_join_locked(
 
 		/* Lets the operations run. */
 		mutex_unlock(&controller->lifecycle_lock);
-		sched_yield();
+		kern_thread_yield();
 		mutex_lock(&controller->lifecycle_lock);
 	}
 
@@ -2711,7 +2711,7 @@ iwifi_pci_station_close_wait(
 		now = clock_ticks();
 		if (now >= deadline)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 

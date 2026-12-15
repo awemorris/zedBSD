@@ -53,7 +53,7 @@
 #include <kern/device-io.h>
 #include <kern/irq.h>
 #include <kern/pmem.h>
-#include <kern/sched.h>
+#include <kern/thread.h>
 #include <uapi/errno.h>
 
 /* The registers the driver uses, by their offsets. */
@@ -1137,7 +1137,7 @@ line_drain(
 			break;
 
 		/* Lets other work run until the next look. */
-		sched_sleep(now + PL011_DRAIN_SLEEP_TICKS);
+		kern_thread_sleep_until(now + PL011_DRAIN_SLEEP_TICKS);
 	}
 
 	/* Reports a transmitter that did not empty. */

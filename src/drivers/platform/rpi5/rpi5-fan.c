@@ -1357,7 +1357,7 @@ fan_thread(
 	for (;;) {
 		/* Sleeps for the period. */
 		deadline = clock_ticks() + kern_ms_to_ticks(rpi5_fan.period_ms);
-		sched_sleep(deadline);
+		kern_thread_sleep_until(deadline);
 
 		/* Reads and sets again. */
 		poll_once();
