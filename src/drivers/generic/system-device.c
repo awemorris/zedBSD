@@ -794,7 +794,8 @@ system_ioctl(
 		error = system_stop(request);
 		break;
 	default:
-		error = EOPNOTSUPP;
+		/* A request this device does not define is not one it can answer. */
+		error = ENOTTY;
 		break;
 	}
 

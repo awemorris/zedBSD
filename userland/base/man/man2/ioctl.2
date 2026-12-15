@@ -96,17 +96,24 @@ specifies.
 .TP
 .B ENOTTY
 .I fd
-is a kernel handle that is not a file.
-.RB ( posix_devctl
-also returns this where
+is a kernel handle that is not a file, or a file that has no
 .B ioctl
-returns
-.BR EOPNOTSUPP .)
+operation (a regular file, a pipe, a device such as
+.IR /dev/null ),
+or the device behind it does not know
+.IR request .
 .TP
 .B EOPNOTSUPP
 .RB ( ioctl )
-The file does not implement
-.BR ioctl .
+The device knows
+.IR request ,
+but cannot carry it out on this machine.
+.B posix_devctl
+returns
+.B ENOTTY
+where
+.B ioctl
+returns this.
 .PP
 The driver or file system behind
 .I fd
@@ -117,17 +124,6 @@ follows BSD practice; POSIX defines it only for STREAMS.
 .B posix_devctl
 is from POSIX.1-2024.
 .SH NOTES
-.B ioctl
-returns
-.B EOPNOTSUPP
-for a file without an ioctl operation, where traditional systems
-return
-.BR ENOTTY .
-.B posix_devctl
-returns
-.B ENOTTY
-for the same case.
-.PP
 Because backends have no way to return a value other than 0, the
 .I information
 value of

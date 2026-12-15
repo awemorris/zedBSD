@@ -3904,7 +3904,7 @@ tty_ioctl_instance(
 		tty_line_break(tty, duration);
 		return 0;
 	default:
-		return EOPNOTSUPP;
+		return ENOTTY;
 	}
 }
 

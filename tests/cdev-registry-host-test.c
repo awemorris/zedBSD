@@ -10,8 +10,9 @@
  *
  * Two published devices never share a name or a device number, because the
  * device number is what stat reports and what devfs keys permissions by.  A
- * number is free again once its owner is unregistered.  The kernel
- * primitives are stubbed in one thread.
+ * number is free again once its owner is unregistered.  A device that
+ * supplies no ioctl operation answers ENOTTY.  The kernel primitives are
+ * stubbed in one thread.
  *
  * cc -std=c99 -O1 -Wall -Wextra -Werror -Iinclude -Isrc \
  *    -fsanitize=address,undefined -fno-sanitize-recover=all \
@@ -296,12 +297,41 @@ test_ioctl_forwarded(void)
 	cdev_release(device);
 }
 
+/* A device without an ioctl operation answers ENOTTY, as a non-terminal. */
+static void
+test_ioctl_missing(void)
+{
+	struct cdev *device;
+	struct inode inode;
+	struct file file;
+	int error;
+
+	cdev_reset();
+
+	error = cdev_register_managed("zeta", 0x00040000U, &plain_ops, NULL,
+	    NULL, &device);
+	check(error == 0, "device without ioctl registers");
+
+	memset(&inode, 0, sizeof(inode));
+	memset(&file, 0, sizeof(file));
+	inode.i_data = device;
+	file.f_inode = &inode;
+	file.f_ops = &cdev_file_ops;
+
+	error = cdev_file_ops.ioctl(&file, 1UL, 0);
+	check(error == ENOTTY, "a device without ioctl answers ENOTTY");
+
+	cdev_unregister(device);
+	cdev_release(device);
+}
+
 int
 main(void)
 {
 	test_number_is_unique();
 	test_number_reusable_after_unregister();
 	test_ioctl_forwarded();
+	test_ioctl_missing();
 
 	if (failures != 0) {
 		fprintf(stderr, "%d failure(s)\n", failures);

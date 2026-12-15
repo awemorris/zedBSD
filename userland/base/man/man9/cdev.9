@@ -272,9 +272,13 @@ in the program's memory; the operation reads and writes that memory with
 .BR copyin (9)
 and
 .BR copyout (9).
-It returns 0 or a positive error number.
+It returns 0 or a positive error number;
+.B ENOTTY
+for a request the device does not define, and
+.B EOPNOTSUPP
+for one it defines but cannot carry out.
 Without the operation the request fails with
-.BR EOPNOTSUPP .
+.BR ENOTTY .
 .TP
 .B poll
 Called to ask which of the conditions in

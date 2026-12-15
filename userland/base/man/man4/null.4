@@ -59,9 +59,11 @@ are returned when requested).
 .PP
 The devices have no ioctl requests and cannot be mapped:
 .BR ioctl (2)
+on them fails with
+.B ENOTTY
 and
 .BR mmap (2)
-on them fail with
+with
 .BR EOPNOTSUPP .
 .SH FILES
 .TP

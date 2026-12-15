@@ -753,12 +753,12 @@ cdev_ioctl_file(
 	const struct cdev *device;
 	int error;
 
-	/* A device that is gone or has no ioctl reports EOPNOTSUPP. */
+	/* A device that is gone reports EOPNOTSUPP; one with no ioctl is not a terminal. */
 	device = file_cdev(file);
 	if (device == NULL)
 		return EOPNOTSUPP;
 	if (device->ops->ioctl == NULL)
-		return EOPNOTSUPP;
+		return ENOTTY;
 
 	/* Forwards the request. */
 	error = device->ops->ioctl(file, request, argument);

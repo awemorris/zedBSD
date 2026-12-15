@@ -355,7 +355,7 @@ socket_file_ioctl(
 
 	/* Rejects a socket without an ioctl operation. */
 	if (socket->ops == NULL || socket->ops->ioctl == NULL)
-		return EOPNOTSUPP;
+		return ENOTTY;
 
 	/* Forwards the request. */
 

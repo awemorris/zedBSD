@@ -51,10 +51,12 @@ Every byte written is reported as taken.
 .PP
 Neither device can be mapped or answers ioctl requests;
 .BR mmap (2)
+on them fails with
+.B EOPNOTSUPP
 and
 .BR ioctl (2)
-on them fail with
-.BR EOPNOTSUPP .
+with
+.BR ENOTTY .
 .BR lseek (2)
 works as it does on
 .BR null (4)

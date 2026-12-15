@@ -95,7 +95,7 @@ All requests use the group
 and the structures of
 .IR <uapi/graphics.h> .
 Unknown requests fail with
-.BR EOPNOTSUPP .
+.BR ENOTTY .
 Any of the drawing requests fails with
 .B EINVAL
 for a rectangle or point that is outside the entered mode, and with
