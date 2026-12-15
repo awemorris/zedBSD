@@ -679,6 +679,25 @@ vmspace_set_reaper_notify(
 unsigned
 vmspace_reap_pending(void);
 
+/*
+ * Writes back and destroys the file objects whose last mapping was released
+ * while operations were in flight and that have since fallen idle.
+ *
+ * It runs on the calling thread and returns how many objects it handled.
+ * The process reaper calls it.
+ */
+unsigned
+vm_object_retire_pending(void);
+
+/*
+ * Registers the non-sleeping wakeup that tells the reaper such objects are
+ * waiting.  Passing NULL unregisters it.
+ */
+void
+vm_object_set_retire_notify(
+	void (*notify)(void *),
+	void *argument);
+
 unsigned
 vmspace_count(void);
 

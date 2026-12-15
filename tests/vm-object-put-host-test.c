@@ -6,7 +6,7 @@
  */
 
 /*
- * Runs the final mapping drop of a VM object on the host (BUG-788).
+ * Runs the final mapping drop of a VM object on the host.
  *
  * The kernel source src/kern/vm/object.c is included into this file, so
  * vm_object_put() and vm_object_operation_end() run as they are built, over
@@ -15,15 +15,17 @@
  * operations in flight is replaced by one that counts the call and then
  * ends the operation, as the exit of the pinning process would.
  *
- * It checks that the last mapping of a clean file object that the cache
- * keeps is dropped without waiting for the operations in flight (a loader's
- * pin lasts as long as its process), that the object stays registered, and
- * that the cache can retire it once the last operation ends.  Objects with
- * something to write back (a dirty page, a failure, a writer handle),
- * anonymous objects, and a file object the cache cannot take, still wait.
- * A clean file object that only a full cache holds back asks the cache to
- * evict one entry (outside the registry lock) and then drops its mapping
- * without waiting; if nothing can be evicted, it waits as before.
+ * It checks that the last mapping of a clean file object is dropped without
+ * waiting for the operations in flight (a loader's pin lasts as long as its
+ * process): an object the cache keeps stays registered for the cache, and
+ * any other clean file object stays registered under the release mark until
+ * its last operation ends.  That end takes the object out of the registry,
+ * and the reaper's retire call destroys it; the end of the last operation
+ * of an object that fell dirty meanwhile queues it for the reaper to write
+ * back.  A clean file object that only a full cache holds back asks the
+ * cache to evict one entry (outside the registry lock) first.  Objects with
+ * something to write back (a dirty page, a failure, a writer handle) and
+ * anonymous objects still wait.
  *
  * Build and run from the top of the tree:
  *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
@@ -57,12 +59,29 @@ static struct vm_object *wait_object;
 static unsigned wait_calls;
 static unsigned sync_calls;
 static unsigned evict_calls;
-static unsigned evict_calls_at_wait;
 static int stub_evict_result;
 static int stub_evict_frees_room;
 static unsigned freed_objects;
 static unsigned closed_files;
 static int stub_dirty;
+
+/* Whether the pages the stubs report are busy, and what the wait stub does. */
+static int stub_busy;
+static int wait_ends_operation;
+
+/* What the object looked like when the wait began; -1 when no wait happened. */
+static int store_mapped_at_wait;
+static int mark_at_wait;
+
+/* The reaper's wakeup, and what the stub write-back and discard did. */
+static unsigned retire_notify_calls;
+static unsigned sync_inode_calls;
+static int sync_cleans;
+static struct vm_object *sync_object;
+static unsigned discard_inode_calls;
+
+/* The handle a joining mapper passes; zero fields are all the join reads. */
+static struct file join_file;
 
 void
 hal_fatal(const char *file, int line, const char *message)
@@ -91,7 +110,12 @@ waitq_sleep(struct wait_queue *queue, struct spinlock *lock, uint64_t observed,
 {
 	(void)queue; (void)lock; (void)observed; (void)deadline; (void)flags;
 	wait_calls++;
-	evict_calls_at_wait = evict_calls;
+	if (wait_object != NULL) {
+		store_mapped_at_wait = (int)wait_object->store_mapped;
+		mark_at_wait = (wait_object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0;
+	}
+	if (!wait_ends_operation)
+		return 0;
 	CHECK(wait_object != NULL && wait_object->active_operations != 0);
 	wait_object->active_operations--;
 	CHECK(!refcount_put(&wait_object->refs));
@@ -108,9 +132,9 @@ void vm_commit_release(size_t size) { (void)size; }
 int vm_object_has_dirty_pages_locked(struct vm_object *object)
 { (void)object; return stub_dirty; }
 int vm_object_has_busy_pages_locked(const struct vm_object *object)
-{ (void)object; return 0; }
+{ (void)object; return stub_busy; }
 int vm_object_has_busy_pages(struct vm_object *object)
-{ (void)object; return 0; }
+{ (void)object; return stub_busy; }
 void vm_object_cache_mark_used_locked(struct vm_object *object)
 { (void)object; }
 int vm_object_cache_evict_one(struct mount *mount)
@@ -134,6 +158,29 @@ vm_object_sync_range_internal(struct vm_object *object, off_t offset,
 }
 void vm_object_record_writeback_error_locked(struct vm_object *object, int error)
 { object->writeback_error = error; }
+/*
+ * The reaper's write-back of one inode.  With sync_cleans set it behaves as a
+ * successful write-back of sync_object; the unlink or retain that the real
+ * idle branch of the sync does is left out, so that the tests see only what
+ * the queue and the second look decide.
+ */
+int
+vm_object_sync_inode(struct inode *inode)
+{
+	(void)inode;
+	sync_inode_calls++;
+	if (sync_cleans && sync_object != NULL) {
+		stub_dirty = 0;
+		sync_object->writeback_error = 0;
+		if (sync_object->write_file != NULL) {
+			(void)file_close(sync_object->write_file);
+			sync_object->write_file = NULL;
+		}
+	}
+	return 0;
+}
+int vm_object_cache_discard_inode(struct inode *inode)
+{ (void)inode; discard_inode_calls++; return 0; }
 void vm_object_free_page(struct vm_object_page *page) { (void)page; }
 void vm_object_page_index_remove(struct vm_object *object,
     struct vm_object_page *page) { (void)object; (void)page; }
@@ -213,18 +260,31 @@ make_object(unsigned flags, int pinned)
 	return object;
 }
 
+static void count_retire_notify(void *argument);
+
 static void
 reset(void)
 {
 	wait_calls = 0;
 	sync_calls = 0;
 	evict_calls = 0;
-	evict_calls_at_wait = 0;
 	stub_evict_result = 0;
 	stub_evict_frees_room = 0;
 	freed_objects = 0;
 	closed_files = 0;
 	stub_dirty = 0;
+	stub_busy = 0;
+	wait_ends_operation = 1;
+	store_mapped_at_wait = -1;
+	mark_at_wait = -1;
+	sync_inode_calls = 0;
+	sync_cleans = 0;
+	sync_object = NULL;
+	discard_inode_calls = 0;
+	retire_notify_calls = 0;
+	object_retire_list = NULL;
+	object_sync_list = NULL;
+	vm_object_set_retire_notify(count_retire_notify, NULL);
 	wait_object = NULL;
 	inode_next = 0;
 	for (unsigned index = 0; index < 8; index++) {
@@ -242,6 +302,38 @@ reset(void)
 	cache_objects = 0;
 	for (unsigned index = 0; index < VM_OBJECT_HASH_BUCKETS; index++)
 		object_hash[index] = NULL;
+}
+
+/* Ends the pin that make_object() counted, as the end of a syscall's pin does. */
+static void
+end_pin(struct vm_object *object)
+{
+	vm_object_operation_end(object);
+	if (refcount_put(&object->refs))
+		vm_object_destroy(object);
+}
+
+/* Adds a second pin to an object: one more operation and its reference. */
+static void
+pin_more(struct vm_object *object)
+{
+	object->active_operations++;
+	object->refs.value++;
+}
+
+/* The reaper's wakeup stub: counts the notifications. */
+static void
+count_retire_notify(void *argument)
+{
+	(void)argument;
+	retire_notify_calls++;
+}
+
+/* Makes the object's inode a file that has lost its last name. */
+static void
+make_unnamed(struct vm_object *object)
+{
+	object->inode->i_flags |= INODE_DEAD;
 }
 
 /* 1: a clean cached file object lets its last mapping go without waiting. */
@@ -306,6 +398,7 @@ test_writeback_work_waits(void)
 	stub_dirty = 1;
 	vm_object_put(object);
 	CHECK(wait_calls >= 1);
+	CHECK(mark_at_wait == 0);
 	CHECK(sync_calls == 1);
 	CHECK(object->mapping_count == 0);
 
@@ -315,6 +408,7 @@ test_writeback_work_waits(void)
 	object->writeback_error = 5;
 	vm_object_put(object);
 	CHECK(wait_calls >= 1);
+	CHECK(mark_at_wait == 0);
 	CHECK(object->mapping_count == 0);
 
 	/* A writer handle. */
@@ -323,6 +417,7 @@ test_writeback_work_waits(void)
 	object->write_file = WRITE_TAG;
 	vm_object_put(object);
 	CHECK(wait_calls >= 1);
+	CHECK(mark_at_wait == 0);
 	CHECK(object->write_file == NULL);
 	CHECK(closed_files == 1);
 }
@@ -348,26 +443,44 @@ test_anonymous_waits(void)
 	CHECK(wait_calls >= 1);
 }
 
-/* A file object the cache cannot take keeps the wait (the remaining risk). */
+/*
+ * A clean file object the cache cannot take is released early and marked;
+ * the end of its last operation retires it to the reaper.
+ */
 static void
-test_cache_full_waits(void)
+test_cache_refused_released_on_idle(void)
 {
 	struct vm_object *object;
 
+	/* (i) The cache is full and nothing can be evicted. */
 	reset();
 	object = make_object(0, 1);
 	cache_objects = VM_OBJECT_CACHE_OBJECTS;
 	vm_object_put(object);
-	CHECK(wait_calls >= 1);
-	CHECK(evict_calls >= 1);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == 1);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK(cache_objects == VM_OBJECT_CACHE_OBJECTS);
+	CHECK(freed_objects == 0);
+	end_pin(object);
+	CHECK(object_count == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK(freed_objects == 0);
+	CHECK(cache_objects == VM_OBJECT_CACHE_OBJECTS);
+	CHECK(vm_object_retire_pending() == 1);
 	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
 
-	/* An unlinked file is not kept by the cache either. */
+	/* (ii) An unlinked file is not kept by the cache either. */
 	reset();
 	object = make_object(0, 1);
-	object->inode->i_flags |= INODE_DEAD;
+	make_unnamed(object);
 	vm_object_put(object);
-	CHECK(wait_calls >= 1);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	end_pin(object);
+	CHECK(vm_object_retire_pending() == 1);
 	CHECK(freed_objects == 1);
 }
 
@@ -397,9 +510,13 @@ test_memory_data_not_cached(void)
 	object = make_object(0, 1);
 	object->inode->i_mount = &memory_mount;
 	vm_object_put(object);
-	CHECK(wait_calls >= 1);
-	CHECK(cache_objects == 0);
+	CHECK(wait_calls == 0);
 	CHECK(evict_calls == 0);
+	CHECK(cache_objects == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK(freed_objects == 0);
+	end_pin(object);
+	CHECK(vm_object_retire_pending() == 1);
 	CHECK(freed_objects == 1);
 
 	/* A full cache is not asked to make room for it. */
@@ -409,6 +526,10 @@ test_memory_data_not_cached(void)
 	cache_objects = VM_OBJECT_CACHE_OBJECTS;
 	vm_object_put(object);
 	CHECK(evict_calls == 0);
+	CHECK(wait_calls == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	end_pin(object);
+	CHECK(vm_object_retire_pending() == 1);
 	CHECK(freed_objects == 1);
 
 	/* The same object that already holds the cache hold is released without the quiet path. */
@@ -439,7 +560,9 @@ test_disk_file_still_cached(void)
 	object->inode->i_mount = &disk_mount;
 	cache_objects = VM_OBJECT_CACHE_OBJECTS;
 	vm_object_put(object);
-	CHECK(evict_calls >= 1);
+	CHECK(evict_calls == 1);
+	CHECK(wait_calls == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
 }
 
 /* 7: the cacheable test, and the optional admission it refuses. */
@@ -504,25 +627,32 @@ test_full_cache_makes_room(void)
 	CHECK(refcount_load(&object->refs) == 2);
 	CHECK(freed_objects == 0 && sync_calls == 0);
 
-	/* (b) Nothing can be evicted: the wait and the teardown stay as they were. */
+	/* (b) Nothing can be evicted: the mapping is released with the mark. */
 	reset();
 	object = make_object(0, 1);
 	object->inode->i_mount = &disk_mount;
 	cache_objects = VM_OBJECT_CACHE_OBJECTS;
 	vm_object_put(object);
-	CHECK(wait_calls == 1);
-	CHECK(evict_calls_at_wait == 1);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == 1);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK(freed_objects == 0);
+	end_pin(object);
+	CHECK(vm_object_retire_pending() == 1);
 	CHECK(freed_objects == 1);
 
-	/* A success that frees no room is tried twice, then the put waits. */
+	/* A success that frees no room is tried twice, then the mark is used. */
 	reset();
 	object = make_object(0, 1);
 	object->inode->i_mount = &disk_mount;
 	cache_objects = VM_OBJECT_CACHE_OBJECTS;
 	stub_evict_result = 1;
 	vm_object_put(object);
-	CHECK(wait_calls == 1);
-	CHECK(evict_calls_at_wait == VM_OBJECT_PUT_ROOM_ATTEMPTS);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == VM_OBJECT_PUT_ROOM_ATTEMPTS);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	end_pin(object);
+	CHECK(vm_object_retire_pending() == 1);
 	CHECK(freed_objects == 1);
 }
 
@@ -542,7 +672,9 @@ test_no_room_asked_when_not_keepable(void)
 	stub_dirty = 1;
 	vm_object_put(object);
 	CHECK(wait_calls == 1);
-	CHECK(evict_calls_at_wait == 0);
+	CHECK(evict_calls == 1);
+	CHECK(mark_at_wait == 0);
+	CHECK(store_mapped_at_wait == 1);
 
 	/* A writer handle. */
 	reset();
@@ -554,7 +686,9 @@ test_no_room_asked_when_not_keepable(void)
 	object->write_file = WRITE_TAG;
 	vm_object_put(object);
 	CHECK(wait_calls == 1);
-	CHECK(evict_calls_at_wait == 0);
+	CHECK(evict_calls == 1);
+	CHECK(mark_at_wait == 0);
+	CHECK(store_mapped_at_wait == 1);
 
 	/* An unlinked file. */
 	reset();
@@ -565,8 +699,9 @@ test_no_room_asked_when_not_keepable(void)
 	stub_evict_result = 1;
 	stub_evict_frees_room = 1;
 	vm_object_put(object);
-	CHECK(wait_calls == 1);
-	CHECK(evict_calls_at_wait == 0);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
 
 	/* A file whose data the filesystem keeps in memory. */
 	reset();
@@ -576,8 +711,478 @@ test_no_room_asked_when_not_keepable(void)
 	stub_evict_result = 1;
 	stub_evict_frees_room = 1;
 	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+}
+
+/* R1: the basic early release: marked, retired at the last operation's end, destroyed by the reaper. */
+static void
+test_early_release_basic(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(evict_calls == 0);
+	CHECK(freed_objects == 0);
+	CHECK(closed_files == 0);
+	CHECK(object_count == 1);
+	CHECK(object->mapping_count == 0);
+	CHECK(object->store_mapped == 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) == 0);
+	CHECK((object->flags & VM_OBJECT_DETACHING) == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK((object->flags & VM_OBJECT_DESTROY_DEFERRED) == 0);
+	CHECK(object->active_operations == 1);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	/* The last operation ends: the object leaves the registry; the destroy is only queued. */
+	end_pin(object);
+	CHECK(freed_objects == 0);
+	CHECK(closed_files == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK(object_count == 0);
+	CHECK(shared_objects == NULL);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) == 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+	CHECK((object->flags & VM_OBJECT_DESTROY_DEFERRED) != 0);
+
+	/* The reaper destroys it. */
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
+	CHECK(cache_objects == 0);
+	CHECK(vm_object_retire_pending() == 0);
+}
+
+/* R2: with two pins the object stays until the second one ends. */
+static void
+test_early_release_two_pins(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	pin_more(object);
+	vm_object_put(object);
+
+	/* The first pin ends: the object stays registered. */
+	end_pin(object);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK(object_count == 1);
+	CHECK(retire_notify_calls == 0);
+
+	/* The second pin ends: the object leaves the registry. */
+	end_pin(object);
+	CHECK(object_count == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+}
+
+/* R3: a mapper that joins a marked object clears the mark. */
+static void
+test_early_release_join(void)
+{
+	struct vm_object *object;
+	struct vm_object *result;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+
+	/* Joins the marked object as a new mapping. */
+	vm_inode_result = object->inode;
+	result = NULL;
+	CHECK(vm_object_get_shared_internal(&join_file, &result, 0) == 0);
+	CHECK(result == object);
+	CHECK(object->mapping_count == 1);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+	CHECK(refcount_load(&object->refs) == 3);
+
+	/* The pin ends: the object, now mapped again, stays registered. */
+	end_pin(object);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK(freed_objects == 0);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	/* The new mapping's put is the ordinary final drop, with no wait. */
+	vm_object_put(object);
+	CHECK(wait_calls == 0);
+	CHECK(freed_objects == 1);
+	CHECK(retire_notify_calls == 0);
+}
+
+/* R4: an object with something to write back still waits, in the form 2a keeps. */
+static void
+test_writeback_still_waits_unmarked(void)
+{
+	struct vm_object *object;
+
+	/* A dirty page. */
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	stub_dirty = 1;
+	vm_object_put(object);
 	CHECK(wait_calls == 1);
-	CHECK(evict_calls_at_wait == 0);
+	CHECK(store_mapped_at_wait == 1);
+	CHECK(mark_at_wait == 0);
+	CHECK(sync_calls == 1);
+	CHECK(freed_objects == 1);
+	CHECK(retire_notify_calls == 0);
+
+	/* A recorded failure. */
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	object->writeback_error = 5;
+	vm_object_put(object);
+	CHECK(wait_calls == 1);
+	CHECK(store_mapped_at_wait == 1);
+	CHECK(mark_at_wait == 0);
+	CHECK(freed_objects == 0);
+	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+
+	/* A writer handle. */
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	object->write_file = WRITE_TAG;
+	vm_object_put(object);
+	CHECK(wait_calls == 1);
+	CHECK(store_mapped_at_wait == 1);
+	CHECK(mark_at_wait == 0);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 2);
+	CHECK(retire_notify_calls == 0);
+}
+
+/* R5: a marked object that fell dirty is queued for the reaper's write-back, and queued again while dirty. */
+static void
+test_idle_dirty_queued(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+
+	/* The last operation ends with a dirty page: the object is queued. */
+	stub_dirty = 1;
+	end_pin(object);
+	CHECK(freed_objects == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK(object_count == 1);
+	CHECK(sync_inode_calls == 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	/* Another operation's end while queued does nothing: no second entry. */
+	CHECK(vm_object_operation_begin(object) == 0);
+	vm_object_operation_end(object);
+	CHECK(retire_notify_calls == 1);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	/* The write-back changes nothing: the second look queues it again. */
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(sync_inode_calls == 1);
+	CHECK(discard_inode_calls == 1);
+	CHECK(retire_notify_calls == 2);
+	CHECK(freed_objects == 0);
+	CHECK(object_count == 1);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	/* The write-back succeeds: the object leaves the registry and is destroyed. */
+	sync_cleans = 1;
+	sync_object = object;
+	CHECK(vm_object_retire_pending() == 2);
+	CHECK(sync_inode_calls == 2);
+	CHECK(retire_notify_calls == 3);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
+	CHECK(vm_object_retire_pending() == 0);
+}
+
+/* R5b: a marked object that is only busy is neither retired nor queued. */
+static void
+test_idle_busy_only(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+
+	stub_busy = 1;
+	end_pin(object);
+	CHECK(freed_objects == 0);
+	CHECK(retire_notify_calls == 0);
+	CHECK(object_count == 1);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
+	CHECK(refcount_load(&object->refs) == 1);
+
+	/* Once the page is idle, the next operation's end retires it. */
+	stub_busy = 0;
+	CHECK(vm_object_operation_begin(object) == 0);
+	vm_object_operation_end(object);
+	CHECK(freed_objects == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK(object_count == 0);
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
+	CHECK(sync_inode_calls == 0);
+}
+
+/* R6: an object without the mark is not taken out of the registry. */
+static void
+test_unmarked_stays(void)
+{
+	struct vm_object *object;
+
+	/* A cache-held object. */
+	reset();
+	object = make_object(VM_OBJECT_CACHE_REFERENCE, 1);
+	vm_object_put(object);
+	end_pin(object);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0);
+	CHECK(object_count == 1);
+	CHECK(freed_objects == 0);
+
+	/* A retained object. */
+	reset();
+	object = make_object(VM_OBJECT_RETAINED_WRITEBACK, 1);
+	object->mapping_count = 0;
+	object->refs.value--;
+	end_pin(object);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0);
+	CHECK(object_count == 1);
+	CHECK(freed_objects == 0);
+	CHECK(refcount_load(&object->refs) == 1);
+}
+
+/* R7: any unlink of a marked object clears the mark. */
+static void
+test_unlink_clears_mark(void)
+{
+	struct vm_object *object;
+	bool enabled;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+
+	enabled = vm_object_registry_lock();
+	CHECK(vm_object_unlink_locked(object) == 1);
+	vm_object_registry_unlock(enabled);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) == 0);
+	CHECK((object->flags & VM_OBJECT_DESTROY_DEFERRED) == 0);
+	CHECK(!refcount_put(&object->refs));
+
+	/* The pin's end destroys it directly: it was not retired by the helper. */
+	end_pin(object);
+	CHECK(freed_objects == 1);
+	CHECK(retire_notify_calls == 0);
+}
+
+/* R8: a registry waiter does not hold the object in the registry. */
+static void
+test_waiter_does_not_hold(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	object->registry_waiters = 1;
+	object->refs.value++;
+	vm_object_put(object);
+	end_pin(object);
+	CHECK(object_count == 0);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) == 0);
+	CHECK((object->flags & VM_OBJECT_DESTROY_DEFERRED) != 0);
+	CHECK(retire_notify_calls == 0);
+	CHECK(freed_objects == 0);
+	CHECK(refcount_load(&object->refs) == 1);
+
+	/* The waiter's last put hands the destruction to the reaper. */
+	wait_ends_operation = 0;
+	CHECK(vm_object_wait_registry_transition(object, 0) == 0);
+	CHECK(wait_calls == 1);
+	CHECK(retire_notify_calls == 1);
+	CHECK(freed_objects == 0);
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+}
+
+/* R9: the locked end and its finish step, as a content transaction calls them. */
+static void
+test_end_locked_and_finish(void)
+{
+	struct vm_object *object;
+	unsigned first;
+	unsigned second;
+	bool enabled;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	pin_more(object);
+	vm_object_put(object);
+
+	/* An end that is not the last owes nothing. */
+	enabled = vm_object_registry_lock();
+	first = vm_object_operation_end_locked(object);
+	vm_object_registry_unlock(enabled);
+	CHECK(first == 0);
+	CHECK(object->active_operations == 1);
+	vm_object_operation_end_finish(object, first);
+	CHECK(refcount_load(&object->refs) == 3);
+
+	/* The last end retires the object and owes the finish step. */
+	enabled = vm_object_registry_lock();
+	second = vm_object_operation_end_locked(object);
+	vm_object_registry_unlock(enabled);
+	CHECK(second == (VM_OBJECT_END_IDLE | VM_OBJECT_END_UNLINKED));
+	CHECK(object_count == 0);
+	CHECK((object->flags & VM_OBJECT_DESTROY_DEFERRED) != 0);
+	CHECK(refcount_load(&object->refs) == 4);
+	vm_object_operation_end_finish(object, second);
+	CHECK(refcount_load(&object->refs) == 2);
+	CHECK(retire_notify_calls == 0);
+
+	/* The two pins' references go; the last one hands the destruction to the reaper. */
+	CHECK(!refcount_put(&object->refs));
+	CHECK(refcount_put(&object->refs));
+	vm_object_destroy(object);
+	CHECK(retire_notify_calls == 1);
+	CHECK(freed_objects == 0);
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+}
+
+/* R10: work queued before the reaper registers its wakeup is announced at registration. */
+static void
+test_notify_registered_late(void)
+{
+	struct vm_object *object;
+
+	/* A retired object waiting to be destroyed. */
+	reset();
+	vm_object_set_retire_notify(NULL, NULL);
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+	end_pin(object);
+	CHECK(retire_notify_calls == 0);
+	CHECK(freed_objects == 0);
+	vm_object_set_retire_notify(count_retire_notify, NULL);
+	CHECK(retire_notify_calls == 1);
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+
+	/* An object queued for write-back. */
+	reset();
+	vm_object_set_retire_notify(NULL, NULL);
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+	stub_dirty = 1;
+	end_pin(object);
+	CHECK(retire_notify_calls == 0);
+	vm_object_set_retire_notify(count_retire_notify, NULL);
+	CHECK(retire_notify_calls == 1);
+	sync_cleans = 1;
+	sync_object = object;
+	CHECK(vm_object_retire_pending() == 2);
+	CHECK(sync_inode_calls == 1);
+	CHECK(freed_objects == 1);
+}
+
+/* R11: an object that becomes clean while queued is retired by the second look. */
+static void
+test_queued_then_clean(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+
+	stub_dirty = 1;
+	end_pin(object);
+	CHECK(freed_objects == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	/* An operation ends while the object is queued and clean: the helper leaves it to the reaper. */
+	stub_dirty = 0;
+	CHECK(vm_object_operation_begin(object) == 0);
+	vm_object_operation_end(object);
+	CHECK(freed_objects == 0);
+	CHECK(retire_notify_calls == 1);
+	CHECK(object_count == 1);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) != 0);
+	CHECK(refcount_load(&object->refs) == 2);
+
+	/* The reaper's second look retires it, and the same call destroys it. */
+	CHECK(vm_object_retire_pending() == 2);
+	CHECK(sync_inode_calls == 1);
+	CHECK(retire_notify_calls == 2);
+	CHECK(freed_objects == 1);
+	CHECK(closed_files == 1);
+	CHECK(object_count == 0);
+	CHECK(vm_object_retire_pending() == 0);
+}
+
+/* R12: an object whose write-back failed is not queued again. */
+static void
+test_retained_not_queued(void)
+{
+	struct vm_object *object;
+
+	reset();
+	object = make_object(0, 1);
+	make_unnamed(object);
+	vm_object_put(object);
+
+	object->writeback_error = 5;
+	object->flags |= VM_OBJECT_RETAINED_WRITEBACK;
+	end_pin(object);
+	CHECK(freed_objects == 0);
+	CHECK(retire_notify_calls == 0);
+	CHECK(object_count == 1);
+	CHECK((object->flags & VM_OBJECT_REGISTERED) != 0);
+	CHECK((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0);
+	CHECK((object->flags & VM_OBJECT_SYNC_QUEUED) == 0);
+	CHECK(refcount_load(&object->refs) == 1);
 }
 
 int
@@ -587,13 +1192,26 @@ main(void)
 	test_clean_file_gets_cache_hold();
 	test_writeback_work_waits();
 	test_anonymous_waits();
-	test_cache_full_waits();
+	test_cache_refused_released_on_idle();
 	test_idle_object_unchanged();
 	test_memory_data_not_cached();
 	test_disk_file_still_cached();
 	test_cacheable_and_admission();
 	test_full_cache_makes_room();
 	test_no_room_asked_when_not_keepable();
+	test_early_release_basic();
+	test_early_release_two_pins();
+	test_early_release_join();
+	test_writeback_still_waits_unmarked();
+	test_idle_dirty_queued();
+	test_idle_busy_only();
+	test_unmarked_stays();
+	test_unlink_clears_mark();
+	test_waiter_does_not_hold();
+	test_end_locked_and_finish();
+	test_notify_registered_late();
+	test_queued_then_clean();
+	test_retained_not_queued();
 	printf("vm-object-put-host-test: PASS\n");
 	return 0;
 }

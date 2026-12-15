@@ -143,6 +143,22 @@ int vm_object_wait_registry_transition(struct vm_object *object, uint64_t sequen
 void vm_object_wake_registry_waiters(struct vm_object *object);
 int vm_object_operation_begin(struct vm_object *object);
 void vm_object_operation_end(struct vm_object *object);
+
+/*
+ * What vm_object_operation_end_locked() reports.
+ *
+ * IDLE: the last operation ended, so the caller owes a wakeup and the put of
+ * the temporary reference the helper took.  UNLINKED: the object also left the
+ * registry, so the registry's reference is the caller's to put.  QUEUED: the
+ * object went onto the reaper's write-back queue, so the caller owes the
+ * reaper a notification.  UNLINKED and QUEUED never come together.
+ */
+#define VM_OBJECT_END_IDLE	0x1U
+#define VM_OBJECT_END_UNLINKED	0x2U
+#define VM_OBJECT_END_QUEUED	0x4U
+
+unsigned vm_object_operation_end_locked(struct vm_object *object);
+void vm_object_operation_end_finish(struct vm_object *object, unsigned ended);
 uint64_t vm_object_next_generation(struct vm_object *object);
 uint64_t vm_object_next_inode_resize_generation_locked(struct inode *inode);
 uint64_t vm_object_next_inode_content_generation_locked(struct inode *inode);

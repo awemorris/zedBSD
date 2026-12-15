@@ -247,6 +247,10 @@ process_reaper_start(
 		thread_start(reaper_thread);
 		vmspace_set_reaper_notify(process_vmspace_reaper_notify,
 		    reaper_thread->task);
+
+		/* Lets file objects that fell idle after an early release wake the same reaper. */
+		vm_object_set_retire_notify(process_vmspace_reaper_notify,
+		    reaper_thread->task);
 	}
 
 	/* Reports why the start failed. */
@@ -3072,6 +3076,11 @@ process_reaper(
 		process = NULL;
 		cursor = -1;
 		reaped = vmspace_reap_pending() != 0;
+
+		/* Writes back and destroys the file objects that fell idle after an early release. */
+		if (vm_object_retire_pending() != 0)
+			reaped = 1;
+
 		process = process_find_next_ref(cursor);
 		while (process != NULL) {
 			cursor = process->pid;

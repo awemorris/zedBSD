@@ -8,6 +8,13 @@
 /*
  * The registry of shared objects and their lifetime: admission, lookup by
  * inode, references, generations and destruction.
+ *
+ * The last mapping of a file object that the cache does not take is released
+ * even while operations are in flight, because a pin held by another process
+ * does not end with the releasing thread.  The object stays registered under
+ * the RELEASE_ON_IDLE mark.  When its last operation ends it leaves the
+ * registry if it is clean, and the reaper thread then destroys it; if it has
+ * something to write back, the reaper writes it back first.
  */
 
 #include "kern/vm-object.h"
@@ -111,6 +118,38 @@ atomic_uint_t object_pages VM_OBJECT_DATA;
 static atomic_uint_t object_registry_lock VM_OBJECT_DATA;
 
 /*
+ * The objects waiting for the reaper to destroy them.
+ *
+ * An object joins this list when its last reference is put after it left the
+ * registry under the DESTROY_DEFERRED mark, so that the destruction, which may
+ * close files, never runs in the context of whoever put the reference.  The
+ * list is chained through retire_next and the registry lock protects it.
+ */
+static struct vm_object *object_retire_list VM_OBJECT_DATA;
+
+/*
+ * The objects waiting for the reaper to write them back.
+ *
+ * An object joins this list when its last operation ends while it still has
+ * something to write back; the list holds one reference for it.  The list is
+ * chained through retire_next and the registry lock protects it.
+ */
+static struct vm_object *object_sync_list VM_OBJECT_DATA;
+
+/*
+ * The non-sleeping wakeup that tells the reaper one of the two lists above
+ * has an entry.  It is registered once by the reaper's owner and the
+ * registry lock protects it; NULL means nobody has registered yet.
+ */
+static void (*object_retire_notify)(void *) VM_OBJECT_DATA;
+
+/*
+ * The argument passed to object_retire_notify; valid for as long as the
+ * notify function is registered.
+ */
+static void *object_retire_notify_argument VM_OBJECT_DATA;
+
+/*
  * Optional collaborators.
  *
  * Each of these lives in a translation unit that some platforms leave out of
@@ -122,6 +161,10 @@ extern void hal_irq_enable(void) __attribute__((weak));
 static int object_wait_registry_sequence(struct vm_object *object, uint64_t sequence);
 static void object_wait_registry_waiters(struct vm_object *object);
 static int object_reference_locked(struct vm_object *object, struct file *file, int cache_only);
+static int vm_object_put_release_early_locked(struct vm_object *object);
+static unsigned object_release_idle_locked(struct vm_object *object);
+static void object_destroy_now(struct vm_object *object);
+static void object_retire_wake(void);
 
 /*
  * Admits shared mappings before a competing backing claim can be published.
@@ -315,8 +358,9 @@ vm_object_ref(
  * dirty page, no failure, no writer handle) and the cache keeps it, the
  * mapping goes at once and the object stays registered for the operations'
  * owners and for the next mapper.  Returns VM_OBJECT_QUIET_TEARDOWN,
- * changing nothing, when the object needs the final teardown; the caller
- * keeps the mapping's reference, which it puts after the registry lock.
+ * changing nothing, when the cache does not take the object; the caller
+ * then chooses between the early release and the final teardown, and keeps
+ * the mapping's reference, which it puts after the registry lock.
  * Returns VM_OBJECT_QUIET_NEEDS_ROOM, also changing nothing, when the
  * object is clean and the cache would keep it but is full: the caller may
  * make room outside the lock and ask again.
@@ -377,6 +421,72 @@ vm_object_put_release_quiet_locked(
 }
 
 /*
+ * Releases the last mapping of a clean file object that the cache did not take.
+ *
+ * The caller holds the registry lock.  It has seen one mapping and an
+ * operation in flight.  The operation is a pin some other process holds, and
+ * it does not end with this thread's progress, so waiting for it could never
+ * be interrupted.  The mapping goes at once, and the object stays registered
+ * under the RELEASE_ON_IDLE mark; the end of its last operation decides
+ * whether it leaves the registry.  An object with a cache reference needs no
+ * mark, because the cache keeps it registered.  Every condition is read again
+ * here, because the caller may have dropped the registry lock to make room
+ * in the cache.  Returns 1 when the mapping was released and 0, changing
+ * nothing, when the caller must wait or tear the object down.
+ */
+static int
+vm_object_put_release_early_locked(
+	struct vm_object *object)
+{
+	unsigned long irq;
+	unsigned flags;
+	int clean;
+
+	/* Only a file object has an inode to be written back to. */
+	if (object->file == NULL)
+		return 0;
+
+	/* Only a registered object that no teardown or earlier release has taken. */
+	flags = object->flags;
+	flags &= VM_OBJECT_ANONYMOUS | VM_OBJECT_REGISTERED |
+	    VM_OBJECT_DETACHING | VM_OBJECT_RELEASE_ON_IDLE;
+	if (flags != VM_OBJECT_REGISTERED)
+		return 0;
+
+	/* Only the last mapping, with an operation that this thread cannot end. */
+	if (object->mapping_count != 1)
+		return 0;
+	if (object->active_operations == 0)
+		return 0;
+
+	/* Anything to write back is left to the wait and the final teardown. */
+	irq = spin_lock_irqsave(&object->lock);
+
+	clean = object->writeback_error == 0 &&
+	    object->write_file == NULL &&
+	    !vm_object_has_dirty_pages_locked(object);
+	if (clean)
+		object->store_mapped = 0;
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	if (!clean)
+		return 0;
+
+	/* Drops the mapping; the operations keep the object registered. */
+	object->mapping_count = 0;
+
+	/* Marks the object for the end of its last operation, unless the cache holds it. */
+	if ((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0)
+		vm_object_cache_mark_used_locked(object);
+	else
+		object->flags |= VM_OBJECT_RELEASE_ON_IDLE;
+
+	/* Reports the released mapping. */
+	return 1;
+}
+
+/*
  * Drops a mapping reference, tearing the object down with the last.
  *
  * The final drop writes every dirty page back and then either unlinks
@@ -401,6 +511,7 @@ vm_object_put(
 	int quiet;
 	int room_attempts;
 	int evicted;
+	int released;
 
 	/* Starts with nothing unlinked and no writer to close. */
 	removed = 0;
@@ -427,7 +538,7 @@ retry_mapping:
 	 * A clean file object that only long-lived pins still use lets its
 	 * last mapping go without waiting; the pins are not released by this
 	 * thread's progress, so a wait would not end.  The cache keeps the
-	 * object for its later users.
+	 * object for its later users when it can.
 	 */
 	quiet = VM_OBJECT_QUIET_TEARDOWN;
 	if (!anonymous && object->mapping_count == 1 &&
@@ -457,6 +568,22 @@ retry_mapping:
 		enabled = vm_object_registry_lock();
 	}
 
+	/*
+	 * A clean file object that the cache did not take lets its last mapping
+	 * go as well and waits for no operation: the pins are not released by
+	 * this thread's progress.  The mark it keeps makes the end of its last
+	 * operation take it out of the registry.
+	 */
+	released = 0;
+	if (!anonymous)
+		released = vm_object_put_release_early_locked(object);
+	if (released) {
+		vm_object_registry_unlock(enabled);
+		if (refcount_put(&object->refs))
+			HAL_FATAL("mapped VM object lost registry reference");
+		return;
+	}
+
 	/* Waits for the operations in flight before releasing the last mapping. */
 	if (object->mapping_count == 1 && object->active_operations != 0) {
 		sequence = waitq_sequence(&object->registry_waitq);
@@ -484,6 +611,10 @@ retry_mapping:
 
 	if ((object->flags & VM_OBJECT_DETACHING) != 0)
 		HAL_FATAL("VM object entered final teardown twice");
+
+	/* A joining mapper clears the release mark, so a marked object never gets here. */
+	if ((object->flags & VM_OBJECT_RELEASE_ON_IDLE) != 0)
+		HAL_FATAL("released VM object entered final teardown");
 
 	/* With the last mapping gone, no mapping can store into a page. */
 	irq = spin_lock_irqsave(&object->lock);
@@ -923,33 +1054,98 @@ vm_object_operation_begin(
 
 /*
  * Counts an operation down, waking a final put waiting for the last.
+ *
+ * The end of the last operation of a marked object takes it out of the
+ * registry, or queues it for the reaper to write back.
  */
 void
 vm_object_operation_end(
 	struct vm_object *object)
 {
-	int wake;
+	unsigned ended;
 	bool enabled;
 
-	/* Drops the operation, pinning the object when it was the last one. */
+	/* Drops the operation, deciding the object's fate when it was the last. */
 	enabled = vm_object_registry_lock();
-	if (object->active_operations == 0)
-		HAL_FATAL("VM object operation counter underflow");
 
-	object->active_operations--;
-
-	wake = object->active_operations == 0;
-	if (wake)
-		refcount_get(&object->refs);
+	ended = vm_object_operation_end_locked(object);
 
 	vm_object_registry_unlock(enabled);
 
+	/* Finishes the work that has to happen outside every lock. */
+	vm_object_operation_end_finish(object, ended);
+}
+
+/*
+ * Counts an operation down under the registry lock.
+ *
+ * The caller holds the registry lock, and the inode's VM lock if it likes, but
+ * no object lock.  When this was the last operation the function takes a
+ * temporary reference that keeps the object alive until the finish step, and
+ * lets a marked object leave the registry or join the reaper's queue.  The
+ * return value says what the finish step owes: see VM_OBJECT_END_IDLE.
+ */
+unsigned
+vm_object_operation_end_locked(
+	struct vm_object *object)
+{
+	unsigned ended;
+
+	/* Refuses to count an operation that nobody started. */
+	if (object->active_operations == 0)
+		HAL_FATAL("VM object operation counter underflow");
+
+	/* Drops the operation; any operation left means nothing more to do. */
+	object->active_operations--;
+	if (object->active_operations != 0)
+		return 0;
+
+	/* Pins the object through the finish step, then lets a marked one retire. */
+	refcount_get(&object->refs);
+
+	ended = VM_OBJECT_END_IDLE;
+	ended |= object_release_idle_locked(object);
+
+	/* Reports what the finish step owes. */
+	return ended;
+}
+
+/*
+ * Completes an operation end outside every lock.
+ *
+ * It wakes the registry waiters, notifies the reaper of queued work, puts the
+ * registry's reference of an object that left the registry, and puts the
+ * temporary reference of the last operation.
+ */
+void
+vm_object_operation_end_finish(
+	struct vm_object *object,
+	unsigned ended)
+{
+	/* Nothing is owed when other operations were still in flight. */
+	if (ended == 0)
+		return;
+
+	/* Every other outcome starts with the last operation ending. */
+	if ((ended & VM_OBJECT_END_IDLE) == 0)
+		HAL_FATAL("VM object left the registry without its last operation");
+
 	/* Releases whoever waited for the object to fall idle. */
-	if (wake) {
-		vm_object_wake_registry_waiters(object);
+	vm_object_wake_registry_waiters(object);
+
+	/* Tells the reaper that the object waits for its write-back. */
+	if ((ended & VM_OBJECT_END_QUEUED) != 0)
+		object_retire_wake();
+
+	/* The registry's reference goes with the registry entry. */
+	if ((ended & VM_OBJECT_END_UNLINKED) != 0) {
 		if (refcount_put(&object->refs))
-			vm_object_destroy(object);
+			HAL_FATAL("VM object registry reference was last unexpectedly");
 	}
+
+	/* Drops the temporary reference of the last operation. */
+	if (refcount_put(&object->refs))
+		vm_object_destroy(object);
 }
 
 /*
@@ -1063,7 +1259,7 @@ vm_object_unlink_locked(
 	/* Splices it out of the chain. */
 	*link = object->hash_next;
 	object->hash_next = NULL;
-	object->flags &= ~VM_OBJECT_REGISTERED;
+	object->flags &= ~(VM_OBJECT_REGISTERED | VM_OBJECT_RELEASE_ON_IDLE);
 
 	/* Discharges the object from the registry counters. */
 	if (object_count == 0)
@@ -1103,9 +1299,191 @@ vm_object_hash_index(
 
 /*
  * Frees an object, its pages, its files, and its commitment.
+ *
+ * An object that left the registry at the end of its last operation is not
+ * freed here, in the context of whoever put the last reference; it joins the
+ * reaper's list instead, because closing its files may sleep or take locks
+ * that context holds.
  */
 void
 vm_object_destroy(
+	struct vm_object *object)
+{
+	bool enabled;
+
+	/* Frees an ordinary object at once. */
+	if ((object->flags & VM_OBJECT_DESTROY_DEFERRED) == 0) {
+		object_destroy_now(object);
+		return;
+	}
+
+	/* Hands the object to the reaper's list. */
+	enabled = vm_object_registry_lock();
+
+	object->retire_next = object_retire_list;
+	object_retire_list = object;
+
+	vm_object_registry_unlock(enabled);
+
+	/* Wakes the reaper outside the registry lock. */
+	object_retire_wake();
+}
+
+/*
+ * Writes back the objects queued for it and destroys the retired ones.
+ *
+ * It runs on the calling thread, normally the reaper, and returns how many
+ * objects it handled.  It takes each list whole before working through it,
+ * so it is safe to call from several threads.
+ */
+unsigned
+vm_object_retire_pending(void)
+{
+	struct vm_object *object;
+	struct vm_object *next;
+	struct inode *inode;
+	unsigned handled;
+	unsigned ended;
+	unsigned flags;
+	bool enabled;
+	int error;
+	int unnamed;
+
+	handled = 0;
+
+	/* Takes the whole write-back queue. */
+	enabled = vm_object_registry_lock();
+
+	object = object_sync_list;
+	object_sync_list = NULL;
+
+	vm_object_registry_unlock(enabled);
+
+	/* Writes back each queued object, and looks at it again afterwards. */
+	while (object != NULL) {
+		/* Reads the link first: the object may be queued again below. */
+		next = object->retire_next;
+		object->retire_next = NULL;
+		inode = object->inode;
+		inode_ref(inode);
+
+		/* Writes the object back; a failure is recorded by the sync itself. */
+		error = vm_object_sync_inode(inode);
+
+		/* Leaves the queue, and decides again if the object fell idle meanwhile. */
+		ended = 0;
+		enabled = vm_object_registry_lock();
+
+		object->flags &= ~VM_OBJECT_SYNC_QUEUED;
+		flags = object->flags;
+		if ((flags & VM_OBJECT_RELEASE_ON_IDLE) != 0 &&
+		    (flags & VM_OBJECT_REGISTERED) != 0 &&
+		    object->mapping_count == 0 &&
+		    object->active_operations == 0)
+			ended = object_release_idle_locked(object);
+
+		vm_object_registry_unlock(enabled);
+
+		/* Tells the reaper about a new queue entry, or lets the registry's reference go. */
+		if ((ended & VM_OBJECT_END_QUEUED) != 0)
+			object_retire_wake();
+		if ((ended & VM_OBJECT_END_UNLINKED) != 0) {
+			if (refcount_put(&object->refs))
+				HAL_FATAL("VM object registry reference was last unexpectedly");
+		}
+
+		/* Drops the queue's reference, destroying the object if it was the last. */
+		if (refcount_put(&object->refs))
+			vm_object_destroy(object);
+
+		/* Frees the storage of a file that was removed in the meantime. */
+		unnamed = vm_object_inode_unnamed(inode);
+		if (error == 0 && unnamed)
+			(void)vm_object_cache_discard_inode(inode);
+		inode_release(inode);
+
+		handled++;
+		object = next;
+	}
+
+	/*
+	 * Takes the destruction list only now, so that an object the write-back
+	 * above retired and whose last reference it put is destroyed by this call.
+	 */
+	enabled = vm_object_registry_lock();
+
+	object = object_retire_list;
+	object_retire_list = NULL;
+
+	vm_object_registry_unlock(enabled);
+
+	/* Destroys each retired object; the mark stays, since it is only read under the clock. */
+	while (object != NULL) {
+		next = object->retire_next;
+		object->retire_next = NULL;
+
+		object_destroy_now(object);
+
+		handled++;
+		object = next;
+	}
+
+	/* Reports how many objects were handled. */
+	return handled;
+}
+
+/*
+ * Registers the wakeup that tells the reaper an object waits for it.
+ *
+ * Work queued before the registration is announced at once, so that the
+ * reaper starting late does not leave it unnoticed.
+ */
+void
+vm_object_set_retire_notify(
+	void (*notify)(void *),
+	void *argument)
+{
+	bool pending;
+	bool enabled;
+
+	/* Publishes the wakeup, and notes whether work is already queued. */
+	enabled = vm_object_registry_lock();
+
+	object_retire_notify = notify;
+	object_retire_notify_argument = argument;
+	pending = object_retire_list != NULL || object_sync_list != NULL;
+
+	vm_object_registry_unlock(enabled);
+
+	/* Announces the queued work outside the registry lock. */
+	if (pending && notify != NULL)
+		notify(argument);
+}
+
+/* Wakes the reaper through the registered notification, if there is one. */
+static void
+object_retire_wake(void)
+{
+	void (*notify)(void *);
+	void *argument;
+	bool enabled;
+
+	/* Reads the registered wakeup under the lock that protects it. */
+	enabled = vm_object_registry_lock();
+
+	notify = object_retire_notify;
+	argument = object_retire_notify_argument;
+
+	vm_object_registry_unlock(enabled);
+
+	/* Calls it outside the registry lock; it never sleeps. */
+	if (notify != NULL)
+		notify(argument);
+}
+
+/* Frees an object, its pages, its files, and its commitment, now. */
+static void
+object_destroy_now(
 	struct vm_object *object)
 {
 	struct vm_object_page *page;
@@ -1339,6 +1717,7 @@ object_reference_locked(
 			HAL_FATAL("VM cache operation counter overflow");
 	} else {
 		object->flags &= ~VM_OBJECT_RETAINED_WRITEBACK;
+		object->flags &= ~VM_OBJECT_RELEASE_ON_IDLE;
 		object->mapping_count++;
 		if (object->mapping_count == 0)
 			HAL_FATAL("VM object mapping counter overflow");
@@ -1351,4 +1730,90 @@ object_reference_locked(
 
 	/* Reports the reference published with its registry ownership. */
 	return 0;
+}
+
+/*
+ * Decides the fate of a marked object whose last operation has ended.
+ *
+ * The caller holds the registry lock but no object lock, holds a reference
+ * apart from the registry's, and has seen the object with no operation in
+ * flight: either it just ended the last one, or the reaper looks again after
+ * a write-back.  The checks run in this order for these reasons.  An object
+ * that is already queued is not queued twice; the reaper looks at it again
+ * when it leaves the queue.  An object whose write-back already failed or was
+ * refused is not queued again, or a broken device would keep the reaper busy
+ * with it; the background passes, fsync, sync, unmount and the next mapping
+ * deal with it.  A clean object leaves the registry and is destroyed by the
+ * reaper.  An object with something to write back is queued for the reaper.
+ * An object that is only busy is left alone, because a write-back of nothing
+ * would record EBUSY as a failure that nothing could ever clear.  Returns
+ * VM_OBJECT_END_UNLINKED when the object left the registry,
+ * VM_OBJECT_END_QUEUED when it joined the reaper's queue, and 0 otherwise.
+ */
+static unsigned
+object_release_idle_locked(
+	struct vm_object *object)
+{
+	unsigned long irq;
+	unsigned flags;
+	int pending;
+	int destroyable;
+	int removed;
+
+	/* An object without the mark has nothing to retire. */
+	if ((object->flags & VM_OBJECT_RELEASE_ON_IDLE) == 0)
+		return 0;
+
+	/* A marked object is registered, unmapped, idle, and held by no cache. */
+	flags = object->flags;
+	flags &= VM_OBJECT_REGISTERED | VM_OBJECT_CACHE_REFERENCE |
+	    VM_OBJECT_DETACHING | VM_OBJECT_ANONYMOUS;
+	if (flags != VM_OBJECT_REGISTERED)
+		HAL_FATAL("released VM object lost its registry state");
+	if (object->mapping_count != 0)
+		HAL_FATAL("released VM object lost its registry state");
+	if (object->active_operations != 0)
+		HAL_FATAL("released VM object lost its registry state");
+
+	/* An object that is already queued is looked at again when it leaves. */
+	if ((object->flags & VM_OBJECT_SYNC_QUEUED) != 0)
+		return 0;
+
+	/* A write-back that already failed is not started again from here. */
+	if ((object->flags & VM_OBJECT_RETAINED_WRITEBACK) != 0)
+		return 0;
+
+	/* A clean object leaves the registry; the reaper destroys it. */
+	destroyable = vm_object_can_destroy(object);
+	if (destroyable) {
+		removed = vm_object_unlink_locked(object);
+		if (!removed)
+			HAL_FATAL("released VM object left the registry unexpectedly");
+
+		object->flags |= VM_OBJECT_DESTROY_DEFERRED;
+
+		return VM_OBJECT_END_UNLINKED;
+	}
+
+	/* Finds out whether anything but a busy page keeps the object from being clean. */
+	irq = spin_lock_irqsave(&object->lock);
+
+	pending = object->writeback_error != 0 ||
+	    object->write_file != NULL ||
+	    vm_object_has_dirty_pages_locked(object);
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* A busy page alone is left for the next operation's end. */
+	if (!pending)
+		return 0;
+
+	/* Queues the object for the reaper, which holds a reference of its own. */
+	object->flags |= VM_OBJECT_SYNC_QUEUED;
+	refcount_get(&object->refs);
+	object->retire_next = object_sync_list;
+	object_sync_list = object;
+
+	/* Reports the queue entry the reaper has to be told about. */
+	return VM_OBJECT_END_QUEUED;
 }
