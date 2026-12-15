@@ -227,7 +227,9 @@ or
 .B PT_STEP
 is out of range; or the processor refuses the registers to be set; or a
 .B PT_IO
-length is 0 or above 1 MiB, or its operation is unknown; or
+length is 0 or above 1 MiB, or its operation is unknown; or a point of
+.B PT_SET_DEBUG_POINTS
+lies outside the address range of user processes, or has a length of 0; or
 .I request
 is unknown.
 .TP
