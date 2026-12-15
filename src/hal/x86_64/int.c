@@ -13,6 +13,7 @@
 #include <uapi/errno.h>
 #include "int.h"
 #include "int-class.h"
+#include "nmi.h"
 #include "task.h"
 #include "irq.h"
 #include "asm.h"
@@ -170,9 +171,15 @@ int_handler(
 	vector = (int)frame->vector;
 	class = amd64_int_classify(vector, frame->cs);
 
-	/* A terminal stop NMI parks silently without entering user fault handling. */
-	if (class == AMD64_INT_CLASS_NMI && amd64_smp_stop_requested())
-		hal_cpu_park();
+	/*
+	 * An NMI has its own path whichever ring it hit.  It is not an
+	 * exception of the interrupted program: no signal, no user frame, no
+	 * user-return work, and the frame goes back by IRET as it came.
+	 */
+	if (class == AMD64_INT_CLASS_NMI) {
+		amd64_nmi_handle(frame);
+		return;
+	}
 	user_interrupt = amd64_int_returns_to_user(class, frame->cs);
 
 	/*
@@ -223,11 +230,23 @@ int_handler(
 		/* Completes delivery before withdrawing the user frame. */
 		kernel_user_return_handler();
 		amd64_task_leave_user_frame();
-	} else if (class == AMD64_INT_CLASS_FAULT || class == AMD64_INT_CLASS_NMI) {
+	} else if (class == AMD64_INT_CLASS_FAULT) {
 		handle_fault(frame);
 	} else {
 		HAL_FATAL("undefined amd64 interrupt");
 	}
+
+	/*
+	 * Prints an NMI this CPU noted since its last report.  The NMI path
+	 * only notes, because it cannot print; an ordinary interrupt, which
+	 * runs with interrupts off here, reports it.
+	 */
+	if (class == AMD64_INT_CLASS_IRQ ||
+	    class == AMD64_INT_CLASS_MSI ||
+	    class == AMD64_INT_CLASS_NOTIFY ||
+	    class == AMD64_INT_CLASS_TLB ||
+	    class == AMD64_INT_CLASS_ERROR)
+		amd64_nmi_report();
 
 	/* Delivers pending user work before the asynchronous return. */
 	if (user_interrupt) {
@@ -282,8 +301,15 @@ handle_fault(
 	int cause;
 	int handled;
 
-	/* Decodes the architectural vector and page-fault address. */
+	/*
+	 * Refuses the NMI, which has its own path and must never be given to
+	 * a process or to the kernel's fault callbacks.
+	 */
 	vector = (int)frame->vector;
+	if (vector == AMD64_INT_VECTOR_NMI)
+		HAL_FATAL("amd64 NMI reached the fault path");
+
+	/* Decodes the page-fault address. */
 	if (vector == INT_PAGEFAULT)
 		address = asm_get_cr2();
 	else
