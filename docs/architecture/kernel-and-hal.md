@@ -40,6 +40,16 @@ Physical pages are not allocated up front. A stack page is allocated when it is 
 
 The commit limit (about the physical memory free at boot, less 256 KiB, plus the swap) is the promise that every committed page has a place in memory or in swap, so a fault inside committed memory waits for reclaim rather than failing. zedBSD assumes the swap is large enough for this; a shortage of commit is a swap-sizing matter, described in [Sizing swap](../howto/boot-and-storage.md#sizing-swap).
 
+#### The C library's heap and `RLIMIT_DATA`
+The heap of the C library ([heap.c](../../src/libc/heap.c)) has three sources of memory, and every byte it takes is committed when it is taken, so a request the system cannot back fails at `malloc` with `ENOMEM` and never later at a fault:
+- the memory at the break, for blocks below a threshold (a quarter of a mebibyte on 64-bit systems, an eighth on 32-bit ones), which a free end of is given back when it is large;
+- mappings for small blocks, taken when the break cannot grow (its upper limit, `RLIMIT_DATA`, or another user of `sbrk`) and returned when empty, except one that is kept; and
+- one mapping for each block at or above the threshold, returned whole by `free`, shrunk by `realloc` and grown in place by it when the pages after it are free.
+
+The heap keeps its mappings in a table ordered by address, so a pointer it did not give is refused before any memory is read through it. A growing `realloc` of the last block extends the break, and one before a free block moves down into it, so doubling a buffer does not leave a hole of the old size behind.
+
+`RLIMIT_DATA` bounds the private memory a process has committed (the break, anonymous private mappings, writable private file mappings, thread stacks), not the break alone, so it limits the heap whichever source supplies it. The initial thread's stack and shared mappings are not counted; a mapping with no access is counted when `mprotect` gives it access.
+
 ---
 
 ## 2. The Two-Tier OS Architecture: POSIX and libkeiland (The OPENSTEP Analogy)

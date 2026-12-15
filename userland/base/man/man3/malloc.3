@@ -61,6 +61,10 @@ If
 .I size
 is 0 the block is freed and a null pointer is returned.
 A block that is shrunk is split, and one that is followed by free space grows in place.
+A block at the end of the heap grows by growing the heap, and one that has free space before it moves down into it, so that growing a buffer again and again does not leave a hole behind.
+A block with a mapping of its own (see
+.BR NOTES )
+grows in place when the pages after it are free, and gives back the pages after it when it shrinks.
 If the allocation fails, the old block is not changed.
 A pointer that is not a block in use gives a null pointer.
 .PP
@@ -181,9 +185,33 @@ are OpenBSD extensions.
 .SH NOTES
 All functions share one heap, which a single lock serializes.
 .PP
+The heap takes memory in three ways.
+Small blocks come from the memory at the break.
+When the break cannot grow, because it is at its upper limit, because of
+.BR RLIMIT_DATA ,
+or because another user moved it, small blocks come from mappings of the heap's own, which are given back when they are empty (one empty mapping is kept).
+A block of a quarter of a mebibyte or more (an eighth on 32-bit systems) has a mapping of its own, which
+.B free
+gives back whole.
+A large free block at the end of the break is also given back, down to what is kept.
+Blocks in the middle of the break are not given back.
+.PP
+All the memory the heap takes is committed when it is taken, as it is for
+.BR mmap (2).
+A request that the system cannot back fails with a null pointer and
+.BR ENOMEM ,
+and the memory the heap holds is not changed.
+.BR RLIMIT_DATA
+bounds the heap together with the other private memory of the process, as
+.BR getrlimit (2)
+describes.
+.PP
 .B recallocarray
 does not clear the old memory when a block is shrunk.
 .SH SEE ALSO
 .BR strdup (3),
 .BR alloca (3),
-.BR memset (3)
+.BR memset (3),
+.BR brk (2),
+.BR mmap (2),
+.BR getrlimit (2)
