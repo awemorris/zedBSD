@@ -95,12 +95,13 @@ wait=0" "$out"
 # T6: many background jobs end and no zombie is left after a foreground
 # command.
 out=$(run 60 'n=0; while [ $n -lt 100 ]; do : & n=$((n+1)); done
-sleep 1; '"$zombies")
+{ sleep 1; '"$zombies"'; }')
 check "T6 no zombie after a foreground command" "0" "$out"
 
-# T7: ... nor after a command substitution.
+# T7: ... nor after a command substitution (one command, so that the shell's
+# own collecting between commands does not hide the case).
 out=$(run 60 'n=0; while [ $n -lt 100 ]; do : & n=$((n+1)); done
-x=$(sleep 1); '"$zombies")
+{ x=$(sleep 1; :); '"$zombies"'; }')
 check "T7 no zombie after a command substitution" "0" "$out"
 
 # T8: wait without operands, $!, and jobs keep their meaning.
