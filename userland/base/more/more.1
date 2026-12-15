@@ -1,35 +1,225 @@
 .TH MORE 1
 .SH NAME
-more \- display files a screen at a time
+more \- display files on a page-by-page basis
 .SH SYNOPSIS
-\fBmore\fR [\fB+\fR\fIline\fR] [\fIfile\fR...]
+.B more
+[\fB\-ceisu\fR] [\fB\-n\fR \fInumber\fR] [\fB\-p\fR \fIcommand\fR] [\fB\-t\fR \fItagstring\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Display each \fIfile\fR, or standard input, on the terminal a screen at a time. If standard output is not a terminal, the files are copied unchanged. With no operands and a terminal as standard input, the command fails with \fBmissing file operand\fR. A file of \fB\-\fR is standard input; text read from a pipe is held up to 256 KiB.
+.B more
+shows each
+.I file
+on the terminal one screen at a time.
+A file of
+.B \-
+is the standard input, and so is the input when no
+.I file
+is given; with no file and a terminal as standard input the command fails with
+.BR "missing file operand" .
+If standard output is not a terminal the files are copied unchanged, and only
+.B \-s
+has an effect.
 .PP
-Keys: \fBspace\fR forward a screen, \fBb\fR back a screen, \fBj\fR and \fBReturn\fR forward a line, \fBk\fR back a line, \fBg\fR the top, \fBG\fR the bottom, \fBh\fR and \fBl\fR scroll sideways by 8 columns, \fB/\fR search for text, \fBq\fR quit.
+Commands are read from the standard error when it is a terminal that can be read, and from the controlling terminal otherwise.
+The screen is the size of the terminal, or the size
+.BR \-n ,
+.B LINES
+and
+.B COLUMNS
+give.
+A line longer than the screen is folded onto further rows, and
+.B more
+scrolls by those rows.
+A character struck over another with a backspace is shown bold, or underlined when the first is an underscore (unless
+.B \-u
+is given), a tab goes to the next stop of eight columns, and other control characters are shown as
+.BR ^X .
+A carriage return at the end of a line is dropped.
+.PP
+The file is read as far as the screen needs it, so a command that never ends can be shown from its start.
+What is read from a pipe is kept in an unlinked temporary file in
+.B TMPDIR
+(or
+.IR /tmp ),
+so a command can go back in it however much was read.
 .SH OPTIONS
 .TP
-\fB+\fR\fIline\fR
-Start at this line.
+.B \-c
+Draw each screen from the top after clearing the terminal, and never scroll.
+.TP
+.B \-e
+Exit as soon as the last line of the last file is shown, without waiting for a command.
+.TP
+.B \-i
+Ignore case in searches (this version has no search commands yet).
+.TP
+.BI \-n " number"
+Make the screen
+.I number
+rows, one of them the prompt row.
+It takes precedence over
+.BR LINES .
+.TP
+.BI \-p " command"
+Accepted; the command is not run yet.
+.TP
+.BI \-t " tagstring"
+Not supported: the command stops with
+.BR "Tags are not supported" .
+.TP
+.B \-s
+Show a run of empty lines as one.
+A line that holds only a carriage return is not empty.
+Line numbers (the
+.B g
+command) count the lines that remain.
+.TP
+.B \-u
+Show backspaces as
+.B ^H
+and a carriage return at the end of a line as
+.BR ^M ,
+and do not turn overstrikes into bold and underline.
+.TP
+.BI + number
+Start at that line of the first file.
+.TP
+.BI +/ pattern
+The same as
+.BI \-p " /pattern" .
+.PP
+The letters of the options may also follow a
+.BR + .
+The options in the
+.B MORE
+variable are read first, so those on the command line take precedence over them.
+.SH COMMANDS
+A number typed before a command is its count.
+Rows are screen rows.
+.TP
+.BR f ", " ^F
+Forward a screen, or count rows; a count of more than a screen writes only the last screen.
+.TP
+.BR b ", " ^B
+Back a screen, or count rows.
+.TP
+.B space
+Forward a screen, or count rows, writing every row passed over.
+.TP
+.BR j ", " Return
+Forward a row, or count rows.
+.TP
+.B k
+Back a row, or count rows.
+.TP
+.BR d ", " ^D
+Forward half a screen.
+A count sets how many rows, and stays for the next
+.B d
+and
+.BR u .
+.TP
+.BR u ", " ^U
+Back half a screen, as
+.B d
+does.
+.TP
+.B s
+Skip count rows (one) past the screen.
+.TP
+.B g
+Go to line count (the first) of the file.
+.TP
+.B G
+Go to line count; the last screen when there is no count.
+.TP
+.BR r ", " ^L
+Draw the screen again.
+.TP
+.B R
+Read the file again, then draw the screen again.
+A file that was read from a pipe cannot be read again.
+.TP
+.BR q ", " :q ", " ZZ
+Quit.
+.PP
+A forward command near the end shows the last full screen, and a key that is no command rings the bell.
+.PP
+A screen shorter than the terminal (with
+.B \-n
+or
+.BR LINES )
+is written again for each move, because the terminal cannot scroll it.
+A screen as tall as the terminal is scrolled, so the rows pass into the terminal's own history.
+.SH PROMPT
+The last row of the screen shows the name of the file and how far through it the screen is:
+.RS
+.EX
+name \-\-More\-\-(42%)
+.EE
+.RE
+and for the standard input only
+.BR "(standard input) \-\-More\-\-" .
+At the end of a file it shows
+.B (END)
+and, when another file follows,
+.BR "Next: name" .
+.SH END OF A FILE
+At the end of a file a command that goes on (\fBf\fR, \fB^F\fR, \fBspace\fR, \fBj\fR, \fBReturn\fR, \fBd\fR, \fB^D\fR, \fBs\fR) shows the next file.
+At the end of the last file any command ends
+.BR more .
+Other commands are run when another file follows.
+.PP
+.B more
+waits at the end of the last file.
+Set
+.B MORE=\-e
+(or give
+.BR \-e )
+to have it end as soon as the last line is shown.
 .SH ENVIRONMENT
 .TP
+.B MORE
+Options, divided by spaces and tabs, each starting with a minus.
+.TP
 .B LINES
-If set to a positive decimal number, it is the number of lines of the screen, and it takes precedence over the size the terminal reports. Any other value is ignored.
+If set to a positive decimal number, it is the number of rows of the screen, and it takes precedence over the size the terminal reports, but not over
+.BR \-n .
+Any other value is ignored.
 .TP
 .B COLUMNS
-If set to a positive decimal number, it is the number of columns of the screen, and it takes precedence over the size the terminal reports. Any other value is ignored.
+If set to a positive decimal number, it is the number of columns of the screen, and it takes precedence over the size the terminal reports.
+Any other value is ignored.
+.TP
+.B TMPDIR
+The directory for the temporary file that holds what is read from a pipe.
+.TP
+.B EDITOR
+Not used by the commands of this version.
+.SH SIGNALS
+A change of the terminal's size (SIGWINCH) and a continue after a stop (SIGCONT) draw the screen again.
+A stop (SIGTSTP) puts the terminal back as it was before the command stops, and takes it again when the command goes on.
+SIGINT, SIGTERM and SIGHUP end the command with the terminal put back, and the status is 128 plus the signal number.
 .SH EXIT STATUS
 .TP
 0
 Success.
 .TP
 1
-A file could not be read, or no file was given.
+A file could not be read, an option was wrong, or no commands could be read from a terminal.
+.TP
+>1
+A signal ended the command.
 .SH EXAMPLES
 Read a long listing:
 .RS
 .EX
 ls \-l /bin | more
+.EE
+.RE
+Clear the screen between pages and do not wait at the end:
+.RS
+.EX
+MORE='\-c \-e' more /etc/passwd
 .EE
 .RE
 .SH SEE ALSO
