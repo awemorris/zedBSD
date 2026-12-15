@@ -199,6 +199,17 @@ struct kern_text_ops {
 	 * none of the board's own locks; it may sleep.
 	 */
 	int (*restart)(const struct kern_boot_framebuffer *surface);
+
+	/*
+	 * Writes one character of a panic report, optional.  Called with
+	 * interrupts disabled on the panicking CPU while the other CPUs may
+	 * be stopped holding any lock: it tries the backend's lock for a
+	 * bounded time (as reveal_fatal does), writes without it when it
+	 * cannot take it, and from then on writes without trying.  It wakes
+	 * no observer, allocates nothing and does not sleep.  A backend
+	 * without it shows nothing of the report on its screen.
+	 */
+	void (*putc_fatal)(int character);
 };
 
 /*
@@ -233,6 +244,14 @@ void kern_text_resume(void);
  */
 void kern_text_reveal(void);
 void kern_text_reveal_fatal(void);
+
+/*
+ * Writes one character of a panic report through the backend's
+ * putc_fatal, and does nothing when the backend has none or no backend
+ * is registered.  Never calls the display observers.  For the panic
+ * path only.
+ */
+void kern_text_putc_fatal(int character);
 void kern_text_kernel_putc(int character);
 void kern_text_progress(void);
 void kern_text_progress_end(void);
