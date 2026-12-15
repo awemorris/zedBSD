@@ -273,6 +273,25 @@ test_find(void)
 	/* A count of one reads only the first entry. */
 	test_expect(drv_usb_serial_id_find(drv_pl2303_ids, 1U, 0x067bU, 0x2304U) == NULL, "count limits the search");
 
+	/* An entry that does not ask for both numbers is never returned. */
+	{
+		struct drv_usb_id local[3];
+
+		memset(local, 0, sizeof(local));
+		local[0].match_flags = DRV_USB_ID_VENDOR;
+		local[0].vendor = 0x1234U;
+		local[0].product = 0x5678U;
+		local[1].match_flags = DRV_USB_ID_PRODUCT;
+		local[1].vendor = 0x1234U;
+		local[1].product = 0x5678U;
+		local[2].match_flags = 0U;
+		local[2].vendor = 0x1234U;
+		local[2].product = 0x5678U;
+		test_expect(drv_usb_serial_id_find(local, 3U, 0x1234U, 0x5678U) == NULL, "entry without both flags is skipped");
+		local[2].match_flags = DRV_USB_ID_VENDOR | DRV_USB_ID_PRODUCT | DRV_USB_ID_IF_CLASS;
+		test_expect(drv_usb_serial_id_find(local, 3U, 0x1234U, 0x5678U) == &local[2], "extra flags still match on both numbers");
+	}
+
 	/* A missing table and an empty table. */
 	test_expect(drv_usb_serial_id_find(NULL, 5U, 0x067bU, 0x2303U) == NULL, "NULL table gives NULL");
 	test_expect(drv_usb_serial_id_find(drv_pl2303_ids, 0U, 0x067bU, 0x2303U) == NULL, "count 0 gives NULL");
