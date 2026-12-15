@@ -459,6 +459,8 @@ putc_locked(
 	int character)
 {
 	unsigned index;
+	unsigned row;
+	unsigned column;
 
 	/*
 	 * The mirror runs before the readiness test: a host reading the serial
@@ -498,10 +500,18 @@ putc_locked(
 		text_cursor_column = (text_cursor_column + 8U) & ~7U;
 	} else {
 		/* Stores and paints one ordinary character. */
-		index = text_cursor_row * text_columns + text_cursor_column;
+		row = text_cursor_row;
+		column = text_cursor_column;
+
+		/* Keeps the cell inside the array: a fatal stop writes here without the lock, beside a writer that may move the cursor. */
+		if (row >= text_rows)
+			row = text_rows - 1U;
+		if (column >= text_columns)
+			column = text_columns - 1U;
+		index = row * text_columns + column;
 		text_cells[index] = (uint16_t)((text_cells[index] & 0xff00U) |
 		    (uint16_t)(character & 0xff));
-		draw_cell_locked(text_cursor_row, text_cursor_column, 0);
+		draw_cell_locked(row, column, 0);
 		text_cursor_column++;
 	}
 
@@ -998,6 +1008,54 @@ drv_pcat_text_reveal(
 }
 
 /*
+ * Takes text_lock for a fatal stop, for a bounded time only.
+ *
+ * *locked is 1 when the lock was taken (the caller gives it back) and 0
+ * when it was not: this CPU already holds it (it stopped inside a console
+ * write, the characters then go without it and the lockless flag stays
+ * clear), or another CPU held it for TEXT_FATAL_LOCK_SPINS tries, or that
+ * was found before.  The last case sets text_fatal_lockless, so no later
+ * call waits again.  spin_trylock() traps on recursion, so the owner is
+ * checked first, with an acquire load of owner_valid before owner_cpu as
+ * spin_trylock() does.  Interrupts are already disabled.
+ */
+static void
+fatal_lock_try(
+	int *locked)
+{
+	unsigned spins;
+	unsigned cpu;
+	unsigned held;
+	unsigned owner_valid;
+
+	/* A lock found stuck before is not tried again. */
+	*locked = 0;
+	if (text_fatal_lockless)
+		return;
+
+	/* Tries for a bounded time. */
+	cpu = kern_cpu_current();
+	for (spins = 0; spins < TEXT_FATAL_LOCK_SPINS; spins++) {
+		/* This CPU stopped inside a console write: going without the lock is all that is left. */
+		held = atomic_load_acquire(&text_lock.held);
+		if (held != 0) {
+			owner_valid = atomic_raw_load_acquire(&text_lock.owner_valid);
+			if (owner_valid && text_lock.owner_cpu == cpu)
+				return;
+		}
+
+		/* Takes the lock when it is free. */
+		if (spin_trylock(&text_lock)) {
+			*locked = 1;
+			return;
+		}
+	}
+
+	/* Another CPU keeps the lock: this and every later character goes without it. */
+	text_fatal_lockless = 1;
+}
+
+/*
  * Shows the console for a fatal stop.
  *
  * A graphics mode suspended the text (text_ready 0) and draws over the same
@@ -1013,27 +1071,12 @@ drv_pcat_text_reveal_fatal(
 	void)
 {
 	volatile uint32_t *pixels;
-	unsigned spins;
-	unsigned cpu;
-	unsigned held;
 	size_t count;
 	size_t index;
 	int locked;
 
 	/* Takes text_lock unless this CPU holds it already or another holds it too long. */
-	cpu = kern_cpu_current();
-	locked = 0;
-	for (spins = 0; spins < TEXT_FATAL_LOCK_SPINS; spins++) {
-		/* This CPU stopped inside a console write: drawing without the lock is all that is left. */
-		held = atomic_load_acquire(&text_lock.held);
-		if (held != 0 && text_lock.owner_valid && text_lock.owner_cpu == cpu)
-			break;
-
-		/* Takes the lock when it is free. */
-		locked = spin_trylock(&text_lock);
-		if (locked)
-			break;
-	}
+	fatal_lock_try(&locked);
 
 	/* The splash goes, and the console is shown from now on. */
 	text_hidden = 0;
@@ -1090,35 +1133,15 @@ static void
 text_putc_fatal(
 	int character)
 {
-	unsigned spins;
-	unsigned cpu;
-	unsigned held;
 	int locked;
 
 	/* Takes text_lock unless this CPU holds it already, another holds it too long, or that was found before. */
-	cpu = kern_cpu_current();
-	locked = 0;
-	for (spins = 0; spins < TEXT_FATAL_LOCK_SPINS && !text_fatal_lockless; spins++) {
-		/* This CPU stopped inside a console write: writing without the lock is all that is left. */
-		held = atomic_load_acquire(&text_lock.held);
-		if (held != 0 && text_lock.owner_valid && text_lock.owner_cpu == cpu)
-			break;
-
-		/* Takes the lock when it is free. */
-		locked = spin_trylock(&text_lock);
-		if (locked)
-			break;
-	}
-
-	/* The lock stayed taken: this and every later character goes without it. */
-	if (!locked && spins >= TEXT_FATAL_LOCK_SPINS)
-		text_fatal_lockless = 1;
+	fatal_lock_try(&locked);
 
 	putc_locked(character);
 
-	/* A finished line is pushed out of the write-combining buffers. */
-	if (character == '\n')
-		kern_io_write_barrier();
+	/* Every character is pushed out of the write-combining buffers, as nothing else flushes them here. */
+	kern_io_write_barrier();
 
 	/* Gives the lock back when it was taken. */
 	if (locked)
