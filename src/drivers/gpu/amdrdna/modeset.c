@@ -872,6 +872,10 @@ amdrdna_mode_set(
 	if (pipe.dp && !display->link.good)
 		display->output_dark = true;
 
+	/* A TMDS output whose stream could not be readied or whose routine failed is not counted lit (the hot-plug lights it again). */
+	if (!pipe.dp && error != 0)
+		display->output_dark = true;
+
 	/* Reports a routine that failed, or a picture that stopped. */
 	if (error != 0) {
 		amdrdna_mark("mode set fail: %ux%u, a routine failed (%d)", timing->width, timing->height, error);
@@ -1021,6 +1025,8 @@ amdrdna_mode_output(
 	/* On: the stream and the transmitter, two frames for the monitor to lock, then the picture. */
 	error = modeset_output(device, &pipe, MODESET_TRANSMITTER_ON, pixel_10khz);
 	(void)modeset_frames(device, &pipe, 2U);
+	if (pipe.mode == MODESET_MODE_HDMI)
+		amdrdna_hdmi_note(device, pipe.sink, device->gop.output_front, pixel_10khz * 10U);
 	modeset_blank(device, &pipe, false);
 	if (error != 0)
 		return error;
@@ -1736,6 +1742,8 @@ modeset_switch(
 	if (error == 0)
 		error = step;
 	(void)modeset_frames(device, pipe, 2U);
+	if (pipe->mode == MODESET_MODE_HDMI)
+		amdrdna_hdmi_note(device, pipe->sink, device->gop.output_front, pixel_10khz * 10U);
 	modeset_blank(device, pipe, false);
 	modeset_note(device, pipe, "shown");
 
@@ -2338,8 +2346,10 @@ modeset_routine(
 
 /*
  * Turns the output off (the transmitter) or on (the encoder's stream set
- * up for the pixel clock, then the transmitter) by the video BIOS's
- * routines.  Returns 0 or the routine's error.
+ * up for the pixel clock, the scrambling the clock needs told to the
+ * encoder and the sink, then the transmitter) by the video BIOS's
+ * routines.  Returns 0 or the routine's error (a stream that could not be
+ * readied does not turn the transmitter on).
  *
  * Procedure referenced: Linux v6.19
  * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_link_encoder.c
@@ -2373,6 +2383,12 @@ modeset_output(
 			encoder.bits_per_colour = MODESET_EIGHT_BITS;
 		amdrdna_command_encoder(words, &encoder);
 		error = modeset_routine(device, MODESET_ENCODER_ROUTINE, words, "encoder setup");
+		if (error != 0)
+			return error;
+
+		/* The scrambling the clock needs, told to the encoder and the sink before the transmitter comes on. */
+		error = amdrdna_hdmi_ready(device, pipe->sink, device->gop.output_front, pixel_10khz * 10U,
+		    pipe->mode == MODESET_MODE_HDMI);
 		if (error != 0)
 			return error;
 	}

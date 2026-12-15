@@ -756,3 +756,94 @@ amdrdna_phy_pixel_source_word(
 	/* Succeeded: the word to write. */
 	return word;
 }
+
+/*
+ * HDMI 2.0: a TMDS character rate over 340 MHz is sent with the data
+ * scrambled and the clock line at a quarter of the character rate, and
+ * the sink is told so by its SCDC's TMDS_Config (bit 0 scrambling on,
+ * bit 1 clock ratio 1/40); the encoder's HDMI_CONTROL has the matching
+ * two bits (bit 1 data scramble, bit 2 clock channel rate).
+ *
+ * Values referenced: Linux v7.2 include/drm/display/drm_scdc.h
+ * (SCDC_SCRAMBLING_ENABLE, SCDC_TMDS_BIT_CLOCK_RATIO_BY_40),
+ * drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_2_0_0_sh_mask.h
+ * (DIG0_HDMI_CONTROL__HDMI_DATA_SCRAMBLE_EN_MASK,
+ * DIG0_HDMI_CONTROL__HDMI_CLOCK_CHANNEL_RATE_MASK) and
+ * drivers/gpu/drm/amd/display/dc/resource/dcn20/dcn20_resource.c
+ * (max_hdmi_pixel_clock 600000).
+ * Procedure referenced: Linux v7.2
+ * drivers/gpu/drm/amd/display/dc/link/protocols/link_ddc.c
+ * (write_scdc_data) and
+ * drivers/gpu/drm/amd/display/dc/dio/dcn10/dcn10_stream_encoder.c
+ * (enc1_stream_encoder_hdmi_set_stream_attribute).
+ *
+ * The limit of 340 MHz is where a clock needs scrambling: the register and
+ * the SCDC are both judged by "over 340 MHz" (the reference splits them
+ * at "340 MHz or more" and "over 340 MHz").
+ */
+#define FORMAT_HDMI_SCRAMBLE_OVER_KHZ	340000U
+#define FORMAT_HDMI_6G_KHZ		600000U
+#define FORMAT_HDMI_CONTROL_SCRAMBLE	0x00000002U
+#define FORMAT_HDMI_CONTROL_CLOCK_RATE	0x00000004U
+#define FORMAT_SCDC_SCRAMBLE_CONFIG	0x03U
+
+/* Works out what an HDMI stream at pixel_khz needs; false when it needs scrambling and the sink has no SCDC. */
+bool
+amdrdna_hdmi_plan(
+	uint32_t pixel_khz,
+	bool scdc,
+	struct amdrdna_hdmi_plan *plan)
+{
+	/* A clock over 340 MHz is scrambled; the SCDC is written whenever the sink has one. */
+	plan->scramble = pixel_khz > FORMAT_HDMI_SCRAMBLE_OVER_KHZ;
+	plan->write_scdc = scdc;
+	plan->tmds_config = plan->scramble ? FORMAT_SCDC_SCRAMBLE_CONFIG : 0U;
+
+	/* Scrambling needs the sink's SCDC to turn it on. */
+	if (plan->scramble && !scdc) {
+		plan->scramble = false;
+		plan->write_scdc = false;
+		plan->tmds_config = 0U;
+		return false;
+	}
+
+	/* Succeeded: the plan. */
+	return true;
+}
+
+/* Gives the HDMI_CONTROL word with the scramble and clock-rate bits both set or both cleared. */
+uint32_t
+amdrdna_hdmi_control_word(
+	uint32_t word,
+	bool scramble)
+{
+	/* Both bits cleared, then both set when scrambling. */
+	word &= ~(FORMAT_HDMI_CONTROL_SCRAMBLE | FORMAT_HDMI_CONTROL_CLOCK_RATE);
+	if (scramble)
+		word |= FORMAT_HDMI_CONTROL_SCRAMBLE | FORMAT_HDMI_CONTROL_CLOCK_RATE;
+
+	/* Succeeded: the word to write. */
+	return word;
+}
+
+/* Gives the highest TMDS clock an HDMI output carries for the board's encoder and the sink's EDID. */
+uint32_t
+amdrdna_hdmi_limit_khz(
+	bool board_6g,
+	bool scdc,
+	uint32_t max_tmds_khz)
+{
+	uint32_t limit;
+
+	/* 600 MHz needs the board's encoder, the sink's SCDC and a sink that says it takes more than 340 MHz. */
+	limit = FORMAT_HDMI_SCRAMBLE_OVER_KHZ;
+	if (board_6g && scdc && max_tmds_khz > FORMAT_HDMI_SCRAMBLE_OVER_KHZ)
+		limit = FORMAT_HDMI_6G_KHZ;
+
+	/* The sink's own highest clock bounds it. */
+	if (max_tmds_khz != 0U && max_tmds_khz < limit)
+		limit = max_tmds_khz;
+
+	/* Succeeded: the limit. */
+	return limit;
+}

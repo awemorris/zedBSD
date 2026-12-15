@@ -1886,6 +1886,33 @@ int
 amdrdna_a10_sink(
 	struct amdrdna_device *device);
 
+/*
+ * Readies a TMDS stream at pixel_khz after the encoder's routine and
+ * before the transmitter comes on: the front end's HDMI_CONTROL scramble
+ * bits (both cleared for DVI, hdmi false), then for HDMI the sink's SCDC
+ * (when the sink has one; a failed write is tried once more).  Returns 0,
+ * EINVAL when the sink cannot take the clock, or the I2C error of an SCDC
+ * write a clock over 340 MHz needs.
+ */
+int
+amdrdna_hdmi_ready(
+	struct amdrdna_device *device,
+	const struct amdrdna_sink *sink,
+	unsigned front,
+	uint32_t pixel_khz,
+	bool hdmi);
+
+/*
+ * After the transmitter came on: reads the sink's SCDC back and marks a
+ * line with the front end's HDMI_CONTROL (only when the sink has SCDC).
+ */
+void
+amdrdna_hdmi_note(
+	struct amdrdna_device *device,
+	const struct amdrdna_sink *sink,
+	unsigned front,
+	uint32_t pixel_khz);
+
 const struct amdrdna_sink *
 amdrdna_sink_ready(
 	const struct amdrdna_device *device);
