@@ -583,15 +583,17 @@ endef
 # One data file: (1) package, (2) destination, (3) source from the top of
 # the tree or absolute.  It is copied into the build when its source
 # changes, readable by everyone as install makes it (a fetched source
-# keeps the fetcher's private mode), and the root takes it from there.
+# keeps the fetcher's private mode), and the root takes it from there.  The
+# copy is made under a name of its own and moved into place, so that two
+# packages that name the same destination (at and batch, /etc/at.deny) may
+# make it at the same time.
 #
 define STANDALONE_DATA_RULE
 STANDALONE_DATA_OUTPUTS_$(1) += $$(STANDALONE_BUILD_DIR)$(2)
 $$(STANDALONE_BUILD_DIR)$(2): $(if $(filter /%,$(3)),$(3),$$(REPO_ROOT)/$(3))
 	$$(call standalone_log,DATA,$(2))
 	$$(Q)mkdir -p "$$(@D)"
-	$$(Q)cp -f $$< $$@
-	$$(Q)chmod 0644 $$@
+	$$(Q)cp -f $$< $$@.$$$$$$$$.tmp && chmod 0644 $$@.$$$$$$$$.tmp && mv -f $$@.$$$$$$$$.tmp $$@ || { rm -f $$@.$$$$$$$$.tmp; exit 1; }
 
 endef
 
