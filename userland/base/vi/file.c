@@ -17,11 +17,13 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /*
@@ -32,6 +34,45 @@
 
 /* The size of the blocks the buffer is written out in. */
 #define FILE_WRITE_BLOCK 65536U
+
+/* The first line of a recovery file, which tells it from any other file. */
+#define FILE_RECOVER_MAGIC "ZVIREC1"
+
+/* The most recovery files one listing holds, and the bytes of a header that are read. */
+#define FILE_RECOVERY_LIMIT 64U
+#define FILE_HEADER_LIMIT 2048U
+
+/* The longest path a listing of recovery files keeps. */
+#define FILE_RECOVERY_PATH 1024U
+
+/*
+ * One recovery file found in a directory: where it is, the file it was
+ * made for, when it was written, and where its lines start (after the
+ * header of the newer form; the older form has no header).
+ */
+struct recovery_entry {
+	char path[FILE_RECOVERY_PATH];
+	char original[FILE_RECOVERY_PATH];
+	time_t mtime;
+	size_t size;
+	size_t body;
+	int legacy;
+};
+
+/*
+ * The recovery files of this session, which a write of the real file
+ * removes: the one preserve (or the end of the session) made, and the one
+ * recover read.  Empty when there is none.
+ */
+static char file_preserved_path[PATH_MAX];
+static char file_recovered_path[PATH_MAX];
+
+/*
+ * The room a listing of recovery files is made in.  It is large, so it is
+ * not on the stack; it is filled by each listing and used by one caller
+ * at a time.
+ */
+static struct recovery_entry file_recovery_entries[FILE_RECOVERY_LIMIT];
 
 /*
  * The count of what a write put in the file, for the message after it.
@@ -52,6 +93,10 @@ static int resolve_target(const char *path, char **target);
 static int keeps_identity(const struct stat *existing);
 static int dangling_target(const char *path, char **target);
 static void sync_directory(const char *path, size_t directory_length);
+static void absolute_name(const char *name, char *full, size_t size);
+static size_t list_recoveries(const char *directory, struct recovery_entry *entries, size_t limit);
+static size_t scan_directory(const char *directory, int legacy, struct recovery_entry *entries, size_t count, size_t limit);
+static int parse_header(const char *header, size_t length, struct recovery_entry *entry);
 
 /*
  * Reads a file into the buffer, replacing what the buffer held.
@@ -348,9 +393,11 @@ vi_file_write(
 		}
 	}
 
-	/* The buffer now matches its file. */
-	if (is_own_file)
+	/* The buffer now matches its file, and no recovery file is needed. */
+	if (is_own_file) {
 		vi_undo_mark_saved(editor);
+		vi_file_recover_discard();
+	}
 
 	/* Tells what was written. */
 	(void)snprintf(
@@ -366,30 +413,58 @@ vi_file_write(
 }
 
 /*
- * Keeps the buffer of a session that ended with unwritten changes in
- * $HOME/.vi-recover.NAME.PID, made new with only the user able to read it,
- * and says so on the standard error.  Without HOME nothing is kept.
+ * Keeps the buffer of a session that ended with unwritten changes in a
+ * recovery file of the directory option, and says so on the standard
+ * error.  Nothing is kept when the file cannot be made.
  */
 void
 vi_file_recover(
 	struct vi_editor *editor)
 {
+	char path[PATH_MAX];
+	int error;
+
+	/* Writes the recovery file. */
+	error = vi_file_preserve(editor, path, sizeof(path));
+
+	/* Tells where the changes are, if the standard error still goes anywhere. */
+	if (error == 0)
+		(void)fprintf(stderr, "vi: unwritten changes saved in %s\n", path);
+}
+
+/*
+ * Writes the buffer to a recovery file in the directory of the directory
+ * option, named vi-recover.USER.PID.NAME after the user, the process and
+ * the file being edited, made new with only the user able to read it.
+ *
+ * The first line of the file is the magic ZVIREC1, the second the full
+ * name of the file edited and the third the time.  A second call in the
+ * same session replaces the file of the first.  The path of the file is
+ * given back.  Returns 0 or an errno value.
+ */
+int
+vi_file_preserve(
+	struct vi_editor *editor,
+	char *path,
+	size_t size)
+{
 	struct file_totals totals;
-	const char *home;
+	char full[PATH_MAX];
+	char header[PATH_MAX + 64];
 	const char *name;
 	const char *slash;
-	char path[PATH_MAX];
+	const char *directory;
 	int length;
 	int descriptor;
 	int result;
 	int error;
 
-	/* The file goes in the home directory, never in a directory others can write. */
-	home = getenv("HOME");
-	if (home == NULL || home[0] == '\0')
-		return;
+	/* The directory is the option's, or the temporary directory. */
+	directory = editor->options.directory;
+	if (directory[0] == '\0')
+		directory = "/var/tmp";
 
-	/* Names it after the file being edited and this process. */
+	/* Names it after the file being edited, the user and this process. */
 	name = "noname";
 	if (editor->file_name != NULL) {
 		name = editor->file_name;
@@ -399,18 +474,34 @@ vi_file_recover(
 	}
 
 	/* Builds the path of the recovery file; a path that does not fit keeps nothing. */
-	length = snprintf(path, sizeof(path), "%s/.vi-recover.%s.%ld", home, name, (long)getpid());
-	if (length < 0 || (size_t)length >= sizeof(path))
-		return;
+	length = snprintf(path, size, "%s/vi-recover.%lu.%ld.%s", directory, (unsigned long)getuid(), (long)getpid(), name);
+	if (length < 0 || (size_t)length >= size)
+		return ENAMETOOLONG;
+
+	/* A file of an earlier call of this session is replaced, not followed. */
+	if (file_preserved_path[0] != '\0' && strcmp(file_preserved_path, path) == 0)
+		(void)unlink(path);
 
 	/* Creates the file new, readable by the user alone. */
 	descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
 	if (descriptor < 0)
-		return;
+		return errno;
+
+	/* The header names the file the lines belong to. */
+	full[0] = '\0';
+	if (editor->file_name != NULL)
+		absolute_name(editor->file_name, full, sizeof(full));
+	length = snprintf(header, sizeof(header), "%s\n%s\n%ld\n", FILE_RECOVER_MAGIC, full, (long)time(NULL));
+	error = 0;
+	if (length < 0 || (size_t)length >= sizeof(header))
+		error = ENAMETOOLONG;
+	if (error == 0)
+		error = write_all(descriptor, header, (size_t)length);
 
 	/* Writes the lines and puts them on the disk. */
 	memset(&totals, 0, sizeof(totals));
-	error = write_lines(descriptor, &editor->buffer, &totals);
+	if (error == 0)
+		error = write_lines(descriptor, &editor->buffer, &totals);
 	if (error == 0) {
 		result = fsync(descriptor);
 		if (result != 0)
@@ -419,10 +510,401 @@ vi_file_recover(
 
 	/* The file is complete, or as complete as it will get. */
 	(void)close(descriptor);
+	if (error != 0) {
+		(void)unlink(path);
+		return error;
+	}
 
-	/* Tells where the changes are, if the standard error still goes anywhere. */
-	if (error == 0)
-		(void)fprintf(stderr, "vi: unwritten changes saved in %s\n", path);
+	/* Remembers the file, which a write of the real file removes. */
+	(void)snprintf(file_preserved_path, sizeof(file_preserved_path), "%s", path);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Replaces the buffer with the newest recovery file of the user that was
+ * made for the file with the given name, and marks the buffer as changed.
+ *
+ * The recovery files are looked for in the directory of the directory
+ * option, and in the home directory, where the older versions left theirs.
+ * Returns 0, or an errno value (ENOENT when there is none) with the
+ * message set.
+ */
+int
+vi_file_recover_named(
+	struct vi_editor *editor,
+	const char *name)
+{
+	struct recovery_entry *entries;
+	struct vi_buffer buffer;
+	char full[PATH_MAX];
+	const char *base;
+	const char *slash;
+	char *contents;
+	size_t length;
+	size_t count;
+	size_t index;
+	size_t best;
+	size_t offset;
+	int descriptor;
+	int found;
+	int error;
+
+	/* The files that could be ours. */
+	entries = file_recovery_entries;
+	count = list_recoveries(editor->options.directory, entries, FILE_RECOVERY_LIMIT);
+	absolute_name(name, full, sizeof(full));
+	base = name;
+	slash = strrchr(name, '/');
+	if (slash != NULL)
+		base = slash + 1;
+
+	/* Finds the newest of those made for this file. */
+	found = 0;
+	best = 0;
+	for (index = 0; index < count; index++) {
+		if (entries[index].legacy) {
+			if (strcmp(entries[index].original, base) != 0)
+				continue;
+		} else if (strcmp(entries[index].original, full) != 0) {
+			continue;
+		}
+
+		if (!found || entries[index].mtime >= entries[best].mtime)
+			best = index;
+		found = 1;
+	}
+
+	if (!found) {
+		(void)snprintf(editor->message, sizeof(editor->message), "No recovery file for \"%s\"", name);
+		return ENOENT;
+	}
+
+	/* Reads the file it chose. */
+	descriptor = open(entries[best].path, O_RDONLY);
+	if (descriptor < 0) {
+		error = errno;
+		(void)snprintf(editor->message, sizeof(editor->message), "recovery file: %s", strerror(error));
+		return error;
+	}
+
+	contents = NULL;
+	length = 0;
+	error = read_whole(descriptor, entries[best].size, &contents, &length);
+	(void)close(descriptor);
+	if (error != 0) {
+		(void)snprintf(editor->message, sizeof(editor->message), "recovery file: %s", strerror(error));
+		return error;
+	}
+
+	/* The lines follow the header of the new form. */
+	offset = 0;
+	if (!entries[best].legacy)
+		offset = entries[best].body;
+	if (offset > length)
+		offset = length;
+
+	vi_buffer_init(&buffer);
+	error = split_lines(&buffer, contents + offset, length - offset);
+	free(contents);
+	if (error != 0) {
+		vi_buffer_free(&buffer);
+		(void)snprintf(editor->message, sizeof(editor->message), "recovery file: %s", strerror(error));
+		return error;
+	}
+
+	/* Replaces the buffer; what was recovered was never written, so the buffer counts as changed. */
+	vi_buffer_free(&editor->buffer);
+	editor->buffer = buffer;
+	vi_undo_free(&editor->undo);
+	editor->undo.saved_serial = ULONG_MAX;
+	editor->empty = 0;
+	editor->cursor.line = 0;
+	editor->cursor.offset = 0;
+	editor->want_column = 0;
+	editor->top = 0;
+	editor->top_skip = 0;
+	vi_screen_invalidate(editor);
+
+	/* A write of the file removes the recovery file that was used. */
+	(void)snprintf(file_recovered_path, sizeof(file_recovered_path), "%s", entries[best].path);
+
+	/* Tells what was recovered. */
+	(void)snprintf(
+		editor->message,
+		sizeof(editor->message),
+		"Recovered %lu lines",
+		(unsigned long)editor->buffer.count);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes a line for each recovery file of the user: the name of the file
+ * that was being edited and the time the recovery file was made.
+ *
+ * Returns 0.
+ */
+int
+vi_file_recover_list(
+	const struct vi_editor *editor)
+{
+	struct recovery_entry *entries;
+	struct tm broken;
+	char when[64];
+	size_t count;
+	size_t index;
+	time_t stamp;
+
+	/* The files of the user, oldest first. */
+	entries = file_recovery_entries;
+	count = list_recoveries(editor->options.directory, entries, FILE_RECOVERY_LIMIT);
+	for (index = 0; index < count; index++) {
+		stamp = entries[index].mtime;
+		when[0] = '\0';
+		if (localtime_r(&stamp, &broken) != NULL)
+			(void)strftime(when, sizeof(when), "%Y-%m-%d %H:%M:%S", &broken);
+		(void)printf("%s\t%s\n", entries[index].original, when);
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Removes the recovery files that belong to the buffer, after it was
+ * written to its own file: the one this session made and the one a
+ * recover read.
+ */
+void
+vi_file_recover_discard(void)
+{
+	/* The file this session made. */
+	if (file_preserved_path[0] != '\0') {
+		(void)unlink(file_preserved_path);
+		file_preserved_path[0] = '\0';
+	}
+
+	/* The file a recover read. */
+	if (file_recovered_path[0] != '\0') {
+		(void)unlink(file_recovered_path);
+		file_recovered_path[0] = '\0';
+	}
+}
+
+/*
+ * Makes the full name of a file: the name itself when it starts with a
+ * slash, or the current directory and the name.
+ */
+static void
+absolute_name(
+	const char *name,
+	char *full,
+	size_t size)
+{
+	char directory[PATH_MAX];
+
+	/* A name that starts at the root is complete. */
+	if (name[0] == '/') {
+		(void)snprintf(full, size, "%s", name);
+		return;
+	}
+
+	/* Any other starts in the current directory. */
+	if (getcwd(directory, sizeof(directory)) == NULL) {
+		(void)snprintf(full, size, "%s", name);
+		return;
+	}
+
+	(void)snprintf(full, size, "%s/%s", directory, name);
+}
+
+/*
+ * Finds the recovery files of the user in a directory, and in the home
+ * directory (where the older versions kept them), oldest first.
+ *
+ * Returns how many were found, at most limit.
+ */
+static size_t
+list_recoveries(
+	const char *directory,
+	struct recovery_entry *entries,
+	size_t limit)
+{
+	const char *home;
+	size_t count;
+	size_t index;
+	size_t other;
+	struct recovery_entry swap;
+
+	/* The directory of the option, then the home directory. */
+	count = 0;
+	count = scan_directory(directory, 0, entries, count, limit);
+	home = getenv("HOME");
+	if (home != NULL && home[0] != '\0')
+		count = scan_directory(home, 1, entries, count, limit);
+
+	/* Sorts by time, the oldest first, with a plain insertion sort. */
+	for (index = 1; index < count; index++) {
+		other = index;
+		while (other > 0 && entries[other - 1].mtime > entries[other].mtime) {
+			swap = entries[other - 1];
+			entries[other - 1] = entries[other];
+			entries[other] = swap;
+			other--;
+		}
+	}
+
+	/* How many. */
+	return count;
+}
+
+/*
+ * Adds the recovery files of one directory to a list: the files of the
+ * user whose names start with vi-recover. (or .vi-recover. in the older
+ * form).  Returns the new length of the list.
+ */
+static size_t
+scan_directory(
+	const char *directory,
+	int legacy,
+	struct recovery_entry *entries,
+	size_t count,
+	size_t limit)
+{
+	struct recovery_entry *entry;
+	struct dirent *item;
+	struct stat status;
+	DIR *handle;
+	const char *prefix;
+	const char *last_dot;
+	size_t prefix_length;
+	size_t name_length;
+	char path[PATH_MAX];
+	char header[FILE_HEADER_LIMIT];
+	ssize_t got;
+	int descriptor;
+	int length;
+	int parsed;
+
+	/* A directory that cannot be read has no files. */
+	handle = opendir(directory);
+	if (handle == NULL)
+		return count;
+
+	/* The names of the older form start with a dot. */
+	prefix = "vi-recover.";
+	if (legacy)
+		prefix = ".vi-recover.";
+	prefix_length = strlen(prefix);
+
+	/* Looks at each entry. */
+	for (;;) {
+		item = readdir(handle);
+		if (item == NULL || count >= limit)
+			break;
+		if (strncmp(item->d_name, prefix, prefix_length) != 0)
+			continue;
+
+		/* Only a regular file of the user is one of theirs. */
+		length = snprintf(path, sizeof(path), "%s/%s", directory, item->d_name);
+		if (length < 0 || (size_t)length >= sizeof(path))
+			continue;
+		if (lstat(path, &status) != 0)
+			continue;
+		if (!S_ISREG(status.st_mode) || status.st_uid != getuid())
+			continue;
+
+		entry = &entries[count];
+		memset(entry, 0, sizeof(*entry));
+		length = snprintf(entry->path, sizeof(entry->path), "%s/%s", directory, item->d_name);
+		if (length < 0 || (size_t)length >= sizeof(entry->path))
+			continue;
+		entry->mtime = status.st_mtime;
+		entry->size = (size_t)status.st_size;
+		entry->legacy = legacy;
+
+		/* The older form names the file in its name: .vi-recover.NAME.PID. */
+		if (legacy) {
+			name_length = strlen(item->d_name + prefix_length);
+			last_dot = strrchr(item->d_name + prefix_length, '.');
+			if (last_dot == NULL)
+				continue;
+			name_length = (size_t)(last_dot - (item->d_name + prefix_length));
+			if (name_length >= sizeof(entry->original))
+				continue;
+			memcpy(entry->original, item->d_name + prefix_length, name_length);
+			entry->original[name_length] = '\0';
+			count++;
+			continue;
+		}
+
+		/* The newer form carries the name in its header. */
+		descriptor = open(path, O_RDONLY);
+		if (descriptor < 0)
+			continue;
+		got = read(descriptor, header, sizeof(header) - 1);
+		(void)close(descriptor);
+		if (got <= 0)
+			continue;
+		header[got] = '\0';
+		parsed = parse_header(header, (size_t)got, entry);
+		if (!parsed)
+			continue;
+		count++;
+	}
+
+	(void)closedir(handle);
+
+	/* The longer list. */
+	return count;
+}
+
+/*
+ * Reads the header of a recovery file of the newer form: the magic, the
+ * name of the file and the time.  Gives the name and where the lines
+ * begin.  Returns 1 for a good header and 0 otherwise.
+ */
+static int
+parse_header(
+	const char *header,
+	size_t length,
+	struct recovery_entry *entry)
+{
+	const char *line_end;
+	const char *second_end;
+	const char *third_end;
+	size_t magic_length;
+	size_t name_length;
+
+	/* The magic and its newline. */
+	magic_length = strlen(FILE_RECOVER_MAGIC);
+	if (length < magic_length + 1 || strncmp(header, FILE_RECOVER_MAGIC, magic_length) != 0 || header[magic_length] != '\n')
+		return 0;
+
+	/* The name of the file ends at the next newline. */
+	line_end = header + magic_length + 1;
+	second_end = memchr(line_end, '\n', length - (size_t)(line_end - header));
+	if (second_end == NULL)
+		return 0;
+	name_length = (size_t)(second_end - line_end);
+	if (name_length >= sizeof(entry->original))
+		return 0;
+	memcpy(entry->original, line_end, name_length);
+	entry->original[name_length] = '\0';
+
+	/* The time ends at the one after. */
+	third_end = memchr(second_end + 1, '\n', length - (size_t)(second_end + 1 - header));
+	if (third_end == NULL)
+		return 0;
+
+	/* The lines begin after it. */
+	entry->body = (size_t)(third_end + 1 - header);
+
+	/* A good header. */
+	return 1;
 }
 
 /* Reads a whole file of about the given size into one allocation. */

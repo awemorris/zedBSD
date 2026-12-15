@@ -56,6 +56,7 @@ static int input_from_feed(struct vi_editor *editor, struct ex_string *text, int
 static int input_from_terminal(struct vi_editor *editor, struct ex_string *text, int *finished);
 static int input_from_stdin(struct vi_editor *editor, struct ex_string *text, int *finished);
 static void handle_end_of_input(struct vi_editor *editor);
+static int apply_input_options(struct vi_editor *editor, size_t after_line, int toggle, struct ex_string *text);
 
 /*
  * Runs ex commands read a line at a time from the standard input until
@@ -174,14 +175,16 @@ ex_run(
  * holds only a period, and adds them after a line.
  *
  * after_line is the line they follow (0 for the start of the buffer).
- * count_indent is reserved for the autoindent option and is not used yet.
- * Returns the number of lines added, or -1 when they could not be.
+ * toggle is set when the command had a bang, which turns the autoindent
+ * option the other way for these lines.  The autoindent and beautify
+ * options change the lines as they are taken in.  Returns the number of
+ * lines added, or -1 when they could not be.
  */
 int
 ex_input_text(
 	struct vi_editor *editor,
 	size_t after_line,
-	int count_indent)
+	int toggle)
 {
 	struct ex_string text;
 	size_t lines;
@@ -189,8 +192,6 @@ ex_input_text(
 	int finished;
 	int error;
 	int result;
-
-	UNUSED_PARAMETER(count_indent);
 
 	/* Collects the lines in one text so that the buffer changes only once. */
 	ex_string_init(&text);
@@ -210,6 +211,14 @@ ex_input_text(
 			ex_error(editor, "Out of memory");
 			return -1;
 		}
+	}
+
+	/* The autoindent and beautify options change what was typed. */
+	error = apply_input_options(editor, after_line, toggle, &text);
+	if (error != 0) {
+		ex_string_free(&text);
+		ex_error(editor, "Out of memory");
+		return -1;
 	}
 
 	/* Counts the lines that were typed. */
@@ -309,14 +318,32 @@ ex_error(
 {
 	char text[EX_LINE_MESSAGE_LENGTH];
 	va_list arguments;
+	char *hint;
 
 	/* Builds the message. */
 	va_start(arguments, format);
 	(void)vsnprintf(text, sizeof(text), format, arguments);
 	va_end(arguments);
 
+	/* The terse option drops the hint in parentheses that ends a message. */
+	if (editor->options.terse) {
+		hint = strstr(text, " (");
+		if (hint != NULL) {
+			*hint = '\0';
+		}
+	}
+
 	/* Notes the failure for the command line that runs. */
 	editor->ex_failed = 1;
+
+	/* The errorbells option rings the bell of the terminal. */
+	if (editor->options.errorbells) {
+		if (editor->ex_mode) {
+			(void)fputc('\007', stderr);
+		} else {
+			vi_bell(editor);
+		}
+	}
 
 	/* The screen shows the message on its last line. */
 	if (!editor->ex_mode) {
@@ -712,4 +739,141 @@ handle_end_of_input(
 
 	/* The session is over. */
 	editor->quit = 1;
+}
+
+/*
+ * Changes the lines of an append, an insert or a change after they were
+ * taken in, as the options ask.
+ *
+ * With autoindent each line starts with the indent of the line before it
+ * (the first, with the indent of the line it follows).  A line with
+ * nothing but what autoindent supplied is left empty.  A CONTROL-D at the
+ * start of a line takes one shiftwidth off the indent, a 0 and then a
+ * CONTROL-D takes it all off, and a ^ and then a CONTROL-D takes it off
+ * for the line only.  With beautify the control characters that print
+ * nothing are dropped, tab, newline and form feed excepted.
+ *
+ * Returns 0, or ENOMEM.
+ */
+static int
+apply_input_options(
+	struct vi_editor *editor,
+	size_t after_line,
+	int toggle,
+	struct ex_string *text)
+{
+	struct ex_string result;
+	const struct vi_line *above;
+	char indent[512];
+	size_t start;
+	size_t end;
+	size_t position;
+	size_t columns;
+	size_t restore;
+	size_t used;
+	size_t scan;
+	size_t out_start;
+	int autoindent;
+	int zero_once;
+	int empty;
+	int error;
+
+	/* Nothing to do when neither option is in effect. */
+	autoindent = editor->options.autoindent;
+	if (toggle) {
+		autoindent = !autoindent;
+	}
+
+	if (!autoindent && !editor->options.beautify) {
+		return 0;
+	}
+
+	/* The indent of the line the text follows is where the lines start. */
+	columns = 0;
+	if (autoindent && after_line >= 1 && after_line <= editor->buffer.count && ex_line_count(editor) > 0) {
+		above = &editor->buffer.lines[after_line - 1];
+		columns = vi_indent_columns(above->text, above->length, editor->options.tabstop);
+	}
+
+	/* Builds the new text line by line. */
+	ex_string_init(&result);
+	error = ex_string_append(&result, "", 0);
+	start = 0;
+	while (error == 0 && start < text->length) {
+		end = start;
+		while (end < text->length && text->data[end] != '\n') {
+			end++;
+		}
+
+		/* The keys at the start of a line that change the indent. */
+		position = start;
+		zero_once = 0;
+		restore = columns;
+		if (autoindent && position < end) {
+			if (text->data[position] == 0x04) {
+				columns = vi_indent_decrease(columns, editor->options.shiftwidth);
+				position++;
+			} else if (position + 1 < end && text->data[position] == '0' && text->data[position + 1] == 0x04) {
+				columns = 0;
+				position += 2;
+			} else if (position + 1 < end && text->data[position] == '^' && text->data[position + 1] == 0x04) {
+				zero_once = 1;
+				columns = 0;
+				position += 2;
+			}
+		}
+
+		/* The text of the line, with its dropped characters not counted. */
+		empty = 1;
+		for (scan = position; scan < end; scan++) {
+			if (!editor->options.beautify || (unsigned char)text->data[scan] >= 0x20 || text->data[scan] == '\t' || text->data[scan] == '\f') {
+				empty = 0;
+				break;
+			}
+		}
+
+		/* An empty line keeps no indent. */
+		out_start = result.length;
+		if (!empty && autoindent) {
+			used = vi_indent_text(indent, sizeof(indent), columns, editor->options.tabstop);
+			error = ex_string_append(&result, indent, used);
+		}
+
+		for (; error == 0 && !empty && position < end; position++) {
+			if (editor->options.beautify && (unsigned char)text->data[position] < 0x20 && text->data[position] != '\t' && text->data[position] != '\f') {
+				continue;
+			}
+
+			error = ex_string_append(&result, text->data + position, 1);
+		}
+
+		if (error == 0) {
+			error = ex_string_append(&result, "\n", 1);
+		}
+
+		/* The next line starts with the indent this line ended up with. */
+		if (autoindent && !empty) {
+			if (zero_once) {
+				columns = restore;
+			} else {
+				columns = vi_indent_columns(result.data + out_start, result.length - out_start, editor->options.tabstop);
+			}
+		} else if (zero_once) {
+			columns = restore;
+		}
+
+		start = end + 1;
+	}
+
+	/* Takes the new text in place of the old. */
+	if (error != 0) {
+		ex_string_free(&result);
+		return error;
+	}
+
+	ex_string_free(text);
+	*text = result;
+
+	/* Succeeded. */
+	return 0;
 }

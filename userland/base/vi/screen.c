@@ -82,6 +82,19 @@ struct row_text {
 	int width;
 };
 
+/*
+ * What the options number, list and tabstop ask of the drawing: the
+ * columns the line numbers take (0 when they are not shown), whether tabs
+ * and line ends are made visible, and the width of a tab stop.
+ *
+ * They are copied from the editor's options by vi_screen_configure, so the
+ * functions that measure text need no editor.  A tab stop is
+ * VI_TAB_WIDTH until the options are known.
+ */
+static int screen_number_width;
+static int screen_list;
+static size_t screen_tab_width = VI_TAB_WIDTH;
+
 static size_t decode(const char *text, size_t length, size_t offset, unsigned long *code);
 static void read_unit(const char *text, size_t length, size_t offset, size_t logical, struct unit *unit);
 static int ambiguous_wide_enabled(void);
@@ -99,6 +112,9 @@ static void row_add(struct row_text *row, const char *bytes, size_t length, int 
 static void row_add_unit(struct row_text *row, const char *text, const struct unit *unit, int piece);
 static void draw_line(const struct vi_editor *editor, size_t index, int skip, struct row_text *rows, int first, int limit);
 static void draw_status(const struct vi_editor *editor, struct row_text *row);
+static int number_width(const struct vi_editor *editor);
+static int text_columns(const struct vi_editor *editor);
+static void open_update(struct vi_editor *editor);
 static void show_row(struct vi_editor *editor, int index, const struct row_text *row);
 
 /*
@@ -243,6 +259,28 @@ vi_text_offset_at_column(
 }
 
 /*
+ * Takes the options that change how text is drawn: number, list and
+ * tabstop.  The next update draws with them.
+ */
+void
+vi_screen_configure(
+	const struct vi_editor *editor)
+{
+	/* The line numbers take eight columns, if the screen is wide enough to keep text beside them. */
+	screen_number_width = 0;
+	if (editor->options.number)
+		screen_number_width = 8;
+
+	/* The list option makes tabs and line ends visible. */
+	screen_list = editor->options.list;
+
+	/* The tab stop is a positive number. */
+	screen_tab_width = VI_TAB_WIDTH;
+	if (editor->options.tabstop > 0)
+		screen_tab_width = (size_t)editor->options.tabstop;
+}
+
+/*
  * Forgets what the screen shows, so that the next update draws all of it.
  */
 void
@@ -294,6 +332,12 @@ vi_screen_update(
 	int skip;
 	int used;
 	int needed;
+
+	/* The open mode shows only the line the cursor is on, on the last row. */
+	if (editor->open_mode) {
+		open_update(editor);
+		return;
+	}
 
 	/* Makes the row table match the window, clearing the screen when it changed. */
 	status = prepare_rows(editor);
@@ -517,11 +561,11 @@ read_unit(
 		return;
 	}
 
-	/* A tab reaches the next tab stop. */
-	if (code == '\t') {
+	/* A tab reaches the next tab stop; with the list option it is shown as ^I like any control character. */
+	if (code == '\t' && !screen_list) {
 		unit->kind = UNIT_TAB;
 		unit->length = 1;
-		unit->width = (int)(VI_TAB_WIDTH - logical % VI_TAB_WIDTH);
+		unit->width = (int)(screen_tab_width - logical % screen_tab_width);
 		return;
 	}
 
@@ -710,7 +754,7 @@ line_rows(
 	int width;
 
 	/* Walks the characters of the line, placing each of their cells. */
-	layout_start(&layout, &editor->buffer.lines[index], editor->terminal.columns);
+	layout_start(&layout, &editor->buffer.lines[index], text_columns(editor));
 	while (layout.offset < layout.length) {
 		read_unit(layout.text, layout.length, layout.offset, layout.logical, &unit);
 
@@ -733,6 +777,10 @@ line_rows(
 		layout.offset += unit.length;
 		layout.logical += (size_t)unit.width;
 	}
+
+	/* The list option ends a line with a $ of its own. */
+	if (screen_list)
+		(void)place(&layout, 1, &row, &column);
 
 	/* The rows used, which is one for an empty line. */
 	return layout.row + 1;
@@ -761,7 +809,7 @@ cursor_place(
 		above += line_rows(editor, line);
 
 	/* Walks the cursor's line up to the cursor. */
-	layout_start(&layout, &editor->buffer.lines[editor->cursor.line], editor->terminal.columns);
+	layout_start(&layout, &editor->buffer.lines[editor->cursor.line], text_columns(editor));
 	while (layout.offset < editor->cursor.offset) {
 		if (layout.offset >= layout.length)
 			break;
@@ -806,9 +854,9 @@ cursor_place(
 		cell_column = layout.column;
 	}
 
-	/* Tells the caller the cursor's place on the screen. */
+	/* Tells the caller the cursor's place on the screen, beside the line numbers if they are shown. */
 	*row = above + cell_row;
-	*column = cell_column;
+	*column = cell_column + number_width(editor);
 }
 
 /* Moves the top of the screen so that the cursor is on one of the text rows. */
@@ -979,6 +1027,8 @@ draw_line(
 {
 	struct layout layout;
 	struct unit unit;
+	char prefix[32];
+	int prefix_length;
 	int piece;
 	int pieces;
 	int width;
@@ -986,9 +1036,30 @@ draw_line(
 	int column;
 	int skipped;
 	int target;
+	int line_row_count;
+	int shown_number;
+	int marked;
+
+	/* The line numbers come first on every row of the line; only the first row has a number. */
+	shown_number = number_width(editor);
+	if (shown_number > 0) {
+		line_row_count = line_rows(editor, index);
+		for (row = 0; row < line_row_count; row++) {
+			target = first + row - skip;
+			if (target < first || target >= limit)
+				continue;
+			if (row == 0) {
+				prefix_length = snprintf(prefix, sizeof(prefix), "%6lu  ", (unsigned long)index + 1UL);
+			} else {
+				prefix_length = snprintf(prefix, sizeof(prefix), "%*s", shown_number, "");
+			}
+
+			row_add(&rows[target], prefix, (size_t)prefix_length, shown_number);
+		}
+	}
 
 	/* Walks the characters of the line, drawing each cell on its row. */
-	layout_start(&layout, &editor->buffer.lines[index], editor->terminal.columns);
+	layout_start(&layout, &editor->buffer.lines[index], text_columns(editor));
 	while (layout.offset < layout.length) {
 		read_unit(layout.text, layout.length, layout.offset, layout.logical, &unit);
 		pieces = 1;
@@ -1000,6 +1071,11 @@ draw_line(
 			pieces = (int)unit.length;
 			width = 4;
 		}
+
+		/* The text a substitute asks about is shown in reverse video. */
+		marked = 0;
+		if (editor->highlight && editor->highlight_line == index && layout.offset >= editor->highlight_start && layout.offset < editor->highlight_end)
+			marked = 1;
 
 		/* Draws each cell, filling the end of a row a wide cell did not fit on. */
 		for (piece = 0; piece < pieces; piece++) {
@@ -1015,13 +1091,35 @@ draw_line(
 			}
 
 			/* Draws the cell when its row is one of those on the screen. */
-			if (target >= first && target < limit)
+			if (target >= first && target < limit) {
+				if (marked)
+					row_add(&rows[target], "\033[7m", 4, 0);
 				row_add_unit(&rows[target], layout.text + layout.offset, &unit, piece);
+				if (marked)
+					row_add(&rows[target], "\033[m", 3, 0);
+			}
 		}
 
 		/* Moves on to the next character. */
 		layout.offset += unit.length;
 		layout.logical += (size_t)unit.width;
+	}
+
+	/* The list option ends the line with a $. */
+	if (screen_list) {
+		skipped = place(&layout, 1, &row, &column);
+		target = first + row - skip;
+		if (skipped > 0) {
+			if (target - 1 >= first && target - 1 < limit) {
+				while (skipped > 0) {
+					row_add(&rows[target - 1], " ", 1, 1);
+					skipped--;
+				}
+			}
+		}
+
+		if (target >= first && target < limit)
+			row_add(&rows[target], "$", 1, 1);
 	}
 }
 
@@ -1061,8 +1159,9 @@ draw_status(
 		}
 	} else if (editor->message[0] != '\0') {
 		text = editor->message;
-	} else if (editor->mode == VI_MODE_INSERT) {
-		text = "-- INSERT --";
+	} else if (editor->mode == VI_MODE_INSERT && editor->options.showmode && editor->insert_label != NULL) {
+		/* The showmode option names the command that is taking the text. */
+		text = editor->insert_label;
 	}
 
 	/* Draws the characters that fit. */
@@ -1133,4 +1232,103 @@ show_row(
 	shown->length = row->length;
 	shown->width = row->width;
 	shown->valid = 1;
+}
+
+/*
+ * Tells how many columns the line numbers take, which is none when they
+ * are not shown or the screen is too narrow to keep text beside them.
+ */
+static int
+number_width(
+	const struct vi_editor *editor)
+{
+	/* Not shown. */
+	if (screen_number_width == 0)
+		return 0;
+
+	/* A screen that would be left with no room for text shows no numbers. */
+	if (editor->terminal.columns - screen_number_width < 2)
+		return 0;
+
+	/* The columns of the numbers. */
+	return screen_number_width;
+}
+
+/* Gives the columns left for the text of a line. */
+static int
+text_columns(
+	const struct vi_editor *editor)
+{
+	/* The line numbers are beside the text. */
+	return editor->terminal.columns - number_width(editor);
+}
+
+/*
+ * Draws the open mode: the line the cursor is on, or the message or typed
+ * line when there is one, on the last row of the terminal and nowhere else.
+ *
+ * Only a carriage return and the clearing of a line are used to place the
+ * text, and backspaces to place the cursor, so the terminal needs no
+ * cursor addressing for it.
+ */
+static void
+open_update(
+	struct vi_editor *editor)
+{
+	struct row_text *rows;
+	struct row_text status;
+	const struct row_text *shown;
+	int row_count;
+	int cursor_row;
+	int cursor_column;
+	int index;
+	int back;
+	int in_line;
+
+	/* The cursor's line is the only line, so it is the top of the screen. */
+	editor->top = editor->cursor.line;
+	editor->top_skip = 0;
+	row_count = line_rows(editor, editor->cursor.line);
+	rows = calloc((size_t)row_count, sizeof(*rows));
+	if (rows == NULL)
+		return;
+
+	/* Draws every row of the line, then finds the one with the cursor. */
+	draw_line(editor, editor->cursor.line, 0, rows, 0, row_count);
+	cursor_place(editor, &cursor_row, &cursor_column);
+	if (cursor_row < 0 || cursor_row >= row_count)
+		cursor_row = 0;
+
+	/* A message or a typed line takes the place of the text. */
+	memset(&status, 0, sizeof(status));
+	in_line = 0;
+	if (editor->mode == VI_MODE_LINE || editor->message[0] != '\0') {
+		draw_status(editor, &status);
+		in_line = 1;
+	}
+
+	shown = &rows[cursor_row];
+	if (in_line)
+		shown = &status;
+
+	/* Writes the row after a carriage return, and clears what is left of the old row. */
+	vi_terminal_command(&editor->terminal, "\r");
+	if (shown->length != 0)
+		vi_terminal_put(&editor->terminal, shown->text, shown->length);
+	if (shown->width < editor->terminal.columns)
+		vi_terminal_command(&editor->terminal, editor->terminal.clear_line_string);
+
+	/* Moves the cursor back from the end of the row to its column. */
+	back = shown->width - cursor_column;
+	if (in_line)
+		back = 0;
+	for (index = 0; index < back; index++)
+		vi_terminal_command(&editor->terminal, "\b");
+	vi_terminal_flush(&editor->terminal);
+
+	/* Releases what was drawn. */
+	for (index = 0; index < row_count; index++)
+		free(rows[index].text);
+	free(rows);
+	free(status.text);
 }

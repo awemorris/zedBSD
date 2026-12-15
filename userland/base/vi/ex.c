@@ -17,9 +17,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/ioctl.h>
+#include <unistd.h>
+#endif
 
 /* The number of lines a window has when the terminal does not say. */
 #define EX_DEFAULT_ROWS 24L
+
+static long ex_terminal_rows(void);
 
 /*
  * Runs one command line typed after a colon in the screen editor.
@@ -40,7 +46,8 @@ vi_ex_command(
 
 /*
  * Gives the edit options the values the standard names, and the window
- * the size of the terminal that LINES names or 24 lines.
+ * the size of the terminal that LINES names, or the terminal's own, or 24
+ * lines.  The values are kept as the ones set compares with.
  */
 void
 ex_options_init(
@@ -48,13 +55,17 @@ ex_options_init(
 {
 	const char *lines;
 	const char *shell;
+	const char *directory;
+	const char *terminal;
 	long rows;
 
 	/* The options that start on. */
 	memset(&editor->options, 0, sizeof(editor->options));
 	editor->options.autoprint = 1;
 	editor->options.magic = 1;
+	editor->options.mesg = 1;
 	editor->options.prompt = 1;
+	editor->options.remap = 1;
 	editor->options.warn = 1;
 	editor->options.wrapscan = 1;
 
@@ -69,6 +80,9 @@ ex_options_init(
 	if (lines != NULL) {
 		rows = strtol(lines, NULL, 10);
 	}
+	if (lines == NULL) {
+		rows = ex_terminal_rows();
+	}
 	if (rows < 2) {
 		rows = EX_DEFAULT_ROWS;
 	}
@@ -81,6 +95,27 @@ ex_options_init(
 		shell = "/bin/sh";
 	}
 	(void)snprintf(editor->options.shell, sizeof(editor->options.shell), "%s", shell);
+
+	/* The directory of the recovery files is the temporary directory. */
+	directory = getenv("TMPDIR");
+	if (directory == NULL || directory[0] == '\0') {
+		directory = "/var/tmp";
+	}
+	(void)snprintf(editor->options.directory, sizeof(editor->options.directory), "%s", directory);
+
+	/* The text objects, the tag files and the terminal. */
+	(void)snprintf(editor->options.paragraphs, sizeof(editor->options.paragraphs), "%s", "IPLPPPQPP LIpplpipbp");
+	(void)snprintf(editor->options.sections, sizeof(editor->options.sections), "%s", "NHSHH HUnhsh");
+	(void)snprintf(editor->options.tags, sizeof(editor->options.tags), "%s", "tags /usr/lib/tags");
+	terminal = getenv("TERM");
+	if (terminal == NULL) {
+		terminal = "";
+	}
+	(void)snprintf(editor->options.term, sizeof(editor->options.term), "%s", terminal);
+
+	/* These are the values set compares with, and the screen draws by. */
+	editor->option_defaults = editor->options;
+	vi_screen_configure(editor);
 }
 
 /*
@@ -132,4 +167,36 @@ vi_ex_file_status(
 		line,
 		count,
 		line * 100 / count);
+}
+
+/*
+ * Asks the terminal on the standard output how many rows it has.
+ *
+ * Returns 0 when it does not say (not a terminal, or no way to ask).
+ */
+static long
+ex_terminal_rows(void)
+{
+#ifdef _WIN32
+	/* Not asked here. */
+	return 0;
+#else
+	struct winsize size;
+	int status;
+
+	/* Only a terminal has a size. */
+	if (!isatty(STDOUT_FILENO)) {
+		return 0;
+	}
+
+	/* Asks the kernel. */
+	memset(&size, 0, sizeof(size));
+	status = ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
+	if (status != 0) {
+		return 0;
+	}
+
+	/* The rows. */
+	return (long)size.ws_row;
+#endif
 }

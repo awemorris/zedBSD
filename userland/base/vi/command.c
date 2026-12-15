@@ -19,6 +19,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <poll.h>
+#endif
 
 /*
  * The classes of character a word is made of.  A word is a run of one
@@ -71,7 +74,7 @@ static void register_replace(struct vi_editor *editor, struct vi_register *copy)
 static int delete_lines(struct vi_editor *editor, size_t first, size_t last);
 static int delete_between(struct vi_editor *editor, struct vi_position start, struct vi_position end);
 static void operator(struct vi_editor *editor, int operator_key, unsigned long count);
-static void insert_mode(struct vi_editor *editor, unsigned long count);
+static void insert_mode(struct vi_editor *editor, unsigned long count, int supplied);
 static void insert_repeat(struct vi_editor *editor, unsigned long count);
 static void insert_key(struct vi_editor *editor, int key);
 static int insert_text(struct vi_editor *editor, const char *text, size_t length);
@@ -92,6 +95,19 @@ static int key_is_text(int key);
 static void report_error(struct vi_editor *editor, int error);
 static int key_ends_input(int key);
 static int word_ends_at(struct vi_editor *editor, struct vi_position position, int big);
+static int terminal_key(struct vi_editor *editor);
+static int mapped_key(struct vi_editor *editor);
+static int queue_add(struct vi_key_queue *queue, int key, unsigned char depth);
+static int queue_add_front(struct vi_key_queue *queue, const char *keys, size_t count, unsigned char depth);
+static void queue_drop(struct vi_key_queue *queue, size_t count);
+static int is_word_key(int byte);
+static void expand_abbreviation(struct vi_editor *editor);
+static void insert_indent(struct vi_editor *editor, size_t line, size_t columns);
+static void remove_supplied_indent(struct vi_editor *editor);
+static int insert_control_d(struct vi_editor *editor);
+static int insert_newline(struct vi_editor *editor);
+static void show_match(struct vi_editor *editor, int closing);
+static void wrap_line(struct vi_editor *editor);
 
 /*
  * Runs one command, given its first key.
@@ -126,21 +142,25 @@ vi_command(
 	/* Chooses what the key does. */
 	switch (key) {
 	case 'i':
-		insert_mode(editor, count);
+		editor->insert_label = "-- INSERT --";
+		insert_mode(editor, count, 0);
 		break;
 	case 'a':
 		/* Appends after the character under the cursor. */
 		line = line_at(editor, editor->cursor.line);
 		editor->cursor.offset = vi_text_next(line->text, line->length, editor->cursor.offset);
-		insert_mode(editor, count);
+		editor->insert_label = "-- APPEND --";
+		insert_mode(editor, count, 0);
 		break;
 	case 'I':
 		editor->cursor.offset = first_nonblank(line_at(editor, editor->cursor.line));
-		insert_mode(editor, count);
+		editor->insert_label = "-- INSERT --";
+		insert_mode(editor, count, 0);
 		break;
 	case 'A':
 		editor->cursor.offset = line_at(editor, editor->cursor.line)->length;
-		insert_mode(editor, count);
+		editor->insert_label = "-- APPEND --";
+		insert_mode(editor, count, 0);
 		break;
 	case 'o':
 		command_open(editor, 0);
@@ -309,8 +329,6 @@ vi_editor_key(
 	struct vi_editor *editor)
 {
 	int key;
-	int pending;
-	int stop;
 
 	/* A stopping editor reads no more keys. */
 	if (editor->quit)
@@ -330,6 +348,33 @@ vi_editor_key(
 		record_key(editor, key);
 		return key;
 	}
+
+	/* A key of the terminal, or of a map that the keys typed made. */
+	key = mapped_key(editor);
+	if (key == VI_KEY_STOP)
+		return key;
+
+	/* Records the key for the . command. */
+	record_key(editor, key);
+
+	/* Succeeded: the key. */
+	return key;
+}
+
+/*
+ * Waits for a key from the terminal.
+ *
+ * The screen is brought up to date unless more keys are already waiting,
+ * and signals are handled while waiting.  Returns the key, or VI_KEY_STOP
+ * when the editor must stop.
+ */
+static int
+terminal_key(
+	struct vi_editor *editor)
+{
+	int key;
+	int pending;
+	int stop;
 
 	/* Waits for a key from the terminal. */
 	for (;;) {
@@ -359,11 +404,220 @@ vi_editor_key(
 		/* A signal ended the wait; the next turn handles it. */
 	}
 
-	/* Records the key for the . command. */
-	record_key(editor, key);
-
 	/* Succeeded: the key. */
 	return key;
+}
+
+/*
+ * Gives the next key through the maps.
+ *
+ * Keys a map made that are not to be mapped again come first.  The keys
+ * typed are matched against the maps of the mode (map in command mode,
+ * map! in input mode): while they are the start of a longer map the
+ * editor waits for another key; when they are a whole map the keys of its
+ * right side take their place, and with the remap option they are matched
+ * again.  Keys that start no map go out as typed.
+ */
+static int
+mapped_key(
+	struct vi_editor *editor)
+{
+	struct vi_key_queue *input;
+	struct vi_key_queue *output;
+	const struct ex_map *entry;
+	size_t length;
+	size_t match;
+	size_t match_length;
+	size_t found;
+	size_t index;
+	size_t count;
+	unsigned char depth;
+	int use_maps;
+	int input_mode;
+	int exact;
+	int longer;
+	int need_more;
+	int key;
+	int status;
+
+	input = &editor->map_input;
+	output = &editor->map_output;
+	for (;;) {
+		/* Keys a map made, not to be mapped again, are handed out as they are. */
+		if (output->length > 0) {
+			key = output->keys[0];
+			queue_drop(output, 1);
+			return key;
+		}
+
+		/* Maps work in command mode and in input mode, not on a typed : line or while a question is answered. */
+		use_maps = 0;
+		if (!editor->map_disabled && editor->map_count > 0) {
+			if (editor->mode == VI_MODE_COMMAND || editor->mode == VI_MODE_INSERT)
+				use_maps = 1;
+		}
+
+		if (!use_maps) {
+			/* Keys that wait are handed out as they are. */
+			if (input->length > 0) {
+				key = input->keys[0];
+				queue_drop(input, 1);
+				return key;
+			}
+
+			return terminal_key(editor);
+		}
+
+		/* Waits for a key when none is waiting to be matched. */
+		if (input->length == 0) {
+			key = terminal_key(editor);
+			if (key == VI_KEY_STOP)
+				return key;
+			status = queue_add(input, key, 0);
+			if (status != 0)
+				return key;
+		}
+
+		/* Looks at the keys one more at a time, to find the longest map the keys start with. */
+		input_mode = editor->mode == VI_MODE_INSERT;
+		length = input->length;
+		found = 0;
+		match_length = 0;
+		need_more = 0;
+		for (count = 1; count <= length; count++) {
+			exact = ex_map_lookup(editor, input->keys, count, input_mode, &match, &longer);
+			if (exact) {
+				found = match;
+				match_length = count;
+			}
+
+			/* Nothing longer can match; stop looking. */
+			if (!longer)
+				break;
+
+			/* A longer map may match if more keys come. */
+			if (count == length)
+				need_more = 1;
+		}
+
+		/* The keys are the start of a longer map: waits for one more. */
+		if (need_more) {
+			key = terminal_key(editor);
+			if (key == VI_KEY_STOP)
+				return key;
+			status = queue_add(input, key, 0);
+			if (status != 0)
+				return key;
+			continue;
+		}
+
+		/* The keys start no map: the first goes out as typed. */
+		if (found == 0) {
+			key = input->keys[0];
+			queue_drop(input, 1);
+			return key;
+		}
+
+		/* A map: its keys are replaced by the right side. */
+		entry = &editor->maps[found - 1];
+		depth = 0;
+		for (index = 0; index < match_length; index++) {
+			if (input->depth[index] > depth)
+				depth = input->depth[index];
+		}
+
+		/* Maps that map each other without end are stopped. */
+		if ((size_t)depth + 1 > EX_MAP_DEPTH_LIMIT) {
+			input->length = 0;
+			output->length = 0;
+			vi_message(editor, "Map loop");
+			vi_bell(editor);
+			continue;
+		}
+
+		queue_drop(input, match_length);
+		depth++;
+		if (editor->options.remap) {
+			status = queue_add_front(input, entry->rhs, entry->rhs_length, depth);
+		} else {
+			status = 0;
+			for (index = 0; status == 0 && index < entry->rhs_length; index++)
+				status = queue_add(output, (int)(unsigned char)entry->rhs[index], depth);
+		}
+
+		if (status != 0) {
+			input->length = 0;
+			output->length = 0;
+			vi_message(editor, "Map expansion too long");
+			vi_bell(editor);
+		}
+	}
+}
+
+/* Adds a key at the end of a queue. Returns 0, or -1 when the queue is full. */
+static int
+queue_add(
+	struct vi_key_queue *queue,
+	int key,
+	unsigned char depth)
+{
+	/* A full queue refuses the key. */
+	if (queue->length >= VI_MAP_QUEUE_LENGTH)
+		return -1;
+
+	/* Adds it. */
+	queue->keys[queue->length] = key;
+	queue->depth[queue->length] = depth;
+	queue->length++;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Adds the bytes of a text as keys at the front of a queue. Returns 0, or -1 when they do not fit. */
+static int
+queue_add_front(
+	struct vi_key_queue *queue,
+	const char *keys,
+	size_t count,
+	unsigned char depth)
+{
+	size_t index;
+
+	/* Everything must fit. */
+	if (queue->length + count > VI_MAP_QUEUE_LENGTH)
+		return -1;
+
+	/* Moves the waiting keys up to make room. */
+	memmove(queue->keys + count, queue->keys, queue->length * sizeof(queue->keys[0]));
+	memmove(queue->depth + count, queue->depth, queue->length);
+
+	/* Puts the new keys in front. */
+	for (index = 0; index < count; index++) {
+		queue->keys[index] = (int)(unsigned char)keys[index];
+		queue->depth[index] = depth;
+	}
+
+	queue->length += count;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Takes keys off the front of a queue. */
+static void
+queue_drop(
+	struct vi_key_queue *queue,
+	size_t count)
+{
+	/* Takes no more than there are. */
+	if (count > queue->length)
+		count = queue->length;
+
+	/* Moves the rest down. */
+	memmove(queue->keys, queue->keys + count, (queue->length - count) * sizeof(queue->keys[0]));
+	memmove(queue->depth, queue->depth + count, queue->length - count);
+	queue->length -= count;
 }
 
 /*
@@ -1796,8 +2050,10 @@ operator(
 	}
 
 	/* c goes on to insert in place of the text. */
-	if (operator_key == 'c')
-		insert_mode(editor, 1);
+	if (operator_key == 'c') {
+		editor->insert_label = "-- CHANGE --";
+		insert_mode(editor, 1, 0);
+	}
 }
 
 /*
@@ -1807,7 +2063,8 @@ operator(
 static void
 insert_mode(
 	struct vi_editor *editor,
-	unsigned long count)
+	unsigned long count,
+	int supplied)
 {
 	struct vi_line *line;
 	int key;
@@ -1816,13 +2073,23 @@ insert_mode(
 	/* The cursor may now rest at the end of the line; the typed text starts here. */
 	editor->mode = VI_MODE_INSERT;
 	editor->insert_start = editor->cursor;
+	editor->indent_active = supplied;
+	editor->indent_restore = 0;
 
 	/* Takes keys until ESC or CONTROL-C, or until the editor stops. */
 	for (;;) {
 		key = vi_editor_key(editor);
 		done = key_ends_input(key);
-		if (done)
+		if (done) {
+			/* A word typed last may be an abbreviation, and an indent nothing was typed after is taken back. */
+			if (key != VI_KEY_STOP) {
+				expand_abbreviation(editor);
+				remove_supplied_indent(editor);
+			}
+
 			break;
+		}
+
 		insert_key(editor, key);
 	}
 
@@ -1865,13 +2132,13 @@ insert_key(
 	switch (key) {
 	case VI_KEY_RETURN:
 	case VI_KEY_NEWLINE:
-		/* Splits the line at the cursor. */
-		error = vi_edit(editor, VI_CHANGE_SPLIT_LINE, editor->cursor.line, editor->cursor.offset, "", 0);
-		if (error == 0) {
-			editor->cursor.line++;
-			editor->cursor.offset = 0;
-		}
-
+		/* A word typed last may be an abbreviation; then splits the line at the cursor. */
+		expand_abbreviation(editor);
+		error = insert_newline(editor);
+		break;
+	case VI_KEY_CONTROL_D:
+		/* Takes a shiftwidth off the indent, when autoindent is on. */
+		error = insert_control_d(editor);
 		break;
 	case VI_KEY_BACKSPACE:
 	case VI_KEY_ERASE:
@@ -1989,11 +2256,25 @@ insert_key(
 			break;
 		}
 
+		/* A word ends at a character that is not part of a word; it may be an abbreviation. */
+		if (!is_word_key(key))
+			expand_abbreviation(editor);
+
 		/* Reads the whole character the key starts. */
 		status = read_character(editor, key, text, &length);
 		if (status != 0)
 			break;
 		error = insert_text(editor, text, length);
+		editor->indent_active = 0;
+
+		/* A closing bracket shows its partner for a moment; a long line is broken at the margin. */
+		if (error == 0) {
+			if (editor->options.showmatch && length == 1 && (text[0] == ')' || text[0] == ']' || text[0] == '}'))
+				show_match(editor, (unsigned char)text[0]);
+			if (editor->options.wrapmargin > 0 && key != ' ' && key != VI_KEY_TAB)
+				wrap_line(editor);
+		}
+
 		break;
 	}
 
@@ -2633,8 +2914,17 @@ command_open(
 	struct vi_editor *editor,
 	int above)
 {
+	struct vi_line *line;
 	size_t index;
+	size_t columns;
 	int error;
+
+	/* The autoindent option gives the new line the indent of the line it is opened from. */
+	columns = 0;
+	if (editor->options.autoindent) {
+		line = line_at(editor, editor->cursor.line);
+		columns = vi_indent_columns(line->text, line->length, editor->options.tabstop);
+	}
 
 	/* Adds the empty line. */
 	index = editor->cursor.line + 1;
@@ -2646,10 +2936,13 @@ command_open(
 		return;
 	}
 
-	/* Types into the new line. */
+	/* Types into the new line, after the indent that was supplied. */
 	editor->cursor.line = index;
 	editor->cursor.offset = 0;
-	insert_mode(editor, 1);
+	if (columns > 0)
+		insert_indent(editor, index, columns);
+	editor->insert_label = "-- INSERT --";
+	insert_mode(editor, 1, columns > 0);
 }
 
 /*
@@ -2662,7 +2955,8 @@ command_ex_mode(
 {
 	int error;
 
-	/* The terminal goes back to the shell's modes while commands are typed a line at a time. */
+	/* The open mode ends; the terminal goes back to the shell's modes while commands are typed a line at a time. */
+	editor->open_mode = 0;
 	vi_terminal_leave(&editor->terminal);
 	editor->ex_mode = 1;
 	(void)ex_run(editor);
@@ -2859,4 +3153,558 @@ insert_repeat(
 
 	/* The cursor goes after the copies. */
 	editor->cursor.offset += length * (size_t)count;
+}
+
+/*
+ * Counts the bytes of blanks a line starts with.
+ */
+size_t
+vi_indent_bytes(
+	const char *text,
+	size_t length)
+{
+	size_t index;
+
+	/* A blank is a space or a tab. */
+	index = 0;
+	while (index < length && (text[index] == ' ' || text[index] == '\t'))
+		index++;
+
+	/* How many. */
+	return index;
+}
+
+/*
+ * Counts the columns the blanks a line starts with take, where a tab
+ * reaches the next multiple of the tab stop.
+ */
+size_t
+vi_indent_columns(
+	const char *text,
+	size_t length,
+	long tabstop)
+{
+	size_t index;
+	size_t columns;
+	size_t stop;
+
+	/* A tab stop is a positive number. */
+	stop = 8;
+	if (tabstop > 0)
+		stop = (size_t)tabstop;
+
+	/* Adds the width of each leading blank. */
+	columns = 0;
+	for (index = 0; index < length; index++) {
+		if (text[index] == ' ')
+			columns++;
+		else if (text[index] == '\t')
+			columns += stop - columns % stop;
+		else
+			break;
+	}
+
+	/* The columns. */
+	return columns;
+}
+
+/*
+ * Writes the blanks that make up an indent of some columns: as many tabs
+ * as fit, then spaces.  Returns how many bytes were written (at most
+ * size - 1; the text is ended by a NUL).
+ */
+size_t
+vi_indent_text(
+	char *out,
+	size_t size,
+	size_t columns,
+	long tabstop)
+{
+	size_t stop;
+	size_t used;
+
+	/* A tab stop is a positive number. */
+	stop = 8;
+	if (tabstop > 0)
+		stop = (size_t)tabstop;
+
+	/* Tabs first, then the spaces that are left. */
+	used = 0;
+	while (columns >= stop && used + 1 < size) {
+		out[used] = '\t';
+		used++;
+		columns -= stop;
+	}
+
+	while (columns > 0 && used + 1 < size) {
+		out[used] = ' ';
+		used++;
+		columns--;
+	}
+
+	/* Ends the text. */
+	if (size > 0)
+		out[used] = '\0';
+
+	/* The bytes written. */
+	return used;
+}
+
+/*
+ * Gives the indent after one CONTROL-D takes off: it goes back to the
+ * previous multiple of the shiftwidth.
+ */
+size_t
+vi_indent_decrease(
+	size_t columns,
+	long shiftwidth)
+{
+	size_t width;
+	size_t part;
+
+	/* A shiftwidth of nothing changes nothing. */
+	if (shiftwidth <= 0)
+		return columns;
+	width = (size_t)shiftwidth;
+
+	/* Nothing is left of no indent. */
+	if (columns == 0)
+		return 0;
+
+	/* To the multiple below, or one whole shiftwidth when already on one. */
+	part = columns % width;
+	if (part == 0)
+		part = width;
+	if (part > columns)
+		return 0;
+
+	/* The new indent. */
+	return columns - part;
+}
+
+/*
+ * Makes the screen the open mode: the line the cursor is on, shown on the
+ * last row of the terminal.
+ */
+void
+vi_open_enter(
+	struct vi_editor *editor)
+{
+	/* The screen draws only the one line from now on. */
+	editor->open_mode = 1;
+	vi_screen_invalidate(editor);
+
+	/* Line mode hands over to the screen editor, as the visual command does. */
+	if (editor->ex_mode)
+		editor->ex_visual = 1;
+}
+
+/* Tells whether a key is a byte of a word: a letter, a digit, an underscore, or part of a UTF-8 character. */
+static int
+is_word_key(
+	int byte)
+{
+	/* The keys without a byte of their own are no part of a word. */
+	if (byte > 0xff)
+		return 0;
+
+	/* Letters and digits. */
+	if (byte >= 'a' && byte <= 'z')
+		return 1;
+	if (byte >= 'A' && byte <= 'Z')
+		return 1;
+	if (byte >= '0' && byte <= '9')
+		return 1;
+
+	/* The underscore and the bytes of a UTF-8 character. */
+	if (byte == '_' || byte >= 0x80)
+		return 1;
+
+	/* Anything else ends a word. */
+	return 0;
+}
+
+/*
+ * Puts an abbreviation in place of the word before the cursor when the
+ * word was typed in this insertion and an abbreviation stands for it.
+ */
+static void
+expand_abbreviation(
+	struct vi_editor *editor)
+{
+	struct vi_line *line;
+	const char *replacement;
+	size_t replacement_length;
+	size_t start;
+	size_t end;
+	size_t previous;
+	int error;
+
+	/* Nothing to do without abbreviations. */
+	if (editor->abbreviation_count == 0)
+		return;
+
+	/* Finds the word that ends at the cursor. */
+	line = line_at(editor, editor->cursor.line);
+	end = editor->cursor.offset;
+	start = end;
+	while (start > 0) {
+		previous = vi_text_previous(line->text, line->length, start);
+		if (!is_word_key((unsigned char)line->text[previous]))
+			break;
+		start = previous;
+	}
+
+	if (start == end)
+		return;
+
+	/* A word that began before what was typed is not abbreviated. */
+	if (editor->cursor.line == editor->insert_start.line && start < editor->insert_start.offset)
+		return;
+
+	/* Looks the word up. */
+	replacement = ex_abbreviation_lookup(editor, line->text + start, end - start, &replacement_length);
+	if (replacement == NULL)
+		return;
+
+	/* Replaces the word. */
+	error = vi_edit(editor, VI_CHANGE_DELETE_TEXT, editor->cursor.line, start, "", end - start);
+	if (error == 0)
+		error = vi_edit(editor, VI_CHANGE_INSERT_TEXT, editor->cursor.line, start, replacement, replacement_length);
+	if (error != 0) {
+		report_error(editor, error);
+		return;
+	}
+
+	editor->cursor.offset = start + replacement_length;
+	editor->indent_active = 0;
+}
+
+/* Puts an indent of some columns at the start of a line and the cursor after it. */
+static void
+insert_indent(
+	struct vi_editor *editor,
+	size_t line,
+	size_t columns)
+{
+	char indent[512];
+	size_t used;
+	int error;
+
+	/* Writes the blanks. */
+	used = vi_indent_text(indent, sizeof(indent), columns, editor->options.tabstop);
+	if (used == 0)
+		return;
+
+	/* Puts them in. */
+	error = vi_edit(editor, VI_CHANGE_INSERT_TEXT, line, 0, indent, used);
+	if (error != 0) {
+		report_error(editor, error);
+		return;
+	}
+
+	/* The cursor is after the indent, which counts as supplied until something is typed. */
+	editor->cursor.line = line;
+	editor->cursor.offset = used;
+	editor->indent_active = 1;
+}
+
+/*
+ * Takes the indent off a line that autoindent gave and nothing was typed
+ * after: the line is left empty.
+ */
+static void
+remove_supplied_indent(
+	struct vi_editor *editor)
+{
+	struct vi_line *line;
+	size_t length;
+	int error;
+
+	/* Only an indent that nothing followed is taken back. */
+	if (!editor->indent_active)
+		return;
+	editor->indent_active = 0;
+	line = line_at(editor, editor->cursor.line);
+	length = line->length;
+	if (length == 0 || vi_indent_bytes(line->text, length) != length)
+		return;
+
+	/* Empties the line. */
+	error = vi_edit(editor, VI_CHANGE_DELETE_TEXT, editor->cursor.line, 0, "", length);
+	if (error != 0) {
+		report_error(editor, error);
+		return;
+	}
+
+	editor->cursor.offset = 0;
+}
+
+/*
+ * Splits the line at the cursor for RETURN in insert mode; with
+ * autoindent the new line starts with the indent of the line it came from.
+ *
+ * Returns 0 or an error number.
+ */
+static int
+insert_newline(
+	struct vi_editor *editor)
+{
+	struct vi_line *line;
+	size_t columns;
+	size_t blanks;
+	int error;
+
+	/* The indent of the new line is the one the line has before the cursor. */
+	columns = 0;
+	if (editor->options.autoindent) {
+		line = line_at(editor, editor->cursor.line);
+		blanks = vi_indent_bytes(line->text, line->length);
+		if (blanks > editor->cursor.offset)
+			blanks = editor->cursor.offset;
+		columns = vi_indent_columns(line->text, blanks, editor->options.tabstop);
+		if (editor->indent_restore) {
+			columns = editor->indent_restore_columns;
+			editor->indent_restore = 0;
+		}
+	}
+
+	/* A line that holds only the indent autoindent gave loses it. */
+	remove_supplied_indent(editor);
+
+	/* Splits the line at the cursor. */
+	error = vi_edit(editor, VI_CHANGE_SPLIT_LINE, editor->cursor.line, editor->cursor.offset, "", 0);
+	if (error != 0)
+		return error;
+	editor->cursor.line++;
+	editor->cursor.offset = 0;
+	editor->indent_active = 0;
+
+	/* The new line starts with the indent. */
+	if (columns > 0)
+		insert_indent(editor, editor->cursor.line, columns);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Does CONTROL-D in insert mode with autoindent: takes one shiftwidth off
+ * the indent before the cursor; after a 0 it takes off all the indent, and
+ * after a ^ all the indent of this line only.
+ *
+ * Returns 0 or an error number.
+ */
+static int
+insert_control_d(
+	struct vi_editor *editor)
+{
+	struct vi_line *line;
+	char indent[512];
+	size_t offset;
+	size_t blanks;
+	size_t columns;
+	size_t used;
+	int caret;
+	int error;
+
+	/* Without autoindent the key does nothing. */
+	if (!editor->options.autoindent) {
+		vi_bell(editor);
+		return 0;
+	}
+
+	/* A 0 or a ^ right after the indent before the cursor asks to take it all off. */
+	line = line_at(editor, editor->cursor.line);
+	offset = editor->cursor.offset;
+	blanks = vi_indent_bytes(line->text, line->length);
+	if (offset >= 1 && offset - 1 == blanks && (line->text[offset - 1] == '0' || line->text[offset - 1] == '^')) {
+		caret = line->text[offset - 1] == '^';
+		columns = vi_indent_columns(line->text, blanks, editor->options.tabstop);
+		error = vi_edit(editor, VI_CHANGE_DELETE_TEXT, editor->cursor.line, 0, "", offset);
+		if (error != 0)
+			return error;
+		editor->cursor.offset = 0;
+		editor->indent_active = 1;
+		if (caret) {
+			editor->indent_restore = 1;
+			editor->indent_restore_columns = columns;
+		}
+
+		return 0;
+	}
+
+	/* Only blanks may come before the cursor. */
+	if (offset == 0 || offset > blanks) {
+		vi_bell(editor);
+		return 0;
+	}
+
+	/* Takes one shiftwidth off. */
+	columns = vi_indent_columns(line->text, offset, editor->options.tabstop);
+	columns = vi_indent_decrease(columns, editor->options.shiftwidth);
+	used = vi_indent_text(indent, sizeof(indent), columns, editor->options.tabstop);
+	error = vi_edit(editor, VI_CHANGE_DELETE_TEXT, editor->cursor.line, 0, "", offset);
+	if (error != 0)
+		return error;
+	if (used > 0) {
+		error = vi_edit(editor, VI_CHANGE_INSERT_TEXT, editor->cursor.line, 0, indent, used);
+		if (error != 0)
+			return error;
+	}
+
+	editor->cursor.offset = used;
+	editor->indent_active = 1;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Shows the partner of the bracket just typed: the cursor goes to the
+ * matching opening bracket for a second (a key typed ends the wait), then
+ * returns.  A bracket with no partner rings the bell.
+ */
+static void
+show_match(
+	struct vi_editor *editor,
+	int closing)
+{
+#ifdef _WIN32
+	UNUSED_PARAMETER(editor);
+	UNUSED_PARAMETER(closing);
+#else
+	struct pollfd entry;
+	struct vi_position saved;
+	struct vi_position found;
+	const struct vi_line *line;
+	size_t line_index;
+	size_t offset;
+	long depth;
+	int opening;
+	int pending;
+
+	/* The bracket that opens what the typed one closes. */
+	opening = '(';
+	if (closing == ']')
+		opening = '[';
+	else if (closing == '}')
+		opening = '{';
+
+	/* Looks back from the bracket just typed, counting the pairs between. */
+	depth = 1;
+	found.line = 0;
+	found.offset = 0;
+	line_index = editor->cursor.line;
+	offset = editor->cursor.offset - 1;
+	for (;;) {
+		line = &editor->buffer.lines[line_index];
+		while (offset > 0) {
+			offset--;
+			if (line->text[offset] == closing) {
+				depth++;
+			} else if (line->text[offset] == opening) {
+				depth--;
+				if (depth == 0) {
+					found.line = line_index;
+					found.offset = offset;
+					break;
+				}
+			}
+		}
+
+		if (depth == 0 || line_index == 0)
+			break;
+		line_index--;
+		offset = editor->buffer.lines[line_index].length;
+	}
+
+	/* No partner. */
+	if (depth != 0) {
+		vi_bell(editor);
+		return;
+	}
+
+	/* Typed-ahead keys or a replay do not wait for the show. */
+	pending = vi_terminal_input_pending(&editor->terminal);
+	if (pending || editor->replay.position < editor->replay.length)
+		return;
+
+	/* The cursor rests on the partner for a second, or until a key is typed. */
+	saved = editor->cursor;
+	editor->cursor = found;
+	vi_screen_update(editor);
+	memset(&entry, 0, sizeof(entry));
+	entry.fd = editor->terminal.input;
+	entry.events = POLLIN;
+	(void)poll(&entry, 1, 1000);
+	editor->cursor = saved;
+#endif
+}
+
+/*
+ * Breaks the line at the last blank before the word being typed when the
+ * word reaches past the margin the wrapmargin option leaves at the right
+ * edge of the screen.
+ */
+static void
+wrap_line(
+	struct vi_editor *editor)
+{
+	struct vi_line *line;
+	size_t column;
+	size_t limit;
+	size_t word_start;
+	size_t run_start;
+	size_t columns;
+	size_t after;
+	int error;
+
+	/* The margin only counts on a screen of known width. */
+	if (editor->terminal.columns <= editor->options.wrapmargin)
+		return;
+	limit = (size_t)editor->terminal.columns - (size_t)editor->options.wrapmargin;
+
+	/* The typed character must end past the limit. */
+	line = line_at(editor, editor->cursor.line);
+	column = vi_text_column(line->text, line->length, editor->cursor.offset);
+	if (column <= limit)
+		return;
+
+	/* The word being typed starts after the last blank before the cursor. */
+	word_start = editor->cursor.offset;
+	while (word_start > 0 && line->text[word_start - 1] != ' ' && line->text[word_start - 1] != '\t')
+		word_start--;
+	if (word_start == 0)
+		return;
+
+	/* The blanks before the word are taken out; nothing but an indent before them means no place to break. */
+	run_start = word_start;
+	while (run_start > 0 && (line->text[run_start - 1] == ' ' || line->text[run_start - 1] == '\t'))
+		run_start--;
+	if (run_start == 0)
+		return;
+
+	/* The new line gets the indent of this one when autoindent is on. */
+	columns = 0;
+	if (editor->options.autoindent)
+		columns = vi_indent_columns(line->text, line->length, editor->options.tabstop);
+	after = editor->cursor.offset - word_start;
+
+	/* Removes the blanks and splits the line there. */
+	error = vi_edit(editor, VI_CHANGE_DELETE_TEXT, editor->cursor.line, run_start, "", word_start - run_start);
+	if (error == 0)
+		error = vi_edit(editor, VI_CHANGE_SPLIT_LINE, editor->cursor.line, run_start, "", 0);
+	if (error != 0) {
+		report_error(editor, error);
+		return;
+	}
+
+	editor->cursor.line++;
+	editor->cursor.offset = after;
+	if (columns > 0) {
+		insert_indent(editor, editor->cursor.line, columns);
+		editor->cursor.offset = after + (editor->cursor.offset);
+		editor->indent_active = 0;
+	}
 }

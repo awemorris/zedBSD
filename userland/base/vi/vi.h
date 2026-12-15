@@ -321,21 +321,33 @@ struct vi_keys {
 };
 
 /*
- * The edit options of ex that p046 gives a meaning to.
+ * The edit options of ex.
  *
- * Every flag holds 0 or 1 and every number is the option's value.  The
- * defaults are the ones the standard names.
+ * Every flag holds 0 or 1 and every number is the option's value; the
+ * strings end in a NUL.  The defaults are the ones the standard names,
+ * and the environment gives the shell, the directory, the terminal name
+ * and the size of the window.
  */
 struct ex_options {
+	int autoindent;
 	int autoprint;
 	int autowrite;
+	int beautify;
 	int edcompatible;
+	int errorbells;
+	int exrc;
 	int ignorecase;
 	int list;
 	int magic;
+	int mesg;
 	int number;
 	int prompt;
 	int readonly;
+	int redraw;
+	int remap;
+	int showmatch;
+	int showmode;
+	int slowopen;
 	int terse;
 	int warn;
 	int wrapscan;
@@ -344,8 +356,52 @@ struct ex_options {
 	long scroll;
 	long shiftwidth;
 	long tabstop;
+	long taglength;
 	long window;
+	long wrapmargin;
+	char directory[256];
+	char paragraphs[64];
+	char sections[64];
 	char shell[256];
+	char tags[256];
+	char term[64];
+};
+
+/* The most mappings, and the most abbreviations, the editor holds. */
+#define EX_MAP_LIMIT 64U
+
+/* The deepest chain of maps that map again, and the most levels of source. */
+#define EX_MAP_DEPTH_LIMIT 32U
+#define EX_SOURCE_DEPTH_LIMIT 10U
+
+/* The most keys that wait to be matched against the maps. */
+#define VI_MAP_QUEUE_LENGTH 4096U
+
+/*
+ * One map or one abbreviation: what is typed and what it stands for.
+ *
+ * Both are the bytes the user typed, with each CONTROL-V taken out.  input
+ * is set for a mapping made by map! (for the input mode).
+ */
+struct ex_map {
+	char *lhs;
+	char *rhs;
+	size_t lhs_length;
+	size_t rhs_length;
+	int input;
+};
+
+/*
+ * The keys that wait in front of the editor: the keys of a map that are
+ * to be matched against the maps again, or handed out as they are.
+ *
+ * depth says how many maps made the key (0 for a key typed), so that maps
+ * that call each other forever are stopped.
+ */
+struct vi_key_queue {
+	int keys[VI_MAP_QUEUE_LENGTH];
+	unsigned char depth[VI_MAP_QUEUE_LENGTH];
+	size_t length;
 };
 
 /*
@@ -449,6 +505,20 @@ struct ex_command {
  * a line the command still has to visit.  feed points into the text of
  * the commands being run when they carry the lines that an append or an
  * insert takes, and is NULL when those lines come from the standard input.
+ *
+ * option_defaults holds the options as they started, which set compares
+ * with.  maps and abbreviations are the tables map and abbreviate make.
+ * map_input holds keys waiting to be matched against the maps, and
+ * map_output keys a map made that are handed out as they are;
+ * map_disabled turns the maps off while a question is answered.  source_depth
+ * counts the files being read by source, and last_buffer is the buffer @@
+ * runs again.  open_mode is set while the screen is the one line of the
+ * open command.  insert_label names the insert command for the showmode
+ * option.  highlight marks, in highlight_line from highlight_start to
+ * highlight_end, the text a substitute asks about.  indent_active says
+ * that the indent of the line being typed was supplied by autoindent, and
+ * indent_restore that the indent a CONTROL-D with ^ took away, of
+ * indent_restore_columns columns, returns on the next line.
  */
 struct vi_editor {
 	struct vi_buffer buffer;
@@ -501,6 +571,25 @@ struct vi_editor {
 	int last_subst_confirm;
 	char *last_bang;
 	struct ex_options options;
+	struct ex_options option_defaults;
+	struct ex_map maps[EX_MAP_LIMIT];
+	size_t map_count;
+	struct ex_map abbreviations[EX_MAP_LIMIT];
+	size_t abbreviation_count;
+	struct vi_key_queue map_input;
+	struct vi_key_queue map_output;
+	int map_disabled;
+	int source_depth;
+	int last_buffer;
+	int open_mode;
+	const char *insert_label;
+	int highlight;
+	size_t highlight_line;
+	size_t highlight_start;
+	size_t highlight_end;
+	int indent_active;
+	int indent_restore;
+	size_t indent_restore_columns;
 	unsigned char *global_marks;
 	size_t global_length;
 	size_t global_hint;
@@ -538,6 +627,10 @@ int vi_edit(struct vi_editor *editor, enum vi_change_kind kind, size_t line, siz
 int vi_file_load(struct vi_editor *editor, const char *path);
 int vi_file_write(struct vi_editor *editor, const char *path, int force);
 void vi_file_recover(struct vi_editor *editor);
+int vi_file_preserve(struct vi_editor *editor, char *path, size_t size);
+void vi_file_recover_discard(void);
+int vi_file_recover_named(struct vi_editor *editor, const char *name);
+int vi_file_recover_list(const struct vi_editor *editor);
 
 /* terminal.c */
 int vi_terminal_open(struct vi_terminal *terminal);
@@ -561,6 +654,7 @@ void vi_screen_invalidate(struct vi_editor *editor);
 void vi_screen_free(struct vi_editor *editor);
 void vi_screen_update(struct vi_editor *editor);
 void vi_screen_center(struct vi_editor *editor);
+void vi_screen_configure(const struct vi_editor *editor);
 
 /* command.c */
 void vi_command(struct vi_editor *editor, int key);
@@ -571,11 +665,35 @@ void vi_bell(struct vi_editor *editor);
 void vi_cursor_clamp(struct vi_editor *editor);
 void vi_cursor_first_nonblank(struct vi_editor *editor);
 int vi_read_line(struct vi_editor *editor, char prompt);
+size_t vi_indent_bytes(const char *text, size_t length);
+size_t vi_indent_columns(const char *text, size_t length, long tabstop);
+size_t vi_indent_text(char *out, size_t size, size_t columns, long tabstop);
+size_t vi_indent_decrease(size_t columns, long shiftwidth);
+void vi_open_enter(struct vi_editor *editor);
 
 /* ex.c */
 void vi_ex_command(struct vi_editor *editor, const char *line);
 void vi_ex_file_status(struct vi_editor *editor);
 void ex_options_init(struct vi_editor *editor);
+
+/* ex-option.c */
+int ex_cmd_set(struct vi_editor *editor, struct ex_command *command);
+int ex_option_apply(struct vi_editor *editor, const char *text);
+size_t ex_option_count(void);
+
+/* ex-init.c */
+int ex_init_run(struct vi_editor *editor);
+int ex_cmd_source(struct vi_editor *editor, struct ex_command *command);
+int ex_source_file(struct vi_editor *editor, const char *path, int check_owner);
+
+/* ex-map.c */
+int ex_cmd_map(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_unmap(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_abbreviate(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_unabbreviate(struct vi_editor *editor, struct ex_command *command);
+void ex_maps_free(struct vi_editor *editor);
+int ex_map_lookup(const struct vi_editor *editor, const int *keys, size_t length, int input, size_t *match, int *longer);
+const char *ex_abbreviation_lookup(const struct vi_editor *editor, const char *word, size_t length, size_t *rhs_length);
 
 /* ex-line.c */
 int ex_run(struct vi_editor *editor);
@@ -644,6 +762,15 @@ int ex_cmd_scroll(struct vi_editor *editor, struct ex_command *command);
 int ex_cmd_visual(struct vi_editor *editor, struct ex_command *command);
 int ex_cmd_goto(struct vi_editor *editor, struct ex_command *command);
 int ex_cmd_unsupported(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_chdir(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_shell(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_suspend(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_version(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_execute_buffer(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_open(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_tag(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_preserve(struct vi_editor *editor, struct ex_command *command);
+int ex_cmd_recover(struct vi_editor *editor, struct ex_command *command);
 int ex_args_set(struct vi_editor *editor, size_t count, char **names);
 int ex_start_file(struct vi_editor *editor, const char *name);
 

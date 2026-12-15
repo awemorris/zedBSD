@@ -120,6 +120,16 @@ main(
 	if (status != 0)
 		return status;
 
+	/* -r with no file names lists the recovery files and does nothing else. */
+	if (options.recover && options.operand_count == 0) {
+		memset(editor, 0, sizeof(*editor));
+		ex_options_init(editor);
+		(void)vi_file_recover_list(editor);
+		(void)fflush(stdout);
+		free(options.words);
+		return 0;
+	}
+
 	/* Reads the first file. */
 	status = start_buffer(editor, &options);
 	free(options.words);
@@ -170,6 +180,7 @@ main(
 	free(editor->unnamed.text);
 	(void)ex_args_set(editor, 0, NULL);
 	free(editor->file_name);
+	ex_maps_free(editor);
 	if (editor->search_compiled)
 		regfree(&editor->search_regex);
 
@@ -570,6 +581,21 @@ start_buffer(
 	if (editor->ex_mode && !editor->silent && editor->message[0] != '\0')
 		(void)fprintf(stdout, "%s\n", editor->message);
 
+	/* The commands of the start files come before the commands of the command line, except with -s. */
+	if (!options->silent)
+		(void)ex_init_run(editor);
+
+	/* -r with a file name brings back what was kept of it. */
+	if (options->recover && options->operand_count > 0) {
+		error = vi_file_recover_named(editor, options->operands[0]);
+		if (error != 0) {
+			(void)fprintf(stderr, "%s: %s\n", options->ex_program ? "ex" : "vi", editor->message);
+			return 1;
+		}
+
+		editor->message[0] = '\0';
+	}
+
 	/* Succeeded. */
 	return 0;
 }
@@ -609,6 +635,12 @@ start_terminal(
 	if (error != 0) {
 		(void)fprintf(stderr, "vi: %s\n", strerror(error));
 		return 1;
+	}
+
+	/* The open mode draws on the screen the shell left; it takes no other screen. */
+	if (editor->open_mode) {
+		editor->terminal.enter_string[0] = '\0';
+		editor->terminal.leave_string[0] = '\0';
 	}
 
 	/* Gives the terminal back however vi ends, and takes the signals vi handles. */

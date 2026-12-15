@@ -52,7 +52,8 @@ static int run_substitution(struct vi_editor *editor, struct ex_command *command
 static int substitute_line(struct vi_editor *editor, struct ex_regex *regex, const char *template, struct substitution *request, size_t number, size_t *added, size_t *matched, int *stop);
 static int build_replacement(struct ex_string *out, const char *template, const char *text, const regmatch_t *groups, struct case_state *state);
 static int emit_text(struct ex_string *out, const char *text, size_t length, struct case_state *state);
-static int confirm_match(struct vi_editor *editor, const char *text, size_t length, const regmatch_t *match, int *answer);
+static int confirm_match(struct vi_editor *editor, size_t number, const char *text, size_t length, const regmatch_t *match, int *answer);
+static int confirm_on_screen(struct vi_editor *editor, size_t number, const char *text, size_t length, const regmatch_t *match, int *answer);
 static int do_global(struct vi_editor *editor, struct ex_command *command, int invert);
 static void free_substitution(struct substitution *request);
 static int global_next(struct vi_editor *editor, size_t *index);
@@ -412,6 +413,12 @@ parse_flags(
 	char *end;
 	int first_flag;
 
+	/* With the edcompatible option the flags of the last substitution are kept, and the letters toggle them. */
+	if (editor->options.edcompatible) {
+		request->global = editor->last_subst_global;
+		request->confirm = editor->last_subst_confirm;
+	}
+
 	/* Starts with the flags of the last substitution when an & comes first. */
 	position = *text;
 	first_flag = 1;
@@ -423,9 +430,17 @@ parse_flags(
 			request->global = editor->last_subst_global;
 			request->confirm = editor->last_subst_confirm;
 		} else if (*position == 'g') {
-			request->global = 1;
+			if (editor->options.edcompatible) {
+				request->global = !request->global;
+			} else {
+				request->global = 1;
+			}
 		} else if (*position == 'c') {
-			request->confirm = 1;
+			if (editor->options.edcompatible) {
+				request->confirm = !request->confirm;
+			} else {
+				request->confirm = 1;
+			}
 		} else if (*position == 'r') {
 			request->use_last_pattern = 1;
 		} else if (*position == 'p') {
@@ -550,13 +565,6 @@ run_substitution(
 	/* Compiles the pattern; an empty one is the last one used. */
 	result = ex_use_pattern(editor, request->use_last_pattern ? "" : request->pattern, &regex);
 	if (result != 0) {
-		return -1;
-	}
-
-	/* Confirming needs the keyboard of line mode. */
-	if (request->confirm && !editor->ex_mode) {
-		ex_re_free(&regex);
-		ex_error(editor, "Confirming each substitution is not available on the screen");
 		return -1;
 	}
 
@@ -734,7 +742,7 @@ substitute_line(
 
 		/* With the c flag the user says whether this one is replaced. */
 		if (request->confirm) {
-			status = confirm_match(editor, text.data, length, groups, &answer);
+			status = confirm_match(editor, number, text.data, length, groups, &answer);
 			if (status != 0) {
 				error = -1;
 				break;
@@ -974,6 +982,7 @@ emit_text(
 static int
 confirm_match(
 	struct vi_editor *editor,
+	size_t number,
 	const char *text,
 	size_t length,
 	const regmatch_t *match,
@@ -985,6 +994,11 @@ confirm_match(
 	size_t width;
 	int status;
 	int error;
+
+	/* The screen shows the match in reverse video and takes the answer from the keyboard. */
+	if (!editor->ex_mode) {
+		return confirm_on_screen(editor, number, text, length, match, answer);
+	}
 
 	/* Shows the line, and the match marked under it. */
 	ex_write_line(editor, text, length);
@@ -1023,6 +1037,64 @@ confirm_match(
 	}
 
 	ex_string_free(&reply);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Asks about a match on the screen: the cursor goes to it, the text of
+ * the match is shown in reverse video, and one key answers (y replaces, q
+ * or ESC stops, any other key leaves the match alone).
+ *
+ * answer is as in confirm_match.  Returns 0.
+ */
+static int
+confirm_on_screen(
+	struct vi_editor *editor,
+	size_t number,
+	const char *text,
+	size_t length,
+	const regmatch_t *match,
+	int *answer)
+{
+	size_t start;
+	size_t end;
+	int key;
+
+	/* The cursor goes to the start of the match. */
+	start = (size_t)match[0].rm_so;
+	end = (size_t)match[0].rm_eo;
+	editor->cursor.line = number - 1;
+	editor->cursor.offset = start;
+	if (editor->cursor.offset >= length && length > 0) {
+		editor->cursor.offset = length - 1;
+	}
+
+	/* An empty match is shown as the character it is in front of. */
+	if (end == start && end < length) {
+		end = vi_text_next(text, length, end);
+	}
+
+	/* Marks the match and asks. */
+	editor->highlight = 1;
+	editor->highlight_line = number - 1;
+	editor->highlight_start = start;
+	editor->highlight_end = end;
+	vi_message(editor, "Replace? (y/n/q)");
+	editor->map_disabled = 1;
+	key = vi_editor_key(editor);
+	editor->map_disabled = 0;
+	editor->highlight = 0;
+	editor->message[0] = '\0';
+
+	/* y replaces, q and ESC stop, anything else skips. */
+	*answer = 0;
+	if (key == 'y') {
+		*answer = 1;
+	} else if (key == 'q' || key == VI_KEY_ESCAPE || key == VI_KEY_CONTROL_C || key == VI_KEY_STOP) {
+		*answer = 2;
+	}
 
 	/* Succeeded. */
 	return 0;
