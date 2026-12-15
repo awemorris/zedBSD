@@ -42,6 +42,7 @@
  *    and grandchild's end is checked.
  */
 
+#define _GNU_SOURCE
 #define CHECK_IMPLEMENTATION
 #include "check.h"
 
@@ -146,6 +147,10 @@
  *     reported inside.
  *   thread: the pthread that ran the body.
  *   level, active_level, nthreads0: the thread's ICVs inside.
+ *   parent_size, parent_num: the enclosing team's size and the primary
+ *     thread's number in it, as the team records them.
+ *   primary_ok: the team names the thread that forked as its primary
+ *     (thread 0 is it, the others are not).
  *   active: zomp_test_pool_active seen by thread 0.
  */
 struct region {
@@ -157,6 +162,9 @@ struct region {
 	int level[SLOTS];
 	int active_level[SLOTS];
 	int nthreads0[SLOTS];
+	int parent_size[SLOTS];
+	int parent_num[SLOTS];
+	int primary_ok[SLOTS];
 	uint32_t active;
 };
 
@@ -175,6 +183,8 @@ struct nest {
 	int inner_num[SLOTS];
 	int inner_level[SLOTS];
 	int inner_active_level[SLOTS];
+	int inner_parent_size[SLOTS];
+	int inner_parent_num[SLOTS];
 	int level1_nthreads0[SLOTS];
 	int level2_nthreads0[SLOTS];
 	int level3_nthreads0[SLOTS];
@@ -203,6 +213,25 @@ struct nest_slot {
 struct deep {
 	int depth;
 	struct region inner;
+};
+
+/*
+ * What the threads of the stack-size case record: how many ran and the
+ * size of each one's stack.
+ */
+struct stack {
+	atomic_int calls;
+	size_t size[SLOTS];
+};
+
+/*
+ * The state of the odd-barrier rounds: each thread's cell for the round,
+ * the round number, and the reads that came out wrong.
+ */
+struct odd {
+	int round;
+	int cell[SLOTS];
+	atomic_int failures;
 };
 
 /*
@@ -261,6 +290,8 @@ static void *destructor_main(void *argument);
 static void nest_inner_body(void *ctx, int32_t num);
 static void nest_outer_body(void *ctx, int32_t num);
 static void deep_body(void *ctx, int32_t num);
+static void odd_body(void *ctx, int32_t num);
+static void stack_body(void *ctx, int32_t num);
 static void level_inner_body(void *ctx, int32_t num);
 static void level_mid_body(void *ctx, int32_t num);
 static void level_outer_body(void *ctx, int32_t num);
@@ -279,9 +310,12 @@ static void case_create_fail(void);
 static void case_dyn(void);
 static void case_nthreads(void);
 static void case_fork(void);
+static int pool_after_fork_ok(void);
 static void child_passive(void);
 static void child_create_fail(int dyn, int successes);
 static void child_nthreads(int variant);
+static void child_limit(int expected);
+static void child_stack(void);
 static void child_race(int iterations);
 
 #ifdef TEST_UNDER_TSAN
@@ -367,6 +401,17 @@ region_body(
 	region->level[num] = self->cur.icv.level;
 	region->active_level[num] = self->cur.icv.active_level;
 	region->nthreads0[num] = self->cur.icv.nthreads[0];
+	region->parent_size[num] = -1;
+	region->parent_num[num] = -1;
+	if (self->cur.team->parent != NULL) {
+		region->parent_size[num] = (int)self->cur.team->parent->size;
+		region->parent_num[num] = self->cur.team->parent_num;
+	}
+	region->primary_ok[num] = 0;
+	if (num == 0 && self->cur.team->primary == self)
+		region->primary_ok[num] = 1;
+	if (num != 0 && self->cur.team->primary != NULL && self->cur.team->primary != self)
+		region->primary_ok[num] = 1;
 
 	/* Thread 0 also reads the pool's active count. */
 	if (num == 0)
@@ -416,6 +461,14 @@ region_ok(
 		}
 		if (region->thread_num[index] != index) {
 			fprintf(stderr, "slot %d thread num %d\n", index, region->thread_num[index]);
+			return 0;
+		}
+		if (region->parent_size[index] != 1 || region->parent_num[index] != 0) {
+			fprintf(stderr, "slot %d parent size %d num %d\n", index, region->parent_size[index], region->parent_num[index]);
+			return 0;
+		}
+		if (region->primary_ok[index] != 1) {
+			fprintf(stderr, "slot %d primary is wrong\n", index);
 			return 0;
 		}
 	}
@@ -570,6 +623,10 @@ child_mode(
 		child_nthreads(1);
 	} else if (strcmp(mode, "nthreads2") == 0) {
 		child_nthreads(2);
+	} else if (strcmp(mode, "limit") == 0) {
+		child_limit(atoi(argument));
+	} else if (strcmp(mode, "stack") == 0) {
+		child_stack();
 	} else if (strcmp(mode, "race") == 0) {
 		child_race(atoi(argument));
 	} else {
@@ -802,6 +859,12 @@ nest_inner_body(
 	nest->inner_num[slot->outer_num] = num;
 	nest->inner_level[slot->outer_num] = self->cur.icv.level;
 	nest->inner_active_level[slot->outer_num] = self->cur.icv.active_level;
+	nest->inner_parent_size[slot->outer_num] = -1;
+	nest->inner_parent_num[slot->outer_num] = -1;
+	if (self->cur.team->parent != NULL) {
+		nest->inner_parent_size[slot->outer_num] = (int)self->cur.team->parent->size;
+		nest->inner_parent_num[slot->outer_num] = self->cur.team->parent_num;
+	}
 
 	/* A barrier of a team of one returns at once; the outer team's state is not touched. */
 	__zomp_barrier();
@@ -873,6 +936,34 @@ deep_body(
 }
 
 /*
+ * The body of the odd-barrier rounds: writes the thread's cell, passes one
+ * barrier (so the team's sense is the other one when the region ends), then
+ * reads every cell.
+ */
+static void
+odd_body(
+	void *ctx,
+	int32_t num)
+{
+	struct odd *odd;
+	int index;
+	int size;
+
+	odd = ctx;
+	size = __zomp_team_size();
+
+	/* Writes this thread's cell, passes the barrier, and reads the whole team's cells: all hold the round. */
+	odd->cell[num] = odd->round;
+	__zomp_barrier();
+	for (index = 0;
+	     index < size;
+	     index++) {
+		if (odd->cell[index] != odd->round)
+			atomic_fetch_add(&odd->failures, 1);
+	}
+}
+
+/*
  * Case 3: serialized nested regions.
  */
 static void
@@ -880,6 +971,7 @@ case_nested(void)
 {
 	struct nest nest;
 	struct deep deep;
+	struct odd odd;
 	struct region serial;
 	int index;
 	int ok;
@@ -899,7 +991,28 @@ case_nested(void)
 		CHECK_I64(nest.inner_num[index], 0);
 		CHECK_I64(nest.inner_level[index], 2);
 		CHECK_I64(nest.inner_active_level[index], 1);
+		CHECK_I64(nest.inner_parent_size[index], 3);
+		CHECK_I64(nest.inner_parent_num[index], index);
 	}
+
+	/*
+	 * Regions that pass one barrier each, 2000 times, in the same team
+	 * object: every round starts with the barrier in the other sense than
+	 * the one before, and no thread may be released early.
+	 */
+	memset(&odd, 0, sizeof(odd));
+	for (index = 0;
+	     index < 2000;
+	     index++) {
+		odd.round = index + 1;
+		__zomp_fork(odd_body, &odd, 3, 0);
+	}
+	CHECK_I64(atomic_load(&odd.failures), 0);
+
+	/* A barrier outside every region has nobody to wait for, however often it is called. */
+	__zomp_barrier();
+	__zomp_barrier();
+	__zomp_barrier();
 
 	/* Back on the main thread: number 0 of a team of 1, level 0. */
 	CHECK_I64(__zomp_thread_num(), 0);
@@ -1204,6 +1317,9 @@ case_nthreads(void)
 {
 	char *single[] = { "OMP_NUM_THREADS=4", NULL };
 	char *list[] = { "OMP_NUM_THREADS=4,3,2", "OMP_MAX_ACTIVE_LEVELS=1", NULL };
+	char *limit_three[] = { "OMP_THREAD_LIMIT=3", NULL };
+	char *limit_one[] = { "OMP_THREAD_LIMIT=1", NULL };
+	char *stack[] = { "OMP_STACKSIZE=256", NULL };
 	char output[1024];
 	int status;
 	int error;
@@ -1221,6 +1337,103 @@ case_nthreads(void)
 	CHECK(WIFEXITED(status));
 	CHECK_I64(WEXITSTATUS(status), 0);
 	CHECK_STR(output, "");
+
+	/* thread-limit-var 3: a region of 8 asked for gets min(8, 3 - 1 + 1) = 3 threads; with 1 it gets 1. */
+	error = run_mode("limit", "3", limit_three, output, sizeof(output), &status);
+	CHECK_I64(error, 0);
+	CHECK(WIFEXITED(status));
+	CHECK_I64(WEXITSTATUS(status), 0);
+	CHECK_STR(output, "");
+	error = run_mode("limit", "1", limit_one, output, sizeof(output), &status);
+	CHECK_I64(error, 0);
+	CHECK(WIFEXITED(status));
+	CHECK_I64(WEXITSTATUS(status), 0);
+	CHECK_STR(output, "");
+
+	/* stacksize-var 256 K: the workers are made with that stack size and run. */
+	error = run_mode("stack", "0", stack, output, sizeof(output), &status);
+	CHECK_I64(error, 0);
+	CHECK(WIFEXITED(status));
+	CHECK_I64(WEXITSTATUS(status), 0);
+	CHECK_STR(output, "");
+}
+
+/*
+ * The part of case 7 that checks thread-limit-var, in the child.
+ */
+static void
+child_limit(
+	int expected)
+{
+	struct region region;
+	int ok;
+
+	/* dyn-var false and 8 asked: the limit bounds the team (the choice the interface documents). */
+	memset(&region, 0, sizeof(region));
+	__zomp_fork(region_body, &region, 8, 0);
+	ok = region_ok(&region, expected, pthread_self());
+	child_expect(ok, "the team bounded by thread-limit-var came out wrong");
+	child_expect(zomp_test_cg_busy() == 1, "busy is not back to 1");
+	child_expect(zomp_test_pool_active() == 0, "active is not back to 0");
+
+	/* The limit holds again for the next region. */
+	memset(&region, 0, sizeof(region));
+	__zomp_fork(region_body, &region, 8, 0);
+	ok = region_ok(&region, expected, pthread_self());
+	child_expect(ok, "the second team bounded by thread-limit-var came out wrong");
+}
+
+/*
+ * The body that reads the size of the stack of the thread it runs on.
+ */
+static void
+stack_body(
+	void *ctx,
+	int32_t num)
+{
+	struct stack *stack;
+	pthread_attr_t attr;
+	size_t size;
+	int error;
+
+	stack = ctx;
+	atomic_fetch_add(&stack->calls, 1);
+
+	/* Reads the size the C library reports for this thread's stack. */
+	size = 0;
+	error = pthread_getattr_np(pthread_self(), &attr);
+	if (error == 0) {
+		pthread_attr_getstacksize(&attr, &size);
+		pthread_attr_destroy(&attr);
+	}
+	stack->size[num] = size;
+}
+
+/*
+ * The part of case 7 that checks stacksize-var, in the child.
+ */
+static void
+child_stack(void)
+{
+	struct stack stack;
+	int ok;
+	int index;
+
+	/* 256 with no unit is 256 K. */
+	child_expect(zomp_global.stacksize == (size_t)256 * 1024, "stacksize is not 256 K");
+
+	/* Workers made with that stack size run a region, and see a stack of about that size (the default is 8 M). */
+	memset(&stack, 0, sizeof(stack));
+	__zomp_fork(stack_body, &stack, 3, 0);
+	child_expect(atomic_load(&stack.calls) == 3, "the region with a set stack size did not run 3 threads");
+	for (index = 1;
+	     index < 3;
+	     index++) {
+		child_expect(stack.size[index] != 0, "a worker's stack size was not read");
+		child_expect(stack.size[index] <= (size_t)512 * 1024, "a worker's stack is larger than set");
+	}
+	ok = region_run(3, 3, 0);
+	child_expect(ok, "a second region with a set stack size came out wrong");
 }
 
 /*
@@ -1387,12 +1600,54 @@ idle_thread_main(
 }
 
 /*
+ * Checks, in a child of fork(), that the runtime's state was made over:
+ * the pool is empty, nothing is counted, the forking thread caches no
+ * team, and the pool's wake-up mutex (locked by the parent across the
+ * fork()) can be taken.  Reports 1 when all of it holds.
+ */
+static int
+pool_after_fork_ok(void)
+{
+	uint32_t sleepers;
+	uint32_t active;
+	int error;
+
+	/* The pool has no worker and no free team object: the workers do not exist in the child. */
+	if (zomp_pool.idle != NULL)
+		return 0;
+	if (zomp_pool.team_free != NULL)
+		return 0;
+
+	/* Nothing is counted as sleeping or as in a team. */
+	sleepers = atomic_load(&zomp_pool.sleepers);
+	if (sleepers != 0)
+		return 0;
+	active = atomic_load(&zomp_pool.active);
+	if (active != 0)
+		return 0;
+
+	/* The forking thread's cache of team objects is empty. */
+	if (zomp_self_get()->team_cache[1] != NULL)
+		return 0;
+
+	/* The wake-up mutex is usable (and is released again for the workers the child makes). */
+	error = pthread_mutex_trylock(&zomp_pool.wake_mutex);
+	if (error != 0)
+		return 0;
+	pthread_mutex_unlock(&zomp_pool.wake_mutex);
+
+	/* Succeeded: the state is as expected. */
+	return 1;
+}
+
+/*
  * Case 8: fork() of the process.
  */
 static void
 case_fork(void)
 {
 	char *environment[] = { NULL };
+	char *passive_environment[] = { "OMP_WAIT_POLICY=passive", NULL };
 	char argument[16];
 	char output[1024];
 	atomic_int failures;
@@ -1404,13 +1659,28 @@ case_fork(void)
 	int index;
 	int error;
 
-	/* After regions (the pool has workers), a child opens regions of 2 and of 3. */
+	/*
+	 * After regions (the pool has workers, the main thread caches a team),
+	 * a child opens regions of 2 and of 3.  The parent holds the pool's
+	 * wake-up mutex across the fork() (as a worker going to sleep would),
+	 * and the child finds the pool empty, the mutex usable and the forking
+	 * thread's cache of teams empty.
+	 */
+	ok = region_run(4, 4, 0);
+	CHECK_I64(ok, 1);
+	CHECK(zomp_self_get()->team_cache[1] != NULL);
 	for (index = 0;
 	     index < 20;
 	     index++) {
+		pthread_mutex_lock(&zomp_pool.wake_mutex);
 		child = fork();
 		CHECK(child >= 0);
+		if (child != 0)
+			pthread_mutex_unlock(&zomp_pool.wake_mutex);
 		if (child == 0) {
+			ok = pool_after_fork_ok();
+			if (ok == 0)
+				_exit(2);
 			ok = region_run(2, 2, 0);
 			if (ok == 0)
 				_exit(1);
@@ -1442,6 +1712,17 @@ case_fork(void)
 	     index < RACE_RUNS;
 	     index++) {
 		error = run_mode("race", argument, environment, output, sizeof(output), &status);
+		CHECK_I64(error, 0);
+		CHECK(WIFEXITED(status));
+		CHECK_I64(WEXITSTATUS(status), 0);
+		CHECK_STR(output, "");
+	}
+
+	/* The same with the passive policy, where the workers take the pool's wake-up mutex after every region. */
+	for (index = 0;
+	     index < 3;
+	     index++) {
+		error = run_mode("race", argument, passive_environment, output, sizeof(output), &status);
 		CHECK_I64(error, 0);
 		CHECK(WIFEXITED(status));
 		CHECK_I64(WEXITSTATUS(status), 0);
