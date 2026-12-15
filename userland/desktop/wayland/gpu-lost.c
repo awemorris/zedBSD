@@ -30,11 +30,42 @@
 #include "netdisp.h"
 #include "desktop.h"
 
+#include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
+#include <string.h>
+
+/* How long the compositor waits for the device to come back before it gives up, in milliseconds. */
+#define GPU_LOST_LIMIT_MS	60000U
+
+/* The wait before the second question, and the longest wait between questions (milliseconds); the wait doubles from the first to the longest. */
+#define GPU_PROBE_FIRST_MS	250U
+#define GPU_PROBE_LONGEST_MS	2000U
+
+/*
+ * The question thread's record, shared by the main thread and the one
+ * thread that asks (never more than one runs): idle, asking, or answered.
+ * The record is static because a thread blocked in the kernel while the
+ * compositor ends is left to the process's end.
+ */
+#define GPU_PROBE_IDLE		0U
+#define GPU_PROBE_ASKING	1U
+#define GPU_PROBE_ANSWERED	2U
+
+static pthread_mutex_t gpu_probe_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned gpu_probe_phase;
+static unsigned gpu_probe_devices;
+static int gpu_probe_result;
+static int gpu_probe_wake;
 
 static void gpu_drop_client(struct kwl_server *server, struct kwl_client *client);
 static void gpu_drop_surface(struct kwl_server *server, struct kwl_object *surface);
 static void gpu_reconfigure(struct kwl_server *server);
+static void gpu_probe_start(struct kwl_server *server);
+static void *gpu_probe_run(void *argument);
+static int gpu_probe_take(unsigned *devices, int *result);
+static unsigned gpu_backoff_next(unsigned backoff);
+static void gpu_restore(struct kwl_server *server, uint64_t now);
 
 /*
  * Records that the GPU was lost and wakes the event loop to let go of it.
@@ -194,6 +225,11 @@ kwl_gpu_release(
 	server->windowed = 0;
 	printf("KWL GPU released ms=%llu\n", (unsigned long long)(kwl_milliseconds() - started));
 
+	/* The first question is asked at once: the open of an idle node is what makes the kernel reset it. */
+	server->gpu_released_ms = kwl_milliseconds();
+	server->gpu_probe_ms = server->gpu_released_ms;
+	server->gpu_backoff_ms = GPU_PROBE_FIRST_MS;
+
 	/* The windows are asked to draw, so that their clients present and find their own GPU lost. */
 	gpu_reconfigure(server);
 }
@@ -275,4 +311,251 @@ gpu_reconfigure(
 				printf("KWL GPU configure errno=%d\n", error);
 		}
 	}
+}
+
+/*
+ * Follows the device's return from the top of each event-loop pass.
+ *
+ * While the state is RELEASED a thread is started when the next question
+ * is due; while it is PROBING the thread's answer is taken: a device found
+ * builds the compositor's GPU state again, any other answer waits longer
+ * (250 ms doubling to 2 s) and asks again.  A device still away after
+ * GPU_LOST_LIMIT_MS ends the compositor as a lost GPU did before.
+ */
+void
+kwl_gpu_tick(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	unsigned devices;
+	int result;
+	int answered;
+	uint64_t limit;
+	uint64_t at;
+
+	/* Only the passes between the let-go and the return. */
+	if (server->gpu_state != KWL_GPU_RELEASED && server->gpu_state != KWL_GPU_PROBING)
+		return;
+
+	/* The limit: the device has not come back. */
+	limit = server->gpu_released_ms + GPU_LOST_LIMIT_MS;
+	if (now >= limit) {
+		kwl_fatal("KWL FAILED site=gpu-lost errno=%d waited_ms=%llu", ENODEV, (unsigned long long)(now - server->gpu_released_ms));
+		server->failed = 1;
+		return;
+	}
+
+	/* The answer of the question asked. */
+	if (server->gpu_state == KWL_GPU_PROBING) {
+		answered = gpu_probe_take(&devices, &result);
+
+		/* The thread is still asking (the kernel makes it wait while it resets the device); the limit's time wakes the loop. */
+		if (!answered) {
+			kwl_timer_wake_at(server, &server->gpu_probe_timer, "gpu-probe", limit);
+			return;
+		}
+
+		/* A device was found: the compositor is built on it again. */
+		if (devices != 0U) {
+			gpu_restore(server, now);
+			return;
+		}
+
+		/* None yet (an open of the node remains, or the reset is not done): asks again later. */
+		printf("KWL GPU probe devices=0 result=%d waited_ms=%llu\n", result, (unsigned long long)(now - server->gpu_released_ms));
+		server->gpu_state = KWL_GPU_RELEASED;
+		server->gpu_probe_ms = now + server->gpu_backoff_ms;
+		server->gpu_backoff_ms = gpu_backoff_next(server->gpu_backoff_ms);
+	}
+
+	/* The question is due: a thread asks it. */
+	if (now >= server->gpu_probe_ms) {
+		gpu_probe_start(server);
+		kwl_timer_wake_at(server, &server->gpu_probe_timer, "gpu-probe", limit);
+		return;
+	}
+
+	/* The loop wakes when the next question is due, or at the limit. */
+	at = server->gpu_probe_ms;
+	if (at > limit)
+		at = limit;
+	kwl_timer_wake_at(server, &server->gpu_probe_timer, "gpu-probe", at);
+}
+
+/*
+ * Starts the thread that asks whether the device is back.  A thread that
+ * cannot be made counts as an answer of no device, so that the question is
+ * asked again later.
+ */
+static void
+gpu_probe_start(
+	struct kwl_server *server)
+{
+	int error;
+
+	/* The record is made ready before the thread can use it. */
+	pthread_mutex_lock(&gpu_probe_lock);
+
+	gpu_probe_phase = GPU_PROBE_ASKING;
+	gpu_probe_devices = 0U;
+	gpu_probe_result = 0;
+	gpu_probe_wake = server->wake[1];
+
+	pthread_mutex_unlock(&gpu_probe_lock);
+	server->gpu_state = KWL_GPU_PROBING;
+
+	/* The thread: the kernel's open of the node may wait for a reset, which the event loop must not do. */
+	error = kwl_thread_start_detached("gpu-probe", gpu_probe_run, NULL);
+	if (error != 0) {
+		/* Answered as no device; the loop's next pass asks again after the wait. */
+		pthread_mutex_lock(&gpu_probe_lock);
+
+		gpu_probe_phase = GPU_PROBE_ANSWERED;
+		gpu_probe_result = -error;
+
+		pthread_mutex_unlock(&gpu_probe_lock);
+		kwl_thread_wake(server->wake[1]);
+	}
+}
+
+/*
+ * The question thread: makes an instance with no extension, counts its
+ * physical devices, destroys the instance, and tells the main thread.  An
+ * instance is what opens the node, so the kernel resets a device nobody
+ * holds when this opens it.
+ */
+static void *
+gpu_probe_run(
+	void *argument)
+{
+	VkApplicationInfo application;
+	VkInstanceCreateInfo info;
+	VkInstance instance;
+	VkResult result;
+	uint32_t count;
+	int wake;
+
+	/* The instance, in Vulkan 1.0 as the compositor's own is. */
+	(void)argument;
+	memset(&application, 0, sizeof(application));
+	application.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+	application.pApplicationName = "wayland-probe";
+	application.apiVersion = VK_API_VERSION_1_0;
+	memset(&info, 0, sizeof(info));
+	info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+	info.pApplicationInfo = &application;
+	instance = VK_NULL_HANDLE;
+	count = 0U;
+	result = vkCreateInstance(&info, NULL, &instance);
+
+	/* The devices it can see (none while another open of the node remains). */
+	if (result == VK_SUCCESS) {
+		result = vkEnumeratePhysicalDevices(instance, &count, NULL);
+		vkDestroyInstance(instance, NULL);
+	}
+
+	/* Told to the main thread, with the wake pipe saved before the answer lets it start another. */
+	pthread_mutex_lock(&gpu_probe_lock);
+
+	wake = gpu_probe_wake;
+	gpu_probe_devices = count;
+	gpu_probe_result = (int)result;
+	gpu_probe_phase = GPU_PROBE_ANSWERED;
+
+	pthread_mutex_unlock(&gpu_probe_lock);
+	kwl_thread_wake(wake);
+	kwl_thread_ended("gpu-probe");
+
+	/* Succeeded: the thread ends. */
+	return NULL;
+}
+
+/*
+ * Takes the answer of the question, when there is one: returns 1 with the
+ * number of devices and the result, or 0 while the thread still asks.  The
+ * record is idle after an answer taken.
+ */
+static int
+gpu_probe_take(
+	unsigned *devices,
+	int *result)
+{
+	int answered;
+
+	/* The record under its lock. */
+	answered = 0;
+	pthread_mutex_lock(&gpu_probe_lock);
+
+	if (gpu_probe_phase == GPU_PROBE_ANSWERED) {
+		*devices = gpu_probe_devices;
+		*result = gpu_probe_result;
+		gpu_probe_phase = GPU_PROBE_IDLE;
+		answered = 1;
+	}
+
+	pthread_mutex_unlock(&gpu_probe_lock);
+	return answered;
+}
+
+/*
+ * The wait after one that was this long (milliseconds): twice as long, up
+ * to the longest.
+ */
+static unsigned
+gpu_backoff_next(
+	unsigned backoff)
+{
+	/* Twice as long. */
+	backoff *= 2U;
+
+	/* Not longer than the longest. */
+	if (backoff > GPU_PROBE_LONGEST_MS)
+		backoff = GPU_PROBE_LONGEST_MS;
+
+	/* Succeeded: the next wait. */
+	return backoff;
+}
+
+/*
+ * Builds the compositor's GPU state again on the device that came back, the
+ * way the start did: the Vulkan device and its objects, the capture's
+ * socket and the network displays.  The output opens at the next pass of
+ * the scheduler (windowed is 0), the wl_shm images are copied again there,
+ * and every window is configured again to draw.  A device that cannot be
+ * opened is let go of at once and asked about again later.
+ */
+static void
+gpu_restore(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	int error;
+
+	/* The device and what is made on it; the open is the same one the start does. */
+	error = kwl_compose_open(server);
+	if (error != 0) {
+		/* Whatever was made is let go of, so that no open of the node is left behind. */
+		printf("KWL GPU restore failed errno=%d waited_ms=%llu\n", error, (unsigned long long)(now - server->gpu_released_ms));
+		kwl_compose_close(server);
+		server->gpu_state = KWL_GPU_RELEASED;
+		server->gpu_probe_ms = now + server->gpu_backoff_ms;
+		server->gpu_backoff_ms = gpu_backoff_next(server->gpu_backoff_ms);
+		return;
+	}
+
+	/* The capture's socket and the network displays, as at the start. */
+	kwl_shot_open(server);
+	if (!server->headless && !server->greeter)
+		kwl_netdisp_start(server);
+
+	/* The next pass opens the output and draws the whole scene. */
+	server->gpu_state = KWL_GPU_RUNNING;
+	server->gpu_backoff_ms = GPU_PROBE_FIRST_MS;
+	kwl_timer_wake_at(server, &server->gpu_probe_timer, "gpu-probe", UINT64_MAX);
+	server->dirty = 1;
+	server->damaged = 1;
+	printf("KWL GPU restored ms=%llu waited_ms=%llu\n", (unsigned long long)(now - server->gpu_lost_ms), (unsigned long long)(now - server->gpu_released_ms));
+
+	/* The windows draw again (a wl_shm window's copy is made at that pass). */
+	gpu_reconfigure(server);
 }

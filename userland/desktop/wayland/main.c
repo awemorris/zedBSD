@@ -1153,6 +1153,9 @@ event_loop(
 			return EIO;
 		}
 
+		/* A GPU let go of is asked about, and built again when it is back (gpu-lost.c). */
+		kwl_gpu_tick(server, now);
+
 		/* The run's bound has come (its timer), or the optional frame bound, which counts only completed hardware selections. */
 		if (server->time_up ||
 		    (server->max_frames != 0 && server->frame >= server->max_frames))

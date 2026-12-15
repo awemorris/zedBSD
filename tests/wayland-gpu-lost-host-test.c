@@ -22,6 +22,13 @@
  * and that every configured toplevel and the desktop are configured again
  * while a failed client's windows are not.
  *
+ * It last checks the device's return (kwl_gpu_tick): that the first
+ * question is asked at once, that an answer of no device waits 250 ms and
+ * then longer up to 2 s, that a device found builds the compositor again
+ * (the device, the capture and the network displays) and configures the
+ * windows, that a device that cannot be opened is let go of and asked
+ * about again, and that a device away for 60 s ends the compositor.
+ *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland tests/wayland-gpu-lost-host-test.c -o <out> && <out>
  */
@@ -69,6 +76,12 @@ static void case_loss_explains_later_failures(void);
 static void case_without_device(void);
 static void case_release_order(void);
 static void case_release_clients(void);
+static void case_probe_asked_at_once(void);
+static void case_probe_backoff(void);
+static void case_probe_restores(void);
+static void case_restore_fails(void);
+static void case_probe_limit(void);
+static void released(uint64_t at);
 static void step(char letter);
 
 /*
@@ -229,6 +242,137 @@ kwl_desktop_reconfigure(
 	step('d');
 }
 
+
+/*
+ * Stubs of the questions the thread asks and of the start's opens: the
+ * thread runs where it is started, and the instance reports the devices the
+ * case sets.
+ */
+static unsigned stub_devices;
+static VkResult stub_instance_result;
+static unsigned stub_threads_started;
+static unsigned stub_instances_made;
+static unsigned stub_instances_destroyed;
+static int stub_thread_run;
+static int stub_open_error;
+static unsigned stub_opens;
+static unsigned stub_shots_opened;
+static unsigned stub_netdisps_started;
+static unsigned stub_fatals;
+static uint64_t stub_timer_at;
+static unsigned stub_timer_sets;
+
+VkResult
+vkCreateInstance(
+	const VkInstanceCreateInfo *info,
+	const VkAllocationCallbacks *allocator,
+	VkInstance *instance)
+{
+	(void)info;
+	(void)allocator;
+	if (stub_instance_result == VK_SUCCESS) {
+		*instance = (VkInstance)(uintptr_t)0x3000U;
+		stub_instances_made++;
+	}
+	return stub_instance_result;
+}
+
+VkResult
+vkEnumeratePhysicalDevices(
+	VkInstance instance,
+	uint32_t *count,
+	VkPhysicalDevice *devices)
+{
+	(void)instance;
+	(void)devices;
+	*count = stub_devices;
+	return VK_SUCCESS;
+}
+
+void
+vkDestroyInstance(
+	VkInstance instance,
+	const VkAllocationCallbacks *allocator)
+{
+	(void)instance;
+	(void)allocator;
+	stub_instances_destroyed++;
+}
+
+int
+kwl_thread_start_detached(
+	const char *name,
+	void *(*run)(void *),
+	void *argument)
+{
+	(void)name;
+
+	/* The thread's work is done where it is started; a case may make the start fail. */
+	stub_threads_started++;
+	if (stub_thread_run == 0)
+		return EAGAIN;
+	(void)run(argument);
+	return 0;
+}
+
+void
+kwl_thread_ended(
+	const char *name)
+{
+	(void)name;
+}
+
+int
+kwl_compose_open(
+	struct kwl_server *server_given)
+{
+	/* What an open that fails leaves behind: a compositor made in part, which the let-go must close. */
+	stub_opens++;
+	server_given->compose = calloc(1U, sizeof(*server_given->compose));
+	if (server_given->compose == NULL)
+		exit(2);
+	return stub_open_error;
+}
+
+void
+kwl_shot_open(
+	struct kwl_server *server_given)
+{
+	(void)server_given;
+	stub_shots_opened++;
+}
+
+void
+kwl_netdisp_start(
+	struct kwl_server *server_given)
+{
+	(void)server_given;
+	stub_netdisps_started++;
+}
+
+void
+kwl_fatal(
+	const char *format,
+	...)
+{
+	(void)format;
+	stub_fatals++;
+}
+
+void
+kwl_timer_wake_at(
+	struct kwl_server *server_given,
+	struct kwl_timer *timer,
+	const char *name,
+	uint64_t at_ms)
+{
+	(void)server_given;
+	(void)timer;
+	(void)name;
+	stub_timer_at = at_ms;
+	stub_timer_sets++;
+}
+
 /*
  * Runs every case and reports the count.
  */
@@ -245,6 +389,11 @@ main(
 	case_without_device();
 	case_release_order();
 	case_release_clients();
+	case_probe_asked_at_once();
+	case_probe_backoff();
+	case_probe_restores();
+	case_restore_fails();
+	case_probe_limit();
 
 	/* The result. */
 	printf("wayland-gpu-lost-host-test: %u checks, %u failures\n", checks, failures);
@@ -314,6 +463,23 @@ test_reset(void)
 	stub_status_calls = 0U;
 	stub_wakes = 0U;
 	stub_wake_descriptor = -1;
+
+	/* The question's stubs: a device present, instances that are made, threads that run. */
+	stub_devices = 1U;
+	stub_instance_result = VK_SUCCESS;
+	stub_threads_started = 0U;
+	stub_instances_made = 0U;
+	stub_instances_destroyed = 0U;
+	stub_thread_run = 1;
+	stub_open_error = 0;
+	stub_opens = 0U;
+	stub_shots_opened = 0U;
+	stub_netdisps_started = 0U;
+	stub_fatals = 0U;
+	stub_timer_at = 0U;
+	stub_timer_sets = 0U;
+	configures_sent = 0U;
+	desktop_configures = 0U;
 }
 
 /*
@@ -593,4 +759,187 @@ case_release_clients(void)
 	/* The stack objects must not outlive the server's list; the stub freed the compositor. */
 	server->clients = NULL;
 	compose = NULL;
+}
+
+/*
+ * Puts a server in the state the let-go leaves it in: released at a time,
+ * with the first question due at once.
+ */
+static void
+released(
+	uint64_t at)
+{
+	/* A lost GPU, let go of; the clock of the let-go is the one given. */
+	test_reset();
+	kwl_gpu_lost(server, "present", VK_ERROR_DEVICE_LOST);
+	kwl_gpu_release(server);
+	compose = NULL;
+	server->gpu_released_ms = at;
+	server->gpu_probe_ms = at;
+	server->gpu_lost_ms = at;
+	step_count = 0U;
+	steps[0] = '\0';
+	desktop_configures = 0U;
+}
+
+/*
+ * The first question is asked on the pass after the let-go, and is the
+ * state PROBING until its answer is taken.
+ */
+static void
+case_probe_asked_at_once(void)
+{
+	/* Nothing is asked while the GPU runs or is only found lost. */
+	released(1000U);
+	server->gpu_state = KWL_GPU_RUNNING;
+	kwl_gpu_tick(server, 1000U);
+	check(stub_threads_started == 0U, "probe: not asked while running");
+
+	/* The pass after the let-go asks; the thread here runs at once and finds the device. */
+	server->gpu_state = KWL_GPU_RELEASED;
+	stub_thread_run = 0;
+	kwl_gpu_tick(server, 1000U);
+	check(stub_threads_started == 1U, "probe: asked at once");
+	check(server->gpu_state == KWL_GPU_PROBING, "probe: state is probing while asking");
+
+	/* The thread has not answered: nothing happens, and no second question starts. */
+	stub_threads_started = 0U;
+	stub_thread_run = 1;
+	kwl_gpu_tick(server, 1100U);
+	check(stub_threads_started == 0U, "probe: not asked twice");
+}
+
+/*
+ * An answer of no device waits 250 ms, then 500, 1000 and 2000, and stays
+ * at 2000.
+ */
+static void
+case_probe_backoff(void)
+{
+	uint64_t now;
+	unsigned waits[6];
+	unsigned index;
+	uint64_t asked;
+
+	/* The device is not there: each question answers none. */
+	released(1000U);
+	stub_devices = 0U;
+	now = 1000U;
+	for (index = 0U; index < 6U; index++) {
+		/* The question, and its answer taken on the next pass. */
+		kwl_gpu_tick(server, now);
+		now += 1U;
+		kwl_gpu_tick(server, now);
+
+		/* The wait after the answer is the time to the next question. */
+		waits[index] = (unsigned)(server->gpu_probe_ms - now);
+		check(server->gpu_state == KWL_GPU_RELEASED, "backoff: released again after an answer of none");
+
+		/* A pass before the question is due asks nothing. */
+		asked = stub_threads_started;
+		kwl_gpu_tick(server, now + 1U);
+		check(stub_threads_started == asked, "backoff: not asked before it is due");
+
+		/* The time of the next question. */
+		now = server->gpu_probe_ms;
+	}
+
+	/* 250, 500, 1000, 2000, 2000, 2000. */
+	check(waits[0] == 250U, "backoff: first wait 250");
+	check(waits[1] == 500U, "backoff: second wait 500");
+	check(waits[2] == 1000U, "backoff: third wait 1000");
+	check(waits[3] == 2000U, "backoff: fourth wait 2000");
+	check(waits[4] == 2000U, "backoff: stays at 2000");
+	check(waits[5] == 2000U, "backoff: stays at 2000 later");
+	check(stub_instances_made == stub_instances_destroyed, "backoff: every instance destroyed");
+	check(stub_opens == 0U, "backoff: no device is built on none");
+}
+
+/*
+ * A device found builds the compositor again and configures the windows.
+ */
+static void
+case_probe_restores(void)
+{
+	/* A question that finds the device. */
+	released(1000U);
+	server->handed_over = 1;
+	kwl_gpu_tick(server, 1000U);
+	check(stub_instances_made == 1U && stub_instances_destroyed == 1U, "restore: the instance is made and destroyed");
+	check(server->gpu_state == KWL_GPU_PROBING, "restore: answer waits for the next pass");
+
+	/* The answer is taken: the compositor is built the way the start built it. */
+	server->dirty = 0;
+	server->damaged = 0;
+	kwl_gpu_tick(server, 1500U);
+	check(stub_opens == 1U, "restore: the device is opened");
+	check(stub_shots_opened == 1U, "restore: the capture is opened");
+	check(stub_netdisps_started == 1U, "restore: the network displays start");
+	check(server->gpu_state == KWL_GPU_RUNNING, "restore: state is running");
+	check(server->dirty == 1 && server->damaged == 1, "restore: a whole frame is owed");
+	check(server->windowed == 0U, "restore: the output opens at the next pass");
+	check(desktop_configures == 1U, "restore: the desktop is configured");
+	check(server->gpu_backoff_ms == 250U, "restore: the wait starts again");
+
+	/* A greeter or a headless compositor has no network displays. */
+	released(1000U);
+	server->greeter = 1;
+	kwl_gpu_tick(server, 1000U);
+	kwl_gpu_tick(server, 1100U);
+	check(stub_netdisps_started == 0U, "restore: no network displays for a greeter");
+	check(stub_shots_opened == 1U, "restore: the greeter's capture is opened");
+}
+
+/*
+ * A device that is found but cannot be opened is let go of and asked
+ * about again after the wait.
+ */
+static void
+case_restore_fails(void)
+{
+	/* The question finds the device; the open fails. */
+	released(1000U);
+	stub_open_error = EIO;
+	kwl_gpu_tick(server, 1000U);
+	kwl_gpu_tick(server, 1100U);
+	check(stub_opens == 1U, "restore fails: the open was tried");
+	check(server->compose == NULL, "restore fails: what was made is closed");
+	check(server->gpu_state == KWL_GPU_RELEASED, "restore fails: released again");
+	check(server->gpu_probe_ms == 1100U + 250U, "restore fails: asked again after the wait");
+	check(stub_shots_opened == 0U && stub_netdisps_started == 0U, "restore fails: nothing else opened");
+	check(stub_fatals == 0U, "restore fails: not fatal before the limit");
+
+	/* A thread that cannot be made counts as none, and the question is asked again. */
+	released(1000U);
+	stub_thread_run = 0;
+	kwl_gpu_tick(server, 1000U);
+	kwl_gpu_tick(server, 1100U);
+	check(server->gpu_state == KWL_GPU_RELEASED, "no thread: released again");
+	check(stub_opens == 0U, "no thread: nothing opened");
+}
+
+/*
+ * A device away for the limit ends the compositor, and one away for less
+ * does not.
+ */
+static void
+case_probe_limit(void)
+{
+	/* Just under the limit: still asking. */
+	released(1000U);
+	stub_devices = 0U;
+	kwl_gpu_tick(server, 1000U + 59999U);
+	check(stub_fatals == 0U && !server->failed, "limit: not before 60 s");
+
+	/* At the limit. */
+	kwl_gpu_tick(server, 1000U + 60000U);
+	check(stub_fatals == 1U, "limit: fatal at 60 s");
+	check(server->failed == 1U, "limit: the compositor fails");
+
+	/* The wake is armed for the limit while a question is asked. */
+	released(1000U);
+	stub_devices = 0U;
+	stub_thread_run = 0;
+	kwl_gpu_tick(server, 1000U);
+	check(stub_timer_at == 1000U + 60000U, "limit: the loop wakes at the limit while asking");
 }
