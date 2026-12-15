@@ -59,8 +59,11 @@ int vm_device_create(struct file *file, uint64_t physical, void *address, size_t
 bool vm_device_write_combine_supported(void);
 void vm_device_ref(struct vm_device_mapping *mapping);
 void vm_device_put(struct vm_device_mapping *mapping);
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 uint32_t vm_device_page_attributes(const struct vm_device_mapping *mapping);
 int vm_device_read(struct vm_device_mapping *mapping, size_t offset, void *destination, size_t bytes);
 int vm_device_write(struct vm_device_mapping *mapping, size_t offset, const void *source, size_t bytes);
+#endif
 
 #endif

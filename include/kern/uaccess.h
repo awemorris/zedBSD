@@ -19,6 +19,8 @@
 struct vmspace;
 struct vmspace_pinned_page;
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 /*
  * A pin of at most UACCESS_PIN_INLINE_PAGES pages (a 4 KiB buffer that
  * crosses a page boundary) keeps its page records inside the pin, so that
@@ -46,6 +48,7 @@ struct uaccess_pin {
 	unsigned active;
 	uint64_t inline_pages[UACCESS_PIN_INLINE_WORDS];
 };
+#endif
 
 int
 user_range_check(
@@ -71,6 +74,8 @@ size_add_checked(
 	size_t right,
 	size_t *result);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 int
 uaccess_pin_vmspace(
 	struct vmspace *vm,
@@ -103,6 +108,7 @@ copyout_pinned(
 	size_t offset,
 	const void *source,
 	size_t size);
+#endif
 
 int
 copyin(

@@ -14,11 +14,17 @@
 
 #include <stdint.h>
 #include "kern/boot.h"
+#ifndef KERN_HEADER_DRIVER_ONLY
 #include "kern/namei.h"
+#endif
 
-extern struct cwdinfo kern_cwdinfo;
 struct root_image_info;
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
+extern struct cwdinfo kern_cwdinfo;
 int kern_vfs_root_image_info(struct root_image_info *result);
+#endif
 
 /*
  * Reports whether the root file system is mounted and live.
@@ -54,10 +60,13 @@ int
 kern_root_wait(
 	uint64_t deadline);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 int
 kern_vfs_init(
 	const struct kern_boot_handoff *handoff,
 	const struct kern_boot_device *devices,
 	unsigned device_count);
+#endif
 
 #endif

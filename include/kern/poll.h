@@ -14,8 +14,11 @@ struct file;
 struct filedesc;
 struct process;
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 void
 poll_init(void);
+#endif
 
 void
 poll_notify(void);
@@ -28,6 +31,8 @@ void
 poll_wait_object(
 	const void *object);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* Kernel-internal; drivers do not see these. */
 const void *
 poll_slot_key(
 	const struct filedesc *table,
@@ -47,5 +52,6 @@ kern_poll_wait(
 	uint64_t deadline,
 	int immediate,
 	int *ready);
+#endif
 
 #endif
