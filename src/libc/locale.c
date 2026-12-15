@@ -10,6 +10,7 @@
  */
 
 #include "src/libc/stdio-internal.h"
+#include "src/libc/locale-collate.h"
 #include "src/libc/locale-ctype.h"
 #include "src/libc/locale-db.h"
 #include <ctype.h>
@@ -996,6 +997,32 @@ __zed_locale_ctype_record(locale_t locale)
 	return selected->categories[LC_CTYPE];
 }
 
+/*
+ * Finds the LC_COLLATE record of a locale.
+ *
+ * NULL stands for the locale the calling thread uses, and LC_GLOBAL_LOCALE
+ * for the global locale.  Returns NULL when the locale has no such record.
+ */
+struct zed_locale_record *
+__zed_locale_collate_record(locale_t locale)
+{
+	struct __locale *selected;
+
+	/* Picks the locale whose record is wanted. */
+	if (locale == NULL) {
+		selected = effective_locale_category(LC_COLLATE);
+	} else if (locale == LC_GLOBAL_LOCALE) {
+		locale_initialize();
+		selected = __atomic_load_n(&global_category[LC_COLLATE],
+					   __ATOMIC_ACQUIRE);
+	} else {
+		selected = locale;
+	}
+
+	/* Succeeded: the collation record of the locale. */
+	return selected->categories[LC_COLLATE];
+}
+
 size_t
 __libc_mb_cur_max(void)
 {
@@ -1086,22 +1113,69 @@ nl_langinfo(nl_item item)
 					       (enum kern_locale_key)item);
 }
 
+/*
+ * Compares two strings in the collating sequence of a locale.
+ *
+ * A locale with collation tables orders by them.  Any other locale, and a
+ * comparison whose working memory cannot be had, orders by byte value, which
+ * is the order of the code points.
+ */
+static int
+locale_strcoll(locale_t locale, const char *a, const char *b)
+{
+	int result;
+	int ordered;
+
+	/* Orders by the tables of the locale when it has them. */
+	ordered = __zed_collate_strcoll(locale, a, b, &result);
+	if (ordered)
+		return result;
+
+	/* The C locale orders by byte value. */
+	return strcmp(a, b);
+}
+
+/*
+ * Transforms a string so that the byte order of the results is the collating
+ * order of the strings.
+ *
+ * A locale without tables, and a transformation whose working memory cannot
+ * be had, leave the string as it is.
+ */
+static size_t
+locale_strxfrm(char *destination, const char *source, size_t count,
+	       locale_t locale)
+{
+	size_t length;
+	size_t copied;
+	int transformed;
+
+	/* Transforms by the tables of the locale when it has them. */
+	transformed =
+	    __zed_collate_strxfrm(locale, destination, source, count, &length);
+	if (transformed)
+		return length;
+
+	/* The C locale copies the string. */
+	length = strlen(source);
+	if (destination != NULL && count != 0) {
+		copied = length < count - 1U ? length : count - 1U;
+		memcpy(destination, source, copied);
+		destination[copied] = '\0';
+	}
+	return length;
+}
+
 int
 strcoll(const char *a, const char *b)
 {
-	return strcmp(a, b);
+	return locale_strcoll(NULL, a, b);
 }
 
 size_t
 strxfrm(char *destination, const char *source, size_t count)
 {
-	size_t length = strlen(source);
-	if (destination != NULL && count != 0) {
-		size_t copied = length < count - 1U ? length : count - 1U;
-		memcpy(destination, source, copied);
-		destination[copied] = '\0';
-	}
-	return length;
+	return locale_strxfrm(destination, source, count, NULL);
 }
 
 static mbstate_t *
@@ -1420,49 +1494,61 @@ wcsrtombs(char *destination, const wchar_t **source, size_t count,
  * The locale-aware forms POSIX.1-2008 added.
  *
  * Each takes the locale to work in rather than reading the thread's current
- * one.  This implementation supports the C locale only, so each behaves as
- * its locale-free counterpart does; the locale argument is checked for
- * validity and otherwise not consulted.  That is a limitation of the locale
- * support, not of these functions: when collation for other locales exists,
- * they are where it is applied.
+ * one, and orders or transforms by the collation tables of that locale.
  */
 
 int
 strcoll_l(const char *a, const char *b, locale_t locale)
 {
-	(void)locale;
-
 	/* Returns the computed result. */
-	return strcoll(a, b);
+	return locale_strcoll(locale, a, b);
 }
 
 size_t
 strxfrm_l(char *destination, const char *source, size_t count,
 	  locale_t locale)
 {
-	(void)locale;
-
 	/* Returns the computed result. */
-	return strxfrm(destination, source, count);
+	return locale_strxfrm(destination, source, count, locale);
 }
 
 int
 wcscoll_l(const wchar_t *a, const wchar_t *b, locale_t locale)
 {
-	(void)locale;
+	int result;
+	int ordered;
 
-	/* Returns the computed result. */
-	return wcscoll(a, b);
+	/* Orders by the tables of the locale when it has them. */
+	ordered = __zed_collate_wcscoll(locale, a, b, &result);
+	if (ordered)
+		return result;
+
+	/* The C locale orders by value. */
+	return wcscmp(a, b);
 }
 
 size_t
 wcsxfrm_l(wchar_t *destination, const wchar_t *source, size_t count,
 	  locale_t locale)
 {
-	(void)locale;
+	size_t length;
+	size_t copied;
+	int transformed;
 
-	/* Returns the computed result. */
-	return wcsxfrm(destination, source, count);
+	/* Transforms by the tables of the locale when it has them. */
+	transformed =
+	    __zed_collate_wcsxfrm(locale, destination, source, count, &length);
+	if (transformed)
+		return length;
+
+	/* The C locale copies the string. */
+	length = wcslen(source);
+	if (destination != NULL && count != 0) {
+		copied = length < count - 1U ? length : count - 1U;
+		wmemcpy(destination, source, copied);
+		destination[copied] = 0;
+	}
+	return length;
 }
 
 int

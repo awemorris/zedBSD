@@ -30,6 +30,8 @@ struct zed_locale_record {
 	unsigned utf8;
 	unsigned used;
 	unsigned ctype_state;
+	unsigned collate_state;
+	uint32_t collate_max;
 };
 
 /*
@@ -133,6 +135,30 @@ zed_locale_record_set_ctype_state(struct zed_locale_record *record,
 				  unsigned state)
 {
 	__atomic_store_n(&record->ctype_state, state, __ATOMIC_RELEASE);
+}
+
+/*
+ * Returns what the reader of the collation tables found out about a record,
+ * and the largest weight of the tables when they are well formed.
+ */
+unsigned
+zed_locale_record_collate_state(const struct zed_locale_record *record,
+				uint32_t *maximum)
+{
+	unsigned state;
+
+	state = __atomic_load_n(&record->collate_state, __ATOMIC_ACQUIRE);
+	*maximum = __atomic_load_n(&record->collate_max, __ATOMIC_RELAXED);
+	return state;
+}
+
+/* Keeps what the reader of the collation tables found out about a record. */
+void
+zed_locale_record_set_collate_state(struct zed_locale_record *record,
+				    unsigned state, uint32_t maximum)
+{
+	__atomic_store_n(&record->collate_max, maximum, __ATOMIC_RELAXED);
+	__atomic_store_n(&record->collate_state, state, __ATOMIC_RELEASE);
 }
 
 /*

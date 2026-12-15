@@ -12,6 +12,7 @@
 #include "src/libc/stdio-internal.h"
 #include "userland/desktop/terminal/width.h"
 #include "userland/desktop/terminal/ambiguous.h"
+#include "src/libc/locale-collate.h"
 #include "src/libc/locale-ctype.h"
 #include <errno.h>
 #include <locale.h>
@@ -123,15 +124,33 @@ wmemcmp(const wchar_t *left, const wchar_t *right, size_t count)
 	return 0;
 }
 
-int wcscoll(const wchar_t *left, const wchar_t *right)
-{ return wcscmp(left, right); }
+int
+wcscoll(const wchar_t *left, const wchar_t *right)
+{
+	int result;
+
+	/* Orders by the collation tables of the locale in use, when it has them. */
+	if (__zed_collate_wcscoll(NULL, left, right, &result))
+		return result;
+
+	/* The C locale orders by value. */
+	return wcscmp(left, right);
+}
 
 size_t
 wcsxfrm(wchar_t *destination, const wchar_t *source, size_t count)
 {
-	size_t length = wcslen(source);
+	size_t length;
+	size_t copied;
+
+	/* Transforms by the collation tables of the locale in use, when it has them. */
+	if (__zed_collate_wcsxfrm(NULL, destination, source, count, &length))
+		return length;
+
+	/* The C locale copies the string. */
+	length = wcslen(source);
 	if (destination != NULL && count != 0) {
-		size_t copied = length < count - 1U ? length : count - 1U;
+		copied = length < count - 1U ? length : count - 1U;
 		wmemcpy(destination, source, copied);
 		destination[copied] = 0;
 	}
