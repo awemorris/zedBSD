@@ -2046,6 +2046,10 @@ radio_led_off(
 	error = drv_mt792x_cmd_led_build(controller->row->gen, MT792X_LED_OFF,
 					 payload, sizeof(controller->radio_payload), &length,
 					 &command);
+
+	/* A connac3 firmware has no LED command, so there is nothing to switch off. */
+	if (error == ENOTSUP)
+		return;
 	if (error != 0) {
 		radio_build_failed(controller, "led", error);
 		return;

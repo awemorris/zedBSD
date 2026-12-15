@@ -77,6 +77,9 @@
 #define MT792X_MCU_TIMEOUT_MS 3000U
 #define MT792X_MCU_SEQ_QUIET_MS 3000U
 
+/* How many unified command numbers have their first answer logged. */
+#define MT792X_MCU_ANSWER_ID_MAX 32U
+
 /* Whom an async command's answer is for (struct mt792x_mcu_async). */
 #define MT792X_MCU_PURPOSE_IGNORE 0U
 #define MT792X_MCU_PURPOSE_ORPHAN 1U
@@ -140,6 +143,14 @@ struct mt792x_mmio {
 	uint32_t refusal_count;
 	uint8_t refusal_logged;
 	uint8_t reserved_mmio[3];
+	/* How many accesses went through the L2 window (a layout that restores the remap register only). */
+	uint32_t l2_accesses;
+	/* The first restore of the remap register: what it held, the selection it took and what it held after. */
+	uint32_t restore_before;
+	uint32_t restore_selected;
+	uint32_t restore_after;
+	uint8_t restore_logged;
+	uint8_t reserved_restore[3];
 };
 
 /*
@@ -251,6 +262,12 @@ struct mt792x_mcuq {
 	unsigned answers_logged;
 	uint8_t coredump_logged;
 	uint8_t reserved_queue[7];
+	/* How many firmware log or debug events arrived since the controller was made. */
+	unsigned debug_events;
+	/* The unified commands whose first answer was logged (their numbers) and how many there are. */
+	uint16_t answer_ids_logged[MT792X_MCU_ANSWER_ID_MAX];
+	uint8_t answer_id_count;
+	uint8_t reserved_answers[7];
 };
 
 /* The connection copy of one WLAN generation (written by mt792x-radio). */

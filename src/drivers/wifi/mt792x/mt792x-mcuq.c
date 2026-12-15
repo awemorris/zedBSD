@@ -37,9 +37,6 @@
 #include "mt792x-cmdfw.h"
 #include "mt792x-hw.h"
 
-/* The legacy event identifier of a firmware core dump. */
-#define MT792X_MCUQ_EVENT_COREDUMP 0xf0U
-
 /* How many packets one service of the rings may handle while waiting. */
 #define MT792X_MCUQ_POLL_BUDGET 32U
 
@@ -78,6 +75,8 @@ static void mcuq_queue_push(struct mt792x_mcuq *mcuq, const uint8_t *packet, siz
 static int mcuq_queue_take(struct mt792x_controller *controller, enum mt792x_mcu_event_kind kind, uint8_t eid, uint8_t *payload, size_t capacity, size_t *length);
 static void mcuq_forget(struct mt792x_mcuq *mcuq);
 static void mcuq_log_answer(struct mt792x_controller *controller, const struct mt792x_mcu_event *event, size_t length);
+static void mcuq_log_first_answer(struct mt792x_controller *controller, const struct mt792x_mcu_command *command, const struct mt792x_mcu_event *event);
+static void mcuq_name(const struct mt792x_controller *controller, char *name, size_t capacity);
 
 /*
  * Sends one command and waits for its answer.
@@ -383,6 +382,7 @@ drv_mt792x_mcuq_event(
 	size_t length)
 {
 	struct mt792x_mcu_event event;
+	enum mt792x_mcu_event_id meaning;
 	int error;
 
 	/* Ignores a missing packet. */
@@ -407,12 +407,15 @@ drv_mt792x_mcuq_event(
 	}
 
 	/* A core dump means the firmware is gone. */
-	if (controller->row->gen == MT792X_GEN_CONNAC2 &&
-	    event.kind == MT792X_MCU_EVENT_LEGACY_UNSOLICITED &&
-	    event.eid == MT792X_MCUQ_EVENT_COREDUMP) {
+	meaning = drv_mt792x_mcu_event_identify(controller->row->gen, &event);
+	if (meaning == MT792X_MCU_EVENT_ID_CORE_DUMP) {
 		mcuq_core_dump(controller, packet, length);
 		return;
 	}
+
+	/* A firmware log or debug message is counted; the radio drops it. */
+	if (meaning == MT792X_MCU_EVENT_ID_DEBUG)
+		controller->mcuq.debug_events++;
 
 	/* Everything else is kept for the poll to hand to the radio. */
 	mcuq_queue_push(&controller->mcuq, packet, length);
@@ -1000,6 +1003,10 @@ mcuq_answer(
 		slot_copy = mcuq->async[index];
 		mcuq->async[index].in_use = 0U;
 
+		/* The first answer of each unified command is logged, whoever it is for. */
+		if (error == 0)
+			mcuq_log_first_answer(controller, &slot_copy.command, event);
+
 		/* An orphan's or an ignored command's answer is dropped. */
 		if (slot_copy.purpose == MT792X_MCU_PURPOSE_ORPHAN)
 			return;
@@ -1279,17 +1286,88 @@ mcuq_log_answer(
 	controller->mcuq.answers_logged++;
 
 	/* Names the interface, or the PCI function before there is one. */
-	if (controller->net_device != NULL && controller->net_device->name[0] != '\0') {
-		kern_snprintf(name, sizeof(name), "%s", controller->net_device->name);
-	} else {
-		kern_snprintf(name, sizeof(name), "%04x:%02x:%02x.%x",
-			      (unsigned)controller->identity.segment,
-			      (unsigned)controller->identity.bus,
-			      (unsigned)controller->identity.device,
-			      (unsigned)controller->identity.function);
-	}
+	mcuq_name(controller, name, sizeof(name));
 
 	kern_logf("mt792x: %s event answer %u header len %u eid 0x%02x seq %u packet bytes %u\n",
 		  name, controller->mcuq.answers_logged, (unsigned)event->length,
 		  (unsigned)event->eid, (unsigned)event->seq, (unsigned)length);
+}
+
+/*
+ * Logs the first answer of each unified command whose answer is matched by
+ * its sequence number alone: the first payload byte and the 32-bit word at
+ * offset 4, which show whether the firmware echoes the command number and
+ * a status there (the transport reports such an answer's status as 0).
+ * Each command number is logged once for the life of the controller.
+ */
+static void
+mcuq_log_first_answer(
+	struct mt792x_controller *controller,
+	const struct mt792x_mcu_command *command,
+	const struct mt792x_mcu_event *event)
+{
+	struct mt792x_mcuq *mcuq;
+	char name[24];
+	uint32_t status;
+	unsigned index;
+
+	mcuq = &controller->mcuq;
+
+	/* Only the unified commands read by sequence number alone are of interest. */
+	if (command->kind != MT792X_MCU_UNI)
+		return;
+	if (command->answer != MT792X_MCU_ANSWER_PAYLOAD)
+		return;
+
+	/* A command whose answer was already logged is not logged again. */
+	for (index = 0U;
+	     index < mcuq->answer_id_count;
+	     index++) {
+		if (mcuq->answer_ids_logged[index] == command->id)
+			return;
+	}
+
+	/* The list of logged commands is full. */
+	if (mcuq->answer_id_count >= MT792X_MCU_ANSWER_ID_MAX)
+		return;
+	mcuq->answer_ids_logged[mcuq->answer_id_count] = command->id;
+	mcuq->answer_id_count++;
+
+	mcuq_name(controller, name, sizeof(name));
+
+	/* An answer too short to hold the status word is logged by its length. */
+	if (event->payload_length < 8U) {
+		kern_logf("mt792x: %s answer cid 0x%02x payload bytes %u\n", name,
+			  (unsigned)command->id, (unsigned)event->payload_length);
+		return;
+	}
+
+	status = (uint32_t)event->payload[4] |
+		 ((uint32_t)event->payload[5] << 8) |
+		 ((uint32_t)event->payload[6] << 16) |
+		 ((uint32_t)event->payload[7] << 24);
+
+	kern_logf("mt792x: %s answer cid 0x%02x byte0 0x%02x status 0x%08x\n", name,
+		  (unsigned)command->id, (unsigned)event->payload[0], status);
+}
+
+/* Writes the interface name, or the PCI function before there is an interface. */
+static void
+mcuq_name(
+	const struct mt792x_controller *controller,
+	char *name,
+	size_t capacity)
+{
+	/* Names the interface when the controller has one. */
+	if (controller->net_device != NULL && controller->net_device->name[0] != '\0') {
+		kern_snprintf(name, capacity, "%s", controller->net_device->name);
+		return;
+	}
+
+	/* Names the PCI function otherwise. */
+	kern_snprintf(name, capacity, "%04x:%02x:%02x.%x",
+		      (unsigned)controller->identity.segment,
+		      (unsigned)controller->identity.bus,
+		      (unsigned)controller->identity.device,
+		      (unsigned)controller->identity.function);
 }

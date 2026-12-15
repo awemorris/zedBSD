@@ -487,4 +487,28 @@
  */
 #define MT792X_FW_STATE_FIELD_MASK 0x00000007U
 
+/*
+ * The connac3 wireless table update register (the entry in bits 11:0, a bit
+ * that clears the entry's administration counters; the busy bit is the one
+ * of MT792X_WTBL_UPDATE_BUSY) and the three registers that write one entry
+ * of the fixed-rate table: the rate word, the speed-estimate select and the
+ * control word (write, execute, table index in the low bits).
+ *
+ * Values referenced: Linux 7.2
+ * drivers/net/wireless/mediatek/mt76/mt7925/regs.h (MT_WTBL_UPDATE,
+ * MT_WTBL_UPDATE_WLAN_IDX, MT_WTBL_UPDATE_ADM_COUNT_CLEAR) and
+ * drivers/net/wireless/mediatek/mt76/mt792x_regs.h (MT_WTBLON_TOP_BASE,
+ * MT_WTBL_ITCR, MT_WTBL_ITCR_WR, MT_WTBL_ITCR_EXEC, MT_WTBL_ITDR0,
+ * MT_WTBL_ITDR1, MT_WTBL_SPE_IDX_SEL).
+ */
+#define MT792X_REG_WTBL_UPDATE_CONNAC3 0x820d4380U
+#define MT792X_WTBL_UPDATE_INDEX_MASK_CONNAC3 0x00000fffU
+#define MT792X_WTBL_UPDATE_CLEAR_COUNTERS_CONNAC3 0x00004000U
+#define MT792X_REG_WTBL_ITCR 0x820d43b0U
+#define MT792X_WTBL_ITCR_WRITE 0x00010000U
+#define MT792X_WTBL_ITCR_EXECUTE 0x80000000U
+#define MT792X_REG_WTBL_ITDR0 0x820d43b8U
+#define MT792X_REG_WTBL_ITDR1 0x820d43bcU
+#define MT792X_WTBL_SPE_IDX_SEL 0x00000040U
+
 #endif
