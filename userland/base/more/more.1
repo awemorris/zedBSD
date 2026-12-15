@@ -50,7 +50,7 @@ Draw each screen from the top after clearing the terminal, and never scroll.
 Exit as soon as the last line of the last file is shown, without waiting for a command.
 .TP
 .B \-i
-Ignore case in searches (this version has no search commands yet).
+Ignore case in searches.
 .TP
 .BI \-n " number"
 Make the screen
@@ -60,7 +60,22 @@ It takes precedence over
 .BR LINES .
 .TP
 .BI \-p " command"
-Accepted; the command is not run yet.
+Run the more command
+.I command
+(for example
+.BR G ,
+.B 100
+or
+.BR /pattern )
+each time a file is shown, as if it were typed after the first screen, and write only the screen that results.
+A text that ends after a number is a move to that line, which becomes the current position (usually the third row).
+Each
+.B \-p
+is run in the order given.
+If one fails, a message is shown in the prompt and the ones after it are not run for that file.
+.B +N
+is applied before
+.BR \-p .
 .TP
 .BI \-t " tagstring"
 Not supported: the command stops with
@@ -139,6 +154,90 @@ Draw the screen again.
 Read the file again, then draw the screen again.
 A file that was read from a pipe cannot be read again.
 .TP
+.BR / [ ! ] \fIpattern\fR
+Search forward for the count-th line (the first) that has the basic regular expression
+.I pattern
+and show the screen that begins with it.
+The search starts at the line after the first line of the screen.
+With
+.B !
+the lines that do not have the pattern are the ones sought.
+A pattern that is empty is the one of the last search.
+.B \-i
+ignores case.
+Typing a backspace erases a character (a backspace at the start of the line, or Escape, drops the line), and
+.B ^U
+erases the line.
+If no line is found the message
+.B Pattern not found
+is shown and the screen stays.
+.TP
+.BR ? [ ! ] \fIpattern\fR
+Search backward, starting at the line before the first line of the screen.
+.TP
+.B n
+Repeat the last search, in the same direction and with the same
+.BR ! .
+.TP
+.B N
+Repeat the last search in the other direction.
+.TP
+.BI m letter
+Mark the current position with a lowercase letter.
+The current position is the line on the third row of the screen, the first line on the first screen or when the screen has fewer than three rows, and the last on the last screen.
+Marks are lost when another file is shown.
+.TP
+.BI ' letter
+Go to the mark, so that its line is the current position.
+.TP
+.B ''
+Go back to where the last large move (of more than a screen) came from; the place left becomes the one to go back to.
+Without such a move it goes to the start of the file.
+.TP
+.BR :e " [\fIfile\fR]"
+Examine another file.
+Without a name it is this file again; with
+.B #
+it is the file examined before.
+The name goes through the expansions of the shell and has to make one file that can be read again (not a pipe).
+If it cannot be read a message is shown and the file and screen stay; the exit status is not changed.
+The place in the list of files stays, so
+.B :n
+goes on from the list.
+.TP
+.BR :n ", " :p
+Examine the next or the previous file of the list, or the count-th.
+A file that cannot be read gets a message, and the exit status is set to 1; the one after it is tried.
+The standard input cannot be examined again once it has been left.
+.TP
+.B :t
+Not supported: it shows
+.BR "Tags are not supported" .
+.TP
+.B v
+Edit the file with the command named by
+.BR EDITOR
+(or
+.BR vi ),
+run by the shell with the file name.
+When the last part of the first word is
+.B vi
+or
+.BR ex ,
+.BI \-c " line"
+is passed, the line being the one on the first row of the screen.
+The file is read again afterward and the screen is drawn from the same line.
+The standard input cannot be edited.
+.TP
+.BR = ", " ^G
+Show the file name, its place in the list, and the line, byte and percent of the first byte after the screen:
+.BR """name"" file 1/2: line 6, byte 10 of 111 (9%)" .
+For the standard input and for a file that fits on the screen only the name and place are shown.
+.TP
+.B h
+Show a summary of the commands as a file.
+At its end a command that goes on returns to the file and screen; any other command returns there and is then run.
+.TP
 .BR q ", " :q ", " ZZ
 Quit.
 .PP
@@ -194,10 +293,14 @@ Any other value is ignored.
 The directory for the temporary file that holds what is read from a pipe.
 .TP
 .B EDITOR
-Not used by the commands of this version.
+The editor the
+.B v
+command runs; vi when it is unset or empty.
 .SH SIGNALS
 A change of the terminal's size (SIGWINCH) and a continue after a stop (SIGCONT) draw the screen again.
 A stop (SIGTSTP) puts the terminal back as it was before the command stops, and takes it again when the command goes on.
+While an editor runs, SIGINT and SIGQUIT are ignored by
+.BR more .
 SIGINT, SIGTERM and SIGHUP end the command with the terminal put back, and the status is 128 plus the signal number.
 .SH EXIT STATUS
 .TP
