@@ -1092,7 +1092,7 @@ ahci_delay_ms(
 		now = clock_ticks();
 		if (now >= deadline)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -1122,7 +1122,7 @@ ahci_port_wait_clear(
 			break;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* The bits stayed set for the whole wait. */
@@ -1585,7 +1585,7 @@ ahci_bios_handoff(
 				break;
 
 			/* Gives the CPU away, then looks at the handoff register again. */
-			sched_yield();
+			kern_thread_yield();
 			handoff = ahci_read(controller, DRV_AHCI_REG_BOHC);
 		}
 	}
@@ -1669,7 +1669,7 @@ ahci_hba_reset(
 			return ETIMEDOUT;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* The reset can drop AHCI mode; it is set again, interrupt off. */
@@ -1926,7 +1926,7 @@ ahci_links_wait(
 			break;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -2010,7 +2010,7 @@ ahci_devices_wait(
 			break;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -2216,7 +2216,7 @@ ahci_port_comreset(
 			return ENODEV;
 
 		/* Gives the CPU away before the next look. */
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Clears the link errors and waits for the device to be ready. */
@@ -2546,7 +2546,6 @@ ahci_port_wait_command(
 	uint32_t slot_mask,
 	unsigned timeout_ms)
 {
-	struct thread *thread;
 	uint64_t deadline;
 	uint64_t now;
 	uint64_t wake;
@@ -2568,10 +2567,7 @@ ahci_port_wait_command(
 	 * Early VFS discovery runs in CPU0's idle thread, which cannot sleep on
 	 * a wait queue (see nvme_io_wait_locked).  That context yields instead.
 	 */
-	idle = 1;
-	thread = thread_current();
-	if (thread != NULL && (thread->flags & THREAD_FLAG_IDLE) == 0U)
-		idle = 0;
+	idle = kern_thread_in_idle();
 
 	/*
 	 * Looks at the port, then sleeps or yields, until the command resolves.
@@ -2608,7 +2604,7 @@ ahci_port_wait_command(
 		/* Yields in the idle thread; sleeps up to the poll interval elsewhere. */
 		if (idle) {
 			spin_unlock_irqrestore(&port->state_lock, irq);
-			sched_yield();
+			kern_thread_yield();
 			irq = spin_lock_irqsave(&port->state_lock);
 		} else {
 			wake = now + kern_ms_to_ticks(AHCI_POLL_MS) + 1U;

@@ -1551,7 +1551,7 @@ command_ex(
 		/* Restores the caller's permitted interrupt delivery. */
 		if (enabled)
 			kern_irq_enable();
-		sched_yield();
+		kern_thread_yield();
 		enabled = kern_irq_disable();
 	}
 
@@ -1645,7 +1645,7 @@ command_ex(
 
 		/* Lets init and networking run between short event-ring critical sections. */
 		if (enabled) {
-			sched_yield();
+			kern_thread_yield();
 			(void)kern_irq_disable();
 		}
 
@@ -2587,7 +2587,7 @@ xhci_set_address(
 		/* Checks the atomic raw load acquire result. */
 		if (atomic_raw_load_acquire(&c->completion_busy) == 0)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Handles the attempt condition. */
@@ -4121,9 +4121,8 @@ xhci_worker_stop(
 	/* Wakes the worker so it sees the stop request. */
 	xhci_port_wake(c, 1);
 
-	/* Continue while the operation condition remains true. */
-	while (worker->state != THREAD_ZOMBIE)
-		sched_yield();
+	/* Waits until the worker has ended. */
+	kern_thread_wait_exit(worker);
 	(void)thread_wait(worker, NULL);
 }
 
@@ -4287,7 +4286,7 @@ xhci_endpoint_restart_empty(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() >= deadline)
 			return ETIMEDOUT;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -4464,7 +4463,7 @@ xhci_endpoint_reset(
 		if (clock_ticks() - wait_started >=
 		    kern_ms_to_ticks(XHCI_WAIT_MS))
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	error = xhci_endpoint_recover(c, d, endpoint, dci);
@@ -5814,7 +5813,7 @@ xhci_device_quiesce(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Every isochronous endpoint's URBs end DISCONNECTED; a retained one keeps the device. */
@@ -5899,7 +5898,7 @@ xhci_device_quiesce(
 			break;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -5938,7 +5937,7 @@ xhci_device_quiesce(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Process each element required by the operation. */
@@ -6274,7 +6273,7 @@ xhci_root_port_reset(
 
 			/* Continue while the operation condition remains true. */
 			while (clock_ticks() < recovery)
-				sched_yield();
+				kern_thread_yield();
 
 			/*
 			 * The mandatory recovery delay is part of reset.
@@ -6311,7 +6310,7 @@ xhci_root_port_reset(
 		/* Checks the sched ticks result. */
 		if (clock_ticks() >= deadline)
 			break;
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	kern_logf("xhci: port %u reset timed out portsc=%08x\n", port, portsc);
@@ -6528,7 +6527,7 @@ xhci_submission_quiesce(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -6551,7 +6550,7 @@ xhci_irq_quiesce(
 			return EIO;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Succeeded. */
@@ -6599,7 +6598,7 @@ xhci_irq_disestablish(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Checks the operation status. */
@@ -8110,7 +8109,7 @@ xhci_reinit_forget_devices(
 		}
 
 		/* Lets them run. */
-		sched_yield();
+		kern_thread_yield();
 	}
 
 	/* Ends every transfer. */
@@ -8816,7 +8815,7 @@ xhci_port_link_wait(
 			return ETIMEDOUT;
 
 		/* Lets other threads run meanwhile. */
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -8826,7 +8825,7 @@ xhci_sleep_ms(
 	unsigned milliseconds)
 {
 	/* Sleeps until the tick the time ends at. */
-	sched_sleep(clock_ticks() + kern_ms_to_ticks(milliseconds));
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(milliseconds));
 }
 
 /* The same immutable plan drives publication and short-event accounting. */
@@ -10254,8 +10253,7 @@ xhci_isoch_worker_stop(
 	/* Told, woken, and waited for. */
 	c->isoch_worker = NULL;
 	xhci_isoch_wake(c, 1);
-	while (worker->state != THREAD_ZOMBIE)
-		xhci_sleep_ms(1U);
+	kern_thread_wait_exit(worker);
 	(void)thread_wait(worker, NULL);
 
 	/* A later isochronous endpoint starts another. */

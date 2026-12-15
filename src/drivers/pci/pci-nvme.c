@@ -3397,7 +3397,7 @@ nvme_stop_admission(
 		/* Checks the clock ticks result. */
 		if (clock_ticks() >= deadline)
 			return EBUSY;
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -3488,7 +3488,7 @@ nvme_detach_claim(
 			return EBUSY;
 		}
 
-		sched_yield();
+		kern_thread_yield();
 	}
 }
 
@@ -4439,7 +4439,7 @@ nvme_admin_execute_mode(
 		 * local APIC IRR.
 		 */
 		spin_unlock_irqrestore(&controller->command_lock, irq);
-		sched_yield();
+		kern_thread_yield();
 		irq = spin_lock_irqsave(&controller->command_lock);
 
 		/* Checks the clock ticks result. */
@@ -4867,7 +4867,6 @@ nvme_io_wait_locked(
 {
 	int function_result;
 	uint64_t sequence;
-	struct thread *thread = thread_current();
 	int error;
 
 	/*
@@ -4880,7 +4879,7 @@ nvme_io_wait_locked(
 	 * restoring interrupts on every pass.  Once regular threads exist, use
 	 * the wait queue normally.
 	 */
-	if (thread != NULL && (thread->flags & THREAD_FLAG_IDLE) == 0U) {
+	if (!kern_thread_in_idle()) {
 		sequence = waitq_sequence(waitq);
 
 		error = waitq_sleep(waitq, &controller->command_lock, sequence,
@@ -4892,7 +4891,7 @@ nvme_io_wait_locked(
 
 	spin_unlock_irqrestore(&controller->command_lock, *irq);
 
-	sched_yield();
+	kern_thread_yield();
 	*irq = spin_lock_irqsave(&controller->command_lock);
 	/* Computes the function result. */
 	function_result = clock_ticks() >= deadline ? ETIMEDOUT : 0;
@@ -5376,15 +5375,13 @@ nvme_io_slot_wait(
 	uint64_t deadline,
 	unsigned long *irq)
 {
-	struct thread *thread;
 	unsigned long wait_irq;
 	uint64_t sequence;
 	uint8_t state;
 	int error;
 
 	/* An idle thread polls under command_lock. */
-	thread = thread_current();
-	if (thread == NULL || (thread->flags & THREAD_FLAG_IDLE) != 0U) {
+	if (kern_thread_in_idle()) {
 		error = nvme_io_wait_locked(controller, &slot->waitq, deadline, irq);
 
 		/* Reports the polling wait's own answer. */

@@ -43,6 +43,7 @@
 #include <kern/kcrt.h>
 #include <kern/clock.h>
 #include <kern/sched.h>
+#include <kern/thread.h>
 
 #include <uapi/errno.h>
 #include "kern/klog.h"
@@ -1429,7 +1430,7 @@ sleep_ms(
 	unsigned milliseconds)
 {
 	/* Sleeps until the tick the time ends at. */
-	sched_sleep(clock_ticks() + kern_ms_to_ticks(milliseconds));
+	kern_thread_sleep_until(clock_ticks() + kern_ms_to_ticks(milliseconds));
 }
 
 /* Reports how many dwords an MSI capability with this control register has. */
