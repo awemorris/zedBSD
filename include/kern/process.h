@@ -142,6 +142,16 @@ struct process {
 	struct process *children;
 	struct process *sibling;
 	struct process *all_next;
+
+	/*
+	 * The PID index, kept by process.c under the process tree lock.
+	 * pid_hash_next chains every process that holds a PID, published or
+	 * still being created.  pid_next and pid_prev link the published
+	 * processes in ascending PID order.
+	 */
+	struct process *pid_hash_next;
+	struct process *pid_next;
+	struct process *pid_prev;
 	struct thread *threads;
 	struct thread *waiter;
 	struct thread *child_waiters;

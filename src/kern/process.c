@@ -53,6 +53,19 @@ void process_timer_cleanup(struct process *);
 struct process process0;
 static struct process *all_processes;
 static struct process *creating_processes;
+
+/*
+ * The PID index, guarded by process_tree_lock.
+ *
+ * pid_hash holds every process that owns a PID, whether published or still
+ * being created, so that a lookup and the test for a PID in use do not walk
+ * the registry.  The sorted list holds the published processes in ascending
+ * PID order, so that a walk by PID takes the next one in one step.
+ */
+#define PROCESS_PID_HASH_SIZE 1024U
+static struct process *pid_hash[PROCESS_PID_HASH_SIZE];
+static struct process *pid_sorted_head;
+static struct process *pid_sorted_tail;
 static pid_t next_pid = 1;
 static struct thread *reaper_thread;
 
@@ -86,6 +99,11 @@ struct process_stop_notification {
 	int signo;
 };
 
+static void pid_hash_insert_locked(struct process *process);
+static void pid_hash_remove_locked(struct process *process);
+static struct process *pid_hash_find_locked(pid_t pid);
+static void pid_sorted_insert_locked(struct process *process);
+static void pid_sorted_remove_locked(struct process *process);
 static void process_group_recheck_locked(pid_t session, pid_t pgrp, int notify);
 static void process_group_deliver_notifications(void);
 static PROCESS_EXT void child_waiters_wake(struct process *parent);
@@ -185,6 +203,8 @@ process_init(
 	thread0.sched.last_cpu = 0;
 	hal_task_set_private(thread0.task, &thread0);
 	all_processes = &process0;
+	pid_hash_insert_locked(&process0);
+	pid_sorted_insert_locked(&process0);
 }
 
 #ifdef KERN_PROCESS_TEST
@@ -356,12 +376,29 @@ void
 process_test_set_registry(
 	struct process *head)
 {
+	struct process *process;
 	unsigned long irq;
+	unsigned index;
 
 	irq = spin_lock_irqsave(&process_tree_lock);
 
 	all_processes = head;
 	creating_processes = NULL;
+
+	/* Starts the PID index empty. */
+	for (index = 0; index < PROCESS_PID_HASH_SIZE; index++)
+		pid_hash[index] = NULL;
+	pid_sorted_head = NULL;
+	pid_sorted_tail = NULL;
+
+	/* Indexes every process of the new registry as published. */
+	for (process = head; process != NULL; process = process->all_next) {
+		process->pid_hash_next = NULL;
+		process->pid_next = NULL;
+		process->pid_prev = NULL;
+		pid_hash_insert_locked(process);
+		pid_sorted_insert_locked(process);
+	}
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
 }
@@ -763,13 +800,13 @@ process_find_ref(
 	result = NULL;
 	irq = spin_lock_irqsave(&process_tree_lock);
 
-	/* Searches the registry for a live match. */
-	for (process = all_processes; process != NULL; process = process->all_next) {
-		if (process->pid == pid && process->state != PROCESS_DEAD) {
-			process_ref(process);
-			result = process;
-			break;
-		}
+	/* Looks the PID up in the index, which also holds unpublished processes. */
+	process = pid_hash_find_locked(pid);
+	if (process != NULL &&
+	    process->state != PROCESS_NEW &&
+	    process->state != PROCESS_DEAD) {
+		process_ref(process);
+		result = process;
 	}
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
@@ -786,22 +823,33 @@ process_find_next_ref(
 	pid_t after)
 {
 	struct process *process;
+	struct process *cursor;
 	struct process *result;
 	unsigned long irq;
 
 	result = NULL;
 	irq = spin_lock_irqsave(&process_tree_lock);
 
-	/* Takes the minimum PID above the cursor. */
-	for (process = all_processes; process != NULL; process = process->all_next) {
-		if (process->state != PROCESS_DEAD &&
-		    process->pid > after &&
-		    (result == NULL || process->pid < result->pid))
-			result = process;
+	/* Finds where the walk by PID resumes. */
+	cursor = pid_hash_find_locked(after);
+	if (cursor != NULL && cursor->state != PROCESS_NEW) {
+		/* The cursor is published, so its successor is next. */
+		process = cursor->pid_next;
+	} else {
+		/* The cursor is gone or unpublished, so scans from the lowest PID. */
+		process = pid_sorted_head;
+		while (process != NULL && process->pid <= after)
+			process = process->pid_next;
 	}
 
-	if (result != NULL)
-		process_ref(result);
+	/* Skips the processes that are dead. */
+	while (process != NULL && process->state == PROCESS_DEAD)
+		process = process->pid_next;
+
+	if (process != NULL) {
+		process_ref(process);
+		result = process;
+	}
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
 
@@ -1153,13 +1201,11 @@ process_create(
 	else
 		assigned = next_pid;
 	for (;;) {
+		/* A PID in use, published or being created, is a collision. */
 		collision = assigned <= 0;
-		for (candidate = all_processes; !collision && candidate != NULL;
-		    candidate = candidate->all_next)
-			collision = candidate->pid == assigned;
-		for (candidate = creating_processes;
-		    !collision && candidate != NULL; candidate = candidate->all_next)
-			collision = candidate->pid == assigned;
+		candidate = pid_hash_find_locked(assigned);
+		if (candidate != NULL)
+			collision = 1;
 		if (!collision)
 			break;
 		if (requested_pid != 0) {
@@ -1178,6 +1224,7 @@ process_create(
 	}
 
 	process->pid = assigned;
+	pid_hash_insert_locked(process);
 	if (assigned == INT32_MAX)
 		next_pid = 1;
 	else
@@ -1476,6 +1523,7 @@ process_publish(
 	*link = process->all_next;
 	process->all_next = all_processes;
 	all_processes = process;
+	pid_sorted_insert_locked(process);
 	process->sibling = process->parent->children;
 	process->parent->children = process;
 	process->state = PROCESS_RUNNING;
@@ -1557,8 +1605,10 @@ process_free_mem(
 	link = &all_processes;
 	while (*link != NULL && *link != process)
 		link = &(*link)->all_next;
+	pid_hash_remove_locked(process);
 	if (*link == process) {
 		*link = process->all_next;
+		pid_sorted_remove_locked(process);
 	} else {
 		link = &creating_processes;
 		while (*link != NULL && *link != process)
@@ -3882,4 +3932,109 @@ process_trace_stop(
 
 	/* Reports the signal to deliver, or zero for none. */
 	return delivered < 0 ? 0 : delivered;
+}
+
+/*
+ * Adds a process to the PID hash.
+ */
+static void
+pid_hash_insert_locked(
+	struct process *process)
+{
+	unsigned bucket;
+
+	bucket = (unsigned)process->pid & (PROCESS_PID_HASH_SIZE - 1U);
+	process->pid_hash_next = pid_hash[bucket];
+	pid_hash[bucket] = process;
+}
+
+/*
+ * Removes a process from the PID hash if it is there.
+ */
+static void
+pid_hash_remove_locked(
+	struct process *process)
+{
+	struct process **link;
+	unsigned bucket;
+
+	bucket = (unsigned)process->pid & (PROCESS_PID_HASH_SIZE - 1U);
+
+	/* Walks the bucket to the link that names the process. */
+	link = &pid_hash[bucket];
+	while (*link != NULL && *link != process)
+		link = &(*link)->pid_hash_next;
+	if (*link == process)
+		*link = process->pid_hash_next;
+	process->pid_hash_next = NULL;
+}
+
+/*
+ * Finds the process that holds a PID in any state, or NULL.
+ */
+static struct process *
+pid_hash_find_locked(
+	pid_t pid)
+{
+	struct process *process;
+	unsigned bucket;
+
+	bucket = (unsigned)pid & (PROCESS_PID_HASH_SIZE - 1U);
+
+	/* Walks the bucket for the PID. */
+	for (process = pid_hash[bucket]; process != NULL;
+	    process = process->pid_hash_next) {
+		if (process->pid == pid)
+			return process;
+	}
+
+	return NULL;
+}
+
+/*
+ * Inserts a published process into the ascending PID list.
+ */
+static void
+pid_sorted_insert_locked(
+	struct process *process)
+{
+	struct process *position;
+
+	/* Walks back from the highest PID to the process that goes before. */
+	position = pid_sorted_tail;
+	while (position != NULL && position->pid > process->pid)
+		position = position->pid_prev;
+
+	/* Links the process after that position, or at the head. */
+	process->pid_prev = position;
+	if (position != NULL) {
+		process->pid_next = position->pid_next;
+		position->pid_next = process;
+	} else {
+		process->pid_next = pid_sorted_head;
+		pid_sorted_head = process;
+	}
+	if (process->pid_next != NULL)
+		process->pid_next->pid_prev = process;
+	else
+		pid_sorted_tail = process;
+}
+
+/*
+ * Removes a published process from the ascending PID list.
+ */
+static void
+pid_sorted_remove_locked(
+	struct process *process)
+{
+	if (process->pid_prev != NULL)
+		process->pid_prev->pid_next = process->pid_next;
+	else
+		pid_sorted_head = process->pid_next;
+	if (process->pid_next != NULL)
+		process->pid_next->pid_prev = process->pid_prev;
+	else
+		pid_sorted_tail = process->pid_prev;
+	process->pid_next = NULL;
+	process->pid_prev = NULL;
 }
