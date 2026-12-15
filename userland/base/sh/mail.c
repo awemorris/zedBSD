@@ -88,6 +88,7 @@ sh_mail_check(
 	time_t now;
 	long interval;
 	int position;
+	int changed;
 
 	/* Not yet time, when the last look was less than MAILCHECK seconds ago. */
 	now = time(NULL);
@@ -115,7 +116,8 @@ sh_mail_check(
 	}
 
 	/* A new list of files forgets what was remembered of the old one. */
-	if (mail_list_changed(key)) {
+	changed = mail_list_changed(key);
+	if (changed) {
 		free(mail_key);
 		mail_key = key;
 		memset(mail_entries, 0, sizeof(mail_entries));
@@ -154,10 +156,19 @@ sh_mail_check(
 
 		/* The path and the notice are told apart, then the file is looked at. */
 		mail_split(entry, &notice);
-		if (entry[0] != '\0')
-			mail_look(position, entry, notice != NULL ? notice : MAIL_DEFAULT_NOTICE);
+		if (entry[0] != '\0') {
+			if (notice == NULL)
+				notice = MAIL_DEFAULT_NOTICE;
+
+			/* The file is looked at, and its notice written if it is new. */
+			mail_look(position, entry, notice);
+		}
+
+		/* The next entry takes the next place. */
 		position++;
 	}
+
+	/* The copy was only for cutting up. */
 	free(copy);
 }
 
@@ -183,8 +194,12 @@ mail_interval(
 	for (cursor = text; *cursor != '\0'; cursor++) {
 		if (*cursor < '0' || *cursor > '9')
 			return MAIL_CHECK_DEFAULT;
+
+		/* Too long a number is no number either. */
 		if (value > 100000000L)
 			return MAIL_CHECK_DEFAULT;
+
+		/* The digit is the next place of the number. */
 		value = value * 10L + (long)(*cursor - '0');
 	}
 
@@ -199,12 +214,15 @@ static int
 mail_list_changed(
 	const char *key)
 {
+	int same;
+
 	/* Before the first look there is nothing remembered. */
 	if (mail_key == NULL)
 		return 1;
 
 	/* The same text is the same list. */
-	if (strcmp(mail_key, key) == 0)
+	same = strcmp(mail_key, key);
+	if (same == 0)
 		return 0;
 
 	/* Succeeded: a different list. */
@@ -247,6 +265,8 @@ mail_look(
 	/* The first look only records. */
 	if (first)
 		return;
+
+	/* New mail is announced. */
 	if (fresh)
 		mail_announce(notice);
 }
@@ -294,7 +314,11 @@ mail_split(
 		/* Any other character stays. */
 		*target++ = *source++;
 	}
+
+	/* The text, as cut, ends here. */
 	*target = '\0';
+
+	/* The notice, if a % was met. */
 	*notice = start;
 }
 
@@ -328,5 +352,7 @@ mail_announce(
 	} else {
 		fprintf(stderr, "%s\n", notice);
 	}
+
+	/* The notice is out before the prompt follows. */
 	fflush(stderr);
 }

@@ -291,6 +291,8 @@ terminal_env_size(
 	/* Only plain decimal digits are accepted: no sign, space or suffix. */
 	if (text[0] < '0' || text[0] > '9')
 		return 0;
+
+	/* Nothing may follow the digits, and the number must fit. */
 	errno = 0;
 	number = strtol(text, &end, 10);
 	if (errno != 0 || *end != '\0')
@@ -299,6 +301,8 @@ terminal_env_size(
 	/* A zero or an absurdly large size is no size. */
 	if (number <= 0 || number > 65535)
 		return 0;
+
+	/* The variable gives the size. */
 	*value = (unsigned)number;
 	return 1;
 }
