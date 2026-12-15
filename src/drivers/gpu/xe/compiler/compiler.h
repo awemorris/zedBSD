@@ -57,12 +57,14 @@
  * no typed surface message of its own), modules of several functions (the
  * calls inlined before the parse), and a uniform block read through an
  * index known only at run time as one read at the named element (the block
- * pulled from memory).
+ * pulled from memory), and a geometry shader of several invocations to a
+ * primitive or one that writes gl_PointSize.
  */
 #define XE_SHADER_SPIRV_FEATURES	(DRV_GPU_SPIRV_FEATURE_FRAG_DEPTH | DRV_GPU_SPIRV_FEATURE_SAMPLE_MASK | \
 					 DRV_GPU_SPIRV_FEATURE_QUERY_LOD | DRV_GPU_SPIRV_FEATURE_TEXEL_BUFFER_SIZE | \
 					 DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS | DRV_GPU_SPIRV_FEATURE_LOWER_STORAGE_IMAGES | \
-					 DRV_GPU_SPIRV_FEATURE_INLINE_CALLS | DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS)
+					 DRV_GPU_SPIRV_FEATURE_INLINE_CALLS | DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS | \
+					 DRV_GPU_SPIRV_FEATURE_GEOMETRY_INVOCATIONS | DRV_GPU_SPIRV_FEATURE_GEOMETRY_POINT_SIZE)
 
 /*
  * The arrays of descriptors the compiler lowers: each element is a sampled
@@ -241,7 +243,7 @@ struct xe_shader_binary {
 	uint32_t early_fragment_tests;
 	uint32_t dual_source;
 
-	/* Vertex: nonzero when the kernel writes the point size into its VUE header. */
+	/* Vertex and geometry: nonzero when the kernel writes the point size into its VUE header. */
 	uint32_t writes_point_size;
 
 	/*
@@ -310,16 +312,18 @@ int drv_xe_shader_compile(const struct drv_gpu_shader_ir *ir, struct xe_shader_b
 
 /*
  * Compiles one shader IR of a graphics pipeline into an Xe2 EU binary,
- * with its inputs placed where the stage before it writes them.
+ * against the stage before it.
  *
  * Input: `ir` is the shader's IR (not NULL); `producer` is the binary of
  * the pipeline's previous stage -- the vertex shader for a geometry
  * shader, the geometry shader (or the vertex shader) for a fragment
- * shader -- whose output VUE (varying_count, varying_locations) decides
- * where each input is read from, or NULL to place the inputs as
- * drv_xe_shader_compile() does (by ascending location); `out` not NULL.
- * An input the producer does not write reads 0 (Vulkan leaves its value
- * undefined).
+ * shader -- or NULL.  A geometry shader reads its per-vertex inputs from
+ * the producer's output VUE (varying_count, varying_locations); with no
+ * producer it reads gl_in's built-ins only, and an input the producer does
+ * not write reads 0 (Vulkan leaves its value undefined).  A fragment
+ * shader's inputs are placed by the draw's setup, from the producer's
+ * varying_locations, so its kernel is the one drv_xe_shader_compile() makes
+ * and `producer` is only checked; `out` not NULL.
  *
  * Output: 0 and the binary in `*out`, which the caller frees with
  * drv_xe_shader_binary_free(); `*out` is NULL on any error.  A geometry
