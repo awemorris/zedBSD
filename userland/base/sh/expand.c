@@ -125,8 +125,9 @@ struct substring {
 /*
  * Where ${name/pattern/string} looks for the longest match: the value,
  * the operator and the pattern with its quoted characters marked, the
- * place in the value, and the room a candidate is copied into.  It lives
- * for one replace_pattern.
+ * place in the value, and the room a candidate is copied into; starts says
+ * which offsets of the value are the start of a character (or its end).  It
+ * lives for one replace_pattern.
  */
 struct pattern_place {
 	const char *value;
@@ -135,6 +136,7 @@ struct pattern_place {
 	const char *text;
 	const unsigned char *marks;
 	char *candidate;
+	const unsigned char *starts;
 	size_t start;
 };
 
@@ -173,8 +175,9 @@ static int brace_trim(struct expander *x, const struct brace *brace, int quoted,
 static int brace_value(struct expander *x, const struct brace *brace, int quoted, struct xbuf *out);
 static int brace_word_string(struct expander *x, const struct brace *brace, const struct reader *reader, char **string);
 static void trim(const char *value, const struct xbuf *pattern, const char *op, int quoted, struct xbuf *out);
-static size_t trim_prefix(const char *value, size_t length, const char *text, const unsigned char *marks, int longest, char *candidate);
-static size_t trim_suffix(const char *value, size_t length, const char *text, const unsigned char *marks, int longest, char *candidate);
+static size_t trim_prefix(const char *value, size_t length, const char *text, const unsigned char *marks, int longest, char *candidate, const unsigned char *starts);
+static size_t trim_suffix(const char *value, size_t length, const char *text, const unsigned char *marks, int longest, char *candidate, const unsigned char *starts);
+static unsigned char *character_starts(const char *value, size_t length);
 static void expand_tilde(struct expander *x, struct reader *reader, struct xbuf *out);
 static size_t tilde_end(const struct expander *x, const struct reader *reader, int *plain);
 static const char *home_directory(struct expander *x, const char *user);
@@ -1647,8 +1650,43 @@ brace_word_string(
 }
 
 /*
+ * Marks where the characters of a value start in the locale of the shell:
+ * the result has length + 1 bytes, and byte i is 1 when offset i is the start
+ * of a character or the end of the value, else 0.  A byte that is no
+ * character counts as one of its own.  The caller frees the result.
+ */
+static unsigned char *
+character_starts(
+	const char *value,
+	size_t length)
+{
+	unsigned char *starts;
+	size_t index;
+	size_t step;
+
+	/* Offsets inside a character stay 0. */
+	starts = sh_malloc(length + 1U);
+	memset(starts, 0, length + 1U);
+
+	/* Marks the start of each character, and the end. */
+	index = 0;
+	while (index < length) {
+		starts[index] = 1;
+		step = sh_character_length(value + index, length - index);
+		index += step;
+	}
+
+	/* The end of the value ends the last character. */
+	starts[length] = 1;
+
+	/* Succeeded: the marks. */
+	return starts;
+}
+
+/*
  * Removes the shortest or longest prefix (#, ##) or suffix (%, %%) that the
- * pattern matches from value, and adds the rest to out.
+ * pattern matches from value, and adds the rest to out.  What is removed is
+ * a string of whole characters (XCU 2.6.2).
  */
 static void
 trim(
@@ -1660,6 +1698,7 @@ trim(
 {
 	unsigned char *marks;
 	char *text;
+	unsigned char *starts;
 	char *candidate;
 	char *rest;
 	size_t length;
@@ -1671,6 +1710,7 @@ trim(
 	text = buffer_string(pattern, &marks);
 	length = strlen(value);
 	candidate = sh_malloc(length + 1U);
+	starts = character_starts(value, length);
 	longest = 0;
 	if (op[1] != '\0')
 		longest = 1;
@@ -1679,9 +1719,12 @@ trim(
 	start = 0;
 	end = length;
 	if (op[0] == '#')
-		start = trim_prefix(value, length, text, marks, longest, candidate);
+		start = trim_prefix(value, length, text, marks, longest, candidate, starts);
 	else
-		end = trim_suffix(value, length, text, marks, longest, candidate);
+		end = trim_suffix(value, length, text, marks, longest, candidate, starts);
+
+	/* Releases what the search used. */
+	free(starts);
 	free(candidate);
 	free(text);
 	free(marks);
@@ -1705,17 +1748,24 @@ trim_prefix(
 	const char *text,
 	const unsigned char *marks,
 	int longest,
-	char *candidate)
+	char *candidate,
+	const unsigned char *starts)
 {
 	size_t cut;
 	size_t size;
 	int matched;
 
-	/* Each length in turn. */
+	/* Each length in turn, that ends between two characters. */
 	for (cut = 0; cut <= length; cut++) {
 		size = cut;
 		if (longest)
 			size = length - cut;
+
+		/* A length inside a character is not tried. */
+		if (!starts[size])
+			continue;
+
+		/* Matches the prefix of this size. */
 		memcpy(candidate, value, size);
 		candidate[size] = '\0';
 		matched = sh_glob_match(text, marks, candidate);
@@ -1739,17 +1789,24 @@ trim_suffix(
 	const char *text,
 	const unsigned char *marks,
 	int longest,
-	char *candidate)
+	char *candidate,
+	const unsigned char *starts)
 {
 	size_t cut;
 	size_t from;
 	int matched;
 
-	/* Each start in turn. */
+	/* Each start in turn, that is the start of a character. */
 	for (cut = 0; cut <= length; cut++) {
 		from = length - cut;
 		if (longest)
 			from = cut;
+
+		/* A start inside a character is not tried. */
+		if (!starts[from])
+			continue;
+
+		/* Matches the suffix from here. */
 		memcpy(candidate, value + from, length - from);
 		candidate[length - from] = '\0';
 		matched = sh_glob_match(text, marks, candidate);
@@ -2741,16 +2798,20 @@ replace_pattern(
 {
 	struct pattern_place place;
 	struct xbuf out;
+	unsigned char *starts;
 	char *candidate;
 	char *result;
 	size_t length;
 	size_t match;
+	size_t step;
+	size_t kept;
 	int found;
 
 	/* Allocates the room each candidate match is copied into. */
 	length = strlen(value);
 	memset(&out, 0, sizeof(out));
 	candidate = sh_malloc(length + 1U);
+	starts = character_starts(value, length);
 
 	/* Describes where matches are looked for. */
 	place.value = value;
@@ -2759,6 +2820,7 @@ replace_pattern(
 	place.text = text;
 	place.marks = marks;
 	place.candidate = candidate;
+	place.starts = starts;
 
 	/* Walks the value, replacing matches and keeping the rest. */
 	place.start = 0;
@@ -2782,13 +2844,25 @@ replace_pattern(
 				continue;
 		}
 
-		/* The character here stays. */
-		if (place.start < length)
-			append_char(&out, value[place.start], X_QUOTED);
-		place.start++;
+		/* The character here stays, all of its bytes. */
+		if (place.start >= length) {
+			place.start++;
+			continue;
+		}
+
+		/* Finds how many bytes the character takes. */
+		step = sh_character_length(value + place.start, length - place.start);
+
+		/* Appends the bytes of the character. */
+		for (kept = 0; kept < step; kept++)
+			append_char(&out, value[place.start + kept], X_QUOTED);
+
+		/* Goes on after the character. */
+		place.start += step;
 	}
 
 	/* The candidates were only for the matching. */
+	free(starts);
 	free(candidate);
 
 	/* Takes the changed value out of the buffer. */
@@ -2830,6 +2904,10 @@ longest_match(
 		/* /% takes only a candidate that reaches the end. */
 		if (place->op[1] == '%' &&
 		    place->start + size - 1U != place->length)
+			continue;
+
+		/* A candidate ends between two characters. */
+		if (!place->starts[place->start + size - 1U])
 			continue;
 
 		/* Outside an anchor the pattern never matches an empty candidate. */

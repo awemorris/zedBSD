@@ -25,4 +25,13 @@ int sh_glob_fields(struct sh_field_list *, const char **);
  */
 int sh_glob_match(const char *, const unsigned char *, const char *);
 
+/*
+ * Returns how many bytes the character at the start of a text takes in the
+ * locale of the shell: the bytes of a multibyte character, or 1 for a byte
+ * that does not start a valid character (or starts one that is cut off by
+ * limit).  The text has at least one byte before its end or limit (limit
+ * at least 1); a null byte counts as one.
+ */
+size_t sh_character_length(const char *, size_t);
+
 #endif

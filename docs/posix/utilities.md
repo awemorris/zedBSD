@@ -176,6 +176,7 @@ The utilities that order or compare text by the collating sequence of `LC_COLLAT
 - `sort` (the text keys, after `-d`, `-f` and `-i` have dropped or folded characters; the numeric, month and version keys and the final whole-line tie-break are unchanged), `join` (the keys), `comm`, `expr` (`<`, `>` and the other string comparisons) and `awk` (`<`, `<=`, `>`, `>=`, `==` and `!=` of two strings; a comparison of two numbers or numeric strings is numeric).
 - `ls` orders names with `strcoll` and, where that finds them equal, by byte. It sets `LC_CTYPE` to `C.UTF-8` and `LC_COLLATE` from the environment, because `strcoll` decodes UTF-8 only when `LC_CTYPE` says so.
 - `test` and `[` (the shell's built-in and `/bin/test` share one source): `<` and `>` use `strcoll`; `=` and `!=` compare bytes.
+- `find` and `pax` call `setlocale(LC_ALL, "")` at start, so that the patterns of `-name`, `-path`, `-iname`, `-ipath` and `-regex`, and the patterns and `-s` substitutions of `pax`, take characters, classes and case from `LC_CTYPE` of the locale named by `LANG` or `LC_*` (in the `C` locale a byte is a character).
 
 Not changed, so still in byte order: `diff -r` (the order of the names in a directory), `asort` and `asorti` of `awk` (gawk extensions), and `make`'s `$(sort)`. `uniq` was not read against its reference page and is not changed. The shell reads `LANG` and `LC_*` once at start (see [shell.md](shell.md#pattern-matching-and-collation)).
 
