@@ -21,4 +21,23 @@ typedef union { long long integer; long double floating; void *pointer; } max_al
 
 #define offsetof(type, member) __builtin_offsetof(type, member)
 
+/*
+ * C23 adds nullptr_t, the type of nullptr, and unreachable() (ISO C23
+ * 7.21, 7.21.1, 7.21.2).  Both need the C23 language: nullptr is a C23
+ * keyword, and a program of an earlier revision may use the name
+ * unreachable itself.  This compiler's builtin is __zcc_unreachable;
+ * clang's is __builtin_unreachable.
+ */
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define __STDC_VERSION_STDDEF_H__ 202311L
+
+typedef typeof_unqual(nullptr) nullptr_t;
+
+#if defined(__ZEDBSD_CC__)
+#define unreachable() __zcc_unreachable()
+#else
+#define unreachable() __builtin_unreachable()
+#endif
+#endif
+
 #endif

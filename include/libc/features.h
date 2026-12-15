@@ -68,6 +68,21 @@
 #endif
 
 /*
+ * The C23 names are shown the same way: to a C23 compilation and to the
+ * modes that are not strict.  No POSIX version is built on C23 yet, so a
+ * feature-test macro does not ask for them.  The names that need the C23
+ * language itself (nullptr_t, the keywords bool and true) also test
+ * __STDC_VERSION__ where they are defined.
+ */
+#if defined(__cplusplus) || !defined(__STRICT_ANSI__)
+#define __LIBC_C23_VISIBLE	1
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define __LIBC_C23_VISIBLE	1
+#else
+#define __LIBC_C23_VISIBLE	0
+#endif
+
+/*
  * Whether the names that BSD and the other UNIX systems have always had beside
  * the standard ones (u_int and the like) are shown.  A program that
  * asks for a POSIX or X/Open namespace sees only the standard names; one that

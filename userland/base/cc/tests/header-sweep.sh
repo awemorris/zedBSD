@@ -10,7 +10,7 @@
 # first diagnostic.  The last line is "header-sweep: PASS <n>" (n headers
 # compiled) or "header-sweep: FAIL <n>" (n headers with an error).
 #
-# usage: sh header-sweep.sh --std c89|c17 --cc CC [--sysroot DIR] [--target T]
+# usage: sh header-sweep.sh --std c89|c11|c17|c23 --cc CC [--sysroot DIR] [--target T]
 #
 # Each header NAME is compiled twice with "CC -std=STD -c": once in a
 # program of the two lines "#define _POSIX_C_SOURCE 202405L" and
@@ -25,14 +25,15 @@
 # system's headers on zedBSD).  --target T is given to CC as --target=T.
 # In the c89 mode the headers named in header-sweep-c89-skip.txt (the
 # first word of each line that is not empty and does not start with #)
-# are reported as skipped and not compiled.  The programs and the
+# are reported as skipped and not compiled; the c11, c17 and c23 modes
+# compile every header.  The programs and the
 # compilers' outputs are kept in
 # ${TMPDIR:-/tmp}/header-sweep.PID.
 #
 
 set -u
 
-usage="usage: sh header-sweep.sh --std c89|c17 --cc CC [--sysroot DIR] [--target T]"
+usage="usage: sh header-sweep.sh --std c89|c11|c17|c23 --cc CC [--sysroot DIR] [--target T]"
 
 # Refuses a call without arguments with the usage line.
 if [ $# -eq 0 ]; then
@@ -77,9 +78,9 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-# Refuses a language other than the two the sweep is for, and a missing compiler.
+# Refuses a language other than the four the sweep is for, and a missing compiler.
 case $std in
-c89|c17) ;;
+c89|c11|c17|c23) ;;
 *)
 	echo "$usage" >&2
 	exit 2
