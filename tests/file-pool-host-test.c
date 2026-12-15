@@ -19,8 +19,15 @@
  * privileged taker and one place fewer than the reserve to anyone else,
  * that chunks are taken only as places are needed, that a failing chunk
  * allocation reports NULL and leaves the pool able to try again, that the
- * count and the walk over taken places follow gives and takes, and, over a
- * long random run, that the count equals the places really held.
+ * count and the walk over taken places follow gives and takes, that a taker
+ * that finds the last chunk being taken waits for it, and, over a long random
+ * run, that the count equals the places really held.
+ *
+ * It also calls the three ways a description is asked for (an open by a
+ * credential, a pseudo file, an open of a resolved path) with a pool filled
+ * to its reserve, and checks which of them may take the reserve, and which
+ * give the page cache's handles back first.  The calls beyond them (the
+ * lookup, the inode) are stubs that report nothing found.
  *
  * Build and run from the top of the tree:
  *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
@@ -77,6 +84,7 @@ static int nested_other_grower;
 static struct file *nested_result;
 static unsigned long stub_physical_total;
 static unsigned log_calls;
+static int log_says_boot_parameter;
 static struct ucred stub_cred;
 static int stub_have_cred;
 
@@ -97,19 +105,99 @@ kern_memstat(struct kern_memstat *statistics)
 }
 void
 kern_logf(const char *format, ...)
-{ (void)format; log_calls++; }
+{
+	__builtin_va_list arguments;
+	const char *suffix;
+
+	/* The line of the file table says whether a boot parameter set it. */
+	log_calls++;
+	log_says_boot_parameter = 0;
+	if (kern_strcmp(format, "kern: file table holds up to %u open files%s\n") == 0) {
+		__builtin_va_start(arguments, format);
+		(void)__builtin_va_arg(arguments, unsigned);
+		suffix = __builtin_va_arg(arguments, const char *);
+		__builtin_va_end(arguments);
+		log_says_boot_parameter = kern_strcmp(suffix, " (boot parameter)") == 0;
+	}
+}
 void *
 kern_calloc(unsigned long count, unsigned long size)
 { return calloc(count, size); }
 void
 kern_free(void *pointer)
 { free(pointer); }
+/* The boot parameter file.limit=, or none. */
+static const char *stub_file_limit;
+static struct kern_boot_parameters stub_parameters;
+static int stub_have_parameters;
+
+const struct kern_boot_parameters *
+kern_boot_parameters_current(void)
+{ return stub_have_parameters ? &stub_parameters : NULL; }
+const char *
+kern_boot_parameters_value(const struct kern_boot_parameters *parameters,
+    enum kern_boot_parameter_key key)
+{
+	if (parameters != &stub_parameters ||
+	    key != KERN_BOOT_PARAMETER_FILE_LIMIT)
+		return NULL;
+	return stub_file_limit;
+}
 const struct ucred *
 cred_current(void)
 { return stub_have_cred ? &stub_cred : NULL; }
 int
 cred_is_superuser(const struct ucred *cred)
 { return cred != NULL && cred->euid == 0; }
+
+/*
+ * What the open paths call on the way once they hold a place.  Every test
+ * here ends them before a file is made, or closes the file at once, so none
+ * of these has a result to give.
+ */
+void backing_claim_release(struct backing_claim *claim)
+{ (void)claim; }
+int filedesc_get_file(struct filedesc *fd, int descriptor, struct file **result)
+{ (void)fd; (void)descriptor; (void)result; return EBADF; }
+int inode_create(struct inode *i, const struct componentname *n,
+    const struct inode_creation_request *request, struct inode **r)
+{ (void)i; (void)n; (void)request; (void)r; return EIO; }
+int inode_creation_request_system(enum inode_type type, mode_t mode, uid_t uid,
+    gid_t gid, dev_t rdev, struct inode_creation_request *request)
+{ (void)type; (void)mode; (void)uid; (void)gid; (void)rdev; (void)request;
+  return EIO; }
+int inode_creation_request_user(struct inode *parent, const struct ucred *cred,
+    enum inode_type type, mode_t mode, dev_t rdev, void *special,
+    struct inode_creation_request *request)
+{ (void)parent; (void)cred; (void)type; (void)mode; (void)rdev; (void)special;
+  (void)request; return EIO; }
+int inode_lookup_casefold(struct inode *directory,
+    const struct componentname *name, struct inode **result)
+{ (void)directory; (void)name; (void)result; return ENOENT; }
+void inode_release(struct inode *inode)
+{ (void)inode; }
+int inode_truncate_limited_cred(struct inode *i, off_t size,
+    uint64_t growth_limit, const struct ucred *cred, int *limit_exceeded)
+{ (void)i; (void)size; (void)growth_limit; (void)cred; (void)limit_exceeded;
+  return EIO; }
+int inode_write_access_begin(struct inode *inode)
+{ (void)inode; return 0; }
+void inode_write_access_end(struct inode *inode)
+{ (void)inode; }
+void mount_vfs_transaction_enter(struct mount *mountp)
+{ (void)mountp; }
+void mount_vfs_transaction_leave(struct mount *mountp)
+{ (void)mountp; }
+int namei_parent_path_at(struct cwdinfo *context, const char *path,
+    struct path *parent, struct componentname *last, char storage[NAME_MAX + 1U])
+{ (void)context; (void)path; (void)parent; (void)last; (void)storage;
+  return ENOENT; }
+void record_lock_release_file(struct file *file)
+{ (void)file; }
+struct thread *thread_current(void)
+{ return NULL; }
+int vfs_access(const struct inode *inode, const struct ucred *cred, int requested)
+{ (void)inode; (void)cred; (void)requested; return 0; }
 
 /* The chunk allocator the pool is given: counts, can fail, and can be re-entered. */
 static void *
@@ -639,6 +727,8 @@ test_init(void)
 	/* Runs once. */
 	CHECK(file_pool_init() == 0);
 	CHECK(log_calls == 1U);
+	CHECK(file_pool.limit == 16384U);
+	CHECK(!log_says_boot_parameter);
 
 	file = file_alloc();
 	CHECK(file != NULL);
@@ -667,6 +757,307 @@ test_init(void)
 	CHECK(file_alloc() == NULL);
 }
 
+/* The page cache's idle handles, and what the open paths do with a full pool. */
+static struct file *cached[256];
+static unsigned cached_count;
+static unsigned evict_calls;
+static unsigned path_sets;
+static unsigned path_releases;
+static int lookup_error;
+
+int
+vm_object_cache_evict_one(struct mount *mount)
+{
+	(void)mount;
+	evict_calls++;
+	if (cached_count == 0U)
+		return 0;
+	file_free(cached[--cached_count]);
+	return 1;
+}
+
+void
+path_set(struct path *path, struct mount *mountp, struct inode *inode)
+{
+	path_sets++;
+	path->p_mount = mountp;
+	path->p_inode = inode;
+}
+
+void
+path_release(struct path *path)
+{
+	path_releases++;
+	path->p_mount = NULL;
+	path->p_inode = NULL;
+}
+
+int
+namei_path_flags_at(struct cwdinfo *context, const char *name,
+    unsigned flags, struct path *result)
+{
+	(void)context;
+	(void)name;
+	(void)flags;
+	(void)result;
+	return lookup_error;
+}
+
+/* A user, as the calling thread or as a credential given to an open. */
+static void
+caller_is(unsigned euid)
+{
+	stub_have_cred = 1;
+	stub_cred.euid = euid;
+}
+
+/* Fills a pool of 256 places to the point where only the reserve is left. */
+static struct file *held_by_users[256];
+
+static void
+fill_to_reserve(void)
+{
+	unsigned i;
+
+	pool_fresh(256U);
+	for (i = 0; i < 224U; i++) {
+		held_by_users[i] = file_alloc();
+		CHECK(held_by_users[i] != NULL);
+	}
+	CHECK(file_alloc() == NULL);
+}
+
+static void
+release_filled(void)
+{
+	unsigned i;
+
+	for (i = 0; i < 224U; i++) {
+		if (held_by_users[i] != NULL)
+			file_free(held_by_users[i]);
+		held_by_users[i] = NULL;
+	}
+	CHECK(file_count() == 0U);
+}
+
+/* An open by a credential takes the reserve for the superuser only. */
+static void
+test_openat_cred(void)
+{
+	struct cwdinfo context;
+	struct ucred user;
+	struct ucred root;
+	struct file *file;
+	unsigned i;
+
+	kern_memset(&context, 0, sizeof(context));
+	kern_memset(&user, 0, sizeof(user));
+	kern_memset(&root, 0, sizeof(root));
+	user.euid = 1000U;
+	root.euid = 0U;
+	lookup_error = ENOENT;
+
+	/* The calling thread is a user, but the credential given is the superuser's. */
+	fill_to_reserve();
+	caller_is(1000U);
+	evict_calls = 0;
+	file = NULL;
+	CHECK(file_openat_cred(&context, &root, "x", O_RDONLY, 0, &file) ==
+	    ENOENT);
+	CHECK(file_count() == 224U);
+
+	/* And the other way: the credential given is a user's, the thread root. */
+	caller_is(0U);
+	CHECK(file_openat_cred(&context, &user, "x", O_RDONLY, 0, &file) ==
+	    ENFILE);
+	CHECK(file_count() == 224U);
+
+	/* No credential given: the thread's decides. */
+	CHECK(file_openat_cred(&context, NULL, "x", O_RDONLY, 0, &file) ==
+	    ENOENT);
+	caller_is(1000U);
+	CHECK(file_openat_cred(&context, NULL, "x", O_RDONLY, 0, &file) ==
+	    ENFILE);
+
+	/* A full pool first gives back the page cache's handles, up to the limit. */
+	evict_calls = 0;
+	cached_count = 0;
+	CHECK(file_openat_cred(&context, &user, "x", O_RDONLY, 0, &file) ==
+	    ENFILE);
+	CHECK(evict_calls == 1U);
+	for (i = 0; i < 3U; i++) {
+		cached[cached_count++] = held_by_users[i];
+		held_by_users[i] = NULL;
+	}
+	evict_calls = 0;
+	CHECK(file_openat_cred(&context, &user, "x", O_RDONLY, 0, &file) ==
+	    ENOENT);
+	CHECK(evict_calls == 1U);
+	CHECK(cached_count == 2U);
+
+	/* The superuser's open leaves them alone when the reserve serves it. */
+	evict_calls = 0;
+	CHECK(file_openat_cred(&context, &root, "x", O_RDONLY, 0, &file) ==
+	    ENOENT);
+	CHECK(evict_calls == 0U);
+
+	while (cached_count > 0U)
+		file_free(cached[--cached_count]);
+	release_filled();
+	stub_have_cred = 0;
+}
+
+static const struct file_ops pseudo_ops;
+
+/* A pipe, a socket or a queue takes the reserve for the superuser only, and gives cache back first. */
+static void
+test_create_pseudo(void)
+{
+	struct file *file;
+	struct file *other;
+	unsigned i;
+
+	fill_to_reserve();
+
+	/* A user does not get the reserve. */
+	caller_is(1000U);
+	cached_count = 0;
+	evict_calls = 0;
+	file = NULL;
+	CHECK(file_create_pseudo(&pseudo_ops, O_RDWR, NULL, &file) == ENFILE);
+	CHECK(evict_calls == 1U);
+	CHECK(file_count() == 224U);
+
+	/* The superuser does, and gives nothing back for it. */
+	caller_is(0U);
+	evict_calls = 0;
+	CHECK(file_create_pseudo(&pseudo_ops, O_RDWR, NULL, &file) == 0);
+	CHECK(file != NULL);
+	CHECK(evict_calls == 0U);
+	CHECK(file_count() == 225U);
+	file_free(file);
+
+	/* A kernel thread with no process does too. */
+	stub_have_cred = 0;
+	CHECK(file_create_pseudo(&pseudo_ops, O_RDWR, NULL, &file) == 0);
+	file_free(file);
+
+	/* A user's pipe makes room by giving back one idle handle of the cache. */
+	caller_is(1000U);
+	for (i = 0; i < 2U; i++) {
+		cached[cached_count++] = held_by_users[i];
+		held_by_users[i] = NULL;
+	}
+	evict_calls = 0;
+	CHECK(file_create_pseudo(&pseudo_ops, O_RDWR, NULL, &file) == 0);
+	CHECK(file != NULL);
+	CHECK(evict_calls == 1U);
+	CHECK(cached_count == 1U);
+	other = file;
+	CHECK(file_count() == 224U);
+	file_free(other);
+	while (cached_count > 0U)
+		file_free(cached[--cached_count]);
+	release_filled();
+	stub_have_cred = 0;
+}
+
+/* The opens of an already resolved path say whose part of the pool they take. */
+static void
+test_open_resolved(void)
+{
+	struct mount mount_object;
+	struct inode inode_object;
+	struct path path;
+	struct file *file;
+
+	kern_memset(&mount_object, 0, sizeof(mount_object));
+	kern_memset(&inode_object, 0, sizeof(inode_object));
+	inode_object.i_type = INODE_REG;
+	path.p_mount = &mount_object;
+	path.p_inode = &inode_object;
+
+	fill_to_reserve();
+	evict_calls = 0;
+
+	/* The class says it: 0 is a user's part of the pool, 1 the reserve's. */
+	file = NULL;
+	CHECK(file_open_resolved_class(&path, O_RDONLY, &file, 0) == ENFILE);
+	CHECK(file_count() == 224U);
+	CHECK(file_open_resolved_class(&path, O_RDONLY, &file, 1) == 0);
+	CHECK(file != NULL);
+	CHECK(file_count() == 225U);
+	file_free(file);
+	CHECK(file_count() == 224U);
+
+	/* The kernel's own open is the reserve's. */
+	CHECK(file_open_resolved(&path, O_RDONLY, &file) == 0);
+	file_free(file);
+
+	/* An open for the calling thread follows its credential. */
+	caller_is(1000U);
+	CHECK(file_open_resolved_caller(&path, O_RDONLY, &file) == ENFILE);
+	caller_is(0U);
+	CHECK(file_open_resolved_caller(&path, O_RDONLY, &file) == 0);
+	file_free(file);
+	stub_have_cred = 0;
+	CHECK(file_open_resolved_caller(&path, O_RDONLY, &file) == 0);
+	file_free(file);
+
+	/* None of them gives the page cache's handles back. */
+	CHECK(evict_calls == 0U);
+	release_filled();
+}
+
+/* file.limit= sets the pool's limit, between the least table and the machine's. */
+static void
+test_file_limit_parameter(void)
+{
+	static const struct {
+		const char *text;
+		unsigned expect;
+		int given;
+	} cases[] = {
+		{ NULL, 16384U, 0 },
+		{ "", 16384U, 0 },
+		{ "4096", 4096U, 1 },
+		{ "16384", 16384U, 1 },
+		{ "999999", 16384U, 1 },
+		{ "0", KERN_FILE_MAX, 1 },
+		{ "1", KERN_FILE_MAX, 1 },
+		{ "2047", KERN_FILE_MAX, 1 },
+		{ "2048", KERN_FILE_MAX, 1 },
+		{ "2049", 2049U, 1 },
+		{ "999999999", 16384U, 1 },
+		{ "12x", 16384U, 0 },
+		{ "1234567890", 16384U, 0 },
+	};
+	unsigned i;
+
+	/* A machine of 1 GiB allows 16384. */
+	stub_physical_total = 1UL << 30;
+	stub_have_parameters = 1;
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		pool_fresh(256U);
+		pool_teardown();
+		stub_file_limit = cases[i].text;
+		log_calls = 0;
+		CHECK(file_pool_init() == 0);
+		CHECK(file_pool.limit == cases[i].expect);
+		CHECK(log_calls == 1U);
+		CHECK(log_says_boot_parameter == cases[i].given);
+	}
+
+	/* Without the parameters at all, the machine's memory decides. */
+	pool_fresh(256U);
+	pool_teardown();
+	stub_have_parameters = 0;
+	CHECK(file_pool_init() == 0);
+	CHECK(file_pool.limit == 16384U);
+	CHECK(!log_says_boot_parameter);
+	stub_file_limit = NULL;
+}
+
 int
 main(void)
 {
@@ -684,6 +1075,10 @@ main(void)
 	test_random_run();
 	test_file_alloc();
 	test_init();
+	test_file_limit_parameter();
+	test_openat_cred();
+	test_create_pseudo();
+	test_open_resolved();
 	pool_teardown();
 	printf("file-pool-host-test: PASS\n");
 	return 0;

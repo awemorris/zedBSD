@@ -30,9 +30,10 @@
 
 /*
  * The fewest open file descriptions the whole system may hold.  The pool
- * of them grows with the machine's memory (file_pool_init() sizes it) and
- * takes memory only for those in use.  A kernel for a machine of a few MiB
- * keeps fewer.  The size of the page cache's share of them follows from
+ * of them grows with the machine's memory (file_pool_init() sizes it): it
+ * takes memory as descriptions are opened, and never gives it back, so the
+ * most that were open at once stays taken.  A kernel for a machine of a few
+ * MiB keeps fewer.  The size of the page cache's share of them follows from
  * this least size.
  */
 #if CONFIG_KERN_SMALL_MEMORY

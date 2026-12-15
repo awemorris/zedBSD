@@ -108,6 +108,34 @@ mutate M23 's/file_pool\.alloc\(FILE_POOL_CHUNK \* sizeof\(\*chunk\)\)/file_pool
 # M24: the chunks of a limit are counted rounded down.
 mutate M24 's/\(limit \+ FILE_POOL_CHUNK - 1U\) \/ FILE_POOL_CHUNK/limit \/ FILE_POOL_CHUNK/'
 
+# M25: an open by credential takes the reserve for everyone but the superuser.
+mutate M25 's/file_alloc_giving_back\(file_alloc_privileged_for\(cred\)\)/file_alloc_giving_back(!file_alloc_privileged_for(cred))/'
+# M26: a pseudo file takes the reserve whoever is calling.
+mutate M26 's/file_alloc_giving_back\(file_alloc_privileged_for\(NULL\)\);/file_alloc_giving_back(1);/'
+# M27: a pseudo file does not give the page cache's handles back.
+mutate M27 's/file = file_alloc_giving_back\(file_alloc_privileged_for\(NULL\)\);/file = file_alloc_privileged_for(NULL) ? file_alloc_privileged() : file_alloc();/'
+# M28: a full pool does not ask the page cache for anything.
+mutate M28 's/file_alloc, vm_object_cache_evict_one, FILE_ALLOC_EVICT_LIMIT\);/file_alloc, NULL, FILE_ALLOC_EVICT_LIMIT);/'
+# M29: an open of a resolved path takes the reserve whatever class it is given.
+mutate M29 's/if \(privileged != 0\)\n\t\tfile = file_alloc_privileged\(\);/if (1)\n\t\tfile = file_alloc_privileged();/'
+# M30: the kernel's open of a resolved path is a user's.
+mutate M30 's/return file_open_resolved_class\(resolved, flags, result, 1\);/return file_open_resolved_class(resolved, flags, result, 0);/'
+# M31: an open of a resolved path for the calling thread is the kernel's.
+mutate M31 's/result,\n\t    file_alloc_privileged_for\(NULL\)\);/result,\n\t    1);/'
+# M32: a full pool gives back no page cache handle at all.
+mutate M32 's/vm_object_cache_evict_one, FILE_ALLOC_EVICT_LIMIT\);/vm_object_cache_evict_one, 0U);/'
+# M33: an open of a resolved path is a user's whatever class it is given.
+mutate M33 's/if \(privileged != 0\)\n\t\tfile = file_alloc_privileged\(\);\n\telse/if (0)\n\t\tfile = file_alloc_privileged();\n\telse/'
+
+# M34: file.limit= below the least table is taken as it is.
+mutate M34 's/if \(number < KERN_FILE_MAX\)\n\t\treturn KERN_FILE_MAX;//'
+# M35: file.limit= above the machine's limit is taken as it is.
+mutate M35 's/if \(number > computed\)\n\t\treturn computed;//'
+# M36: the log line does not say a boot parameter set the limit.
+mutate M36 's/given \? " \(boot parameter\)" : ""/""/'
+# M37: file.limit= is not looked at.
+mutate M37 's/limit = file_pool_limit_given\(limit, text, &given\);/given = 0;/'
+
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
 	exit 1

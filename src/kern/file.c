@@ -32,6 +32,7 @@
 #include "kern/process.h"
 #include "kern/thread.h"
 #include "kern/vm-object.h"
+#include "kern/boot.h"
 #include "kern/fat.h"
 #include "file-alloc-retry.h"
 #include <kern/kcrt.h>
@@ -3213,6 +3214,44 @@ file_pool_limit_for_memory(
 }
 
 /*
+ * Brings the number the boot parameter file.limit= gives into the pool's
+ * range: not below KERN_FILE_MAX, not above the limit the machine's memory
+ * allows.  Reports the machine's limit when there is no parameter or it is
+ * not a number; the parser has already checked that it is one.
+ */
+static size_t
+file_pool_limit_given(
+	size_t computed,
+	const char *text,
+	int *given)
+{
+	unsigned long long number;
+	size_t index;
+
+	*given = 0;
+
+	/* Without the parameter the machine's memory decides. */
+	if (text == NULL || text[0] == '\0')
+		return computed;
+
+	/* Reads the decimal number, which is short enough not to overflow. */
+	number = 0;
+	for (index = 0; text[index] != '\0'; index++) {
+		if (text[index] < '0' || text[index] > '9' || index >= 9U)
+			return computed;
+		number = number * 10U + (unsigned)(text[index] - '0');
+	}
+
+	/* Keeps the number between the least table and the machine's limit. */
+	*given = 1;
+	if (number < KERN_FILE_MAX)
+		return KERN_FILE_MAX;
+	if (number > computed)
+		return computed;
+	return (size_t)number;
+}
+
+/*
  * Works out how many descriptions at the end of a pool are the superuser's.
  */
 static unsigned
@@ -3484,23 +3523,32 @@ file_pool_init(
 	void)
 {
 	struct kern_memstat memory;
+	const struct kern_boot_parameters *parameters;
+	const char *text;
 	size_t limit;
+	int given;
 	int error;
 
 	/* Runs once. */
 	if (file_pool.chunks != NULL)
 		return 0;
 
-	/* Sizes the pool for the memory there is. */
+	/* Sizes the pool for the memory there is, or as file.limit= says. */
 	kern_memstat(&memory);
 	limit = file_pool_limit_for_memory(memory.physical_total);
+	parameters = kern_boot_parameters_current();
+	text = NULL;
+	if (parameters != NULL)
+		text = kern_boot_parameters_value(parameters,
+		    KERN_BOOT_PARAMETER_FILE_LIMIT);
+	limit = file_pool_limit_given(limit, text, &given);
 	error = file_pool_setup(limit, file_pool_chunk_alloc, kern_free);
 	if (error != 0)
 		return error;
 
 	/* Reports how many files may be open. */
-	kern_logf("kern: file table holds up to %u open files\n",
-	    (unsigned)limit);
+	kern_logf("kern: file table holds up to %u open files%s\n",
+	    (unsigned)limit, given ? " (boot parameter)" : "");
 
 	/* Succeeded. */
 	return 0;
