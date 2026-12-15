@@ -53,13 +53,14 @@ mutate() {
 
 # M1: the default soft limit goes back to 1 MiB (the original bug).
 mutate M1 h 's/(EXEC_STACK_DEFAULT_SIZE\t\t)\(8U/$1(1U/'
-# M2: the cap is dropped (an infinite or huge soft limit is not held to the most).
-mutate M2 c 's/\tif \(size > EXEC_STACK_RESERVE_MAX\)\n\t\tsize = EXEC_STACK_RESERVE_MAX;\n//'
+# M2: the cap on the soft depth is dropped; this is also the guard that keeps
+# the page rounding from overflowing on a huge soft limit.
+mutate M2 c 's/\tif \(soft >= EXEC_STACK_RESERVE_MAX\)\n\t\treturn EXEC_STACK_RESERVE_MAX;\n//'
 # M3: the clamp to the least stack is dropped.
 mutate M3 c 's/\tif \(size < EXEC_STACK_MIN\)\n\t\tsize = EXEC_STACK_MIN;\n//'
 # M4: the cut to the address space budget is dropped.
 mutate M4 c 's/\tif \(size > available\)\n\t\tsize = available;\n//'
-# M5: the size is not rounded up to a page.
+# M5: the soft depth is not rounded up to a page.
 mutate M5 c 's/\tsize = \(size \+ KERN_PAGE_SIZE - 1U\) & ~\(uint64_t\)\(KERN_PAGE_SIZE - 1U\);\n//'
 # M6: the most goes up to 512 MiB.
 mutate M6 h 's/(EXEC_STACK_RESERVE_MAX\t\t)\(64U/$1(512U/'
@@ -67,6 +68,26 @@ mutate M6 h 's/(EXEC_STACK_RESERVE_MAX\t\t)\(64U/$1(512U/'
 mutate M7 c 's/\tif \(size < EXEC_STACK_MIN\)\n\t\treturn ENOMEM;\n//'
 # M8: the guard is not taken from the budget.
 mutate M8 c 's/available = address_budget - EXEC_STACK_GUARD_SIZE;/available = address_budget;/'
+# M9: the mapping is not raised to the least reserve (R = soft only).
+mutate M9 c 's/\tif \(size < EXEC_STACK_RESERVE_MIN\)\n\t\tsize = EXEC_STACK_RESERVE_MIN;\n//'
+# M10: the fault boundary is off by one (the page exactly soft deep is refused).
+mutate M10 c 's/> exec_stack_soft_size\(soft\)\)/>= exec_stack_soft_size(soft))/'
+# M11: a page exactly at the reach is no longer always allowed.
+mutate M11 c 's/page_address >= \*reach/page_address > *reach/'
+# M12: a refused page lowers the reach too.
+mutate M12 c 's/(exec_stack_soft_size\(soft\)\))\n\t\treturn 0;/$1 {\n\t\t*reach = page_address;\n\t\treturn 0;\n\t}/'
+# M13: the reach is never lowered.
+mutate M13 c 's/\t\*reach = page_address;\n\n\treturn 1;/\n\treturn 1;/'
+# M14: the report takes max and min the wrong way round.
+mutate M14 c 's/if \(reach < bottom\)/if (reach > bottom)/; s/if \(bottom < stack_bottom\)/if (bottom > stack_bottom)/'
+# M15: the report ignores a reach deeper than the soft limit.
+mutate M15 c 's/\tif \(reach < bottom\)\n\t\tbottom = reach;\n//'
+# M16: the report may go below the mapping.
+mutate M16 c 's/\tif \(bottom < stack_bottom\)\n\t\tbottom = stack_bottom;\n//'
+# M17: the report does not guard a depth larger than the top (it wraps).
+mutate M17 c 's/\tif \(depth >= \(uint64_t\)top\)\n\t\treturn stack_bottom;\n//'
+# M18: the fault check ignores the soft limit when the reach is the top.
+mutate M18 c 's/if \(page_address >= \*reach\)/if (page_address >= *reach || *reach == top)/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0
