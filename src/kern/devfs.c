@@ -1021,7 +1021,7 @@ devfs_descriptor_inode(
 		inode->i_mode = S_IFCHR | 0666U;
 
 		/* The minor is the descriptor the open hands back. */
-		inode->i_rdev = (dev_t)(0x00030000U + descriptor);
+		inode->i_rdev = (dev_t)(0x00140000U + descriptor);
 		inode->i_descriptor_alias = alias;
 	}
 

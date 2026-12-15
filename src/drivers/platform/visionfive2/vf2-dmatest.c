@@ -32,7 +32,7 @@
 #include <uapi/errno.h>
 
 /* The device's number (a major of its own) and name. */
-#define DMATEST_DEVICE_NUMBER	0x00170000U
+#define DMATEST_DEVICE_NUMBER	0x00180000U
 #define DMATEST_DEVICE_NAME	"vf2-dmatest"
 
 /* How far above a RAM address the uncached system port sees it. */

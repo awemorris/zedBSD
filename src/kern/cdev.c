@@ -18,6 +18,7 @@
 
 #include "kern/cdev.h"
 #include "kern/file.h"
+#include "kern/klog.h"
 #include "kern/kmem.h"
 #include "kern/lock.h"
 #include "kern/poll.h"
@@ -160,6 +161,8 @@ cdev_register_managed(
 	int error;
 	int valid;
 	int comparison;
+	int number_taken;
+	char owner_name[sizeof(device->name)];
 
 	/* Clears the output even when another operand is invalid. */
 	if (result == NULL)
@@ -193,15 +196,29 @@ cdev_register_managed(
 
 	/* Serializes duplicate detection with insertion into the namespace. */
 	error = 0;
+	number_taken = 0;
+	owner_name[0] = '\0';
 	irq = spin_lock_irqsave(&registry_lock);
 
-	/* Refuses another currently published generation of this name. */
+	/*
+	 * Refuses another currently published generation of this name, and
+	 * one that already answers to this device number, because the device
+	 * number is what stat reports and what devfs keys permissions by.
+	 */
 	for (existing = devices;
 	     existing != NULL;
 	     existing = existing->registry_next) {
 		comparison = kern_strcmp(existing->name, name);
 		if (comparison == 0) {
 			error = EEXIST;
+			break;
+		}
+
+		/* Another device already answers to this number. */
+		if (existing->rdev == rdev) {
+			error = EEXIST;
+			number_taken = 1;
+			kern_strcpy(owner_name, existing->name);
 			break;
 		}
 	}
@@ -232,6 +249,14 @@ cdev_register_managed(
 	}
 
 	spin_unlock_irqrestore(&registry_lock, irq);
+
+	/* Names the device that already holds the number, outside the lock. */
+	if (number_taken) {
+		kern_logf("cdev: %s: device number %#x is already %s's\n",
+			  name,
+			  (unsigned)rdev,
+			  owner_name);
+	}
 
 	/* Leaves data and its finalizer with the caller on failed publication. */
 	if (error != 0) {
