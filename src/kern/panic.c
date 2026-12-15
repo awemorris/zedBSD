@@ -26,6 +26,9 @@
  *             panic.wait= seconds and calls the platform's reset.
  *   halt      Otherwise the owner asks the other CPUs to stop and leaves the
  *             stop, with its own report, to the HAL.
+ *   hal       A stop the HAL reported is received by kernel_fatal_handler().
+ *             The HAL has printed and stopped the other CPUs, so the stop
+ *             step is skipped; the rest is the same as for kern_fatal().
  *   others    A CPU that sees panic_stop_request in a timer or notification
  *             handler parks through kern_panic_check_stop().
  */
@@ -105,6 +108,7 @@ static unsigned panic_bit_set(volatile unsigned *bits, hal_cpu_id_t cpu);
 static unsigned panic_stopped_count(const struct hal_cpu_mask *asked, hal_cpu_id_t self);
 static void panic_wait(void);
 static void panic_finish(void) __attribute__((noreturn));
+static void panic_finish_stopped(void) __attribute__((noreturn));
 static void panic_reset_now(void) __attribute__((noreturn));
 static int panic_is_separator(char byte);
 static int panic_token_next(const char *line, size_t capacity, size_t *position, const char **token, size_t *length);
@@ -185,8 +189,22 @@ __libc_panic(
 }
 
 /*
- * Finishes a stop the HAL reported; until the panic path takes it over,
- * parks this CPU as the HAL did.
+ * Finishes a stop the HAL reported (include/hal/hal.h).
+ *
+ * The HAL has printed its report, disabled interrupts on this CPU and
+ * asked every other CPU that is up to stop.  Before kern_panic_init() this
+ * parks the CPU at once and touches nothing else.  Otherwise it takes the
+ * panic path's entry: a second entry on the CPU that owns the panic goes on
+ * as kern_panic_reentry_step() says (a stop that kern_fatal() or
+ * kern_panic_fault() left to the HAL is such an entry, and halts).  The
+ * first entry keeps "fatal: FILE:LINE: MESSAGE" in the ring when no console
+ * had been published (the HAL's text then reached only its early console),
+ * shows the console, and, when the console was quiet, draws the report
+ * again (that line).  It marks the stop request so that a CPU still to
+ * start parks.  It then shows the console once more, counts down and
+ * resets; or it parks when the policy or the platform halts.  A CPU that
+ * enters while another CPU owns the panic keeps the same line in the ring
+ * and parks.  Never returns.
  */
 void
 kernel_fatal_handler(
@@ -194,14 +212,59 @@ kernel_fatal_handler(
 	int line,
 	const char *message)
 {
-	(void)file;
-	(void)line;
-	(void)message;
+	char record[256];
+	const char *site;
+	const char *reason;
+	int owner;
+	int was_quiet;
 
 	/* Nothing on this CPU interrupts the stop from here on. */
 	(void)hal_irq_disable();
 
-	/* The HAL has stopped the other CPUs; this one stops for good. */
+	/* Before the policy is read the ring, the console and the owner are not ready; this is the HAL's own halt. */
+	if (panic_policy.action == KERN_PANIC_ACTION_UNSET)
+		hal_cpu_park();
+
+	/* Takes the entry first, so that a fault in the work below is a nested panic. */
+	owner = panic_enter();
+
+	/* Names a stop that came without a site or a message. */
+	site = file;
+	if (site == NULL)
+		site = "?";
+	reason = message;
+	if (reason == NULL)
+		reason = "unknown";
+
+	/* The ring has the HAL's text once a console is published; before that only the early console has it. */
+	(void)kern_snprintf(record, sizeof(record), "fatal: %s:%d: %s\n",
+			    site, line, reason);
+	if (kern_log_console_current() == NULL)
+		kern_log_record_fatal(record);
+
+	/* A CPU that is not the owner has left its line in the ring and stops. */
+	if (!owner)
+		panic_park_self();
+
+	/* Reads whether the boot was quiet before the console is shown, which ends it. */
+	was_quiet = kern_log_quiet();
+
+	/* The console is shown for the stop, over a quiet boot or a graphics mode. */
+	kern_text_reveal_fatal();
+
+	/* A quiet boot's screen has none of the HAL's text, so the stop's line is drawn again. */
+	if (was_quiet && kern_log_console_current() != NULL)
+		panic_puts(record);
+
+	/* A CPU still to start, or one that opens its interrupts later, parks on the request. */
+	atomic_raw_store_release(&panic_stop_request, 1U);
+
+	/* Resets after the wait when the policy and the platform allow it; the HAL has stopped the others. */
+	if (panic_can_reboot())
+		panic_finish_stopped();
+
+	/* Otherwise this CPU stays stopped too. */
+	panic_stage = KERN_PANIC_STAGE_HALTING;
 	hal_cpu_park();
 }
 
@@ -934,6 +997,20 @@ panic_finish(void)
 	panic_stop_others();
 
 	/* Shows the console again: until the others stopped, one of them may have drawn over it or suspended it. */
+	if (panic_quiet == 0U)
+		kern_text_reveal_fatal();
+
+	panic_wait();
+	panic_reset_now();
+}
+
+/*
+ * Waits and resets after the HAL has stopped the other CPUs.
+ */
+static void
+panic_finish_stopped(void)
+{
+	/* Shows the console again, for a CPU that opened its interrupts after the first showing. */
 	if (panic_quiet == 0U)
 		kern_text_reveal_fatal();
 

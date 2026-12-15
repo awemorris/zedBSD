@@ -81,6 +81,36 @@ mutate M12 's/\t\t\tif \(left != shown\) \{/\t\t\tif (0) {/'
 mutate M13 's/\(void\)panic_bit_set\(panic_parked_bits, hal_cpu_current\(\)\);\n\thal_cpu_park/hal_cpu_park/'
 # M14: the owner parks on a stop request.
 mutate M14 's/if \(atomic_raw_load_acquire\(&panic_owner\) == \(unsigned\)hal_cpu_current\(\) \+ 1U\)\n\t\treturn;/;/'
+# M15: kernel_fatal_handler() does not check for an unset policy.
+mutate M15 's/\tif \(panic_policy\.action == KERN_PANIC_ACTION_UNSET\)\n\t\thal_cpu_park\(\);\n//'
+# M16: the handler always keeps the stop's line in the ring.
+mutate M16 's/if \(kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/kern_log_record_fatal(record);/'
+# M17: the handler never keeps the stop's line in the ring.
+mutate M17 's/if \(kern_log_console_current\(\) == NULL\)\n\t\tkern_log_record_fatal\(record\);/(void)record;/'
+# M18: the handler does not show the console the first time.
+mutate M18 's/\tkern_text_reveal_fatal\(\);\n\n\t\/\* A quiet boot/\n\t\/* A quiet boot/'
+# M19: the handler draws the line even when the boot was loud.
+mutate M19 's/if \(was_quiet && kern_log_console_current\(\) != NULL\)/if (kern_log_console_current() != NULL)/'
+# M20: the handler reads whether the boot was quiet after showing the console.
+mutate M20 's/\twas_quiet = kern_log_quiet\(\);\n\n(.*?)\tkern_text_reveal_fatal\(\);\n/$1\tkern_text_reveal_fatal();\n\twas_quiet = kern_log_quiet();\n/s'
+# M21: the handler does not mark the stop request.
+mutate M21 's/\tatomic_raw_store_release\(&panic_stop_request, 1U\);\n\n\t\/\* Resets after the wait when the policy and the platform allow it; the HAL/\n\t\/* Resets after the wait when the policy and the platform allow it; the HAL/'
+# M22: the handler asks the other CPUs to stop although the HAL did.
+mutate M22 's/\t\tpanic_finish_stopped\(\);\n\n\t\/\* Otherwise this CPU/\t\tpanic_finish();\n\n\t\/* Otherwise this CPU/'
+# M23: the handler resets instead of parking when the machine stays stopped.
+mutate M23 's/\t\/\* Otherwise this CPU stays stopped too\. \*\/\n\tpanic_stage = KERN_PANIC_STAGE_HALTING;\n\thal_cpu_park\(\);/\tpanic_reset_now();/'
+# M24: a CPU that is not the owner goes on to show the console.
+mutate M24 's/\tif \(!owner\)\n\t\tpanic_park_self\(\);\n\n\t\/\* Reads whether/\n\t\/* Reads whether/'
+# M25: the second showing before the countdown is left out.
+mutate M25 's/(for a CPU that opened its interrupts after the first showing\. \*\/\n)\tif \(panic_quiet == 0U\)\n\t\tkern_text_reveal_fatal\(\);\n/$1/'
+# M26: a stop without a site is not named.
+mutate M26 's/(kernel_fatal_handler\(.*?)site = "\?";/$1site = "";/s'
+# M27: a stop without a message is not named.
+mutate M27 's/(kernel_fatal_handler\(.*?)reason = "unknown";/$1reason = "";/s'
+# M28: the handler's reboot does not wait.
+mutate M28 's/(for a CPU that opened its interrupts after the first showing\. \*\/\n.*?)\tpanic_wait\(\);\n/$1/s'
+# M29: the handler draws the line before a console was published.
+mutate M29 's/if \(was_quiet && kern_log_console_current\(\) != NULL\)/if (was_quiet)/'
 
 if [ "$survived" -ne 0 ]; then
 	echo "$survived mutation(s) not killed"
