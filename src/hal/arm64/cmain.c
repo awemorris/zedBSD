@@ -115,6 +115,7 @@ arm64_cmain(
 	/* The LED stays lit once the kernel proper starts. */
 	arm64_led_stage(4);
 	arm64_led_set(1);
+	arm64_fatal_kernel_entered();
 	kernel_entry(arm64_kernel_handoff());
 
 	/* The kernel never returns; a halt keeps the CPU if it does. */

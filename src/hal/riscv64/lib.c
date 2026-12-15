@@ -20,6 +20,7 @@
 #include "cons.h"
 #include "defs.h"
 #include "fdt.h"
+#include "percpu.h"
 #include "sbi.h"
 
 /*
@@ -349,6 +350,95 @@ hal_printf(
 }
 
 /*
+ * The guard that makes the first hart to stop the owner of the stop.
+ */
+static struct hal_fatal_guard fatal_guard;
+
+/*
+ * Tells the fatal stop that kernel_entry() is about to be called, so that
+ * a stop from now on is handed to the kernel.
+ */
+void
+riscv64_fatal_kernel_entered(
+	void)
+{
+	/* Publishes the mark; the boot hart calls this once. */
+	hal_fatal_guard_kernel_entered(&fatal_guard);
+}
+
+/*
+ * Stops the calling hart on a failed assertion or a fatal error.
+ *
+ * The first hart to stop prints the stop, asks every other hart that is up
+ * to stop and, once the kernel is entered, hands the stop to
+ * kernel_fatal_handler().  A hart that stops while another owns the stop
+ * halts without printing.
+ */
+static _Noreturn void
+fatal_stop(
+	int assertion,
+	const char *file,
+	int line,
+	const char *message)
+{
+	enum hal_fatal_entry entry;
+	unsigned cpu;
+	int handed;
+
+	/* Pins the caller to its hart, so that the value read below stays its own. */
+	(void)hal_irq_disable();
+
+	/* Reads whether the kernel is entered once, and names this hart without a check that can stop. */
+	handed = hal_fatal_guard_hands_over(&fatal_guard);
+	cpu = 0U;
+	if (handed)
+		cpu = riscv64_percpu_fatal_cpu_value();
+
+	/* Learns whether this hart owns the stop. */
+	entry = hal_fatal_guard_enter(&fatal_guard, cpu);
+	switch (entry) {
+	case HAL_FATAL_ENTRY_OTHER:
+		/* Another hart reports; this one halts without printing. */
+		if (handed && cpu != HAL_FATAL_GUARD_CPU_UNKNOWN)
+			hal_cpu_park();
+		riscv64_halt_forever();
+
+	case HAL_FATAL_ENTRY_HALT:
+		/* The owner came back too often for the kernel to be handed the stop again. */
+		riscv64_halt_forever();
+
+	case HAL_FATAL_ENTRY_AGAIN:
+		/* The owner stops again inside the kernel's handling: prints nothing, hands over once more. */
+		if (!handed)
+			riscv64_halt_forever();
+		riscv64_smp_stop_others();
+		kernel_fatal_handler(file != NULL ? file : "?", line, message != NULL ? message : "unknown");
+		riscv64_halt_forever();
+
+	case HAL_FATAL_ENTRY_FIRST:
+		break;
+	}
+
+	/* Prints the site and the message. */
+	hal_printf("%s: %s:%u: %s\n", assertion ? "assert" : "fatal", file, (uint32_t)line, message);
+
+	/* Before the kernel is entered the hart only halts. */
+	if (!handed)
+		riscv64_halt_forever();
+
+	/* Asks every other hart that is up to stop. */
+	riscv64_smp_stop_others();
+
+	/* A hart that cannot be named cannot be handed to the kernel either. */
+	if (cpu == HAL_FATAL_GUARD_CPU_UNKNOWN)
+		riscv64_halt_forever();
+
+	/* Hands the stop to the kernel, which does not return. */
+	kernel_fatal_handler(file != NULL ? file : "?", line, message != NULL ? message : "unknown");
+	riscv64_halt_forever();
+}
+
+/*
  * Stops the calling hart on a failed assertion.
  */
 void
@@ -357,11 +447,8 @@ hal_assert(
 	int line,
 	const char *exp)
 {
-	/* Prints the failed assertion. */
-	hal_printf("assert: %s:%u: %s\n", file, (uint32_t)line, exp);
-
-	/* Halts with interrupts off for good. */
-	riscv64_halt_forever();
+	/* Stops with the expression as the message. */
+	fatal_stop(1, file, line, exp);
 }
 
 /*
@@ -373,11 +460,8 @@ hal_fatal(
 	int line,
 	const char *s)
 {
-	/* Prints the site and the message. */
-	hal_printf("fatal: %s:%u: %s\n", file, (uint32_t)line, s);
-
-	/* Halts with interrupts off for good. */
-	riscv64_halt_forever();
+	/* Stops with the message. */
+	fatal_stop(0, file, line, s);
 }
 
 /*

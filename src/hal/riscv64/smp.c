@@ -482,29 +482,25 @@ hal_cpu_park(
 }
 
 /*
- * Stops every hart after a panic.
+ * Asks every other hart that is up to stop, and returns.
  *
  * The other harts get the stop reason; one that runs with interrupts off
  * does not take it and runs on until it does.
  */
-_Noreturn void
-hal_cpu_panic_all(
+void
+riscv64_smp_stop_others(
 	void)
 {
-	hal_cpu_id_t self;
+	unsigned self;
 	hal_cpu_id_t cpu;
 	int ready;
 
-	/*
-	 * Turns interrupts off for good first, so the hart named as this one
-	 * is the one that parks below.
-	 */
-	(void)hal_irq_disable();
+	/* Names the calling hart without a check that can stop; an unknown one matches none below. */
+	self = riscv64_percpu_fatal_cpu_value();
 
-	/* Tells every other hart that is up to stop, then stops this one. */
-	self = hal_cpu_current();
+	/* Tells every other hart that is up to stop. */
 	for (cpu = 0; cpu < cpu_count; cpu++) {
-		/* The panicking hart parks itself below. */
+		/* The calling hart stops itself. */
 		if (cpu == self)
 			continue;
 
@@ -513,8 +509,23 @@ hal_cpu_panic_all(
 		if (ready)
 			(void)send_reason(cpu, RISCV64_IPI_STOP);
 	}
+}
 
-	/* Stops this hart too. */
+/*
+ * Stops every hart after a panic.
+ */
+_Noreturn void
+hal_cpu_panic_all(
+	void)
+{
+	/*
+	 * Turns interrupts off for good first, so the hart named as this one
+	 * is the one that parks below.
+	 */
+	(void)hal_irq_disable();
+
+	/* Tells every other hart to stop, then stops this one. */
+	riscv64_smp_stop_others();
 	hal_cpu_park();
 }
 

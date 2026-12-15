@@ -79,6 +79,39 @@ riscv64_percpu_current(
 }
 
 /*
+ * Reports the calling hart's number for a fatal stop.
+ *
+ * It reads the thread pointer and believes it only when it is the start of
+ * one of the records and that record names itself: before the hart's
+ * bootstrap the register holds whatever the firmware left.  It reads no
+ * memory before that check and never faults.
+ */
+unsigned
+riscv64_percpu_fatal_cpu_value(
+	void)
+{
+	struct riscv64_percpu *record;
+	unsigned index;
+
+	/* Finds which record, if any, the register starts. */
+	index = hal_percpu_index_of(
+	    (uintptr_t)percpu_records,
+	    RISCV64_CPU_MAX,
+	    sizeof(percpu_records[0]),
+	    riscv64_read_tp());
+	if (index == HAL_FATAL_GUARD_CPU_UNKNOWN)
+		return HAL_FATAL_GUARD_CPU_UNKNOWN;
+
+	/* A record that does not name itself is not a bootstrapped hart's. */
+	record = &percpu_records[index];
+	if (record->self != record)
+		return HAL_FATAL_GUARD_CPU_UNKNOWN;
+
+	/* Succeeded: the hart's number. */
+	return record->logical_id;
+}
+
+/*
  * Reports the record of a CPU by its number, or NULL past the table.
  */
 struct riscv64_percpu *

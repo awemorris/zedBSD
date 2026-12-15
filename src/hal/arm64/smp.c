@@ -398,33 +398,28 @@ hal_cpu_park(
 }
 
 /*
- * Stops every CPU after a panic.
+ * Asks every other CPU that is up to stop, and returns.
  *
  * The other CPUs get the stop SGI; one that runs with interrupts off does
  * not take it and runs on until it does.  GIC-400 offers this HAL no
  * non-maskable way to stop a CPU.
  */
-_Noreturn void
-hal_cpu_panic_all(
+void
+arm64_smp_stop_others(
 	void)
 {
-	hal_cpu_id_t self;
+	unsigned self;
 	hal_cpu_id_t cpu;
 	uint32_t interfaces;
 	int ready;
 
-	/*
-	 * Turns interrupts off for good first, so the CPU named as this one
-	 * is the one that parks below: a caller moved to another CPU after
-	 * naming itself would leave its old CPU running.
-	 */
-	(void)hal_irq_disable();
+	/* Names the calling CPU without a check that can stop; an unknown one matches none below. */
+	self = arm64_percpu_fatal_cpu_value();
 
 	/* Collects every other CPU that is up. */
-	self = hal_cpu_current();
 	interfaces = 0;
 	for (cpu = 0; cpu < cpu_count; cpu++) {
-		/* The panicking CPU parks itself below. */
+		/* The calling CPU stops itself. */
 		if (cpu == self)
 			continue;
 
@@ -434,9 +429,27 @@ hal_cpu_panic_all(
 			interfaces |= cpu_interface_bit(cpu);
 	}
 
-	/* Tells them to stop, then stops this one. */
+	/* Tells them to stop. */
 	if (interfaces != 0)
 		arm64_gic_send_sgi(ARM64_SGI_STOP, interfaces);
+}
+
+/*
+ * Stops every CPU after a panic.
+ */
+_Noreturn void
+hal_cpu_panic_all(
+	void)
+{
+	/*
+	 * Turns interrupts off for good first, so the CPU named as this one
+	 * is the one that parks below: a caller moved to another CPU after
+	 * naming itself would leave its old CPU running.
+	 */
+	(void)hal_irq_disable();
+
+	/* Tells the other CPUs to stop, then stops this one. */
+	arm64_smp_stop_others();
 	hal_cpu_park();
 }
 

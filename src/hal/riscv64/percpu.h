@@ -13,6 +13,7 @@
 #define KERN_HAL_RISCV64_PERCPU_H
 
 #include <hal/hal.h>
+#include "../percpu-index.h"
 #include "defs.h"
 
 struct riscv64_task;
@@ -123,6 +124,33 @@ riscv64_smp_configure(
 
 void
 riscv64_smp_take_ipi(
+	void);
+
+/*
+ * Reports the calling hart's number for a fatal stop, read without a check
+ * that can stop: the record the thread pointer names, when it is one of
+ * the records and names itself, else HAL_FATAL_GUARD_CPU_UNKNOWN (a hart
+ * before riscv64_percpu_bootstrap()).
+ */
+unsigned
+riscv64_percpu_fatal_cpu_value(
+	void);
+
+/*
+ * Asks every other hart that is up to stop, and returns.
+ *
+ * The caller has interrupts off.  A hart whose number is unknown asks every
+ * hart that is up, itself included, which is harmless as it takes no interrupt.
+ */
+void
+riscv64_smp_stop_others(
+	void);
+
+/*
+ * Tells the fatal stop that kernel_entry() is about to be called.
+ */
+void
+riscv64_fatal_kernel_entered(
 	void);
 
 #endif

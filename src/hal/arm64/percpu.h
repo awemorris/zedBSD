@@ -13,6 +13,7 @@
 #define KERN_HAL_ARM64_PERCPU_H
 
 #include <hal/hal.h>
+#include "../percpu-index.h"
 
 /* The most CPUs the HAL brings up: the four cores of the BCM2711. */
 #define ARM64_CPU_MAX 4U
@@ -122,5 +123,26 @@ struct arm64_percpu *arm64_percpu_current(void);
 struct arm64_percpu *arm64_percpu_get(hal_cpu_id_t cpu);
 void arm64_smp_bootstrap(void);
 void arm64_smp_configure(void);
+
+/*
+ * Reports the calling CPU's number for a fatal stop, read without a check
+ * that can stop: the record TPIDR_EL1 names, when it is one of the records
+ * and names itself, else HAL_FATAL_GUARD_CPU_UNKNOWN (a CPU before
+ * arm64_percpu_bootstrap()).
+ */
+unsigned arm64_percpu_fatal_cpu_value(void);
+
+/*
+ * Asks every other CPU that is up to stop, and returns.
+ *
+ * The caller has interrupts off.  A CPU whose number is unknown asks every
+ * CPU that is up, itself included, which is harmless as it takes no interrupt.
+ */
+void arm64_smp_stop_others(void);
+
+/*
+ * Tells the fatal stop that kernel_entry() is about to be called.
+ */
+void arm64_fatal_kernel_entered(void);
 
 #endif
