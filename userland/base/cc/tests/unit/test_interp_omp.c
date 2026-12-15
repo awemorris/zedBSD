@@ -422,6 +422,7 @@ static void
 test_nested(void)
 {
 	static const unsigned char nested[] = { 1, 17, 33, 49 };
+	static const unsigned char inside_one[] = { 4, 8, 12, 16 };
 	static const unsigned char called[] = { 4, 20, 36, 52 };
 	char head[TEXT_SIZE];
 
@@ -452,6 +453,14 @@ test_nested(void)
 		"}\n",
 		(const char *)NULL);
 	expect_log("nested fork", 4, head, 0, 0, nested, 4);
+
+	/*
+	 * Expected from [OMP52] 10.1.1 (printed page 226): a region whose
+	 * outer team has one thread is not active, so no active level is used
+	 * up and the inner region may have 4 threads: with the outer thread 0,
+	 * the inner thread t records 0 * 16 + t * 4 + 4 = 4, 8, 12, 16.
+	 */
+	expect_log("nested in a team of 1", 4, head, 1, 0, inside_one, 4);
 
 	/*
 	 * Expected from [OMP52] 18.2.2 and 18.2.4 (printed pages 349, 350): a
@@ -616,6 +625,56 @@ test_traps(void)
 		(const char *)NULL);
 	expect_end("three arguments", 4, 0, text, IR_INTERP_TRAP, "wrong arguments");
 
+	/* The body's arguments are not (pointer, int): two ints, two pointers. */
+	join(text, sizeof(text), head,
+		"func $body local (i32 v1, i32 v2) -> void {\n"
+		"b0:\n"
+		"  ret\n"
+		"}\n"
+		"func $main global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = globaladdr $body\n"
+		"  call.void $__zomp_fork(i64 v1, i64 0, i32 0, i32 0)\n"
+		"  ret 0\n"
+		"}\n",
+		(const char *)NULL);
+	expect_end("body takes two ints", 4, 0, text, IR_INTERP_TRAP, "__zomp_fork body has the wrong type");
+	join(text, sizeof(text), head,
+		"func $body local (i64 v1, i64 v2) -> void {\n"
+		"b0:\n"
+		"  ret\n"
+		"}\n"
+		"func $main global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = globaladdr $body\n"
+		"  call.void $__zomp_fork(i64 v1, i64 0, i32 0, i32 0)\n"
+		"  ret 0\n"
+		"}\n",
+		(const char *)NULL);
+	expect_end("body takes two pointers", 4, 0, text, IR_INTERP_TRAP, "__zomp_fork body has the wrong type");
+
+	/* The call has five arguments. */
+	join(text, sizeof(text), head, BODY_NUMBER,
+		"func $main global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = globaladdr $body\n"
+		"  call.void $__zomp_fork(i64 v1, i64 0, i32 0, i32 0, i32 0)\n"
+		"  ret 0\n"
+		"}\n",
+		(const char *)NULL);
+	expect_end("five arguments", 4, 0, text, IR_INTERP_TRAP, "wrong arguments");
+
+	/* The body is an address inside a function, not the function's own address. */
+	join(text, sizeof(text), head, BODY_NUMBER,
+		"func $main global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = globaladdr $body+8\n"
+		"  call.void $__zomp_fork(i64 v1, i64 0, i32 0, i32 0)\n"
+		"  ret 0\n"
+		"}\n",
+		(const char *)NULL);
+	expect_end("body in the middle of a function", 4, 0, text, IR_INTERP_TRAP, "call through non-function pointer");
+
 	/* The body is a function that has no body of its own. */
 	join(text, sizeof(text), head,
 		"declare func $g\n"
@@ -654,6 +713,9 @@ test_requested(void)
 	expect_log("request 0", 4, head, 0, 0, four, 4);
 	expect_log("request -1", 4, head, -1, 0, four, 4);
 	expect_log("request 3 with a limit of 1", 1, head, 3, 0, one, 1);
+
+	/* A limit larger than an int still limits a request of 2 to 2 (and does not turn negative). */
+	expect_log("request 2 with a huge limit", 0xffffffffU, head, 2, 0, two, 2);
 }
 
 /*
