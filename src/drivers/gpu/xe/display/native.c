@@ -584,13 +584,18 @@ struct xe_native {
 	 * power_on is the power the display power request wants (1 at the
 	 * start).  core_cold is set when the display core came up and its
 	 * state is to be put back by the wake; core_failed after the core
-	 * could not come up (both are the core's wrap's, p018-2g, and are
-	 * written under the lease mutex).
+	 * could not come up.  core_down_ran is set by the core's power down
+	 * once it began (and cleared by the power up that follows it), so a
+	 * power up after a power down that refused before writing does
+	 * nothing.  core_cold and core_down_ran are the core's wraps' and
+	 * are written under the display gate; core_failed is written under
+	 * the cursor lock.
 	 */
 	unsigned dark;
 	unsigned power_on;
 	unsigned core_cold;
 	unsigned core_failed;
+	unsigned core_down_ran;
 
 	/*
 	 * Whether a lease is on (the lease mutex's holder writes it), and the
@@ -743,6 +748,7 @@ static void xe_native_dark_enter(struct xe_native *native);
 static void xe_native_replay(struct xe_native *native);
 static void xe_native_power_off(struct xe_native *native);
 static int xe_native_power_on(struct xe_native *native);
+static void xe_native_demand_lower_locked(struct xe_native *native);
 static int xe_native_demand_restore_locked(struct xe_native *native);
 static int xe_native_core_restore(struct xe_native *native);
 static const char *xe_native_reason(int reason);
@@ -6474,47 +6480,199 @@ drv_xe_native_sleep_allowed(
 	return 0;
 }
 
-/* Powers the display core down for a system sleep. */
+/*
+ * Powers the display core down for a system sleep.  Under the display
+ * gate: a CD clock that cannot be raised again refuses it (nothing is
+ * written, and the power up that follows has nothing to undo); else the
+ * power demand is lowered, the core's first half goes down, the CD clock
+ * stops, the second half goes down and DC9 is entered.  The first failure
+ * stops it: a part way down core is put back by the power up, so a later
+ * step on top of it would be of no use.
+ */
 int
 drv_xe_native_core_down(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+	struct mutex *gate;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* Without the native display the sleep is refused before this is asked, and nothing of ours is on. */
+	native = device->native;
+	if (native == NULL)
+		return 0;
+
+	/* The display gate is held for the whole power down. */
+	gate = drv_xe_de_gate(&native->de);
+	if (gate != NULL)
+		mutex_lock(gate);
+
+	/* A clock that cannot be raised again would be left at the lowest row; nothing is written and the power up has nothing to undo. */
+	if (native->cdclk.rise_off != 0U) {
+		if (gate != NULL)
+			mutex_unlock(gate);
+		kern_logf("xe: display: the CD clock cannot be raised again; the sleep is refused\n");
+		return EBUSY;
+	}
+
+	/* The power down has begun: the power up that follows it is to run. */
+	native->core_down_ran = 1U;
+
+	/* The power demand first, then each part of the core in order, the first failure stopping them. */
+	xe_native_demand_lower_locked(native);
+	error = drv_xe_de_core_down_a(&native->de);
+	if (error == 0)
+		error = drv_xe_cdclk_off(&native->de, &native->cdclk);
+	if (error == 0)
+		error = drv_xe_de_core_down_b(&native->de);
+	if (error == 0)
+		error = drv_xe_de_enter_dc9(&native->de);
+
+	/* Succeeded or not: the first failure. */
+	if (gate != NULL)
+		mutex_unlock(gate);
+	return error;
 }
 
-/* Powers the display core up. */
+/*
+ * Powers the display core up, after a system sleep or after a power down
+ * that stopped part way.  Under the display gate: DC9 is left, the first
+ * half comes up, the CD clock starts at the table's lowest row, the second
+ * half comes up, the DMC's program is loaded again and the CD clock is
+ * raised to its base.  Every step is tried.  A failure of the halves, the
+ * clock's start or its raise leaves the core failed for good: no DC state
+ * from then on, the flips failed and the panel dark.
+ */
 int
 drv_xe_native_core_up(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+	struct mutex *gate;
+	int first;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* Without the native display there is no core of ours. */
+	native = device->native;
+	if (native == NULL)
+		return 0;
+
+	/* The display gate is held for the whole power up. */
+	gate = drv_xe_de_gate(&native->de);
+	if (gate != NULL)
+		mutex_lock(gate);
+
+	/* A power down that never began (it refused before it wrote) left the core as it was. */
+	if (native->core_down_ran == 0U) {
+		if (gate != NULL)
+			mutex_unlock(gate);
+		return 0;
+	}
+
+	/* DC9 is left (nothing is written when it was not entered), and the core comes up, every step tried. */
+	first = 0;
+	(void)drv_xe_de_leave_dc9(&native->de);
+	error = drv_xe_de_core_up_a(&native->de);
+	if (error != 0)
+		first = error;
+	error = drv_xe_cdclk_on(&native->de, &native->cdclk);
+	if (error != 0 && first == 0)
+		first = error;
+	error = drv_xe_de_core_up_b(&native->de);
+	if (error != 0 && first == 0)
+		first = error;
+
+	/* The DMC's program again; one that does not load only keeps the DC states off, it is not the core's failure. */
+	(void)drv_xe_dmc_reload(&native->dmc, &native->de);
+
+	/* The CD clock goes up to its base when changes are allowed; one that does not leaves the panel's mode without the clock it needs. */
+	if (native->cdclk.legal != 0U) {
+		error = drv_xe_cdclk_set(&native->de, &native->cdclk, native->cdclk.base_khz);
+		if (error != 0 && first == 0)
+			first = error;
+	}
+
+	/* The wake puts the core's state back; the power down is over. */
+	native->core_cold = 1U;
+	native->core_down_ran = 0U;
+
+	/* A failure of the core: no DC state from now on, taken under the gate. */
+	if (first != 0)
+		drv_xe_de_dc_off_get(&native->de, XE_DC_GONE);
+	if (gate != NULL)
+		mutex_unlock(gate);
+
+	/* The flips fail and the core's failure is told, under the cursor lock (the cursor's registers are not touched: the cursor is held). */
+	if (first != 0) {
+		mutex_lock(&native->cursor_lock);
+		native->core_failed = 1U;
+		native->failed = 1U;
+		mutex_unlock(&native->cursor_lock);
+		kern_logf("xe: display: the display core did not come up (error %d); the panel stays dark until the next boot\n", first);
+	}
+
+	/* Succeeded or not: the first error. */
+	return first;
 }
 
-/* Lowers the power demand for the runtime sleep. */
+/*
+ * Lowers the power demand for the runtime sleep, with the outputs' mutex
+ * held by the caller.  The DC states are held off for the writes: the
+ * DMC may be in DC6 once no output is lit.
+ */
 void
 drv_xe_native_demand_lower(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+	struct mutex *gate;
 
-	/* XXX unimplemented. */
+	/* Without the native display, or after its core failed, there is no demand of ours to lower. */
+	native = device->native;
+	if (native == NULL || native->core_failed != 0U)
+		return;
+
+	/* The DC states off, then the gate, for the writes only. */
+	drv_xe_de_dc_off_get(&native->de, XE_DC_PANEL);
+	gate = drv_xe_de_gate(&native->de);
+	if (gate != NULL)
+		mutex_lock(gate);
+	xe_native_demand_lower_locked(native);
+	if (gate != NULL)
+		mutex_unlock(gate);
+	drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
 }
 
-/* Puts the power demand back after the runtime sleep. */
+/*
+ * Puts the power demand back after the runtime sleep, with the outputs'
+ * mutex held by the caller, under the DC states held off as the lowering
+ * is.  Returns 0, or ETIMEDOUT; the holder is let go all the same.
+ */
 int
 drv_xe_native_demand_restore(
 	struct xe_device *device)
 {
-	UNUSED_PARAMETER(device);
+	struct xe_native *native;
+	struct mutex *gate;
+	int error;
 
-	/* XXX unimplemented. */
-	return ENOSYS;
+	/* Without the native display, or after its core failed, there is no demand of ours to put back. */
+	native = device->native;
+	if (native == NULL || native->core_failed != 0U)
+		return 0;
+
+	/* The DC states off, then the gate, for the writes only. */
+	drv_xe_de_dc_off_get(&native->de, XE_DC_PANEL);
+	gate = drv_xe_de_gate(&native->de);
+	if (gate != NULL)
+		mutex_lock(gate);
+	error = xe_native_demand_restore_locked(native);
+	if (gate != NULL)
+		mutex_unlock(gate);
+	drv_xe_de_dc_off_put(&native->de, XE_DC_PANEL);
+
+	/* Succeeded or not: the request's answer. */
+	return error;
 }
 
 /*
@@ -6766,6 +6924,53 @@ xe_native_replay(
 
 	/* The panel's dark bit goes once the whole is back. */
 	(void)__atomic_fetch_and(&native->dark, ~(unsigned)XE_HOLD_PANEL, __ATOMIC_SEQ_CST);
+}
+
+/*
+ * Lowers the power demand's pipe, PHY, DDI clock and PLL fields to those
+ * of a display with no pipe lit (the voltage, the CD clock's MHz, the
+ * display buffer slices and the rest are kept).  The caller holds the
+ * display gate and the DC states off, and no pipe or output is on.  The
+ * previous request's answer is waited for first; a request that cannot
+ * be written or is not answered is a line, not a failure (the only cost
+ * is power).
+ */
+static void
+xe_native_demand_lower_locked(
+	struct xe_native *native)
+{
+	uint32_t before0;
+	uint32_t before1;
+	uint32_t word0;
+	uint32_t word1;
+	uint32_t last;
+	int error;
+
+	/* The previous request's answer first. */
+	error = drv_xe_cdclk_demand_idle(&native->de);
+	if (error != 0) {
+		kern_logf("xe: display: a power demand is still in flight; the power demand is not lowered\n");
+		return;
+	}
+
+	/* The two words as they are, and as a display with no pipe lit has them. */
+	before0 = drv_xe_de_read(&native->de, XE_NATIVE_PMDEMAND0);
+	before1 = drv_xe_de_read(&native->de, XE_NATIVE_PMDEMAND1) & ~XE_NATIVE_PMDEMAND_ENABLE;
+	word0 = before0;
+	word1 = before1;
+	drv_xe_pipe_pmdemand_idle_words(&word0, &word1);
+	kern_logf("xe: display: power demand lowered (0x%08x 0x%08x -> 0x%08x 0x%08x)\n", (unsigned)before0, (unsigned)before1, (unsigned)word0, (unsigned)word1);
+
+	/* Words that are the display's already are not written. */
+	if (word0 == before0 && word1 == before1)
+		return;
+
+	/* The request, and the PUnit's answer. */
+	drv_xe_de_write(&native->de, XE_NATIVE_PMDEMAND0, word0);
+	drv_xe_de_write(&native->de, XE_NATIVE_PMDEMAND1, word1 | XE_NATIVE_PMDEMAND_ENABLE);
+	error = drv_xe_de_wait(&native->de, XE_NATIVE_PMDEMAND1, XE_NATIVE_PMDEMAND_ENABLE, 0U, XE_NATIVE_PMDEMAND_US, &last);
+	if (error != 0)
+		kern_logf("xe: display: the PUnit did not answer the power demand (0x%08x 0x%08x)\n", (unsigned)word0, (unsigned)last);
 }
 
 /*
