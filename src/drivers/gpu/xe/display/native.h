@@ -452,11 +452,15 @@ drv_xe_native_ready(
  * the cursor's part: level 0 is held, and the SAGV level is held while
  * the pipe has a SAGV block time.  Otherwise false.
  *
- * The answer is the one the latest computation of the words made, of three
- * kinds: the takeover's (drv_xe_native_init()), each lease start's, and the
+ * The answer is the one the latest computation of the words made, of five
+ * kinds: the takeover's (drv_xe_native_init()), each lease start's, the
  * replay of a lease after a power off (the panel's switch again, or the
- * firmware's own source's words written again), which counts the plane's
- * part as it is then.  A lease gets the words only on the panel's switch
+ * firmware's own source's words written again), the display buffer's split
+ * for a second pipe (drv_xe_native_split_words()), and the writes that give
+ * the plane its part again (the end of a lease putting the overlay's planes
+ * back, the cold light's ranges: these two work the answer out alone, as
+ * the firmware's framebuffer in linear rows follows them); each counts the
+ * plane's part as it is then.  A lease gets the words only on the panel's switch
  * (the pipe's source and the plane's size are the panel's) or on the
  * firmware's own source (the same extent as the panel's, no scaler); the
  * firmware's source under a pipe scaler or a plane scaler keeps the
@@ -473,8 +477,8 @@ drv_xe_native_ready(
  * change the answer.
  *
  * Touches no register, takes no lock and does not sleep; any context.
- * It is a plain read of what the takeover and the lease starts write
- * under the display's lease mutex (as drv_xe_native_ready() reads the
+ * It is a plain read of what those computations write under the display's
+ * lease mutex (as drv_xe_native_ready() reads the
  * failure), so an answer may be one computation old.  While the device
  * sleeps (a system sleep, the runtime sleep in D3hot, its runtime PM
  * state SUSPENDED, or the panel's power off) the kept answer is read:
@@ -621,6 +625,39 @@ drv_xe_native_plane_hold(
 void
 drv_xe_native_plane_release(
 	struct xe_device *device);
+
+/*
+ * Readies the panel's first plane for the display buffer's split for a
+ * second pipe (drv_xe_pipe_dbuf_begin()), which halves its part when the
+ * memory bus is joined.  For the part the split plans (from the plane's
+ * and the cursor's ranges as the registers hold them now), the words for
+ * either layout are worked out again, as drv_xe_native_tile4_scanout()
+ * tells, on the panel's switch and on the firmware's own source.  They
+ * are given to the split when they fit the part and the plane shows
+ * frames at the extent they are made for (the panel's switch is on, or
+ * the firmware's own source); then the answer stays true.  Otherwise the
+ * split turns the plane's words off where the part cannot hold them for
+ * linear rows, and a Tile4 frame the plane scans out where it lies is
+ * first copied by the CPU into the buffer the plane does not show,
+ * flipped to, and waited for (while the words still hold both layouts),
+ * so no Tile4 frame is read on words for linear rows; the answer is false
+ * when the words for either layout do not fit (one line in the log), and
+ * the presentations copy Tile4 frames from then on.
+ *
+ * Returns nonzero with the words (XE_NATIVE_WM_WORDS of them, in the order
+ * of drv_xe_pipe_dbuf_begin()'s), or 0 when the split is to fit the words
+ * the plane has: no native display, flips or the display core failed, the
+ * panel held or dark, the firmware's pipe is not pipe A, the bus is not
+ * joined (the part does not move), or the planes do not fit the half (the
+ * split refuses).  The caller holds the bootfb display's lease mutex
+ * (no presentation, lease change or plane update runs meanwhile) and the
+ * outputs' mutex, not the plane lock, which it takes after this for the
+ * split.  May sleep (the copy's latch).
+ */
+int
+drv_xe_native_split_words(
+	struct xe_device *device,
+	uint32_t *words);
 
 /*
  * Starts a lease: both buffers are cleared, and when the switch is

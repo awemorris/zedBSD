@@ -1249,19 +1249,12 @@ xe_bootfb_present(
 
 		/*
 		 * Lighting an external output takes the overlay's picture off the
-		 * panel's planes, which writes and waits on the native display and
-		 * so needs the lease mutex; a mode change's off and light are not
-		 * split by a commit of the panel either.  Without an overlay
-		 * nothing of the panel is touched, and the mutex is not taken.
+		 * panel's planes, and moves a Tile4 frame the panel scans out to a
+		 * copy before the display buffer's split shrinks the panel's part
+		 * (drv_xe_native_split_words()); both write and wait on the native
+		 * display, and so need the lease mutex.  A mode change's off and
+		 * light are not split by a commit of the panel either.
 		 */
-		if (device->overlay == NULL) {
-			/* Presents on the external output. */
-			error = drv_xe_outputs_present(device, private_session, frame, request);
-
-			/* Reports the outputs' answer. */
-			xe_bootfb_leave(device, taken);
-			return error;
-		}
 
 		/* Presents on the external output under the lease mutex, which comes before the outputs' mutex. */
 		mutex_lock(&bootfb->lock);

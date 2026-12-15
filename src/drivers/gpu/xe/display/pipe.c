@@ -313,8 +313,9 @@
 #define XE_PIPE_RUN_MS			100U
 
 static uint32_t xe_pipe_b(uint32_t offset);
+static uint32_t xe_pipe_a_wm(unsigned word);
 static uint32_t xe_pipe_transcoder(uint32_t offset, unsigned transcoder);
-static int xe_pipe_dbuf_move_planes(struct xe_de *de, struct xe_dbuf_split *split);
+static int xe_pipe_dbuf_move_planes(struct xe_de *de, struct xe_dbuf_split *split, const uint32_t *plane_words);
 static void xe_pipe_dbuf_slice(struct xe_de *de, uint32_t control, int on);
 static int xe_pipe_wait_frame(struct xe_de *de, uint32_t frame_register);
 static int xe_pipe_plane_wm_either(const struct xe_wm_pipe *pipe, int ipc, const struct gpu_display_timing *timing, uint32_t blocks, uint32_t *words);
@@ -375,7 +376,8 @@ int
 drv_xe_pipe_dbuf_begin(
 	struct xe_de *de,
 	struct xe_dbuf_split *split,
-	int pipe_a_lit)
+	int pipe_a_lit,
+	const uint32_t *plane_words)
 {
 	uint32_t mbus;
 	uint32_t tracker;
@@ -394,7 +396,7 @@ drv_xe_pipe_dbuf_begin(
 
 	/* Pipe A's planes planned and moved into slices 0 and 1, when pipe A's power well is on. */
 	if (pipe_a_lit) {
-		error = xe_pipe_dbuf_move_planes(de, split);
+		error = xe_pipe_dbuf_move_planes(de, split, plane_words);
 		if (error != 0)
 			return error;
 	}
@@ -1249,6 +1251,27 @@ xe_pipe_b(
 	return offset + XE_PIPE_EXTERNAL * XE_PIPE_STRIDE;
 }
 
+/*
+ * Reports the register of pipe A's first plane's watermark word in the
+ * order of drv_xe_pipe_dbuf_begin()'s words: the levels, the transition,
+ * the SAGV level and its transition.
+ */
+static uint32_t
+xe_pipe_a_wm(
+	unsigned word)
+{
+	/* The transition and the SAGV levels have registers of their own. */
+	if (word == XE_WM_LEVELS)
+		return XE_DE_PLANE_WM_TRANS;
+	if (word == XE_WM_LEVELS + 1U)
+		return XE_DE_PLANE_WM_SAGV;
+	if (word == XE_WM_LEVELS + 2U)
+		return XE_DE_PLANE_WM_SAGV_TRANS;
+
+	/* Succeeded: a level's, a word each. */
+	return XE_DE_PLANE_WM + word * 4U;
+}
+
 /* Reports a register of a transcoder or its pipe from pipe A's. */
 static uint32_t
 xe_pipe_transcoder(
@@ -1318,9 +1341,11 @@ xe_pipe_wait_frame(
 
 /*
  * Moves pipe A's planes into slices 0 and 1 of a joined bus: the ranges
- * planned, the first plane's levels its smaller part cannot hold turned
- * off, both ranges written and armed by their surfaces, two vertical
- * blanks waited for.  Returns 0, ENOSPC when the planes do not fit.
+ * planned, the first plane's words the caller made for its smaller part
+ * written (without them, its levels the part cannot hold for linear rows
+ * turned off), both ranges written and armed by their surfaces, two
+ * vertical blanks waited for.  Returns 0, ENOSPC when the planes do not
+ * fit.
  *
  * Procedure referenced: Linux 6.18.67
  * drivers/gpu/drm/i915/display/skl_watermark.c
@@ -1329,7 +1354,8 @@ xe_pipe_wait_frame(
 static int
 xe_pipe_dbuf_move_planes(
 	struct xe_de *de,
-	struct xe_dbuf_split *split)
+	struct xe_dbuf_split *split,
+	const uint32_t *plane_words)
 {
 	uint32_t surface;
 	uint32_t base;
@@ -1349,20 +1375,17 @@ xe_pipe_dbuf_move_planes(
 		return error;
 	}
 
-	/* The first plane's levels that its smaller part cannot hold turned off. */
+	/* The first plane's words for its smaller part: the caller's, else its levels that the part cannot hold for linear rows turned off. */
 	blocks = ((split->plane_after & XE_DE_BUFFER_END_MASK) >> XE_DE_BUFFER_END_SHIFT) + 1U - (split->plane_after & XE_DE_BUFFER_START_MASK);
-	for (level = 0U; level < XE_WM_LEVELS; level++) {
-		word = drv_xe_de_read(de, XE_DE_PLANE_WM + level * 4U);
-		drv_xe_de_write(de, XE_DE_PLANE_WM + level * 4U, drv_xe_wm_fit_word(word, blocks));
+	for (level = 0U; level < XE_WM_LEVELS + 3U; level++) {
+		if (plane_words != NULL) {
+			word = plane_words[level];
+		} else {
+			word = drv_xe_de_read(de, xe_pipe_a_wm(level));
+			word = drv_xe_wm_fit_word(word, blocks);
+		}
+		drv_xe_de_write(de, xe_pipe_a_wm(level), word);
 	}
-
-	/* Its transition and SAGV levels too. */
-	word = drv_xe_de_read(de, XE_DE_PLANE_WM_TRANS);
-	drv_xe_de_write(de, XE_DE_PLANE_WM_TRANS, drv_xe_wm_fit_word(word, blocks));
-	word = drv_xe_de_read(de, XE_DE_PLANE_WM_SAGV);
-	drv_xe_de_write(de, XE_DE_PLANE_WM_SAGV, drv_xe_wm_fit_word(word, blocks));
-	word = drv_xe_de_read(de, XE_DE_PLANE_WM_SAGV_TRANS);
-	drv_xe_de_write(de, XE_DE_PLANE_WM_SAGV_TRANS, drv_xe_wm_fit_word(word, blocks));
 
 	/* Both ranges, armed by their surfaces. */
 	drv_xe_de_write(de, XE_DE_PLANE_BUFFER, split->plane_after);
