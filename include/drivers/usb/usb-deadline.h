@@ -13,9 +13,8 @@
  * expires first, to sleep until then, and to take the transfers whose limit
  * has passed, and then what to do with one whose transfer could not be
  * cancelled.  This file keeps that order and makes that decision, and nothing
- * else.  It holds no
- * lock, allocates nothing and touches no hardware; the caller owns the
- * entries and holds its own lock around every call.
+ * else.  It holds no lock, allocates nothing and touches no hardware; the
+ * caller owns the entries and holds its own lock around every call.
  *
  * The list head is a pointer to the earliest entry, NULL when the list is
  * empty, so a zeroed head is a valid empty list.  Entries are linked in
@@ -90,7 +89,8 @@ drv_usb_deadline_remove(
  *
  * The entry goes after every entry whose time is not later than its own, so
  * entries with the same time are taken in the order they were inserted.  An
- * entry that is already on the list is moved to its new time.
+ * entry that is already on the list is moved to its new time.  The USB core
+ * never inserts a linked entry; it traps before it would (usb.c).
  */
 static inline void
 drv_usb_deadline_insert(

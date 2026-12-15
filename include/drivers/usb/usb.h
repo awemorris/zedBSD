@@ -1005,17 +1005,16 @@ drv_usb_urb_free(
  * of an isochronous one).  Only an idle URB its owner holds: EBUSY while
  * the host controller, or the core's time-limit thread, still has it.
  *
- * t is the transfer's time limit in milliseconds, 0 for none.  A URB with
- * a callback is ended by the core once the limit has passed: a thread of
- * the core cancels it and it completes DRV_USB_URB_TIMEOUT.  The limit
- * counts from drv_usb_urb_submit, so a transfer queued behind others on
- * its endpoint spends it waiting too, and the end may come later than the
- * limit while the thread cancels other transfers or waits on a
- * controller (one thread serves every bus).  A transfer that ends
- * DRV_USB_URB_TIMEOUT reports no data, even when part or all of it was
- * moved.  On a controller that
- * cancels a whole endpoint at once (xHCI), the other transfers queued
- * there end DRV_USB_URB_CANCELLED.  A URB without a callback is timed by
+ * t is the transfer's time limit in milliseconds, 0 for none.  A URB with a
+ * callback is ended by the core once the limit has passed: a thread of the
+ * core cancels it and it completes DRV_USB_URB_TIMEOUT.  The limit counts from
+ * drv_usb_urb_submit, so a transfer queued behind others on its endpoint
+ * spends it waiting too, and the end may come later than the limit while the
+ * thread cancels other transfers or waits on a controller (one thread serves
+ * every bus).  A transfer that ends DRV_USB_URB_TIMEOUT reports no data, even
+ * when part or all of it was moved.  On a controller that cancels a whole
+ * endpoint at once (xHCI), the other transfers queued there end
+ * DRV_USB_URB_CANCELLED.  A URB without a callback is timed by
  * drv_usb_urb_wait instead.  An isochronous URB with a callback takes no
  * limit: t must be 0, or this returns EINVAL.
  *
@@ -1135,7 +1134,8 @@ drv_usb_urb_wait(
 
 /*
  * Join an asynchronous URB without initiating cancellation.  Success means
- * it is terminal and HCD ownership was dropped after any callback returned.
+ * it is terminal, HCD ownership was dropped after any callback returned, and
+ * the core's time-limit thread no longer holds it.
  * timeout_ms zero waits indefinitely.  A timed-out caller retains the whole
  * URB/callback graph and may retry.  A callback must not drain its own URB.
  */
@@ -1146,9 +1146,9 @@ drv_usb_urb_drain(
 
 /*
  * Tells, without waiting, whether drv_usb_urb_drain would return 0 now:
- * the URB is terminal and the HCD has dropped it.  A thread above the
- * default priority waits on it asleep instead of draining, which yields
- * in a loop.
+ * the URB is terminal, the HCD has dropped it and the core's time-limit thread
+ * no longer holds it.  A thread above the default priority waits on it asleep
+ * instead of draining, which yields in a loop.
  */
 int
 drv_usb_urb_retired(
