@@ -10,24 +10,43 @@
  * failed for want of a GPU (sessiond_reason_no_gpu in
  * userland/desktop/sessiond/fallback-rules.c).
  *
- * It checks that the compositor's exit line with error 19 (ENODEV, what a
+ * It checks that the compositor's exit line with error ENODEV (what a
  * start that could open no GPU ends with) is the lack of a GPU, and that
  * other errors (a stop, another failure), a number that only begins with
- * 19, other lines, an empty line and no line are not.
+ * ENODEV's, other lines, an empty line and no line are not.  The lines are
+ * built from the platform's errno constants: zedBSD numbers them
+ * differently from Linux (ENODEV is 13 there and 19 on Linux; BUG-854).
+ *
+ * It runs twice: with the host's errno values, and with
+ * -DTEST_ZEDBSD_ERRNO, which sets the values zedBSD's include/uapi/errno.h
+ * gives (ENODEV 13, EINTR 7, EIO 5) before the rules are included.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/sessiond tests/sessiond-gpu-reason-host-test.c -o <out> && <out>
+ * (and again with -DTEST_ZEDBSD_ERRNO)
  */
 
-#include "userland/desktop/sessiond/fallback-rules.c"
-
+#include <errno.h>
 #include <stdio.h>
+
+#ifdef TEST_ZEDBSD_ERRNO
+/* zedBSD's numbers (include/uapi/errno.h) over the host's. */
+#undef ENODEV
+#define ENODEV 13
+#undef EINTR
+#define EINTR 7
+#undef EIO
+#define EIO 5
+#endif
+
+#include "userland/desktop/sessiond/fallback-rules.c"
 
 /* The checks that failed, and the checks made. */
 static unsigned failures;
 static unsigned checks;
 
 static void check(int condition, const char *name);
+static void exit_line(char *line, size_t size, int error, const char *tail);
 
 /*
  * Runs every case and reports the count.
@@ -36,15 +55,29 @@ int
 main(
 	void)
 {
+	char line[256];
+
 	/* The lack of a GPU. */
-	check(sessiond_reason_no_gpu("KWL EXIT frames=0 error=19 cleanup_failed=0 pid=7 input_events=0 seat_events=0 at_ms=9") == 1, "error 19 is the lack of a GPU");
+	exit_line(line, sizeof(line), ENODEV, " cleanup_failed=0 pid=7 input_events=0 seat_events=0 at_ms=9");
+	check(sessiond_reason_no_gpu(line) == 1, "error ENODEV is the lack of a GPU");
 
 	/* Other ends. */
-	check(sessiond_reason_no_gpu("KWL EXIT frames=0 error=5 cleanup_failed=0 pid=7") == 0, "error 5 is not");
-	check(sessiond_reason_no_gpu("KWL EXIT frames=0 error=4 cleanup_failed=0 pid=7") == 0, "error 4 is not");
-	check(sessiond_reason_no_gpu("KWL EXIT frames=0 error=190 cleanup_failed=0 pid=7") == 0, "error 190 is not");
-	check(sessiond_reason_no_gpu("KWL EXIT frames=0 error=119 cleanup_failed=0 pid=7") == 0, "error 119 is not");
-	check(sessiond_reason_no_gpu("KWL COMPOSE unavailable errno=19") == 0, "another line with 19 is not");
+	exit_line(line, sizeof(line), EIO, " cleanup_failed=0 pid=7");
+	check(sessiond_reason_no_gpu(line) == 0, "error EIO is not");
+	exit_line(line, sizeof(line), EINTR, " cleanup_failed=0 pid=7");
+	check(sessiond_reason_no_gpu(line) == 0, "error EINTR is not");
+	exit_line(line, sizeof(line), ENODEV * 10, " cleanup_failed=0 pid=7");
+	check(sessiond_reason_no_gpu(line) == 0, "error ENODEV times ten is not");
+	exit_line(line, sizeof(line), ENODEV + 100, " cleanup_failed=0 pid=7");
+	check(sessiond_reason_no_gpu(line) == 0, "error ENODEV with a hundred added is not");
+
+	/* The other platform's number for ENODEV is not this platform's. */
+	exit_line(line, sizeof(line), ENODEV == 19 ? 13 : 19, " cleanup_failed=0 pid=7");
+	check(sessiond_reason_no_gpu(line) == 0, "the other platform's ENODEV is not");
+
+	/* Other lines, and none. */
+	snprintf(line, sizeof(line), "KWL COMPOSE unavailable errno=%d", ENODEV);
+	check(sessiond_reason_no_gpu(line) == 0, "another line with ENODEV is not");
 	check(sessiond_reason_no_gpu("") == 0, "an empty line is not");
 	check(sessiond_reason_no_gpu(NULL) == 0, "no line is not");
 
@@ -71,4 +104,19 @@ check(
 		failures++;
 		printf("FAIL %s\n", name);
 	}
+}
+
+/*
+ * Writes a compositor's exit line with the given error and the rest of the
+ * line after it.
+ */
+static void
+exit_line(
+	char *line,
+	size_t size,
+	int error,
+	const char *tail)
+{
+	/* The line's head, the error, and the rest. */
+	snprintf(line, size, "KWL EXIT frames=0 error=%d%s", error, tail);
 }
